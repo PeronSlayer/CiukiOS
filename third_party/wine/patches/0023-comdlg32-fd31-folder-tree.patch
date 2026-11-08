@@ -1,0 +1,240 @@
+CiukiOS Wine 10.0: the Windows 3.1-style Directories list as Windows draws it.
+
+This patch is free software; you can redistribute it and/or modify it under
+the terms of the GNU Lesser General Public License as published by the Free
+Software Foundation; either version 2.1 of the License, or (at your option)
+any later version. It is distributed WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+See Wine's COPYING.LIB for the full LGPL-2.1-or-later license.
+
+fx-t31-ddraw (lead decision 2026-11-08): the old-style Open/Save dialog's
+lst2 lists the drive root and every folder of the current path (open-folder
+icon, each indented one level deeper, the current folder last of them and
+selected), then the current folder's subfolders sorted case-insensitively
+(closed-folder icon, one level below), with plain names: no brackets and no
+"[..]". A double click opens the folder the item names (the path up to a
+path item, the current folder plus a subfolder's name). Evidence: Wine bug
+48589 (Windows XP/7/10 show this tree; an application hook reading the list
+strings failed on bracketed names). Applies after 0017.
+
+--- a/dlls/comdlg32/filedlg31.c
++++ b/dlls/comdlg32/filedlg31.c
+@@ -53,6 +53,16 @@
+ static HICON hCDRom = 0;
+ static HICON hNet = 0;
+ 
++/* CiukiOS fx-t31-ddraw: the Windows 3.1-style "Directories" list (lst2) as
++ * Windows draws it (Wine bug 48589, Windows XP/7/10 and an application hook
++ * reading the list strings): the drive root and every folder of the current
++ * path, the current folder last of them, each with the open-folder icon and
++ * indented one level deeper, then the current folder's subfolders, sorted,
++ * with the closed-folder icon one level below; plain names, no brackets and
++ * no "[..]". Item data: LOWORD the level, HIWORD nonzero for a path item. */
++#define FD31_INDENT 8
++#define FD31_ITEM(level, open) MAKELONG((level), (open) ? 1 : 0)
++
+ #define FD31_OFN_PROP "FILEDLG_OFN"
+ 
+ typedef struct tagFD31_DATA
+@@ -168,6 +178,113 @@
+ }
+ 
+ /***********************************************************************
++ *                              FD31_FillFolders             [internal]
++ *    lst2: the current path as open folders, then its subfolders.
++ *    LB_INSERTSTRING keeps this order whatever LBS_SORT says.
++ */
++static void FD31_FillFolders(HWND list)
++{
++    WCHAR current[BUFFILE], name[BUFFILE], **subs = NULL;
++    WIN32_FIND_DATAW data;
++    HANDLE find;
++    UINT len, start, level = 0, count = 0, capacity = 0, i, j;
++    LRESULT at;
++
++    SendMessageW(list, LB_RESETCONTENT, 0, 0);
++    len = GetCurrentDirectoryW(ARRAY_SIZE(current), current);
++    if (!len || len >= ARRAY_SIZE(current) - 2) return;
++    if (len < 3 || current[1] != ':') return;
++    /* the drive root, "c:\" as the current directory spells it */
++    lstrcpynW(name, current, 4);
++    name[2] = '\\';
++    at = SendMessageW(list, LB_INSERTSTRING, -1, (LPARAM)name);
++    if (at < 0) return;
++    SendMessageW(list, LB_SETITEMDATA, at, FD31_ITEM(0, TRUE));
++    /* each folder of the path, one level deeper */
++    for (start = 3; start < len; )
++    {
++        UINT end = start;
++        while (end < len && current[end] != '\\') end++;
++        if (end > start)
++        {
++            lstrcpynW(name, current + start, end - start + 1);
++            at = SendMessageW(list, LB_INSERTSTRING, -1, (LPARAM)name);
++            if (at < 0) return;
++            SendMessageW(list, LB_SETITEMDATA, at, FD31_ITEM(++level, TRUE));
++        }
++        start = end + 1;
++    }
++    SendMessageW(list, LB_SETCURSEL, level, 0);
++    /* the current folder's subfolders, sorted, one level below it */
++    lstrcpyW(name, current);
++    if (name[lstrlenW(name) - 1] != '\\') lstrcatW(name, L"\\");
++    lstrcatW(name, L"*.*");
++    find = FindFirstFileW(name, &data);
++    if (find == INVALID_HANDLE_VALUE) return;
++    do
++    {
++        WCHAR **grown;
++        if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
++            !lstrcmpW(data.cFileName, L".") || !lstrcmpW(data.cFileName, L".."))
++            continue;
++        if (count == capacity)
++        {
++            capacity = capacity ? capacity * 2 : 16;
++            if (!(grown = heap_realloc(subs, capacity * sizeof(*subs)))) break;
++            subs = grown;
++        }
++        if (!(subs[count] = heap_alloc((lstrlenW(data.cFileName) + 1) * sizeof(WCHAR)))) break;
++        lstrcpyW(subs[count++], data.cFileName);
++    } while (FindNextFileW(find, &data));
++    FindClose(find);
++    for (i = 1; i < count; i++)
++        for (j = i; j > 0 && lstrcmpiW(subs[j - 1], subs[j]) > 0; j--)
++        {
++            WCHAR *swap = subs[j]; subs[j] = subs[j - 1]; subs[j - 1] = swap;
++        }
++    for (i = 0; i < count; i++)
++    {
++        at = SendMessageW(list, LB_INSERTSTRING, -1, (LPARAM)subs[i]);
++        if (at >= 0) SendMessageW(list, LB_SETITEMDATA, at, FD31_ITEM(level + 1, FALSE));
++        heap_free(subs[i]);
++    }
++    heap_free(subs);
++}
++
++/***********************************************************************
++ *                              FD31_FolderPath              [internal]
++ *    The folder item ITEM of lst2 names: the path up to it for a path
++ *    item, the current folder plus its name for a subfolder.
++ */
++static BOOL FD31_FolderPath(HWND list, LRESULT item, WCHAR *path, UINT size)
++{
++    WCHAR name[BUFFILE];
++    LRESULT i, data = SendMessageW(list, LB_GETITEMDATA, item, 0);
++
++    if (data == LB_ERR) return FALSE;
++    path[0] = 0;
++    if (HIWORD(data))
++    {
++        for (i = 0; i <= item; i++)
++        {
++            if (SendMessageW(list, LB_GETTEXTLEN, i, 0) >= ARRAY_SIZE(name)) return FALSE;
++            SendMessageW(list, LB_GETTEXT, i, (LPARAM)name);
++            if ((UINT)(lstrlenW(path) + lstrlenW(name) + 2) > size) return FALSE;
++            if (i > 1) lstrcatW(path, L"\\");
++            lstrcatW(path, name);
++        }
++        return TRUE;
++    }
++    if (!GetCurrentDirectoryW(size, path)) return FALSE;
++    if (SendMessageW(list, LB_GETTEXTLEN, item, 0) >= ARRAY_SIZE(name)) return FALSE;
++    SendMessageW(list, LB_GETTEXT, item, (LPARAM)name);
++    if ((UINT)(lstrlenW(path) + lstrlenW(name) + 2) > size) return FALSE;
++    if (path[lstrlenW(path) - 1] != '\\') lstrcatW(path, L"\\");
++    lstrcatW(path, name);
++    return TRUE;
++}
++
++/***********************************************************************
+  * 				FD31_ScanDir                 [internal]
+  */
+ static BOOL FD31_ScanDir(const OPENFILENAMEW *ofn, HWND hWnd, LPCWSTR newPath)
+@@ -209,8 +326,10 @@
+     /* list of directories */
+     lstrcpyW(buffer, L"*.*");
+ 
+-    if (GetDlgItem(hWnd, lst2) != 0) {
+-        lRet = DlgDirListW(hWnd, buffer, lst2, stc1, DDL_EXCLUSIVE | DDL_DIRECTORY);
++    if ((hdlg = GetDlgItem(hWnd, lst2)) != 0) {
++        /* The path text in stc1 as DlgDirList sets it; lst2 is filled here. */
++        lRet = DlgDirListW(hWnd, buffer, 0, stc1, DDL_EXCLUSIVE | DDL_DIRECTORY);
++        if (lRet) FD31_FillFolders(hdlg);
+     }
+     SetCursor(oldCursor);
+     return lRet;
+@@ -263,24 +382,32 @@
+ 	SendMessageW(lpdis->hwndItem, LB_GETTEXT, lpdis->itemID,
+                       (LPARAM)str);
+ 
+-	if (lpdis->itemState & ODS_SELECTED)
++	/* CiukiOS fx-t31-ddraw: the icon of the item's kind at its level
++	 * (FD31_FillFolders), the name after it; the selection covers the
++	 * name, the rest of the row keeps the list's background. */
+ 	{
+-	    oldBk = SetBkColor( lpdis->hDC, GetSysColor( COLOR_HIGHLIGHT ) );
+-	    oldText = SetTextColor( lpdis->hDC, GetSysColor(COLOR_HIGHLIGHTTEXT));
+-	}
+-	ExtTextOutW(lpdis->hDC, lpdis->rcItem.left + fldrWidth,
+-                  lpdis->rcItem.top + 1, ETO_OPAQUE | ETO_CLIPPED,
+-                  &(lpdis->rcItem), str, lstrlenW(str), NULL);
+-
+-	if (lpdis->itemState & ODS_SELECTED)
+-	    DrawFocusRect( lpdis->hDC, &(lpdis->rcItem) );
++	    int x = lpdis->rcItem.left + LOWORD(lpdis->itemData) * FD31_INDENT;
++	    RECT text = lpdis->rcItem;
+ 
+-	if (lpdis->itemState & ODS_SELECTED)
+-	{
+-	    SetBkColor( lpdis->hDC, oldBk );
+-	    SetTextColor( lpdis->hDC, oldText );
++	    ExtTextOutW(lpdis->hDC, 0, 0, ETO_OPAQUE, &(lpdis->rcItem), NULL, 0, NULL);
++	    text.left = x + fldrWidth - 2;
++	    if (text.left > text.right) text.left = text.right;
++	    if (lpdis->itemState & ODS_SELECTED)
++	    {
++	        oldBk = SetBkColor( lpdis->hDC, GetSysColor( COLOR_HIGHLIGHT ) );
++	        oldText = SetTextColor( lpdis->hDC, GetSysColor(COLOR_HIGHLIGHTTEXT));
++	    }
++	    ExtTextOutW(lpdis->hDC, x + fldrWidth, lpdis->rcItem.top + 1, ETO_OPAQUE | ETO_CLIPPED,
++	                &text, str, lstrlenW(str), NULL);
++	    if (lpdis->itemState & ODS_SELECTED)
++	    {
++	        DrawFocusRect( lpdis->hDC, &text );
++	        SetBkColor( lpdis->hDC, oldBk );
++	        SetTextColor( lpdis->hDC, oldText );
++	    }
++	    DrawIconEx( lpdis->hDC, x, lpdis->rcItem.top, HIWORD(lpdis->itemData) ? hFolder2 : hFolder,
++	                16, 16, 0, 0, DI_NORMAL );
+ 	}
+-	DrawIconEx( lpdis->hDC, lpdis->rcItem.left, lpdis->rcItem.top, hFolder, 16, 16, 0, 0, DI_NORMAL );
+         heap_free(str);
+ 	return TRUE;
+     }
+@@ -409,24 +536,12 @@
+ {
+   LONG lRet;
+   HWND hWnd = lfs->hwnd;
+-  LPWSTR pstr;
+   WCHAR tmpstr[BUFFILE];
+ 
+-  /* get the raw string (with brackets) */
++  /* CiukiOS fx-t31-ddraw: the folder the item names (FD31_FolderPath) */
+   lRet = SendDlgItemMessageW(hWnd, lst2, LB_GETCURSEL, 0, 0);
+   if (lRet == LB_ERR) return TRUE;
+-  pstr = heap_alloc(BUFFILEALLOC);
+-  SendDlgItemMessageW(hWnd, lst2, LB_GETTEXT, lRet,
+-		     (LPARAM)pstr);
+-  lstrcpyW( tmpstr, pstr );
+-  heap_free(pstr);
+-  /* get the selected directory in tmpstr */
+-  if (tmpstr[0] == '[')
+-    {
+-      tmpstr[lstrlenW(tmpstr) - 1] = 0;
+-      lstrcpyW(tmpstr,tmpstr+1);
+-    }
+-  lstrcatW(tmpstr, L"\\");
++  if (!FD31_FolderPath(GetDlgItem(hWnd, lst2), lRet, tmpstr, ARRAY_SIZE(tmpstr))) return TRUE;
+ 
+   FD31_ScanDir(lfs->ofnW, hWnd, tmpstr);
+   /* notify the app */

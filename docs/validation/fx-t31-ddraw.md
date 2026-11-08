@@ -120,25 +120,30 @@ does the same (`lock_surface`).
   ChemStation) reading the list strings fails on Wine's bracketed `[name]` and `[..]`.
   Current Wine master `filedlg31.c` (fetched 2026-11-08) still has the flat list.
   No Microsoft primary text describing the list's items, icons or indentation was found.
-- **Not implemented in this lane (reported to the lead):**
-  1. The lead's instruction keeps the item text unchanged and changes only the
-     owner-draw. The only description of Windows found says the opposite for the text
-     (plain names, path components as items, no `[..]`); the Windows list cannot be drawn
-     from Wine's items, which hold neither the root nor the path components. The text
-     format needs the lead's decision.
-  2. The change is a patch to the reused Wine comdlg32 (`third_party/wine/patches`): it
-     needs `make CAP= apps`, a full `make CAP= upper` rebuild of every reused Wine DLL,
-     two identical builds and `wine_upper.py record` for `config/wine-upper.json`, and
-     an H1 frame test on the built PEs (`tests/host/win32/wine/test_filedlg.py`). None of
-     those outputs exist in this worktree and the build is outside this lane's resource
-     rules (no capped scope).
-  Proposed patch (for the lead's build): `FD31_ScanDir` fills `lst2` itself, without
-  `LBS_SORT` effects (`LB_INSERTSTRING`): `"c:\"`, each path component, the current
-  folder (item data: level, open icon), then the subfolders sorted case-insensitively
-  (level + 1, closed icon), and selects the current folder; `FD31_WMDrawItem` draws
-  `hFolder2` (open) or `hFolder` (closed) at `rcItem.left + level * indent`;
-  `FD31_DirListDblClick` builds the path from items 0..i (path part) or current +
-  name (subfolder). Text per the decision in 1.
+- **Implemented (lead decision 2026-11-08, third round):** Windows' layout with plain
+  names. `third_party/wine/patches/0023-comdlg32-fd31-folder-tree.patch` (upper recipe,
+  after 0017, `dlls/comdlg32/filedlg31.c` only):
+  - `FD31_FillFolders` fills `lst2` with `LB_INSERTSTRING` (no `LBS_SORT` effect): the
+    drive root as the current directory spells it (`C:\`), each folder of the path,
+    the current folder last of them (selected), item data `MAKELONG(level, 1)`; then the
+    current folder's subfolders from `FindFirstFileW` (no `.`/`..`, no files), sorted with
+    `lstrcmpiW`, item data `MAKELONG(level + 1, 0)`. `stc1` still gets the path from
+    `DlgDirListW` (called without a list).
+  - `FD31_WMDrawItem`: the row is cleared, the icon (`hFolder2` open for path items,
+    `hFolder` closed for subfolders) drawn at `left + level * 8`, the name at
+    `icon + fldrWidth`; the selection highlight and focus rectangle cover the name.
+  - `FD31_DirListDblClick` opens `FD31_FolderPath`: items 0..i joined for a path item,
+    the current folder plus the name for a subfolder.
+  - Evidence: Wine bug 48589 (Windows XP/7/10, an HP ChemStation hook failing on Wine's
+    bracketed names). A Microsoft page with the exact item layout was not found; the
+    8-pixel indent and the name-only highlight are CiukiOS choices.
+  - Upper record: `scripts/win32/wine_upper.py` `PATCHES` and `config/wine-upper.json`
+    `recipe.patches` list the patch with its hash, the generated table in
+    `docs/design/win32-wine-dependency-audit.md` shows it. The lead's canonical build
+    rebuilds the upper DLLs and re-pins the record: only `comdlg32.dll` changes
+    (`sha256` `176fcef6ffd2e78b…`, `file_bytes`/`size_of_image` 999,424 and its memory
+    figures in `config/wine-upper.json` `dlls`); `config/wine-d3d.json` `patches` is
+    re-recorded by the next `--d3d-build`.
 - **Quake III demo (VISE):** the engine (`vise32ex.dll`, unpacked at run time into
   `C:\WINDOWS\TEMP\~visNNNN`) imports shell32, comctl32 and comdlg32 (H1 run log,
   DLLMAIN records); its packing is not raw deflate, so the Browse API was not identified
@@ -161,6 +166,14 @@ does the same (`lock_surface`).
   `user32_test.c:2091` (on 7e7ce371a: the pump in `WM_INITDIALOG` delivered `WM_PAINT`).
 - q3exec4 scenario: `tests.host.win32.dialogs.test_dialogs` `test_vise_wizard_pages`
   (hidden option check boxes drawn nowhere, pages shown and painted) passes.
+- `tests/host/win32/wine/test_fd31_tree.py` (`fd31_tree_test.c`, `fd31_prelude.h`): the
+  pinned `filedlg31.c` with the recipe's comdlg32 patches, compiled natively with
+  ASan/UBSan against Wine's headers and stand-ins for USER, GDI and the file system (no
+  PE build): at `C:\GIOCHI\HALF-LIFE` the list is `C:\`, `GIOCHI`, `HALF-LIFE` (levels
+  0-2, open, the last selected) then `Bshift`, `cstrike`, `valve` (level 3, closed); no
+  bracketed name; icon and text x per level; double clicks open `C:\GIOCHI`, its
+  subfolder, the root and `C:\Programmi` with the list rebuilt each time. Without 0023
+  the same unit fails (`[..]`, `[valve]` ...), asserted by the second test.
 - `tests/host/win32/ddraw/engine.c`: a busy lock and an out-of-range lock return
   `lpSurface` NULL. Old code: `engine.c:310` fails (`!lock.old.pixels`).
 
