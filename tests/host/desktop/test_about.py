@@ -17,10 +17,10 @@ W, H = 800, 600
 # Beta integration: retained Radeon and FreeDOS CP437 credits change the
 # scroll extent; all four merged frames inspected before recording these pins.
 GOLDENS = {
-    "about-credits": "4496b16c81360039309508a267072628150518a7331a6310a6c882e1dccfebd4",
-    "about-credits-end": "c2aa36c9a53bcc81b86b44800ab66ba2d190e1d3f9b91358d78ed4a97cb906a9",
-    "about-credits-pgdn": "967f6f583d667dceecd5d5a1d171de8758e93f76dd90ea0a58f8db8ecf9c04f0",
-    "about-credits-wheel": "d8a93ccf85da0fdddd8c932e05add0600484b77eefcb704f9ef42bcb25767f76"
+    "about-credits": "6561ade449837a3a9f286da791a95cc864842989a85d25d4e8805ecf3a814560",
+    "about-credits-end": "4dd838bcc354f41a6bfdaf098b533a86609b3b5d074f8b11e8b93431fce4715c",
+    "about-credits-pgdn": "99f10c07e937a5948dcf33595de06f753086e3ef038a462f50a17e9bb6d50b9b",
+    "about-credits-wheel": "18bae0f11b06ac673769c413ecd42cb86746affdd32dc49a03873d7df0a0588a"
 }
 
 

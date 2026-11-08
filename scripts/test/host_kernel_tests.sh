@@ -152,6 +152,10 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/tests/host/blackbox_test.c" -o "$out/blackbox_test"
 "$out/blackbox_test"
 "$out/bootlog_test"
+# fx-t31-ui: the motion-time hardware pointer's tracker core.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    "$root/tests/host/pointer_track_core_test.c" -o "$out/pointer_track_core_test"
+"$out/pointer_track_core_test"
 # G13 (ER-2): the fatal-error screen text and its restart choice.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/fatal_test.c" \

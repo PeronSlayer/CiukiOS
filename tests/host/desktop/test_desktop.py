@@ -42,17 +42,17 @@ SHELL_SOURCES = [ROOT / "apps/desktop" / n for n in ("shell.c", "autoplay.c", "a
 # G16 (2026-10-24): the two dialogs frames show the toolkit Open dialog (New Folder, List/Details, Files of type).
 # F2-99: only the new software arrow/shadow footprint differs (integ-fix1 pixel comparison).
 # Fix C (2026-10-24): reviewed G16b/G28b dialogs in the G23 appearance tree; see build/codex/fixc-report.md.
-RUN_GOLDEN = "c066e72ca496daec20ff46fbdc2d9e6da8e5913431bae066d9eade1e2b926be8"  # tray: language/power indicator rules
-SHUTDOWN_GOLDEN = "bc92e7f646e8f12a358e7dec61cfe1f0f714ccfea166232f52fe0908d0d97342"  # audit E: Shut Down CiukiOS radio dialog (no Stand by on the fixture); fx-dosmode: Restart in MS-DOS mode row
+RUN_GOLDEN = "81d10ef0b66321059cee9d8a70531c3e6ebb857089aa7a08282c6fcb776e33d6"  # tray: language/power indicator rules
+SHUTDOWN_GOLDEN = "61c744a6d2b98f471ab6dcbcdffc470dbae54da52232209103060a6dc1b7e932"  # audit E: Shut Down CiukiOS radio dialog (no Stand by on the fixture); fx-dosmode: Restart in MS-DOS mode row
 LOOK_GOLDENS = {
-    "ciuki-blue-desktop.ppm": "278d44ec2a2cacefced9a2e5af1f10f679308bec4d4cb581aec25219448449c4",
-    "ciuki-blue-dialogs.ppm": "8cf1bdb03984901888c148c71734f6783ce52e6644da9fb1a97982464fa50cdf",
-    "ciuki-blue-tray-disabled.ppm": "002de8a8f183e1c43b2f79a3274b181fd0cb60749f6836fe090348d0c2419acf",
-    "ciuki-blue-tray-media.ppm": "10b294e72c0aa61c17e2e96a12eb72150344f8bab3ea3296ac4dc38f9bc7fdc3",
-    "platinum-desktop.ppm": "d6664212c42fb67f60635dd48282c9587ba6f5ac89b540fc271a830dc916c700",
-    "platinum-dialogs.ppm": "0966a10723d1d6df8cfb49b5fc83a7f9fc3e7e0aa626fccaa41013137e7f017a",
-    "platinum-tray-disabled.ppm": "afb51158b5464e273c1b5132b25204ee337528e52f486df972dacea92aad9377",
-    "platinum-tray-media.ppm": "8615c01ec4963aec929e039e78cf36914b86ce65462115ee88c7b592891abd42"
+    "ciuki-blue-desktop.ppm": "04d5b3a1c8a26366400be21249dfd0a2b23d963d36a9a686c25df0ddf20789b6",
+    "ciuki-blue-dialogs.ppm": "87b3c3bf8dd18a8627124b1a446bf9daeaa8aaeb745af6599e2e8ac19c9f89f9",
+    "ciuki-blue-tray-disabled.ppm": "58b53db9d02746b111befb7768fe2e19aafa6fd69f50329afca61cf2b295a2d9",
+    "ciuki-blue-tray-media.ppm": "6eef54e49fd301f45f0b6785244bb86d11d2dca4a90522ece51306727bc716d0",
+    "platinum-desktop.ppm": "8db6168f956d818c9952d0d3cf082893481331ab0d398b4caf4a9efa8a85b0e1",
+    "platinum-dialogs.ppm": "f2b2d63fba48f515524c75a1909ce924b13ebebca4a9570124f477ca39b67c37",
+    "platinum-tray-disabled.ppm": "5749eb33736fdf480bd30827f1dde89abd4bc5505ce0b89f697e3c0371cf0b60",
+    "platinum-tray-media.ppm": "86f5e264f38bdc26049d2b8fef3a1c3170997b53cf533b37acbed4d6d22a93fb"
 }
 
 # Public set-1 codes the kernel reports for the QMP qcodes of the desktop cases (E0 keys | 0x100).
@@ -267,6 +267,9 @@ class DesktopTests(unittest.TestCase):
                                      for yy in range(y*256//size, (y+1)*256//size) for xx in range(x*256//size, (x+1)*256//size)]
                             ink = [b for b in block if b != bytes((0x64, 0x55, 0x37))]
                             if len(ink) != len(block):
+                                continue
+                            # fx-t31-ui: the C2 medallion masks the portrait to its inscribed circle.
+                            if any((2*cx-size)**2+(2*cy-size)**2 > size*size for cx in (x, x+1) for cy in (y, y+1)):
                                 continue
                             full += 1
                             expected = bytes(sum(b[k] for b in ink) // len(ink) for k in range(3))

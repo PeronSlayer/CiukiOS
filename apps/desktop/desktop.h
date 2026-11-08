@@ -3,6 +3,7 @@
 #define CIUKI_APP_DESKTOP_H
 #include "protocol.h"
 #include "theme.h"
+struct ciuki_pointer_track;   /* fx-t31-ui: kernel ABI record (ciuki/abi.h) */
 #include "start-orb.h"
 /* Generated geometry remains the 96 dpi source of truth. */
 #undef DESK_BAR
@@ -524,6 +525,13 @@ struct desktop {
     void *system_context;
     int (*pointer_position)(struct desktop *, int publish);
     int pointer_resync;
+    /* fx-t31-ui: the pointer state the kernel's motion-time hardware pointer
+     * follows (INPUT_POINTER_TRACK); input_sequence is the last kernel input
+     * event the position includes; pointer_published the last state sent. */
+    int (*pointer_track)(struct desktop *, const struct ciuki_pointer_track *);
+    uint32_t input_sequence;
+    uint32_t pointer_published[15];   /* a struct ciuki_pointer_track (60 bytes) */
+    unsigned pointer_track_errors;
     const uint32_t *portrait;
     uint64_t saver_idle, saver_frame, saver_poll;
     unsigned saver_active, saver_kind, saver_sequence, saver_reported;

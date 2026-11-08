@@ -1,0 +1,126 @@
+/* fx-t31-ui: motion-time hardware pointer (see pointer_track_core.h).
+ *
+ * Windows 3.1 DDK, display drivers, MoveCursor: "The MoveCursor function is
+ * called at mouse-interrupt time, outside of the main thread of Windows
+ * processing" (ddag31qh.hlp, MoveCursor); Windows 95 DDK, "Cursor Position
+ * and Appearance": as the user moves the mouse VMOUSE calls the cursor's
+ * MOVECURSOR. ReactOS moves the pointer from its raw-input thread
+ * (msgqueue.c co_MsqInsertMouseMessage -> GreMovePointer) before any
+ * application reads the WM_MOUSEMOVE.
+ *
+ * CiukiOS decodes PS/2 bytes on the kernel work thread and USB reports in
+ * their interrupt; every relative motion bound for the desktop passes
+ * i8042.c enqueue(), which calls pointer_track_motion() under the queue's
+ * exclusion. The register writes of a display driver's cursor_move are not
+ * interrupt-safe (Savage: CRTC index/data pairs CR46-CR49), so the move runs
+ * on a small P_DEVICE task, under the presenter lock every other display
+ * request takes (fbdev_cursor_track). It never waits for the desktop, its
+ * frames or its storage work. The desktop stays the owner: it publishes its
+ * position, shape hotspot, speed and clip (INPUT_POINTER_TRACK), the kernel
+ * only advances that position by the motion the desktop has not read yet.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/kernel.h>
+#include <ciuki/abi.h>
+#include <ciuki/cpu.h>
+#include <ciuki/task.h>
+#include <ciuki/sync.h>
+#include <ciuki/fbdev.h>
+#include <ciuki/pointer_track.h>
+#include "pointer_track_core.h"
+
+static struct ptrack track;
+static struct kwait changed;
+static struct task *mover;
+static uint32_t moved_serial;
+static struct ciuki_pointer_track_stats stats;
+
+void pointer_track_motion(unsigned axis, int32_t delta, uint32_t sequence)
+{
+    uint32_t f = irq_save();
+    bool moved = ptrack_motion(&track, axis, delta, sequence);
+    if (moved) stats.motions++;
+    irq_restore(f);
+    if (moved && mover) kwait_wake_all(&changed);
+}
+void pointer_track_disarm(void)
+{
+    uint32_t f = irq_save();
+    if (track.armed) { track.armed = false; track.serial++; stats.disarms++; }
+    irq_restore(f);
+}
+bool pointer_track_position(uint32_t generation, int32_t *x, int32_t *y)
+{
+    uint32_t f = irq_save();
+    bool armed = track.armed && track.generation == generation;
+    if (armed) { *x = track.x - track.hot_x; *y = track.y - track.hot_y; }
+    irq_restore(f);
+    return armed;
+}
+static bool pending(void *arg)
+{
+    (void)arg;
+    return track.armed && track.serial != moved_serial;
+}
+static void mover_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        kwait_wait_until(&changed, pending, 0, UINT64_MAX);
+        uint32_t f = irq_save();
+        uint32_t serial = track.serial, generation = track.generation;
+        bool armed = track.armed;
+        int32_t x = track.x - track.hot_x, y = track.y - track.hot_y;
+        moved_serial = serial;
+        irq_restore(f);
+        if (!armed) continue;
+        int e = fbdev_cursor_track(generation, x, y);
+        if (e) stats.refused++;
+        else stats.moves++;
+        /* Trial evidence without a record per motion: the first move, the
+         * first refusal, then every 4096th move. */
+        if ((!e && (stats.moves == 1 || !(stats.moves & 4095u))) || (e && stats.refused == 1))
+            klog("[pointer] track moves=%u refused=%u last_error=%d motions=%u publications=%u disarms=%u",
+                 stats.moves, stats.refused, e, stats.motions, stats.publications, stats.disarms);
+    }
+}
+int pointer_track_publish(const struct ciuki_pointer_track *p)
+{
+    if (!p || p->size != sizeof(*p)) return -EINVAL;
+    const struct fb_device *fb = fbdev_get();
+    bool armed = (p->flags & CIUKI_POINTER_TRACK_ARMED) != 0;
+    if (!armed) { pointer_track_disarm(); return 0; }
+    if (!fb->width || !fb->height) return -ENODEV;
+    if (p->generation != fb->generation) return -EAGAIN;
+    if (p->x < 0 || p->y < 0 || (uint32_t)p->x >= fb->width || (uint32_t)p->y >= fb->height ||
+        p->hot_x < 0 || p->hot_y < 0 || p->hot_x > 63 || p->hot_y > 63 || !p->speed || p->speed > 64 ||
+        p->rx <= -8 || p->rx >= 8 || p->ry <= -8 || p->ry >= 8 || (p->flags & ~3u)) return -EINVAL;
+    bool clip = (p->flags & CIUKI_POINTER_TRACK_CLIP) != 0;
+    if (clip && (p->clip_x < 0 || p->clip_y < 0 || p->clip_w <= 0 || p->clip_h <= 0 ||
+                 (uint32_t)p->clip_x + (uint32_t)p->clip_w > fb->width ||
+                 (uint32_t)p->clip_y + (uint32_t)p->clip_h > fb->height)) return -EINVAL;
+    if (!mover) {
+        kwait_init(&changed);
+        mover = task_create_kernel("pointer", mover_main, 0, P_DEVICE);
+        if (!mover) return -ENOMEM;
+    }
+    struct ptrack_publish q = { .armed = true, .clip = clip, .generation = p->generation, .sequence = p->sequence,
+        .num = p->speed, .x = p->x, .y = p->y, .rx = p->rx, .ry = p->ry, .hot_x = p->hot_x, .hot_y = p->hot_y,
+        .width = (int32_t)fb->width, .height = (int32_t)fb->height,
+        .clip_x = p->clip_x, .clip_y = p->clip_y, .clip_w = p->clip_w, .clip_h = p->clip_h };
+    uint32_t f = irq_save();
+    int32_t x = track.x - track.hot_x, y = track.y - track.hot_y;
+    bool was = track.armed && track.generation == q.generation;
+    ptrack_set(&track, &q);
+    /* Move when the pointer's top-left changes: newer motion replayed, or a
+     * new hotspot. */
+    bool ahead = !was || x != track.x - track.hot_x || y != track.y - track.hot_y;
+    if (!ahead) moved_serial = track.serial;     /* nothing new to show */
+    stats.publications++;
+    irq_restore(f);
+    if (ahead) kwait_wake_all(&changed);
+    return 0;
+}
+void pointer_track_snapshot(struct ciuki_pointer_track_stats *out)
+{
+    uint32_t f = irq_save(); *out = stats; irq_restore(f);
+}

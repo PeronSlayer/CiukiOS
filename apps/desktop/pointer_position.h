@@ -12,4 +12,16 @@ static inline int desk_native_pointer_position(struct desktop *d, int publish)
     if (!publish) { d->mouse_x=p.x; d->mouse_y=p.y; }
     return 0;
 }
+/* fx-t31-ui: the kernel's motion-time hardware pointer follows this state
+ * (absent from an SDK sysroot older than that ABI: no tracking). */
+#ifdef INPUT_POINTER_TRACK
+static inline int desk_native_pointer_track(struct desktop *d, const struct ciuki_pointer_track *t)
+{
+    if (ciuki_devctl(d->input,INPUT_POINTER_TRACK,(void *)t,sizeof(*t))) return -errno;
+    return 0;
+}
+#define DESK_NATIVE_POINTER_TRACK desk_native_pointer_track
+#else
+#define DESK_NATIVE_POINTER_TRACK NULL
+#endif
 #endif

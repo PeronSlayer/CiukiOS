@@ -69,6 +69,10 @@
 #include <ciuki/i8042.h>
 #include <ciuki/fwinput.h>
 #include <ciuki/biosvm.h>
+/* fx-t31-ui: weak, so the host replays linking this decoder alone keep
+ * building without the tracker. */
+extern void pointer_track_motion(unsigned, int32_t, uint32_t) __attribute__((weak));
+extern void pointer_track_disarm(void) __attribute__((weak));
 #include <ciuki/init.h>
 #include <ciuki/timing.h>
 #include <ciuki/work.h>
@@ -288,6 +292,8 @@ void input_secure_domain(bool trusted, uint32_t attention)
     struct input_queue *q = &native.queue;
     if (secure_trusted != trusted) {
         secure_trusted = trusted;
+        /* fx-t31-ui: the other domain's desktop publishes its own pointer. */
+        if (pointer_track_disarm) pointer_track_disarm();
         if (dosvm_fullscreen_input) dosvm_fullscreen_input(INPUT_RESYNC,0,0);
         secure_discarded += q->stats.pending;
         q->head = q->tail = q->stats.pending = 0;
@@ -341,6 +347,11 @@ static void enqueue(struct controller *c, uint16_t type, uint16_t code, int32_t 
     if (c==&native && dosvm_fullscreen_input && !secure_trusted && dosvm_fullscreen_input(type,code,value)) return;
     if (c->queue.stats.pending == INPUT_CAPACITY) queue_resync(c, tick);
     queue_event(c, type, code, value, tick, 0);
+    /* fx-t31-ui: the hardware pointer follows the motion now, not at the
+     * desktop's next frame (Windows 3.1 DDK MoveCursor: mouse-interrupt
+     * time); drivers/pointer_track.c. */
+    if (c==&native && type==INPUT_REL && code!=INPUT_WHEEL && pointer_track_motion)
+        pointer_track_motion(code==INPUT_Y, value, c->queue.sequence);
 }
 
 static void key_emit(struct controller *c, uint16_t code, bool down, uint64_t tick)

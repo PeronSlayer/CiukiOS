@@ -71,6 +71,23 @@ Alpha blending is clipped to the damaged region; a stationary pointer is
 untouched by unrelated damage. Client ARGB cursors keep their own alpha.
 See `docs/validation/f2-99-cursors.md` for the hardware source comparison.
 
+## Animated busy and working cursors (fx-t31-ui, 2026-11-08)
+
+`ciuki_busy.ani` and `ciuki_working.ani` animate the Standard scheme's Busy
+(IDC_WAIT) and Working in Background (IDC_APPSTARTING) roles. They are the
+committed `ciuki/busy.svg` and `ciuki/arrow_busy.svg` drawings with their
+segmented wheel turned in 45 degree steps (8 frames, 6 jiffies = 100 ms
+each, RIFF `ACON` with `anih` and `LIST`/`fram` of 32x32 32 bpp CUR frames);
+the arrow and hotspots never move. Opaque pixels use the black/white
+thresholds above and the software shadow is carried as translucent black,
+so the hardware pointer shows every frame (the shadow stays software only).
+`ciuki_ani.h` embeds both files. Reproduce or check:
+
+```sh
+python3 scripts/cursors/build_ciuki_ani.py
+python3 scripts/cursors/build_ciuki_ani.py --check
+```
+
 ## Retained third-party material
 
 The inactive DMZ-White imports are CC BY-SA 3.0, Copyright 2007–2010 Novell,

@@ -153,6 +153,10 @@ void desk_focus(struct desktop *d, int i)
     i=desk_modal_target(d,i);
     if (d->power.state && i>=0 && i<DESK_CLIENTS && d->clients[i].internal!=DESK_INTERNAL_POWER) return;
     if (i >= 0 && (i >= DESK_CLIENTS || !d->clients[i].window || d->clients[i].minimized)) return;
+    /* fx-t31-ui: an activation change ends menu mode (WM_CANCELMODE); the
+     * Start menu never stays over a program that has just been activated,
+     * and closing it later never takes the focus back from that program. */
+    if (i >= 0 && i != d->focus && d->shell && (d->sh.levels || d->menu_open)) desk_menu_dismiss(d);
     if (i>=0 && d->clients[i].notice_flash_ns) {
         d->clients[i].notice_flash_ns=0; d->clients[i].flash=0;
         focus_damage(d,i);
@@ -415,6 +419,9 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
     if (stamp && stamp<=d->now_ns && (!d->frame_input_ns || stamp<d->frame_input_ns))
         d->frame_input_ns=stamp;
     d->inputs++;
+    /* fx-t31-ui: the newest kernel input the desktop's state includes. */
+    if (in->sequence && in->source!=DESK_ACCESS_SOURCE && (int32_t)(in->sequence-d->input_sequence)>0)
+        d->input_sequence=in->sequence;
     d->last_input_ns=d->now_ns ? d->now_ns : stamp;
     if (d->input_pending) d->input_pending();
     if (in->monotonic_ns && d->now_ns>=in->monotonic_ns &&

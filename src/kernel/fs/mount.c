@@ -2196,6 +2196,7 @@ static void storage_timer(void *arg)
     struct storage *s = arg;
     uint32_t last_raw=0, window=(uint32_t)fs_now_ms(), passes=0;
     uint32_t kicks=__atomic_load_n(&s->cache.writer_kicks,__ATOMIC_RELAXED);
+    uint32_t wakes=__atomic_load_n(&s->cache.writer_wakes,__ATOMIC_RELAXED);
     storage_writer_progress(s,"start");
     while (!s->stopped) {
         storage_writer_progress(s,"idle");
@@ -2207,10 +2208,12 @@ static void storage_timer(void *arg)
         passes++;
         if ((uint32_t)now-window>=2000) {
             uint32_t k=__atomic_load_n(&s->cache.writer_kicks,__ATOMIC_RELAXED);
-            if (passes>600) klog("[storage] writer_busy passes=%u kicks=%u window_ms=%u",
-                                 passes,k-kicks,(uint32_t)now-window);
+            uint32_t w=__atomic_load_n(&s->cache.writer_wakes,__ATOMIC_RELAXED);
+            /* fx-t31-ui: wakes are the kicks that walked the wait queue. */
+            if (passes>600) klog("[storage] writer_busy passes=%u kicks=%u wakes=%u window_ms=%u",
+                                 passes,k-kicks,w-wakes,(uint32_t)now-window);
             (void)storage_hold_watch(s,(uint32_t)now);
-            window=(uint32_t)now; passes=0; kicks=k;
+            window=(uint32_t)now; passes=0; kicks=k; wakes=w;
         }
         /* Service startup is its own turn, after a completed census has
          * released its request and reservation. Never hide log reservation

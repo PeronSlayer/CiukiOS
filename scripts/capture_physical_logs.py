@@ -24,6 +24,8 @@ PATHS = (
     'DESKTOP/TestGames/DOOM.COM', 'DESKTOP/TestGames/DOOMVAN.COM',
     'DESKTOP/TestGames/WOLF3D.COM', 'DRIVERS/ACTIVE.CFG', 'DRIVERS/DRIVERS.CFG',
     'DRIVERS/LOADDRV.LOG', 'SYSTEM/AUDIO.LOG', 'SYSTEM/BOOT.LOG',
+    # fx-t31-ui: this boot and the two previous boots (bootlog.h).
+    'SYSTEM/LOGS/BOOT.LOG', 'SYSTEM/LOGS/BOOT1.LOG', 'SYSTEM/LOGS/BOOT2.LOG', 'CIUKIST.LOG',
     'SYSTEM/DISPLAY.LOG', 'SYSTEM/DPMIRUN.LOG', 'SYSTEM/DOSVM.LOG', 'SYSTEM/DOSVM1.BIN',
     'SYSTEM/DOSVM2.BIN', 'SYSTEM/DOSVM3.BIN', 'SYSTEM/DRIVERS/SFX.DRV',
     'SYSTEM/VMFORK1.BIN', 'SYSTEM/VMFORK2.BIN', 'SYSTEM/VMFORK3.BIN',
@@ -84,7 +86,8 @@ def main():
             continue
         if not origin.is_file() or not origin.resolve().is_relative_to(source):
             raise ValueError(f'Unexpected source path: {name}')
-        limit = 1048576 if name.endswith('.DLL') else 131072
+        # Boot logs are preallocated rings of up to 5.5 MiB (bootlog.h).
+        limit = 8388608 if name.startswith('SYSTEM/LOGS/') else 1048576 if name.endswith('.DLL') or name == 'CIUKIST.LOG' else 131072
         if origin.stat().st_size > limit:
             raise ValueError(f'Diagnostic exceeds its bounded size: {name}')
         target = output / name

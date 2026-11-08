@@ -1135,6 +1135,32 @@ void desk_menu_close(struct desktop *d)
         damage(d, desk_start_bounds(d));
     }
 }
+/* fx-t31-ui: another window was activated while a shell menu was open (a
+ * program's new window, a dialog box, an activation request). Windows
+ * cancels menu mode on an activation change: the system sends WM_CANCELMODE
+ * to the active window when a dialog box or message box is displayed, and
+ * DefWindowProc then "cancels internal menu processing" (Win32 SDK,
+ * WM_CANCELMODE); the Start menu's deskbar closes itself on WM_ACTIVATE
+ * WA_INACTIVE (ReactOS base/shell/rshell/CMenuDeskBar.cpp, OnActivate). So
+ * the menus close and the focus stays with the window being activated:
+ * unlike desk_menu_close, the focus the Start menu remembered is not
+ * restored over it. A drag's drop menu is cancelled with its drag. */
+void desk_menu_dismiss(struct desktop *d)
+{
+    if (!d->sh.levels && !d->menu_open) return;
+    if (d->sh.levels && d->sh.dnd.active && d->sh.dnd.menu == 1 && d->sh.menus[0].kind == SH_MENU_DRAG) {
+        menus_damage(d); d->sh.levels = 0;
+        desk_shell_drag_cancel(d);
+        return;
+    }
+    if (d->sh.levels && d->sh.icon_selected>=0) damage(d,desk_shell_icon_extent(d,d->sh.icon_selected));
+    menus_damage(d);
+    d->sh.levels = 0; d->sh.start_keyboard = 0;
+    if (d->menu_open) {
+        d->menu_open = 0; d->menu_focus = -1;
+        damage(d, desk_start_bounds(d));
+    }
+}
 static void submenu(struct desktop *d, int level, int index)
 {
     /* Opens (or keeps) the submenu of menus[level].items[index]. */
@@ -4145,72 +4171,93 @@ static unsigned circle_coverage(int x, int y, int diameter)
     }
     return covered;
 }
-/* A concave well in bar colours, clipped by the caller to the bar. */
-static void draw_start_well(struct desktop *d, struct du_canvas *c)
+/* fx-t31-ui: the owner-approved Start button C2 (2026-11-08): an 86x26 pill
+ * in the top bar with a vertical gradient, a gloss over the upper half
+ * (normal and hover), a 1 px outer border and a 1 px inner line, the
+ * approved Ciuki portrait in a round medallion and "Start" in white bold
+ * with a soft shadow. Pressed (menu open, also by the Windows key or
+ * Ctrl+Esc) changes only the gradient and the inner line: the medallion and
+ * the text never move. Colours are the spec's (spec-c2.md); coverage is 4x4
+ * supersampled like the round button before it. */
+static unsigned pill_coverage(int x, int y, int w, int h)
 {
-    struct desk_box b=desk_start_button(d);
-    int size=desk_scale(DESK_START_WELL), pad=(size-b.w)/2;
-    struct desk_box ignored;
-    if (!desk_intersect((struct desk_box){b.x-pad,b.y-pad,size,size},
-                        (struct desk_box){c->clip.x,c->clip.y,c->clip.w,c->clip.h},&ignored)) return;
-    struct desk_paint p=painter(c);
-    const struct desk_theme *t=desk_theme;
-    uint32_t dark=desk_mix(t->outline,t->topbar,150);
-    uint32_t light=desk_mix(t->hilite,t->topbar,90);
-    for (int y=0; y<size; y++) for (int x=0; x<size; x++) {
-        unsigned covered=circle_coverage(x,y,size);
-        if (!covered) continue;
-        unsigned inner=circle_coverage(x-1,y-1,size-2);
-        uint32_t face=desk_mix(light,dark,(unsigned)y*255/(size-1));
-        face=desk_mix(y<size/2 ? dark : light,face,(covered-inner)*255/covered);
-        desk_paint_blend(&p,b.x-pad+x,b.y-pad+y,1,1,face,covered*255/16);
+    if (w<=0 || h<=0 || x<0 || y<0 || x>=w || y>=h) return 0;
+    int r=h*4, covered=0;          /* eighths of a pixel; radius h/2 */
+    for (int sy=1; sy<8; sy+=2) for (int sx=1; sx<8; sx+=2) {
+        int px=x*8+sx, py=y*8+sy;
+        int cx=px<r ? r : px>w*8-r ? w*8-r : px;
+        int dx=px-cx, dy=py-r;
+        covered+=dx*dx+dy*dy<=r*r;
     }
+    return (unsigned)covered;
 }
-/* Shell chrome above windows and overlays. Portrait pixels are blitted last,
- * unchanged by the gloss, using the pinned deterministic area scaler. */
+static uint32_t start_grad(uint32_t top, uint32_t bottom, int y, int h)
+{ return desk_mix(bottom,top,h>1 ? (unsigned)(y*255/(h-1)) : 0); }
 static void draw_start(struct desktop *d, struct du_canvas *c)
 {
-    const struct desk_theme *t = desk_theme;
     struct desk_box b = desk_start_button(d);
     struct desk_paint p = painter(c);
     int open = d->menu_open, hot = (d->sh.start_hot || (d->sh.taskbar_key && d->sh.task_pick == DESK_CLIENTS)) && !open;
-    uint32_t base = t->topbar_accent;
-    uint32_t light = desk_mix(t->hilite, base, 120);
-    uint32_t dark = desk_mix(t->outline, base, 150);
-    int radius = b.w * 2, rr = radius * radius;
-    /* One pixel of soft shadow only outside the lower, protruding circle. */
-    for (int y=DESK_BAR; y<b.y+b.h+DESK_START_SHADOW; y++) for (int x=0; x<b.w; x++) {
-        unsigned shadow=circle_coverage(x,y-b.y-DESK_START_SHADOW,b.w);
-        unsigned face=circle_coverage(x,y-b.y,b.w);
-        if (shadow>face) desk_paint_blend(&p,b.x+x,y,1,1,t->drop_shadow,(shadow-face)*9);
-    }
-    for (int y = 0; y < b.h; y++) for (int x = 0; x < b.w; x++) {
-        unsigned covered = circle_coverage(x,y,b.w);
+    uint32_t top = open ? 0x283e5eu : hot ? 0x7c9ec8u : 0x6888b0u;
+    uint32_t bottom = open ? 0x466288u : hot ? 0x385680u : 0x2e486cu;
+    uint32_t line = open ? 0x0a1424u : 0xaac4e4u; unsigned line_alpha = open ? 120u : 110u;
+    for (int y=0; y<b.h; y++) for (int x=0; x<b.w; x++) {
+        unsigned covered=pill_coverage(x,y,b.w,b.h);
         if (!covered) continue;
-        int dx = x * 4 + 2 - radius, dy = y * 4 + 2 - radius * 2 / 3;
-        unsigned distance = (unsigned)(dx * dx + dy * dy) * 255 / (unsigned)rr;
-        if (distance > 255) distance = 255;
-        uint32_t face = open ? desk_mix(light,dark,distance) : desk_mix(dark,light,distance);
-        /* Soft white ellipse over the upper hemisphere, brighter on hover. */
-        int hx=x*2+1-b.w, hy=y*2+1-b.h/2;
-        int ellipse=hx*hx*64+hy*hy*225, limit=b.w*b.w*36;
-        if (y<b.h/2 && ellipse<limit)
-            face=desk_mix(0xffffffu,face,(unsigned)(limit-ellipse)*(hot ? 66 : open ? 18 : 40)/limit);
-        unsigned inner=circle_coverage(x-1,y-1,b.w-2);
-        face=desk_mix(t->outline,face,(covered-inner)*210/covered);
+        uint32_t face=start_grad(top,bottom,y,b.h);
+        if (!open && y<b.h/2) {
+            unsigned gloss=pill_coverage(x-2,y-1,b.w-4,b.h-2);
+            if (gloss) face=desk_mix(0xffffffu,face,46u*gloss/16u);
+        }
+        unsigned inner=pill_coverage(x-1,y-1,b.w-2,b.h-2), core=pill_coverage(x-2,y-2,b.w-4,b.h-4);
+        if (inner>core) face=desk_mix(line,face,line_alpha*(inner-core)/16u);
+        if (covered>inner) face=desk_mix(0x121e30u,face,255u*(covered-inner)/covered);
         desk_paint_blend(&p,b.x+x,b.y+y,1,1,face,covered*255/16);
     }
-    int shift = open ? desk_scale(DESK_START_PRESSED_SHIFT) : 0;
-    int mark_size=desk_scale(SH_START_MARK);
-    int x = b.x + desk_scale(DESK_START_MARK_X) + shift;
-    int y = b.y + desk_scale(DESK_START_MARK_Y) + shift;
+    /* The medallion: a disc of radius 11 at (13, 13), outlined, holding the
+     * approved portrait (deterministic area scaling, circular mask). */
+    int md=2*DESK_START_MEDALLION, mx=b.x+DESK_START_MEDALLION_X-DESK_START_MEDALLION, my=b.y+DESK_START_MEDALLION_Y-DESK_START_MEDALLION;
+    for (int y=0; y<md; y++) for (int x=0; x<md; x++) {
+        unsigned covered=circle_coverage(x,y,md);
+        if (!covered) continue;
+        unsigned inner=circle_coverage(x-1,y-1,md-2);
+        uint32_t face=desk_mix(0x121e30u,0xf0e4c8u,inner<covered ? 255u*(covered-inner)/covered : 0);
+        desk_paint_blend(&p,mx+x,my+y,1,1,face,covered*255/16);
+    }
+    int mark_size=SH_START_MARK;
+    int x = b.x + DESK_START_MARK_X, y = b.y + DESK_START_MARK_Y;
     const uint32_t *mark=desk_shell_icon("ciuki",mark_size);
     if (mark) for (int yy=0; yy<mark_size; yy++) for (int xx=0; xx<mark_size; xx++) {
         uint32_t src=mark[yy*mark_size+xx];
-        /* Mask in the enclosing orb's coordinates: retain the complete
-         * approved dog's silhouette, including ears near the mark corners. */
-        unsigned coverage=circle_coverage(x+xx-b.x,y+yy-b.y,b.w);
+        unsigned coverage=circle_coverage(xx,yy,mark_size);
         desk_paint_blend(&p,x+xx,y+yy,1,1,src,(src>>24)*coverage/16);
+    }
+    /* "Start": rendered once into a mask, its shadow a [1,2,1]x[1,2,1] blur
+     * at (+1, +1), black at alpha 150, then the white text over it. */
+    enum { TW=64, TH=26 };
+    static uint32_t text[TW*TH];
+    memset(text,0,sizeof(text));
+    struct du_canvas tc={text,TW,TH,{0,0,TW,TH}};
+    du_text_font(&tc,desk_theme->font_title,0,0,"Start",0xffffffu);
+    int ink_top=TH, ink_bottom=-1;
+    for (int yy=0; yy<TH; yy++) for (int xx=0; xx<TW; xx++) if (text[yy*TW+xx]&0xff) {
+        if (yy<ink_top) ink_top=yy;
+        if (yy>ink_bottom) ink_bottom=yy;
+    }
+    if (ink_bottom<0) return;
+    int tx=b.x+DESK_START_TEXT_X, ty=b.y+(b.h-(ink_bottom-ink_top+1))/2-ink_top;
+    for (int yy=-1; yy<TH+1; yy++) for (int xx=-1; xx<TW+1; xx++) {
+        unsigned sum=0;
+        for (int ky=-1; ky<=1; ky++) for (int kx=-1; kx<=1; kx++) {
+            int sx=xx+kx, sy=yy+ky;
+            if (sx>=0 && sy>=0 && sx<TW && sy<TH) sum+=(text[sy*TW+sx]&0xffu)*(unsigned)((2-(kx<0?-kx:kx))*(2-(ky<0?-ky:ky)));
+        }
+        unsigned a=sum*150u/(16u*255u);
+        if (a) desk_paint_blend(&p,tx+xx+1,ty+yy+1,1,1,0,a);
+    }
+    for (int yy=0; yy<TH; yy++) for (int xx=0; xx<TW; xx++) {
+        unsigned a=text[yy*TW+xx]&0xffu;
+        if (a) desk_paint_blend(&p,tx+xx,ty+yy,1,1,0xffffffu,a);
     }
 }
 void desk_shell_bar(struct desktop *d,struct desk_box clip)
@@ -4226,7 +4273,6 @@ void desk_shell_topbar(struct desktop *d, struct desk_box clip)
     if (!desk_intersect(bar,clip,&b)) return;
     bind_shell(d);
     struct du_canvas c = canvas(d,b);
-    draw_start_well(d,&c);
     draw_tray(d,&c);
 }
 void desk_shell_start(struct desktop *d, struct desk_box clip)
@@ -6511,7 +6557,12 @@ int desk_shell_key(struct desktop *d, int code, int value)
         if (value == 1) { if (!d->sh.logo_keys) d->sh.logo_down = 1; d->sh.logo_keys |= bit; }
         else if (value == 0) {
             d->sh.logo_keys &= ~bit;
-            if (!d->sh.logo_keys && d->sh.logo_down) { d->sh.logo_down = 0; toggle_start(d); }
+            if (!d->sh.logo_keys && d->sh.logo_down) {
+                d->sh.logo_down = 0; toggle_start(d);
+                /* Windows 98 Keyboard Guide: after the Windows logo key, Esc
+                 * closes the Start menu; only Ctrl+Esc, Esc focuses Start. */
+                if (d->sh.levels) d->sh.start_keyboard = 0;
+            }
         }
         return 1;
     }
@@ -6643,6 +6694,21 @@ int desk_shell_key(struct desktop *d, int code, int value)
         if (!value && d->sh.alt_used && (code == DU_KEY_TAB || code == DU_KEY_F4 || code==DU_KEY_SPACE || code==DU_KEY_ESC || code==0x40 || code==0x32 || code==0x1f)) return 1;
     }
     if (!value && (code == DU_KEY_TAB || code == DU_KEY_F4 || code==DU_KEY_SPACE || code==DU_KEY_ESC || code==0x40 || code==0x32 || code==0x1f) && d->sh.alt_used) return 1;
+    /* fx-t31-ui (owner request): Ctrl+Shift+Esc opens Task Manager (Tasks),
+     * or brings it to the front, wherever the focus is (the Windows NT/2000
+     * shortcut; Windows 98's Close Program list stays on Ctrl+Alt+Del). A
+     * DOS window whose PIF keeps Ctrl+Esc keeps this chord too. */
+    if ((d->sh.modifiers & (DU_CTRL|DU_SHIFT)) == (DU_CTRL|DU_SHIFT) && code == DU_KEY_ESC &&
+        !dos_key_passes(d,CIUKI_DOSVM_KEY_CTRL_ESC)) {
+        if (value == 1) {
+            if (d->sh.levels) desk_menu_close(d);
+            int tasks=-1;
+            for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].taskman) tasks=i;
+            if (tasks>=0) { if (d->clients[tasks].minimized) desk_minimize(d,tasks); else desk_focus(d,tasks); }
+            else launch_named(d,"tasks",NULL);
+        }
+        return 1;
+    }
     if ((d->sh.modifiers & DU_CTRL) && code == DU_KEY_ESC && !dos_key_passes(d,CIUKI_DOSVM_KEY_CTRL_ESC)) { if (value == 1) toggle_start(d); return 1; }
     /* G15: F1 with no window focused (the desktop) opens its Help topic; a focused program gets the key. */
     if (code == DU_KEY_F1 && !(d->sh.modifiers & (DU_CTRL | DU_ALT | DU_SHIFT)) && d->focus < 0 && !d->sh.levels && !d->session.state) {

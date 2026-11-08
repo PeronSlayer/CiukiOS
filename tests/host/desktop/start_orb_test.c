@@ -1,4 +1,8 @@
-/* Production orb geometry, layering and incremental damage. SPDX-License-Identifier: MIT */
+/* Production Start button geometry, layering and incremental damage.
+ * fx-t31-ui: the owner-approved C2 pill (86x26 at 3,3 inside the 32 px bar)
+ * replaced the protruding round orb; the medallion (portrait) and the
+ * "Start" text must stay pixel-identical in position across normal, hover
+ * and pressed (owner requirement). SPDX-License-Identifier: MIT */
 #include "fake.h"
 #include "../../../apps/libdeskui/deskui.h"
 #include <assert.h>
@@ -48,6 +52,32 @@ static void click(void)
     struct ciuki_input_event e={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1};
     desk_input(&d,&e); e.value=0; desk_input(&d,&e);
 }
+/* fx-t31-ui: the medallion interior (radius 9 around its centre) and the
+ * fully opaque white text pixels, per state; all states must agree. */
+static uint32_t medallion[4][22*22];
+static unsigned char text_mask[4][62*26];
+static unsigned captured;
+static void state_capture(unsigned k, struct desk_box b)
+{
+    full();
+    for (int y=0;y<22;y++) for (int x=0;x<22;x++) {
+        int dx=2*(x+2)+1-2*DESK_START_MEDALLION_X, dy=2*(y+2)+1-2*DESK_START_MEDALLION_Y;
+        medallion[k][y*22+x]=dx*dx+dy*dy<=4*81 ? d.pixels[(b.y+2+y)*d.width+b.x+2+x] : 0;
+    }
+    for (int y=0;y<26;y++) for (int x=0;x<62;x++)
+        text_mask[k][y*62+x]=(d.pixels[(b.y+y)*d.width+b.x+DESK_START_TEXT_X-2+x]&0xffffffu)==0xffffffu;
+    if (k+1>captured) captured=k+1;
+}
+static void states_aligned(void)
+{
+    unsigned ink=0;
+    for (unsigned i=0;i<62*26;i++) ink+=text_mask[0][i];
+    assert(ink>40);   /* the text is there */
+    for (unsigned k=1;k<captured;k++) {
+        assert(!memcmp(medallion[k],medallion[0],sizeof(medallion[0])));
+        assert(!memcmp(text_mask[k],text_mask[0],sizeof(text_mask[0])));
+    }
+}
 static void window(void)
 {
     struct desk_client *c=&d.clients[0];
@@ -65,25 +95,27 @@ static void window(void)
 static void exercise(const char *directory)
 {
     struct desk_box b=desk_start_button(&d), shadow=desk_start_bounds(&d);
-    assert(b.x==6 && b.y==0 && b.w==38 && b.h==38 && shadow.h==39);
-    int cx=b.x+b.w/2, cy=b.y+b.h/2, py=b.y+b.h-4;
-    /* Entire circle, including both sides of the bar boundary; corners pass through. */
-    assert(desk_start_contains(&d,cx,0) && desk_start_contains(&d,cx,b.h-1));
-    assert(desk_start_contains(&d,6,cy) && desk_start_contains(&d,b.x+b.w-1,cy));
-    assert(!desk_start_contains(&d,6,0) && !desk_start_contains(&d,6,b.h-1));
-    assert(!desk_start_contains(&d,cx,b.h) && !desk_start_contains(&d,b.x+b.w,cy));
-    assert(desk_shell_chrome_intersects(&d,(struct desk_box){20,b.h,1,1}));
-    assert(!desk_shell_chrome_intersects(&d,(struct desk_box){b.x+b.w+1,b.h,1,1}));
-    full(); d.damage.count=0; frame(directory,"idle");
-    point(cx,py); assert(d.sh.start_hot); parity(); frame(directory,"hover");
-    click(); assert(d.menu_open && d.sh.levels==1); parity(); frame(directory,"pressed");
-    assert(desk_menu_box(&d).x==b.x && desk_menu_box(&d).y==b.y+b.h+DESK_START_SHADOW);
-    /* Click the protrusion again; the overlaid menu must not steal it. */
+    assert(b.x==3 && b.y==3 && b.w==86 && b.h==26 && shadow.h==26 && b.y+b.h<=DESK_BAR);
+    int cx=b.x+b.w/2, cy=b.y+b.h/2, py=cy;
+    /* The pill: rounded ends, square-cut corners pass through. */
+    assert(desk_start_contains(&d,cx,b.y) && desk_start_contains(&d,cx,b.y+b.h-1));
+    assert(desk_start_contains(&d,b.x,cy) && desk_start_contains(&d,b.x+b.w-1,cy));
+    assert(!desk_start_contains(&d,b.x,b.y) && !desk_start_contains(&d,b.x+b.w-1,b.y+b.h-1));
+    assert(!desk_start_contains(&d,cx,b.y+b.h) && !desk_start_contains(&d,b.x+b.w,cy));
+    assert(desk_shell_chrome_intersects(&d,(struct desk_box){cx,cy,1,1}));
+    assert(!desk_shell_chrome_intersects(&d,(struct desk_box){b.x+b.w+1,DESK_BAR,1,1}));
+    full(); d.damage.count=0; frame(directory,"idle"); state_capture(0,b);
+    point(cx,py); assert(d.sh.start_hot); parity(); frame(directory,"hover"); state_capture(1,b);
+    click(); assert(d.menu_open && d.sh.levels==1); parity(); frame(directory,"pressed"); state_capture(2,b);
+    states_aligned();
+    assert(desk_menu_box(&d).x==b.x && desk_menu_box(&d).y==DESK_BAR);
+    /* Click the button again; the overlaid menu must not steal it. */
     click(); assert(!d.menu_open); parity();
     point(100,80); parity();
     /* Keyboard activation and dismissal preserve their existing contract. */
     assert(desk_shell_key(&d,0x15b,1));
     assert(desk_shell_key(&d,0x15b,0)); assert(d.menu_open); parity();
+    state_capture(3,b); states_aligned();   /* the Windows key shows the same pressed state */
     assert(desk_shell_key(&d,DU_KEY_ESC,1)); assert(!d.menu_open); parity();
     desk_menu_open(&d,SH_MENU_DESKTOP,100,100); parity();
     point(cx,py); parity(); click();
@@ -91,7 +123,6 @@ static void exercise(const char *directory)
     click(); assert(!d.menu_open); parity(); point(100,80); parity();
     window(); parity(); frame(directory,"maximized");
     assert(desk_hit(&d,cx,py)==-1 && desk_title_code(&d,cx,py)==0);
-    assert(desk_hit(&d,6,b.h-1)==0);  /* bounding-box corner belongs to the window */
     uint32_t orb=d.pixels[py*d.width+cx];
     desk_composite(&d,(struct desk_box){20,DESK_BAR,16,13});
     assert(d.pixels[py*d.width+cx]==orb);
@@ -115,7 +146,7 @@ static void exercise(const char *directory)
     d.sh.notification.slide=0;
     desk_damage_add(&d.damage,desk_shell_notification_bounds(&d),d.width,d.height);
     struct desk_box overlap;
-    assert(desk_intersect(desk_shell_notification_bounds(&d),b,&overlap));
+    (void)desk_intersect(desk_shell_notification_bounds(&d),b,&overlap);   /* fx-t31-ui: the pill no longer reaches below the bar */
     parity();
     assert(d.pixels[py*d.width+cx]==orb);
     point(cx,py); parity(); click();
@@ -144,6 +175,6 @@ int main(int argc, char **argv)
         assert(guarded[0]==0xfeedface && guarded[(size_t)d.width*d.height+1]==0xfeedface);
         free(d.sh.background); free(d.sh.wall); desk_image_free(&d.sh.image); free(guarded);
     }
-    puts("PASS orb: circle/protrusion hits, menu/keyboard, maximization, shadow damage, copy exclusions, notification overlap");
+    puts("PASS Start button C2: pill hits inside the bar, medallion and text aligned in normal/hover/pressed (mouse and Windows key), menu/keyboard, maximization, copy exclusions, notification overlap");
     return 0;
 }

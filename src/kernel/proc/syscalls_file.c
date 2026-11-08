@@ -416,7 +416,7 @@ static int file_dispatch(struct process *p, struct trap_frame *tf)
             return e ? e : copy_to_user(tf->edx,&q,sizeof(q));
         }
         /* sec-k04 device dispatch: merge this block together. */
-        if (tf->ecx==INPUT_POINTER_GET || tf->ecx==INPUT_POINTER_SET ||
+        if (tf->ecx==INPUT_POINTER_GET || tf->ecx==INPUT_POINTER_SET || tf->ecx==INPUT_POINTER_TRACK ||
             tf->ecx==INPUT_TOUCHPAD_GET || tf->ecx==INPUT_TOUCHPAD_SET || tf->ecx==INPUT_KEYBOARD_SET || tf->ecx==INPUT_HID_GET_CAPS || tf->ecx==INPUT_HID_GET_STATE ||
             tf->ecx==INPUT_HID_CALIBRATE || tf->ecx==INPUT_JOY_CONTROL || tf->ecx==INPUT_FORCE_CONTROL) {
             if (tf->edi || tf->ebp) return -EINVAL;

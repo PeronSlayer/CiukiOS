@@ -731,6 +731,32 @@ static int row_band(int32_t y, uint32_t height, uint32_t first, uint32_t end)
     return -1;
 }
 
+extern bool pointer_track_position(uint32_t, int32_t *, int32_t *) __attribute__((weak));
+/* fx-t31-ui: the motion-time pointer move (drivers/pointer_track.c), the
+ * accel CURSOR_MOVE path without a request: same presenter lock, liveness,
+ * generation and engine checks; a busy presenter or batch skips the move
+ * (the desktop's next frame or the next motion moves it). */
+int fbdev_cursor_track(uint32_t generation, int32_t x, int32_t y)
+{
+    if (!initialized || !device.present) return -ENODEV;
+    if (changing) return -EBUSY;
+    kmutex_lock(&presenter);
+    int err = -ENODEV;
+    struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
+    if (!live()) goto done;
+    if (accel_inflight || accel_initializing) { err = -EBUSY; goto done; }
+    if (generation != device.generation) { err = -EAGAIN; goto done; }
+    if (!acceleration || policy_software_cursor() || !(acceleration->capabilities(acceleration->ctx)&2u)) {
+        err = -EOPNOTSUPP; goto done;
+    }
+    if (!present_begin(&device,&busy)) { err = -EBUSY; goto done; }
+    err = acceleration->cursor_move(acceleration->ctx,x,y);
+    (void)present_end(&device,&busy,false);
+done:
+    presenter_unlock();
+    return err;
+}
+
 int fbdev_accel_request(const struct ciuki_accel_request *q)
 {
     if (!q || q->size != sizeof(*q) || (q->operation > CIUKI_ACCEL_OFFSCREEN && q->operation!=CIUKI_ACCEL_CACHE_EPOCH) ||
@@ -830,8 +856,14 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
         err=acceleration->cursor_show(acceleration->ctx,false);
         if (!err) err=acceleration->cursor_set(acceleration->ctx,&cursor);
         if (!err) batch_cursor_shape=true;
-    } else if (q->operation == CIUKI_ACCEL_CURSOR_MOVE)
-        err=acceleration->cursor_move(acceleration->ctx,q->rect.dst_x,q->rect.dst_y);
+    } else if (q->operation == CIUKI_ACCEL_CURSOR_MOVE) {
+        /* fx-t31-ui: while the motion-time tracker is armed it owns the
+         * position: the desktop's frame may lag the motion it has not read
+         * yet, and must not pull the pointer back to an older place. */
+        int32_t x=q->rect.dst_x, y=q->rect.dst_y;
+        if (pointer_track_position) (void)pointer_track_position(device.generation,&x,&y);
+        err=acceleration->cursor_move(acceleration->ctx,x,y);
+    }
     else err=acceleration->cursor_show(acceleration->ctx,q->colour!=0);
     (void)present_end(&device,&busy,false);
 done:

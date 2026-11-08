@@ -6400,6 +6400,23 @@ struct ciuki_pointer_position {
     int32_t y;
 };
 
+/* fx-t31-ui: the desktop's pointer state for the kernel's motion-time
+ * hardware pointer. x/y include every input event up to `sequence`; the
+ * kernel applies later relative motion with the same speed (numerator over
+ * 8, remainders rx/ry), screen and clip clamps and moves the hardware
+ * cursor to x-hot_x, y-hot_y at once. Flag 1 arms, flag 2 clips. Generation,
+ * screen, hotspot (0..63), speed (1..64), remainder (|r|<8) and clip bounds
+ * are checked; a disarmed publication stops the kernel's moves. */
+#define INPUT_POINTER_TRACK 0x490Au
+#define CIUKI_POINTER_TRACK_ARMED 1u
+#define CIUKI_POINTER_TRACK_CLIP 2u
+struct ciuki_pointer_track {
+    uint32_t size, generation, flags, sequence;
+    int32_t x, y, rx, ry, hot_x, hot_y;
+    uint32_t speed;
+    int32_t clip_x, clip_y, clip_w, clip_h;
+};
+
 struct ciuki_touchpad_settings {
     uint32_t version;
     uint32_t size;

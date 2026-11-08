@@ -26,11 +26,13 @@ class StartOrbTests(unittest.TestCase):
         converter = load("orb_geometry", ROOT / "apps/desktop/convert_portrait.py")
         converter.check_geometry()
         geometry = json.loads(converter.geometry_files()["start-orb.json"])
-        self.assertEqual(geometry["orb_box"], [6, 0, 38, 38])
+        self.assertEqual(geometry["button_box"], [3, 3, 86, 26])   # fx-t31-ui: C2 pill
         self.assertEqual(geometry["bar_height"], 32)
-        self.assertEqual(geometry["well_diameter"], 42)
-        self.assertEqual(geometry["shadow"], 1)
-        self.assertEqual(geometry["portrait"], {"size": 24, "offset": [7, 7], "pressed_shift": 1})
+        self.assertEqual(geometry["radius"], 13)
+        self.assertEqual(geometry["shadow"], 0)
+        self.assertEqual(geometry["medallion"], {"centre": [13, 13], "radius": 11})
+        self.assertEqual(geometry["portrait"], {"size": 18, "offset": [4, 4], "pressed_shift": 0})
+        self.assertEqual(geometry["text_x"], 29)
 
     def test_render_hits_layering_damage_and_goldens(self):
         desktop = load("orb_desktop", ROOT / "tests/host/desktop/test_desktop.py")

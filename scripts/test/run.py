@@ -954,7 +954,9 @@ def desktop_portrait_region(shift=0, root=ROOT):
 
 
 def desktop_portrait_model(root=ROOT):
-    """Opaque source cells stay exact; transparent edges blend with the sphere."""
+    """Opaque source cells stay exact; transparent edges blend with the sphere.
+    fx-t31-ui: only cells wholly inside the medallion's circular mask (the
+    portrait's inscribed circle) are exact."""
     import importlib.util
     spec = importlib.util.spec_from_file_location('screen_portrait',root/'apps/desktop/convert_portrait.py')
     converter = importlib.util.module_from_spec(spec);spec.loader.exec_module(converter)
@@ -966,6 +968,7 @@ def desktop_portrait_model(root=ROOT):
             block = [portrait[(yy*256+xx)*4:(yy*256+xx)*4+3]
                      for yy in range(y*256//size,(y+1)*256//size) for xx in range(x*256//size,(x+1)*256//size)]
             if any(b == bytes((0x64,0x55,0x37)) for b in block):continue
+            if any((2*cx-size)**2+(2*cy-size)**2 > size*size for cx in (x,x+1) for cy in (y,y+1)):continue
             cells.append((x,y,bytes(sum(b[k] for b in block)//len(block) for k in range(3))[::-1]))
     if len(cells) <= 100:raise EvidenceError('portrait mark model has too few covered cells')
     return converter, cells
@@ -1195,13 +1198,22 @@ def bar_surface_rows(base, rows):
 DESK_TOP_BAR_SURFACE = bar_surface_rows(DESK_TOP_BAR, DESK_BAR_ROWS)
 DESK_TASKBAR_SURFACE = bar_surface_rows(DESK_TASKBAR, DESK_BAR_ROWS)
 DESK_START_BOX = tuple(desktop_orb_geometry()['orb_box'])
-DESK_START_BUTTON = (0xf0c27a, 0xd6ae6c)  # menu closed / open
-# Blue's face is visibly shaded; its base colours alone cover too
-# little of draw_start's gradient. Samples span that face without widening
-# the per-channel tolerance or reducing the required occupied fraction.
-DESK_START_GRADIENT = (0xf7dfb9, 0xefd8b3, 0xe7d1ae, 0xdfcaa8, 0xd7c3a2,
-                       0xcfbc9d, 0xc7b597, 0xbfae91, 0xb7a78b, 0xafa086,
-                       0xa79980, 0x9f927a, 0x978b75, 0x8f846f, 0x877d69, 0x7f7664)
+def start_button_rows():
+    """fx-t31-ui: the C2 pill's face rows (apps/desktop/shell.c draw_start):
+    normal, hover and pressed vertical gradients over its 26 rows, with the
+    white gloss (alpha 46) on the upper half of normal and hover."""
+    h = DESK_START_BOX[3]; out = []
+    for top, bottom, gloss in ((0x6888b0, 0x2e486c, True), (0x7c9ec8, 0x385680, True), (0x283e5e, 0x466288, False)):
+        for y in range(h):
+            face = desk_mix(bottom, top, y*255//(h-1))
+            out.append(face)
+            if gloss and y < h//2: out.append(desk_mix(0xffffff, face, 46))
+    return tuple(out)
+
+
+# Representative mid-row faces, menu closed / open.
+DESK_START_BUTTON = (desk_mix(0x2e486c, 0x6888b0, 127), desk_mix(0x466288, 0x283e5e, 127))
+DESK_START_GRADIENT = start_button_rows()
 DESK_BACKGROUND = 0x2b4a63
 CONSOLE_COLOURS = (0x10243c, 0xe8e8e8, 0x800000)  # console bg, fg, panic bg
 SCREEN_TOLERANCE = 8  # per channel: also accepts a 16-bpp (565) framebuffer

@@ -5,12 +5,17 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
-/* f0-56: three boot logs of 2.75 MiB (8.25 MiB, >= the 8 MiB the T23 trial
- * needs) share the budget, including cluster rounding. Before f0-56 each was
+/* f0-56: three boot logs (this boot, BOOT1 and BOOT2, the two previous
+ * boots) share the budget, including cluster rounding. Before f0-56 each was
  * 320 KiB (960 KiB in all), which held ~1,975 of the 13,588 lines of a 12
- * minute boot. */
-#define BOOTLOG_BUDGET (9u * 1024u * 1024u)
-#define BOOTLOG_LIMIT (2816u * 1024u)
+ * minute boot. fx-t31-ui: 2.75 MiB each wrapped the runtime ring of a 37
+ * minute T23 trial (img31c 3ad8ec67, `rotations=1`): only the 128 KiB prefix
+ * and the last 190 s survived, the Quake III setup and Half-Life evidence
+ * between 131 s and 2050 s was overwritten (about 1.4 KB/s of records). Each
+ * log is now 5.5 MiB, a ring of about an hour at that rate (16.5 MiB in all,
+ * within a 17 MiB budget). */
+#define BOOTLOG_BUDGET (17u * 1024u * 1024u)
+#define BOOTLOG_LIMIT (5632u * 1024u)
 #define BOOTLOG_PROTECTED (128u * 1024u)
 #define BOOTLOG_RING (BOOTLOG_LIMIT - BOOTLOG_PROTECTED)
 #define BOOTLOG_RAM 65536u
@@ -25,9 +30,13 @@
 /* Periodic statistics: at most LINES per window overall and KIND_LINES per
  * kind (e.g. "cpu/task"); the rest is summarized by one line per window. The
  * last STATISTIC_RESERVE free RAM slots are kept for protected records. */
+/* fx-t31-ui: a stall dump prints one `[cpu] task=` line per task (about 70
+ * on a trial desktop); 8 per kind kept 8 and dropped the rest (img31c:
+ * budget_dropped_lines=2084 in 32 windows, kinds=cpu/task). A full dump now
+ * fits one window; recurring floods are still bounded per window. */
 #define BOOTLOG_BUDGET_WINDOW_MS 2000u
-#define BOOTLOG_BUDGET_LINES 40u
-#define BOOTLOG_BUDGET_KIND_LINES 8u
+#define BOOTLOG_BUDGET_LINES 160u
+#define BOOTLOG_BUDGET_KIND_LINES 80u
 #define BOOTLOG_STATISTIC_RESERVE 32u
 #define BOOTLOG_PATH "C:/SYSTEM/LOGS/BOOT.LOG"
 #define BOOTLOG_PREVIOUS "C:/SYSTEM/LOGS/BOOT1.LOG"

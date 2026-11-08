@@ -413,6 +413,54 @@ static void windows_keys(void)
     clean();
 }
 
+/* ---- fx-t31-ui: an activation closes the Start menu (WM_CANCELMODE) ----- */
+static void start_menu_activation(void)
+{
+    setup(); int a=window_new(42,"files");
+    desk_focus(&d,a);
+    /* T23 img31c: the Quake III setup's window appeared under an open Start
+     * menu; closing the menu later gave the focus back to Files. */
+    tap(KEY_WIN); assert(d.menu_open && d.sh.levels && d.focus<0 && d.menu_focus==a);
+    int b=window_new(43,"setup");
+    assert(!d.menu_open && !d.sh.levels && d.focus==b);
+    frame_matches("a new window closes the Start menu");
+    tap(DU_KEY_ESC); assert(d.focus==b && !d.menu_open);
+    /* Ctrl+Esc opens it; another program's activation closes it and keeps
+     * that program active */
+    with(DU_KEY_LCTRL,DU_KEY_ESC); assert(d.menu_open && d.focus<0 && d.menu_focus==b);
+    desk_focus(&d,a); assert(!d.menu_open && !d.sh.levels && d.focus==a);
+    frame_matches("an activation closes the Start menu");
+    /* a window menu closes when another window is activated, not when its
+     * own window is activated again */
+    struct desk_box f=d.clients[a].frame;
+    right(f.x+f.w/2,f.y+4); assert(d.sh.levels && d.sh.menus[0].kind==SH_MENU_TASK && d.focus==a);
+    desk_focus(&d,a); assert(d.sh.levels);
+    desk_focus(&d,b); assert(!d.sh.levels && d.focus==b);
+    /* Windows key and Ctrl+Esc toggle; Home is a navigation key (Windows 98
+     * keyboard shortcuts), never a Start-menu key */
+    tap(KEY_WIN); assert(d.menu_open); tap(KEY_WIN); assert(!d.menu_open && d.focus==b);
+    /* Windows 98 Keyboard Guide: Windows key then Esc closes the menu (no
+     * Start-button focus); Ctrl+Esc then Esc focuses the Start button */
+    tap(KEY_WIN); tap(DU_KEY_ESC); assert(!d.menu_open && !d.sh.taskbar_key);
+    desk_focus(&d,b); assert(d.focus==b);
+    tap(DU_KEY_HOME); assert(!d.menu_open && !d.sh.levels && key_messages(b,DU_KEY_HOME)==2);
+    with(DU_KEY_LCTRL,DU_KEY_ESC); assert(d.menu_open); with(DU_KEY_LCTRL,DU_KEY_ESC); assert(!d.menu_open && d.focus==b);
+    /* fx-t31-ui (owner): Win down, R, Win up opens Run and never toggles the
+     * Start menu (a chord is not a tap) */
+    key(KEY_WIN,1); tap(0x13); assert(!d.menu_open); key(KEY_WIN,0);
+    assert(!d.menu_open && !d.sh.levels && d.focus>=0 && d.clients[d.focus].internal==DESK_INTERNAL_RUN);
+    unsigned r_keys=key_messages(b,0x13); desk_request_close(&d,d.focus); assert(key_messages(b,0x13)==r_keys);
+    /* Ctrl+Shift+Esc starts Tasks, never the Start menu, whatever has the focus */
+    desk_focus(&d,b); unsigned started=launch_count, escapes=key_messages(b,DU_KEY_ESC);
+    key(DU_KEY_LCTRL,1); key(DU_KEY_LSHIFT,1); tap(DU_KEY_ESC); key(DU_KEY_LSHIFT,0); key(DU_KEY_LCTRL,0);
+    assert(launch_count==started+1 && !strcmp(launched,"tasks") && !d.menu_open && key_messages(b,DU_KEY_ESC)==escapes);
+    /* with Tasks running it comes to the front instead of a second copy */
+    int t=window_new(44,"tasks"); d.clients[t].taskman=1; desk_focus(&d,b);
+    key(DU_KEY_LCTRL,1); key(DU_KEY_LSHIFT,1); tap(DU_KEY_ESC); key(DU_KEY_LSHIFT,0); key(DU_KEY_LCTRL,0);
+    assert(launch_count==started+1 && d.focus==t && !d.menu_open);
+    clean();
+}
+
 /* ---- KB-12/KB-13: Win+Tab and the taskbar's keyboard focus --------------- */
 static void taskbar_focus(void)
 {
@@ -712,8 +760,8 @@ int main(void)
 {
     topmost_bands();
     g20_all();
-    cascade(); tile(); exclusions(); minimize_all(); taskbar_menu(); mnemonics(); windows_keys(); taskbar_focus();
+    cascade(); tile(); exclusions(); minimize_all(); taskbar_menu(); mnemonics(); windows_keys(); start_menu_activation(); taskbar_focus();
     alt_keys(); context_keys(); caption_icon(); v3_zoom_limits();
-    printf("PASS G4 taskbar: cascade and tile geometry, exclusions, undo, minimize all and Show Desktop, taskbar menu, access keys, Windows-key shortcuts, taskbar keyboard focus, Alt shortcuts, context-menu keys, caption icon, Win32 maximised state and track limits; %u frames equal to a full redraw\n",checked);
+    printf("PASS G4 taskbar: cascade and tile geometry, exclusions, undo, minimize all and Show Desktop, taskbar menu, access keys, Windows-key shortcuts, Start menu closed by an activation, taskbar keyboard focus, Alt shortcuts, context-menu keys, caption icon, Win32 maximised state and track limits; %u frames equal to a full redraw\n",checked);
     return 0;
 }
