@@ -7588,6 +7588,10 @@ informational). PRESENT: exact existing lease token, owned linear resource,
 dimensions/pitch, completed fence; no user payload or framebuffer mapping.
 D24S8 canonical words: increasing Z in bits 23:0, S in bits 31:24.
 Vertex/clear Z is 0..65535 for D16, 0..16777215 for D24S8.
+caps.polygon_offset: the polygon-offset unit of the D24S8 target in
+24-bit steps, the smallest depth difference the device resolves near
+the camera (OpenGL 1.1 4.1.4 "r"); 0 or 1 means one step. The Savage
+stores 16 significant bits of the Z it is sent and reports 256.
 Other actions require the queried generation. result=1 means success;
 error is positive native errno. No backend packets or VRAM addresses.
 
