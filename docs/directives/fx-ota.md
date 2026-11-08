@@ -1,4 +1,4 @@
-# fx-ota: network logs, CiukiOS update packages with rollback, LAN debug service
+# fx-ota: network logs, CiukiOS update packages with rollback, SSH server
 
 - **Written:** 2026-11-08 23:55 by the lead.
 - **Owner decision (2026-11-08 23:53):** implement it now and deliver the next hardware image with the whole system working, so trials no longer need the disk to be removed and rewritten after the first install.
@@ -18,9 +18,11 @@
    - CiukiOS side: an update client (administrator only; Control Panel or a CiukiOS Update program, plus an unattended mode for the debug service) downloads, verifies signature and hashes, stages into a pending area on the system volume, and applies at the next boot before any system file is opened (loader/early kernel, like WININIT.INI pending operations), C2-ordered and power-cut safe; the previous version of every replaced file is kept as a rollback set.
    - Loader: a boot menu entry "previous CiukiOS version" (and automatic fallback when the new version fails to reach the desktop N times, like Last Known Good), restoring the rollback set.
    - The boot log prints `[update] identity=... base=... applied=... rollback=...`.
-3. **`debug`** — LAN debug service for the lead.
-   - Off by default; enabled only by a loader boot option ("CiukiOS with network debugging") or the trial settings file; listens only on the LAN interface; authentication by a shared secret with challenge-response (HMAC-SHA-256), no plaintext secrets; administrator authority, every command logged.
-   - Commands: identity/status, fetch logs (BOOT*.LOG, system logs, crash records), list/stat files under the system volume, push and stage an update package (then the update lane applies it), reboot / shut down, run a named diagnostic (bounded list).
-   - Host client `scripts/ciuki_remote.py` on the development PC.
+3. **`ssh`** — SSH server for the owner and the lead (owner request 2026-11-08 23:54; replaces the custom debug protocol).
+   - Port an existing open-source SSH server (Dropbear is the expected choice: small, MIT, used on embedded systems; confirm against alternatives) to CiukiOS on the POSIX subset and lwIP sockets, with the server's own crypto (no new external dependencies beyond what the port vendors), host keys generated on first boot and stored on the system volume.
+   - Authentication: public keys (authorized_keys per CiukiOS user, the owner's key installed by the trial configuration) and the CiukiOS account password as fallback; no root login without the administrator role; every session and command logged in the system log.
+   - Shell: an interactive CiukiOS command shell over a pseudo-terminal (implement the pty/console plumbing the port needs), plus `scp`/`sftp` for file transfer; built-in commands for the lead: `ciuki-status` (image SHA-256, installed identity, uptime), `ciuki-logs` (BOOT*.LOG and system logs), `ciuki-update <package>` (calls the update lane's unattended staging entry point), `reboot`, `shutdown`.
+   - Off by default on release images; enabled by a loader boot option ("CiukiOS with network access for development") or the trial settings file; listens only on the LAN interface (RFC 1918 peers), port 22.
+   - Host side: documented `ssh`/`scp` usage in `docs/build-and-run.md` and a key-provisioning helper (`scripts/ciuki_ssh_setup.py`) that writes the owner's public key into the trial configuration.
 
 Every lane: host tests that fail on the old code; QEMU is run by the lead (network in QEMU user-mode/tap for the end-to-end check). The lead integrates the three lanes into one image and runs an end-to-end QEMU test: boot, logs arrive on the host, an update package built from a one-line change is pushed, applied at reboot, the identity changes, and the loader rollback restores the previous identity.
