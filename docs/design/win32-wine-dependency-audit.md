@@ -308,7 +308,6 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | `0016-wininet-no-tls.patch` | `5b23e05c89226401` |
 | `0017-comdlg32-mru-multiselect.patch` | `d66d725f5f7e4bb6` |
 | `0018-directplay-lobby-messages.patch` | `7697e6f3262c7dcd` |
-| `0023-comdlg32-fd31-folder-tree.patch` | `74d0f5ccd0b4365d` |
 
 `0006-shell32-icon-trim.json` (resource filter): 430 icon images (1,776,519 bytes) in, 235 (357,298 bytes) out.
 

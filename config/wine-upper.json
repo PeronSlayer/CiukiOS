@@ -29690,8 +29690,7 @@
       "0015-directplay-lobby-lifetime.patch": "28699775c3b60229d60d046dcedad1136675c325f0fc9a9a9bf4fcda6ad218c8",
       "0016-wininet-no-tls.patch": "5b23e05c89226401e3877b34dead46cb256669502e5a21a26f5215b65ad85ebb",
       "0017-comdlg32-mru-multiselect.patch": "d66d725f5f7e4bb604b968ac894fb8237dd1184884f7e2ad64b8ed6ed382ea2d",
-      "0018-directplay-lobby-messages.patch": "7697e6f3262c7dcdf6bb3801e0842ee0bde5dba7d32763bb81598f830e21a534",
-      "0023-comdlg32-fd31-folder-tree.patch": "74d0f5ccd0b4365de797d911c356a6a00d0ba6538551550ebbd3236c4c53d59f"
+      "0018-directplay-lobby-messages.patch": "7697e6f3262c7dcdf6bb3801e0842ee0bde5dba7d32763bb81598f830e21a534"
     },
     "strip": "llvm-objcopy --strip-all"
   },

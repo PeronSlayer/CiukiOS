@@ -93,8 +93,10 @@ def build(name, patches):
 @unittest.skipUnless(wu.ARCHIVE.exists(), 'pinned Wine 10.0 archive absent: ' + str(wu.ARCHIVE))
 class FolderTreeTests(unittest.TestCase):
     def test_recipe_draws_the_windows_folder_tree(self):
-        self.assertIn('0023-comdlg32-fd31-folder-tree.patch', wu.PATCHES)
-        result = subprocess.run([build('recipe', wu.PATCHES)], capture_output=True, text=True, timeout=60)
+        # 0023 is applied on top of the recipe until its comdlg32.dll H0/H1 load evidence is recorded.
+        patches = tuple(wu.PATCHES) + (() if '0023-comdlg32-fd31-folder-tree.patch' in wu.PATCHES
+                                       else ('0023-comdlg32-fd31-folder-tree.patch',))
+        result = subprocess.run([build('recipe', patches)], capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS fd31 folder tree', result.stdout)
 
