@@ -851,6 +851,7 @@ class DesktopTests(unittest.TestCase):
                                         "/Programs/diskmaint",  # fx-bc: unattended Maintenance Wizard worker.
                                         "/Programs/briefcase",
                                         "/Programs/quickview",  # FM-32: opened from a file's Quick View command, hidden from the menus.
+                                        "/Programs/netshare",  # fx-bc-nw1/nw2: Network Neighborhood and Sharing (catalog.h).
                                         "/system/assets/ciuki-portrait.xrgb",
                                         *licenses, "/system/fonts/LICENSES.TXT",
                                         *image.font_payloads()[0],
