@@ -132,6 +132,53 @@ these words until their cause is known.
   1/W or divide. The host cannot settle the perspective arithmetic of the
   chip.
 
+**Lead decision (after b460443b3): a sample-position allowance in pixel
+space.** The owner needs Quake III on hardware in this image, and the
+img31c data shows the chip drawing correctly apart from a sub-pixel
+sample-position deviation (0.4 and 0.7 px, consistent with per-span
+perspective correction; stage 1's y-only coordinate exact). OpenGL 1.1
+§3.5 (rasterization) and §3.8 (texturing) leave the precision of
+rasterization and texture-coordinate interpolation implementation-
+dependent and require no exact per-pixel perspective division. The gate
+therefore accepts a sample-position deviation of up to
+`PRECISION_POSITION_PX` = 1 pixel along one screen axis: when the tight
+check fails, `precision_pixel_controlled` moves both stages' coordinates
+by their per-pixel slope (`step_uv`, the same neighbour difference the LOD
+footprint uses) times δ ∈ [−1, 1] px along x and then along y, with moved
+points at most 1/64 texel apart (`PRECISION_POSITION_REACH`, the reach of
+the fit's grid witnesses; at most 1024 per side), and runs the unchanged
+tight oracle at the moved point (one-level colour allowance, 1/16-texel
+UV box, LOD box, alpha decision; the base arithmetic prunes, a candidate
+within three levels gets the full witness set: grid, LOD trials, random
+trials and the bisection). A first version spaced the moved points a full
+box radius apart and ran only the grid witnesses: on the checker phase a
+sample whose envelope contained the word was still refused (417:16 of
+640x480 under the fixture's −0.375 px model) because the true witness fell
+between grid points; the host harness confirmed the oracle accepts an
+exactly displaced production-reference sample at every sampled pixel of
+phases 0–2 (1240 each) and, after the spacing fix, the fixture's word. The allowed texel error is thus the phase's local texels per pixel
+(ramp phase 0: |du/dx| at the sample). Strict and position-independent
+remain: the filter mode (phase 6 level count ≥192), the texel centre
+(phase 6 at 640 pixels per texel, where half a texel is 320 pixels), wrap
+and seam behaviour (REPEAT/CLAMP phases), colour (one level), depth and
+stencil, and — new — mip selection and LOD bias through **phase 23**: both
+textures' levels are flat, red 16·level+8, TRILINEAR, sixteen repeats,
+W 1, so the sampled red is the LOD itself wherever the sample lands and
+the LOD box (±1/16 octave) applies regardless of position. A qualified
+gate sets `perspective_qualified`, which `query_caps` turns into
+`CIUKI_R3D_PROJECTIVE_BILINEAR`, textures to 256 and all blend factors,
+so Quake III and Half-Life GL perspective triangles go to the chip.
+
+Fixture evidence (`img31`, `fullsize`): the recorded class qualifies
+(fault 35, attribute sample 0.375 px left of the centre: 640x480 1:0
+reads red 12 like the T23 and all 24 phases pass); a nearest-like filter
+(faults 10, 12: 1 and 7 fraction bits), an off-by-one mip level (fault 11:
++1 octave), a wrong texel centre (fault 9: half-texel address bias), an
+affine interpolator (8) and a 7-bit address (13) are still refused; the
+colour fault (30) and the span model (34, whose reciprocal error reaches
+two pixels where the gradient is small) are refused. b460443b3 refused
+fault 35 at phase 1.
+
 **Hardware diagnostics added (review items 1 and 7).** After the precision
 gate, qualified or refused, `precision_profile` draws four scenes on the
 same allocations and records row 0's red at x = 0..8, 12, 16, 32, 64, 128,

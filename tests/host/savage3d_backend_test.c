@@ -90,8 +90,8 @@ static bool background_minimum3d;
  * against the reference's 14.4) while 0:0 stays exact, as recorded
  * (img31c BOOT.LOG 345). No single such model also gives the 1024x768
  * ff040d00 at 0:0 (475); the hardware profile records decide. */
-struct sampling_model3d { unsigned interpolant_bits, address_bits, filter_bits; bool round_weights, affine, integer_center; long double bias; unsigned address_integer_bits; unsigned span_reciprocal; };
-static struct sampling_model3d sampling3d={24,12,8,false,false,false,0,14,0};
+struct sampling_model3d { unsigned interpolant_bits, address_bits, filter_bits; bool round_weights, affine, integer_center; long double bias; unsigned address_integer_bits; unsigned span_reciprocal; long double position_px; };
+static struct sampling_model3d sampling3d={24,12,8,false,false,false,0,14,0,0};
 static unsigned probe_filter_bits3d;
 static unsigned probe_address_bits3d;
 static long double probe_lod_bias3d;
@@ -220,6 +220,15 @@ static void raster3d(void)
         bool spass=!stencil_enabled || compare3d((zctrl>>16&255)&(stencil>>4&255),
             (old>>24)&(stencil>>4&255),stencil&7);
         if (!dropping3d && !stencil_enabled && !zpass) continue;
+        /* fx-t31 (lead decision): position_px moves the attribute sample
+         * along x by a sub-pixel amount while coverage keeps the centre,
+         * the deviation class img31c showed (0.4/0.7 px at the left edge). */
+        if (sampling3d.position_px) {
+            long double sx=px+sampling3d.position_px;
+            a=(x[1]-sx)*(y[2]-py)-(y[1]-py)*(x[2]-sx);
+            b=(x[2]-sx)*(y[0]-py)-(y[2]-py)*(x[0]-sx);
+            c=area-a-b;
+        }
         long double rhw=a*rw[0]+b*rw[1]+c*rw[2];
         uint32_t color=0;
         for (unsigned shift=0;shift<32;shift+=8) {
@@ -1113,12 +1122,15 @@ int main(int argc,char **argv)
     /* fx-t30 review F1: engine entry refused three times, each retry's
      * checkpoint yielding 86 ms: charged to enter_us, not engine_us. */
     else if (argc==2 && !strcmp(argv[1],"img30-enter")) fullsize3d(64,64,27);
+    /* fx-t31 lead decision: the recorded position class alone. */
+    else if (argc==2 && !strcmp(argv[1],"img31-position")) { fullsize3d(640,480,35); fullsize3d(1024,768,35); }
     /* fx-t31 (img31c): the chip's RGB deviation under the precision phases
      * (30), its 16-significant-bit 24-bit Z (attachment 7), its deviation at
      * an RGB565 boundary (attachment 8) and the 800x600 REPEAT seam (33). */
     else if (argc==2 && !strcmp(argv[1],"img31")) {
         fullsize3d(640,480,30);
         fullsize3d(640,480,34); fullsize3d(1024,768,34);
+        fullsize3d(640,480,35); fullsize3d(1024,768,35);
         attachments3d(640,480,true,7,false); attachments3d(1024,768,true,7,false);
         attachments3d(640,480,true,9,false);
         attachments3d(640,480,false,8,false); attachments3d(1024,768,false,8,false);

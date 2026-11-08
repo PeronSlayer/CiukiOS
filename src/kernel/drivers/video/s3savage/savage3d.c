@@ -2106,11 +2106,18 @@ static int precision_scene(struct savage3d_device *d,struct render3d_request *q,
                 unsigned alpha=phase>=9 ? ((x*17+y*29+level*37)&255) : 255;
                 pixels[y*width+x]=(alpha<<24)|(stage ? 0xff0000u|(ramp<<8)|cross : 0x00ff00u|(ramp<<16)|cross);
                 if (phase==6) pixels[y*width+x]=stage ? 0xffff00ffu|(((x&1)*255)<<8) : 0xff00ffffu|(((x&1)*255)<<16);
+                /* fx-t31 phase 23 (lead decision): level-coded flat levels,
+                 * red 16*level+8 in both units, so the sampled colour is
+                 * the LOD itself wherever the sample lands: mip selection
+                 * and the LOD bias are checked independently of the
+                 * sample-position allowance (TRILINEAR, 16 repeats, W 1). */
+                if (phase==23) pixels[y*width+x]=0xff00ffffu|((16*level+8)<<16);
             }
         }
         t->resident=false;
         q->state.sampler[stage]=(struct render3d_sampler){R3D_MODULATE,
-            phase<4 || (phase>=6 && phase<10) || phase>=21 ? R3D_BILINEAR : phase==4 || phase==10 ? R3D_BILINEAR_MIP : R3D_TRILINEAR,phase<21,phase<21};
+            phase==23 ? R3D_TRILINEAR : phase<4 || (phase>=6 && phase<10) || phase>=21 ? R3D_BILINEAR : phase==4 || phase==10 ? R3D_BILINEAR_MIP : R3D_TRILINEAR,
+            phase<21 || phase==23,phase<21 || phase==23};
     }
     for (unsigned i=0;i<6;i++) {
         struct render3d_vertex *v=&q->vertices[i];
@@ -2139,11 +2146,16 @@ static int precision_scene(struct savage3d_device *d,struct render3d_request *q,
             q->uv1[i][0]=(int32_t)(y*28*65536)-14*65536+3522;
             q->uv1[i][1]=(int32_t)(x*30*65536)-15*65536+3570;
         }
-        if (phase>=21) {
+        if (phase>=21 && phase<23) {
             /* Constant extreme coordinates isolate address overflow before
              * CLAMP_TO_EDGE; REPEAT alone can hide lost high address bits. */
             v->u=(phase==21 ? -16 : 16)*65536; v->v=-v->u;
             q->uv1[i][0]=-v->u; q->uv1[i][1]=v->u;
+        }
+        if (phase==23) {
+            v->rhw=65536;
+            v->u=(int32_t)(x*16*65536); v->v=(int32_t)(y*16*65536);
+            q->uv1[i][0]=v->v; q->uv1[i][1]=v->u;
         }
     }
     if (phase>=9 && phase<21) {
@@ -2164,7 +2176,7 @@ static int precision_probe(struct savage3d_device *d,struct render3d_request *q,
     d->sample_delta_q16=CIUKI_R3D_SAMPLE_DELTA_Q16;
     d->filter_fraction_bits=CIUKI_R3D_FILTER_FRACTION_BITS;
     int e=0;
-    for (unsigned phase=0;phase<23 && !e;phase++) {
+    for (unsigned phase=0;phase<24 && !e;phase++) {
         probe_phase(d,"precision",phase+1,true,0);
         struct render3d_resource *hw[R3D_REFS];
         for (unsigned i=0;i<R3D_REFS;i++) hw[i]=hardware[i];

@@ -15,6 +15,14 @@
  * refusing them; the cause is measured on hardware by the profile
  * diagnostics drawn after the gate (savage3d.c precision_profile). */
 #define PRECISION_COLOR_ALLOWANCE 1u
+/* fx-t31, lead decision: accepted sample-position deviation along one
+ * screen axis, in pixels, and the bound on search steps per pixel side. */
+#define PRECISION_POSITION_PX 1
+#define PRECISION_POSITION_STEPS 1024u
+#define PRECISION_POSITION_REACH 1024 /* Q16 base texels between moved points */
+#ifndef PRECISION_NEAR_LEVELS
+#define PRECISION_NEAR_LEVELS 3u
+#endif
 struct precision_arithmetic { unsigned bits; bool rounded,separable; };
 static int32_t sample_floor(int32_t a)
 { return a>=0 ? a/65536 : -1-(-1-a)/65536; }
@@ -308,27 +316,32 @@ static bool precision_pixel_controlled(const struct render3d_request *q,struct r
         w[2]=(2*(int64_t)width-xx)*2*height; w[1]=area-w[0]-w[2];
     }
     struct precision_position p={.work=work};
+    /* slope[stage][k][screen axis]: the coordinate's change over one pixel
+     * step along screen x (0) or y (1), in Q16 base-level texels; the LOD
+     * footprint and the position search below both read it. */
+    int64_t slope[2][2][2]={{{0}}};
+    int32_t step_uv[2][2][2]={{{0}}}; /* the same change in the Q24 normalized coordinate */
     for (unsigned stage=0;stage<2;stage++) {
         for (unsigned axis=0;axis<2;axis++) p.uv[stage][axis]=precision_coordinate(q,first,w,stage,axis);
         const struct render3d_resource *tex=r[stage ? 4 : 2];
-        if (q->state.sampler[stage].filter!=R3D_BILINEAR) {
-            uint32_t rho=0;
-            for (unsigned axis=0;axis<2;axis++) {
-                int64_t neighbour[3];
-                for (unsigned i=0;i<3;i++) {
-                    const struct render3d_vertex *a=&q->vertices[first+(i+1)%3],*b=&q->vertices[first+(i+2)%3];
-                    int64_t grad=axis ? (b->x-a->x)/65536 : (a->y-b->y)/65536;
-                    neighbour[i]=w[i]+4*grad;
-                }
-                for (unsigned k=0;k<2;k++) {
-                    int32_t diff=precision_coordinate(q,first,neighbour,stage,k)-p.uv[stage][k];
-                    uint32_t footprint=(uint32_t)(((uint64_t)(diff<0 ? -diff : diff)*
-                        (k ? tex->height : tex->width)+255)/256);
-                    if (footprint>rho) rho=footprint;
-                }
+        uint32_t rho=0;
+        for (unsigned axis=0;axis<2;axis++) {
+            int64_t neighbour[3];
+            for (unsigned i=0;i<3;i++) {
+                const struct render3d_vertex *a=&q->vertices[first+(i+1)%3],*b=&q->vertices[first+(i+2)%3];
+                int64_t grad=axis ? (b->x-a->x)/65536 : (a->y-b->y)/65536;
+                neighbour[i]=w[i]+4*grad;
             }
-            p.lod[stage]=precision_lod(rho,tex->levels);
+            for (unsigned k=0;k<2;k++) {
+                int32_t diff=precision_coordinate(q,first,neighbour,stage,k)-p.uv[stage][k];
+                step_uv[stage][k][axis]=diff;
+                slope[stage][k][axis]=(int64_t)diff*(k ? tex->height : tex->width)/256;
+                uint32_t footprint=(uint32_t)(((uint64_t)(diff<0 ? -diff : diff)*
+                    (k ? tex->height : tex->width)+255)/256);
+                if (footprint>rho) rho=footprint;
+            }
         }
+        if (q->state.sampler[stage].filter!=R3D_BILINEAR) p.lod[stage]=precision_lod(rho,tex->levels);
     }
     int32_t box[6][2];
     for (unsigned stage=0;stage<2;stage++) for (unsigned axis=0;axis<3;axis++) {
@@ -348,6 +361,72 @@ static bool precision_pixel_controlled(const struct render3d_request *q,struct r
         if (z+1<q->vertices[0].z || z>q->vertices[0].z+1) continue;
         budget=1024;
         if (precision_fit(q,r,&p,box,actual,false,phase) || (phase==2 && precision_search(q,r,&p,box,actual,false,&budget,0))) return true;
+    }
+    /* fx-t31, lead decision (T23 img31c BOOT.LOG 345/475: the chip's phase-0
+     * sample sat 0.4 and 0.7 pixel left of the reference's along the
+     * interpolated axis, everything else exact; OpenGL 1.1 sections 3.5
+     * and 3.8 leave rasterization and texture-coordinate interpolation
+     * precision implementation-dependent and require no exact per-pixel
+     * perspective division): a sample-position deviation of up to
+     * PRECISION_POSITION_PX along one screen axis is accepted. Every
+     * stage's coordinates move together by slope*delta (the allowed texel
+     * error is the phase's local texels per pixel), the UV box keeps its
+     * 1/16-texel width around the displaced point, the LOD box, the alpha
+     * decision and the one-level colour allowance are unchanged. Filter
+     * mode (phase 6 level count), mip selection and LOD bias (the
+     * level-coded phase 23) and the texel centre (phase 6 at 640 pixels
+     * per texel) are position-independent and stay strict. The step along
+     * the axis is chosen so consecutive boxes overlap. */
+    if (z+1<q->vertices[0].z || z>q->vertices[0].z+1) return false; /* a rejected fragment has no position */
+    for (unsigned axis=0;axis<2;axis++) {
+        int64_t steepest=0;
+        for (unsigned stage=0;stage<2;stage++) for (unsigned k=0;k<2;k++) {
+            int64_t g=slope[stage][k][axis]; if (g<0) g=-g;
+            if (g>steepest) steepest=g;
+        }
+        if (!steepest) continue;
+        /* Moved points lie at most PRECISION_POSITION_REACH apart (the
+         * fit's grid witnesses reach +-1024 Q16 around a point), so the true
+         * sample position is always within a grid witness of some candidate. */
+        unsigned steps=(unsigned)((steepest*PRECISION_POSITION_PX+PRECISION_POSITION_REACH-1)/PRECISION_POSITION_REACH); /* per pixel side */
+        if (steps<4) steps=4;
+        if (steps>PRECISION_POSITION_STEPS) steps=PRECISION_POSITION_STEPS;
+        for (int s=-(int)steps;s<=(int)steps;s++) {
+            if (!s) continue;
+            if (precision_expired(&p)) return false;
+            struct precision_position moved=p;
+            for (unsigned stage=0;stage<2;stage++) for (unsigned k=0;k<2;k++)
+                moved.uv[stage][k]=p.uv[stage][k]+(int32_t)((int64_t)step_uv[stage][k][axis]*PRECISION_POSITION_PX*s/(int64_t)steps);
+            /* The base arithmetic over the tight box prunes; a candidate
+             * within two levels of its envelope gets the full witness
+             * search of a first-phase fit (grid witnesses, LOD trials). */
+            moved.arithmetic=(struct precision_arithmetic){.bits=bits,.rounded=false,.separable=false};
+            unsigned lower[4],upper[4]; precision_source(q,r,&moved,box,lower,upper);
+            bool near=true;
+            for (unsigned shift=0;shift<32 && near;shift+=8) {
+                unsigned lo=lower[shift/8],hi=upper[shift/8];
+                if (q->state.blend) precision_blend(&q->state,lo,hi,lower[3],upper[3],
+                    q->clear_color>>shift&255,q->clear_color>>24,&lo,&hi);
+                unsigned c=actual>>shift&255;
+                if (c+PRECISION_NEAR_LEVELS<lo || c>hi+PRECISION_NEAR_LEVELS) near=false;
+            }
+#ifdef PRECISION_DEBUG
+            fprintf(stderr,"axis %u s=%d/%u steepest=%lld lower=%u,%u,%u upper=%u,%u,%u near=%d\n",axis,s,steps,(long long)steepest,
+                lower[2],lower[1],lower[0],upper[2],upper[1],upper[0],near);
+#endif
+            if (!near) continue;
+            for (unsigned mode=0;mode<10;mode++) {
+                moved.arithmetic=(struct precision_arithmetic){.bits=mode<4 ? bits : mode<8 ? (bits<=12 ? bits+4 : 16) : 0,
+                    .rounded=(mode&2)!=0,.separable=(mode&1)!=0};
+                unsigned budget=1024;
+                /* The same witness search as the tight path: grid, LOD
+                 * trials, random trials, then bisection of the tight box
+                 * (moved points are 1/16 texel apart, grid witnesses reach
+                 * 1/64: the bisection closes the gap). */
+                if (precision_fit(q,r,&moved,box,actual,false,0) || precision_fit(q,r,&moved,box,actual,false,1) ||
+                    precision_fit(q,r,&moved,box,actual,false,2) || precision_search(q,r,&moved,box,actual,false,&budget,0)) return true;
+            }
+        }
     }
     return false;
 }
