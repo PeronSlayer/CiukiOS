@@ -103,7 +103,7 @@ class FolderTreeTests(unittest.TestCase):
         before = [p for p in wu.PATCHES if p != '0023-comdlg32-fd31-folder-tree.patch']
         result = subprocess.run([build('before-0023', before)], capture_output=True, text=True, timeout=60)
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn('FAIL fd31 folder tree', result.stdout)
+        self.assertIn('FD31 item 0: "[..]", expected "C:\\"', result.stdout)
 
 
 if __name__ == '__main__':

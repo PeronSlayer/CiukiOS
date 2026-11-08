@@ -706,8 +706,10 @@ void u32_child_shown(struct u32_window *w) {
   RECT client;
   GetClientRect(w->handle, &client);
   InvalidateRect(w->handle, 0, 1);
-  if (w->style & (WS_BORDER | WS_DLGFRAME | 0x00300000u) ||
-      w->exstyle & (WS_EX_CLIENTEDGE | WS_EX_STATICEDGE))
+  /* A child's frame is drawn in its parent's surface; a top-level frame is
+   * the desktop's (fx-t31-ddraw review: shown top-level windows come here). */
+  if (w->parent && (w->style & (WS_BORDER | WS_DLGFRAME | 0x00300000u) ||
+                    w->exstyle & (WS_EX_CLIENTEDGE | WS_EX_STATICEDGE)))
     w->internal_paint = 1;
   expose_children(w, client, 0);
 }

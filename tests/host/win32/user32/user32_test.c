@@ -2137,6 +2137,70 @@ static void test_hidden_no_sync_paint(void) {
        "MoveWindow(FALSE) repaints nothing");
 }
 
+/* fx-t31-ddraw review 1: a window becoming visible invalidates all its
+ * children whatever WS_CLIPCHILDREN says (Wine 10.0 server/window.c
+ * set_window_pos, RDW_ALLCHILDREN). Review 2: a WS_VISIBLE window is
+ * created hidden and shown after WM_CREATE (Wine create_window): no
+ * WS_VISIBLE in GWL_STYLE during WM_NCCREATE/WM_CREATE, no WM_PAINT from a
+ * WM_CREATE that moves it with repaint, a hidden CREATE packet. */
+static DWORD create_styles[2], create_cs_style;
+static UINT create_paints;
+static int create_inside;
+static LRESULT W32API create_style_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_NCCREATE || m == WM_CREATE) {
+    create_styles[m == WM_CREATE] = (DWORD)GetWindowLongA(h, GWL_STYLE);
+    create_cs_style = (DWORD)((CREATESTRUCTA *)lp)->style;
+    if (m == WM_CREATE) {
+      create_inside = 1;
+      CHECK(MoveWindow(h, 30, 30, 120, 90, 1));
+      CHECK(UpdateWindow(h));
+      create_inside = 0;
+      return 0;
+    }
+  }
+  if (m == WM_PAINT && create_inside)
+    create_paints++;
+  return erase_proc(h, m, wp, lp);
+}
+static void test_show_children_and_create_hidden(void) {
+  /* 1: a WS_CLIPCHILDREN window shown after a child was shown inside it. */
+  HWND top = CreateWindowExA(0, "fx-hlrun erase", "clip", WS_POPUP | WS_CLIPCHILDREN, 20, 20, 120, 90, 0, 0, 0, 0);
+  HWND child = CreateWindowExA(0, "fx-hlrun erase", 0, WS_CHILD | WS_VISIBLE, 10, 10, 40, 30, top, 0, 0, 0);
+  CHECK(top && child && !IsWindowVisible(child));
+  for (int round = 0; round < 2; round++) {
+    discard();
+    erase_count = 0;
+    ShowWindow(top, 5);
+    discard();
+    CHECK(erase_find(top, WM_PAINT) && erase_find(child, WM_PAINT));
+    ShowWindow(top, 0);
+  }
+  CHECK(DestroyWindow(top));
+  /* 2: created hidden, shown after WM_CREATE. */
+  WNDCLASSA c = {.lpfnWndProc = create_style_proc, .lpszClassName = "fx-t31 create"};
+  CHECK(RegisterClassA(&c));
+  UINT from = outgoing_count, style = 0, owner = 0;
+  create_paints = 0;
+  HWND h = CreateWindowExA(0, "fx-t31 create", "create", WS_POPUP | WS_CAPTION | WS_VISIBLE, 10, 10, 100, 80,
+                           0, 0, 0, 0);
+  CHECK(h && IsWindowVisible(h));
+  CHECK(!(create_styles[0] & WS_VISIBLE) && !(create_styles[1] & WS_VISIBLE) && (create_cs_style & WS_VISIBLE));
+  CHECK(!create_paints);
+  CHECK(create_style_after(from, &style, &owner) && !(style & WS_VISIBLE));
+  discard();
+  CHECK(erase_find(h, WM_PAINT));
+  CHECK(DestroyWindow(h));
+  HWND parent = CreateWindowExA(0, "fx-hlrun erase", "parent", WS_POPUP | WS_VISIBLE, 40, 40, 160, 120, 0, 0, 0, 0);
+  create_paints = 0;
+  HWND kid = CreateWindowExA(0, "fx-t31 create", 0, WS_CHILD | WS_VISIBLE, 5, 5, 50, 40, parent, 0, 0, 0);
+  CHECK(kid && IsWindowVisible(kid) && !(create_styles[1] & WS_VISIBLE) && !create_paints);
+  CHECK(DestroyWindow(parent));
+  CHECK(UnregisterClassA("fx-t31 create", 0));
+  discard();
+  puts("TRACE fx-t31-ddraw review: shown window repaints its children under WS_CLIPCHILDREN; "
+       "WS_VISIBLE window hidden through WM_CREATE, shown after it");
+}
+
 /* Last WINDOW_ORDER request sent for W, as {flags, after, gen, owner, gen}. */
 static BOOL last_order(struct u32_window *w, UINT out[5]) {
   for (UINT i = outgoing_count; i--;)
@@ -4593,6 +4657,7 @@ static void run(void) {
   test_child_paint_validates_parent();
   test_erase_now();
   test_hidden_no_sync_paint();
+  test_show_children_and_create_hidden();
   #ifndef U32_TEST_EXTERNAL_MODULES
   test_help_requests();
   #endif

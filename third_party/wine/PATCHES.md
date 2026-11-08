@@ -248,7 +248,10 @@ each with the open-folder icon and indented one level deeper (the current
 folder last of them, selected), then the current folder's subfolders sorted
 case-insensitively with the closed-folder icon one level below, as plain
 names (no brackets, no `[..]`); a double click opens the folder the item
-names. Evidence: Wine bug 48589 (Windows XP/7/10 show this tree; an
+names. Hidden and system folders stay out (as DlgDirList(DDL_DIRECTORY |
+DDL_EXCLUSIVE) left them out), the subfolders are sorted with qsort, and a
+current directory that is not on a drive (UNC) keeps DlgDirList's bracketed
+list. Evidence: Wine bug 48589 (Windows XP/7/10 show this tree; an
 application hook reading the list strings failed on Wine's bracketed
 names). No Microsoft page giving the exact item layout was found; the
 8-pixel indent per level and the selection covering the name only are
