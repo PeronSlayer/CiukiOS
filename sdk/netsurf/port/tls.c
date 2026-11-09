@@ -1,5 +1,6 @@
 /* BearSSL's generic engine on the native nonblocking sockets. SPDX-License-Identifier: MIT */
 #include "tls.h"
+#include "l10n.h"
 #include "anchors.h"
 #include "trust_store.h"
 #include "client_identity.h"
@@ -279,15 +280,15 @@ unsigned ciuki_tls_certificates(struct ciuki_tls *t,const unsigned char **der,co
 { *der=t->der;*certs=t->certs;return t->depth; }
 const char *ciuki_tls_message(enum ciuki_tls_error e)
 {
-    static const char *const text[]={"", "Unable to allocate TLS connection.",
-        "HTTPS requires a qualified RTC clock and a correct date (2026 or later). Please set the system clock.",
-        "HTTPS is unavailable: secure system entropy is not available.",
-        "TLS certificate hostname verification failed (numeric HTTPS hosts are unsupported).",
-        "TLS certificate validation failed: untrusted, malformed, or unsupported certificate.",
-        "TLS certificate has expired or is not yet valid.",
-        "TLS protocol failed. This browser requires TLS 1.2.","TLS connection closed or was truncated.",
-        "TLS connection closed or was truncated.","Secure connections are not ready yet."};
-    return text[e];
+    static const char *const text[]={"", N_("Unable to allocate TLS connection."),
+        N_("HTTPS requires a qualified RTC clock and a correct date (2026 or later). Please set the system clock."),
+        N_("HTTPS is unavailable: secure system entropy is not available."),
+        N_("TLS certificate hostname verification failed (numeric HTTPS hosts are unsupported)."),
+        N_("TLS certificate validation failed: untrusted, malformed, or unsupported certificate."),
+        N_("TLS certificate has expired or is not yet valid."),
+        N_("TLS protocol failed. This browser requires TLS 1.2."),N_("TLS connection closed or was truncated."),
+        N_("TLS connection closed or was truncated."),N_("Secure connections are not ready yet.")};
+    return e?_(text[e]):text[e];
 }
 const char *ciuki_tls_describe(enum ciuki_tls_error e,char *buffer,size_t bytes)
 {
@@ -295,9 +296,9 @@ const char *ciuki_tls_describe(enum ciuki_tls_error e,char *buffer,size_t bytes)
     struct timespec now;
     const char *message=ciuki_tls_message(e);
     if(clock_gettime(CLOCK_MONOTONIC,&now) || now.tv_sec<0)
-        snprintf(buffer,bytes,"%s Estimated wait unavailable. Reload to retry.",message);
+        snprintf(buffer,bytes,_("%s Estimated wait unavailable. Reload to retry."),message);
     else if(now.tv_sec<60)
-        snprintf(buffer,bytes,"%s Estimated initial wait remaining: up to %u seconds. Reload to retry.",message,60-(unsigned)now.tv_sec);
-    else snprintf(buffer,bytes,"%s The initial one-minute estimate has elapsed; readiness is not guaranteed. Reload to retry.",message);
+        snprintf(buffer,bytes,_("%s Estimated initial wait remaining: up to %u seconds. Reload to retry."),message,60-(unsigned)now.tv_sec);
+    else snprintf(buffer,bytes,_("%s The initial one-minute estimate has elapsed; readiness is not guaranteed. Reload to retry."),message);
     return buffer;
 }

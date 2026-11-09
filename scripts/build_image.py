@@ -647,6 +647,13 @@ def startup_disk_payloads(dos_image, identity, license_dir, rescue):
         require(hashlib.sha256(data).hexdigest()==identity[key]["sha256"],"rescue source identity: "+name)
         (rescue/name).write_bytes(data)
         sources["/system/rescue/"+name]=rescue/name
+    # fx-l10n: the Italian FreeCOM for an Italian Startup Disk (apps/control/startup_disk.h).
+    shell_it=identity.get("nls",{}).get("italian_shell")
+    if shell_it:
+        data=conformance.read_file(dos_image,shell_it["path"],start)
+        require(hashlib.sha256(data).hexdigest()==shell_it["sha256"],"rescue source identity: Italian FreeCOM")
+        (rescue/"IT").mkdir(exist_ok=True);(rescue/"IT"/"COMMAND.COM").write_bytes(data)
+        sources["/system/rescue/IT/COMMAND.COM"]=rescue/"IT"/"COMMAND.COM"
     sources["/system/rescue/BOOT12.BIN"]=ROOT/"third_party/freedos/1.3/boot12.bin"
     notice=b"\n\n".join((license_dir/name).read_bytes() for name in ("CIUKIDOS.TXT","FDK-GPL2.TXT","FREECOM.TXT","SUPPL.TXT"))
     (rescue/"COPYING.TXT").write_bytes(notice)
@@ -683,7 +690,7 @@ def dos_payloads(out):
     sources["/system/dos/UNIFIED.IMG"] = dos_image
     sources["/system/dos/UNIFIED.SHA"] = dos_image.with_suffix(".SHA")
     sources["/system/dos/D48PLAN.TXT"] = dos_image.parent/"conformance/PLAN.TXT"
-    directories.update(("/system/dos", "/system/licenses", "/Games"))
+    directories.update(("/system/dos", "/system/dos/IT", "/system/licenses", "/Games"))
     metadata["dos"] = dos_manifest
     metadata["unified_dos"] = dos_manifest["unified_dos"]
     metadata["dos_conformance"] = {"reference": "host-harness-only", "kernel": "unified"}
@@ -698,7 +705,7 @@ def dos_payloads(out):
     identity=dos_manifest["identity"]
     license_dir=Path(dos_manifest["licenses"])
     sources.update(startup_disk_payloads(dos_image,identity,license_dir,dos_image.parent/"rescue"))
-    directories.add("/system/rescue")
+    directories.update(("/system/rescue","/system/rescue/IT"))
     for name in ("CIUKIDOS.TXT","FDK-GPL2.TXT","FREECOM.TXT","SUPPL.TXT","SHARE.TXT","CIUKIDOS.JSN"):
         sources["/system/licenses/"+name]=license_dir/name
     games=conformance.module("build_games_disk",ROOT/"scripts/build_games_disk.py")
@@ -730,6 +737,12 @@ def dos_realmode_payloads(dos_image, out, conformance):
         target = folder / name
         target.write_bytes(conformance.read_file(io.BytesIO(nested), "/" + name, offset))
         sources["/system/dos/" + name] = target
+    # fx-l10n: FreeCOM's Italian build for CiukiDOS mode (REALDOS.COM /IT),
+    # the same pinned bytes as the guest's C:\IT\COMMAND.COM.
+    (folder / "IT").mkdir(exist_ok=True)
+    target = folder / "IT" / "COMMAND.COM"
+    target.write_bytes(conformance.read_file(io.BytesIO(nested), "/IT/COMMAND.COM", offset))
+    sources["/system/dos/IT/COMMAND.COM"] = target
     for name, defines in (("REALDOS.COM", []), ("WIN.COM", ["-dCIUKI_DOS_RETURN_ONLY=1"])):
         target = folder / name
         run("nasm", "-f", "bin", *defines, str(ROOT / "src/com/realmode.asm"), "-o", target)

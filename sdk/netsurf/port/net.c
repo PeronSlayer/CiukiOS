@@ -5,6 +5,7 @@
 #include "proxy.h"
 #include <limits.h>
 #include "logline.h"
+#include "l10n.h"
 #include <ciuki/net.h>
 #ifdef CIUKI_HOST
 int ciuki_devctl(int,uint32_t,void *,uint32_t) __attribute__((weak));
@@ -108,7 +109,7 @@ void ciuki_net_failure(struct ciuki_job *j,const char *message)
     if(j->record_mask&(1u<<CIUKI_FETCH_ERROR))return;
     /* message can already refer to error_text (network state); copy first. */
     char reason[sizeof(j->error_text)];snprintf(reason,sizeof(reason),"%s",message);
-    snprintf(j->error_text,sizeof(j->error_text),"Fetch failed during %s: %.*s",
+    snprintf(j->error_text,sizeof(j->error_text),_("Fetch failed during %s: %.*s"),
         stages[j->stage],(int)sizeof(j->error_text)-48,reason);
     j->error=j->error_text;ciuki_net_record(j,CIUKI_FETCH_ERROR);
 }
@@ -168,12 +169,12 @@ static bool request(struct ciuki_job *j,const struct ciuki_request *r)
         if(n<0 || (size_t)n>=sizeof(authority) || !append(j,authority,(size_t)n))return false;
     }
     if(!append(j,r->target,strlen(r->target)) ||
-        !append(j," HTTP/1.1\r\nHost: ",17) || !append(j,j->host,strlen(j->host)))return false;
+        !append(j," HTTP/1.1\r\nHost: ",17) || !append(j,j->host,strlen(j->host)))return false; /* l10n-ignore */
     int n;
     if(r->port!=(r->tls?443u:80u)){
         n=snprintf(prefix,sizeof(prefix),":%u",r->port);if(n<0||!append(j,prefix,(size_t)n))return false;
     }
-    const char *fixed="\r\nConnection: keep-alive\r\nAccept-Encoding: gzip, deflate\r\nUser-Agent: NetSurf/3.11 (CiukiOS)\r\n";
+    const char *fixed="\r\nConnection: keep-alive\r\nAccept-Encoding: gzip, deflate\r\nUser-Agent: NetSurf/3.11 (CiukiOS)\r\n"; /* l10n-ignore */
     if(!append(j,fixed,strlen(fixed)))return false;
     if(j->proxy_port && !r->tls && j->proxy_auth[0]) {
         if(!append(j,"Proxy-Authorization: ",21) || !append(j,j->proxy_auth,strlen(j->proxy_auth)) || !append(j,"\r\n",2))return false;
@@ -188,7 +189,7 @@ static bool request(struct ciuki_job *j,const struct ciuki_request *r)
     if(r->post){
         const char *type=r->post_type?r->post_type:"application/x-www-form-urlencoded";
         if(!append(j,"Content-Type: ",14) || !append(j,type,strlen(type)))return false;
-        n=snprintf(prefix,sizeof(prefix),"\r\nContent-Length: %zu\r\n",post_bytes);
+        n=snprintf(prefix,sizeof(prefix),"\r\nContent-Length: %zu\r\n",post_bytes); /* l10n-ignore */
         if(n<0 || (size_t)n>=sizeof(prefix) || !append(j,prefix,(size_t)n))return false;
     }
     if(!append(j,"\r\n",2)||j->request_bytes>CIUKI_HTTP_HEADERS)return false;
@@ -221,7 +222,7 @@ struct ciuki_job *ciuki_net_job(const struct ciuki_request *r,ciuki_http_callbac
     for(unsigned i=0;i<sizeof(j->path_prefix)-1 && path[i] && path[i]!='?' && path[i]!='#';i++){
         unsigned c=(unsigned char)path[i];j->path_prefix[i]=(c>32 && c<127)?(char)c:'_';
     }
-    if(!request(j,r)){j->error="Unsupported or oversized HTTP request (URL, headers, credentials, or form).";return j;}
+    if(!request(j,r)){j->error=_("Unsupported or oversized HTTP request (URL, headers, credentials, or form).");return j;}
     size_t fields=0,bytes=0;
     if(r->headers)while(r->headers[fields])bytes+=strlen(r->headers[fields++])+1;
     bytes+=(fields+1)*sizeof(char *)+strlen(r->target)+1;
@@ -246,10 +247,10 @@ static bool admit(struct ciuki_job *j)
 {
     size_t bytes=j->request_bytes;
     j->http=malloc(sizeof(*j->http));j->request=malloc(bytes);
-    if(!j->http || !j->request){free(j->http);j->http=NULL;free(j->request);j->request=NULL;j->error="Unable to allocate HTTP request buffers.";return false;}
+    if(!j->http || !j->request){free(j->http);j->http=NULL;free(j->request);j->request=NULL;j->error=_("Unable to allocate HTTP request buffers.");return false;}
     ciuki_http_init(j->http,j->pending.head,job_event,j);
     j->request_bytes=0;
-    if(!request(j,&j->pending))j->error="Unable to prepare HTTP request.";
+    if(!request(j,&j->pending))j->error=_("Unable to prepare HTTP request.");
     release_pending(j);return !j->error;
 }
 struct ciuki_net *ciuki_net_create(const br_x509_trust_anchor *anchors,size_t count)
@@ -350,13 +351,13 @@ size_t ciuki_net_state_text(char *out,size_t bytes)
     for(char *c=driver;*c;c++)if((unsigned char)*c<32 || (unsigned char)*c>126)*c='?';
     for(char *c=reason;*c;c++)if((unsigned char)*c<32 || (unsigned char)*c>126)*c='?';
     switch(state_kind(&s)){
-    case 1:n=snprintf(out,bytes,"Network: no network adapter is active.");break;
-    case 2:n=snprintf(out,bytes,"Network: the %s adapter is %s (%s).",driver,s.state==CIUKI_NET_QUARANTINED?"disabled after a fault":"stopped",reason);break;
-    case 3:n=snprintf(out,bytes,"Network: the %s adapter has no link; check the cable.",driver);break;
-    case 4:n=snprintf(out,bytes,"Network: no address yet (%s, link %s); waiting for a DHCP server.",driver,s.link==CIUKI_NET_LINK_UP?"up":"unknown");break;
+    case 1:n=snprintf(out,bytes,"%s",_("Network: no network adapter is active."));break;
+    case 2:n=snprintf(out,bytes,s.state==CIUKI_NET_QUARANTINED?_("Network: the %s adapter is disabled after a fault (%s)."):_("Network: the %s adapter is stopped (%s)."),driver,reason);break;
+    case 3:n=snprintf(out,bytes,_("Network: the %s adapter has no link; check the cable."),driver);break;
+    case 4:n=snprintf(out,bytes,s.link==CIUKI_NET_LINK_UP?_("Network: no address yet (%s, link up); waiting for a DHCP server."):_("Network: no address yet (%s, link unknown); waiting for a DHCP server."),driver);break;
     default:
-        n=snprintf(out,bytes,"Network: address %u.%u.%u.%u (%s); %s.",s.ipv4[0],s.ipv4[1],s.ipv4[2],s.ipv4[3],driver,
-            dns_outcome==DNS_ANSWERED?"DNS ok":dns_outcome==DNS_FAILED?"DNS lookups failing":"DNS not tried yet");
+        n=snprintf(out,bytes,dns_outcome==DNS_ANSWERED?_("Network: address %u.%u.%u.%u (%s); DNS ok."):dns_outcome==DNS_FAILED?_("Network: address %u.%u.%u.%u (%s); DNS lookups failing."):_("Network: address %u.%u.%u.%u (%s); DNS not tried yet."),
+            s.ipv4[0],s.ipv4[1],s.ipv4[2],s.ipv4[3],driver);
     }
     if(n<0){out[0]=0;return 0;}
     return (size_t)n<bytes?(size_t)n:bytes-1;
@@ -381,8 +382,8 @@ static bool origin(const struct ciuki_connection *c,const struct ciuki_job *j)
 static void io_error(struct ciuki_job *j,int error)
 {
     j->io_errno=error;
-    network_message(j,error==ENETDOWN||error==ENETUNREACH||error==EADDRNOTAVAIL?"Offline: no usable network address or route.":
-        error==ECONNREFUSED?"The server refused the connection.":error==ETIMEDOUT?"The network request timed out (30 seconds without response progress).":"The network connection failed.");
+    network_message(j,error==ENETDOWN||error==ENETUNREACH||error==EADDRNOTAVAIL?_("Offline: no usable network address or route."):
+        error==ECONNREFUSED?_("The server refused the connection."):error==ETIMEDOUT?_("The network request timed out (30 seconds without response progress)."):_("The network connection failed."));
 }
 static unsigned open_sockets(const struct ciuki_net *n)
 { unsigned count=0;for(unsigned i=0;i<CIUKI_NET_SLOTS;i++)if(n->connections[i].fd>=0)count++;return count; }
@@ -477,7 +478,7 @@ bool ciuki_net_start(struct ciuki_net *n,struct ciuki_job *j)
     if(!admit(j)){ciuki_net_failure(j,j->error);ciuki_net_record(j,CIUKI_FETCH_DONE);release_pending(j);j->started=j->finished=true;return true;}
     j->started=true;j->started_ms=now_ms();j->owner=n;j->connection=slot;slot->job=j;slot->response_ms=0;
     if(!idle)slot->state=RESOLVING;
-    if(!j->started_ms){j->error="Monotonic system clock is unavailable.";return true;}
+    if(!j->started_ms){j->error=_("Monotonic system clock is unavailable.");return true;}
     if(idle){j->pooled=true;slot->state=TRANSFER;return true;}
     slot->origin_port=j->port;slot->port=j->proxy_port?j->proxy_port:j->port;memcpy(slot->proxy_host,j->proxy_host,sizeof(slot->proxy_host));memcpy(slot->proxy_auth,j->proxy_auth,sizeof(slot->proxy_auth));slot->secure=j->secure;memcpy(slot->host,j->host,sizeof(slot->host));
     /* Refuse invalid clock/entropy before DNS or any TLS network traffic. */
@@ -535,7 +536,7 @@ static void tunnel(struct ciuki_connection *c)
     struct ciuki_job *j=c->job;
     if(!c->tunnel_request) {
         int n=ciuki_proxy_connect_request(c->tunnel,sizeof(c->tunnel),j->host,j->port,j->proxy_auth);
-        if(n<0) { j->error="Invalid proxy CONNECT request.";return; }c->tunnel_request=(size_t)n;
+        if(n<0) { j->error=_("Invalid proxy CONNECT request.");return; }c->tunnel_request=(size_t)n;
     }
     if(c->tunnel_sent<c->tunnel_request) {
         ssize_t n=send(c->fd,c->tunnel+c->tunnel_sent,c->tunnel_request-c->tunnel_sent,MSG_NOSIGNAL);
@@ -548,7 +549,7 @@ static void tunnel(struct ciuki_connection *c)
     int result=ciuki_proxy_connect_response(c->tunnel,c->tunnel_bytes);
     if(result<0) {
         j->proxy_auth_required=result==-407;
-        j->error=result==-407?"Proxy authentication required. Enter credentials and retry.":"The proxy refused or malformed the CONNECT tunnel.";
+        j->error=result==-407?_("Proxy authentication required. Enter credentials and retry."):_("The proxy refused or malformed the CONNECT tunnel.");
     }
     else if(result>0) { memset(c->tunnel,0,sizeof(c->tunnel));c->state=TRANSFER;ciuki_net_record(j,CIUKI_FETCH_TLS); }
 }
@@ -638,7 +639,7 @@ void ciuki_net_poll(struct ciuki_net *n)
                 if(!loopback_name(j->host))dns_outcome=error?DNS_FAILED:DNS_ANSWERED;
                 if(error){
                     if(!loopback_name(j->host) && offline())io_error(j,ENETDOWN);
-                    else if(error==EHOSTUNREACH)network_message(j,"DNS lookup failed: the server name could not be resolved.");
+                    else if(error==EHOSTUNREACH)network_message(j,_("DNS lookup failed: the server name could not be resolved."));
                     else io_error(j,error);
                 }
                 else open_connection(n,c,address);

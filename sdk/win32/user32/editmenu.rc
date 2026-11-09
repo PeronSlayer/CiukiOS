@@ -1,5 +1,7 @@
 /* Shared USER edit-menu resource consumed by the reused comctl32 EDIT.
- * Original English labels; command IDs and positions follow its public
+ * English labels, and Italian ones (fx-l10n: Windows Italian wording,
+ * unique access keys) that FindResource picks for the Italian UI language.
+ * Command IDs and positions follow its public
  * EM_UNDO / WM_CUT / WM_COPY / WM_PASTE / WM_CLEAR / EM_SETSEL messages.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 LANGUAGE 9, 1
@@ -15,5 +17,21 @@ BEGIN
         MENUITEM "&Delete", 0x0303
         MENUITEM SEPARATOR
         MENUITEM "Select &All", 0x00b1
+    END
+END
+
+LANGUAGE 0x10, 1
+EDITMENU MENU
+BEGIN
+    POPUP ""
+    BEGIN
+        MENUITEM "&Annulla", 0x00c7
+        MENUITEM SEPARATOR
+        MENUITEM "&Taglia", 0x0300
+        MENUITEM "&Copia", 0x0301
+        MENUITEM "&Incolla", 0x0302
+        MENUITEM "&Elimina", 0x0303
+        MENUITEM SEPARATOR
+        MENUITEM "Seleziona t&utto", 0x00b1
     END
 END

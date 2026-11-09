@@ -33,6 +33,12 @@ FEATURES.update({key: "YES" for key in ("DUKTAPE", "GIF", "BMP", "PNG", "JPEG", 
 # Pinned archives (config/netsurf.json), verified on every run.
 PINNED = ("archive", "zlib", "libpng", "libjpeg", "expat", "libwebp")
 EPOCH = "1703721600"  # release date, independent of the checkout and build clock
+# fx-l10n: UI languages of the browser. English is the resource root; every
+# other language gets <resources>/<code>/Messages and its about: pages, which
+# NetSurf's findfile.c picks from LANGUAGE (set by chrome.c from the CiukiOS UI
+# language). The upstream FatMessages already carry Italian (resources/it).
+LANGUAGES = ("it",)
+INTL_RUNTIME = ("sdk/libciuki/intl_runtime.h", "sdk/libciuki/intl_model.h", "sdk/sysroot-overlay/include/ciuki/intl.h")
 
 
 def digest(path):
@@ -116,7 +122,9 @@ def inputs(host=False):
             "pixman": hashes(ROOT / "third_party/pixman"),
             "cacert": hashes(ROOT / "third_party/cacert"),
             "test_ca": digest(ROOT / "tests/suites/fixtures/f6-browser/ca.pem"),  # f6-18 test-profile anchor
-            "host_header":digest(ROOT / "tests/host/desktop/replay_base.h") if host else None}
+            "host_header":digest(ROOT / "tests/host/desktop/replay_base.h") if host else None,
+            # fx-l10n: the catalog runtime is compiled into the front end.
+            "intl":{name:digest(ROOT / name) for name in INTL_RUNTIME}}
 
 
 def merge_messages(messages, supplement):
@@ -130,6 +138,38 @@ def merge_messages(messages, supplement):
     if extra:
         text = text.rstrip("\n") + "\n" + "\n".join(extra) + "\n"
     messages.write_bytes(gzip.compress(text.encode("utf-8"), mtime=0) if raw[:2] == b"\x1f\x8b" else text.encode("utf-8"))
+
+
+def message_keys(path):
+    """Keys of a NetSurf Messages file (plain or gzip)."""
+    import gzip
+    raw = Path(path).read_bytes()
+    text = (gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw).decode("utf-8")
+    return {line.split(":", 1)[0] for line in text.splitlines() if ":" in line and not line.startswith("#")}
+
+
+def check_language(english, translated, supplement, language):
+    """fx-l10n: a translated Messages file must answer every key of the English
+    one (messages_get() would otherwise show the bare key), and the CiukiOS
+    supplement must translate every CiukiOS key with the same printf
+    conversions. Fails the build instead of shipping a partial language."""
+    missing = sorted(message_keys(english) - message_keys(translated))
+    if missing:
+        raise ValueError(f"NetSurf {language} Messages lacks {len(missing)} key(s): " + " ".join(missing[:20]))
+    def table(path):
+        rows = {}
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            if line and not line.startswith("#") and ":" in line:
+                key, value = line.split(":", 1)
+                rows[key] = value
+        return rows
+    source, target = table(HERE / "port/messages_ciuki.txt"), table(supplement)
+    spec = re.compile(r"%[-+ #0]*\d*(?:\.\d+)?[a-z]*[diouxXsc%]")
+    for key, value in source.items():
+        if key not in target or not target[key].strip():
+            raise ValueError(f"{supplement.name}: no translation for {key}")
+        if spec.findall(value) != spec.findall(target[key]):
+            raise ValueError(f"{supplement.name}: {key} changes its conversions")
 
 
 def flags(folder):
@@ -329,6 +369,7 @@ def prepare(folder, src):
     # Port files are owned here, not edits to retained upstream files.
     shutil.copytree(HERE / "port", tree / "netsurf/frontends/framebuffer/ciuki", dirs_exist_ok=True)
     shutil.copy2(HERE / "port/fetch_ciuki.c",tree / "netsurf/content/fetchers/ciuki.c")
+    shutil.copy2(HERE / "port/l10n.h",tree / "netsurf/content/fetchers/l10n.h")  # fx-l10n: ciuki.c's text domain
     shutil.copy2(HERE / "port/nsfb_surface.c", tree / "libnsfb/src/surface/ciuki.c")
     shutil.copytree(HERE / "port", tree / "libnsfb/src/surface/ciuki_port", dirs_exist_ok=True)
     # The release omits gperf's output. Generate an equivalent ASCII folded
@@ -520,7 +561,7 @@ def build(host=False, clean=False, directory=None):
     # symbol (sdk/tests/check_sdk.py).
     config += ["override NETSURF_FB_FRONTEND := " + ("ram" if host else "ciuki"),
                "override NETSURF_FB_FONTLIB := ciuki", "override NETSURF_FB_RESPATH := /system/netsurf",
-               "override NETSURF_FB_FONTPATH := /system/fonts", "override MESSAGES_LANGUAGES := en",
+               "override NETSURF_FB_FONTPATH := /system/fonts", "override MESSAGES_LANGUAGES := " + " ".join(("en",) + LANGUAGES),
                "CFLAGS += " + " ".join([*cflags,*(["-include",str(HERE / "port/host_network.h")] if host else [])]) + " -DCIUKI_NETSURF -D__ciuki__ -I" + str(ROOT) + " -I" + str(adapter_headers) + (" -DCIUKI_HOST" if host else "") + " -DCIUKI_ROOT=\\\"" + str(ROOT) + "\\\"",
                "LDFLAGS += -L" + str(prefix / "lib") + " -Wl,-u,du_system_clipboard_text_set -Wl,-u,du_system_clipboard_text_get -ldeskui -lbearssl -lpng -lz " + font_flags]
     (browser / "Makefile.config").write_text("\n".join(config) + "\n")
@@ -540,6 +581,18 @@ def build(host=False, clean=False, directory=None):
         shutil.copy2(browser / "resources/en" / name, resource / name)
     shutil.copy2(browser / "frontends/framebuffer/res/en/Messages", resource / "Messages")
     merge_messages(resource / "Messages", HERE / "port/messages_ciuki.txt")
+    for language in LANGUAGES:
+        # fx-l10n: upstream's translation (FatMessages, resources/<code>) plus
+        # the CiukiOS supplement in that language; the English key set is the
+        # contract, so a missing key stops the build.
+        folder_language = resource / language
+        folder_language.mkdir()
+        shutil.copy2(browser / "frontends/framebuffer/res" / language / "Messages", folder_language / "Messages")
+        supplement = HERE / f"port/messages_ciuki_{language}.txt"
+        merge_messages(folder_language / "Messages", supplement)
+        check_language(resource / "Messages", folder_language / "Messages", supplement, language)
+        for name in ("welcome.html", "credits.html", "licence.html"):
+            shutil.copy2(browser / "resources" / language / name, folder_language / name)
     (resource / "Resources").mkdir()
     for path in list(resource.iterdir()):
         if path.is_file():shutil.copy2(path,resource / "Resources" / path.name)
@@ -600,7 +653,8 @@ def build(host=False, clean=False, directory=None):
         "features":FEATURES,"ciuki_image_handlers":["PNG","JPEG"],"font":"SDK libfont/FreeType; Liberation system faces","psl":"MPL-2.0 data, retained public_suffix_list.dat", "elf":elf},indent=2,sort_keys=True)+"\n")
     generated=[tree / "libhubbub/src/treebuilder/autogenerated-element-type.c",
                browser / "frontends/framebuffer/ciuki/images.c",browser / "frontends/framebuffer/ciuki/anchors.h",
-               browser / "frontends/framebuffer/ciuki/test_anchors.h",resource / "Messages"]
+               browser / "frontends/framebuffer/ciuki/test_anchors.h",resource / "Messages",
+               *(resource / language / "Messages" for language in LANGUAGES)]
     record = {"inputs": expected, "files": hashes(stage), "host": host,"elf":elf,
               "generated":{str(p.relative_to(folder)):digest(p) for p in generated}}
     stamp.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")

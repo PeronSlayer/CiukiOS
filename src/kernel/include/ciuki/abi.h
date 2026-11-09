@@ -3983,7 +3983,11 @@ struct ciuki_dosvm_limits {
 #define CIUKI_DOSVM_BOOT_NO_HMA 1u
 #define CIUKI_DOSVM_BOOT_SLOW_VIDEO 2u /* execute the private video ROM stub before BIOS emulation */
 #define CIUKI_DOSVM_BOOT_RETAIN_VIDEO 4u /* reserve VBE backing before boot, retain until VM teardown */
-#define CIUKI_DOSVM_BOOT_FLAGS 7u
+/* fx-l10n: the Italian national language of the guest (the CiukiOS UI
+ * language, <ciuki/intl.h> ciuki_intl_dos_country): INT 21h country 039
+ * information (code page 437 kept) and FreeCOM's Italian messages. */
+#define CIUKI_DOSVM_BOOT_ITALIAN 8u
+#define CIUKI_DOSVM_BOOT_FLAGS 15u
 struct ciuki_dosvm_boot {
     uint32_t environment_bytes; /* 0 Auto; otherwise MIN..MAX, a multiple of 16 */
     uint32_t flags; /* CIUKI_DOSVM_BOOT_FLAGS mask; all other bits must be zero */

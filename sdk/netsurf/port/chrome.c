@@ -60,6 +60,7 @@ void ciuki_font_prefetch(void); /* font.c (fx-15) */
 #include "logline.h"
 #include "pointer.h"
 #include "navigation.h"
+#include "l10n.h"
 
 enum { BACK=1,FORWARD,RELOAD,STOP,BOOKMARK,URL,STATUS,HOME,WALLPAPER,NEW_WINDOW=10,OPEN=20,FILE_PICKER,NOTICE,SAVE_DOWNLOAD,DOWNLOAD_PROGRESS,SAVED_DOWNLOAD,PICTURE_WALLPAPER };
 static const int buttons[]={BACK,FORWARD,RELOAD,STOP,HOME,BOOKMARK,NEW_WINDOW,WALLPAPER};
@@ -109,7 +110,7 @@ static void proxy_dialog(void)
 {
     if(!active || ui.dialog.kind || !proxy_prompt_pending)return;
     proxy_prompt_pending=false;
-    du_input_box(&ui,PROXY_USER,"Proxy authentication","Proxy user name:",browser_internet.proxy_user);
+    du_input_box(&ui,PROXY_USER,_("Proxy authentication"),_("Proxy user name:"),browser_internet.proxy_user);
     proxy_prompt=PROXY_USER;
 }
 static void chrome_ui_render(void)
@@ -227,35 +228,35 @@ static void navigate(const char *text)
             fetch_ciuki_describe(url,table,sizeof(table));
             ciuki_log_line("[netsurf] fetchers %s",table);
         }
-        ciuki_chrome_status("Unable to open this address.");
+        ciuki_chrome_status(_("Unable to open this address."));
     }
     if(url)nsurl_unref(url);
 }
 static int save_hotlist(const char *path,void *unused)
-{ (void)unused;return hotlist_export(path,"NetSurf Bookmarks")==NSERROR_OK?0:-1; }
+{ (void)unused;return hotlist_export(path,_("NetSurf Bookmarks"))==NSERROR_OK?0:-1; }
 static int save_choices(const char *path,void *unused)
 { (void)unused;return nsoption_write(path,nsoptions,nsoptions_default)==NSERROR_OK?0:-1; }
 bool ciuki_chrome_new_window(struct nsurl *url)
 {
     if(!active || !url)return false;
-    if(launch_request) { ciuki_chrome_status("A new window is still opening. Try again.");return false; }
+    if(launch_request) { ciuki_chrome_status(_("A new window is still opening. Try again."));return false; }
     const char *address=nsurl_access(url);size_t n=strlen(address);
-    if(n>DESK_ARG_MAX) { ciuki_chrome_status("The address is too long for a new window.");return false; }
+    if(n>DESK_ARG_MAX) { ciuki_chrome_status(_("The address is too long for a new window."));return false; }
     uint8_t payload[4+DESK_ARG_MAX];desk_put32(payload,(uint32_t)n);memcpy(payload+4,address,n);
     launch_request=du3_request(&surface->connection,DESK_LAUNCH,surface->window,surface->generation,payload,4+n,-1);
     if(!launch_request) {
-        ciuki_chrome_status("Unable to request a new browser window.");return false;
+        ciuki_chrome_status(_("Unable to request a new browser window."));return false;
     }
-    ciuki_chrome_status("Opening a new browser window...");return true;
+    ciuki_chrome_status(_("Opening a new browser window..."));return true;
 }
 void ciuki_chrome_activation(bool active_click) { user_activation=active_click; }
 static bool launch_navigation(struct ciuki_navigation *n)
 {
     /* Only one outstanding launch owns the cleanup token. Backpressure is
      * explicit; never overwrite a pending request or replay a submitted form. */
-    if(launch_request) { ciuki_chrome_status("A new window is still opening. Try again.");return false; }
+    if(launch_request) { ciuki_chrome_status(_("A new window is still opening. Try again."));return false; }
     if(ciuki_navigation_write(profile_path,n,window_token)) {
-        ciuki_chrome_status("Unable to prepare the new window.");return false;
+        ciuki_chrome_status(_("Unable to prepare the new window."));return false;
     }
     char address[64];snprintf(address,sizeof(address),"about:ciuki-window/%s",window_token);
     nsurl *handoff=NULL;
@@ -271,7 +272,7 @@ bool ciuki_chrome_target(struct nsurl *url,struct nsurl *ref,const char *post,co
     if(!user_activation) {
         ciuki_navigation_free(&blocked_window);blocked_window=n;
         if(active) { du_get(&ui,POPUP_ALLOW)->hidden=0;layout();ui.dirty=1; }
-        ciuki_chrome_status("Pop-up blocked. Choose Allow pop-up to open it.");return true;
+        ciuki_chrome_status(_("Pop-up blocked. Choose Allow pop-up to open it."));return true;
     }
     bool ok=launch_navigation(&n);ciuki_navigation_free(&n);return ok;
 }
@@ -298,7 +299,7 @@ void ciuki_chrome_launch_result(const struct desk_packet *p)
         launch_request=0;
         if(p->result) {
             if(window_token[0])ciuki_navigation_remove(profile_path,window_token);
-            ciuki_chrome_status("The desktop could not open the requested window.");
+            ciuki_chrome_status(_("The desktop could not open the requested window."));
         }
         window_token[0]=0;
     }
@@ -308,11 +309,11 @@ static bool open_download(int with)
     char argument[160];
     if(with)snprintf(argument,sizeof(argument),"--file-action=%d:%s",FILES_OPEN_WITH,saved_download);
     else snprintf(argument,sizeof(argument),"--open=%s",saved_download);
-    if(!desk_browser_file_argument(argument)) { ciuki_chrome_status("The saved file path cannot be opened.");return false; }
+    if(!desk_browser_file_argument(argument)) { ciuki_chrome_status(_("The saved file path cannot be opened."));return false; }
     unsigned n=strlen(argument);uint8_t payload[240];
     desk_put32(payload,5);memcpy(payload+4,"files",5);desk_put32(payload+9,n);memcpy(payload+13,argument,n);
     launch_request=du3_request(&surface->connection,DESK_V3_LAUNCH,surface->window,surface->generation,payload,13+n,-1);
-    ciuki_chrome_status(launch_request?"Opening the saved file in Files...":"Unable to request Files.");return launch_request!=0;
+    ciuki_chrome_status(launch_request?_("Opening the saved file in Files..."):_("Unable to request Files."));return launch_request!=0;
 }
 /* fx-notify: a saved download the modal Download Complete dialog could not
  * show (another dialog was open) becomes a desktop notification with Open
@@ -325,11 +326,11 @@ static void download_notify(const char *path)
     if(!surface || !surface->window || !path[0])return;
     const char *name=strrchr(path,'/');name=name?name+1:path;
     char folder[128];snprintf(folder,sizeof(folder),"%.*s",(int)(name>path?name-path-1:0),path);
-    char body[DESK_NOTIFY_BODY_MAX+1];snprintf(body,sizeof(body),"%.*s was saved in %s.",100,name,folder[0]?folder:"/");
+    char body[DESK_NOTIFY_BODY_MAX+1];snprintf(body,sizeof(body),_("%.*s was saved in %s."),100,name,folder[0]?folder:"/");
     uint32_t serial=++notify_serial?notify_serial:++notify_serial;
     struct desk_notify_request r={.serial=serial,.urgency=1,.timeout_ms=-1,.app="NetSurf",.icon="document-save",
-        .category="transfer.complete",.summary="Download complete",.body=body,.action_count=2,
-        .action_key={"open","folder"},.action_label={"Open","Show in folder"}};
+        .category="transfer.complete",.summary=_("Download complete"),.body=body,.action_count=2,
+        .action_key={"open","folder"},.action_label={_("Open"),_("Show in folder")}};
     struct ciuki_message m[DESK_NOTIFY_MESSAGES];
     int n=desk_notify_messages(&r,m);
     for(int k=0;k<n;k++)
@@ -362,7 +363,7 @@ static bool wallpaper_publish(struct hlcache_handle *picture)
     size_t length=0;
     if(!profile_ready || !picture || content_get_type(picture)!=CONTENT_IMAGE ||
        content_get_status(picture)!=CONTENT_STATUS_DONE) {
-        ciuki_chrome_status("Choose a fully loaded BMP, PNG, JPEG or GIF picture.");return false;
+        ciuki_chrome_status(_("Choose a fully loaded BMP, PNG, JPEG or GIF picture."));return false;
     }
     const uint8_t *bytes=content_get_source_data(picture,&length);
     const char *ext=NULL;
@@ -371,11 +372,11 @@ static bool wallpaper_publish(struct hlcache_handle *picture)
     else if(bytes && length>=6 && (!memcmp(bytes,"GIF87a",6) || !memcmp(bytes,"GIF89a",6)))ext="gif";
     else if(bytes && length>=2 && bytes[0]=='B' && bytes[1]=='M')ext="bmp";
     if(!ext || length>DESK_IMAGE_FILE_MAX) {
-        ciuki_chrome_status("This picture cannot be used as wallpaper (format or size).");return false;
+        ciuki_chrome_status(_("This picture cannot be used as wallpaper (format or size)."));return false;
     }
     struct internet_profile_lock lock;
     if(internet_profile_lock(profile_path,&lock)) {
-        ciuki_chrome_status("The picture folder is busy. Try again.");return false;
+        ciuki_chrome_status(_("The picture folder is busy. Try again."));return false;
     }
     char path[CFG_PATH_MAX],temp[CFG_PATH_MAX+8],arg[DESK_ARG_MAX+1];
     bool success=false;int slot=0;
@@ -410,7 +411,7 @@ static bool wallpaper_publish(struct hlcache_handle *picture)
     success=launch_request!=0;
 done:
     internet_profile_unlock(&lock);
-    ciuki_chrome_status(success ? "Wallpaper sent to Display Properties." : "The wallpaper could not be saved or sent.");
+    ciuki_chrome_status(success ? _("Wallpaper sent to Display Properties.") : _("The wallpaper could not be saved or sent."));
     return success;
 }
 /* Called by the framebuffer click handler with scrolled coordinates. The
@@ -424,7 +425,9 @@ bool ciuki_chrome_context(struct gui_window *window,int x,int y)
     if(!picture || content_get_type(picture)!=CONTENT_IMAGE)return false;
     wallpaper_menu_end();du_menu_close(&ui);wallpaper_release();
     if(hlcache_handle_clone(picture,&wallpaper_picture)!=NSERROR_OK)return false;
-    static const struct du_menu_item menu[]={ {"Set as &Wallpaper",PICTURE_WALLPAPER,0,0,0} };
+    /* fx-l10n: the popup keeps the item array; the label follows the UI language. */
+    static struct du_menu_item menu[]={ {N_("Set as &Wallpaper"),PICTURE_WALLPAPER,0,0,0} };
+    menu[0].label=_("Set as &Wallpaper");
     du_popup(&ui,menu,1,ui.mouse_x,ui.mouse_y,-1);
     ui.menu_opened=0; /* browser chrome has no toolkit animation timer */
     struct du_rect box=du_menu_box(&ui,menu,1,ui.mouse_x,ui.mouse_y);
@@ -460,9 +463,9 @@ static void action(int id)
     case HOME:navigate(nsoption_charp(homepage_url)?nsoption_charp(homepage_url):"about:welcome");break;
     case NEW_WINDOW:ciuki_chrome_new_window(browser_window_access_url(bw));break;
     case BOOKMARK: {
-        if(!profile_ready) { ciuki_chrome_status("Profile unavailable.");break; }
+        if(!profile_ready) { ciuki_chrome_status(_("Profile unavailable."));break; }
         struct internet_profile_lock lock;
-        if(ciuki_profile_transaction_begin(&lock)) { ciuki_chrome_status("Bookmarks are busy. Try again.");break; }
+        if(ciuki_profile_transaction_begin(&lock)) { ciuki_chrome_status(_("Bookmarks are busy. Try again."));break; }
         if(hotlist_ready)hotlist_fini();
         hotlist_ready=hotlist_init(ciuki_profile_path("Bookmarks.html"),NULL)==NSERROR_OK;
         bookmarks=0;
@@ -473,7 +476,7 @@ static void action(int id)
         }
         if(!error)error=ciuki_profile_replace("Bookmarks.html",save_hotlist,NULL);
         internet_profile_unlock(&lock);
-        ciuki_chrome_status(error?"Unable to finish saving bookmarks. Reload before retrying.":"Bookmark saved. Ctrl+B opens Bookmarks; Ctrl+H opens History.");
+        ciuki_chrome_status(error?_("Unable to finish saving bookmarks. Reload before retrying."):_("Bookmark saved. Ctrl+B opens Bookmarks; Ctrl+H opens History."));
         break;
     case WALLPAPER:
         wallpaper_publish(browser_window_get_content(bw));
@@ -515,18 +518,18 @@ static void event(struct du_ui *u,const struct du_event *e,void *unused)
         du_dialog_close(u);
         if(accepted && e->id==PROXY_USER && value[0]) {
             strcpy(proxy_user,value);proxy_prompt=PROXY_PASSWORD;
-            du_input_box(u,PROXY_PASSWORD,"Proxy authentication","Proxy password:","");
+            du_input_box(u,PROXY_PASSWORD,_("Proxy authentication"),_("Proxy password:"),"");
         } else {
             if(accepted && e->id==PROXY_PASSWORD) {
                 struct cp_internet_options *next=malloc(sizeof(*next));
-                if(!next) {ciuki_chrome_status("Insufficient memory for proxy credentials.");proxy_prompt=0;memset(proxy_user,0,sizeof(proxy_user));memset(value,0,sizeof(value));return;}
+                if(!next) {ciuki_chrome_status(_("Insufficient memory for proxy credentials."));proxy_prompt=0;memset(proxy_user,0,sizeof(proxy_user));memset(value,0,sizeof(value));return;}
                 *next=browser_internet;
                 strcpy(next->proxy_user,proxy_user);strcpy(next->proxy_password,value);
                 char path[600];snprintf(path,sizeof(path),"%s/Proxy.cfg",profile_path);
                 if(internet_valid(next) && !internet_save(path,next)) {
                     browser_internet=*next;
-                    ciuki_chrome_status("Proxy credentials saved. Retry the page to continue.");
-                } else ciuki_chrome_status("Unable to save proxy credentials.");
+                    ciuki_chrome_status(_("Proxy credentials saved. Retry the page to continue."));
+                } else ciuki_chrome_status(_("Unable to save proxy credentials."));
                 volatile unsigned char *secret=(void *)next;for(size_t i=0;i<sizeof(*next);i++)secret[i]=0;free(next);
             }
             proxy_prompt=0;memset(proxy_user,0,sizeof(proxy_user));
@@ -540,7 +543,7 @@ static void event(struct du_ui *u,const struct du_event *e,void *unused)
             ciuki_download_task_cancel(d->task);d->cancelling=true;
         } else if(d) { if(d->context)download_context_abort(d->context);download_release(d); }
         ciuki_log_line("[netsurf] download event=cancel phase=progress");
-        ciuki_chrome_status(pending ? "Cancelling download..." : "Download cancelled.");fbtk_request_redraw(fbtk);
+        ciuki_chrome_status(pending ? _("Cancelling download...") : _("Download cancelled."));fbtk_request_redraw(fbtk);
     } else if(e->type==DU_EV_DIALOG && e->id==SAVE_DOWNLOAD) {
         struct gui_download_window *d=saving_download;saving_download=NULL;
         /* deskui closes and clears the dialog before emitting its result. */
@@ -550,13 +553,13 @@ static void event(struct du_ui *u,const struct du_event *e,void *unused)
             d->task=file_dialog_path(path,native,sizeof(native)) ? NULL : ciuki_download_task_start_checked(&d->store,native,download_confirm_on_worker);
             if(!d->task) {
                 ciuki_log_line("[netsurf] download event=save-error errno=%d",errno);
-                ciuki_chrome_status("Unable to start saving the download. Choose another location.");
+                ciuki_chrome_status(_("Unable to start saving the download. Choose another location."));
             } else {
                 strcpy(d->destination,native);d->save_task=true;
-                ciuki_chrome_status("Saving download...");
+                ciuki_chrome_status(_("Saving download..."));
                 (void)framebuffer_schedule(10,download_tick,NULL);
             }
-        } else if(d) { ciuki_log_line("[netsurf] download event=cancel phase=save");ciuki_chrome_status("Download cancelled.");download_release(d); }
+        } else if(d) { ciuki_log_line("[netsurf] download event=cancel phase=save");ciuki_chrome_status(_("Download cancelled."));download_release(d); }
         du_dialog_close(u);fbtk_request_redraw(fbtk);
     } else if(e->type==DU_EV_DIALOG && e->id==SAVED_DOWNLOAD) {
         if(e->index==0 || e->index==1)open_download(e->index==1);
@@ -593,16 +596,16 @@ void ciuki_chrome_init(struct ciuki_browser_surface *s)
     surface=s;active=status_dirty=true;toolbar_keys=false;input_records=0;
     du_init(&ui,s->current.back,s->current.info.width,s->current.info.height);
     ui.event=event;
-    const char *labels[]={"Back","Forward","Reload","Stop","Home","Bookmark","New window","Wallpaper"};
+    const char *labels[]={N_("Back"),N_("Forward"),N_("Reload"),N_("Stop"),N_("Home"),N_("Bookmark"),N_("New window"),N_("Wallpaper")};
     const char *icons[]={"actions/go-previous","actions/go-next","actions/view-refresh","actions/process-stop","actions/go-home","actions/bookmark-new","actions/document-new","preferences-desktop-wallpaper"};
     for(unsigned i=0;i<sizeof(buttons)/sizeof(*buttons);i++) {
         struct du_widget *widget=du_add(&ui,DU_TOOLBUTTON,buttons[i],(struct du_rect){0},"");
-        snprintf(widget->tip,sizeof(widget->tip),"%s",labels[i]);   /* icon-only buttons like IE5's compact bar; the name is the tooltip */
+        snprintf(widget->tip,sizeof(widget->tip),"%s",_(labels[i]));   /* icon-only buttons like IE5's compact bar; the name is the tooltip */
         widget->icon=du_icon_argb(icons[i],22);widget->icon_size=22;
     }
     du_add(&ui,DU_EDIT,URL,(struct du_rect){0},"");
-    du_add(&ui,DU_STATUS,STATUS,(struct du_rect){0},"Ready");
-    du_add(&ui,DU_BUTTON,POPUP_ALLOW,(struct du_rect){0},"Allow pop-up")->hidden=blocked_window.url==NULL;
+    du_add(&ui,DU_STATUS,STATUS,(struct du_rect){0},_("Ready"));
+    du_add(&ui,DU_BUTTON,POPUP_ALLOW,(struct du_rect){0},_("Allow pop-up"))->hidden=blocked_window.url==NULL;
     layout();
 }
 void ciuki_chrome_resize(void)
@@ -723,7 +726,7 @@ void ciuki_chrome_reload(void)
     struct browser_window *bw=browser();if(!bw)return;
     nsurl *current=browser_window_access_url(bw);
     if(current && shown_url && !strncmp(nsurl_access(current),"about:query/",12) && strncmp(nsurl_access(shown_url),"about:query/",12)) {
-        if(browser_window_navigate(bw,shown_url,NULL,BW_NAVIGATE_NONE,NULL,NULL,NULL)!=NSERROR_OK)ciuki_chrome_status("Unable to reload this address.");
+        if(browser_window_navigate(bw,shown_url,NULL,BW_NAVIGATE_NONE,NULL,NULL,NULL)!=NSERROR_OK)ciuki_chrome_status(_("Unable to reload this address."));
         return;
     }
     browser_window_reload(bw,true);
@@ -739,7 +742,7 @@ void ciuki_chrome_complete(struct gui_window *window)
      * save another visit and notify every window again, once per second. */
     if(profile_page(url))return;
     if(url && (ciuki_profile_visit(nsurl_access(url)) || ciuki_profile_history_save()))
-        ciuki_chrome_status("Unable to record this page in history.");
+        ciuki_chrome_status(_("Unable to record this page in history."));
 }
 /* f6-18 test profile: gate, fixture anchors and the one-shot page report. */
 #include "testmode.inc"
@@ -766,7 +769,7 @@ static void open_profile_page(const char *name)
 {
     const char *path=ciuki_profile_path(name);nsurl *url=NULL;
     if(!strcmp(name,"History.html") && ciuki_profile_history_save()) {
-        ciuki_chrome_status("Unable to save history; the previous file was kept.");return;
+        ciuki_chrome_status(_("Unable to save history; the previous file was kept."));return;
     }
     if(path && netsurf_path_to_nsurl(path,&url)==NSERROR_OK) { navigate(nsurl_access(url));nsurl_unref(url); }
 }
@@ -807,7 +810,7 @@ bool ciuki_chrome_input(const struct ciuki_input_event *input)
             if(e.code==DU_KEY_ESC) { action(STOP);return true; }
             if(alt && e.code==DU_KEY_LEFT) { action(BACK);return true; }
             if(alt && e.code==DU_KEY_RIGHT) { action(FORWARD);return true; }
-            if(ctrl && e.code==0x18) { du_file_dialog(&ui,OPEN,0,"Open local page","/Documents","",NULL,NULL);return true; }
+            if(ctrl && e.code==0x18) { du_file_dialog(&ui,OPEN,0,_("Open local page"),"/Documents","",NULL,NULL);return true; }
             if(ctrl && e.code==0x30) { open_profile_page("Bookmarks.html");return true; }
             if(ctrl && e.code==0x23) { open_profile_page("History.html");return true; }
         }
@@ -903,7 +906,7 @@ void ciuki_chrome_file(struct gui_window *window,struct hlcache_handle *content,
     (void)content;
     if(!active)return;
     file_window=window;file_gadget=gadget;
-    if(du_file_dialog(&ui,FILE_PICKER,0,"Choose a file","/Documents","",NULL,NULL))ciuki_chrome_status("File picker unavailable.");
+    if(du_file_dialog(&ui,FILE_PICKER,0,_("Choose a file"),"/Documents","",NULL,NULL))ciuki_chrome_status(_("File picker unavailable."));
 }
 static void download_release(struct gui_download_window *d)
 {
@@ -928,16 +931,16 @@ static struct gui_download_window *download_create(struct download_context *cont
     lwc_string *host=nsurl_get_component(url,NSURL_HOST);
     int allowed=internet_allowed(&browser_internet,host?lwc_string_data(host):"",INTERNET_DOWNLOAD);
     if(host)lwc_string_unref(host);
-    if(!allowed) { ciuki_chrome_status("File downloads are disabled for this security zone."); return NULL; }
+    if(!allowed) { ciuki_chrome_status(_("File downloads are disabled for this security zone.")); return NULL; }
     (void)window;
     unsigned slot=0;while(slot<4 && downloads[slot])slot++;
-    if(slot==4 || !active) { ciuki_chrome_status("Finish a download before starting another.");return NULL; }
+    if(slot==4 || !active) { ciuki_chrome_status(_("Finish a download before starting another."));return NULL; }
     struct gui_download_window *d=calloc(1,sizeof(*d));if(!d)return NULL;
     if(ciuki_download_begin(&d->store,download_directory(),download_context_get_filename(context))) {
-        free(d);ciuki_chrome_status("Unable to create the download file.");return NULL;
+        free(d);ciuki_chrome_status(_("Unable to create the download file."));return NULL;
     }
     ciuki_log_line("[netsurf] download event=create quota=%zu",d->store.quota);
-    d->context=context;d->total=download_context_get_total_length(context);downloads[slot]=d;ciuki_chrome_status("Downloading... A Save dialog will open when the file is ready.");return d;
+    d->context=context;d->total=download_context_get_total_length(context);downloads[slot]=d;ciuki_chrome_status(_("Downloading... A Save dialog will open when the file is ready."));return d;
 }
 static void download_progress(struct gui_download_window *d,unsigned phase,size_t bytes)
 {
@@ -954,7 +957,7 @@ static nserror download_data(struct gui_download_window *d,const char *data,unsi
 {
     if(d->failed || ciuki_download_write(&d->store,data,size)) {
         ciuki_log_line("[netsurf] download event=storage-error errno=%d",errno);
-        d->failed=true;ciuki_chrome_status("Download failed: storage full or file too large.");return NSERROR_SAVE_FAILED;
+        d->failed=true;ciuki_chrome_status(_("Download failed: storage full or file too large."));return NSERROR_SAVE_FAILED;
     }
     download_progress(d,0,d->store.bytes);
     return NSERROR_OK;
@@ -965,11 +968,11 @@ static void download_done(struct gui_download_window *d)
 {
     download_context_destroy(d->context);d->context=NULL;
     if(d->failed || !(d->task=ciuki_download_task_start(&d->store,NULL))) {
-        ciuki_chrome_status("The download could not be completed.");download_release(d);return;
+        ciuki_chrome_status(_("The download could not be completed."));download_release(d);return;
     }
     (void)framebuffer_schedule(10,download_tick,NULL);
     if(progress_download==d) { progress_download=NULL;if(ui.dialog.id==DOWNLOAD_PROGRESS)du_dialog_close(&ui);fbtk_request_redraw(fbtk); }
-    ciuki_chrome_status("Flushing download...");
+    ciuki_chrome_status(_("Flushing download..."));
 }
 static void download_tick(void *unused)
 { (void)unused;downloads_poll(); }
@@ -992,26 +995,26 @@ static void downloads_poll(void)
             fbtk_request_redraw(fbtk);
         }
         if(error==ECANCELED) {
-            ciuki_chrome_status("Download cancelled.");download_release(d);
+            ciuki_chrome_status(_("Download cancelled."));download_release(d);
         } else if(error) {
             ciuki_log_line("[netsurf] download event=save-error errno=%d",error);
-            ciuki_chrome_status(error==EEXIST ? "That file already exists. Choose another name." : "Unable to save the download. Choose another location.");
+            ciuki_chrome_status(error==EEXIST ? _("That file already exists. Choose another name.") : _("Unable to save the download. Choose another location."));
             if(!d->save_task)download_release(d);
         } else if(d->save_task) {
             bool saved=strlen(d->destination)<sizeof(saved_download);
             int confirm=d->store.confirm_open || d->cancelling;
             if(saved)strcpy(saved_download,d->destination);
             ciuki_log_line("[netsurf] download event=saved bytes=%zu",d->store.bytes);
-            ciuki_chrome_status("Download saved.");download_release(d);
+            ciuki_chrome_status(_("Download saved."));download_release(d);
             if(saved && active && !ui.dialog.kind && !confirm) {
                 if(open_download(0))saved_download[0]=0;
             } else if(saved && active && !ui.dialog.kind) {
-                static const char *const choices[]={"Open","Open With...","Close"};
-                du_message(&ui,SAVED_DOWNLOAD,"Download Complete",saved_download,DU_DLG_ICON_INFO,choices,3,2,2);
+                const char *const choices[]={_("Open"),_("Open With..."),_("Close")};
+                du_message(&ui,SAVED_DOWNLOAD,_("Download Complete"),saved_download,DU_DLG_ICON_INFO,choices,3,2,2);
             } else if(saved && active) { download_notify(saved_download);saved_download[0]=0; }
         } else {
             ciuki_log_line("[netsurf] download event=complete bytes=%zu",d->store.bytes);
-            ciuki_chrome_status("Download complete. Choose where to save it.");
+            ciuki_chrome_status(_("Download complete. Choose where to save it."));
         }
     }
     if(busy)(void)framebuffer_schedule(10,download_tick,NULL);
@@ -1019,26 +1022,26 @@ static void downloads_poll(void)
     if(progress_download && ui.dialog.id==DOWNLOAD_PROGRESS) {
         struct gui_download_window *d=progress_download;char message[256];
         if(d->task) {
-            snprintf(message,sizeof(message),"%s\n%s (%zu of %zu bytes copied)",d->store.name,
-                     d->cancelling ? "Cancelling..." : d->save_task ? "Saving and flushing..." : "Flushing...",d->progress,d->store.bytes);
+            snprintf(message,sizeof(message),_("%s\n%s (%zu of %zu bytes copied)"),d->store.name,
+                     d->cancelling ? _("Cancelling...") : d->save_task ? _("Saving and flushing...") : _("Flushing..."),d->progress,d->store.bytes);
             unsigned value=d->store.bytes?(unsigned)((uint64_t)d->progress*1000/d->store.bytes):0;
-            du_progress(&ui,DOWNLOAD_PROGRESS,"File Download",message,value,d->store.bytes?1000:0);
+            du_progress(&ui,DOWNLOAD_PROGRESS,_("File Download"),message,value,d->store.bytes?1000:0);
         } else {
-            snprintf(message,sizeof(message),"%s\n%llu of %llu bytes received (limit %zu MiB)",d->store.name,(unsigned long long)d->store.bytes,(unsigned long long)d->total,d->store.quota/(1024u*1024u));
+            snprintf(message,sizeof(message),_("%s\n%llu of %llu bytes received (limit %zu MiB)"),d->store.name,(unsigned long long)d->store.bytes,(unsigned long long)d->total,d->store.quota/(1024u*1024u));
             unsigned value=d->total?(unsigned)((uint64_t)d->store.bytes*1000/d->total):0;if(value>1000)value=1000;
-            du_progress(&ui,DOWNLOAD_PROGRESS,"File Download",message,value,d->total?1000:0);
+            du_progress(&ui,DOWNLOAD_PROGRESS,_("File Download"),message,value,d->total?1000:0);
         }
         return;
     }
     if(ui.dialog.kind || saving_download)return;
     for(unsigned i=0;i<4;i++)if(downloads[i] && !downloads[i]->task && downloads[i]->store.complete) {
         struct gui_download_window *d=downloads[i];
-        struct du_file_options options={.flags=DU_FILE_SAVE,.title="Save download",.folder=download_directory(),.name=d->store.name};
+        struct du_file_options options={.flags=DU_FILE_SAVE,.title=_("Save download"),.folder=download_directory(),.name=d->store.name};
         if(!du_file_open(&ui,SAVE_DOWNLOAD,&options))saving_download=d;
         return;
     }
     for(unsigned i=0;i<4;i++)if(downloads[i] && (downloads[i]->context || downloads[i]->task)) {
-        progress_download=downloads[i];du_progress(&ui,DOWNLOAD_PROGRESS,"File Download",progress_download->store.name,0,0);return;
+        progress_download=downloads[i];du_progress(&ui,DOWNLOAD_PROGRESS,_("File Download"),progress_download->store.name,0,0);return;
     }
 }
 static void downloads_finish(void)
@@ -1098,6 +1101,12 @@ int ciuki_chrome_arguments(int *argc,char **argv)
     static char stderr_buffer[1024];
     setvbuf(stderr,stderr_buffer,_IOLBF,sizeof(stderr_buffer));
     atexit(exit_fallback);
+    /* fx-l10n: NetSurf picks <resources>/<language>/Messages and its about:
+     * pages from LANGUAGE, LC_ALL, LC_MESSAGES, LANG (findfile.c). CiukiOS's
+     * LANG names the regional formats, not the UI language, so the session's
+     * UI language (<ciuki/intl.h>) goes first; an explicit LANGUAGE wins. */
+    const char *language=getenv("LANGUAGE");
+    if(!language || !language[0])setenv("LANGUAGE",ciuki_intl_language_code(),1);
     for(int i=1;i<*argc;) {
         const char *a=argv[i];bool consumed=false;
         if(!strncmp(a,"--desktop-web=",14)) {
@@ -1305,7 +1314,7 @@ bool ciuki_chrome_scripts(const char *host)
 bool ciuki_chrome_forms(const char *host)
 {
     bool allowed=internet_allowed(&browser_internet,host?host:"",INTERNET_FORM);
-    if(!allowed)ciuki_chrome_status("Form submission is disabled for this security zone.");
+    if(!allowed)ciuki_chrome_status(_("Form submission is disabled for this security zone."));
     return allowed;
 }
 

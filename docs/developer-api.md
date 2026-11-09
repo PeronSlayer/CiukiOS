@@ -7116,8 +7116,13 @@ execute the private video ROM stub before BIOS emulation
 
 reserve VBE backing before boot, retain until VM teardown
 
+fx-l10n: the Italian national language of the guest (the CiukiOS UI
+language, <ciuki/intl.h> ciuki_intl_dos_country): INT 21h country 039
+information (code page 437 kept) and FreeCOM's Italian messages.
+
 ```c
-#define CIUKI_DOSVM_BOOT_FLAGS 7u
+#define CIUKI_DOSVM_BOOT_ITALIAN 8u
+#define CIUKI_DOSVM_BOOT_FLAGS 15u
 struct ciuki_dosvm_boot {
     uint32_t environment_bytes;
 ```
@@ -8920,8 +8925,53 @@ DESK_SET_WINDOW_FLAGS = 101,
 Control Panel capability query, serial plus touchpad record; no fds. 102/103 are the v3 cursor-file and text-caret opcodes in the same parse space.
 
 ```c
-DESK_TOUCHPAD_QUERY = 104, DESK_TOUCHPAD_RESULT = 105
+DESK_TOUCHPAD_QUERY = 104, DESK_TOUCHPAD_RESULT = 105,
+```
+
+fx-notify (docs/design/notifications.md): desktop notifications for
+native clients, version 2, no fds; freedesktop Desktop Notifications
+1.2 semantics. All u32 after the 4-byte header.
+NOTIFY (client to desktop, any window-owning client): serial (the
+  client's own nonzero notification id), op (DESK_NOTIFY_*), then:
+  HEAD: urgency (0 low, 1 normal, 2 critical), signed timeout ms (-1
+    desktop default, 0 never, 1..600000), replaces (an earlier serial of
+    this client, or 0), flags (DESK_NOTIFY_NOSOUND, _TRANSIENT), app
+    bytes (0..31), icon bytes (0..47, a Tango name), category bytes
+    (0..31), then the three UTF-8 strings. Starts a new draft.
+  SUMMARY: bytes (1..63), UTF-8.
+  BODY: offset, total (1..319), chunk bytes (1..DESK_NOTIFY_CHUNK),
+    UTF-8 chunk; chunks arrive in order, line breaks allowed.
+  ACTION: index (0..1), key bytes (1..23), label bytes (1..31), key, label.
+  SHOW: no payload; posts the draft (Notify).
+  CLOSE: no payload (CloseNotification of serial).
+NOTIFY_EVENT (desktop to client): serial, kind (DESK_NOTIFY_ACTION_INVOKED
+  or DESK_NOTIFY_CLOSED), value (ActionInvoked: action index, 255 for a
+  click on the body; Closed: 1 expired, 2 dismissed, 3 closed by call,
+  4 undefined), key bytes (0..23), key ("default" for the body).
+
+```c
+DESK_NOTIFY = 106, DESK_NOTIFY_EVENT = 107
 };
+#define DESK_NOTIFY_HEAD 1u
+#define DESK_NOTIFY_SUMMARY 2u
+#define DESK_NOTIFY_BODY 3u
+#define DESK_NOTIFY_ACTION 4u
+#define DESK_NOTIFY_SHOW 5u
+#define DESK_NOTIFY_CLOSE 6u
+#define DESK_NOTIFY_NOSOUND 1u
+#define DESK_NOTIFY_TRANSIENT 2u
+#define DESK_NOTIFY_FLAGS 3u
+#define DESK_NOTIFY_CHUNK 160u
+#define DESK_NOTIFY_ACTION_INVOKED 1u
+#define DESK_NOTIFY_CLOSED 2u
+#define DESK_NOTIFY_APP_MAX 31u
+#define DESK_NOTIFY_ICON_MAX 47u
+#define DESK_NOTIFY_CATEGORY_MAX 31u
+#define DESK_NOTIFY_SUMMARY_MAX 63u
+#define DESK_NOTIFY_BODY_MAX 319u
+#define DESK_NOTIFY_KEY_MAX 23u
+#define DESK_NOTIFY_LABEL_MAX 31u
+#define DESK_NOTIFY_TIMEOUT_MAX 600000
 #define DESK_DOS_SAVER 1u
 #define DESK_DOS_EXCLUSIVE 2u
 #define DESK_DOS_FLAGS 3u
@@ -9232,6 +9282,23 @@ struct ciuki_desktop_placement placement;
     uint32_t placement_version;
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
+```
+
+fx-notify: one native notification as DESK_NOTIFY messages (HEAD,
+SUMMARY, BODY chunks, ACTIONs, SHOW) in out[], at most
+DESK_NOTIFY_MESSAGES; returns the count, or -EINVAL when a field is out
+of range. version: DESK_SHELL_VERSION for libdeskui clients.
+
+```c
+#define DESK_NOTIFY_MESSAGES 8u
+struct desk_notify_request {
+    uint32_t serial, replaces, urgency, flags;
+    int32_t timeout_ms;
+    const char *app, *icon, *category, *summary, *body;
+    unsigned action_count;
+    const char *action_key[2], *action_label[2];
+};
+int desk_notify_messages(const struct desk_notify_request *, struct ciuki_message out[DESK_NOTIFY_MESSAGES]);
 void desk_v3_message(struct ciuki_message *, unsigned op, unsigned payload,
                      uint32_t request, uint32_t id, uint32_t generation);
 uint32_t desk_get32(const uint8_t *p);
@@ -9667,6 +9734,167 @@ wglGetProcAddress set of opengl32), NULL for core or unknown names.
 
 ```c
 void *ciuki_gl_get_proc_address(const char *name);
+#ifdef __cplusplus
+}
+#endif
+#endif
+```
+
+## `ciuki/intl.h`
+
+Source: `sdk/sysroot-overlay/include/ciuki/intl.h`.
+
+fx-l10n: CiukiOS message catalogs for native C programs (gettext model).
+
+Source strings stay English in the code and are marked; the compiled
+catalogs (GNU MO files) live in /System/Locale/<lang>/LC_MESSAGES/<domain>.mo.
+Lookup uses the process UI language; a missing catalog or entry returns
+the English source string. Contract and how-to: docs/design/localization.md.
+
+Usage: define the text domain of the source file, then include this
+header (in-tree programs include their directory's "l10n.h"):
+
+    #define CIUKI_TEXT_DOMAIN "desktop"
+    #include <ciuki/intl.h>
+    label = _("&Programs");                       // translated now
+    static const char *const t[] = {N_("Open")};  // marked, translated at use: _(t[i])
+    C_("menu:start", "&Help");                     // context (ambiguous word or accelerator group)
+    P_("%u file", "%u files", n);                  // plural, Italian nplurals=2, plural=(n != 1)
+
+SPDX-License-Identifier: MIT
+
+```c
+#ifndef CIUKI_INTL_H
+#define CIUKI_INTL_H
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define CIUKI_LOCALE_DIR "/System/Locale"
+```
+
+<dir>/<code>/LC_MESSAGES/<domain>.mo
+
+```c
+#define CIUKI_UI_LANGUAGE_KEY "ui_language"
+```
+
+desktop.cfg line: ui_language=it|en
+
+```c
+#define CIUKI_MACHINE_SETTINGS "/system/settings/desktop.cfg"
+enum { CIUKI_LANG_EN = 0, CIUKI_LANG_IT = 1, CIUKI_LANG_COUNT };
+```
+
+Lookups. Never NULL; the result is the translation or the source string
+(for plurals: msgid when n == 1, plural otherwise). Translations live for
+the life of the process. Thread-safe.
+
+```c
+#if defined(__GNUC__) || defined(__clang__)
+#define CIUKI_INTL_FORMAT_ARG(n) __attribute__((format_arg(n)))
+#else
+#define CIUKI_INTL_FORMAT_ARG(n)
+#endif
+```
+
+format_arg: the compiler checks a printf call's arguments against the
+English msgid; scripts/l10n.py check keeps the translations equal.
+
+```c
+const char *ciuki_dgettext(const char *domain, const char *msgid) CIUKI_INTL_FORMAT_ARG(2);
+const char *ciuki_dpgettext(const char *domain, const char *context, const char *msgid) CIUKI_INTL_FORMAT_ARG(3);
+const char *ciuki_dngettext(const char *domain, const char *msgid, const char *plural, unsigned long n)
+    CIUKI_INTL_FORMAT_ARG(2) CIUKI_INTL_FORMAT_ARG(3);
+const char *ciuki_dnpgettext(const char *domain, const char *context, const char *msgid,
+                             const char *plural, unsigned long n) CIUKI_INTL_FORMAT_ARG(3) CIUKI_INTL_FORMAT_ARG(4);
+```
+
+The UI language of this process. Resolved once, on first use:
+ciuki_intl_set_language(), else LC_ALL, else LC_MESSAGES ("C"/"POSIX" =
+English), else ui_language= in the session's desktop.cfg
+(CIUKI_PROFILE_SETTINGS, then CIUKI_SETTINGS), else in the machine
+default /system/settings/desktop.cfg, else English. LANG selects the
+regional formats only (G24), never the UI language.
+
+```c
+int ciuki_intl_language(void);
+```
+
+CIUKI_LANG_*
+
+```c
+const char *ciuki_intl_language_code(void);
+```
+
+"en", "it"
+
+```c
+const char *ciuki_intl_posix_name(void);
+```
+
+"en_US", "it_IT": the LC_MESSAGES value for children
+
+```c
+unsigned ciuki_intl_lcid(void);
+```
+
+Windows LANGID/LCID: 0x0409, 0x0410
+
+"it", "it_IT", "it_IT.UTF-8", "it-IT", "en", "en_US", "C", "POSIX";
+NULL resolves again from the environment and settings. 0 or -1.
+
+```c
+int ciuki_intl_set_language(const char *code);
+```
+
+Catalog folder; NULL restores CIUKI_LOCALE_DIR (or $CIUKI_LOCALE_DIR).
+Loaded catalogs are dropped. For tests and tools.
+
+```c
+void ciuki_intl_set_directory(const char *directory);
+```
+
+The language's code (CIUKI_LANG_*) of a "code" string, or -1.
+
+```c
+int ciuki_intl_parse_language(const char *code);
+```
+
+DOS VMs (the CiukiDOS switch): COUNTRY and OEM code page of the UI
+language: Italian 39 / 850, English 1 / 437.
+
+```c
+void ciuki_intl_dos_country(unsigned *country, unsigned *code_page);
+```
+
+Accelerators: "&File" -> "File" with *mark = 1 (1-based byte index of
+the underlined character, 0 = none); "&&" is a literal '&'. Returns the
+stripped length (out is always terminated when size > 0).
+
+```c
+size_t ciuki_intl_accel(const char *label, char *out, size_t size, unsigned *mark);
+```
+
+Marking macros. CIUKI_TEXT_DOMAIN must be defined by the source file
+(or its l10n.h) before _(), C_() or P_() expand; scripts/l10n.py checks
+that it matches config/l10n.json.
+
+```c
+#define _(msgid) ciuki_dgettext(CIUKI_TEXT_DOMAIN, (msgid))
+#define N_(msgid) msgid
+#define C_(context, msgid) ciuki_dpgettext(CIUKI_TEXT_DOMAIN, (context), (msgid))
+#define NC_(context, msgid) msgid
+#define P_(msgid, plural, n) ciuki_dngettext(CIUKI_TEXT_DOMAIN, (msgid), (plural), (unsigned long)(n))
+#define PC_(context, msgid, plural, n) ciuki_dnpgettext(CIUKI_TEXT_DOMAIN, (context), (msgid), (plural), (unsigned long)(n))
+```
+
+A string of another domain (a shared table translated by its owner).
+
+```c
+#define D_(domain, msgid) ciuki_dgettext((domain), (msgid))
+
 #ifdef __cplusplus
 }
 #endif
@@ -12191,6 +12419,7 @@ optional host/provider path, NULL restores the default
 Desktop window glue: handshake, surface, back buffer, damage, events.
 
 ```c
+struct ciuki_notify_event;
 struct du_window {
     struct du_completion *completion;
     int channel, surface, configured, closing, closed, error;
@@ -12285,8 +12514,82 @@ int (*power_event)(struct du_window *, uint32_t event, uint32_t flags, void *);
     uint32_t power_serial;
     int power_reply_pending;
     struct du_rect sent_text_caret;
+```
+
+fx-notify: ActionInvoked / NotificationClosed for this window's
+notifications (ciuki_notify); NULL ignores them.
+
+```c
+void (*notify_event)(struct du_window *, const struct ciuki_notify_event *, void *);
+    uint32_t notify_serial;
 };
 enum { DU_SESSION_VETO = 0, DU_SESSION_AGREE = 1, DU_SESSION_ASKING = 2 };
+```
+
+fx-notify: desktop notifications (docs/design/notifications.md), the
+freedesktop Desktop Notifications 1.2 model on the window's channel.
+ciuki_notify posts one (Notify) and returns its id (nonzero), or 0 with
+errno; replaces_id updates an earlier one of this window in place.
+timeout_ms: -1 the desktop's default (8 s), 0 never, else milliseconds
+(up to 600000); critical notifications never expire. icon: a Tango icon
+name ("" picks one from the urgency). Up to two actions (key, label);
+a click on the body invokes the key "default". ciuki_notify_close
+withdraws one (CloseNotification). Start from CIUKI_NOTIFICATION_INIT.
+
+```c
+enum { CIUKI_URGENCY_LOW = 0, CIUKI_URGENCY_NORMAL = 1, CIUKI_URGENCY_CRITICAL = 2 };
+#define CIUKI_NOTIFY_NOSOUND 1u
+```
+
+DESK_NOTIFY_NOSOUND
+
+```c
+#define CIUKI_NOTIFY_TRANSIENT 2u
+```
+
+not kept in the notification history
+
+```c
+struct ciuki_notification {
+    const char *app_name, *icon, *summary, *body, *category;
+    uint32_t replaces_id;
+    int urgency;
+    int32_t timeout_ms;
+    unsigned flags, action_count;
+    const char *action_key[2], *action_label[2];
+};
+#define CIUKI_NOTIFICATION_INIT { .urgency = CIUKI_URGENCY_NORMAL, .timeout_ms = -1 }
+enum { CIUKI_NOTIFY_ACTION_INVOKED = 1, CIUKI_NOTIFY_CLOSED = 2 };
+enum { CIUKI_CLOSED_EXPIRED = 1, CIUKI_CLOSED_DISMISSED = 2, CIUKI_CLOSED_BY_CALL = 3, CIUKI_CLOSED_UNDEFINED = 4 };
+struct ciuki_notify_event {
+    uint32_t id;
+    unsigned kind;
+```
+
+CIUKI_NOTIFY_ACTION_INVOKED or CIUKI_NOTIFY_CLOSED
+
+```c
+unsigned reason;
+```
+
+CLOSED: CIUKI_CLOSED_*
+
+```c
+unsigned action;
+```
+
+ACTION_INVOKED: action index, 255 for the body
+
+```c
+char key[24];
+```
+
+ACTION_INVOKED: the action key, "default" for the body
+
+```c
+};
+uint32_t ciuki_notify(struct du_window *, const struct ciuki_notification *);
+int ciuki_notify_close(struct du_window *, uint32_t id);
 int du_window_open(struct du_window *, struct du_ui *, int channel, int width, int height, const char *title);
 int du_window_open_resizable(struct du_window *, struct du_ui *, int channel, int width, int height,
                              const char *title, int min_width, int min_height);

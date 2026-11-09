@@ -131,7 +131,7 @@ struct st_repair {
     char names[18][32];
 };
 
-struct st_hw_row { uint8_t mark; char name[20]; char text[200]; };
+struct st_hw_row { uint8_t mark; char name[20]; char text[200]; char shown[240]; };   /* fx-l10n: text stays English for the report, shown is the UI language */
 struct st_line { const char *text; uint8_t entry, font, mark; uint32_t ink; int y, h; };
 struct st_view { struct st_line lines[384]; unsigned count; int scroll, content, selected, dragging, grab; struct du_rect box; int id; };
 
@@ -204,6 +204,7 @@ int st_turn(struct st_app *);              /* one input/tick/render/present cycl
 void st_run(struct st_app *);              /* until quit */
 void st_key(struct st_app *, unsigned code, int value);   /* synthesised keys (tests) */
 void st_goto(struct st_app *, enum st_page);
+int st_language_choose(struct st_app *, const char *code);   /* fx-l10n: "it" | "en" */
 void st_render(struct st_app *);
 const char *st_page_name(enum st_page);
 void st_log(struct st_app *, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -219,6 +220,7 @@ enum {
     ST_ID_TEXT = 60,
     ST_ID_SECRET = 70,                     /* + field index (sec-user-02 masked password fields) */
     ST_ID_REPAIR = 76, ST_ID_REPAIR_RUN, ST_ID_REPAIR_VOLUME = 80, /* + volume index */
+    ST_ID_LANG_EN = 90, ST_ID_LANG_IT,     /* fx-l10n: the Welcome page language choice */
     ST_DLG_EXIT = 100, ST_DLG_HELP, ST_DLG_ERROR, ST_DLG_CANCEL, ST_DLG_MESSAGE, ST_DLG_PREPARE, ST_DLG_SHUTDOWN,
     ST_DLG_POWER, ST_DLG_REPAIR
 };
@@ -252,6 +254,9 @@ extern const struct st_keyboard st_keyboards[]; extern const unsigned st_keyboar
 /* G1: the bundled zones with their daylight-saving rules (ciuki/tzdata.h). */
 #define st_zones ciuki_tz_zones
 #define st_zone_count ((unsigned)CIUKI_TZ_ZONE_COUNT)
+extern const char *const st_zone_names[];   /* fx-l10n: catalog markers of the zone labels */
+extern const unsigned st_zone_names_count;
+const char *st_zone_label(unsigned zone);   /* fx-l10n: zone label in the UI language */
 int st_zone_find(const char *id);                       /* -1 when not bundled */
 int32_t st_zone_offset(int zone, int minutes, int64_t utc);         /* seconds east, zone<0: fixed minutes */
 int64_t st_zone_local_to_utc(int zone, int minutes, int64_t local); /* wall time to UTC */

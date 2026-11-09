@@ -159,8 +159,8 @@ class DOSRealModeTests(unittest.TestCase):
             nested = folder/'fixture'
             nested.write_bytes(b'nested-fixture')
             sources = builder.dos_realmode_payloads(nested, folder, Reader)
-            self.assertEqual(len(sources), 4)
-            for name in ('KERNEL.SYS', 'COMMAND.COM'):
+            self.assertEqual(len(sources), 5)
+            for name in ('KERNEL.SYS', 'COMMAND.COM', 'IT/COMMAND.COM'):   # fx-l10n: CiukiDOS mode's Italian FreeCOM
                 self.assertEqual(sources['/system/dos/'+name].read_bytes(), ('exact unified /'+name).encode())
 
 

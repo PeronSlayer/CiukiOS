@@ -45,6 +45,21 @@ class SessionShellTests(unittest.TestCase):
         self.assertIn('files["/CIUKISH.COM"] = session_shell()', source)
         self.assertIn('read("/CIUKISH.COM") != session_shell()', source)
 
+    def test_italian_freecom_is_pinned_and_installed(self):
+        """fx-l10n: the official Italian FreeCOM of the pinned freecom.zip is
+        C:\\IT\\COMMAND.COM of the fork guest, read back like CIUKISH.COM."""
+        data = unified.italian_shell()
+        self.assertEqual((len(data), data[:2]), (88577, b"MZ"))
+        self.assertIn(b"Comando o nome", data)          # "Bad command or file name" in Italian
+        self.assertNotIn(b"Bad command or", data)
+        source = (ROOT / "scripts/unified_dos.py").read_text()
+        self.assertIn('files[ITALIAN_SHELL_PATH] = italian_shell(ref)', source)
+        self.assertIn('raise ValueError("unified read-back mismatch: Italian FreeCOM")', source)
+        self.assertEqual(unified.ITALIAN_SHELL_PATH, "/IT/COMMAND.COM")
+        image = unified.session_shell()
+        self.assertIn(b"\\IT\\COMMAND.COM\0", image)
+        self.assertIn(b" C:\\IT\\ /E:01024 /K C:\\FDAUTO.BAT\r", image)
+
     def test_initial_environment_before_first_exec(self):
         parent=ROOT / "build/host"
         parent.mkdir(parents=True,exist_ok=True)

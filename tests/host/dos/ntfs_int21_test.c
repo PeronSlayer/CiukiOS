@@ -43,7 +43,7 @@ static bool critical(void *arg, uint64_t token, const struct dos_file_frame *f, 
 static void abort_process(void *arg, uint16_t psp) { (void)arg; (void)psp; }
 static bool stopped(void *arg) { (void)arg; return false; }
 static struct dos_file_ops ops = { memory_check, memory_read, memory_write, memory_release, wall, wall, pause_time,
-    critical, abort_process, stopped, 0, 0 };
+    critical, abort_process, stopped, 0, 0, 1 };
 
 static struct dos_file_frame frame(unsigned ax)
 { return (struct dos_file_frame){ (uint16_t)ax, 0, 0, 0, 0x5000, 0x5000, 0, 0, 0, 0x0ed4, 0x1000, 0x1234, 0x6000, 0x8000 }; }

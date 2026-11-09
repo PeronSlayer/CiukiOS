@@ -32,3 +32,57 @@ static void k32_regional(struct regional *r)
   reg_sanitize(r); SetLastError(saved);
 }
 #endif
+
+/* fx-l10n: the UI language (docs/design/localization.md 5.4). Windows keeps
+ * it apart from the regional formats: the user's choice (the profile's
+ * Settings\desktop.cfg, ui_language=), else the machine default
+ * (C:\system\settings\desktop.cfg), else English. 1 = Italian. */
+#include "../../libciuki/intl_model.h"
+#ifdef W32_HOST_MODEL
+int k32_ui_language_host(int system) __attribute__((weak));
+static inline int k32_ui_language(int system)
+{ return k32_ui_language_host ? k32_ui_language_host(system) : 0; }
+#else
+static inline int k32_cfg_language(const char *path)
+{
+  HANDLE file=CreateFileA(path,0x80000000u,7,0,3,0,0);
+  if(file==K32_INVALID) return -1;
+  char local[4096]; unsigned used=0; int found=-1, ok=1;
+  for(;;) {
+    DWORD got=0;
+    if(!ReadFile(file,local+used,(DWORD)(sizeof(local)-used),&got,0)) { ok=0; break; }
+    if(!got) break;
+    used+=got;
+    if(used==sizeof(local)) {     /* keep the last partial line, scan the complete ones */
+      unsigned cut=used; while(cut && local[cut-1]!='\n') cut--;
+      if(!cut) { ok=0; break; }   /* a 4 KiB line is not a settings line */
+      int id=cim_cfg_language(local,cut); if(id>=0) found=id;
+      for(unsigned i=cut;i<used;i++) local[i-cut]=local[i];
+      used-=cut;
+    }
+  }
+  if(ok && used) { int id=cim_cfg_language(local,used); if(id>=0) found=id; }
+  CloseHandle(file);
+  return ok ? found : -1;
+}
+static inline int k32_ui_language(int system)
+{
+  /* Read once per process (FindResource asks on every call); like Windows,
+   * a new choice applies to programs started after it. */
+  static volatile int cached[2]={-1,-1};
+  if(cached[!!system]>=0) return cached[!!system];
+  DWORD saved=GetLastError(); int id=-1;
+  if(!system) {
+    char root[200]; DWORD n=GetEnvironmentVariableA("USERPROFILE",root,sizeof(root)-24);
+    if(n && n<sizeof(root)-24) {
+      static const char leaf[]="\\Settings\\desktop.cfg";
+      for(unsigned i=0;i<sizeof(leaf);i++) root[n+i]=leaf[i];
+      id=k32_cfg_language(root);
+    }
+  }
+  if(id<0) id=k32_cfg_language("C:\\system\\settings\\desktop.cfg");
+  SetLastError(saved);
+  cached[!!system]=id==1;
+  return id==1;
+}
+#endif

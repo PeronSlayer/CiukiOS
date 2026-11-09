@@ -48,6 +48,7 @@ struct dosvm_config {
      * lower what the existing pool and quotas provide. */
     uint32_t conventional_kb, ems_kb, xms_kb, dpmi_kb;
     uint32_t environment_bytes;
+    uint16_t country; /* fx-l10n: 0/1 United States, 39 Italy (CIUKI_DOSVM_BOOT_ITALIAN) */
     bool no_hma;
     bool slow_video, retain_video;
     void (*record_observer)(struct dosvm *,const char *,unsigned,void *);

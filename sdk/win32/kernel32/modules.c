@@ -150,10 +150,22 @@ static int resource_key(const void *name, int wide, WCHAR w[260], uintptr_t *out
   *out = (uintptr_t)w;
   return 1;
 }
+/* fx-l10n: ntdll's LANG_NEUTRAL fallback follows the UI languages (MUI);
+ * publish them once per process, before the first lookup. */
+extern uint16_t W32API GetUserDefaultUILanguage(void);
+extern uint16_t W32API GetSystemDefaultUILanguage(void);
+static void publish_ui_languages(void) {
+  static volatile int published;
+  if (published)
+    return;
+  w32_set_ui_languages(GetUserDefaultUILanguage(), GetSystemDefaultUILanguage());
+  published = 1;
+}
 static HANDLE resource_any(HANDLE h, const void *name, const void *type, DWORD lang,
                            int wide) {
   WCHAR n[260], t[260];
   uintptr_t a, b;
+  publish_ui_languages();
   if (!resource_key(name, wide, n, &a) || !resource_key(type, wide, t, &b))
     return 0;
   struct w32_resource_info info = {b, a, lang};
@@ -173,8 +185,12 @@ static HANDLE resource(HANDLE h, const void *name, const void *type,
                        DWORD lang) {
   return resource_any(h, name, type, lang, 0);
 }
+/* fx-l10n: FindResource asks for the user's UI language; the loader then
+ * tries its primary language (Wine's po resources are LANG_ITALIAN,
+ * SUBLANG_NEUTRAL = 0x0010), neutral, US English, English, then any. */
+extern uint16_t W32API GetUserDefaultUILanguage(void);
 HANDLE W32API FindResourceW(HANDLE h, const WCHAR *name, const WCHAR *type) {
-  return resource_any(h, name, type, 0x409, 1);
+  return resource_any(h, name, type, GetUserDefaultUILanguage(), 1);
 }
 HANDLE W32API FindResourceExW(HANDLE h, const WCHAR *type, const WCHAR *name,
                               uint16_t lang) {
@@ -257,7 +273,7 @@ BOOL W32API EnumResourceNamesW(HANDLE h, const WCHAR *type, k32_name_proc proc,
   return enum_names(h, type, proc, param, 1);
 }
 HANDLE W32API FindResourceA(HANDLE h, const void *name, const void *type) {
-  return resource(h, name, type, 0x409);
+  return resource(h, name, type, GetUserDefaultUILanguage());
 }
 HANDLE W32API FindResourceExA(HANDLE h, const void *type, const void *name,
                               uint16_t lang) {

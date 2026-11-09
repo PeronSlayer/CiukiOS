@@ -786,6 +786,24 @@ static int resources_and_start(const char *directory) {
     /* Tagged DATAFILE handle (NT style) and language fallback to 0x409. */
     REQUIRE(resource_bytes((uint8_t *)base + 1, 10, 1, 0x810, "\1\2\3"));
     REQUIRE(resource_bytes(base, 10, (uintptr_t)named, 0, "\4\5\6"));
+    /* fx-l10n: a LANG_NEUTRAL request follows the UI languages kernel32
+     * publishes (Wine find_entry order); explicit languages are unchanged. */
+    uint16_t ui = 0;
+    REQUIRE(!NtQueryDefaultUILanguage(&ui) && ui == 0x409 && !NtQueryInstallUILanguage(&ui) && ui == 0x409);
+    REQUIRE(resource_bytes(base, 10, 1, 0, "\1\2\3"));
+    w32_set_ui_languages(0x410, 0x409);
+    REQUIRE(!NtQueryDefaultUILanguage(&ui) && ui == 0x410);
+    REQUIRE(resource_bytes(base, 10, 1, 0, "\7\10\11"));
+    REQUIRE(resource_bytes(base, 10, 1, 0x400, "\7\10\11"));
+    REQUIRE(resource_bytes(base, 10, 1, 0x800, "\1\2\3"));   /* SUBLANG_SYS_DEFAULT: the system language */
+    REQUIRE(resource_bytes(base, 10, 1, 1033, "\1\2\3"));
+    REQUIRE(resource_bytes(base, 10, (uintptr_t)named, 0, "\4\5\6"));
+    w32_set_ui_languages(0x409, 0x410);
+    REQUIRE(resource_bytes(base, 10, 1, 0x800, "\7\10\11"));
+    REQUIRE(resource_bytes(base, 10, 1, 0, "\1\2\3"));       /* the user's English before the machine's Italian */
+    w32_set_ui_languages(0, 0);
+    REQUIRE(!NtQueryInstallUILanguage(&ui) && ui == 0x409);
+    REQUIRE(resource_bytes(base, 10, 1, 0, "\1\2\3"));
     struct resource_info info = {10, (uintptr_t)none, 0};
     void *p;
     REQUIRE(LdrFindResource_U(base, (void *)&info, 3, &p) == (NTSTATUS)0xc000008b && !p);

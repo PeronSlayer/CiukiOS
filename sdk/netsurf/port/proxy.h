@@ -37,7 +37,7 @@ static inline int ciuki_proxy_connect_request(char *out,size_t cap,const char *h
 {
     if(!host || !*host || strlen(host)>253 || !port || port>65535 || !ciuki_proxy_auth_valid(auth))return -1;
     for(const unsigned char *p=(const void *)host;*p;p++)if(!((*p>='a' && *p<='z') || (*p>='A' && *p<='Z') || (*p>='0' && *p<='9') || *p=='.' || *p=='-'))return -1;
-    int n=snprintf(out,cap,"CONNECT %s:%u HTTP/1.1\r\nHost: %s:%u\r\n%s%s%s\r\n",host,port,host,port,
+    int n=snprintf(out,cap,"CONNECT %s:%u HTTP/1.1\r\nHost: %s:%u\r\n%s%s%s\r\n",host,port,host,port, /* l10n-ignore */
         auth && *auth?"Proxy-Authorization: ":"",auth?auth:"",auth && *auth?"\r\n":"");
     return n<0 || (size_t)n>=cap?-1:n;
 }

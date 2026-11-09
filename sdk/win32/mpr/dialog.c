@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
 #include <w32/controls.h>
+#include <w32/ui_language.h>
 enum { DRIVE=101,FOLDER,USER,PASSWORD,REMEMBER,STATUS,BROWSE,FINISHED=0x8061 };
 struct sheet { HWND window;BOOL disconnect,busy,browsing,restoring;DWORD flags,result;HANDLE worker;char drive[4],target[1040],user[256],password[128];
     char **resources;unsigned resource_count,resource_capacity; };
@@ -49,24 +50,24 @@ static void template(uint8_t *p,BOOL disconnect)
 {
     put32(p,WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_CENTER);put16(p+8,disconnect?5:14);
     put16(p+14,300);put16(p+16,disconnect?94:202);
-    unsigned at=text(p,22,disconnect?"Disconnect Network Drive":"Map Network Drive");
-    at=control(p,at,200,0x82,0,10,14,50,12,"Drive:");
+    unsigned at=text(p,22,disconnect?W32_TEXT("Disconnect Network Drive","Disconnetti unit\xe0 di rete"):W32_TEXT("Map Network Drive","Connetti unit\xe0 di rete"));
+    at=control(p,at,200,0x82,0,10,14,50,12,W32_TEXT("Drive:","Unit\xe0:"));
     at=control(p,at,DRIVE,0x81,WS_TABSTOP|0x800000,65,12,48,14,"");
     if(!disconnect) {
-        at=control(p,at,201,0x82,0,10,38,50,12,"Folder:");
+        at=control(p,at,201,0x82,0,10,38,50,12,W32_TEXT("Folder:","Cartella:"));
         at=control(p,at,FOLDER,0x85,WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWN|CBS_AUTOHSCROLL,65,36,164,88,"");
-        at=control(p,at,BROWSE,0x80,WS_TABSTOP,234,36,53,14,"Browse...");
-        at=control(p,at,202,0x82,0,10,64,50,12,"User name:");
+        at=control(p,at,BROWSE,0x80,WS_TABSTOP,234,36,53,14,W32_TEXT("Browse...","Sfoglia..."));
+        at=control(p,at,202,0x82,0,10,64,50,12,W32_TEXT("User name:","Nome utente:"));
         at=control(p,at,USER,0x81,WS_TABSTOP|0x800000|0x80,65,62,222,14,"");
         at=control(p,at,203,0x82,0,10,90,50,12,"Password:");
         at=control(p,at,PASSWORD,0x81,WS_TABSTOP|0x800000|0x80|0x20,65,88,222,14,"");
-        at=control(p,at,REMEMBER,0x80,WS_TABSTOP|BS_AUTOCHECKBOX,65,112,222,14,"Reconnect at logon");
-        at=control(p,at,204,0x82,0,65,132,222,12,"Example: \\\\computer\\share");
+        at=control(p,at,REMEMBER,0x80,WS_TABSTOP|BS_AUTOCHECKBOX,65,112,222,14,W32_TEXT("Reconnect at logon","Riconnetti all'accesso"));
+        at=control(p,at,204,0x82,0,65,132,222,12,W32_TEXT("Example: \\\\computer\\share","Esempio: \\\\computer\\condivisione"));
     }
     int bottom=disconnect?50:156;
     at=control(p,at,STATUS,0x82,0,10,bottom,278,16,"");
     at=control(p,at,IDOK,0x80,WS_TABSTOP|BS_DEFPUSHBUTTON,170,bottom+22,56,16,"OK");
-    (void)control(p,at,IDCANCEL,0x80,WS_TABSTOP,232,bottom+22,56,16,"Cancel");
+    (void)control(p,at,IDCANCEL,0x80,WS_TABSTOP,232,bottom+22,56,16,W32_TEXT("Cancel","Annulla"));
 }
 static DWORD W32API connect_worker(void *arg)
 {
@@ -102,15 +103,18 @@ static intptr_t W32API procedure(HWND h,UINT message,WPARAM w,LPARAM l)
             if(!s->result) {
                 SendDlgItemMessageA(h,FOLDER,CB_RESETCONTENT,0,0);
                 for(unsigned i=0;i<s->resource_count;i++)SendDlgItemMessageA(h,FOLDER,CB_ADDSTRING,0,(LPARAM)s->resources[i]);
-                SetDlgItemTextA(h,STATUS,s->resource_count?"Select a folder from the list.":"No shared folders were returned by this computer.");
+                SetDlgItemTextA(h,STATUS,s->resource_count?W32_TEXT("Select a folder from the list.","Selezionare una cartella dall'elenco."):
+                    W32_TEXT("No shared folders were returned by this computer.","Il computer non ha restituito cartelle condivise."));
                 if(s->resource_count)SendDlgItemMessageA(h,FOLDER,CB_SHOWDROPDOWN,1,0);
-            } else SetDlgItemTextA(h,STATUS,"Enter \\\\computer and check its network connection.");
+            } else SetDlgItemTextA(h,STATUS,W32_TEXT("Enter \\\\computer and check its network connection.","Immettere \\\\computer e verificarne la connessione di rete."));
             free_resources(s);return 1;
         }
         if(!s->result)EndDialog(h,0);
-        else SetDlgItemTextA(h,STATUS,s->result==2401?"Close files on this drive before disconnecting.":
-            s->result==5?"The user name or password was not accepted.":s->result==85?"This drive letter is already in use.":
-            s->result==1200?"Enter a drive letter, for example Z:.":"The connection failed. Check the network folder.");
+        else SetDlgItemTextA(h,STATUS,s->result==2401?W32_TEXT("Close files on this drive before disconnecting.","Chiudere i file di questa unit\xe0 prima di disconnetterla."):
+            s->result==5?W32_TEXT("The user name or password was not accepted.","Il nome utente o la password non sono stati accettati."):
+            s->result==85?W32_TEXT("This drive letter is already in use.","La lettera di unit\xe0 \xe8 gi\xe0 in uso."):
+            s->result==1200?W32_TEXT("Enter a drive letter, for example Z:.","Immettere una lettera di unit\xe0, ad esempio Z:."):
+            W32_TEXT("The connection failed. Check the network folder.","Connessione non riuscita. Verificare la cartella di rete."));
         return 1;
     }
     if(message==WM_CLOSE||(message==WM_COMMAND&&(w&0xffff)==IDCANCEL)) {
@@ -125,7 +129,7 @@ static intptr_t W32API procedure(HWND h,UINT message,WPARAM w,LPARAM l)
             s->flags=IsDlgButtonChecked(h,REMEMBER)?CONNECT_UPDATE_PROFILE:0;
         }
         s->browsing=(w&0xffff)==BROWSE;
-        s->busy=1;EnableWindow(GetDlgItem(h,IDOK),0);EnableWindow(GetDlgItem(h,IDCANCEL),0);EnableWindow(GetDlgItem(h,BROWSE),0);SetDlgItemTextA(h,STATUS,s->browsing?"Browsing...":"Connecting...");
+        s->busy=1;EnableWindow(GetDlgItem(h,IDOK),0);EnableWindow(GetDlgItem(h,IDCANCEL),0);EnableWindow(GetDlgItem(h,BROWSE),0);SetDlgItemTextA(h,STATUS,s->browsing?W32_TEXT("Browsing...","Ricerca in corso..."):W32_TEXT("Connecting...","Connessione in corso..."));
         s->worker=CreateThread(0,0,connect_worker,s,0,0);
         if(!s->worker) { s->result=8;mpr_erase(s->password,sizeof(s->password));PostMessageA(h,FINISHED,0,0); }
         return 1;

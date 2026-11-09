@@ -55,6 +55,9 @@ EXPORTS
     RtlDllShutdownInProgress
     LdrFindResource_U
     LdrFindResourceDirectory_U
+    NtQueryDefaultUILanguage
+    NtQueryInstallUILanguage
+    w32_set_ui_languages
     LdrAccessResource
     RtlImageNtHeader
     RtlImageDirectoryEntryToData

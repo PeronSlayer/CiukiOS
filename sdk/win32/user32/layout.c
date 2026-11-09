@@ -270,89 +270,95 @@ int W32API GetKeyNameTextA(LONG lp, char *out, int count) {
   UINT scan = ((DWORD)lp >> 16) & 255, ext = ((DWORD)lp >> 24) & 1;
   const char *name = 0;
   char tmp[16] = {0};
+  /* fx-l10n: key names come from the keyboard layout, as in Windows (the
+   * layout DLL's name tables): an Italian layout gives the names Italian
+   * Windows reports (kbdit), CP1252. */
+  const struct ciuki_layout_info *layout_info = ciuki_keymap_info(u32_thread_layout(u32_thread()));
+  int italian = layout_info && (layout_info->hkl & 0x3ffu) == 0x10u;
+#define K(english, italian_name) (italian ? (italian_name) : (english))
   UINT key = scan == 0x45 ? (ext ? 144 : 19)
                           : u32_scan_vk(u32_thread_layout(u32_thread()), scan | (ext ? 0x100 : 0));
   if ((DWORD)lp & (1u << 25)) {
     if (key == 16)
-      name = "Shift";
+      name = K("Shift", "Maiusc");
     if (key == 17)
-      name = "Ctrl";
+      name = K("Ctrl", "Ctrl");
     if (key == 18)
-      name = "Alt";
+      name = K("Alt", "Alt");
   }
   if (!name)
     switch (key) {
     case 8:
-      name = "Backspace";
+      name = K("Backspace", "Backspace");
       break;
     case 9:
-      name = "Tab";
+      name = K("Tab", "Tab");
       break;
     case 13:
-      name = ext ? "Num Enter" : "Enter";
+      name = ext ? K("Num Enter", "Invio (tast. num.)") : K("Enter", "Invio");
       break;
     case 16:
-      name = scan == 0x36 ? "Right Shift" : "Left Shift";
+      name = scan == 0x36 ? K("Right Shift", "Maiusc destro") : K("Left Shift", "Maiusc");
       break;
     case 17:
-      name = ext ? "Right Ctrl" : "Left Ctrl";
+      name = ext ? K("Right Ctrl", "Ctrl destro") : K("Left Ctrl", "Ctrl");
       break;
     case 18:
-      name = ext ? "Right Alt" : "Left Alt";
+      name = ext ? K("Right Alt", "Alt Gr") : K("Left Alt", "Alt");
       break;
     case 19:
-      name = "Pause";
+      name = K("Pause", "Pausa");
       break;
     case 20:
-      name = "Caps Lock";
+      name = K("Caps Lock", "Bloc Maiusc");
       break;
     case 27:
-      name = "Esc";
+      name = K("Esc", "Esc");
       break;
     case 32:
-      name = "Space";
+      name = K("Space", "Barra spaziatrice");
       break;
     case 33:
-      name = "Page Up";
+      name = K("Page Up", "Pag su");
       break;
     case 34:
-      name = "Page Down";
+      name = K("Page Down", "Pag gi\xf9");
       break;
     case 35:
-      name = "End";
+      name = K("End", "Fine");
       break;
     case 36:
-      name = "Home";
+      name = K("Home", "Home");
       break;
     case 37:
-      name = "Left";
+      name = K("Left", "Sinistra");
       break;
     case 38:
-      name = "Up";
+      name = K("Up", "Su");
       break;
     case 39:
-      name = "Right";
+      name = K("Right", "Destra");
       break;
     case 40:
-      name = "Down";
+      name = K("Down", "Gi\xf9");
       break;
     case 44:
-      name = "Print Screen";
+      name = K("Print Screen", "Stamp");
       break;
     case 45:
-      name = "Insert";
+      name = K("Insert", "Ins");
       break;
     case 46:
-      name = "Delete";
+      name = K("Delete", "Canc");
       break;
     case 144:
-      name = "Num Lock";
+      name = K("Num Lock", "Bloc Num");
       break;
     case 145:
-      name = "Scroll Lock";
+      name = K("Scroll Lock", "Bloc Scorr");
       break;
     case 3:
-      name = "Break";
+      name = K("Break", "Interr");
       break;
     default:
       break;
@@ -375,6 +381,7 @@ int W32API GetKeyNameTextA(LONG lp, char *out, int count) {
     }
     name = tmp;
   }
+#undef K
   UINT n = w32_strlen(name);
   if (n >= (UINT)count)
     n = count - 1;

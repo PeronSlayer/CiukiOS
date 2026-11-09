@@ -191,7 +191,7 @@ static inline int ciuki_import_key(struct ciuki_identity *id,struct ciuki_asn va
     struct ciuki_asn seq,algorithm,cipher;
     if(!ciuki_asn_get(&value,0x30,&seq) || value.n || !ciuki_asn_get(&seq,0x30,&algorithm) || !ciuki_asn_get(&seq,4,&cipher) || seq.n)return -EINVAL;
     unsigned char *plain=NULL;size_t bytes=0;int e=ciuki_import_decrypt(id,algorithm,cipher,password,&plain,&bytes);
-    if(!e)e=ciuki_import_pem(id,"PRIVATE KEY",(struct ciuki_asn){plain,bytes});
+    if(!e)e=ciuki_import_pem(id,"PRIVATE KEY",(struct ciuki_asn){plain,bytes}); /* l10n-ignore */
     if(plain) {ciuki_identity_erase(plain,cipher.n);free(plain);}return e;
 }
 static inline int ciuki_import_bags_depth(struct ciuki_identity *id,struct ciuki_asn safe,const char *password,unsigned depth)
@@ -202,7 +202,7 @@ static inline int ciuki_import_bags_depth(struct ciuki_identity *id,struct ciuki
         struct ciuki_asn bag,oid,value;if(!ciuki_asn_get(&seq,0x30,&bag) || !ciuki_asn_get(&bag,6,&oid) || !ciuki_asn_get(&bag,0xa0,&value))return -EINVAL;
         if(oid.n!=11 || memcmp(oid.p,"\x2a\x86\x48\x86\xf7\x0d\x01\x0c\x0a\x01",10))return -ENOTSUP;
         int e;
-        if(oid.p[10]==1)e=ciuki_import_pem(id,"PRIVATE KEY",value);
+        if(oid.p[10]==1)e=ciuki_import_pem(id,"PRIVATE KEY",value); /* l10n-ignore */
         else if(oid.p[10]==2)e=ciuki_import_key(id,value,password);
         else if(oid.p[10]==3) {
             struct ciuki_asn cert,wrapped,der;

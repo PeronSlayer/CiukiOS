@@ -47,6 +47,9 @@ struct dos_file_ops {
     /* Optional notification after PSP removal is validated and irreversible,
      * before releasing files or mirroring the parent can report an error. */
     void (*process_exit)(void *,uint16_t);
+    /* fx-l10n: the guest's country, 1 (United States) or 39 (Italy); the
+     * NLS service answers with that country's information, code page 437. */
+    uint16_t country;
 };
 struct dos_file_binding {
     struct dos_file_far sda, lists, sft, indos;

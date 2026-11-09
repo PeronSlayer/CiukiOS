@@ -114,6 +114,10 @@ NTSTATUS W32API LdrFindResource_U(void *, const struct w32_resource_info *, ULON
 NTSTATUS W32API LdrFindResourceDirectory_U(void *, const struct w32_resource_info *, ULONG,
                                            void **);
 NTSTATUS W32API LdrAccessResource(void *, const void *, void **, ULONG *);
+/* fx-l10n: UI languages of LANG_NEUTRAL resource lookups (published by kernel32). */
+void W32API w32_set_ui_languages(uint16_t user, uint16_t system);
+NTSTATUS W32API NtQueryDefaultUILanguage(uint16_t *);
+NTSTATUS W32API NtQueryInstallUILanguage(uint16_t *);
 void *W32API RtlImageNtHeader(void *);
 void *W32API RtlImageDirectoryEntryToData(void *, BOOLEAN, uint16_t, ULONG *);
 NTSTATUS W32API LdrLoadDll(const WCHAR *, ULONG *, UNICODE_STRING *, void **);

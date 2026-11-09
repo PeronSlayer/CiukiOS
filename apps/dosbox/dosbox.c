@@ -30,6 +30,7 @@
 #include "network_settings.h"
 #include "clipboard.h"
 #include "pif.h"
+#include "l10n.h"
 #include "textfont.h"
 #include "../libdeskui/job.h"
 
@@ -677,6 +678,12 @@ int main(int argc, char **argv)
     command(&c, 0, 0); c.surface_fd = vm_surface; memcpy(c.name, name, len);
     c.launch.kernel=kernel; c.launch.game=game; c.launch.memory=memory;
     dosbox_profile_cpu(&window.profile,&c);
+    /* fx-l10n: the guest's national language follows the UI language, as
+     * Windows 98 Setup's regional choice sets the MS-DOS country: Italian
+     * means country 039 and FreeCOM's Italian build (CIUKISH.COM). */
+    unsigned dos_country=1,dos_code_page=437;
+    ciuki_intl_dos_country(&dos_country,&dos_code_page);
+    if (dos_country==39) c.boot.flags|=CIUKI_DOSVM_BOOT_ITALIAN;
     dosvm_launch_network_set(&c,network);
     /* fx-pif: the program's PIF memory limits (0 Auto, None, KB). */
     c.limits.conventional_kb=window.profile.conventional; c.limits.ems_kb=window.profile.ems;

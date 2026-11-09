@@ -4,6 +4,7 @@
 #include "unicode.h"
 #include <w32/propsheet.h>
 #define SHEET_PAGES 100u
+#include <w32/ui_language.h>
 #define SHEET_PROP "CiukiPropertySheet"
 #define TAB_CLASS "CiukiPropertyTabs"
 #define TAB_ID 0x3020u
@@ -645,7 +646,7 @@ static intptr_t W32API sheet_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     s->result = 3;
     break;
   case PSM_CANCELTOCLOSE:
-    SetDlgItemTextA(h, IDOK, "Close");
+    SetDlgItemTextA(h, IDOK, W32_TEXT("Close", "Chiudi"));
     EnableWindow(GetDlgItem(h, IDCANCEL), 0);
     break;
   case PSM_GETRESULT:
@@ -912,22 +913,22 @@ static intptr_t property_sheet(const void *header, BOOL wide) {
   }
   int y = s->height - 34, x = s->width - 90;
   if (in->dwFlags & PSH_HASHELP) {
-    add_control(s, "Button", "Help", ID_HELP, x, y, 78, 24, WS_TABSTOP);
+    add_control(s, "Button", W32_TEXT("Help", "Guida"), ID_HELP, x, y, 78, 24, WS_TABSTOP);
     x -= 84;
   }
-  add_control(s, "Button", "Cancel", IDCANCEL, x, y, 78, 24, WS_TABSTOP);
+  add_control(s, "Button", W32_TEXT("Cancel", "Annulla"), IDCANCEL, x, y, 78, 24, WS_TABSTOP);
   x -= 84;
   if (s->wizard) {
-    add_control(s, "Button", "&Finish", ID_WIZFINISH, x, y, 78, 24, WS_TABSTOP);
+    add_control(s, "Button", W32_TEXT("&Finish", "&Fine"), ID_WIZFINISH, x, y, 78, 24, WS_TABSTOP);
     if (in->dwFlags & PSH_WIZARDHASFINISH)
       x -= 84;
-    add_control(s, "Button", "&Next >", ID_WIZNEXT, x, y, 78, 24,
+    add_control(s, "Button", W32_TEXT("&Next >", "&Avanti >"), ID_WIZNEXT, x, y, 78, 24,
                 WS_TABSTOP | BS_DEFPUSHBUTTON);
     x -= 84;
-    add_control(s, "Button", "< &Back", ID_WIZBACK, x, y, 78, 24, WS_TABSTOP);
+    add_control(s, "Button", W32_TEXT("< &Back", "< &Indietro"), ID_WIZBACK, x, y, 78, 24, WS_TABSTOP);
   } else {
     if (!(in->dwFlags & PSH_NOAPPLYNOW)) {
-      add_control(s, "Button", "Apply", ID_APPLY_NOW, x, y, 78, 24, WS_TABSTOP);
+      add_control(s, "Button", W32_TEXT("Apply", "Applica"), ID_APPLY_NOW, x, y, 78, 24, WS_TABSTOP);
       x -= 84;
     }
     add_control(s, "Button", "OK", IDOK, x, y, 78, 24,
