@@ -59,7 +59,7 @@ struct lui {
     struct { uint32_t uid; int blank_logon; char name[32]; } accounts[LUI_ACCOUNTS];
     unsigned count;
     int list_valid;
-    char name[32], password[64], status[160];
+    char name[32], password[64], status[256];   /* fx-l10n: room for the longer Italian texts */
     struct lui_item items[LUI_ITEMS];
     unsigned item_count;
     int mouse_x, mouse_y, layout;

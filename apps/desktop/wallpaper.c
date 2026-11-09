@@ -6,11 +6,12 @@
 #include "theme.h"
 #include <stdlib.h>
 #include <string.h>
+#include "l10n.h"   /* fx-l10n */
 
 
 const struct desk_builtin_wallpaper desk_builtin_wallpapers[DESK_BUILTIN_WALLPAPERS] = {
-    {"dawn", "Platinum Dawn"}, {"pinstripe", "Platinum Pinstripe"}, {"deepblue", "Ciuki Blue"},
-    {"twilight", "Twilight"}, {"linen", "Linen"}, {"blueprint", "Blueprint"}};
+    {"dawn", N_("Platinum Dawn")}, {"pinstripe", N_("Platinum Pinstripe")}, {"deepblue", N_("Ciuki Blue")},
+    {"twilight", N_("Twilight")}, {"linen", N_("Linen")}, {"blueprint", N_("Blueprint")}};
 
 static const int8_t bayer[4][4] = {{-8, 0, -6, 2}, {4, -4, 6, -2}, {-5, 3, -7, 1}, {7, -1, 5, -3}};
 

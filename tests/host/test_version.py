@@ -70,7 +70,7 @@ class VersionTests(unittest.TestCase):
         self.assertIn("Classic computing, one woof at a time.", credits)
         # About shows the kernel's uname version, which is this file's display string (build_kernel passes it).
         shell = (ROOT / "apps/desktop/shell.c").read_text()
-        self.assertIn('"Dedicated to Ciuki.  Version %s", human_version', shell)
+        self.assertIn('_("Dedicated to Ciuki.  Version %s"), human_version', shell)   # fx-l10n: the sentence is translated
 
     def test_kernel_and_image_builders_read_the_same_source(self):
         self.assertEqual(kernel_build.read_version(), version.load())

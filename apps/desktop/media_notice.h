@@ -2,6 +2,7 @@
 #ifndef DESK_MEDIA_NOTICE_H
 #define DESK_MEDIA_NOTICE_H
 #include "desktop.h"
+#include "desk_tr.h"   /* fx-l10n */
 #include "../libdeskui/deskui.h"
 #include <ciuki/abi.h>
 #include <stdio.h>
@@ -42,9 +43,9 @@ static inline void desk_media_blocker_text(char *out, size_t size, const struct 
                                          struct du_rect body)
 {
     if (!size) return;
-    snprintf(out,size,"Close files on this drive and try again.");
+    snprintf(out,size,"%s",DESK_TR(N_("Close files on this drive and try again.")));
     if (!b || !b->count) return;
-    snprintf(out,size,"Close these programs and try again:");
+    snprintf(out,size,"%s",DESK_TR(N_("Close these programs and try again:")));
     unsigned count=b->count<CIUKI_PROCESS_MAX ? b->count : CIUKI_PROCESS_MAX;
     for (unsigned i=0;i<count;i++) {
         char line[64], more[48];

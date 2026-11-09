@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT — G20 shell interaction, no file I/O. */
+#include "l10n.h"   /* fx-l10n: also when a test includes this file directly */
 static int toolbar_hit(const struct desktop *d,int x,int y)
 {
     struct desk_toolbar_slot slots[DESK_TOOLBAR_SLOTS];int n=desk_toolbar_slots(d,slots);
@@ -33,7 +34,7 @@ static void draw_toolbars(struct desktop *d,struct desk_box clip)
         if (s->kind==DESK_TOOLBAR_ADDRESS) {
             struct du_rect field={s->box.x+2,s->box.y+2,s->box.w-4,s->box.h-4};du_well(&c,field,SH_WINDOW);
             c.clip=du_intersection(c.clip,(struct du_rect){field.x+3,field.y+2,field.w-6,field.h-4});
-            const char *shown=d->sh.address_text[0] ? d->sh.address_text : d->sh.address_focus ? "" : "Address";
+            const char *shown=d->sh.address_text[0] ? d->sh.address_text : d->sh.address_focus ? "" : _("Address");
             while (*shown && du_text_width(shown)>field.w-12) shown++;
             du_text(&c,field.x+4,field.y+4,shown,SH_INK);
             if (d->sh.address_focus) du_vline(&c,field.x+4+du_text_width(shown),field.y+3,field.h-6,SH_INK);
@@ -44,8 +45,8 @@ static void draw_toolbars(struct desktop *d,struct desk_box clip)
             if (ic) du_icon_blit(&c,s->box.x+(s->box.w-16)/2,s->box.y+5,ic,16,DU_ICON_NORMAL);
         } else {
             const char *label=s->kind==DESK_TOOLBAR_OVERFLOW ? ">>" : s->arg==SH_ROOT_QUICK ? ">>" :
-                s->arg==SH_ROOT_LINKS ? "Links >>" : s->arg==SH_ROOT_DESKTOP ? "Desktop >>" :
-                s->arg>=SH_ROOT_CUSTOM ? custom_basename(d->sh.cfg.toolbar_folder[s->arg-SH_ROOT_CUSTOM]) : "Toolbar";
+                s->arg==SH_ROOT_LINKS ? _("Links >>") : s->arg==SH_ROOT_DESKTOP ? _("Desktop >>") :
+                s->arg>=SH_ROOT_CUSTOM ? custom_basename(d->sh.cfg.toolbar_folder[s->arg-SH_ROOT_CUSTOM]) : _("Toolbar");
             desk_paint_text_ellipsis(&p,desk_theme->font_ui,s->box.x+5,s->box.y+17,label,s->box.w-10,desk_theme->taskbar_text);
         }
     }

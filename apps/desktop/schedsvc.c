@@ -12,6 +12,7 @@
 #include <sys/wait.h>
 #include <signal.h>
 #include <unistd.h>
+#include "l10n.h"   /* fx-l10n */
 
 struct queued { char program[48], argument[161]; unsigned token; };
 struct desk_schedsvc {
@@ -225,7 +226,7 @@ static void desktop_failed(void *ctx, const char *program, int error)
 {
     struct desk_schedsvc *s = ctx;
     char title[80];
-    snprintf(title, sizeof(title), "Scheduled task did not start: %.40s", program);
+    snprintf(title, sizeof(title), _("Scheduled task did not start: %.40s"), program);
     desk_shell_notify_error(s->desktop, title, error);
 }
 static void *worker(void *arg)

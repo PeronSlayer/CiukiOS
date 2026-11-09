@@ -15,7 +15,7 @@
 const char *desk_startup_source(unsigned source)
 {
     static const char *const names[]={"HKLM RunServicesOnce", "HKLM RunServices", "HKLM RunOnce",
-        "HKCU RunOnce", "HKLM Run", "HKCU Run", "StartUp folder"};
+        "HKCU RunOnce", "HKLM Run", "HKCU Run", "StartUp folder"}; /* l10n-ignore */
     return source<7 ? names[source] : "Unknown";
 }
 /* Hash only selects a key: the complete identity is verified before use. */
@@ -98,7 +98,7 @@ int desk_startup_list_folders_at(const char *folder, const char *personal, const
 int desk_startup_list_at(const char *folder, const char *registry, struct desk_startup_entry *out, unsigned cap)
 {
     char personal[192];
-    return desk_startup_list_folders_at(folder,profile_folder(personal,sizeof(personal),"Start Menu/Programs/StartUp") ? personal : NULL,
+    return desk_startup_list_folders_at(folder,profile_folder(personal,sizeof(personal),"Start Menu/Programs/StartUp") ? personal : NULL, /* l10n-ignore */
                                         registry,out,cap);
 }
 int desk_startup_execute(struct desk_startup_entry *entries, unsigned count, int skip,

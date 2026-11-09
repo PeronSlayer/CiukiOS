@@ -219,7 +219,7 @@ class IconStoreTests(unittest.TestCase):
         table = {l.split()[0]: l.split()[1] for l in self.harness("map", env={"ICONS_STORE": str(self.assets.store())}).splitlines()}
         shell = (ROOT / "apps/desktop/shell.c").read_text()
         catalog = (ROOT / "apps/desktop/catalog.h").read_text()
-        programs = re.findall(r'\{"(\w+)", "[^"]+", "([a-z-]+)", "(?:programs|accessories|communications|developer|system-tools|games)", (?:NULL|"[^"]*")\}', shell)
+        programs = re.findall(r'\{"(\w+)", (?:N_\()?"[^"]+"\)?, "([a-z-]+)", "(?:programs|accessories|communications|developer|system-tools|games)", (?:NULL|"[^"]*")\}', shell)
         accessories = re.findall(r'\{"(\w+)", "[^"]+", "([a-z-]+)", [01], "[^"]*"\}', catalog)
         self.assertEqual(len(set(programs)), 44)  # integration Programs, G27/G30 tools, Disk Management, Briefcase, Phone Dialer (fx-tapi) and Direct Cable Connection (fx-net-scope)
         self.assertEqual(len(accessories), 33)  # integration accessories, G27/G30 tools, Media Player, Quick View, Disk Management, Briefcase, Network Neighborhood and Direct Cable Connection
@@ -229,7 +229,7 @@ class IconStoreTests(unittest.TestCase):
         # with the shell's menu row (Programs root) and the icon map; NetSurf is the browser.
         applications = re.findall(r'\{"(\w+)", "([^"]+)", "([a-z-]+)", "([^"]+)"\},', catalog.split("desk_applications[]", 1)[1].split("};", 1)[0])
         self.assertEqual(applications, [("netsurf", "NetSurf", "internet-web-browser", "Web browser")])
-        rows_by_name = {m[0]: m for m in re.findall(r'\{"(\w+)", "([^"]+)", "([a-z-]+)", "(programs|accessories|developer|system-tools|games)", (?:NULL|"[^"]*")\}', shell)}
+        rows_by_name = {m[0]: m for m in re.findall(r'\{"(\w+)", (?:N_\()?"([^"]+)"\)?, "([a-z-]+)", "(programs|accessories|developer|system-tools|games)", (?:NULL|"[^"]*")\}', shell)}
         for name, label, tango, _ in applications:
             self.assertEqual(rows_by_name[name], (name, label, tango, "programs"), name)
             self.assertEqual(table[f"program:{name}"], tango, name)
@@ -259,13 +259,13 @@ class IconStoreTests(unittest.TestCase):
         for label in ("System Tools", "Accessories", "Games", "Developer"):   # program groups use the folder icon (Windows 98)
             self.assertEqual(rows[label], table["place:folder"], label)
         # G19: the icon argument may be a setting-dependent expression (My Documents, Recycle Bin): the default is the last literal.
-        icons = dict(re.findall(r'icon_add\(d,\s*"([^"]+)",\s*"[^"]*",\s*[^;]*?"([a-z-]+)"\s*,\s*SH_ACT_', shell))
+        icons = dict(re.findall(r'icon_add\(d,\s*(?:_\()?"([^"]+)"\)?,\s*"[^"]*",\s*[^;]*?"([a-z-]+)"\s*,\s*SH_ACT_', shell))
         # f2-42: three fixed icons precede the real Desktop folder entries.
         # f4-07: Pictures is an optional shortcut after those entries.
         self.assertEqual(set(icons) - {"Pictures"}, {"My Computer", "My Documents", "Recycle Bin", "Network Neighborhood"})
         if "Pictures" in icons:
             self.assertEqual(icons["Pictures"], table["place:folder"])
-            self.assertRegex(shell, r'(?s)if \(d->pictures_exists\) \{.*?icon_add\(d,\s*"Pictures",\s*"files",\s*path,\s*"folder"')   # G19: under the profile's Documents
+            self.assertRegex(shell, r'(?s)if \(d->pictures_exists\) \{.*?icon_add\(d,\s*_\("Pictures"\),\s*"files",\s*path,\s*"folder"')   # G19: under the profile's Documents
         for label, obj in {"My Documents": "place:home", "Recycle Bin": "place:trash", "Network Neighborhood": "place:network"}.items():
             self.assertEqual(icons[label], table[obj], label)
         self.assertIn('e->meta.type==FM_DIR ? "folder" : strlen(e->name)>4 && fm_same_path(e->name+strlen(e->name)-4,".lnk") ? "emblem-symbolic-link" : e->meta.exec ? du_icon_file(e->name,0,1) : cat ? cat->tango : du_icon_file(e->name,0,0)', shell)

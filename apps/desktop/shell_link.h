@@ -178,7 +178,7 @@ static inline unsigned desk_link_encode(const struct desk_launch_record *r, uint
 static inline int desk_uninstall_command(const char *command, struct desk_launch_record *out)
 {
     if (!command || !out) return 0;
-    memset(out,0,sizeof(*out)); strcpy(out->label,"Uninstall"); out->show=1;
+    memset(out,0,sizeof(*out)); strcpy(out->label,"Uninstall");   /* l10n-ignore: launch record identity */ out->show=1;
     const char *p=command; while (*p==' ') p++;
     int quoted=*p=='"'; if (quoted) p++;
     unsigned n=0;

@@ -37,10 +37,10 @@ static inline int ap_name_equal(const char *a,const char *b) {
     }
 }
 static inline const char *ap_item_name(int n) {
-    static const char *const names[AP_ITEMS]={"Desktop","Active title bar","Inactive title bar","Menu",
-        "Message box","Icon","Icon spacing (horizontal)","Icon spacing (vertical)","Scrollbar",
-        "Selected items","Tooltip","Window","Active window border","Inactive window border",
-        "3D objects","Disabled items","Small caption","Palette title","Application background","Hot tracking"};
+    static const char *const names[AP_ITEMS]={"Desktop","Active title bar","Inactive title bar","Menu", /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+        "Message box","Icon","Icon spacing (horizontal)","Icon spacing (vertical)","Scrollbar", /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+        "Selected items","Tooltip","Window","Active window border","Inactive window border", /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+        "3D objects","Disabled items","Small caption","Palette title","Application background","Hot tracking"}; /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     return n>=0 && n<AP_ITEMS ? names[n] : "";
 }
 static inline const char *ap_builtin_name(int n) {

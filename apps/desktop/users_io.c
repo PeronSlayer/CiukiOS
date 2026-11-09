@@ -141,7 +141,7 @@ static __attribute__((noinline)) int lock_users(const char *root,const char *loc
     snprintf(record_path,sizeof(record_path),"%s/owner-%s",claim,token);
     int fd=open(record_path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
     if (fd<0) { e=-errno; (void)rmdir(claim); return e; }
-    char record[112]; int n=snprintf(record,sizeof(record),"CUSR1 %u %s\n",(unsigned)getpid(),boot);
+    char record[112]; int n=snprintf(record,sizeof(record),"CUSR1 %u %s\n",(unsigned)getpid(),boot); /* l10n-ignore */
     e=write(fd,record,(size_t)n)==n && !fsync(fd) ? 0 : -EIO;
     if (close(fd) && !e) e=-EIO;
     if (!e && rename(claim,lock)) e=errno==EEXIST || errno==ENOTEMPTY || errno==ENOTDIR ? -EBUSY : -errno;
@@ -188,7 +188,7 @@ static __attribute__((noinline)) int prepare(const char *root,const struct users
     struct user_profile p; users_profile(&p,r->name,r->id,flags);
     char path[512];
     const char *const paths[]={p.desktop,p.programs,"Favorites","Documents/Music","Documents/Pictures",
-        "Application Data","Recent","SendTo","Templates","Start Menu/Programs/StartUp"};
+        "Application Data","Recent","SendTo","Templates","Start Menu/Programs/StartUp"}; /* l10n-ignore */
     for (unsigned i=0;i<sizeof(paths)/sizeof(*paths);i++) {
         if (i<2) snprintf(path,sizeof(path),"%s%s",root,paths[i]);
         else snprintf(path,sizeof(path),"%s%s/%s",root,p.root,paths[i]);

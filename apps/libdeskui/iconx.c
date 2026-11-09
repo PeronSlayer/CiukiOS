@@ -772,13 +772,13 @@ int iconx_pif_parse(const uint8_t *p, uint32_t n, char *icon, unsigned cap, int3
     if (program && program_cap && text(p + 0x24, 63, 0, program, program_cap)) program[0] = 0;
     if (program) for (unsigned k = length(program); k && program[k - 1] == ' '; k--) program[k - 1] = 0;
     if (n < 0x171 + 22) return 0;
-    static const char pifex[] = "MICROSOFT PIFEX";
+    static const char pifex[] = "MICROSOFT PIFEX"; /* l10n-ignore */
     for (unsigned k = 0; k < 15; k++) if (p[0x171 + k] != (uint8_t)pifex[k]) return -1;
     uint32_t at = le16(p + 0x171 + 16);
     for (unsigned sections = 0; sections < 64 && at != 0xffff; sections++) {
         if (at < 0x171 || at > n - 22) return -1;
         uint32_t data = le16(p + at + 18), size = le16(p + at + 20);
-        static const char vmm[] = "WINDOWS VMM 4.0";
+        static const char vmm[] = "WINDOWS VMM 4.0"; /* l10n-ignore */
         int match = 1;
         for (unsigned k = 0; k < 15; k++) if (p[at + k] != (uint8_t)vmm[k]) match = 0;
         if (match) {
@@ -854,7 +854,7 @@ int iconx_ini_get(const uint8_t *p, uint32_t n, const char *section, const char 
         char *v = eq + 1;
         while (*v == ' ' || *v == '\t') v++;
         unsigned vl = length(v);
-        if (vl >= 2 && v[0] == '"' && v[vl - 1] == '"') { v++; vl -= 2; }
+        if (vl >= 2 && v[0] == '"' && v[vl - 1] == '"') { v++; vl -= 2; } /* l10n-ignore */
         if (vl >= cap) return 0;
         move(out, v, vl); out[vl] = 0;
         return 1;

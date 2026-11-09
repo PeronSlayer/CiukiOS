@@ -2,6 +2,7 @@
  * Clipped integer drawing primitives. Text, bevels and faces follow the
  * current theme (apps/desktop/theme.c). */
 #include "deskui.h"
+#include "l10n.h"
 #include "../desktop/sounds.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -488,19 +489,19 @@ void du_icon_draw(struct du_canvas *c, int x, int y, const struct du_icon *icon,
 void du_format_key(char *out, size_t size, unsigned key, unsigned modifiers)
 {
     static const struct { unsigned code; const char *name; } names[] = {
-        {DU_KEY_ENTER, "Enter"}, {DU_KEY_BACKSPACE, "Backspace"}, {DU_KEY_DELETE, "Del"},
-        {DU_KEY_ESC, "Esc"}, {DU_KEY_TAB, "Tab"}, {DU_KEY_SPACE, "Space"},
-        {DU_KEY_LEFT, "Left"}, {DU_KEY_RIGHT, "Right"}, {DU_KEY_UP, "Up"}, {DU_KEY_DOWN, "Down"},
-        {DU_KEY_HOME, "Home"}, {DU_KEY_END, "End"}, {DU_KEY_PGUP, "PgUp"}, {DU_KEY_PGDN, "PgDn"},
+        {DU_KEY_ENTER, NC_("key","Enter")}, {DU_KEY_BACKSPACE, NC_("key","Backspace")}, {DU_KEY_DELETE, NC_("key","Del")},
+        {DU_KEY_ESC, "Esc"}, {DU_KEY_TAB, "Tab"}, {DU_KEY_SPACE, NC_("key","Space")},
+        {DU_KEY_LEFT, NC_("key","Left")}, {DU_KEY_RIGHT, NC_("key","Right")}, {DU_KEY_UP, NC_("key","Up")}, {DU_KEY_DOWN, NC_("key","Down")},
+        {DU_KEY_HOME, NC_("key","Home")}, {DU_KEY_END, NC_("key","End")}, {DU_KEY_PGUP, NC_("key","PgUp")}, {DU_KEY_PGDN, NC_("key","PgDn")},
         {DU_KEY_INSERT, "Ins"}, {0x57, "F11"}, {0x58, "F12"}};
-    static const char letters[] = "\0\0" "1234567890-=\0\0" "QWERTYUIOP[]\0\0" "ASDFGHJKL;'`\0\\" "ZXCVBNM,./";
+    static const char letters[] = "\0\0" "1234567890-=\0\0" "QWERTYUIOP[]\0\0" "ASDFGHJKL;'`\0\\" "ZXCVBNM,./"; /* l10n-ignore */
     char name[16] = "";
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
-        if (names[i].code == key) snprintf(name, sizeof(name), "%s", names[i].name);
+        if (names[i].code == key) snprintf(name, sizeof(name), "%s", C_("key", names[i].name));
     if (!name[0] && key >= DU_KEY_F1 && key <= DU_KEY_F10) snprintf(name, sizeof(name), "F%u", key - DU_KEY_F1 + 1);
     if (!name[0] && key < sizeof(letters) && letters[key]) { name[0] = letters[key]; name[1] = 0; }
     snprintf(out, size, "%s%s%s%s", modifiers & DU_CTRL ? "Ctrl+" : "", modifiers & DU_ALT ? "Alt+" : "",
-             modifiers & DU_SHIFT ? "Shift+" : "", name);
+             modifiers & DU_SHIFT ? C_("key", "Shift+") : "", name);
     if (!name[0]) out[0] = 0;
 }
 

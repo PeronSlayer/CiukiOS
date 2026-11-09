@@ -9,6 +9,1895 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
+#: apps/desktop/access_desktop.c
+msgid "CiukiOS is starting."
+msgstr "Avvio di CiukiOS in corso."
+
+#: apps/desktop/access_desktop.c
+msgid "CiukiOS is shutting down."
+msgstr "Arresto di CiukiOS in corso."
+
+#: apps/desktop/access_desktop.c
+msgid "An error message appeared."
+msgstr "È stato visualizzato un messaggio di errore."
+
+#: apps/desktop/access_desktop.c
+msgid "A message appeared."
+msgstr "È stato visualizzato un messaggio."
+
+#: apps/desktop/access_desktop.c
+msgid "A question appeared."
+msgstr "È stata visualizzata una domanda."
+
+#: apps/desktop/access_desktop.c
+msgid "A program was ended."
+msgstr "Un programma è stato terminato."
+
+#: apps/desktop/access_desktop.c
+msgid "The Recycle Bin was emptied."
+msgstr "Il Cestino è stato svuotato."
+
+#: apps/desktop/access_desktop.c
+msgid "CiukiOS is ready."
+msgstr "CiukiOS è pronto."
+
+#: apps/desktop/access_desktop.c
+msgid "A device was connected."
+msgstr "È stata collegata una periferica."
+
+#: apps/desktop/access_desktop.c
+msgid "A device was disconnected."
+msgstr "È stata scollegata una periferica."
+
+#: apps/desktop/access_desktop.c
+msgid "A disc or drive was inserted."
+msgstr "È stato inserito un disco o un'unità."
+
+#: apps/desktop/access_desktop.c apps/desktop/l10n_shared.inc
+msgid "Sound"
+msgstr "Suono"
+
+#: apps/desktop/access_desktop.c
+#, c-format
+msgid "%s is playing a sound."
+msgstr "%s sta riproducendo un suono."
+
+#: apps/desktop/access_desktop.c
+msgid "A program is playing a sound."
+msgstr "Un programma sta riproducendo un suono."
+
+#: apps/desktop/access_desktop.c
+msgid "StickyKeys"
+msgstr "Tasti permanenti"
+
+#: apps/desktop/access_desktop.c
+msgid "You pressed the SHIFT key 5 times. This is the keyboard shortcut for the StickyKeys feature.\n\nStickyKeys lets you press one key at a time for keyboard shortcuts such as CTRL+ALT+DEL.\n\nDo you want to use StickyKeys?"
+msgstr "Il tasto MAIUSC è stato premuto 5 volte. Questa è la scelta rapida da tastiera della funzione Tasti permanenti.\n\nTasti permanenti consente di premere un tasto alla volta per le scelte rapide da tastiera come CTRL+ALT+CANC.\n\nAttivare Tasti permanenti?"
+
+#: apps/desktop/access_desktop.c
+msgid "FilterKeys"
+msgstr "Filtro tasti"
+
+#: apps/desktop/access_desktop.c
+msgid "You held down the right SHIFT key for 8 seconds. This is the keyboard shortcut for the FilterKeys feature, which changes the way your keyboard responds to keystrokes.\n\nDo you want to use FilterKeys?"
+msgstr "Il tasto MAIUSC destro è stato tenuto premuto per 8 secondi. Questa è la scelta rapida da tastiera della funzione Filtro tasti, che modifica il modo in cui la tastiera risponde alla pressione dei tasti.\n\nAttivare Filtro tasti?"
+
+#: apps/desktop/access_desktop.c
+msgid "ToggleKeys"
+msgstr "Segnali acustici"
+
+#: apps/desktop/access_desktop.c
+msgid "You held down the NUM LOCK key for 5 seconds. This is the keyboard shortcut for the ToggleKeys feature.\n\nToggleKeys plays a high tone when you turn on CAPS LOCK, NUM LOCK or SCROLL LOCK and a low tone when you turn it off.\n\nDo you want to use ToggleKeys?"
+msgstr "Il tasto BLOC NUM è stato tenuto premuto per 5 secondi. Questa è la scelta rapida da tastiera della funzione Segnali acustici.\n\nSegnali acustici emette un tono acuto quando si attiva BLOC MAIUSC, BLOC NUM o BLOC SCORR e un tono grave quando lo si disattiva.\n\nAttivare Segnali acustici?"
+
+#: apps/desktop/access_desktop.c
+msgid "MouseKeys"
+msgstr "Tasti per mouse"
+
+#: apps/desktop/access_desktop.c
+msgid "You pressed the left ALT, left SHIFT and NUM LOCK keys together. This is the keyboard shortcut for the MouseKeys feature.\n\nMouseKeys lets you control the pointer with the numeric keypad.\n\nDo you want to use MouseKeys?"
+msgstr "Sono stati premuti insieme i tasti ALT sinistro, MAIUSC sinistro e BLOC NUM. Questa è la scelta rapida da tastiera della funzione Tasti per mouse.\n\nTasti per mouse consente di controllare il puntatore con il tastierino numerico.\n\nAttivare Tasti per mouse?"
+
+#: apps/desktop/access_desktop.c
+msgid "High Contrast"
+msgstr "Contrasto elevato"
+
+#: apps/desktop/access_desktop.c
+msgid "You pressed the left ALT, left SHIFT and PRINT SCREEN keys together. This is the keyboard shortcut for the High Contrast feature.\n\nHigh Contrast shows the screen in colours that are easier to read.\n\nDo you want to use High Contrast?"
+msgstr "Sono stati premuti insieme i tasti ALT sinistro, MAIUSC sinistro e STAMP. Questa è la scelta rapida da tastiera della funzione Contrasto elevato.\n\nContrasto elevato mostra lo schermo con colori più facili da leggere.\n\nAttivare Contrasto elevato?"
+
+#: apps/desktop/access_desktop.c
+#, c-format
+msgid "%s\n\nThe settings are in Accessibility Options in Control Panel."
+msgstr "%s\n\nLe impostazioni si trovano in Opzioni Accessibilità nel Pannello di controllo."
+
+#: apps/desktop/autoplay.c
+msgid "Open folder to view files"
+msgstr "Apri la cartella per visualizzare i file"
+
+#: apps/desktop/autoplay.c
+msgid "Play music"
+msgstr "Riproduci musica"
+
+#: apps/desktop/autoplay.c
+msgid "View pictures"
+msgstr "Visualizza immagini"
+
+#: apps/desktop/autoplay.c
+msgid "Run program"
+msgstr "Esegui programma"
+
+#: apps/desktop/autoplay.c
+msgid "Do nothing"
+msgstr "Nessuna azione"
+
+#: apps/desktop/autoplay.c
+msgid "Ask every time"
+msgstr "Chiedi ogni volta"
+
+#: apps/desktop/autoplay.c
+msgid "Play audio CD"
+msgstr "Riproduci CD audio"
+
+#: apps/desktop/autoplay.c
+#, c-format
+msgid "Run %.40s"
+msgstr "Esegui %.40s"
+
+#: apps/desktop/autoplay.c
+#, c-format
+msgid "Run %.40s (%s)"
+msgstr "Esegui %.40s (%s)"
+
+#: apps/desktop/autoplay.c
+msgid "unavailable"
+msgstr "non disponibile"
+
+#: apps/desktop/autoplay.c apps/desktop/shell.c
+msgid "CD Player"
+msgstr "Lettore CD"
+
+#: apps/desktop/autoplay.c apps/desktop/client.c apps/desktop/desktop.c apps/desktop/shell.c apps/desktop/shell_notify.h apps/desktop/sounds.c
+msgid "AutoPlay"
+msgstr "Esecuzione automatica"
+
+#: apps/desktop/autoplay.c apps/desktop/client.c apps/desktop/shell.c
+msgid "The selected program could not be started."
+msgstr "Impossibile avviare il programma selezionato."
+
+#: apps/desktop/autoplay.c
+msgid "The choice could not be saved. You will be asked again."
+msgstr "Impossibile salvare la scelta. La domanda verrà riproposta."
+
+#: apps/desktop/autoplay_content.c
+msgid "not found"
+msgstr "non trovato"
+
+#: apps/desktop/client.c
+#, c-format
+msgid "CiukiOS could not use your saved display settings.\nThe desktop is using %ux%u.\nChoose a different mode in Display Properties if needed."
+msgstr "Impossibile usare le impostazioni dello schermo salvate.\nIl desktop usa %ux%u.\nSe necessario, scegliere un'altra modalità in Proprietà - Schermo."
+
+#: apps/desktop/client.c
+msgid "Display Settings"
+msgstr "Impostazioni schermo"
+
+#: apps/desktop/client.c
+#, c-format
+msgid "Monitor power is unavailable (%d)."
+msgstr "Il risparmio energia del monitor non è disponibile (%d)."
+
+#: apps/desktop/client.c
+#, c-format
+msgid "Close failed (errno %d)"
+msgstr "Chiusura non riuscita (errno %d)"
+
+#: apps/desktop/client.c
+msgid "Windows program"
+msgstr "Programma Windows"
+
+#: apps/desktop/client.c
+#, c-format
+msgid "'%s' could not be started.\n%s (%d)"
+msgstr "Impossibile avviare '%s'.\n%s (%d)"
+
+#: apps/desktop/client.c apps/desktop/run_ui.inc apps/desktop/shell.c
+msgctxt "dialog title"
+msgid "Run"
+msgstr "Esegui"
+
+#: apps/desktop/client.c apps/desktop/shell.c
+#, c-format
+msgid "'%s' could not be started (error %d)."
+msgstr "Impossibile avviare '%s' (errore %d)."
+
+#: apps/desktop/client.c apps/desktop/shell.c
+msgid "Games"
+msgstr "Giochi"
+
+#: apps/desktop/client.c
+msgid "Scheduled task did not start"
+msgstr "Operazione pianificata non avviata"
+
+#: apps/desktop/client.c apps/desktop/desktop.c
+msgid "Program did not start"
+msgstr "Programma non avviato"
+
+#: apps/desktop/client.c
+#, c-format
+msgid "Windows program (PID %u)"
+msgstr "Programma Windows (PID %u)"
+
+#: apps/desktop/client.c
+msgid "Logging off...\nClosing programs and virtual machines."
+msgstr "Disconnessione in corso...\nChiusura dei programmi e delle macchine virtuali."
+
+#: apps/desktop/client.c
+msgid "Preparing to run CiukiDOS mode...\nClosing programs and virtual machines."
+msgstr "Preparazione della modalità CiukiDOS...\nChiusura dei programmi e delle macchine virtuali."
+
+#: apps/desktop/client.c
+msgid "Shutting down...\nClosing programs and virtual machines."
+msgstr "Arresto in corso...\nChiusura dei programmi e delle macchine virtuali."
+
+#: apps/desktop/client.c
+#, c-format
+msgid "CiukiDOS restart could not be cancelled (error %d).\nRetry Cancel to clear the boot selection."
+msgstr "Impossibile annullare il riavvio in CiukiDOS (errore %d).\nFare di nuovo clic su Annulla per cancellare la scelta di avvio."
+
+#: apps/desktop/client.c
+#, c-format
+msgid "Registry changes could not be saved (error %d).\nThe session remains open. Cancel and try again, or click Force\nto continue; changes not written to disk may be lost."
+msgstr "Impossibile salvare le modifiche al Registro di sistema (errore %d).\nLa sessione resta aperta. Annullare e riprovare, oppure fare clic su Forza\nper continuare; le modifiche non scritte su disco potrebbero andare perse."
+
+#: apps/desktop/client.c
+msgid "Restart is waiting for a disk operation that has not finished.\nClick Force to restart the computer without waiting: information not yet\nwritten to disk may be lost, and ScanDisk will check the disk at the next start."
+msgstr "Il riavvio attende un'operazione su disco non ancora completata.\nFare clic su Forza per riavviare il computer senza attendere: i dati non ancora\nscritti su disco potrebbero andare persi e ScanDisk controllerà il disco al prossimo avvio."
+
+#: apps/desktop/client.c
+msgid "Shut down is waiting for a disk operation that has not finished.\nClick Force to turn off the computer without waiting: information not yet\nwritten to disk may be lost, and ScanDisk will check the disk at the next start."
+msgstr "L'arresto attende un'operazione su disco non ancora completata.\nFare clic su Forza per spegnere il computer senza attendere: i dati non ancora\nscritti su disco potrebbero andare persi e ScanDisk controllerà il disco al prossimo avvio."
+
+#: apps/desktop/client.c
+msgid "Some programs are still running:"
+msgstr "Alcuni programmi sono ancora in esecuzione:"
+
+#: apps/desktop/client.c
+msgid "\nThe desktop has not finished its own work."
+msgstr "\nIl desktop non ha ancora completato le proprie operazioni."
+
+#: apps/desktop/client.c
+msgid "\n(none known)"
+msgstr "\n(nessuno noto)"
+
+#: apps/desktop/client.c
+msgid "\nUnknown storage holder (no client remains)."
+msgstr "\nUtilizzatore del disco sconosciuto (nessun client attivo)."
+
+#: apps/desktop/client.c
+#, c-format
+msgid "\nThe Windows programs could not be listed (error %d)."
+msgstr "\nImpossibile elencare i programmi Windows (errore %d)."
+
+#: apps/desktop/client.c
+msgid "\nThe Windows programs could not be listed or asked to save their work."
+msgstr "\nImpossibile elencare i programmi Windows o chiedere loro di salvare il lavoro."
+
+#: apps/desktop/client.c
+msgid "\nThe Windows programs have not finished ending their session."
+msgstr "\nI programmi Windows non hanno ancora terminato la sessione."
+
+#: apps/desktop/client.c
+msgid "\nThe Windows programs could not be asked to save their work."
+msgstr "\nImpossibile chiedere ai programmi Windows di salvare il lavoro."
+
+#: apps/desktop/client.c
+msgid "\nSome programs could not be tracked."
+msgstr "\nImpossibile seguire alcuni programmi."
+
+#: apps/desktop/client.c
+msgid "\nClick Force again to restart the computer without waiting:\nunsaved information may be lost and ScanDisk will check the disk at the next start."
+msgstr "\nFare di nuovo clic su Forza per riavviare il computer senza attendere:\ni dati non salvati potrebbero andare persi e ScanDisk controllerà il disco al prossimo avvio."
+
+#: apps/desktop/client.c
+msgid "\nClick Force again to turn off the computer without waiting:\nunsaved information may be lost and ScanDisk will check the disk at the next start."
+msgstr "\nFare di nuovo clic su Forza per spegnere il computer senza attendere:\ni dati non salvati potrebbero andare persi e ScanDisk controllerà il disco al prossimo avvio."
+
+#: apps/desktop/client.c
+msgid "Shutting down...\nForcing the computer to restart."
+msgstr "Arresto in corso...\nRiavvio forzato del computer."
+
+#: apps/desktop/client.c
+msgid "Shutting down...\nForcing the computer to turn off."
+msgstr "Arresto in corso...\nSpegnimento forzato del computer."
+
+#: apps/desktop/client.c
+msgid "Shutting down...\nWaiting for terminated programs."
+msgstr "Arresto in corso...\nAttesa della chiusura dei programmi terminati."
+
+#: apps/desktop/client.c
+msgid "no power-off method"
+msgstr "nessun metodo di spegnimento"
+
+#: apps/desktop/client.c
+#, c-format
+msgid "error %d"
+msgstr "errore %d"
+
+#: apps/desktop/client.c
+#, c-format
+msgid "The computer could not be restarted automatically (%s).\nInformation not yet written to disk may be lost.\nTurn the computer off with its power button;\nScanDisk will check the disk at the next start."
+msgstr "Impossibile riavviare automaticamente il computer (%s).\nI dati non ancora scritti su disco potrebbero andare persi.\nSpegnere il computer con il pulsante di accensione;\nScanDisk controllerà il disco al prossimo avvio."
+
+#: apps/desktop/client.c
+#, c-format
+msgid "The computer could not be turned off automatically (%s).\nInformation not yet written to disk may be lost.\nTurn the computer off with its power button;\nScanDisk will check the disk at the next start."
+msgstr "Impossibile spegnere automaticamente il computer (%s).\nI dati non ancora scritti su disco potrebbero andare persi.\nSpegnere il computer con il pulsante di accensione;\nScanDisk controllerà il disco al prossimo avvio."
+
+#: apps/desktop/client.c
+msgid "Programs are closed and devices have stopped.\nIt is now safe to turn off your computer."
+msgstr "I programmi sono stati chiusi e le periferiche arrestate.\nÈ ora possibile spegnere il computer."
+
+#: apps/desktop/client.c
+#, c-format
+msgid "Programs are closed and devices have stopped.\nIt is now safe to turn off your computer.\nPower-off returned error %d."
+msgstr "I programmi sono stati chiusi e le periferiche arrestate.\nÈ ora possibile spegnere il computer.\nLo spegnimento automatico ha restituito l'errore %d."
+
+#: apps/desktop/client.c
+#, c-format
+msgid "Restart is not available yet: this kernel has no\npower interface (call 73). Turn the computer off\nwith its power button once the disk is idle.\n%s (error %d)."
+msgstr "Il riavvio non è ancora disponibile: il kernel non ha\nun'interfaccia di alimentazione (chiamata 73). Spegnere il computer\ncon il pulsante di accensione quando il disco è inattivo.\n%s (errore %d)."
+
+#: apps/desktop/client.c
+#, c-format
+msgid "Shut down is not available yet: this kernel has no\npower interface (call 73). Turn the computer off\nwith its power button once the disk is idle.\n%s (error %d)."
+msgstr "L'arresto non è ancora disponibile: il kernel non ha\nun'interfaccia di alimentazione (chiamata 73). Spegnere il computer\ncon il pulsante di accensione quando il disco è inattivo.\n%s (errore %d)."
+
+#: apps/desktop/client.c
+#, c-format
+msgid "Restart failed (error %d): %s."
+msgstr "Riavvio non riuscito (errore %d): %s."
+
+#: apps/desktop/client.c
+#, c-format
+msgid "Shut down failed (error %d): %s."
+msgstr "Arresto non riuscito (errore %d): %s."
+
+#: apps/desktop/client.c apps/desktop/shell.c
+msgid "Shut Down CiukiOS"
+msgstr "Chiudi sessione di CiukiOS"
+
+#: apps/desktop/client.c
+msgid "Restrictions"
+msgstr "Restrizioni"
+
+#: apps/desktop/client.c
+msgid "This operation has been cancelled due to restrictions in effect on this computer. Please contact your system administrator."
+msgstr "L'operazione è stata annullata a causa delle restrizioni in vigore su questo computer. Rivolgersi all'amministratore di sistema."
+
+#: apps/desktop/client.c
+msgid "CiukiDOS Mode"
+msgstr "Modalità CiukiDOS"
+
+#: apps/desktop/client.c
+msgid "This program is set to run in CiukiDOS mode and cannot run while other programs are running. All other programs will close if you choose to continue.\n\nDo you want to continue?"
+msgstr "Il programma è impostato per l'esecuzione in modalità CiukiDOS e non può essere eseguito mentre sono in esecuzione altri programmi. Se si sceglie di continuare, tutti gli altri programmi verranno chiusi.\n\nContinuare?"
+
+#: apps/desktop/client.c
+msgid "Program"
+msgstr "Programma"
+
+#: apps/desktop/client.c
+msgid "DOS mouse released. Click inside the window to capture it."
+msgstr "Mouse DOS rilasciato. Fare clic all'interno della finestra per catturarlo."
+
+#: apps/desktop/client.c
+msgid "DOS mouse captured. Press Alt+Tab to release it."
+msgstr "Mouse DOS catturato. Premere Alt+Tab per rilasciarlo."
+
+#: apps/desktop/client.c
+#, c-format
+msgid "%.63s has performed an illegal operation and will be shut down."
+msgstr "%.63s ha eseguito un'operazione non valida e verrà chiuso."
+
+#: apps/desktop/client.c
+msgid "Windows program error"
+msgstr "Errore del programma Windows"
+
+#: apps/desktop/client.c
+msgid "Details are not available."
+msgstr "Dettagli non disponibili."
+
+#: apps/desktop/client.c
+msgid "This program has performed an illegal operation and will be shut down.\n\nIf the problem persists, contact the program vendor."
+msgstr "Il programma ha eseguito un'operazione non valida e verrà chiuso.\n\nSe il problema persiste, rivolgersi al produttore del programma."
+
+#: apps/desktop/client.c
+msgid "This program uses Windows Installer, which CiukiOS does not support"
+msgstr "Il programma usa Windows Installer, che CiukiOS non supporta"
+
+#: apps/desktop/client.c
+msgid "This program requires a Windows device driver, which CiukiOS does not support."
+msgstr "Il programma richiede un driver di periferica Windows, che CiukiOS non supporta."
+
+#: apps/desktop/client.c
+msgid "This program requires a runtime which CiukiOS does not support."
+msgstr "Il programma richiede un ambiente di esecuzione che CiukiOS non supporta."
+
+#: apps/desktop/client.c
+#, c-format
+msgid "The dynamic link library %.63s could not be found in the specified path."
+msgstr "Impossibile trovare la libreria a collegamento dinamico %.63s nel percorso specificato."
+
+#: apps/desktop/client.c
+#, c-format
+msgid "The %.63s file is linked to missing export %.63s."
+msgstr "Il file %.63s è collegato all'esportazione mancante %.63s."
+
+#: apps/desktop/client.c
+msgid "The Windows program server is not available. Please try again."
+msgstr "Il server dei programmi Windows non è disponibile. Riprovare."
+
+#: apps/desktop/client.c
+msgid "Error Starting Program"
+msgstr "Errore durante l'avvio del programma"
+
+#: apps/desktop/client.c
+msgid "Setup wants to restart Windows. CiukiOS will close all Windows programs and finish the installation."
+msgstr "Il programma di installazione deve riavviare Windows. CiukiOS chiuderà tutti i programmi Windows e completerà l'installazione."
+
+#: apps/desktop/client.c apps/desktop/shell.c apps/desktop/win32_native.c apps/desktop/win32_storage.inc
+msgid "Restart CiukiOS"
+msgstr "Riavvia CiukiOS"
+
+#: apps/desktop/compositor.c apps/desktop/shell.c
+msgid "Closing..."
+msgstr "Chiusura in corso..."
+
+#: apps/desktop/compositor.c apps/desktop/shell.c
+msgid "Not responding"
+msgstr "Non risponde"
+
+#: apps/desktop/compositor.c apps/desktop/shell.c
+msgid "Task Manager"
+msgstr "Gestione attività"
+
+#: apps/desktop/compositor.c apps/desktop/shell.c
+msgid "Terminal"
+msgstr "Terminale"
+
+#: apps/desktop/compositor.c apps/desktop/shell.c
+msgid "Control Panel"
+msgstr "Pannello di controllo"
+
+#: apps/desktop/customize_runtime.inc apps/desktop/desktop.c
+msgid "Shell worker unavailable"
+msgstr "Servizio della shell non disponibile"
+
+#: apps/desktop/customize_runtime.inc
+msgid "Taskbar and Start Menu settings"
+msgstr "Impostazioni della barra delle applicazioni e del menu Avvio"
+
+#: apps/desktop/customize_runtime.inc apps/desktop/shell.c
+msgid "New Toolbar"
+msgstr "Nuova barra degli strumenti"
+
+#: apps/desktop/desktop.c
+msgid "Date/Time"
+msgstr "Data/ora"
+
+#: apps/desktop/desktop.c
+msgid "CiukiOS has adjusted your clock for daylight saving changes."
+msgstr "CiukiOS ha regolato l'orologio per il cambio dell'ora legale."
+
+#: apps/desktop/desktop.c apps/desktop/storage_reads.inc
+msgid "Programs are unavailable"
+msgstr "Programmi non disponibili"
+
+#: apps/desktop/desktop.c
+msgid "Desktop watchdog unavailable"
+msgstr "Controllo del desktop non disponibile"
+
+#: apps/desktop/desktop.c
+msgid "Settings could not be read; saved preferences have been kept."
+msgstr "Impossibile leggere le impostazioni; le preferenze salvate sono state mantenute."
+
+#: apps/desktop/desktop.c
+#, c-format
+msgid "desktop.cfg: %d line(s) ignored"
+msgid_plural "desktop.cfg: %d line(s) ignored"
+msgstr[0] "desktop.cfg: %d riga ignorata"
+msgstr[1] "desktop.cfg: %d righe ignorate"
+
+#: apps/desktop/desktop.c
+msgid "Settings not saved"
+msgstr "Impostazioni non salvate"
+
+#: apps/desktop/desktop.c
+msgid "Wallpaper worker unavailable"
+msgstr "Servizio dello sfondo non disponibile"
+
+#: apps/desktop/desktop.c
+msgid "Wallpaper cannot be shown"
+msgstr "Impossibile visualizzare lo sfondo"
+
+#: apps/desktop/desktop.c
+msgid "Media worker unavailable"
+msgstr "Servizio dei supporti non disponibile"
+
+#: apps/desktop/desktop.c
+msgid "The media could not be checked. Please try again."
+msgstr "Impossibile controllare il supporto. Riprovare."
+
+#: apps/desktop/desktop.c
+msgid "Drive is in use"
+msgstr "Unità in uso"
+
+#: apps/desktop/desktop.c
+msgid "Media removal failed"
+msgstr "Rimozione del supporto non riuscita"
+
+#: apps/desktop/desktop.c apps/desktop/shell.c apps/desktop/shell_notify.h
+msgid "Removable media"
+msgstr "Supporto rimovibile"
+
+#: apps/desktop/desktop.c
+msgid "The disc has been ejected."
+msgstr "Il disco è stato espulso."
+
+#: apps/desktop/desktop.c
+msgid "It is safe to unplug the USB device."
+msgstr "È possibile scollegare la periferica USB."
+
+#: apps/desktop/desktop.c apps/desktop/shell.c
+#, c-format
+msgid "Volume: %d%% (muted)"
+msgstr "Volume: %d%% (disattivato)"
+
+#: apps/desktop/desktop.c apps/desktop/shell.c
+#, c-format
+msgid "Volume: %d%%"
+msgstr "Volume: %d%%"
+
+#: apps/desktop/desktop.c apps/desktop/shell.c apps/desktop/sounds.c
+msgid "Volume"
+msgstr "Volume"
+
+#: apps/desktop/desktop.c
+msgid "Volume change failed"
+msgstr "Modifica del volume non riuscita"
+
+#: apps/desktop/desktop.c apps/desktop/shell_notify.h
+msgid "Graphics"
+msgstr "Grafica"
+
+#: apps/desktop/desktop.c
+#, c-format
+msgid "%s\n%s\nChanges cannot be saved to this volume."
+msgstr "%s\n%s\nImpossibile salvare modifiche su questo volume."
+
+#: apps/desktop/desktop.c
+msgid "Storage is read-only"
+msgstr "Archivio di sola lettura"
+
+#: apps/desktop/desktop.c
+#, c-format
+msgid "Starting %.32s"
+msgstr "Avvio di %.32s"
+
+#: apps/desktop/desktop.c
+#, c-format
+msgid "%s.\nThe full report is in C:\\SYSTEM\\LOGS\\SELFTEST.LOG."
+msgstr "%s.\nIl rapporto completo è in C:\\SYSTEM\\LOGS\\SELFTEST.LOG."
+
+#: apps/desktop/desktop.c
+msgid "CiukiOS self-test"
+msgstr "Autodiagnostica di CiukiOS"
+
+#: apps/desktop/desktop.c
+msgid "User options could not be refreshed"
+msgstr "Impossibile aggiornare le opzioni utente"
+
+#: apps/desktop/desktop.c
+msgid "Current settings could not be saved. Try again."
+msgstr "Impossibile salvare le impostazioni correnti. Riprovare."
+
+#: apps/desktop/desktop.c
+msgid "Desktop folder unavailable"
+msgstr "Cartella Desktop non disponibile"
+
+#: apps/desktop/desktop.c
+msgid "Profile settings worker unavailable"
+msgstr "Servizio delle impostazioni del profilo non disponibile"
+
+#: apps/desktop/desktop.c
+msgid "Volume applied but not saved"
+msgstr "Volume applicato ma non salvato"
+
+#: apps/desktop/desktop.c
+msgid "Settings worker unavailable"
+msgstr "Servizio delle impostazioni non disponibile"
+
+#: apps/desktop/desktop.c
+msgid "Settings not loaded"
+msgstr "Impostazioni non caricate"
+
+#: apps/desktop/desktop.c
+msgid "Open With"
+msgstr "Apri con"
+
+#: apps/desktop/desktop.c
+msgid "Install"
+msgstr "Installa"
+
+#: apps/desktop/desktop.c
+#, c-format
+msgid "The shortcut target was found at %s. Update the shortcut and open it?"
+msgstr "La destinazione del collegamento si trova in %s. Aggiornare il collegamento e aprirlo?"
+
+#: apps/desktop/desktop.c
+msgid "Shortcut target updated."
+msgstr "Destinazione del collegamento aggiornata."
+
+#: apps/desktop/desktop.c
+msgid "Several files match. Choose the shortcut target in Properties."
+msgstr "Più file corrispondono. Scegliere la destinazione del collegamento in Proprietà."
+
+#: apps/desktop/desktop.c
+msgid "Repair Shortcut"
+msgstr "Ripara collegamento"
+
+#: apps/desktop/desktop.c
+msgid "Shortcut Properties"
+msgstr "Proprietà collegamento"
+
+#: apps/desktop/desktop.c
+msgid "The shortcut could not be saved. Check that the file is still available and writable."
+msgstr "Impossibile salvare il collegamento. Verificare che il file sia ancora disponibile e scrivibile."
+
+#: apps/desktop/desktop.c apps/desktop/shell.c apps/desktop/win32_native.c
+msgid "Programs"
+msgstr "Programmi"
+
+#: apps/desktop/desktop.c
+msgid "This shortcut is unavailable or its target could not be started."
+msgstr "Il collegamento non è disponibile o non è stato possibile avviarne la destinazione."
+
+#: apps/desktop/desktop.c
+msgid "AutoPlay worker unavailable"
+msgstr "Servizio di esecuzione automatica non disponibile"
+
+#: apps/desktop/desktop.c
+msgid "Task Scheduler unavailable"
+msgstr "Utilità di pianificazione non disponibile"
+
+#: apps/desktop/desktop.c
+msgid "Program launcher unavailable"
+msgstr "Servizio di avvio dei programmi non disponibile"
+
+#: apps/desktop/desktop.c
+msgid "Startup programs unavailable"
+msgstr "Programmi di esecuzione automatica non disponibili"
+
+#: apps/desktop/firstboot.c
+msgid "Hardware acceleration is on"
+msgstr "L'accelerazione hardware è attiva"
+
+#: apps/desktop/firstboot.c
+msgid "Software rendering is in use; you can retry from Control Panel > Display"
+msgstr "È in uso il rendering software; è possibile riprovare da Pannello di controllo > Schermo"
+
+#: apps/desktop/firstboot.c
+msgid "Recorded on a previous run."
+msgstr "Registrato in un'esecuzione precedente."
+
+#: apps/desktop/firstboot.c
+msgid "Installed on C:. Records: C:\\SYSTEM\\SETUP.LOG and HARDWARE.TXT. Choose Finish to start the desktop."
+msgstr "Installato in C:. Registrazioni: C:\\SYSTEM\\SETUP.LOG e HARDWARE.TXT. Scegliere Fine per avviare il desktop."
+
+#: apps/desktop/firstboot.c
+msgid "No network; you can configure it later."
+msgstr "Nessuna rete; è possibile configurarla in seguito."
+
+#: apps/desktop/firstboot.c
+msgid "Check timed out; you can try again from Control Panel."
+msgstr "Controllo scaduto; è possibile riprovare dal Pannello di controllo."
+
+#: apps/desktop/firstboot.c
+#, c-format
+msgid "Check failed (error %d). You can configure this later."
+msgstr "Controllo non riuscito (errore %d). È possibile configurarlo in seguito."
+
+#: apps/desktop/firstboot.c
+msgid "Finishing your installation"
+msgstr "Completamento dell'installazione"
+
+#: apps/desktop/firstboot.c
+msgid "Cannot commit SETUP.STATE. Restart to resume."
+msgstr "Impossibile salvare SETUP.STATE. Riavviare per riprendere."
+
+#: apps/desktop/firstboot.c
+msgid "Display settings"
+msgstr "Impostazioni schermo"
+
+#: apps/desktop/firstboot.c
+msgid "Change clock"
+msgstr "Cambia orologio"
+
+#: apps/desktop/firstboot.c apps/desktop/folder.c
+msgid "Finish"
+msgstr "Fine"
+
+#: apps/desktop/firstboot.c
+msgid "Tab: choose   Enter: open   F10: Finish"
+msgstr "Tab: scegli   Invio: apri   F10: Fine"
+
+#: apps/desktop/firstboot_native.c
+msgid "Startup sound is disabled in settings."
+msgstr "Il suono di avvio è disattivato nelle impostazioni."
+
+#: apps/desktop/firstboot_native.c
+msgid "No audio device is available."
+msgstr "Nessuna periferica audio disponibile."
+
+#: apps/desktop/firstboot_native.c
+msgid "Playing the startup sound..."
+msgstr "Riproduzione del suono di avvio in corso..."
+
+#: apps/desktop/firstboot_native.c
+msgid "Audio device present; startup sound played."
+msgstr "Periferica audio presente; suono di avvio riprodotto."
+
+#: apps/desktop/firstboot_native.c
+msgid "No network adapter; you can configure networking later."
+msgstr "Nessuna scheda di rete; è possibile configurare la rete in seguito."
+
+#: apps/desktop/firstboot_native.c
+#, c-format
+msgid "Network address: %u.%u.%u.%u"
+msgstr "Indirizzo di rete: %u.%u.%u.%u"
+
+#: apps/desktop/firstboot_native.c
+msgid "Waiting for the configured network service (at most 10 seconds)..."
+msgstr "Attesa del servizio di rete configurato (al massimo 10 secondi)..."
+
+#: apps/desktop/firstboot_native.c
+msgid "Kernel entropy is ready. HTTPS also needs an RTC-set clock dated 2026 or later."
+msgstr "L'entropia del kernel è pronta. HTTPS richiede anche un orologio RTC impostato al 2026 o successivo."
+
+#: apps/desktop/firstboot_native.c
+msgid "Kernel entropy is not ready; HTTPS will become available when entropy and the clock are ready."
+msgstr "L'entropia del kernel non è pronta; HTTPS sarà disponibile quando entropia e orologio saranno pronti."
+
+#: apps/desktop/firstboot_native.c
+msgid "convention unavailable"
+msgstr "convenzione non disponibile"
+
+#: apps/desktop/firstboot_native.c
+msgid "RTC local time"
+msgstr "RTC con ora locale"
+
+#: apps/desktop/firstboot_native.c
+msgid "RTC UTC"
+msgstr "RTC in UTC"
+
+#: apps/desktop/firstboot_native.c apps/desktop/l10n_shared.inc
+msgid "Date and Time"
+msgstr "Data e ora"
+
+#: apps/desktop/firstboot_native.c
+#, c-format
+msgid "System time: %s (%s). Change opens %s after Finish."
+msgstr "Ora di sistema: %s (%s). Cambia apre %s dopo Fine."
+
+#: apps/desktop/folder.c
+#, c-format
+msgid "Cannot complete the file operation.\n%s (%d)\n%s"
+msgstr "Impossibile completare l'operazione sul file.\n%s (%d)\n%s"
+
+#: apps/desktop/folder.c
+msgid "A name cannot contain \\ / : * ? \" < > | or end in a space or dot."
+msgstr "Un nome non può contenere \\ / : * ? \" < > | né terminare con uno spazio o un punto."
+
+#: apps/desktop/folder.c
+msgid "A file or folder with that name already exists."
+msgstr "Esiste già un file o una cartella con questo nome."
+
+#: apps/desktop/folder.c
+msgid "The original item is kept when the operation fails."
+msgstr "L'elemento originale viene mantenuto se l'operazione non riesce."
+
+#: apps/desktop/folder.c apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Desktop"
+msgstr "Desktop"
+
+#: apps/desktop/folder.c apps/desktop/folder_async.inc apps/desktop/shell.c
+msgid "Recycle Bin"
+msgstr "Cestino"
+
+#: apps/desktop/folder.c apps/desktop/folder_async.inc
+msgid "The Recycle Bin is already empty."
+msgstr "Il Cestino è già vuoto."
+
+#: apps/desktop/folder.c apps/desktop/shell.c
+msgid "Another file operation is in progress.\nTry again when it has finished."
+msgstr "È in corso un'altra operazione sui file.\nRiprovare al termine."
+
+#: apps/desktop/folder.c apps/desktop/shell.c apps/desktop/win32_console_impl.h
+msgid "Properties"
+msgstr "Proprietà"
+
+#: apps/desktop/folder.c apps/desktop/folder_async.inc
+msgid "Internet Shortcut"
+msgstr "Collegamento Internet"
+
+#: apps/desktop/folder.c apps/desktop/folder_async.inc
+msgid "New Shortcut"
+msgstr "Nuovo collegamento"
+
+#: apps/desktop/folder.c
+msgid "The pasted text is invalid or too long."
+msgstr "Il testo incollato non è valido o è troppo lungo."
+
+#: apps/desktop/folder.c
+msgid "Browse for a target"
+msgstr "Cerca una destinazione"
+
+#: apps/desktop/folder.c
+msgid "Select a name for the shortcut"
+msgstr "Scegliere un nome per il collegamento"
+
+#: apps/desktop/folder.c apps/desktop/shell.c
+msgid "Create Shortcut"
+msgstr "Crea collegamento"
+
+#: apps/desktop/folder.c
+msgid "Location (Enter to open):"
+msgstr "Percorso (Invio per aprire):"
+
+#: apps/desktop/folder.c
+msgid "Type a name for this shortcut:"
+msgstr "Digitare un nome per il collegamento:"
+
+#: apps/desktop/folder.c
+msgid "Type the location of the item (or click Browse):"
+msgstr "Digitare il percorso dell'elemento (o fare clic su Sfoglia):"
+
+#: apps/desktop/folder.c
+msgid "Browse..."
+msgstr "Sfoglia..."
+
+#: apps/desktop/folder.c apps/desktop/win32_console_impl.h
+msgid "Up"
+msgstr "Su"
+
+#: apps/desktop/folder.c
+msgid "< Back"
+msgstr "< Indietro"
+
+#: apps/desktop/folder.c apps/desktop/shell.c
+msgid "OK"
+msgstr "OK"
+
+#: apps/desktop/folder.c
+msgid "Next >"
+msgstr "Avanti >"
+
+#: apps/desktop/folder.c apps/desktop/logon.inc apps/desktop/shell.c apps/desktop/shell_g18.h
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/desktop/folder_async.inc
+msgid "New Folder"
+msgstr "Nuova cartella"
+
+#: apps/desktop/folder_async.inc
+msgid "New Text Document"
+msgstr "Nuovo documento di testo"
+
+#: apps/desktop/folder_async.inc
+msgid "New Bitmap Image"
+msgstr "Nuova immagine bitmap"
+
+#: apps/desktop/input_settings.inc
+#, c-format
+msgid "Input settings: error %d"
+msgstr "Impostazioni di input: errore %d"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Appearance"
+msgstr "Aspetto"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Input"
+msgstr "Input"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Time"
+msgstr "Ora e lingua"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Connections"
+msgstr "Connessioni"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Power and devices"
+msgstr "Alimentazione e periferiche"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c apps/desktop/shell_notify.h
+msgid "System"
+msgstr "Sistema"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell_notify.h
+msgid "Display"
+msgstr "Schermo"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Taskbar && Start Menu"
+msgstr "Barra delle applicazioni e menu Avvio"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Sounds and Audio"
+msgstr "Suoni e audio"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Multimedia"
+msgstr "Multimedia"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Keyboard"
+msgstr "Tastiera"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Mouse"
+msgstr "Mouse"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Game controllers"
+msgstr "Periferiche di gioco"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Accessibility Options"
+msgstr "Opzioni Accessibilità"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Regional Settings"
+msgstr "Impostazioni internazionali"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Internet"
+msgstr "Internet"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c apps/desktop/shell_notify.h
+msgid "Network"
+msgstr "Rete"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Modems"
+msgstr "Modem"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Telephony"
+msgstr "Telefonia"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c apps/desktop/shell_notify.h
+msgid "Power"
+msgstr "Risparmio energia"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Storage and removable devices"
+msgstr "Archiviazione e periferiche rimovibili"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Add New Hardware"
+msgstr "Installazione nuovo hardware"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Add/Remove Programs"
+msgstr "Installazione applicazioni"
+
+#: apps/desktop/l10n_shared.inc
+msgid "User Accounts"
+msgstr "Account utente"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c apps/desktop/shell_notify.h
+msgid "Notifications"
+msgstr "Notifiche"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Graphics Demo"
+msgstr "Demo grafica"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Hardware Report"
+msgstr "Rapporto hardware"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "System Configuration"
+msgstr "Configurazione di sistema"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c apps/desktop/shell_notify.h
+msgid "Printers"
+msgstr "Stampanti"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Network Neighborhood and Sharing"
+msgstr "Risorse di rete e condivisione"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Resource Meter"
+msgstr "Indicatore risorse"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Scheduled Tasks"
+msgstr "Operazioni pianificate"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "System Information"
+msgstr "Informazioni di sistema"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Disk Management"
+msgstr "Gestione disco"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "System Monitor"
+msgstr "Monitor di sistema"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Registry Editor"
+msgstr "Editor del Registro di sistema"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Log Viewer"
+msgstr "Visualizzatore registri"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Quick View"
+msgstr "Visualizzazione rapida"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Clipboard Viewer"
+msgstr "Visualizzatore Appunti"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Briefcase"
+msgstr "Valigetta"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Calculator"
+msgstr "Calcolatrice"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Character Map"
+msgstr "Mappa caratteri"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Clock"
+msgstr "Orologio"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "CiukiOS Help"
+msgstr "Guida di CiukiOS"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c apps/desktop/shell_notify.h
+msgid "Volume Control"
+msgstr "Controllo volume"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Sound Recorder"
+msgstr "Registratore di suoni"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Media Player"
+msgstr "Lettore multimediale"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Music Player"
+msgstr "Lettore musicale"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Image Viewer"
+msgstr "Visualizzatore immagini"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Minesweeper"
+msgstr "Campo minato"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Solitaire"
+msgstr "Solitario"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Serial Terminal"
+msgstr "Terminale seriale"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Direct Cable Connection"
+msgstr "Connessione diretta via cavo"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Web browser"
+msgstr "Browser Web"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Active title bar"
+msgstr "Barra del titolo attiva"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Inactive title bar"
+msgstr "Barra del titolo inattiva"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Menu"
+msgstr "Menu"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Message box"
+msgstr "Finestra di messaggio"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Icon"
+msgstr "Icona"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Icon spacing (horizontal)"
+msgstr "Spaziatura icone (orizzontale)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Icon spacing (vertical)"
+msgstr "Spaziatura icone (verticale)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Scrollbar"
+msgstr "Barra di scorrimento"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Selected items"
+msgstr "Elementi selezionati"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Tooltip"
+msgstr "Descrizione comandi"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Window"
+msgstr "Finestra"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Active window border"
+msgstr "Bordo finestra attiva"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Inactive window border"
+msgstr "Bordo finestra inattiva"
+
+#: apps/desktop/l10n_shared.inc
+msgid "3D objects"
+msgstr "Oggetti 3D"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Disabled items"
+msgstr "Elementi disattivati"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Small caption"
+msgstr "Didascalia piccola"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Palette title"
+msgstr "Titolo tavolozza"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Application background"
+msgstr "Sfondo applicazione"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Hot tracking"
+msgstr "Elemento evidenziato"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/settings.c
+msgid "Windows Standard"
+msgstr "Standard di Windows"
+
+#: apps/desktop/l10n_shared.inc
+msgid "High Contrast Black"
+msgstr "Contrasto elevato nero"
+
+#: apps/desktop/l10n_shared.inc
+msgid "High Contrast White"
+msgstr "Contrasto elevato bianco"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Desert"
+msgstr "Deserto"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Rainy Day"
+msgstr "Giornata piovosa"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/settings.c apps/desktop/wallpaper.c
+msgid "Ciuki Blue"
+msgstr "Blu Ciuki"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Brick"
+msgstr "Mattone"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Eggplant"
+msgstr "Melanzana"
+
+#: apps/desktop/l10n_shared.inc
+msgid "High Contrast #1"
+msgstr "Contrasto elevato n. 1"
+
+#: apps/desktop/l10n_shared.inc
+msgid "High Contrast #2"
+msgstr "Contrasto elevato n. 2"
+
+#: apps/desktop/l10n_shared.inc
+msgid "High Contrast Black (large)"
+msgstr "Contrasto elevato nero (grande)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "High Contrast Black (extra large)"
+msgstr "Contrasto elevato nero (molto grande)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "High Contrast White (large)"
+msgstr "Contrasto elevato bianco (grande)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "High Contrast White (extra large)"
+msgstr "Contrasto elevato bianco (molto grande)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "High Contrast #1 (large)"
+msgstr "Contrasto elevato n. 1 (grande)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "High Contrast #1 (extra large)"
+msgstr "Contrasto elevato n. 1 (molto grande)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "High Contrast #2 (large)"
+msgstr "Contrasto elevato n. 2 (grande)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "High Contrast #2 (extra large)"
+msgstr "Contrasto elevato n. 2 (molto grande)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Lilac"
+msgstr "Lilla"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Lilac (large)"
+msgstr "Lilla (grande)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Maple"
+msgstr "Acero"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Marine (high color)"
+msgstr "Marina (high color)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Plum (high color)"
+msgstr "Prugna (high color)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Pumpkin (large)"
+msgstr "Zucca (grande)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Red, White, and Blue (VGA)"
+msgstr "Rosso, bianco e blu (VGA)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Rose"
+msgstr "Rosa"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Rose (large)"
+msgstr "Rosa (grande)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Slate"
+msgstr "Ardesia"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Spruce"
+msgstr "Abete"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Storm (VGA)"
+msgstr "Temporale (VGA)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Teal (VGA)"
+msgstr "Verde acqua (VGA)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Wheat"
+msgstr "Grano"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/settings.c
+msgid "Windows Standard (large)"
+msgstr "Standard di Windows (grande)"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/settings.c
+msgid "Windows Standard (extra large)"
+msgstr "Standard di Windows (molto grande)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "White on black, purple selection"
+msgstr "Bianco su nero, selezione viola"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Black on white, black selection"
+msgstr "Nero su bianco, selezione nera"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Yellow on black, green selection"
+msgstr "Giallo su nero, selezione verde"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Green on black, blue selection"
+msgstr "Verde su nero, selezione blu"
+
+#: apps/desktop/l10n_shared.inc
+msgid "White on black, large fonts"
+msgstr "Bianco su nero, caratteri grandi"
+
+#: apps/desktop/l10n_shared.inc
+msgid "White on black, extra large fonts"
+msgstr "Bianco su nero, caratteri molto grandi"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Black on white, large fonts"
+msgstr "Nero su bianco, caratteri grandi"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Black on white, extra large fonts"
+msgstr "Nero su bianco, caratteri molto grandi"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Yellow on black, large fonts"
+msgstr "Giallo su nero, caratteri grandi"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Yellow on black, extra large fonts"
+msgstr "Giallo su nero, caratteri molto grandi"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Green on black, large fonts"
+msgstr "Verde su nero, caratteri grandi"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Green on black, extra large fonts"
+msgstr "Verde su nero, caratteri molto grandi"
+
+#: apps/desktop/l10n_shared.inc
+msgid "English (United States)"
+msgstr "Inglese (Stati Uniti)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Italian"
+msgstr "Italiano"
+
+#: apps/desktop/l10n_shared.inc
+msgid "United Kingdom"
+msgstr "Regno Unito"
+
+#: apps/desktop/l10n_shared.inc
+msgid "German"
+msgstr "Tedesco"
+
+#: apps/desktop/l10n_shared.inc
+msgid "French"
+msgstr "Francese"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Spanish"
+msgstr "Spagnolo"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Portuguese"
+msgstr "Portoghese"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Swiss German"
+msgstr "Tedesco (Svizzera)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Swiss French"
+msgstr "Francese (Svizzera)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Belgian French"
+msgstr "Francese (Belgio)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Dutch"
+msgstr "Olandese"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Swedish"
+msgstr "Svedese"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Norwegian"
+msgstr "Norvegese"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Danish"
+msgstr "Danese"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Finnish"
+msgstr "Finlandese"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Canadian French"
+msgstr "Francese (Canada)"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Latin American"
+msgstr "Latinoamericano"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Brazilian ABNT"
+msgstr "Brasiliano ABNT"
+
+#: apps/desktop/l10n_shared.inc
+msgid "United States-International"
+msgstr "Stati Uniti - Internazionale"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Ciuki Standard"
+msgstr "Ciuki standard"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Ciuki Large"
+msgstr "Ciuki grande"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Ciuki Inverted"
+msgstr "Ciuki invertito"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Ciuki Large Inverted"
+msgstr "Ciuki grande invertito"
+
+#: apps/desktop/l10n_shared.inc
+msgid "DOS"
+msgstr "DOS"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Windows compatibility"
+msgstr "Compatibilità Windows"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Network and browser"
+msgstr "Rete e browser"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Media"
+msgstr "Multimedia"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Tools"
+msgstr "Strumenti"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Icons"
+msgstr "Icone"
+
+#: apps/desktop/l10n_shared.inc
+msgid "USB Device Not Recognized"
+msgstr "Periferica USB non riconosciuta"
+
+#: apps/desktop/l10n_shared.inc
+msgid "One of the USB devices attached to this computer has malfunctioned, and CiukiOS does not recognize it. Unplug the device, wait a few seconds and plug it in again. If the problem continues, try another USB port."
+msgstr "Una delle periferiche USB collegate al computer non funziona correttamente e CiukiOS non la riconosce. Scollegare la periferica, attendere qualche secondo e ricollegarla. Se il problema persiste, provare un'altra porta USB."
+
+#: apps/desktop/logon.inc
+msgid "Lock Computer"
+msgstr "Blocca computer"
+
+#: apps/desktop/logon.inc
+msgid "Set a password to lock this account.\nWithout a password, anyone can use this computer while you are away.\nPasswords in Control Panel opens so that you can set one."
+msgstr "Impostare una password per bloccare questo account.\nSenza password, chiunque può usare il computer durante l'assenza dell'utente.\nVerrà aperta la sezione Password del Pannello di controllo per impostarne una."
+
+#: apps/desktop/logon.inc
+msgid "The computer could not be locked"
+msgstr "Impossibile bloccare il computer"
+
+#: apps/desktop/logon.inc
+msgid "The user name or password is incorrect."
+msgstr "Il nome utente o la password non sono corretti."
+
+#: apps/desktop/logon.inc
+msgid "User settings could not be loaded. Try again."
+msgstr "Impossibile caricare le impostazioni utente. Riprovare."
+
+#: apps/desktop/logon.inc
+msgid "Checking password..."
+msgstr "Verifica della password in corso..."
+
+#: apps/desktop/logon.inc
+msgid "Unlock CiukiOS"
+msgstr "Sblocca CiukiOS"
+
+#: apps/desktop/logon.inc
+msgid "Welcome to CiukiOS"
+msgstr "Benvenuti in CiukiOS"
+
+#: apps/desktop/logon.inc
+msgid "User name (Up/Down selects a user):"
+msgstr "Nome utente (Su/Giù per scegliere un utente):"
+
+#: apps/desktop/logon.inc
+msgid "Password:"
+msgstr "Password:"
+
+#: apps/desktop/media_notice.h
+msgid "Close files on this drive and try again."
+msgstr "Chiudere i file aperti sull'unità e riprovare."
+
+#: apps/desktop/media_notice.h
+msgid "Close these programs and try again:"
+msgstr "Chiudere questi programmi e riprovare:"
+
+#: apps/desktop/power_policy.c
+msgid "Home/Office Desk"
+msgstr "Casa/ufficio"
+
+#: apps/desktop/power_policy.c
+msgid "Portable/Laptop"
+msgstr "Portatile"
+
+#: apps/desktop/power_policy.c
+msgid "Always On"
+msgstr "Sempre attivo"
+
+#: apps/desktop/power_policy.c
+msgid "Never"
+msgstr "Mai"
+
+#: apps/desktop/power_policy.c
+#, c-format
+msgid "After %u hour"
+msgid_plural "After %u hours"
+msgstr[0] "Dopo %u ora"
+msgstr[1] "Dopo %u ore"
+
+#: apps/desktop/power_policy.c
+#, c-format
+msgid "After %u min"
+msgid_plural "After %u mins"
+msgstr[0] "Dopo %u minuto"
+msgstr[1] "Dopo %u minuti"
+
+#: apps/desktop/power_policy.c
+msgid "Battery status unknown"
+msgstr "Stato della batteria sconosciuto"
+
+#: apps/desktop/power_policy.c
+msgid "On battery power"
+msgstr "Alimentazione a batteria"
+
+#: apps/desktop/power_policy.c
+#, c-format
+msgid "%d hr %02d min (%d%%) remaining"
+msgstr "%d h %02d min (%d%%) rimanenti"
+
+#: apps/desktop/power_policy.c
+#, c-format
+msgid "%d%% remaining"
+msgstr "%d%% rimanente"
+
+#: apps/desktop/power_policy.c
+msgid "AC power"
+msgstr "Alimentazione da rete"
+
+#: apps/desktop/power_policy.c
+#, c-format
+msgid "Charging (%d%%)"
+msgstr "In carica (%d%%)"
+
+#: apps/desktop/power_policy.c
+msgid "Fully charged (100%%)"
+msgstr "Carica completa (100%%)"
+
+#: apps/desktop/power_policy.c
+#, c-format
+msgid "AC power (%d%%)"
+msgstr "Alimentazione da rete (%d%%)"
+
+#: apps/desktop/power_policy.c
+#, c-format
+msgid "%s\nPower scheme: %s"
+msgstr "%s\nCombinazione risparmio energia: %s"
+
+#: apps/desktop/recovery.c
+msgid "the accelerated display driver"
+msgstr "il driver video accelerato"
+
+#: apps/desktop/recovery.c
+msgid "the sound drivers"
+msgstr "i driver audio"
+
+#: apps/desktop/recovery.c
+msgid "the network drivers"
+msgstr "i driver di rete"
+
+#: apps/desktop/recovery.c
+msgid "the USB drivers"
+msgstr "i driver USB"
+
+#: apps/desktop/recovery.c
+msgid "the serial, parallel, floppy and game ports"
+msgstr "le porte seriali, parallele, floppy e per giochi"
+
+#: apps/desktop/recovery.c
+msgid "power management"
+msgstr "la gestione del risparmio energia"
+
+#: apps/desktop/recovery.c
+msgid "the startup programs"
+msgstr "i programmi di esecuzione automatica"
+
+#: apps/desktop/recovery.c
+#, c-format
+msgid "ScanDisk Results - (%c:)"
+msgstr "Risultati di ScanDisk - (%c:)"
+
+#: apps/desktop/recovery.c apps/desktop/recovery_view.c
+msgid "Safe mode"
+msgstr "Modalità provvisoria"
+
+#: apps/desktop/recovery.c
+msgid "CiukiOS is running in safe mode: only the basic drivers are loaded. Sound, network, USB and the accelerated display are off. To start normally, restart the computer."
+msgstr "CiukiOS è in esecuzione in modalità provvisoria: sono caricati solo i driver di base. Audio, rete, USB e scheda video accelerata sono disattivati. Per avviare normalmente, riavviare il computer."
+
+#: apps/desktop/recovery.c
+msgid "Command prompt only"
+msgstr "Solo prompt dei comandi"
+
+#: apps/desktop/recovery.c
+msgid "Only the Terminal runs. Type WIN to start the desktop, SCANREG /RESTORE to restore the registry or SCANDISK to check a drive."
+msgstr "È in esecuzione solo il Terminale. Digitare WIN per avviare il desktop, SCANREG /RESTORE per ripristinare il Registro di sistema o SCANDISK per controllare un'unità."
+
+#: apps/desktop/recovery.c
+msgid "CiukiOS did not start correctly the last time. If this happens again, hold Ctrl (or press F8) while the computer starts and choose Safe mode."
+msgstr "L'ultimo avvio di CiukiOS non è riuscito. Se il problema si ripete, tenere premuto CTRL (o premere F8) durante l'avvio del computer e scegliere Modalità provvisoria."
+
+#: apps/desktop/recovery.c
+#, c-format
+msgid "Automatic Skip Driver: %s stopped CiukiOS from starting twice and were skipped. Use System Configuration to enable it again."
+msgstr "Esclusione automatica driver: %s hanno impedito due volte l'avvio di CiukiOS e sono stati esclusi. Usare Configurazione di sistema per riattivarli."
+
+#: apps/desktop/recovery.c
+#, c-format
+msgid "Automatic Skip Driver: %s stopped CiukiOS from starting twice and was skipped. Use System Configuration to enable it again."
+msgstr "Esclusione automatica driver: %s ha impedito due volte l'avvio di CiukiOS ed è stato escluso. Usare Configurazione di sistema per riattivarlo."
+
+#: apps/desktop/recovery.c
+msgid "Automatic Skip Driver"
+msgstr "Esclusione automatica driver"
+
+#: apps/desktop/recovery.c
+#, c-format
+msgid "Registry Checker found an error in the system registry and restored it from the backup %s."
+msgstr "Controllo del Registro di sistema ha trovato un errore nel Registro e lo ha ripristinato dalla copia di backup %s."
+
+#: apps/desktop/recovery.c
+msgid "Registry Checker"
+msgstr "Controllo del Registro di sistema"
+
+#: apps/desktop/recovery.c
+#, c-format
+msgid "Registry Checker restored the registry from the backup %s."
+msgstr "Controllo del Registro di sistema ha ripristinato il Registro dalla copia di backup %s."
+
+#: apps/desktop/run_ui.inc
+msgid "Browse"
+msgstr "Sfoglia"
+
+#: apps/desktop/run_ui.inc
+msgid "The selected path is too long."
+msgstr "Il percorso selezionato è troppo lungo."
+
+#: apps/desktop/run_ui.inc
+msgid "There is not enough memory to browse files."
+msgstr "Memoria insufficiente per sfogliare i file."
+
+#: apps/desktop/run_ui.inc
+#, c-format
+msgid "'%.120s' could not be started.\n%s (%d). Check the name and try again."
+msgstr "Impossibile avviare '%.120s'.\n%s (%d). Controllare il nome e riprovare."
+
+#: apps/desktop/schedsvc.c
+#, c-format
+msgid "Scheduled task did not start: %.40s"
+msgstr "Operazione pianificata non avviata: %.40s"
+
+#: apps/desktop/settings.c apps/desktop/shell_g18.h
+msgid "None"
+msgstr "Nessuno"
+
+#: apps/desktop/settings.c
+msgid "Bricks"
+msgstr "Mattoni"
+
+#: apps/desktop/settings.c
+msgid "Buttons"
+msgstr "Pulsanti"
+
+#: apps/desktop/settings.c
+msgid "Checkerboard"
+msgstr "Scacchiera"
+
+#: apps/desktop/settings.c
+msgid "Circles"
+msgstr "Cerchi"
+
+#: apps/desktop/settings.c
+msgid "Tiles"
+msgstr "Piastrelle"
+
+#: apps/desktop/settings.c
+msgid "Platinum"
+msgstr "Platinum"
+
+#: apps/desktop/settings.c
+msgid "Windows Inverted"
+msgstr "Windows invertito"
+
+#: apps/desktop/settings.c
+msgid "Windows Inverted (large)"
+msgstr "Windows invertito (grande)"
+
+#: apps/desktop/settings.c
+msgid "Windows Inverted (extra large)"
+msgstr "Windows invertito (molto grande)"
+
+#: apps/desktop/settings.c
+msgid "Animated Hourglasses"
+msgstr "Clessidre animate"
+
+#: apps/desktop/settings.c
+msgid "3D Windows Standard"
+msgstr "Standard di Windows 3D"
+
+#: apps/desktop/settings.c
+msgid "3D Windows Standard (large)"
+msgstr "Standard di Windows 3D (grande)"
+
+#: apps/desktop/settings.c
+msgid "3D Windows Standard (extra large)"
+msgstr "Standard di Windows 3D (molto grande)"
+
+#: apps/desktop/settings.c
+msgid "3D Windows Inverted"
+msgstr "Windows invertito 3D"
+
+#: apps/desktop/settings.c
+msgid "3D Animated Hourglasses"
+msgstr "Clessidre animate 3D"
+
+#: apps/desktop/settings.c
+msgid "3D Windows Inverted (large)"
+msgstr "Windows invertito 3D (grande)"
+
+#: apps/desktop/settings.c
+msgid "3D Windows Inverted (extra large)"
+msgstr "Windows invertito 3D (molto grande)"
+
+#: apps/desktop/settings.c
+msgid "Normal select"
+msgstr "Selezione normale"
+
+#: apps/desktop/settings.c
+msgid "Busy"
+msgstr "Occupato"
+
+#: apps/desktop/settings.c
+msgid "Working in background"
+msgstr "Elaborazione in background"
+
+#: apps/desktop/settings.c
+msgid "Text select"
+msgstr "Selezione testo"
+
+#: apps/desktop/settings.c
+msgid "Unavailable"
+msgstr "Non disponibile"
+
+#: apps/desktop/settings.c
+msgid "Horizontal resize"
+msgstr "Ridimensionamento orizzontale"
+
+#: apps/desktop/settings.c
+msgid "Vertical resize"
+msgstr "Ridimensionamento verticale"
+
+#: apps/desktop/settings.c
+msgid "Diagonal resize 1"
+msgstr "Ridimensionamento diagonale 1"
+
+#: apps/desktop/settings.c
+msgid "Diagonal resize 2"
+msgstr "Ridimensionamento diagonale 2"
+
+#: apps/desktop/settings.c
+msgid "Move"
+msgstr "Sposta"
+
+#: apps/desktop/settings.c
+msgid "Link select"
+msgstr "Selezione collegamento"
+
+#: apps/desktop/settings.c
+msgid "Crosshair"
+msgstr "Croce"
+
+#: apps/desktop/settings.c
+msgid "Precision select"
+msgstr "Selezione di precisione"
+
+#: apps/desktop/settings.c
+msgid "Open hand"
+msgstr "Mano aperta"
+
+#: apps/desktop/settings.c
+msgid "Closed hand"
+msgstr "Mano chiusa"
+
+#: apps/desktop/settings.c
+msgid "Help select"
+msgstr "Selezione Guida"
+
+#: apps/desktop/shell.c
+msgid "Phone Dialer"
+msgstr "Composizione numeri"
+
+#: apps/desktop/shell.c
+msgid "Security Test"
+msgstr "Test di sicurezza"
+
+#: apps/desktop/shell.c
+msgid "Disk Maintenance"
+msgstr "Manutenzione disco"
+
+#: apps/desktop/shell.c
+msgid "More... Open Folder"
+msgstr "Altro... Apri cartella"
+
+#: apps/desktop/shell.c
+msgid "Start Menu"
+msgstr "Menu Avvio"
+
+#: apps/desktop/shell.c
+msgid "The name or path is too long."
+msgstr "Il nome o il percorso è troppo lungo."
+
+#: apps/desktop/shell.c
+msgid "Another shell operation is in progress. Try again shortly."
+msgstr "È in corso un'altra operazione della shell. Riprovare tra poco."
+
+#: apps/desktop/shell.c apps/desktop/taskbar_custom.inc
+msgid "Address"
+msgstr "Indirizzo"
+
+#: apps/desktop/shell.c
+msgid "Rename"
+msgstr "Rinomina"
+
 #: apps/desktop/shell.c
 msgctxt "menu:start"
 msgid "&Programs"
@@ -107,10 +1996,6 @@ msgid "Accessories"
 msgstr "Accessori"
 
 #: apps/desktop/shell.c
-msgid "Games"
-msgstr "Giochi"
-
-#: apps/desktop/shell.c
 msgid "Developer"
 msgstr "Sviluppo"
 
@@ -133,6 +2018,15 @@ msgstr "Lente di ingrandimento"
 #: apps/desktop/shell.c
 msgid "Classic Games"
 msgstr "Giochi classici"
+
+#: apps/desktop/shell.c
+msgid "My Documents"
+msgstr "Documenti"
+
+#: apps/desktop/shell.c
+msgctxt "menu:documents"
+msgid "&My Documents"
+msgstr "&Documenti"
 
 #: apps/desktop/shell.c
 msgctxt "menu:documents"
@@ -173,6 +2067,235 @@ msgstr "&Tasti di scelta rapida"
 msgctxt "menu:help"
 msgid "&About CiukiOS"
 msgstr "&Informazioni su CiukiOS"
+
+#: apps/desktop/shell.c
+msgctxt "menu:new"
+msgid "&Folder"
+msgstr "&Cartella"
+
+#: apps/desktop/shell.c
+msgctxt "menu:new"
+msgid "&Text file"
+msgstr "Documento di &testo"
+
+#: apps/desktop/shell.c
+msgctxt "menu:new"
+msgid "&Bitmap Image"
+msgstr "Immagine &bitmap"
+
+#: apps/desktop/shell.c
+msgctxt "menu:new"
+msgid "&Shortcut..."
+msgstr "Co&llegamento..."
+
+#: apps/desktop/shell.c
+msgid "Document..."
+msgstr "Documento..."
+
+#: apps/desktop/shell.c
+msgctxt "menu:arrange"
+msgid "By &Name"
+msgstr "Per &nome"
+
+#: apps/desktop/shell.c
+msgctxt "menu:arrange"
+msgid "By &Type"
+msgstr "Per &tipo"
+
+#: apps/desktop/shell.c
+msgctxt "menu:arrange"
+msgid "By &Size"
+msgstr "Per di&mensione"
+
+#: apps/desktop/shell.c
+msgctxt "menu:arrange"
+msgid "By &Date"
+msgstr "Per &data"
+
+#: apps/desktop/shell.c
+msgid "Auto Arrange"
+msgstr "Disposizione automatica"
+
+#: apps/desktop/shell.c
+msgid "Choose Program..."
+msgstr "Scegli programma..."
+
+#: apps/desktop/shell.c
+msgctxt "menu:desktop"
+msgid "Arrange &icons"
+msgstr "&Disponi icone"
+
+#: apps/desktop/shell.c
+msgctxt "menu:desktop"
+msgid "Line &up"
+msgstr "&Allinea icone"
+
+#: apps/desktop/shell.c
+msgctxt "menu:desktop"
+msgid "Re&fresh"
+msgstr "A&ggiorna"
+
+#: apps/desktop/shell.c
+msgctxt "menu:desktop"
+msgid "&New"
+msgstr "&Nuovo"
+
+#: apps/desktop/shell.c
+msgctxt "menu:desktop"
+msgid "&Paste"
+msgstr "&Incolla"
+
+#: apps/desktop/shell.c
+msgid "Paste Shortcut"
+msgstr "Incolla collegamento"
+
+#: apps/desktop/shell.c
+msgid "Undo    Ctrl+Z"
+msgstr "Annulla    Ctrl+Z"
+
+#: apps/desktop/shell.c
+msgid "Show Desktop Icons"
+msgstr "Mostra icone del desktop"
+
+#: apps/desktop/shell.c
+msgctxt "menu:desktop"
+msgid "P&roperties"
+msgstr "&Proprietà"
+
+#: apps/desktop/shell.c
+msgctxt "menu:icon"
+msgid "&Open"
+msgstr "&Apri"
+
+#: apps/desktop/shell.c
+msgid "Explore"
+msgstr "Esplora"
+
+#: apps/desktop/shell.c
+msgid "Empty Recycle Bin"
+msgstr "Svuota Cestino"
+
+#: apps/desktop/shell.c
+msgctxt "icon rename"
+msgid "Rena&me"
+msgstr "&Rinomina"
+
+#: apps/desktop/shell.c
+msgctxt "menu:icon"
+msgid "P&roperties"
+msgstr "&Proprietà"
+
+#: apps/desktop/shell.c
+msgctxt "menu:icon"
+msgid "Open &With"
+msgstr "Apri &con"
+
+#: apps/desktop/shell.c
+msgctxt "menu:icon"
+msgid "Cu&t"
+msgstr "&Taglia"
+
+#: apps/desktop/shell.c
+msgctxt "menu:icon"
+msgid "&Copy"
+msgstr "C&opia"
+
+#: apps/desktop/shell.c
+msgid "Send To..."
+msgstr "Invia a..."
+
+#: apps/desktop/shell.c
+msgid "Copy To Folder..."
+msgstr "Copia nella cartella..."
+
+#: apps/desktop/shell.c
+msgid "Move To Folder..."
+msgstr "Sposta nella cartella..."
+
+#: apps/desktop/shell.c apps/desktop/win32_console_impl.h
+msgid "Paste"
+msgstr "Incolla"
+
+#: apps/desktop/shell.c
+msgctxt "menu:icon"
+msgid "Rena&me    F2"
+msgstr "&Rinomina    F2"
+
+#: apps/desktop/shell.c
+msgctxt "menu:icon"
+msgid "&Delete"
+msgstr "&Elimina"
+
+#: apps/desktop/shell.c
+msgctxt "menu:drag"
+msgid "&Move Here"
+msgstr "&Sposta qui"
+
+#: apps/desktop/shell.c
+msgctxt "menu:drag"
+msgid "&Copy Here"
+msgstr "&Copia qui"
+
+#: apps/desktop/shell.c
+msgctxt "menu:drag"
+msgid "Create &Shortcut(s) Here"
+msgstr "Crea co&llegamenti qui"
+
+#: apps/desktop/shell.c
+msgctxt "menu:window"
+msgid "&Restore"
+msgstr "&Ripristina"
+
+#: apps/desktop/shell.c
+msgctxt "menu:window"
+msgid "&Move"
+msgstr "&Sposta"
+
+#: apps/desktop/shell.c
+msgctxt "menu:window"
+msgid "&Size"
+msgstr "Ri&dimensiona"
+
+#: apps/desktop/shell.c
+msgctxt "menu:window"
+msgid "Mi&nimize"
+msgstr "Riduci a &icona"
+
+#: apps/desktop/shell.c
+msgctxt "menu:window"
+msgid "Ma&ximize"
+msgstr "I&ngrandisci"
+
+#: apps/desktop/shell.c
+msgctxt "menu:window"
+msgid "&Full screen    Alt+Enter"
+msgstr "Sc&hermo intero    Alt+Invio"
+
+#: apps/desktop/shell.c apps/desktop/win32_console_impl.h
+msgid "Mark"
+msgstr "Segna"
+
+#: apps/desktop/shell.c apps/desktop/win32_console_impl.h
+msgid "Copy"
+msgstr "Copia"
+
+#: apps/desktop/shell.c
+msgid "QuickEdit on/off"
+msgstr "Modifica rapida sì/no"
+
+#: apps/desktop/shell.c
+msgid "Exclusive mode on/off"
+msgstr "Modalità esclusiva sì/no"
+
+#: apps/desktop/shell.c
+msgctxt "menu:window"
+msgid "&Always on Top"
+msgstr "Sempre in &primo piano"
+
+#: apps/desktop/shell.c
+msgctxt "menu:window"
+msgid "&Close    Alt+F4"
+msgstr "&Chiudi    Alt+F4"
 
 #: apps/desktop/shell.c
 msgctxt "menu:taskbar"
@@ -220,6 +2343,23 @@ msgid "Toolbars"
 msgstr "Barre degli strumenti"
 
 #: apps/desktop/shell.c
+#, c-format
+msgid "Don't show notifications from %.13s"
+msgstr "Non mostrare le notifiche di %.13s"
+
+#: apps/desktop/shell.c
+msgid "Don't show these notifications"
+msgstr "Non mostrare queste notifiche"
+
+#: apps/desktop/shell.c
+msgid "Dismiss"
+msgstr "Ignora"
+
+#: apps/desktop/shell.c
+msgid "Notification Settings"
+msgstr "Impostazioni notifiche"
+
+#: apps/desktop/shell.c
 msgid "Open Power Meter"
 msgstr "Apri Misuratore alimentazione"
 
@@ -238,10 +2378,6 @@ msgstr "Avvio veloce"
 #: apps/desktop/shell.c
 msgid "Address (on)"
 msgstr "Indirizzo (attiva)"
-
-#: apps/desktop/shell.c
-msgid "Address"
-msgstr "Indirizzo"
 
 #: apps/desktop/shell.c
 msgid "Links (on)"
@@ -274,6 +2410,213 @@ msgid "Open Folder"
 msgstr "Apri cartella"
 
 #: apps/desktop/shell.c
+msgid "Open"
+msgstr "Apri"
+
+#: apps/desktop/shell.c
+msgid "Delete"
+msgstr "Elimina"
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "CiukiOS cannot find '%s' in /Programs."
+msgstr "Impossibile trovare '%s' in /Programs."
+
+#: apps/desktop/shell.c
+msgid "This bundled game has been removed. Reinstall CiukiOS to restore it."
+msgstr "Il gioco incluso è stato rimosso. Reinstallare CiukiOS per ripristinarlo."
+
+#: apps/desktop/shell.c
+msgid "CiukiOS cannot find 'dosbox' in /Programs."
+msgstr "Impossibile trovare 'dosbox' in /Programs."
+
+#: apps/desktop/shell.c
+msgid "Loading game data..."
+msgstr "Caricamento dei dati del gioco in corso..."
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "%.32s Properties"
+msgstr "Proprietà - %.32s"
+
+#: apps/desktop/shell.c
+msgid "Close the game before changing or exporting its data."
+msgstr "Chiudere il gioco prima di modificarne o esportarne i dati."
+
+#: apps/desktop/shell.c
+msgid "No current game data is available to export."
+msgstr "Non ci sono dati del gioco da esportare."
+
+#: apps/desktop/shell.c
+msgid "Game data could not be accessed. Please try again."
+msgstr "Impossibile accedere ai dati del gioco. Riprovare."
+
+#: apps/desktop/shell.c
+msgid "Saved games, high scores and setup choices are kept between sessions."
+msgstr "Partite salvate, punteggi migliori e scelte di configurazione vengono conservati tra le sessioni."
+
+#: apps/desktop/shell.c
+msgid "Game data has been reset."
+msgstr "I dati del gioco sono stati reimpostati."
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "Exported %u changed file(s) to %s"
+msgid_plural "Exported %u changed file(s) to %s"
+msgstr[0] "Esportato %u file modificato in %s"
+msgstr[1] "Esportati %u file modificati in %s"
+
+#: apps/desktop/shell.c
+msgid "Working..."
+msgstr "Operazione in corso..."
+
+#: apps/desktop/shell.c
+msgid "Internet search could not be opened"
+msgstr "Impossibile aprire la ricerca in Internet"
+
+#: apps/desktop/shell.c
+msgid "Keyboard Shortcuts"
+msgstr "Tasti di scelta rapida"
+
+#: apps/desktop/shell.c
+msgid "Win or Ctrl+Esc      Open the Start menu\nWin+D                Show the desktop; again, bring the windows back\nWin+M, Shift+Win+M   Minimize all windows, undo\nWin+E, Win+R         Open Computer, Run\nWin+F, Win+Ctrl+F    Find files or folders, find a computer\nWin+Break            System properties\nWin+Tab              Move through the taskbar buttons\nAlt+Tab              Switch between windows (add Shift to go back)\nAlt+Esc, Alt+F6      Next window, next window of the same program\nAlt+Space            Open the window menu\nAlt+F4               Close the window; on the desktop, Shut Down\nAlt+M                On the desktop or taskbar, minimize all windows\nShift+F10, Menu key  Open the context menu of the selection\nEnter                Open the selected icon\nArrows               Move in menus and icons\nEsc                  Close a menu"
+msgstr "Win o Ctrl+Esc        Apre il menu Avvio\nWin+D                 Mostra il desktop; di nuovo, ripristina le finestre\nWin+M, Maiusc+Win+M   Riduce a icona tutte le finestre, annulla\nWin+E, Win+R          Apre Risorse del computer, Esegui\nWin+F, Win+Ctrl+F     Trova file o cartelle, trova un computer\nWin+Pausa             Proprietà del sistema\nWin+Tab               Scorre i pulsanti della barra delle applicazioni\nAlt+Tab               Passa da una finestra all'altra (con Maiusc all'indietro)\nAlt+Esc, Alt+F6       Finestra successiva, finestra successiva dello stesso programma\nAlt+Barra spaziatrice Apre il menu della finestra\nAlt+F4                Chiude la finestra; sul desktop, Chiudi sessione\nAlt+M                 Sul desktop o sulla barra, riduce a icona tutte le finestre\nMaiusc+F10, tasto Menu Apre il menu di scelta rapida della selezione\nInvio                 Apre l'icona selezionata\nFrecce                Spostamento nei menu e tra le icone\nEsc                   Chiude un menu"
+
+#: apps/desktop/shell.c
+msgid "Files"
+msgstr "Files"
+
+#: apps/desktop/shell.c
+msgid "The selected items could not be passed to Files."
+msgstr "Impossibile passare gli elementi selezionati a Files."
+
+#: apps/desktop/shell.c
+msgid "This path is too long for the desktop launch channel."
+msgstr "Il percorso è troppo lungo per il canale di avvio del desktop."
+
+#: apps/desktop/shell.c
+msgid "Sunday"
+msgstr "domenica"
+
+#: apps/desktop/shell.c
+msgid "Monday"
+msgstr "lunedì"
+
+#: apps/desktop/shell.c
+msgid "Tuesday"
+msgstr "martedì"
+
+#: apps/desktop/shell.c
+msgid "Wednesday"
+msgstr "mercoledì"
+
+#: apps/desktop/shell.c
+msgid "Thursday"
+msgstr "giovedì"
+
+#: apps/desktop/shell.c
+msgid "Friday"
+msgstr "venerdì"
+
+#: apps/desktop/shell.c
+msgid "Saturday"
+msgstr "sabato"
+
+#: apps/desktop/shell.c
+msgid "January"
+msgstr "gennaio"
+
+#: apps/desktop/shell.c
+msgid "February"
+msgstr "febbraio"
+
+#: apps/desktop/shell.c
+msgid "March"
+msgstr "marzo"
+
+#: apps/desktop/shell.c
+msgid "April"
+msgstr "aprile"
+
+#: apps/desktop/shell.c
+msgid "May"
+msgstr "maggio"
+
+#: apps/desktop/shell.c
+msgid "June"
+msgstr "giugno"
+
+#: apps/desktop/shell.c
+msgid "July"
+msgstr "luglio"
+
+#: apps/desktop/shell.c
+msgid "August"
+msgstr "agosto"
+
+#: apps/desktop/shell.c
+msgid "September"
+msgstr "settembre"
+
+#: apps/desktop/shell.c
+msgid "October"
+msgstr "ottobre"
+
+#: apps/desktop/shell.c
+msgid "November"
+msgstr "novembre"
+
+#: apps/desktop/shell.c
+msgid "December"
+msgstr "dicembre"
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "%s, %d %s %d"
+msgstr "%s %d %s %d"
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "%.3s %d %.3s %d"
+msgstr "%.3s %d %.3s %d"
+
+#: apps/desktop/shell.c
+msgid "Disc inserted"
+msgstr "Disco inserito"
+
+#: apps/desktop/shell.c
+msgid "Media connected"
+msgstr "Supporto collegato"
+
+#: apps/desktop/shell.c
+msgid "CD drive stopped responding"
+msgstr "L'unità CD non risponde più"
+
+#: apps/desktop/shell.c
+msgid "USB drive stopped responding"
+msgstr "L'unità USB non risponde più"
+
+#: apps/desktop/shell.c
+msgid "Disc ejected"
+msgstr "Disco espulso"
+
+#: apps/desktop/shell.c
+msgid "Safe to unplug the USB device"
+msgstr "È possibile scollegare la periferica USB"
+
+#: apps/desktop/shell.c
+msgid "Removed without safe removal"
+msgstr "Rimosso senza rimozione sicura"
+
+#: apps/desktop/shell.c
+msgid "Eject disc"
+msgstr "Espelli disco"
+
+#: apps/desktop/shell.c
+msgid "Safely remove"
+msgstr "Rimozione sicura di"
+
+#: apps/desktop/shell.c
 msgid "No audio device"
 msgstr "Nessun dispositivo audio"
 
@@ -283,23 +2626,6 @@ msgstr "Verifica del dispositivo audio..."
 
 #: apps/desktop/shell.c
 #, c-format
-msgid "Volume: %d%% (muted)"
-msgstr "Volume: %d%% (disattivato)"
-
-#: apps/desktop/shell.c
-#, c-format
-msgid "Volume: %d%%"
-msgstr "Volume: %d%%"
-
-#: apps/desktop/shell.c
-msgid "Removable media"
-msgstr "Supporto rimovibile"
-
-#: apps/desktop/shell.c
-msgid "Notifications"
-msgstr "Notifiche"
-
-#: apps/desktop/shell.c
 msgid "Notifications (%u unread)"
 msgid_plural "Notifications (%u unread)"
 msgstr[0] "Notifiche (%u non letta)"
@@ -336,7 +2662,947 @@ msgstr "Rete: cavo scollegato"
 msgid "Network: link unknown"
 msgstr "Rete: stato della connessione sconosciuto"
 
+#: apps/desktop/shell.c apps/desktop/shell_notify.h
+msgid "Network adapter removed."
+msgstr "Scheda di rete rimossa."
+
+#: apps/desktop/shell.c
+msgid "The network cable is connected."
+msgstr "Il cavo di rete è collegato."
+
+#: apps/desktop/shell.c apps/desktop/shell_notify.h
+msgid "The network cable is disconnected."
+msgstr "Il cavo di rete è scollegato."
+
+#: apps/desktop/shell.c
+msgid "Power scheme not saved"
+msgstr "Combinazione risparmio energia non salvata"
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "The battery is at %d%% (%d hr %02d min)."
+msgstr "Batteria al %d%% (%d h %02d min)."
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "The battery is at %d%%."
+msgstr "Batteria al %d%%."
+
+#: apps/desktop/shell.c
+msgid "The battery is low."
+msgstr "La batteria è quasi scarica."
+
+#: apps/desktop/shell.c
+msgid "CiukiOS will now shut down. Programs are asked to save your work first."
+msgstr "CiukiOS verrà arrestato. Prima verrà chiesto ai programmi di salvare il lavoro."
+
+#: apps/desktop/shell.c
+msgid "CiukiOS will now stand by."
+msgstr "CiukiOS passerà in standby."
+
+#: apps/desktop/shell.c
+msgid "Connect the computer to AC power, or save your work and shut down."
+msgstr "Collegare il computer alla rete elettrica, oppure salvare il lavoro e arrestare il sistema."
+
+#: apps/desktop/shell.c apps/desktop/shell_notify.h
+msgid "Critical Battery Alarm"
+msgstr "Allarme batteria critica"
+
+#: apps/desktop/shell.c apps/desktop/shell_notify.h
+msgid "Low Battery Alarm"
+msgstr "Allarme batteria scarica"
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "The battery is at %d%%. Connect the computer to AC power."
+msgstr "Batteria al %d%%. Collegare il computer alla rete elettrica."
+
+#: apps/desktop/shell.c
+msgid "The battery is low. Connect the computer to AC power."
+msgstr "La batteria è quasi scarica. Collegare il computer alla rete elettrica."
+
+#: apps/desktop/shell.c apps/desktop/shell_notify.h
+msgid "Battery critical"
+msgstr "Batteria critica"
+
+#: apps/desktop/shell.c apps/desktop/shell_notify.h
+msgid "Battery low"
+msgstr "Batteria scarica"
+
+#: apps/desktop/shell.c apps/desktop/shell_notify.h
+msgid "Power Options"
+msgstr "Opzioni risparmio energia"
+
+#: apps/desktop/shell.c
+msgid "Stand by is not available on this computer."
+msgstr "Lo standby non è disponibile su questo computer."
+
+#: apps/desktop/shell.c
+msgid "Stand by"
+msgstr "Standby"
+
+#: apps/desktop/shell.c
+msgid "DOS sessions will pause while the computer is in Stand by."
+msgstr "Le sessioni DOS verranno sospese mentre il computer è in standby."
+
+#: apps/desktop/shell.c
+msgid "Stand by failed"
+msgstr "Standby non riuscito"
+
+#: apps/desktop/shell.c
+msgid "No audio"
+msgstr "Nessun audio"
+
+#: apps/desktop/shell.c
+msgid "Mute"
+msgstr "Disattiva audio"
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "Driver: %s"
+msgstr "Driver: %s"
+
+#: apps/desktop/shell.c
+msgid "Link: cable connected"
+msgstr "Collegamento: cavo collegato"
+
+#: apps/desktop/shell.c
+msgid "Link: no cable"
+msgstr "Collegamento: nessun cavo"
+
+#: apps/desktop/shell.c
+msgid "Link: unknown"
+msgstr "Collegamento: sconosciuto"
+
+#: apps/desktop/shell.c
+msgid "State: quarantined"
+msgstr "Stato: in quarantena"
+
+#: apps/desktop/shell.c
+msgid "State: running"
+msgstr "Stato: in esecuzione"
+
+#: apps/desktop/shell.c
+msgid "State: stopped"
+msgstr "Stato: arrestato"
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "Reason: %s"
+msgstr "Motivo: %s"
+
+#: apps/desktop/shell.c
+msgid "Not enough memory for desktop icons"
+msgstr "Memoria insufficiente per le icone del desktop"
+
+#: apps/desktop/shell.c
+msgid "Not enough memory to arrange desktop icons"
+msgstr "Memoria insufficiente per disporre le icone del desktop"
+
+#: apps/desktop/shell.c
+msgid "Not enough memory to save desktop positions"
+msgstr "Memoria insufficiente per salvare le posizioni del desktop"
+
+#: apps/desktop/shell.c
+msgid "Not enough memory to arrange desktop icons."
+msgstr "Memoria insufficiente per disporre le icone del desktop."
+
+#: apps/desktop/shell.c
+msgid "Cannot save this arrangement in desktop.cfg. The previous arrangement is kept."
+msgstr "Impossibile salvare questa disposizione in desktop.cfg. Viene mantenuta la disposizione precedente."
+
+#: apps/desktop/shell.c
+msgid "Not enough memory to sort desktop icons"
+msgstr "Memoria insufficiente per ordinare le icone del desktop"
+
+#: apps/desktop/shell.c
+msgid "My Computer"
+msgstr "Risorse del computer"
+
+#: apps/desktop/shell.c
+msgid "Pictures"
+msgstr "Immagini"
+
+#: apps/desktop/shell.c
+msgid "Network Neighborhood"
+msgstr "Risorse di rete"
+
+#: apps/desktop/shell.c
+msgid "The item could not be opened."
+msgstr "Impossibile aprire l'elemento."
+
+#: apps/desktop/shell.c
+msgid "Cannot open shortcut or item"
+msgstr "Impossibile aprire il collegamento o l'elemento"
+
+#: apps/desktop/shell.c
+msgid "Cannot prepare drag"
+msgstr "Impossibile preparare il trascinamento"
+
+#: apps/desktop/shell.c
+msgid "No space remains for icon positions in desktop.cfg."
+msgstr "Spazio esaurito per le posizioni delle icone in desktop.cfg."
+
+#: apps/desktop/shell.c
+msgid "Cannot complete drop"
+msgstr "Impossibile completare il rilascio"
+
+#: apps/desktop/shell.c
+msgid "Shortcuts"
+msgstr "Collegamenti"
+
+#: apps/desktop/shell.c
+msgid "One of the paths is too long to create a shortcut."
+msgstr "Uno dei percorsi è troppo lungo per creare un collegamento."
+
+#: apps/desktop/shell.c
+msgid "Another shell operation is in progress, or too many items were selected. Try a smaller selection."
+msgstr "È in corso un'altra operazione della shell, oppure sono stati selezionati troppi elementi. Provare con una selezione più piccola."
+
+#: apps/desktop/shell.c
+msgid "Cannot open dropped items"
+msgstr "Impossibile aprire gli elementi rilasciati"
+
+#: apps/desktop/shell.c
+msgid "Taskbar"
+msgstr "Barra delle applicazioni"
+
+#: apps/desktop/shell.c
+msgid "You cannot drop an item onto a button on the taskbar.\n\nHowever, if you drag the item over a button without releasing the mouse button, the window will come forward after a moment, allowing you to drop the item inside the window."
+msgstr "Impossibile rilasciare un elemento su un pulsante della barra delle applicazioni.\n\nSe tuttavia si trascina l'elemento su un pulsante senza rilasciare il pulsante del mouse, dopo un istante la finestra verrà portata in primo piano e sarà possibile rilasciare l'elemento al suo interno."
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "and %u more"
+msgstr "e altri %u"
+
 #: apps/desktop/shell.c
 msgctxt "taskbar"
 msgid "Start"
 msgstr "Avvio"
+
+#: apps/desktop/shell.c
+msgctxt "dialog:shutdown"
+msgid "Stand &by"
+msgstr "Stand&by"
+
+#: apps/desktop/shell.c
+msgctxt "dialog:shutdown"
+msgid "&Shut down"
+msgstr "&Arresta il sistema"
+
+#: apps/desktop/shell.c
+msgctxt "dialog:shutdown"
+msgid "&Restart"
+msgstr "&Riavvia il sistema"
+
+#: apps/desktop/shell.c
+msgctxt "dialog:shutdown"
+msgid "Restart in &CiukiDOS mode"
+msgstr "Riavvia in modalità &CiukiDOS"
+
+#: apps/desktop/shell.c
+msgctxt "dialog:shutdown"
+msgid "&Hibernate"
+msgstr "S&ospensione"
+
+#: apps/desktop/shell.c
+msgid "General"
+msgstr "Generale"
+
+#: apps/desktop/shell.c
+msgid "Credits"
+msgstr "Riconoscimenti"
+
+#: apps/desktop/shell.c
+msgid "CiukiOS cannot shut down this program automatically. It is recommended that you quit this program with its quit or exit command.\n\nIf you close it now, you will lose any unsaved information in this program. Do you want to close it now?"
+msgstr "CiukiOS non è in grado di chiudere automaticamente questo programma. Si consiglia di uscire dal programma con il relativo comando di chiusura o di uscita.\n\nSe lo si chiude ora, tutte le informazioni non salvate nel programma andranno perse. Chiudere il programma ora?"
+
+#: apps/desktop/shell.c
+msgid "This program is not responding. It may be busy, waiting for a response from you, or it may have stopped running.\n\nClick Cancel to return to CiukiOS and check the status of the program.\n\nClick End Task to close the program immediately. You will lose any unsaved information in this program."
+msgstr "Il programma non risponde. Potrebbe essere occupato, essere in attesa di una risposta dell'utente oppure aver smesso di funzionare.\n\nFare clic su Annulla per tornare a CiukiOS e controllare lo stato del programma.\n\nFare clic su Termina operazione per chiudere immediatamente il programma. Tutte le informazioni non salvate nel programma andranno perse."
+
+#: apps/desktop/shell.c
+msgid "About CiukiOS"
+msgstr "Informazioni su CiukiOS"
+
+#: apps/desktop/shell.c
+msgid "Shutting down..."
+msgstr "Arresto in corso..."
+
+#: apps/desktop/shell.c
+msgid "Out of memory"
+msgstr "Memoria esaurita"
+
+#: apps/desktop/shell.c
+msgid "There is not enough memory available. Save your work and close programs you are not using."
+msgstr "Memoria disponibile insufficiente. Salvare il lavoro e chiudere i programmi non in uso."
+
+#: apps/desktop/shell.c
+msgid "Out of disk space"
+msgstr "Spazio su disco esaurito"
+
+#: apps/desktop/shell.c
+msgid "Low disk space"
+msgstr "Spazio su disco insufficiente"
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "Drive %c: has no free disk space.\nTo free space by deleting old or unnecessary files, click Disk Cleanup."
+msgstr "L'unità %c: non ha spazio libero.\nPer liberare spazio eliminando file vecchi o non necessari, fare clic su Pulitura disco."
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "Drive %c: is running low on disk space.\nTo free space by deleting old or unnecessary files, click Disk Cleanup."
+msgstr "Lo spazio sull'unità %c: si sta esaurendo.\nPer liberare spazio eliminando file vecchi o non necessari, fare clic su Pulitura disco."
+
+#: apps/desktop/shell.c
+msgid "Licences"
+msgstr "Licenze"
+
+#: apps/desktop/shell.c
+msgid "Files could not be started.\n\nThe notices are in /system/licenses."
+msgstr "Impossibile avviare Files.\n\nLe note di licenza si trovano in /system/licenses."
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "Dedicated to Ciuki.  Version %s"
+msgstr "Dedicato a Ciuki.  Versione %s"
+
+#: apps/desktop/shell.c
+msgid "&Licences"
+msgstr "&Licenze"
+
+#: apps/desktop/shell.c
+msgid "Opens /system/licenses in Files. Scroll with keys or wheel."
+msgstr "Apre /system/licenses in Files. Scorrere con i tasti o la rotellina."
+
+#: apps/desktop/shell.c
+msgid "Dedicated to Ciuki"
+msgstr "Dedicato a Ciuki"
+
+#: apps/desktop/shell.c
+msgid "Clock: build seed (UTC)"
+msgstr "Orologio: data della build (UTC)"
+
+#: apps/desktop/shell.c
+msgid "Clock: RTC (local time)"
+msgstr "Orologio: RTC (ora locale)"
+
+#: apps/desktop/shell.c
+msgid "Clock: RTC (UTC)"
+msgstr "Orologio: RTC (UTC)"
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "Display: %u x %u, 32-bit colour"
+msgstr "Schermo: %u x %u, colori a 32 bit"
+
+#: apps/desktop/shell.c
+msgid "The Ciuki portrait is a separate project asset."
+msgstr "Il ritratto di Ciuki è una risorsa separata del progetto."
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "CiukiOS %s on %s"
+msgstr "CiukiOS %s su %s"
+
+#: apps/desktop/shell.c
+msgid "Physical memory:"
+msgstr "Memoria fisica:"
+
+#: apps/desktop/shell.c
+msgid "Available:"
+msgstr "Disponibile:"
+
+#: apps/desktop/shell.c
+msgid "Processes:"
+msgstr "Processi:"
+
+#: apps/desktop/shell.c
+msgid "Up time:"
+msgstr "Tempo di attività:"
+
+#: apps/desktop/shell.c
+msgid "Processor:"
+msgstr "Processore:"
+
+#: apps/desktop/shell.c
+msgid "Desktop windows:"
+msgstr "Finestre del desktop:"
+
+#: apps/desktop/shell.c
+msgid "The kernel's process list (call 70) is unavailable."
+msgstr "L'elenco dei processi del kernel (chiamata 70) non è disponibile."
+
+#: apps/desktop/shell.c
+msgid "not reported (no CPUID interface yet)"
+msgstr "non indicato (interfaccia CPUID non ancora disponibile)"
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "Game data: %u bytes of %u MiB"
+msgstr "Dati del gioco: %u byte su %u MiB"
+
+#: apps/desktop/shell.c
+msgid "Reset this game's saved games, high scores and setup choices? This cannot be undone."
+msgstr "Reimpostare partite salvate, punteggi migliori e scelte di configurazione di questo gioco? L'operazione non può essere annullata."
+
+#: apps/desktop/shell.c
+msgid "Reset game data"
+msgstr "Reimposta dati"
+
+#: apps/desktop/shell.c
+msgid "Export saves"
+msgstr "Esporta salvataggi"
+
+#: apps/desktop/shell.c
+msgid "Close"
+msgstr "Chiudi"
+
+#: apps/desktop/shell.c
+msgid "Audio CD"
+msgstr "CD audio"
+
+#: apps/desktop/shell.c
+msgid "What do you want CiukiOS to do?"
+msgstr "Scegliere l'operazione da eseguire."
+
+#: apps/desktop/shell.c
+msgid "Always do this for this device"
+msgstr "Esegui sempre questa operazione per questa periferica"
+
+#: apps/desktop/shell.c
+msgid "Double-click a program, or select it and press Enter."
+msgstr "Fare doppio clic su un programma, oppure selezionarlo e premere Invio."
+
+#: apps/desktop/shell.c
+msgid "No Windows program shortcuts are installed."
+msgstr "Non è installato alcun collegamento a programmi Windows."
+
+#: apps/desktop/shell.c
+msgid "Type an address, folder or file to open."
+msgstr "Digitare un indirizzo, una cartella o un file da aprire."
+
+#: apps/desktop/shell.c
+msgid "Type the existing folder to use as a new toolbar."
+msgstr "Digitare la cartella esistente da usare come nuova barra degli strumenti."
+
+#: apps/desktop/shell.c
+msgid "Type a new name for this Start menu item."
+msgstr "Digitare un nuovo nome per questo elemento del menu Avvio."
+
+#: apps/desktop/shell.c
+msgid "Type the name of a program, folder, document,\nor Internet resource, and CiukiOS will open it for you."
+msgstr "Digitare il nome del programma, della cartella,\ndel documento o della risorsa Internet da aprire."
+
+#: apps/desktop/shell.c
+msgctxt "dialog:run"
+msgid "&Open:"
+msgstr "&Apri:"
+
+#: apps/desktop/shell.c
+msgid "&Browse..."
+msgstr "&Sfoglia..."
+
+#: apps/desktop/shell.c
+msgid "&Help"
+msgstr "&Guida"
+
+#: apps/desktop/shell.c
+msgid "&Yes"
+msgstr "&Sì"
+
+#: apps/desktop/shell.c
+msgid "&End Task"
+msgstr "&Termina operazione"
+
+#: apps/desktop/shell.c
+msgid "&No"
+msgstr "&No"
+
+#: apps/desktop/shell.c
+msgid "&Force"
+msgstr "&Forza"
+
+#: apps/desktop/shell.c
+msgctxt "dialog:low disk"
+msgid "Disk &Cleanup"
+msgstr "&Pulitura disco"
+
+#: apps/desktop/shell.c apps/desktop/shell_notify.h
+msgid "Details"
+msgstr "Dettagli"
+
+#: apps/desktop/shell.c
+msgid "System Properties"
+msgstr "Proprietà del sistema"
+
+#: apps/desktop/shell.c
+msgid "The Control Panel is not installed."
+msgstr "Il Pannello di controllo non è installato."
+
+#: apps/desktop/shell.c
+msgid "Shortcut target search cancelled."
+msgstr "Ricerca della destinazione del collegamento annullata."
+
+#: apps/desktop/shell.c
+msgid "Clipboard"
+msgstr "Appunti"
+
+#: apps/desktop/shell.c
+msgid "The screen could not be copied to the clipboard."
+msgstr "Impossibile copiare lo schermo negli Appunti."
+
+#: apps/desktop/shell.c
+msgid "Cannot save the label in desktop.cfg (limit: 63 characters)."
+msgstr "Impossibile salvare l'etichetta in desktop.cfg (limite: 63 caratteri)."
+
+#: apps/desktop/shell_g18.h
+msgid "Shortcut key"
+msgstr "Tasto di scelta rapida"
+
+#: apps/desktop/shell_g18.h
+msgid "The MS-DOS program could not be started."
+msgstr "Impossibile avviare il programma MS-DOS."
+
+#: apps/desktop/shell_g18.h
+msgid "The target could not be started. Enter its new location, then Repair Target."
+msgstr "Impossibile avviare la destinazione. Immetterne il nuovo percorso, quindi fare clic su Ripara destinazione."
+
+#: apps/desktop/shell_g18.h
+msgctxt "key"
+msgid "Shift+"
+msgstr "Maiusc+"
+
+#: apps/desktop/shell_g18.h
+msgid "Change Icon"
+msgstr "Cambia icona"
+
+#: apps/desktop/shell_g18.h
+msgid "Look for icons in this file (.exe, .dll, .ico, .icl):"
+msgstr "Cerca icone in questo file (.exe, .dll, .ico, .icl):"
+
+#: apps/desktop/shell_g18.h
+msgid "Loading icons..."
+msgstr "Caricamento delle icone in corso..."
+
+#: apps/desktop/shell_g18.h
+msgid "No readable icons in this file."
+msgstr "Nessuna icona leggibile nel file."
+
+#: apps/desktop/shell_g18.h
+#, c-format
+msgid "%d icon(s), page %u of %u"
+msgstr "%d icone, pagina %u di %u"
+
+#: apps/desktop/shell_g18.h
+msgid "Load"
+msgstr "Carica"
+
+#: apps/desktop/shell_g18.h
+msgid "Previous"
+msgstr "Precedente"
+
+#: apps/desktop/shell_g18.h
+msgid "Next"
+msgstr "Successiva"
+
+#: apps/desktop/shell_g18.h
+msgid "Target:"
+msgstr "Destinazione:"
+
+#: apps/desktop/shell_g18.h
+msgid "Arguments:"
+msgstr "Argomenti:"
+
+#: apps/desktop/shell_g18.h
+msgid "Start in:"
+msgstr "Da:"
+
+#: apps/desktop/shell_g18.h
+msgid "Shortcut key:"
+msgstr "Tasto di scelta rapida:"
+
+#: apps/desktop/shell_g18.h
+msgid "Run:"
+msgstr "Esegui:"
+
+#: apps/desktop/shell_g18.h
+msgid "Icon path:"
+msgstr "Percorso icona:"
+
+#: apps/desktop/shell_g18.h
+msgid "Icon index:"
+msgstr "Indice icona:"
+
+#: apps/desktop/shell_g18.h
+msgid "Maximized"
+msgstr "Ingrandita"
+
+#: apps/desktop/shell_g18.h
+msgid "Minimized"
+msgstr "Ridotta a icona"
+
+#: apps/desktop/shell_g18.h
+msgid "Normal window"
+msgstr "Finestra normale"
+
+#: apps/desktop/shell_g18.h
+msgid "Find Target"
+msgstr "Trova destinazione"
+
+#: apps/desktop/shell_g18.h
+msgid "Repair Target"
+msgstr "Ripara destinazione"
+
+#: apps/desktop/shell_g18.h
+msgid "Apply"
+msgstr "Applica"
+
+#: apps/desktop/shell_g18.h
+msgid "Enter a valid absolute target and signed icon index."
+msgstr "Immettere una destinazione assoluta valida e un indice di icona con segno."
+
+#: apps/desktop/shell_g18.h
+msgid "The shortcut could not be saved. Try again after the current operation."
+msgstr "Impossibile salvare il collegamento. Riprovare al termine dell'operazione in corso."
+
+#: apps/desktop/shell_g18.h
+msgid "Changes queued for saving."
+msgstr "Modifiche in coda per il salvataggio."
+
+#: apps/desktop/shell_g18.h
+msgid "Enter an absolute file or folder target."
+msgstr "Immettere un file o una cartella di destinazione con percorso assoluto."
+
+#: apps/desktop/shell_notify.h
+msgid "Clear all"
+msgstr "Cancella tutto"
+
+#: apps/desktop/shell_notify.h
+msgid "Resource Monitor"
+msgstr "Monitor risorse"
+
+#: apps/desktop/shell_notify.h apps/desktop/update_notice.h
+msgid "CiukiOS Update"
+msgstr "Aggiornamento di CiukiOS"
+
+#: apps/desktop/shell_notify.h
+msgid "Device Manager"
+msgstr "Gestione periferiche"
+
+#: apps/desktop/shell_notify.h
+msgid "Network Settings"
+msgstr "Impostazioni di rete"
+
+#: apps/desktop/shell_notify.h apps/desktop/update_notice.h
+msgid "CiukiOS was updated"
+msgstr "CiukiOS è stato aggiornato"
+
+#: apps/desktop/shell_notify.h apps/desktop/update_notice.h
+msgid "CiukiOS Update rolled back"
+msgstr "Aggiornamento di CiukiOS annullato"
+
+#: apps/desktop/shell_notify.h
+msgid "Network cable unplugged"
+msgstr "Cavo di rete scollegato"
+
+#: apps/desktop/shell_notify.h
+msgid "Dial-Up Networking"
+msgstr "Accesso remoto"
+
+#: apps/desktop/shell_notify.h
+msgid "Dial-up connected"
+msgstr "Accesso remoto connesso"
+
+#: apps/desktop/shell_notify.h
+msgid "Driver missing"
+msgstr "Driver mancante"
+
+#: apps/desktop/shell_notify.h
+msgid "Drivers missing"
+msgstr "Driver mancanti"
+
+#: apps/desktop/shell_notify.h
+msgid "Device installed"
+msgstr "Periferica installata"
+
+#: apps/desktop/shell_notify.h
+msgid "Printing failed"
+msgstr "Stampa non riuscita"
+
+#: apps/desktop/shell_notify.h
+msgid "Document printed"
+msgstr "Documento stampato"
+
+#: apps/desktop/shell_notify.h
+msgid "Security"
+msgstr "Protezione"
+
+#: apps/desktop/shell_notify.h
+msgid "Administrator"
+msgstr "Amministratore"
+
+#: apps/desktop/shell_notify.h apps/desktop/update_notice.h
+msgid "Restart now"
+msgstr "Riavvia ora"
+
+#: apps/desktop/shell_notify.h
+msgid "Restart"
+msgstr "Riavvia"
+
+#: apps/desktop/shell_notify.h
+msgid "Open Printer"
+msgstr "Apri stampante"
+
+#: apps/desktop/shell_notify.h
+msgid "No notifications"
+msgstr "Nessuna notifica"
+
+#: apps/desktop/shell_notify.h
+msgid "Unknown device"
+msgstr "Periferica sconosciuta"
+
+#: apps/desktop/shell_notify.h
+#, c-format
+msgid "No driver is installed for %.200s and %u more. Install one from a driver pack in Device Manager."
+msgstr "Nessun driver installato per %.200s e altre %u periferiche. Installarne uno da un pacchetto driver in Gestione periferiche."
+
+#: apps/desktop/shell_notify.h
+#, c-format
+msgid "No driver is installed for %.200s. Install one from a driver pack in Device Manager."
+msgstr "Nessun driver installato per %.200s. Installarne uno da un pacchetto driver in Gestione periferiche."
+
+#: apps/desktop/sounds.c
+msgid "Startup"
+msgstr "Avvio"
+
+#: apps/desktop/sounds.c
+msgid "Shutdown"
+msgstr "Chiusura"
+
+#: apps/desktop/sounds.c
+msgid "Menu open"
+msgstr "Apertura menu"
+
+#: apps/desktop/sounds.c
+msgid "Menu select"
+msgstr "Selezione comando di menu"
+
+#: apps/desktop/sounds.c
+msgid "Window open"
+msgstr "Apertura finestra"
+
+#: apps/desktop/sounds.c
+msgid "Window close"
+msgstr "Chiusura finestra"
+
+#: apps/desktop/sounds.c
+msgid "Minimise"
+msgstr "Riduzione a icona"
+
+#: apps/desktop/sounds.c
+msgid "Restore"
+msgstr "Ripristino"
+
+#: apps/desktop/sounds.c
+msgid "Error"
+msgstr "Errore"
+
+#: apps/desktop/sounds.c
+msgid "Information"
+msgstr "Informazioni"
+
+#: apps/desktop/sounds.c
+msgid "Question"
+msgstr "Domanda"
+
+#: apps/desktop/sounds.c
+msgid "End Task"
+msgstr "Termina operazione"
+
+#: apps/desktop/sounds.c
+msgid "Empty recycle"
+msgstr "Svuota Cestino"
+
+#: apps/desktop/sounds.c
+msgid "Desktop ready"
+msgstr "Desktop pronto"
+
+#: apps/desktop/sounds.c
+msgid "Device connect"
+msgstr "Connessione periferica"
+
+#: apps/desktop/sounds.c
+msgid "Device disconnect"
+msgstr "Disconnessione periferica"
+
+#: apps/desktop/storage_reads.inc
+msgid "Shell metadata worker unavailable"
+msgstr "Servizio dei metadati della shell non disponibile"
+
+#: apps/desktop/taskbar_custom.inc
+msgid "Links >>"
+msgstr "Collegamenti >>"
+
+#: apps/desktop/taskbar_custom.inc
+msgid "Desktop >>"
+msgstr "Desktop >>"
+
+#: apps/desktop/taskbar_custom.inc
+msgid "Toolbar"
+msgstr "Barra degli strumenti"
+
+#: apps/desktop/theme.c
+msgid "Platinum greys, pinstriped title bars and a blue accent"
+msgstr "Grigi platino, barre del titolo gessate e un tocco di blu"
+
+#: apps/desktop/theme.c
+msgid "Blue gradient captions, cool bevels and Ciuki's tan accent"
+msgstr "Barre del titolo sfumate in blu, rilievi freddi e il tocco nocciola di Ciuki"
+
+#: apps/desktop/update_notice.h
+#, c-format
+msgid " (version %.40s)"
+msgstr " (versione %.40s)"
+
+#: apps/desktop/update_notice.h
+#, c-format
+msgid "The updated version did not start correctly, so CiukiOS returned to the previous version.%s%.90s"
+msgstr "La versione aggiornata non si è avviata correttamente, perciò CiukiOS è tornato alla versione precedente.%s%.90s"
+
+#: apps/desktop/update_notice.h
+#, c-format
+msgid "A signed update for this computer is ready%s (%u file). It is installed at the next restart; the previous version stays available."
+msgstr "Un aggiornamento firmato per questo computer è pronto%s (%u file). Verrà installato al prossimo riavvio; la versione precedente resta disponibile."
+
+#: apps/desktop/update_notice.h
+#, c-format
+msgid "A signed update for this computer is ready%s (%u files). It is installed at the next restart; the previous version stays available."
+msgstr "Un aggiornamento firmato per questo computer è pronto%s (%u file). Verrà installato al prossimo riavvio; la versione precedente resta disponibile."
+
+#: apps/desktop/update_notice.h
+msgid "The update is installed and waits for confirmation (ciuki-update confirm). Restarting without it returns to the previous version."
+msgstr "L'aggiornamento è installato e attende la conferma (ciuki-update confirm). Riavviando senza conferma si torna alla versione precedente."
+
+#: apps/desktop/update_notice.h
+msgid "The update was applied. The previous version stays available from the Startup menu."
+msgstr "L'aggiornamento è stato applicato. La versione precedente resta disponibile dal menu di avvio."
+
+#: apps/desktop/wallpaper.c
+msgid "Platinum Dawn"
+msgstr "Alba Platinum"
+
+#: apps/desktop/wallpaper.c
+msgid "Platinum Pinstripe"
+msgstr "Gessato Platinum"
+
+#: apps/desktop/wallpaper.c
+msgid "Twilight"
+msgstr "Crepuscolo"
+
+#: apps/desktop/wallpaper.c
+msgid "Linen"
+msgstr "Lino"
+
+#: apps/desktop/wallpaper.c
+msgid "Blueprint"
+msgstr "Cianografia"
+
+#: apps/desktop/win32_console_impl.h
+msgid "The clipboard has no text."
+msgstr "Gli Appunti non contengono testo."
+
+#: apps/desktop/win32_console_impl.h
+msgid "The clipboard text exceeds 32768 bytes."
+msgstr "Il testo negli Appunti supera 32768 byte."
+
+#: apps/desktop/win32_console_impl.h
+msgid "Not enough memory to paste."
+msgstr "Memoria insufficiente per incollare."
+
+#: apps/desktop/win32_console_impl.h
+msgid "Pasting text..."
+msgstr "Incollamento del testo in corso..."
+
+#: apps/desktop/win32_console_impl.h
+msgid "Paste failed."
+msgstr "Operazione Incolla non riuscita."
+
+#: apps/desktop/win32_console_impl.h
+msgid "Paste completed."
+msgstr "Operazione Incolla completata."
+
+#: apps/desktop/win32_console_impl.h
+msgid "Choose Mark, then select text."
+msgstr "Scegliere Segna, quindi selezionare il testo."
+
+#: apps/desktop/win32_console_impl.h
+msgid "Copy failed."
+msgstr "Copia non riuscita."
+
+#: apps/desktop/win32_console_impl.h
+msgid "Text copied."
+msgstr "Testo copiato."
+
+#: apps/desktop/win32_console_impl.h
+msgid "Down"
+msgstr "Giù"
+
+#: apps/desktop/win32_console_impl.h
+msgid "Live"
+msgstr "Segui"
+
+#: apps/desktop/win32_console_impl.h
+#, c-format
+msgid "Properties: font %u px, buffer %d x %d"
+msgstr "Proprietà: carattere %u px, buffer %d x %d"
+
+#: apps/desktop/win32_console_impl.h
+msgid "Font: 12 / 16 / 20       Buffer: 300 / 1000 / 2000"
+msgstr "Carattere: 12 / 16 / 20       Buffer: 300 / 1000 / 2000"
+
+#: apps/desktop/win32_console_impl.h
+msgid "Click Font or Buffer to change. Enter / Esc: Done"
+msgstr "Fare clic su Carattere o Buffer per cambiarli. Invio / Esc: fine"
+
+#: apps/desktop/win32_console_impl.h
+msgid "Cannot apply console properties."
+msgstr "Impossibile applicare le proprietà della console."
+
+#: apps/desktop/win32_console_impl.h
+msgid "Drag across text, then choose Copy or press Enter."
+msgstr "Trascinare sul testo, quindi scegliere Copia o premere Invio."
+
+#: apps/desktop/win32_console_impl.h
+msgid "Full screen is unavailable. This console stays windowed."
+msgstr "Lo schermo intero non è disponibile. La console resta in una finestra."
+
+#: apps/desktop/win32_console_impl.h
+msgid "The console input queue is full."
+msgstr "La coda di input della console è piena."
+
+#: apps/desktop/win32_native.c
+msgid "Setup wants to restart CiukiOS. CiukiOS will close all Windows programs and finish the installation."
+msgstr "Il programma di installazione deve riavviare CiukiOS. CiukiOS chiuderà tutti i programmi Windows e completerà l'installazione."
+
+#: apps/desktop/win32_native.c
+msgid "Closing Windows programs..."
+msgstr "Chiusura dei programmi Windows in corso..."
+
+#: apps/desktop/win32_native.c
+msgid "The program or its working directory could not be found."
+msgstr "Impossibile trovare il programma o la relativa cartella di lavoro."
+
+#: apps/desktop/win32_native.c
+msgid "Start in must name a directory."
+msgstr "Il campo Da deve indicare una cartella."
+
+#: apps/desktop/win32_native.c
+msgid "The program could not be started with its requested arguments or working directory."
+msgstr "Impossibile avviare il programma con gli argomenti o la cartella di lavoro richiesti."
+
+#: apps/desktop/win32_storage.inc
+msgid "The Windows session broker could not complete the request. Try again."
+msgstr "Il gestore delle sessioni Windows non ha potuto completare la richiesta. Riprovare."

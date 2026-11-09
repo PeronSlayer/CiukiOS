@@ -10,6 +10,7 @@
 #include <ciuki/abi.h>
 #include <stdio.h>
 #include "notify_center.h"
+#include "desk_tr.h"   /* fx-l10n */
 
 struct desk_update_notice {
     int urgency;
@@ -20,28 +21,31 @@ struct desk_update_notice {
 static inline int desk_update_notice(const struct ciuki_update_job *j, struct desk_update_notice *n)
 {
     char version[64] = "";
-    if (j->pending_version[0]) snprintf(version, sizeof(version), " (version %.40s)", j->pending_version);
+    if (j->pending_version[0]) snprintf(version, sizeof(version), DESK_TR(N_(" (version %.40s)")), j->pending_version);
     n->key = n->label = NULL; n->urgency = NC_NORMAL;
     if (j->state == CIUKI_UPDATE_STATE_FALLBACK) {
         n->urgency = NC_CRITICAL;
-        snprintf(n->title, sizeof(n->title), "CiukiOS Update rolled back");
-        snprintf(n->text, sizeof(n->text), "The updated version did not start correctly, so CiukiOS returned to the previous version.%s%.90s",
+        snprintf(n->title, sizeof(n->title), "%s", DESK_TR(N_("CiukiOS Update rolled back")));
+        snprintf(n->text, sizeof(n->text), DESK_TR(N_("The updated version did not start correctly, so CiukiOS returned to the previous version.%s%.90s")),
                  j->reason[0] ? " " : "", j->reason);
         return 1;
     }
     if (j->flags & CIUKI_UPDATE_FLAG_PENDING) {
-        snprintf(n->title, sizeof(n->title), "CiukiOS Update");
-        snprintf(n->text, sizeof(n->text), "A signed update for this computer is ready%s (%u file%s). It is installed at the next restart; "
-                 "the previous version stays available.", version, j->pending_files, j->pending_files == 1 ? "" : "s");
-        n->key = "restart"; n->label = "Restart now";
+        snprintf(n->title, sizeof(n->title), "%s", DESK_TR(N_("CiukiOS Update")));
+        snprintf(n->text, sizeof(n->text), j->pending_files == 1 ?
+                 DESK_TR(N_("A signed update for this computer is ready%s (%u file). It is installed at the next restart; "
+                 "the previous version stays available.")) :
+                 DESK_TR(N_("A signed update for this computer is ready%s (%u files). It is installed at the next restart; "
+                 "the previous version stays available.")), version, j->pending_files);
+        n->key = "restart"; n->label = DESK_TR(N_("Restart now"));
         return 1;
     }
     if (j->state == CIUKI_UPDATE_STATE_ARMED) {
-        snprintf(n->title, sizeof(n->title), "CiukiOS was updated");
+        snprintf(n->title, sizeof(n->title), "%s", DESK_TR(N_("CiukiOS was updated")));
         if (j->flags & CIUKI_UPDATE_FLAG_HELD)
-            snprintf(n->text, sizeof(n->text), "The update is installed and waits for confirmation (ciuki-update confirm). "
-                     "Restarting without it returns to the previous version.");
-        else snprintf(n->text, sizeof(n->text), "The update was applied. The previous version stays available from the Startup menu.");
+            snprintf(n->text, sizeof(n->text), "%s", DESK_TR(N_("The update is installed and waits for confirmation (ciuki-update confirm). "
+                     "Restarting without it returns to the previous version.")));
+        else snprintf(n->text, sizeof(n->text), "%s", DESK_TR(N_("The update was applied. The previous version stays available from the Startup menu.")));
         return 1;
     }
     return 0;

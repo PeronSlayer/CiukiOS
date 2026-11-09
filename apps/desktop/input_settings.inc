@@ -2,6 +2,7 @@
  * control mutex belong on the settings worker, never behind shell-done on
  * the UI thread. Each queued record is a complete latest snapshot.
  * SPDX-License-Identifier: MIT */
+#include "l10n.h"   /* fx-l10n: also when a test includes this file directly */
 struct input_settings_job {
     int input, mixer, tap, scroll, delay, speed, preferred[3];
     int touch_error, keyboard_error, audio_error;
@@ -32,7 +33,7 @@ static void input_settings_result(struct desktop *d)
      * with a real deadline instead of issuing one controller job per frame. */
     if (!error) input_settings_retry_ns=job.touch_error || job.audio_error ? d->now_ns+2000000000ull : 0;
     if (!error) error=job.keyboard_error ? job.keyboard_error : job.touch_error;
-    if (error) snprintf(d->notice,sizeof(d->notice),"Input settings: error %d",error);
+    if (error) snprintf(d->notice,sizeof(d->notice),_("Input settings: error %d"),error);
 }
 static void input_settings_apply(struct desktop *d)
 {

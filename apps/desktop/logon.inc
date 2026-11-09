@@ -5,6 +5,7 @@
  * LOGON_UI; here Lock asks LOGON (SESSION_LOCK) and a passwordless owner is
  * told to set a password (contract 4.3) instead of a false lock. The G32 gate
  * below stays for the interim desktop of images without LOGON. */
+#include "l10n.h"   /* fx-l10n: also when a test includes this file directly */
 #include "../logon/logon_proto.h"
 #include "session_prefs.h"   /* sec-user-04 */
 static struct desk_box logon_box(const struct desktop *d)
@@ -38,9 +39,9 @@ void desk_logon_open(struct desktop *d,int mode)
 }
 static void logon_set_password_guidance(struct desktop *d)
 {
-    desk_shell_message(d,"Lock Computer","Set a password to lock this account.\n"
+    desk_shell_message(d,_("Lock Computer"),_("Set a password to lock this account.\n"
                        "Without a password, anyone can use this computer while you are away.\n"
-                       "Passwords in Control Panel opens so that you can set one.",0);
+                       "Passwords in Control Panel opens so that you can set one."),0);
     launch_named(d,"control","--panel=passwords");
 }
 void desk_session_lock(struct desktop *d)
@@ -48,7 +49,7 @@ void desk_session_lock(struct desktop *d)
     if (d->logon_session) {
         int r=d->session_lock ? d->session_lock(d) : -ENOSYS;
         if (r==LGN_STATUS_NO_PASSWORD) logon_set_password_guidance(d);
-        else if (r<0) desk_shell_notify_error(d,"The computer could not be locked",-r);
+        else if (r<0) desk_shell_notify_error(d,_("The computer could not be locked"),-r);
         return;
     }
     if (!d->sh.user_gate && (d->sh.users.flags&USERS_LOCK) && d->sh.profile.name[0]) desk_logon_open(d,2);
@@ -57,7 +58,7 @@ void desk_session_return_lock(struct desktop *d)
 {
     if (d->logon_session) {
         int r=d->session_lock ? d->session_lock(d) : -ENOSYS;
-        if (r<0 && r!=LGN_STATUS_NO_PASSWORD) desk_shell_notify_error(d,"The computer could not be locked",-r);
+        if (r<0 && r!=LGN_STATUS_NO_PASSWORD) desk_shell_notify_error(d,_("The computer could not be locked"),-r);
         return;
     }
     if (!d->sh.user_gate && (d->sh.users.flags&USERS_LOCK) && d->sh.profile.name[0]) desk_logon_open(d,2);
@@ -127,7 +128,7 @@ void desk_logon_result(struct desktop *d,const struct users_view *v,int error)
     struct desk_shell *s=&d->sh; s->user_pending=0;
     memset(s->user_request.password,0,USERS_PASSWORD);
     if (error) {
-        snprintf(s->user_status,sizeof(s->user_status),"%s",error==-EACCES ? "The user name or password is incorrect." : "User settings could not be loaded. Try again.");
+        snprintf(s->user_status,sizeof(s->user_status),"%s",error==-EACCES ? _("The user name or password is incorrect.") : _("User settings could not be loaded. Try again."));
     } else {
         s->users=*v; s->user_status[0]=0;
         if (v->authenticated) {
@@ -143,7 +144,7 @@ static void logon_submit(struct desktop *d)
     struct desk_shell *s=&d->sh;
     if (s->user_pending || s->user_want || s->user_choose) return;
     s->user_request.operation=USERS_AUTH; s->user_want=1;
-    snprintf(s->user_status,sizeof(s->user_status),"Checking password..."); damage_all(d);
+    snprintf(s->user_status,sizeof(s->user_status),"%s",_("Checking password...")); damage_all(d);
 }
 static void logon_cancel(struct desktop *d)
 {
@@ -159,11 +160,11 @@ static void logon_paint(struct desktop *d,struct desk_box clip)
     du_fill(&c,(struct du_rect){0,0,(int)d->width,(int)d->height},CFG_DESKTOP_COLOR);
     popup_face(d,&c,b);
     du_icon_blit(&c,b.x+12,b.y+12,desk_shell_icon("ciuki",32),32,DU_ICON_NORMAL);
-    bold(&c,b.x+54,b.y+14,d->sh.user_gate==2 ? "Unlock CiukiOS" : "Welcome to CiukiOS",SH_INK);
-    du_text_fit(&c,b.x+12,b.y+52,b.w-24,"User name (Up/Down selects a user):",SH_INK);
+    bold(&c,b.x+54,b.y+14,d->sh.user_gate==2 ? _("Unlock CiukiOS") : _("Welcome to CiukiOS"),SH_INK);
+    du_text_fit(&c,b.x+12,b.y+52,b.w-24,_("User name (Up/Down selects a user):"),SH_INK);
     for (int i=0;i<2;i++) {
         struct du_rect r={b.x+12,b.y+76+i*55,b.w-24,24};
-        if (i) du_text(&c,r.x,r.y-18,"Password:",SH_INK);
+        if (i) du_text(&c,r.x,r.y-18,_("Password:"),SH_INK);
         du_fill(&c,r,SH_WINDOW); du_edge(&c,r,DU_SUNKEN);
         if (d->sh.user_focus==i) du_outline(&c,(struct du_rect){r.x+2,r.y+2,r.w-4,r.h-4},SH_HOT);
         char mask[USERS_PASSWORD]; size_t n=strlen(d->sh.user_request.password);
@@ -172,7 +173,7 @@ static void logon_paint(struct desktop *d,struct desk_box clip)
     }
     du_text_fit(&c,b.x+12,b.y+167,b.w-24,d->sh.user_status,SH_INK);
     push_button(&c,(struct desk_box){b.x+b.w-174,b.y+b.h-36,75,23},"OK",1);
-    push_button(&c,(struct desk_box){b.x+b.w-90,b.y+b.h-36,75,23},"Cancel",0);
+    push_button(&c,(struct desk_box){b.x+b.w-90,b.y+b.h-36,75,23},_("Cancel"),0);
 }
 int desk_logon_input(struct desktop *d,const struct ciuki_input_event *e)
 {

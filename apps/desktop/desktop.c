@@ -384,7 +384,7 @@ static void desktop_time_refresh(struct desktop *d)
         setenv("TZ",d->tz_env+3,1); tzset();
     }
     if ((z.flags&CIUKI_TIME_ADJUSTED) && (z.flags&CIUKI_TIME_AUTHORITY)) {
-        desk_shell_notify(d,"Date/Time","CiukiOS has adjusted your clock for daylight saving changes.",DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS);
+        desk_shell_notify(d,_("Date/Time"),_("CiukiOS has adjusted your clock for daylight saving changes."),DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS);
         ciuki_time_zone(&z,CIUKI_TIME_ACKNOWLEDGE);
     }
 #else
@@ -442,7 +442,7 @@ static int scan_inventory(struct desk_program *programs,unsigned *count)
     closedir(dir); return 0;
 }
 static void scan_programs(struct desktop *d)
-{ if (scan_inventory(d->programs,&d->program_count)) strcpy(d->notice,"Programs are unavailable"); }
+{ if (scan_inventory(d->programs,&d->program_count)) snprintf(d->notice,sizeof(d->notice),"%s",_("Programs are unavailable")); }
 static int terminate_authority=-1;
 static int terminate_child(uint32_t pid, int sig)
 { return ciuki_proc_terminate((ciuki_pid_t)pid,sig,terminate_authority); }
@@ -1044,8 +1044,8 @@ static void session_folders(struct user_profile *p)
 {
     if (p->root[0]) return;
     char path[USERS_PATH];
-    if (profile_folder(path,sizeof(path),"Start Menu/Programs")) memcpy(p->programs,path,sizeof(path));
-    if (profile_folder(path,sizeof(path),"Documents/Desktop")) memcpy(p->desktop,path,sizeof(path));
+    if (profile_folder(path,sizeof(path),"Start Menu/Programs")) memcpy(p->programs,path,sizeof(path)); /* l10n-ignore: profile paths */
+    if (profile_folder(path,sizeof(path),"Documents/Desktop")) memcpy(p->desktop,path,sizeof(path)); /* l10n-ignore: profile paths */
 }
 static int settings_writer_started, verbose_boot, statistics_boot;
 static int settings_reload_pending, settings_reload_request, settings_reload_wallpaper;
@@ -1235,7 +1235,7 @@ static void desktop_watchdog_start(struct desktop *d)
     __atomic_store_n(&desktop_watchdog.frame_ms,(uint32_t)(monotonic()/1000000ull),__ATOMIC_RELEASE);
     __atomic_store_n(&desktop_watchdog.loop_ms,(uint32_t)(monotonic()/1000000ull),__ATOMIC_RELEASE);
     int error=pthread_create(&desktop_watchdog.thread,NULL,desktop_watchdog_run,NULL);
-    if (error) { desk_shell_notify_error(d,"Desktop watchdog unavailable",error); return; }
+    if (error) { desk_shell_notify_error(d,_("Desktop watchdog unavailable"),error); return; }
     desktop_watchdog.live=1; d->input_pending=desktop_input_pending;
 }
 /* result: desk_redraw's value, or -1 with errno 0 when no frame was due.
@@ -1344,7 +1344,7 @@ static void settings_load(struct desktop *d)
     int error=cfg_read_at(d->sh.profile.settings[0] ? d->sh.profile.settings : CFG_FILE,text,sizeof(text),&n);
     if (error && (error!=ENOENT || settings_snapshot_loaded)) {
         settings_snapshot_error=error;
-        snprintf(d->notice,sizeof(d->notice),"Settings could not be read; saved preferences have been kept.");
+        snprintf(d->notice,sizeof(d->notice),"%s",_("Settings could not be read; saved preferences have been kept."));
         if (error==EISDIR) settings_save_failed(d,error);
         return;
     }
@@ -1352,7 +1352,7 @@ static void settings_load(struct desktop *d)
     if (!error) settings_snapshot_loaded=1;
     cfg_defaults(&d->sh.cfg);
     int rejected=error ? 0 : cfg_parse(&d->sh.cfg,text,n);
-    if (rejected) snprintf(d->notice,sizeof(d->notice),"desktop.cfg: %d line(s) ignored",rejected);
+    if (rejected) snprintf(d->notice,sizeof(d->notice),P_("desktop.cfg: %d line(s) ignored","desktop.cfg: %d line(s) ignored",rejected),rejected);
     (void)pp_load(&d->sh.power_cfg,d->sh.cfg.extra);   /* G11: the power_* lines */
     power_machine_load(d); if (d->sh.power_machine_set) pp_machine_apply(&d->sh.power_cfg,&d->sh.power_machine);   /* sec-k08 */
     d->sh.power_meter_hidden=!d->sh.power_cfg.show_meter;
@@ -1398,7 +1398,7 @@ static void settings_save_failed(struct desktop *d,int error)
         settings_snapshot_error ? "read-before-save" : "save",path,error);
     char body[256];
     snprintf(body,sizeof(body),"%s: %s (%d)",path,strerror(error),error);
-    desk_shell_notify(d,"Settings not saved",body,DU_DLG_ICON_ERROR,SH_NOTIFY_DETAILS);
+    desk_shell_notify(d,_("Settings not saved"),body,DU_DLG_ICON_ERROR,SH_NOTIFY_DETAILS);
 }
 static int settings_save(struct desktop *d)
 {
@@ -1696,7 +1696,7 @@ static void wallpaper_worker_prepare(struct desktop *d)
 {
     if (!d->shell || d->sh.gate || wallpaper_worker_started || wallpaper_worker_failed) return;
     int e=desk_wall_worker_start(&wallpaper_worker,DESK_WALL_CACHE,startup_stage);
-    if (e) { wallpaper_worker_failed=1; desk_shell_notify_error(d,"Wallpaper worker unavailable",e); return; }
+    if (e) { wallpaper_worker_failed=1; desk_shell_notify_error(d,_("Wallpaper worker unavailable"),e); return; }
     wallpaper_worker.notify=d->wake; wallpaper_worker.notify_ctx=d->wake_ctx;
     wallpaper_worker_started=1;
 }
@@ -1709,7 +1709,7 @@ static void wallpaper_poll(struct desktop *d)
         int e=desk_wall_worker_start(&wallpaper_worker,DESK_WALL_CACHE,startup_stage);
         if (e) {
             wallpaper_worker_failed=1; d->sh.wallpaper_pending=0;
-            desk_shell_notify_error(d,"Wallpaper worker unavailable",e); return;
+            desk_shell_notify_error(d,_("Wallpaper worker unavailable"),e); return;
         }
         wallpaper_worker.notify=d->wake; wallpaper_worker.notify_ctx=d->wake_ctx;
         wallpaper_worker_started=1;
@@ -1738,7 +1738,7 @@ static void wallpaper_poll(struct desktop *d)
         d->sh.wall_valid=1;
         if (changed) d->sh.background_valid=0;
         startup_stage("wallpaper_applied");
-    } else desk_shell_notify_error(d,"Wallpaper cannot be shown",error);
+    } else desk_shell_notify_error(d,_("Wallpaper cannot be shown"),error);
     if (changed) desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
 }
 /* Prepare observers before the first gate snapshot. Polls retain descriptors:
@@ -1923,7 +1923,7 @@ static int media_read(struct desktop *d)
         media_worker.initial_fd=d->wake ? d->media_fd : -1;
         int error=pthread_create(&media_worker.thread,NULL,media_run,d);
         if (error==EAGAIN) media_retry_ns=monotonic()+1000000000ull;   /* d->media_fd stays the desktop's */
-        else if (error) { media_worker.failed=1; desk_shell_notify_error(d,"Media worker unavailable",error); }
+        else if (error) { media_worker.failed=1; desk_shell_notify_error(d,_("Media worker unavailable"),error); }
         else {
             media_worker.started=1;
             if (d->wake) d->media_fd=-1;
@@ -1970,7 +1970,7 @@ static void media_poll(struct desktop *d)
         int same=a->open && a->active.drive==v->drive && a->active.generation==v->generation && !strcmp(a->active.id,v->id);
         if (same && ok) {
             a->selected=media_worker.choice; a->always=media_worker.always; a->want_commit=1;
-        } else if (same) desk_shell_notice(d,"AutoPlay","The media could not be checked. Please try again.",1);
+        } else if (same) desk_shell_notice(d,_("AutoPlay"),_("The media could not be checked. Please try again."),1);
     }
 }
 static int media_busy(void)
@@ -2005,9 +2005,9 @@ static void media_remove_result(struct desktop *d,struct ciuki_media_remove r,in
     d->now_ns=monotonic();
     media_worker.rescan=1; media_read(d);
     d->now_ns=monotonic();
-    if (e==EBUSY) desk_shell_notify(d,"Drive is in use",reason,DU_DLG_ICON_WARNING,SH_NOTIFY_DETAILS);
-    else if (e) desk_shell_notify_error(d,"Media removal failed",e);
-    else desk_shell_notify(d,"Removable media",optical ? "The disc has been ejected." : "It is safe to unplug the USB device.",DU_DLG_ICON_INFO,SH_NOTIFY_MEDIA);
+    if (e==EBUSY) desk_shell_notify(d,_("Drive is in use"),reason,DU_DLG_ICON_WARNING,SH_NOTIFY_DETAILS);
+    else if (e) desk_shell_notify_error(d,_("Media removal failed"),e);
+    else desk_shell_notify(d,_("Removable media"),optical ? _("The disc has been ejected.") : _("It is safe to unplug the USB device."),DU_DLG_ICON_INFO,SH_NOTIFY_MEDIA);
 }
 static struct {
     struct cp_job job;
@@ -2046,7 +2046,7 @@ static void media_remove(struct desktop *d)
     removal.optical=removal.request.drive<26 && d->sh.media.type[removal.request.drive]==CIUKI_MEDIA_OPTICAL;
     if (d->wake) {
         int e=cp_job_start(&removal.job,media_remove_work,NULL,d->wake,d->wake_ctx);
-        if (e) desk_shell_notify_error(d,"Media worker unavailable",e);
+        if (e) desk_shell_notify_error(d,_("Media worker unavailable"),e);
         d->sh.want_remove=0; return;
     }
     /* Synchronous adapter for isolated host models without an event loop. */
@@ -2116,8 +2116,8 @@ static void mixer_read(struct desktop *d)
     }
     if (old_volume!=d->sh.volume || old_muted!=d->sh.muted || old_state!=d->sh.mixer_state) {
         if (old_state>0 && d->sh.mixer_state>0 && (old_volume!=d->sh.volume || old_muted!=d->sh.muted)) {
-            char text[64]; snprintf(text,sizeof(text),"Volume: %d%%%s",d->sh.volume,d->sh.muted ? " (muted)" : "");
-            desk_shell_notify(d,"Volume",text,DU_DLG_ICON_INFO,SH_NOTIFY_VOLUME);
+            char text[64]; snprintf(text,sizeof(text),d->sh.muted ? _("Volume: %d%% (muted)") : _("Volume: %d%%"),d->sh.volume);
+            desk_shell_notify(d,_("Volume"),text,DU_DLG_ICON_INFO,SH_NOTIFY_VOLUME);
         }
         desk_shell_volume_damage(d);
     }
@@ -2128,7 +2128,7 @@ static void mixer_write(struct desktop *d)
     int e=mixer_apply(d,(uint32_t)d->sh.volume,(uint32_t)d->sh.volume,(uint32_t)(d->sh.muted!=0));
     if (e==-EAGAIN) { d->sh.want_mixer=1; return; }
     if (e) {
-        desk_shell_notify_error(d,"Volume change failed",e);
+        desk_shell_notify_error(d,_("Volume change failed"),e);
     }
 }
 /* fx-26: the kernel reports master changes through poll() on the mixer
@@ -2234,9 +2234,9 @@ static void system_read(struct desktop *d)
  * engine is "OK (drawing: software)". */
 static __attribute__((unused)) void accel_notice_text(char *out, size_t size, int accelerated, int used, const char *reason, const char *name)
 {
-    if (accelerated && used) snprintf(out,size,"2D acceleration: YES \xE2\x80\x94 %s",name && *name ? name : "Native driver");
-    else if (accelerated) snprintf(out,size,"2D engine: OK (drawing: software)");
-    else snprintf(out,size,"2D engine: NO (%s)",reason && *reason ? reason : "unknown");
+    if (accelerated && used) snprintf(out,size,"2D acceleration: YES \xE2\x80\x94 %s",name && *name ? name : "Native driver");   /* l10n-ignore: diagnostic, kept English like the boot log */
+    else if (accelerated) snprintf(out,size,"2D engine: OK (drawing: software)");   /* l10n-ignore */
+    else snprintf(out,size,"2D engine: NO (%s)",reason && *reason ? reason : "unknown");   /* l10n-ignore */
 }
 /* The activation is asynchronous and usually decides after the first frame:
  * poll the inventory twice a second for up to 60 s; an engine that is ready
@@ -2270,7 +2270,7 @@ static int accel_notice(struct desktop *d)
         if (!ready && !strcmp(v->reason,"no_driver")) return 1;
         char text[160];
         accel_notice_text(text,sizeof(text),ready,used,v->reason,v->driver_display_name);
-        desk_shell_notify_timed(d,"Graphics",text,DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS,10000);   /* fx-notify: ten seconds, as before */
+        desk_shell_notify_timed(d,_("Graphics"),text,DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS,10000);   /* fx-notify: ten seconds, as before */
         return 1;
     }
     return d->now_ns-accel_notice_state.first_ns>=60000000000ull;
@@ -2302,8 +2302,8 @@ static void storage_poll(struct desktop *d, uint64_t now)
         if (!strcmp(reported[drive],v->reason)) continue;
         snprintf(reported[drive],sizeof(reported[drive]),"%s",v->reason);
         char text[200];
-        snprintf(text,sizeof(text),"%s\n%s\nChanges cannot be saved to this volume.",v->name,v->reason);
-        desk_shell_notify(d,"Storage is read-only",text,DU_DLG_ICON_ERROR,SH_NOTIFY_DETAILS);
+        snprintf(text,sizeof(text),_("%s\n%s\nChanges cannot be saved to this volume."),v->name,v->reason);
+        desk_shell_notify(d,_("Storage is read-only"),text,DU_DLG_ICON_ERROR,SH_NOTIFY_DETAILS);
         break;
     }
 #else
@@ -2343,7 +2343,7 @@ static __attribute__((noinline)) int run_command(struct desktop *d,char *line)
         int pid=count ? desk_task_launch_args(d,name,(const char *const *)args,(unsigned)count) : desk_task_launch(d,name,NULL);
         if (pid>0) desk_run_remember(d,line);
         if (pid) desk_run_result(d,line,pid<0 ? pid : 0);
-        if (!pid) snprintf(d->notice,sizeof(d->notice),"Starting %.32s",name);
+        if (!pid) snprintf(d->notice,sizeof(d->notice),_("Starting %.32s"),name);
         return pid;
     }
     int result=run_submit(d,line);
@@ -2374,7 +2374,7 @@ static void selftest_registry_backup_work(void *unused)
     (void)unused; desk_worker_role("registry-backup");
     struct rc_backup made; memset(&made,0,sizeof(made));
     uint64_t t0=monotonic();
-    int e=rc_backup("","Self-test",(int64_t)time(NULL),false,&made);
+    int e=rc_backup("","Self-test",   /* l10n-ignore: backup label */(int64_t)time(NULL),false,&made);
     uint64_t ms=(monotonic()-t0)/1000000ull;
     char line[160];
     int n=snprintf(line,sizeof(line),"[selftest] registry_backup backup_ms=%llu result=%d bytes=%u files=%u",
@@ -2435,8 +2435,8 @@ static void selftest_poll(struct desktop *d)
         } else if (!strncmp(v->reason,"Self-test ",10) && selftest_view.shown!=v->generation) {
             selftest_view.shown=v->generation;
             char text[200];
-            snprintf(text,sizeof(text),"%s.\nThe full report is in C:\\SYSTEM\\LOGS\\SELFTEST.LOG.",v->reason);
-            desk_shell_notice_class(d,"CiukiOS self-test",text,
+            snprintf(text,sizeof(text),_("%s.\nThe full report is in C:\\SYSTEM\\LOGS\\SELFTEST.LOG."),v->reason);
+            desk_shell_notice_class(d,_("CiukiOS self-test"),text,
                 strstr(v->reason," 0 failed") ? DU_DLG_ICON_INFO : DU_DLG_ICON_WARNING);
         }
         break;
@@ -2459,7 +2459,7 @@ static int launch_pending(struct desktop *d)
     unsigned selected=(unsigned)d->action; d->action=-1;
     int pid=selected<d->program_count ? desk_task_launch(d,d->programs[selected].name,NULL) : -ENOENT;
     if (pid<0) {
-        desk_shell_notify_error(d,"Program did not start",-pid);
+        desk_shell_notify_error(d,_("Program did not start"),-pid);
     } else if (d->shell_test && d->shell_stage==1 && !strcmp(d->programs[selected].name,"demo")) {
         d->shell_pid=(uint32_t)pid; d->shell_stage=2;
     } else if (d->tasks_test && d->tasks_stage==0 && !strcmp(d->programs[selected].name,"tasks")) {
@@ -2783,7 +2783,7 @@ static void user_service(struct desktop *d)
         if (user_refresh_pending) {
             user_refresh_pending=0;
             if (!e) s->users=v;
-            else desk_shell_notify_error(d,"User options could not be refreshed",e);
+            else desk_shell_notify_error(d,_("User options could not be refreshed"),e);
         } else if (user_default_loading) {
             user_default_loading=0; user_initial=0; s->user_pending=0;
             if (e) { s->user_choose=0; desk_logon_result(d,&s->users,e); }
@@ -2817,7 +2817,7 @@ static void user_service(struct desktop *d)
         if (settings_save(d)) {
             settings_save_failed(d,errno);
             s->user_choose=0;
-            snprintf(s->user_status,sizeof(s->user_status),"Current settings could not be saved. Try again.");
+            snprintf(s->user_status,sizeof(s->user_status),"%s",_("Current settings could not be saved. Try again."));
             desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
             return;
         }
@@ -2863,8 +2863,8 @@ static void user_service(struct desktop *d)
     wallpaper_load(d); wallpaper_update(d);
     d->v3_links_force|=DESK_LINKS_SCAN;
     desk_logon_done(d); user_switch_saving=user_default_ready=user_initial=0;
-    if (error) desk_shell_notify_error(d,"Desktop folder unavailable",error);
-    if (!settings_writer_started) desk_shell_notify_error(d,"Profile settings worker unavailable",EIO);
+    if (error) desk_shell_notify_error(d,_("Desktop folder unavailable"),error);
+    if (!settings_writer_started) desk_shell_notify_error(d,_("Profile settings worker unavailable"),EIO);
     desk_sound(d,SOUND_LOGON);
 }
 /* Serves the requests that shell.c raised while handling input. */
@@ -2938,9 +2938,9 @@ static void shell_service(struct desktop *d)
         if (job_size!=sizeof(job)) job_error=EIO;
         if ((job.mask & 1) && !job_error && job.master.save_state==CIUKI_MIXER_SAVED)
             last_ec_preference=ciuki_master_pack(job.master.left,job.master.right,job.master.mute);
-        if (job_error) desk_shell_notify_error(d,"Volume change failed",job_error);
+        if (job_error) desk_shell_notify_error(d,_("Volume change failed"),job_error);
         else if ((job.mask & 1) && job.master.save_state==CIUKI_MIXER_UNSAVED)
-            desk_shell_notify_error(d,"Volume applied but not saved",(int)job.master.save_error);
+            desk_shell_notify_error(d,_("Volume applied but not saved"),(int)job.master.save_error);
         if (!job_error && (!job.save_only || (job.mask & ~1u))) desk_sound(d,SOUND_VOLUME);
         if (job.serial==mixer_serial) mixer_pending.mask=0;
         if (job.serial == mixer_serial && !sh->volume_drag && !sh->want_mixer) sh->want_reload|=4;
@@ -2952,7 +2952,7 @@ static void shell_service(struct desktop *d)
         else settings_save_failed(d,save_error);
         if (save_error && sh->user_gate && user_switch_saving) {
             sh->user_choose=0; user_switch_saving=0;
-            snprintf(sh->user_status,sizeof(sh->user_status),"Current settings could not be saved. Try again.");
+            snprintf(sh->user_status,sizeof(sh->user_status),"%s",_("Current settings could not be saved. Try again."));
             desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
         }
     }
@@ -2996,7 +2996,7 @@ static void shell_service(struct desktop *d)
     }
     if (settings_reload_pending && !settings_writer_started) {
         settings_reload_pending=settings_reload_request=settings_reload_wallpaper=0;
-        desk_shell_notify_error(d,"Settings worker unavailable",ENOSYS);
+        desk_shell_notify_error(d,_("Settings worker unavailable"),ENOSYS);
     }
     desktop_wait("settings-read-submit");
     if (settings_reload_request && settings_writer_started && !cfg_writer_read(&settings_writer))
@@ -3009,7 +3009,7 @@ static void shell_service(struct desktop *d)
         if (reload_error && (reload_error!=ENOENT || settings_snapshot_loaded)) {
             settings_snapshot_error=reload_error;
             if (reload_error==EISDIR) settings_save_failed(d,reload_error);
-            else desk_shell_notify_error(d,"Settings not loaded",reload_error);
+            else desk_shell_notify_error(d,_("Settings not loaded"),reload_error);
             settings_reload_wallpaper=0;
         } else {
             settings_snapshot_error=0;
@@ -3026,7 +3026,7 @@ static void shell_service(struct desktop *d)
             sh->recent_serial++;
             cfg_defaults(&sh->cfg);
             int rejected=reload_error ? 0 : cfg_parse(&sh->cfg,reload_text,reload_size);
-            if (rejected) snprintf(d->notice,sizeof(d->notice),"desktop.cfg: %d line(s) ignored",rejected);
+            if (rejected) snprintf(d->notice,sizeof(d->notice),P_("desktop.cfg: %d line(s) ignored","desktop.cfg: %d line(s) ignored",rejected),rejected);
             /* Display Properties saved its confirmed mode in this snapshot.
              * Scanout/lease notifications never supply a durable preference. */
             desk_saver_config(d);
@@ -3089,7 +3089,7 @@ static void shell_service(struct desktop *d)
             }
         } else if (!media_worker.started) {
             media_worker.confirm_pending=0;
-            desk_shell_notice(d,"AutoPlay","The media could not be checked. Please try again.",1);
+            desk_shell_notice(d,_("AutoPlay"),_("The media could not be checked. Please try again."),1);
         }
     }
     desktop_wait("media-result");
@@ -3428,7 +3428,7 @@ __attribute__((noinline)) static void links_scan_once(struct links_worker *w, in
 static int open_with_record(const char *path,struct desk_launch_record *record)
 {
     if (!path || path[0]!='/' || strchr(path,'"')) return -EINVAL;
-    memset(record,0,sizeof(*record)); strcpy(record->label,"Open With");
+    memset(record,0,sizeof(*record)); snprintf(record->label,sizeof(record->label),"%s",_("Open With"));
     strcpy(record->target,"/Programs/files"); record->show=1;
     int n=snprintf(record->arguments,sizeof(record->arguments),"\"--file-action=%u:%s\"",FILES_OPEN_WITH,path);
     return n<0 || (unsigned)n>=sizeof(record->arguments) ? -E2BIG : 0;
@@ -3594,7 +3594,7 @@ static void *links_thread(void *arg)
                 result=fm_launch_record_resolve_ex(fm_native_vfs(),r,&resolution);
             }
             else if(r && launch==2){
-                memset(r,0,sizeof(*r));snprintf(r->label,sizeof(r->label),"Install");
+                memset(r,0,sizeof(*r));snprintf(r->label,sizeof(r->label),"%s",_("Install"));
                 snprintf(r->target,sizeof(r->target),"%s",path);r->show=1;
                 snprintf(r->directory,sizeof(r->directory),"%s",path);
                 char *slash=strrchr(r->directory,'/');if(slash)*slash=0;
@@ -3828,12 +3828,12 @@ static void links_service(struct desktop *d)
     char repair_text[640];
     if(repair_question) {
         w->repair_question=2;
-        snprintf(repair_text,sizeof(repair_text),"The shortcut target was found at %s. Update the shortcut and open it?",w->repair_target);
+        snprintf(repair_text,sizeof(repair_text),_("The shortcut target was found at %s. Update the shortcut and open it?"),w->repair_target);
     }
     if(completed && repair_result==FM_LINK_REPAIRED && result>=0)
-        snprintf(d->notice,sizeof(d->notice),"Shortcut target updated.");
+        snprintf(d->notice,sizeof(d->notice),"%s",_("Shortcut target updated."));
     else if(completed && repair_result==FM_LINK_AMBIGUOUS)
-        snprintf(d->notice,sizeof(d->notice),"Several files match. Choose the shortcut target in Properties.");
+        snprintf(d->notice,sizeof(d->notice),"%s",_("Several files match. Choose the shortcut target in Properties."));
     unsigned origin=completed ? w->completed_origin : 0;
 
     int run_done=w->run_done,run_result=w->run_result;
@@ -3879,12 +3879,12 @@ static void links_service(struct desktop *d)
     }
     pthread_mutex_unlock(&w->mutex);
     if(repair_question) {
-        if(d->shell)desk_shell_confirm(d,"Repair Shortcut",repair_text,DU_DLG_ICON_QUESTION,SH_CONFIRM_LINK_REPAIR);
+        if(d->shell)desk_shell_confirm(d,_("Repair Shortcut"),repair_text,DU_DLG_ICON_QUESTION,SH_CONFIRM_LINK_REPAIR);
         else link_repair_answer(d,0);
     }
     if(edit_done){
         d->v3_links_force|=DESK_LINKS_SCAN;d->v3_links_next=0;
-        if(edit_result<0)desk_shell_notice(d,"Shortcut Properties","The shortcut could not be saved. Check that the file is still available and writable.",1);
+        if(edit_result<0)desk_shell_notice(d,_("Shortcut Properties"),_("The shortcut could not be saved. Check that the file is still available and writable."),1);
     }
     if (save_done) desk_game_data_result(d,save_game,save_op,save_result,&save_command);
     /* The worker may publish a PE after this turn's Win32 poll. Transfer
@@ -3897,7 +3897,7 @@ static void links_service(struct desktop *d)
     /* fx-autorun: AutoPlay reports its own Windows launch (and keeps quiet
      * where the Win32 personality already showed the refusal). */
     if (completed && origin==DESK_LAUNCH_AUTOPLAY) desk_autoplay_completed(d,result);
-    else if (completed && result<0 && result!=-ECANCELED) desk_shell_notice(d,"Programs","This shortcut is unavailable or its target could not be started.",1);
+    else if (completed && result<0 && result!=-ECANCELED) desk_shell_notice(d,_("Programs"),_("This shortcut is unavailable or its target could not be started."),1);
     if (run_done) desk_run_result(d,command,run_result<0 ? run_result : 0);
 }
 /* fx-exeicons: the own-icon worker wakes the desktop when it published. */
@@ -3985,7 +3985,7 @@ static void shell_setup(struct desktop *d, int gate)
     if (!gate) desk_sound_init(d);
     if (!gate) {
         int result=desk_folder_init(d,fm_native_vfs());
-        if (result) desk_shell_notify_error(d,"Desktop folder unavailable",result);
+        if (result) desk_shell_notify_error(d,_("Desktop folder unavailable"),result);
         settings_writer.notify=d->wake; settings_writer.notify_ctx=d->wake_ctx;
         settings_writer.run_job=mixer_job_run;
         settings_writer.run_aux=input_settings_job_run;
@@ -3994,12 +3994,12 @@ static void shell_setup(struct desktop *d, int gate)
         /* The native bootstrap owns file-worker lifetime. Host models attach
          * storage adapters separately and never write the guest's root paths. */
         int custom_error=custom_prepare(d);
-        if (custom_error) desk_shell_notify_error(d,"Shell worker unavailable",custom_error);
+        if (custom_error) desk_shell_notify_error(d,_("Shell worker unavailable"),custom_error);
 #endif
         int autoplay_error=desk_autoplay_prepare(d);
-        if (autoplay_error) desk_shell_notify_error(d,"AutoPlay worker unavailable",autoplay_error);
+        if (autoplay_error) desk_shell_notify_error(d,_("AutoPlay worker unavailable"),autoplay_error);
         int schedule_error=desk_schedsvc_start(d);
-        if (schedule_error) desk_shell_notify_error(d,"Task Scheduler unavailable",schedule_error);
+        if (schedule_error) desk_shell_notify_error(d,_("Task Scheduler unavailable"),schedule_error);
         audio_shutdown_wait=d->sound_shutdown; d->sound_shutdown=shutdown_wait;
     }
     if (!gate) { startup_stage("fonts_icons_ready"); mixer_read(d); system_read(d); wallpaper_load(d); wallpaper_preload(d); wallpaper_worker_prepare(d); }
@@ -4014,7 +4014,7 @@ static void shell_setup(struct desktop *d, int gate)
         desktop_watchdog_start(d);
     } else if (!gate) desktop_watchdog_start(d);   /* sec-user-03: LOGON authenticated this session */
     /* fx-8: ordinary desktops spawn on the launcher worker. */
-    if (!gate) { int error=launcher_start(d); if (error) desk_shell_notify_error(d,"Program launcher unavailable",error); }
+    if (!gate) { int error=launcher_start(d); if (error) desk_shell_notify_error(d,_("Program launcher unavailable"),error); }
 }
 extern void desk_recovery_init(struct desktop *, int, int) __attribute__((weak));
 extern void desk_recovery_start(struct desktop *) __attribute__((weak));
@@ -4385,7 +4385,7 @@ int main(int argc, char **argv)
         if (desk_startup_due(&d->startup,d->presents!=0,!fifo_count,now)) {
             /* fx-desk-threads: a refused worker thread retries, never a notice. */
             int error=desk_startup_refused(&d->startup,desk_startup_begin(d->startup.skip),now);
-            if (error) desk_shell_notify_error(d,"Startup programs unavailable",-error);
+            if (error) desk_shell_notify_error(d,_("Startup programs unavailable"),-error);
         }
         launch_pending(d);
         launch_service(d);   /* fx-8: bind or report spawns the launcher worker completed */
@@ -4405,7 +4405,7 @@ int main(int argc, char **argv)
         }
         if (d->app_test && d->app_checkpoint!=shell_stage_shown) {
             shell_stage_shown=d->app_checkpoint;
-            snprintf(d->notice,sizeof(d->notice),"%s test checkpoint %d",d->app_test==DESK_APP_NOTE ? "CiukNote" : "Files",d->app_checkpoint);
+            snprintf(d->notice,sizeof(d->notice),"%s test checkpoint %d",   /* l10n-ignore: test record */d->app_test==DESK_APP_NOTE ? "CiukNote" : "Files",d->app_checkpoint);
             desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,DESK_BAR},d->width,d->height);
         }
         /* Interaction frames stay complete frames (the probe and the lead's pins hash them), but only when
@@ -4495,7 +4495,7 @@ int main(int argc, char **argv)
             int status;
             int r=waitpid(victim_pid,&status,WNOHANG);
             if (r==victim_pid) { victim_pid=-1; completed++; next_victim=now+120000000ull;
-                printf("desktop pid=%ld cycles=%d status=%d present=%llu input=%llu received=%llu replies=%llu\n",
+                printf("desktop pid=%ld cycles=%d status=%d present=%llu input=%llu received=%llu replies=%llu\n", /* l10n-ignore */
                     (long)getpid(),completed,status,(unsigned long long)d->presents,(unsigned long long)d->inputs,
                     (unsigned long long)d->received,(unsigned long long)d->replied);
             }

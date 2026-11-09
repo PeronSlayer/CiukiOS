@@ -27,7 +27,7 @@ static unsigned value(const char *path,const char *name,const char *expected)
 unsigned desk_installer_registry(unsigned stage)
 {
     const char *names[]={"DisplayName","UninstallString","DisplayVersion","Publisher","InstallLocation"};
-    const char *values[]={"Ciuki Installer Fixture","\"" INSTALLER_DIR "\\uninstall.exe\"","1.0","CiukiOS",INSTALLER_DIR};
+    const char *values[]={"Ciuki Installer Fixture","\"" INSTALLER_DIR "\\uninstall.exe\"","1.0","CiukiOS",INSTALLER_DIR}; /* l10n-ignore */
     unsigned errors=0;int present=stage>=2 && stage<=5;
     if(present){for(unsigned i=0;i<5;i++)errors+=value(INSTALLER_UNINSTALL,names[i],values[i]);}
     else{

@@ -105,8 +105,8 @@ class MediaPlayer(unittest.TestCase):
         self.assertIn('CiukiOS.Media\\\\shell\\\\open\\\\command',defaults)
         self.assertIn('/Programs/mplayer',defaults)
         shell=(ROOT/'apps/desktop/shell.c').read_text()
-        self.assertIn('"mplayer", "Media Player", "video-x-generic", "entertainment"',shell)
-        self.assertIn('"Entertainment","folder",SH_ACT_SUBMENU,SH_MENU_ENTERTAINMENT',shell)
+        self.assertIn('"mplayer", N_("Media Player"), "video-x-generic", "entertainment"',shell)   # fx-l10n: labels are marked
+        self.assertIn('_("Entertainment"),"folder",SH_ACT_SUBMENU,SH_MENU_ENTERTAINMENT',shell)
         image=(ROOT/'scripts/build_image.py').read_text()
         self.assertIn('"/Programs/mplayer": DESKTOP / "mplayer"',image)
         self.assertIn('sources["/System/Win32/mplayer.exe"]',image)

@@ -10,6 +10,7 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include "l10n.h"   /* fx-l10n */
 struct scan {
     struct ap_content *c; const char *dir; unsigned count, limit;
     struct ap_workspace *workspace; const char *budget;
@@ -80,7 +81,7 @@ int ap_parse(struct ap_inf *out,const char *text,size_t size)
             /* Quotes group the executable token for open; only metadata
              * values strip an enclosing quote pair here. */
             size_t value_size=strlen(eq);
-            if (dst!=out->open && value_size>=2 && eq[0]=='"' && eq[value_size-1]=='"') { eq[value_size-1]=0; eq++; }
+            if (dst!=out->open && value_size>=2 && eq[0]=='"' && eq[value_size-1]=='"') { eq[value_size-1]=0; eq++; } /* l10n-ignore */
             if (strlen(eq)>=cap && dst!=out->label) {
                 fprintf(stderr,"[autoplay] field=%s action=ignore reason=capacity\n",s); continue;
             }
@@ -227,7 +228,7 @@ static int ap_open_program(const struct fm_vfs *fs,struct ap_content *c,struct a
 {
     c->run_kind=3; c->run_reason="unsupported";
     char name[97]; const char *args=c->inf.open; unsigned n=0;
-    if (*args=='"') { args++; while (*args && *args!='"' && n<96) name[n++]=*args++; if (*args!='"') return 0; args++; }
+    if (*args=='"') { args++; while (*args && *args!='"' && n<96) name[n++]=*args++; if (*args!='"') return 0; args++; } /* l10n-ignore */
     else while (*args && *args!=' ' && *args!='\t' && n<96) name[n++]=*args++;
     name[n]=0; while (*args==' ' || *args=='\t') args++;
     snprintf(c->arguments,sizeof(c->arguments),"%s",args);
@@ -235,7 +236,7 @@ static int ap_open_program(const struct fm_vfs *fs,struct ap_content *c,struct a
     if (!ext(name,".exe|.com|.bat|")) return 0;
     struct fm_meta meta; int missing=fs->stat_path(fs->ctx,c->program,&meta);
     if (!within_time(w)) return 0;
-    if (missing || meta.type!=FM_FILE) { c->run_reason="not found"; return 0; }
+    if (missing || meta.type!=FM_FILE) { c->run_reason=N_("not found");   /* fx-l10n: shown translated (autoplay.c) */ return 0; }
     unsigned char *h=w->data; int got=read_prefix(fs,c->program,h,4096,w); if (got<0) { c->run_reason="unreadable"; return 0; }
     if (ext(name,".exe|")) {
         if (got<28 || memcmp(h,"MZ",2)) return 0;

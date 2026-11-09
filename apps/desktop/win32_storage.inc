@@ -2,6 +2,7 @@
  * UI-side broker operations may wait for registry I/O or another RPC's lock.
  * One persistent worker executes ordered, owned requests. Only the desktop
  * thread applies restart state and UI notices. No RPC holds the mailbox. */
+#include "l10n.h"   /* fx-l10n: also when a test includes this file directly */
 enum { BR_FREE,BR_QUEUED,BR_RUNNING,BR_DONE };
 enum { BR_SESSION=1,BR_POWER,BR_LIST,BR_REAP,BR_BEGIN,BR_TICK,BR_IDLE,BR_SPAWN };
 #define BROKER_JOBS 8u
@@ -203,7 +204,7 @@ static void broker_apply(struct desktop *d)
         pthread_mutex_unlock(&broker.lock);
         for (unsigned k=0;k<count;k++) restart_notice(NULL,kinds[k],pids[k],flags[k]);
         if (stale) restart_notice(NULL,3,0,0);
-        if (failed || stale) desk_shell_notice(d,"Restart CiukiOS","The Windows session broker could not complete the request. Try again.",1);
+        if (failed || stale) desk_shell_notice(d,_("Restart CiukiOS"),_("The Windows session broker could not complete the request. Try again."),1);
     }
 }
 static void broker_reset_epoch(void)

@@ -9,6 +9,7 @@
  * of the desktop. Everything repaints through the damage list: a panel
  * that moves, appears or changes damages only its own box. */
 #include "notify_center.h"
+#include "desk_tr.h"   /* fx-l10n */
 static int program_tray_find(const struct desktop *, uint32_t, uint32_t);
 static void program_tray_event(struct desktop *, unsigned, uint32_t);
 static void lowres_notice(struct desktop *);
@@ -258,7 +259,7 @@ static struct desk_box nv_history_box(const struct desktop *d)
     return tray_popup(d,notification_icon_box(d),w,h);
 }
 static struct desk_box nv_history_clear_box(struct desk_box b)
-{ int w=nv_button_width("Clear all"); return (struct desk_box){b.x+b.w-w-8,b.y+5,w,NV_BUTTON_H}; }
+{ int w=nv_button_width(DESK_TR(N_("Clear all"))); return (struct desk_box){b.x+b.w-w-8,b.y+5,w,NV_BUTTON_H}; }
 
 /* ---- mirror for the rest of the desktop ---- */
 static void nv_mirror(struct desktop *d)
@@ -404,14 +405,14 @@ static void nv_step(struct desktop *d)
 static const char *nv_kind_app(int kind)
 {
     switch (kind) {
-    case SH_NOTIFY_MEDIA: return "AutoPlay";
-    case SH_NOTIFY_NETWORK: return "Network";
-    case SH_NOTIFY_VOLUME: return "Volume Control";
-    case SH_NOTIFY_LOWRES: return "Resource Monitor";
-    case SH_NOTIFY_UPDATE: return "CiukiOS Update";
-    case SH_NOTIFY_DEVICE: return "Device Manager";
-    case SH_NOTIFY_POWER: return "Power";
-    case SH_NOTIFY_PRINT: return "Printers";
+    case SH_NOTIFY_MEDIA: return N_("AutoPlay");
+    case SH_NOTIFY_NETWORK: return N_("Network");
+    case SH_NOTIFY_VOLUME: return N_("Volume Control");
+    case SH_NOTIFY_LOWRES: return N_("Resource Monitor");
+    case SH_NOTIFY_UPDATE: return N_("CiukiOS Update");
+    case SH_NOTIFY_DEVICE: return N_("Device Manager");
+    case SH_NOTIFY_POWER: return N_("Power");
+    case SH_NOTIFY_PRINT: return N_("Printers");
     default: return "CiukiOS";
     }
 }
@@ -492,12 +493,13 @@ void desk_shell_notify(struct desktop *d,const char *title,const char *text,int 
         s.token=s.replaces=NC_TAG_VOLUME; s.flags|=NC_F_TRANSIENT; nc_copy(s.category,sizeof(s.category),"device"); break;
     case SH_NOTIFY_NETWORK:
         s.token=s.replaces=NC_TAG_NETWORK; nc_copy(s.category,sizeof(s.category),"network");
-        s.action_count=1; nc_copy(s.actions[0].key,NC_KEY_MAX,"settings"); nc_copy(s.actions[0].label,NC_LABEL_MAX,"Network Settings");
-        if (strstr(text,"disconnected") || strstr(text,"removed")) nc_copy(s.icon,sizeof(s.icon),"network-offline");
+        s.action_count=1; nc_copy(s.actions[0].key,NC_KEY_MAX,"settings"); nc_copy(s.actions[0].label,NC_LABEL_MAX,DESK_TR(N_("Network Settings")));
+        if (strstr(text,"disconnected") || strstr(text,"removed") || !strcmp(text,DESK_TR(N_("The network cable is disconnected."))) ||
+            !strcmp(text,DESK_TR(N_("Network adapter removed.")))) nc_copy(s.icon,sizeof(s.icon),"network-offline");   /* fx-l10n: either language */
         break;
     case SH_NOTIFY_MEDIA: nc_copy(s.category,sizeof(s.category),"device"); break;
     case SH_NOTIFY_LOWRES:
-        s.action_count=1; nc_copy(s.actions[0].key,NC_KEY_MAX,"details"); nc_copy(s.actions[0].label,NC_LABEL_MAX,"Details");
+        s.action_count=1; nc_copy(s.actions[0].key,NC_KEY_MAX,"details"); nc_copy(s.actions[0].label,NC_LABEL_MAX,DESK_TR(N_("Details")));
         break;
     default: break;
     }
@@ -541,23 +543,25 @@ static void nv_identity(const struct desktop *d, int i, char *out, size_t size)
     if (c->v3_peer && c->v3_peer<=DESK_CLIENTS) c=&d->clients[c->v3_peer-1];   /* a Win32 child window: its program */
     if (c->image[0]) snprintf(out,size,"%s",c->image);
     else if (c->application[0]) snprintf(out,size,"%s",c->application);
-    else snprintf(out,size,"pid %u",(unsigned)c->pid);
+    else snprintf(out,size,"pid %u",(unsigned)c->pid); /* l10n-ignore */
 }
+/* fx-l10n: a reserved name is refused in English and in the session's
+ * language (a program could otherwise copy the Italian system texts). */
 static int nv_reserved(const char *text, const char *const *list)
 {
-    for (unsigned k=0;list[k];k++) if (!strcasecmp(text,list[k])) return 1;
+    for (unsigned k=0;list[k];k++) if (!strcasecmp(text,list[k]) || !strcasecmp(text,DESK_TR(list[k]))) return 1;
     return 0;
 }
-static const char *const nv_reserved_names[]={"CiukiOS","CiukiOS Update","CiukiOS was updated","CiukiOS Update rolled back",
-    "Power","Battery low","Battery critical","Critical Battery Alarm","Low Battery Alarm","Network","Network cable unplugged",
-    "Dial-Up Networking","Dial-up connected","Device Manager","Driver missing","Drivers missing","Device installed",
-    "Printers","Printing failed","Document printed","AutoPlay","Removable media","Volume Control","Resource Monitor",
-    "Display","Graphics","System","Windows","Security","Administrator",NULL};
+static const char *const nv_reserved_names[]={"CiukiOS",N_("CiukiOS Update"),N_("CiukiOS was updated"),N_("CiukiOS Update rolled back"),
+    N_("Power"),N_("Battery low"),N_("Battery critical"),N_("Critical Battery Alarm"),N_("Low Battery Alarm"),N_("Network"),N_("Network cable unplugged"),
+    N_("Dial-Up Networking"),N_("Dial-up connected"),N_("Device Manager"),N_("Driver missing"),N_("Drivers missing"),N_("Device installed"),
+    N_("Printers"),N_("Printing failed"),N_("Document printed"),N_("AutoPlay"),N_("Removable media"),N_("Volume Control"),N_("Resource Monitor"),
+    N_("Display"),N_("Graphics"),N_("System"),"Windows",N_("Security"),N_("Administrator"),NULL};
 static const char *const nv_reserved_icons[]={"ciuki","ciuki-computer","computer","software-update-available","system-software-update",
     "battery","battery-caution","network-wired","network-offline","network-error","network-transmit-receive","printer","printer-error",
     "drive-removable-media","video-display",NULL};
-static const char *const nv_reserved_actions[]={"Restart now","Restart","Open Printer","Device Manager","Network Settings",
-    "Power Options","Details",NULL};
+static const char *const nv_reserved_actions[]={N_("Restart now"),N_("Restart"),N_("Open Printer"),N_("Device Manager"),N_("Network Settings"),
+    N_("Power Options"),N_("Details"),NULL};
 /* Applies the rules to a program's notification; -EPERM refuses it. */
 static int nv_sanitize(struct nc_spec *s, const char *identity)
 {
@@ -577,7 +581,8 @@ static int nv_sanitize(struct nc_spec *s, const char *identity)
 /* "Label (identity)" when the program's label differs from its identity. */
 static void nv_sender_label(const struct nc_note *n, char *out, size_t size)
 {
-    const char *label=n->s.app[0] ? n->s.app : "CiukiOS";
+    /* fx-l10n: the shell's own sources keep an English identity (mutes) and show its translation. */
+    const char *label=n->s.app[0] ? (n->s.source==NC_SRC_SHELL ? DESK_TR(n->s.app) : n->s.app) : "CiukiOS";
     if (n->s.source!=NC_SRC_SHELL && n->s.sender[0] && strcasecmp(label,n->s.sender)) snprintf(out,size,"%.24s (%.24s)",label,n->s.sender);
     else snprintf(out,size,"%s",label);
 }
@@ -794,13 +799,13 @@ static void draw_history(struct desktop *d, struct desk_box clip)
     cv.clip=du_intersection(cv.clip,notification_area(d));
     popup_face(d,&cv,b);
     struct desk_paint pp=painter(&cv), *p=&pp;
-    bold(&cv,b.x+10,b.y+10,"Notifications",SH_INK);
+    bold(&cv,b.x+10,b.y+10,DESK_TR(N_("Notifications")),SH_INK);
     struct desk_box clear=nv_history_clear_box(b);
     int hot=d->sh.notify_history_part==1;
-    if (c->history_count) nv_button(d,p,clear,"Clear all",hot,hot && d->sh.notify_history_press==1,0);
+    if (c->history_count) nv_button(d,p,clear,DESK_TR(N_("Clear all")),hot,hot && d->sh.notify_history_press==1,0);
     int y=b.y+NV_HIST_HEAD+4;
     unsigned rows=nv_history_rows(d);
-    if (!rows) { du_text(&cv,b.x+10,y+6,"No notifications",DU_GRAY); return; }
+    if (!rows) { du_text(&cv,b.x+10,y+6,DESK_TR(N_("No notifications")),DU_GRAY); return; }
     for (unsigned k=0;k<rows;k++) {
         unsigned at=k+d->sh.notify_history_top;
         if (at>=c->history_count) break;
@@ -1178,7 +1183,7 @@ void desk_shell_notify_service(struct desktop *d, const struct desk_packet *p)
         memset(&draft,0,sizeof(draft)); serial=p->serial; body=0;
         draft.source=NC_SRC_SHELL; draft.kind=SH_NOTIFY_PRINT; draft.urgency=(uint8_t)p->values[0]; draft.timeout_ms=p->x;
         draft.dlg_icon=DU_DLG_ICON_INFO;
-        nc_copy(draft.app,sizeof(draft.app),"Printers");
+        nc_copy(draft.app,sizeof(draft.app),"Printers");   /* l10n-ignore: identity, shown translated */
         nc_copy(draft.icon,sizeof(draft.icon),p->argument);
         nc_copy(draft.category,sizeof(draft.category),p->tooltip);
         if (!strcmp(draft.category,"transfer.error")) draft.dlg_icon=DU_DLG_ICON_WARNING;
@@ -1215,15 +1220,16 @@ void desk_shell_notify_devices(struct desktop *d, const struct ciuki_device_reco
             (v->class_id!=CIUKI_DEVICE_SOUND && v->class_id!=CIUKI_DEVICE_NETWORK)) continue;
         missing++;
         if (missing<=3) {
-            int n=snprintf(names+used,sizeof(names)-used,"%s%.60s",used ? ", " : "",v->name[0] ? v->name : "Unknown device");
+            int n=snprintf(names+used,sizeof(names)-used,"%s%.60s",used ? ", " : "",v->name[0] ? v->name : DESK_TR(N_("Unknown device")));
             if (n>0 && (size_t)n<sizeof(names)-used) used+=(size_t)n;
         }
     }
     if (!missing) return;
     char text[NC_BODY_MAX];
-    if (missing>3) snprintf(text,sizeof(text),"No driver is installed for %.200s and %u more. Install one from a driver pack in Device Manager.",names,missing-3);
-    else snprintf(text,sizeof(text),"No driver is installed for %.200s. Install one from a driver pack in Device Manager.",names);
-    desk_shell_notify_system(d,SH_NOTIFY_DEVICE,NC_NORMAL,missing==1 ? "Driver missing" : "Drivers missing",text,"devices","Device Manager");
+    if (missing>3) snprintf(text,sizeof(text),DESK_TR(N_("No driver is installed for %.200s and %u more. Install one from a driver pack in Device Manager.")),names,missing-3);
+    else snprintf(text,sizeof(text),DESK_TR(N_("No driver is installed for %.200s. Install one from a driver pack in Device Manager.")),names);
+    desk_shell_notify_system(d,SH_NOTIFY_DEVICE,NC_NORMAL,missing==1 ? DESK_TR(N_("Driver missing")) : DESK_TR(N_("Drivers missing")),text,"devices",
+                             DESK_TR(N_("Device Manager")));
 }
 /* The "Label (identity)" a sender is shown with (host regression tests). */
 void nv_label_for_test(const struct nc_note *n, char *out, size_t size) { nv_sender_label(n,out,size); }
@@ -1232,8 +1238,9 @@ void desk_shell_notify_timed(struct desktop *d, const char *title, const char *t
     struct nc_spec s;
     memset(&s,0,sizeof(s));
     s.source=NC_SRC_SHELL; s.urgency=NC_NORMAL; s.timeout_ms=timeout_ms; s.kind=action; s.dlg_icon=(int8_t)icon;
-    nc_copy(s.app,sizeof(s.app),!strcmp(title,"Graphics") ? "Display" : nv_kind_app(action));
-    if (!strcmp(title,"Graphics")) nc_copy(s.icon,sizeof(s.icon),"video-display");
+    int graphics=!strcmp(title,"Graphics") || !strcmp(title,DESK_TR(N_("Graphics")));   /* fx-l10n: either language */
+    nc_copy(s.app,sizeof(s.app),graphics ? "Display" : nv_kind_app(action));
+    if (graphics) nc_copy(s.icon,sizeof(s.icon),"video-display");
     nc_copy(s.summary,sizeof(s.summary),title); nc_copy(s.body,sizeof(s.body),text);
     desk_shell_notify_post(d,&s);
 }

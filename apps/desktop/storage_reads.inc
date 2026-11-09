@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Runtime shell metadata. Request flags belong to the UI; a job owns its
  * paths and results until completion. No UI lock encloses a filesystem call. */
+#include "l10n.h"   /* fx-l10n: also when a test includes this file directly */
 enum { SHELL_READ_PROGRAMS=1, SHELL_READ_POWER=2, SHELL_READ_PICTURES=4 };
 static struct {
     struct cp_job job;
@@ -49,7 +50,7 @@ static void shell_reads_service(struct desktop *d)
             d->sh.icon_editing>=0 || d->sh.custom_drag>=0 || (d->sh.folder && d->sh.folder->editing>=0)) return;
         cp_job_finish(&shell_reads.job);
         if (shell_reads.mask&SHELL_READ_PROGRAMS) {
-            if (shell_reads.programs_error) desk_shell_notify_error(d,"Programs are unavailable",shell_reads.programs_error);
+            if (shell_reads.programs_error) desk_shell_notify_error(d,_("Programs are unavailable"),shell_reads.programs_error);
             else {
                 memcpy(d->programs,shell_reads.programs,sizeof(d->programs)); d->program_count=shell_reads.count;
                 d->sh.custom_refresh=1;
@@ -69,7 +70,7 @@ static void shell_reads_service(struct desktop *d)
         shell_reads.mask=shell_reads.pending; shell_reads.logon=d->logon_session;
         snprintf(shell_reads.documents,sizeof(shell_reads.documents),"%s",d->sh.profile.documents);
         int e=cp_job_start(&shell_reads.job,shell_reads_work,NULL,d->wake,d->wake_ctx);
-        if (e) { shell_reads.pending=0; desk_shell_notify_error(d,"Shell metadata worker unavailable",e); }
+        if (e) { shell_reads.pending=0; desk_shell_notify_error(d,_("Shell metadata worker unavailable"),e); }
         else shell_reads.pending=0;
     }
 }

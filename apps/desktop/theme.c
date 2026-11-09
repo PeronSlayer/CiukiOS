@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "ui_fonts.h"
+#include "l10n.h"   /* fx-l10n */
 
 /* Built-in themes. Ciuki Blue is the default. Platinum: platinum greys with a blue
  * accent, pinstriped active title bars over a soft vertical gradient,
@@ -15,7 +16,7 @@
  * boxes) is the same in every theme, so hit areas never move with the theme. */
 static const struct desk_theme themes[] = {
     {
-        .name = "Platinum", .description = "Platinum greys, pinstriped title bars and a blue accent",
+        .name = "Platinum", .description = N_("Platinum greys, pinstriped title bars and a blue accent"),   /* l10n-ignore: the name is an identity (msgid in settings.c) */
         .desktop = 0x375564u, .desktop_label = 0xf6dfb6u,
         .topbar = 0xdcdcdcu, .topbar_edge = 0x8a8a8au, .topbar_text = 0x161616u, .topbar_accent = 0x31639cu,
         .taskbar = 0xbfbfbfu, .taskbar_text = 0x161616u, .start = 0xf2f2f2u, .start_open = 0xb9b9b9u,
@@ -35,7 +36,7 @@ static const struct desk_theme themes[] = {
         .font_mono = DESK_FONT_MONO, .font_mono_bold = DESK_FONT_MONO_BOLD, .font_large = DESK_FONT_LARGE,
     },
     {
-        .name = "Ciuki Blue", .description = "Blue gradient captions, cool bevels and Ciuki's tan accent",
+        .name = "Ciuki Blue", .description = N_("Blue gradient captions, cool bevels and Ciuki's tan accent"),   /* l10n-ignore: identity */
         .desktop = 0x2b4a63u, .desktop_label = 0xf6dfb6u,
         .topbar = 0x203a50u, .topbar_edge = 0x0f1e2au, .topbar_text = 0xf5f8fbu, .topbar_accent = 0xf0c27au,
         .taskbar = 0xb8c9d9u, .taskbar_text = 0x101a24u, .start = 0xe5c189u, .start_open = 0xd6ae6cu,

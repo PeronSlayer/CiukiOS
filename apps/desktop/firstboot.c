@@ -2,6 +2,7 @@
  * Append-only install record. A torn final line is ignored; the next append
  * starts with LF so a crash cannot turn two records into one valid result. */
 #include "firstboot.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,7 +10,7 @@
 int fb_accel_outcome(unsigned caps,unsigned quarantined,int marker,char *text,size_t cap)
 {
     int on=caps && !quarantined && !marker;
-    snprintf(text,cap,on?"Hardware acceleration is on":"Software rendering is in use; you can retry from Control Panel > Display");
+    snprintf(text,cap,on?_("Hardware acceleration is on"):_("Software rendering is in use; you can retry from Control Panel > Display"));
     return on?0:1;
 }
 const char *const fb_names[FB_STEPS]={"accel","sound","network","games","entropy","clock","summary"};
@@ -50,7 +51,7 @@ int fb_begin(struct firstboot *f,const struct fb_host *h)
         }
     }
     f->active=1;
-    for(unsigned i=0;i<FB_STEPS;i++)if(f->result[i])snprintf(f->detail[i],sizeof(f->detail[i]),"Recorded on a previous run.");
+    for(unsigned i=0;i<FB_STEPS;i++)if(f->result[i])snprintf(f->detail[i],sizeof(f->detail[i]),_("Recorded on a previous run."));
     while(f->step<FB_STEPS && f->result[f->step])f->step++;
     return 1;
 }
@@ -79,7 +80,7 @@ void fb_tick(struct firstboot *f,uint64_t ms)
     int start=!f->started;
     if(start){f->began=ms;f->polls=0;f->started=1;}
     if(s==FB_SUMMARY && !f->finish){
-        snprintf(f->detail[s],sizeof(f->detail[s]),"Installed on C:. Records: C:\\SYSTEM\\SETUP.LOG and HARDWARE.TXT. Choose Finish to start the desktop.");
+        snprintf(f->detail[s],sizeof(f->detail[s]),_("Installed on C:. Records: C:\\SYSTEM\\SETUP.LOG and HARDWARE.TXT. Choose Finish to start the desktop."));
         return;
     }
     uint64_t elapsed=ms>=f->began?ms-f->began:0;
@@ -89,8 +90,8 @@ void fb_tick(struct firstboot *f,uint64_t ms)
         f->host.service(f->host.ctx,s,start,f->detail[s],sizeof(f->detail[s]));
     if(r==-EAGAIN)return;
     if(f->host.cancel)f->host.cancel(f->host.ctx,s);
-    if(r==-ETIMEDOUT && s!=FB_ENTROPY)snprintf(f->detail[s],sizeof(f->detail[s]),s==FB_NETWORK?"No network; you can configure it later.":"Check timed out; you can try again from Control Panel.");
-    if(r<0 && !f->detail[s][0])snprintf(f->detail[s],sizeof(f->detail[s]),"Check failed (error %d). You can configure this later.",-r);
+    if(r==-ETIMEDOUT && s!=FB_ENTROPY)snprintf(f->detail[s],sizeof(f->detail[s]),s==FB_NETWORK?_("No network; you can configure it later."):_("Check timed out; you can try again from Control Panel."));
+    if(r<0 && !f->detail[s][0])snprintf(f->detail[s],sizeof(f->detail[s]),_("Check failed (error %d). You can configure this later."),-r);
     enum fb_result result=r==0?FB_OK:r==1 || (s==FB_NETWORK && r==-ETIMEDOUT)?FB_SKIPPED:FB_FAILED;
     if(!commit(f,s,result,elapsed)){f->step++;f->started=0;}
 }
@@ -113,8 +114,8 @@ void fb_draw(const struct firstboot *f,struct du_canvas *c,const uint32_t *portr
         if(p>>24)du_fill(c,(struct du_rect){ox+16+x,oy+32+y,1,1},p&0xffffff);
     }
     du_text(c,ox+20,oy+185,"CiukiOS",0xffffff);
-    du_text_wrap(c,(struct du_rect){ox+16,oy+216,132,90},"Classic computing, one woof at a time.",0xffffff);
-    du_text_font(c,DESK_FONT_BOLD,ox+184,oy+26,"Finishing your installation",0x182638);
+    du_text_wrap(c,(struct du_rect){ox+16,oy+216,132,90},"Classic computing, one woof at a time.",0xffffff); /* l10n-ignore */
+    du_text_font(c,DESK_FONT_BOLD,ox+184,oy+26,_("Finishing your installation"),0x182638);
     for(unsigned s=0;s<FB_STEPS;s++){
         char line[96];snprintf(line,sizeof(line),"%s   %s",fb_names[s],f->result[s]?fb_results[f->result[s]]:s==f->step?"checking...":"waiting");
         du_text(c,ox+188,oy+68+(int)s*28,line,f->result[s]==FB_FAILED?0x9c271d:0x182638);
@@ -123,10 +124,10 @@ void fb_draw(const struct firstboot *f,struct du_canvas *c,const uint32_t *portr
     if(show && !f->detail[show][0])show--;
     du_text_wrap(c,(struct du_rect){ox+184,oy+272,432,48},f->detail[FB_ACCEL],0x182638);
     du_text_wrap(c,(struct du_rect){ox+184,oy+322,432,52},f->detail[show],0x182638);
-    if(f->error)du_text(c,ox+184,oy+376,"Cannot commit SETUP.STATE. Restart to resume.",0x9c271d);
+    if(f->error)du_text(c,ox+184,oy+376,_("Cannot commit SETUP.STATE. Restart to resume."),0x9c271d);
     
-    button(c,ox+184,oy+396,148,"Display settings",f->focus==0);
-    button(c,ox+344,oy+396,134,"Change clock",f->focus==1);
-    button(c,ox+492,oy+396,116,"Finish",f->focus==2);
-    du_text(c,ox+184,oy+448,"Tab: choose   Enter: open   F10: Finish",0x45586b);
+    button(c,ox+184,oy+396,148,_("Display settings"),f->focus==0);
+    button(c,ox+344,oy+396,134,_("Change clock"),f->focus==1);
+    button(c,ox+492,oy+396,116,_("Finish"),f->focus==2);
+    du_text(c,ox+184,oy+448,_("Tab: choose   Enter: open   F10: Finish"),0x45586b);
 }

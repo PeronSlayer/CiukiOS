@@ -3,6 +3,7 @@
 #include "../libdeskui/clipboard.h"
 #include "../w32srv/console_protocol.h"
 #include "input_vk.h"
+#include "desk_tr.h"   /* fx-l10n */
 extern uint32_t desk_w32_exchange(const void *, uint32_t, void *, uint32_t,
                                   uint32_t *) __attribute__((weak));
 extern int desk_w32_console_ready(void) __attribute__((weak));
@@ -99,26 +100,26 @@ static void dc_paste_start(struct desk_console_view *v) {
   const char *text =
       du_system_clipboard_text_get ? du_system_clipboard_text_get() : NULL;
   if (!text) {
-    dc_notice(v, "The clipboard has no text.");
+    dc_notice(v, DESK_TR(N_("The clipboard has no text.")));
     return;
   }
   size_t n = 0;
   while (n < 32769 && text[n])
     n++;
   if (n > 32768) {
-    dc_notice(v, "The clipboard text exceeds 32768 bytes.");
+    dc_notice(v, DESK_TR(N_("The clipboard text exceeds 32768 bytes.")));
     return;
   }
   char *copy = malloc(n + 1);
   if (!copy) {
-    dc_notice(v, "Not enough memory to paste.");
+    dc_notice(v, DESK_TR(N_("Not enough memory to paste.")));
     return;
   }
   memcpy(copy, text, n + 1);
   free(v->paste);
   v->paste = copy;
   v->paste_at = 0;
-  dc_notice(v, "Pasting text...");
+  dc_notice(v, DESK_TR(N_("Pasting text...")));
 }
 static void dc_paste_tick(struct desk_console_view *v) {
   if (!v->paste || v->mark || v->properties)
@@ -149,7 +150,7 @@ static void dc_paste_tick(struct desk_console_view *v) {
         dc_simple(W32C_INJECT, v->state.id, 0, 0, keys, count * sizeof(*keys));
     if (e) {
       if (e != 8)
-        dc_notice(v, "Paste failed.");
+        dc_notice(v, DESK_TR(N_("Paste failed.")));
       return;
     }
   }
@@ -157,7 +158,7 @@ static void dc_paste_tick(struct desk_console_view *v) {
   if (!v->paste[at]) {
     free(v->paste);
     v->paste = NULL;
-    dc_notice(v, "Paste completed.");
+    dc_notice(v, DESK_TR(N_("Paste completed.")));
   }
 }
 void desk_console_poll(struct desktop *d) {
@@ -273,7 +274,7 @@ static int dc_selected(const struct desk_console_view *v, int x, int y) {
 }
 static void dc_copy(struct desk_console_view *v) {
   if (!v->selected) {
-    dc_notice(v, "Choose Mark, then select text.");
+    dc_notice(v, DESK_TR(N_("Choose Mark, then select text.")));
     return;
   }
   unsigned at = 0;
@@ -283,7 +284,7 @@ static void dc_copy(struct desk_console_view *v) {
   char *text = malloc((size_t)(x1 - x0 + 1) * 3 * (size_t)(y1 - y0 + 1) +
                       2 * (size_t)(y1 - y0) + 1);
   if (!text) {
-    dc_notice(v, "Copy failed.");
+    dc_notice(v, DESK_TR(N_("Copy failed.")));
     return;
   }
   for (int y = y0; y <= y1; y++) {
@@ -303,7 +304,7 @@ static void dc_copy(struct desk_console_view *v) {
   int error =
       !du_system_clipboard_text_set || du_system_clipboard_text_set(text, at);
   free(text);
-  dc_notice(v, error ? "Copy failed." : "Text copied.");
+  dc_notice(v, error ? DESK_TR(N_("Copy failed.")) : DESK_TR(N_("Text copied.")));
   if (!error)
     v->mark = v->selecting = v->selected = 0;
 }
@@ -316,8 +317,16 @@ static void dc_paint(struct desktop *d, int index, struct du_canvas *canvas,
   int h = (int)v->state.font, w = h / 2;
   du_fill(canvas, R(body), 0);
   du_fill(canvas, (struct du_rect){body.x, body.y, body.w, 28}, SH_FACE);
-  du_text(canvas, body.x + 8, body.y + 6,
-          "Mark    Copy    Paste    Properties    Up    Down    Live", SH_INK);
+  /* fx-l10n: each command sits in its click zone (dc_click); English keeps
+   * its original one-line rendering. */
+  static const char *const bar[] = {N_("Mark"), N_("Copy"), N_("Paste"), N_("Properties"), N_("Up"), N_("Down"), N_("Live")};
+  static const int zone[] = {0, 54, 110, 172, 270, 310, 365};
+  if (ciuki_intl_language() == CIUKI_LANG_EN)
+    du_text(canvas, body.x + 8, body.y + 6,
+            "Mark    Copy    Paste    Properties    Up    Down    Live", SH_INK);   /* l10n-ignore: English layout */
+  else
+    for (unsigned k = 0; k < 7; k++)
+      du_text(canvas, body.x + zone[k] + 8, body.y + 6, DESK_TR(bar[k]), SH_INK);
   unsigned columns = (unsigned)v->state.info.dwSize.X;
   if (columns < 80)
     return;
@@ -381,13 +390,13 @@ static void dc_paint(struct desktop *d, int index, struct du_canvas *canvas,
     du_edge(canvas, (struct du_rect){body.x + 24, body.y + 60, 420, 118},
             DU_RAISED);
     char label[100];
-    snprintf(label, sizeof(label), "Properties: font %u px, buffer %d x %d",
+    snprintf(label, sizeof(label), DESK_TR(N_("Properties: font %u px, buffer %d x %d")),
              v->state.font, v->state.info.dwSize.X, v->state.info.dwSize.Y);
     du_text(canvas, body.x + 36, body.y + 74, label, SH_INK);
     du_text(canvas, body.x + 36, body.y + 103,
-            "Font: 12 / 16 / 20       Buffer: 300 / 1000 / 2000", SH_INK);
+            DESK_TR(N_("Font: 12 / 16 / 20       Buffer: 300 / 1000 / 2000")), SH_INK);
     du_text(canvas, body.x + 36, body.y + 134,
-            "Click Font or Buffer to change. Enter / Esc: Done", SH_INK);
+            DESK_TR(N_("Click Font or Buffer to change. Enter / Esc: Done")), SH_INK);
   }
 }
 static int dc_click(struct desktop *d, int index, int x, int y) {
@@ -406,7 +415,7 @@ static int dc_click(struct desktop *d, int index, int x, int y) {
         rows = rows == 300 ? 1000 : rows == 1000 ? 2000 : 300;
       if (dc_simple(W32C_PROPERTIES, v->state.id, 80u | (rows << 16), font,
                     NULL, 0))
-        dc_notice(v, "Cannot apply console properties.");
+        dc_notice(v, DESK_TR(N_("Cannot apply console properties.")));
       v->revision = ~0u;
       d->console_dirty = 1;
       desk_console_poll(d);
@@ -415,7 +424,7 @@ static int dc_click(struct desktop *d, int index, int x, int y) {
     if (x < 54) {
       v->mark = 1;
       v->selected = v->selecting = 0;
-      dc_notice(v, "Drag across text, then choose Copy or press Enter.");
+      dc_notice(v, DESK_TR(N_("Drag across text, then choose Copy or press Enter.")));
     } else if (x < 110)
       dc_copy(v);
     else if (x < 172) {
@@ -486,7 +495,7 @@ static int dc_key(struct desktop *d, int index, int code, int value) {
   if ((d->sh.modifiers & DU_ALT) && code == DU_KEY_ENTER) {
     if (value) {
       v->swallow_key = code;
-      dc_notice(v, "Full screen is unavailable. This console stays windowed.");
+      dc_notice(v, DESK_TR(N_("Full screen is unavailable. This console stays windowed.")));
       damage(d, desk_outer(&d->clients[index]));
     }
     return 1;
@@ -539,6 +548,6 @@ static int dc_key(struct desktop *d, int index, int code, int value) {
                              (code & 0x100 ? 256u : 0u) |
                              (d->text_caps ? 128u : 0u)}};
   if (dc_simple(W32C_INJECT, v->state.id, 0, 0, &record, sizeof(record)))
-    dc_notice(v, "The console input queue is full.");
+    dc_notice(v, DESK_TR(N_("The console input queue is full.")));
   return 1;
 }

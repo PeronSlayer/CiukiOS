@@ -81,7 +81,7 @@ class NotifyTests(unittest.TestCase):
     def test_call_site_texts(self):
         """Every desk_shell_notify call site still posts its text: the sites and their literals are unchanged."""
         sites = {}
-        pattern = re.compile(r"desk_shell_notify(?:_error)?\s*\(\s*[^,]+,\s*(\"(?:[^\"\\\\]|\\\\.)*\"|[A-Za-z_][A-Za-z_0-9>.\-\[\]]*)")
+        pattern = re.compile(r"desk_shell_notify(?:_error)?\s*\(\s*[^,]+,\s*(?:_\(\s*)?(\"(?:[^\"\\\\]|\\\\.)*\"|[A-Za-z_][A-Za-z_0-9>.\-\[\]]*)")
         for path in sorted((ROOT / "apps/desktop").glob("*")):
             if path.suffix not in (".c", ".h", ".inc") or path.name in ("shell_notify.h", "shell.h"):
                 continue
