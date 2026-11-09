@@ -16,7 +16,7 @@ static unsigned failures;
 static const char good[] =
     "cup=1\nversion=1.0.1 test\ncreated=2026-11-09T00:00:00Z\n"
     "base_image_sha256=unknown\n"
-    "base_identity=any\n"
+    "base_identity=89abcdef89abcdef89abcdef89abcdef89abcdef89abcdef89abcdef89abcdef\n"
     "target_identity=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
     "file replace 4951488 44ead247f86cba73547fb56ee248efc7982e946a95489ee0073b1d3597396afa /System/VMM.ELF\n"
     "file add 10 0000000000000000000000000000000000000000000000000000000000000001 /Programs/ciuki-update\n"
@@ -27,7 +27,7 @@ static void test_manifest(void)
 {
     struct update_header h; struct update_entry e;
     CHECK(update_manifest_parse(good, sizeof(good) - 1, &h) == 0);
-    CHECK(h.cup == 1 && !strcmp(h.version, "1.0.1 test") && !strcmp(h.base_image, "unknown") && !strcmp(h.base_identity, "any"));
+    CHECK(h.cup == 1 && !strcmp(h.version, "1.0.1 test") && !strcmp(h.base_image, "unknown") && h.base_identity[0] == '8');
     CHECK(h.files == 4 && h.target_identity[63] == 'f');
     CHECK(update_manifest_entry(good, sizeof(good) - 1, &h, 0, &e) == 0 && e.action == UPDATE_REPLACE && e.size == 4951488 &&
           !strcmp(e.path, "/System/VMM.ELF") && e.payload_offset == 0 && e.sha256[0] == 0x44 && e.sha256[31] == 0xfa);
@@ -50,13 +50,16 @@ static void test_manifest(void)
         "cup=1\nversion=x\ncreated=y\nbase_image_sha256=unknown\nbase_identity=any\ntarget_identity=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nfile add 1 0000000000000000000000000000000000000000000000000000000000000001 /Programs/x.cup\n",
         "cup=1\nversion=x\ncreated=y\nbase_image_sha256=zz\nbase_identity=any\ntarget_identity=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nfile add 1 0000000000000000000000000000000000000000000000000000000000000001 /Programs/x\n",
     };
+    /* L3: base_identity=any is no longer accepted */
+    const char any_id[] = "cup=1\nversion=x\ncreated=y\nbase_image_sha256=unknown\nbase_identity=any\ntarget_identity=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nfile add 1 0000000000000000000000000000000000000000000000000000000000000001 /Programs/x\n";
+    CHECK(update_manifest_parse(any_id, sizeof(any_id) - 1, &h) < 0);
     for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
         int r = update_manifest_parse(bad[i], strlen(bad[i]), &h);
         if (r == 0) fprintf(stderr, "accepted bad manifest %u\n", i);
         CHECK(r < 0);
     }
     /* unknown header keys are tolerated (newer tools), the signature covers them */
-    const char extra[] = "cup=1\nversion=x\ncreated=y\nnote=hello\nbase_image_sha256=unknown\nbase_identity=any\ntarget_identity=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nfile add 1 0000000000000000000000000000000000000000000000000000000000000001 /Programs/x\n";
+    const char extra[] = "cup=1\nversion=x\ncreated=y\nnote=hello\nbase_image_sha256=unknown\nbase_identity=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\ntarget_identity=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nfile add 1 0000000000000000000000000000000000000000000000000000000000000001 /Programs/x\n";
     CHECK(update_manifest_parse(extra, sizeof(extra) - 1, &h) == 0 && h.files == 1);
 }
 static void test_paths(void)
@@ -65,7 +68,10 @@ static void test_paths(void)
     const char *no[] = { "System/VMM.ELF", "/System/", "/System//x", "/System/./x", "/System/..", "/System\\x", "/System/Update/PENDING",
                          "/System/Rollback/System/VMM.ELF", "/System/Security/users.dat", "/System/Registry/SYSTEM.DAT", "/System/Settings/trial.cfg",
                          "/Windows/Profiles/Alberto/x", "/Documents/x", "/BOOT.CFG", "/CIUKILDR", "/System/VMM.ELF.cup", "/System/Logs/BOOT.LOG",
-                         "/System/Drivers/x", "/System/DOSBOOT.CFG", "/System/a*b", "/System/a:b", "/System/update/x", "/system/rollback" };
+                         "/System/Drivers/x", "/System/DOSBOOT.CFG", "/System/a*b", "/System/a:b", "/System/update/x", "/system/rollback",
+                         /* M3: the real loader configuration, FAT alias names, trailing dot/space, root-level files */
+                         "/System/BOOT.CFG", "/system/boot.cfg", "/System/VMM~1.ELF", "/SYSTEM~1/Update/x", "/Programs/desktop.", "/Programs/desktop ",
+                         "/Programs/ desktop", "/Programs/x./y", "/VMM.ELF" };
     for (unsigned i = 0; i < sizeof(ok) / sizeof(*ok); i++) { if (!update_path_allowed(ok[i])) fprintf(stderr, "refused %s\n", ok[i]); CHECK(update_path_allowed(ok[i])); }
     for (unsigned i = 0; i < sizeof(no) / sizeof(*no); i++) { if (update_path_allowed(no[i])) fprintf(stderr, "allowed %s\n", no[i]); CHECK(!update_path_allowed(no[i])); }
     char long_path[200]; memset(long_path, 'a', sizeof(long_path)); long_path[0] = '/'; long_path[199] = 0;
@@ -74,9 +80,12 @@ static void test_paths(void)
 static void test_trial(void)
 {
     struct update_trial t;
-    const char cfg[] = "trial=1\nupdate_fallback_boots=3\nupdate_confirm=manual\nfatal_restart_seconds=10\nboot_watchdog_seconds=300\nnetlog_collector=192.168.1.10:514\n";
+    const char cfg[] = "trial=1\nupdate_fallback_boots=3\nupdate_confirm=manual\nfatal_restart_seconds=10\nboot_watchdog_seconds=300\n";
     CHECK(update_trial_parse(cfg, sizeof(cfg) - 1, &t) && t.trial && t.fallback_boots == 3 && t.confirm_manual &&
           t.fatal_restart_seconds == 10 && t.boot_watchdog_seconds == 300);
+    /* the lead's decision: netlog keeps netlog.cfg; a foreign key is refused here */
+    const char foreign[] = "trial=1\nnetlog_collector=192.168.1.10:514\n";
+    CHECK(!update_trial_parse(foreign, sizeof(foreign) - 1, &t));
     const char plain[] = "trial=0\n";
     CHECK(update_trial_parse(plain, sizeof(plain) - 1, &t) && !t.trial && t.fallback_boots == 2 && !t.confirm_manual && !t.fatal_restart_seconds);
     const char comments[] = "# trial configuration\r\n\r\ntrial=1\r\nupdate_confirm=desktop\r\n";

@@ -581,6 +581,21 @@ class StartupMenuTests(unittest.TestCase):
         self.assertTrue(m.run('bootstat_read'))
         self.assertTrue(m.flags() & model.CBI_F_BOOT_FAILED)   # the kernel's ASD still blames
         self.assertEqual((m.var('startup_auto', bits=8), m.var('startup_trial', bits=8)), (0, 1))
+        # M5: every failed trial start counts in bits 1-3; the fifth opens the menu.
+        record = sector
+        for failed_starts in range(1, 7):
+            m.setup(disk={PART + 9: record})
+            self.assertTrue(m.run('bootstat_read'))
+            self.assertTrue(m.run('bootstat_write'))
+            record = m.disk[PART + 9]
+            count = (record[4] & model.STATE_RESTART_MASK) >> model.STATE_RESTART_SHIFT
+            self.assertEqual(count, min(failed_starts, 7))
+            self.assertEqual(m.var('startup_auto', bits=8), int(count >= model.TRIAL_RESTART_CAP))
+        # a completed start (bit 0 clear) resets nothing by itself; the kernel does at completion
+        done = bytearray(record); done[4] &= 0xfe
+        m.setup(disk={PART + 9: done})
+        self.assertTrue(m.run('bootstat_read'))
+        self.assertEqual(m.var('startup_auto', bits=8), 0)
         # The Diagnostic-startup request still opens the menu once, trial or not.
         m.setup(disk={PART + 9: bootstat_sector(state=1, request=4, update_flags=model.UPF_TRIAL)})
         self.assertTrue(m.run('bootstat_read'))

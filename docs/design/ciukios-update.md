@@ -76,8 +76,11 @@ Decisions taken from them:
 The boot log prints, at every start, right after the system volume is mounted:
 
 ```
-[update] identity=<sha256 of SFC.LST> base=<image sha256|unknown> applied=<target identity|none|failed|deferred-readonly> rollback=<none|present|armed|restored|failed|deferred-readonly>
+[update] identity=<sha256 of SFC.LST> base=<image sha256|unknown> applied=<first 16 hex of the target|none|failed|deferred-readonly> rollback=<none|present|armed|restored|failed|deferred-readonly>
 ```
+
+(at most about 200 of the log line's 254 bytes; the `apply result=` record
+names the target identity in full)
 
 `applied=` names the identity this start installed (the apply boot, which then
 restarts); `rollback=armed` means a rollback set exists and the version has not
@@ -118,7 +121,9 @@ file remove 0 - <path>
 ```
 
 Header lines come first, in any order, unknown keys tolerated (a newer tool's
-fields are still covered by the signature); `file` lines follow, at most 4096.
+fields are still covered by the signature); `base_identity` is always the
+installed identity the package was built for (no wildcard, review L3); `file`
+lines follow, at most 4096.
 Paths are the `SFC.LST` spelling (`/System/VMM.ELF`, `/Programs/desktop`), at
 most 159 bytes. Payload offsets are the running sum of the add/replace sizes.
 
@@ -142,14 +147,19 @@ BearSSL's `br_ecdsa_i31_vrfy_asn1` (`fs/update_sign.c`, sources listed in
 hwids, rescue, cursors, sounds, Win32, NetSurf, wallpapers, firmware,
 `/Windows/System/`, `/Windows/Fonts/`, the two `/Windows/*.exe`) plus
 `/System/DOS/`, `/System/Web/`, `/System/BUILD.TXT` and `/System/SFC.LST`.
+`/System/Services/` (accounts, logon, logon-ui, registry) is part of the SFC
+baseline and of the identity since review M4 (`scripts/build_image.py`
+`SFC_INCLUDE`): a kernel ABI change ships them with the kernel.
 The kernel (`update_path_allowed`) refuses, whatever the signature says:
-relative paths, `.`/`..`, `//`, `\`, DOS-invalid characters, `<path>.cup`
-(its own temporary name), and anything under `/System/Update`, `/System/Rollback`,
-`/System/Security`, `/System/Registry`, `/System/Logs`, `/System/Settings`,
-`/System/SysBckup`, `/System/Drivers`, `/System/Services`, `/Windows/Profiles`,
-`/Documents`, `/System/PAGEFILE.SWP`, `/System/DOSBOOT.CFG`, `/BOOT.CFG`,
-`/CIUKILDR`. User data, settings, logs and secrets are never part of an update
-(System Restore excludes My Documents for the same reason).
+relative paths, root-level files, `.`/`..`, `//`, `\`, DOS-invalid characters,
+FAT alias names (`~`, review M3), components with a trailing dot or space or a
+leading space, `<path>.cup` (its own temporary name), and anything under
+`/System/Update`, `/System/Rollback`, `/System/Security`, `/System/Registry`,
+`/System/Logs`, `/System/Settings`, `/System/SysBckup`, `/System/Drivers`,
+`/Windows/Profiles`, `/Documents`, `/System/PAGEFILE.SWP`, `/System/DOSBOOT.CFG`,
+`/System/BOOT.CFG` (the loader's real configuration). User data, settings, logs
+and secrets are never part of an update (System Restore excludes My Documents
+for the same reason).
 
 ## 4. Staging (the update client, administrators only)
 
@@ -187,7 +197,7 @@ version or CRC rule:
 
 | Offset | Owner | Field |
 | --- | --- | --- |
-| 4 | loader | bit 0 start in progress (as before); **bits 4-6** failed starts of the ARMED version; **bit 7** the rollback set is wanted (counted limit, or the Startup menu's 0) |
+| 4 | loader | bit 0 start in progress (as before); **bits 1-3** consecutive failed starts of a trial machine (review M5: at 5 the loader opens the Startup menu instead of restarting forever; cleared when a start completes); **bits 4-6** failed starts of the ARMED version; **bit 7** the rollback set is wanted (counted limit, or the Startup menu's 0) |
 | 60 | kernel | `update_state`: 0 NONE, 1 ARMED (a new version boots for the first time), 2 FALLBACK (the kernel's own request, `ciuki-update rollback`) |
 | 61 | kernel | reserved, 0 |
 | 62 | kernel | `update_limit`: failed starts before the fallback, 1-7 (default 2) |
@@ -195,7 +205,7 @@ version or CRC rule:
 | 64 | kernel | `update_generation`: updates applied on this installation |
 
 Byte 4 stays outside the CRC, so the loader keeps writing it without
-arithmetic; bits 1-3 remain reserved (a record with them set is foreign).
+arithmetic; all eight bits are now used.
 
 **Loader** (`src/boot/ciukldr/startup.inc` `bootstat_read`/`bootstat_write`,
 `elf.inc` `rollback_kernel`; model `bootstat_loader_state` in `bootstat.h` and
@@ -217,17 +227,23 @@ arithmetic; bits 1-3 remain reserved (a record with them set is foreign).
 - `bootstat_write` writes byte 4 = the computed byte | bit 0 | (bit 7 when
   `update_fallback`), nothing else.
 
-**Kernel** (`core/bootstat.c`): `bootstat_decode` reads the count and the
+**Kernel** (`core/bootstat.c`): `bootstat_decode` reads the counts and the
 fallback bit from byte 4 (`update_state` becomes FALLBACK when bit 7 is set);
-`bootstat_update_arm(limit, rollback_set)` (after the apply: state 0 so the
-apply boot is not counted, ARMED, fails 0, generation+1); completion of a start
+`bootstat_update_arm(limit, rollback_set, complete)`: before the apply with
+`complete=false` (ARMED, fails 0, this start **stays in progress**, so a crash,
+hang or watchdog inside the apply is a counted failure and the second one
+loads the rollback kernel, which restores the set and cancels the package:
+review H1), after the apply with `complete=true` (state 0, generation+1: the
+apply boot is not a failure of the new version). Completion of a start
 (`complete_locked`: first full desktop frame and no class active) settles an
 ARMED version to NONE, `[update] confirmed generation=<n> boot=<n>`; the
 rollback set stays and the ROLLBACK_SET flag keeps the menu item meaningful.
 `bootstat_hold_completion(true)` (trial `update_confirm=manual`) keeps the start
 "in progress" past the first frame until `ciuki-update confirm` releases it, so
 a version that reaches the desktop but never answers SSH still counts as a
-failed start at the next boot.
+failed start at the next boot. An **orderly shutdown** of such a held start
+(`bootstat_clean_shutdown`, called by `core/power.c` after the storage flush)
+ends it with state 0, still ARMED: only unclean ends count (review L2).
 
 ## 6. Boot-time apply and rollback (`fs/update.c`, `fs/update_boot.c`)
 
@@ -241,29 +257,45 @@ trial settings (5.4), then:
   volume's write session, then `update_boot_rollback`, `bootstat_update_settle`,
   the record; the start continues: the loader already loaded the rollback
   kernel, which is the one the restored files belong to, so no restart is needed.
-- **PENDING present**: `bootstat_update_arm` **first** (a start that dies inside
-  the apply already counts toward the fallback, and the loader loads the
-  rollback kernel once that exists), `update_boot_apply`, the record, then
-  `storage_sync()` and `kernel_reboot()`.
+- **PENDING present**: `bootstat_update_arm(..., complete=false)` **first** (a
+  start that dies inside the apply counts toward the fallback, and the loader
+  loads the rollback kernel once that exists), `update_boot_apply`, the record,
+  `bootstat_update_arm(..., complete=true)`, then `storage_sync()`,
+  `netlog_flush(NETLOG_FLUSH_MS)` (weak; the netlog lane's streamed records
+  reach the collector) and `kernel_reboot()`. A failed apply (review H2) never
+  leaves a mixed system:
+  `update_boot_apply` itself restores the set and cancels the package
+  (`rolled_back`), the kernel settles the boot status and the start continues
+  on the previous files with `applied=failed rollback=restored`; a failure
+  inside that restore is reported as `rollback=failed` for the lead.
+- A probe, Setup or Safe mode without disks cannot touch the volume or the
+  boot status: a FALLBACK request then stays recorded (`[update] skipped ...`)
+  and the next ordinary start restores the set (review L1).
 - otherwise, the record; with `update_confirm=manual` and an ARMED version,
   the completion hold.
 
 `update_boot_apply` (idempotent, resumable at any point):
 
 1. `PENDING` present, `MANIFEST.CUP` re-verified (signature, grammar);
-2. the rollback set: an old (confirmed) set is purged, manifest last; the
+2. room: the current bytes of every existing target not yet copied, plus the
+   largest file (the in-flight temp), plus 1 MiB, against `vfs_free_space`;
+   `ENOSPC` cancels the package before anything is touched (review H2);
+3. the rollback set: an old (confirmed) set is purged, manifest last; the
    manifest is copied to `ROLLBACK\MANIFEST.CUP` (a set that already holds the
    same manifest is this update's interrupted run);
-3. for each entry in manifest order: a replace/remove whose target exists and
-   has no copy yet is copied to `ROLLBACK\<path>.cup` then renamed to
-   `ROLLBACK\<path>` (a torn copy is redone); a remove deletes the target; a
-   replace/add whose target already has the new size and hash is skipped;
-   otherwise the staged bytes go to `<path>.cup` (hash checked while copying),
-   then **delete target, rename temp** (the storage contract's delete/rename
-   ordering; "ordinary overwrite contents are not crash-atomic", so no file is
-   ever overwritten in place);
-4. `APPLIED.TXT` (target identity, version), `BASE.TXT` when still unknown,
-   then `PENDING` deleted first and the staged bytes removed.
+4. for each entry in manifest order, **whatever its action says** (review M2):
+   an existing target without a copy yet is copied to `ROLLBACK\<path>.cup`
+   then renamed to `ROLLBACK\<path>` (a torn copy is redone); an absent target
+   is recorded as `ROLLBACK\<path>.absent`; a remove deletes the target; a
+   target that already has the new size and hash is skipped; otherwise the
+   staged bytes go to `<path>.cup` (hash checked while copying), then **delete
+   target, rename temp** (the storage contract's delete/rename ordering;
+   "ordinary overwrite contents are not crash-atomic", so no file is ever
+   overwritten in place);
+5. `APPLIED.TXT` (target identity, version), `BASE.TXT` when still unknown,
+   then `PENDING` deleted first and the staged bytes removed;
+6. on any failure after step 2: `update_boot_rollback` (the set goes back,
+   the package is cancelled), `rolled_back` reported.
 
 A cut between the delete and the rename leaves `<path>.cup`; the next run finds
 it complete (hash) and renames it. A torn rename can leave the temp as a bare
@@ -274,8 +306,8 @@ again. The same steps run for the rollback copies.
 
 `update_boot_rollback` (reverse order): a file with a rollback copy is put back
 through the same temp/delete/rename sequence (skipped when the target already
-matches the copy); an `add` without a copy is deleted; a replace/remove the
-apply never reached (no copy) is left alone. Then the set is purged (manifest
+matches the copy); a target recorded `.absent` is deleted; an entry the apply
+never reached (neither copy nor record) is left alone. Then the set is purged (manifest
 last), `APPLIED.TXT` says `rolled_back=1`, and a pending package of the version
 being abandoned is cancelled first.
 
@@ -289,8 +321,9 @@ clean.
 ### 6.1 Trial settings (`C:\SYSTEM\SETTINGS\trial.cfg`)
 
 One `key=value` per line (LF or CRLF, `#`/`;` comments), parsed by
-`update_trial_parse`; the other lanes' keys (`netlog_*`, `ssh_*`) are tolerated
-as printable text. Written by `ciuki-update trial on [key=value ...]` /
+`update_trial_parse`; **only the keys below**: the lead decided that netlog
+keeps its own `netlog.cfg`, so a foreign key makes the file invalid (defaults
+apply, `[update] trial.cfg invalid`). Written by `ciuki-update trial on [key=value ...]` /
 `trial off` (system call 99 `SETTING` id `CIUKI_SYSTEM_SETTING_TRIAL`, validated
 by the same parser) or by the trial image's preparation.
 
@@ -300,7 +333,12 @@ by the same parser) or by the trial image's preparation.
 | `update_fallback_boots` | 1-7 (default 2) | `update_limit` of the next apply |
 | `update_confirm` | `desktop` (default) / `manual` | manual: the start completes only when `ciuki-update confirm` runs |
 | `fatal_restart_seconds` | 0-3600 (0: wait for a key) | `core/fatal.c`: the fatal screen restarts the machine by itself after the crash record is on the serial line and in the black box (`blackbox_panic` emergency write); a key still decides earlier |
-| `boot_watchdog_seconds` | 0 or 60-3600 | `update_watchdog_poll` (the storage writer's one-second turn): a start without a desktop frame within the limit panics, which restarts (above) and counts as a failed start |
+| `boot_watchdog_seconds` | 0 or 60-3600 | `update_watchdog_poll` (the storage writer's one-second turn): a start without a desktop frame within the limit panics, which restarts (above) and counts as a failed start. Suspended while the apply or the rollback runs, and exempt for probes, self-test, hardware check, Safe mode, command prompt, step-by-step, a shown menu and a start that runs ScanDisk (review M5) |
+
+**Restart cap (review M5).** Every failed start of a trial machine (byte 4 bit
+0 set at the next boot) counts in bits 1-3; at 5 consecutive failures the
+loader opens the Startup menu (30 s countdown) instead of restarting forever;
+a completed start clears the count.
 
 ## 7. User-space interface
 
@@ -321,7 +359,9 @@ by the same parser) or by the trial image's preparation.
 ## 8. Host tools and the one-command trial cycle
 
 - `scripts/make_update.py keygen | build | inspect | serve` (section 3; usage in
-  `docs/build-and-run.md`). `build` reads the new image's `build-manifest.json`,
+  `docs/build-and-run.md`). `keygen` creates the private key under `umask 077`;
+  `serve` binds the interface toward the LAN by default and refuses clients
+  outside RFC 1918/loopback/link-local (review L3). `build` reads the new image's `build-manifest.json`,
   diffs it against the base (`build-manifest.json` or the base `ciukios.img`,
   whose `SFC.LST`/`BUILD.TXT` are read with `mcopy`), extracts the changed
   files from the new image with `mcopy`, signs, verifies with the public PEM and
@@ -342,7 +382,7 @@ by the same parser) or by the trial image's preparation.
 | --- | --- | --- |
 | SSH lane (Dropbear) | runs `/Programs/ciuki-update stage <path>` with administrator authority after an scp into a folder the session may write (default `/Documents/Updates/`); provides the reboot command (`ciuki_deploy.py --reboot-command`, default `ciuki-reboot`) and `ciuki-logs`; installs the lead key in the trial configuration | section 7, `scripts/ciuki_deploy.py` |
 | SSH lane | may hold the Last Known Good decision: with `update_confirm=manual` the start completes only on `ciuki-update confirm`; a liveness watchdog of its own may call `panic()` so the fatal restart and the loader's count run | section 5, 6.1 |
-| netlog lane | independent; shares `C:\SYSTEM\SETTINGS\trial.cfg` (its keys are tolerated by `update_trial_parse`); the `[update] identity=...` record is one of the streamed lines; `ciuki_deploy.py` copies the netlog files under `legacy/local/physical/<identity>/net/` written since the deployment started | section 2, 8 |
+| netlog lane | independent; keeps its own `netlog.cfg` (lead decision: `trial.cfg` accepts only the keys of 6.1); the `[update] identity=...` record is one of the streamed lines; `ciuki_deploy.py` copies the netlog files under `legacy/local/physical/<identity>/net/` written since the deployment started | section 2, 8 |
 | Image build | `build/f0/update/` holds packages; `config/update-public-key.pem` and `ciuki/update_key.h` must agree (`test_update_package.py`) | section 3.2 |
 
 ### 9.1 Still needing physical access

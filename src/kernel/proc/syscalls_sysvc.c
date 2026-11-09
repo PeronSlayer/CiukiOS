@@ -366,6 +366,7 @@ static int update_job(struct process *p, struct security_subject *s, struct ciuk
     if (!t) return -ENOMEM;
     unsigned drive = 2;
     int e = sysvc_table(t, 0, &drive);
+    bool table = e == 0;                                 /* M1: destroy only what was initialized */
     struct update_status st; memset(&st, 0, sizeof(st));
     struct bootstat_record b; bootstat_update_get(&b);
     if (!e) e = sysvc_error(update_status(t, drive, &st));
@@ -403,7 +404,7 @@ static int update_job(struct process *p, struct security_subject *s, struct ciuk
         break;
     default: e = -EINVAL; update_say(r, "unknown action");
     }
-    if (t) { /* refresh the out fields after the action */
+    if (table) { /* refresh the out fields after the action */
         if (!sysvc_error(update_status(t, drive, &st))) {
             memcpy(r->identity, st.identity, sizeof(st.identity)); memcpy(r->base, st.base, sizeof(st.base));
             memcpy(r->target, st.target, sizeof(st.target)); memcpy(r->pending_version, st.version, sizeof(r->pending_version));

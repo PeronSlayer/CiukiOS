@@ -21,6 +21,8 @@
  * read-only parser below feeds the ACPI S5 register fallback
  * (core/power_acpi_s5.c), consulted only after the active provider.
  * SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/bootstat.h>
+#pragma weak bootstat_clean_shutdown
 #include <ciuki/abi.h>
 #include <ciuki/power.h>
 #include <ciuki/boot_info.h>
@@ -525,6 +527,9 @@ static int power_sequence(bool off)
         e = flush_storage();
         /* EBUSY before any irreversible step: the session continues intact. */
         if (e) { if (e != -EBUSY) power_progress = CIUKI_POWER_UNCERTAIN; return e; }
+        /* fx-ota L2: an orderly shutdown of an unconfirmed (held) start is
+         * not a failed start for the loader's Last Known Good count. */
+        if (bootstat_clean_shutdown) bootstat_clean_shutdown();
         power_progress = CIUKI_POWER_UNCERTAIN;
         e = power_devices_quiesce_terminal ? power_devices_quiesce_terminal() : -ENOTSUP;
         if (e) {

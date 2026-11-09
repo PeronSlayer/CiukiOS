@@ -113,8 +113,11 @@ int update_cancel(struct vfs_table *t, unsigned drive);
  * Idempotent: a power cut anywhere resumes at the next start. *applied is the
  * number of files changed this run; result 0 means PENDING is gone and the
  * caller must arm the boot status and reboot. -ENOENT: nothing pending. */
-struct update_result { uint32_t files, applied, skipped; char target[UPDATE_HEX]; char version[48]; bool kernel_changed; };
+struct update_result { uint32_t files, applied, skipped; char target[UPDATE_HEX]; char version[48]; bool kernel_changed;
+    bool rolled_back; /* H2: the failed apply restored the rollback set and cancelled the package */ };
+#define UPDATE_ABSENT_SUFFIX ".absent"  /* <rollback path>.absent: the target did not exist (M2) */
 int update_boot_apply(struct vfs_table *t, unsigned drive, struct update_result *out);
+extern uint64_t update_apply_margin_bytes; /* free bytes required beyond copies + temp (1 MiB) */
 /* Restore every file of the rollback set (reverse order), delete added files,
  * then remove the set. Idempotent. -ENOENT: no rollback set. */
 int update_boot_rollback(struct vfs_table *t, unsigned drive, struct update_result *out);

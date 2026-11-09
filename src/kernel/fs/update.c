@@ -35,6 +35,9 @@ struct work {
     struct update_entry entry;
 };
 static int err(int e) { return e >= 0 ? e : e < -FS_EUCLEAN ? -FS_EIO : e; }
+/* H2: the margin kept free beyond the rollback copies and the largest temp
+ * (1 MiB; the host harness raises it to exercise the refusal). */
+uint64_t update_apply_margin_bytes = 1u << 20;
 static int join(char out[FS_PATH_BYTES], unsigned drive, const char *a, const char *b)
 {
     size_t x = update_slen(a), y = b ? update_slen(b) : 0;
@@ -405,7 +408,7 @@ int update_stage(struct vfs_table *t, unsigned drive, const struct update_source
     if (!e) { e = update_verify_signature((const uint8_t *)w->manifest, m, w->signature, s); if (e) say(reason, "the package signature is not the CiukiOS update key's"); }
     if (!e) { e = update_manifest_parse(w->manifest, m, &w->header); if (e) say(reason, e == -FS_EACCES ? "the manifest names a file updates may not touch" : "malformed manifest"); }
     if (!e && update_payload_total(w->manifest, m, &w->header) != p) { say(reason, "payload size does not match the manifest"); e = -FS_EINVAL; }
-    if (!e && !update_same(w->header.base_identity, "any") && (!current_identity || !update_same_fold(w->header.base_identity, current_identity))) {
+    if (!e && (!current_identity || !update_same_fold(w->header.base_identity, current_identity))) {
         say(reason, "the package was built for another installed version (base identity)"); e = -FS_ESTALE_LOCAL;
     }
     size_t n = 0; char text[80];
@@ -480,13 +483,30 @@ int update_boot_apply(struct vfs_table *t, unsigned drive, struct update_result 
     bool same_set = false;
     if (!e && exists(w, w->a, 0)) {
         uint8_t have[32], want[32]; uint32_t n;
-        sha256((const uint8_t *)w->manifest, w->manifest_bytes, want);
         /* The rollback manifest is MANIFEST.CUP's exact copy: compare files. */
         if (!join(w->b, drive, UPDATE_MANIFEST, 0) && !hash_file(w, w->b, want, &n) && !hash_file(w, w->a, have, &n))
             same_set = !__builtin_memcmp(have, want, 32);
     }
+    /* H2: the room the apply still needs: every rollback copy not yet made
+     * (the current bytes of each existing target) and the largest in-flight
+     * temp, with a 1 MiB margin. Checked before anything is touched. */
+    if (!e) {
+        uint64_t need = update_apply_margin_bytes, largest = 0; struct fat_entry cur;
+        for (unsigned i = 0; !e && i < w->header.files; i++) {
+            e = update_manifest_entry(w->manifest, w->manifest_bytes, &w->header, i, &w->entry);
+            if (e) break;
+            if (w->entry.size > largest) largest = w->entry.size;
+            if (join(w->a, drive, w->entry.path, 0) || join(w->c, drive, UPDATE_ROLLBACK_DIR, w->entry.path)) continue;
+            if (exists(w, w->a, &cur) && !(cur.attr & FAT_ATTR_DIR) && !(same_set && exists(w, w->c, 0))) need += cur.size;
+        }
+        uint64_t free_bytes = 0; uint32_t cluster = 0;
+        if (!e && !vfs_free_space(w->t, drive, &free_bytes, &cluster) && free_bytes < need + largest) {
+            TRACE("apply: free=%llu need=%llu\n", (unsigned long long)free_bytes, (unsigned long long)(need + largest));
+            e = -FS_ENOSPC;
+        }
+        if (e) { (void)update_cancel(t, drive); work_free(w); return e; } /* nothing changed yet */
+    }
     if (!e && !same_set) {
-        /* purge an old set: its manifest names its files */
         e = join(w->a, drive, UPDATE_ROLLBACK_DIR, 0);
         if (!e) e = purge_tree(w, w->a, "MANIFEST.CUP");
         if (!e) e = join(w->a, drive, UPDATE_MANIFEST, 0);
@@ -497,16 +517,18 @@ int update_boot_apply(struct vfs_table *t, unsigned drive, struct update_result 
         e = update_manifest_entry(w->manifest, w->manifest_bytes, &w->header, i, &w->entry);
         if (e) break;
         e = join(w->a, drive, w->entry.path, 0);                       /* target */
+        if (!e) e = join(w->c, drive, UPDATE_ROLLBACK_DIR, w->entry.path);  /* rollback copy */
         if (e) break;
         struct fat_entry cur; bool present = exists(w, w->a, &cur) && !(cur.attr & FAT_ATTR_DIR);
-        if (w->entry.action != UPDATE_ADD && present) {
-            e = join(w->c, drive, UPDATE_ROLLBACK_DIR, w->entry.path);     /* rollback copy */
-            if (e) break;
-            if (!exists(w, w->c, 0)) {
+        size_t n = update_slen(w->c);
+        if (n + 8 > FS_PATH_BYTES) { e = -FS_ENAMETOOLONG; break; }
+        char temp[FS_PATH_BYTES]; __builtin_memcpy(temp, w->c, n); __builtin_memcpy(temp + n, UPDATE_TEMP_SUFFIX, 5);
+        char absent[FS_PATH_BYTES]; __builtin_memcpy(absent, w->c, n); __builtin_memcpy(absent + n, UPDATE_ABSENT_SUFFIX, 8);
+        /* M2: whatever the action says, an existing target is backed up and an
+         * absent one is recorded, so the rollback restores exactly what was. */
+        if (!exists(w, w->c, 0) && !exists(w, absent, 0)) {
+            if (present) {
                 /* the copy goes to <rb>.cup, then rename: a torn copy is redone */
-                size_t n = update_slen(w->c);
-                if (n + 5 > FS_PATH_BYTES) { e = -FS_ENAMETOOLONG; break; }
-                char temp[FS_PATH_BYTES]; __builtin_memcpy(temp, w->c, n); __builtin_memcpy(temp + n, UPDATE_TEMP_SUFFIX, 5);
                 (void)vfs_delete(w->t, temp);
                 e = copy_file(w, w->a, temp);
                 if (!e) e = err(vfs_rename(w->t, temp, w->c));
@@ -515,8 +537,13 @@ int update_boot_apply(struct vfs_table *t, unsigned drive, struct update_result 
                     e = copy_file(w, w->a, temp);
                     if (!e) e = err(vfs_rename(w->t, temp, w->c));
                 }
-                if (e) { TRACE("rollback copy %s -> %s error=%d\n", w->a, w->c, e); break; }
+            } else {
+                e = make_parents(w, absent);
+                int fd = e ? e : vfs_open(w->t, absent, VFS_WRITE | VFS_CREATE, VFS_DENY_ALL, 0);
+                if (!e && fd < 0) e = err(fd);
+                if (fd >= 0) { e = err(vfs_commit(w->t, fd)); int c = err(vfs_close(w->t, fd)); if (!e) e = c; }
             }
+            if (e) { TRACE("rollback record %s -> %s error=%d\n", w->a, w->c, e); break; }
         }
         if (w->entry.action == UPDATE_REMOVE) {
             int d = vfs_delete(w->t, w->a);
@@ -551,6 +578,17 @@ int update_boot_apply(struct vfs_table *t, unsigned drive, struct update_result 
     }
     if (!e) e = update_cancel(t, drive); /* PENDING first, then the staged bytes */
     work_free(w);
+    if (e) {
+        /* H2: a failure once the set exists (I/O, a torn staged file, no
+         * room) never leaves a mixed system: the set goes back and the
+         * package is cancelled; the caller reports applied=failed. A second
+         * failure inside the restore is reported as it is (rolled_back 0). */
+        struct update_result back;
+        int r = update_boot_rollback(t, drive, &back);
+        TRACE("apply failed error=%d: rollback result=%d restored=%u\n", e, r, back.applied);
+        out->rolled_back = r == 0;
+        if (r == -FS_ENOENT) (void)update_cancel(t, drive);
+    }
     return e;
 }
 int update_boot_rollback(struct vfs_table *t, unsigned drive, struct update_result *out)
@@ -576,12 +614,15 @@ int update_boot_rollback(struct vfs_table *t, unsigned drive, struct update_resu
         if (!e) e = join(w->c, drive, UPDATE_ROLLBACK_DIR, w->entry.path);
         if (e) break;
         struct fat_entry rb;
+        size_t n = update_slen(w->c);
+        if (n + 8 > FS_PATH_BYTES) { e = -FS_ENAMETOOLONG; break; }
+        char absent[FS_PATH_BYTES]; __builtin_memcpy(absent, w->c, n); __builtin_memcpy(absent + n, UPDATE_ABSENT_SUFFIX, 8);
         if (exists(w, w->c, &rb) && !(rb.attr & FAT_ATTR_DIR)) {
-            uint8_t d[32]; uint32_t n;
-            if (!hash_file(w, w->c, d, &n) && file_matches(w, w->a, n, d)) { out->skipped++; continue; }
+            uint8_t d[32]; uint32_t size;
+            if (!hash_file(w, w->c, d, &size) && file_matches(w, w->a, size, d)) { out->skipped++; continue; }
             e = install_file(w, w->a, w->c, 0);
             if (!e) { out->applied++; if (update_same_fold(w->entry.path, "/System/VMM.ELF")) out->kernel_changed = true; }
-        } else if (w->entry.action == UPDATE_ADD) {
+        } else if (exists(w, absent, 0)) {   /* M2: the target did not exist before the update */
             int d = vfs_delete(w->t, w->a);
             if (d && d != -FS_ENOENT) e = err(d); else out->applied++;
         } else out->skipped++; /* never backed up: the apply had not reached it */

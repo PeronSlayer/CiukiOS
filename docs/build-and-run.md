@@ -253,7 +253,7 @@ and serve `build/f0/update/` on the LAN when a CiukiOS fetches by URL:
 python3 scripts/make_update.py build --base legacy/local/deploy/installed-manifest.json \
     --image build/f0/ciukios.img              # -> build/f0/update/<version>-<identity8>.cup
 python3 scripts/make_update.py inspect build/f0/update/<file>.cup
-python3 scripts/make_update.py serve --port 8080
+python3 scripts/make_update.py serve --port 8080     # binds the LAN interface; LAN clients only
 ```
 
 On CiukiOS (administrators): `ciuki-update stage <package.cup>` verifies the

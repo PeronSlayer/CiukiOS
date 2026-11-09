@@ -9,7 +9,7 @@
 static const char *const forbidden[] = {
     UPDATE_DIR, UPDATE_ROLLBACK_DIR, "/System/Security", "/System/Registry", "/System/Logs",
     "/System/Settings", "/System/SysBckup", "/System/PAGEFILE.SWP", "/Windows/Profiles", "/Documents",
-    "/System/Drivers", "/System/Services", "/System/DOSBOOT.CFG", "/BOOT.CFG", "/CIUKILDR" };
+    "/System/Drivers", "/System/DOSBOOT.CFG", "/System/BOOT.CFG" };
 
 /* ---- text helpers (freestanding) ---- */
 size_t update_slen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
@@ -78,9 +78,20 @@ bool update_path_allowed(const char *path)
     for (size_t i = 0; i < n; i++) {
         unsigned char c = (unsigned char)path[i];
         if (c < 32 || c > 126 || c == '\\' || c == '*' || c == '?' || c == ':' || c == '"' || c == '<' || c == '>' || c == '|') return false;
-        if (path[i] == '/' && (path[i + 1] == '/' || (path[i + 1] == '.' && (path[i + 2] == '/' || !path[i + 2] ||
-            (path[i + 2] == '.' && (path[i + 3] == '/' || !path[i + 3])))))) return false;
+        /* per component: "~" is the FAT alias marker (VMM~1.ELF names the
+         * same file as a longer name), a trailing dot or space is dropped by
+         * FAT lookups; both would slip past the prefix rules below */
+        if (c == '~') return false;
+        if (path[i] == '/') {
+            size_t j = i + 1; while (j < n && path[j] != '/') j++;
+            size_t len = j - i - 1;
+            if (!len) return false;                                     /* "//" or a trailing "/" */
+            if (path[i + 1] == '.' && (len == 1 || (len == 2 && path[i + 2] == '.'))) return false;
+            if (path[j - 1] == '.' || path[j - 1] == ' ' || path[i + 1] == ' ') return false;
+        }
     }
+    /* a root-level file is never a system file (the loader lives in sectors) */
+    { size_t k = 1; while (k < n && path[k] != '/') k++; if (k == n) return false; }
     /* <path>.cup is this module's own temporary name. */
     if (n > 4 && update_same_fold(path + n - 4, UPDATE_TEMP_SUFFIX)) return false;
     for (unsigned i = 0; i < sizeof(forbidden) / sizeof(*forbidden); i++) if (starts_fold(path, forbidden[i])) return false;
@@ -102,8 +113,9 @@ static int header_line(struct update_header *h, const char *s, size_t n)
         return update_same(h->base_image, "unknown") || update_hex_text(h->base_image, 64) ? 0 : -FS_EINVAL;
     }
     if (k == 13 && !__builtin_memcmp(s, "base_identity", 13)) {
+        /* L3: a package always names the installed version it was built for. */
         if (!copy_field(h->base_identity, sizeof(h->base_identity), val, v)) return -FS_EINVAL;
-        return update_same(h->base_identity, "any") || update_hex_text(h->base_identity, 64) ? 0 : -FS_EINVAL;
+        return update_hex_text(h->base_identity, 64) ? 0 : -FS_EINVAL;
     }
     if (k == 15 && !__builtin_memcmp(s, "target_identity", 15)) {
         if (!copy_field(h->target_identity, sizeof(h->target_identity), val, v)) return -FS_EINVAL;
@@ -231,9 +243,7 @@ bool update_trial_parse(const char *text, size_t n, struct update_trial *out)
         }
         else if (k == 21 && !__builtin_memcmp(s, "fatal_restart_seconds", 21)) { if (!parse_u32(val, v, &x) || x > 3600) return false; out->fatal_restart_seconds = (uint16_t)x; }
         else if (k == 21 && !__builtin_memcmp(s, "boot_watchdog_seconds", 21)) { if (!parse_u32(val, v, &x) || x > 3600 || (x && x < 60)) return false; out->boot_watchdog_seconds = (uint16_t)x; }
-        else { /* another lane's key (netlog_*, ssh_*): must still be key=value text */
-            for (size_t i = 0; i < len; i++) if ((unsigned char)s[i] < 32 || (unsigned char)s[i] > 126) return false;
-        }
+        else return false; /* lead decision: netlog keeps its own netlog.cfg; no foreign keys here */
         at = end + 1;
     }
     return true;

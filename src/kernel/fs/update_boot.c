@@ -17,12 +17,17 @@
 #include "vfs.h"
 
 extern struct ciuki_boot_info g_boot;
+/* fx-ota netlog lane (wt/beta-img34, ciuki/netlog.h): the streamed records
+ * reach the collector before the apply boot restarts. Weak: this worktree
+ * has no netlog; the integrated tree binds it. */
+extern int netlog_flush(uint32_t timeout_ms) __attribute__((weak));
+#define UPDATE_NETLOG_FLUSH_MS 1000u /* NETLOG_FLUSH_MS */
 /* fatal.c (trial configuration): restart this many seconds after a fatal
  * screen instead of waiting for a key; 0 keeps the Windows 98 behaviour. */
 uint32_t fatal_restart_seconds;
 
 static struct update_trial trial;
-static bool trial_loaded;
+static bool trial_loaded, watchdog_hold; /* M5: no watchdog while applying or restoring */
 static char identity[UPDATE_HEX] = "none", base[UPDATE_HEX] = "unknown";
 static char applied[72] = "none", rollback[40] = "none";
 
@@ -61,14 +66,24 @@ static bool wait_writable(struct storage *s)
 static void leave(struct vfs_table *t) { vfs_table_destroy(t); fs_contig_free(t, sizeof(*t)); }
 static void record(void)
 {
-    klog("[update] identity=%s base=%s applied=%s rollback=%s", identity, base, applied, rollback);
+    /* One log record (<= 254 bytes): identity and base in full, the applied
+     * target by its first 16 hex digits (the apply record names it in full). */
+    char short_applied[20]; copy(short_applied, sizeof(short_applied), applied);
+    if (update_slen(applied) > 19) { __builtin_memcpy(short_applied, applied, 16); short_applied[16] = 0; }
+    klog("[update] identity=%s base=%s applied=%s rollback=%s", identity, base, short_applied, rollback);
 }
 void update_boot_service(void)
 {
     struct storage *s = storage_get();
-    if (!s || !s->ready || s->stopped || s->setup_mode) return;
-    if (g_boot.flags & CBI_F_TEST_REQUEST) return; /* probes own their disk evidence */
-    if ((g_boot.flags & (CBI_F_SAFE_MODE | CBI_F_SAFE_STORAGE)) == CBI_F_SAFE_MODE) return; /* no disks */
+    /* L1: a probe, Setup or Safe mode without disks cannot touch the volume
+     * or the boot status; a FALLBACK request (byte 4 bit 7) then stays, and
+     * the next ordinary start restores the set; logged for the evidence. */
+    if (!s || !s->ready || s->stopped || s->setup_mode || (g_boot.flags & CBI_F_TEST_REQUEST) ||
+        (g_boot.flags & (CBI_F_SAFE_MODE | CBI_F_SAFE_STORAGE)) == CBI_F_SAFE_MODE) {
+        struct bootstat_record r; bootstat_update_get(&r);
+        klog("[update] skipped (probe, Setup or no disks) update_state=%u pending=unknown", r.update_state);
+        return;
+    }
     struct vfs_table *tp = s->vfs.volumes[2] ? fs_contig_alloc(sizeof(*tp)) : 0;
     if (!tp || vfs_table_init(&s->vfs, tp, 2)) { if (tp) fs_contig_free(tp, sizeof(*tp)); record(); return; }
     struct vfs_table *t = tp; /* every exit below runs leave() */
@@ -84,7 +99,9 @@ void update_boot_service(void)
     struct update_result out;
     if (r.update_state == BOOTSTAT_UPDATE_FALLBACK) {
         if (!wait_writable(s)) { copy(rollback, sizeof(rollback), "deferred-readonly"); record(); leave(t); return; }
+        watchdog_hold = true;
         e = update_boot_rollback(t, 2, &out);
+        watchdog_hold = false;
         klog("[update] rollback result=%d files=%u restored=%u skipped=%u version=%s", e, out.files, out.applied, out.skipped, out.version);
         if (!e || e == -FS_ENOENT) {
             (void)bootstat_update_settle(false);
@@ -97,16 +114,24 @@ void update_boot_service(void)
     }
     if (st.pending) {
         if (!wait_writable(s)) { copy(applied, sizeof(applied), "deferred-readonly"); record(); leave(t); return; }
-        /* Arm first: a start that dies inside the apply already counts
-         * toward the fallback (the loader loads the rollback kernel). */
-        int armed = bootstat_update_arm(trial.fallback_boots, true);
+        /* H1: arm first with this start still "in progress": a death inside
+         * the apply is counted by the loader, which loads the rollback kernel
+         * at the limit; that kernel restores the set (FALLBACK) and cancels. */
+        int armed = bootstat_update_arm(trial.fallback_boots, true, false);
         if (armed) klog("[update] boot status unavailable error=%d: no automatic fallback for this update", armed);
+        watchdog_hold = true;
         e = update_boot_apply(t, 2, &out);
-        klog("[update] apply result=%d files=%u changed=%u skipped=%u kernel=%u version=%s target=%s",
-                       e, out.files, out.applied, out.skipped, out.kernel_changed, out.version, out.target);
+        watchdog_hold = false;
+        klog("[update] apply result=%d files=%u changed=%u skipped=%u kernel=%u rolled_back=%u version=%s target=%s",
+             e, out.files, out.applied, out.skipped, out.kernel_changed, out.rolled_back, out.version, out.target);
         if (e) {
+            /* H2: update_boot_apply restored the set and cancelled the package
+             * (rolled_back), or there was nothing to apply; either way this
+             * start continues on a consistent file set, unarmed. */
             copy(applied, sizeof(applied), e == -FS_ENOENT ? "none" : "failed");
-            if (e != -FS_ENOENT) (void)bootstat_update_settle(st.rollback_set);
+            copy(rollback, sizeof(rollback), e == -FS_ENOENT ? rollback : out.rolled_back ? "restored" : "failed");
+            (void)bootstat_update_settle(false);
+            (void)update_identity(t, 2, identity);
             record();
             leave(t);
             return;
@@ -118,10 +143,11 @@ void update_boot_service(void)
         record();
         leave(t);
         /* The new files are on disk, the old kernel is in memory: restart
-         * (the arm above set this start complete, fails 0). */
-        (void)bootstat_update_arm(trial.fallback_boots, true);
+         * (this arm completes the apply boot: not a failure of the new version). */
+        (void)bootstat_update_arm(trial.fallback_boots, true, true);
         int sync = storage_sync();
         klog("[update] restarting after apply sync=%d", sync);
+        if (netlog_flush) (void)netlog_flush(UPDATE_NETLOG_FLUSH_MS);
         kernel_reboot();
     }
     /* update_confirm=manual: the start completes only when ciuki-update
@@ -136,8 +162,12 @@ void update_boot_service(void)
  * the failure toward the automatic fallback. */
 void update_watchdog_poll(void)
 {
-    if (!trial.trial || !trial.boot_watchdog_seconds || bootstat_presented_frame()) return;
-    if (g_boot.flags & (CBI_F_TEST_REQUEST | CBI_F_SELF_TEST | CBI_F_HW_CHECK)) return;
+    if (!trial.trial || !trial.boot_watchdog_seconds || bootstat_presented_frame() || watchdog_hold) return;
+    /* M5: interactive or long-running starts are exempt: probes, self-test,
+     * hardware check, Safe mode, command prompt, step-by-step, a shown menu
+     * and a start that runs ScanDisk first. */
+    if (g_boot.flags & (CBI_F_TEST_REQUEST | CBI_F_SELF_TEST | CBI_F_HW_CHECK | CBI_F_SAFE_MODE | CBI_F_CMD_ONLY |
+                        CBI_F_STEP | CBI_F_MENU_SHOWN | CBI_F_SCANDISK)) return;
     if (fs_now_ms() > trial.boot_watchdog_seconds * 1000u)
         panic("boot watchdog: no desktop frame within %u s (trial.cfg boot_watchdog_seconds)", trial.boot_watchdog_seconds);
 }

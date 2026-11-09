@@ -305,7 +305,22 @@ bootstat_read:
     jz .state
     or byte [B(flags)+1], CBI_F_BOOT_FAILED >> 8
     test al, al
-    jnz .update
+    jnz .restarts
+    mov byte [startup_auto], 1
+    jmp .update
+.restarts:
+    ; trial: bits 1-3 count consecutive failed starts; at the cap (5) the
+    ; Startup menu opens again instead of restarting forever.
+    mov al, ah
+    and al, 0x0e
+    cmp al, 0x0e
+    je .capped
+    add ah, 2
+    mov al, ah
+    and al, 0x0e
+.capped:
+    cmp al, 10
+    jb .update
     mov byte [startup_auto], 1
 .update:
     cmp byte [sector+60], 1

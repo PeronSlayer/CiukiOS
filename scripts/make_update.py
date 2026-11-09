@@ -50,7 +50,7 @@ HEADER = struct.Struct("<4sIII")
 INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons/", "/system/assets/",
            "/system/hwids/", "/system/rescue/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
            "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe",
-           "/windows/dialer.exe", "/system/dos/", "/system/web/", "/system/build.txt", "/system/sfc.lst")
+           "/windows/dialer.exe", "/system/services/", "/system/dos/", "/system/web/", "/system/build.txt", "/system/sfc.lst")
 IDENTITY_LAST = ("/system/build.txt", "/system/sfc.lst")   # the identity switches last
 PATH_MAX = 159
 HEX = re.compile(r"^[0-9a-f]{64}$")
@@ -99,7 +99,11 @@ def keygen(args):
     if key.exists() and not args.force:
         raise SystemExit(f"make_update: {key} exists; --force replaces it (every image must then carry the new public key)")
     key.parent.mkdir(parents=True, exist_ok=True)
-    run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(key)])
+    previous = os.umask(0o077)   # L3: the private key is never readable by others, not even briefly
+    try:
+        run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(key)])
+    finally:
+        os.umask(previous)
     os.chmod(key, 0o600)
     write_public(key)
     print(f"private key {key} (untracked)\npublic key {PUBLIC_PEM} and {PUBLIC_HEADER}")
@@ -289,12 +293,47 @@ def inspect(args):
     return 0 if ok else 1
 
 
+def lan_address() -> str:
+    """The address of the interface that reaches the LAN (a UDP socket's own
+    address toward a private destination; nothing is sent)."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.168.255.254", 9))
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+def private_address(host: str) -> bool:
+    """RFC 1918 and link-local/loopback clients only (the LAN)."""
+    import ipaddress
+    try:
+        a = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return a.is_private or a.is_loopback or a.is_link_local
+
+
+class LanHandler(http.server.SimpleHTTPRequestHandler):
+    def handle_one_request(self):
+        if not private_address(self.client_address[0]):
+            self.close_connection = True
+            return
+        super().handle_one_request()
+
+
 def serve(args):
     directory = Path(args.dir)
     directory.mkdir(parents=True, exist_ok=True)
-    handler = lambda *a, **k: http.server.SimpleHTTPRequestHandler(*a, directory=str(directory), **k)  # noqa: E731
-    with http.server.ThreadingHTTPServer((args.bind, args.port), handler) as server:
-        print(f"serving {directory} on http://{args.bind}:{args.port}/ (LAN only; Ctrl+C stops)", flush=True)
+    bind = args.bind or lan_address()
+    if not private_address(bind):
+        raise SystemExit(f"make_update: refusing to bind {bind}: not a LAN address (pass --bind)")
+    handler = lambda *a, **k: LanHandler(*a, directory=str(directory), **k)  # noqa: E731
+    with http.server.ThreadingHTTPServer((bind, args.port), handler) as server:
+        print(f"serving {directory} on http://{bind}:{args.port}/ (LAN clients only; Ctrl+C stops)", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -321,7 +360,7 @@ def main(argv=None):
     i.add_argument("--pub", default=str(PUBLIC_PEM))
     s = sub.add_parser("serve")
     s.add_argument("--dir", default=str(ROOT / "build/f0/update"))
-    s.add_argument("--bind", default="0.0.0.0")
+    s.add_argument("--bind", help="LAN address to listen on (default: the interface toward the LAN)")
     s.add_argument("--port", type=int, default=8080)
     args = parser.parse_args(argv)
     if args.command == "keygen":

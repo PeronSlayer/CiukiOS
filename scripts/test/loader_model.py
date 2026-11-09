@@ -566,6 +566,7 @@ UPF_TRIAL, UPF_ROLLBACK_SET = 1, 2
 # Byte 4, the loader's (outside the CRC): bit 0 in progress, bits 4-6 failed
 # starts of an ARMED version, bit 7 the rollback set is wanted.
 STATE_PROGRESS, STATE_FAILS_SHIFT, STATE_FAILS_MASK, STATE_FALLBACK = 1, 4, 0x70, 0x80
+STATE_RESTART_SHIFT, STATE_RESTART_MASK, TRIAL_RESTART_CAP = 1, 0x0e, 5   # fx-ota M5
 STARTUP_PREVIOUS = '  0. Previous CiukiOS version'
 
 
@@ -580,8 +581,9 @@ def bootstat_loader_flags(sector, test_request=False):
         return 0, False, False
     flags = ((sector[6] | sector[7]) & 0x7f) << CBI_F_SKIP_SHIFT
     trial = bool(sector[BOOTSTAT_UPDATE_FLAGS] & UPF_TRIAL)
-    failed = bool(sector[4] & STATE_PROGRESS)   # bits 4-7 are the update agent's
-    auto = (failed and not trial) or bool(sector[9] & 4)
+    failed = bool(sector[4] & STATE_PROGRESS)   # bits 1-7 are the update agent's
+    capped = failed and trial and ((bootstat_loader_state(sector) & STATE_RESTART_MASK) >> STATE_RESTART_SHIFT) >= TRIAL_RESTART_CAP
+    auto = (failed and not trial) or capped or bool(sector[9] & 4)
     flags |= CBI_F_BOOT_FAILED if failed else 0
     flags |= CBI_F_SCANDISK if sector[9] & 1 else 0
     flags |= CBI_F_SCANDISK_THOROUGH if sector[9] & 2 else 0
@@ -594,11 +596,14 @@ def bootstat_loader_state(sector, fallback_key=False):
     (saturating at 7); at the limit, or after the menu's 0, bit 7 asks the
     kernel for the rollback set. Bit 0 marks this start in progress."""
     s = sector[4]
-    if (s & STATE_PROGRESS) and sector[BOOTSTAT_UPDATE_STATE] == UPDATE_ARMED:
-        if (s & STATE_FAILS_MASK) != STATE_FAILS_MASK:
-            s += 1 << STATE_FAILS_SHIFT
-        if ((s & STATE_FAILS_MASK) >> STATE_FAILS_SHIFT) >= sector[BOOTSTAT_UPDATE_LIMIT]:
-            s |= STATE_FALLBACK
+    if s & STATE_PROGRESS:
+        if sector[BOOTSTAT_UPDATE_STATE] == UPDATE_ARMED:
+            if (s & STATE_FAILS_MASK) != STATE_FAILS_MASK:
+                s += 1 << STATE_FAILS_SHIFT
+            if ((s & STATE_FAILS_MASK) >> STATE_FAILS_SHIFT) >= sector[BOOTSTAT_UPDATE_LIMIT]:
+                s |= STATE_FALLBACK
+        if (sector[BOOTSTAT_UPDATE_FLAGS] & UPF_TRIAL) and (s & STATE_RESTART_MASK) != STATE_RESTART_MASK:
+            s += 1 << STATE_RESTART_SHIFT   # M5: the trial restart count
     if fallback_key or sector[BOOTSTAT_UPDATE_STATE] == UPDATE_FALLBACK:
         s |= STATE_FALLBACK   # the kernel's own request is echoed, harmlessly
     return s | STATE_PROGRESS

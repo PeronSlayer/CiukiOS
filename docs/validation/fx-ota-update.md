@@ -84,3 +84,33 @@ Changed: `src/boot/ciukldr.asm` (BSS move), `src/boot/ciukldr/startup.inc`,
 Untracked, never committed: `legacy/local/update-key/update-private.pem` (and
 `update-public.pem`) generated in this worktree's `legacy/local/`; the lead
 copies them to the main clone's `legacy/local/update-key/`.
+
+## Review round 1 (lead's independent review of 9b30b6dc3) — fixes, 2026-11-09
+
+| Point | Fix | Regression (fails on 9b30b6dc3) |
+| --- | --- | --- |
+| H1 pre-apply arm cleared the progress bit: a death inside the apply was never counted | `bootstat_update_arm(limit, set, complete)`: `complete=false` before the apply keeps state 1; only the post-apply arm completes (state 0, generation+1) | `bootstat_test.c`: arm(false) → boot → fails 1 → arm(false) → two deaths → FALLBACK |
+| H2 mid-apply failure left PENDING and a mixed file set | `update_boot_apply` restores the set and cancels on any failure after the manifest copy (`rolled_back`); free-space check (rollback copies + largest temp + 1 MiB) before anything is touched; `update_boot.c` settles and logs `applied=failed rollback=restored/failed` | `test_update_apply.c`: torn staged desktop → `EILSEQ`, `rolled_back`, no PENDING, old files intact; volume filled → `ENOSPC`, nothing touched |
+| M1 uninitialised table destroyed | `table` flag in `update_job` | compile/inspection |
+| M2 `add` over an existing file lost it; absent `replace` survived rollback | back up whenever the target exists; `ROLLBACK\<path>.absent` marker; rollback deletes marked targets | `test_update_apply.c absent_and_preexisting` |
+| M3 forbidden list and component bypasses | `/System/BOOT.CFG` added, dead entries removed, `~` refused, trailing dot/space and leading space refused per component, root-level files refused | `update_test.c` paths (9 new refusals) |
+| M4 `/System/Services` outside the identity | added to `SFC_INCLUDE` (baseline + identity) and to `make_update.py INCLUDE`; no longer forbidden in the kernel | `update_test.c` (`/System/Services` allowed), package test |
+| M5 no restart cap in trial | byte 4 bits 1-3 count failed trial starts (loader); at 5 the Startup menu opens; cleared on completion; watchdog suspended during apply/rollback and exempt for probe/self-test/hw-check/safe/cmd-only/step/menu/ScanDisk starts | `test_startup_menu.py` (six failed starts), `bootstat_test.c` codec |
+| L1 early return with FALLBACK set | cannot be cleared there (no volume/boot status); logged `[update] skipped ...`; the next ordinary start restores; documented | — |
+| L2 clean shutdowns counted under manual confirm | `bootstat_clean_shutdown()` from `power.c` after the storage flush: a presented, held start ends with state 0 (still ARMED) | `bootstat_test.c` |
+| L3 serve/keygen/`any` | `serve` binds the LAN interface, refuses non-private clients; `keygen` under `umask 077`; `base_identity=any` refused by the kernel and never emitted | `update_test.c` |
+| log line length | `applied=` shortened to the first 16 hex digits (full target in `apply result=`) | — |
+| `trial.cfg` foreign keys | refused (netlog keeps `netlog.cfg`) | `update_test.c` |
+
+Loader after the fixes: 4,455 free bytes. Host results after the fixes (all
+`nice -n 19`, the harness detached with `setsid nohup`, waited on its PID):
+`test_update_apply.c` PASS with staging 143 / apply 381 / rollback 211 device
+events each cut once, the H2 (torn stage → rollback + cancel, no room → refused
+untouched) and M2 scenarios, 240,905 checks; `bootstat_test.c` 0 failures;
+`test_startup_menu.py` 30 OK, `test_boot_modes.py` 19 OK, `test_hwprofiles_boot`,
+`test_loader_menu`, `test_splash_progress`, `test_selftest`, `test_hardware_check`,
+`loader_stub/test_static`, `test_update_package.py` (3), `test_sysrecovery.py`
+OK; ABI layout PASS 4,032 / devctl 106; security `test_runner_contract` 22 OK;
+`fatal_test` PASS; kernel-flag compile of every touched file clean;
+`make_update.py` LAN helpers (bind 192.168.x, public refused). The apply reboot
+path calls `netlog_flush(NETLOG_FLUSH_MS)` (weak) before `kernel_reboot()`.

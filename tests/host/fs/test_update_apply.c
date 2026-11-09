@@ -188,11 +188,25 @@ static void stage_apply_rollback(void)
     CHECK(present("C:/System/Update/PENDING") && present("C:/System/Update/Stage/F0000000.BIN") && present("C:/System/Update/Stage/F0000004.BIN"));
     CHECK(!present("C:/System/Update/Stage/F0000003.BIN"));   /* the remove entry has no bytes */
     check_old(true);
-    /* a torn staged file is rejected at apply time, never installed */
-    write_file("C:/System/Update/Stage/F0000000.BIN", old_kernel, 100);
-    CHECK(update_boot_apply(&table, 2, &out) == -FS_EILSEQ);
-    CHECK(present("C:/System/Update/PENDING") && file_is("C:/System/VMM.ELF", old_kernel, sizeof(old_kernel)));
-    OK(update_cancel(&table, 2)); OK(update_stage(&table, 2, &p, old_identity, false, reason));
+    /* H2: a torn staged file fails the apply, which restores the set and
+     * cancels the package: nothing pending, the old files intact, no set. */
+    write_file("C:/System/Update/Stage/F0000001.BIN", old_desktop, 100);   /* the kernel went in, the desktop fails */
+    CHECK(update_boot_apply(&table, 2, &out) == -FS_EILSEQ && out.rolled_back);
+    CHECK(!present("C:/System/Update/PENDING") && !present("C:/System/Update/Stage"));
+    check_old(true);
+    OK(update_stage(&table, 2, &p, old_identity, false, reason));
+    /* H2: no room for the rollback copies and the temp: refused before anything
+     * changes (the fake media's undo log cannot hold a filled volume, so the
+     * required margin is raised past the free space instead). */
+    {
+        uint64_t free_bytes = 0; uint32_t cluster = 0; OK(vfs_free_space(&table, 2, &free_bytes, &cluster));
+        update_apply_margin_bytes = free_bytes + 1;
+        CHECK(update_boot_apply(&table, 2, &out) == -FS_ENOSPC && !out.rolled_back);
+        update_apply_margin_bytes = 1u << 20;
+        CHECK(!present("C:/System/Update/PENDING") && !present("C:/System/Rollback"));
+        check_old(true);
+        OK(update_stage(&table, 2, &p, old_identity, false, reason));
+    }
     /* the apply */
     OK(update_boot_apply(&table, 2, &out));
     CHECK(out.files == 5 && out.applied == 5 && out.skipped == 0 && out.kernel_changed && !strcmp(out.target, new_identity));
@@ -206,7 +220,33 @@ static void stage_apply_rollback(void)
     check_old(true);
     CHECK(update_boot_rollback(&table, 2, &out) == -FS_ENOENT);
     stop(s, true); scans_clean(); reset();
-    puts("PASS fx-ota update: refusals (armed, base identity, signature), staging layout, torn stage rejected, apply, rollback");
+    puts("PASS fx-ota update: refusals (armed, base identity, signature), staging layout, torn stage rolls back and cancels, no room refused, apply, rollback");
+}
+/* M2: an `add` whose target already exists is backed up and comes back; a
+ * `replace` whose target is absent is recorded absent and removed again. */
+static void absent_and_preexisting(void)
+{
+    struct storage *s = start(); OK(storage_enable_write(s, 2));
+    install_old();
+    static uint8_t pre[400]; fill(pre, sizeof(pre), 'P');
+    write_file("C:/Programs/newtool", pre, sizeof(pre));              /* `add` over an existing file */
+    OK(vfs_delete(&table, "C:/Programs/desktop"));                     /* `replace` of an absent file */
+    char reason[96]; struct update_source p = src(); struct update_result out;
+    OK(update_stage(&table, 2, &p, old_identity, false, reason));
+    OK(update_boot_apply(&table, 2, &out));
+    CHECK(file_is("C:/Programs/newtool", new_tool, sizeof(new_tool)) && file_is("C:/Programs/desktop", new_desktop, sizeof(new_desktop)));
+    CHECK(file_is("C:/System/Rollback/Programs/newtool", pre, sizeof(pre)));
+    CHECK(present("C:/System/Rollback/Programs/desktop.absent") && !present("C:/System/Rollback/Programs/desktop"));
+    OK(update_boot_rollback(&table, 2, &out));
+    CHECK(file_is("C:/Programs/newtool", pre, sizeof(pre)));
+    CHECK(!present("C:/Programs/desktop"));
+    CHECK(!present("C:/System/Rollback"));
+    /* leave the harness baseline */
+    const char *paths[] = { "C:/System/VMM.ELF", "C:/Programs/newtool", "C:/Programs/oldtool", "C:/System/SFC.LST", "C:/System/Update/APPLIED.TXT" };
+    for (unsigned i = 0; i < sizeof(paths) / sizeof(*paths); i++) { int e = vfs_delete(&table, paths[i]); CHECK(!e || e == -FS_ENOENT); }
+    (void)vfs_rmdir(&table, "C:/System/Update"); (void)vfs_rmdir(&table, "C:/Programs");
+    stop(s, true); scans_clean(); reset();
+    puts("PASS fx-ota M2: pre-existing add target restored, absent replace target removed on rollback");
 }
 /* ---- cuts ---- */
 static unsigned count_events(int (*work)(void))
@@ -306,10 +346,12 @@ static void cuts(void)
 int main(int argc, char **argv)
 {
     CHECK(argc == 4);
+    setvbuf(stdout, NULL, _IOLBF, 0); /* progress reaches a log file as it happens */
     for (unsigned i = 0; i < 3; i++) OK(fake_open(&media[i], argv[i + 1]));
     baseline();
     fixture();
     stage_apply_rollback();
+    absent_and_preexisting();
     cuts();
     for (unsigned i = 0; i < 3; i++) fake_close(&media[i]);
     printf("fx-ota update apply: %u checks\n", checks);

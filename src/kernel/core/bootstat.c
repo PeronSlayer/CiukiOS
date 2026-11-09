@@ -241,20 +241,34 @@ void bootstat_update_get(struct bootstat_record *out)
     *out = rec;
     fs_lock_drop(&guard);
 }
-int bootstat_update_arm(uint8_t limit, bool rollback_set)
+int bootstat_update_arm(uint8_t limit, bool rollback_set, bool complete)
 {
     if (!bound) return -FS_ENOENT;
     fs_lock_take(&guard);
-    rec.state = 0; rec.active = 0;
     rec.update_state = BOOTSTAT_UPDATE_ARMED; rec.update_fails = 0;
     rec.update_limit = limit ? limit : BOOTSTAT_UPDATE_DEFAULT_LIMIT;
-    if (rec.update_generation != UINT32_MAX) rec.update_generation++;
+    if (limit > BOOTSTAT_UPDATE_LIMIT_MAX) rec.update_limit = BOOTSTAT_UPDATE_LIMIT_MAX;
     if (rollback_set) rec.update_flags |= BOOTSTAT_UPF_ROLLBACK_SET; else rec.update_flags &= (uint8_t)~BOOTSTAT_UPF_ROLLBACK_SET;
-    completed = true; /* this start is accounted for; the reboot follows */
+    if (complete) {
+        /* the apply boot ends here (the reboot follows): not a failure of
+         * the new version, and not a restart to count */
+        rec.state = 0; rec.active = 0; rec.auto_restarts = 0;
+        if (rec.update_generation != UINT32_MAX) rec.update_generation++;
+        completed = true;
+    } else rec.state = 1; /* H1: a death inside the apply is a counted failure */
     fs_lock_drop(&guard);
     int e = store();
-    if (klog) klog("[update] armed limit=%u generation=%u result=%d", rec.update_limit, rec.update_generation, e);
+    if (klog) klog("[update] armed limit=%u generation=%u complete=%u result=%d", rec.update_limit, rec.update_generation, complete, e);
     return e;
+}
+void bootstat_clean_shutdown(void)
+{
+    if (!bound) return;
+    fs_lock_take(&guard);
+    bool due = !completed && hold && presented;
+    if (due) { rec.state = 0; rec.active = 0; rec.auto_restarts = 0; dirty = false; }
+    fs_lock_drop(&guard);
+    if (due) { int e = store(); if (klog) klog("[update] clean shutdown of an unconfirmed start result=%d", e); }
 }
 int bootstat_update_settle(bool rollback_set)
 {
