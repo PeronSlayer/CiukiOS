@@ -19,7 +19,7 @@ static const char good[] =
     "base_identity=89abcdef89abcdef89abcdef89abcdef89abcdef89abcdef89abcdef89abcdef\n"
     "target_identity=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
     "file replace 4951488 44ead247f86cba73547fb56ee248efc7982e946a95489ee0073b1d3597396afa /System/VMM.ELF\n"
-    "file add 10 0000000000000000000000000000000000000000000000000000000000000001 /Programs/ciuki-update\n"
+    "file add 10 0000000000000000000000000000000000000000000000000000000000000001 /WINDOWS/COMMAND/ciuki-update\n"
     "file remove 0 - /Programs/oldtool\n"
     "file replace 318 0000000000000000000000000000000000000000000000000000000000000002 /System/SFC.LST\n";
 

@@ -1,4 +1,4 @@
-/* fx-ota: /Programs/ciuki-update, the CiukiOS Update command (administrators;
+/* fx-ota: /WINDOWS/COMMAND/ciuki-update, the CiukiOS Update command (administrators;
  * docs/design/ciukios-update.md 7). Plain argv program for a shell, the SSH
  * session's `ciuki-update <package>` and scripts/ciuki_deploy.py; records go
  * to the console (the kernel copies them to the serial line and the boot log

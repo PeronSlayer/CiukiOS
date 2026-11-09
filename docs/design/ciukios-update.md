@@ -591,7 +591,7 @@ a completed start clears the count.
 
 ## 7. User-space interface
 
-- **`/Programs/ciuki-update`** (`apps/update/update_main.c`, console only):
+- **`/WINDOWS/COMMAND/ciuki-update`** (`apps/update/update_main.c`, console only):
   `status` (default), `stage <package.cup>` or `<package.cup>`, `confirm`,
   `cancel`, `rollback`, `trial on [key=value ...]`, `trial off`. Output is
   `key=value` lines and `result=<0|-errno> [error=...]`; exit 0 success, 1
@@ -629,7 +629,7 @@ a completed start clears the count.
 
 | Who | What | Where |
 | --- | --- | --- |
-| SSH lane (Dropbear) | runs `/Programs/ciuki-update stage <path>` with administrator authority after an scp into a folder the session may write (default `/Documents/Updates/`); provides the reboot command (`ciuki_deploy.py --reboot-command`, default `ciuki-reboot`) and `ciuki-logs`; installs the lead key in the trial configuration | section 7, `scripts/ciuki_deploy.py` |
+| SSH lane (Dropbear) | runs `/WINDOWS/COMMAND/ciuki-update stage <path>` with administrator authority after an scp into a folder the session may write (default `/Documents/Updates/`); provides the reboot command (`ciuki_deploy.py --reboot-command`, default `ciuki-reboot`) and `ciuki-logs`; installs the lead key in the trial configuration | section 7, `scripts/ciuki_deploy.py` |
 | SSH lane | may hold the Last Known Good decision: with `update_confirm=manual` the start completes only on `ciuki-update confirm`; a liveness watchdog of its own may call `panic()` so the fatal restart and the loader's count run | section 5, 6.1 |
 | netlog lane | independent; keeps its own `netlog.cfg` (lead decision: `trial.cfg` accepts only the keys of 6.1); the `[update] identity=...` record is one of the streamed lines; `ciuki_deploy.py` copies the netlog files under `legacy/local/physical/<identity>/net/` written since the deployment started | section 2, 8 |
 | Image build | `build/f0/update/` holds packages; `config/update-public-key.pem` and `ciuki/update_key.h` must agree (`test_update_package.py`) | section 3.2 |
@@ -909,7 +909,7 @@ Built-ins: `help`, `whoami`, `ciuki-status` (build id, installed identity =
 SHA-256 of `SFC.LST`, base image from `/System/Update/BASE.TXT`, `BUILD.TXT`
 lines, uptime, boot options, network), `ciuki-logs [list|boot|boot1|boot2|ssh|name]`,
 `dir`, `type` (text files, not protected paths), `exit`, `ciuki-update …`
-(`/Programs/ciuki-update`, the update lane), `ciuki-run <program> [args]`
+(`/WINDOWS/COMMAND/ciuki-update`, the update lane), `ciuki-run <program> [args]`
 (relayed console, Ctrl-C ends it, output drained for at most 2 s) and
 `ciuki-run --list`, `ciuki-ps`, `ciuki-stop <pid|name>` (never a SYSTEM
 process outside the shell's own descendants), `ciuki-screenshot <file.bmp>`

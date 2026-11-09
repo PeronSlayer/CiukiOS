@@ -78,7 +78,7 @@ class UpdatePackageTests(unittest.TestCase):
         files = {"/System/VMM.ELF": kernel, "/Programs/desktop": desktop, "/System/fonts/UI.CFN": b"font-bytes" * 20,
                  "/Documents/readme.txt": b"user data, never in a package", "/System/Settings/performance.cfg": b"mutable"}
         if tool is not None:
-            files["/Programs/ciuki-update"] = tool
+            files["/WINDOWS/COMMAND/ciuki-update"] = tool
         # the identity files, as scripts/build_image.py stages them
         make = runpy.run_path(str(MAKE))
         records = {p: (sha256(d), len(d)) for p, d in files.items() if p.casefold().startswith(make["INCLUDE"])}
@@ -141,7 +141,7 @@ class UpdatePackageTests(unittest.TestCase):
         paths = [l.split(" ", 4)[4] for l in files]
         self.assertEqual(paths[-2:], ["/System/BUILD.TXT", "/System/SFC.LST"], "the identity files switch last")
         self.assertIn("/System/VMM.ELF", paths)
-        self.assertIn("/Programs/ciuki-update", paths)
+        self.assertIn("/WINDOWS/COMMAND/ciuki-update", paths)
         self.assertIn("/Programs/oldtool", paths)
         self.assertNotIn("/Programs/desktop", paths, "unchanged files are not shipped")
         self.assertFalse(any("/Documents/" in p or "/System/Settings/" in p for p in paths), "only system files")
