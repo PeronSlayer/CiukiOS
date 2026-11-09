@@ -65,13 +65,25 @@ pid_t getpid(void) { return CU_CALL(GETPID,0,0,0,0,0,0); }
 pid_t getppid(void) { return CU_CALL(GETPPID,0,0,0,0,0,0); }
 pid_t waitpid(pid_t p,int *s,int o) { return RET(CU_CALL(WAITPID,p,CU_PTR(s),o,0,0,0)); }
 pid_t wait(int *s) { return waitpid(-1,s,0); }
+/* The kernel abandons a spawn with EINTR when a caught signal is pending, so
+ * the handler runs on the way out; process creation is not an interruptible
+ * operation in POSIX (fork/posix_spawn never fail with EINTR; Linux restarts
+ * fork internally), so retry here. Bounded: a dying caller does not spin.
+ * img34 QEMU end-to-end: sshd's session spawn failed "Interrupted system
+ * call" when SIGCHLD of the previous session arrived. */
+static uint32_t spawn_restart(uint32_t args)
+{
+    uint32_t r=0;
+    for (unsigned i=0;i<64;i++) { r=CU_CALL(SPAWN,args,0,0,0,0,0); if (ciuki_error(r)!=EINTR) break; }
+    return r;
+}
 ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const envp[],const struct ciuki_spawn_fd *fds,uint32_t count,uint32_t flags) {
     struct ciuki_spawn_args args={sizeof(args),CU_PTR(path),CU_PTR(argv),CU_PTR(envp),CU_PTR(fds),count,flags,0};
-    return RET(CU_CALL(SPAWN,CU_PTR(&args),0,0,0,0,0));
+    return RET(spawn_restart(CU_PTR(&args)));
 }
 ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const envp[],const struct ciuki_spawn_fd *fds,uint32_t count,uint32_t flags,const char *cwd) {
     struct ciuki_spawn_cwd_args args={{sizeof(args),CU_PTR(path),CU_PTR(argv),CU_PTR(envp),CU_PTR(fds),count,flags,0},CU_PTR(cwd)};
-    return RET(CU_CALL(SPAWN,CU_PTR(&args),0,0,0,0,0));
+    return RET(spawn_restart(CU_PTR(&args)));
 }
 void *mmap(void *hint,size_t len,int prot,int flags,int fd,off_t offset) {
     struct ciuki_mmap_args a={sizeof(a),CU_PTR(hint),len,prot,flags,fd,offset};
