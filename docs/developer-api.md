@@ -514,6 +514,12 @@ Contract constants use their published names. No host headers required.
 #define CIUKI_EPROTO EPROTO
 #define EOVERFLOW 75
 #define EILSEQ 84
+#define ESTALE 116
+```
+
+fx-ota: an update built for another installed version
+
+```c
 #define ENOTSOCK 88
 #define CIUKI_ENOTSOCK ENOTSOCK
 #define EDESTADDRREQ 89
@@ -1087,6 +1093,13 @@ connection to the caller's registered service waits for ACCEPT.
 #define CIUKI_SECURITY_ROLE_DESKTOP 6u
 #define CIUKI_SECURITY_ROLE_W32SRV 7u
 #define CIUKI_SECURITY_ROLE_SETUP 8u
+```
+
+fx-ota ssh: the SSH service (/System/Services/sshd), a SYSTEM role started
+by PID 1 only when the trial configuration or the boot option enables it.
+
+```c
+#define CIUKI_SECURITY_ROLE_SSHD 9u
 #define CIUKI_SECURITY_SERVICE_AUTH 1u
 #define CIUKI_SECURITY_SERVICE_ACCOUNTS 2u
 #define CIUKI_SECURITY_SERVICE_OWNER 3u
@@ -4577,6 +4590,133 @@ or general baseline-edit capability is returned.
 
 ```c
 #define CIUKI_RECOVERY_COMPONENT 12u
+```
+
+fx-ota: CiukiOS update packages (docs/design/ciukios-update.md 7), call 99
+op UPDATE (administrators, or SYSTEM). STATUS fills the out fields; STAGE
+reads `path` (a .cup package) as the caller, verifies its signature and
+every file hash as SYSTEM and stages it under C:\SYSTEM\UPDATE for the
+next start (EILSEQ bad signature/hash, ESTALE built for another installed
+version or base image, EBUSY an unconfirmed update is still armed, ENOSPC);
+CONFIRM settles an ARMED version (Last Known Good: the rollback set stays
+selectable); CANCEL removes a staged package; ROLLBACK asks the loader for
+the previous version at the next start (ENOENT without a rollback set).
+`reason` receives the outcome in words. identity = SHA-256 of the installed
+C:\SYSTEM\SFC.LST; base = SHA-256 of the base image once a package said it.
+
+```c
+#define CIUKI_RECOVERY_UPDATE 13u
+#define CIUKI_UPDATE_VERSION 1u
+#define CIUKI_UPDATE_STATUS 0u
+#define CIUKI_UPDATE_STAGE 1u
+#define CIUKI_UPDATE_CONFIRM 2u
+#define CIUKI_UPDATE_CANCEL 3u
+#define CIUKI_UPDATE_ROLLBACK 4u
+#define CIUKI_UPDATE_STATE_NONE 0u
+#define CIUKI_UPDATE_STATE_ARMED 1u
+#define CIUKI_UPDATE_STATE_FALLBACK 2u
+#define CIUKI_UPDATE_FLAG_PENDING 1u
+#define CIUKI_UPDATE_FLAG_ROLLBACK_SET 2u
+#define CIUKI_UPDATE_FLAG_TRIAL 4u
+#define CIUKI_UPDATE_FLAG_HELD 8u
+```
+
+update_confirm=manual: waiting for CONFIRM
+
+```c
+struct ciuki_update_job {
+    uint32_t version;
+```
+
+0
+
+```c
+uint32_t size;
+```
+
+4
+
+```c
+uint32_t action;
+```
+
+8
+
+```c
+uint32_t flags;
+```
+
+12: out, CIUKI_UPDATE_FLAG_*
+
+```c
+char path[256];
+```
+
+16: STAGE: the package file, a native path
+
+```c
+char identity[68];
+```
+
+272: out
+
+```c
+char base[68];
+```
+
+340: out
+
+```c
+char target[68];
+```
+
+408: out: the pending package's target identity
+
+```c
+char pending_version[48];
+```
+
+476: out
+
+```c
+uint32_t state;
+```
+
+524: out, CIUKI_UPDATE_STATE_*
+
+```c
+uint32_t fails;
+```
+
+528: out: failed starts of the armed version
+
+```c
+uint32_t limit;
+```
+
+532: out: starts before the automatic fallback
+
+```c
+uint32_t generation;
+```
+
+536: out: updates applied on this installation
+
+```c
+uint32_t pending_files;
+```
+
+540: out
+
+```c
+char reason[96];
+```
+
+544: out
+
+```c
+};
+
 #define CIUKI_COMPONENT_VERSION 1u
 #define CIUKI_COMPONENT_REMOVE 0u
 #define CIUKI_COMPONENT_ADD 1u
@@ -4726,6 +4866,12 @@ f6-27; 4 and 5 are sec-k08 CLOCK and POWER
 #define CIUKI_SYSTEM_SETTING_DOS_CONFIG 7u
 #define CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC 8u
 #define CIUKI_SYSTEM_SETTING_DOS_BOOT 9u
+#define CIUKI_SYSTEM_SETTING_TRIAL 10u
+```
+
+fx-ota: C:\SYSTEM\SETTINGS\trial.cfg, every line key=value
+
+```c
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
 struct ciuki_system_setting {
     uint32_t version;
@@ -5360,6 +5506,17 @@ Operation 5 continues to report the actual BIOS-normalized rate.
 #define CIUKI_DISPLAY_REFRESH_REQUEST 7u
 #define DISPLAY_GET_MONITOR 0x53540005u
 #define DISPLAY_GET_REFRESH 0x53540006u
+```
+
+fx-ota ssh: a snapshot of the panel (what the user sees) for the SSH
+service lineage (ciuki-screenshot); no display grant is needed, the fd is
+ignored. address 0 queries the geometry; otherwise capacity must hold
+width*height*4 bytes of XRGB8888 rows (pitch = width*4).
+
+```c
+#define DISPLAY_GET_CAPTURE 0x53540007u
+#define CIUKI_DISPLAY_CAPTURE_VERSION 1u
+#define CIUKI_DISPLAY_CAPTURE_XRGB8888 1u
 #define CIUKI_MONITOR_VERSION 1u
 #define CIUKI_MONITOR_EDID_VALID 1u
 #define CIUKI_MONITOR_DDC 2u
@@ -5409,6 +5566,38 @@ uint32_t supported_count;
 monitor timings, not a mode-setting promise
 
 ```c
+};
+struct ciuki_display_capture {
+    uint32_t version;
+    uint32_t size;
+    uint32_t width;
+    uint32_t height;
+    uint32_t pitch;
+    uint32_t format;
+```
+
+CIUKI_DISPLAY_CAPTURE_XRGB8888
+
+```c
+uint32_t address;
+```
+
+0: query only
+
+```c
+uint32_t capacity;
+```
+
+bytes at address
+
+```c
+uint32_t bytes;
+```
+
+out: width*height*4
+
+```c
+uint32_t reserved[3];
 };
 #define CIUKI_SCREEN_VERSION 1u
 #define CIUKI_SCREEN_CONFIG 1u
@@ -9880,6 +10069,17 @@ EINVAL for text the kernel would not accept).
 ```c
 int ciuki_system_job(unsigned job, uint32_t *done);
 int ciuki_system_setting_set(unsigned setting, const char *text, size_t length);
+```
+
+fx-ota: CiukiOS update packages (abi.h CIUKI_RECOVERY_UPDATE). The caller
+fills job->action (and job->path for STAGE); version/size are set here.
+Returns 0, or -1 with errno (EPERM: not an administrator; EILSEQ: bad
+signature or hash; ESTALE: built for another installed version; EBUSY: an
+unconfirmed update is armed; ENOENT: nothing to roll back). job->reason
+and the status fields are filled on every return.
+
+```c
+int ciuki_update(struct ciuki_update_job *job);
 ```
 
 DOS_CONFIG/DOS_AUTOEXEC stage physical DOS startup text; DOS_BOOT accepts
