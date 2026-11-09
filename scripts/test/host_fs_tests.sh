@@ -848,8 +848,9 @@ allocated=sum(p.stat().st_blocks*512 for p in files)
 # 2026-10-24: 240 MB; fx-23 and G29b-d added ASan test binaries (about 7 MB each).
 # 2026-10-30: 260 MB; fx-chaincache added its path and replay binaries.
 # 2026-11-08: 280 MB; fx-t31 added the three-log boot-log and storage-wake ASan binaries (266.8 MB logical).
-assert logical<280_000_000 and allocated<280_000_000,(logical,allocated)
-print(f'ARTIFACTS files={len(files)} logical_bytes={logical} allocated_bytes={allocated} limit=280000000')
+# 2026-11-09: 320 MB; img34 added the fx-ota (update, sshd, netlog), fx-notify, fx-reboot-busy and fx-l10n host binaries (288.8 MB logical).
+assert logical<320_000_000 and allocated<320_000_000,(logical,allocated)
+print(f'ARTIFACTS files={len(files)} logical_bytes={logical} allocated_bytes={allocated} limit=320000000')
 
 PY
 
