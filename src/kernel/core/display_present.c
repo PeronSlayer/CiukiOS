@@ -586,6 +586,65 @@ static int capture(struct proc_thread *t, struct ciuki_w32_display_args *a)
     t->cleanup=0; t->operation=0; capture_cleanup(&op);
     return e;
 }
+/* fx-ota ssh: the panel snapshot for the SSH service lineage (ciuki-screenshot).
+ * The same native-byte capture as the desktop's W32_DISPLAY_CAPTURE, without a
+ * present lease: it reads what the panel shows (desktop, fullscreen program or
+ * DOS session) at that instant. Authorization is the caller's (file_dispatch). */
+int display_capture_system(struct process *p, uint32_t record)
+{
+    struct ciuki_display_capture q;
+    int e=copy_from_user(&q,record,sizeof(q));
+    if (e) return e;
+    if (q.version!=CIUKI_DISPLAY_CAPTURE_VERSION || q.size!=sizeof(q) || q.bytes ||
+        q.reserved[0] || q.reserved[1] || q.reserved[2]) return -EINVAL;
+    struct fb_device f=*fbdev_get();
+    if (!f.present || !f.width || !f.height || f.width>2048 || f.height>2048 ||
+        !f.red_size || f.red_size>8 || !f.green_size || f.green_size>8 || !f.blue_size || f.blue_size>8 ||
+        f.red_pos+f.red_size>f.bpp || f.green_pos+f.green_size>f.bpp || f.blue_pos+f.blue_size>f.bpp ||
+        (f.bpp!=16 && f.bpp!=32)) return -ENODEV;
+    uint32_t bytes=f.width*f.height*4;
+    q.width=f.width; q.height=f.height; q.pitch=f.width*4; q.format=CIUKI_DISPLAY_CAPTURE_XRGB8888; q.bytes=bytes;
+    if (!q.address) return copy_to_user(record,&q,sizeof(q));
+    if (q.capacity<bytes) return -ENOSPC;
+    struct proc_thread *t=proc_thread_for(g_current);
+    if (!t || t->process!=p) return -EPERM;
+    /* Bands of native rows: at most 64 KiB of contiguous kernel memory per
+     * band (2048 px * 32 bpp = 8 KiB a row), whatever the mode; the user
+     * buffer is pinned for the whole copy. */
+    unsigned bytes_per_pixel=f.bpp/8;
+    unsigned band_rows=65536u/(f.width*bytes_per_pixel);
+    if (!band_rows) band_rows=1;
+    unsigned band_pages=(band_rows*f.width*bytes_per_pixel+PAGE_SIZE-1)/PAGE_SIZE;
+    struct capture_operation op={.memory=p->memory};
+    t->cleanup=capture_cleanup; t->operation=&op;
+    e=ua_pin(op.memory,&op.pin,q.address,bytes,true); op.pinned=!e;
+    if (!e) {
+        op.base=pmm_alloc_contig(band_pages);
+        if (!op.base) e=-ENOMEM;
+        else op.pages=band_pages;
+    }
+    for (unsigned y=0;!e && y<f.height;y+=band_rows) {
+        unsigned rows=y+band_rows<=f.height ? band_rows : f.height-y;
+        uint8_t *raw=P2V(op.base);
+        e=fbdev_capture_rows(f.generation,y,rows,raw,band_pages*PAGE_SIZE);
+        if (e) break;
+        /* Expand the native rows in place, backwards (RGB565 grows). */
+        uint32_t *rgb=(void *)raw;
+        for (unsigned i=f.width*rows;i--;) {
+            uint32_t v=0;
+            for (unsigned b=0;b<bytes_per_pixel;b++) v|=(uint32_t)raw[i*bytes_per_pixel+b]<<(b*8);
+            unsigned r=(v>>f.red_pos)&((1u<<f.red_size)-1);
+            unsigned g=(v>>f.green_pos)&((1u<<f.green_size)-1);
+            unsigned bl=(v>>f.blue_pos)&((1u<<f.blue_size)-1);
+            r=capture_component(r,f.red_size);g=capture_component(g,f.green_size);bl=capture_component(bl,f.blue_size);
+            rgb[i]=(r<<16)|(g<<8)|bl;
+        }
+        kpreempt_point();
+        e=ua_write(op.memory,q.address+y*f.width*4,raw,f.width*rows*4);
+    }
+    t->cleanup=0; t->operation=0; capture_cleanup(&op);
+    return e ? e : copy_to_user(record,&q,sizeof(q));
+}
 uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *a)
 {
     struct process *p=t->process;

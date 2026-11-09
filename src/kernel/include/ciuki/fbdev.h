@@ -119,6 +119,8 @@ int fbdev_present_native_rows(uint32_t generation, unsigned x, unsigned y, unsig
 /* Snapshot packed native bytes (row padding removed) into a buffer with
  * width*height*4 capacity. Caller retains the mode description for conversion. */
 int fbdev_capture(uint32_t generation, uint32_t *pixels, uint32_t capacity);
+/* fx-ota ssh: a band of native rows (ciuki-screenshot captures in bands). */
+int fbdev_capture_rows(uint32_t generation, unsigned first, unsigned rows, void *pixels, uint32_t capacity);
 int fbdev_fill(const struct fb_rect *rect, uint32_t colour);
 struct ciuki_accel_request;
 int fbdev_accel_request(const struct ciuki_accel_request *);

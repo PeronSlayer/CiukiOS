@@ -1,0 +1,188 @@
+/* fx-ota ssh: host unit tests of the SSH lane's SDK-free pieces: the shell's
+ * line discipline and argument splitting (apps/sshd/shell/line.c), the LAN
+ * peer rule (port/ciuki_peer.c), scp's fnmatch (port/ciuki_scp_compat.c)
+ * and the kernel's trial.cfg `ssh=1` parser (ciuki/system_settings.h).
+ * Built and run by tests/host/test_sshd.py. SPDX-License-Identifier: MIT */
+#include "../../../apps/sshd/shell/shell.h"
+#include <ciuki/system_settings.h>
+#include <fnmatch.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+int ciuki_ssh_peer_allowed(uint32_t);
+void ciuki_ssh_sanitize(char *text);
+void ciuki_ssh_log_line(int priority, const char *text) { (void)priority; (void)text; }
+
+static int failures;
+#define CHECK(x) do { if (!(x)) { failures++; fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #x); } } while (0)
+
+static int saved_in, saved_out;
+static int in_pipe[2], out_pipe[2];
+static void terminal_begin(const char *input)
+{
+    if (pipe(in_pipe) || pipe(out_pipe)) abort();
+    saved_in = dup(0); saved_out = dup(1);
+    dup2(in_pipe[0], 0); dup2(out_pipe[1], 1);
+    if (write(in_pipe[1], input, strlen(input)) < 0) abort();
+    close(in_pipe[1]);
+}
+static void terminal_end(char *echo, size_t capacity)
+{
+    close(out_pipe[1]);
+    dup2(saved_in, 0); dup2(saved_out, 1);
+    ssize_t n = read(out_pipe[0], echo, capacity - 1);
+    echo[n > 0 ? n : 0] = 0;
+    close(in_pipe[0]); close(out_pipe[0]); close(saved_in); close(saved_out);
+}
+
+static void test_line_discipline(void)
+{
+    struct shell s = {.user = "t", .peer = "-", .pty = true};
+    char line[64], echo[256];
+    /* Backspace removes, DEL removes, Ctrl-U kills, CR ends; ESC [ A ignored. */
+    terminal_begin("ab\x7f" "c\x08" "de\x1b[Af\r");
+    int n = shell_read_line(&s, line, sizeof(line));
+    terminal_end(echo, sizeof(echo));
+    CHECK(n == 4 && !strcmp(line, "adef"));
+    CHECK(strstr(echo, "\b \b") && strstr(echo, "\r\n"));
+    /* Ctrl-C cancels, Ctrl-D on an empty line ends. */
+    terminal_begin("xyz\x03");
+    n = shell_read_line(&s, line, sizeof(line));
+    terminal_end(echo, sizeof(echo));
+    CHECK(n == -2 && strstr(echo, "^C"));
+    terminal_begin("\x04");
+    n = shell_read_line(&s, line, sizeof(line));
+    terminal_end(echo, sizeof(echo));
+    CHECK(n == -1);
+    /* Without a pty: raw line, no echo, LF ends. */
+    s.pty = false;
+    terminal_begin("scp -t /Documents/Updates\n");
+    n = shell_read_line(&s, line, sizeof(line));
+    terminal_end(echo, sizeof(echo));
+    CHECK(n == 25 && !strcmp(line, "scp -t /Documents/Updates") && !echo[0]);
+    /* Output: LF becomes CR LF on a pty only. */
+    s.pty = true;
+    terminal_begin("");
+    shell_write(&s, "a\nb\n");
+    terminal_end(echo, sizeof(echo));
+    CHECK(!strcmp(echo, "a\r\nb\r\n"));
+}
+
+static void test_split(void)
+{
+    char text[] = "ciuki-update stage \"/Documents/Updates/a b.cup\" 'x' back\\ slash";
+    char *argv[8];
+    int argc = shell_split(text, argv, 8);
+    CHECK(argc == 5);
+    CHECK(!strcmp(argv[0], "ciuki-update") && !strcmp(argv[1], "stage"));
+    CHECK(!strcmp(argv[2], "/Documents/Updates/a b.cup") && !strcmp(argv[3], "x") && !strcmp(argv[4], "back slash"));
+    char many[] = "a b c d e f g h i";
+    CHECK(shell_split(many, argv, 4) == -1);
+    char empty[] = "   ";
+    CHECK(shell_split(empty, argv, 8) == 0);
+}
+
+static void test_peers(void)
+{
+    CHECK(ciuki_ssh_peer_allowed(0x0a000202)); /* 10.0.2.2: QEMU user-mode host */
+    CHECK(ciuki_ssh_peer_allowed(0xc0a80117)); /* 192.168.1.23 */
+    CHECK(ciuki_ssh_peer_allowed(0xac100001)); /* 172.16.0.1 */
+    CHECK(ciuki_ssh_peer_allowed(0xac1fffff)); /* 172.31.255.255 */
+    CHECK(!ciuki_ssh_peer_allowed(0xac200001)); /* 172.32.0.1 */
+    CHECK(!ciuki_ssh_peer_allowed(0xac0fffff)); /* 172.15.255.255 */
+    CHECK(ciuki_ssh_peer_allowed(0x7f000001)); /* loopback */
+    CHECK(!ciuki_ssh_peer_allowed(0x08080808)); /* 8.8.8.8 */
+    CHECK(!ciuki_ssh_peer_allowed(0xc0a90101)); /* 192.169.1.1 */
+}
+
+static void test_fnmatch(void)
+{
+    CHECK(fnmatch("*.cup", "update-1.cup", 0) == 0);
+    CHECK(fnmatch("*.cup", "update-1.bin", 0) != 0);
+    CHECK(fnmatch("BOOT?.LOG", "BOOT1.LOG", 0) == 0);
+    CHECK(fnmatch("BOOT?.LOG", "BOOT.LOG", 0) != 0);
+    CHECK(fnmatch("[a-c]x", "bx", 0) == 0 && fnmatch("[!a-c]x", "bx", 0) != 0 && fnmatch("[!a-c]x", "dx", 0) == 0);
+    CHECK(fnmatch("a\\*b", "a*b", 0) == 0 && fnmatch("a\\*b", "axb", 0) != 0);
+    CHECK(fnmatch("", "", 0) == 0 && fnmatch("*", "", 0) == 0 && fnmatch("a", "", 0) != 0);
+}
+
+static void test_trial_parse(void)
+{
+    const char *on = "# trial\r\ntrial=1\r\nssh=1\r\nupdate_confirm=manual\r\n";
+    const char *off = "trial=1\nssh=0\n";
+    const char *spaced = "  ssh=1  \n";
+    const char *prefix = "ssh=10\nsshd=1\nnetlog_ssh=1\n";
+    CHECK(system_ssh_parse(on, strlen(on)));
+    CHECK(!system_ssh_parse(off, strlen(off)));
+    CHECK(system_ssh_parse(spaced, strlen(spaced)));
+    CHECK(!system_ssh_parse(prefix, strlen(prefix)));
+    CHECK(!system_ssh_parse("", 0));
+    CHECK(system_ssh_parse("ssh=1", 5)); /* no final newline */
+}
+
+/* Review item 2: the shell's path rule mirrors the kernel's SECRET/SEALED
+ * classes and limits writes to /Documents and the profiles. */
+static void test_paths(void)
+{
+    char norm[128];
+    CHECK(!shell_path_normalize("/Documents//Updates\\x.cup", norm, sizeof(norm)) && !strcmp(norm, "/Documents/Updates/x.cup"));
+    CHECK(shell_path_normalize("/Documents/../System/VMM.ELF", norm, sizeof(norm)) == -1);
+    CHECK(shell_path_normalize("relative", norm, sizeof(norm)) == -1);
+    /* SECRET / SEALED defaults of security_policy.c and the update lane's folders */
+    CHECK(shell_path_protected("/System/Settings/users.dat"));
+    CHECK(shell_path_protected("/system/security/ssh/dropbear_ed25519_host_key"));
+    CHECK(shell_path_protected("/System/Registry/SYSTEM.DAT"));
+    CHECK(shell_path_protected("/System/Logs/BOOT.LOG"));
+    CHECK(shell_path_protected("/System/VMM.ELF") && shell_path_protected("/System/SFC.LST") && shell_path_protected("/CIUKILDR"));
+    CHECK(shell_path_protected("/System/Update/PENDING") && shell_path_protected("/System/Rollback/System/VMM.ELF"));
+    CHECK(shell_path_protected("/System/Settings/SSH/u000001f4/authorized_keys") && shell_path_protected("/System/Settings/trial.cfg"));
+    CHECK(!shell_path_protected("/System/Settings/performance.cfg") && !shell_path_protected("/Programs/terminal"));
+    CHECK(!shell_path_protected("/System/Services2")); /* component match, not a string prefix */
+    /* writes */
+    CHECK(shell_path_writable("/Documents/Updates/pkg.cup") && shell_path_writable("/Documents/shot.bmp"));
+    CHECK(shell_path_writable("/Windows/Profiles/u000001f4/Documents/x.bmp"));
+    CHECK(!shell_path_writable("/Documents") && !shell_path_writable("/Windows/Profiles") && !shell_path_writable("/Windows/Profiles/u000001f4"));
+    CHECK(!shell_path_writable("/System/VMM.ELF") && !shell_path_writable("/System/SFC.LST") && !shell_path_writable("/Programs/desktop"));
+    CHECK(!shell_path_writable("/Documents/../System/VMM.ELF"));
+    /* scp argument forms */
+    const char *path, *why;
+    char *up[] = {"-t", "/Documents/Updates/"};
+    CHECK(shell_scp_allowed(2, up, &path, &why) && !strcmp(path, "/Documents/Updates/"));
+    char *evil[] = {"-t", "/System/VMM.ELF"};
+    CHECK(!shell_scp_allowed(2, evil, &path, &why));
+    char *down[] = {"-f", "/System/Settings/users.dat"};
+    CHECK(!shell_scp_allowed(2, down, &path, &why));
+    char *downok[] = {"-f", "/Documents/shot.bmp"};
+    CHECK(shell_scp_allowed(2, downok, &path, &why));
+    char *both[] = {"-t", "-f", "/Documents/x"};
+    CHECK(!shell_scp_allowed(3, both, &path, &why));
+    char *opt[] = {"-pr", "-t", "/Documents/dir"};
+    CHECK(shell_scp_allowed(3, opt, &path, &why));
+    char *bad[] = {"-S", "/Documents/x"};
+    CHECK(!shell_scp_allowed(2, bad, &path, &why));
+}
+
+/* Review item 6: control characters never reach the log. */
+static void test_sanitize(void)
+{
+    char text[] = "cmd ciuki-status\n[sshd] forged line\x1b[2Jend\x7f";
+    ciuki_ssh_sanitize(text);
+    CHECK(!strchr(text, '\n') && !strchr(text, 0x1b) && !strchr(text, 0x7f));
+    CHECK(!strncmp(text, "cmd ciuki-status.[sshd] forged line.[2Jend.", 42));
+}
+
+int main(void)
+{
+    test_paths();
+    test_sanitize();
+    test_line_discipline();
+    test_split();
+    test_peers();
+    test_fnmatch();
+    test_trial_parse();
+    if (failures) { fprintf(stderr, "sshd port test: %d failures\n", failures); return 1; }
+    printf("sshd port test: PASS\n");
+    return 0;
+}

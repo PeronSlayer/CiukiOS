@@ -1,0 +1,497 @@
+diff -ruN a/src/common-session.c b/src/common-session.c
+--- a/src/common-session.c	2026-07-23 13:00:00.000000000 +0200
++++ b/src/common-session.c	2026-11-09 03:54:44.681835545 +0100
+@@ -664,6 +664,25 @@
+ 	if (ses.authstate.pw_passwd)
+ 		m_free(ses.authstate.pw_passwd);
+ 
++#ifdef __CIUKIOS__
++	/* CiukiOS port: the public account record (name, uid, type) from the
++	 * ACCOUNTS service; the profile root is fixed and the shell is the
++	 * remote command shell (apps/sshd/port/ciuki_auth.c). */
++	{
++		struct ciuki_ssh_account account;
++		if (ciuki_ssh_account_lookup(username, &account) != 0) {
++			return;
++		}
++		ses.authstate.pw_uid = account.uid;
++		ses.authstate.pw_gid = account.gid;
++		ses.authstate.pw_name = m_strdup(account.name);
++		ses.authstate.pw_dir = m_strdup(account.home);
++		ses.authstate.pw_shell = m_strdup(account.shell);
++		ses.authstate.pw_passwd = m_strdup("*");
++		ciuki_ssh_session_admin = account.admin;
++		return;
++	}
++#endif
+ 	pw = getpwnam(username);
+ 	if (!pw) {
+ 		return;
+diff -ruN a/src/runopts.h b/src/runopts.h
+--- a/src/runopts.h	2026-07-23 13:00:00.000000000 +0200
++++ b/src/runopts.h	2026-11-09 04:07:41.091233756 +0100
+@@ -62,6 +62,9 @@
+ int readhostkey(const char * filename, sign_key * hostkey,
+ 	enum signkey_type *type);
+ void load_all_hostkeys(void);
++#ifdef __CIUKIOS__
++void ciuki_hostkey_prepare(void);
++#endif
+ void disable_sig_except(enum signature_type sig_type);
+ 
+ typedef struct svr_runopts {
+diff -ruN a/src/svr-auth.c b/src/svr-auth.c
+--- a/src/svr-auth.c	2026-07-23 13:00:00.000000000 +0200
++++ b/src/svr-auth.c	2026-11-09 03:54:44.682077174 +0100
+@@ -315,6 +315,10 @@
+ 	/* check the shell is valid. If /etc/shells doesn't exist, getusershell()
+ 	 * should return some standard shells like "/bin/sh" and "/bin/csh" (this
+ 	 * is platform-specific) */
++#ifdef __CIUKIOS__
++	/* CiukiOS port: the shell is the fixed /Programs/ciuki-shell. */
++	goto goodshell;
++#endif
+ 	setusershell();
+ 	while ((listshell = getusershell()) != NULL) {
+ 		TRACE(("test shell is '%s'", listshell))
+diff -ruN a/src/svr-authpubkey.c b/src/svr-authpubkey.c
+--- a/src/svr-authpubkey.c	2026-07-23 13:00:00.000000000 +0200
++++ b/src/svr-authpubkey.c	2026-11-09 04:07:41.090715851 +0100
+@@ -464,6 +464,15 @@
+ 	size_t len = 0;
+ 	char *pathname = NULL, *dir = NULL;
+ 	const char *filename = "authorized_keys";
++#ifdef __CIUKIOS__
++	/* CiukiOS port: /System/Settings/SSH/<account>/authorized_keys, written
++	 * by administrators or the trial configuration (ciuki_auth.c). */
++	pathname = m_malloc(160);
++	if (ciuki_ssh_authorized_keys_path(ses.authstate.pw_uid, pathname, 160) != 0) {
++		pathname[0] = '\0';
++	}
++	return pathname;
++#endif
+ 
+ 	dir = expand_homedir_path_home(svr_opts.authorized_keys_dir,
+ 				       ses.authstate.pw_dir);
+@@ -580,6 +589,20 @@
+ 	int ret = DROPBEAR_SUCCESS;
+ 
+ 	TRACE(("enter checkpubkeyperms"))
++#ifdef __CIUKIOS__
++	/* CiukiOS port: FAT has no owners or mode bits; the folder's security
++	 * class (PROGRAM: administrators and SYSTEM write) is the protection.
++	 * The file must exist and be a regular file. */
++	{
++		struct stat filestat;
++		if (stat(path, &filestat) != 0 || !(filestat.st_mode & S_IFREG)) {
++			ret = DROPBEAR_FAILURE;
++		}
++		m_free(path);
++		(void)sep;
++		return ret;
++	}
++#endif
+ 
+ 	/* Walk back up path checking permissions, stopping at either homedir,
+ 	 * or root if the path is outside of the homedir. */
+diff -ruN a/src/svr-chansession.c b/src/svr-chansession.c
+--- a/src/svr-chansession.c	2026-07-23 13:00:00.000000000 +0200
++++ b/src/svr-chansession.c	2026-11-09 03:54:44.682535910 +0100
+@@ -333,7 +333,11 @@
+ 
+ 		login_free_entry(li);
+ 
++#ifdef __CIUKIOS__
++		ciuki_pty_close(chansess->master);
++#else
+ 		pty_release(chansess->tty);
++#endif
+ 		m_free(chansess->tty);
+ 	}
+ 
+@@ -489,7 +493,11 @@
+ 	termw = buf_getint(ses.payload);
+ 	termh = buf_getint(ses.payload);
+ 	
++#ifdef __CIUKIOS__
++	ciuki_pty_window(chansess->master, termr, termc, termw, termh);
++#else
+ 	pty_change_window_size(chansess->master, termr, termc, termw, termh);
++#endif
+ 
+ 	return DROPBEAR_SUCCESS;
+ }
+@@ -612,20 +620,31 @@
+ 	if (chansess->master != -1) {
+ 		dropbear_exit("Multiple pty requests");
+ 	}
++#ifdef __CIUKIOS__
++	/* CiukiOS port: a pipe-pair terminal (ciuki_pty.c); no owner to set. */
++	if (ciuki_pty_open(&chansess->master, &chansess->slave, namebuf, 64) != 0) {
++		TRACE(("leave sessionpty: failed to allocate pty"))
++		return DROPBEAR_FAILURE;
++	}
++	(void)pw;
++#else
+ 	if (pty_allocate(&chansess->master, &chansess->slave, namebuf, 64) == 0) {
+ 		TRACE(("leave sessionpty: failed to allocate pty"))
+ 		return DROPBEAR_FAILURE;
+ 	}
++#endif
+ 	
+ 	chansess->tty = m_strdup(namebuf);
+ 	if (!chansess->tty) {
+ 		dropbear_exit("Out of memory"); /* TODO disconnect */
+ 	}
+ 
++#ifndef __CIUKIOS__
+ 	pw = getpwnam(ses.authstate.pw_name);
+ 	if (!pw)
+ 		dropbear_exit("getpwnam failed after succeeding previously");
+ 	pty_setowner(pw, chansess->tty);
++#endif
+ 
+ 	/* Set up the rows/col counts */
+ 	sessionwinchange(chansess);
+@@ -768,10 +787,103 @@
+ /* Execute a command and set up redirection of stdin/stdout/stderr without a
+  * pty.
+  * Returns DROPBEAR_SUCCESS or DROPBEAR_FAILURE */
++#ifdef __CIUKIOS__
++/* CiukiOS port: no fork(). The shell (or `shell -c command`) is started
++ * with ciuki_spawn over pipes (ciuki_spawn.c); for a pty request stderr is
++ * merged into stdout and the shell does the line discipline (CIUKI_PTY=1).
++ * The environment is execchild's list plus the CiukiOS session facts. */
++static void ciuki_child_environment(const struct ChanSess *chansess, int pty) {
++	char *cp = NULL;
++	char *envcp = getenv("LANG");
++	char number[16];
++	unsigned rows = 24, cols = 80;
++	if (envcp != NULL) {
++		cp = m_strdup(envcp);
++	}
++	if (environ) {
++		environ[0] = NULL;
++	}
++	addnewvar("USER", ses.authstate.pw_name);
++	addnewvar("LOGNAME", ses.authstate.pw_name);
++	addnewvar("HOME", ses.authstate.pw_dir);
++	addnewvar("SHELL", get_user_shell());
++	addnewvar("PATH", DEFAULT_PATH);
++	addnewvar("TMPDIR", "/tmp");
++	if (cp != NULL) {
++		addnewvar("LANG", cp);
++		m_free(cp);
++	}
++	if (chansess->term != NULL) {
++		addnewvar("TERM", chansess->term);
++	}
++	if (chansess->tty) {
++		addnewvar("SSH_TTY", chansess->tty);
++	}
++	if (chansess->connection_string) {
++		addnewvar("SSH_CONNECTION", chansess->connection_string);
++	}
++	if (chansess->client_string) {
++		addnewvar("SSH_CLIENT", chansess->client_string);
++	}
++	if (chansess->original_command) {
++		addnewvar("SSH_ORIGINAL_COMMAND", chansess->original_command);
++	}
++	addnewvar("CIUKI_SSH_USER", ses.authstate.pw_name);
++	addnewvar("CIUKI_SSH_ADMIN", ciuki_ssh_session_admin ? "1" : "0");
++	if (svr_ses.addrstring) {
++		addnewvar("CIUKI_SSH_PEER", svr_ses.addrstring);
++	}
++	if (pty) {
++		addnewvar("CIUKI_PTY", "1");
++		(void)ciuki_pty_window_get(chansess->master, &rows, &cols);
++		snprintf(number, sizeof(number), "%u", cols);
++		addnewvar("COLUMNS", number);
++		snprintf(number, sizeof(number), "%u", rows);
++		addnewvar("LINES", number);
++	}
++}
++
++static int ciuki_command(struct Channel *channel, struct ChanSess *chansess, int pty) {
++	struct ciuki_ssh_child child;
++	unsigned int i;
++
++	ciuki_child_environment(chansess, pty);
++	if (ciuki_ssh_spawn_command(get_user_shell(), chansess->cmd, environ, pty, &child) < 0) {
++		dropbear_log(LOG_WARNING, "Failed to start %s: %s", get_user_shell(), strerror(errno));
++		return DROPBEAR_FAILURE;
++	}
++	chansess->pid = child.pid;
++	addchildpid(chansess, child.pid);
++	channel->writefd = child.in_fd;
++	channel->readfd = child.out_fd;
++	channel->errfd = child.err_fd;
++	channel->bidir_fd = 0;
++	ses.maxfd = MAX(ses.maxfd, child.in_fd);
++	ses.maxfd = MAX(ses.maxfd, child.out_fd);
++	if (child.err_fd >= 0) {
++		ses.maxfd = MAX(ses.maxfd, child.err_fd);
++	}
++	if (svr_ses.lastexit.exitpid != -1) {
++		/* The child may already have exited (see noptycommand). */
++		for (i = 0; i < svr_ses.childpidsize; i++) {
++			if (svr_ses.childpids[i].pid == svr_ses.lastexit.exitpid) {
++				svr_ses.childpids[i].chansess->exit = svr_ses.lastexit;
++				svr_ses.lastexit.exitpid = -1;
++				break;
++			}
++		}
++	}
++	return DROPBEAR_SUCCESS;
++}
++#endif /* __CIUKIOS__ */
++
+ static int noptycommand(struct Channel *channel, struct ChanSess *chansess) {
+ 	int ret;
+ 
+ 	TRACE(("enter noptycommand"))
++#ifdef __CIUKIOS__
++	return ciuki_command(channel, chansess, 0);
++#endif
+ 	ret = spawn_command(execchild, chansess, 
+ 			&channel->writefd, &channel->readfd, &channel->errfd,
+ 			&chansess->pid);
+@@ -828,6 +940,9 @@
+ 		dropbear_log(LOG_WARNING, "No pty was allocated, couldn't execute");
+ 		return DROPBEAR_FAILURE;
+ 	}
++#ifdef __CIUKIOS__
++	return ciuki_command(channel, chansess, 1);
++#endif
+ 	
+ #if DROPBEAR_VFORK
+ 	pid = vfork();
+diff -ruN a/src/svr-main.c b/src/svr-main.c
+--- a/src/svr-main.c	2026-07-23 13:00:00.000000000 +0200
++++ b/src/svr-main.c	2026-11-09 04:07:41.091119607 +0100
+@@ -54,6 +54,9 @@
+ 	_dropbear_log = svr_dropbear_log;
+ 
+ 	disallow_core();
++#ifdef __CIUKIOS__
++	ciuki_ssh_prepare_folders();
++#endif
+ 
+ 	if (argc < 1) {
+ 		dropbear_exit("Bad argc");
+@@ -280,6 +283,25 @@
+ 
+ 			/* Limit the number of unauthenticated connections per IP */
+ 			getaddrstring(&remoteaddr, &remote_host, NULL, 0);
++#ifdef __CIUKIOS__
++			/* CiukiOS port: LAN peers only (RFC 1918, on the Ethernet
++			 * interface's own subnet; no PPP/PPTP/DCC peers) and at most
++			 * CIUKI_SSH_SESSIONS_MAX live sessions (ciuki_guard.c). */
++			{
++				char reason[64];
++				int sessions = ciuki_ssh_session_count();
++				if (remoteaddr.ss_family != AF_INET ||
++					!ciuki_ssh_connection_allowed(childsock, reason, sizeof(reason))) {
++					dropbear_log(LOG_WARNING, "Refused connection from %s: %s", remote_host,
++						remoteaddr.ss_family != AF_INET ? "not IPv4" : reason);
++					goto out;
++				}
++				if (sessions < 0 || sessions >= CIUKI_SSH_SESSIONS_MAX) {
++					dropbear_log(LOG_WARNING, "Refused connection from %s: %d sessions already open", remote_host, sessions);
++					goto out;
++				}
++			}
++#endif
+ 
+ 			num_unauthed_for_addr = 0;
+ 			num_unauthed_total = 0;
+@@ -309,11 +331,19 @@
+ 
+ #if DEBUG_NOFORK
+ 			fork_ret = 0;
++#elif defined(__CIUKIOS__)
++			/* CiukiOS port: no fork(); a second copy of the service image runs
++			 * the session on the socket (fd 0) with the pre-auth pipe as fd 3. */
++			fork_ret = ciuki_ssh_spawn_session("/System/Services/sshd", childsock, childpipe[1]);
+ #else
+ 			fork_ret = fork();
+ #endif
+ 			if (fork_ret < 0) {
+ 				dropbear_log(LOG_WARNING, "Error forking: %s", strerror(errno));
++#ifdef __CIUKIOS__
++				m_close(childpipe[0]);
++				m_close(childpipe[1]);
++#endif
+ 				goto out;
+ 			}
+ 
+@@ -480,6 +510,10 @@
+ 	/* Now we can setup the hostkeys - needs to be after logging is on,
+ 	 * otherwise we might end up blatting error messages to the socket */
+ 	load_all_hostkeys();
++#ifdef __CIUKIOS__
++	/* CiukiOS port: crash-safe ed25519 host key at service start (svr-runopts.c). */
++	ciuki_hostkey_prepare();
++#endif
+ }
+ 
+ /* Set up listening sockets for all the requested ports */
+diff -ruN a/src/svr-runopts.c b/src/svr-runopts.c
+--- a/src/svr-runopts.c	2026-07-23 13:00:00.000000000 +0200
++++ b/src/svr-runopts.c	2026-11-09 04:07:55.016740421 +0100
+@@ -29,6 +29,9 @@
+ #include "dbutil.h"
+ #include "algo.h"
+ #include "ecdsa.h"
++#ifdef __CIUKIOS__
++#include "gensignkey.h"
++#endif
+ 
+ #include <grp.h>
+ 
+@@ -167,7 +170,14 @@
+ 	svr_opts.bannerfile = NULL;
+ 	svr_opts.banner = NULL;
+ 	svr_opts.forced_command = NULL;
++#ifdef __CIUKIOS__
++	/* CiukiOS port: PID 1 starts the service with no arguments; it stays in
++	 * the foreground (no daemon()) and generates missing host keys at the
++	 * first connection (-R), as the service image has no key material. */
++	svr_opts.forkbg = 0;
++#else
+ 	svr_opts.forkbg = 1;
++#endif
+ 	svr_opts.norootlogin = 0;
+ #ifdef HAVE_GETGROUPLIST
+ 	svr_opts.restrict_group = NULL;
+@@ -181,7 +191,13 @@
+ 	svr_opts.inetdmode = 0;
+ 	svr_opts.portcount = 0;
+ 	svr_opts.hostkey = NULL;
++#ifdef __CIUKIOS__
++	/* Missing default keys are not fatal at option time; the key is
++	 * generated by ciuki_hostkey_prepare() at service start. */
++	svr_opts.delay_hostkey = 1;
++#else
+ 	svr_opts.delay_hostkey = 0;
++#endif
+ 	svr_opts.pidfile = expand_homedir_path(DROPBEAR_PIDFILE);
+ 	svr_opts.authorized_keys_dir = "~/.ssh";
+ #if DROPBEAR_SVR_LOCALANYFWD
+@@ -285,7 +301,7 @@
+ 					svr_opts.inetdmode = 1;
+ 					break;
+ #endif
+-#if DROPBEAR_DO_REEXEC && NON_INETD_MODE
++#if (DROPBEAR_DO_REEXEC || defined(__CIUKIOS__)) && NON_INETD_MODE
+ 				/* For internal use by re-exec */
+ 				case '2':
+ 					next = &reexec_fd_arg;
+@@ -639,6 +655,76 @@
+ 	TRACE(("leave loadhostkey"))
+ }
+ 
++#ifdef __CIUKIOS__
++/* CiukiOS port: the ed25519 host key is made at service start, not at the
++ * first connection, and installed crash-safely: generated into <key>.new
++ * (signkey_generate's own file write), fsync, unlink the old file, rename,
++ * fsync the folder. A key file that does not load (a short file after a
++ * power cut during an earlier non-atomic write) is moved aside as <key>.bad
++ * and regenerated. link() is ENOSYS on CiukiOS, so signkey_generate's
++ * link-then-rename path is not used for the final name. */
++static void ciuki_hostkey_install(const char *filename) {
++	char *tmp = m_malloc(strlen(filename) + 6);
++	char *bad = m_malloc(strlen(filename) + 6);
++	int fd, dir;
++	char *slash;
++	snprintf(tmp, strlen(filename) + 6, "%s.new", filename);
++	snprintf(bad, strlen(filename) + 6, "%s.bad", filename);
++	unlink(tmp);
++	if (signkey_generate(DROPBEAR_SIGNKEY_ED25519, 0, tmp, 0) != DROPBEAR_SUCCESS) {
++		dropbear_log(LOG_ERR, "Host key generation failed (%s)", tmp);
++		goto out;
++	}
++	fd = open(tmp, O_RDONLY);
++	if (fd < 0 || fsync(fd) < 0) {
++		dropbear_log(LOG_ERR, "Host key fsync failed (%s): %s", tmp, strerror(errno));
++		if (fd >= 0) close(fd);
++		unlink(tmp);
++		goto out;
++	}
++	close(fd);
++	unlink(bad);
++	if (rename(filename, bad) == 0) {
++		dropbear_log(LOG_WARNING, "Unreadable host key moved to %s", bad);
++	}
++	if (rename(tmp, filename) < 0) {
++		dropbear_log(LOG_ERR, "Host key rename failed (%s): %s", filename, strerror(errno));
++		unlink(tmp);
++		goto out;
++	}
++	slash = strrchr(filename, '/');
++	if (slash && slash != filename) {
++		char *folder = m_strdup(filename);
++		folder[slash - filename] = '\0';
++		dir = open(folder, O_RDONLY | O_DIRECTORY);
++		if (dir >= 0) {
++			(void)fsync(dir);
++			close(dir);
++		}
++		m_free(folder);
++	}
++	dropbear_log(LOG_INFO, "Generated host key %s", filename);
++out:
++	m_free(tmp);
++	m_free(bad);
++}
++
++void ciuki_hostkey_prepare(void) {
++#if DROPBEAR_ED25519
++	if (svr_opts.hostkey && svr_opts.hostkey->ed25519key) {
++		return;
++	}
++	ciuki_hostkey_install(ED25519_PRIV_FILENAME);
++	if (svr_opts.hostkey) {
++		loadhostkey(ED25519_PRIV_FILENAME, 0);
++	}
++	if (!svr_opts.hostkey || !svr_opts.hostkey->ed25519key) {
++		dropbear_exit("No usable host key");
++	}
++#endif
++}
++#endif /* __CIUKIOS__ */
++
+ static void addhostkey(const char *keyfile) {
+ 	if (svr_opts.num_hostkey_files >= MAX_HOSTKEYS) {
+ 		dropbear_exit("Too many hostkeys");
+diff -ruN a/src/svr-session.c b/src/svr-session.c
+--- a/src/svr-session.c	2026-07-23 13:00:00.000000000 +0200
++++ b/src/svr-session.c	2026-11-09 03:54:44.683150586 +0100
+@@ -325,6 +325,12 @@
+ 
+ 	vsnprintf(printbuf, sizeof(printbuf), format, param);
+ 
++#ifdef __CIUKIOS__
++	/* CiukiOS port: kernel log + C:\SYSTEM\LOGS\SSH.LOG (ciuki_log.c). */
++	ciuki_ssh_log_line(priority, printbuf);
++	(void)datestr; (void)timesec; (void)havetrace;
++	return;
++#endif
+ #ifndef DISABLE_SYSLOG
+ 	if (opts.usingsyslog) {
+ 		syslog(priority, "%s", printbuf);
+diff -ruN a/src/sysoptions.h b/src/sysoptions.h
+--- a/src/sysoptions.h	2026-07-23 13:00:00.000000000 +0200
++++ b/src/sysoptions.h	2026-11-09 04:07:41.090124665 +0100
+@@ -253,8 +253,10 @@
+ 								RECV_WINDOWEXTEND bytes */
+ #define MAX_RECV_WINDOW (10*1024*1024) /* 10 MB should be enough */
+ 
++#ifndef MAX_CHANNELS
+ #define MAX_CHANNELS 1000 /* simple mem restriction, includes each tcp/x11
+ 							connection, so can't be _too_ small */
++#endif
+ 
+ #define MAX_STRING_LEN (MAX(MAX_CMD_LEN, 2400)) /* Sun SSH needs 2400 for algos,
+                                                    MAX_CMD_LEN is usually longer */

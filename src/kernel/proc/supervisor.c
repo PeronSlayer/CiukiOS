@@ -12,6 +12,7 @@
 #include <ciuki/systime.h>
 #include <ciuki/security.h>
 #pragma weak timezone_env
+extern bool system_ssh_enabled(void) __attribute__((weak)); /* fx-ota ssh */
 #pragma weak console_splash_phase
 extern void dosvm_client_poll(void) __attribute__((weak));
 extern void entropy_desktop_presented(void) __attribute__((weak)); /* f6-21 */
@@ -27,7 +28,7 @@ extern int px_security_cwd(struct process *, const char *) __attribute__((weak))
 static uint32_t desktop_pid, desktop_deaths;
 
 static bool bootstrap_attempted;
-static struct { uint32_t pid, generation; uint64_t retry_at; bool enabled; } trusted_roles[6];
+static struct { uint32_t pid, generation; uint64_t retry_at; bool enabled; } trusted_roles[CIUKI_SECURITY_ROLE_SSHD+1];
 /* G13 (ER-3): an abnormal death of the bootstrap desktop restarts it, as
  * Windows 9x restarts a crashed Explorer shell. At most three restarts in a
  * minute; after that (or when the restart cannot start) the console takes
@@ -403,6 +404,12 @@ void supervisor_bootstrap(void)
          * session_launch records it); this is the normal-boot milestone
          * that replaces "spawning /Programs/desktop" on LOGON images. */
         klog("[supervisor] bootstrap: trusted logon pid=%d",logon_result);
+        /* fx-ota ssh: the SSH service only when the trial configuration or
+         * the boot option asks for it (off on release images). */
+        if (system_ssh_enabled && system_ssh_enabled()) {
+            int ssh_result=supervisor_spawn_security_role(CIUKI_SECURITY_ROLE_SSHD,&trusted);
+            klog("[supervisor] ssh service %s: %d",ssh_result>0 ? "pid" : "unavailable",ssh_result);
+        }
         return;
     }
     if (logon_result!=-ENOENT) {

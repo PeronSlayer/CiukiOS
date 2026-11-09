@@ -3,6 +3,9 @@
 #include <ciuki/kernel.h>
 #include <ciuki/files.h>
 #include <ciuki/system_settings.h>
+#include <ciuki/setup_mode.h>
+/* Host fixtures link this file without the kernel's boot record. */
+extern struct ciuki_boot_info g_boot __attribute__((weak));
 static struct system_perf performance = {0, 3, 1, 0, 16384, 1048576, 2};
 static struct { uint32_t id; bool disabled; char driver[32]; } choices[32];
 static unsigned choice_count, boot_profile;
@@ -10,6 +13,10 @@ static bool boot_choices;
 void system_profile_select(unsigned index) { if (index < 8) boot_profile = index; }
 unsigned system_profile_index(void) { return boot_profile; }
 static char text[24576];
+/* fx-ota ssh: `ssh=1` in C:\SYSTEM\SETTINGS\trial.cfg (the update lane's trial
+ * file; other keys are ignored here) or the `ssh=1` boot option. */
+static bool ssh_enabled;
+bool system_ssh_enabled(void) { return ssh_enabled; }
 static struct vfs_table table;
 const struct system_perf *system_performance(void) { return &performance; }
 void system_hw_parse(const char *input, size_t size, unsigned selected)
@@ -86,6 +93,10 @@ void system_settings_load(struct vfs *v)
     if (n == -FS_ENOENT) n = read_setting("C:\\SYSTEM\\SETTINGS\\hwprofiles.cfg");
     unsigned selected = boot_profile;
     if (n > 0) system_hw_parse(text, (size_t)n, selected);
+    n = read_setting("C:\\SYSTEM\\SETTINGS\\trial.cfg");
+    ssh_enabled = (n > 0 && system_ssh_parse(text, (size_t)n)) ||
+        (&g_boot && setup_option_token(g_boot.options, sizeof(g_boot.options), "ssh=1"));
+    if (ssh_enabled) klog("[settings] ssh service enabled (%s)", n > 0 && system_ssh_parse(text, (size_t)n) ? "trial.cfg" : "boot option");
     vfs_table_destroy(&table);
     klog("[settings] profile=%u choices=%u role=%u read_ahead=%u graphics=%u vm=%u min_kib=%u max_kib=%u swap_drive=%c",
         selected, choice_count, performance.role, performance.read_ahead, performance.graphics, performance.vm, performance.min_kib, performance.max_kib,'A'+performance.swap_drive);

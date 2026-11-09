@@ -524,6 +524,14 @@ def application_payloads(stage=None):
     logon_sources, logon_directories, logon_metadata = logon_build.image_payloads(accounts_metadata)
     sources.update(logon_sources)
     # end sec-user-03
+    # fx-ota ssh: the SSH service image at the kernel's fixed role path, scp
+    # and the remote shell; /System/Settings/SSH holds the authorized_keys
+    # files the trial configuration installs (scripts/ciuki_ssh_setup.py).
+    sshd_spec = importlib.util.spec_from_file_location("image_sshd", ROOT / "apps/sshd/build_sshd.py")
+    sshd_build = importlib.util.module_from_spec(sshd_spec)
+    sshd_spec.loader.exec_module(sshd_build)
+    sshd_sources, sshd_directories, sshd_metadata = sshd_build.image_payloads()
+    sources.update(sshd_sources)
     directories = {"/Programs", "/tmp", "/Documents", "/Documents/Desktop", "/System", "/system/tests",
                    "/system/licenses", "/system/assets", TEST_PATH}
     directories.update(f"{TEST_PATH}/{name}" for name in manifest["test_directories"])
@@ -547,6 +555,8 @@ def application_payloads(stage=None):
     metadata["accounts"] = accounts_metadata
     directories.update(logon_directories)   # sec-user-03
     metadata["logon"] = logon_metadata      # sec-user-03
+    directories.update(sshd_directories)    # fx-ota ssh
+    metadata["sshd"] = sshd_metadata        # fx-ota ssh
     metadata["native_elf"] = strip_payloads(sources, stage) if stage is not None else []
     # The gate's relative supplement argv uses TEST_PATH. Retain the f2-07
     # absolute path as an alias; both copies are separately verified in T1.

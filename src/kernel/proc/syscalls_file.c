@@ -17,6 +17,13 @@
 #pragma weak display_monitor_query
 #pragma weak display_refresh_query
 #pragma weak grant_display_info
+/* fx-ota ssh: the SSH service lineage's panel snapshot (display_present.c).
+ * security_sshd_lineage is the kernel's (security.c, always linked); the
+ * pragma keeps host fixtures that compile this file without security.c
+ * linking, since only the capture branch calls it. */
+int display_capture_system(struct process *, uint32_t) __attribute__((weak));
+#include <ciuki/security.h>
+#pragma weak security_sshd_lineage
 #pragma weak com_devctl
 #pragma weak com_rw_user
 #include <ciuki/lpt.h>
@@ -397,6 +404,11 @@ static int file_dispatch(struct process *p, struct trap_frame *tf)
 {
     uint32_t nr = tf->eax;
     if (nr == CIUKI_SYS_DEVCTL) {
+        if (tf->ecx==DISPLAY_GET_CAPTURE) {
+            if (tf->edi || tf->ebp || tf->esi!=sizeof(struct ciuki_display_capture)) return -EINVAL;
+            if (!security_sshd_lineage(p)) return -EPERM;
+            return display_capture_system ? display_capture_system(p,tf->edx) : -ENOTTY;
+        }
         if(tf->ecx==DISPLAY_GET_MONITOR || tf->ecx==DISPLAY_GET_REFRESH) {
             if(tf->edi || tf->ebp) return -EINVAL;
             struct ciuki_framebuffer_info fb;
