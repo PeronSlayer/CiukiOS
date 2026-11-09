@@ -22,6 +22,7 @@ static void lowres_notice(struct desktop *);
 #define NV_ICON_X 14        /* the 32 px icon straddles the band edge */
 #define NV_ICON_Y 8
 #define NV_TEXT_X 50
+#define NV_TEXT_W(w) ((w)-NV_TEXT_X-12)   /* body column: wrap and paint share it (mockup: w - 48 - 14) */
 #define NV_TITLE_BASE 20    /* Bold 13 px whose top is at y=8 */
 #define NV_BODY_BASE 39     /* Regular 12 px whose top is at y=28 */
 #define NV_PITCH 15
@@ -79,42 +80,60 @@ static int nv_measure(int font, const char *s, size_t n)
     memcpy(buffer,s,n); buffer[n]=0;
     return desk_text_measure(font,buffer);
 }
+/* One line of the greedy word wrap from at: the longest run of whole words
+ * that fits width (a word wider than the column alone is cut by characters).
+ * *stop ends the line's text, *next starts the following line. */
+static void nv_wrap_line(const char *text, size_t at, size_t n, int width, size_t *stop, size_t *next)
+{
+    size_t end=at, fit=at;
+    for (;;) {
+        size_t word=end;
+        while (word<n && text[word]==' ') word++;
+        size_t after=word;
+        while (after<n && text[after]!=' ' && text[after]!='\n') after++;
+        if (after==word) break;                                   /* end of text or a line break */
+        if (nv_measure(NV_FONT_BODY,text+at,after-at)>width) {
+            if (fit==at) {                                        /* one word wider than the column */
+                size_t cut=word;
+                while (cut<after) {
+                    size_t step=1; while (cut+step<after && ((unsigned char)text[cut+step]&0xc0u)==0x80u) step++;
+                    if (cut>word && nv_measure(NV_FONT_BODY,text+at,cut+step-at)>width) break;
+                    cut+=step;
+                }
+                fit=cut;
+            }
+            break;
+        }
+        fit=end=after;
+    }
+    size_t e=fit;
+    while (e>at && text[e-1]==' ') e--;
+    *stop=e;
+    size_t k=fit>at ? fit : at;
+    while (k<n && text[k]==' ') k++;
+    if (k<n && text[k]=='\n') k++;
+    else if (k==at && k<n) k++;                                    /* never stall */
+    *next=k;
+}
 /* Greedy word wrap of the body to the text column, explicit line breaks
- * kept; at most NV_LINES lines, the last one ends in an ellipsis when the
- * text goes on. A word wider than the column is cut by characters. */
+ * kept; at most NV_LINES lines. When the text goes on after the last line,
+ * that line is wrapped again to leave room for the ellipsis, so it still
+ * ends on a whole word (the ellipsis only ever ends the last line). */
 static void nv_wrap(const char *text, int width, struct nv_layout *L)
 {
     size_t at=0, n=strlen(text);
     L->lines=0; L->more=0;
-    while (at<n) {
-        if (L->lines==NV_LINES) { L->more=1; return; }
-        size_t end=at, last_fit=at, next=at;
-        while (end<n && text[end]!='\n') {
-            size_t word=end;
-            while (word<n && text[word]==' ') word++;
-            size_t stop=word;
-            while (stop<n && text[stop]!=' ' && text[stop]!='\n') stop++;
-            if (stop==word) { end=stop; break; }
-            if (nv_measure(NV_FONT_BODY,text+at,stop-at)<=width) { last_fit=stop; end=stop; next=stop; continue; }
-            if (last_fit==at) {   /* one long word: cut it */
-                size_t cut=at;
-                while (cut<stop) {
-                    size_t step=1; while (cut+step<stop && ((unsigned char)text[cut+step]&0xc0u)==0x80u) step++;
-                    if (nv_measure(NV_FONT_BODY,text+at,cut+step-at)>width && cut>at) break;
-                    cut+=step;
-                }
-                last_fit=cut; next=cut;
-            }
-            break;
+    while (at<n && L->lines<NV_LINES) {
+        size_t stop, next;
+        nv_wrap_line(text,at,n,width,&stop,&next);
+        if (L->lines==NV_LINES-1 && next<n) {
+            nv_wrap_line(text,at,n,width-desk_text_advance(NV_FONT_BODY,0x2026),&stop,&next);
+            L->more=1;
         }
-        if (last_fit==at && end>at) last_fit=end;
-        size_t stop=last_fit;
-        while (stop>at && text[stop-1]==' ') stop--;
         L->start[L->lines]=(uint16_t)at; L->length[L->lines]=(uint16_t)(stop-at); L->lines++;
-        at=next>at ? next : last_fit>at ? last_fit : at+1;
-        if (at<n && text[at]=='\n') at++;
-        while (at<n && text[at]==' ') at++;
+        at=next;
     }
+    if (at<n) L->more=1;
 }
 static int nv_button_width(const char *label) { return desk_text_measure(NV_FONT_BUTTON,label)+2*NV_BUTTON_PAD; }
 /* Layouts are cached by content: the stack is laid out on every tick while
@@ -141,7 +160,7 @@ static void nv_layout_compute(const struct desktop *d, const struct nc_note *n, 
 {
     memset(L,0,sizeof(*L));
     L->w=nv_width(d);
-    nv_wrap(n->s.body,L->w-48-14,L);
+    nv_wrap(n->s.body,NV_TEXT_W(L->w),L);
     L->buttons=n->s.action_count;
     int h=32+NV_PITCH*L->lines+(L->buttons ? 30 : 10);
     L->h=h<NV_MIN_H ? NV_MIN_H : h;
@@ -392,6 +411,7 @@ static const char *nv_kind_app(int kind)
     case SH_NOTIFY_UPDATE: return "CiukiOS Update";
     case SH_NOTIFY_DEVICE: return "Device Manager";
     case SH_NOTIFY_POWER: return "Power";
+    case SH_NOTIFY_PRINT: return "Printers";
     default: return "CiukiOS";
     }
 }
@@ -404,6 +424,7 @@ static const char *nv_kind_icon(int kind)
     case SH_NOTIFY_UPDATE: return "software-update-available";
     case SH_NOTIFY_DEVICE: return "computer";
     case SH_NOTIFY_POWER: return "battery";
+    case SH_NOTIFY_PRINT: return "printer";
     default: return "";
     }
 }
@@ -524,6 +545,11 @@ static void shell_notify_perform(struct desktop *d, const struct nc_note *n, uns
     } else if (kind==SH_NOTIFY_UPDATE && !strcmp(key,"restart")) d->sh.want_power=1;   /* orderly restart, programs may veto */
     else if (kind==SH_NOTIFY_DEVICE && program_index(d,"control")>=0) launch_named(d,"control","--panel=devices");
     else if (kind==SH_NOTIFY_POWER && program_index(d,"control")>=0) launch_named(d,"control","--panel=power");
+    else if (kind==SH_NOTIFY_PRINT && !strncmp(key,"queue:",6) && program_index(d,"printers")>=0) {
+        char argument[24]; unsigned index=(unsigned)strtoul(key+6,NULL,10);
+        snprintf(argument,sizeof(argument),"--queue=%u",index);
+        launch_named(d,"printers",argument);   /* the printer's queue */
+    }
     else desk_shell_message_class(d,n->s.summary,n->s.body,n->s.dlg_icon);
 }
 /* Invoke an action (index or NC_ACTION_DEFAULT) of a visible or history
@@ -622,16 +648,17 @@ static void nv_text_line(struct desk_paint *p, int font, int x, int base, const 
     char buffer[NC_BODY_MAX+4];
     if (n>NC_BODY_MAX) n=NC_BODY_MAX;
     memcpy(buffer,s,n); buffer[n]=0;
-    if (ellipsis) {
-        /* force the ellipsis: the text continues after this line */
-        int dots=desk_text_advance(font,0x2026);
-        size_t chars=desk_text_fit_chars(font,buffer,width-dots);
-        int used=desk_paint_text_n(p,font,x,base,buffer,chars,colour);
-        desk_paint_text(p,font,x+used,base,"\xe2\x80\xa6",colour);
-        return;
-    }
-    desk_paint_text_ellipsis(p,font,x,base,buffer,width,colour);
+    /* Wrapped lines are whole words already measured against this width;
+     * only the last line of a longer text carries the ellipsis. */
+    struct desk_paint clipped=*p;
+    int cx=x>p->cx ? x : p->cx, right=x+width<p->cx+p->cw ? x+width : p->cx+p->cw;
+    clipped.cx=cx; clipped.cw=right-cx;
+    if (clipped.cw<=0) return;
+    int used=desk_paint_text(&clipped,font,x,base,buffer,colour);
+    if (ellipsis) desk_paint_text(&clipped,font,x+used,base,"\xe2\x80\xa6",colour);
 }
+static void nv_title_line(struct desk_paint *p, int font, int x, int base, const char *s, int width, uint32_t colour)
+{ desk_paint_text_ellipsis(p,font,x,base,s,width,colour); }
 static void nv_button(struct desktop *d, struct desk_paint *p, struct desk_box b, const char *label, int hot, int down, int focus)
 {
     if (nv_high_contrast(d)) {
@@ -673,10 +700,10 @@ static void nv_paint_panel(struct desktop *d, struct du_canvas *canvas, const st
     char title[NC_SUMMARY_MAX+16];
     if (n->repeat) snprintf(title,sizeof(title),"%s (%u)",n->s.summary,n->repeat+1);
     else snprintf(title,sizeof(title),"%s",n->s.summary);
-    nv_text_line(p,NV_FONT_TITLE,b.x+NV_TEXT_X,b.y+NV_TITLE_BASE,title,strlen(title),b.w-NV_TEXT_X-24,0,ink);
+    nv_title_line(p,NV_FONT_TITLE,b.x+NV_TEXT_X,b.y+NV_TITLE_BASE,title,b.w-NV_TEXT_X-24,ink);
     for (int k=0;k<L->lines;k++)
         nv_text_line(p,NV_FONT_BODY,b.x+NV_TEXT_X,b.y+NV_BODY_BASE+k*NV_PITCH,n->s.body+L->start[k],L->length[k],
-                     b.w-NV_TEXT_X-14,L->more && k==L->lines-1,body);
+                     NV_TEXT_W(b.w),L->more && k==L->lines-1,body);
     int hot=d->sh.notify.hover==n->id;
     nv_cross(p,b.x+b.w-16,b.y+NV_CLOSE_INSET,hc ? DU_INK : hot && d->sh.notify_part==NV_CLOSE ? NV_CROSS_HOT : NV_CROSS);
     for (int k=0;k<L->buttons;k++) {
@@ -1054,4 +1081,75 @@ int desk_shell_notify_native(struct desktop *d, int i, const struct desk_packet 
     }
     default: return -EINVAL;
     }
+}
+/* The body's wrapped lines as the panel paints them (host regression tests). */
+int desk_shell_notify_wrap(const struct desktop *d, const char *body, unsigned starts[], unsigned lengths[], int *more, int *width)
+{
+    struct nv_layout L;
+    memset(&L,0,sizeof(L));
+    int w=nv_width(d);
+    nv_wrap(body,NV_TEXT_W(w),&L);
+    for (int k=0;k<L.lines;k++) { starts[k]=L.start[k]; lengths[k]=L.length[k]; }
+    if (more) *more=L.more;
+    if (width) *width=NV_TEXT_W(w);
+    return L.lines;
+}
+/* The desktop-started print spooler's channel (desktop.c): its DESK_NOTIFY
+ * messages become shell notifications, so their action is the shell's own
+ * ("queue:N" opens that printer's queue) and no client slot is spent. */
+void desk_shell_notify_service(struct desktop *d, const struct desk_packet *p)
+{
+    static struct nc_spec draft;
+    static uint32_t serial, body;
+    if (!d->shell) return;
+    if (p->flags==DESK_NOTIFY_HEAD) {
+        memset(&draft,0,sizeof(draft)); serial=p->serial; body=0;
+        draft.source=NC_SRC_SHELL; draft.kind=SH_NOTIFY_PRINT; draft.urgency=(uint8_t)p->values[0]; draft.timeout_ms=p->x;
+        draft.dlg_icon=DU_DLG_ICON_INFO;
+        nc_copy(draft.app,sizeof(draft.app),"Printers");
+        nc_copy(draft.icon,sizeof(draft.icon),p->argument);
+        nc_copy(draft.category,sizeof(draft.category),p->tooltip);
+        if (!strcmp(draft.category,"transfer.error")) draft.dlg_icon=DU_DLG_ICON_WARNING;
+        return;
+    }
+    if (!serial || p->serial!=serial) return;
+    switch (p->flags) {
+    case DESK_NOTIFY_SUMMARY: nc_copy(draft.summary,sizeof(draft.summary),p->title); break;
+    case DESK_NOTIFY_BODY:
+        if (p->index!=body || p->index+p->width>=sizeof(draft.body)) { serial=0; break; }
+        memcpy(draft.body+body,p->argument,p->width); body+=p->width; draft.body[body]=0; break;
+    case DESK_NOTIFY_ACTION:
+        if (p->index!=draft.action_count || strncmp(p->title,"queue:",6)) { serial=0; break; }
+        nc_copy(draft.actions[p->index].key,NC_KEY_MAX,p->title);
+        nc_copy(draft.actions[p->index].label,NC_LABEL_MAX,p->tooltip);
+        draft.action_count++; break;
+    case DESK_NOTIFY_SHOW:
+        serial=0;
+        if (draft.summary[0]) desk_shell_notify_post(d,&draft);
+        break;
+    default: break;
+    }
+}
+/* Present PCI/USB sound and network devices without a driver, once at the
+ * session start (the desktop already reads the inventory for the display
+ * notice): "Driver missing", with Device Manager as its action. The display
+ * adapter is the Graphics notice's; legacy devices are left to Device Manager. */
+void desk_shell_notify_devices(struct desktop *d, const struct ciuki_device_record *devices, unsigned count)
+{
+    char names[200]=""; size_t used=0; unsigned missing=0;
+    for (unsigned i=0;i<count;i++) {
+        const struct ciuki_device_record *v=&devices[i];
+        if (v->state==CIUKI_DEVICE_ABSENT || v->driver[0] || (v->bus_type!=CIUKI_BUS_PCI && v->bus_type!=CIUKI_BUS_USB) ||
+            (v->class_id!=CIUKI_DEVICE_SOUND && v->class_id!=CIUKI_DEVICE_NETWORK)) continue;
+        missing++;
+        if (missing<=3) {
+            int n=snprintf(names+used,sizeof(names)-used,"%s%.60s",used ? ", " : "",v->name[0] ? v->name : "Unknown device");
+            if (n>0 && (size_t)n<sizeof(names)-used) used+=(size_t)n;
+        }
+    }
+    if (!missing) return;
+    char text[NC_BODY_MAX];
+    if (missing>3) snprintf(text,sizeof(text),"No driver is installed for %.200s and %u more. Install one from a driver pack in Device Manager.",names,missing-3);
+    else snprintf(text,sizeof(text),"No driver is installed for %.200s. Install one from a driver pack in Device Manager.",names);
+    desk_shell_notify_system(d,SH_NOTIFY_DEVICE,NC_NORMAL,missing==1 ? "Driver missing" : "Drivers missing",text,"devices","Device Manager");
 }

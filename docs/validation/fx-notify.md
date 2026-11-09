@@ -31,9 +31,10 @@ and the battery alarms.
 4. Win32 close-cross mapping unchanged: `NIN_BALLOONHIDE` (0x403), as
    CiukiOS sent before; body click `NIN_BALLOONUSERCLICK`, timeout
    `NIN_BALLOONTIMEOUT`, and no second message after a USERCLICK.
-5. Fonts: Inter 13 Bold / Inter 12 (the desktop's compiled faces) at the
-   mockup's sizes and positions; Liberation Sans needs the font pipeline to
-   accept static fonts (follow-up).
+5. Fonts (lead decision): Inter 13 Bold / Inter 12, the desktop's compiled
+   faces, at the mockup's sizes and positions instead of Liberation Sans.
+   Body lines wrap by whole words at the same width they are painted
+   (lead review: the first renders showed "...is rea…" on line 1).
 6. NetSurf keeps the modal Download Complete dialog that `acc-t23`
    (`beta-download-*`) drives by keys; the notification is posted when that
    dialog cannot open. Replacing the dialog needs a lead decision and an
@@ -46,6 +47,20 @@ and the battery alarms.
    keys are written only when they differ from the defaults and only on a
    change (the right-click mute sets `want_save` once; posting writes
    nothing).
+
+## Second round (lead review)
+
+- Word wrap: one width (`NV_TEXT_W`) for wrapping and painting; only line 6
+  ends in an ellipsis, on a whole word. Regression: `notify_shell_test.c`
+  pins the exact CiukiOS Update text (lines rejoin to it, each fits, each
+  line's pixels equal the line painted alone) and a seven-line text.
+- Control Panel > Notifications (`apps/control/notifications.inc`,
+  `control_test.c` `notifications_page`): the keys, saves only on change
+  with a live reload, "Show again" removes right-click mutes.
+- Print spooler: `cp_job_outcome` (libprint) → `spool_notify.c` →
+  the desktop's spooler channel → "Document printed"/"Printing failed",
+  "Open Printer" = Printers `--queue=N`; driver missing at session start
+  and "Device installed" from Device Manager, both opening Device Manager.
 
 ## Host evidence
 

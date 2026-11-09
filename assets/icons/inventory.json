@@ -834,6 +834,18 @@
     "status": "retained"
   },
   {
+    "icon": "dialog-information",
+    "label": "Notifications",
+    "object": "applet:notifications",
+    "previous": "dialog-information",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "system-shutdown",
     "label": "Power",
     "object": "applet:power",
@@ -1516,6 +1528,17 @@
     "object": "apps/desktop/settings_catalog.h:ciuki",
     "previous": "ciuki",
     "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "dialog-information",
+    "object": "apps/desktop/settings_catalog.h:dialog-information",
+    "previous": "dialog-information",
+    "previous_derived_sizes": [
+      48
+    ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/desktop/settings_catalog.h",
     "status": "retained"
@@ -2857,6 +2880,17 @@
     "icon": "network-wired",
     "object": "apps/desktop/shell_notify.h:network-wired",
     "previous": "network-wired",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "printer",
+    "object": "apps/desktop/shell_notify.h:printer",
+    "previous": "printer",
     "previous_derived_sizes": [
       48
     ],

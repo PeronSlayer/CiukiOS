@@ -524,6 +524,13 @@ static int remote_job(const char *r,const char *target,const struct cp_job *j,st
 #endif
     return save_record(p,out->token,sizeof(out->token));
 }
+void (*cp_job_outcome)(const struct cp_job *,const char *,unsigned,int);
+static void outcome(const struct cp_config *c,const struct cp_job *j,int ok)
+{
+    if(!cp_job_outcome)return;
+    unsigned printer=j->printer<CP_PRINTERS?j->printer:0;
+    cp_job_outcome(j,c->printers[printer].name,printer,ok);
+}
 int cp_service_next(const char *r,unsigned *offline)
 {
     if(offline)*offline=0;
@@ -536,7 +543,7 @@ int cp_service_next(const char *r,unsigned *offline)
             /* An old checkpoint cannot identify a changed remote endpoint,
              * even for Cancel. Restart is the explicit way to abandon that
              * unknown delivery and start again from byte zero. */
-            j.state=CP_ERROR;
+            if(j.state!=CP_ERROR)outcome(c,&j,0);j.state=CP_ERROR;
             if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j))){free(c);return -1;}
             continue;
         }
@@ -591,7 +598,7 @@ int cp_service_next(const char *r,unsigned *offline)
         int typed=read_record(p,&kind,1);
         if(typed && errno!=ENOENT){free(c);return -1;}
         if(!typed && kind!='E'){
-            j.state=CP_ERROR;
+            if(j.state!=CP_ERROR)outcome(c,&j,0);j.state=CP_ERROR;
             if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j))){free(c);return -1;}
             continue;
         }
@@ -602,7 +609,7 @@ int cp_service_next(const char *r,unsigned *offline)
             if(stat(output,&st)){
                 int e=cp_emf_replay ? cp_emf_replay(input,temp,c->printers[j.printer].driver,&j.page) : (errno=ENOTSUP,-1);
                 if(e || rename(temp,output) || stat(output,&st)){
-                    unlink(temp);j.state=CP_ERROR;
+                    unlink(temp);if(j.state!=CP_ERROR)outcome(c,&j,0);j.state=CP_ERROR;
                     if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j))){free(c);return -1;}
                     continue;
                 }
@@ -611,7 +618,7 @@ int cp_service_next(const char *r,unsigned *offline)
                 /* A bad conversion/cache belongs to this job. Retain the
                  * source and checkpoint, remove unusable output and keep
                  * scanning so later documents can make progress. */
-                unlink(output);unlink(temp);j.state=CP_ERROR;
+                unlink(output);unlink(temp);if(j.state!=CP_ERROR)outcome(c,&j,0);j.state=CP_ERROR;
                 if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j))){free(c);return -1;}
                 continue;
             }
@@ -648,7 +655,7 @@ int cp_service_next(const char *r,unsigned *offline)
         if((!network && out<0) || n<0 || (n==0 && j.offset<j.bytes && !restart))e=-1;
         if(!network && !e && n>0){ssize_t wrote=write(out,buf,(size_t)n);if(wrote>0)j.offset+=(uint32_t)wrote;else e=-1;}
         if(in>=0)close(in);if(out>=0){if(strncmp(target,"/dev/",5) && fsync(out))e=-1;if(close(out))e=-1;}
-        if(!e && j.offset==j.bytes){j.completed++;j.offset=0;if(j.completed>=j.page.copies){release(r,id);free(c);return 1;}}
+        if(!e && j.offset==j.bytes){j.completed++;j.offset=0;if(j.completed>=j.page.copies){outcome(c,&j,1);release(r,id);free(c);return 1;}}
         j.state=e?CP_OFFLINE:CP_PRINTING;if(e && offline)(*offline)++;
         /* fx-netshare-io: a retry that delivered nothing to a port already
          * recorded offline changes no field: no rewrite, no fsync. */

@@ -2247,6 +2247,8 @@ static int accel_notice(struct desktop *d)
     accel_notice_state.next_ns=d->now_ns+500000000ull;
     info.version=CIUKI_DEVICES_VERSION; info.size=sizeof(info);
     if (ciuki_devices(&info)) return ++accel_notice_state.failures>=3;
+    static int devices_reported;   /* fx-notify: drivers missing, once a session */
+    if (!devices_reported) { devices_reported=1; desk_shell_notify_devices(d,info.devices,info.count<CIUKI_DEVICES_MAX ? info.count : CIUKI_DEVICES_MAX); }
     for (unsigned i=0;i<info.count && i<CIUKI_DEVICES_MAX;i++) {
         const struct ciuki_device_record *v=&info.devices[i];
         if (v->id!=CIUKI_DEVICE_ACCELERATOR_ID) continue;
@@ -4112,10 +4114,22 @@ int main(int argc, char **argv)
         char *spool_argv[] = {"/System/printspool",NULL};
         /* sec-user-05: the session's worker services its own profile queue
          * (apps/libprint/print.c), so it gets the session's profile paths. */
-        struct profile_env spool_profile; char *spool_env[8] = {"PATH=/Programs"};
-        spool_env[profile_env_add(&spool_profile,spool_env,1)] = NULL;
-        if(ciuki_spawn(spool_argv[0],spool_argv,spool_env,NULL,0,0)<0)
+        struct profile_env spool_profile; char *spool_env[8] = {"PATH=/Programs","CIUKI_NOTIFY_FD=3"};
+        spool_env[profile_env_add(&spool_profile,spool_env,2)] = NULL;
+        /* fx-notify: a one-way notification channel ("Document printed",
+         * "Printing failed"); the desktop end is polled with the clients. */
+        int spool_pair[2], spool_mapped=0;
+        struct ciuki_spawn_fd spool_map;
+        if (!ciuki_channel_pair(spool_pair)) {
+            if (!fcntl(spool_pair[1],F_SETFD,0)) { spool_map=(struct ciuki_spawn_fd){spool_pair[1],3}; spool_mapped=1; }
+            else { close(spool_pair[0]); close(spool_pair[1]); }
+        }
+        if (!spool_mapped) spool_env[1]="CIUKI_NOTIFY_FD=";
+        if(ciuki_spawn(spool_argv[0],spool_argv,spool_env,spool_mapped ? &spool_map : NULL,spool_mapped ? 1 : 0,0)<0) {
             fprintf(stderr,"desktop: background print service unavailable (errno=%d)\n",errno);
+            if (spool_mapped) { close(spool_pair[0]); spool_mapped=0; }
+        }
+        if (spool_mapped) { close(spool_pair[1]); d->spool_channel=spool_pair[0]; d->spool_channel_open=1; }
         if (!safe_mode) {
             char *share_argv[]={"/Programs/netshare","--serve",NULL};
             if (ciuki_spawn(share_argv[0],share_argv,spool_env,NULL,0,0)<0)
@@ -4525,7 +4539,7 @@ int main(int argc, char **argv)
             uint64_t second=1000000000ull-sleep_now%1000000000ull;
             if (second<wait) wait=second;
         }
-        struct pollfd fds[DESK_CLIENTS+6]; int fd_slot[DESK_CLIENTS+6]; unsigned nfds=0;
+        struct pollfd fds[DESK_CLIENTS+7]; int fd_slot[DESK_CLIENTS+7]; unsigned nfds=0;
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){d->input,POLLIN,0};
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){desktop_completion.fd[0],POLLIN,0};
         desk_clip_tick(d);
@@ -4545,6 +4559,8 @@ int main(int argc, char **argv)
          * turn's desk_w32_poll accepts it. */
         watch=gate ? -1 : desk_w32_listen_fd();
         if (watch>=0) fds[nfds++]=(struct pollfd){watch,POLLIN,0};
+        int spool_at=-1;   /* fx-notify: the print spooler's notifications */
+        if (d->spool_channel_open) { spool_at=(int)nfds; fds[nfds++]=(struct pollfd){d->spool_channel,POLLIN,0}; }
         int ready=poll(fds,nfds,du_wait_ms(sleep_now,wait==UINT64_MAX ? UINT64_MAX : sleep_now+wait));
         if (ready<0) {
             int saved=errno;
@@ -4566,6 +4582,16 @@ int main(int argc, char **argv)
             poll_resource_failures=0;
         }
         if (ready>=0) watch_result(d,mixer_at>=0 ? fds[mixer_at].revents : -1,media_at>=0 ? fds[media_at].revents : -1);
+        if (ready>0 && spool_at>=0 && fds[spool_at].revents) {
+            struct ciuki_message m;
+            for (unsigned k=0;k<16;k++) {
+                int r=ciuki_channel_recv(d->spool_channel,&m,DONTWAIT);
+                if (r<=0) { if (!r || (errno!=EAGAIN && errno!=EINTR)) { close(d->spool_channel); d->spool_channel_open=0; } break; }
+                for (unsigned f=0;f<m.fd_count && f<4;f++) close(m.fds[f]);
+                struct desk_packet p;
+                if (!m.fd_count && desk_parse(&m,1,NULL,&p) && p.opcode==DESK_NOTIFY) desk_shell_notify_service(d,&p);
+            }
+        }
         /* A client whose channel is no longer open is dropped (q3crash
          * 2026-10-25: the kernel closed the desktop's end when the Win32
          * installer exited, and the desktop left with status 1). Only the

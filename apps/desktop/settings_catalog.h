@@ -10,7 +10,7 @@
 enum { CP_HOME = -1, CP_DISPLAY, CP_MOUSE, CP_KEYBOARD, CP_SOUNDS, CP_DATETIME, CP_SYSTEM,
        CP_DEVICES, CP_DRIVERS, CP_NETWORK, CP_POWER, CP_ADAPTER, CP_FONTS, CP_AUTOPLAY, CP_UNINSTALL,
        CP_JOYSTICK, CP_MULTIMEDIA, CP_USERS, CP_PASSWORDS, CP_REGIONAL, CP_INTERNET, CP_ADDHW, CP_ACCESS, CP_TASKBAR,
-       CP_MODEMS, CP_TELEPHONY, CP_PAGES };   /* fx-tapi: Win32 Modems/Telephony sheets */
+       CP_MODEMS, CP_TELEPHONY, CP_NOTIFICATIONS /* fx-notify */, CP_PAGES };   /* fx-tapi: Win32 Modems/Telephony sheets */
 enum { CP_CAT_APPEARANCE, CP_CAT_SOUND, CP_CAT_INPUT, CP_CAT_TIME,
        CP_CAT_CONNECTIONS, CP_CAT_DEVICES, CP_CAT_SYSTEM, CP_CATEGORIES };
 struct cp_category { const char *label, *icon; };
@@ -45,6 +45,8 @@ static const struct cp_applet cp_applets[] = {
     /* sec-user-04: Users and Passwords merged into User Accounts (contract
      * 7.1); "passwords" stays a launch alias (app.c page_names). */
     {CP_USERS, CP_CAT_SYSTEM, "users", "User Accounts", "system-users"},
+    /* fx-notify section 7: show, sounds, do not disturb, hidden applications. */
+    {CP_NOTIFICATIONS, CP_CAT_SYSTEM, "notifications", "Notifications", "dialog-information"},
     {CP_SYSTEM, CP_CAT_SYSTEM, "system", "System", "ciuki"}
 };
 #define CP_APPLETS (sizeof(cp_applets) / sizeof(cp_applets[0]))

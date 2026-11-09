@@ -128,13 +128,20 @@ I/O, no allocation, no clock reads), host-tested on its own.
 | Position | 8 px from the right edge, 6 px below the top bar, 8 px between panels |
 | Motion | slide in from the right edge in 150 ms, out in 120 ms; none when the appearance turns menu animation off |
 
-Fonts: the desktop renders only its pinned compiled faces
-(`convert_fonts.py`, `ui_fonts.h`). The title uses Inter 13 Bold
-(`DESK_FONT_TITLE`) and the body and buttons Inter 12 (`DESK_FONT_UI`): the
-mockup's sizes and positions with the desktop's face instead of Liberation
-Sans. Compiling Liberation Sans 13 Bold/12/11 needs `sdk/freetype/ui_raster.c`
-to accept static (non-variable) fonts and three more faces in `ui_fonts.h`;
-it is left as a follow-up for the lead (section 7).
+Fonts (lead decision, 2026-11-09): the panels use the desktop's own faces,
+Inter 13 Bold (`DESK_FONT_TITLE`) for the title and Inter 12 (`DESK_FONT_UI`)
+for the body and buttons, at the mockup's sizes and positions, instead of
+the mockup's Liberation Sans, for consistency with the rest of the desktop
+(every other surface renders the pinned compiled faces of `convert_fonts.py`).
+
+Word wrap: the body is wrapped by whole words to the text column
+(`NV_TEXT_W`, 238 px on a 300 px panel); wrapping and painting share that
+width, so a wrapped line is painted whole. Only the sixth line of a longer
+text ends in an ellipsis, and that line is wrapped again with room for it,
+so it still ends on a whole word (a word wider than the column alone is cut
+by characters). The lead's review of the first renders found line 1 of the
+CiukiOS Update text painted as "...is rea…" because painting used 236 px
+against the 238 px wrap; `notify_shell_test.c` pins that exact text.
 
 High contrast (`access.contrast`) draws the panel in the theme's window,
 ink and selection colours, without the shadow, and the buttons as theme
@@ -199,27 +206,31 @@ copies and the cursor path keep working.
 | CiukiOS Update (state read once at the session start, `recovery.c`) | package staged; version applied (armed); rolled back (critical) | "Restart now" (orderly restart, programs may veto) |
 | Network cable | connected / disconnected / adapter removed (one panel, replaced) | "Network Settings" |
 | Dial-up / VPN (Control Panel, through `ciuki_notify`) | "Dial-up connected" when a dial reaches Connected | - (the body opens nothing) |
+| Print spooler (`/System/printspool`, its notification channel) | "Document printed" when every copy is delivered, "Printing failed" once when a job fails for good | "Open Printer" (Printers on that queue, `--queue=N`) |
+| Devices | "Driver missing" once a session for present PCI/USB sound or network devices without a driver (from the inventory the desktop reads for the Graphics notice); "Device installed" after a driver pack installs from Device Manager | "Device Manager" |
 | Removable media, AutoPlay | inserted, ejected, unsafe removal, USB not recognized | the media list |
 | Low resources | out of memory, low and full disk | "Details" (Disk Cleanup prompt) |
 | Battery (Power Options alarms) | an alarm whose message window is off becomes "Battery low" (normal) or "Battery critical" (system critical, shown over full screen); with the message on, the Windows 98 alarm window stays | "Power Options" |
 | NetSurf download | "Download complete" with "Open" and "Show in folder" when the modal Download Complete dialog cannot be shown | Files opens the file or its folder |
 | Graphics, storage, workers, programs that did not start | as before, on the service | message window |
 
-## 7. Not done in this lane (follow-ups)
+## 7. Settings page and remaining notes
 
-- Liberation Sans faces (section 3).
-- A Control Panel "Notifications" page: the settings keys, the parser and
-  the right-click mute exist; the page itself is not written yet
-  (`--panel=notifications` opens the Control Panel's default page).
-- Print job finished/failed and device installed/driver missing
-  notifications are not posted yet: their producers
-  (print spooler, Add New Hardware) live in processes that
-  have no desktop window to send DESK_NOTIFY from, or show dialogs today.
-  The kinds (`SH_NOTIFY_DEVICE`, `SH_NOTIFY_POWER`) and their actions
-  exist in the shell.
-- A package staged during the session (SSH `ciuki-update stage`) is
-  reported at the next desktop start, not at once: the desktop does not
-  poll the update state (no timer-driven work).
+- Control Panel > System > Notifications (`apps/control/notifications.inc`):
+  Show notifications, Play a sound for warnings and errors, Do not disturb
+  while a program runs full screen, and the list of applications whose
+  notifications are hidden (filled by the notification's right-click "Don't
+  show notifications from <app>") with "Show again". Each change merges only
+  these keys into `desktop.cfg` through the panel's shared settings path and
+  asks the desktop to reload, which applies them at once; opening the page or
+  selecting a row writes nothing. `--panel=notifications` opens it.
+- The print spooler talks over a one-way channel the desktop creates when it
+  starts the spooler (`CIUKI_NOTIFY_FD`); its messages become shell
+  notifications, so no desktop client slot is used and only "queue:N"
+  actions are accepted.
+- A package staged during a session (SSH `ciuki-update stage`) is reported
+  at the next desktop start, not at once: the desktop does not poll the
+  update state (no timer-driven work).
 - NetSurf keeps its modal Download Complete dialog (the acceptance suite
   drives it by keys); the notification is posted when that dialog cannot
   open.

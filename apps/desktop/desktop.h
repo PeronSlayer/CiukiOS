@@ -486,6 +486,9 @@ struct desk_render_cache;
 struct desk_clipboard;
 struct desktop {
     int console_dirty;
+    /* fx-notify: the background print spooler's notification channel
+     * (desktop end; spool_channel_open says it is valid). */
+    int spool_channel, spool_channel_open;
     struct desk_startup_gate startup;
     struct desk_clipboard *clipboard;
     void (*wake)(void *);

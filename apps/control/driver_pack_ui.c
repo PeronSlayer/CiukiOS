@@ -86,6 +86,12 @@ int cp_pack_event(struct cp_app *a,const struct du_event *e)
         if(a->pack_valid && !e->index) {
             int r=a->host.pack_install(a->host.ctx,a->pack,a->pack_root,a->pack_reason);
             if(r && !a->pack_reason[0]) snprintf(a->pack_reason,sizeof(a->pack_reason),"The package could not be installed.");
+            /* fx-notify section 8: "Device installed", Device Manager as its action. */
+            if(!r && a->host.notify) {
+                const struct ciuki_device_record *d=selected(a);char body[160];
+                snprintf(body,sizeof(body),"The driver for %.64s is installed. Device Manager shows its state.",d && d->name[0]?d->name:"this device");
+                a->host.notify(a->host.ctx,"Device installed",body,"computer","device.added","devices","Device Manager");
+            }
             message(a,a->pack_reason);
         } else if(a->pack_valid && e->index==1) { a->pack_file_page=0; files(a); }
         else if((a->pack_valid && e->index==2) || (!a->pack_valid && !e->index && a->pack_index<a->pack_count)) { a->pack_index++; preview(a); }

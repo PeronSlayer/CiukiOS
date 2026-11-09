@@ -77,6 +77,13 @@ static int next_event(unsigned *kind, unsigned *value, char *key, uint32_t *seri
     }
     return 0;
 }
+static char launched[64], launched_arg[200];
+static int capture_launch(struct desktop *desktop,const struct desk_program *program)
+{
+    snprintf(launched,sizeof(launched),"%s",program->name);
+    snprintf(launched_arg,sizeof(launched_arg),"%s",desktop->launch_arg ? desktop->launch_arg : "");
+    return 4321;
+}
 static void clear_all(void)
 {
     for (unsigned k=0;k<d.sh.notify.visible_count;k++) if (!d.sh.notify.visible[k].closing) nc_close(&d.sh.notify,d.sh.notify.visible[k].id,NC_DISMISSED,d.now_ns);
@@ -127,6 +134,47 @@ int main(int argc, char **argv)
     assert(px(right,by+10)==0x80848cu && px(right+1,by+10)==0xfffbd6u);   /* [bx, bx+bw] as the mockup */
     assert(px(right-5,by+1)==0xffffffu && px(right-5,by+10)!=0xfffbd6u);                       /* highlight, face */
     frame("notify-two");
+    /* Word wrap: whole words on every line, no ellipsis before the last
+     * visible line (lead review of notify-two-zoom: "...is rea..." on line 1). */
+    {
+        static const char *const update_text="A signed update for this computer is ready (2 files, 1.4 MB). It is installed at the next restart; the previous version stays available.";
+        unsigned starts[6], lengths[6]; int more=1, width=0;
+        int lines=desk_shell_notify_wrap(&d,update_text,starts,lengths,&more,&width);
+        assert(lines>=2 && lines<=6 && !more && width==238);
+        char joined[400]=""; size_t used=0;
+        for (int k=0;k<lines;k++) {
+            char line[200]; snprintf(line,sizeof(line),"%.*s",(int)lengths[k],update_text+starts[k]);
+            assert(desk_text_measure(DESK_FONT_UI,line)<=width);
+            assert(line[0]!=' ' && line[lengths[k]-1]!=' ');
+            char after=update_text[starts[k]+lengths[k]]; assert(after==' ' || !after);   /* ends on a whole word */
+            used+=(size_t)snprintf(joined+used,sizeof(joined)-used,"%s%s",k ? " " : "",line);
+        }
+        assert(!strcmp(joined,update_text));
+        /* Seven lines' worth: six shown, the last ends on a whole word, then the ellipsis. */
+        char long_text[512]; long_text[0]=0;
+        for (int k=0;k<9;k++) strcat(long_text,"Seven words on each of these lines here. ");
+        lines=desk_shell_notify_wrap(&d,long_text,starts,lengths,&more,&width);
+        assert(lines==6 && more);
+        char after=long_text[starts[5]+lengths[5]]; assert(after==' ');
+        char last[200]; snprintf(last,sizeof(last),"%.*s\xe2\x80\xa6",(int)lengths[5],long_text+starts[5]);
+        assert(desk_text_measure(DESK_FONT_UI,last)<=width);
+        /* Pixels: each body line of the update panel on screen is exactly its
+         * whole-word text painted alone (no ellipsis glyph, nothing cut). */
+        lines=desk_shell_notify_wrap(&d,update_text,starts,lengths,&more,&width);
+        static uint32_t scratch[300*24];
+        for (int k=0;k<lines;k++) {
+            char line[200]; snprintf(line,sizeof(line),"%.*s",(int)lengths[k],update_text+starts[k]);
+            for (int i=0;i<300*24;i++) scratch[i]=0xfffbd6u;
+            struct desk_paint sp={scratch,300,24,0,0,300,24};
+            desk_paint_text(&sp,DESK_FONT_UI,50,16,line,0x282828u);
+            int base=upd.y+39+15*k;
+            for (int y=4;y<19;y++) for (int x=50;x<50+width;x++)   /* one 15 px pitch: baseline-12 .. +2 */
+                if (px(upd.x+x,base-16+y)!=(scratch[y*300+x]&0xffffffu)) {
+                    fprintf(stderr,"line %d \"%s\" differs at %d,%d\n",k,line,x,y-16); abort();
+                }
+        }
+    }
+    puts("PASS word wrap: whole words, the exact CiukiOS Update text intact, the ellipsis only after line 6");
     puts("PASS N1 metrics: 300 px at 8/6 px, band gradient, separator, border, icon, title/body rows, close cross, button");
 
     /* Hover pauses, pressed state, release invokes "Restart now". */
@@ -244,9 +292,41 @@ int main(int argc, char **argv)
     assert(d.sh.notify.history_count==3);   /* suppressed, dismissed and expired ones stay */
     puts("PASS full screen: suppressed into the history without sound, system critical shown; badge and history panel");
 
-    /* Right click: "Don't show notifications from <app>" saves the mute once. */
+
+    /* Section 8: the print spooler's channel and the device inventory. */
     pointer(0,400); (void)desk_shell_button(&d,CIUKI_BUTTON_LEFT,1); (void)desk_shell_button(&d,CIUKI_BUTTON_LEFT,0);
-    assert(!d.sh.notify_history_open);
+    assert(!d.sh.notify_history_open); clear_all();
+    snprintf(d.programs[0].name,sizeof(d.programs[0].name),"printers"); snprintf(d.programs[1].name,sizeof(d.programs[1].name),"control");
+    d.program_count=2; d.launch=capture_launch;
+    struct desk_notify_request pr={.serial=1,.urgency=1,.timeout_ms=-1,.app="Printers",.icon="printer-error",.category="transfer.error",
+        .summary="Printing failed",.body="\"Report.txt\" could not be printed on Office Laser. Open the printer to retry or cancel it.",
+        .action_count=1,.action_key={"queue:2"},.action_label={"Open Printer"}};
+    struct ciuki_message pm[DESK_NOTIFY_MESSAGES]; int pn=desk_notify_messages(&pr,pm); assert(pn>0);
+    for (int k=0;k<pn;k++) { struct desk_packet p; assert(desk_parse(&pm[k],1,NULL,&p)); desk_shell_notify_service(&d,&p); }
+    settle(); assert(panels(b)==1 && !strcmp(d.sh.notification.title,"Printing failed"));
+    composite(); frame("notify-print");
+    { int bx=b[0].x+b[0].w-20, byy=b[0].y+b[0].h-16; pointer(bx,byy); press(1); press(0); }
+    assert(!strcmp(launched,"printers") && !strcmp(launched_arg,"--queue=2"));
+    settle();
+    /* A service key that is not a queue is refused (the action stays the shell's own). */
+    pr.serial=2; pr.action_key[0]="rm -rf"; pn=desk_notify_messages(&pr,pm);
+    for (int k=0;k<pn;k++) { struct desk_packet p; assert(desk_parse(&pm[k],1,NULL,&p)); desk_shell_notify_service(&d,&p); }
+    settle(); assert(!panels(b));
+    static struct ciuki_device_record devices[3];
+    devices[0]=(struct ciuki_device_record){.class_id=CIUKI_DEVICE_SOUND,.bus_type=CIUKI_BUS_PCI,.state=CIUKI_DEVICE_READY};
+    snprintf(devices[0].name,sizeof(devices[0].name),"Ensoniq AudioPCI");
+    devices[1]=(struct ciuki_device_record){.class_id=CIUKI_DEVICE_NETWORK,.bus_type=CIUKI_BUS_PCI,.state=CIUKI_DEVICE_READY};
+    snprintf(devices[1].name,sizeof(devices[1].name),"Intel PRO/100"); snprintf(devices[1].driver,sizeof(devices[1].driver),"e100");
+    devices[2]=(struct ciuki_device_record){.class_id=CIUKI_DEVICE_DISPLAY,.bus_type=CIUKI_BUS_PCI,.state=CIUKI_DEVICE_READY};
+    desk_shell_notify_devices(&d,devices,3);
+    settle(); assert(panels(b)==1 && !strcmp(d.sh.notification.title,"Driver missing") && strstr(d.sh.notification.text,"Ensoniq AudioPCI"));
+    assert(!strstr(d.sh.notification.text,"Intel"));
+    launched[0]=0; { int bx=b[0].x+b[0].w-20, byy=b[0].y+b[0].h-16; pointer(bx,byy); press(1); press(0); }
+    assert(!strcmp(launched,"control") && !strcmp(launched_arg,"--panel=devices"));
+    settle(); d.program_count=0; d.launch=NULL;
+    puts("PASS sources: print failure opens the printer's queue, foreign service keys refused, driver missing opens Device Manager");
+    /* Right click: "Don't show notifications from <app>" saves the mute once. */
+    pointer(0,400);
     desk_shell_notify(&d,"Network","The network cable is connected.",DU_DLG_ICON_INFO,SH_NOTIFY_NETWORK);
     settle(); assert(panels(b)==1);
     d.sh.want_save=0; pointer(b[0].x+150,b[0].y+30); assert(desk_shell_button(&d,CIUKI_BUTTON_RIGHT,1));

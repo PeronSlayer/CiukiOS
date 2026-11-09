@@ -53,7 +53,7 @@ struct sh_resources { int visible; unsigned system, user, gdi, level; };
 enum sh_tray_icon { SH_TRAY_VOLUME, SH_TRAY_NETWORK, SH_TRAY_NOTIFICATION, SH_TRAY_MEDIA, SH_TRAY_POWER, SH_TRAY_LANGUAGE, SH_TRAY_RESOURCES, SH_TRAY_ACCESS /* G25 */ };
 enum sh_notify_action { SH_NOTIFY_DETAILS, SH_NOTIFY_MEDIA, SH_NOTIFY_NETWORK, SH_NOTIFY_VOLUME, SH_NOTIFY_LOWRES,
                        /* fx-notify system sources with their own actions */
-                       SH_NOTIFY_UPDATE, SH_NOTIFY_DEVICE, SH_NOTIFY_POWER };
+                       SH_NOTIFY_UPDATE, SH_NOTIFY_DEVICE, SH_NOTIFY_POWER, SH_NOTIFY_PRINT };
 /* fx-21b: wording of the Windows notification (Microsoft KB 2654149, KB 314634). */
 #define DESK_USB_UNRECOGNIZED_TITLE "USB Device Not Recognized"
 #define DESK_USB_UNRECOGNIZED_TEXT "One of the USB devices attached to this computer has malfunctioned, " \
@@ -427,7 +427,9 @@ void desk_shell_bin_state(struct desktop *, int full);   /* the Recycle Bin icon
 void desk_shell_message_class(struct desktop *, const char *title, const char *text, int icon);
 void desk_shell_notify(struct desktop *, const char *title, const char *text, int icon, int action);
 struct desk_box desk_shell_notification_bounds(const struct desktop *);
-int desk_shell_notification_hit(const struct desktop *, int x, int y);   /* fx-notify: a panel or the history panel */
+int desk_shell_notification_hit(const struct desktop *, int x, int y);
+/* fx-notify: at most 6 wrapped body lines (start, byte length) at the panel's text width. */
+int desk_shell_notify_wrap(const struct desktop *, const char *body, unsigned starts[], unsigned lengths[], int *more, int *width);   /* fx-notify: a panel or the history panel */
 int desk_notification_intersects(const struct desktop *, struct desk_box);
 void desk_shell_notify_error(struct desktop *, const char *title, int error);
 /* fx-notify: post through the notification service (returns its id, 0 when
@@ -436,6 +438,10 @@ uint32_t desk_shell_notify_post(struct desktop *, const struct nc_spec *);
 void desk_shell_notify_system(struct desktop *, int kind, int urgency, const char *title, const char *text,
                               const char *action_key, const char *action_label);
 int desk_shell_notify_native(struct desktop *, int client, const struct desk_packet *);
+/* fx-notify: DESK_NOTIFY from the desktop-started print spooler's channel. */
+void desk_shell_notify_service(struct desktop *, const struct desk_packet *);
+/* fx-notify: devices at the session start (driver missing, Device Manager). */
+void desk_shell_notify_devices(struct desktop *, const struct ciuki_device_record *, unsigned count);
 void desk_shell_notify_settings(struct desktop *);   /* apply d->sh.cfg's notification settings */
 uint64_t desk_shell_notify_deadline(const struct desktop *, uint64_t now);
 void desk_shell_media_labels(struct desktop *, const struct ciuki_media_volume volumes[26]);

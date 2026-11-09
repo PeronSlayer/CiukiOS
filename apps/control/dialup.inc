@@ -47,7 +47,7 @@ static void dun_poll(struct cp_app *a)
         const char *how=a->dun.live.flags&CIUKI_DUN_VPN ? "Connected through the VPN" : "Connected";
         char body[160];
         if(name[0])snprintf(body,sizeof(body),"%s to %.100s.",how,name); else snprintf(body,sizeof(body),"%s.",how);
-        a->host.notify(a->host.ctx,"Dial-up connected",body,"network-transmit-receive","network.connected");
+        a->host.notify(a->host.ctx,"Dial-up connected",body,"network-transmit-receive","network.connected",NULL,NULL);
     }
     seen=state;
     a->dun_busy=0;if(a->page==CP_INTERNET && a->internet_tab==7) {if(a->dun_operation!=CP_DUN_STATUS)build(a);else dun_note(a);}

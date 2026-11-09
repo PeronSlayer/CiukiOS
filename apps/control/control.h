@@ -213,7 +213,7 @@ struct cp_host {
     int (*dun_poll)(void *,struct cp_dun_view *);
     /* fx-notify: a desktop notification from the Control Panel's window
      * (libdeskui ciuki_notify); NULL in host fixtures. */
-    void (*notify)(void *,const char *summary,const char *body,const char *icon,const char *category);
+    void (*notify)(void *,const char *summary,const char *body,const char *icon,const char *category,const char *action_key,const char *action_label);
     int (*provider_begin)(void *,const struct cp_provider_request *);
     int (*provider_poll)(void *,struct cp_provider_view *);
     int (*cert_begin)(void *,const struct cp_cert_request *);
@@ -331,6 +331,7 @@ struct cp_app {
     struct du_item rating_categories[PICS_CATEGORIES],rating_values[PICS_VALUES];
     struct cp_menu_result menu;
     struct du_item taskbar_tabs[2],menu_items[CP_MENU_MAX];
+    struct du_item nf_items[CFG_NOTIFY_MUTES]; unsigned nf_selected;   /* fx-notify page */
     struct sh_edit_request menu_edit;
     char menu_target[CFG_PATH_MAX],menu_args[1024],menu_folder[CFG_PATH_MAX];
     int taskbar_tab,menu_busy,menu_cleared;

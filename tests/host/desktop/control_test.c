@@ -934,6 +934,48 @@ static void multimedia_codecs(void)
     codec_result_fixture=(struct cpc_result){.error=193};codec_ready_fixture=1;cp_jobs_poll(&a);assert(!a.codec_busy && !u.dialog.kind);
     cp_detach(&a);du_release(&u);puts("PASS native Multimedia codecs: installed list, selection, properties, owner dialog request, registry install/remove requests, asynchronous adoption and page leave");
 }
+/* fx-notify section 7: Control Panel > Notifications. The page shows the
+ * desktop.cfg keys, each change merges only them and asks the desktop to
+ * reload (live), a selection writes nothing, and a mute added by the
+ * desktop's right-click can be removed. CIUKI_NOTIFY_FRAMES=<dir> keeps the
+ * render for review. */
+static void notifications_page(void)
+{
+    assert(cp_page_index("notifications")==CP_NOTIFICATIONS);
+    unsigned listed=0; for (unsigned k=0;k<CP_APPLETS;k++) listed+=cp_applets[k].page==CP_NOTIFICATIONS && cp_applets[k].category==CP_CAT_SYSTEM;
+    assert(listed==1);
+    /* The desktop saved two right-click mutes. */
+    static struct ciuki_settings seed; cfg_defaults(&seed);
+    snprintf(seed.notify_mute[0],sizeof(seed.notify_mute[0]),"NetSurf"); snprintf(seed.notify_mute[1],sizeof(seed.notify_mute[1]),"Volume Control");
+    saved_n=cfg_format(&seed,saved,sizeof(saved)); assert(saved_n && strstr(saved,"notify_mute=NetSurf|Volume Control\n"));
+    attach(CP_HOME);
+    unsigned before=saves, applied=applies;
+    cp_open(&a,CP_NOTIFICATIONS); render_settled(&u);
+    assert(saves==before);   /* opening the page writes nothing */
+    struct du_widget *show=du_get(&u,8960), *sounds=du_get(&u,8961), *dnd=du_get(&u,8962), *list=du_get(&u,8963), *unmute=du_get(&u,8964);
+    assert(show && sounds && dnd && list && unmute);
+    assert(show->value && sounds->value && dnd->value && list->count==2 && !strcmp(list->items[0].text[0],"NetSurf") && !unmute->disabled);
+    at_save(getenv("CIUKI_NOTIFY_FRAMES"),"control-notifications",&u);
+    /* Selecting a row writes nothing. */
+    at_click(&u,list->box.x+40,list->box.y+list->box.h/2-6); assert(saves==before);
+    /* Do not disturb off: one save of notify_fullscreen=1, then a live reload. */
+    at_click_widget(&u,8962); assert(saves==before+1 && applies==applied+1 && strstr(saved,"notify_fullscreen=1\n"));
+    assert(!du_get(&u,8962)->value);
+    /* Sounds off, then notifications off (which greys the two options). */
+    at_click_widget(&u,8961); assert(saves==before+2 && strstr(saved,"notify_sounds=0\n"));
+    at_click_widget(&u,8960); assert(saves==before+3 && strstr(saved,"notify_show=0\n") && du_get(&u,8961)->disabled && du_get(&u,8962)->disabled);
+    at_click_widget(&u,8960); assert(saves==before+4 && !strstr(saved,"notify_show=0"));
+    /* "Show again" removes the selected application; the other stays. */
+    a.nf_selected=0; at_click_widget(&u,8964);
+    assert(saves==before+5 && strstr(saved,"notify_mute=Volume Control\n") && !strstr(saved,"NetSurf") && du_get(&u,8963)->count==1);
+    at_click_widget(&u,8964); assert(saves==before+6 && !strstr(saved,"notify_mute") && du_get(&u,8964)->disabled);
+    /* The other settings survive the merges. */
+    assert(strstr(saved,"theme=") && strstr(saved,"taskbar_clock="));
+    static struct ciuki_settings back; cfg_defaults(&back); assert(cfg_parse(&back,saved,saved_n)>=0);
+    assert(back.notify_silent && back.notify_fullscreen && !back.notify_off && !back.notify_mute[0][0]);
+    cp_detach(&a); saved_n=0;
+    puts("PASS fx-notify Control Panel Notifications: shows the keys, saves only on change with a live reload, removes right-click mutes");
+}
 int main(int argc, char **argv)
 {
     if(argc==2 && !strcmp(argv[1],"--internet-only")) { setvbuf(stdout,NULL,_IONBF,0);internet_page();return 0; }
@@ -948,6 +990,7 @@ int main(int argc, char **argv)
     const char *renders = argc == 4 ? argv[3] : NULL;
 
     creation_keyboard();
+    notifications_page();   /* fx-notify */
     list_focus();
     joystick_page();
     programs_page();
