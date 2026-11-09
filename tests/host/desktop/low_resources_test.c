@@ -132,22 +132,28 @@ static void delivery(unsigned mode)
     assert(d.sh.notification.active && d.sh.confirm==SH_CONFIRM_CLEANUP && s->notice_drive==3);
     assert(strstr(d.sh.message_text,"Drive D:") && !s->disks[3].pending);
     wm_frame("low space balloon and Cleanup notice");
-    /* Esc dismisses the balloon; Enter on the actionable notice launches Files. */
-    tap(DU_KEY_ESC);
+    /* Enter on the actionable notice launches Files (fx-notify review: the
+     * focused notice keeps its keys); then, with no window focused, Esc
+     * dismisses the balloon. */
     d.launch=cleanup_launch; cleanup_argument[0]=0;
     tap(DU_KEY_ENTER);
     assert(!strcmp(cleanup_argument,"--cleanup=D"));
     assert(!d.sh.confirm);
+    if (d.focus<0) tap(DU_KEY_ESC);
+    for (unsigned k=0;k<4;k++) { d.now_ns+=40000000ull; desk_shell_tick(&d); }
+    assert(!d.sh.notification.active);
     desk_shell_lowres_present(&d); assert(!d.sh.notification.active);
     wm_frame("Cleanup action queued");
     lr_disk_sample(s,2,1,1,1,512*LR_MIB,0);
     desk_shell_lowres_present(&d); assert(d.sh.confirm==SH_CONFIRM_CLEANUP);
-    tap(DU_KEY_ESC);
     cleanup_argument[0]=0;
     struct desk_box content=desk_content(&d.clients[d.focus]);
     click(content.x+content.w-230,content.y+content.h-22,CIUKI_BUTTON_LEFT);
     assert(!strcmp(cleanup_argument,"--cleanup=C"));
     assert(!d.sh.confirm);
+    if (d.focus<0) tap(DU_KEY_ESC);   /* fx-notify review: the balloon, once no window has the focus */
+    for (unsigned k=0;k<4;k++) { d.now_ns+=40000000ull; desk_shell_tick(&d); }
+    assert(!d.sh.notification.active);
     s->memory=(struct ciuki_resource_status){.version=4,.size=sizeof(s->memory),.interactive=1,
         .low_pages=1024,.high_pages=2048,.commit_available_pages=-1};
     lr_memory_sample(s,&s->memory);
@@ -361,8 +367,11 @@ static void notice_records(void)
     fputs("BEGIN notice closure\n",stderr);
     desk_shell_confirm(&d,title,text,DU_DLG_ICON_WARNING,SH_CONFIRM_CLEANUP);
     desk_shell_notify(&d,title,text,DU_DLG_ICON_WARNING,SH_NOTIFY_LOWRES);
-    tap(DU_KEY_ESC); assert(!d.sh.notification.active && d.sh.confirm);
-    tap(DU_KEY_ESC); assert(!d.sh.confirm && d.focus<0);
+    /* fx-notify review: a notification never takes a focused window's key:
+     * Esc closes the message window first, then (no window focused) the
+     * notification. */
+    tap(DU_KEY_ESC); assert(d.sh.notification.active && !d.sh.confirm && d.focus<0);
+    tap(DU_KEY_ESC); assert(!d.sh.notification.active);
     /* Expiration acknowledges removal too, without input; an identical
      * second notification coalesces into the live one (fx-notify). */
     desk_shell_notify(&d,title,text,DU_DLG_ICON_WARNING,SH_NOTIFY_LOWRES);

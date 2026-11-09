@@ -45,6 +45,14 @@
 #define NC_BODY_MAX 320u
 #define NC_KEY_MAX 24u
 #define NC_LABEL_MAX 32u
+/* Per-sender quotas for program senders (visible + queued): a program
+ * cannot fill the stack or the queue (review fx-notify, flooding). The
+ * shell's own notifications (system sources) are never counted, keep the
+ * last visible slot and NC_RESERVED queue slots, and are never dropped for
+ * a program's notification. */
+#define NC_SENDER_MAX 4u
+#define NC_SENDER_CRITICAL 2u
+#define NC_RESERVED 8u
 
 enum nc_urgency { NC_LOW, NC_NORMAL, NC_CRITICAL };
 enum nc_reason { NC_EXPIRED = 1, NC_DISMISSED = 2, NC_CLOSED_BY_CALL = 3, NC_UNDEFINED = 4 };
@@ -75,6 +83,8 @@ struct nc_spec {
     int8_t dlg_icon;                 /* DU_DLG_ICON_* fallback when icon is empty */
     int kind;                        /* shell sources: the SH_NOTIFY_* default action */
     char app[NC_APP_MAX], icon[NC_ICON_MAX], category[NC_CATEGORY_MAX];
+    char sender[NC_APP_MAX];         /* the desktop's identity of the sender (image or module name);
+                                      * app is only a display label. Mutes and quotas use sender. */
     char summary[NC_SUMMARY_MAX], body[NC_BODY_MAX];
     struct nc_action actions[NC_ACTIONS];
 };
@@ -164,6 +174,12 @@ static inline int nc_next_event(struct nc_center *c, struct nc_event *out)
 }
 static inline int nc_same(const struct nc_spec *a, const struct nc_spec *b)
 {
+    /* Only the same sender token coalesces (a program's every serial keeps
+     * its own notification, so closing or acting on one reports that one),
+     * with the same actions. */
+    if (a->token != b->token || a->action_count != b->action_count) return 0;
+    for (unsigned k = 0; k < a->action_count && k < NC_ACTIONS; k++)
+        if (strcmp(a->actions[k].key, b->actions[k].key) || strcmp(a->actions[k].label, b->actions[k].label)) return 0;
     return a->source == b->source && a->owner == b->owner && a->urgency == b->urgency &&
            !strcmp(a->app, b->app) && !strcmp(a->summary, b->summary) && !strcmp(a->body, b->body) &&
            !strcmp(a->icon, b->icon) && a->dlg_icon == b->dlg_icon;
@@ -238,7 +254,8 @@ static inline int nc_close(struct nc_center *c, uint32_t id, unsigned reason, ui
 {
     for (unsigned k = 0; k < c->visible_count; k++) {
         struct nc_note *n = &c->visible[k];
-        if (n->id != id || n->closing) continue;
+        if (n->id != id) continue;
+        if (n->closing) return -1;   /* already leaving: one Closed per notification */
         n->closing = now ? now : 1; n->reason = (uint8_t)reason;
         if (c->hover == id) c->hover = 0;
         nc_event(c, n, NC_EV_CLOSED, reason, 0);
@@ -287,11 +304,13 @@ static inline int nc_invoke(struct nc_center *c, uint32_t id, unsigned action, u
     nc_history_remove(c, id);   /* acted on: read and gone */
     return 0;
 }
-static inline void nc_drop_queued(struct nc_center *c)
+static inline void nc_drop_queued(struct nc_center *c, int for_system)
 {
-    /* Oldest low urgency first, then oldest normal; critical ones are kept. */
-    for (unsigned urgency = NC_LOW; urgency < NC_CRITICAL; urgency++)
-        for (unsigned k = 0; k < c->queue_count; k++) if (c->queue[k].s.urgency == urgency) {
+    /* Oldest low urgency first, then oldest normal; critical ones are kept,
+     * except a program's when the shell needs the slot. A shell (system)
+     * notification is never dropped. */
+    for (unsigned urgency = NC_LOW; urgency <= (for_system ? NC_CRITICAL : NC_NORMAL); urgency++)
+        for (unsigned k = 0; k < c->queue_count; k++) if (c->queue[k].s.urgency == urgency && c->queue[k].s.source != NC_SRC_SHELL) {
             struct nc_note dropped = c->queue[k];
             memmove(c->queue + k, c->queue + k + 1, (c->queue_count - k - 1) * sizeof(c->queue[0]));
             c->queue_count--; c->dropped++;
@@ -305,13 +324,27 @@ static inline int nc_suppressed(const struct nc_center *c, const struct nc_spec 
 {
     int system_critical = (s->flags & NC_F_SYSTEM) && s->urgency == NC_CRITICAL;
     if (system_critical) return 0;
-    if (nc_muted(c, s->app)) return 1;
+    if (nc_muted(c, s->sender[0] ? s->sender : s->app)) return 1;
     if (c->cfg.disabled) return 1;
     return fullscreen && !c->cfg.fullscreen_popups;
 }
 /* Post: returns the service id (> 0), or 0 when the notification was
  * dropped (muted, or the queue holds only critical ones). *coalesced tells
  * whether it updated or repeated an existing notification. */
+/* Live (visible, not closing, or queued) notifications of s's sender, its
+ * critical ones, and all program-sent ones waiting in the queue. */
+static inline void nc_sender_count(const struct nc_center *c, const struct nc_spec *s, unsigned *all, unsigned *critical, unsigned *programs)
+{
+    for (unsigned pass = 0; pass < 2; pass++)
+        for (unsigned k = 0; k < (pass ? c->queue_count : c->visible_count); k++) {
+            const struct nc_note *n = pass ? &c->queue[k] : &c->visible[k];
+            if (n->closing) continue;
+            if (pass && n->s.source != NC_SRC_SHELL) (*programs)++;
+            if (n->s.source != s->source || n->s.owner != s->owner || strcmp(n->s.sender, s->sender)) continue;
+            (*all)++;
+            if (n->s.urgency == NC_CRITICAL) (*critical)++;
+        }
+}
 static inline uint32_t nc_post(struct nc_center *c, const struct nc_spec *spec, uint64_t now, int fullscreen, int *updated)
 {
     if (updated) *updated = 0;
@@ -342,7 +375,20 @@ static inline uint32_t nc_post(struct nc_center *c, const struct nc_spec *spec, 
         if (updated) *updated = 1;
         return newest->id;
     }
-    if (nc_muted(c, s.app) && !((s.flags & NC_F_SYSTEM) && s.urgency == NC_CRITICAL)) return 0;
+    if (!s.sender[0]) nc_copy(s.sender, sizeof(s.sender), s.app);
+    if (nc_muted(c, s.sender) && !((s.flags & NC_F_SYSTEM) && s.urgency == NC_CRITICAL)) return 0;
+    /* Program senders: per-sender quota; refused posts tell the sender. */
+    if (s.source != NC_SRC_SHELL) {
+        unsigned all = 0, critical = 0, programs = 0;
+        nc_sender_count(c, &s, &all, &critical, &programs);
+        if (all >= NC_SENDER_MAX || (s.urgency == NC_CRITICAL && critical >= NC_SENDER_CRITICAL) ||
+            programs >= NC_QUEUE - NC_RESERVED) {
+            struct nc_note refused; memset(&refused, 0, sizeof(refused)); refused.s = s;
+            nc_event(c, &refused, NC_EV_CLOSED, NC_UNDEFINED, 0);
+            c->dropped++;
+            return 0;
+        }
+    }
     struct nc_note n;
     memset(&n, 0, sizeof(n));
     n.s = s; n.id = c->next_id ? c->next_id : 1;
@@ -355,7 +401,7 @@ static inline uint32_t nc_post(struct nc_center *c, const struct nc_spec *spec, 
         nc_history_add(c, &n, 1, 1);
         return n.id;
     }
-    if (c->queue_count == NC_QUEUE) nc_drop_queued(c);
+    if (c->queue_count == NC_QUEUE) nc_drop_queued(c, s.source == NC_SRC_SHELL);
     if (c->queue_count == NC_QUEUE) return 0;
     c->queue[c->queue_count++] = n;
     nc_history_add(c, &n, 1, 0);
@@ -401,8 +447,16 @@ static inline int nc_tick(struct nc_center *c, uint64_t now, int idle, int fulls
         }
     }
     while (c->queue_count && c->visible_count < NC_VISIBLE) {
-        struct nc_note n = c->queue[0];
-        memmove(c->queue, c->queue + 1, (c->queue_count - 1) * sizeof(c->queue[0]));
+        /* The shell's notifications first (FIFO among them); programs may
+         * hold at most NC_VISIBLE-1 panels, so a system notification (battery
+         * critical) always finds the last slot. */
+        unsigned programs = 0, pick = c->queue_count;
+        for (unsigned k = 0; k < c->visible_count; k++) programs += c->visible[k].s.source != NC_SRC_SHELL;
+        for (unsigned k = 0; k < c->queue_count && pick == c->queue_count; k++) if (c->queue[k].s.source == NC_SRC_SHELL) pick = k;
+        if (pick == c->queue_count && programs < NC_VISIBLE - 1) pick = 0;
+        if (pick == c->queue_count) break;
+        struct nc_note n = c->queue[pick];
+        memmove(c->queue + pick, c->queue + pick + 1, (c->queue_count - pick - 1) * sizeof(c->queue[0]));
         c->queue_count--;
         n.shown = now ? now : 1; n.counted = now; n.remaining = nc_timeout_ns(&n.s);
         memmove(c->visible + 1, c->visible, c->visible_count * sizeof(c->visible[0]));
@@ -417,10 +471,19 @@ static inline uint64_t nc_deadline(const struct nc_center *c, uint64_t now, int 
 {
     uint64_t next = 0;
 #define NC_SOONER(t) do { uint64_t t_ = (t); if (!next || t_ < next) next = t_; } while (0)
-    if (c->queue_count && c->visible_count < NC_VISIBLE) NC_SOONER(now);
+    if (c->queue_count && c->visible_count < NC_VISIBLE) {
+        unsigned programs = 0, system = 0;
+        for (unsigned k = 0; k < c->visible_count; k++) programs += c->visible[k].s.source != NC_SRC_SHELL;
+        for (unsigned k = 0; k < c->queue_count; k++) system += c->queue[k].s.source == NC_SRC_SHELL;
+        if (system || programs < NC_VISIBLE - 1) NC_SOONER(now);
+    }
     for (unsigned k = 0; k < c->visible_count; k++) {
         const struct nc_note *n = &c->visible[k];
-        if (n->closing) { NC_SOONER(n->closing + NC_EXIT_NS); continue; }
+        if (n->closing) {   /* exit animation: a frame every 8 ms, then the removal */
+            uint64_t end = n->closing + NC_EXIT_NS;
+            NC_SOONER(now >= end ? now : now + 8000000ull < end ? now + 8000000ull : end);
+            continue;
+        }
         if (n->shown && now >= n->shown && now - n->shown < NC_ENTER_NS) NC_SOONER(now + 8000000ull);
         if (n->remaining && !nc_paused(c, n, idle)) NC_SOONER(n->counted + n->remaining > now ? n->counted + n->remaining : now);
     }

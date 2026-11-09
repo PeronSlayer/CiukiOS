@@ -986,7 +986,8 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
     case SH_MENU_NOTIFY: {   /* fx-notify: right click on a notification */
         const struct nc_note *n=nc_find(&d->sh.notify,d->sh.notify_menu);
         char label[44];
-        if (n && n->s.app[0]) snprintf(label,sizeof(label),"Don't show notifications from %.13s",n->s.app);
+        /* the mute names the sender's identity, never the label it sent (review fx-notify) */
+        if (n && n->s.app[0]) snprintf(label,sizeof(label),"Don't show notifications from %.13s",n->s.source!=NC_SRC_SHELL && n->s.sender[0] ? n->s.sender : n->s.app);
         else snprintf(label,sizeof(label),"Don't show these notifications");
         item(m,label,NULL,SH_ACT_NOTIFY,0,n && n->s.app[0] && !((n->s.flags&NC_F_SYSTEM) && n->s.urgency==NC_CRITICAL) ? 0 : SH_ITEM_DISABLED);
         item(m,"Dismiss",NULL,SH_ACT_NOTIFY,2,n ? 0 : SH_ITEM_DISABLED);
@@ -6721,12 +6722,10 @@ int desk_shell_key(struct desktop *d, int code, int value)
     }
     if (d->sh.volume_open && code == DU_KEY_ESC) { if (value) { d->sh.volume_open = 0; damage(d, outer(volume_popup(d))); } return 1; }
     {
-        /* fx-notify: Esc closes the focused (else newest) notification;
-         * a balloon cannot consume a program's Esc. Tab/Enter/Space work
-         * the buttons of the panel under the pointer or with the focus. */
-        int r=nv_key(d,code,value);
-        if (r>0) return 1;
-        if (r<0 && (d->focus<0 || d->clients[d->focus].internal==DESK_INTERNAL_MESSAGE)) return 1;
+        /* fx-notify: only a notification the user clicked into takes keys
+         * (Tab, Enter, Space, Esc); Esc with no window focused closes the
+         * newest one that is not critical. Never a program's key. */
+        if (nv_key(d,code,value)) return 1;
     }
     if (d->focus >= 0 && d->clients[d->focus].internal) {
         /* AltGr characters reach the Run field; other Alt chords are ignored here. */

@@ -224,10 +224,26 @@ int main(int argc, char **argv)
         .action_key={"open","folder"},.action_label={"Open","Show in folder"}};
     sent_mark=fake_sent; native(i,&r); settle(); composite(); frame("notify-native");
     assert(panels(b)==1 && !strcmp(d.sh.notification.title,"Download complete"));
-    /* Tab focuses the buttons of the hovered panel, Enter invokes. */
+    /* Review fx-notify (keys): with the program focused and the pointer
+     * resting over the panel, no key is taken: typing loses nothing. */
+    desk_focus(&d,i); assert(d.focus==i);
     pointer(b[0].x+100,b[0].y+30);
-    assert(desk_shell_key(&d,DU_KEY_TAB,1)); assert(desk_shell_key(&d,DU_KEY_TAB,1));
-    assert(d.sh.notify_focus_part==4 /* NV_BUTTON1 */); composite(); frame("notify-focus");
+    static const int typed[]={DU_KEY_TAB,DU_KEY_ENTER,DU_KEY_SPACE,DU_KEY_ESC,0x1e,0x1f,DU_KEY_BACKSPACE};
+    for (unsigned k=0;k<sizeof(typed)/sizeof(typed[0]);k++) {
+        assert(!desk_shell_key(&d,typed[k],1)); assert(!desk_shell_key(&d,typed[k],0));
+    }
+    assert(panels(b)==1 && d.sh.notification.active && !d.sh.notify_focus);
+    /* Clicking into the panel gives it the keys: press "Show in folder",
+     * release on the body (no action), then Tab and Enter work its buttons. */
+    pointer(b[0].x+b[0].w-20,b[0].y+b[0].h-16); press(1);
+    pointer(b[0].x+100,b[0].y+30); press(0);
+    assert(d.sh.notify_focus && d.sh.notify_focus_part==4 /* NV_BUTTON1 */ && panels(b)==1);
+    assert(desk_shell_key(&d,DU_KEY_TAB,1) && d.sh.notify_focus_part==3); assert(desk_shell_key(&d,DU_KEY_TAB,1) && d.sh.notify_focus_part==4);
+    assert(!desk_shell_key(&d,0x1e,1));   /* other keys still reach the program */
+    composite(); frame("notify-focus");
+    /* The focus leaves with the pointer, and comes back only with a click. */
+    pointer(0,400); assert(!d.sh.notify_focus && !desk_shell_key(&d,DU_KEY_TAB,1));
+    pointer(b[0].x+b[0].w-20,b[0].y+b[0].h-16); press(1); pointer(b[0].x+100,b[0].y+30); press(0);
     assert(desk_shell_key(&d,DU_KEY_ENTER,1));
     unsigned kind, value; char key[24]; uint32_t serial;
     assert(next_event(&kind,&value,key,&serial) && kind==DESK_NOTIFY_ACTION_INVOKED && value==1 && !strcmp(key,"folder") && serial==7);
@@ -250,6 +266,32 @@ int main(int argc, char **argv)
     assert(d.sh.notification.id==id && !strcmp(d.sh.notification.text,"Progress: 50%") && panels(b)==1);
     puts("PASS native channel: ActionInvoked key/index, default body click, Closed expired/dismissed/by call, replaces in place, keyboard focus");
     clear_all();
+    /* Review fx-notify (spoofing): the desktop names the sender; a program
+     * cannot pose as CiukiOS Update, use its icon or offer "Restart now",
+     * and renaming itself does not escape a mute. */
+    snprintf(d.clients[i].application,sizeof(d.clients[i].application),"evilapp");
+    struct desk_notify_request spoof={.serial=40,.urgency=2,.timeout_ms=-1,.app="CiukiOS Update",.icon="software-update-available",
+        .summary="CiukiOS Update",.body="A signed update for this computer is ready. It is installed at the next restart.",
+        .action_count=1,.action_key={"restart"},.action_label={"Restart now"}};
+    sent_mark=fake_sent; native(i,&spoof); settle();
+    assert(!panels(b));   /* the reserved action: refused */
+    while (next_event(&kind,&value,key,&serial) && serial!=40) {}
+    assert(serial==40 && kind==DESK_NOTIFY_CLOSED && value==NC_UNDEFINED);
+    spoof.serial=41; spoof.action_count=0; native(i,&spoof); settle();
+    assert(panels(b)==1);
+    const struct nc_note *shown=&d.sh.notify.visible[0];
+    assert(!strcmp(shown->s.summary,"evilapp: CiukiOS Update") && !strcmp(shown->s.app,"evilapp") && !strcmp(shown->s.sender,"evilapp"));
+    assert(!shown->s.icon[0] && !(shown->s.flags&NC_F_SYSTEM));
+    composite(); frame("notify-spoof");
+    clear_all();
+    snprintf(d.sh.cfg.notify_mute[0],sizeof(d.sh.cfg.notify_mute[0]),"evilapp"); desk_shell_notify_settings(&d);
+    struct desk_notify_request renamed={.serial=42,.urgency=1,.timeout_ms=-1,.app="Totally Different",.summary="Hello",.body="Renamed sender."};
+    native(i,&renamed); settle(); assert(!panels(b) && !d.sh.notify.history_count);   /* still muted */
+    d.sh.cfg.notify_mute[0][0]=0; desk_shell_notify_settings(&d);
+    renamed.serial=43; native(i,&renamed); settle(); assert(panels(b)==1);
+    char who[80]; nv_label_for_test(&d.sh.notify.visible[0],who,sizeof(who)); assert(!strcmp(who,"Totally Different (evilapp)"));
+    clear_all();
+    puts("PASS identity: spoofed CiukiOS Update shown under the sender's identity, Restart now refused, mute survives renaming");
 
     /* Win32 balloons through the same queue: NIN_BALLOONSHOW / USERCLICK / TIMEOUT. */
     d.sh.program_tray[0].window=d.clients[i].window_id; d.sh.program_tray[0].id=5; d.sh.program_tray[0].callback=0x8001;

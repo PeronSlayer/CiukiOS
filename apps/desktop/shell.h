@@ -442,7 +442,10 @@ int desk_shell_notify_native(struct desktop *, int client, const struct desk_pac
 void desk_shell_notify_service(struct desktop *, const struct desk_packet *);
 /* fx-notify: devices at the session start (driver missing, Device Manager). */
 void desk_shell_notify_devices(struct desktop *, const struct ciuki_device_record *, unsigned count);
-void desk_shell_notify_settings(struct desktop *);   /* apply d->sh.cfg's notification settings */
+void desk_shell_notify_settings(struct desktop *);
+/* fx-notify: desk_shell_notify with its own timeout (ms) and the kind's app name. */
+void desk_shell_notify_timed(struct desktop *, const char *title, const char *text, int icon, int action, int32_t timeout_ms);
+void nv_label_for_test(const struct nc_note *, char *, size_t);   /* fx-notify host tests: "Label (identity)" */   /* apply d->sh.cfg's notification settings */
 uint64_t desk_shell_notify_deadline(const struct desktop *, uint64_t now);
 void desk_shell_media_labels(struct desktop *, const struct ciuki_media_volume volumes[26]);
 void desk_menu_open(struct desktop *, int kind, int32_t x, int32_t y);

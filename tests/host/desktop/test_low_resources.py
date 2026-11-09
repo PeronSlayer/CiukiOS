@@ -40,7 +40,7 @@ class LowResourceTests(unittest.TestCase):
             records = [line for line in trace.splitlines() if line.startswith('[desktop] ') and ' icon=' in line]
             # fx-notify: an identical consecutive notification coalesces into
             # the live one (one record pair) instead of replacing it.
-            kinds = ['message', 'notify', 'notify-closed', 'message-closed',
+            kinds = ['message', 'notify', 'message-closed', 'notify-closed',
                      'notify', 'notify-closed', 'notify', 'notify-closed',
                      'message', 'message-closed', 'message', 'message-closed']
             text = ('Drive C: is running low on disk space.|To free space by deleting old or unnecessary files, '

@@ -62,6 +62,26 @@ and the battery alarms.
   "Open Printer" = Printers `--queue=N`; driver missing at session start
   and "Device installed" from Device Manager, both opening Device Manager.
 
+## Third round (independent review)
+
+- Keys: only a panel the user clicked into takes Tab/Enter/Space/Esc; the
+  pointer leaving or the panel closing returns them. Regression
+  (`notify_shell_test.c`): with a native program focused and the pointer
+  over a panel, Tab, Enter, Space, Esc, letters and Backspace all reach the
+  program and the panel stays.
+- Identity: spoofed "CiukiOS Update" with "Restart now" refused (Closed 4);
+  without the action shown as "evilapp: CiukiOS Update" without the update
+  icon; a mute on "evilapp" holds after the program renames its label.
+- Flooding: `notify_center_test.c` posts 36 critical program notifications
+  (12 senders, 2 critical each accepted, the rest refused and told), then
+  "Battery critical" is on screen; one sender is held to 4.
+- Coalescing never across serials; exit frames scheduled every 8 ms.
+- `tests/host/abi_layout_test.c`: `du_window` 5396 with `notify_event` and
+  `notify_serial` rows; rows for `ciuki_notification`,
+  `ciuki_notify_event`, `desk_notify_request`; `scripts/test/host_abi_tests.sh` passes.
+- `test_kernel_latency` (accel notice slice): `desk_shell_notify_timed` and
+  `desk_shell_notify_devices` keep the slice self-contained.
+
 ## Host evidence
 
 Run at `nice -n 19` in `/home/peronslayer/Desktop/CiukiOS-wt-fx-notify`:

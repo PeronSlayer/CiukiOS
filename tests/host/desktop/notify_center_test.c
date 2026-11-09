@@ -14,10 +14,19 @@ static struct nc_spec spec(const char *summary, unsigned urgency)
 {
     struct nc_spec s;
     memset(&s, 0, sizeof(s));
-    s.source = NC_SRC_NATIVE; s.owner = 7; s.urgency = (uint8_t)urgency; s.timeout_ms = -1;
+    s.source = NC_SRC_SHELL; s.urgency = (uint8_t)urgency; s.timeout_ms = -1;   /* program senders: program() */
     nc_copy(s.app, sizeof(s.app), "Tester");
     nc_copy(s.summary, sizeof(s.summary), summary);
     nc_copy(s.body, sizeof(s.body), "body");
+    return s;
+}
+/* A program sender (quotas, reserved slots): owner and identity per sender. */
+static struct nc_spec program(const char *summary, unsigned urgency, unsigned sender)
+{
+    struct nc_spec s = spec(summary, urgency);
+    s.source = NC_SRC_NATIVE; s.owner = 100 + sender;
+    snprintf(s.sender, sizeof(s.sender), "app%u", sender);
+    static uint32_t serial = 9000; s.token = ++serial;
     return s;
 }
 static uint32_t post(const char *summary, unsigned urgency, uint64_t now, int fullscreen)
@@ -121,20 +130,55 @@ int main(void)
     assert(nc_post(&c, &s, t + 500 * MS, 0, &updated) == v && updated);
     assert(c.visible_count == 2 && c.visible[1].id == v && !strcmp(c.visible[1].s.body, "Volume: 22%"));
     assert(c.visible[1].shown == t);   /* no new entry animation */
-    uint32_t first = post("same", NC_NORMAL, t, 0);
-    struct nc_spec same = spec("same", NC_NORMAL); same.token = 77;
+    struct nc_spec same = spec("same", NC_NORMAL);
+    uint32_t first = nc_post(&c, &same, t, 0, NULL); nc_tick(&c, t, 0, 0);
     assert(nc_post(&c, &same, t + 1, 0, &updated) == first && updated && nc_find(&c, first)->repeat == 1);
-    puts("PASS replace in place (same id, slot and animation) and coalescing of identical posts");
+    /* A program's different serials never coalesce: each keeps its own id. */
+    struct nc_spec a1 = program("same", NC_NORMAL, 1), a2 = program("same", NC_NORMAL, 1);
+    a2.owner = a1.owner; uint32_t i1 = nc_post(&c, &a1, t, 0, NULL), i2 = nc_post(&c, &a2, t, 0, &updated);
+    assert(i1 && i2 && i1 != i2 && !updated);
+    puts("PASS replace in place (same id, slot and animation); coalescing only of one serial, never across serials");
 
-    /* Bounded queue: oldest low urgency dropped first, critical kept. */
+    /* Bounded queue: programs hold at most 3 panels and 24 queue slots; the
+     * shell's notifications take the reserved ones and evict the oldest
+     * low-urgency program item, never the other way round. */
     nc_init(&c); t = 1000 * MS;
-    for (unsigned k = 0; k < NC_VISIBLE; k++) post("busy", NC_CRITICAL, t + k, 0);
-    s = spec("low-0", NC_LOW); s.token = 1000; nc_post(&c, &s, t, 0, NULL);
-    for (unsigned k = 1; k < NC_QUEUE; k++) { s = spec("normal", NC_NORMAL); snprintf(s.body, sizeof(s.body), "%u", k); s.token = 1000 + k; nc_post(&c, &s, t, 0, NULL); }
-    assert(c.queue_count == NC_QUEUE && c.queue[0].s.urgency == NC_LOW);
-    s = spec("extra", NC_NORMAL); s.token = 5000; assert(nc_post(&c, &s, t, 0, NULL));
-    assert(c.queue_count == NC_QUEUE && c.queue[0].s.urgency == NC_NORMAL && c.dropped == 1);
-    puts("PASS bounded queue: 32 waiting, the oldest low-urgency one dropped first");
+    for (unsigned k = 0; k < NC_VISIBLE; k++) { s = program("busy", NC_CRITICAL, k); assert(nc_post(&c, &s, t, 0, NULL)); }
+    nc_tick(&c, t, 0, 0);
+    assert(c.visible_count == NC_VISIBLE - 1 && c.queue_count == 1);   /* the last panel is the system's */
+    s = program("low-0", NC_LOW, 10); nc_post(&c, &s, t, 0, NULL);
+    for (unsigned k = 11; c.queue_count < NC_QUEUE - NC_RESERVED; k++) { s = program("normal", NC_NORMAL, k); assert(nc_post(&c, &s, t, 0, NULL)); }
+    s = program("refused", NC_NORMAL, 99); assert(!nc_post(&c, &s, t, 0, NULL) && c.dropped == 1);   /* program share full */
+    for (unsigned k = 0; k < NC_RESERVED; k++) { s = spec("system", NC_NORMAL); snprintf(s.body, sizeof(s.body), "%u", k); assert(nc_post(&c, &s, t, 0, NULL)); }
+    assert(c.queue_count == NC_QUEUE && c.queue[1].s.urgency == NC_LOW);
+    s = spec("system extra", NC_NORMAL); assert(nc_post(&c, &s, t, 0, NULL));
+    assert(c.queue_count == NC_QUEUE && c.queue[1].s.urgency == NC_NORMAL && c.dropped == 2);
+    nc_tick(&c, t + MS, 0, 0);
+    assert(c.visible_count == NC_VISIBLE && c.visible[0].s.source == NC_SRC_SHELL);   /* a system item took the free slot */
+    puts("PASS bounded queue: program share 24 and 3 panels, reserved system slots, the oldest low program item evicted for the system");
+
+    /* Flooding: per-sender quota (4 live, 2 critical); 36 critical program
+     * posts still leave "Battery critical" on screen. */
+    nc_init(&c); t = 1000 * MS;
+    unsigned accepted = 0;
+    for (unsigned k = 0; k < 6; k++) { s = program("one sender", NC_NORMAL, 1); s.owner = 101; accepted += nc_post(&c, &s, t, 0, NULL) != 0; }
+    assert(accepted == NC_SENDER_MAX);
+    nc_init(&c); accepted = 0;
+    for (unsigned k = 0; k < 36; k++) { s = program("flood", NC_CRITICAL, k / 3); s.owner = 100 + k / 3; accepted += nc_post(&c, &s, t, 0, NULL) != 0; }
+    assert(accepted == 12 * NC_SENDER_CRITICAL);   /* 12 senders, 2 critical each */
+    nc_tick(&c, t, 0, 0); unsigned refused = 0;
+    while (nc_next_event(&c, &e)) refused += e.kind == NC_EV_CLOSED && e.reason == NC_UNDEFINED;
+    assert(refused == 36 - accepted);   /* every refused sender is told */
+    s = spec("Battery critical", NC_CRITICAL); s.flags = NC_F_SYSTEM; nc_post(&c, &s, t + MS, 0, NULL); nc_tick(&c, t + MS, 0, 0);
+    int battery = 0; for (unsigned k = 0; k < c.visible_count; k++) battery |= !strcmp(c.visible[k].s.summary, "Battery critical");
+    assert(battery);
+    puts("PASS flooding: 4 per sender, 2 critical; 36 critical program posts and Battery critical still shows");
+
+    /* The 120 ms exit animation is scheduled frame by frame. */
+    nc_init(&c); t = 1000 * MS;
+    uint32_t x = post("exit", NC_NORMAL, t, 0); nc_close(&c, x, NC_DISMISSED, t);
+    assert(nc_deadline(&c, t, 0) == t + 8 * MS && nc_deadline(&c, t + 116 * MS, 0) == t + 120 * MS);
+    puts("PASS exit animation frames scheduled every 8 ms until removal");
 
     /* Full screen: popups go to the history (actions live), system critical still shows. */
     nc_init(&c); t = 1000 * MS;

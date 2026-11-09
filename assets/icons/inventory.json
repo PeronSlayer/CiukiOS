@@ -1493,17 +1493,6 @@
     "status": "retained"
   },
   {
-    "icon": "video-display",
-    "object": "apps/desktop/desktop.c:video-display",
-    "previous": "video-display",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/desktop.c",
-    "status": "retained"
-  },
-  {
     "icon": "ciuki",
     "object": "apps/desktop/logon.inc:ciuki",
     "previous": "ciuki",
@@ -2767,6 +2756,35 @@
     "status": "retained"
   },
   {
+    "icon": "battery-caution",
+    "object": "apps/desktop/shell_notify.h:battery-caution",
+    "previous": "battery-caution",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "ciuki",
+    "object": "apps/desktop/shell_notify.h:ciuki",
+    "previous": "ciuki",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "ciuki-computer",
+    "object": "apps/desktop/shell_notify.h:ciuki-computer",
+    "previous": "ciuki-computer",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
     "icon": "computer",
     "object": "apps/desktop/shell_notify.h:computer",
     "previous": "computer",
@@ -2877,6 +2895,17 @@
     "status": "retained"
   },
   {
+    "icon": "network-transmit-receive",
+    "object": "apps/desktop/shell_notify.h:network-transmit-receive",
+    "previous": "network-transmit-receive",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
     "icon": "network-wired",
     "object": "apps/desktop/shell_notify.h:network-wired",
     "previous": "network-wired",
@@ -2899,6 +2928,17 @@
     "status": "retained"
   },
   {
+    "icon": "printer-error",
+    "object": "apps/desktop/shell_notify.h:printer-error",
+    "previous": "printer-error",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
     "icon": "software-update-available",
     "object": "apps/desktop/shell_notify.h:software-update-available",
     "previous": "software-update-available",
@@ -2910,9 +2950,31 @@
     "status": "retained"
   },
   {
+    "icon": "system-software-update",
+    "object": "apps/desktop/shell_notify.h:system-software-update",
+    "previous": "system-software-update",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
     "icon": "system-users",
     "object": "apps/desktop/shell_notify.h:system-users",
     "previous": "system-users",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "video-display",
+    "object": "apps/desktop/shell_notify.h:video-display",
+    "previous": "video-display",
     "previous_derived_sizes": [
       48
     ],
