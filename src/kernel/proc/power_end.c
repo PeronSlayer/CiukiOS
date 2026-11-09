@@ -1,28 +1,28 @@
 /* fx-reboot-busy: the "end every program" stage of the orderly REBOOT/OFF
- * (core/power.c power_sequence), before the final storage flush.
+ * (core/power.c power_sequence), before the final storage flush, and the
+ * shutdown right that admits it.
  *
  * QEMU fx-ota end-to-end (image acaf5993): ciuki-reboot from a remote SSH
  * shell reached the storage preflight with the whole interactive session
  * (desktop and its programs) and every service still running; one of them
  * held an open file on C: and the preflight refused the restart ("[storage]
- * shutdown busy drive=C holder=identity"), once, for good. The power path
- * itself ended nothing: only the desktop's own Restart closed its files and
- * LOGON ended the session before asking.
+ * shutdown busy drive=C holder=identity"), once, for good.
  *
- * Windows 98 model (docs/validation/fx-reboot-busy.md): ExitWindowsEx asks
- * every application to end (WM_QUERYENDSESSION/WM_ENDSESSION), waits a
- * bounded time, forces hung programs ("Force standby or shutdown even if a
- * program stops responding", Resource Kit wrkc30_4), ends services, then
- * flushes; the order is applications first and system components last
- * (SetProcessShutdownParameters levels). A process that is about to be ended
- * never refuses the restart. CiukiOS has no end-session message for native
- * programs: the desktop's own Restart keeps closing its programs politely
- * first; this stage ends whatever is left.
+ * Windows 98/XP ExitWindowsEx model (docs/validation/fx-reboot-busy.md):
+ * every application is asked to end (WM_QUERYENDSESSION/WM_ENDSESSION; here
+ * SIGTERM, which the desktop turns into its own end-session sequence and
+ * the registry and w32srv into a flush), within WaitToKillAppTimeout; one
+ * still running HungAppTimeout later is "not responding" and is ended
+ * (SIGKILL). Services follow (WaitToKillServiceTimeout), then the SSH
+ * service. Applications first, system components last
+ * (SetProcessShutdownParameters levels). A refused restart reopens process
+ * creation and asks PID 1 to bring the console session back.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
 #include <ciuki/process.h>
 #include <ciuki/security.h>
+#include <ciuki/signal.h>
 #include <ciuki/storage.h>
 #include <ciuki/vfs_hooks.h>
 #include <ciuki/power_end.h>
@@ -30,21 +30,33 @@
 void task_sleep_ms(uint32_t ms);
 uint64_t deadline_after_ms(uint32_t ms);
 bool deadline_passed(uint64_t deadline);
-/* fs/mount.c; weak for harnesses without the storage stack. */
+/* fs/mount.c, proc/secure_console.c, proc/security.c: weak for harnesses. */
 #pragma weak storage_last_holder
+#pragma weak secure_session_retained
+#pragma weak security_sshd_lineage
 
-uint32_t power_end_wait_ms = 5000u;
 #define POWER_END_POLL_MS 10u
 #define LINEAGE_MAX 8u
 #define SESSIONS_MAX 16u
-static bool gate;
+/* The two budgets (power_end.h). The console's: its whole stage, every
+ * attempt included, stays under the desktop's 15 s call timeout
+ * (DESK_POWER_CALL_NS) with one storage preflight wait (5 s) to spare; the
+ * desktop has closed its own programs politely before it asks. The remote
+ * one: the Windows XP defaults, WaitToKillAppTimeout 20 s, HungAppTimeout
+ * 5 s, WaitToKillServiceTimeout 20 s. */
+const struct power_end_limits power_end_console = { .app_ms = 3000u, .hung_ms = 1000u, .service_ms = 2000u,
+    .kill_ms = 500u, .drain_ms = 1500u, .budget_ms = 9000u };
+const struct power_end_limits power_end_remote = { .app_ms = 20000u, .hung_ms = 5000u, .service_ms = 20000u,
+    .kill_ms = 2000u, .drain_ms = 5000u, .budget_ms = 60000u };
+const struct power_end_limits *power_end_limits_override; /* host tests */
+
+static bool gate, console_restart;
+static uint64_t budget_end;
+static uint32_t ended_sessions[SESSIONS_MAX];
+static unsigned ended_session_count;
 
 bool power_spawn_refused(void) { return __atomic_load_n(&gate, __ATOMIC_ACQUIRE); }
-void power_end_release(void)
-{
-    if (__atomic_exchange_n(&gate, false, __ATOMIC_ACQ_REL))
-        klog("[power] end released: new programs may start again");
-}
+bool power_console_restart_take(void) { return __atomic_exchange_n(&console_restart, false, __ATOMIC_ACQ_REL); }
 
 static void name_copy(char out[CIUKI_PROC_NAME_MAX], const char *in)
 {
@@ -53,6 +65,24 @@ static void name_copy(char out[CIUKI_PROC_NAME_MAX], const char *in)
     out[n] = 0;
 }
 static const char *shown(const struct process *p) { return p->name[0] ? p->name : "-"; }
+
+/* A refused or failed REBOOT/OFF: process creation reopens, PID 1 restarts
+ * the services and the console session (LOGON's screen, or the bootstrap
+ * desktop), and one record names why. */
+void power_end_release(int error, const char *component)
+{
+    if (!__atomic_exchange_n(&gate, false, __ATOMIC_ACQ_REL)) return;
+    struct vfs_holder h;
+    bool storage = component && component[0] == 's';
+    if (storage && storage_last_holder && storage_last_holder(&h))
+        klog("[power] restart refused holder=%s drive=%c pid=%u process=%s file=%s error=%d; services and the console session restart",
+             h.kind, 'A' + (h.drive < 26 ? h.drive : 25), h.pid, h.process[0] ? h.process : "-", h.file[0] ? h.file : "-", error);
+    else
+        klog("[power] restart refused holder=%s error=%d; services and the console session restart",
+             component && component[0] ? component : "unknown", error);
+    __atomic_store_n(&console_restart, true, __ATOMIC_RELEASE);
+    proc_notify();
+}
 
 /* vfs_hooks.h: the process whose descriptor table holds this object (an
  * fd's object pointer is the description itself), else the pid hint. */
@@ -99,17 +129,45 @@ static int kept_at(const uint32_t *keep, unsigned n, uint32_t pid)
     for (unsigned i = 0; i < n; i++) if (keep[i] == pid) return (int)i;
     return -1;
 }
+static bool live_user_process(const struct process *p)
+{ return p && p->published && p->state == PROC_LIVE && p != proc_supervisor(); }
 
+/* ---- the shutdown right (Windows XP SeShutdownPrivilege) ----
+ * The console's logon screen and Setup (SYSTEM) and administrators have it;
+ * a standard user at the console has it only while no other user's session
+ * or remote shell exists ("other people are logged on"); Guest never; a
+ * remote caller only as an administrator (the SSH lineage rule). */
+int power_shutdown_right(struct process *caller)
+{
+    if (!caller || security_system(caller) || security_admin(caller)) return 0;
+    const struct ciuki_credential *c = security_credential(caller);
+    if (!c) return -EPERM;
+    bool guest = c->uid == CIUKI_UID_GUEST || (c->group_count && c->groups[0] == CIUKI_GID_GUESTS) ||
+                 c->primary_gid == CIUKI_GID_GUESTS;
+    if (guest) {
+        klog("[power] restart refused: pid=%u process=%s uid=%u (Guest) has no shutdown right", caller->pid, shown(caller), c->uid);
+        return -EPERM;
+    }
+    if (!c->session_id) {
+        klog("[power] restart refused: pid=%u process=%s uid=%u is a remote non-administrator", caller->pid, shown(caller), c->uid);
+        return -EPERM;
+    }
+    for (unsigned i = 1; i < CIUKI_PROCESS_MAX; i++) {
+        struct process *p = proc_reserved_at_slot(i);
+        if (!live_user_process(p) || security_system(p)) continue;
+        const struct ciuki_credential *o = security_credential(p);
+        if (o && (o->session_id != c->session_id || o->uid != c->uid)) {
+            klog("[power] restart refused: other users are logged on (pid=%u process=%s uid=%u session=%u); requester pid=%u uid=%u is not an administrator",
+                 p->pid, shown(p), o->uid, o->session_id, caller->pid, c->uid);
+            return -EPERM;
+        }
+    }
+    return 0;
+}
+
+/* ---- ending ---- */
 enum { END_PROGRAMS, END_SERVICES, END_SSH, END_CLASSES };
 static const char *const class_name[] = { "programs", "services", "ssh", "lineage", "holder" };
-/* The console's shutdown screen (LOGON and its UI) stays up to show the
- * outcome, as Windows 98's shutdown screen does; it is ended only when a
- * refused preflight names it as the holder. */
-static bool console_ui(const struct process *p)
-{
-    uint32_t role = security_system(p) ? security_role(p) : 0;
-    return role == CIUKI_SECURITY_ROLE_LOGON || role == CIUKI_SECURITY_ROLE_LOGON_UI;
-}
 /* Applications first (every non-SYSTEM process: session programs, the
  * remote administrator's shell and what it runs, ciuki-update), then the
  * SYSTEM services, the SSH service last. */
@@ -118,94 +176,205 @@ static unsigned class_of(const struct process *p)
     if (!security_system(p)) return END_PROGRAMS;
     return security_role(p) == CIUKI_SECURITY_ROLE_SSHD ? END_SSH : END_SERVICES;
 }
+/* The console's shutdown screen (LOGON and its UI) stays up to show the
+ * outcome; it is ended only when a refused preflight names it. */
+static bool console_ui(const struct process *p)
+{
+    uint32_t role = security_system(p) ? security_role(p) : 0;
+    return role == CIUKI_SECURITY_ROLE_LOGON || role == CIUKI_SECURITY_ROLE_LOGON_UI;
+}
+/* A session's shell: it ends its own programs first (the desktop's
+ * end-session rules: Win32 programs after WM_ENDSESSION, review P1-2). */
+static bool session_shell(const struct process *p)
+{
+    const struct ciuki_credential *c = security_credential(p);
+    return c && c->session_id && security_role(p) == CIUKI_SECURITY_ROLE_DESKTOP;
+}
+static bool shell_alive_for(const struct process *p)
+{
+    const struct ciuki_credential *c = security_credential(p);
+    if (!c || !c->session_id || session_shell(p)) return false;
+    for (unsigned i = 1; i < CIUKI_PROCESS_MAX; i++) {
+        struct process *q = proc_reserved_at_slot(i);
+        if (!q || q == p || !q->published || q->state == PROC_ZOMBIE || !session_shell(q)) continue;
+        const struct ciuki_credential *s = security_credential(q);
+        if (s && s->session_id == c->session_id) return true;
+    }
+    return false;
+}
 
-struct target { uint32_t pid; unsigned slot; };
+struct target { uint32_t pid; unsigned slot; bool termed, killed; };
 static struct target targets[CIUKI_PROCESS_MAX]; /* power_running serializes callers */
-static bool target_alive(const struct target *t)
+static struct process *target_process(const struct target *t)
 {
     struct process *p = proc_reserved_at_slot(t->slot);
-    return p && p->pid == t->pid && p->state != PROC_ZOMBIE;
+    return p && p->pid == t->pid && p->state != PROC_ZOMBIE ? p : 0;
+}
+static uint64_t bounded(uint32_t ms)
+{
+    uint64_t d = deadline_after_ms(ms);
+    return d < budget_end ? d : budget_end;
+}
+static void sleep_poll(unsigned *polls)
+{
+    proc_notify();                      /* PID 1 collects: descriptors and cwd close there */
+    task_sleep_ms(POWER_END_POLL_MS);
+    (*polls)++;
+}
+static unsigned alive(unsigned count)
+{
+    unsigned left = 0;
+    for (unsigned i = 0; i < count; i++) left += target_process(&targets[i]) != 0;
+    return left;
 }
 static unsigned wait_targets(unsigned count, uint64_t end, unsigned *polls)
 {
     for (;;) {
-        unsigned left = 0;
-        for (unsigned i = 0; i < count; i++) left += target_alive(&targets[i]);
+        unsigned left = alive(count);
         if (!left || deadline_passed(end)) return left;
-        proc_notify();                  /* PID 1 collects: descriptors and cwd close there */
-        task_sleep_ms(POWER_END_POLL_MS);
-        (*polls)++;
+        sleep_poll(polls);
     }
 }
-static void holdouts(const char *stage, unsigned count)
+static void terminate(struct target *t, const char *stage, unsigned attempt)
 {
-    for (unsigned i = 0; i < count; i++) if (target_alive(&targets[i])) {
-        struct process *p = proc_reserved_at_slot(targets[i].slot);
-        klog("[power] end holdout stage=%s pid=%u process=%s state=%u", stage, p->pid, shown(p), (unsigned)p->state);
-    }
+    struct process *p = target_process(t);
+    if (!p || t->termed) return;
+    t->termed = true;
+    if (p->state != PROC_LIVE) return;
+    klog("[power] end stage=%s pid=%u process=%s signal=TERM attempt=%u", stage, p->pid, shown(p), attempt);
+    proc_signal_post(p, 0, SIGTERM, 0);   /* WM_ENDSESSION: a handler saves and exits; default ends it */
 }
-static unsigned add_target(unsigned count, struct process *p, unsigned slot, const char *stage, unsigned attempt)
+/* HungAppTimeout passed: still running is "not responding". */
+static unsigned kill_rest(unsigned count, const char *stage, uint32_t kill_ms, unsigned *polls)
 {
-    if (p->state == PROC_LIVE) {
-        klog("[power] end stage=%s pid=%u process=%s attempt=%u", stage, p->pid, shown(p), attempt);
+    for (unsigned i = 0; i < count; i++) {
+        struct process *p = target_process(&targets[i]);
+        if (!p || targets[i].killed) continue;
+        targets[i].killed = true;
+        klog("[power] end stage=%s pid=%u process=%s not responding: ended", stage, p->pid, shown(p));
         proc_stop(p, 0, SIGKILL);
     }
-    targets[count] = (struct target){ p->pid, slot };
-    return count + 1;
+    unsigned left = wait_targets(count, deadline_after_ms(kill_ms), polls);
+    for (unsigned i = 0; left && i < count; i++) {
+        struct process *p = target_process(&targets[i]);
+        if (p) klog("[power] end holdout stage=%s pid=%u process=%s state=%u", stage, p->pid, shown(p), (unsigned)p->state);
+    }
+    return left;
 }
 
-/* Interactive sessions with no lineage member end as LOGON would end them
- * (security_session_end: their processes stop; PID 1 drains their DOS VMs
- * and Win32 session objects, which hold VFS handles of their own). The
- * requester's own session (the desktop's) keeps its orderly path. */
-static unsigned end_sessions(const uint32_t *keep, unsigned kept)
+/* Interactive sessions with no lineage member, noted before their programs
+ * are asked to end and ended through security_session_end once they are
+ * gone, so PID 1 drains their DOS VMs and Win32 session objects (they hold
+ * VFS handles of their own). */
+static void note_sessions(const uint32_t *keep, unsigned kept)
 {
-    uint32_t sessions[SESSIONS_MAX], kept_sessions[LINEAGE_MAX];
-    unsigned ended = 0;
+    uint32_t kept_sessions[LINEAGE_MAX];
     for (unsigned i = 0; i < kept; i++) {
         struct process *p = find_pid(keep[i]);
         const struct ciuki_credential *c = p ? security_credential(p) : 0;
         kept_sessions[i] = c ? c->session_id : 0;
     }
-    for (unsigned i = 1; i < CIUKI_PROCESS_MAX && ended < SESSIONS_MAX; i++) {
+    for (unsigned i = 1; i < CIUKI_PROCESS_MAX && ended_session_count < SESSIONS_MAX; i++) {
         struct process *p = proc_reserved_at_slot(i);
-        if (!p || !p->published || p->state != PROC_LIVE || kept_at(keep, kept, p->pid) >= 0) continue;
+        if (!p || !p->published || p->state == PROC_ZOMBIE || kept_at(keep, kept, p->pid) >= 0) continue;
         const struct ciuki_credential *c = security_credential(p);
         uint32_t id = c ? c->session_id : 0;
-        if (!id || kept_at(kept_sessions, kept, id) >= 0 || kept_at(sessions, ended, id) >= 0) continue;
-        uint32_t state = 0;
-        int e = security_session_end(id, true, &state);
-        klog("[power] end session=%u state=%u result=%d", id, state, e);
-        sessions[ended++] = id;
+        if (!id || kept_at(kept_sessions, kept, id) >= 0 || kept_at(ended_sessions, ended_session_count, id) >= 0) continue;
+        ended_sessions[ended_session_count++] = id;
     }
-    return ended;
+}
+static void end_sessions(unsigned from)
+{
+    for (unsigned i = from; i < ended_session_count; i++) {
+        uint32_t state = 0;
+        int e = security_session_end(ended_sessions[i], true, &state);
+        klog("[power] end session=%u state=%u result=%d", ended_sessions[i], state, e);
+    }
+}
+/* PID 1 drains the ended sessions' DOS VMs between attempts: a console DOS
+ * game holds its VFS table until then (the "open" holder). Bounded. */
+static unsigned drain_sessions(uint32_t drain_ms, unsigned *polls)
+{
+    if (!secure_session_retained || !ended_session_count) return 0;
+    uint64_t end = bounded(drain_ms);
+    for (;;) {
+        unsigned retained = 0;
+        for (unsigned i = 0; i < ended_session_count; i++) retained += secure_session_retained(ended_sessions[i]) != 0;
+        if (!retained) return 0;
+        if (deadline_passed(end)) {
+            for (unsigned i = 0; i < ended_session_count; i++)
+                if (secure_session_retained(ended_sessions[i]))
+                    klog("[power] end session=%u not drained: DOS VMs or Win32 session objects remain", ended_sessions[i]);
+            return retained;
+        }
+        sleep_poll(polls);
+    }
+}
+
+static const struct power_end_limits *limits_for(struct process *caller)
+{
+    if (power_end_limits_override) return power_end_limits_override;
+    bool remote = caller && security_sshd_lineage && security_sshd_lineage(caller);
+    return remote ? &power_end_remote : &power_end_console;
+}
+static unsigned collect_class(unsigned cls, const uint32_t *keep, unsigned kept)
+{
+    unsigned count = 0;
+    struct process *sup = proc_supervisor();
+    for (unsigned i = 1; i < CIUKI_PROCESS_MAX; i++) {
+        struct process *p = proc_reserved_at_slot(i);
+        if (!p || p == sup || !p->published || kept_at(keep, kept, p->pid) >= 0) continue;
+        bool match = p->state == PROC_LIVE ? class_of(p) == cls && !console_ui(p) :
+                     p->state == PROC_STOPPING && cls == END_PROGRAMS;
+        if (match) targets[count++] = (struct target){ p->pid, i, p->state != PROC_LIVE, false };
+    }
+    return count;
+}
+/* One class: SIGTERM, the grace, SIGTERM to programs whose session shell is
+ * gone (the shell ended them itself first), HungAppTimeout, SIGKILL. */
+static unsigned end_class(unsigned cls, const uint32_t *keep, unsigned kept, const struct power_end_limits *l,
+                          unsigned attempt, unsigned *ended, unsigned *polls)
+{
+    unsigned count = collect_class(cls, keep, kept);
+    if (!count) return 0;
+    *ended += count;
+    const char *stage = class_name[cls];
+    for (unsigned i = 0; i < count; i++) {
+        struct process *p = target_process(&targets[i]);
+        if (p && (cls != END_PROGRAMS || !shell_alive_for(p))) terminate(&targets[i], stage, attempt);
+    }
+    uint64_t grace = bounded(cls == END_PROGRAMS ? l->app_ms : l->service_ms);
+    for (;;) {
+        if (!alive(count) || deadline_passed(grace)) break;
+        for (unsigned i = 0; i < count; i++) {
+            struct process *p = target_process(&targets[i]);
+            if (p && !targets[i].termed && !shell_alive_for(p)) terminate(&targets[i], stage, attempt);
+        }
+        sleep_poll(polls);
+    }
+    unsigned late = 0;
+    for (unsigned i = 0; i < count; i++)
+        if (target_process(&targets[i]) && !targets[i].termed) { terminate(&targets[i], stage, attempt); late++; }
+    if (late) (void)wait_targets(count, bounded(l->hung_ms), polls);
+    return alive(count) ? kill_rest(count, stage, l->kill_ms, polls) : 0;
 }
 
 unsigned power_end_applications(struct process *caller, unsigned attempt)
 {
     __atomic_store_n(&gate, true, __ATOMIC_RELEASE);
+    const struct power_end_limits *l = limits_for(caller);
+    if (attempt <= 1) { budget_end = deadline_after_ms(l->budget_ms); ended_session_count = 0; }
     uint32_t keep[LINEAGE_MAX];
     unsigned kept = lineage(caller, keep);
     struct process *sup = proc_supervisor();
-    uint64_t end = deadline_after_ms(power_end_wait_ms);
     unsigned polls = 0, ended = 0, left = 0;
-    unsigned sessions = end_sessions(keep, kept);
+    unsigned known = ended_session_count;
+    note_sessions(keep, kept);
     for (unsigned cls = 0; cls < END_CLASSES; cls++) {
-        unsigned count = 0;
-        for (unsigned i = 1; i < CIUKI_PROCESS_MAX; i++) {
-            struct process *p = proc_reserved_at_slot(i);
-            if (!p || p == sup || !p->published || kept_at(keep, kept, p->pid) >= 0) continue;
-            /* A process already stopping (a session end above) is waited
-             * for with the programs; no class test on a revoked subject. */
-            bool match = p->state == PROC_LIVE ? class_of(p) == cls && !console_ui(p) :
-                         p->state == PROC_STOPPING && cls == END_PROGRAMS;
-            if (match) count = add_target(count, p, i, class_name[cls], attempt);
-        }
-        ended += count;
-        unsigned still = wait_targets(count, end, &polls);
-        if (still) holdouts(class_name[cls], count);
-        left += still;
+        left += end_class(cls, keep, kept, l, attempt, &ended, &polls);
+        if (cls == END_PROGRAMS) end_sessions(known);
     }
+    unsigned retained = drain_sessions(l->drain_ms, &polls);
     /* A refused preflight named a process kept so far: one of the
      * requester's own chain (ended nearest first: the remote shell's SSH
      * connection, then the SSH service last) or the console's shutdown
@@ -229,15 +398,20 @@ unsigned power_end_applications(struct process *caller, unsigned attempt)
                 struct process *p = find_pid(chain[k]);
                 if (!p || p == sup || p->state != PROC_LIVE) continue;
                 for (unsigned i = 1; i < CIUKI_PROCESS_MAX; i++)
-                    if (proc_reserved_at_slot(i) == p) { count = add_target(count, p, i, stage, attempt); break; }
+                    if (proc_reserved_at_slot(i) == p) { targets[count++] = (struct target){ p->pid, i, false, false }; break; }
             }
             ended += count;
-            unsigned still = wait_targets(count, deadline_after_ms(power_end_wait_ms), &polls);
-            if (still) holdouts(stage, count);
-            left += still;
+            for (unsigned i = 0; i < count; i++) terminate(&targets[i], stage, attempt);
+            if (alive(count)) (void)wait_targets(count, bounded(l->service_ms), &polls);
+            if (alive(count)) left += kill_rest(count, stage, l->kill_ms, &polls);
         }
     }
-    klog("[power] end attempt=%u requester=%u sessions=%u ended=%u left=%u waited_ms=%u",
-         attempt, caller ? caller->pid : 0, sessions, ended, left, polls * POWER_END_POLL_MS);
-    return left;
+    klog("[power] end attempt=%u requester=%u sessions=%u ended=%u left=%u retained=%u waited_ms=%u",
+         attempt, caller ? caller->pid : 0, ended_session_count, ended, left, retained, polls * POWER_END_POLL_MS);
+    return left + retained;
+}
+/* power.c: another flush attempt fits the budget (one preflight wait). */
+bool power_end_may_retry(uint32_t preflight_ms)
+{
+    return !deadline_passed(budget_end) && deadline_after_ms(preflight_ms) <= budget_end;
 }

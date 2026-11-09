@@ -40,6 +40,15 @@ static struct { uint32_t pid, generation; uint64_t retry_at; bool enabled; } tru
 #define DESKTOP_RESTART_WINDOW_MS 60000u
 #define DESKTOP_RESTART_WAIT_MS 5000u
 static bool desktop_restartable, desktop_restarting;
+/* fx-reboot-busy (proc/power_end.c): while an orderly REBOOT/OFF ends the
+ * programs, nothing restarts (process creation is refused); when it is
+ * refused, the bootstrap desktop it ended comes back, whatever its exit
+ * status (a desktop asked to end exits 0), and the roles restart below. */
+#include <ciuki/power_end.h>
+#pragma weak power_spawn_refused
+#pragma weak power_console_restart_take
+static bool desktop_power_ended;
+static bool power_ending(void) { return power_spawn_refused && power_spawn_refused(); }
 static uint32_t desktop_restarts, desktop_restart_old;
 static uint64_t desktop_restart_first, desktop_restart_deadline;
 static char observed_probe[24];
@@ -477,6 +486,7 @@ static bool supervisor_restart_allowed(uint64_t now_ms)
  * the collection after this poll performs) before the new one can take them. */
 static void desktop_restart_step(void)
 {
+    if (power_ending()) { desktop_restart_deadline = g_ticks + DESKTOP_RESTART_WAIT_MS; return; }
     struct process *old = proc_find(desktop_restart_old);
     bool released = !old || old->state == PROC_ZOMBIE;
     if (!released && g_ticks < desktop_restart_deadline) {
@@ -513,7 +523,16 @@ void supervisor_poll(void)
     if(owner_service_poll) owner_service_poll();
     /* Restart only roles that this manifest actually started. Missing images
      * on transitional/test boots never become a public registration route. */
-    for (unsigned role=1;role<ARRAY_SIZE(trusted_roles);role++) {
+    bool ending = power_ending();
+    if (!ending && power_console_restart_take && power_console_restart_take() && desktop_power_ended &&
+        !desktop_pid && !desktop_restarting) {
+        /* The refused shutdown ended the bootstrap desktop: start it again
+         * (no throttle: it did not fail). LOGON images keep their screen. */
+        desktop_power_ended = false; desktop_restarting = true;
+        desktop_restart_deadline = g_ticks + DESKTOP_RESTART_WAIT_MS;
+        klog("[supervisor] restart refused: the console desktop starts again (old pid=%u)", desktop_restart_old);
+    }
+    for (unsigned role=1;role<ARRAY_SIZE(trusted_roles) && !ending;role++) {
         if (!trusted_roles[role].enabled || role==CIUKI_SECURITY_ROLE_OWNER) continue;
         struct process *p=proc_find(trusted_roles[role].pid);
         if (p && p->state==PROC_LIVE && security_process_live(p) &&
@@ -539,6 +558,12 @@ void supervisor_poll(void)
             if (w32_services_desktop_died) w32_services_desktop_died(pid);
             /* A clean exit (status 0) leaves the console; a fault, a signal
              * or an unknown end restarts the shell. */
+            if (desktop_restartable && ending) {
+                /* Ended by the power stage: back only if the restart is refused. */
+                desktop_power_ended = true; desktop_restart_old = pid;
+                klog("[supervisor] desktop ended by the power sequence pid=%u status=%d", pid, status);
+                return;
+            }
             if (desktop_restartable && status != 0 && supervisor_restart_allowed(g_ticks)) {
                 desktop_restarting = true;
                 desktop_restart_old = pid;

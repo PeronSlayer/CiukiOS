@@ -62,38 +62,74 @@ record names it (see "Evidence still needed").
   a service registered with RegisterServiceProcess survives log-off, not
   shutdown. This is the Windows 9x shell/VMM model, not NT NTVDM.
 
-## Decisions
+## Decisions (revised after the independent review of 0ea5281ba)
 
-1. **End stage before every flush attempt** (`src/kernel/proc/power_end.c`,
-   called from `power_sequence`). Order: programs (every non-SYSTEM process:
-   session applications, remote shells and what they run, ciuki-update), then
-   SYSTEM services, then the SSH service; interactive sessions without a
-   lineage member are ended through `security_session_end` so PID 1 drains
-   their DOS VMs and Win32 session objects. One shared bounded wait
-   (`power_end_wait_ms`, 5 s) for the stopped processes to reach ZOMBIE,
-   i.e. for PID 1's `close_resources` to close their descriptors and cwd.
-   Holdouts are logged by pid and name.
-2. **The requester and its chain are kept**: the caller and its ancestors
-   (remote shell -> SSH connection -> SSH service; desktop -> LOGON -> PID 1).
-   The console's LOGON/LOGON-UI stay up as the shutdown screen. From attempt
-   2, a kept process that the last refusal named is ended: a chain member
-   nearest first (the SSH service last), or the named console process. The
-   requester is never ended; its own open file is a legitimate refusal,
-   logged as `[power] end refused: the requester pid=... holds ...`.
-3. **Retry**: at most three flush attempts (`POWER_FLUSH_ATTEMPTS`), each
-   after an end pass; a refusal after the last one returns EBUSY before any
-   storage change (desktop Force still available) and releases the gate.
-4. **Spawn gate**: `proc_prepare` refuses new processes (EBUSY) from the
-   first end pass until the request completes or is refused, so a respawned
-   desktop, service or SSH session cannot reopen files.
-5. **Holder named**: every preflight refusal records `kind, drive, pid,
-   process, owner, file` (`storage_last_holder`), and the record becomes
-   `[storage] shutdown busy drive=C holder=identity pid=41 process=desktop
-   owner=native file=SHORT.BIN result=-16`.
-6. **Update apply restart** (`src/kernel/fs/update_boot.c`): the flush before
-   the post-apply restart retries up to three times (500 ms apart) instead of
-   restarting on the first refusal; no program runs at that point, so a
-   refusal there is a kernel holder named by its record.
+Additional sources for the review items:
+
+- WaitToKillServiceTimeout, default 20000 ms, read by the Service Control Manager at shutdown:
+  https://learn.microsoft.com/en-US/troubleshoot/windows-server/networking/dfsr-event-2212-restart-server
+- WaitToKillAppTimeout (20000 ms) and HungAppTimeout (5000 ms) under `HKCU\Control Panel\Desktop`
+  are the Windows 2000/XP Resource Kit registry defaults. The lead's directive names them; the
+  Microsoft Learn search found no current official page for them, so the URL is not
+  recorded. ExitWindowsEx documents the behaviour these values time: "running applications are
+  allowed a specific amount of time to respond to the shutdown request ... EWX_FORCEIFHUNG ...
+  forces hung applications to close" (link above).
+- WM_QUERYENDSESSION / WM_ENDSESSION: https://learn.microsoft.com/en-us/windows/win32/shutdown/wm-queryendsession,
+  https://learn.microsoft.com/en-us/windows/win32/shutdown/wm-endsession
+- Shutdown right: SeShutdownPrivilege ("Shut down the system": client default Administrators, Backup Operators, Users; not Guests) and SeRemoteShutdownPrivilege ("Force shutdown from a remote system"); the XP rule that a non-administrator may not shut down while other users are logged on is the lead's decision 2026-11-09:
+  https://learn.microsoft.com/en-us/windows/security/threat-protection/security-policy-settings/shut-down-the-system,
+  https://learn.microsoft.com/en-us/windows/security/threat-protection/security-policy-settings/force-shutdown-from-a-remote-system
+
+1. **Graceful ending first** (`src/kernel/proc/power_end.c`). SIGTERM is the
+   CiukiOS WM_ENDSESSION. Per class (programs, then SYSTEM services, then the
+   SSH service): SIGTERM, wait the grace (WaitToKillAppTimeout /
+   WaitToKillServiceTimeout); a session's desktop is asked first and its own
+   programs only after it has gone (the desktop ends them with its own rules);
+   programs asked late get HungAppTimeout; whatever is still running is
+   SIGKILLed and logged `[power] end stage=... pid=... process=... not
+   responding: ended`. The registry service (`apps/registry/main.c`, commit on
+   SIGTERM) and w32srv (`logon_session.c`, registry flush on SIGTERM) therefore
+   save before they exit.
+2. **The desktop's end-session rules** (`apps/desktop/desktop.c`
+   `system_end_service`): SIGTERM makes the desktop run the same G3 Log Off
+   sequence as a local log-off (every program asked; Win32 programs ended
+   only after the broker's WM_ENDSESSION, review P1-2), save its settings and
+   exit; at the logon gate it exits at once.
+3. **Budget (one choice): the local path keeps its current flow and the
+   stage stays under the desktop's 15 s call timeout** (`DESK_POWER_CALL_NS`).
+   A console requester (desktop, LOGON, Setup) uses `power_end_console`:
+   programs 3 s, late 1 s, services 2 s, kill 0.5 s, DOS drain 1.5 s, the whole
+   stage 9 s across attempts; a retry runs only if another 5 s preflight
+   still fits (`power_end_may_retry`). The desktop has already closed its own
+   programs politely. A remote requester (the SSH lineage, no 15 s timeout)
+   uses `power_end_remote`, the XP defaults: 20 s / 5 s / 20 s, kill 2 s,
+   drain 5 s, at most 60 s.
+4. **The requester and its chain are kept**; LOGON/LOGON-UI stay as the
+   shutdown screen; from attempt 2 a kept process named as the holder is
+   ended (SIGTERM, then SIGKILL), the SSH service last; the requester never.
+5. **DOS VM drain**: other interactive sessions are ended through
+   `security_session_end` once their programs are gone, and the stage waits
+   (bounded, `drain_ms`) until PID 1 has drained their DOS VMs and Win32 session
+   objects (`secure_session_retained`) on every attempt, so a console DOS game
+   cannot burn the three attempts in milliseconds.
+6. **Refusal does not leave a half-dead system**: every refusal or failure of
+   REBOOT/OFF after the stage ran (flush, quiesce, soft-off; not the designed
+   "safe to turn off" ENOTSUP) calls `power_end_release`: process creation
+   reopens, one record `[power] restart refused holder=<kind> drive=C
+   pid=<pid> process=<name> file=<file> error=<e>; services and the console
+   session restart` (or `holder=<component>`), and PID 1 restarts the
+   services (the role loop resumes) and the bootstrap desktop that the stage
+   ended (`supervisor.c`: deferred while ending, restarted whatever its exit
+   status). LOGON images keep their logon screen. While the stage runs, the
+   supervisor neither restarts roles nor the desktop.
+7. **Rights** (`power_shutdown_right`, before REBOOT/OFF and the forced
+   actions): SYSTEM (logon screen, Setup) and administrators always; Guest
+   never; a remote non-administrator never; a standard user at the console
+   only while no other user's session or remote shell exists, otherwise
+   EPERM with `[power] restart refused: other users are logged on (...)`.
+8. **Holder named** (unchanged): every preflight refusal records `kind,
+   drive, pid, process, owner, file`.
+9. **Update apply restart** (unchanged): three flush attempts, 500 ms apart.
 
 ## Class audit: every holder that can make the preflight refuse
 
@@ -112,26 +148,29 @@ record names it (see "Evidence still needed").
 
 ## Tests
 
+- `tests/host/fs/test_power_end.c`: the reported sequence with signal models
+  (SIGTERM default exit, the registry committing its hive through its own
+  descriptor, the desktop leaving its program to the second wave, a hung
+  program): TERM before KILL, the hive committed and durable, the desktop
+  before its program, only the hung program SIGKILLed as not responding; the
+  chain and console holders on the retry; a refusal reopens the gate, logs
+  one `restart refused holder=` record and asks PID 1 for the console; the
+  DOS drain wait (drained, and bounded when never drained); the rights
+  (Guest, standard user with another session or a remote shell, administrator,
+  logon screen, remote non-administrator). Fails on 0ea5281ba (SIGKILL first:
+  no hive; no release record or console request; no drain wait; no rights).
 - `tests/host/power_runtime_test.c` `test_end_stage`: E before every flush,
-  at most three attempts, requester passed, gate released on the final
-  refusal, no end pass once storage is durable. Existing ordering
-  expectations updated for the three attempts.
-- `tests/host/fs/test_power_end.c` (new, in `scripts/test/host_kernel_tests.sh`):
-  production storage, namespace, fd table, credentials (security.c),
-  update staging and `power_end.c`; the reported sequence (remote shell under
-  its SSH chain, ciuki-update and the desktop holding C: files, a staged
-  update) refuses with the holder named, the end stage ends programs and
-  services but not the chain or the console UI, the volumes quiesce clean
-  and the staged update survives; chain and console holders ended on the
-  retry; the requester's own open directory is a named refusal. Fails on the
-  pre-fix tree (no holder fields, no end stage).
+  budget-limited retries, release with the refusing component on flush,
+  quiesce and soft-off failures, none on ENOTSUP.
 
 ## Evidence still needed (QEMU, lead)
 
 Rerun the fx-ota end-to-end (`ciuki-update stage` + `ciuki-reboot` over SSH)
 and look in the serial log for:
 
-- `[power] reboot requested by pid <shell>` followed by `[power] end stage=programs pid=... process=desktop` (and other programs), `[power] end attempt=1 requester=<shell> ... left=0`;
+- `[power] reboot requested by pid <shell>`, `[power] end stage=programs pid=... process=desktop signal=TERM`, `[desktop] end of session requested by the system: logging off`, `[power] end stage=services pid=... process=registry signal=TERM`, no `not responding` for the registry or w32srv, `[power] end attempt=1 requester=<shell> ... left=0 retained=0`;
 - either no `[storage] shutdown busy`, or one naming `pid=... process=...` followed by `[power] storage busy attempt=1 of 3` and a later success;
 - `[storage] shutdown complete`, `[power] stage=reset`, then on the next boot `[update] apply result=0 ...` and `[update] restarting after apply sync=0 attempts=1`.
-- Desktop Restart and LOGON Restart/Shut down (acceptance) must still show `[power] end attempt=1 ... left=0` and complete; `ciuki-shutdown` over SSH likewise.
+- Desktop Restart and LOGON Restart/Shut down (acceptance) must still complete within the desktop's 15 s call (no busy dialog); `ciuki-shutdown` over SSH likewise.
+- A refused restart (keep a file open from the remote shell): `[power] restart refused holder=...`, then `[supervisor] restart refused: the console desktop starts again` (bootstrap image) or the logon screen (LOGON image), and the roles running again.
+- A Guest desktop Restart: EPERM; a standard user's Restart while an SSH shell is connected: EPERM "other users are logged on".

@@ -260,9 +260,13 @@ unsigned power_end_applications(struct process *caller, unsigned attempt)
     if (end_clear_at && attempt>=end_clear_at) sync_error=0;   /* the holder ended */
     return sync_error ? 1 : 0;
 }
-void power_end_release(void) { if (end_stage) end_released++; }
+static char end_release_component[16]; static int end_release_error; static bool end_budget_left=true;
+void power_end_release(int error, const char *component)
+{ if (end_stage) { end_released++; end_release_error=error; snprintf(end_release_component,sizeof(end_release_component),"%s",component); } }
+bool power_end_may_retry(uint32_t preflight_ms) { assert(preflight_ms==5000); return end_budget_left; }
 static void end_reset(unsigned clear_at)
-{ reset(); end_stage=true; end_calls=end_released=end_last_attempt=0; end_caller=0; end_clear_at=clear_at; sync_error=-EBUSY; }
+{ reset(); end_stage=true; end_calls=end_released=end_last_attempt=0; end_caller=0; end_clear_at=clear_at; sync_error=-EBUSY;
+  end_budget_left=true; end_release_component[0]=0; end_release_error=0; }
 static void test_end_stage(void)
 {
     /* The holder is a program the first pass ends: one flush, then reset. */
@@ -273,22 +277,33 @@ static void test_end_stage(void)
      * (a lineage process, the SSH service last): two flushes, then Off. */
     end_reset(2);
     assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ESESNQP") && end_last_attempt==2);
-    assert(strstr(history,"[power] storage busy attempt=1 of 3") && !end_released);
+    assert(strstr(history,"[power] storage busy attempt=1 of 3") && end_released==1 && !strcmp(end_release_component,"provider"));
     /* A holder that is never ended (the requester's own file): three bounded
      * attempts, refused before any change, gate released, the next request
      * runs the whole sequence again. */
     end_reset(0);
     assert(power_syscall(CIUKI_POWER_REBOOT)==-EBUSY && !strcmp(order,"ESESES") && end_released==1 && !disk.stopped);
     assert(strstr(history,"storage busy attempt=2 of 3") && !strstr(history,"attempt=3 of 3"));
+    assert(end_release_error==-EBUSY && !strcmp(end_release_component,"storage"));
     assert(((uint32_t)power_syscall(CIUKI_POWER_QUERY)&CIUKI_POWER_REFUSED_MASK)==CIUKI_POWER_COMPONENT_STORAGE<<CIUKI_POWER_REFUSED_SHIFT);
     end_clear_at=1;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ESESESESNQP") && end_released==1);
-    /* Durable storage: a retried device stop ends nothing again. */
-    end_reset(1); quiesce_error=-EBUSY;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"ESNQ"));
+    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ESESESESNQP") && end_released==2);
+    /* The stage budget (under the desktop's 15 s call timeout) ends the
+     * retries early: one attempt, refused, released. */
+    end_reset(0); end_budget_left=false;
+    assert(power_syscall(CIUKI_POWER_REBOOT)==-EBUSY && !strcmp(order,"ES") && end_released==1);
+    assert(strstr(history,"no time left for another attempt"));
+    /* Every failure path reopens process creation and restarts the console
+     * session (review item 2): a refused device stop, a soft-off that
+     * returned; durable storage then ends nothing again on the retry. */
+    end_reset(1); quiesce_error=-EBUSY; refusal=(struct power_refusal){.component=CIUKI_POWER_COMPONENT_NETWORK,.error=-16};
+    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"ESNQ") && end_released==1 && !strcmp(end_release_component,"network"));
     quiesce_error=0; assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ESNQNQP") && end_calls==1);
+    assert(end_released==2 && end_release_error==-EIO && !strcmp(end_release_component,"provider"));
+    /* "Devices stopped, safe to turn off" (no provider) is the designed end state, not a refusal. */
+    end_reset(1); qualified=false; assert(power_syscall(CIUKI_POWER_OFF)==-ENOTSUP && !end_released);
     end_stage=false; reset();
-    puts("PASS power runtime fx-reboot-busy: programs ended before every flush attempt (at most three), requester passed, holder ended on retry, final refusal releases the spawn gate, durable storage ends nothing again");
+    puts("PASS power runtime fx-reboot-busy: programs ended before every flush attempt (at most three), requester passed, holder ended on retry, budget-bounded, every refusal or failure (flush, quiesce, soft-off) releases the spawn gate with its component, durable storage ends nothing again");
 }
 /* fx-9b: the pending audio preference is written before the storage flush
  * makes it durable, never after it, and a failure never stops the shutdown. */

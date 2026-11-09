@@ -2869,8 +2869,33 @@ static void user_service(struct desktop *d)
 int ciuki_win32_shell_launch(const struct desk_launch_record *);
 #include "customize_runtime.inc"
 #include "low_resources_runtime.inc"
+/* fx-reboot-busy: SIGTERM is the system ending this session (a restart or
+ * shut down asked from elsewhere, the remote shell's ciuki-reboot; kernel
+ * proc/power_end.c), the CiukiOS WM_ENDSESSION. The desktop runs the same
+ * G3 end-session sequence as Log Off (every program asked; Win32 programs
+ * ended only after WM_ENDSESSION, review P1-2), saves its settings, then
+ * exits; the kernel ends what is still running after its grace. */
+static volatile sig_atomic_t system_end_requested;
+static void system_end_signal(int signo) { (void)signo; system_end_requested=1; }
+static void system_end_service(struct desktop *d)
+{
+    if (!system_end_requested) return;
+    if (!d->shell || d->sh.gate) {
+        if (!d->power.state && !d->session.state) {
+            fprintf(stderr,"[desktop] session ended by the system: exiting\n");
+            exit(0);
+        }
+        return;
+    }
+    if (system_end_requested==1 && !d->power.state && !d->session.state) {
+        system_end_requested=2;
+        fprintf(stderr,"[desktop] end of session requested by the system: logging off\n");
+        d->sh.want_power=3;
+    }
+}
 static void shell_service(struct desktop *d)
 {
+    system_end_service(d);
     input_settings_result(d);
     /* fx-accellost: every call before "mixer-result" carries its own label,
      * so a watchdog record names the call that blocks (all of them are
@@ -4007,6 +4032,7 @@ int main(int argc, char **argv)
      * by the SDK C runtime (sdk/crt/start.c stdio_line_buffering), so each
      * newline-terminated desktop record is one console write. */
     desk_worker_role("input-compositor-shell");
+    signal(SIGTERM,system_end_signal);   /* fx-reboot-busy: the system's end of session */
     int safe_mode = 0, terminal_shell = 0;
     startup_begin=monotonic(); startup_stage("entry");
 #ifdef __i386__
