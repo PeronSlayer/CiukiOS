@@ -958,7 +958,9 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -o "$out/fs/test_storage_power_flush"
 "$out/fs/test_storage_power_flush"
 # fx-ota: the update agent over interrupted media (staging, apply, rollback).
-for storage_test in test_storage_namespace test_storage test_log_recovery test_powercuts test_update_apply; do
+# fx-reboot-busy: the reboot's end stage (proc/power_end.c) over the production
+# storage, namespace, credentials and update staging (a remote shell's reboot).
+for storage_test in test_storage_namespace test_storage test_log_recovery test_powercuts test_update_apply test_power_end; do
     # sec-k04: the namespace harness links media_dev.c, which asks the
     # production credential predicates (proc/security.c via the subject fixture).
     storage_extra=()
@@ -967,6 +969,9 @@ for storage_test in test_storage_namespace test_storage test_log_recovery test_p
     fi
     if [[ $storage_test == test_update_apply ]]; then
         storage_extra=("$root/src/kernel/fs/update.c" "$root/src/kernel/fs/update_manifest.c")
+    fi
+    if [[ $storage_test == test_power_end ]]; then
+        storage_extra=("$root/tests/host/security/subject_fixture.c" "$root/src/kernel/fs/update.c" "$root/src/kernel/fs/update_manifest.c")
     fi
     clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
         -ffunction-sections -fdata-sections -Wl,--gc-sections \

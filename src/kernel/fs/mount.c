@@ -1808,6 +1808,48 @@ int storage_writeback(struct storage *s, uint32_t now)
     return e;
 }
 static int shutdown_volumes(struct storage *s);
+/* fx-reboot-busy (QEMU fx-ota end-to-end, image acaf5993: "[storage]
+ * shutdown busy drive=C holder=identity result=-16" after ciuki-reboot over
+ * SSH, no process named): every preflight refusal records its holder, and
+ * the power sequence (core/power.c, proc/power_end.c) reads it to end the
+ * process that holds the volume, or to log why it may not. */
+static struct vfs_holder last_holder;
+static bool last_holder_valid;
+static void holder_text(char *out, size_t bytes, const char *text)
+{
+    size_t n=0;
+    while (text && text[n] && n+1<bytes) { char c=text[n]; out[n]=c>=32 && c<127 && c!=' ' ? c : '_'; n++; }
+    out[n]=0;
+}
+static void holder_begin(struct storage *s, const char *kind, unsigned drive)
+{
+    if (s!=&system_storage) return;
+    memset(&last_holder,0,sizeof(last_holder));
+    holder_text(last_holder.kind,sizeof(last_holder.kind),kind);
+    last_holder.drive=drive; last_holder_valid=true;
+}
+bool storage_last_holder(struct vfs_holder *out)
+{
+    if (!last_holder_valid || !out) return false;
+    *out=last_holder; return true;
+}
+/* "open": a VFS table handle (DOS VM, Win32 find, kernel service). The node
+ * test is shutdown_volumes' own; the description names the owner kind. */
+static void open_holder(struct storage *s, unsigned node_index, struct vfs_holder *h)
+{
+    const struct vfs_node *node=&s->vfs.nodes[node_index];
+    holder_text(h->file,sizeof(h->file),node->entry.name[0] ? node->entry.name : "(root)");
+    holder_text(h->owner,sizeof(h->owner),"kernel");
+    for (unsigned i=0;i<VFS_DESCRIPTIONS;i++) {
+        const struct vfs_description *d=&s->vfs.descriptions[i];
+        if (!d->refs || d->node!=node) continue;
+        holder_text(h->owner,sizeof(h->owner),d->owner_type==VFS_OWNER_DOS ? "dos" :
+                    d->owner_type==VFS_OWNER_WIN32 ? "win32" : d->owner ? "native" : "kernel");
+        if (d->owner_type==VFS_OWNER_WIN32 && d->owner && proc_object_holder)
+            proc_object_holder(0,(uint32_t)d->owner,&h->pid,h->process);
+        break;
+    }
+}
 /* sec-wire: the kernel's own background reader of C: (the DOS base image
  * check, vm/dosvm_image.c) holds a VFS handle; it is stopped before the
  * preflight like the pagefile and resumed when the shutdown is refused.
@@ -1822,6 +1864,7 @@ int storage_shutdown(struct storage *s)
     if (readers) {
         int e=dosvm_image_shutdown(storage_shutdown_wait_ms);
         if (e) {
+            holder_begin(s,"dos-image-check",2);
             klog("[storage] shutdown busy holder=dos-image-check wait_ms=%u result=%d",storage_shutdown_wait_ms,-FS_EBUSY);
             if (dosvm_image_shutdown_resume) dosvm_image_shutdown_resume();
             return -FS_EBUSY;
@@ -1833,7 +1876,7 @@ int storage_shutdown(struct storage *s)
     bool paged=pagefile_on(s,0) && !system_pagefile.detached;
     if (paged) {
         int e=pager_shutdown ? pager_shutdown() : pagefile_detach ? pagefile_detach(&system_pagefile) : 0;
-        if (e) { if (readers && dosvm_image_shutdown_resume) dosvm_image_shutdown_resume(); return e; }
+        if (e) { holder_begin(s,"pagefile",2); if (readers && dosvm_image_shutdown_resume) dosvm_image_shutdown_resume(); return e; }
     }
     int e=shutdown_volumes(s);
     if (e && paged) { if (pager_resume) pager_resume(); else if (pagefile_reattach) pagefile_reattach(&system_pagefile); }
@@ -1864,6 +1907,7 @@ static int shutdown_volumes(struct storage *s)
     struct vfs_request request={.deadline=shutdown_now(0)+(uint64_t)storage_shutdown_wait_ms*1000u,
         .now=shutdown_now,.pause=shutdown_pause,.operation="shutdown",.site="mount"};
     if (vfs_admit(&s->vfs,0,&request)) {
+        holder_begin(s,"namespace",26);
         klog("[storage] shutdown busy holder=namespace wait_ms=%u result=%d",storage_shutdown_wait_ms,-FS_EBUSY);
         return -FS_EBUSY;
     }
@@ -1875,24 +1919,39 @@ static int shutdown_volumes(struct storage *s)
     fs_request_leave(&scope);
     if (!waited) waited=vfs_reserve_request_locked(&s->vfs,VFS_ALL_DRIVES,&request);
     if (waited) {
+        holder_begin(s,s->writer_running ? "writer" : "reservation",26);
         klog("[storage] shutdown busy holder=%s wait_ms=%u result=%d",s->writer_running ? "writer" : "reservation",
              storage_shutdown_wait_ms,-FS_EBUSY);
         s->writer_quiescing=false; vfs_unlock(&s->vfs); fs_event_wake(&s->vfs.volume_changed); return -FS_EBUSY;
     }
     vfs_tag_locked(&s->vfs,"commit"); vfs_site_locked(&s->vfs,"mount");
     /* fx-5: the first holder is recorded; the refusal changes nothing. */
-    const char *busy = 0; unsigned busy_drive = 0;
+    const char *busy = 0; unsigned busy_drive = 0, busy_node = 0; bool busy_ro = false;
     for (unsigned i = 0; i < VFS_NODES && !busy; i++) if (s->vfs.nodes[i].refs && (!s->vfs.nodes[i].ro || s->vfs.nodes[i].generation==s->vfs.generation[s->vfs.nodes[i].drive]))
-        { busy = "open"; busy_drive = s->vfs.nodes[i].drive; }
+        { busy = "open"; busy_drive = s->vfs.nodes[i].drive; busy_node = i; }
     for (unsigned d=0;d<26 && !busy;d++) if (s->vfs.volumes[d] && vfs_identity_busy(&s->vfs,s->vfs.volumes[d])) { busy="identity"; busy_drive=d; }
     for (unsigned d = 0; d < 26 && !busy; d++)
         if (s->vfs.volumes[d] && px_volume_busy && px_volume_busy(&s->vfs, s->vfs.volumes[d])) { busy = "posix"; busy_drive = d; }
     for (unsigned d=3; d<26 && !busy; d++)
-        if (s->vfs.ro_volumes[d] && px_ro_busy && px_ro_busy(&s->vfs,s->vfs.ro_volumes[d])) { busy="posix_ro"; busy_drive=d; }
+        if (s->vfs.ro_volumes[d] && px_ro_busy && px_ro_busy(&s->vfs,s->vfs.ro_volumes[d])) { busy="posix_ro"; busy_drive=d; busy_ro=true; }
     if (busy) {
-        klog("[storage] shutdown busy drive=%c holder=%s result=%d", 'A'+(busy_drive<26 ? busy_drive : 25), busy, -FS_EBUSY);
+        /* fx-reboot-busy: name the holder (process, pid, file), still under
+         * the namespace lock that keeps the description lists stable. An
+         * identity with no description left is a transient kernel reader or
+         * writer (executable snapshot, FAT transaction): owner=kernel. */
+        struct vfs_holder h={0};
+        holder_text(h.kind,sizeof(h.kind),busy); h.drive=busy_drive<26 ? busy_drive : 25;
+        if (busy[0]=='o') open_holder(s,busy_node,&h);
+        else if (!px_volume_holder || !px_volume_holder(&s->vfs,busy_ro ? 0 : s->vfs.volumes[h.drive],
+                                                         busy_ro ? s->vfs.ro_volumes[h.drive] : 0,&h))
+            holder_text(h.owner,sizeof(h.owner),"kernel");
+        if (s==&system_storage) { last_holder=h; last_holder_valid=true; }
+        klog("[storage] shutdown busy drive=%c holder=%s pid=%u process=%s owner=%s file=%s result=%d",
+             'A'+h.drive, busy, h.pid, h.process[0] ? h.process : "-", h.owner[0] ? h.owner : "-",
+             h.file[0] ? h.file : "-", -FS_EBUSY);
         s->writer_quiescing=false; vfs_unlock(&s->vfs); return -FS_EBUSY;
     }
+    if (s==&system_storage) last_holder_valid=false;
     s->stopped = true;
     s->writer_quiescing=false;
     int result = s->writer_error;
@@ -2158,7 +2217,7 @@ int storage_sync(void)
     int e=blackbox_checkpoint ? blackbox_checkpoint() : 0;
     if (e) { klog("[storage] shutdown refused stage=blackbox result=%d",e); return e; }
     e=storage_startup_log_shutdown(&system_storage);
-    if (e) { klog("[storage] shutdown refused stage=startup-log result=%d",e); return e; }
+    if (e) { holder_begin(&system_storage,"startup-log",2); klog("[storage] shutdown refused stage=startup-log result=%d",e); return e; }
     /* T23 c42f556e: the log's last writes wait for C: at most
      * storage_shutdown_wait_ms (a stuck holder of the drive); a timeout is a
      * refusal like EBUSY, not a log failure. */
@@ -2176,6 +2235,7 @@ int storage_sync(void)
      * after the first, refused, T23 power-off (image 9a60215f). A real log
      * failure still stops storage without a clean mark. */
     if (e) {
+        holder_begin(&system_storage,"bootlog",2);
         klog("[storage] shutdown refused stage=bootlog result=%d",e);
         if (e != -FS_EBUSY) system_storage.stopped = true;
         return e;

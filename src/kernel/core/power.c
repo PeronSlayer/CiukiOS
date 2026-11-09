@@ -509,7 +509,15 @@ static int flush_storage(void)
     else storage_flushed = true;
     return e;
 }
-static int power_sequence(bool off)
+/* fx-reboot-busy (proc/power_end.c, weak for the harnesses without the
+ * process table): the Windows 98 shutdown model ends every program, remote
+ * session and service before the final flush, waits a bounded time for
+ * their files and working directories, and retries the flush when a holder
+ * remains, naming it; only then is the restart refused. */
+extern unsigned power_end_applications(struct process *, unsigned) __attribute__((weak));
+extern void power_end_release(void) __attribute__((weak));
+#define POWER_FLUSH_ATTEMPTS 3u
+static int power_sequence(bool off, struct process *caller)
 {
     int e;
     if (!(power_progress & CIUKI_POWER_STOPPED)) {
@@ -529,9 +537,20 @@ static int power_sequence(bool off)
                 klog("[power] preflight refusal expected stage=quiesce component=%s instance=%u error=%d",
                      power_component_name(r.component), r.instance, r.error);
         }
-        e = flush_storage();
-        /* EBUSY before any irreversible step: the session continues intact. */
-        if (e) { if (e != -EBUSY) power_progress = CIUKI_POWER_UNCERTAIN; return e; }
+        for (unsigned attempt = 1;; attempt++) {
+            if (power_end_applications && !storage_flushed) (void)power_end_applications(caller, attempt);
+            e = flush_storage();
+            if (e != -EBUSY || attempt >= POWER_FLUSH_ATTEMPTS) break;
+            klog("[power] storage busy attempt=%u of %u: ending its holder and retrying", attempt, POWER_FLUSH_ATTEMPTS);
+        }
+        /* EBUSY after the last attempt is still a refusal before any storage
+         * change: the requester (desktop Force, the remote shell) may ask
+         * again, and new programs may start again meanwhile. */
+        if (e) {
+            if (power_end_release) power_end_release();
+            if (e != -EBUSY) power_progress = CIUKI_POWER_UNCERTAIN;
+            return e;
+        }
         /* Review L5: after the storage flush, so its records reach the LAN
          * too; before the quiesce stops the network. At most 1 s. */
         if (netlog_flush) (void)netlog_flush(POWER_NETLOG_FLUSH_MS);
@@ -827,7 +846,7 @@ int32_t power_syscall(uint32_t action)
     klog("[power] %s requested by pid %u attempt=%u progress=%u storage=%s", off ? "power off" : "reboot", caller->pid,
          attempt, power_progress, storage_flushed ? "durable" : "pending");
     power_refused_bits = 0;
-    int e = power_sequence(off);
+    int e = power_sequence(off, caller);
     f = irq_save(); power_running = false; irq_restore(f);
     return e;
 }

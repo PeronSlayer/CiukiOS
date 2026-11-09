@@ -258,6 +258,11 @@ int storage_sync_bounded(uint64_t deadline_ms);
  * writer, a drive reservation or the boot log's drive (ms); past it call 73
  * is refused with EBUSY before any change. Writable for host tests. */
 extern uint32_t storage_shutdown_wait_ms;
+/* fx-reboot-busy: the holder named by the last refused shutdown preflight
+ * (system storage); false after a completed shutdown or before any
+ * refusal. No lock, no device access. */
+struct vfs_holder;
+bool storage_last_holder(struct vfs_holder *out);
 /* f0-49: bind the pager's backing file on a writable fixed FAT volume. */
 struct pagefile;
 int storage_pagefile_bind(struct storage *, unsigned drive, const char *path);

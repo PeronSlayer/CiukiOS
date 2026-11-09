@@ -37,6 +37,27 @@ extern void px_volume_detached(struct vfs *, unsigned) __attribute__((weak));
  * is pinned before such a move. */
 extern bool px_volume_pinned(struct vfs *, struct fat_volume *) __attribute__((weak));
 extern void px_volume_changed(struct vfs *, struct fat_volume *) __attribute__((weak));
+/* fx-reboot-busy: the holder that made a storage shutdown preflight refuse
+ * (fs/mount.c shutdown_volumes), named in its "[storage] shutdown busy"
+ * record and kept for the power sequence (core/power.c), which ends that
+ * process when it may. kind is the preflight class (open, identity, posix,
+ * posix_ro, namespace, writer, reservation, dos-image-check); owner is
+ * native, win32, dos or kernel; pid 0 when no process owns the object. */
+struct vfs_holder {
+    char kind[16], owner[8], process[32], file[40];
+    uint32_t pid;
+    unsigned drive;
+};
+/* The first native/Win32 open description on this volume (fat volume, or
+ * the fs_ro volume when vol is NULL), file descriptions before directories.
+ * Namespace lock held. */
+extern bool px_volume_holder(struct vfs *, struct fat_volume *, struct fs_ro_volume *,
+                             struct vfs_holder *) __attribute__((weak));
+/* The process whose descriptor table holds this object, else the process
+ * with pid hint (a Win32 opener); pid 0 and an empty name when none. */
+struct proc_object;
+extern void proc_object_holder(const struct proc_object *, uint32_t hint, uint32_t *pid,
+                               char name[32]) __attribute__((weak));
 /* fx-26: a drive was published or withdrawn (generation[d] changed);
  * media_dev.c wakes /dev/media pollers (the tray's media notification). */
 extern void vfs_namespace_changed(void) __attribute__((weak));

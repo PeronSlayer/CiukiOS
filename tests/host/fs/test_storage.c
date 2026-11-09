@@ -40,8 +40,10 @@ static char writeback_record[256];
 static char writeback_progress_record[512];
 static char shutdown_record[256];
 static char busy_record[256];
+static char power_log[4096]; /* fx-reboot-busy: every "[power] " record (test_power_end.c) */
 void klog(const char *fmt, ...) {
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
+    if (!strncmp(line,"[power] ",8) && strlen(power_log)+strlen(line)+2<sizeof(power_log)) { strcat(power_log,line); strcat(power_log,"\n"); }
     if (!strncmp(line,"[storage] shutdown ",19)) memcpy(shutdown_record,line,sizeof(shutdown_record));
     if (!strncmp(line,"[storage] shutdown busy ",24)) memcpy(busy_record,line,sizeof(busy_record));
     if (!strncmp(line,"[storage] readonly ",19)) { readonly_reports++; memcpy(readonly_record,line,sizeof(readonly_record)); }
