@@ -2265,12 +2265,7 @@ static int accel_notice(struct desktop *d)
         if (!ready && !strcmp(v->reason,"no_driver")) return 1;
         char text[160];
         accel_notice_text(text,sizeof(text),ready,used,v->reason,v->driver_display_name);
-        struct nc_spec s;   /* fx-notify: ten seconds, as before */
-        memset(&s,0,sizeof(s));
-        s.source=NC_SRC_SHELL; s.urgency=NC_NORMAL; s.timeout_ms=10000; s.kind=SH_NOTIFY_DETAILS; s.dlg_icon=DU_DLG_ICON_INFO;
-        nc_copy(s.app,sizeof(s.app),"Display"); nc_copy(s.icon,sizeof(s.icon),"video-display");
-        nc_copy(s.summary,sizeof(s.summary),"Graphics"); nc_copy(s.body,sizeof(s.body),text);
-        desk_shell_notify_post(d,&s);
+        desk_shell_notify_timed(d,"Graphics",text,DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS,10000);   /* fx-notify: ten seconds, as before */
         return 1;
     }
     return d->now_ns-accel_notice_state.first_ns>=60000000000ull;

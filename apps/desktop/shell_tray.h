@@ -118,6 +118,10 @@ static void program_balloon_tick(struct desktop *d)
     const char *tip=d->sh.program_tray[slot].tip;
     size_t n=strcspn(tip,"\n"); if (n>=sizeof(s.app)) n=sizeof(s.app)-1;
     memcpy(s.app,tip,n); s.app[n]=0;
+    /* fx-notify review: the module names the sender; system names are not its own. */
+    char identity[NC_APP_MAX]="Win32 program";
+    for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].window_id==b.window) { nv_identity(d,i,identity,sizeof(identity)); break; }
+    (void)nv_sanitize(&s,identity);   /* balloons carry no actions */
     d->sh.balloon_window=b.window; d->sh.balloon_id=b.id;
     uint32_t id=desk_shell_notify_post(d,&s);
     /* Muted, or kept in the history over a full-screen program: the next may go. */

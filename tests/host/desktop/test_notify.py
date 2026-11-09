@@ -34,7 +34,7 @@ class NotifyTests(unittest.TestCase):
                             "-o", str(binary)], check=True)
             result = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(result.stdout.count("PASS"), 9, result.stdout)
+            self.assertEqual(result.stdout.count("PASS"), 11, result.stdout)
 
     def test_shell(self):
         parent = ROOT / "build/host/fx-notify"
@@ -68,7 +68,7 @@ class NotifyTests(unittest.TestCase):
             result = subprocess.run([str(binary), str(frames), str(portrait)], capture_output=True, text=True,
                                     env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(result.stdout.count("PASS"), 10, result.stdout)
+            self.assertEqual(result.stdout.count("PASS"), 11, result.stdout)
             from PIL import Image
             for raw in sorted(frames.glob("*.xrgb")):
                 width, height = map(int, re.search(r"-(\d+)x(\d+)-", raw.stem).groups())

@@ -227,6 +227,7 @@ struct desk_client {
     struct desk_gfx_stats gfx_stats;
     char title[DESK_TITLE_MAX + 1];
     char application[64];        /* launch-bound program identity, never supplied by a client */
+    char image[64];              /* fx-notify: the launched module's file name (Win32 EXE), set by the desktop */
     struct ciuki_message tx[DESK_TX_MAX];
     unsigned tx_head, tx_count;
 };

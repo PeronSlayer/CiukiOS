@@ -528,6 +528,59 @@ void desk_shell_notify_system(struct desktop *d, int kind, int urgency, const ch
     desk_shell_notify_post(d,&s);
 }
 
+/* ---- sender identity and reserved system names (review fx-notify) ----
+ * The desktop names a program sender itself: the image the desktop launched
+ * (a native program's name, a Win32 program's module), never the name the
+ * program sends, which is only a display label. The system's names, icons
+ * and actions belong to the desktop and its SYSTEM services: a program that
+ * uses them is shown under its own identity, and a program's "Restart now"
+ * (or another system action label) is refused. */
+static void nv_identity(const struct desktop *d, int i, char *out, size_t size)
+{
+    const struct desk_client *c=&d->clients[i];
+    if (c->v3_peer && c->v3_peer<=DESK_CLIENTS) c=&d->clients[c->v3_peer-1];   /* a Win32 child window: its program */
+    if (c->image[0]) snprintf(out,size,"%s",c->image);
+    else if (c->application[0]) snprintf(out,size,"%s",c->application);
+    else snprintf(out,size,"pid %u",(unsigned)c->pid);
+}
+static int nv_reserved(const char *text, const char *const *list)
+{
+    for (unsigned k=0;list[k];k++) if (!strcasecmp(text,list[k])) return 1;
+    return 0;
+}
+static const char *const nv_reserved_names[]={"CiukiOS","CiukiOS Update","CiukiOS was updated","CiukiOS Update rolled back",
+    "Power","Battery low","Battery critical","Critical Battery Alarm","Low Battery Alarm","Network","Network cable unplugged",
+    "Dial-Up Networking","Dial-up connected","Device Manager","Driver missing","Drivers missing","Device installed",
+    "Printers","Printing failed","Document printed","AutoPlay","Removable media","Volume Control","Resource Monitor",
+    "Display","Graphics","System","Windows","Security","Administrator",NULL};
+static const char *const nv_reserved_icons[]={"ciuki","ciuki-computer","computer","software-update-available","system-software-update",
+    "battery","battery-caution","network-wired","network-offline","network-error","network-transmit-receive","printer","printer-error",
+    "drive-removable-media","video-display",NULL};
+static const char *const nv_reserved_actions[]={"Restart now","Restart","Open Printer","Device Manager","Network Settings",
+    "Power Options","Details",NULL};
+/* Applies the rules to a program's notification; -EPERM refuses it. */
+static int nv_sanitize(struct nc_spec *s, const char *identity)
+{
+    nc_copy(s->sender,sizeof(s->sender),identity);
+    for (unsigned k=0;k<s->action_count && k<NC_ACTIONS;k++)
+        if (nv_reserved(s->actions[k].label,nv_reserved_actions) || !strcasecmp(s->actions[k].key,"restart")) return -EPERM;
+    if (!s->app[0] || nv_reserved(s->app,nv_reserved_names)) nc_copy(s->app,sizeof(s->app),identity);
+    if (nv_reserved(s->summary,nv_reserved_names) || !strncasecmp(s->summary,"CiukiOS",7)) {
+        char title[NC_SUMMARY_MAX];
+        snprintf(title,sizeof(title),"%.24s: %.37s",identity,s->summary);
+        nc_copy(s->summary,sizeof(s->summary),title);
+    }
+    if (nv_reserved(s->icon,nv_reserved_icons) || !strncmp(s->icon,"ciuki",5)) s->icon[0]=0;
+    if (s->urgency==NC_CRITICAL) s->flags&=~NC_F_SYSTEM;
+    return 0;
+}
+/* "Label (identity)" when the program's label differs from its identity. */
+static void nv_sender_label(const struct nc_note *n, char *out, size_t size)
+{
+    const char *label=n->s.app[0] ? n->s.app : "CiukiOS";
+    if (n->s.source!=NC_SRC_SHELL && n->s.sender[0] && strcasecmp(label,n->s.sender)) snprintf(out,size,"%.24s (%.24s)",label,n->s.sender);
+    else snprintf(out,size,"%s",label);
+}
 /* ---- the shell's own actions ---- */
 static void shell_notify_perform(struct desktop *d, const struct nc_note *n, unsigned action)
 {
@@ -576,15 +629,14 @@ static void nv_close(struct desktop *d, uint32_t id, unsigned reason)
     if (d->sh.notify_focus==id) d->sh.notify_focus=0;
     nv_dispatch(d); nv_mirror(d); nv_tray_state(d); nv_track(d);
 }
-/* Close the newest live notification (Esc, Start button). */
+/* Close the newest live notification that is not critical (Esc on the
+ * desktop itself, with no program window focused). */
 static int nv_close_top(struct desktop *d, unsigned reason)
 {
     struct nc_center *c=&d->sh.notify;
-    uint32_t id=d->sh.notify_focus;
-    if (!id || nc_visible_index(c,id)<0) {
-        id=0;
-        for (unsigned k=0;k<c->visible_count && !id;k++) if (!c->visible[k].closing) id=c->visible[k].id;
-    }
+    uint32_t id=0;
+    for (unsigned k=0;k<c->visible_count && !id;k++)
+        if (!c->visible[k].closing && c->visible[k].s.urgency!=NC_CRITICAL) id=c->visible[k].id;
     if (!id) return 0;
     nv_close(d,id,reason);
     return 1;
@@ -758,9 +810,10 @@ static void draw_history(struct desktop *d, struct desk_box clip)
         if (d->sh.notify_history_row==(int)at+1) hot_row(&cv,R(row));
         desk_paint_fill(p,row.x,row.y,4,row.h,h->note.s.urgency==NC_CRITICAL ? 0xc03020u : NV_BAND_TOP);
         du_icon_blit(&cv,row.x+10,row.y+4,desk_shell_icon(nv_icon_name(&h->note),16),16,h->live ? DU_ICON_NORMAL : DU_ICON_GHOST);
-        char when[16], meta[NC_APP_MAX+24];
+        char when[16], meta[NC_APP_MAX*2+32];
         nv_time(d,&h->note,when,sizeof(when));
-        snprintf(meta,sizeof(meta),"%s  %s",h->note.s.app[0] ? h->note.s.app : "CiukiOS",when);
+        char who[NC_APP_MAX*2+4]; nv_sender_label(&h->note,who,sizeof(who));
+        snprintf(meta,sizeof(meta),"%.60s  %s",who,when);
         desk_paint_text_ellipsis(p,NV_FONT_BODY,row.x+32,row.y+15,meta,row.w-40,DU_GRAY);
         char title[NC_SUMMARY_MAX+16];
         if (h->note.repeat) snprintf(title,sizeof(title),"%s (%u)",h->note.s.summary,h->note.repeat+1);
@@ -834,6 +887,9 @@ static void nv_motion_update(struct desktop *d)
         if (c->hover) nv_damage_id(d,c->hover);
         c->hover=id; d->sh.notify_part=part;
         if (id) nv_damage_id(d,id);
+    }
+    if (d->sh.notify_focus && d->sh.notify_focus!=id && !d->sh.notify_press) {   /* the pointer left: keys go back to the program */
+        nv_damage_id(d,d->sh.notify_focus); d->sh.notify_focus=0; d->sh.notify_focus_part=0;
     }
     if (d->sh.notify_history_open) {
         struct desk_box b=nv_history_box(d);
@@ -930,6 +986,10 @@ static int nv_button_event(struct desktop *d, int button, int down)
     if (!id) return 0;
     if (!down) return 1;
     nv_motion_update(d);
+    /* Lead decision (review fx-notify): a notification takes keys only
+     * after the user clicked into its panel; the focus leaves with the
+     * pointer or the panel. */
+    if (d->sh.notify_focus!=id) { if (d->sh.notify_focus) nv_damage_id(d,d->sh.notify_focus); d->sh.notify_focus=id; d->sh.notify_focus_part=0; }
     if (button==CIUKI_BUTTON_RIGHT) {
         /* "Don't show notifications from <app>" and the settings page. */
         d->sh.notify_menu=id; desk_menu_open(d,SH_MENU_NOTIFY,x,y);
@@ -941,38 +1001,42 @@ static int nv_button_event(struct desktop *d, int button, int down)
         nv_invoke(d,id,NC_ACTION_DEFAULT); return 1;
     }
     d->sh.notify_press=id; d->sh.notify_press_part=part;
-    if (part>=NV_BUTTON0) { d->sh.notify_focus=id; d->sh.notify_focus_part=part; }
+    if (part>=NV_BUTTON0) d->sh.notify_focus_part=part;
     nv_damage_id(d,id);
     return 1;
 }
-/* Esc closes the focused (else the newest) notification; Tab moves the
- * keyboard focus among the buttons of the panel under the pointer or the
- * focused one, Enter and Space invoke it. Returns 1 when consumed. */
+/* Keys (lead decision, review fx-notify): a notification never takes a key
+ * from the focused program. Only a panel the user clicked into has the
+ * keyboard: Tab moves among its buttons, Enter and Space invoke the focused
+ * one, Esc closes it. With no window focused (the desktop itself), Esc
+ * closes the newest notification that is not critical, as before fx-notify.
+ * Returns 1 when the key was consumed. */
 static int nv_key(struct desktop *d, int code, int value)
 {
     struct nc_center *c=&d->sh.notify;
     if (d->sh.notify_history_open && code==DU_KEY_ESC) { if (value) nv_history_set(d,0); return 1; }
-    if (!d->sh.notification.active) return 0;
     uint32_t focus=d->sh.notify_focus;
     int k=focus ? nc_visible_index(c,focus) : -1;
-    if (k<0 || c->visible[k].closing) { focus=0; d->sh.notify_focus=0; }
-    if (code==DU_KEY_TAB && (focus || c->hover)) {
-        if (!value) return 1;
-        uint32_t id=focus ? focus : c->hover;
-        int at=nc_visible_index(c,id);
-        if (at<0 || !c->visible[at].s.action_count) return 1;
-        int next=d->sh.notify_focus==id && d->sh.notify_focus_part>=NV_BUTTON0 ? d->sh.notify_focus_part+1 : NV_BUTTON0;
-        if (next>=NV_BUTTON0+(int)c->visible[at].s.action_count) next=NV_BUTTON0;
-        d->sh.notify_focus=id; d->sh.notify_focus_part=next; nv_damage_id(d,id);
-        return 1;
+    if (focus && (k<0 || c->visible[k].closing)) { d->sh.notify_focus=0; d->sh.notify_focus_part=0; focus=0; }
+    if (focus) {
+        if (code==DU_KEY_TAB) {
+            if (value && c->visible[k].s.action_count) {
+                int next=d->sh.notify_focus_part>=NV_BUTTON0 ? d->sh.notify_focus_part+1 : NV_BUTTON0;
+                if (next>=NV_BUTTON0+(int)c->visible[k].s.action_count) next=NV_BUTTON0;
+                d->sh.notify_focus_part=next; nv_damage_id(d,focus);
+            }
+            return 1;
+        }
+        if ((code==DU_KEY_ENTER || code==DU_KEY_SPACE) && d->sh.notify_focus_part>=NV_BUTTON0) {
+            if (value) nv_invoke(d,focus,(unsigned)(d->sh.notify_focus_part-NV_BUTTON0));
+            return 1;
+        }
+        if (code==DU_KEY_ESC) { if (value) nv_close(d,focus,NC_DISMISSED); return 1; }
+        return 0;
     }
-    if ((code==DU_KEY_ENTER || code==DU_KEY_SPACE) && focus && d->sh.notify_focus_part>=NV_BUTTON0) {
-        if (value) nv_invoke(d,focus,(unsigned)(d->sh.notify_focus_part-NV_BUTTON0));
-        return 1;
-    }
-    if (code==DU_KEY_ESC) {
-        if (value) nv_close_top(d,NC_DISMISSED);
-        return -1;   /* closed; the caller decides whether Esc also reaches a program */
+    if (code==DU_KEY_ESC && d->focus<0 && d->sh.notification.active) {
+        if (!value) return 0;
+        return nv_close_top(d,NC_DISMISSED);
     }
     return 0;
 }
@@ -992,7 +1056,7 @@ static void nv_menu_action(struct desktop *d, int arg)
     if (arg==1) { if (program_index(d,"control")>=0) launch_named(d,"control","--panel=notifications"); return; }
     if (!n) return;
     uint32_t id=n->id;
-    if (arg==0 && nc_mute(c,n->s.app)>=0) {
+    if (arg==0 && nc_mute(c,n->s.sender[0] ? n->s.sender : n->s.app)>=0) {
         /* Saved with the settings, on this change only. */
         for (unsigned k=0;k<NC_MUTES && k<CFG_NOTIFY_MUTES;k++) nc_copy(d->sh.cfg.notify_mute[k],sizeof(d->sh.cfg.notify_mute[k]),c->cfg.mutes[k]);
         d->sh.want_save=1;
@@ -1054,7 +1118,8 @@ int desk_shell_notify_native(struct desktop *d, int i, const struct desk_packet 
         nc_copy(s->app,sizeof(s->app),p->title);
         nc_copy(s->icon,sizeof(s->icon),p->argument);
         nc_copy(s->category,sizeof(s->category),p->tooltip);
-        if (!s->app[0]) nc_copy(s->app,sizeof(s->app),cl->title);
+        char identity[NC_APP_MAX]; nv_identity(d,i,identity,sizeof(identity));
+        nc_copy(s->sender,sizeof(s->sender),identity);
         return 0;
     }
     if (!cl->notify_serial || p->serial!=cl->notify_serial) return -EINVAL;
@@ -1077,7 +1142,14 @@ int desk_shell_notify_native(struct desktop *d, int i, const struct desk_packet 
         unsigned offset=cl->notify_body&0xffffu, total=cl->notify_body>>16;
         cl->notify_serial=0;
         if (!s->summary[0] || offset!=total) return -EINVAL;
-        return desk_shell_notify_post(d,s) ? 0 : -ENOSPC;
+        char identity[NC_APP_MAX]; nv_identity(d,i,identity,sizeof(identity));
+        if (nv_sanitize(s,identity)) {   /* a program's system action: refused, the sender is told */
+            struct nc_note refused; memset(&refused,0,sizeof(refused)); refused.s=*s;
+            nc_event(&d->sh.notify,&refused,NC_EV_CLOSED,NC_UNDEFINED,0); nv_dispatch(d);
+            return -EPERM;
+        }
+        if (!desk_shell_notify_post(d,s)) { nv_dispatch(d); return -ENOSPC; }
+        return 0;
     }
     default: return -EINVAL;
     }
@@ -1152,4 +1224,16 @@ void desk_shell_notify_devices(struct desktop *d, const struct ciuki_device_reco
     if (missing>3) snprintf(text,sizeof(text),"No driver is installed for %.200s and %u more. Install one from a driver pack in Device Manager.",names,missing-3);
     else snprintf(text,sizeof(text),"No driver is installed for %.200s. Install one from a driver pack in Device Manager.",names);
     desk_shell_notify_system(d,SH_NOTIFY_DEVICE,NC_NORMAL,missing==1 ? "Driver missing" : "Drivers missing",text,"devices","Device Manager");
+}
+/* The "Label (identity)" a sender is shown with (host regression tests). */
+void nv_label_for_test(const struct nc_note *n, char *out, size_t size) { nv_sender_label(n,out,size); }
+void desk_shell_notify_timed(struct desktop *d, const char *title, const char *text, int icon, int action, int32_t timeout_ms)
+{
+    struct nc_spec s;
+    memset(&s,0,sizeof(s));
+    s.source=NC_SRC_SHELL; s.urgency=NC_NORMAL; s.timeout_ms=timeout_ms; s.kind=action; s.dlg_icon=(int8_t)icon;
+    nc_copy(s.app,sizeof(s.app),!strcmp(title,"Graphics") ? "Display" : nv_kind_app(action));
+    if (!strcmp(title,"Graphics")) nc_copy(s.icon,sizeof(s.icon),"video-display");
+    nc_copy(s.summary,sizeof(s.summary),title); nc_copy(s.body,sizeof(s.body),text);
+    desk_shell_notify_post(d,&s);
 }

@@ -922,6 +922,10 @@ void desk_w32_poll(struct desktop *d)
                 d->clients[i].pid=(uint32_t)pending.pid;d->clients[i].awaiting_frame=1;
                 d->clients[i].launch_origin=pending.origin;
                 snprintf(d->clients[i].application,sizeof(d->clients[i].application),"%s",pending.title);
+                /* fx-notify: the module the desktop launched names this sender. */
+                const char *module=pending.record.target, *slash=strrchr(module,'\\'), *fwd=strrchr(module,'/');
+                if (fwd && (!slash || fwd>slash)) slash=fwd;
+                snprintf(d->clients[i].image,sizeof(d->clients[i].image),"%s",slash ? slash+1 : module);
                 d->clients[i].dosbox=pending.kind==DESK_W32_DOS;
                 d->clients[i].initial_show=(int)pending.show;
             }

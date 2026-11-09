@@ -167,10 +167,15 @@ copies and the cursor path keep working.
 - Right click: "Don't show notifications from <app>" (saves the mute,
   disabled for critical system notifications), "Dismiss", "Notification
   Settings" (Control Panel `--panel=notifications`).
-- Keys: Esc closes the focused notification, else the newest (and is still
-  consumed only when no program window has the focus, as before); Tab moves
-  the keyboard focus among the buttons of the panel under the pointer or
-  of the one last pressed; Enter and Space invoke the focused button.
+- Keys (lead decision after the independent review): a notification never
+  takes a key from the focused program. It has the keyboard only after the
+  user clicked into its panel (a press on a button, the close cross or a
+  right click; a click on the body acts at once); the keyboard returns to
+  the program when the pointer leaves the panel or the panel closes. With
+  that focus, Tab moves among its buttons, Enter and Space invoke the
+  focused one, Esc closes it; other keys still reach the program. With no
+  window focused (the desktop itself), Esc closes the newest notification
+  that is not critical, as before fx-notify.
 - The tray "Notifications" icon shows the unread count as a small badge
   and in its tooltip; a click opens the history panel (time, app, summary,
   body, live actions, "Clear all"); a click on an entry invokes its default
@@ -234,3 +239,32 @@ copies and the cursor path keep working.
 - NetSurf keeps its modal Download Complete dialog (the acceptance suite
   drives it by keys); the notification is posted when that dialog cannot
   open.
+
+## 8. Identity, reserved names and quotas (independent review)
+
+- The desktop names every program sender itself: a native program by the
+  image the desktop launched (`desk_client.application`), a Win32 program
+  by the module of its launch record (`desk_client.image`, the EXE file
+  name). The name a program sends is only a display label, shown as
+  "Label (identity)" in the history whenever they differ. Mutes (right
+  click, Control Panel) store and match the identity, so renaming the label
+  does not escape a mute.
+- System names, icons and actions are reserved to the desktop and its
+  SYSTEM services (the print spooler channel): the CiukiOS Update titles
+  and "Restart now", the ciuki/system icons and the power, battery,
+  network, device and print names, icons and action labels. A program that
+  uses a reserved name is shown under its identity ("evilapp: CiukiOS
+  Update"), loses a reserved icon, cannot claim system priority, and a
+  program's "Restart now" (or another system action label) is refused with
+  `Closed(4)`.
+- Quotas: a program sender may have at most 4 live notifications (visible
+  and queued) and 2 critical ones; programs together hold at most 3 of the
+  4 panels and 24 of the 32 queue slots. The shell's notifications take the
+  remaining panel and the 8 reserved slots first, may evict the oldest
+  low-urgency program item, and are never dropped for a program's. Refused
+  posts answer `Closed(4)`.
+- Coalescing only joins posts with the same sender token and the same
+  actions, so every program serial keeps its own notification (closing or
+  acting on it reports that serial).
+- The 120 ms exit animation is scheduled frame by frame (8 ms) like the
+  entry, then the panel is removed.

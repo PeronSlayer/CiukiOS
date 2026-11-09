@@ -1015,8 +1015,45 @@ _Static_assert(__builtin_offsetof(struct du_ta_font,width)==16,"text font width 
 _Static_assert(__builtin_offsetof(struct du_ta_font,draw)==20,"text font draw callback");
 _Static_assert(sizeof(struct du_textarea)==208,"textarea with scalable font size");
 _Static_assert(__builtin_offsetof(struct du_textarea,caret_hidden)==0,"textarea existing caret offset preserved");
-_Static_assert(sizeof(struct du_window)==5388,"native window with caret size");
+_Static_assert(sizeof(struct du_window)==5396,"native window with caret size (fx-notify: notify_event and notify_serial appended)");
 _Static_assert(__builtin_offsetof(struct du_window,sent_text_caret)==5372,"native window caret offset");
+_Static_assert(__builtin_offsetof(struct du_window,notify_event)==5388,"fx-notify du_window.notify_event");
+_Static_assert(__builtin_offsetof(struct du_window,notify_serial)==5392,"fx-notify du_window.notify_serial");
+/* fx-notify: the SDK notification records (libdeskui deskui.h, ciuki/desktop.h). */
+_Static_assert(sizeof(struct ciuki_notification)==56,"fx-notify ciuki_notification size");
+_Static_assert(__builtin_offsetof(struct ciuki_notification,app_name)==0,"fx-notify ciuki_notification.app_name");
+_Static_assert(__builtin_offsetof(struct ciuki_notification,icon)==4,"fx-notify ciuki_notification.icon");
+_Static_assert(__builtin_offsetof(struct ciuki_notification,summary)==8,"fx-notify ciuki_notification.summary");
+_Static_assert(__builtin_offsetof(struct ciuki_notification,body)==12,"fx-notify ciuki_notification.body");
+_Static_assert(__builtin_offsetof(struct ciuki_notification,category)==16,"fx-notify ciuki_notification.category");
+_Static_assert(__builtin_offsetof(struct ciuki_notification,replaces_id)==20,"fx-notify ciuki_notification.replaces_id");
+_Static_assert(__builtin_offsetof(struct ciuki_notification,urgency)==24,"fx-notify ciuki_notification.urgency");
+_Static_assert(__builtin_offsetof(struct ciuki_notification,timeout_ms)==28,"fx-notify ciuki_notification.timeout_ms");
+_Static_assert(__builtin_offsetof(struct ciuki_notification,flags)==32,"fx-notify ciuki_notification.flags");
+_Static_assert(__builtin_offsetof(struct ciuki_notification,action_count)==36,"fx-notify ciuki_notification.action_count");
+_Static_assert(__builtin_offsetof(struct ciuki_notification,action_key)==40,"fx-notify ciuki_notification.action_key");
+_Static_assert(__builtin_offsetof(struct ciuki_notification,action_label)==48,"fx-notify ciuki_notification.action_label");
+_Static_assert(sizeof(struct ciuki_notify_event)==40,"fx-notify ciuki_notify_event size");
+_Static_assert(__builtin_offsetof(struct ciuki_notify_event,id)==0,"fx-notify ciuki_notify_event.id");
+_Static_assert(__builtin_offsetof(struct ciuki_notify_event,kind)==4,"fx-notify ciuki_notify_event.kind");
+_Static_assert(__builtin_offsetof(struct ciuki_notify_event,reason)==8,"fx-notify ciuki_notify_event.reason");
+_Static_assert(__builtin_offsetof(struct ciuki_notify_event,action)==12,"fx-notify ciuki_notify_event.action");
+_Static_assert(__builtin_offsetof(struct ciuki_notify_event,key)==16,"fx-notify ciuki_notify_event.key");
+_Static_assert(sizeof(struct desk_notify_request)==60,"fx-notify desk_notify_request size");
+_Static_assert(__builtin_offsetof(struct desk_notify_request,serial)==0,"fx-notify desk_notify_request.serial");
+_Static_assert(__builtin_offsetof(struct desk_notify_request,replaces)==4,"fx-notify desk_notify_request.replaces");
+_Static_assert(__builtin_offsetof(struct desk_notify_request,urgency)==8,"fx-notify desk_notify_request.urgency");
+_Static_assert(__builtin_offsetof(struct desk_notify_request,flags)==12,"fx-notify desk_notify_request.flags");
+_Static_assert(__builtin_offsetof(struct desk_notify_request,timeout_ms)==16,"fx-notify desk_notify_request.timeout_ms");
+_Static_assert(__builtin_offsetof(struct desk_notify_request,app)==20,"fx-notify desk_notify_request.app");
+_Static_assert(__builtin_offsetof(struct desk_notify_request,icon)==24,"fx-notify desk_notify_request.icon");
+_Static_assert(__builtin_offsetof(struct desk_notify_request,category)==28,"fx-notify desk_notify_request.category");
+_Static_assert(__builtin_offsetof(struct desk_notify_request,summary)==32,"fx-notify desk_notify_request.summary");
+_Static_assert(__builtin_offsetof(struct desk_notify_request,body)==36,"fx-notify desk_notify_request.body");
+_Static_assert(__builtin_offsetof(struct desk_notify_request,action_count)==40,"fx-notify desk_notify_request.action_count");
+_Static_assert(__builtin_offsetof(struct desk_notify_request,action_key)==44,"fx-notify desk_notify_request.action_key");
+_Static_assert(__builtin_offsetof(struct desk_notify_request,action_label)==52,"fx-notify desk_notify_request.action_label");
+_Static_assert(DESK_NOTIFY==106u && DESK_NOTIFY_EVENT==107u,"fx-notify wire opcodes");
 _Static_assert(__builtin_offsetof(struct du_window,present_rendered)==40,"native window existing presenter offset preserved");
 #else
 _Static_assert(__builtin_offsetof(struct du_ta_font,ctx)==0,"native text font ctx");
@@ -1027,6 +1064,8 @@ _Static_assert(__builtin_offsetof(struct du_ta_font,width)==24,"native text font
 _Static_assert(__builtin_offsetof(struct du_ta_font,draw)==32,"native text font draw callback");
 _Static_assert(sizeof(struct du_ta_font)==40,"native text font adapter size");
 _Static_assert(__builtin_offsetof(struct du_window,sent_text_caret)==__builtin_offsetof(struct du_window,power_reply_pending)+4,"native window caret offset");
+_Static_assert(__builtin_offsetof(struct du_window,notify_event)==__builtin_offsetof(struct du_window,sent_text_caret)+16,"fx-notify native du_window.notify_event");
+_Static_assert(__builtin_offsetof(struct du_window,notify_serial)==__builtin_offsetof(struct du_window,notify_event)+sizeof(void *),"fx-notify native du_window.notify_serial");
 #endif
 
 /* fx-topmost: additive native window request and toolkit flags. */
@@ -1098,7 +1137,7 @@ _Static_assert(sizeof(du_rename_fn)==4,"G16B folder rename callback");
 #endif
 #if defined(__i386__)
 /* Extent/offsets of the integrated toolkit; the older oracle was stale. */
-_Static_assert(sizeof(struct du_window)==5388,"G11B toolkit window extent");
+_Static_assert(sizeof(struct du_window)==5396,"G11B toolkit window extent (fx-notify: 8 bytes appended)");
 _Static_assert(__builtin_offsetof(struct du_window,power_event)==5360,"G11B toolkit power callback");
 _Static_assert(__builtin_offsetof(struct du_window,power_serial)==5364,"G11B toolkit power serial");
 _Static_assert(__builtin_offsetof(struct du_window,power_reply_pending)==5368,"G11B toolkit power reply");

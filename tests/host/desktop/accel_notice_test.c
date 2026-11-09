@@ -20,11 +20,17 @@ static int ciuki_devices(struct ciuki_devices_info *out)
     if (query_error) return -1;
     *out=inventory; return 0;
 }
-static void desk_shell_notify(struct desktop *d,const char *title,const char *text,int icon,int action)
+/* fx-notify: the card goes through the notification service with a 10 s timeout. */
+static void desk_shell_notify_timed(struct desktop *d,const char *title,const char *text,int icon,int action,int32_t timeout_ms)
 {
-    (void)d; CHECK(icon==DU_DLG_ICON_INFO && action==SH_NOTIFY_DETAILS);   /* a card, never an error dialog */
+    CHECK(icon==DU_DLG_ICON_INFO && action==SH_NOTIFY_DETAILS && timeout_ms>0);   /* a card, never an error dialog */
     snprintf(last_title,sizeof(last_title),"%s",title); snprintf(last_text,sizeof(last_text),"%s",text); notices++;
+    d->sh.notification.expires=d->now_ns+(uint64_t)timeout_ms*1000000ull;
 }
+/* fx-notify: the inventory read also reports missing drivers, once. */
+static unsigned device_reports;
+static void desk_shell_notify_devices(struct desktop *d,const struct ciuki_device_record *devices,unsigned count)
+{ (void)d; (void)devices; CHECK(count<=CIUKI_DEVICES_MAX); device_reports++; }
 #include "latency_accel_notice.inc"
 static void record(unsigned state,const char *reason)
 {
@@ -57,6 +63,7 @@ int main(void)
     memset(&accel_notice_state,0,sizeof(accel_notice_state));
     record(CIUKI_DEVICE_READY,"accelerated");
     CHECK(notice_at(&d,5000000000ull)==1 && notices==1);
+    CHECK(device_reports==1);   /* fx-notify: missing drivers reported once, from the first inventory */
     CHECK(!strcmp(last_text,"2D acceleration: YES \xE2\x80\x94 Recording adapter") && d.sh.notification.expires==15000000000ull);
     /* Ready but unused: 3 s for the first engine draw, polled twice a second. */
     memset(&accel_notice_state,0,sizeof(accel_notice_state));
