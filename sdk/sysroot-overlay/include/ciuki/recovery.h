@@ -52,6 +52,13 @@ int ciuki_sfc_restore(const char *path, const char *source);
  * EINVAL for text the kernel would not accept). */
 int ciuki_system_job(unsigned job, uint32_t *done);
 int ciuki_system_setting_set(unsigned setting, const char *text, size_t length);
+/* fx-ota: CiukiOS update packages (abi.h CIUKI_RECOVERY_UPDATE). The caller
+ * fills job->action (and job->path for STAGE); version/size are set here.
+ * Returns 0, or -1 with errno (EPERM: not an administrator; EILSEQ: bad
+ * signature or hash; ESTALE: built for another installed version; EBUSY: an
+ * unconfirmed update is armed; ENOENT: nothing to roll back). job->reason
+ * and the status fields are filled on every return. */
+int ciuki_update(struct ciuki_update_job *job);
 /* DOS_CONFIG/DOS_AUTOEXEC stage physical DOS startup text; DOS_BOOT accepts
  * one byte ('0' disarm, '1' arm). They retain the administrator policy and
  * sealed raw paths. Arm only after both startup files have committed. */

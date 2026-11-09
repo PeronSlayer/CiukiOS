@@ -10,6 +10,7 @@
 #include <ciuki/boot_info.h>
 #include <ciuki/abi.h>
 #include <ciuki/blackbox.h>
+#include <ciuki/update.h>
 #include "../fs/blkdev.h"
 
 #ifdef FS_HOST
@@ -30,7 +31,7 @@ _Static_assert(CIUKI_RECOVERY_CLASS_MASK == BOOTSTAT_CLASS_MASK && CIUKI_RECOVER
 static struct blkdev *device;
 static uint64_t lba;
 static struct bootstat_record rec;
-static bool bound, presented, completed, dirty;
+static bool bound, presented, completed, dirty, hold;
 static uint8_t ran, newly;
 static fs_lock guard;
 
@@ -53,7 +54,7 @@ static int store(void)
 
 void bootstat_reset(void)
 {
-    device = 0; lba = 0; bound = presented = completed = dirty = false; ran = newly = 0;
+    device = 0; lba = 0; bound = presented = completed = dirty = hold = false; ran = newly = 0;
     memset(&rec, 0, sizeof(rec));
 }
 
@@ -127,6 +128,13 @@ static void complete_locked(void)
     completed = true;
     dirty = true;
     if (klog) klog("[bootstat] start complete boot=%u completed=%u", rec.boots, rec.completed);
+    /* fx-ota Last Known Good: the version that reached the desktop (or was
+     * confirmed over SSH) is the known-good one; the rollback set stays
+     * selectable from the Startup menu until the next update replaces it. */
+    if (rec.update_state == BOOTSTAT_UPDATE_ARMED) {
+        rec.update_state = BOOTSTAT_UPDATE_NONE; rec.update_fails = 0;
+        if (klog) klog("[update] confirmed generation=%u boot=%u", rec.update_generation, rec.boots);
+    }
 }
 /* Memory only, no I/O in the caller: the storage writer task (or the next
  * begin) persists it within one writer turn, so a later failure is not
@@ -149,13 +157,25 @@ void bootstat_presented(void)
     if (!bound || presented) return;
     fs_lock_take(&guard);
     presented = true;
-    if (!rec.active) complete_locked();
+    if (!rec.active && !hold) complete_locked();
+    fs_lock_drop(&guard);
+}
+bool bootstat_presented_frame(void) { return presented; }
+/* fx-ota: update_confirm=manual keeps the start "in progress" past the first
+ * frame; ciuki-update confirm releases it (and arms nothing else). */
+void bootstat_hold_completion(bool h)
+{
+    if (!bound) return;
+    fs_lock_take(&guard);
+    hold = h;
+    if (!hold && presented && !rec.active) complete_locked();
     fs_lock_drop(&guard);
 }
 /* Storage writer task (P_DEVICE): persist ends and the completion. */
 int bootstat_service(void)
 {
     if (!bound) return 0;
+    if (update_watchdog_poll) update_watchdog_poll();
     fs_lock_take(&guard);
     bool due = dirty;
     fs_lock_drop(&guard);
@@ -210,4 +230,70 @@ int bootstat_schedule_scan(bool thorough)
     rec.request |= (uint8_t)(BOOTSTAT_REQ_SCANDISK | (thorough ? BOOTSTAT_REQ_THOROUGH : 0));
     fs_lock_drop(&guard);
     return store();
+}
+
+/* ---- fx-ota: the update agent's bytes (docs/design/ciukios-update.md 5) ---- */
+void bootstat_update_get(struct bootstat_record *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!bound) return;
+    fs_lock_take(&guard);
+    *out = rec;
+    fs_lock_drop(&guard);
+}
+int bootstat_update_arm(uint8_t limit, bool rollback_set, bool complete)
+{
+    if (!bound) return -FS_ENOENT;
+    fs_lock_take(&guard);
+    rec.update_state = BOOTSTAT_UPDATE_ARMED; rec.update_fails = 0;
+    rec.update_limit = limit ? limit : BOOTSTAT_UPDATE_DEFAULT_LIMIT;
+    if (limit > BOOTSTAT_UPDATE_LIMIT_MAX) rec.update_limit = BOOTSTAT_UPDATE_LIMIT_MAX;
+    if (rollback_set) rec.update_flags |= BOOTSTAT_UPF_ROLLBACK_SET; else rec.update_flags &= (uint8_t)~BOOTSTAT_UPF_ROLLBACK_SET;
+    if (complete) {
+        /* the apply boot ends here (the reboot follows): not a failure of
+         * the new version, and not a restart to count */
+        rec.state = 0; rec.active = 0; rec.auto_restarts = 0;
+        if (rec.update_generation != UINT32_MAX) rec.update_generation++;
+        completed = true;
+    } else rec.state = 1; /* H1: a death inside the apply is a counted failure */
+    fs_lock_drop(&guard);
+    int e = store();
+    if (klog) klog("[update] armed limit=%u generation=%u complete=%u result=%d", rec.update_limit, rec.update_generation, complete, e);
+    return e;
+}
+void bootstat_clean_shutdown(void)
+{
+    if (!bound) return;
+    fs_lock_take(&guard);
+    bool due = !completed && hold && presented;
+    if (due) { rec.state = 0; rec.active = 0; rec.auto_restarts = 0; dirty = false; }
+    fs_lock_drop(&guard);
+    if (due) { int e = store(); if (klog) klog("[update] clean shutdown of an unconfirmed start result=%d", e); }
+}
+int bootstat_update_settle(bool rollback_set)
+{
+    if (!bound) return -FS_ENOENT;
+    fs_lock_take(&guard);
+    rec.update_state = BOOTSTAT_UPDATE_NONE; rec.update_fails = 0;
+    if (rollback_set) rec.update_flags |= BOOTSTAT_UPF_ROLLBACK_SET; else rec.update_flags &= (uint8_t)~BOOTSTAT_UPF_ROLLBACK_SET;
+    fs_lock_drop(&guard);
+    return store();
+}
+int bootstat_update_request_fallback(void)
+{
+    if (!bound) return -FS_ENOENT;
+    fs_lock_take(&guard);
+    bool set = rec.update_flags & BOOTSTAT_UPF_ROLLBACK_SET;
+    if (set) rec.update_state = BOOTSTAT_UPDATE_FALLBACK;
+    fs_lock_drop(&guard);
+    return set ? store() : -FS_ENOENT;
+}
+int bootstat_update_set_trial(bool trial)
+{
+    if (!bound) return -FS_ENOENT;
+    fs_lock_take(&guard);
+    bool was = rec.update_flags & BOOTSTAT_UPF_TRIAL;
+    if (trial) rec.update_flags |= BOOTSTAT_UPF_TRIAL; else rec.update_flags &= (uint8_t)~BOOTSTAT_UPF_TRIAL;
+    fs_lock_drop(&guard);
+    return was == trial ? 0 : store();
 }

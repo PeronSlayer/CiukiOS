@@ -73,6 +73,9 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
     "$root/tests/host/bootstat_test.c" "$root/src/kernel/core/bootstat.c" -o "$out/bootstat_test"
 "$out/bootstat_test"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_sysrecovery.py
+# fx-ota: update packages (make_update.py, the kernel's manifest parser and
+# BearSSL verifier with a throwaway key; the storage harness above cuts the apply).
+python3 -B -m unittest discover -s "$root/tests/host" -p test_update_package.py
 python3 -B -m unittest discover -s "$root/tests/host/reliability" -p 'test_*.py'
 python3 -B "$root/tests/host/test_display_driver_model.py"
 python3 -B "$root/tests/host/test_accellost.py"
@@ -951,12 +954,16 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/tests/host/fs/test_storage_power_flush.c" \
     -o "$out/fs/test_storage_power_flush"
 "$out/fs/test_storage_power_flush"
-for storage_test in test_storage_namespace test_storage test_log_recovery test_powercuts; do
+# fx-ota: the update agent over interrupted media (staging, apply, rollback).
+for storage_test in test_storage_namespace test_storage test_log_recovery test_powercuts test_update_apply; do
     # sec-k04: the namespace harness links media_dev.c, which asks the
     # production credential predicates (proc/security.c via the subject fixture).
     storage_extra=()
     if [[ $storage_test == test_storage_namespace ]]; then
         storage_extra=("$root/tests/host/security/subject_fixture.c")
+    fi
+    if [[ $storage_test == test_update_apply ]]; then
+        storage_extra=("$root/src/kernel/fs/update.c" "$root/src/kernel/fs/update_manifest.c")
     fi
     clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
         -ffunction-sections -fdata-sections -Wl,--gc-sections \

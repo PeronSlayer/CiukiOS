@@ -26,17 +26,22 @@ NAMES = (*SYMBOLS, 'startup_menu', 'startup_apply', 'startup_scan', 'startup_hot
          'menu_echo', 'menu_getc', 'progress_check', 'deadline_start', 'deadline_expired',
          'startup_auto', 'autoscan_mode', 'bootstat_valid', 'sector', 'fat_lba', 'disk_op',
          'startup_choice', 'startup_secs', 'screen_char', 'startup_prompt', 'screen_quiet',
-         'menu_tick', 'menu_polls', 'selector_source')
+         'menu_tick', 'menu_polls', 'selector_source',
+         'startup_trial', 'update_fallback', 'rollback_kernel', 'directory_find',
+         'found_attr', 'rollback_name', 'system_name', 'kernel_name')
 INFO = 0x20000
 FLAGS = 8
 PART = 2048
 FAT_LBA = PART + 160
 
 
-def bootstat_sector(state=0, disabled=0, skipped=0, request=0, magic=b'CBS1', version=1):
+def bootstat_sector(state=0, disabled=0, skipped=0, request=0, magic=b'CBS1', version=1,
+                    update_state=0, update_fails=0, update_limit=0, update_flags=0, generation=0):
     b = bytearray(512)
     b[:4] = magic
-    b[4], b[5], b[6], b[7], b[9] = state, version, disabled, skipped, request
+    b[4], b[5], b[6], b[7], b[9] = state | (update_fails << 4), version, disabled, skipped, request
+    b[60], b[62], b[63] = update_state, update_limit, update_flags
+    struct.pack_into('<I', b, 64, generation)
     crc = zlib.crc32(bytes(b[5:508]), zlib.crc32(bytes(b[:4])))
     struct.pack_into('<I', b, 508, crc)
     return b
@@ -233,9 +238,11 @@ class StartupMenuTests(unittest.TestCase):
                   (400, ord('0'), 0)]
         m = self.menu(script)
         expected = self.replay(script)
-        self.assertEqual(expected.choice, 3)
+        # fx-ota: '0' is "Previous CiukiOS version": Normal with the rollback set.
+        self.assertEqual((expected.choice, expected.previous), (1, True))
         self.assertEqual(m.flags(), expected.flags())
-        # The last key (an ignored '0' at tick 400) restarted the full 30 s.
+        self.assertEqual(m.var('update_fallback', bits=8), 1)
+        # The last key ('0' at tick 400) restarted the full 30 s.
         self.assertEqual(m.tick, 400 + 30 * 18)
         for script in ([(1, 0, model.SCAN_DOWN)] * 10, [(1, 0, model.SCAN_UP)]):
             m = self.menu(script)
@@ -476,10 +483,19 @@ class StartupMenuTests(unittest.TestCase):
         sectors = [bootstat_sector(), bootstat_sector(state=1), bootstat_sector(disabled=0x05, skipped=0x22),
                    bootstat_sector(request=1), bootstat_sector(request=3), bootstat_sector(request=4),
                    bootstat_sector(state=1, disabled=0xff, skipped=0x80, request=7),
-                   bootstat_sector(magic=b'CBS2'), bootstat_sector(version=2), bytearray(512)]
+                   bootstat_sector(magic=b'CBS2'), bootstat_sector(version=2), bytearray(512),
+                   # fx-ota: trial flag, armed versions below and at the limit, a recorded fallback
+                   bootstat_sector(state=1, update_flags=model.UPF_TRIAL),
+                   bootstat_sector(state=1, update_state=model.UPDATE_ARMED, update_limit=2),
+                   bootstat_sector(state=1, update_state=model.UPDATE_ARMED, update_fails=1, update_limit=2, update_flags=3),
+                   bootstat_sector(state=0, update_state=model.UPDATE_ARMED, update_fails=1, update_limit=2),
+                   bootstat_sector(state=1, update_state=model.UPDATE_ARMED, update_fails=7, update_limit=7, update_flags=2),
+                   bootstat_sector(state=1, update_state=model.UPDATE_FALLBACK, update_fails=2, update_limit=2, update_flags=2),
+                   bootstat_sector(state=0, update_state=model.UPDATE_FALLBACK, update_limit=2),
+                   bootstat_sector(state=0x81, update_state=model.UPDATE_NONE, update_flags=2)]
         for sector in sectors:
             for test_request in (False, True):
-                with self.subTest(sector=bytes(sector[:10]).hex(), test=test_request):
+                with self.subTest(sector=bytes(sector[:10]).hex() + bytes(sector[60:64]).hex(), test=test_request):
                     flags = 0x40 if test_request else 0
                     m.setup(flags=flags, disk={PART + 9: sector})
                     self.assertTrue(m.run('bootstat_read'))
@@ -487,6 +503,144 @@ class StartupMenuTests(unittest.TestCase):
                     self.assertEqual(m.flags(), flags | expected)
                     self.assertEqual(m.var('startup_auto', bits=8), auto)
                     self.assertEqual(m.var('bootstat_valid', bits=8), valid)
+                    fallback = valid and model.bootstat_update_fallback(sector)
+                    self.assertEqual(m.var('startup_trial', bits=8), int(valid and bool(sector[63] & 1)))
+                    self.assertEqual(m.var('update_fallback', bits=8), int(fallback))
+                    self.assertEqual(m.writes, [])                  # bootstat_read never writes
+                    self.assertTrue(m.run('bootstat_write'))
+                    if not valid or test_request:
+                        self.assertEqual(m.writes, [])
+                    else:
+                        expected_sector = bytearray(sector)
+                        expected_sector[4] = model.bootstat_loader_state(sector)
+                        self.assertEqual(m.writes, [(PART + 9, bytes(expected_sector))])
+                        # Only the loader's byte changed: the kernel's CRC rule holds.
+                        self.assertEqual(struct.unpack_from('<I', expected_sector, 508)[0], model.bootstat_crc(expected_sector))
+
+    def test_update_fallback_counts_to_the_limit_then_loads_the_rollback_kernel(self):
+        """Last Known Good: two failed starts of an armed version (limit 2)."""
+        m = self.m
+        sector = bootstat_sector(state=0, update_state=model.UPDATE_ARMED, update_limit=2, update_flags=model.UPF_ROLLBACK_SET)
+        # Start 1 of the new version: the kernel never completes it (bit 0 stays).
+        m.setup(disk={PART + 9: sector})
+        self.assertTrue(m.run('bootstat_read'))
+        self.assertTrue(m.run('bootstat_write'))
+        after_start1 = m.disk[PART + 9]
+        self.assertEqual((after_start1[4], after_start1[60]), (0x01, model.UPDATE_ARMED))
+        # Start 2: one failure counted (bits 4-6), still the new kernel.
+        m.setup(disk={PART + 9: after_start1})
+        self.assertTrue(m.run('bootstat_read'))
+        self.assertEqual(m.var('update_fallback', bits=8), 0)
+        self.assertTrue(m.run('bootstat_write'))
+        self.assertEqual(m.disk[PART + 9][4], 0x11)
+        # Start 3: the limit: bit 7 recorded and the rollback kernel chosen; the
+        # CRC-covered bytes are untouched, so the kernel still trusts the record.
+        m.setup(disk={PART + 9: m.disk[PART + 9]})
+        self.assertTrue(m.run('bootstat_read'))
+        self.assertEqual(m.var('update_fallback', bits=8), 1)
+        self.assertTrue(m.flags() & model.CBI_F_BOOT_FAILED)
+        self.assertTrue(m.run('bootstat_write'))
+        record = m.disk[PART + 9]
+        self.assertEqual((record[4], record[60], record[63]), (0xa1, model.UPDATE_ARMED, model.UPF_ROLLBACK_SET))
+        self.assertEqual(record[5:508], sector[5:508])
+        self.assertEqual(struct.unpack_from('<I', record, 508)[0], model.bootstat_crc(record))
+        # The saturated counter never wraps into bit 7 by itself.
+        saturated = bootstat_sector(state=1, update_state=model.UPDATE_ARMED, update_fails=7, update_limit=7)
+        self.assertEqual(model.bootstat_loader_state(saturated), 0xf1)
+        # A completed start of the armed version counts nothing: bit 0 only.
+        m.setup(disk={PART + 9: sector})
+        self.assertTrue(m.run('bootstat_read'))
+        self.assertEqual(m.var('update_fallback', bits=8), 0)
+        self.assertTrue(m.run('bootstat_write'))
+        self.assertEqual(m.disk[PART + 9][4], 0x01)
+
+    def test_startup_menu_zero_requests_the_previous_version(self):
+        m = self.menu(keys=[(10, ord('0'), 0x0b), (20, 13, 0x1c)])
+        self.assertIn(model.STARTUP_PREVIOUS + '\r\n', m.joined())
+        self.assertEqual(m.var('update_fallback', bits=8), 1)
+        self.assertTrue(m.joined().endswith('L:STARTUP=1\r\n'))      # Normal, with the rollback set restored
+        sector = bootstat_sector(update_flags=model.UPF_ROLLBACK_SET)
+        m.setup(disk={PART + 9: sector})
+        self.assertTrue(m.run('bootstat_read'))
+        m.var('update_fallback', 1, 8)
+        self.assertTrue(m.run('bootstat_write'))
+        self.assertEqual(len(m.writes), 1)
+        lba, data = m.writes[0]
+        self.assertEqual((lba, data[4], data[60]), (PART + 9, 0x81, model.UPDATE_NONE))
+        self.assertEqual(data[5:], bytes(sector[5:]))
+        # Without the 0 key the write marks the start in progress only.
+        m.setup(disk={PART + 9: sector})
+        self.assertTrue(m.run('bootstat_read'))
+        self.assertTrue(m.run('bootstat_write'))
+        self.assertEqual(m.writes[0][1][4], 0x01)
+
+    def test_trial_flag_skips_the_failure_menu(self):
+        m = self.m
+        sector = bootstat_sector(state=1, update_flags=model.UPF_TRIAL)
+        m.setup(disk={PART + 9: sector})
+        self.assertTrue(m.run('bootstat_read'))
+        self.assertTrue(m.flags() & model.CBI_F_BOOT_FAILED)   # the kernel's ASD still blames
+        self.assertEqual((m.var('startup_auto', bits=8), m.var('startup_trial', bits=8)), (0, 1))
+        # M5: every failed trial start counts in bits 1-3; the fifth opens the menu.
+        record = sector
+        for failed_starts in range(1, 7):
+            m.setup(disk={PART + 9: record})
+            self.assertTrue(m.run('bootstat_read'))
+            self.assertTrue(m.run('bootstat_write'))
+            record = m.disk[PART + 9]
+            count = (record[4] & model.STATE_RESTART_MASK) >> model.STATE_RESTART_SHIFT
+            self.assertEqual(count, min(failed_starts, 7))
+            self.assertEqual(m.var('startup_auto', bits=8), int(count >= model.TRIAL_RESTART_CAP))
+        # a completed start (bit 0 clear) resets nothing by itself; the kernel does at completion
+        done = bytearray(record); done[4] &= 0xfe
+        m.setup(disk={PART + 9: done})
+        self.assertTrue(m.run('bootstat_read'))
+        self.assertEqual(m.var('startup_auto', bits=8), 0)
+        # The Diagnostic-startup request still opens the menu once, trial or not.
+        m.setup(disk={PART + 9: bootstat_sector(state=1, request=4, update_flags=model.UPF_TRIAL)})
+        self.assertTrue(m.run('bootstat_read'))
+        self.assertEqual(m.var('startup_auto', bits=8), 1)
+
+    def test_rollback_kernel_walks_rollback_system_vmm(self):
+        """SYSTEM/ROLLBACK/SYSTEM/VMM.ELF through directory_find; CF without it."""
+        m = self.m
+        names = {m.symbols[n]: n for n in ('rollback_name', 'system_name', 'kernel_name')}
+        clusters = {'rollback_name': 0x300, 'system_name': 0x301, 'kernel_name': 0x302}
+
+        def walk(present, attrs):
+            m.setup()
+            m.out.clear()
+            seen = []
+
+            def find():
+                name = names[m.read('si')]
+                seen.append((m.read('eax'), name))
+                if name not in present:
+                    m.carry = True
+                    return
+                m.carry = False
+                m.var('found_attr', attrs.get(name, 0x10 if name != 'kernel_name' else 0x20), 8)
+                m.write('eax', clusters[name], 32)
+            m.hooks[m.symbols['directory_find']] = find
+            m.write('eax', 0x200, 32)
+            ok = m.run('rollback_kernel')
+            del m.hooks[m.symbols['directory_find']]
+            return ok, seen
+        ok, seen = walk({'rollback_name', 'system_name', 'kernel_name'}, {})
+        self.assertTrue(ok and not m.carry)
+        self.assertEqual(seen, [(0x200, 'rollback_name'), (0x300, 'system_name'), (0x301, 'kernel_name')])
+        self.assertEqual(m.read('eax'), 0x302)
+        self.assertIn('L:ROLLBACK', m.joined())
+        ok, seen = walk({'rollback_name', 'system_name'}, {})
+        self.assertTrue(ok and m.carry)
+        self.assertNotIn('L:ROLLBACK', m.joined())
+        ok, seen = walk(set(), {})
+        self.assertEqual((ok, m.carry, len(seen)), (True, True, 1))
+        ok, _ = walk({'rollback_name', 'system_name', 'kernel_name'}, {'rollback_name': 0x20})  # a file, not a folder
+        self.assertTrue(ok and m.carry)
+        elf = (ROOT / 'src/boot/ciukldr/elf.inc').read_text()
+        self.assertLess(elf.index('cmp byte [update_fallback], 0'), elf.index('call rollback_kernel'))
+        self.assertIn("rollback_name db 'ROLLBACK   '", elf)
 
     def test_bootstat_write_marks_only_the_state_byte(self):
         m = self.m

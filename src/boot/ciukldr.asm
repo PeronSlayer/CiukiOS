@@ -124,18 +124,7 @@ fatal:
 ; BIOS scratch/data are part of the reclaimable loader extent.
 align 16, db 0
 boot_info times CIUKI_BOOT_INFO_SIZE db 0
-align 8, db 0
-raw_map times CIUKI_E820_MAX*24 db 0
-; f0-54: only memory_collect/map_normalize use raw_map, before A20, FAT and
-; the menu; later RAM checks read B(e820). elf_load, the last stage, fills
-; all ph_count*32 bytes before reading a program header, so the program
-; headers reuse that scratch instead of 1 KiB more of the fixed file.
-ph_table equ raw_map
-%if MAX_PH*32 > CIUKI_E820_MAX*24
-%error ELF program headers must fit the raw E820 scratch
-%endif
 mode_buffer times 256 db 0
-mode_list times 512 dw 0
 align 8, db 0
 gdt:
     dq 0
@@ -204,6 +193,21 @@ hw_names resb 256
 ; comparing it, so neither needs zeroed bytes in the fixed 48-sector file.
 elf_header resb 52
 fw_file resb 64
+; fx-ota: raw_map and mode_list left the fixed file for this BSS (4 KiB for
+; the update agent's loader code). memory_collect writes every raw entry it
+; counts (raw_count) before map_normalize reads them, and video_select copies
+; mode_bytes of VBE mode numbers before the ranking loop reads them; neither
+; depends on zero bytes. f0-54: only memory_collect/map_normalize use raw_map,
+; before A20, FAT and the menu; later RAM checks read B(e820). elf_load, the
+; last stage, fills all ph_count*32 bytes before reading a program header, so
+; the program headers reuse that scratch.
+alignb 8
+raw_map resb CIUKI_E820_MAX*24
+ph_table equ raw_map
+%if MAX_PH*32 > CIUKI_E820_MAX*24
+%error ELF program headers must fit the raw E820 scratch
+%endif
+mode_list resw 512
 loader_segment_end:
 %if loader_segment_end-mode_scores > 40960
 %error Converter buffers must fit the loader segment

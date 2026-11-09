@@ -89,6 +89,11 @@ startup_menu:
     je .chosen
     test al, al
     jz .scan
+    cmp al, '0' ; fx-ota: 0 = Previous CiukiOS version (Normal, rollback set restored)
+    jne .digit
+    mov byte [update_fallback], 1
+    inc al
+.digit:
     sub al, '1'
     cmp al, 8
     ja .again
@@ -287,10 +292,52 @@ bootstat_read:
     cmp byte [sector+5], 1
     jne .done
     mov byte [bootstat_valid], 1
-    cmp byte [sector+4], 0
-    je .classes
+    ; fx-ota (ciukios-update.md 5): bit 0 of byte 63 is the trial flag (no
+    ; menu after a failed start, Normal again; the kernel's ASD still runs).
+    ; Byte 4 is the loader's, outside the CRC: bit 0 start in progress,
+    ; bits 4-6 failed starts of an ARMED version (byte 60 = 1), bit 7 the
+    ; rollback set is wanted (Last Known Good at the limit, byte 62).
+    mov al, [sector+63]
+    and al, 1
+    mov [startup_trial], al
+    mov ah, [sector+4]
+    test ah, 1
+    jz .state
     or byte [B(flags)+1], CBI_F_BOOT_FAILED >> 8
+    test al, al
+    jnz .restarts
     mov byte [startup_auto], 1
+    jmp .update
+.restarts:
+    ; trial: bits 1-3 count consecutive failed starts; at the cap (5) the
+    ; Startup menu opens again instead of restarting forever.
+    mov al, ah
+    and al, 0x0e
+    cmp al, 0x0e
+    je .capped
+    add ah, 2
+    mov al, ah
+    and al, 0x0e
+.capped:
+    cmp al, 10
+    jb .update
+    mov byte [startup_auto], 1
+.update:
+    cmp byte [sector+60], 1
+    jne .state
+    mov al, ah
+    and al, 0x70
+    cmp al, 0x70
+    je .limit
+    add ah, 0x10
+.limit:
+    shr al, 4
+    inc al
+    cmp al, [sector+62]
+    jb .state
+    or ah, 0x80
+.state:
+    mov [bootstat_state], ah
 .classes:
     mov al, [sector+6]
     or al, [sector+7]
@@ -306,8 +353,16 @@ bootstat_read:
     or byte [B(flags)+2], CBI_F_SCANDISK_THOROUGH >> 16
 .menu:
     test al, 4
-    jz .done
+    jz .fallback
     mov byte [startup_auto], 1
+.fallback:
+    ; the counted limit, or the kernel's own request (byte 60 = 2)
+    test byte [bootstat_state], 0x80
+    jnz .previous
+    cmp byte [sector+60], 2
+    jne .done
+.previous:
+    mov byte [update_fallback], 1
 .done:
     ret
 
@@ -329,7 +384,13 @@ bootstat_write:
     call disk_read
     cmp dword [sector], 0x31534243
     jne .done
-    mov byte [sector+4], 1
+    mov cl, [bootstat_state] ; EAX keeps the sector's LBA
+    or cl, 1
+    cmp byte [update_fallback], 0 ; counted, or the menu's 0: the kernel restores
+    je .state
+    or cl, 0x80
+.state:
+    mov [sector+4], cl
     mov byte [disk_op], 1
     call disk_read
     mov byte [disk_op], 0
@@ -337,6 +398,9 @@ bootstat_write:
     ret
 
 startup_auto db 0
+startup_trial db 0
+update_fallback db 0
+bootstat_state db 0
 autoscan_mode db 1
 bootstat_valid db 0
 startup_choice db '1'
@@ -360,7 +424,8 @@ startup_items db 13,10
     db '  6. Safe mode command prompt only',13,10
     db '  7. Safe mode without disks',13,10
     db '  8. Hardware check',13,10
-    db '  9. Self-test (unattended, about 5 minutes)',13,10,0
+    db '  9. Self-test (unattended, about 5 minutes)',13,10
+    db '  0. Previous CiukiOS version',13,10,0
 startup_keys db 'F5=Safe mode  Shift+F5=Command prompt  Shift+F8=Step-by-step confirmation [N]',0
 startup_enter db 'Enter a choice: ',0
 startup_time db '   Time remaining: ',0

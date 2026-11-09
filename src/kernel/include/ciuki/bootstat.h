@@ -51,13 +51,44 @@ enum bootstat_class {
 #define BOOTSTAT_OFF_BOOTS     20u
 #define BOOTSTAT_OFF_COMPLETED 24u
 #define BOOTSTAT_OFF_SKIPPED_AT 28u
+/* fx-ota: the update agent's Last Known Good bytes (docs/design/ciukios-update.md
+ * section 5). Byte 4, the loader's and outside the CRC, carries besides the
+ * in-progress bit the failed starts of an ARMED version (bits 4-6) and the
+ * loader's request for the rollback set (bit 7); the kernel owns byte 60
+ * (ARMED/FALLBACK), the limit, the flags and the generation. */
+#define BOOTSTAT_STATE_PROGRESS    0x01u
+/* fx-ota M5: bits 1-3 count consecutive failed starts of a trial machine
+ * (automatic restarts); at the cap the loader opens the Startup menu again. */
+#define BOOTSTAT_STATE_RESTART_SHIFT 1u
+#define BOOTSTAT_STATE_RESTART_MASK  0x0Eu
+#define BOOTSTAT_TRIAL_RESTART_CAP   5u
+#define BOOTSTAT_STATE_FAILS_SHIFT 4u
+#define BOOTSTAT_STATE_FAILS_MASK  0x70u
+#define BOOTSTAT_STATE_FALLBACK    0x80u
+#define BOOTSTAT_STATE_VALID       0xFFu
+#define BOOTSTAT_OFF_UPDATE_STATE  60u
+#define BOOTSTAT_OFF_UPDATE_LIMIT  62u
+#define BOOTSTAT_OFF_UPDATE_FLAGS  63u
+#define BOOTSTAT_OFF_UPDATE_GEN    64u
+#define BOOTSTAT_OFF_TAIL          68u
 #define BOOTSTAT_OFF_CRC       508u
+
+#define BOOTSTAT_UPDATE_NONE      0u  /* no unconfirmed update */
+#define BOOTSTAT_UPDATE_ARMED     1u  /* a new version boots for the first time(s) */
+#define BOOTSTAT_UPDATE_FALLBACK  2u  /* restore the rollback set at this start */
+#define BOOTSTAT_UPDATE_DEFAULT_LIMIT 2u /* Windows 10 bootstatuspolicy: two failed starts */
+#define BOOTSTAT_UPDATE_LIMIT_MAX 7u     /* three counter bits in the loader's byte */
+#define BOOTSTAT_UPF_TRIAL        1u  /* trial configuration: no key waits, auto restart */
+#define BOOTSTAT_UPF_ROLLBACK_SET 2u  /* C:\SYSTEM\ROLLBACK holds a previous version */
 
 struct bootstat_record {
     uint8_t state, version, disabled, skipped, active, request, failures, blamed;
     uint8_t fail_count[BOOTSTAT_CLASSES];
     uint32_t boots, completed;
     uint32_t skipped_at[BOOTSTAT_CLASSES];
+    uint8_t update_state, update_fails, update_limit, update_flags;
+    uint32_t update_generation;
+    uint8_t auto_restarts; /* trial: consecutive failed starts (byte 4 bits 1-3) */
 };
 
 static inline const char *bootstat_class_name(unsigned c)
@@ -99,13 +130,16 @@ static inline bool bootstat_blank(const uint8_t b[512])
  * zero tail. Anything else is foreign data the kernel never overwrites. */
 static inline bool bootstat_decode(const uint8_t b[512], struct bootstat_record *r)
 {
-    if (BOOTSTAT_MEMCMP(b, "CBS1", 4) || b[BOOTSTAT_OFF_VERSION] != BOOTSTAT_VERSION || b[BOOTSTAT_OFF_STATE] > 1 ||
+    if (BOOTSTAT_MEMCMP(b, "CBS1", 4) || b[BOOTSTAT_OFF_VERSION] != BOOTSTAT_VERSION || (b[BOOTSTAT_OFF_STATE] & ~BOOTSTAT_STATE_VALID) ||
         bootstat_rd32(b + BOOTSTAT_OFF_CRC) != bootstat_crc(b) ||
         ((b[BOOTSTAT_OFF_DISABLED] | b[BOOTSTAT_OFF_SKIPPED] | b[BOOTSTAT_OFF_ACTIVE] | b[BOOTSTAT_OFF_BLAMED]) & ~BOOTSTAT_CLASS_MASK) ||
         (b[BOOTSTAT_OFF_REQUEST] & ~BOOTSTAT_REQ_MASK))
         return false;
-    for (unsigned i = BOOTSTAT_OFF_SKIPPED_AT + 4 * BOOTSTAT_CLASSES; i < BOOTSTAT_OFF_CRC; i++) if (b[i]) return false;
-    r->state = b[BOOTSTAT_OFF_STATE]; r->version = b[BOOTSTAT_OFF_VERSION];
+    if (b[BOOTSTAT_OFF_UPDATE_STATE] > BOOTSTAT_UPDATE_FALLBACK || b[BOOTSTAT_OFF_UPDATE_STATE + 1] ||
+        b[BOOTSTAT_OFF_UPDATE_LIMIT] > BOOTSTAT_UPDATE_LIMIT_MAX ||
+        (b[BOOTSTAT_OFF_UPDATE_FLAGS] & ~(BOOTSTAT_UPF_TRIAL | BOOTSTAT_UPF_ROLLBACK_SET))) return false;
+    for (unsigned i = BOOTSTAT_OFF_TAIL; i < BOOTSTAT_OFF_CRC; i++) if (b[i]) return false;
+    r->state = b[BOOTSTAT_OFF_STATE] & BOOTSTAT_STATE_PROGRESS; r->version = b[BOOTSTAT_OFF_VERSION];
     r->disabled = b[BOOTSTAT_OFF_DISABLED]; r->skipped = b[BOOTSTAT_OFF_SKIPPED];
     r->active = b[BOOTSTAT_OFF_ACTIVE]; r->request = b[BOOTSTAT_OFF_REQUEST];
     r->failures = b[BOOTSTAT_OFF_FAILURES]; r->blamed = b[BOOTSTAT_OFF_BLAMED];
@@ -113,13 +147,22 @@ static inline bool bootstat_decode(const uint8_t b[512], struct bootstat_record 
     r->boots = bootstat_rd32(b + BOOTSTAT_OFF_BOOTS);
     r->completed = bootstat_rd32(b + BOOTSTAT_OFF_COMPLETED);
     for (unsigned i = 0; i < BOOTSTAT_CLASSES; i++) r->skipped_at[i] = bootstat_rd32(b + BOOTSTAT_OFF_SKIPPED_AT + 4 * i);
+    r->update_state = (b[BOOTSTAT_OFF_STATE] & BOOTSTAT_STATE_FALLBACK) ? BOOTSTAT_UPDATE_FALLBACK : b[BOOTSTAT_OFF_UPDATE_STATE];
+    r->update_fails = (uint8_t)((b[BOOTSTAT_OFF_STATE] & BOOTSTAT_STATE_FAILS_MASK) >> BOOTSTAT_STATE_FAILS_SHIFT);
+    r->auto_restarts = (uint8_t)((b[BOOTSTAT_OFF_STATE] & BOOTSTAT_STATE_RESTART_MASK) >> BOOTSTAT_STATE_RESTART_SHIFT);
+    r->update_limit = b[BOOTSTAT_OFF_UPDATE_LIMIT]; r->update_flags = b[BOOTSTAT_OFF_UPDATE_FLAGS];
+    r->update_generation = bootstat_rd32(b + BOOTSTAT_OFF_UPDATE_GEN);
     return true;
 }
 static inline void bootstat_encode(uint8_t b[512], const struct bootstat_record *r)
 {
     BOOTSTAT_MEMSET(b, 0, 512);
     BOOTSTAT_MEMCPY(b, "CBS1", 4);
-    b[BOOTSTAT_OFF_STATE] = r->state ? 1 : 0; b[BOOTSTAT_OFF_VERSION] = BOOTSTAT_VERSION;
+    b[BOOTSTAT_OFF_STATE] = (uint8_t)((r->state ? BOOTSTAT_STATE_PROGRESS : 0) |
+        ((r->auto_restarts > 7 ? 7 : r->auto_restarts) << BOOTSTAT_STATE_RESTART_SHIFT) |
+        ((r->update_fails > BOOTSTAT_UPDATE_LIMIT_MAX ? BOOTSTAT_UPDATE_LIMIT_MAX : r->update_fails) << BOOTSTAT_STATE_FAILS_SHIFT) |
+        (r->update_state == BOOTSTAT_UPDATE_FALLBACK ? BOOTSTAT_STATE_FALLBACK : 0));
+    b[BOOTSTAT_OFF_VERSION] = BOOTSTAT_VERSION;
     b[BOOTSTAT_OFF_DISABLED] = r->disabled & BOOTSTAT_CLASS_MASK;
     b[BOOTSTAT_OFF_SKIPPED] = r->skipped & BOOTSTAT_CLASS_MASK;
     b[BOOTSTAT_OFF_ACTIVE] = r->active & BOOTSTAT_CLASS_MASK;
@@ -129,7 +172,39 @@ static inline void bootstat_encode(uint8_t b[512], const struct bootstat_record 
     bootstat_wr32(b + BOOTSTAT_OFF_BOOTS, r->boots);
     bootstat_wr32(b + BOOTSTAT_OFF_COMPLETED, r->completed);
     for (unsigned i = 0; i < BOOTSTAT_CLASSES; i++) bootstat_wr32(b + BOOTSTAT_OFF_SKIPPED_AT + 4 * i, r->skipped_at[i]);
+    b[BOOTSTAT_OFF_UPDATE_STATE] = r->update_state <= BOOTSTAT_UPDATE_FALLBACK ? r->update_state : 0;
+    b[BOOTSTAT_OFF_UPDATE_LIMIT] = r->update_limit > BOOTSTAT_UPDATE_LIMIT_MAX ? BOOTSTAT_UPDATE_LIMIT_MAX : r->update_limit;
+    b[BOOTSTAT_OFF_UPDATE_FLAGS] = r->update_flags & (BOOTSTAT_UPF_TRIAL | BOOTSTAT_UPF_ROLLBACK_SET);
+    bootstat_wr32(b + BOOTSTAT_OFF_UPDATE_GEN, r->update_generation);
     bootstat_wr32(b + BOOTSTAT_OFF_CRC, bootstat_crc(b));
+}
+/* fx-ota: the loader's step at the start of a boot (docs/design/ciukios-update.md
+ * section 5, startup.inc bootstat_read/bootstat_write): an ARMED version
+ * whose previous start did not complete counts one failure in byte 4; at
+ * the limit the loader also sets bit 7 and loads the rollback kernel. The
+ * model of the loader's arithmetic, shared with the tests. */
+static inline uint8_t bootstat_loader_state(const uint8_t b[512], bool fallback_key)
+{
+    uint8_t s = b[BOOTSTAT_OFF_STATE];
+    if (s & BOOTSTAT_STATE_PROGRESS) {
+        if (b[BOOTSTAT_OFF_UPDATE_STATE] == BOOTSTAT_UPDATE_ARMED) {
+            if ((s & BOOTSTAT_STATE_FAILS_MASK) != BOOTSTAT_STATE_FAILS_MASK) s = (uint8_t)(s + (1u << BOOTSTAT_STATE_FAILS_SHIFT));
+            if (((s & BOOTSTAT_STATE_FAILS_MASK) >> BOOTSTAT_STATE_FAILS_SHIFT) >= b[BOOTSTAT_OFF_UPDATE_LIMIT]) s |= BOOTSTAT_STATE_FALLBACK;
+        }
+        /* M5: a trial machine counts every failed start toward the menu cap */
+        if ((b[BOOTSTAT_OFF_UPDATE_FLAGS] & BOOTSTAT_UPF_TRIAL) && (s & BOOTSTAT_STATE_RESTART_MASK) != BOOTSTAT_STATE_RESTART_MASK)
+            s = (uint8_t)(s + (1u << BOOTSTAT_STATE_RESTART_SHIFT));
+    }
+    if (fallback_key) s |= BOOTSTAT_STATE_FALLBACK;
+    return (uint8_t)(s | BOOTSTAT_STATE_PROGRESS);
+}
+/* M5: whether the loader opens the Startup menu for this failed trial start
+ * (the count after this start reached the cap). */
+static inline bool bootstat_loader_menu_cap(const uint8_t b[512])
+{
+    uint8_t s = bootstat_loader_state(b, false);
+    return (b[BOOTSTAT_OFF_STATE] & BOOTSTAT_STATE_PROGRESS) && (b[BOOTSTAT_OFF_UPDATE_FLAGS] & BOOTSTAT_UPF_TRIAL) &&
+        ((s & BOOTSTAT_STATE_RESTART_MASK) >> BOOTSTAT_STATE_RESTART_SHIFT) >= BOOTSTAT_TRIAL_RESTART_CAP;
 }
 
 /* The Automatic Skip Driver step at the start of a boot that follows a
@@ -155,7 +230,7 @@ static inline uint8_t bootstat_blame(struct bootstat_record *r, bool previous_fa
  * (ran) forget their failure counts. */
 static inline void bootstat_complete(struct bootstat_record *r, uint8_t ran)
 {
-    r->state = 0; r->active = 0; r->failures = 0;
+    r->state = 0; r->active = 0; r->failures = 0; r->auto_restarts = 0;
     if (r->completed != UINT32_MAX) r->completed++;
     for (unsigned c = 0; c < BOOTSTAT_CLASSES; c++) if (ran & (1u << c)) r->fail_count[c] = 0;
 }
@@ -175,4 +250,25 @@ void bootstat_status(struct ciuki_recovery_status *);
 int bootstat_configure(uint8_t disabled, uint8_t request);
 int bootstat_enable(uint8_t classes);
 int bootstat_schedule_scan(bool thorough);
+/* fx-ota (update_boot.c): the update bytes of the record. */
+void bootstat_update_get(struct bootstat_record *out);
+/* Arm an update: ARMED, fails 0, limit, ROLLBACK_SET set; generation+1 only
+ * when `complete`. complete=false before the apply keeps this start "in
+ * progress" so a death inside the apply is counted (H1); complete=true after
+ * the apply marks the apply boot done (not a failure of the new version),
+ * written and flushed before the caller reboots. */
+int bootstat_update_arm(uint8_t limit, bool rollback_set, bool complete);
+/* NONE (confirmed, or restored); keeps/clears the ROLLBACK_SET flag. */
+int bootstat_update_settle(bool rollback_set);
+/* Ask for the previous version at the next start (the menu's 0 from software). */
+int bootstat_update_request_fallback(void);
+/* The trial flag the loader reads (no key waits); written only when it changes. */
+int bootstat_update_set_trial(bool trial);
+/* fx-ota: with update_confirm=manual the start completes only when
+ * ciuki-update confirm runs; until then the desktop frame does not settle it. */
+void bootstat_hold_completion(bool hold);
+bool bootstat_presented_frame(void);
+/* fx-ota L2: an orderly shutdown of a held (unconfirmed) start ends it
+ * cleanly (state 0, still ARMED) so the loader counts only unclean ends. */
+void bootstat_clean_shutdown(void);
 #endif

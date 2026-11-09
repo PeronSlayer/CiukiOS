@@ -1,0 +1,643 @@
+/* fx-ota: CiukiOS update packages: manifest parsing, staging, the boot-time
+ * apply and the rollback set (docs/design/ciukios-update.md sections 3-6).
+ * Model: Windows 98 WININIT.INI [rename] pending operations performed at the
+ * next start before the system is up (Wine wineboot.c "wininit"), the
+ * NT PendingFileRenameOperations ordering (MoveFileEx documentation), and
+ * XP's Last Known Good for the fallback. Every step is idempotent: a power
+ * cut anywhere resumes at the next start; the verified bytes go to
+ * <path>.cup first, then delete + rename publish them (the storage contract's
+ * operation-specific delete/rename ordering). Host-tested over the fake media
+ * of tests/host/fs (test_update_apply.c). SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/update.h>
+#include <ciuki/bootstat.h>
+#include <ciuki/sha256.h>
+#include "vfs.h"
+#include "path.h"
+
+#define CHUNK 4096u
+#ifdef UPDATE_DEBUG
+#include <stdio.h>
+#define TRACE(...) fprintf(stderr, "[update-trace] " __VA_ARGS__)
+#else
+#define TRACE(...) ((void)0)
+#endif
+#define FS_ESTALE_LOCAL 116 /* ESTALE: built for another installed version */
+#define STAGE_NAME_BYTES 16u
+
+/* ---- VFS helpers ---- */
+struct work {
+    struct vfs_table *t; unsigned drive;
+    char a[FS_PATH_BYTES], b[FS_PATH_BYTES], c[FS_PATH_BYTES], d[FS_PATH_BYTES]; /* d: make_parents only */
+    uint8_t buffer[CHUNK];
+    char *manifest; size_t manifest_bytes;
+    uint8_t signature[UPDATE_SIGNATURE_MAX]; size_t signature_bytes;
+    struct update_header header;
+    struct update_entry entry;
+};
+static int err(int e) { return e >= 0 ? e : e < -FS_EUCLEAN ? -FS_EIO : e; }
+/* H2: the margin kept free beyond the rollback copies and the largest temp
+ * (1 MiB; the host harness raises it to exercise the refusal). */
+uint64_t update_apply_margin_bytes = 1u << 20;
+static int join(char out[FS_PATH_BYTES], unsigned drive, const char *a, const char *b)
+{
+    size_t x = update_slen(a), y = b ? update_slen(b) : 0;
+    if (2 + x + y + 1 > FS_PATH_BYTES) return -FS_ENAMETOOLONG;
+    out[0] = (char)('A' + drive); out[1] = ':';
+    __builtin_memcpy(out + 2, a, x);
+    if (y) __builtin_memcpy(out + 2 + x, b, y);
+    out[2 + x + y] = 0;
+    return 0;
+}
+static bool exists(struct work *w, const char *path, struct fat_entry *e)
+{
+    struct fat_entry tmp;
+    return vfs_stat(w->t, path, e ? e : &tmp) == 0;
+}
+/* mkdir -p of every folder of a full path "C:/a/b/file" (the leaf excluded). */
+static int make_parents(struct work *w, const char *path)
+{
+    size_t n = update_slen(path);
+    if (n >= FS_PATH_BYTES) return -FS_ENAMETOOLONG;
+    __builtin_memcpy(w->d, path, n + 1);
+    for (size_t i = 3; i < n; i++) if (w->d[i] == '/') {
+        w->d[i] = 0;
+        int e = vfs_mkdir(w->t, w->d, 0);
+        if (e && e != -FS_EEXIST) return err(e);
+        w->d[i] = '/';
+    }
+    return 0;
+}
+static int hash_file(struct work *w, const char *path, uint8_t digest[32], uint32_t *size)
+{
+    int fd = vfs_open(w->t, path, VFS_READ, VFS_DENY_WRITE, 0);
+    if (fd < 0) return err(fd);
+    struct sha256_ctx h; sha256_init(&h); uint32_t total = 0; int e = 0;
+    for (;;) {
+        size_t got = 0;
+        e = err(vfs_read(w->t, fd, w->buffer, sizeof(w->buffer), &got));
+        if (e || !got) break;
+        sha256_update(&h, w->buffer, got); total += (uint32_t)got;
+    }
+    int c = err(vfs_close(w->t, fd));
+    if (!e) e = c;
+    sha256_final(&h, digest);
+    if (size) *size = total;
+    return e;
+}
+static bool file_matches(struct work *w, const char *path, uint32_t size, const uint8_t sha[32])
+{
+    struct fat_entry e;
+    if (!exists(w, path, &e) || e.size != size || (e.attr & FAT_ATTR_DIR)) return false;
+    uint8_t d[32]; uint32_t n;
+    return !hash_file(w, path, d, &n) && n == size && !__builtin_memcmp(d, sha, 32);
+}
+/* Write `size` bytes from the reader (file or package) to a new file at
+ * `to`, hashing them; the digest must equal `sha` when given. Committed. */
+typedef int (*reader_fn)(struct work *w, void *ctx, uint32_t at, void *buf, uint32_t n);
+static int write_from(struct work *w, const char *to, reader_fn read, void *ctx, uint32_t base, uint32_t size, const uint8_t *sha)
+{
+    int e = make_parents(w, to);
+    if (e) return e;
+    int fd = vfs_open(w->t, to, VFS_WRITE | VFS_CREATE | VFS_TRUNCATE, VFS_DENY_ALL, 0);
+    if (fd < 0) { TRACE("write_from open %s error=%d\n", to, fd); return err(fd); }
+    struct sha256_ctx h; sha256_init(&h);
+    for (uint32_t at = 0; !e && at < size;) {
+        uint32_t want = size - at < CHUNK ? size - at : CHUNK; size_t done = 0;
+        e = read(w, ctx, base + at, w->buffer, want);
+        if (!e) { sha256_update(&h, w->buffer, want); e = err(vfs_write(w->t, fd, w->buffer, want, &done)); }
+        if (!e && done != want) e = -FS_EIO;
+        at += want;
+    }
+    if (!e) e = err(vfs_commit(w->t, fd));
+    int c = err(vfs_close(w->t, fd));
+    if (!e) e = c;
+    uint8_t d[32]; sha256_final(&h, d);
+    if (!e && sha && __builtin_memcmp(d, sha, 32)) e = -FS_EILSEQ;
+    if (e) { TRACE("write_from %s size=%u error=%d\n", to, size, e); (void)vfs_delete(w->t, to); }
+    return e;
+}
+struct file_reader { int fd; uint32_t at; };
+static int read_file_at(struct work *w, void *ctx, uint32_t at, void *buf, uint32_t n)
+{
+    struct file_reader *r = ctx;
+    if (r->at != at) { uint64_t pos; int e = err(vfs_seek(w->t, r->fd, (int64_t)at, VFS_SEEK_SET, &pos)); if (e) return e; r->at = at; }
+    size_t got = 0; int e = err(vfs_read(w->t, r->fd, buf, n, &got));
+    if (!e && got != n) e = -FS_EIO;
+    r->at += n;
+    return e;
+}
+static int read_package_at(struct work *w, void *ctx, uint32_t at, void *buf, uint32_t n)
+{
+    const struct update_source *s = ctx; (void)w;
+    if (at > s->bytes || n > s->bytes - at) return -FS_EINVAL;
+    return s->read(s->ctx, at, buf, n);
+}
+/* Copy a whole file (size from its entry) to `to`, verified against its own
+ * digest (a torn copy fails, the caller retries). */
+static int copy_file(struct work *w, const char *from, const char *to)
+{
+    struct fat_entry e;
+    if (!exists(w, from, &e)) return -FS_ENOENT;
+    struct file_reader r = { vfs_open(w->t, from, VFS_READ, VFS_DENY_WRITE, 0), 0 };
+    if (r.fd < 0) return err(r.fd);
+    int x = write_from(w, to, read_file_at, &r, 0, e.size, 0);
+    int c = err(vfs_close(w->t, r.fd));
+    return x ? x : c;
+}
+/* Publish `source` as `target`: <target>.cup gets the bytes (verified
+ * against sha when given), then delete + rename. A cut between the delete
+ * and the rename leaves <target>.cup, found again by the next run. */
+static int install_file(struct work *w, const char *target, const char *source, const uint8_t *sha)
+{
+    size_t n = update_slen(target);
+    if (n + 5 > FS_PATH_BYTES) return -FS_ENAMETOOLONG;
+    char *temp = w->b; __builtin_memcpy(temp, target, n); __builtin_memcpy(temp + n, UPDATE_TEMP_SUFFIX, 5);
+    struct fat_entry s;
+    bool temp_ok = false;
+    if (exists(w, temp, &s) && sha) {
+        uint8_t d[32]; uint32_t size;
+        temp_ok = !hash_file(w, temp, d, &size) && !__builtin_memcmp(d, sha, 32);
+    }
+    int e = 0;
+    if (!temp_ok) {
+        if (!exists(w, source, &s)) return -FS_ENOENT;
+        (void)vfs_delete(w->t, temp);
+        struct file_reader r = { vfs_open(w->t, source, VFS_READ, VFS_DENY_WRITE, 0), 0 };
+        if (r.fd < 0) return err(r.fd);
+        e = write_from(w, temp, read_file_at, &r, 0, s.size, sha);
+        int c = err(vfs_close(w->t, r.fd));
+        if (!e) e = c;
+        if (e) return e;
+    }
+    e = vfs_delete(w->t, target);
+    if (e && e != -FS_ENOENT) { TRACE("install delete %s error=%d\n", target, e); return err(e); }
+    e = err(vfs_rename(w->t, temp, target));
+    if (e == -FS_ENOSPC) {
+        /* A torn earlier rename can leave the temp as a bare short entry;
+         * the in-place FAT rename then has no LFN slot before it. A fresh
+         * copy gets a complete entry set in free slots (fat_rename). */
+        TRACE("install rename %s -> %s: no slot, recopying\n", temp, target);
+        (void)vfs_delete(w->t, temp);
+        struct fat_entry s2;
+        if (!exists(w, source, &s2)) return -FS_ENOENT;
+        struct file_reader r = { vfs_open(w->t, source, VFS_READ, VFS_DENY_WRITE, 0), 0 };
+        if (r.fd < 0) return err(r.fd);
+        e = write_from(w, temp, read_file_at, &r, 0, s2.size, sha);
+        int c = err(vfs_close(w->t, r.fd));
+        if (!e) e = c;
+        if (!e) e = err(vfs_rename(w->t, temp, target));
+    }
+    if (e) TRACE("install rename %s -> %s error=%d\n", temp, target, e);
+    return e;
+}
+/* Delete a whole tree below `root` (a full "C:/..." path) and the root
+ * itself, without recursion: one path buffer walks down into the first
+ * entry of each folder and back up when a folder is empty. Names an
+ * interrupted apply left as bare short aliases (LFN entries lost) are
+ * removed too, since the listing names them. */
+static int purge_tree(struct work *w, const char *root, const char *keep_last)
+{
+    size_t rn = update_slen(root);
+    if (rn + 3 > FS_PATH_BYTES) return -FS_ENAMETOOLONG;
+    __builtin_memcpy(w->c, root, rn + 1);
+    struct fat_entry probe;
+    if (vfs_stat(w->t, w->c, &probe)) return 0;                 /* nothing there */
+    if (!(probe.attr & FAT_ATTR_DIR)) { int r = vfs_delete(w->t, w->c); return r == -FS_ENOENT ? 0 : err(r); }
+    for (unsigned guard = 0; guard < 100000; guard++) {
+        size_t n = update_slen(w->c);
+        if (n + 3 > FS_PATH_BYTES) return -FS_ENAMETOOLONG;
+        __builtin_memcpy(w->b, w->c, n); __builtin_memcpy(w->b + n, "/*", 3);
+        struct vfs_find find; struct fat_entry e; bool found = false;
+        /* DOS find semantics: the mask admits hidden, system and folder entries.
+         * keep_last (the set's manifest) goes after everything else, so an
+         * interrupted purge never leaves a tree without the manifest that
+         * names it. */
+        int r = vfs_find_first(w->t, w->b, FAT_ATTR_HIDDEN | FAT_ATTR_SYSTEM | FAT_ATTR_DIR, &find, &e);
+        while (!r) {
+            bool dots = e.name[0] == '.' && (!e.name[1] || (e.name[1] == '.' && !e.name[2]));
+            bool kept = keep_last && n == rn && update_same_fold(e.name, keep_last);
+            if (!dots && !kept) { found = true; break; }
+            r = vfs_find_next(w->t, &find, &e);
+        }
+        if (r && r != -FS_ENOENT) return err(r);
+        if (found) {
+            size_t k = update_slen(e.name);
+            if (n + 1 + k + 1 > FS_PATH_BYTES) return -FS_ENAMETOOLONG;
+            w->c[n] = '/'; __builtin_memcpy(w->c + n + 1, e.name, k + 1);
+            if (e.attr & FAT_ATTR_DIR) continue;                /* descend */
+            r = vfs_delete(w->t, w->c);
+            if (r && r != -FS_ENOENT) return err(r);
+            w->c[n] = 0;
+            continue;
+        }
+        if (n <= rn && keep_last) {                             /* the root: the kept file last */
+            size_t k = update_slen(keep_last);
+            if (n + 1 + k + 1 > FS_PATH_BYTES) return -FS_ENAMETOOLONG;
+            w->c[n] = '/'; __builtin_memcpy(w->c + n + 1, keep_last, k + 1);
+            r = vfs_delete(w->t, w->c);
+            if (r && r != -FS_ENOENT) return err(r);
+            w->c[n] = 0;
+        }
+        r = vfs_rmdir(w->t, w->c);                              /* empty: remove and ascend */
+        if (r && r != -FS_ENOENT) return err(r);
+        if (n <= rn) return 0;
+        while (n > rn && w->c[n] != '/') n--;
+        w->c[n] = 0;
+    }
+    return -FS_ELOOP;
+}
+static int purge_dir(struct work *w, const char *dir) { return purge_tree(w, dir, 0); }
+static void stage_name(char out[STAGE_NAME_BYTES], unsigned i)
+{
+    static const char digits[] = "0123456789";
+    out[0] = 'F';
+    for (unsigned k = 0; k < 7; k++) { out[7 - k] = digits[i % 10]; i /= 10; }
+    __builtin_memcpy(out + 8, ".BIN", 5);
+}
+static int stage_path(struct work *w, char out[FS_PATH_BYTES], unsigned i)
+{
+    char name[STAGE_NAME_BYTES]; stage_name(name, i);
+    int e = join(out, w->drive, UPDATE_STAGE_DIR "/", name);
+    return e;
+}
+/* Read MANIFEST.CUP (header + manifest + signature) into w; verifies the
+ * signature and parses. */
+static int load_manifest(struct work *w, const char *path)
+{
+    int e = join(w->a, w->drive, path, 0);
+    if (e) return e;
+    struct fat_entry f;
+    if (!exists(w, w->a, &f)) return -FS_ENOENT;
+    if (f.size < UPDATE_HEADER_BYTES || f.size > UPDATE_HEADER_BYTES + UPDATE_MANIFEST_MAX + UPDATE_SIGNATURE_MAX) return -FS_EINVAL;
+    int fd = vfs_open(w->t, w->a, VFS_READ, VFS_DENY_WRITE, 0);
+    if (fd < 0) return err(fd);
+    uint8_t head[UPDATE_HEADER_BYTES]; size_t got = 0;
+    e = err(vfs_read(w->t, fd, head, sizeof(head), &got));
+    if (!e && (got != sizeof(head) || __builtin_memcmp(head, UPDATE_MAGIC, 4))) e = -FS_EINVAL;
+    uint32_t m = fs_rd32(head + 4), s = fs_rd32(head + 8);
+    if (!e && (!m || m > UPDATE_MANIFEST_MAX || !s || s > UPDATE_SIGNATURE_MAX || f.size != UPDATE_HEADER_BYTES + m + s)) e = -FS_EINVAL;
+    if (!e) {
+        if (w->manifest) fs_contig_free(w->manifest, w->manifest_bytes);
+        w->manifest = fs_contig_alloc(m); w->manifest_bytes = m;
+        if (!w->manifest) e = -FS_ENOMEM;
+    }
+    for (uint32_t at = 0; !e && at < m;) {
+        e = err(vfs_read(w->t, fd, w->manifest + at, m - at, &got));
+        if (!e && !got) e = -FS_EIO;
+        at += (uint32_t)got;
+    }
+    if (!e) { e = err(vfs_read(w->t, fd, w->signature, s, &got)); if (!e && got != s) e = -FS_EIO; w->signature_bytes = s; }
+    int c = err(vfs_close(w->t, fd));
+    if (!e) e = c;
+    if (!e) e = update_verify_signature((const uint8_t *)w->manifest, m, w->signature, s);
+    if (!e) e = update_manifest_parse(w->manifest, m, &w->header);
+    return e;
+}
+static struct work *work_new(struct vfs_table *t, unsigned drive)
+{
+    struct work *w = fs_contig_alloc(sizeof(*w));
+    if (!w) return 0;
+    __builtin_memset(w, 0, sizeof(*w));
+    w->t = t; w->drive = drive;
+    return w;
+}
+static void work_free(struct work *w)
+{
+    if (w->manifest) fs_contig_free(w->manifest, w->manifest_bytes);
+    fs_contig_free(w, sizeof(*w));
+}
+/* A small text file, committed. */
+static int write_text(struct work *w, const char *path, const char *text, size_t n)
+{
+    int e = join(w->a, w->drive, path, 0);
+    if (e) return e;
+    e = make_parents(w, w->a);
+    if (e) return e;
+    int fd = vfs_open(w->t, w->a, VFS_WRITE | VFS_CREATE | VFS_TRUNCATE, VFS_DENY_ALL, 0);
+    if (fd < 0) return err(fd);
+    size_t done = 0;
+    e = n ? err(vfs_write(w->t, fd, text, n, &done)) : 0;
+    if (!e && done != n) e = -FS_EIO;
+    if (!e) e = err(vfs_commit(w->t, fd));
+    int c = err(vfs_close(w->t, fd));
+    return e ? e : c;
+}
+static int read_text(struct work *w, const char *path, char *out, size_t cap, size_t *n)
+{
+    int e = join(w->a, w->drive, path, 0);
+    if (e) return e;
+    int fd = vfs_open(w->t, w->a, VFS_READ, VFS_DENY_WRITE, 0);
+    if (fd < 0) return err(fd);
+    e = err(vfs_read(w->t, fd, out, cap - 1, n));
+    int c = err(vfs_close(w->t, fd));
+    if (!e) e = c;
+    if (!e) out[*n] = 0;
+    return e;
+}
+
+/* ---- public VFS operations ---- */
+int update_identity(struct vfs_table *t, unsigned drive, char out[UPDATE_HEX])
+{
+    struct work *w = work_new(t, drive);
+    if (!w) return -FS_ENOMEM;
+    uint8_t d[32]; uint32_t n;
+    int e = join(w->a, drive, UPDATE_SFC_LIST, 0);
+    if (!e) e = hash_file(w, w->a, d, &n);
+    if (e == -FS_ENOENT) { __builtin_memcpy(out, "none", 5); e = 0; }
+    else if (!e) update_hex(d, 32, out, UPDATE_HEX);
+    work_free(w);
+    return e;
+}
+int update_status(struct vfs_table *t, unsigned drive, struct update_status *out)
+{
+    __builtin_memset(out, 0, sizeof(*out));
+    __builtin_memcpy(out->base, "unknown", 8);
+    int e = update_identity(t, drive, out->identity);
+    if (e) return e;
+    struct work *w = work_new(t, drive);
+    if (!w) return -FS_ENOMEM;
+    size_t n = 0; char text[80];
+    if (!read_text(w, UPDATE_BASE, text, sizeof(text), &n) && n >= 64 && update_hex_text(text, 64)) { __builtin_memcpy(out->base, text, 64); out->base[64] = 0; }
+    if (!join(w->a, drive, UPDATE_PENDING, 0) && exists(w, w->a, 0)) {
+        out->pending = true;
+        if (!load_manifest(w, UPDATE_MANIFEST)) {
+            __builtin_memcpy(out->target, w->header.target_identity, UPDATE_HEX);
+            __builtin_memcpy(out->version, w->header.version, sizeof(out->version));
+            out->pending_files = w->header.files;
+        }
+    }
+    if (!join(w->a, drive, UPDATE_ROLLBACK_MANIFEST, 0) && exists(w, w->a, 0)) out->rollback_set = true;
+    work_free(w);
+    return 0;
+}
+int update_cancel(struct vfs_table *t, unsigned drive)
+{
+    struct work *w = work_new(t, drive);
+    if (!w) return -FS_ENOMEM;
+    int e = join(w->a, drive, UPDATE_PENDING, 0);
+    if (!e) { e = vfs_delete(w->t, w->a); if (e == -FS_ENOENT) e = 0; else e = err(e); }
+    if (!e) e = join(w->a, drive, UPDATE_MANIFEST, 0);
+    if (!e) { int d = vfs_delete(w->t, w->a); if (d && d != -FS_ENOENT) e = err(d); }
+    if (!e) e = join(w->a, drive, UPDATE_STAGE_DIR, 0);
+    if (!e) e = purge_dir(w, w->a);
+    if (!e) (void)vfs_flush_drive(w->t, drive);
+    work_free(w);
+    return e;
+}
+static void say(char reason[96], const char *text)
+{
+    size_t n = update_slen(text); if (n > 95) n = 95;
+    __builtin_memcpy(reason, text, n); reason[n] = 0;
+}
+int update_stage(struct vfs_table *t, unsigned drive, const struct update_source *pkg, const char *current_identity,
+                 bool armed, char reason[96])
+{
+    say(reason, "");
+    if (armed) { say(reason, "an update is waiting for confirmation: ciuki-update confirm or rollback first"); return -FS_EBUSY; }
+    if (!pkg || !pkg->read || pkg->bytes < UPDATE_HEADER_BYTES) { say(reason, "not a CiukiOS update package"); return -FS_EINVAL; }
+    struct work *w = work_new(t, drive);
+    if (!w) return -FS_ENOMEM;
+    uint8_t head[UPDATE_HEADER_BYTES];
+    int e = pkg->read(pkg->ctx, 0, head, sizeof(head));
+    uint32_t m = fs_rd32(head + 4), s = fs_rd32(head + 8), p = fs_rd32(head + 12);
+    if (!e && (__builtin_memcmp(head, UPDATE_MAGIC, 4) || !m || m > UPDATE_MANIFEST_MAX || !s || s > UPDATE_SIGNATURE_MAX ||
+               (uint64_t)UPDATE_HEADER_BYTES + m + s + p != pkg->bytes)) { say(reason, "not a CiukiOS update package"); e = -FS_EINVAL; }
+    if (!e) { w->manifest = fs_contig_alloc(m); w->manifest_bytes = m; if (!w->manifest) e = -FS_ENOMEM; }
+    if (!e) e = pkg->read(pkg->ctx, UPDATE_HEADER_BYTES, w->manifest, m);
+    if (!e) { e = pkg->read(pkg->ctx, UPDATE_HEADER_BYTES + m, w->signature, s); w->signature_bytes = s; }
+    if (!e) { e = update_verify_signature((const uint8_t *)w->manifest, m, w->signature, s); if (e) say(reason, "the package signature is not the CiukiOS update key's"); }
+    if (!e) { e = update_manifest_parse(w->manifest, m, &w->header); if (e) say(reason, e == -FS_EACCES ? "the manifest names a file updates may not touch" : "malformed manifest"); }
+    if (!e && update_payload_total(w->manifest, m, &w->header) != p) { say(reason, "payload size does not match the manifest"); e = -FS_EINVAL; }
+    if (!e && (!current_identity || !update_same_fold(w->header.base_identity, current_identity))) {
+        say(reason, "the package was built for another installed version (base identity)"); e = -FS_ESTALE_LOCAL;
+    }
+    size_t n = 0; char text[80];
+    if (!e && !update_same(w->header.base_image, "unknown") && !read_text(w, UPDATE_BASE, text, sizeof(text), &n) && n >= 64 &&
+        update_hex_text(text, 64) && !update_same_fold(w->header.base_image, text)) {
+        text[64] = 0;
+        say(reason, "the package was built for another base image"); e = -FS_ESTALE_LOCAL;
+    }
+    uint64_t free_bytes = 0; uint32_t cluster = 0;
+    if (!e && !vfs_free_space(w->t, drive, &free_bytes, &cluster) && free_bytes < 2ull * p + 4u * 1024u * 1024u) {
+        say(reason, "not enough free space on the system volume for the package and its rollback set"); e = -FS_ENOSPC;
+    }
+    if (!e) e = update_cancel(t, drive); /* leftovers of an earlier staging */
+    if (!e) e = join(w->a, drive, UPDATE_STAGE_DIR, 0);
+    if (!e) {
+        e = make_parents(w, w->a);                           /* C:/System/Update */
+        if (!e) { int d = vfs_mkdir(w->t, w->a, 0); if (d && d != -FS_EEXIST) e = err(d); }
+        if (e) say(reason, "cannot create the staging folder");
+    }
+    for (unsigned i = 0; !e && i < w->header.files; i++) {
+        e = update_manifest_entry(w->manifest, m, &w->header, i, &w->entry);
+        if (e || w->entry.action == UPDATE_REMOVE) continue;
+        if (!e) e = stage_path(w, w->a, i);
+        if (!e) e = write_from(w, w->a, read_package_at, (void *)pkg, UPDATE_HEADER_BYTES + m + s + w->entry.payload_offset, w->entry.size, w->entry.sha256);
+        if (e == -FS_EILSEQ) say(reason, "a file's bytes do not match the signed manifest");
+        else if (e) say(reason, "cannot write the staged files");
+    }
+    if (!e) {
+        /* MANIFEST.CUP: header + manifest + signature, exactly as the package. */
+        e = join(w->a, drive, UPDATE_MANIFEST, 0);
+        int fd = e ? e : vfs_open(w->t, w->a, VFS_WRITE | VFS_CREATE | VFS_TRUNCATE, VFS_DENY_ALL, 0);
+        if (!e && fd < 0) e = err(fd);
+        if (fd >= 0) {
+            size_t done = 0;
+            fs_wr32(head + 12, 0); /* the staged copy carries no payload */
+            e = err(vfs_write(w->t, fd, head, sizeof(head), &done));
+            if (!e) e = err(vfs_write(w->t, fd, w->manifest, m, &done));
+            if (!e) e = err(vfs_write(w->t, fd, w->signature, s, &done));
+            if (!e) e = err(vfs_commit(w->t, fd));
+            int c = err(vfs_close(w->t, fd));
+            if (!e) e = c;
+        }
+        if (e) say(reason, "cannot write the staged manifest");
+    }
+    if (!e) { e = write_text(w, UPDATE_PENDING, "staged\n", 7); if (e) say(reason, "cannot arm the pending update"); }
+    if (!e) (void)vfs_flush_drive(w->t, drive);
+    if (e) (void)update_cancel(t, drive);
+    else say(reason, "staged; the update is applied at the next start");
+    work_free(w);
+    return e;
+}
+int update_boot_apply(struct vfs_table *t, unsigned drive, struct update_result *out)
+{
+    __builtin_memset(out, 0, sizeof(*out));
+    struct work *w = work_new(t, drive);
+    if (!w) return -FS_ENOMEM;
+    int e = join(w->a, drive, UPDATE_PENDING, 0);
+    if (!e && !exists(w, w->a, 0)) e = -FS_ENOENT;
+    if (!e) e = load_manifest(w, UPDATE_MANIFEST);
+    if (e) {
+        /* A staged package that no longer verifies is dropped, never applied. */
+        if (e != -FS_ENOENT) (void)update_cancel(t, drive);
+        work_free(w);
+        return e;
+    }
+    out->files = w->header.files;
+    __builtin_memcpy(out->target, w->header.target_identity, UPDATE_HEX);
+    __builtin_memcpy(out->version, w->header.version, sizeof(out->version));
+    /* The rollback set: a previous (confirmed) set makes room; the same
+     * manifest means an interrupted run of this very update. */
+    e = join(w->a, drive, UPDATE_ROLLBACK_MANIFEST, 0);
+    bool same_set = false;
+    if (!e && exists(w, w->a, 0)) {
+        uint8_t have[32], want[32]; uint32_t n;
+        /* The rollback manifest is MANIFEST.CUP's exact copy: compare files. */
+        if (!join(w->b, drive, UPDATE_MANIFEST, 0) && !hash_file(w, w->b, want, &n) && !hash_file(w, w->a, have, &n))
+            same_set = !__builtin_memcmp(have, want, 32);
+    }
+    /* H2: the room the apply still needs: every rollback copy not yet made
+     * (the current bytes of each existing target) and the largest in-flight
+     * temp, with a 1 MiB margin. Checked before anything is touched. */
+    if (!e) {
+        uint64_t need = update_apply_margin_bytes, largest = 0; struct fat_entry cur;
+        for (unsigned i = 0; !e && i < w->header.files; i++) {
+            e = update_manifest_entry(w->manifest, w->manifest_bytes, &w->header, i, &w->entry);
+            if (e) break;
+            if (w->entry.size > largest) largest = w->entry.size;
+            if (join(w->a, drive, w->entry.path, 0) || join(w->c, drive, UPDATE_ROLLBACK_DIR, w->entry.path)) continue;
+            if (exists(w, w->a, &cur) && !(cur.attr & FAT_ATTR_DIR) && !(same_set && exists(w, w->c, 0))) need += cur.size;
+        }
+        uint64_t free_bytes = 0; uint32_t cluster = 0;
+        if (!e && !vfs_free_space(w->t, drive, &free_bytes, &cluster) && free_bytes < need + largest) {
+            TRACE("apply: free=%llu need=%llu\n", (unsigned long long)free_bytes, (unsigned long long)(need + largest));
+            e = -FS_ENOSPC;
+        }
+        if (e) { (void)update_cancel(t, drive); work_free(w); return e; } /* nothing changed yet */
+    }
+    if (!e && !same_set) {
+        e = join(w->a, drive, UPDATE_ROLLBACK_DIR, 0);
+        if (!e) e = purge_tree(w, w->a, "MANIFEST.CUP");
+        if (!e) e = join(w->a, drive, UPDATE_MANIFEST, 0);
+        if (!e) e = join(w->b, drive, UPDATE_ROLLBACK_MANIFEST, 0);
+        if (!e) e = copy_file(w, w->a, w->b);
+    }
+    for (unsigned i = 0; !e && i < w->header.files; i++) {
+        e = update_manifest_entry(w->manifest, w->manifest_bytes, &w->header, i, &w->entry);
+        if (e) break;
+        e = join(w->a, drive, w->entry.path, 0);                       /* target */
+        if (!e) e = join(w->c, drive, UPDATE_ROLLBACK_DIR, w->entry.path);  /* rollback copy */
+        if (e) break;
+        struct fat_entry cur; bool present = exists(w, w->a, &cur) && !(cur.attr & FAT_ATTR_DIR);
+        size_t n = update_slen(w->c);
+        if (n + 8 > FS_PATH_BYTES) { e = -FS_ENAMETOOLONG; break; }
+        char temp[FS_PATH_BYTES]; __builtin_memcpy(temp, w->c, n); __builtin_memcpy(temp + n, UPDATE_TEMP_SUFFIX, 5);
+        char absent[FS_PATH_BYTES]; __builtin_memcpy(absent, w->c, n); __builtin_memcpy(absent + n, UPDATE_ABSENT_SUFFIX, 8);
+        /* M2: whatever the action says, an existing target is backed up and an
+         * absent one is recorded, so the rollback restores exactly what was. */
+        if (!exists(w, w->c, 0) && !exists(w, absent, 0)) {
+            if (present) {
+                /* the copy goes to <rb>.cup, then rename: a torn copy is redone */
+                (void)vfs_delete(w->t, temp);
+                e = copy_file(w, w->a, temp);
+                if (!e) e = err(vfs_rename(w->t, temp, w->c));
+                if (e == -FS_ENOSPC) {               /* same torn-rename case as install_file */
+                    (void)vfs_delete(w->t, temp);
+                    e = copy_file(w, w->a, temp);
+                    if (!e) e = err(vfs_rename(w->t, temp, w->c));
+                }
+            } else {
+                e = make_parents(w, absent);
+                int fd = e ? e : vfs_open(w->t, absent, VFS_WRITE | VFS_CREATE, VFS_DENY_ALL, 0);
+                if (!e && fd < 0) e = err(fd);
+                if (fd >= 0) { e = err(vfs_commit(w->t, fd)); int c = err(vfs_close(w->t, fd)); if (!e) e = c; }
+            }
+            if (e) { TRACE("rollback record %s -> %s error=%d\n", w->a, w->c, e); break; }
+        }
+        if (w->entry.action == UPDATE_REMOVE) {
+            int d = vfs_delete(w->t, w->a);
+            if (d && d != -FS_ENOENT) { e = err(d); break; }
+            out->applied++;
+            continue;
+        }
+        if (present && file_matches(w, w->a, w->entry.size, w->entry.sha256)) { out->skipped++; continue; }
+        e = stage_path(w, w->c, i);
+        if (!e) e = install_file(w, w->a, w->c, w->entry.sha256);
+        if (!e) {
+            out->applied++;
+            if (update_same_fold(w->entry.path, "/System/VMM.ELF")) out->kernel_changed = true;
+        }
+    }
+    if (!e) {
+        char text[200]; size_t n = 0;
+        static const char k1[] = "identity=", k2[] = "\nversion=", k3[] = "\n";
+        __builtin_memcpy(text + n, k1, sizeof(k1) - 1); n += sizeof(k1) - 1;
+        __builtin_memcpy(text + n, w->header.target_identity, update_slen(w->header.target_identity)); n += update_slen(w->header.target_identity);
+        __builtin_memcpy(text + n, k2, sizeof(k2) - 1); n += sizeof(k2) - 1;
+        __builtin_memcpy(text + n, w->header.version, update_slen(w->header.version)); n += update_slen(w->header.version);
+        __builtin_memcpy(text + n, k3, sizeof(k3) - 1); n += sizeof(k3) - 1;
+        e = write_text(w, UPDATE_APPLIED, text, n);
+    }
+    if (!e && !update_same(w->header.base_image, "unknown")) {
+        size_t n = 0; char text[80];
+        if (read_text(w, UPDATE_BASE, text, sizeof(text), &n) || n < 64) {
+            char line[66]; __builtin_memcpy(line, w->header.base_image, 64); line[64] = '\n'; line[65] = 0;
+            e = write_text(w, UPDATE_BASE, line, 65);
+        }
+    }
+    if (!e) e = update_cancel(t, drive); /* PENDING first, then the staged bytes */
+    work_free(w);
+    if (e) {
+        /* H2: a failure once the set exists (I/O, a torn staged file, no
+         * room) never leaves a mixed system: the set goes back and the
+         * package is cancelled; the caller reports applied=failed. A second
+         * failure inside the restore is reported as it is (rolled_back 0). */
+        struct update_result back;
+        int r = update_boot_rollback(t, drive, &back);
+        TRACE("apply failed error=%d: rollback result=%d restored=%u\n", e, r, back.applied);
+        out->rolled_back = r == 0;
+        if (r == -FS_ENOENT) (void)update_cancel(t, drive);
+    }
+    return e;
+}
+int update_boot_rollback(struct vfs_table *t, unsigned drive, struct update_result *out)
+{
+    __builtin_memset(out, 0, sizeof(*out));
+    struct work *w = work_new(t, drive);
+    if (!w) return -FS_ENOMEM;
+    int e = load_manifest(w, UPDATE_ROLLBACK_MANIFEST);
+    if (e) {
+        /* No manifest, no set: a folder an interrupted purge left behind goes. */
+        if (e == -FS_ENOENT && !join(w->a, drive, UPDATE_ROLLBACK_DIR, 0)) (void)purge_tree(w, w->a, 0);
+        work_free(w);
+        return e;
+    }
+    out->files = w->header.files;
+    __builtin_memcpy(out->version, w->header.version, sizeof(out->version));
+    /* A pending package of a version being rolled back never applies. */
+    e = update_cancel(t, drive);
+    for (unsigned i = w->header.files; !e && i-- > 0;) {
+        e = update_manifest_entry(w->manifest, w->manifest_bytes, &w->header, i, &w->entry);
+        if (e) break;
+        e = join(w->a, drive, w->entry.path, 0);
+        if (!e) e = join(w->c, drive, UPDATE_ROLLBACK_DIR, w->entry.path);
+        if (e) break;
+        struct fat_entry rb;
+        size_t n = update_slen(w->c);
+        if (n + 8 > FS_PATH_BYTES) { e = -FS_ENAMETOOLONG; break; }
+        char absent[FS_PATH_BYTES]; __builtin_memcpy(absent, w->c, n); __builtin_memcpy(absent + n, UPDATE_ABSENT_SUFFIX, 8);
+        if (exists(w, w->c, &rb) && !(rb.attr & FAT_ATTR_DIR)) {
+            uint8_t d[32]; uint32_t size;
+            if (!hash_file(w, w->c, d, &size) && file_matches(w, w->a, size, d)) { out->skipped++; continue; }
+            e = install_file(w, w->a, w->c, 0);
+            if (!e) { out->applied++; if (update_same_fold(w->entry.path, "/System/VMM.ELF")) out->kernel_changed = true; }
+        } else if (exists(w, absent, 0)) {   /* M2: the target did not exist before the update */
+            int d = vfs_delete(w->t, w->a);
+            if (d && d != -FS_ENOENT) e = err(d); else out->applied++;
+        } else out->skipped++; /* never backed up: the apply had not reached it */
+    }
+    if (!e) {
+        out->target[0] = 0;
+        (void)update_identity(t, drive, out->target);
+        e = join(w->a, drive, UPDATE_ROLLBACK_DIR, 0);
+        if (!e) e = purge_tree(w, w->a, "MANIFEST.CUP");
+        if (!e) {
+            static const char text[] = "rolled_back=1\n";
+            e = write_text(w, UPDATE_APPLIED, text, sizeof(text) - 1);
+        }
+        if (!e) (void)vfs_flush_drive(w->t, drive);
+    }
+    work_free(w);
+    return e;
+}

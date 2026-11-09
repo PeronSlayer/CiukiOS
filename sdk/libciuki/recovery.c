@@ -113,6 +113,12 @@ int ciuki_component_change(struct ciuki_component_job *job)
     if (!job) { errno = EINVAL; return -1; }
     return call(CIUKI_RECOVERY_COMPONENT, job, sizeof(*job));
 }
+int ciuki_update(struct ciuki_update_job *job)
+{
+    if (!job) { errno = EINVAL; return -1; }
+    job->version = CIUKI_UPDATE_VERSION; job->size = sizeof(*job);
+    return call(CIUKI_RECOVERY_UPDATE, job, sizeof(*job));
+}
 int ciuki_sfc_restore(const char *path, const char *source)
 {
     struct ciuki_sfc_restore r;

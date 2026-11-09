@@ -116,6 +116,9 @@ int policy_init(struct policy_volume *v,uint64_t id,uint64_t mount,bool system,
         /* sec-sysvc: System File Checker's baseline, the trust input of the
          * SYSTEM restore service; only the image builder writes it. */
         {"/System/SFC.LST",POLICY_SEALED},
+        /* fx-ota: the staged package and the rollback set, written by the
+         * SYSTEM update service and the boot-time apply only. */
+        {"/System/Update",POLICY_SEALED},{"/System/Rollback",POLICY_SEALED},
         {"/System/SETUP.LST",POLICY_SEALED},{"/System/SFC.CMP",POLICY_SEALED},
         /* sec-sysvc2: Registry Checker's backups, the trust input of the
          * registry broker's restore (XP keeps System Restore's data in the

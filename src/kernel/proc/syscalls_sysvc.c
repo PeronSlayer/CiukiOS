@@ -344,6 +344,101 @@ static int sfc_call(struct process *p, struct security_subject *s, struct trap_f
 
 #include "syscalls_components.inc"
 
+/* ---- fx-ota: CiukiOS update packages (fs/update.c, fs/update_boot.c) ---- */
+#include <ciuki/update.h>
+#include <ciuki/bootstat.h>
+static int package_read(void *ctx, uint32_t at, void *buf, uint32_t n)
+{
+    struct ciuki_file *f = ctx;
+    if (at > f->bytes || n > f->bytes - at) return -EINVAL;
+    return f->read(f->cookie, at, buf, n);
+}
+static void update_say(struct ciuki_update_job *r, const char *text)
+{
+    size_t n = strlen(text); if (n >= sizeof(r->reason)) n = sizeof(r->reason) - 1;
+    memcpy(r->reason, text, n); r->reason[n] = 0;
+}
+static int update_job(struct process *p, struct security_subject *s, struct ciuki_update_job *r)
+{
+    const struct ciuki_credential *c = security_subject_credential(s);
+    if (!sysvc_admin(s)) return -EPERM;
+    struct vfs_table *t = fs_contig_alloc(sizeof(*t));
+    if (!t) return -ENOMEM;
+    unsigned drive = 2;
+    int e = sysvc_table(t, 0, &drive);
+    bool table = e == 0;                                 /* M1: destroy only what was initialized */
+    struct update_status st; memset(&st, 0, sizeof(st));
+    struct bootstat_record b; bootstat_update_get(&b);
+    if (!e) e = sysvc_error(update_status(t, drive, &st));
+    if (!e) switch (r->action) {
+    case CIUKI_UPDATE_STATUS: update_say(r, st.pending ? "an update is staged for the next start" : "no update staged"); break;
+    case CIUKI_UPDATE_STAGE: {
+        size_t n = 0;
+        while (n < sizeof(r->path) && r->path[n]) n++;
+        if (!n || n == sizeof(r->path) || r->path[0] != '/' || !p || !p->cwd) { e = -EINVAL; update_say(r, "the package path must be a native absolute path"); break; }
+        struct ciuki_file f = { 0 };
+        e = file_image_open_as(p->cwd, s, r->path, true, &f);
+        if (e) { update_say(r, "cannot read the package file as the caller"); break; }
+        struct update_source src = { .ctx = &f, .bytes = f.bytes, .read = package_read };
+        char reason[96];
+        e = update_stage(t, drive, &src, st.identity, b.update_state == BOOTSTAT_UPDATE_ARMED, reason);
+        e = sysvc_error(e);
+        update_say(r, reason);
+        if (f.close) f.close(f.cookie);
+        break;
+    }
+    case CIUKI_UPDATE_CONFIRM:
+        if (b.update_state != BOOTSTAT_UPDATE_ARMED) { update_say(r, "no update is waiting for confirmation"); break; }
+        bootstat_hold_completion(false);
+        e = sysvc_error(bootstat_update_settle(st.rollback_set));
+        update_say(r, e ? "cannot write the boot status" : "confirmed: this version is the known-good one");
+        break;
+    case CIUKI_UPDATE_CANCEL:
+        e = sysvc_error(update_cancel(t, drive));
+        update_say(r, e ? "cannot remove the staged package" : "the staged package was removed");
+        break;
+    case CIUKI_UPDATE_ROLLBACK:
+        if (!st.rollback_set) { e = -ENOENT; update_say(r, "no previous version is kept"); break; }
+        e = sysvc_error(bootstat_update_request_fallback());
+        update_say(r, e ? "cannot write the boot status" : "the previous version is restored at the next start");
+        break;
+    default: e = -EINVAL; update_say(r, "unknown action");
+    }
+    if (table) { /* refresh the out fields after the action */
+        if (!sysvc_error(update_status(t, drive, &st))) {
+            memcpy(r->identity, st.identity, sizeof(st.identity)); memcpy(r->base, st.base, sizeof(st.base));
+            memcpy(r->target, st.target, sizeof(st.target)); memcpy(r->pending_version, st.version, sizeof(r->pending_version));
+            r->pending_files = st.pending_files;
+            r->flags = (st.pending ? CIUKI_UPDATE_FLAG_PENDING : 0) | (st.rollback_set ? CIUKI_UPDATE_FLAG_ROLLBACK_SET : 0);
+        }
+        bootstat_update_get(&b);
+        r->state = b.update_state; r->fails = b.update_fails; r->limit = b.update_limit ? b.update_limit : BOOTSTAT_UPDATE_DEFAULT_LIMIT;
+        r->generation = b.update_generation;
+        if (b.update_flags & BOOTSTAT_UPF_TRIAL) r->flags |= CIUKI_UPDATE_FLAG_TRIAL;
+        const struct update_trial *trial = update_trial_settings ? update_trial_settings() : 0;
+        if (trial && trial->confirm_manual && b.update_state == BOOTSTAT_UPDATE_ARMED) r->flags |= CIUKI_UPDATE_FLAG_HELD;
+        vfs_table_destroy(t);
+    }
+    fs_contig_free(t, sizeof(*t));
+    klog("[sysvc] update action=%u uid=%u result=%d %s", r->action, c ? c->uid : 0, e, r->reason);
+    return e;
+}
+static int update_call(struct process *p, struct security_subject *s, struct trap_frame *tf)
+{
+    struct ciuki_update_job *r = kzalloc(sizeof(*r));
+    if (!r) return -ENOMEM;
+    int e = tf->edx != sizeof(*r) ? -EINVAL : copy_from_user(r, tf->ecx, sizeof(*r));
+    if (!e && (r->version != CIUKI_UPDATE_VERSION || r->size != sizeof(*r))) e = -EINVAL;
+    if (!e) {
+        e = update_job(p, s, r);
+        int back = copy_to_user(tf->ecx, r, sizeof(*r));
+        if (!e) e = back;
+    }
+    kfree(r);
+    return e;
+}
+
+
 /* ---- sec-sysvc2: SYSTEM jobs and sealed boot settings (fs/sysvc_jobs.c) ---- */
 static int system_job(struct security_subject *s, struct trap_frame *tf)
 {
@@ -478,6 +573,7 @@ int sysvc_syscall(struct process *p, struct security_subject *s, struct trap_fra
     case CIUKI_RECOVERY_DRIVER_PACK: *out = driver_pack(p, s, tf); return 1;
     case CIUKI_RECOVERY_COMPONENT: *out = component_call(p, s, tf); return 1;
     case CIUKI_RECOVERY_SFC_RESTORE: *out = sfc_call(p, s, tf); return 1;
+    case CIUKI_RECOVERY_UPDATE: *out = update_call(p, s, tf); return 1;   /* fx-ota */
     default: return 0;
     }
 }

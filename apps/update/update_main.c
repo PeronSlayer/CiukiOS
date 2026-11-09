@@ -1,0 +1,100 @@
+/* fx-ota: /Programs/ciuki-update, the CiukiOS Update command (administrators;
+ * docs/design/ciukios-update.md 7). Plain argv program for a shell, the SSH
+ * session's `ciuki-update <package>` and scripts/ciuki_deploy.py; records go
+ * to the console (the kernel copies them to the serial line and the boot log
+ * as "[console] ciuki-update ..."). Exit status 0 on success, 1 on a refused
+ * or failed action, 2 on usage.
+ *   ciuki-update [status]
+ *   ciuki-update stage <package.cup>                (also: ciuki-update <package.cup>)
+ *   ciuki-update confirm | cancel | rollback
+ *   ciuki-update trial on [key=value ...] | trial off
+ * The restart that applies a staged package is the caller's: the desktop's
+ * Restart, or the SSH session's reboot command (call 73 is the desktop's
+ * alone, ciuki/power.h). SPDX-License-Identifier: MIT */
+#include <ciuki/abi.h>
+#include <ciuki/recovery.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static const char *state_name(uint32_t s)
+{
+    return s == CIUKI_UPDATE_STATE_ARMED ? "armed" : s == CIUKI_UPDATE_STATE_FALLBACK ? "fallback" : "none";
+}
+static void show(const struct ciuki_update_job *j)
+{
+    printf("identity=%s\nbase=%s\nstate=%s\nfails=%u limit=%u generation=%u\n", j->identity, j->base, state_name(j->state),
+           j->fails, j->limit, j->generation);
+    printf("pending=%u target=%s version=%s files=%u\n", (j->flags & CIUKI_UPDATE_FLAG_PENDING) ? 1u : 0u,
+           j->target[0] ? j->target : "-", j->pending_version[0] ? j->pending_version : "-", j->pending_files);
+    printf("rollback_set=%u trial=%u held=%u\n", (j->flags & CIUKI_UPDATE_FLAG_ROLLBACK_SET) ? 1u : 0u,
+           (j->flags & CIUKI_UPDATE_FLAG_TRIAL) ? 1u : 0u, (j->flags & CIUKI_UPDATE_FLAG_HELD) ? 1u : 0u);
+    if (j->reason[0]) printf("reason=%s\n", j->reason);
+}
+static int run(uint32_t action, const char *path)
+{
+    struct ciuki_update_job j;
+    memset(&j, 0, sizeof(j));
+    j.action = action;
+    if (path) {
+        if (strlen(path) >= sizeof(j.path)) { fprintf(stderr, "ciuki-update: path too long\n"); return 2; }
+        memcpy(j.path, path, strlen(path) + 1);
+    }
+    int r = ciuki_update(&j);
+    int saved = errno;
+    show(&j);
+    if (r) {
+        printf("result=%d error=%s\n", -saved, saved == EPERM ? "EPERM (administrators only)" : saved == EILSEQ ? "EILSEQ (signature or hash)" :
+               saved == ESTALE ? "ESTALE (built for another installed version)" : saved == EBUSY ? "EBUSY (confirm or roll back first)" :
+               saved == ENOENT ? "ENOENT" : saved == ENOSPC ? "ENOSPC" : strerror(saved));
+        return 1;
+    }
+    printf("result=0\n");
+    return 0;
+}
+static int trial(int argc, char **argv)
+{
+    if (argc < 1) return 2;
+    char text[1024];
+    if (!strcmp(argv[0], "off")) snprintf(text, sizeof(text), "trial=0\n");
+    else if (!strcmp(argv[0], "on")) {
+        /* Defaults of the trial configuration; a key=value argument replaces its line. */
+        const char *keys[] = { "trial", "update_fallback_boots", "update_confirm", "fatal_restart_seconds", "boot_watchdog_seconds" };
+        const char *values[] = { "1", "2", "manual", "10", "300" };
+        size_t n = 0;
+        for (unsigned k = 0; k < 5; k++) {
+            const char *v = values[k];
+            for (int i = 1; i < argc; i++) {
+                size_t kl = strlen(keys[k]);
+                if (!strncmp(argv[i], keys[k], kl) && argv[i][kl] == '=') v = argv[i] + kl + 1;
+            }
+            n += (size_t)snprintf(text + n, sizeof(text) - n, "%s=%s\n", keys[k], v);
+        }
+        for (int i = 1; i < argc; i++) {
+            bool known = false;
+            for (unsigned k = 0; k < 5; k++) { size_t kl = strlen(keys[k]); if (!strncmp(argv[i], keys[k], kl) && argv[i][kl] == '=') known = true; }
+            if (!known && strchr(argv[i], '=')) n += (size_t)snprintf(text + n, sizeof(text) - n, "%s\n", argv[i]);
+        }
+    } else return 2;
+    if (ciuki_system_setting_set(CIUKI_SYSTEM_SETTING_TRIAL, text, strlen(text))) {
+        printf("trial=refused error=%d\n", errno);
+        return 1;
+    }
+    printf("trial=written\n%s", text);
+    return 0;
+}
+int main(int argc, char **argv)
+{
+    if (argc == 1 || (argc == 2 && !strcmp(argv[1], "status"))) return run(CIUKI_UPDATE_STATUS, 0);
+    if (argc == 2 && !strcmp(argv[1], "confirm")) return run(CIUKI_UPDATE_CONFIRM, 0);
+    if (argc == 2 && !strcmp(argv[1], "cancel")) return run(CIUKI_UPDATE_CANCEL, 0);
+    if (argc == 2 && !strcmp(argv[1], "rollback")) return run(CIUKI_UPDATE_ROLLBACK, 0);
+    if (argc >= 3 && !strcmp(argv[1], "trial")) return trial(argc - 2, argv + 2);
+    const char *package = argc == 3 && !strcmp(argv[1], "stage") ? argv[2] : argc == 2 && argv[1][0] == '/' ? argv[1] : 0;
+    if (package) return run(CIUKI_UPDATE_STAGE, package);
+    fprintf(stderr, "usage: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | trial on [key=value ...] | trial off\n");
+    return 2;
+}
