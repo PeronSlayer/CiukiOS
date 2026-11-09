@@ -22,7 +22,11 @@ static int power(void *ctx, unsigned action, uint32_t session)
 {
     (void)ctx;
     uint32_t call=action==LGN_EVENT_RESTART ? CIUKI_POWER_REBOOT : CIUKI_POWER_OFF;
-    if (session<=CIUKI_POWER_ACTION_MASK) call|=session<<CIUKI_POWER_SESSION_SHIFT;
+    /* The session id travels in 16 bits; a larger id must not fall back to
+     * the session-less (logon screen) request, which skips the user's
+     * shutdown-right check: fail closed (review of fx-reboot-busy round 3). */
+    if (session>CIUKI_POWER_ACTION_MASK) return -EPERM;
+    call|=session<<CIUKI_POWER_SESSION_SHIFT;
     return ciuki_power(call) ? -errno : 0;
 }
 static int power_query(void *ctx)
