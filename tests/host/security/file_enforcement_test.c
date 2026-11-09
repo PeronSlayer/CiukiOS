@@ -65,7 +65,7 @@ static const uint32_t sid[3]={17,31,99};
 
 /* ---- identities --------------------------------------------------------- */
 struct actor { struct process *p; struct proc_thread *t; const char *name; };
-static struct actor alice, bob, admin, guest, systemp;
+static struct actor alice, bob, admin, guest, systemp, remote;
 static void identity(struct actor *a,const char *name,uint32_t uid,unsigned count,uint32_t g0,uint32_t g1)
 {
     a->t=make_process(proc_supervisor(),&a->p); a->name=name;
@@ -174,7 +174,9 @@ static void profile_record(unsigned index,uint32_t uid,const char *path)
 static void layout(void)
 {
     const char *dirs[]={"/Windows","/Windows/Profiles",ALICE_HOME,BOB_HOME,"/Program Files","/Documents","/System",
-        "/System/Win32","/System/Security","/OLDGAME"};
+        "/System/Win32","/System/Security","/OLDGAME",
+        /* fx-ota ssh: the kernel-protected names of the remote-session regressions */
+        "/System/Logs","/System/Settings",ALICE_HOME "/Settings",ALICE_HOME "/Settings/Registry"};
     for(unsigned i=0;i<sizeof(dirs)/sizeof(*dirs);i++) { int e=make_dir(dirs[i]); CHECK(!e || e==-EEXIST); }
     kernel_file("C:" ALICE_HOME "/private.txt","alice private data");
     kernel_file("C:" ALICE_HOME "/a.txt","alice movable");
@@ -187,6 +189,14 @@ static void layout(void)
     kernel_file("C:/System/Security/secret.dat","secret");
     kernel_file("C:/OLDGAME/data.dat","unowned public root data");
     kernel_file("D:/disk.txt","fixed unmanaged volume");
+    kernel_file("C:/System/VMM.ELF","kernel image");
+    kernel_file("C:/Windows/USER.CRG","default user hive");
+    kernel_file("C:/Windows/SYSTEM.CRG","machine hive");
+    kernel_file("C:/System/Logs/BOOT.LOG","boot log");
+    kernel_file("C:/System/HWPROF.CFG","hardware profile");
+    kernel_file("C:/System/Settings/performance.cfg","boot input");
+    kernel_file("C:" ALICE_HOME "/USER.CRG","alice hive");
+    kernel_file("C:" ALICE_HOME "/Settings/Registry/hive.dat","alice registry");
 }
 static void bind_policy(void)
 {
@@ -509,6 +519,68 @@ static void test_missing_subject(void)
     CHECK(file_image_open_as(space->root,0,"/Program Files/tool.exe",false,&(struct ciuki_file){0})==-EACCES);
     puts("H04 missing subject: every attributed entry point denies, never SYSTEM PASS");
 }
+/* fx-ota ssh (review B): the remote session's token. CIUKI_SECURITY_SPAWN_REMOTE
+ * starts the remote shell, scp and every program they run under the
+ * authenticated administrator's own credential: uid, Administrators+Users,
+ * no session, no interactive flag. The file policy must refuse every bypass
+ * the shell allow-list missed (SCP upper case, scp -r -f /System, a
+ * backslash record name, a USER.CRG write, a /Programs program writing
+ * /System/Logs, 8.3 aliases), exactly as for the administrator at the console;
+ * on 853cc0aec those ran as SYSTEM, which these same calls let through. */
+static void remote_same(const char *path,uint32_t flags,int32_t expected)
+{
+    struct actor *both[]={&remote,&admin};
+    for(unsigned i=0;i<2;i++) {
+        int32_t fd=sys_open(both[i],path,flags);
+        if(expected<0) { if(fd!=expected) printf("remote %s %s flags=%x: %d expected %d\n",both[i]->name,path,flags,fd,expected); CHECK(fd==expected); }
+        else { CHECK(fd>=0); CHECK(!sys_close(both[i],fd)); }
+    }
+}
+static void test_remote_administrator(void)
+{
+    const struct ciuki_credential *c=&remote.p->subject->credential;
+    CHECK(c->uid==1000 && c->group_count==2 && c->groups[0]==544 && c->groups[1]==545 && !c->session_id && !c->flags);
+    uint32_t kernel=kernel_size("C:/System/VMM.ELF"), hive=kernel_size("C:/Windows/USER.CRG");
+    /* SEALED: readable, never written (scp -t, a /Programs program, any spelling). */
+    remote_same("/System/VMM.ELF",O_RDONLY,0);
+    remote_same("/System/VMM.ELF",O_WRONLY,-EACCES);
+    remote_same("/system/vmm.elf",O_WRONLY|O_TRUNC,-EACCES);           /* SCP/scp: case never matters */
+    remote_same("/System/HWPROF.CFG",O_WRONLY,-EACCES);                 /* boot_input() */
+    remote_same("/System/Settings/performance.cfg",O_WRONLY,-EACCES);
+    remote_same("/System/Settings/PERFOR~1.CFG",O_WRONLY,-EACCES);      /* 8.3 alias of a sealed name */
+    /* The scp record `C0644 4 ..\..\System\VMM.ELF` in /Documents. */
+    int32_t fd=sys_open(&remote,"/Documents/..\\..\\System\\VMM.ELF",O_CREAT|O_WRONLY|O_TRUNC);
+    if(fd>=0) { sys_close(&remote,fd); }
+    CHECK(fd<0); printf("fx-ota ssh H04 backslash record name in /Documents: %d\n",fd);
+    remote_same("/Documents/../System/VMM.ELF",O_WRONLY|O_TRUNC,-EACCES);
+    /* The kernel's drive paths do split on '\\' (fs/path.c): still SEALED. */
+    uint32_t h=0;
+    CHECK(w32(&remote,W32_F_OPEN,"C:\\Documents\\..\\System\\VMM.ELF",0xc0000000u,3,&h)==5);
+    CHECK(w32(&admin,W32_F_OPEN,"C:\\Documents\\..\\System\\VMM.ELF",0xc0000000u,3,&h)==5);
+    CHECK(w32(&remote,W32_F_OPEN,"C:\\WINDOWS\\USER.CRG",0x80000000u,3,&h)==5);
+    CHECK(!w32(&remote,W32_F_OPEN,"C:\\Documents\\..\\System\\VMM.ELF",0x80000000u,3,&h)); w32_close(h);
+    /* SECRET: neither read nor written (USER.CRG, registry, logs, security). */
+    remote_same("/Windows/USER.CRG",O_WRONLY,-EACCES);
+    remote_same("/Windows/USER.CRG",O_RDONLY,-EACCES);
+    remote_same("/WINDOWS/user.crg",O_RDONLY,-EACCES);
+    remote_same("/Windows/SYSTEM.CRG",O_RDONLY,-EACCES);
+    remote_same(ALICE_HOME "/USER.CRG",O_WRONLY,-EACCES);
+    remote_same(ALICE_HOME "/Settings/Registry/hive.dat",O_RDONLY,-EACCES);
+    remote_same("/System/Logs/BOOT.LOG",O_RDONLY,-EACCES);              /* ciuki-logs goes through call 99 */
+    remote_same("/System/Logs/BOOT.LOG",O_WRONLY|O_APPEND,-EACCES);     /* a /Programs program writing the logs */
+    remote_same("/System/Logs/EVIL.LOG",O_CREAT|O_WRONLY,-EACCES);
+    remote_same("/System/Security/secret.dat",O_RDONLY,-EACCES);
+    remote_same("/System/Security",O_RDONLY|O_DIRECTORY,-EACCES);       /* scp -r -f /System stops here */
+    CHECK(kernel_size("C:/System/VMM.ELF")==kernel && kernel_size("C:/Windows/USER.CRG")==hive);
+    CHECK(!kernel_exists("C:/System/Logs/EVIL.LOG"));
+    /* What the administrator may do at the console, the remote session may do. */
+    fd=sys_open(&remote,"/Documents/remote-upload.cup",O_CREAT|O_WRONLY); CHECK(fd>=0); CHECK(!sys_close(&remote,fd));
+    fd=sys_open(&remote,ALICE_HOME "/private.txt",O_RDONLY); CHECK(fd>=0); CHECK(!sys_close(&remote,fd));
+    /* SYSTEM (the 853cc0aec session token) is let through by the same calls. */
+    fd=sys_open(&systemp,"/System/Logs/BOOT.LOG",O_RDONLY); CHECK(fd>=0); CHECK(!sys_close(&systemp,fd));
+    fd=sys_open(&systemp,"/Windows/USER.CRG",O_RDONLY); CHECK(fd>=0); CHECK(!sys_close(&systemp,fd));
+    puts("fx-ota ssh H04 remote administrator token: SEALED read-only, SECRET refused, case/backslash/8.3/.. spellings refused as for the console administrator PASS");
+}
 int main(int argc,char **argv)
 {
     CHECK(argc==3); setvbuf(stdout,0,_IONBF,0);
@@ -523,12 +595,13 @@ int main(int argc,char **argv)
     layout();
     identity(&alice,"alice",1007,1,545,0); identity(&bob,"bob",1001,1,545,0); identity(&admin,"admin",1000,2,544,545);
     identity(&guest,"guest",501,1,546,0); identity(&systemp,"system",0,0,0,0);
+    identity(&remote,"remote",1000,2,544,545); remote.p->subject->credential.flags=0; /* fx-ota ssh: SPAWN_REMOTE's template */
     test_unbound_win32_ban();
     bind_policy();
     test_profiles_native(); test_descriptions(); test_creator_roots(); test_moves(); test_unmanaged_and_guest();
-    test_win32(); test_legacy_tables(); test_lease(); test_missing_subject();
-    struct actor *all[]={&alice,&bob,&admin,&guest,&systemp};
-    for(unsigned i=0;i<5;i++) { as(all[i]); for(int fd=0;fd<CIUKI_OPEN_MAX;fd++) if(all[i]->p->fds[fd].object) file_close(all[i]->p,fd); stop_collect(all[i]->p); }
+    test_win32(); test_legacy_tables(); test_lease(); test_missing_subject(); test_remote_administrator();
+    struct actor *all[]={&alice,&bob,&admin,&guest,&systemp,&remote};
+    for(unsigned i=0;i<6;i++) { as(all[i]); for(int fd=0;fd<CIUKI_OPEN_MAX;fd++) if(all[i]->p->fds[fd].object) file_close(all[i]->p,fd); stop_collect(all[i]->p); }
     g_current=client_thread->task; all_closed(); stop_collect(client);
     for(int fd=0;fd<3;fd++) if(file_fd_object(proc_supervisor(),fd)) CHECK(!file_close(proc_supervisor(),fd));
     px_release(proc_supervisor()->cwd); proc_supervisor()->cwd=0;

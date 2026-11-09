@@ -7,7 +7,7 @@
  * needs only the public part: the name (exact spelling), the uid, and whether
  * the account is an administrator (group type ACCT_ADMIN = 3). The profile
  * root is the fixed /Windows/Profiles/u<uid hex> (apps/accounts/enrollment.c)
- * and the shell is /Programs/ciuki-shell (design D2: the shell runs in the
+ * and the shell is /WINDOWS/COMMAND/ciuki-shell (design D2: the shell runs in the
  * service's SYSTEM lineage and enforces the administrator rule itself).
  * SPDX-License-Identifier: MIT */
 #include "ciuki_port.h"
@@ -71,16 +71,16 @@ int ciuki_ssh_account_lookup(const char *name, struct ciuki_ssh_account *out)
     out->uid = rd32(reply + 16);
     if (out->uid == CIUKI_UID_SYSTEM || out->uid == CIUKI_UID_INVALID) return ENOENT;
     out->gid = (groups & 4u) ? CIUKI_GID_GUESTS : CIUKI_GID_USERS;
-    out->admin = (groups & 1u) ? 1 : 0; /* ACCT_ADMIN == 3, ACCT_STANDARD == 2, ACCT_GUEST == 4 */
+    out->admin = groups == 3u; /* ACCT_ADMIN == 3, ACCT_STANDARD == 2, ACCT_GUEST == 4 */
     /* Review decision (design D2, until per-account remote sessions exist):
      * only enabled, non-guest administrator accounts may authenticate; the
      * shell runs in the SYSTEM lineage, so a standard account would read
      * what the kernel denies it at the console. Unknown and refused accounts
      * are the same ENOENT to the client ("nonexistent user" in the log). */
-    if (!(flags & 1u) || !out->admin || (groups & 4u)) return ENOENT;
+    if (!(flags & 1u) || groups != 3u) return ENOENT; /* enabled and exactly ACCT_ADMIN */
     memcpy(out->name, reply + 32, 32);
     snprintf(out->home, sizeof(out->home), "/Windows/Profiles/u%08x/Documents", (unsigned)out->uid);
-    snprintf(out->shell, sizeof(out->shell), "/Programs/ciuki-shell");
+    snprintf(out->shell, sizeof(out->shell), "/WINDOWS/COMMAND/ciuki-shell");
     return 0;
 }
 

@@ -554,6 +554,21 @@ static void test_first_boot(void)
     CHECK(!policy_check(p,&l,&standard1001,POLICY_WRITE) && !policy_check(p,&l,&admin1000,POLICY_READ) && policy_check(p,&l,&guest501,POLICY_READ)==-EACCES);
     CHECK(!tables.owner.binding(tables.owner.ctx,volume_id,1001,root,&binding) && !strcmp(root,"/Windows/Profiles/u000003e9"));
     puts("H15 sec-own second batch: CREATE beside KEEP of committed bindings through the kernel OWNER, finished staging pruned, new private profile labelled PASS");
+    /* fx-ota ssh (second re-review): the kernel's own account lookup for a
+     * remote administrator session reads the published accounts.db the
+     * production ACCOUNT service just wrote, and agrees with the committed
+     * OWNER evidence. Fails on 858dba02b (no such lookup). */
+    uint32_t groups=0, flags=0;
+    CHECK(!owner_system_account(1000,&groups,&flags) && groups==SECURITY_ACCOUNT_ADMIN && (flags&SECURITY_ACCOUNT_ENABLED));
+    CHECK(!owner_system_account(500,&groups,&flags) && groups==SECURITY_ACCOUNT_ADMIN && !(flags&SECURITY_ACCOUNT_ENABLED));
+    CHECK(!owner_system_account(501,&groups,&flags) && groups==4);
+    CHECK(!owner_system_account(1001,&groups,&flags) && groups==2);
+    CHECK(owner_system_account(1777,&groups,&flags)==-ENOENT && owner_system_account(0,&groups,&flags)==-ENOENT);
+    s->busy=true; CHECK(owner_system_account(1000,&groups,&flags)==-EBUSY); s->busy=false;
+    /* A published store older than the committed OWNER evidence is refused. */
+    uint64_t committed_high=s->committed_accounts_high; s->committed_accounts_high=committed_high+1;
+    CHECK(owner_system_account(1000,&groups,&flags)==-EIO); s->committed_accounts_high=committed_high;
+    puts("fx-ota ssh H15 account lookup: the kernel reads accounts.db itself (enabled administrator, disabled administrator, Guest, standard, unknown), busy and rolled-back stores refused PASS");
     acct_server_close(&service_server);
 }
 static void test_reboot(void)

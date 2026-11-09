@@ -43,6 +43,7 @@ class FileEnforcementTests(unittest.TestCase):
         print(result.stdout, end='')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('H04 file enforcement', result.stdout)
+        self.assertIn('fx-ota ssh H04 remote administrator token:', result.stdout)
 
     def test_frontend_census(self):
         """User frontends reach files only through subject-attributed calls."""

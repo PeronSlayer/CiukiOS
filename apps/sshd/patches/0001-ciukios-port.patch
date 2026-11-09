@@ -1,6 +1,6 @@
 diff -ruN a/src/common-session.c b/src/common-session.c
 --- a/src/common-session.c	2026-07-23 13:00:00.000000000 +0200
-+++ b/src/common-session.c	2026-11-09 03:54:44.681835545 +0100
++++ b/src/common-session.c	2026-11-09 04:09:45.454616207 +0100
 @@ -664,6 +664,25 @@
  	if (ses.authstate.pw_passwd)
  		m_free(ses.authstate.pw_passwd);
@@ -29,7 +29,7 @@ diff -ruN a/src/common-session.c b/src/common-session.c
  		return;
 diff -ruN a/src/runopts.h b/src/runopts.h
 --- a/src/runopts.h	2026-07-23 13:00:00.000000000 +0200
-+++ b/src/runopts.h	2026-11-09 04:07:41.091233756 +0100
++++ b/src/runopts.h	2026-11-09 04:09:45.454843634 +0100
 @@ -62,6 +62,9 @@
  int readhostkey(const char * filename, sign_key * hostkey,
  	enum signkey_type *type);
@@ -42,13 +42,13 @@ diff -ruN a/src/runopts.h b/src/runopts.h
  typedef struct svr_runopts {
 diff -ruN a/src/svr-auth.c b/src/svr-auth.c
 --- a/src/svr-auth.c	2026-07-23 13:00:00.000000000 +0200
-+++ b/src/svr-auth.c	2026-11-09 03:54:44.682077174 +0100
++++ b/src/svr-auth.c	2026-11-09 04:09:45.454989583 +0100
 @@ -315,6 +315,10 @@
  	/* check the shell is valid. If /etc/shells doesn't exist, getusershell()
  	 * should return some standard shells like "/bin/sh" and "/bin/csh" (this
  	 * is platform-specific) */
 +#ifdef __CIUKIOS__
-+	/* CiukiOS port: the shell is the fixed /Programs/ciuki-shell. */
++	/* CiukiOS port: the shell is the fixed /WINDOWS/COMMAND/ciuki-shell. */
 +	goto goodshell;
 +#endif
  	setusershell();
@@ -56,7 +56,7 @@ diff -ruN a/src/svr-auth.c b/src/svr-auth.c
  		TRACE(("test shell is '%s'", listshell))
 diff -ruN a/src/svr-authpubkey.c b/src/svr-authpubkey.c
 --- a/src/svr-authpubkey.c	2026-07-23 13:00:00.000000000 +0200
-+++ b/src/svr-authpubkey.c	2026-11-09 04:07:41.090715851 +0100
++++ b/src/svr-authpubkey.c	2026-11-09 04:09:45.455161911 +0100
 @@ -464,6 +464,15 @@
  	size_t len = 0;
  	char *pathname = NULL, *dir = NULL;
@@ -96,7 +96,7 @@ diff -ruN a/src/svr-authpubkey.c b/src/svr-authpubkey.c
  	 * or root if the path is outside of the homedir. */
 diff -ruN a/src/svr-chansession.c b/src/svr-chansession.c
 --- a/src/svr-chansession.c	2026-07-23 13:00:00.000000000 +0200
-+++ b/src/svr-chansession.c	2026-11-09 03:54:44.682535910 +0100
++++ b/src/svr-chansession.c	2026-11-09 08:19:49.434077350 +0100
 @@ -333,7 +333,11 @@
  
  		login_free_entry(li);
@@ -153,7 +153,7 @@ diff -ruN a/src/svr-chansession.c b/src/svr-chansession.c
  
  	/* Set up the rows/col counts */
  	sessionwinchange(chansess);
-@@ -768,10 +787,103 @@
+@@ -768,10 +787,107 @@
  /* Execute a command and set up redirection of stdin/stdout/stderr without a
   * pty.
   * Returns DROPBEAR_SUCCESS or DROPBEAR_FAILURE */
@@ -173,12 +173,16 @@ diff -ruN a/src/svr-chansession.c b/src/svr-chansession.c
 +	if (environ) {
 +		environ[0] = NULL;
 +	}
-+	addnewvar("USER", ses.authstate.pw_name);
-+	addnewvar("LOGNAME", ses.authstate.pw_name);
++	/* The kernel checks USER/LOGNAME (name grammar), HOME, PATH and TMPDIR
++	 * against the account's profile (credential_environment) and adds the
++	 * ones left out; names with spaces are therefore left out. */
++	if (ciuki_ssh_env_name_valid(ses.authstate.pw_name)) {
++		addnewvar("USER", ses.authstate.pw_name);
++		addnewvar("LOGNAME", ses.authstate.pw_name);
++	}
 +	addnewvar("HOME", ses.authstate.pw_dir);
 +	addnewvar("SHELL", get_user_shell());
 +	addnewvar("PATH", DEFAULT_PATH);
-+	addnewvar("TMPDIR", "/tmp");
 +	if (cp != NULL) {
 +		addnewvar("LANG", cp);
 +		m_free(cp);
@@ -218,7 +222,7 @@ diff -ruN a/src/svr-chansession.c b/src/svr-chansession.c
 +	unsigned int i;
 +
 +	ciuki_child_environment(chansess, pty);
-+	if (ciuki_ssh_spawn_command(get_user_shell(), chansess->cmd, environ, pty, &child) < 0) {
++	if (ciuki_ssh_spawn_command(get_user_shell(), chansess->cmd, environ, pty, ses.authstate.pw_uid, &child) < 0) {
 +		dropbear_log(LOG_WARNING, "Failed to start %s: %s", get_user_shell(), strerror(errno));
 +		return DROPBEAR_FAILURE;
 +	}
@@ -257,7 +261,7 @@ diff -ruN a/src/svr-chansession.c b/src/svr-chansession.c
  	ret = spawn_command(execchild, chansess, 
  			&channel->writefd, &channel->readfd, &channel->errfd,
  			&chansess->pid);
-@@ -828,6 +940,9 @@
+@@ -828,6 +944,9 @@
  		dropbear_log(LOG_WARNING, "No pty was allocated, couldn't execute");
  		return DROPBEAR_FAILURE;
  	}
@@ -269,7 +273,7 @@ diff -ruN a/src/svr-chansession.c b/src/svr-chansession.c
  	pid = vfork();
 diff -ruN a/src/svr-main.c b/src/svr-main.c
 --- a/src/svr-main.c	2026-07-23 13:00:00.000000000 +0200
-+++ b/src/svr-main.c	2026-11-09 04:07:41.091119607 +0100
++++ b/src/svr-main.c	2026-11-09 04:09:45.455600187 +0100
 @@ -54,6 +54,9 @@
  	_dropbear_log = svr_dropbear_log;
  
@@ -339,7 +343,7 @@ diff -ruN a/src/svr-main.c b/src/svr-main.c
  /* Set up listening sockets for all the requested ports */
 diff -ruN a/src/svr-runopts.c b/src/svr-runopts.c
 --- a/src/svr-runopts.c	2026-07-23 13:00:00.000000000 +0200
-+++ b/src/svr-runopts.c	2026-11-09 04:07:55.016740421 +0100
++++ b/src/svr-runopts.c	2026-11-09 04:09:45.455762315 +0100
 @@ -29,6 +29,9 @@
  #include "dbutil.h"
  #include "algo.h"
@@ -467,7 +471,7 @@ diff -ruN a/src/svr-runopts.c b/src/svr-runopts.c
  		dropbear_exit("Too many hostkeys");
 diff -ruN a/src/svr-session.c b/src/svr-session.c
 --- a/src/svr-session.c	2026-07-23 13:00:00.000000000 +0200
-+++ b/src/svr-session.c	2026-11-09 03:54:44.683150586 +0100
++++ b/src/svr-session.c	2026-11-09 04:09:45.455940953 +0100
 @@ -325,6 +325,12 @@
  
  	vsnprintf(printbuf, sizeof(printbuf), format, param);
@@ -483,7 +487,7 @@ diff -ruN a/src/svr-session.c b/src/svr-session.c
  		syslog(priority, "%s", printbuf);
 diff -ruN a/src/sysoptions.h b/src/sysoptions.h
 --- a/src/sysoptions.h	2026-07-23 13:00:00.000000000 +0200
-+++ b/src/sysoptions.h	2026-11-09 04:07:41.090124665 +0100
++++ b/src/sysoptions.h	2026-11-09 04:09:45.456085302 +0100
 @@ -253,8 +253,10 @@
  								RECV_WINDOWEXTEND bytes */
  #define MAX_RECV_WINDOW (10*1024*1024) /* 10 MB should be enough */

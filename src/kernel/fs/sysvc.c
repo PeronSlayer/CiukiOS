@@ -33,6 +33,7 @@ extern int security_session_profile(uint32_t, struct ciuki_security_profile *) _
 extern void netlog_system_log(const char *, const void *, size_t) __attribute__((weak));
 static void stream_system_log(const char *name, const void *data, size_t bytes)
 { if (netlog_system_log) netlog_system_log(name, data, bytes); }
+extern bool security_session_bootstrap(uint32_t) __attribute__((weak)); /* fx-ota ssh */
 
 static struct vfs *attached;
 static unsigned attached_drive = 2;
@@ -139,7 +140,9 @@ struct log_folder {
 static int user_folder(struct security_subject *s, unsigned drive, struct log_folder *out)
 {
     const struct ciuki_credential *c = security_subject_credential(s);
-    /* SYSTEM work (no session) writes the machine logs directly. */
+    /* SYSTEM work (no session) writes the machine logs directly; a
+     * sessionless administrator (the SSH service's remote session, fx-ota)
+     * has no user log folder either. */
     if (!c || !c->session_id) return -EINVAL;
     struct ciuki_security_profile p;
     if (security_session_profile && !security_session_profile(c->session_id, &p) && p.uid == c->uid &&
@@ -150,8 +153,10 @@ static int user_folder(struct security_subject *s, unsigned drive, struct log_fo
         return e;
     }
     /* No committed profile: only the interim administrator session of a
-     * first boot; its logs wait with the system logs, SYSTEM-owned. */
-    if (!sysvc_admin(s)) return -EACCES;
+     * first boot (the bootstrap session security_bootstrap_desktop made);
+     * its logs wait with the system logs, SYSTEM-owned. No other subject,
+     * administrator or not, writes as SYSTEM into that hold folder. */
+    if (!sysvc_admin(s) || !security_session_bootstrap || !security_session_bootstrap(c->session_id)) return -EACCES;
     char hold[10] = "u";
     for (unsigned i = 0; i < 8; i++) hold[1 + i] = "0123456789abcdef"[(c->uid >> (28 - 4 * i)) & 15];
     int e = sysvc_path(out->path, drive, SYSVC_HOLD, hold, 0);

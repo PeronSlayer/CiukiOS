@@ -962,6 +962,12 @@ enum ciuki_w32_syscall { CIUKI_SYS_W32 = 96 };
 /* fx-acceptwake: a listening descriptor; poll reports POLLIN while a
  * connection to the caller's registered service waits for ACCEPT. */
 #define CIUKI_SECURITY_SERVICE_LISTEN 15u
+/* fx-ota ssh (review): a SYSTEM process of the SSH service lineage starts a
+ * program under an authenticated administrator's own credential, with pipe
+ * descriptors handed to the child (credential_address: the ciuki_credential
+ * of the account, session 0; spawn_address: ciuki_spawn_args with a pipe-only
+ * descriptor map). The kernel audits every such start. */
+#define CIUKI_SECURITY_SPAWN_REMOTE 16u
 #define CIUKI_SECURITY_LAUNCH_DESKTOP 1u
 #define CIUKI_SECURITY_LAUNCH_W32SRV 2u
 #define CIUKI_SECURITY_LAUNCH_PREPARING 1u

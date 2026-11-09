@@ -415,6 +415,51 @@ static int authorize(const struct security_subject *subject,unsigned op)
 static bool store_enter(void)
 { bool expected=false; return __atomic_compare_exchange_n(&sys.store.busy,&expected,true,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED); }
 static void store_leave(void) { __atomic_store_n(&sys.store.busy,false,__ATOMIC_RELEASE); }
+/* fx-ota ssh (second re-review): the account behind a remote administrator
+ * session, read by the kernel itself from the ACCOUNT role's published store
+ * (/System/Security/accounts.db, CIUKISEC v2, apps/accounts/codec.c: the
+ * records AUTH and LOOKUP answer from), never from the caller's own lookup.
+ * The file must pass the same checks as ev_current (layout and self digest)
+ * and agree with the OWNER store's committed account evidence (no older
+ * generation; the committed one byte for byte). groups/flags are the
+ * record's ACCT_* type and flags (SECURITY_ACCOUNT_*). ENOENT: no store or
+ * no such uid; EBUSY: an OWNER transaction is running; EIO: a damaged or
+ * rolled-back store. */
+int owner_system_account(uint32_t uid,uint32_t *groups,uint32_t *flags)
+{
+    if(!groups || !flags) return -EINVAL;
+    if(sys.state!=OWNER_SYSTEM_OPEN) return -ENOENT;
+    if(!store_enter()) return -EBUSY;
+    uint8_t *p=oalloc(ACCOUNT_DB_MAX); size_t n=0;
+    int e=p?sec_read("accounts.db",p,ACCOUNT_DB_MAX,&n):-ENOMEM;
+    unsigned count=0;
+    if(!e) {
+        if(n<96 || memcmp(p,"CIUKISEC",8) || fs_rd32(p+8)!=2 || fs_rd32(p+12)!=96 || fs_rd32(p+36)!=256 ||
+           fs_rd32(p+28)>18 || n!=96+256*fs_rd32(p+28) || !ow64(p+16) || fs_rd32(p+60)) e=-EIO;
+        else count=fs_rd32(p+28);
+    }
+    if(!e) {
+        uint8_t saved[32], sum[32], whole[32];
+        memcpy(saved,p+64,32); memset(p+64,0,32); sha256(p,n,sum); memcpy(p+64,saved,32);
+        if(memcmp(sum,saved,32)) e=-EIO;
+        sha256(p,n,whole);
+        uint64_t generation=ow64(p+16);
+        if(!e && (generation<sys.store.committed_accounts_high ||
+                  (generation==sys.store.committed_accounts_high && memcmp(whole,sys.store.committed_accounts_digest,32)))) e=-EIO;
+    }
+    if(!e) {
+        e=-ENOENT;
+        for(unsigned i=0;i<count;i++) {
+            const uint8_t *r=p+96+256*i;
+            if(fs_rd32(r)!=uid) continue;
+            *flags=fs_rd32(r+4); *groups=fs_rd32(r+8); e=0; break;
+        }
+    }
+    if(p) ofree(p,ACCOUNT_DB_MAX);
+    store_leave();
+    return e;
+}
+
 static int resume_open(void)
 {
     if(!store_enter()) return -EBUSY;

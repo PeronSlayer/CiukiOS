@@ -96,11 +96,65 @@ class DropbearPin(unittest.TestCase):
     def test_administrators_only(self):
         auth = (ROOT / "apps/sshd/port/ciuki_auth.c").read_text()
         self.assertIn("flags = rd32(reply + 24)", auth)
-        self.assertIn("if (!(flags & 1u) || !out->admin || (groups & 4u)) return ENOENT;", auth)
+        self.assertIn("out->admin = groups == 3u;", auth)
+        self.assertIn("if (!(flags & 1u) || groups != 3u) return ENOENT;", auth)
         self.assertIn('"/System/Settings/SSH/u%08x/authorized_keys"', auth)
         main = (ROOT / "apps/sshd/shell/main.c").read_text()
         self.assertIn("administrator account required", main)
         self.assertNotIn("--standard-account", (ROOT / "scripts/ciuki_ssh_setup.py").read_text())
+        # re-review B: the shell refuses to run as SYSTEM (the kernel's policy must apply)
+        self.assertIn("ciuki_security_self(&self)", main)
+        self.assertIn("self.uid != CIUKI_UID_SYSTEM", main)
+
+    def test_tools_live_in_windows_command(self):
+        """Lead decision 2026-11-09 (Windows 98 model): scp and ciuki-shell are
+        command-line tools in C:\\WINDOWS\\COMMAND (the image's spelling), not
+        Start menu rows; the shell looks there first, then in /Programs."""
+        build = (ROOT / "apps/sshd/build_sshd.py").read_text()
+        self.assertIn('SCP_PATH = "/WINDOWS/COMMAND/scp"', build)
+        self.assertIn('SHELL_PATH = "/WINDOWS/COMMAND/ciuki-shell"', build)
+        self.assertNotIn('"/Programs', build)
+        self.assertNotIn('"/Windows/Command', build)
+        self.assertIn('"/WINDOWS/COMMAND/ciuki-shell"', (ROOT / "apps/sshd/port/ciuki_auth.c").read_text())
+        self.assertIn('#define SHELL_COMMAND_DIR "/WINDOWS/COMMAND"', (ROOT / "apps/sshd/shell/shell.h").read_text())
+        self.assertIn('static const char *const folders[] = {SHELL_COMMAND_DIR, "/Programs"};',
+                      (ROOT / "apps/sshd/shell/run.c").read_text())
+        self.assertIn("No network access in a remote session", (ROOT / "apps/sshd/shell/builtins.c").read_text())
+
+    def test_failed_spawn_keeps_only_owned_ends(self):
+        """Second re-review item 4: after a failed SPAWN_REMOTE only the child
+        ends still in our table are closed; after a success none are."""
+        spawn = (ROOT / "apps/sshd/port/ciuki_spawn.c").read_text()
+        self.assertIn("static int still_ours(int fd) { return fcntl(fd, F_GETFD) >= 0; }", spawn)
+        self.assertIn("if (child_ends[i] >= 0 && still_ours(child_ends[i])) close(child_ends[i]);", spawn)
+        self.assertNotIn("close(in[0]); close(outp[1]);", spawn)
+        kernel = (ROOT / "src/kernel/proc/spawn.c").read_text()
+        body = kernel.split("int proc_spawn_remote(")[1].split("\nint ")[0]
+        self.assertLess(body.index("prepare_image(op->child"), body.index("remote_descriptors(parent"))
+
+    def test_session_runs_as_the_administrator(self):
+        """Re-review B (fails on 853cc0aec): the session child is started with
+        CIUKI_SECURITY_SPAWN_REMOTE under the authenticated uid, never with a
+        plain ciuki_spawn in the SYSTEM lineage; logs come from call 99."""
+        spawn = (ROOT / "apps/sshd/port/ciuki_spawn.c").read_text()
+        self.assertIn("a.operation = CIUKI_SECURITY_SPAWN_REMOTE;", spawn)
+        self.assertIn("cred.groups[0] = CIUKI_GID_ADMINISTRATORS; cred.groups[1] = CIUKI_GID_USERS;", spawn)
+        self.assertNotIn("ciuki_spawn(shell,", spawn)
+        patch = (ROOT / "apps/sshd/patches/0001-ciukios-port.patch").read_text()
+        self.assertIn("ses.authstate.pw_uid, &child)", patch)
+        scp = (ROOT / "apps/sshd/patches/0002-ciukios-scp-names.patch").read_text()
+        self.assertIn("+++ b/src/scp.c", scp)
+        self.assertIn("if (!ciuki_scp_name_allowed(cp)) {", scp)
+        logs = (ROOT / "apps/sshd/shell/logs.c").read_text()
+        self.assertIn("ciuki_system_log_read(CIUKI_SYSTEM_LOG_MACHINE", logs)
+        self.assertIn("ciuki_system_log_list(CIUKI_SYSTEM_LOG_MACHINE", logs)
+        self.assertNotIn('opendir("/System/Logs")', logs)
+        self.assertNotIn("open(path, O_RDONLY)", logs.split("static int print_log")[1])
+        builtins = (ROOT / "apps/sshd/shell/builtins.c").read_text()
+        self.assertIn('if (IS("scp")) return cmd_scp(s, argc, argv);', builtins)
+        self.assertIn('if (shell_name_equal(argv[1], "scp")) return cmd_scp(s, argc - 1, argv + 1);', builtins)
+        run = (ROOT / "apps/sshd/shell/run.c").read_text()
+        self.assertIn("ciuki_security_process((uint32_t)pid, &cred) != 0 || cred.uid == CIUKI_UID_SYSTEM", run)
 
 
 class KernelHooks(unittest.TestCase):
@@ -124,6 +178,21 @@ class KernelHooks(unittest.TestCase):
         self.assertIn("system_ssh_enabled()", supervisor)
         power = (ROOT / "src/kernel/core/power.c").read_text()
         self.assertIn("security_sshd_lineage(caller)", power)
+        # re-review B: the kernel entry point, SSH lineage only, audited
+        self.assertIn("#define CIUKI_SECURITY_SPAWN_REMOTE 16u", (ROOT / "src/kernel/include/ciuki/abi.h").read_text())
+        self.assertIn('"constant.CIUKI_SECURITY_SPAWN_REMOTE"', (ROOT / "tests/host/abi_layout_test.c").read_text())
+        self.assertIn('if (remote && !security_sshd_lineage(p)) { audit->why = "caller is not the SSH service"; return -EPERM; }', security)
+        # second re-review: the kernel's own account check and one audit line per refusal
+        self.assertIn("err = owner_system_account ? owner_system_account(c->uid, &groups, &flags) : -ENOENT;", security)
+        self.assertIn('klog("[security] remote session refused: uid=%u by pid=%u error=%d: %s"', security)
+        self.assertIn("int owner_system_account(uint32_t uid,uint32_t *groups,uint32_t *flags)",
+                      (ROOT / "src/kernel/fs/owner_system.c").read_text())
+        self.assertIn("!security_session_bootstrap(c->session_id)) return -EACCES;", (ROOT / "src/kernel/fs/sysvc.c").read_text())
+        self.assertIn("static int remote_credential_template(const struct ciuki_credential *c)", security)
+        spawn = (ROOT / "src/kernel/proc/spawn.c").read_text()
+        self.assertIn("if (!security_sshd_lineage(parent) || !security_system(parent)) {", spawn)
+        self.assertIn('"[security] remote session: uid=%u program=%s pid=%u by pid=%u"', spawn)
+        self.assertIn("if ((err = security_remote_account(cred, why))) return err;", spawn)
         files = (ROOT / "src/kernel/proc/syscalls_file.c").read_text()
         self.assertIn("DISPLAY_GET_CAPTURE", files)
         self.assertIn("security_sshd_lineage(p)", files)
@@ -132,6 +201,9 @@ class KernelHooks(unittest.TestCase):
         # review item 6: banded capture, no frame-sized contiguous allocation
         self.assertIn("fbdev_capture_rows(f.generation,y,rows", present)
         self.assertIn("pmm_alloc_contig(band_pages)", present)
+        # re-review A: the band holds the 4-byte output, not the native bytes
+        self.assertIn("unsigned band_rows=65536u/(f.width*4);", present)
+        self.assertIn("unsigned band_bytes=band_rows*f.width*4;", present)
         self.assertIn("int fbdev_capture_rows(uint32_t generation, unsigned first, unsigned rows",
                       (ROOT / "src/kernel/drivers/fbdev.c").read_text())
         settings = (ROOT / "src/kernel/core/system_settings.c").read_text()

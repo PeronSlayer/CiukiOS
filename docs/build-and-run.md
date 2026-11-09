@@ -265,7 +265,11 @@ DCC or PPTP peers), accepts enabled administrator accounts with ssh-ed25519
 public keys from `/System/Settings/SSH/u<uid hex>/authorized_keys`, generates
 its ed25519 host key crash-safely at service start under
 `/System/Security/SSH`, allows at most 4 sessions, and logs every session and
-command to the kernel log and `C:\SYSTEM\LOGS\SSH.LOG`.
+command to the kernel log (and its own connection lines to
+`C:\SYSTEM\LOGS\SSH.LOG`). After authentication the shell, scp and every
+program they start run under the administrator account's own credential
+(the kernel's `[security] remote session` line), so the kernel's file
+policy applies exactly as at the console.
 
 Provision the owner's and the lead's keys (public files only; the private
 keys stay untracked in `legacy/local/ssh/`) into the trial image the chain
@@ -298,10 +302,12 @@ identity, base image, uptime, network), `ciuki-logs [list|boot|boot1|boot2|ssh|n
 `dir`, `type`, `exit`, `ciuki-update …`, `ciuki-run <program> [args]`
 (console relayed, Ctrl-C ends it), `ciuki-ps`, `ciuki-stop <pid|name>`,
 `ciuki-screenshot <file.bmp>`, `reboot` (`ciuki-reboot`), `shutdown`, and any
-`/Programs/<name>`. Only administrator accounts can log in; scp and
-screenshots write under `/Documents` or a profile only, SECRET/SEALED system
-paths are refused (system files change only through `ciuki-update`), and
-`ciuki-stop` never ends a SYSTEM process the shell did not start (design D2).
+`/Programs/<name>`. Only administrator accounts can log in; the kernel
+refuses SECRET system paths and writes to SEALED ones as for that
+administrator at the console (system files change only through
+`ciuki-update`; `ciuki-logs` reads the logs through the administrator log
+service), scp and screenshots write under `/Documents` or a profile only, and
+`ciuki-stop` never ends a SYSTEM process (design D2).
 Passwords are not accepted (keys only; design D4). `scripts/ciuki_deploy.py`
 takes `--user CiukiAdministrator --key legacy/local/ssh/lead_ed25519`.
 

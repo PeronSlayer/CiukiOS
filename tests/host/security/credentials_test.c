@@ -7,8 +7,15 @@
 #include <stdarg.h>
 static unsigned critical_role_records;
 static char critical_role_record[256];
+static unsigned remote_records;
+static char remote_record[256];
 void klog(const char *format, ...)
 {
+    if (!strncmp(format,"[security] remote session",25)) { /* fx-ota ssh audit */
+        va_list args;va_start(args,format);
+        vsnprintf(remote_record,sizeof(remote_record),format,args);
+        va_end(args);remote_records++;return;
+    }
     if (strncmp(format,"[security] critical-role ",25)) return;
     va_list args;va_start(args,format);
     vsnprintf(critical_role_record,sizeof(critical_role_record),format,args);
@@ -152,6 +159,8 @@ static void test_security_records(struct proc_thread *system)
     a=security_args(1);a.version=2;CHECK(invoke(system,&a)==-EOPNOTSUPP);
     a=security_args(1);a.size=63;CHECK(invoke(system,&a)==-EINVAL);
     a=security_args(15);CHECK(invoke(system,&a)==-EINVAL);
+    a=security_args(16);CHECK(invoke(system,&a)==-EPERM); /* fx-ota ssh: SSH service lineage only */
+    a=security_args(17);CHECK(invoke(system,&a)==-EINVAL);
     a=security_args(1);a.flags=1;CHECK(invoke(system,&a)==-EINVAL);
     a=security_args(1);a.output_address++;CHECK(invoke(system,&a)==-EINVAL);
     a=security_args(1);a.output_address=SEC_ARGS;CHECK(invoke(system,&a)==-EINVAL);
@@ -599,7 +608,7 @@ static void test_amendment_environment(struct proc_thread *logon)
     struct credential_copy *copy=kzalloc(sizeof(*copy)); CHECK(copy);
     struct proc_strings *strings=proc_strings_new(); CHECK(strings);
     committed_timezone_error=0; committed_timezone="CET-1CEST,M3.5.0,M10.5.0/3";
-    CHECK(!credential_environment(&strings,copy,&profile,child));
+    CHECK(!credential_environment(&strings,copy,&profile,child,false));
     bool locale=false,tz=false,settings=false,home=false;
     for (unsigned i=0;i<strings->envc;i++) {
         const char *value=(const char *)P2V(strings->pages[strings->envp[i]/PAGE_SIZE])+strings->envp[i]%PAGE_SIZE;
@@ -612,13 +621,27 @@ static void test_amendment_environment(struct proc_thread *logon)
     const char *bad[]={"LC_ALL=en_US","TZ=UTC0","CIUKI_PROFILE_SETTINGS=/System/private","CIUKI_LAUNCH_ID=99"};
     for (unsigned i=0;i<ARRAY_SIZE(bad);i++) {
         strings=proc_strings_new(); CHECK(strings && !proc_strings_add(strings,bad[i],(uint32_t)strlen(bad[i])+1,true));
-        CHECK(credential_environment(&strings,copy,&profile,child)==-EINVAL); proc_strings_free(strings);
+        CHECK(credential_environment(&strings,copy,&profile,child,false)==-EINVAL); proc_strings_free(strings);
     }
     strings=proc_strings_new(); CHECK(strings);
-    committed_timezone="bad timezone"; CHECK(credential_environment(&strings,copy,&profile,child)==-EINVAL);
-    committed_timezone_error=-EIO; CHECK(credential_environment(&strings,copy,&profile,child)==-EIO);
-    committed_timezone_error=-ENOENT; CHECK(!credential_environment(&strings,copy,&profile,child));
-    proc_strings_free(strings); kfree(copy); proc_discard(child); retire(id);
+    committed_timezone="bad timezone"; CHECK(credential_environment(&strings,copy,&profile,child,false)==-EINVAL);
+    committed_timezone_error=-EIO; CHECK(credential_environment(&strings,copy,&profile,child,false)==-EIO);
+    committed_timezone_error=-ENOENT; CHECK(!credential_environment(&strings,copy,&profile,child,false));
+    proc_strings_free(strings);
+    /* fx-ota ssh: a remote session keeps UTC when the profile's zone cannot
+     * be read, passes the SSH session facts and still refuses kernel keys. */
+    const char *remote_ok[]={"TERM=xterm","CIUKI_SSH_PEER=192.168.1.2","CIUKI_PTY=1","SSH_CONNECTION=a b c d"};
+    for (unsigned i=0;i<ARRAY_SIZE(remote_ok);i++) {
+        strings=proc_strings_new(); CHECK(strings && !proc_strings_add(strings,remote_ok[i],(uint32_t)strlen(remote_ok[i])+1,true));
+        committed_timezone_error=-EIO; CHECK(!credential_environment(&strings,copy,&profile,child,true)); proc_strings_free(strings);
+    }
+    const char *remote_bad[]={"CIUKI_LAUNCH_ID=99","CIUKI_SESSION_ID=1","HOME=/System","TZ=CET-1"};
+    for (unsigned i=0;i<ARRAY_SIZE(remote_bad);i++) {
+        strings=proc_strings_new(); CHECK(strings && !proc_strings_add(strings,remote_bad[i],(uint32_t)strlen(remote_bad[i])+1,true));
+        CHECK(credential_environment(&strings,copy,&profile,child,true)==-EINVAL); proc_strings_free(strings);
+    }
+    committed_timezone_error=-ENOENT;
+    kfree(copy); proc_discard(child); retire(id);
     puts("H01 environment: retained target subject, mapped G32 root, LC_ALL/settings/validated TZ, override and corruption refusal PASS");
 }
 static void test_amendment_launch(struct proc_thread *logon)
@@ -963,7 +986,7 @@ static void test_service_listen(struct proc_thread *logon,struct proc_thread *at
     CHECK(extended_call(uit,15,0,&in,&listener,64)==-EPERM);
     in.service=7; CHECK(extended_call(at,15,0,&in,&listener,64)==-EINVAL); in.service=2;
     in.endpoint_fd=3; CHECK(extended_call(at,15,0,&in,&listener,64)==-EINVAL); in.endpoint_fd=0;
-    struct ciuki_security_args beyond=security_args(16); CHECK(invoke(at,&beyond)==-EINVAL);
+    struct ciuki_security_args beyond=security_args(17); CHECK(invoke(at,&beyond)==-EINVAL); /* 16: fx-ota SPAWN_REMOTE */
     CHECK(desktop_objects.descriptions==descriptions);
     CHECK(!extended_call(at,15,0,&in,&listener,64));
     CHECK(listener.service==2 && listener.server_role==3 && listener.endpoint_fd>=0 &&
@@ -1159,6 +1182,161 @@ static void test_amendment_restart_matrix(struct proc_thread **current)
     puts("H01 restart matrix: LOGON/UI/ACCOUNT before readiness and before LEAVE, fresh control binding, no POLL unlock; failed-fence containment PASS");
 }
 
+/* fx-ota ssh (review B): CIUKI_SECURITY_SPAWN_REMOTE. The SSH service (role
+ * 9, SYSTEM) starts the remote shell under the authenticated administrator's
+ * own credential: the same proc_prepare/credential_environment/cwd/exec path
+ * as SPAWN_CREDENTIAL, a sessionless Administrators+Users template, a
+ * pipe-only descriptor map handed over, and a kernel audit line. Every other
+ * caller and template is refused. Fails on 853cc0aec (no operation 16). */
+/* The kernel's own ACCOUNT store lookup (fs/owner_system.c reads
+ * accounts.db; system_owner_test.c runs the production one): uid, ACCT_*
+ * type, ACCT_* flags. */
+static const struct { uint32_t uid, groups, flags; } fake_accounts[]={
+    {500,3,2}, {501,4,2}, {1000,3,9}, {1001,2,1}, {1004,3,0}, {1006,4,1} };
+int owner_system_account(uint32_t uid, uint32_t *groups, uint32_t *flags)
+{
+    for (unsigned i=0;i<ARRAY_SIZE(fake_accounts);i++)
+        if (fake_accounts[i].uid==uid) { *groups=fake_accounts[i].groups; *flags=fake_accounts[i].flags; return 0; }
+    return -ENOENT;
+}
+static struct ciuki_credential remote_admin(uint32_t uid)
+{
+    return (struct ciuki_credential){ .version=1, .size=64, .uid=uid,
+        .primary_gid=545, .group_count=2, .groups={544,545} };
+}
+static int remote_call(struct proc_thread *t, const struct ciuki_credential *c, const struct ciuki_spawn_args *spawn)
+{
+    CHECK(!ua_write(t->process->memory,SEC_CRED,c,64));
+    if (spawn) CHECK(!ua_write(t->process->memory,SEC_SPAWN,spawn,32));
+    struct ciuki_security_args a=security_args(CIUKI_SECURITY_SPAWN_REMOTE);
+    a.credential_address=SEC_CRED; a.spawn_address=SEC_SPAWN;
+    int err=invoke(t,&a);
+    return err ? err : (int)a.result;
+}
+static struct proc_thread *process_thread(struct process *p)
+{
+    for (unsigned i=0;i<CIUKI_THREAD_MAX;i++) if (proc_thread_slot(i) && proc_thread_slot(i)->process==p) return proc_thread_slot(i);
+    return 0;
+}
+static void test_security_remote_spawn(struct proc_thread *logon)
+{
+    struct process *sshd; struct proc_thread *st=role_fixture(CIUKI_SECURITY_ROLE_SSHD,&sshd);
+    sshd->actions[SIGCHLD].handler=SIG_IGN;
+    CHECK(security_system(sshd) && security_sshd_lineage(sshd));
+    const struct ciuki_file_ops ops={.open=security_image_open};proc_set_file_ops(&ops);
+    expected_uid=1000;
+    const uint32_t path=SEC_ARGS+0x500, vector=SEC_ARGS+0x600, argument=SEC_ARGS+0x700;
+    const uint32_t envp=SEC_ARGS+0x800, env=SEC_ARGS+0x900, env2=SEC_ARGS+0xa00, fdmap=SEC_ARGS+0xb00;
+    uint32_t argv[2]={argument,0}, envv[3]={env,env2,0};
+    CHECK(!ua_write(sshd->memory,path,"/Programs/test",15));
+    CHECK(!ua_write(sshd->memory,argument,"ciuki-shell",12));
+    CHECK(!ua_write(sshd->memory,vector,argv,sizeof(argv)));
+    CHECK(!ua_write(sshd->memory,envp,envv,sizeof(envv)));
+    static const char home[]="HOME=/Windows/Profiles/u000003e8/Documents";
+    CHECK(!ua_write(sshd->memory,env,home,sizeof(home)));
+    CHECK(!ua_write(sshd->memory,env2,"CIUKI_SSH_USER=owner",21));
+    struct ciuki_spawn_args spawn={.size=32,.path=path,.argv=vector,.envp=envp,.flags=CIUKI_SPAWN_NEW_GROUP};
+    struct ciuki_credential c=remote_admin(1000);
+
+    /* The pipes of the session: read end to 0, write end to 1 and 2. */
+    int32_t pipe[2];CHECK(!channel_pipe_pair(sshd,pipe));
+    struct ciuki_spawn_fd map[3]={{pipe[0],0},{pipe[1],1},{pipe[1],2}};
+    CHECK(!ua_write(sshd->memory,fdmap,map,sizeof(map)));
+    spawn.fd_list=fdmap;spawn.fd_count=3;
+    unsigned records=remote_records, opened=image_opens;
+    int pid=remote_call(st,&c,&spawn);CHECK(pid>0 && image_opens==opened+1);
+    struct process *child=proc_find((uint32_t)pid);CHECK(child && child->ppid==sshd->pid);
+    const struct ciuki_credential *cc=security_credential(child);
+    CHECK(cc->uid==1000 && cc->primary_gid==545 && cc->group_count==2 && cc->groups[0]==544 && cc->groups[1]==545);
+    CHECK(!cc->session_id && !cc->flags && !child->subject->session && !security_role(child));
+    CHECK(!security_system(child) && security_admin(child) && security_sshd_lineage(child));
+    CHECK(desktop_fd(child,0) && desktop_fd(child,1) && desktop_fd(child,1)==desktop_fd(child,2));
+    CHECK(!sshd->fds[pipe[0]].object && !sshd->fds[pipe[1]].object);
+    for (unsigned i=3;i<CIUKI_OPEN_MAX;i++) CHECK(!child->fds[i].object);
+    char expected[128];
+    snprintf(expected,sizeof(expected),"[security] remote session: uid=1000 program=/Programs/test pid=%d by pid=%u",pid,sshd->pid);
+    CHECK(remote_records==records+1 && !strcmp(remote_record,expected));
+
+    /* The administrator-credential child is in the lineage (reboot, capture)
+     * but can never start a remote session itself: only SYSTEM hops can. */
+    struct proc_thread *ct=process_thread(child);
+    CHECK(ct); spawn.fd_count=0;spawn.fd_list=0;records=remote_records;
+    CHECK(remote_call(ct,&c,&spawn)==-EPERM && remote_records==records+1 &&
+          strstr(remote_record,"uid=1000") && strstr(remote_record,"error=-1: caller is not a SYSTEM process of the SSH service"));
+    stop_collect(child);
+
+    /* No other caller: the LOGON role, SYSTEM but not the SSH lineage. */
+    spawn.fd_count=0;spawn.fd_list=0;
+    records=remote_records;
+    CHECK(remote_call(logon,&c,0)==-EPERM && remote_records==records+1 && strstr(remote_record,"caller is not the SSH service"));
+
+    /* Second re-review: the kernel confirms the account in the ACCOUNT store
+     * itself. A well-formed administrator template is refused for a
+     * standard account, a disabled administrator, an unknown uid and a
+     * Guest-type record, each with its audit line; nothing is opened. */
+    struct { uint32_t uid; const char *why; } accounts[]={
+        {1001,"not an administrator account"}, {500,"account disabled"}, {1004,"account disabled"},
+        {1777,"no such account in the account store"}, {1006,"not an administrator account"} };
+    opened=image_opens;
+    for (unsigned i=0;i<ARRAY_SIZE(accounts);i++) {
+        records=remote_records;
+        struct ciuki_credential who=remote_admin(accounts[i].uid);
+        CHECK(remote_call(st,&who,&spawn)==-EACCES && remote_records==records+1);
+        char uid_text[32];snprintf(uid_text,sizeof(uid_text),"uid=%u by pid=%u error=-13: ",accounts[i].uid,sshd->pid);
+        CHECK(strstr(remote_record,uid_text) && strstr(remote_record,accounts[i].why));
+    }
+    CHECK(image_opens==opened);
+    /* Early record errors are audited as well. */
+    records=remote_records;spawn.size=31;
+    CHECK(remote_call(st,&c,&spawn)==-EINVAL && remote_records==records+1 && strstr(remote_record,"spawn record"));
+    spawn.size=32;
+    records=remote_records;
+    struct ciuki_security_args early=security_args(CIUKI_SECURITY_SPAWN_REMOTE);early.spawn_address=SEC_SPAWN;
+    CHECK(invoke(st,&early)==-EINVAL && remote_records==records+1 && strstr(remote_record,"remote session refused"));
+
+    /* Templates: administrators only, no session, no interactive flag. */
+    struct { uint32_t uid,gid,count,g0,g1,flags,session,version; int error; } bad[]={
+        {0,0,1,0,0,0,0,1,-EINVAL},          /* SYSTEM */
+        {501,546,1,546,0,0,0,1,-EINVAL},    /* Guest */
+        {1001,545,1,545,0,0,0,1,-EINVAL},   /* standard user */
+        {1000,544,2,544,545,0,0,1,-EINVAL}, /* primary group */
+        {1000,545,2,545,544,0,0,1,-EINVAL}, /* group order */
+        {1000,545,2,544,545,1,0,1,-EINVAL}, /* interactive flag */
+        {1000,545,2,544,545,0,7,1,-EINVAL}, /* a session id */
+        {1000,545,2,544,545,0,0,2,-EOPNOTSUPP},
+        {0xffffffffu,545,2,544,545,0,0,1,-EINVAL},
+    };
+    opened=image_opens;
+    for (unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++) {
+        struct ciuki_credential b=remote_admin(bad[i].uid);
+        b.primary_gid=bad[i].gid;b.group_count=bad[i].count;b.groups[0]=bad[i].g0;b.groups[1]=bad[i].g1;
+        b.flags=bad[i].flags;b.session_id=bad[i].session;b.version=bad[i].version;
+        CHECK(remote_call(st,&b,&spawn)==bad[i].error);
+    }
+    CHECK(image_opens==opened);
+    struct ciuki_security_args a=security_args(CIUKI_SECURITY_SPAWN_REMOTE);
+    a.credential_address=SEC_CRED;a.spawn_address=SEC_SPAWN;a.profile_address=SEC_PROFILE;CHECK(invoke(st,&a)==-EINVAL);
+    a.profile_address=0;a.session_id=1;CHECK(invoke(st,&a)==-EINVAL);
+    a.session_id=0;a.credential_address=0;CHECK(invoke(st,&a)==-EINVAL);
+    /* The fixed environment keys are still checked against the profile. */
+    CHECK(!ua_write(sshd->memory,env,"HOME=/System",13));
+    CHECK(remote_call(st,&c,&spawn)==-EINVAL && image_opens==opened);
+    CHECK(!ua_write(sshd->memory,env,home,sizeof(home)));
+    /* Only pipe ends are handed over: a channel or any other object is refused. */
+    int32_t channel[2];CHECK(!channel_pair(sshd,channel));
+    sshd->fds[channel[0]].flags=0; /* inheritable, so only the pipe rule refuses it */
+    struct ciuki_spawn_fd one={channel[0],0};
+    CHECK(!ua_write(sshd->memory,fdmap,&one,sizeof(one)));
+    spawn.fd_list=fdmap;spawn.fd_count=1;
+    /* The ends move only after the image is loaded: the image was opened,
+     * the refused channel end stays in the service's table. */
+    CHECK(remote_call(st,&c,&spawn)==-EPERM && sshd->fds[channel[0]].object && image_opens==opened+1);
+    CHECK(!desktop_close(sshd,channel[0]) && !desktop_close(sshd,channel[1]));
+    spawn.fd_list=0;spawn.fd_count=0;
+    stop_collect(sshd);
+    proc_set_file_ops(0);
+    puts("fx-ota ssh H01 remote session: SSH role only, administrator template, no session, pipe handoff, environment checked, audit line PASS");
+}
 static void test_critical_role_exit(struct proc_thread *logon)
 {
     security_set_grant_ops(&fake_grants);expected_uid=1460;
@@ -1202,7 +1380,7 @@ int main(void)
     test_security_records(system);test_security_templates(system);test_security_inheritance(system);
     test_security_channels(system);test_security_failure(system);test_security_handoff(system);
     test_security_inherited_close(system);
-    test_security_spawn(system);test_security_retention(system);
+    test_security_spawn(system);test_security_remote_spawn(system);test_security_retention(system);
     test_security_boot_service(system);
     test_amendment_environment(system); test_amendment_launch(system); test_amendment_service(system);
     test_amendment_restart_matrix(&system); system_process=system->process;

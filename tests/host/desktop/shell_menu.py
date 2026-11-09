@@ -92,7 +92,9 @@ def check_launch(test, clicks, programs, name, label=""):
 
 def image_programs(root):
     import re
-    recipes = (root / "scripts/build_image.py", root / "apps/tcc/build_tcc.py")
+    # fx-ota ssh: the SSH builder installs its tools in /WINDOWS/COMMAND, not
+    # /Programs; scanning it keeps a /Programs/... path there from adding rows.
+    recipes = (root / "scripts/build_image.py", root / "apps/tcc/build_tcc.py", root / "apps/sshd/build_sshd.py")
     return sorted({n for p in recipes for n in re.findall(r'"/Programs/([A-Za-z0-9_.-]+)"', p.read_text())} - {"desktop"})
 
 

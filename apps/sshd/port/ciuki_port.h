@@ -131,6 +131,9 @@ int ciuki_ssh_session_count(void);
 /* Control characters in a log line become '.', so a command cannot forge
  * a second record (ciuki_text.c, host-tested). */
 void ciuki_ssh_sanitize(char *text);
+/* An scp record name (C/D record, scp.c sink): one component, no '/', '\\',
+ * ':', control byte, "." or ".." (ciuki_text.c, host-tested). */
+int ciuki_scp_name_allowed(const char *name);
 
 /* ciuki_log.c: kernel log line + C:\SYSTEM\LOGS\SSH.LOG append. */
 void ciuki_ssh_log_line(int priority, const char *text);
@@ -149,7 +152,9 @@ pid_t ciuki_ssh_spawn_session(const char *self_path, int socket_fd, int childpip
  * "pty" request stderr is merged into stdout and CIUKI_PTY=1 plus the window
  * size are added to the environment (the shell echoes and edits lines). */
 int ciuki_ssh_spawn_command(const char *shell, const char *command, char *const envp[],
-                            int pty, struct ciuki_ssh_child *out);
+                            int pty, uint32_t uid, struct ciuki_ssh_child *out);
+/* A name usable as USER/LOGNAME in the kernel-checked environment. */
+int ciuki_ssh_env_name_valid(const char *name);
 /* Pseudo-terminal emulation: a pair of pipes, remembered by master number. */
 int ciuki_pty_open(int *master, int *slave, char *name, size_t namelen);
 void ciuki_pty_close(int master);

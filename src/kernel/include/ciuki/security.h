@@ -36,6 +36,20 @@ int security_exec_open(struct process *child, const char *path, struct ciuki_fil
 /* Internal bootstrap only. No executable name in public spawn grants SYSTEM. */
 int security_bootstrap_desktop(struct process *child);
 int proc_spawn_credential(uint32_t spawn, uint32_t session, uint32_t outer, uint32_t *pid);
+/* fx-ota ssh (review): the remote administrator session. */
+int security_credential_attach(struct process *p, const struct ciuki_credential *c);
+int proc_spawn_remote(uint32_t spawn, const struct ciuki_credential *c, uint32_t outer, uint32_t credential_va, uint32_t *pid,
+                      const char **why);
+/* The kernel's own account lookup (fs/owner_system.c, the ACCOUNT store
+ * accounts.db): the record's ACCT_* flags and type. */
+#define SECURITY_ACCOUNT_ENABLED 1u /* ACCT_ENABLED, apps/accounts/accounts.h */
+#define SECURITY_ACCOUNT_ADMIN 3u   /* ACCT_ADMIN */
+int owner_system_account(uint32_t uid, uint32_t *groups, uint32_t *flags);
+/* The remote template and the kernel's own account check (enabled
+ * administrator in the ACCOUNT store); *why names a refusal. */
+int security_remote_account(const struct ciuki_credential *c, const char **why);
+/* True for the interim administrator session of a first boot only. */
+bool security_session_bootstrap(uint32_t id);
 /* Retains the actual endpoint and subject across asynchronous service work. */
 struct security_peer {
     struct proc_object *endpoint;

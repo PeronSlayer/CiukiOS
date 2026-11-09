@@ -1,18 +1,20 @@
-/* fx-ota ssh: the remote shell's path rule (review item 2). The shell runs
- * in the service's SYSTEM lineage, so the kernel's file policy would let an
- * administrator over SSH read or replace anything. The shell therefore
- * applies the system volume's classification itself before it reads, writes
- * or hands a path to scp or the screenshot:
+/* fx-ota ssh: the remote shell's path rule, defence in depth only.
  *
- *   SECRET and SEALED paths (the kernel's defaults in
- *   src/kernel/fs/security_policy.c, plus the update lane's staging and
- *   rollback folders) are refused for every operation; system files change
- *   only through ciuki-update's signed manifest.
- *   Writes (scp -t, screenshot) are accepted under /Documents/ (the shared
- *   folder, /Documents/Updates is the update lane's staging input) and under
- *   a profile /Windows/Profiles/<x>/ only.
- *   Reads (type, dir, scp -f) are accepted anywhere not SECRET or SEALED;
- *   logs come through ciuki-logs.
+ * The boundary is the kernel: the shell, scp and every program the shell
+ * starts run under the authenticated administrator's own credential
+ * (CIUKI_SECURITY_SPAWN_REMOTE, src/kernel/proc/spawn.c proc_spawn_remote),
+ * so src/kernel/fs/security_policy.c refuses SECRET paths and writes to
+ * SEALED ones exactly as for that administrator at the console, whatever
+ * spelling (case, '\', 8.3 alias) reaches it. This file only refuses early,
+ * with a clear message, what the kernel would refuse anyway:
+ *
+ *   the kernel's SECRET and SEALED defaults (policy_init), its name rules
+ *   (hive slots SYSTEM.CRG/USER.CRG[.0|.1] under /Windows and in a profile,
+ *   a profile's Settings/Registry and Settings/Restart, the boot inputs of
+ *   boot_input()), the update lane's staging and rollback folders, and any
+ *   8.3 alias component ("NAME~1") under /System, /Windows or /Programs;
+ *   writes (scp -t, screenshot) only under /Documents/ or inside a profile;
+ *   recursive scp only under /Documents or the profiles.
  *
  * Paths are normalised first ("\" to "/", repeated "/", no ".." or ".").
  * No SDK dependency: tests/host/sshd compiles this file. SPDX-License-Identifier: MIT */
@@ -29,6 +31,15 @@ static const char *const protected_paths[] = {
     "/System/SETUP.LST", "/System/SFC.CMP", "/System/SysBckup", "/System/Update", "/System/Rollback",
     /* the SSH service's own files and the trial configuration */
     "/System/Settings/SSH", "/System/Settings/trial.cfg",
+    /* boot_input(): SEALED by name in /System and /System/Settings */
+    "/System/HWPROF.CFG", "/System/DOSBOOT.CFG", "/System/DOS", "/System/SFC.PND", "/System/SFC.PNT",
+    "/System/SFC.CPN", "/System/Settings/performance.cfg", "/System/Settings/hwprofiles.cfg",
+    "/System/Settings/ipx.cfg", "/System/Settings/clock.cfg", "/System/Settings/power.cfg",
+};
+
+/* Hive slots (hive_backing()): SECRET in /Windows and in a profile root. */
+static const char *const hive_names[] = {
+    "SYSTEM.CRG", "SYSTEM.CRG.0", "SYSTEM.CRG.1", "USER.CRG", "USER.CRG.0", "USER.CRG.1",
 };
 
 static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
@@ -62,12 +73,58 @@ int shell_path_normalize(const char *in, char *out, size_t capacity)
     return 0;
 }
 
+static int name_equal(const char *a, size_t n, const char *b)
+{
+    for (size_t i = 0; i < n; i++) if (!b[i] || lower((unsigned char)a[i]) != lower((unsigned char)b[i])) return 0;
+    return b[n] == 0;
+}
+
+/* Component i (0-based) of a normalised path, or 0; *n is its length. */
+static const char *component(const char *norm, unsigned index, size_t *n)
+{
+    const char *p = norm;
+    for (unsigned i = 0;; i++) {
+        if (*p != '/') return 0;
+        p++;
+        const char *end = strchr(p, '/');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        if (!len) return 0;
+        if (i == index) { *n = len; return p; }
+        if (!end) return 0;
+        p = end;
+    }
+}
+
 int shell_path_protected(const char *path)
 {
     char norm[512];
     if (shell_path_normalize(path, norm, sizeof(norm))) return 1;
     for (size_t i = 0; i < sizeof(protected_paths) / sizeof(*protected_paths); i++)
         if (prefix_match(norm, protected_paths[i])) return 1;
+    size_t n0 = 0, n1 = 0, n2 = 0, n3 = 0, n4 = 0;
+    const char *c0 = component(norm, 0, &n0), *c1 = component(norm, 1, &n1), *c2 = component(norm, 2, &n2),
+               *c3 = component(norm, 3, &n3), *c4 = component(norm, 4, &n4);
+    if (!c0) return 0;
+    int windows = name_equal(c0, n0, "Windows");
+    int profile = windows && c1 && name_equal(c1, n1, "Profiles") && c2;
+    for (size_t i = 0; i < sizeof(hive_names) / sizeof(*hive_names); i++) {
+        if (windows && c1 && name_equal(c1, n1, hive_names[i])) return 1;    /* /Windows/USER.CRG */
+        if (profile && c3 && name_equal(c3, n3, hive_names[i])) return 1;    /* <profile>/USER.CRG */
+    }
+    if (profile && c3 && name_equal(c3, n3, "Settings") && c4 &&
+        (name_equal(c4, n4, "Registry") || name_equal(c4, n4, "Restart"))) return 1;
+    /* accel*.cfg among the machine settings (the display attempt files) */
+    if (name_equal(c0, n0, "System") && c1 && name_equal(c1, n1, "Settings") && c2 && !c3 && n2 >= 9 &&
+        name_equal(c2, 5, "accel") && name_equal(c2 + n2 - 4, 4, ".cfg")) return 1;
+    /* An 8.3 alias (NAME~N) of a system name: the kernel matches the long
+     * name it resolves to; the shell refuses the alias spelling outright. */
+    if (windows || name_equal(c0, n0, "System") || name_equal(c0, n0, "Programs"))
+        for (unsigned i = 0;; i++) {
+            size_t n;
+            const char *c = component(norm, i, &n);
+            if (!c) break;
+            for (size_t j = 0; j + 1 < n; j++) if (c[j] == '~' && c[j + 1] >= '0' && c[j + 1] <= '9') return 1;
+        }
     return 0;
 }
 
@@ -90,24 +147,62 @@ int shell_path_writable(const char *path)
     return 0;
 }
 
+/* Case-insensitive command names: the kernel resolves /Programs names
+ * without case, so dispatch must too (`SCP -t` is scp). */
+int shell_name_equal(const char *a, const char *b)
+{
+    for (;; a++, b++) {
+        int x = lower((unsigned char)*a), y = lower((unsigned char)*b);
+        if (x != y) return 0;
+        if (!x) return 1;
+    }
+}
+
+/* Arguments handed to programs: no '\\' (the kernel treats it as a path
+ * separator), no ':' (drive spellings) and no '..' component, so an scp
+ * record name or a program argument cannot step outside its folder. The
+ * kernel's policy decides in the end; this is defence in depth. */
+int shell_argument_clean(const char *arg)
+{
+    if (!arg) return 0;
+    if (strchr(arg, '\\') || strchr(arg, ':')) return 0;
+    for (const char *p = arg; *p; ) {
+        const char *start = p;
+        while (*p && *p != '/') p++;
+        if (p - start == 2 && start[0] == '.' && start[1] == '.') return 0;
+        if (*p) p++;
+    }
+    return 1;
+}
+
 /* scp as started by the client: `scp [-v] [-r] [-p] [-d] -t <target>` or
  * `-f <source>`; the path is the last argument. Returns 1 when the transfer
  * direction and path are allowed and fills *path. */
 int shell_scp_allowed(int argc, char *argv[], const char **path, const char **why)
 {
-    int to = 0, from = 0;
+    int to = 0, from = 0, recursive = 0;
     *path = 0; *why = "";
     for (int i = 0; i < argc; i++) {
         const char *a = argv[i];
+        if (!shell_argument_clean(a)) { *why = "argument with \\, : or .."; return 0; }
         if (a[0] != '-' || !a[1]) { if (*path) { *why = "one path only"; return 0; } *path = a; continue; }
         for (const char *f = a + 1; *f; f++) {
             if (*f == 't') to = 1;
             else if (*f == 'f') from = 1;
-            else if (*f != 'v' && *f != 'r' && *f != 'p' && *f != 'd') { *why = "option not allowed"; return 0; }
+            else if (*f == 'r') recursive = 1;
+            else if (*f != 'v' && *f != 'p' && *f != 'd') { *why = "option not allowed"; return 0; }
         }
     }
     if (to == from || !*path) { *why = "scp needs -t or -f and a path"; return 0; }
     if (to && !shell_path_writable(*path)) { *why = "destination outside /Documents or a profile, or protected"; return 0; }
     if (from && !shell_path_readable(*path)) { *why = "protected source"; return 0; }
+    if (recursive) {
+        /* a recursive download walks the tree: only /Documents and profiles */
+        char norm[512];
+        if (shell_path_normalize(*path, norm, sizeof(norm)) ||
+            !(prefix_match(norm, "/Documents") || prefix_match(norm, "/Windows/Profiles"))) {
+            *why = "recursive transfer outside /Documents or a profile"; return 0;
+        }
+    }
     return 1;
 }

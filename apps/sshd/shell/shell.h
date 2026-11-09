@@ -1,4 +1,4 @@
-/* fx-ota ssh: /Programs/ciuki-shell, the remote command shell of the SSH
+/* fx-ota ssh: /WINDOWS/COMMAND/ciuki-shell, the remote command shell of the SSH
  * service (docs/design/ciukios-update.md, SSH lane, section 12.5).
  *
  * The shell is started by the SSH session (Dropbear, apps/sshd/port) over
@@ -63,6 +63,10 @@ int shell_path_protected(const char *path);
 int shell_path_readable(const char *path);
 int shell_path_writable(const char *path);
 int shell_scp_allowed(int argc, char *argv[], const char **path, const char **why);
+int shell_name_equal(const char *a, const char *b);
+/* Where the command-line tools live (C:\WINDOWS\COMMAND, the image's spelling). */
+#define SHELL_COMMAND_DIR "/WINDOWS/COMMAND"
+int shell_argument_clean(const char *arg);
 /* log line for the audit trail (port/ciuki_log.c) */
 void ciuki_ssh_log_line(int priority, const char *text);
 void shell_audit(const struct shell *s, const char *format, ...) __attribute__((format(printf, 2, 3)));

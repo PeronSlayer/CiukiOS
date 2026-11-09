@@ -4,8 +4,12 @@ Ciuki SDK), scp and the remote command shell.
 
 Images:
   /System/Services/sshd   Dropbear server (kernel role CIUKI_SECURITY_ROLE_SSHD)
-  /Programs/scp           Dropbear scp (server side of `scp` transfers)
-  /Programs/ciuki-shell   the remote command shell (apps/sshd/shell)
+  /WINDOWS/COMMAND/scp          Dropbear scp (server side of `scp` transfers)
+  /WINDOWS/COMMAND/ciuki-shell  the remote command shell (apps/sshd/shell)
+
+The command-line tools live in C:\WINDOWS\COMMAND as on Windows 98 (lead
+decision 2026-11-09): the desktop lists every ELF of /Programs in the Start
+menu, and these are not programs for the user to start there.
 
 The pinned upstream archive (config/dropbear.json, build/downloads/dropbear/)
 is extracted under build/external/, the port patches of apps/sshd/patches/ are
@@ -32,8 +36,8 @@ OUT = ROOT / "build/apps/sshd"
 SDK = ROOT / "build/tools/ciuki-sdk"
 PIN = ROOT / "config/dropbear.json"
 SSHD_PATH = "/System/Services/sshd"
-SCP_PATH = "/Programs/scp"
-SHELL_PATH = "/Programs/ciuki-shell"
+SCP_PATH = "/WINDOWS/COMMAND/scp"
+SHELL_PATH = "/WINDOWS/COMMAND/ciuki-shell"
 CFLAGS = ["-O2", "-Wall", "-Wextra", "-Werror"]
 # Third-party code keeps upstream's warning level; -Werror is for our files.
 # -Wno-error after the SDK's -Werror; libtommath's exptmod frames are 4.1-4.2 KiB
@@ -251,7 +255,8 @@ def image_payloads():
     record = validate_payloads()
     sources = {SSHD_PATH: OUT / "sshd", SCP_PATH: OUT / "scp", SHELL_PATH: OUT / "ciuki-shell",
                "/system/licenses/dropbear-2026.94.txt": OUT / "LICENSE.dropbear"}
-    directories = {"/System", "/System/Services", "/Programs", "/system/licenses", "/System/Settings", "/System/Settings/SSH"}
+    directories = {"/System", "/System/Services", "/WINDOWS", "/WINDOWS/COMMAND", "/system/licenses", "/System/Settings",
+                   "/System/Settings/SSH"}
     return sources, directories, {"manifest_sha256": digest(OUT / "manifest.json"), "elf": record["elf"],
                                   "image_paths": record["image_paths"], "dropbear": record["dropbear"]}
 
