@@ -1,0 +1,32 @@
+diff --color -ruN a/src/svr-authpubkey.c b/src/svr-authpubkey.c
+--- a/src/svr-authpubkey.c	2026-11-09 15:32:46.160224317 +0100
++++ b/src/svr-authpubkey.c	2026-11-09 15:32:46.168042304 +0100
+@@ -498,13 +498,17 @@
+ 	int ret = DROPBEAR_FAILURE;
+ 	buffer * line = NULL;
+ 	int line_num;
++#if DROPBEAR_SVR_MULTIUSER && !defined(__CIUKIOS__)
+ 	uid_t origuid;
+ 	gid_t origgid;
++#endif
+ 
+ 	TRACE(("enter checkpubkey"))
+ 
+-#if DROPBEAR_SVR_MULTIUSER
+-	/* access the file as the authenticating user. */
++#if DROPBEAR_SVR_MULTIUSER && !defined(__CIUKIOS__)
++	/* access the file as the authenticating user. CiukiOS port: no
++	 * seteuid (identity changes go through the kernel's SPAWN_REMOTE);
++	 * the SYSTEM service reads the key file in its protected folder. */
+ 	origuid = getuid();
+ 	origgid = getgid();
+ 	if ((setegid(ses.authstate.pw_gid)) < 0 ||
+@@ -532,7 +536,7 @@
+ 			TRACE(("checkpubkey: failed opening %s: %s", filename, strerror(errno)))
+ 		}
+ 	}
+-#if DROPBEAR_SVR_MULTIUSER
++#if DROPBEAR_SVR_MULTIUSER && !defined(__CIUKIOS__)
+ 	if ((seteuid(origuid)) < 0 ||
+ 		(setegid(origgid)) < 0) {
+ 		dropbear_exit("Failed to revert euid");
