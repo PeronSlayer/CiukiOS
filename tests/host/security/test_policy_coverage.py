@@ -75,6 +75,25 @@ class PolicyCensusTests(unittest.TestCase):
         c.MAP['call99']['CIUKI_RECOVERY_SETTING'] = (saved[0], 'tests/host/security/system_services_test.c::no such marker')
         self.assertTrue(any('does not contain "no such marker"' in p for p in c.check(ROOT, c.derive(ROOT))))
 
+    def test_unknown_probes_stay_unassigned(self):
+        """fx-census: an H13 "unknown selector" probe that a lane later assigns is reported.
+
+        The H13 harness probed call 99 op 13, SETTING 9 and 6 and call 101 op 15 as unknown after
+        CIUKI_RECOVERY_UPDATE, DOS_BOOT, IPX_FRAME and SERVICE_LISTEN took those numbers; the
+        requests then reached served handlers and passed only through their own validation."""
+        c = census_module()
+        self.assertEqual(c.check_unknown_probes(ROOT), [])
+        stale = ('static const uint32_t unknown_nr[] = {6, 96};\n'
+                 'static const uint32_t unknown_101[] = {15};\n'
+                 'static const uint32_t unknown_99[] = {13};\n'
+                 'CHECK(setting(&admin,9,"x",1)==-EINVAL); job(&admin, 1, 0);\n'
+                 'call(CIUKI_SYS_DEVCTL, (uint32_t)fd, 0x4d01u, USER2, 16, 0);\n')
+        problems = c.check_unknown_probes(ROOT, stale)
+        for family, value in (('unknown_nr', 0x60), ('unknown_101', 0xf), ('unknown_99', 0xd), ('setting', 0x9),
+                              ('job', 0x1), ('devctl', 0x4d01)):
+            self.assertIn(f'{c.PROBES}: {family} probe {value:#x} is a served selector, not an unknown one', problems)
+        self.assertEqual(len(problems), 6, problems)   # reserved syscall 6 is a valid probe
+
 
 class PolicyAdversarialTests(unittest.TestCase):
     """Production frontends; Standard user and Guest attempts are refused."""

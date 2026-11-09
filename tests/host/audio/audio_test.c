@@ -1511,6 +1511,19 @@ static void test_stream_syscalls(void)
     CHECK(file_open(client,"/dev/mixer",O_RDWR,0)==-EACCES);
     int fd=file_open(client,"/dev/audio",O_WRONLY|O_NONBLOCK,0);CHECK(fd>=0);
     waiting_stream=file_fd(client,fd)->audio;
+    /* fx-census: endpoint selection is per open description. Capture
+     * selection needs a capture (read-only) descriptor, playback selection
+     * the descriptor's own stream before it is configured; the mixer fd and
+     * a malformed record are refused. */
+    struct ciuki_audio_endpoint pick={.version=1,.size=sizeof(pick),.role=CIUKI_ENDPOINT_CAPTURE};
+    CHECK(ctl(fd,AUDIO_CAPTURE_SELECT,&pick,sizeof(pick))==-EACCES && !file_fd(client,fd)->capture_device);
+    int listen=file_open(client,"/dev/audio",O_RDONLY,0),mixer_fd=file_open(client,"/dev/mixer",O_RDONLY,0);
+    CHECK(listen>=0 && mixer_fd>=0);
+    pick.role=CIUKI_ENDPOINT_PLAYBACK;CHECK(ctl(listen,AUDIO_PLAYBACK_SELECT,&pick,sizeof(pick))==-EACCES);
+    CHECK(ctl(mixer_fd,AUDIO_PLAYBACK_SELECT,&pick,sizeof(pick))==-ENOTTY);
+    pick.role=CIUKI_ENDPOINT_CAPTURE;CHECK(ctl(mixer_fd,AUDIO_CAPTURE_SELECT,&pick,sizeof(pick))==-ENOTTY);
+    pick.flags=1;CHECK(ctl(listen,AUDIO_CAPTURE_SELECT,&pick,sizeof(pick))==-EINVAL);pick.flags=0;
+    CHECK(!file_close(client,listen) && !file_close(client,mixer_fd));
     struct ciuki_audio_format f={1,32,11025,CIUKI_AUDIO_U8,1,0,{0}};CHECK(!ctl(fd,AUDIO_SET_FORMAT,&f,sizeof(f))&&f.output_rate==48000);
     uint8_t bytes[2048];memset(bytes,128,sizeof(bytes));CHECK(!ua_write(client->memory,USER,bytes,sizeof(bytes)));
     CHECK(call(CIUKI_SYS_WRITE,fd,USER,2048,0,0)==1024);
@@ -1520,6 +1533,7 @@ static void test_stream_syscalls(void)
     bytes[0]=128;CHECK(!ua_write(client->memory,USER,bytes,1));
     CHECK(call(CIUKI_SYS_WRITE,fd,USER,2048,0,0)==1024);
     CHECK(call(CIUKI_SYS_WRITE,fd,USER,1,0,0)==-EAGAIN);
+    pick.role=CIUKI_ENDPOINT_PLAYBACK;CHECK(ctl(fd,AUDIO_PLAYBACK_SELECT,&pick,sizeof(pick))==-EBUSY);   /* fx-census: stream already playing */
     struct ua_pin *pins_before=client->memory->pins;
     CHECK(call(CIUKI_SYS_WRITE,fd,UINT32_MAX,1,0,0)==-EFAULT);
     CHECK(waiting_stream->accepted==2048 && client->memory->pins==pins_before);

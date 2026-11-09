@@ -755,7 +755,15 @@ static void test_settings(void)
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_PERFORMANCE,perf,sizeof(perf)-1)==-EPERM);
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_HWPROFILES,hw,sizeof(hw)-1)==-EPERM);
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_ACCEL_RETRY,retry,sizeof(retry)-1)==-EPERM);
+        /* fx-census: the physical CiukiDOS boot inputs and the update trial
+         * configuration are machine settings too (administrators only). */
+        CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_DOS_CONFIG,"FILES=99\r\n",10)==-EPERM);
+        CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC,"CALL C:\\EVIL.EXE\r\n",18)==-EPERM);
+        CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_DOS_BOOT,"1",1)==-EPERM);
+        CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_TRIAL,"update_confirm=manual\n",22)==-EPERM);
     }
+    CHECK(!kernel_exists("C:/System/DOS/CONFIG.SYS") && !kernel_exists("C:/System/DOS/AUTOEXEC.BAT"));
+    CHECK(!kernel_exists("C:/System/DOSBOOT.CFG") && !kernel_exists("C:" UPDATE_TRIAL_CFG));
     CHECK(net_ipx_frame_type()==CIUKI_IPX_FRAME_AUTO);
     for(unsigned i=0;i<4;i++) CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_IPX_FRAME,"frame_type=0\n",13)==-EPERM);
     CHECK(net_ipx_frame_type()==CIUKI_IPX_FRAME_AUTO);
@@ -806,7 +814,7 @@ static void test_settings(void)
     for(unsigned i=0;i<sizeof(bad_retry)/sizeof(*bad_retry);i++) CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_ACCEL_RETRY,bad_retry[i],(uint32_t)strlen(bad_retry[i]))==-EINVAL);
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_ACCEL_RETRY,"driver=abcdefghijklmno\npci=0000:ffff\n",37));
     CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_HWPROFILES,"0:name=\001\n",10)==-EINVAL);
-    CHECK(setting(&admin,9,"x",1)==-EINVAL);
+    CHECK(setting(&admin,64,"x",1)==-EINVAL); /* fx-census: 9 is DOS_BOOT now; probe an unassigned id */
     CHECK(!kernel_read("C:/System/Settings/performance.cfg",text,sizeof(text),&n) && n==sizeof(perf)-1);
     /* The record: the size bound, version, reserved words, the action. */
     struct ciuki_system_setting r={.version=1,.size=sizeof(r),.action=CIUKI_SYSTEM_SETTING_SET,.setting=CIUKI_SYSTEM_SETTING_HWPROFILES,
@@ -902,7 +910,7 @@ static void test_k08_settings(void)
     for(size_t i=sizeof(clock)-1;i<sizeof(long_clock);i++) long_clock[i]=(i%40==39)?'\n':'x';
     long_clock[sizeof(long_clock)-1]='\n';
     CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_CLOCK,long_clock,sizeof(long_clock))==-EINVAL);
-    CHECK(setting(&admin,6,"x\n",2)==-EINVAL);
+    CHECK(setting(&admin,65,"x\n",2)==-EINVAL); /* fx-census: 6 is IPX_FRAME (f6-27); an unassigned id */
     CHECK(!kernel_read("C:/System/Settings/clock.cfg",text,sizeof(text),&n) && n==sizeof(clock)-1);
     CHECK(!kernel_read("C:/System/Settings/power.cfg",text,sizeof(text),&n) && n==15);
     puts("H16 sec-k08 sealed clock.cfg and power.cfg: every direct writer refused (administrators and the interim session too), everyone reads; SETTING CLOCK/POWER for administrators, interim and SYSTEM with the time zone service's and the desktop's own validation; standard users, Guest and a no-session subject EPERM PASS");
@@ -1082,10 +1090,12 @@ static void h13_native(void)
     static const uint32_t unknown_nr[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 92, 93, 94, 95, 102, 103, 255, 0x7fffffffu, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_nr) / sizeof(*unknown_nr); i++)
         H13_REFUSED(&alice, "unknown syscall", h13_proc(&alice, unknown_nr[i], USER, 64, 0), -ENOSYS, -ENOSYS);
-    static const uint32_t unknown_101[] = {0, 15, 16, 255, 0xffffffffu};
+    /* fx-census: probes stay unassigned (15 is SERVICE_LISTEN, call 99 op 13
+     * UPDATE); policy_census.check_unknown_probes rejects a served number. */
+    static const uint32_t unknown_101[] = {0, 17, 64, 255, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_101) / sizeof(*unknown_101); i++)
         H13_REFUSED(&alice, "unknown call-101 operation", h13_security(&alice, unknown_101[i], 0, 0), -EINVAL, -EINVAL);
-    static const uint32_t unknown_99[] = {13, 64, 0x7fffffffu, 0xffffffffu};
+    static const uint32_t unknown_99[] = {14, 64, 0x7fffffffu, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_99) / sizeof(*unknown_99); i++)
         H13_REFUSED(&admin, "unknown call-99 service", h13_recovery(&admin, unknown_99[i], 32), -ENOSYS, -ENOSYS);
     H13_REFUSED(&admin, "unknown SETTING", setting(&admin, 99, "x\n", 2), -EINVAL, -EINVAL);
@@ -1252,6 +1262,51 @@ static void h13_cost(void)
 }
 #endif
 /* ---- end sec-k08 ---- */
+/* ---- fx-census: call-99 UPDATE and the SSH lineage's panel snapshot ----
+ * CIUKI_RECOVERY_UPDATE (fx-ota) stages, confirms, cancels and rolls back
+ * system files: every action, STATUS included, is an administrator's or
+ * SYSTEM's (ciukios-update.md section 4, sysvc_admin), refused before the
+ * update agent runs and without touching the caller's record.
+ * DISPLAY_GET_CAPTURE reads the whole panel: only the SYSTEM processes of
+ * the SSH service lineage (security_sshd_lineage); an administrator, a
+ * Standard user, Guest and a SYSTEM process outside that lineage are refused
+ * before the snapshot is taken. */
+static int32_t update_as(struct actor *a,uint32_t action,struct ciuki_update_job *r)
+{
+    *r=(struct ciuki_update_job){.version=CIUKI_UPDATE_VERSION,.size=sizeof(*r),.action=action};
+    if(action==CIUKI_UPDATE_STAGE) memcpy(r->path,"/Documents/Updates/next.cpk",28);
+    return service(a,CIUKI_RECOVERY_UPDATE,r,sizeof(*r));
+}
+static int32_t capture_as(struct actor *a,uint32_t bytes)
+{
+    struct ciuki_display_capture q={.version=1,.size=sizeof(q)};
+    as(a); CHECK(!ua_write(a->p->memory,USER2,&q,sizeof(q)));
+    return call(CIUKI_SYS_DEVCTL,0,DISPLAY_GET_CAPTURE,USER2,bytes,0);
+}
+static void test_census_refusals(void)
+{
+    struct actor *refused[]={&alice,&bob,&guest,&service_subject};
+    static const uint32_t actions[]={CIUKI_UPDATE_STATUS,CIUKI_UPDATE_STAGE,CIUKI_UPDATE_CONFIRM,CIUKI_UPDATE_CANCEL,CIUKI_UPDATE_ROLLBACK,99};
+    struct ciuki_update_job r;
+    for(unsigned i=0;i<4;i++) for(unsigned k=0;k<sizeof(actions)/sizeof(*actions);k++) {
+        CHECK(update_as(refused[i],actions[k],&r)==-EPERM);
+        CHECK(!r.reason[0] && !r.state && !r.flags && !r.identity[0]);   /* nothing reported back */
+    }
+    /* The administrator reaches the update agent (host stub: not available). */
+    int32_t e=update_as(&admin,CIUKI_UPDATE_STATUS,&r); CHECK(e!=-EPERM && e!=-EACCES);
+    r=(struct ciuki_update_job){.version=CIUKI_UPDATE_VERSION,.size=sizeof(r)-4};
+    CHECK(service(&alice,CIUKI_RECOVERY_UPDATE,&r,sizeof(r)-4)==-EINVAL);
+    struct actor *outside[]={&alice,&bob,&guest,&admin,&interim,&systemp,&service_subject};
+    for(unsigned i=0;i<sizeof(outside)/sizeof(*outside);i++) CHECK(capture_as(outside[i],sizeof(struct ciuki_display_capture))==-EPERM);
+    CHECK(capture_as(&admin,sizeof(struct ciuki_display_capture)-4)==-EINVAL);
+    /* The SSH service itself (SYSTEM, role SSHD) passes the check and reaches
+     * the capture service, absent from this fixture. */
+    uint32_t role=systemp.p->subject->role; systemp.p->subject->role=CIUKI_SECURITY_ROLE_SSHD;
+    CHECK(capture_as(&systemp,sizeof(struct ciuki_display_capture))==-ENOTTY);
+    systemp.p->subject->role=role;
+    puts("fx-census H16 UPDATE: every action refused to Standard users, Guest and a no-session subject (EPERM, record untouched); "
+         "DISPLAY_GET_CAPTURE refused outside the SSH service lineage, administrators and plain SYSTEM included PASS");
+}
 int main(int argc,char **argv)
 {
     CHECK(argc==3); setvbuf(stdout,0,_IONBF,0);
@@ -1272,6 +1327,7 @@ int main(int argc,char **argv)
     test_jobs(); test_settings(); /* sec-sysvc2 */
     test_fonts();
     test_k08_settings(); /* sec-k08 */
+    test_census_refusals(); /* fx-census */
 #ifdef CIUKI_POLICY_COVERAGE
     h13_native(); h13_cost(); /* sec-k08: H13 native frontend and bounded cost */
 #endif

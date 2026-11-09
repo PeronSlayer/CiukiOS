@@ -270,6 +270,8 @@ MAP = {
         'CIUKI_RECOVERY_JOB': ('any live session subject or SYSTEM', SVC),
         'CIUKI_RECOVERY_SETTING': (ADMIN, SVC),
         'CIUKI_RECOVERY_FONT': (ADMIN + '; frozen caller source, fixed install store, protected system fonts', SVC + '::test_fonts'),
+        # fx-census: fx-ota update packages; every action (STATUS too) checked by sysvc_admin before the agent runs.
+        'CIUKI_RECOVERY_UPDATE': (ADMIN + '; every action, STATUS included; package read as the caller (fx-ota)', SVC + '::test_census_refusals'),
     },
     'call99-action': {
         'CIUKI_SYSTEM_FONT_INSTALL': (ADMIN, SVC + '::test_fonts'),
@@ -297,6 +299,11 @@ MAP = {
         'CIUKI_SYSTEM_SETTING_CLOCK': (ADMIN + ' (sec-k08, S2-5)', SVC),
         'CIUKI_SYSTEM_SETTING_IPX_FRAME': (ADMIN, SVC + '::test_settings'),
         'CIUKI_SYSTEM_SETTING_POWER': (ADMIN + ' (sec-k08, U4-6)', SVC),
+        # fx-census: physical CiukiDOS boot inputs and the update trial configuration (sysvc_setting_set).
+        'CIUKI_SYSTEM_SETTING_DOS_CONFIG': (ADMIN + '; sealed /System/DOS/CONFIG.SYS', SVC + '::CIUKI_SYSTEM_SETTING_DOS_CONFIG,"FILES=99'),
+        'CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC': (ADMIN + '; sealed /System/DOS/AUTOEXEC.BAT', SVC + '::CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC,"CALL C:\\\\EVIL'),
+        'CIUKI_SYSTEM_SETTING_DOS_BOOT': (ADMIN + '; sealed one-shot DOSBOOT.CFG', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_DOS_BOOT'),
+        'CIUKI_SYSTEM_SETTING_TRIAL': (ADMIN + '; trial.cfg read by update_boot.c (fx-ota)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_TRIAL'),
     },
 }
 
@@ -369,6 +376,10 @@ MAP['channel'] = {
 AUD = 'tests/host/audio/audio_test.c'
 MED = DEV
 MAP['devctl'] = {
+    # fx-census: endpoint selection is per open description (capture: read-only fd; playback/MIDI: own unconfigured stream).
+    'AUDIO_CAPTURE_SELECT': ('own description (capture fd, before reservation)', AUD + '::AUDIO_CAPTURE_SELECT'),
+    'AUDIO_PLAYBACK_SELECT': ('own stream (audio fd, before configuration)', AUD + '::AUDIO_PLAYBACK_SELECT'),
+    'AUDIO_MIDI_SELECT': ('own stream (audio fd, before the first byte)', 'tests/host/audio/second_set_test.inc::AUDIO_MIDI_SELECT'),
     **{n: ('own stream (audio fd); capture exclusive', AUD + '::' + n) for n in (
         'AUDIO_GET_CAPS', 'AUDIO_SET_FORMAT', 'AUDIO_GET_STATUS', 'AUDIO_SET_GAIN', 'AUDIO_DRAIN', 'AUDIO_RESET',
         'AUDIO_REFILL_READ', 'AUDIO_GET_PRODUCER', 'AUDIO_SET_PRODUCER_TARGET', 'AUDIO_CAPTURE_CAPS', 'AUDIO_CAPTURE_START', 'AUDIO_CAPTURE_ACQUIRE',
@@ -390,6 +401,13 @@ MAP['devctl'] = {
     'MIXER_SET_LINE': ('designated desktop or SYSTEM; playback needs control fd, recording accepts observer (k04)', AUD + '::ciuki_mixer_line'),
     'NET_GET_STATE': (ANY + ' (net fd, copied state)', FILES + '::NET_GET_STATE'),
     'NET_QUERY_DRIVER_PACK': (ANY + ' (net fd, copied qualification)', H13N + '::NET_QUERY_DRIVER_PACK'),
+    # fx-census: interface counters are public (GetIfEntry); the provider router is per logon session and
+    # its machine policy (SET) administrator-only, the remote password change the caller's own identity.
+    'NET_GET_COUNTERS': (ANY + ' (net fd, copied interface counters)', 'tests/host/net/net_test.c::NET_GET_COUNTERS'),
+    'NET_PROVIDER_CONTROL': ('own logon session (network identity of the caller; other sessions ENOENT)',
+                             'tests/host/net/network_profile_test.c::network_mapping_control(&vfs,other,&q)==-ENOENT'),
+    'NET_PROVIDER_ADMIN': ('GET live subject; SET ' + ADMIN + '; PASSWORD the caller\'s own network identity',
+                           'tests/host/net/network_policy_test.c::network_admin_control(&v,&user,&q)==-EPERM'),
     **{n: ('own-session port owner (COM fd, generation)', 'tests/host/com_test.c::' + n) for n in (
         'COM_GET_OWNER', 'COM_GET_STATUS', 'COM_SET_LINE', 'COM_SET_MODEM')},
     'COM_GET_LINE': ('own-session port owner (COM fd, generation)', 'tests/host/dosvm_uart_seams.inc::COM_GET_LINE'),
@@ -416,6 +434,7 @@ MAP['devctl'] = {
     'INPUT_KEYBOARD_SET': (GRANT + ' (transient keyboard state)', DEV + '::INPUT_KEYBOARD_SET'),
     'INPUT_POINTER_GET': (GRANT + ' (active input owner; copied screen hotspot only)', 'tests/host/security/logon_service_test.c::INPUT_POINTER_GET'),
     'INPUT_POINTER_SET': (GRANT + ' (active input owner; generation and screen bounds)', 'tests/host/security/logon_service_test.c::INPUT_POINTER_SET'),
+    'INPUT_FORCE_CONTROL': (GRANT + ' (input owner; force feedback of the owned device)', 'tests/host/security/input_devices_test.c::INPUT_FORCE_CONTROL'),
     'INPUT_POINTER_TRACK': (GRANT + ' (live input owner; generation, screen, hotspot, speed and clip bounds; fx-t31-ui)', 'tests/host/desktop/pointer_track_test.c::INPUT_POINTER_TRACK'),
     'LPT_GET_CONFIG': ('own-session port owner (LPT fd)', 'tests/host/lpt_test.c::lpt_devctl'),
     'LPT_GET_STATUS': ('own-session port owner (LPT fd)', FILES + '::LPT_GET_STATUS'),
@@ -427,6 +446,8 @@ MAP['devctl'] = {
     'MEDIA_GET_NTFS_STATUS': (ANY + ' (copied mount state)', DEV + '::MEDIA_GET_NTFS_STATUS'),
     'MEDIA_GET_FORMAT': (ANY + ' (format progress)', H13N + '::MEDIA_GET_FORMAT'),
     'MEDIA_GET_CONVERT': (ANY + ' (conversion progress)', H13N + '::MEDIA_GET_CONVERT'),
+    'MEDIA_GET_FORMAT_STATUS': (ANY + ' (format progress)', DEV + '::MEDIA_GET_FORMAT_STATUS'),
+    'MEDIA_GET_PAGER': (ANY + ' (copied pager state)', 'tests/host/proc/pwst_test.c::MEDIA_GET_PAGER'),
     'MEDIA_CD_STATE': (ANY + ' (copied state)', DEV + '::MEDIA_CD_STATE'),
     'MEDIA_CD_INFO': (ANY + ' (copied state)', 'tests/host/atapi_test.inc::MEDIA_CD_INFO'),
     'MEDIA_CD_TOC': (ANY + ' (copied state)', 'tests/host/atapi_test.inc::MEDIA_CD_TOC'),
@@ -437,6 +458,7 @@ MAP['devctl'] = {
     'MEDIA_SET_LABEL': ('Guest denied; Users removable; administrator fixed/system', DEV + '::MEDIA_SET_LABEL'),
     'MEDIA_FORMAT': (ADMIN + '; system volume through the SYSTEM broker', DEV + '::MEDIA_FORMAT'),
     'MEDIA_CONVERT': (ADMIN + '; system volume through the SYSTEM broker', DEV + '::MEDIA_CONVERT'),
+    'MEDIA_CANCEL_FORMAT': (ADMIN + '; system volume through the SYSTEM broker', DEV + '::MEDIA_CANCEL_FORMAT'),
     'MEDIA_DEFRAG_ANALYZE': (ADMIN + '; system volume through the SYSTEM broker', DEV + '::MEDIA_DEFRAG_ANALYZE'),
     'MEDIA_DEFRAG_STEP': (ADMIN + '; system volume through the SYSTEM broker', DEV + '::MEDIA_DEFRAG_STEP'),
     'MEDIA_FLOPPY_READ': (ADMIN + ' (raw floppy snapshot)', DEV + '::MEDIA_FLOPPY_READ'),
@@ -447,6 +469,9 @@ MAP['devctl'] = {
     'CIUKI_SETUP_NET_QUERY': (SETUP, DEV + '::CIUKI_SETUP_NET_QUERY'),
     'DISPLAY_GET_MONITOR': (GRANT + ' (display fd)', 'tests/host/display_test.c::display_monitor_query'),
     'DISPLAY_GET_REFRESH': (GRANT + ' (display fd)', 'tests/host/display_test.c::display_refresh_query'),
+    # fx-census (overlaps the fx-ota-ssh lane's own entry; the lead keeps one).
+    'DISPLAY_GET_CAPTURE': ('SYSTEM processes of the SSH service lineage (security_sshd_lineage); bounded snapshot (fx-ota ssh)',
+                            SVC + '::DISPLAY_GET_CAPTURE'),
 }
 
 # VFS: the access bits every adapter (native, Win32, DOS) asks policy_check
@@ -560,4 +585,68 @@ def check_defaults(root):
         problems.append('channel.c max_op OWNER differs from the OWNER query table (14)')
     if len(call101(root)) != 15:
         problems.append(f'security_syscall serves {len(call101(root))} operations, its range check says 15')
+    problems += check_unknown_probes(root)
+    return problems
+
+
+# fx-census: the H13 "unknown selector" probes in system_services_test.c
+# must stay unknown. A lane that assigns the probed number (call 99 op 13
+# became CIUKI_RECOVERY_UPDATE, SETTING 9 became DOS_BOOT, call 101 op 15
+# SERVICE_LISTEN) silently turns a default-branch probe into a malformed
+# request to a served operation; the census reports it instead.
+PROBES = 'tests/host/security/system_services_test.c'
+
+
+def _defines(root, names):
+    text = _read(root, 'src/kernel/include/ciuki/abi.h') + _read(root, 'src/kernel/include/ciuki/input_abi.h')
+    out = {}
+    for n in names:
+        m = re.search(r'#define ' + n + r'\s+(0x[0-9a-fA-F]+|\d+)u?\b', text)
+        if m:
+            out[n] = int(m.group(1), 0)
+    return out
+
+
+def served_values(root):
+    """Numeric values of the served selectors, per probed dispatcher."""
+    abi = _read(root, 'src/kernel/include/ciuki/abi.h')
+    body = _block(abi, 'enum ciuki_syscall {', '};')
+    native = {int(v) for n, v in re.findall(r'(CIUKI_SYS_\w+)\s*=\s*(\d+)', body) if not n.startswith('CIUKI_SYS_RESERVED_')}
+    native |= {int(v) for v in re.findall(r'enum ciuki_w32_syscall \{\s*CIUKI_SYS_W32\s*=\s*(\d+)', abi)}
+    actions = call99_actions(root)
+    jobs = _read(root, 'src/kernel/fs/sysvc_jobs.c')
+    settings = sorted(set(re.findall(r'case (CIUKI_SYSTEM_SETTING_\w+)', jobs)))
+    return {
+        'unknown_nr': native,
+        'unknown_101': set(_defines(root, call101(root)).values()),
+        'unknown_99': set(_defines(root, call99(root)).values()),
+        'setting': set(_defines(root, settings).values()),
+        'job': set(_defines(root, [a for a in actions if a.startswith('CIUKI_SYSTEM_JOB_')]).values()),
+        'devctl': set(_defines(root, devctl(root)).values()),
+    }
+
+
+def probe_values(text):
+    """The literal selector numbers the H13 harness expects to be unknown."""
+    out = {}
+    for name in ('unknown_nr', 'unknown_101', 'unknown_99'):
+        m = re.search(r'static const uint32_t ' + name + r'\[\]\s*=\s*\{([^}]*)\}', text)
+        out[name] = [int(v.strip().rstrip('uU'), 0) for v in m.group(1).split(',') if v.strip()] if m else None
+    out['setting'] = [int(v, 0) for v in re.findall(r'\bsetting\(&\w+,\s*(0x[0-9a-fA-F]+|\d+)\s*,', text)]
+    out['job'] = [int(v, 0) for v in re.findall(r'\bjob\(&\w+,\s*(0x[0-9a-fA-F]+|\d+)\s*,', text)]
+    out['devctl'] = [int(v, 0) for v in re.findall(r'CIUKI_SYS_DEVCTL,\s*[^,]+,\s*(0x[0-9a-fA-F]+)u', text)]
+    return out
+
+
+def check_unknown_probes(root, text=None):
+    text = _read(root, PROBES) if text is None else text
+    served = served_values(root)
+    problems = []
+    for family, values in probe_values(text).items():
+        if values is None:
+            problems.append(f'{PROBES}: probe list {family} not found')
+            continue
+        for v in values:
+            if v in served[family]:
+                problems.append(f'{PROBES}: {family} probe {v:#x} is a served selector, not an unknown one')
     return problems

@@ -269,6 +269,7 @@ static void test_matrix(void)
         {"/Documents/Desktop/Quake III Arena Demo",31,3},
         {"/CIUKILDR",31,1},{"/BOOT.CFG",31,1},
         {"/System/SFC.LST",31,1}, /* sec-sysvc: the SFC restore service's baseline */
+        {"/System/Update",31,1},{"/System/Rollback",31,1}, /* fx-ota: staged package and rollback set (fx-census: expectation refreshed) */
         {"/System/SETUP.LST",31,1},{"/System/SFC.CMP",31,1}, /* component trust inputs */
         {"/System/SysBckup",1,1}  /* sec-sysvc2: Registry Checker's backups, the broker's restore input */
     };
