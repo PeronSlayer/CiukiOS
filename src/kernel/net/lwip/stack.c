@@ -278,12 +278,21 @@ static void stack_line(uint64_t now)
          (unsigned long long)(c.rx_errors + c.tx_errors), (unsigned long long)c.dropped,
          (unsigned long long)c.frames_in, (unsigned long long)c.frames_out, resolved, failed);
 }
+/* fx-ota netlog (netlog_udp.c): the collector's sender runs on this pass
+ * too. Weak: the focused socket/dial-up harnesses link no netlog. */
+extern void netlog_core_pass(void) __attribute__((weak));
+int net_stack_netif_port(const struct netif *n)
+{
+    for (unsigned i = 0; i < 2; i++) if (n && n == &ports[i].interface && ports[i].attached) return (int)ports[i].index;
+    return -1;
+}
 static void watch(void *unused)
 {
     (void)unused; uint64_t now = cu_now();
     for (unsigned i = 0; i < 2; i++) if (ports[i].attached) { dhcp_observe(&ports[i]); dhcp_timeout_check(&ports[i], now); }
     stack_line(now);
     ciuki_tcp_records();
+    if (netlog_core_pass) netlog_core_pass();
     sys_prot_t f = sys_arch_protect(); watch_pending = false; sys_arch_unprotect(f);
 }
 void net_stack_watch(void)

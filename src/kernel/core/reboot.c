@@ -2,12 +2,17 @@
  * Source links and the QEMU -no-reboot policy: test-architecture.md (f1-28).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/reboot.h>
+#include <ciuki/netlog.h>
 #ifndef REBOOT_HOST
 #include <ciuki/abi.h>   /* EIO, ENOTSUP of kernel_reboot_pci_only */
 #include <ciuki/cpu.h>
 #include <ciuki/kernel.h>
 #endif
 
+/* fx-ota review L5: restart paths (the fatal screen, the update lane's apply
+ * reboot) call netlog_flush unconditionally; net/lwip/netlog_udp.c defines
+ * the real one, this default links when netlog is absent. */
+__attribute__((weak)) int netlog_flush(uint32_t timeout_ms) { (void)timeout_ms; return 0; }
 static bool hard_reset(const struct reboot_ops *ops, void *ctx)
 {
     if (!ops->hard || !ops->hard(ctx)) return false;

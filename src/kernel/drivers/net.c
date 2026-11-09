@@ -10,6 +10,7 @@
 #include <ciuki/net_control.h>
 #include <ciuki/timing.h>
 #include <ciuki/net_bridge.h>
+#include <ciuki/netlog.h>
 
 #define NET_EIO 5
 #define NET_EBUSY 16
@@ -428,6 +429,32 @@ int netif_transmit(struct netif *d, gen_t generation, const void *frame, unsigne
     else if (err && err != -NET_ENODEV) quarantine_locked(d, "transmit_fault");
     else if (!err) d->stats.tx_submitted++;
     kmutex_unlock(&d->mutex); return err;
+}
+/* fx-ota netlog: the panic path's polled transmit (Linux netconsole uses
+ * netpoll the same way: the driver's start_xmit with interrupts off, and
+ * its poll routine to retire descriptors). Interrupts are off and nothing
+ * else runs, so the device is used only when no thread owns its mutex
+ * (a trylock); an external (NDIS) owner is never entered. A busy ring is
+ * retired through receive_poll (the frames it returns are discarded), with
+ * a bounded number of attempts: the PIT does not advance with interrupts
+ * off, so no driver deadline expires here. */
+#define NET_EMERGENCY_ATTEMPTS 4000u
+int netif_emergency_transmit(unsigned index, const void *frame, unsigned length)
+{
+    static uint8_t discard[NET_FRAME_MAX];
+    struct netif *d = index < device_count ? &devices[index] : 0;
+    if (!d || !d->driver || !frame || length < 14 || length > NET_FRAME_MAX) return -EINVAL;
+    if (read_eflags() & 0x200) return -EBUSY;
+    if (d->mutex.owner || d->external_owner || !d->ready || !d->running || d->stopping || d->quarantined ||
+        d->administratively_down || d->link == NET_LINK_DOWN || !d->driver->transmit || !d->driver->receive_poll) return -ENODEV;
+    for (unsigned attempt = 0; attempt < NET_EMERGENCY_ATTEMPTS; attempt++) {
+        int e = d->driver->transmit(d, frame, length);
+        if (!e) { d->stats.tx_submitted++; return 0; }
+        if (e != -NET_EBUSY && e != -EAGAIN) return e;
+        if (d->driver->receive_poll(d, discard) < 0) return -EIO;
+        for (unsigned i = 0; i < 4; i++) outb(0x80, 0); /* ~1 us each on ISA timing */
+    }
+    return -ETIMEDOUT;
 }
 int netif_promiscuous(struct netif *d, gen_t generation, bool on)
 {

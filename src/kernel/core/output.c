@@ -13,8 +13,11 @@
 #include <ciuki/blackbox.h>
 #include <ciuki/ledger.h>
 #include <ciuki/fatal.h>
+#include <ciuki/netlog.h>
 #pragma weak blackbox_capture
 #pragma weak blackbox_panic
+#pragma weak netlog_panic_record
+#pragma weak netlog_panic_flush
 
 static char run_id[9] = "00000000";
 static uint32_t seq, sequence_first=1, premature_records;
@@ -142,6 +145,7 @@ static void emit_line(const char *probe, const char *event, const char *extra, b
     buf[n] = '\n';
     buf[n + 1] = 0;
     if (!ordinary && blackbox_panic) blackbox_panic(buf,(size_t)n+1);
+    if (!ordinary && netlog_panic_record) netlog_panic_record(buf,(size_t)n+1);
     if (ordinary && disk_copy) {
         if (verbose) bootlog_capture_verbose(buf, (size_t)n + 1);
         else if (periodic) bootlog_capture_ring(buf, (size_t)n + 1);
@@ -274,6 +278,8 @@ void panic(const char *fmt, ...)
     console_set_color(0xFFFFFF, 0x800000);
     kputs_raw("Ciuki VMM panic: halting.\n");
     rec_emit_panicsafe("panic", "PANIC", extra);   /* last output */
+    /* fx-ota: stream the crash records while the machine still runs. */
+    if (netlog_panic_flush) netlog_panic_flush();
     /* G13: after the records, the console shows the formatted screen. */
     struct fatal_report report = { .frame = false, .task = g_current ? g_current->name : "boot", .reason = reason };
     fatal_screen(&report);
@@ -300,6 +306,7 @@ void panic_frame(struct trap_frame *tf, const char *why)
     rec_emit_panicsafe("panic", "DATA", regs);
     kputs_raw("Ciuki VMM panic: halting.\n");
     rec_emit_panicsafe("panic", "PANIC", extra);   /* last output */
+    if (netlog_panic_flush) netlog_panic_flush();
     struct fatal_report report = { .frame = true, .vector = tf->vector, .error = tf->err, .cs = tf->cs,
                                    .eip = tf->eip, .cr2 = cr2, .task = g_current ? g_current->name : "boot" };
     fatal_screen(&report);
@@ -318,6 +325,7 @@ void df_handler(void)
     console_set_color(0xFFFFFF, 0x800000);
     kputs_raw("Ciuki VMM double fault: halting.\n");
     rec_emit_panicsafe("panic", "PANIC", extra);   /* last output */
+    if (netlog_panic_flush) netlog_panic_flush();
     struct fatal_report report = { .frame = true, .vector = 8, .error = 0, .cs = g_tss.cs,
                                    .eip = g_tss.eip, .cr2 = read_cr2(), .task = g_current ? g_current->name : "boot" };
     fatal_screen(&report);

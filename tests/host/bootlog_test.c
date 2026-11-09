@@ -108,6 +108,36 @@ static void reset_model(void)
     fail_seek = fail_write = fail_truncate = fail_commit = 0; short_write = false;
     sync_waiting=storage_turn=service_sync=produce_during_sync=false;device_write=NULL;commit_hook=NULL;
 }
+/* fx-ota netlog: every captured record is offered to the LAN stream, with
+ * its class, also when this sink is disabled (storage failure or after
+ * shutdown) and when a statistic is suppressed by the window budget. */
+static unsigned netlog_calls, netlog_periodic, netlog_verbose;
+static size_t netlog_bytes;
+void netlog_capture(const char *s, size_t n, bool periodic, bool verbose)
+{
+    CHECK(s && n); netlog_calls++; netlog_bytes += n; netlog_periodic += periodic; netlog_verbose += verbose;
+}
+static void netlog_feed(void)
+{
+    reset_model(); netlog_calls = netlog_periodic = netlog_verbose = 0; netlog_bytes = 0;
+    bootlog_capture("[a] one\n", 8); bootlog_capture_ring("[cpu] task=x\n", 13); bootlog_capture_verbose("[v]\n", 4);
+    CHECK(netlog_calls == 3 && netlog_bytes == 25 && netlog_periodic == 2 && netlog_verbose == 1);
+    /* A budget-suppressed statistic still reaches the LAN copy. */
+    model_now = 1;
+    for (unsigned i = 0; i < BOOTLOG_DUMP_LINES * 3; i++) bootlog_capture_ring("[cpu] task=y\n", 13);
+    CHECK(netlog_calls == 3 + BOOTLOG_DUMP_LINES * 3 && snapshot().budget_dropped_lines);
+    /* A disabled disk sink (failed storage) never silences the stream. */
+    disabled = true; uint64_t captured = snapshot().captured;
+    bootlog_capture("[storage] failure drive=C\n", 26);
+    CHECK(netlog_calls == 4 + BOOTLOG_DUMP_LINES * 3 && snapshot().captured == captured);
+    /* A bulk w32_log record arrives whole (the disk sink slices it). */
+    char bulk[1500]; memset(bulk, 'w', sizeof(bulk)); bulk[sizeof(bulk) - 1] = '\n';
+    disabled = false; size_t before = netlog_bytes; unsigned calls = netlog_calls;
+    bootlog_capture(bulk, sizeof(bulk));
+    CHECK(netlog_calls == calls + 1 && netlog_bytes == before + sizeof(bulk));
+    reset_model();
+    puts("PASS bootlog -> netlog: every record with its class, budget-suppressed and disabled-sink records included");
+}
 static void retention(void)
 {
     reset_model(); disk_size = 9; memcpy(disk, "OLD BOOT\n", 9);
@@ -802,4 +832,4 @@ static void shutdown_drain_owner(void)
     CHECK(!bootlog_shutdown() && !shutdown_pauses && !snapshot().active && !memcmp(disk,line,sizeof(line)-1));
     puts("bootlog: shutdown waits for the storage task's drain turn (39 ms T23 case), bounded refusal changes nothing, retry seals the log PASS");
 }
-int main(void) { self_barrier_pressure();report_snapshot();statistic_budget(); stalled_metadata();bounded_pause();class_pressure();turn_budget();commit_race();pressure_watermarks();throughput(4000000);throughput(300000);recovered_prefix(); retention(); errors(); shutdown_drain_owner(); synchronous_records();sync_bounds();overlapping_watermarks();nonblocking_records();batching_and_cadence();runtime_summaries(); return 0; }
+int main(void) { netlog_feed(); self_barrier_pressure();report_snapshot();statistic_budget(); stalled_metadata();bounded_pause();class_pressure();turn_budget();commit_race();pressure_watermarks();throughput(4000000);throughput(300000);recovered_prefix(); retention(); errors(); shutdown_drain_owner(); synchronous_records();sync_bounds();overlapping_watermarks();nonblocking_records();batching_and_cadence();runtime_summaries(); return 0; }

@@ -194,6 +194,14 @@ follows the keys only when the tray volume popup opens) and wins over
 `ecpoll=1`, which selects the 1 Hz diagnosis rate. The loader only accepts
 the two tokens and leaves them in the copied boot options.
 
+The `BOOT.CFG` token `netlog=<value>` (fx-ota; 1 to 21 printable
+characters: `netlog=<a.b.c.d>[:port]` with a private or link-local
+address, `netlog=broadcast[:port]` under QEMU only, or `netlog=0`) streams the kernel log to a collector on the LAN, like Linux's
+`netconsole=` parameter. The loader only accepts the token and leaves it in
+the copied boot options; the kernel validates the value (an invalid one
+leaves streaming off and logs `[netlog] config ... reason=invalid_token`).
+See [ciukios-update.md](design/ciukios-update.md), "netlog".
+
 ## Shutting down
 
 The desktop calls `ciuki_power()` (system call 73): reboot, power off

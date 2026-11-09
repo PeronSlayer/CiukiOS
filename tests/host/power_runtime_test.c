@@ -114,6 +114,17 @@ int power_s5_fallback_off(bool forced)
 }
 #include "../../src/kernel/core/power_source.c"
 #include "../../src/kernel/core/power.c"
+/* fx-ota review L5 (fails on d26633345, which flushed before storage):
+ * netlog's final flush runs after the storage flush (S/F) and before the
+ * network quiesce (N/Q, D), bounded to 1 s, on the orderly and forced paths. */
+static char netlog_order[64];
+static unsigned netlog_flushes;
+static uint32_t netlog_bound;
+int netlog_flush(uint32_t timeout_ms)
+{
+    snprintf(netlog_order, sizeof(netlog_order), "%s", order); netlog_flushes++; netlog_bound = timeout_ms;
+    return 0;
+}
 static void provide(enum power_source_kind kind)
 {
     power_source_release(source.provider, false, 0);
@@ -572,6 +583,18 @@ static void test_s5_fallback(void)
     assert(power_syscall(CIUKI_POWER_FORCE_OFF)==-ENOTSUP && strstr(last,"no soft-off provider acpi_s5=s5"));
     puts("PASS power runtime fx-acpioff: provider order (ACPI/APM first, S5 register fallback after a returned Off or without a provider), CAN_OFF, latch-only, no reboot use, forced path order and fence refusal");
 }
+static void test_netlog_order(void)
+{
+    reset(); netlog_flushes = 0;
+    if (!setjmp(reboot_return)) { (void)power_syscall(CIUKI_POWER_REBOOT); assert(0); }
+    assert(!strcmp(order, "SNQR") && netlog_flushes == 1 && !strcmp(netlog_order, "S") && netlog_bound <= 1000);
+    reset(); netlog_flushes = 0; sync_error = -EBUSY;   /* refused flush: nothing irreversible, no netlog wait */
+    assert(power_syscall(CIUKI_POWER_REBOOT) == -EBUSY && !netlog_flushes);
+    reset(); netlog_flushes = 0; force_flushes = 0; force_flush_result = 0;
+    if (!setjmp(reboot_return)) { (void)power_syscall(CIUKI_POWER_FORCE_REBOOT); assert(0); }
+    assert(netlog_flushes == 1 && !strcmp(netlog_order, "F") && netlog_bound <= 1000);
+    puts("PASS fx-ota netlog flush after the storage flush, before the network quiesce, <=1 s (orderly and forced)");
+}
 int main(void)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
@@ -588,6 +611,7 @@ int main(void)
     assert(power_syscall(CIUKI_POWER_END_SESSION)==-EBUSY && maintenance_calls==2);
     puts("PASS fx-t26 power maintenance: nonblocking end/cancel, authority, running/stopped/uncertain refusal");
     test_forced();
+    test_netlog_order();
     test_audio_settings_flush();
     test_refusal_component();
     reset(); assert(power_source_soft_off()==-EBUSY && !stages); /* no orderly proof yet */

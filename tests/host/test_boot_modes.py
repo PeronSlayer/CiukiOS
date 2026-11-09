@@ -332,7 +332,11 @@ class LoaderParserTests(unittest.TestCase):
                    '3d=probe', 'safe=0 serial=1 3d=probe', '3d=probe\r\nsafe=1',
                    'serial=0 3d=probe\n', '3d=probeX', 'x3d=probe', '3d=', '3d=off',
                    # G14 Startup menu and AutoScan tokens.
-                   'menu=1', 'autoscan=0', 'autoscan=2', 'safe=0 serial=1 menu=1 autoscan=2\n', 'menu=0', 'autoscan=1', 'menu=11')
+                   'menu=1', 'autoscan=0', 'autoscan=2', 'safe=0 serial=1 menu=1 autoscan=2\n', 'menu=0', 'autoscan=1', 'menu=11',
+                   # fx-ota netlog collector token.
+                   'netlog=10.0.2.2', 'safe=0 serial=1 netlog=192.168.100.200:5514\r\n', 'netlog=broadcast', 'netlog=0',
+                   'netlog=255.255.255.255:65535', 'netlog=255.255.255.255:655351', 'netlog=', 'xnetlog=1', 'netlog=a\tb',
+                   'netlog', 'netlog=10.0.2.2 3d=probe')
         for flags in (0, 1, 2, 3):
             for text in options:
                 with self.subTest(flags=flags, text=text):
@@ -366,6 +370,14 @@ class LoaderParserTests(unittest.TestCase):
         self.assertEqual(self.machine.field(8) & 0x43, 2)
         start=0x20000+self.machine.info+0x0a8  # CBI options, independent wire offset
         self.assertEqual(self.machine.mem[start:start+len(text)+1],text.encode()+b'\0')
+
+    def test_assembled_netlog_token_reaches_kernel(self):
+        """fx-ota: the old loader refused the token (fatal SELECT_ERROR)."""
+        text='safe=0 serial=1 netlog=10.0.2.2:5514'
+        self.assertTrue(self.machine.config(text, 2))
+        start=0x20000+self.machine.info+0x0a8  # CBI options
+        self.assertEqual(self.machine.mem[start:start+len(text)+1],text.encode()+b'\0')
+        self.assertFalse(self.machine.config('netlog=' + 'x' * 22, 2))
 
     def test_elf_fills_shared_scratch_before_first_header_validation(self):
         m = self.machine

@@ -20,6 +20,7 @@ static void ingress(struct netif *device, const uint8_t *frame, unsigned bytes, 
 /* fx-11: the net-input worker sleeps until woken (drivers/net.c); a queued
  * frame wakes it. Weak: host harnesses link this file without the worker. */
 void net_worker_kick(void) __attribute__((weak));
+void netlog_kick(void) __attribute__((weak));
 int net_stack_transmit(unsigned index, const void *frame, unsigned bytes)
 {
     if (index >= 2 || bytes < 14 || bytes > NET_FRAME_MAX) return -EINVAL;
@@ -96,5 +97,7 @@ bool net_stack_driver_service(void)
         }
         kmutex_lock(&outgoing[i].lock); if (outgoing[i].count) pending = true; kmutex_unlock(&outgoing[i].lock);
     }
+    /* fx-ota netlog: hand-off room was just made; queued log records may go. */
+    if (netlog_kick) netlog_kick();
     return pending;
 }

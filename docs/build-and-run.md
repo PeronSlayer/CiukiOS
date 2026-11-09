@@ -127,6 +127,53 @@ in `src/kernel/net/lwip/import.json`. NSIS 2.51 source and binary pins are in
 [`config/nsis.json`](../config/nsis.json), for host-side installer fixtures.
 No normal build downloads these inputs or falls back to an unpinned version.
 
+### LAN log streaming (netlog)
+
+CiukiOS can stream its kernel log, the SYSTEM logs and its crash records to
+the development PC over the LAN as RFC 5424 syslog over UDP (design:
+[ciukios-update.md](design/ciukios-update.md), "netlog"). It is off unless
+configured; release images carry no configuration. Start the collector
+once; it keeps running across any number of boots and writes one file per
+boot, never overwriting one:
+
+```bash
+# foreground
+python3 scripts/netlog_recv.py --port 5514
+# or as a long-lived background service of the user session
+systemd-run --user --unit=ciuki-netlog -p MemoryMax=256M \
+    python3 "$PWD/scripts/netlog_recv.py" --port 5514 --image-sha <image sha256>
+journalctl --user -u ciuki-netlog -f      # one line per new boot
+systemctl --user stop ciuki-netlog
+```
+
+Files: `legacy/local/physical/<image-sha8>/net/boot-<boots>-<identity8>-<boot_id>.log`
+(untracked) and `index.tsv` (one row per boot). `<image-sha8>` comes from the
+update lane's `[update] identity= base=` record, else `--image-sha`, else
+`unknown`; `<boots>` is the persistent boot counter (`[bootstat] bound
+boot=`). Lines are the records as in `BOOT.LOG`; `[prevboot] ` lines are
+the previous boot's black-box tail (its crash record), `[syslog NAME] `
+lines come from `C:\SYSTEM\LOGS`, `# netlog-recv gap:` lines count lost
+records. Read the kernel's own counters in `[netlog] sent= dropped=`.
+
+Enable it on the CiukiOS side with one of (first match wins):
+
+| Where | Example | Use |
+| --- | --- | --- |
+| QEMU fw_cfg item | `-fw_cfg name=opt/it.alcybercloud.ciukios/netlog,string=netlog=10.0.2.2` | QEMU runs, no image change, not a test request |
+| `BOOT.CFG` token | `safe=0 serial=1 netlog=192.168.1.20` (or `netlog=<ip>:514`, `netlog=0`) | trial hardware image |
+| `C:\SYSTEM\SETTINGS\netlog.cfg` | `enabled=1`, `collector=192.168.1.20`, `port=5514` | trial configuration on an installed system |
+
+Under QEMU user-mode networking the guest reaches the host's loopback at
+`10.0.2.2`, so the collector's default bind (all addresses, port 5514)
+receives it; the netdev must not use `restrict=on` (the runner's `f6-net`
+cases do). On the LAN the collector must be on the same subnet as CiukiOS
+(an off-link address is refused), its address must be private (10/8,
+172.16/12, 192.168/16) or link-local (169.254/16), and the PC's firewall
+must accept UDP 5514. `netlog=broadcast` and `collector=broadcast` work
+only under QEMU. Lines of `C:\SYSTEM\LOGS` are streamed only to a
+collector named in `BOOT.CFG` or `netlog.cfg`. The boot log records `[netlog] config source= state=`, `[netlog]
+start collector=` and, every minute while sending, `[netlog] sent=`.
+
 ### Reused Wine DLLs (f5-20D)
 
 `make build-full` runs `make upper` between the apps and the image

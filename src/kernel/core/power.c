@@ -426,6 +426,11 @@ bool acpi_firmware_extent(const struct ciuki_e820 *map, unsigned count, uint32_t
 
 #if !defined(POWER_HOST) || defined(POWER_HOST_RUNTIME)
 extern int power_devices_quiesce_terminal(void) __attribute__((weak));
+/* fx-ota netlog: the last records, the storage flush's included, reach the
+ * LAN collector before the network is quiesced (bounded; nothing waits when
+ * netlog is off). */
+extern int netlog_flush(uint32_t) __attribute__((weak));
+#define POWER_NETLOG_FLUSH_MS 1000u
 extern int ata_power_quiesce(void) __attribute__((weak));
 /* fx-hlautorun (core/power_quiesce.c, weak for the harnesses without it):
  * which quiesce step refused, and the read-only preflight that logs the
@@ -525,6 +530,9 @@ static int power_sequence(bool off)
         e = flush_storage();
         /* EBUSY before any irreversible step: the session continues intact. */
         if (e) { if (e != -EBUSY) power_progress = CIUKI_POWER_UNCERTAIN; return e; }
+        /* Review L5: after the storage flush, so its records reach the LAN
+         * too; before the quiesce stops the network. At most 1 s. */
+        if (netlog_flush) (void)netlog_flush(POWER_NETLOG_FLUSH_MS);
         power_progress = CIUKI_POWER_UNCERTAIN;
         e = power_devices_quiesce_terminal ? power_devices_quiesce_terminal() : -ENOTSUP;
         if (e) {
@@ -586,6 +594,7 @@ static int power_force(bool off, uint32_t pid)
         while ((e = storage_sync_bounded(end)) == -EAGAIN && !deadline_passed(end)) task_sleep_ms(10);
         klog("[power] forced flush result=%d", e == -EAGAIN ? -ETIMEDOUT : e);
     }
+    if (netlog_flush) (void)netlog_flush(POWER_NETLOG_FLUSH_MS);
     int fence;
     {
         uint64_t end = deadline_after_ms(POWER_FORCE_QUIESCE_MS);

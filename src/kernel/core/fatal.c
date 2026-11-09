@@ -11,6 +11,7 @@
 #ifndef FATAL_HOST
 #include <ciuki/cpu.h>
 #include <ciuki/reboot.h>
+#include <ciuki/netlog.h>
 #endif
 
 /* The kernel formatter has no precision: bounded copies stand in for %.Ns. */
@@ -156,7 +157,8 @@ __attribute__((noreturn)) void fatal_screen(const struct fatal_report *r)
             continue;
         }
         enum fatal_choice c = fatal_key_feed(&keys, inb(0x60));
-        if (c == FATAL_RESTART) kernel_reboot();
+        /* fx-ota: interrupts are off here; netlog sends by polled transmit. */
+        if (c == FATAL_RESTART) { (void)netlog_flush(NETLOG_FLUSH_MS); kernel_reboot(); }
         if (c == FATAL_STAY) for (;;) { cli(); hlt(); }
     }
 }
