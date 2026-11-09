@@ -24,6 +24,7 @@ int vfs_open(struct vfs_table *t, const char *path, unsigned flags, enum vfs_sha
     (void)t; (void)share; (void)attr; assert(flags == VFS_READ && !settings_fd);
     if (!strcmp(path, "C:\\SYSTEM\\SETTINGS\\performance.cfg")) { if (!settings_perf) return -FS_ENOENT; settings_fd = 3; }
     else if (!strcmp(path, "C:\\SYSTEM\\HWPROF.CFG")) { if (!settings_hw || settings_legacy) return -FS_ENOENT; settings_fd = 4; }
+    else if (!strcmp(path, "C:\\SYSTEM\\SETTINGS\\trial.cfg")) return -FS_ENOENT;   /* fx-ota ssh: no trial configuration here */
     else { assert(!strcmp(path, "C:\\SYSTEM\\SETTINGS\\hwprofiles.cfg")); if (!settings_hw) return -FS_ENOENT; settings_fd = 4; }
     return settings_fd;
 }
