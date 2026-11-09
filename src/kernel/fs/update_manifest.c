@@ -235,7 +235,7 @@ bool update_trial_parse(const char *text, size_t n, struct update_trial *out)
         if (!eq) return false;
         size_t k = (size_t)(eq - s), v = len - k - 1; const char *val = eq + 1; uint32_t x;
         if (k == 5 && !__builtin_memcmp(s, "trial", 5)) { if (v != 1 || (val[0] != '0' && val[0] != '1')) return false; out->trial = val[0] == '1'; }
-        else if (k == 21 && !__builtin_memcmp(s, "update_fallback_boots", 21)) { if (!parse_u32(val, v, &x) || x < 1 || x > 9) return false; out->fallback_boots = (uint8_t)x; }
+        else if (k == 21 && !__builtin_memcmp(s, "update_fallback_boots", 21)) { if (!parse_u32(val, v, &x) || x < 1 || x > BOOTSTAT_UPDATE_LIMIT_MAX) return false; out->fallback_boots = (uint8_t)x; }
         else if (k == 14 && !__builtin_memcmp(s, "update_confirm", 14)) {
             if (v == 6 && !__builtin_memcmp(val, "manual", 6)) out->confirm_manual = true;
             else if (v == 7 && !__builtin_memcmp(val, "desktop", 7)) out->confirm_manual = false;
@@ -243,7 +243,12 @@ bool update_trial_parse(const char *text, size_t n, struct update_trial *out)
         }
         else if (k == 21 && !__builtin_memcmp(s, "fatal_restart_seconds", 21)) { if (!parse_u32(val, v, &x) || x > 3600) return false; out->fatal_restart_seconds = (uint16_t)x; }
         else if (k == 21 && !__builtin_memcmp(s, "boot_watchdog_seconds", 21)) { if (!parse_u32(val, v, &x) || x > 3600 || (x && x < 60)) return false; out->boot_watchdog_seconds = (uint16_t)x; }
-        else return false; /* lead decision: netlog keeps its own netlog.cfg; no foreign keys here */
+        /* fx-ota-rt: the file is shared with the SSH lane (design 6.1): its one
+         * documented key `ssh` (0/1, read by system_ssh_parse at boot) is
+         * validated here and owned there. scripts/ciuki_ssh_setup.py writes
+         * ssh=1 first; refusing it discarded the whole trial configuration. */
+        else if (k == 3 && !__builtin_memcmp(s, "ssh", 3)) { if (v != 1 || (val[0] != '0' && val[0] != '1')) return false; }
+        else return false; /* lead decision: netlog keeps its own netlog.cfg; no other foreign keys here */
         at = end + 1;
     }
     return true;

@@ -104,7 +104,11 @@ int pthread_cond_destroy(pthread_cond_t *c) { if(!cond_valid(c))return EINVAL;if
 static int cond_wait(pthread_cond_t *c,pthread_mutex_t *m,const struct timespec *deadline) {
     if(!cond_valid(c)||!mutex_valid(m))return EINVAL;
     if(__atomic_load_n(&m->words[0],__ATOMIC_RELAXED)!=pthread_self())return EPERM;
-    if(m->words[1]!=1 || (deadline&&(deadline->tv_nsec<0||deadline->tv_nsec>=1000000000||deadline->reserved)))return EINVAL;
+    /* fx-ota-rt: tv_sec/tv_nsec are the POSIX members; the wire record's
+     * reserved word is the libc's (proc_wait_word refuses it non-zero). */
+    struct timespec clean;
+    if(m->words[1]!=1 || (deadline&&(deadline->tv_nsec<0||deadline->tv_nsec>=1000000000)))return EINVAL;
+    if(deadline) { clean=(struct timespec){deadline->tv_sec,deadline->tv_nsec,0};deadline=&clean; }
     uint32_t seq=__atomic_load_n(&c->words[0],__ATOMIC_ACQUIRE);
     __atomic_add_fetch(&c->words[2],1,__ATOMIC_RELAXED);
     int e=pthread_mutex_unlock(m);

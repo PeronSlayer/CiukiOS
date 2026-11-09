@@ -262,6 +262,88 @@ class SetupScript(unittest.TestCase):
         merged = ciuki_ssh_setup.merge_trial("# comment\nssh=0\nfatal_restart_seconds=30\n", {"ssh": "1", "trial": "1"})
         self.assertEqual(merged, "# comment\nssh=1\nfatal_restart_seconds=30\ntrial=1\n")
 
+    def test_lead_trial_file_matches_the_c_regressions(self):
+        """fx-ota-rt: the exact trial.cfg of the lead's img34 run (the script's
+        output) is the literal parsed by update_test.c and port_test.c, so the
+        update lane's parser and the SSH lane's parser see the same bytes."""
+        key = ("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGxpZ2h0d2VpZ2h0IGtleSBmb3IgdGVzdGluZyBvbmx5ICAgICA= lead@test")
+        result, files = self.run_setup("--trial-cfg", "fatal_restart_seconds=60", "--trial-cfg", "boot_watchdog_seconds=300",
+                                       "--trial-cfg", "update_confirm=desktop", keys={"lead.pub": key})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = files["System/Settings/trial.cfg"]
+        self.assertEqual(text, "ssh=1\ntrial=1\nfatal_restart_seconds=60\nboot_watchdog_seconds=300\nupdate_confirm=desktop\n")
+        literal = text.replace("\n", "\\n")
+        self.assertIn(f'"{literal}"', (ROOT / "tests/host/update/update_test.c").read_text())
+        self.assertIn(f'"{literal}"', (ROOT / "tests/host/sshd/port_test.c").read_text())
+
+    def test_refuses_keys_the_kernel_discards(self):
+        key = ("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGxpZ2h0d2VpZ2h0IGtleSBmb3IgdGVzdGluZyBvbmx5ICAgICA= owner@test")
+        result, files = self.run_setup("--trial-cfg", "netlog_collector=192.168.1.10:514", keys={"owner.pub": key})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("trial.cfg accepts only", result.stderr)
+        self.assertFalse(files)
+
+
+class SignalRuntime(unittest.TestCase):
+    """fx-ota-rt (img34 QEMU: every session child logged "[sshd] Early exit:
+    signal() error", the listener too when a child exited). The real SDK libc
+    (signals.c, socket.c, time.c) against the real kernel sigaction
+    (syscalls_signal.c) with Dropbear's commonsetup()/sigchld_handler() code:
+    the listener, a re-exec'd child with fresh actions, the re-arm from inside
+    the handler, select/nanosleep/SO_RCVTIMEO/bind with the non-POSIX words of
+    the records left as the caller's bytes. Fails on the old libc (EINVAL)."""
+
+    def test_signal_runtime(self):
+        sysroot = ROOT / "build/tools/ciuki-sdk/sysroot/include"
+        if not (sysroot / "sys/reent.h").is_file():
+            self.skipTest("Ciuki SDK not installed (build/tools/ciuki-sdk)")
+        out = OUT / "sshd-signal-runtime"
+        out.mkdir(parents=True, exist_ok=True)
+        resource = subprocess.run(["clang", "-print-resource-dir"], capture_output=True, text=True, check=True).stdout.strip()
+        common = ["-m32", "-std=c17", "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fno-pic", "-fno-pie", "-O1",
+                  "-g", "-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-Werror"]
+        sdk = [*common, "-Wno-unused-parameter", "-D_DEFAULT_SOURCE", "-D__DYNAMIC_REENT__", "-D__CIUKIOS__=1", "-nostdinc",
+               "-isystem", str(ROOT / "sdk/sysroot-overlay/include"), "-isystem", str(sysroot),
+               "-isystem", str(Path(resource) / "include")]
+        kernel = [*common, "-I", str(ROOT / "src/kernel/include")]
+        units = [(sdk, ROOT / "tests/host/sshd/signal_runtime_test.c"), (sdk, ROOT / "sdk/libciuki/signals.c"),
+                 (sdk, ROOT / "sdk/libciuki/socket.c"), (sdk, ROOT / "sdk/libciuki/time.c"),
+                 (kernel, ROOT / "src/kernel/proc/syscalls_signal.c"), (kernel, ROOT / "tests/host/sshd/signal_kernel_shim.c")]
+        objects = []
+        for flags, source in units:
+            obj = out / (source.stem + ".o")
+            subprocess.run(["clang", *flags, "-c", str(source), "-o", str(obj)], check=True)
+            objects.append(str(obj))
+        binary = out / "signal_runtime_test"
+        subprocess.run(["clang", "-m32", "-nostdlib", "-static", "-fuse-ld=lld", "-Wl,--gc-sections", "-Wl,-e,_start",
+                        "-o", str(binary), *objects], check=True)
+        result = subprocess.run([str(binary)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("signal_runtime_test: 0 failures PASS", result.stdout)
+
+    def test_port_names_the_failing_call(self):
+        """Every dropbear_exit after a failed system call on the port's path
+        names the call and the errno (patch hunks, upstream text kept)."""
+        patch = (ROOT / "apps/sshd/patches/0001-ciukios-port.patch").read_text()
+        for text in ('"sigaction(SIGCHLD) error (errno %d: %s)"', '"sigaction(SIGCHLD) in handler error (errno %d: %s)"',
+                     '"signal(SIGINT) error (errno %d: %s)"', '"signal(SIGTERM) error (errno %d: %s)"',
+                     '"signal(SIGPIPE) error (errno %d: %s)"', '"signal(SIGSEGV) error (errno %d: %s)"',
+                     '"sigaction(SIGCHLD) session error (errno %d: %s)"', '"Error in select (errno %d: %s)"',
+                     '"Signal pipe failed (errno %d: %s)"', '"Listening socket error: select (errno %d: %s)"',
+                     "Couldn't set nonblocking: F_GETFL fd %d (errno %d: %s)", "Couldn't set nonblocking: F_SETFL fd %d (errno %d: %s)",
+                     '"Failure reading random device %s (errno %d: %s)"', "Couldn't read or generate hostkey %s (errno %d: %s)",
+                     '"environ error: putenv %s (errno %d: %s)"'):
+            self.assertIn(text, patch)
+        for name in ("svr-main.c", "common-session.c", "dbutil.c", "dbrandom.c", "svr-kex.c", "svr-chansession.c"):
+            self.assertIn(f"+++ b/src/{name}", patch)
+        # SA_NOCLDSTOP is the SDK's now; the port's fallback stays for an old SDK.
+        self.assertIn("#define SA_NOCLDSTOP 1", (ROOT / "sdk/sysroot-overlay/include/sys/signal.h").read_text())
+        signals = (ROOT / "sdk/libciuki/signals.c").read_text()
+        self.assertIn("wire.reserved=0;", signals)
+        self.assertNotIn("copy=*a;copy.sa_restorer", signals)
+        self.assertNotIn("timeout->reserved", (ROOT / "sdk/libciuki/socket.c").read_text())
+        self.assertNotIn("deadline->reserved", (ROOT / "sdk/libpthread/pthread.c").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

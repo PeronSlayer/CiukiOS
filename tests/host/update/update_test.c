@@ -94,6 +94,22 @@ static void test_trial(void)
                           "boot_watchdog_seconds=5\n", "fatal_restart_seconds=99999\n", "nonsense\n", "trial=1\n\x01=x\n" };
     for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) { if (update_trial_parse(bad[i], strlen(bad[i]), &t)) fprintf(stderr, "accepted trial %u\n", i); CHECK(!update_trial_parse(bad[i], strlen(bad[i]), &t)); }
     CHECK(update_trial_parse("", 0, &t) && !t.trial);
+    /* fx-ota-rt (img34 QEMU: "[update] trial.cfg invalid error=-22; defaults"):
+     * the exact file scripts/ciuki_ssh_setup.py writes with the lead's trial
+     * lines (--trial-cfg fatal_restart_seconds=60 boot_watchdog_seconds=300
+     * update_confirm=desktop; test_sshd.py checks the script still produces
+     * these bytes). The SSH lane's `ssh` key belongs to the shared file. */
+    const char ssh_setup[] = "ssh=1\ntrial=1\nfatal_restart_seconds=60\nboot_watchdog_seconds=300\nupdate_confirm=desktop\n";
+    CHECK(update_trial_parse(ssh_setup, sizeof(ssh_setup) - 1, &t) && t.trial && !t.confirm_manual &&
+          t.fatal_restart_seconds == 60 && t.boot_watchdog_seconds == 300 && t.fallback_boots == 2);
+    const char ssh_off[] = "trial=1\r\nssh=0\r\n";
+    CHECK(update_trial_parse(ssh_off, sizeof(ssh_off) - 1, &t) && t.trial);
+    const char *ssh_bad[] = { "ssh=2\n", "ssh=\n", "ssh=10\n", "sshd=1\n", "ssh =1\n", "update_fallback_boots=8\n" };
+    for (unsigned i = 0; i < sizeof(ssh_bad) / sizeof(*ssh_bad); i++) CHECK(!update_trial_parse(ssh_bad[i], strlen(ssh_bad[i]), &t));
+    /* `ciuki-update trial on` defaults plus the carried-over ssh line. */
+    const char trial_on[] = "trial=1\nupdate_fallback_boots=2\nupdate_confirm=manual\nfatal_restart_seconds=10\nboot_watchdog_seconds=300\nssh=1\n";
+    CHECK(update_trial_parse(trial_on, sizeof(trial_on) - 1, &t) && t.trial && t.confirm_manual);
+    CHECK(update_trial_parse("update_fallback_boots=7\n", 24, &t) && t.fallback_boots == 7);
 }
 static void test_hex(void)
 {
