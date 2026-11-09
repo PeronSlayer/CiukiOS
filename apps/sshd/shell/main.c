@@ -50,6 +50,13 @@ int main(int argc, char **argv)
     s.columns = env_unsigned("COLUMNS", 80);
     s.lines = env_unsigned("LINES", 24);
     signal(SIGPIPE, SIG_IGN);
+    /* The service authenticates enabled administrator accounts only
+     * (ciuki_auth.c); the shell refuses anything else as well. */
+    if (!s.admin) {
+        shell_audit(&s, "refused: not an administrator account");
+        shell_write(&s, "ciuki-shell: administrator account required\n");
+        return 126;
+    }
     if (argc >= 3 && !strcmp(argv[1], "-c")) {
         char line[SHELL_LINE_MAX];
         snprintf(line, sizeof(line), "%s", argv[2]);
@@ -62,11 +69,10 @@ int main(int argc, char **argv)
         return 2;
     }
     shell_audit(&s, "login shell%s", s.pty ? " (pty)" : "");
-    shell_printf(&s, "CiukiOS remote shell. Account %s%s. Type help for the commands.\n", s.user,
-                 s.admin ? " (administrator)" : "");
+    shell_printf(&s, "CiukiOS remote shell. Administrator account %s. Type help for the commands.\n", s.user);
     char line[SHELL_LINE_MAX];
     while (!s.quit) {
-        shell_printf(&s, "%s@ciuki%s ", s.user, s.admin ? "#" : "$");
+        shell_printf(&s, "%s@ciuki# ", s.user);
         int n = shell_read_line(&s, line, sizeof(line));
         if (n == -1) break;
         if (n == -2) continue;

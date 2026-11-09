@@ -57,6 +57,12 @@ int shell_screenshot(struct shell *s, const char *path);
 /* logs.c */
 int shell_status(struct shell *s);
 int shell_logs(struct shell *s, const char *name);
+/* paths.c: the path rule (review item 2) */
+int shell_path_normalize(const char *in, char *out, size_t capacity);
+int shell_path_protected(const char *path);
+int shell_path_readable(const char *path);
+int shell_path_writable(const char *path);
+int shell_scp_allowed(int argc, char *argv[], const char **path, const char **why);
 /* log line for the audit trail (port/ciuki_log.c) */
 void ciuki_ssh_log_line(int priority, const char *text);
 void shell_audit(const struct shell *s, const char *format, ...) __attribute__((format(printf, 2, 3)));

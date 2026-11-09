@@ -11,6 +11,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/proc.h>
 #include <ciuki/spawn.h>
+#include <ciuki/security.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -87,6 +88,7 @@ int shell_run_program(struct shell *s, const char *name, int argc, char *argv[],
         return 1;
     }
     fcntl(out[0], F_SETFL, fcntl(out[0], F_GETFL, 0) | O_NONBLOCK);
+    fcntl(in[1], F_SETFL, fcntl(in[1], F_GETFL, 0) | O_NONBLOCK);
     shell_printf(s, "[%s started, pid %d; Ctrl-C ends it]\n", name, (int)pid);
     bool child_open = true, input_open = true;
     int interrupts = 0;
@@ -95,7 +97,12 @@ int shell_run_program(struct shell *s, const char *name, int argc, char *argv[],
         int status = 0;
         pid_t done = waitpid((pid_t)pid, &status, WNOHANG);
         if (done == (pid_t)pid) {
-            while (child_open) relay_out(s, out[0], &child_open), usleep(1000);
+            /* drain what the program left in the pipe, at most ~2 s */
+            for (unsigned i = 0; child_open && i < 2000; i++) {
+                struct pollfd q = {out[0], POLLIN, 0};
+                if (poll(&q, 1, 1) <= 0) { if (i > 200) break; continue; }
+                relay_out(s, out[0], &child_open);
+            }
             close(out[0]); close(in[1]);
             shell_printf(s, "[%s ended: %s %d]\n", name, WIFEXITED(status) ? "exit" : "signal",
                          WIFEXITED(status) ? (int)WEXITSTATUS(status) : (int)WTERMSIG(status));
@@ -119,7 +126,15 @@ int shell_run_program(struct shell *s, const char *name, int argc, char *argv[],
                 if (c == '\r') { c = '\n'; shell_write(s, "\n"); }
                 else if (c >= 0x20 || c == '\t') write(1, &c, 1);
             }
-            if (in[1] >= 0) (void)write(in[1], &c, 1);
+            if (in[1] >= 0) {
+                /* never block the relay on a program that stopped reading:
+                 * wait up to a second for space, then drop the byte */
+                ssize_t w = write(in[1], &c, 1);
+                if (w < 0 && errno == EAGAIN) {
+                    struct pollfd q = {in[1], POLLOUT, 0};
+                    if (poll(&q, 1, 1000) > 0) (void)write(in[1], &c, 1);
+                }
+            }
         }
     }
     ciuki_proc_terminate((ciuki_pid_t)pid, SIGKILL, -1);
@@ -152,6 +167,24 @@ int shell_list_processes(struct shell *s)
     return 0;
 }
 
+/* True when pid descends from this shell (through at most 8 parents). */
+static bool descendant(uint32_t pid)
+{
+    struct ciuki_proc_record *r;
+    unsigned count;
+    if (processes(&r, &count)) return false;
+    uint32_t me = (uint32_t)getpid(), at = pid;
+    bool found = false;
+    for (unsigned hop = 0; hop < 8 && at && at != me; hop++) {
+        uint32_t parent = 0;
+        for (unsigned i = 0; i < count; i++) if (r[i].pid == at) { parent = r[i].ppid; break; }
+        at = parent;
+    }
+    found = at == me && pid != me;
+    free((uint8_t *)r - sizeof(struct ciuki_proc_system));
+    return found;
+}
+
 int shell_stop(struct shell *s, const char *what)
 {
     char *end;
@@ -169,6 +202,16 @@ int shell_stop(struct shell *s, const char *what)
         }
         free((uint8_t *)r - sizeof(struct ciuki_proc_system));
         if (!pid) { shell_printf(s, "ciuki-stop: no process named %s\n", what); return 1; }
+    }
+    /* SYSTEM processes (uid 0: the kernel roles, the services, this shell's
+     * own lineage) are never ended from the remote shell unless the shell
+     * itself started them (a ciuki-run descendant). */
+    struct ciuki_credential cred;
+    memset(&cred, 0, sizeof(cred));
+    if (ciuki_security_process((uint32_t)pid, &cred) == 0 && cred.uid == CIUKI_UID_SYSTEM && !descendant((uint32_t)pid)) {
+        shell_printf(s, "ciuki-stop: pid %lu is a SYSTEM process; refused\n", pid);
+        shell_audit(s, "refused stop pid=%lu (SYSTEM)", pid);
+        return 126;
     }
     shell_audit(s, "stop pid=%lu", pid);
     if (ciuki_proc_terminate((ciuki_pid_t)pid, SIGTERM, -1) < 0) {

@@ -54,8 +54,8 @@ CLISVR = ["common-session", "packet", "common-algo", "common-kex", "common-chann
           "loginrec", "tcp-accept", "listener", "process-packet", "dh_groups", "common-runopts", "circbuffer", "list",
           "netio", "chachapoly", "gcm", "kex-x25519", "kex-dh", "kex-ecdh", "kex-pqhybrid", "sntrup761", "mlkem768"]
 SCP = ["scp", "progressmeter", "atomicio", "scpmisc", "compat", "dbctype"]
-PORT = ["ciuki_compat", "ciuki_peer", "ciuki_log", "ciuki_auth", "ciuki_spawn", "ciuki_pty", "ciuki_scp_compat"]
-SHELL = ["main", "line", "builtins", "run", "screenshot", "logs"]
+PORT = ["ciuki_compat", "ciuki_peer", "ciuki_text", "ciuki_guard", "ciuki_log", "ciuki_auth", "ciuki_spawn", "ciuki_pty", "ciuki_scp_compat"]
+SHELL = ["main", "line", "builtins", "run", "screenshot", "logs", "paths"]
 
 
 def module(name, path):
@@ -230,9 +230,9 @@ def build(jobs=4, compile_only=False):
     server += [o for o in objects if Path(o).name.startswith(("ltc_", "ltm_", "port_")) and Path(o).name != "port_ciuki_scp_compat.o"]
     link(server, OUT / "sshd")
     scp = [by_name[f"db_{n}.o"] for n in SCP] + [by_name["port_ciuki_compat.o"], by_name["port_ciuki_log.o"],
-                                                 by_name["port_ciuki_scp_compat.o"]]
+                                                 by_name["port_ciuki_text.o"], by_name["port_ciuki_scp_compat.o"]]
     link(scp, OUT / "scp")
-    shell = [o for o in objects if Path(o).name.startswith("shell_")] + [by_name["port_ciuki_log.o"]]
+    shell = [o for o in objects if Path(o).name.startswith("shell_")] + [by_name["port_ciuki_log.o"], by_name["port_ciuki_text.o"]]
     link(shell, OUT / "ciuki-shell")
     checker = module("sshd_elf_build", ROOT / "sdk/tests/check_sdk.py")
     evidence = {name: checker.inspect(OUT / name) for name in ("sshd", "scp", "ciuki-shell")}

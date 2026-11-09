@@ -119,8 +119,18 @@ struct ciuki_ssh_account {
 int ciuki_ssh_account_lookup(const char *name, struct ciuki_ssh_account *out);
 /* Set by fill_passwd() for the session's account; read by the environment builder. */
 extern int ciuki_ssh_session_admin;
-/* /System/Settings/SSH/<account>/authorized_keys (design D3). */
-int ciuki_ssh_authorized_keys_path(const char *account, char *out, size_t capacity);
+/* /System/Settings/SSH/u<uid hex>/authorized_keys (design D3). */
+int ciuki_ssh_authorized_keys_path(uint32_t uid, char *out, size_t capacity);
+/* Review items 3-4: the connection is accepted only when the local address
+ * is an Ethernet interface's address (ciuki_net_info CONFIG: no PPP, PPTP or
+ * DCC slot) and the peer lies in that interface's subnet (and is RFC 1918);
+ * at most CIUKI_SSH_SESSIONS_MAX session processes exist at a time. */
+#define CIUKI_SSH_SESSIONS_MAX 4
+int ciuki_ssh_connection_allowed(int socket_fd, char *reason, size_t capacity);
+int ciuki_ssh_session_count(void);
+/* Control characters in a log line become '.', so a command cannot forge
+ * a second record (ciuki_text.c, host-tested). */
+void ciuki_ssh_sanitize(char *text);
 
 /* ciuki_log.c: kernel log line + C:\SYSTEM\LOGS\SSH.LOG append. */
 void ciuki_ssh_log_line(int priority, const char *text);

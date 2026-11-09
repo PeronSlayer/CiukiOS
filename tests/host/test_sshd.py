@@ -33,6 +33,7 @@ class PortLayer(unittest.TestCase):
         subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                         "-I", str(ROOT / "src/kernel/include"),
                         str(ROOT / "tests/host/sshd/port_test.c"), str(ROOT / "apps/sshd/shell/line.c"),
+                        str(ROOT / "apps/sshd/shell/paths.c"), str(ROOT / "apps/sshd/port/ciuki_text.c"),
                         str(ROOT / "apps/sshd/port/ciuki_peer.c"), str(ROOT / "apps/sshd/port/ciuki_scp_compat.c"),
                         "-o", str(binary)], check=True)
         result = subprocess.run([str(binary)], capture_output=True, text=True)
@@ -65,8 +66,16 @@ class DropbearPin(unittest.TestCase):
             text = patches[0].read_text()
             self.assertGreaterEqual(text.count("__CIUKIOS__"), 12)
             for name in ("svr-main.c", "svr-chansession.c", "svr-auth.c", "svr-authpubkey.c", "svr-runopts.c",
-                         "svr-session.c", "common-session.c"):
+                         "svr-session.c", "common-session.c", "sysoptions.h", "runopts.h"):
                 self.assertIn(f"+++ b/src/{name}", text)
+            # review items 3-5: connection guard, session cap, crash-safe host key at start
+            self.assertIn("ciuki_ssh_connection_allowed(childsock", text)
+            self.assertIn("CIUKI_SSH_SESSIONS_MAX", text)
+            self.assertIn("ciuki_hostkey_prepare();", text)
+            self.assertIn('"%s.new", filename', text)
+            self.assertIn("fsync(fd)", text)
+            self.assertIn("#ifndef MAX_CHANNELS", text)
+            self.assertIn("ciuki_ssh_authorized_keys_path(ses.authstate.pw_uid", text)
 
     def test_local_options(self):
         text = (ROOT / "apps/sshd/port/localoptions.h").read_text()
@@ -77,6 +86,21 @@ class DropbearPin(unittest.TestCase):
         self.assertIn("#define DROPBEAR_X11FWD 0", text)
         self.assertIn("#define LOG_COMMANDS 1", text)
         self.assertIn('"/System/Security/SSH/dropbear_ed25519_host_key"', text)
+        # review: one host key type, bounded channels and pre-auth connections
+        self.assertIn("#define DROPBEAR_RSA 0", text)
+        self.assertIn("#define DROPBEAR_ECDSA 0", text)
+        self.assertIn("#define MAX_CHANNELS 2", text)
+        self.assertIn("#define MAX_UNAUTH_CLIENTS 2", text)
+        self.assertNotIn("RSA public keys of clients are still accepted", text)
+
+    def test_administrators_only(self):
+        auth = (ROOT / "apps/sshd/port/ciuki_auth.c").read_text()
+        self.assertIn("flags = rd32(reply + 24)", auth)
+        self.assertIn("if (!(flags & 1u) || !out->admin || (groups & 4u)) return ENOENT;", auth)
+        self.assertIn('"/System/Settings/SSH/u%08x/authorized_keys"', auth)
+        main = (ROOT / "apps/sshd/shell/main.c").read_text()
+        self.assertIn("administrator account required", main)
+        self.assertNotIn("--standard-account", (ROOT / "scripts/ciuki_ssh_setup.py").read_text())
 
 
 class KernelHooks(unittest.TestCase):
@@ -105,6 +129,11 @@ class KernelHooks(unittest.TestCase):
         self.assertIn("security_sshd_lineage(p)", files)
         present = (ROOT / "src/kernel/core/display_present.c").read_text()
         self.assertIn("int display_capture_system(struct process *p, uint32_t record)", present)
+        # review item 6: banded capture, no frame-sized contiguous allocation
+        self.assertIn("fbdev_capture_rows(f.generation,y,rows", present)
+        self.assertIn("pmm_alloc_contig(band_pages)", present)
+        self.assertIn("int fbdev_capture_rows(uint32_t generation, unsigned first, unsigned rows",
+                      (ROOT / "src/kernel/drivers/fbdev.c").read_text())
         settings = (ROOT / "src/kernel/core/system_settings.c").read_text()
         self.assertIn('trial.cfg', settings)
         self.assertIn('"ssh=1"', settings)
@@ -132,12 +161,23 @@ class SetupScript(unittest.TestCase):
         key = ("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGxpZ2h0d2VpZ2h0IGtleSBmb3IgdGVzdGluZyBvbmx5ICAgICA= owner@test")
         result, files = self.run_setup("--trial-cfg", "update_confirm=manual", keys={"owner.pub": key})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(files["System/Settings/SSH/CiukiAdministrator/authorized_keys"], key + "\n")
+        self.assertEqual(files["System/Settings/SSH/u000001f4/authorized_keys"], key + "\n")
         cfg = files["System/Settings/trial.cfg"].splitlines()
         self.assertIn("ssh=1", cfg)
         self.assertIn("trial=1", cfg)
         self.assertIn("update_confirm=manual", cfg)
         self.assertIn("SHA256:", result.stdout)
+
+    def test_refuses_rsa_and_non_admin_uid(self):
+        rsa = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQC7dGVzdA== x@y"
+        result, files = self.run_setup(keys={"rsa.pub": rsa})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ssh-ed25519", result.stderr)
+        self.assertFalse(files)
+        key = ("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGxpZ2h0d2VpZ2h0IGtleSBmb3IgdGVzdGluZyBvbmx5ICAgICA= owner@test")
+        result, files = self.run_setup("--account-uid", "501", keys={"owner.pub": key})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(files)
 
     def test_refuses_private_key(self):
         result, files = self.run_setup(keys={"owner": "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n"})

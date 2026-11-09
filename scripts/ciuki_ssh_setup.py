@@ -3,19 +3,21 @@
 CiukiOS trial configuration (docs/design/ciukios-update.md, SSH lane).
 
   ciuki_ssh_setup.py --stage build/f0/trial-stage [--key legacy/local/ssh/owner_ed25519.pub ...]
-                     [--account CiukiAdministrator] [--standard-account CiukiUser --standard-key K.pub]
-                     [--trial-cfg key=value ...]
-  ciuki_ssh_setup.py --image build/f0/ciukios-trial.img [same options]
+                     [--account-uid 500] [--trial-cfg key=value ...]
+  ciuki_ssh_setup.py --image <trial image> [same options]
 
-What it writes (never private keys; only *.pub files are read):
-  System/Settings/SSH/<account>/authorized_keys   one key per line, OpenSSH format
+What it writes (never private keys; only ssh-ed25519 *.pub lines are read,
+the server accepts no other key type):
+  System/Settings/SSH/u<uid hex>/authorized_keys  one key per line, OpenSSH format
+                                                   (uid 500 = CiukiAdministrator: u000001f4)
   System/Settings/trial.cfg                        ssh=1 plus trial=1 and any --trial-cfg pairs
                                                    (merged into an existing file's lines)
-With --stage the files land in a staging folder the lead copies into the
-image; with --image they are written straight into the FAT32 volume of a
-*copy* of the image with mtools (partition at LBA 2048). The canonical
-build/f0/ciukios.img is never modified: pass a copy (the lead's prepare
-step) or let --image-from copy it first.
+Only administrator accounts may log in (design D2/D4), so the keys always
+belong to an administrator uid. With --stage the files land in a staging
+folder the image preparation copies in; with --image they are written with
+mtools into the FAT32 volume (partition at LBA 2048) of the trial image the
+build chain produces for the hardware or a QEMU run, never into the canonical
+build/f0/ciukios.img (refused) and never by copying a whole image here.
 SPDX-License-Identifier: GPL-2.0-only"""
 from __future__ import annotations
 
@@ -40,8 +42,9 @@ def read_public_key(path: Path) -> str:
     if "PRIVATE KEY" in text or "\n" in text:
         raise SystemExit(f"{path}: not a single OpenSSH public key line")
     parts = text.split()
-    if len(parts) < 2 or not parts[0].startswith(("ssh-", "ecdsa-")):
-        raise SystemExit(f"{path}: not an OpenSSH public key (expected 'ssh-ed25519 AAAA... comment')")
+    if len(parts) < 2 or parts[0] != "ssh-ed25519":
+        raise SystemExit(f"{path}: the CiukiOS server accepts ssh-ed25519 keys only (DROPBEAR_RSA/ECDSA off); "
+                         "expected 'ssh-ed25519 AAAA... comment'")
     try:
         blob = base64.b64decode(parts[1], validate=True)
     except ValueError as e:
@@ -74,10 +77,15 @@ def merge_trial(existing: str, values: dict[str, str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def stage_tree(stage: Path, accounts: dict[str, list[str]], trial: dict[str, str]) -> list[Path]:
+def key_folder(uid: int) -> str:
+    """The server's per-account folder: u<uid hex>, like the profile roots."""
+    return f"u{uid:08x}"
+
+
+def stage_tree(stage: Path, accounts: dict[int, list[str]], trial: dict[str, str]) -> list[Path]:
     written = []
-    for account, keys in accounts.items():
-        folder = stage / "System/Settings/SSH" / account
+    for uid, keys in accounts.items():
+        folder = stage / "System/Settings/SSH" / key_folder(uid)
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / "authorized_keys"
         path.write_text("".join(k + "\n" for k in keys), encoding="ascii")
@@ -96,7 +104,7 @@ def mtools(image: Path, *args: str, check=True, capture=False) -> subprocess.Com
     return subprocess.run([args[0], "-i", volume, *args[1:]], check=check, capture_output=capture, text=True)
 
 
-def write_image(image: Path, accounts: dict[str, list[str]], trial: dict[str, str]) -> None:
+def write_image(image: Path, accounts: dict[int, list[str]], trial: dict[str, str]) -> None:
     for tool in ("mcopy", "mmd"):
         if not shutil.which(tool):
             raise SystemExit(f"{tool} (mtools) is required for --image")
@@ -117,26 +125,21 @@ def write_image(image: Path, accounts: dict[str, list[str]], trial: dict[str, st
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--key", action="append", type=Path, help="public key file for the administrator account (repeatable)")
-    parser.add_argument("--account", default="CiukiAdministrator", help="the administrator account that receives --key")
-    parser.add_argument("--standard-account", help="a standard account that receives --standard-key (read-only shell)")
-    parser.add_argument("--standard-key", action="append", type=Path, default=[])
+    parser.add_argument("--key", action="append", type=Path, help="ssh-ed25519 public key file for the administrator account (repeatable)")
+    parser.add_argument("--account-uid", type=int, default=500, help="the administrator account's uid (500 = CiukiAdministrator)")
     parser.add_argument("--trial-cfg", action="append", default=[], metavar="KEY=VALUE",
                         help="extra trial.cfg lines (update lane 6.1: update_confirm=manual, fatal_restart_seconds=30, ...)")
     parser.add_argument("--no-trial", action="store_true", help="write ssh=1 only, not trial=1")
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--stage", type=Path, help="staging folder (System/Settings/... is created under it)")
-    target.add_argument("--image", type=Path, help="a copy of the FAT32 image to write with mtools")
-    parser.add_argument("--image-from", type=Path, help="copy this image to --image first (never writes the source)")
+    target.add_argument("--image", type=Path, help="the trial image (raw, FAT32 at LBA 2048) to write with mtools")
     args = parser.parse_args()
     keys = args.key or [p for p in DEFAULT_KEYS if p.exists()]
     if not keys:
         raise SystemExit("no public keys: pass --key or create legacy/local/ssh/{owner,lead}_ed25519.pub")
-    accounts = {args.account: [read_public_key(p) for p in keys]}
-    if args.standard_account:
-        if not args.standard_key:
-            raise SystemExit("--standard-account needs --standard-key")
-        accounts[args.standard_account] = [read_public_key(p) for p in args.standard_key]
+    if args.account_uid < 500 or args.account_uid == 501:
+        raise SystemExit("--account-uid must be an administrator account (500 or a user uid), not SYSTEM or Guest")
+    accounts = {args.account_uid: [read_public_key(p) for p in keys]}
     trial = dict(TRIAL_DEFAULTS)
     if args.no_trial:
         trial.pop("trial")
@@ -148,17 +151,13 @@ def main() -> int:
     if args.stage:
         written = stage_tree(args.stage, accounts, trial)
     else:
-        if args.image_from:
-            if args.image.resolve() == args.image_from.resolve():
-                raise SystemExit("--image must differ from --image-from")
-            shutil.copyfile(args.image_from, args.image)
         if args.image.resolve() == (ROOT / "build/f0/ciukios.img").resolve():
-            raise SystemExit("refusing to modify the canonical build/f0/ciukios.img; pass a copy")
+            raise SystemExit("refusing to modify the canonical build/f0/ciukios.img; pass the chain's trial image")
         write_image(args.image, accounts, trial)
         written = [args.image]
-    for account, lines in accounts.items():
+    for uid, lines in accounts.items():
         for line in lines:
-            print(f"{account}: {line.split()[0]} {fingerprint(line)} {' '.join(line.split()[2:])}")
+            print(f"uid {uid} ({key_folder(uid)}): {line.split()[0]} {fingerprint(line)} {' '.join(line.split()[2:])}")
     print("trial.cfg: " + " ".join(f"{k}={v}" for k, v in trial.items()))
     for path in written:
         print(f"written {path}")

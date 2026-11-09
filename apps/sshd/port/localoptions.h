@@ -20,11 +20,13 @@
 #define ED25519_PRIV_FILENAME "/System/Security/SSH/dropbear_ed25519_host_key"
 #define DROPBEAR_DELAY_HOSTKEY 1
 
-/* Algorithms: modern defaults only; no DSS, no RSA host key generation on a
- * Pentium III (RSA public keys of clients are still accepted). */
+/* Algorithms: ed25519 only for host and user keys (one host key, generated
+ * at service start: design D7). RSA is off entirely, so RSA user keys are
+ * not accepted either (a 2048-bit host key generation would take minutes on
+ * a Pentium III); DSS and ECDSA are off as well. */
 #define DROPBEAR_RSA 0
 #define DROPBEAR_DSS 0
-#define DROPBEAR_ECDSA 1
+#define DROPBEAR_ECDSA 0
 #define DROPBEAR_ED25519 1
 #define DROPBEAR_SK_KEYS 0
 #define DROPBEAR_CURVE25519 1
@@ -83,9 +85,14 @@
 #define DEFAULT_ROOT_PATH "/Programs:/System"
 #define DROPBEAR_PIDFILE "/System/Logs/sshd.pid"
 
-/* Bounds that fit the lwIP socket budget (48 sockets, listen backlog 4). */
-#define MAX_UNAUTH_PER_IP 3
-#define MAX_UNAUTH_CLIENTS 6
+/* Bounds that fit the lwIP socket budget (48 sockets, listen backlog 4) and
+ * the process table (CIUKI_PROCESS_MAX 64): two channels per connection (one
+ * shell plus one exec/scp), two pre-authentication connections, and the
+ * listener's own cap of CIUKI_SSH_SESSIONS_MAX authenticated sessions
+ * (ciuki_guard.c). */
+#define MAX_CHANNELS 2
+#define MAX_UNAUTH_PER_IP 2
+#define MAX_UNAUTH_CLIENTS 2
 #define MAX_AUTH_TRIES 6
 #define DEFAULT_IDLE_TIMEOUT 0
 #define DEFAULT_KEEPALIVE 60

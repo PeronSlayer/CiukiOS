@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 int ciuki_ssh_peer_allowed(uint32_t);
+void ciuki_ssh_sanitize(char *text);
 void ciuki_ssh_log_line(int priority, const char *text) { (void)priority; (void)text; }
 
 static int failures;
@@ -121,8 +122,61 @@ static void test_trial_parse(void)
     CHECK(system_ssh_parse("ssh=1", 5)); /* no final newline */
 }
 
+/* Review item 2: the shell's path rule mirrors the kernel's SECRET/SEALED
+ * classes and limits writes to /Documents and the profiles. */
+static void test_paths(void)
+{
+    char norm[128];
+    CHECK(!shell_path_normalize("/Documents//Updates\\x.cup", norm, sizeof(norm)) && !strcmp(norm, "/Documents/Updates/x.cup"));
+    CHECK(shell_path_normalize("/Documents/../System/VMM.ELF", norm, sizeof(norm)) == -1);
+    CHECK(shell_path_normalize("relative", norm, sizeof(norm)) == -1);
+    /* SECRET / SEALED defaults of security_policy.c and the update lane's folders */
+    CHECK(shell_path_protected("/System/Settings/users.dat"));
+    CHECK(shell_path_protected("/system/security/ssh/dropbear_ed25519_host_key"));
+    CHECK(shell_path_protected("/System/Registry/SYSTEM.DAT"));
+    CHECK(shell_path_protected("/System/Logs/BOOT.LOG"));
+    CHECK(shell_path_protected("/System/VMM.ELF") && shell_path_protected("/System/SFC.LST") && shell_path_protected("/CIUKILDR"));
+    CHECK(shell_path_protected("/System/Update/PENDING") && shell_path_protected("/System/Rollback/System/VMM.ELF"));
+    CHECK(shell_path_protected("/System/Settings/SSH/u000001f4/authorized_keys") && shell_path_protected("/System/Settings/trial.cfg"));
+    CHECK(!shell_path_protected("/System/Settings/performance.cfg") && !shell_path_protected("/Programs/terminal"));
+    CHECK(!shell_path_protected("/System/Services2")); /* component match, not a string prefix */
+    /* writes */
+    CHECK(shell_path_writable("/Documents/Updates/pkg.cup") && shell_path_writable("/Documents/shot.bmp"));
+    CHECK(shell_path_writable("/Windows/Profiles/u000001f4/Documents/x.bmp"));
+    CHECK(!shell_path_writable("/Documents") && !shell_path_writable("/Windows/Profiles") && !shell_path_writable("/Windows/Profiles/u000001f4"));
+    CHECK(!shell_path_writable("/System/VMM.ELF") && !shell_path_writable("/System/SFC.LST") && !shell_path_writable("/Programs/desktop"));
+    CHECK(!shell_path_writable("/Documents/../System/VMM.ELF"));
+    /* scp argument forms */
+    const char *path, *why;
+    char *up[] = {"-t", "/Documents/Updates/"};
+    CHECK(shell_scp_allowed(2, up, &path, &why) && !strcmp(path, "/Documents/Updates/"));
+    char *evil[] = {"-t", "/System/VMM.ELF"};
+    CHECK(!shell_scp_allowed(2, evil, &path, &why));
+    char *down[] = {"-f", "/System/Settings/users.dat"};
+    CHECK(!shell_scp_allowed(2, down, &path, &why));
+    char *downok[] = {"-f", "/Documents/shot.bmp"};
+    CHECK(shell_scp_allowed(2, downok, &path, &why));
+    char *both[] = {"-t", "-f", "/Documents/x"};
+    CHECK(!shell_scp_allowed(3, both, &path, &why));
+    char *opt[] = {"-pr", "-t", "/Documents/dir"};
+    CHECK(shell_scp_allowed(3, opt, &path, &why));
+    char *bad[] = {"-S", "/Documents/x"};
+    CHECK(!shell_scp_allowed(2, bad, &path, &why));
+}
+
+/* Review item 6: control characters never reach the log. */
+static void test_sanitize(void)
+{
+    char text[] = "cmd ciuki-status\n[sshd] forged line\x1b[2Jend\x7f";
+    ciuki_ssh_sanitize(text);
+    CHECK(!strchr(text, '\n') && !strchr(text, 0x1b) && !strchr(text, 0x7f));
+    CHECK(!strncmp(text, "cmd ciuki-status.[sshd] forged line.[2Jend.", 42));
+}
+
 int main(void)
 {
+    test_paths();
+    test_sanitize();
     test_line_discipline();
     test_split();
     test_peers();

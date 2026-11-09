@@ -608,30 +608,40 @@ int display_capture_system(struct process *p, uint32_t record)
     if (q.capacity<bytes) return -ENOSPC;
     struct proc_thread *t=proc_thread_for(g_current);
     if (!t || t->process!=p) return -EPERM;
+    /* Bands of native rows: at most 64 KiB of contiguous kernel memory per
+     * band (2048 px * 32 bpp = 8 KiB a row), whatever the mode; the user
+     * buffer is pinned for the whole copy. */
+    unsigned bytes_per_pixel=f.bpp/8;
+    unsigned band_rows=65536u/(f.width*bytes_per_pixel);
+    if (!band_rows) band_rows=1;
+    unsigned band_pages=(band_rows*f.width*bytes_per_pixel+PAGE_SIZE-1)/PAGE_SIZE;
     struct capture_operation op={.memory=p->memory};
     t->cleanup=capture_cleanup; t->operation=&op;
     e=ua_pin(op.memory,&op.pin,q.address,bytes,true); op.pinned=!e;
     if (!e) {
-        unsigned pages=(bytes+PAGE_SIZE-1)/PAGE_SIZE;
-        op.base=pmm_alloc_contig(pages);
+        op.base=pmm_alloc_contig(band_pages);
         if (!op.base) e=-ENOMEM;
-        else op.pages=pages;
+        else op.pages=band_pages;
     }
-    if (!e) e=fbdev_capture(f.generation,P2V(op.base),bytes);
-    if (!e) {
-        uint8_t *raw=P2V(op.base); uint32_t *rgb=(void *)raw;
-        for (unsigned i=f.width*f.height;i--;) {
+    for (unsigned y=0;!e && y<f.height;y+=band_rows) {
+        unsigned rows=y+band_rows<=f.height ? band_rows : f.height-y;
+        uint8_t *raw=P2V(op.base);
+        e=fbdev_capture_rows(f.generation,y,rows,raw,band_pages*PAGE_SIZE);
+        if (e) break;
+        /* Expand the native rows in place, backwards (RGB565 grows). */
+        uint32_t *rgb=(void *)raw;
+        for (unsigned i=f.width*rows;i--;) {
             uint32_t v=0;
-            for (unsigned b=0;b<f.bpp/8;b++) v|=(uint32_t)raw[i*(f.bpp/8)+b]<<(b*8);
+            for (unsigned b=0;b<bytes_per_pixel;b++) v|=(uint32_t)raw[i*bytes_per_pixel+b]<<(b*8);
             unsigned r=(v>>f.red_pos)&((1u<<f.red_size)-1);
             unsigned g=(v>>f.green_pos)&((1u<<f.green_size)-1);
-            unsigned b=(v>>f.blue_pos)&((1u<<f.blue_size)-1);
-            r=capture_component(r,f.red_size);g=capture_component(g,f.green_size);b=capture_component(b,f.blue_size);
-            rgb[i]=(r<<16)|(g<<8)|b;
-            if (!(i&4095)) kpreempt_point();
+            unsigned bl=(v>>f.blue_pos)&((1u<<f.blue_size)-1);
+            r=capture_component(r,f.red_size);g=capture_component(g,f.green_size);bl=capture_component(bl,f.blue_size);
+            rgb[i]=(r<<16)|(g<<8)|bl;
         }
+        kpreempt_point();
+        e=ua_write(op.memory,q.address+y*f.width*4,raw,f.width*rows*4);
     }
-    if (!e) e=ua_write(op.memory,q.address,P2V(op.base),bytes);
     t->cleanup=0; t->operation=0; capture_cleanup(&op);
     return e ? e : copy_to_user(record,&q,sizeof(q));
 }

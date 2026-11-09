@@ -65,13 +65,19 @@ int ciuki_ssh_account_lookup(const char *name, struct ciuki_ssh_account *out)
     memcpy(body + 48, name, n);
     int r = __ciuki_account_rpc(ACCOUNTS_LOOKUP, body, sizeof(body), reply, 160, &used);
     if (r) return r == ESRCH || r == ENOENT ? ENOENT : r;
-    uint32_t groups = rd32(reply + 20);
+    uint32_t groups = rd32(reply + 20), flags = rd32(reply + 24);
     if (used != 160 || rd32(reply) != 1 || rd32(reply + 4) != 1 || rd32(reply + 28) || !groups || (groups & ~7u) ||
         !field(reply + 32, 32) || !same_name((const char *)reply + 32, name)) return EIO;
     out->uid = rd32(reply + 16);
     if (out->uid == CIUKI_UID_SYSTEM || out->uid == CIUKI_UID_INVALID) return ENOENT;
     out->gid = (groups & 4u) ? CIUKI_GID_GUESTS : CIUKI_GID_USERS;
     out->admin = (groups & 1u) ? 1 : 0; /* ACCT_ADMIN == 3, ACCT_STANDARD == 2, ACCT_GUEST == 4 */
+    /* Review decision (design D2, until per-account remote sessions exist):
+     * only enabled, non-guest administrator accounts may authenticate; the
+     * shell runs in the SYSTEM lineage, so a standard account would read
+     * what the kernel denies it at the console. Unknown and refused accounts
+     * are the same ENOENT to the client ("nonexistent user" in the log). */
+    if (!(flags & 1u) || !out->admin || (groups & 4u)) return ENOENT;
     memcpy(out->name, reply + 32, 32);
     snprintf(out->home, sizeof(out->home), "/Windows/Profiles/u%08x/Documents", (unsigned)out->uid);
     snprintf(out->shell, sizeof(out->shell), "/Programs/ciuki-shell");
@@ -79,12 +85,13 @@ int ciuki_ssh_account_lookup(const char *name, struct ciuki_ssh_account *out)
 }
 
 /* Public keys live where the trial configuration can install them before the
- * first logon creates a profile: /System/Settings/SSH/<account>/authorized_keys
- * (PROGRAM class: everyone reads, administrators and SYSTEM write), so a
- * standard account cannot add keys for itself or anyone else. */
-int ciuki_ssh_authorized_keys_path(const char *account, char *out, size_t capacity)
+ * first logon creates a profile: /System/Settings/SSH/u<uid hex>/authorized_keys
+ * (PROGRAM class: everyone reads, administrators and SYSTEM write). The
+ * folder is keyed by uid like the profile roots (a rename of the account
+ * keeps its keys; names are case-insensitive and may hold spaces). */
+int ciuki_ssh_authorized_keys_path(uint32_t uid, char *out, size_t capacity)
 {
-    if (!account || !out) return EINVAL;
-    int n = snprintf(out, capacity, "/System/Settings/SSH/%s/authorized_keys", account);
+    if (!out) return EINVAL;
+    int n = snprintf(out, capacity, "/System/Settings/SSH/u%08x/authorized_keys", (unsigned)uid);
     return n < 0 || (size_t)n >= capacity ? ENAMETOOLONG : 0;
 }

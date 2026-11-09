@@ -71,6 +71,9 @@ static void file_line(int priority, const char *text)
 void ciuki_ssh_log_line(int priority, const char *text)
 {
     if (!text) return;
-    kernel_line(text);
-    file_line(priority, text);
+    char copy[400];
+    snprintf(copy, sizeof(copy), "%s", text);
+    ciuki_ssh_sanitize(copy);
+    kernel_line(copy);
+    file_line(priority, copy);
 }

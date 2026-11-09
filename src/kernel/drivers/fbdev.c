@@ -572,17 +572,21 @@ int fbdev_present_native(uint32_t generation, unsigned x, unsigned y,
 /* One-shot primary readback, never called by the upload/SwapBuffers path.
  * The lease lock excludes new frames; the presenter excludes mode/2D changes.
  * Native 3D scanout has already idled its engine before completing the frame. */
-int fbdev_capture(uint32_t generation, uint32_t *pixels, uint32_t capacity)
+/* fx-ota ssh: rows [first, first+rows) of the native snapshot; capacity holds
+ * rows*width*(bpp/8) bytes. fbdev_capture() is the whole frame into a buffer
+ * sized for the XRGB8888 expansion that follows (width*height*4). */
+int fbdev_capture_rows(uint32_t generation, unsigned first, unsigned rows, void *pixels, uint32_t capacity)
 {
     if (!pixels) return -EINVAL;
     kmutex_lock(&presenter);
     int e=0;
-    struct fb_rect r={0,0,(int32_t)device.width,(int32_t)device.height};
+    struct fb_rect r={0,(int32_t)first,(int32_t)device.width,(int32_t)rows};
     if (!live() || generation!=device.generation) e=-EIO;
     else if (!device.mapped || (device.bpp!=16 && device.bpp!=32) ||
              device.pitch<device.width*(device.bpp/8) ||
              (uint64_t)device.pitch*device.height>device.size ||
-             (uint64_t)device.width*device.height*4>capacity) e=-EINVAL;
+             !rows || first>device.height || rows>device.height-first ||
+             (uint64_t)device.width*rows*(device.bpp/8)>capacity) e=-EINVAL;
     else if (!present_begin(&device,&r)) e=-EAGAIN;
     else {
         if (acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e=-EIO;
@@ -590,9 +594,9 @@ int fbdev_capture(uint32_t generation, uint32_t *pixels, uint32_t capacity)
          * Colour conversion and user copies run after both display locks. */
         /* fx-swpresent: aligned dword reads where the row allows them; a
          * byte read per byte costs four uncached/WC read transactions. */
-        if (!e) for (unsigned y=0;y<device.height;y++) {
+        if (!e) for (unsigned y=first;y<first+rows;y++) {
             volatile const uint8_t *src=device.mapped+y*device.pitch;
-            uint8_t *dst=(uint8_t *)pixels+y*device.width*(device.bpp/8);
+            uint8_t *dst=(uint8_t *)pixels+(y-first)*device.width*(device.bpp/8);
             unsigned n=device.width*(device.bpp/8), b=0;
             if (!((uintptr_t)src&3u))
                 for (;b+4<=n;b+=4) {
@@ -605,6 +609,17 @@ int fbdev_capture(uint32_t generation, uint32_t *pixels, uint32_t capacity)
     }
     presenter_unlock();
     return e;
+}
+int fbdev_capture(uint32_t generation, uint32_t *pixels, uint32_t capacity)
+{
+    if (!pixels) return -EINVAL;
+    kmutex_lock(&presenter);
+    unsigned height=device.height;
+    int e=0;
+    if (!live() || generation!=device.generation) e=-EIO;
+    else if ((uint64_t)device.width*height*4>capacity) e=-EINVAL;
+    presenter_unlock();
+    return e ? e : fbdev_capture_rows(generation,0,height,pixels,capacity);
 }
 
 /* Source and destination already clipped together by the grant service. */

@@ -213,17 +213,20 @@ Trial images carry the SSH service (`/System/Services/sshd`, Dropbear 2026.94
 ported in `apps/sshd/`; design `docs/design/ciukios-update.md` 11-13). It is
 off on release images: PID 1 starts it only when `C:\SYSTEM\SETTINGS\trial.cfg`
 has `ssh=1` or the boot options carry `ssh=1`. It listens on port 22 for LAN
-(RFC 1918) peers only, authenticates with public keys from
-`/System/Settings/SSH/<account>/authorized_keys`, generates its ed25519 host
-key at the first connection under `/System/Security/SSH`, and logs every
-session and command to the kernel log and `C:\SYSTEM\LOGS\SSH.LOG`.
+(RFC 1918) peers on the Ethernet interface's own subnet only (never dial-up,
+DCC or PPTP peers), accepts enabled administrator accounts with ssh-ed25519
+public keys from `/System/Settings/SSH/u<uid hex>/authorized_keys`, generates
+its ed25519 host key crash-safely at service start under
+`/System/Security/SSH`, allows at most 4 sessions, and logs every session and
+command to the kernel log and `C:\SYSTEM\LOGS\SSH.LOG`.
 
 Provision the owner's and the lead's keys (public files only; the private
-keys stay untracked in `legacy/local/ssh/`) into a trial copy of the image:
+keys stay untracked in `legacy/local/ssh/`) into the trial image the chain
+produces (never the canonical image, which the script refuses; no image is
+copied):
 
 ```bash
-python3 scripts/ciuki_ssh_setup.py --image build/test-runs/ssh/trial.img \
-    --image-from build/f0/ciukios.img --trial-cfg update_confirm=manual
+python3 scripts/ciuki_ssh_setup.py --image build/test-runs/ssh/trial.img --trial-cfg update_confirm=manual
 # or into a staging folder the image preparation copies:
 python3 scripts/ciuki_ssh_setup.py --stage build/f0/trial-stage
 ```
@@ -245,13 +248,15 @@ scp -i legacy/local/ssh/lead_ed25519 CiukiAdministrator@192.168.1.23:/Documents/
 
 Shell built-ins: `help`, `whoami`, `ciuki-status` (build id, installed
 identity, base image, uptime, network), `ciuki-logs [list|boot|boot1|boot2|ssh|name]`,
-`dir`, `type`, `exit`; administrators also have `ciuki-update …`,
-`ciuki-run <program> [args]` (console relayed, Ctrl-C ends it), `ciuki-ps`,
-`ciuki-stop <pid|name>`, `ciuki-screenshot <file.bmp>`, `reboot`
-(`ciuki-reboot`), `shutdown`, and any `/Programs/<name>`. A standard account
-is refused these with "administrator account required". Passwords are not
-accepted (keys only; design D4). `scripts/ciuki_deploy.py` takes
-`--user CiukiAdministrator --key legacy/local/ssh/lead_ed25519`.
+`dir`, `type`, `exit`, `ciuki-update …`, `ciuki-run <program> [args]`
+(console relayed, Ctrl-C ends it), `ciuki-ps`, `ciuki-stop <pid|name>`,
+`ciuki-screenshot <file.bmp>`, `reboot` (`ciuki-reboot`), `shutdown`, and any
+`/Programs/<name>`. Only administrator accounts can log in; scp and
+screenshots write under `/Documents` or a profile only, SECRET/SEALED system
+paths are refused (system files change only through `ciuki-update`), and
+`ciuki-stop` never ends a SYSTEM process the shell did not start (design D2).
+Passwords are not accepted (keys only; design D4). `scripts/ciuki_deploy.py`
+takes `--user CiukiAdministrator --key legacy/local/ssh/lead_ed25519`.
 
 ## Version
 
