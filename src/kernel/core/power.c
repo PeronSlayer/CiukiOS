@@ -510,13 +510,19 @@ static int flush_storage(void)
     return e;
 }
 /* fx-reboot-busy (proc/power_end.c, weak for the harnesses without the
- * process table): the Windows 98 shutdown model ends every program, remote
- * session and service before the final flush, waits a bounded time for
- * their files and working directories, and retries the flush when a holder
- * remains, naming it; only then is the restart refused. */
+ * process table): the Windows 98/XP ExitWindowsEx model asks every program,
+ * remote session and service to end (SIGTERM, then SIGKILL past the grace)
+ * before the final flush, within a budget that keeps the desktop's call
+ * under its 15 s timeout, and retries the flush when a holder remains,
+ * naming it; only then is the restart refused, and every refusal or failure
+ * reopens process creation and restarts the console session. Only a caller
+ * with the shutdown right starts it. */
 extern unsigned power_end_applications(struct process *, unsigned) __attribute__((weak));
-extern void power_end_release(void) __attribute__((weak));
+extern bool power_end_may_retry(uint32_t) __attribute__((weak));
+extern void power_end_release(int, const char *) __attribute__((weak));
+extern int power_shutdown_right(struct process *) __attribute__((weak));
 #define POWER_FLUSH_ATTEMPTS 3u
+#define POWER_PREFLIGHT_MS 5000u /* storage_shutdown_wait_ms: one more attempt's preflight */
 static int power_sequence(bool off, struct process *caller)
 {
     int e;
@@ -541,13 +547,16 @@ static int power_sequence(bool off, struct process *caller)
             if (power_end_applications && !storage_flushed) (void)power_end_applications(caller, attempt);
             e = flush_storage();
             if (e != -EBUSY || attempt >= POWER_FLUSH_ATTEMPTS) break;
+            if (power_end_may_retry && !power_end_may_retry(POWER_PREFLIGHT_MS)) {
+                klog("[power] storage busy attempt=%u: no time left for another attempt", attempt);
+                break;
+            }
             klog("[power] storage busy attempt=%u of %u: ending its holder and retrying", attempt, POWER_FLUSH_ATTEMPTS);
         }
         /* EBUSY after the last attempt is still a refusal before any storage
          * change: the requester (desktop Force, the remote shell) may ask
          * again, and new programs may start again meanwhile. */
         if (e) {
-            if (power_end_release) power_end_release();
             if (e != -EBUSY) power_progress = CIUKI_POWER_UNCERTAIN;
             return e;
         }
@@ -833,6 +842,14 @@ int32_t power_syscall(uint32_t action)
         f=irq_save(); power_running=false; irq_restore(f);
         return e;
     }
+    /* fx-reboot-busy (Windows XP SeShutdownPrivilege): Guest never, a remote
+     * caller only as an administrator, a standard user only while no other
+     * user's session or remote shell would be ended. */
+    if ((action == CIUKI_POWER_REBOOT || action == CIUKI_POWER_OFF || action == CIUKI_POWER_FORCE_REBOOT ||
+         action == CIUKI_POWER_FORCE_OFF) && power_shutdown_right) {
+        int right = power_shutdown_right(caller);
+        if (right) return right;
+    }
     if (action == CIUKI_POWER_FORCE_REBOOT || action == CIUKI_POWER_FORCE_OFF)
         return power_force(action == CIUKI_POWER_FORCE_OFF, caller->pid);
     if (action != CIUKI_POWER_REBOOT && action != CIUKI_POWER_OFF) return -EINVAL;
@@ -847,6 +864,12 @@ int32_t power_syscall(uint32_t action)
          attempt, power_progress, storage_flushed ? "durable" : "pending");
     power_refused_bits = 0;
     int e = power_sequence(off, caller);
+    /* fx-reboot-busy: every refusal or failure (flush, quiesce, soft-off)
+     * reopens process creation and restarts the console session; a
+     * successful reset never returns here. ENOTSUP is the designed end
+     * state "devices stopped, safe to turn off" (no soft-off provider). */
+    if (e && e != -ENOTSUP && power_end_release)
+        power_end_release(e, power_component_name((power_refused_bits & CIUKI_POWER_REFUSED_MASK) >> CIUKI_POWER_REFUSED_SHIFT));
     f = irq_save(); power_running = false; irq_restore(f);
     return e;
 }
