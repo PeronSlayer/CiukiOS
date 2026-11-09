@@ -315,7 +315,14 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
         if (fault==30) FULL_CHECK(gpu3d.precision_error==-EILSEQ && gpu3d.precision_phase==1 && gpu3d.fail_valid && !gpu3d.fail_y);
         if (fault==34) FULL_CHECK(gpu3d.precision_error==-EILSEQ && gpu3d.fail_valid);
         FULL_CHECK(gpu3d.profile.valid[0] && gpu3d.profile.valid[1] && gpu3d.profile.valid[2] && gpu3d.profile.valid[3] && !gpu3d.profile.error);
-        if (fault==35 && w==640) FULL_CHECK(gpu3d.profile.red[0][1]==12 && gpu3d.profile.red[1][1]>=4 && gpu3d.profile.red[1][1]<=6);
+        /* Affine ramp (kind 1, W 1): stage-0 texel = 256*u - 0.5 with
+         * u = -2 + 1385/65536 + 4*(x+0.5)/640, i.e. 4.91 + 1.6*(x+0.5)
+         * modulo 256: 5.71 at x=0 and 7.31 at x=1 at the centre, 5.11 and
+         * 6.71 with the sample 0.375 px left (1.6 texels per pixel), so red
+         * 5 and 7 (8bd6c88be asserted 4..6 at x=1 from a half-pixel-early
+         * centre; the assertion was never reached before the gate fix). */
+        if (fault==35 && w==640) FULL_CHECK(gpu3d.profile.red[0][1]==12 && gpu3d.profile.red[1][0]==5 &&
+            gpu3d.profile.red[1][1]>=6 && gpu3d.profile.red[1][1]<=7);
         if (fault==34 && w==640) {
             /* The T23 word is ff0c0d00: red 12 reproduced; the model's green
              * is 12 where the chip kept 13, because a held reciprocal moves
@@ -326,8 +333,8 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
              * rescue it, as it must not. */
             FULL_CHECK(gpu3d.fail_valid && !gpu3d.fail_y);
             /* perspective 12 at x=1 (the reference's 14); the affine ramp
-             * (u -2+1385/65536 .. 2, W 1) reads texel 4.9 at x=0 and 6.5 at
-             * x=1, untouched by the span model. */
+             * (u -2+1385/65536 .. 2, W 1) reads texel 5.7 at x=0 and 7.3 at
+             * x=1 (pixel centres), untouched by the span model. */
             FULL_CHECK(gpu3d.profile.red[0][1]==12 && gpu3d.profile.red[0][0]==8 &&
                 gpu3d.profile.red[1][0]>=5 && gpu3d.profile.red[1][0]<=6 && gpu3d.profile.red[1][1]>=6 && gpu3d.profile.red[1][1]<=7);
             /* mip kind: red = 16*LOD+8 with the mock's exact log2 LOD at

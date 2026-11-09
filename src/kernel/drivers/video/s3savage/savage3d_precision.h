@@ -180,7 +180,13 @@ static void precision_blend(const struct render3d_state *s,unsigned lo,unsigned 
     if (*low>255) *low=255;
     if (*high>255) *high=255;
 }
-struct precision_work { void *ctx; int (*checkpoint)(void *); int error; unsigned steps; };
+struct precision_work {
+    void *ctx; int (*checkpoint)(void *); int error; unsigned steps;
+    /* fx-t31 position allowance: the displacement (axis, step/steps) that
+     * explained the previous pixel of this phase is tried first; a chip's
+     * sample-position deviation changes slowly along a triangle. */
+    bool hint_valid; unsigned hint_axis, hint_steps; int hint_s;
+};
 struct precision_position {
     int32_t uv[2][2]; unsigned lod[2]; struct precision_arithmetic arithmetic;
     struct precision_work *work;
@@ -350,84 +356,121 @@ static bool precision_pixel_controlled(const struct render3d_request *q,struct r
         if (axis==2 && q->state.sampler[stage].filter==R3D_BILINEAR) radius=0;
         box[stage*3+axis][0]=-radius; box[stage*3+axis][1]=radius;
     }
-    for (unsigned phase=0;phase<3;phase++) for (unsigned mode=0;mode<10;mode++) {
+    /* A rejected fragment (alpha test) keeps both attachments: the clear
+     * colour with the clear depth is explained by a sample whose alpha
+     * fails the test. That alpha is sampled like the colour, so the
+     * position allowance below applies to the rejection as much as to a
+     * drawn colour (fx-t31: 8bd6c88be searched drawn fragments only and
+     * refused the fixture's -0.375 px chip at phase 10, 5:0, where the
+     * moved sample's alpha fails GEQUAL 64 and the centre's passes). */
+    bool rejected_candidate=actual==q->clear_color && z==q->clear_depth && q->state.alpha_test;
+    bool drawn=!(z+1<q->vertices[0].z || z>q->vertices[0].z+1);
+#define PRECISION_MODE(m) (struct precision_arithmetic){.bits=(m)<4 ? bits : (m)<8 ? (bits<=12 ? bits+4 : 16) : 0,\
+        .rounded=((m)&2)!=0,.separable=((m)&1)!=0}
+    /* 1. The cheap exact check at the pixel centre (the common case). */
+    if (drawn || rejected_candidate) for (unsigned mode=0;mode<10;mode++) {
         if (precision_expired(&p)) return false;
-        p.arithmetic=(struct precision_arithmetic){.bits=mode<4 ? bits : mode<8 ? (bits<=12 ? bits+4 : 16) : 0,
-            .rounded=(mode&2)!=0,.separable=(mode&1)!=0};
-        unsigned budget=1024;
-        /* Each phase clears first; a rejected fragment preserves both attachments. */
-        if (actual==q->clear_color && z==q->clear_depth && q->state.alpha_test &&
-            (precision_fit(q,r,&p,box,actual,true,phase) || (phase==2 && precision_search(q,r,&p,box,actual,true,&budget,0)))) return true;
-        if (z+1<q->vertices[0].z || z>q->vertices[0].z+1) continue;
-        budget=1024;
-        if (precision_fit(q,r,&p,box,actual,false,phase) || (phase==2 && precision_search(q,r,&p,box,actual,false,&budget,0))) return true;
+        p.arithmetic=PRECISION_MODE(mode);
+        if ((drawn && precision_fit(q,r,&p,box,actual,false,0)) ||
+            (rejected_candidate && precision_fit(q,r,&p,box,actual,true,0))) return true;
     }
-    /* fx-t31, lead decision (T23 img31c BOOT.LOG 345/475: the chip's phase-0
-     * sample sat 0.4 and 0.7 pixel left of the reference's along the
-     * interpolated axis, everything else exact; OpenGL 1.1 sections 3.5
+    /* 2. fx-t31, lead decision (T23 img31c BOOT.LOG 345/475: the chip's
+     * phase-0 sample sat 0.4 and 0.7 pixel left of the reference's along
+     * the interpolated axis, everything else exact; OpenGL 1.1 sections 3.5
      * and 3.8 leave rasterization and texture-coordinate interpolation
      * precision implementation-dependent and require no exact per-pixel
      * perspective division): a sample-position deviation of up to
      * PRECISION_POSITION_PX along one screen axis is accepted. Every
      * stage's coordinates move together by slope*delta (the allowed texel
      * error is the phase's local texels per pixel), the UV box keeps its
-     * 1/16-texel width around the displaced point, the LOD box, the alpha
-     * decision and the one-level colour allowance are unchanged. Filter
+     * 1/16-texel width around the moved point, the LOD box, the alpha
+     * decision (for a drawn and for a rejected fragment alike) and the
+     * one-level colour allowance are unchanged. Filter
      * mode (phase 6 level count), mip selection and LOD bias (the
      * level-coded phase 23) and the texel centre (phase 6 at 640 pixels
-     * per texel) are position-independent and stay strict. The step along
-     * the axis is chosen so consecutive boxes overlap. */
-    if (z+1<q->vertices[0].z || z>q->vertices[0].z+1) return false; /* a rejected fragment has no position */
-    for (unsigned axis=0;axis<2;axis++) {
-        int64_t steepest=0;
-        for (unsigned stage=0;stage<2;stage++) for (unsigned k=0;k<2;k++) {
-            int64_t g=slope[stage][k][axis]; if (g<0) g=-g;
-            if (g>steepest) steepest=g;
-        }
-        if (!steepest) continue;
-        /* Moved points lie at most PRECISION_POSITION_REACH apart (the
-         * fit's grid witnesses reach +-1024 Q16 around a point), so the true
-         * sample position is always within a grid witness of some candidate. */
-        unsigned steps=(unsigned)((steepest*PRECISION_POSITION_PX+PRECISION_POSITION_REACH-1)/PRECISION_POSITION_REACH); /* per pixel side */
-        if (steps<4) steps=4;
-        if (steps>PRECISION_POSITION_STEPS) steps=PRECISION_POSITION_STEPS;
-        for (int s=-(int)steps;s<=(int)steps;s++) {
-            if (!s) continue;
-            if (precision_expired(&p)) return false;
-            struct precision_position moved=p;
-            for (unsigned stage=0;stage<2;stage++) for (unsigned k=0;k<2;k++)
-                moved.uv[stage][k]=p.uv[stage][k]+(int32_t)((int64_t)step_uv[stage][k][axis]*PRECISION_POSITION_PX*s/(int64_t)steps);
-            /* The base arithmetic over the tight box prunes; a candidate
-             * within two levels of its envelope gets the full witness
-             * search of a first-phase fit (grid witnesses, LOD trials). */
-            moved.arithmetic=(struct precision_arithmetic){.bits=bits,.rounded=false,.separable=false};
-            unsigned lower[4],upper[4]; precision_source(q,r,&moved,box,lower,upper);
-            bool near=true;
-            for (unsigned shift=0;shift<32 && near;shift+=8) {
-                unsigned lo=lower[shift/8],hi=upper[shift/8];
-                if (q->state.blend) precision_blend(&q->state,lo,hi,lower[3],upper[3],
-                    q->clear_color>>shift&255,q->clear_color>>24,&lo,&hi);
-                unsigned c=actual>>shift&255;
-                if (c+PRECISION_NEAR_LEVELS<lo || c>hi+PRECISION_NEAR_LEVELS) near=false;
+     * per texel) are position-independent and stay strict. Moved points
+     * lie at most PRECISION_POSITION_REACH apart, the reach of the fit's
+     * grid witnesses, so a true position is always within a grid witness
+     * of some candidate; the previous pixel's displacement is tried first,
+     * the base arithmetic prunes the scan, and no bisection is needed. */
+    if (drawn || rejected_candidate) {
+        unsigned steps_of[2]={0,0};
+        for (unsigned axis=0;axis<2;axis++) {
+            int64_t steepest=0;
+            for (unsigned stage=0;stage<2;stage++) for (unsigned k=0;k<2;k++) {
+                int64_t g=slope[stage][k][axis]; if (g<0) g=-g;
+                if (g>steepest) steepest=g;
             }
+            if (!steepest) continue;
+            unsigned steps=(unsigned)((steepest*PRECISION_POSITION_PX+PRECISION_POSITION_REACH-1)/PRECISION_POSITION_REACH);
+            if (steps<4) steps=4;
+            if (steps>PRECISION_POSITION_STEPS) steps=PRECISION_POSITION_STEPS;
+            steps_of[axis]=steps;
+        }
+        for (unsigned pass=0;pass<2;pass++) for (unsigned axis=0;axis<2;axis++) {
+            unsigned steps=steps_of[axis];
+            if (!steps) continue;
+            if (pass==0 && (!work || !work->hint_valid || work->hint_axis!=axis)) continue;
+            int from=-(int)steps,to=(int)steps;
+            if (pass==0) { /* the hint, rescaled to this pixel's steps, and its neighbours */
+                int centre=(int)((int64_t)work->hint_s*(int64_t)steps/(int64_t)work->hint_steps);
+                from=centre-1; to=centre+1;
+                if (from<-(int)steps) from=-(int)steps;
+                if (to>(int)steps) to=(int)steps;
+            }
+            for (int s=from;s<=to;s++) {
+                if (!s) continue;
+                if (precision_expired(&p)) return false;
+                struct precision_position moved=p;
+                for (unsigned stage=0;stage<2;stage++) for (unsigned k=0;k<2;k++)
+                    moved.uv[stage][k]=p.uv[stage][k]+(int32_t)((int64_t)step_uv[stage][k][axis]*PRECISION_POSITION_PX*s/(int64_t)steps);
+                moved.arithmetic=PRECISION_MODE(0);
+                unsigned lower[4],upper[4]; precision_source(q,r,&moved,box,lower,upper);
+                bool near=drawn;
+                for (unsigned shift=0;shift<32 && near;shift+=8) {
+                    unsigned lo=lower[shift/8],hi=upper[shift/8];
+                    if (q->state.blend) precision_blend(&q->state,lo,hi,lower[3],upper[3],
+                        q->clear_color>>shift&255,q->clear_color>>24,&lo,&hi);
+                    unsigned c=actual>>shift&255;
+                    if (c+PRECISION_NEAR_LEVELS<lo || c>hi+PRECISION_NEAR_LEVELS) near=false;
+                }
+                /* A rejected candidate prunes on its alpha alone: some alpha
+                 * within the same three-level margin must fail the test. */
+                bool near_rejected=false;
+                if (rejected_candidate) {
+                    unsigned lo=lower[3]>PRECISION_NEAR_LEVELS ? lower[3]-PRECISION_NEAR_LEVELS : 0;
+                    unsigned hi=upper[3]+PRECISION_NEAR_LEVELS>255 ? 255 : upper[3]+PRECISION_NEAR_LEVELS;
+                    for (unsigned a=lo;a<=hi && !near_rejected;a++)
+                        near_rejected=!precision_compare(a,q->state.alpha_ref,q->state.alpha_func);
+                }
 #ifdef PRECISION_DEBUG
-            fprintf(stderr,"axis %u s=%d/%u steepest=%lld lower=%u,%u,%u upper=%u,%u,%u near=%d\n",axis,s,steps,(long long)steepest,
-                lower[2],lower[1],lower[0],upper[2],upper[1],upper[0],near);
+                fprintf(stderr,"axis %u s=%d/%u lower=%u,%u,%u,%u upper=%u,%u,%u,%u near=%d rejected=%d\n",axis,s,steps,
+                    lower[3],lower[2],lower[1],lower[0],upper[3],upper[2],upper[1],upper[0],near,near_rejected);
 #endif
-            if (!near) continue;
-            for (unsigned mode=0;mode<10;mode++) {
-                moved.arithmetic=(struct precision_arithmetic){.bits=mode<4 ? bits : mode<8 ? (bits<=12 ? bits+4 : 16) : 0,
-                    .rounded=(mode&2)!=0,.separable=(mode&1)!=0};
-                unsigned budget=1024;
-                /* The same witness search as the tight path: grid, LOD
-                 * trials, random trials, then bisection of the tight box
-                 * (moved points are 1/16 texel apart, grid witnesses reach
-                 * 1/64: the bisection closes the gap). */
-                if (precision_fit(q,r,&moved,box,actual,false,0) || precision_fit(q,r,&moved,box,actual,false,1) ||
-                    precision_fit(q,r,&moved,box,actual,false,2) || precision_search(q,r,&moved,box,actual,false,&budget,0)) return true;
+                if (!near && !near_rejected) continue;
+                for (unsigned fitphase=0;fitphase<2;fitphase++) for (unsigned mode=0;mode<10;mode++) {
+                    moved.arithmetic=PRECISION_MODE(mode);
+                    if ((near && precision_fit(q,r,&moved,box,actual,false,fitphase)) ||
+                        (near_rejected && precision_fit(q,r,&moved,box,actual,true,fitphase))) {
+                        if (work) { work->hint_valid=true; work->hint_axis=axis; work->hint_steps=steps; work->hint_s=s; }
+                        return true;
+                    }
+                }
             }
         }
     }
+    /* 3. The exhaustive exact check at the pixel centre (as before). */
+    for (unsigned phase=0;phase<3;phase++) for (unsigned mode=0;mode<10;mode++) {
+        if (precision_expired(&p)) return false;
+        p.arithmetic=PRECISION_MODE(mode);
+        unsigned budget=1024;
+        if (rejected_candidate &&
+            (precision_fit(q,r,&p,box,actual,true,phase) || (phase==2 && precision_search(q,r,&p,box,actual,true,&budget,0)))) return true;
+        if (!drawn) continue;
+        budget=1024;
+        if (precision_fit(q,r,&p,box,actual,false,phase) || (phase==2 && precision_search(q,r,&p,box,actual,false,&budget,0))) return true;
+    }
+#undef PRECISION_MODE
     return false;
 }
 static inline bool precision_pixel(const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS],
