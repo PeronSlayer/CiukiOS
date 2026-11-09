@@ -13,7 +13,7 @@ only deterministic size/format conversion for the renderer is appropriate.
 Do not substitute a generic dog, an abstract letter C, or an unrelated mascot.
 Keep the original Ciuki photograph in the boot splash. Desktop and Setup must
 share this identity.
-UI copy remains English; the tagline is `Classic computing, one woof at a time.`
+UI copy is English and Italian (owner decision 2026-11-09: complete Italian locale for the whole OS, language chosen in Setup, trial hardware images start in Italian; Windows 98 Italian terminology); the project name and the tagline `Classic computing, one woof at a time.` stay English
 (owner decision 2026-10-12; it replaced `A modern Retro OS`).
 
 The official system icon family uses **Tango Icon Theme 0.8.90**, whose upstream

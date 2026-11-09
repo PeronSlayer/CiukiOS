@@ -204,3 +204,4 @@ Documenti di design, validazione, fonti esterne.
 | [Prova di img26, integrazione delle lane della beta in img27](2026-11-07-01-prova-img26-integrazione-img27.md) | 7 novembre 2026 | prova hardware, integrazione, verifica, decisione |
 | [Immagini da img27b a img28b, decisioni di integrazione](2026-11-07-02-immagini-img27b-img28b.md) | 7 novembre 2026 | integrazione, verifica, decisione |
 | [Prove di img29 e img30, accesso diretto alla VGA per il DOS a schermo intero, qualificazione 3D](2026-11-07-03-prove-img29-img30-vga-dos-3d.md) | 7 novembre 2026 | prova hardware, integrazione, verifica, decisione |
+| [img34: accesso remoto e aggiornamenti verificati in QEMU, spegnimento ordinato, notifiche N1, lingua italiana](2026-11-09-01-img34-ota-e2e-lingua-italiana.md) | 9 novembre 2026 | integrazione, verifica, decisione |
