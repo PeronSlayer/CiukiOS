@@ -77,7 +77,8 @@ static void run_worker(void) {
     if(!setjmp(worker_exit))((void (*)(void *))(uintptr_t)worker.entry)((void *)(uintptr_t)worker.argument);
     select_tcb(parent);
 }
-static struct sigaction actions[SIGCHLD+1];
+/* The kernel wire record (signals.c builds it field by field). */
+static struct ciuki_sigaction actions[SIGCHLD+1];
 static int64_t scalar(uint32_t lo,uint32_t hi) { return (int64_t)(lo|((uint64_t)hi<<32)); }
 uint32_t __wrap_ciuki_syscall(uint32_t nr,uint32_t b,uint32_t c,uint32_t d,uint32_t s,uint32_t i,uint32_t p) {
     (void)p;
@@ -95,10 +96,12 @@ uint32_t __wrap_ciuki_syscall(uint32_t nr,uint32_t b,uint32_t c,uint32_t d,uint3
     case CIUKI_SYS_THREAD_JOIN:run_worker();if(c)*(uint32_t *)(uintptr_t)c=worker_value;return 0;
     case CIUKI_SYS_SIGACTION:
         if(b>SIGCHLD)return -EINVAL;
-        if(d)*(struct sigaction *)(uintptr_t)d=actions[b];if(c)actions[b]=*(struct sigaction *)(uintptr_t)c;return 0;
+        /* The kernel's rule (syscalls_signal.c): reserved 0, flags 0 or SA_SIGINFO. */
+        if(c&&(((struct ciuki_sigaction *)(uintptr_t)c)->reserved||(((struct ciuki_sigaction *)(uintptr_t)c)->flags&~SA_SIGINFO)))return -EINVAL;
+        if(d)*(struct ciuki_sigaction *)(uintptr_t)d=actions[b];if(c)actions[b]=*(struct ciuki_sigaction *)(uintptr_t)c;return 0;
     case CIUKI_SYS_THREAD_KILL:
         if(b!=1||c!=SIGUSR1)return -ESRCH;
-        signalled=1;unsigned previous=current;select_tcb(0);actions[c].sa_handler(c);select_tcb(previous);return 0;
+        signalled=1;unsigned previous=current;select_tcb(0);((void (*)(int))(uintptr_t)actions[c].handler)(c);select_tcb(previous);return 0;
     case CIUKI_SYS_CLOCK_GETTIME: {
         if(b>CLOCK_PROCESS_CPUTIME_ID)return -EINVAL;
         uint64_t ticks=b==CLOCK_PROCESS_CPUTIME_ID?cpu:mono;

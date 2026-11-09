@@ -572,14 +572,29 @@ clean.
 One `key=value` per line (LF or CRLF, `#`/`;` comments), parsed by
 `update_trial_parse`; **only the keys below**: the lead decided that netlog
 keeps its own `netlog.cfg`, so a foreign key makes the file invalid (defaults
-apply, `[update] trial.cfg invalid`). Written by `ciuki-update trial on [key=value ...]` /
+apply, `[update] trial.cfg invalid`). The file is shared with the SSH lane:
+its one key `ssh` is validated by this parser (`0`/`1`) and read at boot by
+`system_ssh_parse` (`ciuki/system_settings.h`), which looks only for the line
+`ssh=1` and ignores the update keys. Written by `ciuki-update trial on [key=value ...]` /
 `trial off` (system call 99 `SETTING` id `CIUKI_SYSTEM_SETTING_TRIAL`, validated
-by the same parser) or by the trial image's preparation.
+by the same parser; the command carries the current `ssh` line over, see
+below), by `scripts/ciuki_ssh_setup.py` (which refuses any other key) or by
+the trial image's preparation.
+
+fx-ota-rt (img34 QEMU, 2026-11-09): before the `ssh` row was added the parser
+refused the file `ciuki_ssh_setup.py` writes
+(`ssh=1`, `trial=1`, `fatal_restart_seconds=60`, `boot_watchdog_seconds=300`,
+`update_confirm=desktop`) and the whole trial configuration fell back to the
+defaults (`[update] trial.cfg invalid error=-22; defaults`: no automatic
+restart, no watchdog). `tests/host/update/update_test.c` and
+`tests/host/sshd/port_test.c` parse those exact bytes, and `test_sshd.py`
+checks the script still writes them.
 
 | Key | Values | Effect |
 | --- | --- | --- |
+| `ssh` | `0`/`1` | SSH lane (12.4): `1` makes PID 1 start `/System/Services/sshd`; ignored by the update agent. `ciuki-update trial on|off` keeps it: an explicit `ssh=` argument, else the current file's line, else `1` when run inside an SSH session (`CIUKI_SSH_USER`), so a remote `trial on/off` never locks the lead out |
 | `trial` | `0`/`1` | bit 0 of boot-status byte 63: the loader never opens the failure menu or waits for a key; enables the two settings below |
-| `update_fallback_boots` | 1-7 (default 2) | `update_limit` of the next apply |
+| `update_fallback_boots` | 1-7 (default 2; 8 and 9 were accepted and clamped before fx-ota-rt, now refused like 0) | `update_limit` of the next apply |
 | `update_confirm` | `desktop` (default) / `manual` | manual: the start completes only when `ciuki-update confirm` runs |
 | `fatal_restart_seconds` | 0-3600 (0: wait for a key) | `core/fatal.c`: the fatal screen restarts the machine by itself after the crash record is on the serial line and in the black box (`blackbox_panic` emergency write); a key still decides earlier |
 | `boot_watchdog_seconds` | 0 or 60-3600 | `update_watchdog_poll` (the storage writer's one-second turn): a start without a desktop frame within the limit panics, which restarts (above) and counts as a failed start. Suspended while the apply or the rollback runs, and exempt for probes, self-test, hardware check, Safe mode, command prompt, step-by-step, a shown menu and a start that runs ScanDisk (review M5) |
@@ -683,7 +698,7 @@ a completed start clears the count.
 | SSH protocol | transport (RFC 4253: key exchange, host key authentication, encryption, MAC), user authentication (RFC 4252: "publickey", "password" methods, failure/success messages), connection (RFC 4254: sessions, pty-req, env, shell/exec/subsystem, window-change, exit-status, terminal mode encoding in section 8) | [RFC 4253](https://www.rfc-editor.org/rfc/rfc4253), [RFC 4252](https://www.rfc-editor.org/rfc/rfc4252), [RFC 4254](https://www.rfc-editor.org/rfc/rfc4254) |
 | RFC 1918 | private address blocks 10/8, 172.16/12, 192.168/16 | [RFC 1918](https://www.rfc-editor.org/rfc/rfc1918) |
 | CiukiOS processes | no `fork`/`vfork`/`exec` (`sdk/libciuki/excluded.c`, ENOSYS); `ciuki_spawn(path, argv, envp, fd map, count, flags)` (system call 16, `proc/spawn.c`) with an explicit `{source, target}` descriptor map; a child inherits the parent's credential and only mapped descriptors (`proc_inherit`, same credential required); `waitpid` with `WNOHANG`, `SIGCHLD`; `ciuki_proc_terminate` (call 71); the Terminal's `apps/terminal/native_commands.c` runs programs over pipes this way | `src/kernel/proc/spawn.c`, `process.c`, `sdk/libciuki/posix.c` |
-| CiukiOS POSIX subset | newlib libc plus libciuki: BSD sockets over lwIP (`AF_INET` only, 48 sockets, 16 per process, listen backlog 4, `SO_REUSEADDR`, `TCP_NODELAY`, `poll`/`select` on sockets and pipes, `O_NONBLOCK`), `pipe()` (4 KiB kernel ring, pollable), `getentropy()` (call 91, 256 bytes per call, EAGAIN until seeded), `getpwnam` through the ACCOUNTS service; no pty, termios, `setsid`, `crypt`, `syslog`, `utmp`, `getnameinfo`, `fnmatch`, `writev`, `getrlimit`, `gethostname`, `basename`; signals INT, ILL, ABRT, BUS, FPE, KILL, USR1, SEGV, USR2, PIPE, TERM, CHLD; `sigaction` accepts only `SA_SIGINFO` | `sdk/libciuki/*.c`, `src/kernel/net/lwip/sockets.c`, `src/kernel/proc/syscalls_signal.c`, `build/tools/ciuki-sdk/sysroot/include` |
+| CiukiOS POSIX subset | newlib libc plus libciuki: BSD sockets over lwIP (`AF_INET` only, 48 sockets, 16 per process, listen backlog 4, `SO_REUSEADDR`, `TCP_NODELAY`, `poll`/`select` on sockets and pipes, `O_NONBLOCK`), `pipe()` (4 KiB kernel ring, pollable), `getentropy()` (call 91, 256 bytes per call, EAGAIN until seeded), `getpwnam` through the ACCOUNTS service; no pty, termios, `setsid`, `crypt`, `syslog`, `utmp`, `getnameinfo`, `fnmatch`, `writev`, `getrlimit`, `gethostname`, `basename`; signals INT, ILL, ABRT, BUS, FPE, KILL, USR1, SEGV, USR2, PIPE, TERM, CHLD; the kernel's `sigaction` record takes only `SA_SIGINFO`, the libc also accepts `SA_NOCLDSTOP` (fx-ota-rt, below) | `sdk/libciuki/*.c`, `src/kernel/net/lwip/sockets.c`, `src/kernel/proc/syscalls_signal.c`, `build/tools/ciuki-sdk/sysroot/include` |
 | Console/terminal programs | the Terminal (`apps/terminal`) is a desktop program with its own command interpreter; a native child gets pipes as fds 0-2 and no tty; `/dev/console` is write-only and returns POLLNVAL to `poll`; `isatty()` is always 0 | `apps/terminal/native_commands.c`, `src/kernel/fs/devnodes.c`, `sdk/libciuki/posix.c` |
 | User accounts and roles | SYSTEM uid 0, CiukiAdministrator 500, Guest 501, users from 1000; Administrators 544; the ACCOUNTS service (open to everyone for LOOKUP: name, uid, type) and the AUTH service (password verification, a challenge flow bound to the console's LOGON instance; only the LOGON and LOGON_UI roles may call it: `security_service_allowed`, `acct_submit`); fixed role images started by PID 1 (`security_role_image`, `supervisor_spawn_security_role`); one interactive session at a time (`session_reserve` EBUSY); `SPAWN_CREDENTIAL` (another user's credential) only for the LOGON role and without a descriptor map; administrator checks: SYSTEM with session 0 or group 544 (`sysvc_admin`), `security_admin` | `src/kernel/proc/security.c`, `apps/accounts/service.c`, `docs/design/user-security-kernel.md` |
 | Power and display | call 73 authorizes the session desktop, Setup, LOGON and LOGON_UI (`power_authorized`); the panel can be read by the kernel's `fbdev_capture()` (native-byte snapshot) used by the desktop's `W32_DISPLAY_CAPTURE` | `src/kernel/core/power.c`, `display_present.c`, `drivers/fbdev.c` |
@@ -918,7 +933,7 @@ three LOAD segments, no undefined symbols, x87 only).
 | File | Role |
 | --- | --- |
 | `config.h`, `localoptions.h` | configure results and options (11.2) |
-| `ciuki_port.h` | force-included: `SA_NOCLDSTOP 0` (the kernel accepts only `SA_SIGINFO`), the signal numbers Dropbear names in its table, `struct rlimit`, `AF_UNIX`/`PF_UNSPEC`, mode bits, `F_OK`, `timercmp`, prototypes of the port |
+| `ciuki_port.h` | force-included: `SA_NOCLDSTOP 0` only for an SDK older than fx-ota-rt (the SDK defines it as 1 and the libc keeps it from the kernel), the signal numbers Dropbear names in its table, `struct rlimit`, `AF_UNIX`/`PF_UNSPEC`, mode bits, `F_OK`, `timercmp`, prototypes of the port |
 | `include/` | `termios.h` (Linux values for the RFC 4254 mode table), `sys/ioctl.h`, `sys/un.h`, `sys/uio.h`, `sys/random.h`, `syslog.h`, `netinet/ip.h` |
 | `ciuki_compat.c` | `setsid`, `getrlimit`/`setrlimit`, `gethostname`, `clearenv`, `initgroups`, `lstat`, `access`, `utimes`, `ioctl`, `getrandom` (over `getentropy`), `writev`, `syslog` stubs, `gethostbyaddr`, folder creation |
 | `ciuki_peer.c` | the RFC 1918 rule (host-testable) |
@@ -961,8 +976,9 @@ existing file). The canonical `build/f0/ciukios.img` is refused and no image
 is copied by the script: `--image` is for the trial image the build chain
 already produces for the hardware or a QEMU run (before its SHA-256 is
 recorded), `--stage` for build-time staging. `ciuki-update trial on ssh=1`
-from the machine does the same at run time (the update lane's parser keeps
-unknown keys).
+from the machine does the same at run time (`ssh` is one of the 6.1 keys;
+any other key makes the update agent discard the file, so the script refuses
+it).
 
 ### 12.5 The remote shell
 
@@ -983,6 +999,27 @@ process outside the shell's own descendants), `ciuki-screenshot <file.bmp>`
 program. `scripts/ciuki_deploy.py` (update lane)
 should be called with `--user CiukiAdministrator`; its defaults
 `--reboot-command ciuki-reboot` and `--logs-command ciuki-logs` match.
+
+### 12.6 Runtime fixes after the img34 end-to-end run (fx-ota-rt)
+
+QEMU evidence of img34: the listener started (`Generated host key`, `Not
+backgrounding`), every per-connection re-exec logged `[sshd] Early exit:
+signal() error`, and the listener died the same way after a session child
+exited (the supervisor restarted it). Cause (`docs/validation/fx-ota-rt.md`):
+Dropbear's `commonsetup()` and `sigchld_handler()` fill a stack
+`struct sigaction` member by member, as POSIX allows; the SDK libc copied the
+whole structure to the kernel, whose record has a `reserved` word that must be
+0 (`proc_sigaction`, `src/kernel/proc/syscalls_signal.c`), so the call failed
+`EINVAL` whenever that stack word was not zero. The same defect was present for
+`select()` (`struct timeval` padding refused by the libc itself), `nanosleep()`
+and `pthread_cond_timedwait()` (`struct timespec` reserved word refused by the
+kernel), `SO_RCVTIMEO`/`SO_SNDTIMEO` (timeval) and `sin_zero` in
+`bind`/`connect`/`sendto`. The libc now builds every kernel record from the
+POSIX members only; the kernel contracts are unchanged. `SA_NOCLDSTOP` (1) is
+defined by the SDK and handled in the libc. Every `dropbear_exit` after a
+failed system call on the port's path names the call and the errno (patch
+hunks in `svr-main.c`, `common-session.c`, `svr-chansession.c`, `dbutil.c`,
+`dbrandom.c`, `svr-kex.c`).
 
 ## 13. Follow-ups and what needs physical access (SSH lane)
 

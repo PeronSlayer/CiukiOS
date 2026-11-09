@@ -55,10 +55,35 @@ static int run(uint32_t action, const char *path)
     printf("result=0\n");
     return 0;
 }
+/* fx-ota-rt: trial.cfg is shared with the SSH lane (design 6.1): its `ssh`
+ * line decides whether PID 1 starts the SSH service at the next boot. The
+ * rewrite below replaces the whole file, so the line is carried over: an
+ * explicit ssh=0/1 argument wins, then the current file's value, then "1"
+ * when this runs inside an SSH session (CIUKI_SSH_USER, set by the service),
+ * so `ciuki-update trial on|off` over SSH never locks the lead out. */
+static const char *ssh_value(int argc, char **argv)
+{
+    for (int i = 1; i < argc; i++)
+        if (!strncmp(argv[i], "ssh=", 4)) return argv[i] + 4;
+    static char current[2];
+    FILE *f = fopen("/System/Settings/trial.cfg", "r");
+    if (f) {
+        char line[128];
+        while (fgets(line, sizeof(line), f)) {
+            size_t n = strcspn(line, "\r\n");
+            line[n] = 0;
+            if (n == 5 && !strncmp(line, "ssh=", 4) && (line[4] == '0' || line[4] == '1')) { current[0] = line[4]; current[1] = 0; }
+        }
+        fclose(f);
+        if (current[0]) return current;
+    }
+    return getenv("CIUKI_SSH_USER") ? "1" : 0;
+}
 static int trial(int argc, char **argv)
 {
     if (argc < 1) return 2;
     char text[1024];
+    const char *ssh = ssh_value(argc, argv);
     if (!strcmp(argv[0], "off")) snprintf(text, sizeof(text), "trial=0\n");
     else if (!strcmp(argv[0], "on")) {
         /* Defaults of the trial configuration; a key=value argument replaces its line. */
@@ -74,11 +99,15 @@ static int trial(int argc, char **argv)
             n += (size_t)snprintf(text + n, sizeof(text) - n, "%s=%s\n", keys[k], v);
         }
         for (int i = 1; i < argc; i++) {
-            bool known = false;
+            bool known = !strncmp(argv[i], "ssh=", 4); /* written once below */
             for (unsigned k = 0; k < 5; k++) { size_t kl = strlen(keys[k]); if (!strncmp(argv[i], keys[k], kl) && argv[i][kl] == '=') known = true; }
             if (!known && strchr(argv[i], '=')) n += (size_t)snprintf(text + n, sizeof(text) - n, "%s\n", argv[i]);
         }
     } else return 2;
+    if (ssh) {
+        size_t n = strlen(text);
+        snprintf(text + n, sizeof(text) - n, "ssh=%s\n", ssh);
+    }
     if (ciuki_system_setting_set(CIUKI_SYSTEM_SETTING_TRIAL, text, strlen(text))) {
         printf("trial=refused error=%d\n", errno);
         return 1;

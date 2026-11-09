@@ -121,6 +121,14 @@ static void test_trial_parse(void)
     CHECK(!system_ssh_parse(prefix, strlen(prefix)));
     CHECK(!system_ssh_parse("", 0));
     CHECK(system_ssh_parse("ssh=1", 5)); /* no final newline */
+    /* fx-ota-rt: the shared file with the update lane's keys (design 6.1),
+     * exactly as scripts/ciuki_ssh_setup.py writes it for the lead's trial. */
+    const char *shared = "ssh=1\ntrial=1\nfatal_restart_seconds=60\nboot_watchdog_seconds=300\nupdate_confirm=desktop\n";
+    CHECK(system_ssh_parse(shared, strlen(shared)));
+    const char *update_only = "trial=1\nupdate_fallback_boots=3\nupdate_confirm=manual\nfatal_restart_seconds=10\nboot_watchdog_seconds=300\n";
+    CHECK(!system_ssh_parse(update_only, strlen(update_only)));
+    const char *ssh_last = "trial=1\nupdate_confirm=manual\nssh=1\n";
+    CHECK(system_ssh_parse(ssh_last, strlen(ssh_last)));
 }
 
 /* Review item 2: the shell's path rule mirrors the kernel's SECRET/SEALED

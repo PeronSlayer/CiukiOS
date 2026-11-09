@@ -34,6 +34,9 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_KEYS = (ROOT / "legacy/local/ssh/owner_ed25519.pub", ROOT / "legacy/local/ssh/lead_ed25519.pub")
 PART_OFFSET = 2048 * 512
 TRIAL_DEFAULTS = {"ssh": "1", "trial": "1"}
+# The keys trial.cfg may hold (docs/design/ciukios-update.md 6.1): the kernel's
+# update_trial_parse refuses any other key and then discards the whole file.
+TRIAL_KEYS = ("ssh", "trial", "update_fallback_boots", "update_confirm", "fatal_restart_seconds", "boot_watchdog_seconds")
 
 
 def read_public_key(path: Path) -> str:
@@ -147,6 +150,8 @@ def main() -> int:
         if "=" not in item:
             raise SystemExit(f"--trial-cfg wants KEY=VALUE, got {item}")
         key, value = item.split("=", 1)
+        if key.strip() not in TRIAL_KEYS:
+            raise SystemExit(f"--trial-cfg {key.strip()}: trial.cfg accepts only {', '.join(TRIAL_KEYS)} (design 6.1)")
         trial[key.strip()] = value.strip()
     if args.stage:
         written = stage_tree(args.stage, accounts, trial)

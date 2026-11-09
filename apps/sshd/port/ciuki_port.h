@@ -62,8 +62,11 @@ int access(const char *path, int mode);
 #define timercmp(a, b, op) (((a)->tv_sec == (b)->tv_sec) ? ((a)->tv_usec op (b)->tv_usec) : ((a)->tv_sec op (b)->tv_sec))
 #endif
 
-/* The kernel accepts only SA_SIGINFO in sa_flags (proc_sigaction): the
- * SIGCHLD handler's SA_NOCLDSTOP has no meaning without job control. */
+/* The SDK's <signal.h> defines SA_NOCLDSTOP since fx-ota-rt: the libc
+ * accepts it and keeps it from the kernel (whose sigaction takes only
+ * SA_SIGINFO), and builds the kernel record itself, so Dropbear's partially
+ * assigned stack `struct sigaction` is fine. This fallback is for an older
+ * SDK only, whose libc must not see the flag. */
 #ifndef SA_NOCLDSTOP
 #define SA_NOCLDSTOP 0
 #endif

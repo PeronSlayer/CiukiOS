@@ -10,7 +10,11 @@ int clock_getres(clockid_t c,struct timespec *t) {
     /* Contract: all three clocks use 1 ms accounting. */
     if(t)*t=(struct timespec){0,1000000,0};return 0;
 }
-int nanosleep(const struct timespec *t,struct timespec *rem) { uint32_t r=CU_CALL(NANOSLEEP,CU_PTR(t),CU_PTR(rem),0,0,0,0);int e=ciuki_error(r);if(e) { errno=e;return -1; }return 0; }
+/* fx-ota-rt: POSIX timespec has tv_sec and tv_nsec only; the kernel record's
+ * reserved word (file_sleep_deadline refuses it non-zero) is cleared here so a
+ * caller's uninitialized padding (Dropbear svr-auth.c's delay) cannot turn the
+ * sleep into EINVAL. A null request still reaches the kernel (EFAULT). */
+int nanosleep(const struct timespec *t,struct timespec *rem) { struct timespec clean;if(t) { clean=(struct timespec){t->tv_sec,t->tv_nsec,0};t=&clean; }uint32_t r=CU_CALL(NANOSLEEP,CU_PTR(t),CU_PTR(rem),0,0,0,0);int e=ciuki_error(r);if(e) { errno=e;return -1; }return 0; }
 unsigned sleep(unsigned n) { struct timespec t={n,0,0},r={0,0,0};if(!nanosleep(&t,&r))return 0;return errno==EINTR?(unsigned)r.tv_sec+(r.tv_nsec!=0):n; }
 int usleep(useconds_t n) { struct timespec t={n/1000000,(n%1000000)*1000,0};return nanosleep(&t,NULL); }
 time_t time(time_t *p) { struct timespec t;if(clock_gettime(CLOCK_REALTIME,&t)<0)return -1;if(p)*p=t.tv_sec;return t.tv_sec; }
