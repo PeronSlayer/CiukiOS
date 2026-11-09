@@ -45,7 +45,10 @@ struct lgn_sys {
     int (*wait)(void *, const int *fds, unsigned count, unsigned timeout_ms);
     uint64_t (*now_ms)(void *);
     int (*boot_flags)(void *, uint32_t *);
-    int (*power)(void *, unsigned action);                 /* LGN_EVENT_SHUTDOWN/RESTART: orderly path */
+    /* LGN_EVENT_SHUTDOWN/RESTART: orderly path; session: the logged-off
+     * session whose Restart/Shut Down this is (its user's shutdown right is
+     * the kernel's check, fx-reboot-busy), 0 from the logon screen. */
+    int (*power)(void *, unsigned action, uint32_t session);
     int (*pids)(void *, uint32_t *, unsigned capacity);    /* live pids */
     void (*log)(void *, const char *);
     /* sec-k08 (lead decision U4-3): call 73 EVENTS resume and critical
@@ -110,7 +113,7 @@ struct lgn {
     struct lgn_verify verify[4];
     struct ciuki_security_console boot;     /* session-0 trusted gate */
     int boot_valid, safe, autologon_done, logged_off, accounts_ready, list_pending, power_issued, autologon_candidate;
-    uint32_t own_generation, serial, mode, message, enter_reason, power_action;
+    uint32_t own_generation, serial, mode, message, enter_reason, power_action, power_session;
     uint32_t enter_mode; /* target screen deferred until SECURE_ENTER completes */
     int32_t error;
     uint64_t state_generation, accounts_generation, started, next_list, next_auth_connect, next_enter, unavailable_since;

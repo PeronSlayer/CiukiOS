@@ -23,6 +23,8 @@ int security_session_create(const struct ciuki_credential *credential,
                             const struct ciuki_security_profile *profile, uint32_t *id);
 int security_session_query(struct process *caller, uint32_t id, uint32_t *state);
 int security_session_end(uint32_t id, bool begin, uint32_t *state);
+/* fx-reboot-busy: the credential of an active or recently ended session. */
+int security_session_credential(uint32_t id, struct ciuki_credential *out);
 int security_session_attach(struct process *child, uint32_t id);
 int security_session_profile(uint32_t id, struct ciuki_security_profile *out);
 int security_syscall(struct trap_frame *tf);

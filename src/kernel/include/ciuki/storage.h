@@ -242,6 +242,9 @@ struct storage *storage_get(void);
 bool storage_readonly_info(unsigned drive, char *text, unsigned bytes);
 void storage_init(void);
 int storage_sync(void);
+/* fx-reboot-busy: storage_sync with every wait bounded by what is left of a
+ * power request's deadline (budget_ms from now). */
+int storage_sync_within(uint32_t budget_ms);
 /* storage_sync's G29d step: -FS_EBUSY (never waits) while a start-log flush
  * is in progress, otherwise writes the queued starts and returns 0. */
 int storage_startup_log_shutdown(struct storage *);

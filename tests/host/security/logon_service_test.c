@@ -142,7 +142,9 @@ static int power_progress;
 static int l_power_query(void *ctx) { (void)ctx; return power_progress; }
 static int l_wait(void *ctx, const int *fds, unsigned count, unsigned ms) { (void)ctx; (void)fds; (void)ms; return (int)count; }
 static int l_boot_flags(void *ctx, uint32_t *flags) { (void)ctx; *flags = boot_flags_value; return 0; }
-static int l_power(void *ctx, unsigned action) { (void)ctx; power_calls++; power_last = action; return power_result; }
+static uint32_t power_session_last;
+static int l_power(void *ctx, unsigned action, uint32_t session)
+{ (void)ctx; power_calls++; power_last = action; power_session_last = session; return power_result; }
 static int l_pids(void *ctx, uint32_t *pids, unsigned capacity)
 {
     (void)ctx; unsigned n = 0;
@@ -687,7 +689,7 @@ static void scenario_ready(void)
     CHECK(ui_event(LGN_OP_POWER_EVENT, LGN_EVENT_SHUTDOWN, 0, st.console + 1, &p) == -EAGAIN);
     CHECK(!ui_event(LGN_OP_POWER_EVENT, LGN_EVENT_SHUTDOWN, 0, st.console, &p) && !p.status);
     RUN_UNTIL(power_calls == 1, 100);
-    CHECK(power_last == LGN_EVENT_SHUTDOWN);
+    CHECK(power_last == LGN_EVENT_SHUTDOWN && !power_session_last);   /* the logon screen: no session */
     RUN_UNTIL(logon.mode == LGN_MODE_WELCOME, 100);
     CHECK(state().message == LGN_MSG_POWER_FAILED && power_calls == 1);
     power_result = -EBUSY;                   /* busy for the whole window: gives up with the notice */
@@ -817,6 +819,7 @@ static void scenario_setup(void)
     desktop_exit();
     RUN_UNTIL(power_calls == 1, 4000);
     CHECK(power_last == LGN_EVENT_SHUTDOWN && logon.mode == LGN_MODE_POWER && !logon.session.phase);
+    CHECK(power_session_last == session);   /* fx-reboot-busy: the ended session's user is the kernel's check */
     puts("H10 shutdown: security menu Shut Down handed to the desktop, veto keeps the session, after its notice the session is collected and LOGON powers off PASS");
 }
 
@@ -878,6 +881,7 @@ static void scenario_safe_power(int ready, unsigned notice)
     desktop_exit();
     RUN_UNTIL(power_calls == 1, 4000);
     CHECK(power_last == (notice == LGN_NOTICE_RESTART ? LGN_EVENT_RESTART : LGN_EVENT_SHUTDOWN));
+    CHECK(power_session_last == session);
     CHECK(logon.mode == LGN_MODE_POWER && !logon.session.phase);
     for (unsigned i = 0; i < 100; i++) world();
     CHECK(power_calls == 1);

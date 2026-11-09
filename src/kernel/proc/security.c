@@ -396,6 +396,28 @@ int security_session_query(struct process *caller, uint32_t id, uint32_t *state)
     *state = s ? s->state : CIUKI_SECURITY_SESSION_DEAD;
     return 0;
 }
+/* fx-reboot-busy: the user of a session, active or one of the last ended
+ * (LOGON carries out an ended session's Restart/Shut Down; core/power.c
+ * checks that user's shutdown right). */
+#define ENDED_CREDENTIALS 8u
+static struct { uint32_t id; struct ciuki_credential credential; } ended_credentials[ENDED_CREDENTIALS];
+static unsigned ended_credential_next;
+int security_session_credential(uint32_t id, struct ciuki_credential *out)
+{
+    if (!id || !out) return -ESRCH;
+    struct security_session *s = session_find(id);
+    if (s) { *out = s->credential; return 0; }
+    for (unsigned i = 0; i < ENDED_CREDENTIALS; i++)
+        if (ended_credentials[i].id == id) { *out = ended_credentials[i].credential; return 0; }
+    return -ESRCH;
+}
+static void session_remember(const struct security_session *s)
+{
+    uint32_t id = s->credential.session_id;
+    for (unsigned i = 0; i < ENDED_CREDENTIALS; i++) if (ended_credentials[i].id == id) return;
+    unsigned slot = ended_credential_next++ % ENDED_CREDENTIALS;
+    ended_credentials[slot].id = id; ended_credentials[slot].credential = s->credential;
+}
 int security_session_end(uint32_t id, bool begin, uint32_t *state)
 {
     if (!id || id > session_high_water) return -ESRCH;
@@ -443,6 +465,7 @@ int security_session_end(uint32_t id, bool begin, uint32_t *state)
         }
     }
     *state = s->state;
+    if (s->state == CIUKI_SECURITY_SESSION_DEAD) session_remember(s);
     if (s->state == CIUKI_SECURITY_SESSION_DEAD && !s->refs) memset(s, 0, sizeof(*s));
     return 0;
 }
