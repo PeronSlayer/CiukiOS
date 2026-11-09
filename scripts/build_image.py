@@ -396,7 +396,7 @@ def desktop_payloads():
     sound_sources, sounds = sound_payloads()
     sources.update(sound_sources)
     metadata["sounds"] = sounds
-    return sources, {"/WINDOWS", "/WINDOWS/SPOOL", "/WINDOWS/COMMAND", "/Documents", "/Documents/Music", "/Documents/Pictures", "/system/sounds", "/system/cursors", "/Programs", "/System", "/System/Win32", "/System/hwids", "/System/firmware", "/System/cache", "/System/cache/wallpaper", "/System/cache/wallpaper/thumbnails", "/system/assets", "/system/icons", "/system/licenses", "/system/fonts", "/system/settings", "/system/wallpapers"}, metadata
+    return sources, {"/WINDOWS", "/WINDOWS/SPOOL", "/WINDOWS/COMMAND", "/Documents", "/Documents/Updates", "/Documents/Music", "/Documents/Pictures", "/system/sounds", "/system/cursors", "/Programs", "/System", "/System/Win32", "/System/hwids", "/System/firmware", "/System/cache", "/System/cache/wallpaper", "/System/cache/wallpaper/thumbnails", "/system/assets", "/system/icons", "/system/licenses", "/system/fonts", "/system/settings", "/system/wallpapers"}, metadata
 
 
 def radeon_firmware_payloads():
