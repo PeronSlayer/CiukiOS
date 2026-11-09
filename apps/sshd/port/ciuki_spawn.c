@@ -64,6 +64,9 @@ static void close_pair(int p[2])
     if (p[1] >= 0) close(p[1]);
 }
 
+/* An end the kernel did not take: still open at its number (F_GETFD). */
+static int still_ours(int fd) { return fcntl(fd, F_GETFD) >= 0; }
+
 int ciuki_ssh_env_name_valid(const char *name)
 {
     size_t n = name ? strlen(name) : 0;
@@ -125,11 +128,18 @@ int ciuki_ssh_spawn_command(const char *shell, const char *command, char *const 
     struct ciuki_spawn_fd fds[] = {{in[0], 0}, {outp[1], 1}, {pty ? outp[1] : err[1], 2}};
     ciuki_pid_t pid = spawn_as_administrator(uid, shell, argv, envp, fds, 3);
     int saved = errno;
-    /* The kernel moved the child's pipe ends into the child (handoff); on
-     * failure they are still ours. The parent keeps the far ends only. */
-    close(in[0]); close(outp[1]);
-    if (err[1] >= 0) close(err[1]);
+    /* CIUKI_SECURITY_SPAWN_REMOTE moves the child's ends (in[0], outp[1],
+     * err[1]) out of this process (channel_endpoint_handoff): after a
+     * success they are no longer ours and are not closed here. The kernel
+     * hands them over only after the image is loaded (proc_spawn_remote), so
+     * a refusal leaves them in our table, except when the final liveness
+     * check fails after the handoff: then they closed with the discarded
+     * child. This process is single-threaded, so an end still open at its
+     * number is still ours; only those are closed. */
     if (pid < 0) {
+        int child_ends[3] = {in[0], outp[1], err[1]};
+        for (unsigned i = 0; i < 3; i++)
+            if (child_ends[i] >= 0 && still_ours(child_ends[i])) close(child_ends[i]);
         close(in[1]); close(outp[0]);
         if (err[0] >= 0) close(err[0]);
         errno = saved;

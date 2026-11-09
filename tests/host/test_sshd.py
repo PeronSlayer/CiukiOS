@@ -106,6 +106,32 @@ class DropbearPin(unittest.TestCase):
         self.assertIn("ciuki_security_self(&self)", main)
         self.assertIn("self.uid != CIUKI_UID_SYSTEM", main)
 
+    def test_tools_live_in_windows_command(self):
+        """Lead decision 2026-11-09 (Windows 98 model): scp and ciuki-shell are
+        command-line tools in C:\\WINDOWS\\COMMAND (the image's spelling), not
+        Start menu rows; the shell looks there first, then in /Programs."""
+        build = (ROOT / "apps/sshd/build_sshd.py").read_text()
+        self.assertIn('SCP_PATH = "/WINDOWS/COMMAND/scp"', build)
+        self.assertIn('SHELL_PATH = "/WINDOWS/COMMAND/ciuki-shell"', build)
+        self.assertNotIn('"/Programs', build)
+        self.assertNotIn('"/Windows/Command', build)
+        self.assertIn('"/WINDOWS/COMMAND/ciuki-shell"', (ROOT / "apps/sshd/port/ciuki_auth.c").read_text())
+        self.assertIn('#define SHELL_COMMAND_DIR "/WINDOWS/COMMAND"', (ROOT / "apps/sshd/shell/shell.h").read_text())
+        self.assertIn('static const char *const folders[] = {SHELL_COMMAND_DIR, "/Programs"};',
+                      (ROOT / "apps/sshd/shell/run.c").read_text())
+        self.assertIn("No network access in a remote session", (ROOT / "apps/sshd/shell/builtins.c").read_text())
+
+    def test_failed_spawn_keeps_only_owned_ends(self):
+        """Second re-review item 4: after a failed SPAWN_REMOTE only the child
+        ends still in our table are closed; after a success none are."""
+        spawn = (ROOT / "apps/sshd/port/ciuki_spawn.c").read_text()
+        self.assertIn("static int still_ours(int fd) { return fcntl(fd, F_GETFD) >= 0; }", spawn)
+        self.assertIn("if (child_ends[i] >= 0 && still_ours(child_ends[i])) close(child_ends[i]);", spawn)
+        self.assertNotIn("close(in[0]); close(outp[1]);", spawn)
+        kernel = (ROOT / "src/kernel/proc/spawn.c").read_text()
+        body = kernel.split("int proc_spawn_remote(")[1].split("\nint ")[0]
+        self.assertLess(body.index("prepare_image(op->child"), body.index("remote_descriptors(parent"))
+
     def test_session_runs_as_the_administrator(self):
         """Re-review B (fails on 853cc0aec): the session child is started with
         CIUKI_SECURITY_SPAWN_REMOTE under the authenticated uid, never with a
@@ -155,11 +181,18 @@ class KernelHooks(unittest.TestCase):
         # re-review B: the kernel entry point, SSH lineage only, audited
         self.assertIn("#define CIUKI_SECURITY_SPAWN_REMOTE 16u", (ROOT / "src/kernel/include/ciuki/abi.h").read_text())
         self.assertIn('"constant.CIUKI_SECURITY_SPAWN_REMOTE"', (ROOT / "tests/host/abi_layout_test.c").read_text())
-        self.assertIn("if (remote && !security_sshd_lineage(p)) {", security)
+        self.assertIn('if (remote && !security_sshd_lineage(p)) { audit->why = "caller is not the SSH service"; return -EPERM; }', security)
+        # second re-review: the kernel's own account check and one audit line per refusal
+        self.assertIn("err = owner_system_account ? owner_system_account(c->uid, &groups, &flags) : -ENOENT;", security)
+        self.assertIn('klog("[security] remote session refused: uid=%u by pid=%u error=%d: %s"', security)
+        self.assertIn("int owner_system_account(uint32_t uid,uint32_t *groups,uint32_t *flags)",
+                      (ROOT / "src/kernel/fs/owner_system.c").read_text())
+        self.assertIn("!security_session_bootstrap(c->session_id)) return -EACCES;", (ROOT / "src/kernel/fs/sysvc.c").read_text())
         self.assertIn("static int remote_credential_template(const struct ciuki_credential *c)", security)
         spawn = (ROOT / "src/kernel/proc/spawn.c").read_text()
-        self.assertIn("if (!security_sshd_lineage(parent) || !security_system(parent)) return -EPERM;", spawn)
+        self.assertIn("if (!security_sshd_lineage(parent) || !security_system(parent)) {", spawn)
         self.assertIn('"[security] remote session: uid=%u program=%s pid=%u by pid=%u"', spawn)
+        self.assertIn("if ((err = security_remote_account(cred, why))) return err;", spawn)
         files = (ROOT / "src/kernel/proc/syscalls_file.c").read_text()
         self.assertIn("DISPLAY_GET_CAPTURE", files)
         self.assertIn("security_sshd_lineage(p)", files)

@@ -31,11 +31,16 @@ static int program_path(const char *name, char *out, size_t capacity)
     for (const char *p = name; *p; p++)
         if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '-' || *p == '_' || *p == '.'))
             return EINVAL;
-    int n = snprintf(out, capacity, "/Programs/%s", name);
-    if (n < 0 || (size_t)n >= capacity) return ENAMETOOLONG;
-    struct stat st;
-    if (stat(out, &st) || !(st.st_mode & S_IFREG)) return ENOENT;
-    return 0;
+    /* The command-line tools first (C:\WINDOWS\COMMAND: scp, ciuki-shell,
+     * ciuki-update, as on Windows 98), then the programs of the Start menu. */
+    static const char *const folders[] = {SHELL_COMMAND_DIR, "/Programs"};
+    for (unsigned i = 0; i < sizeof(folders) / sizeof(*folders); i++) {
+        int n = snprintf(out, capacity, "%s/%s", folders[i], name);
+        if (n < 0 || (size_t)n >= capacity) return ENAMETOOLONG;
+        struct stat st;
+        if (!stat(out, &st) && (st.st_mode & S_IFREG)) return 0;
+    }
+    return ENOENT;
 }
 
 static int wait_status(pid_t pid, int *status)
@@ -61,7 +66,7 @@ int shell_run_program(struct shell *s, const char *name, int argc, char *argv[],
     char path[160];
     int e = program_path(name, path, sizeof(path));
     if (e) {
-        shell_printf(s, "%s: %s\n", name, e == ENOENT ? "no such program in /Programs" : "invalid program name");
+        shell_printf(s, "%s: %s\n", name, e == ENOENT ? "no such program in /WINDOWS/COMMAND or /Programs" : "invalid program name");
         return 127;
     }
     char *child_argv[SHELL_ARGS_MAX + 2];

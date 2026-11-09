@@ -48,7 +48,7 @@ diff -ruN a/src/svr-auth.c b/src/svr-auth.c
  	 * should return some standard shells like "/bin/sh" and "/bin/csh" (this
  	 * is platform-specific) */
 +#ifdef __CIUKIOS__
-+	/* CiukiOS port: the shell is the fixed /Programs/ciuki-shell. */
++	/* CiukiOS port: the shell is the fixed /WINDOWS/COMMAND/ciuki-shell. */
 +	goto goodshell;
 +#endif
  	setusershell();

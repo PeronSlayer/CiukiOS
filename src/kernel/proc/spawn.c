@@ -586,11 +586,18 @@ static int remote_descriptors(struct process *parent, struct process *child,
     }
     return 0;
 }
-int proc_spawn_remote(uint32_t spawn, const struct ciuki_credential *cred, uint32_t outer, uint32_t credential_va, uint32_t *pid)
+int proc_spawn_remote(uint32_t spawn, const struct ciuki_credential *cred, uint32_t outer, uint32_t credential_va, uint32_t *pid,
+                      const char **why)
 {
+    /* Every refusal names its reason in *why; security_syscall writes the
+     * audit line for it (one line per refused call, whatever the step). */
     struct process *parent = proc_current();
-    if (!security_sshd_lineage(parent) || !security_system(parent)) return -EPERM;
+    if (!security_sshd_lineage(parent) || !security_system(parent)) {
+        *why = "caller is not a SYSTEM process of the SSH service";
+        return -EPERM;
+    }
     struct ciuki_spawn_args a;
+    *why = "spawn record";
     if (!spawn || spawn > UINT32_MAX - sizeof(a)) return -EFAULT;
     if (spawn & 3) return -EINVAL;
     if (spawn < outer + 64 && outer < spawn + sizeof(a)) return -EINVAL;
@@ -600,14 +607,20 @@ int proc_spawn_remote(uint32_t spawn, const struct ciuki_credential *cred, uint3
     if (a.size != 32 || a.reserved || (a.flags & ~CIUKI_SPAWN_NEW_GROUP) || a.fd_count > 8 ||
         (a.fd_count && (!a.fd_list || (a.fd_list & 3))) || (!a.fd_count && a.fd_list)) return -EINVAL;
     struct ciuki_spawn_fd fds[8];
+    *why = "descriptor map";
     if (a.fd_count && (err = copy_from_user(fds, a.fd_list, a.fd_count * sizeof(fds[0])))) return err;
+    *why = "kernel services missing";
     if (!px_security_cwd || !security_exec_open || !channel_endpoint_handoff) return -EIO;
+    /* The account itself, from the kernel's own reading of the ACCOUNT
+     * store, never the service's lookup (security.c). */
+    if ((err = security_remote_account(cred, why))) return err;
     struct ciuki_security_profile profile = { .version = 1, .size = 112, .uid = cred->uid };
     static const char root[] = "/Windows/Profiles/u";
     memcpy(profile.path, root, sizeof(root) - 1);
     for (unsigned i = 0; i < 8; i++) profile.path[sizeof(root) - 1 + i] = "0123456789abcdef"[(cred->uid >> (28 - 4 * i)) & 15];
     profile.path_bytes = (uint32_t)strlen(profile.path) + 1;
     struct proc_thread *self = proc_thread_for(g_current);
+    *why = "out of memory";
     struct spawn_operation *op = kzalloc(sizeof(*op));
     if (!op) return -ENOMEM;
     op->thread = self;
@@ -617,25 +630,37 @@ int proc_spawn_remote(uint32_t spawn, const struct ciuki_credential *cred, uint3
     op->strings = proc_strings_new();
     op->path = kmalloc(CIUKI_PATH_MAX);
     if (!c || !op->strings || !op->path) { err = -ENOMEM; goto out; }
+    *why = "argument spans";
     if ((err = credential_span(c, outer, 64)) || (err = credential_span(c, spawn, 32)) ||
         (err = credential_span(c, credential_va, 64))) goto out;
     if (a.fd_count && (err = credential_span(c, a.fd_list, a.fd_count * sizeof(fds[0])))) goto out;
     unsigned bytes;
+    *why = "program path";
     err = credential_string(c, a.path, CIUKI_PATH_MAX, &bytes);
     if (err) { if (err == -E2BIG) err = -ENAMETOOLONG; goto out; }
     memcpy(op->path, c->text, bytes);
+    *why = "arguments or environment";
     if ((err = credential_vector(c, op->strings, a.argv, false)) ||
         (err = credential_vector(c, op->strings, a.envp, true))) goto out;
+    *why = "process preparation, credential or environment";
     if ((err = proc_prepare(parent, &op->child)) ||
         (err = security_credential_attach(op->child, cred)) ||
         (err = credential_environment(&op->strings, c, &profile, op->child, true))) goto out;
     proc_set_name(op->child, op->path);
+    *why = "working folder";
     if ((err = px_security_cwd(op->child, "/Documents"))) goto out;
-    if ((err = remote_descriptors(parent, op->child, fds, a.fd_count))) goto out;
     self->launch_loading = op->child;
+    *why = "program image";
     if ((err = security_exec_open(op->child, op->path, &op->file))) goto out;
     if (w32_is_pe && w32_is_pe(&op->file)) { err = -ENOEXEC; goto out; }
     if ((err = prepare_image(op->child, &op->file, op->strings, 0))) goto out;
+    /* The pipe ends move last, once the image is loaded: a refusal before
+     * this point leaves every end in the caller's table at its number. After
+     * it only the liveness checks below can refuse, and the ends then close
+     * with the discarded child (the caller sees them gone: ciuki_spawn.c). */
+    *why = "descriptor map";
+    if ((err = remote_descriptors(parent, op->child, fds, a.fd_count))) goto out;
+    *why = "caller or child no longer live";
     if (!security_process_live(op->child) || parent->state != PROC_LIVE || proc_signal_caught(self)) {
         err = -EACCES; goto out;
     }
@@ -650,7 +675,6 @@ int proc_spawn_remote(uint32_t spawn, const struct ciuki_credential *cred, uint3
     if (klog) klog("[security] remote session: uid=%u program=%s pid=%u by pid=%u", cred->uid, op->path, op->child->pid, parent->pid);
     op->child = 0;
 out:
-    if (err && klog) klog("[security] remote session refused: uid=%u error=%d by pid=%u", cred->uid, err, parent->pid);
     proc_thread_cleanup(self);
     return err;
 }

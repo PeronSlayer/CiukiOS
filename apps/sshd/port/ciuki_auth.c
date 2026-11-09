@@ -7,7 +7,7 @@
  * needs only the public part: the name (exact spelling), the uid, and whether
  * the account is an administrator (group type ACCT_ADMIN = 3). The profile
  * root is the fixed /Windows/Profiles/u<uid hex> (apps/accounts/enrollment.c)
- * and the shell is /Programs/ciuki-shell (design D2: the shell runs in the
+ * and the shell is /WINDOWS/COMMAND/ciuki-shell (design D2: the shell runs in the
  * service's SYSTEM lineage and enforces the administrator rule itself).
  * SPDX-License-Identifier: MIT */
 #include "ciuki_port.h"
@@ -80,7 +80,7 @@ int ciuki_ssh_account_lookup(const char *name, struct ciuki_ssh_account *out)
     if (!(flags & 1u) || groups != 3u) return ENOENT; /* enabled and exactly ACCT_ADMIN */
     memcpy(out->name, reply + 32, 32);
     snprintf(out->home, sizeof(out->home), "/Windows/Profiles/u%08x/Documents", (unsigned)out->uid);
-    snprintf(out->shell, sizeof(out->shell), "/Programs/ciuki-shell");
+    snprintf(out->shell, sizeof(out->shell), "/WINDOWS/COMMAND/ciuki-shell");
     return 0;
 }
 

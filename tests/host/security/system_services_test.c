@@ -346,7 +346,19 @@ static void test_user_logs(void)
     bool held=false; count=0;
     while(!log_call(&admin,CIUKI_SYSTEM_LOG_LIST,CIUKI_SYSTEM_LOG_MACHINE,0,count,0,0,0,0,&r)) { count++; held|=!strcmp(r.name,"Users/u000003e8/NETSURF.LOG"); }
     CHECK(held && count==4);
+    /* fx-ota ssh (second re-review): only that bootstrap session reaches the
+     * SYSTEM-written hold folder. A sessionless administrator (the remote
+     * shell's credential) has no USER scope; a profile-less administrator
+     * session that is not the first boot's is refused. Fails on 858dba02b. */
+    CHECK(log_append(&admin,CIUKI_SYSTEM_LOG_USER,"REMOTE.LOG","remote\n",0)==-EINVAL);
+    CHECK(log_read(&admin,CIUKI_SYSTEM_LOG_USER,"NETSURF.LOG",text,sizeof(text)-1,&total)==-EINVAL);
+    security_sessions[3].bootstrap=false;
+    CHECK(log_append(&interim,CIUKI_SYSTEM_LOG_USER,"OTHER.LOG","not first boot\n",0)==-EACCES);
+    CHECK(log_read(&interim,CIUKI_SYSTEM_LOG_USER,"NETSURF.LOG",text,sizeof(text)-1,&total)==-EACCES);
+    security_sessions[3].bootstrap=true;
+    CHECK(!kernel_exists("C:/System/Logs/Users/u000003e8/OTHER.LOG") && !kernel_exists("C:/System/Logs/Users/u000003e8/REMOTE.LOG"));
     puts("H16 profile-less administrator session: logs held in C:\\SYSTEM\\LOGS\\Users\\u000003e8 (SYSTEM-owned), listed with the system logs PASS");
+    puts("fx-ota ssh H16 hold folder: first-boot bootstrap session only; sessionless administrator EINVAL, other profile-less session EACCES PASS");
 }
 
 /* ---- driver packs ---- */
@@ -1270,6 +1282,7 @@ int main(int argc,char **argv)
     identity(&guest,"guest",501,1,546,0); identity(&interim,"interim",1000,2,544,545); identity(&systemp,"system",0,0,0,0);
     identity(&service_subject,"service",1002,1,545,0); /* sec-sysvc2 */
     session(&alice,0,ALICE_HOME); session(&bob,1,BOB_HOME); session(&guest,2,GUEST_HOME); session(&interim,3,0);
+    security_sessions[3].bootstrap=true; /* the interim session of a first boot (security_bootstrap_desktop) */
     bind_policy();
     test_boot_config(); test_machine_logs(); test_user_logs(); test_driver_packs(); test_sfc_restore(); test_components();
     test_jobs(); test_settings(); /* sec-sysvc2 */

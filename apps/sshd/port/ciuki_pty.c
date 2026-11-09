@@ -4,7 +4,7 @@
  * docs/design/ciukios-update.md, SSH lane D5). A "pty" here is the pair of
  * kernel pipes the session gives to the shell as its stdin and merged
  * stdout/stderr, plus the window size the client sent, which the shell
- * receives in COLUMNS/LINES. The shell (/Programs/ciuki-shell) knows it is on
+ * receives in COLUMNS/LINES. The shell (/WINDOWS/COMMAND/ciuki-shell) knows it is on
  * such a terminal from CIUKI_PTY=1 and does the line discipline itself: echo,
  * backspace, Ctrl-C (ETX) to cancel a line or stop the running program,
  * Ctrl-D (EOT) on an empty line to exit, CR LF line ends.

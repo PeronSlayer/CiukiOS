@@ -92,6 +92,7 @@ class SystemOwnerTests(unittest.TestCase):
         result = subprocess.run([str(program), str(image), str(cut)], capture_output=True, text=True, env=env, timeout=300)
         print(result.stdout, end='')
         self.assertIn('H15 sec-own system OWNER integration: PASS', result.stdout)
+        self.assertIn('fx-ota ssh H15 account lookup:', result.stdout)
         with self.subTest(firstboot='existing-H15'):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for volume in (image, cut):

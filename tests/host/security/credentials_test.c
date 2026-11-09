@@ -1188,6 +1188,17 @@ static void test_amendment_restart_matrix(struct proc_thread **current)
  * as SPAWN_CREDENTIAL, a sessionless Administrators+Users template, a
  * pipe-only descriptor map handed over, and a kernel audit line. Every other
  * caller and template is refused. Fails on 853cc0aec (no operation 16). */
+/* The kernel's own ACCOUNT store lookup (fs/owner_system.c reads
+ * accounts.db; system_owner_test.c runs the production one): uid, ACCT_*
+ * type, ACCT_* flags. */
+static const struct { uint32_t uid, groups, flags; } fake_accounts[]={
+    {500,3,2}, {501,4,2}, {1000,3,9}, {1001,2,1}, {1004,3,0}, {1006,4,1} };
+int owner_system_account(uint32_t uid, uint32_t *groups, uint32_t *flags)
+{
+    for (unsigned i=0;i<ARRAY_SIZE(fake_accounts);i++)
+        if (fake_accounts[i].uid==uid) { *groups=fake_accounts[i].groups; *flags=fake_accounts[i].flags; return 0; }
+    return -ENOENT;
+}
 static struct ciuki_credential remote_admin(uint32_t uid)
 {
     return (struct ciuki_credential){ .version=1, .size=64, .uid=uid,
@@ -1249,13 +1260,39 @@ static void test_security_remote_spawn(struct proc_thread *logon)
     /* The administrator-credential child is in the lineage (reboot, capture)
      * but can never start a remote session itself: only SYSTEM hops can. */
     struct proc_thread *ct=process_thread(child);
-    CHECK(ct); spawn.fd_count=0;spawn.fd_list=0;CHECK(remote_call(ct,&c,&spawn)==-EPERM);
+    CHECK(ct); spawn.fd_count=0;spawn.fd_list=0;records=remote_records;
+    CHECK(remote_call(ct,&c,&spawn)==-EPERM && remote_records==records+1 &&
+          strstr(remote_record,"uid=1000") && strstr(remote_record,"error=-1: caller is not a SYSTEM process of the SSH service"));
     stop_collect(child);
 
     /* No other caller: the LOGON role, SYSTEM but not the SSH lineage. */
     spawn.fd_count=0;spawn.fd_list=0;
     records=remote_records;
-    CHECK(remote_call(logon,&c,0)==-EPERM && remote_records==records+1 && strstr(remote_record,"is not the SSH service"));
+    CHECK(remote_call(logon,&c,0)==-EPERM && remote_records==records+1 && strstr(remote_record,"caller is not the SSH service"));
+
+    /* Second re-review: the kernel confirms the account in the ACCOUNT store
+     * itself. A well-formed administrator template is refused for a
+     * standard account, a disabled administrator, an unknown uid and a
+     * Guest-type record, each with its audit line; nothing is opened. */
+    struct { uint32_t uid; const char *why; } accounts[]={
+        {1001,"not an administrator account"}, {500,"account disabled"}, {1004,"account disabled"},
+        {1777,"no such account in the account store"}, {1006,"not an administrator account"} };
+    opened=image_opens;
+    for (unsigned i=0;i<ARRAY_SIZE(accounts);i++) {
+        records=remote_records;
+        struct ciuki_credential who=remote_admin(accounts[i].uid);
+        CHECK(remote_call(st,&who,&spawn)==-EACCES && remote_records==records+1);
+        char uid_text[32];snprintf(uid_text,sizeof(uid_text),"uid=%u by pid=%u error=-13: ",accounts[i].uid,sshd->pid);
+        CHECK(strstr(remote_record,uid_text) && strstr(remote_record,accounts[i].why));
+    }
+    CHECK(image_opens==opened);
+    /* Early record errors are audited as well. */
+    records=remote_records;spawn.size=31;
+    CHECK(remote_call(st,&c,&spawn)==-EINVAL && remote_records==records+1 && strstr(remote_record,"spawn record"));
+    spawn.size=32;
+    records=remote_records;
+    struct ciuki_security_args early=security_args(CIUKI_SECURITY_SPAWN_REMOTE);early.spawn_address=SEC_SPAWN;
+    CHECK(invoke(st,&early)==-EINVAL && remote_records==records+1 && strstr(remote_record,"remote session refused"));
 
     /* Templates: administrators only, no session, no interactive flag. */
     struct { uint32_t uid,gid,count,g0,g1,flags,session,version; int error; } bad[]={
@@ -1291,7 +1328,9 @@ static void test_security_remote_spawn(struct proc_thread *logon)
     struct ciuki_spawn_fd one={channel[0],0};
     CHECK(!ua_write(sshd->memory,fdmap,&one,sizeof(one)));
     spawn.fd_list=fdmap;spawn.fd_count=1;
-    CHECK(remote_call(st,&c,&spawn)==-EPERM && sshd->fds[channel[0]].object && image_opens==opened);
+    /* The ends move only after the image is loaded: the image was opened,
+     * the refused channel end stays in the service's table. */
+    CHECK(remote_call(st,&c,&spawn)==-EPERM && sshd->fds[channel[0]].object && image_opens==opened+1);
     CHECK(!desktop_close(sshd,channel[0]) && !desktop_close(sshd,channel[1]));
     spawn.fd_list=0;spawn.fd_count=0;
     stop_collect(sshd);

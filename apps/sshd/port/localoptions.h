@@ -72,7 +72,7 @@
 #define DROPBEAR_CLI_PASSWORD_AUTH 0
 #define DROPBEAR_CLI_PUBKEY_AUTH 0
 
-/* scp is the file transfer (the session runs /Programs/scp -t|-f); no
+/* scp is the file transfer (the session runs /WINDOWS/COMMAND/scp -t|-f through the shell); no
  * sftp-server in the first port. The message of the day is not used. */
 #define DROPBEAR_SFTPSERVER 0
 #define DO_MOTD 0

@@ -24,6 +24,26 @@ and 11.2 (decisions D1-D9).
 | 5 host key not crash-safe | generated at service start into `.new`, fsync, rename, folder fsync, `.bad` for an unreadable key; `O_NOFOLLOW` verified unsupported by `file_open_flags` (kept 0) | patch checks (`ciuki_hostkey_prepare`, `fsync(fd)`) |
 | 6 low items | uid-keyed key folders; relay drain bounded (2 s) and non-blocking writes; log sanitising (`ciuki_text.c`); `type` refuses binaries and copies bytes; setup refuses non-ed25519 keys, comment fixed; banded kernel capture (`fbdev_capture_rows`, 64 KiB bands); procedure no longer copies images | `test_sanitize`, `test_refuses_rsa_and_non_admin_uid`, kernel banding checks |
 
+## Second re-review (of 858dba02b, 2026-11-09) and the tool move
+
+| Item | Fix | Regression (fails on 858dba02b) |
+| --- | --- | --- |
+| 1 op 16 trusted sshd's account lookup | `security_remote_account` (security.c): template, then the kernel's own `owner_system_account` (fs/owner_system.c) reads `/System/Security/accounts.db` (the ACCOUNT store AUTH/LOOKUP answer from; CIUKISEC v2 layout and self digest as `ev_current`; no generation older than the committed OWNER evidence; EBUSY during an OWNER transaction) and requires the uid to exist, be enabled and have the Administrator type | `system_owner_test.c` (production ACCOUNT store: 1000 enabled admin, 500 disabled admin, 501 Guest, 1001 standard, unknown, busy, rolled back); `credentials_test.c` (1001 standard, 500 and 1004 disabled admins, 1777 unknown, 1006 Guest type: each EACCES with its audit line, nothing opened) |
+| 2 refusals not all audited | `security_syscall` wraps the dispatcher: every refused op-16 call writes `[security] remote session refused: uid=… by pid=… error=…: <reason>` (lineage, record, template, account, spawn steps, the admin-descendant EPERM, early argument errors) | `credentials_test.c` (admin child EPERM line, `spawn.size=31`, missing credential address) |
+| 3 sessionless admin and the interim hold folder | a sessionless subject has no USER scope (EINVAL, unchanged); the SYSTEM-written hold folder is reserved to the first-boot bootstrap session (`security_session_bootstrap`) | `system_services_test.c` (non-bootstrap profile-less admin session EACCES and no file; sessionless admin EINVAL) |
+| 4 sshd could close ends it no longer owned | kernel hands the pipe ends over only after the image is loaded; `ciuki_spawn.c` closes none of the child ends after a success and, after a failure, only those still open at their number (`F_GETFD`; single-threaded service) | `test_sshd.py` `test_failed_spawn_keeps_only_owned_ends` |
+| 5 no network in remote sessions | documented (design 13.2b) and in the shell's help text; unchanged for the beta | `test_tools_live_in_windows_command` (help text) |
+| Tool move (lead decision) | scp and ciuki-shell in `/WINDOWS/COMMAND` (the image's spelling); the shell looks in `/WINDOWS/COMMAND` then `/Programs` (ciuki-update included); `ciuki-run --list` lists both; the Start menu inventory test scans the SSH builder too | `test_sshd.py` `test_tools_live_in_windows_command`; `test_ciuknote` menu-row test unchanged |
+
+QEMU records for the lead, in addition to the list below: a login of a
+disabled or standard account whose key was installed by hand gives
+`[sshd] Login attempt for nonexistent user` (service) and, if forced past the
+service, `[security] remote session refused: uid=<uid> … error=-13: account
+disabled` / `not an administrator account`; a normal login gives
+`[security] remote session: uid=500 program=/WINDOWS/COMMAND/ciuki-shell …`;
+`ssh … 'ciuki-update status'` finds `/WINDOWS/COMMAND/ciuki-update`; the
+Start menu's Programs submenu has no scp, ciuki-shell or ciuki-update row.
+
 ## Second review (independent re-review of 853cc0aec, 2026-11-09)
 
 ### Sources
@@ -107,7 +127,7 @@ supervisor hook, the power route and the capture devctl).
 On the integrated image, with the trial keys installed (steps 2-4 below):
 
 1. Session start: the serial capture has `[security] remote session:
-   uid=500 program=/Programs/ciuki-shell pid=<n> by pid=<sshd session pid>`
+   uid=500 program=/WINDOWS/COMMAND/ciuki-shell pid=<n> by pid=<sshd session pid>`
    for each `ssh` login and command, and no `remote session refused` line.
    `ssh … whoami` answers; `ssh … 'ciuki-run --list'` works.
 2. `scp -P 2222 x CiukiAdministrator@127.0.0.1:/System/VMM.ELF` and

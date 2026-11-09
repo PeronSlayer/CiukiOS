@@ -43,7 +43,7 @@
   service's SYSTEM lineage.** The listener accepts and starts a second copy of
   the service image with the socket as fd 0 and the pre-authentication pipe as
   fd 3 (`sshd -i -2 3`: Dropbear's own inetd and re-exec paths, upstream code
-  with two guarded hunks). The session spawns `/Programs/ciuki-shell` over
+  with two guarded hunks). The session spawns `/WINDOWS/COMMAND/ciuki-shell` over
   pipes. A kernel credential switch for the remote shell was examined and
   deferred: `SPAWN_CREDENTIAL` is LOGON-only, refuses descriptor maps and needs
   a session, and the kernel allows one interactive session (the console
@@ -236,8 +236,8 @@
 | Path | Program | Built by |
 | --- | --- | --- |
 | `/System/Services/sshd` | Dropbear 2026.94 server, CiukiOS port (role image) | `apps/sshd/build_sshd.py` (`apps/build_apps.py`, `scripts/build_image.py`) |
-| `/Programs/scp` | Dropbear scp (server side `-t`/`-f`) | same |
-| `/Programs/ciuki-shell` | the remote command shell (`apps/sshd/shell`) | same |
+| `/WINDOWS/COMMAND/scp` | Dropbear scp (server side `-t`/`-f`) | same |
+| `/WINDOWS/COMMAND/ciuki-shell` | the remote command shell (`apps/sshd/shell`) | same |
 | `/system/licenses/dropbear-2026.94.txt` | Dropbear `LICENSE` | same |
 
 `build_sshd.py` extracts the pinned archive (`config/dropbear.json`: URL,
@@ -307,12 +307,12 @@ unknown keys).
 `ssh -i legacy/local/ssh/lead_ed25519 CiukiAdministrator@<ip>` gives the
 interactive shell (administrator accounts only, D2); `ssh … CiukiAdministrator@<ip> 'ciuki-update status'` runs
 one command; `scp -i … file CiukiAdministrator@<ip>:/Documents/Updates/`
-transfers (the session runs `/Programs/scp -t /Documents/Updates/`).
+transfers (the session runs `/WINDOWS/COMMAND/scp -t /Documents/Updates/`).
 Built-ins: `help`, `whoami`, `ciuki-status` (build id, installed identity =
 SHA-256 of `SFC.LST`, base image from `/System/Update/BASE.TXT`, `BUILD.TXT`
 lines, uptime, boot options, network), `ciuki-logs [list|boot|boot1|boot2|ssh|name]`,
 `dir`, `type` (text files, not protected paths), `exit`, `ciuki-update …`
-(`/Programs/ciuki-update`, the update lane), `ciuki-run <program> [args]`
+(`/WINDOWS/COMMAND/ciuki-update`, the update lane), `ciuki-run <program> [args]`
 (relayed console, Ctrl-C ends it, output drained for at most 2 s) and
 `ciuki-run --list`, `ciuki-ps`, `ciuki-stop <pid|name>` (never a SYSTEM
 process outside the shell's own descendants), `ciuki-screenshot <file.bmp>`
@@ -333,6 +333,31 @@ should be called with `--user CiukiAdministrator`; its defaults
   second review (D2 amendment, `CIUKI_SECURITY_SPAWN_REMOTE`) for
   administrator accounts. Standard accounts stay refused at authentication;
   admitting them later needs only the template to accept Users alone.
+- **13.2a Tool location (lead decision, 2026-11-09).** scp, ciuki-shell and
+  ciuki-update are command-line tools and live in `C:\WINDOWS\COMMAND`
+  (`/WINDOWS/COMMAND/...`, the image's existing spelling), as Windows 98
+  keeps its command-line tools out of the Start menu; the desktop lists
+  every ELF of `/Programs` as a Start menu row. `/Windows` is PROGRAM class
+  (administrators write, everyone reads and runs). The remote shell looks a
+  name up in `/WINDOWS/COMMAND` first, then `/Programs`.
+- **13.2b No network access in remote sessions (beta).** The remote
+  credential has no console session id, and the network facilities are keyed
+  to one: `pn_identity` (`src/kernel/proc/network_native.inc`) refuses
+  network paths and their stored credentials without a session, and sockets,
+  dial-up and PPTP record the console session. Programs that need the
+  network run from the console for the beta; the shell's help says so. A
+  later step gives the remote session its own network identity.
+- **13.2c Account check by the kernel (second re-review).** Before a remote
+  credential is attached the kernel reads the ACCOUNT store itself
+  (`owner_system_account`: `/System/Security/accounts.db`, layout and self
+  digest as `ev_current`, no generation older than the committed OWNER
+  evidence) and requires the uid to exist, be enabled and have the
+  Administrator type; the service's lookup is not trusted. Every refused
+  operation-16 call leaves one `[security] remote session refused: uid=…
+  by pid=… error=…: <reason>` line. The SYSTEM hold folder of profile-less
+  user logs (`sysvc.c`) is reserved to the first-boot bootstrap session
+  (`security_session_bootstrap`); a sessionless administrator has no USER
+  log scope.
 - **13.3 Loader menu entry** "CiukiOS with network access for development"
   writing `ssh=1` into the boot options (real-mode `menu.inc`, byte budget).
 - **13.4 sftp.** OpenSSH's `sftp-server` needs `openat`/`fstatat`/symlinks the

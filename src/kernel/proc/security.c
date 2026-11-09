@@ -18,7 +18,7 @@ extern int channel_peer_get(struct process *, int32_t, struct security_peer *) _
 extern bool channel_peer_live(const struct security_peer *) __attribute__((weak));
 extern void channel_peer_put(struct security_peer *) __attribute__((weak));
 extern int proc_spawn_credential(uint32_t, uint32_t, uint32_t, uint32_t *) __attribute__((weak));
-extern int proc_spawn_remote(uint32_t, const struct ciuki_credential *, uint32_t, uint32_t, uint32_t *) __attribute__((weak));
+extern int proc_spawn_remote(uint32_t, const struct ciuki_credential *, uint32_t, uint32_t, uint32_t *, const char **) __attribute__((weak));
 
 struct security_session {
     struct ciuki_credential credential;
@@ -238,6 +238,25 @@ static int remote_credential_template(const struct ciuki_credential *c)
         c->groups[0] != CIUKI_GID_ADMINISTRATORS || c->groups[1] != CIUKI_GID_USERS) return -EINVAL;
     return 0;
 }
+/* fx-ota ssh (second re-review): the kernel confirms the account itself in
+ * the ACCOUNT role's published store (owner_system_account reads
+ * accounts.db, the records AUTH and LOOKUP answer from) before a remote
+ * credential is attached: the uid exists, is enabled and has the
+ * Administrator type (Guest and standard accounts are other types). The
+ * service's own lookup is never trusted. */
+extern int owner_system_account(uint32_t, uint32_t *, uint32_t *) __attribute__((weak));
+int security_remote_account(const struct ciuki_credential *c, const char **why)
+{
+    int err = remote_credential_template(c);
+    if (err) { *why = "credential is not a sessionless Administrators+Users template"; return err; }
+    uint32_t groups = 0, flags = 0;
+    err = owner_system_account ? owner_system_account(c->uid, &groups, &flags) : -ENOENT;
+    if (err == -ENOENT) { *why = "no such account in the account store"; return -EACCES; }
+    if (err) { *why = "account store unreadable or busy"; return err; }
+    if (!(flags & SECURITY_ACCOUNT_ENABLED)) { *why = "account disabled"; return -EACCES; }
+    if (groups != SECURITY_ACCOUNT_ADMIN) { *why = "not an administrator account"; return -EACCES; }
+    return 0;
+}
 int security_credential_attach(struct process *p, const struct ciuki_credential *c)
 {
     int err = remote_credential_template(c);
@@ -354,6 +373,11 @@ int security_session_attach(struct process *p, uint32_t id)
     p->cwd_retain = 0;
     p->cwd_release = 0;
     return security_process_live(p) ? 0 : -EACCES;
+}
+bool security_session_bootstrap(uint32_t id)
+{
+    struct security_session *s = id ? session_find(id) : 0;
+    return s && s->bootstrap && s->state == CIUKI_SECURITY_SESSION_ACTIVE;
 }
 int security_session_profile(uint32_t id, struct ciuki_security_profile *out)
 {
@@ -1043,7 +1067,22 @@ static int security_span(uint32_t at, uint32_t bytes)
 }
 static bool security_overlap(uint32_t a, uint32_t an, uint32_t b, uint32_t bn)
 { return a < b + bn && b < a + an; }
+struct remote_audit { uint32_t operation, uid; const char *why; };
+static int security_call(struct trap_frame *tf, struct remote_audit *audit);
+/* fx-ota ssh (second re-review): every refused SPAWN_REMOTE call leaves one
+ * audit line, whichever step refused it (record, lineage, template, account,
+ * spawn). */
 int security_syscall(struct trap_frame *tf)
+{
+    struct remote_audit audit = { 0, CIUKI_UID_INVALID, "arguments" };
+    int err = security_call(tf, &audit);
+    if (err && audit.operation == CIUKI_SECURITY_SPAWN_REMOTE && klog) {
+        struct process *p = proc_current();
+        klog("[security] remote session refused: uid=%u by pid=%u error=%d: %s", audit.uid, p ? p->pid : 0, err, audit.why);
+    }
+    return err;
+}
+static int security_call(struct trap_frame *tf, struct remote_audit *audit)
 {
     struct process *p = proc_current();
     if (!p) return -ENOSYS;
@@ -1052,6 +1091,7 @@ int security_syscall(struct trap_frame *tf)
     if (err) return err;
     struct ciuki_security_args a;
     if ((err = copy_from_user(&a, tf->ebx, 64))) return err;
+    audit->operation = a.operation;
     if (a.version != 1) return -EOPNOTSUPP;
     if (a.size != 64 || a.result || a.state || a.reserved[0] || a.reserved[1]) return -EINVAL;
     if (a.operation < 1 || a.operation > 16) return -EINVAL;
@@ -1062,10 +1102,7 @@ int security_syscall(struct trap_frame *tf)
     bool end = a.operation == CIUKI_SECURITY_SESSION_END;
     bool remote = a.operation == CIUKI_SECURITY_SPAWN_REMOTE; /* fx-ota ssh */
     if ((create || spawn || end || (a.operation>=8 && a.operation<=11)) && !security_logon(p)) return -EPERM;
-    if (remote && !security_sshd_lineage(p)) {
-        if (klog) klog("[security] remote session refused: pid=%u is not the SSH service", p ? p->pid : 0);
-        return -EPERM;
-    }
+    if (remote && !security_sshd_lineage(p)) { audit->why = "caller is not the SSH service"; return -EPERM; }
     if (!security_process_live(p)) return -EACCES;
     if ((a.flags && !end) || (end && a.flags != CIUKI_SECURITY_END_BEGIN && a.flags != CIUKI_SECURITY_END_COLLECT) ||
         (!create && !remote && (a.credential_address || a.profile_address)) || (remote && (a.profile_address || a.session_id)) ||
@@ -1144,6 +1181,7 @@ int security_syscall(struct trap_frame *tf)
         if ((err = security_span(a.credential_address, 64))) return err;
         if (security_overlap(tf->ebx, 64, a.credential_address, 64)) return -EINVAL;
         if ((err = copy_from_user(&credential, a.credential_address, 64))) return err;
+        audit->uid = credential.uid;
     }
     if (query) {
         if ((err = security_span(a.output_address, 64))) return err;
@@ -1172,7 +1210,7 @@ int security_syscall(struct trap_frame *tf)
         err = proc_spawn_credential ? proc_spawn_credential(a.spawn_address, a.session_id, tf->ebx, &a.result) : -ENOSYS;
         break;
     case CIUKI_SECURITY_SPAWN_REMOTE:
-        err = proc_spawn_remote ? proc_spawn_remote(a.spawn_address, &credential, tf->ebx, a.credential_address, &a.result) : -ENOSYS;
+        err = proc_spawn_remote ? proc_spawn_remote(a.spawn_address, &credential, tf->ebx, a.credential_address, &a.result, &audit->why) : -ENOSYS;
         break;
     case CIUKI_SECURITY_SESSION_END:
         err = security_session_end(a.session_id, a.flags == CIUKI_SECURITY_END_BEGIN, &a.state); break;

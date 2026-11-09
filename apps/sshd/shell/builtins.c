@@ -22,15 +22,17 @@ static const char help_text[] =
     "  dir [path]                list a folder            type <file>   print a file\n"
     "  exit                      end the session\n"
     "  ciuki-update <args>       the CiukiOS Update command (stage|status|confirm|cancel|rollback|trial)\n"
-    "  ciuki-run <program> [args]  start /Programs/<program> and relay its console (Ctrl-C stops it)\n"
-    "  ciuki-run --list          the programs; ciuki-ps lists the running processes\n"
+    "  ciuki-run <program> [args]  start /WINDOWS/COMMAND/<program> or /Programs/<program> and relay\n"
+    "                            its console (Ctrl-C stops it)\n"
+    "  ciuki-run --list          the tools and programs; ciuki-ps lists the running processes\n"
     "  ciuki-stop <pid|name>     end a process\n"
     "  ciuki-screenshot <file>   save the panel as a 24-bit BMP\n"
     "  reboot (ciuki-reboot)     restart the machine        shutdown   power off\n"
-    "  <program> [args]          any other /Programs name runs as a program\n"
+    "  <program> [args]          any other /WINDOWS/COMMAND or /Programs name runs as a program\n"
     "The session runs under your administrator account: the kernel refuses SECRET system paths and\n"
     "writes to SEALED ones, as at the console (system files change only through ciuki-update).\n"
-    "scp and ciuki-screenshot write under /Documents or a profile only.\n";
+    "scp and ciuki-screenshot write under /Documents or a profile only.\n"
+    "No network access in a remote session (sockets and network paths need a console session; beta).\n";
 
 static int protected_path(struct shell *s, const char *what, const char *path)
 {
@@ -157,11 +159,11 @@ int shell_execute(struct shell *s, int argc, char *argv[])
     if (IS("ciuki-ps") || IS("ps")) return shell_list_processes(s);
     if (IS("ciuki-run")) {
         if (argc < 2) { shell_printf(s, "usage: ciuki-run <program> [args] | ciuki-run --list\n"); return 2; }
-        if (!strcmp(argv[1], "--list")) return cmd_dir(s, "/Programs");
+        if (!strcmp(argv[1], "--list")) { int e = cmd_dir(s, SHELL_COMMAND_DIR); return cmd_dir(s, "/Programs") | e; }
         if (shell_name_equal(argv[1], "scp")) return cmd_scp(s, argc - 1, argv + 1);
         return shell_run_program(s, argv[1], argc - 2, argv + 2, true);
     }
     if (IS("ciuki-update")) return shell_run_program(s, "ciuki-update", argc - 1, argv + 1, s->pty);
-    /* Any other name: a program under /Programs (scp -t ... arrives here). */
+    /* Any other name: a tool under /WINDOWS/COMMAND or a program under /Programs. */
     return shell_run_program(s, c, argc - 1, argv + 1, s->pty);
 }

@@ -7,8 +7,8 @@ ported to the static Ciuki SDK, its scp, and the remote command shell.
 - `build_sshd.py`: extracts the pinned upstream archive
   (`config/dropbear.json`, `build/downloads/dropbear/dropbear-2026.94.tar.bz2`,
   nothing is downloaded by the build), applies `patches/`, compiles with
-  `ciuki-cc` and installs `/System/Services/sshd`, `/Programs/scp`,
-  `/Programs/ciuki-shell` and the licence text.
+  `ciuki-cc` and installs `/System/Services/sshd`, `/WINDOWS/COMMAND/scp`,
+  `/WINDOWS/COMMAND/ciuki-shell` and the licence text.
 - `port/`: the configure results (`config.h`, `localoptions.h`) and the
   CiukiOS replacements for fork/exec (spawn), the pty (pipes plus the shell's
   line discipline), authentication lookups (ACCOUNTS service), logging
@@ -16,7 +16,7 @@ ported to the static Ciuki SDK, its scp, and the remote command shell.
   pieces.
 - `patches/0001-ciukios-port.patch`: the upstream changes, every hunk guarded
   by `__CIUKIOS__` so the files keep their upstream behaviour elsewhere.
-- `shell/`: `/Programs/ciuki-shell` with the built-ins `ciuki-status`,
+- `shell/`: `/WINDOWS/COMMAND/ciuki-shell` with the built-ins `ciuki-status`,
   `ciuki-logs`, `ciuki-update`, `ciuki-run`, `ciuki-stop`, `ciuki-screenshot`,
   `reboot`, `shutdown`.
 

@@ -46,6 +46,7 @@ class SystemServicesTests(unittest.TestCase):
         print(result.stdout, end='')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('H16 sec-sysvc SYSTEM services', result.stdout)
+        self.assertIn('fx-ota ssh H16 hold folder:', result.stdout)
 
 
 if __name__ == '__main__':

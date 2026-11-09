@@ -1,4 +1,4 @@
-/* fx-ota ssh: /Programs/ciuki-shell entry point (see shell.h).
+/* fx-ota ssh: /WINDOWS/COMMAND/ciuki-shell entry point (see shell.h).
  * SPDX-License-Identifier: MIT */
 #include "shell.h"
 #include <ciuki/abi.h>
