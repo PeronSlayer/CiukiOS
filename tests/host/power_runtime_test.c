@@ -114,6 +114,13 @@ int power_s5_fallback_off(bool forced)
 }
 #include "../../src/kernel/core/power_source.c"
 #include "../../src/kernel/core/power.c"
+/* A REBOOT that resets returns through reboot_return: POWER_RESET. */
+#define POWER_RESET 1000
+static int power_call(uint32_t action)
+{
+    if (setjmp(reboot_return)) return POWER_RESET;
+    return power_syscall(action);
+}
 /* fx-ota review L5 (fails on d26633345, which flushed before storage):
  * netlog's final flush runs after the storage flush (S/F) and before the
  * network quiesce (N/Q, D), bounded to 1 s, on the orderly and forced paths. */
@@ -137,7 +144,7 @@ static void reset(void)
     security_fixture_identity(&desktop,501,1,false,0); stages=checkpoints=0; audio_stage=false; audio_error=0;
     desktop.setup_capability=false; setup_active=false;
     power_progress=0; stopped=false; power_running=storage_flushed=false; power_requests=0;
-    during_sync=0; nested_result=0;
+    during_sync=0; nested_result=0; pci_reset_result=0;
     order[0]=durable[0]=last[0]=0; sync_error=quiesce_error=0; off_error=-EIO; qualified=true;
     s5_qualified=false; s5_result=-EIO; s5_offs=s5_forced_offs=0;
     power_refused_bits=0; refusal=predicted=(struct power_refusal){0}; preflights=0; before_sync[0]=history[0]=0;
@@ -153,25 +160,26 @@ static void test_refusal_component(void)
     reset(); quiesce_error=-EBUSY;
     refusal=(struct power_refusal){.component=CIUKI_POWER_COMPONENT_DISK,.instance=1,.error=-16};
     predicted=refusal;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"SNQ") && preflights==1);
+    assert(power_syscall(CIUKI_POWER_OFF)==-ENOTSUP && !strcmp(order,"SNQ") && preflights==1);
     /* Logged before the flush, i.e. while BOOT.LOG is still written. */
     assert(strstr(before_sync,"preflight refusal expected stage=quiesce component=ata instance=1 error=-16"));
     assert(strstr(history,"shutdown refused stage=quiesce component=ata instance=1 error=-16"));
     int q=power_syscall(CIUKI_POWER_QUERY);
-    assert(q>0 && (q&CIUKI_POWER_UNCERTAIN));
+    assert(q>0 && (q&CIUKI_POWER_STOPPED) && !(q&CIUKI_POWER_UNCERTAIN));   /* past the durable flush: safe to turn off */
     assert(((uint32_t)q&refused)==(CIUKI_POWER_COMPONENT_DISK<<CIUKI_POWER_REFUSED_SHIFT|1u<<CIUKI_POWER_INSTANCE_SHIFT));
     /* No prediction: no preflight record; the refusal is still named. */
     reset(); quiesce_error=-EIO; refusal=(struct power_refusal){.component=CIUKI_POWER_COMPONENT_NETWORK,.error=-5};
-    assert(power_syscall(CIUKI_POWER_REBOOT)==-EBUSY && !strstr(before_sync,"preflight"));
+    assert(power_call(CIUKI_POWER_REBOOT)==POWER_RESET && !strcmp(order,"SNQH") && !strstr(before_sync,"preflight"));
+    assert(strstr(history,"point of no return: storage is stopped and the device stop failed (error -5); restarting anyway"));
     assert(((uint32_t)power_syscall(CIUKI_POWER_QUERY)&refused)==CIUKI_POWER_COMPONENT_NETWORK<<CIUKI_POWER_REFUSED_SHIFT);
     /* A storage refusal (EBUSY before any change) is named STORAGE and
      * replaced by the next attempt's outcome: here the provider's Off
      * returns, so PROVIDER. */
     reset(); sync_error=-EBUSY;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"SSS"));
+    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"S"));
     assert(((uint32_t)power_syscall(CIUKI_POWER_QUERY)&refused)==CIUKI_POWER_COMPONENT_STORAGE<<CIUKI_POWER_REFUSED_SHIFT);
     sync_error=0;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SSSSNQP"));
+    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SSNQP"));
     assert(((uint32_t)power_syscall(CIUKI_POWER_QUERY)&refused)==CIUKI_POWER_COMPONENT_PROVIDER<<CIUKI_POWER_REFUSED_SHIFT);
     /* A provider whose Off returned is named PROVIDER. */
     reset(); assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SNQP"));
@@ -202,9 +210,10 @@ static void test_setup_authority(void)
     assert(power_syscall(CIUKI_POWER_OFF)==-ENOTSUP && !strcmp(order,"SNQ") && strstr(durable,"safe to turn off"));
     for (unsigned action=1;action<=2;action++) {
         setup_caller(); sync_error=-EBUSY;
-        assert(power_syscall(action)==-EBUSY && !strcmp(order,"SSS") && !disk.stopped);
+        assert(power_syscall(action)==-EBUSY && !strcmp(order,"S") && !disk.stopped);
         setup_caller(); quiesce_error=-EBUSY;
-        assert(power_syscall(action)==-EBUSY && !strcmp(order,"SNQ"));
+        assert(power_call(action)==(action==CIUKI_POWER_REBOOT ? POWER_RESET : -ENOTSUP) &&
+               !strcmp(order,action==CIUKI_POWER_REBOOT ? "SNQH" : "SNQ"));
     }
     setup_caller(); if (!setjmp(reboot_return)) { (void)power_syscall(CIUKI_POWER_REBOOT); assert(0); }
     assert(!strcmp(order,"SNQR"));
@@ -218,29 +227,32 @@ static int second_request(void) { return power_syscall(CIUKI_POWER_OFF); }
 static void test_repeated_requests(void)
 {
     reset(); sync_error=-EBUSY;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"SSS") && !disk.stopped);
+    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"S") && !disk.stopped);
     /* no UNCERTAIN: the session continues; fx-hlautorun: STORAGE refused */
     assert(power_syscall(CIUKI_POWER_QUERY)==(int)(3u|CIUKI_POWER_COMPONENT_STORAGE<<CIUKI_POWER_REFUSED_SHIFT));
     assert(strstr(durable,"storage flush failed: -16"));
     sync_error=0;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SSSSNQP") && disk.stopped);
+    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SSNQP") && disk.stopped);
     assert(power_syscall(CIUKI_POWER_QUERY)&CIUKI_POWER_STOPPED);
-    assert(strstr(last,"acpi soft-off returned error=-5") && power_requests==2);
+    assert(strstr(history,"acpi soft-off returned error=-5") && power_requests==2);
     /* After the stopped latch a repeat goes straight to the provider. */
-    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SSSSNQPP"));
-    /* Durable storage is not flushed again when a device stop must be retried. */
+    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SSNQPP"));
+    /* fx-reboot-busy point of no return: a device stop that fails after
+     * the durable flush ends a power off in "It is now safe to turn off
+     * your computer" (STOPPED, ENOTSUP); storage is never flushed again. */
     reset(); quiesce_error=-EBUSY;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"SNQ"));
-    assert(power_syscall(CIUKI_POWER_QUERY)&CIUKI_POWER_UNCERTAIN);
+    assert(power_syscall(CIUKI_POWER_OFF)==-ENOTSUP && !strcmp(order,"SNQ"));
+    assert((power_syscall(CIUKI_POWER_QUERY)&(CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN))==CIUKI_POWER_STOPPED);
+    assert(strstr(history,"point of no return: storage is durable and stopped") && strstr(history,"safe to turn off your computer"));
     quiesce_error=0;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SNQNQP"));
+    assert(power_syscall(CIUKI_POWER_OFF)!=0 && !strcmp(order,"SNQ"));
     /* A request arriving while one runs (here: inside its flush) is refused. */
     reset(); during_sync=second_request;
     assert(power_syscall(CIUKI_POWER_OFF)==-EIO && nested_result==-EBUSY && !strcmp(order,"SNQP"));
     assert(power_requests==1 && !power_running);
     reset(); during_sync=second_request; sync_error=-EBUSY;
-    assert(power_syscall(CIUKI_POWER_REBOOT)==-EBUSY && nested_result==-EBUSY && !strcmp(order,"SSS") && !power_running);
-    puts("PASS power runtime fx-5: EBUSY flush (three bounded attempts) retried by a second request completes once (SSSSNQP), stages latched, stopped repeat goes to the provider, concurrent request refused");
+    assert(power_syscall(CIUKI_POWER_REBOOT)==-EBUSY && nested_result==-EBUSY && !strcmp(order,"S") && !power_running);
+    puts("PASS power runtime fx-5: EBUSY flush retried by a second request completes once (SSNQP), stages latched, stopped repeat goes to the provider, concurrent request refused; a device stop failing past the durable flush ends in the safe-to-turn-off state");
 }
 /* fx-reboot-busy (QEMU fx-ota end-to-end, image acaf5993): ciuki-reboot over
  * SSH met "[storage] shutdown busy drive=C holder=identity" (a running
@@ -253,57 +265,75 @@ static void test_repeated_requests(void)
 static bool end_stage;
 static unsigned end_calls, end_released, end_clear_at, end_last_attempt;
 static struct process *end_caller;
-unsigned power_end_applications(struct process *caller, unsigned attempt)
+/* The stage itself (proc/power_end.c) is the storage harness's
+ * (tests/host/fs/test_power_end.c); here power.c's side: one stage call
+ * with the requester, each flush bounded by the remaining deadline handed to
+ * storage_sync_within, release only before the point of no return. */
+static uint32_t end_budgets[4]; static unsigned end_budget_count;
+static uint32_t end_remaining=12000;
+int storage_sync_within(uint32_t budget_ms)
+{ if (end_budget_count<4) end_budgets[end_budget_count++]=budget_ms; return storage_sync(); }
+int power_end_quiesce_storage(struct process *caller, int (*flush)(uint32_t))
 {
-    if (!end_stage) return 0;
-    assert(!disk.stopped); stage('E'); end_calls++; end_caller=caller; end_last_attempt=attempt;
-    if (end_clear_at && attempt>=end_clear_at) sync_error=0;   /* the holder ended */
-    return sync_error ? 1 : 0;
+    if (!end_stage) return flush(UINT32_MAX);   /* own bounds: the plain storage_sync */
+    int e=0;
+    for (unsigned attempt=1; attempt<=3; attempt++) {
+        assert(!disk.stopped); stage('E'); end_calls++; end_caller=caller; end_last_attempt=attempt;
+        if (end_clear_at && attempt>=end_clear_at) sync_error=0;   /* the holder ended */
+        e=flush(end_remaining); end_remaining-=1000;
+        if (e!=-EBUSY) break;
+    }
+    return e;
 }
-static char end_release_component[16]; static int end_release_error; static bool end_budget_left=true;
+static char end_release_component[16]; static int end_release_error;
 void power_end_release(int error, const char *component)
 { if (end_stage) { end_released++; end_release_error=error; snprintf(end_release_component,sizeof(end_release_component),"%s",component); } }
-bool power_end_may_retry(uint32_t preflight_ms) { assert(preflight_ms==5000); return end_budget_left; }
+static int stop_storage(void) { disk.stopped=true; return 0; }   /* storage_sync's failed log flush */
 static void end_reset(unsigned clear_at)
 { reset(); end_stage=true; end_calls=end_released=end_last_attempt=0; end_caller=0; end_clear_at=clear_at; sync_error=-EBUSY;
-  end_budget_left=true; end_release_component[0]=0; end_release_error=0; }
+  end_release_component[0]=0; end_release_error=0; end_remaining=12000; end_budget_count=0; }
 static void test_end_stage(void)
 {
-    /* The holder is a program the first pass ends: one flush, then reset. */
+    /* The holder is a program the first pass ends: one flush, then reset;
+     * the flush got what was left of the deadline. */
     end_reset(1);
     if (!setjmp(reboot_return)) { (void)power_syscall(CIUKI_POWER_REBOOT); assert(0); }
     assert(!strcmp(order,"ESNQR") && end_calls==1 && end_caller==&desktop && !end_released && disk.stopped);
-    /* The holder is named by the first refusal and ended by the second pass
-     * (a lineage process, the SSH service last): two flushes, then Off. */
+    assert(end_budget_count==1 && end_budgets[0]==12000);
+    /* Named by the first refusal, ended by the second pass: two flushes,
+     * each bounded by the remaining deadline; then Off, whose provider
+     * returned: past the point of no return, nothing restarts. */
     end_reset(2);
     assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ESESNQP") && end_last_attempt==2);
-    assert(strstr(history,"[power] storage busy attempt=1 of 3") && end_released==1 && !strcmp(end_release_component,"provider"));
-    /* A holder that is never ended (the requester's own file): three bounded
-     * attempts, refused before any change, gate released, the next request
-     * runs the whole sequence again. */
+    assert(end_budget_count==2 && end_budgets[0]==12000 && end_budgets[1]==11000);
+    assert(!end_released && strstr(history,"point of no return: storage is stopped; programs are not restarted (error -5)"));
+    /* A holder never ended: refused before any change, released once with
+     * the storage component; the next request runs everything again. */
     end_reset(0);
     assert(power_syscall(CIUKI_POWER_REBOOT)==-EBUSY && !strcmp(order,"ESESES") && end_released==1 && !disk.stopped);
-    assert(strstr(history,"storage busy attempt=2 of 3") && !strstr(history,"attempt=3 of 3"));
     assert(end_release_error==-EBUSY && !strcmp(end_release_component,"storage"));
     assert(((uint32_t)power_syscall(CIUKI_POWER_QUERY)&CIUKI_POWER_REFUSED_MASK)==CIUKI_POWER_COMPONENT_STORAGE<<CIUKI_POWER_REFUSED_SHIFT);
-    end_clear_at=1;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ESESESESNQP") && end_released==2);
-    /* The stage budget (under the desktop's 15 s call timeout) ends the
-     * retries early: one attempt, refused, released. */
-    end_reset(0); end_budget_left=false;
-    assert(power_syscall(CIUKI_POWER_REBOOT)==-EBUSY && !strcmp(order,"ES") && end_released==1);
-    assert(strstr(history,"no time left for another attempt"));
-    /* Every failure path reopens process creation and restarts the console
-     * session (review item 2): a refused device stop, a soft-off that
-     * returned; durable storage then ends nothing again on the retry. */
+    end_clear_at=1; end_remaining=12000;
+    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ESESESESNQP") && end_released==1);
+    /* Past the point of no return (storage flushed and stopped): a failed
+     * device stop never restarts programs. Restart: reset anyway; Off: safe. */
     end_reset(1); quiesce_error=-EBUSY; refusal=(struct power_refusal){.component=CIUKI_POWER_COMPONENT_NETWORK,.error=-16};
-    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"ESNQ") && end_released==1 && !strcmp(end_release_component,"network"));
-    quiesce_error=0; assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ESNQNQP") && end_calls==1);
-    assert(end_released==2 && end_release_error==-EIO && !strcmp(end_release_component,"provider"));
-    /* "Devices stopped, safe to turn off" (no provider) is the designed end state, not a refusal. */
+    assert(power_call(CIUKI_POWER_REBOOT)==POWER_RESET && !strcmp(order,"ESNQH") && !end_released);
+    end_reset(1); quiesce_error=-EBUSY; refusal=(struct power_refusal){.component=CIUKI_POWER_COMPONENT_NETWORK,.error=-16};
+    assert(power_syscall(CIUKI_POWER_OFF)==-ENOTSUP && !strcmp(order,"ESNQ") && !end_released);
+    assert((power_syscall(CIUKI_POWER_QUERY)&(CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN))==CIUKI_POWER_STOPPED);
+    /* A storage failure that stopped storage (a failed log flush) is past
+     * the point of no return as well. */
+    end_reset(0); sync_error=-EIO; end_clear_at=0; during_sync=stop_storage;
+    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && disk.stopped && !end_released);
+    /* "Devices stopped, safe to turn off" (no provider) is an end state. */
     end_reset(1); qualified=false; assert(power_syscall(CIUKI_POWER_OFF)==-ENOTSUP && !end_released);
+    /* LOGON carries a session's request in bits 16-31: only LOGON may. */
+    end_reset(1); end_stage=false; sync_error=0;
+    assert(power_syscall(CIUKI_POWER_OFF|(5u<<CIUKI_POWER_SESSION_SHIFT))==-EPERM && !stages);
+    assert(power_syscall(CIUKI_POWER_QUERY|(5u<<CIUKI_POWER_SESSION_SHIFT))==-EINVAL);
     end_stage=false; reset();
-    puts("PASS power runtime fx-reboot-busy: programs ended before every flush attempt (at most three), requester passed, holder ended on retry, budget-bounded, every refusal or failure (flush, quiesce, soft-off) releases the spawn gate with its component, durable storage ends nothing again");
+    puts("PASS power runtime fx-reboot-busy: one stage call per request, each flush bounded by the remaining deadline, release only before the point of no return; past it a restart resets anyway (hard reset first) and a power off ends safe to turn off; a session id only from LOGON");
 }
 /* fx-9b: the pending audio preference is written before the storage flush
  * makes it durable, never after it, and a failure never stops the shutdown. */
@@ -314,11 +344,11 @@ static void test_audio_settings_flush(void)
     reset(); audio_stage=true; audio_error=-EROFS;
     assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ASNQP"));
     reset(); audio_stage=true; sync_error=-EBUSY;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"ASSS"));
-    sync_error=0; assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ASSSASNQP"));
+    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"AS"));
+    sync_error=0; assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ASASNQP"));
     reset(); audio_stage=true; quiesce_error=-EBUSY;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"ASNQ"));
-    quiesce_error=0; assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ASNQNQP")); /* durable: not again */
+    assert(power_syscall(CIUKI_POWER_OFF)==-ENOTSUP && !strcmp(order,"ASNQ"));   /* past the durable flush: safe to turn off */
+    quiesce_error=0; assert(power_syscall(CIUKI_POWER_OFF)!=0 && !strcmp(order,"ASNQ")); /* durable: nothing again */
     puts("PASS power runtime fx-9b: audio settings flush before the storage flush, failure tolerated, repeated only while storage is not durable");
 }
 /* G11 (docs/design/power-policy.md): the drive timer through a scripted
@@ -604,9 +634,9 @@ static void test_s5_fallback(void)
     assert(strstr(durable,"provider=acpi acpi_s5=s5") && strstr(durable,"safe to turn off"));
     /* Never before the latch: a refused flush or device stop keeps it out; a reboot never uses it. */
     reset(); qualified=false; s5_qualified=true; sync_error=-EBUSY;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"SSS") && !s5_offs);
+    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"S") && !s5_offs);
     reset(); qualified=false; s5_qualified=true; quiesce_error=-EBUSY;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"SNQ") && !s5_offs);
+    assert(power_syscall(CIUKI_POWER_OFF)==-ENOTSUP && !strcmp(order,"SNQ") && !s5_offs);
     reset(); s5_qualified=true; if (!setjmp(reboot_return)) { (void)power_syscall(CIUKI_POWER_REBOOT); assert(0); }
     assert(!strcmp(order,"SNQR") && !s5_offs);
     /* Forced: after the proved fence and the emergency latch, the provider's
@@ -684,13 +714,20 @@ int main(void)
     qualified=false; assert(power_syscall(CIUKI_POWER_QUERY)==1 && !stages);
     for (unsigned action=1;action<=2;action++) {
         reset(); sync_error=-EBUSY;
-        assert(power_syscall(action)==-EBUSY && !strcmp(order,"SSS") && !disk.stopped);
+        assert(power_syscall(action)==-EBUSY && !strcmp(order,"S") && !disk.stopped);
         assert(strstr(durable,"storage flush failed"));
         reset(); sync_error=-EIO; assert(power_syscall(action)==-EIO && !strcmp(order,"S"));
-        reset(); quiesce_error=-EBUSY; assert(power_syscall(action)==-EBUSY && !strcmp(order,"SNQ"));
-        assert(power_syscall(CIUKI_POWER_QUERY)&CIUKI_POWER_UNCERTAIN);
-        assert(strstr(durable,"native quiesce failed"));
-        reset(); quiesce_error=-EIO; assert(power_syscall(action)==-EBUSY && !strcmp(order,"SNQ"));
+        /* fx-reboot-busy point of no return: a restart resets anyway (hard PCI
+         * reset first), a power off ends safe to turn off. */
+        const int past=action==CIUKI_POWER_REBOOT ? POWER_RESET : -ENOTSUP;
+        const char *stages_past=action==CIUKI_POWER_REBOOT ? "SNQH" : "SNQ";
+        reset(); quiesce_error=-EBUSY; assert(power_call(action)==past && !strcmp(order,stages_past));
+        if (action==CIUKI_POWER_OFF) assert(power_syscall(CIUKI_POWER_QUERY)&CIUKI_POWER_STOPPED);
+        assert(strstr(history,"native quiesce failed") && strstr(history,"point of no return"));
+        reset(); quiesce_error=-EIO; assert(power_call(action)==past && !strcmp(order,stages_past));
+        /* A hard reset that does not take falls back to the 8042/triple fault. */
+        if (action==CIUKI_POWER_REBOOT) { reset(); quiesce_error=-EIO; pci_reset_result=-ENOTSUP;
+            assert(power_call(action)==POWER_RESET && !strcmp(order,"SNQHR")); pci_reset_result=0; }
     }
     reset(); assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SNQP"));
     assert(power_syscall(CIUKI_POWER_QUERY)&CIUKI_POWER_STOPPED);

@@ -84,12 +84,16 @@ static uint64_t fake_ms;
 static unsigned stops, collect_polls;
 static struct process *procs[10];
 static unsigned nprocs;
-enum { MODEL_DEFAULT, MODEL_SAVE, MODEL_HUNG, MODEL_SHELL };
+enum { MODEL_DEFAULT, MODEL_SAVE, MODEL_HUNG, MODEL_SHELL, MODEL_STUCK /* even SIGKILL never completes */ };
 struct model { int kind, fd; uint32_t delay_ms; uint64_t at; bool termed, saved; };
 static struct model models[10];
 static char signal_log[2048];
-uint64_t deadline_after_ms(uint32_t ms) { return fake_ms + ms; }
-bool deadline_passed(uint64_t deadline) { return fake_ms >= deadline; }
+/* The fake clock, or (the deadline test) the same monotonic clock as the
+ * storage stack's waits (fs_now_ms), so one deadline is measured whole. */
+static bool real_clock;
+static uint64_t now_ms(void) { return real_clock ? fs_now_ms() : fake_ms; }
+uint64_t deadline_after_ms(uint32_t ms) { return now_ms() + ms; }
+bool deadline_passed(uint64_t deadline) { return now_ms() >= deadline; }
 static struct model *model_of(const struct process *p)
 { for (unsigned i = 0; i < nprocs; i++) if (procs[i] == p) return &models[i]; return 0; }
 void proc_stop(struct process *p, int raw_code, uint32_t signal)
@@ -107,13 +111,13 @@ void proc_signal_post(struct process *p, struct proc_thread *t, uint32_t signo, 
     snprintf(signal_log + n, sizeof(signal_log) - n, "%s:TERM ", p->name);
     struct model *m = model_of(p);
     if (!m || m->kind == MODEL_DEFAULT) { proc_stop(p, 0, signo); return; }
-    if (!m->termed) { m->termed = true; m->at = fake_ms + m->delay_ms; }
+    if (!m->termed) { m->termed = true; m->at = now_ms() + m->delay_ms; }
 }
 static void models_run(void)
 {
     for (unsigned i = 0; i < nprocs; i++) {
         struct process *p = procs[i]; struct model *m = &models[i];
-        if (!m->termed || p->state != PROC_LIVE || fake_ms < m->at) continue;
+        if (!m->termed || p->state != PROC_LIVE || now_ms() < m->at) continue;
         if (m->kind == MODEL_SAVE) {          /* rb_stop_step: commit the held hive, then exit */
             struct file_description *d = file_fd(p, m->fd); CHECK(d);
             size_t done; vfs_lock(d->node->space->vfs, 0);
@@ -128,7 +132,7 @@ static void collect(void)   /* proc/process.c proc_collect -> close_resources */
 {
     for (unsigned i = 0; i < nprocs; i++) {
         struct process *p = procs[i];
-        if (p->state != PROC_STOPPING) continue;
+        if (p->state != PROC_STOPPING || models[i].kind == MODEL_STUCK) continue;
         for (int fd = 0; fd < CIUKI_OPEN_MAX; fd++) if (p->fds[fd].object) OK(file_close(p, fd));
         if (p->cwd) { px_release(p->cwd); p->cwd = 0; }
         p->state = PROC_ZOMBIE;
@@ -141,14 +145,21 @@ struct process *proc_find(uint32_t pid)   /* security.c session teardown */
     for (unsigned i = 0; i < nprocs; i++) if (procs[i]->pid == pid && procs[i]->state != PROC_ZOMBIE) return procs[i];
     return 0;
 }
-void task_sleep_ms(uint32_t ms) { fake_ms += ms; models_run(); if (++collect_polls % 3 == 0) collect(); } /* asynchronous */
+void task_sleep_ms(uint32_t ms)   /* asynchronous: PID 1 collects every third poll */
+{
+    if (real_clock) { struct timespec t = { 0, (long)ms * 1000000L }; nanosleep(&t, 0); }
+    else fake_ms += ms;
+    models_run(); if (++collect_polls % 3 == 0) collect();
+}
 /* PID 1's drain of an ended session's DOS VMs (proc/secure_console.c). */
 static uint32_t drain_session; static uint64_t drain_until;
 unsigned secure_session_retained(uint32_t session)
-{ return session == drain_session && fake_ms < drain_until ? 1 : 0; }
+{ return session == drain_session && now_ms() < drain_until ? 1 : 0; }
+/* security_session_create's owner check (fs/owner_system.c in the kernel). */
+int security_owner_verify(const struct ciuki_security_profile *p) { (void)p; return 0; }
 #include "../../../src/kernel/proc/power_end.c"
 static const struct power_end_limits test_limits = { .app_ms = 400, .hung_ms = 200, .service_ms = 400,
-    .kill_ms = 100, .drain_ms = 1000, .budget_ms = 8000 };
+    .kill_ms = 100, .drain_ms = 1000, .budget_ms = 8000, .reserve_ms = 0 };
 
 static struct proc_fd fd_tables[10][CIUKI_OPEN_MAX];
 static struct process *make_as(struct process *p, uint32_t pid, uint32_t ppid, const char *name, uint32_t uid,
@@ -367,12 +378,12 @@ static void lineage_holders(void)
     CHECK(power_end_applications(&shell, 2) == 0 && shell.state == PROC_LIVE && power_spawn_refused());
     CHECK(strstr(power_log, "end refused: the requester pid=39 process=ciuki-shell holds Fixture_dir on drive C"));
     CHECK(storage_sync() == -FS_EBUSY && !s->stopped);
-    CHECK(!power_console_restart_take());
+    CHECK(!power_console_restart_due(false));
     power_end_release(-16, "storage");
-    CHECK(!power_spawn_refused() && power_console_restart_take() && !power_console_restart_take());
+    CHECK(!power_spawn_refused() && !power_console_restart_due(false));   /* no desktop was ended */
     CHECK(strstr(power_log, "[power] restart refused holder=posix drive=C pid=39 process=ciuki-shell file=Fixture_dir error=-16; services and the console session restart"));
     power_log[0] = 0; power_end_release(-16, "storage");   /* nothing ran: no second record */
-    CHECK(!power_log[0] && !power_console_restart_take());
+    CHECK(!power_log[0]);
     OK(file_close(&shell, fd)); OK(storage_sync());
     unmake(); end(s); reset();
     puts("PASS fx-reboot-busy lineage: an SSH-chain holder is ended on the retry (connection, then the service last), the console UI only once named, the requester never; its refusal reopens process creation, names the holder once and asks PID 1 for the console session");
@@ -411,26 +422,118 @@ static void shutdown_rights(void)
     struct px_namespace *space; struct storage *s = begin(&space);
     make_as(&desk, 41, 1, "desktop", CIUKI_UID_GUEST, 1, CIUKI_SECURITY_ROLE_DESKTOP, false, space);
     power_log[0] = 0;
-    CHECK(power_shutdown_right(&desk) == -EPERM && strstr(power_log, "uid=501 (Guest) has no shutdown right"));
+    CHECK(power_shutdown_right(&desk, 0) == -EPERM && strstr(power_log, "uid=501 (Guest) has no shutdown right"));
     unmake();
     make_as(&desk, 41, 1, "desktop", 1000, 1, CIUKI_SECURITY_ROLE_DESKTOP, false, space);
     make_as(&notepad, 42, 41, "ciuknote", 1000, 1, 0, false, space);
-    CHECK(!power_shutdown_right(&desk));                      /* alone: allowed */
+    CHECK(!power_shutdown_right(&desk, 0));                      /* alone: allowed */
     make_as(&other, 51, 1, "desktop", 1001, 2, CIUKI_SECURITY_ROLE_DESKTOP, false, space);
     power_log[0] = 0;
-    CHECK(power_shutdown_right(&desk) == -EPERM && strstr(power_log, "other users are logged on (pid=51"));
+    CHECK(power_shutdown_right(&desk, 0) == -EPERM && strstr(power_log, "other users are logged on (pid=51"));
     unmake();
     make_as(&desk, 41, 1, "desktop", 1000, 1, CIUKI_SECURITY_ROLE_DESKTOP, false, space);
     make(&shell, 39, 38, "ciuki-shell", 1000, 0, 0, space);   /* a remote administrator's shell */
-    CHECK(power_shutdown_right(&desk) == -EPERM);
+    CHECK(power_shutdown_right(&desk, 0) == -EPERM);
     make_as(&other, 51, 1, "desktop", 1000, 1, CIUKI_SECURITY_ROLE_DESKTOP, true, space);   /* an administrator */
-    CHECK(!power_shutdown_right(&other) && !power_shutdown_right(&shell));
+    CHECK(!power_shutdown_right(&other, 0) && !power_shutdown_right(&shell, 0));
     make_as(&updater, 37, 1, "ciuki-shell", 1002, 0, 0, false, space);   /* remote, not an administrator */
-    CHECK(power_shutdown_right(&updater) == -EPERM);
+    CHECK(power_shutdown_right(&updater, 0) == -EPERM);
     make(&logonui, 3, 2, "logon", CIUKI_UID_SYSTEM, 0, CIUKI_SECURITY_ROLE_LOGON, space);
-    CHECK(!power_shutdown_right(&logonui));
+    CHECK(!power_shutdown_right(&logonui, 0));
     unmake(); end(s); reset();
     puts("PASS fx-reboot-busy rights: Guest refused, a standard user refused while another user's session or a remote shell exists, administrators and the logon screen allowed, a remote non-administrator refused");
+}
+/* Round 3 item 3: with user roles the desktop's Restart reaches the kernel
+ * as LOGON's SYSTEM call after the session has logged off; LOGON names that
+ * session and the kernel checks its user (security.c keeps the credentials
+ * of the last ended sessions). The logon screen alone stays allowed. */
+static uint32_t logged_off_session(uint32_t uid, bool admin)
+{
+    struct ciuki_credential c = { .version = 1, .size = 64, .uid = uid, .group_count = 1,
+                                  .flags = CIUKI_CRED_INTERACTIVE };
+    if (uid == CIUKI_UID_GUEST) { c.primary_gid = 546; c.groups[0] = 546; }
+    else { c.primary_gid = 545; c.groups[0] = admin ? 544 : 545; if (admin) { c.group_count = 2; c.groups[1] = 545; } }
+    struct ciuki_security_profile pr = { .version = 1, .size = 112, .uid = uid, .volume_id_lo = 1,
+                                         .owner_generation_lo = 1, .owner_key_lo = 1 };
+    int n = snprintf(pr.path, sizeof(pr.path), "/Windows/Profiles/%u", uid); pr.path_bytes = (uint32_t)n + 1;
+    uint32_t id = 0, state = 0;
+    OK(security_session_create(&c, &pr, &id)); CHECK(id);
+    OK(security_session_end(id, true, &state)); CHECK(state == CIUKI_SECURITY_SESSION_DEAD);
+    return id;
+}
+static void logon_rights(void)
+{
+    struct px_namespace *space; struct storage *s = begin(&space);
+    make(&logonui, 2, 1, "logon", CIUKI_UID_SYSTEM, 0, CIUKI_SECURITY_ROLE_LOGON, space);
+    uint32_t guest = logged_off_session(CIUKI_UID_GUEST, false);
+    power_log[0] = 0;
+    CHECK(power_shutdown_right(&logonui, guest) == -EPERM && strstr(power_log, "uid=501 (Guest) has no shutdown right"));
+    uint32_t user = logged_off_session(1000, false);
+    CHECK(!power_shutdown_right(&logonui, user));                      /* nobody else: allowed */
+    make(&shell, 39, 38, "ciuki-shell", 1000, 0, 0, space);           /* a remote administrator's shell */
+    power_log[0] = 0;
+    CHECK(power_shutdown_right(&logonui, user) == -EPERM && strstr(power_log, "other users are logged on (pid=39 process=ciuki-shell"));
+    uint32_t admin = logged_off_session(1001, true);
+    power_log[0] = 0;
+    CHECK(!power_shutdown_right(&logonui, admin) && strstr(power_log, "carried by pid=2 process=logon"));
+    CHECK(!power_shutdown_right(&logonui, 0));                         /* the logon screen, nobody logged on */
+    CHECK(power_shutdown_right(&logonui, 9999) == -EPERM);             /* an unknown session */
+    unmake(); end(s); reset();
+    puts("PASS fx-reboot-busy LOGON rights: the logged-off session's user is checked (Guest refused, a standard user refused while an SSH administrator shell exists, an administrator allowed), the logon screen alone allowed, an unknown session refused");
+}
+/* Round 3 item 4: a desktop still exiting from its SIGTERM when the refusal
+ * arrives is restarted once it is gone; a death outside the power sequence
+ * keeps PID 1's ordinary path; the window closes. */
+static void console_restart_race(void)
+{
+    struct px_namespace *space; struct storage *s = begin(&space);
+    make(&shell, 39, 1, "ciuki-shell", 1000, 0, 0, space);
+    fake_ms = 1000000; power_end_limits_override = &test_limits;   /* earlier refusals' windows have closed */
+    CHECK(!power_console_desktop_gone(41));                            /* no power sequence: PID 1's own rule */
+    power_end_begin(&shell);                                           /* ending: a death belongs to it */
+    CHECK(power_console_desktop_gone(41) && !power_console_restart_due(false));
+    power_end_release(-16, "storage");
+    CHECK(power_console_restart_due(false) && !power_console_restart_due(false));
+    /* The race: refused while the desktop is still exiting. */
+    power_end_begin(&shell); power_end_release(-16, "storage");
+    CHECK(!power_console_restart_due(true));                           /* still present: kept pending */
+    CHECK(power_console_desktop_gone(41));                             /* its exit, seen afterwards */
+    CHECK(power_console_restart_due(false));
+    /* The window: a death long after the refusal is PID 1's ordinary case. */
+    power_end_begin(&shell); power_end_release(-16, "storage");
+    fake_ms += 31000;
+    CHECK(!power_console_desktop_gone(41) && !power_console_restart_due(false));
+    unmake(); end(s); reset();
+    puts("PASS fx-reboot-busy console restart: a desktop still exiting at the refusal is restarted once gone, deaths outside the sequence keep PID 1's rule, the window closes after 30 s");
+}
+/* Round 3 item 1: one deadline. The worst case (a program that ignores
+ * SIGTERM, one that never finishes even SIGKILL, an ended session whose DOS
+ * VM never drains, a DOS image check that never stops, so every storage
+ * wait runs to its end) stays within the console deadline; with the old
+ * fixed waits it took several times longer (5 s per storage wait). */
+static void console_deadline(void)
+{
+    static const struct power_end_limits tight = { .app_ms = 400, .hung_ms = 200, .service_ms = 400,
+        .kill_ms = 300, .drain_ms = 500, .budget_ms = 1500, .reserve_ms = 400 };
+    struct px_namespace *space; struct storage *s = begin(&space);
+    power_end_limits_override = &tight; real_clock = true;
+    make(&shell, 39, 1, "ciuki-shell", 1000, 0, 0, space);
+    make(&hung, 43, 1, "hungapp", 1000, 0, 0, space); behave(&hung, MODEL_HUNG, 0, -1);
+    make(&notepad, 42, 1, "stuckapp", 1000, 0, 0, space); behave(&notepad, MODEL_STUCK, 0, -1);
+    make(&desk, 41, 1, "desktop", 1000, 9, CIUKI_SECURITY_ROLE_DESKTOP, space);
+    drain_session = 9; drain_until = UINT64_MAX; bg_mode = 3; power_log[0] = 0;
+    CHECK(storage_shutdown_wait_ms == 5000u);
+    uint32_t t0 = fs_now_ms();
+    int e = power_end_quiesce_storage(&shell, storage_sync_within);
+    uint32_t elapsed = fs_now_ms() - t0;
+    printf("deadline: result=%d elapsed_ms=%u budget_ms=%u dos_image_wait_ms=%u\n", e, elapsed, tight.budget_ms, bg_last_wait);
+    CHECK(e == -FS_EBUSY && elapsed <= tight.budget_ms + 150 && bg_last_wait < 5000u && bg_last_wait <= tight.budget_ms);
+    CHECK(strstr(power_log, "not responding: ended") && strstr(power_log, "not drained") &&
+          strstr(power_log, "the request's deadline has passed"));
+    bg_mode = 0; drain_session = 0; real_clock = false; models[1].kind = MODEL_DEFAULT;
+    power_end_release(e, "storage");
+    unmake(); end(s); reset();
+    puts("PASS fx-reboot-busy deadline: graces, the wait after SIGKILL, the DOS drain and every storage wait consume one request deadline; the worst case ends within it");
 }
 int main(int argc, char **argv)
 {
@@ -443,6 +546,9 @@ int main(int argc, char **argv)
     lineage_holders();
     dos_drain();
     shutdown_rights();
+    logon_rights();
+    console_restart_race();
+    console_deadline();
     for (unsigned i = 0; i < 3; i++) fake_close(&media[i]);
     printf("fx-reboot-busy power end: %u checks\n", checks);
     return 0;

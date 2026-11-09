@@ -46,8 +46,8 @@ static bool desktop_restartable, desktop_restarting;
  * status (a desktop asked to end exits 0), and the roles restart below. */
 #include <ciuki/power_end.h>
 #pragma weak power_spawn_refused
-#pragma weak power_console_restart_take
-static bool desktop_power_ended;
+#pragma weak power_console_desktop_gone
+#pragma weak power_console_restart_due
 static bool power_ending(void) { return power_spawn_refused && power_spawn_refused(); }
 static uint32_t desktop_restarts, desktop_restart_old;
 static uint64_t desktop_restart_first, desktop_restart_deadline;
@@ -524,11 +524,12 @@ void supervisor_poll(void)
     /* Restart only roles that this manifest actually started. Missing images
      * on transitional/test boots never become a public registration route. */
     bool ending = power_ending();
-    if (!ending && power_console_restart_take && power_console_restart_take() && desktop_power_ended &&
-        !desktop_pid && !desktop_restarting) {
-        /* The refused shutdown ended the bootstrap desktop: start it again
-         * (no throttle: it did not fail). LOGON images keep their screen. */
-        desktop_power_ended = false; desktop_restarting = true;
+    /* A refused shutdown ended the bootstrap desktop: start it again once it
+     * is gone (no throttle: it did not fail). A desktop still exiting keeps
+     * the request pending (power_end.c). LOGON images keep their screen. */
+    if (!ending && desktop_restartable && power_console_restart_due &&
+        power_console_restart_due(desktop_pid != 0 || desktop_restarting)) {
+        desktop_restarting = true;
         desktop_restart_deadline = g_ticks + DESKTOP_RESTART_WAIT_MS;
         klog("[supervisor] restart refused: the console desktop starts again (old pid=%u)", desktop_restart_old);
     }
@@ -558,10 +559,12 @@ void supervisor_poll(void)
             if (w32_services_desktop_died) w32_services_desktop_died(pid);
             /* A clean exit (status 0) leaves the console; a fault, a signal
              * or an unknown end restarts the shell. */
-            if (desktop_restartable && ending) {
-                /* Ended by the power stage: back only if the restart is refused. */
-                desktop_power_ended = true; desktop_restart_old = pid;
+            if (desktop_restartable && power_console_desktop_gone && power_console_desktop_gone(pid)) {
+                /* Ended by the power stage, or still exiting when the restart
+                 * was refused: back only if the restart is refused. */
+                desktop_restart_old = pid;
                 klog("[supervisor] desktop ended by the power sequence pid=%u status=%d", pid, status);
+                proc_notify();
                 return;
             }
             if (desktop_restartable && status != 0 && supervisor_restart_allowed(g_ticks)) {

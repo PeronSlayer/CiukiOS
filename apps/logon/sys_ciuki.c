@@ -18,10 +18,12 @@ static int boot_flags(void *ctx, uint32_t *flags)
 }
 /* The orderly path (storage flush, then soft-off or reset). REBOOT does not
  * return on success; OFF may return ENOTSUP/EIO after storage stopped. */
-static int power(void *ctx, unsigned action)
+static int power(void *ctx, unsigned action, uint32_t session)
 {
     (void)ctx;
-    return ciuki_power(action==LGN_EVENT_RESTART ? CIUKI_POWER_REBOOT : CIUKI_POWER_OFF) ? -errno : 0;
+    uint32_t call=action==LGN_EVENT_RESTART ? CIUKI_POWER_REBOOT : CIUKI_POWER_OFF;
+    if (session<=CIUKI_POWER_ACTION_MASK) call|=session<<CIUKI_POWER_SESSION_SHIFT;
+    return ciuki_power(call) ? -errno : 0;
 }
 static int power_query(void *ctx)
 {

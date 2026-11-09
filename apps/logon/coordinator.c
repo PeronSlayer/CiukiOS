@@ -330,6 +330,7 @@ static void session_collect(struct lgn *g)
     acct_logon_clear(&g->correlation);
     if (end==LGN_END_SHUTDOWN || end==LGN_END_RESTART) {
         g->power_action=end==LGN_END_SHUTDOWN ? LGN_EVENT_SHUTDOWN : LGN_EVENT_RESTART;
+        g->power_session=id;   /* fx-reboot-busy: the kernel checks this session's user */
         set_screen(g,LGN_MODE_POWER);
         return;
     }
@@ -770,7 +771,7 @@ static void power_event(struct lgn *g, unsigned i)
         if (ev.session || ev.console!=current_console(g)) e=-EAGAIN;
         else if (g->mode!=LGN_MODE_WELCOME && g->mode!=LGN_MODE_UNAVAILABLE && g->mode!=LGN_MODE_STARTING &&
                  g->mode!=LGN_MODE_ENROLL /* sec-user-04 */) e=-EBUSY;
-        else { g->power_action=ev.action; set_screen(g,LGN_MODE_POWER); }
+        else { g->power_action=ev.action; g->power_session=0; set_screen(g,LGN_MODE_POWER); }
     } else {
         /* A logged-on user's shutdown follows the desktop's save/veto. */
         e=security_target(g,ev.session,ev.console);
@@ -1007,7 +1008,7 @@ void lgn_pass(struct lgn *g)
             g->power_deadline=now+LGN_POWER_RETRY_TOTAL_MS;
             lgn_note(g,"[logon] %s requested at the logon screen",action==LGN_EVENT_RESTART ? "restart" : "shutdown");
         }
-        int e=g->sys->power ? g->sys->power(g->sys->ctx,action) : -ENOSYS;
+        int e=g->sys->power ? g->sys->power(g->sys->ctx,action,g->power_session) : -ENOSYS;
         int progress=e ? (g->sys->power_query ? g->sys->power_query(g->sys->ctx) : -ENOSYS) : 0;
         now=now_of(g);
         /* fx-hlautorun: QUERY names the refusing component (bits 8-23). */
@@ -1027,7 +1028,7 @@ void lgn_pass(struct lgn *g)
         g->power_next=g->power_deadline=0;
         if (e) {
             lgn_note(g,"[logon] power request refused: %d",e);
-            g->power_action=0; g->power_issued=0; set_message(g,LGN_MSG_POWER_FAILED,e); set_screen(g,LGN_MODE_WELCOME);
+            g->power_action=0; g->power_session=0; g->power_issued=0; set_message(g,LGN_MSG_POWER_FAILED,e); set_screen(g,LGN_MODE_WELCOME);
         }
     }
 }

@@ -698,8 +698,12 @@ static struct vfs_table bg_table;
 static int bg_reader=-1;
 static unsigned bg_mode, bg_stops, bg_resumes;
 extern uint32_t storage_shutdown_wait_ms;
+/* fx-reboot-busy: a power request's deadline may shorten the wait (never
+ * lengthen it); mode 3 is a reader that never stops, consuming the wait. */
+static uint32_t bg_last_wait;
 int dosvm_image_shutdown(uint32_t wait_ms) {
-    bg_stops++; CHECK(wait_ms==storage_shutdown_wait_ms);
+    bg_stops++; CHECK(wait_ms<=storage_shutdown_wait_ms); bg_last_wait=wait_ms;
+    if (bg_mode==3) { struct timespec t={wait_ms/1000,(long)(wait_ms%1000)*1000000L}; nanosleep(&t,0); return -FS_EBUSY; }
     if (bg_reader<0 || bg_mode==0) return 0;
     if (bg_mode==1) return -FS_EBUSY;
     OK(vfs_close(&bg_table,bg_reader)); bg_reader=-1; vfs_table_destroy(&bg_table);
@@ -718,6 +722,7 @@ static void shutdown_background_reader_tests(void) {
     bg_mode=0;
     CHECK(storage_sync()==-FS_EBUSY && !s->stopped && strstr(busy_record,"drive=C holder=open"));
     CHECK(strstr(shutdown_record,"refused stage=volumes result=-16") && bg_stops==stops+1 && bg_resumes==resumes+1);
+    CHECK(bg_last_wait==storage_shutdown_wait_ms);   /* no power deadline: the full bound */
     char text[16]; OK(vfs_read(&bg_table,bg_reader,text,sizeof(text),&n)); CHECK(n==8); /* still reading */
     /* 1: the reader does not stop in time: refused, nothing changed, resumed. */
     bg_mode=1;

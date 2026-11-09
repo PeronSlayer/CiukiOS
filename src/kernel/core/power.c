@@ -499,12 +499,16 @@ static void power_refused(const char *stage, uint32_t component, uint32_t instan
     klog("[power] shutdown refused stage=%s component=%s instance=%u error=%d",
          stage, power_component_name(component), instance, error);
 }
+/* fx-reboot-busy: the request's remaining deadline bounds every storage
+ * wait (fs/mount.c storage_sync_within); UINT32_MAX keeps their own bounds. */
+extern int storage_sync_within(uint32_t budget_ms) __attribute__((weak));
+static uint32_t flush_budget_ms = UINT32_MAX;
 static int flush_storage(void)
 {
     if (storage_flushed) return 0;
     struct storage *s = storage_get();
     if (!s || !s->ready) return 0;
-    int e = storage_sync();
+    int e = storage_sync_within && flush_budget_ms != UINT32_MAX ? storage_sync_within(flush_budget_ms) : storage_sync();
     if (e) { power_refused("flush", CIUKI_POWER_COMPONENT_STORAGE, 0, e); klog("[power] storage flush failed: %d", e); power_checkpoint(); }
     else storage_flushed = true;
     return e;
@@ -517,12 +521,16 @@ static int flush_storage(void)
  * naming it; only then is the restart refused, and every refusal or failure
  * reopens process creation and restarts the console session. Only a caller
  * with the shutdown right starts it. */
-extern unsigned power_end_applications(struct process *, unsigned) __attribute__((weak));
-extern bool power_end_may_retry(uint32_t) __attribute__((weak));
+extern int power_end_quiesce_storage(struct process *, int (*)(uint32_t)) __attribute__((weak));
 extern void power_end_release(int, const char *) __attribute__((weak));
-extern int power_shutdown_right(struct process *) __attribute__((weak));
-#define POWER_FLUSH_ATTEMPTS 3u
-#define POWER_PREFLIGHT_MS 5000u /* storage_shutdown_wait_ms: one more attempt's preflight */
+extern int power_shutdown_right(struct process *, uint32_t) __attribute__((weak));
+static int flush_within(uint32_t remaining_ms)
+{
+    flush_budget_ms = remaining_ms;
+    int e = flush_storage();
+    flush_budget_ms = UINT32_MAX;
+    return e;
+}
 static int power_sequence(bool off, struct process *caller)
 {
     int e;
@@ -543,16 +551,9 @@ static int power_sequence(bool off, struct process *caller)
                 klog("[power] preflight refusal expected stage=quiesce component=%s instance=%u error=%d",
                      power_component_name(r.component), r.instance, r.error);
         }
-        for (unsigned attempt = 1;; attempt++) {
-            if (power_end_applications && !storage_flushed) (void)power_end_applications(caller, attempt);
-            e = flush_storage();
-            if (e != -EBUSY || attempt >= POWER_FLUSH_ATTEMPTS) break;
-            if (power_end_may_retry && !power_end_may_retry(POWER_PREFLIGHT_MS)) {
-                klog("[power] storage busy attempt=%u: no time left for another attempt", attempt);
-                break;
-            }
-            klog("[power] storage busy attempt=%u of %u: ending its holder and retrying", attempt, POWER_FLUSH_ATTEMPTS);
-        }
+        /* The end stage and up to three flushes, all inside the request's
+         * one deadline (12 s from the console, 60 s remote). */
+        e = power_end_quiesce_storage && !storage_flushed ? power_end_quiesce_storage(caller, flush_within) : flush_storage();
         /* EBUSY after the last attempt is still a refusal before any storage
          * change: the requester (desktop Force, the remote shell) may ask
          * again, and new programs may start again meanwhile. */
@@ -573,7 +574,22 @@ static int power_sequence(bool off, struct process *caller)
             if (power_devices_refusal) power_devices_refusal(&r);
             power_refused("quiesce", r.component, r.instance, r.error ? r.error : e);
             klog("[power] native quiesce failed: %d", e);
-            power_checkpoint(); return -EBUSY;
+            power_checkpoint();
+            /* fx-reboot-busy: past the point of no return (storage flushed
+             * and stopped) nothing restarts from the stopped disk. A restart
+             * resets anyway (the hard PCI reset first, it stops the bus
+             * masters the failed stop left); a power off ends in Windows 98's
+             * "It is now safe to turn off your computer". */
+            if (!off) {
+                klog("[power] point of no return: storage is stopped and the device stop failed (error %d); restarting anyway", e);
+                power_checkpoint();
+                int h = kernel_reboot_pci_only();
+                klog("[power] stage=reset after hard reset result=%d fallback=8042-triple-fault", h); power_checkpoint();
+                kernel_reboot();
+            }
+            klog("[power] point of no return: storage is durable and stopped, the device stop failed (error %d); it is now safe to turn off your computer", e);
+            power_progress = CIUKI_POWER_STOPPED;
+            power_checkpoint(); return -ENOTSUP;
         }
         power_progress = CIUKI_POWER_STOPPED;
         /* The orderly-shutdown proof for every provider: ACPI S5 and APM Off. */
@@ -815,6 +831,10 @@ int32_t power_syscall(uint32_t action)
     /* Both take the same orderly path below: storage flush, native device
      * quiesce, the stopped latch, then reset or the active provider's
      * soft-off (ACPI S5 or APM Off). */
+    /* fx-reboot-busy: LOGON names the logged-off session it acts for. */
+    uint32_t session = action >> CIUKI_POWER_SESSION_SHIFT;
+    action &= CIUKI_POWER_ACTION_MASK;
+    if (session && action != CIUKI_POWER_REBOOT && action != CIUKI_POWER_OFF) return -EINVAL;
     if (action == CIUKI_POWER_QUERY)
         return power_progress | power_refused_bits | CIUKI_POWER_CAN_REBOOT | (power_can_off() ? CIUKI_POWER_CAN_OFF : 0) |
                (!(power_progress & (CIUKI_POWER_STOPPED | CIUKI_POWER_UNCERTAIN)) &&
@@ -845,9 +865,10 @@ int32_t power_syscall(uint32_t action)
     /* fx-reboot-busy (Windows XP SeShutdownPrivilege): Guest never, a remote
      * caller only as an administrator, a standard user only while no other
      * user's session or remote shell would be ended. */
+    if (session && !(security_device_system(caller) && security_role(caller) == CIUKI_SECURITY_ROLE_LOGON)) return -EPERM;
     if ((action == CIUKI_POWER_REBOOT || action == CIUKI_POWER_OFF || action == CIUKI_POWER_FORCE_REBOOT ||
          action == CIUKI_POWER_FORCE_OFF) && power_shutdown_right) {
-        int right = power_shutdown_right(caller);
+        int right = power_shutdown_right(caller, session);
         if (right) return right;
     }
     if (action == CIUKI_POWER_FORCE_REBOOT || action == CIUKI_POWER_FORCE_OFF)
@@ -864,12 +885,18 @@ int32_t power_syscall(uint32_t action)
          attempt, power_progress, storage_flushed ? "durable" : "pending");
     power_refused_bits = 0;
     int e = power_sequence(off, caller);
-    /* fx-reboot-busy: every refusal or failure (flush, quiesce, soft-off)
-     * reopens process creation and restarts the console session; a
-     * successful reset never returns here. ENOTSUP is the designed end
-     * state "devices stopped, safe to turn off" (no soft-off provider). */
-    if (e && e != -ENOTSUP && power_end_release)
-        power_end_release(e, power_component_name((power_refused_bits & CIUKI_POWER_REFUSED_MASK) >> CIUKI_POWER_REFUSED_SHIFT));
+    /* fx-reboot-busy: a refusal before the storage flush completed reopens
+     * process creation and restarts the services and the console session.
+     * Past the point of no return (storage flushed and stopped) nothing
+     * restarts from the stopped disk: the caller shows the safe-to-turn-off
+     * end state. A successful reset never returns here. */
+    struct storage *volumes = storage_get();
+    bool stopped = storage_flushed || (volumes && volumes->stopped);   /* a failed log flush stops storage too */
+    if (e && !stopped) {
+        if (power_end_release)
+            power_end_release(e, power_component_name((power_refused_bits & CIUKI_POWER_REFUSED_MASK) >> CIUKI_POWER_REFUSED_SHIFT));
+    } else if (e)
+        klog("[power] point of no return: storage is stopped; programs are not restarted (error %d)", e);
     f = irq_save(); power_running = false; irq_restore(f);
     return e;
 }

@@ -1857,15 +1857,28 @@ static void open_holder(struct storage *s, unsigned node_index, struct vfs_holde
 extern int dosvm_image_shutdown(uint32_t wait_ms) __attribute__((weak));
 extern void dosvm_image_shutdown_resume(void) __attribute__((weak));
 extern uint32_t storage_shutdown_wait_ms;
+/* fx-reboot-busy: a power request's one deadline (core/power.c through
+ * storage_sync_within) bounds every shutdown wait: the DOS image check
+ * stop, the namespace and reservation preflight, the boot log's drain. */
+static bool shutdown_budgeted;
+static uint64_t shutdown_budget_end_ms;
+static uint32_t shutdown_wait(void)
+{
+    if (!shutdown_budgeted) return storage_shutdown_wait_ms;
+    uint64_t now=fs_now_ms();
+    uint64_t left=shutdown_budget_end_ms>now ? shutdown_budget_end_ms-now : 0;
+    return left<storage_shutdown_wait_ms ? (uint32_t)left : storage_shutdown_wait_ms;
+}
 int storage_shutdown(struct storage *s)
 {
     if (!s || !s->ready) return -FS_EINVAL;
     bool readers=s==&system_storage && dosvm_image_shutdown;
     if (readers) {
-        int e=dosvm_image_shutdown(storage_shutdown_wait_ms);
+        uint32_t wait_ms=shutdown_wait();
+        int e=dosvm_image_shutdown(wait_ms);
         if (e) {
             holder_begin(s,"dos-image-check",2);
-            klog("[storage] shutdown busy holder=dos-image-check wait_ms=%u result=%d",storage_shutdown_wait_ms,-FS_EBUSY);
+            klog("[storage] shutdown busy holder=dos-image-check wait_ms=%u result=%d",wait_ms,-FS_EBUSY);
             if (dosvm_image_shutdown_resume) dosvm_image_shutdown_resume();
             return -FS_EBUSY;
         }
@@ -1904,11 +1917,12 @@ static int shutdown_volumes(struct storage *s)
 {
     /* Reserve all letters before preflight, excluding opens through durable
      * detach while allowing media snapshots during commit/device waits. */
-    struct vfs_request request={.deadline=shutdown_now(0)+(uint64_t)storage_shutdown_wait_ms*1000u,
+    uint32_t wait_ms=shutdown_wait();
+    struct vfs_request request={.deadline=shutdown_now(0)+(uint64_t)wait_ms*1000u,
         .now=shutdown_now,.pause=shutdown_pause,.operation="shutdown",.site="mount"};
     if (vfs_admit(&s->vfs,0,&request)) {
         holder_begin(s,"namespace",26);
-        klog("[storage] shutdown busy holder=namespace wait_ms=%u result=%d",storage_shutdown_wait_ms,-FS_EBUSY);
+        klog("[storage] shutdown busy holder=namespace wait_ms=%u result=%d",wait_ms,-FS_EBUSY);
         return -FS_EBUSY;
     }
     if (s->writer_quiescing) { vfs_unlock(&s->vfs); return -FS_EBUSY; }
@@ -1921,7 +1935,7 @@ static int shutdown_volumes(struct storage *s)
     if (waited) {
         holder_begin(s,s->writer_running ? "writer" : "reservation",26);
         klog("[storage] shutdown busy holder=%s wait_ms=%u result=%d",s->writer_running ? "writer" : "reservation",
-             storage_shutdown_wait_ms,-FS_EBUSY);
+             wait_ms,-FS_EBUSY);
         s->writer_quiescing=false; vfs_unlock(&s->vfs); fs_event_wake(&s->vfs.volume_changed); return -FS_EBUSY;
     }
     vfs_tag_locked(&s->vfs,"commit"); vfs_site_locked(&s->vfs,"mount");
@@ -2210,6 +2224,13 @@ int storage_startup_log_shutdown(struct storage *s)
     int e=vfs_startup_flush(&s->vfs,false);
     return e==-FS_EBUSY ? e : 0;
 }
+int storage_sync_within(uint32_t budget_ms)
+{
+    shutdown_budgeted=true; shutdown_budget_end_ms=(uint64_t)fs_now_ms()+budget_ms;
+    int e=storage_sync();
+    shutdown_budgeted=false;
+    return e;
+}
 int storage_sync(void)
 {
     static const char marker[]="[storage] shutdown requested\n";
@@ -2222,7 +2243,7 @@ int storage_sync(void)
      * storage_shutdown_wait_ms (a stuck holder of the drive); a timeout is a
      * refusal like EBUSY, not a log failure. */
     {
-        struct vfs_request request={.deadline=shutdown_now(0)+(uint64_t)storage_shutdown_wait_ms*1000u,
+        struct vfs_request request={.deadline=shutdown_now(0)+(uint64_t)shutdown_wait()*1000u,
             .now=shutdown_now,.pause=shutdown_pause,.operation="shutdown",.site="mount"};
         struct fs_request_scope scope; fs_request_enter(&scope,&request);
         e = bootlog_shutdown();

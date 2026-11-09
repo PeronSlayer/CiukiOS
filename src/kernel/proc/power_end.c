@@ -38,25 +38,56 @@ bool deadline_passed(uint64_t deadline);
 #define POWER_END_POLL_MS 10u
 #define LINEAGE_MAX 8u
 #define SESSIONS_MAX 16u
-/* The two budgets (power_end.h). The console's: its whole stage, every
- * attempt included, stays under the desktop's 15 s call timeout
- * (DESK_POWER_CALL_NS) with one storage preflight wait (5 s) to spare; the
- * desktop has closed its own programs politely before it asks. The remote
- * one: the Windows XP defaults, WaitToKillAppTimeout 20 s, HungAppTimeout
- * 5 s, WaitToKillServiceTimeout 20 s. */
+/* One end-to-end deadline per request (power_end.h). The console's is 12 s,
+ * under the desktop's 15 s call timeout (DESK_POWER_CALL_NS); the desktop
+ * has closed its own programs politely before it asks. The remote one is
+ * 60 s with the Windows XP defaults inside it: WaitToKillAppTimeout 20 s,
+ * HungAppTimeout 5 s, WaitToKillServiceTimeout 20 s. Every wait of the end
+ * stage (graces, the wait after SIGKILL, the DOS drain) stops reserve_ms
+ * before the deadline; every storage flush wait gets what is left. */
 const struct power_end_limits power_end_console = { .app_ms = 3000u, .hung_ms = 1000u, .service_ms = 2000u,
-    .kill_ms = 500u, .drain_ms = 1500u, .budget_ms = 9000u };
+    .kill_ms = 500u, .drain_ms = 1500u, .budget_ms = 12000u, .reserve_ms = 3000u };
 const struct power_end_limits power_end_remote = { .app_ms = 20000u, .hung_ms = 5000u, .service_ms = 20000u,
-    .kill_ms = 2000u, .drain_ms = 5000u, .budget_ms = 60000u };
+    .kill_ms = 2000u, .drain_ms = 5000u, .budget_ms = 60000u, .reserve_ms = 10000u };
 const struct power_end_limits *power_end_limits_override; /* host tests */
+#define POWER_FLUSH_ATTEMPTS 3u
+#define POWER_RETRY_MIN_MS 200u
 
-static bool gate, console_restart;
-static uint64_t budget_end;
+static bool gate;
+static uint64_t budget_end, stage_end;
+static const struct power_end_limits *limits;
 static uint32_t ended_sessions[SESSIONS_MAX];
 static unsigned ended_session_count;
 
 bool power_spawn_refused(void) { return __atomic_load_n(&gate, __ATOMIC_ACQUIRE); }
-bool power_console_restart_take(void) { return __atomic_exchange_n(&console_restart, false, __ATOMIC_ACQ_REL); }
+
+/* ---- the console after a refused restart (PID 1, supervisor.c) ----
+ * A refusal leaves a window in which a bootstrap desktop death belongs to
+ * the power stage (it may still be exiting from its SIGTERM when the
+ * refusal comes): the death is recorded, and PID 1 restarts that desktop
+ * once it is gone, whatever its exit status. LOGON images keep their logon
+ * screen (as Windows once the session has logged off). */
+#define CONSOLE_RESTART_WINDOW_MS 30000u
+static bool restart_pending, desktop_power_ended;
+static uint64_t restart_until;
+static bool restart_window(void)
+{
+    if (restart_pending && deadline_passed(restart_until)) { restart_pending = false; desktop_power_ended = false; }
+    return restart_pending;
+}
+bool power_console_desktop_gone(uint32_t pid)
+{
+    if (!power_spawn_refused() && !restart_window()) return false;
+    desktop_power_ended = true;
+    klog("[power] console desktop pid=%u ended by the power sequence", pid);
+    return true;
+}
+bool power_console_restart_due(bool desktop_present)
+{
+    if (power_spawn_refused() || !restart_window() || desktop_present || !desktop_power_ended) return false;
+    restart_pending = desktop_power_ended = false;
+    return true;
+}
 
 static void name_copy(char out[CIUKI_PROC_NAME_MAX], const char *in)
 {
@@ -80,7 +111,7 @@ void power_end_release(int error, const char *component)
     else
         klog("[power] restart refused holder=%s error=%d; services and the console session restart",
              component && component[0] ? component : "unknown", error);
-    __atomic_store_n(&console_restart, true, __ATOMIC_RELEASE);
+    restart_pending = true; restart_until = deadline_after_ms(CONSOLE_RESTART_WINDOW_MS);
     proc_notify();
 }
 
@@ -137,19 +168,26 @@ static bool live_user_process(const struct process *p)
  * a standard user at the console has it only while no other user's session
  * or remote shell exists ("other people are logged on"); Guest never; a
  * remote caller only as an administrator (the SSH lineage rule). */
-int power_shutdown_right(struct process *caller)
+static bool power_credential_admin(const struct ciuki_credential *c)
 {
-    if (!caller || security_system(caller) || security_admin(caller)) return 0;
-    const struct ciuki_credential *c = security_credential(caller);
-    if (!c) return -EPERM;
+    if (c->uid == CIUKI_UID_SYSTEM && !c->session_id) return true;
+    for (unsigned i = 0; i < c->group_count && i < 8; i++) if (c->groups[i] == CIUKI_GID_ADMINISTRATORS) return true;
+    return false;
+}
+/* The user rule for one credential; who is the requester (pid, process)
+ * only names it in the log. LOGON passes the session whose Restart or Shut
+ * Down it carries out (that session has logged off by then). */
+static int user_right(const struct ciuki_credential *c, uint32_t pid, const char *who)
+{
+    if (power_credential_admin(c)) return 0;
     bool guest = c->uid == CIUKI_UID_GUEST || (c->group_count && c->groups[0] == CIUKI_GID_GUESTS) ||
                  c->primary_gid == CIUKI_GID_GUESTS;
     if (guest) {
-        klog("[power] restart refused: pid=%u process=%s uid=%u (Guest) has no shutdown right", caller->pid, shown(caller), c->uid);
+        klog("[power] restart refused: pid=%u process=%s uid=%u (Guest) has no shutdown right", pid, who, c->uid);
         return -EPERM;
     }
     if (!c->session_id) {
-        klog("[power] restart refused: pid=%u process=%s uid=%u is a remote non-administrator", caller->pid, shown(caller), c->uid);
+        klog("[power] restart refused: pid=%u process=%s uid=%u is a remote non-administrator", pid, who, c->uid);
         return -EPERM;
     }
     for (unsigned i = 1; i < CIUKI_PROCESS_MAX; i++) {
@@ -158,11 +196,32 @@ int power_shutdown_right(struct process *caller)
         const struct ciuki_credential *o = security_credential(p);
         if (o && (o->session_id != c->session_id || o->uid != c->uid)) {
             klog("[power] restart refused: other users are logged on (pid=%u process=%s uid=%u session=%u); requester pid=%u uid=%u is not an administrator",
-                 p->pid, shown(p), o->uid, o->session_id, caller->pid, c->uid);
+                 p->pid, shown(p), o->uid, o->session_id, pid, c->uid);
             return -EPERM;
         }
     }
     return 0;
+}
+int power_shutdown_right(struct process *caller, uint32_t session)
+{
+    if (!caller) return 0;
+    if (session) {
+        /* Only LOGON carries a session's request (power.c checks the role). */
+        struct ciuki_credential c;
+        if (security_session_credential(session, &c)) {
+            klog("[power] restart refused: requester pid=%u process=%s names unknown session %u", caller->pid, shown(caller), session);
+            return -EPERM;
+        }
+        int e = user_right(&c, caller->pid, shown(caller));
+        if (!e) klog("[power] request of session %u uid=%u carried by pid=%u process=%s", session, c.uid, caller->pid, shown(caller));
+        return e;
+    }
+    /* SYSTEM without a session: the logon screen with nobody logged on
+     * (XP "Allow system to be shut down without having to log on"), Setup. */
+    if (security_system(caller) || security_admin(caller)) return 0;
+    const struct ciuki_credential *c = security_credential(caller);
+    if (!c) return -EPERM;
+    return user_right(c, caller->pid, shown(caller));
 }
 
 /* ---- ending ---- */
@@ -213,7 +272,7 @@ static struct process *target_process(const struct target *t)
 static uint64_t bounded(uint32_t ms)
 {
     uint64_t d = deadline_after_ms(ms);
-    return d < budget_end ? d : budget_end;
+    return d < stage_end ? d : stage_end;
 }
 static void sleep_poll(unsigned *polls)
 {
@@ -254,7 +313,7 @@ static unsigned kill_rest(unsigned count, const char *stage, uint32_t kill_ms, u
         klog("[power] end stage=%s pid=%u process=%s not responding: ended", stage, p->pid, shown(p));
         proc_stop(p, 0, SIGKILL);
     }
-    unsigned left = wait_targets(count, deadline_after_ms(kill_ms), polls);
+    unsigned left = wait_targets(count, bounded(kill_ms), polls);
     for (unsigned i = 0; left && i < count; i++) {
         struct process *p = target_process(&targets[i]);
         if (p) klog("[power] end holdout stage=%s pid=%u process=%s state=%u", stage, p->pid, shown(p), (unsigned)p->state);
@@ -359,11 +418,25 @@ static unsigned end_class(unsigned cls, const uint32_t *keep, unsigned kept, con
     return alive(count) ? kill_rest(count, stage, l->kill_ms, polls) : 0;
 }
 
-unsigned power_end_applications(struct process *caller, unsigned attempt)
+/* The request's deadline: from here every wait consumes it. */
+void power_end_begin(struct process *caller)
 {
     __atomic_store_n(&gate, true, __ATOMIC_RELEASE);
-    const struct power_end_limits *l = limits_for(caller);
-    if (attempt <= 1) { budget_end = deadline_after_ms(l->budget_ms); ended_session_count = 0; }
+    limits = limits_for(caller);
+    budget_end = deadline_after_ms(limits->budget_ms);
+    stage_end = budget_end - (limits->reserve_ms < limits->budget_ms ? limits->reserve_ms : 0);
+    ended_session_count = 0;
+}
+uint32_t power_end_remaining_ms(void)
+{
+    uint64_t now = deadline_after_ms(0);
+    return !limits || now >= budget_end ? 0 : (uint32_t)(budget_end - now);
+}
+unsigned power_end_applications(struct process *caller, unsigned attempt)
+{
+    if (!limits || attempt <= 1) power_end_begin(caller);
+    __atomic_store_n(&gate, true, __ATOMIC_RELEASE);
+    const struct power_end_limits *l = limits;
     uint32_t keep[LINEAGE_MAX];
     unsigned kept = lineage(caller, keep);
     struct process *sup = proc_supervisor();
@@ -410,8 +483,23 @@ unsigned power_end_applications(struct process *caller, unsigned attempt)
          attempt, caller ? caller->pid : 0, ended_session_count, ended, left, retained, polls * POWER_END_POLL_MS);
     return left + retained;
 }
-/* power.c: another flush attempt fits the budget (one preflight wait). */
-bool power_end_may_retry(uint32_t preflight_ms)
+/* power.c's storage step: the end stage before every flush attempt, at
+ * most three, each flush given what is left of the deadline. */
+int power_end_quiesce_storage(struct process *caller, int (*flush)(uint32_t remaining_ms))
 {
-    return !deadline_passed(budget_end) && deadline_after_ms(preflight_ms) <= budget_end;
+    power_end_begin(caller);
+    int e = 0;
+    for (unsigned attempt = 1;; attempt++) {
+        (void)power_end_applications(caller, attempt);
+        uint32_t left = power_end_remaining_ms();
+        e = flush(left);
+        if (e != -EBUSY || attempt >= POWER_FLUSH_ATTEMPTS) break;
+        if (power_end_remaining_ms() < POWER_RETRY_MIN_MS) {
+            klog("[power] storage busy attempt=%u: the request's deadline has passed", attempt);
+            break;
+        }
+        klog("[power] storage busy attempt=%u of %u: ending its holder and retrying remaining_ms=%u",
+             attempt, POWER_FLUSH_ATTEMPTS, power_end_remaining_ms());
+    }
+    return e;
 }

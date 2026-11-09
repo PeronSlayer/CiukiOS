@@ -131,6 +131,45 @@ Additional sources for the review items:
    drive, pid, process, owner, file`.
 9. **Update apply restart** (unchanged): three flush attempts, 500 ms apart.
 
+## Round 3 decisions (re-review of 2984b8d8f)
+
+1. **One deadline per request.** `power_end_begin` starts it at the request: 12 s from the
+   console (desktop, LOGON, Setup), under the desktop's 15 s call timeout (`DESK_POWER_CALL_NS`);
+   60 s for a remote requester. Every wait consumes it. The end stage stops `reserve_ms` (3 s
+   console, 10 s remote) before the deadline: the graces, the wait after SIGKILL and the DOS
+   drain. Each storage flush gets the rest (`storage_sync_within`, `fs/mount.c`
+   `shutdown_wait`): the DOS image check stop, the namespace and reservation preflight, and the
+   boot log drain are each the smaller of 5 s and what is left. The retry loop moved into
+   `power_end_quiesce_storage` (three attempts at most, none once less than 200 ms is left).
+2. **Point of no return.** Process creation reopens, and services and the console session
+   restart, only when the storage flush did not complete and storage is not stopped.
+   - **Restart:** once storage is flushed, a device stop that fails still resets. The hard PCI
+     reset comes first, then the 8042/triple fault. Logged as `[power] point of no return: ...
+     restarting anyway`.
+   - **Power off:** it ends in Windows 98's "It is now safe to turn off your computer": QUERY
+     STOPPED and ENOTSUP, which the desktop and LOGON already show as that screen. Logged as
+     `[power] point of no return: storage is durable and stopped ... safe to turn off your
+     computer`.
+   - **Soft-off that returns:** it keeps its existing safe end state, with the error shown.
+     Nothing restarts from the stopped disk.
+3. **Rights through LOGON.** With user roles, the desktop's Restart reaches the kernel as
+   LOGON's SYSTEM call after the session has logged off. LOGON now names that session in call
+   73's B bits 16-31 (`CIUKI_POWER_SESSION_SHIFT`; only the LOGON role may set them, and only
+   for REBOOT/OFF). The kernel checks that session's user: `security_session_credential` covers
+   active sessions and the last 8 ended ones. Guest is refused. A standard user is refused while
+   another user's session or a remote shell exists. Administrators are allowed. The logon
+   screen with no session stays allowed, like Windows XP's "Allow system to be shut down without
+   having to log on" on workstations. `abi.h` changed, so the SDK sysroot copy must be
+   regenerated, as for every ABI change.
+4. **The console after a refusal** (`power_console_desktop_gone` / `power_console_restart_due`,
+   used by `supervisor.c`):
+   - A bootstrap desktop death belongs to the power sequence while it ends programs, and also
+     within 30 s after a refusal, which covers a desktop still exiting from its SIGTERM.
+   - PID 1 restarts such a desktop once it is gone, whatever its exit status.
+   - A death outside the sequence keeps PID 1's own rule.
+   - On LOGON images, the console comes back to LOGON's logon screen after a refusal. Windows
+     behaves the same once the session has logged off.
+
 ## Class audit: every holder that can make the preflight refuse
 
 | Holder (record) | Who | Disposition |
@@ -162,6 +201,21 @@ Additional sources for the review items:
 - `tests/host/power_runtime_test.c` `test_end_stage`: E before every flush,
   budget-limited retries, release with the refusing component on flush,
   quiesce and soft-off failures, none on ENOTSUP.
+
+Round 3 tests: `test_power_end.c` adds:
+- `console_deadline`: real monotonic clock. A program ignoring SIGTERM, a stuck SIGKILL, an
+  undrained DOS session and a DOS image check that never stops end in 1500 ms with a
+  1500 ms budget. The storage wait was 393 ms instead of the fixed 5000 ms.
+- `logon_rights`: real ended sessions through `security_session_create` and
+  `security_session_end`. Guest, a standard user with an SSH administrator shell, and an
+  administrator.
+- `console_restart_race`.
+
+`power_runtime_test.c` adds the point of no return (a restart resets, including the
+8042 fallback when the PCI reset does not take; a power off ends safe to turn off), a release
+only before it, the remaining deadline handed to every flush, and the session bits only from
+LOGON. `logon_service_test.c` checks the session LOGON passes (the ended session, or 0 from
+the logon screen).
 
 ## Evidence still needed (QEMU, lead)
 

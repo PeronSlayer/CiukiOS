@@ -703,8 +703,8 @@ int main(void)
         self.assertLess(body.index('CIUKI_POWER_QUERY'), body.index('power_sequence(off, caller)'))
         sequence = power.split('static int power_sequence(bool off, struct process *caller)', 1)[1].split('int32_t power_syscall(uint32_t action)', 1)[0]
         self.assertLess(sequence.index('flush_storage()'), sequence.index('kernel_reboot()'))
-        # fx-reboot-busy: the programs end (proc/power_end.c) before each flush attempt.
-        self.assertLess(sequence.index('power_end_applications(caller, attempt)'), sequence.index('flush_storage()'))
+        # fx-reboot-busy: the end stage and the flush attempts (proc/power_end.c) under one deadline.
+        self.assertLess(sequence.index('power_end_quiesce_storage(caller, flush_within)'), sequence.index('power_source_mark_stopped()'))
         # One soft-off path for both providers (ACPI S5, APM Off), after the stopped latch.
         self.assertLess(sequence.index('flush_storage()'), sequence.index('power_source_mark_stopped()'))
         self.assertLess(sequence.index('power_source_mark_stopped()'), sequence.index('power_source_soft_off()'))
