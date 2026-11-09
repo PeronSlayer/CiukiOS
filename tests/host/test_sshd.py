@@ -233,7 +233,7 @@ class SetupScript(unittest.TestCase):
         key = ("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGxpZ2h0d2VpZ2h0IGtleSBmb3IgdGVzdGluZyBvbmx5ICAgICA= owner@test")
         result, files = self.run_setup("--trial-cfg", "update_confirm=manual", keys={"owner.pub": key})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(files["System/Settings/SSH/u000001f4/authorized_keys"], key + "\n")
+        self.assertEqual(files["System/Settings/SSH/u000003e8/authorized_keys"], key + "\n")
         cfg = files["System/Settings/trial.cfg"].splitlines()
         self.assertIn("ssh=1", cfg)
         self.assertIn("trial=1", cfg)

@@ -3,13 +3,13 @@
 CiukiOS trial configuration (docs/design/ciukios-update.md, SSH lane).
 
   ciuki_ssh_setup.py --stage build/f0/trial-stage [--key legacy/local/ssh/owner_ed25519.pub ...]
-                     [--account-uid 500] [--trial-cfg key=value ...]
+                     [--account-uid 1000] [--trial-cfg key=value ...]
   ciuki_ssh_setup.py --image <trial image> [same options]
 
 What it writes (never private keys; only ssh-ed25519 *.pub lines are read,
 the server accepts no other key type):
   System/Settings/SSH/u<uid hex>/authorized_keys  one key per line, OpenSSH format
-                                                   (uid 500 = CiukiAdministrator: u000001f4)
+                                                   (uid 1000 = CiukiUser: u000003e8, the enabled administrator of a fresh image; 500 = CiukiAdministrator stays disabled)
   System/Settings/trial.cfg                        ssh=1 plus trial=1 and any --trial-cfg pairs
                                                    (merged into an existing file's lines)
 Only administrator accounts may log in (design D2/D4), so the keys always
@@ -129,7 +129,7 @@ def write_image(image: Path, accounts: dict[int, list[str]], trial: dict[str, st
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--key", action="append", type=Path, help="ssh-ed25519 public key file for the administrator account (repeatable)")
-    parser.add_argument("--account-uid", type=int, default=500, help="the administrator account's uid (500 = CiukiAdministrator)")
+    parser.add_argument("--account-uid", type=int, default=1000, help="the administrator account uid (1000 = CiukiUser, enabled on a fresh image; 500 = CiukiAdministrator is disabled until an administrator enables it)")
     parser.add_argument("--trial-cfg", action="append", default=[], metavar="KEY=VALUE",
                         help="extra trial.cfg lines (update lane 6.1: update_confirm=manual, fatal_restart_seconds=30, ...)")
     parser.add_argument("--no-trial", action="store_true", help="write ssh=1 only, not trial=1")

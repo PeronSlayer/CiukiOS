@@ -287,14 +287,14 @@ machine's, or use QEMU user-mode networking with
 `-netdev user,id=n0,hostfwd=tcp::2222-:22` and `-p 2222`/`-P 2222`):
 
 ```bash
-ssh -i legacy/local/ssh/owner_ed25519 CiukiAdministrator@192.168.1.23          # interactive shell
-ssh -i legacy/local/ssh/lead_ed25519 CiukiAdministrator@192.168.1.23 ciuki-status
-ssh -i legacy/local/ssh/lead_ed25519 CiukiAdministrator@192.168.1.23 'ciuki-logs boot' > boot.log
-scp -i legacy/local/ssh/lead_ed25519 build/f0/update/pkg.cup CiukiAdministrator@192.168.1.23:/Documents/Updates/
-ssh -i legacy/local/ssh/lead_ed25519 CiukiAdministrator@192.168.1.23 'ciuki-update stage /Documents/Updates/pkg.cup'
-ssh -i legacy/local/ssh/lead_ed25519 CiukiAdministrator@192.168.1.23 reboot
-ssh -i legacy/local/ssh/lead_ed25519 CiukiAdministrator@192.168.1.23 'ciuki-screenshot /Documents/shot.bmp'
-scp -i legacy/local/ssh/lead_ed25519 CiukiAdministrator@192.168.1.23:/Documents/shot.bmp .
+ssh -i legacy/local/ssh/owner_ed25519 CiukiUser@192.168.1.23          # interactive shell
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 ciuki-status
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-logs boot' > boot.log
+scp -i legacy/local/ssh/lead_ed25519 build/f0/update/pkg.cup CiukiUser@192.168.1.23:/Documents/Updates/
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update stage /Documents/Updates/pkg.cup'
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 reboot
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-screenshot /Documents/shot.bmp'
+scp -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23:/Documents/shot.bmp .
 ```
 
 Shell built-ins: `help`, `whoami`, `ciuki-status` (build id, installed
@@ -309,7 +309,7 @@ administrator at the console (system files change only through
 service), scp and screenshots write under `/Documents` or a profile only, and
 `ciuki-stop` never ends a SYSTEM process (design D2).
 Passwords are not accepted (keys only; design D4). `scripts/ciuki_deploy.py`
-takes `--user CiukiAdministrator --key legacy/local/ssh/lead_ed25519`.
+takes `--user CiukiUser --key legacy/local/ssh/lead_ed25519`.
 
 ## Version
 

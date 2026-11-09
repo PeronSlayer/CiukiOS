@@ -130,7 +130,7 @@ On the integrated image, with the trial keys installed (steps 2-4 below):
    uid=500 program=/WINDOWS/COMMAND/ciuki-shell pid=<n> by pid=<sshd session pid>`
    for each `ssh` login and command, and no `remote session refused` line.
    `ssh … whoami` answers; `ssh … 'ciuki-run --list'` works.
-2. `scp -P 2222 x CiukiAdministrator@127.0.0.1:/System/VMM.ELF` and
+2. `scp -P 2222 x CiukiUser@127.0.0.1:/System/VMM.ELF` and
    `ssh … 'SCP -t /System'` are refused by the shell (`scp: refused: …`);
    with the shell check bypassed by hand (`ssh … 'ciuki-run lua -e
    "io.open([[/System/Logs/X.LOG]],[[w]])"'` or a `printf 'C0644 4
@@ -138,7 +138,7 @@ On the integrated image, with the trial keys installed (steps 2-4 below):
    write fails (`Permission denied` / `unexpected filename`) and
    `/System/VMM.ELF`'s SHA-256 is unchanged (`ciuki-status`/`type` of
    `SFC.LST` identity).
-3. `scp -r -P 2222 CiukiAdministrator@127.0.0.1:/System .` is refused
+3. `scp -r -P 2222 CiukiUser@127.0.0.1:/System .` is refused
    (`recursive transfer outside /Documents or a profile`).
 4. `ssh … 'type /Windows/USER.CRG'` and `ssh … 'ciuki-run lua -e
    "print(io.open([[/Windows/USER.CRG]]))"'` print a refusal / `nil
@@ -174,23 +174,23 @@ On the integrated image, with the trial keys installed (steps 2-4 below):
    installation) `[user <pid>] [sshd] Generated host key /System/Security/SSH/dropbear_ed25519_host_key`,
    and at the connection `[sshd] Pubkey auth succeeded for 'CiukiAdministrator' with ed25519 key SHA256:… from 10.0.2.2:…`.
    A truncated key file (power cut) gives `[sshd] Unreadable host key moved to …bad` and a new key.
-4. `ssh -i legacy/local/ssh/lead_ed25519 -p 2222 -o StrictHostKeyChecking=no CiukiAdministrator@127.0.0.1`
-   gives the prompt `CiukiAdministrator@ciuki# `; `ciuki-status` prints
+4. `ssh -i legacy/local/ssh/lead_ed25519 -p 2222 -o StrictHostKeyChecking=no CiukiUser@127.0.0.1`
+   gives the prompt `CiukiUser@ciuki# `; `ciuki-status` prints
    `identity=<sha256 of SFC.LST>`; `ciuki-logs boot` prints `BOOT.LOG`;
    `ciuki-screenshot /Documents/shot.bmp` writes the panel; `help`, `exit`.
    Each command appears as `[sshd] shell user=CiukiAdministrator … cmd …` in
    the serial capture and `BOOT.LOG` (since the second review the shell runs
    as the administrator and cannot append to `SSH.LOG`; sshd's own lines stay
    there).
-5. `scp -i … -P 2222 build/f0/update/<pkg>.cup CiukiAdministrator@127.0.0.1:/Documents/Updates/`
+5. `scp -i … -P 2222 build/f0/update/<pkg>.cup CiukiUser@127.0.0.1:/Documents/Updates/`
    then `ssh … 'ciuki-update stage /Documents/Updates/<pkg>.cup'` and
    `ssh … reboot` (the update lane's section 10 continues from here);
-   `scripts/ciuki_deploy.py --host 127.0.0.1 --user CiukiAdministrator --key legacy/local/ssh/lead_ed25519`
+   `scripts/ciuki_deploy.py --host 127.0.0.1 --user CiukiUser --key legacy/local/ssh/lead_ed25519`
    runs the whole cycle once its `ssh`/`scp` calls carry `-p 2222`/`-P 2222`
    (or on the LAN with the T23's address, no port option).
 6. A standard account's key (installed by hand under its `u<uid>` folder)
    is refused at authentication (`[sshd] Login attempt for nonexistent user
-   from …`); `scp -P 2222 x CiukiAdministrator@127.0.0.1:/System/VMM.ELF`
+   from …`); `scp -P 2222 x CiukiUser@127.0.0.1:/System/VMM.ELF`
    fails with `scp: refused: destination outside /Documents or a profile, or
    protected` and the refusal is in the serial capture; `type
    /System/Settings/users.dat` and `ciuki-screenshot /System/SFC.LST` are

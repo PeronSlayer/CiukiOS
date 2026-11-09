@@ -969,8 +969,11 @@ foreground, `ciuki_hostkey_prepare`), `svr-session.c` (log route),
 at LBA 2048) reads `legacy/local/ssh/owner_ed25519.pub` and
 `lead_ed25519.pub` (public `ssh-ed25519` lines only; a private key or another
 key type is refused) and writes
-`System/Settings/SSH/u000001f4/authorized_keys` (`--account-uid`, default 500
-= CiukiAdministrator; SYSTEM and Guest refused) and `System/Settings/trial.cfg`
+`System/Settings/SSH/u000003e8/authorized_keys` (`--account-uid`, default 1000
+= CiukiUser, the enabled administrator of a freshly written image;
+CiukiAdministrator, uid 500, stays disabled and unset on such an image, as the
+built-in Administrator of Windows XP, so its keys would never authenticate:
+lead correction after the img34 QEMU end-to-end check; SYSTEM and Guest refused) and `System/Settings/trial.cfg`
 with `ssh=1`, `trial=1` and any `--trial-cfg key=value` (merged into an
 existing file). The canonical `build/f0/ciukios.img` is refused and no image
 is copied by the script: `--image` is for the trial image the build chain
@@ -982,9 +985,9 @@ it).
 
 ### 12.5 The remote shell
 
-`ssh -i legacy/local/ssh/lead_ed25519 CiukiAdministrator@<ip>` gives the
-interactive shell (administrator accounts only, D2); `ssh … CiukiAdministrator@<ip> 'ciuki-update status'` runs
-one command; `scp -i … file CiukiAdministrator@<ip>:/Documents/Updates/`
+`ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@<ip>` gives the
+interactive shell (administrator accounts only, D2); `ssh … CiukiUser@<ip> 'ciuki-update status'` runs
+one command; `scp -i … file CiukiUser@<ip>:/Documents/Updates/`
 transfers (the session runs `/WINDOWS/COMMAND/scp -t /Documents/Updates/`).
 Built-ins: `help`, `whoami`, `ciuki-status` (build id, installed identity =
 SHA-256 of `SFC.LST`, base image from `/System/Update/BASE.TXT`, `BUILD.TXT`
@@ -997,7 +1000,7 @@ process outside the shell's own descendants), `ciuki-screenshot <file.bmp>`
 (under `/Documents` or a profile), `reboot`/`ciuki-reboot`, `shutdown`, `scp
 -t|-f <path>` with the path rule of D2, and any other `/Programs/<name>` as a
 program. `scripts/ciuki_deploy.py` (update lane)
-should be called with `--user CiukiAdministrator`; its defaults
+should be called with `--user CiukiUser`; its defaults
 `--reboot-command ciuki-reboot` and `--logs-command ciuki-logs` match.
 
 ### 12.6 Runtime fixes after the img34 end-to-end run (fx-ota-rt)
