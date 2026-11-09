@@ -26,7 +26,7 @@ class SystemServicesTests(unittest.TestCase):
         env = dict(os.environ, TMPDIR=str(OUT))
         subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True, env=env)
         sources = ['tests/host/security/system_services_test.c', 'tests/host/proc/signal_legacy.c',
-                   'tests/host/security/component_sfc_check.c', 'apps/sysrecovery/sfc.c',
+                   'tests/host/security/component_sfc_check.c', 'apps/sysrecovery/sfc.c', 'tests/host/security/update_stubs.c',
                    'tests/host/proc/media_legacy.c', 'tests/host/proc/desktop_legacy.c',
                    'src/kernel/fs/fs_port.c', 'src/kernel/fs/blkreq.c', 'src/kernel/fs/cache.c',
                    'src/kernel/fs/path.c', 'src/kernel/fs/fat.c', 'src/kernel/fs/vfs.c',

@@ -57,8 +57,12 @@ sources += [root/'src/kernel/vm'/name for name in ('dosvm_client.c', 'dosvm_prog
 sources += [root/'src/kernel/lib/sha256.c']
 sources += [root/'src/kernel/probes'/name for name in
             ('f3_probes_dos_conformance.c', 'f3_probes_video.c', 'f3_probes_workloads.c', 'f3_probes_titles.c')]
+# fx-ota: update_sign.c takes the BearSSL headers, as the kernel build adds them for that file.
+import runpy
+bear_includes=runpy.run_path(str(root/'src/kernel/lib/bearssl/build.py'))['includes']()
 for source in sources:
-    subprocess.run(['clang',*flags,'-I'+str(root/'src/kernel/include'),'-fstack-usage','-c',str(source),
+    subprocess.run(['clang',*flags,'-I'+str(root/'src/kernel/include'),
+                    *(bear_includes if source.name=='update_sign.c' else []),'-fstack-usage','-c',str(source),
                     '-o',str(out/(source.stem+'.o'))],check=True)
 print(f'PASS kernel compile: {len(sources)} translation units; exact scripts/build_kernel.py CFLAGS')
 # A kernel link is outside this directive; flag newly required runtime helpers.

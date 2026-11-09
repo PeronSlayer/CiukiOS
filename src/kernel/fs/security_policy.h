@@ -10,7 +10,7 @@ struct px_node;
 struct px_namespace;
 struct px_path;
 struct vfs_table;
-#define POLICY_RULES 32u
+#define POLICY_RULES 48u  /* img34: 32 was full once fx-ota added /System/Update and /System/Rollback */
 enum policy_kind {
     POLICY_PUBLIC, POLICY_ROOT, POLICY_PROGRAM, POLICY_SECRET, POLICY_SEALED,
     POLICY_PROFILES, POLICY_PROFILE, POLICY_SHARED, POLICY_CREATOR,
