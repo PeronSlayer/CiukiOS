@@ -179,7 +179,9 @@ class NetworkTests(unittest.TestCase):
             "-ffunction-sections","-fdata-sections",*build["includes"](source),"-I"+str(ROOT / "src/kernel/include")]
         # The host file list of tests/host/lwip/run.py (f2-100 added control.c
         # and the settings/bridge units the stack links against).
-        files=[source / "src" / name for name in build["SOURCES"]]+[port / name for name in ("sys_arch.c","stack.c","sockets.c","syscalls.c","control.c","ppp_port.c","ppp_libc.c")]
+        files=[source / "src" / name for name in build["SOURCES"]]+[port / name for name in ("sys_arch.c","stack.c","sockets.c","syscalls.c","control.c","ppp_port.c","ppp_libc.c","netlog_udp.c")]
+        # fx-ota netlog core (tests/host/lwip/run.py): stack.c's TCP/IP thread calls it.
+        files += [ROOT / "src/kernel/core/netlog.c"]
         files += [ROOT / "src/kernel/net" / name for name in ("bridge.c","packet_pool.c","config.c")]+[ROOT / "src/kernel/lib/fmt.c"]
         # Keep this host stack's production dependencies in sync with
         # tests/host/lwip/run.py: sockets.c includes IPX code even though the
@@ -191,7 +193,8 @@ class NetworkTests(unittest.TestCase):
         objects=[]
         for i,path in enumerate(files):
             obj=OUT / ("stack-"+str(i)+".o")
-            subprocess.run([*flags,"-c",str(path),"-o",str(obj)],check=True)
+            model=["-DNETLOG_HOST"] if path==ROOT / "src/kernel/core/netlog.c" else []
+            subprocess.run([*flags,*model,"-c",str(path),"-o",str(obj)],check=True)
             objects.append(str(obj))
         return [*objects,"-Wl,--gc-sections"]
 
