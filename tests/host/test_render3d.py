@@ -368,8 +368,20 @@ class RenderTests(unittest.TestCase):
                 definitions[parts[2]]=obj
         for name in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c','s3savage_savage3d.c','s3savage_savage3d_owner.c','i810_i8103d.c','i810_i8103d_runtime.c','i810_i8103d_probe.c','i810_i8103d_owner.c'):
             obj=OUT/('drivers_video_'+name+'.o')
-            dis=subprocess.check_output(['objdump','-d',str(obj)],text=True)
-            self.assertNotRegex(dis,r'\b(?:xmm\d|mm[0-7]|fld|fst|fadd|fmul|fdiv)\b')
+            dis=subprocess.check_output(['objdump','-d','--no-show-raw-insn',str(obj)],text=True)
+            # Inspect the instruction text only: an address column or a
+            # branch target is hexadecimal and can spell 'fadd' (fx-t31:
+            # precision_search+0xfadd in savage3d.c.o failed the old
+            # whole-listing regex with no x87 code present). Any x87/FPU
+            # mnemonic (f-prefixed, incl. flds/fstpl/faddp) or MMX/SSE/AVX
+            # register is refused.
+            for line in dis.splitlines():
+                match=re.match(r'^\s*[0-9a-f]+:\t(.*)$',line)
+                if not match: continue
+                instruction=re.sub(r'<[^>]*>','',match.group(1)).strip()
+                mnemonic=instruction.split()[0] if instruction else ''
+                self.assertFalse((mnemonic.startswith('f') and mnemonic!='fs') or re.search(r'%[xyz]?mm\d',instruction),
+                                 (obj.name,line))
         print(f'i686: {len(objects)} production objects, {len(definitions)} unique external definitions; stack limit and renderer FP/SIMD checks PASS')
 
 if __name__=='__main__': unittest.main()

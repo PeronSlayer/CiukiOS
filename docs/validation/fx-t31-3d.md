@@ -146,17 +146,28 @@ check fails, `precision_pixel_controlled` moves both stages' coordinates
 by their per-pixel slope (`step_uv`, the same neighbour difference the LOD
 footprint uses) times δ ∈ [−1, 1] px along x and then along y, with moved
 points at most 1/64 texel apart (`PRECISION_POSITION_REACH`, the reach of
-the fit's grid witnesses; at most 1024 per side), and runs the unchanged
-tight oracle at the moved point (one-level colour allowance, 1/16-texel
-UV box, LOD box, alpha decision; the base arithmetic prunes, a candidate
-within three levels gets the full witness set: grid, LOD trials, random
-trials and the bisection). A first version spaced the moved points a full
-box radius apart and ran only the grid witnesses: on the checker phase a
-sample whose envelope contained the word was still refused (417:16 of
-640x480 under the fixture's −0.375 px model) because the true witness fell
-between grid points; the host harness confirmed the oracle accepts an
-exactly displaced production-reference sample at every sampled pixel of
-phases 0–2 (1240 each) and, after the spacing fix, the fixture's word. The allowed texel error is thus the phase's local texels per pixel
+the fit's grid witnesses; at most 1024 per side), and runs the tight
+oracle at the moved point (one-level colour allowance, 1/16-texel UV box,
+LOD box, alpha decision; the base arithmetic prunes, a candidate within
+three levels gets the grid witnesses and LOD trials of the first two fit
+phases — no bisection, since the spacing already puts a grid witness on
+the true position). Order per pixel: the cheap exact check at the centre
+(all arithmetic modes, first fit phase), then the position search starting
+from the displacement that explained the previous pixel of the phase
+(`precision_work` hint, ±1 step) and only then the full scan, and last the
+exhaustive exact search at the centre. Two earlier versions were wrong:
+one spaced the moved points a full box radius apart with grid witnesses
+only (the true witness fell between grid points: 417:16 of 640x480 under
+the fixture's −0.375 px model was refused although its envelope contained
+the word); the next ran the exhaustive exact search before the position
+search and the full witness set with bisection per candidate, which the
+fixture's all-pixels-displaced model turned into hours. Host harness
+(`scratchpad/model/oracle.c shiftcheck`): an exactly displaced
+production-reference sample is accepted at every sampled pixel of phases
+0, 1, 5 and 23 (1240 each), in 0.1/0.5/7.8/1.2 s with the hint
+(2.3/4.5/35.6 s without) on this host with every pixel displaced; the
+gate's engine/CPU budget refusal still bounds the T23's cost. The allowed
+texel error is thus the phase's local texels per pixel
 (ramp phase 0: |du/dx| at the sample). Strict and position-independent
 remain: the filter mode (phase 6 level count ≥192), the texel centre
 (phase 6 at 640 pixels per texel, where half a texel is 320 pixels), wrap
@@ -178,6 +189,59 @@ affine interpolator (8) and a 7-bit address (13) are still refused; the
 colour fault (30) and the span model (34, whose reciprocal error reaches
 two pixels where the gradient is small) are refused. b460443b3 refused
 fault 35 at phase 1.
+
+**Alpha-rejected fragments under the position allowance (after
+8bd6c88be).** The final chain on 8bd6c88be (`final-8bd6c88be.log`)
+refused fault 35 at 640x480 with `phase=10 x=5 y=0 actual=ff102030`:
+the gate's phase 10 is the alpha-tested scene (index 9: BILINEAR,
+GEQUAL 64, per-texel alpha `(x*17+y*29+level*37)&255`, W 64→256 along x),
+and `ff102030` with the clear depth is the clear colour, i.e. the chip
+model *rejected* the fragment: its sample, 0.375 px left of the centre,
+read an alpha below 64 where the centre's passes. The precision oracle
+searched moved positions for drawn fragments only (a rejected fragment
+"has no position"), so a rejection decided at a displaced sample was
+checked at the centre alone. That contradicts the allowance itself: the
+alpha decision is sampled exactly like the colour (same texture lookup,
+OpenGL 1.1 §4.1.3 applies the alpha test to the fragment's textured
+alpha), so a chip whose sample position deviates moves both. Not a test
+or fixture error and not a precision limit of the chip model: a gap in
+the gate. Fix (`savage3d_precision.h`): a rejected candidate (clear
+colour, clear depth, alpha test on) goes through the same steps as a drawn
+one — the cheap centre check, then the position search, pruned on alpha
+alone (some alpha within the three-level margin of the moved box must fail
+the test), accepted by the unchanged `precision_fit(..., rejected=true)`
+witness — before the exhaustive centre search. The tolerance is unchanged
+(1 px along one axis, 1/16-texel UV box, LOD box, exact alpha decision).
+Audit of the class (outcomes that depend on the sample position): colour
+and the alpha decision of a drawn fragment were already evaluated at the
+moved point; the rejection was the missing one; depth is constant over
+the gate triangles and coverage is the centre's (the full rectangle has
+no holes); vertex colour is white in every precision phase; the LOD box
+keeps the centre's LOD, whose change over one pixel in these scenes
+(perspective 64→256 over 640 px: at most 2·0.3/(65.5·ln2) ≈ 0.013 octave,
+3.4/256) lies inside its ±14/256 radius. Host evidence (scratch harness
+over the production oracle and scalar reference, phase index 9, pixel
+5:0): a scalar sample 1/8 px left of the centre is a rejection; the
+pre-fix oracle refused it, the fixed oracle accepts it.
+
+With the gate fixed, fault 35 qualifies at 640x480 and the case reached,
+for the first time, 8bd6c88be's profile assertion for the affine ramp
+(kind 1), which expected red 4..6 at x=1. The ramp's stage-0 texel is
+256·u − 0.5 with u = −2 + 1385/65536 + 4·(x+0.5)/640, i.e. 4.91 +
+1.6·(x+0.5) modulo 256: 5.71 and 7.31 at the centres of x = 0 and 1,
+5.11 and 6.71 with the sample 0.375 px left. The fixture reads 5 and 7,
+which is right; the expectation (and the fault-34 comment's "4.9 and 6.5")
+had taken the pixel's left edge for its centre. The assertion now reads
+red 5 at x=0 and 6..7 at x=1.
+
+The i686 object check of `tests.host.test_render3d.test_target_objects`
+also failed in that chain: its regex ran over the whole `objdump` listing
+and matched the address `fadd` (`precision_search+0xfadd`), with no x87
+instruction present. It now checks each instruction's mnemonic and
+operands only (`--no-show-raw-insn`, symbol annotations removed): any
+f-prefixed x87 mnemonic (also `flds`, `fstpl`, `faddp`, `fld1`, which the
+old `\bfld\b` pattern missed) or MMX/SSE/AVX register is refused; checked
+against a float function compiled with `-m32 -march=pentium3`.
 
 **Hardware diagnostics added (review items 1 and 7).** After the precision
 gate, qualified or refused, `precision_profile` draws four scenes on the
