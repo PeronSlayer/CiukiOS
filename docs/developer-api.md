@@ -8920,8 +8920,53 @@ DESK_SET_WINDOW_FLAGS = 101,
 Control Panel capability query, serial plus touchpad record; no fds. 102/103 are the v3 cursor-file and text-caret opcodes in the same parse space.
 
 ```c
-DESK_TOUCHPAD_QUERY = 104, DESK_TOUCHPAD_RESULT = 105
+DESK_TOUCHPAD_QUERY = 104, DESK_TOUCHPAD_RESULT = 105,
+```
+
+fx-notify (docs/design/notifications.md): desktop notifications for
+native clients, version 2, no fds; freedesktop Desktop Notifications
+1.2 semantics. All u32 after the 4-byte header.
+NOTIFY (client to desktop, any window-owning client): serial (the
+  client's own nonzero notification id), op (DESK_NOTIFY_*), then:
+  HEAD: urgency (0 low, 1 normal, 2 critical), signed timeout ms (-1
+    desktop default, 0 never, 1..600000), replaces (an earlier serial of
+    this client, or 0), flags (DESK_NOTIFY_NOSOUND, _TRANSIENT), app
+    bytes (0..31), icon bytes (0..47, a Tango name), category bytes
+    (0..31), then the three UTF-8 strings. Starts a new draft.
+  SUMMARY: bytes (1..63), UTF-8.
+  BODY: offset, total (1..319), chunk bytes (1..DESK_NOTIFY_CHUNK),
+    UTF-8 chunk; chunks arrive in order, line breaks allowed.
+  ACTION: index (0..1), key bytes (1..23), label bytes (1..31), key, label.
+  SHOW: no payload; posts the draft (Notify).
+  CLOSE: no payload (CloseNotification of serial).
+NOTIFY_EVENT (desktop to client): serial, kind (DESK_NOTIFY_ACTION_INVOKED
+  or DESK_NOTIFY_CLOSED), value (ActionInvoked: action index, 255 for a
+  click on the body; Closed: 1 expired, 2 dismissed, 3 closed by call,
+  4 undefined), key bytes (0..23), key ("default" for the body).
+
+```c
+DESK_NOTIFY = 106, DESK_NOTIFY_EVENT = 107
 };
+#define DESK_NOTIFY_HEAD 1u
+#define DESK_NOTIFY_SUMMARY 2u
+#define DESK_NOTIFY_BODY 3u
+#define DESK_NOTIFY_ACTION 4u
+#define DESK_NOTIFY_SHOW 5u
+#define DESK_NOTIFY_CLOSE 6u
+#define DESK_NOTIFY_NOSOUND 1u
+#define DESK_NOTIFY_TRANSIENT 2u
+#define DESK_NOTIFY_FLAGS 3u
+#define DESK_NOTIFY_CHUNK 160u
+#define DESK_NOTIFY_ACTION_INVOKED 1u
+#define DESK_NOTIFY_CLOSED 2u
+#define DESK_NOTIFY_APP_MAX 31u
+#define DESK_NOTIFY_ICON_MAX 47u
+#define DESK_NOTIFY_CATEGORY_MAX 31u
+#define DESK_NOTIFY_SUMMARY_MAX 63u
+#define DESK_NOTIFY_BODY_MAX 319u
+#define DESK_NOTIFY_KEY_MAX 23u
+#define DESK_NOTIFY_LABEL_MAX 31u
+#define DESK_NOTIFY_TIMEOUT_MAX 600000
 #define DESK_DOS_SAVER 1u
 #define DESK_DOS_EXCLUSIVE 2u
 #define DESK_DOS_FLAGS 3u
@@ -9232,6 +9277,23 @@ struct ciuki_desktop_placement placement;
     uint32_t placement_version;
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
+```
+
+fx-notify: one native notification as DESK_NOTIFY messages (HEAD,
+SUMMARY, BODY chunks, ACTIONs, SHOW) in out[], at most
+DESK_NOTIFY_MESSAGES; returns the count, or -EINVAL when a field is out
+of range. version: DESK_SHELL_VERSION for libdeskui clients.
+
+```c
+#define DESK_NOTIFY_MESSAGES 8u
+struct desk_notify_request {
+    uint32_t serial, replaces, urgency, flags;
+    int32_t timeout_ms;
+    const char *app, *icon, *category, *summary, *body;
+    unsigned action_count;
+    const char *action_key[2], *action_label[2];
+};
+int desk_notify_messages(const struct desk_notify_request *, struct ciuki_message out[DESK_NOTIFY_MESSAGES]);
 void desk_v3_message(struct ciuki_message *, unsigned op, unsigned payload,
                      uint32_t request, uint32_t id, uint32_t generation);
 uint32_t desk_get32(const uint8_t *p);
@@ -12352,6 +12414,7 @@ optional host/provider path, NULL restores the default
 Desktop window glue: handshake, surface, back buffer, damage, events.
 
 ```c
+struct ciuki_notify_event;
 struct du_window {
     struct du_completion *completion;
     int channel, surface, configured, closing, closed, error;
@@ -12446,8 +12509,82 @@ int (*power_event)(struct du_window *, uint32_t event, uint32_t flags, void *);
     uint32_t power_serial;
     int power_reply_pending;
     struct du_rect sent_text_caret;
+```
+
+fx-notify: ActionInvoked / NotificationClosed for this window's
+notifications (ciuki_notify); NULL ignores them.
+
+```c
+void (*notify_event)(struct du_window *, const struct ciuki_notify_event *, void *);
+    uint32_t notify_serial;
 };
 enum { DU_SESSION_VETO = 0, DU_SESSION_AGREE = 1, DU_SESSION_ASKING = 2 };
+```
+
+fx-notify: desktop notifications (docs/design/notifications.md), the
+freedesktop Desktop Notifications 1.2 model on the window's channel.
+ciuki_notify posts one (Notify) and returns its id (nonzero), or 0 with
+errno; replaces_id updates an earlier one of this window in place.
+timeout_ms: -1 the desktop's default (8 s), 0 never, else milliseconds
+(up to 600000); critical notifications never expire. icon: a Tango icon
+name ("" picks one from the urgency). Up to two actions (key, label);
+a click on the body invokes the key "default". ciuki_notify_close
+withdraws one (CloseNotification). Start from CIUKI_NOTIFICATION_INIT.
+
+```c
+enum { CIUKI_URGENCY_LOW = 0, CIUKI_URGENCY_NORMAL = 1, CIUKI_URGENCY_CRITICAL = 2 };
+#define CIUKI_NOTIFY_NOSOUND 1u
+```
+
+DESK_NOTIFY_NOSOUND
+
+```c
+#define CIUKI_NOTIFY_TRANSIENT 2u
+```
+
+not kept in the notification history
+
+```c
+struct ciuki_notification {
+    const char *app_name, *icon, *summary, *body, *category;
+    uint32_t replaces_id;
+    int urgency;
+    int32_t timeout_ms;
+    unsigned flags, action_count;
+    const char *action_key[2], *action_label[2];
+};
+#define CIUKI_NOTIFICATION_INIT { .urgency = CIUKI_URGENCY_NORMAL, .timeout_ms = -1 }
+enum { CIUKI_NOTIFY_ACTION_INVOKED = 1, CIUKI_NOTIFY_CLOSED = 2 };
+enum { CIUKI_CLOSED_EXPIRED = 1, CIUKI_CLOSED_DISMISSED = 2, CIUKI_CLOSED_BY_CALL = 3, CIUKI_CLOSED_UNDEFINED = 4 };
+struct ciuki_notify_event {
+    uint32_t id;
+    unsigned kind;
+```
+
+CIUKI_NOTIFY_ACTION_INVOKED or CIUKI_NOTIFY_CLOSED
+
+```c
+unsigned reason;
+```
+
+CLOSED: CIUKI_CLOSED_*
+
+```c
+unsigned action;
+```
+
+ACTION_INVOKED: action index, 255 for the body
+
+```c
+char key[24];
+```
+
+ACTION_INVOKED: the action key, "default" for the body
+
+```c
+};
+uint32_t ciuki_notify(struct du_window *, const struct ciuki_notification *);
+int ciuki_notify_close(struct du_window *, uint32_t id);
 int du_window_open(struct du_window *, struct du_ui *, int channel, int width, int height, const char *title);
 int du_window_open_resizable(struct du_window *, struct du_ui *, int channel, int width, int height,
                              const char *title, int min_width, int min_height);
