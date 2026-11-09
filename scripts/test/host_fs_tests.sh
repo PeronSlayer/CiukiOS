@@ -822,6 +822,13 @@ python3 -B -m unittest discover -s tests/host/security -p test_file_enforcement.
 
 }
 host_run_group file-enforcement group_file_enforcement
+group_policy_coverage() {
+# Integration img34: the policy census (every syscall/devctl selector maps to
+# one policy class and the test that covers it) was in no suite and rotted.
+python3 -B -m unittest discover -s tests/host/security -p test_policy_coverage.py
+
+}
+host_run_group policy-coverage group_policy_coverage
 group_artifacts() {
 # ---- end sec-k03 ----
 python3 - <<'PY'

@@ -90,7 +90,7 @@ class PolicyAdversarialTests(unittest.TestCase):
                                                    'owner_vfs', 'security_policy', 'security_path', 'sysvc', 'sysvc_drivers',
                                                    'sysvc_jobs')]
         sources = ['tests/host/security/system_services_test.c', 'tests/host/proc/signal_legacy.c',
-                   'tests/host/security/component_sfc_check.c', 'apps/sysrecovery/sfc.c',
+                   'tests/host/security/component_sfc_check.c', 'apps/sysrecovery/sfc.c', 'tests/host/security/update_stubs.c',
                    'tests/host/proc/media_legacy.c', 'tests/host/proc/desktop_legacy.c',
                    'src/kernel/fs/fs_port.c', 'src/kernel/fs/blkreq.c', 'src/kernel/fs/cache.c',
                    'src/kernel/fs/path.c', 'src/kernel/fs/fat.c', 'src/kernel/fs/vfs.c',
