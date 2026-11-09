@@ -35,7 +35,9 @@ enum setup_key {
     SETUP_KEY_VERSION, SETUP_KEY_ACCEPT_LICENCES, SETUP_KEY_ERASE_DISK, SETUP_KEY_DISK,
     SETUP_KEY_REINSTALL, SETUP_KEY_COMPONENTS, SETUP_KEY_USER_NAME, SETUP_KEY_COMPUTER_NAME,
     SETUP_KEY_KEYBOARD, SETUP_KEY_TIME_ZONE, SETUP_KEY_CLOCK, SETUP_KEY_NETWORK, SETUP_KEY_IPX,
-    SETUP_KEY_RESTART, SETUP_KEY_COUNT
+    SETUP_KEY_RESTART,
+    SETUP_KEY_LANGUAGE,                    /* fx-l10n: Language=en|it, the machine's UI language */
+    SETUP_KEY_COUNT
 };
 enum setup_disk_select { SETUP_DISK_UNSET, SETUP_DISK_ATA0, SETUP_DISK_MATCH, SETUP_DISK_AUTO };
 enum setup_net_mode { SETUP_NET_UNSET, SETUP_NET_DHCP, SETUP_NET_STATIC, SETUP_NET_NONE };
@@ -84,6 +86,8 @@ struct setup_answers {
     char user_name[4 * SETUP_USER_MAX + 1];
     char computer_name[SETUP_COMPUTER_MAX + 1]; /* upper case */
     char keyboard[8];                      /* layout id of the Control Panel page: "us", "it" */
+    char language[4];                      /* fx-l10n: UI language "en" (default) or "it"; the machine
+                                              default (desktop.cfg ui_language=) Setup writes */
     int16_t tz_minutes;                    /* standard offset east of UTC */
     char tz_zone[48];                      /* G1: bundled IANA zone (ciuki/tzdata.h) with its
                                               daylight-saving rule; empty = fixed tz_minutes */

@@ -239,6 +239,10 @@ class IconStoreTests(unittest.TestCase):
         # Keep the final literal fallback for renamed desktop objects and
         # quoted ternary labels such as Magnifier (on) / Magnifier.
         rows = dict(re.findall(r'item\(m,\s*(?:[^,\n]+:\s*)?"([^"]+)",\s*"([a-z-]+)"', shell))
+        # fx-l10n: fixed items carry their accelerator in the (translatable) label: item_text(m, C_("menu:x", "&Label"), "icon", ...).
+        rows.update((re.sub(r"&(&?)", r"\1", label), icon) for label, icon in
+                    re.findall(r'item_text\(m,\s*C_\("[^"]+",\s*"([^"]+)"\),\s*"([a-z-]+)"', shell))
+        rows.update(re.findall(r'item\(m,\s*(?:[^,\n]+:\s*)?_\("([^"]+)"\),\s*"([a-z-]+)"', shell))
         settings=(ROOT / "apps/desktop/settings_catalog.h").read_text()
         applets=re.findall(r'\{CP_\w+, CP_CAT_\w+, "[^"]+", "([^"]+)", "([a-z-]+)"\}',settings)
         # sec-user-04: Users and Passwords merged into User Accounts (contract 7.1; "passwords" is a launch alias).

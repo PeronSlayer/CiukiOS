@@ -9673,6 +9673,167 @@ void *ciuki_gl_get_proc_address(const char *name);
 #endif
 ```
 
+## `ciuki/intl.h`
+
+Source: `sdk/sysroot-overlay/include/ciuki/intl.h`.
+
+fx-l10n: CiukiOS message catalogs for native C programs (gettext model).
+
+Source strings stay English in the code and are marked; the compiled
+catalogs (GNU MO files) live in /System/Locale/<lang>/LC_MESSAGES/<domain>.mo.
+Lookup uses the process UI language; a missing catalog or entry returns
+the English source string. Contract and how-to: docs/design/localization.md.
+
+Usage: define the text domain of the source file, then include this
+header (in-tree programs include their directory's "l10n.h"):
+
+    #define CIUKI_TEXT_DOMAIN "desktop"
+    #include <ciuki/intl.h>
+    label = _("&Programs");                       // translated now
+    static const char *const t[] = {N_("Open")};  // marked, translated at use: _(t[i])
+    C_("menu:start", "&Help");                     // context (ambiguous word or accelerator group)
+    P_("%u file", "%u files", n);                  // plural, Italian nplurals=2, plural=(n != 1)
+
+SPDX-License-Identifier: MIT
+
+```c
+#ifndef CIUKI_INTL_H
+#define CIUKI_INTL_H
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define CIUKI_LOCALE_DIR "/System/Locale"
+```
+
+<dir>/<code>/LC_MESSAGES/<domain>.mo
+
+```c
+#define CIUKI_UI_LANGUAGE_KEY "ui_language"
+```
+
+desktop.cfg line: ui_language=it|en
+
+```c
+#define CIUKI_MACHINE_SETTINGS "/system/settings/desktop.cfg"
+enum { CIUKI_LANG_EN = 0, CIUKI_LANG_IT = 1, CIUKI_LANG_COUNT };
+```
+
+Lookups. Never NULL; the result is the translation or the source string
+(for plurals: msgid when n == 1, plural otherwise). Translations live for
+the life of the process. Thread-safe.
+
+```c
+#if defined(__GNUC__) || defined(__clang__)
+#define CIUKI_INTL_FORMAT_ARG(n) __attribute__((format_arg(n)))
+#else
+#define CIUKI_INTL_FORMAT_ARG(n)
+#endif
+```
+
+format_arg: the compiler checks a printf call's arguments against the
+English msgid; scripts/l10n.py check keeps the translations equal.
+
+```c
+const char *ciuki_dgettext(const char *domain, const char *msgid) CIUKI_INTL_FORMAT_ARG(2);
+const char *ciuki_dpgettext(const char *domain, const char *context, const char *msgid) CIUKI_INTL_FORMAT_ARG(3);
+const char *ciuki_dngettext(const char *domain, const char *msgid, const char *plural, unsigned long n)
+    CIUKI_INTL_FORMAT_ARG(2) CIUKI_INTL_FORMAT_ARG(3);
+const char *ciuki_dnpgettext(const char *domain, const char *context, const char *msgid,
+                             const char *plural, unsigned long n) CIUKI_INTL_FORMAT_ARG(3) CIUKI_INTL_FORMAT_ARG(4);
+```
+
+The UI language of this process. Resolved once, on first use:
+ciuki_intl_set_language(), else LC_ALL, else LC_MESSAGES ("C"/"POSIX" =
+English), else ui_language= in the session's desktop.cfg
+(CIUKI_PROFILE_SETTINGS, then CIUKI_SETTINGS), else in the machine
+default /system/settings/desktop.cfg, else English. LANG selects the
+regional formats only (G24), never the UI language.
+
+```c
+int ciuki_intl_language(void);
+```
+
+CIUKI_LANG_*
+
+```c
+const char *ciuki_intl_language_code(void);
+```
+
+"en", "it"
+
+```c
+const char *ciuki_intl_posix_name(void);
+```
+
+"en_US", "it_IT": the LC_MESSAGES value for children
+
+```c
+unsigned ciuki_intl_lcid(void);
+```
+
+Windows LANGID/LCID: 0x0409, 0x0410
+
+"it", "it_IT", "it_IT.UTF-8", "it-IT", "en", "en_US", "C", "POSIX";
+NULL resolves again from the environment and settings. 0 or -1.
+
+```c
+int ciuki_intl_set_language(const char *code);
+```
+
+Catalog folder; NULL restores CIUKI_LOCALE_DIR (or $CIUKI_LOCALE_DIR).
+Loaded catalogs are dropped. For tests and tools.
+
+```c
+void ciuki_intl_set_directory(const char *directory);
+```
+
+The language's code (CIUKI_LANG_*) of a "code" string, or -1.
+
+```c
+int ciuki_intl_parse_language(const char *code);
+```
+
+DOS VMs (the CiukiDOS switch): COUNTRY and OEM code page of the UI
+language: Italian 39 / 850, English 1 / 437.
+
+```c
+void ciuki_intl_dos_country(unsigned *country, unsigned *code_page);
+```
+
+Accelerators: "&File" -> "File" with *mark = 1 (1-based byte index of
+the underlined character, 0 = none); "&&" is a literal '&'. Returns the
+stripped length (out is always terminated when size > 0).
+
+```c
+size_t ciuki_intl_accel(const char *label, char *out, size_t size, unsigned *mark);
+```
+
+Marking macros. CIUKI_TEXT_DOMAIN must be defined by the source file
+(or its l10n.h) before _(), C_() or P_() expand; scripts/l10n.py checks
+that it matches config/l10n.json.
+
+```c
+#define _(msgid) ciuki_dgettext(CIUKI_TEXT_DOMAIN, (msgid))
+#define N_(msgid) msgid
+#define C_(context, msgid) ciuki_dpgettext(CIUKI_TEXT_DOMAIN, (context), (msgid))
+#define NC_(context, msgid) msgid
+#define P_(msgid, plural, n) ciuki_dngettext(CIUKI_TEXT_DOMAIN, (msgid), (plural), (unsigned long)(n))
+#define PC_(context, msgid, plural, n) ciuki_dnpgettext(CIUKI_TEXT_DOMAIN, (context), (msgid), (plural), (unsigned long)(n))
+```
+
+A string of another domain (a shared table translated by its owner).
+
+```c
+#define D_(domain, msgid) ciuki_dgettext((domain), (msgid))
+
+#ifdef __cplusplus
+}
+#endif
+#endif
+```
+
 ## `ciuki/lpt.h`
 
 Source: `sdk/sysroot-overlay/include/ciuki/lpt.h`.
@@ -12706,7 +12867,14 @@ enum setup_key {
     SETUP_KEY_VERSION, SETUP_KEY_ACCEPT_LICENCES, SETUP_KEY_ERASE_DISK, SETUP_KEY_DISK,
     SETUP_KEY_REINSTALL, SETUP_KEY_COMPONENTS, SETUP_KEY_USER_NAME, SETUP_KEY_COMPUTER_NAME,
     SETUP_KEY_KEYBOARD, SETUP_KEY_TIME_ZONE, SETUP_KEY_CLOCK, SETUP_KEY_NETWORK, SETUP_KEY_IPX,
-    SETUP_KEY_RESTART, SETUP_KEY_COUNT
+    SETUP_KEY_RESTART,
+    SETUP_KEY_LANGUAGE,
+```
+
+fx-l10n: Language=en|it, the machine's UI language
+
+```c
+SETUP_KEY_COUNT
 };
 enum setup_disk_select { SETUP_DISK_UNSET, SETUP_DISK_ATA0, SETUP_DISK_MATCH, SETUP_DISK_AUTO };
 enum setup_net_mode { SETUP_NET_UNSET, SETUP_NET_DHCP, SETUP_NET_STATIC, SETUP_NET_NONE };
@@ -12798,6 +12966,13 @@ char keyboard[8];
 ```
 
 layout id of the Control Panel page: "us", "it"
+
+```c
+char language[4];
+```
+
+fx-l10n: UI language "en" (default) or "it"; the machine
+                                              default (desktop.cfg ui_language=) Setup writes
 
 ```c
 int16_t tz_minutes;

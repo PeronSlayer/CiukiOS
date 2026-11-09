@@ -1,0 +1,18 @@
+# CiukiOS control: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS control\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/control/regional.inc
+msgid "Display language:"
+msgstr "Lingua dell'interfaccia:"
+
+#: apps/control/regional.inc
+msgid "Takes effect the next time you log on. Keyboard layout is set separately."
+msgstr "Ha effetto al prossimo accesso. Il layout di tastiera si imposta a parte."

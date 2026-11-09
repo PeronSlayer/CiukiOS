@@ -204,6 +204,7 @@ int st_turn(struct st_app *);              /* one input/tick/render/present cycl
 void st_run(struct st_app *);              /* until quit */
 void st_key(struct st_app *, unsigned code, int value);   /* synthesised keys (tests) */
 void st_goto(struct st_app *, enum st_page);
+int st_language_choose(struct st_app *, const char *code);   /* fx-l10n: "it" | "en" */
 void st_render(struct st_app *);
 const char *st_page_name(enum st_page);
 void st_log(struct st_app *, const char *fmt, ...) __attribute__((format(printf, 2, 3)));

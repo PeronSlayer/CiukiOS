@@ -481,7 +481,7 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
                       const struct ciuki_spawn_fd *mapping,uint32_t count,uint32_t flags)
 {
     spawn_hold();
-    assert(!strcmp(env[0],"LANG=en_US") && !strcmp(env[1],"TZ=UTC0") && !strncmp(env[5],"CIUKI_DISPLAY=",14) && !strcmp(env[6],"CIUKI_KEYMAP=us") && !strcmp(env[7],"USER=") && !strcmp(env[8],"CIUKI_SETTINGS=/system/settings/desktop.cfg") && !strcmp(env[9],"CIUKI_PROFILE=") && !env[10]);
+    assert(!strcmp(env[0],"LANG=en_US") && !strcmp(env[1],"TZ=UTC0") && !strncmp(env[5],"CIUKI_DISPLAY=",14) && !strcmp(env[6],"CIUKI_KEYMAP=us") && !strcmp(env[7],"USER=") && !strcmp(env[8],"CIUKI_SETTINGS=/system/settings/desktop.cfg") && !strcmp(env[9],"CIUKI_PROFILE=") && !strcmp(env[10],"LC_MESSAGES=en_US") && !env[11]);
     assert(!strcmp(env[2],"HOME=/Documents") && !strcmp(env[3],"TMPDIR=/tmp") && !strcmp(env[4],"PATH=/Programs"));
     assert(count>=1 && mapping[0].source==last_child && mapping[0].target==3 && !flags);
     if (!strcmp(path,"/Programs/files")) {
@@ -2379,8 +2379,10 @@ static void test_metadata_interaction_identity(void)
     assert(!shell_reads.job.started && !strcmp(d.programs[0].name,"new"));
     puts("PASS deferred metadata: menus, selections, edits and drags retain their displayed inventory");
 }
+int ciuki_intl_set_language(const char *);   /* fx-l10n: the expected LC_MESSAGES does not follow the host's locale */
 int main(int argc,char **argv)
 {
+    ciuki_intl_set_language("en");
     if (argc==2 && !strcmp(argv[1],"--power-capacity")) { test_power_capacity(); return 0; }
 #ifdef DESK_MAILBOX_TEST
     if (argc==3 && !strcmp(argv[1],"--mailbox-latency")) { test_mailbox_latency(argv[2]); return 0; }

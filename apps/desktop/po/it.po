@@ -1,0 +1,336 @@
+# CiukiOS desktop: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS desktop\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/desktop/shell.c
+msgctxt "menu:start"
+msgid "&Programs"
+msgstr "&Programmi"
+
+#: apps/desktop/shell.c
+msgctxt "menu:start"
+msgid "F&avorites"
+msgstr "P&referiti"
+
+#: apps/desktop/shell.c
+msgctxt "menu:start"
+msgid "&Documents"
+msgstr "&Documenti"
+
+#: apps/desktop/shell.c
+msgctxt "menu:start"
+msgid "&Settings"
+msgstr "&Impostazioni"
+
+#: apps/desktop/shell.c
+msgctxt "menu:start"
+msgid "&Find"
+msgstr "&Trova"
+
+#: apps/desktop/shell.c
+msgctxt "menu:start"
+msgid "&Help"
+msgstr "&Guida in linea"
+
+#: apps/desktop/shell.c
+msgctxt "menu:start"
+msgid "&Run..."
+msgstr "&Esegui..."
+
+#: apps/desktop/shell.c
+msgctxt "menu:start"
+msgid "About CiukiOS"
+msgstr "Informazioni su CiukiOS"
+
+#: apps/desktop/shell.c
+#, c-format
+msgctxt "menu:start"
+msgid "Log Off %.31s..."
+msgstr "Disconnetti %.31s..."
+
+#: apps/desktop/shell.c
+msgctxt "menu:start"
+msgid "Log Off..."
+msgstr "Disconnetti..."
+
+#: apps/desktop/shell.c
+msgctxt "menu:start"
+msgid "Lock"
+msgstr "Blocca computer"
+
+#: apps/desktop/shell.c
+msgctxt "menu:start"
+msgid "Sh&ut Down..."
+msgstr "&Chiudi sessione..."
+
+#: apps/desktop/shell.c
+msgctxt "menu:find"
+msgid "&Files or Folders..."
+msgstr "&File o cartelle..."
+
+#: apps/desktop/shell.c
+msgctxt "menu:find"
+msgid "&Computer..."
+msgstr "&Computer..."
+
+#: apps/desktop/shell.c
+msgctxt "menu:find"
+msgid "On the &Internet"
+msgstr "In &Internet"
+
+#: apps/desktop/shell.c
+msgctxt "menu:find"
+msgid "&People..."
+msgstr "&Persone..."
+
+#: apps/desktop/shell.c
+msgid "(Empty)"
+msgstr "(Vuoto)"
+
+#: apps/desktop/shell.c
+msgid "(No programs)"
+msgstr "(Nessun programma)"
+
+#: apps/desktop/shell.c
+msgid "System Tools"
+msgstr "Utilità di sistema"
+
+#: apps/desktop/shell.c
+msgid "Accessories"
+msgstr "Accessori"
+
+#: apps/desktop/shell.c
+msgid "Games"
+msgstr "Giochi"
+
+#: apps/desktop/shell.c
+msgid "Developer"
+msgstr "Sviluppo"
+
+#: apps/desktop/shell.c
+msgid "Communications"
+msgstr "Comunicazioni"
+
+#: apps/desktop/shell.c
+msgid "Entertainment"
+msgstr "Svago"
+
+#: apps/desktop/shell.c
+msgid "Magnifier (on)"
+msgstr "Lente di ingrandimento (attiva)"
+
+#: apps/desktop/shell.c
+msgid "Magnifier"
+msgstr "Lente di ingrandimento"
+
+#: apps/desktop/shell.c
+msgid "Classic Games"
+msgstr "Giochi classici"
+
+#: apps/desktop/shell.c
+msgctxt "menu:documents"
+msgid "&Clear Recent Documents"
+msgstr "&Cancella documenti recenti"
+
+#: apps/desktop/shell.c
+msgctxt "menu:settings"
+msgid "&Control Panel"
+msgstr "&Pannello di controllo"
+
+#: apps/desktop/shell.c
+msgctxt "menu:settings"
+msgid "Printers"
+msgstr "Stampanti"
+
+#: apps/desktop/shell.c
+msgctxt "menu:settings"
+msgid "Tas&kbar && Start Menu"
+msgstr "&Barra delle applicazioni e menu Avvio"
+
+#: apps/desktop/shell.c
+msgctxt "menu:settings"
+msgid "Folder Options"
+msgstr "Opzioni cartella"
+
+#: apps/desktop/shell.c
+msgctxt "menu:settings"
+msgid "&Task Manager"
+msgstr "&Gestione attività"
+
+#: apps/desktop/shell.c
+msgctxt "menu:help"
+msgid "&Keyboard Shortcuts"
+msgstr "&Tasti di scelta rapida"
+
+#: apps/desktop/shell.c
+msgctxt "menu:help"
+msgid "&About CiukiOS"
+msgstr "&Informazioni su CiukiOS"
+
+#: apps/desktop/shell.c
+msgctxt "menu:taskbar"
+msgid "&Cascade Windows"
+msgstr "Disponi finestre a &cascata"
+
+#: apps/desktop/shell.c
+msgctxt "menu:taskbar"
+msgid "Tile Windows &Horizontally"
+msgstr "Affianca finestre &orizzontalmente"
+
+#: apps/desktop/shell.c
+msgctxt "menu:taskbar"
+msgid "Tile Windows &Vertically"
+msgstr "Affianca finestre &verticalmente"
+
+#: apps/desktop/shell.c
+msgctxt "taskbar undo"
+msgid "&Undo Minimize All"
+msgstr "&Annulla Riduci a icona tutto"
+
+#: apps/desktop/shell.c
+msgctxt "menu:taskbar"
+msgid "&Minimize All Windows"
+msgstr "&Riduci a icona tutte le finestre"
+
+#: apps/desktop/shell.c
+msgctxt "taskbar undo"
+msgid "&Undo Cascade"
+msgstr "&Annulla Disponi a cascata"
+
+#: apps/desktop/shell.c
+msgctxt "taskbar undo"
+msgid "&Undo Tile"
+msgstr "&Annulla Affianca"
+
+#: apps/desktop/shell.c
+msgctxt "menu:taskbar"
+msgid "P&roperties"
+msgstr "&Proprietà"
+
+#: apps/desktop/shell.c
+msgctxt "menu:taskbar"
+msgid "Toolbars"
+msgstr "Barre degli strumenti"
+
+#: apps/desktop/shell.c
+msgid "Open Power Meter"
+msgstr "Apri Misuratore alimentazione"
+
+#: apps/desktop/shell.c
+msgid "Adjust Power Properties"
+msgstr "Modifica proprietà di risparmio energia"
+
+#: apps/desktop/shell.c
+msgid "Quick Launch (on)"
+msgstr "Avvio veloce (attiva)"
+
+#: apps/desktop/shell.c
+msgid "Quick Launch"
+msgstr "Avvio veloce"
+
+#: apps/desktop/shell.c
+msgid "Address (on)"
+msgstr "Indirizzo (attiva)"
+
+#: apps/desktop/shell.c
+msgid "Address"
+msgstr "Indirizzo"
+
+#: apps/desktop/shell.c
+msgid "Links (on)"
+msgstr "Collegamenti (attiva)"
+
+#: apps/desktop/shell.c
+msgid "Links"
+msgstr "Collegamenti"
+
+#: apps/desktop/shell.c
+msgid "Desktop (on)"
+msgstr "Desktop (attiva)"
+
+#: apps/desktop/shell.c
+msgctxt "toolbar"
+msgid "Desktop"
+msgstr "Desktop"
+
+#: apps/desktop/shell.c
+msgid "New Toolbar..."
+msgstr "Nuova barra degli strumenti..."
+
+#: apps/desktop/shell.c
+msgctxt "toolbar"
+msgid "Close"
+msgstr "Chiudi"
+
+#: apps/desktop/shell.c
+msgid "Open Folder"
+msgstr "Apri cartella"
+
+#: apps/desktop/shell.c
+msgid "No audio device"
+msgstr "Nessun dispositivo audio"
+
+#: apps/desktop/shell.c
+msgid "Checking audio device..."
+msgstr "Verifica del dispositivo audio..."
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "Volume: %d%% (muted)"
+msgstr "Volume: %d%% (disattivato)"
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "Volume: %d%%"
+msgstr "Volume: %d%%"
+
+#: apps/desktop/shell.c
+msgid "Removable media"
+msgstr "Supporto rimovibile"
+
+#: apps/desktop/shell.c
+msgid "Notifications"
+msgstr "Notifiche"
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "System Resources: %u%%\nUser Resources: %u%%\nGDI Resources: %u%%"
+msgstr "Risorse di sistema: %u%%\nRisorse utente: %u%%\nRisorse GDI: %u%%"
+
+#: apps/desktop/shell.c
+msgid "No network adapter"
+msgstr "Nessuna scheda di rete"
+
+#: apps/desktop/shell.c
+msgid "Network: disabled"
+msgstr "Rete: disattivata"
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "Network: connected (%u.%u.%u.%u)"
+msgstr "Rete: connessa (%u.%u.%u.%u)"
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "Network: cable connected (%s %s)"
+msgstr "Rete: cavo collegato (%s %s)"
+
+#: apps/desktop/shell.c
+msgid "Network: no cable"
+msgstr "Rete: cavo scollegato"
+
+#: apps/desktop/shell.c
+msgid "Network: link unknown"
+msgstr "Rete: stato della connessione sconosciuto"
+
+#: apps/desktop/shell.c
+msgctxt "taskbar"
+msgid "Start"
+msgstr "Avvio"

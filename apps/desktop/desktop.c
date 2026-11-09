@@ -40,6 +40,7 @@
 #include "../sysrecovery/recovery.h"   /* sec-user-06: rc_backup for the self-test */
 #include "selftest_frames.h"            /* fx-selftest2: the display figures of the self-test */
 #endif
+#include "l10n.h"                       /* fx-l10n: the session UI language for children */
 #include <ciuki/runtime.h>
 #include <ciuki/channel.h>
 #include "clipboard.h"
@@ -401,7 +402,8 @@ static int spawn_demo(struct desktop *d, const char *kind, int gate)
     snprintf(fault,sizeof(fault),"--fault=%s",kind);
     char *argv[] = {"demo","--channel-fd=3",fault,gate ? "--test=crash-isolation" : NULL,NULL};
     char language[20]; snprintf(language,sizeof(language),"LANG=%s",reg_locale(&d->sh.cfg.regional));
-    char *env[] = {language,d->tz_env[0] ? d->tz_env : "TZ=UTC0",NULL};
+    char messages[24]; snprintf(messages,sizeof(messages),"LC_MESSAGES=%s",ciuki_intl_posix_name());
+    char *env[] = {language,d->tz_env[0] ? d->tz_env : "TZ=UTC0",messages,NULL};
     struct ciuki_spawn_fd mapping = {pair[1],3};
     int i = -1;
     ciuki_pid_t pid = -1;
@@ -491,7 +493,7 @@ struct launch_job {
     struct desk_program program;
     char *cwd;
     char *argv[LAUNCH_ARGV], *env[16]; /* sec-user-05: +USERPROFILE/TEMP/TMP */
-    char strings[LAUNCH_STRINGS], display[40], keymap[24], tz[8 + CIUKI_TIME_RULE_MAX], language[20];
+    char strings[LAUNCH_STRINGS], display[40], keymap[24], tz[8 + CIUKI_TIME_RULE_MAX], language[20], messages[24];
     struct ciuki_spawn_fd mapping[2];
     uint32_t mappings;
     int (*mark)(uint32_t, ciuki_pid_t, uint64_t);
@@ -721,6 +723,9 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
     snprintf(job->keymap,sizeof(job->keymap),"CIUKI_KEYMAP=%s",cfg_keyboard_names[(unsigned)d->sh.cfg.keyboard<CFG_KEYS_COUNT ? d->sh.cfg.keyboard : CFG_KEYS_US]);
     snprintf(job->tz,sizeof(job->tz),"%s",d->tz_env[0] ? d->tz_env : "TZ=UTC0");
     snprintf(job->language,sizeof(job->language),"LANG=%s",reg_locale(&d->sh.cfg.regional));
+    /* fx-l10n: LANG carries the regional formats (G24); LC_MESSAGES the
+     * session's UI language, so a child never takes its messages from LANG. */
+    snprintf(job->messages,sizeof(job->messages),"LC_MESSAGES=%s",ciuki_intl_posix_name());
     char home[160], user[64], settings[160], profile[160];
     snprintf(home,sizeof(home),"HOME=%s",d->sh.profile.documents[0] ? d->sh.profile.documents : "/Documents");
     snprintf(user,sizeof(user),"USER=%s",d->sh.profile.name);
@@ -735,7 +740,7 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
     snprintf(userprofile,sizeof(userprofile),"USERPROFILE=%s",root ? root : "");
     snprintf(temp_var,sizeof(temp_var),"TEMP=%s",temporary);
     snprintf(tmp_var,sizeof(tmp_var),"TMP=%s",temporary);
-    const char *env[]={job->language,job->tz,home,temp,"PATH=/Programs",job->display,job->keymap,user,settings,profile,
+    const char *env[]={job->language,job->tz,home,temp,"PATH=/Programs",job->display,job->keymap,user,settings,profile,job->messages,
                        root ? userprofile : NULL,temp_var,tmp_var,NULL};
     for (unsigned k=0;env[k];k++) if (launch_strings(job,&used,env[k],&job->env[k])) return E2BIG;
     job->mappings=tasks && d->authority_fd>=0 ? 2 : 1;

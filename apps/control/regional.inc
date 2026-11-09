@@ -1,6 +1,7 @@
 /* G24: private snapshot, merged into the current settings only on Apply/OK.
  * SPDX-License-Identifier: MIT */
-enum { C_REG_TABS=1800, C_REG_PRESET, C_REG_APPLY, C_REG_OK, C_REG_CANCEL,
+#include "l10n.h"   /* fx-l10n: Display language (the control text domain) */
+enum { C_REG_TABS=1800, C_REG_PRESET, C_REG_APPLY, C_REG_OK, C_REG_CANCEL, C_REG_LANGUAGE,
        C_REG_FIELD=1820, C_REG_LABEL=1840, C_REG_NOTE=1860 };
 static const char *const regional_labels[REG_FIELDS]={
     "Decimal symbol:","Digit grouping symbol:","Decimal digits (0-9):","Negative order (0-4):",
@@ -36,7 +37,15 @@ static void regional_build(struct cp_app *a)
         w=add(a,DU_LISTVIEW,C_REG_PRESET,24,80,500,76,"");
         w->items=a->regional_presets; w->count=2; w->active=(unsigned)a->regional_edit.italian;
         w->column_count=1; w->columns[0]=(struct du_column){"Region",470,0}; w->view=DU_DETAILS;
-        add(a,DU_LABEL,C_REG_NOTE+1,24,180,500,18,"UI language: English. Keyboard layout is set separately.");
+        /* fx-l10n: Windows XP "Language used in menus and dialogs": the
+         * user's UI language, applied at the next logon. Each language is
+         * named in its own language, as Windows lists them. */
+        add(a,DU_LABEL,C_REG_NOTE+1,24,170,254,18,_("Display language:"));
+        a->regional_languages[CIUKI_LANG_EN].text[0]="English";
+        a->regional_languages[CIUKI_LANG_IT].text[0]="Italiano";
+        w=add(a,DU_COMBO,C_REG_LANGUAGE,292,166,220,24,"");
+        w->items=a->regional_languages; w->count=CIUKI_LANG_COUNT; w->value=a->regional_language;
+        add(a,DU_LABEL,C_REG_NOTE+2,24,196,500,18,_("Takes effect the next time you log on. Keyboard layout is set separately."));
         add(a,DU_LABEL,C_REG_LABEL+REG_MEASURE,24,222,254,18,regional_labels[REG_MEASURE]);
         add(a,DU_EDIT,C_REG_FIELD+REG_MEASURE,292,218,220,22,a->regional_edit.value[REG_MEASURE]);
     } else {
@@ -66,12 +75,19 @@ static void regional_save(struct cp_app *a,int accept)
     static struct ciuki_settings current; static char out[CFG_TEXT_MAX];
     if (load(a,&current)) return;
     current.regional=a->regional_edit;
+    /* fx-l10n: write ui_language only when the user changed it, so the
+     * machine default (Setup) keeps applying to everyone who never chose. */
+    if(a->regional_language!=a->regional_language_saved &&
+       cim_cfg_store(current.extra,sizeof(current.extra),a->regional_language==CIUKI_LANG_IT ? "it" : "en")) {
+        text(a,C_STATUS,"Regional settings could not be saved."); return;
+    }
     size_t n=cfg_format(&current,out,sizeof(out));
     if(!n || !a->host.save || a->host.save(a->host.ctx,out,n)) { text(a,C_STATUS,"Regional settings could not be saved."); return; }
     a->cfg_loaded=1;
     a->regional_accept=accept;
     a->regional_saving=a->host.save_async;
     if(a->host.apply) a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0);
+    a->regional_language_saved=a->regional_language;
     if(!a->regional_saving) { a->cfg.regional=a->regional_edit; a->regional_accept=0; if(accept) a->quit=1; }
     text(a,C_STATUS,a->regional_saving?"Saving regional settings...":"Regional settings saved.");
 }
@@ -84,6 +100,9 @@ static int regional_event(struct cp_app *a,const struct du_event *e)
     if(e->type==DU_EV_ACTIVATE && (e->id==C_REG_APPLY||e->id==C_REG_OK)) { regional_save(a,e->id==C_REG_OK); return 1; }
     if(e->type==DU_EV_SELECT && e->id==C_REG_TABS && e->index>=0 && e->index<5) {
         if(regional_pull(a)) { a->regional_tab=(unsigned)e->index; build(a); } return 1;
+    }
+    if(e->type==DU_EV_SELECT && e->id==C_REG_LANGUAGE && e->index>=0 && e->index<CIUKI_LANG_COUNT) {
+        a->regional_language=e->index; return 1;
     }
     if(e->type==DU_EV_SELECT && e->id==C_REG_PRESET && e->index>=0 && e->index<2) {
         reg_defaults(&a->regional_edit,e->index); build(a); return 1;

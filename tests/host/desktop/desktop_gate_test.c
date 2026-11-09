@@ -227,7 +227,7 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],co
     }
     assert(!strcmp(path,"/Programs/demo") && !strcmp(argv[0],"demo") && !strcmp(argv[1],"--channel-fd=3") &&
         (normal_spawn ? !argv[3] : !strcmp(argv[3],"--test=crash-isolation")) && !argv[4]);
-    assert(env && !strcmp(env[0],"LANG=en_US") && !strcmp(env[1],"TZ=UTC0") && !env[2] &&
+    assert(env && !strcmp(env[0],"LANG=en_US") && !strcmp(env[1],"TZ=UTC0") && !strcmp(env[2],"LC_MESSAGES=en_US") && !env[3] &&
         mapping && count==1 && mapping->target==3 && flags==CIUKI_SPAWN_NEW_GROUP);
     if (spawn_error) assert(!desktop_spawn_host_fcntl(mapping->source,F_SETFD,FD_CLOEXEC));
     int pid=desktop_spawn_host_spawn(path,argv,env,mapping,count,flags);
@@ -758,8 +758,10 @@ static void shell_stage_stamp_test(void)
     memset(&desktop_watchdog,0,sizeof(desktop_watchdog));
     puts("PASS fx-accellost watchdog: a turn after a 1 s idle sleep is no shell stall; a 600 ms block names its call");
 }
+int ciuki_intl_set_language(const char *);   /* fx-l10n: the expected LC_MESSAGES does not follow the host's locale */
 int main(int argc,char **argv)
 {
+    ciuki_intl_set_language("en");
     gate_main_thread=pthread_self();
     if (argc==2 && !strcmp(argv[1],"--startup-timestamps")) {
         assert(!setenv("CIUKI_DESK_DIAG","1",1)); /* same 240-byte gate as native */

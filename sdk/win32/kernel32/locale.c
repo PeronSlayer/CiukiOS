@@ -14,8 +14,9 @@ DWORD W32API GetUserDefaultLCID(void) {
 DWORD W32API GetSystemDefaultLCID(void) { return GetUserDefaultLCID(); }
 uint16_t W32API GetUserDefaultLangID(void) { return (uint16_t)GetUserDefaultLCID(); }
 uint16_t W32API GetSystemDefaultLangID(void) { return GetUserDefaultLangID(); }
-uint16_t W32API GetUserDefaultUILanguage(void) { return US; }
-uint16_t W32API GetSystemDefaultUILanguage(void) { return US; }
+/* fx-l10n: the UI language, not the formats (regional_io.h k32_ui_language). */
+uint16_t W32API GetUserDefaultUILanguage(void) { return k32_ui_language(0) ? IT : US; }
+uint16_t W32API GetSystemDefaultUILanguage(void) { return k32_ui_language(1) ? IT : US; }
 DWORD W32API GetThreadLocale(void) { return GetUserDefaultLCID(); }
 /* LOCALE_SYSTEM_DEFAULT, LOCALE_USER_DEFAULT and LOCALE_NEUTRAL become the
  * defaults; a neutral sublanguage becomes SUBLANG_DEFAULT. */

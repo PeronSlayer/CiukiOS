@@ -9,6 +9,7 @@
  * confirmation, F10 invokes the page primary action (directive item 1). setup_txn_execute is called only by st_install,
  * which only the "Ready to install" page reaches. */
 #include "setup.h"
+#include "l10n.h"                  /* fx-l10n: the setup text domain and the UI language switch */
 #include "../hwreport/textframe.h"
 #include "../accounts/adapter.h"   /* sec-user-02: struct acct_io of the repair target */
 #include "../libdeskui/power_refusal.h"   /* fx-hlautorun */
@@ -194,6 +195,9 @@ int st_init(struct st_app *a, struct du_ui *u, const struct st_host *h)
     st_hw_evaluate(a);
     int licences = st_licences_load(a);
     int answers = st_answers_load(a);
+    /* fx-l10n: Setup speaks the answer file's Language (English otherwise)
+     * until the language page changes it (st_language_choose). */
+    ciuki_intl_set_language(!strcmp(a->answers.language, "it") ? "it" : "en");
     for (unsigned i = 0; i < st_keyboard_count; i++) if (!strcmp(st_keyboards[i].id, a->answers.keyboard)) a->kbd = (int)i;
     /* G1: a TimeZone answer wins; otherwise an Italian keyboard selects
      * Europe/Rome (Windows takes the default zone from the locale). */
@@ -243,6 +247,27 @@ void st_free(struct st_app *a)
     if (a->text_ready) du_ta_free(&a->text);
     free(a->file); a->file = NULL; a->text_ready = 0;
     free(a->link_text); a->link_text = NULL; a->link_length = 0;
+}
+
+/* fx-l10n: the language page's choice ("it" or "en"): Setup's own UI
+ * switches at once, the answer becomes the installed machine default
+ * (configuration.c: desktop.cfg ui_language= and the regional formats),
+ * and, like Windows' locale defaults, Italian preselects the Italian
+ * keyboard and, while the user has not picked a zone, Europe/Rome. */
+int st_language_choose(struct st_app *a, const char *code)
+{
+    if (!code || (strcmp(code, "it") && strcmp(code, "en"))) return -1;
+    snprintf(a->answers.language, sizeof(a->answers.language), "%s", code);
+    a->answers.present |= 1u << SETUP_KEY_LANGUAGE;
+    ciuki_intl_set_language(code);
+    if (!strcmp(code, "it") && !(a->answers.present & (1u << SETUP_KEY_KEYBOARD)))
+        for (unsigned i = 0; i < st_keyboard_count; i++) if (!strcmp(st_keyboards[i].id, "it")) a->kbd = (int)i;
+    if (!strcmp(code, "it") && !a->tz_chosen) {
+        int zone = st_zone_find(CIUKI_TZ_DEFAULT_ITALY);
+        if (zone >= 0) a->tz = zone;
+    }
+    st_record(a, "[setup] language=%s", code);
+    return 0;
 }
 
 void st_goto(struct st_app *a, enum st_page p)
