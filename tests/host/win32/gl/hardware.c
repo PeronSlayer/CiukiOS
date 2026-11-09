@@ -34,7 +34,7 @@ static int query(unsigned dc, const struct gl_hw_format *f, struct gl_hw_caps *o
   (void)dc;
   if (query_error) { *out=(struct gl_hw_caps){.query_error=query_error}; return 0; }
   if (!enabled || f->width > 1024 || f->height > 1024) return 0;
-  *out = (struct gl_hw_caps){GL_HW_VERSION, generation, 1024, max_vertices, 2, budget, 4*f->width*f->height, 0};
+  *out = (struct gl_hw_caps){GL_HW_VERSION, generation, 1024, max_vertices, 2, budget, 4*f->width*f->height, 0, 1};
   return 1;
 }
 static int open_model(unsigned dc, const struct gl_hw_format *f, unsigned *id) {
