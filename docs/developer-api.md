@@ -3234,6 +3234,15 @@ shutdown progress bits; UNCERTAIN forbids resuming the session.
 #define CIUKI_POWER_REBOOT 1u
 #define CIUKI_POWER_OFF 2u
 #define CIUKI_POWER_QUERY 3u
+```
+
+fx-reboot-busy: LOGON carries a logged-off session's REBOOT/OFF with that
+session's id in B bits 16-31 (the kernel checks its user's shutdown
+right); 0 there for every other caller and action.
+
+```c
+#define CIUKI_POWER_SESSION_SHIFT 16u
+#define CIUKI_POWER_ACTION_MASK 0xffffu
 #define CIUKI_POWER_CAN_REBOOT 1u
 #define CIUKI_POWER_CAN_OFF 2u
 ```
