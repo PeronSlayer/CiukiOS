@@ -526,6 +526,32 @@ config_read:
     jne .next_option
     cmp byte [bx], 0
     jne .option
+    ; fx-ota netlog: netlog=<value>, 1..21 printable characters, stays in
+    ; the copied options like Linux's netconsole=; the kernel validates the
+    ; value (an invalid one leaves netlog off and is logged).
+    mov di, netlog_prefix
+    call token_match
+    jc .mode
+    mov di, ax
+    xor cx, cx
+.netlog_char:
+    call .boundary
+    jnc .netlog_end
+    mov al, [di]
+    cmp al, '!'
+    jb .invalid
+    cmp al, '~'
+    ja .invalid
+    inc di
+    inc cx
+    cmp cx, 21
+    ja .invalid
+    jmp .netlog_char
+.netlog_end:
+    test cx, cx
+    jz .invalid
+    jmp .next
+.mode:
     mov di, mode_prefix
     mov cx, 4
     call token_hex
@@ -600,6 +626,7 @@ menu_option db 'menu=1',0
 autoscan0_token db 'autoscan=0',0
 autoscan2_token db 'autoscan=2',0,0
 mode_prefix db 'mode=0x',0
+netlog_prefix db 'netlog=',0
 preferred_mode dw 0xffff
 cfg_seen db 0
 cfg_next dw 0

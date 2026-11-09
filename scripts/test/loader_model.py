@@ -277,6 +277,8 @@ def boot_options(options, safe=False, serial=True):
             pass  # Preserved boot-info options; consumed by the kernel.
         elif token in ('menu=1','autoscan=0','autoscan=2'):
             pass  # G14: Startup menu and AutoScan; also left for the kernel.
+        elif re.fullmatch(r'netlog=[!-~]{1,21}',token):
+            pass  # fx-ota netlog collector (netconsole=-like); the kernel validates it.
         elif re.fullmatch(r'mode=0x[0-9a-fA-F]{4}',token) and int(token[7:],16)<=0x3fff:
             mode=int(token[7:],16)
         else:raise ValueError('SELECT_ERROR: malformed BOOT.CFG token')

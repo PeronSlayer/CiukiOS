@@ -3,7 +3,9 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/bootlog.h>
 #include <ciuki/blackbox.h>
+#include <ciuki/netlog.h>
 #pragma weak blackbox_replay
+#pragma weak netlog_capture
 #include "../fs/vfs.h"
 #ifndef FS_HOST
 #include <ciuki/cpustat.h>
@@ -326,6 +328,9 @@ static void admit_bytes(const char *s, unsigned take, bool periodic, bool verbos
 static void capture(const char *s, size_t n, bool periodic, bool verbose)
 {
     if (!s) return;
+    /* fx-ota netlog: the LAN copy takes every record, independent of this
+     * sink's budget, storage state or shutdown (its own bounded queue). */
+    if (netlog_capture) netlog_capture(s, n, periodic, verbose);
     /* Formatted output is <=255 bytes and is admitted/evicted as a whole.
      * Bulk callers use bounded slices; producers never perform disk I/O.
      * Each slice holds the RAM lock for one memcpy of <=256 bytes. */

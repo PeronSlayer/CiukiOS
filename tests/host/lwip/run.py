@@ -18,7 +18,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 parser = argparse.ArgumentParser()
 parser.add_argument('--netctl', action='store_true', help='focused syscall 90 configuration checks')
 parser.add_argument('--kernel', action='store_true')
-parser.add_argument('--case', choices=('f6-24', 'f6-25', 'fx-beta-winsock', 'q3logoff', 'fx-dialup-ppp'), help='run only the selected focused regression')
+parser.add_argument('--case', choices=('f6-24', 'f6-25', 'fx-beta-winsock', 'q3logoff', 'fx-dialup-ppp', 'fx-ota-netlog'), help='run only the selected focused regression')
 args = parser.parse_args()
 if args.kernel and args.case: parser.error('--case is a host runtime selection')
 flags = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['CFLAGS'] if args.kernel else [
@@ -29,7 +29,9 @@ includes = recipe['includes'](source) + ['-I', str(ROOT / 'src/kernel/include')]
 if args.kernel:
     includes += ['-I', str(PORT / 'libc')]
 files = [source / 'src' / n for n in recipe['SOURCES']] + [PORT / n for n in (
-    'sys_arch.c', 'stack.c', 'sockets.c', 'syscalls.c', 'control.c', 'ppp_port.c', 'ppp_libc.c')]
+    'sys_arch.c', 'stack.c', 'sockets.c', 'syscalls.c', 'control.c', 'ppp_port.c', 'ppp_libc.c', 'netlog_udp.c')]
+# fx-ota netlog: the core queue/format (kernel BSS, not the network budget).
+files += [ROOT / 'src/kernel/core/netlog.c']
 if not args.kernel:
     files += [ROOT / 'tests/host/lwip/ipx_port_fixture.c']
     files += [ROOT / 'tests/host/lwip/winsock_facade.c']
@@ -54,6 +56,7 @@ objects = []
 for index, path in enumerate(files):
     obj = OUT / (('target-' if args.kernel else 'host-') + str(index) + '.o')
     model = ['-DW32_HOST_MODEL'] if path == ROOT / 'sdk/win32/kernel32/core.c' else []
+    if path == ROOT / 'src/kernel/core/netlog.c' and not args.kernel: model = ['-DNETLOG_HOST']
     result = subprocess.run(['clang', *flags, *model, *includes, *(['-Xclang', '-fdump-record-layouts'] if args.kernel else []),
         '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)], capture_output=args.kernel, text=True)
     if result.returncode:
@@ -79,7 +82,7 @@ if args.kernel:
               'dns_request', 'ethernet_port', 'task')
     measured = {n: sizes[n] for n in wanted if n in sizes}
     network_objects = [o for p, o in zip(files, objects) if p.parent == PORT or p.is_relative_to(source) or
-        p.parent == ROOT / 'src/kernel/net' or p.name.startswith('net')]
+        p.parent == ROOT / 'src/kernel/net' or (p.name.startswith('net') and p.parent != ROOT / 'src/kernel/core')]
     subprocess.run(['ld.lld', '-r', *map(str, network_objects),
         '-Map=' + str(OUT / 'network.map'), '-o', str(OUT / 'network.o')], check=True)
     runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['audit'](OUT / 'network.o')
@@ -124,3 +127,6 @@ else:
         str(ROOT / 'tests/host/lwip/channel_fixture.c'),
         *map(str, objects), '-Wl,--gc-sections', '-o', str(binary)], check=True)
     subprocess.run([str(binary), *(['--netctl'] if args.netctl else []), *(['--'+args.case] if args.case else [])], check=True, timeout=90)
+    if not args.case and not args.netctl:
+        # fx-ota netlog runs on a fresh stack (its own process).
+        subprocess.run([str(binary), '--fx-ota-netlog'], check=True, timeout=90)

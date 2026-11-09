@@ -171,6 +171,7 @@ static void tcp_reply(const unsigned char *request,uint32_t sequence,uint32_t ac
     check=inet_chksum_pseudo(p,6,(u16_t)(h+bytes),&src,&dst);memcpy(tcp+16,&check,2);pbuf_free(p);
     net_stack_input(0,f,34+h+bytes);
 }
+static int netlog_frame(const unsigned char *,unsigned);
 int net_stack_transmit(unsigned index,const void *data,unsigned bytes)
 {
     if(index==1)return 0;
@@ -207,6 +208,7 @@ int net_stack_transmit(unsigned index,const void *data,unsigned bytes)
     if (get16(f+12)!=0x800 || bytes<42 || f[23]!=17) return 0;
     CHECK(inet_chksum(f+14,20)==0);
     unsigned port=get16(f+36), length=get16(f+38); if (length<8 || length>bytes-34) return 0;
+    if (port==5514) return netlog_frame(f,bytes);
     const unsigned char *body=f+42; unsigned size=length-8;
     if (port==67 && size>=240) {
         unsigned type=dhcp_type(body,size); if(type==4)dhcp_declines++;if (type!=1 && type!=3) return 0;
@@ -685,6 +687,7 @@ static void cycles(void)
 #include "winsock_suite.inc"
 #include "poll_concurrency.inc"
 #include "ppp.inc"
+#include "netlog.inc"
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
@@ -703,6 +706,9 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"--f6-24")){
         CHECK(!net_stack_attach(0,client_mac,true));check_address(PP_HTONL(0xc0000264));
         f624_tcp_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
+    }
+    if(argc==2 && !strcmp(argv[1],"--fx-ota-netlog")) {
+        netlog_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
     }
     if(argc==2 && !strcmp(argv[1],"--f6-25")) {
         ipx_socket_tests();CHECK(!live_pins);cu_host_shutdown();return 0;

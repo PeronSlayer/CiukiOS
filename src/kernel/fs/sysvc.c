@@ -28,6 +28,11 @@
 #endif
 /* Weak: standalone filesystem harnesses link no session table. */
 extern int security_session_profile(uint32_t, struct ciuki_security_profile *) __attribute__((weak));
+/* fx-ota netlog: what reaches a SYSTEM log (C:\SYSTEM\LOGS) is also
+ * streamed to the LAN collector when enabled; per-user logs never are. */
+extern void netlog_system_log(const char *, const void *, size_t) __attribute__((weak));
+static void stream_system_log(const char *name, const void *data, size_t bytes)
+{ if (netlog_system_log) netlog_system_log(name, data, bytes); }
 
 static struct vfs *attached;
 static unsigned attached_drive = 2;
@@ -420,6 +425,7 @@ int sysvc_log_write(struct security_subject *s, unsigned scope, const char *name
     int e = scope_table(s, scope, w);
     if (!e) e = write_log(w, name, replace, limit, data, bytes, total);
     work_free(w);
+    if (!e && scope == CIUKI_SYSTEM_LOG_MACHINE) stream_system_log(name, data, bytes);
     return e;
 }
 /* sec-sysvc2: SYSTEM's own append to C:\SYSTEM\LOGS, for the kernel's SYSTEM
@@ -438,5 +444,6 @@ int sysvc_log_system_append(const char *name, const void *data, size_t bytes, ui
     if (!e) { w->table = true; w->f.existing = 0; w->f.as_caller = false; e = sysvc_path(w->f.path, drive, SYSVC_LOGS, 0, 0); }
     if (!e) e = write_log(w, name, false, limit, data, bytes, total);
     work_free(w);
+    if (!e) stream_system_log(name, data, bytes);
     return e;
 }

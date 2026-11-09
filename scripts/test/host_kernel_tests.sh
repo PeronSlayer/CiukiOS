@@ -152,6 +152,13 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/tests/host/blackbox_test.c" -o "$out/blackbox_test"
 "$out/blackbox_test"
 "$out/bootlog_test"
+# fx-ota netlog: queue, settings, RFC 5424/5426 format, frames, panic path,
+# and the development-PC receiver (its real-stack case: tests/host/lwip/run.py).
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -DNETLOG_HOST -D_POSIX_C_SOURCE=200809L -D_ISOC11_SOURCE -pthread -I "$root/src/kernel/include" \
+    "$root/tests/host/netlog_test.c" "$root/src/kernel/core/netlog.c" -o "$out/netlog_test"
+"$out/netlog_test"
+python3 -B "$root/tests/host/test_netlog_recv.py"
 # fx-t31-ui: the motion-time hardware pointer's tracker core.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/tests/host/pointer_track_core_test.c" -o "$out/pointer_track_core_test"
