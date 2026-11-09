@@ -829,6 +829,14 @@ python3 -B -m unittest discover -s tests/host/security -p test_policy_coverage.p
 
 }
 host_run_group policy-coverage group_policy_coverage
+group_runtime_protocol() {
+# fx-netnbhd: sec-runtime1 production clients, CSC1 fragmentation and service
+# handlers. It was in no suite, so it stopped linking unnoticed when
+# fx-deskstall (9129d422b) made win32_native.c call desk_restart_*.
+python3 -B -m unittest discover -s tests/host/security -p test_runtime_protocol.py
+
+}
+host_run_group runtime-protocol group_runtime_protocol
 group_artifacts() {
 # ---- end sec-k03 ----
 python3 - <<'PY'

@@ -13,7 +13,9 @@
 #define NS_PACKET 16384
 #define NS_PATH 512
 #define NS_CONFIG "/system/settings/sharing.cfg"
+#ifndef NS_CACHE
 #define NS_CACHE "/system/settings/browse.cache"
+#endif
 enum { NS_READ, NS_FULL, NS_PASSWORD };
 enum { NS_DISK, NS_PRINTER };
 enum { NS_META_CREATED=1,NS_META_ACCESSED=2,NS_META_MODIFIED=4,NS_META_ATTRIBUTES=8 };

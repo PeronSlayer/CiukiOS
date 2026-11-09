@@ -2,6 +2,7 @@
  * PWL-like per-user list, protected by the existing profile ownership store.
  * Only one-way LM hashes are retained, as required by share-level SMB1. */
 #include "share.h"
+#include "browse_view.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -59,13 +60,9 @@ int ns_secrets(const struct ns_config *in,struct ns_config *out,int write_record
     if (error) { errno=error;return -1; }return 0;
 }
 
+/* fx-netnbhd: one location rule for the daemon and every reader. */
 const char *ns_cache_path(void)
-{
-    static char path[NS_PATH];const char *profile=getenv("USERPROFILE");
-    if (!profile || strncmp(profile,"/Windows/Profiles/",18) || !profile[18] || strchr(profile+18,'/') || strstr(profile,"..") ||
-        snprintf(path,sizeof(path),"%s/Settings/browse.cache",profile)>=(int)sizeof(path)) return NS_CACHE;
-    return path;
-}
+{ static char path[NS_PATH];return ns_view_path(getenv("USERPROFILE"),path); }
 
 int ns_durable(const char *path)
 {
