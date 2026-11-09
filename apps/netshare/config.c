@@ -54,12 +54,47 @@ static int load_record(const char *path,struct ns_config *c,int *legacy)
     if (!old && ns_secrets(tmp,tmp,0)) { int e=errno;ns_wipe(tmp,sizeof(*tmp));free(tmp);errno=e;return -1; }
     *c=*tmp;ns_wipe(tmp,sizeof(*tmp));free(tmp);if (legacy) *legacy=old;return 0;
 }
+/* fx-netnbhd: the daemon reloads sharing.cfg every 2 s and the Sharing
+ * window on every refresh. A v1 record whose migration fails (a standard
+ * user cannot take the machine lock, the password list is not writable, a
+ * busy writer) is retried only when the file changes (path, device, inode,
+ * size, modification and change times) or after a doubling backoff from
+ * NS_MIGRATE_RETRY_MS up to NS_MIGRATE_RETRY_MAX_MS, and logged once per
+ * file version. Until then the record is refused as before. */
+#ifndef NS_MIGRATE_RETRY_MS
+#define NS_MIGRATE_RETRY_MS 30000u
+#endif
+#define NS_MIGRATE_RETRY_MAX_MS 1800000u
+struct ns_migration { char path[NS_PATH];dev_t dev;ino_t ino;off_t size;time_t mtime,ctime;uint64_t retry,backoff;int error,valid; };
+static struct ns_migration migration;
+static uint64_t migration_now(void)
+{ struct timespec t={0};clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000+(unsigned long)t.tv_nsec/1000000; }
+static int migration_same(const char *path,const struct stat *st)
+{
+    return migration.valid && !strcmp(migration.path,path) && migration.dev==st->st_dev && migration.ino==st->st_ino &&
+           migration.size==st->st_size && migration.mtime==st->st_mtime && migration.ctime==st->st_ctime;
+}
 int ns_load(const char *path,struct ns_config *c)
 {
     int legacy=0;if (load_record(path,c,&legacy)) return -1;
+    if (!legacy) return 0;
     /* The pre-integration v1 record is moved into the user's password list
      * before enabling sharing. A denied migration never serves its hashes. */
-    if (legacy && ns_save(path,c)) { ns_wipe(c,sizeof(*c));ns_defaults(c);return -1; }return 0;
+    struct stat st;int known=!stat(path,&st) && strlen(path)<sizeof(migration.path);
+    uint64_t now=migration_now();
+    if (known && migration_same(path,&st) && now<migration.retry) { ns_wipe(c,sizeof(*c));ns_defaults(c);errno=migration.error;return -1; }
+    if (!ns_save(path,c)) { migration.valid=0;return 0; }
+    int error=errno;ns_wipe(c,sizeof(*c));ns_defaults(c);
+    if (known) {
+        int same=migration_same(path,&st);
+        if (!same) {
+            fprintf(stderr,"[netshare] %s: v1 sharing settings not migrated (errno=%d); retried when the file changes or after a backoff\n",path,error);
+            migration.backoff=NS_MIGRATE_RETRY_MS;
+        } else if (migration.backoff<NS_MIGRATE_RETRY_MAX_MS) migration.backoff=migration.backoff*2>NS_MIGRATE_RETRY_MAX_MS ? NS_MIGRATE_RETRY_MAX_MS : migration.backoff*2;
+        strcpy(migration.path,path);migration.dev=st.st_dev;migration.ino=st.st_ino;migration.size=st.st_size;
+        migration.mtime=st.st_mtime;migration.ctime=st.st_ctime;migration.retry=now+migration.backoff;migration.error=error;migration.valid=1;
+    }
+    errno=error;return -1;
 }
 /* PID plus creation tick distinguishes a dead writer from PID reuse. */
 #if defined(__CIUKIOS__) && !defined(__linux__)

@@ -113,13 +113,25 @@ static void packet_tests(void)
     packet[61]=5;assert(!fn_nb_answer(packet,sizeof(packet),0x7432,"peer",ip));
     assert(fn_match("p*?r","PEER") && !fn_match("p*?x","PEER") && fn_match("*","PEER"));
 }
+/* fx-netnbhd: the daemon's published view (apps/netshare/browse_view.h):
+ * held entries are shown until the daemon republishes without them. */
+static void cache_write(const struct ns_browser *b)
+{ FILE *f=fopen(cache_path,"wb");assert(f && fwrite(b,1,sizeof(*b),f)==sizeof(*b) && !fclose(f)); }
 static void cache_tests(void)
 {
-    unsigned char bytes[FN_LIMIT*80];memset(bytes,0,sizeof(bytes));strcpy((char *)bytes,"BROWSED");strcpy((char *)bytes+16,"Workgroup announcement");bytes[60]=10;bytes[63]=2;
-    uint64_t until=milliseconds+100000;for (unsigned i=0;i<8;i++) bytes[72+i]=(unsigned char)(until>>(i*8));
-    FILE *f=fopen(cache_path,"wb");assert(f && fwrite(bytes,1,sizeof(bytes),f)==sizeof(bytes) && !fclose(f));
+    static struct ns_browser view;memset(&view,0,sizeof(view));strcpy(view.selected,"WORKGROUP");
+    strcpy(view.peers[3].name,"BROWSED");strcpy(view.peers[3].comment,"Workgroup announcement");strcpy(view.peers[3].group,"WORKGROUP");
+    const unsigned char ip[4]={10,0,0,2};memcpy(&view.peers[3].address,ip,4);view.peers[3].types=3;view.peers[3].expires=NS_HELD;
+    strcpy(view.groups[0].name,"WORKGROUP");view.groups[0].expires=NS_HELD;
+    cache_write(&view);
     struct fn_objects found={0};strcpy(found.query,"brow*");fn_lookup(&found);assert(found.count==1 && !strcmp(found.peers[0].name,"BROWSED") && !strcmp(found.peers[0].address,"10.0.0.2"));
-    memset(bytes+72,0,8);f=fopen(cache_path,"wb");assert(f && fwrite(bytes,1,sizeof(bytes),f)==sizeof(bytes) && !fclose(f));fn_lookup(&found);assert(!found.count);assert(!unlink(cache_path));
+    strcpy(found.query,"WORK*");fn_lookup(&found);assert(!found.count);   /* workgroups are not computers */
+    view.peers[3].expires=milliseconds;cache_write(&view);strcpy(found.query,"*");fn_lookup(&found);assert(!found.count); /* a timed entry expires */
+    memset(&view.peers[3],0,sizeof(view.peers[3]));cache_write(&view);fn_lookup(&found);assert(!found.count);
+    /* The pre-fx-netshare-io 64 x 80-byte layout is not this view. */
+    unsigned char old[64*80];memset(old,0,sizeof(old));strcpy((char *)old,"BROWSED");
+    FILE *f=fopen(cache_path,"wb");assert(f && fwrite(old,1,sizeof(old),f)==sizeof(old) && !fclose(f));fn_lookup(&found);assert(!found.count);
+    assert(!unlink(cache_path));
 }
 static void lmhosts_tests(void)
 {

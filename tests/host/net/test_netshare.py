@@ -90,6 +90,60 @@ class NetshareTests(unittest.TestCase):
             run.mkdir()
             subprocess.run([str(binary),str(run)],check=True)
 
+    def test_migration_retry(self):
+        """fx-netnbhd: a failed v1 migration is not retried at every reload."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+            binary=Path(tmp)/'migration'
+            # The test includes config.c to count its lock directories.
+            subprocess.run(['clang','-std=c17','-D_DEFAULT_SOURCE','-D_POSIX_C_SOURCE=200809L',
+                '-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+                '-fno-sanitize-recover=all','-I'+str(ROOT/'third_party/bearssl/src'),
+                '-I'+str(ROOT/'third_party/bearssl/inc'),*[str(ROOT/s) for s in CORE if s!='apps/netshare/config.c'],
+                str(ROOT/'tests/host/net/netshare_migration_test.c'),'-o',str(binary)],check=True)
+            run=Path(tmp)/'run'
+            run.mkdir()
+            env={k:v for k,v in os.environ.items() if k!='NS_TEST_SECURITY'}
+            subprocess.run([str(binary),str(run)],check=True,env=env)
+            print((run/'stderr.log').read_text(),end='')
+
+    def test_neighborhood(self):
+        """fx-netnbhd: the daemon's real view writer and Files' real reader."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        spec=importlib.util.spec_from_file_location('netshare_icons',ROOT/'tests/host/desktop/icon_assets.py')
+        icons=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(icons)
+        toolkit=['apps/libdeskui/'+s for s in ('draw.c','widgets.c','list.c','menu.c','dialog.c','controls.c','commdlg.c',
+                 'textarea.c','icons.c','icon_map.c','iconx.c','fileicon.c')]+['apps/desktop/compositor.c','apps/desktop/theme.c']
+        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+            include=Path(tmp)/'include/ciuki'
+            include.mkdir(parents=True)
+            for header in ('channel.h','surface.h'):
+                (include/header).write_bytes((ROOT/'sdk/sysroot-overlay/include/ciuki'/header).read_bytes())
+            binary=Path(tmp)/'neighborhood'
+            # Profile and machine roots move under the run directory (cwd).
+            common=['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-pthread',
+                    '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                    '-DNS_PROFILES="Windows/Profiles/"','-DNS_CACHE="system/settings/browse.cache"']
+            objects=[]
+            def compile(sources,flags):
+                for source in sources:
+                    obj=Path(tmp)/(source.replace('/','_')+'.o')
+                    subprocess.run([*common,*flags,'-c',str(ROOT/source),'-o',str(obj)],check=True)
+                    objects.append(str(obj))
+            # The daemon side as the other netshare tests build it ...
+            compile(CORE+['tests/host/net/netshare_neighborhood_test.c'],
+                    ['-D_DEFAULT_SOURCE','-D_POSIX_C_SOURCE=200809L','-I'+str(ROOT/'third_party/bearssl/src'),
+                     '-I'+str(ROOT/'third_party/bearssl/inc')])
+            # ... and Files' reader as the Files network-objects harness does.
+            compile(toolkit+['tests/host/net/netshare_neighborhood_files.c'],
+                    ['-D_POSIX_C_SOURCE=200809L','-I'+str(ROOT/'apps/libdeskui'),'-I'+str(ROOT/'apps/files'),
+                     '-I'+str(ROOT/'src/kernel/include'),'-I'+str(Path(tmp)/'include'),*icons.defines()])
+            subprocess.run([*common,*objects,'-o',str(binary)],check=True)
+            run=Path(tmp)/'run'
+            run.mkdir()
+            subprocess.run([str(binary),str(run)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
+
     def test_transport(self):
         OUT.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=OUT) as tmp:

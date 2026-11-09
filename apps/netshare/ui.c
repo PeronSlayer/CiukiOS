@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "ui.h"
+#include "browse_view.h"
 #include <errno.h>
 
 #include <stdio.h>
@@ -30,9 +31,7 @@ static void background(void *v)
     }
     if (ns_load(a->config_path,&a->work)) { a->error=errno;ns_defaults(&a->work); }
     memset(&a->printer_config,0,sizeof(a->printer_config));(void)cp_config_load(NULL,&a->printer_config);
-    memset(&a->found,0,sizeof(a->found));FILE *f=fopen(a->cache_path,"rb");
-    if (f) { if (fread(&a->found,1,sizeof(a->found),f)!=sizeof(a->found) || fgetc(f)!=EOF) memset(&a->found,0,sizeof(a->found));fclose(f); }
-    struct timespec now={0};clock_gettime(CLOCK_MONOTONIC,&now);ns_browser_expire(&a->found,(uint64_t)now.tv_sec*1000+(unsigned long)now.tv_nsec/1000000);
+    struct timespec now={0};clock_gettime(CLOCK_MONOTONIC,&now);(void)ns_view_load(a->cache_path,&a->found,(uint64_t)now.tv_sec*1000+(unsigned long)now.tv_nsec/1000000);
     if (!memchr(a->found.selected,0,16) || (a->found.selected[0] && !ns_name_valid(a->found.selected,15))) memset(&a->found,0,sizeof(a->found));
     for (unsigned list=0;list<2;list++) for (unsigned i=0;i<NS_PEERS;i++) { struct ns_peer *p=list ? &a->found.groups[i] : &a->found.peers[i];if (!memchr(p->name,0,16) || !memchr(p->comment,0,43) || !memchr(p->group,0,16) || (p->group[0] && !ns_name_valid(p->group,15)) || (p->name[0] && !ns_name_valid(p->name,15))) memset(p,0,sizeof(*p)); }
 }

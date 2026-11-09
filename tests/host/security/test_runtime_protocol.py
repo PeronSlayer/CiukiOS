@@ -42,6 +42,8 @@ class RuntimeProtocolTests(unittest.TestCase):
             'tests/host/security/fake.c', 'tests/host/security/runtime_protocol_test.c',
             'apps/desktop/users.c', 'apps/desktop/win32_native.c', 'apps/desktop/win32_registry.c',
             'apps/desktop/protocol.c', 'apps/desktop/win32_service.c',
+            # fx-deskstall 9129d422b: win32_native.c calls desk_restart_*.
+            'apps/desktop/win32_restart.c',
             'apps/control/accounts_client.c', 'apps/logon/logon_proto.c', 'apps/registry/broker.c', 'apps/registry/server.c', 'apps/registry/accounts.c',
             'apps/w32srv/registry.c', 'apps/w32srv/storage.c', 'apps/w32srv/defaults.c', 'apps/w32srv/directory.c',
             'apps/w32srv/security_io.c', 'sdk/libreg/transport.c', 'sdk/libreg/registry.c',

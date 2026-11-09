@@ -1,16 +1,15 @@
 /* SPDX-License-Identifier: MIT
  * Private Files objects: Find Computer and the Dial-Up connection folder.
  * All filesystem/network operations run on one owned completion worker.
- * NetBIOS: RFC 1002 sections 4.2.12/4.2.13. The browse-cache format is the
- * private nw2 provider's 64 x 80-byte ns_peer record, never a public ABI.
+ * NetBIOS: RFC 1002 sections 4.2.12/4.2.13. Wildcard searches read the
+ * netshare daemon's published browse view (apps/netshare/browse_view.h):
+ * the same location and record layout as its writer, never a public ABI.
  */
 #include "../libdeskui/job.h"
 #include "../desktop/network_launch.h"
 #include "../../sdk/libciuki/name_wire.h"
+#include "../netshare/browse_view.h"
 #define FN_LIMIT 64
-#ifndef FN_CACHE_PATH
-#define FN_CACHE_PATH "/system/settings/browse.cache"
-#endif
 #define FN_CONNECTION_DATA "CiukiOS/Dial-Up Networking"
 #ifndef FN_LMHOSTS_PATH
 #define FN_LMHOSTS_PATH "/system/settings/LMHOSTS"
@@ -149,20 +148,28 @@ static void fn_add_peer(struct fn_objects *a,const char *name,const char *commen
     snprintf(a->peers[at].comment,sizeof(a->peers[at].comment),"%s",comment);
     if (ip) snprintf(a->peers[at].address,16,"%u.%u.%u.%u",ip[0],ip[1],ip[2],ip[3]);
 }
+/* fx-netnbhd: the computers of the browse list the netshare daemon keeps in
+ * memory and publishes for the session (<USERPROFILE>/Settings/browse.cache
+ * or the machine file), as Windows 98 lists the browse server's servers.
+ * Held entries stay until the daemon republishes without them. */
+static const char *fn_view_path(char path[NS_PATH])
+{
+#ifdef FN_CACHE_PATH
+    snprintf(path,NS_PATH,"%s",FN_CACHE_PATH);return path;
+#else
+    return ns_view_path(getenv("USERPROFILE"),path);
+#endif
+}
 static void fn_cache(struct fn_objects *a)
 {
-    FILE *f=fopen(FN_CACHE_PATH,"rb");if (!f) return;
-    unsigned char *bytes=malloc(FN_LIMIT*80);if (!bytes) { fclose(f);a->error=ENOMEM;return; }
-    size_t n=fread(bytes,1,FN_LIMIT*80,f);int valid=n==FN_LIMIT*80 && fgetc(f)==EOF && !ferror(f);fclose(f);
-    uint64_t now=fn_now();
-    for (unsigned i=0;valid && i<FN_LIMIT;i++) {
-        unsigned char *p=bytes+i*80;uint64_t expires=0;
-        for (unsigned b=0;b<8;b++) expires|=(uint64_t)p[72+b]<<(8*b);
-        if (!p[0] || !memchr(p,0,16) || !memchr(p+16,0,43) || expires<=now || expires-now>3600000) continue;
-        int clean=1;for (unsigned b=16;b<59 && p[b];b++) if (p[b]<32 || p[b]==127) clean=0;
-        if (clean) fn_add_peer(a,(const char *)p,(const char *)p+16,p+60);
-    }
-    free(bytes);
+    char path[NS_PATH];fn_view_path(path);
+    struct ns_browser *view=malloc(sizeof(*view));if (!view) { a->error=ENOMEM;return; }
+    if (!ns_view_load(path,view,fn_now()))
+        for (unsigned i=0;i<NS_PEERS;i++) {
+            const struct ns_peer *p=&view->peers[i];
+            if (p->name[0]) fn_add_peer(a,p->name,p->comment,p->address ? (const unsigned char *)&p->address : NULL);
+        }
+    free(view);
 }
 static int fn_unicast(uint32_t address)
 {
