@@ -11,6 +11,7 @@
 #ifndef FATAL_HOST
 #include <ciuki/cpu.h>
 #include <ciuki/reboot.h>
+#include <ciuki/update.h> /* fx-ota: fatal_restart_seconds of the trial configuration */
 #endif
 
 /* The kernel formatter has no precision: bounded copies stand in for %.Ns. */
@@ -146,13 +147,23 @@ __attribute__((noreturn)) void fatal_screen(const struct fatal_report *r)
     console_set_color(0xFFFFFF, 0x0000AA);
     console_write(clear, sizeof(clear) - 1);
     console_write(text, n);
-    if (inb(0x64) == 0xff) for (;;) { cli(); hlt(); }
+    /* fx-ota: a trial machine restarts by itself (the record is on the
+     * serial line, in the black box and on the LAN); a key still decides
+     * earlier. About one microsecond per port 0x80 write. */
+    uint32_t restart_after = &fatal_restart_seconds ? fatal_restart_seconds : 0;
+    uint64_t waited = 0, limit = (uint64_t)restart_after * 1000000ull;
+    if (inb(0x64) == 0xff) {
+        if (!restart_after) for (;;) { cli(); hlt(); }
+        for (uint64_t n = 0; n < limit; n++) outb(0x80, 0);
+        kernel_reboot();
+    }
     struct fatal_keys keys = { .translated = controller_translates() };
     for (;;) {
         uint8_t status = inb(0x64);
         if (!(status & 1) || (status & 0x20)) {    /* nothing, or mouse data */
             if (status & 1) (void)inb(0x60);
             outb(0x80, 0);
+            if (restart_after && ++waited >= limit) kernel_reboot();
             continue;
         }
         enum fatal_choice c = fatal_key_feed(&keys, inb(0x60));

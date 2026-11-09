@@ -1,0 +1,241 @@
+/* fx-ota: the pure half of the update agent: manifest text, path rules,
+ * hex and the trial settings file (docs/design/ciukios-update.md 3, 5.4).
+ * Freestanding; shared by the kernel, the storage harness and
+ * tests/host/update/update_test.c. SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/update.h>
+#include <ciuki/bootstat.h>
+#include "fs_port.h"
+
+static const char *const forbidden[] = {
+    UPDATE_DIR, UPDATE_ROLLBACK_DIR, "/System/Security", "/System/Registry", "/System/Logs",
+    "/System/Settings", "/System/SysBckup", "/System/PAGEFILE.SWP", "/Windows/Profiles", "/Documents",
+    "/System/Drivers", "/System/Services", "/System/DOSBOOT.CFG", "/BOOT.CFG", "/CIUKILDR" };
+
+/* ---- text helpers (freestanding) ---- */
+size_t update_slen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
+bool update_same(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
+bool update_same_fold(const char *a, const char *b)
+{
+    while (*a && *b) {
+        char x = *a >= 'a' && *a <= 'z' ? (char)(*a - 32) : *a, y = *b >= 'a' && *b <= 'z' ? (char)(*b - 32) : *b;
+        if (x != y) return false;
+        a++; b++;
+    }
+    return !*a && !*b;
+}
+static bool starts_fold(const char *path, const char *prefix)
+{
+    size_t n = update_slen(prefix);
+    for (size_t i = 0; i < n; i++) {
+        char x = path[i] >= 'a' && path[i] <= 'z' ? (char)(path[i] - 32) : path[i];
+        char y = prefix[i] >= 'a' && prefix[i] <= 'z' ? (char)(prefix[i] - 32) : prefix[i];
+        if (!path[i] || x != y) return false;
+    }
+    return path[n] == 0 || path[n] == '/';
+}
+static int hexval(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
+int update_hex(const uint8_t *digest, size_t n, char *out, size_t cap)
+{
+    static const char digits[] = "0123456789abcdef";
+    if (cap < 2 * n + 1) return -FS_ENAMETOOLONG;
+    for (size_t i = 0; i < n; i++) { out[2 * i] = digits[digest[i] >> 4]; out[2 * i + 1] = digits[digest[i] & 15]; }
+    out[2 * n] = 0;
+    return 0;
+}
+int update_unhex(const char *hex, uint8_t *out, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        int a = hexval(hex[2 * i]), b = hexval(hex[2 * i + 1]);
+        if (a < 0 || b < 0) return -FS_EINVAL;
+        out[i] = (uint8_t)(a << 4 | b);
+    }
+    return hex[2 * n] ? -FS_EINVAL : 0;
+}
+bool update_hex_text(const char *s, size_t n) { for (size_t i = 0; i < n; i++) if (hexval(s[i]) < 0) return false; return !s[n]; }
+static bool copy_field(char *out, size_t cap, const char *s, size_t n)
+{
+    if (n + 1 > cap) return false;
+    for (size_t i = 0; i < n; i++) { if ((unsigned char)s[i] < 32 || (unsigned char)s[i] > 126) return false; out[i] = s[i]; }
+    out[n] = 0;
+    return true;
+}
+/* Decimal of at most 10 digits into a uint32. */
+static bool parse_u32(const char *s, size_t n, uint32_t *out)
+{
+    uint64_t v = 0;
+    if (!n || n > 10) return false;
+    for (size_t i = 0; i < n; i++) { if (s[i] < '0' || s[i] > '9') return false; v = v * 10 + (uint64_t)(s[i] - '0'); }
+    if (v > UINT32_MAX) return false;
+    *out = (uint32_t)v;
+    return true;
+}
+
+/* ---- manifest ---- */
+bool update_path_allowed(const char *path)
+{
+    size_t n = update_slen(path);
+    if (n < 2 || n >= UPDATE_PATH_MAX || path[0] != '/' || path[n - 1] == '/') return false;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)path[i];
+        if (c < 32 || c > 126 || c == '\\' || c == '*' || c == '?' || c == ':' || c == '"' || c == '<' || c == '>' || c == '|') return false;
+        if (path[i] == '/' && (path[i + 1] == '/' || (path[i + 1] == '.' && (path[i + 2] == '/' || !path[i + 2] ||
+            (path[i + 2] == '.' && (path[i + 3] == '/' || !path[i + 3])))))) return false;
+    }
+    /* <path>.cup is this module's own temporary name. */
+    if (n > 4 && update_same_fold(path + n - 4, UPDATE_TEMP_SUFFIX)) return false;
+    for (unsigned i = 0; i < sizeof(forbidden) / sizeof(*forbidden); i++) if (starts_fold(path, forbidden[i])) return false;
+    return true;
+}
+/* One "key=value" or "file ..." line: [at, end) without the LF. */
+static int header_line(struct update_header *h, const char *s, size_t n)
+{
+    const char *eq = 0;
+    for (size_t i = 0; i < n; i++) if (s[i] == '=') { eq = s + i; break; }
+    if (!eq) return -FS_EINVAL;
+    size_t k = (size_t)(eq - s), v = n - k - 1;
+    const char *val = eq + 1;
+    if (k == 3 && !__builtin_memcmp(s, "cup", 3)) { uint32_t x; if (!parse_u32(val, v, &x)) return -FS_EINVAL; h->cup = x; return 0; }
+    if (k == 7 && !__builtin_memcmp(s, "version", 7)) return copy_field(h->version, sizeof(h->version), val, v) ? 0 : -FS_EINVAL;
+    if (k == 7 && !__builtin_memcmp(s, "created", 7)) return copy_field(h->created, sizeof(h->created), val, v) ? 0 : -FS_EINVAL;
+    if (k == 17 && !__builtin_memcmp(s, "base_image_sha256", 17)) {
+        if (!copy_field(h->base_image, sizeof(h->base_image), val, v)) return -FS_EINVAL;
+        return update_same(h->base_image, "unknown") || update_hex_text(h->base_image, 64) ? 0 : -FS_EINVAL;
+    }
+    if (k == 13 && !__builtin_memcmp(s, "base_identity", 13)) {
+        if (!copy_field(h->base_identity, sizeof(h->base_identity), val, v)) return -FS_EINVAL;
+        return update_same(h->base_identity, "any") || update_hex_text(h->base_identity, 64) ? 0 : -FS_EINVAL;
+    }
+    if (k == 15 && !__builtin_memcmp(s, "target_identity", 15)) {
+        if (!copy_field(h->target_identity, sizeof(h->target_identity), val, v)) return -FS_EINVAL;
+        return update_hex_text(h->target_identity, 64) ? 0 : -FS_EINVAL;
+    }
+    return 0; /* unknown keys are for newer tools; the signature covers them */
+}
+/* "file <replace|add|remove> <size> <sha256|-> <path>" */
+static int file_line(const char *s, size_t n, struct update_entry *e)
+{
+    size_t at = 5; /* after "file " */
+    if (n < at) return -FS_EINVAL;
+    const char *w = s + at; size_t left = n - at, k = 0;
+    while (k < left && w[k] != ' ') k++;
+    if (k == 7 && !__builtin_memcmp(w, "replace", 7)) e->action = UPDATE_REPLACE;
+    else if (k == 3 && !__builtin_memcmp(w, "add", 3)) e->action = UPDATE_ADD;
+    else if (k == 6 && !__builtin_memcmp(w, "remove", 6)) e->action = UPDATE_REMOVE;
+    else return -FS_EINVAL;
+    if (k >= left) return -FS_EINVAL;
+    w += k + 1; left -= k + 1; k = 0;
+    while (k < left && w[k] != ' ') k++;
+    if (!parse_u32(w, k, &e->size) || k >= left) return -FS_EINVAL;
+    w += k + 1; left -= k + 1; k = 0;
+    while (k < left && w[k] != ' ') k++;
+    if (e->action == UPDATE_REMOVE) {
+        if (k != 1 || w[0] != '-' || e->size) return -FS_EINVAL;
+        __builtin_memset(e->sha256, 0, 32);
+    } else {
+        if (k != 64) return -FS_EINVAL;
+        for (unsigned i = 0; i < 32; i++) {
+            int a = hexval(w[2 * i]), b = hexval(w[2 * i + 1]);
+            if (a < 0 || b < 0) return -FS_EINVAL;
+            e->sha256[i] = (uint8_t)(a << 4 | b);
+        }
+    }
+    if (k >= left) return -FS_EINVAL;
+    w += k + 1; left -= k + 1;
+    if (!left || left >= sizeof(e->path)) return -FS_ENAMETOOLONG;
+    if (!copy_field(e->path, sizeof(e->path), w, left)) return -FS_EINVAL;
+    return update_path_allowed(e->path) ? 0 : -FS_EACCES;
+}
+int update_manifest_parse(const char *text, size_t n, struct update_header *out)
+{
+    __builtin_memset(out, 0, sizeof(*out));
+    if (!text || !n || n > UPDATE_MANIFEST_MAX || text[n - 1] != '\n') return -FS_EINVAL;
+    size_t at = 0; bool files = false; uint64_t payload = 0;
+    while (at < n) {
+        size_t end = at;
+        while (end < n && text[end] != '\n') end++;
+        if (end == n) return -FS_EINVAL;
+        size_t len = end - at;
+        if (!len) return -FS_EINVAL;
+        if (len >= 5 && !__builtin_memcmp(text + at, "file ", 5)) {
+            struct update_entry e;
+            int r = file_line(text + at, len, &e);
+            if (r) return r;
+            if (!files) { files = true; out->first_file = at; }
+            if (out->files == UPDATE_FILES_MAX) return -FS_EFBIG;
+            out->files++;
+            if (e.action != UPDATE_REMOVE) payload += e.size;
+            if (payload > UINT32_MAX) return -FS_EFBIG;
+        } else {
+            if (files) return -FS_EINVAL; /* header lines precede every file line */
+            int r = header_line(out, text + at, len);
+            if (r) return r;
+        }
+        at = end + 1;
+    }
+    if (out->cup != 1 || !out->version[0] || !out->base_image[0] || !out->base_identity[0] || !out->target_identity[0] || !out->files)
+        return -FS_EINVAL;
+    return 0;
+}
+int update_manifest_entry(const char *text, size_t n, const struct update_header *h, unsigned index, struct update_entry *out)
+{
+    if (index >= h->files) return -FS_ENOENT;
+    size_t at = h->first_file; unsigned i = 0; uint32_t offset = 0;
+    while (at < n) {
+        size_t end = at;
+        while (end < n && text[end] != '\n') end++;
+        int r = file_line(text + at, end - at, out);
+        if (r) return r;
+        out->payload_offset = offset;
+        if (i == index) return 0;
+        if (out->action != UPDATE_REMOVE) offset += out->size;
+        i++; at = end + 1;
+    }
+    return -FS_ENOENT;
+}
+/* The payload bytes the manifest expects. */
+uint32_t update_payload_total(const char *text, size_t n, const struct update_header *h)
+{
+    struct update_entry e; uint32_t total = 0;
+    for (unsigned i = 0; i < h->files; i++) if (!update_manifest_entry(text, n, h, i, &e) && e.action != UPDATE_REMOVE) total += e.size;
+    return total;
+}
+
+/* ---- trial settings ---- */
+void update_trial_defaults(struct update_trial *t)
+{
+    __builtin_memset(t, 0, sizeof(*t));
+    t->fallback_boots = BOOTSTAT_UPDATE_DEFAULT_LIMIT;
+}
+bool update_trial_parse(const char *text, size_t n, struct update_trial *out)
+{
+    update_trial_defaults(out);
+    size_t at = 0;
+    if (n > 2048) return false;
+    while (at < n) {
+        size_t end = at;
+        while (end < n && text[end] != '\n') end++;
+        if (end == n) return false;
+        size_t len = end - at;
+        if (len && text[end - 1] == '\r') len--;
+        if (!len || text[at] == '#' || text[at] == ';') { at = end + 1; continue; }
+        const char *s = text + at, *eq = 0;
+        for (size_t i = 0; i < len; i++) if (s[i] == '=') { eq = s + i; break; }
+        if (!eq) return false;
+        size_t k = (size_t)(eq - s), v = len - k - 1; const char *val = eq + 1; uint32_t x;
+        if (k == 5 && !__builtin_memcmp(s, "trial", 5)) { if (v != 1 || (val[0] != '0' && val[0] != '1')) return false; out->trial = val[0] == '1'; }
+        else if (k == 21 && !__builtin_memcmp(s, "update_fallback_boots", 21)) { if (!parse_u32(val, v, &x) || x < 1 || x > 9) return false; out->fallback_boots = (uint8_t)x; }
+        else if (k == 14 && !__builtin_memcmp(s, "update_confirm", 14)) {
+            if (v == 6 && !__builtin_memcmp(val, "manual", 6)) out->confirm_manual = true;
+            else if (v == 7 && !__builtin_memcmp(val, "desktop", 7)) out->confirm_manual = false;
+            else return false;
+        }
+        else if (k == 21 && !__builtin_memcmp(s, "fatal_restart_seconds", 21)) { if (!parse_u32(val, v, &x) || x > 3600) return false; out->fatal_restart_seconds = (uint16_t)x; }
+        else if (k == 21 && !__builtin_memcmp(s, "boot_watchdog_seconds", 21)) { if (!parse_u32(val, v, &x) || x > 3600 || (x && x < 60)) return false; out->boot_watchdog_seconds = (uint16_t)x; }
+        else { /* another lane's key (netlog_*, ssh_*): must still be key=value text */
+            for (size_t i = 0; i < len; i++) if ((unsigned char)s[i] < 32 || (unsigned char)s[i] > 126) return false;
+        }
+        at = end + 1;
+    }
+    return true;
+}
+

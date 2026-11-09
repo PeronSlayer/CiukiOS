@@ -436,6 +436,7 @@ typedef uint64_t ciuki_sigset_t;
 #define CIUKI_EPROTO EPROTO
 #define EOVERFLOW 75
 #define EILSEQ 84
+#define ESTALE 116 /* fx-ota: an update built for another installed version */
 #define ENOTSOCK 88
 #define CIUKI_ENOTSOCK ENOTSOCK
 #define EDESTADDRREQ 89
@@ -3016,6 +3017,49 @@ _Static_assert(sizeof(struct ciuki_sfc_restore) == 432, "SFC restore ABI");
  * its removed-component verification bit in sealed SFC.CMP. No descriptor
  * or general baseline-edit capability is returned. */
 #define CIUKI_RECOVERY_COMPONENT 12u
+/* fx-ota: CiukiOS update packages (docs/design/ciukios-update.md 7), call 99
+ * op UPDATE (administrators, or SYSTEM). STATUS fills the out fields; STAGE
+ * reads `path` (a .cup package) as the caller, verifies its signature and
+ * every file hash as SYSTEM and stages it under C:\SYSTEM\UPDATE for the
+ * next start (EILSEQ bad signature/hash, ESTALE built for another installed
+ * version or base image, EBUSY an unconfirmed update is still armed, ENOSPC);
+ * CONFIRM settles an ARMED version (Last Known Good: the rollback set stays
+ * selectable); CANCEL removes a staged package; ROLLBACK asks the loader for
+ * the previous version at the next start (ENOENT without a rollback set).
+ * `reason` receives the outcome in words. identity = SHA-256 of the installed
+ * C:\SYSTEM\SFC.LST; base = SHA-256 of the base image once a package said it. */
+#define CIUKI_RECOVERY_UPDATE 13u
+#define CIUKI_UPDATE_VERSION 1u
+#define CIUKI_UPDATE_STATUS 0u
+#define CIUKI_UPDATE_STAGE 1u
+#define CIUKI_UPDATE_CONFIRM 2u
+#define CIUKI_UPDATE_CANCEL 3u
+#define CIUKI_UPDATE_ROLLBACK 4u
+#define CIUKI_UPDATE_STATE_NONE 0u
+#define CIUKI_UPDATE_STATE_ARMED 1u
+#define CIUKI_UPDATE_STATE_FALLBACK 2u
+#define CIUKI_UPDATE_FLAG_PENDING 1u
+#define CIUKI_UPDATE_FLAG_ROLLBACK_SET 2u
+#define CIUKI_UPDATE_FLAG_TRIAL 4u
+#define CIUKI_UPDATE_FLAG_HELD 8u    /* update_confirm=manual: waiting for CONFIRM */
+struct ciuki_update_job {
+    uint32_t version; /* 0 */
+    uint32_t size; /* 4 */
+    uint32_t action; /* 8 */
+    uint32_t flags; /* 12: out, CIUKI_UPDATE_FLAG_* */
+    char path[256]; /* 16: STAGE: the package file, a native path */
+    char identity[68]; /* 272: out */
+    char base[68]; /* 340: out */
+    char target[68]; /* 408: out: the pending package's target identity */
+    char pending_version[48]; /* 476: out */
+    uint32_t state; /* 524: out, CIUKI_UPDATE_STATE_* */
+    uint32_t fails; /* 528: out: failed starts of the armed version */
+    uint32_t limit; /* 532: out: starts before the automatic fallback */
+    uint32_t generation; /* 536: out: updates applied on this installation */
+    uint32_t pending_files; /* 540: out */
+    char reason[96]; /* 544: out */
+};
+_Static_assert(sizeof(struct ciuki_update_job) == 640, "update job ABI");
 #define CIUKI_COMPONENT_VERSION 1u
 #define CIUKI_COMPONENT_REMOVE 0u
 #define CIUKI_COMPONENT_ADD 1u
@@ -3092,6 +3136,7 @@ _Static_assert(sizeof(struct ciuki_system_job) == 32, "system job ABI");
 #define CIUKI_SYSTEM_SETTING_DOS_CONFIG 7u
 #define CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC 8u
 #define CIUKI_SYSTEM_SETTING_DOS_BOOT 9u
+#define CIUKI_SYSTEM_SETTING_TRIAL 10u /* fx-ota: C:\SYSTEM\SETTINGS\trial.cfg, every line key=value */
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
 struct ciuki_system_setting {
     uint32_t version; /* 0 */

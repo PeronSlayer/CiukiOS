@@ -526,6 +526,7 @@ class StartupMenu:
         self.choice = 3 if failed else 1
         self.seconds = STARTUP_SECONDS
         self.done = False
+        self.previous = False  # fx-ota: 0 = Previous CiukiOS version (Normal + rollback set)
 
     def key(self, ascii=0, scan=0):
         if self.done:
@@ -534,7 +535,9 @@ class StartupMenu:
             self.done = True
             return
         if ascii:
-            if ord('1') <= ascii <= ord('9'):
+            if ascii == ord('0'):
+                self.choice, self.previous = 1, True
+            elif ord('1') <= ascii <= ord('9'):
                 self.choice = ascii - ord('0')
         else:
             now = {SCAN_F5: 3, SCAN_SHIFT_F5: 6, SCAN_SHIFT_F8: 4, SCAN_F8: 4}.get(scan)
@@ -555,14 +558,54 @@ class StartupMenu:
         return CBI_F_MENU_SHOWN | STARTUP_CHOICES[self.choice][1]
 
 
+# fx-ota (docs/design/ciukios-update.md 5): the update agent's bytes of the
+# boot-status record and the Startup menu's "0. Previous CiukiOS version".
+BOOTSTAT_UPDATE_STATE, BOOTSTAT_UPDATE_LIMIT, BOOTSTAT_UPDATE_FLAGS = 60, 62, 63
+UPDATE_NONE, UPDATE_ARMED, UPDATE_FALLBACK = 0, 1, 2
+UPF_TRIAL, UPF_ROLLBACK_SET = 1, 2
+# Byte 4, the loader's (outside the CRC): bit 0 in progress, bits 4-6 failed
+# starts of an ARMED version, bit 7 the rollback set is wanted.
+STATE_PROGRESS, STATE_FAILS_SHIFT, STATE_FAILS_MASK, STATE_FALLBACK = 1, 4, 0x70, 0x80
+STARTUP_PREVIOUS = '  0. Previous CiukiOS version'
+
+
+def bootstat_crc(sector):
+    import zlib
+    return zlib.crc32(bytes(sector[5:508]), zlib.crc32(bytes(sector[:4])))
+
+
 def bootstat_loader_flags(sector, test_request=False):
     """What bootstat_read takes from partition sector 9: (flags, auto_menu, valid)."""
     if test_request or sector[:4] != b'CBS1' or sector[5] != 1:
         return 0, False, False
     flags = ((sector[6] | sector[7]) & 0x7f) << CBI_F_SKIP_SHIFT
-    auto = bool(sector[4]) or bool(sector[9] & 4)
-    flags |= CBI_F_BOOT_FAILED if sector[4] else 0
+    trial = bool(sector[BOOTSTAT_UPDATE_FLAGS] & UPF_TRIAL)
+    failed = bool(sector[4] & STATE_PROGRESS)   # bits 4-7 are the update agent's
+    auto = (failed and not trial) or bool(sector[9] & 4)
+    flags |= CBI_F_BOOT_FAILED if failed else 0
     flags |= CBI_F_SCANDISK if sector[9] & 1 else 0
     flags |= CBI_F_SCANDISK_THOROUGH if sector[9] & 2 else 0
     return flags, auto, True
+
+
+def bootstat_loader_state(sector, fallback_key=False):
+    """bootstat.h bootstat_loader_state: the byte 4 bootstat_write puts back.
+    An ARMED version whose previous start did not complete counts one failure
+    (saturating at 7); at the limit, or after the menu's 0, bit 7 asks the
+    kernel for the rollback set. Bit 0 marks this start in progress."""
+    s = sector[4]
+    if (s & STATE_PROGRESS) and sector[BOOTSTAT_UPDATE_STATE] == UPDATE_ARMED:
+        if (s & STATE_FAILS_MASK) != STATE_FAILS_MASK:
+            s += 1 << STATE_FAILS_SHIFT
+        if ((s & STATE_FAILS_MASK) >> STATE_FAILS_SHIFT) >= sector[BOOTSTAT_UPDATE_LIMIT]:
+            s |= STATE_FALLBACK
+    if fallback_key or sector[BOOTSTAT_UPDATE_STATE] == UPDATE_FALLBACK:
+        s |= STATE_FALLBACK   # the kernel's own request is echoed, harmlessly
+    return s | STATE_PROGRESS
+
+
+def bootstat_update_fallback(sector):
+    """Whether this start loads SYSTEM/ROLLBACK/SYSTEM/VMM.ELF: the counted
+    limit (bit 7 of the loader byte) or the kernel's own request (byte 60 = 2)."""
+    return bool(bootstat_loader_state(sector) & STATE_FALLBACK) or sector[BOOTSTAT_UPDATE_STATE] == UPDATE_FALLBACK
 

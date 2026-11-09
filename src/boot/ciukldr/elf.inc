@@ -1,9 +1,24 @@
 ; Validate all headers and extents before writing any kernel byte.
 elf_load:
     mov eax, [system_cluster]
+    cmp byte [update_fallback], 0
+    je .primary
+    call rollback_kernel
+    jnc .open
+.primary:
+    mov eax, [system_cluster]
     mov si, kernel_name
     call directory_find
+    jnc .open
+    ; fx-ota: SYSTEM/VMM.ELF missing between an update's delete and rename;
+    ; the rollback copy (made first) boots and resumes the apply.
+    cmp byte [update_fallback], 0
+    jne .missing
+    mov byte [update_fallback], 1
+    mov eax, [system_cluster]
+    call rollback_kernel
     jc .missing
+.open:
     test byte [found_attr], 0x10
     jnz elf_error
     cmp dword [found_size], 52
@@ -233,6 +248,34 @@ elf_error:
     jmp fatal
 elf_msg db 'L:ELF',0
 missing_msg db 'L:NO_VMM',0
+; fx-ota: EAX=SYSTEM cluster. CF: no SYSTEM/ROLLBACK/SYSTEM/VMM.ELF, else
+; EAX its first cluster (found_attr/found_size set) and L:ROLLBACK logged.
+rollback_kernel:
+    mov si, rollback_name
+    call directory_find
+    jc .none
+    test byte [found_attr], 0x10
+    jz .bad
+    mov si, system_name
+    call directory_find
+    jc .none
+    test byte [found_attr], 0x10
+    jz .bad
+    mov si, kernel_name
+    call directory_find
+    jc .none
+    push eax
+    mov si, rollback_msg
+    call print
+    pop eax
+    clc
+    ret
+.bad:
+    stc
+.none:
+    ret
+rollback_name db 'ROLLBACK   '
+rollback_msg db 'L:ROLLBACK',13,10,0
 window_msg db 'L:ELF_WINDOW',0
 ram_msg db 'L:ELF_RAM',0
 overlap_msg db 'L:ELF_OVERLAP',0

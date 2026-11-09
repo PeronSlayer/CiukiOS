@@ -44,6 +44,7 @@ extern void net_settings_load(struct vfs *);
 /* G14 (docs/design/startup-recovery.md 2.1-2.3): driver classes, the
  * Automatic Skip Driver record and safe mode with disks. */
 #include <ciuki/bootstat.h>
+#include <ciuki/update.h>
 #pragma weak bootstat_begin
 #pragma weak bootstat_end
 
@@ -228,6 +229,9 @@ void drivers_init(void)
     splash_report(SPLASH_PHASE_ATA);
     storage_init();
     file_clock_start(CIUKI_BUILD_EPOCH, true);
+    /* fx-ota: pending update or rollback set, before any system file opens
+     * (the apply restarts the machine; the rollback continues this start). */
+    if (update_boot_service) update_boot_service();
     klog("[init] storage done; files bootstrap");
     splash_report(SPLASH_PHASE_STORAGE);
     bool ports = !state.safe && !skipped(BOOTSTAT_PORTS);

@@ -20,6 +20,7 @@
  * time zone service's store, read at boot: lead decision S2-5) and the
  * machine power buttons power.cfg (lead decision U4-6).
  * SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/update.h>
 #include <ciuki/abi.h> /* before the C library headers (FS_HOST): its macros win */
 #include "sysvc.h"
 #include "vfs.h"
@@ -196,6 +197,13 @@ int sysvc_setting_set(struct security_subject *s, unsigned setting, const char *
         if (!ipx_config_parse(text,length,&ipx)) return -EINVAL;
         path = "/System/Settings/ipx.cfg"; keep = IPX_CONFIG_BYTES;
         break;
+    /* fx-ota: the trial configuration read by update_boot.c at every start. */
+    case CIUKI_SYSTEM_SETTING_TRIAL: {
+        struct update_trial trial;
+        if (length > 2047 || !update_trial_parse(text, length, &trial)) return -EINVAL;
+        path = UPDATE_TRIAL_CFG; keep = 2047;
+        break;
+    }
     default: return -EINVAL;
     }
     bool framing=setting==CIUKI_SYSTEM_SETTING_IPX_FRAME;

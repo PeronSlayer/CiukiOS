@@ -61,11 +61,15 @@ Layout `CBS1` (little-endian, 512 bytes; `src/kernel/include/ciuki/bootstat.h`):
 | 20 | 4 | `boots` |
 | 24 | 4 | `completed` |
 | 28 | 32 | `skipped_at[8]`: the boot number at which ASD skipped each class |
-| 60 | 448 | zero |
+| 60 | 8 | fx-ota (`docs/design/ciukios-update.md` 5): `update_state`, reserved, `update_limit`, flags (trial, rollback set), `update_generation` |
+| 68 | 440 | zero |
 | 508 | 4 | CRC-32 (zlib polynomial) of bytes 0–3 and 5–507 |
 
 Byte 4 is outside the checksum so the loader can change it without
-computing a CRC. The loader never changes any other byte.
+computing a CRC. The loader never changes any other byte. fx-ota uses the
+rest of byte 4 for the loader's Last Known Good count: bit 0 stays "start in
+progress", bits 4–6 count the failed starts of an armed update and bit 7 asks
+the kernel for the rollback set; bits 1–3 are reserved (set: foreign data).
 
 **Driver classes** (bit = class number; the same bit order is boot flag bits 24–31):
 
@@ -337,6 +341,15 @@ Step-by-step, the ScanDisk message and the boot-status code the fixed
 24,576-byte image has **2,967 free bytes** (`scripts/loader_budget.py`,
 1.0.0 alpha version string; it had 775). The menu stage's progress
 deadline is 5 minutes (5,461 ticks).
+
+fx-ota (2026-11-09): `raw_map` (the E820 scratch, 3,072 bytes) and
+`mode_list` (1,024 bytes) moved from the fixed file to the loader BSS on the
+same rule (`memory_collect` writes every entry it counts before
+`map_normalize` reads them; `video_select` copies `mode_bytes` before the
+ranking loop), after `fw_file`, so `mode_scores` and `selector_buffer` keep
+their addresses. With the update agent's loader code (Startup menu item 0,
+the count in byte 4, `rollback_kernel`) the image has **4,487 free bytes**
+(1.0.1 alpha version string).
 
 ## 5. Tests
 

@@ -269,6 +269,12 @@ def main() -> int:
         run(["clang", *CFLAGS, "-O0", *jent_recipe["includes"](jent_source),
              "-I", str(SRC / "include"), "-c", str(c), "-o", str(o)])
         objs.append(o)
+    # fx-ota: the BearSSL ECDSA P-256 verifier of update packages (fs/update_sign.c).
+    bear_recipe = runpy.run_path(str(SRC / "lib/bearssl/build.py"))
+    for c in bear_recipe["sources"]():
+        o = OBJ / ("bearssl_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *bear_recipe["flags"](), *bear_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        objs.append(o)
     for name in lwip_recipe["SOURCES"]:
         c = lwip_source / "src" / name
         o = OBJ / ("lwip_" + name.replace("/", "_") + ".o")
@@ -305,7 +311,9 @@ def main() -> int:
                     list((SRC / "fs").glob("*.c")) +
                     list((SRC / "usb").glob("*.c")) + list((SRC / "audio").glob("*.c")) + list((SRC / "proc").glob("*.c")) + list((SRC / "proc/win32").glob("*.c")) + list((SRC / "ndis").glob("*.c")) + list((SRC / "net").glob("*.c")) + list((SRC / "net/lwip").glob("*.c")) + list((SRC / "vm").glob("*.c"))):
         o = OBJ / (c.parent.name + "_" + c.stem + ".o")
-        run(["clang", *CFLAGS, *lwip_includes, "-I", str(SRC / "net/lwip/libc"), *frame_flags(c), f'-DCIUKI_BUILD_ID="{bid}"', f'-DCIUKI_BUILD_HEX8="{bhex}"',
+        run(["clang", *CFLAGS, *lwip_includes, "-I", str(SRC / "net/lwip/libc"),
+             *(bear_recipe["includes"]() if c.name == "update_sign.c" else []),   # fx-ota: BearSSL headers
+             *frame_flags(c), f'-DCIUKI_BUILD_ID="{bid}"', f'-DCIUKI_BUILD_HEX8="{bhex}"',
              f'-DCIUKI_VERSION="{version}"',
              f'-DCIUKI_VERSION_FULL="{full_version}"',
              f'-DCIUKI_PROC_PAYLOAD_BIN="{proc_payload}"',

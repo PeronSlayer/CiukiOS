@@ -233,6 +233,58 @@ Bump the version by editing `config/version.json` and those three files, then
 `make build-full`. Publication of `main` prereleases stays governed by
 `config/release-policy.json`.
 
+## Update packages (fx-ota)
+
+`docs/design/ciukios-update.md` is the contract. The signing key pair lives on
+the development PC: `legacy/local/update-key/update-private.pem` (untracked,
+mode 600) and its public half in `config/update-public-key.pem` and
+`src/kernel/include/ciuki/update_key.h` (tracked; a machine verifies only with
+the key its kernel carries, so a new key means a new image):
+
+```sh
+python3 scripts/make_update.py keygen            # once; --force replaces the pair
+```
+
+Build a package from the canonical build against the installed base (the base
+build's `build-manifest.json`, or the base `ciukios.img` itself), inspect it,
+and serve `build/f0/update/` on the LAN when a CiukiOS fetches by URL:
+
+```sh
+python3 scripts/make_update.py build --base legacy/local/deploy/installed-manifest.json \
+    --image build/f0/ciukios.img              # -> build/f0/update/<version>-<identity8>.cup
+python3 scripts/make_update.py inspect build/f0/update/<file>.cup
+python3 scripts/make_update.py serve --port 8080
+```
+
+On CiukiOS (administrators): `ciuki-update stage <package.cup>` verifies the
+signature and every file hash and arms the apply for the next start;
+`ciuki-update status`, `confirm`, `cancel`, `rollback`, `trial on|off`. The
+boot log prints `[update] identity=... base=... applied=... rollback=...` at
+every start; the Startup menu's `0. Previous CiukiOS version` restores the
+rollback set, and the loader does it by itself after two failed starts of a
+new version (Last Known Good).
+
+The whole trial cycle from the PC, once the SSH lane's server and the lead key
+are on the machine (`legacy/local/ssh/lead_key`):
+
+```sh
+python3 scripts/ciuki_deploy.py --host 192.168.1.23 --base build/f0/build-manifest.json   # first time
+python3 scripts/ciuki_deploy.py --host 192.168.1.23                                      # afterwards
+```
+
+It builds, pushes (`scp`), stages, reboots, waits for SSH, verifies
+`identity=`, confirms, and collects the logs into
+`legacy/local/physical/<identity>/deploy-<timestamp>/`; one line says
+`deploy OK ...` or `deploy FAILED ...`, and `legacy/local/deploy/journal.jsonl`
+keeps every deployment.
+
+Host tests: `tests/host/test_update_package.py` (package build, openssl
+signature, the kernel's parser and BearSSL verifier),
+`tests/host/fs/test_update_apply.c` (every device event of staging, apply and
+rollback cut once), `tests/host/bootstat_test.c` and `test_startup_menu.py`
+(the loader's Last Known Good count and the menu item), all in
+`scripts/test/host_kernel_tests.sh`.
+
 ## Boot tokens, the splash bar and the 2D indicator
 
 The image's `BOOT.CFG` is a line of exact tokens that the loader copies for the
