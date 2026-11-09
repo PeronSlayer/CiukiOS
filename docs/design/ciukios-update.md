@@ -76,6 +76,61 @@
   files, and every refusal is logged. `ciuki-run <program>` still starts
   programs as SYSTEM: that is the trial administrator's authority, recorded
   in the log.
+  **Second review amendment (lead decision, 2026-11-09, supersedes the
+  SYSTEM shell above and 13.2):** the allow-list could not be the boundary
+  (case-sensitive dispatch against a case-insensitive `/Programs` lookup,
+  `scp -r -f` walking under a checked top path, `\`-separated scp record
+  names, any other `/Programs` program running as SYSTEM, missing hive and
+  boot-input names, 8.3 aliases). Once authentication succeeds the session
+  child (the shell, scp and everything the shell starts) runs under the
+  authenticated administrator's **own kernel credential**, so
+  `security_policy.c` enforces SECRET (no access) and SEALED (read-only)
+  exactly as for that administrator at the console. The mechanism is the
+  logon path's, not a new one: LOGON creates the console session
+  (`SESSION_CREATE`: credential template + committed profile, one ACTIVE
+  session) and starts the desktop with `SPAWN_CREDENTIAL`
+  (`proc_spawn_credential`: `proc_prepare`, `security_session_attach`, the
+  profile-checked `credential_environment`, `px_security_cwd` to
+  `<profile>/Documents`, `security_exec_open` as the child, `prepare_image`,
+  publish), user-security-kernel.md K5 and the SESSION_CREATE/SPAWN_CREDENTIAL
+  rows. A remote shell cannot use that session (K5 keeps one console session;
+  console grants, the desktop launch records and the committed-profile
+  requirement belong to it), so the SSH role gets one sibling operation,
+  **`CIUKI_SECURITY_SPAWN_REMOTE` (16)** of system call 101,
+  `proc_spawn_remote` beside `proc_spawn_credential` in `proc/spawn.c`: the
+  same preparation steps, with `security_credential_attach` in place of the
+  session attach. It accepts only a live SYSTEM caller whose lineage reaches
+  the SSHD role (the listener or its per-connection session; an
+  administrator-credential process of the lineage gets EPERM), a credential
+  template of the authenticated uid with exactly Administrators+Users,
+  primary group Users, no session id and no interactive flag (SYSTEM, Guest,
+  standard users and any other shape are EINVAL), the profile root
+  `/Windows/Profiles/u<uid>` (environment keys checked against it as for
+  the console; UTC when its zone cannot be read; only `CIUKI_SSH_*` and
+  `CIUKI_PTY` among the `CIUKI_` keys) and a descriptor map of pipe ends
+  only, handed over with `channel_endpoint_handoff` (the service loses them).
+  Every start writes `[security] remote session: uid=… program=… pid=… by
+  pid=…`, every refusal `[security] remote session refused: …`. The kernel
+  trusts the service's authentication as it trusts LOGON's: the result can
+  only lower the caller's SYSTEM authority. sshd keeps SYSTEM for the
+  listener, the per-connection session and the host-key file only.
+  `ciuki-update` reaches the update lane through its administrator-checked
+  call (system call 99 `CIUKI_RECOVERY_UPDATE`, `sysvc_admin` on the
+  credential, the package read as the caller); `ciuki-logs` reads the SECRET
+  `C:\SYSTEM\LOGS` through the administrator-checked, read-only Event Viewer
+  service (call 99 `CIUKI_RECOVERY_LOG`, MACHINE scope, LIST/READ);
+  `ciuki-status` reads only files an administrator reads at the console
+  (`SFC.LST` and `/System/Update` are SEALED, `BUILD.TXT` PROGRAM). The shell
+  refuses to run unless its own credential is a sessionless administrator
+  (`ciuki_security_self`). `shell/paths.c` stays as defence in depth only:
+  case-insensitive dispatch (every scp spelling, `ciuki-run scp` included,
+  goes through one check), no `\`, `:` or `..` component in any argument,
+  scp record names checked in Dropbear's sink (patch 0002,
+  `ciuki_scp_name_allowed`), `-r` only under `/Documents` and the profiles,
+  the hive slots, profile `Settings/Registry|Restart`, the boot inputs and
+  8.3 aliases under `/System`, `/Windows` and `/Programs` listed, C1 control
+  bytes sanitised in log text, `ciuki-stop` refusing when the credential
+  query fails.
 - **D3. Keys live under `/System/Settings/SSH/u<uid hex>/authorized_keys`.**
   A profile folder exists only after the account's first logon, so a trial
   image cannot carry `~/.ssh/authorized_keys` for an account that has never
@@ -153,17 +208,26 @@
   screenshots, power requests) go to the kernel log (system call 2, "[user
   <pid>] [sshd] …" in the serial capture and `BOOT.LOG`, streamed by the
   netlog lane) and are appended to `C:\SYSTEM\LOGS\SSH.LOG` (rotated to
-  `SSH1.LOG` at 256 KiB). `ciuki-logs ssh` prints it.
+  `SSH1.LOG` at 256 KiB). `ciuki-logs ssh` prints it. Since the second
+  review only the SYSTEM service writes `SSH.LOG`; the shell's and scp's
+  lines (administrator credential) go to the kernel log only, beside the
+  kernel's own `[security] remote session` line.
 - **D9. Reboot, shutdown and the screenshot through the kernel, bounded to the
   service lineage.** `power_authorized` and the new `DISPLAY_GET_CAPTURE`
-  devctl accept a live SYSTEM process whose own role or whose parent chain
-  (at most four hops) holds the SSHD role (`security_sshd_lineage`): the
-  service, its session, the shell and the programs the shell starts. A
-  user-credential child never qualifies. The capture is the kernel's
-  `fbdev_capture_rows()` of the panel, taken in bands of at most 64 KiB of
-  native rows and converted to XRGB8888 into the pinned user buffer (no
-  frame-sized contiguous kernel allocation whatever the mode), written by the
-  shell as a 24-bit BMP under `/Documents` or a profile.
+  devctl accept a live process whose own role or whose parent chain (at most
+  four hops) holds the SSHD role (`security_sshd_lineage`): the SYSTEM
+  service and its session, then the shell and the programs the shell starts
+  under the administrator's credential (second review: every hop must be
+  SYSTEM or an administrator, the role hop SYSTEM). A standard or Guest
+  credential never qualifies. The capture is the kernel's
+  `fbdev_capture_rows()` of the panel, taken in bands sized for the
+  XRGB8888 output (at most 64 KiB, 4 bytes a pixel; the native 16- or 32-bit
+  rows are read into the same band and widened in place, backwards),
+  copied into the pinned user buffer (no frame-sized contiguous kernel
+  allocation whatever the mode; 8-bit and other modes are ENODEV), written by
+  the shell as a 24-bit BMP under `/Documents` or a profile. The first
+  banded version sized the band with the mode's bytes per pixel and overran
+  it by up to 64 KiB at 16 bpp (second review, item A).
 
 ## 12. SSH service: what was built
 
@@ -219,6 +283,7 @@ foreground, `ciuki_hostkey_prepare`), `svr-session.c` (log route),
 | PID 1 starts the role after LOGON when `system_ssh_enabled()`; `trusted_roles` sized by the new role (restart on death like the other roles) | `proc/supervisor.c` |
 | `ssh=1` from `trial.cfg` (header-only `system_ssh_parse`) or the boot options | `core/system_settings.c`, `ciuki/system_settings.h` |
 | `power_authorized` accepts the lineage (SYSTEM route: REBOOT, OFF) | `core/power.c` |
+| `CIUKI_SECURITY_SPAWN_REMOTE 16u`: the SSH lineage's SYSTEM hops start a program under an authenticated administrator's own sessionless credential with a pipe-only descriptor map; audited (second review, D2) | `abi.h` (+ `abi_layout_test.c` row), `proc/security.c` (`remote_credential_template`, `security_credential_attach`, dispatcher), `proc/spawn.c` (`proc_spawn_remote`, `remote_descriptors`), `security.h` |
 | `DISPLAY_GET_CAPTURE 0x53540007` + `struct ciuki_display_capture` (48 bytes), `display_capture_system()` | `abi.h`, `core/display_present.c`, `proc/syscalls_file.c`; rows in `tests/host/abi_layout_test.c`, devctl uniqueness check |
 
 ### 12.4 Enabling and provisioning
@@ -264,11 +329,10 @@ should be called with `--user CiukiAdministrator`; its defaults
   `security_service_allowed` + `acct_submit`'s role rule + a non-console
   branch in `acct_auth_execute`), then `DROPBEAR_SVR_PASSWORD_AUTH 1` with
   `svr_auth_password` calling it instead of `crypt()`.
-- **13.2 Per-account kernel credential for remote shells.** A non-interactive
-  session kind in `security.c` (`session_reserve` allows it beside the
-  console session; `SPAWN_CREDENTIAL` accepts a pipe map for the SSHD role);
-  then the shell runs as the account and the administrator rule becomes the
-  kernel's. Until then D2 applies.
+- **13.2 Per-account kernel credential for remote shells.** Done in the
+  second review (D2 amendment, `CIUKI_SECURITY_SPAWN_REMOTE`) for
+  administrator accounts. Standard accounts stay refused at authentication;
+  admitting them later needs only the template to accept Users alone.
 - **13.3 Loader menu entry** "CiukiOS with network access for development"
   writing `ssh=1` into the boot options (real-mode `menu.inc`, byte budget).
 - **13.4 sftp.** OpenSSH's `sftp-server` needs `openat`/`fstatat`/symlinks the

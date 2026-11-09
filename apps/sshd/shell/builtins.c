@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#define IS(name) shell_name_equal(c, name)
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -27,8 +28,9 @@ static const char help_text[] =
     "  ciuki-screenshot <file>   save the panel as a 24-bit BMP\n"
     "  reboot (ciuki-reboot)     restart the machine        shutdown   power off\n"
     "  <program> [args]          any other /Programs name runs as a program\n"
-    "Files: scp and ciuki-screenshot write under /Documents or a profile only; SECRET/SEALED system\n"
-    "paths are refused (system files change only through ciuki-update).\n";
+    "The session runs under your administrator account: the kernel refuses SECRET system paths and\n"
+    "writes to SEALED ones, as at the console (system files change only through ciuki-update).\n"
+    "scp and ciuki-screenshot write under /Documents or a profile only.\n";
 
 static int protected_path(struct shell *s, const char *what, const char *path)
 {
@@ -84,6 +86,23 @@ static int cmd_type(struct shell *s, const char *path)
     return 0;
 }
 
+/* The client's scp server side: `scp -t <dir>` (upload) or `-f <path>`
+ * (download). scp runs under the administrator's credential, so the kernel
+ * refuses protected paths; paths.c refuses them first with a message
+ * (destinations /Documents or a profile, -r only there). Every spelling
+ * reaches this check: SCP, ciuki-run scp, ciuki-run SCP. */
+static int cmd_scp(struct shell *s, int argc, char *argv[])
+{
+    const char *path, *why;
+    if (!shell_scp_allowed(argc - 1, argv + 1, &path, &why)) {
+        shell_printf(s, "scp: refused: %s\n", why);
+        shell_audit(s, "refused scp %s", why);
+        return 126;
+    }
+    shell_audit(s, "scp %s %s", argv[1], path);
+    return shell_run_program(s, "scp", argc - 1, argv + 1, false);
+}
+
 static int power(struct shell *s, uint32_t action, const char *what)
 {
     shell_audit(s, "%s requested", what);
@@ -99,53 +118,50 @@ static int power(struct shell *s, uint32_t action, const char *what)
 int shell_execute(struct shell *s, int argc, char *argv[])
 {
     const char *c = argv[0];
-    if (!strcmp(c, "help") || !strcmp(c, "?")) { shell_write(s, help_text); return 0; }
-    if (!strcmp(c, "exit") || !strcmp(c, "logout") || !strcmp(c, "quit")) { s->quit = true; return 0; }
-    if (!strcmp(c, "whoami")) {
+    /* Defence in depth: no '\\', ':' or '..' in any argument (the kernel's
+     * policy under the administrator credential is the real boundary). */
+    for (int i = 1; i < argc; i++)
+        if (!shell_argument_clean(argv[i])) {
+            shell_printf(s, "%s: argument %d refused (\\, : or ..)\n", c, i);
+            shell_audit(s, "refused argument %s", c);
+            return 126;
+        }
+    if (IS("help") || IS("?")) { shell_write(s, help_text); return 0; }
+    if (IS("exit") || IS("logout") || IS("quit")) { s->quit = true; return 0; }
+    if (IS("whoami")) {
         shell_printf(s, "%s (%s) from %s\n", s->user, s->admin ? "administrator" : "standard account", s->peer);
         return 0;
     }
-    if (!strcmp(c, "ciuki-status") || !strcmp(c, "status")) return shell_status(s);
-    if (!strcmp(c, "ciuki-logs")) return shell_logs(s, argc > 1 ? argv[1] : "boot");
-    if (!strcmp(c, "dir") || !strcmp(c, "ls")) return cmd_dir(s, argc > 1 ? argv[1] : "/");
-    if (!strcmp(c, "type") || !strcmp(c, "cat")) {
+    if (IS("ciuki-status") || IS("status")) return shell_status(s);
+    if (IS("ciuki-logs")) return shell_logs(s, argc > 1 ? argv[1] : "boot");
+    if (IS("dir") || IS("ls")) return cmd_dir(s, argc > 1 ? argv[1] : "/");
+    if (IS("type") || IS("cat")) {
         if (argc < 2) { shell_printf(s, "usage: type <file>\n"); return 2; }
         return cmd_type(s, argv[1]);
     }
-    if (!strcmp(c, "cd")) { shell_write(s, "cd: the remote shell has no working folder; use full paths\n"); return 1; }
+    if (IS("cd")) { shell_write(s, "cd: the remote shell has no working folder; use full paths\n"); return 1; }
     if (!s->admin) { shell_printf(s, "%s: administrator account required\n", c); return 126; }
-    if (!strcmp(c, "reboot") || !strcmp(c, "ciuki-reboot")) return power(s, CIUKI_POWER_REBOOT, "reboot");
-    if (!strcmp(c, "shutdown") || !strcmp(c, "poweroff") || !strcmp(c, "ciuki-shutdown"))
+    if (IS("reboot") || IS("ciuki-reboot")) return power(s, CIUKI_POWER_REBOOT, "reboot");
+    if (IS("shutdown") || IS("poweroff") || IS("ciuki-shutdown"))
         return power(s, CIUKI_POWER_OFF, "shutdown");
-    if (!strcmp(c, "ciuki-screenshot")) {
+    if (IS("ciuki-screenshot")) {
         if (argc < 2) { shell_printf(s, "usage: ciuki-screenshot <file.bmp>\n"); return 2; }
         if (!shell_path_writable(argv[1])) return protected_path(s, "ciuki-screenshot", argv[1]);
         return shell_screenshot(s, argv[1]);
     }
-    if (!strcmp(c, "scp")) {
-        /* The client's scp server side: `scp -t <dir>` (upload) or `-f <path>`
-         * (download). Destinations are /Documents or a profile; nothing
-         * protected is read or written (paths.c). */
-        const char *path, *why;
-        if (!shell_scp_allowed(argc - 1, argv + 1, &path, &why)) {
-            shell_printf(s, "scp: refused: %s\n", why);
-            shell_audit(s, "refused scp %s", why);
-            return 126;
-        }
-        shell_audit(s, "scp %s %s", argv[1], path);
-        return shell_run_program(s, "scp", argc - 1, argv + 1, false);
-    }
-    if (!strcmp(c, "ciuki-stop")) {
+    if (IS("scp")) return cmd_scp(s, argc, argv);
+    if (IS("ciuki-stop")) {
         if (argc < 2) { shell_printf(s, "usage: ciuki-stop <pid|name>\n"); return 2; }
         return shell_stop(s, argv[1]);
     }
-    if (!strcmp(c, "ciuki-ps") || !strcmp(c, "ps")) return shell_list_processes(s);
-    if (!strcmp(c, "ciuki-run")) {
+    if (IS("ciuki-ps") || IS("ps")) return shell_list_processes(s);
+    if (IS("ciuki-run")) {
         if (argc < 2) { shell_printf(s, "usage: ciuki-run <program> [args] | ciuki-run --list\n"); return 2; }
         if (!strcmp(argv[1], "--list")) return cmd_dir(s, "/Programs");
+        if (shell_name_equal(argv[1], "scp")) return cmd_scp(s, argc - 1, argv + 1);
         return shell_run_program(s, argv[1], argc - 2, argv + 2, true);
     }
-    if (!strcmp(c, "ciuki-update")) return shell_run_program(s, "ciuki-update", argc - 1, argv + 1, s->pty);
+    if (IS("ciuki-update")) return shell_run_program(s, "ciuki-update", argc - 1, argv + 1, s->pty);
     /* Any other name: a program under /Programs (scp -t ... arrives here). */
     return shell_run_program(s, c, argc - 1, argv + 1, s->pty);
 }

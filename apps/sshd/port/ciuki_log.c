@@ -2,9 +2,14 @@
  * twice: to the kernel log (system call 2, "[user <pid>] [sshd] ..." in the
  * serial capture and C:\SYSTEM\LOGS\BOOT.LOG, streamed by the netlog lane)
  * and appended to C:\SYSTEM\LOGS\SSH.LOG, the SSH service's own log that
- * `ciuki-logs ssh` prints. /System/Logs is SECRET: only this SYSTEM lineage
- * writes it. The file is bounded like the kernel's system logs: once it
- * passes 256 KiB it is renamed SSH1.LOG (one previous generation kept).
+ * `ciuki-logs ssh` prints. /System/Logs is SECRET: only the SYSTEM service
+ * (the listener and its per-connection sessions) writes it. The remote shell
+ * and scp run under the administrator's own credential and cannot open it,
+ * so their audit lines go to the kernel log only (the first EACCES ends the
+ * file attempts of that process); the kernel adds its own audit line for
+ * every remote start ("[security] remote session"). The file is bounded like
+ * the kernel's system logs: once it passes 256 KiB it is renamed SSH1.LOG
+ * (one previous generation kept).
  * SPDX-License-Identifier: MIT */
 #include "ciuki_port.h"
 #include <ciuki/runtime.h>
@@ -50,11 +55,17 @@ static void rotate_if_large(void)
     }
 }
 
+static int file_refused;
+
 static void file_line(int priority, const char *text)
 {
+    if (file_refused) return;
     rotate_if_large();
     int fd = open(SSH_LOG, O_WRONLY | O_CREAT | O_APPEND, 0600);
-    if (fd < 0) return;
+    if (fd < 0) {
+        if (errno == EACCES || errno == EPERM) file_refused = 1; /* not the SYSTEM service */
+        return;
+    }
     char stamp[32] = "";
     time_t now = time(NULL);
     struct tm *tm = gmtime(&now);

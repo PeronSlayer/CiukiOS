@@ -63,6 +63,8 @@ int shell_path_protected(const char *path);
 int shell_path_readable(const char *path);
 int shell_path_writable(const char *path);
 int shell_scp_allowed(int argc, char *argv[], const char **path, const char **why);
+int shell_name_equal(const char *a, const char *b);
+int shell_argument_clean(const char *arg);
 /* log line for the audit trail (port/ciuki_log.c) */
 void ciuki_ssh_log_line(int priority, const char *text);
 void shell_audit(const struct shell *s, const char *format, ...) __attribute__((format(printf, 2, 3)));

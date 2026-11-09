@@ -23,7 +23,15 @@
  * SPDX-License-Identifier: MIT */
 #include "ciuki_port.h"
 #include <ciuki/abi.h>
+#include <ciuki/runtime.h>
+#include <ciuki/security.h>
 #include <ciuki/spawn.h>
+/* The installed SDK copy of ciuki/abi.h may predate the remote-session
+ * operation (sdk/build_sdk.py reinstalls it with the kernel headers); the
+ * value is frozen in the kernel header and tests/host/abi_layout_test.c. */
+#ifndef CIUKI_SECURITY_SPAWN_REMOTE
+#define CIUKI_SECURITY_SPAWN_REMOTE 16u
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -56,8 +64,47 @@ static void close_pair(int p[2])
     if (p[1] >= 0) close(p[1]);
 }
 
+int ciuki_ssh_env_name_valid(const char *name)
+{
+    size_t n = name ? strlen(name) : 0;
+    if (!n || n > 31) return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'))
+            return 0;
+    }
+    return 1;
+}
+
+/* Review item 2 (lead decision): the shell and every program it starts run
+ * under the authenticated administrator's own credential, so the kernel's
+ * file policy applies to the remote session exactly as at the console.
+ * System call 101 operation CIUKI_SECURITY_SPAWN_REMOTE (SSH lineage only)
+ * takes the account credential (uid, Administrators+Users) and a pipe-only
+ * descriptor map; the kernel audits the start. */
+static ciuki_pid_t spawn_as_administrator(uint32_t uid, const char *path, char *const argv[], char *const envp[],
+                                          const struct ciuki_spawn_fd *fds, uint32_t count)
+{
+    struct ciuki_credential cred;
+    memset(&cred, 0, sizeof(cred));
+    cred.version = CIUKI_SECURITY_VERSION; cred.size = sizeof(cred);
+    cred.uid = uid; cred.primary_gid = CIUKI_GID_USERS; cred.group_count = 2;
+    cred.groups[0] = CIUKI_GID_ADMINISTRATORS; cred.groups[1] = CIUKI_GID_USERS;
+    struct ciuki_spawn_args spawn;
+    memset(&spawn, 0, sizeof(spawn));
+    spawn.size = sizeof(spawn); spawn.path = (uint32_t)(uintptr_t)path; spawn.argv = (uint32_t)(uintptr_t)argv;
+    spawn.envp = (uint32_t)(uintptr_t)envp; spawn.fd_list = (uint32_t)(uintptr_t)fds; spawn.fd_count = count;
+    spawn.flags = CIUKI_SPAWN_NEW_GROUP;
+    struct ciuki_security_args a;
+    memset(&a, 0, sizeof(a));
+    a.version = CIUKI_SECURITY_VERSION; a.size = sizeof(a); a.operation = CIUKI_SECURITY_SPAWN_REMOTE;
+    a.credential_address = (uint32_t)(uintptr_t)&cred; a.spawn_address = (uint32_t)(uintptr_t)&spawn;
+    if (ciuki_security(&a) < 0) return -1;
+    return (ciuki_pid_t)a.result;
+}
+
 int ciuki_ssh_spawn_command(const char *shell, const char *command, char *const envp[],
-                            int pty, struct ciuki_ssh_child *out)
+                            int pty, uint32_t uid, struct ciuki_ssh_child *out)
 {
     int in[2] = {-1, -1}, outp[2] = {-1, -1}, err[2] = {-1, -1};
     if (!shell || !out) { errno = EINVAL; return -1; }
@@ -76,9 +123,10 @@ int ciuki_ssh_spawn_command(const char *shell, const char *command, char *const 
     char *argv[4] = {argv0, NULL, NULL, NULL};
     if (command) { argv[1] = "-c"; argv[2] = (char *)command; }
     struct ciuki_spawn_fd fds[] = {{in[0], 0}, {outp[1], 1}, {pty ? outp[1] : err[1], 2}};
-    ciuki_pid_t pid = ciuki_spawn(shell, argv, envp, fds, 3, CIUKI_SPAWN_NEW_GROUP);
+    ciuki_pid_t pid = spawn_as_administrator(uid, shell, argv, envp, fds, 3);
     int saved = errno;
-    /* The child holds its own copies; the parent keeps the far ends only. */
+    /* The kernel moved the child's pipe ends into the child (handoff); on
+     * failure they are still ours. The parent keeps the far ends only. */
     close(in[0]); close(outp[1]);
     if (err[1] >= 0) close(err[1]);
     if (pid < 0) {

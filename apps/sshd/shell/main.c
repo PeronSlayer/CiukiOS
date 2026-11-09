@@ -1,6 +1,8 @@
 /* fx-ota ssh: /Programs/ciuki-shell entry point (see shell.h).
  * SPDX-License-Identifier: MIT */
 #include "shell.h"
+#include <ciuki/abi.h>
+#include <ciuki/security.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -51,7 +53,19 @@ int main(int argc, char **argv)
     s.lines = env_unsigned("LINES", 24);
     signal(SIGPIPE, SIG_IGN);
     /* The service authenticates enabled administrator accounts only
-     * (ciuki_auth.c); the shell refuses anything else as well. */
+     * (ciuki_auth.c) and starts this shell under that account's own kernel
+     * credential (CIUKI_SECURITY_SPAWN_REMOTE). The shell refuses anything
+     * else as well, SYSTEM included: the kernel's file policy must apply. */
+    struct ciuki_credential self;
+    memset(&self, 0, sizeof(self));
+    bool member = false;
+    if (ciuki_security_self(&self) == 0 && self.uid != CIUKI_UID_SYSTEM && !self.session_id)
+        for (uint32_t i = 0; i < self.group_count && i < 8; i++) if (self.groups[i] == CIUKI_GID_ADMINISTRATORS) member = true;
+    if (!member) {
+        shell_audit(&s, "refused: not running under an administrator credential (uid=%u)", (unsigned)self.uid);
+        shell_write(&s, "ciuki-shell: must run under the authenticated administrator's credential\n");
+        return 126;
+    }
     if (!s.admin) {
         shell_audit(&s, "refused: not an administrator account");
         shell_write(&s, "ciuki-shell: administrator account required\n");

@@ -96,11 +96,39 @@ class DropbearPin(unittest.TestCase):
     def test_administrators_only(self):
         auth = (ROOT / "apps/sshd/port/ciuki_auth.c").read_text()
         self.assertIn("flags = rd32(reply + 24)", auth)
-        self.assertIn("if (!(flags & 1u) || !out->admin || (groups & 4u)) return ENOENT;", auth)
+        self.assertIn("out->admin = groups == 3u;", auth)
+        self.assertIn("if (!(flags & 1u) || groups != 3u) return ENOENT;", auth)
         self.assertIn('"/System/Settings/SSH/u%08x/authorized_keys"', auth)
         main = (ROOT / "apps/sshd/shell/main.c").read_text()
         self.assertIn("administrator account required", main)
         self.assertNotIn("--standard-account", (ROOT / "scripts/ciuki_ssh_setup.py").read_text())
+        # re-review B: the shell refuses to run as SYSTEM (the kernel's policy must apply)
+        self.assertIn("ciuki_security_self(&self)", main)
+        self.assertIn("self.uid != CIUKI_UID_SYSTEM", main)
+
+    def test_session_runs_as_the_administrator(self):
+        """Re-review B (fails on 853cc0aec): the session child is started with
+        CIUKI_SECURITY_SPAWN_REMOTE under the authenticated uid, never with a
+        plain ciuki_spawn in the SYSTEM lineage; logs come from call 99."""
+        spawn = (ROOT / "apps/sshd/port/ciuki_spawn.c").read_text()
+        self.assertIn("a.operation = CIUKI_SECURITY_SPAWN_REMOTE;", spawn)
+        self.assertIn("cred.groups[0] = CIUKI_GID_ADMINISTRATORS; cred.groups[1] = CIUKI_GID_USERS;", spawn)
+        self.assertNotIn("ciuki_spawn(shell,", spawn)
+        patch = (ROOT / "apps/sshd/patches/0001-ciukios-port.patch").read_text()
+        self.assertIn("ses.authstate.pw_uid, &child)", patch)
+        scp = (ROOT / "apps/sshd/patches/0002-ciukios-scp-names.patch").read_text()
+        self.assertIn("+++ b/src/scp.c", scp)
+        self.assertIn("if (!ciuki_scp_name_allowed(cp)) {", scp)
+        logs = (ROOT / "apps/sshd/shell/logs.c").read_text()
+        self.assertIn("ciuki_system_log_read(CIUKI_SYSTEM_LOG_MACHINE", logs)
+        self.assertIn("ciuki_system_log_list(CIUKI_SYSTEM_LOG_MACHINE", logs)
+        self.assertNotIn('opendir("/System/Logs")', logs)
+        self.assertNotIn("open(path, O_RDONLY)", logs.split("static int print_log")[1])
+        builtins = (ROOT / "apps/sshd/shell/builtins.c").read_text()
+        self.assertIn('if (IS("scp")) return cmd_scp(s, argc, argv);', builtins)
+        self.assertIn('if (shell_name_equal(argv[1], "scp")) return cmd_scp(s, argc - 1, argv + 1);', builtins)
+        run = (ROOT / "apps/sshd/shell/run.c").read_text()
+        self.assertIn("ciuki_security_process((uint32_t)pid, &cred) != 0 || cred.uid == CIUKI_UID_SYSTEM", run)
 
 
 class KernelHooks(unittest.TestCase):
@@ -124,6 +152,14 @@ class KernelHooks(unittest.TestCase):
         self.assertIn("system_ssh_enabled()", supervisor)
         power = (ROOT / "src/kernel/core/power.c").read_text()
         self.assertIn("security_sshd_lineage(caller)", power)
+        # re-review B: the kernel entry point, SSH lineage only, audited
+        self.assertIn("#define CIUKI_SECURITY_SPAWN_REMOTE 16u", (ROOT / "src/kernel/include/ciuki/abi.h").read_text())
+        self.assertIn('"constant.CIUKI_SECURITY_SPAWN_REMOTE"', (ROOT / "tests/host/abi_layout_test.c").read_text())
+        self.assertIn("if (remote && !security_sshd_lineage(p)) {", security)
+        self.assertIn("static int remote_credential_template(const struct ciuki_credential *c)", security)
+        spawn = (ROOT / "src/kernel/proc/spawn.c").read_text()
+        self.assertIn("if (!security_sshd_lineage(parent) || !security_system(parent)) return -EPERM;", spawn)
+        self.assertIn('"[security] remote session: uid=%u program=%s pid=%u by pid=%u"', spawn)
         files = (ROOT / "src/kernel/proc/syscalls_file.c").read_text()
         self.assertIn("DISPLAY_GET_CAPTURE", files)
         self.assertIn("security_sshd_lineage(p)", files)
@@ -132,6 +168,9 @@ class KernelHooks(unittest.TestCase):
         # review item 6: banded capture, no frame-sized contiguous allocation
         self.assertIn("fbdev_capture_rows(f.generation,y,rows", present)
         self.assertIn("pmm_alloc_contig(band_pages)", present)
+        # re-review A: the band holds the 4-byte output, not the native bytes
+        self.assertIn("unsigned band_rows=65536u/(f.width*4);", present)
+        self.assertIn("unsigned band_bytes=band_rows*f.width*4;", present)
         self.assertIn("int fbdev_capture_rows(uint32_t generation, unsigned first, unsigned rows",
                       (ROOT / "src/kernel/drivers/fbdev.c").read_text())
         settings = (ROOT / "src/kernel/core/system_settings.c").read_text()

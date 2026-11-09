@@ -208,9 +208,9 @@ int shell_stop(struct shell *s, const char *what)
      * itself started them (a ciuki-run descendant). */
     struct ciuki_credential cred;
     memset(&cred, 0, sizeof(cred));
-    if (ciuki_security_process((uint32_t)pid, &cred) == 0 && cred.uid == CIUKI_UID_SYSTEM && !descendant((uint32_t)pid)) {
-        shell_printf(s, "ciuki-stop: pid %lu is a SYSTEM process; refused\n", pid);
-        shell_audit(s, "refused stop pid=%lu (SYSTEM)", pid);
+    if (!descendant((uint32_t)pid) && (ciuki_security_process((uint32_t)pid, &cred) != 0 || cred.uid == CIUKI_UID_SYSTEM)) {
+        shell_printf(s, "ciuki-stop: pid %lu is a SYSTEM process or its credential is unknown; refused\n", pid);
+        shell_audit(s, "refused stop pid=%lu", pid);
         return 126;
     }
     shell_audit(s, "stop pid=%lu", pid);

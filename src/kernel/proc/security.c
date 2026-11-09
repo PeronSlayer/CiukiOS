@@ -18,6 +18,7 @@ extern int channel_peer_get(struct process *, int32_t, struct security_peer *) _
 extern bool channel_peer_live(const struct security_peer *) __attribute__((weak));
 extern void channel_peer_put(struct security_peer *) __attribute__((weak));
 extern int proc_spawn_credential(uint32_t, uint32_t, uint32_t, uint32_t *) __attribute__((weak));
+extern int proc_spawn_remote(uint32_t, const struct ciuki_credential *, uint32_t, uint32_t, uint32_t *) __attribute__((weak));
 
 struct security_session {
     struct ciuki_credential credential;
@@ -221,6 +222,47 @@ static int credential_template(const struct ciuki_credential *c)
     if (c->group_count == 2 && c->groups[0] == 544 && c->groups[1] == 545) return 0;
     return ordinary && c->group_count == 1 && c->groups[0] == 545 ? 0 : -EINVAL;
 }
+/* fx-ota ssh (review): the credential of a remote administrator session.
+ * Administrators only (lead decision 2026-11-09), no console session, no
+ * interactive flag: the kernel's file policy then treats the remote shell
+ * exactly as that administrator at the console (PROFILE of any user, SEALED
+ * read-only, SECRET refused), and the desktop/display rules see no session. */
+static int remote_credential_template(const struct ciuki_credential *c)
+{
+    if (c->version != 1) return -EOPNOTSUPP;
+    if (c->size != 64 || c->session_id || c->reserved || c->flags) return -EINVAL;
+    for (unsigned i = 2; i < 8; i++) if (c->groups[i]) return -EINVAL;
+    bool ordinary = c->uid >= CIUKI_UID_FIRST_USER && c->uid <= CIUKI_UID_LAST_USER;
+    if (!ordinary && c->uid != CIUKI_UID_ADMINISTRATOR) return -EINVAL;
+    if (c->primary_gid != CIUKI_GID_USERS || c->group_count != 2 ||
+        c->groups[0] != CIUKI_GID_ADMINISTRATORS || c->groups[1] != CIUKI_GID_USERS) return -EINVAL;
+    return 0;
+}
+int security_credential_attach(struct process *p, const struct ciuki_credential *c)
+{
+    int err = remote_credential_template(c);
+    if (err) return err;
+    if (!p || p->published || p->state != PROC_PREPARING || !p->subject || p->subject->refs != 1 || p->threads)
+        return -EINVAL;
+    if (p->subject->session) { p->subject->session->refs--; p->subject->session = 0; }
+    p->subject->credential = *c;
+    /* Cross-credential cwd and descriptors are never inherited (the remote
+     * spawn hands its pipes over afterwards, channel_endpoint_handoff). */
+    for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++) {
+        struct proc_object *o = p->fds[i].object;
+        p->fds[i] = (struct proc_fd){ 0 };
+        if (o) {
+            if (channel_fd_closed) channel_fd_closed(p,o);
+            o->release(o);
+        }
+    }
+    void *cwd = p->cwd;
+    p->cwd = 0;
+    if (cwd && p->cwd_release) p->cwd_release(cwd);
+    p->cwd_retain = 0;
+    p->cwd_release = 0;
+    return security_process_live(p) ? 0 : -EACCES;
+}
 static int profile_template(const struct ciuki_security_profile *p, uint32_t uid)
 {
     if (p->version != 1) return -EOPNOTSUPP;
@@ -417,11 +459,14 @@ uint32_t security_subject_pid(const struct security_subject *s) { return s ? s->
 uint32_t security_subject_process_generation(const struct security_subject *s) { return s ? s->process_generation : 0; }
 bool security_logon(const struct process *p)
 { return security_system(p) && security_role(p) == CIUKI_SECURITY_ROLE_LOGON && security_process_live(p); }
-/* fx-ota ssh: SYSTEM processes of the SSH service's lineage (the service, its
- * per-connection session, the command shell and the programs the shell
- * starts) may ask for the reboot/shutdown and the screen snapshot. Every hop
- * must itself be a live SYSTEM process: a user-credential child never inherits
- * the authority. */
+/* fx-ota ssh: the SSH service's lineage (the SYSTEM service and its
+ * per-connection sessions, then the remote shell and the programs it starts,
+ * which run under the authenticated administrator's own credential) may ask
+ * for the reboot/shutdown and the screen snapshot, as an administrator at the
+ * console may. Every hop must be a live administrator or SYSTEM process and
+ * the chain must reach the SYSTEM role process: a standard or Guest
+ * credential never inherits the authority, and only the SYSTEM hops may start
+ * a remote session (CIUKI_SECURITY_SPAWN_REMOTE, spawn.c). */
 static const struct process *lineage_parent(const struct process *p)
 {
     if (!p->ppid) return 0;
@@ -433,9 +478,12 @@ static const struct process *lineage_parent(const struct process *p)
 }
 bool security_sshd_lineage(const struct process *p)
 {
+    /* Each hop is a live SYSTEM process (the service, its per-connection
+     * session) or an administrator-credential process started by the remote
+     * spawn (the shell and what it runs); the chain must reach the role. */
     for (unsigned depth = 0; p && depth < 4; depth++) {
-        if (!security_system(p) || !security_process_live(p)) return false;
-        if (security_role(p) == CIUKI_SECURITY_ROLE_SSHD) return true;
+        if (!security_process_live(p) || !security_admin(p)) return false;
+        if (security_system(p) && security_role(p) == CIUKI_SECURITY_ROLE_SSHD) return true;
         p = lineage_parent(p);
     }
     return false;
@@ -1006,16 +1054,22 @@ int security_syscall(struct trap_frame *tf)
     if ((err = copy_from_user(&a, tf->ebx, 64))) return err;
     if (a.version != 1) return -EOPNOTSUPP;
     if (a.size != 64 || a.result || a.state || a.reserved[0] || a.reserved[1]) return -EINVAL;
-    if (a.operation < 1 || a.operation > 15) return -EINVAL;
-    bool extended = a.operation >= 8;
+    if (a.operation < 1 || a.operation > 16) return -EINVAL;
+    bool extended = a.operation >= 8 && a.operation <= 15;
     bool query = a.operation <= CIUKI_SECURITY_QUERY_PEER;
     bool create = a.operation == CIUKI_SECURITY_SESSION_CREATE;
     bool spawn = a.operation == CIUKI_SECURITY_SPAWN_CREDENTIAL;
     bool end = a.operation == CIUKI_SECURITY_SESSION_END;
+    bool remote = a.operation == CIUKI_SECURITY_SPAWN_REMOTE; /* fx-ota ssh */
     if ((create || spawn || end || (a.operation>=8 && a.operation<=11)) && !security_logon(p)) return -EPERM;
+    if (remote && !security_sshd_lineage(p)) {
+        if (klog) klog("[security] remote session refused: pid=%u is not the SSH service", p ? p->pid : 0);
+        return -EPERM;
+    }
     if (!security_process_live(p)) return -EACCES;
     if ((a.flags && !end) || (end && a.flags != CIUKI_SECURITY_END_BEGIN && a.flags != CIUKI_SECURITY_END_COLLECT) ||
-        (!create && (a.credential_address || a.profile_address)) || (!spawn && !extended && a.spawn_address) ||
+        (!create && !remote && (a.credential_address || a.profile_address)) || (remote && (a.profile_address || a.session_id)) ||
+        (!spawn && !remote && !extended && a.spawn_address) ||
         (a.operation != CIUKI_SECURITY_QUERY_PROCESS && a.target_pid) ||
         (a.operation != CIUKI_SECURITY_QUERY_PEER && a.endpoint_fd) ||
         ((query || create) && a.session_id) || (!query && !extended && (a.output_address || a.output_bytes))) return -EINVAL;
@@ -1085,6 +1139,12 @@ int security_syscall(struct trap_frame *tf)
         if ((err = copy_from_user(&credential, a.credential_address, 64)) ||
             (err = copy_from_user(&profile, a.profile_address, 112))) return err;
     }
+    if (remote) {
+        if (!a.credential_address || !a.spawn_address) return -EINVAL;
+        if ((err = security_span(a.credential_address, 64))) return err;
+        if (security_overlap(tf->ebx, 64, a.credential_address, 64)) return -EINVAL;
+        if ((err = copy_from_user(&credential, a.credential_address, 64))) return err;
+    }
     if (query) {
         if ((err = security_span(a.output_address, 64))) return err;
         if (security_overlap(tf->ebx, 64, a.output_address, 64)) return -EINVAL;
@@ -1110,6 +1170,9 @@ int security_syscall(struct trap_frame *tf)
     case CIUKI_SECURITY_SESSION_CREATE: err = security_session_create_for(p, &credential, &profile, &a.result); break;
     case CIUKI_SECURITY_SPAWN_CREDENTIAL:
         err = proc_spawn_credential ? proc_spawn_credential(a.spawn_address, a.session_id, tf->ebx, &a.result) : -ENOSYS;
+        break;
+    case CIUKI_SECURITY_SPAWN_REMOTE:
+        err = proc_spawn_remote ? proc_spawn_remote(a.spawn_address, &credential, tf->ebx, a.credential_address, &a.result) : -ENOSYS;
         break;
     case CIUKI_SECURITY_SESSION_END:
         err = security_session_end(a.session_id, a.flags == CIUKI_SECURITY_END_BEGIN, &a.state); break;

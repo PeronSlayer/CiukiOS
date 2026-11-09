@@ -13,6 +13,7 @@
 
 int ciuki_ssh_peer_allowed(uint32_t);
 void ciuki_ssh_sanitize(char *text);
+int ciuki_scp_name_allowed(const char *name);
 void ciuki_ssh_log_line(int priority, const char *text) { (void)priority; (void)text; }
 
 static int failures;
@@ -138,7 +139,7 @@ static void test_paths(void)
     CHECK(shell_path_protected("/System/VMM.ELF") && shell_path_protected("/System/SFC.LST") && shell_path_protected("/CIUKILDR"));
     CHECK(shell_path_protected("/System/Update/PENDING") && shell_path_protected("/System/Rollback/System/VMM.ELF"));
     CHECK(shell_path_protected("/System/Settings/SSH/u000001f4/authorized_keys") && shell_path_protected("/System/Settings/trial.cfg"));
-    CHECK(!shell_path_protected("/System/Settings/performance.cfg") && !shell_path_protected("/Programs/terminal"));
+    CHECK(!shell_path_protected("/System/Settings/desktop.cfg") && !shell_path_protected("/Programs/terminal"));
     CHECK(!shell_path_protected("/System/Services2")); /* component match, not a string prefix */
     /* writes */
     CHECK(shell_path_writable("/Documents/Updates/pkg.cup") && shell_path_writable("/Documents/shot.bmp"));
@@ -164,6 +165,50 @@ static void test_paths(void)
     CHECK(!shell_scp_allowed(2, bad, &path, &why));
 }
 
+/* Re-review B (lead decision 2026-11-09): the kernel is the boundary; these
+ * defence-in-depth rules each failed on 853cc0aec. */
+static void test_review_b(void)
+{
+    const char *path, *why;
+    /* Dispatch is case-insensitive like the /Programs lookup: SCP is scp. */
+    CHECK(shell_name_equal("SCP", "scp") && shell_name_equal("Ciuki-Run", "ciuki-run") && !shell_name_equal("scpx", "scp"));
+    CHECK(!shell_name_equal("sc", "scp") && shell_name_equal("", ""));
+    /* scp -r -f /System: a recursive transfer walks the tree; only /Documents and the profiles. */
+    char *rsys[] = {"-r", "-f", "/System"};
+    CHECK(!shell_scp_allowed(3, rsys, &path, &why));
+    char *rprog[] = {"-rf", "/Programs"};
+    CHECK(!shell_scp_allowed(2, rprog, &path, &why));
+    char *rdoc[] = {"-r", "-f", "/Documents/shots"};
+    CHECK(shell_scp_allowed(3, rdoc, &path, &why));
+    char *rprof[] = {"-r", "-t", "/Windows/Profiles/u000001f4/Documents"};
+    CHECK(shell_scp_allowed(3, rprof, &path, &why));
+    /* No '\\', ':' or '..' component in any argument. */
+    CHECK(!shell_argument_clean("/Documents/..\\..\\System\\VMM.ELF") && !shell_argument_clean("C:/System"));
+    CHECK(!shell_argument_clean("/Documents/../System") && !shell_argument_clean("..") && !shell_argument_clean("a/.."));
+    CHECK(shell_argument_clean("/Documents/a..b/x.cup") && shell_argument_clean("-t") && shell_argument_clean("..."));
+    char *drive[] = {"-t", "C:/Documents"};
+    CHECK(!shell_scp_allowed(2, drive, &path, &why));
+    /* The scp record name `C0644 4 ..\\..\\System\\VMM.ELF` (scp.c sink, patch 0002). */
+    CHECK(!ciuki_scp_name_allowed("..\\..\\System\\VMM.ELF") && !ciuki_scp_name_allowed("C:VMM.ELF"));
+    CHECK(!ciuki_scp_name_allowed("a/b") && !ciuki_scp_name_allowed("..") && !ciuki_scp_name_allowed("."));
+    CHECK(!ciuki_scp_name_allowed("") && !ciuki_scp_name_allowed("x\ny") && !ciuki_scp_name_allowed("x\x7fy"));
+    CHECK(ciuki_scp_name_allowed("update-1.cup") && ciuki_scp_name_allowed("..cup") && ciuki_scp_name_allowed("a b.bmp"));
+    /* Kernel-protected names the old list missed (security_policy.c). */
+    CHECK(shell_path_protected("/Windows/USER.CRG.0") && shell_path_protected("/windows/system.crg"));
+    CHECK(shell_path_protected("/Windows/Profiles/u000003e8/USER.CRG") && shell_path_protected("/Windows/Profiles/u000003e8/user.crg.1"));
+    CHECK(shell_path_protected("/Windows/Profiles/u000003e8/Settings/Registry/x") &&
+          shell_path_protected("/Windows/Profiles/u000003e8/Settings/Restart"));
+    CHECK(!shell_path_protected("/Windows/Profiles/u000003e8/Settings/desktop.cfg"));
+    CHECK(shell_path_protected("/System/HWPROF.CFG") && shell_path_protected("/System/DOSBOOT.CFG") &&
+          shell_path_protected("/System/SFC.PND") && shell_path_protected("/System/SFC.PNT") && shell_path_protected("/System/SFC.CPN"));
+    CHECK(shell_path_protected("/System/Settings/performance.cfg") && shell_path_protected("/System/Settings/clock.cfg") &&
+          shell_path_protected("/System/Settings/accel.cfg") && shell_path_protected("/System/Settings/ACCEL-S3.CFG"));
+    CHECK(!shell_path_writable("/Windows/Profiles/u000003e8/USER.CRG"));
+    /* 8.3 aliases of system names. */
+    CHECK(shell_path_protected("/System/Settings/PERFOR~1.CFG") && shell_path_protected("/SYSTEM/SYSBCK~1"));
+    CHECK(!shell_path_protected("/Documents/REPORT~1.TXT"));
+}
+
 /* Review item 6: control characters never reach the log. */
 static void test_sanitize(void)
 {
@@ -171,11 +216,16 @@ static void test_sanitize(void)
     ciuki_ssh_sanitize(text);
     CHECK(!strchr(text, '\n') && !strchr(text, 0x1b) && !strchr(text, 0x7f));
     CHECK(!strncmp(text, "cmd ciuki-status.[sshd] forged line.[2Jend.", 42));
+    /* C1 controls (0x80-0x9f; 0x9b is CSI on an 8-bit terminal); 0xa0 and up stay. */
+    char c1[] = "a\x9b" "2Jb\x85" "c\x80\x9f\xa0\xe9";
+    ciuki_ssh_sanitize(c1);
+    CHECK(!strcmp(c1, "a.2Jb.c..\xa0\xe9"));
 }
 
 int main(void)
 {
     test_paths();
+    test_review_b();
     test_sanitize();
     test_line_discipline();
     test_split();

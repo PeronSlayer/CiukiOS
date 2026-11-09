@@ -36,6 +36,9 @@ int security_exec_open(struct process *child, const char *path, struct ciuki_fil
 /* Internal bootstrap only. No executable name in public spawn grants SYSTEM. */
 int security_bootstrap_desktop(struct process *child);
 int proc_spawn_credential(uint32_t spawn, uint32_t session, uint32_t outer, uint32_t *pid);
+/* fx-ota ssh (review): the remote administrator session. */
+int security_credential_attach(struct process *p, const struct ciuki_credential *c);
+int proc_spawn_remote(uint32_t spawn, const struct ciuki_credential *c, uint32_t outer, uint32_t credential_va, uint32_t *pid);
 /* Retains the actual endpoint and subject across asynchronous service work. */
 struct security_peer {
     struct proc_object *endpoint;

@@ -1082,9 +1082,12 @@ static void h13_native(void)
     static const uint32_t unknown_nr[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 92, 93, 94, 95, 102, 103, 255, 0x7fffffffu, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_nr) / sizeof(*unknown_nr); i++)
         H13_REFUSED(&alice, "unknown syscall", h13_proc(&alice, unknown_nr[i], USER, 64, 0), -ENOSYS, -ENOSYS);
-    static const uint32_t unknown_101[] = {0, 15, 16, 255, 0xffffffffu};
+    static const uint32_t unknown_101[] = {0, 15, 17, 255, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_101) / sizeof(*unknown_101); i++)
         H13_REFUSED(&alice, "unknown call-101 operation", h13_security(&alice, unknown_101[i], 0, 0), -EINVAL, -EINVAL);
+    /* fx-ota ssh: 16 (SPAWN_REMOTE) is the SSH service lineage's alone. */
+    H13_REFUSED(&alice, "remote session spawn", h13_security(&alice, CIUKI_SECURITY_SPAWN_REMOTE, 0, 0), -EPERM, -EPERM);
+    H13_REFUSED(&admin, "remote session spawn", h13_security(&admin, CIUKI_SECURITY_SPAWN_REMOTE, 0, 0), -EPERM, -EPERM);
     static const uint32_t unknown_99[] = {13, 64, 0x7fffffffu, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_99) / sizeof(*unknown_99); i++)
         H13_REFUSED(&admin, "unknown call-99 service", h13_recovery(&admin, unknown_99[i], 32), -ENOSYS, -ENOSYS);

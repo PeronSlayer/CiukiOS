@@ -8,11 +8,20 @@
  *   uptime_ms=, uptime=, network=, ipv4=, account=, admin=
  * ciuki-logs prints C:\SYSTEM\LOGS\BOOT.LOG (boot), BOOT1/BOOT2.LOG, SSH.LOG
  * (ssh) or any name under /System/Logs; `list` names the files.
+ *
+ * /System/Logs is SECRET: the shell runs under the administrator's own
+ * credential, which cannot open it, exactly as at the console. The logs are
+ * read through the kernel's administrator-checked, read-only Event Viewer
+ * service (system call 99 CIUKI_RECOVERY_LOG, MACHINE scope, LIST and READ;
+ * src/kernel/fs/sysvc.c, user-security-kernel.md "SYSTEM services and logs").
+ * Every ciuki-status source is readable by an administrator at the console
+ * (SFC.LST and /System/Update are SEALED, BUILD.TXT is PROGRAM).
  * SPDX-License-Identifier: MIT */
 #include "shell.h"
 #include <ciuki/abi.h>
 #include <ciuki/devices.h>
 #include <ciuki/net.h>
+#include <ciuki/recovery.h>
 #include <ciuki/sha256.h>
 #include <dirent.h>
 #include <errno.h>
@@ -90,25 +99,30 @@ int shell_status(struct shell *s)
     return 0;
 }
 
-static int print_log(struct shell *s, const char *path)
+static int print_log(struct shell *s, const char *name)
 {
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) { shell_printf(s, "ciuki-logs: %s: %s\n", path, strerror(errno)); return 1; }
     static char buffer[4096];
-    ssize_t n;
-    while ((n = read(fd, buffer, sizeof(buffer))) > 0) {
-        /* Logs may hold binary bytes: keep printable ASCII, tabs and line ends. */
-        for (ssize_t i = 0; i < n; i++) {
-            unsigned char c = (unsigned char)buffer[i];
-            if (c == '\r') buffer[i] = ' ';
-            else if (c != '\n' && c != '\t' && (c < 0x20 || c > 0x7e)) buffer[i] = '.';
+    static char text[sizeof(buffer) + 1];
+    uint32_t offset = 0, total = 0;
+    for (;;) {
+        size_t got = 0;
+        if (ciuki_system_log_read(CIUKI_SYSTEM_LOG_MACHINE, name, offset, buffer, sizeof(buffer), &got, &total) < 0) {
+            shell_printf(s, "ciuki-logs: %s: %s\n", name, strerror(errno));
+            return 1;
         }
-        /* shell_write needs a NUL terminated text */
-        static char text[4097];
-        memcpy(text, buffer, (size_t)n); text[n] = 0;
+        if (!got) break;
+        /* Logs may hold binary bytes: keep printable ASCII, tabs and line ends. */
+        for (size_t i = 0; i < got; i++) {
+            unsigned char c = (unsigned char)buffer[i];
+            if (c == '\r') c = ' ';
+            else if (c != '\n' && c != '\t' && (c < 0x20 || c > 0x7e)) c = '.';
+            text[i] = (char)c;
+        }
+        text[got] = 0;
         shell_write(s, text);
+        offset += (uint32_t)got;
+        if (offset >= total) break;
     }
-    close(fd);
     shell_write(s, "\n");
     return 0;
 }
@@ -116,19 +130,25 @@ static int print_log(struct shell *s, const char *path)
 int shell_logs(struct shell *s, const char *name)
 {
     if (!strcmp(name, "list")) {
-        DIR *d = opendir("/System/Logs");
-        if (!d) { shell_printf(s, "ciuki-logs: /System/Logs: %s\n", strerror(errno)); return 1; }
-        struct dirent *e;
-        while ((e = readdir(d))) if (e->d_name[0] != '.') shell_printf(s, "%s\n", e->d_name);
-        closedir(d);
-        return 0;
+        for (unsigned i = 0;; i++) {
+            char leaf[CIUKI_SYSTEM_LOG_NAME_MAX];
+            uint32_t total = 0;
+            if (ciuki_system_log_list(CIUKI_SYSTEM_LOG_MACHINE, i, leaf, &total) < 0) {
+                if (errno == ENOENT) return 0;
+                shell_printf(s, "ciuki-logs: list: %s\n", strerror(errno));
+                return 1;
+            }
+            shell_printf(s, "%10lu  %s\n", (unsigned long)total, leaf);
+        }
     }
-    char path[160];
-    if (!strcmp(name, "boot")) snprintf(path, sizeof(path), "/System/Logs/BOOT.LOG");
-    else if (!strcmp(name, "boot1")) snprintf(path, sizeof(path), "/System/Logs/BOOT1.LOG");
-    else if (!strcmp(name, "boot2")) snprintf(path, sizeof(path), "/System/Logs/BOOT2.LOG");
-    else if (!strcmp(name, "ssh")) snprintf(path, sizeof(path), "/System/Logs/SSH.LOG");
-    else if (strchr(name, '/') || strstr(name, "..")) { shell_printf(s, "ciuki-logs: a name under /System/Logs\n"); return 2; }
-    else snprintf(path, sizeof(path), "/System/Logs/%s", name);
-    return print_log(s, path);
+    const char *leaf = name;
+    if (!strcmp(name, "boot")) leaf = "BOOT.LOG";
+    else if (!strcmp(name, "boot1")) leaf = "BOOT1.LOG";
+    else if (!strcmp(name, "boot2")) leaf = "BOOT2.LOG";
+    else if (!strcmp(name, "ssh")) leaf = "SSH.LOG";
+    else if (!*name || strchr(name, '\\') || strchr(name, ':') || strstr(name, "..") || strlen(name) >= CIUKI_SYSTEM_LOG_NAME_MAX) {
+        shell_printf(s, "ciuki-logs: a log name as `ciuki-logs list` prints it\n");
+        return 2;
+    }
+    return print_log(s, leaf);
 }

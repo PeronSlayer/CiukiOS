@@ -608,13 +608,16 @@ int display_capture_system(struct process *p, uint32_t record)
     if (q.capacity<bytes) return -ENOSPC;
     struct proc_thread *t=proc_thread_for(g_current);
     if (!t || t->process!=p) return -EPERM;
-    /* Bands of native rows: at most 64 KiB of contiguous kernel memory per
-     * band (2048 px * 32 bpp = 8 KiB a row), whatever the mode; the user
-     * buffer is pinned for the whole copy. */
+    /* Bands of rows: the band buffer holds the XRGB8888 output of its rows
+     * (4 bytes a pixel, at most 64 KiB; 2048 px = 8 KiB a row) and the native
+     * rows are captured into the same buffer first (16 or 32 bits a pixel:
+     * never larger than the output), then expanded in place backwards. The
+     * user buffer is pinned for the whole copy. */
     unsigned bytes_per_pixel=f.bpp/8;
-    unsigned band_rows=65536u/(f.width*bytes_per_pixel);
+    unsigned band_rows=65536u/(f.width*4);
     if (!band_rows) band_rows=1;
-    unsigned band_pages=(band_rows*f.width*bytes_per_pixel+PAGE_SIZE-1)/PAGE_SIZE;
+    unsigned band_bytes=band_rows*f.width*4;
+    unsigned band_pages=(band_bytes+PAGE_SIZE-1)/PAGE_SIZE;
     struct capture_operation op={.memory=p->memory};
     t->cleanup=capture_cleanup; t->operation=&op;
     e=ua_pin(op.memory,&op.pin,q.address,bytes,true); op.pinned=!e;
@@ -626,7 +629,7 @@ int display_capture_system(struct process *p, uint32_t record)
     for (unsigned y=0;!e && y<f.height;y+=band_rows) {
         unsigned rows=y+band_rows<=f.height ? band_rows : f.height-y;
         uint8_t *raw=P2V(op.base);
-        e=fbdev_capture_rows(f.generation,y,rows,raw,band_pages*PAGE_SIZE);
+        e=fbdev_capture_rows(f.generation,y,rows,raw,band_bytes);
         if (e) break;
         /* Expand the native rows in place, backwards (RGB565 grows). */
         uint32_t *rgb=(void *)raw;

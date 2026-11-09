@@ -37,6 +37,14 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         print(result.stdout,end='')
+    def test_ssh_capture_bands(self):
+        # fx-ota ssh review A: display_capture_system at 16/32/8 bpp inside
+        # exact band and user buffers under ASan (overran at 16 bpp before).
+        program,env=self.build('tests/host/display_capture_system_test.c',['-fsanitize=address,undefined'])
+        result=subprocess.run([program],capture_output=True,text=True,env=env)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('fx-ota ssh capture:',result.stdout)
+        print(result.stdout,end='')
     def test_copy_frame_cost(self):
         program,env=self.build('tests/host/display_present_frames_test.c',['-O2'])
         result=subprocess.run([program,'--bench'],check=True,capture_output=True,text=True,env=env)

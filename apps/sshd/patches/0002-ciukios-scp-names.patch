@@ -1,0 +1,19 @@
+diff -ruN a/src/scp.c b/src/scp.c
+--- a/src/scp.c	2026-07-23 13:00:00.000000000 +0200
++++ b/src/scp.c	2026-11-09 12:00:00.000000000 +0100
+@@ -1225,6 +1225,15 @@
+ 			run_err("error: unexpected filename: %s", cp);
+ 			exit(1);
+ 		}
++#ifdef __CIUKIOS__
++		/* CiukiOS: the kernel's path parser also splits on '\' and
++		 * reads "X:" as a drive, so a record name may hold neither
++		 * (nor a control byte); ciuki_text.c. */
++		if (!ciuki_scp_name_allowed(cp)) {
++			run_err("error: unexpected filename: %s", cp);
++			exit(1);
++		}
++#endif
+ 		if (npatterns > 0) {
+ 			for (n = 0; n < npatterns; n++) {
+ 				if (fnmatch(patterns[n], cp, 0) == 0)
