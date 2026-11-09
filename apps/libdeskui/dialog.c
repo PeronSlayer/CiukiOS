@@ -324,7 +324,12 @@ void du_progress(struct du_ui *u, int id, const char *title, const char *text, u
 {
     struct du_dialog *d = &u->dialog;
     int fresh = d->kind != DU_DLG_PROGRESS || d->id != id;
-    int changed = fresh || !total || d->progress != value || d->progress_total != total ||
+    /* fx-chunked: an indeterminate bar (total 0) is drawn without a phase
+     * (draw_progress), so an unchanged call changes no pixel. Treating every
+     * such call as a change repainted the whole dialog, and presented the
+     * browser's full canvas, on every UI turn of a download of unknown
+     * length (chunked HTTP): one repaint per TLS record. */
+    int changed = fresh || d->progress != value || d->progress_total != total ||
         (title && strncmp(d->title,title,sizeof(d->title)-1)) ||
         (text && strncmp(d->text,text,sizeof(d->text)-1));
     if (fresh) {

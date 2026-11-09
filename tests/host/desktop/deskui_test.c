@@ -205,9 +205,15 @@ static void timer_invalidation_test(void)
         du_contains(ui.invalid,ui.dialog.box.x+ui.dialog.box.w-1,ui.dialog.box.y+ui.dialog.box.h-1));
     du_render(&ui); memcpy(reference,ui.canvas.pixels,sizeof(reference));
     ui.dirty=1; du_render(&ui); assert(!memcmp(reference,ui.canvas.pixels,sizeof(reference)));
-    du_progress(&ui,2,"Copy","Copying",0,0); du_render(&ui);
+    du_progress(&ui,2,"Copy","Copying",0,0); assert(ui.dirty==2); du_render(&ui);
+    /* fx-chunked: the indeterminate bar has no animation phase (draw_progress
+     * paints phase 0), so a repeated identical call must not repaint: the
+     * browser called this every UI turn of a chunked download and presented
+     * its whole canvas each time. A changed text still repaints. */
+    memcpy(reference,ui.canvas.pixels,sizeof(reference));
     ui.now+=100000000ull; du_progress(&ui,2,"Copy","Copying",0,0);
-    assert(ui.dirty==2); /* unchanged indeterminate values still animate */
+    assert(!ui.dirty); ui.dirty=1; du_render(&ui); assert(!memcmp(reference,ui.canvas.pixels,sizeof(reference)));
+    du_progress(&ui,2,"Copy","Copying 2",0,0); assert(ui.dirty==2); du_render(&ui);
     timer_change=0; du_window_destroy(&window);
     assert(!rt_handles() && !rt_mappings());
     puts("PASS F2-86 timer changed widget: renders=1 bounded; progress: renders=1 dialog-only; pending dirty preserved");

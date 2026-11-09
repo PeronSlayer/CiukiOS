@@ -564,26 +564,42 @@ static void transfer(struct ciuki_connection *c,unsigned char *buffer)
         return;
     }
     if(c->tls){
-        j->tls_error=ciuki_tls_pump(c->tls,c->fd,&budget,&j->transmitted);
-        j->tls_engine_error=ciuki_tls_engine_error(c->tls);
-        if(j->tls_error==CIUKI_TLS_IO)j->io_errno=errno;
-        if(j->tls_error==CIUKI_TLS_EOF){ciuki_http_eof(j->http);j->tls_error=CIUKI_TLS_OK;if(j->http->error)j->error=j->http->error;return;}
-        if(j->tls_error){j->error=ciuki_tls_message(j->tls_error);return;}
-        /* The pump may have decrypted application data since the first idle
-         * check. Plaintext submission alone does not make it our response. */
-        if(j->pooled && !j->transmitted && !clean_socket(c,j->sent!=0)){io_error(j,ECONNRESET);return;}
-        size_t bytes;unsigned char *out=ciuki_tls_write(c->tls,&bytes);
-        if(out && j->sent<j->request_bytes){
-            ciuki_net_record(j,CIUKI_FETCH_REQUEST);
-            size_t count=j->request_bytes-j->sent;if(count>bytes)count=bytes;if(count>CIUKI_HTTP_SLICE)count=CIUKI_HTTP_SLICE;
-            memcpy(out,j->request+j->sent,count);j->sent+=count;ciuki_tls_write_ack(c->tls,count);ciuki_tls_flush(c->tls);
-        }
-        const unsigned char *in=ciuki_tls_read(c->tls,&bytes);
-        if(in && bytes){
+        /* fx-chunked: BearSSL holds one record at a time (recvrec exposes
+         * only the current record; RECVAPP blocks further input until the
+         * plaintext is acknowledged), so one pump yields at most one record.
+         * Feeding a single record per UI turn made the turn count follow the
+         * server's record pattern, not the bytes: the acceptance fixture's
+         * chunked route writes each 4 KiB block as three records (size line,
+         * data, CRLF) and ran at a fifth of the Content-Length rate until the
+         * server timed out. Keep pumping and feeding records until this
+         * turn's 16 KiB wire budget is spent, the socket has nothing more,
+         * the parser holds a pending slice, the response ends, or 16 KiB of
+         * decoded body has been delivered: the same per-turn bound as the
+         * plain-HTTP read below. */
+        size_t delivered=j->http->body_bytes;
+        for(;;){
+            j->tls_error=ciuki_tls_pump(c->tls,c->fd,&budget,&j->transmitted);
+            j->tls_engine_error=ciuki_tls_engine_error(c->tls);
+            if(j->tls_error==CIUKI_TLS_IO)j->io_errno=errno;
+            if(j->tls_error==CIUKI_TLS_EOF){ciuki_http_eof(j->http);j->tls_error=CIUKI_TLS_OK;if(j->http->error)j->error=j->http->error;return;}
+            if(j->tls_error){j->error=ciuki_tls_message(j->tls_error);return;}
+            /* The pump may have decrypted application data since the first idle
+             * check. Plaintext submission alone does not make it our response. */
+            if(j->pooled && !j->transmitted && !clean_socket(c,j->sent!=0)){io_error(j,ECONNRESET);return;}
+            size_t bytes;unsigned char *out=ciuki_tls_write(c->tls,&bytes);
+            if(out && j->sent<j->request_bytes){
+                ciuki_net_record(j,CIUKI_FETCH_REQUEST);
+                size_t count=j->request_bytes-j->sent;if(count>bytes)count=bytes;if(count>CIUKI_HTTP_SLICE)count=CIUKI_HTTP_SLICE;
+                memcpy(out,j->request+j->sent,count);j->sent+=count;ciuki_tls_write_ack(c->tls,count);ciuki_tls_flush(c->tls);
+            }
+            const unsigned char *in=ciuki_tls_read(c->tls,&bytes);
+            if(!in || !bytes)break;
             if(!j->transmitted){io_error(j,ECONNRESET);return;}
             if(bytes>CIUKI_HTTP_SLICE)bytes=CIUKI_HTTP_SLICE;
             j->stage=CIUKI_FETCH_RESPONSE;
             ciuki_http_feed(j->http,in,bytes);ciuki_tls_read_ack(c->tls,bytes);c->response_ms=now_ms();
+            if(j->http->error || j->http->cancelled || j->http->done || ciuki_http_pending(j->http) || !budget ||
+               j->http->body_bytes-delivered>=CIUKI_HTTP_SLICE)break;
         }
     } else {
         if(j->sent<j->request_bytes){
@@ -681,7 +697,9 @@ int ciuki_net_timeout(struct ciuki_net *n,int timeout)
         if(c->state==WAITING && c->retry_ms>now && c->retry_ms<end)end=c->retry_ms;
         if(c->state==WAITING && c->retry_ms<=now && (!at_limit(n) || unwanted_idle(n)))end=now;
         uint64_t left=end>now?end-now:0;
-        if(c->job && c->tls && (ciuki_tls_state(c->tls)&BR_SSL_RECVAPP))left=0;
+        /* Decrypted plaintext or read-ahead ciphertext is work for the next
+         * turn that no socket readiness will announce (fx-chunked). */
+        if(c->job && c->tls && ((ciuki_tls_state(c->tls)&BR_SSL_RECVAPP) || ciuki_tls_buffered(c->tls)))left=0;
         if(timeout<0 || left<(unsigned)timeout)timeout=left>INT_MAX?INT_MAX:(int)left;
     }
     return timeout;

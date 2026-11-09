@@ -18,8 +18,14 @@ void ciuki_tls_free(struct ciuki_tls *);
 enum ciuki_tls_error ciuki_tls_pump(struct ciuki_tls *,int,size_t *,bool *);
 unsigned ciuki_tls_state(struct ciuki_tls *);
 int ciuki_tls_engine_error(struct ciuki_tls *);
-/* Includes partial ciphertext headers/bodies, even with no readable plaintext. */
+/* Ciphertext read ahead from the socket per recv (fx-chunked). */
+#define CIUKI_TLS_READ_AHEAD 16384u
+/* Includes partial ciphertext headers/bodies and read-ahead bytes, even with
+ * no readable plaintext. */
 bool ciuki_tls_pending_input(struct ciuki_tls *);
+/* Read-ahead ciphertext not yet given to the engine: the socket may be idle
+ * while the next pump still has records to process. */
+bool ciuki_tls_buffered(struct ciuki_tls *);
 const unsigned char *ciuki_tls_read(struct ciuki_tls *,size_t *);
 void ciuki_tls_read_ack(struct ciuki_tls *,size_t);
 unsigned char *ciuki_tls_write(struct ciuki_tls *,size_t *);
