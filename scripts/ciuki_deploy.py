@@ -2,7 +2,7 @@
 """fx-ota: one-command trial cycle from the development PC (docs/design/
 ciukios-update.md section 8, directive fx-ota "Autonomous operation").
 
-  ciuki_deploy.py --host 192.168.1.23 [--user ciukiadmin] [--key legacy/local/ssh/lead_key]
+  ciuki_deploy.py --host 192.168.1.23 [--user CiukiAdministrator] [--key legacy/local/ssh/lead_ed25519]
                   [--base legacy/local/deploy/installed-manifest.json | build/f0/build-manifest.json | ciukios.img]
                   [--image build/f0/ciukios.img] [--package X.cup] [--remote-dir /Documents/Updates]
                   [--reboot-command ciuki-reboot] [--logs-command ciuki-logs] [--timeout 600] [--no-confirm]
@@ -195,9 +195,9 @@ class Deploy:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--host", required=True)
-    parser.add_argument("--user", default="ciukiadmin")
+    parser.add_argument("--user", default="CiukiAdministrator")
     parser.add_argument("--port", type=int)
-    parser.add_argument("--key", default=str(ROOT / "legacy/local/ssh/lead_key"), help="the lead's SSH private key")
+    parser.add_argument("--key", default=str(ROOT / "legacy/local/ssh/lead_ed25519"), help="the lead's SSH private key")
     parser.add_argument("--key-update", default=str(make_update.DEFAULT_KEY), help="the update signing key")
     parser.add_argument("--base", help="installed base: build-manifest.json or ciukios.img (default: the last deployed manifest)")
     parser.add_argument("--base-image-sha256")

@@ -363,7 +363,7 @@ rollback set, and the loader does it by itself after two failed starts of a
 new version (Last Known Good).
 
 The whole trial cycle from the PC, once the SSH lane's server and the lead key
-are on the machine (`legacy/local/ssh/lead_key`):
+are on the machine (`legacy/local/ssh/lead_ed25519`):
 
 ```sh
 python3 scripts/ciuki_deploy.py --host 192.168.1.23 --base build/f0/build-manifest.json   # first time

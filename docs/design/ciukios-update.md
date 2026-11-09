@@ -623,7 +623,7 @@ a completed start clears the count.
   the deployed manifest, collect `ciuki-logs` and the netlog files into
   `legacy/local/physical/<identity>/deploy-<timestamp>/`, one result line, and a
   JSON line per deployment in `legacy/local/deploy/journal.jsonl`. Plain
-  `ssh`/`scp` with the lead key (`legacy/local/ssh/lead_key`).
+  `ssh`/`scp` with the lead key (`legacy/local/ssh/lead_ed25519`).
 
 ## 9. Interfaces with the other lanes
 
