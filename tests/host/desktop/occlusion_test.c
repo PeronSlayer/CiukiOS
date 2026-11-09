@@ -34,7 +34,7 @@ static void visible_oracle(void)
      * shell chrome and no pointer covers is that surface's own pixel. */
     if (mode==MODE_BATCH16) return;
     struct desk_box pointer={d.mouse_x-40,d.mouse_y-40,80,80};
-    struct desk_box occluders[SH_LEVELS+6]; unsigned occluder_count=d.shell ? desk_shell_occluders(&d,occluders) : 0;
+    struct desk_box occluders[SH_OVERLAYS]; unsigned occluder_count=d.shell ? desk_shell_occluders(&d,occluders) : 0;
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d.clients[i];
         if (!c->window || c->minimized || c->collapsed || !c->pixels || c->internal) continue;

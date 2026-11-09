@@ -242,7 +242,7 @@ class IconStoreTests(unittest.TestCase):
         settings=(ROOT / "apps/desktop/settings_catalog.h").read_text()
         applets=re.findall(r'\{CP_\w+, CP_CAT_\w+, "[^"]+", "([^"]+)", "([a-z-]+)"\}',settings)
         # sec-user-04: Users and Passwords merged into User Accounts (contract 7.1; "passwords" is a launch alias).
-        self.assertEqual(len(applets),20)  # Display, Taskbar, Sounds, Multimedia, Keyboard, Mouse, Game controllers, Accessibility, Date/Time, Regional, Internet, Network, Modems, Telephony (fx-tapi), Power, Storage, Add Hardware, Add/Remove Programs, User Accounts, System
+        self.assertEqual(len(applets),21)  # Display, Taskbar, Sounds, Multimedia, Keyboard, Mouse, Game controllers, Accessibility, Date/Time, Regional, Internet, Network, Modems, Telephony (fx-tapi), Power, Storage, Add Hardware, Add/Remove Programs, User Accounts, Notifications (fx-notify), System
         rows.update(applets)
         objects = {"Programs": "menu:programs", "Documents": "menu:documents", "Settings": "menu:settings", "Help": "menu:help",
                    "Run...": "menu:run", "Shut Down...": "menu:shutdown", "Control Panel": "menu:control-panel", "My Documents": "place:home",

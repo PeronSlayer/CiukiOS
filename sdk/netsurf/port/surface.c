@@ -8,6 +8,7 @@
 #include "surface.h"
 /* Standalone transport fixtures do not link the browser chrome. */
 extern void ciuki_chrome_launch_result(const struct desk_packet *) __attribute__((weak));
+extern void ciuki_chrome_notify_event(const struct desk_packet *) __attribute__((weak));   /* fx-notify */
 #include "apps/libdeskui/keymap.h"
 #include "third_party/pixman/pixman-region32.c"
 
@@ -400,7 +401,8 @@ int ciuki_browser_packet(struct ciuki_browser_surface *s,const struct desk_packe
         if(!s->last_configure || (int32_t)(p->serial-s->last_configure)>0) {
             s->last_configure=s->configure=p->serial; s->want_width=p->width; s->want_height=p->height;
         }
-    } else if(p->opcode==DESK_PING) s->ping=p->serial;
+    } else if(p->opcode==DESK_NOTIFY_EVENT) { if(ciuki_chrome_notify_event)ciuki_chrome_notify_event(p); }   /* fx-notify */
+    else if(p->opcode==DESK_PING) s->ping=p->serial;
     else if(p->opcode==DESK_CLOSE_REQUEST)ciuki_browser_mark_closed(s,"desktop-close-request",0);
     else if(p->opcode==DESK_CLOSED)ciuki_browser_mark_closed(s,"desktop-closed",0);
     else if((p->opcode==DESK_V3_ACTIVATE && !p->focused) ||

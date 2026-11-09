@@ -7,11 +7,14 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Match notification_box/draw_notification's maximum complete body. */
+/* fx-notify: the N1 panel's complete body (shell_notify.h): 300 px wide
+ * (narrower screens width - 16), text from x = 50 to 12 px before the
+ * edge, at most 6 lines. */
 static inline struct du_rect desk_media_notice_body(int width,int height)
 {
-    int w=width-16; if (w>336) w=336;
-    return (struct du_rect){0,0,w-68,height-2*DESK_BAR-80};
+    int w=width-16; if (w>300) w=300;
+    (void)height;
+    return (struct du_rect){0,0,w-62,6*(desk_font_line(desk_theme->font_ui)+1)};
 }
 /* du_message may narrow to 300 px. Budget at that guaranteed width so its
  * final measured layout cannot acquire extra wrapped rows and clip the tail.

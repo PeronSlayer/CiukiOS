@@ -181,6 +181,10 @@ struct desk_client {
     uint64_t window_ns, damage_ns; /* fx-15: its first CREATE_WINDOW and first frame (first-frame record) */
     int spawn_pending;            /* fx-8: slot reserved while the launcher worker creates its process */
     int accept_files;             /* fx-19: DragAcceptFiles (DESK_ACCEPT_FILES) */
+    /* fx-notify: the native notification being assembled from DESK_NOTIFY
+     * messages (HEAD .. SHOW); notify_serial 0 when none. */
+    struct nc_spec notify_draft;
+    uint32_t notify_serial, notify_body;
     int flash;                    /* G18: visual inversion, never activation */
     uint64_t notice_flash_ns;     /* service notice attention until explicit activation */
     int initial_show;             /* shortcut Run state, consumed on CREATE */
@@ -482,6 +486,9 @@ struct desk_render_cache;
 struct desk_clipboard;
 struct desktop {
     int console_dirty;
+    /* fx-notify: the background print spooler's notification channel
+     * (desktop end; spool_channel_open says it is valid). */
+    int spool_channel, spool_channel_open;
     struct desk_startup_gate startup;
     struct desk_clipboard *clipboard;
     void (*wake)(void *);
@@ -594,7 +601,7 @@ struct desktop {
         char title[DESK_TITLE_MAX + 1];
     } shown[DESK_CLIENTS];
     struct desk_task_shown { struct desk_box box; const char *icon; unsigned flags; char title[DESK_TITLE_MAX + 1]; } task_shown[DESK_CLIENTS];
-    struct desk_box popup_shown[SH_LEVELS + 6];
+    struct desk_box popup_shown[SH_OVERLAYS];
     struct desk_box tip_shown; uint32_t tip_shown_hash;
     struct desk_box outline_shown; int outline_icon, about_windows;
     struct desk_box band_shown;  /* fx-15b: the rubber band as last composed (zero: none) */
@@ -1002,7 +1009,7 @@ int desk_client_damage(struct desktop *, int, struct desk_box);
 void desk_stack_damage(struct desktop *);
 void desk_scene_reconcile(struct desktop *); /* fx-15: before every frame decision and in desk_redraw */
 void desk_caption_damage(struct desktop *, int);
-unsigned desk_shell_occluders(const struct desktop *, struct desk_box *); /* SH_LEVELS+6 slots */
+unsigned desk_shell_occluders(const struct desktop *, struct desk_box *); /* SH_OVERLAYS slots */
 /* G25: SoundSentry and ShowSounds follow every desktop sound (access_desktop.c; weak: tests may omit it). */
 /* G25 accessibility glue (access_desktop.c). Hosts that omit it get NULL from the weak references. */
 void desk_access_tick(struct desktop *);                   /* every service turn: SlowKeys, hot-key holds, MouseKeys, time-out, flash */

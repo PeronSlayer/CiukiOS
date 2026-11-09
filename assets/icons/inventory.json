@@ -834,6 +834,18 @@
     "status": "retained"
   },
   {
+    "icon": "dialog-information",
+    "label": "Notifications",
+    "object": "applet:notifications",
+    "previous": "dialog-information",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "system-shutdown",
     "label": "Power",
     "object": "applet:power",
@@ -1481,6 +1493,17 @@
     "status": "retained"
   },
   {
+    "icon": "video-display",
+    "object": "apps/desktop/desktop.c:video-display",
+    "previous": "video-display",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/desktop.c",
+    "status": "retained"
+  },
+  {
     "icon": "ciuki",
     "object": "apps/desktop/logon.inc:ciuki",
     "previous": "ciuki",
@@ -1505,6 +1528,17 @@
     "object": "apps/desktop/settings_catalog.h:ciuki",
     "previous": "ciuki",
     "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "dialog-information",
+    "object": "apps/desktop/settings_catalog.h:dialog-information",
+    "previous": "dialog-information",
+    "previous_derived_sizes": [
+      48
+    ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/desktop/settings_catalog.h",
     "status": "retained"
@@ -2708,6 +2742,182 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "audio-volume-high",
+    "object": "apps/desktop/shell_notify.h:audio-volume-high",
+    "previous": "audio-volume-high",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "battery",
+    "object": "apps/desktop/shell_notify.h:battery",
+    "previous": "battery",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "computer",
+    "object": "apps/desktop/shell_notify.h:computer",
+    "previous": "computer",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "dialog-error",
+    "object": "apps/desktop/shell_notify.h:dialog-error",
+    "previous": "dialog-error",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "dialog-information",
+    "object": "apps/desktop/shell_notify.h:dialog-information",
+    "previous": "dialog-information",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "dialog-warning",
+    "object": "apps/desktop/shell_notify.h:dialog-warning",
+    "previous": "dialog-warning",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "document-save",
+    "object": "apps/desktop/shell_notify.h:document-save",
+    "previous": "document-save",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "drive-removable-media",
+    "object": "apps/desktop/shell_notify.h:drive-removable-media",
+    "previous": "drive-removable-media",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "internet-group-chat",
+    "object": "apps/desktop/shell_notify.h:internet-group-chat",
+    "previous": "internet-group-chat",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "mail-message-new",
+    "object": "apps/desktop/shell_notify.h:mail-message-new",
+    "previous": "mail-message-new",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "network-error",
+    "object": "apps/desktop/shell_notify.h:network-error",
+    "previous": "network-error",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "network-offline",
+    "object": "apps/desktop/shell_notify.h:network-offline",
+    "previous": "network-offline",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "network-wired",
+    "object": "apps/desktop/shell_notify.h:network-wired",
+    "previous": "network-wired",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "printer",
+    "object": "apps/desktop/shell_notify.h:printer",
+    "previous": "printer",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "software-update-available",
+    "object": "apps/desktop/shell_notify.h:software-update-available",
+    "previous": "software-update-available",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "system-users",
+    "object": "apps/desktop/shell_notify.h:system-users",
+    "previous": "system-users",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
     "status": "retained"
   },
   {

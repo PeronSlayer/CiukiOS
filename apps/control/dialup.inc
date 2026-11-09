@@ -38,6 +38,18 @@ static void dun_poll(struct cp_app *a)
 {
     if(!a->dun_busy || !a->host.dun_poll)return;
     if(a->host.dun_poll(a->host.ctx,&a->dun)<=0)return;
+    /* fx-notify: "dial-up connected" when a dial this window started (or
+     * watched dialing) reaches Connected; an existing connection is quiet. */
+    static unsigned seen;
+    unsigned state=a->dun.live.state;
+    if(state==3 && seen!=3 && (seen==1 || seen==2 || a->dun_operation==CP_DUN_CONNECT) && !a->dun.error && !a->dun.live.error && a->host.notify) {
+        const char *name=a->dun.entries[a->dun_selected<CP_DUN_ENTRIES ? a->dun_selected : 0].name;
+        const char *how=a->dun.live.flags&CIUKI_DUN_VPN ? "Connected through the VPN" : "Connected";
+        char body[160];
+        if(name[0])snprintf(body,sizeof(body),"%s to %.100s.",how,name); else snprintf(body,sizeof(body),"%s.",how);
+        a->host.notify(a->host.ctx,"Dial-up connected",body,"network-transmit-receive","network.connected",NULL,NULL);
+    }
+    seen=state;
     a->dun_busy=0;if(a->page==CP_INTERNET && a->internet_tab==7) {if(a->dun_operation!=CP_DUN_STATUS)build(a);else dun_note(a);}
 }
 static void dun_build(struct cp_app *a)

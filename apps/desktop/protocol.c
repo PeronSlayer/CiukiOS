@@ -243,6 +243,76 @@ static int lease_event_fields(const uint8_t *b, unsigned n, struct desk_packet *
     }
     return 1;
 }
+/* fx-notify: n bytes of printable UTF-8 (line breaks only where allowed),
+ * copied with a terminator into out (sized for the field maxima). */
+static int notify_text(const uint8_t *b, unsigned n, char *out, int lines)
+{
+    if (n && !desk_utf8_valid(b,n)) return 0;
+    for (unsigned i=0;i<n;i++) {
+        if ((b[i]<32 && !(lines && b[i]==10)) || b[i]==127) return 0;
+        out[i]=(char)b[i];
+    }
+    out[n]=0;
+    return 1;
+}
+static int notify_parse(const uint8_t *b, unsigned len, int client, struct desk_packet *p)
+{
+    if (client != (p->opcode==DESK_NOTIFY) || len<8) return 0;
+        p->serial=desk_get32(b); p->flags=desk_get32(b+4);
+        if (!p->serial) return 0;
+        if (p->opcode==DESK_NOTIFY_EVENT) {
+            if (len<16) return 0;
+            p->values[0]=desk_get32(b+8); p->count=desk_get32(b+12);
+            if ((p->flags!=DESK_NOTIFY_ACTION_INVOKED && p->flags!=DESK_NOTIFY_CLOSED) || p->count>DESK_NOTIFY_KEY_MAX ||
+                len!=16+p->count || !notify_text(b+16,p->count,p->title,0)) return 0;
+            if (p->flags==DESK_NOTIFY_CLOSED ? p->values[0]<1 || p->values[0]>4 || p->count :
+                p->values[0]!=255 && p->values[0]>1) return 0;
+            return 1;
+        }
+        switch (p->flags) {
+        case DESK_NOTIFY_HEAD: {
+            if (len<32) return 0;
+            p->values[0]=desk_get32(b+8); p->x=(int32_t)desk_get32(b+12); p->values[1]=desk_get32(b+16);
+            p->values[2]=desk_get32(b+20);
+            unsigned app=desk_get32(b+24), icon=desk_get32(b+28), category=len>=36 ? desk_get32(b+32) : 0;
+            if (len<36 || p->values[0]>2 || p->x< -1 || p->x>DESK_NOTIFY_TIMEOUT_MAX || (p->values[2]&~DESK_NOTIFY_FLAGS) ||
+                app>DESK_NOTIFY_APP_MAX || icon>DESK_NOTIFY_ICON_MAX || category>DESK_NOTIFY_CATEGORY_MAX ||
+                len!=36+app+icon+category) return 0;
+            if (!notify_text(b+36,app,p->title,0) || !notify_text(b+36+app,icon,p->argument,0) ||
+                !notify_text(b+36+app+icon,category,p->tooltip,0)) return 0;
+            for (unsigned i=0;i<icon;i++) {   /* a Tango icon name: no paths */
+                char ch=p->argument[i];
+                if (!((ch>='a' && ch<='z') || (ch>='0' && ch<='9') || ch=='-' || ch=='_' || ch=='.')) return 0;
+            }
+            break;
+        }
+        case DESK_NOTIFY_SUMMARY:
+            if (len<12) return 0;
+            p->count=desk_get32(b+8);
+            if (!p->count || p->count>DESK_NOTIFY_SUMMARY_MAX || len!=12+p->count || !notify_text(b+12,p->count,p->title,0)) return 0;
+            break;
+        case DESK_NOTIFY_BODY: {
+            if (len<20) return 0;
+            p->index=desk_get32(b+8); p->count=desk_get32(b+12); unsigned bytes=desk_get32(b+16);
+            if (!p->count || p->count>DESK_NOTIFY_BODY_MAX || !bytes || bytes>DESK_NOTIFY_CHUNK || p->index>=p->count ||
+                bytes>p->count-p->index || len!=20+bytes || !notify_text(b+20,bytes,p->argument,1)) return 0;
+            p->width=bytes;
+            break;
+        }
+        case DESK_NOTIFY_ACTION: {
+            if (len<20) return 0;
+            p->index=desk_get32(b+8); unsigned key=desk_get32(b+12), label=desk_get32(b+16);
+            if (p->index>1 || !key || key>DESK_NOTIFY_KEY_MAX || !label || label>DESK_NOTIFY_LABEL_MAX || len!=20+key+label ||
+                !notify_text(b+20,key,p->title,0) || !notify_text(b+20+key,label,p->tooltip,0)) return 0;
+            break;
+        }
+        case DESK_NOTIFY_SHOW: case DESK_NOTIFY_CLOSE:
+            if (len!=8) return 0;
+            break;
+        default: return 0;
+        }
+        return 1;
+}
 static int v3_parse(const struct ciuki_message *m, int client,
                     const struct ciuki_surface_info *s, struct desk_packet *p)
 {
@@ -306,6 +376,9 @@ static int v3_parse(const struct ciuki_message *m, int client,
         memcpy(p->tooltip,b+20,p->count);
         fd=!!(p->style&2u);
         if (fd && (!desk_surface_valid(s) || s->width!=16 || s->height!=16)) return 0;
+        expected=n; break;
+    case DESK_NOTIFY: case DESK_NOTIFY_EVENT:   /* fx-notify: the v2 payload after the v3 header */
+        if (m->fd_count || !notify_parse(b,n,client,p)) return 0;
         expected=n; break;
     case DESK_V3_TRAY_BALLOON:
         if (!client || n<16) return 0;
@@ -1067,6 +1140,10 @@ int desk_parse(const struct ciuki_message *m, int client,
         }
         n = m->length;
         break;
+    case DESK_NOTIFY: case DESK_NOTIFY_EVENT:
+        /* fx-notify: native notifications (protocol.h). */
+        if (m->data[0]!=DESK_SHELL_VERSION || m->length<12 || !notify_parse(m->data+4,m->length-4,client,p)) return 0;
+        n=m->length; break;
     case DESK_KEY: case DESK_MOTION: case DESK_BUTTON:
         if (client || m->length != 44) return 0;
         p->event.sequence = desk_get32(m->data + 4);
@@ -1085,4 +1162,50 @@ int desk_parse(const struct ciuki_message *m, int client,
     default: return 0;
     }
     return m->length == n;
+}
+
+/* fx-notify: encode one native notification (protocol.h DESK_NOTIFY). */
+static unsigned notify_put(uint8_t *at, const char *text, unsigned n) { if (n) memcpy(at, text, n); return n; }
+/* No strlen: protocol.c is also built freestanding for the Win32 user32 layer. */
+static unsigned notify_len(const char *s) { unsigned n=0; while (s[n] && n<4096) n++; return n; }
+int desk_notify_messages(const struct desk_notify_request *r, struct ciuki_message out[DESK_NOTIFY_MESSAGES])
+{
+    const char *app=r->app ? r->app : "", *icon=r->icon ? r->icon : "", *category=r->category ? r->category : "";
+    const char *summary=r->summary ? r->summary : "", *body=r->body ? r->body : "";
+    unsigned na=notify_len(app), ni=notify_len(icon), nc=notify_len(category);
+    unsigned ns=notify_len(summary), nb=notify_len(body), count=0;
+    if (!r->serial || r->urgency>2 || r->timeout_ms< -1 || r->timeout_ms>DESK_NOTIFY_TIMEOUT_MAX || (r->flags&~DESK_NOTIFY_FLAGS) ||
+        na>DESK_NOTIFY_APP_MAX || ni>DESK_NOTIFY_ICON_MAX || nc>DESK_NOTIFY_CATEGORY_MAX || !ns || ns>DESK_NOTIFY_SUMMARY_MAX ||
+        nb>DESK_NOTIFY_BODY_MAX || r->action_count>2) return -EINVAL;
+    struct ciuki_message *m=&out[count++];
+    desk_message(m,DESK_NOTIFY,40+na+ni+nc); m->data[0]=DESK_SHELL_VERSION;
+    desk_put32(m->data+4,r->serial); desk_put32(m->data+8,DESK_NOTIFY_HEAD); desk_put32(m->data+12,r->urgency);
+    desk_put32(m->data+16,(uint32_t)r->timeout_ms); desk_put32(m->data+20,r->replaces); desk_put32(m->data+24,r->flags);
+    desk_put32(m->data+28,na); desk_put32(m->data+32,ni); desk_put32(m->data+36,nc);
+    unsigned at=40; at+=notify_put(m->data+at,app,na); at+=notify_put(m->data+at,icon,ni); notify_put(m->data+at,category,nc);
+    m=&out[count++];
+    desk_message(m,DESK_NOTIFY,16+ns); m->data[0]=DESK_SHELL_VERSION;
+    desk_put32(m->data+4,r->serial); desk_put32(m->data+8,DESK_NOTIFY_SUMMARY); desk_put32(m->data+12,ns); memcpy(m->data+16,summary,ns);
+    for (unsigned off=0;off<nb;) {
+        unsigned chunk=nb-off<DESK_NOTIFY_CHUNK ? nb-off : DESK_NOTIFY_CHUNK;
+        while (chunk<nb-off && chunk && ((unsigned char)body[off+chunk]&0xc0u)==0x80u) chunk--;   /* whole UTF-8 sequences */
+        m=&out[count++];
+        desk_message(m,DESK_NOTIFY,24+chunk); m->data[0]=DESK_SHELL_VERSION;
+        desk_put32(m->data+4,r->serial); desk_put32(m->data+8,DESK_NOTIFY_BODY); desk_put32(m->data+12,off);
+        desk_put32(m->data+16,nb); desk_put32(m->data+20,chunk); memcpy(m->data+24,body+off,chunk);
+        off+=chunk;
+    }
+    for (unsigned k=0;k<r->action_count;k++) {
+        const char *key=r->action_key[k] ? r->action_key[k] : "", *label=r->action_label[k] ? r->action_label[k] : "";
+        unsigned nk=notify_len(key), nl=notify_len(label);
+        if (!nk || nk>DESK_NOTIFY_KEY_MAX || !nl || nl>DESK_NOTIFY_LABEL_MAX) return -EINVAL;
+        m=&out[count++];
+        desk_message(m,DESK_NOTIFY,24+nk+nl); m->data[0]=DESK_SHELL_VERSION;
+        desk_put32(m->data+4,r->serial); desk_put32(m->data+8,DESK_NOTIFY_ACTION); desk_put32(m->data+12,k);
+        desk_put32(m->data+16,nk); desk_put32(m->data+20,nl); memcpy(m->data+24,key,nk); memcpy(m->data+24+nk,label,nl);
+    }
+    m=&out[count++];
+    desk_message(m,DESK_NOTIFY,12); m->data[0]=DESK_SHELL_VERSION;
+    desk_put32(m->data+4,r->serial); desk_put32(m->data+8,DESK_NOTIFY_SHOW);
+    return (int)count;
 }

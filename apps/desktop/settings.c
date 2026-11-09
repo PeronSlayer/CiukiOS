@@ -358,6 +358,21 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
     if (!strcmp(key, "keyboard_mask")) return number(v,1,CIUKI_LAYOUT_ALL,&s->keyboard_mask);
     if (!strcmp(key, "keyboard_default")) return number(v,0,CFG_KEYS_COUNT-1,&s->keyboard_default);
     if (!strcmp(key, "language_indicator")) return flag(v,&s->language_indicator);
+    /* fx-notify: show=0/1, sounds=0/1, fullscreen=1 shows popups over full-screen programs; mute=App|App */
+    if (!strcmp(key, "notify_show")) { int on; if (!flag(v,&on)) return 0; s->notify_off=!on; return 1; }
+    if (!strcmp(key, "notify_sounds")) { int on; if (!flag(v,&on)) return 0; s->notify_silent=!on; return 1; }
+    if (!strcmp(key, "notify_fullscreen")) return flag(v,&s->notify_fullscreen);
+    if (!strcmp(key, "notify_mute")) {
+        memset(s->notify_mute,0,sizeof(s->notify_mute));
+        unsigned k=0; const char *at=v;
+        while (*at && k<CFG_NOTIFY_MUTES) {
+            const char *bar=strchr(at,'|'); size_t n=bar ? (size_t)(bar-at) : strlen(at);
+            if (n && n<sizeof(s->notify_mute[0])) { memcpy(s->notify_mute[k],at,n); s->notify_mute[k][n]=0; k++; }
+            if (!bar) break;
+            at=bar+1;
+        }
+        return 1;
+    }
     if (!strcmp(key, "mouse_speed")) {int ok=number(v, CFG_MOUSE_MIN, CFG_MOUSE_MAX, &s->mouse_speed);if(ok)s->mouse_spi_speed=s->mouse_speed*2;return ok;}
     if (!strcmp(key, "mouse_spi_speed")) return number(v, 1, 20, &s->mouse_spi_speed);
     if (!strcmp(key, "double_click_ms")) return number(v, 0, 5000, &s->double_click_ms);
@@ -498,6 +513,23 @@ size_t cfg_format(const struct ciuki_settings *s, char *out, size_t size)
                !!s->saver_enabled,s->saver_seconds,s->saver_kind,s->monitor_seconds);
     if (n<0 || (size_t)n>=size-used) return 0;
     used+=(size_t)n;
+    /* fx-notify: only settings that differ from the defaults are written. */
+    if (s->notify_off || s->notify_silent || s->notify_fullscreen) {
+        n=snprintf(out+used,size-used,"%s%s%s",s->notify_off ? "notify_show=0\n" : "",s->notify_silent ? "notify_sounds=0\n" : "",
+                   s->notify_fullscreen ? "notify_fullscreen=1\n" : "");
+        if (n<0 || (size_t)n>=size-used) return 0;
+        used+=(size_t)n;
+    }
+    int muted=0; for (unsigned k=0;k<CFG_NOTIFY_MUTES;k++) muted|=s->notify_mute[k][0]!=0;
+    if (muted) {
+        n=snprintf(out+used,size-used,"notify_mute="); if (n<0 || (size_t)n>=size-used) return 0; used+=(size_t)n;
+        for (unsigned k=0,first=1;k<CFG_NOTIFY_MUTES;k++) if (s->notify_mute[k][0] && !strchr(s->notify_mute[k],'|') && !strchr(s->notify_mute[k],'\n')) {
+            n=snprintf(out+used,size-used,"%s%s",first ? "" : "|",s->notify_mute[k]); first=0;
+            if (n<0 || (size_t)n>=size-used) return 0;
+            used+=(size_t)n;
+        }
+        n=snprintf(out+used,size-used,"\n"); if (n<0 || (size_t)n>=size-used) return 0; used+=(size_t)n;
+    }
     const struct access_settings *a = &s->access;
     n = snprintf(out + used, size - used,
         "access_sticky=%x\naccess_filter=%x,%u,%u,%u,%u\naccess_toggle=%x\naccess_mouse=%x,%u,%u,%u\naccess_sentry=%x,%u\naccess_sentry_dos=%u\n"

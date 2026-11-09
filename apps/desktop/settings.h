@@ -23,6 +23,7 @@
 #define CFG_PATH_MAX 256
 #define CFG_RECENT_MAX 15
 #define CFG_EXTRA_MAX 16384
+#define CFG_NOTIFY_MUTES 8   /* fx-notify: applications whose notifications are not shown */
 #define CFG_TOOLBARS 4
 enum { CFG_BAR_BOTTOM, CFG_BAR_TOP, CFG_BAR_LEFT, CFG_BAR_RIGHT };
 /* Wallpaper placement (wallpaper_mode). The values are the order of
@@ -118,6 +119,10 @@ struct ciuki_settings {
     struct access_settings access;  /* G25: access_* keys (access.h) */
     char recent[CFG_RECENT_MAX][CFG_PATH_MAX];
     unsigned recent_count;          /* newest first */
+    /* fx-notify (docs/design/notifications.md): zero is the default and is
+     * not written: notifications and sounds on, do-not-disturb in full screen. */
+    int notify_off, notify_silent, notify_fullscreen;
+    char notify_mute[CFG_NOTIFY_MUTES][32];
     char extra[CFG_EXTRA_MAX];      /* unknown "key=value" lines, newline separated */
 };
 _Static_assert(CFG_TEXT_MAX==REG_FILE_MAX && CFG_TEXT_MAX==AP_SETTINGS_MAX,"one desktop.cfg ceiling for every reader");

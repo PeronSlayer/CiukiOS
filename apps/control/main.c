@@ -48,6 +48,7 @@
 
 #ifndef __i386__
 #pragma weak ciuki_dialup_control
+#pragma weak ciuki_notify   /* fx-notify: libdeskui; absent in host fixtures */
 #pragma weak ciuki_win32_shell_launch_wait
 #pragma weak cp_mm_catalog
 #endif
@@ -866,6 +867,23 @@ static int network_admin_result(void *ctx,struct cp_np_result *v)
 {
     struct cp_main *m=ctx;if(!cp_job_ready(&m->np_job))return 0;
     cp_job_finish(&m->np_job);*v=m->np_result;return 1;
+}
+/* fx-notify: the Control Panel's notifications (dial-up connected). */
+static void control_notify(void *ctx,const char *summary,const char *body,const char *icon,const char *category,const char *key,const char *label)
+{
+    struct cp_main *m=ctx;
+    if(!&ciuki_notify || !m->window.ui)return;   /* weak: host fixtures link no libdeskui client */
+    struct ciuki_notification n=CIUKI_NOTIFICATION_INIT;
+    n.app_name=!strncmp(category,"device",6) ? "Device Manager" : "Dial-Up Networking";
+    n.summary=summary;n.body=body;n.icon=icon;n.category=category;
+    if(key && label){n.action_count=1;n.action_key[0]=key;n.action_label[0]=label;}
+    (void)ciuki_notify(&m->window,&n);
+}
+/* A device notification's action (or a click on it) opens Device Manager. */
+static void control_notify_event(struct du_window *w,const struct ciuki_notify_event *e,void *user)
+{
+    (void)w;struct cp_main *m=user;
+    if(e->kind==CIUKI_NOTIFY_ACTION_INVOKED && (!strcmp(e->key,"devices") || !strcmp(e->key,"default")))cp_open(&m->app,CP_DEVICES);
 }
 static int dialup_call(unsigned op,struct ciuki_dialup *r)
 {
@@ -1702,7 +1720,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     if(cp_provider_available()) { h->provider_begin=provider_start;h->provider_poll=provider_result; }
     h->mm_begin=multimedia_start;h->mm_poll=multimedia_result;
     h->np_begin=network_admin_start;h->np_poll=network_admin_result;
-    h->dun_begin=dialup_start;h->dun_poll=dialup_result;
+    h->dun_begin=dialup_start;h->dun_poll=dialup_result;h->notify=control_notify;
     h->cert_begin=certificate_start;h->cert_poll=certificate_result;
     h->engine=engine_query; h->engine_info=generic_engine_query; h->accel_retry=accel_retry;
     h->network=network_query; h->power=open_power; h->power_status=read_power_status; h->power_events=read_power_events; h->power_capabilities=power_capabilities; h->log_read=log_read;
@@ -1737,6 +1755,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     }
     du_help_topic(&m->ui, "control");   /* G15: F1 opens this program's Help topic */
     m->window.message = on_message; m->window.close_request = close_request; m->window.user = m;
+    m->window.notify_event = control_notify_event;   /* fx-notify: device notifications open Device Manager */
     if (cp_attach(&m->app, &m->ui, game ? CP_HOME : page)) {
         du_window_destroy(&m->window); if (m->writer_started) cfg_writer_stop(&m->writer); completion_stop(m); free(m->hwid_pci); free(m->hwid_usb); return 1;
     }

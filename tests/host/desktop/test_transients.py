@@ -19,18 +19,19 @@ ROOT = Path(__file__).resolve().parents[3]
 # F2-83: shaded bars and notification surfaces; dialog-only hashes stay pinned.
 # F2-99: balloon, notification and tooltip contain the new arrow/shadow; other pins unchanged.
 # fx-semver: tooltip-task includes About's human version and build metadata.
+# fx-notify: balloon and notification show the N1 panels (stacked, sliding from the right).
 GOLDENS = {
-    "balloon": "7f6712bb995fb52da529d338d772f2ce787131fc7303b1c5916e6c70b81381e7",
+    "balloon": "7f8518e3ff5c3d2bef5496841ac3440dea11e2be133fe11a0b1f7ff23eb2c6c1",
     "error": "310f334a2b31f450caf39691beba785a2fc3b989d24731bcca509449bcdc6d5a",
     "info": "50e827a231ec558500bc59905d529a42ecaca3851d9a7a2c7ec06c0b9a203c53",
     "loading": "b96ea6bcef932c42a679e56328565af242c93ece5322b4e44c3c3a02fdcf3274",
-    "notification": "687b354127e5e47dd828a8ceecfcc6431564c27e54c58d4a13ec5e75939623d9",
+    "notification": "55aca77f546215528add72fcb66c2e0420820aaef099b56ccf44482d28ff2b83",
     "question": "a1ed1a8b878ff15b9f6a251573a41d6f268d33e137d42ceeaea7e4df665c3c06",
-    "tooltip": "72be2a5fbbfb2920d0ea938e5098cf49d060aaf22ee59eb8eecb47834f17b5a2",
-    "tooltip-media": "62d59e21bc14b45641dd6ce41b28c8388be56ccef023cf8f3709c6a85a501483",
-    "tooltip-network": "37fec21fb558a11eeaf60f98b0da51e62aa999dbf5e26a916fbd2f5ea8ddce43",
-    "tooltip-task": "385c897ffed4cdfeca98bb7744f2912bffa69c068edbf383f93c5a834081d09b",
-    "tooltip-volume": "47395f944f124bbdac644675d084194f51314c333dc4d71159cd111317b175aa",
+    "tooltip": "6898f085b388104a77c277c8c300cade646847caa4e98bb79add26eb9152e563",
+    "tooltip-media": "f5ded54576e1d709886908e7276c45df760bd6d4cf0cbc786fc7c4f3fac74321",
+    "tooltip-network": "1252e200cdb9cd26114b75d35a630d72f2acd9138f9575c2f17a1eaba930acd8",
+    "tooltip-task": "dd91b3fa121832b4c6bac958398caa8e301779645d4eddd08e7df91f07d8f95c",
+    "tooltip-volume": "b750615bd8459b7cac5ef2d8789c532ada327bdd7c082250a51905638a489ecc",
     "warning": "43a94b327cd5807be7f35b7c2aad42f07341c63d8208f757cf6b3000c4951177"
 }
 

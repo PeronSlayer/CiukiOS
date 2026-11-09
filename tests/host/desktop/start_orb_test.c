@@ -157,7 +157,7 @@ static void exercise(const char *directory)
     parity();
     assert(d.pixels[py*d.width+cx]==orb);
     point(cx,py); parity(); click();
-    assert(d.menu_open && !d.sh.notification.active); parity();
+    assert(d.menu_open && d.sh.notification.active); parity();   /* fx-notify: the orb opens the menu, the notification stays */
     click(); assert(!d.menu_open); parity(); d.width=width;
 }
 int main(int argc, char **argv)

@@ -224,7 +224,7 @@ static void background(void *v)
         a->drop_submitted=0;
         if(cp_config_load(a->root,&a->config)){e=-1;break;}
         if(a->selected>=CP_PRINTERS || !a->config.printers[a->selected].present ||
-           (a->requested && strcmp(a->requested_name,a->config.printers[a->selected].name))){errno=ENODEV;e=-1;break;}
+           (a->requested && (!a->requested_name[0] || strcmp(a->requested_name,a->config.printers[a->selected].name)))){errno=ENODEV;e=-1;break;}
         a->handlers=calloc(a->drop_count,sizeof(*a->handlers));if(!a->handlers){errno=ENOMEM;e=-1;break;}
         for(unsigned i=0;i<a->drop_count;i++){
             int printed=print_file(a,a->drop_paths[i]);
@@ -496,6 +496,12 @@ int main(int argc,char **argv)
             char *end;unsigned long n=strtoul(argv[i]+10,&end,10);
             if(a->requested || end==argv[i]+10 || *end!=':' || !end[1] || strlen(end+1)>=sizeof(a->requested_name) || n>=CP_PRINTERS){free(a);return 2;}
             a->requested=1;a->selected=(unsigned)n;strcpy(a->requested_name,end+1);
+        }else if(!strncmp(argv[i],"--queue=",8)){
+            /* fx-notify: a print notification's "Open Printer" selects that
+             * printer's queue by index (it prints nothing, so no name check). */
+            char *end;unsigned long n=strtoul(argv[i]+8,&end,10);
+            if(a->requested || end==argv[i]+8 || *end || n>=CP_PRINTERS){free(a);return 2;}
+            a->requested=1;a->selected=(unsigned)n;a->requested_name[0]=0;
         }else if(argv[i][0]=='-'){drop_free(a);free(a);return 2;}
         else {
             char path[FM_PATH];if(a->drop_count==128 || acc_native_path(argv[i],path,sizeof(path))<0){drop_free(a);free(a);return 2;}

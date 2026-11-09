@@ -117,6 +117,10 @@ int cp_submit_file(const char *root, unsigned printer, const char *title, const 
 int cp_service_step(const char *root);
 /* The same step; *offline (if not NULL) counts the published, runnable jobs
  * whose output could not be opened or written in this pass (state Offline). */
+/* fx-notify: called by cp_service_next when a job has printed every copy
+ * (ok=1) or failed for good (ok=0, the job stays in the queue in error);
+ * the background spooler turns it into a desktop notification. NULL: none. */
+extern void (*cp_job_outcome)(const struct cp_job *job, const char *printer, unsigned printer_index, int ok);
 int cp_service_next(const char *root, unsigned *offline);
 /* The worker sleeps until a producer rings its doorbell (Windows: AddJob ->
  * ScheduleJob hands the job to the spooler; it does not poll the folder).
