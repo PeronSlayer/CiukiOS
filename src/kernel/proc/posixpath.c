@@ -2439,6 +2439,31 @@ bool px_ro_busy(struct vfs *v, struct fs_ro_volume *ro)
         if (d->node->ro==ro && d->node->linked && d->node->generation==v->generation[d->node->drive]) return true;
     return false;
 }
+/* fx-reboot-busy: name the holder px_volume_busy/px_ro_busy and the file
+ * identities they retain (vfs_identity_busy) report: the first open file
+ * description on the volume (a retained FAT identity first), its opener's
+ * kind and the process whose descriptor table holds it. */
+static void holder_text(char *out, size_t bytes, const char *s)
+{
+    size_t n = 0;
+    while (s && s[n] && n + 1 < bytes) { char c = s[n]; out[n] = c >= 32 && c < 127 && c != ' ' ? c : '_'; n++; }
+    out[n] = 0;
+}
+bool px_volume_holder(struct vfs *v, struct fat_volume *vol, struct fs_ro_volume *ro, struct vfs_holder *out)
+{
+    struct px_namespace *s = space_find(v); if (!s || (!vol && !ro)) return false;
+    struct file_description *found = 0;
+    for (unsigned pass = 0; pass < 2 && !found; pass++)
+        for (struct file_description *d = s->descriptions; d && !found; d = d->next)
+            if (d->node && (vol ? d->node->volume == vol : d->node->ro == ro) && (pass || d->identity)) found = d;
+    if (!found) return false;
+    holder_text(out->owner, sizeof(out->owner), found->win32 ? "win32" : found->subject ? "native" : "kernel");
+    holder_text(out->file, sizeof(out->file), found->node->entry.name[0] ? found->node->entry.name : "(root)");
+    uint32_t hint = found->lock_owner.type == VFS_OWNER_WIN32 ? (uint32_t)found->lock_owner.id : 0;
+    out->pid = 0; out->process[0] = 0;
+    if (proc_object_holder) proc_object_holder(&found->object, hint, &out->pid, out->process);
+    return true;
+}
 int px_ro_share(struct vfs *v, unsigned drive, uint64_t id, unsigned access, unsigned deny,unsigned mode,uint64_t owner)
 {
     struct px_namespace *s=space_find(v); if (!s) return 0;

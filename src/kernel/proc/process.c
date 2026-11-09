@@ -73,9 +73,14 @@ void proc_snapshot(struct proc_ledger *out)
     }
 }
 
+/* fx-reboot-busy (proc/power_end.c): while an orderly REBOOT/OFF ends the
+ * programs, no new process starts (a respawned desktop, service or remote
+ * session would reopen the files the storage flush waits for). */
+extern bool power_spawn_refused(void) __attribute__((weak));
 int proc_prepare(struct process *parent, struct process **out)
 {
     if (!security_process_live(parent)) return -EACCES;
+    if (power_spawn_refused && power_spawn_refused()) return -EBUSY;
     unsigned slot = 1;
     while (slot < CIUKI_PROCESS_MAX && processes[slot])
         slot++;

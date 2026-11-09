@@ -77,7 +77,7 @@ static bool provider_can_off(void *ctx) { (void)ctx; return qualified; }
 static int provider_off(void *ctx)
 {
     (void)ctx; /* every soft-off follows the latch, after S and the last N/Q */
-    assert(stages>=3 && (order[0]=='S' || !strncmp(order,"AS",2)) && strstr(order,"NQ") && !power_source_orderly_shutdown(0));
+    assert(stages>=3 && (order[0]=='S' || order[0]=='E' || !strncmp(order,"AS",2)) && strstr(order,"NQ") && !power_source_orderly_shutdown(0));
     stage('P'); return off_error;
 }
 static char history[4096];   /* fx-hlautorun: every record since reset() */
@@ -168,10 +168,10 @@ static void test_refusal_component(void)
      * replaced by the next attempt's outcome: here the provider's Off
      * returns, so PROVIDER. */
     reset(); sync_error=-EBUSY;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"S"));
+    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"SSS"));
     assert(((uint32_t)power_syscall(CIUKI_POWER_QUERY)&refused)==CIUKI_POWER_COMPONENT_STORAGE<<CIUKI_POWER_REFUSED_SHIFT);
     sync_error=0;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SSNQP"));
+    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SSSSNQP"));
     assert(((uint32_t)power_syscall(CIUKI_POWER_QUERY)&refused)==CIUKI_POWER_COMPONENT_PROVIDER<<CIUKI_POWER_REFUSED_SHIFT);
     /* A provider whose Off returned is named PROVIDER. */
     reset(); assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SNQP"));
@@ -202,7 +202,7 @@ static void test_setup_authority(void)
     assert(power_syscall(CIUKI_POWER_OFF)==-ENOTSUP && !strcmp(order,"SNQ") && strstr(durable,"safe to turn off"));
     for (unsigned action=1;action<=2;action++) {
         setup_caller(); sync_error=-EBUSY;
-        assert(power_syscall(action)==-EBUSY && !strcmp(order,"S") && !disk.stopped);
+        assert(power_syscall(action)==-EBUSY && !strcmp(order,"SSS") && !disk.stopped);
         setup_caller(); quiesce_error=-EBUSY;
         assert(power_syscall(action)==-EBUSY && !strcmp(order,"SNQ"));
     }
@@ -218,16 +218,16 @@ static int second_request(void) { return power_syscall(CIUKI_POWER_OFF); }
 static void test_repeated_requests(void)
 {
     reset(); sync_error=-EBUSY;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"S") && !disk.stopped);
+    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"SSS") && !disk.stopped);
     /* no UNCERTAIN: the session continues; fx-hlautorun: STORAGE refused */
     assert(power_syscall(CIUKI_POWER_QUERY)==(int)(3u|CIUKI_POWER_COMPONENT_STORAGE<<CIUKI_POWER_REFUSED_SHIFT));
     assert(strstr(durable,"storage flush failed: -16"));
     sync_error=0;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SSNQP") && disk.stopped);
+    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SSSSNQP") && disk.stopped);
     assert(power_syscall(CIUKI_POWER_QUERY)&CIUKI_POWER_STOPPED);
     assert(strstr(last,"acpi soft-off returned error=-5") && power_requests==2);
     /* After the stopped latch a repeat goes straight to the provider. */
-    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SSNQPP"));
+    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SSSSNQPP"));
     /* Durable storage is not flushed again when a device stop must be retried. */
     reset(); quiesce_error=-EBUSY;
     assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"SNQ"));
@@ -239,8 +239,56 @@ static void test_repeated_requests(void)
     assert(power_syscall(CIUKI_POWER_OFF)==-EIO && nested_result==-EBUSY && !strcmp(order,"SNQP"));
     assert(power_requests==1 && !power_running);
     reset(); during_sync=second_request; sync_error=-EBUSY;
-    assert(power_syscall(CIUKI_POWER_REBOOT)==-EBUSY && nested_result==-EBUSY && !strcmp(order,"S") && !power_running);
-    puts("PASS power runtime fx-5: EBUSY flush retried by a second request completes once (SSNQP), stages latched, stopped repeat goes to the provider, concurrent request refused");
+    assert(power_syscall(CIUKI_POWER_REBOOT)==-EBUSY && nested_result==-EBUSY && !strcmp(order,"SSS") && !power_running);
+    puts("PASS power runtime fx-5: EBUSY flush (three bounded attempts) retried by a second request completes once (SSSSNQP), stages latched, stopped repeat goes to the provider, concurrent request refused");
+}
+/* fx-reboot-busy (QEMU fx-ota end-to-end, image acaf5993): ciuki-reboot over
+ * SSH met "[storage] shutdown busy drive=C holder=identity" (a running
+ * program's open file) and the request was refused once, for good: the power
+ * path ended no program and never retried. Now the end stage (E, here a
+ * scripted proc/power_end.c whose pass removes the holder from a given
+ * attempt on) runs before every flush attempt, at most three, with the
+ * requester passed for its lineage; a refusal after the last attempt
+ * releases the spawn gate and changes nothing. */
+static bool end_stage;
+static unsigned end_calls, end_released, end_clear_at, end_last_attempt;
+static struct process *end_caller;
+unsigned power_end_applications(struct process *caller, unsigned attempt)
+{
+    if (!end_stage) return 0;
+    assert(!disk.stopped); stage('E'); end_calls++; end_caller=caller; end_last_attempt=attempt;
+    if (end_clear_at && attempt>=end_clear_at) sync_error=0;   /* the holder ended */
+    return sync_error ? 1 : 0;
+}
+void power_end_release(void) { if (end_stage) end_released++; }
+static void end_reset(unsigned clear_at)
+{ reset(); end_stage=true; end_calls=end_released=end_last_attempt=0; end_caller=0; end_clear_at=clear_at; sync_error=-EBUSY; }
+static void test_end_stage(void)
+{
+    /* The holder is a program the first pass ends: one flush, then reset. */
+    end_reset(1);
+    if (!setjmp(reboot_return)) { (void)power_syscall(CIUKI_POWER_REBOOT); assert(0); }
+    assert(!strcmp(order,"ESNQR") && end_calls==1 && end_caller==&desktop && !end_released && disk.stopped);
+    /* The holder is named by the first refusal and ended by the second pass
+     * (a lineage process, the SSH service last): two flushes, then Off. */
+    end_reset(2);
+    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ESESNQP") && end_last_attempt==2);
+    assert(strstr(history,"[power] storage busy attempt=1 of 3") && !end_released);
+    /* A holder that is never ended (the requester's own file): three bounded
+     * attempts, refused before any change, gate released, the next request
+     * runs the whole sequence again. */
+    end_reset(0);
+    assert(power_syscall(CIUKI_POWER_REBOOT)==-EBUSY && !strcmp(order,"ESESES") && end_released==1 && !disk.stopped);
+    assert(strstr(history,"storage busy attempt=2 of 3") && !strstr(history,"attempt=3 of 3"));
+    assert(((uint32_t)power_syscall(CIUKI_POWER_QUERY)&CIUKI_POWER_REFUSED_MASK)==CIUKI_POWER_COMPONENT_STORAGE<<CIUKI_POWER_REFUSED_SHIFT);
+    end_clear_at=1;
+    assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ESESESESNQP") && end_released==1);
+    /* Durable storage: a retried device stop ends nothing again. */
+    end_reset(1); quiesce_error=-EBUSY;
+    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"ESNQ"));
+    quiesce_error=0; assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ESNQNQP") && end_calls==1);
+    end_stage=false; reset();
+    puts("PASS power runtime fx-reboot-busy: programs ended before every flush attempt (at most three), requester passed, holder ended on retry, final refusal releases the spawn gate, durable storage ends nothing again");
 }
 /* fx-9b: the pending audio preference is written before the storage flush
  * makes it durable, never after it, and a failure never stops the shutdown. */
@@ -251,8 +299,8 @@ static void test_audio_settings_flush(void)
     reset(); audio_stage=true; audio_error=-EROFS;
     assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ASNQP"));
     reset(); audio_stage=true; sync_error=-EBUSY;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"AS"));
-    sync_error=0; assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ASASNQP"));
+    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"ASSS"));
+    sync_error=0; assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ASSSASNQP"));
     reset(); audio_stage=true; quiesce_error=-EBUSY;
     assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"ASNQ"));
     quiesce_error=0; assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"ASNQNQP")); /* durable: not again */
@@ -541,7 +589,7 @@ static void test_s5_fallback(void)
     assert(strstr(durable,"provider=acpi acpi_s5=s5") && strstr(durable,"safe to turn off"));
     /* Never before the latch: a refused flush or device stop keeps it out; a reboot never uses it. */
     reset(); qualified=false; s5_qualified=true; sync_error=-EBUSY;
-    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"S") && !s5_offs);
+    assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"SSS") && !s5_offs);
     reset(); qualified=false; s5_qualified=true; quiesce_error=-EBUSY;
     assert(power_syscall(CIUKI_POWER_OFF)==-EBUSY && !strcmp(order,"SNQ") && !s5_offs);
     reset(); s5_qualified=true; if (!setjmp(reboot_return)) { (void)power_syscall(CIUKI_POWER_REBOOT); assert(0); }
@@ -621,7 +669,7 @@ int main(void)
     qualified=false; assert(power_syscall(CIUKI_POWER_QUERY)==1 && !stages);
     for (unsigned action=1;action<=2;action++) {
         reset(); sync_error=-EBUSY;
-        assert(power_syscall(action)==-EBUSY && !strcmp(order,"S") && !disk.stopped);
+        assert(power_syscall(action)==-EBUSY && !strcmp(order,"SSS") && !disk.stopped);
         assert(strstr(durable,"storage flush failed"));
         reset(); sync_error=-EIO; assert(power_syscall(action)==-EIO && !strcmp(order,"S"));
         reset(); quiesce_error=-EBUSY; assert(power_syscall(action)==-EBUSY && !strcmp(order,"SNQ"));
@@ -645,6 +693,7 @@ int main(void)
     puts("PASS power runtime: authority, query, flush refusal, quiesce refusal, one ACPI/APM soft-off path after the stopped latch, retained diagnostics, reboot");
     test_setup_authority();
     test_repeated_requests();
+    test_end_stage();
     test_g11();
     test_hibernate();
     test_s5_fallback();

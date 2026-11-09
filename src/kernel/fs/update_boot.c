@@ -22,6 +22,8 @@ extern struct ciuki_boot_info g_boot;
  * has no netlog; the integrated tree binds it. */
 extern int netlog_flush(uint32_t timeout_ms) __attribute__((weak));
 #define UPDATE_NETLOG_FLUSH_MS 1000u /* NETLOG_FLUSH_MS */
+#define UPDATE_SYNC_ATTEMPTS 3u
+#define UPDATE_SYNC_RETRY_MS 500u
 /* fatal.c (trial configuration): restart this many seconds after a fatal
  * screen instead of waiting for a key; 0 keeps the Windows 98 behaviour. */
 uint32_t fatal_restart_seconds;
@@ -145,8 +147,17 @@ void update_boot_service(void)
         /* The new files are on disk, the old kernel is in memory: restart
          * (this arm completes the apply boot: not a failure of the new version). */
         (void)bootstat_update_arm(trial.fallback_boots, true, true);
+        /* fx-reboot-busy: no program runs yet; a refusal here is a kernel
+         * holder (the boot log's drain, a writer batch), named by its
+         * "[storage] shutdown busy" record: retry within a bound before the
+         * restart instead of restarting on the first refusal. */
         int sync = storage_sync();
-        klog("[update] restarting after apply sync=%d", sync);
+        unsigned attempts = 1;
+        while (sync == -FS_EBUSY && attempts < UPDATE_SYNC_ATTEMPTS) {
+            task_sleep_ms(UPDATE_SYNC_RETRY_MS);
+            sync = storage_sync(); attempts++;
+        }
+        klog("[update] restarting after apply sync=%d attempts=%u", sync, attempts);
         if (netlog_flush) (void)netlog_flush(UPDATE_NETLOG_FLUSH_MS);
         kernel_reboot();
     }

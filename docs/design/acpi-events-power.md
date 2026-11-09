@@ -69,6 +69,18 @@ Research and implementation decisions:
     nothing: no `stopped` latch, the writer keeps serving, and the pager
     resumes. `[storage] shutdown refused stage=…` and `[storage] shutdown
     busy drive=… holder=…` record the cause.
+  - **fx-reboot-busy (2026-11-09, QEMU fx-ota end-to-end, image
+    `acaf5993`).** A REBOOT from the remote SSH shell met `holder=identity`
+    (an open C: file of a still-running program) and was refused for good.
+    Since then the orderly sequence ends the programs itself, as Windows 98's
+    ExitWindowsEx does: before every flush attempt (at most three)
+    `proc/power_end.c` ends every program, then the SYSTEM services, then the
+    SSH service, never the requester's own process chain or the console's
+    LOGON screen, and waits at most 5 s for their descriptors to close; new
+    processes are refused meanwhile. A kept process that a refusal names is
+    ended on the retry (the SSH service last); the requester's own open
+    file stays a refusal. Every refusal names `pid`, `process`, `owner` and
+    `file`. Details and the holder audit: `docs/validation/fx-reboot-busy.md`.
   - Call 73 is one serialized sequence. A request arriving while one runs is
     refused with EBUSY and touches no stage. A repeated request resumes after
     the latched stages: durable storage is not flushed again, and a stopped
