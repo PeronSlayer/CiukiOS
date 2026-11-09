@@ -786,7 +786,13 @@ def payload_records(sources):
 
 
 def populate_payloads(volume, sources, directories):
+    # FAT names are case-insensitive: lanes spell the same folder differently
+    # (/System/Settings, /system/settings); create each folder once.
+    made = set()
     for directory in sorted(directories, key=lambda p: (p.count("/"), p)):
+        if directory.casefold() in made:
+            continue
+        made.add(directory.casefold())
         run("mmd", "-i", volume, "::" + directory)
     for name, source in sorted(sources.items()):
         if name.startswith("/system/wallpapers/"):
