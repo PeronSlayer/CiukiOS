@@ -14,6 +14,7 @@
 #else
 #define CP_HAS_NETSHARE 0
 #endif
+#include "l10n.h"
 void cp_provider_wipe(void *p,unsigned long n)
 { volatile unsigned char *s=p;while(n--) *s++=0; }
 int cp_provider_available(void) { return CP_HAS_NETSHARE; }
@@ -31,7 +32,7 @@ static void publish(const struct ns_config *c,struct cp_provider_view *v)
             if(!(full ? s->full_set : s->read_set))continue;
             struct cp_provider_resource *r=&v->resources[v->count++];
             memcpy(r->share,s->name,sizeof(r->share));r->full=full;
-            snprintf(r->label,sizeof(r->label),"%s (%s password)",s->name,full ? "full access" : "read only");
+            snprintf(r->label,sizeof(r->label),full ? _("%s (full access password)") : _("%s (read only password)"),s->name);
         }
     }
 }

@@ -102,7 +102,7 @@ EXACT={
     'apps/control/app.c': {
         # Power page: the ACPI/APM provider label ("via" is the variable)
         'const char *via=p.provider==CIUKI_POWER_PROVIDER_ACPI ? " (ACPI)" : p.provider==CIUKI_POWER_PROVIDER_APM ? " (APM 1.2)" : "";',
-        'p.ownership==CIUKI_POWER_QUARANTINED ? "Uncertain; claims retained" : "Pending",via,p.error);',
+        'p.ownership==CIUKI_POWER_QUARANTINED ? _("Uncertain; claims retained") : _("Pending"),via,p.error);',   # fx-l10n: marked for translation
     },
 }
 VENDORED=('sdk/win32/lz32/mspack/',)

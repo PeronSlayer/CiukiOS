@@ -74,41 +74,41 @@ static inline int cp_startup_disk(const char *root,unsigned sectors,uint8_t **ou
         memcpy(directory,"CIUKIRESCUE",11);directory[11]=8;
         /* No VMM-only drivers, UMB assumptions or C: shell paths on physical
          * startup media. DOS remains low and uses BIOS disks until binding. */
-        static const char config[]="MENUCOLOR=7,0\r\nMENU CiukiOS Startup Disk\r\nMENU 1 - Start with IDE CD-ROM support\r\nMENU 2 - Start without CD-ROM support\r\nMENU 3 - View recovery help\r\nMENUDEFAULT=1,10\r\nDOS=LOW\r\nFILES=30\r\nBUFFERS=10\r\nLASTDRIVE=Z\r\n1?DEVICE=A:\\XCDROM.SYS /D:CIUKICD\r\nSHELL=A:\\COMMAND.COM A:\\ /P=A:\\FDAUTO.BAT /E:1024\r\n";
-        static const char autoexec[]="@ECHO OFF\r\nPATH A:\\;C:\\SYSTEM\r\nIF \"%CONFIG%\"==\"1\" A:\\SHSUCDX.COM /D:CIUKICD\r\nIF \"%CONFIG%\"==\"3\" TYPE A:\\README.TXT\r\nECHO CiukiOS Startup Disk - unified CiukiDOS\r\nECHO Type HELP for recovery commands.\r\n";
-        static const char help[]="@ECHO OFF\r\nTYPE A:\\README.TXT\r\n";
-        static const char readme[]="CiukiOS Startup Disk\r\nClassic computing, one woof at a time.\r\n\r\n"
-            "Uses the same unified CiukiDOS kernel as the installed OS.\r\n"
-            "DIR C:\\SYSTEM\\LOGS lists boot and crash logs.\r\n"
-            "TYPE C:\\SYSTEM\\LOGS\\BOOT.LOG displays the boot log.\r\n"
-            "COPY C:\\SYSTEM\\LOGS\\*.TXT A:\\ copies text logs for support.\r\n"
-            "COPY, DIR, TYPE, REN, MD and CD are available at this prompt.\r\n"
-            "Start with CD-ROM support to read IDE/ATAPI data discs.\r\n"
-            "SHSUCDX prints each assigned CD drive letter during startup.\r\n"
-            "If no drive appears, restart without CD-ROM support.\r\n"
-            "CD hardware and redirector notices are in CDNOTICE.TXT.\r\n"
-            "DOSFSCK -n C: checks the installed FAT32 volume without writing.\r\n"
-            "DOSFSCK -avV C: repairs and verifies FAT12/16/32 consistency.\r\n"
-            "Back up readable files before repair; review messages before reboot.\r\n"
-            "CHKDSK C: is retained for FAT12/16 only.\r\n"
-            "FDISK displays/changes partitions; FORMAT erases a selected volume.\r\n"
-            "SYS A: C: transfers this disk's kernel and shell to a DOS volume.\r\n"
-            "Read TOOLS.TXT before using destructive repair commands.\r\n"
-            "Native hardware reports and account recovery use Setup CD Rescue.\r\n"
-            "Do not edit the account database with DOS tools.\r\n\r\n"
-            "Kernel and shell: FreeDOS contributors, GPL; see COPYING.TXT.\r\n"
-            "Corresponding source: the matching CiukiOS distribution bundle\r\n"
-            "ciukidos-unified-source.zip (also named in COPYING.TXT).\r\n";
+        static const char config[]="MENUCOLOR=7,0\r\nMENU CiukiOS Startup Disk\r\nMENU 1 - Start with IDE CD-ROM support\r\nMENU 2 - Start without CD-ROM support\r\nMENU 3 - View recovery help\r\nMENUDEFAULT=1,10\r\nDOS=LOW\r\nFILES=30\r\nBUFFERS=10\r\nLASTDRIVE=Z\r\n1?DEVICE=A:\\XCDROM.SYS /D:CIUKICD\r\nSHELL=A:\\COMMAND.COM A:\\ /P=A:\\FDAUTO.BAT /E:1024\r\n"; /* l10n-ignore: DOS startup floppy files (CP437) */
+        static const char autoexec[]="@ECHO OFF\r\nPATH A:\\;C:\\SYSTEM\r\nIF \"%CONFIG%\"==\"1\" A:\\SHSUCDX.COM /D:CIUKICD\r\nIF \"%CONFIG%\"==\"3\" TYPE A:\\README.TXT\r\nECHO CiukiOS Startup Disk - unified CiukiDOS\r\nECHO Type HELP for recovery commands.\r\n"; /* l10n-ignore: DOS startup floppy files (CP437) */
+        static const char help[]="@ECHO OFF\r\nTYPE A:\\README.TXT\r\n"; /* l10n-ignore: DOS startup floppy files (CP437) */
+        static const char readme[]="CiukiOS Startup Disk\r\nClassic computing, one woof at a time.\r\n\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "Uses the same unified CiukiDOS kernel as the installed OS.\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "DIR C:\\SYSTEM\\LOGS lists boot and crash logs.\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "TYPE C:\\SYSTEM\\LOGS\\BOOT.LOG displays the boot log.\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "COPY C:\\SYSTEM\\LOGS\\*.TXT A:\\ copies text logs for support.\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "COPY, DIR, TYPE, REN, MD and CD are available at this prompt.\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "Start with CD-ROM support to read IDE/ATAPI data discs.\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "SHSUCDX prints each assigned CD drive letter during startup.\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "If no drive appears, restart without CD-ROM support.\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "CD hardware and redirector notices are in CDNOTICE.TXT.\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "DOSFSCK -n C: checks the installed FAT32 volume without writing.\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "DOSFSCK -avV C: repairs and verifies FAT12/16/32 consistency.\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "Back up readable files before repair; review messages before reboot.\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "CHKDSK C: is retained for FAT12/16 only.\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "FDISK displays/changes partitions; FORMAT erases a selected volume.\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "SYS A: C: transfers this disk's kernel and shell to a DOS volume.\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "Read TOOLS.TXT before using destructive repair commands.\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "Native hardware reports and account recovery use Setup CD Rescue.\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "Do not edit the account database with DOS tools.\r\n\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "Kernel and shell: FreeDOS contributors, GPL; see COPYING.TXT.\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "Corresponding source: the matching CiukiOS distribution bundle\r\n" /* l10n-ignore: DOS startup floppy files (CP437) */
+            "ciukidos-unified-source.zip (also named in COPYING.TXT).\r\n"; /* l10n-ignore: DOS startup floppy files (CP437) */
         const struct { const char *name;const void *data;size_t size; } files[]={
-            {"KERNEL  SYS",kernel,kernel_n},{"COMMAND COM",shell,shell_n},
-            {"FDCONFIGSYS",config,sizeof(config)-1},{"FDAUTO  BAT",autoexec,sizeof(autoexec)-1},
-            {"HELP    BAT",help,sizeof(help)-1},{"README  TXT",readme,sizeof(readme)-1},
-            {"COPYING TXT",license,license_n},{"XCDROM  SYS",cd,cd_n},
-            {"SHSUCDX COM",redirector,redirector_n},{"CDNOTICETXT",cd_license,cd_license_n},
-            {"FDISK   EXE",tools[0],tool_sizes[0]},{"FDISK   INI",tools[1],tool_sizes[1]},
-            {"FDISKPT INI",tools[2],tool_sizes[2]},{"FORMAT  EXE",tools[3],tool_sizes[3]},
-            {"CHKDSK  EXE",tools[4],tool_sizes[4]},{"SYS     COM",tools[5],tool_sizes[5]},
-            {"TOOLS   TXT",tools[6],tool_sizes[6]},{"DOSFSCK EXE",tools[7],tool_sizes[7]}};
+            {"KERNEL  SYS",kernel,kernel_n},{"COMMAND COM",shell,shell_n}, /* l10n-ignore: DOS startup floppy files (CP437) */
+            {"FDCONFIGSYS",config,sizeof(config)-1},{"FDAUTO  BAT",autoexec,sizeof(autoexec)-1}, /* l10n-ignore: DOS startup floppy files (CP437) */
+            {"HELP    BAT",help,sizeof(help)-1},{"README  TXT",readme,sizeof(readme)-1}, /* l10n-ignore: DOS startup floppy files (CP437) */
+            {"COPYING TXT",license,license_n},{"XCDROM  SYS",cd,cd_n}, /* l10n-ignore: DOS startup floppy files (CP437) */
+            {"SHSUCDX COM",redirector,redirector_n},{"CDNOTICETXT",cd_license,cd_license_n}, /* l10n-ignore: DOS startup floppy files (CP437) */
+            {"FDISK   EXE",tools[0],tool_sizes[0]},{"FDISK   INI",tools[1],tool_sizes[1]}, /* l10n-ignore: DOS startup floppy files (CP437) */
+            {"FDISKPT INI",tools[2],tool_sizes[2]},{"FORMAT  EXE",tools[3],tool_sizes[3]}, /* l10n-ignore: DOS startup floppy files (CP437) */
+            {"CHKDSK  EXE",tools[4],tool_sizes[4]},{"SYS     COM",tools[5],tool_sizes[5]}, /* l10n-ignore: DOS startup floppy files (CP437) */
+            {"TOOLS   TXT",tools[6],tool_sizes[6]},{"DOSFSCK EXE",tools[7],tool_sizes[7]}}; /* l10n-ignore: DOS startup floppy files (CP437) */
         unsigned next=2;
         for(unsigned i=0;!e && i<sizeof(files)/sizeof(*files);i++) {
             unsigned need=(unsigned)((files[i].size+spc*512-1)/(spc*512));

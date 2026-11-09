@@ -21,6 +21,7 @@
 #include <ciuki/recovery.h>
 #include <ciuki/entropy.h>
 #endif
+#include "l10n.h"
 
 int cp_port_network(const char *s){return cp_port_is_network(s);}
 int cp_port_valid(const char *s){return cp_port_syntax(s,s?strlen(s):0);}
@@ -164,7 +165,7 @@ int cp_page_valid(const struct cp_page *p)
 static void default_config(struct cp_config *c)
 {
     memset(c,0,sizeof(*c));c->magic=CP_CONFIG_MAGIC;c->version=1;
-    c->printers[0].present=1;strcpy(c->printers[0].name,"Generic / Text Only");strcpy(c->printers[0].port,"/Documents/print.prn");cp_page_default(&c->printers[0].page);
+    c->printers[0].present=1;strcpy(c->printers[0].name,"Generic / Text Only");strcpy(c->printers[0].port,"/Documents/print.prn");cp_page_default(&c->printers[0].page); /* l10n-ignore: stored spool/config data */
 }
 int cp_config_load(const char *r,struct cp_config *c)
 {
@@ -426,7 +427,7 @@ int cp_recover_queue(const char *r)
             j.printer=owner.printer<CP_PRINTERS?owner.printer:!e?config->default_printer:0;
             if(!e)j.page=config->printers[j.printer].page;
             free(config);if(e)return -1;
-            snprintf(j.title,sizeof(j.title),"Recovered DOS print job");
+            snprintf(j.title,sizeof(j.title),"Recovered DOS print job"); /* l10n-ignore: stored spool/config data */
             if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j)))return -1;
         }else release(r,id);
         recovered++;
@@ -454,7 +455,7 @@ static int submit(const char *r,unsigned printer,const char *title,FILE *source,
     if(!e && (printer>=CP_PRINTERS || !c->printers[printer].present || (page && !cp_page_valid(page)) || (target && (target[0]!='/' || strlen(target)>=CP_PATH)))){errno=EINVAL;e=-1;}
     struct cp_job j;memset(&j,0,sizeof(j));j.magic=CP_JOB_MAGIC;j.version=1;j.printer=printer;
     if(!e)j.page=page?*page:c->printers[printer].page;free(c);if(e)return -1;
-    snprintf(j.title,sizeof(j.title),"%s",title?title:"Document");if(target)strcpy(j.target,target);
+    snprintf(j.title,sizeof(j.title),"%s",title?title:"Document");if(target)strcpy(j.target,target); /* l10n-ignore: stored spool/config data */
     char p[CP_PATH+64];unsigned id;
     for(id=1;id<=CP_JOBS;id++){if(path(p,sizeof(p),r,id,""))return -1;if(!mkdir(p,0700))break;if(errno!=EEXIST)return -1;}
     if(id>CP_JOBS){errno=ENOSPC;return -1;}j.id=id;
@@ -474,7 +475,7 @@ static int submit(const char *r,unsigned printer,const char *title,FILE *source,
             memcpy(details.submitted,stamp,sizeof(stamp));
         }
         const char *user=getenv("USERNAME"),*machine=getenv("COMPUTERNAME");
-        snprintf(details.user,sizeof(details.user),"%s",user?user:"User");
+        snprintf(details.user,sizeof(details.user),"%s",user?user:"User"); /* l10n-ignore: stored spool/config data */
         snprintf(details.machine,sizeof(details.machine),"%s",machine?machine:"CiukiOS");
         if(path(p,sizeof(p),r,id,"details") || save_record(p,&details,sizeof(details)))e=-1;
     }
@@ -494,7 +495,7 @@ int cp_submit_emf(const char *r,unsigned printer,const char *title,const void *d
     char temp[CP_PATH+96];FILE *f=cp_tempfile(r,temp,sizeof(temp));if(!f)return -1;
     int id=-1;if(fwrite(data,1,n,f)==n)id=submit(r,printer,title,f,p,target,1);cp_tempclose(f,temp);return id;
 }
-const char *cp_state_name(unsigned s){static const char *const names[]={"Queued","Paused","Printing","Offline","Error"};return s<=CP_ERROR?names[s]:"Invalid";}
+const char *cp_state_name(unsigned s){static const char *const names[]={NC_("print state","Queued"),NC_("print state","Paused"),NC_("print state","Printing"),NC_("print state","Offline"),NC_("print state","Error")};return s<=CP_ERROR?C_("print state",names[s]):C_("print state","Invalid");}
 int cp_service_step(const char *r){return cp_service_next(r,NULL);}
 /* The canonical worker links emf.c and the toolkit player. Producers and
  * RAW-only host adapters need no decoder or bitmap/font dependencies. */

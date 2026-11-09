@@ -20,7 +20,7 @@ int ns_lm_hash(const char *password,uint8_t out[16])
     uint8_t p[14]={0};size_t n=strlen(password);
     if (n>14) { errno=EINVAL;return -1; }
     for (size_t i=0;i<n;i++) { unsigned c=(unsigned char)password[i];if (c<32 || c>126) { errno=EINVAL;return -1; }p[i]=(uint8_t)(c>='a' && c<='z' ? c-32 : c); }
-    des(p,(const uint8_t *)"KGS!@#$%",out);des(p+7,(const uint8_t *)"KGS!@#$%",out+8);memset(p,0,sizeof(p));return 0;
+    des(p,(const uint8_t *)"KGS!@#$%",out);des(p+7,(const uint8_t *)"KGS!@#$%",out+8);memset(p,0,sizeof(p));return 0; /* l10n-ignore: SMB/RAP protocol data or stored defaults */
 }
 void ns_lm_response(const uint8_t hash[16],const uint8_t challenge[8],uint8_t out[24])
 { uint8_t key[21]={0};memcpy(key,hash,16);for (int i=0;i<3;i++) des(key+i*7,challenge,out+i*8);memset(key,0,sizeof(key)); }

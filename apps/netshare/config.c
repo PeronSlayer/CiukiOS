@@ -21,7 +21,7 @@ int ns_name_valid(const char *s,size_t max)
     return strcmp(s,".") && strcmp(s,"..");
 }
 void ns_defaults(struct ns_config *c)
-{ memset(c,0,sizeof(*c));c->magic=0x31534e43;c->version=2;c->generation=1;c->owner=(uint32_t)getuid();c->browse=1;strcpy(c->computer,"CIUKIOS");strcpy(c->workgroup,"WORKGROUP");strcpy(c->comment,"CiukiOS file and printer sharing"); }
+{ memset(c,0,sizeof(*c));c->magic=0x31534e43;c->version=2;c->generation=1;c->owner=(uint32_t)getuid();c->browse=1;strcpy(c->computer,"CIUKIOS");strcpy(c->workgroup,"WORKGROUP");strcpy(c->comment,"CiukiOS file and printer sharing"); } /* l10n-ignore: SMB/RAP protocol data or stored defaults */
 int ns_share_find(const struct ns_config *c,const char *name)
 { for (int i=0;i<NS_SHARES;i++) if (c->shares[i].present && ns_equal(c->shares[i].name,name)) return i;return -1; }
 static int terminated(const char *s,size_t n) { return memchr(s,0,n)!=NULL; }

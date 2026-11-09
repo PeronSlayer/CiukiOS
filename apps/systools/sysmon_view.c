@@ -5,13 +5,14 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include "l10n.h"
 
 /* Same eight colours as sm_add's palette (monitor.c). */
 const uint32_t smv_palette[8] = { 0x0000cc, 0xcc0000, 0x00aa00, 0xaa00aa, 0x00aaaa, 0xaaaa00, 0x808080, 0x000000 };
-const char *const smv_palette_names[8] = { "Blue", "Red", "Green", "Purple", "Teal", "Olive", "Gray", "Black" };
-static const struct du_column legend_columns[3] = { { "Item", 190, 0 }, { "Value", 150, 1 }, { "Maximum", 150, 1 } };
-static const struct du_column add_columns[2] = { { "Category", 120, 0 }, { "Item", 230, 0 } };
-static const struct du_column color_columns[1] = { { "Color", 130, 0 } };
+const char *const smv_palette_names[8] = { N_("Blue"), N_("Red"), N_("Green"), N_("Purple"), N_("Teal"), N_("Olive"), N_("Gray"), N_("Black") };
+static const struct du_column legend_columns[3] = { { N_("Item"), 190, 0 }, { N_("Value"), 150, 1 }, { N_("Maximum"), 150, 1 } };
+static const struct du_column add_columns[2] = { { N_("Category"), 120, 0 }, { N_("Item"), 230, 0 } };
+static const struct du_column color_columns[1] = { { N_("Color"), 130, 0 } };
 
 static void swatch_fill(uint32_t *px, uint32_t rgb)
 {
@@ -24,9 +25,9 @@ static void status(struct sysmon_app *a)
 {
     char text[320], third[160];
     if (a->message[0]) snprintf(third, sizeof(third), "%s", a->message);
-    else if (a->mon.logging) snprintf(third, sizeof(third), "Logging to %s (%u rows)", a->log_path, a->mon.log_rows);
+    else if (a->mon.logging) snprintf(third, sizeof(third), _("Logging to %s (%u rows)"), a->log_path, a->mon.log_rows);
     else third[0] = 0;
-    snprintf(text, sizeof(text), "%u item(s)\tUpdate every %u s\t%s", a->mon.count, a->mon.interval_ms / 1000, third);
+    snprintf(text, sizeof(text), P_("%u item(s)\tUpdate every %u s\t%s", "%u item(s)\tUpdate every %u s\t%s", a->mon.count), a->mon.count, a->mon.interval_ms / 1000, third);
     sysui_text(a->ui, SMV_STATUS, text);
 }
 static void set_message(struct sysmon_app *a, const char *m)
@@ -52,8 +53,8 @@ static void legend(struct sysmon_app *a)
         size_t skip = strlen(sm_name(it->counter)) + 2;
         snprintf(a->cells[i][0], sizeof(a->cells[i][0]), "%s", sm_name(it->counter));
         snprintf(a->cells[i][1], sizeof(a->cells[i][1]), "%s", strlen(full) > skip ? full + skip : "");
-        if (it->scale) snprintf(a->cells[i][2], sizeof(a->cells[i][2]), "%llu (fixed)", (unsigned long long)it->scale);
-        else snprintf(a->cells[i][2], sizeof(a->cells[i][2]), "%llu (auto)", (unsigned long long)(it->peak ? it->peak : 1));
+        if (it->scale) snprintf(a->cells[i][2], sizeof(a->cells[i][2]), _("%llu (fixed)"), (unsigned long long)it->scale);
+        else snprintf(a->cells[i][2], sizeof(a->cells[i][2]), _("%llu (auto)"), (unsigned long long)(it->peak ? it->peak : 1));
         swatch_fill(a->swatch[i], it->color);
         struct du_item *li = &a->legend_items[i];
         memset(li, 0, sizeof(*li));
@@ -140,15 +141,15 @@ void smv_stop_logging(struct sysmon_app *a)
 static void log_failed(struct sysmon_app *a, const char *why)
 {
     smv_stop_logging(a);
-    set_message(a, "Logging stopped.");
-    sysui_box(a->ui, SMD_MESSAGE, "System Monitor", why, DU_DLG_ICON_WARNING);
+    set_message(a, _("Logging stopped."));
+    sysui_box(a->ui, SMD_MESSAGE, _("System Monitor"), why, DU_DLG_ICON_WARNING);
 }
 void smv_sample(struct sysmon_app *a)
 {
     struct sm_raw raw;
     int e = a->host.sample(a->host.ctx, &raw);
     if (e) {
-        char t[96]; snprintf(t, sizeof(t), "Counters unavailable (error %d).", -e);
+        char t[96]; snprintf(t, sizeof(t), _("Counters unavailable (error %d)."), -e);
         set_message(a, t); return;
     }
     if (a->message[0] && !strncmp(a->message, "Counters unavailable", 20)) a->message[0] = 0;
@@ -163,7 +164,7 @@ void smv_sample(struct sysmon_app *a)
 static void start_logging(struct sysmon_app *a, const char *path)
 {
     size_t used = 0;
-    if (a->host.log_open(a->host.ctx, path)) { sysui_box(a->ui, SMD_MESSAGE, "Start Logging", "The log file could not be created.", DU_DLG_ICON_ERROR); return; }
+    if (a->host.log_open(a->host.ctx, path)) { sysui_box(a->ui, SMD_MESSAGE, _("Start Logging"), _("The log file could not be created."), DU_DLG_ICON_ERROR); return; }
     snprintf(a->log_path, sizeof(a->log_path), "%s", path);
     if (sm_log_header(&a->mon, a->log_row, sizeof(a->log_row), &used) || a->host.log_write(a->host.ctx, a->log_row, used)) {
         log_failed(a, "The log header could not be written."); return;
@@ -177,7 +178,7 @@ static void sheet_text(struct du_ui *u, const char *text)
 static void add_changed(struct du_ui *u, const struct du_event *e, void *user)
 {
     struct sysmon_app *a = user;
-    if (e->type == DU_EV_SELECT && e->id == 501) sheet_text(u, "Select the item to add, then click Explain\nfor its definition.");
+    if (e->type == DU_EV_SELECT && e->id == 501) sheet_text(u, _("Select the item to add, then click Explain\nfor its definition."));
     else if (e->type == DU_EV_ACTIVATE && e->id == 502) {
         unsigned c = u->dialog.items[4].active; char wrapped[320];
         if (c >= SM_COUNTERS) return;
@@ -193,34 +194,36 @@ static int add_accept(struct du_ui *u, int button, void *user)
     if (button != 0) return 0;
     unsigned c = u->dialog.items[4].active;
     int r = sm_add(&a->mon, (int)c, a->have_raw ? &a->raw : &(struct sm_raw){ 0 });
-    if (r == -ENODEV) { sheet_text(u, "This counter is not available on this computer:\nthe system does not report it."); return 1; }
-    if (r == -EEXIST) { sheet_text(u, "This item is already on the chart."); return 1; }
-    if (r == -ENOSPC) { sheet_text(u, "The chart is full (8 items). Remove an item first."); return 1; }
-    if (r) { sheet_text(u, "The item could not be added."); return 1; }
+    if (r == -ENODEV) { sheet_text(u, _("This counter is not available on this computer:\nthe system does not report it.")); return 1; }
+    if (r == -EEXIST) { sheet_text(u, _("This item is already on the chart.")); return 1; }
+    if (r == -ENOSPC) { sheet_text(u, _("The chart is full (8 items). Remove an item first.")); return 1; }
+    if (r) { sheet_text(u, _("The item could not be added.")); return 1; }
     a->selected = (int)a->mon.count - 1; legend(a); repaint(a); status(a);
     return 0;
 }
-static const struct du_item add_page[1] = { { .text = { "Item" } } };
+static struct du_item add_page[1];   /* the sheet keeps the pointer; labels set at open */
 static void open_add(struct sysmon_app *a)
 {
     struct du_ui *u = a->ui;
-    if (a->mon.logging) { sysui_box(u, SMD_MESSAGE, "Add Item", "Stop logging before changing the items on the chart.", DU_DLG_ICON_INFO); return; }
+    if (a->mon.logging) { sysui_box(u, SMD_MESSAGE, _("Add Item"), _("Stop logging before changing the items on the chart."), DU_DLG_ICON_INFO); return; }
     for (unsigned i = 0; i < SM_COUNTERS; i++) {
         int ok = !a->have_raw || (a->raw.have & (1u << i));
         snprintf(a->add_cells[i][0], sizeof(a->add_cells[i][0]), "%s", sm_category((int)i));
-        snprintf(a->add_cells[i][1], sizeof(a->add_cells[i][1]), "%s%s", sm_name((int)i), ok ? "" : " (not available)");
+        snprintf(a->add_cells[i][1], sizeof(a->add_cells[i][1]), "%s%s", sm_name((int)i), ok ? "" : _(" (not available)"));
         memset(&a->add_items[i], 0, sizeof(a->add_items[i]));
         a->add_items[i].text[0] = a->add_cells[i][0]; a->add_items[i].text[1] = a->add_cells[i][1]; a->add_items[i].ghost = !ok;
     }
-    du_property_sheet(u, SMD_ADD, "Add Item", 440, 330, add_page, 1);
+    add_page[0].text[0] = _("Item");
+    du_property_sheet(u, SMD_ADD, _("Add Item"), 440, 330, add_page, 1);
     struct du_dialog *d = &u->dialog;
     d->accept = add_accept; d->accept_ctx = a; d->changed = add_changed; d->sheet_ctx = a;
     d->items[2].disabled = 1;
     struct du_widget *l = du_property_control(u, 4, DU_LISTVIEW, 500, (struct du_rect){ 20, 84, 376, 124 }, "");
     l->view = DU_DETAILS; l->items = a->add_items; l->count = SM_COUNTERS; l->column_count = 2; l->selection_active = 1;
     memcpy(l->columns, add_columns, sizeof(add_columns));
-    du_property_control(u, 5, DU_BUTTON, 502, (struct du_rect){ 20, 214, 80, 23 }, "&Explain");
-    sheet_text(u, "Select the item to add, then click Explain\nfor its definition.");
+    for (unsigned i = 0; i < 2; i++) l->columns[i].title = _(l->columns[i].title);
+    du_property_control(u, 5, DU_BUTTON, 502, (struct du_rect){ 20, 214, 80, 23 }, _("&Explain"));
+    sheet_text(u, _("Select the item to add, then click Explain\nfor its definition."));
 }
 static int parse_scale(const char *s, uint64_t *out)
 {
@@ -236,7 +239,7 @@ static int edit_accept(struct du_ui *u, int button, void *user)
     if (button != 0) return 0;
     uint64_t scale = 0;
     if (!u->dialog.items[5].value && parse_scale(u->dialog.items[7].text, &scale)) {
-        sheet_text(u, "Enter a whole number from 1 for the fixed maximum.");
+        sheet_text(u, _("Enter a whole number from 1 for the fixed maximum."));
         return 1;
     }
     unsigned color = u->dialog.items[4].active;
@@ -244,7 +247,7 @@ static int edit_accept(struct du_ui *u, int button, void *user)
     legend(a); repaint(a);
     return 0;
 }
-static const struct du_item edit_page[1] = { { .text = { "Chart item" } } };
+static struct du_item edit_page[1];
 static void edit_changed(struct du_ui *u, const struct du_event *e, void *user)
 {
     (void)user;
@@ -258,21 +261,23 @@ static void open_edit(struct sysmon_app *a)
     a->edit_counter = it->counter;
     for (unsigned i = 0; i < 8; i++) {
         memset(&a->color_items[i], 0, sizeof(a->color_items[i]));
-        a->color_items[i].text[0] = smv_palette_names[i];
+        a->color_items[i].text[0] = _(smv_palette_names[i]);
         swatch_fill(a->color_swatch[i], smv_palette[i]); a->color_items[i].icon16 = a->color_swatch[i];
     }
-    du_property_sheet(u, SMD_EDIT, "Edit Item", 400, 300, edit_page, 1);
+    edit_page[0].text[0] = _("Chart item");
+    du_property_sheet(u, SMD_EDIT, _("Edit Item"), 400, 300, edit_page, 1);
     struct du_dialog *d = &u->dialog;
     d->accept = edit_accept; d->accept_ctx = a; d->changed = edit_changed; d->sheet_ctx = a;
     d->items[2].disabled = 1;
-    char text[128]; snprintf(text, sizeof(text), "%s\n\nColor:                                     Scale:", sm_name(it->counter));
+    char text[128]; snprintf(text, sizeof(text), _("%s\n\nColor:                                     Scale:"), sm_name(it->counter));
     sheet_text(u, text);
     struct du_widget *l = du_property_control(u, 4, DU_LISTVIEW, 520, (struct du_rect){ 20, 84, 150, 140 }, "");
     l->view = DU_DETAILS; l->items = a->color_items; l->count = 8; l->column_count = 1; l->selection_active = 1;
     memcpy(l->columns, color_columns, sizeof(color_columns));
+    l->columns[0].title = _(l->columns[0].title);
     for (unsigned i = 0; i < 8; i++) if (smv_palette[i] == it->color) l->active = i;
-    struct du_widget *r1 = du_property_control(u, 5, DU_RADIO, 510, (struct du_rect){ 190, 84, 180, 22 }, "&Automatic (peak)");
-    struct du_widget *r2 = du_property_control(u, 6, DU_RADIO, 511, (struct du_rect){ 190, 110, 180, 22 }, "&Fixed maximum:");
+    struct du_widget *r1 = du_property_control(u, 5, DU_RADIO, 510, (struct du_rect){ 190, 84, 180, 22 }, _("&Automatic (peak)"));
+    struct du_widget *r2 = du_property_control(u, 6, DU_RADIO, 511, (struct du_rect){ 190, 110, 180, 22 }, _("&Fixed maximum:"));
     r1->total = r2->total = 1; r1->value = it->scale == 0; r2->value = it->scale != 0;
     char scale[24]; snprintf(scale, sizeof(scale), "%llu", (unsigned long long)it->scale);
     struct du_widget *ed = du_property_control(u, 7, DU_EDIT, 512, (struct du_rect){ 210, 136, 120, 22 }, it->scale ? scale : "");
@@ -281,7 +286,7 @@ static void open_edit(struct sysmon_app *a)
 
 static void open_interval(struct sysmon_app *a, const char *initial)
 {
-    du_input_box(a->ui, SMD_INTERVAL, "Chart Options", "Update interval in seconds (1 to 300):", initial);
+    du_input_box(a->ui, SMD_INTERVAL, _("Chart Options"), _("Update interval in seconds (1 to 300):"), initial);
 }
 static int parse_seconds(const char *s)
 {
@@ -312,7 +317,7 @@ void smv_event(struct du_ui *u, const struct du_event *e, void *user)
             int s = parse_seconds(e->text);
             if (s < 0) {
                 a->bad_seconds = 1;
-                sysui_box(u, SMD_BAD_INTERVAL, "Chart Options", "Enter a whole number of seconds from 1 to 300.", DU_DLG_ICON_WARNING);
+                sysui_box(u, SMD_BAD_INTERVAL, _("Chart Options"), _("Enter a whole number of seconds from 1 to 300."), DU_DLG_ICON_WARNING);
             } else {
                 sm_set_interval(&a->mon, (unsigned)s);
                 du_timer_start(u, SMV_TIMER, (uint64_t)a->mon.interval_ms * 1000000ull, 1);
@@ -325,15 +330,15 @@ void smv_event(struct du_ui *u, const struct du_event *e, void *user)
     }
     switch (e->id) {
     case SMM_LOG_START:
-        if (du_file_dialog(u, SMD_LOG, 1, "Start Logging", a->folder, "sysmon.csv", NULL, NULL))
-            sysui_box(u, SMD_MESSAGE, "Start Logging", "The file dialog could not be opened.", DU_DLG_ICON_ERROR);
+        if (du_file_dialog(u, SMD_LOG, 1, _("Start Logging"), a->folder, "sysmon.csv", NULL, NULL))
+            sysui_box(u, SMD_MESSAGE, _("Start Logging"), _("The file dialog could not be opened."), DU_DLG_ICON_ERROR);
         break;
-    case SMM_LOG_STOP: smv_stop_logging(a); set_message(a, "Logging stopped."); break;
+    case SMM_LOG_STOP: smv_stop_logging(a); set_message(a, _("Logging stopped.")); break;
     case SMM_EXIT: smv_stop_logging(a); a->host.quit(a->host.ctx); break;
     case SMM_ADD: open_add(a); break;
     case SMM_REMOVE:
     remove:
-        if (a->mon.logging) { sysui_box(u, SMD_MESSAGE, "Remove Item", "Stop logging before changing the items on the chart.", DU_DLG_ICON_INFO); break; }
+        if (a->mon.logging) { sysui_box(u, SMD_MESSAGE, _("Remove Item"), _("Stop logging before changing the items on the chart."), DU_DLG_ICON_INFO); break; }
         if (a->selected >= 0 && (unsigned)a->selected < a->mon.count) {
             sm_remove(&a->mon, a->mon.items[a->selected].counter);
             if (a->selected >= (int)a->mon.count) a->selected = (int)a->mon.count - 1;
@@ -376,28 +381,29 @@ int smv_init(struct sysmon_app *a, struct du_ui *u, const struct sysmon_host *ho
     a->ui = u; a->host = *host; a->selected = 0; a->log_capacity = sizeof(a->log_row);
     snprintf(a->folder, sizeof(a->folder), "%s", profile_home());
     sm_init(&a->mon);
-    a->file_items[0] = (struct du_menu_item){ "Start &Logging...", SMM_LOG_START, 0, 0, 0 };
-    a->file_items[1] = (struct du_menu_item){ "S&top Logging", SMM_LOG_STOP, 0, 0, DU_ITEM_DISABLED };
+    a->file_items[0] = (struct du_menu_item){ C_("menu:sysmon file", "Start &Logging..."), SMM_LOG_START, 0, 0, 0 };
+    a->file_items[1] = (struct du_menu_item){ C_("menu:sysmon file", "S&top Logging"), SMM_LOG_STOP, 0, 0, DU_ITEM_DISABLED };
     a->file_items[2] = (struct du_menu_item){ NULL, 0, 0, 0, DU_ITEM_SEPARATOR };
-    a->file_items[3] = (struct du_menu_item){ "E&xit", SMM_EXIT, 0, 0, 0 };
+    a->file_items[3] = (struct du_menu_item){ C_("menu:sysmon file", "E&xit"), SMM_EXIT, 0, 0, 0 };
     a->edit_items[0] = (struct du_menu_item){ NULL, 0, 0, 0, DU_ITEM_SEPARATOR | DU_ITEM_DISABLED };
-    a->edit_items[1] = (struct du_menu_item){ "&Add Item...", SMM_ADD, 0, 0, 0 };
-    a->edit_items[2] = (struct du_menu_item){ "&Remove Item", SMM_REMOVE, 0, 0, 0 };
-    a->edit_items[3] = (struct du_menu_item){ "&Edit Item...", SMM_EDIT, 0, 0, 0 };
-    a->edit_items[4] = (struct du_menu_item){ "E&xplain...", SMM_EXPLAIN, 0, 0, 0 };
-    a->view_items[0] = (struct du_menu_item){ "&Line Charts", SMM_LINE, 0x26, DU_CTRL, 0 };
-    a->view_items[1] = (struct du_menu_item){ "&Bar Charts", SMM_BAR, 0x30, DU_CTRL, 0 };
-    a->view_items[2] = (struct du_menu_item){ "&Numeric Charts", SMM_NUMERIC, 0x31, DU_CTRL, 0 };
-    a->options_items[0] = (struct du_menu_item){ "&Chart...", SMM_OPTIONS, 0, 0, 0 };
-    a->menus[0] = (struct du_menu){ "&File", a->file_items, 4 };
-    a->menus[1] = (struct du_menu){ "&Edit", a->edit_items + 1, 4 };
-    a->menus[2] = (struct du_menu){ "&View", a->view_items, 3 };
-    a->menus[3] = (struct du_menu){ "&Options", a->options_items, 1 };
+    a->edit_items[1] = (struct du_menu_item){ C_("menu:sysmon edit", "&Add Item..."), SMM_ADD, 0, 0, 0 };
+    a->edit_items[2] = (struct du_menu_item){ C_("menu:sysmon edit", "&Remove Item"), SMM_REMOVE, 0, 0, 0 };
+    a->edit_items[3] = (struct du_menu_item){ C_("menu:sysmon edit", "&Edit Item..."), SMM_EDIT, 0, 0, 0 };
+    a->edit_items[4] = (struct du_menu_item){ C_("menu:sysmon edit", "E&xplain..."), SMM_EXPLAIN, 0, 0, 0 };
+    a->view_items[0] = (struct du_menu_item){ C_("menu:sysmon view", "&Line Charts"), SMM_LINE, 0x26, DU_CTRL, 0 };
+    a->view_items[1] = (struct du_menu_item){ C_("menu:sysmon view", "&Bar Charts"), SMM_BAR, 0x30, DU_CTRL, 0 };
+    a->view_items[2] = (struct du_menu_item){ C_("menu:sysmon view", "&Numeric Charts"), SMM_NUMERIC, 0x31, DU_CTRL, 0 };
+    a->options_items[0] = (struct du_menu_item){ C_("menu:sysmon options", "&Chart..."), SMM_OPTIONS, 0, 0, 0 };
+    a->menus[0] = (struct du_menu){ C_("menu:sysmon", "&File"), a->file_items, 4 };
+    a->menus[1] = (struct du_menu){ C_("menu:sysmon", "&Edit"), a->edit_items + 1, 4 };
+    a->menus[2] = (struct du_menu){ C_("menu:sysmon", "&View"), a->view_items, 3 };
+    a->menus[3] = (struct du_menu){ C_("menu:sysmon", "&Options"), a->options_items, 1 };
     u->menus = a->menus; u->menu_count = 4;
     u->event = smv_event; u->user = a; u->layout = smv_layout; u->paint = smv_paint;
     du_add(u, DU_CANVAS, SMV_CHART, (struct du_rect){ 6, 26, 400, 200 }, "")->disabled = 1;
     struct du_widget *w = du_add(u, DU_LISTVIEW, SMV_LEGEND, (struct du_rect){ 6, 250, 400, 112 }, "");
     w->view = DU_DETAILS; w->column_count = 3; memcpy(w->columns, legend_columns, sizeof(legend_columns));
+    for (unsigned i = 0; i < 3; i++) w->columns[i].title = _(w->columns[i].title);
     w = du_add(u, DU_STATUS, SMV_STATUS, (struct du_rect){ 0, u->canvas.height - 22, u->canvas.width, 22 }, "");
     w->panels[0] = 90; w->panels[1] = 130;
     smv_layout(u, a);

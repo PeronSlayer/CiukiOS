@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "l10n.h"
 
 struct app {
     struct du_window window; struct du_ui ui; struct sysinfo_app view;
@@ -28,7 +29,7 @@ static int collect(void *ctx, struct ciuki_devices_info *devices, struct si_inpu
         h->version = CIUKI_HARDWARE_VERSION; h->size = sizeof(*h);
         if (!ciuki_hardware_inventory(h)) {
             in->memory_total_kib = h->memory_bytes[1] / 1024;
-            if (h->build_id[0]) snprintf(in->os_build, sizeof(in->os_build), "CiukiOS %.38s", h->build_id);
+            if (h->build_id[0]) snprintf(in->os_build, sizeof(in->os_build), "CiukiOS %.38s", h->build_id); /* l10n-ignore: product and build id */
         }
         free(h);
     }
@@ -79,7 +80,7 @@ int main(int argc, char **argv)
     if (!a) return 1;
     a->devices = calloc(1, sizeof(*a->devices)); a->tree = calloc(1, sizeof(*a->tree));
     if (!a->devices || !a->tree) { free(a->devices); free(a->tree); free(a); return 1; }
-    if (du_window_open_resizable(&a->window, &a->ui, channel, SIV_WIDTH, SIV_HEIGHT, "System Information",
+    if (du_window_open_resizable(&a->window, &a->ui, channel, SIV_WIDTH, SIV_HEIGHT, _("System Information"),
                                  SIV_MIN_WIDTH, SIV_MIN_HEIGHT)) {
         free(a->devices); free(a->tree); free(a); return 1;
     }

@@ -34,9 +34,9 @@ static void user_submit(struct cp_app *a,unsigned op)
     int e=a->host.user_begin ? a->host.user_begin(a->host.ctx,q) : -ENOSYS;
     user_wipe(a);
     if (e) {
-        snprintf(a->user_note,sizeof(a->user_note),"User service unavailable (%d).",e);
+        snprintf(a->user_note,sizeof(a->user_note),_("User service unavailable (%d)."),e);
         text(a,U_NOTE,a->user_note);
-    } else { a->user_busy=1; a->user_operation=op; text(a,U_NOTE,"Working..."); }
+    } else { a->user_busy=1; a->user_operation=op; text(a,U_NOTE,_("Working...")); }
     du_invalidate(a->ui,(struct du_rect){0,0,a->ui->canvas.width,a->ui->canvas.height});
 }
 static void user_poll(struct cp_app *a)
@@ -47,13 +47,13 @@ static void user_poll(struct cp_app *a)
     if (!a->host.user_poll(a->host.ctx,&v,&e)) return;
     a->user_busy=0; a->user_loaded=1;
     if (!e) { a->users=v; a->user_loaded=1; }
-    snprintf(a->user_note,sizeof(a->user_note),"%s",e==-EACCES ? "The old password is incorrect, or this is not your account." :
-        e==-EINVAL ? "Check the name and password confirmation." : e==-EBUSY ? "The account is in use or another change is running." :
-        e==-EEXIST ? "That user already exists." : e ? "The change could not be confirmed. Refresh the user list before retrying." :
-        a->user_operation==USERS_CHANGE ? "Your Windows password was changed." :
-        a->user_operation==USERS_CREATE ? "The user was created." :
-        a->user_operation==USERS_DELETE ? "The user was removed. Profile files were kept." :
-        a->user_operation==USERS_POLICY ? "Options saved. Profile choices apply at the next logon." : "User settings loaded.");
+    snprintf(a->user_note,sizeof(a->user_note),"%s",e==-EACCES ? _("The old password is incorrect, or this is not your account.") :
+        e==-EINVAL ? _("Check the name and password confirmation.") : e==-EBUSY ? _("The account is in use or another change is running.") :
+        e==-EEXIST ? _("That user already exists.") : e ? _("The change could not be confirmed. Refresh the user list before retrying.") :
+        a->user_operation==USERS_CHANGE ? _("Your Windows password was changed.") :
+        a->user_operation==USERS_CREATE ? _("The user was created.") :
+        a->user_operation==USERS_DELETE ? _("The user was removed. Profile files were kept.") :
+        a->user_operation==USERS_POLICY ? _("Options saved. Profile choices apply at the next logon.") : _("User settings loaded."));
     if (!e && a->user_operation!=USERS_READ && a->host.apply) a->host.apply(a->host.ctx,1,0,0);
     if (user_page(a) || (a->page==CP_DISPLAY && a->display_tab==CP_SCREEN_SAVER)) build(a);
 }
@@ -66,27 +66,27 @@ static void user_build(struct cp_app *a)
         for (unsigned i=0;i<a->users.count;i++) a->user_items[i]=(struct du_item){.text={a->users.names[i]}};
         struct du_widget *w=add(a,DU_LISTVIEW,U_LIST,24,44,180,152,"");
         w->items=a->user_items; w->count=a->users.count; w->inactive_selection=1;
-        add(a,DU_LABEL,1615,218,44,290,18,"User name (letters, digits, _ or -):");
+        add(a,DU_LABEL,1615,218,44,290,18,_("User name (letters, digits, _ or -):"));
         add(a,DU_EDIT,U_NAME,218,66,290,24,"");
     } else {
         const char *current=getenv("USER");
-        add(a,DU_LABEL,1615,24,44,480,20,current && *current ? current : "Default profile: log on to a named user to change its password.");
+        add(a,DU_LABEL,1615,24,44,480,20,current && *current ? current : _("Default profile: log on to a named user to change its password."));
         struct du_widget *w=add(a,DU_EDIT,U_NAME,24,68,180,24,current ? current : ""); w->disabled=1;
     }
     int x=218;
-    if (passwords) { add(a,DU_LABEL,1616,24,104,180,18,"Old password:"); add(a,DU_CANVAS,U_OLD,24,124,180,24,""); }
-    add(a,DU_LABEL,1617,x,104,260,18,"New password:"); add(a,DU_CANVAS,U_NEW,x,124,290,24,"");
-    add(a,DU_LABEL,1618,x,154,260,18,"Confirm new password:"); add(a,DU_CANVAS,U_CONFIRM,x,174,290,24,"");
+    if (passwords) { add(a,DU_LABEL,1616,24,104,180,18,_("Old password:")); add(a,DU_CANVAS,U_OLD,24,124,180,24,""); }
+    add(a,DU_LABEL,1617,x,104,260,18,_("New password:")); add(a,DU_CANVAS,U_NEW,x,124,290,24,"");
+    add(a,DU_LABEL,1618,x,154,260,18,_("Confirm new password:")); add(a,DU_CANVAS,U_CONFIRM,x,174,290,24,"");
     if (!passwords) {
-        add(a,DU_BUTTON,U_CREATE,218,208,140,24,"New user");
-        add(a,DU_BUTTON,U_DELETE,366,208,142,24,"Delete user...");
-    } else add(a,DU_BUTTON,U_CHANGE,218,208,290,24,"Change Windows password");
-    add(a,DU_BUTTON,U_REFRESH,24,208,180,24,"Refresh");
-    add(a,DU_CHECKBOX,U_LOGON,24,244,480,20,"Show logon at startup")->value=!!(a->users.flags&USERS_LOGON);
-    add(a,DU_CHECKBOX,U_PROFILES,24,268,480,20,"Separate Desktop, Start Menu, Documents and settings")->value=!!(a->users.flags&USERS_PROFILES);
-    add(a,DU_CHECKBOX,U_LOCK,24,292,480,20,"Password protection for screen saver / Lock")->value=!!(a->users.flags&USERS_LOCK);
-    add(a,DU_BUTTON,U_APPLY,24,320,140,24,"Apply options");
-    add(a,DU_LABEL,1619,176,320,340,28,"Remote administration: no provider installed.");
+        add(a,DU_BUTTON,U_CREATE,218,208,140,24,_("New user"));
+        add(a,DU_BUTTON,U_DELETE,366,208,142,24,_("Delete user..."));
+    } else add(a,DU_BUTTON,U_CHANGE,218,208,290,24,_("Change Windows password"));
+    add(a,DU_BUTTON,U_REFRESH,24,208,180,24,_("Refresh"));
+    add(a,DU_CHECKBOX,U_LOGON,24,244,480,20,_("Show logon at startup"))->value=!!(a->users.flags&USERS_LOGON);
+    add(a,DU_CHECKBOX,U_PROFILES,24,268,480,20,_("Separate Desktop, Start Menu, Documents and settings"))->value=!!(a->users.flags&USERS_PROFILES);
+    add(a,DU_CHECKBOX,U_LOCK,24,292,480,20,_("Password protection for screen saver / Lock"))->value=!!(a->users.flags&USERS_LOCK);
+    add(a,DU_BUTTON,U_APPLY,24,320,140,24,_("Apply options"));
+    add(a,DU_LABEL,1619,176,320,340,28,_("Remote administration: no provider installed."));
     add(a,DU_LABEL,U_NOTE,24,352,500,38,a->user_note);
     if (!a->user_loaded && !a->user_busy) user_submit(a,USERS_READ);
 }
@@ -132,8 +132,8 @@ static int user_event(struct cp_app *a,const struct du_event *e)
     else if (e->id==U_APPLY) user_submit(a,USERS_POLICY);
     else if (e->id==U_REFRESH) user_submit(a,USERS_READ);
     else if (e->id==U_DELETE) {
-        static const char *const buttons[]={"Delete","Cancel"};
-        du_message(a->ui,U_DELETE_CONFIRM,"Delete user","Remove this user from the logon list?\nThe profile's files will be kept.",DU_DLG_ICON_WARNING,buttons,2,1,1);
+        const char *const buttons[]={_("Delete"),_("Cancel")};
+        du_message(a->ui,U_DELETE_CONFIRM,_("Delete user"),_("Remove this user from the logon list?\nThe profile's files will be kept."),DU_DLG_ICON_WARNING,buttons,2,1,1);
     } else return 0;
     return 1;
 }

@@ -193,7 +193,7 @@ void rm_from_desktop(struct rm_sample *out, const struct rm_desktop *in);
 #define HP_NAME 32
 struct hp_profile { char name[HP_NAME]; int portable; struct dc_store devices; };
 struct hp_store { struct hp_profile p[HP_MAX]; unsigned count, active, default_index; int wait_seconds; uint32_t boot_serial; };
-#define HP_ORIGINAL "Original Configuration"
+#define HP_ORIGINAL "Original Configuration" /* l10n-ignore: stored hardware profile name */
 void hp_init(struct hp_store *s);
 /* Copy: the new profile starts with the source's device settings. -EINVAL name, -EEXIST, -ENOSPC, -ENOENT. */
 int hp_copy(struct hp_store *s, unsigned from, const char *name);

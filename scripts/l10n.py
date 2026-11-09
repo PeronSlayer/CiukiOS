@@ -379,7 +379,10 @@ def accelerators(s: str) -> list[str]:
             if i + 1 < len(s) and s[i + 1] == "&":
                 i += 2
                 continue
-            keys.append(s[i + 1] if i + 1 < len(s) else "")
+            if i + 1 >= len(s) or s[i + 1].isspace():   # "Date & Time": a literal ampersand, as GNU msgfmt counts it
+                i += 1
+                continue
+            keys.append(s[i + 1])
         i += 1
     return keys
 

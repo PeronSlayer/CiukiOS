@@ -331,7 +331,7 @@ static uint32_t print_open(struct command *q,uint32_t access,struct ns_handle **
     if (q->tree->share>=NS_SHARES || q->c->shares[q->tree->share].type!=NS_PRINTER || !q->tree->write) return DENIED;
     uint32_t e=grant_access(q,&access,0);if (e) return e;
     struct ns_handle *h=NULL;for (unsigned i=0;i<NS_HANDLES;i++) if (!q->s->handles[i].id) { h=&q->s->handles[i];break; }if (!h) return NOSPACE;
-    char title[96]="Network print job";size_t pos=q->boff;
+    char title[96]="Network print job";size_t pos=q->boff; /* l10n-ignore: SMB/RAP protocol data or stored defaults */
     if (q->packet[4]==0xc0) { if (q->bytes<2 || q->b[0]!=4) return BAD;pos++; }
     if (q->bytes && string(q,&pos,title,sizeof(title),q->s->unicode)) return BAD;
     char tmp[NS_PATH];snprintf(tmp,sizeof(tmp),"%s/netprint-XXXXXX",getenv("TMPDIR") ? getenv("TMPDIR") : "/system/temp");int fd=mkstemp(tmp);if (fd<0) return error_status();
@@ -434,7 +434,7 @@ static uint32_t transaction(struct command *q,unsigned cmd,int *length)
             struct space v;if (space(q->c->shares[q->tree->share].path,&v)) return error_status();
             switch (r16(p)) {
             case 1:w32(out+4,v.cluster/512);w32(out+8,(uint32_t)v.total);w32(out+12,(uint32_t)v.free);w16(out+16,512);bytes=18;break;
-            case 2:w32(out,0x4349554b);out[4]=5;memcpy(out+5,"Ciuki",5);bytes=10;break;
+            case 2:w32(out,0x4349554b);out[4]=5;memcpy(out+5,"Ciuki",5);bytes=10;break; /* l10n-ignore: SMB/RAP protocol data or stored defaults */
             case 0x103:w64(out,v.total);w64(out+8,v.free);w32(out+16,v.cluster/512);w32(out+20,512);bytes=24;break;
             case 0x102:w64(out,0);w32(out+8,0x4349554b);w32(out+12,12);memcpy(out+18,"C\0i\0u\0k\0i\0\0\0",12);bytes=30;break;
             case 0x105:w32(out,3);w32(out+4,255);w32(out+8,10);memcpy(out+12,"F\0A\0T\0\x33\0\x32\0",10);bytes=22;break;

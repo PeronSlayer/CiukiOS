@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "l10n.h"
 struct app {
     struct du_window window;
     struct du_ui ui;
@@ -67,7 +68,7 @@ int main(int argc,char **argv)
     int channel,test;const char *path;
     if(acc_args(argc,argv,"diskmgmt",&channel,&test,&path) || test || path)return 2;
     struct app *a=calloc(1,sizeof(*a));if(!a)return 1;
-    if(du_window_open(&a->window,&a->ui,channel,DM_WIDTH,DM_HEIGHT,"Disk Management")) { free(a);return 1; }
+    if(du_window_open(&a->window,&a->ui,channel,DM_WIDTH,DM_HEIGHT,_("Disk Management"))) { free(a);return 1; }
     a->window.user=a;a->window.close_request=closing;
     a->ui.service=service;
     struct dm_host host={.ctx=a,.administrator=administrator(),.begin=begin,.poll=collect_result};

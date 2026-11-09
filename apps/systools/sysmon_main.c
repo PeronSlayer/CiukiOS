@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "l10n.h"
 
 struct app {
     struct du_window window; struct du_ui ui; struct sysmon_app view;
@@ -70,7 +71,7 @@ int main(int argc, char **argv)
     struct app *a = calloc(1, sizeof(*a));
     if (!a) return 1;
     a->log_fd = -1;
-    if (du_window_open_resizable(&a->window, &a->ui, channel, SMV_WIDTH, SMV_HEIGHT, "System Monitor", SMV_MIN_WIDTH, SMV_MIN_HEIGHT)) {
+    if (du_window_open_resizable(&a->window, &a->ui, channel, SMV_WIDTH, SMV_HEIGHT, _("System Monitor"), SMV_MIN_WIDTH, SMV_MIN_HEIGHT)) {
         free(a); return 1;
     }
     a->window.user = a;

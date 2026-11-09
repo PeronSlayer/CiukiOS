@@ -34,12 +34,12 @@ static int dm_report_text(struct cp_app *a, char *out, size_t cap, size_t *bytes
     size_t used = 0;
     int result = 0;
 #define REPORT(...) do { if (!result) result = dm_report_add(out, cap, &used, __VA_ARGS__); } while (0)
-    REPORT("CiukiOS Device Manager\nInventory generation: %u%s\n\n", a->devices.generation,
-           a->devices.flags & CIUKI_DEVICES_TRUNCATED ? " (truncated inventory)" : "");
+    REPORT(_("CiukiOS Device Manager\nInventory generation: %u%s\n\n"), a->devices.generation,
+           a->devices.flags & CIUKI_DEVICES_TRUNCATED ? _(" (truncated inventory)") : "");
     if (a->dm_report_kind != 1) {
-        REPORT("System summary\nVersion: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\n"
+        REPORT(_("System summary\nVersion: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\n"
                "Family %u, model %u, stepping %u\nRAM: %llu KiB   Available at applet start: %llu KiB\n"
-               "Devices: %u   Drivers: %u   Retained resource leases: %u\n\n",
+               "Devices: %u   Drivers: %u   Retained resource leases: %u\n\n"),
                a->host.version, a->host.build, a->devices.cpu_brand, a->devices.cpu_vendor,
                a->devices.cpu_family, a->devices.cpu_model, a->devices.cpu_stepping,
                (unsigned long long)a->host.mem_total_k, (unsigned long long)a->host.mem_free_k,
@@ -49,7 +49,7 @@ static int dm_report_text(struct cp_app *a, char *out, size_t cap, size_t *bytes
         unsigned found = 0;
         int selection = a->dm_report_selection;
         if (a->dm_report_kind == 1 && selection < -1)
-            REPORT("Selected class: %s\n\n", cp_device_class((unsigned)(-selection - 2)));
+            REPORT(_("Selected class: %s\n\n"), cp_device_class((unsigned)(-selection - 2)));
         for (unsigned i = 0; i < a->devices.count; i++) {
             const struct ciuki_device_record *d = &a->devices.devices[i];
             if (a->dm_report_kind == 1 && (selection >= 0 ? i != (unsigned)selection :
@@ -57,26 +57,26 @@ static int dm_report_text(struct cp_app *a, char *out, size_t cap, size_t *bytes
             found++;
             char resolved[65];
             enum dc_status status = dc_status_of(&a->hp.p[a->hp.active < a->hp.count ? a->hp.active : 0].devices, d->id);
-            REPORT("%s: %.64s\nID: %08X   Status: %s\nDriver: %.32s (%.48s)\n"
-                   "Next boot: %s   Reason: %.80s\nBus %u, %02X:%02X.%u   Hardware ID %04X:%04X\n",
+            REPORT(_("%s: %.64s\nID: %08X   Status: %s\nDriver: %.32s (%.48s)\n"
+                   "Next boot: %s   Reason: %.80s\nBus %u, %02X:%02X.%u   Hardware ID %04X:%04X\n"),
                    cp_device_class(d->class_id), product(a, d, resolved, sizeof(resolved)), d->id,
                    cp_device_state(d->state), d->driver, d->driver_display_name,
-                   status == DC_DISABLED ? "disabled" : status == DC_REMOVED ? "redetect" : "enabled", d->reason,
+                   status == DC_DISABLED ? C_("next boot", "disabled") : status == DC_REMOVED ? C_("next boot", "redetect") : C_("next boot", "enabled"), d->reason,
                    d->bus_type, d->bus, d->slot, d->function, d->vendor, d->device);
             for (unsigned k = 0; k < d->resource_count && k < CIUKI_DEVICE_RESOURCES; k++) {
                 const struct ciuki_device_resource *r = &d->resources[k];
-                static const char *const types[] = {"I/O", "IRQ", "DMA", "Memory"};
-                const char *type = r->type < sizeof(types) / sizeof(types[0]) ? types[r->type] : "Unknown";
+                const char *const types[] = {"I/O", "IRQ", "DMA", _("Memory")};
+                const char *type = r->type < sizeof(types) / sizeof(types[0]) ? types[r->type] : _("Unknown");
                 if ((r->flags & CIUKI_RESOURCE_UNKNOWN_SIZE) || r->end <= r->start)
-                    REPORT("  %s: base 0x%llX (extent unknown)\n", type, (unsigned long long)r->start);
-                else REPORT("  %s: 0x%llX-0x%llX (inclusive)\n", type,
+                    REPORT(_("  %s: base 0x%llX (extent unknown)\n"), type, (unsigned long long)r->start);
+                else REPORT(_("  %s: 0x%llX-0x%llX (inclusive)\n"), type,
                             (unsigned long long)r->start, (unsigned long long)(r->end - 1));
             }
             REPORT("\n");
         }
-        if (!found) REPORT("No devices in the selected class.\n");
+        if (!found) REPORT(_("No devices in the selected class.\n"));
     }
-    REPORT("Report uses the retained inventory; no hardware detection was performed.\n");
+    REPORT(_("Report uses the retained inventory; no hardware detection was performed.\n"));
 #undef REPORT
     *bytes = used; return result;
 }
@@ -98,10 +98,10 @@ static void dm_report_print(struct cp_app *a)
     if (!result) {
         /* The selector has closed before this event. The Print controller
          * takes its own snapshot; it never reads the live inventory. */
-        result = a->host.print_text(a->host.ctx, "Device Manager report", report, bytes);
+        result = a->host.print_text(a->host.ctx, _("Device Manager report"), report, bytes);
     }
     free(report);
-    if (result) text(a, C_STATUS, result == -ENOMEM ? "Not enough memory to prepare the report." : "The report could not be opened for printing.");
+    if (result) text(a, C_STATUS, result == -ENOMEM ? _("Not enough memory to prepare the report.") : _("The report could not be opened for printing."));
 }
 static void dm_report_open(struct cp_app *a)
 {
@@ -109,15 +109,16 @@ static void dm_report_open(struct cp_app *a)
     const struct du_widget *tree = du_get(a->ui, C_TREE);
     a->dm_report_selection = tree && tree->active < a->tree_count ? a->tree_device[tree->active] : -1;
     a->dm_report_kind = 0;
-    static const struct du_item pages[] = {{.text = {"Report"}}};
-    du_property_sheet(a->ui, H_DM_PRINT_SHEET, "Print Device Manager report", 480, 230, pages, 1);
+    static struct du_item pages[1];   /* the sheet keeps the pointer */
+    pages[0].text[0] = _("Report");
+    du_property_sheet(a->ui, H_DM_PRINT_SHEET, _("Print Device Manager report"), 480, 230, pages, 1);
     struct du_dialog *d = &a->ui->dialog;
     d->buttons = 2;
     d->items[0].box = d->items[1].box; d->items[1].box = d->items[2].box;
     d->items[2].hidden = d->items[2].disabled = 1;
-    du_set_text(&d->items[0], "&Print...");
+    du_set_text(&d->items[0], _("&Print..."));
     d->changed = dm_report_change; d->sheet_ctx = a;
-    static const char *const labels[] = {"System summary", "Selected class or device", "All devices and system summary"};
+    const char *const labels[] = {_("System summary"), _("Selected class or device"), _("All devices and system summary")};
     for (int i = 0; i < 3; i++) {
         struct du_widget *w = du_property_control(a->ui, (unsigned)(4 + i), DU_RADIO, H_DM_REPORT0 + i,
                                                 (struct du_rect){24, 48 + i * 32, 420, 24}, labels[i]);
@@ -146,7 +147,7 @@ static void hw_load_state(struct cp_app *a)
         const char *tag = strstr(a->devices.boot_options, "hwprofile=");
         if (tag && tag[10] >= '0' && tag[10] <= '7' && (unsigned)(tag[10] - '0') < a->hp.count) a->hp.active = (unsigned)(tag[10] - '0');
     }
-    if (r && r != -ENOENT) snprintf(a->hp_loaded_note, sizeof(a->hp_loaded_note), "Hardware profile settings could not be read; defaults are in use.");
+    if (r && r != -ENOENT) snprintf(a->hp_loaded_note, sizeof(a->hp_loaded_note), _("Hardware profile settings could not be read; defaults are in use."));
 }
 /* 0 or -errno; without a save seam the profiles live in memory only. */
 static int hw_persist(struct cp_app *a)
@@ -259,23 +260,23 @@ static void dm_buttons(struct cp_app *a)
 static void dm_run(struct cp_app *a, uint32_t id, int action, const char *arg)
 {
     const struct ciuki_device_record *d = dm_device(a, id);
-    if (!d) { hw_message(a, "Device Manager", "The device is no longer in the inventory. Choose Refresh.", DU_DLG_ICON_ERROR); return; }
+    if (!d) { hw_message(a, _("Device Manager"), _("The device is no longer in the inventory. Choose Refresh."), DU_DLG_ICON_ERROR); return; }
     struct hp_store *snap = hw_snapshot(a);
-    if (!snap) { hw_message(a, "Device Manager", "Not enough memory.", DU_DLG_ICON_ERROR); return; }
+    if (!snap) { hw_message(a, _("Device Manager"), _("Not enough memory."), DU_DLG_ICON_ERROR); return; }
     struct dc_result r;
     hp_apply(&a->hp, a->hp.active, d, action, arg, &r);
     if (!r.error) {
         int w = hw_commit(a, snap);
-        if (w) { r.error = w; snprintf(r.message, sizeof(r.message), "The settings could not be saved: %s.", strerror(-w)); r.needs_restart = 0; }
+        if (w) { r.error = w; snprintf(r.message, sizeof(r.message), _("The settings could not be saved: %s."), strerror(-w)); r.needs_restart = 0; }
     } else free(snap);
     char body[256];
-    snprintf(body, sizeof(body), "%s%s", r.message, !r.error && r.needs_restart ? "\n\nRestart the computer for the change to take effect." : "");
+    snprintf(body, sizeof(body), "%s%s", r.message, !r.error && r.needs_restart ? _("\n\nRestart the computer for the change to take effect.") : "");
     if (a->page == CP_DEVICES) { cp_tree_build(a); dm_buttons(a); }
     if (!r.error && r.needs_restart && a->host.power) {
-        static const char *const buttons[] = {"Restart...", "Later"};
-        du_message(a->ui, H_DM_RESTART, "Device Manager", body, DU_DLG_ICON_INFO, buttons, 2, 1, 1);
-    } else du_message(a->ui, H_DM_RESULT, "Device Manager", body, r.error ? DU_DLG_ICON_ERROR : r.warn ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO, NULL, 0, 0, 0);
-    text(a, C_STATUS, r.error ? r.message : "Device settings saved.");
+        const char *const buttons[] = {_("Restart..."), _("Later")};
+        du_message(a->ui, H_DM_RESTART, _("Device Manager"), body, DU_DLG_ICON_INFO, buttons, 2, 1, 1);
+    } else du_message(a->ui, H_DM_RESULT, _("Device Manager"), body, r.error ? DU_DLG_ICON_ERROR : r.warn ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+    text(a, C_STATUS, r.error ? r.message : _("Device settings saved."));
 }
 static void dm_candidates(struct cp_app *a, const struct ciuki_device_record *d)
 {
@@ -289,41 +290,41 @@ static void dm_update_open(struct cp_app *a)
     if (!d) return;
     dm_candidates(a, d);
     if (a->dm_candidate_count) { a->dm_updating = 1; build(a); }
-    else du_input_box(a->ui, H_DM_NAME, "Update Driver", "No driver list is available for this device. Driver name:", dc_driver_override(hw_devices(a), d->id) ? dc_driver_override(hw_devices(a), d->id) : "");
+    else du_input_box(a->ui, H_DM_NAME, _("Update Driver"), _("No driver list is available for this device. Driver name:"), dc_driver_override(hw_devices(a), d->id) ? dc_driver_override(hw_devices(a), d->id) : "");
 }
 static void dm_confirm(struct cp_app *a, int action)
 {
     const struct ciuki_device_record *d = dm_device(a, a->selected_device_id);
     if (!d) return;
     if (dc_critical(d) || d->state == CIUKI_DEVICE_ABSENT) { dm_run(a, d->id, action, NULL); return; }   /* the model refuses with its own message */
-    static const char *const buttons[] = {"Yes", "No"};
+    const char *const buttons[] = {_("Yes"), _("No")};
     a->dm_pending_id = d->id; a->dm_pending_action = action;
     if (action == DC_DISABLE)
-        du_message(a->ui, H_DM_CONFIRM, "Confirm Device Disable", "Disabling this device will cause it to stop functioning. Do you really want to disable it?", DU_DLG_ICON_QUESTION, buttons, 2, 1, 1);
+        du_message(a->ui, H_DM_CONFIRM, _("Confirm Device Disable"), _("Disabling this device will cause it to stop functioning. Do you really want to disable it?"), DU_DLG_ICON_QUESTION, buttons, 2, 1, 1);
     else
-        du_message(a->ui, H_DM_CONFIRM, "Confirm Device Removal", "Warning: you are about to remove this device from your system. It is detected again at the next restart. Do you want to continue?", DU_DLG_ICON_WARNING, buttons, 2, 1, 1);
+        du_message(a->ui, H_DM_CONFIRM, _("Confirm Device Removal"), _("Warning: you are about to remove this device from your system. It is detected again at the next restart. Do you want to continue?"), DU_DLG_ICON_WARNING, buttons, 2, 1, 1);
 }
 static void dm_update_build(struct cp_app *a)
 {
     const struct ciuki_device_record *d = dm_device(a, a->selected_device_id);
     char line[160], resolved[65];
-    snprintf(line, sizeof(line), "Update Driver: %s", d ? product(a, d, resolved, sizeof(resolved)) : "device");
+    snprintf(line, sizeof(line), _("Update Driver: %s"), d ? product(a, d, resolved, sizeof(resolved)) : _("device"));
     add(a, DU_LABEL, H_DM_TITLE, 24, 44, 504, 16, line);
-    add(a, DU_LABEL, H_DM_HELP, 24, 66, 504, 16, "Select the driver to use for this device at the next start:");
+    add(a, DU_LABEL, H_DM_HELP, 24, 66, 504, 16, _("Select the driver to use for this device at the next start:"));
     for (unsigned k = 0; k < a->dm_candidate_count; k++) {
         const struct aw_model *m = &a->aw_catalog[a->dm_candidates[k]];
         memset(&a->dm_items[k], 0, sizeof(a->dm_items[k]));
         a->dm_items[k].text[0] = m->name; a->dm_items[k].text[1] = m->driver;
-        a->dm_items[k].text[2] = a->aw_from_pack[a->dm_candidates[k]] ? "Driver pack" : "Built-in";
+        a->dm_items[k].text[2] = a->aw_from_pack[a->dm_candidates[k]] ? _("Driver pack") : _("Built-in");
         a->dm_items[k].selected = k == a->dm_candidate;
     }
     struct du_widget *w = add(a, DU_LISTVIEW, H_DM_LIST, 24, 88, 504, 190, "");
     w->items = a->dm_items; w->count = a->dm_candidate_count; w->view = DU_DETAILS; w->inactive_selection = 1;
     w->column_count = 3; w->active = a->dm_candidate;
-    w->columns[0] = (struct du_column){"Name", 220, 0}; w->columns[1] = (struct du_column){"Driver", 150, 0}; w->columns[2] = (struct du_column){"Source", 110, 0};
-    add(a, DU_BUTTON, H_DM_APPLY, 24, 290, 110, 24, "Update")->def = 1;
-    add(a, DU_BUTTON, H_DM_OTHER, 146, 290, 130, 24, "Other...");
-    add(a, DU_BUTTON, H_DM_CANCEL, 288, 290, 110, 24, "Cancel");
+    w->columns[0] = (struct du_column){_("Name"), 220, 0}; w->columns[1] = (struct du_column){_("Driver"), 150, 0}; w->columns[2] = (struct du_column){_("Source"), 110, 0};
+    add(a, DU_BUTTON, H_DM_APPLY, 24, 290, 110, 24, _("Update"))->def = 1;
+    add(a, DU_BUTTON, H_DM_OTHER, 146, 290, 130, 24, _("Other..."));
+    add(a, DU_BUTTON, H_DM_CANCEL, 288, 290, 110, 24, _("Cancel"));
 }
 
 /* ---- Add New Hardware ---- */
@@ -345,42 +346,42 @@ static void aw_build(struct cp_app *a)
     add(a, DU_LABEL, H_AW_TITLE, 24, 44, 504, 18, aw_title(page));
     y = 72;
     int back = wz->depth > 0 && page != AW_DONE && !a->aw_searching, next = !a->aw_searching;
-    const char *next_label = "Next >";
+    const char *next_label = _("Next >");
     switch (page) {
     case AW_WELCOME:
-        y = hw_lines(a, &slot, 24, y, 504, "This wizard helps you install a driver for hardware that is not working yet.");
-        y = hw_lines(a, &slot, 24, y + 8, 504, "The system can search for devices that have no working driver, or you can choose the hardware from a list.");
-        hw_lines(a, &slot, 24, y + 8, 504, "To continue, click Next.");
+        y = hw_lines(a, &slot, 24, y, 504, _("This wizard helps you install a driver for hardware that is not working yet."));
+        y = hw_lines(a, &slot, 24, y + 8, 504, _("The system can search for devices that have no working driver, or you can choose the hardware from a list."));
+        hw_lines(a, &slot, 24, y + 8, 504, _("To continue, click Next."));
         break;
     case AW_SEARCH:
-        y = hw_lines(a, &slot, 24, y, 504, "When you click Next, the system looks for devices that have no working driver. This can take a moment.");
-        w = add(a, DU_RADIO, H_AW_YES, 40, y + 12, 440, 22, "&Yes (Recommended)"); w->total = 91; w->value = wz->automatic;
-        w = add(a, DU_RADIO, H_AW_NO, 40, y + 38, 440, 22, "&No, I want to select the hardware from a list"); w->total = 91; w->value = !wz->automatic;
+        y = hw_lines(a, &slot, 24, y, 504, _("When you click Next, the system looks for devices that have no working driver. This can take a moment."));
+        w = add(a, DU_RADIO, H_AW_YES, 40, y + 12, 440, 22, _("&Yes (Recommended)")); w->total = 91; w->value = wz->automatic;
+        w = add(a, DU_RADIO, H_AW_NO, 40, y + 38, 440, 22, _("&No, I want to select the hardware from a list")); w->total = 91; w->value = !wz->automatic;
         break;
     case AW_DETECT:
-        y = hw_lines(a, &slot, 24, y, 504, "The system is searching for new hardware. Please wait...");
+        y = hw_lines(a, &slot, 24, y, 504, _("The system is searching for new hardware. Please wait..."));
         w = add(a, DU_PROGRESS, H_AW_PROGRESS, 24, y + 16, 504, 18, ""); w->total = (int)H_AW_TICKS; w->value = (int)a->aw_progress;
         break;
     case AW_FOUND:
-        y = hw_lines(a, &slot, 24, y, 504, "The system found the following devices that have no working driver:");
+        y = hw_lines(a, &slot, 24, y, 504, _("The system found the following devices that have no working driver:"));
         for (unsigned k = 0; k < wz->found_count; k++) {
             const struct ciuki_device_record *d = dm_device(a, wz->found[k]);
             char resolved[65];
-            snprintf(a->aw_names[k], sizeof(a->aw_names[k]), "%s", d ? product(a, d, resolved, sizeof(resolved)) : "Unknown device");
+            snprintf(a->aw_names[k], sizeof(a->aw_names[k]), "%s", d ? product(a, d, resolved, sizeof(resolved)) : _("Unknown device"));
             memset(&a->aw_items[k], 0, sizeof(a->aw_items[k]));
             a->aw_items[k].text[0] = a->aw_names[k]; a->aw_items[k].text[1] = d ? cp_device_class(d->class_id) : "";
         }
         w = add(a, DU_LISTVIEW, H_AW_LIST, 24, y + 6, 504, 150, "");
         w->items = a->aw_items; w->count = wz->found_count; w->view = DU_DETAILS; w->inactive_selection = 1; w->column_count = 2;
-        w->columns[0] = (struct du_column){"Device", 340, 0}; w->columns[1] = (struct du_column){"Type", 140, 0};
-        hw_lines(a, &slot, 24, y + 164, 504, "Click Next to choose a driver for the first device.");
+        w->columns[0] = (struct du_column){_("Device"), 340, 0}; w->columns[1] = (struct du_column){_("Type"), 140, 0};
+        hw_lines(a, &slot, 24, y + 164, 504, _("Click Next to choose a driver for the first device."));
         break;
     case AW_NONE_FOUND:
-        y = hw_lines(a, &slot, 24, y, 504, "The system did not find any new hardware that needs a driver.");
-        hw_lines(a, &slot, 24, y + 8, 504, "You can still choose the hardware from a list. Click Next to see the hardware types.");
+        y = hw_lines(a, &slot, 24, y, 504, _("The system did not find any new hardware that needs a driver."));
+        hw_lines(a, &slot, 24, y + 8, 504, _("You can still choose the hardware from a list. Click Next to see the hardware types."));
         break;
     case AW_CLASS:
-        y = hw_lines(a, &slot, 24, y, 504, "Select the type of hardware you want to install:");
+        y = hw_lines(a, &slot, 24, y, 504, _("Select the type of hardware you want to install:"));
         for (unsigned k = 0; k < CIUKI_DEVICE_CLASSES; k++) {
             memset(&a->aw_items[k], 0, sizeof(a->aw_items[k]));
             a->aw_items[k].text[0] = cp_device_class(k);
@@ -388,55 +389,56 @@ static void aw_build(struct cp_app *a)
             a->aw_items[k].selected = k == wz->class_id;
         }
         w = add(a, DU_LISTVIEW, H_AW_LIST, 24, y + 6, 504, 190, "");
-        w->items = a->aw_items; w->count = CIUKI_DEVICE_CLASSES; list_style(w, "Hardware types"); w->active = wz->class_id < CIUKI_DEVICE_CLASSES ? wz->class_id : 0;
+        w->items = a->aw_items; w->count = CIUKI_DEVICE_CLASSES; list_style(w, _("Hardware types")); w->active = wz->class_id < CIUKI_DEVICE_CLASSES ? wz->class_id : 0;
         w->columns[0].width = 480;
         next = wz->class_id < CIUKI_DEVICE_CLASSES;
         break;
     case AW_MODEL: {
         a->aw_list_count = aw_models(wz, a->aw_list, AW_CATALOG_MAX);
         char line[128];
-        snprintf(line, sizeof(line), "Select the driver for this %s device:", wz->class_id < CIUKI_DEVICE_CLASSES ? cp_device_class(wz->class_id) : "hardware");
+        if (wz->class_id < CIUKI_DEVICE_CLASSES) snprintf(line, sizeof(line), _("Select the driver for this %s device:"), cp_device_class(wz->class_id));
+        else snprintf(line, sizeof(line), "%s", _("Select the driver for this hardware device:"));
         y = hw_lines(a, &slot, 24, y, 504, line);
         for (unsigned k = 0; k < a->aw_list_count; k++) {
             const struct aw_model *m = &wz->catalog[a->aw_list[k]];
             memset(&a->aw_items[k], 0, sizeof(a->aw_items[k]));
             a->aw_items[k].text[0] = m->name; a->aw_items[k].text[1] = m->driver;
-            a->aw_items[k].text[2] = a->aw_from_pack[a->aw_list[k]] ? "Driver pack" : "Built-in";
+            a->aw_items[k].text[2] = a->aw_from_pack[a->aw_list[k]] ? _("Driver pack") : _("Built-in");
             a->aw_items[k].selected = (int)a->aw_list[k] == wz->model;
         }
         w = add(a, DU_LISTVIEW, H_AW_LIST, 24, y + 6, 504, 150, "");
         w->items = a->aw_items; w->count = a->aw_list_count; w->view = DU_DETAILS; w->inactive_selection = 1; w->column_count = 3;
-        w->columns[0] = (struct du_column){"Name", 220, 0}; w->columns[1] = (struct du_column){"Driver", 150, 0}; w->columns[2] = (struct du_column){"Source", 110, 0};
+        w->columns[0] = (struct du_column){_("Name"), 220, 0}; w->columns[1] = (struct du_column){_("Driver"), 150, 0}; w->columns[2] = (struct du_column){_("Source"), 110, 0};
         for (unsigned k = 0; k < a->aw_list_count; k++) if ((int)a->aw_list[k] == wz->model) w->active = k;
         if (!a->aw_list_count)
-            hw_lines(a, &slot, 24, y + 164, 504, "No driver is available for this type of hardware. Install a driver package first (Device Manager, Install driver from pack).");
+            hw_lines(a, &slot, 24, y + 164, 504, _("No driver is available for this type of hardware. Install a driver package first (Device Manager, Install driver from pack)."));
         next = wz->model >= 0;
         break;
     }
     case AW_FINISH: {
         char line[200];
         const struct aw_model *m = wz->model >= 0 ? &wz->catalog[wz->model] : NULL;
-        y = hw_lines(a, &slot, 24, y, 504, "The system is ready to record the driver for your hardware.");
-        snprintf(line, sizeof(line), "Driver: %s (%s)", m ? m->name : "-", m ? m->driver : "-");
+        y = hw_lines(a, &slot, 24, y, 504, _("The system is ready to record the driver for your hardware."));
+        snprintf(line, sizeof(line), _("Driver: %s (%s)"), m ? m->name : "-", m ? m->driver : "-");
         y = hw_lines(a, &slot, 24, y + 8, 504, line);
-        hw_lines(a, &slot, 24, y + 8, 504, "To record the driver, click Finish. You must restart the computer for it to take effect.");
-        next_label = "Finish";
+        hw_lines(a, &slot, 24, y + 8, 504, _("To record the driver, click Finish. You must restart the computer for it to take effect."));
+        next_label = _("Finish");
         break;
     }
     case AW_DONE:
         y = hw_lines(a, &slot, 24, y, 504, wz->summary);
-        if (wz->restart) hw_lines(a, &slot, 24, y + 8, 504, "Restart the computer for the change to take effect.");
-        next_label = "Finish";
+        if (wz->restart) hw_lines(a, &slot, 24, y + 8, 504, _("Restart the computer for the change to take effect."));
+        next_label = _("Finish");
         break;
     }
     add(a, DU_SEPARATOR, H_AW_SEP, 24, 316, 504, 2, "")->anchors = DU_ANCHOR_BOTTOM;
-    w = add(a, DU_BUTTON, H_AW_BACK, 268, 326, 84, 24, "< Back"); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; w->disabled = !back;
+    w = add(a, DU_BUTTON, H_AW_BACK, 268, 326, 84, 24, _("< Back")); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; w->disabled = !back;
     w = add(a, DU_BUTTON, H_AW_NEXT, 360, 326, 84, 24, next_label); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; w->disabled = !next; w->def = 1;
     if (page == AW_DONE) {
-        w = add(a, DU_BUTTON, H_AW_RESTART, 160, 326, 100, 24, "Restart..."); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
+        w = add(a, DU_BUTTON, H_AW_RESTART, 160, 326, 100, 24, _("Restart...")); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
         w->disabled = !wz->restart || !a->host.power;
     } else {
-        w = add(a, DU_BUTTON, H_AW_CANCEL, 452, 326, 76, 24, "Cancel"); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
+        w = add(a, DU_BUTTON, H_AW_CANCEL, 452, 326, 76, 24, _("Cancel")); w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
     }
 }
 static void aw_search_done(struct cp_app *a)
@@ -464,23 +466,23 @@ static void aw_next_click(struct cp_app *a)
     if (wz->page == AW_DONE) { cp_open(a, CP_HOME); return; }
     if (wz->page == AW_FINISH) {
         struct hp_store *snap = hw_snapshot(a);
-        if (!snap) { hw_message(a, "Add New Hardware", "Not enough memory.", DU_DLG_ICON_ERROR); return; }
+        if (!snap) { hw_message(a, _("Add New Hardware"), _("Not enough memory."), DU_DLG_ICON_ERROR); return; }
         int e = aw_next(wz);
         if (e) {
             free(snap);
-            hw_message(a, "Add New Hardware", wz->summary[0] ? wz->summary : "The driver could not be recorded.", DU_DLG_ICON_ERROR);
+            hw_message(a, _("Add New Hardware"), wz->summary[0] ? wz->summary : _("The driver could not be recorded."), DU_DLG_ICON_ERROR);
             return;
         }
         int w = hw_commit(a, snap);
         if (w) {
             wz->page = AW_FINISH;
-            snprintf(wz->summary, sizeof(wz->summary), "The settings could not be saved: %s.", strerror(-w));
+            snprintf(wz->summary, sizeof(wz->summary), _("The settings could not be saved: %s."), strerror(-w));
             build(a);
-            hw_message(a, "Add New Hardware", wz->summary, DU_DLG_ICON_ERROR);
+            hw_message(a, _("Add New Hardware"), wz->summary, DU_DLG_ICON_ERROR);
             return;
         }
         build(a);
-        text(a, C_STATUS, "Driver recorded. Restart to take effect.");
+        text(a, C_STATUS, _("Driver recorded. Restart to take effect."));
         return;
     }
     if (aw_next(wz)) return;
@@ -500,7 +502,7 @@ static int aw_event(struct cp_app *a, const struct du_event *e)
         return 1;
     case H_AW_CANCEL: if (e->type == DU_EV_ACTIVATE) { aw_stop(a); cp_open(a, CP_HOME); } return 1;
     case H_AW_RESTART:
-        if (e->type == DU_EV_ACTIVATE && a->host.power && a->host.power(a->host.ctx)) text(a, C_STATUS, "The shutdown dialog could not be opened.");
+        if (e->type == DU_EV_ACTIVATE && a->host.power && a->host.power(a->host.ctx)) text(a, C_STATUS, _("The shutdown dialog could not be opened."));
         return 1;
     case H_AW_LIST:
         if (e->type == DU_EV_SELECT || e->type == DU_EV_OPEN) {
@@ -522,7 +524,7 @@ static int aw_event(struct cp_app *a, const struct du_event *e)
 }
 
 /* ---- Performance ---- */
-static const struct du_item perf_pages[] = {{.text = {"Settings"}}};
+static struct du_item perf_pages[1];   /* the sheet keeps the pointer; label set at open */
 static int perf_accept(struct du_ui *u, int button, void *ctx)
 {
     struct cp_app *a = ctx;
@@ -538,50 +540,51 @@ static int perf_accept(struct du_ui *u, int button, void *ctx)
         uint32_t min, max;
         if (!system_uint(d->items[7].text, strlen(d->items[7].text), 10, &min) ||
             !system_uint(d->items[8].text, strlen(d->items[8].text), 10, &max)) {
-            snprintf(d->text, sizeof(d->text), "Enter minimum and maximum sizes in KiB."); return 1;
+            snprintf(d->text, sizeof(d->text), _("Enter minimum and maximum sizes in KiB.")); return 1;
         }
         p.min_kib = min; p.max_kib = max;
         const char *drive=d->items[11].text;
         if (drive[0]<'C' || drive[0]>'Z' || drive[1]) {
-            snprintf(d->text,sizeof(d->text),"Enter one drive letter, C through Z. The drive must be a writable fixed FAT volume."); return 1;
+            snprintf(d->text,sizeof(d->text),_("Enter one drive letter, C through Z. The drive must be a writable fixed FAT volume.")); return 1;
         }
         p.swap_drive=(unsigned)(drive[0]-'A');
     }
-    if (!system_perf_valid(&p)) { snprintf(d->text, sizeof(d->text), "Use 0 <= minimum <= maximum <= 1048576 KiB; maximum must be at least 4 KiB."); return 1; }
+    if (!system_perf_valid(&p)) { snprintf(d->text, sizeof(d->text), _("Use 0 <= minimum <= maximum <= 1048576 KiB; maximum must be at least 4 KiB.")); return 1; }
     int e = a->host.perf_save ? a->host.perf_save(a->host.ctx, &p) : -ENOSYS;
-    if (e == -EPERM) { snprintf(d->text, sizeof(d->text), "Only administrators can change performance settings."); return 1; } /* sec-sysvc2 */
-    if (e) { snprintf(d->text, sizeof(d->text), "Cannot save performance settings (error %d).", e < 0 ? -e : e); return 1; }
+    if (e == -EPERM) { snprintf(d->text, sizeof(d->text), _("Only administrators can change performance settings.")); return 1; } /* sec-sysvc2 */
+    if (e) { snprintf(d->text, sizeof(d->text), _("Cannot save performance settings (error %d)."), e < 0 ? -e : e); return 1; }
     a->perf_settings = p;
-    text(a, H_PF_NOTE, "Settings saved. Restart the computer for the changes to take effect.");
-    snprintf(d->text, sizeof(d->text), "Settings saved. Restart the computer to apply them.");
+    text(a, H_PF_NOTE, _("Settings saved. Restart the computer for the changes to take effect."));
+    snprintf(d->text, sizeof(d->text), _("Settings saved. Restart the computer to apply them."));
     return button == 2;
 }
 static void perf_open(struct cp_app *a, int kind)
 {
     a->perf_dialog = kind;
-    const char *title = kind == H_PF_BTN_FILE ? "File System Properties" : kind == H_PF_GFX ? "Graphics" : "Virtual Memory";
+    const char *title = kind == H_PF_BTN_FILE ? _("File System Properties") : kind == H_PF_GFX ? _("Graphics") : _("Virtual Memory");
+    perf_pages[0].text[0] = _("Settings");
     du_property_sheet(a->ui, kind, title, 450, kind==H_PF_BTN_FILE || kind==H_PF_GFX ? 300 : 370, perf_pages, 1);
     struct du_dialog *d = &a->ui->dialog;
     d->accept = perf_accept; d->accept_ctx = a;
     const struct system_perf *p = &a->perf_settings;
     if (kind == H_PF_BTN_FILE) {
-        snprintf(d->text, sizeof(d->text), "Typical role of this computer; read-ahead: None, 16, 32 or 64 KiB.");
-        const char *names[] = {"Desktop computer", "Mobile or docking system", "Network server"};
+        snprintf(d->text, sizeof(d->text), _("Typical role of this computer; read-ahead: None, 16, 32 or 64 KiB."));
+        const char *names[] = {_("Desktop computer"), _("Mobile or docking system"), _("Network server")};
         for (unsigned i = 0; i < 3; i++) {
             struct du_widget *w = du_property_control(a->ui, 4 + i, DU_RADIO, 1780 + (int)i, (struct du_rect){24, 74 + (int)i * 28, 360, 22}, names[i]);
             if (w) { w->total = 1780; w->value = p->role == i; }
         }
-        struct du_widget *w = du_property_control(a->ui, 7, DU_TRACKBAR, 1783, (struct du_rect){24, 180, 360, 26}, "Read-ahead");
+        struct du_widget *w = du_property_control(a->ui, 7, DU_TRACKBAR, 1783, (struct du_rect){24, 180, 360, 26}, _("Read-ahead"));
         if (w) { w->lo = 0; w->hi = 3; w->value = (int)p->read_ahead; }
     } else if (kind == H_PF_GFX) {
-        snprintf(d->text, sizeof(d->text), "Full; Most: software cursor; Basic: safe software blits; None: DIB.\nRestart the computer to apply the setting.");
-        struct du_widget *w = du_property_control(a->ui, 4, DU_TRACKBAR, 1784, (struct du_rect){24, 110, 380, 30}, "Hardware acceleration");
+        snprintf(d->text, sizeof(d->text), _("Full; Most: software cursor; Basic: safe software blits; None: DIB.\nRestart the computer to apply the setting."));
+        struct du_widget *w = du_property_control(a->ui, 4, DU_TRACKBAR, 1784, (struct du_rect){24, 110, 380, 30}, _("Hardware acceleration"));
         if (w) du_trackbar_set(w,0,3,(int)system_graphics_position(p->graphics),1,1,1);
-        du_property_control(a->ui,5,DU_LABEL,1794,(struct du_rect){24,150,80,22},"None");
-        du_property_control(a->ui,6,DU_LABEL,1795,(struct du_rect){372,150,50,22},"Full");
+        du_property_control(a->ui,5,DU_LABEL,1794,(struct du_rect){24,150,80,22},C_("acceleration","None"));
+        du_property_control(a->ui,6,DU_LABEL,1795,(struct du_rect){372,150,50,22},C_("acceleration","Full"));
     } else {
-        snprintf(d->text, sizeof(d->text), "Restart required. Manual settings use the selected fixed FAT drive.\nDisabling virtual memory reduces available program memory.");
-        const char *names[] = {"Let the system manage virtual memory", "Let me specify my own settings", "Disable virtual memory"};
+        snprintf(d->text, sizeof(d->text), _("Restart required. Manual settings use the selected fixed FAT drive.\nDisabling virtual memory reduces available program memory."));
+        const char *names[] = {_("Let the system manage virtual memory"), _("Let me specify my own settings"), _("Disable virtual memory")};
         for (unsigned i = 0; i < 3; i++) {
             struct du_widget *w = du_property_control(a->ui, 4 + i, DU_RADIO, 1785 + (int)i, (struct du_rect){24, 84 + (int)i * 28, 390, 22}, names[i]);
             if (w) { w->total = 1785; w->value = p->vm == i; }
@@ -589,17 +592,17 @@ static void perf_open(struct cp_app *a, int kind)
         char min[16], max[16]; snprintf(min, sizeof(min), "%u", p->min_kib); snprintf(max, sizeof(max), "%u", p->max_kib);
         du_property_control(a->ui, 7, DU_EDIT, 1788, (struct du_rect){24, 200, 90, 23}, min);
         du_property_control(a->ui, 8, DU_EDIT, 1789, (struct du_rect){180, 200, 90, 23}, max);
-        du_property_control(a->ui, 9, DU_LABEL, 1790, (struct du_rect){24, 176, 390, 18}, "Minimum (KiB)          Maximum (KiB)");
+        du_property_control(a->ui, 9, DU_LABEL, 1790, (struct du_rect){24, 176, 390, 18}, _("Minimum (KiB)          Maximum (KiB)"));
         char drive[2]={(char)('A'+p->swap_drive),0};
-        du_property_control(a->ui,10,DU_LABEL,1791,(struct du_rect){24,240,160,23},"Hard disk (C..Z):");
+        du_property_control(a->ui,10,DU_LABEL,1791,(struct du_rect){24,240,160,23},_("Hard disk (C..Z):"));
         du_property_control(a->ui,11,DU_EDIT,1792,(struct du_rect){186,240,60,23},drive);
-        du_property_control(a->ui,12,DU_LABEL,1793,(struct du_rect){24,272,390,18},"An unavailable drive leaves virtual memory disabled.");
+        du_property_control(a->ui,12,DU_LABEL,1793,(struct du_rect){24,272,390,18},_("An unavailable drive leaves virtual memory disabled."));
     }
 }
 
 static void perf_build(struct cp_app *a)
 {
-    snprintf(a->status, sizeof(a->status), "Performance settings apply after restarting the computer.");
+    snprintf(a->status, sizeof(a->status), _("Performance settings apply after restarting the computer."));
     if (!a->perf_ready) {
         a->perf_settings = system_perf_default(); a->perf_ready = 1;
         if (a->host.perf_load) (void)a->host.perf_load(a->host.ctx, &a->perf_settings);
@@ -627,28 +630,28 @@ static void perf_build(struct cp_app *a)
         snprintf(in.accel_name, sizeof(in.accel_name), "%s", eng.display_name);
     }
     pf_summarize(&a->perf, &in);
-    if (a->perf_settings.vm == 2) snprintf(a->perf.virtual_memory, sizeof(a->perf.virtual_memory), "Configured: virtual memory disabled");
-    else if (a->perf_settings.vm == 1) snprintf(a->perf.virtual_memory, sizeof(a->perf.virtual_memory), "Configured: %u..%u KiB", a->perf_settings.min_kib, a->perf_settings.max_kib);
-    else snprintf(a->perf.virtual_memory, sizeof(a->perf.virtual_memory), "Managed automatically by the system");
+    if (a->perf_settings.vm == 2) snprintf(a->perf.virtual_memory, sizeof(a->perf.virtual_memory), _("Configured: virtual memory disabled"));
+    else if (a->perf_settings.vm == 1) snprintf(a->perf.virtual_memory, sizeof(a->perf.virtual_memory), _("Configured: %u..%u KiB"), a->perf_settings.min_kib, a->perf_settings.max_kib);
+    else snprintf(a->perf.virtual_memory, sizeof(a->perf.virtual_memory), _("Managed automatically by the system"));
     struct ciuki_pager_status live;
     if (a->host.pager_status && !a->host.pager_status(a->host.ctx,&live)) {
         if (live.state==CIUKI_PAGER_ACTIVE && live.drive<26)
-            snprintf(a->perf.virtual_memory,sizeof(a->perf.virtual_memory),"Active on %c: %u KiB, %u KiB used",'A'+live.drive,live.capacity_pages*4,live.used_pages*4);
-        else snprintf(a->perf.virtual_memory,sizeof(a->perf.virtual_memory),"%s (RAM-only commit)",live.state==CIUKI_PAGER_FAILED ? "Pagefile unavailable" : "Pagefile inactive");
+            snprintf(a->perf.virtual_memory,sizeof(a->perf.virtual_memory),_("Active on %c: %u KiB, %u KiB used"),'A'+live.drive,live.capacity_pages*4,live.used_pages*4);
+        else snprintf(a->perf.virtual_memory,sizeof(a->perf.virtual_memory),_("%s (RAM-only commit)"),live.state==CIUKI_PAGER_FAILED ? _("Pagefile unavailable") : _("Pagefile inactive"));
     }
-    if (!total) snprintf(a->perf.resources, sizeof(a->perf.resources), "Unavailable");
-    static const char *const names[7] = {"Memory:", "System Resources:", "File System:", "Virtual Memory:", "Disk Compression:", "PC Cards (PCMCIA):", "Graphics:"};
+    if (!total) snprintf(a->perf.resources, sizeof(a->perf.resources), _("Unavailable"));
+    const char *const names[7] = {_("Memory:"), _("System Resources:"), _("File System:"), _("Virtual Memory:"), _("Disk Compression:"), _("PC Cards (PCMCIA):"), _("Graphics:")};
     const char *values[7] = {a->perf.memory, a->perf.resources, a->perf.file_system, a->perf.virtual_memory, a->perf.disk_compression, a->perf.pc_cards, a->perf.graphics};
-    add(a, DU_LABEL, H_PF_FILE, 24, 44, 504, 16, "Performance status");
+    add(a, DU_LABEL, H_PF_FILE, 24, 44, 504, 16, _("Performance status"));
     for (int k = 0; k < 7; k++) {
         add(a, DU_LABEL, H_PF_BASE + k, 24, 68 + k * 20, 140, 16, names[k]);
         add(a, DU_LABEL, H_PF_BASE + 10 + k, 168, 68 + k * 20, 360, 16, values[k]);
     }
     add(a, DU_LABEL, H_PF_VERDICT, 24, 220, 504, 16, a->perf.verdict);
-    add(a, DU_BUTTON, H_PF_BTN_FILE, 24, 252, 120, 24, "File System...");
-    add(a, DU_BUTTON, H_PF_GFX, 152, 252, 120, 24, "Graphics...");
-    add(a, DU_BUTTON, H_PF_VM, 280, 252, 140, 24, "Virtual Memory...");
-    add(a, DU_LABEL, H_PF_NOTE, 24, 286, 504, 16, "Changes to these settings take effect after restarting the computer.");
+    add(a, DU_BUTTON, H_PF_BTN_FILE, 24, 252, 120, 24, _("File System..."));
+    add(a, DU_BUTTON, H_PF_GFX, 152, 252, 120, 24, _("Graphics..."));
+    add(a, DU_BUTTON, H_PF_VM, 280, 252, 140, 24, _("Virtual Memory..."));
+    add(a, DU_LABEL, H_PF_NOTE, 24, 286, 504, 16, _("Changes to these settings take effect after restarting the computer."));
 }
 
 /* ---- Hardware Profiles ---- */
@@ -657,9 +660,9 @@ static void hp_items(struct cp_app *a)
     struct hp_store *s = &a->hp;
     for (unsigned i = 0; i < s->count; i++) {
         char *n = a->profile_notes[i]; n[0] = 0;
-        if (i == s->active) strcat(n, "Current");
-        if (i == s->default_index) strcat(n, n[0] ? ", Default" : "Default");
-        if (s->p[i].portable) strcat(n, n[0] ? ", Portable" : "Portable");
+        if (i == s->active) strcat(n, _("Current"));
+        if (i == s->default_index) strcat(n, n[0] ? _(", Default") : _("Default"));
+        if (s->p[i].portable) strcat(n, n[0] ? _(", Portable") : _("Portable"));
         memset(&a->profile_items[i], 0, sizeof(a->profile_items[i]));
         a->profile_items[i].text[0] = s->p[i].name; a->profile_items[i].text[1] = n;
         a->profile_items[i].selected = i == a->hp_selected;
@@ -678,48 +681,48 @@ static void hp_build(struct cp_app *a)
     if (a->hp_selected >= a->hp.count) a->hp_selected = 0;
     a->hp_wait_mode = a->hp.wait_seconds >= 0;
     snprintf(a->hp_wait_text, sizeof(a->hp_wait_text), "%d", a->hp.wait_seconds >= 0 ? a->hp.wait_seconds : 30);
-    add(a, DU_LABEL, H_HP_LABEL, 24, 44, 380, 16, "Available hardware profiles:");
+    add(a, DU_LABEL, H_HP_LABEL, 24, 44, 380, 16, _("Available hardware profiles:"));
     hp_items(a);
     struct du_widget *w = add(a, DU_LISTVIEW, H_HP_LIST, 24, 62, 372, 108, "");
     w->items = a->profile_items; w->count = a->hp.count; w->view = DU_DETAILS; w->inactive_selection = 1; w->column_count = 2;
-    w->columns[0] = (struct du_column){"Profile", 230, 0}; w->columns[1] = (struct du_column){"Status", 120, 0}; w->active = a->hp_selected;
-    add(a, DU_BUTTON, H_HP_PROPS, 408, 62, 120, 24, "Properties...");
-    add(a, DU_BUTTON, H_HP_COPY, 408, 90, 120, 24, "Copy...");
-    add(a, DU_BUTTON, H_HP_RENAME, 408, 118, 120, 24, "Rename...");
-    add(a, DU_BUTTON, H_HP_DELETE, 408, 146, 120, 24, "Delete");
-    add(a, DU_BUTTON, H_HP_UP, 24, 178, 90, 24, "Move Up");
-    add(a, DU_BUTTON, H_HP_DOWN, 122, 178, 100, 24, "Move Down");
-    add(a, DU_BUTTON, H_HP_DEFAULT, 230, 178, 110, 24, "Set Default");
-    add(a, DU_GROUP, H_HP_GROUP, 24, 212, 504, 92, "When CiukiOS starts");
-    w = add(a, DU_RADIO, H_HP_WAIT_USER, 36, 232, 480, 20, "Wait until I select a hardware profile"); w->total = 92; w->value = !a->hp_wait_mode;
-    w = add(a, DU_RADIO, H_HP_WAIT_TIME, 36, 256, 330, 20, "Select the default profile if I do not choose in"); w->total = 92; w->value = a->hp_wait_mode;
+    w->columns[0] = (struct du_column){_("Profile"), 230, 0}; w->columns[1] = (struct du_column){_("Status"), 120, 0}; w->active = a->hp_selected;
+    add(a, DU_BUTTON, H_HP_PROPS, 408, 62, 120, 24, _("Properties..."));
+    add(a, DU_BUTTON, H_HP_COPY, 408, 90, 120, 24, _("Copy..."));
+    add(a, DU_BUTTON, H_HP_RENAME, 408, 118, 120, 24, _("Rename..."));
+    add(a, DU_BUTTON, H_HP_DELETE, 408, 146, 120, 24, _("Delete"));
+    add(a, DU_BUTTON, H_HP_UP, 24, 178, 90, 24, _("Move Up"));
+    add(a, DU_BUTTON, H_HP_DOWN, 122, 178, 100, 24, _("Move Down"));
+    add(a, DU_BUTTON, H_HP_DEFAULT, 230, 178, 110, 24, _("Set Default"));
+    add(a, DU_GROUP, H_HP_GROUP, 24, 212, 504, 92, _("When CiukiOS starts"));
+    w = add(a, DU_RADIO, H_HP_WAIT_USER, 36, 232, 480, 20, _("Wait until I select a hardware profile")); w->total = 92; w->value = !a->hp_wait_mode;
+    w = add(a, DU_RADIO, H_HP_WAIT_TIME, 36, 256, 330, 20, _("Select the default profile if I do not choose in")); w->total = 92; w->value = a->hp_wait_mode;
     w = add(a, DU_EDIT, H_HP_SECONDS, 374, 254, 44, 22, a->hp_wait_text);
-    add(a, DU_LABEL, H_HP_SECONDS_L, 424, 258, 60, 16, "seconds");
-    add(a, DU_BUTTON, H_HP_APPLY, 436, 276, 80, 24, "Apply")->anchors = 0;
+    add(a, DU_LABEL, H_HP_SECONDS_L, 424, 258, 60, 16, _("seconds"));
+    add(a, DU_BUTTON, H_HP_APPLY, 436, 276, 80, 24, _("Apply"))->anchors = 0;
     int slot = 0;
-    hw_lines(a, &slot, 24, 312, 504, "The start-up menu needs boot loader support that this release does not have yet: profiles are stored, and the current profile is used.");
+    hw_lines(a, &slot, 24, 312, 504, _("The start-up menu needs boot loader support that this release does not have yet: profiles are stored, and the current profile is used."));
 }
 static void hp_error(struct cp_app *a, int e)
 {
-    const char *m = e == -EBUSY ? "This hardware profile is in use and cannot be deleted." :
-        e == -EPERM ? "The last hardware profile cannot be deleted." :
-        e == -EEXIST ? "A hardware profile with this name already exists." :
-        e == -ENOSPC ? "At most 8 hardware profiles are supported." :
-        e == -EINVAL ? "The name is not valid. Use 1 to 31 printable characters, no \"=\", and no leading or trailing space." :
-        e == -ENOENT ? "Select a hardware profile first." : strerror(e < 0 ? -e : e);
-    hw_message(a, "Hardware Profiles", m, DU_DLG_ICON_ERROR);
+    const char *m = e == -EBUSY ? _("This hardware profile is in use and cannot be deleted.") :
+        e == -EPERM ? _("The last hardware profile cannot be deleted.") :
+        e == -EEXIST ? _("A hardware profile with this name already exists.") :
+        e == -ENOSPC ? _("At most 8 hardware profiles are supported.") :
+        e == -EINVAL ? _("The name is not valid. Use 1 to 31 printable characters, no \"=\", and no leading or trailing space.") :
+        e == -ENOENT ? _("Select a hardware profile first.") : strerror(e < 0 ? -e : e);
+    hw_message(a, _("Hardware Profiles"), m, DU_DLG_ICON_ERROR);
 }
 /* Runs one profile operation transactionally and saves; returns 0 or -errno (already reported). */
 static int hp_commit_op(struct cp_app *a, int e, struct hp_store *snap, const char *done)
 {
     if (e) { a->hp = *snap; free(snap); hp_error(a, e); return e; }
     int w = hw_commit(a, snap);
-    if (w) { char m[96]; snprintf(m, sizeof(m), "The settings could not be saved: %s.", strerror(-w)); hw_message(a, "Hardware Profiles", m, DU_DLG_ICON_ERROR); return w; }
+    if (w) { char m[96]; snprintf(m, sizeof(m), _("The settings could not be saved: %s."), strerror(-w)); hw_message(a, _("Hardware Profiles"), m, DU_DLG_ICON_ERROR); return w; }
     hp_sync(a);
     text(a, C_STATUS, done);
     return 0;
 }
-static const struct du_item hp_sheet_pages[] = {{.text = {"General"}}};
+static struct du_item hp_sheet_pages[1];   /* the sheet keeps the pointer; label set at open */
 static int hp_sheet_accept(struct du_ui *u, int button, void *ctx)
 {
     struct cp_app *a = ctx;
@@ -732,10 +735,10 @@ static int hp_sheet_accept(struct du_ui *u, int button, void *ctx)
     int e = 0;
     if (strcmp(d->items[4].text, a->hp.p[i].name)) e = hp_rename(&a->hp, i, d->items[4].text);
     if (!e) a->hp.p[i].portable = d->items[5].value != 0;
-    if (e) { a->hp = *snap; free(snap); snprintf(d->text, sizeof(d->text), "Cannot apply: %s", e == -EEXIST ? "a profile with this name already exists." : "the name is not valid."); return 1; }
+    if (e) { a->hp = *snap; free(snap); snprintf(d->text, sizeof(d->text), "%s", e == -EEXIST ? _("Cannot apply: a profile with this name already exists.") : _("Cannot apply: the name is not valid.")); return 1; }
     int w = hw_commit(a, snap);
-    if (w) { snprintf(d->text, sizeof(d->text), "Cannot save: %s.", strerror(-w)); return 1; }
-    snprintf(d->text, sizeof(d->text), "Hardware profile \"%s\".\nA portable computer can start with different hardware.", a->hp.p[i].name);
+    if (w) { snprintf(d->text, sizeof(d->text), _("Cannot save: %s."), strerror(-w)); return 1; }
+    snprintf(d->text, sizeof(d->text), _("Hardware profile \"%s\".\nA portable computer can start with different hardware."), a->hp.p[i].name);
     hp_sync(a);
     return button == 2;
 }
@@ -743,12 +746,13 @@ static void hp_properties(struct cp_app *a)
 {
     if (a->hp_selected >= a->hp.count) return;
     struct hp_profile *p = &a->hp.p[a->hp_selected];
-    du_property_sheet(a->ui, H_HP_SHEET, "Hardware Profile Properties", 380, 230, hp_sheet_pages, 1);
+    hp_sheet_pages[0].text[0] = _("General");
+    du_property_sheet(a->ui, H_HP_SHEET, _("Hardware Profile Properties"), 380, 230, hp_sheet_pages, 1);
     struct du_dialog *d = &a->ui->dialog;
     d->accept = hp_sheet_accept; d->accept_ctx = a;
-    snprintf(d->text, sizeof(d->text), "Hardware profile \"%s\".\nA portable computer can start with different hardware.", p->name);
+    snprintf(d->text, sizeof(d->text), _("Hardware profile \"%s\".\nA portable computer can start with different hardware."), p->name);
     du_property_control(a->ui, 4, DU_EDIT, H_HP_SHEET_NAME, (struct du_rect){24, 70, 300, 23}, p->name);
-    struct du_widget *w = du_property_control(a->ui, 5, DU_CHECKBOX, H_HP_SHEET_PORTABLE, (struct du_rect){24, 108, 300, 22}, "This is a &portable computer");
+    struct du_widget *w = du_property_control(a->ui, 5, DU_CHECKBOX, H_HP_SHEET_PORTABLE, (struct du_rect){24, 108, 300, 22}, _("This is a &portable computer"));
     if (w) w->value = p->portable;
 }
 static int hp_event(struct cp_app *a, const struct du_event *e)
@@ -765,17 +769,17 @@ static int hp_event(struct cp_app *a, const struct du_event *e)
     case H_HP_PROPS: if (e->type == DU_EV_ACTIVATE) hp_properties(a); return 1;
     case H_HP_COPY:
         if (e->type == DU_EV_ACTIVATE && sel < a->hp.count) {
-            char prompt[96]; snprintf(prompt, sizeof(prompt), "Copy \"%s\" to:", a->hp.p[sel].name);
-            du_input_box(a->ui, H_HP_COPY_DLG, "Copy Profile", prompt, a->hp.p[sel].name);
+            char prompt[96]; snprintf(prompt, sizeof(prompt), _("Copy \"%s\" to:"), a->hp.p[sel].name);
+            du_input_box(a->ui, H_HP_COPY_DLG, _("Copy Profile"), prompt, a->hp.p[sel].name);
         }
         return 1;
     case H_HP_RENAME:
-        if (e->type == DU_EV_ACTIVATE && sel < a->hp.count) du_input_box(a->ui, H_HP_RENAME_DLG, "Rename Profile", "New name for the hardware profile:", a->hp.p[sel].name);
+        if (e->type == DU_EV_ACTIVATE && sel < a->hp.count) du_input_box(a->ui, H_HP_RENAME_DLG, _("Rename Profile"), _("New name for the hardware profile:"), a->hp.p[sel].name);
         return 1;
     case H_HP_COPY_DLG: case H_HP_RENAME_DLG:
         if (e->type == DU_EV_DIALOG && !e->index && e->text && (snap = hw_snapshot(a))) {
             int r = e->id == H_HP_COPY_DLG ? hp_copy(&a->hp, sel, e->text) : hp_rename(&a->hp, sel, e->text);
-            hp_commit_op(a, r, snap, e->id == H_HP_COPY_DLG ? "Hardware profile copied." : "Hardware profile renamed.");
+            hp_commit_op(a, r, snap, e->id == H_HP_COPY_DLG ? _("Hardware profile copied.") : _("Hardware profile renamed."));
         }
         return 1;
     case H_HP_DELETE:
@@ -785,21 +789,21 @@ static int hp_event(struct cp_app *a, const struct du_event *e)
                 snap = hw_snapshot(a);
                 if (snap) hp_commit_op(a, hp_delete(&a->hp, sel), snap, "");
             } else {
-                static const char *const buttons[] = {"Yes", "No"};
-                char m[120]; snprintf(m, sizeof(m), "Are you sure you want to delete the hardware profile \"%s\"?", a->hp.p[sel].name);
-                du_message(a->ui, H_HP_DELETE_DLG, "Confirm Profile Delete", m, DU_DLG_ICON_QUESTION, buttons, 2, 1, 1);
+                const char *const buttons[] = {_("Yes"), _("No")};
+                char m[120]; snprintf(m, sizeof(m), _("Are you sure you want to delete the hardware profile \"%s\"?"), a->hp.p[sel].name);
+                du_message(a->ui, H_HP_DELETE_DLG, _("Confirm Profile Delete"), m, DU_DLG_ICON_QUESTION, buttons, 2, 1, 1);
             }
         }
         return 1;
     case H_HP_DELETE_DLG:
-        if (e->type == DU_EV_DIALOG && !e->index && sel < a->hp.count && (snap = hw_snapshot(a))) hp_commit_op(a, hp_delete(&a->hp, sel), snap, "Hardware profile deleted.");
+        if (e->type == DU_EV_DIALOG && !e->index && sel < a->hp.count && (snap = hw_snapshot(a))) hp_commit_op(a, hp_delete(&a->hp, sel), snap, _("Hardware profile deleted."));
         return 1;
     case H_HP_UP: case H_HP_DOWN: case H_HP_DEFAULT:
         if (e->type == DU_EV_ACTIVATE && sel < a->hp.count && (snap = hw_snapshot(a))) {
             int r = e->id == H_HP_DEFAULT ? hp_set_default(&a->hp, sel) : hp_move(&a->hp, sel, e->id == H_HP_UP ? -1 : 1);
             if (!r && e->id != H_HP_DEFAULT) a->hp_selected = (unsigned)((int)sel + (e->id == H_HP_UP ? -1 : 1));
             if (r == -EINVAL && e->id != H_HP_DEFAULT) { free(snap); return 1; }   /* already at the end */
-            hp_commit_op(a, r, snap, e->id == H_HP_DEFAULT ? "Default profile set." : "Hardware profile moved.");
+            hp_commit_op(a, r, snap, e->id == H_HP_DEFAULT ? _("Default profile set.") : _("Hardware profile moved."));
         }
         return 1;
     case H_HP_WAIT_USER: case H_HP_WAIT_TIME:
@@ -813,8 +817,8 @@ static int hp_event(struct cp_app *a, const struct du_event *e)
                 if (!*t || strlen(t) > 3) seconds = -2;
                 for (; *t && seconds >= 0; t++) { if (*t < '0' || *t > '9') seconds = -2; else seconds = seconds * 10 + (*t - '0'); }
             }
-            if (seconds == -2) { hw_message(a, "Hardware Profiles", "Enter a number of seconds from 0 to 999.", DU_DLG_ICON_ERROR); return 1; }
-            if ((snap = hw_snapshot(a))) hp_commit_op(a, hp_set_wait(&a->hp, seconds), snap, "Start-up settings saved.");
+            if (seconds == -2) { hw_message(a, _("Hardware Profiles"), _("Enter a number of seconds from 0 to 999."), DU_DLG_ICON_ERROR); return 1; }
+            if ((snap = hw_snapshot(a))) hp_commit_op(a, hp_set_wait(&a->hp, seconds), snap, _("Start-up settings saved."));
         }
         return 1;
     default: return 0;
@@ -852,7 +856,7 @@ static int hw_event(struct cp_app *a, const struct du_event *e)
         if (e->type == DU_EV_DIALOG && !e->index) dm_run(a, a->dm_pending_id, a->dm_pending_action, NULL);
         return 1;
     case H_DM_RESTART:
-        if (e->type == DU_EV_DIALOG && !e->index && a->host.power && a->host.power(a->host.ctx)) text(a, C_STATUS, "The shutdown dialog could not be opened.");
+        if (e->type == DU_EV_DIALOG && !e->index && a->host.power && a->host.power(a->host.ctx)) text(a, C_STATUS, _("The shutdown dialog could not be opened."));
         return 1;
     case H_DM_NAME:
         if (e->type == DU_EV_DIALOG && !e->index && e->text) dm_run(a, a->selected_device_id, DC_UPDATE_DRIVER, e->text);
@@ -873,7 +877,7 @@ static int hw_event(struct cp_app *a, const struct du_event *e)
         }
         return 1;
     case H_DM_OTHER:
-        if (e->type == DU_EV_ACTIVATE) { a->dm_updating = 0; build(a); du_input_box(a->ui, H_DM_NAME, "Update Driver", "Driver name:", ""); }
+        if (e->type == DU_EV_ACTIVATE) { a->dm_updating = 0; build(a); du_input_box(a->ui, H_DM_NAME, _("Update Driver"), _("Driver name:"), ""); }
         return 1;
     case H_DM_CANCEL:
         if (e->type == DU_EV_ACTIVATE) { a->dm_updating = 0; build(a); }

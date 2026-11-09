@@ -5,7 +5,7 @@ static int setup_admin(struct cp_app *a)
 static void setup_issue(struct cp_app *a,int action,const char *id)
 {
     int e=a->host.setup_begin ? a->host.setup_begin(a->host.ctx,action,id) : -ENOSYS;
-    if (e) { a->setup_todo=0; text(a,C_STATUS,e==-EPERM ? "You must be an administrator to change this setting." : "Component operation could not start. Refresh and try again."); return; }
+    if (e) { a->setup_todo=0; text(a,C_STATUS,e==-EPERM ? _("You must be an administrator to change this setting.") : _("Component operation could not start. Refresh and try again.")); return; }
     a->setup_busy=1; a->setup.progress=0;
     for (unsigned i=0;i<a->ui->count;i++) {
         struct du_widget *w=&a->ui->widgets[i];
@@ -15,7 +15,7 @@ static void setup_issue(struct cp_app *a,int action,const char *id)
             w->disabled=1; du_invalidate(a->ui,w->box);
         }
     }
-    text(a,C_STATUS,action<0 ? "Reading installed components..." : action==2 ? "Creating startup disk..." : "Updating components...");
+    text(a,C_STATUS,action<0 ? _("Reading installed components...") : action==2 ? _("Creating startup disk...") : _("Updating components..."));
 }
 static void setup_next(struct cp_app *a)
 {
@@ -28,7 +28,7 @@ static void setup_next(struct cp_app *a)
             if ((a->setup_todo&(1u<<j)) && !(a->setup_wanted&(1u<<j)) && (a->setup.rows[j].requires&(1u<<i))) blocked=1;
         if (!blocked) break;
     }
-    if (i==(unsigned)a->setup.count) { a->setup_todo=0; text(a,C_STATUS,"Invalid component dependencies. Refresh and try again."); return; }
+    if (i==(unsigned)a->setup.count) { a->setup_todo=0; text(a,C_STATUS,_("Invalid component dependencies. Refresh and try again.")); return; }
     a->setup_current=i;
     setup_issue(a,!!(a->setup_wanted&(1u<<i)),a->setup.rows[i].id);
 }
@@ -52,10 +52,10 @@ static void setup_poll(struct cp_app *a)
     if(a->setup.action==2) {
         a->setup_loaded=0;
         if(a->page==CP_UNINSTALL)build(a);
-        text(a,C_STATUS,a->setup.error ? "Startup disk could not be created. Check the disk and retry." : "Startup disk created and verified.");
+        text(a,C_STATUS,a->setup.error ? _("Startup disk could not be created. Check the disk and retry.") : _("Startup disk created and verified."));
         if(a->setup.error) {
-            char message[256];snprintf(message,sizeof(message),"Cannot create the startup disk (%s). Insert a writable floppy in drive A: and choose Create Disk to retry.",strerror(-a->setup.error));
-            du_message(a->ui,CP_SETUP_CREATE,"Startup Disk",message,DU_DLG_ICON_WARNING,NULL,0,0,0);
+            char message[256];snprintf(message,sizeof(message),_("Cannot create the startup disk (%s). Insert a writable floppy in drive A: and choose Create Disk to retry."),strerror(-a->setup.error));
+            du_message(a->ui,CP_SETUP_CREATE,_("Startup Disk"),message,DU_DLG_ICON_WARNING,NULL,0,0,0);
         }
         if(a->close_pending)cp_close(a);return;
     }
@@ -66,14 +66,14 @@ static void setup_poll(struct cp_app *a)
     }
     if (a->page==CP_UNINSTALL) build(a);
     if (error==CP_COMPONENT_NO_CD || error==CP_COMPONENT_WRONG_CD) {
-        static const char *const buttons[]={"Retry","Cancel"};
-        du_message(a->ui,CP_SETUP_CD,"CiukiOS Setup",error==CP_COMPONENT_WRONG_CD ? "This CD belongs to another build. Insert the matching CiukiOS Setup CD, then choose Retry." : "Insert the CiukiOS Setup CD, then choose Retry.",DU_DLG_ICON_INFO,buttons,2,0,1);
+        const char *const buttons[]={_("Retry"),_("Cancel")};
+        du_message(a->ui,CP_SETUP_CD,_("CiukiOS Setup"),error==CP_COMPONENT_WRONG_CD ? _("This CD belongs to another build. Insert the matching CiukiOS Setup CD, then choose Retry.") : _("Insert the CiukiOS Setup CD, then choose Retry."),DU_DLG_ICON_INFO,buttons,2,0,1);
     } else if (error) {
         a->setup_todo=0;
-        char message[160]; snprintf(message,sizeof(message),"Component operation incomplete: %s. Refresh to inspect installed files.",strerror(-error));
+        char message[160]; snprintf(message,sizeof(message),_("Component operation incomplete: %s. Refresh to inspect installed files."),strerror(-error));
         text(a,C_STATUS,message);
     } else if (a->setup_todo) setup_next(a);
-    else text(a,C_STATUS,a->setup.action<0 ? "Select the components to install or remove." : "Components updated.");
+    else text(a,C_STATUS,a->setup.action<0 ? _("Select the components to install or remove.") : _("Components updated."));
     if (a->close_pending && !a->setup_busy) cp_close(a);
 }
 static int setup_event(struct cp_app *a,const struct du_event *e)
@@ -88,7 +88,7 @@ static int setup_event(struct cp_app *a,const struct du_event *e)
     }
     if (e->id==CP_SETUP_CD && e->type==DU_EV_DIALOG) {
         if (!e->index) setup_next(a);
-        else { a->setup_todo=0; text(a,C_STATUS,"Component changes cancelled. Choose Apply to try again."); }
+        else { a->setup_todo=0; text(a,C_STATUS,_("Component changes cancelled. Choose Apply to try again.")); }
         return 1;
     }
     if (e->id==CP_SETUP_CONFIRM && e->type==DU_EV_DIALOG) {
@@ -96,9 +96,9 @@ static int setup_event(struct cp_app *a,const struct du_event *e)
         build(a); return 1;
     }
     if(e->id==CP_SETUP_CREATE && e->type==DU_EV_ACTIVATE && a->setup_tab==2) {
-        if(!setup_admin(a)) { text(a,C_STATUS,"You must be an administrator to create a startup disk.");return 1; }
-        static const char *const buttons[]={"Create Disk","Cancel"};
-        du_message(a->ui,CP_SETUP_CREATE,"Startup Disk","Insert a floppy disk in drive A:. All files on that disk will be erased. Continue?",DU_DLG_ICON_WARNING,buttons,2,1,1);
+        if(!setup_admin(a)) { text(a,C_STATUS,_("You must be an administrator to create a startup disk."));return 1; }
+        const char *const buttons[]={_("Create Disk"),_("Cancel")};
+        du_message(a->ui,CP_SETUP_CREATE,_("Startup Disk"),_("Insert a floppy disk in drive A:. All files on that disk will be erased. Continue?"),DU_DLG_ICON_WARNING,buttons,2,1,1);
         return 1;
     }
     if(e->id==CP_SETUP_CREATE && e->type==DU_EV_DIALOG) {
@@ -117,15 +117,15 @@ static int setup_event(struct cp_app *a,const struct du_event *e)
             unsigned others=(next^a->setup_wanted)&~(1u<<i);
             if (others || (!e->index && *a->setup.rows[i].warning)) {
                 char message[1024]; size_t at=0;
-                int n=snprintf(message,sizeof(message),"%s%s",!e->index ? a->setup.rows[i].warning : "",others ? (e->index ? " Required components will also be selected: " : " Dependent components will also be removed: ") : "");
+                int n=snprintf(message,sizeof(message),"%s%s",!e->index ? a->setup.rows[i].warning : "",others ? (e->index ? _(" Required components will also be selected: ") : _(" Dependent components will also be removed: ")) : "");
                 if (n>0) at=(size_t)n;
                 for (unsigned j=0;j<(unsigned)a->setup.count && at<sizeof(message)-1;j++) if (others&(1u<<j)) {
                     n=snprintf(message+at,sizeof(message)-at,"%s; ",a->setup.rows[j].title);
                     if (n>0) at+=(size_t)n<sizeof(message)-at ? (size_t)n : sizeof(message)-at-1;
                 }
                 a->setup_pending=next;
-                static const char *const buttons[]={"Continue","Cancel"};
-                du_message(a->ui,CP_SETUP_CONFIRM,"CiukiOS Setup",message,DU_DLG_ICON_INFO,buttons,2,1,1);
+                const char *const buttons[]={_("Continue"),_("Cancel")};
+                du_message(a->ui,CP_SETUP_CONFIRM,_("CiukiOS Setup"),message,DU_DLG_ICON_INFO,buttons,2,1,1);
                 du_get(a->ui,CP_SETUP_CHECK+(int)i)->value=!!(a->setup_wanted&(1u<<i));
             } else a->setup_wanted=next;
             text(a,C_STATUS,a->setup.rows[i].description);
@@ -136,14 +136,14 @@ static int setup_event(struct cp_app *a,const struct du_event *e)
         unsigned i=(unsigned)(e->id-CP_SETUP_DETAILS);
         if (i<(unsigned)a->setup.count) {
             struct cp_component *r=&a->setup.rows[i]; char message[512];
-            snprintf(message,sizeof(message),"%s\n\n%u of %u files installed; %llu KB.\n\n%s",r->title,r->present,r->files,(unsigned long long)((r->bytes+1023)/1024),r->description);
+            snprintf(message,sizeof(message),_("%s\n\n%u of %u files installed; %llu KB.\n\n%s"),r->title,r->present,r->files,(unsigned long long)((r->bytes+1023)/1024),r->description);
             du_message(a->ui,CP_SETUP_DETAILS,r->title,message,DU_DLG_ICON_INFO,NULL,0,0,0);
         }
         return 1;
     }
     if (e->type!=DU_EV_ACTIVATE) return 0;
     if (e->id==CP_SETUP_APPLY) {
-        if (!setup_admin(a)) { text(a,C_STATUS,"You must be an administrator to change this setting."); return 1; }
+        if (!setup_admin(a)) { text(a,C_STATUS,_("You must be an administrator to change this setting.")); return 1; }
         a->setup_todo=0;
         for (int i=0;i<a->setup.count;i++) {
             struct cp_component *r=&a->setup.rows[i]; int wanted=!!(a->setup_wanted&(1u<<i));
@@ -161,7 +161,7 @@ static int setup_event(struct cp_app *a,const struct du_event *e)
 }
 static void setup_tabs(struct cp_app *a)
 {
-    static const char *const names[]={"Install/Uninstall","CiukiOS Setup","Startup Disk"};
+    const char *const names[]={_("Install/Uninstall"),_("CiukiOS Setup"),_("Startup Disk")};
     for (unsigned i=0;i<3;i++) a->setup_tabs[i]=(struct du_item){.text={names[i]},.selected=a->setup_tab==i};
     struct du_widget *tabs=du_get(a->ui,C_TABS);
     tabs->id=CP_SETUP_TABS; tabs->items=a->setup_tabs; tabs->count=3; tabs->active=a->setup_tab; tabs->disabled=a->setup_busy;
@@ -170,33 +170,33 @@ static void setup_build(struct cp_app *a)
 {
     int admin=setup_admin(a);
     if (a->setup_tab==2) {
-        add(a,DU_LABEL,8400,24,52,500,18,"Create a rescue disk in drive A: to start the computer when");
-        add(a,DU_LABEL,8403,24,76,500,18,"the installed system cannot start.");
-        add(a,DU_BUTTON,CP_SETUP_CREATE,24,124,128,26,"Create Disk...")->disabled=!admin || !a->host.setup_begin || a->setup_busy;
+        add(a,DU_LABEL,8400,24,52,500,18,_("Create a rescue disk in drive A: to start the computer when"));
+        add(a,DU_LABEL,8403,24,76,500,18,_("the installed system cannot start."));
+        add(a,DU_BUTTON,CP_SETUP_CREATE,24,124,128,26,_("Create Disk..."))->disabled=!admin || !a->host.setup_begin || a->setup_busy;
         add(a,DU_LABEL,8401,24,170,500,18,admin ?
-            "CiukiDOS file and log recovery commands are included." :
-            "Administrator rights are required to create a startup disk.");
-        add(a,DU_LABEL,8404,24,194,500,18,"Use Setup CD Rescue for account repair and hardware reports.");
+            _("CiukiDOS file and log recovery commands are included.") :
+            _("Administrator rights are required to create a startup disk."));
+        add(a,DU_LABEL,8404,24,194,500,18,_("Use Setup CD Rescue for account repair and hardware reports."));
         struct du_widget *progress=add(a,DU_PROGRESS,CP_SETUP_PROGRESS,24,280,508,18,"");
         progress->value=(int)a->setup.progress;progress->total=100;
         return;
     }
-    add(a,DU_LABEL,8402,24,46,500,22,"Components (clear a check box to remove its installed files):");
+    add(a,DU_LABEL,8402,24,46,500,22,_("Components (clear a check box to remove its installed files):"));
     for (unsigned i=a->setup_page*6;i<(unsigned)a->setup.count && i<(a->setup_page+1)*6;i++) {
         struct cp_component *r=&a->setup.rows[i]; int y=76+(int)(i%6)*36;
         struct du_widget *w=add(a,DU_CHECKBOX,CP_SETUP_CHECK+(int)i,24,y,300,26,r->title);
         w->value=!!(a->setup_wanted&(1u<<i)); w->disabled=!admin || a->setup_busy;
-        char size[64]; snprintf(size,sizeof(size),"%llu KB%s",(unsigned long long)((r->bytes+1023)/1024),r->present && r->present<r->files ? " (partial)" : "");
+        char size[64]; snprintf(size,sizeof(size),"%llu KB%s",(unsigned long long)((r->bytes+1023)/1024),r->present && r->present<r->files ? _(" (partial)") : "");
         add(a,DU_LABEL,8450+(int)i,316,y+4,126,22,size);
-        add(a,DU_BUTTON,CP_SETUP_DETAILS+(int)i,446,y,86,26,"Details...")->disabled=a->setup_busy;
+        add(a,DU_BUTTON,CP_SETUP_DETAILS+(int)i,446,y,86,26,_("Details..."))->disabled=a->setup_busy;
     }
-    add(a,DU_BUTTON,CP_SETUP_APPLY,24,300,96,26,"Apply")->disabled=!admin || a->setup_busy || !a->setup.count;
-    add(a,DU_BUTTON,CP_SETUP_REFRESH,132,300,96,26,"Refresh")->disabled=a->setup_busy;
+    add(a,DU_BUTTON,CP_SETUP_APPLY,24,300,96,26,_("Apply"))->disabled=!admin || a->setup_busy || !a->setup.count;
+    add(a,DU_BUTTON,CP_SETUP_REFRESH,132,300,96,26,_("Refresh"))->disabled=a->setup_busy;
     if (a->setup.count>6) {
-        add(a,DU_BUTTON,CP_SETUP_PREV,342,300,90,26,"Previous")->disabled=!a->setup_page || a->setup_busy;
-        add(a,DU_BUTTON,CP_SETUP_NEXT,442,300,90,26,"Next")->disabled=(a->setup_page+1)*6>=(unsigned)a->setup.count || a->setup_busy;
+        add(a,DU_BUTTON,CP_SETUP_PREV,342,300,90,26,_("Previous"))->disabled=!a->setup_page || a->setup_busy;
+        add(a,DU_BUTTON,CP_SETUP_NEXT,442,300,90,26,_("Next"))->disabled=(a->setup_page+1)*6>=(unsigned)a->setup.count || a->setup_busy;
     }
     struct du_widget *p=add(a,DU_PROGRESS,CP_SETUP_PROGRESS,24,338,508,18,""); p->value=(int)a->setup.progress; p->total=100;
-    if (!admin) text(a,C_STATUS,"You must be an administrator to change this setting.");
+    if (!admin) text(a,C_STATUS,_("You must be an administrator to change this setting."));
     if (!a->setup_loaded && !a->setup_busy) setup_issue(a,-1,"");
 }

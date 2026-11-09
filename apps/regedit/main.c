@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "l10n.h"
 static void idle(void *arg) { re_startup_poll(arg); }
 int main(int argc, char **argv)
 {
@@ -13,7 +14,7 @@ int main(int argc, char **argv)
     struct { struct du_window window; struct du_ui ui; struct re_app app; } *m = calloc(1, sizeof(*m));
     if (!m) return 1;
     int w, h; acc_window_size(RE_WIDTH, RE_HEIGHT, &w, &h);
-    if (du_window_open_resizable(&m->window, &m->ui, channel, w, h, "Registry Editor", 400, 240)) {
+    if (du_window_open_resizable(&m->window, &m->ui, channel, w, h, _("Registry Editor"), 400, 240)) {
         fprintf(stderr, "regedit: %s\n", strerror(errno)); free(m); return 1;
     }
     du_help_topic(&m->ui, "regedit");   /* G15: F1 opens this program's Help topic */

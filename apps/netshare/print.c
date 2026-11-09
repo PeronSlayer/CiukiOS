@@ -20,13 +20,13 @@ static int job(uint8_t *out,size_t cap,size_t *used,uint8_t *r,const struct cp_j
     unsigned status=j->state==CP_PAUSED ? 1 : j->state==CP_PRINTING ? 3 : j->state>=CP_OFFLINE ? 0x10 : 0;
     w16(r,j->id);if (!level) return 0;
     if (level==1) {
-        memcpy(r+2,"Network",8);memcpy(r+40,"RAW",4);w16(r+54,1);w16(r+56,status);w32(r+66,j->bytes);
-        return string(out,cap,used,r+50,"") || string(out,cap,used,r+58,j->state==CP_OFFLINE ? "Offline" : "") || string(out,cap,used,r+70,j->title);
+        memcpy(r+2,"Network",8);memcpy(r+40,"RAW",4);w16(r+54,1);w16(r+56,status);w32(r+66,j->bytes); /* l10n-ignore: SMB/RAP protocol data or stored defaults */
+        return string(out,cap,used,r+50,"") || string(out,cap,used,r+58,j->state==CP_OFFLINE ? "Offline" : "") || string(out,cap,used,r+70,j->title); /* l10n-ignore: SMB/RAP protocol data or stored defaults */
     }
     w16(r+8,1);w16(r+10,status);w32(r+16,j->bytes);
-    if (string(out,cap,used,r+4,"Network") || string(out,cap,used,r+20,j->title) || string(out,cap,used,r+24,j->title)) return -1;
+    if (string(out,cap,used,r+4,"Network") || string(out,cap,used,r+20,j->title) || string(out,cap,used,r+24,j->title)) return -1; /* l10n-ignore: SMB/RAP protocol data or stored defaults */
     if (level==3) {
-        const char *values[]={"","RAW","",j->state==CP_OFFLINE ? "Offline" : "",queue,"RAW","","",NULL,queue};
+        const char *values[]={"","RAW","",j->state==CP_OFFLINE ? "Offline" : "",queue,"RAW","","",NULL,queue}; /* l10n-ignore: SMB/RAP protocol data or stored defaults */
         for (unsigned i=0;i<10;i++) if (values[i] && string(out,cap,used,r+28+4*i,values[i])) return -1;
     }return 0;
 }

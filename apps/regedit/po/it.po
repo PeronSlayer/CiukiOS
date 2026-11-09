@@ -1,0 +1,305 @@
+# CiukiOS regedit: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS regedit\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/regedit/app.c
+msgid "String"
+msgstr "Stringa"
+
+#: apps/regedit/app.c
+msgid "Integer"
+msgstr "Intero"
+
+#: apps/regedit/app.c
+msgid "Boolean"
+msgstr "Booleano"
+
+#: apps/regedit/app.c
+msgid "Binary"
+msgstr "Binario"
+
+#: apps/regedit/app.c apps/regedit/main.c
+msgid "Registry Editor"
+msgstr "Editor del Registro di sistema"
+
+#: apps/regedit/app.c
+msgid "Hardware is read-only"
+msgstr "Hardware è di sola lettura"
+
+#: apps/regedit/app.c
+msgid "Ready"
+msgstr "Pronto"
+
+#: apps/regedit/app.c
+msgid "Cannot open root"
+msgstr "Impossibile aprire la radice"
+
+#: apps/regedit/app.c
+msgid "(Default)"
+msgstr "(Predefinito)"
+
+#: apps/regedit/app.c
+msgctxt "dialog:regedit confirm"
+msgid "Apply"
+msgstr "Applica"
+
+#: apps/regedit/app.c
+msgctxt "dialog:regedit confirm"
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/regedit/app.c
+#, c-format
+msgid "%s\nKey: %.300s\nName: %.256s\nData/file: %.340s"
+msgstr "%s\nChiave: %.300s\nNome: %.256s\nDati/file: %.340s"
+
+#: apps/regedit/app.c
+msgid "(entire branch)"
+msgstr "(intero ramo)"
+
+#: apps/regedit/app.c
+msgid "Confirm registry change"
+msgstr "Conferma modifica del Registro"
+
+#: apps/regedit/app.c
+msgid "Read-only root"
+msgstr "Radice di sola lettura"
+
+#: apps/regedit/app.c
+msgid "Registry value"
+msgstr "Valore del Registro"
+
+#: apps/regedit/app.c
+msgid "Data: quoted string, integer, true/false, or hex: bytes"
+msgstr "Dati: stringa tra virgolette, intero, true/false oppure hex: seguito dai byte"
+
+#: apps/regedit/app.c
+msgid "Refresh failed"
+msgstr "Aggiornamento non riuscito"
+
+#: apps/regedit/app.c
+msgid "Find"
+msgstr "Trova"
+
+#: apps/regedit/app.c
+msgid "Search keys, value names and data:"
+msgstr "Cerca in chiavi, nomi dei valori e dati:"
+
+#: apps/regedit/app.c
+msgid "Search"
+msgstr "Ricerca"
+
+#: apps/regedit/app.c
+msgid "About Registry Editor"
+msgstr "Informazioni sull'Editor del Registro di sistema"
+
+#: apps/regedit/app.c
+msgid "CiukiOS Registry Editor\nClassic computing, one woof at a time.\nReadable text registry. Code: MIT."
+msgstr "Editor del Registro di sistema di CiukiOS\nClassic computing, one woof at a time.\nRegistro in formato testo leggibile. Codice: MIT."
+
+#: apps/regedit/app.c
+msgid "New key"
+msgstr "Nuova chiave"
+
+#: apps/regedit/app.c
+msgid "Key name:"
+msgstr "Nome chiave:"
+
+#: apps/regedit/app.c
+msgid "New value"
+msgstr "Nuovo valore"
+
+#: apps/regedit/app.c
+msgid "Value name (empty for default):"
+msgstr "Nome valore (vuoto per il valore predefinito):"
+
+#: apps/regedit/app.c
+msgid "Value exceeds the edit field; use export/import"
+msgstr "Il valore supera la casella di modifica; usare Esporta/Importa"
+
+#: apps/regedit/app.c
+msgid "Cannot delete a root"
+msgstr "Impossibile eliminare una radice"
+
+#: apps/regedit/app.c
+msgid "Delete this value?"
+msgstr "Eliminare il valore?"
+
+#: apps/regedit/app.c
+msgid "Delete this key and all its subkeys and values?"
+msgstr "Eliminare la chiave con tutte le sottochiavi e i valori?"
+
+#: apps/regedit/app.c
+msgid "Registration Files (*.reg)"
+msgstr "File di registrazione (*.reg)"
+
+#: apps/regedit/app.c
+msgid "All Files (*.*)"
+msgstr "Tutti i file (*.*)"
+
+#: apps/regedit/app.c
+msgid "Export branch"
+msgstr "Esporta ramo"
+
+#: apps/regedit/app.c
+msgid "Import registry file"
+msgstr "Importa file del Registro"
+
+#: apps/regedit/app.c
+msgid "File dialog"
+msgstr "Finestra di dialogo dei file"
+
+#: apps/regedit/app.c
+msgid "Change failed"
+msgstr "Modifica non riuscita"
+
+#: apps/regedit/app.c
+msgid "Name too long"
+msgstr "Nome troppo lungo"
+
+#: apps/regedit/app.c
+msgid "Enter one key name"
+msgstr "Immettere il nome di una sola chiave"
+
+#: apps/regedit/app.c
+msgid "Create this key?"
+msgstr "Creare la chiave?"
+
+#: apps/regedit/app.c
+msgid "Input"
+msgstr "Immissione"
+
+#: apps/regedit/app.c
+msgid "Export failed"
+msgstr "Esportazione non riuscita"
+
+#: apps/regedit/app.c
+msgid "Branch exported"
+msgstr "Ramo esportato"
+
+#: apps/regedit/app.c
+msgid "Merge this file into the selected root?"
+msgstr "Unire il file alla radice selezionata?"
+
+#: apps/regedit/app.c
+msgid "Save this value?"
+msgstr "Salvare il valore?"
+
+#: apps/regedit/app.c
+msgid "Read values"
+msgstr "Lettura dei valori"
+
+#: apps/regedit/app.c
+msgid "Registry changed"
+msgstr "Registro modificato"
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit file"
+msgid "&Import..."
+msgstr "&Importa..."
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit file"
+msgid "&Export branch..."
+msgstr "&Esporta ramo..."
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit file"
+msgid "&Refresh"
+msgstr "A&ggiorna"
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit edit"
+msgid "New &key..."
+msgstr "Nuova &chiave..."
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit edit"
+msgid "New &string..."
+msgstr "Nuovo valore &stringa..."
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit edit"
+msgid "New &integer..."
+msgstr "Nuovo valore &intero..."
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit edit"
+msgid "New &boolean..."
+msgstr "Nuovo valore &booleano..."
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit edit"
+msgid "New bi&nary..."
+msgstr "Nuovo valore bi&nario..."
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit edit"
+msgid "&Edit value..."
+msgstr "&Modifica valore..."
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit edit"
+msgid "&Delete..."
+msgstr "&Elimina..."
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit edit"
+msgid "&Find..."
+msgstr "&Trova..."
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit edit"
+msgid "Find ne&xt"
+msgstr "Trova s&uccessivo"
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit help"
+msgid "&About Registry Editor"
+msgstr "&Informazioni sull'Editor del Registro di sistema"
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit"
+msgid "&File"
+msgstr "&File"
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit"
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/regedit/app.c
+msgid "Name"
+msgstr "Nome"
+
+#: apps/regedit/app.c
+msgid "Type"
+msgstr "Tipo"
+
+#: apps/regedit/app.c
+msgid "Data"
+msgstr "Dati"
+
+#: apps/regedit/app.c
+msgid "Loading registry..."
+msgstr "Caricamento del Registro in corso..."
+
+#: apps/regedit/app.c
+msgid "The registry worker could not start."
+msgstr "Impossibile avviare il processo di lettura del Registro."
+
+#: apps/regedit/app.c
+msgid "Read registry"
+msgstr "Lettura del Registro"

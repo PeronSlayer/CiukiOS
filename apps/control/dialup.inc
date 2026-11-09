@@ -8,11 +8,11 @@ static void dun_start(struct cp_app *a,unsigned operation)
         int ids[]={CP_DUN_NAME,CP_DUN_PHONE,CP_DUN_USER,CP_DUN_PASSWORD};
         char *dest[]={q.entry.name,q.entry.connection.phone,q.entry.connection.user,q.entry.connection.password};
         size_t caps[]={sizeof(q.entry.name),sizeof(q.entry.connection.phone),sizeof(q.entry.connection.user),sizeof(q.entry.connection.password)};
-        for(unsigned i=0;i<4;i++) {const char *s=i==3 ? a->dun_password : du_get(a->ui,ids[i])->text;if(strlen(s)>=caps[i]) {text(a,C_STATUS,"A connection field is too long.");return;}strcpy(dest[i],s);}
+        for(unsigned i=0;i<4;i++) {const char *s=i==3 ? a->dun_password : du_get(a->ui,ids[i])->text;if(strlen(s)>=caps[i]) {text(a,C_STATUS,_("A connection field is too long."));return;}strcpy(dest[i],s);}
         uint32_t values[3];int number[]={CP_DUN_PORT,CP_DUN_BAUD,CP_DUN_IDLE};
-        for(unsigned i=0;i<3;i++) {const char *s=du_get(a->ui,number[i])->text;if(!system_uint(s,strlen(s),10,&values[i])) {text(a,C_STATUS,"Enter a COM number, baud and idle timeout.");return;}}
-        if(values[0]<1 || values[0]>8 || !values[1] || values[1]>115200 || values[2]>86400) {text(a,C_STATUS,"COM: 1..8; baud: 1..115200; idle: 0..86400 seconds.");return;}
-        if(du_get(a->ui,CP_DUN_VPN)->value==1 && !q.entry.connection.phone[0]) {text(a,C_STATUS,"Type the host name or IP address of the VPN server.");return;}
+        for(unsigned i=0;i<3;i++) {const char *s=du_get(a->ui,number[i])->text;if(!system_uint(s,strlen(s),10,&values[i])) {text(a,C_STATUS,_("Enter a COM number, baud and idle timeout."));return;}}
+        if(values[0]<1 || values[0]>8 || !values[1] || values[1]>115200 || values[2]>86400) {text(a,C_STATUS,_("COM: 1..8; baud: 1..115200; idle: 0..86400 seconds."));return;}
+        if(du_get(a->ui,CP_DUN_VPN)->value==1 && !q.entry.connection.phone[0]) {text(a,C_STATUS,_("Type the host name or IP address of the VPN server."));return;}
         q.entry.connection.port=values[0]-1;q.entry.connection.baud=values[1];q.entry.connection.idle_seconds=values[2];
         int vpn=du_get(a->ui,CP_DUN_VPN)->value==1;
         q.entry.connection.flags=(du_get(a->ui,CP_DUN_AUTH)->value ? 1u : 0u)|(du_get(a->ui,CP_DUN_ENCRYPT)->value ? 2u : 0u)|(du_get(a->ui,CP_DUN_ROUTE)->value ? 4u : 0u)|
@@ -22,16 +22,16 @@ static void dun_start(struct cp_app *a,unsigned operation)
     int e=a->host.dun_begin(a->host.ctx,&q);
     volatile char *p=q.entry.connection.password;for(unsigned i=0;i<sizeof(q.entry.connection.password);i++)p[i]=0;
     memset(a->dun_password,0,sizeof(a->dun_password));du_invalidate_widget(a->ui,CP_DUN_PASSWORD);
-    if(!e)a->dun_busy=1;else text(a,C_STATUS,"The Dial-Up service could not start.");
+    if(!e)a->dun_busy=1;else text(a,C_STATUS,_("The Dial-Up service could not start."));
 }
 static void dun_note(struct cp_app *a)
 {
-    static const char *const states[]={"Disconnected","Dialing","Verifying user name and password","Connected","Connection failed"};
-    static const char *const tunnel[]={"Disconnected","Connecting to the VPN server","Verifying user name and password","Connected through the VPN","Connection failed"};
+    const char *const states[]={_("Disconnected"),_("Dialing"),_("Verifying user name and password"),_("Connected"),_("Connection failed")};
+    const char *const tunnel[]={_("Disconnected"),_("Connecting to the VPN server"),_("Verifying user name and password"),_("Connected through the VPN"),_("Connection failed")};
     const char *const *names=a->dun.live.flags&CIUKI_DUN_VPN ? tunnel : states;
     int e=a->dun.error ? a->dun.error : a->dun.live.error;char status[160];
-    if(e)snprintf(status,sizeof(status),"%s (error %d). Refresh or retry.",names[a->dun.live.state<=4 ? a->dun.live.state : 4],e);
-    else snprintf(status,sizeof(status),"%s. Passwords are never saved.",a->dun_busy ? "Working" : names[a->dun.live.state<=4 ? a->dun.live.state : 4]);
+    if(e)snprintf(status,sizeof(status),_("%s (error %d). Refresh or retry."),names[a->dun.live.state<=4 ? a->dun.live.state : 4],e);
+    else snprintf(status,sizeof(status),_("%s. Passwords are never saved."),a->dun_busy ? _("Working") : names[a->dun.live.state<=4 ? a->dun.live.state : 4]);
     text(a,C_STATUS,status);
 }
 static void dun_poll(struct cp_app *a)
@@ -44,10 +44,10 @@ static void dun_poll(struct cp_app *a)
     unsigned state=a->dun.live.state;
     if(state==3 && seen!=3 && (seen==1 || seen==2 || a->dun_operation==CP_DUN_CONNECT) && !a->dun.error && !a->dun.live.error && a->host.notify) {
         const char *name=a->dun.entries[a->dun_selected<CP_DUN_ENTRIES ? a->dun_selected : 0].name;
-        const char *how=a->dun.live.flags&CIUKI_DUN_VPN ? "Connected through the VPN" : "Connected";
+        const char *how=a->dun.live.flags&CIUKI_DUN_VPN ? _("Connected through the VPN") : _("Connected");
         char body[160];
         if(name[0])snprintf(body,sizeof(body),"%s to %.100s.",how,name); else snprintf(body,sizeof(body),"%s.",how);
-        a->host.notify(a->host.ctx,"Dial-up connected",body,"network-transmit-receive","network.connected",NULL,NULL);
+        a->host.notify(a->host.ctx,_("Dial-up connected"),body,"network-transmit-receive","network.connected",NULL,NULL);
     }
     seen=state;
     a->dun_busy=0;if(a->page==CP_INTERNET && a->internet_tab==7) {if(a->dun_operation!=CP_DUN_STATUS)build(a);else dun_note(a);}
@@ -56,27 +56,27 @@ static void dun_build(struct cp_app *a)
 {
     struct cp_dun_entry *entry=&a->dun.entries[a->dun_selected];
     if(!entry->name[0] && !entry->connection.baud) {entry->connection.baud=57600;entry->connection.flags=CIUKI_DUN_DEFAULT_ROUTE;}
-    add(a,DU_BUTTON,CP_DUN_BACK,24,40,120,24,"Connections");
-    add(a,DU_BUTTON,CP_DUN_REFRESH,390,40,142,24,"Refresh status");
-    for(unsigned i=0;i<CP_DUN_ENTRIES;i++)a->dun_items[i]=(struct du_item){.text={a->dun.entries[i].name[0] ? a->dun.entries[i].name : "(New connection)"}};
+    add(a,DU_BUTTON,CP_DUN_BACK,24,40,120,24,_("Connections"));
+    add(a,DU_BUTTON,CP_DUN_REFRESH,390,40,142,24,_("Refresh status"));
+    for(unsigned i=0;i<CP_DUN_ENTRIES;i++)a->dun_items[i]=(struct du_item){.text={a->dun.entries[i].name[0] ? a->dun.entries[i].name : _("(New connection)")}};
     struct du_widget *w=add(a,DU_COMBO,CP_DUN_LIST,24,76,508,24,"");w->items=a->dun_items;w->count=CP_DUN_ENTRIES;w->value=(int)a->dun_selected;
     const int ids[]={CP_DUN_NAME,CP_DUN_PHONE,CP_DUN_USER,CP_DUN_PASSWORD};
     /* Windows 98 "Make New Connection": a modem/cable device or the
      * Microsoft VPN Adapter, whose "phone number" is the server's host name
      * or IP address (Resource Kit wrkc19_8). */
     int vpn=!!(entry->connection.flags&CIUKI_DUN_VPN);
-    const char *labels[]={"Name:",vpn ? "VPN server:" : "Phone number:","User name:","Password:"};
+    const char *labels[]={_("Name:"),vpn ? _("VPN server:") : _("Phone number:"),_("User name:"),_("Password:")};
     const char *values[]={entry->name,entry->connection.phone,entry->connection.user,""};
     for(unsigned i=0;i<4;i++) {add(a,DU_LABEL,8950+(int)i,24,110+(int)i*30,116,20,labels[i]);w=add(a,i==3 ? DU_CANVAS : DU_EDIT,ids[i],148,106+(int)i*30,i ? 384 : 220,24,values[i]);}
-    if(vpn)du_set_tip(du_get(a->ui,CP_DUN_PHONE),"Host name or IP address of the VPN server");
-    a->dun_types[0]=(struct du_item){.text={"Modem or cable"}};a->dun_types[1]=(struct du_item){.text={"VPN adapter"}};
+    if(vpn)du_set_tip(du_get(a->ui,CP_DUN_PHONE),_("Host name or IP address of the VPN server"));
+    a->dun_types[0]=(struct du_item){.text={_("Modem or cable")}};a->dun_types[1]=(struct du_item){.text={_("VPN adapter")}};
     w=add(a,DU_COMBO,CP_DUN_VPN,376,106,156,24,"");w->items=a->dun_types;w->count=2;w->value=vpn;
     char value[20];const int nums[]={CP_DUN_PORT,CP_DUN_BAUD,CP_DUN_IDLE};
     unsigned ns[]={entry->connection.port+1,entry->connection.baud ? entry->connection.baud : 57600,entry->connection.idle_seconds};
-    add(a,DU_LABEL,8954,24,230,508,18,"COM port                 Baud                          Idle timeout (seconds)");
+    add(a,DU_LABEL,8954,24,230,508,18,_("COM port                 Baud                          Idle timeout (seconds)"));
     for(unsigned i=0;i<3;i++) {snprintf(value,sizeof(value),"%u",ns[i]);add(a,DU_EDIT,nums[i],24+(int)i*174,250,160,24,value);}
     const int bits[]={CP_DUN_AUTH,CP_DUN_ENCRYPT,CP_DUN_ROUTE,CP_DUN_DIRECT};
-    const char *names[]={"Require encrypted password","Require data encryption","Use default gateway","Direct serial cable (no dial)"};
+    const char *names[]={_("Require encrypted password"),_("Require data encryption"),_("Use default gateway"),_("Direct serial cable (no dial)")};
     for(unsigned i=0;i<4;i++)add(a,DU_CHECKBOX,bits[i],24+(int)(i%2)*260,282+(int)(i/2)*24,254,22,names[i])->value=!!(entry->connection.flags&(1u<<i));
     if(vpn) {
         /* The tunnel has no serial line: port, speed and cable do not apply. */
@@ -84,8 +84,8 @@ static void dun_build(struct cp_app *a)
         for(unsigned i=0;i<3;i++)du_get(a->ui,serial[i])->disabled=1;
         du_get(a->ui,CP_DUN_DIRECT)->value=0;
     }
-    add(a,DU_BUTTON,CP_DUN_STORE,24,338,118,24,"Save");add(a,DU_BUTTON,CP_DUN_DELETE,150,338,118,24,"Remove");
-    add(a,DU_BUTTON,CP_DUN_DIAL,276,338,122,24,"Connect");add(a,DU_BUTTON,CP_DUN_HANGUP,406,338,126,24,"Disconnect");
+    add(a,DU_BUTTON,CP_DUN_STORE,24,338,118,24,_("Save"));add(a,DU_BUTTON,CP_DUN_DELETE,150,338,118,24,_("Remove"));
+    add(a,DU_BUTTON,CP_DUN_DIAL,276,338,122,24,_("Connect"));add(a,DU_BUTTON,CP_DUN_HANGUP,406,338,126,24,_("Disconnect"));
     dun_note(a);
     if(a->dun_busy)for(unsigned i=0;i<a->ui->count;i++)if(a->ui->widgets[i].id>=CP_DUN_BACK && a->ui->widgets[i].id<=CP_DUN_VPN)a->ui->widgets[i].disabled=1;
 }

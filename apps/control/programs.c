@@ -13,6 +13,7 @@
 #ifdef __i386__
 #include <ciuki/fileinfo.h>
 #endif
+#include "l10n.h"
 /* The native FAT namespace has no symbolic links or lstat ABI. Host fixtures
  * use lstat so a symlink can never widen a removal beyond its fixture tree. */
 #ifdef __i386__
@@ -79,7 +80,7 @@ static int system_path(const char *location)
 {
     if(!strncasecmp(location,"/mnt/",5) && location[5] && location[6]=='/')location+=6;
     static const char *const names[]={"desktop","shell-launch","demo","gfxdemo","dosbox","files","tasks","ciuknote","ciukide","control","terminal","regedit","hwreport","resmeter","schedtask","sysinfo","sysmon","logview","calc","charmap","clock","help","mixer","music","paint","viewer","wordpad","lua","quickview",
-        "printspool","sectest","tcc","hello","libc_smoke","setup","Installers"};
+        "printspool","sectest","tcc","hello","libc_smoke","setup","Installers"}; /* l10n-ignore: program ids and product name */
     if(cp_program_contains("/System",location) || cp_program_contains("/Windows",location))return 1;
     for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++)if(system_name(location,names[i]))return 1;
     for(unsigned i=0;i<DESK_CATALOG_COUNT;i++)if(system_name(location,desk_catalog[i].name))return 1;
@@ -542,12 +543,12 @@ int cp_program_list(struct cp_program_store *s,struct desk_uninstall_entry *out,
                 struct desk_uninstall_entry candidate={.kind=DESK_PROGRAM_DOSC};
                 struct desk_uninstall_entry *r=&candidate;
                 r->disk_bytes=(uint64_t)strtoul(tab+1,NULL,10)*1024u;
-                snprintf(r->name,sizeof(r->name),"%s (MS-DOS program)",!strncmp(name,"OWN:",4) ? name+4 : name);
+                snprintf(r->name,sizeof(r->name),_("%s (MS-DOS program)"),!strncmp(name,"OWN:",4) ? name+4 : name);
                 snprintf(r->key,sizeof(r->key),"DOSC/%s",name);
                 if(root){unsigned size=(unsigned)(end-root-1);if(!size || size+5>=sizeof(r->location)){free(text);return -EIO;}
                     memcpy(r->location,DOSC_PREFIX,5);memcpy(r->location+5,root+1,size);r->location[5+size]=0;
                 }else snprintf(r->location,sizeof(r->location),DOSC_PREFIX "C:\\GAME\\%s",name);
-                snprintf(r->publisher,sizeof(r->publisher),"DOS Box %.112s",r->location+5);
+                snprintf(r->publisher,sizeof(r->publisher),"DOS Box %.112s",r->location+5); /* l10n-ignore: program ids and product name */
                 offer(s,out,cap,&n,r);line=end+1;
             }
             if(more && (!*last || strcmp(after,last)>=0 || ++pages>16384)){free(text);return -EIO;}
@@ -572,12 +573,12 @@ int cp_program_list(struct cp_program_store *s,struct desk_uninstall_entry *out,
         if(closedir(d) && !e)e=-errno;if(e)return e;
     }
     static const struct {const char *name,*location;} protected[]={
-        {"CiukiDOS kernel","/System/DOS/UNIFIED.IMG"},{"Windows service","/System/Win32/w32srv"},{"System fonts","/System/fonts"}};
+        {N_("CiukiDOS kernel"),"/System/DOS/UNIFIED.IMG"},{N_("Windows service"),"/System/Win32/w32srv"},{N_("System fonts"),"/System/fonts"}};
     for(unsigned i=0;i<sizeof(protected)/sizeof(*protected);i++){
         struct desk_uninstall_entry candidate;
         struct desk_uninstall_entry *r=&candidate;
         *r=(struct desk_uninstall_entry){.kind=DESK_PROGRAM_NATIVE,.no_remove=1,.system_component=1};
-        snprintf(r->name,sizeof(r->name),"%s",protected[i].name);snprintf(r->location,sizeof(r->location),"%s",protected[i].location);
+        snprintf(r->name,sizeof(r->name),"%s",_(protected[i].name));snprintf(r->location,sizeof(r->location),"%s",protected[i].location);
         char full[1024];unsigned budget=WALK_ENTRIES;
         int e=path(s,r->location,full,sizeof(full));if(e)return e;
         e=walk(full,WALK_DEPTH,&budget,0,&r->disk_bytes);if(e && e!=-ENOENT)return e;

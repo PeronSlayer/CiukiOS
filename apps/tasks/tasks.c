@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "l10n.h"
 enum { T_REFRESH = 1, T_SAMPLE };
 #define QUERY_RETRY_NS 2000000000ull
 struct tasks_app {
@@ -27,8 +28,8 @@ static void message_box(struct tasks_app *a, const char *title, const char *text
 static void error_box(struct tasks_app *a, const char *what, int error)
 {
     char text[256];
-    snprintf(text, sizeof(text), "%s\n%s (error %d)", what, error == EPERM ? "Access is denied." : strerror(error), error);
-    message_box(a, "Task Manager", text, DU_DLG_ICON_ERROR);
+    snprintf(text, sizeof(text), _("%s\n%s (error %d)"), what, error == EPERM ? _("Access is denied.") : strerror(error), error);
+    message_box(a, _("Task Manager"), text, DU_DLG_ICON_ERROR);
 }
 static int request(struct tasks_app *a, unsigned opcode, uint32_t first, uint32_t second, const char *name)
 {
@@ -67,7 +68,7 @@ static void refresh(struct tasks_app *a)
 {
     int n = ciuki_proc_list(a->buffer, sizeof(a->buffer));
     if (n < 0 || tm_update(&a->model, a->buffer, sizeof(a->buffer), n)) {
-        char text[64]; snprintf(text, sizeof(text), "Process list unavailable (error %d)", n < 0 ? errno : EIO);
+        char text[64]; snprintf(text, sizeof(text), _("Process list unavailable (error %d)"), n < 0 ? errno : EIO);
         status_text(a, text);
     } else tv_update(&a->view, &a->model);
     query_windows(a, du_now());
@@ -104,9 +105,9 @@ static void end_task(struct tasks_app *a)
 static void end_process(struct tasks_app *a, uint32_t pid)
 {
     switch (tm_route(&a->model, pid, a->window.server_pid)) {
-    case TM_REFUSE_SYSTEM: message_box(a, "Unable to Terminate Process", "System processes cannot be ended.", DU_DLG_ICON_WARNING); return;
-    case TM_REFUSE_DESKTOP: message_box(a, "Unable to Terminate Process", "The desktop cannot be ended from Task Manager.", DU_DLG_ICON_WARNING); return;
-    case TM_REFUSE_GONE: message_box(a, "Unable to Terminate Process", "The process has already exited.", DU_DLG_ICON_INFO); return;
+    case TM_REFUSE_SYSTEM: message_box(a, _("Unable to Terminate Process"), _("System processes cannot be ended."), DU_DLG_ICON_WARNING); return;
+    case TM_REFUSE_DESKTOP: message_box(a, _("Unable to Terminate Process"), _("The desktop cannot be ended from Task Manager."), DU_DLG_ICON_WARNING); return;
+    case TM_REFUSE_GONE: message_box(a, _("Unable to Terminate Process"), _("The process has already exited."), DU_DLG_ICON_INFO); return;
     case TM_VIA_DESKTOP: {
         /* The desktop's group ends only through the desktop's close path. */
         int serial = request(a, DESK_END_TASK, 0, pid, NULL);
@@ -114,7 +115,7 @@ static void end_process(struct tasks_app *a, uint32_t pid)
         return;
     }
     case TM_VIA_KERNEL:
-        if (ciuki_proc_terminate((ciuki_pid_t)pid, SIGKILL, a->authority)) error_box(a, "Unable to terminate the process.", errno);
+        if (ciuki_proc_terminate((ciuki_pid_t)pid, SIGKILL, a->authority)) error_box(a, _("Unable to terminate the process."), errno);
         refresh(a);
         return;
     }
@@ -123,9 +124,9 @@ static void confirm_end_process(struct tasks_app *a)
 {
     if (!a->view.selected_pid) return;
     a->pending_pid = a->view.selected_pid;
-    static const char *const buttons[] = { "&Yes", "&No" };
-    du_message(&a->ui, D_CONFIRM, "Task Manager Warning",
-               "Terminating a process can cause loss of unsaved data.\nDo you want to end this process?",
+    const char *const buttons[] = { C_("dialog:tasks end", "&Yes"), C_("dialog:tasks end", "&No") };
+    du_message(&a->ui, D_CONFIRM, _("Task Manager Warning"),
+               _("Terminating a process can cause loss of unsaved data.\nDo you want to end this process?"),
                DU_DLG_ICON_WARNING, buttons, 2, 1, 1);
 }
 /* G3: Windows 98's Close Program has Shut Down: the desktop's Shut Down
@@ -148,7 +149,7 @@ static void launch(struct tasks_app *a, const char *text)
     int valid = program[0] != 0;
     for (const char *c = program; *c; c++) valid &= *c > 32 && *c < 127;
     if (!valid) {
-        if (program[0]) message_box(a, "Create New Task", "Program names are visible ASCII without spaces.", DU_DLG_ICON_WARNING);
+        if (program[0]) message_box(a, _("Create New Task"), _("Program names are visible ASCII without spaces."), DU_DLG_ICON_WARNING);
         return;
     }
     int serial = request(a, DESK_LAUNCH, 0, 0, program);
@@ -171,17 +172,17 @@ static void on_message(struct du_window *w, const struct desk_packet *p, void *c
     } else if (p->opcode == DESK_TASK_RESULT) {
         if (p->request == DESK_WINDOWS_QUERY && p->serial == a->query_serial) {
             a->query_serial = 0;
-            if (p->result == -EPERM) status_text(a, "Window list unavailable");
+            if (p->result == -EPERM) status_text(a, _("Window list unavailable"));
         } else if (p->request == DESK_LAUNCH && p->serial == a->launch_serial) {
             a->launch_serial = 0;
             if (p->result > 0) a->launched_pid = (uint32_t)p->result;
-            else error_box(a, "The program could not be started.", -p->result);
+            else error_box(a, _("The program could not be started."), -p->result);
             query_windows(a, 0);
         } else if (p->request == DESK_END_TASK && p->serial == a->end_serial) {
             a->end_serial = 0;
-            if (p->result) error_box(a, "The task could not be ended.", -p->result);
+            if (p->result) error_box(a, _("The task could not be ended."), -p->result);
             else if (a->test && a->end_target) a->ended_pid = a->end_target;
-        } else if (p->request == DESK_SWITCH_TO && p->result) error_box(a, "The window could not be shown.", -p->result);
+        } else if (p->request == DESK_SWITCH_TO && p->result) error_box(a, _("The window could not be shown."), -p->result);
     }
 }
 static void event(struct du_ui *u, const struct du_event *e, void *ctx)
@@ -216,7 +217,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *ctx)
     case A_SWITCH: if (tv_window(v, m)) request(a, DESK_SWITCH_TO, tv_window(v, m)->id, 0, NULL); break;
     case A_END_TASK: end_task(a); break;
     case A_NEW: case M_NEW:
-        du_input_box(u, D_NEW, "Create New Task", "Type the name of a program in /Programs, and CiukiOS\nwill open it for you.", "");
+        du_input_box(u, D_NEW, _("Create New Task"), _("Type the name of a program in /Programs, and CiukiOS\nwill open it for you."), "");
         break;
     case A_END_PROCESS: confirm_end_process(a); break;
     case M_REFRESH: refresh(a); break;
@@ -224,7 +225,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *ctx)
     case M_EXIT: du_window_close(&a->window); break;
     case M_SHUTDOWN: shut_down(a); break;
     case M_ABOUT:
-        message_box(a, "About Task Manager", "CiukiOS Task Manager - Classic computing, one woof at a time.\nProcesses: kernel call 70. End Process: the\ndesktop or the delegated authority (call 71).\nlibdeskui and Task Manager code: MIT.", DU_DLG_ICON_INFO);
+        message_box(a, _("About Task Manager"), _("CiukiOS Task Manager - Classic computing, one woof at a time.\nProcesses: kernel call 70. End Process: the\ndesktop or the delegated authority (call 71).\nlibdeskui and Task Manager code: MIT."), DU_DLG_ICON_INFO);
         break;
     default: break;
     }
@@ -244,7 +245,7 @@ int main(int argc, char **argv)
     if (!a) return 1;
     a->authority = authority; a->test = test;
     tm_init(&a->model);
-    if (du_window_open_resizable(&a->window, &a->ui, channel, TV_WIDTH, TV_HEIGHT, "Task Manager", TV_WIDTH, TV_HEIGHT)) {
+    if (du_window_open_resizable(&a->window, &a->ui, channel, TV_WIDTH, TV_HEIGHT, _("Task Manager"), TV_WIDTH, TV_HEIGHT)) {
         fprintf(stderr, "tasks: desktop connection failed: %s\n", strerror(errno)); free(a); return 1;
     }
     du_window_set_flags(&a->window, DU_WINDOW_TOPMOST_MENU);

@@ -47,15 +47,15 @@ static void nf_sync(struct cp_app *a)
 }
 static void nf_build(struct cp_app *a)
 {
-    add(a, DU_LABEL, C_NF_LABEL, 24, 44, CP_WIDTH - 48, 18, "Notifications appear below the top bar and stay in the notification history.");
-    add(a, DU_CHECKBOX, C_NF_SHOW, 24, 70, CP_WIDTH - 48, 24, "Show notifications");
-    add(a, DU_CHECKBOX, C_NF_SOUNDS, 24, 102, CP_WIDTH - 48, 24, "Play a sound for warnings and errors");
-    add(a, DU_CHECKBOX, C_NF_DND, 24, 134, CP_WIDTH - 48, 24, "Do not disturb while a program runs full screen");
-    add(a, DU_LABEL, C_NF_LIST_LABEL, 24, 172, CP_WIDTH - 48, 18, "Applications whose notifications are not shown:");
+    add(a, DU_LABEL, C_NF_LABEL, 24, 44, CP_WIDTH - 48, 18, _("Notifications appear below the top bar and stay in the notification history."));
+    add(a, DU_CHECKBOX, C_NF_SHOW, 24, 70, CP_WIDTH - 48, 24, _("Show notifications"));
+    add(a, DU_CHECKBOX, C_NF_SOUNDS, 24, 102, CP_WIDTH - 48, 24, _("Play a sound for warnings and errors"));
+    add(a, DU_CHECKBOX, C_NF_DND, 24, 134, CP_WIDTH - 48, 24, _("Do not disturb while a program runs full screen"));
+    add(a, DU_LABEL, C_NF_LIST_LABEL, 24, 172, CP_WIDTH - 48, 18, _("Applications whose notifications are not shown:"));
     struct du_widget *w = add(a, DU_LISTVIEW, C_NF_LIST, 24, 194, CP_WIDTH - 48, 110, "");
-    list_style(w, "Application");
-    add(a, DU_BUTTON, C_NF_UNMUTE, 24, 312, 140, 24, "Show again");
-    add(a, DU_LABEL, C_NF_HINT, 24, 346, CP_WIDTH - 48, 18, "Right-click a notification to hide those of its application.");
+    list_style(w, _("Application"));
+    add(a, DU_BUTTON, C_NF_UNMUTE, 24, 312, 140, 24, _("Show again"));
+    add(a, DU_LABEL, C_NF_HINT, 24, 346, CP_WIDTH - 48, 18, _("Right-click a notification to hide those of its application."));
     nf_sync(a);
 }
 static int nf_event(struct cp_app *a, const struct du_event *e)

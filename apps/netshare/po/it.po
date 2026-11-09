@@ -1,0 +1,282 @@
+# CiukiOS netshare: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS netshare\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/netshare/main.c
+msgid "Network Neighborhood and Sharing"
+msgstr "Risorse di rete e condivisione"
+
+#: apps/netshare/ui.c
+msgid "The sharing worker could not start."
+msgstr "Impossibile avviare il processo di condivisione."
+
+#: apps/netshare/ui.c
+msgid "Saving sharing settings..."
+msgstr "Salvataggio delle impostazioni di condivisione in corso..."
+
+#: apps/netshare/ui.c
+msgid "Reading network resources..."
+msgstr "Lettura delle risorse di rete in corso..."
+
+#: apps/netshare/ui.c
+msgid "Share name:"
+msgstr "Nome condivisione:"
+
+#: apps/netshare/ui.c
+msgid "Comment:"
+msgstr "Commento:"
+
+#: apps/netshare/ui.c
+msgid "Folder:"
+msgstr "Cartella:"
+
+#: apps/netshare/ui.c
+msgid "Resource type:"
+msgstr "Tipo di risorsa:"
+
+#: apps/netshare/ui.c
+msgid "Disk folder"
+msgstr "Cartella del disco"
+
+#: apps/netshare/ui.c
+msgid "Printer"
+msgstr "Stampante"
+
+#: apps/netshare/ui.c
+#, c-format
+msgid "Printer %u (not installed)"
+msgstr "Stampante %u (non installata)"
+
+#: apps/netshare/ui.c
+msgid "Access type:"
+msgstr "Tipo di accesso:"
+
+#: apps/netshare/ui.c
+msgid "Read-only"
+msgstr "Sola lettura"
+
+#: apps/netshare/ui.c
+msgid "Full access"
+msgstr "Accesso completo"
+
+#: apps/netshare/ui.c
+msgid "Depends on password"
+msgstr "Dipende dalla password"
+
+#: apps/netshare/ui.c
+msgid "Read-only password:"
+msgstr "Password per sola lettura:"
+
+#: apps/netshare/ui.c
+msgid "Full-access password:"
+msgstr "Password per accesso completo:"
+
+#: apps/netshare/ui.c
+msgid "Up to 14 characters. Leave blank to keep a saved password."
+msgstr "Fino a 14 caratteri. Lasciare vuoto per mantenere la password salvata."
+
+#: apps/netshare/ui.c
+msgid "A share name ending in $ is hidden when browsing."
+msgstr "Una condivisione il cui nome termina con $ è nascosta durante l'esplorazione."
+
+#: apps/netshare/ui.c
+msgid "Remove saved passwords"
+msgstr "Rimuovi le password salvate"
+
+#: apps/netshare/ui.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/netshare/ui.c
+msgid "&Apply Sharing"
+msgstr "&Applica condivisione"
+
+#: apps/netshare/ui.c
+msgid "This share has saved passwords."
+msgstr "Per questa condivisione sono salvate delle password."
+
+#: apps/netshare/ui.c
+msgid "This share has no saved password."
+msgstr "Per questa condivisione non è salvata alcuna password."
+
+#: apps/netshare/ui.c
+msgid "Identification and Services"
+msgstr "Identificazione e servizi"
+
+#: apps/netshare/ui.c
+msgid "Sharing"
+msgstr "Condivisione"
+
+#: apps/netshare/ui.c
+msgid "Network Neighborhood"
+msgstr "Risorse di rete"
+
+#: apps/netshare/ui.c
+msgid "Computer name:"
+msgstr "Nome computer:"
+
+#: apps/netshare/ui.c
+msgid "Workgroup:"
+msgstr "Gruppo di lavoro:"
+
+#: apps/netshare/ui.c
+msgid "Computer description:"
+msgstr "Descrizione computer:"
+
+#: apps/netshare/ui.c
+msgid "I want to be able to give others access to my files."
+msgstr "Consenti ad altri utenti di accedere ai miei file."
+
+#: apps/netshare/ui.c
+msgid "I want to be able to allow others to print to my printers."
+msgstr "Consenti ad altri utenti di stampare sulle mie stampanti."
+
+#: apps/netshare/ui.c
+msgid "Announce this computer in the workgroup."
+msgstr "Annuncia il computer nel gruppo di lavoro."
+
+#: apps/netshare/ui.c
+msgid "Choose the folders and printers to share on the Sharing tab."
+msgstr "Scegliere le cartelle e le stampanti da condividere nella scheda Condivisione."
+
+#: apps/netshare/ui.c
+msgid "Sharing uses the passwords and access type of each resource."
+msgstr "La condivisione usa le password e il tipo di accesso di ciascuna risorsa."
+
+#: apps/netshare/ui.c
+msgid "Primary WINS server:"
+msgstr "Server WINS primario:"
+
+#: apps/netshare/ui.c
+msgid "Secondary WINS server:"
+msgstr "Server WINS secondario:"
+
+#: apps/netshare/ui.c
+msgid "&Apply"
+msgstr "&Applica"
+
+#: apps/netshare/ui.c
+msgid "Full"
+msgstr "Completo"
+
+#: apps/netshare/ui.c
+msgid "Password"
+msgstr "Password"
+
+#: apps/netshare/ui.c
+msgid "Share"
+msgstr "Condivisione"
+
+#: apps/netshare/ui.c
+msgid "Resource"
+msgstr "Risorsa"
+
+#: apps/netshare/ui.c
+msgid "Access"
+msgstr "Accesso"
+
+#: apps/netshare/ui.c
+msgctxt "dialog:netshare sharing"
+msgid "&New Share..."
+msgstr "&Nuova condivisione..."
+
+#: apps/netshare/ui.c
+msgctxt "dialog:netshare sharing"
+msgid "&Properties..."
+msgstr "&Proprietà..."
+
+#: apps/netshare/ui.c
+msgctxt "dialog:netshare sharing"
+msgid "&Stop Sharing"
+msgstr "&Interrompi condivisione"
+
+#: apps/netshare/ui.c
+msgid "Network workgroup"
+msgstr "Gruppo di lavoro della rete"
+
+#: apps/netshare/ui.c
+msgid "Workgroup"
+msgstr "Gruppo di lavoro"
+
+#: apps/netshare/ui.c
+msgid "Computer"
+msgstr "Computer"
+
+#: apps/netshare/ui.c
+msgid "Description"
+msgstr "Descrizione"
+
+#: apps/netshare/ui.c
+msgid "No computers have announced themselves in this workgroup."
+msgstr "Nessun computer si è annunciato in questo gruppo di lavoro."
+
+#: apps/netshare/ui.c
+msgid "&Open Workgroup"
+msgstr "&Apri gruppo di lavoro"
+
+#: apps/netshare/ui.c
+msgid "&Open Computer"
+msgstr "&Apri computer"
+
+#: apps/netshare/ui.c
+msgid "&Refresh"
+msgstr "A&ggiorna"
+
+#: apps/netshare/ui.c
+msgid "&Back to Workgroup"
+msgstr "&Torna al gruppo di lavoro"
+
+#: apps/netshare/ui.c
+msgid "&Entire Network"
+msgstr "&Intera rete"
+
+#: apps/netshare/ui.c
+msgid "Open a workgroup to view its computers."
+msgstr "Aprire un gruppo di lavoro per visualizzarne i computer."
+
+#: apps/netshare/ui.c
+msgid "Computers appear after browsing and resource announcements."
+msgstr "I computer compaiono dopo l'esplorazione e gli annunci delle risorse."
+
+#: apps/netshare/ui.c
+msgid "Sharing settings are current."
+msgstr "Le impostazioni di condivisione sono aggiornate."
+
+#: apps/netshare/ui.c
+msgid "The network computer could not be opened."
+msgstr "Impossibile aprire il computer di rete."
+
+#: apps/netshare/ui.c
+msgid "All share slots are in use."
+msgstr "Tutte le condivisioni disponibili sono in uso."
+
+#: apps/netshare/ui.c
+msgid "Enter a unicast IPv4 WINS address or leave it blank."
+msgstr "Immettere un indirizzo WINS IPv4 unicast oppure lasciare vuoto."
+
+#: apps/netshare/ui.c
+msgid "The computer name or description is too long."
+msgstr "Il nome o la descrizione del computer è troppo lungo."
+
+#: apps/netshare/ui.c
+msgid "The share name, path or comment is too long."
+msgstr "Il nome, il percorso o il commento della condivisione è troppo lungo."
+
+#: apps/netshare/ui.c
+msgid "Install or choose a local printer before sharing it."
+msgstr "Installare o scegliere una stampante locale prima di condividerla."
+
+#: apps/netshare/ui.c
+msgid "Enter a unique share name, an absolute folder and passwords for password-dependent access."
+msgstr "Immettere un nome di condivisione univoco, una cartella assoluta e le password per l'accesso dipendente dalla password."
+
+#: apps/netshare/ui.c
+msgid "Enter computer and workgroup names of 1 to 15 characters without spaces or punctuation."
+msgstr "Immettere nomi di computer e gruppo di lavoro da 1 a 15 caratteri, senza spazi né punteggiatura."

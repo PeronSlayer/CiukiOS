@@ -1,0 +1,291 @@
+# CiukiOS libprint: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS libprint\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/libprint/dialog.c
+msgid "Printing"
+msgstr "Stampa"
+
+#: apps/libprint/dialog.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/libprint/dialog.c
+msgid "Letter (8.5 x 11 in)"
+msgstr "Letter (8,5 x 11 pollici)"
+
+#: apps/libprint/dialog.c
+msgid "Legal (8.5 x 14 in)"
+msgstr "Legal (8,5 x 14 pollici)"
+
+#: apps/libprint/dialog.c
+msgid "A4 (210 x 297 mm)"
+msgstr "A4 (210 x 297 mm)"
+
+#: apps/libprint/dialog.c
+msgid "Custom paper"
+msgstr "Formato personalizzato"
+
+#: apps/libprint/dialog.c
+msgid "Generic / Text Only"
+msgstr "Generica / Solo testo"
+
+#: apps/libprint/dialog.c
+msgid "General"
+msgstr "Generale"
+
+#: apps/libprint/dialog.c
+msgid "Details"
+msgstr "Dettagli"
+
+#: apps/libprint/dialog.c
+msgid "Paper"
+msgstr "Carta"
+
+#: apps/libprint/dialog.c
+msgid "Graphics"
+msgstr "Grafica"
+
+#: apps/libprint/dialog.c
+msgid "Offline"
+msgstr "Non in linea"
+
+#: apps/libprint/dialog.c
+msgid "Paused"
+msgstr "In pausa"
+
+#: apps/libprint/dialog.c
+msgid "Ready"
+msgstr "Pronta"
+
+#: apps/libprint/dialog.c
+msgid "Pictures require a PostScript or PCL printer."
+msgstr "Per le immagini è necessaria una stampante PostScript o PCL."
+
+#: apps/libprint/dialog.c
+msgid "PCL supports Letter, Legal or A4 paper."
+msgstr "PCL supporta i formati carta Letter, Legal e A4."
+
+#: apps/libprint/dialog.c
+msgid "Check the values and try again."
+msgstr "Controllare i valori e riprovare."
+
+#: apps/libprint/dialog.c
+msgid "Printer Properties"
+msgstr "Proprietà stampante"
+
+#: apps/libprint/dialog.c
+msgid "Page Setup"
+msgstr "Imposta pagina"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:page setup"
+msgid "&Name:"
+msgstr "&Nome:"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:page setup"
+msgid "&Port:"
+msgstr "&Porta:"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:page setup"
+msgid "&Driver:"
+msgstr "D&river:"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:page setup"
+msgid "Paper &size:"
+msgstr "Formato &carta:"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:page setup"
+msgid "&Portrait"
+msgstr "&Verticale"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:page setup"
+msgid "&Landscape"
+msgstr "Ori&zzontale"
+
+#: apps/libprint/dialog.c
+msgid "Orientation:"
+msgstr "Orientamento:"
+
+#: apps/libprint/dialog.c
+msgid "Width (pt):"
+msgstr "Largh. (pt):"
+
+#: apps/libprint/dialog.c
+msgid "Height (pt):"
+msgstr "Altezza (pt):"
+
+#: apps/libprint/dialog.c
+msgid "Margins (72 points = 1 inch)"
+msgstr "Margini (72 punti = 1 pollice)"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:page setup"
+msgid "&Left:"
+msgstr "&Sinistro:"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:page setup"
+msgid "&Top:"
+msgstr "S&uperiore:"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:page setup"
+msgid "&Right:"
+msgstr "&Destro:"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:page setup"
+msgid "&Bottom:"
+msgstr "&Inferiore:"
+
+#: apps/libprint/dialog.c
+msgid "Documents are kept on this computer until the printer is ready."
+msgstr "I documenti restano sul computer finché la stampante non è pronta."
+
+#: apps/libprint/dialog.c
+msgid "Text printer: characters only"
+msgstr "Stampante di testo: solo caratteri"
+
+#: apps/libprint/dialog.c
+msgid "PCL 5: monochrome output"
+msgstr "PCL 5: stampa in bianco e nero"
+
+#: apps/libprint/dialog.c
+msgid "PostScript: color output"
+msgstr "PostScript: stampa a colori"
+
+#: apps/libprint/dialog.c
+msgid "The printer is not available."
+msgstr "La stampante non è disponibile."
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:print"
+msgid "Print"
+msgstr "Stampa"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:print"
+msgid "&Print"
+msgstr "&Stampa"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:print"
+msgid "&Name:"
+msgstr "&Nome:"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:print"
+msgid "P&roperties..."
+msgstr "&Proprietà..."
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:print"
+msgid "Print range"
+msgstr "Intervallo pagine"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:print"
+msgid "&All"
+msgstr "&Tutte"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:print"
+msgid "Pa&ges"
+msgstr "Pa&gine"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:print"
+msgid "&From:"
+msgstr "&Da:"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:print"
+msgid "&To:"
+msgstr "&fino a:"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:print"
+msgid "Number of &copies:"
+msgstr "Numero di &copie:"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:print"
+msgid "Print to &file"
+msgstr "Stampa su fil&e"
+
+#: apps/libprint/dialog.c
+msgid "The document is too large to print."
+msgstr "Il documento è troppo grande per essere stampato."
+
+#: apps/libprint/dialog.c
+msgid "Not enough memory to print."
+msgstr "Memoria insufficiente per la stampa."
+
+#: apps/libprint/dialog.c
+msgid "Document"
+msgstr "Documento"
+
+#: apps/libprint/dialog.c
+msgid "The picture is too large to print."
+msgstr "L'immagine è troppo grande per essere stampata."
+
+#: apps/libprint/dialog.c
+msgid "Picture"
+msgstr "Immagine"
+
+#: apps/libprint/dialog.c
+msgid "The document could not be prepared for printing."
+msgstr "Impossibile preparare il documento per la stampa."
+
+#: apps/libprint/dialog.c
+#, c-format
+msgid "The document could not be queued: %s"
+msgstr "Impossibile accodare il documento: %s"
+
+#: apps/libprint/dialog.c
+#, c-format
+msgid "Document queued as job %d. Open Printers to view or cancel it."
+msgstr "Documento accodato come processo %d. Aprire Stampanti per visualizzarlo o annullarlo."
+
+#: apps/libprint/print.c
+msgctxt "print state"
+msgid "Queued"
+msgstr "In coda"
+
+#: apps/libprint/print.c
+msgctxt "print state"
+msgid "Paused"
+msgstr "In pausa"
+
+#: apps/libprint/print.c
+msgctxt "print state"
+msgid "Printing"
+msgstr "In stampa"
+
+#: apps/libprint/print.c
+msgctxt "print state"
+msgid "Offline"
+msgstr "Non in linea"
+
+#: apps/libprint/print.c
+msgctxt "print state"
+msgid "Error"
+msgstr "Errore"
+
+#: apps/libprint/print.c
+msgctxt "print state"
+msgid "Invalid"
+msgstr "Non valido"

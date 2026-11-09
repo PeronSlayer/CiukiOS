@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "l10n.h"
 
 static int same_name(const char *a, const char *b)
 {
@@ -196,20 +197,20 @@ void pf_summarize(struct pf_status *o, const struct pf_input *in)
     char size[32], used[32];
     memset(o, 0, sizeof(*o));
     kib(size, sizeof(size), in->memory_kib);
-    snprintf(o->memory, sizeof(o->memory), "%s of RAM", size);
-    snprintf(o->resources, sizeof(o->resources), "%u%% free", in->system_free_pct);
-    snprintf(o->file_system, sizeof(o->file_system), "32-bit");
+    snprintf(o->memory, sizeof(o->memory), _("%s of RAM"), size);
+    snprintf(o->resources, sizeof(o->resources), _("%u%% free"), in->system_free_pct);
+    snprintf(o->file_system, sizeof(o->file_system), "%s", _("32-bit"));
     if (in->pagefile_present) {
         kib(size, sizeof(size), in->pagefile_kib); kib(used, sizeof(used), in->pagefile_used_kib);
-        snprintf(o->virtual_memory, sizeof(o->virtual_memory), "32-bit, swap file %s (%s in use)", size, used);
-    } else snprintf(o->virtual_memory, sizeof(o->virtual_memory), "Swap file not in use");
-    if (in->accel_active) snprintf(o->graphics, sizeof(o->graphics), "Hardware acceleration: %s", in->accel_name[0] ? in->accel_name : "active");
-    else snprintf(o->graphics, sizeof(o->graphics), "Hardware acceleration: software drawing");
-    if (in->compressed_drives) snprintf(o->disk_compression, sizeof(o->disk_compression), "%u compressed drive(s)", in->compressed_drives);
-    else snprintf(o->disk_compression, sizeof(o->disk_compression), "Not installed");
-    if (in->pccard_sockets) snprintf(o->pc_cards, sizeof(o->pc_cards), "%u PC Card socket(s)", in->pccard_sockets);
-    else snprintf(o->pc_cards, sizeof(o->pc_cards), "No PC Card sockets are installed.");
-    if (in->system_free_pct < RM_CRITICAL_PCT) { o->degraded = 1; snprintf(o->verdict, sizeof(o->verdict), "System resources are low, which reduces performance."); }
-    else if (!in->pagefile_present && in->memory_kib < 128 * 1024) { o->degraded = 1; snprintf(o->verdict, sizeof(o->verdict), "Virtual memory is turned off, which reduces performance."); }
-    else snprintf(o->verdict, sizeof(o->verdict), "Your system is configured for optimal performance.");
+        snprintf(o->virtual_memory, sizeof(o->virtual_memory), _("32-bit, swap file %s (%s in use)"), size, used);
+    } else snprintf(o->virtual_memory, sizeof(o->virtual_memory), _("Swap file not in use"));
+    if (in->accel_active) snprintf(o->graphics, sizeof(o->graphics), _("Hardware acceleration: %s"), in->accel_name[0] ? in->accel_name : "active");
+    else snprintf(o->graphics, sizeof(o->graphics), _("Hardware acceleration: software drawing"));
+    if (in->compressed_drives) snprintf(o->disk_compression, sizeof(o->disk_compression), P_("%u compressed drive(s)", "%u compressed drive(s)", in->compressed_drives), in->compressed_drives);
+    else snprintf(o->disk_compression, sizeof(o->disk_compression), _("Not installed"));
+    if (in->pccard_sockets) snprintf(o->pc_cards, sizeof(o->pc_cards), P_("%u PC Card socket(s)", "%u PC Card socket(s)", in->pccard_sockets), in->pccard_sockets);
+    else snprintf(o->pc_cards, sizeof(o->pc_cards), _("No PC Card sockets are installed."));
+    if (in->system_free_pct < RM_CRITICAL_PCT) { o->degraded = 1; snprintf(o->verdict, sizeof(o->verdict), _("System resources are low, which reduces performance.")); }
+    else if (!in->pagefile_present && in->memory_kib < 128 * 1024) { o->degraded = 1; snprintf(o->verdict, sizeof(o->verdict), _("Virtual memory is turned off, which reduces performance.")); }
+    else snprintf(o->verdict, sizeof(o->verdict), _("Your system is configured for optimal performance."));
 }

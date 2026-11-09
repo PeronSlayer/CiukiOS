@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "l10n.h"
 void tm_init(struct tm_model *m)
 {
     memset(m, 0, sizeof(*m));
@@ -38,8 +39,8 @@ static int system_valid(const struct ciuki_proc_system *s)
 }
 static void cells(struct tm_process *p)
 {
-    const char *suffix = p->state == CIUKI_PROC_ZOMBIE ? " (exited)" : p->state == CIUKI_PROC_STOPPING ? " (ending)" : "";
-    snprintf(p->cells[TM_NAME], sizeof(p->cells[TM_NAME]), "%s%s", p->name[0] ? p->name : "(kernel owner)", suffix);
+    const char *suffix = p->state == CIUKI_PROC_ZOMBIE ? _(" (exited)") : p->state == CIUKI_PROC_STOPPING ? _(" (ending)") : "";
+    snprintf(p->cells[TM_NAME], sizeof(p->cells[TM_NAME]), "%s%s", p->name[0] ? p->name : _("(kernel owner)"), suffix);
     snprintf(p->cells[TM_PID], sizeof(p->cells[TM_PID]), "%u", p->pid);
     if (p->pid) snprintf(p->cells[TM_PPID], sizeof(p->cells[TM_PPID]), "%u", p->ppid);
     else p->cells[TM_PPID][0] = 0;
@@ -78,7 +79,7 @@ int tm_update(struct tm_model *m, const void *buffer, size_t bytes, int records)
     m->threads = 0;
     struct tm_process *idle_row = &m->processes[m->count++];
     memset(idle_row, 0, sizeof(*idle_row));
-    strcpy(idle_row->name, "System Idle Process");
+    snprintf(idle_row->name, sizeof(idle_row->name), "%s", _("System Idle Process"));
     idle_row->state = CIUKI_PROC_LIVE;
     idle_row->threads = 1;
     idle_row->cpu = percent(idle, total);

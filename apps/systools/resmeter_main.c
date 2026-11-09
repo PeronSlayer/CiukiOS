@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include "l10n.h"
 
 struct app {
     struct du_window window; struct du_ui ui; struct resmeter_app view;
@@ -44,7 +45,7 @@ int main(int argc, char **argv)
     if (acc_args(argc, argv, "resmeter", &channel, &test, &path) || path || test) return 2;
     struct app *a = calloc(1, sizeof(*a));
     if (!a) return 1;
-    if (du_window_open(&a->window, &a->ui, channel, RMV_WIDTH, RMV_HEIGHT, "Resource Meter")) { free(a); return 1; }
+    if (du_window_open(&a->window, &a->ui, channel, RMV_WIDTH, RMV_HEIGHT, _("Resource Meter"))) { free(a); return 1; }
     a->window.user = a; a->window.message = on_message;
     struct resmeter_host host = { a, refresh, quit };
     if (rmv_init(&a->view, &a->ui, &host)) { du_window_destroy(&a->window); free(a); return 1; }

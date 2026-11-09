@@ -6,12 +6,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-static const char *const root_names[] = {"System", "Desktop", "Programs", "Users", "Hardware"};
-static const char *const type_names[] = {"", "String", "Integer", "Boolean", "Binary"};
+#include "l10n.h"
+static const char *const root_names[] = {"System", "Desktop", "Programs", "Users", "Hardware"}; /* l10n-ignore: registry root names (like HKEY_*), never translated */
+static const char *const type_names[] = {"", N_("String"), N_("Integer"), N_("Boolean"), N_("Binary")};
 static void error(struct re_app *a, const char *what, int e)
 {
     char text[512]; snprintf(text, sizeof(text), "%s: %s", what, strerror(e));
-    du_message(a->ui, RE_ERROR, "Registry Editor", text, DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
+    du_message(a->ui, RE_ERROR, _("Registry Editor"), text, DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
 }
 static void free_values(struct re_app *a)
 {
@@ -67,8 +68,8 @@ static int show_values(struct re_app *a)
     if (a->selected >= a->count) return -1;
     struct re_node *node = &a->nodes[a->selected]; struct reg_root *r = a->roots[node->root];
     du_set_text(du_get(a->ui, RE_PATH), node->path);
-    du_set_text(du_get(a->ui, RE_STATUS), node->root == 4 ? "Hardware is read-only" : "Ready");
-    if (!r) { error(a, "Cannot open root", a->errors[node->root]); menu_state(a); return 0; }
+    du_set_text(du_get(a->ui, RE_STATUS), node->root == 4 ? _("Hardware is read-only") : _("Ready"));
+    if (!r) { error(a, _("Cannot open root"), a->errors[node->root]); menu_state(a); return 0; }
     for (unsigned i = 0;; i++) {
         struct reg_value_info info;
         if (reg_enum_values(r, node->path, i, &info)) { if (errno == ENOENT) break; return -1; }
@@ -80,8 +81,8 @@ static int show_values(struct re_app *a)
     }
     a->value_rows = calloc(a->value_count ? a->value_count : 1, sizeof(*a->value_rows)); if (!a->value_rows) return -1;
     for (unsigned i = 0; i < a->value_count; i++) {
-        a->value_rows[i].text[0] = *a->values[i].info.name ? a->values[i].info.name : "(Default)";
-        a->value_rows[i].text[1] = type_names[a->values[i].info.type]; a->value_rows[i].text[2] = a->values[i].text;
+        a->value_rows[i].text[0] = *a->values[i].info.name ? a->values[i].info.name : _("(Default)");
+        a->value_rows[i].text[1] = _(type_names[a->values[i].info.type]); a->value_rows[i].text[2] = a->values[i].text;
     }
     list->items = a->value_rows; list->count = a->value_count; menu_state(a); return 0;
 }
@@ -182,57 +183,58 @@ int re_find(struct re_app *a, const char *text, int next)
 }
 static void confirm(struct re_app *a, const char *action)
 {
-    static const char *const buttons[] = {"Apply", "Cancel"}; char text[DU_DIALOG_TEXT];
-    snprintf(text, sizeof(text), "%s\nKey: %.300s\nName: %.256s\nData/file: %.340s", action,
+    const char *const buttons[] = {C_("dialog:regedit confirm", "Apply"), C_("dialog:regedit confirm", "Cancel")}; char text[DU_DIALOG_TEXT];
+    snprintf(text, sizeof(text), _("%s\nKey: %.300s\nName: %.256s\nData/file: %.340s"), action,
              a->operation == RE_NEW_KEY ? a->pending_text : a->pending_key,
-             a->operation == RE_DELETE && !a->deleting_value ? "(entire branch)" : a->pending_name,
+             a->operation == RE_DELETE && !a->deleting_value ? _("(entire branch)") : a->pending_name,
              a->pending_text && a->operation != RE_NEW_KEY ? a->pending_text : "");
-    du_message(a->ui, RE_CONFIRM, "Confirm registry change", text, DU_DLG_ICON_WARNING, buttons, 2, 1, 1);
+    du_message(a->ui, RE_CONFIRM, _("Confirm registry change"), text, DU_DLG_ICON_WARNING, buttons, 2, 1, 1);
 }
 static int begin(struct re_app *a, int operation)
 {
     clear_pending(a);
     if (a->selected >= a->count) return -1;
     struct re_node *n = &a->nodes[a->selected]; a->pending_root = n->root;
-    if ((operation != RE_EXPORT) && (!a->roots[n->root] || n->root == 4)) { error(a, "Read-only root", EROFS); return -1; }
+    if ((operation != RE_EXPORT) && (!a->roots[n->root] || n->root == 4)) { error(a, _("Read-only root"), EROFS); return -1; }
     a->pending_key = strdup(n->path); if (!a->pending_key) return -1;
     a->operation = operation; a->deleting_value = 0; return 0;
 }
 static void value_input(struct re_app *a, const char *initial)
 {
-    du_input_box(a->ui, RE_DATA, "Registry value", "Data: quoted string, integer, true/false, or hex: bytes", initial);
+    du_input_box(a->ui, RE_DATA, _("Registry value"), _("Data: quoted string, integer, true/false, or hex: bytes"), initial);
 }
 static void command(struct re_app *a, int id)
 {
-    if (id == RE_REFRESH) { if (re_refresh(a)) error(a, "Refresh failed", errno); return; }
-    if (id == RE_FIND) { du_input_box(a->ui, RE_SEARCH, "Find", "Search keys, value names and data:", a->search); return; }
-    if (id == RE_NEXT) { if (re_find(a, a->search, 1)) error(a, "Search", errno); return; }
+    if (id == RE_REFRESH) { if (re_refresh(a)) error(a, _("Refresh failed"), errno); return; }
+    if (id == RE_FIND) { du_input_box(a->ui, RE_SEARCH, _("Find"), _("Search keys, value names and data:"), a->search); return; }
+    if (id == RE_NEXT) { if (re_find(a, a->search, 1)) error(a, _("Search"), errno); return; }
     if (id == RE_ABOUT) {
-        du_message(a->ui, RE_ABOUT, "About Registry Editor", "CiukiOS Registry Editor\nClassic computing, one woof at a time.\nReadable text registry. Code: MIT.", DU_DLG_ICON_INFO, NULL, 0, 0, 0); return;
+        du_message(a->ui, RE_ABOUT, _("About Registry Editor"), _("CiukiOS Registry Editor\nClassic computing, one woof at a time.\nReadable text registry. Code: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0); return;
     }
     if (begin(a, id)) return;
-    if (id == RE_NEW_KEY) du_input_box(a->ui, RE_NAME, "New key", "Key name:", "");
+    if (id == RE_NEW_KEY) du_input_box(a->ui, RE_NAME, _("New key"), _("Key name:"), "");
     else if (id >= RE_NEW_STRING && id <= RE_NEW_BINARY) {
         a->value_type = id - RE_NEW_STRING + REG_STRING;
-        du_input_box(a->ui, RE_NAME, "New value", "Value name (empty for default):", "");
+        du_input_box(a->ui, RE_NAME, _("New value"), _("Value name (empty for default):"), "");
     } else if (id == RE_EDIT) {
         if (a->value_selected >= a->value_count) { clear_pending(a); return; }
         struct re_value *v = &a->values[a->value_selected];
-        if (strlen(v->text) >= DU_TEXT_MAX) { error(a, "Value exceeds the edit field; use export/import", E2BIG); clear_pending(a); return; }
+        if (strlen(v->text) >= DU_TEXT_MAX) { error(a, _("Value exceeds the edit field; use export/import"), E2BIG); clear_pending(a); return; }
         strcpy(a->pending_name, v->info.name); value_input(a, v->text);
     } else if (id == RE_DELETE) {
         a->deleting_value = du_focused(a->ui) == RE_VALUES;
         if (a->deleting_value) {
             if (a->value_selected >= a->value_count) { clear_pending(a); return; }
             strcpy(a->pending_name, a->values[a->value_selected].info.name);
-        } else if (!a->nodes[a->selected].depth) { error(a, "Cannot delete a root", EACCES); clear_pending(a); return; }
-        confirm(a, a->deleting_value ? "Delete this value?" : "Delete this key and all its subkeys and values?");
+        } else if (!a->nodes[a->selected].depth) { error(a, _("Cannot delete a root"), EACCES); clear_pending(a); return; }
+        confirm(a, a->deleting_value ? _("Delete this value?") : _("Delete this key and all its subkeys and values?"));
     } else if (id == RE_IMPORT || id == RE_EXPORT) {
-        static const struct du_file_filter types[] = {{"Registration Files (*.reg)", "*.reg"}, {"All Files (*.*)", "*.*"}};
+        static struct du_file_filter types[2];   /* the dialog keeps the pointer */
+        types[0] = (struct du_file_filter){_("Registration Files (*.reg)"), "*.reg"}; types[1] = (struct du_file_filter){_("All Files (*.*)"), "*.*"};
         struct du_file_options o = {.flags = id == RE_EXPORT ? DU_FILE_SAVE | DU_FILE_OVERWRITE_PROMPT : DU_FILE_FILE_MUST_EXIST,
-            .title = id == RE_EXPORT ? "Export branch" : "Import registry file", .folder = profile_home(), .name = "registry.reg",
+            .title = id == RE_EXPORT ? _("Export branch") : _("Import registry file"), .folder = profile_home(), .name = "registry.reg",
             .filters = types, .filter_count = 2, .default_ext = "reg"};
-        if (du_file_open(a->ui, RE_FILE, &o)) error(a, "File dialog", errno);
+        if (du_file_open(a->ui, RE_FILE, &o)) error(a, _("File dialog"), errno);
     }
 }
 static void apply(struct re_app *a)
@@ -242,39 +244,39 @@ static void apply(struct re_app *a)
     else if (a->operation == RE_DELETE) result = reg_delete(r, a->pending_key, a->deleting_value ? a->pending_name : NULL);
     else if (a->operation == RE_IMPORT) result = reg_import(r, a->pending_text);
     else result = reg_set_text(r, a->pending_key, a->pending_name, a->pending_text);
-    if (result) { int e = errno; clear_pending(a); error(a, "Change failed", e); return; }
-    clear_pending(a); if (re_refresh(a)) error(a, "Refresh failed", errno);
+    if (result) { int e = errno; clear_pending(a); error(a, _("Change failed"), e); return; }
+    clear_pending(a); if (re_refresh(a)) error(a, _("Refresh failed"), errno);
 }
 void re_event(struct du_ui *u, const struct du_event *e, void *user)
 {
     struct re_app *a = user;
     if (e->type == DU_EV_DIALOG) {
         if (e->id == RE_CONFIRM) { if (!e->index && a->operation) apply(a); else clear_pending(a); }
-        else if (e->id == RE_SEARCH && !e->index) { if (re_find(a, e->text, 0)) error(a, "Search", errno); }
+        else if (e->id == RE_SEARCH && !e->index) { if (re_find(a, e->text, 0)) error(a, _("Search"), errno); }
         else if (e->id == RE_NAME || e->id == RE_DATA || e->id == RE_FILE) {
             if (e->index || !e->text) { clear_pending(a); return; }
             if (e->id == RE_NAME) {
-                if (strlen(e->text) > REG_NAME_BYTES) { error(a, "Name too long", E2BIG); clear_pending(a); return; }
+                if (strlen(e->text) > REG_NAME_BYTES) { error(a, _("Name too long"), E2BIG); clear_pending(a); return; }
                 if (a->operation == RE_NEW_KEY) {
-                    if (!*e->text || strchr(e->text, '\\')) { error(a, "Enter one key name", EINVAL); clear_pending(a); return; }
+                    if (!*e->text || strchr(e->text, '\\')) { error(a, _("Enter one key name"), EINVAL); clear_pending(a); return; }
                     size_t n = strlen(a->pending_key) + strlen(e->text) + 2; a->pending_text = malloc(n);
-                    if (!a->pending_text) { error(a, "New key", ENOMEM); clear_pending(a); return; }
-                    snprintf(a->pending_text, n, "%s\\%s", a->pending_key, e->text); confirm(a, "Create this key?");
+                    if (!a->pending_text) { error(a, _("New key"), ENOMEM); clear_pending(a); return; }
+                    snprintf(a->pending_text, n, "%s\\%s", a->pending_key, e->text); confirm(a, _("Create this key?"));
                 } else {
                     strcpy(a->pending_name, e->text);
                     static const char *const initial[] = {"", "\"\"", "0", "false", "hex:"}; value_input(a, initial[a->value_type]);
                 }
             } else {
                 free(a->pending_text); a->pending_text = strdup(e->text);
-                if (!a->pending_text) { error(a, "Input", ENOMEM); clear_pending(a); return; }
+                if (!a->pending_text) { error(a, _("Input"), ENOMEM); clear_pending(a); return; }
                 if (e->id == RE_FILE && a->operation == RE_EXPORT) {
                     int result = reg_export(a->roots[a->pending_root], a->pending_key, a->pending_text), err = errno;
-                    clear_pending(a); if (result) error(a, "Export failed", err); else du_set_text(du_get(u, RE_STATUS), "Branch exported");
-                } else confirm(a, a->operation == RE_IMPORT ? "Merge this file into the selected root?" : "Save this value?");
+                    clear_pending(a); if (result) error(a, _("Export failed"), err); else du_set_text(du_get(u, RE_STATUS), _("Branch exported"));
+                } else confirm(a, a->operation == RE_IMPORT ? _("Merge this file into the selected root?") : _("Save this value?"));
             }
         }
     } else if (e->type == DU_EV_SELECT && e->id == RE_TREE && e->index >= 0 && (unsigned)e->index < a->visible_count) {
-        a->selected = a->visible[e->index]; show_tree(a); if (show_values(a)) error(a, "Read values", errno);
+        a->selected = a->visible[e->index]; show_tree(a); if (show_values(a)) error(a, _("Read values"), errno);
     } else if (e->type == DU_EV_CHANGE && e->id == RE_TREE && e->index >= 0 && (unsigned)e->index < a->visible_count) {
         unsigned i = a->visible[e->index]; a->nodes[i].expanded = !a->nodes[i].expanded; show_tree(a);
     } else if (e->type == DU_EV_SELECT && e->id == RE_VALUES && e->index >= 0 && (unsigned)e->index < a->value_count) {
@@ -287,7 +289,7 @@ void re_event(struct du_ui *u, const struct du_event *e, void *user)
         if (du_dialog_id(u)) return;
         for (unsigned i = 0; i < 5; i++) if (a->roots[i]) {
             uint64_t g = reg_generation(a->roots[i]);
-            if (g != a->generations[i]) { if (re_refresh(a)) error(a, "Registry changed", errno); du_invalidate_widget(u,RE_TREE); du_invalidate_widget(u,RE_VALUES); break; }
+            if (g != a->generations[i]) { if (re_refresh(a)) error(a, _("Registry changed"), errno); du_invalidate_widget(u,RE_TREE); du_invalidate_widget(u,RE_VALUES); break; }
         }
         return;
     }
@@ -305,20 +307,20 @@ static void layout(struct du_ui *u, void *user)
 static int attach(struct re_app *a, struct du_ui *u, const char *directory, int scan)
 {
     a->ui = u; a->directory = directory; u->event = re_event; u->user = a; u->layout = layout;
-    struct du_menu_item files[] = {{"&Import...", RE_IMPORT, 0, 0, 0}, {"&Export branch...", RE_EXPORT, 0, 0, 0}, {"&Refresh", RE_REFRESH, DU_KEY_F5, 0, 0}};
-    struct du_menu_item edits[] = {{"New &key...", RE_NEW_KEY, 0, 0, 0}, {"New &string...", RE_NEW_STRING, 0, 0, 0},
-        {"New &integer...", RE_NEW_INT, 0, 0, 0}, {"New &boolean...", RE_NEW_BOOL, 0, 0, 0}, {"New bi&nary...", RE_NEW_BINARY, 0, 0, 0},
-        {"&Edit value...", RE_EDIT, 0, 0, 0}, {"&Delete...", RE_DELETE, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
-        {"&Find...", RE_FIND, 0x21, DU_CTRL, 0}, {"Find ne&xt", RE_NEXT, 0x3d, 0, 0}};
+    struct du_menu_item files[] = {{C_("menu:regedit file", "&Import..."), RE_IMPORT, 0, 0, 0}, {C_("menu:regedit file", "&Export branch..."), RE_EXPORT, 0, 0, 0}, {C_("menu:regedit file", "&Refresh"), RE_REFRESH, DU_KEY_F5, 0, 0}};
+    struct du_menu_item edits[] = {{C_("menu:regedit edit", "New &key..."), RE_NEW_KEY, 0, 0, 0}, {C_("menu:regedit edit", "New &string..."), RE_NEW_STRING, 0, 0, 0},
+        {C_("menu:regedit edit", "New &integer..."), RE_NEW_INT, 0, 0, 0}, {C_("menu:regedit edit", "New &boolean..."), RE_NEW_BOOL, 0, 0, 0}, {C_("menu:regedit edit", "New bi&nary..."), RE_NEW_BINARY, 0, 0, 0},
+        {C_("menu:regedit edit", "&Edit value..."), RE_EDIT, 0, 0, 0}, {C_("menu:regedit edit", "&Delete..."), RE_DELETE, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
+        {C_("menu:regedit edit", "&Find..."), RE_FIND, 0x21, DU_CTRL, 0}, {C_("menu:regedit edit", "Find ne&xt"), RE_NEXT, 0x3d, 0, 0}};
     memcpy(a->file_menu, files, sizeof(files)); memcpy(a->edit_menu, edits, sizeof(edits));
-    a->help_menu[0] = (struct du_menu_item){"&About Registry Editor", RE_ABOUT, 0, 0, 0};
-    a->menus[0] = (struct du_menu){"&File", a->file_menu, 3}; a->menus[1] = (struct du_menu){"&Edit", a->edit_menu, 10};
-    a->menus[2] = (struct du_menu){"&Help", a->help_menu, 1}; u->menus = a->menus; u->menu_count = 3;
+    a->help_menu[0] = (struct du_menu_item){C_("menu:regedit help", "&About Registry Editor"), RE_ABOUT, 0, 0, 0};
+    a->menus[0] = (struct du_menu){C_("menu:regedit", "&File"), a->file_menu, 3}; a->menus[1] = (struct du_menu){C_("menu:regedit", "&Edit"), a->edit_menu, 10};
+    a->menus[2] = (struct du_menu){C_("menu:regedit", "&Help"), a->help_menu, 1}; u->menus = a->menus; u->menu_count = 3;
     du_add(u, DU_LABEL, RE_PATH, (struct du_rect){0}, ""); du_add(u, DU_TREE, RE_TREE, (struct du_rect){0}, "");
     struct du_widget *v = du_add(u, DU_LISTVIEW, RE_VALUES, (struct du_rect){0}, ""); v->view = DU_DETAILS; v->column_count = 3;
-    v->columns[0] = (struct du_column){"Name", 120, 0}; v->columns[1] = (struct du_column){"Type", 80, 0}; v->columns[2].title = "Data";
+    v->columns[0] = (struct du_column){_("Name"), 120, 0}; v->columns[1] = (struct du_column){_("Type"), 80, 0}; v->columns[2].title = _("Data");
     du_add(u, DU_STATUS, RE_STATUS, (struct du_rect){0}, ""); layout(u, a);
-    if (!scan) { du_set_text(du_get(u,RE_STATUS),"Loading registry..."); return 0; }
+    if (!scan) { du_set_text(du_get(u,RE_STATUS),_("Loading registry...")); return 0; }
     int result = re_refresh(a); du_timer_start(u, RE_POLL, 2000000000ull, 1); return result;
 }
 struct re_startup { struct du_job job; struct re_app app; struct du_ui ui; int result; };
@@ -346,7 +348,7 @@ void re_startup_poll(struct re_app *a)
     if (!s->job.started) {
         if (u->dirty || !u->frame_count) return;
         int r=du_job_start_ui(&s->job,startup_read,s,u);
-        if (r) { free(s); a->startup=NULL; du_message(u,RE_ERROR,"Registry Editor","The registry worker could not start.",DU_DLG_ICON_ERROR,NULL,0,0,0); }
+        if (r) { free(s); a->startup=NULL; du_message(u,RE_ERROR,_("Registry Editor"),_("The registry worker could not start."),DU_DLG_ICON_ERROR,NULL,0,0,0); }
         return;
     }
     if (!du_job_ready(&s->job)) return;
@@ -359,7 +361,7 @@ void re_startup_poll(struct re_app *a)
     u->menus=a->menus; u->event=re_event; u->user=a; u->layout=layout;
     layout(u,a); u->dirty=1;
     du_timer_start(u,RE_POLL,2000000000ull,1);
-    if (s->result) error(a,"Read registry",EIO);
+    if (s->result) error(a,_("Read registry"),EIO);
     free(s);
 }
 void re_destroy(struct re_app *a)

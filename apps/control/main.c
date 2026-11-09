@@ -52,6 +52,7 @@
 #pragma weak ciuki_win32_shell_launch_wait
 #pragma weak cp_mm_catalog
 #endif
+#include "l10n.h"
 #include "network_io.inc"
 #include "../dosbox/port_settings.h"
 
@@ -563,23 +564,23 @@ static int pack_service(struct ciuki_driver_pack_job *job,char reason[160])
 {
     job->version=CIUKI_DRIVER_PACK_JOB_VERSION; job->size=sizeof(*job);
     int r=ciuki_driver_pack(job) ? -errno : 0;
-    snprintf(reason,160,"%s",job->reason[0] ? job->reason : r==-EPERM ? "You must be an administrator to change driver packages." :
-             r ? "The driver package service is unavailable." : "");
+    snprintf(reason,160,"%s",job->reason[0] ? job->reason : r==-EPERM ? _("You must be an administrator to change driver packages.") :
+             r ? _("The driver package service is unavailable.") : "");
     return r;
 }
 static int pack_install(void *ctx,const struct dp_plan *plan,const char *root,char reason[160])
 {
     (void)ctx;
-    if(!pack_present(&plan->manifest.device)) { snprintf(reason,160,"Device changed or is quarantined. Refresh the inventory."); return -EBUSY; }
+    if(!pack_present(&plan->manifest.device)) { snprintf(reason,160,_("Device changed or is quarantined. Refresh the inventory.")); return -EBUSY; }
     if(plan->manifest.enabled) {
         struct ciuki_driver_pack_query q;
         if(pack_query(&plan->manifest.device,&plan->manifest,&q) || !q.qualified || q.busy) {
-            snprintf(reason,160,"Qualification changed or the driver host is busy. Select the package again."); return -EBUSY;
+            snprintf(reason,160,_("Qualification changed or the driver host is busy. Select the package again.")); return -EBUSY;
         }
     }
     struct ciuki_driver_pack_job *job=calloc(1,sizeof(*job));
-    if(!job) { snprintf(reason,160,"Not enough memory to install the package."); return -ENOMEM; }
-    if(strlen(root)>=sizeof(job->root)) { free(job); snprintf(reason,160,"The location is too long."); return -ENAMETOOLONG; }
+    if(!job) { snprintf(reason,160,_("Not enough memory to install the package.")); return -ENOMEM; }
+    if(strlen(root)>=sizeof(job->root)) { free(job); snprintf(reason,160,_("The location is too long.")); return -ENAMETOOLONG; }
     job->action=CIUKI_DRIVER_PACK_INSTALL; strcpy(job->root,root);
     job->manifest=(uint32_t)(uintptr_t)&plan->manifest; job->manifest_bytes=sizeof(plan->manifest);
     job->sources=(uint32_t)(uintptr_t)plan->source; job->source_bytes=plan->manifest.file_count*(uint32_t)sizeof(plan->source[0]);
@@ -590,7 +591,7 @@ static int pack_install(void *ctx,const struct dp_plan *plan,const char *root,ch
 static int pack_remove(void *ctx,const struct ndp_device *d,char reason[160])
 {
     (void)ctx;
-    if(!pack_present(d)) { snprintf(reason,160,"Device changed or is quarantined. Refresh the inventory."); return -EBUSY; }
+    if(!pack_present(d)) { snprintf(reason,160,_("Device changed or is quarantined. Refresh the inventory.")); return -EBUSY; }
     /* The service checks the host as SYSTEM: an unreadable host state counts as busy. */
     struct ciuki_driver_pack_job job; memset(&job,0,sizeof(job));
     job.action=CIUKI_DRIVER_PACK_REMOVE; job.bus=d->bus; job.slot=d->slot; job.function=d->function;
@@ -826,7 +827,7 @@ static void multimedia_work(void *ctx)
         struct desk_launch_record *r=calloc(1,sizeof(*r));if(!r)e=-ENOMEM;
         else {
             char path[260];e=desk_w32_windows_path(m->mm_path,path,sizeof(path));
-            if(!e) {strcpy(r->label,"Multimedia Properties");strcpy(r->target,"C:\\System\\Win32\\cpcodec.exe");snprintf(r->arguments,sizeof(r->arguments),"\"%s\"",path);r->show=1;e=ciuki_win32_shell_launch_wait(r);}
+            if(!e) {strcpy(r->label,_("Multimedia Properties"));strcpy(r->target,"C:\\System\\Win32\\cpcodec.exe");snprintf(r->arguments,sizeof(r->arguments),"\"%s\"",path);r->show=1;e=ciuki_win32_shell_launch_wait(r);}
             free(r);
         }
     }
@@ -874,7 +875,7 @@ static void control_notify(void *ctx,const char *summary,const char *body,const 
     struct cp_main *m=ctx;
     if(!&ciuki_notify || !m->window.ui)return;   /* weak: host fixtures link no libdeskui client */
     struct ciuki_notification n=CIUKI_NOTIFICATION_INIT;
-    n.app_name=!strncmp(category,"device",6) ? "Device Manager" : "Dial-Up Networking";
+    n.app_name=!strncmp(category,"device",6) ? "Device Manager" : "Dial-Up Networking"; /* l10n-ignore: notification identity (mute key) */
     n.summary=summary;n.body=body;n.icon=icon;n.category=category;
     if(key && label){n.action_count=1;n.action_key[0]=key;n.action_label[0]=label;}
     (void)ciuki_notify(&m->window,&n);
@@ -1104,18 +1105,18 @@ static void on_message(struct du_window *w, const struct desk_packet *p, void *u
     if (p->opcode==DESK_TASK_RESULT && p->request==DESK_LAUNCH && m->applet_serial && p->serial==m->applet_serial) {
         m->applet_serial=0;
         if (p->result<0) { struct du_widget *s=du_get(&m->ui,3);
-            if (s) { du_set_text(s,"The applet could not be opened.");du_invalidate(&m->ui,s->box); }
+            if (s) { du_set_text(s,_("The applet could not be opened."));du_invalidate(&m->ui,s->box); }
         }
         return;
     }
     if(p->opcode==DESK_TASK_RESULT && p->request==DESK_LAUNCH && p->serial==m->install_serial){
         m->install_serial=0;struct du_widget *s=du_get(&m->ui,3);
-        if(s){du_set_text(s,p->result<0 ? "The installer could not be started. Check the selected media and try again." : "Installer started.");du_invalidate(&m->ui,s->box);}
+        if(s){du_set_text(s,p->result<0 ? _("The installer could not be started. Check the selected media and try again.") : _("Installer started."));du_invalidate(&m->ui,s->box);}
         return;
     }
     if (p->opcode == DESK_TASK_RESULT && p->request == DESK_SETTINGS && p->result < 0) {
         struct du_widget *s = du_get(&m->ui, 3);   /* the status line */
-        if (s) { du_set_text(s, p->result == -ENODEV ? "No writable mixer: the volume is read-only." : "The desktop refused the change."); du_invalidate(&m->ui,s->box); }
+        if (s) { du_set_text(s, p->result == -ENODEV ? _("No writable mixer: the volume is read-only.") : _("The desktop refused the change.")); du_invalidate(&m->ui,s->box); }
     }
 }
 static uint64_t monotonic(void *ctx) { (void)ctx; return du_now(); }
@@ -1139,7 +1140,7 @@ static int close_request(struct du_window *w, void *user)
 { (void)w; struct cp_main *m = user;
   if (settings_busy(m)) {
       m->app.close_pending=1; m->app.display_accept=0;
-      du_set_text(du_get(&m->ui,3),"Waiting for settings to finish saving..."); du_invalidate_widget(&m->ui,3); return 0;
+      du_set_text(du_get(&m->ui,3),_("Waiting for settings to finish saving...")); du_invalidate_widget(&m->ui,3); return 0;
   }
   remember_size(m); return cp_close(&m->app); }
 /* The kernel's debug_write path is a plain klog line ("[user N] ...": serial, console and the protected boot
@@ -1191,10 +1192,10 @@ static void idle(void *arg)
     if (m->window.configured && m->ui.frame_count) { cp_fonts_poll(&m->app);cp_menu_poll(&m->app); }
     if (m->title_page!=m->app.page) {
         m->title_page=m->app.page;
-        const char *title=m->app.page==CP_DISPLAY ? "Display Properties" :
-            m->app.page==CP_DEVICES || m->app.page==CP_DRIVERS ? "System" :
-            m->app.page==CP_PASSWORDS ? "User Accounts" : "Control Panel";   /* sec-user-04: the Passwords alias */
-        for (unsigned k=0;k<CP_APPLETS;k++) if (cp_applets[k].page==m->app.page && m->app.page!=CP_DISPLAY) title=cp_applets[k].label;
+        const char *title=m->app.page==CP_DISPLAY ? _("Display Properties") :
+            m->app.page==CP_DEVICES || m->app.page==CP_DRIVERS ? _("System") :
+            m->app.page==CP_PASSWORDS ? _("User Accounts") : _("Control Panel");   /* sec-user-04: the Passwords alias */
+        for (unsigned k=0;k<CP_APPLETS;k++) if (cp_applets[k].page==m->app.page && m->app.page!=CP_DISPLAY) title=D_("desktop", cp_applets[k].label);
         du_window_set_title(&m->window,title);
     }
     uint64_t mono=du_now();
@@ -1570,7 +1571,7 @@ static void registration_poll(struct cp_main *m)
     cp_job_finish(&m->registration_job);
     if(!m->registration_result)programs_changed(m);
     struct du_widget *status=du_get(&m->ui,3);
-    if(status){du_set_text(status,m->registration_result ? "Program registration failed. Check the manifest and files." : "Program registered.");du_invalidate(&m->ui,status->box);}
+    if(status){du_set_text(status,m->registration_result ? _("Program registration failed. Check the manifest and files.") : _("Program registered."));du_invalidate(&m->ui,status->box);}
 }
 static int program_install(void *ctx,const char *path)
 {
@@ -1747,8 +1748,8 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     if (width>(int)h->screen_w-16) width=CP_WIDTH;
     if (height>(int)h->screen_h-100) height=CP_HEIGHT;
     m->saved_w=width; m->saved_h=height; m->title_page=-99;
-    if ((page!=CP_DISPLAY && page!=CP_ADAPTER && page!=CP_FONTS ? du_window_open_resizable(&m->window, &m->ui, channel, width, height, "Control Panel", CP_WIDTH, CP_HEIGHT) :
-         du_window_open(&m->window, &m->ui, channel, CP_WIDTH, CP_HEIGHT, "Control Panel"))) {
+    if ((page!=CP_DISPLAY && page!=CP_ADAPTER && page!=CP_FONTS ? du_window_open_resizable(&m->window, &m->ui, channel, width, height, _("Control Panel"), CP_WIDTH, CP_HEIGHT) :
+         du_window_open(&m->window, &m->ui, channel, CP_WIDTH, CP_HEIGHT, _("Control Panel")))) {
         fprintf(stderr, "Control Panel: desktop connection failed: %s\n", strerror(errno));
         if (m->writer_started) cfg_writer_stop(&m->writer);
         completion_stop(m); free(m->hwid_pci); free(m->hwid_usb); return 1;
