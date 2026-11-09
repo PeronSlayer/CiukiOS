@@ -272,6 +272,9 @@ uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_re
         /* HWND_MESSAGE is a synthetic parent, never another process's handle. */
         if(v.parent && v.parent!=(uint32_t)(uintptr_t)HWND_MESSAGE){struct window *p=d->windows;while(p&&p->value.hwnd!=v.parent)p=p->next;if(!p)return 1400;
             for(unsigned i=0;p&&p->value.parent&&i<=4096;i++){if(p->value.parent==v.hwnd)return 87;uint32_t id=p->value.parent;p=d->windows;while(p&&p->value.hwnd!=id)p=p->next;}}
+        /* fx-netshare-io: an identical record is not a change; it must not
+         * arm the 2 s directory checkpoint (write + two syncs). */
+        if(!memcmp(&v,&w->value,sizeof(v))&&!strcmp(title,w->title))return 0;
         size_t bytes=d->bytes-strlen(w->title)+strlen(title);if(bytes>W32R_TEXT)return 8;
         char *copy=strdup(title);if(!copy)return 8;d->bytes=bytes;free(w->title);w->title=copy;w->value=v;touch(s);return 0;
     }

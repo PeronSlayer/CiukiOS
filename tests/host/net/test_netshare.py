@@ -76,6 +76,20 @@ class NetshareTests(unittest.TestCase):
                 str(ROOT/'tests/host/net/netshare_browse_test.c'),'-o',str(binary)],check=True)
             subprocess.run([str(binary)],check=True)
 
+    def test_idle_writes(self):
+        """fx-netshare-io: an idle browser writes nothing; a change writes once."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+            binary=Path(tmp)/'idle'
+            subprocess.run(['clang','-std=c17','-D_DEFAULT_SOURCE','-D_POSIX_C_SOURCE=200809L',
+                '-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+                '-fno-sanitize-recover=all','-I'+str(ROOT/'third_party/bearssl/src'),
+                '-I'+str(ROOT/'third_party/bearssl/inc'),*[str(ROOT/s) for s in CORE],
+                str(ROOT/'tests/host/net/netshare_idle_test.c'),'-o',str(binary)],check=True)
+            run=Path(tmp)/'run'
+            run.mkdir()
+            subprocess.run([str(binary),str(run)],check=True)
+
     def test_transport(self):
         OUT.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=OUT) as tmp:

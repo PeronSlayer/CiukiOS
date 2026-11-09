@@ -132,13 +132,30 @@ static int transmit(struct client *c)
     if (n<0) return errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR ? 0 : -1;
     if (!n) return -1;c->sent+=(size_t)n;c->touched=now_ms();if (c->sent==c->pending) c->sent=c->pending=0;return 0;
 }
-static void cache(const struct ns_browser *b)
+/* fx-netshare-io: the published view is replaced atomically (sibling file
+ * and rename) so a reader never sees a partial list, but it is not fsynced:
+ * like the Windows 98 browse list it is runtime state that a restart
+ * rebuilds from announcements. Every call site only marks the view; one
+ * write happens when the coalesced view differs from the last one written. */
+static int publish_write(const struct ns_browser *b)
 {
     char tmp[NS_PATH];snprintf(tmp,sizeof(tmp),"%s.tmp",ns_cache_path());
-    FILE *f=fopen(tmp,"wb");if (!f) return;
-    int e=fwrite(b,1,sizeof(*b),f)!=sizeof(*b);if (!e && fflush(f)) e=1;if (!e && fsync(fileno(f))) e=1;if (fclose(f)) e=1;
-    if (!e) rename(tmp,ns_cache_path());else unlink(tmp);
+    FILE *f=fopen(tmp,"wb");if (!f) return -1;
+    int e=fwrite(b,1,sizeof(*b),f)!=sizeof(*b);if (fclose(f)) e=1;
+    if (!e && rename(tmp,ns_cache_path())) e=1;
+    if (e) unlink(tmp);return e ? -1 : 0;
 }
+static void publish_restore(struct ns_publish *p)
+{
+    /* The view already on disk (from the previous session) is the baseline:
+     * an unchanged empty list is not rewritten at every start. */
+    FILE *f=fopen(ns_cache_path(),"rb");
+    int ok=f && fread(&p->view,1,sizeof(p->view),f)==sizeof(p->view) && fgetc(f)==EOF;
+    if (f) fclose(f);
+    ns_publish_init(p,ok ? &p->view : NULL);
+}
+static void publish_tick(struct ns_publish *p,const struct ns_browser *b,uint64_t now)
+{ const struct ns_browser *view=ns_publish_due(p,b,now);if (view) ns_publish_done(p,publish_write(view),now); }
 int ns_daemon(const char *path)
 {
     struct sigaction action;memset(&action,0,sizeof(action));action.sa_handler=stop;sigemptyset(&action.sa_mask);
@@ -147,8 +164,10 @@ int ns_daemon(const char *path)
     struct ns_config *configs=calloc(2,sizeof(*configs)),*config=configs,*next=configs ? configs+1 : NULL;
     struct link *links=calloc(INTERFACES*2,sizeof(*links)),*observed=links ? links+INTERFACES : NULL;
     struct ns_sync *syncs=calloc(INTERFACES,sizeof(*syncs));
+    struct ns_publish *publish=malloc(sizeof(*publish));
     uint8_t *datagrams=malloc(4096);
-    if (!clients || !browser || !configs || !datagrams || !links || !syncs) { free(clients);free(browser);free(configs);free(datagrams);free(links);free(syncs);return 1; }
+    if (!clients || !browser || !configs || !datagrams || !links || !syncs || !publish) { free(clients);free(browser);free(configs);free(datagrams);free(links);free(syncs);free(publish);return 1; }
+    publish_restore(publish);
     for (unsigned i=0;i<CLIENTS;i++) clients[i].fd=-1;
     for (unsigned i=0;i<INTERFACES;i++) ns_sync_init(&syncs[i]);
     struct ns_session *peers[CLIENTS];for (unsigned i=0;i<CLIENTS;i++) peers[i]=&clients[i].session;
@@ -164,7 +183,7 @@ int ns_daemon(const char *path)
                 for (unsigned i=0;i<CLIENTS;i++) disconnect(&clients[i]);
                 for (unsigned i=0;i<count;i++) for (unsigned j=0;j<4;j++) { uint8_t p[80];size_t n=ns_registration_release(&links[i].names[j],config,sequence++,p);datagram(fd[0],137,links[i].names[j].destination,p,n); }
                 for (unsigned i=0;i<4;i++) if (fd[i]>=0) { close(fd[i]);fd[i]=-1; }
-                *config=*next;count=seen;memset(browser,0,sizeof(*browser));cache(browser);
+                *config=*next;count=seen;memset(browser,0,sizeof(*browser));ns_publish_mark(publish,now);
                 for (unsigned i=0;i<count;i++) {
                     links[i]=observed[i];ns_election_init(&links[i].election,now);
                     for (unsigned j=0;j<4;j++) ns_registration_init(&links[i].names[j],links[i].address,links[i].broadcast,j==0 ? 0 : j==1 ? 0x20 : j==2 ? 0x1e : 0x1d,now);
@@ -175,13 +194,15 @@ int ns_daemon(const char *path)
             FILE *request=fopen(request_path,"rb");if (request) { if (fread(requested,1,16,request)!=16 || fgetc(request)!=EOF || !memchr(requested,0,16) || !ns_name_valid(requested,15)) requested[0]=0;fclose(request); }
             if (!requested[0]) strcpy(requested,config->workgroup);
             if (!ns_equal(selected,requested)) { strcpy(selected,requested);for (unsigned i=0;i<INTERFACES;i++) { ns_sync_close(&syncs[i]);syncs[i].next=0; } }
-            strcpy(browser->selected,selected);ns_browser_expire(browser,now);cache(browser);
+            if (strcmp(browser->selected,selected)) { strcpy(browser->selected,selected);ns_publish_mark(publish,now); }
+            if (ns_browser_expire(browser,now)) ns_publish_mark(publish,now);
             if (count && (config->files || config->printers || config->browse)) { if (fd[0]<0) fd[0]=endpoint(137,1);if (fd[1]<0) fd[1]=endpoint(138,1); }
         }
+        publish_tick(publish,browser,now);
         int available=0;
         for (unsigned i=0;i<count;i++) {
             struct link *l=&links[i];uint8_t packet[2048],payload[80];
-            if (ns_sync_step(&syncs[i],browser,now)>0) cache(browser);
+            if (ns_sync_step(&syncs[i],browser,now)>0) ns_publish_mark(publish,now);
             if (config->browse && syncs[i].fd<0) {
                 if (ns_equal(selected,config->workgroup)) { if (l->master_address && !l->election.master) (void)ns_sync_start(&syncs[i],l->master_address,l->master_name,config,now); }
                 else for (unsigned g=0;g<NS_PEERS;g++) if (ns_equal(browser->groups[g].name,selected) && browser->groups[g].address) {
@@ -229,7 +250,7 @@ int ns_daemon(const char *path)
                         uint8_t promote[17]={11};strcpy((char *)promote+1,peer->name);size_t length=ns_browser_emit(config,l->address,sequence++,peer->name,0,promote,2+strlen(peer->name),packet,sizeof(packet),1);datagram(fd[1],138,peer->address,packet,length);backups++;
                     }
                 }
-                n=ns_announce(config,l->address,sequence++,packet,sizeof(packet),1);datagram(fd[1],138,l->broadcast,packet,n);cache(browser);l->announce=now+60000;
+                n=ns_announce(config,l->address,sequence++,packet,sizeof(packet),1);datagram(fd[1],138,l->broadcast,packet,n);ns_publish_mark(publish,now);l->announce=now+60000;
             }
         }
         if (available) { if (fd[2]<0) fd[2]=endpoint(139,0);if (fd[3]<0) fd[3]=endpoint(445,0); }
@@ -248,7 +269,7 @@ int ns_daemon(const char *path)
                 int own=0;for (unsigned a=0;a<count;a++) own|=from.sin_addr.s_addr==links[a].address;
                 if (!own) { int bytes=ns_nb_reply(config,l->address,l->election.master && l->master_registered>=3,in,(size_t)n,out,2048);if (bytes>0) datagram(fd[0],ntohs(from.sin_port),from.sin_addr.s_addr,out,(size_t)bytes); }
             } else if (i==1 && from.sin_port==htons(138) && config->browse) {
-                if (ns_announcement(browser,config,in,(size_t)n,from.sin_addr.s_addr,now)) cache(browser);
+                if (ns_announcement(browser,config,in,(size_t)n,from.sin_addr.s_addr,now)) ns_publish_mark(publish,now);
                 const uint8_t *payload;size_t bytes;char source[17];
                 if (ns_browser_data(config,in,(size_t)n,from.sin_addr.s_addr,&payload,&bytes,source) && bytes) {
                     if (payload[0]==0x0f && bytes>=33 && memchr(payload+6,0,16) && ns_name_valid((const char *)payload+6,15) && !ns_equal((const char *)payload+6,config->computer)) {
@@ -300,6 +321,9 @@ int ns_daemon(const char *path)
     }
     for (unsigned i=0;i<count;i++) for (unsigned j=0;j<4;j++) { uint8_t p[80];size_t n=ns_registration_release(&links[i].names[j],config,sequence++,p);datagram(fd[0],137,links[i].names[j].destination,p,n); }
     for (unsigned i=0;i<CLIENTS;i++) disconnect(&clients[i]);for (unsigned i=0;i<4;i++) if (fd[i]>=0) close(fd[i]);
+    /* No service holds the list any more: publish it empty (one write, and
+     * none when it already is). */
+    memset(browser,0,sizeof(*browser));ns_publish_mark(publish,now_ms());publish_tick(publish,browser,UINT64_MAX);free(publish);
     ns_wipe(configs,2*sizeof(*configs));for (unsigned i=0;i<INTERFACES;i++) ns_sync_close(&syncs[i]);
     free(datagrams);free(configs);free(clients);free(browser);free(links);free(syncs);return 0;
 }

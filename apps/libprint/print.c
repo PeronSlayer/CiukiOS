@@ -382,7 +382,11 @@ int cp_recover_queue(const char *r)
     /* Also clear a dead native/Win32 configuration writer's lease. Standard
      * users cannot create the machine lock; that permission failure must
      * not prevent recovery of their own spool directory. */
-    if(!config_lock(r))config_unlock(r);
+    /* fx-netshare-io: only an existing lease can be stale. Taking and
+     * dropping a free lock wrote and fsynced its owner record at every 60 s
+     * idle rescan; the rescan is a folder read (print.h). */
+    char lease[CP_PATH+64];struct stat lease_stat;
+    if(!config_path(lease,sizeof(lease),r,"config.lock") && !stat(lease,&lease_stat) && !config_lock(r))config_unlock(r);
     unsigned ids[CP_JOBS];unsigned char renders[CP_JOBS]={0};int count=scan_slots(r,ids,renders),recovered=0;
     if(count<0)return -1;
     for(int k=0;k<count;k++){
@@ -563,6 +567,10 @@ int cp_service_next(const char *r,unsigned *offline)
         int deferred=cp_printer_is_offline(r,j.printer);
         if(deferred<0){free(c);return -1;}
         if(deferred){
+            /* fx-netshare-io: j matches the saved record here (a control
+             * request above saved it). A job already recorded offline is
+             * not rewritten and fsynced at every CP_RETRY_MS retry. */
+            if(j.state==CP_OFFLINE)continue;
             j.state=CP_OFFLINE;
             if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j))){free(c);return -1;}
             continue;
@@ -577,6 +585,7 @@ int cp_service_next(const char *r,unsigned *offline)
             if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j))){free(c);return -1;}
         }
         const char *target=j.target;
+        struct cp_job stored;memcpy(&stored,&j,sizeof(stored));  /* j equals the saved record here */
         char kind=0;const char *source="data";
         if(path(p,sizeof(p),r,id,"type")){free(c);return -1;}
         int typed=read_record(p,&kind,1);
@@ -641,7 +650,10 @@ int cp_service_next(const char *r,unsigned *offline)
         if(in>=0)close(in);if(out>=0){if(strncmp(target,"/dev/",5) && fsync(out))e=-1;if(close(out))e=-1;}
         if(!e && j.offset==j.bytes){j.completed++;j.offset=0;if(j.completed>=j.page.copies){release(r,id);free(c);return 1;}}
         j.state=e?CP_OFFLINE:CP_PRINTING;if(e && offline)(*offline)++;
-        if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j))){free(c);return -1;}
+        /* fx-netshare-io: a retry that delivered nothing to a port already
+         * recorded offline changes no field: no rewrite, no fsync. */
+        int unchanged=e && !memcmp(&j,&stored,sizeof(j));
+        if(!unchanged && (path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j)))){free(c);return -1;}
         /* An offline printer must not starve other printers in this pass. */
         if(!e){free(c);return 1;}
     }

@@ -246,7 +246,9 @@ static void lifecycle(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);uint32_t k=create(&s,"Persist");CHECK(!rpc(&s,10,W32R_SET,k,"","v",3,"x",1,0));
     CHECK(!wr_tick(&s,1999)&&s.hive[0].sequence==0);CHECK(!wr_tick(&s,2000)&&s.hive[0].sequence==1);
-    CHECK(!rpc(&s,10,W32R_SET,k,"","v",3,"y",1,0));CHECK(!wr_exit(&s,10));CHECK(get(&s,k,"v")==6);
+    /* fx-netshare-io: the same value again is not a change: no dirty hive, no commit. */
+    CHECK(!rpc(&s,10,W32R_SET,k,"","v",3,"x",1,0)&&!s.hive[0].dirty);CHECK(!wr_tick(&s,9000)&&s.hive[0].sequence==1);
+    CHECK(!rpc(&s,10,W32R_SET,k,"","v",3,"y",1,0)&&s.hive[0].dirty);CHECK(!wr_exit(&s,10));CHECK(get(&s,k,"v")==6);
     CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Atom",0,NULL,0,0));uint32_t atom=r.key;CHECK(atom>=0xc000);
     CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","atom",0,NULL,0,0)&&r.key==atom);
     CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Atom",0,NULL,0,1)&&r.key!=atom);uint32_t local=r.key;
@@ -543,6 +545,9 @@ static void lazy_directory(void)
     CHECK(!wr_tick(&s,2999)&&d.event==0);
     CHECK(!wr_tick(&s,3000)&&d.event==4&&wr_deadline(&s)==UINT64_MAX);
     CHECK(!wr_tick(&s,9000)&&d.event==4);
+    /* fx-netshare-io: an identical WINDOW_SET arms no checkpoint. */
+    {uint8_t same[24+W32R_NAME];struct w32r_window v={controls[0],10,7,dialog,0,0};memcpy(same,&v,24);memcpy(same+24,"Next >",7);
+     CHECK(!rpc(&s,10,W32R_WINDOW_SET,controls[0],"","",0,same,31,0)&&wr_deadline(&s)==UINT64_MAX&&d.event==4);}
     /* A failed lazy commit is retried at the interval, not in a zero-time loop. */
     uint32_t retried=lazy_window(&s,dialog,"Retry");
     d.event=0;d.fail=1;unsigned logs=d.logs;

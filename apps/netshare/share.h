@@ -73,6 +73,24 @@ struct ns_session {
 struct ns_peer { char name[16], comment[43]; uint32_t address, types, reserved; char group[16]; uint64_t expires; };
 struct ns_browser { struct ns_peer peers[NS_PEERS]; struct ns_peer groups[NS_PEERS]; char selected[16]; };
 struct ns_election { uint64_t started,next; uint32_t criteria; unsigned rounds; int master; };
+/* fx-netshare-io: the browse list lives in the daemon's memory, as the
+ * Windows 98 browser keeps it (MS-BRWS); the cache file is only a published
+ * view for the Sharing window. A published entry carries NS_HELD instead of
+ * its in-memory expiry: the daemon owns expiry and republishes when an entry
+ * is removed, so a re-announcement (expiry refresh only) changes nothing on
+ * disk. The view is written only when it differs from the last one written,
+ * at most once per NS_PUBLISH_DELAY_MS coalescing window (one 2 s refresh
+ * period, so removals found by consecutive refreshes share a write), and
+ * never fsynced (runtime state, rebuilt from announcements after a restart). */
+#define NS_HELD UINT64_MAX
+#define NS_PUBLISH_DELAY_MS 2000u
+#define NS_PUBLISH_RETRY_MS 30000u
+struct ns_publish { struct ns_browser shown, view; uint64_t due; unsigned valid, pending, writes; };
+void ns_browser_view(const struct ns_browser *, struct ns_browser *);
+void ns_publish_init(struct ns_publish *, const struct ns_browser *);
+void ns_publish_mark(struct ns_publish *, uint64_t);
+const struct ns_browser *ns_publish_due(struct ns_publish *, const struct ns_browser *, uint64_t);
+void ns_publish_done(struct ns_publish *, int, uint64_t);
 _Static_assert(sizeof(struct ns_share)==606,"private share storage layout");
 _Static_assert(sizeof(struct ns_config)==9800,"private sharing storage layout");
 _Static_assert(offsetof(struct ns_config,owner)==12,"private password-list owner offset");
@@ -111,7 +129,8 @@ size_t ns_nb_register(const struct ns_config *, uint32_t, unsigned, uint16_t, ui
 int ns_nb_reply(const struct ns_config *, uint32_t, int, const uint8_t *, size_t, uint8_t *, size_t);
 int ns_announcement(struct ns_browser *, const struct ns_config *, const uint8_t *, size_t, uint32_t, uint64_t);
 size_t ns_announce(const struct ns_config *, uint32_t, uint16_t, uint8_t *, size_t, int);
-void ns_browser_expire(struct ns_browser *, uint64_t);
+/* Returns the number of entries removed. */
+int ns_browser_expire(struct ns_browser *, uint64_t);
 int ns_browser_data(const struct ns_config *,const uint8_t *,size_t,uint32_t,const uint8_t **,size_t *,char [17]);
 size_t ns_browser_emit(const struct ns_config *,uint32_t,uint16_t,const char *,unsigned,const uint8_t *,size_t,uint8_t *,size_t,int);
 void ns_election_init(struct ns_election *,uint64_t);
