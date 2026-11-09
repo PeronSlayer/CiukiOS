@@ -207,6 +207,52 @@ status, a failing item blocks the image (known QEMU deviations are shown as
 PASS* with their directive). Rules and predicates:
 [test architecture](design/test-architecture.md#acceptance-cases-amendment-fx-accept-2026-10-27).
 
+## SSH access for trials (fx-ota)
+
+Trial images carry the SSH service (`/System/Services/sshd`, Dropbear 2026.94
+ported in `apps/sshd/`; design `docs/design/ciukios-update.md` 11-13). It is
+off on release images: PID 1 starts it only when `C:\SYSTEM\SETTINGS\trial.cfg`
+has `ssh=1` or the boot options carry `ssh=1`. It listens on port 22 for LAN
+(RFC 1918) peers only, authenticates with public keys from
+`/System/Settings/SSH/<account>/authorized_keys`, generates its ed25519 host
+key at the first connection under `/System/Security/SSH`, and logs every
+session and command to the kernel log and `C:\SYSTEM\LOGS\SSH.LOG`.
+
+Provision the owner's and the lead's keys (public files only; the private
+keys stay untracked in `legacy/local/ssh/`) into a trial copy of the image:
+
+```bash
+python3 scripts/ciuki_ssh_setup.py --image build/test-runs/ssh/trial.img \
+    --image-from build/f0/ciukios.img --trial-cfg update_confirm=manual
+# or into a staging folder the image preparation copies:
+python3 scripts/ciuki_ssh_setup.py --stage build/f0/trial-stage
+```
+
+From the development PC (OpenSSH client; replace the address with the
+machine's, or use QEMU user-mode networking with
+`-netdev user,id=n0,hostfwd=tcp::2222-:22` and `-p 2222`/`-P 2222`):
+
+```bash
+ssh -i legacy/local/ssh/owner_ed25519 CiukiAdministrator@192.168.1.23          # interactive shell
+ssh -i legacy/local/ssh/lead_ed25519 CiukiAdministrator@192.168.1.23 ciuki-status
+ssh -i legacy/local/ssh/lead_ed25519 CiukiAdministrator@192.168.1.23 'ciuki-logs boot' > boot.log
+scp -i legacy/local/ssh/lead_ed25519 build/f0/update/pkg.cup CiukiAdministrator@192.168.1.23:/Documents/Updates/
+ssh -i legacy/local/ssh/lead_ed25519 CiukiAdministrator@192.168.1.23 'ciuki-update stage /Documents/Updates/pkg.cup'
+ssh -i legacy/local/ssh/lead_ed25519 CiukiAdministrator@192.168.1.23 reboot
+ssh -i legacy/local/ssh/lead_ed25519 CiukiAdministrator@192.168.1.23 'ciuki-screenshot /Documents/shot.bmp'
+scp -i legacy/local/ssh/lead_ed25519 CiukiAdministrator@192.168.1.23:/Documents/shot.bmp .
+```
+
+Shell built-ins: `help`, `whoami`, `ciuki-status` (build id, installed
+identity, base image, uptime, network), `ciuki-logs [list|boot|boot1|boot2|ssh|name]`,
+`dir`, `type`, `exit`; administrators also have `ciuki-update …`,
+`ciuki-run <program> [args]` (console relayed, Ctrl-C ends it), `ciuki-ps`,
+`ciuki-stop <pid|name>`, `ciuki-screenshot <file.bmp>`, `reboot`
+(`ciuki-reboot`), `shutdown`, and any `/Programs/<name>`. A standard account
+is refused these with "administrator account required". Passwords are not
+accepted (keys only; design D4). `scripts/ciuki_deploy.py` takes
+`--user CiukiAdministrator --key legacy/local/ssh/lead_ed25519`.
+
 ## Version
 
 `config/version.json` is the single source of the CiukiOS version

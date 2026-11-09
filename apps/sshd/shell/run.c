@@ -1,0 +1,180 @@
+/* fx-ota ssh: running programs from the remote shell.
+ *
+ * Pass-through mode (`ssh host cmd`, scp): the child receives the shell's own
+ * fds 0-2 (the session pipes), so bytes flow between the SSH channel and the
+ * program with no copy; the shell waits for it. Relay mode (interactive
+ * ciuki-run): the child gets fresh pipes; the shell polls them with its own
+ * stdin, forwards input, converts LF to CR LF for the terminal and turns
+ * Ctrl-C into ciuki_proc_terminate(SIGTERM), then SIGKILL on a second one.
+ * SPDX-License-Identifier: MIT */
+#include "shell.h"
+#include <ciuki/abi.h>
+#include <ciuki/proc.h>
+#include <ciuki/spawn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char **environ;
+
+static int program_path(const char *name, char *out, size_t capacity)
+{
+    if (!name || !*name || strchr(name, '/') || strstr(name, "..")) return EINVAL;
+    for (const char *p = name; *p; p++)
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '-' || *p == '_' || *p == '.'))
+            return EINVAL;
+    int n = snprintf(out, capacity, "/Programs/%s", name);
+    if (n < 0 || (size_t)n >= capacity) return ENAMETOOLONG;
+    struct stat st;
+    if (stat(out, &st) || !(st.st_mode & S_IFREG)) return ENOENT;
+    return 0;
+}
+
+static int wait_status(pid_t pid, int *status)
+{
+    for (;;) {
+        pid_t r = waitpid(pid, status, 0);
+        if (r == pid) return 0;
+        if (r < 0 && errno == EINTR) continue;
+        return -1;
+    }
+}
+
+static void relay_out(struct shell *s, int fd, bool *open)
+{
+    char buffer[2048];
+    ssize_t n = read(fd, buffer, sizeof(buffer) - 1);
+    if (n > 0) { buffer[n] = 0; shell_write(s, buffer); }
+    else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) *open = false;
+}
+
+int shell_run_program(struct shell *s, const char *name, int argc, char *argv[], bool relay)
+{
+    char path[160];
+    int e = program_path(name, path, sizeof(path));
+    if (e) {
+        shell_printf(s, "%s: %s\n", name, e == ENOENT ? "no such program in /Programs" : "invalid program name");
+        return 127;
+    }
+    char *child_argv[SHELL_ARGS_MAX + 2];
+    child_argv[0] = (char *)name;
+    for (int i = 0; i < argc && i < SHELL_ARGS_MAX; i++) child_argv[i + 1] = argv[i];
+    child_argv[argc < SHELL_ARGS_MAX ? argc + 1 : SHELL_ARGS_MAX + 1] = NULL;
+    shell_audit(s, "run %s", path);
+    if (!relay) {
+        struct ciuki_spawn_fd fds[] = {{0, 0}, {1, 1}, {2, 2}};
+        ciuki_pid_t pid = ciuki_spawn(path, child_argv, environ, fds, 3, CIUKI_SPAWN_NEW_GROUP);
+        if (pid < 0) { shell_printf(s, "%s: cannot start: %s\n", name, strerror(errno)); return 1; }
+        int status = 0;
+        if (wait_status((pid_t)pid, &status)) return 1;
+        return WIFEXITED(status) ? (int)WEXITSTATUS(status) : 128 + (int)WTERMSIG(status);
+    }
+    int in[2], out[2];
+    if (pipe(in) || pipe(out)) { shell_printf(s, "%s: pipe: %s\n", name, strerror(errno)); return 1; }
+    struct ciuki_spawn_fd fds[] = {{in[0], 0}, {out[1], 1}, {out[1], 2}};
+    ciuki_pid_t pid = ciuki_spawn(path, child_argv, environ, fds, 3, CIUKI_SPAWN_NEW_GROUP);
+    close(in[0]); close(out[1]);
+    if (pid < 0) {
+        shell_printf(s, "%s: cannot start: %s\n", name, strerror(errno));
+        close(in[1]); close(out[0]);
+        return 1;
+    }
+    fcntl(out[0], F_SETFL, fcntl(out[0], F_GETFL, 0) | O_NONBLOCK);
+    shell_printf(s, "[%s started, pid %d; Ctrl-C ends it]\n", name, (int)pid);
+    bool child_open = true, input_open = true;
+    int interrupts = 0;
+    for (;;) {
+        struct pollfd p[2] = {{out[0], POLLIN, 0}, {0, input_open ? POLLIN : 0, 0}};
+        int status = 0;
+        pid_t done = waitpid((pid_t)pid, &status, WNOHANG);
+        if (done == (pid_t)pid) {
+            while (child_open) relay_out(s, out[0], &child_open), usleep(1000);
+            close(out[0]); close(in[1]);
+            shell_printf(s, "[%s ended: %s %d]\n", name, WIFEXITED(status) ? "exit" : "signal",
+                         WIFEXITED(status) ? (int)WEXITSTATUS(status) : (int)WTERMSIG(status));
+            return WIFEXITED(status) ? (int)WEXITSTATUS(status) : 128 + (int)WTERMSIG(status);
+        }
+        int r = poll(p, 2, 100);
+        if (r < 0 && errno != EINTR) break;
+        if (r <= 0) continue;
+        if (p[0].revents & (POLLIN | POLLHUP | POLLERR)) relay_out(s, out[0], &child_open);
+        if (p[1].revents & (POLLIN | POLLHUP | POLLERR)) {
+            unsigned char c;
+            ssize_t n = read(0, &c, 1);
+            if (n <= 0) { input_open = false; close(in[1]); in[1] = -1; continue; }
+            if (c == 0x03 && s->pty) {
+                interrupts++;
+                shell_write(s, interrupts == 1 ? "^C [SIGTERM]\n" : "^C [SIGKILL]\n");
+                ciuki_proc_terminate((ciuki_pid_t)pid, interrupts == 1 ? SIGTERM : SIGKILL, -1);
+                continue;
+            }
+            if (s->pty) { /* local echo and CR to LF for the program's line reader */
+                if (c == '\r') { c = '\n'; shell_write(s, "\n"); }
+                else if (c >= 0x20 || c == '\t') write(1, &c, 1);
+            }
+            if (in[1] >= 0) (void)write(in[1], &c, 1);
+        }
+    }
+    ciuki_proc_terminate((ciuki_pid_t)pid, SIGKILL, -1);
+    close(out[0]); if (in[1] >= 0) close(in[1]);
+    return 1;
+}
+
+static int processes(struct ciuki_proc_record **out, unsigned *count)
+{
+    size_t bytes = sizeof(struct ciuki_proc_system) + CIUKI_PROCESS_MAX * sizeof(struct ciuki_proc_record);
+    uint8_t *buffer = calloc(1, bytes);
+    if (!buffer) return ENOMEM;
+    int n = ciuki_proc_list(buffer, (uint32_t)bytes);
+    if (n < 0) { free(buffer); return errno; }
+    *out = (struct ciuki_proc_record *)(buffer + sizeof(struct ciuki_proc_system));
+    *count = (unsigned)n;
+    return 0;
+}
+
+int shell_list_processes(struct shell *s)
+{
+    struct ciuki_proc_record *r;
+    unsigned count;
+    int e = processes(&r, &count);
+    if (e) { shell_printf(s, "ciuki-ps: %s\n", strerror(e)); return 1; }
+    shell_printf(s, "%6s %6s %6s %5s  %s\n", "PID", "PPID", "PGID", "STATE", "NAME");
+    for (unsigned i = 0; i < count; i++)
+        shell_printf(s, "%6u %6u %6u %5u  %.32s\n", r[i].pid, r[i].ppid, r[i].pgid, r[i].state, r[i].name);
+    free((uint8_t *)r - sizeof(struct ciuki_proc_system));
+    return 0;
+}
+
+int shell_stop(struct shell *s, const char *what)
+{
+    char *end;
+    unsigned long pid = strtoul(what, &end, 10);
+    if (*end || !pid) {
+        struct ciuki_proc_record *r;
+        unsigned count;
+        int e = processes(&r, &count);
+        if (e) { shell_printf(s, "ciuki-stop: %s\n", strerror(e)); return 1; }
+        pid = 0;
+        for (unsigned i = 0; i < count; i++) {
+            const char *base = strrchr(r[i].name, '/');
+            base = base ? base + 1 : r[i].name;
+            if (!strncmp(base, what, 32)) { pid = r[i].pid; break; }
+        }
+        free((uint8_t *)r - sizeof(struct ciuki_proc_system));
+        if (!pid) { shell_printf(s, "ciuki-stop: no process named %s\n", what); return 1; }
+    }
+    shell_audit(s, "stop pid=%lu", pid);
+    if (ciuki_proc_terminate((ciuki_pid_t)pid, SIGTERM, -1) < 0) {
+        shell_printf(s, "ciuki-stop: pid %lu: %s\n", pid, strerror(errno));
+        return 1;
+    }
+    shell_printf(s, "ciuki-stop: SIGTERM sent to pid %lu\n", pid);
+    return 0;
+}

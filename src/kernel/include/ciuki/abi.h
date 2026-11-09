@@ -982,6 +982,9 @@ enum ciuki_w32_syscall { CIUKI_SYS_W32 = 96 };
 #define CIUKI_SECURITY_ROLE_DESKTOP 6u
 #define CIUKI_SECURITY_ROLE_W32SRV 7u
 #define CIUKI_SECURITY_ROLE_SETUP 8u
+/* fx-ota ssh: the SSH service (/System/Services/sshd), a SYSTEM role started
+ * by PID 1 only when the trial configuration or the boot option enables it. */
+#define CIUKI_SECURITY_ROLE_SSHD 9u
 #define CIUKI_SECURITY_SERVICE_AUTH 1u
 #define CIUKI_SECURITY_SERVICE_ACCOUNTS 2u
 #define CIUKI_SECURITY_SERVICE_OWNER 3u
@@ -3262,6 +3265,13 @@ struct ciuki_surface_info {
 #define CIUKI_DISPLAY_REFRESH_REQUEST 7u
 #define DISPLAY_GET_MONITOR 0x53540005u
 #define DISPLAY_GET_REFRESH 0x53540006u
+/* fx-ota ssh: a snapshot of the panel (what the user sees) for the SSH
+ * service lineage (ciuki-screenshot); no display grant is needed, the fd is
+ * ignored. address 0 queries the geometry; otherwise capacity must hold
+ * width*height*4 bytes of XRGB8888 rows (pitch = width*4). */
+#define DISPLAY_GET_CAPTURE 0x53540007u
+#define CIUKI_DISPLAY_CAPTURE_VERSION 1u
+#define CIUKI_DISPLAY_CAPTURE_XRGB8888 1u
 #define CIUKI_MONITOR_VERSION 1u
 #define CIUKI_MONITOR_EDID_VALID 1u
 #define CIUKI_MONITOR_DDC 2u
@@ -3301,6 +3311,18 @@ struct ciuki_display_refresh {
     uint32_t current_millihz; /* 0: firmware default, actual rate unknown */
     uint32_t supported_count;
     uint32_t rates_millihz[16]; /* monitor timings, not a mode-setting promise */
+};
+struct ciuki_display_capture {
+    uint32_t version;
+    uint32_t size;
+    uint32_t width;
+    uint32_t height;
+    uint32_t pitch;
+    uint32_t format; /* CIUKI_DISPLAY_CAPTURE_XRGB8888 */
+    uint32_t address; /* 0: query only */
+    uint32_t capacity; /* bytes at address */
+    uint32_t bytes; /* out: width*height*4 */
+    uint32_t reserved[3];
 };
 #define CIUKI_SCREEN_VERSION 1u
 #define CIUKI_SCREEN_CONFIG 1u

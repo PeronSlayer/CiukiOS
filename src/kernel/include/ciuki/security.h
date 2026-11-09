@@ -54,6 +54,7 @@ uint32_t security_role(const struct process *p);
 uint32_t security_process_generation(const struct process *p);
 uint32_t security_role_generation(const struct process *p);
 bool security_logon(const struct process *p);
+bool security_sshd_lineage(const struct process *p); /* fx-ota ssh */
 const char *security_role_image(uint32_t role);
 int security_role_prepare(struct process *parent, struct process *child, uint32_t role, const char *image);
 struct process *security_service_server(uint32_t service, uint32_t session);

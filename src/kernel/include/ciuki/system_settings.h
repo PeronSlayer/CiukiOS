@@ -95,6 +95,24 @@ const struct system_perf *system_performance(void);
 #pragma weak system_settings_load
 #pragma weak system_device_allowed
 #pragma weak system_performance
+/* fx-ota ssh: `ssh=1` in trial.cfg (parsed by system_ssh_parse) or the
+ * `ssh=1` boot option; PID 1 starts /System/Services/sshd only when true. */
+bool system_ssh_enabled(void);
+/* trial.cfg grammar (update lane 6.1): one key=value per line, LF or CRLF,
+ * '#'/';' comments, blanks around the line tolerated; only `ssh=1` enables
+ * the service (`ssh=0`, a missing key or any other value leaves it off). */
+static inline bool system_ssh_parse(const char *input, size_t size)
+{
+    for (size_t at = 0; at < size;) {
+        size_t first = at; while (at < size && input[at] != '\n') at++;
+        size_t n = at - first; if (at < size) at++;
+        const char *p = input + first;
+        while (n && (p[n - 1] == '\r' || p[n - 1] == ' ' || p[n - 1] == '\t')) n--;
+        while (n && (p[0] == ' ' || p[0] == '\t')) { p++; n--; }
+        if (n == 5 && p[0] == 's' && p[1] == 's' && p[2] == 'h' && p[3] == '=' && p[4] == '1') return true;
+    }
+    return false;
+}
 static inline bool system_admit(uint32_t id, const char *driver)
 { return !system_device_allowed || system_device_allowed(id, driver); }
 static inline uint32_t system_pci_id(unsigned bus, unsigned dev, unsigned fn)

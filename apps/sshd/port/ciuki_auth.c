@@ -1,0 +1,90 @@
+/* fx-ota ssh: CiukiOS account lookup for Dropbear's user authentication.
+ * The SDK's getpwnam() asks the ACCOUNTS service for the LOOKUP (public: uid,
+ * name, group type) and then the PROFILE of the account; the PROFILE query
+ * answers only the caller's own account or an administrator's request, and
+ * "uid 0 alone is never a role" (apps/accounts/service.c), so the SYSTEM
+ * service cannot read another account's committed profile. The SSH session
+ * needs only the public part: the name (exact spelling), the uid, and whether
+ * the account is an administrator (group type ACCT_ADMIN = 3). The profile
+ * root is the fixed /Windows/Profiles/u<uid hex> (apps/accounts/enrollment.c)
+ * and the shell is /Programs/ciuki-shell (design D2: the shell runs in the
+ * service's SYSTEM lineage and enforces the administrator rule itself).
+ * SPDX-License-Identifier: MIT */
+#include "ciuki_port.h"
+#include <ciuki/abi.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+int __ciuki_account_rpc(uint32_t, const void *, uint32_t, void *, uint32_t, uint32_t *);
+enum { ACCOUNTS_LOOKUP = 1 };
+int ciuki_ssh_session_admin;
+
+static uint32_t rd32(const uint8_t *p)
+{ return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static void wr32(uint8_t *p, uint32_t v)
+{ for (unsigned i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
+static int same_name(const char *a, const char *b)
+{
+    for (;; a++, b++) {
+        int x = (unsigned char)*a, y = (unsigned char)*b;
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y) return 0;
+        if (!x) return 1;
+    }
+}
+static int field(const uint8_t *p, size_t n)
+{
+    const uint8_t *end = memchr(p, 0, n);
+    if (!end || end == p) return 0;
+    for (const uint8_t *q = end; q < p + n; q++) if (*q) return 0;
+    return 1;
+}
+
+/* Account names: 1-31 characters, letters, digits, '_', '-', '.', ' '
+ * (acct_name_valid); the SSH user name is matched case-insensitively like
+ * the logon screen does, and the stored spelling is returned. */
+int ciuki_ssh_account_lookup(const char *name, struct ciuki_ssh_account *out)
+{
+    if (!name || !out) return EINVAL;
+    memset(out, 0, sizeof(*out));
+    size_t n = strlen(name);
+    if (!n || n > 31) return ENOENT;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+              c == '_' || c == '-' || c == '.' || c == ' ')) return ENOENT;
+    }
+    if (same_name(name, "SYSTEM")) return ENOENT; /* SYSTEM is not an account */
+    uint8_t body[312], reply[272];
+    uint32_t used = 0;
+    memset(body, 0, sizeof(body));
+    wr32(body, 1);
+    wr32(body + 24, (uint32_t)n);
+    memcpy(body + 48, name, n);
+    int r = __ciuki_account_rpc(ACCOUNTS_LOOKUP, body, sizeof(body), reply, 160, &used);
+    if (r) return r == ESRCH || r == ENOENT ? ENOENT : r;
+    uint32_t groups = rd32(reply + 20);
+    if (used != 160 || rd32(reply) != 1 || rd32(reply + 4) != 1 || rd32(reply + 28) || !groups || (groups & ~7u) ||
+        !field(reply + 32, 32) || !same_name((const char *)reply + 32, name)) return EIO;
+    out->uid = rd32(reply + 16);
+    if (out->uid == CIUKI_UID_SYSTEM || out->uid == CIUKI_UID_INVALID) return ENOENT;
+    out->gid = (groups & 4u) ? CIUKI_GID_GUESTS : CIUKI_GID_USERS;
+    out->admin = (groups & 1u) ? 1 : 0; /* ACCT_ADMIN == 3, ACCT_STANDARD == 2, ACCT_GUEST == 4 */
+    memcpy(out->name, reply + 32, 32);
+    snprintf(out->home, sizeof(out->home), "/Windows/Profiles/u%08x/Documents", (unsigned)out->uid);
+    snprintf(out->shell, sizeof(out->shell), "/Programs/ciuki-shell");
+    return 0;
+}
+
+/* Public keys live where the trial configuration can install them before the
+ * first logon creates a profile: /System/Settings/SSH/<account>/authorized_keys
+ * (PROGRAM class: everyone reads, administrators and SYSTEM write), so a
+ * standard account cannot add keys for itself or anyone else. */
+int ciuki_ssh_authorized_keys_path(const char *account, char *out, size_t capacity)
+{
+    if (!account || !out) return EINVAL;
+    int n = snprintf(out, capacity, "/System/Settings/SSH/%s/authorized_keys", account);
+    return n < 0 || (size_t)n >= capacity ? ENAMETOOLONG : 0;
+}

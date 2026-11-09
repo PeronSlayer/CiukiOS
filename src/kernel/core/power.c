@@ -641,8 +641,12 @@ static int power_force(bool off, uint32_t pid)
 }
 /* Session desktop coordinates local actions, including Guest. SYSTEM Setup
  * and the fixed logon roles have their separate, bounded power routes. */
+extern bool security_sshd_lineage(const struct process *) __attribute__((weak)); /* fx-ota ssh */
 static bool power_authorized(const struct process *caller)
 {
+    /* fx-ota ssh: the SSH service lineage (reboot/shutdown commands of the
+     * remote shell) shares the bounded SYSTEM route (REBOOT, OFF). */
+    if (security_sshd_lineage && security_sshd_lineage(caller)) return true;
     return security_device_desktop(caller) ||
         (security_device_setup(caller) && setup_mode && setup_mode()) ||
         (security_device_system(caller) && (security_role(caller) == CIUKI_SECURITY_ROLE_LOGON ||

@@ -48,7 +48,7 @@ static struct security_session security_sessions[CIUKI_SECURITY_SESSION_MAX];
 static struct security_subject system_subject;
 static struct proc_fd owner_endpoint_fds[CIUKI_OPEN_MAX];
 static uint32_t session_high_water, process_high_water = 1, launch_high_water;
-static uint32_t role_generations[9];
+static uint32_t role_generations[CIUKI_SECURITY_ROLE_SSHD+1];
 static const struct security_grant_ops *security_grants;
 static struct ciuki_security_console boot_console = { .version=1, .size=64,
     .console_generation=1, .grant_generation=1, .state=CIUKI_SECURITY_CONSOLE_TRUSTED,
@@ -417,11 +417,34 @@ uint32_t security_subject_pid(const struct security_subject *s) { return s ? s->
 uint32_t security_subject_process_generation(const struct security_subject *s) { return s ? s->process_generation : 0; }
 bool security_logon(const struct process *p)
 { return security_system(p) && security_role(p) == CIUKI_SECURITY_ROLE_LOGON && security_process_live(p); }
+/* fx-ota ssh: SYSTEM processes of the SSH service's lineage (the service, its
+ * per-connection session, the command shell and the programs the shell
+ * starts) may ask for the reboot/shutdown and the screen snapshot. Every hop
+ * must itself be a live SYSTEM process: a user-credential child never inherits
+ * the authority. */
+static const struct process *lineage_parent(const struct process *p)
+{
+    if (!p->ppid) return 0;
+    for (unsigned i = 1; i < CIUKI_PROCESS_MAX; i++) {
+        const struct process *q = proc_reserved_at_slot(i);
+        if (q && q->pid == p->ppid && q->state == PROC_LIVE) return q;
+    }
+    return 0;
+}
+bool security_sshd_lineage(const struct process *p)
+{
+    for (unsigned depth = 0; p && depth < 4; depth++) {
+        if (!security_system(p) || !security_process_live(p)) return false;
+        if (security_role(p) == CIUKI_SECURITY_ROLE_SSHD) return true;
+        p = lineage_parent(p);
+    }
+    return false;
+}
 const char *security_role_image(uint32_t role)
 {
     static const char *const paths[] = {0, "/System/Services/logon", "/System/Services/logon-ui",
         "/System/Services/accounts", 0, "/System/Services/registry", "/Programs/desktop",
-        "/System/Win32/w32srv", "/Programs/setup"};
+        "/System/Win32/w32srv", "/Programs/setup", "/System/Services/sshd"};
     return role < ARRAY_SIZE(paths) ? paths[role] : 0;
 }
 static struct process *role_process(uint32_t role, uint32_t session, bool preparing)

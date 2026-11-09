@@ -586,6 +586,55 @@ static int capture(struct proc_thread *t, struct ciuki_w32_display_args *a)
     t->cleanup=0; t->operation=0; capture_cleanup(&op);
     return e;
 }
+/* fx-ota ssh: the panel snapshot for the SSH service lineage (ciuki-screenshot).
+ * The same native-byte capture as the desktop's W32_DISPLAY_CAPTURE, without a
+ * present lease: it reads what the panel shows (desktop, fullscreen program or
+ * DOS session) at that instant. Authorization is the caller's (file_dispatch). */
+int display_capture_system(struct process *p, uint32_t record)
+{
+    struct ciuki_display_capture q;
+    int e=copy_from_user(&q,record,sizeof(q));
+    if (e) return e;
+    if (q.version!=CIUKI_DISPLAY_CAPTURE_VERSION || q.size!=sizeof(q) || q.bytes ||
+        q.reserved[0] || q.reserved[1] || q.reserved[2]) return -EINVAL;
+    struct fb_device f=*fbdev_get();
+    if (!f.present || !f.width || !f.height || f.width>2048 || f.height>2048 ||
+        !f.red_size || f.red_size>8 || !f.green_size || f.green_size>8 || !f.blue_size || f.blue_size>8 ||
+        f.red_pos+f.red_size>f.bpp || f.green_pos+f.green_size>f.bpp || f.blue_pos+f.blue_size>f.bpp ||
+        (f.bpp!=16 && f.bpp!=32)) return -ENODEV;
+    uint32_t bytes=f.width*f.height*4;
+    q.width=f.width; q.height=f.height; q.pitch=f.width*4; q.format=CIUKI_DISPLAY_CAPTURE_XRGB8888; q.bytes=bytes;
+    if (!q.address) return copy_to_user(record,&q,sizeof(q));
+    if (q.capacity<bytes) return -ENOSPC;
+    struct proc_thread *t=proc_thread_for(g_current);
+    if (!t || t->process!=p) return -EPERM;
+    struct capture_operation op={.memory=p->memory};
+    t->cleanup=capture_cleanup; t->operation=&op;
+    e=ua_pin(op.memory,&op.pin,q.address,bytes,true); op.pinned=!e;
+    if (!e) {
+        unsigned pages=(bytes+PAGE_SIZE-1)/PAGE_SIZE;
+        op.base=pmm_alloc_contig(pages);
+        if (!op.base) e=-ENOMEM;
+        else op.pages=pages;
+    }
+    if (!e) e=fbdev_capture(f.generation,P2V(op.base),bytes);
+    if (!e) {
+        uint8_t *raw=P2V(op.base); uint32_t *rgb=(void *)raw;
+        for (unsigned i=f.width*f.height;i--;) {
+            uint32_t v=0;
+            for (unsigned b=0;b<f.bpp/8;b++) v|=(uint32_t)raw[i*(f.bpp/8)+b]<<(b*8);
+            unsigned r=(v>>f.red_pos)&((1u<<f.red_size)-1);
+            unsigned g=(v>>f.green_pos)&((1u<<f.green_size)-1);
+            unsigned b=(v>>f.blue_pos)&((1u<<f.blue_size)-1);
+            r=capture_component(r,f.red_size);g=capture_component(g,f.green_size);b=capture_component(b,f.blue_size);
+            rgb[i]=(r<<16)|(g<<8)|b;
+            if (!(i&4095)) kpreempt_point();
+        }
+    }
+    if (!e) e=ua_write(op.memory,q.address,P2V(op.base),bytes);
+    t->cleanup=0; t->operation=0; capture_cleanup(&op);
+    return e ? e : copy_to_user(record,&q,sizeof(q));
+}
 uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *a)
 {
     struct process *p=t->process;
