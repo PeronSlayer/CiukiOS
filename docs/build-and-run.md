@@ -286,15 +286,17 @@ From the development PC (OpenSSH client; replace the address with the
 machine's, or use QEMU user-mode networking with
 `-netdev user,id=n0,hostfwd=tcp::2222-:22` and `-p 2222`/`-P 2222`):
 
+`scp` needs `-O` (the classic SCP protocol): OpenSSH 9 and later use SFTP by default, and the CiukiOS server has no SFTP subsystem yet.
+
 ```bash
 ssh -i legacy/local/ssh/owner_ed25519 CiukiUser@192.168.1.23          # interactive shell
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 ciuki-status
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-logs boot' > boot.log
-scp -i legacy/local/ssh/lead_ed25519 build/f0/update/pkg.cup CiukiUser@192.168.1.23:/Documents/Updates/
+scp -O -i legacy/local/ssh/lead_ed25519 build/f0/update/pkg.cup CiukiUser@192.168.1.23:/Documents/Updates/
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update stage /Documents/Updates/pkg.cup'
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 reboot
 ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-screenshot /Documents/shot.bmp'
-scp -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23:/Documents/shot.bmp .
+scp -O -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23:/Documents/shot.bmp .
 ```
 
 Shell built-ins: `help`, `whoami`, `ciuki-status` (build id, installed

@@ -76,7 +76,7 @@ class Deploy:
     def scp(self, local: Path, remote: str):
         a = self.args
         opts = [o if o != "-p" else "-P" for o in self.ssh_base()]
-        subprocess.run(["scp", *opts, str(local), f"{a.user}@{a.host}:{remote}"], check=True, timeout=self.args.timeout)
+        subprocess.run(["scp", "-O", *opts, str(local), f"{a.user}@{a.host}:{remote}"], check=True, timeout=self.args.timeout)
 
     def wait_ssh(self, want_down_first: bool, timeout: float) -> bool:
         deadline = time.monotonic() + timeout
