@@ -1,5 +1,5 @@
-/* fx-ota netlog on the real pinned stack: the collector (192.0.2.1:5514,
- * the synthetic server) receives the hello, the previous boot's black box,
+/* fx-ota netlog on the real pinned stack: the collector (10.0.2.2:5514 on a
+ * private /24, the synthetic server's MAC) receives the hello, the previous boot's black box,
  * then this boot's records captured before DHCP, in order; a full NIC
  * hand-off queue keeps records queued; the stack watch and the worker kick
  * both drive the sender; the shutdown flush leaves the statistics record. */
@@ -16,12 +16,16 @@ static const char *netlog_previous(size_t *n) { *n = sizeof(previous_boot) - 1; 
 static int netlog_frame(const unsigned char *f, unsigned bytes)
 {
     if (netlog_full) { netlog_refused++; return -EAGAIN; }
-    CHECK(!memcmp(f, server_mac, 6) && get32(f + 30) == 0xc0000201 && get16(f + 34) == 5514);
+    CHECK(!memcmp(f, server_mac, 6) && get32(f + 30) == 0x0a000202 && get16(f + 34) == 5514);
     unsigned length = get16(f + 38) - 8; CHECK(length <= NETLOG_DATAGRAM_MAX && 42 + length <= bytes);
     unsigned i = netlog_count; CHECK(i < NETLOG_SEEN);
     memcpy(netlog_seen[i], f + 42, length); netlog_seen[i][length] = 0; netlog_count = i + 1;
     return 0;
 }
+/* The polled panic/restart path: the fixture is the NIC driver. */
+static _Atomic unsigned emergency_frames;
+int netif_emergency_transmit(unsigned index, const void *frame, unsigned length)
+{ CHECK(index == 0); emergency_frames++; return netlog_frame(frame, length); }
 static void netlog_pass_core(void *unused) { (void)unused; netlog_core_pass(); }
 static void netlog_pass(void) { CHECK(tcpip_callback_wait(netlog_pass_core, NULL) == ERR_OK); }
 static int netlog_find(unsigned from, const char *msgid, const char *text)
@@ -43,15 +47,21 @@ static void netlog_tests(void)
         "[bootstat] bound adopt=0 previous_failed=0 failures=0 blamed=0x0 disabled=0x0 skipped=0x0 boot=7\n" };
     for (unsigned i = 0; i < 3; i++) netlog_capture(early[i], strlen(early[i]), false, false);
     static uint8_t memory[NETLOG_QUEUE_BYTES] __attribute__((aligned(4096)));
-    struct netlog_config c = { NETLOG_UNICAST, 5514, PP_HTONL(0xc0000201) };
-    netlog_configure(&c, memory, sizeof(memory));
+    struct netlog_config c = { NETLOG_UNICAST, 5514, PP_HTONL(0x0a000202), NETLOG_CF_SYSTEM_LOGS };
+    CHECK(!netlog_configure(&c, memory, sizeof(memory)));
     netlog_capture("[net] config boot=missing fallback=dhcp\n", 41, false, false);
     /* No interface yet: nothing is sent, the records wait. */
     netlog_pass(); CHECK(!netlog_count);
     CHECK(!net_stack_attach(0, client_mac, true)); check_address(PP_HTONL(0xc0000264));
-    /* First pass: the next hop is not in the ARP table; only a query goes. */
-    unsigned arp_before = arp_requests;
-    netlog_pass(); CHECK(!netlog_count && arp_requests > arp_before);
+    /* 192.0.2.0/24 (TEST-NET-1) is neither RFC 1918 nor link-local: the
+     * collector must be private (review L4). Move to 10.0.2.15/24 statically. */
+    struct ciuki_net_control lan = { .index = 0 };
+    net_config_default(&lan.config); lan.config.dhcp = 0;
+    lan.config.address = PP_HTONL(0x0a00020f); lan.config.mask = PP_HTONL(0xffffff00); lan.config.gateway = PP_HTONL(0x0a000202);
+    CHECK(!net_stack_config(0, CIUKI_NETCTL_SET, &lan)); check_address(PP_HTONL(0x0a00020f));
+    /* First pass: the collector is not in the ARP table; only a query goes. */
+    unsigned arp_before = netlog_arp;
+    netlog_pass(); CHECK(!netlog_count && netlog_arp > arp_before);
     /* The hello meets a full hand-off queue: retried with the same
      * sequence id, so the collector sees no false gap. */
     netlog_full = true; unsigned refused = netlog_refused;
@@ -69,10 +79,10 @@ static void netlog_tests(void)
     CHECK(netlog_find(3, "klog", "[init] storage done") == 3 && netlog_find(4, "klog", "[update] identity=") == 4 &&
           netlog_find(5, "klog", "[bootstat] bound") == 5 && netlog_find(6, "klog", "[net] config boot=") == 6);
     for (unsigned i = 4; i < 7; i++) CHECK(meta_seq(i) == meta_seq(i - 1) + 1);
-    CHECK(find_record(from_records, "[netlog] start ", "collector=192.0.2.1 port=5514") >= 0);
+    CHECK(find_record(from_records, "[netlog] start ", "collector=10.0.2.2 port=5514") >= 0);
     struct netlog_route r; netlog_get_route(&r);
     CHECK(r.valid && r.index == 0 && !memcmp(r.dst_mac, server_mac, 6) && !memcmp(r.src_mac, client_mac, 6) &&
-          r.dst_ip == PP_HTONL(0xc0000201) && r.src_ip == PP_HTONL(0xc0000264) && !strcmp(r.hostname, "ciukios"));
+          r.dst_ip == PP_HTONL(0x0a000202) && r.src_ip == PP_HTONL(0x0a00020f) && !strcmp(r.hostname, "ciukios"));
     /* A full NIC hand-off queue: nothing is lost or counted as an error. */
     unsigned seen = netlog_count; netlog_full = true;
     for (unsigned i = 0; i < 40; i++) { char line[64]; int n = snprintf(line, sizeof(line), "[t] burst %u\n", i); netlog_capture(line, (size_t)n, true, false); }
@@ -100,10 +110,18 @@ static void netlog_tests(void)
     static unsigned char hit[4096]; unsigned top = 0;
     for (unsigned i = 0; i < netlog_count; i++) { unsigned q = meta_seq(i); CHECK(q && q < sizeof(hit) && !hit[q]); hit[q] = 1; if (q > top) top = q; }
     for (unsigned q = 1; q <= top; q++) CHECK(hit[q]);
-    /* An off-link collector (behind the gateway) is refused: the log never
-     * leaves the local network. */
-    struct netlog_config far = { NETLOG_UNICAST, 5514, PP_HTONL(0xc6336407) };
-    netlog_configure(&far, 0, 0); unsigned before = netlog_count;
+    /* Review L5: the restart paths with interrupts off (fatal screen, the
+     * update lane's apply before kernel_reboot) still send, by polled
+     * transmit through the route the core published. */
+    extern bool netlog_host_interrupts_off;
+    netlog_capture("[t] restart with interrupts off\n", 32, false, false);
+    unsigned polled_from = netlog_count; netlog_host_interrupts_off = true;
+    CHECK(!netlog_flush(1000)); netlog_host_interrupts_off = false;
+    CHECK(netlog_find(polled_from, "klog", "[t] restart with interrupts off") >= 0 && emergency_frames);
+    /* An off-link private collector (behind the gateway) is refused: the
+     * log never leaves the local network. */
+    struct netlog_config far = { NETLOG_UNICAST, 5514, PP_HTONL(0xc0a80507), 0 };
+    CHECK(!netlog_configure(&far, 0, 0)); unsigned before = netlog_count;
     netlog_capture("[t] must stay local\n", 20, false, false);
     netlog_pass(); netlog_pass();
     CHECK(netlog_count == before && find_record(from_records, "[netlog] refused ", "reason=off_link") >= 0);

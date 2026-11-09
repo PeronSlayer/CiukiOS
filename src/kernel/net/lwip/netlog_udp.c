@@ -17,6 +17,7 @@
 #include <ciuki/kernel.h>
 #ifndef LWIP_HOST
 #include <ciuki/clock.h>
+#include <ciuki/cpu.h>
 #include <ciuki/blackbox.h>
 #pragma weak blackbox_replay
 #endif
@@ -43,6 +44,7 @@ static bool hello_ready, prev_ready;
 /* Host harness: the previous boot's black box. */
 #ifdef LWIP_HOST
 const char *(*netlog_host_replay)(size_t *);
+bool netlog_host_interrupts_off;
 static const char *previous(size_t *n) { if (netlog_host_replay) return netlog_host_replay(n); *n = 0; return 0; }
 #else
 static const char *previous(size_t *n) { if (blackbox_replay) return blackbox_replay(n); *n = 0; return 0; }
@@ -87,6 +89,10 @@ static bool route_ready(const struct netlog_config *c, struct netif **out, struc
         r->dst_ip = 0xffffffffu; memset(r->dst_mac, 0xff, 6);
     } else {
         ip4_addr_t dest = { c->address };
+        /* Review L4: the subnet test alone trusts the netmask (a /0 or a
+         * proxy-ARP router reaches beyond the LAN): the collector must also
+         * be a private (RFC 1918) or link-local address. */
+        if (!netlog_lan_address(c->address)) return false;
         /* The log never leaves the local network: an off-link collector
          * (one behind the default gateway) is refused, recorded once. */
         if (!ip4_addr_net_eq(&dest, netif_ip4_addr(n), netif_ip4_netmask(n))) {
@@ -266,6 +272,13 @@ int netlog_flush(uint32_t timeout_ms)
 {
     struct netlog_stats s; netlog_snapshot(&s);
     if (!s.enabled || !s.route || !kick_message) return 0;
+#ifndef LWIP_HOST
+    /* Interrupts off (fatal-screen restart, a caller already past its
+     * quiesce): no core thread runs, so the polled emergency path sends. */
+    if (!(read_eflags() & 0x200)) { netlog_panic_flush(); return 0; }
+#else
+    if (netlog_host_interrupts_off) { netlog_panic_flush(); return 0; }
+#endif
     uint64_t end = cu_now() + timeout_ms;
     post(true);
     for (;;) {

@@ -172,6 +172,7 @@ static void tcp_reply(const unsigned char *request,uint32_t sequence,uint32_t ac
     net_stack_input(0,f,34+h+bytes);
 }
 static int netlog_frame(const unsigned char *,unsigned);
+static _Atomic unsigned netlog_arp;
 int net_stack_transmit(unsigned index,const void *data,unsigned bytes)
 {
     if(index==1)return 0;
@@ -187,6 +188,12 @@ int net_stack_transmit(unsigned index,const void *data,unsigned bytes)
             unsigned char a[60]={0}; memcpy(a,f+6,6);memcpy(a+6,server_mac,6);put16(a+12,0x806);
             memcpy(a+14,f+14,6);put16(a+20,2);memcpy(a+22,server_mac,6);put32(a+28,0xc0000201);
             memcpy(a+32,f+22,10);arp_requests++;net_stack_input(0,a,60);
+        }
+        /* fx-ota netlog: the collector 10.0.2.2 on the private test LAN. */
+        if (bytes>=42 && get16(f+20)==1 && !memcmp(f+38,"\x0a\x00\x02\x02",4)) {
+            unsigned char a[60]={0}; memcpy(a,f+6,6);memcpy(a+6,server_mac,6);put16(a+12,0x806);
+            memcpy(a+14,f+14,6);put16(a+20,2);memcpy(a+22,server_mac,6);put32(a+28,0x0a000202);
+            memcpy(a+32,f+22,10);netlog_arp++;net_stack_input(0,a,60);
         }
         return 0;
     }

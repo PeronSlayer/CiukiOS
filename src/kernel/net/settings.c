@@ -64,18 +64,31 @@ static void netlog_decide(int file_state, size_t bytes)
     else if (file_state > 0 && !parsed) { chosen = file; source = "file"; reason = "saved"; }
     else if (file_state > 0) { source = "file"; reason = "invalid"; }
     else if (file_state < 0) { source = "file"; reason = "read_failed"; }
+    /* Review M6: broadcast only under QEMU; SYSTEM logs only to a unicast
+     * collector named in BOOT.CFG or netlog.cfg (not the QEMU item). */
+    if (g_boot.flags & CBI_F_SMBIOS_QEMU) chosen.flags |= NETLOG_CF_QEMU;
+    if (chosen.mode == NETLOG_UNICAST && source[0] != 'q' && source[0] != 'n') /* "boot" or "file" */
+        chosen.flags |= NETLOG_CF_SYSTEM_LOGS;
+    if (chosen.mode == NETLOG_BROADCAST && !(chosen.flags & NETLOG_CF_QEMU)) {
+        reason = "broadcast_hardware"; chosen.mode = NETLOG_OFF;
+    }
     void *memory = 0; size_t size = 0;
     if (chosen.mode != NETLOG_OFF) {
         uint32_t phys = pmm_alloc_contig(NETLOG_QUEUE_BYTES / PAGE_SIZE);
         if (phys) { memory = P2V(phys); size = NETLOG_QUEUE_BYTES; }
     }
-    netlog_configure(&chosen, memory, size);
+    int refused = netlog_configure(&chosen, memory, size);
+    if (refused) {
+        reason = refused == NETLOG_REFUSED_BROADCAST ? "broadcast_hardware" : "not_lan_address";
+        for (uint32_t i = 0; memory && i < NETLOG_QUEUE_BYTES / PAGE_SIZE; i++) pmm_free(V2P(memory) + i * PAGE_SIZE);
+    }
     struct netlog_stats s; netlog_snapshot(&s);
     const uint8_t *a = (const uint8_t *)&chosen.address; char target[16] = "none";
     if (chosen.mode == NETLOG_BROADCAST) memcpy(target, "broadcast", 10);
     else if (chosen.mode == NETLOG_UNICAST) ksnprintf(target, sizeof(target), "%u.%u.%u.%u", a[0], a[1], a[2], a[3]);
-    klog("[netlog] config source=%s reason=%s state=%s collector=%s port=%u queue=%u records=%u dropped=%llu",
-         source, reason, s.enabled ? "on" : "off", target, chosen.port, s.capacity, s.queued, (unsigned long long)s.dropped);
+    klog("[netlog] config source=%s reason=%s state=%s collector=%s port=%u system_logs=%u queue=%u records=%u dropped=%llu",
+         source, reason, s.enabled ? "on" : "off", target, chosen.port, s.enabled && (chosen.flags & NETLOG_CF_SYSTEM_LOGS) ? 1u : 0u,
+         s.capacity, s.queued, (unsigned long long)s.dropped);
 }
 extern int net_control_driver(unsigned, struct ciuki_net_control *, bool) __attribute__((weak));
 static int identity(unsigned index, struct net_config_identity *id)

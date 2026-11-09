@@ -88,12 +88,19 @@ root privileges. Port 514 (RFC 5426 3.3) is one setting away
 (`port=514`, `netlog=<ip>:514`).
 
 **N3. Local network only.** RFC 5426 4.3 allows the UDP transport only on
-managed networks. The collector must be on the interface's own subnet (an
+managed networks. A unicast collector must be a private (RFC 1918: 10/8,
+172.16/12, 192.168/16) or link-local (RFC 3927: 169.254/16) address, as
+for the SSH lane: the parsers, `netlog_configure()` and the sender each
+refuse any other. It must also be on the interface's own subnet (an
 off-link address is refused once with `[netlog] refused collector=...
-reason=off_link`) or the limited broadcast; nothing is sent through the
+reason=off_link`): the subnet test alone would trust a wide netmask or a
+proxy-ARP router (review L4, 2026-11-09). Nothing is sent through the
 default gateway and nothing listens (the source port is bound only so
 that the panic path knows it; inbound datagrams to it are discarded by
-lwIP). Netlog is off unless configured (N7).
+lwIP). The limited broadcast is accepted only under QEMU (SMBIOS), never
+on hardware (review M6: every LAN host would receive the stream; the
+stream stays a unicast to a named PC). Netlog is off unless configured
+(N7).
 
 **N4. Producer queue (never blocks).** Every record that reaches the boot
 log is offered to netlog first, in `bootlog.c`'s `capture()`, before that
@@ -106,8 +113,22 @@ allocate, wait or log; a full ring drops its oldest records and counts them
 a 32 KiB static ring (the T23 trials log about 12 KiB before `C:\SYSTEM` is
 read). When netlog is enabled the queue moves into 256 KiB of NORMAL pages
 (the trials log 40-55 KiB before the DHCP lease); off, the ring is emptied
-and capture stops. Image BSS grows by 39 KiB (`netlog.o`), within the
-boot-map headroom (img32: 2,363,392 bytes for 2,097,152 required).
+and capture stops.
+
+Size (review L6), measured from the i686 objects: `netlog.o` 15,535 bytes
+of code and 39,312 of BSS, `netlog_udp.o` 4,894 and 4,736, the settings,
+NIC, output, power and loader glue about 2 KiB: about 22 KiB of code and
+45 KiB of BSS, some 17 pages. Two kernel limits apply. The kernel
+builder's boot-map guard (16 MiB minus the worst-case page tables, nine
+early DMA pages and 2 MiB of headroom) had 266,240 spare bytes on img32
+(`__kernel_end` 0xc0cb6000: 2,363,392 bytes of headroom for 2,097,152
+required); netlog leaves about 196 KiB (48 pages) for the update lane's
+BearSSL and everything else. The loader's file limit (16 MiB,
+`src/boot/ciukldr/elf.inc`; the image recipe fails above 75 %, 12,582,912
+bytes, of the debug-stripped kernel) is far: img32's installed kernel is
+6,186,376 bytes, about 6.21 MB with netlog. The early ring can drop to
+16 KiB (about 12 KiB is logged before `C:\SYSTEM` is read on the T23) if
+the boot-map headroom gets tight.
 
 **N5. Sender on the TCP/IP core.** One pass runs from the stack's 250 ms
 watch and from one preallocated message posted by the NIC worker after it
@@ -126,8 +147,18 @@ came up are the replay. A `[netlog] sent= dropped= queued= errors= bytes=
 boot_id= boots= identity= base=` record is logged every 60 s when the
 counters changed (every 10 minutes otherwise); it goes into `BOOT.LOG` too.
 A shutdown or restart (`power.c`, also the forced path) logs the final
-statistics record and waits at most 1 s for the queue to empty before the
-storage flush and the device quiesce.
+statistics record and waits at most 1 s for the queue to empty, after the
+storage flush (so its records reach the LAN too) and before the device
+quiesce stops the network (review L5).
+
+Restart contract for the other lanes (review L5): call
+`netlog_flush(NETLOG_FLUSH_MS)` (`<ciuki/netlog.h>`, 1000 ms) right before
+`kernel_reboot()`. With interrupts on (task context) it waits at most the
+bound while the core sends; with interrupts off it sends the newest 64
+records by the polled panic path. `core/reboot.c` defines a weak default
+that returns 0, so a kernel or a harness without netlog links without an
+undefined weak symbol. The fatal screen's restart already calls it; the
+update lane's reboot after applying a package calls it the same way.
 
 **N6. Crash records (panic path).** As netconsole's netpoll: after the
 panic records are written (`rec_emit_panicsafe`, which also feeds the
@@ -151,8 +182,8 @@ covered by N5's flush; one that panics is covered here.
    SMBIOS says QEMU), same tokens as BOOT.CFG. A QEMU run streams without
    rebuilding the image and without becoming a test request.
 2. BOOT.CFG token, like Linux's `netconsole=`: `netlog=<a.b.c.d>[:port]`,
-   `netlog=broadcast[:port]`, `netlog=0` (off, wins over everything else
-   on the line). The loader, which refuses unknown tokens, accepts
+   `netlog=broadcast[:port]` (QEMU only), `netlog=0` (off, wins over
+   everything else on the line). The loader, which refuses unknown tokens, accepts
    `netlog=` followed by 1 to 21 printable characters and leaves it in the
    copied options (`src/boot/ciukldr/menu.inc`, 48 bytes of the 647 free);
    the kernel validates the value.
@@ -165,19 +196,22 @@ covered by N5's flush; one that panics is covered here.
    port=5514
    ```
 
-   `collector=broadcast` sends to 255.255.255.255 (any PC on the segment
-   can listen). `enabled=0` disables. An unknown key, a duplicate key or an
+   `collector=broadcast` sends to 255.255.255.255, under QEMU only (on
+   hardware it is refused: `reason=broadcast_hardware`). `enabled=0`
+   disables. This file is the settings source of the trial configuration
+   (the update lane's `trial.cfg` carries no `netlog_*` keys). An unknown key, a duplicate key or an
    invalid value makes the file invalid (netlog stays off; the reason is
    logged).
 
 No source means off: release images carry neither the token nor the file.
-A trial configuration adds `netlog=<development PC address>` (or
-`netlog=broadcast`) to the hardware BOOT.CFG, or ships `netlog.cfg`. The
-decision is logged once: `[netlog] config source=qemu|boot|file|none
-reason=... state=on|off collector=... port=... queue=... records=...
+A trial configuration adds `netlog=<development PC address>` to the
+hardware BOOT.CFG, or ships `netlog.cfg`. The decision is logged once:
+`[netlog] config source=qemu|boot|file|none reason=token|saved|absent|
+invalid|invalid_token|read_failed|broadcast_hardware|not_lan_address
+state=on|off collector=... port=... system_logs=0|1 queue=... records=...
 dropped=...`. DHCP option 7 (Log Server, RFC 2132 3.7) is not used: QEMU's
 user network and consumer routers do not serve it, and requesting it needs
-another upstream lwIP patch; broadcast covers the no-configuration case.
+another upstream lwIP patch.
 
 **N8. Identity of a boot.** The boot id (PROCID) is random per boot
 (`net_stack_random_id`, the stack's seeded generator). Netlog reads the
@@ -191,8 +225,12 @@ base=none`, and the collector uses its `--image-sha` option.
 **N9. SYSTEM logs.** What SYSTEM appends to `C:\SYSTEM\LOGS` (its own jobs
 and the administrators' maintenance reports `SCANDISK.LOG`, `SFC.LOG`) is
 streamed line by line after the write succeeds (`syslog`, APP-NAME = file
-name). Per-user logs and crash reports in profiles are never streamed (the
-XP Event Log model of `fs/sysvc.c`: they belong to the user).
+name), but only to a unicast collector named explicitly in `netlog.cfg`
+or `BOOT.CFG` (`system_logs=1` in the config record): the folder is
+`POLICY_SECRET` (`fs/security_policy.c`), so never to a broadcast and not
+to the QEMU item's collector (review M6). Per-user logs and crash reports
+in profiles are never streamed (the XP Event Log model of `fs/sysvc.c`:
+they belong to the user).
 
 **N10. Collector.** `scripts/netlog_recv.py` is a long-lived process the
 lead starts once. It parses RFC 5424, keeps one session per (source

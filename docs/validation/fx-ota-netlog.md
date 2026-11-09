@@ -79,3 +79,12 @@ collector file with `BOOT.LOG` of the same boot (same lines, nothing
 missing before `[net] dhcp state=bound`). The panic path's polled
 transmit has run only against the host model so far: confirm it first on
 QEMU (default NIC, then `e100`/eepro100) and then on the T23's e100.
+
+## Review fixes (2026-11-09, on d26633345)
+
+| Finding | Fix | Regression (fails on d26633345) |
+| --- | --- | --- |
+| M6: `C:\SYSTEM\LOGS` (POLICY_SECRET) lines streamed, also by broadcast | broadcast accepted only with `NETLOG_CF_QEMU` (SMBIOS QEMU), refused on hardware (`reason=broadcast_hardware`); SYSTEM log lines only with `NETLOG_CF_SYSTEM_LOGS`, set for a unicast collector from `BOOT.CFG` or `netlog.cfg` (not the QEMU item, never broadcast) | `netlog_test` `exposure` (old `netlog_configure` returns nothing and accepts every broadcast) |
+| L4: LAN check was netmask-only | collector must be RFC 1918 or link-local in the parsers, `netlog_configure()` and the sender, besides on-link | `netlog_test` `exposure` (old parser accepts `collector=8.8.8.8`, `netlog=203.0.113.5`); the lwIP case now runs on 10.0.2.0/24 and refuses an off-link 192.168.5.7 |
+| L5: flush before the storage flush; restarts without flush | `power.c` flushes after the storage flush and before the quiesce (orderly and forced, 1 s); `netlog_flush` works with interrupts off (polled path), a weak default in `core/reboot.c`, called by the fatal-screen restart; the update lane calls it before `kernel_reboot()` | `power_runtime_test` `test_netlog_order` (`Assertion ... !strcmp(netlog_order, "S")` fails on the old power.c); lwIP case "restart with interrupts off" through `netif_emergency_transmit` |
+| L6: kernel size | measured in the design (N4): about 22 KiB code + 45 KiB BSS; img32 boot-map spare 266,240 → about 196 KiB; installed kernel 6.19 MB of the 12.58 MB cap | n/a |

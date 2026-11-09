@@ -160,15 +160,18 @@ Enable it on the CiukiOS side with one of (first match wins):
 | Where | Example | Use |
 | --- | --- | --- |
 | QEMU fw_cfg item | `-fw_cfg name=opt/it.alcybercloud.ciukios/netlog,string=netlog=10.0.2.2` | QEMU runs, no image change, not a test request |
-| `BOOT.CFG` token | `safe=0 serial=1 netlog=192.168.1.20` (or `netlog=broadcast`, `netlog=<ip>:514`, `netlog=0`) | trial hardware image |
+| `BOOT.CFG` token | `safe=0 serial=1 netlog=192.168.1.20` (or `netlog=<ip>:514`, `netlog=0`) | trial hardware image |
 | `C:\SYSTEM\SETTINGS\netlog.cfg` | `enabled=1`, `collector=192.168.1.20`, `port=5514` | trial configuration on an installed system |
 
 Under QEMU user-mode networking the guest reaches the host's loopback at
 `10.0.2.2`, so the collector's default bind (all addresses, port 5514)
 receives it; the netdev must not use `restrict=on` (the runner's `f6-net`
 cases do). On the LAN the collector must be on the same subnet as CiukiOS
-(an off-link address is refused) and the PC's firewall must accept UDP
-5514. The boot log records `[netlog] config source= state=`, `[netlog]
+(an off-link address is refused), its address must be private (10/8,
+172.16/12, 192.168/16) or link-local (169.254/16), and the PC's firewall
+must accept UDP 5514. `netlog=broadcast` and `collector=broadcast` work
+only under QEMU. Lines of `C:\SYSTEM\LOGS` are streamed only to a
+collector named in `BOOT.CFG` or `netlog.cfg`. The boot log records `[netlog] config source= state=`, `[netlog]
 start collector=` and, every minute while sending, `[netlog] sent=`.
 
 ### Reused Wine DLLs (f5-20D)

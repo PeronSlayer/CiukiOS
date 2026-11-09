@@ -59,11 +59,19 @@ enum netlog_kind {
     NETLOG_HELLO,    /* stream start: identity of this boot */
 };
 enum netlog_mode { NETLOG_OFF, NETLOG_UNICAST, NETLOG_BROADCAST };
+/* fx-ota review M6: broadcast exists only under QEMU (SMBIOS), and the
+ * SYSTEM logs (C:\SYSTEM\LOGS is POLICY_SECRET) go only to a unicast
+ * collector configured explicitly in netlog.cfg or BOOT.CFG. */
+#define NETLOG_CF_QEMU 1u        /* the platform is QEMU (SMBIOS) */
+#define NETLOG_CF_SYSTEM_LOGS 2u /* explicit unicast from netlog.cfg/BOOT.CFG */
 struct netlog_config {
     uint8_t mode;     /* enum netlog_mode */
     uint16_t port;    /* host order */
     uint32_t address; /* IPv4, network byte order (UNICAST) */
+    uint8_t flags;    /* NETLOG_CF_*, set by the caller, never by the parsers */
 };
+/* netlog_configure results: what was refused (netlog stays off). */
+enum netlog_refusal { NETLOG_ACCEPTED, NETLOG_REFUSED_BROADCAST, NETLOG_REFUSED_ADDRESS };
 struct netlog_record {
     uint32_t seq, uptime_ms;
     uint16_t length;
@@ -105,8 +113,13 @@ int netlog_parse_settings(const char *, size_t, struct netlog_config *);
  * 1 found (out set), 0 absent, -1 malformed token. */
 int netlog_parse_boot_option(const char *, size_t, struct netlog_config *);
 /* Once at boot: OFF empties the queue and stops capture. ON with memory
- * moves the queued records into it (bytes >= NETLOG_EARLY_BYTES). */
-void netlog_configure(const struct netlog_config *, void *memory, size_t bytes);
+ * moves the queued records into it (bytes >= NETLOG_EARLY_BYTES). A
+ * broadcast without NETLOG_CF_QEMU or a unicast collector outside RFC 1918
+ * / link-local is refused (returned) and leaves netlog off. */
+int netlog_configure(const struct netlog_config *, void *memory, size_t bytes);
+/* RFC 1918 (10/8, 172.16/12, 192.168/16) or link-local 169.254/16
+ * (RFC 3927), network byte order: the only collectors allowed. */
+bool netlog_lan_address(uint32_t);
 bool netlog_config_get(struct netlog_config *); /* true: enabled */
 bool netlog_decided(void);
 
@@ -137,7 +150,13 @@ int netif_emergency_transmit(unsigned index, const void *frame, unsigned length)
 /* ---- lwIP glue (net/lwip/netlog_udp.c) ---- */
 void netlog_core_pass(void);    /* TCP/IP core thread */
 void netlog_kick(void);         /* any task: posts one preallocated core pass */
-int netlog_flush(uint32_t timeout_ms); /* task context, before shutdown */
+/* Before a restart or power-off (fx-ota review L5): the final statistics
+ * record, then at most timeout_ms while the core sends the queue. Task
+ * context with interrupts on; with interrupts off (fatal-screen restart,
+ * update apply before kernel_reboot) it sends by polled transmit instead.
+ * core/reboot.c holds a weak default returning 0, so a kernel or harness
+ * without netlog links and calls it unconditionally. */
+int netlog_flush(uint32_t timeout_ms);
 
 /* Host fixtures: the clock and a lock-free reset. */
 void netlog_reset(void);

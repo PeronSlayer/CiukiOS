@@ -172,7 +172,9 @@ void netlog_capture(const char *s, size_t n, bool periodic, bool verbose)
 }
 void netlog_system_log(const char *name, const void *data, size_t n)
 {
-    if (!name || !data || !n || state != ENABLED) return;
+    /* M6: POLICY_SECRET contents only to an explicit unicast collector. */
+    if (!name || !data || !n || state != ENABLED || config.mode != NETLOG_UNICAST ||
+        !(config.flags & NETLOG_CF_SYSTEM_LOGS)) return;
     char app[NETLOG_APP_MAX + 1]; unsigned a = 0;
     for (; name[a] && name[a] != '.' && a < NETLOG_APP_MAX; a++) app[a] = value_char(name[a]) ? name[a] : '_';
     app[a] = 0;
@@ -202,8 +204,13 @@ static bool ipv4(const char *s, size_t n, uint32_t *out, size_t *used)
         if (part < 3) { if (i >= n || s[i] != '.') return false; i++; }
     }
     copy(out, b, 4); *used = i;
-    /* A unicast collector: no 0/8, loopback, multicast or reserved/broadcast. */
-    return b[0] && b[0] != 127 && b[0] < 224;
+    return netlog_lan_address(*out);
+}
+bool netlog_lan_address(uint32_t address)
+{
+    uint8_t b[4]; copy(b, &address, 4);
+    return b[0] == 10 || (b[0] == 172 && (b[1] & 0xf0) == 16) || (b[0] == 192 && b[1] == 168) ||
+           (b[0] == 169 && b[1] == 254);
 }
 static bool number(const char *s, size_t n, uint32_t max, uint32_t *out)
 {
@@ -230,7 +237,7 @@ static bool collector(const char *s, size_t n, struct netlog_config *c, bool wit
 int netlog_parse_settings(const char *text, size_t n, struct netlog_config *out)
 {
     if (!text || !out || n > NETLOG_SETTINGS_BYTES) return -1;
-    struct netlog_config c = { NETLOG_OFF, NETLOG_DEFAULT_PORT, 0 };
+    struct netlog_config c = { NETLOG_OFF, NETLOG_DEFAULT_PORT, 0, 0 };
     unsigned seen = 0; int enabled = 1; bool target = false;
     for (size_t at = 0; at < n;) {
         size_t end = at; while (end < n && text[end] != '\n') end++;
@@ -263,7 +270,7 @@ int netlog_parse_boot_option(const char *s, size_t n, struct netlog_config *out)
 {
     if (!s || !out) return 0;
     int found = 0; bool off = false;
-    struct netlog_config c = { NETLOG_OFF, NETLOG_DEFAULT_PORT, 0 };
+    struct netlog_config c = { NETLOG_OFF, NETLOG_DEFAULT_PORT, 0, 0 };
     /* The loader's token rules: separators are control bytes and space. */
     for (size_t i = 0; i < n && s[i];) {
         while (i < n && s[i] && (unsigned char)s[i] <= 32) i++;
@@ -272,19 +279,22 @@ int netlog_parse_boot_option(const char *s, size_t n, struct netlog_config *out)
         if (!starts(s + start, i - start, "netlog=")) continue;
         const char *v = s + start + 7; size_t vn = i - start - 7;
         if (same(v, vn, "0")) { off = true; found = 1; continue; }
-        struct netlog_config t = { NETLOG_OFF, NETLOG_DEFAULT_PORT, 0 };
+        struct netlog_config t = { NETLOG_OFF, NETLOG_DEFAULT_PORT, 0, 0 };
         if (!collector(v, vn, &t, true)) return -1;
         c = t; found = 1;
     }
-    if (off) c = (struct netlog_config){ NETLOG_OFF, NETLOG_DEFAULT_PORT, 0 };
+    if (off) c = (struct netlog_config){ NETLOG_OFF, NETLOG_DEFAULT_PORT, 0, 0 };
     if (found) *out = c;
     return found;
 }
-void netlog_configure(const struct netlog_config *c, void *memory, size_t bytes)
+int netlog_configure(const struct netlog_config *c, void *memory, size_t bytes)
 {
+    int refused = !c || c->mode == NETLOG_OFF ? NETLOG_ACCEPTED :
+        c->mode == NETLOG_BROADCAST && !(c->flags & NETLOG_CF_QEMU) ? NETLOG_REFUSED_BROADCAST :
+        c->mode == NETLOG_UNICAST && !netlog_lan_address(c->address) ? NETLOG_REFUSED_ADDRESS : NETLOG_ACCEPTED;
     uint32_t f = lock();
     in_lock = true;
-    if (!c || c->mode == NETLOG_OFF || !c->port) {
+    if (refused || !c || c->mode == NETLOG_OFF || !c->port) {
         state = DISABLED; config = (struct netlog_config){0};
         q.buf = early; q.cap = NETLOG_EARLY_BYTES; ring_empty(&q);
     } else {
@@ -304,6 +314,7 @@ void netlog_configure(const struct netlog_config *c, void *memory, size_t bytes)
     }
     in_lock = false;
     unlock(f);
+    return refused;
 }
 bool netlog_config_get(struct netlog_config *out)
 {

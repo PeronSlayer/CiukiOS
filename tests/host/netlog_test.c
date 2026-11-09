@@ -38,8 +38,8 @@ static void line(char *out, unsigned length, uint32_t tag)
 static void queue_model(void)
 {
     netlog_reset(); captured_seq = 0;
-    struct netlog_config on = { NETLOG_BROADCAST, 514, 0xffffffffu };
-    netlog_configure(&on, 0, 0); /* no memory: the early ring stays */
+    struct netlog_config on = { NETLOG_BROADCAST, 514, 0xffffffffu, NETLOG_CF_QEMU };
+    CHECK(!netlog_configure(&on, 0, 0)); /* no memory: the early ring stays */
     uint64_t consumed = 0; uint32_t last = 0;
     char text[1100];
     for (unsigned round = 0; round < 60000; round++) {
@@ -83,7 +83,7 @@ static void configure_moves(void)
     CHECK(s.dropped && s.queued < 200 && !s.decided);
     uint32_t dropped = (uint32_t)s.dropped;
     void *memory = aligned_alloc(4096, NETLOG_QUEUE_BYTES);
-    struct netlog_config c = { NETLOG_UNICAST, 5514, 0x0202000a };
+    struct netlog_config c = { NETLOG_UNICAST, 5514, 0x0202000a, 0 };
     netlog_configure(&c, memory, NETLOG_QUEUE_BYTES);
     netlog_snapshot(&s);
     CHECK(s.enabled && s.decided && s.capacity == NETLOG_QUEUE_BYTES && s.dropped == dropped);
@@ -97,7 +97,7 @@ static void configure_moves(void)
     CHECK(want == 601);
     /* OFF empties the queue and stops capture (release images). */
     cap("[x] before off");
-    struct netlog_config off = { NETLOG_OFF, 0, 0 };
+    struct netlog_config off = { NETLOG_OFF, 0, 0, 0 };
     netlog_configure(&off, 0, 0);
     netlog_capture("[x] after\n", 10, false, false);
     netlog_system_log("SCANDISK.LOG", "line\n", 5);
@@ -110,8 +110,8 @@ static void configure_moves(void)
 static void lines_and_kinds(void)
 {
     netlog_reset();
-    struct netlog_config c = { NETLOG_BROADCAST, 514, 0xffffffffu };
-    netlog_configure(&c, 0, 0);
+    struct netlog_config c = { NETLOG_UNICAST, 514, 0x1401a8c0, NETLOG_CF_SYSTEM_LOGS };
+    CHECK(!netlog_configure(&c, 0, 0));
     netlog_capture("one\r\ntwo\n\nthree", 15, true, false);
     char big[3001]; memset(big, 'x', 3000); big[3000] = '\n';
     netlog_capture(big, 3001, true, true);
@@ -136,6 +136,45 @@ static void lines_and_kinds(void)
     puts("PASS records: one per line, CR/empty lines dropped, 1024-octet continuation, kinds, SYSTEM log app name, identity and boot counter sniffed");
 }
 
+/* fx-ota review M6/L4 (fail on d26633345): broadcast only under QEMU, a
+ * collector only on a private or link-local address, SYSTEM log lines
+ * (POLICY_SECRET C:\\SYSTEM\\LOGS) only to an explicit unicast collector. */
+static void exposure(void)
+{
+    struct netlog_config c; struct netlog_record r; struct netlog_stats s;
+    const char *public_file = "collector=8.8.8.8\n";
+    CHECK(netlog_parse_settings(public_file, strlen(public_file), &c) == -1);
+    const char *edges[] = { "collector=172.32.0.1\n", "collector=172.15.255.1\n", "collector=192.169.0.1\n",
+        "collector=169.253.0.1\n", "collector=100.64.0.1\n" };
+    for (unsigned i = 0; i < 5; i++) CHECK(netlog_parse_settings(edges[i], strlen(edges[i]), &c) == -1);
+    const char *lan[] = { "collector=10.1.2.3\n", "collector=172.16.0.1\n", "collector=172.31.255.254\n",
+        "collector=192.168.0.9\n", "collector=169.254.7.7\n" };
+    for (unsigned i = 0; i < 5; i++) CHECK(!netlog_parse_settings(lan[i], strlen(lan[i]), &c) && c.mode == NETLOG_UNICAST && !c.flags);
+    char options[128] = "safe=0 netlog=203.0.113.5";
+    CHECK(netlog_parse_boot_option(options, sizeof(options), &c) == -1);
+    /* Broadcast on hardware is refused; under QEMU it is accepted. */
+    netlog_reset();
+    struct netlog_config bc = { NETLOG_BROADCAST, 5514, 0xffffffffu, 0 };
+    CHECK(netlog_configure(&bc, 0, 0) == NETLOG_REFUSED_BROADCAST);
+    netlog_capture("[t] x\n", 6, false, false); netlog_snapshot(&s);
+    CHECK(!s.enabled && s.decided && !s.queued);
+    netlog_reset(); bc.flags = NETLOG_CF_QEMU;
+    CHECK(netlog_configure(&bc, 0, 0) == NETLOG_ACCEPTED); netlog_snapshot(&s); CHECK(s.enabled);
+    /* ...but even there the SYSTEM logs stay home. */
+    netlog_system_log("SCANDISK.LOG", "secret\n", 7); CHECK(!netlog_peek(&r));
+    /* A public unicast address handed to configure directly is refused too. */
+    netlog_reset();
+    struct netlog_config pub = { NETLOG_UNICAST, 5514, 0x08080808, NETLOG_CF_SYSTEM_LOGS };
+    CHECK(netlog_configure(&pub, 0, 0) == NETLOG_REFUSED_ADDRESS); netlog_snapshot(&s); CHECK(!s.enabled);
+    /* Unicast without the explicit-configuration flag (the QEMU item): kernel
+     * records yes, SYSTEM log lines no. */
+    netlog_reset();
+    struct netlog_config qemu = { NETLOG_UNICAST, 5514, 0x0202000a, NETLOG_CF_QEMU };
+    CHECK(!netlog_configure(&qemu, 0, 0));
+    netlog_system_log("SFC.LOG", "secret\n", 7); CHECK(!netlog_peek(&r));
+    netlog_capture("[t] kernel\n", 11, false, false); CHECK(netlog_peek(&r) && r.kind == NETLOG_BOOT);
+    puts("PASS exposure: broadcast only under QEMU, RFC 1918/link-local collectors only, SYSTEM logs only to an explicit unicast collector");
+}
 static void settings(void)
 {
     struct netlog_config c;
@@ -250,7 +289,7 @@ int netif_emergency_transmit(unsigned index, const void *frame, unsigned length)
 static void panic_path(void)
 {
     netlog_reset();
-    struct netlog_config c = { NETLOG_UNICAST, 5514, 0x0202000a };
+    struct netlog_config c = { NETLOG_UNICAST, 5514, 0x0202000a, 0 };
     netlog_configure(&c, 0, 0);
     char text[64];
     for (unsigned i = 0; i < 100; i++) { snprintf(text, sizeof(text), "[t] record %u\n", i); netlog_capture(text, strlen(text), false, false); }
@@ -302,7 +341,7 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--emit")) { emit(); return 0; }
     netlog_host_now = 5;
-    queue_model(); configure_moves(); lines_and_kinds(); settings(); format(); frames(); panic_path();
+    queue_model(); configure_moves(); lines_and_kinds(); settings(); exposure(); format(); frames(); panic_path();
     for (unsigned i = 0; i < MAXSEQ; i++) free(expected[i]);
     puts("PASS fx-ota netlog core host suite");
     return 0;
