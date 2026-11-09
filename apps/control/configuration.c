@@ -6,6 +6,7 @@
 #include "../desktop/settings.h"
 #include "../desktop/catalog.h"
 #include "../../sdk/libreg/internal.h"
+#include "../../sdk/libciuki/intl_model.h"
 #include <ciuki/tzrule.h>
 #include <ciuki/tzdata.h>
 #include <errno.h>
@@ -70,6 +71,16 @@ static int desktop(const struct cp_configuration_store *s,const struct setup_ans
     if (!e) {
         cfg->keyboard=!strcmp(a->keyboard,"it") ? CFG_KEYS_IT : CFG_KEYS_US;
         cfg->keyboard_default=cfg->keyboard;cfg->keyboard_mask|=1u<<cfg->keyboard;
+        /* fx-l10n: the language chosen first in Setup is the machine's UI
+         * language (every user who never picks another) and, as in an
+         * Italian Windows installation, the default regional formats. An
+         * English installation writes neither line: English is the default. */
+        if (!strcmp(a->language,"it")) {
+            if (cim_cfg_store(cfg->extra,sizeof(cfg->extra),"it")) e=-E2BIG;
+            reg_defaults(&cfg->regional,1);
+        } else if (cim_cfg_store(cfg->extra,sizeof(cfg->extra),NULL)) e=-E2BIG;
+    }
+    if (!e) {
         size_t bytes=cfg_format(cfg,text,CFG_TEXT_MAX);
         e=bytes ? s->write(s->ctx,"system/settings/desktop.cfg",text,(unsigned)bytes) : -E2BIG;
     }

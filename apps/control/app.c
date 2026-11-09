@@ -2,6 +2,7 @@
  * Control Panel pages (control.h). Settings I/O goes through cp_host; the
  * optional Fonts page reads its trusted store through libfont. */
 #include "control.h"
+#include "l10n.h"                  /* fx-l10n: the control text domain */
 #include "../desktop/profile.h"
 #include "../desktop/saver.h"
 #include "../desktop/pointer_image.h"
@@ -2883,6 +2884,9 @@ void cp_open(struct cp_app *a, int page)
     if (page==CP_REGIONAL && a->page!=CP_REGIONAL) {
         load(a,&a->cfg); a->regional_edit=a->cfg.regional;
         reg_sanitize(&a->regional_edit); a->regional_tab=0;
+        /* fx-l10n: the user's own choice, else the language this session runs in. */
+        int language=cim_cfg_language(a->cfg.extra,strlen(a->cfg.extra));
+        a->regional_language=a->regional_language_saved=language>=0 ? language : ciuki_intl_language();
     }
     user_wipe(a);
     certificates_secret_clear(a);

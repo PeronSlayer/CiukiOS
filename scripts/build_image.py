@@ -31,7 +31,8 @@ BOOTSTAT_SECTOR = 9
 SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons/", "/system/assets/",
                "/system/hwids/", "/system/rescue/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
                "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe", "/windows/dialer.exe",
-               "/system/services/", "/windows/command/")   # img34: command tools; fx-ota M4: accounts, logon, logon-ui, registry follow the kernel ABI; in the identity
+               "/system/services/", "/windows/command/",   # img34: command tools; fx-ota M4: accounts, logon, logon-ui, registry follow the kernel ABI; in the identity
+               "/system/locale/")   # fx-l10n: compiled message catalogs (docs/design/localization.md)
 IMAGE_BYTES = 512 * 1024 * 1024
 HEADER = struct.Struct("<4sHHIHH")
 DEFAULT_CONFIG = b"safe=0 serial=1\n"
@@ -1210,6 +1211,21 @@ def refuse_shared_executables(sources):
     require(not found, "executable payload under shared /Documents: " + ", ".join(found))
 
 
+def l10n_payloads(out):
+    """fx-l10n: /System/Locale/<lang>/LC_MESSAGES/<domain>.mo, compiled from
+    the checked catalogs (scripts/l10n.py; a missing or broken translation
+    stops the build). Deterministic; inside the SFC identity (SFC_INCLUDE)."""
+    spec = importlib.util.spec_from_file_location("image_l10n", ROOT / "scripts/l10n.py")
+    l10n = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(l10n)
+    try:
+        sources, directories = l10n.image_payloads(Path(out), ROOT)
+    except l10n.L10nError as error:
+        raise SystemExit(f"message catalogs: {error}")
+    record = json.loads((Path(out) / "manifest.json").read_text())
+    return sources, directories, record
+
+
 def build(kernel, out, boot_cfg):
     out.parent.mkdir(parents=True, exist_ok=True)
     # fx-12: debug-stripped copies of the native ELF payloads live here, beside
@@ -1242,6 +1258,9 @@ def build_with_stage(kernel, out, boot_cfg, stage):
     directories.update(firmware_directories)
     bank_sources,metadata["soundfonts"]=soundfont_payloads()
     sources.update(bank_sources)
+    locale_sources, locale_directories, metadata["locale"] = l10n_payloads(stage / "locale")
+    sources.update(locale_sources)
+    directories.update(locale_directories)
     registry_sources, registry_directories = registry_payloads(out.parent / "registry")
     sources.update(registry_sources)
     directories.update(registry_directories)

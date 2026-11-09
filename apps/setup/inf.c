@@ -14,7 +14,7 @@
 
 const char *const setup_inf_key_names[SETUP_KEY_COUNT] = {
     "Version", "AcceptLicences", "EraseDisk", "Disk", "Reinstall", "Components", "UserName",
-    "ComputerName", "Keyboard", "TimeZone", "Clock", "Network", "IPX", "Restart"
+    "ComputerName", "Keyboard", "TimeZone", "Clock", "Network", "IPX", "Restart", "Language"
 };
 const char *const setup_component_names[SETUP_COMP_COUNT] = {
     "system", "dos", "windows", "netsurf", "games", "devtools", "soundfont", "sources"
@@ -47,6 +47,7 @@ void setup_answers_defaults(struct setup_answers *a)
     a->components = SETUP_COMP_SYSTEM | SETUP_COMP_DOS | SETUP_COMP_WINDOWS | SETUP_COMP_NETSURF |
                     SETUP_COMP_GAMES | SETUP_COMP_SOUNDFONT;
     snprintf(a->keyboard, sizeof(a->keyboard), "us");
+    snprintf(a->language, sizeof(a->language), "en");
     a->clock = SETUP_CLOCK_LOCAL;
     a->network = SETUP_NET_DHCP;
     a->ipx = 1; a->lobby = 1;
@@ -259,6 +260,9 @@ static int value(struct setup_answers *a, enum setup_key k, const char *v, size_
     case SETUP_KEY_KEYBOARD:
         for (unsigned i = 0; i < st_keyboard_count; i++)
             if (same(v, n, st_keyboards[i].id)) { snprintf(a->keyboard, sizeof(a->keyboard), "%s", st_keyboards[i].id); return 0; }
+        return -1;
+    case SETUP_KEY_LANGUAGE:   /* fx-l10n */
+        if (same(v, n, "it") || same(v, n, "en")) { snprintf(a->language, sizeof(a->language), "%s", same(v, n, "it") ? "it" : "en"); return 0; }
         return -1;
     case SETUP_KEY_TIME_ZONE: return time_zone(a, v, n);
     case SETUP_KEY_CLOCK:

@@ -282,6 +282,17 @@ python3 scripts/ciuki_ssh_setup.py --image build/test-runs/ssh/trial.img --trial
 python3 scripts/ciuki_ssh_setup.py --stage build/f0/trial-stage
 ```
 
+The trial hardware image starts in Italian (owner decision 2026-11-09,
+`docs/design/localization.md`): set the machine UI language, the Italian
+regional formats and the Italian 142 keyboard in the same trial image (the
+canonical image stays English and is refused):
+
+```bash
+python3 scripts/ciuki_language_setup.py --image build/test-runs/ssh/trial.img --language it
+# keep the image's keyboard layout: --keyboard keep; back to English: --language en
+python3 scripts/ciuki_language_setup.py --stage build/f0/trial-stage --language it
+```
+
 From the development PC (OpenSSH client; replace the address with the
 machine's, or use QEMU user-mode networking with
 `-netdev user,id=n0,hostfwd=tcp::2222-:22` and `-p 2222`/`-P 2222`):

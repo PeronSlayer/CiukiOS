@@ -173,8 +173,12 @@ static HANDLE resource(HANDLE h, const void *name, const void *type,
                        DWORD lang) {
   return resource_any(h, name, type, lang, 0);
 }
+/* fx-l10n: FindResource asks for the user's UI language; the loader then
+ * tries its primary language (Wine's po resources are LANG_ITALIAN,
+ * SUBLANG_NEUTRAL = 0x0010), neutral, US English, English, then any. */
+extern uint16_t W32API GetUserDefaultUILanguage(void);
 HANDLE W32API FindResourceW(HANDLE h, const WCHAR *name, const WCHAR *type) {
-  return resource_any(h, name, type, 0x409, 1);
+  return resource_any(h, name, type, GetUserDefaultUILanguage(), 1);
 }
 HANDLE W32API FindResourceExW(HANDLE h, const WCHAR *type, const WCHAR *name,
                               uint16_t lang) {
@@ -257,7 +261,7 @@ BOOL W32API EnumResourceNamesW(HANDLE h, const WCHAR *type, k32_name_proc proc,
   return enum_names(h, type, proc, param, 1);
 }
 HANDLE W32API FindResourceA(HANDLE h, const void *name, const void *type) {
-  return resource(h, name, type, 0x409);
+  return resource(h, name, type, GetUserDefaultUILanguage());
 }
 HANDLE W32API FindResourceExA(HANDLE h, const void *type, const void *name,
                               uint16_t lang) {

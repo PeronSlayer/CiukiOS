@@ -320,8 +320,9 @@ struct cp_app {
     int secure_resume;                       /* LOGON session: secure_resume preference (Power page) */
     /* --- end sec-user-04 --- */
     struct regional regional_edit;
-    struct du_item regional_tabs[5], regional_presets[2];
+    struct du_item regional_tabs[5], regional_presets[2], regional_languages[2];
     unsigned regional_tab;
+    int regional_language, regional_language_saved; /* fx-l10n: Display language (CIUKI_LANG_*), applied at the next logon */
     int regional_saving, regional_accept;
     struct cp_internet_options internet;
     int internet_loaded,internet_tab;

@@ -217,7 +217,8 @@ static void parser(void){
         {"[Setup]\nVersion=1\nComputerName=1234\n",SETUP_ST_VALUE,"ComputerName"},
         {"[Setup]\nVersion=1\nUserName=\n",SETUP_ST_VALUE,"UserName"},
         {"[Setup]\nVersion=1\nAcceptLicences=no\n",SETUP_ST_VALUE,"AcceptLicences"},
-        {"[Setup]\nVersion=1\n[Setup]\n",SETUP_ST_DUPLICATE,"[Setup]"}};
+        {"[Setup]\nVersion=1\n[Setup]\n",SETUP_ST_DUPLICATE,"[Setup]"},
+        {"[Setup]\nVersion=1\nLanguage=fr\n",SETUP_ST_VALUE,"Language"}};
     for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);i++){assert(setup_inf_parse(bad[i].text,strlen(bad[i].text),&ans,&st)<0);assert(!strcmp(st.reason,bad[i].reason)&&!strcmp(st.key,bad[i].key));}
     assert(!setup_inf_parse("[setup] ; comment\nversion=1\n",strlen("[setup] ; comment\nversion=1\n"),&ans,&st));assert(setup_inf_complete(&ans,&st)<0&&!strcmp(st.key,"AcceptLicences"));
     struct setup_inf_disk d[4]={{.present=1,.occupied=1}};strcpy(d[0].model,"GENERIC ATA");strcpy(d[0].serial,"DISK-0001");
@@ -227,6 +228,9 @@ static void parser(void){
     strcpy(ans.disk_model,d[0].model);strcpy(ans.disk_serial,"wrong");assert(setup_inf_disk_rules(&ans,d,"sha",&st)<0);strcpy(ans.disk_serial,d[0].serial);assert(!setup_inf_disk_rules(&ans,d,"sha",&st));
     ans.erase_disk=0;assert(setup_inf_disk_rules(&ans,d,"sha",&st)<0&&!strcmp(st.reason,SETUP_ST_CONSENT));ans.erase_disk=1;
     d[0].installed=1;strcpy(d[0].release,"sha");assert(setup_inf_disk_rules(&ans,d,"sha",&st)<0&&!strcmp(st.reason,SETUP_ST_INSTALLED));ans.reinstall=1;assert(!setup_inf_disk_rules(&ans,d,"sha",&st));
+    /* fx-l10n: Language=en|it (default en), stored lower case. */
+    assert(!setup_inf_parse(valid,strlen(valid),&ans,&st)&&!strcmp(ans.language,"en"));
+    {const char *it="[Setup]\nVersion=2\nLanguage=IT\n";assert(!setup_inf_parse(it,strlen(it),&ans,&st)&&!strcmp(ans.language,"it")&&(ans.present&(1u<<SETUP_KEY_LANGUAGE)));}
     const char *const policies[]={"eject","wait","force"};for(unsigned i=0;i<3;i++){char text[100];snprintf(text,sizeof(text),"[Setup]\nVersion=1\nRestart=%s\n",policies[i]);assert(!setup_inf_parse(text,strlen(text),&ans,&st));assert((unsigned)ans.restart==i);}
     assert(setup_valid_user("Ciuki")&&!setup_valid_user(" Ciuki")&&!setup_valid_computer("-PC")&&!setup_valid_computer("123"));
     uint8_t ip[4],gw[4]={192,168,1,1},dns[4]={1,1,1,1};assert(!setup_parse_ipv4("192.168.1.2",ip)&&setup_static_valid(ip,24,gw,dns));assert(setup_parse_ipv4("192.168.01.2",ip)<0);

@@ -52,5 +52,16 @@ static void regional_page(void)
     assert(cfg_parse(&settings,bad,strlen(bad))==4);
     assert(reg_consistent(&settings.regional) && !strcmp(settings.regional.value[REG_DIGITS],"2"));
     assert(!settings.regional.value[REG_THOUSAND][0]);
+    /* fx-l10n: Display language. Apply without touching it writes no
+     * ui_language line (the machine default keeps applying); choosing
+     * Italiano stores the user's own choice in the session's desktop.cfg. */
+    cfg_defaults(&settings); saved_n=cfg_format(&settings,saved,sizeof(saved)); save_error=0;
+    attach(CP_REGIONAL); a.host.save_async=0;
+    assert(du_get(&u,1805) && du_get(&u,1805)->kind==DU_COMBO && du_get(&u,1805)->count==2);
+    at_click_widget(&u,1802); assert(!strstr(saved,"ui_language="));
+    regional_select(1805,1); at_click_widget(&u,1802); assert(strstr(saved,"ui_language=it\n"));
+    regional_select(1805,0); at_click_widget(&u,1803); assert(strstr(saved,"ui_language=en\n") && !strstr(saved,"ui_language=it"));
+    cp_detach(&a);
     puts("PASS G24 Regional Settings: defaults, edits, merge, Apply/Cancel/OK, failures, validation, round trip");
+    puts("PASS fx-l10n Display language: per-user ui_language only when chosen");
 }

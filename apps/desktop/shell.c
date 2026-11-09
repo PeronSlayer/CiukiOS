@@ -15,6 +15,7 @@
 #include "input_text.h"
 #include "catalog.h"
 #include "quickview.h"
+#include "l10n.h"
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -473,6 +474,16 @@ static void item(struct sh_menu *m, const char *label, const char *icon, int act
     it->icon = icon; it->file_icon = NULL; it->action = (uint8_t)action; it->arg = (int16_t)arg; it->flags = (uint8_t)flags;
 }
 static void separator(struct sh_menu *m) { item(m, "", NULL, SH_ACT_NONE, 0, SH_ITEM_SEPARATOR); }
+/* fx-l10n: a fixed item whose (translated) label carries its accelerator,
+ * "&Programs" / "&Programmi"; the mark is the underlined character. */
+static void item_text(struct sh_menu *m, const char *label, const char *icon, int action, int arg, unsigned flags)
+{
+    char text[sizeof(m->items[0].label)]; unsigned mark=0;
+    ciuki_intl_accel(label,text,sizeof(text),&mark);
+    int before=m->count;
+    item(m,text,icon,action,arg,flags);
+    if (m->count>before) m->items[m->count-1].mark=(uint8_t)mark;
+}
 
 /* Only projected Desktop entries may receive filesystem operations. */
 static int network_icon(const struct desktop *d, int index)
@@ -503,18 +514,11 @@ static const char *icon_position_name(const struct desktop *d, int index)
  * assignments (Start: P D S F H R and Sh&ut Down; the window menu: R M S Mi&nimize
  * Ma&ximize C). A label may end with a shortcut after two spaces. Menus built
  * from the installed programs have none: a letter jumps to the next entry that
- * starts with it, as in Windows. */
+ * starts with it, as in Windows. fx-l10n: the Start, Find, Settings, Help,
+ * Documents and taskbar menus carry their keys in their translated labels
+ * (item_text, "&Programs"); this table keeps the menus not yet converted. */
 static const struct { int kind; const char *label; char key; } access_keys[] = {
-    {SH_MENU_START,"Programs",'p'},{SH_MENU_START,"Documents",'d'},{SH_MENU_START,"Settings",'s'},
-    {SH_MENU_START,"Find",'f'},{SH_MENU_FIND,"Files or Folders...",'f'},
-    {SH_MENU_FIND,"Computer...",'c'},
-    {SH_MENU_FIND,"On the Internet",'i'},{SH_MENU_FIND,"People...",'p'},
-    {SH_MENU_START,"Help",'h'},{SH_MENU_START,"Run...",'r'},{SH_MENU_START,"Shut Down...",'u'},
-    {SH_MENU_START,"Favorites",'a'},
-    {SH_MENU_SETTINGS,"Control Panel",'c'},{SH_MENU_SETTINGS,"Task Manager",'t'},
-    {SH_MENU_SETTINGS,"Taskbar & Start Menu",'k'},
-    {SH_MENU_HELP,"Keyboard Shortcuts",'k'},{SH_MENU_HELP,"About CiukiOS",'a'},
-    {SH_MENU_DOCUMENTS,"My Documents",'m'},{SH_MENU_DOCUMENTS,"Clear Recent Documents",'c'},
+    {SH_MENU_DOCUMENTS,"My Documents",'m'},
     {SH_MENU_DESKTOP,"Arrange icons",'i'},{SH_MENU_DESKTOP,"Line up",'u'},{SH_MENU_DESKTOP,"Refresh",'f'},
     {SH_MENU_DESKTOP,"New",'n'},{SH_MENU_DESKTOP,"Paste",'p'},{SH_MENU_DESKTOP,"Properties",'r'},
     {SH_MENU_NEW,"Folder",'f'},{SH_MENU_NEW,"Text file",'t'},{SH_MENU_NEW,"Bitmap Image",'b'},{SH_MENU_NEW,"Shortcut...",'s'},
@@ -523,18 +527,13 @@ static const struct { int kind; const char *label; char key; } access_keys[] = {
     {SH_MENU_ICON,"Rename",'m'},{SH_MENU_ICON,"Delete",'d'},{SH_MENU_ICON,"Properties",'r'},
     {SH_MENU_TASK,"Restore",'r'},{SH_MENU_TASK,"Move",'m'},{SH_MENU_TASK,"Size",'s'},{SH_MENU_TASK,"Minimize",'n'},
     {SH_MENU_TASK,"Always on Top",'a'},{SH_MENU_TASK,"Maximize",'x'},{SH_MENU_TASK,"Full screen",'f'},{SH_MENU_TASK,"Close",'c'},
-    {SH_MENU_TASKBAR,"Cascade Windows",'c'},{SH_MENU_TASKBAR,"Tile Windows Horizontally",'h'},
-    {SH_MENU_TASKBAR,"Tile Windows Vertically",'v'},{SH_MENU_TASKBAR,"Minimize All Windows",'m'},
-    {SH_MENU_TASKBAR,"Undo Minimize All",'u'},{SH_MENU_TASKBAR,"Undo Cascade",'u'},{SH_MENU_TASKBAR,"Undo Tile",'u'},
-    {SH_MENU_TASKBAR,"Properties",'r'},
     {SH_MENU_DRAG,"Move Here",'m'},{SH_MENU_DRAG,"Copy Here",'c'},{SH_MENU_DRAG,"Create Shortcut(s) Here",'s'},
 };
 static void assign_marks(struct sh_menu *m)
 {
     for (int k=0;k<m->count;k++) {
         struct sh_item *it=&m->items[k];
-        it->mark=0;
-        if (it->flags & SH_ITEM_SEPARATOR) continue;
+        if (it->mark || (it->flags & SH_ITEM_SEPARATOR)) continue;   /* item_text set it */
         for (size_t a=0;a<sizeof(access_keys)/sizeof(*access_keys);a++) {
             if (access_keys[a].kind!=m->kind) continue;
             size_t len=strlen(access_keys[a].label);
@@ -675,27 +674,28 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
     case SH_MENU_START:
         custom_folder_items(d,m,SH_ROOT_START);
         if (m->count) separator(m);
-        item(m, "Programs", "applications-other", SH_ACT_SUBMENU, SH_MENU_PROGRAMS, 0);
-        item(m,"Favorites","folder",SH_ACT_SUBMENU,SH_MENU_FOLDER_BASE+SH_ROOT_FAVORITES,0);
-        item(m, "Documents", "document-open", SH_ACT_SUBMENU, SH_MENU_DOCUMENTS, 0);
-        item(m, "Settings", "preferences-system", SH_ACT_SUBMENU, SH_MENU_SETTINGS, 0);
-        item(m, "Find", "system-search", SH_ACT_SUBMENU, SH_MENU_FIND, 0);
-        item(m, "Help", "help-browser", SH_ACT_HELP, 0, 0); /* G15: launch Help directly */
-        item(m, "Run...", "go-jump", SH_ACT_RUN, 0, 0);
-        item(m, "About CiukiOS", "ciuki", SH_ACT_ABOUT, 0, 0);   /* G15: it left the Help submenu */
+        item_text(m, C_("menu:start","&Programs"), "applications-other", SH_ACT_SUBMENU, SH_MENU_PROGRAMS, 0);
+        item_text(m,C_("menu:start","F&avorites"),"folder",SH_ACT_SUBMENU,SH_MENU_FOLDER_BASE+SH_ROOT_FAVORITES,0);
+        item_text(m, C_("menu:start","&Documents"), "document-open", SH_ACT_SUBMENU, SH_MENU_DOCUMENTS, 0);
+        item_text(m, C_("menu:start","&Settings"), "preferences-system", SH_ACT_SUBMENU, SH_MENU_SETTINGS, 0);
+        item_text(m, C_("menu:start","&Find"), "system-search", SH_ACT_SUBMENU, SH_MENU_FIND, 0);
+        item_text(m, C_("menu:start","&Help"), "help-browser", SH_ACT_HELP, 0, 0); /* G15: launch Help directly */
+        item_text(m, C_("menu:start","&Run..."), "go-jump", SH_ACT_RUN, 0, 0);
+        item_text(m, C_("menu:start","About CiukiOS"), "ciuki", SH_ACT_ABOUT, 0, 0);   /* G15: it left the Help submenu */
         separator(m);
         char logoff_label[44];
-        snprintf(logoff_label,sizeof(logoff_label),"Log Off%s%.31s...",d->sh.profile.name[0] ? " " : "",d->sh.profile.name);
-        item(m,logoff_label,"system-log-out",SH_ACT_LOGOFF,0,0);
+        if (d->sh.profile.name[0]) snprintf(logoff_label,sizeof(logoff_label),C_("menu:start","Log Off %.31s..."),d->sh.profile.name);
+        else snprintf(logoff_label,sizeof(logoff_label),"%s",C_("menu:start","Log Off..."));
+        item_text(m,logoff_label,"system-log-out",SH_ACT_LOGOFF,0,0);
         if (d->sh.profile.name[0] && ((d->sh.users.flags&USERS_LOCK) || d->logon_session)) /* sec-user-03 */
-            item(m, "Lock", "system-lock-screen", SH_ACT_LOCK, 0, 0);
-        item(m, "Shut Down...", "system-shutdown", SH_ACT_SHUTDOWN, 0, 0);
+            item_text(m, C_("menu:start","Lock"), "system-lock-screen", SH_ACT_LOCK, 0, 0);
+        item_text(m, C_("menu:start","Sh&ut Down..."), "system-shutdown", SH_ACT_SHUTDOWN, 0, 0);
         break;
     case SH_MENU_FIND:
-        item(m, "Files or Folders...", "system-search", SH_ACT_FIND, 0, 0);
-        item(m, "Computer...", "network-workgroup", SH_ACT_FIND_COMPUTER, 0, 0);
-        item(m, "On the Internet", "internet-web-browser", SH_ACT_FIND_INTERNET, 0, 0);
-        item(m, "People...", "system-search", SH_ACT_FIND_PEOPLE, 0, 0);
+        item_text(m, C_("menu:find","&Files or Folders..."), "system-search", SH_ACT_FIND, 0, 0);
+        item_text(m, C_("menu:find","&Computer..."), "network-workgroup", SH_ACT_FIND_COMPUTER, 0, 0);
+        item_text(m, C_("menu:find","On the &Internet"), "internet-web-browser", SH_ACT_FIND_INTERNET, 0, 0);
+        item_text(m, C_("menu:find","&People..."), "system-search", SH_ACT_FIND_PEOPLE, 0, 0);
         break;
     case SH_MENU_PROGRAMS: {
         /* f2-95: opening the menu asks for a fresh scan; the menu shows the
@@ -703,7 +703,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         d->sh.custom_refresh=1;
         if (d->sh.custom && d->sh.custom->native_seeded) {
             custom_folder_items(d,m,SH_ROOT_PROGRAMS);
-            if (!m->count) item(m,"(Empty)",NULL,SH_ACT_NONE,0,SH_ITEM_DISABLED);
+            if (!m->count) item(m,_("(Empty)"),NULL,SH_ACT_NONE,0,SH_ITEM_DISABLED);
             break;
         }
         d->v3_links_force|=DESK_LINKS_SCAN;
@@ -721,12 +721,12 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             item(m, programs[k].label, programs[k].icon, SH_ACT_LAUNCH, at, 0);
         }
         for (unsigned k = 0; k < d->program_count; k++) if (!program_find(d->programs[k].name)) developer = 1;
-        if (!m->count) item(m, "(No programs)", NULL, SH_ACT_NONE, 0, SH_ITEM_DISABLED);
-        if (system_tools) item(m, "System Tools", "folder", SH_ACT_SUBMENU, SH_MENU_SYSTEM_TOOLS, 0);
-        if (accessories) item(m, "Accessories", "folder", SH_ACT_SUBMENU, SH_MENU_ACCESSORIES, 0);
+        if (!m->count) item(m, _("(No programs)"), NULL, SH_ACT_NONE, 0, SH_ITEM_DISABLED);
+        if (system_tools) item(m, _("System Tools"), "folder", SH_ACT_SUBMENU, SH_MENU_SYSTEM_TOOLS, 0);
+        if (accessories) item(m, _("Accessories"), "folder", SH_ACT_SUBMENU, SH_MENU_ACCESSORIES, 0);
         /* The bundled shareware games run in a DOS Box window (catalog.h desk_games). */
-        if (games || program_index(d, "dosbox") >= 0) item(m, "Games", "folder", SH_ACT_SUBMENU, SH_MENU_GAMES, 0);
-        if (developer) { separator(m); item(m, "Developer", "folder", SH_ACT_SUBMENU, SH_MENU_DEVELOPER, 0); }
+        if (games || program_index(d, "dosbox") >= 0) item(m, _("Games"), "folder", SH_ACT_SUBMENU, SH_MENU_GAMES, 0);
+        if (developer) { separator(m); item(m, _("Developer"), "folder", SH_ACT_SUBMENU, SH_MENU_DEVELOPER, 0); }
         shortcut_programs_menu(d,m,kind);
         break;
     }
@@ -764,8 +764,8 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         for (size_t k = 0; k < sizeof(programs) / sizeof(programs[0]) && !communications; k++)
             communications = !strcmp(programs[k].category, "communications") &&
                 ((programs[k].target && d->v3_launch) || (!programs[k].target && program_index(d, programs[k].name) >= 0));
-        if (communications) item(m, "Communications", "folder", SH_ACT_SUBMENU, SH_MENU_COMMUNICATIONS, 0);
-        if(program_index(d,"mplayer")>=0)item(m,"Entertainment","folder",SH_ACT_SUBMENU,SH_MENU_ENTERTAINMENT,0);
+        if (communications) item(m, _("Communications"), "folder", SH_ACT_SUBMENU, SH_MENU_COMMUNICATIONS, 0);
+        if(program_index(d,"mplayer")>=0)item(m,_("Entertainment"),"folder",SH_ACT_SUBMENU,SH_MENU_ENTERTAINMENT,0);
         for (size_t k = 0; k < sizeof(programs) / sizeof(programs[0]); k++) {
             int at = program_index(d, programs[k].name);
             if (strcmp(programs[k].category, "accessories")) continue;
@@ -777,7 +777,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         shortcut_programs_menu(d,m,kind);
         if (desk_access_magnifier_set) {   /* G25: Accessories > Accessibility > Magnifier, one entry here */
             if (m->count) separator(m);
-            item(m, desk_access_magnifier_on(d) ? "Magnifier (on)" : "Magnifier", "preferences-desktop-accessibility", SH_ACT_MAGNIFIER, 0, 0);
+            item(m, desk_access_magnifier_on(d) ? _("Magnifier (on)") : _("Magnifier"), "preferences-desktop-accessibility", SH_ACT_MAGNIFIER, 0, 0);
         }
         break;
     }
@@ -788,7 +788,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         int classic = 0;
         for (size_t k = 0; k < sizeof(programs) / sizeof(programs[0]) && !classic; k++)
             classic = !strcmp(programs[k].category, "games") && !programs[k].target && program_index(d, programs[k].name) >= 0;
-        if (classic) item(m, "Classic Games", "folder", SH_ACT_SUBMENU, SH_MENU_CLASSIC_GAMES, 0);
+        if (classic) item(m, _("Classic Games"), "folder", SH_ACT_SUBMENU, SH_MENU_CLASSIC_GAMES, 0);
         for (unsigned k = 0; k < DESK_GAME_COUNT; k++) if(!(d->games_removed&(1u<<k))) item(m, desk_games[k].label, desk_games[k].tango, SH_ACT_GAME, (int)k, 0);
         for (size_t k = 0; k < sizeof(programs) / sizeof(programs[0]); k++)   /* bundled Windows programs (Win32 launch path) */
             if (programs[k].target && d->v3_launch && !strcmp(programs[k].category, "games"))
@@ -818,28 +818,28 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             const char *path = d->sh.cfg.recent[k], *base = strrchr(path, '/');
             item(m, base && base[1] ? base + 1 : path, du_icon_file(path, 0, 0), SH_ACT_DOCUMENT, (int)k, 0);
         }
-        if (!d->sh.cfg.recent_count) item(m, "(Empty)", NULL, SH_ACT_NONE, 0, SH_ITEM_DISABLED);
+        if (!d->sh.cfg.recent_count) item(m, _("(Empty)"), NULL, SH_ACT_NONE, 0, SH_ITEM_DISABLED);
         separator(m);
         item(m, d->sh.icon_count>1 ? d->sh.icons[1].label : "My Documents", "user-home", SH_ACT_ICON_OPEN, 1, 0);
-        item(m, "Clear Recent Documents", NULL, SH_ACT_CLEAR_RECENT, 0, d->sh.cfg.recent_count ? 0 : SH_ITEM_DISABLED);
+        item_text(m, C_("menu:documents","&Clear Recent Documents"), NULL, SH_ACT_CLEAR_RECENT, 0, d->sh.cfg.recent_count ? 0 : SH_ITEM_DISABLED);
         break;
     case SH_MENU_SETTINGS: {
         unsigned off = program_index(d, "control") < 0 ? SH_ITEM_DISABLED : 0;
-        item(m, "Control Panel", "preferences-desktop", SH_ACT_CONTROL, 0, off);
-        item(m, "Printers", "printer", SH_ACT_LAUNCH, program_index(d,"printers"), program_index(d,"printers")<0?SH_ITEM_DISABLED:0);
+        item_text(m, C_("menu:settings","&Control Panel"), "preferences-desktop", SH_ACT_CONTROL, 0, off);
+        item_text(m, C_("menu:settings","Printers"), "printer", SH_ACT_LAUNCH, program_index(d,"printers"), program_index(d,"printers")<0?SH_ITEM_DISABLED:0);
         separator(m);
         for (int k=0;k<CP_CATEGORIES;k++)
             item(m,cp_categories[k].label,cp_categories[k].icon,SH_ACT_SUBMENU,SH_MENU_SETTINGS_CATEGORY+k,off);
         separator(m);
-        item(m,"Taskbar & Start Menu","preferences-system-windows",SH_ACT_CONTROL,CP_TASKBAR+1,off);
-        item(m,"Folder Options","folder",SH_ACT_FOLDER_OPTIONS,0,program_index(d,"files")<0 ? SH_ITEM_DISABLED : 0);
-        item(m, "Task Manager", "utilities-system-monitor", SH_ACT_TASKMAN, 0, program_index(d, "tasks") < 0 ? SH_ITEM_DISABLED : 0);
+        item_text(m,C_("menu:settings","Tas&kbar && Start Menu"),"preferences-system-windows",SH_ACT_CONTROL,CP_TASKBAR+1,off);
+        item_text(m,C_("menu:settings","Folder Options"),"folder",SH_ACT_FOLDER_OPTIONS,0,program_index(d,"files")<0 ? SH_ITEM_DISABLED : 0);
+        item_text(m, C_("menu:settings","&Task Manager"), "utilities-system-monitor", SH_ACT_TASKMAN, 0, program_index(d, "tasks") < 0 ? SH_ITEM_DISABLED : 0);
         break;
     }
     case SH_MENU_HELP:
-        item(m, "Keyboard Shortcuts", "preferences-desktop-keyboard-shortcuts", SH_ACT_KEYS, 0, 0);
+        item_text(m, C_("menu:help","&Keyboard Shortcuts"), "preferences-desktop-keyboard-shortcuts", SH_ACT_KEYS, 0, 0);
         separator(m);
-        item(m, "About CiukiOS", "ciuki", SH_ACT_ABOUT, 0, 0);
+        item_text(m, C_("menu:help","&About CiukiOS"), "ciuki", SH_ACT_ABOUT, 0, 0);
         break;
     case SH_MENU_NEW:
         item(m,"Folder","folder-new",SH_ACT_FILE,DF_FOLDER,0);
@@ -963,18 +963,20 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         int arrangeable=0, minimizable=0, undo=desk_arrange_undo_kind(d);
         for (int i=0;i<DESK_CLIENTS;i++) { arrangeable+=desk_arrangeable(d,i); minimizable+=desk_minimizable(d,i); }
         unsigned none=arrangeable ? 0 : SH_ITEM_DISABLED;
-        item(m,"Cascade Windows",NULL,SH_ACT_CASCADE,0,none);
-        item(m,"Tile Windows Horizontally",NULL,SH_ACT_TILE_H,0,none);
-        item(m,"Tile Windows Vertically",NULL,SH_ACT_TILE_V,0,none);
-        if (undo==DESK_ARRANGE_MINIMIZE_ALL) item(m,"Undo Minimize All",NULL,SH_ACT_ARRANGE_UNDO,0,0);
+        /* fx-l10n: the Undo items replace one another (context without the
+         * menu: prefix, so their shared key is not a duplicate). */
+        item_text(m,C_("menu:taskbar","&Cascade Windows"),NULL,SH_ACT_CASCADE,0,none);
+        item_text(m,C_("menu:taskbar","Tile Windows &Horizontally"),NULL,SH_ACT_TILE_H,0,none);
+        item_text(m,C_("menu:taskbar","Tile Windows &Vertically"),NULL,SH_ACT_TILE_V,0,none);
+        if (undo==DESK_ARRANGE_MINIMIZE_ALL) item_text(m,C_("taskbar undo","&Undo Minimize All"),NULL,SH_ACT_ARRANGE_UNDO,0,0);
         else {
-            item(m,"Minimize All Windows",NULL,SH_ACT_MINIMIZE_ALL,0,minimizable ? 0 : SH_ITEM_DISABLED);
-            if (undo==DESK_ARRANGE_CASCADE) item(m,"Undo Cascade",NULL,SH_ACT_ARRANGE_UNDO,0,0);
-            else if (undo==DESK_ARRANGE_TILE_H || undo==DESK_ARRANGE_TILE_V) item(m,"Undo Tile",NULL,SH_ACT_ARRANGE_UNDO,0,0);
+            item_text(m,C_("menu:taskbar","&Minimize All Windows"),NULL,SH_ACT_MINIMIZE_ALL,0,minimizable ? 0 : SH_ITEM_DISABLED);
+            if (undo==DESK_ARRANGE_CASCADE) item_text(m,C_("taskbar undo","&Undo Cascade"),NULL,SH_ACT_ARRANGE_UNDO,0,0);
+            else if (undo==DESK_ARRANGE_TILE_H || undo==DESK_ARRANGE_TILE_V) item_text(m,C_("taskbar undo","&Undo Tile"),NULL,SH_ACT_ARRANGE_UNDO,0,0);
         }
         separator(m);
-        item(m,"Properties","document-properties",SH_ACT_TASKBAR_PROPERTIES,0,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
-        item(m,"Toolbars",NULL,SH_ACT_SUBMENU,SH_MENU_TOOLBARS,0);
+        item_text(m,C_("menu:taskbar","P&roperties"),"document-properties",SH_ACT_TASKBAR_PROPERTIES,0,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
+        item_text(m,C_("menu:taskbar","Toolbars"),NULL,SH_ACT_SUBMENU,SH_MENU_TOOLBARS,0);
         break;
     }
     case SH_MENU_POWER: {   /* G11: "click the icon to change Power Schemes on-the-fly" */
@@ -997,22 +999,22 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
     }
     case SH_MENU_POWER_METER: {
         unsigned off=program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0;
-        item(m,"Open Power Meter","battery",SH_ACT_POWER_METER,0,off|SH_ITEM_DEFAULT);
-        item(m,"Adjust Power Properties","preferences-system",SH_ACT_CONTROL,CP_POWER+1,off);
+        item(m,_("Open Power Meter"),"battery",SH_ACT_POWER_METER,0,off|SH_ITEM_DEFAULT);
+        item(m,_("Adjust Power Properties"),"preferences-system",SH_ACT_CONTROL,CP_POWER+1,off);
         break;
     }
     case SH_MENU_TOOLBARS:
-        item(m,d->sh.cfg.quick_launch ? "Quick Launch (on)" : "Quick Launch",NULL,SH_ACT_TOOLBAR,0,0);
-        item(m,d->sh.cfg.toolbar_address ? "Address (on)" : "Address",NULL,SH_ACT_TOOLBAR,1,0);
-        item(m,d->sh.cfg.toolbar_links ? "Links (on)" : "Links",NULL,SH_ACT_TOOLBAR,2,0);
-        item(m,d->sh.cfg.toolbar_desktop ? "Desktop (on)" : "Desktop",NULL,SH_ACT_TOOLBAR,3,0);
+        item(m,d->sh.cfg.quick_launch ? _("Quick Launch (on)") : _("Quick Launch"),NULL,SH_ACT_TOOLBAR,0,0);
+        item(m,d->sh.cfg.toolbar_address ? _("Address (on)") : _("Address"),NULL,SH_ACT_TOOLBAR,1,0);
+        item(m,d->sh.cfg.toolbar_links ? _("Links (on)") : _("Links"),NULL,SH_ACT_TOOLBAR,2,0);
+        item(m,d->sh.cfg.toolbar_desktop ? _("Desktop (on)") : C_("toolbar","Desktop"),NULL,SH_ACT_TOOLBAR,3,0);
         for (unsigned k=0;k<CFG_TOOLBARS;k++) if (d->sh.cfg.toolbar_folder[k][0])
             item(m,custom_basename(d->sh.cfg.toolbar_folder[k]),"folder",SH_ACT_TOOLBAR,4+(int)k,0);
-        separator(m); item(m,"New Toolbar...","folder-new",SH_ACT_NEW_TOOLBAR,0,0);
+        separator(m); item(m,_("New Toolbar..."),"folder-new",SH_ACT_NEW_TOOLBAR,0,0);
         break;
     case SH_MENU_TOOLBAR_CONTEXT:
-        item(m,"Close",NULL,SH_ACT_TOOLBAR,d->sh.custom_menu_root,0);
-        if (d->sh.custom_menu_root!=1) item(m,"Open Folder","folder",SH_ACT_TOOLBAR_EXPLORE,d->sh.custom_menu_root,0);
+        item(m,C_("toolbar","Close"),NULL,SH_ACT_TOOLBAR,d->sh.custom_menu_root,0);
+        if (d->sh.custom_menu_root!=1) item(m,_("Open Folder"),"folder",SH_ACT_TOOLBAR_EXPLORE,d->sh.custom_menu_root,0);
         break;
     case SH_MENU_TOOLBAR_ALL:
         if (d->sh.cfg.toolbar_address) item(m,"Address",NULL,SH_ACT_ADDRESS,0,0);
@@ -1867,16 +1869,16 @@ static void tooltip_text(const struct desktop *d, char *text, size_t size)
         snprintf(text,size,"%s",d->clients[d->sh.tooltip-16].title); return;
     }
     if (d->sh.tooltip==3) {
-        if (d->sh.mixer_state<0) snprintf(text,size,"No audio device");
-        else if (!d->sh.mixer_state) snprintf(text,size,"Checking audio device...");
-        else snprintf(text,size,"Volume: %d%%%s",d->sh.volume,d->sh.muted ? " (muted)" : "");
+        if (d->sh.mixer_state<0) snprintf(text,size,"%s",_("No audio device"));
+        else if (!d->sh.mixer_state) snprintf(text,size,"%s",_("Checking audio device..."));
+        else snprintf(text,size,d->sh.muted ? _("Volume: %d%% (muted)") : _("Volume: %d%%"),d->sh.volume);
         return;
     }
     if (d->sh.tooltip==4) {
         size_t n=0; text[0]=0;
         for (unsigned i=3;i<26;i++) if (d->sh.media.removable_mask&(1u<<i)) {
             int wrote=snprintf(text+n,size-n,"%s%c: %s",n ? "\n" : "",'A'+i,
-                d->sh.media_labels[i][0] ? d->sh.media_labels[i] : "Removable media");
+                d->sh.media_labels[i][0] ? d->sh.media_labels[i] : _("Removable media"));
             if (wrote<0 || (size_t)wrote>=size-n) break;
             n+=(size_t)wrote;
         }
@@ -1884,7 +1886,8 @@ static void tooltip_text(const struct desktop *d, char *text, size_t size)
     }
     if (d->sh.tooltip==5) {
         unsigned unread=d->sh.notify.unread;
-        if (unread) snprintf(text,size,"Notifications (%u unread)",unread); else snprintf(text,size,"Notifications");
+        if (unread) snprintf(text,size,P_("Notifications (%u unread)","Notifications (%u unread)",unread),unread);
+        else snprintf(text,size,"%s",_("Notifications"));
         return;
     }
     if (d->sh.tooltip==6) {   /* G11: percent and time left, the scheme */
@@ -1893,20 +1896,20 @@ static void tooltip_text(const struct desktop *d, char *text, size_t size)
         return;
     }
     if (d->sh.tooltip==7) {      /* G30: the Resource Meter tooltip, as rm_tooltip */
-        snprintf(text,size,"System Resources: %u%%\nUser Resources: %u%%\nGDI Resources: %u%%",d->sh.resources.system,d->sh.resources.user,d->sh.resources.gdi);
+        snprintf(text,size,_("System Resources: %u%%\nUser Resources: %u%%\nGDI Resources: %u%%"),d->sh.resources.system,d->sh.resources.user,d->sh.resources.gdi);
         return;
     }
     if (d->sh.tooltip != 2) { date_text(d, text, size, 1); return; }
     const struct ciuki_net_state *n = &d->sh.network;
-    if (!n->present) snprintf(text, size, "No network adapter");
-    else if (n->state==CIUKI_NET_STOPPED && !strncmp(n->reason,"disabled",9)) snprintf(text,size,"Network: disabled");
+    if (!n->present) snprintf(text, size, "%s", _("No network adapter"));
+    else if (n->state==CIUKI_NET_STOPPED && !strncmp(n->reason,"disabled",9)) snprintf(text,size,"%s",_("Network: disabled"));
     else if (n->link == CIUKI_NET_LINK_UP) {
         if (n->address_configured) {
-            snprintf(text,size,"Network: connected (%u.%u.%u.%u)",n->ipv4[0],n->ipv4[1],n->ipv4[2],n->ipv4[3]); return;
+            snprintf(text,size,_("Network: connected (%u.%u.%u.%u)"),n->ipv4[0],n->ipv4[1],n->ipv4[2],n->ipv4[3]); return;
         }
         char mac[18]; network_mac(n, mac);
-        snprintf(text, size, "Network: cable connected (%s %s)", n->driver, mac);
-    } else snprintf(text, size, n->link == CIUKI_NET_LINK_DOWN ? "Network: no cable" : "Network: link unknown");
+        snprintf(text, size, _("Network: cable connected (%s %s)"), n->driver, mac);
+    } else snprintf(text, size, "%s", n->link == CIUKI_NET_LINK_DOWN ? _("Network: no cable") : _("Network: link unknown"));
 }
 static struct desk_box volume_popup(const struct desktop *d)
 { return tray_popup(d, volume_icon_box(d), 92, 168); }
@@ -4176,7 +4179,9 @@ static void draw_start(struct desktop *d, struct du_canvas *c)
     static uint32_t text[TW*TH];
     memset(text,0,sizeof(text));
     struct du_canvas tc={text,TW,TH,{0,0,TW,TH}};
-    du_text_font(&tc,DESK_FONT_TITLE,0,0,"Start",0xffffffu);   /* fixed face: the pill is fixed (not the Appearance title font) */
+    /* fx-l10n: Windows 98 Italian names the button "Avvio"; the text mask
+     * (TW) and the 86 px pill hold either word. */
+    du_text_font(&tc,DESK_FONT_TITLE,0,0,C_("taskbar","Start"),0xffffffu);   /* fixed face: the pill is fixed (not the Appearance title font) */
     int ink_top=TH, ink_bottom=-1;
     for (int yy=0; yy<TH; yy++) for (int xx=0; xx<TW; xx++) if (text[yy*TW+xx]&0xff) {
         if (yy<ink_top) ink_top=yy;
