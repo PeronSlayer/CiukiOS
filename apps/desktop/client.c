@@ -20,6 +20,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "l10n.h"   /* fx-l10n */
 extern int unlink(const char *);
 extern void desk_clip_receive(struct desktop *, int, const struct ciuki_message *, const struct desk_packet *) __attribute__((weak));
 extern void desk_clip_drop(struct desktop *, int) __attribute__((weak));
@@ -665,8 +666,8 @@ void desk_display_start_recover(struct desktop *d)
     d->sh.cfg.display_mode=d->display_mode;
     d->sh.want_save=1;
     char text[256];
-    snprintf(text,sizeof(text),"CiukiOS could not use your saved display settings.\nThe desktop is using %ux%u.\nChoose a different mode in Display Properties if needed.",d->width,d->height);
-    desk_shell_notice(d,"Display Settings",text,0);
+    snprintf(text,sizeof(text),_("CiukiOS could not use your saved display settings.\nThe desktop is using %ux%u.\nChoose a different mode in Display Properties if needed."),d->width,d->height);
+    desk_shell_notice(d,_("Display Settings"),text,0);
 }
 /* A completed frame acknowledges scanout, never a preference change. Games,
  * DOS returns and watchdog rollbacks all deliver the same notification.
@@ -1680,7 +1681,7 @@ void desk_saver_tick(struct desktop *d)
     if (!d->monitor_off && !d->monitor_failed && d->sh.cfg.monitor_seconds>0 &&
         idle>=(uint64_t)d->sh.cfg.monitor_seconds*1000000000ull) {
         int e=saver_monitor_off(d,2);
-        if (e) { d->monitor_failed=1; snprintf(d->notice,sizeof(d->notice),"Monitor power is unavailable (%d).",-e); }
+        if (e) { d->monitor_failed=1; snprintf(d->notice,sizeof(d->notice),_("Monitor power is unavailable (%d)."),-e); }
     }
     if (d->saver_active && !d->monitor_off && d->now_ns>=d->saver_frame) {
         saver_damage(d); d->saver_frame=d->saver_kind ? d->now_ns+50000000ull : UINT64_MAX;
@@ -2145,7 +2146,7 @@ void desk_close_timeouts(struct desktop *d)
         if (c->pid && c->close_ns && !c->term_sent && d->now_ns>=c->close_ns && d->terminate) {
             c->term_sent=1;
             if (d->terminate(c->pid,SIGTERM) && errno!=ESRCH)
-                snprintf(d->notice,sizeof(d->notice),"Close failed (errno %d)",errno);
+                snprintf(d->notice,sizeof(d->notice),_("Close failed (errno %d)"),errno);
         }
     }
     /* G3: a window asked to close that stops answering PINGs for the
@@ -2291,7 +2292,7 @@ void desk_task_windows(struct desktop *d, int index, uint32_t serial)
             if (ch<128) title[n++]=(char)ch;
             else if ((ch&0xc0)!=0x80) title[n++]='?';
         }
-        if (!n) { memcpy(title,"Windows program",15); n=15; }
+        if (!n) { const char *w=_("Windows program"); n=strlen(w); if (n>DESK_TITLE_MAX) n=DESK_TITLE_MAX; memcpy(title,w,n); }
         uint32_t flags=(c->unresponsive ? DESK_WINDOW_UNRESPONSIVE : 0) | (c->minimized ? DESK_WINDOW_MINIMIZED : 0) |
             (d->focus==i ? DESK_WINDOW_FOCUSED : 0) | (c->internal ? DESK_WINDOW_INTERNAL : 0) |
             (c->closing ? DESK_WINDOW_CLOSING : 0);
@@ -2526,25 +2527,25 @@ void desk_launch_completed(struct desktop *d, const struct desk_launch_request *
             return;
         }
         if (result<0) {
-            snprintf(text,sizeof(text),"'%s' could not be started.\n%s (%d)",name,strerror(-result),-result);
-            desk_shell_notice(d,"Run",text,1);
+            snprintf(text,sizeof(text),_("'%s' could not be started.\n%s (%d)"),name,strerror(-result),-result);
+            desk_shell_notice(d,C_("dialog title","Run"),text,1);
         }
         return;
     case DESK_LAUNCH_GAME:
         if (result<0) {
-            snprintf(text,sizeof(text),"'%s' could not be started (error %d).",r->label[0] ? r->label : name,-result);
-            desk_shell_notice(d,"Games",text,1);
+            snprintf(text,sizeof(text),_("'%s' could not be started (error %d)."),r->label[0] ? r->label : name,-result);
+            desk_shell_notice(d,_("Games"),text,1);
         }
         return;
     case DESK_LAUNCH_SCHEDULE:
         if (desk_schedsvc_completed) desk_schedsvc_completed(d, r->serial, result);
-        if (result < 0) desk_shell_notify_error(d, "Scheduled task did not start", -result);
+        if (result < 0) desk_shell_notify_error(d, _("Scheduled task did not start"), -result);
         return;
     case DESK_LAUNCH_AUTOPLAY:
-        if (result<0) desk_shell_notice(d,"AutoPlay","The selected program could not be started.",1);
+        if (result<0) desk_shell_notice(d,_("AutoPlay"),_("The selected program could not be started."),1);
         return;
     default:
-        if (result<0) desk_shell_notify_error(d,"Program did not start",-result);
+        if (result<0) desk_shell_notify_error(d,_("Program did not start"),-result);
         return;
     }
 }
@@ -2576,7 +2577,7 @@ static void power_target(struct desktop *d, uint32_t pid, const char *name, int 
     memset(t,0,sizeof(*t));
     t->pid=pid; t->owned=owned; t->w32=w32;
     if (name && name[0]) snprintf(t->name,sizeof(t->name),"%s",name);
-    else snprintf(t->name,sizeof(t->name),"PID %u",pid);
+    else snprintf(t->name,sizeof(t->name),"PID %u",pid);   /* l10n-ignore */
 }
 static int power_live(struct desktop *d, struct desk_power_target *t)
 {
@@ -2619,7 +2620,7 @@ static void power_list_w32(struct desktop *d)
         int known=0;
         for (unsigned j=0; j<p->count; j++) if (p->targets[j].pid==pids[k]) { p->targets[j].w32=1; known=1; }
         if (known) continue;
-        char name[DESK_TITLE_MAX+1]; snprintf(name,sizeof(name),"Windows program (PID %u)",pids[k]);
+        char name[DESK_TITLE_MAX+1]; snprintf(name,sizeof(name),_("Windows program (PID %u)"),pids[k]);
         power_target(d,pids[k],name,0,1);
     }
 }
@@ -2683,9 +2684,9 @@ void desk_power_begin(struct desktop *d, int action)
     }
     for (int i=0; i<DESK_CLIENTS; i++) if (d->children[i].pid)
         d->children[i].close_ns=d->power.close_deadline;
-    strcpy(d->power.text,action==3 ? "Logging off...\nClosing programs and virtual machines." :
-                         action==DESK_ACTION_DOSMODE ? "Preparing to run CiukiDOS mode...\nClosing programs and virtual machines." :
-                         "Shutting down...\nClosing programs and virtual machines.");
+    snprintf(d->power.text,sizeof(d->power.text),"%s",action==3 ? _("Logging off...\nClosing programs and virtual machines.") :
+                       action==DESK_ACTION_DOSMODE ? _("Preparing to run CiukiDOS mode...\nClosing programs and virtual machines.") :
+                       _("Shutting down...\nClosing programs and virtual machines."));
     d->power.window=desk_internal_open(d,DESK_INTERNAL_POWER);
     desk_theme_changed(d);
 }
@@ -2706,7 +2707,7 @@ void desk_power_cancel(struct desktop *d)
         int e=d->dosmode_cancel(d);
         if(e){
             d->power.last_error=e<0 ? -e : e;
-            snprintf(d->power.text,sizeof(d->power.text),"CiukiDOS restart could not be cancelled (error %d).\nRetry Cancel to clear the boot selection.",d->power.last_error);
+            snprintf(d->power.text,sizeof(d->power.text),_("CiukiDOS restart could not be cancelled (error %d).\nRetry Cancel to clear the boot selection."),d->power.last_error);
             desk_theme_changed(d);return;
         }
     }
@@ -2736,19 +2737,22 @@ void desk_power_cancel(struct desktop *d)
 static void power_busy(struct desktop *d)
 {
     struct desk_power_sequence *p=&d->power;
-    const char *verb=p->action==1 ? "restart" : "turn off";
-    p->state=DESK_POWER_BUSY;
+    int restart=p->action==1;   /* fx-l10n: whole sentences per action (no verb fragments) */
+p->state=DESK_POWER_BUSY;
     if (p->flush_error) {
-        snprintf(p->text,sizeof(p->text),"Registry changes could not be saved (error %d).\n"
+        snprintf(p->text,sizeof(p->text),_("Registry changes could not be saved (error %d).\n"
                  "The session remains open. Cancel and try again, or click Force\n"
-                 "to continue; changes not written to disk may be lost.",p->flush_error);
+                 "to continue; changes not written to disk may be lost."),p->flush_error);
     } else if (p->call_stuck) {
-        snprintf(p->text,sizeof(p->text),"%s is waiting for a disk operation that has not finished.\n"
-                 "Click Force to %s the computer without waiting: information not yet\n"
-                 "written to disk may be lost, and ScanDisk will check the disk at the next start.",
-                 p->action==1 ? "Restart" : "Shut down",verb);
+        snprintf(p->text,sizeof(p->text),"%s",restart ?
+                 _("Restart is waiting for a disk operation that has not finished.\n"
+                   "Click Force to restart the computer without waiting: information not yet\n"
+                   "written to disk may be lost, and ScanDisk will check the disk at the next start.") :
+                 _("Shut down is waiting for a disk operation that has not finished.\n"
+                   "Click Force to turn off the computer without waiting: information not yet\n"
+                   "written to disk may be lost, and ScanDisk will check the disk at the next start."));
     } else {
-        strcpy(p->text,"Some programs are still running:");
+        snprintf(p->text,sizeof(p->text),"%s",_("Some programs are still running:"));
         unsigned count=0, w32_live=0;
         for (unsigned i=0; i<p->count; i++) if (power_live(d,&p->targets[i])) {
             w32_live+=p->targets[i].w32;
@@ -2757,18 +2761,20 @@ static void power_busy(struct desktop *d)
             snprintf(p->text+n,sizeof(p->text)-n,"\n%.48s",p->targets[i].name);
             count++;
         }
-        if (!count) strcat(p->text,p->last_error==EAGAIN ? "\nThe desktop has not finished its own work." :
-                           p->w32_list_error || p->targets_overflow || (p->w32_unknown && !p->w32_listed) ? "\n(none known)" :
-                           "\nUnknown storage holder (no client remains).");
+        if (!count) strcat(p->text,p->last_error==EAGAIN ? _("\nThe desktop has not finished its own work.") :
+                           p->w32_list_error || p->targets_overflow || (p->w32_unknown && !p->w32_listed) ? _("\n(none known)") :
+                           _("\nUnknown storage holder (no client remains)."));
         size_t n=strlen(p->text);
-        if (p->w32_list_error) snprintf(p->text+n,sizeof(p->text)-n,"\nThe Windows programs could not be listed (error %d).",-p->w32_list_error);
-        else if (p->w32_unknown && !p->w32_listed) snprintf(p->text+n,sizeof(p->text)-n,"\nThe Windows programs could not be listed or asked to save their work.");
-        else if (w32_live && p->w32_asked && !p->w32_ended) snprintf(p->text+n,sizeof(p->text)-n,"\nThe Windows programs have not finished ending their session.");
-        else if (w32_live && !p->w32_asked) snprintf(p->text+n,sizeof(p->text)-n,"\nThe Windows programs could not be asked to save their work.");
+        if (p->w32_list_error) snprintf(p->text+n,sizeof(p->text)-n,_("\nThe Windows programs could not be listed (error %d)."),-p->w32_list_error);
+        else if (p->w32_unknown && !p->w32_listed) snprintf(p->text+n,sizeof(p->text)-n,_("\nThe Windows programs could not be listed or asked to save their work."));
+        else if (w32_live && p->w32_asked && !p->w32_ended) snprintf(p->text+n,sizeof(p->text)-n,_("\nThe Windows programs have not finished ending their session."));
+        else if (w32_live && !p->w32_asked) snprintf(p->text+n,sizeof(p->text)-n,_("\nThe Windows programs could not be asked to save their work."));
         n=strlen(p->text);
-        if (p->targets_overflow) snprintf(p->text+n,sizeof(p->text)-n,"\nSome programs could not be tracked.");
+        if (p->targets_overflow) snprintf(p->text+n,sizeof(p->text)-n,_("\nSome programs could not be tracked."));
         n=strlen(p->text);
-        if (p->forced) snprintf(p->text+n,sizeof(p->text)-n,"\nClick Force again to %s the computer without waiting:\nunsaved information may be lost and ScanDisk will check the disk at the next start.",verb);
+        if (p->forced) snprintf(p->text+n,sizeof(p->text)-n,"%s",restart ?
+            _("\nClick Force again to restart the computer without waiting:\nunsaved information may be lost and ScanDisk will check the disk at the next start.") :
+            _("\nClick Force again to turn off the computer without waiting:\nunsaved information may be lost and ScanDisk will check the disk at the next start."));
     }
     if (p->window>=0) desk_drop_client(d,p->window);
     p->window=desk_internal_open(d,DESK_INTERNAL_POWER);
@@ -2793,8 +2799,9 @@ void desk_power_force(struct desktop *d)
     p->forced=1; p->call_stuck=0;
     p->state=DESK_POWER_FORCE;
     p->next_try=d->now_ns+DESK_POWER_RETRY_NS;
-    if (p->force_power) snprintf(p->text,sizeof(p->text),"Shutting down...\nForcing the computer to %s.",p->action==1 ? "restart" : "turn off");
-    else strcpy(p->text,"Shutting down...\nWaiting for terminated programs.");
+    if (p->force_power) snprintf(p->text,sizeof(p->text),"%s",p->action==1 ? _("Shutting down...\nForcing the computer to restart.") :
+                                 _("Shutting down...\nForcing the computer to turn off."));
+    else snprintf(p->text,sizeof(p->text),"%s",_("Shutting down...\nWaiting for terminated programs."));
     desk_theme_changed(d);
 }
 /* Log Off alone keeps a resident desktop; DOS mode follows system restart. */
@@ -2922,17 +2929,19 @@ void desk_power_tick(struct desktop *d)
          * without an error code. Any other error means a method existed
          * and the machine stayed on: it is shown. */
         char error_text[48];
-        if (error==ENOTSUP) snprintf(error_text,sizeof(error_text),"no power-off method");
-        else snprintf(error_text,sizeof(error_text),"error %d",error);
+        if (error==ENOTSUP) snprintf(error_text,sizeof(error_text),"%s",_("no power-off method"));
+        else snprintf(error_text,sizeof(error_text),_("error %d"),error);
         if (p->force_power)
-            snprintf(p->text,sizeof(p->text),"The computer could not be %s automatically (%s).\nInformation not yet written to disk may be lost.\nTurn the computer off with its power button;\nScanDisk will check the disk at the next start.",
-                     p->action==1 ? "restarted" : "turned off",error_text);
+            snprintf(p->text,sizeof(p->text),p->action==1 ?
+                     _("The computer could not be restarted automatically (%s).\nInformation not yet written to disk may be lost.\nTurn the computer off with its power button;\nScanDisk will check the disk at the next start.") :
+                     _("The computer could not be turned off automatically (%s).\nInformation not yet written to disk may be lost.\nTurn the computer off with its power button;\nScanDisk will check the disk at the next start."),
+                     error_text);
         else if (progress&CIUKI_POWER_UNCERTAIN)
             du_power_uncertain_text(p->text,sizeof(p->text),error,(uint32_t)progress);   /* fx-hlautorun: names the refusing component */
         else if (error==ENOTSUP)
-            snprintf(p->text,sizeof(p->text),"Programs are closed and devices have stopped.\nIt is now safe to turn off your computer.");
+            snprintf(p->text,sizeof(p->text),"%s",_("Programs are closed and devices have stopped.\nIt is now safe to turn off your computer."));
         else
-            snprintf(p->text,sizeof(p->text),"Programs are closed and devices have stopped.\nIt is now safe to turn off your computer.\nPower-off returned error %d.",error);
+            snprintf(p->text,sizeof(p->text),_("Programs are closed and devices have stopped.\nIt is now safe to turn off your computer.\nPower-off returned error %d."),error);
         desk_theme_changed(d); return;
     }
     if (error==EBUSY || error==EAGAIN) {   /* EAGAIN: the desktop's own worker or no thread (review 2, finding 2) */
@@ -2943,10 +2952,12 @@ void desk_power_tick(struct desktop *d)
     char text[300];
     int action=p->action;
     desk_power_cancel(d);
-    if (error==ENOSYS) snprintf(text,sizeof(text),"%s is not available yet: this kernel has no\npower interface (call 73). Turn the computer off\nwith its power button once the disk is idle.\n%s (error %d).",
-                               action==1 ? "Restart" : "Shut down",strerror(error),error);
-    else snprintf(text,sizeof(text),"%s failed (error %d): %s.",action==1 ? "Restart" : "Shut down",error,strerror(error));
-    desk_shell_message(d,"Shut Down CiukiOS",text,1);
+    if (error==ENOSYS) snprintf(text,sizeof(text),action==1 ?
+                               _("Restart is not available yet: this kernel has no\npower interface (call 73). Turn the computer off\nwith its power button once the disk is idle.\n%s (error %d).") :
+                               _("Shut down is not available yet: this kernel has no\npower interface (call 73). Turn the computer off\nwith its power button once the disk is idle.\n%s (error %d)."),
+                               strerror(error),error);
+    else snprintf(text,sizeof(text),action==1 ? _("Restart failed (error %d): %s.") : _("Shut down failed (error %d): %s."),error,strerror(error));
+    desk_shell_message(d,_("Shut Down CiukiOS"),text,1);
 }
 
 /* ---- G3 end of session ------------------------------------------------
@@ -3078,7 +3089,7 @@ static int session_hung(struct desktop *d, struct desk_session_part *p, const ch
      * such hidden windows too. */
     if (shown<0) hung=1;
     if (!hung) return 0;
-    *name=shown>=0 ? d->clients[shown].title : "Windows program"; *pid=s->w32_pid; *target=0; return 1;
+    *name=shown>=0 ? d->clients[shown].title : _("Windows program"); *pid=s->w32_pid; *target=0; return 1;
 }
 /* Review P1-3: a broker error (stalled w32srv, an ExitWindowsEx restart
  * that owns it) is not an agreement. It is retried for
@@ -3242,8 +3253,8 @@ int desk_dosmode_request_startup(struct desktop *d, const char *command, int war
     if (d->dosmode_restricted) {
         /* Windows 98 System Policy "Disable single-mode MS-DOS applications"
          * (Resource Kit table 8.8); the text Windows shows for a restriction. */
-        desk_shell_message(d,"Restrictions","This operation has been cancelled due to restrictions in effect on this computer. "
-                           "Please contact your system administrator.",1);
+        desk_shell_message(d,_("Restrictions"),_("This operation has been cancelled due to restrictions in effect on this computer. "
+                           "Please contact your system administrator."),1);
         fprintf(stderr,"[desktop] ms-dos mode refused: restricted account\n");
         return -EACCES;
     }
@@ -3262,8 +3273,8 @@ int desk_dosmode_request_startup(struct desktop *d, const char *command, int war
     if (warn) {
         /* "Warn before entering MS-DOS mode" (Windows 95/98 text in substance). */
         m->state=DESK_DOSMODE_CONFIRM;
-        desk_shell_confirm(d,"CiukiDOS Mode","This program is set to run in CiukiDOS mode and cannot run while other programs are running. "
-                           "All other programs will close if you choose to continue.\n\nDo you want to continue?",DU_DLG_ICON_WARNING,SH_CONFIRM_DOSMODE);
+        desk_shell_confirm(d,_("CiukiDOS Mode"),_("This program is set to run in CiukiDOS mode and cannot run while other programs are running. "
+                         "All other programs will close if you choose to continue.\n\nDo you want to continue?"),DU_DLG_ICON_WARNING,SH_CONFIRM_DOSMODE);
         if (m->state==DESK_DOSMODE_CONFIRM && d->sh.confirm!=SH_CONFIRM_DOSMODE) m->state=DESK_DOSMODE_IDLE;   /* no dialog: nothing starts */
         return m->state ? 0 : -ENOMEM;
     }
@@ -3373,7 +3384,7 @@ void desk_end_task_open(struct desktop *d, int kind, int session, uint32_t pid, 
         desk_end_task_choice(d,-1);
     }
     d->end_task=(struct desk_end_task){.kind=kind,.session=session,.pid=pid,.target=target,.window=-1};
-    snprintf(d->end_task.name,sizeof(d->end_task.name),"%s",name && name[0] ? name : "Program");
+    snprintf(d->end_task.name,sizeof(d->end_task.name),"%s",name && name[0] ? name : _("Program"));
     int w=desk_internal_open(d,DESK_INTERNAL_END_TASK);
     if (w<0) {
         fprintf(stderr,"[desktop] end task dialog unavailable pid=%u session=%d\n",pid,session);
@@ -3523,7 +3534,7 @@ void desk_v3_pointer_release(struct desktop *d)
         int i=d->v3_pointer_window-1; struct desk_client *c=&d->clients[i]; struct ciuki_message m;
         /* fx-pif: a DOS window's exclusive mouse is the desktop's own capture. */
         if (c->version==DESK_V3_VERSION) { desk_v3_message(&m,DESK_V3_POINTER_STATE,4,0,c->v3_id,c->v3_generation); desk_queue(d,i,&m); }
-        else if(c->dosbox)snprintf(d->notice,sizeof(d->notice),"DOS mouse released. Click inside the window to capture it.");
+        else if(c->dosbox)snprintf(d->notice,sizeof(d->notice),"%s",_("DOS mouse released. Click inside the window to capture it."));
         c->v3_pointer=0;
     }
     d->v3_pointer_window=0; d->v3_cursor_hidden=0; d->cursor_dirty=1;
@@ -3552,7 +3563,7 @@ void desk_dos_pointer(struct desktop *d)
     if (d->mouse_y<clip.y) d->mouse_y=clip.y;
     if (d->mouse_y>=clip.y+clip.h) d->mouse_y=clip.y+clip.h-1;
     d->v3_cursor_hidden=1; d->cursor_dirty=1;
-    snprintf(d->notice,sizeof(d->notice),"DOS mouse captured. Press Alt+Tab to release it.");
+    snprintf(d->notice,sizeof(d->notice),"%s",_("DOS mouse captured. Press Alt+Tab to release it."));
 }
 /* The lease event goes in the client's own envelope: v3 personality bridge
  * windows or, since f7-14, native v2 clients (DESK_LEASE_EVENT). */
@@ -3708,41 +3719,41 @@ void desk_w32_fault_dialog(struct desktop *d,const struct ciuki_w32_fault *f)
 {
     char text[320], details[640]={0};
     if(f->kind==W32_REPORT_CRASH){
-        snprintf(text,sizeof(text),"%.63s has performed an illegal operation and will be shut down.",f->exe);
+        snprintf(text,sizeof(text),_("%.63s has performed an illegal operation and will be shut down."),f->exe);
         int n=snprintf(details,sizeof(details),
-            "Exception: %08x\nModule: %.63s + %08x\nEIP: %08x\nEAX: %08x  EBX: %08x  ECX: %08x\nEDX: %08x  ESI: %08x  EDI: %08x\nEBP: %08x  ESP: %08x  EFLAGS: %08x\nStack:",
+            "Exception: %08x\nModule: %.63s + %08x\nEIP: %08x\nEAX: %08x  EBX: %08x  ECX: %08x\nEDX: %08x  ESI: %08x  EDI: %08x\nEBP: %08x  ESP: %08x  EFLAGS: %08x\nStack:",   /* l10n-ignore: register dump */
             f->code,f->module,f->offset,f->eip,f->registers[0],f->registers[1],f->registers[2],f->registers[3],f->registers[4],f->registers[5],f->registers[6],f->registers[7],f->registers[8]);
         for(unsigned i=0;i<8&&n>0&&(unsigned)n<sizeof(details);i++){
             int k=f->valid&(1u<<i)?snprintf(details+n,sizeof(details)-(unsigned)n,"%s%08x",i%4?" ":"\n",f->stack[i]):
                 snprintf(details+n,sizeof(details)-(unsigned)n,"%s????????",i%4?" ":"\n");n+=k;
         }
-        desk_shell_notice_dialog(d,"Windows program error",text,DU_DLG_ICON_ERROR,1,f->pid,0,details);return;
+        desk_shell_notice_dialog(d,_("Windows program error"),text,DU_DLG_ICON_ERROR,1,f->pid,0,details);return;
     }
     if(f->kind==W32_REPORT_WIN16_FAULT){
         /* f5-19b: a 16-bit Windows program; Windows 3.1/9x wording, 16-bit registers in Details. */
-        snprintf(text,sizeof(text),"%.63s has performed an illegal operation and will be shut down.",f->exe);
-        if(desk_win16_fault_text(f,details,sizeof(details))<0)snprintf(details,sizeof(details),"Details are not available.");
-        desk_shell_notice_dialog(d,"Windows program error",text,DU_DLG_ICON_ERROR,1,f->pid,0,details);return;
+        snprintf(text,sizeof(text),_("%.63s has performed an illegal operation and will be shut down."),f->exe);
+        if(desk_win16_fault_text(f,details,sizeof(details))<0)snprintf(details,sizeof(details),"%s",_("Details are not available."));
+        desk_shell_notice_dialog(d,_("Windows program error"),text,DU_DLG_ICON_ERROR,1,f->pid,0,details);return;
     }
     if(f->kind==W32_REPORT_NATIVE_FAULT){
         /* G13: Windows 9x wording for a native program's fault; the program is already shut down. */
         char title[64];snprintf(title,sizeof(title),"%.40s",f->exe);
-        if(desk_native_fault_text(f,details,sizeof(details))<0)snprintf(details,sizeof(details),"Details are not available.");
-        desk_shell_notice_dialog(d,title,"This program has performed an illegal operation and will be shut down.\n\nIf the problem persists, contact the program vendor.",DU_DLG_ICON_ERROR,1,f->pid,0,details);return;
+        if(desk_native_fault_text(f,details,sizeof(details))<0)snprintf(details,sizeof(details),"%s",_("Details are not available."));
+        desk_shell_notice_dialog(d,title,_("This program has performed an illegal operation and will be shut down.\n\nIf the problem persists, contact the program vendor."),DU_DLG_ICON_ERROR,1,f->pid,0,details);return;
     }
     switch(f->code){
-    case W32_REFUSE_MSI:snprintf(text,sizeof(text),"This program uses Windows Installer, which CiukiOS does not support");break;
-    case W32_REFUSE_DRIVER:snprintf(text,sizeof(text),"This program requires a Windows device driver, which CiukiOS does not support.");break;
-    case W32_REFUSE_RUNTIME:snprintf(text,sizeof(text),"This program requires a runtime which CiukiOS does not support.");break;
-    case W32_REFUSE_MISSING_DLL:snprintf(text,sizeof(text),"The dynamic link library %.63s could not be found in the specified path.",f->module);break;
-    case W32_REFUSE_EXPORT:snprintf(text,sizeof(text),"The %.63s file is linked to missing export %.63s.",f->exe,f->module);break;
-    case W32_REFUSE_SERVER:snprintf(text,sizeof(text),"The Windows program server is not available. Please try again.");break;
+    case W32_REFUSE_MSI:snprintf(text,sizeof(text),"%s",_("This program uses Windows Installer, which CiukiOS does not support"));break;
+    case W32_REFUSE_DRIVER:snprintf(text,sizeof(text),"%s",_("This program requires a Windows device driver, which CiukiOS does not support."));break;
+    case W32_REFUSE_RUNTIME:snprintf(text,sizeof(text),"%s",_("This program requires a runtime which CiukiOS does not support."));break;
+    case W32_REFUSE_MISSING_DLL:snprintf(text,sizeof(text),_("The dynamic link library %.63s could not be found in the specified path."),f->module);break;
+    case W32_REFUSE_EXPORT:snprintf(text,sizeof(text),_("The %.63s file is linked to missing export %.63s."),f->exe,f->module);break;
+    case W32_REFUSE_SERVER:snprintf(text,sizeof(text),"%s",_("The Windows program server is not available. Please try again."));break;
     /* fx-autorun: a 16-bit Windows (NE) program other than an InstallShield 5
      * setup stub; Windows 98 runs these in its Win16 subsystem. */
     case W32_REFUSE_WIN16:snprintf(text,sizeof(text),"%.63s is a 16-bit Windows program. It needs 16-bit Windows support, which this version of CiukiOS does not include.",f->exe);break;
     default:snprintf(text,sizeof(text),"%.63s is not a valid Win32 application.",f->exe);break;
     }
-    desk_shell_notice_dialog(d,"Error Starting Program",text,DU_DLG_ICON_ERROR,3,f->pid,0,NULL);
+    desk_shell_notice_dialog(d,_("Error Starting Program"),text,DU_DLG_ICON_ERROR,3,f->pid,0,NULL);
 }
 static int v3_order(struct desktop *d, int peer, int i, const struct desk_packet *p)
 {
@@ -4286,8 +4297,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             snprintf(fault.exe,sizeof(fault.exe),"%s",p.title);snprintf(fault.module,sizeof(fault.module),"%s",p.title);
             desk_w32_fault_dialog(d,&fault);break;
         }
-        else snprintf(text,sizeof(text),"Setup wants to restart Windows. CiukiOS will close all Windows programs and finish the installation.");
-        desk_shell_notice_dialog(d,"Restart CiukiOS",text,DU_DLG_ICON_INFO,2,c->pid,p.flags,NULL);
+        else snprintf(text,sizeof(text),"%s",_("Setup wants to restart Windows. CiukiOS will close all Windows programs and finish the installation."));
+        desk_shell_notice_dialog(d,_("Restart CiukiOS"),text,DU_DLG_ICON_INFO,2,c->pid,p.flags,NULL);
         break;
     }
     case DESK_CLOSE:

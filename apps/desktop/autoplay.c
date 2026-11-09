@@ -13,6 +13,7 @@
 #ifdef __i386__
 #include <ciuki/raw.h>
 #endif
+#include "l10n.h"   /* fx-l10n */
 enum { AP_JOB_PROBE=1, AP_JOB_SAVE };
 /* One slot remains owned by the worker from submission through collection.
  * Only the frame thread changes shell state. I/O never holds the mailbox. */
@@ -163,8 +164,8 @@ static int take(struct desk_autoplay *a,int *error)
 }
 const char *ap_action_name(int action)
 {
-    static const char *const names[]={"Open folder to view files","Play music","View pictures","Run program","Do nothing"};
-    return action>=0 && action<AP_CHOICES ? names[action] : "Ask every time";
+    static const char *const names[]={N_("Open folder to view files"),N_("Play music"),N_("View pictures"),N_("Run program"),N_("Do nothing")};
+    return action>=0 && action<AP_CHOICES ? _(names[action]) : _("Ask every time");
 }
 int desk_autoplay_enabled(const struct desktop *d,int a)
 {
@@ -176,13 +177,13 @@ int desk_autoplay_enabled(const struct desktop *d,int a)
 const char *desk_autoplay_label(const struct desktop *d,int a,char *out,size_t size)
 {
     const struct ap_content *c=&d->sh.autoplay.content;
-    if (c->cd_audio && a==AP_MUSIC) return "Play audio CD";
+    if (c->cd_audio && a==AP_MUSIC) return _("Play audio CD");
     if (a!=AP_RUN) return ap_action_name(a);
     const char *name=c->program[0] ? strrchr(c->program,'/') : NULL; name=name ? name+1 : c->inf.open;
     /* fx-autorun: Windows (PE and 16-bit NE) programs start through the
      * Win32 personality; an entry that cannot start says why. */
-    if (c->run_kind==1 || c->run_kind==2) snprintf(out,size,"Run %.40s",name);
-    else snprintf(out,size,"Run %.40s (%s)",name,c->run_reason ? c->run_reason : "unavailable");
+    if (c->run_kind==1 || c->run_kind==2) snprintf(out,size,_("Run %.40s"),name);
+    else snprintf(out,size,_("Run %.40s (%s)"),name,c->run_reason ? _(c->run_reason) : _("unavailable"));
     return out;
 }
 /* fx-autorun: Windows 98 Resource Kit, App. G "Shortcuts for Objects,
@@ -297,7 +298,7 @@ int desk_autoplay_launch(struct desktop *d)
     if (action==AP_MUSIC && a->content.cd_audio) {
         struct desk_launch_record *r=calloc(1,sizeof(*r));
         if (!r) return -ENOMEM;
-        snprintf(r->label,sizeof(r->label),"CD Player");
+        snprintf(r->label,sizeof(r->label),"%s",_("CD Player"));
         snprintf(r->target,sizeof(r->target),"C:\\WINDOWS\\CDPLAYER.EXE");
         snprintf(r->arguments,sizeof(r->arguments),"--slot=%u",a->content.cd_slot);
         r->show=1;
@@ -321,7 +322,7 @@ int desk_autoplay_launch(struct desktop *d)
     autoplay_record(line,n);
     if (windows && !pid) { a->phase=AP_LAUNCHING; a->launching_ns=d->now_ns; return 0; }
     if (windows && pid<0) launch_failed(d,pid);
-    else if (pid<0) desk_shell_notice(d,"AutoPlay","The selected program could not be started.",1);
+    else if (pid<0) desk_shell_notice(d,_("AutoPlay"),_("The selected program could not be started."),1);
     else remember(d);
     return pid;
 }
@@ -353,7 +354,7 @@ void desk_autoplay_service(struct desktop *d)
         int error;
         if (!take(a,&error)) return;
         a->phase=AP_IDLE;
-        if (error) desk_shell_notice(d,"AutoPlay","The choice could not be saved. You will be asked again.",1);
+        if (error) desk_shell_notice(d,_("AutoPlay"),_("The choice could not be saved. You will be asked again."),1);
         return;
     }
     if (a->want_commit) {

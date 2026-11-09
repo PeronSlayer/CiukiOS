@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include "l10n.h"   /* fx-l10n */
 
 #define NOTICES 6
 struct notice { char title[48], text[320]; int icon, dialog; };
@@ -40,8 +41,8 @@ void desk_recovery_init(struct desktop *d, int safe, int terminal)
 
 static void class_list(uint8_t classes, char *out, size_t cap)
 {
-    static const char *const names[7] = { "the accelerated display driver", "the sound drivers", "the network drivers",
-        "the USB drivers", "the serial, parallel, floppy and game ports", "power management", "the startup programs" };
+    static const char *const names[7] = { N_("the accelerated display driver"), N_("the sound drivers"), N_("the network drivers"),
+        N_("the USB drivers"), N_("the serial, parallel, floppy and game ports"), N_("power management"), N_("the startup programs") };
     out[0] = 0;
     for (unsigned c = 0; c < 7; c++) if (classes & (1u << c)) {
         size_t n = strlen(out);
@@ -55,7 +56,7 @@ static void scandisk_notice(const struct ciuki_scandisk *r)
     scandisk_text(r, text, sizeof(text));
     char *end = strstr(text, "\n\n");
     if (end) *end = 0;
-    snprintf(title, sizeof(title), "ScanDisk Results - (%c:)", 'A' + (int)(r->drive < 26 ? r->drive : 25));
+    snprintf(title, sizeof(title), _("ScanDisk Results - (%c:)"), 'A' + (int)(r->drive < 26 ? r->drive : 25));
     char body[320];
     snprintf(body, sizeof(body), "%.230s\nThe report is in C:\\SYSTEM\\LOGS\\SCANDISK.LOG.", text);
     notice(title, body, r->flags & CIUKI_SCANDISK_ERRORS ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO,
@@ -68,20 +69,23 @@ void desk_recovery_start(struct desktop *d)
     int have = !ciuki_recovery_status(&s);
     char text[320], list[256];
     if (d->safe_mode)
-        notice("Safe mode", "CiukiOS is running in safe mode: only the basic drivers are loaded. Sound, network, "
-               "USB and the accelerated display are off. To start normally, restart the computer.",
+        notice(_("Safe mode"), _("CiukiOS is running in safe mode: only the basic drivers are loaded. Sound, network, "
+               "USB and the accelerated display are off. To start normally, restart the computer."),
                DU_DLG_ICON_INFO, 1);
     if (d->terminal_shell)
-        notice("Command prompt only", "Only the Terminal runs. Type WIN to start the desktop, SCANREG /RESTORE to "
-               "restore the registry or SCANDISK to check a drive.", DU_DLG_ICON_INFO, 0);
+        notice(_("Command prompt only"), _("Only the Terminal runs. Type WIN to start the desktop, SCANREG /RESTORE to "
+               "restore the registry or SCANDISK to check a drive."), DU_DLG_ICON_INFO, 0);
     if (have && (s.boot_flags & CIUKI_BOOT_FAILED) && !d->safe_mode)
-        notice("CiukiOS", "CiukiOS did not start correctly the last time. If this happens again, hold Ctrl "
-               "(or press F8) while the computer starts and choose Safe mode.", DU_DLG_ICON_WARNING, 0);
+        notice("CiukiOS", _("CiukiOS did not start correctly the last time. If this happens again, hold Ctrl "
+               "(or press F8) while the computer starts and choose Safe mode."), DU_DLG_ICON_WARNING, 0);
     if (have && s.newly_skipped) {
         class_list(s.newly_skipped, list, sizeof(list));
-        snprintf(text, sizeof(text), "Automatic Skip Driver: %s stopped CiukiOS from starting twice and %s skipped. "
-                 "Use System Configuration to enable it again.", list, s.newly_skipped & (s.newly_skipped - 1) ? "were" : "was");
-        notice("Automatic Skip Driver", text, DU_DLG_ICON_WARNING, 1);
+        snprintf(text, sizeof(text), s.newly_skipped & (s.newly_skipped - 1) ?
+                 _("Automatic Skip Driver: %s stopped CiukiOS from starting twice and were skipped. "
+                   "Use System Configuration to enable it again.") :
+                 _("Automatic Skip Driver: %s stopped CiukiOS from starting twice and was skipped. "
+                   "Use System Configuration to enable it again."), list);
+        notice(_("Automatic Skip Driver"), text, DU_DLG_ICON_WARNING, 1);
     }
     /* fx-notify: CiukiOS Update's state at this start, read once (no polling). */
     struct ciuki_update_job update;
@@ -109,13 +113,13 @@ void desk_recovery_start(struct desktop *d)
         struct rc_status st;
         int known = !rc_status("", &st);
         if (known && st.restored) {
-            snprintf(text, sizeof(text), "Registry Checker found an error in the system registry and restored "
-                     "it from the backup %s.", st.from);
-            notice("Registry Checker", text, DU_DLG_ICON_WARNING, 1);
+            snprintf(text, sizeof(text), _("Registry Checker found an error in the system registry and restored "
+                 "it from the backup %s."), st.from);
+            notice(_("Registry Checker"), text, DU_DLG_ICON_WARNING, 1);
         }
         if (known && st.applied[0]) {
-            snprintf(text, sizeof(text), "Registry Checker restored the registry from the backup %s.", st.applied);
-            notice("Registry Checker", text, DU_DLG_ICON_INFO, 0);
+            snprintf(text, sizeof(text), _("Registry Checker restored the registry from the backup %s."), st.applied);
+            notice(_("Registry Checker"), text, DU_DLG_ICON_INFO, 0);
         }
         int made = 0, offset = 0;
         time_t now = time(NULL);

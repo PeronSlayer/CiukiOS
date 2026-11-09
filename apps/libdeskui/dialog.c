@@ -2,6 +2,7 @@
  * Modal dialogs drawn inside the client window: message box, input box,
  * file open/save and progress with Cancel. */
 #include "internal.h"
+#include "l10n.h"
 #include "../desktop/profile.h"
 #include "../desktop/sounds.h"
 #include <dirent.h>
@@ -87,11 +88,11 @@ void du_dialog_tick(struct du_ui *u)
     struct du_dialog_places *published=p;
     p=published+1; p->count=0;
     char personal[128];
-    profile_child(personal,sizeof(personal),"Desktop"); place_add(p,"Desktop",personal,"place:desktop");
-    place_add(p,"Documents",profile_home(),"place:documents");
-    profile_child(personal,sizeof(personal),"Music"); place_add(p,"Music",personal,"audio-x-generic");
-    profile_child(personal,sizeof(personal),"Pictures"); place_add(p,"Pictures",personal,"image-x-generic");
-    place_add(p,"CiukiOS (C:)","/","drive-harddisk");
+    profile_child(personal,sizeof(personal),"Desktop"); place_add(p,_("Desktop"),personal,"place:desktop");
+    place_add(p,_("Documents"),profile_home(),"place:documents");
+    profile_child(personal,sizeof(personal),"Music"); place_add(p,_("Music"),personal,"audio-x-generic");
+    profile_child(personal,sizeof(personal),"Pictures"); place_add(p,_("Pictures"),personal,"image-x-generic");
+    place_add(p,"CiukiOS (C:)","/","drive-harddisk"); /* l10n-ignore */
 #if defined(__i386__) || defined(DU_NATIVE_MEDIA)
     if (published->fd<0) published->fd=open("/dev/media",O_RDONLY|O_CLOEXEC);
     struct ciuki_media_state state={.version=CIUKI_MEDIA_VERSION,.size=sizeof(state)};
@@ -101,14 +102,14 @@ void du_dialog_tick(struct du_ui *u)
         /* fx-17b: floppy drives are Places whether or not a disk is in. */
         for (unsigned drive=0;drive<2;drive++) if (state.type[drive]==CIUKI_MEDIA_FLOPPY) {
             char label[32],path[16];
-            snprintf(label,sizeof(label),"3.5 Floppy (%c:)",'A'+drive); snprintf(path,sizeof(path),"/mnt/%c",'a'+drive);
+            snprintf(label,sizeof(label),_("3.5 Floppy (%c:)"),'A'+drive); snprintf(path,sizeof(path),"/mnt/%c",'a'+drive);
             place_add(p,label,path,"media-floppy");
         }
         for (unsigned drive=3;drive<26;drive++) {
             /* fx-emptydrive: an empty CD-ROM drive is listed as in Windows 98. */
             if (state.type[drive]==CIUKI_MEDIA_OPTICAL && !(state.removable_mask&(1u<<drive))) {
                 char label[32],path[16];
-                snprintf(label,sizeof(label),"Compact Disc (%c:)",'A'+drive); snprintf(path,sizeof(path),"/mnt/%c",'a'+drive);
+                snprintf(label,sizeof(label),_("Compact Disc (%c:)"),'A'+drive); snprintf(path,sizeof(path),"/mnt/%c",'a'+drive);
                 place_add(p,label,path,"drive-optical");
                 continue;
             }
@@ -119,7 +120,7 @@ void du_dialog_tick(struct du_ui *u)
             v.label[sizeof(v.label)-1]=0;
             for (unsigned k=0;v.label[k];k++) if ((unsigned char)v.label[k]<32 || (unsigned char)v.label[k]==127) v.label[k]='?';
             char label[64],path[16];
-            snprintf(label,sizeof(label),"%s (%c:)",v.label[0] ? v.label : state.type[drive]==CIUKI_MEDIA_USB ? "Removable Volume" : "CD-ROM",'A'+drive);
+            snprintf(label,sizeof(label),"%s (%c:)",v.label[0] ? v.label : state.type[drive]==CIUKI_MEDIA_USB ? _("Removable Volume") : "CD-ROM",'A'+drive);
             snprintf(path,sizeof(path),"/mnt/%c",'a'+drive);
             place_add(p,label,path,state.type[drive]==CIUKI_MEDIA_OPTICAL ? "drive-optical" : "drive-removable-media");
         }
@@ -283,7 +284,7 @@ int du_dialog_body_y(const struct du_dialog *d) { return body_y(d); }
 void du_message(struct du_ui *u, int id, const char *title, const char *text, int icon,
                 const char *const *buttons, unsigned count, int def, int cancel)
 {
-    static const char *const ok[] = {"&OK"};
+    const char *ok[1]; ok[0] = _("&OK");
     if (!buttons || !count) { buttons = ok; count = 1; }
     if (count > 4) count = 4;
     begin(u, DU_DLG_MESSAGE, id, title, text);
@@ -310,7 +311,7 @@ void du_input_box(struct du_ui *u, int id, const char *title, const char *prompt
     if (u->sound) u->sound(u->sound_ctx,SOUND_QUESTION);
     struct du_dialog *d = &u->dialog;
     d->buttons = 2; d->cancel = 1; d->focus = 2;
-    item(d, 0, DU_BUTTON, ID_BUTTON, "OK"); item(d, 1, DU_BUTTON, ID_BUTTON - 1, "Cancel");
+    item(d, 0, DU_BUTTON, ID_BUTTON, "OK"); item(d, 1, DU_BUTTON, ID_BUTTON - 1, _("Cancel"));
     struct du_widget *e = item(d, 2, DU_EDIT, ID_EDIT, initial);
     e->anchor = 0;
     int tw, lines; measure(d->text, &tw, &lines);
@@ -335,7 +336,7 @@ void du_progress(struct du_ui *u, int id, const char *title, const char *text, u
     if (fresh) {
         begin(u, DU_DLG_PROGRESS, id, title, text);
         d->buttons = 1; d->cancel = 0; d->focus = 0;
-        item(d, 0, DU_BUTTON, ID_BUTTON, "Cancel");
+        item(d, 0, DU_BUTTON, ID_BUTTON, _("Cancel"));
         item(d, 1, DU_PROGRESS, ID_BAR, "");
         place(u, 360, 3 + TITLE_H + 12 + 3 * LINE_H + 8 + 16 + 14 + BTN_H + 10 + 3);
         d->items[1].box = (struct du_rect){d->box.x + 14, body_y(d) + 12 + 3 * LINE_H + 8, d->box.w - 28, 16};
@@ -478,9 +479,9 @@ static void file_columns(struct du_widget *list, int details)
 {
     list->view = details ? DU_DETAILS : DU_LIST;
     list->column_count = 3;
-    list->columns[0] = (struct du_column){"Name", list->box.w > 330 ? list->box.w - 200 : 130, 0};
-    list->columns[1] = (struct du_column){"Size", 70, 1};
-    list->columns[2] = (struct du_column){"Type", 90, 0};
+    list->columns[0] = (struct du_column){_("Name"), list->box.w > 330 ? list->box.w - 200 : 130, 0};
+    list->columns[1] = (struct du_column){_("Size"), 70, 1};
+    list->columns[2] = (struct du_column){_("Type"), 90, 0};
 }
 
 static void refilter(struct du_ui *u)
@@ -495,15 +496,15 @@ static void refilter(struct du_ui *u)
         struct du_item *row = &d->rows[n];
         memset(row, 0, sizeof(*row));
         row->text[0] = e->name;
-        if (e->directory) { snprintf(f->size_text[n], sizeof(f->size_text[n]), "%s", ""); snprintf(f->kind_text[n], sizeof(f->kind_text[n]), "Folder"); }
+        if (e->directory) { snprintf(f->size_text[n], sizeof(f->size_text[n]), "%s", ""); snprintf(f->kind_text[n], sizeof(f->kind_text[n]), "%s", _("Folder")); }
         else {
             uint64_t kb = (e->size + 1023) / 1024;
             snprintf(f->size_text[n], sizeof(f->size_text[n]), "%llu KB", (unsigned long long)(kb ? kb : (e->size ? 1 : 0)));
             const char *dot = strrchr(e->name, '.'), *ext = dot && dot[1] ? dot + 1 : NULL;
             if (ext && strlen(ext) <= 5) {
                 char up[8]; size_t k = 0; for (; ext[k] && k < 5; k++) up[k] = ext[k] >= 'a' && ext[k] <= 'z' ? (char)(ext[k] - 32) : ext[k];
-                up[k] = 0; snprintf(f->kind_text[n], sizeof(f->kind_text[n]), "%s File", up);
-            } else snprintf(f->kind_text[n], sizeof(f->kind_text[n]), "File");
+                up[k] = 0; snprintf(f->kind_text[n], sizeof(f->kind_text[n]), _("%s File"), up);
+            } else snprintf(f->kind_text[n], sizeof(f->kind_text[n]), "%s", _("File"));
         }
         row->text[1] = f->size_text[n]; row->text[2] = f->kind_text[n];
         const char *fallback = du_icon_file(e->name, e->directory, 0);
@@ -560,7 +561,7 @@ static void computer_refresh(struct du_ui *u)
         if (d->rows[i].icon16 == du_icon_argb(du_icon_name("drive-optical"), 16)) icon = "drive-optical";
         if (d->rows[i].icon16 == du_icon_argb(du_icon_name("media-floppy"), 16)) icon = "media-floppy";
         d->rows[i].icon32 = du_icon_argb(du_icon_name(icon), 32);
-        d->rows[i].text[2] = "Drive";
+        d->rows[i].text[2] = _("Drive");
     }
 }
 
@@ -582,7 +583,7 @@ static int navigate(struct du_ui *u, const char *path)
     snprintf(d->folder, sizeof(d->folder), "%s", path);
     if (path[0]) refilter(u); else { computer_refresh(u); du_set_text(&d->items[F_NAME], ""); }
     look_build(d);
-    du_set_text(&d->items[F_FOLDER], d->folder[0] ? d->folder : "My Computer");
+    du_set_text(&d->items[F_FOLDER], d->folder[0] ? d->folder : _("My Computer"));
     d->items[F_NEWDIR].disabled = !d->folder[0];
     d->items[F_UP].disabled = !strcmp(d->folder, f->desktop);
     places_select(d);
@@ -622,10 +623,10 @@ static void look_build(struct du_dialog *d)
     f->look_count = 0;
     snprintf(f->look_names, sizeof(f->look_names), "%s", d->folder);
     int desktop = below(d->folder, f->desktop), current = !d->folder[0] ? 1 : 0;
-    look_add(f, "Desktop", du_icon_argb(du_icon_name("place:desktop"), 16), 0, LOOK_DESKTOP, 0);
+    look_add(f, _("Desktop"), du_icon_argb(du_icon_name("place:desktop"), 16), 0, LOOK_DESKTOP, 0);
     if (desktop) look_ancestors(d, f->desktop, 1, &current);
     unsigned computer = f->look_count;
-    look_add(f, "My Computer", du_icon_argb(du_icon_name("place:computer"), 16), 1, LOOK_COMPUTER, 0);
+    look_add(f, _("My Computer"), du_icon_argb(du_icon_name("place:computer"), 16), 1, LOOK_COMPUTER, 0);
     if (!d->folder[0]) current = (int)computer;
     int selected_drive = 2;
     for (unsigned i = 0; i < d->places->count; i++) {
@@ -638,7 +639,7 @@ static void look_build(struct du_dialog *d)
             if (drive_place(d->places->entries[i].path) == drive) { place = (int)i; break; }
         if (place == LOOK_ROOT && drive != 2) continue;
         const char *root = place == LOOK_ROOT ? "/" : d->places->entries[place].path;
-        look_add(f, place == LOOK_ROOT ? "CiukiOS (C:)" : d->places->entries[place].label,
+        look_add(f, place == LOOK_ROOT ? "CiukiOS (C:)" : d->places->entries[place].label, /* l10n-ignore */
                  place == LOOK_ROOT ? du_icon_argb(du_icon_name("drive-harddisk"), 16) : d->places->rows[place].icon16, 2, place, 0);
         if (d->folder[0] && !desktop && selected_drive == drive) {
             current = (int)f->look_count - 1;
@@ -669,7 +670,7 @@ int du_file_open(struct du_ui *u, int id, const struct du_file_options *o)
     int save = (o->flags & DU_FILE_SAVE) != 0;
     if (!save && (o->flags & DU_FILE_ALLOW_MULTIPLE) && (!o->result || !o->result->files)) return -EINVAL;
     if (o->result) { o->result->count = 0; o->result->required = 0; o->result->read_only = 0; }
-    const char *title = o->title ? o->title : save ? "Save As" : "Open";
+    const char *title = o->title ? o->title : save ? _("Save As") : _("Open");
     begin(u, save ? DU_DLG_SAVE : DU_DLG_OPEN, id, title, "");
     struct du_dialog *d = &u->dialog;
     d->lister = o->lister ? o->lister : du_posix_lister; d->lister_ctx = o->lister_ctx;
@@ -692,7 +693,7 @@ int du_file_open(struct du_ui *u, int id, const struct du_file_options *o)
         f->filter_count++;
     }
     if (!f->filter_count) {
-        snprintf(f->filters[0].label, sizeof(f->filters[0].label), "All Files (*.*)"); snprintf(f->filters[0].pattern, sizeof(f->filters[0].pattern), "*.*");
+        snprintf(f->filters[0].label, sizeof(f->filters[0].label), _("All Files (*.*)")); snprintf(f->filters[0].pattern, sizeof(f->filters[0].pattern), "*.*");
         f->filter_count = 1;
     }
     f->filter = o->filter_index < f->filter_count ? (int)o->filter_index : 0;
@@ -703,27 +704,27 @@ int du_file_open(struct du_ui *u, int id, const struct du_file_options *o)
     place(u, 540, (o->flags & DU_FILE_READONLY_BOX) ? 418 : 392);
     struct du_rect b = d->box; int y = body_y(d) + 10, right = b.x + b.w - 14;
     int row2 = b.y + b.h - 3 - 10 - BTN_H - ((o->flags & DU_FILE_READONLY_BOX) ? 26 : 0), row1 = row2 - BTN_H - 6;
-    item(d, F_ACCEPT, DU_BUTTON, ID_BUTTON, save ? "&Save" : "&Open")->box = (struct du_rect){right - BTN_W, row1, BTN_W, BTN_H};
-    item(d, F_CANCEL, DU_BUTTON, ID_BUTTON - 1, "Cancel")->box = (struct du_rect){right - BTN_W, row2, BTN_W, BTN_H};
+    item(d, F_ACCEPT, DU_BUTTON, ID_BUTTON, save ? C_("dialog:file","&Save") : C_("dialog:file","&Open"))->box = (struct du_rect){right - BTN_W, row1, BTN_W, BTN_H};
+    item(d, F_CANCEL, DU_BUTTON, ID_BUTTON - 1, _("Cancel"))->box = (struct du_rect){right - BTN_W, row2, BTN_W, BTN_H};
     /* Toolbar row (Win98): "Look in" drop-down, then icon buttons Up, New Folder | List, Details, Icons. */
     int x = right, tb_w = 24;
     int hide_new = (o->flags & DU_FILE_NO_NEW_FOLDER) != 0;
     static const struct { int slot, id; const char *icon, *tip; } tools[5] = {
-        {F_VICONS, ID_VICONS, "applications-other", "Large Icons"}, {F_VDETAILS, ID_VDETAILS, "format-justify-fill", "Details"},
-        {F_VLIST, ID_VLIST, "format-justify-left", "List"}, {F_NEWDIR, ID_NEWDIR, "folder-new", "Create New Folder"},
-        {F_UP, ID_UP, "go-up", "Up One Level"} };
+        {F_VICONS, ID_VICONS, "applications-other", N_("Large Icons")}, {F_VDETAILS, ID_VDETAILS, "format-justify-fill", N_("Details")},
+        {F_VLIST, ID_VLIST, "format-justify-left", N_("List")}, {F_NEWDIR, ID_NEWDIR, "folder-new", N_("Create New Folder")},
+        {F_UP, ID_UP, "go-up", N_("Up One Level")} };
     for (int i = 0; i < 5; i++) {
         x -= tb_w;
         struct du_widget *t = item(d, tools[i].slot, DU_TOOLBUTTON, tools[i].id, "");
         t->box = (struct du_rect){x, y, tb_w, 22};
         t->icon = du_icon_argb(du_icon_name(tools[i].icon), 16); t->icon_size = t->icon ? 16 : 0;
-        du_set_tip(t, tools[i].tip);
+        du_set_tip(t, _(tools[i].tip));
         x -= 1;
         if (i == 2) x -= 5;   /* group separator between the view buttons and Up / New Folder */
     }
     d->items[F_NEWDIR].hidden = (uint8_t)hide_new;
     x -= 3;
-    struct du_widget *ro = item(d, F_READONLY, DU_CHECKBOX, ID_READONLY, "Open as &read-only");
+    struct du_widget *ro = item(d, F_READONLY, DU_CHECKBOX, ID_READONLY, C_("dialog:file","Open as &read-only"));
     ro->box = (struct du_rect){b.x + 94, row2 + 26, 200, 22};
     ro->hidden = !(o->flags & DU_FILE_READONLY_BOX); ro->value = !!(o->flags & DU_FILE_READONLY);
     int folder_w = x - (b.x + 80); if (folder_w < 40) folder_w = 40;
@@ -738,19 +739,19 @@ int du_file_open(struct du_ui *u, int id, const struct du_file_options *o)
     struct du_widget *places = item(d, F_PLACES, DU_TREE, ID_PLACES, "");
     places->inactive_selection = 1;
     places->box = (struct du_rect){b.x + 14, y + 30, pane, list->box.h};   /* the Places bar spans the list height, as Win98 */
-    item(d, F_PLACES_TITLE, DU_HEADER, 0, "Places")->hidden = 1;
+    item(d, F_PLACES_TITLE, DU_HEADER, 0, _("Places"))->hidden = 1;
     item(d, F_NAME, DU_EDIT, ID_NAME, o->name)->box = (struct du_rect){b.x + 94, row1, right - BTN_W - 10 - (b.x + 94), 22};
     d->items[F_NAME].anchor = 0;
-    item(d, F_LOOK, DU_LABEL, 0, "Look &in:")->box = (struct du_rect){b.x + 14, y, 64, 22};
-    item(d, F_FILE, DU_LABEL, 0, "File &name:")->box = (struct du_rect){b.x + 14, row1, 78, 22};
-    item(d, F_TYPE_LABEL, DU_LABEL, 0, "Files of &type:")->box = (struct du_rect){b.x + 14, row2, 78, 22};
+    item(d, F_LOOK, DU_LABEL, 0, C_("dialog:file","Look &in:"))->box = (struct du_rect){b.x + 14, y, 64, 22};
+    item(d, F_FILE, DU_LABEL, 0, C_("dialog:file","File &name:"))->box = (struct du_rect){b.x + 14, row1, 78, 22};
+    item(d, F_TYPE_LABEL, DU_LABEL, 0, C_("dialog:file","Files of &type:"))->box = (struct du_rect){b.x + 14, row2, 78, 22};
     struct du_widget *type = item(d, F_TYPE, DU_COMBO, ID_TYPE, "");
     type->box = (struct du_rect){b.x + 94, row2, right - BTN_W - 10 - (b.x + 94), 22};
     du_combo_set(type, f->type_rows, f->filter_count, f->filter);
-    item(d, F_SUB_YES, DU_BUTTON, ID_SUB_YES, "&Yes")->hidden = 1;
-    item(d, F_SUB_NO, DU_BUTTON, ID_SUB_NO, "&No")->hidden = 1;
+    item(d, F_SUB_YES, DU_BUTTON, ID_SUB_YES, _("&Yes"))->hidden = 1;
+    item(d, F_SUB_NO, DU_BUTTON, ID_SUB_NO, _("&No"))->hidden = 1;
     item(d, F_SUB_EDIT, DU_EDIT, ID_SUB_EDIT, "")->hidden = 1;
-    item(d, F_SUB_CANCEL, DU_BUTTON, ID_SUB_CANCEL, "Cancel")->hidden = 1;
+    item(d, F_SUB_CANCEL, DU_BUTTON, ID_SUB_CANCEL, _("Cancel"))->hidden = 1;
     int r = navigate(u, o->folder && o->folder[0] ? o->folder : "/");
     if (r && navigate(u, "/")) { du_dialog_close(u); return r; }
     du_dialog_tick(u);
@@ -772,9 +773,9 @@ void du_property_sheet(struct du_ui *u, int id, const char *title, int width, in
     struct du_dialog *d = &u->dialog;
     d->sheet = 1; d->buttons = 3; d->cancel = 1; d->focus = 0;
     place(u, width, height);
-    item(d, 0, DU_BUTTON, ID_BUTTON, "&OK");
-    item(d, 1, DU_BUTTON, ID_BUTTON - 1, "&Cancel");
-    item(d, 2, DU_BUTTON, ID_BUTTON - 2, "&Apply");
+    item(d, 0, DU_BUTTON, ID_BUTTON, C_("dialog:properties","&OK"));
+    item(d, 1, DU_BUTTON, ID_BUTTON - 1, C_("dialog:properties","&Cancel"));
+    item(d, 2, DU_BUTTON, ID_BUTTON - 2, C_("dialog:properties","&Apply"));
     button_row(d, 3, d->box.y + d->box.h - BTN_H - 12);
     struct du_widget *tabs = item(d, 3, DU_TABS, ID_BAR, "");
     tabs->items = (struct du_item *)pages; tabs->count = count;
@@ -918,8 +919,8 @@ static void sub_open(struct du_ui *u, int kind, const char *text, int icon, cons
     struct du_rect pr = {d->box.x + f->panel_dx, d->box.y + f->panel_dy, pw, ph};
     int by = pr.y + ph - BTN_H - 12;
     int confirm = kind == SUB_CONFIRM || kind == SUB_CREATE;
-    du_set_text(&d->items[F_SUB_YES], confirm ? "&Yes" : "&OK");
-    du_set_text(&d->items[F_SUB_NO], confirm ? "&No" : "Cancel");
+    du_set_text(&d->items[F_SUB_YES], confirm ? _("&Yes") : _("&OK"));
+    du_set_text(&d->items[F_SUB_NO], confirm ? _("&No") : _("Cancel"));
     d->items[F_SUB_CANCEL].hidden = kind != SUB_CREATE;
     if (kind == SUB_CREATE) {
         d->items[F_SUB_CANCEL].box = (struct du_rect){pr.x + pw - 14 - BTN_W, by, BTN_W, BTN_H};
@@ -964,7 +965,7 @@ static int open_folder(struct du_ui *u, const char *path)
     }
 #endif
     char name[3] = {(char)('A' + drive), ':', 0};
-    sub_message(u, DU_DLG_ICON_WARNING, "Please insert a disk into drive %s", name);
+    sub_message(u, DU_DLG_ICON_WARNING, _("Please insert a disk into drive %s"), name);
     return r;
 }
 
@@ -982,7 +983,7 @@ static int file_result(struct du_ui *u, const char *path)
         if (d->rows[i].selected && !d->entries[f->map[i]].directory) required += strlen(d->entries[f->map[i]].name) + 1;
     r->required = required;
     if (!r->files || r->capacity < required) {
-        sub_message(u, DU_DLG_ICON_WARNING, "%s", "The selection is too large for the application's file buffer.");
+        sub_message(u, DU_DLG_ICON_WARNING, "%s", _("The selection is too large for the application's file buffer."));
         return 1;
     }
     size_t at = strlen(n > 1 ? d->folder : path) + 1;
@@ -1086,7 +1087,7 @@ static void accept_file(struct du_ui *u)
     if (!save && (f->flags & DU_FILE_ALLOW_MULTIPLE) && !f->selection_input && name[0] == '\"') {
         int error = quoted_names(u, name);
         if (error) {
-            sub_message(u, DU_DLG_ICON_WARNING, "%s", error == -ENOENT ? "File not found. Please verify the correct file name was given." : "The file name is not valid.");
+            sub_message(u, DU_DLG_ICON_WARNING, "%s", error == -ENOENT ? _("File not found. Please verify the correct file name was given.") : _("The file name is not valid."));
             return;
         }
     }
@@ -1100,7 +1101,7 @@ static void accept_file(struct du_ui *u)
     size_t len = strlen(start); while (len && start[len - 1] == ' ') start[--len] = 0;
     if (!*start) return;
     if (!d->folder[0] && start[0] != '/' && !(start[0] && start[1] == ':')) {
-        sub_message(u, DU_DLG_ICON_WARNING, "%s", "Select a folder first."); return;
+        sub_message(u, DU_DLG_ICON_WARNING, "%s", _("Select a folder first.")); return;
     }
     /* A name with wildcards is a filter, not a file (classic file dialogs). */
     if (strpbrk(start, "*?")) {
@@ -1128,35 +1129,35 @@ static void accept_file(struct du_ui *u)
     }
     for (const char *c = start; *c; c++)
         if (*c == '"' || *c == '<' || *c == '>' || *c == '|' || *c == ':' || (unsigned char)*c < 32) {
-            sub_message(u, DU_DLG_ICON_WARNING, "%s\nThe file name is not valid.", start); return;
+            sub_message(u, DU_DLG_ICON_WARNING, _("%s\nThe file name is not valid."), start); return;
         }
     char path[DU_TEXT_MAX]; join(path, d->folder, start); normalize(path);
     int kind = lookup(u, path);
     if (kind == 2) { if (!navigate(u, path)) du_set_text(&d->items[F_NAME], ""); return; }
-    if (kind < 0) { sub_message(u, DU_DLG_ICON_WARNING, "%s\nThe path does not exist.\nPlease verify that the path is correct and try again.", start); return; }
+    if (kind < 0) { sub_message(u, DU_DLG_ICON_WARNING, _("%s\nThe path does not exist.\nPlease verify that the path is correct and try again."), start); return; }
     /* The default extension is appended when the user types none; a name that
      * exists exactly as typed is opened as it is. */
     if (f->default_ext[0] && !has_extension(start) && (save || !kind)) {
         char with[DU_TEXT_MAX];
         if (snprintf(with, sizeof(with), "%s.%s", path, f->default_ext) < (int)sizeof(with)) {
             int k = lookup(u, with);
-            if (k == 2) { sub_message(u, DU_DLG_ICON_WARNING, "%s\nThat name is a folder.", start); return; }
+            if (k == 2) { sub_message(u, DU_DLG_ICON_WARNING, _("%s\nThat name is a folder."), start); return; }
             if (k >= 0) { snprintf(path, sizeof(path), "%s", with); kind = k; }
         }
     }
     const char *shown = base_name(path);
     if (!kind && !save && (f->flags & DU_FILE_FILE_MUST_EXIST)) {
-        sub_message(u, DU_DLG_ICON_WARNING, "%.200s\nFile not found.\nPlease verify the correct file name was given.", shown); return;
+        sub_message(u, DU_DLG_ICON_WARNING, _("%.200s\nFile not found.\nPlease verify the correct file name was given."), shown); return;
     }
     snprintf(f->pending, sizeof(f->pending), "%s", path);
     d->result = f->filter;
     if (kind == 1 && save && (f->flags & DU_FILE_OVERWRITE_PROMPT)) {
-        char text[320]; snprintf(text, sizeof(text), "%.200s already exists.\nDo you want to replace it?", shown);
+        char text[320]; snprintf(text, sizeof(text), _("%.200s already exists.\nDo you want to replace it?"), shown);
         sub_open(u, SUB_CONFIRM, text, DU_DLG_ICON_WARNING, NULL);
         return;
     }
     if (!kind && !save && (f->flags & DU_FILE_CREATE_PROMPT)) {
-        sub_open(u, SUB_CREATE, "This file does not exist. Create the file?", DU_DLG_ICON_QUESTION, NULL);
+        sub_open(u, SUB_CREATE, _("This file does not exist. Create the file?"), DU_DLG_ICON_QUESTION, NULL);
         return;
     }
     finish(u, 0);
@@ -1165,9 +1166,9 @@ static void accept_file(struct du_ui *u)
 static void file_newdir(struct du_ui *u)
 {
     struct du_dialog *d = &u->dialog;
-    char name[64] = "New Folder";
-    for (unsigned n = 2; entry_index(d, name) >= 0 && n < 1000; n++) snprintf(name, sizeof(name), "New Folder (%u)", n);
-    sub_open(u, SUB_NEWDIR, "Name of the new folder:", 0, name);
+    char name[64]; snprintf(name, sizeof(name), "%s", _("New Folder"));
+    for (unsigned n = 2; entry_index(d, name) >= 0 && n < 1000; n++) snprintf(name, sizeof(name), _("New Folder (%u)"), n);
+    sub_open(u, SUB_NEWDIR, _("Name of the new folder:"), 0, name);
 }
 
 static void file_newdir_accept(struct du_ui *u)
@@ -1177,12 +1178,12 @@ static void file_newdir_accept(struct du_ui *u)
     char *start = name; while (*start == ' ') start++;
     size_t len = strlen(start); while (len && start[len - 1] == ' ') start[--len] = 0;
     sub_close(u);
-    if (!*start || strpbrk(start, "/\\*?\"<>|") ) { sub_message(u, DU_DLG_ICON_WARNING, "%s\nThe folder name is not valid.", *start ? start : "(empty)"); return; }
-    if (entry_index(d, start) >= 0) { sub_message(u, DU_DLG_ICON_WARNING, "%s\nA file or folder with that name already exists.", start); return; }
+    if (!*start || strpbrk(start, "/\\*?\"<>|") ) { sub_message(u, DU_DLG_ICON_WARNING, _("%s\nThe folder name is not valid."), *start ? start : _("(empty)")); return; }
+    if (entry_index(d, start) >= 0) { sub_message(u, DU_DLG_ICON_WARNING, _("%s\nA file or folder with that name already exists."), start); return; }
     char path[DU_TEXT_MAX]; join(path, d->folder, start);
     int r = f->make_dir(f->make_dir_ctx, path);
     if (r) {
-        char text[320]; snprintf(text, sizeof(text), "The folder could not be created:\n%.100s\n%.100s", start, strerror(r < 0 ? -r : r));
+        char text[320]; snprintf(text, sizeof(text), _("The folder could not be created:\n%.100s\n%.100s"), start, strerror(r < 0 ? -r : r));
         sub_open(u, SUB_MESSAGE, text, DU_DLG_ICON_ERROR, NULL); return;
     }
     char folder[DU_TEXT_MAX]; snprintf(folder, sizeof(folder), "%s", d->folder);
@@ -1236,8 +1237,8 @@ static void process(struct du_ui *u)
         else if (e->type == DU_EV_COMMIT && e->id == ID_NAME) accept_file(u);
         else if (e->type == DU_EV_COMMIT && e->id == ID_FOLDER) {
             const char *path = d->items[F_FOLDER].text;
-            if (!strcmp(path, "My Computer")) path = "";
-            if (open_folder(u, path)) du_set_text(&d->items[F_FOLDER], d->folder[0] ? d->folder : "My Computer");
+            if (!strcmp(path, _("My Computer")) || !strcmp(path, "My Computer")) path = "";
+            if (open_folder(u, path)) du_set_text(&d->items[F_FOLDER], d->folder[0] ? d->folder : _("My Computer"));
         }
         else if (e->type == DU_EV_COMMIT && e->id == ID_EDIT) finish(u, 0);
         else if (e->type == DU_EV_COMMIT && d->accept) finish(u, 0);
@@ -1280,7 +1281,7 @@ static int file_event(struct du_ui *u, const struct du_event *e)
             char path[DU_TEXT_MAX]; look_path(d, (unsigned)e->index, path);
             if (open_folder(u, path)) {
                 look_build(d);
-                du_set_text(&d->items[F_FOLDER], d->folder[0] ? d->folder : "My Computer");
+                du_set_text(&d->items[F_FOLDER], d->folder[0] ? d->folder : _("My Computer"));
             }
         }
         return 1;

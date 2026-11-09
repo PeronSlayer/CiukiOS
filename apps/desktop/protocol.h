@@ -405,7 +405,7 @@ enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, 
 #define DESK_CF_PRIVATEFIRST 0x200u
 #define DESK_CF_PRIVATELAST 0x2ffu
 #define DESK_CF_REGISTERED 0xc000u
-#define DESK_CLIP_PREFERRED_DROPEFFECT "Preferred DropEffect"
+#define DESK_CLIP_PREFERRED_DROPEFFECT "Preferred DropEffect" /* l10n-ignore */
 struct desk_clip_wire {
     uint32_t serial;
     uint32_t op;

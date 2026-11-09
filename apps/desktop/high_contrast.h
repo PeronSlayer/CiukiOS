@@ -7,18 +7,18 @@
 #include "appearance.h"
 /* The first four indices are stable desktop snapshot identifiers. */
 #define HC_PALETTES(X) \
-    X("High Contrast Black", "White on black, purple selection", 1) \
-    X("High Contrast White", "Black on white, black selection", 2) \
-    X("High Contrast #1", "Yellow on black, green selection", 8) \
-    X("High Contrast #2", "Green on black, blue selection", 9) \
-    X("High Contrast Black (large)", "White on black, large fonts", 10) \
-    X("High Contrast Black (extra large)", "White on black, extra large fonts", 11) \
-    X("High Contrast White (large)", "Black on white, large fonts", 12) \
-    X("High Contrast White (extra large)", "Black on white, extra large fonts", 13) \
-    X("High Contrast #1 (large)", "Yellow on black, large fonts", 14) \
-    X("High Contrast #1 (extra large)", "Yellow on black, extra large fonts", 15) \
-    X("High Contrast #2 (large)", "Green on black, large fonts", 16) \
-    X("High Contrast #2 (extra large)", "Green on black, extra large fonts", 17)
+    X("High Contrast Black", "White on black, purple selection", 1) /* l10n-ignore: shared data, msgid in l10n_shared.inc */ \
+    X("High Contrast White", "Black on white, black selection", 2) /* l10n-ignore: shared data, msgid in l10n_shared.inc */ \
+    X("High Contrast #1", "Yellow on black, green selection", 8) /* l10n-ignore: shared data, msgid in l10n_shared.inc */ \
+    X("High Contrast #2", "Green on black, blue selection", 9) /* l10n-ignore: shared data, msgid in l10n_shared.inc */ \
+    X("High Contrast Black (large)", "White on black, large fonts", 10) /* l10n-ignore: shared data, msgid in l10n_shared.inc */ \
+    X("High Contrast Black (extra large)", "White on black, extra large fonts", 11) /* l10n-ignore: shared data, msgid in l10n_shared.inc */ \
+    X("High Contrast White (large)", "Black on white, large fonts", 12) /* l10n-ignore: shared data, msgid in l10n_shared.inc */ \
+    X("High Contrast White (extra large)", "Black on white, extra large fonts", 13) /* l10n-ignore: shared data, msgid in l10n_shared.inc */ \
+    X("High Contrast #1 (large)", "Yellow on black, large fonts", 14) /* l10n-ignore: shared data, msgid in l10n_shared.inc */ \
+    X("High Contrast #1 (extra large)", "Yellow on black, extra large fonts", 15) /* l10n-ignore: shared data, msgid in l10n_shared.inc */ \
+    X("High Contrast #2 (large)", "Green on black, large fonts", 16) /* l10n-ignore: shared data, msgid in l10n_shared.inc */ \
+    X("High Contrast #2 (extra large)", "Green on black, extra large fonts", 17) /* l10n-ignore: shared data, msgid in l10n_shared.inc */
 struct hc_palette { const char *name, *description; unsigned classic; };
 #define HC_ROW(N,D,I) {N,D,I},
 static const struct hc_palette hc_palettes[] = {HC_PALETTES(HC_ROW)};

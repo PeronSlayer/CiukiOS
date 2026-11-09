@@ -131,7 +131,7 @@ void desk_theme_logical(int);
 const struct desk_theme *desk_theme_role(struct desk_theme *,int);
 int desk_font_scale(int,int);
 extern const struct desk_theme *desk_theme;                  /* current, never NULL */
-#define DESK_THEME_DEFAULT "Ciuki Blue"
+#define DESK_THEME_DEFAULT "Ciuki Blue" /* l10n-ignore */
 int desk_theme_count(void);
 const struct desk_theme *desk_theme_at(int index);
 const struct desk_theme *desk_theme_named(const char *name); /* ASCII case-insensitive */

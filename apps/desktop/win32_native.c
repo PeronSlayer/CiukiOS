@@ -27,6 +27,7 @@
 #include "../../sdk/libreg/transport.h"
 static struct reg_remote registry_broker={.fd=-1};
 #endif
+#include "l10n.h"   /* fx-l10n */
 uint32_t desk_w32_record(void *,uint32_t);
 extern int desk_w32_crash_store(const char *,const struct ciuki_w32_fault *) __attribute__((weak));
 extern int desk_w32_crash_log(const struct ciuki_w32_fault *) __attribute__((weak)); /* sec-sysvc */
@@ -554,7 +555,7 @@ static void restart_notice(void *ctx,unsigned kind,uint32_t pid,uint32_t flags)
     (void)ctx;if(!owner)return;
     if(desk_restart_fixture_notice)desk_restart_fixture_notice(kind,pid,flags);
     if(kind==1){
-        desk_shell_notice_dialog(owner,"Restart CiukiOS","Setup wants to restart CiukiOS. CiukiOS will close all Windows programs and finish the installation.",DU_DLG_ICON_INFO,2,pid,flags,NULL);
+        desk_shell_notice_dialog(owner,_("Restart CiukiOS"),_("Setup wants to restart CiukiOS. CiukiOS will close all Windows programs and finish the installation."),DU_DLG_ICON_INFO,2,pid,flags,NULL);
     }else if(kind==2){
         if(desk_v3_revoke)desk_v3_revoke(owner);if(desk_v3_pointer_release)desk_v3_pointer_release(owner);
         restart_closing_pending=1;
@@ -690,7 +691,7 @@ static void restart_idle_poll(struct desktop *d,uint64_t now)
  * HOLD session). The values of the desktop's seam are the W32R ones. */
 _Static_assert(DESK_W32_SESSION_BEGIN==W32R_SESSION_BEGIN && DESK_W32_SESSION_STATUS==W32R_SESSION_STATUS &&
                DESK_W32_SESSION_RESET==W32R_SESSION_RESET && DESK_W32_SESSION_CANCEL==W32R_SESSION_CANCEL &&
-               DESK_W32_SESSION_COMMIT==W32R_SESSION_COMMIT && DESK_W32_SESSION_HOLD==W32R_SESSION_HOLD,"G3 seam values");
+               DESK_W32_SESSION_COMMIT==W32R_SESSION_COMMIT && DESK_W32_SESSION_HOLD==W32R_SESSION_HOLD,"G3 seam values"); /* l10n-ignore */
 static int w32_session(struct desktop *d,unsigned action,uint32_t flags,struct desk_w32_status *st)
 {
     (void)d;
@@ -718,7 +719,7 @@ static int w32_session(struct desktop *d,unsigned action,uint32_t flags,struct d
 /* G11 (docs/design/power-policy.md): WM_POWERBROADCAST through the same
  * broker; the values of the desktop's seam are the W32R ones. */
 _Static_assert(DESK_W32_POWER_BEGIN==W32R_POWER_BEGIN && DESK_W32_POWER_STATUS==W32R_POWER_STATUS &&
-               DESK_W32_POWER_RESET==W32R_POWER_RESET,"G11 seam values");
+               DESK_W32_POWER_RESET==W32R_POWER_RESET,"G11 seam values"); /* l10n-ignore */
 static int w32_power(struct desktop *d,unsigned action,uint32_t event,uint32_t lparam,struct desk_w32_status *st)
 {
     (void)d;
@@ -868,7 +869,7 @@ void desk_w32_poll(struct desktop *d)
     /* Do not bind restart progress to an unrelated confirmation, or leave a
      * queued progress dialog to appear after restart cancellation. */
     if(restart_closing_pending && !d->v3_dialog_kind && !message_present && !d->sh.notice_count){
-        desk_shell_notice(d,"Restart CiukiOS","Closing Windows programs...",0);
+        desk_shell_notice(d,_("Restart CiukiOS"),_("Closing Windows programs..."),0);
         for(unsigned i=0;i<DESK_CLIENTS;i++)if(d->clients[i].window && d->clients[i].internal==DESK_INTERNAL_MESSAGE)restart_progress_window=d->clients[i].window_id;
         if (restart_progress_window) restart_closing_pending=0;
     }
@@ -912,7 +913,7 @@ void desk_w32_poll(struct desktop *d)
                 d->launch_show=saved_show;
             }else result=desk_w32_native_shortcut(d,&pending.record);
             memset(&d->launch_request,0,sizeof(d->launch_request));
-            if(result<0)desk_shell_notice(d,"Programs",result==-ENOENT ? "The program or its working directory could not be found." : result==-ENOTDIR ? "Start in must name a directory." : "The program could not be started with its requested arguments or working directory.",1);
+            if(result<0)desk_shell_notice(d,_("Programs"),result==-ENOENT ? _("The program or its working directory could not be found.") : result==-ENOTDIR ? _("Start in must name a directory.") : _("The program could not be started with its requested arguments or working directory."),1);
             pending.ready=0;
         }
         if(pending.ready){

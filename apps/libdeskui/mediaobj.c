@@ -69,7 +69,7 @@ int du_media_cfb(const void *data,uint32_t n,void **out,uint32_t *bytes)
     mo_p32(p+44,fats);mo_p32(p+48,stream);mo_p32(p+56,4096);mo_p32(p+60,0xfffffffeu);mo_p32(p+68,difats?stream+1+fats:0xfffffffeu);mo_p32(p+72,difats);
     for(unsigned i=0;i<109;i++)mo_p32(p+76+4*i,i<fats?stream+1+i:0xffffffffu);
     memcpy(p+512,data,n);
-    uint8_t *dir=p+512u*(stream+1);mo_name(dir,"Root Entry",5,0xfffffffeu,0);
+    uint8_t *dir=p+512u*(stream+1);mo_name(dir,"Root Entry",5,0xfffffffeu,0); /* l10n-ignore */
     /* {30CA9421-2D40-4B8E-9123-4349554B494D}, project-owned media server. */
     const uint8_t cls[]={0x21,0x94,0xca,0x30,0x40,0x2d,0x8e,0x4b,0x91,0x23,0x43,0x49,0x55,0x4b,0x49,0x4d};memcpy(dir+80,cls,16);
     mo_name(dir+128,"CiukiMedia",2,0,logical);
@@ -116,16 +116,16 @@ int du_media_copy(const void *data,uint32_t n)
 {
     struct du_media_view v;int e=du_media_parse(data,n,&v);if(e)return e;
     void *cfb=NULL;uint32_t cn=0;e=du_media_cfb(data,n,&cfb,&cn);
-    int object=e?0:du_clip_register("Embedded Object"),private_id=e?0:du_clip_register("Ole Private Data"),descriptor=e?0:du_clip_register("Object Descriptor");
+    int object=e?0:du_clip_register("Embedded Object"),private_id=e?0:du_clip_register("Ole Private Data"),descriptor=e?0:du_clip_register("Object Descriptor"); /* l10n-ignore */
     /* i386 Ole Private Data: FORMATETC entries use byte offsets, never native pointers.
      * Wine 10.0 ole32/clipboard.c set_clipboard_formats/get_priv_data are the interoperability reference. */
     uint8_t private_data[152]={0};mo_p32(private_data+4,sizeof(private_data));mo_p32(private_data+8,1);mo_p32(private_data+12,2);
     mo_p16(private_data+24,(unsigned)object);mo_p32(private_data+32,1);mo_p32(private_data+36,0xffffffffu);mo_p32(private_data+40,8);mo_p32(private_data+44,1);
     mo_p16(private_data+56,(unsigned)descriptor);mo_p32(private_data+64,1);mo_p32(private_data+68,0xffffffffu);mo_p32(private_data+72,1);mo_p32(private_data+76,1);
     /* Header + UTF-16 display name + maximum UTF-16 source, including both NULs. */
-    uint8_t desc[52+sizeof("Media Clip")*2+(DU_MEDIA_HEADER-32)*2]={0};const uint8_t cls[]={0x21,0x94,0xca,0x30,0x40,0x2d,0x8e,0x4b,0x91,0x23,0x43,0x49,0x55,0x4b,0x49,0x4d};
+    uint8_t desc[52+sizeof("Media Clip")*2+(DU_MEDIA_HEADER-32)*2]={0};const uint8_t cls[]={0x21,0x94,0xca,0x30,0x40,0x2d,0x8e,0x4b,0x91,0x23,0x43,0x49,0x55,0x4b,0x49,0x4d}; /* l10n-ignore */
     uint32_t dn=52;memcpy(desc+4,cls,16);mo_p32(desc+20,1);mo_p32(desc+24,2540);mo_p32(desc+28,1270);mo_p32(desc+44,dn);
-    const char name[]="Media Clip";for(unsigned i=0;i<sizeof(name);i++){mo_p16(desc+dn,(uint8_t)name[i]);dn+=2;}
+    const char name[]="Media Clip";for(unsigned i=0;i<sizeof(name);i++){mo_p16(desc+dn,(uint8_t)name[i]);dn+=2;} /* l10n-ignore */
     mo_p32(desc+48,dn);for(const uint8_t *s=(const void *)v.source;*s;s++){mo_p16(desc+dn,*s<128?*s:'?');dn+=2;}dn+=2;mo_p32(desc,dn);
     if(!e && (object<=0 || descriptor<=0 || private_id<=0))e=-EIO;
     if(!e)e=du_clip_open();

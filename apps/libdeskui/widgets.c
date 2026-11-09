@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: MIT
  * Widget registry, input dispatch, focus/release, timers and simple widgets. */
 #include "internal.h"
+#include "l10n.h"
 #include "textarea.h"
 #include <stdio.h>
 #include <string.h>
@@ -240,24 +241,24 @@ void du_set_text(struct du_widget *w, const char *s)
  * never use the user's (possibly private) contents as their tooltip. */
 void du_control_help(struct du_widget *w)
 {
-    const char *tip="Information",*help="Shows information about this part of the program.";
+    const char *tip=_("Information"),*help=_("Shows information about this part of the program.");
     switch (w->kind) {
     case DU_BUTTON: case DU_TOOLBUTTON:
-        tip=w->text[0] ? w->text : "Action"; help="Carries out the action named on this button. A button ending in ... opens a dialog."; break;
-    case DU_EDIT: tip="Text entry"; help="Type a value here. Use Left and Right to move, Shift to select, and Ctrl+C or Ctrl+V to copy or paste."; break;
-    case DU_TEXTAREA: tip="Document text"; help="Read or select text here. Use the arrow keys or scroll bars to move through the document. Read-only documents cannot be edited."; break;
-    case DU_LISTVIEW: tip="Items"; help="Select an item with the arrow keys or a click. Press Enter or double-click to open it. Use Ctrl or Shift to select several items where supported."; break;
-    case DU_TREE: tip="Contents"; help="Select an item to view it. Use Right to expand a branch and Left to close it. Press Enter or double-click to open an item."; break;
-    case DU_CHECKBOX: tip=w->text[0] ? w->text : "Option"; help="Select or clear this option. Press Space to change the check mark."; break;
-    case DU_RADIO: tip=w->text[0] ? w->text : "Choice"; help="Select this choice. Only one choice in this group can be selected."; break;
-    case DU_TABS: tip="Pages"; help="Select a tab to show its page. Use Left and Right to move between tabs."; break;
-    case DU_SCROLLBAR: tip="Scroll"; help="Drag the thumb or click an arrow to move through the contents. Click beside the thumb to move a page."; break;
-    case DU_SPLITTER: tip="Resize panes"; help="Drag this divider to change the size of the neighbouring panes."; break;
-    case DU_PROGRESS: tip="Progress"; help="Shows how much of the current operation has finished."; break;
-    case DU_GRAPH: tip="History"; help="Shows how the measured value changes over time."; break;
-    case DU_CANVAS: tip="Work area"; help="This is the program's work area. Press F1 for the program's tools and keyboard commands."; break;
-    case DU_STATUS: tip="Status"; help="Shows the current selection, operation or program status."; break;
-    case DU_HEADER: tip=w->text[0] ? w->text : "Heading"; help="Names this column or group of controls."; break;
+        tip=w->text[0] ? w->text : _("Action"); help=_("Carries out the action named on this button. A button ending in ... opens a dialog."); break;
+    case DU_EDIT: tip=_("Text entry"); help=_("Type a value here. Use Left and Right to move, Shift to select, and Ctrl+C or Ctrl+V to copy or paste."); break;
+    case DU_TEXTAREA: tip=_("Document text"); help=_("Read or select text here. Use the arrow keys or scroll bars to move through the document. Read-only documents cannot be edited."); break;
+    case DU_LISTVIEW: tip=_("Items"); help=_("Select an item with the arrow keys or a click. Press Enter or double-click to open it. Use Ctrl or Shift to select several items where supported."); break;
+    case DU_TREE: tip=_("Contents"); help=_("Select an item to view it. Use Right to expand a branch and Left to close it. Press Enter or double-click to open an item."); break;
+    case DU_CHECKBOX: tip=w->text[0] ? w->text : _("Option"); help=_("Select or clear this option. Press Space to change the check mark."); break;
+    case DU_RADIO: tip=w->text[0] ? w->text : _("Choice"); help=_("Select this choice. Only one choice in this group can be selected."); break;
+    case DU_TABS: tip=_("Pages"); help=_("Select a tab to show its page. Use Left and Right to move between tabs."); break;
+    case DU_SCROLLBAR: tip=_("Scroll"); help=_("Drag the thumb or click an arrow to move through the contents. Click beside the thumb to move a page."); break;
+    case DU_SPLITTER: tip=_("Resize panes"); help=_("Drag this divider to change the size of the neighbouring panes."); break;
+    case DU_PROGRESS: tip=_("Progress"); help=_("Shows how much of the current operation has finished."); break;
+    case DU_GRAPH: tip=_("History"); help=_("Shows how the measured value changes over time."); break;
+    case DU_CANVAS: tip=_("Work area"); help=_("This is the program's work area. Press F1 for the program's tools and keyboard commands."); break;
+    case DU_STATUS: tip=_("Status"); help=_("Shows the current selection, operation or program status."); break;
+    case DU_HEADER: tip=w->text[0] ? w->text : _("Heading"); help=_("Names this column or group of controls."); break;
     default: break;
     }
     if (!w->tip[0]) snprintf(w->tip, sizeof(w->tip), "%.*s", (int)sizeof(w->tip) - 1, tip);
@@ -267,21 +268,30 @@ void du_control_help(struct du_widget *w)
             unsigned c=(unsigned char)*p; action[at++]=(char)(c>='A' && c<='Z' ? c+32 : c);
         }
         action[at]=0;
-        static const struct { const char *name,*text; } actions[]={
-            {"open","Opens the selected file, folder or item. A dialog lets you choose a file when needed."},
-            {"save","Writes the current document to disk. Save As lets you choose another name or location."},
-            {"save as","Saves a copy of the current document with the name and location you choose."},
-            {"cancel","Closes this dialog or cancels this operation without accepting further changes."},
-            {"ok","Accepts the values in this dialog and closes it."},
-            {"apply","Applies the current settings while keeping this dialog open."},
-            {"delete","Removes the selected item. Check the selection before confirming a deletion."},
-            {"copy","Copies the selection to the clipboard so that it can be pasted elsewhere."},
-            {"paste","Inserts compatible data from the clipboard at the current selection."},
-            {"back","Returns to the previous page or location."},
-            {"help","Opens Help for this program or dialog."}
+        /* fx-l10n: a button is recognised by its English name or by its
+         * translated label (the label without '&' and '.', lower case). */
+        static const struct { const char *name,*label,*text; } actions[]={
+            {"open",N_("Open"),N_("Opens the selected file, folder or item. A dialog lets you choose a file when needed.")},
+            {"save",N_("Save"),N_("Writes the current document to disk. Save As lets you choose another name or location.")},
+            {"save as",N_("Save As"),N_("Saves a copy of the current document with the name and location you choose.")}, /* l10n-ignore */
+            {"cancel",N_("Cancel"),N_("Closes this dialog or cancels this operation without accepting further changes.")},
+            {"ok","OK",N_("Accepts the values in this dialog and closes it.")},
+            {"apply",N_("Apply"),N_("Applies the current settings while keeping this dialog open.")},
+            {"delete",N_("Delete"),N_("Removes the selected item. Check the selection before confirming a deletion.")},
+            {"copy",N_("Copy"),N_("Copies the selection to the clipboard so that it can be pasted elsewhere.")},
+            {"paste",N_("Paste"),N_("Inserts compatible data from the clipboard at the current selection.")},
+            {"back",N_("Back"),N_("Returns to the previous page or location.")},
+            {"help",N_("Help"),N_("Opens Help for this program or dialog.")}
         };
         if (w->kind==DU_BUTTON || w->kind==DU_TOOLBUTTON)
-            for (unsigned i=0;i<sizeof(actions)/sizeof(*actions);i++) if (!strcmp(action,actions[i].name)) { help=actions[i].text; break; }
+            for (unsigned i=0;i<sizeof(actions)/sizeof(*actions);i++) {
+                char shown[48]; unsigned k=0;
+                for (const char *p=_(actions[i].label);*p && k+1<sizeof(shown);p++) if (*p!='&' && *p!='.') {
+                    unsigned c=(unsigned char)*p; shown[k++]=(char)(c>='A' && c<='Z' ? c+32 : c);
+                }
+                shown[k]=0;
+                if (!strcmp(action,actions[i].name) || !strcmp(action,shown)) { help=_(actions[i].text); break; }
+            }
         w->help=help;
     }
 }
@@ -582,11 +592,12 @@ int du_text_menu(struct du_ui *u, struct du_widget *w, int keyboard, int x, int 
     int selected=ta ? du_ta_has_selection(ta) : w->cursor!=w->anchor;
     int readonly=ta && ta->readonly;
     int undo=ta ? du_ta_can_undo(ta) : u->undo.w==w;
-    static const char *const labels[]={"&Undo","Cu&t","&Copy","&Paste","&Delete","Select &All"};
+    static const char *const labels[]={NC_("menu:edit","&Undo"),NC_("menu:edit","Cu&t"),NC_("menu:edit","&Copy"),NC_("menu:edit","&Paste"),
+                                       NC_("menu:edit","&Delete"),NC_("menu:edit","Select &All")};
     int enabled[]={undo && !readonly && !w->secret,selected && !readonly && !w->secret,selected && !w->secret,
                    !readonly && du_clipboard_get()[0],selected && !readonly,
                    ta ? ta->len!=0 : w->text[0]!=0};
-    for (unsigned i=0;i<6;i++) u->text_menu[i]=(struct du_menu_item){.label=labels[i],.id=(int)i,
+    for (unsigned i=0;i<6;i++) u->text_menu[i]=(struct du_menu_item){.label=C_("menu:edit",labels[i]),.id=(int)i,
         .flags=enabled[i] ? 0 : DU_ITEM_DISABLED};
     u->text_menu_owner=w;
     du_popup(u,u->text_menu,6,x,y,w->id);

@@ -1,4 +1,5 @@
 /* G9 shell drawing/input. Included after button_box. SPDX-License-Identifier: MIT */
+#include "l10n.h"   /* fx-l10n: also when a test includes this file directly */
 static int run_rows(const struct desk_run_ui *r)
 { int n=(int)strlen(r->history.order); return n<8 ? n : 8; }
 void desk_run_remember(struct desktop *d,const char *command)
@@ -26,7 +27,7 @@ static void run_resize(struct desktop *d)
     else if (r->dropdown) h+=(unsigned)(run_rows(r)*18+4);
     c->info.width=w; c->info.height=h;
     c->frame.w=(int)w+2*DESK_BORDER; c->frame.h=(int)h+DESK_TITLE+DESK_BORDER;
-    snprintf(c->title,sizeof(c->title),"%s",r->browser ? "Browse" : "Run");
+    snprintf(c->title,sizeof(c->title),"%s",r->browser ? _("Browse") : C_("dialog title","Run"));
     damage(d,desk_outer(c));
 }
 static void run_select(struct desktop *d,int selected)
@@ -75,7 +76,7 @@ static void run_browse_event(struct du_ui *u,const struct du_event *e,void *ctx)
     }
     if (r->browser_accept && path && strlen(path)<sizeof(r->browse_result)) strcpy(r->browse_result,path);
     else {
-        if (r->browser_accept) desk_shell_message(d,"Browse","The selected path is too long.",1);
+        if (r->browser_accept) desk_shell_message(d,_("Browse"),_("The selected path is too long."),1);
         r->browser_accept=0;
     }
 }
@@ -97,11 +98,11 @@ static void run_browse(struct desktop *d)
     r->browser=calloc(1,sizeof(*r->browser)); r->pixels=calloc(600*400,4);
     if (!r->browser || !r->pixels) {
         free(r->browser); free(r->pixels); r->browser=NULL; r->pixels=NULL;
-        desk_shell_message(d,"Run","There is not enough memory to browse files.",1); return;
+        desk_shell_message(d,C_("dialog title","Run"),_("There is not enough memory to browse files."),1); return;
     }
     du_init(r->browser,r->pixels,600,400); r->browser->event=run_browse_event; r->browser->user=d;
     r->dropdown=0;
-    if (du_file_dialog(r->browser,1,0,"Browse","/Programs","",run_lister,d)) {
+    if (du_file_dialog(r->browser,1,0,_("Browse"),"/Programs","",run_lister,d)) {
         r->browser_done=1; r->browser_accept=0; run_browse_finish(d); return;
     }
     run_resize(d);
@@ -122,10 +123,10 @@ void desk_run_browse_ready(struct desktop *d,const char *path,const struct du_fi
     if (error) {
         /* Keep the picker and allow a new path or Cancel after an I/O error. */
         if (d->focus>=0 && d->clients[d->focus].internal==DESK_INTERNAL_RUN)
-            desk_shell_message(d,"Browse",strerror(-error),1);
-        else desk_shell_notice(d,"Browse",strerror(-error),1);
+            desk_shell_message(d,_("Browse"),strerror(-error),1);
+        else desk_shell_notice(d,_("Browse"),strerror(-error),1);
     } else {
-        (void)du_file_dialog(r->browser,1,0,"Browse",path,"",run_lister,d);
+        (void)du_file_dialog(r->browser,1,0,_("Browse"),path,"",run_lister,d);
     }
     run_resize(d);
 }
@@ -163,7 +164,11 @@ void desk_run_result(struct desktop *d,const char *command,int error)
         d->sh.run_length=(unsigned)strlen(d->sh.run_text); d->sh.run->cursor=d->sh.run_length;
         damage(d,desk_outer(&d->clients[i]));
     }
-    char text[240]; snprintf(text,sizeof(text),"'%.120s' could not be started.\n%s (%d). Check the name and try again.",command,strerror(-error),-error);
-    if (i>=0 && d->focus==i) desk_shell_message(d,"Run",text,1);
-    else desk_shell_notice(d,"Run",text,1);
+    /* fx-l10n: through a variable, as GCC's format-truncation pass took the
+     * catalog lookup for a possibly null format here. */
+    const char *format=_("'%.120s' could not be started.\n%s (%d). Check the name and try again.");
+    if (!format) format="%s%s%d";   /* never taken: the lookup is never NULL */
+    char text[240]; snprintf(text,sizeof(text),format,command,strerror(-error),-error);
+    if (i>=0 && d->focus==i) desk_shell_message(d,C_("dialog title","Run"),text,1);
+    else desk_shell_notice(d,C_("dialog title","Run"),text,1);
 }

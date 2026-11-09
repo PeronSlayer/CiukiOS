@@ -60,7 +60,7 @@ enum { ACC_F_NONE, ACC_F_STICKY, ACC_F_FILTER, ACC_F_TOGGLE, ACC_F_MOUSE, ACC_F_
 
 /* Pointer schemes (Mouse > Pointers, WM-21). */
 enum { ACC_POINTER_STANDARD, ACC_POINTER_LARGE, ACC_POINTER_INVERTED, ACC_POINTER_LARGE_INVERTED, ACC_POINTERS };
-static const char *const acc_pointer_names[ACC_POINTERS] = {"Ciuki Standard", "Ciuki Large", "Ciuki Inverted", "Ciuki Large Inverted"};
+static const char *const acc_pointer_names[ACC_POINTERS] = {"Ciuki Standard", "Ciuki Large", "Ciuki Inverted", "Ciuki Large Inverted"}; /* l10n-ignore: shared data, msgid in l10n_shared.inc */
 #define HC_NAME(N,D,I) N,
 static const char *const acc_high_contrast_names[] = {HC_PALETTES(HC_NAME) NULL};
 #undef HC_NAME

@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "l10n.h"   /* fx-l10n */
 
 #define MIN 60u
 #define HOUR 3600u
@@ -17,9 +18,9 @@ const unsigned pp_choice_count = sizeof(pp_choices) / sizeof(pp_choices[0]);
  * and wake path is qualified on hardware (lead decision 2026-10-24); the
  * user can still choose a time. */
 static const struct pp_scheme builtin[PP_BUILTIN] = {
-    {"Home/Office Desk", {{20 * MIN, 15 * MIN, 0}, {20 * MIN, 15 * MIN, 0}}},
-    {"Portable/Laptop", {{20 * MIN, 15 * MIN, 0}, {5 * MIN, 2 * MIN, 0}}},
-    {"Always On", {{0, 15 * MIN, 0}, {0, 15 * MIN, 0}}},
+    {N_("Home/Office Desk"), {{20 * MIN, 15 * MIN, 0}, {20 * MIN, 15 * MIN, 0}}},
+    {N_("Portable/Laptop"), {{20 * MIN, 15 * MIN, 0}, {5 * MIN, 2 * MIN, 0}}},
+    {N_("Always On"), {{0, 15 * MIN, 0}, {0, 15 * MIN, 0}}},
 };
 static const char *const button_names[] = {"shutdown", "standby", "hibernate"};
 static const char *const lid_names[] = {"none", "standby", "shutdown", "hibernate"};
@@ -228,9 +229,9 @@ int pp_choice_index(uint32_t seconds)
 }
 void pp_choice_label(uint32_t seconds, char *out, size_t size)
 {
-    if (!seconds) snprintf(out, size, "Never");
-    else if (seconds >= HOUR && !(seconds % HOUR)) snprintf(out, size, "After %u hour%s", seconds / HOUR, seconds == HOUR ? "" : "s");
-    else snprintf(out, size, "After %u min%s", (seconds + MIN - 1) / MIN, seconds <= MIN ? "" : "s");
+    if (!seconds) snprintf(out, size, "%s", _("Never"));
+    else if (seconds >= HOUR && !(seconds % HOUR)) snprintf(out, size, P_("After %u hour", "After %u hours", seconds / HOUR), seconds / HOUR);
+    else snprintf(out, size, P_("After %u min", "After %u mins", (seconds + MIN - 1) / MIN), (seconds + MIN - 1) / MIN);
 }
 int pp_name_valid(const struct pp_config *c, const char *name)
 {
@@ -311,17 +312,17 @@ void pp_summarize(const struct ciuki_power_status *p, struct pp_summary *s)
 void pp_tooltip(const struct pp_summary *s, const char *scheme, char *out, size_t size)
 {
     char first[96];
-    if (!s->valid || (!s->batteries && s->ac == 2)) snprintf(first, sizeof(first), "Battery status unknown");
+    if (!s->valid || (!s->batteries && s->ac == 2)) snprintf(first, sizeof(first), "%s", _("Battery status unknown"));
     else if (s->on_battery) {
-        if (s->percent < 0) snprintf(first, sizeof(first), "On battery power");
+        if (s->percent < 0) snprintf(first, sizeof(first), "%s", _("On battery power"));
         else if (s->seconds >= 0)
-            snprintf(first, sizeof(first), "%d hr %02d min (%d%%) remaining", s->seconds / 3600, s->seconds / 60 % 60, s->percent);
-        else snprintf(first, sizeof(first), "%d%% remaining", s->percent);
-    } else if (s->percent < 0) snprintf(first, sizeof(first), "AC power");
-    else if (s->charging) snprintf(first, sizeof(first), "Charging (%d%%)", s->percent);
-    else if (s->percent >= 100) snprintf(first, sizeof(first), "Fully charged (100%%)");
-    else snprintf(first, sizeof(first), "AC power (%d%%)", s->percent);
-    if (scheme && *scheme) snprintf(out, size, "%s\nPower scheme: %s", first, scheme);
+            snprintf(first, sizeof(first), _("%d hr %02d min (%d%%) remaining"), s->seconds / 3600, s->seconds / 60 % 60, s->percent);
+        else snprintf(first, sizeof(first), _("%d%% remaining"), s->percent);
+    } else if (s->percent < 0) snprintf(first, sizeof(first), "%s", _("AC power"));
+    else if (s->charging) snprintf(first, sizeof(first), _("Charging (%d%%)"), s->percent);
+    else if (s->percent >= 100) snprintf(first, sizeof(first), _("Fully charged (100%%)"));
+    else snprintf(first, sizeof(first), _("AC power (%d%%)"), s->percent);
+    if (scheme && *scheme) snprintf(out, size, _("%s\nPower scheme: %s"), first, _(scheme));
     else snprintf(out, size, "%s", first);
 }
 unsigned pp_battery_flag(const struct pp_summary *s)

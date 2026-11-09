@@ -41,6 +41,9 @@
   },
   "lint_exclude": [
     "apps/desktop/installer_fixture.c", "apps/desktop/v3_fixture.c", "apps/desktop/w32_fixture_gate.c",
-    "apps/desktop/selftest_frames.c", "apps/desktop/convert_fonts.py"
+    "apps/desktop/selftest_frames.c", "apps/desktop/convert_fonts.py",
+    "apps/desktop/classic_schemes_data.h", "apps/desktop/credits.inc",
+    "apps/desktop/ui_fonts.h", "apps/desktop/fault_text.h", "apps/desktop/win32_crash.c",
+    "apps/desktop/cdplayer.c", "apps/desktop/cdplayer_model.h"
   ]
 }

@@ -6,7 +6,7 @@
 #include <stddef.h>
 static inline void desk_row_copy(uint32_t *dst,const uint32_t *src,size_t words)
 {
-    __asm__ volatile("cld\n\trep movsl" : "+D"(dst), "+S"(src), "+c"(words) : : "memory", "cc");
+    __asm__ volatile("cld\n\trep movsl" : "+D"(dst), "+S"(src), "+c"(words) : : "memory", "cc"); /* l10n-ignore */
 }
 static inline void desk_row_xrgb(uint32_t *dst,const uint32_t *src,unsigned words)
 {

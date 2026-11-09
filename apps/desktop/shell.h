@@ -55,10 +55,10 @@ enum sh_notify_action { SH_NOTIFY_DETAILS, SH_NOTIFY_MEDIA, SH_NOTIFY_NETWORK, S
                        /* fx-notify system sources with their own actions */
                        SH_NOTIFY_UPDATE, SH_NOTIFY_DEVICE, SH_NOTIFY_POWER, SH_NOTIFY_PRINT };
 /* fx-21b: wording of the Windows notification (Microsoft KB 2654149, KB 314634). */
-#define DESK_USB_UNRECOGNIZED_TITLE "USB Device Not Recognized"
-#define DESK_USB_UNRECOGNIZED_TEXT "One of the USB devices attached to this computer has malfunctioned, " \
-    "and CiukiOS does not recognize it. Unplug the device, wait a few seconds and plug it in again. " \
-    "If the problem continues, try another USB port."
+#define DESK_USB_UNRECOGNIZED_TITLE "USB Device Not Recognized" /* l10n-ignore */
+#define DESK_USB_UNRECOGNIZED_TEXT "One of the USB devices attached to this computer has malfunctioned, " /* l10n-ignore */ \
+    "and CiukiOS does not recognize it. Unplug the device, wait a few seconds and plug it in again. " /* l10n-ignore */ \
+    "If the problem continues, try another USB port." /* l10n-ignore */
 /* fx-notify: a mirror of the newest live notification of the service
  * (d->sh.notify, notify_center.h) for the rest of the desktop; the
  * service owns the state, shell_notify.h refreshes this copy. */

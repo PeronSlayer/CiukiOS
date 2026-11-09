@@ -13,6 +13,7 @@
 #include "../../assets/cursors/hourglass.h"
 #include "../../assets/cursors/ciuki_ani.h"
 #include "../libdeskui/deskui.h"
+#include "l10n.h"   /* fx-l10n */
 #pragma weak du_commands
 /* f2-95 (lead amendment): damage and clip regions are the X11 sample
  * server's region algorithms as maintained in pixman 0.46.4 (MIT,
@@ -799,7 +800,7 @@ static struct desk_frame_style frame_style(struct desktop *d, int i)
     int code=desk_title_code(d,d->mouse_x,d->mouse_y);
     unsigned hot=code && (code-1)/4==i ? 1u<<((code-1)%4) : 0;
     return (struct desk_frame_style){
-        .title=c->closing ? "Closing..." : c->unresponsive ? "Not responding" : c->title,
+        .title=c->closing ? _("Closing...") : c->unresponsive ? _("Not responding") : c->title,
         .icon=desk_shell_window_icon ? desk_shell_window_icon(d,i,16) : NULL,
         .active=((i==d->focus) != !!c->flash) && !c->unresponsive, .alert=c->unresponsive, .collapsed=c->collapsed, .maximized=c->zoomed,
         .buttons=(c->v3_style&DESK_V3_CONTEXTHELP) && (c->v3_style&3)==DESK_V3_OVERLAPPED ? DESK_TB_CLOSE|DESK_TB_HELP :
@@ -853,9 +854,9 @@ const char *desk_program_label(const char *name)
 {
     const struct desk_catalog_entry *e=desk_catalog_find(name);
     const struct desk_application_entry *a=desk_application_find(name);
-    return !strcmp(name,"demo") ? "Ciuki Demo" : !strcmp(name,"files") ? "Files" : !strcmp(name,"tasks") ? "Task Manager" :
-           !strcmp(name,"terminal") ? "Terminal" : !strcmp(name,"ciuknote") ? "CiukNote" : !strcmp(name,"ciukide") ? "CiukIDE" : !strcmp(name,"control") ? "Control Panel" :
-           e ? e->label : a ? a->label : name;
+    return !strcmp(name,"demo") ? "Ciuki Demo" : !strcmp(name,"files") ? "Files" : !strcmp(name,"tasks") ? _("Task Manager") :   /* l10n-ignore: product names */
+           !strcmp(name,"terminal") ? _("Terminal") : !strcmp(name,"ciuknote") ? "CiukNote" : !strcmp(name,"ciukide") ? "CiukIDE" : !strcmp(name,"control") ? _("Control Panel") :   /* l10n-ignore */
+           e ? _(e->label) : a ? a->label : name;
 }
 /* The application record's description ("Web browser"), or NULL. */
 const char *desk_program_description(const char *name)

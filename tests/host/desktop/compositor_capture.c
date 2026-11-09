@@ -3,11 +3,13 @@
  * Modes plain, shell and about are pinned by test_desktop.py and
  * test_normal_boot.py at 640x480; the others render the desktop shell for
  * review (start, desktop, wall=<spec>, about-general, about-system, about-credits, run,
- * shutdown, context, volume, switcher, documents, settings). Built with
+ * shutdown, context, volume, switcher, documents, settings; fx-l10n: message,
+ * notify, history, endtask, icon-menu, window-menu, power, lowdisk). Built with
  * -DCAPTURE_DECODE and image.c, wallfile=<host image> renders the default
  * desktop.cfg (wallpaper path and mode) with that file as the decoded image.
  * SPDX-License-Identifier: MIT */
 #include "fake.h"
+#include "../../../sdk/libciuki/intl_runtime.h"   /* fx-l10n review modes */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -127,6 +129,36 @@ int main(int argc,char **argv)
             fake_window(d,3,"Task Manager",300,240,0xf0f0f0u,0); d->clients[3].taskman=1;
             struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=0x38,.value=1}; desk_input(d,&e);
             e.code=0x0f; desk_input(d,&e); e.value=0; desk_input(d,&e);
+        } else if (!strcmp(mode,"message")) {   /* fx-l10n: a shell confirmation (Yes/No) with the shell's own texts */
+            desk_shell_confirm(d,ciuki_dgettext("desktop","CiukiDOS Mode"),
+                ciuki_dgettext("desktop","This program is set to run in CiukiDOS mode and cannot run while other programs are running. "
+                               "All other programs will close if you choose to continue.\n\nDo you want to continue?"),
+                DU_DLG_ICON_WARNING,SH_CONFIRM_DOSMODE);
+        } else if (!strcmp(mode,"lowdisk")) {
+            char text[256];
+            snprintf(text,sizeof(text),ciuki_dgettext("desktop","Drive %c: is running low on disk space.\nTo free space by deleting old or unnecessary files, click Disk Cleanup."),'C');
+            desk_shell_confirm(d,ciuki_dgettext("desktop","Low disk space"),text,DU_DLG_ICON_WARNING,SH_CONFIRM_CLEANUP);
+        } else if (!strcmp(mode,"notify") || !strcmp(mode,"history")) {
+            /* fx-l10n: the notification service's panels and its history, posted through the shell's own paths. */
+            desk_shell_notify(d,ciuki_dgettext("desktop","Removable media"),ciuki_dgettext("desktop","Disc inserted"),DU_DLG_ICON_INFO,SH_NOTIFY_MEDIA);
+            desk_shell_notify(d,ciuki_dgettext("desktop","Network"),ciuki_dgettext("desktop","The network cable is disconnected."),DU_DLG_ICON_WARNING,SH_NOTIFY_NETWORK);
+            desk_shell_notify_system(d,SH_NOTIFY_POWER,NC_CRITICAL,ciuki_dgettext("desktop","Battery critical"),
+                ciuki_dgettext("desktop","The battery is low. Connect the computer to AC power."),"power",ciuki_dgettext("desktop","Power Options"));
+            for (int k=0;k<12;k++) { d->now_ns+=40000000ull; desk_shell_tick(d); }
+            if (!strcmp(mode,"history")) {
+                struct desk_box tray=desk_shell_tray_icon_box(d,SH_TRAY_NOTIFICATION);
+                hover(d,tray.x+3,tray.y+3); press(d,1);
+                d->now_ns+=10000000ull; desk_shell_tick(d);
+            }
+        } else if (!strcmp(mode,"endtask")) {
+            fake_window(d,1,"CiukNote",360,220,0xffffffu,DESK_APP_NOTE);
+            desk_end_task_open(d,DESK_HANG_NOT_RESPONDING,0,d->clients[1].pid,0,"CiukNote");
+        } else if (!strcmp(mode,"icon-menu")) {
+            hover(d,40,DESK_BAR+40); press(d,CIUKI_BUTTON_RIGHT);
+        } else if (!strcmp(mode,"window-menu")) {
+            fake_window(d,1,"CiukNote",360,220,0xffffffu,DESK_APP_NOTE);
+            struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=0x38,.value=1}; desk_input(d,&e);
+            e.code=0x39; desk_input(d,&e); e.value=0; desk_input(d,&e); e.code=0x38; desk_input(d,&e);
         } else if (!strcmp(mode,"desktop")) {
             fake_window(d,1,"Files",420,260,0xffffffu,DESK_APP_FILES);
             d->sh.icon_selected=0; hover(d,(int32_t)W/2,(int32_t)H/2);

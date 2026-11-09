@@ -7,7 +7,7 @@ static inline int sh_disk_tools_seed(const char *programs)
 {
     char marker[CFG_PATH_MAX],folder[CFG_PATH_MAX];
     int e=sh_join(marker,sizeof(marker),programs,".fx-bc-disk-tools");
-    if (!e) e=sh_join(folder,sizeof(folder),programs,"Accessories/System Tools");
+    if (!e) e=sh_join(folder,sizeof(folder),programs,"Accessories/System Tools"); /* l10n-ignore */
     if (e) return e;
     struct stat st;
     if (!stat(marker,&st)) return 0;

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT — G20 file operations on a bounded worker. */
+#include "l10n.h"   /* fx-l10n: also when a test includes this file directly */
 #include "customize_io.h"
 #include "disk_tools_io.h"
 struct custom_worker {
@@ -35,19 +36,19 @@ static int custom_seed(struct custom_worker *w)
     for (unsigned k=0;k<w->seed_count && !error;k++) {
         const char *category=desk_program_category(w->seed_programs[k].name);
         if (!strcmp(category,"hidden")) continue;   /* U6-4: no default sectest shortcut */
-        const char *group=!strcmp(category,"accessories") ? "Accessories" : !strcmp(category,"system-tools") ? "Accessories/System Tools" : !strcmp(category,"developer") ? "Developer" : !strcmp(category,"games") ? "Games/Classic Games" : "";
+        const char *group=!strcmp(category,"accessories") ? "Accessories" : !strcmp(category,"system-tools") ? "Accessories/System Tools" : !strcmp(category,"developer") ? "Developer" : !strcmp(category,"games") ? "Games/Classic Games" : ""; /* l10n-ignore */
         char folder[CFG_PATH_MAX];
         if (sh_join(folder,sizeof(folder),SH_PROGRAMS_FOLDER,group)) { error=-ENAMETOOLONG;break; }
         int r=sh_shortcut_add(folder,w->seed_programs[k].path,desk_program_menu_label(w->seed_programs[k].name),NULL);
         if (r && r!=-EEXIST) error=r;
     }
     if (!error) {
-        int r=sh_shortcut_add(SH_PROGRAMS_FOLDER "/Accessories","C:\\WINDOWS\\CDPLAYER.EXE","CD Player",NULL);
+        int r=sh_shortcut_add(SH_PROGRAMS_FOLDER "/Accessories","C:\\WINDOWS\\CDPLAYER.EXE","CD Player",NULL); /* l10n-ignore */
         if (r && r!=-EEXIST) error=r;
     }
     if (!error) error=sh_mkdirs(SH_PROGRAMS_FOLDER "/Games");
     for (unsigned k=0;k<DESK_GAME_COUNT && !error;k++) {
-        char args[512];snprintf(args,sizeof(args),"\"--name=%s\" \"%s\"",desk_games[k].title,desk_games[k].command);
+        char args[512];snprintf(args,sizeof(args),"\"--name=%s\" \"%s\"",desk_games[k].title,desk_games[k].command); /* l10n-ignore */
         int r=sh_shortcut_add(SH_PROGRAMS_FOLDER "/Games","/Programs/dosbox",desk_games[k].label,args);
         if (r && r!=-EEXIST) error=r;
     }
@@ -161,7 +162,7 @@ static void custom_service(struct desktop *d)
         if (d->power.state || d->now_ns<retry) return;
         retry=d->now_ns+2000000000ull;
         int error=custom_prepare(d);
-        if (error) { desk_shell_notify_error(d,"Shell worker unavailable",error);return; }
+        if (error) { desk_shell_notify_error(d,_("Shell worker unavailable"),error);return; }
 #else
         return;
 #endif
@@ -183,11 +184,11 @@ static void custom_service(struct desktop *d)
         /* fx-menuhold: a scan older than the open menu leaves the refresh asked for. */
         s->custom_gen_have=w->result_gen;s->custom_scan_start=w->result_start;s->custom_scan_end=w->result_end;s->custom_entries=w->result_entries;
         free(old);s->custom_refresh=(int)(s->custom_gen_have-s->custom_gen_want)<0;desk_shell_custom_updated(d);
-        if (w->error) desk_shell_notify_error(d,"Taskbar & Start Menu",w->error);
+        if (w->error) desk_shell_notify_error(d,_("Taskbar and Start Menu settings"),w->error);   /* fx-l10n: no "&" (accelerator rule) */
         else {
             if (w->operation==SH_EDIT_TOOLBAR) {
                 unsigned k=0;for (;k<CFG_TOOLBARS;k++) if (!s->cfg.toolbar_folder[k][0]) break;
-                if (k==CFG_TOOLBARS) desk_shell_notify_error(d,"New Toolbar",ENOSPC);
+                if (k==CFG_TOOLBARS) desk_shell_notify_error(d,_("New Toolbar"),ENOSPC);
                 else { strcpy(s->cfg.toolbar_folder[k],w->edit.path);s->want_save=1;s->custom_refresh=1; }
             }
             if (w->recent_serial==s->recent_serial || w->operation==SH_EDIT_CLEAR) {

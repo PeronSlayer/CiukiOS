@@ -5,6 +5,7 @@
  * The engine is access.c; docs/design/accessibility.md has the behaviour. */
 #include "desktop.h"
 #include "shell.h"
+#include "l10n.h"
 #include <ciuki/abi.h>
 #include "../libdeskui/deskui.h"
 #include <stdio.h>
@@ -78,12 +79,12 @@ static void play(struct desktop *d, unsigned tone)
 { if (d->sound_tone) d->sound_tone(d, tone); }
 
 static const char *const sound_caption[] = {
-    [SOUND_STARTUP] = "CiukiOS is starting.", [SOUND_SHUTDOWN] = "CiukiOS is shutting down.",
-    [SOUND_ERROR] = "An error message appeared.", [SOUND_INFORMATION] = "A message appeared.",
-    [SOUND_QUESTION] = "A question appeared.", [SOUND_END_TASK] = "A program was ended.",
-    [SOUND_EMPTY_RECYCLE] = "The Recycle Bin was emptied.", [SOUND_LOGON] = "CiukiOS is ready.",
-    [SOUND_DEVICE_CONNECT] = "A device was connected.", [SOUND_DEVICE_DISCONNECT] = "A device was disconnected.",
-    [SOUND_AUTOPLAY] = "A disc or drive was inserted.",
+    [SOUND_STARTUP] = N_("CiukiOS is starting."), [SOUND_SHUTDOWN] = N_("CiukiOS is shutting down."),
+    [SOUND_ERROR] = N_("An error message appeared."), [SOUND_INFORMATION] = N_("A message appeared."),
+    [SOUND_QUESTION] = N_("A question appeared."), [SOUND_END_TASK] = N_("A program was ended."),
+    [SOUND_EMPTY_RECYCLE] = N_("The Recycle Bin was emptied."), [SOUND_LOGON] = N_("CiukiOS is ready."),
+    [SOUND_DEVICE_CONNECT] = N_("A device was connected."), [SOUND_DEVICE_DISCONNECT] = N_("A device was disconnected."),
+    [SOUND_AUTOPLAY] = N_("A disc or drive was inserted."),
 };
 /* Window and menu feedback sounds are interface clicks, not alerts: SoundSentry and ShowSounds follow the others. */
 static int alert_event(unsigned e) { return e < sizeof(sound_caption) / sizeof(sound_caption[0]) && sound_caption[e]; }
@@ -107,7 +108,7 @@ void desk_access_sound_cue(struct desktop *d, unsigned event)
         desk_damage_add(&d->damage, x->flash, d->width, d->height);
     }
     if (s->show_sounds)
-        desk_shell_notify(d, "Sound", sound_caption[event], DU_DLG_ICON_INFO, SH_NOTIFY_DETAILS);
+        desk_shell_notify(d, _("Sound"), _(sound_caption[event]), DU_DLG_ICON_INFO, SH_NOTIFY_DETAILS);
 }
 /* Identity is resolved at delivery, never by borrowing another process's focus. */
 void desk_access_program_sound(struct desktop *d,const struct ciuki_sound_event *e)
@@ -139,9 +140,9 @@ void desk_access_program_sound(struct desktop *d,const struct ciuki_sound_event 
     }
     if (s->show_sounds) {
         char text[160];
-        if (target>=0) snprintf(text,sizeof(text),"%s is playing a sound.",d->clients[target].title);
-        else snprintf(text,sizeof(text),"A program is playing a sound.");
-        desk_shell_notify(d,"Sound",text,DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS);
+        if (target>=0) snprintf(text,sizeof(text),_("%s is playing a sound."),d->clients[target].title);
+        else snprintf(text,sizeof(text),"%s",_("A program is playing a sound."));
+        desk_shell_notify(d,_("Sound"),text,DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS);
     }
 }
 /* The screen flash: every colour of the box inverted, painted last (shell overlay). */
@@ -180,28 +181,28 @@ static void pointer_scheme(struct desktop *d)
 static void confirm_dialog(struct desktop *d, unsigned feature)
 {
     static const struct { const char *title, *text; } words[ACC_F_COUNT] = {
-        [ACC_F_STICKY] = {"StickyKeys",
-            "You pressed the SHIFT key 5 times. This is the keyboard shortcut for the StickyKeys feature.\n\n"
+        [ACC_F_STICKY] = {N_("StickyKeys"),
+            N_("You pressed the SHIFT key 5 times. This is the keyboard shortcut for the StickyKeys feature.\n\n"
             "StickyKeys lets you press one key at a time for keyboard shortcuts such as CTRL+ALT+DEL.\n\n"
-            "Do you want to use StickyKeys?"},
-        [ACC_F_FILTER] = {"FilterKeys",
-            "You held down the right SHIFT key for 8 seconds. This is the keyboard shortcut for the FilterKeys feature, "
-            "which changes the way your keyboard responds to keystrokes.\n\nDo you want to use FilterKeys?"},
-        [ACC_F_TOGGLE] = {"ToggleKeys",
-            "You held down the NUM LOCK key for 5 seconds. This is the keyboard shortcut for the ToggleKeys feature.\n\n"
+            "Do you want to use StickyKeys?")},
+        [ACC_F_FILTER] = {N_("FilterKeys"),
+            N_("You held down the right SHIFT key for 8 seconds. This is the keyboard shortcut for the FilterKeys feature, "
+            "which changes the way your keyboard responds to keystrokes.\n\nDo you want to use FilterKeys?")},
+        [ACC_F_TOGGLE] = {N_("ToggleKeys"),
+            N_("You held down the NUM LOCK key for 5 seconds. This is the keyboard shortcut for the ToggleKeys feature.\n\n"
             "ToggleKeys plays a high tone when you turn on CAPS LOCK, NUM LOCK or SCROLL LOCK and a low tone when you turn it off.\n\n"
-            "Do you want to use ToggleKeys?"},
-        [ACC_F_MOUSE] = {"MouseKeys",
-            "You pressed the left ALT, left SHIFT and NUM LOCK keys together. This is the keyboard shortcut for the MouseKeys feature.\n\n"
-            "MouseKeys lets you control the pointer with the numeric keypad.\n\nDo you want to use MouseKeys?"},
-        [ACC_F_CONTRAST] = {"High Contrast",
-            "You pressed the left ALT, left SHIFT and PRINT SCREEN keys together. This is the keyboard shortcut for the High Contrast feature.\n\n"
-            "High Contrast shows the screen in colours that are easier to read.\n\nDo you want to use High Contrast?"},
+            "Do you want to use ToggleKeys?")},
+        [ACC_F_MOUSE] = {N_("MouseKeys"),
+            N_("You pressed the left ALT, left SHIFT and NUM LOCK keys together. This is the keyboard shortcut for the MouseKeys feature.\n\n"
+            "MouseKeys lets you control the pointer with the numeric keypad.\n\nDo you want to use MouseKeys?")},
+        [ACC_F_CONTRAST] = {N_("High Contrast"),
+            N_("You pressed the left ALT, left SHIFT and PRINT SCREEN keys together. This is the keyboard shortcut for the High Contrast feature.\n\n"
+            "High Contrast shows the screen in colours that are easier to read.\n\nDo you want to use High Contrast?")},
     };
     if (feature <= ACC_F_NONE || feature >= ACC_F_COUNT) return;
     char text[640];
-    snprintf(text, sizeof(text), "%s\n\nThe settings are in Accessibility Options in Control Panel.", words[feature].text);
-    desk_shell_confirm(d, words[feature].title, text, DU_DLG_ICON_QUESTION, SH_CONFIRM_ACCESS + (int)feature);
+    snprintf(text, sizeof(text), _("%s\n\nThe settings are in Accessibility Options in Control Panel."), _(words[feature].text));
+    desk_shell_confirm(d, _(words[feature].title), text, DU_DLG_ICON_QUESTION, SH_CONFIRM_ACCESS + (int)feature);
 }
 
 /* ---- engine output ---------------------------------------------------------------- */

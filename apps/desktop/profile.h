@@ -83,7 +83,7 @@ static inline int profile_temp_ready_at(const char *root,const char *temp)
 static inline const char *profile_data(char *out,size_t cap,const char *leaf,int roaming)
 {
     const char *root=profile_root_path();
-    int n=root ? snprintf(out,cap,"%s/%s/%s",root,roaming ? "Application Data" : "Local Settings/Application Data",leaf) : -1;
+    int n=root ? snprintf(out,cap,"%s/%s/%s",root,roaming ? "Application Data" : "Local Settings/Application Data",leaf) : -1; /* l10n-ignore */
     if(n<0 || (size_t)n>=cap)return NULL;
     for(char *p=out+1;;p++){
         if(*p && *p!='/')continue;

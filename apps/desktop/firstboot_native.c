@@ -28,6 +28,7 @@
 #endif
 #include <unistd.h>
 #include "../control/accel_retry.h"
+#include "l10n.h"   /* fx-l10n */
 #ifndef FB_ROOT
 #define FB_ROOT ""
 #endif
@@ -76,14 +77,14 @@ static int sound(struct native_fb *n,int start,char *text,size_t cap)
     if(start){
         struct sound_scheme scheme;
         (void)sound_load_at(&scheme,FB_ROOT SOUND_CFG,FB_ROOT SOUND_LEGACY_CFG,FB_ROOT "/System/Registry");
-        if(!scheme.enabled || !scheme.volume){snprintf(text,cap,"Startup sound is disabled in settings.");return 1;}
+        if(!scheme.enabled || !scheme.volume){snprintf(text,cap,_("Startup sound is disabled in settings."));return 1;}
         char path[160];if(sound_path(&scheme,SOUND_STARTUP,path,sizeof(path)))return -EINVAL;
         char full[192];snprintf(full,sizeof(full),"%s%s",FB_ROOT,path);
         n->wav=malloc(SOUND_FILE_MAX+1);if(!n->wav)return -ENOMEM;
         size_t len=0;int r=read_path(full,(char *)n->wav,SOUND_FILE_MAX+1,&len);if(r)return r;
         struct sound_clip clip;if(sound_wav(n->wav,len,&clip))return -EINVAL;
         n->audio=open(FB_ROOT "/dev/audio",O_WRONLY|O_NONBLOCK|O_CLOEXEC);
-        if(n->audio<0){snprintf(text,cap,"No audio device is available.");return errno==ENODEV||errno==ENOENT?1:-errno;}
+        if(n->audio<0){snprintf(text,cap,_("No audio device is available."));return errno==ENODEV||errno==ENOENT?1:-errno;}
         struct ciuki_audio_format fmt={.version=1,.size=sizeof(fmt),.rate=SOUND_RATE,.format=CIUKI_AUDIO_S16LE,.channels=1};
         if(ciuki_devctl(n->audio,AUDIO_SET_FORMAT,&fmt,sizeof(fmt)))return -errno;
         sound_reset(&n->player);n->player.volume=(unsigned)scheme.volume;
@@ -94,10 +95,10 @@ static int sound(struct native_fb *n,int start,char *text,size_t cap)
     if(status.last_error)return -EIO;
     if(sound_active(&n->player)){
         int r=sound_pump(&n->player,sink,n);if(r<0&&r!=-EAGAIN&&r!=-EINTR)return r;
-        snprintf(text,cap,"Playing the startup sound...");return -EAGAIN;
+        snprintf(text,cap,_("Playing the startup sound..."));return -EAGAIN;
     }
     if(status.queued_frames>1)return -EAGAIN;
-    snprintf(text,cap,"Audio device present; startup sound played.");return 0;
+    snprintf(text,cap,_("Audio device present; startup sound played."));return 0;
 }
 static int game_query(void *ctx,unsigned game,int remove,uint32_t *bytes)
 {
@@ -123,15 +124,15 @@ static int service(void *ctx,unsigned step,int start,char *text,size_t cap)
     if(step==FB_SOUND)return sound(n,start,text,cap);
     if(step==FB_NETWORK){
         struct ciuki_net_state net={0};if(ciuki_net_status(&net))return -errno;
-        if(!net.present){snprintf(text,cap,"No network adapter; you can configure networking later.");return 1;}
-        if(net.address_configured){snprintf(text,cap,"Network address: %u.%u.%u.%u",net.ipv4[0],net.ipv4[1],net.ipv4[2],net.ipv4[3]);return 0;}
-        snprintf(text,cap,"Waiting for the configured network service (at most 10 seconds)...");return -EAGAIN;
+        if(!net.present){snprintf(text,cap,_("No network adapter; you can configure networking later."));return 1;}
+        if(net.address_configured){snprintf(text,cap,_("Network address: %u.%u.%u.%u"),net.ipv4[0],net.ipv4[1],net.ipv4[2],net.ipv4[3]);return 0;}
+        snprintf(text,cap,_("Waiting for the configured network service (at most 10 seconds)..."));return -EAGAIN;
     }
     if(step==FB_GAMES)return fb_register_games(FB_ROOT "/System/Registry",game_query,NULL,text,cap);
     if(step==FB_ENTROPY){
         unsigned char byte;int r=getentropy(&byte,1);byte=0;
-        if(!r){snprintf(text,cap,"Kernel entropy is ready. HTTPS also needs an RTC-set clock dated 2026 or later.");return 0;}
-        snprintf(text,cap,"Kernel entropy is not ready; HTTPS will become available when entropy and the clock are ready.");
+        if(!r){snprintf(text,cap,_("Kernel entropy is ready. HTTPS also needs an RTC-set clock dated 2026 or later."));return 0;}
+        snprintf(text,cap,_("Kernel entropy is not ready; HTTPS will become available when entropy and the clock are ready."));
         return errno==EAGAIN?-EAGAIN:-errno;
     }
     if(step==FB_CLOCK){
@@ -140,8 +141,10 @@ static int service(void *ctx,unsigned step,int start,char *text,size_t cap)
         if(!strftime(clock,sizeof(clock),"%Y-%m-%d %H:%M:%S",tm))return -EIO;
         int r=read_path(FB_ROOT "/system/settings/clock.cfg",config,sizeof(config)-1,&length);
         config[length]=0;
-        const char *convention=r?"convention unavailable":strstr(config,"rtc_local=1\n")?"RTC local time":"RTC UTC";
-        snprintf(text,cap,"System time: %s (%s). Change opens Date & Time after Finish.",clock,convention);return 0;
+        const char *convention=r?_("convention unavailable"):strstr(config,"rtc_local=1\n")?_("RTC local time"):_("RTC UTC");
+        {   /* fx-l10n: "&" is an accelerator in a msgid; the applet name is an argument */
+            const char *applet=_("Date and Time"); if (!strcmp(applet,"Date and Time")) applet="Date & Time"; /* l10n-ignore: English fallback of the msgid above */
+            snprintf(text,cap,_("System time: %s (%s). Change opens %s after Finish."),clock,convention,applet);return 0; }
     }
     /* Keep the summary prepared by fb_tick. */
     return 0;

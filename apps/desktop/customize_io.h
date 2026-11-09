@@ -172,7 +172,7 @@ static inline void sh_item_icon(struct sh_folder_item *e,int is_dir,size_t len)
     }
     if (is_dir) {
         static const struct { const char *label,*object; } known[]={
-            {"Accessories","menu:accessories"},{"System Tools","menu:system-tools"},{"Games","menu:games"},
+            {"Accessories","menu:accessories"},{"System Tools","menu:system-tools"},{"Games","menu:games"}, /* l10n-ignore */
             {"Developer","menu:development"},{"Multimedia","menu:multimedia"},{"Internet","menu:internet"},{"Office","menu:office"}};
         for (unsigned k=0;k<sizeof(known)/sizeof(*known);k++) if (!strcasecmp(e->label,known[k].label)) { strcpy(e->icon,known[k].object);return; }
         return;

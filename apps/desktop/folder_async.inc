@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Explicit file actions use an owned model, just like the folder poll and
  * transfer workers. The UI adopts the result only after publication. */
+#include "l10n.h"   /* fx-l10n: also when a test includes this file directly */
 enum { FA_DELETE=-1, FA_EMPTY=-2, FA_PICKER=-3, FA_CHECK=-4, FA_DRAG_LOAD=-5, FA_DRAG_SAVE=-6, FA_LINK_DROP=-7, FA_LEGACY_DROP=-8, FA_HANDOFF=-9 };
 struct folder_action {
     struct cp_job job;
@@ -139,7 +140,7 @@ static void folder_async_work(void *ctx)
         }
     } else if (command==DF_REFRESH) r=folder_refresh(m);
     else if (command==DF_FOLDER || command==DF_TEXT || command==DF_BITMAP) {
-        r=fm_unique(m,command==DF_FOLDER ? "New Folder" : command==DF_TEXT ? "New Text Document" : "New Bitmap Image",
+        r=fm_unique(m,command==DF_FOLDER ? _("New Folder") : command==DF_TEXT ? _("New Text Document") : _("New Bitmap Image"),
                     command==DF_FOLDER ? "" : command==DF_TEXT ? ".txt" : ".bmp",a->name);
         if (!r) r=command==DF_BITMAP ? fm_bitmap(m,a->name) : fm_create(m,a->name,command==DF_FOLDER);
         if (!r && command==DF_BITMAP) { r=folder_refresh(m); if (!r) fm_select_name(m,a->name,0); }
@@ -428,7 +429,7 @@ static int folder_async_service(struct desktop *d)
         f->policy=a->policy; f->model.fixed=a->model.fixed;
         if (d->power.state) { pending_free(f); action_free(a); return 0; }
         if (command==FA_DELETE && !f->pending_count) { action_free(a); return 0; }
-        if (command==FA_EMPTY && !f->bin_full) desk_shell_message(d,"Recycle Bin","The Recycle Bin is already empty.",0);
+        if (command==FA_EMPTY && !f->bin_full) desk_shell_message(d,_("Recycle Bin"),_("The Recycle Bin is already empty."),0);
         else if (!f->policy.confirm) desk_folder_confirmed(d,command==FA_EMPTY ? SH_CONFIRM_EMPTY : SH_CONFIRM_DELETE);
         else {
             int recycle=command==FA_DELETE && rb_classify(&f->policy,f->model.fixed,a->flags,a->paths,a->count)!=0;
@@ -447,8 +448,8 @@ static int folder_async_service(struct desktop *d)
         f->shortcut_item=a->target_item;
         strcpy(f->shortcut_name,a->name);
         strcpy(f->shortcut_target,a->target); strcpy(f->shortcut_args,a->arguments);
-        if (!f->shortcut_name[0]) snprintf(f->shortcut_name,sizeof(f->shortcut_name),"%.240s",desk_target_url(a->target) ? "Internet Shortcut" : fm_basename(a->target));
-        if (!f->shortcut_name[0]) strcpy(f->shortcut_name,"New Shortcut");
+        if (!f->shortcut_name[0]) snprintf(f->shortcut_name,sizeof(f->shortcut_name),"%.240s",desk_target_url(a->target) ? _("Internet Shortcut") : fm_basename(a->target));
+        if (!f->shortcut_name[0]) snprintf(f->shortcut_name,sizeof(f->shortcut_name),"%s",_("New Shortcut"));
         f->wizard=2; f->wizard_focus=0; f->wizard_select_all=1; shortcut_damage(d);
     } else if (command==DF_CUT || command==DF_COPY) {
         free(f->clipboard_items); f->clipboard_items=a->items; f->clipboard_count=a->item_count;

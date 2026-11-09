@@ -6,11 +6,12 @@
 #include "wallpaper.h"
 #include <stdio.h>
 #include <string.h>
+#include "l10n.h"   /* fx-l10n */
 
 const char *const desk_wallpaper_pattern_names[DESK_WALL_PATTERNS]={"none","bricks","buttons","checkerboard","circles","tiles"};
-const char *const desk_wallpaper_pattern_labels[DESK_WALL_PATTERNS]={"None","Bricks","Buttons","Checkerboard","Circles","Tiles"};
+const char *const desk_wallpaper_pattern_labels[DESK_WALL_PATTERNS]={N_("None"),N_("Bricks"),N_("Buttons"),N_("Checkerboard"),N_("Circles"),N_("Tiles")};
 
-const char *const cfg_theme_names[CFG_THEMES] = {"Platinum", "Ciuki Blue"};
+const char *const cfg_theme_names[CFG_THEMES] = {N_("Platinum"), N_("Ciuki Blue")};
 const char *const cfg_mode_names[CFG_WALL_MODES] = {"center", "stretch", "tile", "fit", "fill"};
 #define KEY_NAME(id, code, name, language, klid, hkl) code,
 const char *const cfg_keyboard_names[CFG_KEYS_COUNT] = {CIUKI_LAYOUTS(KEY_NAME)};
@@ -46,7 +47,7 @@ void cfg_defaults(struct ciuki_settings *s)
     memset(s, 0, sizeof(*s));
     reg_defaults(&s->regional, 0);
     ap_default(&s->appearance,5);
-    strcpy(s->scheme,"Ciuki Blue"); strcpy(s->desktop_theme_name,"Ciuki Blue");
+    strcpy(s->scheme,"Ciuki Blue"); strcpy(s->desktop_theme_name,"Ciuki Blue");   /* l10n-ignore: stored identity */
     strcpy(s->theme, DESK_THEME_DEFAULT);
     strcpy(s->wallpaper, "/system/wallpapers/Ciuk2.png");   /* owner's Ciuk2 scene (assets/wallpapers/ciuki) */
     for (unsigned i=0;i<CFG_WEB_ITEMS;i++) s->web[i]=(struct cfg_web_item){.x=140+(int)i*24,.y=70+(int)i*24,.width=480,.height=320};
@@ -958,16 +959,16 @@ int cfg_desktop_theme_delete(struct ciuki_settings *s,const char *name)
 
 
 const char *const cfg_pointer_names[CFG_POINTER_BUILTINS]={
-    "Windows Standard", "Windows Standard (large)", "Windows Inverted",
-    "Windows Standard (extra large)", "Windows Inverted (large)", "Windows Inverted (extra large)",
-    "Animated Hourglasses", "3D Windows Standard", "3D Windows Standard (large)",
-    "3D Windows Standard (extra large)", "3D Windows Inverted", "3D Animated Hourglasses",
-    "3D Windows Inverted (large)", "3D Windows Inverted (extra large)"
+    N_("Windows Standard"), N_("Windows Standard (large)"), N_("Windows Inverted"),
+    N_("Windows Standard (extra large)"), N_("Windows Inverted (large)"), N_("Windows Inverted (extra large)"),
+    N_("Animated Hourglasses"), N_("3D Windows Standard"), N_("3D Windows Standard (large)"),
+    N_("3D Windows Standard (extra large)"), N_("3D Windows Inverted"), N_("3D Animated Hourglasses"),
+    N_("3D Windows Inverted (large)"), N_("3D Windows Inverted (extra large)")
 };
 const char *const cfg_pointer_roles[CFG_POINTER_ROLES]={
-    "Normal select", "Busy", "Working in background", "Text select", "Unavailable",
-    "Horizontal resize", "Vertical resize", "Diagonal resize 1", "Diagonal resize 2",
-    "Move", "Link select", "Crosshair", "Precision select", "Open hand", "Closed hand", "Help select"
+    N_("Normal select"), N_("Busy"), N_("Working in background"), N_("Text select"), N_("Unavailable"),
+    N_("Horizontal resize"), N_("Vertical resize"), N_("Diagonal resize 1"), N_("Diagonal resize 2"),
+    N_("Move"), N_("Link select"), N_("Crosshair"), N_("Precision select"), N_("Open hand"), N_("Closed hand"), N_("Help select")
 };
 int cfg_pointer_browse(struct ciuki_settings *s,unsigned role,const char *path)
 {

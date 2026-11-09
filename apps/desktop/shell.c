@@ -69,7 +69,7 @@ static void shell_notice_record(const char *kind, int icon, const char *title, c
     if (head < 0 || (size_t)head >= sizeof(line)) return;
     n = (size_t)head;
     shell_notice_append(line, &n, sizeof(line), title, 48);
-    shell_notice_raw(line, &n, sizeof(line), "\" text=\"");
+    shell_notice_raw(line, &n, sizeof(line), "\" text=\""); /* l10n-ignore */
     shell_notice_append(line, &n, sizeof(line) - 1, text, sizeof(line));   /* one byte kept for the closing quote */
     shell_notice_raw(line, &n, sizeof(line), "\"");
     desk_diag_record(line, (int)n);
@@ -347,58 +347,58 @@ struct program_info { const char *name, *label, *icon, *category, *target; };
  * show the same icon for the same program; test_icons.py compares them). */
 static const struct program_info programs[] = {
     {"ciuknote", "CiukNote", "accessories-text-editor", "programs", NULL},
-    {"files", "Files", "system-file-manager", "programs", NULL},
+    {"files", "Files", "system-file-manager", "programs", NULL}, /* l10n-ignore */
     /* f6-19: the browser application (catalog.h desk_applications record). */
     {"netsurf", "NetSurf", "internet-web-browser", "programs", NULL},
-    {"tasks", "Task Manager", "utilities-system-monitor", "programs", NULL},
-    {"dosbox", "DOS Box", "media-floppy", "programs", NULL},
-    {"demo", "Ciuki Demo", "input-keyboard", "programs", NULL},   /* the keyboard/mouse input demo */
-    {"lua", "Lua", "weather-clear-night", "programs", NULL},
-    {"printers", "Printers", "printer", "programs", NULL},
-    {"control", "Control Panel", "preferences-desktop", "programs", NULL},
-    {"mplayer", "Media Player", "video-x-generic", "entertainment", NULL},
-    {"music", "Music Player", "audio-x-generic", "programs", NULL},
-    {"viewer", "Image Viewer", "image-x-generic", "programs", NULL},
+    {"tasks", N_("Task Manager"), "utilities-system-monitor", "programs", NULL},
+    {"dosbox", "DOS Box", "media-floppy", "programs", NULL}, /* l10n-ignore */
+    {"demo", "Ciuki Demo", "input-keyboard", "programs", NULL},   /* the keyboard/mouse input demo */ /* l10n-ignore */
+    {"lua", "Lua", "weather-clear-night", "programs", NULL}, /* l10n-ignore */
+    {"printers", N_("Printers"), "printer", "programs", NULL},
+    {"control", N_("Control Panel"), "preferences-desktop", "programs", NULL},
+    {"mplayer", N_("Media Player"), "video-x-generic", "entertainment", NULL},
+    {"music", N_("Music Player"), "audio-x-generic", "programs", NULL},
+    {"viewer", N_("Image Viewer"), "image-x-generic", "programs", NULL},
     {"paint", "CiukPaint", "applications-graphics", "programs", NULL},
-    {"terminal", "Terminal", "utilities-terminal", "programs", NULL},
-    {"cdplayer", "CD Player", "media-optical", "accessories", "C:\\WINDOWS\\CDPLAYER.EXE"},
-    {"calc", "Calculator", "accessories-calculator", "accessories", NULL},
-    {"gfxdemo", "Graphics Demo", "video-display", "accessories", NULL},
-    {"charmap", "Character Map", "accessories-character-map", "accessories", NULL},
+    {"terminal", N_("Terminal"), "utilities-terminal", "programs", NULL},
+    {"cdplayer", N_("CD Player"), "media-optical", "accessories", "C:\\WINDOWS\\CDPLAYER.EXE"},
+    {"calc", N_("Calculator"), "accessories-calculator", "accessories", NULL},
+    {"gfxdemo", N_("Graphics Demo"), "video-display", "accessories", NULL},
+    {"charmap", N_("Character Map"), "accessories-character-map", "accessories", NULL},
     {"wordpad", "WordPad", "x-office-document", "accessories", NULL},
-    {"briefcase", "Briefcase", "folder", "accessories", NULL},
-    {"clock", "Clock", "haiku-clock", "accessories", NULL},
-    {"help", "CiukiOS Help", "help-browser", "accessories", NULL},
-    {"mixer", "Volume Control", "audio-volume-high", "accessories", NULL},
+    {"briefcase", N_("Briefcase"), "folder", "accessories", NULL},
+    {"clock", N_("Clock"), "haiku-clock", "accessories", NULL},
+    {"help", N_("CiukiOS Help"), "help-browser", "accessories", NULL},
+    {"mixer", N_("Volume Control"), "audio-volume-high", "accessories", NULL},
     /* fx-tapi: Accessories > Communications, as Windows 98 (HyperTerminal, Phone Dialer, Direct Cable Connection). */
-    {"dialer", "Phone Dialer", "x-office-address-book", "communications", "C:\\WINDOWS\\DIALER.EXE"},
-    {"serial", "Serial Terminal", "haiku-serial", "communications", NULL},
-    {"dcc", "Direct Cable Connection", "network-wired", "communications", NULL},
-    {"mines", "Minesweeper", "haiku-mines", "games", NULL},
-    {"solitaire", "Solitaire", "applications-games", "games", NULL},
+    {"dialer", N_("Phone Dialer"), "x-office-address-book", "communications", "C:\\WINDOWS\\DIALER.EXE"},
+    {"serial", N_("Serial Terminal"), "haiku-serial", "communications", NULL},
+    {"dcc", N_("Direct Cable Connection"), "network-wired", "communications", NULL},
+    {"mines", N_("Minesweeper"), "haiku-mines", "games", NULL},
+    {"solitaire", N_("Solitaire"), "applications-games", "games", NULL},
     {"freecell", "FreeCell", "applications-games", "games", NULL},
-    {"hearts", "Hearts", "emblem-favorite", "games", NULL},
-    {"hwreport", "Hardware Report", "preferences-desktop-peripherals", "system-tools", NULL},
+    {"hearts", "Hearts", "emblem-favorite", "games", NULL}, /* l10n-ignore */
+    {"hwreport", N_("Hardware Report"), "preferences-desktop-peripherals", "system-tools", NULL},
     {"scandisk", "ScanDisk", "drive-harddisk", "system-tools", NULL},
-    {"msconfig", "System Configuration", "preferences-system", "system-tools", NULL},
-    {"logview", "Log Viewer", "haiku-log-viewer", "system-tools", NULL},
-    {"clipbrd", "Clipboard Viewer", "edit-paste", "system-tools", NULL},
-    {"resmeter", "Resource Meter", "haiku-resource-meter", "system-tools", NULL},
-    {"schedtask", "Scheduled Tasks", "x-office-calendar", "system-tools", NULL},
-    {"diskmgmt", "Disk Management", "drive-harddisk", "system-tools", NULL},
-    {"sysinfo", "System Information", "haiku-system-info", "system-tools", NULL},
-    {"sysmon", "System Monitor", "haiku-system-monitor", "system-tools", NULL},
-    {"regedit", "Registry Editor", "haiku-registry", "accessories", NULL},
-    {"viewer", "Image Viewer", "image-x-generic", "accessories", NULL},
-    {"hello", "Hello", "face-wink", "developer", NULL},
+    {"msconfig", N_("System Configuration"), "preferences-system", "system-tools", NULL},
+    {"logview", N_("Log Viewer"), "haiku-log-viewer", "system-tools", NULL},
+    {"clipbrd", N_("Clipboard Viewer"), "edit-paste", "system-tools", NULL},
+    {"resmeter", N_("Resource Meter"), "haiku-resource-meter", "system-tools", NULL},
+    {"schedtask", N_("Scheduled Tasks"), "x-office-calendar", "system-tools", NULL},
+    {"diskmgmt", N_("Disk Management"), "drive-harddisk", "system-tools", NULL},
+    {"sysinfo", N_("System Information"), "haiku-system-info", "system-tools", NULL},
+    {"sysmon", N_("System Monitor"), "haiku-system-monitor", "system-tools", NULL},
+    {"regedit", N_("Registry Editor"), "haiku-registry", "accessories", NULL},
+    {"viewer", N_("Image Viewer"), "image-x-generic", "accessories", NULL},
+    {"hello", "Hello", "face-wink", "developer", NULL}, /* l10n-ignore */
     {"ciukide", "CiukIDE", "applications-development", "developer", NULL},
-    {"tcc", "Tiny C Compiler", "text-x-script", "developer", NULL},
-    {"libc_smoke", "libc smoke test", "package-x-generic", "developer", NULL},
+    {"tcc", "Tiny C Compiler", "text-x-script", "developer", NULL}, /* l10n-ignore */
+    {"libc_smoke", "libc smoke test", "package-x-generic", "developer", NULL}, /* l10n-ignore */
     /* U6-4: keep the probe launchable by Run while hiding menu entries. */
-    {"sectest", "Security Test", "emblem-readonly", "hidden", NULL},
-    {"diskmaint", "Disk Maintenance", "drive-harddisk", "hidden", NULL},
+    {"sectest", N_("Security Test"), "emblem-readonly", "hidden", NULL},
+    {"diskmaint", N_("Disk Maintenance"), "drive-harddisk", "hidden", NULL},
     /* FM-32: opened from a file's Quick View command only, as in Windows 98. */
-    {"quickview", "Quick View", "document-print-preview", "hidden", NULL},
+    {"quickview", N_("Quick View"), "document-print-preview", "hidden", NULL},
 };
 static const struct program_info *program_find(const char *name)
 {
@@ -416,6 +416,7 @@ static int program_index(const struct desktop *d, const char *name)
     for (unsigned i = 0; i < d->program_count; i++) if (!strcmp(d->programs[i].name, name)) return (int)i;
     return -1;
 }
+static const char *shared_label(const char *label, char *buf, size_t size);   /* fx-l10n */
 static const char *client_icon(const struct desktop *d, int i)
 {
     const struct desk_client *c = &d->clients[i];
@@ -426,8 +427,9 @@ static const char *client_icon(const struct desktop *d, int i)
     if (c->internal == DESK_INTERNAL_SHUTDOWN || c->internal == DESK_INTERNAL_POWER) return "system-shutdown";
     if (c->internal) return du_message_icon_name(d->sh.message_kind) ? du_message_icon_name(d->sh.message_kind) : "dialog-information";
     if (c->program == DESK_APP_CONTROL) {
-        if (!strcmp(c->title,"Display Properties")) return cp_applets[0].icon;
-        for (unsigned k=0;k<CP_APPLETS;k++) if (!strcmp(c->title,cp_applets[k].label)) return cp_applets[k].icon;
+        if (!strcmp(c->title,"Display Properties") || !strcmp(c->title,D_("control","Display Properties"))) return cp_applets[0].icon;
+        char shown[64];   /* fx-l10n: the applet window may be titled in either language */
+        for (unsigned k=0;k<CP_APPLETS;k++) if (!strcmp(c->title,cp_applets[k].label) || !strcmp(c->title,shared_label(cp_applets[k].label,shown,sizeof(shown)))) return cp_applets[k].icon;
         return "preferences-desktop";
     }
     /* Programs > Games: the DOS Box window carries the game's title. */
@@ -450,7 +452,7 @@ static const char *client_icon(const struct desktop *d, int i)
     if (c->taskman) return desk_program_icon_name("tasks");
     if (c->dosbox || !strncmp(c->title, "DOS", 3)) return desk_program_icon_name("dosbox");
     for (unsigned k = 0; k < DESK_CATALOG_COUNT; k++)   /* a window title naming a launcher entry */
-        if (strstr(c->title, desk_catalog[k].label)) return desk_catalog[k].tango;
+        if (strstr(c->title, desk_catalog[k].label) || strstr(c->title, _(desk_catalog[k].label))) return desk_catalog[k].tango;
     if (strstr(c->title, "Demo") || strstr(c->title, "demo")) return desk_program_icon_name("demo");
     return "application-x-executable";
 }
@@ -474,6 +476,24 @@ static void item(struct sh_menu *m, const char *label, const char *icon, int act
     it->icon = icon; it->file_icon = NULL; it->action = (uint8_t)action; it->arg = (int16_t)arg; it->flags = (uint8_t)flags;
 }
 static void separator(struct sh_menu *m) { item(m, "", NULL, SH_ACT_NONE, 0, SH_ITEM_SEPARATOR); }
+/* fx-l10n: labels of the shared tables (settings_catalog.h, catalog.h, ...)
+ * are English data translated at use; their msgids are in l10n_shared.inc.
+ * A literal '&' is "&&" in a msgid (the accelerator rule), so such a label
+ * is looked up escaped and shown unescaped. */
+#include "l10n_shared.inc"
+static const char *shared_label(const char *label, char *buf, size_t size)
+{
+    if (!label || !strchr(label,'&')) return _(label);
+    size_t n=0;
+    for (const char *p=label;*p && n+2<size;p++) { buf[n++]=*p; if (*p=='&') buf[n++]='&'; }
+    buf[n]=0;
+    const char *t=_(buf);
+    if (t==buf) return label;
+    n=0;
+    for (const char *p=t;*p && n+1<size;p++) { buf[n++]=*p; if (p[0]=='&' && p[1]=='&') p++; }
+    buf[n]=0;
+    return buf;
+}
 /* fx-l10n: a fixed item whose (translated) label carries its accelerator,
  * "&Programs" / "&Programmi"; the mark is the underlined character. */
 static void item_text(struct sh_menu *m, const char *label, const char *icon, int action, int arg, unsigned flags)
@@ -516,18 +536,10 @@ static const char *icon_position_name(const struct desktop *d, int index)
  * from the installed programs have none: a letter jumps to the next entry that
  * starts with it, as in Windows. fx-l10n: the Start, Find, Settings, Help,
  * Documents and taskbar menus carry their keys in their translated labels
- * (item_text, "&Programs"); this table keeps the menus not yet converted. */
+ * (item_text, "&Programs"), as do the desktop, New, Arrange, icon, window
+ * and right-drag menus; this table keeps the user-renamable My Documents. */
 static const struct { int kind; const char *label; char key; } access_keys[] = {
-    {SH_MENU_DOCUMENTS,"My Documents",'m'},
-    {SH_MENU_DESKTOP,"Arrange icons",'i'},{SH_MENU_DESKTOP,"Line up",'u'},{SH_MENU_DESKTOP,"Refresh",'f'},
-    {SH_MENU_DESKTOP,"New",'n'},{SH_MENU_DESKTOP,"Paste",'p'},{SH_MENU_DESKTOP,"Properties",'r'},
-    {SH_MENU_NEW,"Folder",'f'},{SH_MENU_NEW,"Text file",'t'},{SH_MENU_NEW,"Bitmap Image",'b'},{SH_MENU_NEW,"Shortcut...",'s'},
-    {SH_MENU_ARRANGE,"By Name",'n'},{SH_MENU_ARRANGE,"By Type",'t'},{SH_MENU_ARRANGE,"By Size",'s'},{SH_MENU_ARRANGE,"By Date",'d'},
-    {SH_MENU_ICON,"Open",'o'},{SH_MENU_ICON,"Open With",'w'},{SH_MENU_ICON,"Cut",'t'},{SH_MENU_ICON,"Copy",'c'},
-    {SH_MENU_ICON,"Rename",'m'},{SH_MENU_ICON,"Delete",'d'},{SH_MENU_ICON,"Properties",'r'},
-    {SH_MENU_TASK,"Restore",'r'},{SH_MENU_TASK,"Move",'m'},{SH_MENU_TASK,"Size",'s'},{SH_MENU_TASK,"Minimize",'n'},
-    {SH_MENU_TASK,"Always on Top",'a'},{SH_MENU_TASK,"Maximize",'x'},{SH_MENU_TASK,"Full screen",'f'},{SH_MENU_TASK,"Close",'c'},
-    {SH_MENU_DRAG,"Move Here",'m'},{SH_MENU_DRAG,"Copy Here",'c'},{SH_MENU_DRAG,"Create Shortcut(s) Here",'s'},
+    {SH_MENU_DOCUMENTS,"My Documents",'m'},   /* l10n-ignore: a renamed label keeps no key */
 };
 static void assign_marks(struct sh_menu *m)
 {
@@ -611,7 +623,7 @@ static void custom_folder_items(struct desktop *d,struct sh_menu *m,int folder)
          * name the program's), resolved by the Start menu worker. */
         if (e->folder<0 && e->own_icon && m->count && m->items[m->count-1].arg==(int16_t)k) m->items[m->count-1].file_icon=e->path;
     }
-    if (extra || s->truncated) item(m,"More... Open Folder","folder",SH_ACT_FOLDER_EXPLORE,folder,0);
+    if (extra || s->truncated) item(m,_("More... Open Folder"),"folder",SH_ACT_FOLDER_EXPLORE,folder,0);
 }
 static int custom_index(const struct desktop *d,const struct sh_item *it)
 {
@@ -625,9 +637,9 @@ static int custom_index(const struct desktop *d,const struct sh_item *it)
 static void custom_request(struct desktop *d,int op,const char *path,const char *dest,const char *name)
 {
     if ((path && strlen(path)>=CFG_PATH_MAX) || (dest && strlen(dest)>=CFG_PATH_MAX) || (name && strlen(name)>=sizeof(d->sh.edit.name))) {
-        desk_shell_message(d,"Start Menu","The name or path is too long.",1);return;
+        desk_shell_message(d,_("Start Menu"),_("The name or path is too long."),1);return;
     }
-    if (d->sh.edit.operation) { desk_shell_message(d,"Start Menu","Another shell operation is in progress. Try again shortly.",1); return; }
+    if (d->sh.edit.operation) { desk_shell_message(d,_("Start Menu"),_("Another shell operation is in progress. Try again shortly."),1); return; }
     memset(&d->sh.edit,0,sizeof(d->sh.edit)); d->sh.edit.operation=op;
     if (path) {
         snprintf(d->sh.edit.path,sizeof(d->sh.edit.path),"%s",path);
@@ -645,7 +657,7 @@ static void custom_prompt(struct desktop *d,int mode,const char *initial)
     if (i<0) return;
     d->sh.prompt_mode=mode;
     if (mode==3) (void)desk_folder_capture_path(d,d->sh.prompt_path,&d->sh.prompt_item);
-    snprintf(d->clients[i].title,sizeof(d->clients[i].title),"%s",mode==1 ? "Address" : mode==2 ? "New Toolbar" : "Rename");
+    snprintf(d->clients[i].title,sizeof(d->clients[i].title),"%s",mode==1 ? _("Address") : mode==2 ? _("New Toolbar") : _("Rename"));
     snprintf(d->sh.run_text,sizeof(d->sh.run_text),"%s",initial ? initial : "");
     d->sh.run_length=(unsigned)strlen(d->sh.run_text); damage_all(d);
 }
@@ -718,7 +730,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             if (!strcmp(programs[k].category, "accessories")) { accessories = 1; continue; }
             if (!strcmp(programs[k].category, "games")) { games = 1; continue; }
             if (strcmp(programs[k].category, "programs")) { developer = 1; continue; }
-            item(m, programs[k].label, programs[k].icon, SH_ACT_LAUNCH, at, 0);
+            item(m, _(programs[k].label), programs[k].icon, SH_ACT_LAUNCH, at, 0);
         }
         for (unsigned k = 0; k < d->program_count; k++) if (!program_find(d->programs[k].name)) developer = 1;
         if (!m->count) item(m, _("(No programs)"), NULL, SH_ACT_NONE, 0, SH_ITEM_DISABLED);
@@ -734,7 +746,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         for (size_t k = 0; k < sizeof(programs) / sizeof(programs[0]); k++) {
             int at = program_index(d, programs[k].name);
             if (at >= 0 && !strcmp(programs[k].category, "system-tools"))
-                item(m, programs[k].label, programs[k].icon, SH_ACT_LAUNCH, at, 0);
+                item(m, _(programs[k].label), programs[k].icon, SH_ACT_LAUNCH, at, 0);
         }
         if (program_index(d,"files")>=0)
             for (unsigned k=0;k<FM_DISK_TOOL_COUNT;k++)
@@ -745,7 +757,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         for(size_t k=0;k<sizeof(programs)/sizeof(programs[0]);k++){
             int at=program_index(d,programs[k].name);
             if(at>=0 && !strcmp(programs[k].category,"entertainment"))
-                item(m,programs[k].label,programs[k].icon,SH_ACT_LAUNCH,at,0);
+                item(m,_(programs[k].label),programs[k].icon,SH_ACT_LAUNCH,at,0);
         }
         break;
     case SH_MENU_COMMUNICATIONS:
@@ -753,9 +765,9 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             int at = program_index(d, programs[k].name);
             if (strcmp(programs[k].category, "communications")) continue;
             if (programs[k].target && d->v3_launch)
-                item(m, programs[k].label, programs[k].icon, SH_ACT_WIN32_PROGRAM, (int)k, 0);
+                item(m, _(programs[k].label), programs[k].icon, SH_ACT_WIN32_PROGRAM, (int)k, 0);
             else if (at >= 0 && !programs[k].target)
-                item(m, programs[k].label, programs[k].icon, SH_ACT_LAUNCH, at, 0);
+                item(m, _(programs[k].label), programs[k].icon, SH_ACT_LAUNCH, at, 0);
         }
         shortcut_programs_menu(d,m,kind);
         break;
@@ -770,9 +782,9 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             int at = program_index(d, programs[k].name);
             if (strcmp(programs[k].category, "accessories")) continue;
             if (programs[k].target && d->v3_launch)
-                item(m, programs[k].label, programs[k].icon, SH_ACT_WIN32_PROGRAM, (int)k, 0);
+                item(m, _(programs[k].label), programs[k].icon, SH_ACT_WIN32_PROGRAM, (int)k, 0);
             else if (at >= 0)
-                item(m, programs[k].label, programs[k].icon, SH_ACT_LAUNCH, at, 0);
+                item(m, _(programs[k].label), programs[k].icon, SH_ACT_LAUNCH, at, 0);
         }
         shortcut_programs_menu(d,m,kind);
         if (desk_access_magnifier_set) {   /* G25: Accessories > Accessibility > Magnifier, one entry here */
@@ -792,7 +804,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         for (unsigned k = 0; k < DESK_GAME_COUNT; k++) if(!(d->games_removed&(1u<<k))) item(m, desk_games[k].label, desk_games[k].tango, SH_ACT_GAME, (int)k, 0);
         for (size_t k = 0; k < sizeof(programs) / sizeof(programs[0]); k++)   /* bundled Windows programs (Win32 launch path) */
             if (programs[k].target && d->v3_launch && !strcmp(programs[k].category, "games"))
-                item(m, programs[k].label, programs[k].icon, SH_ACT_WIN32_PROGRAM, (int)k, 0);
+                item(m, _(programs[k].label), programs[k].icon, SH_ACT_WIN32_PROGRAM, (int)k, 0);
         shortcut_programs_menu(d,m,kind);
         break;
     }
@@ -800,7 +812,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         /* Menu order of programs[]: Minesweeper, Solitaire, FreeCell, Hearts (initials M S F H: no shared letter). */
         for (size_t k = 0; k < sizeof(programs) / sizeof(programs[0]); k++) {
             int at = program_index(d, programs[k].name);
-            if (at >= 0 && !programs[k].target && !strcmp(programs[k].category, "games")) item(m, programs[k].label, programs[k].icon, SH_ACT_LAUNCH, at, 0);
+            if (at >= 0 && !programs[k].target && !strcmp(programs[k].category, "games")) item(m, _(programs[k].label), programs[k].icon, SH_ACT_LAUNCH, at, 0);
         }
         shortcut_programs_menu(d,m,kind);
         break;
@@ -808,7 +820,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         for (unsigned k = 0; k < d->program_count && m->count < SH_ITEMS; k++) {
             const struct program_info *p = program_find(d->programs[k].name);
             if (p && strcmp(p->category, "developer")) continue;   /* Programs and Accessories list theirs */
-            item(m, p ? p->label : d->programs[k].name, p ? p->icon : du_icon_file(d->programs[k].name, 0, 1), SH_ACT_LAUNCH, (int)k, 0);
+            item(m, p ? _(p->label) : d->programs[k].name, p ? p->icon : du_icon_file(d->programs[k].name, 0, 1), SH_ACT_LAUNCH, (int)k, 0);
         }
         shortcut_programs_menu(d,m,kind);
         break;
@@ -820,7 +832,11 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         }
         if (!d->sh.cfg.recent_count) item(m, _("(Empty)"), NULL, SH_ACT_NONE, 0, SH_ITEM_DISABLED);
         separator(m);
-        item(m, d->sh.icon_count>1 ? d->sh.icons[1].label : "My Documents", "user-home", SH_ACT_ICON_OPEN, 1, 0);
+        {   /* the default label carries its key in the session's language */
+            const char *label=d->sh.icon_count>1 ? d->sh.icons[1].label : _("My Documents");
+            if (!strcmp(label,_("My Documents"))) item_text(m,C_("menu:documents","&My Documents"),"user-home",SH_ACT_ICON_OPEN,1,0);
+            else item(m,label,"user-home",SH_ACT_ICON_OPEN,1,0);
+        }
         item_text(m, C_("menu:documents","&Clear Recent Documents"), NULL, SH_ACT_CLEAR_RECENT, 0, d->sh.cfg.recent_count ? 0 : SH_ITEM_DISABLED);
         break;
     case SH_MENU_SETTINGS: {
@@ -829,7 +845,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         item_text(m, C_("menu:settings","Printers"), "printer", SH_ACT_LAUNCH, program_index(d,"printers"), program_index(d,"printers")<0?SH_ITEM_DISABLED:0);
         separator(m);
         for (int k=0;k<CP_CATEGORIES;k++)
-            item(m,cp_categories[k].label,cp_categories[k].icon,SH_ACT_SUBMENU,SH_MENU_SETTINGS_CATEGORY+k,off);
+            item(m,_(cp_categories[k].label),cp_categories[k].icon,SH_ACT_SUBMENU,SH_MENU_SETTINGS_CATEGORY+k,off);
         separator(m);
         item_text(m,C_("menu:settings","Tas&kbar && Start Menu"),"preferences-system-windows",SH_ACT_CONTROL,CP_TASKBAR+1,off);
         item_text(m,C_("menu:settings","Folder Options"),"folder",SH_ACT_FOLDER_OPTIONS,0,program_index(d,"files")<0 ? SH_ITEM_DISABLED : 0);
@@ -842,118 +858,119 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         item_text(m, C_("menu:help","&About CiukiOS"), "ciuki", SH_ACT_ABOUT, 0, 0);
         break;
     case SH_MENU_NEW:
-        item(m,"Folder","folder-new",SH_ACT_FILE,DF_FOLDER,0);
-        item(m,"Text file","text-x-generic",SH_ACT_FILE,DF_TEXT,0);
-        item(m,"Bitmap Image","image-x-generic",SH_ACT_FILE,DF_BITMAP,0);
-        item(m,"Shortcut...","emblem-symbolic-link",SH_ACT_FILE,DF_SHORTCUT,0);
-        item(m,"Document...","document-new",SH_ACT_FILES_ACTION,FILES_NEW_REGISTERED,0);
+        item_text(m,C_("menu:new","&Folder"),"folder-new",SH_ACT_FILE,DF_FOLDER,0);
+        item_text(m,C_("menu:new","&Text file"),"text-x-generic",SH_ACT_FILE,DF_TEXT,0);
+        item_text(m,C_("menu:new","&Bitmap Image"),"image-x-generic",SH_ACT_FILE,DF_BITMAP,0);
+        item_text(m,C_("menu:new","&Shortcut..."),"emblem-symbolic-link",SH_ACT_FILE,DF_SHORTCUT,0);
+        item(m,_("Document..."),"document-new",SH_ACT_FILES_ACTION,FILES_NEW_REGISTERED,0);
         break;
     case SH_MENU_ARRANGE:
-        item(m,"By Name",NULL,SH_ACT_ICON_SORT,0,d->sh.cfg.icon_sort==0 ? SH_ITEM_DEFAULT : 0);
-        item(m,"By Type",NULL,SH_ACT_ICON_SORT,1,d->sh.cfg.icon_sort==1 ? SH_ITEM_DEFAULT : 0);
-        item(m,"By Size",NULL,SH_ACT_ICON_SORT,2,d->sh.cfg.icon_sort==2 ? SH_ITEM_DEFAULT : 0);
-        item(m,"By Date",NULL,SH_ACT_ICON_SORT,3,d->sh.cfg.icon_sort==3 ? SH_ITEM_DEFAULT : 0);
+        item_text(m,C_("menu:arrange","By &Name"),NULL,SH_ACT_ICON_SORT,0,d->sh.cfg.icon_sort==0 ? SH_ITEM_DEFAULT : 0);
+        item_text(m,C_("menu:arrange","By &Type"),NULL,SH_ACT_ICON_SORT,1,d->sh.cfg.icon_sort==1 ? SH_ITEM_DEFAULT : 0);
+        item_text(m,C_("menu:arrange","By &Size"),NULL,SH_ACT_ICON_SORT,2,d->sh.cfg.icon_sort==2 ? SH_ITEM_DEFAULT : 0);
+        item_text(m,C_("menu:arrange","By &Date"),NULL,SH_ACT_ICON_SORT,3,d->sh.cfg.icon_sort==3 ? SH_ITEM_DEFAULT : 0);
         separator(m);
-        item(m,"Auto Arrange",NULL,SH_ACT_ICON_AUTO,0,d->sh.cfg.icon_auto_arrange ? SH_ITEM_CHECKED : 0);
+        item(m,_("Auto Arrange"),NULL,SH_ACT_ICON_AUTO,0,d->sh.cfg.icon_auto_arrange ? SH_ITEM_CHECKED : 0);
         break;
     case SH_MENU_OPEN_WITH:
         if (icon_is_entry(d, d->sh.menu_owner)) {
             const char *path=d->sh.icons[d->sh.menu_owner].argument;
             for (unsigned i=0;i<DESK_CATALOG_COUNT;i++) if (desk_catalog_supports(&desk_catalog[i],path))
-                item(m,desk_catalog[i].label,desk_catalog[i].tango,SH_ACT_OPEN_WITH,(int)i,0);
+                item(m,_(desk_catalog[i].label),desk_catalog[i].tango,SH_ACT_OPEN_WITH,(int)i,0);
             item(m,"CiukNote","accessories-text-editor",SH_ACT_OPEN_WITH,-1,0);
-            item(m,"Choose Program...",NULL,SH_ACT_FILES_ACTION,FILES_OPEN_WITH,0);
+            item(m,_("Choose Program..."),NULL,SH_ACT_FILES_ACTION,FILES_OPEN_WITH,0);
         }
         break;
     case SH_MENU_DESKTOP:
-        item(m,"Arrange icons",NULL,SH_ACT_SUBMENU,SH_MENU_ARRANGE,0);
-        item(m,"Line up",NULL,SH_ACT_ARRANGE,1,0);
-        item(m,"Refresh","view-refresh",SH_ACT_REFRESH,0,0);
-        item(m,"New","document-new",SH_ACT_SUBMENU,SH_MENU_NEW,d->sh.folder ? 0 : SH_ITEM_DISABLED);
-        item(m,"Paste","edit-paste",SH_ACT_FILE,DF_PASTE,d->sh.folder ? 0 : SH_ITEM_DISABLED);
-        item(m,"Paste Shortcut",NULL,SH_ACT_FILE,DF_PASTE_SHORTCUT,d->sh.folder ? 0 : SH_ITEM_DISABLED);
-        item(m,"Undo    Ctrl+Z","edit-undo",SH_ACT_FILE,DF_UNDO,d->sh.folder ? 0 : SH_ITEM_DISABLED);
-        item(m,"Show Desktop Icons",NULL,SH_ACT_ICONS_SHOW,0,d->sh.cfg.desktop_icons ? SH_ITEM_CHECKED : 0);
+        item_text(m,C_("menu:desktop","Arrange &icons"),NULL,SH_ACT_SUBMENU,SH_MENU_ARRANGE,0);
+        item_text(m,C_("menu:desktop","Line &up"),NULL,SH_ACT_ARRANGE,1,0);
+        item_text(m,C_("menu:desktop","Re&fresh"),"view-refresh",SH_ACT_REFRESH,0,0);
+        item_text(m,C_("menu:desktop","&New"),"document-new",SH_ACT_SUBMENU,SH_MENU_NEW,d->sh.folder ? 0 : SH_ITEM_DISABLED);
+        item_text(m,C_("menu:desktop","&Paste"),"edit-paste",SH_ACT_FILE,DF_PASTE,d->sh.folder ? 0 : SH_ITEM_DISABLED);
+        item(m,_("Paste Shortcut"),NULL,SH_ACT_FILE,DF_PASTE_SHORTCUT,d->sh.folder ? 0 : SH_ITEM_DISABLED);
+        item(m,_("Undo    Ctrl+Z"),"edit-undo",SH_ACT_FILE,DF_UNDO,d->sh.folder ? 0 : SH_ITEM_DISABLED);
+        item(m,_("Show Desktop Icons"),NULL,SH_ACT_ICONS_SHOW,0,d->sh.cfg.desktop_icons ? SH_ITEM_CHECKED : 0);
         separator(m);
-        item(m,"Properties","document-properties",SH_ACT_CONTROL,CP_DISPLAY+1,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
+        item_text(m,C_("menu:desktop","P&roperties"),"document-properties",SH_ACT_CONTROL,CP_DISPLAY+1,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
         break;
     case SH_MENU_TRAY_SETTINGS:
         for (unsigned k=0;k<CP_APPLETS;k++) if (cp_applets[k].page==d->sh.menu_owner) {
             const struct cp_applet *a=&cp_applets[k];
-            item(m,cp_categories[a->category].label,cp_categories[a->category].icon,SH_ACT_NONE,0,SH_ITEM_DISABLED);
+            item(m,_(cp_categories[a->category].label),cp_categories[a->category].icon,SH_ACT_NONE,0,SH_ITEM_DISABLED);
             separator(m);
-            item(m,a->label,a->icon,SH_ACT_CONTROL,a->page+1,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
+            char shown[64];
+            item(m,shared_label(a->label,shown,sizeof(shown)),a->icon,SH_ACT_CONTROL,a->page+1,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
         }
         break;
     case SH_MENU_ICON:
-        item(m, "Open", NULL, SH_ACT_ICON_OPEN, d->sh.menu_owner, SH_ITEM_DEFAULT);
+        item_text(m, C_("menu:icon","&Open"), NULL, SH_ACT_ICON_OPEN, d->sh.menu_owner, SH_ITEM_DEFAULT);
         if (d->sh.menu_owner==0 || d->sh.menu_owner==1)
-            item(m,"Explore","folder",SH_ACT_ICON_OPEN,d->sh.menu_owner,0);
+            item(m,_("Explore"),"folder",SH_ACT_ICON_OPEN,d->sh.menu_owner,0);
         if (network_icon(d,d->sh.menu_owner))
-            item(m,"Explore","network-workgroup",SH_ACT_ICON_OPEN,d->sh.menu_owner,0);
+            item(m,_("Explore"),"network-workgroup",SH_ACT_ICON_OPEN,d->sh.menu_owner,0);
         if (d->sh.menu_owner == 2) {   /* G2: the Recycle Bin */
-            item(m, "Empty Recycle Bin", "user-trash", SH_ACT_EMPTY_RECYCLE, 0, d->sh.folder && d->sh.folder->bin_full ? 0 : SH_ITEM_DISABLED);
-            item(m,"Rename",NULL,SH_ACT_RENAME,2,SH_ITEM_DISABLED);
+            item(m, _("Empty Recycle Bin"), "user-trash", SH_ACT_EMPTY_RECYCLE, 0, d->sh.folder && d->sh.folder->bin_full ? 0 : SH_ITEM_DISABLED);
+            item_text(m,C_("icon rename","Rena&me"),NULL,SH_ACT_RENAME,2,SH_ITEM_DISABLED);
             separator(m);
-            item(m, "Properties", "document-properties", SH_ACT_ICON_PROPERTIES, 2, 0);
+            item_text(m, C_("menu:icon","P&roperties"), "document-properties", SH_ACT_ICON_PROPERTIES, 2, 0);
             break;
         }
         if (icon_is_entry(d, d->sh.menu_owner)) {
             if (d->sh.folder->model.entries[d->sh.menu_owner-3].meta.type != FM_DIR)
-                item(m,"Open With",NULL,SH_ACT_SUBMENU,SH_MENU_OPEN_WITH,0);
+                item_text(m,C_("menu:icon","Open &With"),NULL,SH_ACT_SUBMENU,SH_MENU_OPEN_WITH,0);
             if (d->sh.folder->model.entries[d->sh.menu_owner-3].meta.type != FM_DIR &&
                 desk_quickview_kind(d->sh.icons[d->sh.menu_owner].argument) != DESK_QV_NONE)
-                item(m,"Quick View",NULL,SH_ACT_QUICKVIEW,0,marked_count(d,0)>1 ? SH_ITEM_DISABLED : 0);
-            item(m,"Cut", "edit-cut", SH_ACT_FILE, DF_CUT,0);
-            item(m,"Copy", "edit-copy", SH_ACT_FILE, DF_COPY,0);
+                item(m,_("Quick View"),NULL,SH_ACT_QUICKVIEW,0,marked_count(d,0)>1 ? SH_ITEM_DISABLED : 0);
+            item_text(m,C_("menu:icon","Cu&t"), "edit-cut", SH_ACT_FILE, DF_CUT,0);
+            item_text(m,C_("menu:icon","&Copy"), "edit-copy", SH_ACT_FILE, DF_COPY,0);
             if (d->sh.folder->model.entries[d->sh.menu_owner-3].meta.type==FM_DIR)
-                item(m,"Explore",NULL,SH_ACT_FILES_ACTION,0,0);
-            item(m,"Send To...",NULL,SH_ACT_FILES_ACTION,FILES_SEND_TO,0);
-            item(m,"Copy To Folder...",NULL,SH_ACT_FILES_ACTION,FILES_COPY_TO,0);
-            item(m,"Move To Folder...",NULL,SH_ACT_FILES_ACTION,FILES_MOVE_TO,0);
-            item(m,"Create Shortcut",NULL,SH_ACT_FILE,DF_SHORTCUT,0);
+                item(m,_("Explore"),NULL,SH_ACT_FILES_ACTION,0,0);
+            item(m,_("Send To..."),NULL,SH_ACT_FILES_ACTION,FILES_SEND_TO,0);
+            item(m,_("Copy To Folder..."),NULL,SH_ACT_FILES_ACTION,FILES_COPY_TO,0);
+            item(m,_("Move To Folder..."),NULL,SH_ACT_FILES_ACTION,FILES_MOVE_TO,0);
+            item(m,_("Create Shortcut"),NULL,SH_ACT_FILE,DF_SHORTCUT,0);
             if (d->sh.folder->model.entries[d->sh.menu_owner-3].meta.type==FM_DIR)
-                item(m,"Paste",NULL,SH_ACT_FILE,DF_PASTE_INTO,0);
-            item(m,"Rename    F2", NULL, SH_ACT_RENAME,d->sh.menu_owner,marked_count(d,0)>1 ? SH_ITEM_DISABLED : 0);
-            item(m,"Delete", "edit-delete", SH_ACT_FILE, DF_DELETE,0);
+                item(m,_("Paste"),NULL,SH_ACT_FILE,DF_PASTE_INTO,0);
+            item_text(m,C_("menu:icon","Rena&me    F2"), NULL, SH_ACT_RENAME,d->sh.menu_owner,marked_count(d,0)>1 ? SH_ITEM_DISABLED : 0);
+            item_text(m,C_("menu:icon","&Delete"), "edit-delete", SH_ACT_FILE, DF_DELETE,0);
         } else if (icon_can_rename(d,d->sh.menu_owner))
-            item(m,"Rename",NULL,SH_ACT_RENAME,d->sh.menu_owner,0);
+            item_text(m,C_("icon rename","Rena&me"),NULL,SH_ACT_RENAME,d->sh.menu_owner,0);
         separator(m);
-        item(m, "Properties", "document-properties", SH_ACT_ICON_PROPERTIES, d->sh.menu_owner, 0);
+        item_text(m, C_("menu:icon","P&roperties"), "document-properties", SH_ACT_ICON_PROPERTIES, d->sh.menu_owner, 0);
         break;
     case SH_MENU_DRAG: {
         /* Right-drag menu: the shell or target supplies its default effect. */
         unsigned allowed=d->sh.dnd.allowed, def=d->sh.dnd.effect;
-        item(m,"Move Here",NULL,SH_ACT_DRAG,FM_EFFECT_MOVE,!(allowed&FM_EFFECT_MOVE) ? SH_ITEM_DISABLED : def==FM_EFFECT_MOVE ? SH_ITEM_DEFAULT : 0);
-        item(m,"Copy Here",NULL,SH_ACT_DRAG,FM_EFFECT_COPY,!(allowed&FM_EFFECT_COPY) ? SH_ITEM_DISABLED : def==FM_EFFECT_COPY ? SH_ITEM_DEFAULT : 0);
-        item(m,"Create Shortcut(s) Here",NULL,SH_ACT_DRAG,FM_EFFECT_LINK,!(allowed&FM_EFFECT_LINK) ? SH_ITEM_DISABLED : def==FM_EFFECT_LINK ? SH_ITEM_DEFAULT : 0);
+        item_text(m,C_("menu:drag","&Move Here"),NULL,SH_ACT_DRAG,FM_EFFECT_MOVE,!(allowed&FM_EFFECT_MOVE) ? SH_ITEM_DISABLED : def==FM_EFFECT_MOVE ? SH_ITEM_DEFAULT : 0);
+        item_text(m,C_("menu:drag","&Copy Here"),NULL,SH_ACT_DRAG,FM_EFFECT_COPY,!(allowed&FM_EFFECT_COPY) ? SH_ITEM_DISABLED : def==FM_EFFECT_COPY ? SH_ITEM_DEFAULT : 0);
+        item_text(m,C_("menu:drag","Create &Shortcut(s) Here"),NULL,SH_ACT_DRAG,FM_EFFECT_LINK,!(allowed&FM_EFFECT_LINK) ? SH_ITEM_DISABLED : def==FM_EFFECT_LINK ? SH_ITEM_DEFAULT : 0);
         separator(m);
-        item(m,"Cancel",NULL,SH_ACT_DRAG,0,0);
+        item(m,_("Cancel"),NULL,SH_ACT_DRAG,0,0);
         break;
     }
     case SH_MENU_TASK: {
         int owner = d->sh.menu_owner, minimized = owner >= 0 && owner < DESK_CLIENTS && d->clients[owner].minimized;
         struct desk_client *c=owner>=0 && owner<DESK_CLIENTS ? &d->clients[owner] : NULL;
         int blocked=!c || desk_modal_target(d,owner)!=owner;
-        item(m, "Restore", NULL, SH_ACT_TASK_RESTORE, owner, !blocked && c && (minimized || c->zoomed) ? SH_ITEM_DEFAULT : SH_ITEM_DISABLED);
-        item(m, "Move", NULL, SH_ACT_TASK_MOVE, owner, blocked || minimized || (c && c->zoomed) ? SH_ITEM_DISABLED : 0);
-        item(m, "Size", NULL, SH_ACT_TASK_SIZE, owner, blocked || minimized || !c || !c->resizable || c->zoomed ? SH_ITEM_DISABLED : 0);
-        item(m, "Minimize", NULL, SH_ACT_TASK_MINIMIZE, owner, blocked || minimized || (c && c->owner_id) ? SH_ITEM_DISABLED : 0);
-        item(m, "Maximize", NULL, SH_ACT_TASK_MAXIMIZE, owner, blocked || !c || !desk_can_zoom(c) || c->zoomed ? SH_ITEM_DISABLED : 0);
+        item_text(m, C_("menu:window","&Restore"), NULL, SH_ACT_TASK_RESTORE, owner, !blocked && c && (minimized || c->zoomed) ? SH_ITEM_DEFAULT : SH_ITEM_DISABLED);
+        item_text(m, C_("menu:window","&Move"), NULL, SH_ACT_TASK_MOVE, owner, blocked || minimized || (c && c->zoomed) ? SH_ITEM_DISABLED : 0);
+        item_text(m, C_("menu:window","&Size"), NULL, SH_ACT_TASK_SIZE, owner, blocked || minimized || !c || !c->resizable || c->zoomed ? SH_ITEM_DISABLED : 0);
+        item_text(m, C_("menu:window","Mi&nimize"), NULL, SH_ACT_TASK_MINIMIZE, owner, blocked || minimized || (c && c->owner_id) ? SH_ITEM_DISABLED : 0);
+        item_text(m, C_("menu:window","Ma&ximize"), NULL, SH_ACT_TASK_MAXIMIZE, owner, blocked || !c || !desk_can_zoom(c) || c->zoomed ? SH_ITEM_DISABLED : 0);
         if (owner>=0 && owner<DESK_CLIENTS && d->clients[owner].dosbox)
-            item(m,"Full screen    Alt+Enter",NULL,SH_ACT_DOS_FULLSCREEN,owner,0);
+            item_text(m,C_("menu:window","&Full screen    Alt+Enter"),NULL,SH_ACT_DOS_FULLSCREEN,owner,0);
         if (c && c->dosbox) {
-            item(m,"Mark",NULL,SH_ACT_DOS_MARK,owner,blocked ? SH_ITEM_DISABLED : 0);
-            item(m,"Copy",NULL,SH_ACT_DOS_COPY,owner,blocked ? SH_ITEM_DISABLED : 0);
-            item(m,"Paste",NULL,SH_ACT_DOS_PASTE,owner,blocked ? SH_ITEM_DISABLED : 0);
-            item(m,"QuickEdit on/off",NULL,SH_ACT_DOS_QUICKEDIT,owner,blocked ? SH_ITEM_DISABLED : 0);
-            item(m,"Exclusive mode on/off",NULL,SH_ACT_DOS_EXCLUSIVE,owner,blocked ? SH_ITEM_DISABLED : 0);
+            item(m,_("Mark"),NULL,SH_ACT_DOS_MARK,owner,blocked ? SH_ITEM_DISABLED : 0);
+            item(m,_("Copy"),NULL,SH_ACT_DOS_COPY,owner,blocked ? SH_ITEM_DISABLED : 0);
+            item(m,_("Paste"),NULL,SH_ACT_DOS_PASTE,owner,blocked ? SH_ITEM_DISABLED : 0);
+            item(m,_("QuickEdit on/off"),NULL,SH_ACT_DOS_QUICKEDIT,owner,blocked ? SH_ITEM_DISABLED : 0);
+            item(m,_("Exclusive mode on/off"),NULL,SH_ACT_DOS_EXCLUSIVE,owner,blocked ? SH_ITEM_DISABLED : 0);
         }
         if (c && (c->native_flags&DESK_NATIVE_TOPMOST_MENU))
-            item(m,"Always on Top",NULL,SH_ACT_TASK_TOPMOST,owner,
+            item_text(m,C_("menu:window","&Always on Top"),NULL,SH_ACT_TASK_TOPMOST,owner,
                  (blocked ? SH_ITEM_DISABLED : 0) | ((c->v3_style&DESK_V3_TOPMOST) ? SH_ITEM_CHECKED : 0));
         separator(m);
-        item(m, "Close    Alt+F4", "process-stop", SH_ACT_TASK_CLOSE, owner, minimized ? 0 : SH_ITEM_DEFAULT);
+        item_text(m, C_("menu:window","&Close    Alt+F4"), "process-stop", SH_ACT_TASK_CLOSE, owner, minimized ? 0 : SH_ITEM_DEFAULT);
         break;
     }
     case SH_MENU_TASKBAR: {
@@ -982,19 +999,20 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
     case SH_MENU_POWER: {   /* G11: "click the icon to change Power Schemes on-the-fly" */
         int active=pp_active(&d->sh.power_cfg,&d->sh.power_summary);
         for (unsigned k=0;k<d->sh.power_cfg.count;k++)
-            item(m,d->sh.power_cfg.schemes[k].name,(int)k==active ? "battery" : NULL,SH_ACT_POWER_SCHEME,(int)k,(int)k==active ? SH_ITEM_DEFAULT : 0);
+            item(m,_(d->sh.power_cfg.schemes[k].name),(int)k==active ? "battery" : NULL,   /* fx-l10n: built-in names shown translated */
+                 SH_ACT_POWER_SCHEME,(int)k,(int)k==active ? SH_ITEM_DEFAULT : 0);
         break;
     }
     case SH_MENU_NOTIFY: {   /* fx-notify: right click on a notification */
         const struct nc_note *n=nc_find(&d->sh.notify,d->sh.notify_menu);
         char label[44];
         /* the mute names the sender's identity, never the label it sent (review fx-notify) */
-        if (n && n->s.app[0]) snprintf(label,sizeof(label),"Don't show notifications from %.13s",n->s.source!=NC_SRC_SHELL && n->s.sender[0] ? n->s.sender : n->s.app);
-        else snprintf(label,sizeof(label),"Don't show these notifications");
+        if (n && n->s.app[0]) snprintf(label,sizeof(label),_("Don't show notifications from %.13s"),n->s.source!=NC_SRC_SHELL && n->s.sender[0] ? n->s.sender : n->s.source==NC_SRC_SHELL ? _(n->s.app) : n->s.app);
+        else snprintf(label,sizeof(label),"%s",_("Don't show these notifications"));
         item(m,label,NULL,SH_ACT_NOTIFY,0,n && n->s.app[0] && !((n->s.flags&NC_F_SYSTEM) && n->s.urgency==NC_CRITICAL) ? 0 : SH_ITEM_DISABLED);
-        item(m,"Dismiss",NULL,SH_ACT_NOTIFY,2,n ? 0 : SH_ITEM_DISABLED);
+        item(m,_("Dismiss"),NULL,SH_ACT_NOTIFY,2,n ? 0 : SH_ITEM_DISABLED);
         separator(m);
-        item(m,"Notification Settings","preferences-system",SH_ACT_NOTIFY,1,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
+        item(m,_("Notification Settings"),"preferences-system",SH_ACT_NOTIFY,1,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
         break;
     }
     case SH_MENU_POWER_METER: {
@@ -1017,28 +1035,30 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         if (d->sh.custom_menu_root!=1) item(m,_("Open Folder"),"folder",SH_ACT_TOOLBAR_EXPLORE,d->sh.custom_menu_root,0);
         break;
     case SH_MENU_TOOLBAR_ALL:
-        if (d->sh.cfg.toolbar_address) item(m,"Address",NULL,SH_ACT_ADDRESS,0,0);
-        if (d->sh.cfg.quick_launch) item(m,"Quick Launch",NULL,SH_ACT_SUBMENU,SH_MENU_FOLDER_BASE+SH_ROOT_QUICK,0);
-        if (d->sh.cfg.toolbar_links) item(m,"Links",NULL,SH_ACT_SUBMENU,SH_MENU_FOLDER_BASE+SH_ROOT_LINKS,0);
-        if (d->sh.cfg.toolbar_desktop) item(m,"Desktop",NULL,SH_ACT_SUBMENU,SH_MENU_FOLDER_BASE+SH_ROOT_DESKTOP,0);
+        if (d->sh.cfg.toolbar_address) item(m,_("Address"),NULL,SH_ACT_ADDRESS,0,0);
+        if (d->sh.cfg.quick_launch) item(m,_("Quick Launch"),NULL,SH_ACT_SUBMENU,SH_MENU_FOLDER_BASE+SH_ROOT_QUICK,0);
+        if (d->sh.cfg.toolbar_links) item(m,_("Links"),NULL,SH_ACT_SUBMENU,SH_MENU_FOLDER_BASE+SH_ROOT_LINKS,0);
+        if (d->sh.cfg.toolbar_desktop) item(m,C_("toolbar","Desktop"),NULL,SH_ACT_SUBMENU,SH_MENU_FOLDER_BASE+SH_ROOT_DESKTOP,0);
         for (unsigned k=0;k<CFG_TOOLBARS;k++) if (d->sh.cfg.toolbar_folder[k][0])
             item(m,custom_basename(d->sh.cfg.toolbar_folder[k]),"folder",SH_ACT_SUBMENU,SH_MENU_FOLDER_BASE+SH_ROOT_CUSTOM+(int)k,0);
         break;
     case SH_MENU_START_ITEM:
-        item(m,"Open",NULL,SH_ACT_START_OPEN,0,SH_ITEM_DEFAULT);
-        item(m,"Delete",NULL,SH_ACT_START_DELETE,0,0);
-        item(m,"Rename",NULL,SH_ACT_START_RENAME,0,0);
-        item(m,"Explore",NULL,SH_ACT_START_EXPLORE,0,0);
-        item(m,"Properties","document-properties",SH_ACT_START_PROPERTIES,0,0);
+        item(m,_("Open"),NULL,SH_ACT_START_OPEN,0,SH_ITEM_DEFAULT);
+        item(m,_("Delete"),NULL,SH_ACT_START_DELETE,0,0);
+        item(m,_("Rename"),NULL,SH_ACT_START_RENAME,0,0);
+        item(m,_("Explore"),NULL,SH_ACT_START_EXPLORE,0,0);
+        item(m,_("Properties"),"document-properties",SH_ACT_START_PROPERTIES,0,0);
         break;
     default:
         if (kind>=SH_MENU_FOLDER_BASE && kind<SH_MENU_FOLDER_BASE+SH_FOLDERS) {
             custom_folder_items(d,m,kind-SH_MENU_FOLDER_BASE);
-            if (!m->count) item(m,"(Empty)",NULL,SH_ACT_NONE,0,SH_ITEM_DISABLED);
+            if (!m->count) item(m,_("(Empty)"),NULL,SH_ACT_NONE,0,SH_ITEM_DISABLED);
         }
         if (kind>=SH_MENU_SETTINGS_CATEGORY && kind<=SH_MENU_SETTINGS_LAST)
-            for (unsigned k=0;k<CP_APPLETS;k++) if (cp_applets[k].category==kind-SH_MENU_SETTINGS_CATEGORY)
-                item(m,cp_applets[k].label,cp_applets[k].icon,SH_ACT_CONTROL,cp_applets[k].page+1,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
+            for (unsigned k=0;k<CP_APPLETS;k++) if (cp_applets[k].category==kind-SH_MENU_SETTINGS_CATEGORY) {
+                char shown[64];
+                item(m,shared_label(cp_applets[k].label,shown,sizeof(shown)),cp_applets[k].icon,SH_ACT_CONTROL,cp_applets[k].page+1,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
+            }
         break;
     }
     assign_marks(m);
@@ -1224,9 +1244,9 @@ static void launch_named(struct desktop *d, const char *name, const char *argume
     if (r < 0) {
         if (!strcmp(name,"tasks")) d->sh.close_program=0;
         char text[160];
-        snprintf(text, sizeof(text), r == -ENOENT ? "CiukiOS cannot find '%s' in /Programs." :
-                 "'%s' could not be started (error %d).", name, -r);
-        desk_shell_message(d, "Programs", text, 1);
+        snprintf(text, sizeof(text), r == -ENOENT ? _("CiukiOS cannot find '%s' in /Programs.") :
+                 _("'%s' could not be started (error %d)."), name, -r);
+        desk_shell_message(d, _("Programs"), text, 1);
     }
 }
 /* Programs > Games: a DOS Box window titled after the game, typing its command.
@@ -1236,7 +1256,7 @@ int desk_launch_game(struct desktop *d, int index, const char *kernel)
 {
     if (index < 0 || (unsigned)index >= DESK_GAME_COUNT) return -EINVAL;
     if(d->games_removed&(1u<<index)){
-        desk_shell_message(d,"Games","This bundled game has been removed. Reinstall CiukiOS to restore it.",1);return -ENOENT;
+        desk_shell_message(d,_("Games"),_("This bundled game has been removed. Reinstall CiukiOS to restore it."),1);return -ENOENT;
     }
     if (kernel && strcmp(kernel,"unified")) return -EINVAL;
     char name[48], choice[32];
@@ -1248,9 +1268,9 @@ int desk_launch_game(struct desktop *d, int index, const char *kernel)
                      desk_task_launch_args(d, "dosbox", (const char *const[]){name, desk_games[index].command}, 2);
     if (r < 0) {
         char text[160];
-        snprintf(text, sizeof(text), r == -ENOENT ? "CiukiOS cannot find 'dosbox' in /Programs." :
-                 "'%s' could not be started (error %d).", desk_games[index].title, -r);
-        desk_shell_message(d, "Games", text, 1);
+        snprintf(text, sizeof(text), r == -ENOENT ? _("CiukiOS cannot find 'dosbox' in /Programs.") :
+                 _("'%s' could not be started (error %d)."), desk_games[index].title, -r);
+        desk_shell_message(d, _("Games"), text, 1);
     }
     return r;
 }
@@ -1262,10 +1282,10 @@ void desk_game_properties(struct desktop *d,unsigned game)
     d->sh.save_game=game; d->sh.save_confirm=0; d->sh.save_focus=2;
     d->sh.save_bytes=0; d->sh.save_quota=64u*1024u*1024u;
     d->sh.save_op=CIUKI_DOSVM_SAVE_QUERY; d->sh.save_busy=1;
-    snprintf(d->sh.save_status,sizeof(d->sh.save_status),"Loading game data...");
+    snprintf(d->sh.save_status,sizeof(d->sh.save_status),_("Loading game data..."));
     int i=desk_internal_open(d,DESK_INTERNAL_GAME_DATA);
     if (i>=0) {
-        snprintf(d->clients[i].title,sizeof(d->clients[i].title),"%.32s Properties",desk_games[game-1].title);
+        snprintf(d->clients[i].title,sizeof(d->clients[i].title),_("%.32s Properties"),desk_games[game-1].title);
         damage_all(d);
     }
 }
@@ -1274,15 +1294,15 @@ void desk_game_data_result(struct desktop *d,unsigned game,unsigned op,int error
     if (game!=d->sh.save_game) return;
     d->sh.save_busy=0;
     if (error) snprintf(d->sh.save_status,sizeof(d->sh.save_status),"%s",
-        error==-EBUSY ? "Close the game before changing or exporting its data." :
-        error==-ENOENT ? "No current game data is available to export." : "Game data could not be accessed. Please try again.");
+        error==-EBUSY ? _("Close the game before changing or exporting its data.") :
+        error==-ENOENT ? _("No current game data is available to export.") : _("Game data could not be accessed. Please try again."));
     else if (op==CIUKI_DOSVM_SAVE_QUERY) {
         d->sh.save_bytes=c->changed; d->sh.save_quota=c->reason;
-        snprintf(d->sh.save_status,sizeof(d->sh.save_status),"Saved games, high scores and setup choices are kept between sessions.");
+        snprintf(d->sh.save_status,sizeof(d->sh.save_status),_("Saved games, high scores and setup choices are kept between sessions."));
     } else if (op==CIUKI_DOSVM_SAVE_RESET) {
         d->sh.save_bytes=0;
-        snprintf(d->sh.save_status,sizeof(d->sh.save_status),"Game data has been reset.");
-    } else snprintf(d->sh.save_status,sizeof(d->sh.save_status),"Exported %u changed file(s) to %s",c->changed,c->name);
+        snprintf(d->sh.save_status,sizeof(d->sh.save_status),_("Game data has been reset."));
+    } else snprintf(d->sh.save_status,sizeof(d->sh.save_status),P_("Exported %u changed file(s) to %s","Exported %u changed file(s) to %s",c->changed),c->changed,c->name);
     damage_all(d);
 }
 static void game_data_action(struct desktop *d,int index,unsigned button)
@@ -1297,7 +1317,7 @@ static void game_data_action(struct desktop *d,int index,unsigned button)
     else desk_request_close(d,index);
     if (d->sh.save_op) {
         d->sh.save_busy=1;
-        snprintf(d->sh.save_status,sizeof(d->sh.save_status),"Working...");
+        snprintf(d->sh.save_status,sizeof(d->sh.save_status),_("Working..."));
     }
     damage_all(d);
 }
@@ -1317,7 +1337,7 @@ static void act(struct desktop *d, const struct sh_item *it)
     case SH_ACT_FIND_INTERNET: {
         const char *args[]={"search:"};
         int r=desk_task_launch_args(d,"netsurf",args,1);
-        if(r<0)desk_shell_notify_error(d,"Internet search could not be opened",-r);
+        if(r<0)desk_shell_notify_error(d,_("Internet search could not be opened"),-r);
         break;
     }
     case SH_ACT_FOLDER_EXPLORE:
@@ -1390,14 +1410,14 @@ static void act(struct desktop *d, const struct sh_item *it)
             programs[it->arg].target && d->v3_launch) {
             struct desk_launch_record *record=calloc(1,sizeof(*record));
             if (record) {
-                snprintf(record->label,sizeof(record->label),"%s",programs[it->arg].label);
+                snprintf(record->label,sizeof(record->label),"%s",_(programs[it->arg].label));
                 snprintf(record->target,sizeof(record->target),"%s",programs[it->arg].target);
                 record->show=1;
                 result=d->v3_launch(d,record);
                 free(record);
             } else result=-ENOMEM;
         }
-        if (result<0) desk_shell_message(d,"Programs","The selected program could not be started.",1);
+        if (result<0) desk_shell_message(d,_("Programs"),_("The selected program could not be started."),1);
         break;
     }
     case SH_ACT_WIN32_LINK:
@@ -1410,8 +1430,8 @@ static void act(struct desktop *d, const struct sh_item *it)
     case SH_ACT_NOTIFY: nv_menu_action(d, it->arg); break;   /* fx-notify */
     case SH_ACT_GAME: launch_game(d, it->arg); break;
     case SH_ACT_KEYS:
-        desk_shell_message(d, "Keyboard Shortcuts",
-            "Win or Ctrl+Esc      Open the Start menu\n"
+        desk_shell_message(d, _("Keyboard Shortcuts"),
+            _("Win or Ctrl+Esc      Open the Start menu\n"
             "Win+D                Show the desktop; again, bring the windows back\n"
             "Win+M, Shift+Win+M   Minimize all windows, undo\n"
             "Win+E, Win+R         Open Computer, Run\n"
@@ -1426,7 +1446,7 @@ static void act(struct desktop *d, const struct sh_item *it)
             "Shift+F10, Menu key  Open the context menu of the selection\n"
             "Enter                Open the selected icon\n"
             "Arrows               Move in menus and icons\n"
-            "Esc                  Close a menu", 0);
+            "Esc                  Close a menu"), 0);
         break;
     case SH_ACT_CASCADE: (void)desk_arrange(d, DESK_ARRANGE_CASCADE); break;
     case SH_ACT_TILE_H: (void)desk_arrange(d, DESK_ARRANGE_TILE_H); break;
@@ -1507,11 +1527,11 @@ static void act(struct desktop *d, const struct sh_item *it)
                 e=desk_folder_capture_entry(d,i,&items[used++]);
             if (!e) e=desk_folder_selection_handoff(d,items,used,(unsigned)it->arg);
             free(items);
-            if (e) desk_shell_message(d,"Files","The selected items could not be passed to Files.",1);
+            if (e) desk_shell_message(d,_("Files"),_("The selected items could not be passed to Files."),1);
             break;
         }
         int n=snprintf(argument,sizeof(argument),"--file-action=%d:%s%s",it->arg,manifest[0]?"@":"",path);
-        if (n<0 || (unsigned)n>=sizeof(argument)) desk_shell_message(d,"Files","This path is too long for the desktop launch channel.",1);
+        if (n<0 || (unsigned)n>=sizeof(argument)) desk_shell_message(d,_("Files"),_("This path is too long for the desktop launch channel."),1);
         else launch_named(d,"files",argument);
         break;
     }
@@ -1553,7 +1573,7 @@ static void act(struct desktop *d, const struct sh_item *it)
                 snprintf(text, sizeof(text), "%.60s\n\nType: Shortcut\nTarget: /Programs/%.24s%s%.60s", ic->label, ic->program,
                          ic->argument[0] ? " " : "", ic->argument);
             else snprintf(text, sizeof(text), "%.60s\n\nType: System folder", ic->label);
-            desk_shell_message(d, "Properties", text, 0);
+            desk_shell_message(d, _("Properties"), text, 0);
         }
         break;
     case SH_ACT_TASK_RESTORE:
@@ -1628,7 +1648,7 @@ static void draw_banner(struct du_canvas *c, struct desk_box b)
     int font = t->font_title, line = desk_font(font)->ascent + desk_font(font)->descent;
     if (line > MH) line = MH;
     struct desk_paint m = {mask, MW, MH, 0, 0, MW, MH};
-    int w = desk_paint_text(&m, font, 0, desk_font(font)->ascent, "Ciuki", 0x0000ffu);
+    int w = desk_paint_text(&m, font, 0, desk_font(font)->ascent, "Ciuki", 0x0000ffu); /* l10n-ignore */
     w += desk_paint_text(&m, font, w, desk_font(font)->ascent, "OS", 0x00ff00u);
     if (w > MW) w = MW;
     /* Mask column u runs up the banner from just above the portrait; mask
@@ -1727,9 +1747,9 @@ static void civil(uint64_t seconds, int *year, int *month, int *day, int *weekda
     *month = (int)(mp < 10 ? mp + 3 : mp - 9);
     *year = (int)(yoe + era * 400 + (*month <= 2));
 }
-static const char *const weekdays[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
-static const char *const months[] = {"January", "February", "March", "April", "May", "June", "July",
-                                     "August", "September", "October", "November", "December"};
+static const char *const weekdays[] = {N_("Sunday"), N_("Monday"), N_("Tuesday"), N_("Wednesday"), N_("Thursday"), N_("Friday"), N_("Saturday")};
+static const char *const months[] = {N_("January"), N_("February"), N_("March"), N_("April"), N_("May"), N_("June"), N_("July"),
+                                     N_("August"), N_("September"), N_("October"), N_("November"), N_("December")};
 /* G1: the tray shows local time (the system zone's current offset). */
 static uint64_t wall_seconds(const struct desktop *d) { return d->app_test ? 12 * 3600 : d->realtime_second + (uint64_t)(int64_t)d->local_offset; }
 static void clock_text(const struct desktop *d, char *out, size_t size)
@@ -1738,8 +1758,9 @@ static void date_text(const struct desktop *d, char *out, size_t size, int long_
 {
     int y, mo, day, wd;
     civil(wall_seconds(d), &y, &mo, &day, &wd);
-    if (long_form) snprintf(out, size, "%s, %d %s %d", weekdays[wd], day, months[mo - 1], y);
-    else snprintf(out, size, "%.3s %d %.3s %d", weekdays[wd], day, months[mo - 1], y);
+    /* fx-l10n: names and order of the session's language ("domenica 9 novembre 2026"). */
+    if (long_form) snprintf(out, size, _("%s, %d %s %d"), _(weekdays[wd]), day, _(months[mo - 1]), y);
+    else snprintf(out, size, _("%.3s %d %.3s %d"), _(weekdays[wd]), day, _(months[mo - 1]), y);
 }
 
 /* ---- taskbar ----------------------------------------------------------- */
@@ -1796,15 +1817,15 @@ void desk_shell_media_update(struct desktop *d,const struct ciuki_media_state *s
                  * failure, not a user eject. */
                 int fault=optical && !(added&(1u<<i)) && (d->sh.media_fault&(1u<<i));
                 if (!(added&(1u<<i)) && ((!optical && !safe) || fault || usb_fault)) unsafe=1;
-                const char *event=added&(1u<<i) ? (optical ? "Disc inserted" : "Media connected") :
-                    fault ? "CD drive stopped responding" :
-                    usb_fault ? "USB drive stopped responding" :
-                    optical ? "Disc ejected" : safe ? "Safe to unplug the USB device" : "Removed without safe removal";
+                const char *event=added&(1u<<i) ? (optical ? _("Disc inserted") : _("Media connected")) :
+                    fault ? _("CD drive stopped responding") :
+                    usb_fault ? _("USB drive stopped responding") :
+                    optical ? _("Disc ejected") : safe ? _("Safe to unplug the USB device") : _("Removed without safe removal");
                 int wrote=snprintf(text+n,sizeof(text)-n,"%s%c: %s",n ? "\n" : "",'A'+i,event);
                 if (wrote<0 || (size_t)wrote>=sizeof(text)-n) break;
                 n+=(size_t)wrote;
             }
-            desk_shell_notify(d,"Removable media",text,unsafe ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO,SH_NOTIFY_MEDIA);
+            desk_shell_notify(d,_("Removable media"),text,unsafe ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO,SH_NOTIFY_MEDIA);
         }
     }
     /* fx-21b: a USB device the kernel quarantined at enumeration. Windows
@@ -1815,7 +1836,7 @@ void desk_shell_media_update(struct desktop *d,const struct ciuki_media_state *s
      * including a device that failed before the desktop started. */
     unsigned seen=d->sh.media.version==CIUKI_MEDIA_VERSION ? d->sh.media.usb_unrecognized : 0;
     if (state->version==CIUKI_MEDIA_VERSION && state->usb_unrecognized>seen)
-        desk_shell_notify(d,DESK_USB_UNRECOGNIZED_TITLE,DESK_USB_UNRECOGNIZED_TEXT,DU_DLG_ICON_WARNING,SH_NOTIFY_DETAILS);
+        desk_shell_notify(d,_(DESK_USB_UNRECOGNIZED_TITLE),_(DESK_USB_UNRECOGNIZED_TEXT),DU_DLG_ICON_WARNING,SH_NOTIFY_DETAILS);
     for (unsigned i=3;i<26;i++) if (!(state->removable_mask&(1u<<i)) ||
         state->generation[i]!=d->sh.media.generation[i]) d->sh.media_labels[i][0]=0;
     d->sh.media=*state; desk_folder_media_update(d); d->sh.media_scroll=0;
@@ -1848,10 +1869,10 @@ static void draw_media(struct desktop *d,struct desk_box clip)
     /* Same opaque face as the volume and network popups: an edge alone left
      * the interior transparent (f2-89). */
     struct du_canvas c=canvas(d,b); popup_face(d,&c,p);
-    bold(&c,p.x+8,p.y+6,"Removable media",SH_INK);
+    bold(&c,p.x+8,p.y+6,_("Removable media"),SH_INK);
     for (unsigned row=0;row<media_rows(d);row++) {
         unsigned drive=media_at(d,row); if (drive>=26) break;
-        char label[96]; snprintf(label,sizeof(label),"%s %s%s%c:",d->sh.media.type[drive]==CIUKI_MEDIA_OPTICAL ? "Eject disc" : "Safely remove",
+        char label[96]; snprintf(label,sizeof(label),"%s %s%s%c:",d->sh.media.type[drive]==CIUKI_MEDIA_OPTICAL ? _("Eject disc") : _("Safely remove"),
             d->sh.media_labels[drive],d->sh.media_labels[drive][0] ? " - " : "",'A'+drive);
         du_text_fit(&c,p.x+10,p.y+28+(int)row*22,p.w-20,label,SH_INK);
     }
@@ -1999,8 +2020,8 @@ void desk_shell_network_update(struct desktop *d, const struct ciuki_net_state *
     int notify=old->version && (old->present!=state->present || old->link!=state->link);
     *old = *state;
     if (!changed) return;
-    if (notify) desk_shell_notify(d,"Network",!state->present ? "Network adapter removed." :
-        state->link==CIUKI_NET_LINK_UP ? "The network cable is connected." : "The network cable is disconnected.",
+    if (notify) desk_shell_notify(d,_("Network"),!state->present ? _("Network adapter removed.") :
+        state->link==CIUKI_NET_LINK_UP ? _("The network cable is connected.") : _("The network cable is disconnected."),
         DU_DLG_ICON_INFO,SH_NOTIFY_NETWORK);
     damage(d, tray_box(d));
     if (d->sh.network_open) damage(d, outer(network_popup(d)));
@@ -2043,7 +2064,7 @@ static void draw_taskbar(struct desktop *d, struct desk_box clip)
             const uint32_t *ic = client_pixels(d, i, icon_size);
             int dy = active ? 1 : 0;
             if (ic) du_icon_blit(&bc, button.x + desk_scale(5) + dy, button.y + (button.h-icon_size)/2 + dy, ic, icon_size, d->clients[i].minimized ? DU_ICON_GHOST : DU_ICON_NORMAL);
-            const char *title = d->clients[i].closing ? "Closing..." : d->clients[i].unresponsive ? "Not responding" : d->clients[i].title;
+            const char *title = d->clients[i].closing ? _("Closing...") : d->clients[i].unresponsive ? _("Not responding") : d->clients[i].title;
             struct du_canvas tc = bc;
             tc.clip = du_intersection(bc.clip, (struct du_rect){button.x + desk_scale(24), button.y, button.w - desk_scale(28), button.h});
             int font = active ? t->font_bold : t->font_ui;
@@ -2089,7 +2110,7 @@ void desk_shell_power_scheme(struct desktop *d, int scheme)
     struct pp_config next = d->sh.power_cfg;
     next.active = scheme;
     if (pp_store(&next, d->sh.cfg.extra, sizeof(d->sh.cfg.extra))) {
-        desk_shell_notify_error(d,"Power scheme not saved",ENOSPC); return;
+        desk_shell_notify_error(d,_("Power scheme not saved"),ENOSPC); return;
     }
     d->sh.power_cfg = next; d->sh.want_save = 1;
     d->sh.power_monitor_seconds = pp_timer(&d->sh.power_cfg,&d->sh.power_summary,PP_MONITOR);
@@ -2141,31 +2162,33 @@ static void power_alarm(struct desktop *d, int kind)
     /* One sound per alarm: the message window plays its warning sound. */
     if (a->sound && !a->message) desk_sound(d, kind == PP_ALARM_CRITICAL ? SOUND_ERROR : SOUND_INFORMATION);
     if (a->message) {
-        char level[40] = "low", text[256];
+        /* fx-l10n: whole sentences for the level (no fragments). */
+        char level[96], text[320];
         if (s->percent >= 0 && s->seconds >= 0)
-            snprintf(level,sizeof(level),"at %d%% (%d hr %02d min)",s->percent,s->seconds/3600,s->seconds/60%60);
-        else if (s->percent >= 0) snprintf(level,sizeof(level),"at %d%%",s->percent);
-        snprintf(text,sizeof(text),"The battery is %s.\n%s",level,
-                 action == PP_ACTION_SHUTDOWN ? "CiukiOS will now shut down. Programs are asked to save your work first." :
-                 action == PP_ACTION_STANDBY ? "CiukiOS will now stand by." :
-                 "Connect the computer to AC power, or save your work and shut down.");
-        desk_shell_notice_class(d, kind == PP_ALARM_CRITICAL ? "Critical Battery Alarm" : "Low Battery Alarm", text, DU_DLG_ICON_WARNING);
+            snprintf(level,sizeof(level),_("The battery is at %d%% (%d hr %02d min)."),s->percent,s->seconds/3600,s->seconds/60%60);
+        else if (s->percent >= 0) snprintf(level,sizeof(level),_("The battery is at %d%%."),s->percent);
+        else snprintf(level,sizeof(level),"%s",_("The battery is low."));
+        snprintf(text,sizeof(text),"%s\n%s",level,
+                 action == PP_ACTION_SHUTDOWN ? _("CiukiOS will now shut down. Programs are asked to save your work first.") :
+                 action == PP_ACTION_STANDBY ? _("CiukiOS will now stand by.") :
+                 _("Connect the computer to AC power, or save your work and shut down."));
+        desk_shell_notice_class(d, kind == PP_ALARM_CRITICAL ? _("Critical Battery Alarm") : _("Low Battery Alarm"), text, DU_DLG_ICON_WARNING);
     } else {
         /* fx-notify: without the alarm's message window the alarm is a
          * notification (critical: shown even over a full-screen program;
          * its sound is the alarm's sound above). */
         char text[160];
-        if (s->percent >= 0) snprintf(text,sizeof(text),"The battery is at %d%%. Connect the computer to AC power.",s->percent);
-        else snprintf(text,sizeof(text),"The battery is low. Connect the computer to AC power.");
+        if (s->percent >= 0) snprintf(text,sizeof(text),_("The battery is at %d%%. Connect the computer to AC power."),s->percent);
+        else snprintf(text,sizeof(text),_("The battery is low. Connect the computer to AC power."));
         struct nc_spec n;
         memset(&n,0,sizeof(n));
         n.source=NC_SRC_SHELL; n.kind=SH_NOTIFY_POWER; n.flags=NC_F_SYSTEM|(a->sound ? NC_F_NOSOUND : 0);
         n.urgency=kind == PP_ALARM_CRITICAL ? NC_CRITICAL : NC_NORMAL; n.timeout_ms=-1; n.token=n.replaces=NC_TAG_POWER;
         n.dlg_icon=kind == PP_ALARM_CRITICAL ? DU_DLG_ICON_ERROR : DU_DLG_ICON_WARNING;
-        nc_copy(n.app,sizeof(n.app),"Power"); nc_copy(n.icon,sizeof(n.icon),"battery-caution");
-        nc_copy(n.summary,sizeof(n.summary),kind == PP_ALARM_CRITICAL ? "Battery critical" : "Battery low");
+        nc_copy(n.app,sizeof(n.app),"Power"); /* l10n-ignore: identity, shown translated */ nc_copy(n.icon,sizeof(n.icon),"battery-caution");
+        nc_copy(n.summary,sizeof(n.summary),kind == PP_ALARM_CRITICAL ? _("Battery critical") : _("Battery low"));
         nc_copy(n.body,sizeof(n.body),text);
-        n.action_count=1; nc_copy(n.actions[0].key,NC_KEY_MAX,"power"); nc_copy(n.actions[0].label,NC_LABEL_MAX,"Power Options");
+        n.action_count=1; nc_copy(n.actions[0].key,NC_KEY_MAX,"power"); nc_copy(n.actions[0].label,NC_LABEL_MAX,_("Power Options"));
         desk_shell_notify_post(d,&n);
     }
     if (kind == PP_ALARM_LOW) desk_power_broadcast(d, PP_PBT_BATTERYLOW, 0);
@@ -2192,7 +2215,7 @@ void desk_shell_power_events(struct desktop *d, const struct ciuki_power_events 
             if (sh->power_can_standby) power_choice(d, PP_ACTION_STANDBY, 0);
             else if (!sh->power_sleep_notice_ns || d->now_ns >= sh->power_sleep_notice_ns + 10000000000ull) {
                 sh->power_sleep_notice_ns = d->now_ns ? d->now_ns : 1;
-                desk_shell_notify(d,"Power","Stand by is not available on this computer.",DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS);
+                desk_shell_notify(d,_("Power"),_("Stand by is not available on this computer."),DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS);
             }
         }
         if (sh->power_events_valid && e->resumes!=sh->power_events.resumes) desk_session_resume(d);
@@ -2301,7 +2324,7 @@ static void standby_service(struct desktop *d)
         if (!(b->hibernate ? d->sh.power_can_hibernate && d->sh.power_cfg.hibernate : d->sh.power_can_standby) || desk_session_busy(d) || d->sh.gate) return;
         fprintf(stderr,"[desktop] standby begin user=%d\n",b->standby_lparam);
         for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].dosbox && d->clients[i].channel>=0) {
-            desk_shell_notify(d,"Stand by","DOS sessions will pause while the computer is in Stand by.",DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS);
+            desk_shell_notify(d,_("Stand by"),_("DOS sessions will pause while the computer is in Stand by."),DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS);
             break;
         }
         b->sequence_done=0; b->sequence_denied=0;
@@ -2365,7 +2388,7 @@ static void standby_service(struct desktop *d)
         d->last_input_ns = d->now_ns;   /* the idle timer restarts at resume */
         b->resume_input_ns=d->last_input_ns;
         b->standby = DESK_STANDBY_IDLE;
-        if (r) desk_shell_notify_error(d, "Stand by failed", b->standby_error);
+        if (r) desk_shell_notify_error(d, _("Stand by failed"), b->standby_error);
         return;
     }
     default: b->standby = DESK_STANDBY_IDLE; return;
@@ -2491,10 +2514,10 @@ static void draw_volume(struct desktop *d, struct desk_box clip)
     if (!desk_intersect(outer(p), clip, &b)) return;
     struct du_canvas c = canvas(d, b);
     popup_face(d, &c, p);
-    bold(&c, p.x + (p.w - bold_width("Volume")) / 2, p.y + 10, "Volume", SH_INK);
+    bold(&c, p.x + (p.w - bold_width(_("Volume"))) / 2, p.y + 10, _("Volume"), SH_INK);
     struct desk_box t = volume_track(d);
     if (d->sh.mixer_state < 0) {
-        du_text(&c, p.x + 10, p.y + 60, "No audio", SH_INK);
+        du_text(&c, p.x + 10, p.y + 60, _("No audio"), SH_INK);
         du_text(&c, p.x + 10, p.y + 60 + line_h(), "device", SH_INK);
         return;
     }
@@ -2512,8 +2535,8 @@ static void draw_volume(struct desktop *d, struct desk_box clip)
     struct du_rect box = {m.x, m.y, 13, 13};
     du_well(&c, box, d->sh.mixer_state == 2 ? SH_WINDOW : SH_FACE);
     if (d->sh.muted) check_mark(&c, box.x + 3, box.y + 3, SH_INK);
-    if (d->sh.mixer_state == 2) du_text(&c, m.x + 19, m.y + (13 - text_h()) / 2, "Mute", SH_INK);
-    else du_text_disabled(&c, m.x + 19, m.y + (13 - text_h()) / 2, "Mute");
+    if (d->sh.mixer_state == 2) du_text(&c, m.x + 19, m.y + (13 - text_h()) / 2, _("Mute"), SH_INK);
+    else du_text_disabled(&c, m.x + 19, m.y + (13 - text_h()) / 2, _("Mute"));
 }
 static void draw_network(struct desktop *d, struct desk_box clip)
 {
@@ -2521,20 +2544,20 @@ static void draw_network(struct desktop *d, struct desk_box clip)
     if (!desk_intersect(outer(p), clip, &b)) return;
     struct du_canvas c = canvas(d, b);
     popup_face(d, &c, p);
-    bold(&c, p.x + 10, p.y + 8, "Network", SH_INK);
+    bold(&c, p.x + 10, p.y + 8, _("Network"), SH_INK);
     const struct ciuki_net_state *n = &d->sh.network;
-    if (!n->present) { du_text(&c, p.x + 10, p.y + 32, "No network adapter", SH_INK); return; }
+    if (!n->present) { du_text(&c, p.x + 10, p.y + 32, _("No network adapter"), SH_INK); return; }
     char text[64], mac[18]; network_mac(n, mac);
-    snprintf(text, sizeof(text), "Driver: %s", n->driver);
+    snprintf(text, sizeof(text), _("Driver: %s"), n->driver);
     du_text(&c, p.x + 10, p.y + 28, text, SH_INK);
-    snprintf(text, sizeof(text), "MAC: %s", mac);
+    snprintf(text, sizeof(text), "MAC: %s", mac);   /* l10n-ignore */
     du_text(&c, p.x + 10, p.y + 44, text, SH_INK);
-    du_text(&c, p.x + 10, p.y + 60, n->link == CIUKI_NET_LINK_UP ? "Link: cable connected" :
-            n->link == CIUKI_NET_LINK_DOWN ? "Link: no cable" : "Link: unknown", SH_INK);
-    snprintf(text, sizeof(text), "State: %s", n->state == CIUKI_NET_QUARANTINED ? "quarantined" :
-             n->state == CIUKI_NET_RUNNING ? "running" : "stopped");
+    du_text(&c, p.x + 10, p.y + 60, n->link == CIUKI_NET_LINK_UP ? _("Link: cable connected") :
+            n->link == CIUKI_NET_LINK_DOWN ? _("Link: no cable") : _("Link: unknown"), SH_INK);
+    snprintf(text, sizeof(text), "%s", n->state == CIUKI_NET_QUARANTINED ? _("State: quarantined") :
+             n->state == CIUKI_NET_RUNNING ? _("State: running") : _("State: stopped"));
     du_text(&c, p.x + 10, p.y + 76, text, SH_INK);
-    snprintf(text, sizeof(text), "Reason: %s", n->reason);
+    snprintf(text, sizeof(text), _("Reason: %s"), n->reason);
     du_text(&c, p.x + 10, p.y + 92, text, SH_INK);
 }
 static void draw_tooltip(struct desktop *d, struct desk_box clip)
@@ -2588,7 +2611,7 @@ static void icon_add(struct desktop *d, const char *label, const char *program, 
         int capacity=d->sh.icon_capacity ? d->sh.icon_capacity*2 : 8;
         if (capacity>SH_ICONS) capacity=SH_ICONS;
         struct sh_icon *icons=realloc(d->sh.icons,(size_t)capacity*sizeof(*icons));
-        if (!icons) { snprintf(d->notice,sizeof(d->notice),"Not enough memory for desktop icons"); return; }
+        if (!icons) { snprintf(d->notice,sizeof(d->notice),_("Not enough memory for desktop icons")); return; }
         d->sh.icons=icons; d->sh.icon_capacity=capacity;
     }
     struct sh_icon *ic = &d->sh.icons[d->sh.icon_count++];
@@ -2608,7 +2631,7 @@ static void layout_entry(const struct desktop *d, int k, struct fm_entry *entry)
     if (d->sh.icons[k].action==SH_ACT_WIN32_LINK) {
         unsigned link=(unsigned)strtoul(d->sh.icons[k].argument,NULL,10);
         entry->meta.type=FM_FILE;
-        strcpy(entry->registered_type,"Shortcut");
+        strcpy(entry->registered_type,"Shortcut");   /* l10n-ignore: registry type key */
         if (link<d->v3_link_count) {
             entry->meta.size=d->v3_links[link].source_size;
             entry->meta.modified=d->v3_links[link].source_modified;
@@ -2640,10 +2663,10 @@ static int icons_layout(struct desktop *d)
     struct ciuki_settings *positions=NULL;
     if (d->sh.cfg.icon_auto_arrange && d->sh.icon_count) {
         order=malloc((size_t)d->sh.icon_count*sizeof(*order));
-        if (!order) { snprintf(d->notice,sizeof(d->notice),"Not enough memory to arrange desktop icons"); return 0; }
+        if (!order) { snprintf(d->notice,sizeof(d->notice),_("Not enough memory to arrange desktop icons")); return 0; }
         if (!d->safe_mode) {
             positions=malloc(sizeof(*positions));
-            if (!positions) { free(order); snprintf(d->notice,sizeof(d->notice),"Not enough memory to save desktop positions"); return 0; }
+            if (!positions) { free(order); snprintf(d->notice,sizeof(d->notice),_("Not enough memory to save desktop positions")); return 0; }
             *positions=d->sh.cfg;
         }
         /* Sort placement indices, preserving every filesystem/action index. */
@@ -2651,7 +2674,7 @@ static int icons_layout(struct desktop *d)
         for (int k=0;k<n;k++) order[k]=k;
         if (!fm_stable_sort(order,(size_t)n,sizeof(*order),layout_order,d)) {
             free(positions); free(order);
-            snprintf(d->notice,sizeof(d->notice),"Not enough memory to arrange desktop icons"); return 0;
+            snprintf(d->notice,sizeof(d->notice),_("Not enough memory to arrange desktop icons")); return 0;
         }
     }
     for (int slot = 0; slot < d->sh.icon_count; slot++) {
@@ -2686,7 +2709,7 @@ static int icons_layout(struct desktop *d)
 static void desktop_arrange(struct desktop *d, int sort, int automatic)
 {
     struct ciuki_settings *previous=malloc(sizeof(*previous));
-    if (!previous) { desk_shell_message(d,"Desktop","Not enough memory to arrange desktop icons.",1); return; }
+    if (!previous) { desk_shell_message(d,_("Desktop"),_("Not enough memory to arrange desktop icons."),1); return; }
     *previous=d->sh.cfg;
     int saved=d->safe_mode || cfg_icons_arrange_at(&d->sh.cfg,d->width,d->height);
     d->sh.cfg.icon_sort=sort; d->sh.cfg.icon_auto_arrange=1;
@@ -2696,7 +2719,7 @@ static void desktop_arrange(struct desktop *d, int sort, int automatic)
     free(previous);
     if (saved) { d->sh.want_save=1; d->sh.icon_selected=-1; d->sh.icon_count=0; }
     desk_shell_apply(d);
-    if (!saved) desk_shell_message(d,"Desktop","Cannot save this arrangement in desktop.cfg. The previous arrangement is kept.",1);
+    if (!saved) desk_shell_message(d,_("Desktop"),_("Cannot save this arrangement in desktop.cfg. The previous arrangement is kept."),1);
 }
 static int desktop_icon_compare(const struct fm_entry *a, const struct fm_entry *b, int mode)
 {
@@ -2716,7 +2739,7 @@ static void desktop_icon_sort(struct desktop *d)
     if (m->active<m->count) strcpy(active,m->entries[m->active].name);
     if (m->anchor<m->count) strcpy(anchor,m->entries[m->anchor].name);
     if (!fm_stable_sort(m->entries,m->count,sizeof(*m->entries),desktop_entry_order,&d->sh.cfg.icon_sort)) {
-        snprintf(d->notice,sizeof(d->notice),"Not enough memory to sort desktop icons"); return;
+        snprintf(d->notice,sizeof(d->notice),_("Not enough memory to sort desktop icons")); return;
     }
     if (d->sh.cfg.icon_auto_arrange) for (unsigned i=0;i<m->count;i++) {
         if (!strcmp(active,m->entries[i].name)) m->active=i;
@@ -2731,11 +2754,11 @@ static void icons_build(struct desktop *d)
     d->sh.band = 0; d->sh.icon_pending = 0; d->sh.icon_editing=-1;
     d->sh.icon_count = 0; d->sh.icon_selected=-1; d->sh.focus_unselected=0; d->sh.anchor=-1; d->sh.icon_scroll=0;
     desktop_icon_sort(d);
-    icon_add(d, "My Computer", "files", "Computer", "ciuki-computer", SH_ACT_LAUNCH, 1);
+    icon_add(d, _("My Computer"), "files", "Computer", "ciuki-computer", SH_ACT_LAUNCH, 1); /* l10n-ignore: "Computer" is the Files argument */
     if (d->sh.icon_count!=1) return;
-    icon_add(d, "My Documents", "files", d->sh.profile.documents[0] ? d->sh.profile.documents : "/Documents", d->sh.cfg.document_icon ? "folder" : "user-home", SH_ACT_LAUNCH, 0);
+    icon_add(d, _("My Documents"), "files", d->sh.profile.documents[0] ? d->sh.profile.documents : "/Documents", d->sh.cfg.document_icon ? "folder" : "user-home", SH_ACT_LAUNCH, 0);
     if (d->sh.icon_count!=2) return;
-    icon_add(d, "Recycle Bin", "files", "Recycle Bin", d->sh.cfg.recycle_icon ? "edit-delete" : "user-trash", SH_ACT_LAUNCH, 0);
+    icon_add(d, _("Recycle Bin"), "files", "Recycle Bin", d->sh.cfg.recycle_icon ? "edit-delete" : "user-trash", SH_ACT_LAUNCH, 0); /* l10n-ignore: the second "Recycle Bin" is the Files argument */
     if (d->sh.icon_count!=3) return;
     if (d->sh.folder && d->sh.folder->bin_full) d->sh.icons[2].icon = d->sh.cfg.recycle_icon ? "edit-delete" : "user-trash-full";   /* G2: the bin holds something */
     if (d->sh.folder) for (unsigned i=0;i<d->sh.folder->model.count;i++) {
@@ -2750,10 +2773,10 @@ static void icons_build(struct desktop *d)
     /* Keep folder entries at index 3 + model index; other system icons follow. */
     if (d->pictures_exists) {
         char path[FM_PATH];
-        if (!fm_join(path,d->sh.profile.documents[0] ? d->sh.profile.documents : "/Documents","Pictures"))
-            icon_add(d,"Pictures","files",path,"folder",SH_ACT_LAUNCH,0);
+        if (!fm_join(path,d->sh.profile.documents[0] ? d->sh.profile.documents : "/Documents","Pictures")) /* l10n-ignore */
+            icon_add(d,_("Pictures"),"files",path,"folder",SH_ACT_LAUNCH,0);
     }
-    icon_add(d,"Network Neighborhood","netshare","browse:","network-workgroup",SH_ACT_LAUNCH,0);
+    icon_add(d,_("Network Neighborhood"),"netshare","browse:","network-workgroup",SH_ACT_LAUNCH,0);
     for (int k=0;k<d->sh.icon_count;k++) {
         char override[FM_NAME];
         if (icon_can_rename(d,k) && cfg_icon_label(&d->sh.cfg,icon_position_name(d,k),override,sizeof(override)))
@@ -2872,7 +2895,7 @@ static void icon_open(struct desktop *d, int index)
     const struct sh_icon *ic = &d->sh.icons[index];
     if (icon_is_entry(d,index) && d->open_path) {
         int e=d->open_path(d,ic->argument);
-        if (e<0) desk_shell_message(d,"Desktop","The item could not be opened.",1);
+        if (e<0) desk_shell_message(d,_("Desktop"),_("The item could not be opened."),1);
         return;
     }
     if (ic->action==SH_ACT_WIN32_LINK) {
@@ -2888,7 +2911,7 @@ static void icon_open(struct desktop *d, int index)
             else { strcpy(record->target,ic->argument); record->show=1; r=desk_shell_open_record(d,record,0); }
             free(record);
         }
-        if (r<0) desk_shell_notify_error(d,"Cannot open shortcut or item",r);
+        if (r<0) desk_shell_notify_error(d,_("Cannot open shortcut or item"),r);
     }
     else if (ic->action == SH_ACT_LAUNCH) launch_named(d, ic->program, ic->argument[0] ? ic->argument : NULL);
 }
@@ -3644,7 +3667,7 @@ static void dnd_desktop_begin(struct desktop *d, unsigned button)
     d->sh.icon_drag = -1; d->sh.icon_pending = 0;
     if (d->wake && g->count) {
         int r=desk_folder_drag_save_async(d,button);
-        if (r) { dnd_free(d); desk_shell_notify_error(d,"Cannot prepare drag",r); }
+        if (r) { dnd_free(d); desk_shell_notify_error(d,_("Cannot prepare drag"),r); }
         else g->loading=1;
         return;
     }
@@ -3716,21 +3739,21 @@ static void dnd_reposition(struct desktop *d)
         damage(d, desk_shell_icon_extent(d,k));
     }
     d->sh.background_valid = 0;
-    if (!saved) desk_shell_message(d, "Desktop", "No space remains for icon positions in desktop.cfg.", 1);
+    if (!saved) desk_shell_message(d, _("Desktop"), _("No space remains for icon positions in desktop.cfg."), 1);
 }
 static void dnd_commit(struct desktop *d, unsigned effect)
 {
     struct sh_dnd *g = &d->sh.dnd;
     if (!g->active) return;
     if (g->count && !g->items) {
-        desk_shell_notify_error(d,"Cannot complete drop",-ESTALE); dnd_finish(d,FM_EFFECT_NONE); return;
+        desk_shell_notify_error(d,_("Cannot complete drop"),-ESTALE); dnd_finish(d,FM_EFFECT_NONE); return;
     }
     int x = g->menu ? g->menu_x : d->mouse_x, y = g->menu ? g->menu_y : d->mouse_y;
     unsigned performed = FM_EFFECT_NONE;
     if (effect && (effect & g->allowed) == effect) switch (g->kind) {
     case SH_DROP_START: case SH_DROP_QUICK: {
         int paths_fit=1;for (unsigned k=0;k<g->count;k++) if (strlen(g->paths[k])>=CFG_PATH_MAX) paths_fit=0;
-        if (!paths_fit) { desk_shell_message(d,"Shortcuts","One of the paths is too long to create a shortcut.",1);break; }
+        if (!paths_fit) { desk_shell_message(d,_("Shortcuts"),_("One of the paths is too long to create a shortcut."),1);break; }
         if (!d->sh.edit.operation && g->count && g->count<=SH_FOLDER_ITEMS) {
             custom_request(d,SH_EDIT_ADD,NULL,g->destination,NULL);
             d->sh.edit.sources_count=g->count;
@@ -3740,7 +3763,7 @@ static void dnd_commit(struct desktop *d, unsigned effect)
                 d->sh.edit.source_items[k]=g->items[k];
             }
             performed=FM_EFFECT_LINK;
-        } else desk_shell_message(d,"Shortcuts","Another shell operation is in progress, or too many items were selected. Try a smaller selection.",1);
+        } else desk_shell_message(d,_("Shortcuts"),_("Another shell operation is in progress, or too many items were selected. Try a smaller selection."),1);
         break;
     }
     case SH_DROP_TOOLBAR:
@@ -3773,7 +3796,7 @@ static void dnd_commit(struct desktop *d, unsigned effect)
             if (!r) r=desk_shell_open_record(d,record,0);
             free(record);
         }
-        if (r<0) desk_shell_notify_error(d,"Cannot open dropped items",r); else performed=FM_EFFECT_COPY;
+        if (r<0) desk_shell_notify_error(d,_("Cannot open dropped items"),r); else performed=FM_EFFECT_COPY;
         break;
     }
     case SH_DROP_APP:
@@ -3790,16 +3813,16 @@ static void dnd_commit(struct desktop *d, unsigned effect)
         if (!g->count) break;
         int r = g->kind == SH_DROP_TRASH ? desk_folder_delete_items(d, g->items, g->count, 0) :
                 desk_folder_transfer_items(d, g->items, g->count, &g->destination_item, effect, 0, g->kind == SH_DROP_DESKTOP, x, y);
-        if (r == -EBUSY) desk_shell_message(d, "Desktop", "Another file operation is in progress.\nTry again when it has finished.", 1);
-        else if (r) desk_shell_notify_error(d, "Desktop", r);
+        if (r == -EBUSY) desk_shell_message(d, _("Desktop"), _("Another file operation is in progress.\nTry again when it has finished."), 1);
+        else if (r) desk_shell_notify_error(d, _("Desktop"), r);
         else performed = effect;
         break;
     }
     default: break;
     }
     else if (g->kind == SH_DROP_TASK && !g->menu)
-        desk_shell_message(d, "Taskbar", "You cannot drop an item onto a button on the taskbar.\n\nHowever, if you drag the item over a button "
-                           "without releasing the mouse button, the window will come forward after a moment, allowing you to drop the item inside the window.", 0);
+        desk_shell_message(d, _("Taskbar"), _("You cannot drop an item onto a button on the taskbar.\n\nHowever, if you drag the item over a button "
+                           "without releasing the mouse button, the window will come forward after a moment, allowing you to drop the item inside the window."), 0);
     if (g->kind == SH_DROP_FILES && !performed) dnd_over(d, 1);
     dnd_finish(d, performed);
 }
@@ -3913,7 +3936,7 @@ static void draw_drag_image(struct desktop *d, struct desk_box clip)
         du_text_fit(&c, x + 40, y + 9, 170, label, SH_HOT_INK);
     }
     if (g->count > 4) {
-        char more[48]; snprintf(more, sizeof(more), "and %u more", g->count - 4);
+        char more[48]; snprintf(more, sizeof(more), _("and %u more"), g->count - 4);
         int w = du_text_width(more);
         desk_paint_round_blend(&p, image.x + 36, image.y + (int)rows * 36, w + 8, 16, 3, SH_HOT, 110, SH_HOT, 140);
         du_text(&c, image.x + 40, image.y + (int)rows * 36 + 1, more, SH_HOT_INK);
@@ -4278,7 +4301,7 @@ void desk_shell_reconcile(struct desktop *d)
             now.icon=client_icon(d,i);
             now.flags=((d->focus==i && !c->minimized) != !!c->flash ? 1u : 0u)|(d->sh.hover_target==16+i ? 2u : 0u)|(c->minimized ? 4u : 0u)|
                 (d->sh.taskbar_key && d->sh.task_pick==i ? 8u : 0u);
-            snprintf(now.title,sizeof(now.title),"%s",c->closing ? "Closing..." : c->unresponsive ? "Not responding" : c->title);
+            snprintf(now.title,sizeof(now.title),"%s",c->closing ? _("Closing...") : c->unresponsive ? _("Not responding") : c->title);
         }
         if (memcmp(&was->box,&now.box,sizeof(now.box)) || was->icon!=now.icon || was->flags!=now.flags || strcmp(was->title,now.title)) {
             damage(d,was->box); damage(d,now.box);
@@ -4360,16 +4383,34 @@ const uint32_t *desk_shell_window_icon(struct desktop *d, int index, int size)
 }
 
 /* ---- built-in windows -------------------------------------------------- */
-static const char *const about_tabs[] = {"General", "System", "Credits"};
+/* fx-l10n: the Shut Down choices (SD_* order); their keys follow the label shown. */
+static const char *const shutdown_names[] = {NC_("dialog:shutdown","Stand &by"), NC_("dialog:shutdown","&Shut down"), NC_("dialog:shutdown","&Restart"),
+                                             NC_("dialog:shutdown","Restart in &CiukiDOS mode"), NC_("dialog:shutdown","&Hibernate")};
+/* fx-l10n: the letter of a scan code (the letter rows of the PC/AT set 1
+ * layout) and whether it is the accelerator ('&') of a translated label, so
+ * a dialog's letter keys follow the label it shows in either language. */
+static unsigned scan_letter(unsigned code)
+{
+    static const char rows[] = "qwertyuiop\0\0\0\0asdfghjkl\0\0\0\0\0zxcvbnm";
+    return code>=0x10 && code<0x10+sizeof(rows)-1 ? (unsigned char)rows[code-0x10] : 0;
+}
+static int label_key(const char *label, unsigned code)
+{
+    unsigned letter=scan_letter(code), mark=0; char plain[64];
+    if (!letter || !label) return 0;
+    ciuki_intl_accel(label,plain,sizeof(plain),&mark);
+    return mark && mark<=strlen(plain) && (unsigned)tolower((unsigned char)plain[mark-1])==letter;
+}
+static const char *const about_tabs[] = {N_("General"), N_("System"), N_("Credits")};
 /* G3: the Windows 98 texts, with CiukiOS for Windows. */
 static const char *end_task_text(const struct desktop *d)
 {
     return d->end_task.kind==DESK_HANG_DOS ?
-        "CiukiOS cannot shut down this program automatically. It is recommended that you quit this program with its quit or exit command.\n\n"
-        "If you close it now, you will lose any unsaved information in this program. Do you want to close it now?" :
-        "This program is not responding. It may be busy, waiting for a response from you, or it may have stopped running.\n\n"
+        _("CiukiOS cannot shut down this program automatically. It is recommended that you quit this program with its quit or exit command.\n\n"
+        "If you close it now, you will lose any unsaved information in this program. Do you want to close it now?") :
+        _("This program is not responding. It may be busy, waiting for a response from you, or it may have stopped running.\n\n"
         "Click Cancel to return to CiukiOS and check the status of the program.\n\n"
-        "Click End Task to close the program immediately. You will lose any unsaved information in this program.";
+        "Click End Task to close the program immediately. You will lose any unsaved information in this program.");
 }
 /* fx-dosmode: the Shut Down choices shown (Windows 98 lists Stand by only
  * where it works and Restart in MS-DOS mode unless a policy removes it). */
@@ -4461,8 +4502,8 @@ static int internal_open(struct desktop *d, int kind, int notice)
     if (!++d->next_window_id) ++d->next_window_id;
     c->window_id = d->next_window_id;
     c->info.width = w; c->info.height = h;
-    snprintf(c->title, sizeof(c->title), "%s", kind==DESK_INTERNAL_SHORTCUT_WIZARD ? "Create Shortcut" : kind == DESK_INTERNAL_ABOUT ? "About CiukiOS" : kind == DESK_INTERNAL_RUN ? "Run" :
-             kind == DESK_INTERNAL_SHUTDOWN ? "Shut Down CiukiOS" : kind == DESK_INTERNAL_POWER ? "Shutting down..." : kind == DESK_INTERNAL_AUTOPLAY ? "AutoPlay" : kind==DESK_INTERNAL_PROGRAMS ? "Programs" :
+    snprintf(c->title, sizeof(c->title), "%s", kind==DESK_INTERNAL_SHORTCUT_WIZARD ? _("Create Shortcut") : kind == DESK_INTERNAL_ABOUT ? _("About CiukiOS") : kind == DESK_INTERNAL_RUN ? C_("dialog title","Run") :
+             kind == DESK_INTERNAL_SHUTDOWN ? _("Shut Down CiukiOS") : kind == DESK_INTERNAL_POWER ? _("Shutting down...") : kind == DESK_INTERNAL_AUTOPLAY ? _("AutoPlay") : kind==DESK_INTERNAL_PROGRAMS ? _("Programs") :
              kind==DESK_INTERNAL_END_TASK ? d->end_task.name : d->sh.message_title);
     c->frame = desk_frame(w, h, 0, DESK_BAR);
     if (kind == DESK_INTERNAL_ABOUT) { d->about = i; d->sh.about_tab = 0; d->sh.about_scroll = 0; d->sh.want_reload |= 2; }
@@ -4558,7 +4599,7 @@ void desk_shell_confirm(struct desktop *d, const char *title, const char *text, 
 }
 void desk_shell_bin_state(struct desktop *d, int full)
 {
-    if (d->sh.icon_count > 2 && !strcmp(d->sh.icons[2].label, "Recycle Bin")) {
+    if (d->sh.icon_count > 2 && !strcmp(d->sh.icons[2].label, _("Recycle Bin"))) {
         d->sh.icons[2].icon = d->sh.cfg.recycle_icon ? "edit-delete" : full ? "user-trash-full" : "user-trash";
         icon_repaint(d, 2);
     }
@@ -4655,8 +4696,8 @@ void desk_shell_lowres_present(struct desktop *d)
     if (!kind) return;
     char text[320]; const char *title;
     if (kind==LR_MEMORY) {
-        title="Out of memory"; s->notice_drive=-1;
-        snprintf(text,sizeof(text),"There is not enough memory available. Save your work and close programs you are not using.");
+        title=_("Out of memory"); s->notice_drive=-1;
+        snprintf(text,sizeof(text),_("There is not enough memory available. Save your work and close programs you are not using."));
         size_t n=strlen(text);
         for (unsigned i=0;i<s->largest_count && n<sizeof(text);i++) {
             int used=snprintf(text+n,sizeof(text)-n,"\n%.31s: %llu KiB resident",s->largest[i].name,
@@ -4666,9 +4707,9 @@ void desk_shell_lowres_present(struct desktop *d)
         }
         desk_shell_notice_class(d,title,text,DU_DLG_ICON_WARNING);
     } else {
-        title=kind==LR_FULL_DISK ? "Out of disk space" : "Low disk space";
-        snprintf(text,sizeof(text),"Drive %c: %s\nTo free space by deleting old or unnecessary files, click Disk Cleanup.",
-                 'A'+drive,kind==LR_FULL_DISK ? "has no free disk space." : "is running low on disk space.");
+        title=kind==LR_FULL_DISK ? _("Out of disk space") : _("Low disk space");
+        snprintf(text,sizeof(text),kind==LR_FULL_DISK ? _("Drive %c: has no free disk space.\nTo free space by deleting old or unnecessary files, click Disk Cleanup.") :
+                 _("Drive %c: is running low on disk space.\nTo free space by deleting old or unnecessary files, click Disk Cleanup."),'A'+drive);
         s->notice_drive=(int)drive;
         desk_shell_confirm(d,title,text,DU_DLG_ICON_WARNING,SH_CONFIRM_CLEANUP);
     }
@@ -4698,6 +4739,18 @@ static struct desk_box button_box(struct desk_box content, int index, int count)
     /* Right-aligned 75x23 buttons along the bottom edge. */
     int32_t x = content.x + content.w - 10 - (count - index) * 81 + 6;
     return (struct desk_box){x, content.y + content.h - 33, 75, 23};
+}
+/* fx-l10n: End Task / Yes and Cancel / No widen together when a
+ * translation does not fit 75 px ("Termina operazione"); English keeps 75. */
+static struct desk_box end_task_box(const struct desktop *d, struct desk_box content, int index)
+{
+    const char *a=d->end_task.kind==DESK_HANG_DOS ? _("&Yes") : _("&End Task"), *b=d->end_task.kind==DESK_HANG_DOS ? _("&No") : _("Cancel");
+    int32_t w=75, t=du_label_width(a)+16, u=du_label_width(b)+16;
+    if (t>w && strcmp(a,"&End Task") && strcmp(a,"&Yes")) w=t;
+    if (u>w && strcmp(b,"Cancel") && strcmp(b,"&No")) w=u;
+    if (w==75) return button_box(content,index,2);
+    int32_t x=content.x+content.w-10-(2-index)*(w+6)+6;
+    return (struct desk_box){x,content.y+content.h-33,w,23};
 }
 #include "run_ui.inc"
 static struct desk_box message_button_box(const struct desktop *d, struct desk_box content, int index)
@@ -4764,8 +4817,8 @@ static void tab_strip(struct du_canvas *c, struct desk_box content, int active)
             du_vline(c, r.x + r.w - 1, r.y + 2, r.h - 2, DU_DARK); du_vline(c, r.x + r.w - 2, r.y + 1, r.h - 1, DU_SHADOW);
             if (sel) du_hline(c, r.x + 1, base, r.w - 3, DU_FACE);
         }
-        int font = sel ? t->font_bold : t->font_ui, tw = du_text_width_font(font, about_tabs[k]);
-        du_text_font(c, font, r.x + (r.w - tw) / 2, r.y + (DU_TAB_H - 2 - DU_GLYPH_H) / 2 + (sel ? 1 : 0), about_tabs[k], SH_INK);
+        int font = sel ? t->font_bold : t->font_ui, tw = du_text_width_font(font, _(about_tabs[k]));
+        du_text_font(c, font, r.x + (r.w - tw) / 2, r.y + (DU_TAB_H - 2 - DU_GLYPH_H) / 2 + (sel ? 1 : 0), _(about_tabs[k]), SH_INK);
     }
 }
 /* ---- About: scrollable credits (f2-97) --------------------------------- */
@@ -4810,7 +4863,7 @@ static void about_scroll_to(struct desktop *d, int index, int row)
 static void about_open_licences(struct desktop *d)
 {
     if (desk_task_launch(d, "files", "/system/licenses") < 0)
-        desk_shell_message(d, "Licences", "Files could not be started.\n\nThe notices are in /system/licenses.", 1);
+        desk_shell_message(d, _("Licences"), _("Files could not be started.\n\nThe notices are in /system/licenses."), 1);
 }
 static void credits_page(struct desktop *d, struct du_canvas *c, struct desk_box content, struct desk_box page)
 {
@@ -4826,10 +4879,10 @@ static void credits_page(struct desktop *d, struct du_canvas *c, struct desk_box
     }
     int32_t tx = x + 70, right = page.x + page.w - tx - 8;
     du_text_font(c, t->font_large, tx, y - 1, "CiukiOS", t->select);
-    du_text_fit(c, tx, y + 26, right, "Classic computing, one woof at a time.", SH_INK);
+    du_text_fit(c, tx, y + 26, right, "Classic computing, one woof at a time.", SH_INK); /* l10n-ignore */
     char human_version[96];
     ciuki_version_name(human_version, sizeof(human_version), d->version);
-    snprintf(line, sizeof(line), "Dedicated to Ciuki.  Version %s", human_version);
+    snprintf(line, sizeof(line), _("Dedicated to Ciuki.  Version %s"), human_version);
     du_text_fit(c, tx, y + 26 + step, right, line, t->dark);
     struct desk_box view, licences; int rows;
     credits_geometry(page, &view, &licences, &rows);
@@ -4838,7 +4891,7 @@ static void credits_page(struct desktop *d, struct du_canvas *c, struct desk_box
     int32_t name_x = view.x + 6, version_x = view.x + view.w - 270, licence_x = view.x + view.w - 162;
     int skip = d->sh.about_scroll, row = 0, shown = 0;
     for (unsigned g = 0; g < CREDIT_GROUP_COUNT && shown < rows; g++) {
-        if (row++ >= skip) { bold(c, name_x, view.y + shown * step + 1, credit_groups[g], t->select); shown++; }
+        if (row++ >= skip) { bold(c, name_x, view.y + shown * step + 1, _(credit_groups[g]), t->select); shown++; }
         for (unsigned k = 0; k < CREDIT_COUNT && shown < rows; k++) {
             if (credits_list[k].group != g) continue;
             if (row++ < skip) continue;
@@ -4858,9 +4911,9 @@ static void credits_page(struct desktop *d, struct du_canvas *c, struct desk_box
         du_fill(c, (struct du_rect){bx, view.y + ty, 7, th}, DU_FACE);
         du_edge(c, (struct du_rect){bx, view.y + ty, 7, th}, DU_BUTTON_EDGE);
     }
-    push_button(c, licences, "&Licences", 0);
+    push_button(c, licences, _("&Licences"), 0);
     du_text_fit(c, licences.x + licences.w + 10, licences.y + (licences.h - DU_GLYPH_H) / 2, page.x + page.w - licences.x - licences.w - 20,
-                "Opens /system/licenses in Files. Scroll with keys or wheel.", DU_GRAY);
+                _("Opens /system/licenses in Files. Scroll with keys or wheel."), DU_GRAY);
 }
 static void about_page(struct desktop *d, struct du_canvas *c, struct desk_box content)
 {
@@ -4891,30 +4944,30 @@ static void about_page(struct desktop *d, struct du_canvas *c, struct desk_box c
         }
         int32_t tx = x + 132, right = page.x + page.w - tx - 8;
         du_text_font(c, t->font_large, tx, y + 2, "CiukiOS", t->select);
-        du_text(c, tx, y + 30, "Classic computing, one woof at a time.", SH_INK);
-        du_text_font(c, t->font_bold, tx, y + 30 + step, "Dedicated to Ciuki", t->dark);
+        du_text(c, tx, y + 30, "Classic computing, one woof at a time.", SH_INK); /* l10n-ignore */
+        du_text_font(c, t->font_bold, tx, y + 30 + step, _("Dedicated to Ciuki"), t->dark);
         char human_version[96];
         ciuki_version_name(human_version, sizeof(human_version), d->version);
-        snprintf(line, sizeof(line), "CiukiOS %s", human_version);
+        snprintf(line, sizeof(line), "CiukiOS %s", human_version); /* l10n-ignore */
         du_text_fit(c, tx, y + 36 + 2 * step, right, line, SH_INK);
         size_t commit_length = strspn(d->build_identity, "0123456789abcdef");
         snprintf(line, sizeof(line), "%s+build.%s.g%.*s", d->version, d->build_identity,
                  (int)(commit_length ? commit_length : 7), commit_length ? d->build_identity : "unknown");
         du_text_fit(c, tx, y + 36 + 3 * step, right, line, SH_INK);
-        du_text(c, tx, y + 36 + 4 * step, !d->realtime_source ? "Clock: build seed (UTC)" : (d->time_flags & CIUKI_TIME_RTC_LOCAL) ? "Clock: RTC (local time)" : "Clock: RTC (UTC)", SH_INK);
-        snprintf(line, sizeof(line), "Display: %u x %u, 32-bit colour", (unsigned)d->width, (unsigned)d->height);
+        du_text(c, tx, y + 36 + 4 * step, !d->realtime_source ? _("Clock: build seed (UTC)") : (d->time_flags & CIUKI_TIME_RTC_LOCAL) ? _("Clock: RTC (local time)") : _("Clock: RTC (UTC)"), SH_INK);
+        snprintf(line, sizeof(line), _("Display: %u x %u, 32-bit colour"), (unsigned)d->width, (unsigned)d->height);
         du_text(c, tx, y + 36 + 5 * step, line, SH_INK);
         du_hline(c, page.x + 10, page.y + page.h - 30, page.w - 20, DU_SHADOW);
         du_hline(c, page.x + 10, page.y + page.h - 29, page.w - 20, DU_HILITE);
-        du_text(c, x, page.y + page.h - 21, "The Ciuki portrait is a separate project asset.", DU_GRAY);
+        du_text(c, x, page.y + page.h - 21, _("The Ciuki portrait is a separate project asset."), DU_GRAY);
     } else if (d->sh.about_tab == 1) {
         du_icon_blit(c, x, y, desk_shell_icon("ciuki-computer", 32), 32, DU_ICON_NORMAL);
         int32_t tx = x + 46;
-        bold(c, tx, y + 3, "System", SH_INK);
-        snprintf(line, sizeof(line), "CiukiOS %s on %s", d->version[0] ? d->version : "", d->sh.cpu_name[0] ? d->sh.cpu_name : "i686");
+        bold(c, tx, y + 3, _("System"), SH_INK);
+        snprintf(line, sizeof(line), _("CiukiOS %s on %s"), d->version[0] ? d->version : "", d->sh.cpu_name[0] ? d->sh.cpu_name : "i686");
         du_text_fit(c, tx, y + 3 + step, page.x + page.w - tx - 8, line, SH_INK);
         y += 46;
-        static const char *const names[] = {"Physical memory:", "Available:", "Processes:", "Up time:", "Processor:", "Desktop windows:"};
+        static const char *const names[] = {N_("Physical memory:"), N_("Available:"), N_("Processes:"), N_("Up time:"), N_("Processor:"), N_("Desktop windows:")};
         char values[6][48];
         int rows = 0;
         if (d->sh.system_valid) {
@@ -4923,16 +4976,16 @@ static void about_page(struct desktop *d, struct du_canvas *c, struct desk_box c
             snprintf(values[2], sizeof(values[2]), "%u", d->sh.processes);
             snprintf(values[3], sizeof(values[3]), "%u:%02u:%02u", d->sh.uptime_s / 3600, d->sh.uptime_s / 60 % 60, d->sh.uptime_s % 60);
             rows = 4;
-        } else { du_text(c, x, y, "The kernel's process list (call 70) is unavailable.", SH_INK); y += step; }
+        } else { du_text(c, x, y, _("The kernel's process list (call 70) is unavailable."), SH_INK); y += step; }
         for (int k = 0; k < rows; k++) {
-            du_text(c, x, y, names[k], t->dark);
+            du_text(c, x, y, _(names[k]), t->dark);
             du_text(c, x + 130, y, values[k], SH_INK);
             y += step;
         }
-        du_text(c, x, y, names[4], t->dark);
-        du_text(c, x + 130, y, "not reported (no CPUID interface yet)", SH_INK); y += step;
+        du_text(c, x, y, _(names[4]), t->dark);
+        du_text(c, x + 130, y, _("not reported (no CPUID interface yet)"), SH_INK); y += step;
         snprintf(line, sizeof(line), "%d", desk_task_count(d));
-        du_text(c, x, y, names[5], t->dark);
+        du_text(c, x, y, _(names[5]), t->dark);
         du_text(c, x + 130, y, line, SH_INK);
     } else {
         credits_page(d, c, content, page);
@@ -4965,15 +5018,15 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         char size[96];
         du_icon_blit(&c,content.x+14,content.y+16,desk_shell_icon("input-gaming",32),32,DU_ICON_NORMAL);
         bold(&c,content.x+60,content.y+16,desk_games[d->sh.save_game-1].title,SH_INK);
-        snprintf(size,sizeof(size),"Game data: %u bytes of %u MiB",d->sh.save_bytes,d->sh.save_quota/(1024u*1024u));
+        snprintf(size,sizeof(size),_("Game data: %u bytes of %u MiB"),d->sh.save_bytes,d->sh.save_quota/(1024u*1024u));
         du_text(&c,content.x+14,content.y+62,size,SH_INK);
         du_text_wrap(&c,(struct du_rect){content.x+14,content.y+90,content.w-28,85},
-            d->sh.save_confirm ? "Reset this game's saved games, high scores and setup choices? This cannot be undone." : d->sh.save_status,SH_INK);
+            d->sh.save_confirm ? _("Reset this game's saved games, high scores and setup choices? This cannot be undone.") : d->sh.save_status,SH_INK);
         for (unsigned b=0;b<3;b++) {
             if (d->sh.save_confirm && b==2) continue;
             struct desk_box box={content.x+12+(int)b*154,content.y+content.h-36,146,26};
-            push_button(&c,box,d->sh.save_confirm ? (b==0 ? "Reset game data" : "Cancel") :
-                b==0 ? "Reset game data" : b==1 ? "Export saves" : "Close",d->sh.save_focus==b);
+            push_button(&c,box,d->sh.save_confirm ? (b==0 ? _("Reset game data") : _("Cancel")) :
+                b==0 ? _("Reset game data") : b==1 ? _("Export saves") : _("Close"),d->sh.save_focus==b);
         }
         break;
     }
@@ -4985,15 +5038,15 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         struct desk_autoplay *a=&d->sh.autoplay;
         char title[96];
         snprintf(title,sizeof(title),"%.32s (%c:)",a->content.inf.label[0] ? a->content.inf.label :
-                 a->active.label[0] ? a->active.label : "Removable media",'A'+a->active.drive);
-        if (a->content.cd_audio) snprintf(title,sizeof(title),"Audio CD");
+                 a->active.label[0] ? a->active.label : _("Removable media"),'A'+a->active.drive);
+        if (a->content.cd_audio) snprintf(title,sizeof(title),"%s",_("Audio CD"));
         /* fx-exeicons: the medium's AUTORUN.INF icon= (Microsoft, "Autorun.inf Entries"). */
         char root[8]="/";
         if (a->active.drive!=2) snprintf(root,sizeof(root),"/mnt/%c",'a'+(char)(a->active.drive%26));
         const uint32_t *medium=a->content.inf.icon[0] ? du_file_icon_flags(root,(int64_t)a->active.generation+1,32,0) : NULL;
         du_icon_blit(&c,content.x+12,content.y+12,medium ? medium : desk_shell_icon(a->active.flags & CIUKI_MEDIA_OPTICAL ? "media-optical" : "drive-removable-media",32),32,DU_ICON_NORMAL);
         bold(&c,content.x+56,content.y+12,title,SH_INK);
-        du_text(&c,content.x+56,content.y+32,"What do you want CiukiOS to do?",SH_INK);
+        du_text(&c,content.x+56,content.y+32,_("What do you want CiukiOS to do?"),SH_INK);
         for (int k=0;k<AP_CHOICES;k++) {
             if (a->content.cd_audio ? (k!=AP_MUSIC && k!=AP_NOTHING) :
                 ((k==AP_MUSIC && !a->content.music[0]) || (k==AP_PICTURES && !a->content.picture[0]) || (k==AP_RUN && !a->content.inf.open[0]))) continue;
@@ -5004,14 +5057,14 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         }
         du_well(&c,(struct du_rect){content.x+12,content.y+184,13,13},SH_WINDOW);
         if (a->always) check_mark(&c,content.x+15,content.y+187,SH_INK);
-        du_text(&c,content.x+34,content.y+184,"Always do this for this device",a->active.id[0] ? SH_INK : DU_GRAY);
-        push_button(&c,button_box(content,0,2),"OK",1);
-        push_button(&c,button_box(content,1,2),"Cancel",0);
+        du_text(&c,content.x+34,content.y+184,_("Always do this for this device"),a->active.id[0] ? SH_INK : DU_GRAY);
+        push_button(&c,button_box(content,0,2),_("OK"),1);
+        push_button(&c,button_box(content,1,2),_("Cancel"),0);
         break;
     }
     case DESK_INTERNAL_PROGRAMS: {
-        du_text(&c,content.x+12,content.y+12,"Double-click a program, or select it and press Enter.",SH_INK);
-        if (programs_entry(d,0)<0) du_text(&c,content.x+12,content.y+48,"No Windows program shortcuts are installed.",SH_INK);
+        du_text(&c,content.x+12,content.y+12,_("Double-click a program, or select it and press Enter."),SH_INK);
+        if (programs_entry(d,0)<0) du_text(&c,content.x+12,content.y+48,_("No Windows program shortcuts are installed."),SH_INK);
         for (int row=d->sh.programs_scroll, y=content.y+40;y+22<content.y+content.h-8;row++,y+=22) {
             int k=programs_entry(d,row); if (k<0) break;
             int selected=row==d->sh.programs_selected;
@@ -5023,14 +5076,14 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
     }
     case DESK_INTERNAL_ABOUT:
         about_page(d, &c, content);
-        push_button(&c, button_box(content, 0, 1), "OK", 1);
+        push_button(&c, button_box(content, 0, 1), _("OK"), 1);
         break;
     case DESK_INTERNAL_RUN: {
         struct desk_run_ui *r=d->sh.run;
         if (r && r->browser) { run_browser_paint(d,content,clip); break; }
         du_icon_blit(&c, content.x + 12, content.y + 12, desk_shell_icon("go-jump", 32), 32, DU_ICON_NORMAL);
-        multiline(&c, content.x + 56, content.y + 14, d->sh.prompt_mode==1 ? "Type an address, folder or file to open." : d->sh.prompt_mode==2 ? "Type the existing folder to use as a new toolbar." : d->sh.prompt_mode==3 ? "Type a new name for this Start menu item." : "Type the name of a program, folder, document,\nor Internet resource, and CiukiOS will open it for you.", SH_INK);
-        du_label(&c, content.x + 12, content.y + 52 + (22 - DU_GLYPH_H) / 2, "&Open:", SH_INK, 1);
+        multiline(&c, content.x + 56, content.y + 14, d->sh.prompt_mode==1 ? _("Type an address, folder or file to open.") : d->sh.prompt_mode==2 ? _("Type the existing folder to use as a new toolbar.") : d->sh.prompt_mode==3 ? _("Type a new name for this Start menu item.") : _("Type the name of a program, folder, document,\nor Internet resource, and CiukiOS will open it for you."), SH_INK);
+        du_label(&c, content.x + 12, content.y + 52 + (22 - DU_GLYPH_H) / 2, C_("dialog:run","&Open:"), SH_INK, 1);
         struct du_rect field = {content.x + 56, content.y + 52, content.w - 88, 22};
         du_well(&c, field, SH_WINDOW);
         if (d->focus == index && desk_theme->focus_style == DESK_FOCUS_RING) du_focus_ring(&c, field);
@@ -5056,9 +5109,9 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
                 du_text_fit(&c,list.x+5,list.y+4+row*18,list.w-10,r->history.commands[(unsigned)(r->history.order[k]-'a')],selected?SH_HOT_INK:SH_INK);
             }
         }
-        static const char *const labels[]={"OK","Cancel","&Browse..."};
+        static const char *const labels[]={"OK",N_("Cancel"),N_("&Browse...")};
         for (int k=0;k<3;k++) {
-            struct desk_box b=button_box(content,k,3); push_button(&c,b,labels[k],k==0);
+            struct desk_box b=button_box(content,k,3); push_button(&c,b,_(labels[k]),k==0);
             if (r && r->focus==k+1) du_focus_ring(&c,(struct du_rect){b.x+4,b.y+4,b.w-8,b.h-8});
         }
         break;
@@ -5068,8 +5121,7 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
          * fx-dosmode: Restart in MS-DOS mode starts the exclusive CiukiDOS session (no real-mode restart). */
         du_icon_blit(&c, content.x + 14, content.y + 16, desk_shell_icon("system-shutdown", 32), 32, DU_ICON_NORMAL);
         du_icon_blit(&c, content.x + 30, content.y + 32, desk_shell_icon("ciuki", 20), 20, DU_ICON_NORMAL);
-        bold(&c, content.x + 64, content.y + 18, "What do you want CiukiOS to do?", SH_INK);
-        static const char *const names[] = {"Stand &by", "&Shut down", "&Restart", "Restart in &CiukiDOS mode", "&Hibernate"};
+        bold(&c, content.x + 64, content.y + 18, _("What do you want CiukiOS to do?"), SH_INK);
         int row = 0;
         for (int k = 0; k < SD_CHOICES; k++) {
             if (!shutdown_shown(d, k)) continue;
@@ -5083,41 +5135,41 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
                     int dx = 2 * xx - 12, dy = 2 * yy - 12;
                     if (dx * dx + dy * dy <= 20) du_fill(&c, (struct du_rect){rx + xx, ry + yy, 1, 1}, SH_INK);
                 }
-            du_label(&c, rx + 22, ry, names[k], SH_INK, 1);
-            if (d->sh.shutdown_sel == k) du_focus_ring(&c, (struct du_rect){rx + 18, ry - 3, du_label_width(names[k]) + 8, 19});
+            du_label(&c, rx + 22, ry, C_("dialog:shutdown", shutdown_names[k]), SH_INK, 1);
+            if (d->sh.shutdown_sel == k) du_focus_ring(&c, (struct du_rect){rx + 18, ry - 3, du_label_width(C_("dialog:shutdown", shutdown_names[k])) + 8, 19});
             row++;
         }
-        static const char *const labels[] = {"OK", "Cancel", "&Help"};
-        for (int k = 0; k < 3; k++) push_button(&c, button_box(content, k, 3), labels[k], k == 0);
+        static const char *const labels[] = {"OK", N_("Cancel"), N_("&Help")};
+        for (int k = 0; k < 3; k++) push_button(&c, button_box(content, k, 3), _(labels[k]), k == 0);
         break;
     }
     case DESK_INTERNAL_END_TASK:
         du_icon_blit(&c, content.x + 14, content.y + 14, desk_shell_icon(du_message_icon_name(DU_DLG_ICON_WARNING), 32), 32, DU_ICON_NORMAL);
         du_text_wrap(&c,(struct du_rect){content.x+60,content.y+16,content.w-76,content.h-67},end_task_text(d),SH_INK);
-        push_button(&c, button_box(content, 0, 2), d->end_task.kind==DESK_HANG_DOS ? "&Yes" : "&End Task", 0);
-        push_button(&c, button_box(content, 1, 2), d->end_task.kind==DESK_HANG_DOS ? "&No" : "Cancel", 1);
+        push_button(&c, end_task_box(d, content, 0), d->end_task.kind==DESK_HANG_DOS ? _("&Yes") : _("&End Task"), 0);
+        push_button(&c, end_task_box(d, content, 1), d->end_task.kind==DESK_HANG_DOS ? _("&No") : _("Cancel"), 1);
         break;
     case DESK_INTERNAL_POWER:
         multiline(&c, content.x + 14, content.y + 18, d->power.text, SH_INK);
         /* Review 2, finding 3: no Cancel while call 73 runs (it cannot be taken back). */
         if (desk_power_cancelable(d))
-            push_button(&c, button_box(content, 0, d->power.state==DESK_POWER_BUSY ? 2 : 1), "Cancel", 1);
-        if (d->power.state==DESK_POWER_BUSY) push_button(&c, button_box(content, 1, 2), "&Force", 0);
+            push_button(&c, button_box(content, 0, d->power.state==DESK_POWER_BUSY ? 2 : 1), _("Cancel"), 1);
+        if (d->power.state==DESK_POWER_BUSY) push_button(&c, button_box(content, 1, 2), _("&Force"), 0);
         break;
     default:
         du_icon_blit(&c, content.x + 14, content.y + 14, desk_shell_icon(du_message_icon_name(d->sh.message_kind), 32), 32, DU_ICON_NORMAL);
         du_text_wrap(&c,(struct du_rect){content.x+60,content.y+16,content.w-76,content.h-67},d->v3_dialog_kind==1&&d->v3_details_open?d->v3_details:d->sh.message_text,SH_INK);
         if (d->sh.confirm) {   /* G2: Yes is the default button */
             if (d->sh.confirm==SH_CONFIRM_CLEANUP) {
-                push_button(&c,message_button_box(d,content,0),"Disk &Cleanup",1);
-                push_button(&c,message_button_box(d,content,1),"Cancel",0);
-            } else { push_button(&c, button_box(content,0,2), "&Yes", 1); push_button(&c, button_box(content,1,2), "&No", 0); }
+                push_button(&c,message_button_box(d,content,0),C_("dialog:low disk","Disk &Cleanup"),1);
+                push_button(&c,message_button_box(d,content,1),_("Cancel"),0);
+            } else { push_button(&c, button_box(content,0,2), _("&Yes"), 1); push_button(&c, button_box(content,1,2), _("&No"), 0); }
             break;
         }
         push_button(&c, message_button_box(d,content,0),
-                    d->v3_dialog_kind==1 ? "Close" : d->v3_dialog_kind==2 ? "Restart CiukiOS" : "OK",1);
-        if (d->v3_dialog_kind==1) push_button(&c,message_button_box(d,content,1),"Details",0);
-        if (d->v3_dialog_kind==2) push_button(&c,message_button_box(d,content,1),"Cancel",0);
+                    d->v3_dialog_kind==1 ? _("Close") : d->v3_dialog_kind==2 ? _("Restart CiukiOS") : _("OK"),1);
+        if (d->v3_dialog_kind==1) push_button(&c,message_button_box(d,content,1),_("Details"),0);
+        if (d->v3_dialog_kind==2) push_button(&c,message_button_box(d,content,1),_("Cancel"),0);
         break;
     }
 }
@@ -5153,7 +5205,7 @@ int desk_power_input(struct desktop *d, const struct ciuki_input_event *e)
     int cancelable=desk_power_cancelable(d);
     if (e->type==CIUKI_INPUT_KEY && e->value==1) {
         if ((e->code==DU_KEY_ESC || e->code==DU_KEY_ENTER) && cancelable) desk_power_cancel(d);
-        else if (e->code==0x21 && d->power.state==DESK_POWER_BUSY) desk_power_force(d);
+        else if (label_key(_("&Force"),(unsigned)e->code) && d->power.state==DESK_POWER_BUSY) desk_power_force(d);
     } else if (e->type==CIUKI_INPUT_BUTTON && e->code==CIUKI_BUTTON_LEFT && e->value==1 && i>=0) {
         struct desk_box content=desk_content(&d->clients[i]);
         int count=d->power.state==DESK_POWER_BUSY ? 2 : 1;
@@ -5240,8 +5292,8 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
         damage(d,desk_outer(cl)); return 1;
     }
     case DESK_INTERNAL_END_TASK:
-        if (desk_contains(button_box(content,0,2),x,y)) desk_end_task_choice(d,1);
-        else if (desk_contains(button_box(content,1,2),x,y)) desk_end_task_choice(d,0);
+        if (desk_contains(end_task_box(d,content,0),x,y)) desk_end_task_choice(d,1);
+        else if (desk_contains(end_task_box(d,content,1),x,y)) desk_end_task_choice(d,0);
         return 1;
     case DESK_INTERNAL_SHUTDOWN: {
         int row = 0;
@@ -6101,7 +6153,7 @@ static int internal_key(struct desktop *d, int index, int code, int value)
         d->shell_caret_hidden=0; d->shell_caret_next=0;
         if (code==DU_KEY_ESC) { if (r->dropdown) { r->dropdown=0; run_resize(d); } else desk_request_close(d,index); }
         else if (code==DU_KEY_TAB) r->focus=(r->focus+((d->sh.modifiers&DU_SHIFT)?3:1))%4;
-        else if ((d->sh.modifiers&DU_ALT) && code==0x30) run_browse(d); /* Alt+B */
+        else if ((d->sh.modifiers&DU_ALT) && label_key(_("&Browse..."),code)) run_browse(d); /* Alt+B */
         else if (code==DU_KEY_F4) { r->dropdown=!r->dropdown; run_resize(d); }
         else if (code==DU_KEY_ENTER || (code==DU_KEY_SPACE && r->focus)) {
             if (r->dropdown) { r->dropdown=0; run_resize(d); }
@@ -6149,7 +6201,7 @@ static int internal_key(struct desktop *d, int index, int code, int value)
             about_scroll_to(d, index, code == DU_KEY_UP ? at - 1 : code == DU_KEY_DOWN ? at + 1 : code == DU_KEY_PGUP ? at - rows + 1 :
                                        code == DU_KEY_PGDN ? at + rows - 1 : code == DU_KEY_HOME ? 0 : max);
         }
-        else if (d->sh.about_tab == 2 && code == 0x26) about_open_licences(d);   /* L */
+        else if (d->sh.about_tab == 2 && label_key(_("&Licences"),code)) about_open_licences(d);   /* L */
         else if (code == DU_KEY_TAB || code == DU_KEY_RIGHT || code == DU_KEY_LEFT) {
             d->sh.about_tab = (d->sh.about_tab + (code == DU_KEY_LEFT || (d->sh.modifiers & DU_SHIFT) ? 2 : 1)) % 3;
             d->sh.about_scroll = 0;
@@ -6159,8 +6211,8 @@ static int internal_key(struct desktop *d, int index, int code, int value)
         return 1;
     case DESK_INTERNAL_END_TASK:
         /* Cancel / No is the default button: Enter keeps the program. */
-        if (code == DU_KEY_ESC || code == DU_KEY_ENTER || code == 0x2e || code == 0x31) desk_end_task_choice(d, 0);
-        else if ((d->end_task.kind == DESK_HANG_DOS && code == 0x15) || (d->end_task.kind == DESK_HANG_NOT_RESPONDING && code == 0x12))
+        if (code == DU_KEY_ESC || code == DU_KEY_ENTER || code == 0x2e || code == 0x31 || label_key(_("&No"),code)) desk_end_task_choice(d, 0);
+        else if ((d->end_task.kind == DESK_HANG_DOS && label_key(_("&Yes"),code)) || (d->end_task.kind == DESK_HANG_NOT_RESPONDING && label_key(_("&End Task"),code)))
             desk_end_task_choice(d, 1);   /* Y (Yes) / E (End Task) */
         return 1;
     case DESK_INTERNAL_SHUTDOWN: {
@@ -6171,18 +6223,19 @@ static int internal_key(struct desktop *d, int index, int code, int value)
         else if (code == DU_KEY_ENTER) shutdown_commit(d, index);
         else if (code == DU_KEY_UP || code == DU_KEY_LEFT) { do { if(!sel)break;sel--; }while(!shutdown_shown(d,sel)); }
         else if (code == DU_KEY_DOWN || code == DU_KEY_RIGHT) { do { if(sel>=last)break;sel++; }while(!shutdown_shown(d,sel)); }
-        else if (code == 0x1f) sel = SD_SHUTDOWN;      /* S */
-        else if (code == 0x13) sel = SD_RESTART;       /* R */
-        else if (code == 0x30 && standby) sel = SD_STANDBY;   /* B */
-        else if (code == 0x2e && shutdown_shown(d,SD_DOSMODE)) sel = SD_DOSMODE;   /* C: Restart in CiukiDOS mode (owner 2026-10-29: never "MS-DOS") */
-        else if (code == 0x23 && shutdown_shown(d,SD_HIBERNATE))sel=SD_HIBERNATE; /* H */
+        /* S R B C H in English; the translated labels' keys otherwise (fx-l10n). */
+        else if (label_key(C_("dialog:shutdown",shutdown_names[SD_SHUTDOWN]),code)) sel = SD_SHUTDOWN;
+        else if (label_key(C_("dialog:shutdown",shutdown_names[SD_RESTART]),code)) sel = SD_RESTART;
+        else if (label_key(C_("dialog:shutdown",shutdown_names[SD_STANDBY]),code) && standby) sel = SD_STANDBY;
+        else if (label_key(C_("dialog:shutdown",shutdown_names[SD_DOSMODE]),code) && shutdown_shown(d,SD_DOSMODE)) sel = SD_DOSMODE;   /* Restart in CiukiDOS mode (owner 2026-10-29: never "MS-DOS") */
+        else if (label_key(C_("dialog:shutdown",shutdown_names[SD_HIBERNATE]),code) && shutdown_shown(d,SD_HIBERNATE))sel=SD_HIBERNATE;
         if (sel != d->sh.shutdown_sel) { d->sh.shutdown_sel = sel; damage(d, desk_outer(&d->clients[index])); }
         return 1;
     }
     default:
         if (d->sh.confirm) {
-            if (code==DU_KEY_ENTER || code==DU_KEY_SPACE || (d->sh.confirm==SH_CONFIRM_CLEANUP ? code==0x2e : code==0x15)) confirm_answer(d,index,1);   /* Enter, Space, Y */
-            else if (code==DU_KEY_ESC || code==0x31) confirm_answer(d,index,0);                      /* Esc, N */
+            if (code==DU_KEY_ENTER || code==DU_KEY_SPACE || (d->sh.confirm==SH_CONFIRM_CLEANUP ? label_key(C_("dialog:low disk","Disk &Cleanup"),code) : label_key(_("&Yes"),code))) confirm_answer(d,index,1);   /* Enter, Space, Y */
+            else if (code==DU_KEY_ESC || code==0x31 || (d->sh.confirm!=SH_CONFIRM_CLEANUP && label_key(_("&No"),code))) confirm_answer(d,index,0);                      /* Esc, N */
             return 1;
         }
         if(d->v3_dialog_kind==1&&(code==DU_KEY_TAB||code==0x20)){
@@ -6318,7 +6371,7 @@ static int logo_chord(struct desktop *d, int code)
     switch (code) {
     case 0x20: (void)desk_show_desktop(d); break;                                  /* D */
     case 0x32: if (shift) (void)desk_arrange_undo(d); else (void)desk_minimize_all(d); break;   /* M */
-    case 0x12: launch_named(d, "files", "Computer"); break;                       /* E: Computer, the Explorer of Windows 98 */
+    case 0x12: launch_named(d, "files", "Computer"); break; /* l10n-ignore */                      /* E: Computer, the Explorer of Windows 98 */
     case 0x21: desk_shell_find(d, ctrl); break;                                   /* F, Ctrl+F */
     case 0x13: desk_internal_open(d, DESK_INTERNAL_RUN); break;                   /* R */
     case DU_KEY_TAB: {                                                            /* Tab: cycle the taskbar buttons */
@@ -6329,7 +6382,7 @@ static int logo_chord(struct desktop *d, int code)
     }
     case 0x200:                                                                   /* Break: System Properties */
         if (program_index(d, "control") >= 0) launch_named(d, "control", "--panel=system");
-        else desk_shell_message(d, "System Properties", "The Control Panel is not installed.", 1);
+        else desk_shell_message(d, _("System Properties"), _("The Control Panel is not installed."), 1);
         break;
     default:                                                                      /* F1 */
         if (program_index(d, "help") >= 0) launch_named(d, "help", NULL);
@@ -6368,8 +6421,8 @@ static int volume_action(struct desktop *d, unsigned action, int value, int noti
         }
         d->sh.want_mixer=1;
         if (notify) {
-            char text[64]; snprintf(text,sizeof(text),"Volume: %d%%%s",d->sh.volume,d->sh.muted ? " (muted)" : "");
-            desk_shell_notify(d,"Volume",text,DU_DLG_ICON_INFO,SH_NOTIFY_VOLUME);
+            char text[64]; snprintf(text,sizeof(text),d->sh.muted ? _("Volume: %d%% (muted)") : _("Volume: %d%%"),d->sh.volume);
+            desk_shell_notify(d,_("Volume"),text,DU_DLG_ICON_INFO,SH_NOTIFY_VOLUME);
         }
         desk_shell_volume_damage(d);
     }
@@ -6397,14 +6450,14 @@ static int dos_key_route(struct desktop *d, int value)
 int desk_shell_key(struct desktop *d, int code, int value)
 {
     if(value && code==DU_KEY_ESC && d->sh.confirm!=SH_CONFIRM_LINK_REPAIR && d->cancel_link && d->cancel_link(d)) {
-        snprintf(d->notice,sizeof(d->notice),"Shortcut target search cancelled.");return 1;
+        snprintf(d->notice,sizeof(d->notice),_("Shortcut target search cancelled."));return 1;
     }
     if ((code==CIUKI_KEY_PRINTSCREEN || code==0x54) &&
         dos_key_passes(d,(d->sh.modifiers&DU_ALT) ? CIUKI_DOSVM_KEY_ALT_PRTSC : CIUKI_DOSVM_KEY_PRTSC)) return dos_key_route(d,value);
     if (code==CIUKI_KEY_PRINTSCREEN || code==0x54) {
         extern int desk_clip_key(struct desktop *, int, int, int) __attribute__((weak));
         if (desk_clip_key && desk_clip_key(d,code,value,!!(d->sh.modifiers&DU_ALT))<0)
-            desk_shell_message(d,"Clipboard","The screen could not be copied to the clipboard.",1);
+            desk_shell_message(d,_("Clipboard"),_("The screen could not be copied to the clipboard."),1);
         return 1;
     }
 
@@ -6506,7 +6559,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
             (code==DU_KEY_TAB && !d->sh.switcher && dos_key_passes(d,CIUKI_DOSVM_KEY_ALT_TAB)) ||
             (code==DU_KEY_ESC && !d->sh.switcher && dos_key_passes(d,CIUKI_DOSVM_KEY_ALT_ESC))) return dos_key_route(d,value);
         if (d->focus>=0 && d->clients[d->focus].internal==DESK_INTERNAL_RUN && d->sh.run && !d->sh.run->browser &&
-            (code==0x30 || code==DU_KEY_UP || code==DU_KEY_DOWN)) {
+            (label_key(_("&Browse..."),code) || code==DU_KEY_UP || code==DU_KEY_DOWN)) {
             d->sh.alt_used=1; return internal_key(d,d->focus,code,value);
         }
         if (code==DU_KEY_ENTER && d->focus<0 && d->sh.icon_selected>=0 && d->sh.icon_selected<d->sh.icon_count) {
@@ -6650,11 +6703,11 @@ int desk_shell_key(struct desktop *d, int code, int value)
             if (!d->sh.icon_edit[0]) cfg_icon_label_forget(&d->sh.cfg,name);
             else saved=cfg_icon_label_set(&d->sh.cfg,name,d->sh.icon_edit);
             if (saved) {
-                const char *fallback=edited==0 ? "My Computer" : edited==1 ? "My Documents" : "Network Neighborhood";
+                const char *fallback=edited==0 ? _("My Computer") : edited==1 ? _("My Documents") : _("Network Neighborhood");
                 snprintf(d->sh.icons[edited].label,sizeof(d->sh.icons[edited].label),"%s",d->sh.icon_edit[0] ? d->sh.icon_edit : fallback);
                 d->sh.want_save=1;
                 if (d->sh.cfg.icon_auto_arrange) icons_layout(d);
-            } else desk_shell_message(d,"Desktop","Cannot save the label in desktop.cfg (limit: 63 characters).",1);
+            } else desk_shell_message(d,_("Desktop"),_("Cannot save the label in desktop.cfg (limit: 63 characters)."),1);
             d->sh.icon_editing=-1;
         } else if (code==DU_KEY_HOME) d->sh.icon_edit_cursor=0;
         else if (code==DU_KEY_END) d->sh.icon_edit_cursor=(unsigned)n;

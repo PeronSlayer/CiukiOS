@@ -14,6 +14,7 @@
 #include <strings.h>
 #include <pthread.h>
 #include "../control/job.h"
+#include "l10n.h"   /* fx-l10n */
 struct folder_command;
 static int folder_async_command(struct desktop *,const struct folder_command *);
 static int action_clone(struct fm_model *,const struct fm_model *);
@@ -179,11 +180,11 @@ static void poll_service(struct desktop *);
 static void file_error(struct desktop *d, int r, int notice)
 {
     char text[180];
-    snprintf(text, sizeof(text), "Cannot complete the file operation.\n%s (%d)\n%s", strerror(-r), -r,
-        r == -EINVAL ? "A name cannot contain \\ / : * ? \" < > | or end in a space or dot." :
-        r == -EEXIST ? "A file or folder with that name already exists." : "The original item is kept when the operation fails.");
-    if (notice) desk_shell_notice(d, "Desktop", text, 1);
-    else desk_shell_message(d, "Desktop", text, 1);
+    snprintf(text, sizeof(text), _("Cannot complete the file operation.\n%s (%d)\n%s"), strerror(-r), -r,
+        r == -EINVAL ? _("A name cannot contain \\ / : * ? \" < > | or end in a space or dot.") :
+        r == -EEXIST ? _("A file or folder with that name already exists.") : _("The original item is kept when the operation fails."));
+    if (notice) desk_shell_notice(d, _("Desktop"), text, 1);
+    else desk_shell_message(d, _("Desktop"), text, 1);
 }
 static void error(struct desktop *d, int r) { file_error(d,r,0); }
 static int command_has_item(int command)
@@ -584,7 +585,7 @@ void desk_folder_empty_request(struct desktop *d)
     if (d->wake) { int e=folder_async_delete(d,1); if (e) error(d,e); return; }
     if (rb_policy_load(folder_physical_fs(f),&f->policy)) rb_policy_default(&f->policy);
     f->model.fixed=folder_fixed(d);
-    if (!f->bin_full) { desk_shell_message(d,"Recycle Bin","The Recycle Bin is already empty.",0); return; }
+    if (!f->bin_full) { desk_shell_message(d,_("Recycle Bin"),_("The Recycle Bin is already empty."),0); return; }
     if (!f->policy.confirm) { desk_folder_confirmed(d,SH_CONFIRM_EMPTY); return; }
     char title[64], text[FM_NAME+200];
     rb_delete_prompt(0,0,"",0,title,sizeof(title),text,sizeof(text));
@@ -597,7 +598,7 @@ void desk_folder_confirmed(struct desktop *d, int action)
     if (action==SH_CONFIRM_DELETE && f->pending_count) r=bin_job(d,BIN_DELETE,f->pending,f->pending_count,f->delete_flags);
     else if (action==SH_CONFIRM_EMPTY) { r=bin_job(d,BIN_EMPTY,NULL,0,0); if (!r) f->bin_op=BIN_EMPTY; }
     pending_free(f);
-    if (r==-EBUSY) desk_shell_message(d,"Desktop","Another file operation is in progress.\nTry again when it has finished.",1);
+    if (r==-EBUSY) desk_shell_message(d,_("Desktop"),_("Another file operation is in progress.\nTry again when it has finished."),1);
     else if (r) error(d,r);
 }
 void desk_folder_cancelled(struct desktop *d)
@@ -951,7 +952,7 @@ static int folder_execute(struct desktop *d,const struct folder_command *q)
         char display[FM_PATH]; if ((r=fm_display_path(display,parent))) return r;
         snprintf(text,sizeof(text),"%.100s\n\nType: %s\nLocation: %.160s\nSize: %llu bytes",e->name,
             fm_type_name(e,type,sizeof(type)),display,(unsigned long long)e->meta.size);
-        desk_shell_message(d,"Properties",text,0);
+        desk_shell_message(d,_("Properties"),text,0);
     }
     return 0;
 }
@@ -1041,8 +1042,8 @@ void desk_folder_shortcut_action(struct desktop *d, unsigned action)
             }
         }
         if (!r) {
-            if (!f->shortcut_name[0]) snprintf(f->shortcut_name,sizeof(f->shortcut_name),"%.240s",desk_target_url(f->shortcut_target) ? "Internet Shortcut" : fm_basename(f->shortcut_target));
-            if (!f->shortcut_name[0]) strcpy(f->shortcut_name,"New Shortcut");
+            if (!f->shortcut_name[0]) snprintf(f->shortcut_name,sizeof(f->shortcut_name),"%.240s",desk_target_url(f->shortcut_target) ? _("Internet Shortcut") : fm_basename(f->shortcut_target));
+            if (!f->shortcut_name[0]) snprintf(f->shortcut_name,sizeof(f->shortcut_name),"%s",_("New Shortcut"));
             f->wizard=2; f->wizard_focus=0; f->wizard_select_all=1;
         }
     } else if (action==3 && f->wizard==2) {
@@ -1093,7 +1094,7 @@ void desk_folder_shortcut_key(struct desktop *d, int code, unsigned ch)
             int valid=1; for (size_t i=0;i<count;i++) if ((unsigned char)paste[i]<32) valid=0;
             size_t at=f->wizard_select_all ? 0 : n;
             if (valid && at+count<capacity) { memcpy(text+at,paste ? paste : "",count+1); f->wizard_select_all=0; if (f->wizard==1) f->shortcut_args[0]=0; }
-            else snprintf(f->wizard_error,sizeof(f->wizard_error),"The pasted text is invalid or too long.");
+            else snprintf(f->wizard_error,sizeof(f->wizard_error),_("The pasted text is invalid or too long."));
         } else if (!(d->sh.modifiers&DU_CTRL)) {
             if (f->wizard==1) f->shortcut_args[0]=0;
             if (f->wizard_select_all && (code==DU_KEY_BACKSPACE || code==DU_KEY_DELETE || (ch>=32 && ch<127))) { text[0]=0; n=0; f->wizard_select_all=0; }
@@ -1117,8 +1118,8 @@ void desk_folder_shortcut_paint(struct desktop *d, struct desk_box content, stru
     struct desk_box b; if (!desk_intersect(content,clip,&b)) return;
     struct du_canvas c={d->pixels,(int)d->width,(int)d->height,{b.x,b.y,b.w,b.h}};
     du_fill(&c,(struct du_rect){content.x,content.y,content.w,content.h},DU_FACE);
-    du_text(&c,content.x+16,content.y+16,f->wizard==3 ? "Browse for a target" : f->wizard==2 ? "Select a name for the shortcut" : "Create Shortcut",DU_INK);
-    du_text(&c,content.x+16,content.y+42,f->wizard==3 ? "Location (Enter to open):" : f->wizard==2 ? "Type a name for this shortcut:" : "Type the location of the item (or click Browse):",DU_INK);
+    du_text(&c,content.x+16,content.y+16,f->wizard==3 ? _("Browse for a target") : f->wizard==2 ? _("Select a name for the shortcut") : _("Create Shortcut"),DU_INK);
+    du_text(&c,content.x+16,content.y+42,f->wizard==3 ? _("Location (Enter to open):") : f->wizard==2 ? _("Type a name for this shortcut:") : _("Type the location of the item (or click Browse):"),DU_INK);
     struct desk_box edit=shortcut_box(content,0);
     du_well(&c,(struct du_rect){edit.x,edit.y,edit.w,edit.h},f->wizard_focus==0 && f->wizard_select_all ? DU_SELECT : DU_WINDOW);
     du_text_fit(&c,edit.x+5,edit.y+7,edit.w-10,f->wizard==3 ? f->picker_path : f->wizard==2 ? f->shortcut_name : f->shortcut_target,f->wizard_focus==0 && f->wizard_select_all ? DU_SELECT_INK : DU_INK);
@@ -1137,7 +1138,7 @@ void desk_folder_shortcut_paint(struct desktop *d, struct desk_box content, stru
         if (part==1 && f->wizard!=1) continue;
         struct desk_box box=shortcut_box(content,part);
         du_raised(&c,(struct du_rect){box.x,box.y,box.w,box.h},0,0);
-        const char *label=part==1 ? "Browse..." : part==2 ? (f->wizard==3 ? "Up" : "< Back") : part==3 ? (f->wizard==2 ? "Finish" : f->wizard==3 ? "OK" : "Next >") : "Cancel";
+        const char *label=part==1 ? _("Browse...") : part==2 ? (f->wizard==3 ? _("Up") : _("< Back")) : part==3 ? (f->wizard==2 ? _("Finish") : f->wizard==3 ? _("OK") : _("Next >")) : _("Cancel");
         if (part==2 && f->wizard==1) du_text_disabled(&c,box.x+(box.w-du_text_width(label))/2,box.y+7,label);
         else du_text(&c,box.x+(box.w-du_text_width(label))/2,box.y+7,label,DU_INK);
         if (f->wizard_focus==part) du_dotted(&c,(struct du_rect){box.x+3,box.y+3,box.w-6,box.h-6});

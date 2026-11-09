@@ -822,7 +822,7 @@ static void session_event(struct lgn *g, unsigned i)
             int e=console_enter(g,s->id,n.notice==LGN_NOTICE_SAVER ? CIUKI_SECURITY_SECURE_SAVER : CIUKI_SECURITY_SECURE_RESUME);
             if (e && e!=-EBUSY) { (void)lgn_reply(g,i,e,NULL,0); return; }
             set_screen(g,LGN_MODE_LOCKED);
-            lgn_note(g,"[logon] session %u locked by the %s",s->id,n.notice==LGN_NOTICE_SAVER ? "screen saver" : "stand by");
+            lgn_note(g,"[logon] session %u locked by the %s",s->id,n.notice==LGN_NOTICE_SAVER ? "screen saver" : "stand by");   /* l10n-ignore: serial log */
         }
         break;
     default: break;

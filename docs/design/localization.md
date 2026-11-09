@@ -264,6 +264,26 @@ code edits do not churn the catalog. A new directory needs a
 Italian is often 20-40 % longer. Size controls for the Italian text (menus
 size themselves; fixed dialogs must be checked in the lane's Italian
 renders); never truncate. Fixed labels in `struct sh_item` are 44 bytes.
+Widen a control only when its text differs from the English msgid, so the
+English layout (and its goldens) stays pixel-identical (lane desktop:
+`commdlg.c` Find/Replace and colour captions, `shell.c` `end_task_box`).
+
+### 6.5 Headers, shared tables and keys (lane desktop)
+
+- A desktop header translates with `#include "desk_tr.h"` and
+  `DESK_TR(N_("..."))` (always the `desktop` domain); libdeskui's
+  `power_refusal.h` names `libdeskui` explicitly.
+- English data tables that are also identities (settings applets, launcher
+  labels, schemes, layouts, appearance items, credit groups) stay plain
+  English in their headers; their msgids are listed in
+  `apps/desktop/l10n_shared.inc` and every program translates at use
+  (`_(label)` in the desktop, `D_("desktop", label)` elsewhere). A literal
+  `&` is `&&` in the msgid (`Taskbar && Start Menu`).
+- Never compare a shown text with an English literal: compare with `_()` of
+  the same msgid (or both). Dialog letter keys follow the translated label
+  (`shell.c` `label_key()`), never fixed scan codes.
+- Identities stay English (notification source names used for mutes,
+  stored scheme names, profile folders); only their display is translated.
 
 ## 7. Glossary (Windows 98/XP Italian; mandatory for every lane)
 
