@@ -138,8 +138,22 @@ def identity_of(files: dict[str, tuple[str, int]]) -> str:
     raise SystemExit("make_update: the manifest has no /System/SFC.LST record")
 
 
+def fat_volume(image: Path) -> str:
+    """mtools volume spec: a bare FAT volume (host test fixtures) or the first
+    MBR partition of a disk image (build/f0/ciukios.img: FAT32 at LBA 2048)."""
+    with open(image, "rb") as f:
+        sector = f.read(512)
+    if len(sector) == 512 and (sector[82:87] == b"FAT32" or sector[54:57] == b"FAT"):
+        return str(image)
+    if len(sector) == 512 and sector[510:512] == b"\x55\xaa":
+        start = int.from_bytes(sector[446 + 8:446 + 12], "little")
+        if start:
+            return f"{image}@@{start * 512}"
+    return str(image)
+
+
 def mcopy_out(image: Path, path: str) -> bytes:
-    return run(["mcopy", "-n", "-i", str(image), "::" + path, "-"], capture_output=True).stdout
+    return run(["mcopy", "-n", "-i", fat_volume(image), "::" + path, "-"], capture_output=True).stdout
 
 
 def base_files(base: Path) -> tuple[dict[str, tuple[str, int]], str | None]:
