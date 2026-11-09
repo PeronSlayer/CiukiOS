@@ -140,7 +140,13 @@ class Deploy:
             if staged.returncode != 0:
                 return self.finish(False, f"staging refused: {st.get('reason', staged.stderr.strip())}")
             # 3. reboot and wait
-            self.ssh(a.reboot_command, timeout=30, check=False)
+            # The machine restarts under the session, so the command never
+            # returns: a dropped connection or a timeout here is the expected
+            # outcome (QEMU end-to-end, img34), not a failure.
+            try:
+                self.ssh(a.reboot_command, timeout=30, check=False)
+            except subprocess.TimeoutExpired:
+                pass
             self.step("reboot", command=a.reboot_command)
             if not self.wait_ssh(True, a.timeout):
                 return self.finish(False, f"no SSH within {a.timeout}s after the reboot (the loader falls back after {before.get('limit', '?')} failed starts)")
