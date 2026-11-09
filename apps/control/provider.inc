@@ -17,8 +17,8 @@ static void provider_begin(struct cp_app *a,unsigned operation)
     if(a->provider_busy || !a->host.provider_begin)return;
     a->provider_request.operation=operation;
     int e=a->host.provider_begin(a->host.ctx,&a->provider_request);provider_secrets_clear(a);
-    if(e)provider_note(a,"The network service could not start. Refresh and try again.");
-    else { a->provider_busy=1;provider_note(a,"Contacting the network service..."); }
+    if(e)provider_note(a,_("The network service could not start. Refresh and try again."));
+    else { a->provider_busy=1;provider_note(a,_("Contacting the network service...")); }
 }
 static void provider_poll(struct cp_app *a)
 {
@@ -29,45 +29,45 @@ static void provider_poll(struct cp_app *a)
     if(v.count>CP_PROVIDER_ROWS) { memset(&v,0,sizeof(v));v.error=-EIO; }
     a->provider=v;a->provider_request.view=v;
     if(a->provider_selected>=v.count)a->provider_selected=0;
-    provider_note(a,v.error==-EAGAIN ? "Settings changed elsewhere. Refresh and try again." :
-        v.error==-EACCES ? "Access denied: check the password and signed-in user." :
-        v.error ? "The provider operation failed. Refresh before retrying." :
-        a->provider_request.operation==CP_PROVIDER_READ ? "Network provider settings are current." :
-        a->provider_request.operation==CP_PROVIDER_PASSWORD ? "The network resource password was changed." : "Network services saved.");
+    provider_note(a,v.error==-EAGAIN ? _("Settings changed elsewhere. Refresh and try again.") :
+        v.error==-EACCES ? _("Access denied: check the password and signed-in user.") :
+        v.error ? _("The provider operation failed. Refresh before retrying.") :
+        a->provider_request.operation==CP_PROVIDER_READ ? _("Network provider settings are current.") :
+        a->provider_request.operation==CP_PROVIDER_PASSWORD ? _("The network resource password was changed.") : _("Network services saved."));
     if(a->provider_active && (a->page==CP_NETWORK || a->page==CP_PASSWORDS || a->page==CP_USERS))build(a);
 }
 static void provider_build(struct cp_app *a)
 {
     struct cp_provider_view *v=&a->provider_request.view;
     int passwords=a->page!=CP_NETWORK;
-    add(a,DU_BUTTON,CP_PROVIDER_BACK,24,40,128,24,"Back");
-    add(a,DU_BUTTON,CP_PROVIDER_REFRESH,408,40,124,24,"Refresh")->disabled=a->provider_busy;
+    add(a,DU_BUTTON,CP_PROVIDER_BACK,24,40,128,24,_("Back"));
+    add(a,DU_BUTTON,CP_PROVIDER_REFRESH,408,40,124,24,_("Refresh"))->disabled=a->provider_busy;
     if(passwords) {
-        add(a,DU_LABEL,8780,24,90,508,18,"Change Other Passwords - File and Printer Sharing");
+        add(a,DU_LABEL,8780,24,90,508,18,_("Change Other Passwords - File and Printer Sharing"));
         for(unsigned i=0;i<a->provider.count;i++)a->provider_items[i]=(struct du_item){.text={a->provider.resources[i].label}};
         struct du_widget *w=add(a,DU_LISTVIEW,CP_PROVIDER_LIST,24,116,508,76,"");
         w->items=a->provider_items;w->count=a->provider.count;w->active=a->provider_selected;
-        list_style(w,"Network resource");w->disabled=a->provider_busy;
-        if(!a->provider.count)add(a,DU_LABEL,8781,36,146,480,18,"No changeable resource passwords in your password list.");
-        static const char *const labels[]={"Current password:","New password:","Confirm password:"};
+        list_style(w,_("Network resource"));w->disabled=a->provider_busy;
+        if(!a->provider.count)add(a,DU_LABEL,8781,36,146,480,18,_("No changeable resource passwords in your password list."));
+        const char *const labels[]={_("Current password:"),_("New password:"),_("Confirm password:")};
         for(unsigned i=0;i<3;i++) {
             add(a,DU_LABEL,8782+(int)i,24,208+(int)i*32,170,18,labels[i]);
             add(a,DU_CANVAS,CP_PROVIDER_OLD+(int)i,200,202+(int)i*32,332,24,"")->disabled=a->provider_busy || !a->provider.count;
         }
-        add(a,DU_LABEL,8785,24,300,508,18,"Use 1 to 14 characters. Network passwords ignore letter case.");
+        add(a,DU_LABEL,8785,24,300,508,18,_("Use 1 to 14 characters. Network passwords ignore letter case."));
     } else {
-        add(a,DU_CHECKBOX,CP_PROVIDER_FILES,24,80,508,22,"File sharing over TCP/IP")->value=(int)v->files;
-        add(a,DU_CHECKBOX,CP_PROVIDER_PRINTERS,24,108,508,22,"Printer sharing over TCP/IP")->value=(int)v->printers;
-        add(a,DU_CHECKBOX,CP_PROVIDER_BROWSE,24,136,508,22,"Network Neighborhood browser service")->value=(int)v->browse;
-        add(a,DU_LABEL,8780,24,170,160,18,"Computer name:");add(a,DU_EDIT,CP_PROVIDER_COMPUTER,192,166,340,24,v->computer);
-        add(a,DU_LABEL,8781,24,204,160,18,"Workgroup:");add(a,DU_EDIT,CP_PROVIDER_GROUP,192,200,340,24,v->workgroup);
+        add(a,DU_CHECKBOX,CP_PROVIDER_FILES,24,80,508,22,_("File sharing over TCP/IP"))->value=(int)v->files;
+        add(a,DU_CHECKBOX,CP_PROVIDER_PRINTERS,24,108,508,22,_("Printer sharing over TCP/IP"))->value=(int)v->printers;
+        add(a,DU_CHECKBOX,CP_PROVIDER_BROWSE,24,136,508,22,_("Network Neighborhood browser service"))->value=(int)v->browse;
+        add(a,DU_LABEL,8780,24,170,160,18,_("Computer name:"));add(a,DU_EDIT,CP_PROVIDER_COMPUTER,192,166,340,24,v->computer);
+        add(a,DU_LABEL,8781,24,204,160,18,_("Workgroup:"));add(a,DU_EDIT,CP_PROVIDER_GROUP,192,200,340,24,v->workgroup);
         char ip[16];network_ip(ip,v->wins[0]);
-        add(a,DU_LABEL,8782,24,238,160,18,"Primary WINS:");add(a,DU_EDIT,CP_PROVIDER_WINS1,192,234,340,24,ip);
+        add(a,DU_LABEL,8782,24,238,160,18,_("Primary WINS:"));add(a,DU_EDIT,CP_PROVIDER_WINS1,192,234,340,24,ip);
         network_ip(ip,v->wins[1]);
-        add(a,DU_LABEL,8783,24,272,160,18,"Secondary WINS:");add(a,DU_EDIT,CP_PROVIDER_WINS2,192,268,340,24,ip);
-        add(a,DU_LABEL,8784,24,306,508,18,"0.0.0.0 uses broadcast name lookup. Existing shares are kept.");
+        add(a,DU_LABEL,8783,24,272,160,18,_("Secondary WINS:"));add(a,DU_EDIT,CP_PROVIDER_WINS2,192,268,340,24,ip);
+        add(a,DU_LABEL,8784,24,306,508,18,_("0.0.0.0 uses broadcast name lookup. Existing shares are kept."));
     }
-    add(a,DU_BUTTON,CP_PROVIDER_APPLY,344,338,188,24,passwords ? "Change Password" : "Apply")->disabled=a->provider_busy || !a->provider.generation || (passwords && !a->provider.count);
+    add(a,DU_BUTTON,CP_PROVIDER_APPLY,344,338,188,24,passwords ? _("Change Password") : _("Apply"))->disabled=a->provider_busy || !a->provider.generation || (passwords && !a->provider.count);
     text(a,C_STATUS,a->provider_note);
     if(a->provider_busy)for(unsigned i=0;i<a->ui->count;i++) {
         struct du_widget *w=&a->ui->widgets[i];if(w->id>=CP_PROVIDER_LIST && w->id<=CP_PROVIDER_REFRESH)w->disabled=1;
@@ -113,13 +113,13 @@ static int provider_event(struct cp_app *a,const struct du_event *e)
         struct cp_provider_view *v=&a->provider_request.view;
         const char *computer=du_get(a->ui,CP_PROVIDER_COMPUTER)->text,*group=du_get(a->ui,CP_PROVIDER_GROUP)->text;
         if(strlen(computer)>=16 || strlen(group)>=16 || !network_parse(du_get(a->ui,CP_PROVIDER_WINS1)->text,&v->wins[0]) ||
-           !network_parse(du_get(a->ui,CP_PROVIDER_WINS2)->text,&v->wins[1])) { provider_note(a,"Use names up to 15 characters and valid WINS IPv4 addresses.");return 1; }
+           !network_parse(du_get(a->ui,CP_PROVIDER_WINS2)->text,&v->wins[1])) { provider_note(a,_("Use names up to 15 characters and valid WINS IPv4 addresses."));return 1; }
         strcpy(v->computer,computer);strcpy(v->workgroup,group);
         v->files=!!du_get(a->ui,CP_PROVIDER_FILES)->value;v->printers=!!du_get(a->ui,CP_PROVIDER_PRINTERS)->value;v->browse=!!du_get(a->ui,CP_PROVIDER_BROWSE)->value;
         provider_begin(a,CP_PROVIDER_CONFIGURE);
     } else if(a->provider_selected<a->provider.count) {
         if(!a->provider_request.password[0] || strcmp(a->provider_request.password,a->provider_request.confirm)) {
-            provider_secrets_clear(a);provider_note(a,"Type the same new password in both boxes (1 to 14 characters).");build(a);return 1;
+            provider_secrets_clear(a);provider_note(a,_("Type the same new password in both boxes (1 to 14 characters)."));build(a);return 1;
         }
         const struct cp_provider_resource *r=&a->provider.resources[a->provider_selected];
         memcpy(a->provider_request.share,r->share,sizeof(r->share));a->provider_request.full=r->full;

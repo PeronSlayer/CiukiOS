@@ -1,5 +1,6 @@
 /* One copied worker job; no UI pointers or socket handles cross the boundary.
  * SPDX-License-Identifier: MIT */
+#include "l10n.h"   /* fx-l10n: worker messages (also included directly by host tests) */
 #include <stdatomic.h>
 #include <netdb.h>
 #include <sys/socket.h>
@@ -18,13 +19,14 @@ struct cp_network_worker {
 };
 static void network_test_job(struct cp_network_worker *w)
 {
-    char dns[40]="DNS failed",gateway[40]="gateway unavailable";
+    char dns[40],gateway[40];
+    snprintf(dns,sizeof(dns),"%s",_("DNS failed"));snprintf(gateway,sizeof(gateway),"%s",_("gateway unavailable"));
     struct addrinfo hints={.ai_family=AF_INET,.ai_socktype=SOCK_STREAM},*answer=NULL;
     int e=getaddrinfo(w->name,NULL,&hints,&answer);
     if (!e && answer) {
         struct sockaddr_in *a=(void *)answer->ai_addr; const uint8_t *b=(const void *)&a->sin_addr.s_addr;
-        snprintf(dns,sizeof(dns),"DNS %u.%u.%u.%u",b[0],b[1],b[2],b[3]);
-    } else snprintf(dns,sizeof(dns),"DNS failed (%d)",e);
+        snprintf(dns,sizeof(dns),_("DNS %u.%u.%u.%u"),b[0],b[1],b[2],b[3]);
+    } else snprintf(dns,sizeof(dns),_("DNS failed (%d)"),e);
     if (answer) freeaddrinfo(answer);
     struct ciuki_net_control n={.version=1,.size=sizeof(n),.index=w->request.index};
     if (!ciuki_net_control(CIUKI_NETCTL_GET,&n) && n.address && n.gateway && n.config.enabled) {
@@ -44,8 +46,8 @@ static void network_test_job(struct cp_network_worker *w)
                 }
             }
             close(fd);
-            snprintf(gateway,sizeof(gateway),error==0 ? "gateway TCP/80 connected" : error==ECONNREFUSED ? "gateway TCP/80 refused" : error==ETIMEDOUT ? "gateway TCP/80 timed out" : "gateway TCP/80 error %d",error);
-        } else snprintf(gateway,sizeof(gateway),"gateway socket error %d",errno);
+            snprintf(gateway,sizeof(gateway),error==0 ? _("gateway TCP/80 connected") : error==ECONNREFUSED ? _("gateway TCP/80 refused") : error==ETIMEDOUT ? _("gateway TCP/80 timed out") : _("gateway TCP/80 error %d"),error);
+        } else snprintf(gateway,sizeof(gateway),_("gateway socket error %d"),errno);
     }
     snprintf(w->result.message,sizeof(w->result.message),"%s; %s.",dns,gateway);
 }
@@ -59,27 +61,27 @@ static void *network_job(void *arg)
         int n=snprintf(text,sizeof(text),"frame_type=%u\n",w->request.ipx_frame_type);
         if (ciuki_system_setting_set(CIUKI_SYSTEM_SETTING_IPX_FRAME,text,(size_t)n)) {
             w->result.error=-errno;
-            snprintf(w->result.message,sizeof(w->result.message),"IPX frame type could not be saved: %s (%d).",strerror(errno),errno);
+            snprintf(w->result.message,sizeof(w->result.message),_("IPX frame type could not be saved: %s (%d)."),strerror(errno),errno);
         }
     }
     else if (w->operation!=CIUKI_NETCTL_GET && ciuki_net_control(w->operation,&w->request)) {
         w->result.error=-errno;
-        snprintf(w->result.message,sizeof(w->result.message),"Network operation failed: %s (%d).",strerror(errno),errno);
+        snprintf(w->result.message,sizeof(w->result.message),_("Network operation failed: %s (%d)."),strerror(errno),errno);
     }
     for (unsigned i=0;i<2;i++) {
         struct ciuki_net_control *n=&w->result.adapters[i];
         *n=(struct ciuki_net_control){.version=1,.size=sizeof(*n),.index=i};
         if (ciuki_net_control(CIUKI_NETCTL_GET,n)) {
             if (i==0 && errno!=ENODEV && !w->result.error) { w->result.error=-errno;
-                snprintf(w->result.message,sizeof(w->result.message),"Network status failed: %s (%d).",strerror(errno),errno); }
+                snprintf(w->result.message,sizeof(w->result.message),_("Network status failed: %s (%d)."),strerror(errno),errno); }
             break;
         }
         w->result.count++;
         if (i+1>=n->count) break;
     }
     if (!w->result.error && !w->result.message[0]) snprintf(w->result.message,sizeof(w->result.message),"%s",
-        w->operation==CP_NET_IPX ? "IPX frame type saved and applied." : w->operation==CIUKI_NETCTL_SET ? "Network settings saved and applied." : w->operation==CIUKI_NETCTL_RENEW ? "DHCP renewal requested." :
-        w->operation==CIUKI_NETCTL_RELEASE ? "DHCP lease released." : "Network status refreshed.");
+        w->operation==CP_NET_IPX ? _("IPX frame type saved and applied.") : w->operation==CIUKI_NETCTL_SET ? _("Network settings saved and applied.") : w->operation==CIUKI_NETCTL_RENEW ? _("DHCP renewal requested.") :
+        w->operation==CIUKI_NETCTL_RELEASE ? _("DHCP lease released.") : _("Network status refreshed."));
     atomic_store_explicit(&w->done,1,memory_order_release);
     if (w->notify) w->notify(w->notify_ctx);
     return NULL;

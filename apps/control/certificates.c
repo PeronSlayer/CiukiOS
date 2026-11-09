@@ -13,7 +13,7 @@ static int tlv(const unsigned char **p,const unsigned char *end,unsigned *tag,co
 }
 static void describe(const struct ciuki_trust_cert *c,struct cp_cert_info *out)
 {
-    memset(out,0,sizeof(*out));strcpy(out->id,c->id);snprintf(out->name,sizeof(out->name),"CA %.24s",c->id);
+    memset(out,0,sizeof(*out));strcpy(out->id,c->id);snprintf(out->name,sizeof(out->name),"CA %.24s",c->id); /* l10n-ignore: certificate id and store directory names */
     const unsigned char *p=c->dn,*end=p+c->dn_bytes,*sequence;unsigned tag;size_t n;
     if(!tlv(&p,end,&tag,&sequence,&n) || tag!=0x30)return;
     p=sequence;end=p+n;
@@ -154,7 +154,7 @@ int cp_cert_run(const char *root,const struct cp_cert_request *q,struct cp_cert_
     if(q->store>=CP_CERT_STORES)v->error=-EINVAL;
     else if(q->store==CP_CERT_PERSONAL)v->error=personal(root,q,v);
     else {
-        char directory[512];static const char *const names[]={"","Personal","Other People","Intermediate","Publishers"};
+        char directory[512];static const char *const names[]={"","Personal","Other People","Intermediate","Publishers"}; /* l10n-ignore: certificate id and store directory names */
         if(q->store) {
             if(snprintf(directory,sizeof(directory),"%s/%s",root,names[q->store])>=(int)sizeof(directory))v->error=-ENAMETOOLONG;
             else if(q->operation==CP_CERT_IMPORT && mkdir(directory,0700) && errno!=EEXIST)v->error=-errno;

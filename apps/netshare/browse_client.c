@@ -23,7 +23,7 @@ static uint8_t *request(struct ns_sync *s,unsigned cmd,unsigned words,size_t byt
 static void next_request(struct ns_sync *s)
 {
     uint8_t *p;
-    if (s->state==2) { p=request(s,0x72,0,12);memcpy(p+2,"\2NT LM 0.12",12); }
+    if (s->state==2) { p=request(s,0x72,0,12);memcpy(p+2,"\2NT LM 0.12",12); } /* l10n-ignore: SMB/RAP protocol data or stored defaults */
     else if (s->state==3) {
         p=request(s,0x73,13,20);p[0]=255;w16(p+4,NS_PACKET);w16(p+6,1);w16(p+8,1);w16(p+14,1);w32(p+22,0x54);
         memcpy(p+28,"\0\0\0CiukiOS\0CiukiOS\0",19);
@@ -31,7 +31,7 @@ static void next_request(struct ns_sync *s)
         char unc[64];snprintf(unc,sizeof(unc),"\\\\%s\\IPC$",s->name);size_t n=strlen(unc)+1;
         p=request(s,0x75,4,1+n+6);p[0]=255;w16(p+6,1);memcpy(p+11,unc,n);memcpy(p+11+n,"?????",6);
     } else {
-        uint8_t param[64]={0};w16(param,104);memcpy(param+2,"WrLehDz\0B16BBDz\0",16);w16(param+18,1);w16(param+20,NS_PACKET-256);
+        uint8_t param[64]={0};w16(param,104);memcpy(param+2,"WrLehDz\0B16BBDz\0",16);w16(param+18,1);w16(param+20,NS_PACKET-256); /* l10n-ignore: SMB/RAP protocol data or stored defaults */
         w32(param+22,s->state==6 ? 0x80000000u : 0xffffffffu);strcpy((char *)param+26,s->group);size_t pn=27+strlen(s->group);
         p=request(s,0x25,14,13+pn);w16(p,(unsigned)pn);w16(p+4,8);w16(p+6,NS_PACKET-256);w16(p+18,(unsigned)pn);w16(p+20,76);memcpy(p+30,"\\PIPE\\LANMAN",13);memcpy(p+43,param,pn);
     }

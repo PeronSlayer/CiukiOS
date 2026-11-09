@@ -11,16 +11,20 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "l10n.h"
 
 static int notify_fd = -1;
 static uint32_t notify_serial;
 
 int spool_notify_text(const struct cp_job *job, const char *printer, int ok, char *body, size_t size)
 {
-    const char *title = job->title[0] ? job->title : "Document";
-    const char *where = printer && printer[0] ? printer : "the printer";
-    if (ok) return snprintf(body, size, "\"%.120s\" was printed on %.60s.", title, where);
-    return snprintf(body, size, "\"%.120s\" could not be printed on %.60s. Open the printer to retry or cancel it.", title, where);
+    const char *title = job->title[0] ? job->title : _("Document");
+    if (!printer || !printer[0]) {   /* fx-l10n: whole sentences, no "the printer" fragment */
+        if (ok) return snprintf(body, size, _("\"%.120s\" was printed on the printer."), title);
+        return snprintf(body, size, _("\"%.120s\" could not be printed on the printer. Open the printer to retry or cancel it."), title);
+    }
+    if (ok) return snprintf(body, size, _("\"%.120s\" was printed on %.60s."), title, printer);
+    return snprintf(body, size, _("\"%.120s\" could not be printed on %.60s. Open the printer to retry or cancel it."), title, printer);
 }
 static void job_outcome(const struct cp_job *job, const char *printer, unsigned index, int ok)
 {
@@ -29,10 +33,10 @@ static void job_outcome(const struct cp_job *job, const char *printer, unsigned 
     spool_notify_text(job, printer, ok, body, sizeof(body));
     snprintf(key, sizeof(key), "queue:%u", index);
     uint32_t serial = ++notify_serial ? notify_serial : ++notify_serial;
-    struct desk_notify_request r = {.serial = serial, .urgency = 1, .timeout_ms = -1, .app = "Printers",
+    struct desk_notify_request r = {.serial = serial, .urgency = 1, .timeout_ms = -1, .app = "Printers", /* l10n-ignore: notification identity (mute key) */
         .icon = ok ? "printer" : "printer-error", .category = ok ? "transfer.complete" : "transfer.error",
-        .summary = ok ? "Document printed" : "Printing failed", .body = body,
-        .action_count = 1, .action_key = {key}, .action_label = {"Open Printer"}};
+        .summary = ok ? _("Document printed") : _("Printing failed"), .body = body,
+        .action_count = 1, .action_key = {key}, .action_label = {_("Open Printer")}};
     struct ciuki_message m[DESK_NOTIFY_MESSAGES];
     int n = desk_notify_messages(&r, m);
     for (int k = 0; k < n; k++) if (ciuki_channel_send(notify_fd, &m[k], DONTWAIT)) return;

@@ -25,7 +25,7 @@ static void ps_begin(FILE *f,const struct cp_page *p,unsigned w,unsigned h)
 static void ps_line(FILE *f,const char *line,unsigned n,unsigned x,unsigned y)
 {
     fprintf(f,"%u %u moveto (",x,y);
-    for(unsigned i=0;i<n;i++){unsigned c=(unsigned char)line[i];if(c=='(' || c==')' || c=='\\')fputc('\\',f);fputc((int)c,f);}fputs(") show\n",f);
+    for(unsigned i=0;i<n;i++){unsigned c=(unsigned char)line[i];if(c=='(' || c==')' || c=='\\')fputc('\\',f);fputc((int)c,f);}fputs(") show\n",f); /* l10n-ignore: PostScript operators and font names */
 }
 static int finish(FILE *f,const char *temp,const char *r,unsigned printer,const char *title,const struct cp_page *p,const char *target)
 {
@@ -192,9 +192,9 @@ int cp_submit_doc(const char *r, unsigned printer, const char *title, const stru
     geometry(&page, &w, &h);
     char temp[CP_PATH + 96]; FILE *f = cp_tempfile(r, temp, sizeof(temp));
     if (!f) return -1;
-    static const char *const ps_face[3][4] = {{"Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"},
+    static const char *const ps_face[3][4] = {{"Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"}, /* l10n-ignore: PostScript operators and font names */
                                               {"Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic"},
-                                              {"Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"}};
+                                              {"Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"}}; /* l10n-ignore: PostScript operators and font names */
     static const unsigned pcl_face[3] = {4148, 4101, 3};
     if (driver == CP_POSTSCRIPT) {
         fprintf(f, "%%!PS-Adobe-3.0\n<< /PageSize [%u %u] >> setpagedevice\n", w, h);

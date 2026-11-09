@@ -33,7 +33,7 @@ enum { C_REPEAT_DELAY=1500, C_REPEAT_SPEED, C_BLINK, C_SWAP, C_TRAILS,
 enum { C_POINTER_SCHEMES=4300, C_POINTER_ROLES, C_POINTER_BROWSE, C_POINTER_SAVE, C_POINTER_DELETE, C_POINTER_NAME, C_POINTER_FILE, C_POINTER_DEFAULT };
 enum { C_KEY_CHOICE=1540, C_KEY_ADD, C_KEY_REMOVE, C_KEY_PROPERTIES, C_KEY_DEFAULT, C_KEY_INDICATOR, C_KEY_HARDWARE };
 static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications"};
-static const char *const page_labels[CP_PAGES] = {"Display Properties", "Mouse", "Keyboard", "Sounds and Audio", "Date and Time", "System", "System", "System", "Network", "Power", "Display Properties", "Display Properties", "Storage and removable devices", "Add/Remove Programs", "Game controllers", "Multimedia", "User Accounts", "User Accounts", "Regional Settings", "Internet Properties", "Add New Hardware", "Accessibility Options", "Taskbar & Start Menu", "Modems Properties", "Dialing Properties", "Notifications"};
+static const char *const page_labels[CP_PAGES] = {N_("Display Properties"), N_("Mouse"), N_("Keyboard"), N_("Sounds and Audio"), N_("Date and Time"), N_("System"), N_("System"), N_("System"), N_("Network"), N_("Power"), N_("Display Properties"), N_("Display Properties"), N_("Storage and removable devices"), N_("Add/Remove Programs"), N_("Game controllers"), N_("Multimedia"), N_("User Accounts"), N_("User Accounts"), N_("Regional Settings"), N_("Internet Properties"), N_("Add New Hardware"), N_("Accessibility Options"), N_("Taskbar & Start Menu"), N_("Modems Properties"), N_("Dialing Properties"), N_("Notifications")};
 static int wallpaper_path(const char *path)
 {
     if (!path || path[0]!='/' || strstr(path,"/../") || strstr(path,"/./")) return 0;
@@ -77,6 +77,10 @@ int cp_page_index(const char *name)
 }
 static struct du_widget *add(struct cp_app *a, enum du_kind k, int id, int x, int y, int w, int h, const char *text)
 { return du_add(a->ui, k, id, (struct du_rect){x, y, w, h}, text); }
+/* fx-l10n: widen a button to its translated label (layout_audit.h margin); an
+ * English label that already fits keeps its box, so English frames do not move. */
+static struct du_widget *fit(struct du_widget *w)
+{ int need = du_label_width(w->text) + 8; if (w && w->box.w < need) w->box.w = need; return w; }
 /* Win98 trackbar for a value slider: 0..hi with a notched thumb; tick > 0 draws tick marks every tick units.
  * A scrollbar of total/page 1 covered 0..total-1, so callers pass hi = total - 1. PgUp/PgDn move big units. */
 static struct du_widget *slider(struct cp_app *a, int id, int x, int y, int w, int hi, int tick)
@@ -125,7 +129,7 @@ static int load(struct cp_app *a, struct ciuki_settings *out)
         if (result && error==EISDIR) {
             char body[256]; snprintf(body,sizeof(body),"%s: %s (%d)",profile_settings(),strerror(error),error);
             text(a,C_STATUS,body);
-        } else text(a,C_STATUS,"Settings could not be read. Your saved preferences have been kept.");
+        } else text(a,C_STATUS,_("Settings could not be read. Your saved preferences have been kept."));
         errno=result ? error : EFBIG; return -1;
     }
     cfg_defaults(out);
@@ -168,11 +172,11 @@ static int sound_commit(struct cp_app *a, const struct sound_scheme *next)
 {
     size_t n=sound_format(next,a->sound_text,sizeof(a->sound_text));
     if (!n || !a->host.save_sounds || a->host.save_sounds(a->host.ctx,a->sound_text,n)) {
-        text(a,C_STATUS,"Sound settings could not be saved."); return -1;
+        text(a,C_STATUS,_("Sound settings could not be saved.")); return -1;
     }
     a->sounds=*next;
     int r=a->host.apply ? a->host.apply(a->host.ctx,DESK_SETTINGS_SOUND_RELOAD,0,0) : -1;
-    text(a,C_STATUS,r ? "Saved. Restart to apply sound settings." : "Sound settings saved and applied.");
+    text(a,C_STATUS,r ? _("Saved. Restart to apply sound settings.") : _("Sound settings saved and applied."));
     return 0;
 }
 static void changed(struct cp_app *a)
@@ -210,11 +214,11 @@ static void changed(struct cp_app *a)
     }
     static char out[CFG_TEXT_MAX];
     size_t n = cfg_format(&now, out, sizeof(out));
-    if (!n || !a->host.save || a->host.save(a->host.ctx, out, n)) { text(a, C_STATUS, "The settings could not be saved."); return; }
+    if (!n || !a->host.save || a->host.save(a->host.ctx, out, n)) { text(a, C_STATUS, _("The settings could not be saved.")); return; }
     a->cfg_loaded=1;
     a->menu_cleared=0;
     int r = a->host.apply ? a->host.apply(a->host.ctx, DESK_SETTINGS_RELOAD, 0, 0) : -1;
-    text(a, C_STATUS, a->host.save_async ? "Saving settings..." : r ? "Saved. The desktop applies it at its next start." : "Saved and applied.");
+    text(a, C_STATUS, a->host.save_async ? _("Saving settings...") : r ? _("Saved. The desktop applies it at its next start.") : _("Saved and applied."));
 }
 #include "regional.inc"
 #include "power.inc"   /* G11: Power Management Properties */
@@ -244,9 +248,9 @@ static void display_copy(struct ciuki_settings *to, const struct ciuki_settings 
 }
 int cp_display_store(struct cp_app *a)
 {
-    if (a->web_invalid) { snprintf(a->status,sizeof(a->status),"Correct the Web item URL or rectangle before applying."); return -EINVAL; }
+    if (a->web_invalid) { snprintf(a->status,sizeof(a->status),_("Correct the Web item URL or rectangle before applying.")); return -EINVAL; }
     for(unsigned i=0;i<CFG_WEB_ITEMS;i++) if(!cfg_web_url_valid(a->cfg.web[i].url)) {
-        snprintf(a->status,sizeof(a->status),"A desktop Web item has an invalid URL.");return -EINVAL;
+        snprintf(a->status,sizeof(a->status),_("A desktop Web item has an invalid URL."));return -EINVAL;
     }
     static struct ciuki_settings current; static char out[CFG_TEXT_MAX];
     if (load(a,&current)) return -1;
@@ -254,7 +258,7 @@ int cp_display_store(struct cp_app *a)
     if(a->display_sounds_dirty && a->host.save_sounds) {
         size_t sounds=sound_format(&a->sounds,a->sound_text,sizeof(a->sound_text));
         if(!sounds || a->host.save_sounds(a->host.ctx,a->sound_text,sounds)) {
-            text(a,C_STATUS,"The theme sound scheme could not be saved."); return -1;
+            text(a,C_STATUS,_("The theme sound scheme could not be saved.")); return -1;
         }
     }
     size_t n = cfg_format(&current, out, sizeof(out));
@@ -264,7 +268,7 @@ int cp_display_store(struct cp_app *a)
             if(restore) (void)a->host.save_sounds(a->host.ctx,a->sound_text,restore);
             if(a->host.apply) a->host.apply(a->host.ctx,DESK_SETTINGS_SOUND_RELOAD,0,0);
         }
-        text(a, C_STATUS, "Display settings could not be saved."); return -1;
+        text(a, C_STATUS, _("Display settings could not be saved.")); return -1;
     }
     if(a->display_sounds_dirty && a->host.apply) a->host.apply(a->host.ctx,DESK_SETTINGS_SOUND_RELOAD,0,0);
     du_theme_use(a->ui,cfg_effective_theme(&a->cfg));
@@ -273,7 +277,7 @@ int cp_display_store(struct cp_app *a)
     a->display_preview = 1; a->display_dirty = 0;
     a->display_write = a->host.save_async;
     if (a->host.apply) a->host.apply(a->host.ctx, DESK_SETTINGS_RELOAD, 0, 0);
-    text(a, C_STATUS, a->display_write ? "Saving display preview..." : "Preview applied. Cancel restores your previous settings.");
+    text(a, C_STATUS, a->display_write ? _("Saving display preview...") : _("Preview applied. Cancel restores your previous settings."));
     return 0;
 }
 void cp_display_accept(struct cp_app *a)
@@ -286,7 +290,7 @@ int cp_display_leave(struct cp_app *a)
 {
     if (!a->display_session) return 1;
     if (a->display_write || a->mode_state == CP_MODE_SAVE) {
-        text(a, C_STATUS, "Waiting for display settings to finish saving..."); return 0;
+        text(a, C_STATUS, _("Waiting for display settings to finish saving...")); return 0;
     }
     if (a->mode_state) { cp_display_cancel(a); return 0; }
     if (a->display_preview) {
@@ -322,12 +326,12 @@ int cp_close(struct cp_app *a)
     np_clear(a);a->np_active=0;a->mm_active=0;a->codec_open=0;
     provider_secrets_clear(a);
     memset(a->dun_password,0,sizeof(a->dun_password));
-    if(a->dun_busy || a->np_busy || a->mm_busy || (a->codec_busy && (a->codec_action==CPC_INSTALL || a->codec_action==CPC_REMOVE)) || a->provider_busy || a->cert_busy) {a->close_pending=1;text(a,C_STATUS,"Waiting for Control Panel operations to finish...");return 0;}
-    if (a->remove_busy) { a->close_pending=1; text(a,C_STATUS,"Waiting for the program removal to finish..."); return 0; }   /* fx-accuninst G9 */
-    if (a->setup_busy) { a->close_pending=1; text(a,C_STATUS,"Waiting for component changes to finish..."); return 0; }
-    if (a->regional_saving) { text(a,C_STATUS,"Waiting for regional settings to finish saving..."); return 0; }
+    if(a->dun_busy || a->np_busy || a->mm_busy || (a->codec_busy && (a->codec_action==CPC_INSTALL || a->codec_action==CPC_REMOVE)) || a->provider_busy || a->cert_busy) {a->close_pending=1;text(a,C_STATUS,_("Waiting for Control Panel operations to finish..."));return 0;}
+    if (a->remove_busy) { a->close_pending=1; text(a,C_STATUS,_("Waiting for the program removal to finish...")); return 0; }   /* fx-accuninst G9 */
+    if (a->setup_busy) { a->close_pending=1; text(a,C_STATUS,_("Waiting for component changes to finish...")); return 0; }
+    if (a->regional_saving) { text(a,C_STATUS,_("Waiting for regional settings to finish saving...")); return 0; }
     if (a->game_save) {
-        game_note(a,"Waiting for game properties to finish saving...");return 0;
+        game_note(a,_("Waiting for game properties to finish saving..."));return 0;
     }
     a->close_pending = 1; a->display_accept = a->navigation_pending = 0;
     /* Adopt an admitted account change and queue its session notice first. */
@@ -343,7 +347,7 @@ void cp_program_removed(struct cp_app *a, int result)
     if (a->host.programs_changed) a->host.programs_changed(a->host.ctx);
     if (a->page==CP_UNINSTALL && !a->setup_tab) build(a);
     char status[96];
-    snprintf(status,sizeof(status),result ? "Removal incomplete: %s. Refresh and try again." : "Program removed.",result ? strerror(-result) : "");
+    snprintf(status,sizeof(status),result ? _("Removal incomplete: %s. Refresh and try again.") : _("Program removed."),result ? strerror(-result) : "");
     text(a,C_STATUS,status);
 }
 void cp_settings_saved(struct cp_app *a, int error)
@@ -371,10 +375,10 @@ void cp_settings_saved(struct cp_app *a, int error)
         else snprintf(body,sizeof(body),"%s (%d)",strerror(error),error);
         text(a,C_STATUS,body);
         if (error!=EISDIR || !a->settings_directory_reported)
-            du_message(a->ui,D_INFO,"Settings not saved",body,DU_DLG_ICON_ERROR,NULL,0,0,0);
+            du_message(a->ui,D_INFO,_("Settings not saved"),body,DU_DLG_ICON_ERROR,NULL,0,0,0);
         if (error==EISDIR) a->settings_directory_reported=1;
     } else {
-        text(a,C_STATUS,"Settings saved and applied.");
+        text(a,C_STATUS,_("Settings saved and applied."));
     }
     cp_display_sync(a);
 }
@@ -553,7 +557,7 @@ static void paint(struct du_ui *u, void *user)
         const struct ap_item *v=&a->cfg.appearance.item[a->appearance_item];
         struct desk_paint target={c->pixels,c->width,c->height,c->clip.x,c->clip.y,c->clip.w,c->clip.h};
         desk_paint_hgradient(&target,244,72,278,40,v->colour,v->gradient);
-        du_text_fit(c,252,86,260,"Appearance sample",v->text);
+        du_text_fit(c,252,86,260,_("Appearance sample"),v->text);
     }
     else if(a->page==CP_FONTS) cp_fonts_paint(a,c);
     else if (a->page == CP_SYSTEM && a->system_tab == 0 && a->host.portrait) {
@@ -570,7 +574,7 @@ static void paint(struct du_ui *u, void *user)
 
 /* ---- state to widgets ---- */
 static void toggle_label(struct cp_app *a, int id, const char *name, int on)
-{ char s[64]; snprintf(s, sizeof(s), "%s: %s", name, on ? "On" : "Off"); text(a, id, s); }
+{ char s[64]; snprintf(s, sizeof(s), "%s: %s", name, on ? _("On") : _("Off")); text(a, id, s); }
 static void sync(struct cp_app *a)
 {
     struct du_ui *u=a->ui;
@@ -601,11 +605,11 @@ static void sync(struct cp_app *a)
     for (int k = 0; k < CP_POSITIONS; k++) if ((w = du_get(u, C_POS0 + k))) w->def = mode_order[k] == a->cfg.wallpaper_mode;
     static const int rgb_ids[3]={C_RGB_R,C_RGB_G,C_RGB_B};
     for (unsigned k=0;k<3;k++) if ((w=du_get(u,rgb_ids[k]))) w->value=(int)((a->cfg.desktop_color>>(16-k*8))&255u);
-    toggle_label(a, C_ICONS, "Desktop icons", a->cfg.desktop_icons);
+    toggle_label(a, C_ICONS, _("Desktop icons"), a->cfg.desktop_icons);
     if ((w=du_get(u,CP_WALL_PATTERN))) du_combo_set(w,a->pattern_items,DESK_WALL_PATTERNS,a->cfg.wallpaper_pattern);
     char s[64];
     if ((w = du_get(u, C_SPEED))) w->value = a->cfg.mouse_speed - CFG_MOUSE_MIN;
-    snprintf(s, sizeof(s), "%d of %d%s", a->cfg.mouse_speed, CFG_MOUSE_MAX, a->cfg.mouse_speed == CFG_MOUSE_NORMAL ? " (normal)" : ""); text(a, C_SPEED_V, s);
+    snprintf(s, sizeof(s), _("%d of %d%s"), a->cfg.mouse_speed, CFG_MOUSE_MAX, a->cfg.mouse_speed == CFG_MOUSE_NORMAL ? _(" (normal)") : ""); text(a, C_SPEED_V, s);
     if ((w = du_get(u, C_DBL))) w->value = (a->cfg.double_click_ms - 200) / 100;
     snprintf(s, sizeof(s), "%d ms", a->cfg.double_click_ms); text(a, C_DBL_V, s);
     if (a->page==CP_MOUSE || a->page==CP_KEYBOARD) {
@@ -618,7 +622,7 @@ static void sync(struct cp_app *a)
         if ((w=du_get(u,C_LAYOUT_SWITCH))) du_combo_set(w,a->switch_items,3,a->cfg.layout_switch);
         if ((w=du_get(u,C_KEY_INDICATOR))) w->value=a->cfg.language_indicator;
         unsigned scheme=(unsigned)a->cfg.pointer_scheme<CFG_POINTER_BUILTINS ? (unsigned)a->cfg.pointer_scheme : 0;
-        snprintf(s,sizeof(s),"Pointers: %s",a->cfg.pointer_name[0] ? a->cfg.pointer_name : cfg_pointer_names[scheme]);
+        snprintf(s,sizeof(s),_("Pointers: %s"),a->cfg.pointer_name[0] ? a->cfg.pointer_name : D_("desktop", cfg_pointer_names[scheme]));   /* fx-l10n: names owned by the desktop catalog */
         text(a,C_POINTER,s);
     }
     if (a->page==CP_KEYBOARD) {
@@ -627,8 +631,8 @@ static void sync(struct cp_app *a)
         a->key_count=0;
         for (int k=0;k<CFG_KEYS_COUNT;k++) if (a->cfg.keyboard_mask&(1u<<k)) {
             int row=a->key_count++;a->key_ids[row]=k;
-            snprintf(a->key_labels[row],sizeof(a->key_labels[row]),"%s%s",cfg_keyboard_labels[k],
-                k==a->cfg.keyboard_default ? " (Default)" : "");
+            snprintf(a->key_labels[row],sizeof(a->key_labels[row]),"%s%s",D_("desktop", cfg_keyboard_labels[k]),
+                k==a->cfg.keyboard_default ? _(" (Default)") : "");
             a->key_items[row].text[0]=a->key_labels[row];a->key_items[row].selected=k==a->key_selected;
         }
         if ((w=du_get(u,C_KEY))) {
@@ -641,9 +645,9 @@ static void sync(struct cp_app *a)
     }
     if ((w = du_get(u, C_VOL))) { w->value = a->volume; w->disabled = !a->mixer_ok; }
     snprintf(s, sizeof(s), "%d%%", a->volume); text(a, C_VOL_V, s);
-    toggle_label(a, C_MUTE, "Mute", a->muted);
+    toggle_label(a, C_MUTE, _("Mute"), a->muted);
     if ((w = du_get(u, C_MUTE))) w->disabled = !a->mixer_ok;
-    text(a, C_AUDIO, a->mixer_ok ? "Master output of the sound card (/dev/mixer)." : "No audio device: /dev/mixer is unavailable.");
+    text(a, C_AUDIO, a->mixer_ok ? _("Master output of the sound card (/dev/mixer).") : _("No audio device: /dev/mixer is unavailable."));
     for (unsigned k = 0; k < SOUND_EVENTS; k++) a->sound_items[k].selected = k == a->sound_selected;
     if ((w = du_get(u,C_SOUND_LIST))) w->active = a->sound_selected;
     if ((w = du_get(u,C_SOUND_ENABLED))) w->value = a->sounds.enabled;
@@ -657,10 +661,10 @@ static void sync(struct cp_app *a)
     if ((w = du_get(u,C_UI_VOL))) w->value = a->sounds.volume;
     snprintf(a->sound_volume_label,sizeof(a->sound_volume_label),"%d%%",a->sounds.volume);
     text(a,C_UI_VOL_V,a->sound_volume_label);
-    for (unsigned k = 0; k < SOUND_EVENTS; k++) a->sound_items[k].text[1] = a->sounds.file[k][0] ? a->sounds.file[k] : "(None)";
+    for (unsigned k = 0; k < SOUND_EVENTS; k++) a->sound_items[k].text[1] = a->sounds.file[k][0] ? a->sounds.file[k] : _("(None)");
     if ((w = du_get(u,C_HARDWARE))) w->disabled = a->audio_testing;
-    toggle_label(a, C_H24, "24-hour clock", a->cfg.clock_24h);
-    toggle_label(a, C_SECONDS, "Show seconds", a->cfg.clock_seconds);
+    toggle_label(a, C_H24, _("24-hour clock"), a->cfg.clock_24h);
+    toggle_label(a, C_SECONDS, _("Show seconds"), a->cfg.clock_seconds);
     if ((w = du_get(u,C_TASKBAR_CLOCK))) w->value = a->cfg.taskbar_clock;
     if ((w = du_get(u,C_QUICK_LAUNCH))) w->value = a->cfg.quick_launch;
     if ((w=du_get(u,C_TASKBAR_TOP))) w->value=a->cfg.taskbar_top;
@@ -684,27 +688,27 @@ void cp_audio_result(struct cp_app *a, int result)
     int read = a->host.audio_diagnostics ? a->host.audio_diagnostics(a->host.ctx, &d) : -1;
     char message[512];
     if (read || d.version != 1 || d.size != sizeof(d)) {
-        snprintf(message, sizeof(message), "1 kHz tone result: %d\nKernel audio diagnostics unavailable (error %d).", result, read);
+        snprintf(message, sizeof(message), _("1 kHz tone result: %d\nKernel audio diagnostics unavailable (error %d)."), result, read);
     } else {
         int compared = a->audio_before_ok && d.codec_id == a->audio_before.codec_id &&
                        d.fetched_frames >= a->audio_before.fetched_frames && d.irqs >= a->audio_before.irqs;
         uint64_t fetched = compared ? d.fetched_frames - a->audio_before.fetched_frames : 0;
         uint64_t irqs = compared ? d.irqs - a->audio_before.irqs : 0;
         snprintf(message, sizeof(message),
-                 "1 kHz tone result: %d\nController: %04x:%04x  Codec: %08x\n"
+                 _("1 kHz tone result: %d\nController: %04x:%04x  Codec: %08x\n"
                  "DMA advanced: %s (%llu frames)\nIRQs received: %s (%llu, line %u)\n"
                  "CIV: %u  PICB: %u  Kernel error: %d\nPower: %04x  Master: %04x  PCM: %04x\nRate: %u\n"
-                 "Backend: %s%s\nKernel observations; check whether the tone was heard.",
+                 "Backend: %s%s\nKernel observations; check whether the tone was heard."),
                  result, d.controller >> 16, d.controller & 0xffff, d.codec_id,
-                 compared ? fetched ? "yes" : "no" : "unknown", (unsigned long long)fetched,
-                 compared ? irqs ? "yes" : "no" : "unknown", (unsigned long long)irqs, d.irq_line,
+                 compared ? fetched ? C_("audio diag", "yes") : C_("audio diag", "no") : C_("audio diag", "unknown"), (unsigned long long)fetched,
+                 compared ? irqs ? C_("audio diag", "yes") : C_("audio diag", "no") : C_("audio diag", "unknown"), (unsigned long long)irqs, d.irq_line,
                  d.civ, d.picb, d.last_error, d.power, d.master, d.pcm, d.rate,
-                 d.flags & CIUKI_AUDIO_DIAG_READY ? "ready" : "unavailable",
-                 d.flags & CIUKI_AUDIO_DIAG_QUARANTINE ? ", quarantined" : "");
+                 d.flags & CIUKI_AUDIO_DIAG_READY ? C_("audio diag", "ready") : C_("audio diag", "unavailable"),
+                 d.flags & CIUKI_AUDIO_DIAG_QUARANTINE ? _(", quarantined") : "");
     }
-    static const char *const buttons[] = {"OK"};
-    du_message(a->ui, 899, "Test audio hardware", message, DU_DLG_ICON_INFO, buttons, 1, 0, 0);
-    text(a,C_STATUS,result ? "Audio test failed; see hardware diagnostics." : "Audio test finished; see hardware diagnostics.");
+    const char *const buttons[] = {"OK"};
+    du_message(a->ui, 899, _("Test audio hardware"), message, DU_DLG_ICON_INFO, buttons, 1, 0, 0);
+    text(a,C_STATUS,result ? _("Audio test failed; see hardware diagnostics.") : _("Audio test finished; see hardware diagnostics."));
     sync(a);
 }
 /* Browse owns a private path until its completion; no UI/settings reads on
@@ -722,7 +726,7 @@ static void pointer_browse_poll(struct cp_app *a)
     cp_job_finish(&a->pointer_job);
     if (a->pointer_submitted!=a->pointer_generation || a->page!=CP_MOUSE || a->mouse_tab!=1) return;
     if (!a->pointer_valid || cfg_pointer_browse(&a->cfg,a->pointer_requested_role,a->pointer_path))
-        text(a,C_STATUS,"Choose a valid CUR or ANI cursor (up to 64 pixels).");
+        text(a,C_STATUS,_("Choose a valid CUR or ANI cursor (up to 64 pixels)."));
     else { a->cfg.pointer_name[0]=0; changed(a); build(a); }
 }
 /* fx-uaccounts: adopt every finished worker result (User Accounts / Users,
@@ -784,8 +788,8 @@ void cp_tick(struct cp_app *a)
     if (a->page!=CP_SYSTEM) return;
     char previous[sizeof(a->clock_line)]; memcpy(previous,a->clock_line,sizeof(previous));
     uint64_t t = a->host.now ? a->host.now(a->host.ctx) : 0;
-    static const char *const wd[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
-    static const char *const mo[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
+    const char *const wd[] = {_("Sunday"), _("Monday"), _("Tuesday"), _("Wednesday"), _("Thursday"), _("Friday"), _("Saturday")};
+    const char *const mo[] = {_("January"), _("February"), _("March"), _("April"), _("May"), _("June"), _("July"), _("August"), _("September"), _("October"), _("November"), _("December")};
     unsigned h = (unsigned)(t / 3600 % 24), m = (unsigned)(t / 60 % 60), sec = (unsigned)(t % 60);
     if (a->cfg.clock_24h) snprintf(a->clock_line, sizeof(a->clock_line), a->cfg.clock_seconds ? "%02u:%02u:%02u" : "%02u:%02u", h, m, sec);
     else if (a->cfg.clock_seconds) snprintf(a->clock_line, sizeof(a->clock_line), "%u:%02u:%02u %s", h % 12 ? h % 12 : 12, m, sec, h < 12 ? "AM" : "PM");
@@ -800,7 +804,7 @@ void cp_tick(struct cp_app *a)
         uint64_t seconds = a->devices.uptime_ms / 1000;
         uint64_t current = a->host.monotonic ? a->host.monotonic(a->host.ctx) : a->ui->now;
         if (current >= a->snapshot_time) seconds += (current - a->snapshot_time) / 1000000000ull;
-        char uptime[96]; snprintf(uptime, sizeof(uptime), "Uptime: %llu days, %02u:%02u:%02u", (unsigned long long)(seconds / 86400),
+        char uptime[96]; snprintf(uptime, sizeof(uptime), P_("Uptime: %llu days, %02u:%02u:%02u", "Uptime: %llu days, %02u:%02u:%02u", (unsigned long)(seconds / 86400)), (unsigned long long)(seconds / 86400),
             (unsigned)(seconds / 3600 % 24), (unsigned)(seconds / 60 % 60), (unsigned)(seconds % 60));
         text(a, C_UPTIME, uptime);
     }
@@ -809,7 +813,7 @@ static void log_refresh(struct cp_app *a)
 {
     static char bytes[CP_LOG_BYTES]; size_t length=0; uint32_t total=0;
     if (!a->log.text && du_ta_init(&a->log,CP_LOG_BYTES)) {
-        snprintf(a->log_status,sizeof(a->log_status),"The log view could not be allocated."); return;
+        snprintf(a->log_status,sizeof(a->log_status),_("The log view could not be allocated.")); return;
     }
     a->log.readonly=1;
     int error=a->host.log_read ? a->host.log_read(a->host.ctx,a->log_offset,bytes,sizeof(bytes),&length,&total) : -ENOSYS;
@@ -819,13 +823,13 @@ static void log_refresh(struct cp_app *a)
     }
     if (error || length>sizeof(bytes) || a->log_offset>total || length>total-a->log_offset) {
         if (!error) error=-EIO;
-        snprintf(a->log_status,sizeof(a->log_status),"Boot log unavailable: %s (%d)",strerror(error<0 ? -error : error),error<0 ? -error : error);
+        snprintf(a->log_status,sizeof(a->log_status),_("Boot log unavailable: %s (%d)"),strerror(error<0 ? -error : error),error<0 ? -error : error);
         a->log_total=0; du_ta_set_text(&a->log,"",0);
     } else {
         a->log_total=total;
         for (size_t k=0;k<length;k++) if (!bytes[k]) bytes[k]=' ';
         du_ta_set_text(&a->log,bytes,length);
-        snprintf(a->log_status,sizeof(a->log_status),"Boot log (read-only): bytes %u-%u of %u",length ? a->log_offset+1 : 0,a->log_offset+(unsigned)length,total);
+        snprintf(a->log_status,sizeof(a->log_status),_("Boot log (read-only): bytes %u-%u of %u"),length ? a->log_offset+1 : 0,a->log_offset+(unsigned)length,total);
     }
     text(a,CP_LOG_STATUS,a->log_status);
     struct du_widget *w=du_get(a->ui,CP_LOG_PREV); if (w) w->disabled=!a->log_total || !a->log_offset;
@@ -835,8 +839,8 @@ static void log_refresh(struct cp_app *a)
 static void menu_begin(struct cp_app *a)
 {
     int r=a->host.menu_begin ? a->host.menu_begin(a->host.ctx,&a->menu_edit,a->menu_args) : -ENOSYS;
-    if (r) text(a,C_STATUS,"The Start menu operation could not be started. Try again.");
-    else { a->menu_busy=1;text(a,C_STATUS,"Updating Start menu..."); }
+    if (r) text(a,C_STATUS,_("The Start menu operation could not be started. Try again."));
+    else { a->menu_busy=1;text(a,C_STATUS,_("Updating Start menu...")); }
 }
 void cp_menu_poll(struct cp_app *a)
 {
@@ -845,7 +849,7 @@ void cp_menu_poll(struct cp_app *a)
     if (!a->menu.error && a->menu.operation==SH_EDIT_CLEAR) { a->menu_cleared=1;a->cfg.recent_count=0;changed(a); }
     if (!a->menu.error && a->host.programs_changed && a->menu.operation!=SH_EDIT_REFRESH) a->host.programs_changed(a->host.ctx);
     if (a->page==CP_TASKBAR && a->taskbar_tab==1) build(a);
-    text(a,C_STATUS,a->menu.error ? "The Start menu operation failed. Check the path and try again." : "Start menu updated.");
+    text(a,C_STATUS,a->menu.error ? _("The Start menu operation failed. Check the path and try again.") : _("Start menu updated."));
 }
 static void menu_refresh(struct cp_app *a)
 {
@@ -870,39 +874,39 @@ static int taskbar_event(struct cp_app *a,const struct du_event *e)
             for (unsigned k=0;k<a->menu.count;k++) a->menu_items[k].selected=k==a->menu_selected;
         }return 1;
     case CP_START_ADD:
-        if (e->type==DU_EV_ACTIVATE) du_file_dialog(u,CP_ADD_TARGET,0,"Create Shortcut - select a program or document","/","",NULL,NULL);
+        if (e->type==DU_EV_ACTIVATE) du_file_dialog(u,CP_ADD_TARGET,0,_("Create Shortcut - select a program or document"),"/","",NULL,NULL);
         return 1;
     case CP_ADD_TARGET:
         if (e->type==DU_EV_DIALOG && !e->index && e->text) {
-            if (strlen(e->text)>=sizeof(a->menu_target)) { text(a,C_STATUS,"The target path is too long.");return 1; }
+            if (strlen(e->text)>=sizeof(a->menu_target)) { text(a,C_STATUS,_("The target path is too long."));return 1; }
             strcpy(a->menu_target,e->text);
-            du_input_box(u,CP_ADD_ARGS,"Create Shortcut","Arguments (leave empty for none):","");
+            du_input_box(u,CP_ADD_ARGS,_("Create Shortcut"),_("Arguments (leave empty for none):"),"");
         }return 1;
     case CP_ADD_ARGS:
         if (e->type==DU_EV_DIALOG && !e->index && e->text) {
             snprintf(a->menu_args,sizeof(a->menu_args),"%s",e->text);
-            du_input_box(u,CP_ADD_FOLDER,"Select Program Folder","Choose a folder in Start Menu/Programs (subfolders are allowed):",SH_PROGRAMS_FOLDER);
+            du_input_box(u,CP_ADD_FOLDER,_("Select Program Folder"),_("Choose a folder in Start Menu/Programs (subfolders are allowed):"),SH_PROGRAMS_FOLDER);
         }return 1;
     case CP_ADD_FOLDER:
         if (e->type==DU_EV_DIALOG && !e->index && e->text) {
             size_t prefix=strlen(SH_PROGRAMS_FOLDER);
             if (strlen(e->text)>=sizeof(a->menu_folder) || strncmp(e->text,SH_PROGRAMS_FOLDER,prefix) || (e->text[prefix] && e->text[prefix]!='/') || strstr(e->text,"/../")) {
-                text(a,C_STATUS,"Choose a folder inside Start Menu/Programs.");return 1;
+                text(a,C_STATUS,_("Choose a folder inside Start Menu/Programs."));return 1;
             }
             strcpy(a->menu_folder,e->text);
             const char *name=strrchr(a->menu_target,'/');
-            du_input_box(u,CP_ADD_NAME,"Select a Title","Type a name for the shortcut:",name ? name+1 : a->menu_target);
+            du_input_box(u,CP_ADD_NAME,_("Select a Title"),_("Type a name for the shortcut:"),name ? name+1 : a->menu_target);
         }return 1;
     case CP_ADD_NAME:
         if (e->type==DU_EV_DIALOG && !e->index && e->text) {
-            if (strlen(e->text)>58 || !*e->text || strchr(e->text,'/') || strchr(e->text,'\\')) { text(a,C_STATUS,"Choose a shorter name without slashes.");return 1; }
+            if (strlen(e->text)>58 || !*e->text || strchr(e->text,'/') || strchr(e->text,'\\')) { text(a,C_STATUS,_("Choose a shorter name without slashes."));return 1; }
             memset(&a->menu_edit,0,sizeof(a->menu_edit));a->menu_edit.operation=SH_EDIT_ADD;
             strcpy(a->menu_edit.path,a->menu_target);strcpy(a->menu_edit.destination,a->menu_folder);strcpy(a->menu_edit.name,e->text);menu_begin(a);
         }return 1;
     case CP_START_REMOVE:
         if (e->type==DU_EV_ACTIVATE && a->menu_selected<a->menu.count) {
-            static const char *const buttons[]={"Remove","Cancel"};
-            du_message(u,CP_REMOVE_CONFIRM,"Remove Shortcuts/Folders","Remove the selected shortcut from the Start menu? The program is kept installed.",DU_DLG_ICON_QUESTION,buttons,2,1,1);
+            const char *const buttons[]={_("Remove"),_("Cancel")};
+            du_message(u,CP_REMOVE_CONFIRM,_("Remove Shortcuts/Folders"),_("Remove the selected shortcut from the Start menu? The program is kept installed."),DU_DLG_ICON_QUESTION,buttons,2,1,1);
         }return 1;
     case CP_REMOVE_CONFIRM:
         if (e->type==DU_EV_DIALOG && !e->index && a->menu_selected<a->menu.count) {
@@ -910,7 +914,7 @@ static int taskbar_event(struct cp_app *a,const struct du_event *e)
             strcpy(a->menu_edit.path,a->menu.entries[a->menu_selected].path);menu_begin(a);
         }return 1;
     case CP_START_ADVANCED:
-        if (e->type==DU_EV_ACTIVATE && (!a->host.menu_explore || a->host.menu_explore(a->host.ctx,SH_START_FOLDER))) text(a,C_STATUS,"The Start Menu folder could not be opened.");
+        if (e->type==DU_EV_ACTIVATE && (!a->host.menu_explore || a->host.menu_explore(a->host.ctx,SH_START_FOLDER))) text(a,C_STATUS,_("The Start Menu folder could not be opened."));
         return 1;
     case CP_START_CLEAR:
         if (e->type==DU_EV_ACTIVATE) { memset(&a->menu_edit,0,sizeof(a->menu_edit));a->menu_edit.operation=SH_EDIT_CLEAR;menu_begin(a); }
@@ -930,39 +934,39 @@ static void appearance_build(struct cp_app *a)
         if(!*name) continue;
         unsigned n=a->appearance_count++;
         snprintf(a->appearance_names[n],AP_NAME_MAX,"%s",name);
-        a->appearance_schemes[n]=(struct du_item){.text={a->appearance_names[n]},.selected=!strcmp(name,a->display_tab==CP_THEMES ? a->cfg.desktop_theme_name : a->cfg.scheme)};
+        a->appearance_schemes[n]=(struct du_item){.text={D_("desktop", a->appearance_names[n])},.selected=!strcmp(name,a->display_tab==CP_THEMES ? a->cfg.desktop_theme_name : a->cfg.scheme)};
     }
-    add(a,DU_LABEL,4190,24,44,190,16,"Scheme:");
+    add(a,DU_LABEL,4190,24,44,190,16,_("Scheme:"));
     w=add(a,DU_LISTVIEW,A_SCHEME,24,64,200,80,"");
-    w->items=a->appearance_schemes; w->count=a->appearance_count; list_style(w,"Scheme");
+    w->items=a->appearance_schemes; w->count=a->appearance_count; list_style(w,_("Scheme"));
     for(unsigned i=0;i<a->appearance_count;i++) if(a->appearance_schemes[i].selected) w->active=i;
     du_list_ensure(w,w->active);
-    add(a,DU_BUTTON,A_SAVE,24,150,96,24,"Save As...");
-    if(a->display_tab==CP_APPEARANCE) add(a,DU_BUTTON,4132,244,114,278,20,"Installed Fonts...");
-    add(a,DU_BUTTON,A_DELETE,128,150,96,24,"Delete");
+    add(a,DU_BUTTON,A_SAVE,24,150,96,24,_("Save As..."));
+    if(a->display_tab==CP_APPEARANCE) add(a,DU_BUTTON,4132,244,114,278,20,_("Installed Fonts..."));
+    add(a,DU_BUTTON,A_DELETE,128,150,96,24,_("Delete"));
     if(a->display_tab==CP_THEMES) {
-        add(a,DU_LABEL,4191,24,194,490,18,"A package includes appearance, wallpaper, sounds, pointers,");
-        add(a,DU_LABEL,4192,24,222,490,18,"screen saver and icon sizes. Save As captures current choices.");
+        add(a,DU_LABEL,4191,24,194,490,18,_("A package includes appearance, wallpaper, sounds, pointers,"));
+        add(a,DU_LABEL,4192,24,222,490,18,_("screen saver and icon sizes. Save As captures current choices."));
         return;
     }
-    for(int i=0;i<AP_ITEMS;i++) a->appearance_items[i]=(struct du_item){.text={ap_item_name(i)},.selected=i==a->appearance_item};
+    for(int i=0;i<AP_ITEMS;i++) a->appearance_items[i]=(struct du_item){.text={D_("desktop", ap_item_name(i))},.selected=i==a->appearance_item};
     w=add(a,DU_LISTVIEW,A_ITEMS,24,198,200,144,""); w->items=a->appearance_items; w->count=AP_ITEMS;
-    w->active=(unsigned)a->appearance_item; list_style(w,"Item"); du_list_ensure(w,w->active);
+    w->active=(unsigned)a->appearance_item; list_style(w,_("Item")); du_list_ensure(w,w->active);
     struct ap_item *v=&a->cfg.appearance.item[a->appearance_item];
-    const char *const labels[]={"Colour 1","Colour 2","Text colour"};
+    const char *const labels[]={_("Colour 1"),_("Colour 2"),_("Text colour")};
     const uint32_t colours[]={v->colour,v->gradient,v->text}; char value[32];
     for(int i=0;i<3;i++) {
         add(a,DU_LABEL,4193+i,244,142+i*26,100,18,labels[i]);
         snprintf(value,sizeof(value),"%06x",(unsigned)colours[i]);
         add(a,DU_EDIT,A_COLOUR+i,352,138+i*26,170,24,value);
     }
-    snprintf(value,sizeof(value),"Size: %u pixels",v->size); add(a,DU_LABEL,4196,244,222,278,18,value);
+    snprintf(value,sizeof(value),_("Size: %u pixels"),v->size); add(a,DU_LABEL,4196,244,222,278,18,value);
     w=slider(a,A_SIZE,244,242,278,ap_size_max(a->appearance_item)-ap_size_min(a->appearance_item),0); w->value=v->size-ap_size_min(a->appearance_item);
-    snprintf(value,sizeof(value),"Font: %s",desk_font(v->font)->name); add(a,DU_BUTTON,A_FONT,244,270,278,24,value);
-    snprintf(value,sizeof(value),"Point size: %u",v->points); add(a,DU_LABEL,4197,244,300,278,16,value);
+    snprintf(value,sizeof(value),_("Font: %s"),desk_font(v->font)->name); add(a,DU_BUTTON,A_FONT,244,270,278,24,value);
+    snprintf(value,sizeof(value),_("Point size: %u"),v->points); add(a,DU_LABEL,4197,244,300,278,16,value);
     w=slider(a,A_POINTS,244,316,140,30,0); w->value=v->points-6;
-    add(a,DU_BUTTON,A_BOLD,390,316,64,24,(v->style&1) ? "Bold: On" : "Bold");
-    add(a,DU_BUTTON,A_ITALIC,458,316,64,24,(v->style&2) ? "Italic: On" : "Italic");
+    add(a,DU_BUTTON,A_BOLD,390,316,64,24,(v->style&1) ? _("Bold: On") : _("Bold"));
+    add(a,DU_BUTTON,A_ITALIC,458,316,64,24,(v->style&2) ? _("Italic: On") : _("Italic"));
     (void)u;
 }
 static int appearance_event(struct cp_app *a,const struct du_event *e)
@@ -990,15 +994,15 @@ static int appearance_event(struct cp_app *a,const struct du_event *e)
     } else if(e->id==A_ITEMS && e->type==DU_EV_SELECT && e->index>=0 && e->index<AP_ITEMS) {
         a->appearance_item=e->index; rebuild=1;
     } else if(e->id==A_SAVE && e->type==DU_EV_ACTIVATE) {
-        du_input_box(a->ui,A_SAVE_NAME,"Save Scheme","Type a name for this scheme:","My Scheme");
+        du_input_box(a->ui,A_SAVE_NAME,_("Save Scheme"),_("Type a name for this scheme:"),_("My Scheme"));
     } else if(e->id==A_SAVE_NAME && e->type==DU_EV_DIALOG && !e->index && e->text) {
         changed=!(a->display_tab==CP_THEMES ? cfg_desktop_theme_save(&a->cfg,e->text,&a->sounds) : cfg_scheme_save(&a->cfg,e->text));
         if(changed && a->display_tab==CP_THEMES) snprintf(a->cfg.desktop_theme_name,sizeof(a->cfg.desktop_theme_name),"%s",e->text);
         rebuild=1;
-        if(!changed) text(a,C_STATUS,"Choose a unique name; the user scheme catalogue may be full.");
+        if(!changed) text(a,C_STATUS,_("Choose a unique name; the user scheme catalogue may be full."));
     } else if(e->id==A_DELETE && e->type==DU_EV_ACTIVATE) {
         changed=!(a->display_tab==CP_THEMES ? cfg_desktop_theme_delete(&a->cfg,a->cfg.desktop_theme_name) : cfg_scheme_delete(&a->cfg,a->cfg.scheme)); rebuild=1;
-        if(!changed) text(a,C_STATUS,"Built-in schemes cannot be deleted.");
+        if(!changed) text(a,C_STATUS,_("Built-in schemes cannot be deleted."));
     } else if(e->id>=A_COLOUR && e->id<=A_TEXT && (e->type==DU_EV_CHANGE || e->type==DU_EV_COMMIT)) {
         struct du_widget *w=du_get(a->ui,e->id); uint32_t value;
         if(w && strlen(w->text)==6 && ap_unhex(w->text,6,&value)) {
@@ -1011,7 +1015,7 @@ static int appearance_event(struct cp_app *a,const struct du_event *e)
         if(e->index>=0 && e->index<(e->id==A_SIZE ? ap_size_max(a->appearance_item)-ap_size_min(a->appearance_item)+1 : 31)) {
             if(e->id==A_SIZE) v->size=(uint8_t)(e->index+ap_size_min(a->appearance_item)); else v->points=(uint8_t)(e->index+6);
             char label[64];
-            snprintf(label,sizeof(label),e->id==A_SIZE ? "Size: %u pixels" : "Point size: %u",e->id==A_SIZE ? v->size : v->points);
+            snprintf(label,sizeof(label),e->id==A_SIZE ? _("Size: %u pixels") : _("Point size: %u"),e->id==A_SIZE ? v->size : v->points);
             text(a,e->id==A_SIZE ? 4196 : 4197,label); changed=1;
         }
     } else if(e->id==A_FONT && e->type==DU_EV_ACTIVATE) { v->font=(v->font+1)%DESK_FONTS; changed=rebuild=1; }
@@ -1020,7 +1024,7 @@ static int appearance_event(struct cp_app *a,const struct du_event *e)
     else if((e->id==A_SMALL || e->id==A_LARGE) && e->type==DU_EV_ACTIVATE) { p->dpi=e->id==A_SMALL ? 96 : 120; changed=rebuild=1; }
     else if(e->id==A_DPI && e->type==DU_EV_CHANGE && e->index>=0 && e->index<=192) {
         char label[64]; p->dpi=(uint16_t)(48+e->index);
-        snprintf(label,sizeof(label),"Custom: %u dpi",p->dpi); text(a,4198,label); changed=1;
+        snprintf(label,sizeof(label),_("Custom: %u dpi"),p->dpi); text(a,4198,label); changed=1;
     }
     if(changed) {
         a->cfg.appearance_set=1; a->cfg.desktop_color=p->item[AP_DESKTOP].colour;
@@ -1033,19 +1037,19 @@ static int appearance_event(struct cp_app *a,const struct du_event *e)
 static void web_build(struct cp_app *a)
 {
     struct cfg_web_item *item=&a->cfg.web[a->web_selected];
-    add(a,DU_CHECKBOX,CP_WEB_ENABLE,24,48,510,24,"View Web content on the desktop")->value=a->cfg.web_enabled;
-    for (unsigned i=0;i<CFG_WEB_ITEMS;i++) a->web_items[i]=(struct du_item){.text={a->cfg.web[i].url[0] ? a->cfg.web[i].url : "(empty desktop item)"}};
+    add(a,DU_CHECKBOX,CP_WEB_ENABLE,24,48,510,24,_("View Web content on the desktop"))->value=a->cfg.web_enabled;
+    for (unsigned i=0;i<CFG_WEB_ITEMS;i++) a->web_items[i]=(struct du_item){.text={a->cfg.web[i].url[0] ? a->cfg.web[i].url : _("(empty desktop item)")}};
     struct du_widget *list=add(a,DU_LISTVIEW,CP_WEB_LIST,24,80,510,96,"");
     list->items=a->web_items;list->count=CFG_WEB_ITEMS;list->active=a->web_selected;
-    list_style(list,"Web page");
-    add(a,DU_LABEL,6210,24,184,510,18,"Web page (http://, https:// or file:///):");
+    list_style(list,_("Web page"));
+    add(a,DU_LABEL,6210,24,184,510,18,_("Web page (http://, https:// or file:///):"));
     add(a,DU_EDIT,CP_WEB_URL,24,206,510,24,item->url);
-    add(a,DU_LABEL,6211,24,238,510,18,"Left                 Top                  Width                Height");
+    add(a,DU_LABEL,6211,24,238,510,18,_("Left                 Top                  Width                Height"));
     int values[]={item->x,item->y,item->width,item->height};
     for(unsigned i=0;i<4;i++) { char value[16];snprintf(value,sizeof(value),"%d",values[i]);add(a,DU_EDIT,CP_WEB_X+(int)i,24+(int)i*130,260,112,24,value); }
-    add(a,DU_BUTTON,CP_WEB_REMOVE,24,300,160,24,"Remove item");
-    add(a,DU_BUTTON,CP_WEB_REFRESH,200,300,160,24,"Refresh Web items");
-    snprintf(a->status,sizeof(a->status),"Select an empty row to add a page. Apply saves the desktop items.");
+    add(a,DU_BUTTON,CP_WEB_REMOVE,24,300,160,24,_("Remove item"));
+    add(a,DU_BUTTON,CP_WEB_REFRESH,200,300,160,24,_("Refresh Web items"));
+    snprintf(a->status,sizeof(a->status),_("Select an empty row to add a page. Apply saves the desktop items."));
 }
 static int web_event(struct cp_app *a,const struct du_event *e)
 {
@@ -1053,7 +1057,7 @@ static int web_event(struct cp_app *a,const struct du_event *e)
     struct cfg_web_item *item=&a->cfg.web[a->web_selected]; int changed=0;
     if(e->id==CP_WEB_ENABLE && e->type==DU_EV_ACTIVATE) { a->cfg.web_enabled=!a->cfg.web_enabled;du_get(a->ui,CP_WEB_ENABLE)->value=a->cfg.web_enabled;changed=1; }
     else if(e->id==CP_WEB_LIST && e->type==DU_EV_SELECT && e->index>=0 && e->index<CFG_WEB_ITEMS) {
-        if(a->web_invalid) { text(a,C_STATUS,"Correct the Web item before selecting another row.");return 1; }
+        if(a->web_invalid) { text(a,C_STATUS,_("Correct the Web item before selecting another row."));return 1; }
         a->web_selected=(unsigned)e->index;build(a);return 1;
     }
     else if(e->id==CP_WEB_URL && e->type==DU_EV_CHANGE) {
@@ -1066,12 +1070,12 @@ static int web_event(struct cp_app *a,const struct du_event *e)
         a->web_invalid=(a->web_invalid & ~(2u<<field)) | (valid ? 0u : 2u<<field);
         if(valid) { int *fields[]={&item->x,&item->y,&item->width,&item->height};*fields[field]=(int)value;changed=1; }
     } else if((e->id==CP_WEB_REMOVE || e->id==CP_WEB_REFRESH) && e->type==DU_EV_ACTIVATE) {
-        if(e->id==CP_WEB_REFRESH && a->web_invalid) { text(a,C_STATUS,"Correct the Web item before refreshing.");return 1; }
+        if(e->id==CP_WEB_REFRESH && a->web_invalid) { text(a,C_STATUS,_("Correct the Web item before refreshing."));return 1; }
         if(e->id==CP_WEB_REMOVE) { item->url[0]=0;a->web_invalid=0; }
         a->cfg.web_revision=(a->cfg.web_revision+1)&0x7fffffffu;changed=1;build(a);
     } else return 0;
     if(changed) { a->display_dirty=1;du_invalidate_widget(a->ui,CP_WEB_LIST); }
-    if(a->web_invalid) text(a,C_STATUS,"Enter a valid page URL and rectangle (width 300..1024, height 200..768).");
+    if(a->web_invalid) text(a,C_STATUS,_("Enter a valid page URL and rectangle (width 300..1024, height 200..768)."));
     return 1;
 }
 static void advanced_snapshot(struct cp_app *a)
@@ -1095,13 +1099,13 @@ static void advanced_change(struct du_ui *u,const struct du_event *e,void *ctx)
     if(changed.id!=A_DPI || changed.type!=DU_EV_CHANGE) return;
     (void)appearance_event(a,&changed);
     u->dialog.items[7].value=a->cfg.appearance.dpi-48;
-    char label[64]; snprintf(label,sizeof(label),"Custom font size: %u dpi",a->cfg.appearance.dpi);
+    char label[64]; snprintf(label,sizeof(label),_("Custom font size: %u dpi"),a->cfg.appearance.dpi);
     du_set_text(&u->dialog.items[8],label);
 }
 static int advanced_accept(struct du_ui *u,int button,void *ctx)
 {
     struct cp_app *a=ctx;
-    if(a->display_write) { du_set_text(&u->dialog.items[9],"Waiting for settings to finish saving..."); return 1; }
+    if(a->display_write) { du_set_text(&u->dialog.items[9],_("Waiting for settings to finish saving...")); return 1; }
     if(button==1) {
         a->cfg.appearance=a->advanced_original; a->cfg.appearance_set=a->advanced_original_set;
         a->cfg.display_refresh=a->advanced_refresh;
@@ -1111,7 +1115,7 @@ static int advanced_accept(struct du_ui *u,int button,void *ctx)
         unsigned choice=(unsigned)u->dialog.items[14].value;
         uint32_t rate=choice<a->rate_count ? a->rate_values[choice] : 0;
         if (!cp_display_rate_valid(a,cp_display_selected_mode(a),rate)) {
-            du_set_text(&u->dialog.items[9],"The refresh rate is no longer available. Reopen Advanced.");return 1;
+            du_set_text(&u->dialog.items[9],_("The refresh rate is no longer available. Reopen Advanced."));return 1;
         }
         if(rate!=a->cfg.display_refresh) {a->cfg.display_refresh=rate;a->display_dirty=1;}
         unsigned graphics=system_graphics_value((unsigned)u->dialog.items[11].value);
@@ -1119,7 +1123,7 @@ static int advanced_accept(struct du_ui *u,int button,void *ctx)
             struct system_perf p=a->perf_settings; p.graphics=graphics;
             int e=a->host.perf_save ? a->host.perf_save(a->host.ctx,&p) : -ENOSYS;
             if (e) {
-                du_set_text(&u->dialog.items[9],e==-EPERM ? "Only administrators can change hardware acceleration." : "The acceleration setting could not be saved.");
+                du_set_text(&u->dialog.items[9],e==-EPERM ? _("Only administrators can change hardware acceleration.") : _("The acceleration setting could not be saved."));
                 return 1;
             }
             a->perf_settings=p;
@@ -1130,7 +1134,7 @@ static int advanced_accept(struct du_ui *u,int button,void *ctx)
             cp_display_event(a,&apply);return 1;
         }
         if(button==2) {
-            if(cp_display_store(a)) du_set_text(&u->dialog.items[9],"The font settings could not be saved.");
+            if(cp_display_store(a)) du_set_text(&u->dialog.items[9],_("The font settings could not be saved."));
             else advanced_snapshot(a);
             return 1;
         }
@@ -1140,28 +1144,29 @@ static int advanced_accept(struct du_ui *u,int button,void *ctx)
 }
 static void advanced_open(struct cp_app *a)
 {
-    static const struct du_item pages[]={{.text={"General"}}};
+    static struct du_item pages[1];   /* the sheet keeps the pointer */
+    pages[0].text[0]=_("General");
     advanced_snapshot(a);
     if (!a->perf_ready) {
         a->perf_settings=system_perf_default(); a->perf_ready=1;
         if (a->host.perf_load) (void)a->host.perf_load(a->host.ctx,&a->perf_settings);
     }
-    du_property_sheet(a->ui,4134,"Advanced Display Properties",500,420,pages,1);
+    du_property_sheet(a->ui,4134,_("Advanced Display Properties"),500,420,pages,1);
     a->ui->dialog.changed=advanced_change; a->ui->dialog.accept=advanced_accept;
     a->ui->dialog.accept_ctx=a; a->ui->dialog.sheet_ctx=a;
-    du_property_control(a->ui,4,DU_LABEL,4150,(struct du_rect){24,42,440,20},"Font size:");
-    du_property_control(a->ui,5,DU_BUTTON,A_SMALL,(struct du_rect){24,70,204,26},"Small Fonts (96 dpi)");
-    du_property_control(a->ui,6,DU_BUTTON,A_LARGE,(struct du_rect){244,70,224,26},"Large Fonts (120 dpi)");
+    du_property_control(a->ui,4,DU_LABEL,4150,(struct du_rect){24,42,440,20},_("Font size:"));
+    du_property_control(a->ui,5,DU_BUTTON,A_SMALL,(struct du_rect){24,70,204,26},_("Small Fonts (96 dpi)"));
+    du_property_control(a->ui,6,DU_BUTTON,A_LARGE,(struct du_rect){244,70,224,26},_("Large Fonts (120 dpi)"));
     struct du_widget *w=du_property_control(a->ui,7,DU_TRACKBAR,A_DPI,(struct du_rect){24,106,444,30},"");
     du_trackbar_set(w,0,192,a->cfg.appearance.dpi-48,1,24,24);
-    char label[64]; snprintf(label,sizeof(label),"Custom font size: %u dpi",a->cfg.appearance.dpi);
+    char label[64]; snprintf(label,sizeof(label),_("Custom font size: %u dpi"),a->cfg.appearance.dpi);
     du_property_control(a->ui,8,DU_LABEL,4151,(struct du_rect){24,142,444,20},label);
-    du_property_control(a->ui,9,DU_LABEL,4152,(struct du_rect){24,170,444,20},"Reopen windows after applying the new font size.");
-    du_property_control(a->ui,10,DU_LABEL,4153,(struct du_rect){24,202,444,20},"Acceleration: None / Basic / Most / Full (restart)");
-    w=du_property_control(a->ui,11,DU_TRACKBAR,4154,(struct du_rect){24,232,444,30},"Hardware acceleration");
+    du_property_control(a->ui,9,DU_LABEL,4152,(struct du_rect){24,170,444,20},_("Reopen windows after applying the new font size."));
+    du_property_control(a->ui,10,DU_LABEL,4153,(struct du_rect){24,202,444,20},_("Acceleration: None / Basic / Most / Full (restart)"));
+    w=du_property_control(a->ui,11,DU_TRACKBAR,4154,(struct du_rect){24,232,444,30},_("Hardware acceleration"));
     du_trackbar_set(w,0,3,(int)system_graphics_position(a->perf_settings.graphics),1,1,1); w->disabled=!a->host.perf_save;
-    du_property_control(a->ui,12,DU_BUTTON,4155,(struct du_rect){24,274,240,24},"Change adapter driver...");
-    a->rate_count=1;a->rate_values[0]=0;strcpy(a->rate_labels[0],"Adapter default");
+    du_property_control(a->ui,12,DU_BUTTON,4155,(struct du_rect){24,274,240,24},_("Change adapter driver..."));
+    a->rate_count=1;a->rate_values[0]=0;strcpy(a->rate_labels[0],_("Adapter default"));
     struct ciuki_display_refresh rates={.version=CIUKI_MONITOR_VERSION,.size=sizeof(rates),.mode_id=cp_display_selected_mode(a)};
     if(rates.mode_id && a->host.refresh_rates && !a->host.refresh_rates(a->host.ctx,&rates) &&
        rates.version==CIUKI_MONITOR_VERSION && rates.size==sizeof(rates) &&
@@ -1170,7 +1175,7 @@ static void advanced_open(struct cp_app *a)
             unsigned n=a->rate_count++;a->rate_values[n]=rates.rates_millihz[i];
             snprintf(a->rate_labels[n],32,"%u.%03u Hz",a->rate_values[n]/1000,a->rate_values[n]%1000);
         }
-    du_property_control(a->ui,13,DU_LABEL,4156,(struct du_rect){24,310,200,20},"Refresh rate:");
+    du_property_control(a->ui,13,DU_LABEL,4156,(struct du_rect){24,310,200,20},_("Refresh rate:"));
     w=du_property_control(a->ui,14,DU_COMBO,4157,(struct du_rect){224,306,244,26},"");
     for(unsigned i=0;i<a->rate_count;i++) {a->rate_items[i]=(struct du_item){0};a->rate_items[i].text[0]=a->rate_labels[i];if(a->rate_values[i]==a->cfg.display_refresh)w->value=(int)i;}
     w->items=a->rate_items;w->count=a->rate_count;w->disabled=a->rate_count<2;
@@ -1242,20 +1247,20 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         break;
     case C_POINTER_BROWSE:
         if (e->type==DU_EV_ACTIVATE)
-            du_file_dialog(u,C_POINTER_FILE,0,"Choose a cursor (.cur or .ani)","/system/cursors","",NULL,NULL);
+            du_file_dialog(u,C_POINTER_FILE,0,_("Choose a cursor (.cur or .ani)"),"/system/cursors","",NULL,NULL);
         break;
     case C_POINTER_FILE:
         if (e->type==DU_EV_DIALOG && !e->index && e->text) {
-            if (a->pointer_job.started) { text(a,C_STATUS,"Cursor validation is still running."); break; }
+            if (a->pointer_job.started) { text(a,C_STATUS,_("Cursor validation is still running.")); break; }
             if (e->text[0]!='/' || strlen(e->text)>=sizeof(a->pointer_path)) {
-                text(a,C_STATUS,"Choose an absolute cursor path."); break;
+                text(a,C_STATUS,_("Choose an absolute cursor path.")); break;
             }
             strcpy(a->pointer_path,e->text);
             a->pointer_requested_role=a->pointer_role;
             a->pointer_submitted=++a->pointer_generation;
             if (cp_job_start(&a->pointer_job,pointer_validate,a,a->host.job_notify,a->host.ctx))
-                text(a,C_STATUS,"The cursor could not be checked.");
-            else text(a,C_STATUS,"Checking cursor...");
+                text(a,C_STATUS,_("The cursor could not be checked."));
+            else text(a,C_STATUS,_("Checking cursor..."));
         }
         break;
     case C_POINTER_DEFAULT:
@@ -1265,11 +1270,11 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         }
         break;
     case C_POINTER_SAVE:
-        if (e->type==DU_EV_ACTIVATE) du_input_box(u,C_POINTER_NAME,"Save Pointer Scheme","Scheme name:","My Pointers");
+        if (e->type==DU_EV_ACTIVATE) du_input_box(u,C_POINTER_NAME,_("Save Pointer Scheme"),_("Scheme name:"),_("My Pointers"));
         break;
     case C_POINTER_NAME:
         if (e->type==DU_EV_DIALOG && !e->index && e->text) {
-            if (cfg_pointer_save(&a->cfg,e->text)<0) text(a,C_STATUS,"Use a unique name (up to 31 characters); four user schemes are available.");
+            if (cfg_pointer_save(&a->cfg,e->text)<0) text(a,C_STATUS,_("Use a unique name (up to 31 characters); four user schemes are available."));
             else { a->pointer_generation++; changed(a); build(a); }
         }
         break;
@@ -1287,7 +1292,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     case 951:
         if (e->type==DU_EV_ACTIVATE && a->autoplay_selected<a->autoplay_count && a->host.autoplay_forget) {
             int result=a->host.autoplay_forget(a->host.ctx,a->autoplay[a->autoplay_selected].id);
-            build(a); text(a,C_STATUS,result ? "The choice could not be removed." : "This device will ask every time.");
+            build(a); text(a,C_STATUS,result ? _("The choice could not be removed.") : _("This device will ask every time."));
         }
         break;
     case 952: if (e->type==DU_EV_ACTIVATE) build(a); break;
@@ -1304,25 +1309,25 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
                 a->host.log(a->host.ctx,line);
             }
             du_get(u,983)->disabled=r->no_remove || r->system_component || uninstall_locked(a,r) || a->remove_busy;   /* sec-user-04 */
-            text(a,985,uninstall_locked(a,r) ? "You must be an administrator to change this setting." : "Protected components cannot be removed.");
+            text(a,985,uninstall_locked(a,r) ? _("You must be an administrator to change this setting.") : _("Protected components cannot be removed."));
         }
         break;
     case 983:
         if (e->type==DU_EV_ACTIVATE && a->uninstall_selected<a->uninstall_count) {
             struct desk_uninstall_entry *r=&a->uninstall[a->uninstall_selected];
-            if(r->no_remove || r->system_component){text(a,C_STATUS,"This system component is protected.");break;}
-            if(uninstall_locked(a,r)){text(a,C_STATUS,"You must be an administrator to change this setting.");break;}   /* sec-user-04 */
-            if(a->remove_busy){text(a,C_STATUS,"Another program is being removed. Wait for it to finish.");break;}   /* fx-accuninst G9 */
+            if(r->no_remove || r->system_component){text(a,C_STATUS,_("This system component is protected."));break;}
+            if(uninstall_locked(a,r)){text(a,C_STATUS,_("You must be an administrator to change this setting."));break;}   /* sec-user-04 */
+            if(a->remove_busy){text(a,C_STATUS,_("Another program is being removed. Wait for it to finish."));break;}   /* fx-accuninst G9 */
             char prompt[512];
             /* fx-accuninst: what the removal does, kind by kind (G10: a
              * bundled title leaves every user's DOS Box; saved games stay). */
-            snprintf(prompt,sizeof(prompt),"Remove %s? Its shortcuts will also be removed.%s",r->name,
-                r->kind==DESK_PROGRAM_GAME ? " It is removed for every user of this computer, from the Games menu and from each DOS Box drive C:."
-                    " Saved games are kept. This bundled game cannot be restored without reinstalling the system." :
-                r->kind==DESK_PROGRAM_DOSC ? " Its folder is deleted from drive C: of your DOS Box." : "");
-            static const char *const buttons[]={"Remove","Cancel"};
+            snprintf(prompt,sizeof(prompt),_("Remove %s? Its shortcuts will also be removed.%s"),r->name,
+                r->kind==DESK_PROGRAM_GAME ? _(" It is removed for every user of this computer, from the Games menu and from each DOS Box drive C:."
+                    " Saved games are kept. This bundled game cannot be restored without reinstalling the system.") :
+                r->kind==DESK_PROGRAM_DOSC ? _(" Its folder is deleted from drive C: of your DOS Box.") : "");
+            const char *const buttons[]={_("Remove"),_("Cancel")};
             a->remove_pending=1;
-            du_message(u,987,"Remove program",prompt,DU_DLG_ICON_WARNING,buttons,2,1,1);
+            du_message(u,987,_("Remove program"),prompt,DU_DLG_ICON_WARNING,buttons,2,1,1);
         }
         break;
     case 987:
@@ -1334,13 +1339,13 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
                 r->no_remove || r->system_component ? -EPERM : a->host.uninstall_run ? a->host.uninstall_run(a->host.ctx,r->key) : -ENOSYS;
             if(result==-EINPROGRESS){   /* fx-accuninst G9: the window stays live; cp_program_removed ends it */
                 a->remove_busy=1; build(a);
-                char status[128];snprintf(status,sizeof(status),"Removing %s...",r->name);
+                char status[128];snprintf(status,sizeof(status),_("Removing %s..."),r->name);
                 text(a,C_STATUS,status);
                 break;
             }
             if(a->host.programs_changed)a->host.programs_changed(a->host.ctx);
             build(a);
-            char status[96];snprintf(status,sizeof(status),result ? "Removal incomplete: %s. Refresh and try again." : "Program removed.",result ? strerror(-result) : "");
+            char status[96];snprintf(status,sizeof(status),result ? _("Removal incomplete: %s. Refresh and try again.") : _("Program removed."),result ? strerror(-result) : "");
             text(a,C_STATUS,status);
         }
         break;
@@ -1352,18 +1357,18 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         break;
     case 984: if (e->type==DU_EV_ACTIVATE) build(a); break;
     case 986:
-        if(e->type==DU_EV_ACTIVATE)du_file_dialog(u,988,0,"Install a program from removable media or CD-ROM","/", "",NULL,NULL);
+        if(e->type==DU_EV_ACTIVATE)du_file_dialog(u,988,0,_("Install a program from removable media or CD-ROM"),"/", "",NULL,NULL);
         break;
     case 988:
         if(e->type==DU_EV_DIALOG && !e->index && e->text){
             int result=a->host.program_install ? a->host.program_install(a->host.ctx,e->text) : -ENOSYS;
-            text(a,C_STATUS,result==-EINPROGRESS ? "Registering program..." : result ? "Select an installer or a .ciuki-owned registration file." : "Installer requested.");
+            text(a,C_STATUS,result==-EINPROGRESS ? _("Registering program...") : result ? _("Select an installer or a .ciuki-owned registration file.") : _("Installer requested."));
         }
         break;
     case C_BACK: if (e->type == DU_EV_ACTIVATE) cp_open(a, CP_HOME); break;
     case CP_TAPI_OPEN:
         if (e->type==DU_EV_ACTIVATE && a->host.open_telephony)
-            text(a,CP_TAPI_STATUS,a->host.open_telephony(a->host.ctx,a->page==CP_MODEMS) ? "The settings window could not be opened." : "Opening...");
+            text(a,CP_TAPI_STATUS,a->host.open_telephony(a->host.ctx,a->page==CP_MODEMS) ? _("The settings window could not be opened.") : _("Opening..."));
         break;
     case J_PROPERTIES: case J_NEXT: case J_CALIBRATE: case J_CAPTURE: case J_ROUTE: case J_OFF: case J_MODE: case J_GAME: case J_SAVE_GAME: case J_DEFAULT_GAME: case J_SECOND: case J_GAME_OFF:
         if (e->type==DU_EV_ACTIVATE) joystick_event(a,e->id);
@@ -1377,28 +1382,28 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         if (e->type == DU_EV_OPEN && e->index >= 0 && (unsigned)e->index < du_get(u,C_APPLETS)->count) {
             int page=a->applet_pages[e->index];
             if (page==CP_DISPLAY && a->host.open_applet) {
-                if (a->host.open_applet(a->host.ctx,page)) text(a,C_STATUS,"Display Properties could not be opened.");
+                if (a->host.open_applet(a->host.ctx,page)) text(a,C_STATUS,_("Display Properties could not be opened."));
             } else if ((page==CP_MODEMS || page==CP_TELEPHONY) && a->host.open_telephony) {
                 /* fx-tapi: as in Windows 98 the applet is its own property sheet */
-                text(a,C_STATUS,a->host.open_telephony(a->host.ctx,page==CP_MODEMS) ? (page==CP_MODEMS ? "Modems Properties could not be opened." : "Dialing Properties could not be opened.") :
-                     page==CP_MODEMS ? "Opening Modems Properties..." : "Opening Dialing Properties...");
+                text(a,C_STATUS,a->host.open_telephony(a->host.ctx,page==CP_MODEMS) ? (page==CP_MODEMS ? _("Modems Properties could not be opened.") : _("Dialing Properties could not be opened.")) :
+                     page==CP_MODEMS ? _("Opening Modems Properties...") : _("Opening Dialing Properties..."));
             } else cp_open(a,page);
         }
         break;
     case CP_DISK_MANAGEMENT:
         if (e->type==DU_EV_ACTIVATE && a->host.disk_management && a->host.disk_management(a->host.ctx))
-            text(a,C_STATUS,"Disk Management could not be opened.");
+            text(a,C_STATUS,_("Disk Management could not be opened."));
         break;
     case 976:
         if(e->type==DU_EV_ACTIVATE && a->host.accel_retry){
             int r=a->host.accel_retry(a->host.ctx);
-            text(a,975,r==-EPERM?"Only administrators can retry acceleration.": /* sec-sysvc2 */
-                       r?"Could not re-arm acceleration; the marker was retained.":"Acceleration will be retried after you restart CiukiOS.");
+            text(a,975,r==-EPERM?_("Only administrators can retry acceleration."): /* sec-sysvc2 */
+                       r?_("Could not re-arm acceleration; the marker was retained."):_("Acceleration will be retried after you restart CiukiOS."));
         }
         break;
     case CP_DISPLAY_TABS_ID:
         if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < CP_DISPLAY_TABS && !a->mode_state) {
-            if(a->web_invalid) { text(a,C_STATUS,"Correct the Web item before changing pages.");return; }
+            if(a->web_invalid) { text(a,C_STATUS,_("Correct the Web item before changing pages."));return; }
             if (a->display_tab != e->index) cp_preview_cancel(a);
             a->display_tab=e->index; build(a); du_focus(u,CP_DISPLAY_TABS_ID);
         }
@@ -1461,7 +1466,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         break;
     case CP_SAVER_PASSWORD:
         if (e->type==DU_EV_CHANGE && accounts_mode(a)) {   /* sec-user-04 */
-            if (secure_pref_save(a,DESK_SECURE_SAVER,e->index!=0)) text(a,C_STATUS,"The screen saver setting could not be saved.");
+            if (secure_pref_save(a,DESK_SECURE_SAVER,e->index!=0)) text(a,C_STATUS,_("The screen saver setting could not be saved."));
             build(a);
         } else if (e->type==DU_EV_CHANGE && a->user_loaded && !a->user_busy) {
             user_submit(a,USERS_POLICY); build(a);
@@ -1473,20 +1478,20 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     case CP_SAVER_POWER:
         if (e->type==DU_EV_ACTIVATE && a->host.open_applet &&
             a->host.open_applet(a->host.ctx,CP_POWER))
-            text(a,C_STATUS,"Power Management could not be opened.");
+            text(a,C_STATUS,_("Power Management could not be opened."));
         break;
     case CP_SAVER_SETTINGS:
         if (e->type==DU_EV_ACTIVATE)
-            du_message(u,CP_SAVER_SETTINGS,"Screen Saver Settings","This screen saver has no additional settings.",DU_DLG_ICON_INFO,NULL,0,0,0);
+            du_message(u,CP_SAVER_SETTINGS,_("Screen Saver Settings"),_("This screen saver has no additional settings."),DU_DLG_ICON_INFO,NULL,0,0,0);
         break;
     case CP_SAVER_PREVIEW:
         if (e->type==DU_EV_ACTIVATE && a->host.apply &&
             a->host.apply(a->host.ctx,DESK_SETTINGS_SAVER_PREVIEW,a->cfg.saver_kind,0))
-            text(a,C_STATUS,"Screen saver preview could not be started.");
+            text(a,C_STATUS,_("Screen saver preview could not be started."));
         break;
     case CP_POWER_ACTION:
         if (e->type == DU_EV_ACTIVATE && a->host.power && a->host.power(a->host.ctx))
-            text(a,C_STATUS,"The shutdown dialog could not be opened.");
+            text(a,C_STATUS,_("The shutdown dialog could not be opened."));
         break;
     case C_DRIVERS: case C_LEASES:
         if (e->type == DU_EV_SELECT || e->type == DU_EV_OPEN) {
@@ -1516,9 +1521,9 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
             if (!error) item->enabled=enabled;
             du_get(u,CP_STARTUP_ENABLED)->value=item->enabled;
             du_invalidate_widget(u,CP_STARTUP_ENABLED);
-            a->startup_items[a->startup_selected].text[2]=item->enabled ? (item->error ? "Invalid" : "Enabled") : "Disabled";
+            a->startup_items[a->startup_selected].text[2]=item->enabled ? (item->error ? _("Invalid") : _("Enabled")) : _("Disabled");
             du_invalidate(u,du_get(u,CP_STARTUP_LIST)->box);
-            text(a,CP_STARTUP_NOTE,error ? "Startup setting could not be saved." : "Saved. Changes take effect at the next desktop start.");
+            text(a,CP_STARTUP_NOTE,error ? _("Startup setting could not be saved.") : _("Saved. Changes take effect at the next desktop start."));
         }
         break;
     case CP_STARTUP_REFRESH:
@@ -1562,8 +1567,8 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
             char current[CP_BOOT_MAX], out[CP_BOOT_MAX]; size_t n = 0;
             if (!a->host.boot_load || a->host.boot_load(a->host.ctx, current, sizeof(current), &n) ||
                 cp_boot_serial(current, n, a->serial_next, out, sizeof(out)) || !a->host.boot_save ||
-                a->host.boot_save(a->host.ctx, out, strlen(out))) text(a, C_STATUS, "BOOT.CFG could not be saved.");
-            else text(a, C_STATUS, "Saved. Serial logging changes at the next boot.");
+                a->host.boot_save(a->host.ctx, out, strlen(out))) text(a, C_STATUS, _("BOOT.CFG could not be saved."));
+            else text(a, C_STATUS, _("Saved. Serial logging changes at the next boot."));
         }
         break;
     case C_CLOSE: if (e->type == DU_EV_ACTIVATE) cp_close(a); break;
@@ -1575,23 +1580,22 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         break;
     case 4130:
         if(e->type==DU_EV_ACTIVATE) {
-            static const struct du_file_filter filters[]={
-                {"Pictures (BMP, PNG, JPEG, GIF)","*.bmp;*.png;*.jpg;*.jpeg;*.jpe;*.gif"},
-                {"Bitmap (*.bmp)","*.bmp"}, {"PNG (*.png)","*.png"},
-                {"JPEG (*.jpg;*.jpeg;*.jpe)","*.jpg;*.jpeg;*.jpe"}, {"GIF (*.gif)","*.gif"}
-            };
+            static struct du_file_filter filters[5];   /* the dialog keeps the pointer */
+            filters[0]=(struct du_file_filter){_("Pictures (BMP, PNG, JPEG, GIF)"),"*.bmp;*.png;*.jpg;*.jpeg;*.jpe;*.gif"};
+            filters[1]=(struct du_file_filter){_("Bitmap (*.bmp)"),"*.bmp"}; filters[2]=(struct du_file_filter){"PNG (*.png)","*.png"}; /* l10n-ignore: format names */
+            filters[3]=(struct du_file_filter){"JPEG (*.jpg;*.jpeg;*.jpe)","*.jpg;*.jpeg;*.jpe"}; filters[4]=(struct du_file_filter){"GIF (*.gif)","*.gif"}; /* l10n-ignore: format names */
             struct du_file_options options={.flags=DU_FILE_FILE_MUST_EXIST|DU_FILE_PATH_MUST_EXIST,
-                .title="Choose a desktop background",.folder=CFG_WALLPAPER_DIR,.name="",
+                .title=_("Choose a desktop background"),.folder=CFG_WALLPAPER_DIR,.name="",
                 .filters=filters,.filter_count=sizeof(filters)/sizeof(*filters)};
-            if (du_file_open(u,4131,&options)) text(a,C_STATUS,"The picture folder could not be opened.");
+            if (du_file_open(u,4131,&options)) text(a,C_STATUS,_("The picture folder could not be opened."));
         }
         break;
     case 4131:
         if(e->type==DU_EV_DIALOG && !e->index) {
             if(e->text && strlen(e->text)<sizeof(a->cfg.wallpaper) && wallpaper_path(e->text)) {
                 snprintf(a->cfg.wallpaper,sizeof(a->cfg.wallpaper),"%s",e->text); a->preview_valid=0; save=1;
-                text(a,C_STATUS,"Wallpaper selected. Apply to publish it on the desktop.");
-            } else text(a,C_STATUS,"Choose a BMP, PNG, JPEG or GIF image.");
+                text(a,C_STATUS,_("Wallpaper selected. Apply to publish it on the desktop."));
+            } else text(a,C_STATUS,_("Choose a BMP, PNG, JPEG or GIF image."));
         }
         break;
     case C_THEME:
@@ -1657,7 +1661,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
                 struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=lines[ep->source],
                     .recording=1,.left=e->index,.right=e->index};
                 if (!a->host.audio_line || a->host.audio_line(a->host.ctx,&line,1))
-                    text(a,C_STATUS,"The recording level could not be changed.");
+                    text(a,C_STATUS,_("The recording level could not be changed."));
             }
         } break;
     case C_SWAP: if(e->type==DU_EV_CHANGE) {a->cfg.mouse_swap=e->index!=0;save=1;} break;
@@ -1668,14 +1672,14 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     case C_KEY_CHOICE: if(e->type==DU_EV_SELECT && e->index>=0 && e->index<CFG_KEYS_COUNT) a->layout_choice=e->index; break;
     case C_KEY_ADD: if(e->type==DU_EV_ACTIVATE) {
         if (!cfg_keyboard_add(&a->cfg,a->layout_choice)) {a->key_selected=a->layout_choice;save=1;}
-        else text(a,C_STATUS,"This layout is already installed.");
+        else text(a,C_STATUS,_("This layout is already installed."));
     } break;
     case C_KEY_REMOVE: if(e->type==DU_EV_ACTIVATE) {
         if (!cfg_keyboard_remove(&a->cfg,a->key_selected)) {a->key_selected=a->cfg.keyboard;save=1;}
     } break;
     case C_KEY_PROPERTIES: if(e->type==DU_EV_ACTIVATE) {
         if (!cfg_keyboard_replace(&a->cfg,a->key_selected,a->layout_choice)) {a->key_selected=a->layout_choice;save=1;}
-        else text(a,C_STATUS,"Choose a layout that is not already installed.");
+        else text(a,C_STATUS,_("Choose a layout that is not already installed."));
     } break;
     case C_KEY_DEFAULT: if(e->type==DU_EV_ACTIVATE) {
         a->cfg.keyboard_default=a->cfg.keyboard=a->key_selected;save=1;
@@ -1689,12 +1693,12 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         for(unsigned i=0;a->devices_ok && i<a->devices.count;i++)
             if(a->devices.devices[i].class_id==hardware_class) { a->selected_device_id=a->devices.devices[i].id;break; }
         cp_tree_build(a);
-        if(!a->selected_device_id)text(a,C_STATUS,hardware_class==CIUKI_DEVICE_KEYBOARD ? "No keyboard hardware is present in the retained inventory." : "No sound hardware is present in the retained inventory.");
+        if(!a->selected_device_id)text(a,C_STATUS,hardware_class==CIUKI_DEVICE_KEYBOARD ? _("No keyboard hardware is present in the retained inventory.") : _("No sound hardware is present in the retained inventory."));
     } break;
     case C_POINTER: if(e->type==DU_EV_ACTIVATE) {a->mouse_tab=1;build(a);} break;
     case C_DOUBLE_TEST: if(e->type==DU_EV_ACTIVATE) {
         static uint64_t last; uint64_t now=a->ui->now;
-        text(a,C_DOUBLE_TEST,last && now>=last && now-last<=(uint64_t)a->cfg.double_click_ms*1000000 ? "Double click detected" : "Click again to test"); last=now;
+        text(a,C_DOUBLE_TEST,last && now>=last && now-last<=(uint64_t)a->cfg.double_click_ms*1000000 ? _("Double click detected") : _("Click again to test")); last=now;
     } break;
     case C_SPEED: if (e->type == DU_EV_CHANGE) { a->cfg.mouse_speed = CFG_MOUSE_MIN + e->index; a->cfg.mouse_spi_speed=a->cfg.mouse_speed*2; save = 1; } break;
     case C_DBL: if (e->type == DU_EV_CHANGE) { a->cfg.double_click_ms = 200 + e->index * 100; save = 1; } break;
@@ -1705,7 +1709,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         if ((e->id == C_VOL && e->type == DU_EV_CHANGE) || (e->id == C_MUTE && e->type == DU_EV_ACTIVATE)) {
             if (e->id == C_VOL) a->volume = e->index; else a->muted = !a->muted;
             int r = a->host.apply ? a->host.apply(a->host.ctx, DESK_SETTINGS_MASTER, a->volume, a->muted) : -1;
-            text(a, C_STATUS, r ? "The volume could not be changed." : "Volume applied.");
+            text(a, C_STATUS, r ? _("The volume could not be changed.") : _("Volume applied."));
         }
         break;
     case C_SOUND_LIST:
@@ -1720,7 +1724,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
                                                e->id == C_HARDWARE ? 0 : (int)a->sound_selected,0) : -1;
             if (!r && e->id == C_HARDWARE) a->audio_testing = 1;
             if (r && e->id == C_HARDWARE) { cp_audio_result(a, r); break; }
-            text(a,C_STATUS,r ? "Audio test could not start." : e->id == C_HARDWARE ? "Testing audio hardware..." : "Playing selected sound.");
+            text(a,C_STATUS,r ? _("Audio test could not start.") : e->id == C_HARDWARE ? _("Testing audio hardware...") : _("Playing selected sound."));
         }
         break;
     case C_MM_CD:
@@ -1728,19 +1732,19 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
             unsigned volume=(unsigned)du_get(u,C_MM_CD)->value;
             struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=CIUKI_MIXER_CD,.left=volume,.right=volume};
             int error=a->host.audio_line(a->host.ctx,&line,1);
-            text(a,C_STATUS,error ? "CD volume could not be changed." : "CD volume requested.");
+            text(a,C_STATUS,error ? _("CD volume could not be changed.") : _("CD volume requested."));
         }
         break;
     case C_MM_ADVANCED:
         if(e->type==DU_EV_ACTIVATE) {
             char text[768];size_t at=0;
-            static const char *const kinds[]={"Playback","Recording","MIDI"};
+            const char *const kinds[]={_("Playback"),_("Recording"),"MIDI"};
             for(unsigned role=0;role<3;role++)for(unsigned i=0;i<a->endpoint_count[role] && at+110<sizeof(text);i++)
                 at+=(size_t)snprintf(text+at,sizeof(text)-at,"%s: %s%s\n",kinds[role],a->endpoints[role][i].name,
-                    i==a->endpoint_selected[role] ? " (preferred)" : "");
-            if(!at)snprintf(text,sizeof(text),"No multimedia devices are available.\n");
-            static const char *const buttons[]={"Device Manager","Codecs","Close"};
-            du_message(u,D_MM_ADVANCED,"Multimedia devices",text,DU_DLG_ICON_INFO,buttons,3,2,2);
+                    i==a->endpoint_selected[role] ? _(" (preferred)") : "");
+            if(!at)snprintf(text,sizeof(text),_("No multimedia devices are available.\n"));
+            const char *const buttons[]={_("Device Manager"),_("Codecs"),_("Close")};
+            du_message(u,D_MM_ADVANCED,_("Multimedia devices"),text,DU_DLG_ICON_INFO,buttons,3,2,2);
         }
         break;
     case D_MM_ADVANCED:
@@ -1756,12 +1760,12 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     case C_MM_VOLUME: case C_MM_RECORDER: case C_MM_MUSIC:
         if (e->type==DU_EV_ACTIVATE) {
             int error=a->host.multimedia_open ? a->host.multimedia_open(a->host.ctx,(unsigned)(e->id-C_MM_VOLUME)) : -ENOSYS;
-            text(a,C_STATUS,error ? "The multimedia program could not be opened." : "Program requested.");
+            text(a,C_STATUS,error ? _("The multimedia program could not be opened.") : _("Program requested."));
         }
         break;
     case C_SOUND_BROWSE:
         if (e->type==DU_EV_ACTIVATE)
-            du_file_dialog(u,D_SOUND_BROWSE,0,"Choose a PCM WAV sound (22050 Hz, mono, 16-bit, up to 2 seconds)",SOUND_DIR,"",NULL,NULL);
+            du_file_dialog(u,D_SOUND_BROWSE,0,_("Choose a PCM WAV sound (22050 Hz, mono, 16-bit, up to 2 seconds)"),SOUND_DIR,"",NULL,NULL);
         break;
     case C_SOUND_NONE: case D_SOUND_BROWSE:
         if ((e->id==C_SOUND_NONE && e->type==DU_EV_ACTIVATE) ||
@@ -1770,26 +1774,26 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
             struct sound_scheme next=a->sounds;
             if (sound_assign(&next,a->sound_selected,path) || (path[0] &&
                 (!a->host.sound_validate || a->host.sound_validate(a->host.ctx,path)))) {
-                text(a,C_STATUS,"Cannot assign this sound: choose a supported PCM WAV file."); break;
+                text(a,C_STATUS,_("Cannot assign this sound: choose a supported PCM WAV file.")); break;
             }
             if (!sound_commit(a,&next)) a->sound_named[0]=0;
         }
         break;
     case C_SCHEME_SAVE:
-        if (e->type==DU_EV_ACTIVATE) du_input_box(u,D_SCHEME_SAVE,"Save sound scheme","Name (letters, digits, hyphen or underscore):",a->sound_named);
+        if (e->type==DU_EV_ACTIVATE) du_input_box(u,D_SCHEME_SAVE,_("Save sound scheme"),_("Name (letters, digits, hyphen or underscore):"),a->sound_named);
         break;
     case D_SCHEME_SAVE:
         if (e->type==DU_EV_DIALOG && !e->index && e->text) {
             if (!a->host.sound_scheme || a->host.sound_scheme(a->host.ctx,SOUND_SCHEME_SAVE,e->text,&a->sounds))
-                text(a,C_STATUS,"Scheme could not be saved. Choose a valid custom name.");
-            else { snprintf(a->sound_named,sizeof(a->sound_named),"%s",e->text); build(a); text(a,C_STATUS,"Named scheme saved."); }
+                text(a,C_STATUS,_("Scheme could not be saved. Choose a valid custom name."));
+            else { snprintf(a->sound_named,sizeof(a->sound_named),"%s",e->text); build(a); text(a,C_STATUS,_("Named scheme saved.")); }
         }
         break;
     case C_SCHEME_DELETE:
         if (e->type==DU_EV_ACTIVATE && a->sound_named[0]) {
             if (!a->host.sound_scheme || a->host.sound_scheme(a->host.ctx,SOUND_SCHEME_DELETE,a->sound_named,&a->sounds))
-                text(a,C_STATUS,"Scheme could not be deleted.");
-            else { a->sound_named[0]=0; build(a); text(a,C_STATUS,"Named scheme deleted; active sounds retained."); }
+                text(a,C_STATUS,_("Scheme could not be deleted."));
+            else { a->sound_named[0]=0; build(a); text(a,C_STATUS,_("Named scheme deleted; active sounds retained.")); }
         }
         break;
     case C_SOUND_ENABLED: case C_SCHEME: case C_UI_VOL:
@@ -1802,7 +1806,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
                 else if (e->index==1) next.enabled = 0;
                 else if (e->index==2) break;
                 else if (!a->host.sound_scheme || a->host.sound_scheme(a->host.ctx,SOUND_SCHEME_LOAD,a->sound_names[e->index-3],&next)) {
-                    text(a,C_STATUS,"Scheme could not be loaded."); break;
+                    text(a,C_STATUS,_("Scheme could not be loaded.")); break;
                 }
             } else if (e->id == C_UI_VOL) next.volume = e->index;
             else next.enabled = !next.enabled;
@@ -1825,7 +1829,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
     if (save && a->page == CP_DISPLAY) {
         a->cfg.appearance.item[AP_DESKTOP].colour=a->cfg.desktop_color;
         a->display_dirty = 1;
-        text(a,C_STATUS,"Choose Apply to preview, OK to keep, or Cancel to restore.");
+        text(a,C_STATUS,_("Choose Apply to preview, OK to keep, or Cancel to restore."));
     } else if (save) changed(a);
     sync(a);
 }
@@ -1844,13 +1848,13 @@ static void list_style(struct du_widget *w, const char *title)
 }
 static const char *wall_label(struct cp_app *a, unsigned k)
 {
-    if (k == 0) return "(None)";
-    if (k == 1) return "Ciuki portrait";
-    if (k < 2 + DESK_BUILTIN_WALLPAPERS) return desk_builtin_wallpapers[k - 2].label;
+    if (k == 0) return _("(None)");
+    if (k == 1) return _("Ciuki portrait");
+    if (k < 2 + DESK_BUILTIN_WALLPAPERS) return D_("desktop", desk_builtin_wallpapers[k - 2].label);
     unsigned file_start = 2 + DESK_BUILTIN_WALLPAPERS;
     if (k >= file_start + a->wall_count) {
-        static const char *const names[] = {"Pattern: dots", "Pattern: sparse", "Pattern: checker",
-            "Pattern: diagonal /", "Pattern: diagonal \\", "Pattern: horizontal", "Pattern: vertical", "Pattern: lattice"};
+        const char *const names[] = {_("Pattern: dots"), _("Pattern: sparse"), _("Pattern: checker"),
+            _("Pattern: diagonal /"), _("Pattern: diagonal \\"), _("Pattern: horizontal"), _("Pattern: vertical"), _("Pattern: lattice")};
         return names[k - file_start - a->wall_count];
     }
     const char *path = a->wall_names[k - file_start], *base = strrchr(path, '/');
@@ -1889,14 +1893,14 @@ int cp_snapshot_valid(const struct ciuki_devices_info *s)
 }
 const char *cp_device_class(unsigned k)
 {
-    static const char *const names[] = {"System devices", "Display adapters", "Keyboards", "Mice", "Disk drives",
-        "CD-ROM drives", "Sound", "Network adapters", "Ports"};
-    return k < CIUKI_DEVICE_CLASSES ? names[k] : "Unknown devices";
+    const char *const names[] = {_("System devices"), _("Display adapters"), _("Keyboards"), _("Mice"), _("Disk drives"),
+        _("CD-ROM drives"), _("Sound"), _("Network adapters"), _("Ports")};
+    return k < CIUKI_DEVICE_CLASSES ? names[k] : _("Unknown devices");
 }
 const char *cp_device_state(unsigned k)
 {
-    static const char *const names[] = {"Ready", "Absent", "Quarantined", "Firmware-first"};
-    return k < 4 ? names[k] : "Unknown";
+    const char *const names[] = {_("Ready"), _("Absent"), _("Quarantined"), _("Firmware-first")};
+    return k < 4 ? names[k] : _("Unknown");
 }
 static const char *class_icon(unsigned k)
 {
@@ -1923,9 +1927,9 @@ static const char *product(struct cp_app *a, const struct ciuki_device_record *d
     if (d->bus_type == CIUKI_BUS_PCI) {
         if (a->host.hwid_name && !a->host.hwid_name(a->host.ctx, d->vendor, d->device, resolved, size) && resolved[0])
             return resolved;
-        if (d->pci_class == 1 && d->subclass == 1) return "PCI IDE controller";
-        if (d->pci_class == 6) return "PCI bridge";
-        if (d->pci_class == 0x0c && d->subclass == 3) return "USB controller";
+        if (d->pci_class == 1 && d->subclass == 1) return _("PCI IDE controller");
+        if (d->pci_class == 6) return _("PCI bridge");
+        if (d->pci_class == 0x0c && d->subclass == 3) return _("USB controller");
         return cp_device_class(d->class_id);
     }
     if (d->bus_type == CIUKI_BUS_USB && a->host.usb_hwid_name &&
@@ -1940,7 +1944,7 @@ void cp_tree_build(struct cp_app *a)
         if (a->devices.devices[k].id == a->selected_device_id) { old = (int)k; break; }
     a->tree_count = 1;
     memset(a->tree_items, 0, sizeof(a->tree_items));
-    a->tree_items[0].text[0] = "Computer"; a->tree_items[0].children = 1;
+    a->tree_items[0].text[0] = _("Computer"); a->tree_items[0].children = 1;
     a->tree_items[0].expanded = !(a->collapsed & 1); a->tree_device[0] = -1;
     a->tree_items[0].icon16 = du_icon_argb(DU_ICON_CIUKI, 16);
     if (!(a->collapsed & 1)) for (unsigned cls = 0; cls < CIUKI_DEVICE_CLASSES; cls++) {
@@ -1960,8 +1964,8 @@ void cp_tree_build(struct cp_app *a)
             char resolved[65];
             enum dc_status ds = dc_status_of(hw_devices(a), d->id);
             snprintf(a->device_names[k], sizeof(a->device_names[k]), "%s%s%s", product(a, d, resolved, sizeof(resolved)),
-                     d->state == CIUKI_DEVICE_QUARANTINED ? " (quarantined)" : d->state == CIUKI_DEVICE_ABSENT ? " (absent)" : "",
-                     ds == DC_DISABLED ? " (disabled)" : ds == DC_REMOVED ? " (removed)" : "");
+                     d->state == CIUKI_DEVICE_QUARANTINED ? _(" (quarantined)") : d->state == CIUKI_DEVICE_ABSENT ? _(" (absent)") : "",
+                     ds == DC_DISABLED ? _(" (disabled)") : ds == DC_REMOVED ? _(" (removed)") : "");
             a->tree_items[n].text[0] = a->device_names[k]; a->tree_items[n].depth = 2;
             a->tree_items[n].icon16 = du_icon_argb(du_icon_name(class_icon(cls)), 16); a->tree_device[n] = (int)k;
         }
@@ -2012,13 +2016,13 @@ static void refresh(struct cp_app *a)
     a->devices.version = CIUKI_DEVICES_VERSION; a->devices.size = sizeof(a->devices);
     a->devices_ok = a->host.devices && !a->host.devices(a->host.ctx, &a->devices) && cp_snapshot_valid(&a->devices);
     a->snapshot_time = a->host.monotonic ? a->host.monotonic(a->host.ctx) : a->ui->now;
-    snprintf(a->status, sizeof(a->status), "%s", !a->devices_ok ? "Device information is unavailable." :
-             a->devices.flags & CIUKI_DEVICES_TRUNCATED ? "Inventory limit reached; some devices are omitted." : "Read-only device inventory.");
+    snprintf(a->status, sizeof(a->status), "%s", !a->devices_ok ? _("Device information is unavailable.") :
+             a->devices.flags & CIUKI_DEVICES_TRUNCATED ? _("Inventory limit reached; some devices are omitted.") : _("Read-only device inventory."));
 }
 static const char *resource_name(unsigned type)
 {
-    static const char *const names[] = {"I/O", "IRQ", "DMA", "Memory"};
-    return type < 4 ? names[type] : "Unknown";
+    const char *const names[] = {"I/O", "IRQ", "DMA", _("Memory")};
+    return type < 4 ? names[type] : _("Unknown");
 }
 static void firmware_show(struct cp_app *a, uint32_t index)
 {
@@ -2036,44 +2040,44 @@ static void firmware_show(struct cp_app *a, uint32_t index)
     if (r) for (unsigned i = 0; valid && i < r->cid_count; i++)
         if (!memchr(r->cid[i], 0, sizeof(r->cid[i]))) valid = 0;
     if (!valid) {
-        snprintf(body, sizeof(body), "%s", !a->host.firmware ? "Firmware inventory is unavailable." :
-                 p->flags & CIUKI_FIRMWARE_PENDING ? "Firmware inventory is still being collected. Reopen to refresh." :
-                 !p->total ? "No firmware devices recorded. Firmware data may be absent or invalid." :
-                 "Firmware inventory changed or is invalid. Close and reopen to refresh.");
+        snprintf(body, sizeof(body), "%s", !a->host.firmware ? _("Firmware inventory is unavailable.") :
+                 p->flags & CIUKI_FIRMWARE_PENDING ? _("Firmware inventory is still being collected. Reopen to refresh.") :
+                 !p->total ? _("No firmware devices recorded. Firmware data may be absent or invalid.") :
+                 _("Firmware inventory changed or is invalid. Close and reopen to refresh."));
     } else {
         a->firmware_index = index;
-        size_t at = (size_t)snprintf(body, sizeof(body), "%u of %u  %s\n%s\nID %u  Parent %u  HID %s\n%s\n%s\n",
-            index + 1, p->total, r->origin == CIUKI_FIRMWARE_ACPI ? "ACPI" : "PnP BIOS", r->path, r->id, r->parent,
-            r->hid[0] ? r->hid : "unknown", r->state == CIUKI_FIRMWARE_ROUTING_UNQUALIFIED ? "Interrupt routing unqualified" :
-            r->state == CIUKI_FIRMWARE_UNSUPPORTED ? "Unsupported or incomplete" : "Discovered", r->reason);
+        size_t at = (size_t)snprintf(body, sizeof(body), _("%u of %u  %s\n%s\nID %u  Parent %u  HID %s\n%s\n%s\n"),
+            index + 1, p->total, r->origin == CIUKI_FIRMWARE_ACPI ? "ACPI" : _("PnP BIOS"), r->path, r->id, r->parent,
+            r->hid[0] ? r->hid : "unknown", r->state == CIUKI_FIRMWARE_ROUTING_UNQUALIFIED ? _("Interrupt routing unqualified") :
+            r->state == CIUKI_FIRMWARE_UNSUPPORTED ? _("Unsupported or incomplete") : _("Discovered"), r->reason);
         for (unsigned i = 0; i < r->cid_count && at + 64 < sizeof(body); i++)
-            at += (size_t)snprintf(body + at, sizeof(body) - at, "CID %s\n", r->cid[i]);
-        static const char *const caps[] = {"button", "lid", "AC", "battery", "thermal", "power", "wake", "EC"};
-        at += (size_t)snprintf(body + at, sizeof(body) - at, "Described capabilities:");
+            at += (size_t)snprintf(body + at, sizeof(body) - at, _("CID %s\n"), r->cid[i]);
+        const char *const caps[] = {"button", "lid", "AC", "battery", "thermal", "power", "wake", "EC"};
+        at += (size_t)snprintf(body + at, sizeof(body) - at, _("Described capabilities:"));
         for (unsigned i = 0; i < 8 && at + 16 < sizeof(body); i++) if (r->capabilities & (1u << i))
             at += (size_t)snprintf(body + at, sizeof(body) - at, " %s", caps[i]);
-        if (at + 96 < sizeof(body)) at += (size_t)snprintf(body + at, sizeof(body) - at, "\nCurrent power values unknown; no takeover.\n");
+        if (at + 96 < sizeof(body)) at += (size_t)snprintf(body + at, sizeof(body) - at, _("\nCurrent power values unknown; no takeover.\n"));
         for (unsigned i = 0; i < r->resource_count && at + 80 < sizeof(body); i++) {
             const struct ciuki_firmware_resource *res = &r->resources[i];
-            at += (size_t)snprintf(body + at, sizeof(body) - at, "%s %llX..%llX (end exclusive)\n", resource_name(res->type),
+            at += (size_t)snprintf(body + at, sizeof(body) - at, _("%s %llX..%llX (end exclusive)\n"), resource_name(res->type),
                 (unsigned long long)res->start, (unsigned long long)res->end);
         }
         if (at + 64 < sizeof(body) && (p->flags || r->flags))
-            snprintf(body + at, sizeof(body) - at, "Inventory incomplete or truncated; unlisted facts are unknown.");
+            snprintf(body + at, sizeof(body) - at, _("Inventory incomplete or truncated; unlisted facts are unknown."));
     }
-    static const char *const buttons[] = {"Previous", "Next", "Close"};
-    du_message(a->ui, D_FIRMWARE, "Firmware devices", body, DU_DLG_ICON_INFO, buttons, 3, 2, 2);
+    const char *const buttons[] = {_("Previous"), _("Next"), _("Close")};
+    du_message(a->ui, D_FIRMWARE, _("Firmware devices"), body, DU_DLG_ICON_INFO, buttons, 3, 2, 2);
 }
 static const char *lease_state(unsigned state)
 {
-    static const char *const names[] = {"Firmware", "Claimed", "Active", "Quiescing", "Released", "Quarantined", "Discovered"};
-    return state < 7 ? names[state] : "Unknown";
+    const char *const names[] = {_("Firmware"), _("Claimed"), _("Active"), _("Quiescing"), _("Released"), _("Quarantined"), _("Discovered")};
+    return state < 7 ? names[state] : _("Unknown");
 }
 static void range(char *text, size_t cap, unsigned type, uint64_t start, uint64_t end, unsigned flags)
 {
     if (type == CIUKI_RESOURCE_IRQ || type == CIUKI_RESOURCE_DMA) snprintf(text, cap, "%llu", (unsigned long long)start);
-    else if (flags & CIUKI_RESOURCE_UNKNOWN_SIZE) snprintf(text, cap, "0x%llX (size unknown)", (unsigned long long)start);
-    else snprintf(text, cap, "0x%llX - 0x%llX", (unsigned long long)start, (unsigned long long)(end - 1));
+    else if (flags & CIUKI_RESOURCE_UNKNOWN_SIZE) snprintf(text, cap, _("0x%llX (size unknown)"), (unsigned long long)start);
+    else snprintf(text, cap, _("0x%llX - 0x%llX"), (unsigned long long)start, (unsigned long long)(end - 1));
 }
 static void properties(struct cp_app *a, int resources)
 {
@@ -2083,12 +2087,12 @@ static void properties(struct cp_app *a, int resources)
     char resolved_title[65];
     hw_ready(a);
     enum dc_status ds = dc_status_of(hw_devices(a), d->id);
-    snprintf(title, sizeof(title), "%s Properties", product(a, d, resolved_title, sizeof(resolved_title)));
+    snprintf(title, sizeof(title), _("%s Properties"), product(a, d, resolved_title, sizeof(resolved_title)));
     if (!resources) {
         char resolved[65]; const char *name = product(a, d, resolved, sizeof(resolved));
-        at = (size_t)snprintf(body, sizeof(body), "General\n\n%s\nClass: %s\nDriver: %s\nStatus: %s\n",
+        at = (size_t)snprintf(body, sizeof(body), _("General\n\n%s\nClass: %s\nDriver: %s\nStatus: %s\n"),
             name, cp_device_class(d->class_id), d->driver_display_name[0] ? d->driver_display_name :
-                d->driver[0] ? d->driver : "None bound", cp_device_state(d->state));
+                d->driver[0] ? d->driver : _("None bound"), cp_device_state(d->state));
         const char *reason = d->reason;
         while (*reason) {
             size_t n = strlen(reason), cut = n > 52 ? 52 : n;
@@ -2097,34 +2101,34 @@ static void properties(struct cp_app *a, int resources)
             reason += cut; while (*reason == ' ') reason++;
         }
         if (d->bus_type == CIUKI_BUS_PCI) at += (size_t)snprintf(body + at, sizeof(body) - at,
-            "PCI %02X:%02X.%u   ID %04X:%04X\nSubsystem %04X:%04X   Revision %02X\nClass %02X:%02X:%02X\n",
+            _("PCI %02X:%02X.%u   ID %04X:%04X\nSubsystem %04X:%04X   Revision %02X\nClass %02X:%02X:%02X\n"),
             d->bus, d->slot, d->function, d->vendor, d->device, d->sub_vendor, d->sub_device, d->revision, d->pci_class, d->subclass, d->prog_if);
-        else at += (size_t)snprintf(body + at, sizeof(body) - at, "Bus: %s   Channel/unit: %u/%u\n",
-            d->bus_type == CIUKI_BUS_LOADER ? "Loader" : d->bus_type == CIUKI_BUS_USB ? "USB" : "Legacy", d->slot, d->function);
-        at += (size_t)snprintf(body + at, sizeof(body) - at, "Activation sequence: %u   Generation: %u\n", d->activation_seq, d->generation);
+        else at += (size_t)snprintf(body + at, sizeof(body) - at, _("Bus: %s   Channel/unit: %u/%u\n"),
+            d->bus_type == CIUKI_BUS_LOADER ? _("Loader") : d->bus_type == CIUKI_BUS_USB ? "USB" : _("Legacy"), d->slot, d->function);
+        at += (size_t)snprintf(body + at, sizeof(body) - at, _("Activation sequence: %u   Generation: %u\n"), d->activation_seq, d->generation);
         if (at >= sizeof(body)) at = sizeof(body) - 1;
-        if (ds == DC_DISABLED) at += (size_t)snprintf(body + at, sizeof(body) - at, "This device is disabled.\n");
-        else if (ds == DC_REMOVED) at += (size_t)snprintf(body + at, sizeof(body) - at, "(removed, detected again after a restart)\n");
+        if (ds == DC_DISABLED) at += (size_t)snprintf(body + at, sizeof(body) - at, _("This device is disabled.\n"));
+        else if (ds == DC_REMOVED) at += (size_t)snprintf(body + at, sizeof(body) - at, _("(removed, detected again after a restart)\n"));
         if (at >= sizeof(body)) at = sizeof(body) - 1;
-        if (dc_driver_override(hw_devices(a), d->id)) at += (size_t)snprintf(body + at, sizeof(body) - at, "Driver update pending: %s (loaded after a restart)\n", dc_driver_override(hw_devices(a), d->id));
+        if (dc_driver_override(hw_devices(a), d->id)) at += (size_t)snprintf(body + at, sizeof(body) - at, _("Driver update pending: %s (loaded after a restart)\n"), dc_driver_override(hw_devices(a), d->id));
         if (at >= sizeof(body)) at = sizeof(body) - 1;
-        snprintf(body + at, sizeof(body) - at, "Hardware profile: %s", a->hp.p[a->hp.active].name);
+        snprintf(body + at, sizeof(body) - at, _("Hardware profile: %s"), a->hp.p[a->hp.active].name);
     } else {
         char resolved[65]; const char *name = product(a, d, resolved, sizeof(resolved));
-        at = (size_t)snprintf(body, sizeof(body), "Resources\n\n%s\n", name);
+        at = (size_t)snprintf(body, sizeof(body), _("Resources\n\n%s\n"), name);
         for (unsigned k = 0; k < dc_resource_count(hw_devices(a), d) && at + 80 < sizeof(body); k++) {
             const struct ciuki_device_resource *r = &d->resources[k]; char value[64];
             range(value, sizeof(value), r->type, r->start, r->end, r->flags);
             at += (size_t)snprintf(body + at, sizeof(body) - at, "%s: %s\n", resource_name(r->type), value);
         }
-        snprintf(body + at, sizeof(body) - at, "%s", ds != DC_ACTIVE ? "No resources are held while the device is disabled or removed." :
-                 d->flags & CIUKI_DEVICES_TRUNCATED ? "More resources in the lease list." :
-                 d->resource_count ? "Assigned resources are read-only." : "No resource assignment recorded.");
+        snprintf(body + at, sizeof(body) - at, "%s", ds != DC_ACTIVE ? _("No resources are held while the device is disabled or removed.") :
+                 d->flags & CIUKI_DEVICES_TRUNCATED ? _("More resources in the lease list.") :
+                 d->resource_count ? _("Assigned resources are read-only.") : _("No resource assignment recorded."));
     }
     if (!strcmp(d->driver,"gameport") || (d->bus_type==CIUKI_BUS_USB && !strcmp(d->name,"USB HID game controller"))) {
         cp_open(a,CP_JOYSTICK); return;
     }
-    static const char *const buttons[] = {"General", "Resources", "Close"};
+    const char *const buttons[] = {_("General"), _("Resources"), _("Close")};
     du_message(a->ui, D_PROPERTIES, title, body, DU_DLG_ICON_INFO, buttons, 3, resources ? 1 : 0, 2);
     du_dialog_icon(a->ui, du_icon_argb(du_icon_name(class_icon(d->class_id)), 32));
 }
@@ -2136,14 +2140,14 @@ static void details(struct cp_app *a)
         if (a->detail_index >= a->devices.lease_count) return;
         const struct ciuki_device_lease *l = &a->devices.leases[a->detail_index];
         range(assignment, sizeof(assignment), l->type, l->start, l->end, 0);
-        title = "Resource Lease";
-        snprintf(body, sizeof(body), "Owner: %s\nType: %s\nAssignment: %s\nState: %s\nGeneration: %u",
+        title = _("Resource Lease");
+        snprintf(body, sizeof(body), _("Owner: %s\nType: %s\nAssignment: %s\nState: %s\nGeneration: %u"),
                  l->owner, resource_name(l->type), assignment, lease_state(l->state), l->generation);
     } else {
         if (a->detail_index >= a->devices.driver_count) return;
         const struct ciuki_driver_record *d = &a->devices.drivers[a->detail_index];
-        title = "Driver Details";
-        snprintf(body, sizeof(body), "Built-in driver: %s\nKernel build: %s\nDevices bound: %u\nState: %s\n\nBoot policy:\n%s",
+        title = _("Driver Details");
+        snprintf(body, sizeof(body), _("Built-in driver: %s\nKernel build: %s\nDevices bound: %u\nState: %s\n\nBoot policy:\n%s"),
                  d->name, d->build, d->bound_devices, cp_device_state(d->state), d->policy);
     }
     du_message(a->ui, D_INFO, title, body, DU_DLG_ICON_INFO, NULL, 0, 0, 0);
@@ -2152,7 +2156,7 @@ static void system_pages(struct cp_app *a)
 {
     struct du_widget *w; struct du_ui *u = a->ui; char line[512];
     if (a->page == CP_SYSTEM || a->page == CP_DEVICES || a->page == CP_DRIVERS) {
-        static const char *const tabs[] = {"General", "Hardware check", "Logs", "Drivers", "Performance", "Hardware Profiles", "Startup"};
+        const char *const tabs[] = {_("General"), _("Hardware check"), _("Logs"), _("Drivers"), _("Performance"), _("Hardware Profiles"), _("Startup")};
         for (int k=0;k<7;k++) a->system_tabs[k].text[0]=tabs[k];
         w=du_get(u,C_TABS); w->id=C_SYSTEM_TABS; w->items=a->system_tabs; w->count=7;
         w->active=(unsigned)a->system_tab;
@@ -2162,17 +2166,17 @@ static void system_pages(struct cp_app *a)
     } else if (a->page == CP_DEVICES) {
         w = add(a, DU_TREE, C_TREE, 24, 40, 452, 208, ""); w->inactive_selection = 1;
         w->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y;
-        add(a, DU_BUTTON, C_PROPERTIES, 24, 256, 104, 24, "Properties...")->anchors = DU_ANCHOR_BOTTOM;
-        add(a, DU_BUTTON, H_DM_DISABLE, 136, 256, 104, 24, "Disable")->anchors = DU_ANCHOR_BOTTOM;
-        add(a, DU_BUTTON, H_DM_ENABLE, 248, 256, 104, 24, "Enable")->anchors = DU_ANCHOR_BOTTOM;
-        add(a, DU_BUTTON, H_DM_REMOVE, 360, 256, 116, 24, "Remove")->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
-        add(a, DU_BUTTON, C_FIRMWARE, 24, 288, 104, 24, "Firmware...")->anchors = DU_ANCHOR_BOTTOM;
-        add(a, DU_BUTTON, H_DM_UPDATE, 136, 288, 140, 24, "Update Driver...")->anchors = DU_ANCHOR_BOTTOM;
-        add(a, DU_BUTTON, H_DM_PRINT, 282, 288, 76, 24, "Print...")->disabled = !a->devices_ok || !a->host.print_text;
+        add(a, DU_BUTTON, C_PROPERTIES, 24, 256, 104, 24, _("Properties..."))->anchors = DU_ANCHOR_BOTTOM;
+        add(a, DU_BUTTON, H_DM_DISABLE, 136, 256, 104, 24, _("Disable"))->anchors = DU_ANCHOR_BOTTOM;
+        add(a, DU_BUTTON, H_DM_ENABLE, 248, 256, 104, 24, _("Enable"))->anchors = DU_ANCHOR_BOTTOM;
+        add(a, DU_BUTTON, H_DM_REMOVE, 360, 256, 116, 24, _("Remove"))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
+        add(a, DU_BUTTON, C_FIRMWARE, 24, 288, 104, 24, _("Firmware..."))->anchors = DU_ANCHOR_BOTTOM;
+        add(a, DU_BUTTON, H_DM_UPDATE, 136, 288, 140, 24, _("Update Driver..."))->anchors = DU_ANCHOR_BOTTOM;
+        add(a, DU_BUTTON, H_DM_PRINT, 282, 288, 76, 24, _("Print..."))->disabled = !a->devices_ok || !a->host.print_text;
         cp_tree_build(a);
-        add(a, DU_BUTTON, C_REFRESH, 366, 288, 110, 24, "Refresh")->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
-        add(a, DU_BUTTON, CP_PACK_INSTALL, 24, 320, 250, 24, "Install driver from pack...")->anchors = DU_ANCHOR_BOTTOM;
-        add(a, DU_BUTTON, CP_PACK_REMOVE, 282, 320, 194, 24, "Remove driver package...")->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
+        add(a, DU_BUTTON, C_REFRESH, 366, 288, 110, 24, _("Refresh"))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
+        add(a, DU_BUTTON, CP_PACK_INSTALL, 24, 320, 250, 24, _("Install driver from pack..."))->anchors = DU_ANCHOR_BOTTOM;
+        add(a, DU_BUTTON, CP_PACK_REMOVE, 282, 320, 194, 24, _("Remove driver package..."))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
         cp_pack_buttons(a);
         dm_buttons(a);
     } else if (a->page == CP_DRIVERS) {
@@ -2182,13 +2186,13 @@ static void system_pages(struct cp_app *a)
             snprintf(a->driver_bound[k], sizeof(a->driver_bound[k]), "%u", d->bound_devices);
             a->driver_items[k] = (struct du_item){.text = {d->name, d->build, a->driver_bound[k], cp_device_state(d->state), d->policy}};
         }
-        add(a, DU_LABEL, C_SYS0, 24, 40, 452, 14, "Built-in drivers (kernel build; bindings and boot policy)");
+        add(a, DU_LABEL, C_SYS0, 24, 40, 452, 14, _("Built-in drivers (kernel build; bindings and boot policy)"));
         w = add(a, DU_LISTVIEW, C_DRIVERS, 24, 58, 452, 128, ""); w->items = a->driver_items; w->count = n; w->view = DU_DETAILS;
         w->inactive_selection = 1; w->column_count = 4; w->anchors = DU_ANCHOR_GROW_X;
-        w->columns[0] = (struct du_column){"Driver", 115, 0}; w->columns[1] = (struct du_column){"Build", 110, 0};
-        w->columns[2] = (struct du_column){"Bound", 48, 1}; w->columns[3] = (struct du_column){"State", 110, 0};
+        w->columns[0] = (struct du_column){_("Driver"), 115, 0}; w->columns[1] = (struct du_column){_("Build"), 110, 0};
+        w->columns[2] = (struct du_column){_("Bound"), 48, 1}; w->columns[3] = (struct du_column){_("State"), 110, 0};
 
-        add(a, DU_LABEL, C_SYS1, 24, 196, 452, 14, "Loader, firmware and native resource leases");
+        add(a, DU_LABEL, C_SYS1, 24, 196, 452, 14, _("Loader, firmware and native resource leases"));
         n = a->devices_ok ? a->devices.lease_count : 0;
         for (unsigned k = 0; k < n; k++) {
             const struct ciuki_device_lease *l = &a->devices.leases[k];
@@ -2198,10 +2202,10 @@ static void system_pages(struct cp_app *a)
         }
         w = add(a, DU_LISTVIEW, C_LEASES, 24, 214, 452, 100, ""); w->items = a->lease_items; w->count = n; w->view = DU_DETAILS;
         w->inactive_selection = 1; w->column_count = 4; w->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y;
-        w->columns[0] = (struct du_column){"Owner", 106, 0}; w->columns[1] = (struct du_column){"Type", 48, 0};
-        w->columns[2] = (struct du_column){"Assignment", 182, 0}; w->columns[3] = (struct du_column){"State", 95, 0};
-        add(a, DU_BUTTON, C_DETAILS, 24, 320, 110, 24, "Details...")->anchors = DU_ANCHOR_BOTTOM;
-        add(a, DU_BUTTON, C_REFRESH, 366, 320, 110, 24, "Refresh")->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
+        w->columns[0] = (struct du_column){_("Owner"), 106, 0}; w->columns[1] = (struct du_column){_("Type"), 48, 0};
+        w->columns[2] = (struct du_column){_("Assignment"), 182, 0}; w->columns[3] = (struct du_column){_("State"), 95, 0};
+        add(a, DU_BUTTON, C_DETAILS, 24, 320, 110, 24, _("Details..."))->anchors = DU_ANCHOR_BOTTOM;
+        add(a, DU_BUTTON, C_REFRESH, 366, 320, 110, 24, _("Refresh"))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
     } else if (a->page == CP_SYSTEM && a->system_tab == 4) {
         perf_build(a);
     } else if (a->page == CP_SYSTEM && a->system_tab == 5) {
@@ -2216,39 +2220,39 @@ static void system_pages(struct cp_app *a)
             for (int k=0;k<a->startup_count;k++) {
                 struct desk_startup_entry *item=&a->startup[k];
                 /* Source IDs come from the shared snapshot model. */
-                static const char *const sources[]={"HKLM RunServicesOnce","HKLM RunServices","HKLM RunOnce","HKCU RunOnce","HKLM Run","HKCU Run","StartUp folder"};
-                a->startup_items[k]=(struct du_item){.text={item->name,item->source<7 ? sources[item->source] : "Unknown",item->enabled ? (item->error ? "Invalid" : "Enabled") : "Disabled"},.selected=k==0};
+                const char *const sources[]={"HKLM RunServicesOnce","HKLM RunServices","HKLM RunOnce","HKCU RunOnce","HKLM Run","HKCU Run",_("StartUp folder")};
+                a->startup_items[k]=(struct du_item){.text={item->name,item->source<7 ? sources[item->source] : _("Unknown"),item->enabled ? (item->error ? _("Invalid") : _("Enabled")) : _("Disabled")},.selected=k==0};
             }
-            add(a,DU_LABEL,C_SYS0,24,44,500,28,"Programs run when the desktop starts. Hold Shift to skip once.");
+            add(a,DU_LABEL,C_SYS0,24,44,500,28,_("Programs run when the desktop starts. Hold Shift to skip once."));
             w=add(a,DU_LISTVIEW,CP_STARTUP_LIST,24,78,CP_WIDTH-48,220,"");
             w->items=a->startup_items; w->count=a->startup_count>0 ? (unsigned)a->startup_count : 0;
             w->view=DU_DETAILS; w->inactive_selection=1; w->column_count=3;
-            w->columns[0]=(struct du_column){"Item",210,0}; w->columns[1]=(struct du_column){"Location",180,0}; w->columns[2]=(struct du_column){"State",90,0};
+            w->columns[0]=(struct du_column){_("Item"),210,0}; w->columns[1]=(struct du_column){_("Location"),180,0}; w->columns[2]=(struct du_column){_("State"),90,0};
             w->anchors=DU_ANCHOR_GROW_X|DU_ANCHOR_GROW_Y;
-            w=add(a,DU_CHECKBOX,CP_STARTUP_ENABLED,24,306,300,24,"Enable selected startup item");
+            w=add(a,DU_CHECKBOX,CP_STARTUP_ENABLED,24,306,300,24,_("Enable selected startup item"));
             w->value=a->startup_count>0 ? a->startup[0].enabled : 0;
             w->disabled=a->startup_count<=0 || !a->host.startup_enable; w->anchors=DU_ANCHOR_BOTTOM;
-            add(a,DU_BUTTON,CP_STARTUP_REFRESH,390,306,140,24,"Refresh")->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
-            add(a,DU_LABEL,CP_STARTUP_NOTE,24,338,CP_WIDTH-48,18,a->startup_count<0 ? "Startup list unavailable. Check registry and shortcuts." : a->startup_count ? "Changes take effect at the next desktop start." : "No startup programs.")->anchors=DU_ANCHOR_BOTTOM;
+            add(a,DU_BUTTON,CP_STARTUP_REFRESH,390,306,140,24,_("Refresh"))->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
+            add(a,DU_LABEL,CP_STARTUP_NOTE,24,338,CP_WIDTH-48,18,a->startup_count<0 ? _("Startup list unavailable. Check registry and shortcuts.") : a->startup_count ? _("Changes take effect at the next desktop start.") : _("No startup programs."))->anchors=DU_ANCHOR_BOTTOM;
         } else if (a->system_tab == 0) {
-            snprintf(line, sizeof(line), "Version %s", a->host.version[0] ? a->host.version : "unknown"); add(a, DU_LABEL, C_SYS0, 140, 74, 336, 14, line);
-            snprintf(line, sizeof(line), "Build %s", a->host.build[0] ? a->host.build : "unknown"); add(a, DU_LABEL, C_SYS1, 140, 92, 336, 14, line);
-            add(a, DU_LABEL, C_SYS4, 24, 160, 452, 14, "Classic computing, one woof at a time.");
-            snprintf(line, sizeof(line), "CPU: %s", a->devices_ok ? a->devices.cpu_brand[0] ? a->devices.cpu_brand : a->devices.cpu_vendor : a->host.machine);
+            snprintf(line, sizeof(line), _("Version %s"), a->host.version[0] ? a->host.version : "unknown"); add(a, DU_LABEL, C_SYS0, 140, 74, 336, 14, line);
+            snprintf(line, sizeof(line), _("Build %s"), a->host.build[0] ? a->host.build : "unknown"); add(a, DU_LABEL, C_SYS1, 140, 92, 336, 14, line);
+            add(a, DU_LABEL, C_SYS4, 24, 160, 452, 14, "Classic computing, one woof at a time."); /* l10n-ignore: the project tagline stays English */
+            snprintf(line, sizeof(line), _("CPU: %s"), a->devices_ok ? a->devices.cpu_brand[0] ? a->devices.cpu_brand : a->devices.cpu_vendor : a->host.machine);
             add(a, DU_LABEL, C_CPU, 24, 190, 452, 14, line);
-            snprintf(line, sizeof(line), "Family %u, model %u, stepping %u", a->devices.cpu_family, a->devices.cpu_model, a->devices.cpu_stepping);
-            add(a, DU_LABEL, C_SYS2, 24, 210, 452, 14, a->devices_ok ? line : "CPU details unavailable.");
-            snprintf(line, sizeof(line), "RAM %llu MB, %llu MB available, %u processes", (unsigned long long)(a->host.mem_total_k / 1024),
+            snprintf(line, sizeof(line), _("Family %u, model %u, stepping %u"), a->devices.cpu_family, a->devices.cpu_model, a->devices.cpu_stepping);
+            add(a, DU_LABEL, C_SYS2, 24, 210, 452, 14, a->devices_ok ? line : _("CPU details unavailable."));
+            snprintf(line, sizeof(line), _("RAM %llu MB, %llu MB available, %u processes"), (unsigned long long)(a->host.mem_total_k / 1024),
                      (unsigned long long)(a->host.mem_free_k / 1024), a->host.processes);
             add(a, DU_LABEL, C_SYS3, 24, 240, 452, 14, line);
-            add(a, DU_LABEL, C_UPTIME, 24, 266, 452, 14, "Uptime unavailable.");
+            add(a, DU_LABEL, C_UPTIME, 24, 266, 452, 14, _("Uptime unavailable."));
             add(a, DU_LABEL, CP_SUMMARY, 24, 296, CP_WIDTH - 48, 14, "");
-            add(a, DU_BUTTON, CP_DISK_MANAGEMENT, 24, 322, 180, 26, "Disk Management...")->disabled=!a->host.disk_management;
+            add(a, DU_BUTTON, CP_DISK_MANAGEMENT, 24, 322, 180, 26, _("Disk Management..."))->disabled=!a->host.disk_management;
         } else {
-            snprintf(line, sizeof(line), "Current boot flags: 0x%08X", a->devices.boot_flags); add(a, DU_LABEL, C_FLAGS, 24, 80, 280, 14, a->devices_ok ? line : "Boot flags unavailable.");
-            snprintf(line, sizeof(line), "Input policy: %s", a->devices.input_policy ? "firmware-first" : "native"); add(a, DU_LABEL, C_SYS0, 320, 80, 212, 14, a->devices_ok ? line : "Input policy unavailable.");
-            add(a, DU_LABEL, C_SYS1, 24, 104, 128, 14, "Boot options:");
-            add(a, DU_LABEL, C_BOOT_OPTIONS, 152, 104, 380, 14, a->devices_ok ? a->devices.boot_options : "Unavailable");
+            snprintf(line, sizeof(line), _("Current boot flags: 0x%08X"), a->devices.boot_flags); add(a, DU_LABEL, C_FLAGS, 24, 80, 280, 14, a->devices_ok ? line : _("Boot flags unavailable."));
+            snprintf(line, sizeof(line), _("Input policy: %s"), a->devices.input_policy ? "firmware-first" : "native"); add(a, DU_LABEL, C_SYS0, 320, 80, 212, 14, a->devices_ok ? line : _("Input policy unavailable."));
+            add(a, DU_LABEL, C_SYS1, 24, 104, 128, 14, _("Boot options:"));
+            add(a, DU_LABEL, C_BOOT_OPTIONS, 152, 104, 380, 14, a->devices_ok ? a->devices.boot_options : _("Unavailable"));
             a->boot_length = 0;
             a->boot_ok = a->host.boot_load && !a->host.boot_load(a->host.ctx, a->boot_text, sizeof(a->boot_text), &a->boot_length);
             char check[CP_BOOT_MAX];
@@ -2263,22 +2267,22 @@ static void system_pages(struct cp_app *a)
                 for (size_t k = 0; k + 8 <= a->boot_length; k++) if ((!k || a->boot_text[k - 1] == ' ' || a->boot_text[k - 1] == '\n' || a->boot_text[k - 1] == '\r' || a->boot_text[k - 1] == '\t') &&
                     !memcmp(a->boot_text + k, "serial=", 7) && (k + 8 == a->boot_length || a->boot_text[k + 8] == ' ' || a->boot_text[k + 8] == '\n' || a->boot_text[k + 8] == '\r' || a->boot_text[k + 8] == '\t')) if (a->boot_text[k + 7] == '0') a->serial_next = 0;
             }
-            w = add(a, DU_CHECKBOX, C_SERIAL, 24, 44, 300, 24, "Serial log at next boot"); w->value = a->serial_next; w->disabled = !a->boot_ok;
-            w = add(a, DU_BUTTON, C_BOOT_APPLY, 352, 44, 180, 24, "Apply to BOOT.CFG"); w->disabled = !a->boot_ok || !a->host.boot_save;
-            add(a,DU_LABEL,C_SYS2,24,126,508,14,a->boot_ok ? "Serial logging changes take effect after restarting CiukiOS." : "BOOT.CFG is unavailable; the log view remains read-only.");
+            w = add(a, DU_CHECKBOX, C_SERIAL, 24, 44, 300, 24, _("Serial log at next boot")); w->value = a->serial_next; w->disabled = !a->boot_ok;
+            w = add(a, DU_BUTTON, C_BOOT_APPLY, 352, 44, 180, 24, _("Apply to BOOT.CFG")); w->disabled = !a->boot_ok || !a->host.boot_save;
+            add(a,DU_LABEL,C_SYS2,24,126,508,14,a->boot_ok ? _("Serial logging changes take effect after restarting CiukiOS.") : _("BOOT.CFG is unavailable; the log view remains read-only."));
             log_refresh(a);
             add(a,DU_LABEL,CP_LOG_STATUS,24,154,508,16,a->log_status)->anchors=DU_ANCHOR_GROW_X;
             w=add(a,a->log.text ? DU_TEXTAREA : DU_LABEL,CP_LOG_VIEW,24,176,CP_WIDTH-48,140,"");
             w->data=a->log.text ? &a->log : NULL; w->anchors=DU_ANCHOR_GROW_X|DU_ANCHOR_GROW_Y;
-            add(a,DU_BUTTON,CP_LOG_PREV,24,328,88,24,"Previous")->anchors=DU_ANCHOR_BOTTOM;
-            add(a,DU_BUTTON,CP_OPEN_LOG,120,328,88,24,"Refresh log")->anchors=DU_ANCHOR_BOTTOM;
-            add(a,DU_BUTTON,CP_LOG_NEXT,216,328,88,24,"Next")->anchors=DU_ANCHOR_BOTTOM;
+            add(a,DU_BUTTON,CP_LOG_PREV,24,328,88,24,_("Previous"))->anchors=DU_ANCHOR_BOTTOM;
+            add(a,DU_BUTTON,CP_OPEN_LOG,120,328,88,24,_("Refresh log"))->anchors=DU_ANCHOR_BOTTOM;
+            add(a,DU_BUTTON,CP_LOG_NEXT,216,328,88,24,_("Next"))->anchors=DU_ANCHOR_BOTTOM;
             du_get(u,CP_LOG_PREV)->disabled=!a->log_total || !a->log_offset;
             du_get(u,CP_LOG_NEXT)->disabled=!a->log_total || a->log_offset+a->log.len>=a->log_total;
 
         }
     } else if (a->page == CP_ADAPTER) {
-        add(a, DU_BUTTON, CP_REFRESH, 24, 324, 84, 24, "Refresh");
+        add(a, DU_BUTTON, CP_REFRESH, 24, 324, 84, 24, _("Refresh"));
     } else if (a->page == CP_NETWORK) {
         if(a->provider_active)provider_build(a);
         else network_build(a);
@@ -2286,43 +2290,44 @@ static void system_pages(struct cp_app *a)
 }
 
 static const char *power_number(char out[16], uint32_t n)
-{ if (n == CIUKI_POWER_UNKNOWN) return "Unknown"; snprintf(out,16,"%u",n); return out; }
+{ if (n == CIUKI_POWER_UNKNOWN) return _("Unknown"); snprintf(out,16,"%u",n); return out; }
 static unsigned power_read(struct cp_app *a)
 {
     struct ciuki_power_status p;
     memset(a->power_lines,0,sizeof(a->power_lines));
     if (!a->host.power_status || a->host.power_status(a->host.ctx,&p) || p.version != CIUKI_POWER_VERSION ||
         p.size != sizeof(p) || p.battery_count > CIUKI_POWER_BATTERIES || p.zone_count > CIUKI_POWER_ZONES) {
-        snprintf(a->power_lines[0],128,"Power status: Unknown"); return 20;
+        snprintf(a->power_lines[0],128,_("Power status: Unknown")); return 20;
     }
     unsigned n=0;
-    snprintf(a->power_lines[n++],128,"AC: %s     Lid: %s",p.ac_online==1 ? "Connected" : p.ac_online==0 ? "Disconnected" :
-             p.ac_online==CIUKI_POWER_AC_BACKUP ? "Backup power" : "Unknown",
-             p.lid_open==1 ? "Open" : p.lid_open==0 ? "Closed" : "Unknown");
+    snprintf(a->power_lines[n++],128,_("AC: %s     Lid: %s"),p.ac_online==1 ? _("Connected") : p.ac_online==0 ? _("Disconnected") :
+             p.ac_online==CIUKI_POWER_AC_BACKUP ? _("Backup power") : _("Unknown"),
+             p.lid_open==1 ? _("Open") : p.lid_open==0 ? _("Closed") : _("Unknown"));
     /* One provider, ACPI or APM 1.2, owns these facts; the other is excluded. */
+    /* l10n-ignore: firmware interface name (the next line is allowlisted verbatim by test_display_driver_names) */
     const char *via=p.provider==CIUKI_POWER_PROVIDER_ACPI ? " (ACPI)" : p.provider==CIUKI_POWER_PROVIDER_APM ? " (APM 1.2)" : "";
-    snprintf(a->power_lines[n++],128,"Control: %s%s; firmware status: 0x%08x",
-             p.ownership==CIUKI_POWER_OWNED ? "CiukiOS" : p.ownership==CIUKI_POWER_FIRMWARE ? "Firmware retained" :
-             p.ownership==CIUKI_POWER_QUARANTINED ? "Uncertain; claims retained" : "Pending",via,p.error);
-    if (!p.battery_count) snprintf(a->power_lines[n++],128,"Batteries: none reported");
+    snprintf(a->power_lines[n++],128,_("Control: %s%s; firmware status: 0x%08x"),
+             p.ownership==CIUKI_POWER_OWNED ? "CiukiOS" : p.ownership==CIUKI_POWER_FIRMWARE ? _("Firmware retained") :
+             p.ownership==CIUKI_POWER_QUARANTINED ? _("Uncertain; claims retained") : _("Pending"),via,p.error);
+    if (!p.battery_count) snprintf(a->power_lines[n++],128,_("Batteries: none reported"));
     for (unsigned i=0;i<p.battery_count;i++) {
         const struct ciuki_power_battery *b=&p.batteries[i]; char x[16],y[16],z[16];
         int percent=b->unit==CIUKI_POWER_UNIT_PERCENT;
         /* fx-18: an empty battery bay (APM 1.2 CH bit 4) has no other facts. */
-        if (b->present==0) { snprintf(a->power_lines[n++],128,"Battery %u: Not installed",b->id); continue; }
-        snprintf(a->power_lines[n++],128,"Battery %u: %s; capacity %s / %s %s",b->id,
-            b->present==0 ? "Absent" : b->state==CIUKI_POWER_UNKNOWN ? "Unknown" : b->state&1 ? "Discharging" : b->state&2 ? "Charging" : "Idle",
-            power_number(x,b->remaining),power_number(y,b->full),b->unit==0 ? "mWh" : b->unit==1 ? "mAh" : percent ? "%" : "(units unknown)");
+        if (b->present==0) { snprintf(a->power_lines[n++],128,_("Battery %u: Not installed"),b->id); continue; }
+        snprintf(a->power_lines[n++],128,_("Battery %u: %s; capacity %s / %s %s"),b->id,
+            b->present==0 ? _("Absent") : b->state==CIUKI_POWER_UNKNOWN ? _("Unknown") : b->state&1 ? _("Discharging") : b->state&2 ? _("Charging") : _("Idle"),
+            power_number(x,b->remaining),power_number(y,b->full),b->unit==0 ? "mWh" : b->unit==1 ? "mAh" : percent ? "%" : _("(units unknown)"));
         if (percent) {
-            if (b->seconds==CIUKI_POWER_UNKNOWN) snprintf(a->power_lines[n++],128,"Remaining life: Unknown%s",b->state!=CIUKI_POWER_UNKNOWN && b->state&4 ? "; critical" : "");
-            else snprintf(a->power_lines[n++],128,"Remaining life: %u h %02u min%s",b->seconds/3600,b->seconds/60%60,
-                          b->state!=CIUKI_POWER_UNKNOWN && b->state&4 ? "; critical" : "");
-        } else snprintf(a->power_lines[n++],128,"Design %s; rate %s %s; voltage %s mV",power_number(x,b->design),power_number(y,b->rate),
-            b->unit==0 ? "mW" : b->unit==1 ? "mA" : "(units unknown)",power_number(z,b->voltage));
+            if (b->seconds==CIUKI_POWER_UNKNOWN) snprintf(a->power_lines[n++],128,_("Remaining life: Unknown%s"),b->state!=CIUKI_POWER_UNKNOWN && b->state&4 ? _("; critical") : "");
+            else snprintf(a->power_lines[n++],128,_("Remaining life: %u h %02u min%s"),b->seconds/3600,b->seconds/60%60,
+                          b->state!=CIUKI_POWER_UNKNOWN && b->state&4 ? _("; critical") : "");
+        } else snprintf(a->power_lines[n++],128,_("Design %s; rate %s %s; voltage %s mV"),power_number(x,b->design),power_number(y,b->rate),
+            b->unit==0 ? "mW" : b->unit==1 ? "mA" : _("(units unknown)"),power_number(z,b->voltage));
     }
     for (unsigned i=0;i<p.zone_count;i++) {
         const struct ciuki_power_zone *z=&p.zones[i]; char t[16],c[16],v[16];
-        snprintf(a->power_lines[n++],128,"Zone %u: %s; critical %s; passive %s (0.1 K)",z->id,
+        snprintf(a->power_lines[n++],128,_("Zone %u: %s; critical %s; passive %s (0.1 K)"),z->id,
             power_number(t,z->temperature),power_number(c,z->critical),power_number(v,z->passive));
     }
     /* Stable widget count lets a failed refresh clear previous values. */
@@ -2368,7 +2373,7 @@ static void flatten_page(struct cp_app *a)
 {
     struct du_ui *u = a->ui;
     struct du_widget *t = du_get(u, C_TABS);
-    if (!t || t->kind != DU_TABS || t->count != 1 || t->items != a->tab_items || t->items[0].text[0] != page_labels[a->page]) return;
+    if (!t || t->kind != DU_TABS || t->count != 1 || t->items != a->tab_items || t->items[0].text[0] != _(page_labels[a->page])) return;
     int shift = DU_TAB_H - 1, top = t->box.y + shift, bottom = t->box.y + t->box.h;
     for (unsigned k = 0; k < u->count; k++) {
         struct du_widget *v = &u->widgets[k];
@@ -2424,7 +2429,7 @@ static void build(struct cp_app *a)
     struct du_widget *w;
     if (a->page == CP_HOME) {
         for (int k=0;k<CP_CATEGORIES;k++) {
-            a->category_items[k]=(struct du_item){.text={cp_categories[k].label},
+            a->category_items[k]=(struct du_item){.text={D_("desktop", cp_categories[k].label)},   /* fx-l10n: settings_catalog.h is the desktop domain */
                 .icon16=du_icon_argb(du_icon_name(cp_categories[k].icon),16),.selected=k==a->category};
         }
         w=add(a,DU_TREE,CP_CATEGORY,8,8,182,CP_HEIGHT-36,"");
@@ -2433,7 +2438,7 @@ static void build(struct cp_app *a)
         unsigned count=0;
         for (unsigned k=0;k<CP_APPLETS;k++) if (cp_applets[k].category==a->category) {
             a->applet_pages[count]=cp_applets[k].page;
-            a->applet_items[count++]=(struct du_item){.text={cp_applets[k].label},
+            a->applet_items[count++]=(struct du_item){.text={D_("desktop", cp_applets[k].label)},
                 .icon16=du_icon_argb(du_icon_name(cp_applets[k].icon),16),
                 .icon32=du_icon_argb(du_icon_name(cp_applets[k].icon),32)};
         }
@@ -2441,24 +2446,24 @@ static void build(struct cp_app *a)
         w=add(a,DU_LISTVIEW,C_APPLETS,198,8,CP_WIDTH-206,CP_HEIGHT-36,"");
         w->items=a->applet_items; w->count=count; w->view=DU_ICONS;
         w->anchors=DU_ANCHOR_GROW_X|DU_ANCHOR_GROW_Y;
-        snprintf(a->status,sizeof(a->status),"%u object(s)",count);
+        snprintf(a->status,sizeof(a->status),P_("%u object(s)","%u object(s)",count),count);
     } else {
-        a->tab_items[0].text[0] = page_labels[a->page];
+        a->tab_items[0].text[0] = _(page_labels[a->page]);
         w = add(a, DU_TABS, C_TABS, 8, 8, CP_WIDTH - 16, CP_HEIGHT - 80, "");
         w->items = a->tab_items; w->count = 1;
         if (a->page==CP_MOUSE) {
-            a->tab_items[0].text[0]="Buttons and Motion"; a->tab_items[1].text[0]="Pointers";
+            a->tab_items[0].text[0]=_("Buttons and Motion"); a->tab_items[1].text[0]=_("Pointers");
             w->count=2; w->active=(unsigned)a->mouse_tab;
         }
         w->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_GROW_Y;
-        add(a, DU_BUTTON, C_BACK, 12, CP_HEIGHT - 34, 110, 24, "Control Panel")->anchors = DU_ANCHOR_BOTTOM;
+        fit(add(a, DU_BUTTON, C_BACK, 12, CP_HEIGHT - 34, 110, 24, _("Control Panel")))->anchors = DU_ANCHOR_BOTTOM;
     }
     if (a->page == CP_DISPLAY) {
         add(a,DU_BUTTON,CP_OK,CP_WIDTH-272,CP_HEIGHT-34,80,24,"OK")->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
         du_get(u,CP_OK)->def=1;
-        add(a,DU_BUTTON,CP_CANCEL,CP_WIDTH-184,CP_HEIGHT-34,80,24,"Cancel")->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
-        add(a,DU_BUTTON,CP_APPLY,CP_WIDTH-96,CP_HEIGHT-34,88,24,"Apply")->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
-    } else if (a->page != CP_HOME) add(a, DU_BUTTON, C_CLOSE, CP_WIDTH - 88, CP_HEIGHT - 34, 80, 24, "Close")->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
+        add(a,DU_BUTTON,CP_CANCEL,CP_WIDTH-184,CP_HEIGHT-34,80,24,_("Cancel"))->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
+        add(a,DU_BUTTON,CP_APPLY,CP_WIDTH-96,CP_HEIGHT-34,88,24,_("Apply"))->anchors=DU_ANCHOR_RIGHT|DU_ANCHOR_BOTTOM;
+    } else if (a->page != CP_HOME) add(a, DU_BUTTON, C_CLOSE, CP_WIDTH - 88, CP_HEIGHT - 34, 80, 24, _("Close"))->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM;
     if (a->page == CP_HOME) add(a, DU_STATUS, C_STATUS, 0, CP_HEIGHT - 20, CP_WIDTH, 20, a->status)->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM;
     else add(a, DU_LABEL, C_STATUS, 12, CP_HEIGHT - 62, 476, 16, a->status)->anchors = DU_ANCHOR_GROW_X | DU_ANCHOR_BOTTOM;
     if(a->codec_open && a->page==CP_MULTIMEDIA)codec_build(a);
@@ -2467,31 +2472,31 @@ static void build(struct cp_app *a)
     else if (user_page(a)) {
         user_build(a);
     } else if (a->page == CP_DISPLAY) {
-        static const char *const tabs[]={"Background","Appearance","Settings","Screen Saver","Effects","Themes","Web"};
+        const char *const tabs[]={_("Background"),_("Appearance"),_("Settings"),_("Screen Saver"),_("Effects"),_("Themes"),_("Web")};
         for (int k=0;k<CP_DISPLAY_TABS;k++) a->display_tabs[k].text[0]=tabs[k];
         w=du_get(u,C_TABS); w->id=CP_DISPLAY_TABS_ID; w->items=a->display_tabs;
         w->count=CP_DISPLAY_TABS; w->active=(unsigned)a->display_tab; w->disabled=a->mode_state!=0;
         if (a->display_tab==CP_BACKGROUND) {
-            add(a,DU_LABEL,C_WALL_L,248,44,240,16,"&Picture:");
+            add(a,DU_LABEL,C_WALL_L,248,44,240,16,_("&Picture:"));
             wallpaper_remember(a);
             unsigned walls=2+DESK_BUILTIN_WALLPAPERS+a->wall_count+8;
             items(a->wall_items,a->wall_labels,walls,wall_label,a);
             for (unsigned k=0;k<walls;k++) a->wall_items[k].icon16=NULL;
             w=add(a,DU_LISTVIEW,C_WALL,248,64,CP_WIDTH-272,138,"");
-            w->items=a->wall_items; w->count=walls; list_style(w,"Wallpaper"); w->anchors=DU_ANCHOR_GROW_X;
-            add(a,DU_LABEL,C_POS_L,24,224,100,14,"Position:");
-            static const char *const pos[CP_POSITIONS]={"Center","Tile","Stretch","Fit","Fill"};
+            w->items=a->wall_items; w->count=walls; list_style(w,_("Wallpaper")); w->anchors=DU_ANCHOR_GROW_X;
+            add(a,DU_LABEL,C_POS_L,24,224,100,14,_("Position:"));
+            const char *const pos[CP_POSITIONS]={_("Center"),_("Tile"),_("Stretch"),_("Fit"),_("Fill")};
             for (int k=0;k<CP_POSITIONS;k++) add(a,DU_BUTTON,C_POS0+k,24+k%3*70,240+k/3*24,68,22,pos[k]);
-            add(a,DU_LABEL,C_COL_L,24,296,180,14,"Desktop colour:");
+            add(a,DU_LABEL,C_COL_L,24,296,180,14,_("Desktop colour:"));
             for (int k=0;k<6;k++) add(a,DU_BUTTON,C_COL0+k,24+k*34,312,30,24,"");
-            add(a,DU_BUTTON,4130,248,206,100,22,"Browse...");
-            add(a,DU_LABEL,2002,356,209,48,16,"Pattern:");   /* G19: a mask drawn behind the picture */
-            for (int k=0;k<DESK_WALL_PATTERNS;k++) a->pattern_items[k]=(struct du_item){.text={desk_wallpaper_pattern_labels[k]}};
+            add(a,DU_BUTTON,4130,248,206,100,22,_("Browse..."));
+            add(a,DU_LABEL,2002,356,209,48,16,_("Pattern:"));   /* G19: a mask drawn behind the picture */
+            for (int k=0;k<DESK_WALL_PATTERNS;k++) a->pattern_items[k]=(struct du_item){.text={D_("desktop", desk_wallpaper_pattern_labels[k])}};
             w=add(a,DU_COMBO,CP_WALL_PATTERN,404,206,CP_WIDTH-404-24,22,"");
             du_combo_set(w,a->pattern_items,DESK_WALL_PATTERNS,a->cfg.wallpaper_pattern); w->anchors=DU_ANCHOR_GROW_X;
             add(a,DU_BUTTON,C_ICONS,248,232,CP_WIDTH-272,24,"")->anchors=DU_ANCHOR_GROW_X;
             static const int rgb_ids[3]={C_RGB_R,C_RGB_G,C_RGB_B};
-            static const char *const rgb_names[]={"Red", "Green", "Blue"};
+            const char *const rgb_names[]={_("Red"), _("Green"), _("Blue")};
             uint32_t colour=a->cfg.desktop_color;
             for (unsigned k=0;k<3;k++) {
                 add(a,DU_LABEL,4010+(int)k,248,261+(int)k*26,44,16,rgb_names[k]);
@@ -2505,75 +2510,75 @@ static void build(struct cp_app *a)
         } else if(a->display_tab==CP_THEMES) {
             appearance_build(a);
         } else if(a->display_tab==CP_EFFECTS) {
-            static const char *const names[]={"Use large icons","Show window contents while dragging","Smooth edges of screen fonts","Animate menus"};
+            const char *const names[]={_("Use large icons"),_("Show window contents while dragging"),_("Smooth edges of screen fonts"),_("Animate menus")};
             for(int i=0;i<4;i++) {
                 char label[128]; snprintf(label,sizeof(label),"[%c] %s",(a->cfg.appearance.effects&(1u<<i)) ? 'X' : ' ',names[i]);
                 add(a,DU_BUTTON,A_EFFECT0+i,24,56+i*44,490,30,label);
             }
-            add(a,DU_BUTTON,A_DOC_ICON,24,244,490,30,a->cfg.document_icon ? "Documents icon: Folder" : "Documents icon: Home");
-            add(a,DU_BUTTON,A_BIN_ICON,24,286,490,30,a->cfg.recycle_icon ? "Recycle Bin icon: Delete" : "Recycle Bin icon: Trash");
-            add(a,DU_LABEL,4189,24,338,490,18,"Computer and About use the approved Ciuki portrait.");
+            add(a,DU_BUTTON,A_DOC_ICON,24,244,490,30,a->cfg.document_icon ? _("Documents icon: Folder") : _("Documents icon: Home"));
+            add(a,DU_BUTTON,A_BIN_ICON,24,286,490,30,a->cfg.recycle_icon ? _("Recycle Bin icon: Delete") : _("Recycle Bin icon: Trash"));
+            add(a,DU_LABEL,4189,24,338,490,18,_("Computer and About use the approved Ciuki portrait."));
         } else if (a->display_tab==CP_SCREEN_SAVER) {
-            static const char *const names[]={"(None)","Blank","Ciuki logo","Starfield"};
+            const char *const names[]={_("(None)"),_("Blank"),_("Ciuki logo"),_("Starfield")};
             int choice=a->cfg.saver_enabled ? a->cfg.saver_kind+1 : 0;
-            add(a,DU_GROUP,1979,24,180,CP_WIDTH-48,126,"Screen saver");
+            add(a,DU_GROUP,1979,24,180,CP_WIDTH-48,126,_("Screen saver"));
             for (int k=0;k<4;k++) a->saver_items[k]=(struct du_menu_item){names[k],CP_SAVER_NONE+k,0,0,k==choice ? DU_ITEM_CHECKED : 0};
             w=add(a,DU_BUTTON,CP_SAVER_KIND,40,202,234,24,names[choice]);
-            add(a,DU_BUTTON,CP_SAVER_SETTINGS,286,202,104,24,"Settings...")->disabled=!choice;
-            add(a,DU_BUTTON,CP_SAVER_PREVIEW,400,202,104,24,"Preview")->disabled=!choice || !a->host.apply;
+            add(a,DU_BUTTON,CP_SAVER_SETTINGS,286,202,104,24,_("Settings..."))->disabled=!choice;
+            add(a,DU_BUTTON,CP_SAVER_PREVIEW,400,202,104,24,_("Preview"))->disabled=!choice || !a->host.apply;
             if (accounts_mode(a)) {
                 /* sec-user-04: per-user "On resume, password protect" (XP
                  * HKCU ScreenSaverIsSecure); LOGON locks only for an owner
                  * with a password. */
-                w=add(a,DU_CHECKBOX,CP_SAVER_PASSWORD,40,232,250,22,"On resume, password protect");
+                w=add(a,DU_CHECKBOX,CP_SAVER_PASSWORD,40,232,250,22,_("On resume, password protect"));
                 w->value=desk_secure_pref(a->cfg.extra,DESK_SECURE_SAVER);
-                add(a,DU_BUTTON,CP_SAVER_CHANGE,400,232,104,22,"Password...");
+                add(a,DU_BUTTON,CP_SAVER_CHANGE,400,232,104,22,_("Password..."));
             } else {
-            w=add(a,DU_CHECKBOX,CP_SAVER_PASSWORD,40,232,210,22,"Password protected");
+            w=add(a,DU_CHECKBOX,CP_SAVER_PASSWORD,40,232,210,22,_("Password protected"));
             w->value=!!(a->users.flags&USERS_LOCK); w->disabled=!a->user_loaded || a->user_busy || !a->host.user_begin;
-            add(a,DU_BUTTON,CP_SAVER_CHANGE,400,232,104,22,"Change...")->disabled=!a->host.user_begin;
+            add(a,DU_BUTTON,CP_SAVER_CHANGE,400,232,104,22,_("Change..."))->disabled=!a->host.user_begin;
             if (!a->user_loaded && !a->user_busy && a->host.user_begin) user_submit(a,USERS_READ);
             }
-            add(a,DU_LABEL,1977,40,266,42,18,"&Wait:");
+            add(a,DU_LABEL,1977,40,266,42,18,_("&Wait:"));
             char wait[16]; snprintf(wait,sizeof(wait),"%d",a->cfg.saver_seconds/60);
             w=add(a,DU_EDIT,CP_SAVER_WAIT,94,262,50,24,wait); w->disabled=!choice; w->edit_up_down=1;
             add(a,DU_BUTTON,CP_SAVER_UP,144,262,20,12,"+")->disabled=!choice;
             add(a,DU_BUTTON,CP_SAVER_DOWN,144,274,20,12,"-")->disabled=!choice;
-            add(a,DU_LABEL,1978,174,266,90,16,"minutes");
-            add(a,DU_LABEL,1976,40,288,460,14,accounts_mode(a) ? "Uses your account password; without one the saver only hides the screen." :
-                                                             "Uses the named profile password; change it in Passwords.");
-            add(a,DU_GROUP,1975,24,316,CP_WIDTH-48,42,"Energy saving features of monitor");
-            add(a,DU_LABEL,1974,40,336,338,16,"Configure monitor power saving.");
-            add(a,DU_BUTTON,CP_SAVER_POWER,400,330,104,24,"Settings...")->disabled=!a->host.open_applet;
+            add(a,DU_LABEL,1978,174,266,90,16,_("minutes"));
+            add(a,DU_LABEL,1976,40,288,460,14,accounts_mode(a) ? _("Uses your account password; without one the saver only hides the screen.") :
+                                                             _("Uses the named profile password; change it in Passwords."));
+            add(a,DU_GROUP,1975,24,316,CP_WIDTH-48,42,_("Energy saving features of monitor"));
+            add(a,DU_LABEL,1974,40,336,338,16,_("Configure monitor power saving."));
+            add(a,DU_BUTTON,CP_SAVER_POWER,400,330,104,24,_("Settings..."))->disabled=!a->host.open_applet;
             if (choice>1) du_timer_start(u,CP_T_SAVER,100000000ull,1);
         } else {
-            add(a,DU_LABEL,CP_AREA_LABEL,24,44,232,16,"Resolution:");
-            w=add(a,DU_LISTVIEW,CP_AREA,24,64,232,100,""); w->items=a->area_items; list_style(w,"Screen area");
-            add(a,DU_LABEL,CP_DEPTH_LABEL,272,44,248,16,"Colour depth:");
-            w=add(a,DU_LISTVIEW,CP_DEPTH,272,64,CP_WIDTH-296,100,""); w->items=a->depth_items; list_style(w,"Colours"); w->anchors=DU_ANCHOR_GROW_X;
+            add(a,DU_LABEL,CP_AREA_LABEL,24,44,232,16,_("Resolution:"));
+            w=add(a,DU_LISTVIEW,CP_AREA,24,64,232,100,""); w->items=a->area_items; list_style(w,_("Screen area"));
+            add(a,DU_LABEL,CP_DEPTH_LABEL,272,44,248,16,_("Colour depth:"));
+            w=add(a,DU_LISTVIEW,CP_DEPTH,272,64,CP_WIDTH-296,100,""); w->items=a->depth_items; list_style(w,_("Colours")); w->anchors=DU_ANCHOR_GROW_X;
             add(a,DU_LABEL,CP_MODE_NOTE,24,174,400,16,"");
             add(a,DU_LABEL,972,24,202,CP_WIDTH-48,16,a->adapter_lines[4]);
             add(a,DU_LABEL,973,24,228,CP_WIDTH-48,16,a->adapter_lines[2]);
             add(a,DU_LABEL,974,24,254,CP_WIDTH-48,16,a->monitor_line);
-            add(a,DU_LABEL,975,24,280,232,18,"Advanced font size:");
-            add(a,DU_BUTTON,A_SMALL,24,306,112,24,"Small (96 dpi)");
-            add(a,DU_BUTTON,A_LARGE,142,306,112,24,"Large (120 dpi)");
-            char dpi[64]; snprintf(dpi,sizeof(dpi),"Custom: %u dpi",a->cfg.appearance.dpi);
+            add(a,DU_LABEL,975,24,280,232,18,_("Advanced font size:"));
+            add(a,DU_BUTTON,A_SMALL,24,306,112,24,_("Small (96 dpi)"));
+            add(a,DU_BUTTON,A_LARGE,142,306,112,24,_("Large (120 dpi)"));
+            char dpi[64]; snprintf(dpi,sizeof(dpi),_("Custom: %u dpi"),a->cfg.appearance.dpi);
             add(a,DU_LABEL,4198,272,286,240,18,dpi);
             w=slider(a,A_DPI,272,308,240,192,0); w->value=a->cfg.appearance.dpi-48;
-            add(a,DU_BUTTON,CP_REFRESH,24,342,88,24,"Refresh");
-            add(a,DU_BUTTON,4133,400,342,112,24,"Advanced...");
+            add(a,DU_BUTTON,CP_REFRESH,24,342,88,24,_("Refresh"));
+            add(a,DU_BUTTON,4133,400,342,112,24,_("Advanced..."));
             if(a->host.accel_retry){
                 /* The sentence used to replace the "Advanced font size:" label and ran past its 232 px; the button and its
                  * tip carry it instead, so no line of this page is wider than its box. */
-                w=add(a,DU_BUTTON,976,128,342,252,24,"Retry acceleration after restart");
-                snprintf(w->tip,sizeof(w->tip),"Retry re-arms the boot test; a restart is required.");
+                w=add(a,DU_BUTTON,976,128,342,252,24,_("Retry acceleration after restart"));
+                snprintf(w->tip,sizeof(w->tip),_("Retry re-arms the boot test; a restart is required."));
             }
         }
     } else if (a->page == CP_INTERNET) {
         internet_build(a);
     } else if(a->page==CP_FONTS) {
-        add(a,DU_LABEL,4199,24,60,490,20,"Installed fonts and preview"); cp_fonts_build(a);
+        add(a,DU_LABEL,4199,24,60,490,20,_("Installed fonts and preview")); cp_fonts_build(a);
     } else if (a->page == CP_JOYSTICK) {
         joystick_build(a);
     } else if (a->page == CP_MOUSE) {
@@ -2584,69 +2589,69 @@ static void build(struct cp_app *a)
             if (!*name) continue;
             unsigned k=a->pointer_count++;
             a->pointer_indices[k]=i;
-            a->pointer_schemes[k]=(struct du_item){.text={name},.selected=a->cfg.pointer_name[0] ? !strcmp(name,a->cfg.pointer_name) : i==(unsigned)a->cfg.pointer_scheme};
+            a->pointer_schemes[k]=(struct du_item){.text={i<CFG_POINTER_BUILTINS ? D_("desktop", name) : name},.selected=a->cfg.pointer_name[0] ? !strcmp(name,a->cfg.pointer_name) : i==(unsigned)a->cfg.pointer_scheme};
         }
-        add(a,DU_LABEL,4390,24,44,400,18,"Scheme:");
+        add(a,DU_LABEL,4390,24,44,400,18,_("Scheme:"));
         w=add(a,DU_LISTVIEW,C_POINTER_SCHEMES,24,64,320,88,"");
-        w->items=a->pointer_schemes; w->count=a->pointer_count; list_style(w,"Scheme");
+        w->items=a->pointer_schemes; w->count=a->pointer_count; list_style(w,_("Scheme"));
         for (unsigned k=0;k<a->pointer_count;k++) if (a->pointer_schemes[k].selected) w->active=k;
         du_list_ensure(w,w->active);
-        add(a,DU_BUTTON,C_POINTER_SAVE,360,64,164,24,"Save As...");
-        add(a,DU_BUTTON,C_POINTER_DELETE,360,98,164,24,"Delete")->disabled=!a->cfg.pointer_name[0];
-        for (unsigned k=0;k<CFG_POINTER_ROLES;k++) a->pointer_roles[k]=(struct du_item){.text={cfg_pointer_roles[k],a->cfg.pointer_file[k][0] ? a->cfg.pointer_file[k] : "(scheme default)"},.selected=k==a->pointer_role};
+        add(a,DU_BUTTON,C_POINTER_SAVE,360,64,164,24,_("Save As..."));
+        add(a,DU_BUTTON,C_POINTER_DELETE,360,98,164,24,_("Delete"))->disabled=!a->cfg.pointer_name[0];
+        for (unsigned k=0;k<CFG_POINTER_ROLES;k++) a->pointer_roles[k]=(struct du_item){.text={D_("desktop", cfg_pointer_roles[k]),a->cfg.pointer_file[k][0] ? a->cfg.pointer_file[k] : _("(scheme default)")},.selected=k==a->pointer_role};
         w=add(a,DU_LISTVIEW,C_POINTER_ROLES,24,168,500,130,"");
-        w->items=a->pointer_roles; w->count=CFG_POINTER_ROLES; list_style(w,"Customize");
+        w->items=a->pointer_roles; w->count=CFG_POINTER_ROLES; list_style(w,_("Customize"));
         w->active=a->pointer_role; du_list_ensure(w,w->active);
-        add(a,DU_BUTTON,C_POINTER_BROWSE,24,312,130,24,"Browse...");
-        add(a,DU_BUTTON,C_POINTER_DEFAULT,170,312,150,24,"Use Default");
-        add(a,DU_LABEL,4391,24,342,500,14,a->cfg.pointer_file[a->pointer_role][0] ? a->cfg.pointer_file[a->pointer_role] : "Default cursor from this scheme.");
+        add(a,DU_BUTTON,C_POINTER_BROWSE,24,312,130,24,_("Browse..."));
+        add(a,DU_BUTTON,C_POINTER_DEFAULT,170,312,150,24,_("Use Default"));
+        add(a,DU_LABEL,4391,24,342,500,14,a->cfg.pointer_file[a->pointer_role][0] ? a->cfg.pointer_file[a->pointer_role] : _("Default cursor from this scheme."));
     } else {
     /* Mouse */
-    add(a, DU_LABEL, C_SPEED_L, 24, 44, 200, 14, "Pointer &speed:");
+    add(a, DU_LABEL, C_SPEED_L, 24, 44, 200, 14, C_("dialog:control mouse", "Pointer &speed:"));
     slider(a, C_SPEED, 24, 56, 300, CFG_MOUSE_MAX - CFG_MOUSE_MIN, 1);
     add(a, DU_LABEL, C_SPEED_V, 336, 60, 140, 17, "");
-    add(a, DU_LABEL, C_SLOW, 24, 86, 60, 14, "Slow");
-    add(a, DU_LABEL, C_FAST, 294, 86, 40, 14, "Fast");
-    add(a, DU_LABEL, C_DBL_L, 24, 116, 200, 14, "&Double-click speed:");
+    add(a, DU_LABEL, C_SLOW, 24, 86, 60, 14, _("Slow"));
+    add(a, DU_LABEL, C_FAST, 294, 86, 40, 14, _("Fast"));
+    add(a, DU_LABEL, C_DBL_L, 24, 116, 200, 14, C_("dialog:control mouse", "&Double-click speed:"));
     slider(a, C_DBL, 24, 128, 300, 7, 1);
     add(a, DU_LABEL, C_DBL_V, 336, 132, 140, 17, "");
-    add(a,DU_CHECKBOX,C_SWAP,24,168,240,22,"Swap left and right buttons");
-    add(a,DU_BUTTON,C_DOUBLE_TEST,288,166,220,24,"Double click here to test");
-    add(a,DU_LABEL,1510,24,202,160,14,"Pointer trails (0/1 = off):");
+    add(a,DU_CHECKBOX,C_SWAP,24,168,240,22,_("Swap left and right buttons"));
+    add(a,DU_BUTTON,C_DOUBLE_TEST,288,166,220,24,_("Double click here to test"));
+    add(a,DU_LABEL,1510,24,202,160,14,_("Pointer trails (0/1 = off):"));
     slider(a,C_TRAILS,200,194,300,7,1);
-    add(a,DU_LABEL,1511,24,234,170,14,"Wheel lines (101 = page):");
+    add(a,DU_LABEL,1511,24,234,170,14,_("Wheel lines (101 = page):"));
     slider(a,C_WHEEL,200,229,300,101,0);
     add(a,DU_BUTTON,C_POINTER,24,272,300,24,"");
     if (a->host.touchpad_query && a->host.touchpad_query(a->host.ctx)>0) {
-        add(a,DU_CHECKBOX,C_TOUCHPAD_TAP,24,308,236,22,"Touchpad tapping")->value=a->cfg.touchpad_tapping;
-        add(a,DU_CHECKBOX,C_TOUCHPAD_SCROLL,276,308,248,22,"Touchpad scrolling")->value=a->cfg.touchpad_scrolling;
+        add(a,DU_CHECKBOX,C_TOUCHPAD_TAP,24,308,236,22,_("Touchpad tapping"))->value=a->cfg.touchpad_tapping;
+        add(a,DU_CHECKBOX,C_TOUCHPAD_SCROLL,276,308,248,22,_("Touchpad scrolling"))->value=a->cfg.touchpad_scrolling;
     }
 
     }
     } else if (a->page == CP_KEYBOARD) {
-    add(a,DU_LABEL,C_KEY_L,24,40,280,16,"&Language (installed layouts):");
-    w=add(a,DU_LISTVIEW,C_KEY,24,60,286,80,"");w->items=a->key_items;list_style(w,"Language");
-    add(a,DU_BUTTON,C_KEY_REMOVE,328,60,186,26,"&Remove");
-    add(a,DU_BUTTON,C_KEY_DEFAULT,328,98,186,26,"Set as &Default");
-    add(a,DU_LABEL,C_KEY_NOTE1,24,146,480,14,"Layout choice for Add or Properties:");
-    for(int k=0;k<CFG_KEYS_COUNT;k++) {memset(&a->layout_items[k],0,sizeof(a->layout_items[k]));a->layout_items[k].text[0]=cfg_keyboard_labels[k];}
+    add(a,DU_LABEL,C_KEY_L,24,40,280,16,C_("dialog:control keyboard", "&Language (installed layouts):"));
+    w=add(a,DU_LISTVIEW,C_KEY,24,60,286,80,"");w->items=a->key_items;list_style(w,C_("keyboard","Language"));
+    add(a,DU_BUTTON,C_KEY_REMOVE,328,60,186,26,C_("dialog:control keyboard", "&Remove"));
+    add(a,DU_BUTTON,C_KEY_DEFAULT,328,98,186,26,C_("dialog:control keyboard", "Set as &Default"));
+    add(a,DU_LABEL,C_KEY_NOTE1,24,146,480,14,_("Layout choice for Add or Properties:"));
+    for(int k=0;k<CFG_KEYS_COUNT;k++) {memset(&a->layout_items[k],0,sizeof(a->layout_items[k]));a->layout_items[k].text[0]=D_("desktop", cfg_keyboard_labels[k]);}
     w=add(a,DU_COMBO,C_KEY_CHOICE,24,166,286,24,"");du_combo_set(w,a->layout_items,CFG_KEYS_COUNT,a->layout_choice);
-    add(a,DU_BUTTON,C_KEY_ADD,328,166,80,26,"&Add");
-    add(a,DU_BUTTON,C_KEY_PROPERTIES,418,166,96,26,"&Properties");
-    add(a,DU_LABEL,C_KEY_NOTE2,24,198,200,14,"Switch languages:");
-    static const char *const switches[]={"None","Left Alt+Shift","Ctrl+Shift"};
+    add(a,DU_BUTTON,C_KEY_ADD,328,166,80,26,C_("dialog:control keyboard", "&Add"));
+    add(a,DU_BUTTON,C_KEY_PROPERTIES,418,166,96,26,C_("dialog:control keyboard", "&Properties"));
+    add(a,DU_LABEL,C_KEY_NOTE2,24,198,200,14,_("Switch languages:"));
+    const char *const switches[]={_("None"),_("Left Alt+Shift"),"Ctrl+Shift"};
     for(int k=0;k<3;k++){memset(&a->switch_items[k],0,sizeof(a->switch_items[k]));a->switch_items[k].text[0]=switches[k];}
     w=add(a,DU_COMBO,C_LAYOUT_SWITCH,24,218,208,24,"");du_combo_set(w,a->switch_items,3,a->cfg.layout_switch);
-    add(a,DU_CHECKBOX,C_KEY_INDICATOR,250,216,264,26,"Show language indicator");
-    add(a,DU_LABEL,1512,24,258,150,14,"Repeat delay:");slider(a,C_REPEAT_DELAY,184,246,320,3,1);
-    add(a,DU_LABEL,1513,24,288,150,14,"Repeat rate:");slider(a,C_REPEAT_SPEED,184,280,320,31,0);
-    add(a,DU_LABEL,1514,24,322,150,14,"Cursor blink:");slider(a,C_BLINK,184,310,320,12,1);
-    add(a,DU_EDIT,1515,24,344,346,24,"Type here to test the layout");
-    add(a,DU_BUTTON,C_KEY_HARDWARE,382,344,140,24,"Hardware...")->disabled=!a->host.devices;
+    add(a,DU_CHECKBOX,C_KEY_INDICATOR,250,216,264,26,_("Show language indicator"));
+    add(a,DU_LABEL,1512,24,258,150,14,_("Repeat delay:"));slider(a,C_REPEAT_DELAY,184,246,320,3,1);
+    add(a,DU_LABEL,1513,24,288,150,14,_("Repeat rate:"));slider(a,C_REPEAT_SPEED,184,280,320,31,0);
+    add(a,DU_LABEL,1514,24,322,150,14,_("Cursor blink:"));slider(a,C_BLINK,184,310,320,12,1);
+    add(a,DU_EDIT,1515,24,344,346,24,_("Type here to test the layout"));
+    add(a,DU_BUTTON,C_KEY_HARDWARE,382,344,140,24,_("Hardware..."))->disabled=!a->host.devices;
     } else if (a->page == CP_MULTIMEDIA && a->codec_open) {
         codec_build(a);
     } else if (a->page == CP_MULTIMEDIA) {
-        static const char *const labels[]={"Preferred playback:","Preferred recording:","Preferred MIDI:"};
+        const char *const labels[]={_("Preferred playback:"),_("Preferred recording:"),_("Preferred MIDI:")};
         static const unsigned ids[]={C_MM_PLAYBACK,C_MM_CAPTURE,C_MM_MIDI};
         for (unsigned role=0;role<3;role++) {
             a->endpoint_count[role]=0; a->endpoint_selected[role]=0;
@@ -2664,14 +2669,14 @@ static void build(struct cp_app *a)
                 if (a->endpoints[role][i].identity==(unsigned)a->cfg.audio_preferred[role]) a->endpoint_selected[role]=i;
             int y=48+(int)role*62;
             add(a,DU_LABEL,1801+role,24,y,480,18,labels[role]);
-            if (!a->endpoint_count[role]) add(a,DU_LABEL,ids[role],24,y+22,500,24,"No available device");
+            if (!a->endpoint_count[role]) add(a,DU_LABEL,ids[role],24,y+22,500,24,_("No available device"));
             else {
                 w=add(a,DU_COMBO,ids[role],24,y+22,500,24,"");
                 du_combo_set(w,a->endpoint_items[role],a->endpoint_count[role],a->endpoint_selected[role]);
                 w->disabled=a->endpoint_count[role]<2; /* one genuine device is descriptive */
             }
         }
-        add(a,DU_LABEL,1806,24,234,480,18,"Recording level (software attenuation):");
+        add(a,DU_LABEL,1806,24,234,480,18,_("Recording level (software attenuation):"));
         w=slider(a,C_MM_GAIN,24,256,500,100,0); du_trackbar_set(w,0,100,0,1,10,0);
         w->disabled=1;
         if (a->endpoint_count[1]) {
@@ -2684,70 +2689,70 @@ static void build(struct cp_app *a)
                 }
             }
         }
-        add(a,DU_LABEL,1809,24,290,110,20,"CD volume:");
+        add(a,DU_LABEL,1809,24,290,110,20,_("CD volume:"));
         struct ciuki_mixer_line cd={.version=1,.size=sizeof(cd),.line=CIUKI_MIXER_CD};
         int cd_ok=a->host.audio_line && !a->host.audio_line(a->host.ctx,&cd,0) && cd.available;
         struct du_widget *cd_slider=slider(a,C_MM_CD,150,284,350,100,0);
         du_trackbar_set(cd_slider,0,100,0,1,10,0); cd_slider->value=(int)((cd.left+cd.right)/2); cd_slider->disabled=!cd_ok;
-        add(a,DU_BUTTON,C_MM_VOLUME,24,326,120,26,"Volume Control");
-        add(a,DU_BUTTON,C_MM_RECORDER,152,326,120,26,"Sound Recorder");
-        add(a,DU_BUTTON,C_MM_MUSIC,280,326,120,26,"Music Player");
-        add(a,DU_BUTTON,C_MM_ADVANCED,408,326,116,26,"Advanced...");
-        add(a,DU_BUTTON,C_MM_HARDWARE,152,358,120,24,"Hardware...");
-        add(a,DU_BUTTON,CP_MM_CONTROLLERS,280,358,120,24,"Controllers...");
-        add(a,DU_BUTTON,CP_MM_OPEN,408,358,116,24,"Codecs...")->disabled=!a->host.mm_begin && !a->host.codec_begin;
+        add(a,DU_BUTTON,C_MM_VOLUME,24,326,120,26,_("Volume Control"));
+        fit(add(a,DU_BUTTON,C_MM_RECORDER,152,326,120,26,_("Sound Recorder")));
+        add(a,DU_BUTTON,C_MM_MUSIC,280,326,120,26,_("Music Player"));
+        add(a,DU_BUTTON,C_MM_ADVANCED,408,326,116,26,_("Advanced..."));
+        add(a,DU_BUTTON,C_MM_HARDWARE,152,358,120,24,_("Hardware..."));
+        add(a,DU_BUTTON,CP_MM_CONTROLLERS,280,358,120,24,_("Controllers..."));
+        add(a,DU_BUTTON,CP_MM_OPEN,408,358,116,24,_("Codecs..."))->disabled=!a->host.mm_begin && !a->host.codec_begin;
     } else if (a->page == CP_TASKBAR) {
-    a->taskbar_tabs[0]=(struct du_item){.text={"Taskbar Options"},.selected=!a->taskbar_tab};
-    a->taskbar_tabs[1]=(struct du_item){.text={"Start Menu Programs"},.selected=a->taskbar_tab==1};
+    a->taskbar_tabs[0]=(struct du_item){.text={_("Taskbar Options")},.selected=!a->taskbar_tab};
+    a->taskbar_tabs[1]=(struct du_item){.text={_("Start Menu Programs")},.selected=a->taskbar_tab==1};
     /* The two tabs sit directly on the sheet (the page already owns the outer tab control). */
     w=du_get(u,C_TABS);w->id=CP_TASKBAR_TABS;w->items=a->taskbar_tabs;w->count=2;w->active=(unsigned)a->taskbar_tab;
     if (!a->taskbar_tab) {
-        add(a,DU_CHECKBOX,C_TASKBAR_TOP,24,48,452,24,"Always on top");
-        add(a,DU_CHECKBOX,C_TASKBAR_AUTOHIDE,24,80,452,24,"Auto hide");
-        add(a,DU_CHECKBOX,C_START_SMALL,24,112,452,24,"Show small icons in Start menu");
-        add(a,DU_CHECKBOX,C_TASKBAR_CLOCK,24,144,452,24,"Show clock");
-        add(a,DU_CHECKBOX,C_QUICK_LAUNCH,24,176,452,24,"Show Quick Launch");
+        add(a,DU_CHECKBOX,C_TASKBAR_TOP,24,48,452,24,_("Always on top"));
+        add(a,DU_CHECKBOX,C_TASKBAR_AUTOHIDE,24,80,452,24,_("Auto hide"));
+        add(a,DU_CHECKBOX,C_START_SMALL,24,112,452,24,_("Show small icons in Start menu"));
+        add(a,DU_CHECKBOX,C_TASKBAR_CLOCK,24,144,452,24,_("Show clock"));
+        add(a,DU_CHECKBOX,C_QUICK_LAUNCH,24,176,452,24,_("Show Quick Launch"));
     } else {
-        add(a,DU_LABEL,1978,24,44,CP_WIDTH-48,18,"Customize the Programs menu:");
-        add(a,DU_BUTTON,CP_START_ADD,24,70,88,24,"Add...");
-        add(a,DU_BUTTON,CP_START_REMOVE,120,70,88,24,"Remove...");
-        add(a,DU_BUTTON,CP_START_ADVANCED,216,70,100,24,"Advanced...");
+        add(a,DU_LABEL,1978,24,44,CP_WIDTH-48,18,_("Customize the Programs menu:"));
+        add(a,DU_BUTTON,CP_START_ADD,24,70,88,24,_("Add..."));
+        add(a,DU_BUTTON,CP_START_REMOVE,120,70,88,24,_("Remove..."));
+        add(a,DU_BUTTON,CP_START_ADVANCED,216,70,100,24,_("Advanced..."));
         if (a->menu_selected>=a->menu.count) a->menu_selected=0;
         for (unsigned k=0;k<a->menu.count;k++) a->menu_items[k]=(struct du_item){.text={a->menu.entries[k].label,a->menu.entries[k].path},.selected=k==a->menu_selected};
-        w=add(a,DU_LISTVIEW,CP_START_LIST,24,106,CP_WIDTH-48,124,"");w->items=a->menu_items;w->count=a->menu.count;w->active=a->menu_selected;list_style(w,"Shortcut");
-        w->column_count=2;w->columns[0]=(struct du_column){"Shortcut",160,0};w->columns[1]=(struct du_column){"Location",CP_WIDTH-224,0};
-        add(a,DU_LABEL,1979,24,246,CP_WIDTH-48,18,"Documents menu - clear the list of recently opened documents:");
-        add(a,DU_BUTTON,CP_START_CLEAR,24,272,88,24,"Clear");
+        w=add(a,DU_LISTVIEW,CP_START_LIST,24,106,CP_WIDTH-48,124,"");w->items=a->menu_items;w->count=a->menu.count;w->active=a->menu_selected;list_style(w,_("Shortcut"));
+        w->column_count=2;w->columns[0]=(struct du_column){_("Shortcut"),160,0};w->columns[1]=(struct du_column){_("Location"),CP_WIDTH-224,0};
+        add(a,DU_LABEL,1979,24,246,CP_WIDTH-48,18,_("Documents menu - clear the list of recently opened documents:"));
+        add(a,DU_BUTTON,CP_START_CLEAR,24,272,88,24,_("Clear"));
     }
     } else if (a->page == CP_SOUNDS) {
     /* Sounds */
-    add(a, DU_LABEL, C_VOL_L, 24, 44, 180, 14, "Master &volume:");
+    add(a, DU_LABEL, C_VOL_L, 24, 44, 180, 14, _("Master &volume:"));
     slider(a, C_VOL, 24, 56, 160, 100, 10);
     add(a, DU_LABEL, C_VOL_V, 194, 60, 48, 17, "");
-    add(a, DU_LABEL, 898, 270, 44, 180, 14, "UI sounds volume:");
+    add(a, DU_LABEL, 898, 270, 44, 180, 14, _("UI sounds volume:"));
     slider(a, C_UI_VOL, 270, 56, 150, 100, 10);
     add(a, DU_LABEL, C_UI_VOL_V, 430, 60, 46, 17, "");
     add(a, DU_BUTTON, C_MUTE, 24, 88, 140, 24, "");
-    add(a, DU_CHECKBOX, C_SOUND_ENABLED, 184, 88, 290, 24, "Play system sounds");
-    static const char *const schemes[] = {"Default", "No sounds", "Custom"};
+    add(a, DU_CHECKBOX, C_SOUND_ENABLED, 184, 88, 290, 24, _("Play system sounds"));
+    const char *const schemes[] = {_("Default"), _("No sounds"), _("Custom")};
     for (unsigned k = 0; k < 3; k++) a->scheme_items[k].text[0] = schemes[k];
     int count=a->host.sound_schemes ? a->host.sound_schemes(a->host.ctx,a->sound_names,SOUND_SCHEMES_MAX) : 0;
     a->sound_name_count=count>=0 && count<=(int)SOUND_SCHEMES_MAX ? (unsigned)count : 0;
     for (unsigned k=0;k<a->sound_name_count;k++) a->scheme_items[k+3].text[0]=a->sound_names[k];
     w = add(a,DU_LISTVIEW,C_SCHEME,24,120,270,52,""); w->items = a->scheme_items; w->count = 3+a->sound_name_count;
-    list_style(w,"Sound scheme");
-    add(a,DU_BUTTON,C_SCHEME_SAVE,306,124,82,24,"Save As...");
-    add(a,DU_BUTTON,C_SCHEME_DELETE,396,124,80,24,"Delete");
+    list_style(w,_("Sound scheme"));
+    add(a,DU_BUTTON,C_SCHEME_SAVE,306,124,82,24,_("Save As..."));
+    add(a,DU_BUTTON,C_SCHEME_DELETE,396,124,80,24,_("Delete"));
     for (unsigned k = 0; k < SOUND_EVENTS; k++) {
-        a->sound_items[k].text[0] = sound_labels[k]; a->sound_items[k].text[1] = a->sounds.file[k];
+        a->sound_items[k].text[0] = D_("desktop", sound_labels[k]); a->sound_items[k].text[1] = a->sounds.file[k];
     }
     w = add(a,DU_LISTVIEW,C_SOUND_LIST,24,180,452,94,""); w->items = a->sound_items; w->count = SOUND_EVENTS;
-    list_style(w,"Event"); w->column_count = 2;
-    w->columns[0] = (struct du_column){"Event",170,0}; w->columns[1] = (struct du_column){"Assigned sound",258,0};
-    add(a,DU_BUTTON,C_SOUND_TEST,24,280,90,24,"Preview");
-    add(a,DU_BUTTON,C_SOUND_BROWSE,124,280,90,24,"Browse...");
-    add(a,DU_BUTTON,C_SOUND_NONE,224,280,90,24,"None");
-    add(a,DU_BUTTON,C_HARDWARE,24,312,220,24,"Test audio hardware");
+    list_style(w,_("Event")); w->column_count = 2;
+    w->columns[0] = (struct du_column){_("Event"),170,0}; w->columns[1] = (struct du_column){_("Assigned sound"),258,0};
+    add(a,DU_BUTTON,C_SOUND_TEST,24,280,90,24,_("Preview"));
+    add(a,DU_BUTTON,C_SOUND_BROWSE,124,280,90,24,_("Browse..."));
+    add(a,DU_BUTTON,C_SOUND_NONE,224,280,90,24,_("None"));
+    add(a,DU_BUTTON,C_HARDWARE,24,312,220,24,_("Test audio hardware"));
     add(a,DU_LABEL,C_AUDIO,24,342,500,14,"");
     } else if (a->page == CP_DATETIME) {
     dt_build(a);
@@ -2783,35 +2788,35 @@ static void build(struct cp_app *a)
             a->uninstall_items[k].text[1]=r->version;
             a->uninstall_items[k].text[2]=r->publisher;
             snprintf(a->uninstall_sizes[k],sizeof(a->uninstall_sizes[k]),"%llu KB%s",
-                (unsigned long long)((r->disk_bytes+1023)/1024),r->no_remove || r->system_component ? " (protected)" : "");
+                (unsigned long long)((r->disk_bytes+1023)/1024),r->no_remove || r->system_component ? _(" (protected)") : "");
             a->uninstall_items[k].text[3]=a->uninstall_sizes[k];
         }
-        add(a,DU_LABEL,981,24,48,508,16,"Install/Uninstall: select a program to remove.");
+        add(a,DU_LABEL,981,24,48,508,16,_("Install/Uninstall: select a program to remove."));
         w=add(a,DU_LISTVIEW,982,24,76,508,224,"");
-        w->items=a->uninstall_items; w->count=a->uninstall_count; w->active=a->uninstall_selected; list_style(w,"Name");
+        w->items=a->uninstall_items; w->count=a->uninstall_count; w->active=a->uninstall_selected; list_style(w,_("Name"));
         w->column_count=4;
-        w->columns[0]=(struct du_column){"Name",170,0};
-        w->columns[1]=(struct du_column){"Version",64,0};
-        w->columns[2]=(struct du_column){"Publisher",130,0};
-        w->columns[3]=(struct du_column){"Size on disk",140,0};
+        w->columns[0]=(struct du_column){_("Name"),170,0};
+        w->columns[1]=(struct du_column){_("Version"),64,0};
+        w->columns[2]=(struct du_column){_("Publisher"),130,0};
+        w->columns[3]=(struct du_column){_("Size on disk"),140,0};
         w->anchors=DU_ANCHOR_GROW_X|DU_ANCHOR_GROW_Y;
-        du_set_text(w,count<0 ? "Program inventory unavailable. Refresh to try again." : "No programs are registered.");
-        add(a,DU_BUTTON,983,24,316,100,24,"Remove")->disabled=!a->uninstall_count || a->remove_busy ||
+        du_set_text(w,count<0 ? _("Program inventory unavailable. Refresh to try again.") : _("No programs are registered."));
+        add(a,DU_BUTTON,983,24,316,100,24,_("Remove"))->disabled=!a->uninstall_count || a->remove_busy ||
             (!a->host.program_remove && !a->host.uninstall_run) || a->uninstall[a->uninstall_selected].no_remove || a->uninstall[a->uninstall_selected].system_component ||
             uninstall_locked(a,&a->uninstall[a->uninstall_selected]);   /* sec-user-04 */
-        add(a,DU_BUTTON,984,136,316,96,24,"Refresh")->disabled=a->remove_busy;
-        add(a,DU_BUTTON,986,244,316,100,24,"Install")->disabled=!a->host.program_install || a->remove_busy;
-        add(a,DU_BUTTON,989,356,316,76,24,"First")->disabled=!a->host.programs_page || a->remove_busy;
-        add(a,DU_BUTTON,990,444,316,76,24,"Next")->disabled=!a->host.programs_page || a->remove_busy || !a->uninstall_count || !a->uninstall[0].inventory_more;
+        add(a,DU_BUTTON,984,136,316,96,24,_("Refresh"))->disabled=a->remove_busy;
+        add(a,DU_BUTTON,986,244,316,100,24,_("Install"))->disabled=!a->host.program_install || a->remove_busy;
+        add(a,DU_BUTTON,989,356,316,76,24,_("First"))->disabled=!a->host.programs_page || a->remove_busy;
+        add(a,DU_BUTTON,990,444,316,76,24,_("Next"))->disabled=!a->host.programs_page || a->remove_busy || !a->uninstall_count || !a->uninstall[0].inventory_more;
         int dos_busy=a->host.dos_programs_state && a->host.dos_programs_state(a->host.ctx)==-EBUSY;
-        add(a,DU_LABEL,985,24,350,508,16,a->remove_busy ? "A program is being removed. The list refreshes when it is done." :
-            a->uninstall_count && a->uninstall[0].inventory_more ? "More programs exist. Select Next to continue." :
-            dos_busy ? "Close every DOS window to list the programs installed in your DOS Box." :
-            a->uninstall_count && uninstall_locked(a,&a->uninstall[0]) ? "You must be an administrator to change this setting." :
-            "Protected components cannot be removed.");   /* sec-user-04, fx-accuninst */
+        add(a,DU_LABEL,985,24,350,508,16,a->remove_busy ? _("A program is being removed. The list refreshes when it is done.") :
+            a->uninstall_count && a->uninstall[0].inventory_more ? _("More programs exist. Select Next to continue.") :
+            dos_busy ? _("Close every DOS window to list the programs installed in your DOS Box.") :
+            a->uninstall_count && uninstall_locked(a,&a->uninstall[0]) ? _("You must be an administrator to change this setting.") :
+            _("Protected components cannot be removed."));   /* sec-user-04, fx-accuninst */
         }
     } else if (a->page==CP_AUTOPLAY) {
-        static const char *const actions[]={"Open folder to view files","Play music","View pictures","Run program","Do nothing"};
+        const char *const actions[]={_("Open folder to view files"),_("Play music"),_("View pictures"),_("Run program"),_("Do nothing")};
         int count=a->host.autoplay_list ? a->host.autoplay_list(a->host.ctx,a->autoplay,AP_PREFS) : -1;
         a->autoplay_count=count>=0 && count<=AP_PREFS ? (unsigned)count : 0;
         a->autoplay_selected=0;
@@ -2820,32 +2825,32 @@ static void build(struct cp_app *a)
             disks+=a->devices.devices[k].class_id==CIUKI_DEVICE_DISK;
             optical+=a->devices.devices[k].class_id==CIUKI_DEVICE_CDROM;
         }
-        char storage[128]; snprintf(storage,sizeof(storage),"Storage: %u disks, %u optical drives. Remembered media choices:",disks,optical);
-        add(a,DU_LABEL,949,24,48,508,16,a->devices_ok ? storage : "Storage inventory unavailable. Remembered media choices:");
+        char storage[128]; snprintf(storage,sizeof(storage),_("Storage: %u disks, %u optical drives. Remembered media choices:"),disks,optical);
+        add(a,DU_LABEL,949,24,48,508,16,a->devices_ok ? storage : _("Storage inventory unavailable. Remembered media choices:"));
         for (unsigned i=0;i<a->autoplay_count;i++) {
             struct ap_preference *p=&a->autoplay[i];
             memset(&a->autoplay_items[i],0,sizeof(a->autoplay_items[i]));
             a->autoplay_items[i].text[0]=p->label[0] ? p->label : p->id;
-            a->autoplay_items[i].text[1]=p->action>=0 && p->action<AP_CHOICES ? actions[p->action] : "Ask every time";
+            a->autoplay_items[i].text[1]=p->action>=0 && p->action<AP_CHOICES ? actions[p->action] : _("Ask every time");
         }
         w=add(a,DU_LISTVIEW,950,24,76,508,224,""); w->items=a->autoplay_items; w->count=a->autoplay_count;
-        list_style(w,"Device"); w->column_count=2;
-        w->columns[0]=(struct du_column){"Device",232,0}; w->columns[1]=(struct du_column){"Action",252,0};
-        du_set_text(w,count<0 ? "The registry could not be read." : "No remembered choices. AutoPlay asks every time.");
+        list_style(w,_("Device")); w->column_count=2;
+        w->columns[0]=(struct du_column){_("Device"),232,0}; w->columns[1]=(struct du_column){_("Action"),252,0};
+        du_set_text(w,count<0 ? _("The registry could not be read.") : _("No remembered choices. AutoPlay asks every time."));
         w->anchors=DU_ANCHOR_GROW_X|DU_ANCHOR_GROW_Y;
-        add(a,DU_BUTTON,951,24,316,180,24,"Ask every time")->disabled=!a->autoplay_count;
-        add(a,DU_BUTTON,952,216,316,96,24,"Refresh");
-        add(a,DU_LABEL,953,24,350,508,16,"Select an action in AutoPlay to remember a new choice.");
+        add(a,DU_BUTTON,951,24,316,180,24,_("Ask every time"))->disabled=!a->autoplay_count;
+        add(a,DU_BUTTON,952,216,316,96,24,_("Refresh"));
+        add(a,DU_LABEL,953,24,350,508,16,_("Select an action in AutoPlay to remember a new choice."));
     } else if (a->page==CP_ADDHW) {
         aw_build(a);
     } else if (a->page==CP_MODEMS || a->page==CP_TELEPHONY) {
         int modems=a->page==CP_MODEMS;
-        add(a,DU_LABEL,CP_TAPI_TEXT,24,76,508,16,modems ? "Modems Properties lists the modems set up on this computer." :
-            "Dialing Properties sets how calls are dialed from each location:");
-        add(a,DU_LABEL,CP_TAPI_TEXT2,24,96,508,16,modems ? "Add installs a modem; Properties and Diagnostics change and test it." :
-            "area code, outside line, call waiting, tone or pulse, calling cards.");
-        add(a,DU_BUTTON,CP_TAPI_OPEN,24,124,220,24,modems ? "Open Modems Properties" : "Open Dialing Properties")->disabled=!a->host.open_telephony;
-        add(a,DU_LABEL,CP_TAPI_STATUS,24,160,508,16,a->host.open_telephony ? "" : "Modems and dialing settings are not available in this session.");
+        add(a,DU_LABEL,CP_TAPI_TEXT,24,76,508,16,modems ? _("Modems Properties lists the modems set up on this computer.") :
+            _("Dialing Properties sets how calls are dialed from each location:"));
+        add(a,DU_LABEL,CP_TAPI_TEXT2,24,96,508,16,modems ? _("Add installs a modem; Properties and Diagnostics change and test it.") :
+            _("area code, outside line, call waiting, tone or pulse, calling cards."));
+        add(a,DU_BUTTON,CP_TAPI_OPEN,24,124,220,24,modems ? _("Open Modems Properties") : _("Open Dialing Properties"))->disabled=!a->host.open_telephony;
+        add(a,DU_LABEL,CP_TAPI_STATUS,24,160,508,16,a->host.open_telephony ? "" : _("Modems and dialing settings are not available in this session."));
     } else {
         system_pages(a);
     }
@@ -2879,8 +2884,8 @@ static void build(struct cp_app *a)
 }
 void cp_open(struct cp_app *a, int page)
 {
-    if (a->setup_busy) { text(a,C_STATUS,"Waiting for component changes to finish..."); return; }
-    if (a->regional_saving) { text(a,C_STATUS,"Waiting for regional settings to finish saving..."); return; }
+    if (a->setup_busy) { text(a,C_STATUS,_("Waiting for component changes to finish...")); return; }
+    if (a->regional_saving) { text(a,C_STATUS,_("Waiting for regional settings to finish saving...")); return; }
     if (page==CP_REGIONAL && a->page!=CP_REGIONAL) {
         load(a,&a->cfg); a->regional_edit=a->cfg.regional;
         reg_sanitize(&a->regional_edit); a->regional_tab=0;
@@ -2898,8 +2903,8 @@ void cp_open(struct cp_app *a, int page)
     memset(a->dun_password,0,sizeof(a->dun_password));a->provider_active=0;
     if (page==CP_USERS || page==CP_PASSWORDS) { a->account_loaded=0; a->account_task=0; a->account_note[0]=0; a->account_password_page=page==CP_PASSWORDS; }
     a->machine_locked=a->host.self_admin && !a->host.self_admin(a->host.ctx);
-    if (a->game_save) { game_note(a,"Waiting for game properties to finish saving...");return; }
-    if (a->mode_state==CP_MODE_SAVE) { text(a,C_STATUS,"Waiting for display settings to finish saving..."); return; }
+    if (a->game_save) { game_note(a,_("Waiting for game properties to finish saving..."));return; }
+    if (a->mode_state==CP_MODE_SAVE) { text(a,C_STATUS,_("Waiting for display settings to finish saving...")); return; }
     if (a->display_session && page != CP_DISPLAY && page != CP_ADAPTER && page != CP_FONTS && !cp_display_leave(a)) {
         a->next_page=page; a->navigation_pending=1; return;
     }
@@ -2941,13 +2946,13 @@ int cp_wallpaper_set(struct cp_app *a, const char *path)
     current.wallpaper_mode=a->cfg.wallpaper_mode;
     size_t n=cfg_format(&current,out,sizeof(out));
     if (!n || !a->host.save || a->host.save(a->host.ctx,out,n)) {
-        text(a,C_STATUS,"The wallpaper could not be saved.");return -EIO;
+        text(a,C_STATUS,_("The wallpaper could not be saved."));return -EIO;
     }
     snprintf(a->cfg.wallpaper,sizeof(a->cfg.wallpaper),"%s",path);
     a->preview_valid=0; sync(a);
     int r=a->host.apply ? a->host.apply(a->host.ctx,DESK_SETTINGS_RELOAD,0,0) : -EIO;
-    text(a,C_STATUS,a->host.save_async ? "Saving wallpaper..." : r ?
-        "Wallpaper saved. The desktop will apply it at its next start." : "Wallpaper saved and sent to the desktop.");
+    text(a,C_STATUS,a->host.save_async ? _("Saving wallpaper...") : r ?
+        _("Wallpaper saved. The desktop will apply it at its next start.") : _("Wallpaper saved and sent to the desktop."));
     return r;
 }
 void cp_assets_ready(struct cp_app *a)

@@ -51,8 +51,8 @@
 #define PATH 96u
 #define PENDING RC_BACKUP_DIR "/RESTORE.PND"
 
-static const char *const roots[RC_ROOTS] = { "System", "Programs" };
-const char *rc_root_name(unsigned i) { return i < RC_ROOTS ? roots[i] : i == RC_ROOTS ? "Win32 machine" : NULL; }
+static const char *const roots[RC_ROOTS] = { "System", "Programs" }; /* l10n-ignore: registry root ids, stored backup comment, file header */
+const char *rc_root_name(unsigned i) { return i < RC_ROOTS ? roots[i] : i == RC_ROOTS ? "Win32 machine" : NULL; } /* l10n-ignore: registry root ids, stored backup comment, file header */
 
 static uint32_t crc32(uint32_t crc, const uint8_t *p, size_t n)
 {
@@ -398,7 +398,7 @@ static int local_daily(const char *root, int64_t now, int utc_offset_minutes, in
     for (int i = 0; i < n; i++)
         if (list[i].valid && list[i].started &&
             local_day(list[i].created, utc_offset_minutes) == local_day(now, utc_offset_minutes)) return 0;
-    int e = local_backup(root, "Daily backup", now, true, NULL);
+    int e = local_backup(root, "Daily backup", now, true, NULL); /* l10n-ignore: registry root ids, stored backup comment, file header */
     if (!e) *made = 1;
     return e;
 }
@@ -423,8 +423,8 @@ static char *with_generation(const uint8_t *text, size_t n, uint64_t generation,
 {
     char *b = malloc(n + 64);
     if (!b) return NULL;
-    size_t used = (size_t)snprintf(b, 64, "; ciuki-registry generation=%llu\n", (unsigned long long)generation);
-    static const char prefix[] = "; ciuki-registry generation=";
+    size_t used = (size_t)snprintf(b, 64, "; ciuki-registry generation=%llu\n", (unsigned long long)generation); /* l10n-ignore: registry root ids, stored backup comment, file header */
+    static const char prefix[] = "; ciuki-registry generation="; /* l10n-ignore: registry root ids, stored backup comment, file header */
     for (size_t i = 0; i < n;) {
         size_t end = i;
         while (end < n && text[end] != '\n') end++;

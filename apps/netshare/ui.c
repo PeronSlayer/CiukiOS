@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "l10n.h"
 static void build(struct ns_ui *);
 static int parse_ip(const char *s,uint32_t *address)
 {
@@ -38,8 +39,8 @@ static void background(void *v)
 static void schedule(struct ns_ui *a,int save)
 {
     if (a->job.started) return;a->operation=save;a->work=a->config;
-    int e=du_job_start_ui(&a->job,background,a,a->ui);if (e) note(a,"The sharing worker could not start.");
-    else { for (unsigned i=0;i<a->ui->count;i++) a->ui->widgets[i].disabled=1;note(a,save ? "Saving sharing settings..." : "Reading network resources..."); }
+    int e=du_job_start_ui(&a->job,background,a,a->ui);if (e) note(a,_("The sharing worker could not start."));
+    else { for (unsigned i=0;i<a->ui->count;i++) a->ui->widgets[i].disabled=1;note(a,save ? _("Saving sharing settings...") : _("Reading network resources...")); }
 }
 static void label_edit(struct ns_ui *a,int id,int x,int y,int w,const char *caption,const char *value)
 { add(a,DU_LABEL,id+100,x,y,w,18,caption);add(a,DU_EDIT,id,x,y+19,w,24,value); }
@@ -56,70 +57,70 @@ static void passwords_paint(struct du_ui *u,void *v)
 static void editor(struct ns_ui *a)
 {
     struct ns_share *s=&a->config.shares[a->selected];
-    label_edit(a,S_NAME,20,58,180,"Share name:",s->name);
-    label_edit(a,S_REMARK,220,58,398,"Comment:",s->comment);
-    label_edit(a,S_PATH,20,112,598,"Folder:",s->path);
-    add(a,DU_LABEL,5200,20,168,100,18,"Resource type:");
-    a->types[0]=(struct du_item){.text={"Disk folder"}};a->types[1]=(struct du_item){.text={"Printer"}};
+    label_edit(a,S_NAME,20,58,180,_("Share name:"),s->name);
+    label_edit(a,S_REMARK,220,58,398,_("Comment:"),s->comment);
+    label_edit(a,S_PATH,20,112,598,_("Folder:"),s->path);
+    add(a,DU_LABEL,5200,20,168,100,18,_("Resource type:"));
+    a->types[0]=(struct du_item){.text={_("Disk folder")}};a->types[1]=(struct du_item){.text={_("Printer")}};
     struct du_widget *w=add(a,DU_COMBO,S_TYPE,130,164,200,25,"");du_combo_set(w,a->types,2,s->type);
     for (unsigned i=0;i<8;i++) {
         if (a->printer_config.printers[i].present) snprintf(a->printer_names[i],64,"%s",a->printer_config.printers[i].name);
-        else snprintf(a->printer_names[i],64,"Printer %u (not installed)",i+1);
+        else snprintf(a->printer_names[i],64,_("Printer %u (not installed)"),i+1);
         a->printers[i]=(struct du_item){.text={a->printer_names[i]}};
     }
     w=add(a,DU_COMBO,S_PRINTER,350,164,268,25,"");du_combo_set(w,a->printers,8,s->printer);w->disabled=s->type!=NS_PRINTER;
     du_get(a->ui,S_PATH)->disabled=s->type==NS_PRINTER;
-    add(a,DU_LABEL,5201,20,210,120,18,"Access type:");
-    static const char *const modes[]={"Read-only","Full access","Depends on password"};for (unsigned i=0;i<3;i++) a->modes[i]=(struct du_item){.text={modes[i]}};
+    add(a,DU_LABEL,5201,20,210,120,18,_("Access type:"));
+    const char *const modes[]={_("Read-only"),_("Full access"),_("Depends on password")};for (unsigned i=0;i<3;i++) a->modes[i]=(struct du_item){.text={modes[i]}};
     w=add(a,DU_COMBO,S_ACCESS,150,206,300,25,"");du_combo_set(w,a->modes,3,s->access);
-    add(a,DU_LABEL,5202,20,250,280,18,"Read-only password:");add(a,DU_CANVAS,S_READ_PASS,20,272,280,25,"");
-    add(a,DU_LABEL,5203,330,250,280,18,"Full-access password:");add(a,DU_CANVAS,S_FULL_PASS,330,272,288,25,"");
-    add(a,DU_LABEL,5204,20,306,598,18,"Up to 14 characters. Leave blank to keep a saved password.");
-    add(a,DU_LABEL,5208,20,326,598,18,"A share name ending in $ is hidden when browsing.");
-    add(a,DU_CHECKBOX,S_CLEAR,20,346,380,22,"Remove saved passwords");
-    add(a,DU_BUTTON,S_BACK,20,382,112,26,"Cancel");add(a,DU_BUTTON,S_SAVE,488,382,130,26,"&Apply Sharing");
-    add(a,DU_LABEL,5205,20,414,598,18,s->read_set || s->full_set ? "This share has saved passwords." : "This share has no saved password.");
+    add(a,DU_LABEL,5202,20,250,280,18,_("Read-only password:"));add(a,DU_CANVAS,S_READ_PASS,20,272,280,25,"");
+    add(a,DU_LABEL,5203,330,250,280,18,_("Full-access password:"));add(a,DU_CANVAS,S_FULL_PASS,330,272,288,25,"");
+    add(a,DU_LABEL,5204,20,306,598,18,_("Up to 14 characters. Leave blank to keep a saved password."));
+    add(a,DU_LABEL,5208,20,326,598,18,_("A share name ending in $ is hidden when browsing."));
+    add(a,DU_CHECKBOX,S_CLEAR,20,346,380,22,_("Remove saved passwords"));
+    add(a,DU_BUTTON,S_BACK,20,382,112,26,_("Cancel"));add(a,DU_BUTTON,S_SAVE,488,382,130,26,_("&Apply Sharing"));
+    add(a,DU_LABEL,5205,20,414,598,18,s->read_set || s->full_set ? _("This share has saved passwords.") : _("This share has no saved password."));
 }
 static void build(struct ns_ui *a)
 {
     struct du_ui *u=a->ui;u->count=0;u->focus=-1;
-    static const char *const tabs[]={"Identification and Services","Sharing","Network Neighborhood"};for (unsigned i=0;i<3;i++) a->tabs[i]=(struct du_item){.text={tabs[i]}};
+    const char *const tabs[]={_("Identification and Services"),_("Sharing"),_("Network Neighborhood")};for (unsigned i=0;i<3;i++) a->tabs[i]=(struct du_item){.text={tabs[i]}};
     struct du_widget *w=add(a,DU_TABS,S_TABS,12,12,616,28,"");w->items=a->tabs;w->count=3;w->active=a->page;
     if (a->page==0) {
-        label_edit(a,S_COMPUTER,20,62,280,"Computer name:",a->config.computer);
-        label_edit(a,S_GROUP,330,62,288,"Workgroup:",a->config.workgroup);
-        label_edit(a,S_COMMENT,20,120,598,"Computer description:",a->config.comment);
-        w=add(a,DU_CHECKBOX,S_FILES,20,190,598,24,"I want to be able to give others access to my files.");w->value=a->config.files;
-        w=add(a,DU_CHECKBOX,S_PRINTERS,20,228,598,24,"I want to be able to allow others to print to my printers.");w->value=a->config.printers;
-        w=add(a,DU_CHECKBOX,S_BROWSE,20,266,598,24,"Announce this computer in the workgroup.");w->value=a->config.browse;
-        add(a,DU_LABEL,5206,20,310,598,18,"Choose the folders and printers to share on the Sharing tab.");
-        add(a,DU_LABEL,5208,20,330,598,18,"Sharing uses the passwords and access type of each resource.");
+        label_edit(a,S_COMPUTER,20,62,280,_("Computer name:"),a->config.computer);
+        label_edit(a,S_GROUP,330,62,288,_("Workgroup:"),a->config.workgroup);
+        label_edit(a,S_COMMENT,20,120,598,_("Computer description:"),a->config.comment);
+        w=add(a,DU_CHECKBOX,S_FILES,20,190,598,24,_("I want to be able to give others access to my files."));w->value=a->config.files;
+        w=add(a,DU_CHECKBOX,S_PRINTERS,20,228,598,24,_("I want to be able to allow others to print to my printers."));w->value=a->config.printers;
+        w=add(a,DU_CHECKBOX,S_BROWSE,20,266,598,24,_("Announce this computer in the workgroup."));w->value=a->config.browse;
+        add(a,DU_LABEL,5206,20,310,598,18,_("Choose the folders and printers to share on the Sharing tab."));
+        add(a,DU_LABEL,5208,20,330,598,18,_("Sharing uses the passwords and access type of each resource."));
         char wins1[16]="",wins2[16]="";
         if (a->config.wins[0]) format_ip(a->config.wins[0],wins1);
         if (a->config.wins[1]) format_ip(a->config.wins[1],wins2);
-        label_edit(a,S_WINS1,20,350,220,"Primary WINS server:",wins1);
-        label_edit(a,S_WINS2,260,350,220,"Secondary WINS server:",wins2);
-        add(a,DU_BUTTON,S_APPLY,488,382,130,26,"&Apply");
+        label_edit(a,S_WINS1,20,350,220,_("Primary WINS server:"),wins1);
+        label_edit(a,S_WINS2,260,350,220,_("Secondary WINS server:"),wins2);
+        add(a,DU_BUTTON,S_APPLY,488,382,130,26,_("&Apply"));
     } else if (a->page==1 && a->editing) editor(a);
     else if (a->page==1) {
         unsigned n=0;
         for (unsigned i=0;i<NS_SHARES;i++) if (a->config.shares[i].present) {
-            struct ns_share *s=&a->config.shares[i];a->ids[n]=i;a->shares[n++]=(struct du_item){.text={s->name,s->type ? "Printer" : s->path,s->access==NS_READ ? "Read-only" : s->access==NS_FULL ? "Full" : "Password"}};
+            struct ns_share *s=&a->config.shares[i];a->ids[n]=i;a->shares[n++]=(struct du_item){.text={s->name,s->type ? _("Printer") : s->path,s->access==NS_READ ? _("Read-only") : s->access==NS_FULL ? _("Full") : _("Password")}};
         }
-        w=add(a,DU_LISTVIEW,S_LIST,20,58,598,286,"");w->items=a->shares;w->count=n;w->view=DU_DETAILS;w->column_count=3;w->columns[0]=(struct du_column){"Share",120,0};w->columns[1]=(struct du_column){"Resource",330,0};w->columns[2]=(struct du_column){"Access",120,0};
-        add(a,DU_BUTTON,S_NEW,20,366,150,26,"&New Share...");add(a,DU_BUTTON,S_SAVE,186,366,150,26,"&Properties...")->disabled=!n;
-        add(a,DU_BUTTON,S_REMOVE,352,366,150,26,"&Stop Sharing")->disabled=!n;
+        w=add(a,DU_LISTVIEW,S_LIST,20,58,598,286,"");w->items=a->shares;w->count=n;w->view=DU_DETAILS;w->column_count=3;w->columns[0]=(struct du_column){_("Share"),120,0};w->columns[1]=(struct du_column){_("Resource"),330,0};w->columns[2]=(struct du_column){_("Access"),120,0};
+        add(a,DU_BUTTON,S_NEW,20,366,150,26,C_("dialog:netshare sharing", "&New Share..."));add(a,DU_BUTTON,S_SAVE,186,366,150,26,C_("dialog:netshare sharing", "&Properties..."))->disabled=!n;
+        add(a,DU_BUTTON,S_REMOVE,352,366,150,26,C_("dialog:netshare sharing", "&Stop Sharing"))->disabled=!n;
     } else {
         const struct ns_peer *list=a->entire ? a->browser.groups : a->browser.peers;
-        unsigned n=0;for (unsigned i=0;i<NS_PEERS;i++) if (list[i].name[0] && (a->entire || ns_equal(list[i].group[0] ? list[i].group : a->config.workgroup,a->browser.selected[0] ? a->browser.selected : a->config.workgroup))) { a->peer_ids[n]=i;a->peers[n++]=(struct du_item){.text={list[i].name,a->entire ? "Network workgroup" : list[i].comment}}; }
-        w=add(a,DU_LISTVIEW,S_PEERS,20,58,598,286,"");w->items=a->peers;w->count=n;w->view=DU_DETAILS;w->column_count=2;w->columns[0]=(struct du_column){a->entire ? "Workgroup" : "Computer",190,0};w->columns[1]=(struct du_column){"Description",380,0};
-        du_set_text(w,"No computers have announced themselves in this workgroup.");
-        add(a,DU_BUTTON,S_OPEN,20,366,150,26,a->entire ? "&Open Workgroup" : "&Open Computer")->disabled=!n;
-        add(a,DU_BUTTON,S_REFRESH,186,366,150,26,"&Refresh");
-        add(a,DU_BUTTON,S_ENTIRE,352,366,166,26,a->entire ? "&Back to Workgroup" : "&Entire Network");
-        add(a,DU_LABEL,5207,20,410,598,22,a->entire ? "Open a workgroup to view its computers." : "Computers appear after browsing and resource announcements.");
+        unsigned n=0;for (unsigned i=0;i<NS_PEERS;i++) if (list[i].name[0] && (a->entire || ns_equal(list[i].group[0] ? list[i].group : a->config.workgroup,a->browser.selected[0] ? a->browser.selected : a->config.workgroup))) { a->peer_ids[n]=i;a->peers[n++]=(struct du_item){.text={list[i].name,a->entire ? _("Network workgroup") : list[i].comment}}; }
+        w=add(a,DU_LISTVIEW,S_PEERS,20,58,598,286,"");w->items=a->peers;w->count=n;w->view=DU_DETAILS;w->column_count=2;w->columns[0]=(struct du_column){a->entire ? _("Workgroup") : _("Computer"),190,0};w->columns[1]=(struct du_column){_("Description"),380,0};
+        du_set_text(w,_("No computers have announced themselves in this workgroup."));
+        add(a,DU_BUTTON,S_OPEN,20,366,150,26,a->entire ? _("&Open Workgroup") : _("&Open Computer"))->disabled=!n;
+        add(a,DU_BUTTON,S_REFRESH,186,366,150,26,_("&Refresh"));
+        add(a,DU_BUTTON,S_ENTIRE,352,366,166,26,a->entire ? _("&Back to Workgroup") : _("&Entire Network"));
+        add(a,DU_LABEL,5207,20,410,598,22,a->entire ? _("Open a workgroup to view its computers.") : _("Computers appear after browsing and resource announcements."));
     }
-    add(a,DU_LABEL,S_STATUS,20,450,598,36,a->error ? strerror(a->error) : "Sharing settings are current.");u->dirty=1;
+    add(a,DU_LABEL,S_STATUS,20,450,598,36,a->error ? strerror(a->error) : _("Sharing settings are current."));u->dirty=1;
     if (a->job.started) for (unsigned i=0;i<u->count;i++) u->widgets[i].disabled=1;
 }
 static int copy_edit(struct ns_ui *a,int id,char *out,size_t cap)
@@ -145,11 +146,11 @@ void ns_ui_event(struct du_ui *u,const struct du_event *e,void *v)
         struct du_widget *w=du_get(u,S_PEERS);if (!w || w->active>=w->count) return;
         if (a->entire) { strcpy(a->requested,a->browser.groups[a->peer_ids[w->active]].name);a->entire=0;schedule(a,2);return; }
         char unc[40];snprintf(unc,sizeof(unc),"\\\\%s",a->browser.peers[a->peer_ids[w->active]].name);
-        if (a->open && a->open(a->host,unc)) note(a,"The network computer could not be opened.");return;
+        if (a->open && a->open(a->host,unc)) note(a,_("The network computer could not be opened."));return;
     }
     if (e->id==S_NEW) {
         unsigned i=0;while (i<NS_SHARES && a->config.shares[i].present) i++;
-        if (i==NS_SHARES) { note(a,"All share slots are in use.");return; }
+        if (i==NS_SHARES) { note(a,_("All share slots are in use."));return; }
         a->selected=i;memset(&a->config.shares[i],0,sizeof(a->config.shares[i]));strcpy(a->config.shares[i].path,"/Documents");a->editing=1;build(a);return;
     }
     if ((e->id==S_SAVE || e->id==S_LIST || e->id==S_REMOVE) && !a->editing) {
@@ -160,24 +161,24 @@ void ns_ui_event(struct du_ui *u,const struct du_event *e,void *v)
     if (e->id==S_APPLY) {
         uint32_t wins[2]={0};
         for (unsigned i=0;i<2;i++) { struct du_widget *w=du_get(u,i ? S_WINS2 : S_WINS1);
-            if (w && w->text[0] && parse_ip(w->text,&wins[i])) { note(a,"Enter a unicast IPv4 WINS address or leave it blank.");return; }
+            if (w && w->text[0] && parse_ip(w->text,&wins[i])) { note(a,_("Enter a unicast IPv4 WINS address or leave it blank."));return; }
         }
         memcpy(a->config.wins,wins,sizeof(wins));
-        if (copy_edit(a,S_COMPUTER,a->config.computer,16) || copy_edit(a,S_GROUP,a->config.workgroup,16) || copy_edit(a,S_COMMENT,a->config.comment,43)) { note(a,"The computer name or description is too long.");return; }
+        if (copy_edit(a,S_COMPUTER,a->config.computer,16) || copy_edit(a,S_GROUP,a->config.workgroup,16) || copy_edit(a,S_COMMENT,a->config.comment,43)) { note(a,_("The computer name or description is too long."));return; }
         a->config.files=(uint8_t)!!du_get(u,S_FILES)->value;a->config.printers=(uint8_t)!!du_get(u,S_PRINTERS)->value;a->config.browse=(uint8_t)!!du_get(u,S_BROWSE)->value;
     } else if (e->id==S_SAVE && a->editing) {
         struct ns_share saved=a->config.shares[a->selected],*s=&a->config.shares[a->selected];
-        if (copy_edit(a,S_NAME,s->name,13) || copy_edit(a,S_PATH,s->path,NS_PATH) || copy_edit(a,S_REMARK,s->comment,43)) { *s=saved;note(a,"The share name, path or comment is too long.");return; }
+        if (copy_edit(a,S_NAME,s->name,13) || copy_edit(a,S_PATH,s->path,NS_PATH) || copy_edit(a,S_REMARK,s->comment,43)) { *s=saved;note(a,_("The share name, path or comment is too long."));return; }
         s->present=1;s->type=(uint8_t)du_get(u,S_TYPE)->value;s->access=(uint8_t)du_get(u,S_ACCESS)->value;s->printer=(uint8_t)du_get(u,S_PRINTER)->value;
-        if (s->type==NS_PRINTER && (s->printer>=8 || !a->printer_config.printers[s->printer].present)) { *s=saved;note(a,"Install or choose a local printer before sharing it.");return; }
+        if (s->type==NS_PRINTER && (s->printer>=8 || !a->printer_config.printers[s->printer].present)) { *s=saved;note(a,_("Install or choose a local printer before sharing it."));return; }
         if (du_get(u,S_CLEAR)->value) { s->read_set=s->full_set=0;memset(s->read_hash,0,16);memset(s->full_hash,0,16); }
         if (a->read_password[0]) { ns_lm_hash(a->read_password,s->read_hash);s->read_set=1; }
         if (a->full_password[0]) { ns_lm_hash(a->full_password,s->full_hash);s->full_set=1; }
         memset(a->read_password,0,15);memset(a->full_password,0,15);
-        if (!ns_config_valid(&a->config)) { *s=saved;note(a,"Enter a unique share name, an absolute folder and passwords for password-dependent access.");return; }
+        if (!ns_config_valid(&a->config)) { *s=saved;note(a,_("Enter a unique share name, an absolute folder and passwords for password-dependent access."));return; }
         a->editing=0;
     } else return;
-    if (!ns_config_valid(&a->config)) { note(a,"Enter computer and workgroup names of 1 to 15 characters without spaces or punctuation.");return; }
+    if (!ns_config_valid(&a->config)) { note(a,_("Enter computer and workgroup names of 1 to 15 characters without spaces or punctuation."));return; }
     schedule(a,1);
 }
 void ns_ui_idle(void *v)

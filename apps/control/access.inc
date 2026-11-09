@@ -24,9 +24,9 @@ enum {
 };
 enum { AC_KEYBOARD, AC_SOUND, AC_DISPLAY, AC_MOUSE, AC_GENERAL, AC_TABS };
 enum { AC_V_MAIN, AC_V_STICKY, AC_V_FILTER, AC_V_TOGGLE, AC_V_SENTRY, AC_V_CONTRAST, AC_V_MOUSE, AC_V_MAGNIFIER };
-static const char *const ac_tab_names[AC_TABS] = {"Keyboard", "Sound", "Display", "Mouse", "General"};
-static const char *const ac_view_names[] = {"Accessibility Options", "Settings for StickyKeys", "Settings for FilterKeys",
-    "Settings for ToggleKeys", "Settings for SoundSentry", "Settings for High Contrast", "Settings for MouseKeys", "Settings for Magnifier"};
+static const char *const ac_tab_names[AC_TABS] = {N_("Keyboard"), N_("Sound"), N_("Display"), N_("Mouse"), N_("General")};
+static const char *const ac_view_names[] = {N_("Accessibility Options"), N_("Settings for StickyKeys"), N_("Settings for FilterKeys"),
+    N_("Settings for ToggleKeys"), N_("Settings for SoundSentry"), N_("Settings for High Contrast"), N_("Settings for MouseKeys"), N_("Settings for Magnifier")};
 /* The slider steps: the slowest and the fastest the Windows 98 dialogs offer, in milliseconds. */
 static const unsigned ac_wait_ms[] = {300, 500, 700, 1000, 1400, 1700, 2000};
 static const unsigned ac_bounce_ms[] = {500, 700, 1000, 1400, 1700, 2000};
@@ -123,13 +123,13 @@ static void ac_note(struct cp_app *a, int id, int x, int y, int w, const char *s
 static void ac_ok_cancel(struct cp_app *a)
 {
     struct du_widget *w = add(a, DU_BUTTON, C_AC_OK, CP_WIDTH - 196, CP_HEIGHT - 110, 84, 24, "OK"); w->def = 1;
-    add(a, DU_BUTTON, C_AC_CANCEL, CP_WIDTH - 104, CP_HEIGHT - 110, 84, 24, "Cancel");
+    add(a, DU_BUTTON, C_AC_CANCEL, CP_WIDTH - 104, CP_HEIGHT - 110, 84, 24, _("Cancel"));
 }
 static void ac_hotkey_block(struct cp_app *a, int y, unsigned flags, const char *hotkey)
 {
     ac_check(a, C_AC_HOTKEY, 28, y, 500, hotkey, flags, ACC_HOTKEY);
-    ac_check(a, C_AC_CONFIRM, 28, y + 24, 500, "&Give warning message when turning a setting on", flags, ACC_CONFIRM);
-    ac_check(a, C_AC_SOUND, 28, y + 48, 500, "&Make a sound when turning a setting on or off", flags, ACC_SOUND);
+    ac_check(a, C_AC_CONFIRM, 28, y + 24, 500, _("&Give warning message when turning a setting on"), flags, ACC_CONFIRM);
+    ac_check(a, C_AC_SOUND, 28, y + 48, 500, _("&Make a sound when turning a setting on or off"), flags, ACC_SOUND);
 }
 static void ac_build_main(struct cp_app *a)
 {
@@ -137,61 +137,61 @@ static void ac_build_main(struct cp_app *a)
     struct du_widget *w;
     switch (a->ac_tab) {
     case AC_KEYBOARD:
-        add(a, DU_GROUP, 2100, 20, 40, 516, 88, "StickyKeys");
-        ac_check(a, C_AC_STICKY_ON, 32, 60, 360, "Use S&tickyKeys", s->sticky, ACC_ON);
-        ac_note(a, C_AC_NOTE0, 32, 82, 380, "Use StickyKeys if you want to use Shift, Ctrl, or Alt by pressing one key at a time.");
-        add(a, DU_BUTTON, C_AC_STICKY_SET, 436, 66, 88, 24, "S&ettings...");
-        add(a, DU_GROUP, 2101, 20, 136, 516, 88, "FilterKeys");
-        ac_check(a, C_AC_FILTER_ON, 32, 156, 360, "Use &FilterKeys", s->filter, ACC_ON);
-        ac_note(a, C_AC_NOTE1, 32, 178, 380, "Use FilterKeys if you want Windows to ignore brief or repeated keystrokes, or slow the repeat rate.");
-        add(a, DU_BUTTON, C_AC_FILTER_SET, 436, 162, 88, 24, "Se&ttings...");
-        add(a, DU_GROUP, 2102, 20, 232, 516, 88, "ToggleKeys");
-        ac_check(a, C_AC_TOGGLE_ON, 32, 252, 360, "Use &ToggleKeys", s->toggle, ACC_ON);
-        ac_note(a, C_AC_NOTE2, 32, 274, 380, "Use ToggleKeys if you want to hear tones when pressing Caps Lock, Num Lock, and Scroll Lock.");
-        add(a, DU_BUTTON, C_AC_TOGGLE_SET, 436, 258, 88, 24, "Set&tings...");
+        add(a, DU_GROUP, 2100, 20, 40, 516, 88, _("StickyKeys"));
+        ac_check(a, C_AC_STICKY_ON, 32, 60, 360, _("Use S&tickyKeys"), s->sticky, ACC_ON);
+        ac_note(a, C_AC_NOTE0, 32, 82, 380, _("Use StickyKeys if you want to use Shift, Ctrl, or Alt by pressing one key at a time."));
+        fit(add(a, DU_BUTTON, C_AC_STICKY_SET, 436, 66, 88, 24, _("S&ettings...")));
+        add(a, DU_GROUP, 2101, 20, 136, 516, 88, _("FilterKeys"));
+        ac_check(a, C_AC_FILTER_ON, 32, 156, 360, _("Use &FilterKeys"), s->filter, ACC_ON);
+        ac_note(a, C_AC_NOTE1, 32, 178, 380, _("Use FilterKeys if you want Windows to ignore brief or repeated keystrokes, or slow the repeat rate."));
+        fit(add(a, DU_BUTTON, C_AC_FILTER_SET, 436, 162, 88, 24, _("Se&ttings...")));
+        add(a, DU_GROUP, 2102, 20, 232, 516, 88, _("ToggleKeys"));
+        ac_check(a, C_AC_TOGGLE_ON, 32, 252, 360, _("Use &ToggleKeys"), s->toggle, ACC_ON);
+        ac_note(a, C_AC_NOTE2, 32, 274, 380, _("Use ToggleKeys if you want to hear tones when pressing Caps Lock, Num Lock, and Scroll Lock."));
+        fit(add(a, DU_BUTTON, C_AC_TOGGLE_SET, 436, 258, 88, 24, _("Set&tings...")));
         break;
     case AC_SOUND:
-        add(a, DU_GROUP, 2100, 20, 40, 516, 100, "SoundSentry");
-        ac_check(a, C_AC_SENTRY_ON, 32, 60, 360, "Use Sound&Sentry", s->sentry, ACC_ON);
-        ac_note(a, C_AC_NOTE0, 32, 84, 390, "Use SoundSentry if you want Windows to use visual warnings when your system makes a sound.");
-        add(a, DU_BUTTON, C_AC_SENTRY_SET, 436, 66, 88, 24, "S&ettings...");
-        add(a, DU_GROUP, 2101, 20, 150, 516, 100, "ShowSounds");
-        ac_check(a, C_AC_SHOW_ON, 32, 170, 400, "Use S&howSounds", s->show_sounds ? ACC_ON : 0, ACC_ON);
-        ac_note(a, C_AC_NOTE1, 32, 194, 490, "Use ShowSounds if you want programs to display captions for the speech and sounds they make. "
-                "The desktop shows a caption for its own alert sounds.");
+        add(a, DU_GROUP, 2100, 20, 40, 516, 100, _("SoundSentry"));
+        ac_check(a, C_AC_SENTRY_ON, 32, 60, 360, _("Use Sound&Sentry"), s->sentry, ACC_ON);
+        ac_note(a, C_AC_NOTE0, 32, 84, 390, _("Use SoundSentry if you want Windows to use visual warnings when your system makes a sound."));
+        fit(add(a, DU_BUTTON, C_AC_SENTRY_SET, 436, 66, 88, 24, _("S&ettings...")));
+        add(a, DU_GROUP, 2101, 20, 150, 516, 100, _("ShowSounds"));
+        ac_check(a, C_AC_SHOW_ON, 32, 170, 400, _("Use S&howSounds"), s->show_sounds ? ACC_ON : 0, ACC_ON);
+        ac_note(a, C_AC_NOTE1, 32, 194, 490, _("Use ShowSounds if you want programs to display captions for the speech and sounds they make. "
+                "The desktop shows a caption for its own alert sounds."));
         break;
     case AC_DISPLAY:
-        add(a, DU_GROUP, 2100, 20, 40, 516, 76, "High Contrast");
-        ac_check(a, C_AC_HC_ON, 32, 58, 380, "Use &High Contrast", s->contrast, ACC_ON);
-        ac_note(a, C_AC_NOTE0, 32, 80, 390, "Use High Contrast if you want Windows to use colors and fonts designed for easy reading.");
-        add(a, DU_BUTTON, C_AC_HC_SET, 436, 62, 88, 24, "Se&ttings...");
-        add(a, DU_GROUP, 2101, 20, 124, 516, 116, "Mouse pointer");
+        add(a, DU_GROUP, 2100, 20, 40, 516, 76, _("High Contrast"));
+        ac_check(a, C_AC_HC_ON, 32, 58, 380, _("Use &High Contrast"), s->contrast, ACC_ON);
+        ac_note(a, C_AC_NOTE0, 32, 80, 390, _("Use High Contrast if you want Windows to use colors and fonts designed for easy reading."));
+        fit(add(a, DU_BUTTON, C_AC_HC_SET, 436, 62, 88, 24, _("Se&ttings...")));
+        add(a, DU_GROUP, 2101, 20, 124, 516, 116, _("Mouse pointer"));
         for (unsigned k = 0; k < ACC_POINTERS; k++) a->ac_items[k] = (struct du_item){.text = {acc_pointer_names[k]}, .selected = k == s->pointer};
         w = add(a, DU_LISTVIEW, C_AC_POINTERS, 32, 144, 300, 88, ""); w->items = a->ac_items; w->count = ACC_POINTERS; w->active = s->pointer;
-        list_style(w, "Pointer scheme");
-        ac_note(a, C_AC_NOTE1, 344, 144, 184, "Large pointers use the bigger drawings; inverted ones swap black and white.");
-        add(a, DU_GROUP, 2102, 20, 248, 516, 80, "Magnifier");
-        ac_check(a, C_AC_MAG_ON, 32, 266, 380, "Use &Magnifier", s->mag_on ? ACC_ON : 0, ACC_ON);
-        ac_note(a, C_AC_NOTE2, 32, 290, 390, "Magnifier enlarges part of the screen in a panel along its top or bottom edge.");
-        add(a, DU_BUTTON, C_AC_MAG_SET, 436, 272, 88, 24, "Set&tings...");
+        list_style(w, _("Pointer scheme"));
+        ac_note(a, C_AC_NOTE1, 344, 144, 184, _("Large pointers use the bigger drawings; inverted ones swap black and white."));
+        add(a, DU_GROUP, 2102, 20, 248, 516, 80, _("Magnifier"));
+        ac_check(a, C_AC_MAG_ON, 32, 266, 380, _("Use &Magnifier"), s->mag_on ? ACC_ON : 0, ACC_ON);
+        ac_note(a, C_AC_NOTE2, 32, 290, 390, _("Magnifier enlarges part of the screen in a panel along its top or bottom edge."));
+        fit(add(a, DU_BUTTON, C_AC_MAG_SET, 436, 272, 88, 24, _("Set&tings...")));
         break;
     case AC_MOUSE:
-        add(a, DU_GROUP, 2100, 20, 40, 516, 100, "MouseKeys");
-        ac_check(a, C_AC_MOUSE_ON, 32, 60, 380, "Use &MouseKeys", s->mouse, ACC_ON);
-        ac_note(a, C_AC_NOTE0, 32, 84, 390, "Use MouseKeys if you want to control the pointer with the numeric keypad on your keyboard.");
-        add(a, DU_BUTTON, C_AC_MOUSE_SET, 436, 66, 88, 24, "Se&ttings...");
+        add(a, DU_GROUP, 2100, 20, 40, 516, 100, _("MouseKeys"));
+        ac_check(a, C_AC_MOUSE_ON, 32, 60, 380, _("Use &MouseKeys"), s->mouse, ACC_ON);
+        ac_note(a, C_AC_NOTE0, 32, 84, 390, _("Use MouseKeys if you want to control the pointer with the numeric keypad on your keyboard."));
+        fit(add(a, DU_BUTTON, C_AC_MOUSE_SET, 436, 66, 88, 24, _("Se&ttings...")));
         break;
     default:   /* AC_GENERAL */
-        add(a, DU_GROUP, 2100, 20, 40, 516, 100, "Automatic reset");
-        ac_check(a, C_AC_TIMEOUT_ON, 32, 60, 500, "Turn off accessibility features after &idle for:", s->timeout, ACC_ATF_ON);
+        add(a, DU_GROUP, 2100, 20, 40, 516, 100, _("Automatic reset"));
+        ac_check(a, C_AC_TIMEOUT_ON, 32, 60, 500, _("Turn off accessibility features after &idle for:"), s->timeout, ACC_ATF_ON);
         ac_slider(a, C_AC_TIMEOUT_MIN, 48, 90, 300, 6, 0);
         add(a, DU_LABEL, C_AC_TIMEOUT_V, 360, 90, 120, 17, "");
-        add(a, DU_GROUP, 2101, 20, 148, 516, 84, "Notification");
-        ac_check(a, C_AC_FEEDBACK, 32, 168, 500, "Give warning when turning a feature off by the time-out", s->timeout, ACC_ATF_FEEDBACK);
-        ac_check(a, C_AC_STATUS_ON, 32, 192, 500, "Show &status indicator on screen", s->status ? ACC_ON : 0, ACC_ON);
-        add(a, DU_GROUP, 2102, 20, 240, 516, 76, "SerialKey devices");
-        w = ac_check(a, C_AC_SERIAL, 32, 260, 500, "Support SerialKey devices", 0, 0); w->disabled = 1;
-        ac_note(a, C_AC_NOTE1, 32, 284, 490, "SerialKeys (alternative input devices on a serial port) is not available in CiukiOS.");
+        add(a, DU_GROUP, 2101, 20, 148, 516, 84, _("Notification"));
+        ac_check(a, C_AC_FEEDBACK, 32, 168, 500, _("Give warning when turning a feature off by the time-out"), s->timeout, ACC_ATF_FEEDBACK);
+        ac_check(a, C_AC_STATUS_ON, 32, 192, 500, _("Show &status indicator on screen"), s->status ? ACC_ON : 0, ACC_ON);
+        add(a, DU_GROUP, 2102, 20, 240, 516, 76, _("SerialKey devices"));
+        w = ac_check(a, C_AC_SERIAL, 32, 260, 500, _("Support SerialKey devices"), 0, 0); w->disabled = 1;
+        ac_note(a, C_AC_NOTE1, 32, 284, 490, _("SerialKeys (alternative input devices on a serial port) is not available in CiukiOS."));
         break;
     }
 }
@@ -201,50 +201,50 @@ static void ac_build_sub(struct cp_app *a)
     struct du_widget *w;
     switch (a->ac_view) {
     case AC_V_STICKY:
-        ac_hotkey_block(a, 50, s->sticky, "&Use shortcut (Press the Shift key five times to turn StickyKeys on or off)");
-        ac_check(a, C_AC_S_LOCK, 28, 120, 500, "Press modifier key t&wice to lock", s->sticky, ACC_SKF_TRISTATE);
-        ac_check(a, C_AC_S_TWO, 28, 144, 500, "T&urn StickyKeys off if two keys are pressed at once", s->sticky, ACC_SKF_TWOKEYSOFF);
-        ac_check(a, C_AC_S_AUDIBLE, 28, 168, 500, "Make &sounds when modifier key is pressed", s->sticky, ACC_SKF_AUDIBLE);
-        ac_check(a, C_AC_INDICATOR, 28, 192, 500, "Show StickyKeys status on &screen", s->sticky, ACC_INDICATOR);
+        ac_hotkey_block(a, 50, s->sticky, _("&Use shortcut (Press the Shift key five times to turn StickyKeys on or off)"));
+        ac_check(a, C_AC_S_LOCK, 28, 120, 500, _("Press modifier key t&wice to lock"), s->sticky, ACC_SKF_TRISTATE);
+        ac_check(a, C_AC_S_TWO, 28, 144, 500, _("T&urn StickyKeys off if two keys are pressed at once"), s->sticky, ACC_SKF_TWOKEYSOFF);
+        ac_check(a, C_AC_S_AUDIBLE, 28, 168, 500, _("Make &sounds when modifier key is pressed"), s->sticky, ACC_SKF_AUDIBLE);
+        ac_check(a, C_AC_INDICATOR, 28, 192, 500, _("Show StickyKeys status on &screen"), s->sticky, ACC_INDICATOR);
         break;
     case AC_V_FILTER: {
-        ac_check(a, C_AC_HOTKEY, 28, 46, 500, "&Use shortcut (Hold the right Shift key for eight seconds to turn FilterKeys on or off)", s->filter, ACC_HOTKEY);
+        ac_check(a, C_AC_HOTKEY, 28, 46, 500, _("&Use shortcut (Hold the right Shift key for eight seconds to turn FilterKeys on or off)"), s->filter, ACC_HOTKEY);
         const unsigned mode = s->filter_bounce ? 2 : 1;
-        w = add(a, DU_RADIO, C_AC_F_MODE1, 28, 72, 500, 22, "Ignore quick keystrokes and slow down the repeat rate (SlowKeys and RepeatKeys)");
+        w = add(a, DU_RADIO, C_AC_F_MODE1, 28, 72, 500, 22, _("Ignore quick keystrokes and slow down the repeat rate (SlowKeys and RepeatKeys)"));
         w->total = 1; w->value = mode == 1;
-        add(a, DU_LABEL, 2110, 48, 98, 150, 14, "Acceptance delay:");
+        add(a, DU_LABEL, 2110, 48, 98, 150, 14, _("Acceptance delay:"));
         ac_slider(a, C_AC_F_WAIT, 200, 98, 220, AC_COUNT(ac_wait_ms), ac_nearest(ac_wait_ms, AC_COUNT(ac_wait_ms), s->filter_wait ? s->filter_wait : 1000));
         add(a, DU_LABEL, C_AC_F_WAIT_V, 430, 98, 90, 17, "");
-        add(a, DU_LABEL, 2111, 48, 120, 150, 14, "Repeat delay:");
+        add(a, DU_LABEL, 2111, 48, 120, 150, 14, _("Repeat delay:"));
         ac_slider(a, C_AC_F_DELAY, 200, 120, 220, AC_COUNT(ac_repeat_ms), ac_nearest(ac_repeat_ms, AC_COUNT(ac_repeat_ms), s->filter_delay ? s->filter_delay : 1000));
         add(a, DU_LABEL, C_AC_F_DELAY_V, 430, 120, 90, 17, "");
-        add(a, DU_LABEL, 2112, 48, 142, 150, 14, "Repeat rate:");
+        add(a, DU_LABEL, 2112, 48, 142, 150, 14, _("Repeat rate:"));
         ac_slider(a, C_AC_F_REPEAT, 200, 142, 220, AC_COUNT(ac_repeat_ms), ac_nearest(ac_repeat_ms, AC_COUNT(ac_repeat_ms), s->filter_repeat ? s->filter_repeat : 500));
         add(a, DU_LABEL, C_AC_F_REPEAT_V, 430, 142, 90, 17, "");
-        ac_check(a, C_AC_F_NOREPEAT, 48, 162, 480, "&No keyboard repeat", s->filter, ACC_FKF_NOREPEAT);
-        w = add(a, DU_RADIO, C_AC_F_MODE2, 28, 192, 500, 22, "Ignore repeated keystrokes (BounceKeys)");
+        ac_check(a, C_AC_F_NOREPEAT, 48, 162, 480, _("&No keyboard repeat"), s->filter, ACC_FKF_NOREPEAT);
+        w = add(a, DU_RADIO, C_AC_F_MODE2, 28, 192, 500, 22, _("Ignore repeated keystrokes (BounceKeys)"));
         w->total = 1; w->value = mode == 2;
-        add(a, DU_LABEL, 2113, 48, 218, 150, 14, "Wait before accepting:");
+        add(a, DU_LABEL, 2113, 48, 218, 150, 14, _("Wait before accepting:"));
         ac_slider(a, C_AC_F_BOUNCE, 200, 218, 220, AC_COUNT(ac_bounce_ms), ac_nearest(ac_bounce_ms, AC_COUNT(ac_bounce_ms), s->filter_bounce ? s->filter_bounce : 500));
         add(a, DU_LABEL, C_AC_F_BOUNCE_V, 430, 218, 90, 17, "");
-        ac_check(a, C_AC_F_CLICK, 28, 242, 500, "&Beep when keys pressed or accepted", s->filter, ACC_FKF_CLICK);
-        ac_check(a, C_AC_INDICATOR, 28, 264, 500, "Show FilterKey status on &screen", s->filter, ACC_INDICATOR);
-        ac_check(a, C_AC_CONFIRM, 28, 286, 250, "&Give warning message", s->filter, ACC_CONFIRM);
-        ac_check(a, C_AC_SOUND, 280, 286, 250, "Make a &sound", s->filter, ACC_SOUND);
+        ac_check(a, C_AC_F_CLICK, 28, 242, 500, _("&Beep when keys pressed or accepted"), s->filter, ACC_FKF_CLICK);
+        ac_check(a, C_AC_INDICATOR, 28, 264, 500, _("Show FilterKey status on &screen"), s->filter, ACC_INDICATOR);
+        ac_check(a, C_AC_CONFIRM, 28, 286, 250, _("&Give warning message"), s->filter, ACC_CONFIRM);
+        ac_check(a, C_AC_SOUND, 280, 286, 250, _("Make a &sound"), s->filter, ACC_SOUND);
         break;
     }
     case AC_V_TOGGLE:
-        ac_hotkey_block(a, 50, s->toggle, "&Use shortcut (Hold down Num Lock for five seconds to turn ToggleKeys on or off)");
+        ac_hotkey_block(a, 50, s->toggle, _("&Use shortcut (Hold down Num Lock for five seconds to turn ToggleKeys on or off)"));
         break;
     case AC_V_SENTRY: {
-        add(a, DU_LABEL, C_AC_NOTE0, 28, 50, 500, 16, "Choose the warning for sounds from programs and windowed DOS programs:");
-        static const char *const effects[4] = {"&None", "Flash source &caption bar", "Flash source &window", "Flash &desktop"};
+        add(a, DU_LABEL, C_AC_NOTE0, 28, 50, 500, 16, _("Choose the warning for sounds from programs and windowed DOS programs:"));
+        const char *const effects[4] = {_("&None"), _("Flash source &caption bar"), _("Flash source &window"), _("Flash &desktop")};
         for (unsigned k = 0; k < 4; k++) {
             w = add(a, DU_RADIO, C_AC_SS0 + (int)k, 40, 76 + (int)k * 28, 400, 22, effects[k]);
             w->total = 2; w->value = s->sentry_effect == k;
         }
-        add(a, DU_LABEL, C_AC_NOTE1, 28, 200, 490, 16, "Full-screen DOS (graphics uses a display flash):");
-        static const char *const dos_effects[]={"None", "Flash screen border", "Flash display"};
+        add(a, DU_LABEL, C_AC_NOTE1, 28, 200, 490, 16, _("Full-screen DOS (graphics uses a display flash):"));
+        const char *const dos_effects[]={_("None"), _("Flash screen border"), _("Flash display")};
         static const unsigned dos_values[]={0,2,3};
         for (unsigned k=0;k<3;k++) {
             w=add(a,DU_RADIO,C_AC_DOS0+(int)k,40,226+(int)k*28,400,22,dos_effects[k]);
@@ -253,50 +253,50 @@ static void ac_build_sub(struct cp_app *a)
         break;
     }
     case AC_V_CONTRAST:
-        ac_hotkey_block(a, 50, s->contrast, "&Use shortcut (Press left Alt+left Shift+Print Screen to turn High Contrast on or off)");
-        add(a, DU_LABEL, C_AC_NOTE0, 28, 118, 300, 16, "Choose a high contrast scheme:");
+        ac_hotkey_block(a, 50, s->contrast, _("&Use shortcut (Press left Alt+left Shift+Print Screen to turn High Contrast on or off)"));
+        add(a, DU_LABEL, C_AC_NOTE0, 28, 118, 300, 16, _("Choose a high contrast scheme:"));
         for (unsigned k = 0; acc_high_contrast_names[k]; k++)
             a->ac_items[k] = (struct du_item){.text = {acc_high_contrast_names[k], hc_palettes[k].description}, .selected = !strcmp(s->scheme, acc_high_contrast_names[k])};
         w = add(a, DU_LISTVIEW, C_AC_SCHEMES, 28, 138, 500, 90, ""); w->items = a->ac_items; w->count = HC_COUNT; w->view = DU_DETAILS;
-        w->column_count = 2; w->columns[0] = (struct du_column){"Scheme", 290, 0}; w->columns[1] = (struct du_column){"Colours", 190, 0};
+        w->column_count = 2; w->columns[0] = (struct du_column){_("Scheme"), 290, 0}; w->columns[1] = (struct du_column){_("Colours"), 190, 0};
         for (unsigned k = 0; k < HC_COUNT; k++) if (!strcmp(s->scheme, acc_high_contrast_names[k])) w->active = k;
         du_list_ensure(w,w->active);
-        ac_note(a, C_AC_NOTE1, 28, 236, 500, "The scheme applies to the desktop, the Control Panel and every program that follows the system theme.");
+        ac_note(a, C_AC_NOTE1, 28, 236, 500, _("The scheme applies to the desktop, the Control Panel and every program that follows the system theme."));
         break;
     case AC_V_MOUSE: {
-        ac_hotkey_block(a, 46, s->mouse, "&Use shortcut (Press left Alt+left Shift+Num Lock to turn MouseKeys on or off)");
-        add(a, DU_LABEL, 2120, 28, 120, 230, 16, "Use MouseKeys when Num Lock is:");
-        w = add(a, DU_RADIO, C_AC_M_NUM0, 270, 118, 70, 22, "O&n"); w->total = 3; w->value = (s->mouse & ACC_MKF_REPLACENUMBERS) != 0;
-        w = add(a, DU_RADIO, C_AC_M_NUM1, 346, 118, 70, 22, "O&ff"); w->total = 3; w->value = !(s->mouse & ACC_MKF_REPLACENUMBERS);
-        add(a, DU_LABEL, 2121, 28, 148, 150, 14, "Top speed:");
+        ac_hotkey_block(a, 46, s->mouse, _("&Use shortcut (Press left Alt+left Shift+Num Lock to turn MouseKeys on or off)"));
+        add(a, DU_LABEL, 2120, 28, 120, 230, 16, _("Use MouseKeys when Num Lock is:"));
+        w = add(a, DU_RADIO, C_AC_M_NUM0, 270, 118, 70, 22, _("O&n")); w->total = 3; w->value = (s->mouse & ACC_MKF_REPLACENUMBERS) != 0;
+        w = add(a, DU_RADIO, C_AC_M_NUM1, 346, 118, 70, 22, _("O&ff")); w->total = 3; w->value = !(s->mouse & ACC_MKF_REPLACENUMBERS);
+        add(a, DU_LABEL, 2121, 28, 148, 150, 14, _("Top speed:"));
         ac_slider(a, C_AC_M_SPEED, 180, 148, 230, AC_COUNT(ac_speed_steps), ac_nearest(ac_speed_steps, AC_COUNT(ac_speed_steps), s->mouse_max));
         add(a, DU_LABEL, C_AC_M_SPEED_V, 420, 148, 100, 17, "");
-        add(a, DU_LABEL, 2122, 28, 172, 150, 14, "Acceleration:");
+        add(a, DU_LABEL, 2122, 28, 172, 150, 14, _("Acceleration:"));
         ac_slider(a, C_AC_M_TIME, 180, 172, 230, AC_COUNT(ac_time_ms), ac_nearest(ac_time_ms, AC_COUNT(ac_time_ms), s->mouse_time));
         add(a, DU_LABEL, C_AC_M_TIME_V, 420, 172, 100, 17, "");
-        ac_check(a, C_AC_M_MOD, 28, 198, 500, "&Hold down Ctrl to speed up and Shift to slow down", s->mouse, ACC_MKF_MODIFIERS);
-        add(a, DU_LABEL, 2123, 48, 224, 130, 14, "Ctrl speed-up:");
+        ac_check(a, C_AC_M_MOD, 28, 198, 500, _("&Hold down Ctrl to speed up and Shift to slow down"), s->mouse, ACC_MKF_MODIFIERS);
+        add(a, DU_LABEL, 2123, 48, 224, 130, 14, _("Ctrl speed-up:"));
         ac_slider(a, C_AC_M_CTRL, 180, 224, 230, AC_COUNT(ac_ctrl_steps), ac_nearest(ac_ctrl_steps, AC_COUNT(ac_ctrl_steps), s->mouse_ctrl));
         add(a, DU_LABEL, C_AC_M_CTRL_V, 420, 224, 100, 17, "");
-        ac_check(a, C_AC_INDICATOR, 28, 250, 500, "Show MouseKey status on &screen", s->mouse, ACC_INDICATOR);
+        ac_check(a, C_AC_INDICATOR, 28, 250, 500, _("Show MouseKey status on &screen"), s->mouse, ACC_INDICATOR);
         break;
     }
     case AC_V_MAGNIFIER:
-        ac_check(a, C_AC_G_ON, 28, 46, 400, "Use &Magnifier", s->mag_on ? ACC_ON : 0, ACC_ON);
-        add(a, DU_LABEL, 2130, 28, 78, 150, 14, "Magnification level:");
+        ac_check(a, C_AC_G_ON, 28, 46, 400, _("Use &Magnifier"), s->mag_on ? ACC_ON : 0, ACC_ON);
+        add(a, DU_LABEL, 2130, 28, 78, 150, 14, _("Magnification level:"));
         ac_slider(a, C_AC_G_LEVEL, 180, 78, 230, ACC_MAG_LEVEL_MAX, s->mag_level - 1);
         add(a, DU_LABEL, C_AC_G_LEVEL_V, 420, 78, 100, 17, "");
-        add(a, DU_LABEL, 2131, 28, 106, 150, 14, "Panel height:");
+        add(a, DU_LABEL, 2131, 28, 106, 150, 14, _("Panel height:"));
         ac_slider(a, C_AC_G_SIZE, 180, 106, 230, (ACC_MAG_PERCENT_MAX - ACC_MAG_PERCENT_MIN) / 5 + 1, (s->mag_percent - ACC_MAG_PERCENT_MIN) / 5);
         add(a, DU_LABEL, C_AC_G_SIZE_V, 420, 106, 100, 17, "");
-        add(a, DU_LABEL, 2132, 28, 136, 400, 14, "Tracking:");
-        ac_check(a, C_AC_G_MOUSE, 48, 156, 210, "Follow &mouse cursor", s->mag_follow, ACC_MAG_MOUSE);
-        ac_check(a, C_AC_G_FOCUS, 48, 180, 210, "Follow &keyboard focus", s->mag_follow, ACC_MAG_FOCUS);
-        ac_check(a, C_AC_G_TEXT, 48, 204, 210, "Follow &text editing", s->mag_follow, ACC_MAG_TEXT);
-        ac_check(a, C_AC_G_INVERT, 28, 232, 400, "&Invert colours", s->mag_invert ? ACC_ON : 0, ACC_ON);
-        w = add(a, DU_RADIO, C_AC_G_TOP, 270, 156, 240, 22, "Dock at the &top"); w->total = 4; w->value = s->mag_dock == ACC_DOCK_TOP;
-        w = add(a, DU_RADIO, C_AC_G_BOTTOM, 270, 180, 240, 22, "Dock at the &bottom"); w->total = 4; w->value = s->mag_dock == ACC_DOCK_BOTTOM;
-        ac_note(a, C_AC_NOTE1, 270, 204, 250, "Win+Up and Win+Down change the level, Win+Page Up inverts, Win+Page Down toggles mouse tracking.");
+        add(a, DU_LABEL, 2132, 28, 136, 400, 14, _("Tracking:"));
+        ac_check(a, C_AC_G_MOUSE, 48, 156, 210, _("Follow &mouse cursor"), s->mag_follow, ACC_MAG_MOUSE);
+        ac_check(a, C_AC_G_FOCUS, 48, 180, 210, _("Follow &keyboard focus"), s->mag_follow, ACC_MAG_FOCUS);
+        ac_check(a, C_AC_G_TEXT, 48, 204, 210, _("Follow &text editing"), s->mag_follow, ACC_MAG_TEXT);
+        ac_check(a, C_AC_G_INVERT, 28, 232, 400, _("&Invert colours"), s->mag_invert ? ACC_ON : 0, ACC_ON);
+        w = add(a, DU_RADIO, C_AC_G_TOP, 270, 156, 240, 22, _("Dock at the &top")); w->total = 4; w->value = s->mag_dock == ACC_DOCK_TOP;
+        w = add(a, DU_RADIO, C_AC_G_BOTTOM, 270, 180, 240, 22, _("Dock at the &bottom")); w->total = 4; w->value = s->mag_dock == ACC_DOCK_BOTTOM;
+        ac_note(a, C_AC_NOTE1, 270, 204, 250, _("Win+Up and Win+Down change the level, Win+Page Up inverts, Win+Page Down toggles mouse tracking."));
         break;
     default: break;
     }
@@ -321,15 +321,15 @@ static void ac_sync(struct cp_app *a)
     } else if (a->ac_view == AC_V_MOUSE) {
         snprintf(t, sizeof(t), "%u pixels/s", s->mouse_max); text(a, C_AC_M_SPEED_V, t);
         ac_seconds(a, C_AC_M_TIME_V, s->mouse_time);
-        snprintf(t, sizeof(t), "%u times", s->mouse_ctrl); text(a, C_AC_M_CTRL_V, t);
+        snprintf(t, sizeof(t), P_("%u times", "%u times", s->mouse_ctrl), s->mouse_ctrl); text(a, C_AC_M_CTRL_V, t);
         struct du_widget *w;
         if ((w = du_get(a->ui, C_AC_M_CTRL))) w->disabled = !(s->mouse & ACC_MKF_MODIFIERS);
     } else if (a->ac_view == AC_V_MAGNIFIER) {
         snprintf(t, sizeof(t), "%ux", s->mag_level); text(a, C_AC_G_LEVEL_V, t);
-        snprintf(t, sizeof(t), "%u%% of the screen", s->mag_percent); text(a, C_AC_G_SIZE_V, t);
+        snprintf(t, sizeof(t), _("%u%% of the screen"), s->mag_percent); text(a, C_AC_G_SIZE_V, t);
     } else if (a->ac_view == AC_V_MAIN && a->ac_tab == AC_GENERAL) {
         unsigned minutes = s->timeout_ms / 60000u;
-        snprintf(t, sizeof(t), "%u minutes", minutes); text(a, C_AC_TIMEOUT_V, t);
+        snprintf(t, sizeof(t), P_("%u minutes", "%u minutes", minutes), minutes); text(a, C_AC_TIMEOUT_V, t);
         struct du_widget *w;
         if ((w = du_get(a->ui, C_AC_TIMEOUT_MIN))) { w->value = (int)(minutes / 5u ? minutes / 5u - 1 : 0); w->disabled = !(s->timeout & ACC_ATF_ON); }
         if ((w = du_get(a->ui, C_AC_FEEDBACK))) w->disabled = !(s->timeout & ACC_ATF_ON);
@@ -340,11 +340,11 @@ static void ac_build(struct cp_app *a)
     struct du_widget *w = du_get(a->ui, C_TABS);
     ac_line_count = 0;
     if (a->ac_view == AC_V_MAIN) {
-        for (unsigned k = 0; k < AC_TABS; k++) a->ac_tabs[k].text[0] = ac_tab_names[k];
+        for (unsigned k = 0; k < AC_TABS; k++) a->ac_tabs[k].text[0] = _(ac_tab_names[k]);
         w->id = C_AC_TABS; w->items = a->ac_tabs; w->count = AC_TABS; w->active = (unsigned)a->ac_tab;
         ac_build_main(a);
     } else {
-        a->ac_tabs[0].text[0] = ac_view_names[a->ac_view];
+        a->ac_tabs[0].text[0] = _(ac_view_names[a->ac_view]);
         w->id = C_AC_TABS; w->items = a->ac_tabs; w->count = 1; w->active = 0;
         ac_build_sub(a);
     }

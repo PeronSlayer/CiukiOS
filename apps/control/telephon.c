@@ -16,7 +16,7 @@ static int word(const char *s, const char *w)
 void W32API entry(void)
 {
     const char *c = GetCommandLineA();
-    if (*c == '"') { c++; while (*c && *c != '"') c++; if (*c) c++; } else while (*c && *c != ' ') c++;
+    if (*c == '"') { c++; while (*c && *c != '"') c++; if (*c) c++; } else while (*c && *c != ' ') c++; /* l10n-ignore: parser */
     while (*c == ' ' || *c == '/' || *c == '-') c++;
     LONG e = internalConfig(0, word(c, "modems") ? "modems" : "telephony", 0, TAPI_CURRENT_VERSION);
     ExitProcess(e && e != (LONG)LINEERR_INUSE ? 1u : 0u);

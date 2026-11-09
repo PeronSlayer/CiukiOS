@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include "l10n.h"
 
 struct cp_font_job {
     struct cp_job job;
@@ -34,9 +35,9 @@ static int path(struct cp_app *a, const char *name, char *out, size_t cap)
 static void preview_status(struct cp_app *a)
 {
     if (a->font_skipped)
-        snprintf(a->font_status, sizeof(a->font_status), "%u of %u fonts; %u unavailable or beyond the list limit.",
+        snprintf(a->font_status, sizeof(a->font_status), _("%u of %u fonts; %u unavailable or beyond the list limit."),
                  a->font_visible, a->font_count, a->font_skipped);
-    else snprintf(a->font_status, sizeof(a->font_status), "%u of %u fonts. Preview at 96 dpi.", a->font_visible, a->font_count);
+    else snprintf(a->font_status, sizeof(a->font_status), _("%u of %u fonts. Preview at 96 dpi."), a->font_visible, a->font_count);
 }
 static void select_face(struct cp_app *a, unsigned selected)
 {
@@ -48,7 +49,7 @@ static void select_face(struct cp_app *a, unsigned selected)
         (a->fonts[selected].path[0] ? (snprintf(filename,sizeof(filename),"%s",a->fonts[selected].path),0) : path(a, a->fonts[selected].file, filename, sizeof(filename)))==0 &&
         !ciuki_font_open(filename, &a->font_face))
         preview_status(a);
-    else snprintf(a->font_status, sizeof(a->font_status), "Font preview unavailable: %s", strerror(errno));
+    else snprintf(a->font_status, sizeof(a->font_status), _("Font preview unavailable: %s"), strerror(errno));
 }
 static int before(const struct cp_font_entry *a, const struct cp_font_entry *b)
 {
@@ -134,9 +135,9 @@ static void rebuild_view(struct cp_app *a)
     }
     if (a->font_count && (selected != a->font_selected || !a->font_face)) select_face(a, selected);
     else if (a->font_face) preview_status(a);
-    a->font_view_items[0] = (struct du_menu_item){"Hide Variations (Bold, Italic, etc.)", CP_FONT_HIDE_VARIATIONS, 0, 0,
+    a->font_view_items[0] = (struct du_menu_item){_("Hide Variations (Bold, Italic, etc.)"), CP_FONT_HIDE_VARIATIONS, 0, 0,
                                                a->font_hide_variations ? DU_ITEM_CHECKED : 0};
-    a->font_view_items[1] = (struct du_menu_item){"List Fonts By Similarity", CP_FONT_SIMILARITY, 0, 0,
+    a->font_view_items[1] = (struct du_menu_item){_("List Fonts By Similarity"), CP_FONT_SIMILARITY, 0, 0,
                                                a->font_similarity ? DU_ITEM_CHECKED : 0};
     /* The worker owns only its result. A completed job on another page must
      * not dirty that page; its widgets are populated on the next build. */
@@ -158,7 +159,7 @@ static void enumerate(struct cp_app *a)
 {
     a->fonts_loaded = 1; a->font_count = a->font_selected = a->font_skipped = 0;
     DIR *d = opendir(directory(a));
-    if (!d) { snprintf(a->font_status, sizeof(a->font_status), "Font store unavailable: %s", strerror(errno)); return; }
+    if (!d) { snprintf(a->font_status, sizeof(a->font_status), _("Font store unavailable: %s"), strerror(errno)); return; }
     struct dirent *entry; unsigned skipped = 0;
     while ((entry = readdir(d))) {
         size_t n = strlen(entry->d_name);
@@ -193,34 +194,34 @@ static void enumerate(struct cp_app *a)
     }
     a->font_skipped = skipped;
     rebuild_view(a);
-    if (!a->font_count) snprintf(a->font_status, sizeof(a->font_status), "No readable TrueType fonts installed.");
-    if (skipped) snprintf(a->font_status, sizeof(a->font_status), "%u installed fonts; %u unavailable or beyond the list limit.", a->font_count, skipped);
-    if(a->font_count==CP_FONTS_MAX)snprintf(a->font_status,sizeof(a->font_status),"Showing %u fonts; list limit reached.",a->font_count);
+    if (!a->font_count) snprintf(a->font_status, sizeof(a->font_status), _("No readable TrueType fonts installed."));
+    if (skipped) snprintf(a->font_status, sizeof(a->font_status), _("%u installed fonts; %u unavailable or beyond the list limit."), a->font_count, skipped);
+    if(a->font_count==CP_FONTS_MAX)snprintf(a->font_status,sizeof(a->font_status),_("Showing %u fonts; list limit reached."),a->font_count);
 }
 void cp_fonts_build(struct cp_app *a)
 {
     if (!a->fonts_loaded) {
-        if (a->host.fonts_async) { a->fonts_loaded=-1; strcpy(a->font_status,"Loading installed fonts..."); }
+        if (a->host.fonts_async) { a->fonts_loaded=-1; strcpy(a->font_status,_("Loading installed fonts...")); }
         else enumerate(a);
     }
     int busy=a->fonts_loaded<0;
-    a->font_commands[0]=(struct du_menu_item){"&Install New Font...",CP_FONT_INSTALL,0,0,!a->host.font_install || busy ? DU_ITEM_DISABLED : 0};
-    a->font_commands[1]=(struct du_menu_item){"&Delete",CP_FONT_DELETE,DU_KEY_DELETE,0,!a->host.font_remove || busy ? DU_ITEM_DISABLED : 0};
-    a->font_menu=(struct du_menu){"&File",a->font_commands,2};
+    a->font_commands[0]=(struct du_menu_item){C_("menu:fonts file", "&Install New Font..."),CP_FONT_INSTALL,0,0,!a->host.font_install || busy ? DU_ITEM_DISABLED : 0};
+    a->font_commands[1]=(struct du_menu_item){C_("menu:fonts file", "&Delete"),CP_FONT_DELETE,DU_KEY_DELETE,0,!a->host.font_remove || busy ? DU_ITEM_DISABLED : 0};
+    a->font_menu=(struct du_menu){_("&File"),a->font_commands,2};
     a->ui->menus=&a->font_menu;a->ui->menu_count=1;
-    du_add(a->ui, DU_BUTTON, CP_FONT_VIEW, (struct du_rect){24, 86, 80, 24}, "&View");
-    du_add(a->ui, DU_LABEL, CP_FONT_REFERENCE_LABEL, (struct du_rect){24, 120, 212, 18}, "List fonts by similarity to:");
-    struct du_widget *w=du_add(a->ui,DU_BUTTON,CP_FONT_INSTALL,(struct du_rect){116,86,180,24},"Install New Font...");
+    du_add(a->ui, DU_BUTTON, CP_FONT_VIEW, (struct du_rect){24, 86, 80, 24}, _("&View"));
+    du_add(a->ui, DU_LABEL, CP_FONT_REFERENCE_LABEL, (struct du_rect){24, 120, 212, 18}, _("List fonts by similarity to:"));
+    struct du_widget *w=du_add(a->ui,DU_BUTTON,CP_FONT_INSTALL,(struct du_rect){116,86,180,24},_("Install New Font..."));
     w->disabled=!a->host.font_install || busy;
-    w=du_add(a->ui,DU_BUTTON,CP_FONT_DELETE,(struct du_rect){308,86,96,24},"Delete");
+    w=du_add(a->ui,DU_BUTTON,CP_FONT_DELETE,(struct du_rect){308,86,96,24},_("Delete"));
     w->disabled=!a->host.font_remove || busy;
     w = du_add(a->ui, DU_COMBO, CP_FONT_REFERENCE, (struct du_rect){236, 116, CP_WIDTH - 260, 24}, "");
     w->anchors = DU_ANCHOR_GROW_X;
     w = du_add(a->ui, DU_LISTVIEW, CP_FONT_LIST, (struct du_rect){24, 164, CP_WIDTH - 48, 66}, "");
     w->view = DU_DETAILS;
     w->inactive_selection = 1; w->column_count = 3; w->anchors = DU_ANCHOR_GROW_X;
-    w->columns[0] = (struct du_column){"Family", 132, 0}; w->columns[1] = (struct du_column){"Style", 90, 0};
-    w->columns[2] = (struct du_column){"File", 268, 0};
+    w->columns[0] = (struct du_column){_("Family"), 132, 0}; w->columns[1] = (struct du_column){_("Style"), 90, 0};
+    w->columns[2] = (struct du_column){_("File"), 268, 0};
     rebuild_view(a);
 }
 static void read_fonts(void *arg)
@@ -229,24 +230,24 @@ static void read_fonts(void *arg)
     if(j->operation==CP_FONT_INSTALL)j->error=a->host.font_install(a->host.ctx,j->source,j->copy);
     if(j->operation==CP_FONT_DELETE)j->error=a->host.font_remove(a->host.ctx,&j->remove);
     enumerate(a);
-    if(j->operation)snprintf(a->font_status,sizeof(a->font_status),j->error ? "Font change failed: %s" : "Font %s.",
-        j->error ? strerror(-j->error) : j->operation==CP_FONT_INSTALL ? "installed" : "removed");
+    if(j->operation)snprintf(a->font_status,sizeof(a->font_status),j->error ? _("Font change failed: %s") : j->operation==CP_FONT_INSTALL ? _("Font installed.") : _("Font removed."),
+        j->error ? strerror(-j->error) : "");
 }
 static void change(struct cp_app *a,int operation,const char *source,int copy)
 {
     if(a->font_job || a->fonts_loaded<0)return;
     struct cp_font_job *j=calloc(1,sizeof(*j));
     if(j)j->result=calloc(1,sizeof(*j->result));
-    if(!j || !j->result) { free(j);strcpy(a->font_status,"Font change failed: not enough memory.");return; }
+    if(!j || !j->result) { free(j);strcpy(a->font_status,_("Font change failed: not enough memory."));return; }
     j->operation=operation;j->copy=copy;j->remove=a->font_delete;j->result->host=a->host;
     if(source)snprintf(j->source,sizeof(j->source),"%s",source);
     if(cp_job_start(&j->job,read_fonts,j,a->host.job_notify,a->host.ctx)) {
-        free(j->result);free(j);strcpy(a->font_status,"Font worker unavailable.");return;
+        free(j->result);free(j);strcpy(a->font_status,_("Font worker unavailable."));return;
     }
     a->font_job=j;a->fonts_loaded=-1;
     for(unsigned i=0;i<2;i++)a->font_commands[i].flags=DU_ITEM_DISABLED;
     du_get(a->ui,CP_FONT_INSTALL)->disabled=1;du_get(a->ui,CP_FONT_DELETE)->disabled=1;
-    strcpy(a->font_status,"Updating installed fonts...");a->ui->dirty=1;
+    strcpy(a->font_status,_("Updating installed fonts..."));a->ui->dirty=1;
 }
 static unsigned refreshed_index(const struct cp_app *fresh, const struct cp_font_entry *old)
 {
@@ -263,9 +264,9 @@ void cp_fonts_poll(struct cp_app *a)
     if (!a->font_job) {
         struct cp_font_job *j=calloc(1,sizeof(*j));
         if (j) j->result=calloc(1,sizeof(*j->result));
-        if (!j || !j->result) { free(j); a->fonts_loaded=1; strcpy(a->font_status,"Font list unavailable: not enough memory."); return; }
+        if (!j || !j->result) { free(j); a->fonts_loaded=1; strcpy(a->font_status,_("Font list unavailable: not enough memory.")); return; }
         j->result->host=a->host;
-        if (cp_job_start(&j->job,read_fonts,j,a->host.job_notify,a->host.ctx)) { free(j->result); free(j); a->fonts_loaded=1; strcpy(a->font_status,"Font worker unavailable."); return; }
+        if (cp_job_start(&j->job,read_fonts,j,a->host.job_notify,a->host.ctx)) { free(j->result); free(j); a->fonts_loaded=1; strcpy(a->font_status,_("Font worker unavailable.")); return; }
         a->font_job=j; return;
     }
     struct cp_font_job *j=a->font_job;
@@ -314,13 +315,14 @@ int cp_fonts_event(struct cp_app *a, const struct du_event *e)
     int remove=(e->id==CP_FONT_DELETE && e->type==DU_EV_ACTIVATE) ||
         (e->type==DU_EV_KEY && e->key==DU_KEY_DELETE && du_focused(a->ui)==CP_FONT_LIST);
     if(e->id==CP_FONT_INSTALL && e->type==DU_EV_ACTIVATE && a->host.font_install && a->fonts_loaded>=0) {
-        static const struct du_file_filter filter={"TrueType fonts (*.ttf)","*.ttf"};
-        struct du_file_options opts={.title="Install New Font",.folder="/",.filters=&filter,.filter_count=1,
+        static struct du_file_filter filter;   /* the dialog keeps the pointer */
+    filter=(struct du_file_filter){_("TrueType fonts (*.ttf)"),"*.ttf"};
+        struct du_file_options opts={.title=_("Install New Font"),.folder="/",.filters=&filter,.filter_count=1,
             .flags=DU_FILE_FILE_MUST_EXIST|DU_FILE_PATH_MUST_EXIST|DU_FILE_NO_NEW_FOLDER|DU_FILE_READONLY_BOX|DU_FILE_READONLY};
         int result=du_file_open(a->ui,CP_FONT_PICK,&opts);
-        if(result)snprintf(a->font_status,sizeof(a->font_status),"Cannot open font folder: %s",strerror(-result));
+        if(result)snprintf(a->font_status,sizeof(a->font_status),_("Cannot open font folder: %s"),strerror(-result));
         else for(unsigned i=0;i<a->ui->dialog.count;i++)if(a->ui->dialog.items[i].kind==DU_CHECKBOX)
-            du_set_text(&a->ui->dialog.items[i],"&Copy fonts to Fonts folder");
+            du_set_text(&a->ui->dialog.items[i],_("&Copy fonts to Fonts folder"));
         return 1;
     }
     if(e->id==CP_FONT_PICK && e->type==DU_EV_DIALOG) {
@@ -330,11 +332,11 @@ int cp_fonts_event(struct cp_app *a, const struct du_event *e)
     }
     if(remove && a->host.font_remove && a->fonts_loaded>=0 && a->font_selected<a->font_count) {
         a->font_delete=a->fonts[a->font_selected];
-        if(!a->font_delete.installed)du_message(a->ui,CP_FONT_CONFIRM,"Delete Font","This font is used by the system and cannot be deleted.",DU_DLG_ICON_WARNING,NULL,0,0,0);
+        if(!a->font_delete.installed)du_message(a->ui,CP_FONT_CONFIRM,_("Delete Font"),_("This font is used by the system and cannot be deleted."),DU_DLG_ICON_WARNING,NULL,0,0,0);
         else {
-            static const char *const buttons[]={"Delete","Cancel"};char body[256];
-            snprintf(body,sizeof(body),"Delete %s %s?",a->font_delete.family,a->font_delete.style);
-            du_message(a->ui,CP_FONT_CONFIRM,"Delete Font",body,DU_DLG_ICON_QUESTION,buttons,2,1,1);
+            const char *const buttons[]={_("Delete"),_("Cancel")};char body[256];
+            snprintf(body,sizeof(body),_("Delete %s %s?"),a->font_delete.family,a->font_delete.style);
+            du_message(a->ui,CP_FONT_CONFIRM,_("Delete Font"),body,DU_DLG_ICON_QUESTION,buttons,2,1,1);
         }
         return 1;
     }
@@ -352,15 +354,15 @@ void cp_fonts_paint(struct cp_app *a, struct du_canvas *c)
 {
     struct du_rect visible=du_intersection(c->clip,(struct du_rect){24,236,c->width-48,114});
     if (visible.w<=0 || visible.h<=0) return;
-    static const char sample[] = "Classic computing, one woof at a time.";
+    static const char sample[] = "Classic computing, one woof at a time."; /* l10n-ignore: the project tagline stays English */
     du_text_fit(c, 24, 236, c->width - 48, a->font_status, DU_INK);
     struct du_rect box = {24, 258, c->width - 48, 92};
     du_well(c, box, DU_WINDOW);
     struct du_canvas preview = *c;
     preview.clip = du_intersection(c->clip, (struct du_rect){box.x + 4, box.y + 4, box.w - 8, box.h - 8});
-    du_text(&preview, 32, 262, "10 pt", DU_INK); du_text(&preview, 32, 305, "14 pt", DU_INK);
+    du_text(&preview, 32, 262, _("10 pt"), DU_INK); du_text(&preview, 32, 305, _("14 pt"), DU_INK);
     if (a->font_face && (du_text_face(&preview, a->font_face, 853, 32, 286, sample, DU_INK) ||
                          du_text_face(&preview, a->font_face, 1195, 32, 335, sample, DU_INK))) {
-        du_text_fit(&preview, 32, 270, box.w - 16, "Font rendering failed.", DU_INK);
+        du_text_fit(&preview, 32, 270, box.w - 16, _("Font rendering failed."), DU_INK);
     }
 }

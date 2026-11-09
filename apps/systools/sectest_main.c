@@ -210,7 +210,7 @@ int main(int argc, char **argv)
     struct st_options o;
     int saver_only = 0;
     if (st_options_parse(argc - 1, argv + 1, &o, &saver_only)) {
-        static const char usage[] = "sectest usage: sectest [all] [--expect=admin|standard|guest] [--folder=NAME] [--foreign=NAME] [--keep] [--check=NAME] | saver";
+        static const char usage[] = "sectest usage: sectest [all] [--expect=admin|standard|guest] [--folder=NAME] [--foreign=NAME] [--keep] [--check=NAME] | saver"; /* l10n-ignore: sectest console diagnostics */
         line(NULL, usage, sizeof(usage) - 1);
         return 2;
     }

@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "l10n.h"
 #define TEST_MINUTES 29861861   /* 2026-10-11 09:41 local, the other accessories' test clock */
 struct app {
     struct du_window window; struct du_ui ui; struct stui stui; struct stui_host host;
@@ -105,7 +106,7 @@ int main(int argc, char **argv)
     struct app *a = calloc(1, sizeof(*a));
     if (!a) return 1;
     a->test = test;
-    if (du_window_open(&a->window, &a->ui, channel, STUI_W, STUI_H, "Scheduled Tasks")) {
+    if (du_window_open(&a->window, &a->ui, channel, STUI_W, STUI_H, _("Scheduled Tasks"))) {
         fprintf(stderr, "schedtask: desktop connection failed: %s\n", strerror(errno)); free(a); return 1;
     }
     a->host = (struct stui_host){ .ctx = a, .now_minutes = now_minutes, .load = load, .save = save,

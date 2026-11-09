@@ -27,11 +27,11 @@ static int network_read_edits(struct cp_app *a)
         struct du_widget *w=du_get(a->ui,ids[i]);
         if (a->network_edit.dhcp && i<3) { *values[i]=0; continue; }
         if (!w || !w->text[0]) { *values[i]=0; continue; }
-        if (!network_parse(w->text,values[i])) { network_note(a,"Enter IPv4 addresses as four numbers from 0 to 255."); return 0; }
+        if (!network_parse(w->text,values[i])) { network_note(a,_("Enter IPv4 addresses as four numbers from 0 to 255.")); return 0; }
     }
     struct du_widget *h=du_get(a->ui,N_HOST),*d=du_get(a->ui,N_DOMAIN);
-    if (h && strlen(h->text)>=sizeof(a->network_edit.hostname)) { network_note(a,"The host name is too long."); return 0; }
-    if (d && strlen(d->text)>=sizeof(a->network_edit.domain)) { network_note(a,"The domain is too long."); return 0; }
+    if (h && strlen(h->text)>=sizeof(a->network_edit.hostname)) { network_note(a,_("The host name is too long.")); return 0; }
+    if (d && strlen(d->text)>=sizeof(a->network_edit.domain)) { network_note(a,_("The domain is too long.")); return 0; }
     snprintf(a->network_edit.hostname,sizeof(a->network_edit.hostname),"%s",h ? h->text : "");
     snprintf(a->network_edit.domain,sizeof(a->network_edit.domain),"%s",d ? d->text : "");
     return 1;
@@ -44,8 +44,8 @@ static void network_begin(struct cp_app *a,unsigned op)
     record.ipx_frame_type=a->network_frame_type;
     const char *name=a->network_test_name[0] ? a->network_test_name : "example.com";
     int e=a->host.network_begin(a->host.ctx,op,&record,name);
-    if (e) { network_note(a,"The network operation could not start."); return; }
-    a->network_busy=1; network_note(a,op==CP_NET_TEST ? "Testing DNS and gateway..." : "Reading or applying network settings...");
+    if (e) { network_note(a,_("The network operation could not start.")); return; }
+    a->network_busy=1; network_note(a,op==CP_NET_TEST ? _("Testing DNS and gateway...") : _("Reading or applying network settings..."));
 }
 static void network_poll(struct cp_app *a)
 {
@@ -56,7 +56,7 @@ static void network_poll(struct cp_app *a)
     a->network=result; a->network_loaded=1;
     if (a->network_selected>=result.count) a->network_selected=0;
     if (result.count) { a->network_edit=result.adapters[a->network_selected].config; a->network_frame_type=result.adapters[a->network_selected].ipx_frame_type; }
-    network_note(a,result.message[0] ? result.message : result.error ? "Network settings could not be read or applied." : "Network settings are current.");
+    network_note(a,result.message[0] ? result.message : result.error ? _("Network settings could not be read or applied.") : _("Network settings are current."));
     if (a->page==CP_NETWORK) build(a);
 }
 static void network_field(struct cp_app *a,int id,int x,int y,const char *label,uint32_t value,int disabled)
@@ -70,73 +70,73 @@ static void network_build(struct cp_app *a)
     if (!a->network_loaded && !a->network_busy) network_begin(a,CIUKI_NETCTL_GET);
     for (unsigned i=0;i<a->network.count;i++) {
         struct ciuki_net_control *n=&a->network.adapters[i];
-        snprintf(a->network_names[i],sizeof(a->network_names[i]),"%s - %s%s",n->name,n->driver,n->config.enabled ? "" : " (disabled)");
+        snprintf(a->network_names[i],sizeof(a->network_names[i]),"%s - %s%s",n->name,n->driver,n->config.enabled ? "" : _(" (disabled)"));
         a->network_items[i]=(struct du_item){.text={a->network_names[i]}};
     }
     struct du_widget *w=add(a,DU_LISTVIEW,N_LIST,24,44,508,52,"");
     w->items=a->network_items; w->count=a->network.count; w->active=a->network_selected;
-    w->view=DU_DETAILS; w->column_count=1; w->columns[0]=(struct du_column){"Network adapters",484,0};
-    du_set_text(w,a->network_busy ? "Reading adapters..." : "No network adapter detected."); w->disabled=(uint8_t)a->network_busy;
-    static const char *const tabs[]={"Adapter Properties","TCP/IP Properties","Status","IPX/SPX Properties"};
+    w->view=DU_DETAILS; w->column_count=1; w->columns[0]=(struct du_column){_("Network adapters"),484,0};
+    du_set_text(w,a->network_busy ? _("Reading adapters...") : _("No network adapter detected.")); w->disabled=(uint8_t)a->network_busy;
+    const char *const tabs[]={_("Adapter Properties"),_("TCP/IP Properties"),_("Status"),_("IPX/SPX Properties")};
     for (unsigned i=0;i<4;i++) a->network_tabs[i]=(struct du_item){.text={tabs[i]}};
     w=add(a,DU_TABS,N_TABS,24,102,508,28,""); w->items=a->network_tabs; w->count=4; w->active=a->network_tab;
-    if (!a->network.count) { add(a,DU_LABEL,1510,24,148,508,18,"No configurable network adapter is available."); }
+    if (!a->network.count) { add(a,DU_LABEL,1510,24,148,508,18,_("No configurable network adapter is available.")); }
     else {
         struct ciuki_net_control *n=&a->network.adapters[a->network_selected];
         char line[160],ip[16],mask[16];
         if (a->network_tab==0) {
-            snprintf(line,sizeof(line),"Driver: %s   PCI: %04x:%04x",n->driver,n->pci_vendor,n->pci_device);
+            snprintf(line,sizeof(line),_("Driver: %s   PCI: %04x:%04x"),n->driver,n->pci_vendor,n->pci_device);
             add(a,DU_LABEL,1510,24,142,508,18,line);
-            snprintf(line,sizeof(line),"IRQ: %u   I/O: 0x%04x   MMIO: 0x%08x",n->irq,n->io_base,n->mmio_base);
+            snprintf(line,sizeof(line),_("IRQ: %u   I/O: 0x%04x   MMIO: 0x%08x"),n->irq,n->io_base,n->mmio_base);
             add(a,DU_LABEL,1511,24,168,508,18,line);
-            snprintf(line,sizeof(line),"MAC: %02x:%02x:%02x:%02x:%02x:%02x",n->mac[0],n->mac[1],n->mac[2],n->mac[3],n->mac[4],n->mac[5]);
+            snprintf(line,sizeof(line),_("MAC: %02x:%02x:%02x:%02x:%02x:%02x"),n->mac[0],n->mac[1],n->mac[2],n->mac[3],n->mac[4],n->mac[5]);
             add(a,DU_LABEL,1512,24,194,508,18,line);
-            snprintf(line,sizeof(line),"Link: %s   Speed: %u Mb/s   Duplex: %s",n->link==2 ? "connected" : n->link==1 ? "disconnected" : "unknown",n->speed,n->duplex==2 ? "full" : n->duplex==1 ? "half" : "unknown");
+            snprintf(line,sizeof(line),_("Link: %s   Speed: %u Mb/s   Duplex: %s"),n->link==2 ? C_("link","connected") : n->link==1 ? C_("link","disconnected") : C_("link","unknown"),n->speed,n->duplex==2 ? "full" : n->duplex==1 ? "half" : C_("link","unknown"));
             add(a,DU_LABEL,1513,24,220,508,18,line);
-            w=add(a,DU_CHECKBOX,N_ENABLED,24,246,340,22,"Enable this network interface"); w->value=(int)a->network_edit.enabled;
-            snprintf(line,sizeof(line),a->network_edit.speed ? "Media: %u Mb/s, %s duplex" : "Media: Auto negotiation",a->network_edit.speed,a->network_edit.duplex==2 ? "full" : "half");
+            w=add(a,DU_CHECKBOX,N_ENABLED,24,246,340,22,_("Enable this network interface")); w->value=(int)a->network_edit.enabled;
+            snprintf(line,sizeof(line),a->network_edit.speed ? _("Media: %u Mb/s, %s duplex") : _("Media: Auto negotiation"),a->network_edit.speed,a->network_edit.duplex==2 ? "full" : "half");
             add(a,DU_BUTTON,N_MEDIA,24,278,300,24,line)->disabled=(uint8_t)(!(n->media_caps & (CIUKI_NET_MEDIA_10|CIUKI_NET_MEDIA_100)) || a->network_busy);
-            add(a,DU_LABEL,1514,24,310,a->host.sharing_open ? 340 : 508,16,"Resource assignments are managed by the system.");
-            if (a->host.sharing_open) add(a,DU_BUTTON,N_SHARING,380,304,148,26,"File and Print Sharing...");
+            add(a,DU_LABEL,1514,24,310,a->host.sharing_open ? 340 : 508,16,_("Resource assignments are managed by the system."));
+            if (a->host.sharing_open) add(a,DU_BUTTON,N_SHARING,380,304,148,26,_("File and Print Sharing..."));
         } else if (a->network_tab==1) {
-            w=add(a,DU_RADIO,N_AUTO,24,136,252,22,"Obtain an IP address automatically"); w->value=(int)a->network_edit.dhcp;
-            w=add(a,DU_RADIO,N_STATIC,284,136,248,22,"Specify an IP address"); w->value=!a->network_edit.dhcp;
-            network_field(a,N_IP,24,160,"IP address:",a->network_edit.address,(int)a->network_edit.dhcp);
-            network_field(a,N_MASK,284,160,"Subnet mask:",a->network_edit.mask,(int)a->network_edit.dhcp);
-            network_field(a,N_GATEWAY,24,202,"Default gateway:",a->network_edit.gateway,(int)a->network_edit.dhcp);
-            network_field(a,N_DNS1,284,202,"DNS server 1 (0 = automatic for DHCP):",a->network_edit.dns[0],0);
-            network_field(a,N_DNS2,24,244,"DNS server 2:",a->network_edit.dns[1],0);
-            network_field(a,N_DNS3,284,244,"DNS server 3:",a->network_edit.dns[2],0);
-            add(a,DU_LABEL,1515,24,286,244,14,"Host name:"); add(a,DU_EDIT,N_HOST,24,301,244,22,a->network_edit.hostname);
-            add(a,DU_LABEL,1516,284,286,244,14,"Domain:"); add(a,DU_EDIT,N_DOMAIN,284,301,244,22,a->network_edit.domain);
+            w=add(a,DU_RADIO,N_AUTO,24,136,252,22,_("Obtain an IP address automatically")); w->value=(int)a->network_edit.dhcp;
+            w=add(a,DU_RADIO,N_STATIC,284,136,248,22,_("Specify an IP address")); w->value=!a->network_edit.dhcp;
+            network_field(a,N_IP,24,160,_("IP address:"),a->network_edit.address,(int)a->network_edit.dhcp);
+            network_field(a,N_MASK,284,160,_("Subnet mask:"),a->network_edit.mask,(int)a->network_edit.dhcp);
+            network_field(a,N_GATEWAY,24,202,_("Default gateway:"),a->network_edit.gateway,(int)a->network_edit.dhcp);
+            network_field(a,N_DNS1,284,202,_("DNS server 1 (0 = automatic for DHCP):"),a->network_edit.dns[0],0);
+            network_field(a,N_DNS2,24,244,_("DNS server 2:"),a->network_edit.dns[1],0);
+            network_field(a,N_DNS3,284,244,_("DNS server 3:"),a->network_edit.dns[2],0);
+            add(a,DU_LABEL,1515,24,286,244,14,_("Host name:")); add(a,DU_EDIT,N_HOST,24,301,244,22,a->network_edit.hostname);
+            add(a,DU_LABEL,1516,284,286,244,14,_("Domain:")); add(a,DU_EDIT,N_DOMAIN,284,301,244,22,a->network_edit.domain);
         } else if (a->network_tab==3) {
-            static const char *const frames[]={"Auto","Ethernet 802.2","Ethernet 802.3","Ethernet II","Ethernet SNAP"};
+            const char *const frames[]={_("Auto"),_("Ethernet 802.2"),_("Ethernet 802.3"),_("Ethernet II"),_("Ethernet SNAP")};
             static const unsigned selection[]={2,1,3,4,0};
-            add(a,DU_LABEL,1510,24,144,508,18,"IPX/SPX-compatible Protocol - Advanced");
-            add(a,DU_LABEL,1511,24,182,508,18,"Frame type (machine setting):");
+            add(a,DU_LABEL,1510,24,144,508,18,_("IPX/SPX-compatible Protocol - Advanced"));
+            add(a,DU_LABEL,1511,24,182,508,18,_("Frame type (machine setting):"));
             for(unsigned i=0;i<5;i++)a->network_frames[i]=(struct du_item){.text={frames[i]}};
             w=add(a,DU_COMBO,N_FRAME,24,210,300,26,"");
             du_combo_set(w,a->network_frames,5,selection[a->network_frame_type<=4 ? a->network_frame_type : 4]);
-            add(a,DU_LABEL,1512,24,258,508,18,"Auto detects routers; without routers it uses Ethernet 802.2.");
-            add(a,DU_LABEL,1513,24,286,508,18,"An administrator can save this setting for all adapters.");
+            add(a,DU_LABEL,1512,24,258,508,18,_("Auto detects routers; without routers it uses Ethernet 802.2."));
+            add(a,DU_LABEL,1513,24,286,508,18,_("An administrator can save this setting for all adapters."));
         } else {
             network_ip(ip,n->address); network_ip(mask,n->mask);
-            snprintf(line,sizeof(line),"IP: %s   Mask: %s",ip,mask); add(a,DU_LABEL,1510,24,140,508,18,line);
-            network_ip(ip,n->gateway); snprintf(line,sizeof(line),"Gateway: %s",ip); add(a,DU_LABEL,1511,24,162,508,18,line);
-            for (unsigned i=0;i<3;i++) { network_ip(ip,n->dns[i]); snprintf(line,sizeof(line),"DNS %u: %s",i+1,ip); add(a,DU_LABEL,1512+(int)i,24,184+(int)i*20,508,18,line); }
-            snprintf(line,sizeof(line),"Lease: %u s   Remaining: %u s",n->lease_seconds,n->lease_remaining); add(a,DU_LABEL,1515,24,246,508,18,line);
-            snprintf(line,sizeof(line),"Packets sent: %llu   Received: %llu",(unsigned long long)n->tx_packets,(unsigned long long)n->rx_packets); add(a,DU_LABEL,1516,24,268,508,18,line);
-            snprintf(line,sizeof(line),"Errors: TX %llu   RX %llu",(unsigned long long)n->tx_errors,(unsigned long long)n->rx_errors); add(a,DU_LABEL,1517,24,290,508,18,line);
-            add(a,DU_LABEL,1518,24,314,48,18,"Name:"); add(a,DU_EDIT,N_TEST_NAME,76,310,352,22,a->network_test_name[0] ? a->network_test_name : "example.com");
-            add(a,DU_BUTTON,N_TEST,440,310,88,24,"Test")->disabled=(uint8_t)a->network_busy;
+            snprintf(line,sizeof(line),_("IP: %s   Mask: %s"),ip,mask); add(a,DU_LABEL,1510,24,140,508,18,line);
+            network_ip(ip,n->gateway); snprintf(line,sizeof(line),_("Gateway: %s"),ip); add(a,DU_LABEL,1511,24,162,508,18,line);
+            for (unsigned i=0;i<3;i++) { network_ip(ip,n->dns[i]); snprintf(line,sizeof(line),_("DNS %u: %s"),i+1,ip); add(a,DU_LABEL,1512+(int)i,24,184+(int)i*20,508,18,line); }
+            snprintf(line,sizeof(line),_("Lease: %u s   Remaining: %u s"),n->lease_seconds,n->lease_remaining); add(a,DU_LABEL,1515,24,246,508,18,line);
+            snprintf(line,sizeof(line),_("Packets sent: %llu   Received: %llu"),(unsigned long long)n->tx_packets,(unsigned long long)n->rx_packets); add(a,DU_LABEL,1516,24,268,508,18,line);
+            snprintf(line,sizeof(line),_("Errors: TX %llu   RX %llu"),(unsigned long long)n->tx_errors,(unsigned long long)n->rx_errors); add(a,DU_LABEL,1517,24,290,508,18,line);
+            add(a,DU_LABEL,1518,24,314,48,18,_("Name:")); add(a,DU_EDIT,N_TEST_NAME,76,310,352,22,a->network_test_name[0] ? a->network_test_name : "example.com");
+            add(a,DU_BUTTON,N_TEST,440,310,88,24,_("Test"))->disabled=(uint8_t)a->network_busy;
         }
-        add(a,DU_BUTTON,N_APPLY,440,336,88,24,"Apply")->disabled=(uint8_t)(a->network_busy || a->network_tab==2);
-        add(a,DU_BUTTON,N_RENEW,124,336,88,24,"Renew")->disabled=(uint8_t)(a->network_busy || !n->config.dhcp || !n->config.enabled);
-        add(a,DU_BUTTON,N_RELEASE,224,336,88,24,"Release")->disabled=(uint8_t)(a->network_busy || !n->config.dhcp || !n->config.enabled);
+        add(a,DU_BUTTON,N_APPLY,440,336,88,24,_("Apply"))->disabled=(uint8_t)(a->network_busy || a->network_tab==2);
+        add(a,DU_BUTTON,N_RENEW,124,336,88,24,_("Renew"))->disabled=(uint8_t)(a->network_busy || !n->config.dhcp || !n->config.enabled);
+        add(a,DU_BUTTON,N_RELEASE,224,336,88,24,_("Release"))->disabled=(uint8_t)(a->network_busy || !n->config.dhcp || !n->config.enabled);
     }
-    add(a,DU_BUTTON,N_REFRESH,24,336,88,24,"Refresh")->disabled=(uint8_t)a->network_busy;
-    if(a->host.np_begin)add(a,DU_BUTTON,CP_NP_OPEN,120,336,196,24,"Clients and bindings...")->disabled=a->network_busy;
-    if(a->host.provider_begin)add(a,DU_BUTTON,CP_PROVIDER_OPEN,324,336,108,24,"Services...")->disabled=a->network_busy;
+    add(a,DU_BUTTON,N_REFRESH,24,336,88,24,_("Refresh"))->disabled=(uint8_t)a->network_busy;
+    if(a->host.np_begin)add(a,DU_BUTTON,CP_NP_OPEN,120,336,196,24,_("Clients and bindings..."))->disabled=a->network_busy;
+    if(a->host.provider_begin)add(a,DU_BUTTON,CP_PROVIDER_OPEN,324,336,108,24,_("Services..."))->disabled=a->network_busy;
     if (a->network_busy) for (unsigned i=0;i<a->ui->count;i++) {
         struct du_widget *busy=&a->ui->widgets[i];
         if (busy->id>=N_LIST && busy->id<=N_SHARING) busy->disabled=1;
@@ -163,7 +163,7 @@ static int network_event(struct cp_app *a,const struct du_event *e)
     }
     if (e->type!=DU_EV_ACTIVATE) return 0;
     if (e->id==N_SHARING && a->host.sharing_open) {
-        if (a->host.sharing_open(a->host.ctx)) network_note(a,"File and Printer Sharing could not be opened.");
+        if (a->host.sharing_open(a->host.ctx)) network_note(a,_("File and Printer Sharing could not be opened."));
         return 1;
     }
     if (e->id==N_AUTO || e->id==N_STATIC) {

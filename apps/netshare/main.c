@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "l10n.h"
 struct app { struct du_window window;struct du_ui ui;struct ns_ui state;uint32_t serial; };
 static int open_computer(void *v,const char *unc)
 {
@@ -22,7 +23,7 @@ int main(int argc,char **argv)
     if (path && !strncmp(path,"folder:",7)) { if (strlen(path+7)>=NS_PATH || path[7]!='/') { free(a);return 2; }strcpy(a->state.initial,path+7); }
     else if (path && !strcmp(path,"browse:")) a->state.page=2;
     else if (path) { free(a);return 2; }
-    if (du_window_open(&a->window,&a->ui,channel,640,500,"Network Neighborhood and Sharing")) { free(a);return 1; }
+    if (du_window_open(&a->window,&a->ui,channel,640,500,_("Network Neighborhood and Sharing"))) { free(a);return 1; }
     du_help_topic(&a->ui,"network");a->state.open=open_computer;a->state.host=a;ns_ui_setup(&a->state,&a->ui,NS_CONFIG,ns_cache_path());
     int result=du_run(&a->window,ns_ui_idle,&a->state);ns_ui_destroy(&a->state);du_window_destroy(&a->window);free(a);return result<0 ? 1 : 0;
 }

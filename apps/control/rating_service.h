@@ -142,7 +142,7 @@ static inline int pics_category_parse(struct pics_parser *p,struct pics_service 
     c->minimum=parent->minimum;c->maximum=parent->maximum;c->integer=parent->integer;c->label_only=parent->label_only;c->multivalue=parent->multivalue;c->unordered=parent->unordered;
     pics_next(p);if(p->token.kind!='(')return 0;pics_next(p);if(!pics_word(p,"transmit-as"))return 0;pics_next(p);
     char transmit[128];if(!pics_copy(p->token,transmit,sizeof(transmit),0) || !transmit[0])return 0;
-    for(unsigned i=0;transmit[i];i++)if(!strchr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-.$,;:&=?!*~@#_%",transmit[i]))return 0;
+    for(unsigned i=0;transmit[i];i++)if(!strchr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-.$,;:&=?!*~@#_%",transmit[i]))return 0; /* l10n-ignore: character set */
     int n=snprintf(c->transmit,sizeof(c->transmit),"%s%s%s",prefix,*prefix?"/":"",transmit);if(n<0 || (size_t)n>=sizeof(c->transmit))return 0;
     for(unsigned i=0;i+1<s->count;i++)if(!strcmp(s->categories[i].transmit,c->transmit))return 0;
     pics_next(p);if(!pics_end(p))return 0;unsigned seen=0;int children=0;
