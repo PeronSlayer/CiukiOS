@@ -116,7 +116,7 @@ extern struct desk_box desk_shell_notification_bounds(const struct desktop *) __
 int desk_notification_intersects(const struct desktop *d, struct desk_box box)
 {
     struct desk_box ignored;
-    return d->sh.notification.active && desk_shell_notification_bounds &&
+    return desk_shell_notification_bounds &&   /* fx-notify: closing panels included */
         desk_intersect(box,desk_shell_notification_bounds(d),&ignored);
 }
 int desk_intersect(struct desk_box a, struct desk_box b, struct desk_box *out)
@@ -1216,7 +1216,7 @@ static void damage_visible(struct desktop *d, int index, struct desk_box clip)
     /* Split only at actual opaque bodies. Unlike their bounding shadows,
      * these pixels do not depend on the foreign surface below them. */
     if(d->shell && desk_shell_occluders) {
-        struct desk_box boxes[SH_LEVELS+6];unsigned n=desk_shell_occluders(d,boxes);
+        struct desk_box boxes[SH_OVERLAYS];unsigned n=desk_shell_occluders(d,boxes);
         struct desk_damage list={.count=1,.boxes={clip}};
         for(unsigned k=0;k<n;k++) {
             struct desk_damage next={0};
@@ -1284,7 +1284,7 @@ int desk_client_damage(struct desktop *d,int index,struct desk_box box)
     for(unsigned i=0;i<d->direct_stale.count && comparable;i++)
         if(desk_intersect(box,d->direct_stale.boxes[i],&ignored))comparable=0;
     if(comparable && d->shell) {
-        struct desk_box boxes[SH_LEVELS+6];unsigned n=desk_shell_occluders ? desk_shell_occluders(d,boxes) : 0;
+        struct desk_box boxes[SH_OVERLAYS];unsigned n=desk_shell_occluders ? desk_shell_occluders(d,boxes) : 0;
         for(unsigned i=0;i<n;i++) {
             struct desk_box b=boxes[i];b.x-=6;b.y-=16;b.w+=12;b.h+=32;
             if(desk_intersect(box,b,&ignored))comparable=0;
@@ -2089,7 +2089,7 @@ static int region_uncovered(struct desktop *d,pixman_region32_t *region,int inde
             !region_cut(region,(struct desk_box){f.x,f.y+radius,f.w,f.h-radius})) return 0;
     }
     if(d->shell && desk_shell_occluders) {
-        struct desk_box boxes[SH_LEVELS+6];unsigned n=desk_shell_occluders(d,boxes);
+        struct desk_box boxes[SH_OVERLAYS];unsigned n=desk_shell_occluders(d,boxes);
         for(unsigned i=0;i<n;i++) {
             struct desk_box b=boxes[i];b.x+=dx;b.y+=dy;
             if(!region_cut(region,b))return 0;
@@ -2132,7 +2132,7 @@ static int copy_region(struct desktop *d,pixman_region32_t *region,const struct 
         for (unsigned k=0;k<4;k++) if (!copy_cut(region,r,edges[k])) { pixman_region32_clear(region);return 0; }
     }
     if(d->shell) {
-        struct desk_box boxes[SH_LEVELS+6];unsigned n=desk_shell_occluders ? desk_shell_occluders(d,boxes) : 0;
+        struct desk_box boxes[SH_OVERLAYS];unsigned n=desk_shell_occluders ? desk_shell_occluders(d,boxes) : 0;
         if(!copy_cut(region,r,desk_taskbar(d))) { pixman_region32_clear(region);return 0; }
         for(unsigned i=0;i<n;i++) {
             struct desk_box b=boxes[i];
@@ -2144,7 +2144,7 @@ static int copy_region(struct desktop *d,pixman_region32_t *region,const struct 
         struct desk_box notice=desk_shell_notification_bounds ? desk_shell_notification_bounds(d) : (struct desk_box){0};
         if(d->sh.dnd.active && d->sh.dnd.image.w && !copy_cut(region,r,d->sh.dnd.image)) { pixman_region32_clear(region);return 0; }
         if(!copy_cut(region,r,desk_start_bounds(d)) ||
-           (d->sh.notification.active && !copy_cut(region,r,notice))) {
+           (notice.w>0 && !copy_cut(region,r,notice))) {
             pixman_region32_clear(region);return 0;
         }
     }

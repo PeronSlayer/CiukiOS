@@ -803,6 +803,7 @@ int du_clipboard_set_n(const char *, size_t); /* failure leaves the previous cop
 int du_clipboard_path(const char *); /* optional host/provider path, NULL restores the default */
 
 /* Desktop window glue: handshake, surface, back buffer, damage, events. */
+struct ciuki_notify_event;
 struct du_window {
     struct du_completion *completion;
     int channel, surface, configured, closing, closed, error;
@@ -849,8 +850,44 @@ struct du_window {
     uint32_t power_serial;
     int power_reply_pending;
     struct du_rect sent_text_caret;
+    /* fx-notify: ActionInvoked / NotificationClosed for this window's
+     * notifications (ciuki_notify); NULL ignores them. */
+    void (*notify_event)(struct du_window *, const struct ciuki_notify_event *, void *);
+    uint32_t notify_serial;
 };
 enum { DU_SESSION_VETO = 0, DU_SESSION_AGREE = 1, DU_SESSION_ASKING = 2 };
+/* fx-notify: desktop notifications (docs/design/notifications.md), the
+ * freedesktop Desktop Notifications 1.2 model on the window's channel.
+ * ciuki_notify posts one (Notify) and returns its id (nonzero), or 0 with
+ * errno; replaces_id updates an earlier one of this window in place.
+ * timeout_ms: -1 the desktop's default (8 s), 0 never, else milliseconds
+ * (up to 600000); critical notifications never expire. icon: a Tango icon
+ * name ("" picks one from the urgency). Up to two actions (key, label);
+ * a click on the body invokes the key "default". ciuki_notify_close
+ * withdraws one (CloseNotification). Start from CIUKI_NOTIFICATION_INIT. */
+enum { CIUKI_URGENCY_LOW = 0, CIUKI_URGENCY_NORMAL = 1, CIUKI_URGENCY_CRITICAL = 2 };
+#define CIUKI_NOTIFY_NOSOUND 1u      /* DESK_NOTIFY_NOSOUND */
+#define CIUKI_NOTIFY_TRANSIENT 2u    /* not kept in the notification history */
+struct ciuki_notification {
+    const char *app_name, *icon, *summary, *body, *category;
+    uint32_t replaces_id;
+    int urgency;
+    int32_t timeout_ms;
+    unsigned flags, action_count;
+    const char *action_key[2], *action_label[2];
+};
+#define CIUKI_NOTIFICATION_INIT { .urgency = CIUKI_URGENCY_NORMAL, .timeout_ms = -1 }
+enum { CIUKI_NOTIFY_ACTION_INVOKED = 1, CIUKI_NOTIFY_CLOSED = 2 };
+enum { CIUKI_CLOSED_EXPIRED = 1, CIUKI_CLOSED_DISMISSED = 2, CIUKI_CLOSED_BY_CALL = 3, CIUKI_CLOSED_UNDEFINED = 4 };
+struct ciuki_notify_event {
+    uint32_t id;
+    unsigned kind;      /* CIUKI_NOTIFY_ACTION_INVOKED or CIUKI_NOTIFY_CLOSED */
+    unsigned reason;    /* CLOSED: CIUKI_CLOSED_* */
+    unsigned action;    /* ACTION_INVOKED: action index, 255 for the body */
+    char key[24];       /* ACTION_INVOKED: the action key, "default" for the body */
+};
+uint32_t ciuki_notify(struct du_window *, const struct ciuki_notification *);
+int ciuki_notify_close(struct du_window *, uint32_t id);
 int du_window_open(struct du_window *, struct du_ui *, int channel, int width, int height, const char *title);
 int du_window_open_resizable(struct du_window *, struct du_ui *, int channel, int width, int height,
                              const char *title, int min_width, int min_height);

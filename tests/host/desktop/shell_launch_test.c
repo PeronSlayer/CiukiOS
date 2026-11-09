@@ -1752,7 +1752,9 @@ __attribute__((noinline)) static void test_network_service(void)
     network_error = 1; d.now_ns += 2000000000ull; desk_shell_tick(&d); shell_service(&d);
     assert(!d.sh.network.present && network_closes == 1 && d.network_fd<0 && d.damage.count && d.sh.notification.active);
     assert(d.sh.notification.action==SH_NOTIFY_NETWORK);
-    desk_shell_key(&d,DU_KEY_ESC,1); d.damage.count=0;
+    desk_shell_key(&d,DU_KEY_ESC,1);
+    d.now_ns += 200000000ull; desk_shell_tick(&d);   /* fx-notify: the panel slides out (120 ms) */
+    d.damage.count=0;
     network_error = 0; network_available = 0; d.damage.count = 0;
     d.now_ns += 2000000000ull; desk_shell_tick(&d); shell_service(&d);
     assert(!d.sh.network.present && network_queries == 3 && network_closes == 1 && !d.damage.count);

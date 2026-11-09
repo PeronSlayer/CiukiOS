@@ -73,15 +73,6 @@ static void shell_notice_record(const char *kind, int icon, const char *title, c
     shell_notice_raw(line, &n, sizeof(line), "\"");
     desk_diag_record(line, (int)n);
 }
-/* Paired with the existing singleton notice records. Emit before reusing the
- * notification data; a repaint or an Esc request alone does not prove closure. */
-static void shell_notification_closed(struct desktop *d)
-{
-    struct sh_notification *n=&d->sh.notification;
-    if (n->active) shell_notice_record("notify-closed",n->icon,n->title,n->text);
-    n->active=0;
-}
-
 /* ---- theme hooks ------------------------------------------------------- */
 /* Every shell colour is a theme colour (desk_theme; DU_* are the same
  * fields under the toolkit's names). The tooltip keeps the classic paper. */
@@ -97,6 +88,7 @@ static void shell_notification_closed(struct desktop *d)
 static void tooltip_hide(struct desktop *d);
 static void logon_paint(struct desktop *,struct desk_box);
 static struct desk_box program_tray_box(const struct desktop *,unsigned);
+static void nv_menu_action(struct desktop *, int);   /* fx-notify, shell_notify.h */
 /* G4: the taskbar's keyboard focus (KB-13) and the access keys of menus (SM-9). */
 static void taskbar_set(struct desktop *d, int pick);
 static void taskbar_blur(struct desktop *d, int refocus);
@@ -991,6 +983,17 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             item(m,d->sh.power_cfg.schemes[k].name,(int)k==active ? "battery" : NULL,SH_ACT_POWER_SCHEME,(int)k,(int)k==active ? SH_ITEM_DEFAULT : 0);
         break;
     }
+    case SH_MENU_NOTIFY: {   /* fx-notify: right click on a notification */
+        const struct nc_note *n=nc_find(&d->sh.notify,d->sh.notify_menu);
+        char label[44];
+        if (n && n->s.app[0]) snprintf(label,sizeof(label),"Don't show notifications from %.13s",n->s.app);
+        else snprintf(label,sizeof(label),"Don't show these notifications");
+        item(m,label,NULL,SH_ACT_NOTIFY,0,n && n->s.app[0] && !((n->s.flags&NC_F_SYSTEM) && n->s.urgency==NC_CRITICAL) ? 0 : SH_ITEM_DISABLED);
+        item(m,"Dismiss",NULL,SH_ACT_NOTIFY,2,n ? 0 : SH_ITEM_DISABLED);
+        separator(m);
+        item(m,"Notification Settings","preferences-system",SH_ACT_NOTIFY,1,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
+        break;
+    }
     case SH_MENU_POWER_METER: {
         unsigned off=program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0;
         item(m,"Open Power Meter","battery",SH_ACT_POWER_METER,0,off|SH_ITEM_DEFAULT);
@@ -1401,6 +1404,7 @@ static void act(struct desktop *d, const struct sh_item *it)
     case SH_ACT_TASKMAN: launch_named(d, "tasks", NULL); break;
     case SH_ACT_POWER_SCHEME: desk_shell_power_scheme(d, it->arg); break;
     case SH_ACT_POWER_METER: launch_named(d, "control", "--panel=power-meter"); break;
+    case SH_ACT_NOTIFY: nv_menu_action(d, it->arg); break;   /* fx-notify */
     case SH_ACT_GAME: launch_game(d, it->arg); break;
     case SH_ACT_KEYS:
         desk_shell_message(d, "Keyboard Shortcuts",
@@ -1749,7 +1753,7 @@ static struct desk_box media_icon_box(const struct desktop *d)
 static struct desk_box notification_icon_box(const struct desktop *d)
 { return desk_shell_tray_icon_box(d, SH_TRAY_NOTIFICATION); }
 static struct desk_box tooltip_box(const struct desktop *d);
-static struct desk_box notification_outer(const struct desktop *d);
+static struct desk_box nv_history_box(const struct desktop *d);   /* fx-notify, shell_notify.h */
 static struct desk_box tray_popup(const struct desktop *d, struct desk_box anchor, int w, int h)
 {
     if (w > (int)d->width) w = (int)d->width;
@@ -1877,7 +1881,11 @@ static void tooltip_text(const struct desktop *d, char *text, size_t size)
         }
         return;
     }
-    if (d->sh.tooltip==5) { snprintf(text,size,"Notifications"); return; }
+    if (d->sh.tooltip==5) {
+        unsigned unread=d->sh.notify.unread;
+        if (unread) snprintf(text,size,"Notifications (%u unread)",unread); else snprintf(text,size,"Notifications");
+        return;
+    }
     if (d->sh.tooltip==6) {   /* G11: percent and time left, the scheme */
         const struct pp_config *c=&d->sh.power_cfg;
         pp_tooltip(&d->sh.power_summary,c->schemes[pp_active(c,&d->sh.power_summary)].name,text,size);
@@ -1951,8 +1959,8 @@ void desk_shell_tray_damage(struct desktop *d, int previous_width)
         struct desk_box b=tooltip_box(d);
         damage(d,b); b.x+=dx; damage(d,b);
     }
-    if (d->sh.notification.active) {
-        struct desk_box b=notification_outer(d);
+    if (d->sh.notify_history_open) {   /* fx-notify: the history panel hangs from the tray icon */
+        struct desk_box b=outer(nv_history_box(d));
         damage(d,b); b.x+=dx; damage(d,b);
     }
 }
@@ -2116,6 +2124,7 @@ int desk_shell_power_update(struct desktop *d, const struct ciuki_power_status *
         power_choice(d,d->sh.power_cfg.lid == PP_LID_HIBERNATE ? PP_ACTION_HIBERNATE : d->sh.power_cfg.lid == PP_LID_STANDBY ? PP_ACTION_STANDBY : PP_ACTION_SHUTDOWN,0);
     return 0;
 }
+#include "shell_notify.h"
 #include "shell_tray.h"
 
 static void power_alarm(struct desktop *d, int kind)
@@ -2137,6 +2146,23 @@ static void power_alarm(struct desktop *d, int kind)
                  action == PP_ACTION_STANDBY ? "CiukiOS will now stand by." :
                  "Connect the computer to AC power, or save your work and shut down.");
         desk_shell_notice_class(d, kind == PP_ALARM_CRITICAL ? "Critical Battery Alarm" : "Low Battery Alarm", text, DU_DLG_ICON_WARNING);
+    } else {
+        /* fx-notify: without the alarm's message window the alarm is a
+         * notification (critical: shown even over a full-screen program;
+         * its sound is the alarm's sound above). */
+        char text[160];
+        if (s->percent >= 0) snprintf(text,sizeof(text),"The battery is at %d%%. Connect the computer to AC power.",s->percent);
+        else snprintf(text,sizeof(text),"The battery is low. Connect the computer to AC power.");
+        struct nc_spec n;
+        memset(&n,0,sizeof(n));
+        n.source=NC_SRC_SHELL; n.kind=SH_NOTIFY_POWER; n.flags=NC_F_SYSTEM|(a->sound ? NC_F_NOSOUND : 0);
+        n.urgency=kind == PP_ALARM_CRITICAL ? NC_CRITICAL : NC_NORMAL; n.timeout_ms=-1; n.token=n.replaces=NC_TAG_POWER;
+        n.dlg_icon=kind == PP_ALARM_CRITICAL ? DU_DLG_ICON_ERROR : DU_DLG_ICON_WARNING;
+        nc_copy(n.app,sizeof(n.app),"Power"); nc_copy(n.icon,sizeof(n.icon),"battery-caution");
+        nc_copy(n.summary,sizeof(n.summary),kind == PP_ALARM_CRITICAL ? "Battery critical" : "Battery low");
+        nc_copy(n.body,sizeof(n.body),text);
+        n.action_count=1; nc_copy(n.actions[0].key,NC_KEY_MAX,"power"); nc_copy(n.actions[0].label,NC_LABEL_MAX,"Power Options");
+        desk_shell_notify_post(d,&n);
     }
     if (kind == PP_ALARM_LOW) desk_power_broadcast(d, PP_PBT_BATTERYLOW, 0);
     power_choice(d, action, a->force);
@@ -2403,7 +2429,8 @@ static void draw_tray(struct desktop *d, struct du_canvas *canvas)
     if (desk_access_indicator_draw && desk_shell_tray_icon_box(d, SH_TRAY_ACCESS).w) desk_access_indicator_draw(d, &c, desk_shell_tray_icon_box(d, SH_TRAY_ACCESS));
     struct desk_box notification = notification_icon_box(d);
     du_icon_blit(&c,notification.x,notification.y,desk_shell_icon("dialog-information",SH_TRAY_ICON_SIZE),SH_TRAY_ICON_SIZE,
-                 d->sh.notification.active ? DU_ICON_NORMAL : DU_ICON_GHOST);
+                 d->sh.notify.visible_count || d->sh.notify.unread || d->sh.notify_history_open ? DU_ICON_NORMAL : DU_ICON_GHOST);
+    nv_badge(d,&c,notification);   /* fx-notify: unread count */
     if (desk_shell_power_shown(d)) {
         const struct ciuki_power_status *p = &d->sh.power_status;
         struct desk_box bi = desk_shell_tray_icon_box(d, SH_TRAY_POWER);
@@ -2517,96 +2544,6 @@ static void draw_tooltip(struct desktop *d, struct desk_box clip)
     du_outline(&c, R(t), SH_INK);
     du_text_wrap(&c,(struct du_rect){t.x+8,t.y+5,t.w-16,t.h-10},text,desk_appearance_active ? desk_appearance.item[AP_TOOLTIP].text : SH_INK);
     desk_theme=saved;
-}
-
-/* One bounded slot, no allocation or focus changes. Updating a volume event
- * coalesces key repeats without restarting the entry animation. */
-static struct desk_box notification_box(const struct desktop *d)
-{
-    int w=(int)d->width-16; if (w>336) w=336;
-    int lines=du_text_wrap(NULL,(struct du_rect){0,0,w-68,0},d->sh.notification.text,0);
-    int h=lines*line_h()+64; if (h<102) h=102;
-    if (h>(int)d->height-2*DESK_BAR-20) h=(int)d->height-2*DESK_BAR-20;
-    struct desk_box b=tray_popup(d,notification_icon_box(d),w,h);
-    b.h=h; b.y+=d->sh.notification.slide;
-    return b;
-}
-static struct desk_box notification_outer(const struct desktop *d)
-{
-    struct desk_box b=notification_box(d); b.y-=10; b.h+=10; return outer(b);
-}
-static struct du_rect notification_area(const struct desktop *d)
-{ return (struct du_rect){0,DESK_BAR,(int)d->width,(int)d->height-2*DESK_BAR}; }
-/* Include the whole entry sweep, balloon tail and theme shadow. The painter
- * clips this overlay between the bars; the exclusion must use the same clip. */
-struct desk_box desk_shell_notification_bounds(const struct desktop *d)
-{
-    if (!d->shell || !d->sh.notification.active) return (struct desk_box){0};
-    struct desk_box b=notification_outer(d), clipped;
-    b.y-=d->sh.notification.slide; b.h+=20;
-    struct du_rect area=notification_area(d);
-    if (!desk_intersect(b,(struct desk_box){area.x,area.y,area.w,area.h},&clipped)) return (struct desk_box){0};
-    return clipped;
-}
-
-void desk_shell_notify(struct desktop *d,const char *title,const char *text,int icon,int action)
-{
-    if (!d->shell) return;
-    struct sh_notification *n=&d->sh.notification;
-    int attention=icon==DU_DLG_ICON_WARNING || icon==DU_DLG_ICON_ERROR;
-    if (n->active && n->balloon && !attention && action!=SH_NOTIFY_MEDIA && d->now_ns<n->expires) return;
-    int repeat=n->active && n->action==SH_NOTIFY_VOLUME && action==SH_NOTIFY_VOLUME;
-    if (n->active) damage(d,notification_outer(d));
-    if (!repeat) {
-        shell_notification_closed(d);
-        shell_notice_record("notify",icon,title,text);
-    }
-    program_balloon_dismiss(d,0x403);
-    n->slide=repeat ? n->slide : 20;
-    if (!repeat) n->started=d->now_ns;
-    n->expires=d->now_ns+8000000000ull;
-    n->active=1; n->icon=icon; n->action=action;
-    n->balloon=attention;
-    snprintf(n->title,sizeof(n->title),"%s",title);
-    snprintf(n->text,sizeof(n->text),"%s",text);
-    tooltip_hide(d);
-    damage(d,notification_outer(d));
-    damage(d,notification_icon_box(d));
-    if (n->balloon && action!=SH_NOTIFY_LOWRES) desk_sound(d,du_message_sound(icon));
-}
-void desk_shell_notify_error(struct desktop *d,const char *title,int error)
-{
-    if (error<0) error=-error;
-    char text[320]; snprintf(text,sizeof(text),"%s (%d)",strerror(error),error);
-    desk_shell_notify(d,title,text,DU_DLG_ICON_ERROR,SH_NOTIFY_DETAILS);
-}
-static void draw_notification(struct desktop *d,struct desk_box clip)
-{
-    struct sh_notification *n=&d->sh.notification;
-    struct desk_box b=notification_box(d);
-    struct du_canvas c=canvas(d,clip);
-    c.clip=du_intersection(c.clip,notification_area(d));
-    popup_face(d,&c,b);
-    struct desk_paint p=painter(&c);
-    desk_paint_hgradient(&p,b.x+2,b.y+2,b.w-4,3,desk_theme->title[0],desk_theme->title[1]);
-    du_icon_blit(&c,b.x+12,b.y+16,desk_shell_icon(du_message_icon_name(n->icon),32),32,DU_ICON_NORMAL);
-    struct du_rect old=c.clip;
-    c.clip=du_intersection(old,(struct du_rect){b.x+54,b.y+14,b.w-90,20});
-    bold(&c,b.x+54,b.y+16,n->title,DU_INK); c.clip=old;
-    for (int i=0;i<7;i++) {
-        du_fill(&c,(struct du_rect){b.x+b.w-21+i,b.y+18+i,1,1},DU_INK);
-        du_fill(&c,(struct du_rect){b.x+b.w-15-i,b.y+18+i,1,1},DU_INK);
-    }
-    du_text_wrap(&c,(struct du_rect){b.x+54,b.y+36,b.w-68,b.h-60},n->text,DU_INK);
-    du_text(&c,b.x+54,b.y+b.h-20,"Click to open",DU_GRAY);
-    if (n->balloon) {
-        int x=b.x+b.w-28;
-        for (int row=0;row<10;row++) {
-            du_hline(&c,x+row,b.y-row,11-row,DU_FACE);
-            du_fill(&c,(struct du_rect){x+row,b.y-row,1,1},desk_theme->outline);
-            du_fill(&c,(struct du_rect){x+10,b.y-row,1,1},desk_theme->outline);
-        }
-    }
 }
 
 /* ---- desktop icons ----------------------------------------------------- */
@@ -4286,12 +4223,13 @@ void desk_shell_start(struct desktop *d, struct desk_box clip)
 void desk_shell_overlay(struct desktop *d, struct desk_box clip)
 {
     bind_shell(d);
-    if (d->sh.notification.active) draw_notification(d,clip);
+    if (d->sh.notify.visible_count) draw_notifications(d,clip);   /* fx-notify: the N1 stack */
+    if (d->sh.notify_history_open) draw_history(d,clip);
     for (int l = 0; l < d->sh.levels; l++) draw_menu(d, &d->sh.menus[l], clip);
     if (d->sh.volume_open) draw_volume(d, clip);
     if (d->sh.network_open) draw_network(d, clip);
     if (d->sh.media_open) draw_media(d,clip);
-    if (d->sh.tooltip && !d->sh.notification.active && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open && !d->sh.levels) draw_tooltip(d, clip);
+    if (d->sh.tooltip && !d->sh.notify_history_open && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open && !d->sh.levels) draw_tooltip(d, clip);
     if (d->sh.switcher) draw_switcher(d, clip);
     if (d->sh.dnd.active) draw_drag_image(d, clip);
     if (d->sh.user_gate>0) logon_paint(d,clip);
@@ -4303,12 +4241,13 @@ unsigned desk_shell_occluders(const struct desktop *d,struct desk_box *boxes)
 {
     unsigned n=0;if(!d->shell)return 0;
     if (d->sh.user_gate>0) { boxes[0]=(struct desk_box){0,0,(int)d->width,(int)d->height}; return 1; }
-    if(d->sh.notification.active)boxes[n++]=notification_box(d);
+    for(unsigned k=0;k<d->sh.notify.visible_count;k++)boxes[n++]=nv_box(d,k,NULL);   /* fx-notify */
+    if(d->sh.notify_history_open)boxes[n++]=nv_history_box(d);
     for(int l=0;l<d->sh.levels;l++)boxes[n++]=d->sh.menus[l].box;
     if(d->sh.volume_open)boxes[n++]=volume_popup(d);
     if(d->sh.network_open)boxes[n++]=network_popup(d);
     if(d->sh.media_open)boxes[n++]=media_popup(d);
-    if(d->sh.tooltip && !d->sh.notification.active && !d->sh.volume_open &&
+    if(d->sh.tooltip && !d->sh.notify_history_open && !d->sh.volume_open &&
        !d->sh.network_open && !d->sh.media_open && !d->sh.levels)boxes[n++]=tooltip_box(d);
     if(d->sh.switcher)boxes[n++]=switcher_box(d);
     return n;
@@ -4322,7 +4261,7 @@ unsigned desk_shell_occluders(const struct desktop *d,struct desk_box *boxes)
  * outline of the selected desktop icon follows the desktop's activation
  * (the list view's WM_SETFOCUS/WM_KILLFOCUS repaint). */
 static int tooltip_visible(const struct desktop *d)
-{ return d->sh.tooltip && !d->sh.notification.active && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open && !d->sh.levels; }
+{ return d->sh.tooltip && !d->sh.notify_history_open && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open && !d->sh.levels; }
 void desk_shell_reconcile(struct desktop *d)
 {
     bind_shell(d);
@@ -4342,14 +4281,15 @@ void desk_shell_reconcile(struct desktop *d)
     }
     int start_focus=d->sh.taskbar_key && d->sh.task_pick==DESK_CLIENTS;
     if (start_focus!=d->sh.start_focus_shown) { damage(d,desk_start_bounds(d)); d->sh.start_focus_shown=start_focus; }
-    struct desk_box popups[SH_LEVELS+6]={{0}};
+    struct desk_box popups[SH_OVERLAYS]={{0}};
     for (int l=0;l<d->sh.levels && l<SH_LEVELS;l++) popups[l]=outer(d->sh.menus[l].box);
     if (d->sh.volume_open) popups[SH_LEVELS]=outer(volume_popup(d));
     if (d->sh.network_open) popups[SH_LEVELS+1]=outer(network_popup(d));
     if (d->sh.media_open) popups[SH_LEVELS+2]=outer(media_popup(d));
-    if (d->sh.notification.active) popups[SH_LEVELS+3]=notification_outer(d);
+    if (d->sh.notify_history_open) popups[SH_LEVELS+3]=outer(nv_history_box(d));
+    for (unsigned k=0;k<d->sh.notify.visible_count && k<NC_VISIBLE;k++) popups[SH_LEVELS+5+k]=nv_outer(nv_box(d,k,NULL));   /* fx-notify: sliding panels */
     if (d->sh.switcher) popups[SH_LEVELS+4]=outer(switcher_box(d));
-    for (unsigned k=0;k<SH_LEVELS+6;k++) {
+    for (unsigned k=0;k<SH_OVERLAYS;k++) {
         if (memcmp(&popups[k],&d->popup_shown[k],sizeof(popups[k]))) { damage(d,d->popup_shown[k]); damage(d,popups[k]); }
         d->popup_shown[k]=popups[k];
     }
@@ -5392,6 +5332,9 @@ int desk_shell_button(struct desktop *d, int button, int down)
         }
         program_tray_event(d,k,message); return 1;
     }
+    /* fx-notify: panels, their buttons and the history panel; menus and
+     * tray popups drawn over them keep their clicks. */
+    if (!nv_covered(d,x,y) && !desk_start_contains(d,x,y) && nv_button_event(d,button,down)) return 1;
     if (down && d->sh.address_focus) {
         int slot=toolbar_hit(d,x,y);struct desk_toolbar_slot slots[DESK_TOOLBAR_SLOTS];int n=desk_toolbar_slots(d,slots);
         if (slot<0 || slot>=n || slots[slot].kind!=DESK_TOOLBAR_ADDRESS) { d->sh.address_focus=0;damage(d,desk_taskbar(d)); }
@@ -5536,33 +5479,8 @@ int desk_shell_button(struct desktop *d, int button, int down)
     }
     /* The visible orb wins input over notifications underneath its circle. */
     if (desk_start_contains(d, x, y)) {
-        if (d->sh.notification.active) {
-            program_balloon_dismiss(d,0x403); damage(d,notification_outer(d)); shell_notification_closed(d); damage(d,notification_icon_box(d));
-        }
         if (button == CIUKI_BUTTON_LEFT) desk_menu_open(d, SH_MENU_START, 0, 0);
         return 1;
-    }
-    if (d->sh.notification.active && du_contains(notification_area(d),x,y) && desk_contains(notification_box(d),x,y)) {
-        if (button==CIUKI_BUTTON_LEFT) {
-            struct sh_notification *n=&d->sh.notification;
-            struct desk_box b=notification_box(d);
-            int close=desk_contains((struct desk_box){b.x+b.w-26,b.y+12,18,18},x,y);
-            damage(d,notification_outer(d)); shell_notification_closed(d); damage(d,notification_icon_box(d));
-            if (d->sh.balloon_window) { program_balloon_dismiss(d,close ? 0x403u : 0x405u); return 1; }
-            if (close) return 1;
-            if (n->action==SH_NOTIFY_NETWORK) {
-                if (program_index(d,"control")>=0) launch_named(d,"control","--panel=network");
-                else { d->sh.network_open=1; damage(d,outer(network_popup(d))); }
-            }
-            else if (n->action==SH_NOTIFY_VOLUME) { d->sh.volume_open=1; damage(d,outer(volume_popup(d))); }
-            else if (n->action==SH_NOTIFY_MEDIA && (d->sh.media.removable_mask & ~7u)) { d->sh.media_open=1; damage(d,outer(media_popup(d))); }
-            else if (n->action==SH_NOTIFY_LOWRES) lowres_notice(d);
-            else desk_shell_message_class(d,n->title,n->text,n->icon);
-        }
-        return 1;
-    }
-    if (d->sh.notification.active) {
-        program_balloon_dismiss(d,0x403); damage(d,notification_outer(d)); shell_notification_closed(d); damage(d,notification_icon_box(d));
     }
     struct desk_box bar = desk_taskbar(d);
     if (y >= 0 && y < DESK_BAR) {
@@ -5598,11 +5516,9 @@ int desk_shell_button(struct desktop *d, int button, int down)
             return 1;
         }
         if (desk_contains(notification_icon_box(d),x,y) && button==CIUKI_BUTTON_LEFT) {
-            /* The current slot remains available through its top-bar anchor. */
-            if (d->sh.notification.title[0]) {
-                if (d->sh.notification.action==SH_NOTIFY_LOWRES) lowres_notice(d);
-                else desk_shell_message_class(d,d->sh.notification.title,d->sh.notification.text,d->sh.notification.icon);
-            }
+            /* fx-notify: the notification centre (history panel). */
+            nv_history_set(d,!d->sh.notify_history_open);
+            return 1;
         }
         /* WM-12: the empty part of the bar opens the taskbar menu. */
         if (button==CIUKI_BUTTON_RIGHT) { d->sh.menu_owner=-1; desk_menu_open(d, SH_MENU_TASKBAR, x, DESK_BAR); }
@@ -5721,6 +5637,7 @@ void desk_shell_motion(struct desktop *d)
     }
     if (d->sh.band) band_update(d,x,y);
     if (d->sh.volume_drag) volume_set_from(d, y);
+    nv_motion_update(d);   /* fx-notify: hover pauses a panel's timeout */
     for (int l = d->sh.levels - 1; l >= 0; l--) {
         struct sh_menu *m = &d->sh.menus[l];
         int k = desk_start_contains(d,x,y) ? -1 : menu_hit(m, x, y);
@@ -5839,15 +5756,7 @@ void desk_shell_tick(struct desktop *d)
         d->sh.want_reload |= 16|32;
     }
     program_balloon_tick(d);
-    struct sh_notification *n=&d->sh.notification;
-    if (n->active) {
-        uint64_t age=d->now_ns>=n->started ? d->now_ns-n->started : 0;
-        int slide=age>=160000000ull ? 0 : 20-(int)(age/8000000ull);
-        if (d->now_ns>=n->expires) { program_balloon_dismiss(d,0x404); damage(d,notification_outer(d)); shell_notification_closed(d); damage(d,notification_icon_box(d)); }
-        else if (slide!=n->slide) {
-            damage(d,notification_outer(d)); n->slide=slide; damage(d,notification_outer(d));
-        }
-    }
+    nv_step(d);   /* fx-notify: animations, timeouts, queue, events */
     int target=hover_target(d);
     if (target!=d->sh.hover_target) {
         if (d->sh.hover_target>=16 && d->sh.hover_target<16+DESK_CLIENTS) damage(d,desk_task_button(d,d->sh.hover_target-16));
@@ -5865,7 +5774,7 @@ void desk_shell_tick(struct desktop *d)
             if(step==6) m->opened=0;
         }
     }
-    if (!d->sh.tooltip && d->sh.hover_since && target && !n->active &&
+    if (!d->sh.tooltip && d->sh.hover_since && target && !d->sh.notify_history_open &&
         !d->sh.levels && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open &&
         d->now_ns>=d->sh.hover_since && d->now_ns-d->sh.hover_since>=600000000ull) {
         d->sh.tooltip=target; damage(d,tooltip_box(d));
@@ -6811,10 +6720,13 @@ int desk_shell_key(struct desktop *d, int code, int value)
         if (volume_action(d,action,value,code!=DU_KEY_UP && code!=DU_KEY_DOWN)) return 1;
     }
     if (d->sh.volume_open && code == DU_KEY_ESC) { if (value) { d->sh.volume_open = 0; damage(d, outer(volume_popup(d))); } return 1; }
-    if (d->sh.notification.active && code==DU_KEY_ESC) {
-        if (value) { program_balloon_dismiss(d,0x403); damage(d,notification_outer(d)); shell_notification_closed(d); damage(d,notification_icon_box(d)); }
-        /* A balloon may dismiss itself, but cannot consume a program's Esc. */
-        if (d->focus<0 || d->clients[d->focus].internal==DESK_INTERNAL_MESSAGE) return 1;
+    {
+        /* fx-notify: Esc closes the focused (else newest) notification;
+         * a balloon cannot consume a program's Esc. Tab/Enter/Space work
+         * the buttons of the panel under the pointer or with the focus. */
+        int r=nv_key(d,code,value);
+        if (r>0) return 1;
+        if (r<0 && (d->focus<0 || d->clients[d->focus].internal==DESK_INTERNAL_MESSAGE)) return 1;
     }
     if (d->focus >= 0 && d->clients[d->focus].internal) {
         /* AltGr characters reach the Run field; other Alt chords are ignored here. */
@@ -6938,6 +6850,7 @@ void desk_shell_apply(struct desktop *d)
 {
     bind_shell(d);
     desk_pointer_reload(d);
+    desk_shell_notify_settings(d);   /* fx-notify */
     if (desk_theme_use(cfg_effective_theme(&d->sh.cfg))) desk_theme_use(DESK_THEME_DEFAULT);   /* G25: high contrast names the scheme */
     if(d->sh.cfg.appearance_set) desk_appearance_apply(&d->sh.cfg.appearance);
     desk_theme_changed(d); d->cursor_loaded=DESK_CURSOR_COUNT; d->cursor_dirty=1;

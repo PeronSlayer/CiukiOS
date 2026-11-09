@@ -273,16 +273,13 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         for (int i=0;i<DESK_CLIENTS;i++) if (d->children[i].pid && d->children[i].close_ns && !d->children[i].term_sent)
             loop_deadline(now,d->children[i].close_ns,&wait);
         reason=PAUSE_NOTIFY;
-        const struct sh_notification *n=&d->sh.notification;
-        if (n->active) {
-            loop_deadline(now,n->expires,&wait);
-            if (now>=n->started && now-n->started<160000000ull)
-                loop_deadline(now,n->started+((now-n->started)/8000000ull+1)*8000000ull,&wait);
-        }
+        /* fx-notify: entry/exit animation frames, unpaused timeouts, the queue. */
+        uint64_t notify=desk_shell_notify_deadline(d,now);
+        if (notify) loop_deadline(now,notify,&wait);
         reason=PAUSE_ACCESS;
         if (desk_access_wake) { uint64_t access=desk_access_wake(d,now); if (access) loop_deadline(now,access,&wait); }
         reason=PAUSE_HOVER;
-        if (!d->sh.tooltip && d->sh.hover_since && d->sh.hover_target && !n->active &&
+        if (!d->sh.tooltip && d->sh.hover_since && d->sh.hover_target && !d->sh.notify_history_open &&
             !d->sh.levels && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open)
             loop_deadline(now,d->sh.hover_since+600000000ull,&wait);
     } else if (d->shell && !d->sh.gate) {
@@ -2266,8 +2263,12 @@ static int accel_notice(struct desktop *d)
         if (!ready && !strcmp(v->reason,"no_driver")) return 1;
         char text[160];
         accel_notice_text(text,sizeof(text),ready,used,v->reason,v->driver_display_name);
-        desk_shell_notify(d,"Graphics",text,DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS);
-        d->sh.notification.expires=d->now_ns+10000000000ull;
+        struct nc_spec s;   /* fx-notify: ten seconds, as before */
+        memset(&s,0,sizeof(s));
+        s.source=NC_SRC_SHELL; s.urgency=NC_NORMAL; s.timeout_ms=10000; s.kind=SH_NOTIFY_DETAILS; s.dlg_icon=DU_DLG_ICON_INFO;
+        nc_copy(s.app,sizeof(s.app),"Display"); nc_copy(s.icon,sizeof(s.icon),"video-display");
+        nc_copy(s.summary,sizeof(s.summary),"Graphics"); nc_copy(s.body,sizeof(s.body),text);
+        desk_shell_notify_post(d,&s);
         return 1;
     }
     return d->now_ns-accel_notice_state.first_ns>=60000000000ull;

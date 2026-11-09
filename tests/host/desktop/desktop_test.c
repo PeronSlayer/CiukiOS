@@ -238,7 +238,9 @@ static void test_cursor_requests(void)
     desk_receive(&d,i,&m); assert(d.cursor_shape==DESK_CURSOR_BRUSH && d.clients[j].cursor==DESK_CURSOR_ARROW);
     d.power.state=1; desk_cursor_update(&d); assert(d.cursor_shape==DESK_CURSOR_ARROW);
     d.power.state=0; desk_cursor_update(&d); assert(d.cursor_shape==DESK_CURSOR_BRUSH);
-    d.sh.notification.active=1; desk_cursor_update(&d); assert(d.cursor_shape==DESK_CURSOR_ARROW);
+    /* fx-notify: only a notification panel under the pointer forces the arrow
+     * (notify_shell_test); an active one elsewhere leaves the window's cursor. */
+    d.sh.notification.active=1; desk_cursor_update(&d); assert(d.cursor_shape==DESK_CURSOR_BRUSH);
     d.sh.notification.active=0; desk_cursor_update(&d); assert(d.cursor_shape==DESK_CURSOR_BRUSH);
     box=desk_content(&d.clients[j]); d.mouse_x=box.x+20; d.mouse_y=box.y+20; desk_cursor_update(&d);
     assert(d.cursor_shape==DESK_CURSOR_ARROW);

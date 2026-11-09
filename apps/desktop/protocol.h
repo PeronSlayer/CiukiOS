@@ -321,8 +321,49 @@ enum desk_opcode {
     /* Native v2, own window only, 8 bytes/no fds: DESK_NATIVE_* flags. */
     DESK_SET_WINDOW_FLAGS = 101,
     /* Control Panel capability query, serial plus touchpad record; no fds. 102/103 are the v3 cursor-file and text-caret opcodes in the same parse space. */
-    DESK_TOUCHPAD_QUERY = 104, DESK_TOUCHPAD_RESULT = 105
+    DESK_TOUCHPAD_QUERY = 104, DESK_TOUCHPAD_RESULT = 105,
+    /* fx-notify (docs/design/notifications.md): desktop notifications for
+     * native clients, version 2, no fds; freedesktop Desktop Notifications
+     * 1.2 semantics. All u32 after the 4-byte header.
+     * NOTIFY (client to desktop, any window-owning client): serial (the
+     *   client's own nonzero notification id), op (DESK_NOTIFY_*), then:
+     *   HEAD: urgency (0 low, 1 normal, 2 critical), signed timeout ms (-1
+     *     desktop default, 0 never, 1..600000), replaces (an earlier serial of
+     *     this client, or 0), flags (DESK_NOTIFY_NOSOUND, _TRANSIENT), app
+     *     bytes (0..31), icon bytes (0..47, a Tango name), category bytes
+     *     (0..31), then the three UTF-8 strings. Starts a new draft.
+     *   SUMMARY: bytes (1..63), UTF-8.
+     *   BODY: offset, total (1..319), chunk bytes (1..DESK_NOTIFY_CHUNK),
+     *     UTF-8 chunk; chunks arrive in order, line breaks allowed.
+     *   ACTION: index (0..1), key bytes (1..23), label bytes (1..31), key, label.
+     *   SHOW: no payload; posts the draft (Notify).
+     *   CLOSE: no payload (CloseNotification of serial).
+     * NOTIFY_EVENT (desktop to client): serial, kind (DESK_NOTIFY_ACTION_INVOKED
+     *   or DESK_NOTIFY_CLOSED), value (ActionInvoked: action index, 255 for a
+     *   click on the body; Closed: 1 expired, 2 dismissed, 3 closed by call,
+     *   4 undefined), key bytes (0..23), key ("default" for the body). */
+    DESK_NOTIFY = 106, DESK_NOTIFY_EVENT = 107
 };
+#define DESK_NOTIFY_HEAD 1u
+#define DESK_NOTIFY_SUMMARY 2u
+#define DESK_NOTIFY_BODY 3u
+#define DESK_NOTIFY_ACTION 4u
+#define DESK_NOTIFY_SHOW 5u
+#define DESK_NOTIFY_CLOSE 6u
+#define DESK_NOTIFY_NOSOUND 1u
+#define DESK_NOTIFY_TRANSIENT 2u
+#define DESK_NOTIFY_FLAGS 3u
+#define DESK_NOTIFY_CHUNK 160u
+#define DESK_NOTIFY_ACTION_INVOKED 1u
+#define DESK_NOTIFY_CLOSED 2u
+#define DESK_NOTIFY_APP_MAX 31u
+#define DESK_NOTIFY_ICON_MAX 47u
+#define DESK_NOTIFY_CATEGORY_MAX 31u
+#define DESK_NOTIFY_SUMMARY_MAX 63u
+#define DESK_NOTIFY_BODY_MAX 319u
+#define DESK_NOTIFY_KEY_MAX 23u
+#define DESK_NOTIFY_LABEL_MAX 31u
+#define DESK_NOTIFY_TIMEOUT_MAX 600000
 #define DESK_DOS_SAVER 1u
 #define DESK_DOS_EXCLUSIVE 2u
 #define DESK_DOS_FLAGS 3u
@@ -458,6 +499,19 @@ struct desk_packet {
     uint32_t placement_version;
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
+/* fx-notify: one native notification as DESK_NOTIFY messages (HEAD,
+ * SUMMARY, BODY chunks, ACTIONs, SHOW) in out[], at most
+ * DESK_NOTIFY_MESSAGES; returns the count, or -EINVAL when a field is out
+ * of range. version: DESK_SHELL_VERSION for libdeskui clients. */
+#define DESK_NOTIFY_MESSAGES 8u
+struct desk_notify_request {
+    uint32_t serial, replaces, urgency, flags;
+    int32_t timeout_ms;
+    const char *app, *icon, *category, *summary, *body;
+    unsigned action_count;
+    const char *action_key[2], *action_label[2];
+};
+int desk_notify_messages(const struct desk_notify_request *, struct ciuki_message out[DESK_NOTIFY_MESSAGES]);
 void desk_v3_message(struct ciuki_message *, unsigned op, unsigned payload,
                      uint32_t request, uint32_t id, uint32_t generation);
 uint32_t desk_get32(const uint8_t *p);

@@ -211,6 +211,9 @@ struct cp_host {
     int (*np_poll)(void *,struct cp_np_result *);
     int (*dun_begin)(void *,const struct cp_dun_request *);
     int (*dun_poll)(void *,struct cp_dun_view *);
+    /* fx-notify: a desktop notification from the Control Panel's window
+     * (libdeskui ciuki_notify); NULL in host fixtures. */
+    void (*notify)(void *,const char *summary,const char *body,const char *icon,const char *category);
     int (*provider_begin)(void *,const struct cp_provider_request *);
     int (*provider_poll)(void *,struct cp_provider_view *);
     int (*cert_begin)(void *,const struct cp_cert_request *);

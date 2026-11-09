@@ -228,6 +228,12 @@ static void foreground_notice(unsigned mode, int win32, int kind)
         assert(d.focus==foreground);
         struct desk_box tray=desk_shell_tray_icon_box(&d,SH_TRAY_NOTIFICATION);
         click(tray.x+tray.w/2,tray.y+tray.h/2,CIUKI_BUTTON_LEFT);
+        /* fx-notify: the tray icon opens the notification history; its
+         * newest entry (the low disk notice) reopens the Disk Cleanup prompt. */
+        assert(d.sh.notify_history_open);
+        int panel_w=(int)d.width-8<320 ? (int)d.width-8 : 320, hx=tray.x+tray.w-panel_w;
+        if (hx<0) hx=0;
+        click(hx+60,DESK_BAR+SH_TRAY_GAP+50,CIUKI_BUTTON_LEFT);
         assert(d.focus>=0 && d.clients[d.focus].internal==DESK_INTERNAL_MESSAGE &&
             !d.clients[d.focus].notice_flash_ns && d.sh.confirm==SH_CONFIRM_CLEANUP);
         tap(DU_KEY_ESC);
@@ -357,7 +363,8 @@ static void notice_records(void)
     desk_shell_notify(&d,title,text,DU_DLG_ICON_WARNING,SH_NOTIFY_LOWRES);
     tap(DU_KEY_ESC); assert(!d.sh.notification.active && d.sh.confirm);
     tap(DU_KEY_ESC); assert(!d.sh.confirm && d.focus<0);
-    /* Expiration and replacement acknowledge removal too, without input. */
+    /* Expiration acknowledges removal too, without input; an identical
+     * second notification coalesces into the live one (fx-notify). */
     desk_shell_notify(&d,title,text,DU_DLG_ICON_WARNING,SH_NOTIFY_LOWRES);
     d.now_ns=d.sh.notification.expires; desk_shell_tick(&d);
     assert(!d.sh.notification.active);

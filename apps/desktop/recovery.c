@@ -8,6 +8,7 @@
 #include "desktop.h"
 #include "shell.h"
 #include "../sysrecovery/recovery.h"
+#include "update_notice.h"
 #include <ciuki/recovery.h>
 #include <errno.h>
 #include <stdio.h>
@@ -19,6 +20,8 @@ struct notice { char title[48], text[320]; int icon, dialog; };
 static struct notice queue[NOTICES];
 static unsigned queued, shown;
 static uint64_t terminal_launch_ns;
+static struct desk_update_notice update_notice;   /* fx-notify: posted once the shell runs */
+static int update_pending;
 static int terminal_zoomed_pid;
 
 static void notice(const char *title, const char *text, int icon, int dialog)
@@ -80,6 +83,10 @@ void desk_recovery_start(struct desktop *d)
                  "Use System Configuration to enable it again.", list, s.newly_skipped & (s.newly_skipped - 1) ? "were" : "was");
         notice("Automatic Skip Driver", text, DU_DLG_ICON_WARNING, 1);
     }
+    /* fx-notify: CiukiOS Update's state at this start, read once (no polling). */
+    struct ciuki_update_job update;
+    memset(&update, 0, sizeof(update)); update.action = CIUKI_UPDATE_STATUS;
+    if (!d->terminal_shell && !ciuki_update(&update)) update_pending = desk_update_notice(&update, &update_notice);
     /* sec-sysvc2: the at-start ScanDisk reports go to SCANDISK.LOG as a
      * SYSTEM job, whoever logs on (XP logs autochk's result as the system,
      * not as the user); the kernel writes them once from its own records.
@@ -128,6 +135,11 @@ static int terminal_client(const struct desktop *d)
 }
 void desk_recovery_tick(struct desktop *d)
 {
+    if (update_pending && d->shell && !d->sh.gate && !d->sh.user_gate) {
+        update_pending = 0;
+        desk_shell_notify_system(d, SH_NOTIFY_UPDATE, update_notice.urgency, update_notice.title, update_notice.text,
+                                 update_notice.key, update_notice.label);
+    }
     if (shown < queued) {
         int busy = d->sh.notification.active;
         for (int i = 0; i < DESK_CLIENTS; i++) if (d->clients[i].window && d->clients[i].internal == DESK_INTERNAL_MESSAGE) busy = 1;

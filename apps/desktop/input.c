@@ -1,6 +1,7 @@
 #include "input_text.h"
 /* SPDX-License-Identifier: MIT */
 #include "desktop.h"
+extern int desk_shell_notification_hit(const struct desktop *, int, int) __attribute__((weak));   /* fx-notify */
 extern int desk_web_icon_hit(const struct desktop *,int,int) __attribute__((weak));
 extern int desk_console_pointer(struct desktop *) __attribute__((weak));
 #include "diag_record.h"
@@ -288,7 +289,7 @@ void desk_cursor_update(struct desktop *d)
     } else if (d->routed_buttons && d->focus>=0) {
         shape=d->clients[d->focus].cursor;
     } else if (!d->sh.levels && !d->sh.switcher && !d->sh.volume_open && !d->sh.network_open &&
-               !d->sh.media_open && !d->sh.notification.active) {
+               !d->sh.media_open && !(desk_shell_notification_hit && desk_shell_notification_hit(d,d->mouse_x,d->mouse_y))) {
         int i=desk_hit(d,d->mouse_x,d->mouse_y);
         if (i>=0 && d->mouse_y>=DESK_BAR && (!d->shell || d->mouse_y<(int)d->height-DESK_BAR)) {
             struct desk_client *c=&d->clients[i];

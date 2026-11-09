@@ -300,7 +300,7 @@ static void scenario(unsigned available)
     desk_move(&d,i,50,240); redraw();
     desk_shell_notify(&d,"Removable media","E: is ready to use.",DU_DLG_ICON_INFO,SH_NOTIFY_MEDIA);
     struct desk_box sweep=desk_shell_notification_bounds(&d);
-    assert(d.sh.notification.slide==20);
+    assert(d.sh.notification.slide>0);   /* fx-notify: still sliding in from the right edge */
     redraw();
     d.now_ns+=200000000ull; desk_shell_tick(&d); redraw();
     struct desk_box settled=desk_shell_notification_bounds(&d);

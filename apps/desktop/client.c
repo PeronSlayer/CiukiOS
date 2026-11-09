@@ -1230,6 +1230,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         break;
     }
     case DESK_TEXT_CARET: text_caret(d,i,&p); break;
+    case DESK_NOTIFY: (void)desk_shell_notify_native(d,i,&p); break;   /* fx-notify */
     case DESK_SET_TITLE:
         if (strcmp(c->title, p.title)) {
             memcpy(c->title, p.title, sizeof(c->title));
@@ -4112,6 +4113,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
          * may open Files on a folder: ShellExecute(Ex) of a directory. */
         error=(!netsurf_wallpaper_request(c,&p) &&
                !( !strcmp(anchor->application,"netsurf") && !strcmp(p.title,"files") && desk_browser_file_argument(p.argument)) &&
+               /* fx-notify: a download notification's Show in folder */
+               !( !strcmp(anchor->application,"netsurf") && !strcmp(p.title,"files") && p.argument[0]=='/' && desk_folder_argument(p.argument)) &&
                !(c->v3_win32_hwnd && !strcmp(p.title,"files") && desk_folder_argument(p.argument))) || !d->shell
               ? -EPERM : desk_task_launch(d,p.title,p.argument);
         if (error>0) error=0; /* A positive PID means the Control Panel was started. */
@@ -4139,6 +4142,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         break;
     }
     case DESK_TEXT_CARET: text_caret(d,i,&p); return 0;
+    case DESK_NOTIFY: (void)desk_shell_notify_native(d,i,&p); return 0;   /* fx-notify: NetSurf and Win32 hosts */
     case DESK_V3_SOUND: {
         if (d->sound_event) d->sound_event(d,p.flags);
         struct ciuki_sound_event e={.version=1,.size=sizeof(e),.pid=c->pid,

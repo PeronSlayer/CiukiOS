@@ -314,6 +314,46 @@ static bool open_download(int with)
     launch_request=du3_request(&surface->connection,DESK_V3_LAUNCH,surface->window,surface->generation,payload,13+n,-1);
     ciuki_chrome_status(launch_request?"Opening the saved file in Files...":"Unable to request Files.");return launch_request!=0;
 }
+/* fx-notify: a saved download the modal Download Complete dialog could not
+ * show (another dialog was open) becomes a desktop notification with Open
+ * and Show in folder (docs/design/notifications.md). The desktop answers
+ * with DESK_NOTIFY_EVENT; four recent paths are remembered by serial. */
+static uint32_t notify_serial;
+static struct { uint32_t serial; char path[128]; } notify_paths[4];
+static void download_notify(const char *path)
+{
+    if(!surface || !surface->window || !path[0])return;
+    const char *name=strrchr(path,'/');name=name?name+1:path;
+    char folder[128];snprintf(folder,sizeof(folder),"%.*s",(int)(name>path?name-path-1:0),path);
+    char body[DESK_NOTIFY_BODY_MAX+1];snprintf(body,sizeof(body),"%.*s was saved in %s.",100,name,folder[0]?folder:"/");
+    uint32_t serial=++notify_serial?notify_serial:++notify_serial;
+    struct desk_notify_request r={.serial=serial,.urgency=1,.timeout_ms=-1,.app="NetSurf",.icon="document-save",
+        .category="transfer.complete",.summary="Download complete",.body=body,.action_count=2,
+        .action_key={"open","folder"},.action_label={"Open","Show in folder"}};
+    struct ciuki_message m[DESK_NOTIFY_MESSAGES];
+    int n=desk_notify_messages(&r,m);
+    for(int k=0;k<n;k++)
+        if(!du3_request(&surface->connection,DESK_NOTIFY,surface->window,surface->generation,m[k].data+4,m[k].length-4,-1))return;
+    unsigned slot=serial%4;notify_paths[slot].serial=serial;snprintf(notify_paths[slot].path,sizeof(notify_paths[slot].path),"%s",path);
+    ciuki_log_line("[netsurf] download event=notify serial=%u",(unsigned)serial);
+}
+void ciuki_chrome_notify_event(const struct desk_packet *p)
+{
+    if(p->opcode!=DESK_NOTIFY_EVENT || p->flags!=DESK_NOTIFY_ACTION_INVOKED || !active)return;
+    unsigned slot=p->serial%4;
+    if(notify_paths[slot].serial!=p->serial || !notify_paths[slot].path[0] || launch_request)return;
+    if(!strcmp(p->title,"folder")) {
+        char folder[161];const char *name=strrchr(notify_paths[slot].path,'/');
+        snprintf(folder,sizeof(folder),"%.*s",(int)(name && name>notify_paths[slot].path?name-notify_paths[slot].path:1),notify_paths[slot].path);
+        unsigned n=strlen(folder);uint8_t payload[240];
+        desk_put32(payload,5);memcpy(payload+4,"files",5);desk_put32(payload+9,n);memcpy(payload+13,folder,n);
+        launch_request=du3_request(&surface->connection,DESK_V3_LAUNCH,surface->window,surface->generation,payload,13+n,-1);
+        return;
+    }
+    /* "open" and a click on the body ("default") open the file. */
+    snprintf(saved_download,sizeof(saved_download),"%s",notify_paths[slot].path);
+    if(open_download(0))saved_download[0]=0;
+}
 /* Snapshot loaded picture bytes, never refetch a remote URL. Two slots per
  * format avoid overwriting the active file and bound retained browser images.
  * The existing Control Panel command owns settings persistence and reload. */
@@ -968,7 +1008,7 @@ static void downloads_poll(void)
             } else if(saved && active && !ui.dialog.kind) {
                 static const char *const choices[]={"Open","Open With...","Close"};
                 du_message(&ui,SAVED_DOWNLOAD,"Download Complete",saved_download,DU_DLG_ICON_INFO,choices,3,2,2);
-            }
+            } else if(saved && active) { download_notify(saved_download);saved_download[0]=0; }
         } else {
             ciuki_log_line("[netsurf] download event=complete bytes=%zu",d->store.bytes);
             ciuki_chrome_status("Download complete. Choose where to save it.");

@@ -44,6 +44,7 @@ CATALOGUES = (
     'apps/tasks/tasks.c', 'apps/ciukide/app.c', 'apps/accessories/viewer_view.c',
     'apps/accessories/scandisk_view.c', 'apps/desktop/desktop.c',
     'apps/desktop/logon.inc', 'apps/desktop/taskbar_custom.inc',
+    'apps/desktop/shell_notify.h',   # fx-notify: kind and category icons of notifications
 )
 PREVIOUS = {
     'program:clock': 'appointment-new', 'program:logview': 'x-office-spreadsheet',

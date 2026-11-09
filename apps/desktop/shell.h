@@ -19,10 +19,12 @@
 #include "power_policy.h"
 #include "run_model.h"
 #include "low_resources.h"
+#include "notify_center.h"
 #include <stdint.h>
 #include <stddef.h>
 #include <ciuki/abi.h>
 #define SH_LEVELS 10
+#define SH_OVERLAYS (SH_LEVELS+11)   /* menus, tray popups, switcher, four notifications, history */
 #define SH_ITEMS 80
 #define SH_HELD_MAX 128   /* fx-menuhold: queued keyboard events (presses, releases, modifiers, text) */
 #define SH_PROGRAM_TRAY 8
@@ -49,16 +51,22 @@ void desk_shell_program_remove(struct desktop *, uint32_t);
 /* G30 Resource Meter: shown while a resmeter client has a window; levels as apps/systools rm_state (0 ok, 1 low, 2 critical). */
 struct sh_resources { int visible; unsigned system, user, gdi, level; };
 enum sh_tray_icon { SH_TRAY_VOLUME, SH_TRAY_NETWORK, SH_TRAY_NOTIFICATION, SH_TRAY_MEDIA, SH_TRAY_POWER, SH_TRAY_LANGUAGE, SH_TRAY_RESOURCES, SH_TRAY_ACCESS /* G25 */ };
-enum sh_notify_action { SH_NOTIFY_DETAILS, SH_NOTIFY_MEDIA, SH_NOTIFY_NETWORK, SH_NOTIFY_VOLUME, SH_NOTIFY_LOWRES };
+enum sh_notify_action { SH_NOTIFY_DETAILS, SH_NOTIFY_MEDIA, SH_NOTIFY_NETWORK, SH_NOTIFY_VOLUME, SH_NOTIFY_LOWRES,
+                       /* fx-notify system sources with their own actions */
+                       SH_NOTIFY_UPDATE, SH_NOTIFY_DEVICE, SH_NOTIFY_POWER };
 /* fx-21b: wording of the Windows notification (Microsoft KB 2654149, KB 314634). */
 #define DESK_USB_UNRECOGNIZED_TITLE "USB Device Not Recognized"
 #define DESK_USB_UNRECOGNIZED_TEXT "One of the USB devices attached to this computer has malfunctioned, " \
     "and CiukiOS does not recognize it. Unplug the device, wait a few seconds and plug it in again. " \
     "If the problem continues, try another USB port."
+/* fx-notify: a mirror of the newest live notification of the service
+ * (d->sh.notify, notify_center.h) for the rest of the desktop; the
+ * service owns the state, shell_notify.h refreshes this copy. */
 struct sh_notification {
     char title[64], text[320];
     uint64_t started, expires;
     int active, icon, action, balloon, slide;
+    uint32_t id;
 };
 /* G9: lazily allocated while Run is open; only the input thread owns it. */
 struct desk_run_ui {
@@ -91,7 +99,7 @@ enum sh_menu_kind { SH_MENU_NONE, SH_MENU_START, SH_MENU_PROGRAMS, SH_MENU_DEVEL
                     SH_MENU_SYSTEM_TOOLS, SH_MENU_SETTINGS_CATEGORY, SH_MENU_SETTINGS_LAST = SH_MENU_SETTINGS_CATEGORY + CP_CATEGORIES - 1,
                     SH_MENU_DRAG, SH_MENU_TASKBAR, SH_MENU_FIND,
                     SH_MENU_POWER /* G11: tray scheme choice */, SH_MENU_POWER_METER /* G11: tray right click */,
-                    SH_MENU_TOOLBARS, SH_MENU_START_ITEM, SH_MENU_TOOLBAR_CONTEXT, SH_MENU_TOOLBAR_ALL, SH_MENU_ARRANGE, SH_MENU_CLASSIC_GAMES /* Programs > Games > Classic Games */, SH_MENU_ENTERTAINMENT, SH_MENU_COMMUNICATIONS /* Accessories > Communications (fx-tapi) */, SH_MENU_FOLDER_BASE=100 };
+                    SH_MENU_TOOLBARS, SH_MENU_START_ITEM, SH_MENU_TOOLBAR_CONTEXT, SH_MENU_TOOLBAR_ALL, SH_MENU_ARRANGE, SH_MENU_CLASSIC_GAMES /* Programs > Games > Classic Games */, SH_MENU_ENTERTAINMENT, SH_MENU_COMMUNICATIONS /* Accessories > Communications (fx-tapi) */, SH_MENU_NOTIFY /* fx-notify: right click on a notification */, SH_MENU_FOLDER_BASE=100 };
 enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_ACT_RUN, SH_ACT_SHUTDOWN,
                  SH_ACT_DOCUMENT, SH_ACT_CONTROL, SH_ACT_KEYS, SH_ACT_ARRANGE, SH_ACT_ICON_OPEN,
                  SH_ACT_ICON_PROPERTIES, SH_ACT_REFRESH, SH_ACT_TASK_RESTORE, SH_ACT_TASK_MINIMIZE,
@@ -110,7 +118,8 @@ enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_AC
                  SH_ACT_START_OPEN, SH_ACT_START_DELETE, SH_ACT_START_RENAME, SH_ACT_START_EXPLORE, SH_ACT_TOOLBAR_EXPLORE, SH_ACT_FOLDER_EXPLORE, SH_ACT_START_PROPERTIES,
                  SH_ACT_ICON_SORT /* G19: By Name/Type/Size/Date */, SH_ACT_ICON_AUTO, SH_ACT_ICONS_SHOW,
                  SH_ACT_QUICKVIEW /* FM-32: Quick View of a desktop file */,
-                 SH_ACT_FIND_INTERNET, SH_ACT_FIND_PEOPLE, SH_ACT_FIND_COMPUTER, SH_ACT_DISK_TOOL };
+                 SH_ACT_FIND_INTERNET, SH_ACT_FIND_PEOPLE, SH_ACT_FIND_COMPUTER, SH_ACT_DISK_TOOL,
+                 SH_ACT_NOTIFY /* fx-notify: 0 mute the sender, 1 Notifications settings */ };
 #define SH_ITEM_SEPARATOR 1u
 #define SH_ITEM_DISABLED 2u
 #define SH_ITEM_DEFAULT 4u
@@ -246,6 +255,13 @@ struct desk_shell {
     uint32_t tooltip_hash;
     int tooltip_painted;
     struct sh_notification notification;
+    /* fx-notify: the notification service (N1 panels, queue, history). */
+    struct nc_center notify;
+    int notify_part, notify_press_part, notify_focus_part;   /* NV_* parts of the hovered/pressed/focused panel */
+    uint32_t notify_press, notify_focus, notify_menu, notify_clicked;
+    int notify_history_open, notify_history_row, notify_history_part, notify_history_press;
+    unsigned notify_history_top, notify_tray_shown;
+    uint32_t notify_drawn_id[NC_VISIBLE]; struct desk_box notify_drawn[NC_VISIBLE];   /* last damaged panel boxes */
     int switcher, switch_pick, switch_count, switch_list[16];
     int about_tab, about_scroll, shutdown_choice, shutdown_sel, message_kind;   /* shutdown_sel: SD_STANDBY/SD_SHUTDOWN/SD_RESTART radio */
     int confirm;                    /* G2: SH_CONFIRM_*, the message window asks Yes or No */
@@ -411,8 +427,17 @@ void desk_shell_bin_state(struct desktop *, int full);   /* the Recycle Bin icon
 void desk_shell_message_class(struct desktop *, const char *title, const char *text, int icon);
 void desk_shell_notify(struct desktop *, const char *title, const char *text, int icon, int action);
 struct desk_box desk_shell_notification_bounds(const struct desktop *);
+int desk_shell_notification_hit(const struct desktop *, int x, int y);   /* fx-notify: a panel or the history panel */
 int desk_notification_intersects(const struct desktop *, struct desk_box);
 void desk_shell_notify_error(struct desktop *, const char *title, int error);
+/* fx-notify: post through the notification service (returns its id, 0 when
+ * dropped); system sources with one action (key, label) and an urgency. */
+uint32_t desk_shell_notify_post(struct desktop *, const struct nc_spec *);
+void desk_shell_notify_system(struct desktop *, int kind, int urgency, const char *title, const char *text,
+                              const char *action_key, const char *action_label);
+int desk_shell_notify_native(struct desktop *, int client, const struct desk_packet *);
+void desk_shell_notify_settings(struct desktop *);   /* apply d->sh.cfg's notification settings */
+uint64_t desk_shell_notify_deadline(const struct desktop *, uint64_t now);
 void desk_shell_media_labels(struct desktop *, const struct ciuki_media_volume volumes[26]);
 void desk_menu_open(struct desktop *, int kind, int32_t x, int32_t y);
 void desk_menu_close(struct desktop *);

@@ -376,6 +376,35 @@ int du_window_set_title(struct du_window *w, const char *title)
     return queue(w, &msg);
 }
 
+/* fx-notify: Notify and CloseNotification on the window's channel. */
+uint32_t ciuki_notify(struct du_window *w, const struct ciuki_notification *n)
+{
+    if (!w || !n || w->closed) { errno = EINVAL; return 0; }
+    uint32_t serial = n->replaces_id ? n->replaces_id : ++w->notify_serial;
+    if (!serial) serial = ++w->notify_serial;
+    struct desk_notify_request r = {.serial = serial, .replaces = n->replaces_id, .urgency = (uint32_t)n->urgency,
+        .flags = n->flags, .timeout_ms = n->timeout_ms, .app = n->app_name, .icon = n->icon, .category = n->category,
+        .summary = n->summary, .body = n->body, .action_count = n->action_count};
+    for (unsigned k = 0; k < 2; k++) { r.action_key[k] = n->action_key[k]; r.action_label[k] = n->action_label[k]; }
+    if (n->urgency < 0) { errno = EINVAL; return 0; }
+    struct ciuki_message m[DESK_NOTIFY_MESSAGES];
+    int count = desk_notify_messages(&r, m);
+    if (count < 0) { errno = EINVAL; return 0; }
+    if (w->count + (unsigned)count > 16 && flush(w)) return 0;
+    if (w->count + (unsigned)count > 16) { errno = EAGAIN; return 0; }
+    for (int k = 0; k < count; k++) if (queue(w, &m[k])) return 0;
+    (void)flush(w);
+    return serial;
+}
+int ciuki_notify_close(struct du_window *w, uint32_t id)
+{
+    if (!w || !id) { errno = EINVAL; return -1; }
+    struct ciuki_message m;
+    desk_message(&m, DESK_NOTIFY, 12);
+    desk_put32(m.data + 4, id); desk_put32(m.data + 8, DESK_NOTIFY_CLOSE);
+    return queue(w, &m);
+}
+
 int du_window_turn(struct du_window *w, uint64_t now)
 {
     if (w->closed) return 0;
@@ -396,6 +425,15 @@ int du_window_turn(struct du_window *w, uint64_t now)
         if (now > w->ui->now) w->ui->now = now;
         switch (p.opcode) {
         case DESK_CLIPBOARD_EVENT: du_clip_event(&p.clip); break;
+        case DESK_NOTIFY_EVENT:
+            if (w->notify_event) {
+                struct ciuki_notify_event e = {.id = p.serial, .kind = p.flags,
+                    .reason = p.flags == DESK_NOTIFY_CLOSED ? p.values[0] : 0,
+                    .action = p.flags == DESK_NOTIFY_ACTION_INVOKED ? p.values[0] : 0};
+                snprintf(e.key, sizeof(e.key), "%s", p.title);
+                w->notify_event(w, &e, w->user);
+            } else if (w->message) w->message(w, &p, w->user);
+            break;
         case DESK_CONFIGURE:
             if (p.flags & DESK_CONFIGURE_COMMITTED) {
                 if ((!w->configured ? p.serial != 0 : !w->swap_sent || p.serial != w->configure_serial) ||

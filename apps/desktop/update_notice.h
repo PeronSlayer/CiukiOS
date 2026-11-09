@@ -1,0 +1,49 @@
+/* SPDX-License-Identifier: MIT
+ * fx-notify section 8: the CiukiOS Update notification of a session, from
+ * the CIUKI_RECOVERY_UPDATE status the desktop reads once at its start
+ * (recovery.c; docs/design/ciukios-update.md, docs/design/notifications.md).
+ * A staged package offers "Restart now" (the restart installs it, as Windows
+ * Update's); an armed version that just started is reported once; a
+ * rollback is critical, since the update did not start. */
+#ifndef CIUKI_DESK_UPDATE_NOTICE_H
+#define CIUKI_DESK_UPDATE_NOTICE_H
+#include <ciuki/abi.h>
+#include <stdio.h>
+#include "notify_center.h"
+
+struct desk_update_notice {
+    int urgency;
+    char title[NC_SUMMARY_MAX], text[NC_BODY_MAX];
+    const char *key, *label;    /* the action, or NULL */
+};
+/* 1 with a notice to show, 0 when there is nothing to say. */
+static inline int desk_update_notice(const struct ciuki_update_job *j, struct desk_update_notice *n)
+{
+    char version[64] = "";
+    if (j->pending_version[0]) snprintf(version, sizeof(version), " (version %.40s)", j->pending_version);
+    n->key = n->label = NULL; n->urgency = NC_NORMAL;
+    if (j->state == CIUKI_UPDATE_STATE_FALLBACK) {
+        n->urgency = NC_CRITICAL;
+        snprintf(n->title, sizeof(n->title), "CiukiOS Update rolled back");
+        snprintf(n->text, sizeof(n->text), "The updated version did not start correctly, so CiukiOS returned to the previous version.%s%.90s",
+                 j->reason[0] ? " " : "", j->reason);
+        return 1;
+    }
+    if (j->flags & CIUKI_UPDATE_FLAG_PENDING) {
+        snprintf(n->title, sizeof(n->title), "CiukiOS Update");
+        snprintf(n->text, sizeof(n->text), "A signed update for this computer is ready%s (%u file%s). It is installed at the next restart; "
+                 "the previous version stays available.", version, j->pending_files, j->pending_files == 1 ? "" : "s");
+        n->key = "restart"; n->label = "Restart now";
+        return 1;
+    }
+    if (j->state == CIUKI_UPDATE_STATE_ARMED) {
+        snprintf(n->title, sizeof(n->title), "CiukiOS was updated");
+        if (j->flags & CIUKI_UPDATE_FLAG_HELD)
+            snprintf(n->text, sizeof(n->text), "The update is installed and waits for confirmation (ciuki-update confirm). "
+                     "Restarting without it returns to the previous version.");
+        else snprintf(n->text, sizeof(n->text), "The update was applied. The previous version stays available from the Startup menu.");
+        return 1;
+    }
+    return 0;
+}
+#endif

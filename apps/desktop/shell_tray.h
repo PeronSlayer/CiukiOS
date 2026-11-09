@@ -26,6 +26,12 @@ static void program_tray_event(struct desktop *d,unsigned slot,uint32_t event)
         desk_queue(d,i,&m); break;
     }
 }
+/* fx-notify: Win32 balloons (Shell_NotifyIcon NIF_INFO) are notifications
+ * of the service drawn in the N1 style. Windows shows one balloon at a time
+ * and queues the rest (NOTIFYICONDATA remarks), so program_balloons keeps
+ * that queue and feeds the service one balloon at a time; NIN_BALLOONSHOW,
+ * NIN_BALLOONUSERCLICK, NIN_BALLOONTIMEOUT and NIN_BALLOONHIDE follow the
+ * service's events (shell_notify.h nv_dispatch). */
 static void program_balloon_cancel(struct desktop *d,uint32_t window,uint32_t id,int all)
 {
     unsigned n=0;
@@ -35,19 +41,10 @@ static void program_balloon_cancel(struct desktop *d,uint32_t window,uint32_t id
     }
     d->sh.program_balloon_count=n;
     if (d->sh.balloon_window==window && (all || d->sh.balloon_id==id)) {
-        int slot=program_tray_find(d,window,d->sh.balloon_id);
-        if (slot>=0) program_tray_event(d,(unsigned)slot,0x403);
-        if (d->sh.notification.active) damage(d,desk_shell_notification_bounds(d));
-        shell_notification_closed(d); d->sh.balloon_window=0;
+        nv_close_owner(d,NC_SRC_WIN32,window,d->sh.balloon_id,all);   /* NIN_BALLOONHIDE */
+        d->sh.balloon_window=0;
         damage(d,notification_icon_box(d));
     }
-}
-static void program_balloon_dismiss(struct desktop *d,uint32_t event)
-{
-    if (!d->sh.balloon_window) return;
-    int slot=program_tray_find(d,d->sh.balloon_window,d->sh.balloon_id);
-    if (slot>=0) program_tray_event(d,(unsigned)slot,event);
-    d->sh.balloon_window=0;
 }
 void desk_shell_program_remove(struct desktop *d,uint32_t window)
 {
@@ -56,6 +53,7 @@ void desk_shell_program_remove(struct desktop *d,uint32_t window)
         memset(&d->sh.program_tray[k],0,sizeof(d->sh.program_tray[k])); changed=1;
     }
     program_balloon_cancel(d,window,0,1);
+    if (d->shell) nc_forget_owner(&d->sh.notify,NC_SRC_NATIVE,window,d->now_ns);   /* fx-notify: the sender is gone */
     if (changed && d->shell) { tooltip_hide(d); desk_shell_tray_damage(d,previous); }
 }
 int desk_shell_program_icon(struct desktop *d,int owner,const struct desk_packet *p,const struct ciuki_surface_info *info,int fd)
@@ -104,14 +102,24 @@ int desk_shell_program_balloon(struct desktop *d,int owner,const struct desk_pac
 }
 static void program_balloon_tick(struct desktop *d)
 {
-    if (d->sh.notification.active || !d->sh.program_balloon_count) return;
+    if (d->sh.balloon_window || !d->sh.program_balloon_count) return;
     struct sh_program_balloon b=d->sh.program_balloons[0];
     memmove(d->sh.program_balloons,d->sh.program_balloons+1,--d->sh.program_balloon_count*sizeof(b));
     int slot=program_tray_find(d,b.window,b.id);
     if (slot<0) return;
-    int icon=b.icon==2 ? DU_DLG_ICON_WARNING : b.icon==3 ? DU_DLG_ICON_ERROR : b.icon==1 ? DU_DLG_ICON_INFO : DU_DLG_ICON_NONE;
-    desk_shell_notify(d,b.title,b.text,icon,SH_NOTIFY_DETAILS);
+    struct nc_spec s;
+    memset(&s,0,sizeof(s));
+    s.source=NC_SRC_WIN32; s.owner=b.window; s.token=b.id; s.urgency=NC_NORMAL; s.kind=SH_NOTIFY_DETAILS;
+    s.timeout_ms=(int32_t)b.timeout;   /* 10..30 s, clamped by the parser as Windows does */
+    s.dlg_icon=(int8_t)(b.icon==2 ? DU_DLG_ICON_WARNING : b.icon==3 ? DU_DLG_ICON_ERROR : b.icon==1 ? DU_DLG_ICON_INFO : DU_DLG_ICON_NONE);
+    nc_copy(s.summary,sizeof(s.summary),b.title[0] ? b.title : b.text);
+    nc_copy(s.body,sizeof(s.body),b.title[0] ? b.text : "");
+    /* The program's name is its tray tooltip's first line (szTip). */
+    const char *tip=d->sh.program_tray[slot].tip;
+    size_t n=strcspn(tip,"\n"); if (n>=sizeof(s.app)) n=sizeof(s.app)-1;
+    memcpy(s.app,tip,n); s.app[n]=0;
     d->sh.balloon_window=b.window; d->sh.balloon_id=b.id;
-    d->sh.notification.expires=d->now_ns+(uint64_t)b.timeout*1000000ull;
-    program_tray_event(d,(unsigned)slot,0x402); /* NIN_BALLOONSHOW */
+    uint32_t id=desk_shell_notify_post(d,&s);
+    /* Muted, or kept in the history over a full-screen program: the next may go. */
+    if (!id || !nc_find(&d->sh.notify,id)) d->sh.balloon_window=0;
 }
