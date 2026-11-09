@@ -394,10 +394,10 @@ static void test_second_faults(enum second_kind kind)
     for (unsigned i = 0; i < IRQ_BUDGET_STRIKES; i++) {
         second_receive(&h, frame, 60, false);
         uint32_t f = irq_save(); CHECK(netif_irq(&d)); irq_restore(f);
-        CHECK(d.fault_pending == (i + 1 == IRQ_BUDGET_STRIKES));
+        CHECK(d.budget_poll == (i + 1 == IRQ_BUDGET_STRIKES) && !d.fault_pending);
     }
-    CHECK(d.fault_pending && d.stats.budget_violations == IRQ_BUDGET_STRIKES);
-    netif_poll(&d); CHECK(d.quarantined && !releases);
+    CHECK(d.budget_poll && d.stats.budget_violations == IRQ_BUDGET_STRIKES);
+    netif_poll(&d); CHECK(!d.quarantined && d.irq_fallback && !releases);
     second_setup(&h, &d, kind); CHECK(!second_attach(&h, &d)); h.tx_error = true;
     CHECK(!netif_transmit(&d, d.generation, frame, sizeof(frame))); netif_poll(&d); CHECK(d.stats.tx_errors == 1 && !d.stats.tx_completed);
 }

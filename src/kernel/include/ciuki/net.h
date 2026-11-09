@@ -88,6 +88,7 @@ struct netif {
     /* fx-11: frames found by a deadline pass with no interrupt signalled;
      * three passes in a row switch the device to the bounded fallback poll. */
     bool irq_fallback, rx_more; /* rx_more: the last pass received a frame */
+    bool budget_poll; /* img34: interrupt work overran its budget; the NIC stays masked and the worker polls it */
     unsigned irq_missed;
     uint64_t rx_activity; /* ticks of the last received frame (fallback pacing) */
     const char *reason;

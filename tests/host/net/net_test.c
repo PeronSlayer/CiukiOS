@@ -537,10 +537,12 @@ static void test_faults(enum model_kind kind)
     for (unsigned i = 0; i < IRQ_BUDGET_STRIKES; i++) {
         model_receive(&h, frame, 60, false);
         uint32_t flags = irq_save(); CHECK(netif_irq(&d)); irq_restore(flags);
-        CHECK(d.fault_pending == (i + 1 == IRQ_BUDGET_STRIKES));
+        CHECK(d.budget_poll == (i + 1 == IRQ_BUDGET_STRIKES) && !d.fault_pending);
     }
-    CHECK(d.stats.budget_violations == IRQ_BUDGET_STRIKES && d.fault_pending);
-    netif_poll(&d); CHECK(d.quarantined && !releases);
+    /* img34: interrupt-latency overruns move a working adapter to the
+     * worker's poll (IRQ masked), never into quarantine. */
+    CHECK(d.stats.budget_violations == IRQ_BUDGET_STRIKES && d.budget_poll && !d.fault_pending);
+    netif_poll(&d); CHECK(!d.quarantined && d.running && d.irq_fallback && !releases);
 
     model_setup(&h, &d, kind); CHECK(!model_attach(&h, &d)); h.tx_auto = false;
     CHECK(!netif_transmit(&d, d.generation, frame, sizeof(frame)));
@@ -864,10 +866,10 @@ static void test_smi_budget(void)
         model_receive(&h, frame, sizeof(frame), false);
         f = irq_save(); CHECK(netif_irq(&d)); irq_restore(f);
         CHECK(d.stats.smi_attributed == 1 && d.stats.budget_violations == i + 1);
-        CHECK(d.fault_pending == (i == 2));
+        CHECK(d.budget_poll == (i == 2) && !d.fault_pending);
         if (i < 2) { netif_poll(&d); CHECK(!d.quarantined); }
     }
-    netif_poll(&d); CHECK(d.quarantined);
+    netif_poll(&d); CHECK(!d.quarantined && d.irq_fallback);
     model_setup(&h, &d, M_E100); CHECK(!model_attach(&h, &d)); d.driver = &slow;
     for (unsigned i = 0; i < 5; i++) {
         cycles += 101000;

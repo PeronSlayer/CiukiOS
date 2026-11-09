@@ -221,10 +221,14 @@ bool netif_irq(struct netif *d)
     uint64_t us = elapsed.us;
     if (us > d->stats.max_irq_us) d->stats.max_irq_us = us;
     if (elapsed.smi_attributed) d->stats.smi_attributed++;
-    /* Keep isolated samples visible; fault cleanup follows three actual
-     * work overruns in 100 ms, using the same policy as the shared chain. */
+    /* Keep isolated samples visible. Three actual work overruns in 100 ms
+     * no longer quarantine a working adapter (img34 QEMU end-to-end: a 6 MB
+     * scp under host load quarantined the e100 for good): the NIC is masked
+     * and serviced by the worker's poll, as for missed interrupts. Windows
+     * NDIS never disables an adapter for interrupt latency. Registry, I/O and
+     * link faults still quarantine. */
     if (elapsed.work_us > 50) d->stats.budget_violations++;
-    if (irq_budget_fault(&d->irq_budget, elapsed, 50)) d->fault_pending = true;
+    if (irq_budget_fault(&d->irq_budget, elapsed, 50)) d->budget_poll = true;
     return handled;
 }
 static bool idle_proof(int handle, gen_t generation)
@@ -502,9 +506,16 @@ bool netif_poll(struct netif *d)
         }
     }
     if (d->running && d->fault_pending) quarantine_locked(d, "irq_or_registry_fault");
+    if (d->running && d->budget_poll && !d->irq_fallback) {
+        d->irq_fallback = true; worker_stats.fallbacks++;
+        klog("[net] irq_fallback owner=%s irq=%u reason=irq_budget violations=%llu max_irq_us=%llu",
+             d->owner, d->pci.irq_line, (unsigned long long)d->stats.budget_violations,
+             (unsigned long long)d->stats.max_irq_us);
+        record(d);
+    }
     if (d->running) {
         d->irq_pending = false;
-        d->driver->irq_enable(d, d->irq_attached);
+        d->driver->irq_enable(d, d->irq_attached && !d->budget_poll);
         if (net_expired(d, d->link_deadline)) {
             enum net_link link = d->driver->link_state(d);
             if (d->fault_pending) quarantine_locked(d, "link_fault");
