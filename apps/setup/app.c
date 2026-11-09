@@ -64,7 +64,7 @@ static void status_file(struct st_app *a, const char *line)
         snprintf(path, sizeof(path), "%c:\\SETUP.STS", src[0]);
         int n = snprintf(text, sizeof(text), "%s\r\n", line);
         int r = a->h.write_file ? a->h.write_file(a->h.ctx, path, text, (size_t)n) : -ENOSYS;
-        st_log(a, "status file %s result=%d", path, r);
+        st_log(a, "status file %s result=%d", path, r); /* l10n-ignore: log */
     }
 }
 
@@ -140,10 +140,10 @@ int st_licences_load(struct st_app *a)
     if (a->licence_count + 2 > ST_LICENCES_MAX) return -EOVERFLOW;
     unsigned i=a->licence_count++;
     snprintf(a->licence_names[i], sizeof(a->licence_names[i]), "D:\\LICENSES\\INDEX.TXT");
-    snprintf(a->licence_labels[i], sizeof(a->licence_labels[i]), "Licence files and origin mapping (INDEX.TXT)");
+    snprintf(a->licence_labels[i], sizeof(a->licence_labels[i]), _("Licence files and origin mapping (INDEX.TXT)"));
     i=a->licence_count++;
     snprintf(a->licence_names[i], sizeof(a->licence_names[i]), "D:\\LICENSES\\SOURCES.TXT");
-    snprintf(a->licence_labels[i], sizeof(a->licence_labels[i]), "Corresponding source archives and origins (SOURCES.TXT)");
+    snprintf(a->licence_labels[i], sizeof(a->licence_labels[i]), _("Corresponding source archives and origins (SOURCES.TXT)"));
     return 0;
 }
 
@@ -260,6 +260,7 @@ int st_language_choose(struct st_app *a, const char *code)
     snprintf(a->answers.language, sizeof(a->answers.language), "%s", code);
     a->answers.present |= 1u << SETUP_KEY_LANGUAGE;
     ciuki_intl_set_language(code);
+    st_hw_evaluate(a);   /* fx-l10n (setup-ext): the hardware rows in the new language; HARDWARE.TXT stays English */
     if (!strcmp(code, "it") && !(a->answers.present & (1u << SETUP_KEY_KEYBOARD)))
         for (unsigned i = 0; i < st_keyboard_count; i++) if (!strcmp(st_keyboards[i].id, "it")) a->kbd = (int)i;
     if (!strcmp(code, "it") && !a->tz_chosen) {
@@ -272,7 +273,7 @@ int st_language_choose(struct st_app *a, const char *code)
 
 void st_goto(struct st_app *a, enum st_page p)
 {
-    if (a->page != p || !a->ui->count) st_log(a, "page %s -> %s", st_page_name(a->page), st_page_name(p));
+    if (a->page != p || !a->ui->count) st_log(a, "page %s -> %s", st_page_name(a->page), st_page_name(p)); /* l10n-ignore: log */
     a->page = p;
     if (p < ST_PAGE_SUMMARY) a->plan_ok = 0;
     /* Entering the Passwords page (forward or Back) starts from empty fields:
@@ -315,7 +316,7 @@ static int mask_prefix(const uint8_t m[4], unsigned *prefix)
 static int invalid(struct st_app *a, int focus, const char *text)
 {
     du_focus(a->ui, focus);
-    st_message(a, "CiukiOS Setup", text, DU_DLG_ICON_WARNING);
+    st_message(a, _("CiukiOS Setup"), text, DU_DLG_ICON_WARNING);
     return -1;
 }
 
@@ -324,14 +325,14 @@ static int validate(struct st_app *a)
     struct setup_answers *s = &a->answers;
     if (a->page == ST_PAGE_USER) {
         if (strlen(du_get(a->ui, ST_ID_COMPUTER)->text) > SETUP_COMPUTER_MAX)
-            return invalid(a, ST_ID_COMPUTER, "Type a computer name of at most 15 characters.");
+            return invalid(a, ST_ID_COMPUTER, _("Type a computer name of at most 15 characters."));
         if (strlen(du_get(a->ui, ST_ID_USER)->text) >= sizeof(s->user_name) || !setup_valid_user(s->user_name))
-            return invalid(a, ST_ID_USER, "Type a user name of 1 to 31 letters, digits, hyphens or underscores. "
-                                          "SYSTEM, CiukiAdministrator, CiukiUser, Guest, Administrators, Users and Guests are reserved.");
+            return invalid(a, ST_ID_USER, _("Type a user name of 1 to 31 letters, digits, hyphens or underscores. "
+                                          "SYSTEM, CiukiAdministrator, CiukiUser, Guest, Administrators, Users and Guests are reserved."));
         if (!setup_valid_computer(s->computer_name))
-            return invalid(a, ST_ID_COMPUTER, "Type a computer name of 1 to 15 letters, digits or hyphens. It cannot be only digits or start or end with a hyphen.");
+            return invalid(a, ST_ID_COMPUTER, _("Type a computer name of 1 to 15 letters, digits or hyphens. It cannot be only digits or start or end with a hyphen."));
         int64_t local;
-        if (parse_clock(a->clock_text, &local)) return invalid(a, ST_ID_CLOCK, "Type the date and time as YYYY-MM-DD HH:MM.");
+        if (parse_clock(a->clock_text, &local)) return invalid(a, ST_ID_CLOCK, _("Type the date and time as YYYY-MM-DD HH:MM."));
         int64_t now = a->h.realtime ? a->h.realtime(a->h.ctx) : 0;
         int64_t shown = a->clock_shown - a->clock_shown % 60;   /* the minute that was shown */
         int64_t typed = st_zone_local_to_utc(st_zone_find(s->tz_zone), s->tz_minutes, local);
@@ -344,10 +345,10 @@ static int validate(struct st_app *a)
          * salted verifiers is built at once and every plaintext is wiped. */
         char (*sec)[ST_SECRET_BYTES] = a->acct.secret;
         const char *problem = NULL; int focus_id = ST_ID_SECRET;
-        if (!st_password_valid(sec[0])) problem = "Type a password of 8 to 63 characters: letters, digits, spaces and symbols.";
-        else if (strcmp(sec[0], sec[1])) { problem = "The two passwords for your account do not match. Type them again."; }
-        else if (!st_password_valid(sec[2])) { problem = "Type a recovery password of 8 to 63 characters for CiukiAdministrator."; focus_id = ST_ID_SECRET + 2; }
-        else if (strcmp(sec[2], sec[3])) { problem = "The two recovery passwords do not match. Type them again."; focus_id = ST_ID_SECRET + 2; }
+        if (!st_password_valid(sec[0])) problem = _("Type a password of 8 to 63 characters: letters, digits, spaces and symbols.");
+        else if (strcmp(sec[0], sec[1])) { problem = _("The two passwords for your account do not match. Type them again."); }
+        else if (!st_password_valid(sec[2])) { problem = _("Type a recovery password of 8 to 63 characters for CiukiAdministrator."); focus_id = ST_ID_SECRET + 2; }
+        else if (strcmp(sec[2], sec[3])) { problem = _("The two recovery passwords do not match. Type them again."); focus_id = ST_ID_SECRET + 2; }
         if (problem) {
             st_secret_wipe(a->acct.secret, sizeof(a->acct.secret));
             a->ui->dirty = 1;
@@ -356,12 +357,12 @@ static int validate(struct st_app *a)
         int r = a->h.entropy ? st_seed_build(a->acct.seed, s->user_name, sec[0], sec[2], a->h.entropy, a->h.ctx) : -ENOSYS;
         st_secret_wipe(a->acct.secret, sizeof(a->acct.secret));
         a->ui->dirty = 1;
-        st_log(a, "accounts seed result=%d", r);
+        st_log(a, "accounts seed result=%d", r); /* l10n-ignore: log */
         if (r) {
             st_accounts_clear(a);
             return invalid(a, ST_ID_SECRET, r == -EAGAIN || r == -ENOSYS ?
-                "Setup cannot prepare the accounts yet: the system has not gathered enough randomness. Wait a few seconds, then type the passwords again." :
-                "Setup cannot prepare the accounts. Type the passwords again.");
+                _("Setup cannot prepare the accounts yet: the system has not gathered enough randomness. Wait a few seconds, then type the passwords again.") :
+                _("Setup cannot prepare the accounts. Type the passwords again."));
         }
         a->acct.seed_ready = 1;
         s->account_seed = a->acct.seed; s->account_seed_length = sizeof(a->acct.seed);
@@ -374,12 +375,12 @@ static int validate(struct st_app *a)
             unsigned prefix = 0;
             const struct du_widget *w[4];
             for (int i = 0; i < 4; i++) w[i] = du_get(a->ui, ST_ID_IP + i);
-            static const char text[] = "Type a valid IP address and subnet mask, or choose Automatic (DHCP). The gateway and the DNS server may be left empty.";
-            if (!w[0] || setup_parse_ipv4(w[0]->text, ip)) return invalid(a, ST_ID_IP, text);
-            if (!w[1] || setup_parse_ipv4(w[1]->text, mask) || mask_prefix(mask, &prefix)) return invalid(a, ST_ID_MASK, text);
-            if (w[2] && w[2]->text[0] && setup_parse_ipv4(w[2]->text, gw)) return invalid(a, ST_ID_GATEWAY, text);
-            if (w[3] && w[3]->text[0] && setup_parse_ipv4(w[3]->text, dns)) return invalid(a, ST_ID_DNS, text);
-            if (!setup_static_valid(ip, prefix, gw, dns)) return invalid(a, ST_ID_IP, text);
+            static const char text[] = N_("Type a valid IP address and subnet mask, or choose Automatic (DHCP). The gateway and the DNS server may be left empty.");
+            if (!w[0] || setup_parse_ipv4(w[0]->text, ip)) return invalid(a, ST_ID_IP, _(text));
+            if (!w[1] || setup_parse_ipv4(w[1]->text, mask) || mask_prefix(mask, &prefix)) return invalid(a, ST_ID_MASK, _(text));
+            if (w[2] && w[2]->text[0] && setup_parse_ipv4(w[2]->text, gw)) return invalid(a, ST_ID_GATEWAY, _(text));
+            if (w[3] && w[3]->text[0] && setup_parse_ipv4(w[3]->text, dns)) return invalid(a, ST_ID_DNS, _(text));
+            if (!setup_static_valid(ip, prefix, gw, dns)) return invalid(a, ST_ID_IP, _(text));
             s->network = SETUP_NET_STATIC; s->prefix = (uint8_t)prefix;
             memcpy(s->ip, ip, 4); memcpy(s->gateway, gw, 4); memcpy(s->dns, dns, 4);
         }
@@ -411,7 +412,7 @@ static void prepare(struct st_app *a)
     if (!r && (a->plan.version!=SETUP_TXN_VERSION || a->plan.erased_partitions>SETUP_ERASED_MAX ||
         a->plan.erased_total<a->plan.erased_partitions)) r=-SETUP_ERR_INTERNAL;
     a->plan_ok = r == 0;
-    st_log(a, "prepare result=%d required=%" PRIu64 " overhead=%" PRIu64 " reserve=%" PRIu64 " free_after=%" PRIu64,
+    st_log(a, "prepare result=%d required=%" PRIu64 " overhead=%" PRIu64 " reserve=%" PRIu64 " free_after=%" PRIu64, /* l10n-ignore: log */
            r, a->plan.required_bytes, a->plan.overhead_bytes, a->plan.reserve_bytes, a->plan.free_after_bytes);
     if (r == 0) { st_goto(a, ST_PAGE_SUMMARY); return; }
     enum setup_error_class cls = (enum setup_error_class)(r < 0 ? -r : SETUP_ERR_INTERNAL);
@@ -423,7 +424,7 @@ static void prepare(struct st_app *a)
         return;
     }
     int retry = cls == SETUP_ERR_SOURCE_READ || cls == SETUP_ERR_MEDIA_REMOVED;
-    static const char *const both[] = {"Retry", "Cancel"}, *const cancel[] = {"Cancel"};
+    const char *const both[] = {_("Retry"), _("Cancel")}, *const cancel[] = {_("Cancel")};
     char text[400];
     snprintf(text, sizeof(text), "%s\n\nNothing has been written to the disk.", st_error_text(cls));
     a->failed_class = cls;
@@ -466,20 +467,20 @@ static void power_tick(struct st_app *a)
     }
     a->power_action=0;
     a->power_terminal=progress<0 || (progress&(CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN));
-    st_record(a,"[setup] %s request refused: %d progress=%d",action==CIUKI_POWER_OFF ? "power off" : "restart",e,progress);
+    st_record(a,"[setup] %s request refused: %d progress=%d",action==CIUKI_POWER_OFF ? "power off" : "restart",e,progress); /* l10n-ignore: log */
     char text[384];
     if (progress<0 || (progress&CIUKI_POWER_UNCERTAIN))
         du_power_uncertain_text(text,sizeof(text),-e,progress<0 ? 0u : (uint32_t)progress);   /* fx-hlautorun */
     else if (progress&CIUKI_POWER_STOPPED) {
-        if (e==-ENOTSUP) snprintf(text,sizeof(text),"Programs are closed and devices have stopped.\nIt is now safe to turn off your computer.");
-        else snprintf(text,sizeof(text),"Programs are closed and devices have stopped.\nIt is now safe to turn off your computer.\nPower-off returned error %d.",-e);
+        if (e==-ENOTSUP) snprintf(text,sizeof(text),_("Programs are closed and devices have stopped.\nIt is now safe to turn off your computer."));
+        else snprintf(text,sizeof(text),_("Programs are closed and devices have stopped.\nIt is now safe to turn off your computer.\nPower-off returned error %d."),-e);
     } else {
         a->power_requested=0; a->restart_requested=0;
         if (action==CIUKI_POWER_REBOOT) { a->restart_state=0; a->countdown_deadline=UINT64_MAX; }
         snprintf(text,sizeof(text),"%s failed (error %d): %s. Try again in a moment.",
-                 action==CIUKI_POWER_OFF ? "Shut down" : "Restart",-e,strerror(-e));
+                 action==CIUKI_POWER_OFF ? _("Shut down") : "Restart",-e,strerror(-e));
     }
-    st_message(a,action==CIUKI_POWER_OFF ? "Shut down" : "Restart",text,DU_DLG_ICON_WARNING);
+    st_message(a,action==CIUKI_POWER_OFF ? _("Shut down") : "Restart",text,DU_DLG_ICON_WARNING);
 }
 static void power_begin(struct st_app *a, int action)
 {
@@ -498,17 +499,17 @@ static void power_off_now(struct st_app *a, const char *source)
 
 static void power_dialog(struct st_app *a)
 {
-    static const char *const before[] = {"Power off", "Resume"};
-    static const char *const during[] = {"Power off", "Continue installation"};
+    const char *const before[] = {_("Power off"), _("Resume")};
+    const char *const during[] = {_("Power off"), _("Continue installation")};
     if (a->executing)
-        du_message(a->ui, ST_DLG_POWER, "Exit Setup and power off?",
-                   "The installation is incomplete. If you power off now, the disk is not bootable. "
-                   "Restart Setup from the CD to install again.\n\nExit Setup and power off?",
+        du_message(a->ui, ST_DLG_POWER, _("Exit Setup and power off?"),
+                   _("The installation is incomplete. If you power off now, the disk is not bootable. "
+                   "Restart Setup from the CD to install again.\n\nExit Setup and power off?"),
                    DU_DLG_ICON_WARNING, during, 2, 1, 1);
     else
-        du_message(a->ui, ST_DLG_POWER, "Exit Setup and power off?",
-                   a->execute_calls ? "Exit Setup and power off the computer? If Setup did not complete, restart from the CD to install again." :
-                   "CiukiOS is not installed. Nothing has been written to the disk.\n\nExit Setup and power off the computer?",
+        du_message(a->ui, ST_DLG_POWER, _("Exit Setup and power off?"),
+                   a->execute_calls ? _("Exit Setup and power off the computer? If Setup did not complete, restart from the CD to install again.") :
+                   _("CiukiOS is not installed. Nothing has been written to the disk.\n\nExit Setup and power off the computer?"),
                    DU_DLG_ICON_QUESTION, before, 2, 0, 1);
     a->ui->dirty = 1;
 }
@@ -568,7 +569,7 @@ static int modal(struct st_app *a, int id)
     a->modal_id = id; a->modal_result = -1;
     a->ui->dirty = 1;
     while (a->modal_result < 0) {
-        if (pump(a, 1) < 0) { st_log(a, "input closed during dialog %d", id); du_dialog_close(a->ui); a->modal_result = 1000; }
+        if (pump(a, 1) < 0) { st_log(a, "input closed during dialog %d", id); du_dialog_close(a->ui); a->modal_result = 1000; } /* l10n-ignore: log */
         if (a->quit) break;
     }
     a->modal_id = 0;
@@ -581,20 +582,20 @@ static enum setup_decision cb_error(void *ctx, const struct setup_error *e)
     a->error = *e; a->error_valid = 1;
     int retry = e->retryable && e->attempt < SETUP_RETRY_MAX &&
                 (e->cls == SETUP_ERR_SOURCE_READ || e->cls == SETUP_ERR_MEDIA_REMOVED);
-    st_log(a, "error class=%s err=%d phase=%d path=%s lba=%" PRIu64 " attempt=%u retryable=%d",
+    st_log(a, "error class=%s err=%d phase=%d path=%s lba=%" PRIu64 " attempt=%u retryable=%d", /* l10n-ignore: log */
            st_error_id(e->cls), e->err, e->phase, e->path, e->lba, e->attempt, e->retryable);
     if (a->unattended) return retry ? SETUP_DECISION_RETRY : SETUP_DECISION_CANCEL;
     if (a->ui->dialog.kind && a->ui->dialog.id == ST_DLG_CANCEL) du_dialog_close(a->ui);
     /* The error decides first; an unanswered power request is asked again. */
     if (a->ui->dialog.kind && a->ui->dialog.id == ST_DLG_POWER) { a->power_pending = 1; du_dialog_close(a->ui); }
     char text[700], where[300] = "";
-    if (e->path[0]) snprintf(where, sizeof(where), "\n\nFile: %s", e->path);
-    else if (e->count) snprintf(where, sizeof(where), "\n\nSectors: LBA %" PRIu64 ", %" PRIu64 " sectors", e->lba, e->count);
+    if (e->path[0]) snprintf(where, sizeof(where), _("\n\nFile: %s"), e->path);
+    else if (e->count) snprintf(where, sizeof(where), _("\n\nSectors: LBA %llu, %llu sectors"), (unsigned long long)e->lba, (unsigned long long)e->count);
     snprintf(text, sizeof(text), "%s%s\n\nAttempt %u of %u.", st_error_text(e->cls), where, e->attempt, SETUP_RETRY_MAX);
-    static const char *const both[] = {"Retry", "Cancel"}, *const cancel[] = {"Cancel"};
+    const char *const both[] = {_("Retry"), _("Cancel")}, *const cancel[] = {_("Cancel")};
     du_message(a->ui, ST_DLG_ERROR, st_error_title(e->cls), text, DU_DLG_ICON_ERROR, retry ? both : cancel, retry ? 2 : 1, 0, retry ? 1 : 0);
     int choice = modal(a, ST_DLG_ERROR);
-    st_log(a, "error decision=%s", retry && choice == 0 ? "retry" : "cancel");
+    st_log(a, "error decision=%s", retry && choice == 0 ? "retry" : "cancel"); /* l10n-ignore: log */
     return retry && choice == 0 ? SETUP_DECISION_RETRY : SETUP_DECISION_CANCEL;
 }
 
@@ -635,7 +636,7 @@ static void install_run(struct st_app *a)
     /* An unanswered power dialog is asked again with the post-copy text. */
     if (a->ui->dialog.kind && a->ui->dialog.id == ST_DLG_POWER) a->power_pending = 1;
     if (a->ui->dialog.kind) du_dialog_close(a->ui);
-    st_log(a, "execute result=%d", r);
+    st_log(a, "execute result=%d", r); /* l10n-ignore: log */
     if (r == 0) {
         a->progress.phase = SETUP_PHASE_COMPLETE;
         a->dest_letter = a->h.dest_letter ? a->h.dest_letter(a->h.ctx) : 0;
@@ -656,10 +657,10 @@ static void install_run(struct st_app *a)
         /* D8: one dialog; Retry only for retryable errors, which libsetup
          * already offered through on_error. */
         char text[700], where[300] = "";
-        if (a->error_valid && a->error.path[0]) snprintf(where, sizeof(where), "\n\nFile: %s", a->error.path);
-        else if (a->error_valid && a->error.count) snprintf(where, sizeof(where), "\n\nSectors: LBA %" PRIu64 ", %" PRIu64 " sectors", a->error.lba, a->error.count);
+        if (a->error_valid && a->error.path[0]) snprintf(where, sizeof(where), _("\n\nFile: %s"), a->error.path);
+        else if (a->error_valid && a->error.count) snprintf(where, sizeof(where), _("\n\nSectors: LBA %llu, %llu sectors"), (unsigned long long)a->error.lba, (unsigned long long)a->error.count);
         snprintf(text, sizeof(text), "%s%s\n\nAttempt %u of %u.", st_error_text(cls), where, a->error_valid && a->error.attempt ? a->error.attempt : 1, SETUP_RETRY_MAX);
-        static const char *const cancel[] = {"Cancel"};
+        const char *const cancel[] = {_("Cancel")};
         du_message(a->ui, ST_DLG_ERROR, st_error_title(cls), text, DU_DLG_ICON_ERROR, cancel, 1, 0, 0);
         modal(a, ST_DLG_ERROR);
     }
@@ -685,7 +686,7 @@ static void begin_restart(struct st_app *a)
     a->restart_state = 1; a->ui->dirty = 1;
     if (a->answers.restart != SETUP_RESTART_FORCE && a->h.eject) {
         int r = a->h.eject(a->h.ctx);
-        st_log(a, "eject result=%d", r);
+        st_log(a, "eject result=%d", r); /* l10n-ignore: log */
     }
     a->eject_deadline = a->answers.restart == SETUP_RESTART_WAIT ? UINT64_MAX : now + (uint64_t)ST_EJECT_WAIT_S * 1000000000ull;
 }
@@ -729,12 +730,12 @@ static void rescue_report(struct st_app *a)
     if (!r) {
         a->link_length = length;
         st_record(a, "[rescue] action=hardware_report result=app bytes=%u", (unsigned)length);
-        text_open(a, "Hardware report", NULL, a->link_text, length);
+        text_open(a, _("Hardware report"), NULL, a->link_text, length);
         return;
     }
     a->link_length = 0;               /* never save a stale or partial report */
     st_record(a, "[rescue] action=hardware_report result=fallback reason=%s", reason);
-    text_open(a, "Hardware report", NULL, a->report, a->report_length);
+    text_open(a, _("Hardware report"), NULL, a->report, a->report_length);
 }
 
 /* ---- rescue ---- */
@@ -754,8 +755,8 @@ static void text_open(struct st_app *a, const char *title, const char *path, con
 {
     int r = st_text_load(a, title, path, text, length);
     if (r) {
-        char line[200]; snprintf(line, sizeof(line), "Setup cannot read %s (error %d).", path ? path : title, -r);
-        st_message(a, "CiukiOS Setup", line, DU_DLG_ICON_WARNING);
+        char line[200]; snprintf(line, sizeof(line), _("Setup cannot read %s (error %d)."), path ? path : title, -r);
+        st_message(a, _("CiukiOS Setup"), line, DU_DLG_ICON_WARNING);
         return;
     }
     a->back_page = a->page;
@@ -783,11 +784,11 @@ static void repair_describe(struct st_app *a, int r)
 {
     const char *text = "";
     if (r == 0) text = a->repair.recovery_configured ?
-        "The account database is intact. CiukiAdministrator already has a password; Setup replaces it." :
-        "The account database is intact. CiukiAdministrator has no password yet; Setup sets one.";
-    else if (r == -EBUSY) text = "An earlier change to the accounts is waiting to finish. Start CiukiOS normally once, then run the repair again if you still cannot sign in.";
-    else if (r == -EIO) text = "The account files of this installation are damaged or inconsistent. Setup cannot repair them: back up your data and reinstall CiukiOS.";
-    else if (r) text = "Setup cannot read the account files of this installation.";
+        _("The account database is intact. CiukiAdministrator already has a password; Setup replaces it.") :
+        _("The account database is intact. CiukiAdministrator has no password yet; Setup sets one.");
+    else if (r == -EBUSY) text = _("An earlier change to the accounts is waiting to finish. Start CiukiOS normally once, then run the repair again if you still cannot sign in.");
+    else if (r == -EIO) text = _("The account files of this installation are damaged or inconsistent. Setup cannot repair them: back up your data and reinstall CiukiOS.");
+    else if (r) text = _("Setup cannot read the account files of this installation.");
     snprintf(a->repair_status, sizeof(a->repair_status), "%s", text);
 }
 static void repair_open(struct st_app *a)
@@ -821,20 +822,20 @@ static void repair_confirm(struct st_app *a)
 {
     if (a->page != ST_PAGE_REPAIR || !a->repair_volumes || a->repair_state) return;
     const char *problem = NULL;
-    if (!st_password_valid(a->acct.secret[0])) problem = "Type a recovery password of 8 to 63 characters: letters, digits, spaces and symbols.";
-    else if (strcmp(a->acct.secret[0], a->acct.secret[1])) problem = "The two passwords do not match. Type them again.";
+    if (!st_password_valid(a->acct.secret[0])) problem = _("Type a recovery password of 8 to 63 characters: letters, digits, spaces and symbols.");
+    else if (strcmp(a->acct.secret[0], a->acct.secret[1])) problem = _("The two passwords do not match. Type them again.");
     if (problem) {
         st_secret_wipe(a->acct.secret, sizeof(a->acct.secret));
         du_focus(a->ui, ST_ID_SECRET); a->ui->dirty = 1;
-        st_message(a, "Reset the recovery password", problem, DU_DLG_ICON_WARNING);
+        st_message(a, _("Reset the recovery password"), problem, DU_DLG_ICON_WARNING);
         return;
     }
-    static const char *const buttons[] = {"Reset password", "Cancel"};
+    const char *const buttons[] = {_("Reset password"), _("Cancel")};
     char text[300];
-    snprintf(text, sizeof(text), "Set a new password for CiukiAdministrator on the installation on drive %c:?\n\n"
-             "Setup writes the account files of that installation. The other files and accounts are not changed.",
+    snprintf(text, sizeof(text), _("Set a new password for CiukiAdministrator on the installation on drive %c:?\n\n"
+             "Setup writes the account files of that installation. The other files and accounts are not changed."),
              a->repair_letters[a->repair_choice]);
-    du_message(a->ui, ST_DLG_REPAIR, "Reset the recovery password", text, DU_DLG_ICON_WARNING, buttons, 2, 1, 1);
+    du_message(a->ui, ST_DLG_REPAIR, _("Reset the recovery password"), text, DU_DLG_ICON_WARNING, buttons, 2, 1, 1);
 }
 static void repair_run(struct st_app *a)
 {
@@ -850,9 +851,9 @@ static void repair_run(struct st_app *a)
         a->repair_state = 2;
         repair_describe(a, r == -EBUSY || r == -EIO ? r : -EPERM);
         if (r == -EAGAIN || r == -ENOSYS)
-            snprintf(a->repair_status, sizeof(a->repair_status), "%s", "The system has not gathered enough randomness yet. Close this page, wait a few seconds and try again.");
+            snprintf(a->repair_status, sizeof(a->repair_status), "%s", _("The system has not gathered enough randomness yet. Close this page, wait a few seconds and try again."));
         else if (r != -EBUSY && r != -EIO)
-            snprintf(a->repair_status, sizeof(a->repair_status), "Setup could not write the account files (error %d). If a change was written, CiukiOS finishes it at the next start.", -r);
+            snprintf(a->repair_status, sizeof(a->repair_status), _("Setup could not write the account files (error %d). If a change was written, CiukiOS finishes it at the next start."), -r);
         st_record(a, "[rescue] action=account_repair result=failed letter=%c error=%d", letter, r);
     }
     st_page_build(a);
@@ -887,10 +888,10 @@ static void back(struct st_app *a)
 static void exit_request(struct st_app *a)
 {
     if (a->page == ST_PAGE_COPY) { st_action(a, ST_ID_CANCEL); return; }
-    static const char *const buttons[] = {"Exit Setup", "Resume"};
-    du_message(a->ui, ST_DLG_EXIT, "Exit Setup",
-               a->execute_calls ? "Exit Setup and restart the computer? If Setup did not complete, restart from the CD to install again." :
-               "CiukiOS is not installed. Nothing has been written to the disk.\n\nExit Setup and restart the computer?",
+    const char *const buttons[] = {_("Exit Setup"), _("Resume")};
+    du_message(a->ui, ST_DLG_EXIT, _("Exit Setup"),
+               a->execute_calls ? _("Exit Setup and restart the computer? If Setup did not complete, restart from the CD to install again.") :
+               _("CiukiOS is not installed. Nothing has been written to the disk.\n\nExit Setup and restart the computer?"),
                DU_DLG_ICON_QUESTION, buttons, 2, 1, 1);
 }
 
@@ -904,9 +905,9 @@ void st_action(struct st_app *a, int id)
     case ST_ID_EXIT: exit_request(a); break;
     case ST_ID_CANCEL:
         if (a->page == ST_PAGE_COPY && a->executing && !a->cancel && !a->ui->dialog.kind) {
-            static const char *const buttons[] = {"Cancel installation", "Continue"};
-            du_message(a->ui, ST_DLG_CANCEL, "Cancel the installation",
-                       "If you cancel now, the disk is not bootable. Restart Setup from the CD to install again.\n\nCancel the installation?",
+            const char *const buttons[] = {_("Cancel installation"), _("Continue")};
+            du_message(a->ui, ST_DLG_CANCEL, _("Cancel the installation"),
+                       _("If you cancel now, the disk is not bootable. Restart Setup from the CD to install again.\n\nCancel the installation?"),
                        DU_DLG_ICON_WARNING, buttons, 2, 1, 1);
         }
         break;
@@ -918,14 +919,14 @@ void st_action(struct st_app *a, int id)
     case ST_ID_SAVE_REPORT: case ST_ID_LINK_SAVE: {
         char result[200];
         int r = st_save_report(a, result, sizeof(result));
-        st_message(a, "Hardware report", result, r ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO);
+        st_message(a, _("Hardware report"), result, r ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO);
         break;
     }
     case ST_ID_RESCUE: rescue_open(a); break;
     case ST_ID_COPY_LOGS: st_rescue_copy(a, a->status_line, sizeof(a->status_line)); a->ui->dirty = 1; break;
     case ST_ID_REPORT:
         if (a->page == ST_PAGE_RESCUE) { rescue_report(a); break; }
-        st_record(a,"[rescue] action=hardware_view result=ok"); text_open(a, "Hardware report", NULL, a->report, a->report_length); break;
+        st_record(a,"[rescue] action=hardware_view result=ok"); text_open(a, _("Hardware report"), NULL, a->report, a->report_length); break;
     case ST_ID_CLOSE:
         if (a->page == ST_PAGE_TEXT) st_goto(a, a->back_page);
         else if (a->page == ST_PAGE_RESCUE) st_goto(a, a->rescue_return);
@@ -945,7 +946,7 @@ static void dialog_result(struct st_app *a, int id, int index)
         if (index == 0) { st_record(a, "[setup] exit page=%s", st_page_name(a->page)); reboot(a); }
         break;
     case ST_DLG_CANCEL:
-        if (index == 0 && a->executing) { a->cancel = 1; st_log(a, "cancel requested"); }
+        if (index == 0 && a->executing) { a->cancel = 1; st_log(a, "cancel requested"); } /* l10n-ignore: log */
         break;
     case ST_DLG_POWER:
         if (index != 0) { st_record(a, "[setup] power button declined page=%s", st_page_name(a->page)); break; }
@@ -1021,7 +1022,7 @@ void st_input_event(struct st_app *a, const struct ciuki_input_event *ev)
         case DU_KEY_F1:
             if (!a->executing || a->page == ST_PAGE_COPY) {
                 static const char *const ok[] = {"OK"};
-                du_message(u, ST_DLG_HELP, "CiukiOS Setup Help", st_help(a->page), DU_DLG_ICON_INFO, ok, 1, 0, 0);
+                du_message(u, ST_DLG_HELP, _("CiukiOS Setup Help"), st_help(a->page), DU_DLG_ICON_INFO, ok, 1, 0, 0);
             }
             return;
         case 0x3d: /* F3 */ exit_request(a); return;
@@ -1057,13 +1058,13 @@ void st_key(struct st_app *a, unsigned code, int value)
 static void start_unattended(struct st_app *a)
 {
     a->answers.accept_licences = 1;
-    st_log(a, "unattended start");
+    st_log(a, "unattended start"); /* l10n-ignore: log */
 }
 
 static void unattended_tick(struct st_app *a)
 {
     if (!a->unattended || a->ui->dialog.kind || a->executing) return;
-    if (a->page < ST_PAGE_SUMMARY) { st_log(a, "unattended skip %s", st_page_name(a->page)); next(a); }
+    if (a->page < ST_PAGE_SUMMARY) { st_log(a, "unattended skip %s", st_page_name(a->page)); next(a); } /* l10n-ignore: log */
     else if (a->page == ST_PAGE_SUMMARY && a->plan_ok) install(a);
     else if (a->page == ST_PAGE_RESTART && a->restart_state == 0) begin_restart(a);
 }

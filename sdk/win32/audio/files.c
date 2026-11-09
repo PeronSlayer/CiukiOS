@@ -42,11 +42,12 @@ HANDLE wa_file_open(const void *name, int wide) {
   return w32_ciuki_call(&a, sizeof(a)) || a.error ? K32_INVALID
                                                   : (HANDLE)(uintptr_t)a.result;
 }
+/* fx-l10n: FindResourceW, as Windows PlaySound/mmioOpen do: the language is
+ * the user's UI language (formerly a fixed 0x409). */
+extern void *W32API FindResourceW(void *, const WCHAR *, const WCHAR *);
 void *wa_resource_w(void *module, const WCHAR *name) {
   static const WCHAR type[] = {'W', 'A', 'V', 'E', 0};
-  struct w32_resource_info info = {(uintptr_t)type, (uintptr_t)name, 0x409};
   if (!module)
     module = NtCurrentTeb()->ProcessEnvironmentBlock->ImageBaseAddress;
-  void *resource = 0;
-  return LdrFindResource_U(module, &info, 3, &resource) ? 0 : resource;
+  return FindResourceW(module, name, type);
 }

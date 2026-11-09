@@ -212,8 +212,34 @@ static struct w32_resource_key key(uintptr_t v) {
     return k;
 }
 #define LANG_PRIMARY(l) ((l) & 0x3ff)
-/* Language fallback of the era: requested, primary/neutral, neutral, the
- * user default (US English until f5-06 supplies the locale), any. */
+/* fx-l10n: the UI languages a LANG_NEUTRAL lookup falls back to (MUI model,
+ * docs/design/localization.md 5.4). kernel32 publishes them, read from the
+ * user's and the machine's desktop.cfg, before its first resource lookup;
+ * until then both are US English, the behaviour before fx-l10n. */
+static volatile uint16_t ui_user = 0x409, ui_system = 0x409;
+void W32API w32_set_ui_languages(uint16_t user, uint16_t system) {
+    ui_user = user ? user : 0x409;
+    ui_system = system ? system : 0x409;
+}
+NTSTATUS W32API NtQueryDefaultUILanguage(uint16_t *lang) {
+    if (!lang)
+        return STATUS_INVALID_PARAMETER;
+    *lang = ui_user;
+    return 0;
+}
+NTSTATUS W32API NtQueryInstallUILanguage(uint16_t *lang) {
+    if (!lang)
+        return STATUS_INVALID_PARAMETER;
+    *lang = ui_system;
+    return 0;
+}
+/* Language fallback (Wine 10 dlls/ntdll/resource.c find_entry): requested,
+ * its primary language (SUBLANG_NEUTRAL), neutral; for a LANG_NEUTRAL
+ * request the user UI language and its primary language (unless
+ * SUBLANG_SYS_DEFAULT), the system UI language and its primary language;
+ * then US English, English and, as before fx-l10n, any entry. The thread
+ * locale step of Wine is left out: CiukiOS's thread locale is the regional
+ * format, which does not choose the UI language (localization.md D5). */
 static NTSTATUS find(void *base, const struct w32_resource_info *info, ULONG level, void **out) {
     if (out)
         *out = 0;
@@ -233,15 +259,32 @@ static NTSTATUS find(void *base, const struct w32_resource_info *info, ULONG lev
                 status = (NTSTATUS)0xc000008b; /* STATUS_RESOURCE_NAME_NOT_FOUND */
             *out = status ? 0 : *out;
         } else {
-            ULONG lang = info->Language & 0xffff;
-            const ULONG order[] = {lang, LANG_PRIMARY(lang), 0, 0x409, 9, 0xffffffffu};
+            ULONG lang = info->Language & 0xffff, n = 0, order[10];
+            order[n++] = lang;
+            order[n++] = LANG_PRIMARY(lang);
+            order[n++] = 0;
+            if (!LANG_PRIMARY(lang)) {
+                ULONG user = ui_user, system = ui_system;
+                if ((lang >> 10) != 2) { /* SUBLANG_SYS_DEFAULT asks for the system default only */
+                    order[n++] = user;
+                    order[n++] = LANG_PRIMARY(user);
+                }
+                order[n++] = system;
+                order[n++] = LANG_PRIMARY(system);
+            }
+            order[n++] = 0x409;
+            order[n++] = 9;
+            order[n++] = 0xffffffffu;
             status = (NTSTATUS)0xc000008b;
             if (!w32_pe_resource_lookup(&m->pe, keys, 1, out))
                 status = (NTSTATUS)0xc000008a;
             else if (w32_pe_resource_lookup(&m->pe, keys, 2, out)) {
                 status = (NTSTATUS)0xc0000204; /* STATUS_RESOURCE_LANG_NOT_FOUND */
-                for (ULONG i = 0; i < 6 && status; i++) {
-                    if (i && order[i] == order[i - 1])
+                for (ULONG i = 0; i < n && status; i++) {
+                    int seen = 0;
+                    for (ULONG k = 0; k < i; k++)
+                        seen |= order[k] == order[i];
+                    if (seen)
                         continue;
                     keys[2].id = order[i];
                     if (w32_pe_resource_lookup(&m->pe, keys, 3, out))

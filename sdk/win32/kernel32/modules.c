@@ -150,10 +150,22 @@ static int resource_key(const void *name, int wide, WCHAR w[260], uintptr_t *out
   *out = (uintptr_t)w;
   return 1;
 }
+/* fx-l10n: ntdll's LANG_NEUTRAL fallback follows the UI languages (MUI);
+ * publish them once per process, before the first lookup. */
+extern uint16_t W32API GetUserDefaultUILanguage(void);
+extern uint16_t W32API GetSystemDefaultUILanguage(void);
+static void publish_ui_languages(void) {
+  static volatile int published;
+  if (published)
+    return;
+  w32_set_ui_languages(GetUserDefaultUILanguage(), GetSystemDefaultUILanguage());
+  published = 1;
+}
 static HANDLE resource_any(HANDLE h, const void *name, const void *type, DWORD lang,
                            int wide) {
   WCHAR n[260], t[260];
   uintptr_t a, b;
+  publish_ui_languages();
   if (!resource_key(name, wide, n, &a) || !resource_key(type, wide, t, &b))
     return 0;
   struct w32_resource_info info = {b, a, lang};

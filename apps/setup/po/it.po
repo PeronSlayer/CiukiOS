@@ -1,0 +1,1705 @@
+# CiukiOS setup: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS setup\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/setup/app.c
+msgid "Licence files and origin mapping (INDEX.TXT)"
+msgstr "File di licenza e corrispondenza delle origini (INDEX.TXT)"
+
+#: apps/setup/app.c
+msgid "Corresponding source archives and origins (SOURCES.TXT)"
+msgstr "Archivi dei sorgenti corrispondenti e origini (SOURCES.TXT)"
+
+#: apps/setup/app.c apps/setup/pages.c
+msgid "CiukiOS Setup"
+msgstr "Installazione di CiukiOS"
+
+#: apps/setup/app.c
+msgid "Type a computer name of at most 15 characters."
+msgstr "Digitare un nome computer di 15 caratteri al massimo."
+
+#: apps/setup/app.c
+msgid "Type a user name of 1 to 31 letters, digits, hyphens or underscores. SYSTEM, CiukiAdministrator, CiukiUser, Guest, Administrators, Users and Guests are reserved."
+msgstr "Digitare un nome utente da 1 a 31 lettere, cifre, trattini o caratteri di sottolineatura. SYSTEM, CiukiAdministrator, CiukiUser, Guest, Administrators, Users e Guests sono riservati."
+
+#: apps/setup/app.c
+msgid "Type a computer name of 1 to 15 letters, digits or hyphens. It cannot be only digits or start or end with a hyphen."
+msgstr "Digitare un nome computer da 1 a 15 lettere, cifre o trattini. Non può essere composto solo da cifre né iniziare o terminare con un trattino."
+
+#: apps/setup/app.c
+msgid "Type the date and time as YYYY-MM-DD HH:MM."
+msgstr "Digitare data e ora nel formato AAAA-MM-GG HH:MM."
+
+#: apps/setup/app.c
+msgid "Type a password of 8 to 63 characters: letters, digits, spaces and symbols."
+msgstr "Digitare una password da 8 a 63 caratteri: lettere, cifre, spazi e simboli."
+
+#: apps/setup/app.c
+msgid "The two passwords for your account do not match. Type them again."
+msgstr "Le due password dell'account non corrispondono. Digitarle di nuovo."
+
+#: apps/setup/app.c
+msgid "Type a recovery password of 8 to 63 characters for CiukiAdministrator."
+msgstr "Digitare una password di ripristino da 8 a 63 caratteri per CiukiAdministrator."
+
+#: apps/setup/app.c
+msgid "The two recovery passwords do not match. Type them again."
+msgstr "Le due password di ripristino non corrispondono. Digitarle di nuovo."
+
+#: apps/setup/app.c
+msgid "Setup cannot prepare the accounts yet: the system has not gathered enough randomness. Wait a few seconds, then type the passwords again."
+msgstr "Impossibile preparare ancora gli account: il sistema non ha raccolto abbastanza casualità. Attendere qualche secondo, quindi digitare di nuovo le password."
+
+#: apps/setup/app.c
+msgid "Setup cannot prepare the accounts. Type the passwords again."
+msgstr "Impossibile preparare gli account. Digitare di nuovo le password."
+
+#: apps/setup/app.c
+msgid "Type a valid IP address and subnet mask, or choose Automatic (DHCP). The gateway and the DNS server may be left empty."
+msgstr "Digitare un indirizzo IP e una subnet mask validi oppure scegliere Automatica (DHCP). Gateway e server DNS possono restare vuoti."
+
+#: apps/setup/app.c
+msgid "Retry"
+msgstr "Riprova"
+
+#: apps/setup/app.c apps/setup/pages.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/setup/app.c
+msgid "Programs are closed and devices have stopped.\nIt is now safe to turn off your computer."
+msgstr "I programmi sono chiusi e le periferiche arrestate.\nÈ ora possibile spegnere il computer."
+
+#: apps/setup/app.c
+#, c-format
+msgid "Programs are closed and devices have stopped.\nIt is now safe to turn off your computer.\nPower-off returned error %d."
+msgstr "I programmi sono chiusi e le periferiche arrestate.\nÈ ora possibile spegnere il computer.\nLo spegnimento ha restituito l'errore %d."
+
+#: apps/setup/app.c apps/setup/pages.c
+msgid "Shut down"
+msgstr "Arresta il sistema"
+
+#: apps/setup/app.c
+msgid "Power off"
+msgstr "Spegni"
+
+#: apps/setup/app.c
+msgid "Resume"
+msgstr "Riprendi"
+
+#: apps/setup/app.c
+msgid "Continue installation"
+msgstr "Continua l'installazione"
+
+#: apps/setup/app.c
+msgid "Exit Setup and power off?"
+msgstr "Uscire dall'installazione e spegnere il computer?"
+
+#: apps/setup/app.c
+msgid "The installation is incomplete. If you power off now, the disk is not bootable. Restart Setup from the CD to install again.\n\nExit Setup and power off?"
+msgstr "L'installazione non è completa. Spegnendo ora, il disco non sarà avviabile. Riavviare l'installazione dal CD per installare di nuovo.\n\nUscire dall'installazione e spegnere il computer?"
+
+#: apps/setup/app.c
+msgid "Exit Setup and power off the computer? If Setup did not complete, restart from the CD to install again."
+msgstr "Uscire dall'installazione e spegnere il computer? Se l'installazione non è stata completata, riavviare dal CD per installare di nuovo."
+
+#: apps/setup/app.c
+msgid "CiukiOS is not installed. Nothing has been written to the disk.\n\nExit Setup and power off the computer?"
+msgstr "CiukiOS non è installato. Sul disco non è stato scritto nulla.\n\nUscire dall'installazione e spegnere il computer?"
+
+#: apps/setup/app.c
+#, c-format
+msgid "\n\nFile: %s"
+msgstr "\n\nFile: %s"
+
+#: apps/setup/app.c
+#, c-format
+msgid "\n\nSectors: LBA %llu, %llu sectors"
+msgstr "\n\nSettori: LBA %llu, %llu settori"
+
+#: apps/setup/app.c apps/setup/pages.c
+msgid "Hardware report"
+msgstr "Rapporto hardware"
+
+#: apps/setup/app.c
+#, c-format
+msgid "Setup cannot read %s (error %d)."
+msgstr "Impossibile leggere %s (errore %d)."
+
+#: apps/setup/app.c
+msgid "The account database is intact. CiukiAdministrator already has a password; Setup replaces it."
+msgstr "Il database degli account è integro. CiukiAdministrator ha già una password, che verrà sostituita."
+
+#: apps/setup/app.c
+msgid "The account database is intact. CiukiAdministrator has no password yet; Setup sets one."
+msgstr "Il database degli account è integro. CiukiAdministrator non ha ancora una password, che verrà impostata."
+
+#: apps/setup/app.c
+msgid "An earlier change to the accounts is waiting to finish. Start CiukiOS normally once, then run the repair again if you still cannot sign in."
+msgstr "Una modifica precedente agli account è in attesa di completamento. Avviare CiukiOS normalmente una volta, quindi ripetere il ripristino se non è ancora possibile accedere."
+
+#: apps/setup/app.c
+msgid "The account files of this installation are damaged or inconsistent. Setup cannot repair them: back up your data and reinstall CiukiOS."
+msgstr "I file degli account di questa installazione sono danneggiati o incoerenti e l'installazione non è in grado di ripristinarli: eseguire il backup dei dati e reinstallare CiukiOS."
+
+#: apps/setup/app.c
+msgid "Setup cannot read the account files of this installation."
+msgstr "Impossibile leggere i file degli account di questa installazione."
+
+#: apps/setup/app.c
+msgid "Type a recovery password of 8 to 63 characters: letters, digits, spaces and symbols."
+msgstr "Digitare una password di ripristino da 8 a 63 caratteri: lettere, cifre, spazi e simboli."
+
+#: apps/setup/app.c
+msgid "The two passwords do not match. Type them again."
+msgstr "Le due password non corrispondono. Digitarle di nuovo."
+
+#: apps/setup/app.c apps/setup/pages.c
+msgid "Reset the recovery password"
+msgstr "Reimposta la password di ripristino"
+
+#: apps/setup/app.c apps/setup/pages.c
+msgid "Reset password"
+msgstr "Reimposta password"
+
+#: apps/setup/app.c
+#, c-format
+msgid "Set a new password for CiukiAdministrator on the installation on drive %c:?\n\nSetup writes the account files of that installation. The other files and accounts are not changed."
+msgstr "Impostare una nuova password per CiukiAdministrator nell'installazione sull'unità %c:?\n\nVerranno scritti i file degli account di quell'installazione. Gli altri file e account non vengono modificati."
+
+#: apps/setup/app.c
+msgid "The system has not gathered enough randomness yet. Close this page, wait a few seconds and try again."
+msgstr "Il sistema non ha ancora raccolto abbastanza casualità. Chiudere la pagina, attendere qualche secondo e riprovare."
+
+#: apps/setup/app.c
+#, c-format
+msgid "Setup could not write the account files (error %d). If a change was written, CiukiOS finishes it at the next start."
+msgstr "Impossibile scrivere i file degli account (errore %d). Se una modifica è stata scritta, CiukiOS la completa al prossimo avvio."
+
+#: apps/setup/app.c
+msgid "Exit Setup"
+msgstr "Esci dall'installazione"
+
+#: apps/setup/app.c
+msgid "Exit Setup and restart the computer? If Setup did not complete, restart from the CD to install again."
+msgstr "Uscire dall'installazione e riavviare il computer? Se l'installazione non è stata completata, riavviare dal CD per installare di nuovo."
+
+#: apps/setup/app.c
+msgid "CiukiOS is not installed. Nothing has been written to the disk.\n\nExit Setup and restart the computer?"
+msgstr "CiukiOS non è installato. Sul disco non è stato scritto nulla.\n\nUscire dall'installazione e riavviare il computer?"
+
+#: apps/setup/app.c
+msgid "Cancel installation"
+msgstr "Annulla installazione"
+
+#: apps/setup/app.c
+msgid "Continue"
+msgstr "Continua"
+
+#: apps/setup/app.c
+msgid "Cancel the installation"
+msgstr "Annulla l'installazione"
+
+#: apps/setup/app.c
+msgid "If you cancel now, the disk is not bootable. Restart Setup from the CD to install again.\n\nCancel the installation?"
+msgstr "Annullando ora, il disco non sarà avviabile. Riavviare l'installazione dal CD per installare di nuovo.\n\nAnnullare l'installazione?"
+
+#: apps/setup/app.c
+msgid "CiukiOS Setup Help"
+msgstr "Guida dell'installazione di CiukiOS"
+
+#: apps/setup/catalog.c
+msgid "CiukiOS system, desktop, Control Panel, Files, Music, Paint, Notepad"
+msgstr "Sistema CiukiOS, desktop, Pannello di controllo, Files, Musica, Paint, Blocco note"
+
+#: apps/setup/catalog.c
+msgid "DOS personality (CiukiDOS, DOS Box, DPMI, Sound Blaster, IPX LAN)"
+msgstr "Personalità DOS (CiukiDOS, DOS Box, DPMI, Sound Blaster, LAN IPX)"
+
+#: apps/setup/catalog.c
+msgid "Windows 9x game personality (Win32, DirectX 7 class, OpenGL)"
+msgstr "Personalità per i giochi Windows 9x (Win32, classe DirectX 7, OpenGL)"
+
+#: apps/setup/catalog.c
+msgid "NetSurf web browser with HTTPS"
+msgstr "Browser Web NetSurf con HTTPS"
+
+#: apps/setup/catalog.c
+msgid "Shareware games: DOOM, Quake, Wolfenstein 3D"
+msgstr "Giochi shareware: DOOM, Quake, Wolfenstein 3D"
+
+#: apps/setup/catalog.c
+msgid "Developer tools: CiukIDE, TCC, Lua, SDK samples"
+msgstr "Strumenti di sviluppo: CiukIDE, TCC, Lua, esempi dell'SDK"
+
+#: apps/setup/catalog.c
+msgid "General MIDI soundfont for Windows game music"
+msgstr "Soundfont General MIDI per la musica dei giochi Windows"
+
+#: apps/setup/catalog.c
+msgid "Install the source archives"
+msgstr "Installa gli archivi dei sorgenti"
+
+#: apps/setup/catalog.c
+msgid "Italian (QWERTY, 142)"
+msgstr "Italiana (QWERTY, 142)"
+
+#: apps/setup/catalog.c
+msgid "US English (101)"
+msgstr "Inglese (Stati Uniti, 101)"
+
+#: apps/setup/catalog.c
+msgid "CiukiOS runs DOS games in their own virtual machine with a Sound Blaster 16 and an IPX network card, so DOOM and Duke Nukem 3D play on the LAN exactly as they did in 1996. Press F12 in the DOS Box to change the kernel, memory and network settings per game."
+msgstr "CiukiOS esegue i giochi DOS in una macchina virtuale propria con una Sound Blaster 16 e una scheda di rete IPX, così DOOM e Duke Nukem 3D si giocano in LAN esattamente come nel 1996. Premere F12 in DOS Box per cambiare kernel, memoria e impostazioni di rete di ogni gioco."
+
+#: apps/setup/catalog.c
+msgid "Everything you choose in Setup can be added or removed later from Control Panel › Programs."
+msgstr "Tutto ciò che si sceglie durante l'installazione può essere aggiunto o rimosso in seguito da Pannello di controllo › Programmi."
+
+#: apps/setup/catalog.c
+msgid "If the screen stays black after a restart, press S at the boot menu for safe video."
+msgstr "Se dopo il riavvio lo schermo resta nero, premere S nel menu di avvio per la modalità video sicura."
+
+#: apps/setup/catalog.c
+msgid "Secure web sites (HTTPS) need a correct clock. Setup writes the time you confirmed to the battery-backed clock of this computer."
+msgstr "I siti Web protetti (HTTPS) richiedono un orologio corretto. L'installazione scrive l'ora confermata nell'orologio a batteria del computer."
+
+#: apps/setup/catalog.c
+msgid "CiukiOS is dedicated to Ciuki, the dog in the portrait."
+msgstr "CiukiOS è dedicato a Ciuki, il cane del ritratto."
+
+#: apps/setup/catalog.c
+msgid "Setup cannot read the CD"
+msgstr "Impossibile leggere il CD"
+
+#: apps/setup/catalog.c
+msgid "Insert the CiukiOS Setup CD"
+msgstr "Inserire il CD di installazione di CiukiOS"
+
+#: apps/setup/catalog.c
+msgid "Wrong or damaged Setup CD"
+msgstr "CD di installazione errato o danneggiato"
+
+#: apps/setup/catalog.c
+msgid "The hard disk is full"
+msgstr "Il disco rigido è pieno"
+
+#: apps/setup/catalog.c
+msgid "The disk has changed"
+msgstr "Il disco è cambiato"
+
+#: apps/setup/catalog.c
+msgid "Setup was cancelled"
+msgstr "Installazione annullata"
+
+#: apps/setup/catalog.c
+msgid "Not enough memory"
+msgstr "Memoria insufficiente"
+
+#: apps/setup/catalog.c
+msgid "Setup cannot write to the hard disk"
+msgstr "Impossibile scrivere sul disco rigido"
+
+#: apps/setup/catalog.c
+msgid "Setup cannot read the CD. Clean the disc and check that the drive is closed, then choose Retry."
+msgstr "Impossibile leggere il CD. Pulire il disco e verificare che l'unità sia chiusa, quindi scegliere Riprova."
+
+#: apps/setup/catalog.c
+msgid "Insert the CiukiOS Setup CD into the drive, then choose Retry."
+msgstr "Inserire nell'unità il CD di installazione di CiukiOS, quindi scegliere Riprova."
+
+#: apps/setup/catalog.c
+msgid "The CD in the drive is not the Setup CD that started this installation, or a file on it is damaged."
+msgstr "Il CD nell'unità non è quello da cui è stata avviata l'installazione, oppure un file del CD è danneggiato."
+
+#: apps/setup/catalog.c
+msgid "The hard disk did not accept the data written to it."
+msgstr "Il disco rigido non ha accettato i dati scritti."
+
+#: apps/setup/catalog.c
+msgid "The disk did not confirm the write."
+msgstr "Il disco non ha confermato la scrittura."
+
+#: apps/setup/catalog.c
+msgid "The hard disk has no space left for the selected components."
+msgstr "Sul disco rigido non c'è spazio sufficiente per i componenti selezionati."
+
+#: apps/setup/catalog.c
+msgid "The disk has changed since the preview."
+msgstr "Il disco è cambiato rispetto all'anteprima."
+
+#: apps/setup/catalog.c
+msgid "Setup could not take exclusive control of the hard disk."
+msgstr "Impossibile ottenere il controllo esclusivo del disco rigido."
+
+#: apps/setup/catalog.c
+msgid "The check of the new system volume found errors."
+msgstr "La verifica del nuovo volume di sistema ha rilevato errori."
+
+#: apps/setup/catalog.c
+msgid "Setup was cancelled before the installation was complete."
+msgstr "L'installazione è stata annullata prima del completamento."
+
+#: apps/setup/catalog.c
+msgid "Setup ran out of memory and stopped instead of continuing with less."
+msgstr "Memoria esaurita: l'installazione si è interrotta invece di proseguire con meno memoria."
+
+#: apps/setup/catalog.c
+msgid "Setup stopped because of an internal error."
+msgstr "L'installazione si è interrotta per un errore interno."
+
+#: apps/setup/catalog.c
+msgid "(GMT-12:00) International Date Line West"
+msgstr "(GMT-12:00) Linea cambiamento data occidentale"
+
+#: apps/setup/catalog.c
+msgid "(GMT-11:00) Midway Island, Samoa"
+msgstr "(GMT-11:00) Isole Midway, Samoa"
+
+#: apps/setup/catalog.c
+msgid "(GMT-10:00) Hawaii"
+msgstr "(GMT-10:00) Hawaii"
+
+#: apps/setup/catalog.c
+msgid "(GMT-09:30) Marquesas Islands"
+msgstr "(GMT-09:30) Isole Marchesi"
+
+#: apps/setup/catalog.c
+msgid "(GMT-09:00) Alaska"
+msgstr "(GMT-09:00) Alaska"
+
+#: apps/setup/catalog.c
+msgid "(GMT-08:00) Pacific Time (US and Canada)"
+msgstr "(GMT-08:00) Ora del Pacifico (USA e Canada)"
+
+#: apps/setup/catalog.c
+msgid "(GMT-07:00) Arizona"
+msgstr "(GMT-07:00) Arizona"
+
+#: apps/setup/catalog.c
+msgid "(GMT-07:00) Mountain Time (US and Canada)"
+msgstr "(GMT-07:00) Ora Mountain (USA e Canada)"
+
+#: apps/setup/catalog.c
+msgid "(GMT-06:00) Central Time (US and Canada)"
+msgstr "(GMT-06:00) Ora centrale (USA e Canada)"
+
+#: apps/setup/catalog.c
+msgid "(GMT-06:00) Mexico City"
+msgstr "(GMT-06:00) Città del Messico"
+
+#: apps/setup/catalog.c
+msgid "(GMT-06:00) Saskatchewan"
+msgstr "(GMT-06:00) Saskatchewan"
+
+#: apps/setup/catalog.c
+msgid "(GMT-05:00) Eastern Time (US and Canada)"
+msgstr "(GMT-05:00) Ora orientale (USA e Canada)"
+
+#: apps/setup/catalog.c
+msgid "(GMT-05:00) Bogota, Lima, Quito"
+msgstr "(GMT-05:00) Bogotá, Lima, Quito"
+
+#: apps/setup/catalog.c
+msgid "(GMT-04:00) Atlantic Time (Canada)"
+msgstr "(GMT-04:00) Ora atlantica (Canada)"
+
+#: apps/setup/catalog.c
+msgid "(GMT-04:00) Caracas, La Paz"
+msgstr "(GMT-04:00) Caracas, La Paz"
+
+#: apps/setup/catalog.c
+msgid "(GMT-03:30) Newfoundland"
+msgstr "(GMT-03:30) Terranova"
+
+#: apps/setup/catalog.c
+msgid "(GMT-03:00) Brasilia"
+msgstr "(GMT-03:00) Brasilia"
+
+#: apps/setup/catalog.c
+msgid "(GMT-03:00) Buenos Aires"
+msgstr "(GMT-03:00) Buenos Aires"
+
+#: apps/setup/catalog.c
+msgid "(GMT-02:00) Mid-Atlantic"
+msgstr "(GMT-02:00) Medio Atlantico"
+
+#: apps/setup/catalog.c
+msgid "(GMT-01:00) Azores"
+msgstr "(GMT-01:00) Azzorre"
+
+#: apps/setup/catalog.c
+msgid "(GMT-01:00) Cape Verde Islands"
+msgstr "(GMT-01:00) Isole di Capo Verde"
+
+#: apps/setup/catalog.c
+msgid "(GMT) Coordinated Universal Time"
+msgstr "(GMT) Ora universale coordinata"
+
+#: apps/setup/catalog.c
+msgid "(GMT) Dublin, Edinburgh, Lisbon, London"
+msgstr "(GMT) Dublino, Edimburgo, Lisbona, Londra"
+
+#: apps/setup/catalog.c
+msgid "(GMT+01:00) Amsterdam, Berlin, Bern, Rome, Stockholm, Vienna"
+msgstr "(GMT+01:00) Amsterdam, Berlino, Berna, Roma, Stoccolma, Vienna"
+
+#: apps/setup/catalog.c
+msgid "(GMT+01:00) Brussels, Copenhagen, Madrid, Paris"
+msgstr "(GMT+01:00) Bruxelles, Copenaghen, Madrid, Parigi"
+
+#: apps/setup/catalog.c
+msgid "(GMT+01:00) West Central Africa"
+msgstr "(GMT+01:00) Africa centro-occidentale"
+
+#: apps/setup/catalog.c
+msgid "(GMT+02:00) Athens, Bucharest"
+msgstr "(GMT+02:00) Atene, Bucarest"
+
+#: apps/setup/catalog.c
+msgid "(GMT+02:00) Helsinki, Kyiv, Riga, Sofia, Tallinn, Vilnius"
+msgstr "(GMT+02:00) Helsinki, Kiev, Riga, Sofia, Tallinn, Vilnius"
+
+#: apps/setup/catalog.c
+msgid "(GMT+02:00) Cairo"
+msgstr "(GMT+02:00) Il Cairo"
+
+#: apps/setup/catalog.c
+msgid "(GMT+02:00) Jerusalem"
+msgstr "(GMT+02:00) Gerusalemme"
+
+#: apps/setup/catalog.c
+msgid "(GMT+02:00) Harare, Pretoria"
+msgstr "(GMT+02:00) Harare, Pretoria"
+
+#: apps/setup/catalog.c
+msgid "(GMT+03:00) Moscow, St. Petersburg"
+msgstr "(GMT+03:00) Mosca, San Pietroburgo"
+
+#: apps/setup/catalog.c
+msgid "(GMT+03:00) Istanbul"
+msgstr "(GMT+03:00) Istanbul"
+
+#: apps/setup/catalog.c
+msgid "(GMT+03:00) Nairobi"
+msgstr "(GMT+03:00) Nairobi"
+
+#: apps/setup/catalog.c
+msgid "(GMT+03:30) Tehran"
+msgstr "(GMT+03:30) Teheran"
+
+#: apps/setup/catalog.c
+msgid "(GMT+04:00) Abu Dhabi, Muscat"
+msgstr "(GMT+04:00) Abu Dhabi, Mascate"
+
+#: apps/setup/catalog.c
+msgid "(GMT+04:00) Baku"
+msgstr "(GMT+04:00) Baku"
+
+#: apps/setup/catalog.c
+msgid "(GMT+04:30) Kabul"
+msgstr "(GMT+04:30) Kabul"
+
+#: apps/setup/catalog.c
+msgid "(GMT+05:00) Islamabad, Karachi"
+msgstr "(GMT+05:00) Islamabad, Karachi"
+
+#: apps/setup/catalog.c
+msgid "(GMT+05:00) Tashkent"
+msgstr "(GMT+05:00) Tashkent"
+
+#: apps/setup/catalog.c
+msgid "(GMT+05:30) Chennai, Kolkata, Mumbai, New Delhi"
+msgstr "(GMT+05:30) Chennai, Calcutta, Mumbai, Nuova Delhi"
+
+#: apps/setup/catalog.c
+msgid "(GMT+05:45) Kathmandu"
+msgstr "(GMT+05:45) Kathmandu"
+
+#: apps/setup/catalog.c
+msgid "(GMT+06:00) Dhaka"
+msgstr "(GMT+06:00) Dacca"
+
+#: apps/setup/catalog.c
+msgid "(GMT+06:30) Yangon (Rangoon)"
+msgstr "(GMT+06:30) Yangon (Rangoon)"
+
+#: apps/setup/catalog.c
+msgid "(GMT+07:00) Bangkok, Hanoi, Jakarta"
+msgstr "(GMT+07:00) Bangkok, Hanoi, Giacarta"
+
+#: apps/setup/catalog.c
+msgid "(GMT+08:00) Beijing, Chongqing, Hong Kong, Urumqi"
+msgstr "(GMT+08:00) Pechino, Chongqing, Hong Kong, Urumqi"
+
+#: apps/setup/catalog.c
+msgid "(GMT+08:00) Kuala Lumpur, Singapore"
+msgstr "(GMT+08:00) Kuala Lumpur, Singapore"
+
+#: apps/setup/catalog.c
+msgid "(GMT+08:00) Perth"
+msgstr "(GMT+08:00) Perth"
+
+#: apps/setup/catalog.c
+msgid "(GMT+09:00) Osaka, Sapporo, Tokyo"
+msgstr "(GMT+09:00) Osaka, Sapporo, Tokyo"
+
+#: apps/setup/catalog.c
+msgid "(GMT+09:00) Seoul"
+msgstr "(GMT+09:00) Seul"
+
+#: apps/setup/catalog.c
+msgid "(GMT+09:30) Adelaide"
+msgstr "(GMT+09:30) Adelaide"
+
+#: apps/setup/catalog.c
+msgid "(GMT+09:30) Darwin"
+msgstr "(GMT+09:30) Darwin"
+
+#: apps/setup/catalog.c
+msgid "(GMT+10:00) Brisbane"
+msgstr "(GMT+10:00) Brisbane"
+
+#: apps/setup/catalog.c
+msgid "(GMT+10:00) Canberra, Melbourne, Sydney"
+msgstr "(GMT+10:00) Canberra, Melbourne, Sydney"
+
+#: apps/setup/catalog.c
+msgid "(GMT+10:00) Guam, Port Moresby"
+msgstr "(GMT+10:00) Guam, Port Moresby"
+
+#: apps/setup/catalog.c
+msgid "(GMT+11:00) Solomon Is., New Caledonia"
+msgstr "(GMT+11:00) Isole Salomone, Nuova Caledonia"
+
+#: apps/setup/catalog.c
+msgid "(GMT+12:00) Auckland, Wellington"
+msgstr "(GMT+12:00) Auckland, Wellington"
+
+#: apps/setup/catalog.c
+msgid "(GMT+12:00) Fiji"
+msgstr "(GMT+12:00) Figi"
+
+#: apps/setup/catalog.c
+msgid "(GMT+13:00) Nuku'alofa"
+msgstr "(GMT+13:00) Nuku'alofa"
+
+#: apps/setup/catalog.c
+msgid "(GMT+14:00) Kiritimati Island"
+msgstr "(GMT+14:00) Isola Kiritimati"
+
+#: apps/setup/hw.c
+msgid "Processor"
+msgstr "Processore"
+
+#: apps/setup/hw.c
+#, c-format
+msgid "%s, CMOV present"
+msgstr "%s, CMOV presente"
+
+#: apps/setup/hw.c
+msgid "Memory"
+msgstr "Memoria"
+
+#: apps/setup/hw.c
+#, c-format
+msgid "%llu MiB usable (minimum 128 MiB)"
+msgstr "%llu MiB utilizzabili (minimo 128 MiB)"
+
+#: apps/setup/hw.c
+msgid "Usable memory not reported (minimum 128 MiB)"
+msgstr "Memoria utilizzabile non segnalata (minimo 128 MiB)"
+
+#: apps/setup/hw.c
+msgid "Firmware"
+msgstr "Firmware"
+
+#: apps/setup/hw.c
+msgid "BIOS with E820 map, INT 13h extensions, A20"
+msgstr "BIOS con mappa E820, estensioni INT 13h, A20"
+
+#: apps/setup/hw.c
+msgid "Hard disk"
+msgstr "Disco rigido"
+
+#: apps/setup/hw.c
+msgid "No hard disk on ATA 0:0 (primary master). This Beta installs only to that disk."
+msgstr "Nessun disco rigido su ATA 0:0 (master primario). Questa Beta si installa solo su quel disco."
+
+#: apps/setup/hw.c
+#, c-format
+msgid "ATA 0:0 %s, %s: %s"
+msgstr "ATA 0:0 %s, %s: %s"
+
+#: apps/setup/hw.c
+#, c-format
+msgid "ATA 0:0 %s, %s%s%s; CiukiOS uses the first 128 GB"
+msgstr "ATA 0:0 %s, %s%s%s; CiukiOS usa i primi 128 GB"
+
+#: apps/setup/hw.c
+#, c-format
+msgid "ATA 0:0 %s, %s%s%s"
+msgstr "ATA 0:0 %s, %s%s%s"
+
+#: apps/setup/hw.c
+msgid "CD-ROM"
+msgstr "CD-ROM"
+
+#: apps/setup/hw.c
+#, c-format
+msgid "ATAPI %u:%u %s, Setup CD in the drive"
+msgstr "ATAPI %u:%u %s, CD di installazione nell'unità"
+
+#: apps/setup/hw.c
+msgid "No ATAPI drive with the CiukiOS Setup CD was found."
+msgstr "Nessuna unità ATAPI con il CD di installazione di CiukiOS trovata."
+
+#: apps/setup/hw.c
+msgid "Display"
+msgstr "Schermo"
+
+#: apps/setup/hw.c
+#, c-format
+msgid "%.60s, %ux%ux%u: Setup needs a VBE 2.0 linear frame buffer of at least 640x480 with 15-bit colour"
+msgstr "%.60s, %ux%ux%u: l'installazione richiede un frame buffer lineare VBE 2.0 di almeno 640x480 a 15 bit di colore"
+
+#: apps/setup/hw.c
+#, c-format
+msgid "%.60s, VBE %u.%u, %u×%u×%u; 2D accelerator will be tested at first boot"
+msgstr "%.60s, VBE %u.%u, %u×%u×%u; l'acceleratore 2D verrà verificato al primo avvio"
+
+#: apps/setup/hw.c
+#, c-format
+msgid "%.60s, VBE %u.%u, %u×%u×%u"
+msgstr "%.60s, VBE %u.%u, %u×%u×%u"
+
+#: apps/setup/hw.c
+msgid "Input"
+msgstr "Input"
+
+#: apps/setup/hw.c
+#, c-format
+msgid "%.60s and %.60s (BIOS input)"
+msgstr "%.60s e %.60s (input BIOS)"
+
+#: apps/setup/hw.c
+#, c-format
+msgid "%.60s and %.60s"
+msgstr "%.60s e %.60s"
+
+#: apps/setup/hw.c
+#, c-format
+msgid "%.60s; no mouse (Setup needs only the keyboard)"
+msgstr "%.60s; nessun mouse (l'installazione richiede solo la tastiera)"
+
+#: apps/setup/hw.c
+msgid "No keyboard reported by the input driver"
+msgstr "Nessuna tastiera segnalata dal driver di input"
+
+#: apps/setup/hw.c
+msgid "Audio"
+msgstr "Audio"
+
+#: apps/setup/hw.c
+#, c-format
+msgid "%.64s"
+msgstr "%.64s"
+
+#: apps/setup/hw.c
+msgid "No supported audio device; games run without sound"
+msgstr "Nessuna periferica audio supportata; i giochi saranno senza audio"
+
+#: apps/setup/hw.c apps/setup/pages.c
+msgid "Network"
+msgstr "Rete"
+
+#: apps/setup/hw.c
+#, c-format
+msgid "%.64s, link up"
+msgstr "%.64s, collegamento attivo"
+
+#: apps/setup/hw.c
+#, c-format
+msgid "%.64s, cable not connected"
+msgstr "%.64s, cavo non collegato"
+
+#: apps/setup/hw.c
+msgid "No supported network adapter; LAN play and Internet are not available"
+msgstr "Nessuna scheda di rete supportata; gioco in LAN e Internet non disponibili"
+
+#: apps/setup/hw.c
+msgid "Profile"
+msgstr "Profilo"
+
+#: apps/setup/hw.c
+msgid "Generic PC of the 1998–2004 hardware baseline"
+msgstr "PC generico dei requisiti hardware 1998–2004"
+
+#: apps/setup/pages.c
+msgid "Welcome"
+msgstr "Benvenuto"
+
+#: apps/setup/pages.c
+msgid "Licence"
+msgstr "Licenza"
+
+#: apps/setup/pages.c
+msgid "Hardware check"
+msgstr "Verifica dell'hardware"
+
+#: apps/setup/pages.c
+msgid "Destination disk"
+msgstr "Disco di destinazione"
+
+#: apps/setup/pages.c
+msgid "Components"
+msgstr "Componenti"
+
+#: apps/setup/pages.c
+msgid "User and computer"
+msgstr "Utente e computer"
+
+#: apps/setup/pages.c
+msgid "Copy files"
+msgstr "Copia dei file"
+
+#: apps/setup/pages.c
+msgid "F1 Help · F3 Exit Setup · F10 Continue"
+msgstr "F1 Guida · F3 Esci · F10 Continua"
+
+#: apps/setup/pages.c
+msgid "Setup log kept in memory until installation"
+msgstr "Registro dell'installazione in memoria fino alla copia"
+
+#: apps/setup/pages.c
+msgid "Cancelling now leaves the disk unbootable; Setup can be restarted from the CD."
+msgstr "Annullando ora il disco non sarà avviabile; l'installazione può essere riavviata dal CD."
+
+#: apps/setup/pages.c
+msgid "Thank you for trying CiukiOS."
+msgstr "Grazie per aver provato CiukiOS."
+
+#: apps/setup/pages.c
+msgid "F1 Help · F10 Restart"
+msgstr "F1 Guida · F10 Riavvia"
+
+#: apps/setup/pages.c
+msgid "Setup log kept in memory only"
+msgstr "Registro dell'installazione solo in memoria"
+
+#: apps/setup/pages.c
+msgid "F1 Help · Esc Close"
+msgstr "F1 Guida · Esc Chiudi"
+
+#: apps/setup/pages.c
+msgid "Welcome to CiukiOS Setup"
+msgstr "Installazione di CiukiOS"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Setup installs %s on this computer: the Ciuki kernel, the desktop, the DOS and Windows game personalities, the NetSurf browser and the bundled shareware games."
+msgstr "Verrà installato %s su questo computer: il kernel Ciuki, il desktop, le personalità per i giochi DOS e Windows, il browser NetSurf e i giochi shareware inclusi."
+
+#: apps/setup/pages.c
+msgid "The whole installation takes about 15 minutes on a 1998–2004 PC. Setup will restart the computer once; remove the CD when asked."
+msgstr "L'installazione richiede circa 15 minuti su un PC del 1998–2004. Il computer verrà riavviato una volta; rimuovere il CD quando richiesto."
+
+#: apps/setup/pages.c
+msgid "Before you begin\n· Back up any data on the destination disk.\n· Connect the network cable if you want LAN play and Internet.\n· Keep the CD in the drive until Setup asks to remove it."
+msgstr "Prima di iniziare\n· Eseguire il backup dei dati del disco di destinazione.\n· Collegare il cavo di rete per il gioco in LAN e Internet.\n· Lasciare il CD nell'unità finché non viene chiesto di rimuoverlo."
+
+#: apps/setup/pages.c
+msgid "Licence agreements"
+msgstr "Contratti di licenza"
+
+#: apps/setup/pages.c
+msgid "CiukiOS is free software. Read the licences of the system and of the bundled components; Setup installs the full texts in \\System\\Licenses."
+msgstr "CiukiOS è software libero. Leggere le licenze del sistema e dei componenti inclusi; i testi completi vengono installati in \\System\\Licenses."
+
+#: apps/setup/pages.c
+msgid "CiukiOS kernel, desktop and tools — GNU GPL v2.0 only"
+msgstr "Kernel, desktop e strumenti di CiukiOS — solo GNU GPL v2.0"
+
+#: apps/setup/pages.c
+msgid "Unified DOS kernel (FreeDOS 1.3 fork) — GNU GPL v2.0 or later; source archive on the CD in \\SOURCES."
+msgstr "Kernel DOS unificato (fork di FreeDOS 1.3) — GNU GPL v2.0 o successiva; archivio dei sorgenti sul CD in \\SOURCES."
+
+#: apps/setup/pages.c
+msgid "lwIP 2.2.1 — BSD-3-Clause · NetSurf 3.11 — GPL v2 with OpenSSL exception · BearSSL — MIT"
+msgstr "lwIP 2.2.1 — BSD-3-Clause · NetSurf 3.11 — GPL v2 con eccezione OpenSSL · BearSSL — MIT"
+
+#: apps/setup/pages.c
+msgid "FreeType — FTL · TinyGL — BSD · zlib, libpng — zlib/libpng · Tango icons — Public Domain"
+msgstr "FreeType — FTL · TinyGL — BSD · zlib, libpng — zlib/libpng · icone Tango — pubblico dominio"
+
+#: apps/setup/pages.c
+msgid "Reused Wine DLLs — LGPL v2.1 or later · jitterentropy — BSD-3-Clause"
+msgstr "DLL di Wine riutilizzate — LGPL v2.1 o successiva · jitterentropy — BSD-3-Clause"
+
+#: apps/setup/pages.c
+msgid "Shareware games: DOOM, Quake, Wolfenstein 3D — unchanged shareware packages; see each VENDOR.DOC / licence file."
+msgstr "Giochi shareware: DOOM, Quake, Wolfenstein 3D — pacchetti shareware invariati; vedere il file VENDOR.DOC o di licenza di ciascuno."
+
+#: apps/setup/pages.c
+msgid "Corresponding source on this CD: \\SOURCES\\CIUKIOS.ZIP (CiukiOS), \\SOURCES\\UNIDOS.ZIP (unified DOS kernel) and \\SOURCES\\WINE100.TXZ (Wine 10.0); \\LICENSES\\SOURCES.TXT says which archive belongs to which program."
+msgstr "Sorgenti corrispondenti su questo CD: \\SOURCES\\CIUKIOS.ZIP (CiukiOS), \\SOURCES\\UNIDOS.ZIP (kernel DOS unificato) e \\SOURCES\\WINE100.TXZ (Wine 10.0); \\LICENSES\\SOURCES.TXT indica a quale programma appartiene ciascun archivio."
+
+#: apps/setup/pages.c
+msgid "CiukiOS comes with ABSOLUTELY NO WARRANTY. It is free software, and you are welcome to redistribute it under the terms of the GNU General Public License version 2."
+msgstr "CiukiOS è fornito ASSOLUTAMENTE SENZA ALCUNA GARANZIA. È software libero e può essere ridistribuito alle condizioni della GNU General Public License versione 2."
+
+#: apps/setup/pages.c
+msgid "Full texts (select a document and press Enter):"
+msgstr "Testi completi (selezionare un documento e premere Invio):"
+
+#: apps/setup/pages.c
+msgid "I have read the licences and accept them."
+msgstr "Ho letto le licenze e le accetto."
+
+#: apps/setup/pages.c
+msgid "Setup detected this hardware. Items marked with a warning still work with a fallback; a stop sign would prevent installation."
+msgstr "È stato rilevato questo hardware. Gli elementi con un avviso funzionano con una soluzione alternativa; un segnale di stop impedirebbe l'installazione."
+
+#: apps/setup/pages.c
+msgid "Save hardware report to USB…"
+msgstr "Salva il rapporto hardware su USB…"
+
+#: apps/setup/pages.c
+msgid "Where do you want to install CiukiOS?"
+msgstr "Dove si desidera installare CiukiOS?"
+
+#: apps/setup/pages.c
+msgid "Use the entire disk (recommended): MBR, one FAT32 system volume"
+msgstr "Usa l'intero disco (consigliato): MBR, un volume di sistema FAT32"
+
+#: apps/setup/pages.c
+msgid "Use the free space after the existing partitions (needs 2 GB free) — Not available in this Beta"
+msgstr "Usa lo spazio libero dopo le partizioni esistenti (servono 2 GB liberi) — Non disponibile in questa Beta"
+
+#: apps/setup/pages.c
+msgid "Advanced: choose or create a partition, keep NTFS read-only volumes — Not available in this Beta"
+msgstr "Avanzate: scegliere o creare una partizione, mantenere i volumi NTFS in sola lettura — Non disponibile in questa Beta"
+
+#: apps/setup/pages.c
+msgid "A previous installation did not complete."
+msgstr "Un'installazione precedente non è stata completata."
+
+#: apps/setup/pages.c
+msgid "Choose the components"
+msgstr "Scelta dei componenti"
+
+#: apps/setup/pages.c
+msgid "The system itself is always installed. Everything here can be added or removed later from Control Panel › Programs."
+msgstr "Il sistema viene sempre installato. Tutto il resto può essere aggiunto o rimosso in seguito da Pannello di controllo › Programmi."
+
+#: apps/setup/pages.c
+msgid "Restore defaults"
+msgstr "Ripristina predefiniti"
+
+#: apps/setup/pages.c
+msgid "The computer name identifies this PC to the other players on the LAN. The keyboard layout and clock apply to the whole system."
+msgstr "Il nome computer identifica questo PC presso gli altri giocatori della LAN. Il layout di tastiera e l'orologio valgono per tutto il sistema."
+
+#: apps/setup/pages.c
+msgid "Why the clock matters\nSecure web sites (HTTPS) are refused when the clock is not set from the battery-backed RTC. Setup writes the time you confirm here to the RTC."
+msgstr "Perché l'orologio è importante\nI siti Web protetti (HTTPS) vengono rifiutati se l'orologio non è impostato dall'RTC a batteria. L'installazione scrive nell'RTC l'ora confermata qui."
+
+#: apps/setup/pages.c
+msgid "The battery-backed clock keeps UTC"
+msgstr "L'orologio a batteria usa l'ora UTC"
+
+#: apps/setup/pages.c
+msgid "Automatic (DHCP) — recommended for home routers and LAN parties with a router"
+msgstr "Automatica (DHCP) — consigliata con un router domestico e per le LAN party con router"
+
+#: apps/setup/pages.c
+msgid "Manual — for a direct crossover cable or a switch without a router"
+msgstr "Manuale — per un cavo incrociato diretto o uno switch senza router"
+
+#: apps/setup/pages.c
+msgid "Enable IPX for DOS games (DOOM, Duke 3D, Warcraft II…) on this adapter"
+msgstr "Attiva IPX per i giochi DOS (DOOM, Duke 3D, Warcraft II…) su questa scheda"
+
+#: apps/setup/pages.c
+msgid "Enable the Windows game lobby (DirectPlay class, TCP/IP) on the LAN"
+msgstr "Attiva la lobby dei giochi Windows (classe DirectPlay, TCP/IP) nella LAN"
+
+#: apps/setup/pages.c
+msgid "No network adapter was found. CiukiOS is installed without network settings; LAN play and Internet can be set up later."
+msgstr "Nessuna scheda di rete trovata. CiukiOS viene installato senza impostazioni di rete; il gioco in LAN e Internet possono essere configurati in seguito."
+
+#: apps/setup/pages.c
+msgid "Ready to install"
+msgstr "Pronto per l'installazione"
+
+#: apps/setup/pages.c
+msgid "Check the summary. Nothing has been written to any disk yet; Install erases the disk below and starts copying."
+msgstr "Controllare il riepilogo. Su nessun disco è stato ancora scritto nulla; Installa cancella il disco indicato e avvia la copia."
+
+#: apps/setup/pages.c
+msgid "Installing CiukiOS…"
+msgstr "Installazione di CiukiOS in corso…"
+
+#: apps/setup/pages.c
+msgid "Setup is complete"
+msgstr "Installazione completata"
+
+#: apps/setup/pages.c
+msgid "Remove the Setup CD from the drive."
+msgstr "Rimuovere il CD di installazione dall'unità."
+
+#: apps/setup/pages.c
+msgid "Press Restart. The computer starts from the hard disk; the first boot takes about a minute while the hardware is checked."
+msgstr "Premere Riavvia. Il computer si avvia dal disco rigido; il primo avvio richiede circa un minuto per la verifica dell'hardware."
+
+#: apps/setup/pages.c
+msgid "If the screen stays black after the restart, press S at the boot menu for safe video."
+msgstr "Se dopo il riavvio lo schermo resta nero, premere S nel menu di avvio per la modalità video sicura."
+
+#: apps/setup/pages.c
+msgid "This computer does not meet the minimum requirements"
+msgstr "Il computer non soddisfa i requisiti minimi"
+
+#: apps/setup/pages.c
+msgid "Setup checked the hardware and found a problem that no fallback can solve. Nothing has been written to the disk."
+msgstr "La verifica dell'hardware ha rilevato un problema che nessuna soluzione alternativa può risolvere. Sul disco non è stato scritto nulla."
+
+#: apps/setup/pages.c
+msgid "Setup did not complete"
+msgstr "Installazione non completata"
+
+#: apps/setup/pages.c
+msgid "The disk is not bootable; restart Setup from the CD to install again."
+msgstr "Il disco non è avviabile; riavviare l'installazione dal CD per installare di nuovo."
+
+#: apps/setup/pages.c
+msgid "Nothing has been written to the disk."
+msgstr "Sul disco non è stato scritto nulla."
+
+#: apps/setup/pages.c
+msgid "Setup stopped"
+msgstr "Installazione interrotta"
+
+#: apps/setup/pages.c
+msgid "Setup is installing from an answer file and stopped because an answer is missing or does not match this computer. Nothing has been written to the disk."
+msgstr "L'installazione da file di risposte si è interrotta perché una risposta manca o non corrisponde a questo computer. Sul disco non è stato scritto nulla."
+
+#: apps/setup/pages.c
+msgid "Rescue console"
+msgstr "Console di ripristino"
+
+#: apps/setup/pages.c
+msgid "Read-only tools: nothing is written to the hard disks. Logs and the hardware report are copied to the first USB drive."
+msgstr "Strumenti in sola lettura: sui dischi rigidi non viene scritto nulla. I registri e il rapporto hardware vengono copiati nella prima unità USB."
+
+#: apps/setup/pages.c
+msgid "Reset the recovery password of an installation…"
+msgstr "Reimposta la password di ripristino di un'installazione…"
+
+#: apps/setup/pages.c
+msgid "Passwords"
+msgstr "Password"
+
+#: apps/setup/pages.c
+msgid "Choose the password for your account. A password has 8 to 63 characters: letters, digits, spaces and symbols; capitals count."
+msgstr "Scegliere la password dell'account. Una password ha da 8 a 63 caratteri: lettere, cifre, spazi e simboli; maiuscole e minuscole sono distinte."
+
+#: apps/setup/pages.c
+msgid "CiukiAdministrator is the hidden recovery account. Its password lets you sign in to Safe Mode if you forget your own: write it down and keep it safe."
+msgstr "CiukiAdministrator è l'account nascosto di ripristino. La sua password consente di accedere in modalità provvisoria se si dimentica la propria: annotarla e conservarla in un luogo sicuro."
+
+#: apps/setup/pages.c
+msgid "Setup never shows a password or writes it to the disk or the log: it stores only a salted hash. The summary says Password set."
+msgstr "L'installazione non mostra mai una password né la scrive sul disco o nel registro: ne memorizza solo un hash con salt. Il riepilogo indica Password impostata."
+
+#: apps/setup/pages.c
+msgid "Your password"
+msgstr "Password personale"
+
+#: apps/setup/pages.c
+msgid "Confirm password"
+msgstr "Conferma password"
+
+#: apps/setup/pages.c
+msgid "Recovery password"
+msgstr "Password di ripristino"
+
+#: apps/setup/pages.c
+msgid "Use this only when nobody can sign in as an administrator. Setup sets a new password for CiukiAdministrator, the hidden recovery account, on the installation you choose. Then start CiukiOS in Safe Mode, sign in as CiukiAdministrator and reset the other passwords in User Accounts."
+msgstr "Da usare solo se nessuno può accedere come amministratore: imposta una nuova password per CiukiAdministrator, l'account nascosto di ripristino, nell'installazione scelta. Poi avviare CiukiOS in modalità provvisoria, accedere come CiukiAdministrator e reimpostare le altre password in Account utente."
+
+#: apps/setup/pages.c
+msgid "Back up your data first if you can. Setup changes only the account files of the chosen installation; no other file is touched and no account is unlocked."
+msgstr "Se possibile, eseguire prima il backup dei dati. Cambiano solo i file degli account dell'installazione scelta; nessun altro file viene toccato né alcun account sbloccato."
+
+#: apps/setup/pages.c
+msgid "No CiukiOS installation with user accounts was found on the hard disks."
+msgstr "Sui dischi rigidi non è stata trovata alcuna installazione di CiukiOS con account utente."
+
+#: apps/setup/pages.c
+msgid "< Back"
+msgstr "< Indietro"
+
+#: apps/setup/pages.c
+msgid "Exit"
+msgstr "Esci"
+
+#: apps/setup/pages.c
+msgid "Setup installs CiukiOS on ATA disk 0 (the primary master hard disk). Use Tab and Shift+Tab to move, Enter for the highlighted button, Esc to go back, F3 to exit and F10 for the primary action."
+msgstr "CiukiOS viene installato sul disco ATA 0 (il disco rigido master primario). Usare TAB e MAIUSC+TAB per spostarsi, INVIO per il pulsante evidenziato, ESC per tornare indietro, F3 per uscire e F10 per l'azione principale."
+
+#: apps/setup/pages.c
+msgid "Use the arrow keys to scroll the licences and Enter to read a full text. Select the check box with Space to accept the licences; Setup continues only after you accept them."
+msgstr "Usare i tasti di direzione per scorrere le licenze e INVIO per leggere un testo completo. Selezionare la casella di controllo con la BARRA SPAZIATRICE per accettare le licenze; l'installazione prosegue solo dopo l'accettazione."
+
+#: apps/setup/pages.c
+msgid "A warning means the device works with a fallback. Setup stops only when the display, ATA disk 0, the CD drive or the disk itself cannot be used. The report can be saved to a USB drive."
+msgstr "Un avviso indica che la periferica funziona con una soluzione alternativa. L'installazione si ferma solo se non è possibile usare lo schermo, il disco ATA 0, l'unità CD o il disco stesso. Il rapporto può essere salvato su un'unità USB."
+
+#: apps/setup/pages.c
+msgid "This Beta installs only on the whole of ATA disk 0: every partition on it is erased. Nothing is written until you choose Install on the summary page."
+msgstr "Questa Beta si installa solo sull'intero disco ATA 0: tutte le sue partizioni vengono cancellate. Non viene scritto nulla finché non si sceglie Installa nella pagina di riepilogo."
+
+#: apps/setup/pages.c
+msgid "Select components with Space. The games need the DOS personality. Sizes include the space the FAT32 file system needs."
+msgstr "Selezionare i componenti con la BARRA SPAZIATRICE. I giochi richiedono la personalità DOS. Le dimensioni includono lo spazio richiesto dal file system FAT32."
+
+#: apps/setup/pages.c
+msgid "Type your user name (1 to 31 letters, digits, hyphens or underscores; it becomes the first administrator account) and a computer name for the LAN (letters, digits and hyphens, up to 15 characters). Use the arrow keys to choose the keyboard layout and the time zone. The clock is written to the RTC only while Setup copies the files."
+msgstr "Digitare il nome utente (da 1 a 31 lettere, cifre, trattini o caratteri di sottolineatura; diventa il primo account amministratore) e un nome computer per la LAN (lettere, cifre e trattini, fino a 15 caratteri). Usare i tasti di direzione per scegliere il layout di tastiera e il fuso orario. L'orologio viene scritto nell'RTC solo durante la copia dei file."
+
+#: apps/setup/pages.c
+msgid "Type each password twice. A password has 8 to 63 characters and capitals count. Tab moves between the fields and Backspace deletes. Back clears the passwords; nothing is written to the disk until Install."
+msgstr "Digitare ogni password due volte. Una password ha da 8 a 63 caratteri e maiuscole e minuscole sono distinte. TAB sposta tra i campi e BACKSPACE cancella. Indietro cancella le password; sul disco non viene scritto nulla prima di Installa."
+
+#: apps/setup/pages.c
+msgid "Choose the installation with the arrow keys or the mouse, type the new recovery password twice and choose Reset password. Setup asks for confirmation before it writes anything. Afterwards start CiukiOS in Safe Mode and sign in as CiukiAdministrator."
+msgstr "Scegliere l'installazione con i tasti di direzione o il mouse, digitare due volte la nuova password di ripristino e scegliere Reimposta password. Prima di scrivere viene chiesta una conferma. Avviare quindi CiukiOS in modalità provvisoria e accedere come CiukiAdministrator."
+
+#: apps/setup/pages.c
+msgid "Choose Automatic (DHCP) when a router assigns addresses. Choose Manual for a crossover cable or a switch without a router; the gateway and the DNS server may be left empty."
+msgstr "Scegliere Automatica (DHCP) se gli indirizzi sono assegnati da un router. Scegliere Manuale per un cavo incrociato o uno switch senza router; gateway e server DNS possono restare vuoti."
+
+#: apps/setup/pages.c
+msgid "Install erases ATA disk 0 and installs CiukiOS. Back returns to the previous pages; nothing has been written yet."
+msgstr "Installa cancella il disco ATA 0 e installa CiukiOS. Indietro torna alle pagine precedenti; non è stato ancora scritto nulla."
+
+#: apps/setup/pages.c
+msgid "Setup is copying the files. Cancel stops at the next safe point and leaves the disk unbootable; restart Setup from the CD to install again."
+msgstr "Copia dei file in corso. Annulla si ferma al successivo punto sicuro e lascia il disco non avviabile; riavviare l'installazione dal CD per installare di nuovo."
+
+#: apps/setup/pages.c
+msgid "Remove the CD and restart. The first boot finishes the hardware setup."
+msgstr "Rimuovere il CD e riavviare. Il primo avvio completa la configurazione dell'hardware."
+
+#: apps/setup/pages.c
+msgid "The rescue console reads the disks without writing to them. Copy logs to USB saves SETUP.LOG, SETUP.STATE, HARDWARE.TXT and the boot log of an installed system to the first USB drive."
+msgstr "La console di ripristino legge i dischi senza scrivervi. Copia registri su USB salva SETUP.LOG, SETUP.STATE, HARDWARE.TXT e il registro di avvio di un sistema installato nella prima unità USB."
+
+#: apps/setup/pages.c
+msgid "Use the arrow keys, Page Up and Page Down to read the document. Esc closes it and returns to the previous page."
+msgstr "Usare i tasti di direzione, PGSU e PGGIÙ per leggere il documento. ESC lo chiude e torna alla pagina precedente."
+
+#: apps/setup/pages.c
+msgid "Setup stopped on an answer-file status. Check the status and key, correct SETUP.INF and restart Setup. Rescue can save the diagnostics to USB."
+msgstr "L'installazione si è fermata su uno stato del file di risposte. Controllare lo stato e la chiave, correggere SETUP.INF e riavviare l'installazione. Ripristino può salvare la diagnostica su USB."
+
+#: apps/setup/pages.c
+msgid "The page states whether the disk was changed. When installation did not complete, restart Setup from the CD to install again. Rescue can save the logs to USB."
+msgstr "La pagina indica se il disco è stato modificato. Se l'installazione non è stata completata, riavviarla dal CD per installare di nuovo. Ripristino può salvare i registri su USB."
+
+#: apps/setup/pages.c
+msgid "The hardware report explains why Setup cannot continue. Read the report or choose Restart to start the computer again."
+msgstr "Il rapporto hardware spiega perché l'installazione non può proseguire. Leggere il rapporto o scegliere Riavvia per riavviare il computer."
+
+#: apps/setup/pages.c
+msgid "Language:"
+msgstr "Lingua:"
+
+#: apps/setup/pages.c
+msgid "Next >"
+msgstr "Avanti >"
+
+#: apps/setup/pages.c
+msgid "Rescue"
+msgstr "Ripristino"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "ATA 0:0 %s, serial %s, %s"
+msgstr "ATA 0:0 %s, numero di serie %s, %s"
+
+#: apps/setup/pages.c
+msgid "Everything on this disk will be erased, including every partition and volume listed below."
+msgstr "Tutto il contenuto del disco verrà cancellato, comprese tutte le partizioni e i volumi elencati di seguito."
+
+#: apps/setup/pages.c
+msgid "The disk holds no partitions."
+msgstr "Il disco non contiene partizioni."
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Partition %u: %c%s %s, %s (type %02Xh), %s, LBA %llu, %llu sectors"
+msgstr "Partizione %u: %c%s %s, %s (tipo %02Xh), %s, LBA %llu, %llu settori"
+
+#: apps/setup/pages.c
+msgid "unknown filesystem"
+msgstr "file system sconosciuto"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "And %u more partitions will be erased."
+msgstr "Verranno cancellate altre %u partizioni."
+
+#: apps/setup/pages.c
+msgid "The disk is larger than 128 GB: CiukiOS uses the first 128 GB and the rest stays unallocated."
+msgstr "Il disco supera 128 GB: CiukiOS usa i primi 128 GB e il resto rimane non allocato."
+
+#: apps/setup/pages.c
+#, c-format
+msgid "ATA %u:%u %s, %s (not selected)"
+msgstr "ATA %u:%u %s, %s (non selezionato)"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "USB %c: %s, %s (not selected)"
+msgstr "USB %c: %s, %s (non selezionata)"
+
+#: apps/setup/pages.c
+msgid ", cable not connected"
+msgstr ", cavo non collegato"
+
+#: apps/setup/pages.c
+msgid ", cable connected"
+msgstr ", cavo collegato"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Adapter found: %.60s%s. Choose how this computer gets its address."
+msgstr "Scheda trovata: %.60s%s. Scegliere come il computer ottiene l'indirizzo."
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Disk: ATA 0:0 %s, serial %.20s, %s (%llu sectors)"
+msgstr "Disco: ATA 0:0 %s, numero di serie %.20s, %s (%llu settori)"
+
+#: apps/setup/pages.c
+msgid "none"
+msgstr "nessuno"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Partition table fingerprint: %s (SHA-256)"
+msgstr "Impronta della tabella delle partizioni: %s (SHA-256)"
+
+#: apps/setup/pages.c
+msgid "Erased: nothing; the disk holds no partition"
+msgstr "Cancellato: nulla; il disco non contiene partizioni"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Erased: partition %u, type %02Xh%s%s%s, %s at LBA %llu%s%.11s"
+msgstr "Cancellata: partizione %u, tipo %02Xh%s%s%s, %s a LBA %llu%s%.11s"
+
+#: apps/setup/pages.c
+msgid ", label "
+msgstr ", etichetta "
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Erased: and %u more"
+msgstr "Cancellate: e altre %u"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "New layout: one FAT32 partition of %s at LBA %llu, volume CIUKIOS, Ciuki loader in LBA 1–1023"
+msgstr "Nuova struttura: una partizione FAT32 di %s a LBA %llu, volume CIUKIOS, loader Ciuki in LBA 1–1023"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Space: %s of files + %s FAT allocation + %s pagefile reserve = %s; %s free after installation"
+msgstr "Spazio: %s di file + %s di allocazione FAT + %s di riserva per il file di paging = %s; %s liberi dopo l'installazione"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Components: %s"
+msgstr "Componenti: %s"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Sources: C: boot image %s, D: CD manifest %s"
+msgstr "Origini: C: immagine di avvio %s, D: manifest del CD %s"
+
+#: apps/setup/pages.c
+msgid "unknown"
+msgstr "sconosciuto"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "User: %s · computer %s · keyboard %s"
+msgstr "Utente: %s · computer %s · tastiera %s"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Accounts: %s, administrator, %s · CiukiAdministrator (hidden recovery account), %s · Guest disabled"
+msgstr "Account: %s, amministratore, %s · CiukiAdministrator (account nascosto di ripristino), %s · Guest disattivato"
+
+#: apps/setup/pages.c
+msgid "Password set"
+msgstr "Password impostata"
+
+#: apps/setup/pages.c
+msgid "no password"
+msgstr "nessuna password"
+
+#: apps/setup/pages.c
+msgid ", daylight saving automatic"
+msgstr ", ora legale automatica"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "UTC%c%02d:%02d fixed offset"
+msgstr "UTC%c%02d:%02d, scostamento fisso"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Clock: %s, the RTC keeps %s%s"
+msgstr "Orologio: %s, l'RTC usa %s%s"
+
+#: apps/setup/pages.c
+msgid "local time"
+msgstr "ora locale"
+
+#: apps/setup/pages.c
+#, c-format
+msgid ", set to %s when the files are copied"
+msgstr ", impostato su %s durante la copia dei file"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Network: manual %u.%u.%u.%u/%u, gateway %u.%u.%u.%u, DNS %u.%u.%u.%u · IPX %s · game lobby %s"
+msgstr "Rete: manuale %u.%u.%u.%u/%u, gateway %u.%u.%u.%u, DNS %u.%u.%u.%u · IPX %s · lobby dei giochi %s"
+
+#: apps/setup/pages.c
+msgid "on"
+msgstr "attivato"
+
+#: apps/setup/pages.c
+msgid "off"
+msgstr "disattivato"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Network: %s · IPX %s · game lobby %s"
+msgstr "Rete: %s · IPX %s · lobby dei giochi %s"
+
+#: apps/setup/pages.c
+msgid "automatic (DHCP)"
+msgstr "automatica (DHCP)"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Answers: %s (unattended)"
+msgstr "Risposte: %s (installazione automatica)"
+
+#: apps/setup/pages.c
+msgid "Answers: entered on these pages"
+msgstr "Risposte: immesse in queste pagine"
+
+#: apps/setup/pages.c
+msgid "Install"
+msgstr "Installa"
+
+#: apps/setup/pages.c
+msgid "Restart"
+msgstr "Riavvia"
+
+#: apps/setup/pages.c
+msgid "Close"
+msgstr "Chiudi"
+
+#: apps/setup/pages.c
+msgid ", CiukiOS installed"
+msgstr ", CiukiOS installato"
+
+#: apps/setup/pages.c
+msgid ", installation incomplete"
+msgstr ", installazione incompleta"
+
+#: apps/setup/pages.c
+msgid "unknown type"
+msgstr "tipo sconosciuto"
+
+#: apps/setup/pages.c
+msgid "No ATA hard disk was found."
+msgstr "Nessun disco rigido ATA trovato."
+
+#: apps/setup/pages.c
+msgid "USB drive"
+msgstr "Unità USB"
+
+#: apps/setup/pages.c
+msgid "Setup CD boot image"
+msgstr "Immagine di avvio del CD di installazione"
+
+#: apps/setup/pages.c
+msgid "Setup CD"
+msgstr "CD di installazione"
+
+#: apps/setup/pages.c
+msgid ", read-only"
+msgstr ", sola lettura"
+
+#: apps/setup/pages.c
+msgid "Copy logs to USB"
+msgstr "Copia registri su USB"
+
+#: apps/setup/pages.c
+msgid "Save report to USB"
+msgstr "Salva rapporto su USB"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Step %d of 8"
+msgstr "Passaggio %d di 8"
+
+#: apps/setup/pages.c
+msgid "Setup cannot continue"
+msgstr "Impossibile proseguire l'installazione"
+
+#: apps/setup/pages.c
+msgid "Account repair"
+msgstr "Ripristino account"
+
+#: apps/setup/pages.c
+msgid "Everything else"
+msgstr "Tutto il resto"
+
+#: apps/setup/pages.c
+msgid "Resulting layout on ATA 0:0"
+msgstr "Struttura risultante su ATA 0:0"
+
+#: apps/setup/pages.c
+msgid "Installation type"
+msgstr "Tipo di installazione"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Space required: %s · available on disk 0: %s"
+msgstr "Spazio richiesto: %s · disponibile sul disco 0: %s"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Space required: — · available on disk 0: %s"
+msgstr "Spazio richiesto: — · disponibile sul disco 0: %s"
+
+#: apps/setup/pages.c
+msgid "Your name"
+msgstr "Nome utente"
+
+#: apps/setup/pages.c
+msgid "Computer name"
+msgstr "Nome computer"
+
+#: apps/setup/pages.c
+msgid "Keyboard layout"
+msgstr "Layout di tastiera"
+
+#: apps/setup/pages.c
+msgid "Clock"
+msgstr "Orologio"
+
+#: apps/setup/pages.c
+msgid "Time zone"
+msgstr "Fuso orario"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Done. Start CiukiOS from drive %c: in Safe Mode and sign in as CiukiAdministrator."
+msgstr "Operazione completata. Avviare CiukiOS dall'unità %c: in modalità provvisoria e accedere come CiukiAdministrator."
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Drive %c: CiukiOS installation"
+msgstr "Unità %c: installazione di CiukiOS"
+
+#: apps/setup/pages.c
+msgid "New password"
+msgstr "Nuova password"
+
+#: apps/setup/pages.c
+msgid "IP address"
+msgstr "Indirizzo IP"
+
+#: apps/setup/pages.c
+msgid "Subnet mask"
+msgstr "Subnet mask"
+
+#: apps/setup/pages.c
+msgid "Gateway"
+msgstr "Gateway"
+
+#: apps/setup/pages.c
+msgid "DNS server"
+msgstr "Server DNS"
+
+#: apps/setup/pages.c
+msgid "Games on the LAN"
+msgstr "Giochi in LAN"
+
+#: apps/setup/pages.c
+msgid "Partition table written, system volume formatted FAT32 (8 sectors per cluster)"
+msgstr "Tabella delle partizioni scritta, volume di sistema formattato FAT32 (8 settori per cluster)"
+
+#: apps/setup/pages.c
+msgid "Copying system files"
+msgstr "Copia dei file di sistema"
+
+#: apps/setup/pages.c
+msgid "Copying programs and games"
+msgstr "Copia di programmi e giochi"
+
+#: apps/setup/pages.c
+msgid "Writing registry, user and network settings"
+msgstr "Scrittura del Registro di sistema e delle impostazioni di utente e rete"
+
+#: apps/setup/pages.c
+msgid "Creating the pagefile and verifying the installation"
+msgstr "Creazione del file di paging e verifica dell'installazione"
+
+#: apps/setup/pages.c
+msgid "Boot sector and Ciuki loader installed (LBA 1–1023), verified by read-back"
+msgstr "Settore di avvio e loader Ciuki installati (LBA 1–1023), verificati con rilettura"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "%u %% · less than a minute left"
+msgstr "%u %% · meno di un minuto rimanente"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "%u %% · about %u minutes left"
+msgstr "%u %% · circa %u minuti rimanenti"
+
+#: apps/setup/pages.c
+msgid "Overall progress"
+msgstr "Avanzamento complessivo"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "CD %u.%u MB/s · elapsed %u:%02u"
+msgstr "CD %u.%u MB/s · trascorso %u:%02u"
+
+#: apps/setup/pages.c
+msgid "Did you know?"
+msgstr "Lo sapevate?"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "CiukiOS 1.0 Beta has been installed on %c: and the disk is bootable. The installation was verified: %s files read back with matching sizes and checksums."
+msgstr "CiukiOS 1.0 Beta è stato installato su %c: e il disco è avviabile. L'installazione è stata verificata: %s file riletti con dimensioni e checksum corrispondenti."
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Setup log saved to %c:\\SYSTEM\\SETUP.LOG. A copy of the hardware report is in %c:\\SYSTEM\\HARDWARE.TXT."
+msgstr "Registro dell'installazione salvato in %c:\\SYSTEM\\SETUP.LOG. Una copia del rapporto hardware si trova in %c:\\SYSTEM\\HARDWARE.TXT."
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Restarting automatically in %llu seconds"
+msgstr "Riavvio automatico tra %llu secondi"
+
+#: apps/setup/pages.c
+msgid "Restarting…"
+msgstr "Riavvio in corso…"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Line %u is not a [Section] header, a comment or a key=value line."
+msgstr "La riga %u non è un'intestazione [Sezione], un commento o una riga chiave=valore."
+
+#: apps/setup/pages.c
+msgid "This Setup reads answer files of version 1 only."
+msgstr "Questa installazione legge solo file di risposte della versione 1."
+
+#: apps/setup/pages.c
+#, c-format
+msgid "The section [%s] is not part of the answer file."
+msgstr "La sezione [%s] non fa parte del file di risposte."
+
+#: apps/setup/pages.c
+msgid "The answer file has no [Setup] section."
+msgstr "Il file di risposte non contiene la sezione [Setup]."
+
+#: apps/setup/pages.c
+#, c-format
+msgid "The key %s is not part of the answer file."
+msgstr "La chiave %s non fa parte del file di risposte."
+
+#: apps/setup/pages.c
+#, c-format
+msgid "The value of %s is not valid."
+msgstr "Il valore di %s non è valido."
+
+#: apps/setup/pages.c
+msgid "The shareware games need the DOS personality: add dos to Components."
+msgstr "I giochi shareware richiedono la personalità DOS: aggiungere dos a Components."
+
+#: apps/setup/pages.c
+#, c-format
+msgid "The answer file has no value for %s."
+msgstr "Il file di risposte non contiene un valore per %s."
+
+#: apps/setup/pages.c
+msgid "ATA disk 0 is not empty: EraseDisk=yes is required before Setup erases it."
+msgstr "Il disco ATA 0 non è vuoto: per cancellarlo è necessario EraseDisk=yes."
+
+#: apps/setup/pages.c
+msgid "The disk named by Disk= is not ATA disk 0 of this computer."
+msgstr "Il disco indicato da Disk= non è il disco ATA 0 di questo computer."
+
+#: apps/setup/pages.c
+msgid "This CiukiOS release is already installed on ATA disk 0. Remove the CD and restart, or set Reinstall=yes to install it again."
+msgstr "Questa versione di CiukiOS è già installata sul disco ATA 0. Rimuovere il CD e riavviare, oppure impostare Reinstall=yes per installarla di nuovo."
+
+#: apps/setup/pages.c
+msgid "The answer file is larger than 16 KB."
+msgstr "Il file di risposte supera 16 KB."
+
+#: apps/setup/pages.c
+msgid "The answer file could not be read."
+msgstr "Impossibile leggere il file di risposte."
+
+#: apps/setup/pages.c
+msgid "The answer file cannot be used."
+msgstr "Impossibile usare il file di risposte."
+
+#: apps/setup/pages.c
+#, c-format
+msgid "Error code %s. The full report is on the CD-ROM screen behind this message and can be saved to a USB drive. The hardware baseline is documented at ciukios.alcybercloud.it/hardware."
+msgstr "Codice di errore %s. Il rapporto completo si trova nella schermata dietro questo messaggio e può essere salvato su un'unità USB. I requisiti hardware sono documentati su ciukios.alcybercloud.it/hardware."
+
+#: apps/setup/pages.c
+msgid "plan"
+msgstr "piano"
+
+#: apps/setup/pages.c
+msgid "partition table"
+msgstr "tabella delle partizioni"
+
+#: apps/setup/pages.c
+msgid "format"
+msgstr "formattazione"
+
+#: apps/setup/pages.c
+msgid "copy"
+msgstr "copia"
+
+#: apps/setup/pages.c
+msgid "configuration"
+msgstr "configurazione"
+
+#: apps/setup/pages.c
+msgid "publication"
+msgstr "pubblicazione"
+
+#: apps/setup/pages.c
+msgid "complete"
+msgstr "completata"
+
+#: apps/setup/pages.c
+msgid "Phase"
+msgstr "Fase"
+
+#: apps/setup/pages.c
+msgid "File"
+msgstr "File"
+
+#: apps/setup/pages.c
+msgid "Sector"
+msgstr "Settore"
+
+#: apps/setup/pages.c
+msgid "Attempts"
+msgstr "Tentativi"
+
+#: apps/setup/pages.c
+msgid "State"
+msgstr "Stato"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "LBA %llu, %llu sectors"
+msgstr "LBA %llu, %llu settori"
+
+#: apps/setup/pages.c
+#, c-format
+msgid "%u of %u"
+msgstr "%u di %u"
+
+#: apps/setup/pages.c
+msgid "Answer file"
+msgstr "File di risposte"
+
+#: apps/setup/rescue.c
+msgid "Rescue stopped: not enough memory for the copy buffer."
+msgstr "Ripristino interrotto: memoria insufficiente per il buffer di copia."
+
+#: apps/setup/rescue.c
+msgid "Insert a writable USB FAT volume, then try again."
+msgstr "Inserire un volume USB FAT scrivibile, quindi riprovare."
+
+#: apps/setup/rescue.c
+#, c-format
+msgid "HARDWARE.TXT was saved but CIUKIREP.TXT could not be (error %d)."
+msgstr "HARDWARE.TXT è stato salvato, CIUKIREP.TXT no (errore %d)."
+
+#: apps/setup/rescue.c
+#, c-format
+msgid "Cannot save the hardware report (error %d)."
+msgstr "Impossibile salvare il rapporto hardware (errore %d)."
+
+#: apps/setup/rescue.c
+#, c-format
+msgid "Hardware report saved to %c:\\CIUKIREP.TXT and %c:\\HARDWARE.TXT."
+msgstr "Rapporto hardware salvato in %c:\\CIUKIREP.TXT e %c:\\HARDWARE.TXT."
+
+#: apps/setup/rescue.c
+#, c-format
+msgid "Hardware report saved to %c:\\HARDWARE.TXT."
+msgstr "Rapporto hardware salvato in %c:\\HARDWARE.TXT."
+
+#: apps/setup/rescue.c
+msgid "Cannot create the dated USB rescue directory."
+msgstr "Impossibile creare la cartella di ripristino datata sull'unità USB."
+
+#: apps/setup/rescue.c
+msgid "The dated rescue directory already exists; keep that export or use another USB volume."
+msgstr "La cartella di ripristino datata esiste già; conservare quell'esportazione o usare un altro volume USB."
+
+#: apps/setup/rescue.c
+#, c-format
+msgid "Cannot create the USB rescue directory (error %d)."
+msgstr "Impossibile creare la cartella di ripristino sull'unità USB (errore %d)."
+
+#: apps/setup/rescue.c
+#, c-format
+msgid "Cannot copy %s (error %d)."
+msgstr "Impossibile copiare %s (errore %d)."
+
+#: apps/setup/rescue.c
+#, c-format
+msgid "Cannot read %s (error %d). %u logs saved."
+msgstr "Impossibile leggere %s (errore %d). Registri salvati: %u."
+
+#: apps/setup/rescue.c
+#, c-format
+msgid "Cannot copy %s to USB (error %d)."
+msgstr "Impossibile copiare %s su USB (errore %d)."

@@ -29,13 +29,15 @@
     "update": {"sources": ["apps/update"], "catalog": "apps/update/po", "area": "apps"},
     "dosbox": {"sources": ["apps/dosbox"], "catalog": "apps/dosbox/po", "area": "apps"},
     "serial": {"sources": ["apps/serial"], "catalog": "apps/serial/po", "area": "apps"},
-    "setup": {"sources": ["apps/setup"], "catalog": "apps/setup/po", "area": "setup"}
+    "setup": {"sources": ["apps/setup"], "catalog": "apps/setup/po", "area": "setup"},
+    "netsurf": {"sources": ["sdk/netsurf/port"], "catalog": "sdk/netsurf/po", "area": "netsurf"}
   },
   "areas": {
     "desktop": "desktop shell, libdeskui common dialogs and controls, logon/welcome/lock screens (lane desktop)",
     "control": "Control Panel and applets, Task Manager, System Tools, Registry Editor, printers, network sharing, recovery (lane control)",
     "apps": "Files, CiukNote, WordPad, Paint, accessories, media, games, Terminal, CiukIDE, hwreport, ciuki-update, DOS Box (lane apps)",
-    "setup": "Setup CD program (lane setup-ext)"
+    "setup": "Setup CD program (lane setup-ext)",
+    "netsurf": "NetSurf browser chrome, downloads and fetch errors (lane setup-ext)"
   },
   "lint_exclude": [
     "apps/desktop/installer_fixture.c", "apps/desktop/v3_fixture.c", "apps/desktop/w32_fixture_gate.c",

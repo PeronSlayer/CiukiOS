@@ -50,7 +50,7 @@ static bool ciuki_test_gate(const char *request,size_t length)
     /* The kernel has already enforced the full grammar (selector.c); the
      * browser only needs the probe identity: 8-hex run id, then " url=" and
      * at least the kernel's 8 URL bytes. */
-    static const char prefix[]="f6:browser run=";
+    static const char prefix[]="f6:browser run="; /* l10n-ignore */
     if(!request || length<sizeof(prefix)-1+8+5+8 || length>CIUKI_TEST_REQUEST_MAX)return false;
     if(memcmp(request,prefix,sizeof(prefix)-1))return false;
     for(size_t i=0;i<8;i++){
@@ -65,7 +65,7 @@ static bool ciuki_test_gate(const char *request,size_t length)
 static bool ciuki_test_fixture(const char *request,size_t length,const char *path)
 {
     if(!ciuki_test_gate(request,length))return false;
-    const size_t prefix=sizeof("f6:browser run=12345678 url=")-1;
+    const size_t prefix=sizeof("f6:browser run=12345678 url=")-1; /* l10n-ignore */
     const char *url=request+prefix;
     size_t n=length-prefix;
     const size_t base=sizeof("https://fixture.test/")-1;

@@ -4359,7 +4359,8 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DOSVM_BOOT_NO_HMA", CIUKI_DOSVM_BOOT_NO_HMA, 1u},
     {"constant.CIUKI_DOSVM_BOOT_SLOW_VIDEO", CIUKI_DOSVM_BOOT_SLOW_VIDEO, 2u},
     {"constant.CIUKI_DOSVM_BOOT_RETAIN_VIDEO", CIUKI_DOSVM_BOOT_RETAIN_VIDEO, 4u},
-    {"constant.CIUKI_DOSVM_BOOT_FLAGS", CIUKI_DOSVM_BOOT_FLAGS, 7u},
+    {"constant.CIUKI_DOSVM_BOOT_ITALIAN", CIUKI_DOSVM_BOOT_ITALIAN, 8u},
+    {"constant.CIUKI_DOSVM_BOOT_FLAGS", CIUKI_DOSVM_BOOT_FLAGS, 15u},
     /* fx-pif: CREATE memory limits (PIF Memory page), over the damage words. */
     {"constant.CIUKI_DOSVM_LIMIT_AUTO", CIUKI_DOSVM_LIMIT_AUTO, 0u},
     {"constant.CIUKI_DOSVM_LIMIT_NONE", CIUKI_DOSVM_LIMIT_NONE, 0xFFFFFFFFu},

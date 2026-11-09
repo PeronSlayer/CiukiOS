@@ -454,7 +454,7 @@ int st_answers_load(struct st_app *a)
         if (r == -ENOENT) return 0;
     }
     a->answers_found = 1; a->unattended = 1;
-    st_log(a, "answers path=%s result=%d bytes=%zu", path, r, length);
+    st_log(a, "answers path=%s result=%d bytes=%zu", path, r, length); /* l10n-ignore: log */
     if (r == -EFBIG || (!r && length > SETUP_INF_MAX_BYTES)) {
         setup_answers_defaults(&a->answers); a->answers.unattended = 1;
         snprintf(a->answers.source, sizeof(a->answers.source), "%s", path);

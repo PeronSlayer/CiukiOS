@@ -5,6 +5,7 @@
 #include "../../../apps/accounts/accounts.h"
 #include "../../../apps/accounts/production.h"
 #include <ciuki/sha256.h>
+#include <ciuki/intl.h>
 #include <sys/stat.h>
 #include <assert.h>
 #include <errno.h>
@@ -253,6 +254,42 @@ static void parser(void){
     assert(st_zone_offset(rome,60,1782900000)==7200&&st_zone_offset(rome,60,1768478400)==3600&&st_zone_offset(-1,-300,1782900000)==-18000);
     assert(st_zone_local_to_utc(rome,60,1782907200)==1782900000&&st_zone_local_to_utc(-1,330,19800)==0);
     puts("PASS strict INF, disk rules, validation, log ring, time zones");
+}
+/* fx-l10n: every page in Italian (the compiled catalog of run.py through
+ * CIUKI_LOCALE_DIR), frames "it-<page>" with the same layout bounds; the
+ * Welcome language choice switches Setup and the answer at once. */
+static void renders_italian(void){
+    assert(getenv("CIUKI_LOCALE_DIR"));
+    fixture();init();strcpy(a.answers.user_name,"Ciuki");strcpy(a.answers.computer_name,"CIUKI-PC");
+    st_goto(&a,ST_PAGE_WELCOME);
+    struct du_widget *it=du_get(&ui,ST_ID_LANG_IT),*en=du_get(&ui,ST_ID_LANG_EN);
+    assert(it&&en&&en->value&&!it->value&&ciuki_intl_language()==CIUKI_LANG_EN);
+    assert(!st_language_choose(&a,"it")&&!strcmp(a.answers.language,"it")&&ciuki_intl_language()==CIUKI_LANG_IT);
+    assert(st_language_choose(&a,"de")<0);
+    st_page_build(&a);assert(du_get(&ui,ST_ID_LANG_IT)->value&&!du_get(&ui,ST_ID_LANG_EN)->value);
+    assert(!strcmp(ciuki_dgettext("setup","Next >"),"Avanti >"));
+    /* Every zone of tzdata.h has its catalog entry (Windows Italian names). */
+    assert(st_zone_names_count==st_zone_count);
+    for(unsigned i=0;i<st_zone_count;i++){
+        char key[96];size_t n=0;
+        for(const char *s=st_zones[i].label;*s;s++){if(s[0]=='&'&&s[1]==' '){memcpy(key+n,"and",3);n+=3;}else key[n++]=*s;}
+        key[n]=0;assert(!strcmp(key,st_zone_names[i]));
+    }
+    assert(!strcmp(st_zone_label((unsigned)st_zone_find("Europe/Rome")),"(GMT+01:00) Amsterdam, Berlino, Berna, Roma, Stoccolma, Vienna"));
+    char name[64];
+    for(int p=0;p<ST_PAGES;p++){
+        if(p==ST_PAGE_SUMMARY){a.plan=setup_fake.plan;a.plan.answers=a.answers;a.plan.components=a.answers.components;}
+        if(p==ST_PAGE_COPY){a.progress=(struct setup_progress){.phase=SETUP_PHASE_COPY,.bytes_done=4*1024*1024,.bytes_total=8*1024*1024,.files_done=64,.files_total=128,.elapsed_ms=2000,.eta_ms=2000,.throughput_kbps=2048};strcpy(a.step,"SYSTEM/test");}
+        if(p==ST_PAGE_RESTART){a.dest_letter='E';a.progress.files_total=128;}
+        if(p==ST_PAGE_STATUS){strcpy(a.answers.source,"F:\\SETUP.INF");strcpy(a.status.reason,SETUP_ST_MISSING);strcpy(a.status.key,"UserName");}
+        if(p==ST_PAGE_FAILED){a.failed_class=SETUP_ERR_DEST_FLUSH;a.error=(struct setup_error){.cls=SETUP_ERR_DEST_FLUSH,.phase=SETUP_PHASE_COPY,.attempt=1};a.error_valid=1;}
+        if(p==ST_PAGE_TEXT)assert(!st_text_load(&a,"Hardware report",NULL,a.report,a.report_length));
+        st_goto(&a,(enum st_page)p);snprintf(name,sizeof(name),"it-%s",st_page_name(a.page));frame(name);
+        int bottom=st_page_height(&a,a.page);if(bottom>390)printf("Italian overflow: %s bottom=%d\n",name,bottom);assert(bottom<=390);
+        for(unsigned i=0;i<ui.count;i++){struct du_rect b=ui.widgets[i].box;assert(b.x>=0&&b.y>=0&&b.x+b.w<=ST_W&&b.y+b.h<=ST_H);}
+    }
+    assert(!st_language_choose(&a,"en"));st_free(&a);
+    puts("PASS Setup Italian: language choice, every page rendered within the layout bounds");
 }
 static void renders(void){
     fixture();init();strcpy(a.answers.user_name,"Ciuki");strcpy(a.answers.computer_name,"CIUKI-PC");
@@ -576,4 +613,4 @@ static void repair(void){
     tap(DU_KEY_ESC);assert(a.page==ST_PAGE_RESCUE);no_writes();st_free(&a);
     puts("PASS confirmed account repair: identified installation, backup warning, confirmation, decline/mismatch write nothing, local intent only, pending change refused, secrets wiped and never logged");
 }
-int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);parser();renders();interactive();errors();power_retries();power_button();rescue_report();memory_failures();unattended();account_page();repair();native_tests(portrait);link_tests();return 0;}
+int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);parser();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();memory_failures();unattended();account_page();repair();native_tests(portrait);link_tests();return 0;}

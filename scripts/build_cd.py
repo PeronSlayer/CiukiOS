@@ -76,6 +76,7 @@ Reinstall=no                  ; yes allows erasing a disk whose SETUP.STATE says
 Components=dos,windows,netsurf,games,devtools,soundfont,sources   ; system is implicit; names from the catalogue
 UserName=<1..31 letters, digits, - or _; the first administrator account; not CiukiUser>
 ComputerName=<1..15 chars, LAN rules>
+Language=en                   ; en (English) | it (Italiano): Setup's own language and the installed system's display language (fx-l10n)
 Keyboard=us                   ; a layout id of the keyboard page
 TimeZone=+01:00               ; offset; Clock=local|utc (RTC convention; default local)
 Network=dhcp                  ; dhcp | static:<ip>/<prefix>,<gateway>,<dns> | none

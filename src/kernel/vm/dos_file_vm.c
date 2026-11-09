@@ -39,7 +39,7 @@ static bool file_stopped(void *arg) {
 static void file_process_exit(void *arg,uint16_t psp) { dosvm_network_process_exit(arg,psp); }
 void dosvm_file_ops_init(struct dosvm *v,struct dos_file_ops *ops) {
     *ops=(struct dos_file_ops){file_check,file_read,file_write,file_release,file_wall,dosvm_file_monitor_us,
-        file_pause,file_critical,0,file_stopped,v,file_process_exit};
+        file_pause,file_critical,0,file_stopped,v,file_process_exit,v->country==39 ? 39 : 1};
 }
 static struct dos_file_frame unpack(const struct v86_frame *f) {
     return (struct dos_file_frame){(uint16_t)f->tf.eax,(uint16_t)f->tf.ebx,(uint16_t)f->tf.ecx,(uint16_t)f->tf.edx,

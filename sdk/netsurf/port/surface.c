@@ -63,8 +63,8 @@ int ciuki_browser_open(struct ciuki_browser_surface *s,const struct ciuki_browse
     s->window=1; s->generation=1;
     if(allocate(s,&s->current,w,h)) goto fail;
     if(du3_connect(&s->connection,channel,&s->ops.transport)) goto fail;
-    uint8_t b[100]={0}; const char *title="NetSurf - CiukiOS";char component_title[32];
-    if(ciuki_browser_web()) { snprintf(component_title,sizeof(component_title),"Desktop Web %u",ciuki_web_component.slot);title=component_title; }
+    uint8_t b[100]={0}; const char *title="NetSurf - CiukiOS";char component_title[32]; /* l10n-ignore */
+    if(ciuki_browser_web()) { snprintf(component_title,sizeof(component_title),"Desktop Web %u",ciuki_web_component.slot);title=component_title; } /* l10n-ignore */
     desk_put32(b,ciuki_browser_web() ? DESK_V3_POPUP|DESK_V3_DESKTOP : DESK_V3_OVERLAPPED);
     desk_put32(b+12,ciuki_browser_web() ? ciuki_web_component.x : 40);
     desk_put32(b+16,ciuki_browser_web() ? ciuki_web_component.y : 40);

@@ -31,7 +31,7 @@ static void raster_png_free(png_structp png,png_voidp p)
 static void raster_png_read(png_structp png,png_bytep out,png_size_t n)
 {
     struct png_source *s=png_get_io_ptr(png);
-    if(n>s->bytes-s->offset)png_error(png,"Truncated PNG");
+    if(n>s->bytes-s->offset)png_error(png,"Truncated PNG"); /* l10n-ignore */
     memcpy(out,s->data+s->offset,n);s->offset+=n;
 }
 static unsigned char *raster_png(const unsigned char *data,size_t bytes,int *width,int *height)
@@ -49,7 +49,7 @@ static unsigned char *raster_png(const unsigned char *data,size_t bytes,int *wid
     png_set_chunk_malloc_max(png,CIUKI_IMAGE_BYTES);png_set_chunk_cache_max(png,128);
     png_read_info(png,info);
     unsigned w=png_get_image_width(png,info),h=png_get_image_height(png,info);
-    if(!w || !h || (size_t)w*h>CIUKI_IMAGE_BYTES/4)png_error(png,"Image exceeds available memory");
+    if(!w || !h || (size_t)w*h>CIUKI_IMAGE_BYTES/4)png_error(png,"Image exceeds available memory"); /* l10n-ignore */
     int colour=png_get_color_type(png,info),depth=png_get_bit_depth(png,info);
     if(depth==16)png_set_strip_16(png);
     if(colour==PNG_COLOR_TYPE_PALETTE)png_set_palette_to_rgb(png);
@@ -59,9 +59,9 @@ static unsigned char *raster_png(const unsigned char *data,size_t bytes,int *wid
     if(colour==PNG_COLOR_TYPE_GRAY || colour==PNG_COLOR_TYPE_GRAY_ALPHA)png_set_gray_to_rgb(png);
     if(!(colour&PNG_COLOR_MASK_ALPHA) && !transparent)png_set_add_alpha(png,255,PNG_FILLER_AFTER);
     png_set_interlace_handling(png);png_read_update_info(png,info);
-    if(png_get_rowbytes(png,info)!=(size_t)w*4)png_error(png,"Unexpected PNG row size");
+    if(png_get_rowbytes(png,info)!=(size_t)w*4)png_error(png,"Unexpected PNG row size"); /* l10n-ignore */
     s->pixels=ciuki_image_malloc((size_t)w*h*4);s->rows=ciuki_image_malloc((size_t)h*sizeof(*s->rows));
-    if(!s->pixels || !s->rows)png_error(png,"Image exceeds available memory");
+    if(!s->pixels || !s->rows)png_error(png,"Image exceeds available memory"); /* l10n-ignore */
     for(unsigned y=0;y<h;y++)s->rows[y]=s->pixels+(size_t)y*w*4;
     png_read_image(png,s->rows);png_read_end(png,info);
     png_destroy_read_struct(&png,&info,NULL);ciuki_image_free(s->rows);

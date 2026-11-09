@@ -2136,6 +2136,9 @@ static int interrupt_dispatch(void *arg, struct v86_frame *f, uint8_t vector)
         if ((uint16_t)f->tf.eax==0xc149 && (uint16_t)f->tf.ebx==0x4853 && (uint16_t)f->tf.ecx==1) {
             f->tf.eax&=0xffff0000u;
             f->tf.ecx=(f->tf.ecx&0xffff0000u)|(v->environment_bytes ? v->environment_bytes : 1024u);
+            /* fx-l10n: DX = the guest's country (1, or 39 for Italian:
+             * CIUKISH then starts FreeCOM's Italian build). */
+            f->tf.edx=(f->tf.edx&0xffff0000u)|(v->country==39 ? 39u : 1u);
             return 0;
         }
         int xms = dosvm_xms_multiplex(v, f);
@@ -2580,6 +2583,7 @@ static int game_create(const struct dosvm_config *config, struct dosvm **out, st
     dos_identity_gate(&v->identity, &v->file_gate);
     v->conventional_kb = CIUKI_DOSVM_CONVENTIONAL_MAX;
     v->environment_bytes=config && config->environment_bytes ? (uint16_t)config->environment_bytes : 1024;
+    v->country=config && config->country==39 ? 39 : 1;
     v->no_hma=config && config->no_hma;
     v->slow_video=config && config->slow_video;
     v->retain_video=config && config->retain_video;

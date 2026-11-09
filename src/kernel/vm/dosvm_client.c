@@ -608,6 +608,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
             .conventional_kb=c.limits.conventional_kb,.ems_kb=c.limits.ems_kb,
             .xms_kb=c.limits.xms_kb,.dpmi_kb=c.limits.dpmi_kb,
             .environment_bytes=c.boot.environment_bytes,.no_hma=!!(c.boot.flags&CIUKI_DOSVM_BOOT_NO_HMA),
+            .country=(c.boot.flags&CIUKI_DOSVM_BOOT_ITALIAN) ? 39 : 1,
             .slow_video=!!(c.boot.flags&CIUKI_DOSVM_BOOT_SLOW_VIDEO),
             .retain_video=!!(c.boot.flags&CIUKI_DOSVM_BOOT_RETAIN_VIDEO),
             .disable_file_bridge=true,.cancelled=owner_stopping,.cancel_arg=p,.identity=&identity};

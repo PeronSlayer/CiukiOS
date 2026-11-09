@@ -51,7 +51,28 @@ static void h50_nls(void) {
     f=frame(0x6602); f.bx=f.dx=850; f=call(f); CHECK(f.flags&1);
     f=frame(0x3800); f.dx=0x800; f=call(f); CHECK(!(f.flags&1) && f.ax==1 && f.bx==1 && guest[0x50802]=='$');
     f=frame(0x3802); f.dx=0x800; f=call(f); CHECK(f.flags&1);
-    puts("H50-04 NLS: PASS subfunctions=11 bytes=256 guards/count/NUL/country/page/38/66");
+    /* fx-l10n: an Italian VM reports country 039 (FreeDOS COUNTRY.SYS
+     * it_437) over the kernel's table; code page 437 and the tables stay. */
+    uint8_t us[34]; memcpy(us,guest+0x50800,34);
+    bridge.ops.country=39;
+    f=frame(0x3800); f.dx=0x800; f=call(f);
+    CHECK(!(f.flags&1) && f.ax==39 && f.bx==39);
+    CHECK(fs_rd16(guest+0x50800)==1 && !memcmp(guest+0x50802,"EUR\0",4) && guest[0x50807]=='.' && guest[0x50809]==',' &&
+          guest[0x5080b]=='/' && guest[0x5080d]=='.' && guest[0x5080f]==0 && guest[0x50810]==2 && guest[0x50811]==1 &&
+          !memcmp(guest+0x50812,us+18,4) && guest[0x50816]==';' && !memcmp(guest+0x50818,us+24,10));
+    f=frame(0x3827); f.dx=0x800; f=call(f); CHECK(!(f.flags&1) && f.bx==39);
+    f=frame(0x38ff); f.bx=39; f.dx=0x800; f=call(f); CHECK(!(f.flags&1));
+    f=frame(0x3801); f.dx=0x800; f=call(f); CHECK(f.flags&1);
+    memset(guest+0x50800,0xa7,46); f=frame(0x6501); f.bx=437; f.dx=39; f.cx=41; f.di=0x801; f=call(f);
+    CHECK(!(f.flags&1) && f.cx==41 && fs_rd16(guest+0x50804)==39 && fs_rd16(guest+0x50806)==437 &&
+          fs_rd16(guest+0x50808)==1 && guest[0x5080a]=='E');
+    f=frame(0x6501); f.bx=437; f.dx=1; f.cx=41; f.di=0x801; f=call(f); CHECK(f.flags&1);
+    f=frame(0x6523); f.dx='s'; f=call(f); CHECK(f.ax==1 && !(f.flags&1));
+    f=frame(0x6523); f.dx='y'; f=call(f); CHECK(f.ax==2);
+    f=call(frame(0x6601)); CHECK(f.bx==437 && f.dx==437);
+    bridge.ops.country=0;
+    f=frame(0x3800); f.dx=0x800; f=call(f); CHECK(!(f.flags&1) && f.bx==1 && !memcmp(guest+0x50800,us,34));
+    puts("H50-04 NLS: PASS subfunctions=11 bytes=256 guards/count/NUL/country/page/38/66 Italian-039");
 }
 static struct dos_file_frame h50_fcb(unsigned ah,unsigned off,unsigned count) {
     struct dos_file_frame f=frame(ah<<8); f.dx=(uint16_t)off; f.cx=(uint16_t)count; return call(f);

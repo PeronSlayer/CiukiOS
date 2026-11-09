@@ -371,6 +371,7 @@ struct dosvm {
     bool detect_windows;
     uint16_t conventional_kb;
     uint16_t environment_bytes;
+    uint16_t country; /* fx-l10n: 1 or 39, CIUKISH startup query DX and the NLS service */
     bool no_hma;
     bool slow_video, retain_video;
     uint32_t fullscreen_ip, fullscreen_cs;

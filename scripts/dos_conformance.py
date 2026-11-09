@@ -307,6 +307,9 @@ def build_reference(out, system_files, directories, games_files=None, folder=REL
     identity["mbr_sha256"]=sha(mbr)
     identity["boot"]=dict(boot_pin,installed_sha256=sha(bytes(boot)))
     files["/D48/UNI.JSN" if guest is not None else "/D48/REF.JSN"]=(json.dumps(identity,sort_keys=True,indent=2)+"\n").encode()
+    # fx-l10n: folders of the guest's own files (C:\IT, the Italian FreeCOM).
+    guest_dirs={path.strip("/").rsplit("/",1)[0].upper() for path in reference if path.strip("/").count("/")==1}
+    directories=(*directories,*sorted(guest_dirs-{d.strip("/").upper() for d in directories}))
     dos.write_fat16(out,bytes(boot),b"",files,directories=directories,
                     label="FREEDOS13",sectors=dos.SECTORS-REFERENCE_START)  # the pinned boot sector carries this label; a different root label fails fsck
     subprocess.run(["fsck.fat","-n",str(out)],check=True,stdout=subprocess.DEVNULL)

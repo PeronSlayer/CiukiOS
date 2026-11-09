@@ -17,7 +17,8 @@ KERNEL = dict(codecs.KERNEL, SetLastError=4, GetLastError=0,
     FindFirstFileA=8, FindNextFileA=8, FindClose=4, CreateProcessA=40,
     MultiByteToWideChar=24, WriteFile=20, FlushFileBuffers=4,
     LoadLibraryExA=12, FreeLibrary=4, FindResourceA=12,
-    LoadResource=8, SizeofResource=8)
+    LoadResource=8, SizeofResource=8,
+    GetUserDefaultUILanguage=0)  # fx-l10n: file-operation progress (w32/ui_language.h)
 KERNEL.update(GlobalLock=4, GlobalUnlock=4, GlobalSize=4, GlobalFree=4,
     HeapReAlloc=16, HeapSize=12,
     GetDriveTypeA=4, GetDiskFreeSpaceExA=16, GetSystemTime=4, SystemTimeToFileTime=8, Sleep=4)   # G2: SHFileOperation's Recycle Bin

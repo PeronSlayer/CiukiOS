@@ -9,6 +9,7 @@
 #ifdef __i386__
 #include <ciuki/recovery.h>
 #endif
+#include "../../sdk/libciuki/intl_runtime.h" /* fx-l10n: ciuki_intl_dos_country */
 #ifndef DOSBOX_REAL_ROOT
 #define DOSBOX_REAL_ROOT ""
 #endif
@@ -112,12 +113,20 @@ static inline int dosbox_real_prepare_startup(const char *command,const char *ke
     if(!config || !autoexec){free(config);free(autoexec);free(p);errno=ENOMEM;return -1;}
     struct dosbox_real_text cf={config,0,DOSBOX_REAL_TEXT_MAX+4096},ba={autoexec,0,DOSBOX_REAL_TEXT_MAX+4096};
     struct dosbox_real_text *cfg=&cf,*bat=&ba;
-    int error=0;
+    int error=0,italian=0;
     if(!error){
         int custom=command[0] && p->dosmode.custom;
         if(custom ? dosbox_real_lines(cfg,p->dosmode.config) : dosbox_real_copy_text(cfg,DOSBOX_REAL_ROOT "/CONFIG.SYS"))error=errno;
-        if(!error && dr_puts("\r\nSHELL=C:\\SYSTEM\\DOS\\REALDOS.COM\r\n",cfg)==EOF)error=EIO;
-        if(dr_puts("@ECHO OFF\r\nSET COMSPEC=C:\\SYSTEM\\DOS\\COMMAND.COM\r\nPATH C:\\SYSTEM\\DOS;%PATH%\r\n",bat)==EOF)error=EIO;
+        /* fx-l10n: an Italian UI language boots CiukiDOS mode with country
+         * 039 (FreeDOS hard-coded entry, code page 437) and FreeCOM's Italian
+         * build (REALDOS.COM /IT -> C:\SYSTEM\DOS\IT\COMMAND.COM). */
+        unsigned country=1,code_page=437;
+        ciuki_intl_dos_country(&country,&code_page);
+        italian=country==39;
+        if(!error && italian && dr_puts("\r\nCOUNTRY=039",cfg)==EOF)error=EIO;
+        if(!error && dr_puts(italian ? "\r\nSHELL=C:\\SYSTEM\\DOS\\REALDOS.COM /IT\r\n" : "\r\nSHELL=C:\\SYSTEM\\DOS\\REALDOS.COM\r\n",cfg)==EOF)error=EIO;
+        if(dr_puts(italian ? "@ECHO OFF\r\nSET COMSPEC=C:\\SYSTEM\\DOS\\IT\\COMMAND.COM\r\nPATH C:\\SYSTEM\\DOS;%PATH%\r\n"
+                           : "@ECHO OFF\r\nSET COMSPEC=C:\\SYSTEM\\DOS\\COMMAND.COM\r\nPATH C:\\SYSTEM\\DOS;%PATH%\r\n",bat)==EOF)error=EIO;
         if(!error && custom && dosbox_real_lines(bat,p->dosmode.autoexec))error=errno;
         if(!custom && dr_puts("IF EXIST C:\\WINDOWS\\DOSSTART.BAT CALL C:\\WINDOWS\\DOSSTART.BAT\r\n"
                             "IF NOT EXIST C:\\WINDOWS\\DOSSTART.BAT IF EXIST C:\\DOSSTART.BAT CALL C:\\DOSSTART.BAT\r\n",bat)==EOF)error=EIO;

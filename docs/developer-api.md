@@ -7116,8 +7116,13 @@ execute the private video ROM stub before BIOS emulation
 
 reserve VBE backing before boot, retain until VM teardown
 
+fx-l10n: the Italian national language of the guest (the CiukiOS UI
+language, <ciuki/intl.h> ciuki_intl_dos_country): INT 21h country 039
+information (code page 437 kept) and FreeCOM's Italian messages.
+
 ```c
-#define CIUKI_DOSVM_BOOT_FLAGS 7u
+#define CIUKI_DOSVM_BOOT_ITALIAN 8u
+#define CIUKI_DOSVM_BOOT_FLAGS 15u
 struct ciuki_dosvm_boot {
     uint32_t environment_bytes;
 ```

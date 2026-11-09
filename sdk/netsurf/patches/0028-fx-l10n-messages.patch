@@ -1,0 +1,103 @@
+CiukiOS fx-l10n: the user-visible sentences that CiukiOS patches and the file
+and resource fetchers wrote into pages in English now come from the Messages
+file, so NetSurf shows them in the UI language (<resources>/it/Messages for
+Italian; keys in sdk/netsurf/port/messages_ciuki*.txt). The stderr diagnostic
+"NetSurf error page: ..." keeps the English text of docmem.inc.
+
+--- a/netsurf/content/fetchers/file/file.c
++++ b/netsurf/content/fetchers/file/file.c
+@@ -257,10 +257,14 @@
+ 	snprintf(key, sizeof key, "HTTP%03d", code);
+ 	title = messages_get(key);
+ 
++	/* CiukiOS fx-l10n: the sentence comes from Messages (CiukiFetchFileError)
++	 * so the page follows the UI language. */
++	char *detail = messages_get_buff("CiukiFetchFileError", code, nsurl_access(ctx->url));
+ 	snprintf(buffer, sizeof buffer, "<html><head><title>%s</title></head>"
+ 			"<body><h1>%s</h1>"
+-			"<p>Error %d while fetching file %s</p></body></html>",
+-			title, title, code, nsurl_access(ctx->url));
++			"<p>%s</p></body></html>",
++			title, title, detail ? detail : "");
++	free(detail);
+ 
+ 	msg.type = FETCH_DATA;
+ 	msg.data.header_or_data.buf = (const uint8_t *) buffer;
+--- a/netsurf/content/fetchers/resource.c
++++ b/netsurf/content/fetchers/resource.c
+@@ -235,10 +235,14 @@
+ 	snprintf(key, sizeof key, "HTTP%03d", code);
+ 	title = messages_get(key);
+ 
++	/* CiukiOS fx-l10n: the sentence comes from Messages (CiukiFetchFileError)
++	 * so the page follows the UI language. */
++	char *detail = messages_get_buff("CiukiFetchFileError", code, nsurl_access(ctx->url));
+ 	snprintf(buffer, sizeof buffer, "<html><head><title>%s</title></head>"
+ 			"<body><h1>%s</h1>"
+-			"<p>Error %d while fetching file %s</p></body></html>",
+-			title, title, code, nsurl_access(ctx->url));
++			"<p>%s</p></body></html>",
++			title, title, detail ? detail : "");
++	free(detail);
+ 
+ 	msg.type = FETCH_DATA;
+ 	msg.data.header_or_data.buf = (const uint8_t *) buffer;
+--- a/netsurf/content/handlers/html/html.c
++++ b/netsurf/content/handlers/html/html.c
+@@ -81,8 +81,11 @@
+ 	const char *message = ciuki_doc_message(reason);
+ 	if (message == NULL) return false;
+ 	fprintf(stderr, "NetSurf error page: %s\n", message);
++	/* CiukiOS fx-l10n: the log keeps the English text; the page shows the
++	 * same sentence from Messages in the UI language. */
+ 	content_broadcast_error(c, reason == CIUKI_DOC_MEMORY ? NSERROR_NOMEM :
+-				NSERROR_BOX_CONVERT, message);
++				NSERROR_BOX_CONVERT, messages_get(reason == CIUKI_DOC_MEMORY ? "CiukiDocMemory" :
++				reason == CIUKI_DOC_DEPTH ? "CiukiDocDepth" : "CiukiDocColumns"));
+ 	return true;
+ }
+ 
+@@ -1096,9 +1099,11 @@
+ 
+ static const char *ciuki_layout_message(html_content *htmlc)
+ {
+-    if (ciuki_doc_message(htmlc->ciuki_admission)) return ciuki_doc_message(htmlc->ciuki_admission);
+-    return htmlc->ciuki_layout_timeout ? "This page needs more layout time than the browser allows for web content."
+-                                       : "This page exceeds the browser's layout size limits.";
++    /* CiukiOS fx-l10n: shown on the page and the status bar, from Messages. */
++    int reason = htmlc->ciuki_admission;
++    if (ciuki_doc_message(reason)) return messages_get(reason == CIUKI_DOC_MEMORY ? "CiukiDocMemory" :
++                                                       reason == CIUKI_DOC_DEPTH ? "CiukiDocDepth" : "CiukiDocColumns");
++    return messages_get(htmlc->ciuki_layout_timeout ? "CiukiPageLayoutTime" : "CiukiPageLayoutSize");
+ }
+ static void ciuki_layout_error(void *context)
+ {
+--- a/netsurf/content/handlers/text/textplain.c
++++ b/netsurf/content/handlers/text/textplain.c
+@@ -413,12 +413,11 @@
+     content_set_error(c);
+     if (text->ciuki_layout_memory) {
+         fprintf(stderr,"NetSurf error page: %s\n",ciuki_doc_message(CIUKI_DOC_MEMORY));
+-        content_broadcast_error(c,NSERROR_NOMEM,ciuki_doc_message(CIUKI_DOC_MEMORY));
++        content_broadcast_error(c,NSERROR_NOMEM,messages_get("CiukiDocMemory")); /* fx-l10n */
+         return;
+     }
+-    content_broadcast_error(c,NSERROR_STOPPED,text->ciuki_layout_timeout
+-        ? "This text needs more layout time than the browser allows for web content."
+-        : "This text exceeds the browser's layout size limits.");
++    content_broadcast_error(c,NSERROR_STOPPED,messages_get(text->ciuki_layout_timeout /* fx-l10n */
++        ? "CiukiTextLayoutTime" : "CiukiTextLayoutSize"));
+ }
+ static bool ciuki_text_reformat(struct content *c, int width, int height)
+ {
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -2324,7 +2324,7 @@
+ 
+ 	fbtk_enable_oskb(fbtk);
+ 
+-	if (ciuki_chrome_start()) ciuki_chrome_status("Profile unavailable; changes cannot be saved.");
++	if (ciuki_chrome_start()) ciuki_chrome_status(messages_get("CiukiProfileUnavailable")); /* fx-l10n */
+ 
+ 	/* create an initial browser window */
+ 

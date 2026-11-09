@@ -15,7 +15,8 @@ def build(out, base, flags):
     libraries = [codecs.import_library(objects, 'kernel32', {
         'GetProcessHeap': 0, 'HeapAlloc': 12, 'HeapFree': 12, 'Sleep': 4,
         'WideCharToMultiByte': 32, 'MultiByteToWideChar': 24,
-        'CreateThread': 24, 'WaitForSingleObject': 8, 'CloseHandle': 4}),
+        'CreateThread': 24, 'WaitForSingleObject': 8, 'CloseHandle': 4,
+        'GetUserDefaultUILanguage': 0}),  # fx-l10n: w32/ui_language.h
         codecs.import_library(objects, 'user32', {
             'DialogBoxIndirectParamA': 20, 'EndDialog': 8, 'SetPropA': 12,
             'GetPropA': 8, 'RemovePropA': 8, 'SetDlgItemTextA': 12,

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include "../../sdk/libciuki/intl_runtime.h" /* fx-l10n: Italian startup disk */
 static inline void cp_sd16(uint8_t *p,unsigned n) { p[0]=(uint8_t)n;p[1]=(uint8_t)(n>>8); }
 static inline void cp_sd32(uint8_t *p,uint32_t n) { cp_sd16(p,n);cp_sd16(p+2,n>>16); }
 static inline void cp_sd_fat(uint8_t *fat,unsigned cluster,unsigned next)
@@ -52,7 +53,9 @@ static inline int cp_startup_disk(const char *root,unsigned sectors,uint8_t **ou
     int e=cp_sd_read(root,"BOOT12.BIN",&boot,&boot_n,512);
     if(!e && (boot_n!=512 || boot[510]!=0x55 || boot[511]!=0xaa))e=-EINVAL;
     if(!e)e=cp_sd_read(root,"KERNEL.SYS",&kernel,&kernel_n,256*1024);
-    if(!e)e=cp_sd_read(root,"COMMAND.COM",&shell,&shell_n,512*1024);
+    int italian=ciuki_intl_language()==CIUKI_LANG_IT;
+    if(!e && italian && cp_sd_read(root,"IT/COMMAND.COM",&shell,&shell_n,512*1024))italian=0;   /* fx-l10n: English if absent */
+    if(!e && !italian)e=cp_sd_read(root,"COMMAND.COM",&shell,&shell_n,512*1024);
     if(!e)e=cp_sd_read(root,"COPYING.TXT",&license,&license_n,128*1024);
     if(!e)e=cp_sd_read(root,"XCDROM.SYS",&cd,&cd_n,64*1024);
     if(!e)e=cp_sd_read(root,"SHSUCDX.COM",&redirector,&redirector_n,64*1024);
@@ -99,10 +102,42 @@ static inline int cp_startup_disk(const char *root,unsigned sectors,uint8_t **ou
             "Kernel and shell: FreeDOS contributors, GPL; see COPYING.TXT.\r\n"
             "Corresponding source: the matching CiukiOS distribution bundle\r\n"
             "ciukidos-unified-source.zip (also named in COPYING.TXT).\r\n";
+        /* fx-l10n: an Italian UI language writes the disk in Italian: FreeCOM's
+         * Italian build, COUNTRY=039 (FreeDOS hard-coded entry) and the menu,
+         * messages and help in code page 437 (lower-case accents only,
+         * docs/design/localization.md section 9). */
+        static const char config_it[]="MENUCOLOR=7,0\r\nMENU Disco di avvio di CiukiOS\r\nMENU 1 - Avvia con supporto CD-ROM IDE\r\nMENU 2 - Avvia senza supporto CD-ROM\r\nMENU 3 - Visualizza la guida al ripristino\r\nMENUDEFAULT=1,10\r\nCOUNTRY=039\r\nDOS=LOW\r\nFILES=30\r\nBUFFERS=10\r\nLASTDRIVE=Z\r\n1?DEVICE=A:\\XCDROM.SYS /D:CIUKICD\r\nSHELL=A:\\COMMAND.COM A:\\ /P=A:\\FDAUTO.BAT /E:1024\r\n";
+        static const char autoexec_it[]="@ECHO OFF\r\nPATH A:\\;C:\\SYSTEM\r\nIF \"%CONFIG%\"==\"1\" A:\\SHSUCDX.COM /D:CIUKICD\r\nIF \"%CONFIG%\"==\"3\" TYPE A:\\README.TXT\r\nECHO Disco di avvio di CiukiOS - CiukiDOS unificato\r\nECHO Digitare HELP per i comandi di ripristino.\r\n";
+        static const char readme_it[]=            "Disco di avvio di CiukiOS\r\n"
+            "Classic computing, one woof at a time.\r\n"
+            "\r\n"
+            "Usa lo stesso kernel CiukiDOS unificato del sistema installato.\r\n"
+            "DIR C:\\SYSTEM\\LOGS elenca i registri di avvio e di arresto anomalo.\r\n"
+            "TYPE C:\\SYSTEM\\LOGS\\BOOT.LOG visualizza il registro di avvio.\r\n"
+            "COPY C:\\SYSTEM\\LOGS\\*.TXT A:\\ copia i registri di testo per l'assistenza.\r\n"
+            "Al prompt sono disponibili COPY, DIR, TYPE, REN, MD e CD.\r\n"
+            "Avviare con il supporto CD-ROM per leggere i dischi dati IDE/ATAPI.\r\n"
+            "SHSUCDX mostra all'avvio la lettera assegnata a ogni unit\x85" " CD.\r\n"
+            "Se non compare alcuna unit\x85" ", riavviare senza supporto CD-ROM.\r\n"
+            "Le note sull'hardware CD e sul redirector sono in CDNOTICE.TXT.\r\n"
+            "DOSFSCK -n C: controlla il volume FAT32 installato senza scrivere.\r\n"
+            "DOSFSCK -avV C: ripara e verifica la coerenza di FAT12/16/32.\r\n"
+            "Prima di riparare, copiare i file leggibili; leggere i messaggi prima di riavviare.\r\n"
+            "CHKDSK C: resta disponibile solo per FAT12/16.\r\n"
+            "FDISK mostra e modifica le partizioni; FORMAT cancella il volume scelto.\r\n"
+            "SYS A: C: trasferisce kernel e shell di questo disco su un volume DOS.\r\n"
+            "Leggere TOOLS.TXT prima di usare comandi di riparazione distruttivi.\r\n"
+            "Rapporti hardware e ripristino degli account: console di ripristino del CD.\r\n"
+            "Non modificare il database degli account con strumenti DOS.\r\n"
+            "\r\n"
+            "Kernel e shell: collaboratori di FreeDOS, GPL; vedere COPYING.TXT.\r\n"
+            "Sorgenti corrispondenti: il pacchetto di distribuzione CiukiOS\r\n"
+            "ciukidos-unified-source.zip (citato anche in COPYING.TXT).\r\n";
+        const char *config_text=italian ? config_it : config,*autoexec_text=italian ? autoexec_it : autoexec,*readme_text=italian ? readme_it : readme;
         const struct { const char *name;const void *data;size_t size; } files[]={
             {"KERNEL  SYS",kernel,kernel_n},{"COMMAND COM",shell,shell_n},
-            {"FDCONFIGSYS",config,sizeof(config)-1},{"FDAUTO  BAT",autoexec,sizeof(autoexec)-1},
-            {"HELP    BAT",help,sizeof(help)-1},{"README  TXT",readme,sizeof(readme)-1},
+            {"FDCONFIGSYS",config_text,strlen(config_text)},{"FDAUTO  BAT",autoexec_text,strlen(autoexec_text)},
+            {"HELP    BAT",help,sizeof(help)-1},{"README  TXT",readme_text,strlen(readme_text)},
             {"COPYING TXT",license,license_n},{"XCDROM  SYS",cd,cd_n},
             {"SHSUCDX COM",redirector,redirector_n},{"CDNOTICETXT",cd_license,cd_license_n},
             {"FDISK   EXE",tools[0],tool_sizes[0]},{"FDISK   INI",tools[1],tool_sizes[1]},

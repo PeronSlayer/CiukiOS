@@ -1,5 +1,8 @@
 ; Physical CiukiDOS session shell and WIN.COM. Same unified DOS kernel;
 ; no VMM port, DFV2 binding or live storage owner. SPDX-License-Identifier: MIT
+; fx-l10n: "SHELL=C:\SYSTEM\DOS\REALDOS.COM /IT" (apps/dosbox/realmode.h for an
+; Italian UI language) starts FreeCOM's Italian build C:\SYSTEM\DOS\IT\COMMAND.COM,
+; whose first argument makes COMSPEC point at itself.
 bits 16
 org 0x100
 %ifndef CIUKI_DOS_RETURN_ONLY
@@ -19,7 +22,27 @@ start:
     mov ah, 0x4a
     int 0x21
     jc return_gui
-    mov dx, command
+    mov si, 0x81                ; command tail: look for /IT
+    xor ch, ch
+    mov cl, [0x80]
+.scan:
+    cmp cx, 3
+    jb .chosen
+    cmp byte [si], '/'
+    jne .next
+    mov ax, [si+1]
+    or ax, 0x2020               ; lower case both letters
+    cmp ax, 'it'
+    jne .next
+    mov word [shell], command_it
+    mov word [params+2], tail_it
+    jmp .chosen
+.next:
+    inc si
+    dec cx
+    jmp .scan
+.chosen:
+    mov dx, [shell]
     mov bx, params
     mov ax, 0x4b00
     int 0x21
@@ -48,10 +71,15 @@ return_gui:
     jmp 0xffff:0
 %ifndef CIUKI_DOS_RETURN_ONLY
 command db 'C:\SYSTEM\DOS\COMMAND.COM',0
+command_it db 'C:\SYSTEM\DOS\IT\COMMAND.COM',0
+shell dw command
 params dw 0,tail,0,0x5c,0,0x6c,0
 tail db tail_end-tail_text
 tail_text db ' C:\ /E:4096 /K C:\SYSTEM\DOS\AUTOEXEC.BAT'
 tail_end db 13
+tail_it db tail_it_end-tail_it_text
+tail_it_text db ' C:\SYSTEM\DOS\IT\ /E:4096 /K C:\SYSTEM\DOS\AUTOEXEC.BAT'
+tail_it_end db 13
 align 16
 stack times 256 db 0
 stack_top:

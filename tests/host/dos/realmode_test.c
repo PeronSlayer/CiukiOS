@@ -11,7 +11,7 @@ static char *read_text(const char *name)
 static void write_text(const char *name,const char *s)
 { assert(!dosbox_real_write(name,s,strlen(s))); }
 static unsigned char memory[0x20000];
-static unsigned flushes,execs,resets,fail_exec;
+static unsigned flushes,execs,resets,fail_exec,italian_shell;
 static unsigned memio(x86emu_t *e,u32 at,u32 *value,unsigned type)
 {
     unsigned size=(type&255)==X86EMU_MEMIO_16 ? 2 : (type&255)==X86EMU_MEMIO_32 ? 4 : 1;
@@ -28,11 +28,11 @@ static int interrupt(x86emu_t *e,u8 vector,unsigned type)
     if(e->x86.R_AH==0x4a){e->x86.R_EFLG&=~1u;return 1;}
     if(e->x86.R_AH==0x0d){flushes++;return 1;}
     assert(e->x86.R_AX==0x4b00 && !execs && !flushes);execs++;
-    assert(!strcmp((char *)memory+e->x86.R_DS_BASE+e->x86.R_DX,"C:\\SYSTEM\\DOS\\COMMAND.COM"));
+    assert(!strcmp((char *)memory+e->x86.R_DS_BASE+e->x86.R_DX,italian_shell ? "C:\\SYSTEM\\DOS\\IT\\COMMAND.COM" : "C:\\SYSTEM\\DOS\\COMMAND.COM"));
     unsigned params=e->x86.R_ES_BASE+e->x86.R_BX;
     unsigned off=memory[params+2]|(unsigned)memory[params+3]<<8;
     unsigned seg=memory[params+4]|(unsigned)memory[params+5]<<8;
-    const char *tail=" C:\\ /E:4096 /K C:\\SYSTEM\\DOS\\AUTOEXEC.BAT";
+    const char *tail=italian_shell ? " C:\\SYSTEM\\DOS\\IT\\ /E:4096 /K C:\\SYSTEM\\DOS\\AUTOEXEC.BAT" : " C:\\ /E:4096 /K C:\\SYSTEM\\DOS\\AUTOEXEC.BAT";
     assert(memory[seg*16+off]==strlen(tail));
     assert(!memcmp(memory+seg*16+off+1,tail,strlen(tail)) && memory[seg*16+off+1+strlen(tail)]==13);
     if(fail_exec)e->x86.R_EFLG|=1u;else e->x86.R_EFLG&=~1u;return 1;
@@ -41,6 +41,7 @@ static void execute(const char *path,int shell,int failure)
 {
     memset(memory,0,sizeof(memory));FILE *f=fopen(path,"rb");assert(f);
     assert(fread(memory+0x10100,1,4096,f)>0 && !ferror(f));assert(!fclose(f));
+    if(italian_shell)memcpy(memory+0x10080,"\x04 /it\r",6);   /* fx-l10n: SHELL=...REALDOS.COM /IT */
     x86emu_t *e=x86emu_new(X86EMU_PERM_RWX,0);assert(e);
     for(unsigned i=0;i<6;i++){e->x86.seg[i].sel=0x1000;e->x86.seg[i].base=0x10000;e->x86.seg[i].limit=0xffff;e->x86.seg[i].acc=i==R_CS_INDEX ? 0x9b : 0x93;}
     e->x86.R_EIP=0x100;e->x86.R_SP=0xfffe;e->x86.R_EFLG=0x202;e->max_instr=100000;
@@ -94,5 +95,14 @@ int main(int argc,char **argv)
     assert(!unlink(DOSBOX_REAL_DIR "/WIN.COM"));assert(dosbox_real_prepare("")<0);
     cfg=read_text(DOSBOX_REAL_SELECT);assert(!memcmp(cfg,"CDOSB0010DOSBOOT",16));free(cfg);
     execute(argv[1],1,0);execute(argv[1],1,1);execute(argv[2],0,0);
-    puts("PASS real DOS: custom DEVICE/config/autoexec, global DOSSTART, unchanged root files, one-shot, missing payload, EXIT/program end/WIN flush before BIOS reset");return 0;
+    /* fx-l10n: an Italian UI language boots country 039 and the Italian FreeCOM. */
+    assert(!dosbox_real_selection(0));
+    FILE *w=fopen(DOSBOX_REAL_DIR "/WIN.COM","wb");assert(w && fputs("fixture",w)>=0 && !fclose(w));
+    assert(!ciuki_intl_set_language("it"));
+    assert(!dosbox_real_prepare(""));cfg=read_text(DOSBOX_REAL_DIR "/CONFIG.SYS");bat=read_text(DOSBOX_REAL_DIR "/AUTOEXEC.BAT");
+    assert(strstr(cfg,"\r\nCOUNTRY=039\r\nSHELL=C:\\SYSTEM\\DOS\\REALDOS.COM /IT\r\n"));
+    assert(strstr(bat,"SET COMSPEC=C:\\SYSTEM\\DOS\\IT\\COMMAND.COM\r\n"));free(cfg);free(bat);
+    assert(!ciuki_intl_set_language("en"));assert(!dosbox_real_selection(0));
+    italian_shell=1;execute(argv[1],1,0);italian_shell=0;
+    puts("PASS real DOS: custom DEVICE/config/autoexec, global DOSSTART, unchanged root files, one-shot, missing payload, EXIT/program end/WIN flush before BIOS reset; Italian COUNTRY=039 and IT shell");return 0;
 }

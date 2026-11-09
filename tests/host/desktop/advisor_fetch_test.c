@@ -4,6 +4,7 @@
 #include "apps/control/internet_options.h"
 #include "sdk/netsurf/port/advisor.h"
 #include "sdk/netsurf/port/net.h"
+#include "sdk/netsurf/port/l10n.h" /* fx-l10n: the extracted fetch_ciuki.c bodies mark their messages */
 #include "utils/errors.h"
 #include "utils/nsurl.h"
 #include "content/fetch.h"

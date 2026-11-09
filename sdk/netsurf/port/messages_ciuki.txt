@@ -30,3 +30,13 @@ TooManyRedirects:The server sent the browser round in circles; too many redirect
 CertificateVerificationNeeded:The security certificate of this site must be checked before the page can load.
 UnacceptableType:The server sent a type of content NetSurf cannot show.
 svgTitle:SVG picture
+# fx-l10n (patch 0028): sentences CiukiOS patches and the file/resource fetchers used to write in English.
+CiukiFetchFileError:Error %d while fetching file %s
+CiukiDocMemory:This page is too large for the memory available to the browser.
+CiukiDocDepth:This page nests its elements more deeply than the browser supports.
+CiukiDocColumns:This page has a table with more columns than the browser supports.
+CiukiPageLayoutTime:This page needs more layout time than the browser allows for web content.
+CiukiPageLayoutSize:This page exceeds the browser's layout size limits.
+CiukiTextLayoutTime:This text needs more layout time than the browser allows for web content.
+CiukiTextLayoutSize:This text exceeds the browser's layout size limits.
+CiukiProfileUnavailable:Profile unavailable; changes cannot be saved.

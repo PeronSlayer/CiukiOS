@@ -620,6 +620,25 @@ never E'); `...` kept; "CiukiDOS mode" is **modalità CiukiDOS**, never MS-DOS.
 | Click OK to continue. | Fare clic su OK per continuare. |
 | Type the name of a program... | Digitare il nome del programma... |
 
+## 9. DOS code page (lead decision, 2026-11-09)
+
+Italian DOS VMs report **country 039 with code page 437**, not 850
+(`docs/validation/fx-l10n-ext.md` S9/S10). CP437 already holds every
+lower-case Italian accented letter: à 85h, è 8Ah, é 82h, ì 8Dh, ò 95h,
+ù 97h, and É 90h. It has **no** À, È, Ì, Ò, Ù (CP850 puts them at B7h, D4h,
+DEh, E3h, EBh, where CP437 has box-drawing characters ╖ ╘ ▐ π δ). Code page 850
+would replace the box-drawing characters DOS games and text-mode programs draw
+with, and would need a VMM NLS change (DOS-window font, short-name mapping,
+the bind's NLS invariant). FreeDOS ships exactly this pairing as its
+COUNTRY.SYS entry `it_437`.
+
+Rule for DOS-side Italian text: use only characters that exist in CP437. Write
+an upper-case accented vowel as the plain capital with an apostrophe, as
+Italian DOS programs of the time did ("E' possibile"), or rephrase so the
+accent falls on a lower-case letter. Checked: FreeCOM 0.85a
+`strings/italian.lng` uses only 82h, 85h, 8Ah, 8Dh, 95h, 97h, and `italian.err`
+only 85h; the pinned `CMD-IT.COM` therefore renders correctly in CP437.
+
 ## 8. Pilot
 
 The desktop Start menu (top level, Find, Settings, Documents, Help,

@@ -21,6 +21,7 @@
  * answer WM_MENUCHAR for Alt+Hyphen as Microsoft documents.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "unicode.h"
+#include <w32/ui_language.h>
 
 #define MDI_LISTED 9u        /* window-menu entries before "More Windows..." */
 #define MDI_TITLE 0xa1u      /* longest merged frame title (MDI_MAXTITLELENGTH) */
@@ -210,7 +211,7 @@ static HMENU refresh_menu(struct mdi *ci) {
     AppendMenuA(menu, MF_STRING | (order[i] == ci->active ? MF_CHECKED : 0), ci->first + i, text);
   }
   if (shown > MDI_LISTED)
-    AppendMenuA(menu, MF_STRING, ci->first + MDI_LISTED, "&More Windows...");
+    AppendMenuA(menu, MF_STRING, ci->first + MDI_LISTED, W32_TEXT("&More Windows...", "&Altre finestre..."));
   return ci->frame_menu;
 }
 /* MDI_AugmentFrameMenu: a maximized child's window menu becomes the first
@@ -610,11 +611,11 @@ static HWND more_windows(struct mdi *ci) {
   t->has_font = 1;
   t->point = 8;
   u32_strcpy(t->face, sizeof(t->face), "MS Sans Serif");
-  u32_strcpy(t->title, sizeof(t->title), "Select Window");
+  u32_strcpy(t->title, sizeof(t->title), W32_TEXT("Select Window", "Seleziona finestra"));
   item(&t->items[0], "LISTBOX", "", MDI_LISTBOX,
        WS_BORDER | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP | LBS_NOTIFY, 5, 7, 222, 90);
   item(&t->items[1], "BUTTON", "OK", IDOK, BS_DEFPUSHBUTTON | WS_TABSTOP | WS_GROUP, 75, 100, 35, 14);
-  item(&t->items[2], "BUTTON", "Cancel", IDCANCEL, BS_PUSHBUTTON | WS_TABSTOP, 120, 100, 35, 14);
+  item(&t->items[2], "BUTTON", W32_TEXT("Cancel", "Annulla"), IDCANCEL, BS_PUSHBUTTON | WS_TABSTOP, 120, 100, 35, 14);
   t->count = 3;
   HWND frame = frame_of(ci);
   HWND dialog = u32_dialog_create(0, t, frame, more_proc, (LPARAM)ci->client, 1);

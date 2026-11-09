@@ -37,14 +37,14 @@ static int page_output(FILE *f,unsigned driver,const struct cp_page *p,unsigned 
     if((uint64_t)begin+bound>CP_MAX_BYTES) { errno=EFBIG;return -1; }
     if(driver==CP_POSTSCRIPT) {
         fprintf(f,"%%%%Page: %u %u\ngsave %u %u translate %u %u scale\n%u %u 8 [%u 0 0 -%u 0 %u]\n"
-                  "{currentfile %u string readhexstring pop} false 3 colorimage\n",
+                  "{currentfile %u string readhexstring pop} false 3 colorimage\n", /* l10n-ignore */
                 number,number,p->left,h-p->top-ph,pw,ph,pw,ph,pw,ph,ph,pw*3);
         for(unsigned y=0;y<ph;y++) {
             const uint32_t *row=(const uint32_t *)(pixels+(size_t)y*stride);
             for(unsigned x=0;x<pw;x++)fprintf(f,"%06x",row[x]&0xffffffu);
             fputc('\n',f);
         }
-        fputs("grestore showpage\n",f);
+        fputs("grestore showpage\n",f); /* l10n-ignore */
     } else {
         unsigned dw=pw*75/72,dh=ph*75/72,bytes=(dw+7)/8;
         unsigned char row[319]; /* G31 maximum paper width, 2448 points. */

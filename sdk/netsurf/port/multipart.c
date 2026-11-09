@@ -31,17 +31,17 @@ int ciuki_multipart(const struct fetch_multipart_data *fields,char **body,size_t
     if(getentropy(random,sizeof(random)))return -1;
     char boundary[40]="Ciuki-";static const char hex[]="0123456789abcdef";
     for(unsigned i=0;i<16;i++) { boundary[6+i*2]=hex[random[i]>>4];boundary[7+i*2]=hex[random[i]&15]; }boundary[38]=0;
-    snprintf(type,101,"multipart/form-data; boundary=%s",boundary);
+    snprintf(type,101,"multipart/form-data; boundary=%s",boundary); /* l10n-ignore */
     char *out=malloc(CIUKI_HTTP_POST+1);if(!out)return -1;
     size_t used=0;unsigned count=0;
     for(const struct fetch_multipart_data *m=fields;m;m=m->next) {
         if(++count>128 || !m->name || !m->value) { errno=EINVAL;goto fail; }
         if(string(out,&used,"--") || string(out,&used,boundary) ||
-           string(out,&used,"\r\nContent-Disposition: form-data; name=\"") || quoted(out,&used,m->name) || string(out,&used,"\""))goto fail;
+           string(out,&used,"\r\nContent-Disposition: form-data; name=\"") || quoted(out,&used,m->name) || string(out,&used,"\""))goto fail; /* l10n-ignore */
         if(m->file) {
             const char *name=strrchr(m->value,'/');name=name?name+1:m->value;
-            if(string(out,&used,"; filename=\"") || quoted(out,&used,name) ||
-               string(out,&used,"\"\r\nContent-Type: application/octet-stream"))goto fail;
+            if(string(out,&used,"; filename=\"") || quoted(out,&used,name) || /* l10n-ignore */
+               string(out,&used,"\"\r\nContent-Type: application/octet-stream"))goto fail; /* l10n-ignore */
         }
         if(string(out,&used,"\r\n\r\n"))goto fail;
         size_t start=used;

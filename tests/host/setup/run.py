@@ -4,6 +4,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -32,7 +33,9 @@ def main():
                         *(str(ROOT/s) for s in SOURCES),"-o",str(binary)],check=True)
         names=[line.split()[-1] for line in subprocess.check_output(["nm","-g","--defined-only",str(binary)],text=True).splitlines() if line.split()]
         assert len(names)==len(set(names)), "duplicate exported symbol"
-        subprocess.run([str(binary),str(portrait),str(folder)],check=True)
+        # fx-l10n: the Italian frames read the compiled catalogs.
+        subprocess.run(["python3","-B",str(ROOT/"scripts/l10n.py"),"compile","--out",str(folder/"locale")],check=True,stdout=subprocess.DEVNULL)
+        subprocess.run([str(binary),str(portrait),str(folder)],check=True,env=dict(os.environ,CIUKI_LOCALE_DIR=str(folder/"locale")))
         review_spec=importlib.util.spec_from_file_location("setup_frame_review",ROOT/"tests/host/desktop/frame_review.py")
         review=importlib.util.module_from_spec(review_spec);review_spec.loader.exec_module(review)
         for frame in folder.glob("*.frame"): review.capture("setup-"+frame.stem,frame.read_bytes(),640,480)

@@ -689,6 +689,33 @@ def fork_auto(ref):
     return ref.AUTO.replace(SHARE_REFERENCE, SHARE_HIGH)
 
 
+# fx-l10n: FreeCOM 0.85a's official Italian build, the XMS-swap twin of the
+# shipped COMMAND.COM (BIN/COMMAND.COM = BIN/FREECOM/XSWAP/CMD-EN.COM) in the
+# same pinned FreeDOS 1.3 freecom.zip. CIUKISH.COM starts it for an Italian
+# guest (CIUKI_DOSVM_BOOT_ITALIAN, startup query DX=39). Same licence
+# (/D48/SHELL.LIC); no rebuild, no other source.
+ITALIAN_SHELL = ("BIN/FREECOM/XSWAP/CMD-IT.COM",
+                 "940caa2c9cfa7291615ef1fb5ec9b1cb82bcf66586538c63b66c9f37cf789955", 88577)
+ITALIAN_SHELL_PATH = "/IT/COMMAND.COM"
+
+
+def italian_shell(ref=None):
+    """The pinned Italian FreeCOM bytes, read from the verified package."""
+    ref = ref or reference_module()
+    pin = json.loads((ref.RELEASE / "UPSTREAM.json").read_text())["shell"]
+    package = (ref.RELEASE / pin["archive"]).read_bytes()
+    if sha(package) != pin["package_sha256"]:
+        raise ValueError("FreeCOM package hash mismatch")
+    member, digest, size = ITALIAN_SHELL
+    with zipfile.ZipFile(io.BytesIO(package)) as archive:
+        if archive.namelist().count(member) != 1 or archive.getinfo(member).file_size != size:
+            raise ValueError("Italian FreeCOM member missing or resized")
+        data = archive.read(member)
+    if sha(data) != digest or data[:2] != b"MZ":
+        raise ValueError("Italian FreeCOM hash mismatch")
+    return data
+
+
 def fork_guest_files(qualified=FORK_QUALIFIED):
     """f3-57: kernel=unified installs the CiukiDOS fork kernel and CIUKIDF.SYS,
     only from the host qualification record of two identical fork builds and
@@ -723,7 +750,11 @@ def fork_guest_files(qualified=FORK_QUALIFIED):
     files["/FDAUTO.BAT"] = auto
     files["/CIUKISH.COM"] = session_shell()
     files["/CIUKIEMM.SYS"] = ems_device()
+    files[ITALIAN_SHELL_PATH] = italian_shell(ref)
     files["/D48/KERNEL.LIC"] = sources()["COPYING"]
+    identity["nls"] = dict(italian_shell=dict(path=ITALIAN_SHELL_PATH, member=ITALIAN_SHELL[0],
+                                              sha256=ITALIAN_SHELL[1], size=ITALIAN_SHELL[2],
+                                              license="/D48/SHELL.LIC", country=39, code_page=437))
     identity["kernel"] = dict(version="2043", personality="ciukidos-fork", sha256=sha(kernel),
                               license="GPL-2.0-or-later", license_sha256=sha(files["/D48/KERNEL.LIC"]),
                               source_archive_sha256=SOURCE_PINS["kernel"][2], binding=True,
@@ -982,6 +1013,9 @@ def readback(read, identity, license_files):
         raise ValueError("unified read-back mismatch: CIUKISH.COM")
     if fork and read("/CIUKIEMM.SYS") != ems_device():
         raise ValueError("unified read-back mismatch: CIUKIEMM.SYS")
+    nls = identity.get("nls", {}).get("italian_shell")
+    if fork and (not nls or sha(read(nls["path"])) != ITALIAN_SHELL[1]):
+        raise ValueError("unified read-back mismatch: Italian FreeCOM")
     driver = identity["kernel"].get("driver")
     if driver and sha(read("/" + driver["name"])) != driver["sha256"]:
         raise ValueError("unified read-back mismatch: CIUKIDF.SYS")

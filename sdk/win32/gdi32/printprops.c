@@ -4,6 +4,7 @@
  */
 #include "internal.h"
 #include "../../../apps/libprint/print.h"
+#include <w32/ui_language.h>
 #if defined(_WIN32) && !defined(W32_HOST_MODEL)
 #define IMPORT __declspec(dllimport)
 #else
@@ -39,7 +40,8 @@ static intptr_t W32API property_event(uintptr_t window,unsigned message,uintptr_
     if(message==0x110){
         u=(void *)l;set(window,-21,l);
         static const char *const papers[]={"Letter (8.5 x 11 in)","Legal (8.5 x 14 in)","A4 (210 x 297 mm)","Custom paper"};
-        for(unsigned i=0;i<4;i++)u->send(window,100,0x143,0,(intptr_t)papers[i]);
+        static const char *const papers_it[]={"Letter (8,5 x 11 pollici)","Legal (8,5 x 14 pollici)","A4 (210 x 297 mm)","Formato personalizzato"};
+        for(unsigned i=0;i<4;i++)u->send(window,100,0x143,0,(intptr_t)(w32_ui_italian(0)?papers_it[i]:papers[i]));
         unsigned paper=u->page.width==612 && u->page.height==792?0:u->page.width==612 && u->page.height==1008?1:u->page.width==595 && u->page.height==842?2:3;
         u->send(window,100,0x14e,paper,0);
         u->check(window,101,102,u->page.landscape?102:101);
@@ -91,19 +93,19 @@ int gdi_printer_prompt(DWORD parent,const char *name,struct cp_page *page,unsign
     __atomic_store_n(&get_data,get,__ATOMIC_RELEASE);__atomic_store_n(&set_data,set,__ATOMIC_RELEASE);
     uint8_t b[2048];w32_fill(b,0,sizeof(b));unsigned n=0;
     w32_put32(b,0x80c80080u);n=8;word(b,&n,13);word(b,&n,0);word(b,&n,0);word(b,&n,250);word(b,&n,184);
-    word(b,&n,0);word(b,&n,0);string(b,&n,"Printer Properties");
+    word(b,&n,0);word(b,&n,0);string(b,&n,W32_TEXT("Printer Properties","Propriet\xe0 stampante"));
     control(b,&n,200,0x82,0,10,8,230,12,name);
-    control(b,&n,201,0x80,7,8,24,234,126,"Paper");
-    control(b,&n,202,0x82,0,18,39,40,10,"&Size:");
+    control(b,&n,201,0x80,7,8,24,234,126,W32_TEXT("Paper","Carta"));
+    control(b,&n,202,0x82,0,18,39,40,10,W32_TEXT("&Size:","&Formato:"));
     control(b,&n,100,0x85,0x200103,65,36,165,65,"");
-    control(b,&n,101,0x80,9,18,64,95,12,"&Portrait");
-    control(b,&n,102,0x80,9,126,64,100,12,"&Landscape");
-    control(b,&n,203,0x82,0,18,88,96,10,"&Width / height (pt):");
+    control(b,&n,101,0x80,9,18,64,95,12,W32_TEXT("&Portrait","&Verticale"));
+    control(b,&n,102,0x80,9,126,64,100,12,W32_TEXT("&Landscape","&Orizzontale"));
+    control(b,&n,203,0x82,0,18,88,96,10,W32_TEXT("&Width / height (pt):","&Larghezza / altezza (pt):"));
     control(b,&n,104,0x81,0x00802000,126,84,46,14,"");
     control(b,&n,105,0x81,0x00802000,182,84,46,14,"");
-    control(b,&n,204,0x82,0,18,115,60,10,"&Copies:");
+    control(b,&n,204,0x82,0,18,115,60,10,W32_TEXT("&Copies:","&Copie:"));
     control(b,&n,103,0x81,0x00802000,126,111,46,14,"");
-    control(b,&n,1,0x80,1,82,160,70,16,"OK");control(b,&n,2,0x80,0,162,160,70,16,"Cancel");
+    control(b,&n,1,0x80,1,82,160,70,16,"OK");control(b,&n,2,0x80,0,162,160,70,16,W32_TEXT("Cancel","Annulla"));
     intptr_t result=u.dialog(0,b,parent,property_event,(intptr_t)&u);
     if(result==1)*page=u.page;
     return result==1?1:result==2?2:-1;
