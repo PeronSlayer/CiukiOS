@@ -162,6 +162,9 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/tests/host/netlog_test.c" "$root/src/kernel/core/netlog.c" -o "$out/netlog_test"
 "$out/netlog_test"
 python3 -B "$root/tests/host/test_netlog_recv.py"
+# fx-ota ssh: port layer, pinned Dropbear patch, kernel hooks, key provisioning
+# (wired by the lead at the img34 integration; the lane left it unwired).
+python3 -B -m unittest discover -s "$root/tests/host" -p test_sshd.py
 # fx-t31-ui: the motion-time hardware pointer's tracker core.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/tests/host/pointer_track_core_test.c" -o "$out/pointer_track_core_test"
