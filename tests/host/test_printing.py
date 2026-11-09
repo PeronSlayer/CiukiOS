@@ -44,7 +44,7 @@ class PrintingTests(unittest.TestCase):
             subprocess.run(["clang", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                             "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-pthread",
                             f'-DCP_ROOT="{root}"', "-DCP_RETRY_MS=300u", "-DCP_IDLE_RESCAN_MS=1000u", "-Dmain=printspool_main",
-                            "-Wl,--wrap=opendir", "-Wl,--wrap=closedir", "-Wl,--wrap=kill",
+                            "-Wl,--wrap=opendir", "-Wl,--wrap=closedir", "-Wl,--wrap=kill", "-Wl,--wrap=fsync",
                             "-I", str(Path(scratch) / "shim"), "-I", str(ROOT / "src/kernel/include"),
                             str(spool_source), str(ROOT / "apps/libprint/print.c"),
                             str(ROOT / "tests/host/print_spool_wait_test.c"), "-o", str(binary)],

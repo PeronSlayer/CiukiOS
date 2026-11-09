@@ -39,6 +39,11 @@ int __wrap_kill(pid_t pid, int sig)
     if (sig == SIGCHLD && atomic_load(&muted)) return 0;
     return __real_kill(pid, sig);
 }
+/* fx-netshare-io: an idle or offline-retrying worker must not write. Every
+ * durable spool write (lease owner, job record, output) is fsynced. */
+int __real_fsync(int);
+static atomic_uint syncs;
+int __wrap_fsync(int fd) { atomic_fetch_add(&syncs, 1); return __real_fsync(fd); }
 static atomic_uint scans;               /* folder reads of the spool root */
 static atomic_int inject;               /* publish a job right after the next scan */
 static char target[512];
@@ -103,10 +108,13 @@ int main(void)
     while (!exists(owner)) { assert(now_ms() - start < 2000 && "worker did not start"); pause_ms(2); }
     pause_ms(100);
 
+    unsigned synced = atomic_load(&syncs);
     unsigned before = atomic_load(&scans); pause_ms(2500);
     unsigned idle = atomic_load(&scans) - before;
-    printf("idle: %u folder reads in 2500 ms (safety rescan every %u ms)\n", idle, (unsigned)CP_IDLE_RESCAN_MS);
+    synced = atomic_load(&syncs) - synced;
+    printf("idle: %u folder reads, %u fsyncs in 2500 ms (safety rescan every %u ms)\n", idle, synced, (unsigned)CP_IDLE_RESCAN_MS);
     assert(idle >= 4 && idle <= 6 && "an idle spooler waits for a job; only the safety rescan reads its folder");
+    assert(!synced && "the idle safety rescan writes nothing (no free config.lock taken and dropped)");
 
     /* Recovery shares each safety wake with delivery (one directory read each).
      * A job published without a ring is found by the safety rescan. */
@@ -144,6 +152,9 @@ int main(void)
     struct cp_job j; assert(!cp_job_read(NULL, (unsigned)id, &j) && j.state == CP_OFFLINE);
     printf("offline: %u folder reads in 1000 ms (retry %u ms)\n", offline, (unsigned)CP_RETRY_MS);
     assert(offline >= 2 && offline <= 8 && "offline jobs are retried on the retry interval");
+    synced = atomic_load(&syncs); pause_ms(1000); synced = atomic_load(&syncs) - synced;
+    printf("offline: %u fsyncs in 1000 ms of retries\n", synced);
+    assert(!synced && "a job already recorded offline is not rewritten at every retry");
     assert(!mkdir(missing, 0700));      /* no ring: the retry timer must find it */
     ms = slot_gone((unsigned)id, 2000);
     printf("offline: printed %u ms after the port appeared\n", ms);

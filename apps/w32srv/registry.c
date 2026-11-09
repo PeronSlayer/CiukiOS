@@ -118,6 +118,9 @@ uint32_t wr_put(struct wr_server *s, struct wr_key *k, const char *name, uint32_
     struct wr_value *v = value(k, name);
     size_t cost = escaped(name) + 11 + (size_t)n * 2, old = v ? value_cost(v) : 0;
     if (k->hive < 2 && s->hive[k->hive].text - old + cost > W32R_TEXT) return 8;
+    /* fx-netshare-io: rewriting a value with the same type and data is not a
+     * change; it must not mark the hive dirty (a 2 s commit with syncs). */
+    if (v && v->type == type && v->bytes == n && (!n || !memcmp(v->data, data, n))) return 0;
     uint8_t *copy = malloc(n ? n : 1);
     if (!copy) return 8;
     if (n) memcpy(copy, data, n);

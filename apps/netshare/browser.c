@@ -53,8 +53,15 @@ int ns_nb_reply(const struct ns_config *c,uint32_t address,int master,const uint
     }
     return 57+54+46;
 }
-void ns_browser_expire(struct ns_browser *b,uint64_t now)
-{ for (unsigned i=0;i<NS_PEERS;i++) { if (b->peers[i].name[0] && b->peers[i].expires<=now) memset(&b->peers[i],0,sizeof(b->peers[i]));if (b->groups[i].name[0] && b->groups[i].expires<=now) memset(&b->groups[i],0,sizeof(b->groups[i])); } }
+int ns_browser_expire(struct ns_browser *b,uint64_t now)
+{
+    int removed=0;
+    for (unsigned i=0;i<NS_PEERS;i++) {
+        if (b->peers[i].name[0] && b->peers[i].expires<=now) { memset(&b->peers[i],0,sizeof(b->peers[i]));removed++; }
+        if (b->groups[i].name[0] && b->groups[i].expires<=now) { memset(&b->groups[i],0,sizeof(b->groups[i]));removed++; }
+    }
+    return removed;
+}
 int ns_browser_data(const struct ns_config *config,const uint8_t *packet,size_t n,uint32_t from,const uint8_t **payload,size_t *length,char source[17])
 {
     if (n<82+69 || (packet[0]!=0x11 && packet[0]!=0x10 && packet[0]!=0x12) || (packet[1]&3)!=2 || be16(packet+12) || be16(packet+10)!=n-14) return 0;
@@ -100,4 +107,29 @@ size_t ns_announce(const struct ns_config *c,uint32_t address,uint16_t id,uint8_
     if (request) strcpy((char *)p+2,c->computer);
     else { wl32(p+2,60000);strcpy((char *)p+6,c->computer);p[22]=4;p[23]=10;wl32(p+24,1|(c->files || c->printers ? 2 : 0)|(c->printers ? 0x200 : 0));p[28]=15;p[29]=1;wl16(p+30,0xaa55);strcpy((char *)p+32,c->comment); }
     return ns_browser_emit(c,address,id,c->workgroup,request ? 0 : 0x1d,p,request ? 3+strlen(c->computer) : 33+strlen(c->comment),out,cap,0);
+}
+/* fx-netshare-io: published view of the in-memory browse list (share.h). */
+void ns_browser_view(const struct ns_browser *b,struct ns_browser *out)
+{
+    memcpy(out,b,sizeof(*out));
+    for (unsigned i=0;i<NS_PEERS;i++) {
+        if (out->peers[i].name[0]) out->peers[i].expires=NS_HELD;
+        if (out->groups[i].name[0]) out->groups[i].expires=NS_HELD;
+    }
+}
+void ns_publish_init(struct ns_publish *p,const struct ns_browser *shown)
+{ memset(p,0,sizeof(*p));if (shown) { memcpy(&p->shown,shown,sizeof(p->shown));p->valid=1; } }
+void ns_publish_mark(struct ns_publish *p,uint64_t now)
+{ if (!p->pending) { p->pending=1;p->due=now+NS_PUBLISH_DELAY_MS; } }
+const struct ns_browser *ns_publish_due(struct ns_publish *p,const struct ns_browser *b,uint64_t now)
+{
+    if (!p->pending || now<p->due) return NULL;
+    ns_browser_view(b,&p->view);
+    if (p->valid && !memcmp(&p->view,&p->shown,sizeof(p->view))) { p->pending=0;return NULL; }
+    return &p->view;
+}
+void ns_publish_done(struct ns_publish *p,int error,uint64_t now)
+{
+    if (error) { p->due=now+NS_PUBLISH_RETRY_MS;return; }
+    memcpy(&p->shown,&p->view,sizeof(p->shown));p->valid=1;p->pending=0;p->writes++;
 }
