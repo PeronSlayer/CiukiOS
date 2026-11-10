@@ -3929,6 +3929,18 @@ struct ciuki_pthread_condattr {
 #define CIUKI_DOSVM_TITLE_LIST 24u
 #define CIUKI_DOSVM_TITLE_REMOVE 25u
 #define CIUKI_DOSVM_SESSION 26u /* owner: text buffer receives guest cwd; text.code_page is guest OEM page */
+/* fx-bc-dos2: one file of the caller's own private DOS Box C: (the unified
+ * base plus its journal), read without a VM, as Windows 98 reads its
+ * AUTOEXEC.BAT PATH and the PIFs along it. Own-session, no VM handle,
+ * read-only. Input: text.buffer holds a NUL-terminated absolute DOS path
+ * ("C:\DIR\NAME.EXT", 8.3 components, at most PRIVATE_PATH_MAX bytes)
+ * and text.capacity is 16..PRIVATE_FILE_MAX; all other inputs zero. Output:
+ * the file's bytes in text.buffer, changed=bytes, state=1 when the journal
+ * exists (0: the base alone). ENOENT absent, EFBIG larger than capacity,
+ * EISDIR a directory, EINVAL a malformed path or record. */
+#define CIUKI_DOSVM_PRIVATE_FILE 27u
+#define CIUKI_DOSVM_PRIVATE_FILE_MAX 8192u
+#define CIUKI_DOSVM_PRIVATE_PATH_MAX 128u
 #define CIUKI_DOSVM_TITLE_TEXT_MAX 4096u
 /* TITLE_LIST only: explicit opt-in to paged ID/KiB/root rows, name cursor
  * and focused continuation. Version 1 keeps complete NAME/KiB rows. */
@@ -3991,7 +4003,13 @@ struct ciuki_dosvm_limits {
  * language, <ciuki/intl.h> ciuki_intl_dos_country): INT 21h country 039
  * information (code page 437 kept) and FreeCOM's Italian messages. */
 #define CIUKI_DOSVM_BOOT_ITALIAN 8u
-#define CIUKI_DOSVM_BOOT_FLAGS 15u
+/* fx-bc-dos2: PIF Memory "Protected" (Windows 9x fGlobalProtect, PIF95.H
+ * MEMINIT_GLOBALPROTECT). The VMM refuses application-supplied INT 21h
+ * buffers that would make it write into the DOS system area (kernel data and
+ * text, the CIUKIDF driver) and re-checks the DOS system structures at every
+ * process event; a damaged system area stops the VM (contained fault). */
+#define CIUKI_DOSVM_BOOT_PROTECT 16u
+#define CIUKI_DOSVM_BOOT_FLAGS 31u
 struct ciuki_dosvm_boot {
     uint32_t environment_bytes; /* 0 Auto; otherwise MIN..MAX, a multiple of 16 */
     uint32_t flags; /* CIUKI_DOSVM_BOOT_FLAGS mask; all other bits must be zero */

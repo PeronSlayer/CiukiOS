@@ -1,6 +1,6 @@
 /* fx-accuninst host driver of src/kernel/vm/dos_titles.c with the production
  * FAT driver and dos_save journal (tests/host/dos/test_titles.py).
- * Usage: titles_test BASE JOURNAL SHA list|remove NAME|apply NAME FIRST|first NAME|export OUT
+ * Usage: titles_test BASE JOURNAL SHA list|remove NAME|apply NAME FIRST|first NAME|export OUT|read PATH [CAP]
  * BASE is the unified-style image (MBR, FAT16 at LBA 63), JOURNAL a
  * namespace-0 dos_save file over it ("-" for none). Prints one result line.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -60,6 +60,14 @@ int main(int argc,char **argv)
     } else if (!strcmp(op,"first") && argc>=6) {
         uint32_t first=0; e=dos_titles_base_first(&disk,argv[5],&first);
         printf("first error=%d cluster=%u\n",e,first);
+    } else if (!strcmp(op,"read") && argc>=6) {
+        /* fx-bc-dos2 PRIVATE_FILE: one file of the merged view; bytes as hex. */
+        static uint8_t data[8192]; uint32_t n=0,cap=argc>=7 ? (uint32_t)strtoul(argv[6],0,0) : sizeof(data);
+        if (cap>sizeof(data)) return 2;
+        e=dos_titles_read(&disk,argv[5],data,cap,&n);
+        printf("read error=%d bytes=%u sha=",e,n);
+        for (uint32_t i=0;i<n;i++) printf("%02x",data[i]);
+        printf("\n");
     } else if (!strcmp(op,"export") && argc>=6) {
         /* The merged view (journal over base) the VM would read. */
         FILE *out=fopen(argv[5],"wb"); if (!out) return 2;

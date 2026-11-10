@@ -714,3 +714,37 @@ physical mode must be present on physical C:; a private V86 C: journal is not
 exported or handed to DOS by this restart. Protected, the configuration
 wizard, complete foreign custom PIF records and private PATH discovery remain
 explicit DOS-3 work.
+
+## DOS-3 completion: Protected, Suggest/Configuration, PIF sections, private PATH (fx-bc round 7, dos2)
+
+This section supersedes the earlier statements that Protected, the
+Suggest/Configuration wizard, the binary CONFIG/AUTOEXEC PIF records and the
+AUTOEXEC PATH lookup are absent. Sources and decisions:
+[fx-bc-dos2](../validation/fx-bc-dos2.md).
+
+- **DFPB profile.** Adds `protect` (Memory "Protected"), `suggest`
+  (Advanced "Suggest CiukiDOS mode as necessary", default on) and `realmode`
+  (the PIF95.H `RMOPT_*` options Apps.inf or the Configuration dialog named).
+  DFPA records migrate with Protected off, Suggest on, no options.
+- **Protected.** CREATE boot flag `CIUKI_DOSVM_BOOT_PROTECT`. The DFV2 final
+  bind records the kernel text, kernel data and CIUKIDF extents as system
+  ranges (`dos_unified.h` `struct dfv2_protect`). Application INT 21h output
+  buffers (USER provenance) that overlap them are refused with CF=1/AX=5
+  before the kernel runs; calls issued from kernel or driver code are SYSTEM.
+  The structures the bind validated are re-checked at every process event; a
+  damaged one stops the VM (`DOSVM_FAULT`, `[dosvm] protected_violation`).
+  Page-granular write trapping stays a V86 monitor item.
+- **Suggest and Configuration.** A program Apps.inf marks `dos`, not already
+  in CiukiDOS mode, gets the suggestion before its command is typed; Set up
+  opens the Advanced settings prefilled for review. Configuration... offers
+  EMS, mouse, CD-ROM, disk cache, DOSKEY and sound from this machine's own
+  CONFIG.SYS/AUTOEXEC.BAT or installed driver files (`dosmode_wizard.h`,
+  `dosbox_machine_scan`), adding and removing exactly their lines.
+- **PIF sections.** Every section is parsed; the 4.0 flags and the CONFIG
+  SYS/AUTOEXECBAT 4.0 records are read and written; Write .PIF file merges
+  into the PIF it replaces and changes only the edited fields, keeping
+  unknown bits and the NT 3.1/4.0, COMMENT or newer sections byte for byte.
+- **Private PATH.** `CIUKI_DOSVM_PRIVATE_FILE` reads the private C: without
+  a VM; `dospath.h` evaluates C:\FDAUTO.BAT (PATH, SET, %VAR%, CALL, GOTO,
+  IF EXIST) and the PIF lookup follows that PATH (guest C: private, D: the
+  native root) after the program folder and \Windows\PIF.

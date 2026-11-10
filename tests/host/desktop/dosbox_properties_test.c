@@ -90,8 +90,11 @@ int ciuki_font_raster(struct ciuki_font_face *f,unsigned g,unsigned em,struct ci
 void ciuki_font_bitmap_free(struct ciuki_font_bitmap *b) { (void)b; }
 static int model_clock(clockid_t id,struct timespec *t)
 { assert(id==CLOCK_MONOTONIC); t->tv_sec=(time_t)(tick/1000); t->tv_nsec=(long)(tick%1000)*1000000; return 0; }
+/* fx-bc-dos2: PRIVATE_FILE reads the private C: fixture (dos2_test.h). */
+static int dos2_private_file(struct ciuki_dosvm_command *c);
 int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
 {
+    if(op==CIUKI_DOSVM_PRIVATE_FILE)return dos2_private_file(c);
     if(op==CIUKI_DOSVM_SESSION){c->text.code_page=437;
         if(c->text.capacity){assert(c->text.buffer==(uint32_t)(uintptr_t)startup_guest_directory);strcpy(startup_guest_directory,"E:\\DATA");}return 0;}
     assert(c->version==1 && c->size==136 && c->id==7 && c->generation==3); calls++;
@@ -608,6 +611,7 @@ static void advanced_tests(void)
     key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_VME);
     key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_OK);
     key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_CANCEL);
+    key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_SUGGEST);   /* fx-bc-dos2: Windows' first control */
     key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_MODE);
     key(CIUKI_KEY_SPACE); assert(window.dosmode_draft.enabled);
     key(CIUKI_KEY_TAB); assert(window.advanced_field==DB_ADV_WARN);
@@ -691,8 +695,8 @@ static void merged_profile_tests(void)
         {DOSBOX_PROFILE_MAGIC_V2,DOSBOX_PROFILE_V2_BYTES},
         {DOSBOX_PROFILE_MAGIC_V3,DOSBOX_PROFILE_V3_BYTES}};
     dosbox_profile_default(&p,"\\MERGE\\GAME.EXE -x");
-    assert(DOSBOX_PROFILE_MAGIC==0x41504644u && DOSBOX_PROFILE_V3_BYTES==468 && DOSBOX_PROFILE_V4_BYTES==2632 &&
-           DOSBOX_PROFILE_V5_BYTES==2636 && DOSBOX_PROFILE_V6_BYTES==2640 && DOSBOX_PROFILE_V7_BYTES==2656 && DOSBOX_PROFILE_V8_BYTES==2664 && DOSBOX_PROFILE_V9_BYTES==2704 && sizeof(p)==2728);
+    assert(DOSBOX_PROFILE_MAGIC==0x42504644u && DOSBOX_PROFILE_MAGIC_VA==0x41504644u && DOSBOX_PROFILE_V3_BYTES==468 && DOSBOX_PROFILE_V4_BYTES==2632 &&
+           DOSBOX_PROFILE_V5_BYTES==2636 && DOSBOX_PROFILE_V6_BYTES==2640 && DOSBOX_PROFILE_V7_BYTES==2656 && DOSBOX_PROFILE_V8_BYTES==2664 && DOSBOX_PROFILE_V9_BYTES==2704 && DOSBOX_PROFILE_VA_BYTES==2728 && sizeof(p)==2740);
     assert(!dosbox_profile_path(p.key,path,sizeof(path)) && !dosbox_dosmode_path(p.key,companion,sizeof(companion)));
     dosbox_dosmode_default(&mode,p.key); mode.enabled=1; mode.custom=1; mode.warn=0;
     strcpy(mode.config,"FILES=30"); strcpy(mode.autoexec,"PATH C:\\GAME");
@@ -751,7 +755,7 @@ static void pif_profile_tests(void)
     assert(p.magic==DOSBOX_PROFILE_MAGIC && !p.hotkey && p.run==DOSBOX_RUN_NORMAL && !p.conventional && !p.ems && !p.xms &&
            !p.dpmi && p.font==DOSBOX_FONT_RASTER && p.screen_saver==1 && !p.mouse_exclusive && p.windows_keys==CIUKI_DOSVM_KEYS);
     assert(DOSBOX_PROFILE_V3_BYTES==DOSBOX_PROFILE_V2_BYTES+10*4 && DOSBOX_PROFILE_V2_BYTES==428);
-    assert(sizeof(p)==DOSBOX_PROFILE_V3_BYTES+sizeof(p.dosmode)+sizeof(p.disable_vme)+sizeof(p.hide_windows)+sizeof(p.com)+sizeof(p.environment)+sizeof(p.use_hma)+64);
+    assert(sizeof(p)==DOSBOX_PROFILE_V3_BYTES+sizeof(p.dosmode)+sizeof(p.disable_vme)+sizeof(p.hide_windows)+sizeof(p.com)+sizeof(p.environment)+sizeof(p.use_hma)+64+12);   /* fx-bc-dos2: protect, suggest, realmode */
     /* Shortcut keys: Windows HOTKEYF, the desktop's US key positions. */
     assert(dosbox_hotkey_make(CIUKI_KEY_D,0,0,0)==('D'|0x600u));                     /* a plain key gets Ctrl+Alt */
     assert(dosbox_hotkey_make(CIUKI_KEY_D,1,1,0)==('D'|0x300u));                     /* Ctrl+Shift+D */
@@ -929,6 +933,7 @@ static void pif_file_tests(void)
     dosbox_profile_default(&q,"C:\\WOLF3D\\WOLF3D.EXE"); assert(dosbox_pif_adopt(&q,name,sizeof(name))<0);
     /* Write on request: the existing name is replaced atomically, then read back. */
     p.idle=20; assert(!dosbox_pif_save(&p,NULL,name,sizeof(name)) && !strcmp(name,"wolf3d.Pif"));
+    /* fx-bc-dos2: the bad PIF cannot be merged, so the canonical layout replaces it. */
     int bytes=dosbox_pif_read(DOSBOX_PIF_ROOT "/wolf3d/wolf3d.Pif",f,sizeof(f)); assert(bytes==(int)DOSBOX_PIF_BYTES);
     dosbox_profile_default(&q,"C:\\WOLF3D\\WOLF3D.EXE"); assert(!dosbox_pif_import(f,(size_t)bytes,&q) && !memcmp(&q,&p,sizeof(p)));
     assert(!unlink(DOSBOX_PIF_ROOT "/wolf3d/wolf3d.Pif"));
@@ -952,21 +957,19 @@ static void pif_file_tests(void)
     const char *keys[]={p.key,keen.key,dup.key,none.key};
     for (unsigned k=0;k<4;k++) { char file[192]; assert(!dosbox_profile_path(keys[k],file,sizeof(file)) && !unlink(file)); }
     /* Resource Kit chapter 25 fallback order; saves always stay adjacent. */
-    mkpath(DOSBOX_PIF_ROOT "/Windows"); mkpath(DOSBOX_PIF_ROOT "/Windows/Pif"); mkpath(DOSBOX_PIF_ROOT "/dospath");
+    /* fx-bc-dos2: the PATH step follows the private AUTOEXEC (dos2_test.h). */
+    mkpath(DOSBOX_PIF_ROOT "/Windows"); mkpath(DOSBOX_PIF_ROOT "/Windows/Pif");
     write_record(DOSBOX_PIF_ROOT "/Windows/Pif/wolf3d.pif",f,(size_t)bytes);
-    write_record(DOSBOX_PIF_ROOT "/dospath/WOLF3D.PIF",f,(size_t)bytes);
-    const char *env=getenv("DOSPATH"); char *old_path=env ? strdup(env) : NULL;
-    assert(!setenv("DOSPATH","C:\\MISSING;C:\\DOSPATH",1));
+    assert(!setenv("DOSPATH","D:\\WINDOWS\\PIF",1));   /* the old variable is never consulted */
     assert(dosbox_pif_search(p.key,folder,sizeof(folder),name,sizeof(name))==1 && !strcmp(folder,DOSBOX_PIF_ROOT "/wolf3d/"));
     assert(!unlink(DOSBOX_PIF_ROOT "/wolf3d/WOLF3D.PIF"));
     assert(dosbox_pif_search(p.key,folder,sizeof(folder),name,sizeof(name))==1 && !strcmp(folder,DOSBOX_PIF_ROOT "/Windows/Pif/"));
     dosbox_profile_default(&q,p.key); assert(dosbox_pif_adopt(&q,name,sizeof(name))==1 && q.idle==20);
     assert(!dosbox_profile_path(q.key,path,sizeof(path)) && !unlink(path));
     assert(!unlink(DOSBOX_PIF_ROOT "/Windows/Pif/wolf3d.pif"));
-    assert(dosbox_pif_search(p.key,folder,sizeof(folder),name,sizeof(name))==1 && !strcmp(folder,DOSBOX_PIF_ROOT "/dospath/"));
+    assert(dosbox_pif_search(p.key,folder,sizeof(folder),name,sizeof(name))==0);
+    assert(!unsetenv("DOSPATH"));
     assert(!dosbox_pif_save(&p,NULL,name,sizeof(name)) && !access(DOSBOX_PIF_ROOT "/wolf3d/WOLF3D.PIF",R_OK));
-    if (old_path) { assert(!setenv("DOSPATH",old_path,1)); free(old_path); } else assert(!unsetenv("DOSPATH"));
-    assert(!unlink(DOSBOX_PIF_ROOT "/dospath/WOLF3D.PIF") && !rmdir(DOSBOX_PIF_ROOT "/dospath"));
     assert(!unlink(DOSBOX_PIF_ROOT "/wolf3d/WOLF3D.PIF"));
     mkpath(DOSBOX_PIF_ROOT "/Windows/Inf");
     static const char inf[]="; copied fixture, no Windows database\r\n[PIF95]\r\n"
@@ -981,7 +984,7 @@ static void pif_file_tests(void)
     assert(!q.background && !(q.windows_keys&CIUKI_DOSVM_KEY_ALT_SPACE) && !strcmp(q.command,"C:\\WOLF3D\\WOLF3D.EXE -test"));
     assert(!strcmp(q.directory,"C:\\WOLF3D\\") && !dosbox_profile_path(q.key,path,sizeof(path)) && !unlink(path));
     struct dosbox_profile unchanged=q;
-    assert(dosbox_inf_import("[PIF95]\nWOLF3D.EXE=Name,,0,0,x\n[x]\nDisable=gmp\n",&q)<0 && errno==ENOTSUP && !memcmp(&q,&unchanged,sizeof(q)));
+    assert(dosbox_inf_import("[PIF95]\nWOLF3D.EXE=Name,,0,0,x\n[x]\nDisable=zzz\n",&q)<0 && errno==ENOTSUP && !memcmp(&q,&unchanged,sizeof(q)));
     assert(dosbox_inf_import("[PIF95]\nWOLF3D.EXE=\"unclosed,,0,0,x\n",&q)<0 && errno==EINVAL);
     assert(dosbox_inf_import("[PIF95]\nWOLF3D.EXE=Name,,0,0,x\n[x]\nLowMem=bad\n",&q)<0 && errno==EINVAL);
     assert(dosbox_inf_import("[PIF95]\nWOLF3D.EXE=Name,,0,0,absent\n",&q)<0 && errno==EINVAL);
@@ -1307,6 +1310,7 @@ static void placement_profile_tests(void)
     assert(!unlink(path));
     puts("PASS fx-bc placement profiles: DFP9 migration, DFPA persistence, original per-program key, open sheet receives latest position, Restore off/on preserves saved placement");
 }
+#include "dos2_test.h"
 int main(int argc, char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -1314,6 +1318,7 @@ int main(int argc, char **argv)
     assert(!mkdir(DOSBOX_SETTINGS_DIR,0755) || errno==EEXIST); assert(!du_clipboard_path(clip));
     profile_tests(); usage_tests(); launch_tests(); ui_tests(); clipboard_tests(); dosmode_tests(); advanced_tests();
     merged_profile_tests(); pif_profile_tests(); pif_codec_tests(); pif_file_tests(); pif_ui_tests(); textfont_tests(); vme_profile_tests(); detection_profile_tests(); serial_profile_tests(); environment_profile_tests();video_profile_tests();placement_profile_tests();
+    dos2_tests();
     fit_tests(argc>1 ? argv[1] : NULL);
     assert(calls>0);
     assert(!unlink(clip)); du_clipboard_path(NULL); assert(!rmdir(DOSBOX_SETTINGS_DIR));

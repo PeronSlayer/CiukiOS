@@ -388,6 +388,8 @@ struct dosvm {
     uint16_t country; /* fx-l10n: 1 or 39, CIUKISH startup query DX and the NLS service */
     bool no_hma;
     bool slow_video, retain_video;
+    bool protect;                       /* fx-bc-dos2: PIF Protected, armed at the DFV2 final bind */
+    bool protect_logged;                /* one violation record per VM */
     bool file_fast_off;                 /* fx-t34-dos: host A/B replay of the kernel-only route; never set by the kernel */
     bool clock_inline;                  /* fx-t34-dos: the tick interrupted this worker; its exit runs the clock turn */
     bool clock_inline_off;              /* fx-t34-dos: host A/B replay of the vm-clock-only route; never set by the kernel */

@@ -48,6 +48,25 @@ int main(int argc,char **argv)
     db_page(&window,0); db_advanced_open(&window); frame(argv[1],"advanced");
     key.code=CIUKI_KEY_ESCAPE; assert(db_input(&window,&key,&action) && !window.advanced);
     assert(db_input(&window,&key,&action) && !window.properties && window.profile.hide_windows);
-    puts("PASS fx-bc DOS frames: production toolkit, editable detection, nested Cancel and canvas guards");
+    /* fx-bc-dos2: Memory Protected, Advanced with CiukiDOS mode and its
+     * options, the Configuration dialog and the launch-time suggestion. */
+    dosbox_machine_add(&window.machine,DW_MOUSE,0,"C:\\MOUSE\\MOUSE.COM");
+    dosbox_machine_add(&window.machine,DW_SOUND,0,"SET BLASTER=A220 I5 D1 H5 T6");
+    dosbox_machine_add(&window.machine,DW_CACHE,0,"C:\\DOS\\SMARTDRV.EXE");
+    db_properties(&window); db_page(&window,2); window.draft.protect=1; frame(argv[1],"memory-protected");
+    db_page(&window,0); db_advanced_open(&window);
+    window.dosmode_draft.enabled=1; window.dosmode_draft.custom=1;
+    strcpy(window.dosmode_draft.config,"FILES=30");
+    strcpy(window.dosmode_draft.autoexec,"C:\\MOUSE\\MOUSE.COM\nSET BLASTER=A220 I5 D1 H5 T6");
+    window.advanced_field=DB_ADV_WIZARD; frame(argv[1],"advanced-ciukidos");
+    key.code=CIUKI_KEY_ENTER; assert(db_input(&window,&key,&action) && window.wizard);
+    assert(window.wizard_selected==((1u<<DW_MOUSE)|(1u<<DW_SOUND)));
+    frame(argv[1],"configuration");
+    key.code=CIUKI_KEY_ESCAPE; assert(db_input(&window,&key,&action) && !window.wizard);
+    assert(db_input(&window,&key,&action) && !window.advanced);
+    assert(db_input(&window,&key,&action) && !window.properties);
+    db_offer_open(&window,DOSBOX_RMOPT_MOUSE); frame(argv[1],"suggest");
+    key.code=CIUKI_KEY_ESCAPE; assert(db_input(&window,&key,&action) && action==DB_OFFER_RUN && !window.offer);
+    puts("PASS fx-bc DOS frames: production toolkit, editable detection, nested Cancel and canvas guards; fx-bc-dos2 Protected, CiukiDOS mode options and suggestion");
     return 0;
 }

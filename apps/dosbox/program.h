@@ -13,7 +13,8 @@
 #include "dosmode_settings.h"
 #include "profile_key.h"
 
-#define DOSBOX_PROFILE_MAGIC 0x41504644u /* DFPA: outer placement */
+#define DOSBOX_PROFILE_MAGIC 0x42504644u /* DFPB: Protected, Suggest CiukiDOS mode, real-mode options */
+#define DOSBOX_PROFILE_MAGIC_VA 0x41504644u /* DFPA: outer placement */
 #define DOSBOX_PROFILE_MAGIC_V9 0x39504644u
 #define DOSBOX_PROFILE_MAGIC_V8 0x38504644u
 #define DOSBOX_PROFILE_MAGIC_V7 0x37504644u
@@ -69,6 +70,11 @@ struct dosbox_profile {
     uint32_t saved_zoom, saved_font, saved_screen, saved_view;
     struct ciuki_desktop_placement placement;
     uint32_t placement_valid;
+    /* DFPB (fx-bc-dos2). protect: Memory "Protected" (PIF fGlobalProtect,
+     * CREATE CIUKI_DOSVM_BOOT_PROTECT). suggest: Advanced "Suggest CiukiDOS
+     * mode as necessary" (PIF fNoSuggestMSDOS cleared). realmode: the
+     * DOSBOX_RMOPT_* options Apps.inf or the Configuration dialog asked for. */
+    uint32_t protect, suggest, realmode;
 };
 /* A DFP1/DFP2 record ends before the DFP3 fields. */
 #define DOSBOX_PROFILE_V2_BYTES ((size_t)offsetof(struct dosbox_profile,hotkey))
@@ -79,6 +85,15 @@ struct dosbox_profile {
 #define DOSBOX_PROFILE_V7_BYTES ((size_t)offsetof(struct dosbox_profile,environment))
 #define DOSBOX_PROFILE_V9_BYTES ((size_t)offsetof(struct dosbox_profile,placement))
 #define DOSBOX_PROFILE_V8_BYTES ((size_t)offsetof(struct dosbox_profile,toolbar))
+#define DOSBOX_PROFILE_VA_BYTES ((size_t)offsetof(struct dosbox_profile,protect))
+/* PIF95.H RMOPT_* (PROPPRG dwRealModeFlags): the MS-DOS mode options a
+ * program needs; Apps.inf mse/ems/cdr/net/dsk name the same five. */
+#define DOSBOX_RMOPT_MOUSE 0x1u
+#define DOSBOX_RMOPT_EMS 0x2u
+#define DOSBOX_RMOPT_CDROM 0x4u
+#define DOSBOX_RMOPT_NETWORK 0x8u
+#define DOSBOX_RMOPT_DISKLOCK 0x10u
+#define DOSBOX_RMOPT_MASK 0x1Fu
 
 /* fx-pif shortcut keys: the HOTKEYF modifier bits and US key positions the
  * desktop's shortcut hotkeys use (apps/desktop/shell_g18.h shortcut_vk). As
@@ -165,6 +180,7 @@ static inline void dosbox_profile_default(struct dosbox_profile *p, const char *
     p->hide_windows=1; /* preserve the existing hidden VMM for old programs */
     p->use_hma=1;
     p->toolbar=p->restore_settings=p->fast_rom=p->dynamic_video=1;
+    p->suggest=1;   /* Windows 98 Advanced default: Suggest MS-DOS mode as necessary */
 }
 /* A saved identity is a complete path, not an executable plus arguments.
  * Spaces in it never become part of a typed guest command. */
@@ -222,6 +238,7 @@ static inline int dosbox_profile_valid(const struct dosbox_profile *p)
            p->placement.normal_x>=-8192 && p->placement.normal_x<=8192 &&
            p->placement.normal_y>=-8192 && p->placement.normal_y<=8192 &&
            p->screen_saver<=1 && p->mouse_exclusive<=1 && p->disable_vme<=1 && p->hide_windows<=1 && !(p->windows_keys&~DOSBOX_WINDOWS_KEYS) &&
+           p->protect<=1 && p->suggest<=1 && !(p->realmode&~DOSBOX_RMOPT_MASK) &&
            dosbox_dosmode_valid(&p->dosmode) && !strcmp(p->dosmode.key,p->key);
 }
 /* 1 loaded, 0 missing, -1 invalid/I/O. The caller keeps complete defaults. */
@@ -289,7 +306,11 @@ static inline int dosbox_profile_load(struct dosbox_profile *p)
         n=DOSBOX_PROFILE_V9_BYTES;
     }
     if (n==DOSBOX_PROFILE_V9_BYTES && next->magic==DOSBOX_PROFILE_MAGIC_V9) {
-        next->magic=DOSBOX_PROFILE_MAGIC; n=sizeof(*next);
+        next->magic=DOSBOX_PROFILE_MAGIC_VA; n=DOSBOX_PROFILE_VA_BYTES;
+    }
+    /* fx-bc-dos2: DFPA gains Protected off, Suggest on, no real-mode options. */
+    if (n==DOSBOX_PROFILE_VA_BYTES && next->magic==DOSBOX_PROFILE_MAGIC_VA) {
+        next->magic=DOSBOX_PROFILE_MAGIC; next->protect=0; next->suggest=1; next->realmode=0; n=sizeof(*next);
     }
     if (n!=sizeof(*next) || !dosbox_profile_valid(next)) {
         free(next); errno=EINVAL; return -1;
@@ -302,7 +323,8 @@ static inline void dosbox_profile_cpu(const struct dosbox_profile *p, struct ciu
     c->boot.environment_bytes=p->environment;
     c->boot.flags=(p->use_hma ? 0 : CIUKI_DOSVM_BOOT_NO_HMA)|
         (p->fast_rom ? 0 : CIUKI_DOSVM_BOOT_SLOW_VIDEO)|
-        (p->dynamic_video ? 0 : CIUKI_DOSVM_BOOT_RETAIN_VIDEO);
+        (p->dynamic_video ? 0 : CIUKI_DOSVM_BOOT_RETAIN_VIDEO)|
+        (p->protect ? CIUKI_DOSVM_BOOT_PROTECT : 0);
     c->port_routes=0;
     for (unsigned i=0;i<4;i++) c->port_routes|=p->com[i]<<(4*i);
 }

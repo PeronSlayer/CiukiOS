@@ -36,6 +36,13 @@ static bool gwr(struct dfv2_ifs *s,struct dos_file_far p,const void *b,size_t n)
     if (!n || n>65536u-p.off || !s->ops.check(s->ops.arg,lin(p),n,true)) return false;
     s->ops.write(s->ops.arg,lin(p),b,n); return true;
 }
+/* fx-bc-dos2: an output buffer named by the caller's INT 21h registers in
+ * the direct role (USER provenance). With Protected it may not overlap the
+ * DOS system area (dos_unified_user_write); SDA/SFT/CDS writes stay gwr. */
+static bool ugwr(struct dfv2_ifs *s,struct dos_file_far p,const void *b,size_t n) {
+    if (n && n<=65536u-p.off && s->unified && !dos_unified_user_write(s->unified,lin(p),(uint32_t)n)) return false;
+    return gwr(s,p,b,n);
+}
 static const struct dfv2_layout *layout(struct dfv2_ifs *s) { return dos_unified_layout(s->unified); }
 static struct dos_file_far sda(struct dfv2_ifs *s,unsigned off) { return plus(layout(s)->sda,off); }
 static uint64_t owner(struct dfv2_ifs *s,uint16_t psp) {
@@ -478,7 +485,7 @@ static int drive_query(struct dfv2_ifs *s,struct dfv2_call *k) {
             (input && !grd(s,packet,b,input))) return IFS_BAD_POINTER;
         struct vfs_table *t=use(s,s->view[g].table,0);
         e=dos_drive_packet(t,s->view[g].drive,s->view[g].generation,category,minor,b);
-        return e ? e : gwr(s,packet,b,n) ? 0 : IFS_BAD_POINTER;
+        return e ? e : ugwr(s,packet,b,n) ? 0 : IFS_BAD_POINTER;
     }
     if (ah==0x44) {
         if (al==8) k->ax=(s->view[g].table->vfs->drive_flags[s->view[g].drive]&VFS_DRIVE_REMOVABLE) ? 0 : 1;
@@ -497,7 +504,7 @@ static int drive_query(struct dfv2_ifs *s,struct dfv2_call *k) {
         w16(b,61); if (!grd(s,dp,b+2,61)) return IFS_BAD_POINTER;
         /* RBIL: only the SI=F1A6h signature exposes driver and chain. */
         if (k->si!=0xf1a6) { memset(b+2+0x13,0,4); memset(b+2+0x19,0,4); }
-        return gwr(s,at(k->es,k->di),b,sizeof(b)) ? (k->ax=0,0) : IFS_BAD_POINTER;
+        return ugwr(s,at(k->es,k->di),b,sizeof(b)) ? (k->ax=0,0) : IFS_BAD_POINTER;
     }
     struct dfv2_call space=*k;
     struct dos_file_far cds=plus(layout(s)->cds,g*layout(s)->cds_stride);

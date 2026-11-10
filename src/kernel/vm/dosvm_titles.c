@@ -188,6 +188,33 @@ int dosvm_titles_list(const struct dos_identity *owner,uint32_t text,uint32_t ca
 {
     uint32_t more=0;return titles_enumerate(owner,text,cap,bytes,count,journal,0,&more,false);
 }
+/* fx-bc-dos2 PRIVATE_FILE: one file of the caller's private C:, read-only
+ * (a reader opens the journal deny-write, as TITLE_LIST does), so the
+ * properties sheet can follow the session's AUTOEXEC PATH without a VM. */
+int dosvm_private_file(const struct dos_identity *owner,const char *path,uint32_t user_buffer,uint32_t cap,
+                       uint32_t *bytes,uint32_t *journal)
+{
+    if (!owner || !path || !bytes || !journal || cap<16 || cap>CIUKI_DOSVM_PRIVATE_FILE_MAX) return -EINVAL;
+    *bytes=*journal=0;
+    struct storage *s=storage_ready(); if (!s) return -FS_EIO;
+    struct title_manager *m=fs_contig_alloc(sizeof(*m)); if (!m) return -FS_ENOMEM;
+    uint8_t *data=fs_contig_alloc(CIUKI_DOSVM_PRIVATE_FILE_MAX);
+    if (!data) { fs_contig_free(m,sizeof(*m)); return -FS_ENOMEM; }
+    memset(m,0,sizeof(*m));
+    int e=manager_begin(m,s,owner,DOS_SAVE_DESKTOP,0);
+    if (!e) {
+        e=journal_open(m,DOS_SAVE_DESKTOP,false,false);
+        if (e==-FS_ENOENT) e=0;      /* never opened a DOS Box: the base alone */
+        else if (!e) *journal=1;
+    }
+    if (!e) e=dos_titles_read(&m->disk,path,data,cap,bytes);
+    manager_end(m);
+    if (!e && *bytes) e=copy_to_user(user_buffer,data,*bytes);
+    if (e) *bytes=0;
+    fs_contig_free(data,CIUKI_DOSVM_PRIVATE_FILE_MAX);
+    fs_contig_free(m,sizeof(*m));
+    return e;
+}
 int dosvm_titles_remove(const struct dos_identity *owner,const char *name,uint32_t *kib)
 {
     if (!owner || !kib || !dos_title_identity_valid(name)) return -EINVAL;

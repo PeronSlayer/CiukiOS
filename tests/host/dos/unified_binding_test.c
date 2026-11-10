@@ -736,10 +736,85 @@ static void direct_critical(void) {
     CHECK(U.stats.critical==1 && U.stats.retries==1);
     printf("H56 direct critical: %s CRITICAL/Retry, original 716Ch registers and caller frame preserved\n",verdict());
 }
+/* fx-bc-dos2: PIF Protected. Off keeps today's behaviour; on, the bound
+ * system ranges refuse USER-provenance writes and INT 21h output buffers,
+ * calls from the kernel/driver stay SYSTEM, the structures re-check at each
+ * process event, and a damaged area refuses the event (the adapter stops). */
+static void protection(void) {
+    fresh(); CHECK(do_register()==DFV2_RESUME && do_final()==DFV2_RESUME && U.bound);
+    CHECK(!U.protect.enabled && !U.protect.armed && dos_unified_user_write(&U,LIN(DATA,0x100),16));
+    struct dos_file_frame f={.ax=0x3f00,.bx=5,.cx=0x200,.dx=0x10,.ds=DATA,.cs=0x3000,.ip=0x100};
+    CHECK(dos_unified_user_call(&U,&f) && dos_unified_protect_check(&U) && !U.protect.verified);
+    /* Before the final bind nothing is armed. */
+    fresh(); dos_unified_protect(&U,true);
+    CHECK(do_register()==DFV2_RESUME && dos_unified_user_write(&U,LIN(DATA,0x100),16) && !U.protect.armed);
+    CHECK(do_final()==DFV2_RESUME && U.bound && U.protect.armed && U.protect.count==3);
+    CHECK(U.protect.range[0].kind==DFV2_PROTECT_TEXT && U.protect.range[0].first==LIN(TEXT,0) && U.protect.range[0].end==LIN(TEXT,0)+0xa000);
+    CHECK(U.protect.range[1].kind==DFV2_PROTECT_DATA && U.protect.range[1].first==LIN(DATA,0) && U.protect.range[1].end==LIN(DATA,0)+0x1b00);
+    CHECK(U.protect.range[2].kind==DFV2_PROTECT_DRIVER && U.protect.range[2].first==LIN(DRV,0) && U.protect.range[2].end==LIN(DRV,0)+0x700);
+    CHECK(!dos_unified_user_write(&U,LIN(DATA,SDA),2) && !dos_unified_user_write(&U,LIN(TEXT,0x9ff0),0x20));
+    CHECK(!dos_unified_user_write(&U,LIN(DRV,0x6ff),1) && !dos_unified_user_write(&U,LIN(DATA,0)-8,9));
+    CHECK(dos_unified_user_write(&U,LIN(DATA,0)-8,8) && dos_unified_user_write(&U,LIN(DRV,0x700),64));
+    CHECK(dos_unified_user_write(&U,LIN(0x3000,0),0x1000) && U.protect.refused==4);
+    /* INT 21h outputs: refused into the system area, accepted elsewhere. */
+    CHECK(!dos_unified_user_call(&U,&f)); f.ds=0x3000; CHECK(dos_unified_user_call(&U,&f));
+    f.ds=DATA; f.dx=0x1a00; f.cx=0x200; CHECK(!dos_unified_user_call(&U,&f));     /* crosses the data end */
+    f.cx=0; CHECK(dos_unified_user_call(&U,&f));                                    /* zero-byte read */
+    static const struct { uint16_t ax,seg,off,cx; bool es,si; } outs[]={
+        {0x4700,DATA,0x40,0,false,true},{0x6000,TEXT,0x20,0,true,false},{0x1a00,DRV,0,0,false,false},
+        {0x0f00,DATA,0x300,0,false,false},{0x2901,DATA,0x300,0,true,false},{0x3800,DATA,0x300,0,false,false},
+        {0x4402,DATA,0x300,8,false,false},{0x6501,DATA,0x300,8,true,false},{0x714e,DRV,0x200,0,true,false},
+        {0x7147,DATA,0x300,0,false,true},{0x7160,DATA,0x300,0,true,false},{0x71a6,DRV,0x10,0,false,false}};
+    for (unsigned i=0;i<sizeof(outs)/sizeof(*outs);i++) {
+        struct dos_file_frame g={.ax=outs[i].ax,.cx=outs[i].cx,.cs=0x3000,.ip=0x100};
+        if (outs[i].es) { g.es=outs[i].seg; g.di=outs[i].off; }
+        else if (outs[i].si) { g.ds=outs[i].seg; g.si=outs[i].off; }
+        else { g.ds=outs[i].seg; g.dx=outs[i].off; }
+        CHECK(!dos_unified_user_call(&U,&g));
+        g.cs=TEXT; g.ip=0x40; CHECK(dos_unified_user_call(&U,&g));                  /* SYSTEM: kernel code */
+        g.cs=DRV; g.ip=0x90; CHECK(dos_unified_user_call(&U,&g));                   /* SYSTEM: CIUKIDF */
+    }
+    static const uint16_t harmless[]={0x3d00,0x3e00,0x4c00,0x3800,0x0900};
+    for (unsigned i=0;i<sizeof(harmless)/sizeof(*harmless);i++) {
+        struct dos_file_frame g={.ax=harmless[i],.ds=DATA,.dx=i==3 ? 0xffff : 0x300,.cs=0x3000};
+        CHECK(dos_unified_user_call(&U,&g));
+    }
+    /* Structures: intact passes and an EXEC is accepted. */
+    CHECK(dos_unified_protect_check(&U) && U.protect.verified==1);
+    arena(0x1000,ROOT); CHECK(event(3,0x1000,ROOT,0)==DFV2_RESUME && !ev_err() && U.protect.verified==2);
+    psp(0x1000,ROOT,true); arena(0x1000,0x1000); CHECK(event(4,0x1000,ROOT,0)==DFV2_RESUME && !ev_err());
+    select_psp(0x1000);
+    /* Each damaged structure is detected and named; the next event is
+     * refused with E_GENERAL and nothing in the process table changes. */
+    static const struct { uint32_t at; uint8_t mask; const char *what; } damage[]={
+        {LIN(DATA,0x26+4),0x10,"List of Lists"},{LIN(DATA,0x26+0x21),0x01,"List of Lists"},
+        {LIN(DATA,0xcc+4),0x01,"SFT block header"},{LIN(DATA,0xb40+10),0x01,"NLS table"},
+        {LIN(DATA,0xc60+12),0x01,"NLS table"},{LIN(DRV,6),0x01,"CIUKIDF device header"},
+        {LIN(TEXT,0x30+10),0x20,"device chain"}};
+    for (unsigned i=0;i<sizeof(damage)/sizeof(*damage);i++) {
+        guest[damage[i].at]^=damage[i].mask;
+        bool owned=find_used(0x1000);
+        CHECK(!dos_unified_protect_check(&U) && U.protect.violated && !strcmp(U.protect.violation,damage[i].what));
+        arena(0x1100,0x1000); CHECK(event(3,0x1100,0x1000,0)==DFV2_RESUME && ev_err()==0x1f && !find_used(0x1100));
+        CHECK(find_used(0x1000)==owned);
+        guest[damage[i].at]^=damage[i].mask;
+        U.protect.violated=false; U.protect.violation=0;
+        CHECK(dos_unified_protect_check(&U));
+    }
+    /* Kernel text bytes are not an invariant (K2043 code-segment variables). */
+    guest[LIN(TEXT,0x9000)]^=0xff; CHECK(dos_unified_protect_check(&U)); guest[LIN(TEXT,0x9000)]^=0xff;
+    /* A DEVICEHIGH header in the published UMB arena keeps the chain valid. */
+    dos_unified_upper(&U,0xc9000,0xd0000);
+    uint32_t hi=0xc9100; wfar(hi,DRV,0); w16(hi+4,0x8000); memcpy(guest+hi+10,"SNDDRV$ ",8);
+    wfar(LIN(TEXT,0x70),0xc910,0);
+    CHECK(dos_unified_protect_check(&U));
+    printf("H56 protected: %s system ranges at the final bind, USER writes and INT 21h outputs refused, "
+           "SYSTEM callers accepted, structural damage detected per class and the next event refused\n",verdict());
+}
 int main(void) {
     guest=calloc(1,MEM); snap_guest=calloc(1,MEM);
     if (!guest || !snap_guest) return 2;
-    rom_and_discovery(); negotiation(); layout_refusals(); dpb_bank_placement(); device_headers(); frames(); translated_frames(); lifetime(); upper_memory(); caller_frames(); direct_critical();
+    rom_and_discovery(); negotiation(); layout_refusals(); dpb_bank_placement(); device_headers(); frames(); translated_frames(); lifetime(); upper_memory(); caller_frames(); direct_critical(); protection();
     free(guest); free(snap_guest);
     printf("H56 native: %u checks, %u failures\n",checks,failures);
     fflush(stdout);

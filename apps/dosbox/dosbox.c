@@ -128,7 +128,8 @@ static int autorun_wait_prompt=1;
 static int autorun_step(uint32_t id, uint32_t generation, int focused, int prompt_ready)
 {
     uint64_t now = now_ms();
-    if (autorun_next >= autorun_count || !focused || now < autorun_at) return 0;
+    /* fx-bc-dos2: the program waits for the CiukiDOS mode suggestion. */
+    if (autorun_next >= autorun_count || !focused || now < autorun_at || window.offer) return 0;
     if (autorun_wait_prompt) {
         if (!prompt_ready) return 0;
         autorun_wait_prompt=0;
@@ -334,6 +335,12 @@ static int window_action(int action, uint32_t id, uint32_t generation, int fulls
         if (!id) return 0;
         command(&c,id,generation); c.focused=window.profile.screen==DOSBOX_SCREEN_EXCLUSIVE || !window.profile.background;
         if (ciuki_dosvm(CIUKI_DOSVM_BACKGROUND,&c) || db_policy(&window,id,generation)) return -1;
+    } else if (action==DB_OFFER_SETUP) {
+        /* fx-bc-dos2: the program is not started in this window; the next
+         * start uses the CiukiDOS mode settings once OK and Apply store them. */
+        autorun_next=autorun_count;
+    } else if (action==DB_OFFER_RUN) {
+        if (!window.profile.suggest && db_save_profile(&window)) db_notice(&window,_("Cannot save properties."));
     } else if (action==DB_EXPORT_PIF) {
         /* fx-pif: the PIF beside the program, from the sheet's current values. */
         char pif[32], text[128];
@@ -420,6 +427,7 @@ static int dosbox_settings(int channel, const char *path)
         char pif[32];
         if (dosbox_pif_adopt(&window.profile,pif,sizeof(pif))>0) snprintf(text,sizeof(text),_("Settings imported from %s."),pif);
     }
+    window.machine_scan=dosbox_machine_scan;   /* fx-bc-dos2: Configuration... options, read on demand */
     db_properties(&window);
     if (text[0]) db_notice(&window,text);
     char base[16]; snprintf(base,sizeof(base),"%s",dosbox_pif_base(key));
@@ -553,6 +561,7 @@ int main(int argc, char **argv)
         }
     }
     db_restore_view(&window);
+    window.machine_scan=dosbox_machine_scan;   /* fx-bc-dos2: Configuration... options, read on demand */
     if (pause_background) window.profile.background=0;
     if (properties_requested) db_properties(&window);
     /* A stored command line replaces the launcher's; an empty one (a profile
@@ -580,6 +589,14 @@ int main(int argc, char **argv)
     if (!dos_mode_session && !properties_requested && window.profile.dosmode.enabled && typed_length)
         return dos_mode_request(channel,typed,window.profile.dosmode.warn,NULL);
     if (dos_mode_session) return dos_mode_request(channel,typed,window.profile.dosmode.warn,NULL);
+    /* fx-bc-dos2: Suggest CiukiDOS mode as necessary (Apps.inf "dos"). */
+    {
+        uint32_t realmode=0;
+        if (!properties_requested && typed_length && dosbox_suggest_dosmode(&window.profile,&realmode)>0) {
+            db_offer_open(&window,realmode);
+            fprintf(stderr,"dosbox: ciukidos mode suggested key=%s options=%x\n",window.profile.key,realmode);
+        }
+    }
     if (startup.executable) {
         unsigned prefix=0;
         int n=dosbox_startup_profile_keys(&startup,&window.profile,autorun,DOSBOX_PROFILE_KEYS,&prefix);

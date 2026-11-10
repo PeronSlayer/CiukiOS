@@ -96,6 +96,25 @@ struct dfv2_backend {
     void *arg;
 };
 struct dfv2_stats { uint32_t refused,chained,done,suspended,completed,events,binds,critical,retries; };
+/* fx-bc-dos2: the PIF Memory "Protected" setting (Windows 9x fGlobalProtect,
+ * PIF95.H MEMINIT_GLOBALPROTECT; Resource Kit ch. 25: the MS-DOS system area
+ * protected from errant MS-DOS-based applications). The system ranges come
+ * from the final bind; their provenance rule is: the DOS kernel and the VMM
+ * may write them, an application-selected INT 21h buffer (USER provenance)
+ * may not. The structural snapshot is re-checked at every process event; a
+ * damaged system area is a contained fault (the adapter stops the VM). */
+#define DFV2_PROTECT_RANGES 3u
+enum dfv2_protect_kind { DFV2_PROTECT_TEXT, DFV2_PROTECT_DATA, DFV2_PROTECT_DRIVER };
+struct dfv2_protect_range { uint32_t first,end; uint8_t kind; };
+struct dfv2_protect {
+    bool enabled,armed,violated;
+    unsigned count;
+    struct dfv2_protect_range range[DFV2_PROTECT_RANGES];
+    uint8_t driver_header[18];  /* CIUKIDF$ header at the final bind */
+    uint8_t sft_header[DFV2_SFT_BLOCKS][6];
+    uint32_t refused,verified;  /* USER writes refused; structural checks passed */
+    const char *violation;      /* the first damaged structure (static text) */
+};
 struct dos_unified {
     struct dos_file_ops memory;
     struct dfv2_backend backend;
@@ -112,12 +131,28 @@ struct dos_unified {
     struct dfv2_call suspended;
     struct dfv2_critical critical;
     struct dfv2_stats stats;
+    struct dfv2_protect protect; /* fx-bc-dos2 */
     const char *why;          /* last refusal/failure reason (static text) */
     const char *bind_refusal; /* why the one final bind failed, if it did */
     const struct dfv2_layout *staged; /* final layout during the bind's prepare/commit */
 };
 
 void dos_unified_rom(uint8_t *page_f1,uint32_t generation);
+/* fx-bc-dos2 Protected: enable before the final bind (CREATE flag
+ * CIUKI_DOSVM_BOOT_PROTECT). user_write: may an application-selected
+ * buffer [linear, linear+bytes) be written by the VMM on its behalf? Always
+ * true when Protected is off or before the bind. protect_check: verify the
+ * system structures now; false (and protect.violated) when one is damaged. */
+void dos_unified_protect(struct dos_unified *,bool enabled);
+bool dos_unified_user_write(struct dos_unified *,uint32_t linear,uint32_t bytes);
+bool dos_unified_protect_check(struct dos_unified *);
+/* The output buffer an INT 21h call (its entry registers) asks DOS to fill,
+ * as linear [*linear, *linear+*bytes); false when the call has none. The
+ * buffer is application-selected (USER provenance) unless the INT 21h was
+ * issued from a system range (the kernel or CIUKIDF: SYSTEM provenance).
+ * user_call: false when Protected refuses that buffer (CF=1, AX=5). */
+bool dos_unified_int21_output(const struct dos_file_frame *,uint32_t *linear,uint32_t *bytes);
+bool dos_unified_user_call(struct dos_unified *,const struct dos_file_frame *);
 bool dos_unified_discover(struct dos_file_frame *);
 void dos_unified_init(struct dos_unified *,uint32_t generation,const struct dos_file_ops *,const struct dfv2_backend *);
 /* DOS=UMB/LOADHIGH (2026-10-25): the linear range [first, end) of the VM's
