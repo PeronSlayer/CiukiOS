@@ -34,7 +34,8 @@ static void test_pif_limits(void)
         c=command_for(0,0);strcpy(c.name,"Environment");c.boot.environment_bytes=environments[i];
         CHECK(dosvm_call(CIUKI_DOSVM_CREATE,&c,sizeof(c))==-EINVAL);
     }
-    c=command_for(0,0);strcpy(c.name,"Environment");c.boot.flags=8;
+    /* fx-l10n made 8 CIUKI_DOSVM_BOOT_ITALIAN: the first undefined flag bit is refused. */
+    c=command_for(0,0);strcpy(c.name,"Environment");c.boot.flags=CIUKI_DOSVM_BOOT_FLAGS+1u;
     CHECK(dosvm_call(CIUKI_DOSVM_CREATE,&c,sizeof(c))==-EINVAL);
     c.boot.flags=CIUKI_DOSVM_BOOT_NO_HMA|CIUKI_DOSVM_BOOT_SLOW_VIDEO|CIUKI_DOSVM_BOOT_RETAIN_VIDEO;c.boot.environment_bytes=4096;
     CHECK(!dosvm_call(CIUKI_DOSVM_CREATE,&c,sizeof(c)));
