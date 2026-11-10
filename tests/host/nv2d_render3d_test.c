@@ -39,7 +39,7 @@ static void software_caps(void)
     assert(!renderer.backend && renderer.admission);
     struct render3d_caps caps;
     render3d_query_caps(&renderer,&caps);
-    assert(caps.features==R3D_ALL_FEATURES && caps.texture_units==2);
+    assert(caps.features==R3D_WIRE_FEATURES && caps.texture_units==2); /* fx-q3-savage: the scalar path draws scissor */
     assert(!caps.hardware_features && !caps.hardware_max_size && !caps.texture_heap_bytes);
     struct ciuki_r3d_caps hardware,zero={0};
     memset(&hardware,0xa5,sizeof(hardware));
