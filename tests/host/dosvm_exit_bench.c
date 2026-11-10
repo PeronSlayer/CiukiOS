@@ -398,6 +398,82 @@ static void exit_cost_bench(void)
     perf_switch(0); destroy(v, true); empty();
     tsc_clock_hook = 0; g_tsc_per_ms = rate;
 }
+/* fx-wc2-ems: the mapping storm with the T23 cost model. One LIM EMS call
+ * from the guest's INT through every exit it takes (cost_step: the
+ * trap-entry offer, dosvm_perf_enter, dosvm_trap), as host instructions and
+ * thread time per call. irets: exits that were the F100:0000 stub's IRET,
+ * which a VME CPU retires without an exit (exits_vme excludes them). The
+ * T23 estimate scales instructions by the ordinary route's measured price
+ * on that machine: rm CLI, 3,300 host instructions, 17.3 us on img25
+ * (docs/validation/fx-claude-exitcost.md), 5.24 ns an instruction (the
+ * game evicting the monitor between exits included). Built with
+ * -DFX_WC2_EMS_BASELINE against the pre-fix sources for the old figures. */
+#include "dosvm_ems_replay.inc"
+static void ems_cost_exit(struct dosvm *v, unsigned vector, uint32_t err) { (void)cost_step(v, vector, err); }
+#define EMS_T23_NS_PER_INSN 5.24
+static __attribute__((unused)) long long ems_case_insn;
+static void ems_case(struct dosvm *v, const char *name, unsigned kind, unsigned handle, unsigned n)
+{
+    unsigned exits = 0, irets = 0;
+    long long insn = 0;
+    uint64_t ns = 0;
+    for (unsigned i = 0; i < 64 + n; i++) {
+        struct ems_route r;
+        uint16_t page = kind == 1 ? 5 : (uint16_t)((i * 7 + i / 4) % 60);
+        if (kind == 2 || kind == 4) {
+            uint16_t pairs[8];
+            for (unsigned w = 0; w < 4; w++) { pairs[w * 2] = (uint16_t)((page + w * 13) % 60); pairs[w * 2 + 1] = (uint16_t)w; }
+            ems_write_pairs(v, pairs, 4);
+        }
+        long long i0 = insn_count(); uint64_t t0 = exit_ns();
+        uint8_t ah = kind <= 2 ? ems_rm(v, kind == 2 ? 0x5000 : (uint16_t)(0x4400 | (i & 3)), page, 4, (uint16_t)handle, &r) :
+                     kind == 3 ? ems_pm(v, (uint16_t)(0x4400 | (i & 3)), page, (uint16_t)handle, &r) :
+                     ems_rmcall(v, 0x0300, 0x5000, 0, 4, (uint16_t)handle, &r);
+        uint64_t t1 = exit_ns(); long long i1 = insn_count();
+        CHECK(!ah);
+        if (kind != 2 && kind != 4) CHECK(ems_window_is(v, i & 3, handle, page));
+        if (i < 64) continue;
+        exits += r.exits; irets += r.irets; ns += t1 - t0;
+        insn = insn < 0 || i0 < 0 ? -1 : insn + (i1 - i0);
+    }
+    long long per = insn < 0 ? -1 : insn / n;
+    ems_case_insn = per;
+    printf("ems_storm case=%s calls=%u exits_per_call=%.2f irets_per_call=%.2f exits_vme_per_call=%.2f "
+           "host_ns=%llu host_insn=%lld t23_est_us=%.1f\n", name, n, (double)exits / n, (double)irets / n,
+           (double)(exits - irets) / n, (unsigned long long)(ns / n), per,
+           per < 0 ? -1.0 : per * EMS_T23_NS_PER_INSN / 1000.0);
+}
+static void exit_ems_bench(void)
+{
+    const unsigned n = 4000;
+    uint64_t rate = g_tsc_per_ms;
+    cost_tsc = 1ull << 42; tsc_clock_hook = cost_clock; g_tsc_per_ms = 1130000;
+    ems_exit = ems_cost_exit;
+    struct dosvm *v = ems_rm_vm(false);
+    perf_switch(v);
+    CHECK(!ems_rm(v, 0x4300, 64, 0, 0, 0)); unsigned h = (uint16_t)cur.tf.edx;
+    ems_case(v, "rm_44_map", 0, h, n);
+#ifndef FX_WC2_EMS_BASELINE
+    /* Bound: one exit (ems_case) and at most 4,500 host instructions per
+     * V86 mapping call on the lean return (3,181 measured; the old route:
+     * two exits with VME, three without, 14,856). */
+    long long rm44 = ems_case_insn;
+#endif
+    ems_case(v, "rm_44_same", 1, h, n);
+    ems_case(v, "rm_50_four", 2, h, n);
+    perf_switch(0); destroy(v, true); empty();
+    v = ems_pm_vm();
+    perf_switch(v);
+    v->dpmi.cli_settled = true; v->dpmi.cli_miss_tick = 0; if (g_ticks < 5000) g_ticks = 5000;
+    CHECK(!ems_pm(v, 0x4300, 64, 0, 0)); h = (uint16_t)cur.tf.edx;
+    ems_case(v, "pm_44_map", 3, h, n);
+    ems_case(v, "pm_0300_50_four", 4, h, n);
+    perf_switch(0); destroy(v, true); empty();
+    ems_exit = 0; tsc_clock_hook = 0; g_tsc_per_ms = rate;
+#ifndef FX_WC2_EMS_BASELINE
+    if (rm44 >= 0) CHECK(rm44 <= 4500);
+#endif
+}
 /* fx-dos26: the complete 0302h round trip, including the real-mode IRET
  * and private return stub. Play only the BIOS's nontrapping instructions;
  * every sensitive instruction uses the production trap transport. */
@@ -713,7 +789,9 @@ int main(void)
     if (getenv("CIUKI_VM_DPMICHAIN_BENCH")) { exit_dpmichain_bench(); free(ram); return 0; }
     if (getenv("CIUKI_VM_DUKE3C4_BENCH")) { exit_duke3c4_bench(); free(ram); return 0; }
     if (getenv("CIUKI_VM_EXIT_PROBE")) { exit_probe_bench(); free(ram); return 0; }
+    if (getenv("CIUKI_VM_EMS_BENCH")) { exit_ems_bench(); free(ram); return 0; }
     exit_cost_bench();
+    exit_ems_bench();
     exit_dpmichain_bench();
     exit_duke3c4_bench();
     exit_oplwrite_bench();

@@ -2055,6 +2055,11 @@ static bool menu_replay(void)
 #include "dosvm_guest_isr.inc"
 static void stats(const char *name)
 {
+    /* fx-wc2-ems: the session's cumulative LIM EMS work (vm_perf_ems). */
+    const struct dosvm_ems_count *ems = &gv->perf.ems;
+    printf("  ems phase=%s calls=%u rm=%u pm=%u call=%u stub=%u maps=%u windows=%u ptes=%u same=%u moves=%u move_bytes=%llu ems_calls=%08x\n",
+           name, ems->calls, ems->rm, ems->pm, ems->call, ems->calls - ems->rm - ems->pm - ems->call, ems->maps,
+           ems->windows, ems->ptes, ems->same, ems->moves, (unsigned long long)ems->move_bytes, gv->info.ems_calls);
     if (getenv("GUEST_COSTS")) {
         static const char *const causes[14] = {"rm_int", "rm_iret", "rm_flags", "pm_int", "pm_flags", "switch",
             "vga_io", "vga_pf", "pit_pic", "kbd", "io", "db", "timer", "other"};

@@ -117,6 +117,19 @@ enum dosvm_vga_reg { DOSVM_VGA_SR_INDEX, DOSVM_VGA_SR_MASK, DOSVM_VGA_SR_OTHER,
 /* fx-oplpoll: exits that retired an OPL status-read run, the reads they
  * retired without an exit, and the instructions (reads included). */
 struct dosvm_oplpoll_count { uint32_t runs, reads, insns; };
+/* fx-wc2-ems: LIM EMS 4.0 work (dosvm_ems.c), cumulative per VM. calls:
+ * every INT 67h function served; rm/pm/call: those answered by the monitor
+ * at the first trap of a V86 INT 67h, of a PM INT 67h and of DPMI
+ * 0300h/0302h (no reflection, no ROM stub exit); the rest came through the
+ * F100:0000 stub (a hooked vector, Alter Page Map and Jump/Call). maps:
+ * functions that changed the mapping request; windows/ptes: 16 KiB windows
+ * and 4 KiB page-table entries rewritten; same: windows a request named
+ * with the mapping they already had (no PTE write, no INVLPG); moves and
+ * move_bytes: Function 23 (57h) copies; cycles: TSC in the service. */
+struct dosvm_ems_count {
+    uint32_t calls, rm, pm, call, maps, windows, ptes, same, moves;
+    uint64_t move_bytes, cycles;
+};
 /* Retired software PM flag instructions and guarded hardware windows.
  * Returns and GP entries are observations, never avoided-exit counts. */
 enum dosvm_pvi_refusal {
@@ -604,6 +617,7 @@ struct dosvm {
         struct dosvm_pm_flags_count pm_flags, last_pm_flags;
         /* fx-oplpoll: cumulative counts (dosvm_opl_poll.inc). */
         struct dosvm_oplpoll_count oplpoll, last_oplpoll;
+        struct dosvm_ems_count ems, last_ems; /* fx-wc2-ems: vm_perf_ems */
         /* fx-exitcost: the sampled exit's open phase, its start stamp and
          * the cycles of each phase so far (dosvm_perf.inc perf_mark). */
         uint32_t phase_seq;

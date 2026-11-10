@@ -288,6 +288,57 @@ static bool lean_after(struct dosvm *v, const struct v86_frame *f)
     return lean_quiet(v, f);
 }
 #include "dosvm_opl_poll.inc"
+/* fx-wc2-ems: an INT 67h the EMM answers (dosvm_ems_direct: the guest's
+ * vector is the F100:0000 stub's own; in protected mode the client's
+ * vector is the host default and the function register-only) retires on
+ * the lean return, as a port exit does, for the mapping and query
+ * functions (dosvm_ems_lean_ok): page-table aliasing only, no copy, no
+ * wait for a pool page. The others answer on the ordinary tail of the same
+ * exit (interrupt_dispatch, dpmi_default_int).
+ * Windows 98 answers the call in the V86MMGR's breakpoint handler in ring
+ * 0 and resumes the VM; Jemm's Int67_Entry serves it in the INT's own
+ * ring-0 entry. Before: the INT 67h trap reflected to the stub, whose INT
+ * FEh took a second ordinary exit (third: its IRET without VME); a mapping
+ * call cost 14,856 host instructions, about 78 us on the T23 model
+ * (docs/validation/fx-wc2-ems.md). Same return values as lean_io. */
+static int lean_ems(struct dosvm *v, struct v86_frame *f, const struct dpmi_seg *cs, int *error)
+{
+    *error = 0;
+    uint8_t op, imm;
+    uint16_t ax = (uint16_t)f->tf.eax;
+    enum dosvm_ems_route route = cs ? DOSVM_EMS_PM : DOSVM_EMS_RM;
+    if (!dosvm_ems_lean_ok(ax) || !lean_fetch(v, f, cs, 0, &op) || op != 0xCD ||
+        !lean_fetch(v, f, cs, 1, &imm) || imm != 0x67) return 0;
+    if (cs) {
+        /* A client hook, or IF clear (the CLI-trace proof is the ordinary
+         * route's, fast_control), keeps the ordinary route. */
+        struct dpmi_vec h = v->dpmi.vec[0x67];
+        if (!v->dpmi.active || h.sel != DPMI_HOST_CS || h.off != DPMI_PM_INT + 0x67 || !v86_vif(&v->monitor)) return 0;
+    }
+    if (!dosvm_ems_direct_ok(v, ax, route)) return 0;
+    route_candidate(v);
+    if (!lean_before(v, f)) return 0;
+    v->perf.cause = cs ? DOSVM_COST_PM_INT : DOSVM_COST_RM_INT;
+    uint64_t begin = perf_monitor_stamp(v);
+    int e = dosvm_ems_direct(v, f, route);
+    perf_vector_end(v, cs ? 2 : 0, 0x67, ax, begin);
+    if (e) {
+        *error = cs ? (e < 0 ? e : -EFAULT) : v86_abort(&v->monitor, f, e);
+        lean_refuse(v, DOSVM_LEAN_ERROR);
+        return 2;
+    }
+    f->tf.eip += 2;
+    if (!cs || !cs->big) f->tf.eip &= 0xFFFF;
+    if (cs) { v->perf.soft_valid = true; dpmi_lean_retire(v, f); }
+    else {
+        v->monitor.stats.insn[V86_INT]++;
+        if (v->dpmi.active) v->dpmi.if_steps = 0; /* dpmi_deliver's if_recovery_end */
+    }
+    cli();
+    if (lean_after(v, f)) { v->perf.lean_exits++; return 1; }
+    sti();
+    return 2;
+}
 /* Returns 0 when the exit is not lean (nothing was done), 1 when the
  * instruction retired and the exit can return now (IF clear on return),
  * 2 when it retired and the ordinary tail must run (*error set). */
@@ -325,6 +376,7 @@ static int lean_io(struct dosvm *v, struct v86_frame *f, int *error)
     }
     bool flags_insn = (op == 0xFA || op == 0xFB) && len == 1;
     bool port_insn = op >= 0xE4 && op <= 0xEF && (op <= 0xE7 || op >= 0xEC);
+    if (op == 0xCD && len == 1 && !cs) return lean_ems(v, f, 0, error); /* fx-wc2-ems: V86 INT 67h */
     if (!flags_insn && !port_insn) return 0;
     uint16_t port = (uint16_t)f->tf.edx;
     if (port_insn) {
@@ -1776,6 +1828,12 @@ bool dosvm_trap(struct trap_frame *tf)
             lean_error = pm ? (e < 0 ? e : -EFAULT) : v86_abort(&v->monitor, f, e);
         }
     } else if (tf->vector == 13 && !tf->err) lean = lean_io(v, f, &lean_error);
+    else if (pm && tf->vector == 13 && tf->err == (0x67u << 3 | 2)) {
+        /* fx-wc2-ems: PM INT 67h, register-only EMS (lean_ems). */
+        struct dpmi_seg seg;
+        v->dpmi.shadow = false; /* as lean_io: a #GP that is not the shadowed address */
+        if (dpmi_seg(v, (uint16_t)f->tf.cs, &seg) && seg.code && seg.present) lean = lean_ems(v, f, &seg, &lean_error);
+    }
     DOSVM_EXIT_PROBE(2); /* lean decision */
     if (lean != 1) route_commit(v); /* ledger: the candidate ends on the ordinary tail */
     if (lean == 1) {
@@ -2080,6 +2138,13 @@ static int interrupt_dispatch(void *arg, struct v86_frame *f, uint8_t vector)
         uint32_t entry=0;
         if (!dosvm_read(v,0x10*4,&entry,4) && entry==0xf0000100u)
             return dosvm_bios(v,f,vector);
+    }
+    /* fx-wc2-ems: LIM EMS at this trap while the vector is the EMM stub's
+     * own (dosvm_ems_direct): one exit per call instead of the INT 67h
+     * trap, the reflection to F100:0000 and the stub's INT FEh exit. */
+    if (vector==0x67) {
+        int ems=dosvm_ems_direct(v,f,DOSVM_EMS_RM);
+        if (ems!=-ENOSYS) return ems;
     }
     /* fx-10: MSCDEX (AH=15h) before the guest's INT 2Fh chain, whose
      * FreeDOS handler leaves BX=0 ("MSCDEX not loaded"). */

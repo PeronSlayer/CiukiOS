@@ -130,6 +130,13 @@ uint8_t dosvm_umb(struct dosvm *, struct v86_frame *, unsigned);
 void dosvm_umb_range(struct dosvm *, uint32_t *first, uint32_t *end);
 int dosvm_ems(struct dosvm *, struct v86_frame *);
 int dosvm_ems_return(struct dosvm *, struct v86_frame *);
+/* fx-wc2-ems: INT 67h answered by the monitor where the guest's vector is
+ * still the EMM stub (-ENOSYS: reflect as before). */
+enum dosvm_ems_route { DOSVM_EMS_RM, DOSVM_EMS_PM, DOSVM_EMS_CALL };
+int dosvm_ems_direct(struct dosvm *, struct v86_frame *, enum dosvm_ems_route);
+bool dosvm_ems_direct_ok(struct dosvm *, uint16_t ax, enum dosvm_ems_route); /* no side effects */
+bool dosvm_ems_register_only(uint16_t ax);
+bool dosvm_ems_lean_ok(uint16_t ax);       /* map/query only: no pool contents, no wait */
 static inline uint16_t vm_u16(const uint8_t *p) { return p[0] | ((uint16_t)p[1] << 8); }
 static inline uint32_t vm_u32(const uint8_t *p) { return vm_u16(p) | ((uint32_t)vm_u16(p+2) << 16); }
 static inline void vm_w16(uint8_t *p, uint16_t x) { p[0]=x; p[1]=x>>8; }

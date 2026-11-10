@@ -519,6 +519,20 @@ static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsign
         v->info.key.id, v->info.key.generation, n, m.queries, m.first_largest, m.first_total, m.largest, m.total);
     if (m.allocations) rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_mem vm=%u gen=%u n=%u allocs=%u request=%u after=%u/%u",
         v->info.key.id, v->info.key.generation, n, m.allocations, m.requested, m.after_largest, m.after_total);
+    /* fx-wc2-ems: this window's LIM EMS work (struct dosvm_ems_count), only
+     * when a program used EMS. route=rm/pm/call/stub: calls answered at the
+     * first trap (V86 INT 67h, PM INT 67h, DPMI 0300h/0302h) and calls the
+     * F100:0000 stub served (two exits each, three without VME);
+     * map=requests/windows/ptes/same; move=Function 23 copies/KiB. */
+    struct dosvm_ems_count ec = v->perf.ems, el = v->perf.last_ems;
+    v->perf.last_ems = ec;
+    if (ec.calls != el.calls) {
+        uint32_t calls = ec.calls - el.calls, rm = ec.rm - el.rm, pm = ec.pm - el.pm, call = ec.call - el.call;
+        rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_ems vm=%u gen=%u n=%u calls=%u route=%u/%u/%u/%u map=%u/%u/%u/%u move=%u/%llu us=%llu",
+            v->info.key.id, v->info.key.generation, n, calls, rm, pm, call, calls - rm - pm - call,
+            ec.maps - el.maps, ec.windows - el.windows, ec.ptes - el.ptes, ec.same - el.same,
+            ec.moves - el.moves, (ec.move_bytes - el.move_bytes) >> 10, perf_us(ec.cycles - el.cycles));
+    }
     unsigned id = v->info.key.id, gen = v->info.key.generation;
     /* f3-46 (contract D1): pool quota/commitment/residency/pins, page-in
      * waits and the guest IRQ delay split; cache and overlay index rows. */
