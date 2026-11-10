@@ -98,6 +98,11 @@ struct savage3d_probe_sample {
     int error;
 };
 #define SAVAGE3D_PROFILE_KINDS 6u
+/* fx-t34: MIPMAP LEVEL BIAS for mipmapped samplers (RE046-B p. 190-191,
+ * TexCtrl bits 11-3, S4.4), Mesa 7.7's SAVAGE4_LOD_OFFSET (savagetex.c 55,
+ * 1374), and the LOD offset it gives in Q8 (10/16 level). */
+#define SAVAGE3D_MIP_DBIAS 10u
+#define SAVAGE3D_MIP_LOD_BIAS_Q8 (SAVAGE3D_MIP_DBIAS*16u)
 #define SAVAGE3D_PROFILE_POINTS 16u
 struct savage3d_precision_profile {
     bool valid[SAVAGE3D_PROFILE_KINDS];
@@ -231,6 +236,7 @@ struct savage3d_device {
     uint32_t mode_width, mode_height;
     uint32_t sample_count, reference_checksum, hardware_checksum;
     uint32_t max_channel_error, max_depth_error;
+    int32_t depth24_shift[2]; /* fx-t34: D24 change to the 1/8-pixel sample point, min/max */
     uint64_t fullsize_us;
     uint32_t commands[SAVAGE3D_BATCH_WORDS];
     struct render3d_service *consumer;

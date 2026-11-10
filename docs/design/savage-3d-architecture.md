@@ -545,32 +545,42 @@ records what the T23 measured against §6, §7 and §9.
   - Now: dMax 0 for every non-mipmapped sampler, as Mesa. To be confirmed
     by the next `kind=affine` profile (level-0 ramp 5, 6, 7, 8 at x=0..3 at
     1024x768).
-- **LOD bias and trilinear (open).** `kind=mip` (TRILINEAR, dBias 10)
-  read level 3 at every point of all three modes, where GL's LOD is 3.09,
-  2.77 and 2.42. That needs an offset in [0.58, 0.91) and no blending
-  between levels: RE046-B's S4.4 (dBias 10 = 0.625) fits, Mesa's ×32
-  (0.3125, `savagetex.c` 1374) does not. The profile kinds `mip_persp`
-  (TRILINEAR) and `mip_nearest` (BILINEAR_MIP) under perspective W measure
-  the level steps and any blending along a falling LOD on the next boot.
-- **Sample point and D24.** Mesa's SUBPIXEL_Y −0.375 (`savagecontext.h`
-  319), which CiukiOS applies, puts the chip's attribute sample 1/8 pixel
-  above the reference's centre. The D24S8 phase-5 refusal is exactly that
-  (15527 units against 124407/8 = 15551 for the phase's depth slope). The
-  D16 tolerance hides it; the exact D24 comparison must model it.
-- **CPU cost of the precision oracle on a 1 GHz Pentium III.** 6.0 us per
-  oracle step on the T23, half of it in 64-bit divisions by the texture
-  side in `sample_bounds` (now 32-bit, exact); witness candidates are
-  tried nearest-first; a pixel is bounded at 2^24 steps (a runaway guard),
-  a bound being a refusal reported `capped=1`. A chip that needs the fx-t31 position
-  allowance at every pixel costs more than 2^24 steps per phase (about
-  100 s on the T23), so that allowance and a fast gate exclude each other.
-
+- **LOD bias and level selection (round 2).** Mesa 7.7 and CiukiOS write
+  the same TexCtrl for each GL min filter (Mesa `savage4_set_filter_mode`,
+  `savagetex.c` 1120–1152: NEAREST point, LINEAR bilinear, *_MIPMAP_NEAREST
+  point/bilinear with EML, *_MIPMAP_LINEAR trilinear with EML; dBias =
+  LodBias·32 + 10 at 1371–1380; dMax = levels − 1): only dMax for
+  non-mipmapped filters differed (fixed above). RE046-B p. 190–191 gives
+  the bias as S4.4, so 10 is +0.625 level (Mesa's comment assumes ×32,
+  0.3125, `savagetex.c` 52–55). `kind=mip` (TRILINEAR, level-coded
+  texture) read level 3 at all 16 points of 640x480, 800x600 and
+  1024x768, where the GL LOD is 3.09, 2.77 and 2.42: the chip selects
+  floor(LOD + 0.625) and does not blend (GL+0.625 blended would read
+  67/62/57). RE046-B documents the bias, not the level rounding or a blend
+  fraction; the measurement decides those. The gate's reference accepts a
+  pixel under GL's rule or, as a whole model, under this one
+  (`SAVAGE3D_MIP_LOD_BIAS_Q8`, `precision_mip_rule`); the fixture chip
+  models it with `savage_mip`. `mip_persp`/`mip_nearest` check it along a falling LOD on
+  the next boot; BILINEAR_MIP is assumed to use the same level rule.
+- **Sample point and D24 (round 2).** CiukiOS sends Mesa's SUBPIXEL_X
+  −0.5 and SUBPIXEL_Y −0.375 (`savagecontext.h` 318–319, `savageCalcViewport`
+  `savagestate.c` 696–698), so the chip evaluates attributes 1/8 pixel
+  above the reference's centre. RE046-B documents no sample point. The
+  D24S8 phase-5 refusal is exactly that (15527 against 124407/8 = 15551).
+  The D24 comparison now also accepts the reference word moved to that
+  sample point, per triangle plane (`depth24_shift`).
+- **Position allowance retired (lead decision, round 2).** The fx-t31
+  one-pixel sample-position search is gone: its only evidence was the
+  level-2 read. The gate checks the exact pixel centre, with the per-pixel
+  step guard (2^24). A refusal now costs about 11 k oracle steps (≈66 ms
+  on the T23) instead of ~1 M.
 §9 differences, updated:
 
 - Item 3 (fill convention, precision phases never run on the T23): the
   first precision phase ran on img34 and refused because of dMax, not of
   a convention.
 - New, high: dMax 15 for non-mipmapped samplers (fixed above).
-- New, medium: the LOD bias unit and trilinear blending (open, measured
-  next boot).
-- New, low: the D24 comparison ignores the programmed 1/8-pixel Y bias.
+- New, medium: the LOD bias unit and trilinear blending (modelled from
+  RE046-B and the img34 profile; confirmed by `mip_persp`/`mip_nearest`).
+- New, low: the D24 comparison ignored the programmed 1/8-pixel Y bias
+  (modelled).

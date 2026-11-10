@@ -98,8 +98,8 @@ static bool background_minimum3d;
  * the level-2 texels x*255/63); in-range samples (the full-size phases,
  * the magnified centre profile) read level 0. A fixture model of the
  * recorded words, not a claim about the silicon's rule. */
-struct sampling_model3d { unsigned interpolant_bits, address_bits, filter_bits; bool round_weights, affine, integer_center; long double bias; unsigned address_integer_bits; unsigned span_reciprocal; long double position_px; unsigned eml_level; };
-static struct sampling_model3d sampling3d={24,12,8,false,false,false,0,14,0,0,0};
+struct sampling_model3d { unsigned interpolant_bits, address_bits, filter_bits; bool round_weights, affine, integer_center; long double bias; unsigned address_integer_bits; unsigned span_reciprocal; long double position_px; unsigned eml_level; bool savage_mip; };
+static struct sampling_model3d sampling3d={24,12,8,false,false,false,0,14,0,0,0,false};
 static unsigned probe_filter_bits3d;
 static unsigned probe_address_bits3d;
 static long double probe_lod_bias3d;
@@ -1130,7 +1130,9 @@ int main(int argc,char **argv)
     /* fx-t30 review F1: engine entry refused three times, each retry's
      * checkpoint yielding 86 ms: charged to enter_us, not engine_us. */
     else if (argc==2 && !strcmp(argv[1],"img30-enter")) fullsize3d(64,64,27);
-    /* fx-t31 lead decision: the recorded position class alone. */
+    /* fx-t34 round 2: the T23's 1/8-pixel depth sample point alone. */
+    else if (argc==2 && !strcmp(argv[1],"img34-d24")) attachments3d(640,480,true,10,false);
+    /* fx-t31 position class, refused since the fx-t34 lead decision. */
     else if (argc==2 && !strcmp(argv[1],"img31-position")) { fullsize3d(640,480,35); fullsize3d(1024,768,35); }
     /* fx-t31 (img31c): the chip's RGB deviation under the precision phases
      * (30), its 16-significant-bit 24-bit Z (attachment 7), its deviation at
@@ -1147,7 +1149,7 @@ int main(int argc,char **argv)
     /* fx-t34 (img34): a cancellation inside precision phase 1 keeps the
      * profile (37); the chip's level choice under EML=0 with MAX D LEVEL
      * 15 (fault 36), on Mesa's dMax 0 for a non-mipmapped sampler. */
-    else if (argc==2 && !strcmp(argv[1],"img34")) { fullsize3d(1024,768,37); fullsize3d(640,480,36); fullsize3d(1024,768,36); }
+    else if (argc==2 && !strcmp(argv[1],"img34")) { fullsize3d(1024,768,37); fullsize3d(640,480,36); fullsize3d(1024,768,36); fullsize3d(800,600,36); attachments3d(640,480,true,10,false); }
     /* fx-t30 review H3: a busy command interface at the MM48C24 write. */
     else if (argc==2 && !strcmp(argv[1],"img30-power")) { fullsize3d(64,64,28); fullsize3d(64,64,29); }
     else if (argc==2 && !strcmp(argv[1],"probe2-format")) backend3d(0,false);
