@@ -98,6 +98,9 @@ static void layouts(void) {
     CHECK(MapVirtualKeyA('Q', 0) == 0x10 && MapVirtualKeyA('Q', 2) == 'Q');
     CHECK(MapVirtualKeyA(0x36, 3) == 161 && MapVirtualKeyA(0xe01d, 3) == 163);
     CHECK(MapVirtualKeyA(165, 0) == 0x38);
+    /* fx-l10n: key names follow the thread's layout (kbdit names in Italian);
+     * the loop above leaves the Italian layout selected, these are kbdus. */
+    u32_layout = 0;
     CHECK(GetKeyNameTextA(0x11d0000, name, 64) && !strcmp(name, "Right Ctrl"));
     CHECK(GetKeyNameTextA(0x37 << 16 | 1u << 24, name, 64) &&
           !strcmp(name, "Print Screen"));
