@@ -437,7 +437,7 @@ msgstr "Informazioni su Terminale seriale"
 
 #: apps/serial/serial_view.c
 msgid "CiukiOS Serial Terminal - Classic computing, one woof at a time.\nNative COM ports, modem calls, TTY/ANSI, text capture,\nX/Y/ZMODEM and Kermit. Code: MIT."
-msgstr "CiukiOS Terminale seriale - Classic computing, one woof at a time.\nPorte COM native, chiamate via modem, TTY/ANSI, cattura del testo,\nX/Y/ZMODEM e Kermit. Codice: MIT."
+msgstr "CiukiOS Terminale seriale - Classic computing, one woof at a time.\nPorte COM native, chiamate tramite modem, TTY/ANSI, cattura del testo,\nX/Y/ZMODEM e Kermit. Codice: MIT."
 
 #: apps/serial/transfer.c
 msgid "Output overflow"

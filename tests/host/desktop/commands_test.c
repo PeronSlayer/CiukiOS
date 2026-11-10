@@ -113,6 +113,9 @@ static void scenario_commands(unsigned bpp)
     d.pixels=calloc((size_t)d.width*d.height,4); scanout=calloc((size_t)d.width*(d.height+2),4); assert(d.pixels && scanout);
     caps=1; vram_first=d.height; vram_end=d.height+2; d.display_info=format_info; d.lfb_bytes_per_pixel=bpp/8; d.accel=service; d.commands=commands_info; d.batch=batch_service; d.fence=fence_service;
     desk_accel_reset(&d,55); assert(d.hw_cursor && d.hw_colour_cursor);
+    /* img34: a display generation's first frame is one full CPU present
+     * (the kernel's desktop-frame signal); the command transport follows. */
+    command_redraw();
     int w=window_new(10,20,120,80,50,80); command_redraw();
     dirty_client(w); command_redraw();
     /* A two-colour client row must travel through MONO, including odd widths

@@ -848,7 +848,7 @@ static void location_information(HWND owner)
     if (u.s && buf && !tapi_settings_load(u.s)) {
         struct tpl t = {buf, 0};
         begin(&t, DIALOG_STYLE, 250, 136, W32_TEXT("Location Information", "Informazioni sulla localit\xe0" ""));
-        label(&t, 8, 8, 234, W32_TEXT("Before you can make any phone or modem connections, Windows needs the following information about your current location.", "Prima di effettuare connessioni telefoniche o via modem, \xe8" " necessario fornire le seguenti informazioni sulla localit\xe0" " corrente."));
+        label(&t, 8, 8, 234, W32_TEXT("Before you can make any phone or modem connections, Windows needs the following information about your current location.", "Prima di effettuare connessioni telefoniche o tramite modem, \xe8" " necessario fornire le seguenti informazioni sulla localit\xe0" " corrente."));
         label(&t, 8, 34, 160, W32_TEXT("What country are you in now?", "In quale paese ci si trova?")); combo(&t, I_COUNTRY, 8, 46, 160, 0);
         label(&t, 8, 64, 160, W32_TEXT("What area (or city) code are you in now?", "Qual \xe8" " il prefisso della localit\xe0" "?")); edit(&t, I_AREA, 176, 62, 60);
         label(&t, 8, 82, 160, W32_TEXT("If you dial a number to access an outside line, what is it?", "Se si compone un numero per accedere alla linea esterna, indicarlo:")); edit(&t, I_ACCESS, 176, 80, 60);
