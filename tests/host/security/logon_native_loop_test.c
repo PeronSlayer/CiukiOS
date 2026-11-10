@@ -11,7 +11,15 @@ static int shared_x=100,shared_y=110;
 static uint64_t clock_ms=1000;
 static uint64_t test_now(void *ctx){(void)ctx;return clock_ms;}
 const struct lgn_client_sys lgn_client_ciuki={.now_ms=test_now};
-void lgn_log_ciuki(const char *s){(void)s;}
+/* fx-logon-latency: every record fits one DEBUG_WRITE (240 bytes, the
+ * kernel refuses longer lines); frame records are counted and kept. */
+static unsigned frame_records,detail_records;static char last_frame[256],last_detail[256];
+void lgn_log_ciuki(const char *s)
+{
+    assert(strlen(s)<=CIUKI_DEBUG_WRITE_MAX);
+    if(!strncmp(s,"[logon-ui] frame ",17)){frame_records++;snprintf(last_frame,sizeof(last_frame),"%s",s);}
+    if(!strncmp(s,"[logon-ui] frame-detail ",24)){detail_records++;snprintf(last_detail,sizeof(last_detail),"%s",s);}
+}
 int ciuki_display_info(int fd,struct ciuki_framebuffer_info *out)
 {
     (void)fd;
@@ -111,6 +119,19 @@ int main(void)
     assert(ui.visible&&ui.input_ready&&screen.mouse_x==901&&screen.mouse_y==651);
     assert(position_reads==reads+1&&shared_x==901&&shared_y==651);
     puts("native activation after 640x480 to 1024x768: (900,650)+(1,1) publishes (901,651) PASS");
+    /* fx-logon-latency: the first frame after the RESYNC is recorded with
+     * every stage and the mode it ran at; the detail line follows it. */
+    assert(frame_records>=1&&detail_records==frame_records);
+    assert(strstr(last_frame,"mode=locked view=password reason=resync wait_ms=")&&strstr(last_frame," compose_us=")&&
+           strstr(last_frame," present_us=")&&strstr(last_frame," total_us="));
+    assert(strstr(last_detail,"full=1")&&strstr(last_detail,"screen=1024x768"));
+    printf("%s\n%s\n",last_frame,last_detail);
+    /* A motion that changes nothing on the locked screen records nothing new. */
+    unsigned records=frame_records;
+    const struct ciuki_input_event still[]={{.type=CIUKI_INPUT_MOTION,.value=1,.value2=0}};
+    (void)step(still,1,0);
+    assert(frame_records==records&&!ui.dirty);
+    puts("native frame records: per-stage costs after RESYNC, within DEBUG_WRITE_MAX, none for an idle motion PASS");
 
     /* ATTENTION follows the same path, including a smaller mode's clamp. */
     display_width=640;display_height=480;shared_x=630;shared_y=470;reads=position_reads;

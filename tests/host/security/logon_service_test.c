@@ -450,7 +450,7 @@ static void runtime_logoff(void)
 static void scenario_welcome_tile(void)
 {
     boot(1);active();runtime_logoff();
-    static const struct lui_host host={NULL,runtime_ui_now,runtime_ui_call,NULL};struct lui u;
+    static const struct lui_host host={NULL,runtime_ui_now,runtime_ui_call,NULL,NULL};struct lui u;
     lui_init(&u,&host,NULL,0);lui_tick(&u);
     CHECK(u.view==LUI_VIEW_LIST&&u.count==1&&u.accounts[0].uid==1000&&u.accounts[0].blank_logon);
     uint32_t previous=logon.session.id;readied[0]=readied[1]=0;runtime_tile_click(&u);
@@ -474,7 +474,7 @@ static void scenario_attention_restore(void)
     uint32_t session=logon.session.id, desktop=logon.session.launch[0].pid;
     static uint32_t pixels[LUI_W*LUI_H];
     struct du_canvas c={pixels,LUI_W,LUI_H,{0,0,LUI_W,LUI_H}};
-    static const struct lui_host host={NULL,runtime_ui_now,runtime_ui_call,runtime_view_log};
+    static const struct lui_host host={NULL,runtime_ui_now,runtime_ui_call,runtime_view_log,NULL};
     struct lui u;lui_init(&u,&host,NULL,0);lui_tick(&u);
     CHECK(u.state.mode==LGN_MODE_HIDDEN);
     /* Restoration's display lease is still in flight when the physical
@@ -676,6 +676,13 @@ static void scenario_ready(void)
     CHECK(logon.session.id == session + 1 && logon.session.blank && desktop_credential()->uid == 1000);
     /* The desktop crashes: trusted gate, session collected, notice. */
     desktop_exit();
+    /* fx-logon-latency: LOGON_UI asks right after the kernel concealed the
+     * session. The answer already names the trusted screen; before, LOGON
+     * answered HIDDEN until its next WATCH_MS turn and the UI then waited
+     * LUI_HIDDEN_QUERY_MS (T23: trusted_ms=2150 on every logoff). */
+    CHECK(logon.mode == LGN_MODE_HIDDEN && logon.session.phase == LGN_ACTIVE);
+    logon.session.next_poll = g_ticks + 100000;   /* no scheduled turn can help */
+    st = state(); CHECK(st.mode == LGN_MODE_ENDING || st.mode == LGN_MODE_WELCOME);
     welcome();
     st = state(); CHECK(st.message == LGN_MSG_SESSION_ENDED);
     st = ui_state(LGN_CMD_ACKNOWLEDGE, 0, 0, NULL); CHECK(st.message == LGN_MSG_NONE);

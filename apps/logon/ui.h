@@ -30,6 +30,15 @@
 #define LUI_ITEMS 28u   /* sec-user-04: enrollment rows (16 -> 28) */
 #define LUI_QUERY_MS 250u
 #define LUI_HIDDEN_QUERY_MS 2000u
+/* fx-logon-latency: after a RESYNC/ATTENTION the trusted domain owns the
+ * console, so a HIDDEN answer is LOGON not having seen the transition yet
+ * (T23: every logoff waited one LUI_HIDDEN_QUERY_MS, trusted_ms=2150).
+ * Re-query at LUI_SETTLE_QUERY_MS for at most LUI_SETTLE_MS. Visible
+ * progress screens (please wait, logging off, shutting down) re-query at
+ * LUI_PROGRESS_QUERY_MS so their successor appears without a 250 ms step. */
+#define LUI_SETTLE_QUERY_MS 10u
+#define LUI_SETTLE_MS 3000u
+#define LUI_PROGRESS_QUERY_MS 50u
 
 struct lui_host {
     void *ctx;
@@ -39,6 +48,14 @@ struct lui_host {
     int (*call)(void *, unsigned service, uint32_t operation, const void *body, size_t bytes,
                 void *reply, size_t capacity, size_t *used, int *status);
     void (*log)(void *, const char *);
+    /* fx-logon-latency: optional microsecond clock for the frame cost
+     * record (NULL: costs are not measured). */
+    uint64_t (*now_us)(void *);
+};
+/* fx-logon-latency: costs accumulated since the last lui_cost_take. */
+struct lui_cost {
+    uint64_t query_us, list_us, static_us, view_us;
+    unsigned queries, lists, static_builds;
 };
 enum lui_view { LUI_VIEW_LIST, LUI_VIEW_PASSWORD, LUI_VIEW_TYPED, LUI_VIEW_CONFIRM_LOGOFF, LUI_VIEW_CONFIRM_POWER,
                 LUI_VIEW_BLANK_LOCK, LUI_VIEW_MENU,
@@ -77,6 +94,12 @@ struct lui {
     int recorded_valid;
     int input_ready, ready_view;
     uint32_t ready_mode, ready_console;
+    /* fx-logon-latency: fast re-query window after a domain switch, the
+     * hover set of the last painted frame (a motion that keeps it repaints
+     * nothing) and the measured costs. */
+    uint64_t settle_until;
+    uint32_t hot;
+    struct lui_cost cost;
 };
 
 void lui_init(struct lui *, const struct lui_host *, const uint32_t *portrait, int layout);
@@ -94,4 +117,16 @@ int lui_paragraph(struct du_canvas *, int x, int y, int w, const char *, uint32_
 /* Forces a state query now (domain switch seen by the native loop). */
 void lui_wake(struct lui *);
 void lui_wipe(struct lui *);
+/* fx-logon-latency: the static layer (bands, separators, portrait, name and
+ * tagline) is painted once into a design-sized cache and copied into every
+ * full-canvas frame. The cache is keyed by the theme, appearance, logical
+ * flag and portrait; lui_static_invalidate forces a rebuild (mode or theme
+ * change). Output is byte-identical to painting the layer directly. */
+void lui_static_invalidate(void);
+/* Bit i set: item i is drawn hot (tile, row or link under the pointer). */
+uint32_t lui_hot(const struct lui *);
+void lui_cost_take(struct lui *, struct lui_cost *);
+/* Serial names of the modes and views (view and frame records). */
+const char *lui_mode_name(uint32_t);
+const char *lui_view_name(int);
 #endif

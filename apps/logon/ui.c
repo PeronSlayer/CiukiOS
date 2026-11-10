@@ -25,6 +25,9 @@
 #define TAGLINE "Classic computing, one woof at a time."   /* l10n-ignore: the tagline stays English */
 
 static uint64_t now_of(struct lui *u) { return u->host->now_ms(u->host->ctx); }
+/* fx-logon-latency: microsecond stage costs; 0 without a host clock. */
+static uint64_t us_of(const struct lui *u) { return u->host && u->host->now_us ? u->host->now_us(u->host->ctx) : 0; }
+void lui_cost_take(struct lui *u, struct lui_cost *out) { *out=u->cost; memset(&u->cost,0,sizeof(u->cost)); }
 static void note(struct lui *u, const char *line) { if (u->host->log) u->host->log(u->host->ctx,line); }
 static void wipe_secret(struct lui *u)
 {
@@ -45,13 +48,17 @@ void lui_init(struct lui *u, const struct lui_host *h, const uint32_t *portrait,
 static int logon_call(struct lui *u, uint32_t op, const void *body, size_t n, void *reply, size_t cap, size_t *used)
 {
     int frame=0;
+    uint64_t begin=us_of(u);
     int e=u->host->call(u->host->ctx,LGN_SERVICE_LOGON,op,body,n,reply,cap,used,&frame);
+    u->cost.query_us+=us_of(u)-begin; u->cost.queries++;
     return e ? e : frame;
 }
 static void list(struct lui *u)
 {
     uint8_t reply[16+144*LUI_ACCOUNTS]; size_t used=0; int frame=0;
+    uint64_t begin=us_of(u);
     int e=u->host->call(u->host->ctx,LGN_SERVICE_AUTH,LGN_AUTH_LIST,NULL,0,reply,sizeof(reply),&used,&frame);
+    u->cost.list_us+=us_of(u)-begin; u->cost.lists++;
     uint32_t count=0,version=0;
     if (!e && !frame && used>=16) { rd(reply,&version); rd(reply+4,&count); }
     if (e || frame || used<16 || version!=1 || count>LUI_ACCOUNTS || used!=16+144*(size_t)count) { u->list_valid=0; u->count=0; u->dirty=1; return; }
@@ -95,6 +102,24 @@ static void enter_mode(struct lui *u, uint32_t mode)
     default: break;
     }
 }
+/* fx-logon-latency: the next state query. Windows XP's Winlogon drives
+ * MSGINA's status and SAS dialogs as events (WlxDisplayStatusMessage,
+ * WlxLoggedOnSAS); the CSC1 link here is polled, so the poll follows the
+ * screen: fast while a domain switch settles or a progress screen waits for
+ * its successor, slow while idle. */
+static int progress_mode(const struct lui *u)
+{
+    uint32_t mode=u->state_valid ? u->state.mode : 0;
+    return mode==LGN_MODE_STARTING || mode==LGN_MODE_LOADING || mode==LGN_MODE_ENDING ||
+        (mode==LGN_MODE_POWER && !(u->state.flags&(LGN_STATE_POWER_STOPPED|LGN_STATE_POWER_UNCERTAIN))) ||
+        (mode==LGN_MODE_ENROLL && !u->source_valid);
+}
+static uint32_t query_interval(struct lui *u)
+{
+    if (!u->visible) return now_of(u)<u->settle_until ? LUI_SETTLE_QUERY_MS : LUI_HIDDEN_QUERY_MS;
+    u->settle_until=0;
+    return progress_mode(u) ? LUI_PROGRESS_QUERY_MS : LUI_QUERY_MS;
+}
 static int query(struct lui *u, uint32_t command)
 {
     struct lgn_ui_command c={command,0,0};
@@ -108,6 +133,7 @@ static int query(struct lui *u, uint32_t command)
     int e=logon_call(u,LGN_OP_UI_STATE,body,sizeof(body),reply,sizeof(reply),&used);
     struct lgn_state st;
     if (!e && (used!=sizeof(reply) || lgn_state_decode(&st,reply,used))) e=-EIO;
+    /* A refused query keeps the old cadence: no fast retry of a dead link. */
     u->next_query=now_of(u)+(u->visible ? LUI_QUERY_MS : LUI_HIDDEN_QUERY_MS);
     if (e) {
         if (command==LGN_CMD_QUERY) { u->state_valid=0; u->dirty=1; }
@@ -119,8 +145,8 @@ static int query(struct lui *u, uint32_t command)
     }
     u->state=st; u->state_valid=1;
     u->visible=st.mode!=LGN_MODE_HIDDEN;
-    u->next_query=now_of(u)+(u->visible ? LUI_QUERY_MS : LUI_HIDDEN_QUERY_MS);
     if (st.mode!=old) enter_mode(u,st.mode);
+    u->next_query=now_of(u)+query_interval(u);
     if (st.generation!=u->last_generation) { u->last_generation=st.generation; u->dirty=1; }
     const char *text=message_text(st.message);
     char refused[256], who[64];
@@ -483,9 +509,14 @@ static void type_key(struct lui *u, unsigned code)
 }
 void lui_input(struct lui *u, const struct ciuki_input_event *e)
 {
-    if (e->type==CIUKI_INPUT_ATTENTION) { (void)query(u,LGN_CMD_ATTENTION); u->dirty=1; return; }
+    /* fx-logon-latency: both events mean the trusted domain owns the
+     * console now; a HIDDEN answer is re-asked quickly (query_interval). */
+    if (e->type==CIUKI_INPUT_ATTENTION) {
+        u->settle_until=now_of(u)+LUI_SETTLE_MS;
+        (void)query(u,LGN_CMD_ATTENTION); u->dirty=1; return;
+    }
     if (e->type==CIUKI_INPUT_RESYNC) {
-        u->modifiers&=16u; u->input_ready=0; u->recorded_valid=0; lui_wake(u); return;
+        u->modifiers&=16u; u->input_ready=0; u->recorded_valid=0; u->settle_until=now_of(u)+LUI_SETTLE_MS; lui_wake(u); return;
     }
     if (!u->visible || u->busy) return;
     /* Events read before the target has been presented are discarded.
@@ -493,7 +524,13 @@ void lui_input(struct lui *u, const struct ciuki_input_event *e)
     if (!u->state_valid || !u->input_ready || u->ready_mode!=u->state.mode || u->ready_console!=u->state.console ||
         u->ready_view!=u->view) { u->modifiers&=16u; return; }
     layout(u);
-    if (e->type==CIUKI_INPUT_MOTION) { u->mouse_x=e->value; u->mouse_y=e->value2; u->dirty=1; return; }
+    if (e->type==CIUKI_INPUT_MOTION) {
+        /* fx-logon-latency: only a changed hover set repaints; the pointer
+         * itself belongs to the compositor (cursor plane or save-under). */
+        u->mouse_x=e->value; u->mouse_y=e->value2;
+        if (lui_hot(u)!=u->hot) u->dirty=1;
+        return;
+    }
     if (e->type==CIUKI_INPUT_BUTTON && e->code==CIUKI_BUTTON_LEFT && e->value) {
         for (unsigned i=0;i<u->item_count;i++) if (du_contains(u->items[i].box,u->mouse_x,u->mouse_y)) {
             u->focus=(int)i; struct lui_item it=u->items[i]; activate(u,&it); break;
@@ -616,12 +653,14 @@ static const char *status_class(const struct lui *u)
     if (!strcmp(u->status,_("Logon is not available right now. Try again in a moment."))) return "unavailable";
     return "other";
 }
+static const char *const modes[]={"none","starting","welcome","loading","hidden","locked","security",
+                                  "ending","unavailable","power","enroll"};
+static const char *const views[]={"list","password","typed","confirm-logoff","confirm-power","blank-lock","menu",
+                                  "override","enroll-plan","enroll-password"};
+const char *lui_mode_name(uint32_t mode) { return mode<sizeof(modes)/sizeof(modes[0]) ? modes[mode] : "other"; }
+const char *lui_view_name(int view) { return (unsigned)view<sizeof(views)/sizeof(views[0]) ? views[view] : "other"; }
 static void view_record(struct lui *u)
 {
-    static const char *const modes[]={"none","starting","welcome","loading","hidden","locked","security",
-                                      "ending","unavailable","power","enroll"};
-    static const char *const views[]={"list","password","typed","confirm-logoff","confirm-power","blank-lock","menu",
-                                      "override","enroll-plan","enroll-password"};
     static const char *const classes[]={"none","incorrect","wait","unavailable","other"};
     const char *cls=status_class(u);
     uint32_t klass=0;
@@ -632,8 +671,7 @@ static void view_record(struct lui *u)
     memcpy(u->recorded,now,sizeof(now)); u->recorded_valid=1;
     char line[128];
     snprintf(line,sizeof(line),"[logon-ui] view mode=%s view=%s items=%u accounts=%u status=%s",
-             mode<sizeof(modes)/sizeof(modes[0]) ? modes[mode] : "other",
-             (unsigned)u->view<sizeof(views)/sizeof(views[0]) ? views[u->view] : "other",
+             lui_mode_name(mode),lui_view_name(u->view),
              u->item_count,u->count,cls);
     note(u,line);
 }
@@ -644,9 +682,27 @@ void lui_presented(struct lui *u, int error)
     u->ready_mode=u->state.mode; u->ready_console=u->state.console; u->ready_view=u->view;
     view_record(u);
 }
-void lui_paint(struct lui *u, struct du_canvas *c)
+/* Items whose look follows the pointer (lui_paint's "hot"): tiles, G32
+ * rows and the underlined links. Buttons and fields do not change. */
+static int hover_item(const struct lui_item *it)
 {
-    layout(u);
+    return it->action==LUI_TILE || it->action==LUI_ROW || it->action==LUI_TYPED || it->action==LUI_OVERRIDE ||
+        (it->action==LUI_BACK && it->box.y>=400);
+}
+uint32_t lui_hot(const struct lui *u)
+{
+    uint32_t mask=0;
+    for (unsigned i=0;i<u->item_count && i<32;i++)
+        if (hover_item(&u->items[i]) && du_contains(u->items[i].box,u->mouse_x,u->mouse_y)) mask|=1u<<i;
+    return mask;
+}
+/* ---- fx-logon-latency: static layer cache ---------------------------------
+ * Everything painted before the view-dependent content: identical for every
+ * mode and view. Keyed by what can change its pixels: the theme (record and
+ * identity), the appearance scheme, the logical/physical font scale and the
+ * portrait; a generation forces a rebuild after a mode or theme change. */
+static void static_layer(struct lui *u, struct du_canvas *c)
+{
     du_fill(c,(struct du_rect){0,0,LUI_W,LUI_H},LUI_BACKGROUND);
     du_fill(c,(struct du_rect){0,0,LUI_W,56},LUI_BAND);
     du_fill(c,(struct du_rect){0,424,LUI_W,56},LUI_BAND);
@@ -655,6 +711,44 @@ void lui_paint(struct lui *u, struct du_canvas *c)
     centred(c,DESK_FONT_LARGE,150,268,"CiukiOS",WHITE);
     centred(c,desk_theme->font_ui,150,300,TAGLINE,SOFT);
     du_vline(c,300,80,320,LINE);
+}
+static struct {
+    uint32_t pixels[LUI_W*LUI_H];
+    int valid, active, scale;
+    unsigned generation, built;
+    const uint32_t *portrait;
+    const struct desk_theme *identity;
+    struct desk_theme theme;
+    struct appearance appearance;
+} layer;
+void lui_static_invalidate(void) { layer.generation++; }
+static int layer_current(const struct lui *u)
+{
+    return layer.valid && layer.built==layer.generation && layer.portrait==u->portrait && layer.identity==desk_theme &&
+        layer.active==desk_appearance_active && layer.scale==desk_scale(1000) &&
+        !memcmp(&layer.theme,desk_theme,sizeof(layer.theme)) &&
+        (!desk_appearance_active || !memcmp(&layer.appearance,&desk_appearance,sizeof(layer.appearance)));
+}
+static void static_paint(struct lui *u, struct du_canvas *c)
+{
+    int full=c->width==LUI_W && c->height==LUI_H && c->pixels!=layer.pixels && !c->clip.x && !c->clip.y &&
+        c->clip.w==LUI_W && c->clip.h==LUI_H;
+    if (full && layer_current(u)) { memcpy(c->pixels,layer.pixels,sizeof(layer.pixels)); return; }
+    static_layer(u,c);
+    if (!full) return;
+    memcpy(layer.pixels,c->pixels,sizeof(layer.pixels));
+    layer.valid=1; layer.built=layer.generation; layer.portrait=u->portrait; layer.identity=desk_theme;
+    layer.active=desk_appearance_active; layer.scale=desk_scale(1000); layer.theme=*desk_theme;
+    if (desk_appearance_active) layer.appearance=desk_appearance;
+    u->cost.static_builds++;
+}
+void lui_paint(struct lui *u, struct du_canvas *c)
+{
+    uint64_t begin=us_of(u);
+    layout(u);
+    static_paint(u,c);
+    uint64_t dynamic=us_of(u);
+    u->cost.static_us+=dynamic-begin;
     uint32_t mode=u->state_valid ? u->state.mode : 0;
     const char *head=NULL, *body=NULL; char line[400];
     switch (mode) {
@@ -791,5 +885,7 @@ void lui_paint(struct lui *u, struct du_canvas *c)
         text(c,desk_theme->font_bold,8,8,_("Safe Mode"),WHITE); text(c,desk_theme->font_bold,LUI_W-8-du_text_width_font(desk_theme->font_bold,_("Safe Mode")),8,_("Safe Mode"),WHITE);
     }
     /* Pointer belongs to the shared desktop compositor, never the view. */
+    u->hot=lui_hot(u);
     u->dirty=0;
+    u->cost.view_us+=us_of(u)-dynamic;
 }

@@ -100,6 +100,20 @@ class LogonFrameTests(unittest.TestCase):
         subprocess.run(command, check=True)
         subprocess.run([str(program)], check=True, env=dict(os.environ))
 
+    def test_latency(self):
+        """fx-logon-latency: settle re-query, hover/typing damage-only redraw,
+        static-layer cache invalidation and the T23 first-frame cost bound."""
+        out = ROOT / 'build/host/security/logon_frames'
+        out.mkdir(parents=True, exist_ok=True)
+        program = out / 'latency'
+        sources = ['tests/host/security/logon_latency_test.c', *(s for s in SOURCES if not s.startswith('tests/'))]
+        subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-ffunction-sections', '-fdata-sections', '-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=all', '-Wl,--gc-sections', '-I', str(ROOT / 'src/kernel/include'),
+                        '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'),
+                        *(str(ROOT / s) for s in sources), '-pthread', '-o', str(program)], check=True)
+        subprocess.run([str(program)], check=True)
+
 
 if __name__ == '__main__':
     unittest.main()
