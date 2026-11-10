@@ -163,6 +163,9 @@ static void timer_invalidation_test(void)
 {
     struct du_ui ui; struct du_window window; rt_reset();
     assert(!du_window_open_resizable(&window,&ui,3,W,H,"Timers",200,160));
+    /* fx-owned-dialogs: this pins the in-window dialog's bounded repaint (hosts
+     * without owned windows); owned dialog windows: owned_dialogs_test.c. */
+    ui.dialog_owned=0;
     struct du_widget *widget=du_add(&ui,DU_LABEL,1,(struct du_rect){10,30,160,20},"Original");
     window.configured=1; ui.event=timer_event; ui.now=0;
     assert(du_window_turn(&window,0)>0);

@@ -342,8 +342,31 @@ enum desk_opcode {
      *   or DESK_NOTIFY_CLOSED), value (ActionInvoked: action index, 255 for a
      *   click on the body; Closed: 1 expired, 2 dismissed, 3 closed by call,
      *   4 undefined), key bytes (0..23), key ("default" for the body). */
-    DESK_NOTIFY = 106, DESK_NOTIFY_EVENT = 107
+    DESK_NOTIFY = 106, DESK_NOTIFY_EVENT = 107,
+    /* fx-owned-dialogs (docs/design/owned-windows.md): owned top-level
+     * windows of a native (v2) client on its own channel, the Windows 98
+     * DialogBox / MessageBox model (CreateWindowEx with an owner). Header
+     * byte 3 of every v2 message names the window it concerns: 0 the
+     * connection's main window, 1..DESK_OWNED_MAX an owned window.
+     * OWNED_WINDOW (client to desktop, byte 3 = n, 12 or 20 bytes, no fds):
+     *   owner (0 the main window, 1..DESK_OWNED_MAX an open owned window),
+     *   style (DESK_V3_MODAL, DESK_V3_CONTEXTHELP, DESK_V3_POPUP for a
+     *   frameless pop-up), optionally signed x, y: the window's top left in
+     *   the owner's client coordinates (DialogBox template coordinates),
+     *   instead of centring it on the owner. It reserves window n, which the
+     *   client then creates with CREATE_WINDOW (byte 3 = n) and drives with
+     *   DAMAGE, MOVE, SET_TITLE, SET_CURSOR, TEXT_CARET and CLOSE. The
+     *   desktop sends that window's CONFIGURE, FOCUS, KEY, MOTION, BUTTON,
+     *   PING, CLOSE_REQUEST, CLOSED and (DESK_V3_CONTEXTHELP) the empty
+     *   DESK_V3_HELP of its "?" caption button with byte 3 = n. An owned window has no
+     *   taskbar button, stays above its owner, is hidden while its owner is
+     *   minimised, is centred on its owner in the work area when created,
+     *   and closes with its owner; a modal one disables its owner (input to
+     *   the owner activates it). A refused window gets CLOSED (byte 3 = n). */
+    DESK_OWNED_WINDOW = 108
 };
+#define DESK_OWNED_MAX 8u
+#define DESK_OWNED_STYLES (DESK_V3_POPUP|DESK_V3_MODAL|DESK_V3_CONTEXTHELP)
 #define DESK_NOTIFY_HEAD 1u
 #define DESK_NOTIFY_SUMMARY 2u
 #define DESK_NOTIFY_BODY 3u
@@ -497,6 +520,7 @@ struct desk_packet {
     char startup_directory[97]; /* optional physical DOS_MODE Start in */
     struct ciuki_desktop_placement placement;
     uint32_t placement_version;
+    uint32_t owned; /* fx-owned-dialogs: v2 header byte 3, the owned window (0 the main window) */
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 /* fx-notify: one native notification as DESK_NOTIFY messages (HEAD,

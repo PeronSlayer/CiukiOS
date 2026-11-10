@@ -124,7 +124,21 @@ static void turn(void)
     while(rt_pop(&m)) {
         if(m.data[1]==DESK_CLOSE_ACK) { if (desk_get32(m.data+4)) later_replies++; else declined_replies++; }
         if(m.data[1]==DESK_PONG) {assert(desk_get32(m.data+4)==serial);pong=1;}
-        if(m.data[1]==DESK_DAMAGE) {
+        if(m.data[1]==DESK_CREATE_WINDOW && m.data[3]) {
+            /* fx-owned-dialogs: the copy progress is its own window owned by
+             * Files; the desktop acknowledges it as it does every window. */
+            struct ciuki_message c; desk_message(&c,DESK_CONFIGURE,20);
+            c.data[0]=DESK_SHELL_VERSION; c.data[2]=DESK_RESIZE_MINOR; c.data[3]=m.data[3];
+            desk_put32(c.data+4,desk_get32(m.data+4)); desk_put32(c.data+8,desk_get32(m.data+8));
+            desk_put32(c.data+16,DESK_CONFIGURE_COMMITTED); rt_push(&c);
+        }
+        if(m.data[1]==DESK_DAMAGE && m.data[3]) {
+            /* The progress window's own damage, inside its client area. */
+            int x=(int)desk_get32(m.data+4),y=(int)desk_get32(m.data+8);
+            int w=(int)desk_get32(m.data+12),h=(int)desk_get32(m.data+16);
+            assert(m.data[3]==window.owned.n && x>=0 && y>=0 && x+w<=(int)window.owned.info.width && y+h<=(int)window.owned.info.height);
+            if(measuring && app.job_active && ui.dialog.kind==DU_DLG_PROGRESS) damages++;
+        } else if(m.data[1]==DESK_DAMAGE) {
             struct desk_box content=desk_content(&desktop.clients[0]);
             int x=(int)desk_get32(m.data+4),y=(int)desk_get32(m.data+8);
             int w=(int)desk_get32(m.data+12),h=(int)desk_get32(m.data+16);
@@ -210,6 +224,13 @@ static int old_read(void *ctx,int fd,void *out,unsigned n)
 static void capture_frames(const char *folder)
 {
     assert(!app.job_active);
+    /* fx-owned-dialogs: the pinned frames show the progress dialog laid out
+     * inside the Files window (its in-window form); the owned progress window
+     * is checked by the transfer run above and owned_dialogs_test.c. */
+    if (ui.dialog.kind) du_dialog_close(&ui);
+    assert(du_window_turn(&window,mono())>0);   /* the progress window goes */
+    struct ciuki_message m; while(rt_pop(&m)) for(unsigned k=0;k<m.fd_count;k++) rt_close(m.fds[k]);
+    assert(!ui.dialog_shown); ui.dialog_owned=0;
     for(unsigned theme=0;theme<2;theme++) {
         assert(!du_theme_use(&ui,desk_theme_at(theme)->name));
         for(unsigned kind=FM_COPY;kind<=FM_PROPERTIES;kind++) {

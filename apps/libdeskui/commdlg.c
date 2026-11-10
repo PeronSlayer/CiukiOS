@@ -101,7 +101,7 @@ static void find_run(struct du_ui *u, int action)
     if (!d->items[FD_WHAT].text[0]) return;
     struct du_find f = find_gather(d, s->replace);
     du_find_status(u, "");
-    if (s->fn) s->fn(u, action, &f, s->ctx);
+    if (s->fn) DU_APP_CALL(u, s->fn(u, action, &f, s->ctx));
     if (u->dialog.kind == DU_DLG_FIND) damage(u);
 }
 
@@ -132,6 +132,7 @@ int du_find_dialog(struct du_ui *u, int id, int replace, const struct du_find *i
     s->fn = fn; s->ctx = ctx; s->replace = replace != 0;
     d->state = s; d->free_state = free;
     d->buttons = 2; d->cancel = 1; d->focus = FD_WHAT; d->accept = find_accept; d->on_event = find_event;
+    d->modeless = 1;   /* fx-owned-dialogs: FindText / ReplaceText are modeless */
     /* fx-l10n: the buttons and the label column widen for longer
      * translations; English keeps 96 and 82 px (its texts fit). */
     const char *next = C_("dialog:find","&Find Next"), *close = replace ? _("Close") : _("Cancel");

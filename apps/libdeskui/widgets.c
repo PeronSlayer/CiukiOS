@@ -149,6 +149,9 @@ void du_emit(struct du_ui *u, struct du_event e)
 {
     if (!e.x && !e.y) { e.x = u->mouse_x; e.y = u->mouse_y; }
     if (!e.modifiers) e.modifiers = u->modifiers;
+    /* fx-owned-dialogs: the application handles events in its main window's
+     * view, also those raised by its owned dialog window. */
+    int left = du_view_main(u);
     /* A timer notifies the application; only changed content needs paint.
      * Preserve any pending full, dialog-only or bounded invalidation. */
     if (e.type != DU_EV_TICK && e.type != DU_EV_POINTER && e.type != DU_EV_KEY && e.type != DU_EV_FOCUS)
@@ -157,6 +160,7 @@ void du_emit(struct du_ui *u, struct du_event e)
         if (!(e.type==DU_EV_CHANGE && w && w->kind==DU_TEXTAREA)) du_invalidate_widget(u,e.id);
     }
     if (u->event) u->event(u, &e, u->user);
+    du_view_restore(u, left);
 }
 
 void du_post(struct du_ui *u, enum du_event_type type, int id, int index)
@@ -338,7 +342,8 @@ unsigned du_cursor_at(const struct du_ui *u)
 {
     if (u->whats_this) return DESK_CURSOR_HELP;
     if (!du_contains((struct du_rect){0,0,u->canvas.width,u->canvas.height},u->mouse_x,u->mouse_y) && u->capture < 0) return DESK_CURSOR_ARROW;
-    if (u->dialog.kind) {
+    if (u->dialog.kind && u->dialog_shown && !u->dialog_view && !u->dialog.modeless && !u->dialog.popup) return DESK_CURSOR_ARROW;   /* a disabled owner */
+    if (du_dialog_active(u)) {
         const struct du_dialog *d = &u->dialog;
         if (d->dragging) return DESK_CURSOR_MOVE;
         for (unsigned n = d->count; n > 0; --n)
@@ -612,10 +617,10 @@ void du_text_menu_command(struct du_ui *u, unsigned command)
     static const unsigned keys[]={0x2c,0x2d,0x2e,0x2f,DU_KEY_DELETE,0x1e};
     unsigned saved=u->modifiers; int ready=u->input_text_ready;
     u->modifiers=command==4 ? 0 : DU_CTRL; u->input_text_ready=0;
-    if (u->dialog.kind) du_dialog_key(u,keys[command]);
+    if (du_dialog_active(u)) du_dialog_key(u,keys[command]);
     else du_widget_key(u,w,keys[command]);
     u->modifiers=saved; u->input_text_ready=ready;
-    if (u->dialog.kind) du_invalidate(u,u->dialog.box);
+    if (du_dialog_active(u)) du_invalidate(u,u->dialog.box);
 }
 
 static int draw_caret_visible=1;
@@ -679,12 +684,13 @@ struct du_rect du_active_text_caret(struct du_ui *u)
 {
     struct du_rect hidden={0};
     if (!u->focused_window || u->menu>=0 || u->popup) return hidden;
-    int index=u->dialog.kind ? u->dialog.focus : u->focus;
-    unsigned count=u->dialog.kind ? u->dialog.count : u->count;
+    int dialog=du_dialog_active(u);
+    int index=dialog ? u->dialog.focus : u->focus;
+    unsigned count=dialog ? u->dialog.count : u->count;
     if (index<0 || (unsigned)index>=count) return hidden;
-    struct du_widget *w=u->dialog.kind ? &u->dialog.items[index] : &u->widgets[index];
+    struct du_widget *w=dialog ? &u->dialog.items[index] : &u->widgets[index];
     if (w->hidden || w->disabled) return hidden;
-    if (w->kind==DU_CANVAS && !u->dialog.kind && u->text_caret)
+    if (w->kind==DU_CANVAS && !dialog && u->text_caret)
         return du_intersection(w->box,u->text_caret(u,w,u->user));
     if (w->kind==DU_TEXTAREA && w->data) {
         struct du_textarea *ta=w->data;
@@ -1182,11 +1188,15 @@ void du_region_add(struct du_rect *rects, unsigned *count, struct du_rect r)
 
 void du_invalidate(struct du_ui *u, struct du_rect r)
 {
+    /* fx-owned-dialogs: an owned dialog window repaints whole (it is small;
+     * the glue presents only changed pixels); its own invalidations never
+     * touch the main window's regions. */
+    if (u->dialog_shown) { u->dialog_dirty=1; if (u->dialog_view) return; }
     r=du_intersection(r,(struct du_rect){0,0,u->canvas.width,u->canvas.height});
     if (r.w<=0 || r.h<=0 || u->dirty==1) return;
     if (u->dirty!=3) {
         u->update_count=0;
-        if (u->dirty==2 && u->dialog.kind) du_region_add(u->updates,&u->update_count,u->dialog.box);
+        if (u->dirty==2 && u->dialog.kind && !u->dialog_owned) du_region_add(u->updates,&u->update_count,u->dialog.box);
     }
     du_region_add(u->updates,&u->update_count,r);
     u->invalid=u->update_count==1 ? r : covering(u->invalid,r); u->dirty=3;
@@ -1226,11 +1236,17 @@ void du_render(struct du_ui *u)
         count=u->update_count; memcpy(rects,u->updates,count*sizeof(*rects));
         /* Compatibility with clients retaining only the old bounded field. */
         if (!count) rects[count++]=u->invalid;
-    } else rects[count++]=u->dirty==2 && u->dialog.kind==DU_DLG_PROGRESS ? u->dialog.box :
+    } else rects[count++]=u->dirty==2 && u->dialog.kind==DU_DLG_PROGRESS && !u->dialog_owned ? u->dialog.box :
         (struct du_rect){0,0,c->width,c->height};
     u->dirty=0; u->update_count=0; u->frame_count=0;
     for (unsigned i=0;i<u->copied_count;i++) du_region_add(u->frames,&u->frame_count,u->copied[i]);
     u->copied_count=0;
+    /* fx-owned-dialogs: the dialog in its own window is painted by
+     * du_render_dialog; the main window keeps its focus cue while a modeless
+     * dialog is open and shows no menu or overlay of the dialog. */
+    int owned=u->dialog_shown && !u->dialog_view;
+    const struct du_menu_item *popup=u->popup; unsigned cascades=u->cascades;
+    if (owned && u->popup_in_dialog) { u->popup=NULL; u->cascades=0; }
     for (unsigned n=0;n<count;n++) {
         struct du_rect repaint=rects[n];
         du_region_add(u->frames,&u->frame_count,repaint);
@@ -1239,18 +1255,43 @@ void du_render(struct du_ui *u)
             struct du_widget *w=&u->widgets[i];
             if (w->hidden) continue;
             c->clip=du_intersection(repaint,w->box);
-            if (c->clip.w>0 && c->clip.h>0) du_draw_widget(u,w,u->focus==(int)i && !u->dialog.kind);
+            if (c->clip.w>0 && c->clip.h>0) du_draw_widget(u,w,u->focus==(int)i && (!u->dialog.kind || owned));
         }
         c->clip=repaint;
         if (u->paint) u->paint(u,u->user);
         c->clip=repaint; du_draw_menus(u);
-        c->clip=repaint; du_draw_dialog(u);
-        if (u->dialog.kind && u->popup) { c->clip=repaint; du_draw_menus(u); }
+        if (!owned) {
+            c->clip=repaint; du_draw_dialog(u);
+            if (u->dialog.kind && u->popup) { c->clip=repaint; du_draw_menus(u); }
+        }
         c->clip=repaint; du_draw_overlays(u);
     }
+    u->popup=popup; u->cascades=cascades;
     u->rendered=(struct du_rect){0};
     for (unsigned i=0;i<u->frame_count;i++) u->rendered=i ? covering(u->rendered,u->frames[i]) : u->frames[i];
     c->clip=(struct du_rect){0,0,c->width,c->height};
+}
+
+/* fx-owned-dialogs: the dialog's own window, whole (the glue presents only
+ * the pixels that changed): its face, controls, its pop-up menu and its
+ * overlays (open combo box list, tooltip, What's This? text). */
+void du_render_dialog(struct du_ui *u)
+{
+    if (!u->dialog_shown) return;
+    int entered=du_view_enter(u);
+    struct du_canvas *c=&u->canvas;
+    struct du_rect all={0,0,c->width,c->height};
+    c->clip=all; du_fill(c,all,DU_FACE);
+    if (u->dialog.kind) { c->clip=all; du_draw_dialog(u); }
+    if (u->popup && u->popup_in_dialog) {
+        /* Only the pop-up: the menu bar belongs to the main window. */
+        unsigned menus=u->menu_count; u->menu_count=0;
+        c->clip=all; du_draw_menus(u); u->menu_count=menus;
+    }
+    c->clip=all; du_draw_overlays(u);
+    c->clip=all;
+    u->dialog_dirty=0;
+    du_view_leave(u,entered);
 }
 
 /* ---- per-widget input ---- */
@@ -1536,7 +1577,7 @@ void du_context_help(struct du_ui *u, int on)
  * then its text in a popup unless the program handled it. */
 static void context_click(struct du_ui *u)
 {
-    struct du_widget *w = u->dialog.kind ? du_dialog_item_at(u, u->mouse_x, u->mouse_y) :
+    struct du_widget *w = du_dialog_active(u) ? du_dialog_item_at(u, u->mouse_x, u->mouse_y) :
         du_hit(u, u->mouse_x, u->mouse_y) >= 0 ? &u->widgets[du_hit(u, u->mouse_x, u->mouse_y)] : NULL;
     u->whats_this = 0; u->help_consumed = 0;
     du_emit(u, (struct du_event){.type=DU_EV_HELP,.id=w?w->id:0,.index=DU_HELP_CONTEXT,
@@ -1551,7 +1592,7 @@ static int help_key(struct du_ui *u)
 {
     const struct du_widget *f = u->focus >= 0 && (unsigned)u->focus < u->count ? &u->widgets[u->focus] : NULL;
     if (!u->help_topic) return 0;
-    if (u->dialog.kind) f = u->dialog.focus >= 0 && (unsigned)u->dialog.focus < u->dialog.count ? &u->dialog.items[u->dialog.focus] : NULL;
+    if (du_dialog_active(u)) f = u->dialog.focus >= 0 && (unsigned)u->dialog.focus < u->dialog.count ? &u->dialog.items[u->dialog.focus] : NULL;
     u->help_consumed = 0;
     du_emit(u, (struct du_event){.type=DU_EV_HELP,.id=f?f->id:0,.index=DU_HELP_F1,.text=f?f->help:NULL});
     if (!u->help_consumed) (void)du_help(u, NULL);
@@ -1580,7 +1621,7 @@ static void key_down(struct du_ui *u, unsigned code)
     }
     if (u->combo_open) { du_combo_overlay_key(u, code); return; }
     if (u->menu >= 0 || u->popup) { du_menu_key(u, code); return; }
-    if (u->dialog.kind) { du_dialog_key(u, code); return; }
+    if (du_dialog_active(u)) { du_dialog_key(u, code); return; }
     if (code == DU_KEY_F10 && !(u->modifiers & ~DU_SHIFT)) {
         if (u->modifiers & DU_SHIFT) { /* Shift+F10: context menu of the focus */ }
         else { du_menu_open(u, 0, 1); return; }
@@ -1653,7 +1694,7 @@ void du_input(struct du_ui *u, const struct ciuki_input_event *e)
         if (code == DU_KEY_RALT) return;
         if (code == DU_KEY_LALT) {
             if (e->value == 1) u->menu_armed = 1;
-            else if (!e->value && u->menu_armed && !u->dialog.kind) {
+            else if (!e->value && u->menu_armed && !du_dialog_active(u)) {
                 u->menu_armed = 0;
                 if (u->menu >= 0 || u->popup) du_menu_close(u); else if (u->menu_count) du_menu_open(u, 0, 1);
             }
@@ -1680,7 +1721,7 @@ void du_input(struct du_ui *u, const struct ciuki_input_event *e)
     if (e->type == CIUKI_INPUT_WHEEL) {
         du_tip_hide(u);
         if (u->combo_open) { du_combo_overlay_wheel(u,e->value); return; }
-        if (u->dialog.kind) { du_dialog_wheel(u,e->value); return; }
+        if (du_dialog_active(u)) { du_dialog_wheel(u,e->value); return; }
         if (u->menu>=0 || u->popup || u->capture>=0) return;
         int hit=du_hit(u,u->mouse_x,u->mouse_y);
         if (hit>=0) du_widget_wheel(u,&u->widgets[hit],e->value);
@@ -1691,7 +1732,7 @@ void du_input(struct du_ui *u, const struct ciuki_input_event *e)
         if (u->combo_open) { du_combo_overlay_motion(u); return; }
         if (u->menu >= 0 || u->popup) { du_menu_motion(u); return; }
         if (u->capture >= 0 && (unsigned)u->capture < u->count) { du_widget_motion(u, &u->widgets[u->capture], u->mouse_x, u->mouse_y); return; }
-        if (u->dialog.kind) { du_dialog_motion(u); return; }
+        if (du_dialog_active(u)) { du_dialog_motion(u); return; }
         int hit = du_hit(u, u->mouse_x, u->mouse_y);
         if (!u->help_tip.visible) du_tip_motion(u, hit >= 0 ? &u->widgets[hit] : NULL);   /* What's This? stays until a click or key */
         if (hit != u->hover) {
@@ -1717,8 +1758,8 @@ void du_input(struct du_ui *u, const struct ciuki_input_event *e)
     du_tip_hide(u);
     if (e->value) { du_help_tip_hide(u); if (u->whats_this) { context_click(u); return; } }
     if (u->combo_open) { du_combo_overlay_button(u, button, e->value != 0); return; }
-    if (u->popup && u->dialog.kind) { if (e->value) du_menu_press(u,button); else du_menu_release(u,button); return; }
-    if (u->dialog.kind) { if (e->value) du_dialog_press(u, button); else du_dialog_release(u, button); return; }
+    if (u->popup && du_dialog_active(u)) { if (e->value) du_menu_press(u,button); else du_menu_release(u,button); return; }
+    if (du_dialog_active(u)) { if (e->value) du_dialog_press(u, button); else du_dialog_release(u, button); return; }
     if (e->value) {
         /* A second button cannot steal an application's drawing capture. */
         if (u->capture >= 0 && (unsigned)u->capture < u->count &&

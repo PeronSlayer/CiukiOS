@@ -84,7 +84,7 @@ int desk_modal_target(const struct desktop *d, int i)
     for (unsigned depth=0; i>=0 && i<DESK_CLIENTS && depth<DESK_CLIENTS; depth++) {
         int next=-1;
         for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].window && !d->clients[k].minimized &&
-            (d->clients[k].version!=DESK_V3_VERSION || (d->clients[k].v3_style&DESK_V3_MODAL)) &&
+            ((d->clients[k].version!=DESK_V3_VERSION && !d->clients[k].owned_sub) || (d->clients[k].v3_style&DESK_V3_MODAL)) &&
             d->clients[k].owner_id && d->clients[k].owner_id==d->clients[i].window_id &&
             (next<0 || d->clients[k].order>d->clients[next].order)) next=k;
         if (next<0) break;
@@ -684,7 +684,9 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
         /* Start menu, taskbar, tray, desktop icons and context menus (shell.c). */
         int menu_was_open = d->shell && d->sh.levels;
         if (d->shell && desk_shell_button(d, e.code, e.value)) break;
-        if (e.value && i>=0 && desk_modal_target(d,i)!=i) { desk_focus(d,i); break; }
+        /* Windows 98: the owner of a modal dialog is disabled; a click on it
+         * beeps, flashes the dialog's caption and activates the dialog. */
+        if (e.value && i>=0 && desk_modal_target(d,i)!=i) { int modal=desk_modal_target(d,i); desk_focus(d,i); desk_modal_alert(d,modal); break; }
         if (e.value && e.code!=CIUKI_BUTTON_LEFT && i>=0) desk_focus(d,i);
         if (e.value && d->shell && i>=0 && e.code==CIUKI_BUTTON_RIGHT &&
             d->mouse_y<d->clients[i].frame.y+DESK_TITLE) {
@@ -703,7 +705,7 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
                     }
                     struct ciuki_message m;
                     desk_message(&m, DESK_CLOSED, 4);
-                    m.data[0] = (uint8_t)c->version; m.data[2] = (uint8_t)c->minor;
+                    m.data[0] = (uint8_t)c->version; m.data[2] = (uint8_t)c->minor; m.data[3] = (uint8_t)c->owned_sub;
                     d->ops.send(c->channel, &m, DONTWAIT);
                     desk_drop_client(d, i); break;
                 }

@@ -215,7 +215,12 @@ static void windows(void)
     desk_focus(&d,b); assert(d.focus==modal);
     chord(DU_KEY_ESC); assert(d.focus!=modal && d.clients[modal].order>d.clients[b].order);
     desk_focus(&d,b); assert(d.focus==modal);
-    desk_minimize(&d,b); assert(!d.clients[b].minimized && d.focus==modal);
+    /* fx-owned-dialogs (Windows 98 taskbar): an inactive task with a modal
+     * dialog is brought forward; the active one minimises with its dialog
+     * and is restored with it. */
+    desk_focus(&d,-1); desk_minimize(&d,b); assert(!d.clients[b].minimized && d.focus==modal);
+    desk_minimize(&d,b); assert(d.clients[b].minimized && d.clients[modal].minimized && d.clients[modal].owner_hidden);
+    desk_minimize(&d,b); assert(!d.clients[b].minimized && !d.clients[modal].minimized && d.focus==modal);
     desk_request_close(&d,modal); assert(d.focus==b);
 #else
     (void)owner; (void)modal;

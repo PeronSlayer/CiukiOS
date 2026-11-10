@@ -318,6 +318,7 @@ void du_popup(struct du_ui *u, const struct du_menu_item *items, unsigned n, int
     u->menu_animation_step=0;
     u->menu = -1; u->popup = items; u->popup_count = n; u->popup_x = x; u->popup_y = y;
     u->popup_owner = owner; u->menu_item = -1; u->menu_track = 0; menu_damage(u);
+    u->popup_in_dialog = u->dialog_view;   /* fx-owned-dialogs: drawn in the window that opened it */
 }
 
 static void activate(struct du_ui *u, unsigned level, const struct du_menu_item *items, int index)

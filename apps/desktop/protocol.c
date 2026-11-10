@@ -599,19 +599,35 @@ static int v3_parse(const struct ciuki_message *m, int client,
         (!desk_surface_valid(s) || s->width!=p->width || s->height!=p->height)) return 0;
     return n==expected && m->fd_count==fd;
 }
+/* fx-owned-dialogs: header byte 3 names an owned window of a v2 client
+ * (protocol.h DESK_OWNED_WINDOW); only that window's own traffic may carry it. */
+static int owned_opcode(const struct ciuki_message *m, int client)
+{
+    if (m->data[0]!=DESK_SHELL_VERSION || m->data[3]>DESK_OWNED_MAX) return 0;
+    switch (m->data[1]) {
+    case DESK_OWNED_WINDOW: case DESK_CREATE_WINDOW: case DESK_DAMAGE: case DESK_MOVE: case DESK_SET_TITLE:
+    case DESK_SET_CURSOR: case DESK_TEXT_CARET: case DESK_CLOSE: case DESK_PONG:
+        return client;
+    case DESK_CONFIGURE: case DESK_FOCUS: case DESK_KEY: case DESK_MOTION: case DESK_BUTTON:
+    case DESK_CLOSE_REQUEST: case DESK_CLOSED: case DESK_PING: case DESK_V3_HELP:
+        return !client;
+    default: return 0;
+    }
+}
 int desk_parse(const struct ciuki_message *m, int client,
                const struct ciuki_surface_info *s, struct desk_packet *p)
 {
     if (m->length && m->data[0]==DESK_V3_VERSION) return v3_parse(m,client,s,p);
     if (m->length < 4 || m->length > 256 || m->fd_count > 4 || m->reserved ||
         (m->data[0] != DESK_VERSION && m->data[0] != DESK_SHELL_VERSION) ||
-        m->data[3] || (m->data[2] &&
+        (m->data[3] && !owned_opcode(m, client)) || (m->data[2] &&
         (m->data[0] != DESK_SHELL_VERSION || (m->data[2] != DESK_RESIZE_MINOR && m->data[2] != DESK_PLACEMENT_MINOR)))) return 0;
     for (unsigned i = m->length; i < 256; i++) if (m->data[i]) return 0;
     for (unsigned i = m->fd_count; i < 4; i++) if (m->fds[i]) return 0;
     for (unsigned i = 0; i < m->fd_count; i++) if (m->fds[i] < 0) return 0;
     memset(p, 0, sizeof(*p));
     p->opcode = m->data[1];
+    p->owned = m->data[3];
     int resize = m->data[2] >= DESK_RESIZE_MINOR;
     int placement = m->data[2] == DESK_PLACEMENT_MINOR;
     if (p->opcode==DESK_CLIPBOARD || p->opcode==DESK_CLIPBOARD_EVENT)
@@ -832,6 +848,22 @@ int desk_parse(const struct ciuki_message *m, int client,
     case DESK_HELLO: case DESK_CLOSE:
         if (!client) return 0;
         break;
+    case DESK_V3_HELP:
+        /* fx-owned-dialogs: the "?" caption button of an owned window
+         * created with DESK_V3_CONTEXTHELP (empty, server to client). */
+        if (client || !m->data[3]) return 0;
+        break;
+    case DESK_OWNED_WINDOW:
+        /* fx-owned-dialogs: reserve owned window byte 3 under its owner. */
+        if (!client || !m->data[3] || (m->length!=12 && m->length!=20)) return 0;
+        p->index=desk_get32(m->data+4); p->style=desk_get32(m->data+8);
+        if (p->index>DESK_OWNED_MAX || p->index==m->data[3] || (p->style&~DESK_OWNED_STYLES) ||
+            ((p->style&DESK_V3_POPUP) && (p->style&DESK_V3_CONTEXTHELP))) return 0;
+        if (m->length==20) {
+            p->x=(int32_t)desk_get32(m->data+12); p->y=(int32_t)desk_get32(m->data+16); p->flags=1;
+            if (p->x<-32768 || p->x>32767 || p->y<-32768 || p->y>32767) return 0;
+        }
+        n=m->length; break;
     case DESK_CLOSED:
         if (client) return 0;
         break;
@@ -851,8 +883,11 @@ int desk_parse(const struct ciuki_message *m, int client,
         if (!t || t > DESK_TITLE_MAX || (m->length != 16 + t + (resize ? 28u : 0u) &&
              !(placement && m->length == 16+t+28+24)) ||
             p->width != s->width || p->height != s->height) return 0;
+        /* fx-owned-dialogs: an owned window's title is UTF-8 (dialog titles
+         * are translated); a main window's stays printable ASCII. */
+        if (m->data[3] && !desk_utf8_valid(m->data + 16, t)) return 0;
         for (unsigned i = 0; i < t; i++) {
-            if (m->data[16+i] < 32 || m->data[16+i] > 126) return 0;
+            if (m->data[16+i] < 32 || (m->data[16+i] > 126 && !m->data[3])) return 0;
             p->title[i] = (char)m->data[16+i];
         }
         n = 16 + t;
@@ -914,8 +949,9 @@ int desk_parse(const struct ciuki_message *m, int client,
         if (!client || m->data[0] != DESK_SHELL_VERSION || m->length < 9) return 0;
         unsigned t = desk_get32(m->data + 4);
         if (!t || t > DESK_TITLE_MAX || m->length != 8 + t) return 0;
+        if (m->data[3] && !desk_utf8_valid(m->data + 8, t)) return 0;
         for (unsigned i = 0; i < t; i++) {
-            if (m->data[8 + i] < 32 || m->data[8 + i] > 126) return 0;
+            if (m->data[8 + i] < 32 || (m->data[8 + i] > 126 && !m->data[3])) return 0;
             p->title[i] = (char)m->data[8 + i];
         }
         n = 8 + t;
