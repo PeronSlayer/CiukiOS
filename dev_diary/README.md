@@ -207,3 +207,4 @@ Documenti di design, validazione, fonti esterne.
 | [img34: accesso remoto e aggiornamenti verificati in QEMU, spegnimento ordinato, notifiche N1, lingua italiana](2026-11-09-01-img34-ota-e2e-lingua-italiana.md) | 9 novembre 2026 | integrazione, verifica, decisione |
 | [Prova di img34 sul T23, correzioni notturne, aggiornamento via SSH in tre pacchetti](2026-11-10-01-aggiornamento-t23-in-tre-pacchetti.md) | 10 novembre 2026 | prova hardware, integrazione, verifica, decisione |
 | [Metodo dei driver: kernel proprio, fiducia nell'hardware, sequenze copiate da driver funzionanti](2026-11-10-02-metodo-driver-kernel-proprio.md) | 10 novembre 2026 | decisione, prova hardware |
+| [Pacchetto 10 definitivo: 3D, riavvii, finestre di dialogo, logon, impostazioni per utente, OPL3, EMS, aggiornamenti delta](2026-11-10-03-pacchetto-10-definitivo.md) | 10 novembre 2026 | prova hardware, integrazione, verifica, decisione |
