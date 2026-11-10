@@ -13,6 +13,9 @@ static unsigned position,closes;
 static int read_error;
 DWORD W32API GetLastError(void) { return error; }
 void W32API SetLastError(DWORD value) { error=value; }
+/* fx-settings-save: no USERPROFILE here, so the machine file alone decides
+ * (the per-user overlay is covered by tests/host/desktop/test_settings_save). */
+DWORD W32API GetEnvironmentVariableA(const char *name,char *buffer,DWORD size) { (void)name; (void)buffer; (void)size; return 0; }
 HANDLE W32API CreateFileA(const char *path,DWORD access,DWORD share,SECURITY_ATTRIBUTES *security,DWORD disposition,DWORD flags,HANDLE template)
 {
     assert(!strcmp(path,"C:\\system\\settings\\desktop.cfg") && access==0x80000000u && share==7);
