@@ -1468,7 +1468,16 @@ def main():
     parser.add_argument("--kernel", type=Path, required=True)
     parser.add_argument("--out", type=Path, default=ROOT / "build/f0/ciukios.img")
     parser.add_argument("--boot-cfg", type=Path)
+    # Owner request 2026-11-10: a clean trial image with a 1 GiB system volume
+    # (the 512 MiB one could not stage updates once games were installed).
+    # The canonical image stays 512 MiB; only an explicit hardware image grows.
+    parser.add_argument("--image-mib", type=int, default=512,
+                        help="disk image size in MiB (FAT32 system volume = image minus the first 1 MiB)")
     args = parser.parse_args()
+    if args.image_mib < 512 or args.image_mib > 4096:
+        raise SystemExit("build_image: --image-mib is 512..4096")
+    global IMAGE_BYTES
+    IMAGE_BYTES = args.image_mib * 1024 * 1024
     build(args.kernel.resolve(), args.out.resolve(),
           args.boot_cfg.resolve() if args.boot_cfg else None)
 
