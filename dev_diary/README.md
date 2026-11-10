@@ -206,3 +206,4 @@ Documenti di design, validazione, fonti esterne.
 | [Prove di img29 e img30, accesso diretto alla VGA per il DOS a schermo intero, qualificazione 3D](2026-11-07-03-prove-img29-img30-vga-dos-3d.md) | 7 novembre 2026 | prova hardware, integrazione, verifica, decisione |
 | [img34: accesso remoto e aggiornamenti verificati in QEMU, spegnimento ordinato, notifiche N1, lingua italiana](2026-11-09-01-img34-ota-e2e-lingua-italiana.md) | 9 novembre 2026 | integrazione, verifica, decisione |
 | [Prova di img34 sul T23, correzioni notturne, aggiornamento via SSH in tre pacchetti](2026-11-10-01-aggiornamento-t23-in-tre-pacchetti.md) | 10 novembre 2026 | prova hardware, integrazione, verifica, decisione |
+| [Metodo dei driver: kernel proprio, fiducia nell'hardware, sequenze copiate da driver funzionanti](2026-11-10-02-metodo-driver-kernel-proprio.md) | 10 novembre 2026 | decisione, prova hardware |

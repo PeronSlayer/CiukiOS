@@ -89,6 +89,21 @@ and the F0 acceptance criteria). In short:
   compatibility layer and a virtual NE2000/IPX for DOS VMs. Each step's
   contract is written and cross-reviewed before its code.
 
+## Driver method (owner decision 2026-11-10)
+
+CiukiOS keeps its own kernel (option D of dev diary 2026-11-10-02). Two rules
+apply to every driver, now and in every directive:
+
+1. **Trust the hardware as Windows 98 and Linux do.** A device is enabled when
+   functional tests pass (it draws, transfers, answers, restores) and real
+   faults are detected and contained (hangs, timeouts of the device itself,
+   bus or DMA errors). No pixel-by-pixel or bit-exact oracle of a software
+   model gates a feature; such comparisons are diagnostics only.
+2. **Copy working driver sequences faithfully.** Program the hardware as Linux,
+   Mesa, XFree86/X.Org drivers and the manufacturer's documentation do, step
+   by step, instead of deriving behaviour from measurements. Record the
+   source file and version for each sequence.
+
 ## Research before implementation
 
 Before changing CiukiOS code or architecture, research the relevant behavior
