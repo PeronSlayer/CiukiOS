@@ -37,7 +37,7 @@ class PaintTests(unittest.TestCase):
             flags = ["clang", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
                      "-DCIUKI_SYSTEM_CLIPBOARD=1", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-ffunction-sections", "-fdata-sections",
                      "-Wl,--gc-sections", "-I", str(ROOT / "src/kernel/include"), *icons.defines()]
-            env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0")
+            env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=1")
             subprocess.run([*flags, *(str(ROOT / s) for s in sources), "-lm", "-o", str(binary)], check=True, env=env)
             one, two = Path(temp) / "one", Path(temp) / "two"
             one.mkdir(); two.mkdir()

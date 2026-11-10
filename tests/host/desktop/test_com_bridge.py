@@ -16,6 +16,6 @@ class COMBridgeTests(unittest.TestCase):
                         str(ROOT/'apps/accessories/com_bridge.c'),str(ROOT/'tests/host/desktop/com_bridge_test.c'),
                         '-o',str(binary)],check=True)
         result=subprocess.run([binary],capture_output=True,text=True,timeout=20,
-                              env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+                              env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr);print(result.stdout,end='')
 if __name__=='__main__':unittest.main()

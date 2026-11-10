@@ -817,3 +817,9 @@ identical in beta-img27), which calls the result of
 check; and this lane still carries its own refresh-identity fix and early
 copies of fx-bc-pwst files, which overlap the pwst implementation already
 integrated in beta-img27 (see `build/codex/fx-bc-cp-report.md`).
+
+## fx-bc-unsandboxed lane axq (2026-11-11)
+
+The checks this lane could not run in the Codex sandbox (LeakSanitizer under ptrace, Wine
+sockets, Watcom `wmake`) ran on the host. Results, the defects they exposed and their fixes
+are in [fx-bc-axq.md](fx-bc-axq.md). The CP-8 gates (certificates, Content Advisor, extensions, Dial-Up PPP, completion, NetSurf surfaces) pass with LeakSanitizer.

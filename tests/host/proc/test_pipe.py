@@ -15,7 +15,7 @@ class PipeTests(unittest.TestCase):
                         '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                         '-I',str(ROOT/'src/kernel/include'),*[str(ROOT/s) for s in sources],'-o',str(binary)],check=True)
         result=subprocess.run([binary],capture_output=True,text=True,timeout=60,
-                              env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+                              env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS native pipes:',result.stdout);print(result.stdout,end='')
 if __name__=='__main__':unittest.main()

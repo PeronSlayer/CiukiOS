@@ -70,7 +70,7 @@ class TerminalTests(unittest.TestCase):
         binary = temp / 'terminal'
         env = dict(os.environ, TMPDIR=str(temp), TZ='UTC0')
         if fixture == 'terminal_test':
-            env['ASAN_OPTIONS'] = 'detect_leaks=0'  # existing application harness policy
+            env['ASAN_OPTIONS'] = 'detect_leaks=1'  # fx-bc-axq: LeakSanitizer runs on the host
         flags = ['clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                  '-D_POSIX_C_SOURCE=200809L', '-DLUA_COMPAT_5_3', '-fsanitize=address,undefined',
                  '-fno-sanitize-recover=undefined', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',

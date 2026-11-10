@@ -18,14 +18,27 @@ check(file.ReadAll() == "Ciuki WSH JScript: 42\r\n", "filesystem Automation");
 file.Close();
 var shell = WScript.CreateObject("WScript.Shell");
 var env = shell.Environment("PROCESS");
+// Microsoft's WshEnvironment sample assigns through the default member.
 env("CIUKI_WSH_FIXTURE") = "woof";
 check(shell.ExpandEnvironmentStrings("%CIUKI_WSH_FIXTURE%") == "woof", "environment Automation");
+check(shell.ExpandEnvironmentStrings("<%CIUKI_WSH_FIXTURE%>").length == 6, "expanded string length");
+function assignLocal(collection) { collection("CIUKI_WSH_LOCAL") = "bark"; return collection("CIUKI_WSH_LOCAL"); }
+check(assignLocal(env) == "bark", "assignment to a call on a local");
+var holder = { values: env };
+holder.values("CIUKI_WSH_LOCAL") += "!";
+check(env("CIUKI_WSH_LOCAL") == "bark!", "compound assignment to a call on an object member");
+env.Remove("CIUKI_WSH_LOCAL");
+var refused = false;
+try { eval("adder(1)(2) = 3"); } catch (e) { refused = e instanceof Error; }
+try { eval("check(1) = 2"); } catch (e) { refused = refused && e instanceof Error; }
+check(refused, "assignment to a JScript call result is refused");
 var seen = false;
 for (var vars = new Enumerator(env); !vars.atEnd(); vars.moveNext()) {
     if (vars.item() == "CIUKI_WSH_FIXTURE=woof") seen = true;
 }
-check(seen && env.Count == env.length, "environment enumeration");
-check(shell.SpecialFolders.Count == shell.SpecialFolders.length && shell.SpecialFolders("Fonts").length > 0, "special folders");
+// Count is a method (IDL [id] without propget); JScript uses length or Count().
+check(seen && env.Count() == env.length, "environment enumeration");
+check(shell.SpecialFolders.Count() == shell.SpecialFolders.length && shell.SpecialFolders("Fonts").length > 0, "special folders");
 var folders = new Enumerator(shell.SpecialFolders);
 check(!folders.atEnd() && folders.item().indexOf(":") == 1, "special folder enumeration returns paths");
 var shortcutPath = fs.BuildPath(WScript.Arguments(0), "wsh-js-shortcut.lnk");

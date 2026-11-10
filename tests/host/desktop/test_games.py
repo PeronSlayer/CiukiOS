@@ -74,7 +74,7 @@ class GamesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix=f"games-{name}-", dir=parent) as temp:
             folder = Path(temp)
             renders = folder / "renders"; renders.mkdir()
-            env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0", HOME=str(folder))
+            env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=1", HOME=str(folder))
             binary = folder / name
             sources = [*TESTS[name], *TOOLKIT, f"tests/host/desktop/{name}_test.c", "apps/accessories/acc.c"]
             icons = load("games_icon_assets", ROOT / "tests/host/desktop/icon_assets.py")

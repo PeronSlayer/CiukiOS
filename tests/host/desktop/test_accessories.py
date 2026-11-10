@@ -167,7 +167,7 @@ class AccessoriesTests(unittest.TestCase):
             folder = Path(temp)
             scratch = folder / "scratch"; scratch.mkdir()
             renders = folder / "renders"; renders.mkdir()
-            env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0", HOME=str(scratch))
+            env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=1", HOME=str(scratch))
             binary = folder / name
             fixture = folder / "export-input.bmp"
             if name == "viewer":
@@ -291,7 +291,7 @@ class AccessoriesTests(unittest.TestCase):
             sources = ["apps/accessories/viewer_model.c", "apps/accessories/viewer_stb.c", "apps/accessories/acc.c",
                        "src/kernel/fs/fs_port.c", "src/kernel/fs/blkreq.c", "src/kernel/fs/cache.c",
                        "src/kernel/fs/path.c", "src/kernel/fs/fat.c", "tests/host/desktop/viewer_fat_test.c"]
-            env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0")
+            env = dict(os.environ, ASAN_OPTIONS="detect_leaks=1")
             subprocess.run([*FLAGS, *INCLUDES, "-DFS_HOST", "-pthread", "-I", str(ROOT / "src/kernel/fs"),
                             *(str(ROOT / s) for s in sources), "-Wl,--wrap=rename", "-Wl,--wrap=remove",
                             "-Wl,--wrap=mkstemp", "-lm", "-o", str(binary)],

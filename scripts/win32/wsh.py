@@ -154,6 +154,23 @@ HRESULT ciuki_wsh_collection(BSTR *items,ULONG count,IWshCollection **out)
     if(type && V_VT(type)!=VT_EMPTY && V_VT(type)!=VT_ERROR &&
        (V_VT(type)!=VT_BSTR || !V_BSTR(type) || wcsicmp(V_BSTR(type),L"PROCESS")))return E_INVALIDARG;
     if(!env)return E_POINTER; return WshEnvironment_Create(env);''', stub=False)
+    # fx-bc-axq: ExpandEnvironmentStringsW counts the terminator, so the
+    # pinned upstream BSTR was one character too long ("woof\0" != "woof" in
+    # JScript). The result length excludes it; a growing environment retries.
+    after = replace_function(after, 'WshShell3_ExpandEnvironmentStrings', '''(void)iface;
+    if(!Src||!Dst)return E_POINTER; *Dst=NULL;
+    for(DWORD size=ExpandEnvironmentStringsW(Src,NULL,0);;) {
+        if(!size)return HRESULT_FROM_WIN32(GetLastError());
+        BSTR text=SysAllocStringLen(NULL,size-1); if(!text)return E_OUTOFMEMORY;
+        DWORD used=ExpandEnvironmentStringsW(Src,text,size);
+        if(!used){HRESULT hr=HRESULT_FROM_WIN32(GetLastError());SysFreeString(text);return hr;}
+        if(used<=size) {
+            if(used<size){BSTR exact=SysAllocStringLen(text,used-1);SysFreeString(text);
+                if(!exact)return E_OUTOFMEMORY;text=exact;}
+            *Dst=text; return S_OK;
+        }
+        SysFreeString(text); size=used;
+    }''', stub=False)
     # CreateShortcut opens an existing .lnk as Windows 98 does.
     after = after.replace('init_classinfo(&IID_IWshShortcut,',
         '''if(GetFileAttributesW(path)!=INVALID_FILE_ATTRIBUTES) {
@@ -171,7 +188,88 @@ HRESULT ciuki_wsh_collection(BSTR *items,ULONG count,IWshCollection **out)
     return {'before': hashlib.sha256(before.encode()).hexdigest(),
             'after': hashlib.sha256(after.encode()).hexdigest(),
             'helper_sha256': upper_dlls.sha(helper), 'collections_sha256': upper_dlls.sha(collections),
-            'functions': sorted(bodies)}
+            'functions': sorted([*bodies, 'WshShell3_ExpandEnvironmentStrings'])}
+
+
+def adapt_jscript(source):
+    """JScript assignment to a call result (fx-bc-axq).
+
+    Microsoft's WshEnvironment sample assigns `WshEnv("TestVar") = value`
+    (https://learn.microsoft.com/en-us/previous-versions/218yba97(v=vs.85)).
+    Pinned Wine 10.0 routes OP_assign_call through exprval_call: a variable
+    on the stack reached disp_call_value, whose assertion admits only
+    METHOD/CONSTRUCT (abort), and a global or JScript-object member reached
+    disp_call's "propput on builtin object" FIXME (E_FAIL). The value held by
+    the reference is now the callee: an external IDispatch receives
+    DISPATCH_PROPERTYPUT on DISPID_VALUE with the DISPID_PROPERTYPUT named
+    argument (disp_call), as for the member form `env.Item(name) = value`.
+    A JScript function or a primitive is not assignable (JS_E_ILLEGAL_ASSIGN).
+    """
+    path = source / 'dlls/jscript/engine.c'
+    before = path.read_text()
+    marker = ('static HRESULT exprval_call(script_ctx_t *ctx, exprval_t *ref, WORD flags, '
+              'unsigned argc, jsval_t *argv, jsval_t *r)\n{\n    jsdisp_t *jsdisp;\n    HRESULT hres;\n    jsval_t v;\n')
+    if before.count(marker) != 1:
+        raise ValueError('unexpected pinned JScript exprval_call')
+    after = before.replace(marker, marker + '''
+    /* CiukiOS: assignment to a call result puts the callee's default member. */
+    if(flags & DISPATCH_PROPERTYPUT) {
+        jsval_t owned = jsval_undefined();
+
+        switch(ref->type) {
+        case EXPRVAL_STACK_REF:
+            v = ctx->stack[ref->u.off];
+            break;
+        case EXPRVAL_IDREF:
+            if(!(jsdisp = to_jsdisp(ref->u.idref.disp)) || jsdisp->ctx != ctx)
+                return disp_call(ctx, ref->u.idref.disp, ref->u.idref.id, flags, argc, argv, r);
+            hres = disp_propget(ctx, ref->u.idref.disp, ref->u.idref.id, &owned);
+            if(FAILED(hres))
+                return hres;
+            v = owned;
+            break;
+        case EXPRVAL_JSVAL:
+            v = ref->u.val;
+            break;
+        default:
+            return JS_E_ILLEGAL_ASSIGN;
+        }
+        if(!is_object_instance(v) || ((jsdisp = to_jsdisp(get_object(v))) && jsdisp->ctx == ctx))
+            hres = JS_E_ILLEGAL_ASSIGN;
+        else
+            hres = disp_call(ctx, get_object(v), DISPID_VALUE, flags, argc, argv, r);
+        jsval_release(owned);
+        return hres;
+    }
+''')
+    path.write_text(after)
+    return {'before': hashlib.sha256(before.encode()).hexdigest(),
+            'after': hashlib.sha256(after.encode()).hexdigest(),
+            'change': 'assignment to a call result puts DISPID_VALUE of an external callee'}
+
+
+def adapt_scrrun(source):
+    """Folder objects keep their full path without the counted terminator.
+
+    GetFullPathNameW(path, 0, ...) returns the size including the NUL; the
+    pinned create_folder allocated a BSTR of that length, so build_path saw
+    the terminator as the last character (Folder.CreateTextFile on a root
+    folder produced a doubled separator and an overlong BSTR).
+    """
+    path = source / 'dlls/scrrun/filesystem.c'
+    before = path.read_text()
+    old = ('    object->path = SysAllocStringLen(NULL, len);\n    if(!object->path)\n'
+           '    {\n        free(object);\n        return E_OUTOFMEMORY;\n    }\n\n'
+           '    if (!GetFullPathNameW(path, len, object->path, NULL))\n')
+    if before.count(old) != 1:
+        raise ValueError('unexpected pinned scrrun create_folder')
+    after = before.replace(old, old.replace('SysAllocStringLen(NULL, len);', 'SysAllocStringLen(NULL, len - 1);')
+                           .replace('if (!GetFullPathNameW(path, len, object->path, NULL))',
+                                    'if (GetFullPathNameW(path, len, object->path, NULL) != len - 1)'))
+    path.write_text(after)
+    return {'before': hashlib.sha256(before.encode()).hexdigest(),
+            'after': hashlib.sha256(after.encode()).hexdigest(),
+            'change': 'Folder path BSTR excludes the GetFullPathNameW terminator'}
 
 
 def adapt_network(source):
@@ -272,15 +370,34 @@ def adapt_host(source):
     changed=changed.replace('static int ciuki_script_failed;\n','')
     at=changed.index('static HRESULT WINAPI ActiveScriptSite_QueryInterface(')
     changed=changed[:at]+'static int ciuki_script_failed;\n'+changed[at:]
+    # fx-bc-axq: Windows Script Host reports where a script failed (script,
+    # line, character, error text and code), cscript as
+    # "file(line, char) source: description"; the bare "Script error" of
+    # descriptionless failures (E_FAIL, DISP_E_*) gave no location at all.
     changed=replace_function(changed,'ActiveScriptSite_OnScriptError','''(void)iface;
-    ciuki_script_failed=1;EXCEPINFO info={0};
+    ciuki_script_failed=1;EXCEPINFO info={0};DWORD context=0;ULONG line=0;LONG column=0;
     if(SUCCEEDED(IActiveScriptError_GetExceptionInfo(pscripterror,&info))) {
-        if(wshInteractive)MessageBoxW(NULL,info.bstrDescription?info.bstrDescription:L"Script error",L"Windows Script Host",MB_OK|MB_ICONERROR);
+        WCHAR code[160]={0},text[1024];HRESULT scode=info.scode?info.scode:(info.wCode?MAKE_HRESULT(SEVERITY_ERROR,FACILITY_DISPATCH,info.wCode):E_FAIL);
+        const WCHAR *description=info.bstrDescription&&*info.bstrDescription?info.bstrDescription:NULL;
+        if(!description) {
+            DWORD n=FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM|FORMAT_MESSAGE_IGNORE_INSERTS,NULL,scode,0,code,ARRAY_SIZE(code),NULL);
+            while(n&&(code[n-1]=='\\r'||code[n-1]=='\\n'||code[n-1]==' '))code[--n]=0;
+            if(!n)wcscpy(code,L"Error");
+            description=code;
+        }
+        const WCHAR *source=info.bstrSource&&*info.bstrSource?info.bstrSource:L"Windows Script Host";
+        if(FAILED(IActiveScriptError_GetSourcePosition(pscripterror,&context,&line,&column)))line=0,column=-1;
+        /* run_script parses with ulStartingLineNumber 1: engine lines are
+           already the script's 1-based lines; characters are zero-based. */
+        if(column>=0)swprintf(text,ARRAY_SIZE(text),L"%ls(%lu, %ld) %ls: %ls (0x%08lX)",scriptFullName,
+                              (unsigned long)line,(long)column+1,source,description,(unsigned long)scode);
+        else swprintf(text,ARRAY_SIZE(text),L"%ls %ls: %ls (0x%08lX)",scriptFullName,source,description,(unsigned long)scode);
+        if(wshInteractive)MessageBoxW(NULL,text,L"Windows Script Host",MB_OK|MB_ICONERROR);
         else {
-            const WCHAR *text=info.bstrDescription?info.bstrDescription:L"Script error";
             int n=WideCharToMultiByte(CP_UTF8,0,text,-1,NULL,0,NULL,NULL);
-            char *bytes=n>0?malloc(n):NULL;DWORD wrote;
-            if(bytes){WideCharToMultiByte(CP_UTF8,0,text,-1,bytes,n,NULL,NULL);WriteFile(GetStdHandle(STD_ERROR_HANDLE),bytes,n-1,&wrote,NULL);free(bytes);}
+            char *bytes=n>0?malloc(n+2):NULL;DWORD wrote;
+            if(bytes){WideCharToMultiByte(CP_UTF8,0,text,-1,bytes,n,NULL,NULL);bytes[n-1]='\\r';bytes[n]='\\n';
+                WriteFile(GetStdHandle(STD_ERROR_HANDLE),bytes,n+1,&wrote,NULL);free(bytes);}
         }
         SysFreeString(info.bstrSource);SysFreeString(info.bstrDescription);SysFreeString(info.bstrHelpFile);
     }
@@ -404,6 +521,8 @@ def build(output, archive, folders):
                                       'after': hashlib.sha256(after.encode()).hexdigest(),
                                       'change': '_swprintf_l uses MSVCRT _snwprintf_l'}
     changes['dlls/wshom.ocx/shell.c'] = adapt_automation(source)
+    changes['dlls/jscript/engine.c'] = adapt_jscript(source)
+    changes['dlls/scrrun/filesystem.c'] = adapt_scrrun(source)
     changes['dlls/wshom.ocx/network.c'] = adapt_network(source)
     changes['programs/wscript/host.c'] = adapt_host(source)
     worker=ROOT/'sdk/win32/reconcile.c'

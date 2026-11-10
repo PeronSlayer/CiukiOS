@@ -692,3 +692,9 @@ Lead decisions of 2026-11-06 for the merge with fx-bc-pr and fx-bc-mm:
   the FIFO. The `capture`/`capture.bak` checkpoint recovery is not kept;
   pr's owner-file recovery covers interrupted DOS captures. In SPP mode the
   data register reads back its latch (pr semantics).
+
+## fx-bc-unsandboxed lane axq (2026-11-11)
+
+The checks this lane could not run in the Codex sandbox (LeakSanitizer under ptrace, Wine
+sockets, Watcom `wmake`) ran on the host. Results, the defects they exposed and their fixes
+are in [fx-bc-axq.md](fx-bc-axq.md). The current-source fork builds with the pinned Watcom tools (KERNEL.SYS SHA-256 0958d6fc…bd9f, identical over three builds); run_unified_binding.sh, run_unified_file.sh and the 8-group file-API runner pass with leak detection.
