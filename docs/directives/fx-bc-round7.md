@@ -51,3 +51,20 @@ Inventory row DOS-3. Its remaining items:
 - No QEMU, no image builds, no commits, no helper agents.
 - Run long suites with `nice -n 19`.
 - Report in `build/codex/fx-bc-<lane>.md`, including the checks the lead should run in QEMU.
+
+## Lane `dos3` (added 2026-11-11 00:20, worktree `../CiukiOS-wt-fx-bc-dos3`)
+
+This lane closes DOS-3 after `dos2` (`5c8eff953`, `build/codex/fx-bc-dos2.md`).
+
+- **What dos2 left:** page-level write trapping of the protected DOS system memory in the V86 monitor. dos2
+  records the system ranges at the DOS kernel bind, refuses INT 21h output into them, and re-checks the
+  kernel structures at EXEC, child creation and exit.
+- **What to do:** as Windows 98 does for "Protected", write-protect the pages that hold only DOS system
+  structures while application code runs. A guest write from application code to them stops the VM with the
+  same `protected_violation` record; kernel and driver code keep write access.
+  - Use the existing V86 page tables and the paged-VM machinery.
+  - The cost must be bounded: no fault on the normal paths of DOOM, Keen, Duke3D or Warcraft II with
+    Protected on (replays).
+  - Sources: Windows 98 Resource Kit "Protected" (read only), and the DOS memory layout of the unified kernel.
+- **Host tests:** a violation fixture that fails on the old code, `--dosvm` green, and the game replays not
+  regressed.
