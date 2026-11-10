@@ -83,8 +83,8 @@ class Deploy:
         seen_down = not want_down_first
         while time.monotonic() < deadline:
             try:
-                r = self.ssh("echo up", timeout=15, check=False)
-                up = r.returncode == 0 and "up" in r.stdout
+                r = self.ssh("ciuki-status", timeout=15, check=False)  # the remote shell has no echo
+                up = r.returncode == 0 and "identity=" in r.stdout
             except subprocess.TimeoutExpired:
                 up = False
             if not up:
