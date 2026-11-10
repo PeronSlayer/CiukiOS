@@ -49,7 +49,7 @@ int main(int argc,char **argv)
         if (path) {
             char native[FM_PATH]; e=acc_native_path(path,native,sizeof(native));
             if (e>=0) e=bc_app_open(&m->app,e ? native : path,0);
-            if (e) du_message(&m->ui,BC_D_INFO,_("Open Briefcase"),strerror(-e),DU_DLG_ICON_ERROR,NULL,0,0,0);
+            if (e) du_message(&m->ui,BC_D_INFO,_("Open Briefcase"),ciuki_strerror(-e),DU_DLG_ICON_ERROR,NULL,0,0,0);
         }
         if (test) du_window_move(&m->window,24,48);
         e=du_run(&m->window,poll_case,m);

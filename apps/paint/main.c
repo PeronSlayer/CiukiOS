@@ -44,7 +44,7 @@ static void idle(void *arg)
     if (!m->window.configured || m->ui.dirty || !m->ui.frame_count) return;
     int r=paint_open_poll();
     if (m->path) { r=paint_open_begin(m->path); m->path=NULL; }
-    if (r<0) du_message(&m->ui,999,"CiukPaint",strerror(-r),DU_DLG_ICON_ERROR,NULL,0,0,0);
+    if (r<0) du_message(&m->ui,999,"CiukPaint",ciuki_strerror(-r),DU_DLG_ICON_ERROR,NULL,0,0,0);
 }
 int main(int argc, char **argv)
 {

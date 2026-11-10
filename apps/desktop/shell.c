@@ -750,7 +750,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         }
         if (program_index(d,"files")>=0)
             for (unsigned k=0;k<FM_DISK_TOOL_COUNT;k++)
-                item(m,fm_disk_tools[k].label,"drive-harddisk",SH_ACT_DISK_TOOL,(int)k,0);
+                item(m,D_("files",fm_disk_tools[k].label),"drive-harddisk",SH_ACT_DISK_TOOL,(int)k,0);
         shortcut_programs_menu(d,m,kind);
         break;
     case SH_MENU_ENTERTAINMENT:
@@ -1570,9 +1570,9 @@ static void act(struct desktop *d, const struct sh_item *it)
             const struct sh_icon *ic = &d->sh.icons[it->arg];
             char text[200];
             if (ic->action == SH_ACT_LAUNCH)
-                snprintf(text, sizeof(text), "%.60s\n\nType: Shortcut\nTarget: /Programs/%.24s%s%.60s", ic->label, ic->program,
+                snprintf(text, sizeof(text), _("%.60s\n\nType: Shortcut\nTarget: /Programs/%.24s%s%.60s"), ic->label, ic->program,
                          ic->argument[0] ? " " : "", ic->argument);
-            else snprintf(text, sizeof(text), "%.60s\n\nType: System folder", ic->label);
+            else snprintf(text, sizeof(text), _("%.60s\n\nType: System folder"), ic->label);
             desk_shell_message(d, _("Properties"), text, 0);
         }
         break;
@@ -4700,7 +4700,7 @@ void desk_shell_lowres_present(struct desktop *d)
         snprintf(text,sizeof(text),_("There is not enough memory available. Save your work and close programs you are not using."));
         size_t n=strlen(text);
         for (unsigned i=0;i<s->largest_count && n<sizeof(text);i++) {
-            int used=snprintf(text+n,sizeof(text)-n,"\n%.31s: %llu KiB resident",s->largest[i].name,
+            int used=snprintf(text+n,sizeof(text)-n,_("\n%.31s: %llu KiB resident"),s->largest[i].name,
                               (unsigned long long)s->largest[i].resident_pages*4);
             if (used<0 || (size_t)used>=sizeof(text)-n) break;
             n+=(size_t)used;

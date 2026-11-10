@@ -318,7 +318,7 @@ static void record_run(struct stui *s, const char *name, int result)
 static void run_failed(struct stui *s, const char *name, int error)
 {
     char text[200];
-    snprintf(text, sizeof(text), _("\"%.31s\" could not be started.\n%s (error %d)"), name, strerror(error < 0 ? -error : error), error < 0 ? -error : error);
+    snprintf(text, sizeof(text), _("\"%.31s\" could not be started.\n%s (error %d)"), name, ciuki_strerror(error < 0 ? -error : error), error < 0 ? -error : error);
     sysui_box(s->ui, D_INFO, _("Scheduled Tasks"), text, DU_DLG_ICON_ERROR);
     set_status(s, _("The task could not be started."));
 }

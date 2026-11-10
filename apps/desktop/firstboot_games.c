@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT -- same catalogue keys as Setup configuration. */
 #include "firstboot.h"
+#include "l10n.h"   /* fx-l10n */
 #include "catalog.h"
 #include "../../sdk/sysroot-overlay/include/ciuki/registry.h"
 #include <errno.h>
@@ -27,6 +28,6 @@ int fb_register_games(const char *directory,int (*query)(void *,unsigned,int,uin
         registered++;
     }
     if(root)reg_close_root(root);
-    snprintf(text,cap,"%u bundled games registered in Programs > Games and Add/Remove Programs.",registered);
+    snprintf(text,cap,_("%u bundled games registered in Programs > Games and Add/Remove Programs."),registered);
     return error?error:registered?0:1;
 }

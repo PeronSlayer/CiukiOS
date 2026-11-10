@@ -163,7 +163,7 @@ static void file_dialog(struct serial_app *a, int id, int save, const char *titl
 static void report(struct serial_app *a, int r)
 {
     if (!r) return;
-    if (!a->term.message[0]) snprintf(a->term.message, sizeof(a->term.message), "%s", strerror(-r));   /* the model already explained a connection failure */
+    if (!a->term.message[0]) snprintf(a->term.message, sizeof(a->term.message), "%s", ciuki_strerror(-r));   /* the model already explained a connection failure */
     du_message(a->ui, SV_D_INFO, _("Serial Terminal"), a->term.message, DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
 }
 void serial_event(struct du_ui *u, const struct du_event *e, void *user)

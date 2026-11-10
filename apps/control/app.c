@@ -127,7 +127,7 @@ static int load(struct cp_app *a, struct ciuki_settings *out)
     int error=errno ? errno : EIO;
     if ((result && (error!=ENOENT || a->cfg_loaded)) || (!result && n>=sizeof(buffer))) {
         if (result && error==EISDIR) {
-            char body[256]; snprintf(body,sizeof(body),"%s: %s (%d)",profile_settings(),strerror(error),error);
+            char body[256]; snprintf(body,sizeof(body),"%s: %s (%d)",profile_settings(),ciuki_strerror(error),error);
             text(a,C_STATUS,body);
         } else text(a,C_STATUS,_("Settings could not be read. Your saved preferences have been kept."));
         errno=result ? error : EFBIG; return -1;
@@ -347,7 +347,7 @@ void cp_program_removed(struct cp_app *a, int result)
     if (a->host.programs_changed) a->host.programs_changed(a->host.ctx);
     if (a->page==CP_UNINSTALL && !a->setup_tab) build(a);
     char status[96];
-    snprintf(status,sizeof(status),result ? _("Removal incomplete: %s. Refresh and try again.") : _("Program removed."),result ? strerror(-result) : "");
+    snprintf(status,sizeof(status),result ? _("Removal incomplete: %s. Refresh and try again.") : _("Program removed."),result ? ciuki_strerror(-result) : "");
     text(a,C_STATUS,status);
 }
 void cp_settings_saved(struct cp_app *a, int error)
@@ -371,8 +371,8 @@ void cp_settings_saved(struct cp_app *a, int error)
     if (error) {
         if (error<0) error=-error;
         char body[256];
-        if (error==EISDIR) snprintf(body,sizeof(body),"%s: %s (%d)",profile_settings(),strerror(error),error);
-        else snprintf(body,sizeof(body),"%s (%d)",strerror(error),error);
+        if (error==EISDIR) snprintf(body,sizeof(body),"%s: %s (%d)",profile_settings(),ciuki_strerror(error),error);
+        else snprintf(body,sizeof(body),"%s (%d)",ciuki_strerror(error),error);
         text(a,C_STATUS,body);
         if (error!=EISDIR || !a->settings_directory_reported)
             du_message(a->ui,D_INFO,_("Settings not saved"),body,DU_DLG_ICON_ERROR,NULL,0,0,0);
@@ -823,7 +823,7 @@ static void log_refresh(struct cp_app *a)
     }
     if (error || length>sizeof(bytes) || a->log_offset>total || length>total-a->log_offset) {
         if (!error) error=-EIO;
-        snprintf(a->log_status,sizeof(a->log_status),_("Boot log unavailable: %s (%d)"),strerror(error<0 ? -error : error),error<0 ? -error : error);
+        snprintf(a->log_status,sizeof(a->log_status),_("Boot log unavailable: %s (%d)"),ciuki_strerror(error<0 ? -error : error),error<0 ? -error : error);
         a->log_total=0; du_ta_set_text(&a->log,"",0);
     } else {
         a->log_total=total;
@@ -1345,7 +1345,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
             }
             if(a->host.programs_changed)a->host.programs_changed(a->host.ctx);
             build(a);
-            char status[96];snprintf(status,sizeof(status),result ? _("Removal incomplete: %s. Refresh and try again.") : _("Program removed."),result ? strerror(-result) : "");
+            char status[96];snprintf(status,sizeof(status),result ? _("Removal incomplete: %s. Refresh and try again.") : _("Program removed."),result ? ciuki_strerror(-result) : "");
             text(a,C_STATUS,status);
         }
         break;

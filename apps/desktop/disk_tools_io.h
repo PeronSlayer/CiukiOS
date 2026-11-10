@@ -2,6 +2,7 @@
 #ifndef CIUKI_DISK_TOOLS_IO_H
 #define CIUKI_DISK_TOOLS_IO_H
 #include "customize_io.h"
+#include "l10n.h"   /* fx-l10n: D_() for the disk tool labels */
 #include "../files/disk_tools.h"
 static inline int sh_disk_tools_seed(const char *programs)
 {
@@ -13,7 +14,7 @@ static inline int sh_disk_tools_seed(const char *programs)
     if (!stat(marker,&st)) return 0;
     if (errno!=ENOENT) return -errno;
     for (unsigned k=0;k<FM_DISK_TOOL_COUNT;k++) {
-        e=sh_shortcut_add(folder,"/Programs/files",fm_disk_tools[k].label,fm_disk_tools[k].argument);
+        e=sh_shortcut_add(folder,"/Programs/files",D_("files",fm_disk_tools[k].label),fm_disk_tools[k].argument);
         if (e && e!=-EEXIST) return e;
     }
     return sh_write_atomic(marker,"1\n",2);

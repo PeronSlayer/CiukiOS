@@ -616,6 +616,10 @@ def lint_literal(s: str) -> bool:
         return False
     if LOOKS_TECHNICAL.match(t):
         return False
+    if t.startswith("%") and not re.match(r"%[-\w.]*[/\\]|%[A-Z]+%", t):     # "%s\nThe report is in ..." (fx-l10n-gaps)
+        bare = re.sub(r"%[-+ #0-9.*]*(?:ll|l|h|z)?[a-zA-Z%]", "", t)
+        if re.search(r"[A-Za-z]{3,}[:.,]?[ \n]+[A-Za-z]{2,}", bare):
+            return True
     if t.startswith(("[", "/", "\\", "--", "-", "=", ".", "#", "%", "<", "HK", "Software\\", "System\\", "SYSTEM\\", "C:", "A:", "file:", "http", "text/", "image/", "audio/", "video/", "application/")):
         return False
     if re.fullmatch(r"[\w\-]+=.*", t):            # key=value settings line
@@ -630,6 +634,25 @@ def lint_literal(s: str) -> bool:
     if " " not in t and re.fullmatch(r"[A-Z][a-z]*[A-Z]\w*", t):   # CamelCase identifiers
         return False
     return True
+
+
+# fx-l10n-gaps: single-word labels and &-labels. An accelerator label ("&Save", "&OK") is always user text;
+# a lone capitalized word counts only as a direct argument of a UI call, so identifiers, keys,
+# file names and the English identity tables (translated at use) stay quiet.
+UI_CALL = re.compile(r"(?<![A-Za-z0-9_])(?:du_add|du_set_text|du_set_title|du_message|du_menu_\w+|du_item\w*|du_tab\w*|du_window_open|"
+                     r"\w*_set_text|\w*_set_title|\w*_set_label|\w*item_text|\w*menu_item\w*|\w*add_item|\w*add_menu\w*|"
+                     r"\w*add_button\w*|\w*add_check\w*|\w*add_tab\w*|\w*message_box\w*|MessageBox\w*|\w*tooltip\w*)\s*\(")
+SINGLE_LABEL = re.compile(r"[A-Z][a-z]{2,}(?:\.\.\.)?")
+ACCEL_LABEL = re.compile(r"(?:[A-Za-z][A-Za-z ]*)?&[A-Za-z0-9][A-Za-z0-9 ]*(?:\.\.\.|:)?")
+
+
+def lint_single(value: str, before: str) -> bool:
+    t = value.strip()
+    if "&" in t:
+        return bool(ACCEL_LABEL.fullmatch(t)) and (t == "&OK" or bool(re.search(r"[a-z]", t)))
+    if not SINGLE_LABEL.fullmatch(t):
+        return False
+    return bool(UI_CALL.search(before.rsplit(";", 1)[-1]))
 
 
 def lint_file(path: Path, root: Path):
@@ -668,7 +691,7 @@ def lint_file(path: Path, root: Path):
         if re.search(r"(?:==|!=)\s*$", before) or re.search(r"^\s*(?:==|!=)", clean[m.end():m.end() + 6]):
             continue
         value = c_unescape(m.group(1))
-        if lint_literal(value):
+        if lint_literal(value) or lint_single(value, before):
             findings.append((rel, line_no, value))
     return findings
 

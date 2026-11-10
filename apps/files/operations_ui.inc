@@ -94,7 +94,7 @@ static int with_accept(struct du_ui *u,int button,void *ctx)
         }
     }
     free(native);
-    if (e<0) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot open the file or save the association: %s (%d)"),strerror(-e),-e); return 1; }
+    if (e<0) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot open the file or save the association: %s (%d)"),ciuki_strerror(-e),-e); return 1; }
     return 0;
 }
 static void open_with(struct files_app *a,const char *path)
@@ -138,7 +138,7 @@ static int type_accept(struct du_ui *u,int button,void *ctx)
     snprintf(t->extension,sizeof(t->extension),"%.63s",u->dialog.items[FT_EXT].text);
     if (button==4) {
         int e=fm_filetype_remove(t->extension);
-        if (e) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot remove this association: %s (%d)"),strerror(-e),-e); return 1; }
+        if (e) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot remove this association: %s (%d)"),ciuki_strerror(-e),-e); return 1; }
         return 0;
     }
     if (button==2 || button==3) {
@@ -156,7 +156,7 @@ static int type_accept(struct du_ui *u,int button,void *ctx)
             }
         }
         if (!e) e=fm_filetype_get(t);
-        if (e) snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot read this registered type: %s (%d)"),strerror(-e),-e);
+        if (e) snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot read this registered type: %s (%d)"),ciuki_strerror(-e),-e);
         else { u->dialog.text[0]=0; type_show(a); }
         return 1;
     }
@@ -170,7 +170,7 @@ static int type_accept(struct du_ui *u,int button,void *ctx)
     for (unsigned i=0;i<3;i++) snprintf(t->commands[i],sizeof(t->commands[i]),"%s",u->dialog.items[FT_OPEN+i].text);
     if (u->dialog.items[FT_CONFIRM].value) t->edit_flags&=~0x10000u; else t->edit_flags|=0x10000u;
     int e=fm_filetype_set(t);
-    if (e) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot save this file type: %s (%d)"),strerror(-e),-e); return 1; }
+    if (e) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot save this file type: %s (%d)"),ciuki_strerror(-e),-e); return 1; }
     return 0;
 }
 static void file_types_sheet(struct files_app *a);
@@ -201,7 +201,7 @@ static void type_dde(struct files_app *a)
     snprintf(o->type.verb,sizeof(o->type.verb),"%.63s",d->items[FT_VERB].text);
     for(unsigned i=0;i<3;i++)snprintf(o->type.commands[i],sizeof(o->type.commands[i]),"%s",d->items[FT_OPEN+i].text);
     if(d->items[FT_CONFIRM].value)o->type.edit_flags&=~0x10000u;else o->type.edit_flags|=0x10000u;
-    const char *buttons[] = {"&OK",_("Cancel")};
+    const char *buttons[] = {_("&OK"),_("Cancel")};
     char title[96];snprintf(title,sizeof(title),_("File Types - %s DDE"),o->type.verb);
     du_message(a->ui,D_OP_DDE,title,_("Leave DDE command empty to use only the application command."),0,buttons,2,0,1);
     d=&a->ui->dialog;int w=a->width-12<600?a->width-12:600;

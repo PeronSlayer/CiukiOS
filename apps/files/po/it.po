@@ -1574,6 +1574,10 @@ msgstr "CiukiOS Files\nClassic computing, one woof at a time.\n---\nDedicato a C
 msgid "Cannot open Control Panel:"
 msgstr "Impossibile aprire il Pannello di controllo:"
 
+#: apps/files/app.c apps/files/operations_ui.inc
+msgid "&OK"
+msgstr "&OK"
+
 #: apps/files/app.c
 msgid "Drive is in use"
 msgstr "Unità in uso"
@@ -3559,6 +3563,11 @@ msgstr "Non è registrato alcun client di posta predefinito. Installare un'appli
 #: apps/files/sendto_ui.inc
 msgid "The default mail client has neither a native draft command nor a registered Simple MAPI DLLPath. Install or repair its mail integration."
 msgstr "Il client di posta predefinito non dispone né di un comando nativo per le bozze né di un DLLPath Simple MAPI registrato. Installare o riparare la sua integrazione con la posta."
+
+#: apps/files/sendto_ui.inc
+#, c-format
+msgid "%s. Updates copy changed files in either direction. When both changed, choose the original or Briefcase copy."
+msgstr "%s. Gli aggiornamenti copiano i file modificati in entrambe le direzioni. Se sono cambiati entrambi, scegliere la copia originale o quella della Valigetta."
 
 #: apps/files/sendto_ui.inc
 msgid "This Briefcase has no related files. Use Send To > Briefcase to add files or folders."

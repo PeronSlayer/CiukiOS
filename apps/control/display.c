@@ -306,8 +306,8 @@ void cp_display_saved(struct cp_app *a, int error)
     if (error) {
         a->display_accept=0;
         char text[256]; if (error<0) error=-error;
-        if (error==EISDIR) snprintf(text,sizeof(text),_("Restoring the previous mode: %s: %s (%d)"),profile_settings(),strerror(error),error);
-        else snprintf(text,sizeof(text),_("Restoring the previous mode: %s (%d)"),strerror(error),error);
+        if (error==EISDIR) snprintf(text,sizeof(text),_("Restoring the previous mode: %s: %s (%d)"),profile_settings(),ciuki_strerror(error),error);
+        else snprintf(text,sizeof(text),_("Restoring the previous mode: %s (%d)"),ciuki_strerror(error),error);
         cp_display_cancel(a); label(a,3,text);
     } else {
         finish(a,_("Display settings saved."));

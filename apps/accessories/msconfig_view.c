@@ -203,7 +203,7 @@ static int apply(struct msconfig_app *a)
     }
     if (!e && memcmp(&a->edit.advanced, &a->saved.advanced, sizeof(a->edit.advanced))) e = bootcfg_update("", &a->edit.advanced);
     if (e) {
-        snprintf(a->message, sizeof(a->message), _("The settings could not be saved: %s."), strerror(-e));
+        snprintf(a->message, sizeof(a->message), _("The settings could not be saved: %s."), ciuki_strerror(-e));
         du_message(a->ui, MC_DLG_INFO, _("System Configuration"), a->message, DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
         return e;
     }
@@ -237,7 +237,7 @@ static void tool(struct msconfig_app *a, int id)
         int e = rc_backup("", "System Configuration", (int64_t)time(NULL),  /* l10n-ignore: stored as the backup comment */
                           a->have_status && (a->status.flags & CIUKI_RECOVERY_COMPLETE), &made);
         if (e == -EPERM) snprintf(a->message, sizeof(a->message), _("Only administrators can back up the registry.")); /* sec-sysvc2 */
-        else if (e) snprintf(a->message, sizeof(a->message), _("Registry Checker could not back up the registry: %s."), strerror(-e));
+        else if (e) snprintf(a->message, sizeof(a->message), _("Registry Checker could not back up the registry: %s."), ciuki_strerror(-e));
         else snprintf(a->message, sizeof(a->message), _("The registry and configuration files were backed up to C:\\SYSTEM\\SYSBCKUP\\%s."), made.name);
         backups_refresh(a);
         du_message(u, MC_DLG_INFO, _("Registry Checker"), a->message, e ? DU_DLG_ICON_ERROR : DU_DLG_ICON_INFO, NULL, 0, 0, 0);
@@ -247,7 +247,7 @@ static void tool(struct msconfig_app *a, int id)
         int e = sfc_scan("", &a->sfc);
         if (!e) (void)sfc_log("", &a->sfc, (int64_t)time(NULL));
         sfc_show(a);
-        if (e) snprintf(a->message, sizeof(a->message), _("System File Checker could not read its baseline: %s."), strerror(-e));
+        if (e) snprintf(a->message, sizeof(a->message), _("System File Checker could not read its baseline: %s."), ciuki_strerror(-e));
         else snprintf(a->message, sizeof(a->message), _("%u files checked: %u changed, %u deleted."), a->sfc.checked, a->sfc.changed, a->sfc.deleted);
         status(a, a->message);
     } else if (id == MC_T_SFC_UPDATE || id == MC_T_SFC_RESTORE) {
@@ -257,7 +257,7 @@ static void tool(struct msconfig_app *a, int id)
         if (id == MC_T_SFC_RESTORE) { du_input_box(u, MC_DLG_SOURCE, _("Restore File"), _("Restore from (folder holding the original files):"), "/mnt/d"); return; }
         int e = sfc_update("", a->sfc.problems[w->active].path);
         snprintf(a->message, sizeof(a->message), e ? _("The verification information could not be updated: %s.") : _("%s is now the verified version."),
-                 e ? strerror(-e) : a->sfc.problems[w->active].path);
+                 e ? ciuki_strerror(-e) : a->sfc.problems[w->active].path);
         status(a, a->message);
     }
 }
@@ -282,7 +282,7 @@ void msconfig_event(struct du_ui *u, const struct du_event *e, void *user)
             if (c < MC_CLASSES && a->have_status && ((a->status.skipped >> c) & 1)) {
                 int r = ciuki_recovery_enable((uint8_t)(1u << c));
                 snprintf(a->message, sizeof(a->message), r ? _("The driver class could not be enabled: %s.") :
-                         _("%s will be loaded again at the next start."), r ? strerror(errno) : a->asd_text[c][0]);
+                         _("%s will be loaded again at the next start."), r ? ciuki_strerror(errno) : a->asd_text[c][0]);
                 asd_refresh(a); status(a, a->message);
             }
         } else if (e->id == MC_M_ABOUT)
@@ -298,7 +298,7 @@ void msconfig_event(struct du_ui *u, const struct du_event *e, void *user)
             int r = sfc_restore("", a->sfc.problems[w->active].path, strcmp(e->text, "/") ? e->text : "");
             snprintf(a->message, sizeof(a->message), r == -EILSEQ ? _("That file is not the original CiukiOS file.") :
                      r ? _("The file could not be restored: %s.") : _("The file was restored; the previous one is in C:\\SYSTEM\\HELPDESK\\SFC."),
-                     strerror(-r));
+                     ciuki_strerror(-r));
             status(a, a->message);
         } else if (e->id == MC_DLG_RESTART && a->close_after && a->quit) a->quit(a->host);
         break;

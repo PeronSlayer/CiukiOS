@@ -2277,7 +2277,7 @@ static void property_changed(struct du_ui *u,const struct du_event *e,void *ctx)
     struct files_app *a=ctx;
     if (e->type==DU_EV_ACTIVATE && e->id==PROPERTY_SHARING && a->sharing && a->job.count==1) {
         int error=a->sharing(a,a->job.sources[0]);
-        if (error) snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot open Sharing: %s"),strerror(-error));
+        if (error) snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot open Sharing: %s"),ciuki_strerror(-error));
         return;
     }
     if (e->type==DU_EV_ACTIVATE && e->id==C_DEFRAG && a->property_drive>=0) {
@@ -2419,7 +2419,7 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
         int error=fm_view_save(&a->model,a->attribute_column);
         if (error) {
             a->model.show_hidden=hidden; a->model.hide_system=system; a->model.hide_extensions=extensions;
-            snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot save Folder Options: %s"),strerror(-error)); return 1;
+            snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot save Folder Options: %s"),ciuki_strerror(-error)); return 1;
         }
         unsigned map=u->dialog.items[7].value ? FM_SHOW_MAP_DRIVE : 0;
         if ((a->navigation.hidden&FM_SHOW_MAP_DRIVE)!=map) {   /* the per-user navigation record keeps it */
@@ -2465,7 +2465,7 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
         }
         if (error) {
             int screen=a->property_have_dos && u->dialog.items[3].active==1;
-            snprintf(u->dialog.text,sizeof(u->dialog.text),_("%.850s\nCannot apply changes: %s"),screen ? _(property_screen_text) : a->property_text,strerror(-error));
+            snprintf(u->dialog.text,sizeof(u->dialog.text),_("%.850s\nCannot apply changes: %s"),screen ? _(property_screen_text) : a->property_text,ciuki_strerror(-error));
             return 1;
         }
         scan_submit(a,SCAN_REFRESH,NULL,0);
@@ -3218,7 +3218,7 @@ static void command(struct files_app *a, int id)
             struct ciuki_media_blockers b; char text[1024];
             int have=a->media_blockers && !a->media_blockers((unsigned)d,a->media.generation[d],&b);
             desk_media_blocker_text(text,sizeof(text),have ? &b : NULL,desk_media_dialog_body(a->width,a->height));
-            const char *buttons[] = {"&OK"};
+            const char *buttons[] = {_("&OK")};
             du_message(a->ui,D_INFO,_("Drive is in use"),text,DU_DLG_ICON_WARNING,buttons,1,0,0);
         } else if (r) error_box(a,_("Safely remove"),_("The drive could not be safely removed:"),r);
         else {

@@ -61,19 +61,19 @@ static void *network_job(void *arg)
         int n=snprintf(text,sizeof(text),"frame_type=%u\n",w->request.ipx_frame_type);
         if (ciuki_system_setting_set(CIUKI_SYSTEM_SETTING_IPX_FRAME,text,(size_t)n)) {
             w->result.error=-errno;
-            snprintf(w->result.message,sizeof(w->result.message),_("IPX frame type could not be saved: %s (%d)."),strerror(errno),errno);
+            snprintf(w->result.message,sizeof(w->result.message),_("IPX frame type could not be saved: %s (%d)."),ciuki_strerror(errno),errno);
         }
     }
     else if (w->operation!=CIUKI_NETCTL_GET && ciuki_net_control(w->operation,&w->request)) {
         w->result.error=-errno;
-        snprintf(w->result.message,sizeof(w->result.message),_("Network operation failed: %s (%d)."),strerror(errno),errno);
+        snprintf(w->result.message,sizeof(w->result.message),_("Network operation failed: %s (%d)."),ciuki_strerror(errno),errno);
     }
     for (unsigned i=0;i<2;i++) {
         struct ciuki_net_control *n=&w->result.adapters[i];
         *n=(struct ciuki_net_control){.version=1,.size=sizeof(*n),.index=i};
         if (ciuki_net_control(CIUKI_NETCTL_GET,n)) {
             if (i==0 && errno!=ENODEV && !w->result.error) { w->result.error=-errno;
-                snprintf(w->result.message,sizeof(w->result.message),_("Network status failed: %s (%d)."),strerror(errno),errno); }
+                snprintf(w->result.message,sizeof(w->result.message),_("Network status failed: %s (%d)."),ciuki_strerror(errno),errno); }
             break;
         }
         w->result.count++;

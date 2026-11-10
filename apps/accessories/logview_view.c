@@ -47,7 +47,7 @@ void lv_show(struct lv_app *a, int index)
             snprintf(note, sizeof(note), _("There is no %s yet.\n\n%s is created by %s."), e->title, e->path,
                      e->kind == LV_BOOT ? C_("log source", "the system at startup") : e->kind == LV_NETSURF ? C_("log source", "NetSurf when a page fails to load") :
                      e->kind == LV_SETUP ? C_("log source", "Setup") : e->kind == LV_SYSTEM ? C_("log source", "the system") : C_("log source", "the system when a program faults"));
-        else snprintf(note, sizeof(note), _("%s cannot be read: %s"), e->path, strerror(-error));
+        else snprintf(note, sizeof(note), _("%s cannot be read: %s"), e->path, ciuki_strerror(-error));
         set_text(a, note, strlen(note));
         snprintf(a->status, sizeof(a->status), _("%s (not available)"), e->title);
     } else {

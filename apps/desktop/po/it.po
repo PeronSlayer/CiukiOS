@@ -153,13 +153,18 @@ msgstr "Esegui %.40s (%s)"
 msgid "unavailable"
 msgstr "non disponibile"
 
-#: apps/desktop/autoplay.c apps/desktop/shell.c
-msgid "CD Player"
-msgstr "Lettore CD"
+#: apps/desktop/autoplay.c
+#, c-format
+msgid "%.48s could not be started.\n%.80s (error %d)"
+msgstr "Impossibile avviare %.48s.\n%.80s (errore %d)"
 
 #: apps/desktop/autoplay.c apps/desktop/client.c apps/desktop/desktop.c apps/desktop/shell.c apps/desktop/shell_notify.h apps/desktop/sounds.c
 msgid "AutoPlay"
 msgstr "Esecuzione automatica"
+
+#: apps/desktop/autoplay.c apps/desktop/shell.c
+msgid "CD Player"
+msgstr "Lettore CD"
 
 #: apps/desktop/autoplay.c apps/desktop/client.c apps/desktop/shell.c
 msgid "The selected program could not be started."
@@ -439,6 +444,16 @@ msgid "The Windows program server is not available. Please try again."
 msgstr "Il server dei programmi Windows non è disponibile. Riprovare."
 
 #: apps/desktop/client.c
+#, c-format
+msgid "%.63s is a 16-bit Windows program. It needs 16-bit Windows support, which this version of CiukiOS does not include."
+msgstr "%.63s è un programma Windows a 16 bit. Richiede il supporto per Windows a 16 bit, che questa versione di CiukiOS non include."
+
+#: apps/desktop/client.c
+#, c-format
+msgid "%.63s is not a valid Win32 application."
+msgstr "%.63s non è un'applicazione Win32 valida."
+
+#: apps/desktop/client.c
 msgid "Error Starting Program"
 msgstr "Errore durante l'avvio del programma"
 
@@ -587,6 +602,11 @@ msgstr "Avvio di %.32s"
 
 #: apps/desktop/desktop.c
 #, c-format
+msgid "%.40s is not in /Programs"
+msgstr "%.40s non si trova in /Programs"
+
+#: apps/desktop/desktop.c
+#, c-format
 msgid "%s.\nThe full report is in C:\\SYSTEM\\LOGS\\SELFTEST.LOG."
 msgstr "%s.\nIl rapporto completo è in C:\\SYSTEM\\LOGS\\SELFTEST.LOG."
 
@@ -732,6 +752,11 @@ msgstr "Fine"
 msgid "Tab: choose   Enter: open   F10: Finish"
 msgstr "Tab: scegli   Invio: apri   F10: Fine"
 
+#: apps/desktop/firstboot_games.c
+#, c-format
+msgid "%u bundled games registered in Programs > Games and Add/Remove Programs."
+msgstr "%u giochi inclusi registrati in Programmi > Giochi e in Installazione applicazioni."
+
 #: apps/desktop/firstboot_native.c
 msgid "Startup sound is disabled in settings."
 msgstr "Il suono di avvio è disattivato nelle impostazioni."
@@ -822,6 +847,11 @@ msgstr "Il Cestino è già vuoto."
 #: apps/desktop/folder.c apps/desktop/shell.c
 msgid "Another file operation is in progress.\nTry again when it has finished."
 msgstr "È in corso un'altra operazione sui file.\nRiprovare al termine."
+
+#: apps/desktop/folder.c
+#, c-format
+msgid "%.100s\n\nType: %s\nLocation: %.160s\nSize: %llu bytes"
+msgstr "%.100s\n\nTipo: %s\nPosizione: %.160s\nDimensioni: %llu byte"
 
 #: apps/desktop/folder.c apps/desktop/shell.c apps/desktop/win32_console_impl.h
 msgid "Properties"
@@ -1655,6 +1685,11 @@ msgstr "i programmi di esecuzione automatica"
 #, c-format
 msgid "ScanDisk Results - (%c:)"
 msgstr "Risultati di ScanDisk - (%c:)"
+
+#: apps/desktop/recovery.c
+#, c-format
+msgid "%.230s\nThe report is in C:\\SYSTEM\\LOGS\\SCANDISK.LOG."
+msgstr "%.230s\nIl rapporto si trova in C:\\SYSTEM\\LOGS\\SCANDISK.LOG."
 
 #: apps/desktop/recovery.c apps/desktop/recovery_view.c
 msgid "Safe mode"
@@ -2495,6 +2530,16 @@ msgid "This path is too long for the desktop launch channel."
 msgstr "Il percorso è troppo lungo per il canale di avvio del desktop."
 
 #: apps/desktop/shell.c
+#, c-format
+msgid "%.60s\n\nType: Shortcut\nTarget: /Programs/%.24s%s%.60s"
+msgstr "%.60s\n\nTipo: Collegamento\nDestinazione: /Programs/%.24s%s%.60s"
+
+#: apps/desktop/shell.c
+#, c-format
+msgid "%.60s\n\nType: System folder"
+msgstr "%.60s\n\nTipo: Cartella di sistema"
+
+#: apps/desktop/shell.c
 msgid "Sunday"
 msgstr "domenica"
 
@@ -2939,6 +2984,11 @@ msgid "There is not enough memory available. Save your work and close programs y
 msgstr "Memoria disponibile insufficiente. Salvare il lavoro e chiudere i programmi non in uso."
 
 #: apps/desktop/shell.c
+#, c-format
+msgid "\n%.31s: %llu KiB resident"
+msgstr "\n%.31s: %llu KiB residenti"
+
+#: apps/desktop/shell.c
 msgid "Out of disk space"
 msgstr "Spazio su disco esaurito"
 
@@ -2955,6 +3005,18 @@ msgstr "L'unità %c: non ha spazio libero.\nPer liberare spazio eliminando file 
 #, c-format
 msgid "Drive %c: is running low on disk space.\nTo free space by deleting old or unnecessary files, click Disk Cleanup."
 msgstr "Lo spazio sull'unità %c: si sta esaurendo.\nPer liberare spazio eliminando file vecchi o non necessari, fare clic su Pulitura disco."
+
+#: apps/desktop/shell.c
+msgid "&Yes"
+msgstr "&Sì"
+
+#: apps/desktop/shell.c
+msgid "&End Task"
+msgstr "&Termina operazione"
+
+#: apps/desktop/shell.c
+msgid "&No"
+msgstr "&No"
 
 #: apps/desktop/shell.c
 msgid "Licences"
@@ -3108,18 +3170,6 @@ msgstr "&Sfoglia..."
 #: apps/desktop/shell.c
 msgid "&Help"
 msgstr "&Guida"
-
-#: apps/desktop/shell.c
-msgid "&Yes"
-msgstr "&Sì"
-
-#: apps/desktop/shell.c
-msgid "&End Task"
-msgstr "&Termina operazione"
-
-#: apps/desktop/shell.c
-msgid "&No"
-msgstr "&No"
 
 #: apps/desktop/shell.c
 msgid "&Force"

@@ -46,7 +46,7 @@ static int cmd_dir(struct shell *s, const char *path)
 {
     if (!shell_path_readable(path)) return protected_path(s, "dir", path);
     DIR *d = opendir(path);
-    if (!d) { shell_printf(s, _("dir: %s: %s\n"), path, strerror(errno)); return 1; }
+    if (!d) { shell_printf(s, _("dir: %s: %s\n"), path, ciuki_strerror(errno)); return 1; }
     struct dirent *e;
     unsigned count = 0;
     while ((e = readdir(d))) {
@@ -68,7 +68,7 @@ static int cmd_type(struct shell *s, const char *path)
 {
     if (!shell_path_readable(path)) return protected_path(s, "type", path);
     int fd = open(path, O_RDONLY);
-    if (fd < 0) { shell_printf(s, _("type: %s: %s\n"), path, strerror(errno)); return 1; }
+    if (fd < 0) { shell_printf(s, _("type: %s: %s\n"), path, ciuki_strerror(errno)); return 1; }
     static char buffer[4096];
     ssize_t n;
     bool first = true;
@@ -111,7 +111,7 @@ static int power(struct shell *s, uint32_t action, const char *what)
     shell_audit(s, "%s requested", what);
     shell_printf(s, _("%s: requested\n"), what);
     if (ciuki_power(action) < 0) {
-        shell_printf(s, "%s: %s\n", what, strerror(errno));
+        shell_printf(s, "%s: %s\n", what, ciuki_strerror(errno));
         return 1;
     }
     s->quit = true;

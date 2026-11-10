@@ -596,7 +596,7 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
     case DU_EV_DIALOG:
         if(id==V_D_SOURCE&&!e->index&&e->text) {
             int r=viewer_select_source(a,e->text);
-            du_message(u,V_D_INFO,_("Select Source"),r?strerror(-r):_("The scanner source is selected. Use File > Acquire to scan."),r?DU_DLG_ICON_WARNING:DU_DLG_ICON_INFO,NULL,0,0,0);
+            du_message(u,V_D_INFO,_("Select Source"),r?ciuki_strerror(-r):_("The scanner source is selected. Use File > Acquire to scan."),r?DU_DLG_ICON_WARNING:DU_DLG_ICON_INFO,NULL,0,0,0);
             break;
         }
         if((id==V_D_FORMAT && e->index==3) || ((id==V_D_SAVE || id==V_D_QUALITY) && e->index==1)) { a->pending_open[0]=0;a->pending_exit=0; }
@@ -632,7 +632,7 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
             else if (is_source(a, e->text))
                 error = _("Choose a different file name to keep the original picture intact.");
             else err = a->export_format==VIEWER_TIFF ? viewer_save_document(a,e->text) : viewer_export(&a->image, e->text, a->export_format, a->jpeg_quality);
-            if (err || error) du_message(u, V_D_INFO, _("Save Picture"), error ? error : strerror(-err), DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
+            if (err || error) du_message(u, V_D_INFO, _("Save Picture"), error ? error : ciuki_strerror(-err), DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
             else {
                 du_recent_add(e->text);
                 if(a->export_format==VIEWER_TIFF)memset(a->edited,0,sizeof(a->edited));else a->edited[a->page]=0;
@@ -657,7 +657,7 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
         case V_M_SOURCE:du_input_box(u,V_D_SOURCE,_("Select Source"),a->twain_select?_("Enter twain: for an installed TWAIN source, or an eSCL scanner URL."):_("Network scanner address (eSCL), for example http://192.168.1.20/eSCL"),a->source_url);break;
         case V_M_ACQUIRE: {
             int r=viewer_acquire(a);
-            if(r)du_message(u,V_D_INFO,_("Acquire"),r==-EBUSY?_("Save the current document before acquiring another image."):r==-ENODEV?_("Select a scanner source first."):strerror(-r),DU_DLG_ICON_WARNING,NULL,0,0,0);
+            if(r)du_message(u,V_D_INFO,_("Acquire"),r==-EBUSY?_("Save the current document before acquiring another image."):r==-ENODEV?_("Select a scanner source first."):ciuki_strerror(-r),DU_DLG_ICON_WARNING,NULL,0,0,0);
             break;
         }
         case V_M_PPAGE: if(a->page)(void)viewer_page(a,a->page-1);break;

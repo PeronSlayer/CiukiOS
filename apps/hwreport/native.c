@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "native.h"
+#include "l10n.h"
 #include <ciuki/devices.h>
 #include <ciuki/display.h>
 #include <ciuki/media.h>
@@ -226,7 +227,7 @@ int hr_native_prepare_logs(struct hr_native *n)
     for (unsigned i=0;i<3 && !e;i++) {
         int opened=lines_open(l,names[i],paths[i]);
         if (opened && (i==0 || opened!=-ENOENT)) { e=opened; break; }
-        int bytes=snprintf(text+used,HR_FULL_LOG_MAX-used,"\n[%s - full privacy-filtered log]\n%s\n",names[i],opened ? "Not present" : "");
+        int bytes=snprintf(text+used,HR_FULL_LOG_MAX-used,"\n[%s - full privacy-filtered log]\n%s\n",names[i],opened ? _("Not present") : "");
         if (bytes<0 || (size_t)bytes>=HR_FULL_LOG_MAX-used) { if (!opened) (void)lines_close(l); e=-EFBIG; break; }
         used+=(size_t)bytes;
         if (opened) continue;

@@ -508,7 +508,7 @@ static void fn_schedule(struct fn_objects *a,int operation)
         r=du_job_start_ui(&a->job,fn_background,a->work,a->ui);
         if (r) { free(a->work);a->work=NULL; }
     }
-    if (r) snprintf(a->status,sizeof(a->status),_("Cannot start the worker: %s"),strerror(-r));
+    if (r) snprintf(a->status,sizeof(a->status),_("Cannot start the worker: %s"),ciuki_strerror(-r));
     fn_build(a);
 }
 static int fn_number(const char *s,unsigned *out)
@@ -551,7 +551,7 @@ static void fn_connect(struct fn_objects *a,const struct fn_connection *c)
     if(!ops)ops=&dp_native_ops;
 #endif
     if(!ops) { snprintf(a->status,sizeof(a->status),_("No modem transport is available."));fn_build(a);return; }
-    a->call=dp_start(c,a->ui,ops);if(!a->call)snprintf(a->status,sizeof(a->status),_("Cannot start the connection: %s"),strerror(errno));else snprintf(a->status,sizeof(a->status),c->port==FN_VPN_PORT?_("Connecting to the VPN server..."):_("Opening the modem..."));fn_build(a);
+    a->call=dp_start(c,a->ui,ops);if(!a->call)snprintf(a->status,sizeof(a->status),_("Cannot start the connection: %s"),ciuki_strerror(errno));else snprintf(a->status,sizeof(a->status),c->port==FN_VPN_PORT?_("Connecting to the VPN server..."):_("Opening the modem..."));fn_build(a);
 }
 static void fn_event(struct du_ui *u,const struct du_event *e,void *v)
 {
@@ -604,7 +604,7 @@ static void fn_event(struct du_ui *u,const struct du_event *e,void *v)
         }
         else { snprintf(path,sizeof(path),"\\\\%s",a->peers[at].name);program="files"; }
         int r=a->launch?a->launch(a->host,program,path):-ENOSYS;
-        if (r) { snprintf(a->status,sizeof(a->status),_("Cannot open the connection: %s"),strerror(r<0?-r:r));du_set_text(du_get(u,FN_STATUS),a->status); }
+        if (r) { snprintf(a->status,sizeof(a->status),_("Cannot open the connection: %s"),ciuki_strerror(r<0?-r:r));du_set_text(du_get(u,FN_STATUS),a->status); }
     }
 }
 static void fn_idle(void *v)
@@ -627,7 +627,7 @@ static void fn_idle(void *v)
         memcpy(a->peers,result->peers,sizeof(a->peers));memcpy(a->connections,result->connections,sizeof(a->connections));
         free(result);a->work=NULL;
     }
-    if (a->error) snprintf(a->status,sizeof(a->status),_("The operation could not finish: %s"),strerror(a->error));
+    if (a->error) snprintf(a->status,sizeof(a->status),_("The operation could not finish: %s"),ciuki_strerror(a->error));
     else if (fn_cancelled(a)) snprintf(a->status,sizeof(a->status),_("Search stopped. %u computer(s) found."),a->count);
     else if (a->dialup) snprintf(a->status,sizeof(a->status),_("%u connection(s). %d invalid connection file(s) ignored."),a->count,a->ignored);
     else snprintf(a->status,sizeof(a->status),_("%u computer(s) found. Wildcards search the workgroup browse list."),a->count);
@@ -680,7 +680,7 @@ static void fn_message(struct du_window *w,const struct desk_packet *p,void *v)
 {
     (void)w;struct fn_window *m=v;
     if (p->opcode==DESK_TASK_RESULT && p->request==DESK_LAUNCH && p->serial==m->serial && p->result<0) {
-        snprintf(m->app.status,sizeof(m->app.status),_("The provider could not start: %s"),strerror(-p->result));
+        snprintf(m->app.status,sizeof(m->app.status),_("The provider could not start: %s"),ciuki_strerror(-p->result));
         struct du_widget *label=du_get(&m->ui,FN_STATUS);if (label) du_set_text(label,m->app.status);
     }
 }

@@ -120,7 +120,7 @@ static void build(struct ns_ui *a)
         add(a,DU_BUTTON,S_ENTIRE,352,366,166,26,a->entire ? _("&Back to Workgroup") : _("&Entire Network"));
         add(a,DU_LABEL,5207,20,410,598,22,a->entire ? _("Open a workgroup to view its computers.") : _("Computers appear after browsing and resource announcements."));
     }
-    add(a,DU_LABEL,S_STATUS,20,450,598,36,a->error ? strerror(a->error) : _("Sharing settings are current."));u->dirty=1;
+    add(a,DU_LABEL,S_STATUS,20,450,598,36,a->error ? ciuki_strerror(a->error) : _("Sharing settings are current."));u->dirty=1;
     if (a->job.started) for (unsigned i=0;i<u->count;i++) u->widgets[i].disabled=1;
 }
 static int copy_edit(struct ns_ui *a,int id,char *out,size_t cap)

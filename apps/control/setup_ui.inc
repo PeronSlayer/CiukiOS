@@ -54,7 +54,7 @@ static void setup_poll(struct cp_app *a)
         if(a->page==CP_UNINSTALL)build(a);
         text(a,C_STATUS,a->setup.error ? _("Startup disk could not be created. Check the disk and retry.") : _("Startup disk created and verified."));
         if(a->setup.error) {
-            char message[256];snprintf(message,sizeof(message),_("Cannot create the startup disk (%s). Insert a writable floppy in drive A: and choose Create Disk to retry."),strerror(-a->setup.error));
+            char message[256];snprintf(message,sizeof(message),_("Cannot create the startup disk (%s). Insert a writable floppy in drive A: and choose Create Disk to retry."),ciuki_strerror(-a->setup.error));
             du_message(a->ui,CP_SETUP_CREATE,_("Startup Disk"),message,DU_DLG_ICON_WARNING,NULL,0,0,0);
         }
         if(a->close_pending)cp_close(a);return;
@@ -70,7 +70,7 @@ static void setup_poll(struct cp_app *a)
         du_message(a->ui,CP_SETUP_CD,_("CiukiOS Setup"),error==CP_COMPONENT_WRONG_CD ? _("This CD belongs to another build. Insert the matching CiukiOS Setup CD, then choose Retry.") : _("Insert the CiukiOS Setup CD, then choose Retry."),DU_DLG_ICON_INFO,buttons,2,0,1);
     } else if (error) {
         a->setup_todo=0;
-        char message[160]; snprintf(message,sizeof(message),_("Component operation incomplete: %s. Refresh to inspect installed files."),strerror(-error));
+        char message[160]; snprintf(message,sizeof(message),_("Component operation incomplete: %s. Refresh to inspect installed files."),ciuki_strerror(-error));
         text(a,C_STATUS,message);
     } else if (a->setup_todo) setup_next(a);
     else text(a,C_STATUS,a->setup.action<0 ? _("Select the components to install or remove.") : _("Components updated."));

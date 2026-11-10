@@ -1,0 +1,148 @@
+# CiukiOS sysrecovery: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS sysrecovery\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "ScanDisk has not checked drive %c: at this start.\n"
+msgstr "ScanDisk non ha controllato l'unità %c: a questo avvio.\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "ScanDisk could not check drive %c: (error %d).\n"
+msgstr "ScanDisk non è riuscito a controllare l'unità %c: (errore %d).\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "ScanDisk checked drive %c: because CiukiOS was not shut down properly.\n"
+msgstr "ScanDisk ha controllato l'unità %c: perché CiukiOS non è stato arrestato correttamente.\n"
+
+#: apps/sysrecovery/scanreport.c
+msgid "ScanDisk did not find any errors on this drive.\n"
+msgstr "ScanDisk non ha trovato errori in questa unità.\n"
+
+#: apps/sysrecovery/scanreport.c
+msgid "ScanDisk found errors on this drive and fixed them all.\n"
+msgstr "ScanDisk ha trovato errori in questa unità e li ha corretti tutti.\n"
+
+#: apps/sysrecovery/scanreport.c
+msgid "ScanDisk found errors on this drive. They will be fixed the next time CiukiOS starts.\n"
+msgstr "ScanDisk ha trovato errori in questa unità. Verranno corretti al prossimo avvio di CiukiOS.\n"
+
+#: apps/sysrecovery/scanreport.c
+msgid "ScanDisk found errors on this drive. Some of them could not be fixed.\n"
+msgstr "ScanDisk ha trovato errori in questa unità. Alcuni non è stato possibile correggerli.\n"
+
+#: apps/sysrecovery/scanreport.c
+msgid "ScanDisk found errors on this drive.\n"
+msgstr "ScanDisk ha trovato errori in questa unità.\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "  %u lost file fragments (%u allocation units)%s\n"
+msgstr "  %u frammenti di file persi (%u unità di allocazione)%s\n"
+
+#: apps/sysrecovery/scanreport.c
+msgid " saved in"
+msgstr " salvati in"
+
+#: apps/sysrecovery/scanreport.c
+msgid " freed"
+msgstr " liberati"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "    %u files in \\%s\n"
+msgstr "    %u file in \\%s\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "  %u cross-linked files, %u copied\n"
+msgstr "  %u file con collegamenti incrociati, %u copiati\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "  %u invalid allocation chains ended\n"
+msgstr "  %u catene di allocazione non valide terminate\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "  %u file sizes corrected\n"
+msgstr "  %u dimensioni di file corrette\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "  %u invalid directory entries corrected\n"
+msgstr "  %u voci di cartella non valide corrette\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "  %u sectors of the file allocation table copies did not match\n"
+msgstr "  %u settori delle copie della tabella di allocazione dei file non corrispondevano\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "  %u bad sectors: %u free units marked bad, %u units moved\n"
+msgstr "  %u settori danneggiati: %u unità libere contrassegnate come danneggiate, %u unità spostate\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "  %u unreadable sectors in the system area\n"
+msgstr "  %u settori illeggibili nell'area di sistema\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "  First damaged entry: %s\n"
+msgstr "  Prima voce danneggiata: %s\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "\n%14s bytes total disk space\n"
+msgstr "\n%14s byte di spazio totale su disco\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "%14s bytes in bad sectors\n"
+msgstr "%14s byte in settori danneggiati\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "%14s bytes in %s folders\n"
+msgstr "%14s byte in %s cartelle\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "%14s bytes in %s user files\n"
+msgstr "%14s byte in %s file dell'utente\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "%14s bytes available on disk\n"
+msgstr "%14s byte disponibili su disco\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "%14s bytes in each allocation unit\n"
+msgstr "%14s byte in ogni unità di allocazione\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "%14s total allocation units on disk\n"
+msgstr "%14s unità di allocazione totali su disco\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "%14s available allocation units\n"
+msgstr "%14s unità di allocazione disponibili\n"
+
+#: apps/sysrecovery/scanreport.c
+#, c-format
+msgid "%14s sectors read by the surface scan\n"
+msgstr "%14s settori letti dall'analisi della superficie\n"

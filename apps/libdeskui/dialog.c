@@ -1183,7 +1183,7 @@ static void file_newdir_accept(struct du_ui *u)
     char path[DU_TEXT_MAX]; join(path, d->folder, start);
     int r = f->make_dir(f->make_dir_ctx, path);
     if (r) {
-        char text[320]; snprintf(text, sizeof(text), _("The folder could not be created:\n%.100s\n%.100s"), start, strerror(r < 0 ? -r : r));
+        char text[320]; snprintf(text, sizeof(text), _("The folder could not be created:\n%.100s\n%.100s"), start, ciuki_strerror(r < 0 ? -r : r));
         sub_open(u, SUB_MESSAGE, text, DU_DLG_ICON_ERROR, NULL); return;
     }
     char folder[DU_TEXT_MAX]; snprintf(folder, sizeof(folder), "%s", d->folder);

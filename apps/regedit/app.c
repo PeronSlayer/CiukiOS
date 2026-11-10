@@ -11,7 +11,7 @@ static const char *const root_names[] = {"System", "Desktop", "Programs", "Users
 static const char *const type_names[] = {"", N_("String"), N_("Integer"), N_("Boolean"), N_("Binary")};
 static void error(struct re_app *a, const char *what, int e)
 {
-    char text[512]; snprintf(text, sizeof(text), "%s: %s", what, strerror(e));
+    char text[512]; snprintf(text, sizeof(text), "%s: %s", what, ciuki_strerror(e));
     du_message(a->ui, RE_ERROR, _("Registry Editor"), text, DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
 }
 static void free_values(struct re_app *a)

@@ -65,7 +65,7 @@ static void message(struct du_window *w,const struct desk_packet *p,void *ctx)
     if (p->opcode==DESK_TASK_RESULT && p->request==DESK_LAUNCH && p->serial==m->serial) {
         m->pending=0;
         ide_run_result(&m->app.model,p->result);
-        if (p->result<0) { char text[128]; snprintf(text,sizeof(text),_("Launch failed: %s"),strerror(-p->result));
+        if (p->result<0) { char text[128]; snprintf(text,sizeof(text),_("Launch failed: %s"),ciuki_strerror(-p->result));
             du_message(&m->ui,IDE_MESSAGE,"CiukIDE",text,DU_DLG_ICON_ERROR,NULL,0,0,0); }
         ide_refresh(&m->app);
     }
@@ -74,7 +74,7 @@ static int close_request(struct du_window *w,void *ctx)
 {
     (void)w; struct ide_main *m=ctx;
     int r=ide_save(&m->app);
-    if (r) { char text[128]; snprintf(text,sizeof(text),_("Save failed: %s"),strerror(-r));
+    if (r) { char text[128]; snprintf(text,sizeof(text),_("Save failed: %s"),ciuki_strerror(-r));
         du_message(&m->ui,IDE_MESSAGE,"CiukIDE",text,DU_DLG_ICON_ERROR,NULL,0,0,0); return 0; }
     if (m->app.job.pid) { kill(m->app.job.pid,SIGTERM); m->closing=1; return 0; }
     return 1;
@@ -103,12 +103,12 @@ static void idle(void *ctx)
         du_job_finish(&m->opening);
         if (m->quiet && (m->load_error || m->open_revision!=m->app.editor.revision || m->app.editor.modified)) { /* default sample missing or already typing: no dialog */ }
         else if (!m->load_error && m->open_revision==m->app.editor.revision && !m->app.editor.modified) ide_adopt_project(&m->app,m->loaded);
-        else du_message(&m->ui,IDE_MESSAGE,"CiukIDE",m->load_error ? strerror(-m->load_error) : _("Project loaded; save the current edits before opening it again."),DU_DLG_ICON_ERROR,NULL,0,0,0);
+        else du_message(&m->ui,IDE_MESSAGE,"CiukIDE",m->load_error ? ciuki_strerror(-m->load_error) : _("Project loaded; save the current edits before opening it again."),DU_DLG_ICON_ERROR,NULL,0,0,0);
         free_project(m); m->folder=NULL; m->quiet=0;
     } else if (m->folder && !m->opening.started && m->window.configured && !m->ui.dirty && m->ui.frame_count) {
         m->open_revision=m->app.editor.revision;
         int r=du_job_start_ui(&m->opening,read_project,m,&m->ui);
-        if (r) { m->folder=NULL; du_message(&m->ui,IDE_MESSAGE,"CiukIDE",strerror(-r),DU_DLG_ICON_ERROR,NULL,0,0,0); }
+        if (r) { m->folder=NULL; du_message(&m->ui,IDE_MESSAGE,"CiukIDE",ciuki_strerror(-r),DU_DLG_ICON_ERROR,NULL,0,0,0); }
     }
     if (m->closing && !m->app.job.pid) du_window_close(&m->window);
 }

@@ -49,7 +49,7 @@ static void select_face(struct cp_app *a, unsigned selected)
         (a->fonts[selected].path[0] ? (snprintf(filename,sizeof(filename),"%s",a->fonts[selected].path),0) : path(a, a->fonts[selected].file, filename, sizeof(filename)))==0 &&
         !ciuki_font_open(filename, &a->font_face))
         preview_status(a);
-    else snprintf(a->font_status, sizeof(a->font_status), _("Font preview unavailable: %s"), strerror(errno));
+    else snprintf(a->font_status, sizeof(a->font_status), _("Font preview unavailable: %s"), ciuki_strerror(errno));
 }
 static int before(const struct cp_font_entry *a, const struct cp_font_entry *b)
 {
@@ -159,7 +159,7 @@ static void enumerate(struct cp_app *a)
 {
     a->fonts_loaded = 1; a->font_count = a->font_selected = a->font_skipped = 0;
     DIR *d = opendir(directory(a));
-    if (!d) { snprintf(a->font_status, sizeof(a->font_status), _("Font store unavailable: %s"), strerror(errno)); return; }
+    if (!d) { snprintf(a->font_status, sizeof(a->font_status), _("Font store unavailable: %s"), ciuki_strerror(errno)); return; }
     struct dirent *entry; unsigned skipped = 0;
     while ((entry = readdir(d))) {
         size_t n = strlen(entry->d_name);
@@ -231,7 +231,7 @@ static void read_fonts(void *arg)
     if(j->operation==CP_FONT_DELETE)j->error=a->host.font_remove(a->host.ctx,&j->remove);
     enumerate(a);
     if(j->operation)snprintf(a->font_status,sizeof(a->font_status),j->error ? _("Font change failed: %s") : j->operation==CP_FONT_INSTALL ? _("Font installed.") : _("Font removed."),
-        j->error ? strerror(-j->error) : "");
+        j->error ? ciuki_strerror(-j->error) : "");
 }
 static void change(struct cp_app *a,int operation,const char *source,int copy)
 {
@@ -320,7 +320,7 @@ int cp_fonts_event(struct cp_app *a, const struct du_event *e)
         struct du_file_options opts={.title=_("Install New Font"),.folder="/",.filters=&filter,.filter_count=1,
             .flags=DU_FILE_FILE_MUST_EXIST|DU_FILE_PATH_MUST_EXIST|DU_FILE_NO_NEW_FOLDER|DU_FILE_READONLY_BOX|DU_FILE_READONLY};
         int result=du_file_open(a->ui,CP_FONT_PICK,&opts);
-        if(result)snprintf(a->font_status,sizeof(a->font_status),_("Cannot open font folder: %s"),strerror(-result));
+        if(result)snprintf(a->font_status,sizeof(a->font_status),_("Cannot open font folder: %s"),ciuki_strerror(-result));
         else for(unsigned i=0;i<a->ui->dialog.count;i++)if(a->ui->dialog.items[i].kind==DU_CHECKBOX)
             du_set_text(&a->ui->dialog.items[i],_("&Copy fonts to Fonts folder"));
         return 1;

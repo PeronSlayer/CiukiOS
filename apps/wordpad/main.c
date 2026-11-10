@@ -170,13 +170,13 @@ static void idle(void *arg)
         if (!r && m->length > WP_FILE_MAX) r = -EFBIG;
         if (!r) r = wp_open_bytes(&m->app, m->resolved, m->raw, m->length);
         if (r) du_message(&m->ui, 999, "WordPad", (r == -ENOTSUP || r == -EINVAL) && m->app.reason ? m->app.reason :
-                          r == -EFBIG ? _("The file is larger than 16 MiB.") : strerror(-r), DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
+                          r == -EFBIG ? _("The file is larger than 16 MiB.") : ciuki_strerror(-r), DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
         free(m->raw); m->raw = NULL; m->path = NULL;
         wp_refresh(&m->app);
     } else if (m->path && !m->opening.started && m->window.configured && !m->ui.dirty && m->ui.frame_count) {
         m->open_revision = m->app.doc.revision;
         int r = du_job_start_ui(&m->opening, load_argument, m, &m->ui);
-        if (r) { du_message(&m->ui, 999, "WordPad", strerror(-r), DU_DLG_ICON_ERROR, NULL, 0, 0, 0); m->path = NULL; }
+        if (r) { du_message(&m->ui, 999, "WordPad", ciuki_strerror(-r), DU_DLG_ICON_ERROR, NULL, 0, 0, 0); m->path = NULL; }
     }
 }
 

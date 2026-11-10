@@ -180,7 +180,7 @@ static void poll_service(struct desktop *);
 static void file_error(struct desktop *d, int r, int notice)
 {
     char text[180];
-    snprintf(text, sizeof(text), _("Cannot complete the file operation.\n%s (%d)\n%s"), strerror(-r), -r,
+    snprintf(text, sizeof(text), _("Cannot complete the file operation.\n%s (%d)\n%s"), ciuki_strerror(-r), -r,
         r == -EINVAL ? _("A name cannot contain \\ / : * ? \" < > | or end in a space or dot.") :
         r == -EEXIST ? _("A file or folder with that name already exists.") : _("The original item is kept when the operation fails."));
     if (notice) desk_shell_notice(d, _("Desktop"), text, 1);
@@ -950,7 +950,7 @@ static int folder_execute(struct desktop *d,const struct folder_command *q)
         char text[360],type[48],parent[FM_PATH]; const struct fm_entry *e=&m->entries[index];
         if ((r=fm_parent(parent,path))) return r;
         char display[FM_PATH]; if ((r=fm_display_path(display,parent))) return r;
-        snprintf(text,sizeof(text),"%.100s\n\nType: %s\nLocation: %.160s\nSize: %llu bytes",e->name,
+        snprintf(text,sizeof(text),_("%.100s\n\nType: %s\nLocation: %.160s\nSize: %llu bytes"),e->name,
             fm_type_name(e,type,sizeof(type)),display,(unsigned long long)e->meta.size);
         desk_shell_message(d,_("Properties"),text,0);
     }
@@ -1030,7 +1030,7 @@ void desk_folder_shortcut_action(struct desktop *d, unsigned action)
     else if (action==2 && f->wizard==2) { ++f->wizard_serial; f->wizard=1; f->wizard_focus=0; }
     else if (action==2 && f->wizard==3) { char parent[FM_PATH]; r=fm_parent(parent,f->picker->path); if (!r) r=shortcut_picker(d,parent); }
     else if (action==3 && f->wizard==1) {
-        if (d->wake) { r=folder_async_check(d); if (r) snprintf(f->wizard_error,sizeof(f->wizard_error),"%s (%d)",strerror(-r),-r); shortcut_damage(d); return; }
+        if (d->wake) { r=folder_async_check(d); if (r) snprintf(f->wizard_error,sizeof(f->wizard_error),"%s (%d)",ciuki_strerror(-r),-r); shortcut_damage(d); return; }
         r=shortcut_command(f);
         if (!r && !desk_target_url(f->shortcut_target)) {
             char path[FM_PATH]; struct fm_meta meta;
@@ -1060,7 +1060,7 @@ void desk_folder_shortcut_action(struct desktop *d, unsigned action)
             if (!r) { f->shortcut_item=item; ++f->wizard_serial; strcpy(f->shortcut_target,path); f->shortcut_args[0]=0; f->wizard=1; f->wizard_focus=0; }
         } else r=-ENOENT;
     }
-    if (r) snprintf(f->wizard_error,sizeof(f->wizard_error),"%s (%d)",strerror(-r),-r);
+    if (r) snprintf(f->wizard_error,sizeof(f->wizard_error),"%s (%d)",ciuki_strerror(-r),-r);
     shortcut_damage(d);
 }
 void desk_folder_shortcut_key(struct desktop *d, int code, unsigned ch)
@@ -1079,7 +1079,7 @@ void desk_folder_shortcut_key(struct desktop *d, int code, unsigned ch)
     } else if (code==DU_KEY_ENTER && f->wizard==3 && f->wizard_focus==1 && f->picker->count && f->picker->entries[f->picker->active].meta.type==FM_DIR) {
         struct desk_file_item item; int r=model_item(d,f->picker,f->picker->active,&item);
         if (!r) r=shortcut_picker_item(d,&item);
-        if (r) snprintf(f->wizard_error,sizeof(f->wizard_error),"%s",strerror(-r));
+        if (r) snprintf(f->wizard_error,sizeof(f->wizard_error),"%s",ciuki_strerror(-r));
     } else if (code==DU_KEY_ENTER || (code==DU_KEY_SPACE && f->wizard_focus>0 && (f->wizard!=3 || f->wizard_focus>1))) {
         desk_folder_shortcut_action(d,f->wizard_focus>=1 ? (unsigned)f->wizard_focus : 3); return;
     } else if (f->wizard_focus==0) {

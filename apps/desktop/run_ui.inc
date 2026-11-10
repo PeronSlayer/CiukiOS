@@ -123,8 +123,8 @@ void desk_run_browse_ready(struct desktop *d,const char *path,const struct du_fi
     if (error) {
         /* Keep the picker and allow a new path or Cancel after an I/O error. */
         if (d->focus>=0 && d->clients[d->focus].internal==DESK_INTERNAL_RUN)
-            desk_shell_message(d,_("Browse"),strerror(-error),1);
-        else desk_shell_notice(d,_("Browse"),strerror(-error),1);
+            desk_shell_message(d,_("Browse"),ciuki_strerror(-error),1);
+        else desk_shell_notice(d,_("Browse"),ciuki_strerror(-error),1);
     } else {
         (void)du_file_dialog(r->browser,1,0,_("Browse"),path,"",run_lister,d);
     }
@@ -168,7 +168,7 @@ void desk_run_result(struct desktop *d,const char *command,int error)
      * catalog lookup for a possibly null format here. */
     const char *format=_("'%.120s' could not be started.\n%s (%d). Check the name and try again.");
     if (!format) format="%s%s%d";   /* never taken: the lookup is never NULL */
-    char text[240]; snprintf(text,sizeof(text),format,command,strerror(-error),-error);
+    char text[240]; snprintf(text,sizeof(text),format,command,ciuki_strerror(-error),-error);
     if (i>=0 && d->focus==i) desk_shell_message(d,C_("dialog title","Run"),text,1);
     else desk_shell_notice(d,C_("dialog title","Run"),text,1);
 }

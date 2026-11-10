@@ -987,7 +987,7 @@ static int folder_event(struct du_ui *u, const struct du_event *e)
         char path[DU_TEXT_MAX]; copy_str(path, sizeof(path), base);
         { size_t at = strlen(path); if (at && path[at - 1] != '/' && at + 1 < sizeof(path)) path[at++] = '/', path[at] = 0; copy_str(path + at, sizeof(path) - at, name); }
         int r = s->make_dir(s->make_dir_ctx, path);
-        if (r || s->count >= NODE_MAX) { char t[96]; snprintf(t, sizeof(t), _("The folder could not be created: %s"), strerror(r < 0 ? -r : r ? r : ENOSPC)); du_set_text(&u->dialog.items[BF_STATUS], t); du_invalidate(u, u->dialog.items[BF_STATUS].box); return 1; }
+        if (r || s->count >= NODE_MAX) { char t[96]; snprintf(t, sizeof(t), _("The folder could not be created: %s"), ciuki_strerror(r < 0 ? -r : r ? r : ENOSPC)); du_set_text(&u->dialog.items[BF_STATUS], t); du_invalidate(u, u->dialog.items[BF_STATUS].box); return 1; }
         struct node *c = &s->nodes[s->count++];
         memset(c, 0, sizeof(*c)); c->parent = s->selected; c->depth = (uint8_t)(s->nodes[s->selected].depth + 1); c->loaded = 1;
         snprintf(c->name, sizeof(c->name), "%s", name);

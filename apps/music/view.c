@@ -74,7 +74,7 @@ void music_update(struct music_app *a, const struct music_snapshot *s)
     int error=a->local_error ? a->local_error : s->error;
     if (error) {
         const char *file=acc_basename(s->error_path[0] ? s->error_path : name);
-        const char *reason=error==-EINVAL ? _("Unsupported file or invalid playlist") : strerror(-error);
+        const char *reason=error==-EINVAL ? _("Unsupported file or invalid playlist") : ciuki_strerror(-error);
         char suffix[200]; snprintf(suffix,sizeof(suffix),"...: %s",reason);
         int room=u->canvas.width-16-du_text_width(_("Cannot open "))-du_text_width(suffix);
         size_t fit=desk_text_fit_chars(desk_theme->font_ui,file,room>0 ? room : 0);

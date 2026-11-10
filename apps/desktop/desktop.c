@@ -1397,7 +1397,7 @@ static void settings_save_failed(struct desktop *d,int error)
     fprintf(stderr,"[desktop] settings operation=%s path=\"%s\" error=%d\n",
         settings_snapshot_error ? "read-before-save" : "save",path,error);
     char body[256];
-    snprintf(body,sizeof(body),"%s: %s (%d)",path,strerror(error),error);
+    snprintf(body,sizeof(body),"%s: %s (%d)",path,ciuki_strerror(error),error);
     desk_shell_notify(d,_("Settings not saved"),body,DU_DLG_ICON_ERROR,SH_NOTIFY_DETAILS);
 }
 static int settings_save(struct desktop *d)
@@ -2355,7 +2355,7 @@ static void startup_launch(struct desktop *d,const char *name)
 {
     d->action=-1;
     for (unsigned i=0;i<d->program_count;i++) if (!strcmp(d->programs[i].name,name)) d->action=(int)i;
-    if (d->action<0) snprintf(d->notice,sizeof(d->notice),"%.40s is not in /Programs",name);
+    if (d->action<0) snprintf(d->notice,sizeof(d->notice),_("%.40s is not in /Programs"),name);
 }
 /* fx-selftest (docs/design/self-test.md): on a T self-test boot the kernel's
  * inventory row 0x7F000 asks for one DOS box ("launch-dosbox", once per
@@ -4399,7 +4399,7 @@ int main(int argc, char **argv)
         if ((d->shell_test && d->shell_stage!=shell_stage_shown) || (d->tasks_test && d->tasks_stage!=shell_stage_shown)) {
             /* Lead diagnostics: the shell test's stage is visible in the runner's screenshot. */
             shell_stage_shown=d->tasks_test ? d->tasks_stage : d->shell_stage;
-            snprintf(d->notice,sizeof(d->notice),"%s stage %u programs %u",d->tasks_test ? "tasks" : "shell",
+            snprintf(d->notice,sizeof(d->notice),"%s stage %u programs %u",d->tasks_test ? "tasks" : "shell", /* l10n-ignore: lead diagnostics, test stage text */
                      (unsigned)shell_stage_shown,d->program_count);
             desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,DESK_BAR},d->width,d->height);
         }

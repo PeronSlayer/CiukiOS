@@ -83,7 +83,7 @@ static void briefcase_select(struct files_app *a)
     unsigned i=d->items[8].active;o->briefcase_index=i;
     if(i<o->briefcase.count) {
         du_set_text(&d->items[10],o->briefcase.records[i].source);
-        snprintf(d->text,sizeof(d->text),"%s. Updates copy changed files in either direction. When both changed, choose the original or Briefcase copy.",fm_briefcase_state_name(o->briefcase_states[i]));
+        snprintf(d->text,sizeof(d->text),_("%s. Updates copy changed files in either direction. When both changed, choose the original or Briefcase copy."),fm_briefcase_state_name(o->briefcase_states[i]));
     } else { du_set_text(&d->items[10],"");snprintf(d->text,sizeof(d->text),_("This Briefcase has no related files. Use Send To > Briefcase to add files or folders.")); }
     for(unsigned k=0;k<8;k++)if(k!=1 && k!=2 && k!=7)d->items[k].disabled=i>=o->briefcase.count;
     du_invalidate(a->ui,d->box);

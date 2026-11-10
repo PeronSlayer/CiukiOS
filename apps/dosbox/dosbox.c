@@ -340,7 +340,7 @@ static int window_action(int action, uint32_t id, uint32_t generation, int fulls
         else if (dosbox_pif_save(&window.draft,NULL,pif,sizeof(pif))) {
             int error=errno;
             if (error==EINVAL) snprintf(text,sizeof(text),_("A .PIF file needs the program's full path (X:\\FOLDER\\PROGRAM.EXE)."));
-            else snprintf(text,sizeof(text),_("Cannot write the .PIF file beside the program: %s."),strerror(error));
+            else snprintf(text,sizeof(text),_("Cannot write the .PIF file beside the program: %s."),ciuki_strerror(error));
             db_notice(&window,text);
         } else { snprintf(text,sizeof(text),_("Wrote %s beside the program."),pif); db_notice(&window,text); }
     }
@@ -749,7 +749,7 @@ int main(int argc, char **argv)
         struct ciuki_dosvm_command image;
         command(&image, 0, 0);
         failure = _("Unable to start");
-        snprintf(detail, sizeof(detail), "%s", error==EBUSY ? _("A COM or LPT port is in use. Check Game properties.") : strerror(error));
+        snprintf(detail, sizeof(detail), "%s", error==EBUSY ? _("A COM or LPT port is in use. Check Game properties.") : ciuki_strerror(error));
         if (error == EIO && !ciuki_dosvm(CIUKI_DOSVM_IMAGE_QUERY, &image) && image.state == CIUKI_DOSVM_IMAGE_MISMATCH)
             snprintf(detail, sizeof(detail), _("The DOS system files are damaged (checksum mismatch)."));
         loading = 1; result = 1;
@@ -838,7 +838,7 @@ int main(int argc, char **argv)
                 if (window.marking) db_end_mark(&window,id,generation);
                 dos_clip_policy(window.profile.fast_paste);
                 int error=(packet.flags==3 && (autorun_next<autorun_count)) ? -EBUSY : dos_clip_action(packet.flags);
-                if (error) { snprintf(fullscreen_notice,sizeof(fullscreen_notice),_("Clipboard: %s"),strerror(-error)); fullscreen_notice_until=now_ms()+3000; notice_painted=0; }
+                if (error) { snprintf(fullscreen_notice,sizeof(fullscreen_notice),_("Clipboard: %s"),ciuki_strerror(-error)); fullscreen_notice_until=now_ms()+3000; notice_painted=0; }
                 else if (packet.flags==4 || packet.flags==5) {
                     /* fx-pif: the window menu's QuickEdit and Exclusive mode
                      * are the Misc page's; keep the profile and the desktop in step. */
@@ -859,7 +859,7 @@ int main(int argc, char **argv)
                 else {
                     command(&c,id,generation);
                     if (ciuki_dosvm(CIUKI_DOSVM_FULLSCREEN,&c)) {
-                        snprintf(fullscreen_notice,sizeof(fullscreen_notice),"%s",strerror(errno));
+                        snprintf(fullscreen_notice,sizeof(fullscreen_notice),"%s",ciuki_strerror(errno));
                         fullscreen_notice_until=now_ms()+3000;
                         notice_painted=0;
                     }
@@ -1035,7 +1035,7 @@ int main(int argc, char **argv)
              * itself (watchdog, display error); the game keeps running. */
             fullscreen_title=fullscreen_painted ? _("Back in the window") : _("Full screen unavailable");
             snprintf(fullscreen_notice,sizeof(fullscreen_notice),"%s",
-                     fullscreen_painted ? dosbox_return_text((int)c.reason) : strerror((int)c.reason));
+                     fullscreen_painted ? dosbox_return_text((int)c.reason) : ciuki_strerror((int)c.reason));
             fullscreen_notice_until=now_ms()+3000;
             notice_painted=0;
         }
@@ -1120,7 +1120,7 @@ int main(int argc, char **argv)
             if (!autorun_at) autorun_at = now_ms();
             if (autorun_step(id, generation, focused, !!(c.changed&CIUKI_DOSVM_SHELL_READY))) {
                 failure = _("Unable to start");
-                snprintf(detail, sizeof(detail), "%s", errno==EBUSY ? _("A COM or LPT port is in use. Check Game properties.") : strerror(errno));
+                snprintf(detail, sizeof(detail), "%s", errno==EBUSY ? _("A COM or LPT port is in use. Check Game properties.") : ciuki_strerror(errno));
                 result = 1;
                 goto panel;
             }

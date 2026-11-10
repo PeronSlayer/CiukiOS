@@ -46,7 +46,7 @@ int shell_screenshot(struct shell *s, const char *path)
     memset(&q, 0, sizeof(q));
     q.version = CIUKI_DISPLAY_CAPTURE_VERSION; q.size = sizeof(q);
     if (ciuki_devctl(-1, DISPLAY_GET_CAPTURE, &q, sizeof(q)) < 0) {
-        shell_printf(s, _("ciuki-screenshot: capture query: %s\n"), strerror(errno));
+        shell_printf(s, _("ciuki-screenshot: capture query: %s\n"), ciuki_strerror(errno));
         return 1;
     }
     if (!q.width || !q.height || q.width > 2048 || q.height > 2048) { shell_printf(s, _("ciuki-screenshot: no panel\n")); return 1; }
@@ -55,13 +55,13 @@ int shell_screenshot(struct shell *s, const char *path)
     if (!pixels) { shell_printf(s, _("ciuki-screenshot: out of memory\n")); return 1; }
     q.address = (uint32_t)(uintptr_t)pixels; q.capacity = bytes; q.bytes = 0;
     if (ciuki_devctl(-1, DISPLAY_GET_CAPTURE, &q, sizeof(q)) < 0) {
-        shell_printf(s, _("ciuki-screenshot: capture: %s\n"), strerror(errno));
+        shell_printf(s, _("ciuki-screenshot: capture: %s\n"), ciuki_strerror(errno));
         free(pixels);
         return 1;
     }
     uint32_t row = (q.width * 3 + 3) & ~3u, image = row * q.height;
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0) { shell_printf(s, _("ciuki-screenshot: %s: %s\n"), path, strerror(errno)); free(pixels); return 1; }
+    if (fd < 0) { shell_printf(s, _("ciuki-screenshot: %s: %s\n"), path, ciuki_strerror(errno)); free(pixels); return 1; }
     uint8_t header[54];
     memset(header, 0, sizeof(header));
     header[0] = 'B'; header[1] = 'M';
@@ -79,7 +79,7 @@ int shell_screenshot(struct shell *s, const char *path)
     if (!line) e = -1;
     free(line); free(pixels);
     if (close(fd)) e = -1;
-    if (e) { shell_printf(s, _("ciuki-screenshot: write %s: %s\n"), path, strerror(errno)); return 1; }
+    if (e) { shell_printf(s, _("ciuki-screenshot: write %s: %s\n"), path, ciuki_strerror(errno)); return 1; }
     shell_audit(s, "screenshot %s %ux%u", path, q.width, q.height);  /* l10n-ignore */
     shell_printf(s, _("ciuki-screenshot: %s (%ux%u, %u bytes)\n"), path, q.width, q.height, 54 + image);
     return 0;

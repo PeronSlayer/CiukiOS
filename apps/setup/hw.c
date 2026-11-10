@@ -169,7 +169,7 @@ void st_hw_evaluate(struct st_app *a)
     a->row_count = 0; a->stop = ST_STOP_NONE; a->report_length = 0;
     /* Processor: the loader refuses CPUs without CMOV, so Setup runs on one that has it. */
     if (a->devices_ok && a->devices.cpu_brand[0]) trimmed(text, sizeof(text), a->devices.cpu_brand);
-    else if (a->devices_ok) snprintf(text, sizeof(text), "%.16s family %u model %u stepping %u", a->devices.cpu_vendor,
+    else if (a->devices_ok) snprintf(text, sizeof(text), "%.16s family %u model %u stepping %u", a->devices.cpu_vendor, /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
                                      a->devices.cpu_family, a->devices.cpu_model, a->devices.cpu_stepping);
     else snprintf(text, sizeof(text), "i686-class processor"); /* l10n-ignore: HARDWARE.TXT report / technical names stay English */
     row(a, ST_MARK_OK, N_("Processor"), N_("%s, CMOV present"), text);

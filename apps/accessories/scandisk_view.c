@@ -112,7 +112,7 @@ static void *check_worker(void *ctx)
     struct scandisk_worker *w=ctx;
     if (ciuki_scandisk(w->drive,w->flags,&w->result)) {
         w->error=errno;
-        snprintf(w->report,sizeof(w->report),_("ScanDisk could not check drive %c: (%s)."),'A'+w->drive,strerror(w->error));
+        snprintf(w->report,sizeof(w->report),_("ScanDisk could not check drive %c: (%s)."),'A'+w->drive,ciuki_strerror(w->error));
     } else {
         (void)scandisk_log("",&w->result,(int64_t)time(NULL));
         size_t n=scandisk_text(&w->result,w->report,sizeof(w->report));
@@ -141,7 +141,7 @@ static void check_next(struct scandisk_app *a)
     }
     if (e) {
         free(w); a->pending=0; finish(a);
-        snprintf(a->report,sizeof(a->report),_("ScanDisk could not start its worker (%s)."),strerror(e));
+        snprintf(a->report,sizeof(a->report),_("ScanDisk could not start its worker (%s)."),ciuki_strerror(e));
         du_message(a->ui,SD_RESULT,"ScanDisk",a->report,DU_DLG_ICON_ERROR,NULL,0,0,0);
     } else { a->worker=w; du_timer_start(a->ui,SD_TIMER,50000000ull,1); }
 }
