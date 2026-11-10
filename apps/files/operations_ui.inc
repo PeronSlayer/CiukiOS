@@ -362,7 +362,7 @@ static int operations_command(struct files_app *a,int id)
         if(e)error_box(a,_("Briefcase"),_("Cannot open the Briefcase:"),e);return 1;
     }
     if (id==FILES_UNDO) {
-        int e=job_begin(a); char *paths[]={FM_UNDO_FILE};
+        int e=job_begin(a); char *paths[]={(char *)FM_UNDO_FILE};
         if (!e) e=fm_job_start(&a->job,&a->model.fs,FM_MOVE,paths,1,a->model.path[0]?a->model.path:"/");
         if (!e) { a->transfer->prepare=operations_undo_prepare; a->transfer->ctx=a; job_launch(a); }
         else error_box(a,_("Undo"),_("Cannot undo the last file operation:"),e);

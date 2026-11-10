@@ -3,6 +3,7 @@
 #include "worker_role.h"
 #include "desktop.h"
 #include "../systools/systools.h"
+#include "../systools/schedule_path.h"
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -33,7 +34,8 @@ struct desk_schedsvc {
 static int file_load(void *ctx, char *text, size_t cap, size_t *length)
 {
     (void)ctx;
-    FILE *f = fopen(SS_PATH, "rb");
+    char path[320];
+    FILE *f = fopen(ss_session_path(path, sizeof(path)), "rb");
     if (!f) return -(errno ? errno : ENOENT);
     size_t n = fread(text, 1, cap, f);
     int bad = ferror(f), more = !bad && n == cap && fgetc(f) != EOF;
@@ -46,14 +48,15 @@ static int file_load(void *ctx, char *text, size_t cap, size_t *length)
 static int file_save(void *ctx, const char *text, size_t length)
 {
     (void)ctx;
-    static const char temp[] = SS_PATH ".new";
+    char path[320], temp[336];
+    snprintf(temp, sizeof(temp), "%s.new", ss_session_path(path, sizeof(path)));
     FILE *f = fopen(temp, "wb");
     if (!f) return -(errno ? errno : EIO);
     int e = fwrite(text, 1, length, f) == length ? 0 : -EIO;
     if (!e && fflush(f)) e = -EIO;
     if (!e && fsync(fileno(f))) e = -EIO;
     if (fclose(f) && !e) e = -EIO;
-    if (!e && rename(temp, SS_PATH)) e = -(errno ? errno : EIO);
+    if (!e && rename(temp, path)) e = -(errno ? errno : EIO);
     if (e) remove(temp);
     return e;
 }

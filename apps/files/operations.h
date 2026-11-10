@@ -3,7 +3,8 @@
 #define CIUKI_FILE_OPERATIONS_H
 #include "model.h"
 #include "../desktop/shell_link.h"
-#define FM_UNDO_FILE "/system/settings/files.undo"
+#define FM_UNDO_FILE fm_session_file(FM_SESSION_UNDO)          /* fx-settings-save-2: per user (model.h) */
+#define FM_UNDO_LOCK_FILE fm_session_file(FM_SESSION_UNDO_LOCK)
 #define FM_SENDTO "/Documents/SendTo"
 enum { FILES_UNDO=340, FILES_COPY_TO, FILES_MOVE_TO, FILES_SEND_TO, FILES_SHORTCUT,
        FILES_PASTE_SHORTCUT, FILES_NEW_SHORTCUT, FILES_NEW_BITMAP, FILES_OPEN_WITH,

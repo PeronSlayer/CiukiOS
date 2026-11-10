@@ -5,6 +5,7 @@
 #define CIUKI_FILES_MODEL_H
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #define FM_PATH 1040
 #define FM_NAME 766
 #define FM_ENTRIES 4096
@@ -256,6 +257,32 @@ void fm_drag_free(char **paths, char *types, unsigned count);
 #define RB_POLICY_FILE "/system/settings/recycle.cfg"
 #define RB_DEFAULT_PERCENT 10          /* Windows' default maximum size of the bin, percent of the drive */
 
+/* fx-settings-save-2: the per-user state files Files keeps (Folder Options,
+ * the Undo journal and its lock, the drag data object, the host file
+ * clipboard, the shell hand-off files) live in the session's personal directory (apps/desktop/
+ * personal_dir.h: <profile>/Settings, the HKCU class); the machine folder
+ * only for a profile-less process. Resolved once per translation unit from
+ * the environment, which does not change during a process. The Recycle Bin
+ * policy above stays machine-wide (Windows 98 and XP keep it in
+ * HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket). */
+#include "../desktop/personal_dir.h"
+enum { FM_SESSION_DIR, FM_SESSION_UNDO, FM_SESSION_UNDO_LOCK, FM_SESSION_VIEW, FM_SESSION_DRAG, FM_SESSION_CLIP, FM_SESSION_FILES };
+static inline const char *fm_session_file(unsigned which)
+{
+    static char paths[FM_SESSION_FILES][FM_PATH];
+    static int ready;   /* 0 unresolved, 1 resolving, 2 ready */
+    static const char *const leaves[FM_SESSION_FILES]={NULL,"files.undo","files.undo.lck","files.view","files.drag","files.clip"};
+    if (__atomic_load_n(&ready,__ATOMIC_ACQUIRE)!=2) {
+        int expected=0;
+        if (__atomic_compare_exchange_n(&ready,&expected,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {
+            for (unsigned i=0;i<FM_SESSION_FILES;i++)
+                if (!(i ? desk_session_path(paths[i],FM_PATH,leaves[i]) : desk_session_directory(paths[i],FM_PATH)))
+                    snprintf(paths[i],FM_PATH,"%s%s%s",DESK_MACHINE_SETTINGS_DIR,i ? "/" : "",i ? leaves[i] : "");
+            __atomic_store_n(&ready,2,__ATOMIC_RELEASE);
+        } else while (__atomic_load_n(&ready,__ATOMIC_ACQUIRE)!=2) {}
+    }
+    return paths[which<FM_SESSION_FILES ? which : FM_SESSION_DIR];
+}
 #define RB_LEGACY_TRASH "/Documents/Trash"  /* the pre-G2 desktop Trash folder, migrated into the bin */
 struct rb_item {
     uint32_t index;                    /* INFO2 record number, also in the stored name */

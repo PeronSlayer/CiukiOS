@@ -1635,6 +1635,10 @@ msgid "Cannot start the search:"
 msgstr "Impossibile avviare la ricerca:"
 
 #: apps/files/app.c
+msgid "You must be an administrator to change this setting."
+msgstr "Per modificare questa impostazione è necessario essere amministratori."
+
+#: apps/files/app.c
 msgid "The Recycle Bin settings could not be saved:"
 msgstr "Impossibile salvare le impostazioni del Cestino:"
 

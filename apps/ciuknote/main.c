@@ -7,6 +7,8 @@
 #include "../libdeskui/recent.h"
 #include "../libprint/dialog.h"
 #include "l10n.h"
+#include "../desktop/personal_dir.h"
+#include "../desktop/personal_adopt.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -80,7 +82,15 @@ static void load_argument(void *arg)
 static void load_fonts(void *arg)
 {
     struct cn_app *candidate=arg;
-    if (!cn_fonts_setup(candidate,NULL,"/system/settings/ciuknote.font") &&
+    /* fx-settings-save-2: the font choice is the user's (Notepad keeps it in
+     * HKCU\Software\Microsoft\Notepad): <personal directory>/ciuknote.font
+     * (personal_dir.h), adopting the machine copy an earlier release wrote. */
+    char own[320],legacy[320]; const char *settings=DESK_MACHINE_SETTINGS_DIR "/ciuknote.font";
+    if (desk_personal_path(own,sizeof(own),"ciuknote.font")) {
+        if (desk_session_legacy(legacy,sizeof(legacy),"ciuknote.font")) (void)desk_personal_adopt(own,legacy);
+        settings=own;
+    }
+    if (!cn_fonts_setup(candidate,NULL,settings) &&
         candidate->fonts->apply(candidate->font_ctx,&candidate->ta,&candidate->font_choice))
         cn_fonts_shutdown(candidate);
 }

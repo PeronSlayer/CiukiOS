@@ -216,7 +216,7 @@ enum desk_opcode {
     DESK_GFX_QUERY_ENGINE, DESK_GFX_INFO_ENGINE, /* v1 generic engine payload, 256 bytes */
     DESK_JOYSTICK, DESK_JOYSTICK_RESULT /* v2 Control Panel broker, serial + 100-byte record (+ result on reply) */,
     /* fx-19 shell drag and drop (OLE DoDragDrop roles), version 2, no fds.
-     * The data object is /system/settings/files.drag (fm_drag_save); paths
+     * The data object is <personal directory>/files.drag (fm_drag_save); paths
      * never travel in messages. All u32 after the 4-byte header:
      * DRAG_BEGIN (desktop-launched Files to desktop): button (1 left,
      *   2 right), item count 1..4096; the desktop then owns the pointer.
@@ -476,7 +476,7 @@ struct desk_clip_wire {
 #define DESK_CLOSE_DECLINED 0u
 #define DESK_CLOSE_LATER 1u
 #define DESK_CLOSE_DOS_ACTIVE 2u
-#define DESK_DRAG_FILE "/system/settings/files.drag"
+#define DESK_DRAG_FILE "/system/settings/files.drag"   /* profile-less sessions; else <personal directory>/files.drag (fx-settings-save-2) */
 #define DESK_DRAG_ITEMS 4096u
 #define DESK_SETTINGS_RELOAD 1u   /* re-read /system/settings/desktop.cfg and apply it */
 #define DESK_SETTINGS_DISPLAY 3u /* VBE mode id in value[0]; value[1..2]=0; desktop persists after frame */

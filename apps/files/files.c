@@ -82,7 +82,9 @@ static int shell_record(struct files_app *a,const struct desk_launch_record *rec
     uint8_t *bytes=malloc(DESK_LINK_BYTES); if (!bytes) return -ENOMEM;
     unsigned n=desk_link_encode(record,bytes,DESK_LINK_BYTES);
     if (!n) { free(bytes); return -EINVAL; }
-    char path[128]; snprintf(path,sizeof(path),"/system/settings/open-%u-%u.lnk",(unsigned)getpid(),m->launch_serial+1);
+    /* fx-settings-save-2: a hand-off file of the session, in its personal
+     * directory (model.h); the desktop removes it after resolving it. */
+    char path[FM_PATH]; snprintf(path,sizeof(path),"%s/open-%u-%u.lnk",fm_session_file(FM_SESSION_DIR),(unsigned)getpid(),m->launch_serial+1);
     int e=fm_write_new(&a->model.fs,path,bytes,n); free(bytes);
     if (!e) { e=shell_open(a,path); if (e) a->model.fs.unlink(a->model.fs.ctx,path); }
     return e;
@@ -422,7 +424,7 @@ int main(int argc, char **argv)
             shell_action=(int)action; shell_path=end+1;
             if (shell_path[0]=='@') {
                 const char *manifest=shell_path+1;
-                if (strncmp(manifest,"/system/settings/selection-",27) || fm_shell_selection_read(fm_native_vfs(),manifest,&shell_paths,&shell_count)) return 2;
+                if (!desk_session_handoff(manifest,"selection-") || fm_shell_selection_read(fm_native_vfs(),manifest,&shell_paths,&shell_count)) return 2;
                 (void)unlink(manifest);
                 if (fm_parent(shell_parent,shell_paths[0])) { fm_drag_free(shell_paths,NULL,shell_count); return 2; }
                 path=shell_parent;

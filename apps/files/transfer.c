@@ -13,7 +13,7 @@ int fm_system_clipboard_save(struct fm_model *);
 int fm_system_clipboard_load(struct fm_model *);
 int fm_system_clipboard_consume(struct fm_model *);
 #endif
-#define CLIP "/system/settings/files.clip"
+#define CLIP fm_session_file(FM_SESSION_CLIP)   /* host fallback; fx-settings-save-2: per user (model.h) */
 
 static int write_all(const struct fm_vfs *f, int fd, const void *buffer, unsigned n)
 {
@@ -26,12 +26,13 @@ int fm_clipboard_save(struct fm_model *m)
 #ifdef SYSTEM_CLIPBOARD
     return fm_system_clipboard_save(m);
 #else
-    int r = m->fs.mkdir(m->fs.ctx, "/system/settings");
+    const char *directory = fm_session_file(FM_SESSION_DIR);
+    int r = m->fs.mkdir(m->fs.ctx, directory);
     if (r && r != -EEXIST) return r;
-    char temp[64]; int fd=-EEXIST;
+    char temp[FM_PATH]; int fd=-EEXIST;
     /* Exclusive creation allocates each writer its own temporary pathname. */
     for (unsigned n=0;n<1000 && fd==-EEXIST;n++) {
-        snprintf(temp,sizeof(temp),"/system/settings/files.%u.new",n);
+        snprintf(temp,sizeof(temp),"%s/files.%u.new",directory,n);
         fd=m->fs.open(m->fs.ctx,temp,1);
     }
     if (fd<0) return fd;
@@ -87,15 +88,19 @@ int fm_clipboard_load(struct fm_model *m)
 
 /* fx-19 drag data object: "X\n" then one "<D|F>/path\n" per item, written
  * like the clipboard (exclusive temporary, sync, replacing rename). */
-#define DRAG "/system/settings/files.drag"
+/* fx-settings-save-2: the session's personal directory (model.h), where
+ * every reader of the session (libdeskui du_drop_entry, the DOS Box, the
+ * desktop) resolves it the same way. */
+#define DRAG fm_session_file(FM_SESSION_DRAG)
 int fm_drag_save(const struct fm_vfs *fs, char *const *paths, const char *types, unsigned count)
 {
     if (!count || count > FM_ENTRIES) return -EINVAL;
-    int r = fs->mkdir(fs->ctx, "/system/settings");
+    const char *directory = fm_session_file(FM_SESSION_DIR);
+    int r = fs->mkdir(fs->ctx, directory);
     if (r && r != -EEXIST) return r;
-    char temp[64]; int fd = -EEXIST;
+    char temp[FM_PATH]; int fd = -EEXIST;
     for (unsigned n = 0; n < 1000 && fd == -EEXIST; n++) {
-        snprintf(temp, sizeof(temp), "/system/settings/drag.%u.new", n);
+        snprintf(temp, sizeof(temp), "%s/drag.%u.new", directory, n);
         fd = fs->open(fs->ctx, temp, 1);
     }
     if (fd < 0) return fd;
@@ -328,16 +333,32 @@ void fm_transfer_submit(struct files_transfer *w)
 /* G6 Folder Options: small, versioned shared settings, published with the
  * same exclusive/sync/rename discipline as the file clipboard. */
 static const char view_header[]="CiukiFilesView1\n";
+/* fx-settings-save-2: Folder Options are per user (Windows keeps them in
+ * HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced):
+ * <personal directory>/files.view (model.h). The first read in a profile
+ * adopts the machine copy an earlier release wrote. */
+static int view_read(struct fm_model *m,const char *path,int *attributes);
 int fm_view_load(struct fm_model *m,int *attributes)
 {
+    int r=view_read(m,fm_session_file(FM_SESSION_VIEW),attributes);
+    char legacy[FM_PATH];
+    if (r!=1 || !desk_session_legacy(legacy,sizeof(legacy),"files.view")) return r==1 ? 0 : r;
+    r=view_read(m,legacy,attributes);
+    if (r==1) return 0;
+    if (!r) (void)fm_view_save(m,*attributes);   /* the adopted options become the user's own copy */
+    return r;
+}
+/* 1: absent (defaults stay). */
+static int view_read(struct fm_model *m,const char *path,int *attributes)
+{
     const struct fm_vfs *f=&m->fs; char text[64]; unsigned used=0; int r=0;
-    if (!f->open || !f->read || !f->close || !f->stat_path) return 0;
+    if (!f->open || !f->read || !f->close || !f->stat_path) return 1;
     struct fm_meta meta;
-    int state=f->stat_path(f->ctx,"/system/settings/files.view",&meta);
-    if (state==-ENOENT || (!state && meta.type!=FM_FILE)) return 0;
+    int state=f->stat_path(f->ctx,path,&meta);
+    if (state==-ENOENT || (!state && meta.type!=FM_FILE)) return 1;
     if (state) return state;
-    int fd=f->open(f->ctx,"/system/settings/files.view",0);
-    if (fd==-ENOENT) return 0;
+    int fd=f->open(f->ctx,path,0);
+    if (fd==-ENOENT) return 1;
     if (fd<0) return fd;
     while (used<sizeof(text)) {
         int n=f->read(f->ctx,fd,text+used,(unsigned)sizeof(text)-used);
@@ -356,10 +377,11 @@ int fm_view_save(struct fm_model *m,int attributes)
 {
     const struct fm_vfs *f=&m->fs;
     if (!f->mkdir || !f->open || !f->write || !f->sync || !f->close || !f->rename || !f->unlink) return -ENOSYS;
-    int r=f->mkdir(f->ctx,"/system/settings"); if (r && r!=-EEXIST) return r;
-    char temporary[64],text[64]; int fd=-EEXIST;
+    const char *directory=fm_session_file(FM_SESSION_DIR);
+    int r=f->mkdir(f->ctx,directory); if (r && r!=-EEXIST) return r;
+    char temporary[FM_PATH],text[64]; int fd=-EEXIST;
     for (unsigned k=0;k<1000 && fd==-EEXIST;k++) {
-        snprintf(temporary,sizeof(temporary),"/system/settings/view.%u.new",k);
+        snprintf(temporary,sizeof(temporary),"%s/view.%u.new",directory,k);
         fd=f->open(f->ctx,temporary,1);
     }
     if (fd<0) return fd;
@@ -367,7 +389,7 @@ int fm_view_save(struct fm_model *m,int attributes)
     r=write_all(f,fd,text,(unsigned)n);
     if (!r) r=f->sync(f->ctx,fd);
     int close_error=f->close(f->ctx,fd); if (!r) r=close_error;
-    if (!r) r=f->rename(f->ctx,temporary,"/system/settings/files.view");
+    if (!r) r=f->rename(f->ctx,temporary,fm_session_file(FM_SESSION_VIEW));
     if (r) f->unlink(f->ctx,temporary);
     return r;
 }

@@ -56,6 +56,16 @@ DWORD W32API GetCurrentProcessId(void) { return ui_kernel_pid(); }
 __attribute__((weak)) void W32API GetSystemTime(SYSTEMTIME *out) { memset(out,0,sizeof(*out)); }
 DWORD W32API GetTickCount(void) { return ui_kernel_ticks(); }
 static int g23_files_enabled,g23_temporary,g23_flush_failure,g23_rename_failure;
+/* fx-settings-save-2: the session's USERPROFILE and the desktop.cfg it
+ * selects (DOS spelling for CreateFileA, native for the rename gate). */
+static const char *g23_profile;
+static const char *g23_dos="C:\\system\\settings\\desktop.cfg",*g23_dos_temp="C:\\system\\settings\\desktop.cfg.appearance.tmp";
+static const char *g23_native="/system/settings/desktop.cfg",*g23_native_temp="/system/settings/desktop.cfg.appearance.tmp";
+__attribute__((weak)) DWORD W32API GetEnvironmentVariableA(const char *name,char *out,DWORD cap) {
+  if(!g23_profile || strcmp(name,"USERPROFILE")) return 0;
+  DWORD n=(DWORD)strlen(g23_profile); if(n>=cap) return n+1;
+  strcpy(out,g23_profile); return n;
+}
 static BOOL message_drive_held, use_appearance_snapshot;
 static UINT message_file_requests, appearance_fixture_serial;
 static char snapshot_appearance[AP_HEX_BYTES+1];
@@ -82,8 +92,8 @@ HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
   uintptr_t app_result;if(host_app_file && host_app_file(1,(uintptr_t)name,access,creation,0,&app_result))return (HANDLE)app_result;
   message_file_requests++; CHECK(!message_drive_held);
   if(cursor_fixture && !strcmp(name,"a.ani")) return (HANDLE)0x733;
-  if(g23_files_enabled && !strcmp(name,"C:\\system\\settings\\desktop.cfg")) return (HANDLE)0x731;
-  if(g23_files_enabled && !strcmp(name,"C:\\system\\settings\\desktop.cfg.appearance.tmp")) {
+  if(g23_files_enabled && !strcmp(name,g23_dos)) return (HANDLE)0x731;
+  if(g23_files_enabled && !strcmp(name,g23_dos_temp)) {
     if(creation!=1 || g23_temporary) {SetLastError(183);return K32_INVALID;}
     g23_temporary=1;g23_pending[0]=0;return (HANDLE)0x732;
   }
@@ -142,7 +152,7 @@ __attribute__((weak)) BOOL W32API FlushFileBuffers(HANDLE h) {
 __attribute__((weak)) BOOL W32API DeleteFileA(const char *name) {
   uintptr_t result;if(host_app_file && host_app_file(8,(uintptr_t)name,0,0,0,&result))return (BOOL)result;
   if (g23_files_enabled &&
-      !strcmp(name, "C:\\system\\settings\\desktop.cfg.appearance.tmp") &&
+      !strcmp(name, g23_dos_temp) &&
       g23_temporary) {
     g23_temporary = 0;
     return 1;
@@ -456,8 +466,8 @@ static struct ciuki_screen_control saver_policy={.version=1,.size=sizeof(saver_p
 #include "g5_clipboard_fixture.h"
 DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
   if(call==CIUKI_SYS_RENAME && g23_files_enabled) {
-    CHECK(!strcmp((const char *)(uintptr_t)a,"/system/settings/desktop.cfg.appearance.tmp"));
-    CHECK(!strcmp((const char *)(uintptr_t)b,"/system/settings/desktop.cfg"));
+    CHECK(!strcmp((const char *)(uintptr_t)a,g23_native_temp));
+    CHECK(!strcmp((const char *)(uintptr_t)b,g23_native));
     if(g23_rename_failure) return (DWORD)-5;
     strcpy(g23_config,g23_pending);g23_temporary=0;return 0;
   }
@@ -3559,7 +3569,25 @@ static void test_g23_appearance(void) {
   g23_flush_failure=0; g23_temporary=0;g23_rename_failure=1;
   CHECK(!SystemParametersInfoA(37,1,0,1));
   CHECK(SystemParametersInfoA(38,0,&enabled,0) && !enabled);
-  g23_rename_failure=0;g23_temporary=0;g23_files_enabled=0;
+  g23_rename_failure=0;g23_temporary=0;
+  /* fx-settings-save-2: in a profile session the keys go to the user's own
+   * Settings\desktop.cfg (HKCU class), never the machine file a standard
+   * user may not write; a name without a lossless native spelling keeps
+   * the machine file. */
+  g23_profile="C:\\Windows\\Profiles\\Ciuki User";
+  g23_dos="C:\\Windows\\Profiles\\Ciuki User\\Settings\\desktop.cfg";
+  g23_dos_temp="C:\\Windows\\Profiles\\Ciuki User\\Settings\\desktop.cfg.appearance.tmp";
+  g23_native="/Windows/Profiles/Ciuki User/Settings/desktop.cfg";
+  g23_native_temp="/Windows/Profiles/Ciuki User/Settings/desktop.cfg.appearance.tmp";
+  strcpy(g23_config,"wallpaper=none\nfuture_key=user\n");
+  CHECK(SystemParametersInfoA(37,1,0,1));
+  CHECK(strstr(g23_config,"future_key=user\n") && strstr(g23_config,"appearance=") && !g23_temporary);
+  CHECK(SystemParametersInfoA(38,0,&enabled,0) && enabled);
+  g23_profile="C:\\Windows\\Profiles\\Ciuk\xe8";
+  g23_dos="C:\\system\\settings\\desktop.cfg"; g23_dos_temp="C:\\system\\settings\\desktop.cfg.appearance.tmp";
+  g23_native="/system/settings/desktop.cfg"; g23_native_temp="/system/settings/desktop.cfg.appearance.tmp";
+  CHECK(SystemParametersInfoA(37,0,0,1));
+  g23_profile=0; g23_files_enabled=0;
 #endif
   u32_appearance_load("");
   colour_notice=metric_notice=0;

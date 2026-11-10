@@ -286,7 +286,7 @@ static void abandoned_undo_tests(void)
         assert(fake_lookup(FM_UNDO_FILE)>=0);
         assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,2,"/dest"));a->record_undo=1;
         for (unsigned i=0;!a->completed;i++) { assert(i<30000);fm_job_step(a); }
-        int lock=fake_lookup(FM_UNDO_FILE ".lck");assert(lock>=0 && a->undo_locked);
+        int lock=fake_lookup(FM_UNDO_LOCK_FILE);assert(lock>=0 && a->undo_locked);
         assert(fake_nodes[lock].meta.size==24);
         assert(desk_link_get32(fake_nodes[lock].data+8)==41);
         assert(desk_link_get32(fake_nodes[lock].data+16)==(uint32_t)owner_start);
@@ -297,10 +297,10 @@ static void abandoned_undo_tests(void)
         assert(fake_lookup("/dest/a.txt")>=0 && fake_lookup("/dest/b.txt")<0);
         strcpy(fake_readonly,FM_UNDO_FILE);
         assert(fm_undo_start(b,&fake_vfs)==-EROFS);
-        assert(fake_lookup(FM_UNDO_FILE)>=0 && fake_lookup(FM_UNDO_FILE ".lck")==lock);
+        assert(fake_lookup(FM_UNDO_FILE)>=0 && fake_lookup(FM_UNDO_LOCK_FILE)==lock);
         fake_readonly[0]=0;
         assert(fm_undo_start(b,&fake_vfs)==-ENOENT);
-        assert(fake_lookup(FM_UNDO_FILE)<0 && fake_lookup(FM_UNDO_FILE ".lck")<0);
+        assert(fake_lookup(FM_UNDO_FILE)<0 && fake_lookup(FM_UNDO_LOCK_FILE)<0);
         assert(fake_lookup("/dest/a.txt")>=0 && fake_lookup("/previous/b.txt")>=0);
         assert(fake_lookup("/work/a.txt")>=0 && fake_lookup("/work/b.txt")>=0);
         assert(!fm_job_start(b,&fake_vfs,FM_COPY,paths+1,1,"/dest"));b->record_undo=1;finish(b);undo(b);
@@ -308,15 +308,15 @@ static void abandoned_undo_tests(void)
     }
     baseline(); owner_self=41;owner_status=0;
     assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,1,"/dest"));a->record_undo=1;fm_job_step(a);
-    int lock=fake_lookup(FM_UNDO_FILE ".lck");assert(lock>=0);
+    int lock=fake_lookup(FM_UNDO_LOCK_FILE);assert(lock>=0);
     fake_nodes[lock].meta.modified=1; /* arbitrarily old: never a stealing criterion */
     owner_self=42;owner_status=-EIO;
-    assert(fm_undo_start(b,&fake_vfs)==-EIO && fake_lookup(FM_UNDO_FILE ".lck")==lock);
+    assert(fm_undo_start(b,&fake_vfs)==-EIO && fake_lookup(FM_UNDO_LOCK_FILE)==lock);
     owner_status=2; /* another process sees the live copy's original start identity */
     assert(!fm_job_start(b,&fake_vfs,FM_COPY,paths+1,1,"/dest"));b->record_undo=1;
     for (unsigned i=0;i<3;i++) {
         fm_job_step(b);assert(!b->undo_locked && a->undo_locked);
-        assert(fake_lookup(FM_UNDO_FILE ".lck")==lock && fake_lookup("/dest/b.txt")<0);
+        assert(fake_lookup(FM_UNDO_LOCK_FILE)==lock && fake_lookup("/dest/b.txt")<0);
     }
     fm_job_cancel(b);fm_job_step(b);fm_job_destroy(b);finish(a);undo(a);
     /* Death partway through executing Undo cannot replay its remaining roots. */
@@ -332,27 +332,27 @@ static void abandoned_undo_tests(void)
     baseline();
     assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths,1,"/dest"));a->record_undo=1;finish(a);fm_job_destroy(a);
     assert(!fm_job_start(a,&fake_vfs,FM_COPY,paths+1,1,"/dest"));a->record_undo=1;fm_job_step(a);
-    lock=fake_lookup(FM_UNDO_FILE ".lck");assert(lock>=0 && a->undo_locked);
+    lock=fake_lookup(FM_UNDO_LOCK_FILE);assert(lock>=0 && a->undo_locked);
     int journal=fake_lookup(FM_UNDO_FILE);assert(journal>=0);
     unsigned char saved[2048];size_t bytes=fake_nodes[journal].meta.size;assert(bytes<=sizeof(saved));
     memcpy(saved,fake_nodes[journal].data,bytes);
     owner_self++;owner_status=2;
     assert(!fm_undo_session_start(&fake_vfs));
-    assert(fake_lookup(FM_UNDO_FILE ".lck")==lock && fake_lookup(FM_UNDO_FILE)==journal);
+    assert(fake_lookup(FM_UNDO_LOCK_FILE)==lock && fake_lookup(FM_UNDO_FILE)==journal);
     assert(fake_nodes[journal].meta.size==bytes && !memcmp(saved,fake_nodes[journal].data,bytes));
     owner_status=-EIO;assert(fm_undo_session_start(&fake_vfs)==-EIO);
-    assert(fake_lookup(FM_UNDO_FILE ".lck")==lock && fake_lookup(FM_UNDO_FILE)==journal);
+    assert(fake_lookup(FM_UNDO_LOCK_FILE)==lock && fake_lookup(FM_UNDO_FILE)==journal);
     /* Once the recorded owner's death is proven, bootstrap discards both. */
     owner_status=0;
     a->undo_locked=0;fm_job_destroy(a);
     assert(!fm_undo_session_start(&fake_vfs));assert(!fm_undo_session_start(&fake_vfs));
-    assert(fake_lookup(FM_UNDO_FILE)<0 && fake_lookup(FM_UNDO_FILE ".lck")<0);
+    assert(fake_lookup(FM_UNDO_FILE)<0 && fake_lookup(FM_UNDO_LOCK_FILE)<0);
     assert(fm_undo_start(b,&fake_vfs)==-ENOENT && fake_lookup("/dest/a.txt")>=0);
     /* No recorded identity means bootstrap cannot prove an owner dead. */
-    assert(!fm_write_new(&fake_vfs,FM_UNDO_FILE ".lck","bad",3));
+    assert(!fm_write_new(&fake_vfs,FM_UNDO_LOCK_FILE,"bad",3));
     assert(!fm_write_new(&fake_vfs,FM_UNDO_FILE,"keep",4));
     assert(!fm_undo_session_start(&fake_vfs));
-    lock=fake_lookup(FM_UNDO_FILE ".lck");journal=fake_lookup(FM_UNDO_FILE);
+    lock=fake_lookup(FM_UNDO_LOCK_FILE);journal=fake_lookup(FM_UNDO_FILE);
     assert(lock>=0 && journal>=0 && fake_nodes[lock].meta.size==3 && fake_nodes[journal].meta.size==4);
     assert(!memcmp(fake_nodes[lock].data,"bad",3) && !memcmp(fake_nodes[journal].data,"keep",4));
     fm_undo_owner_hook=NULL;free(a);free(b);fake_assert_clean();

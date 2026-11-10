@@ -15,6 +15,7 @@
 #include <string.h>
 #include <strings.h>
 #include "../desktop/tz_env.h"
+#include "../desktop/personal_dir.h"
 
 enum { K_N = 0x31, K_O = 0x18, K_S = 0x1f, K_P = 0x19, K_Z = 0x2c, K_Y = 0x15, K_X = 0x2d, K_C = 0x2e, K_V = 0x2f,
        K_A = 0x1e, K_F = 0x21, K_H = 0x23, K_B = 0x30, K_I = 0x17, K_U = 0x16, K_L = 0x26, K_E = 0x12, K_R = 0x13, K_J = 0x24, K_F3 = 0x3d };
@@ -1796,18 +1797,32 @@ static void date_dialog(struct wp_app *a)
 
 static const char *const format_label[WP_FORMATS] = {N_("Rich Text"), N_("Text"), N_("Word"), N_("Write")};
 static const char *const wrap_keys[WP_FORMATS] = {"wrap_rich", "wrap_text", "wrap_word", "wrap_write"};
+/* fx-settings-save-2: WordPad's options are a per-user setting (Windows keeps
+ * them in HKCU\Software\Microsoft\Windows\CurrentVersion\Applets\Wordpad):
+ * <personal directory>/wordpad.cfg in a session (personal_dir.h), the
+ * machine file only for a profile-less process. */
+static const char *wp_settings_path(char *out, size_t cap)
+{
+    return desk_session_path(out, cap, "wordpad.cfg") ? out : WP_SETTINGS;
+}
 static void settings_save(struct wp_app *a)
 {
     char buf[320];
     int n = snprintf(buf, sizeof(buf), "units=%d\n%s=%d\n%s=%d\n%s=%d\n%s=%d\ntoolbar=%d\nformatbar=%d\nruler=%d\nstatusbar=%d\ntoolbar_edge=%d\nformatbar_edge=%d\n", a->units,
                      wrap_keys[0], a->wrap[0], wrap_keys[1], a->wrap[1], wrap_keys[2], a->wrap[2], wrap_keys[3], a->wrap[3],
                      a->show_toolbar, a->show_format, a->show_ruler, a->show_status,a->band_edge[0],a->band_edge[1]);
-    if (n > 0) (void)a->fs->save(a->fs->ctx, WP_SETTINGS, buf, (size_t)n);
+    char path[320];
+    if (n > 0) (void)a->fs->save(a->fs->ctx, wp_settings_path(path, sizeof(path)), buf, (size_t)n);
 }
 static void settings_load(struct wp_app *a)
 {
-    char buf[512]; size_t n = 0;
-    if (a->fs->load(a->fs->ctx, WP_SETTINGS, buf, sizeof(buf) - 1, &n) || !n) return;
+    char buf[512], path[320], legacy[320]; size_t n = 0;
+    /* fx-settings-save-2: the user's own copy; on its first read in a
+     * profile, the machine copy an earlier release wrote is adopted. */
+    int own = !a->fs->load(a->fs->ctx, wp_settings_path(path, sizeof(path)), buf, sizeof(buf) - 1, &n) && n;
+    int adopted = !own && desk_session_legacy(legacy, sizeof(legacy), "wordpad.cfg") &&
+                  !a->fs->load(a->fs->ctx, legacy, buf, sizeof(buf) - 1, &n) && n;
+    if (!own && !adopted) return;
     buf[n] = 0;
     for (char *line = buf; line && *line;) {
         char *nl = strchr(line, '\n'), *eq = strchr(line, '=');
@@ -1826,6 +1841,7 @@ static void settings_load(struct wp_app *a)
         }
         line = nl ? nl + 1 : NULL;
     }
+    if (adopted) settings_save(a);   /* the adopted values become the user's own copy */
 }
 static int options_accept(struct du_ui *u, int button, void *ctx)
 {

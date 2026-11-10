@@ -974,7 +974,7 @@ static void folder_event(struct stui *s, const struct du_event *e)
         break;
     }
     case C_ABOUT:
-        sysui_box(s->ui, D_INFO, _("About Scheduled Tasks"), _("CiukiOS Scheduled Tasks - Classic computing, one woof at a time.\nTasks are stored in /system/settings/schedule.cfg and run by the desktop while CiukiOS is running."), DU_DLG_ICON_INFO);
+        sysui_box(s->ui, D_INFO, _("About Scheduled Tasks"), _("CiukiOS Scheduled Tasks - Classic computing, one woof at a time.\nYour tasks are stored in your user profile and run by the desktop while you are logged on."), DU_DLG_ICON_INFO);
         break;
     default: break;
     }

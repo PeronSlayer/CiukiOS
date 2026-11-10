@@ -3603,7 +3603,7 @@ static void *links_thread(void *arg)
             }else if(r && launch==4) {
                 result=fm_launch_resolve_ex(fm_native_vfs(),path,NULL,r,&resolution);
                 if (result==1) result=0; /* folder is a Files launch record */
-                if (!strncmp(path,"/system/settings/open-",22)) (void)unlink(path);
+                if (desk_session_handoff(path,"open-")) (void)unlink(path);   /* fx-settings-save-2: personal or machine folder */
             }else if(r) {
                 result=fm_launch_resolve_ex(fm_native_vfs(),path,NULL,r,&resolution);
                 if (result==1) result=0;
