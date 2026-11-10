@@ -131,7 +131,7 @@ static void test_dospic_slow_calibration(void)
         v->started = true; v->ticks = g_ticks;
         perf_switch(v);
         uint64_t start = g_ticks, audio = v->audio.clock, clocks = v->pit.clocks;
-        uint64_t guest = dosvm_guest_clock(v);
+        uint64_t us0 = v->pit.us, tsc0 = fake_tsc;
         unsigned services = 0, foreground = 0;
         for (unsigned trial = 0; trial < 10; trial++) {
             uint16_t flag = 0xFFFF, cx = 0xFFFF;
@@ -180,7 +180,12 @@ static void test_dospic_slow_calibration(void)
         CHECK(v->pit.edges == services + v->pit.owed + !!(v->monitor.pic[0].irr & 1) + v->pit.lost_edges + v->pit_coalesced);
         CHECK(g_ticks - start <= 22000);
         CHECK(v->audio.clock - audio == (g_ticks - start) * DOSVM_AUDIO_PER_MS);
-        CHECK(v->pit.clocks - clocks == (dosvm_guest_clock(v) - guest) * 1193182u / 1000000u);
+        /* fx-duke-t23: the oscillator follows wall time (fake TSC), less
+         * the time not yet synchronized, plus no ISA lead here. */
+        dosvm_pit_sync(v);
+        CHECK(v->pit.us - us0 == fake_tsc - tsc0 + v->pit.lead && !v->pit.lead);
+        uint64_t expected = (v->pit.us - us0) * 1193182u / 1000000u;
+        CHECK(v->pit.clocks - clocks + 1 >= expected && v->pit.clocks - clocks <= expected + 1);
         printf("fx-gameport slow calibration mode=%u speed=1/%u gap=%u ms: 10 waits, 20 IRQ0, foreground=%u wall=%llu ms coalesced=%llu PASS\n",
                mode, slowdowns[s], gaps[g], foreground, (unsigned long long)(g_ticks - start),
                (unsigned long long)v->pit.lost_edges);
