@@ -23,12 +23,21 @@ static void run_resize(struct desktop *d)
     if (i<0 || !r) return;
     struct desk_client *c=&d->clients[i]; damage(d,desk_outer(c));
     unsigned w,h; internal_size(d,DESK_INTERNAL_RUN,&w,&h);
-    if (r->browser) { w=(unsigned)r->browser->dialog.box.w-2*DESK_BORDER; h=(unsigned)r->browser->dialog.box.h-DESK_TITLE-DESK_BORDER; }
-    else if (r->dropdown) h+=(unsigned)(run_rows(r)*18+4);
+    if (r->dropdown) h+=(unsigned)(run_rows(r)*18+4);
     c->info.width=w; c->info.height=h;
     c->frame.w=(int)w+2*DESK_BORDER; c->frame.h=(int)h+DESK_TITLE+DESK_BORDER;
-    snprintf(c->title,sizeof(c->title),"%s",r->browser ? _("Browse") : C_("dialog title","Run"));
     damage(d,desk_outer(c));
+    /* fx-owned-dialogs-2: Browse is its own window owned by Run (Windows 98
+     * GetOpenFileName with the Run dialog as hwndOwner); Run keeps its
+     * size, title and command underneath it. */
+    int b=internal_find(d,DESK_INTERNAL_RUN_BROWSE);
+    if (b>=0 && r->browser) {
+        struct desk_client *bc=&d->clients[b]; damage(d,desk_outer(bc));
+        internal_size(d,DESK_INTERNAL_RUN_BROWSE,&w,&h);
+        bc->info.width=w; bc->info.height=h;
+        bc->frame.w=(int)w+2*DESK_BORDER; bc->frame.h=(int)h+DESK_TITLE+DESK_BORDER;
+        damage(d,desk_outer(bc));
+    }
 }
 static void run_select(struct desktop *d,int selected)
 {
@@ -87,9 +96,11 @@ static void run_browse_finish(struct desktop *d)
         snprintf(d->sh.run_text,sizeof(d->sh.run_text),"\"%s\"",r->browse_result);
         d->sh.run_length=(unsigned)strlen(d->sh.run_text); r->cursor=d->sh.run_length; r->select_all=1;
     }
-    du_dialog_close(r->browser); free(r->browser); free(r->pixels); r->browser=NULL; r->pixels=NULL;
+    du_dialog_close_all(r->browser); free(r->browser); free(r->pixels); r->browser=NULL; r->pixels=NULL;
     free(r->entries); r->entries=NULL; r->entry_count=0; r->browse_cached[0]=0;
     r->browser_done=r->browse_pending=r->browse_ready=0; r->focus=0;
+    int b=internal_find(d,DESK_INTERNAL_RUN_BROWSE);
+    if (b>=0) desk_drop_client(d,b);   /* Run is active again (the owner of the closed window) */
     run_resize(d);
 }
 static void run_browse(struct desktop *d)
@@ -105,7 +116,17 @@ static void run_browse(struct desktop *d)
     if (du_file_dialog(r->browser,1,0,_("Browse"),"/Programs","",run_lister,d)) {
         r->browser_done=1; r->browser_accept=0; run_browse_finish(d); return;
     }
+    if (desk_internal_open(d,DESK_INTERNAL_RUN_BROWSE)<0) { r->browser_done=1; r->browser_accept=0; run_browse_finish(d); return; }
     run_resize(d);
+}
+/* The Browse window went (its Close button, Alt+F4, Run closing): Cancel. */
+static void run_browse_closed(struct desktop *d)
+{
+    struct desk_run_ui *r=d->sh.run;
+    if (!r || !r->browser) return;
+    du_dialog_close_all(r->browser); free(r->browser); free(r->pixels); r->browser=NULL; r->pixels=NULL;
+    free(r->entries); r->entries=NULL; r->entry_count=0; r->browse_cached[0]=0;
+    r->browser_done=r->browse_pending=r->browse_ready=0; r->focus=0;
 }
 void desk_run_browse_ready(struct desktop *d,const char *path,const struct du_file_entry *entries,unsigned count,int error)
 {
@@ -151,7 +172,7 @@ static void run_browser_input(struct desktop *d,const struct ciuki_input_event *
     r->browser->input_layout=(unsigned)d->sh.cfg.keyboard;
     struct ciuki_input_event event=*e; event.monotonic_ns=d->now_ns;
     du_input(r->browser,&event); run_browse_finish(d);
-    int i=internal_find(d,DESK_INTERNAL_RUN); if (i>=0) damage(d,desk_outer(&d->clients[i]));
+    int i=internal_find(d,DESK_INTERNAL_RUN_BROWSE); if (i>=0) damage(d,desk_outer(&d->clients[i]));
 }
 void desk_run_result(struct desktop *d,const char *command,int error)
 {

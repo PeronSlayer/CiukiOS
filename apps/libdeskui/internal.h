@@ -130,6 +130,14 @@ void du_view_restore(struct du_ui *, int left);
 /* The widget lives in the dialog (its items). */
 static inline int du_in_dialog(const struct du_ui *u, const struct du_widget *w)
 { return w >= u->dialog.items && w < u->dialog.items + DU_DIALOG_ITEMS; }
+/* fx-owned-dialogs-2 (docs/design/owned-windows.md): exchange the current
+ * dialog with dialog `level` below it; pop-up identities and the place the
+ * desktop gave one; a menu level's pop-up and its paint at a canvas origin. */
+void du_dialog_level_swap(struct du_ui *, unsigned level);
+uintptr_t du_popup_key(int kind, int level, const void *content, unsigned count, struct du_rect r);
+int du_popup_at(const struct du_ui *, int kind, int level, uintptr_t key, int *x, int *y);
+int du_menu_popup(const struct du_ui *, unsigned level, struct du_popup_box *out);
+void du_menu_render_level(struct du_ui *, unsigned level, struct du_canvas *);
 /* The overlay belongs to the view being painted (owned dialog windows only). */
 static inline int du_overlay_here(const struct du_ui *u, int in_dialog)
 { return !u->dialog_shown || in_dialog == (u->dialog_view != 0); }

@@ -444,7 +444,39 @@ struct du_dialog {
      * usable; popup: a frameless pop-up (Help pop-ups) whose box is given
      * in the owner's client coordinates. */
     int modeless, popup;
+    /* fx-owned-dialogs-2: serial identifies this dialog (one per du_message,
+     * du_property_sheet, ...; never reused while it is open). A dialog opened
+     * from a dialog (from its changed, accept or hook callbacks, or after
+     * du_dialog_nest) stacks on it as a window owned by that dialog
+     * (DialogBox with the dialog as owner); closing it brings the parent back
+     * with its state. on_result, when set, receives the closing button and
+     * text instead of DU_EV_DIALOG (the toolkit's own nested dialogs, such as
+     * the Save As overwrite prompt owned by the file dialog). */
+    unsigned serial;
+    void (*on_result)(struct du_ui *, int index, const char *text, void *ctx);
+    void *result_ctx;
 };
+
+/* fx-owned-dialogs-2: a dialog below the current one (the toolkit's dialog
+ * stack) and its owned window's view state. */
+#define DU_DIALOG_DEPTH 4
+struct du_dialog_level {
+    struct du_dialog dialog;
+    struct du_canvas canvas;
+    int shown, focused, dirty;
+};
+/* fx-owned-dialogs-2: a transient pop-up of a view (docs/design/owned-windows.md):
+ * a menu level (0 the drop-down or context menu, k its cascade k-1), the open
+ * combo box list, the tooltip and the What's This? text. view: 0 the main
+ * window, 1 the current dialog's window. box: its place in that view's client
+ * coordinates; alt_x/alt_y: the place Windows uses when it does not fit on the
+ * screen (a menu or list that opens upward or on the left, a tooltip above the
+ * pointer); at: where it is now (box until the desktop reports where it put
+ * it); key identifies its content (a new key is a new window). */
+enum { DU_POPUP_MENU = 1, DU_POPUP_COMBO, DU_POPUP_TIP, DU_POPUP_HELP };
+#define DU_POPUPS 8
+struct du_popup_box { int kind, level, view; struct du_rect box, at; int alt_x, alt_y; uintptr_t key; };
+struct du_popup_place { uintptr_t key; int kind, level, x, y; };
 
 struct du_timer { uint64_t deadline, interval; int id, active, repeat; };
 
@@ -543,6 +575,18 @@ struct du_ui {
     int view_mouse_x, view_mouse_y, view_capture, view_hover, view_focused;
     struct du_canvas view_canvas;
     int popup_in_dialog, help_tip_in_dialog;
+    /* fx-owned-dialogs-2: the dialogs below the current one (bottom first)
+     * and how many there are; dialog_calling: the serial of the dialog whose
+     * application callback is running (a dialog opened there stacks on it);
+     * dialog_nest: du_dialog_nest was called. popup_windows: the window glue
+     * shows menus, combo lists, tooltips and What's This? text as owned
+     * pop-up windows (then they may leave the canvas: the desktop keeps them
+     * in the work area); popup_dirty: one of them needs painting;
+     * popup_placed: where the desktop actually put them. */
+    struct du_dialog_level *dialog_stack[DU_DIALOG_DEPTH];
+    unsigned dialog_depth, dialog_calling;
+    int dialog_nest, popup_windows, popup_dirty;
+    struct du_popup_place popup_placed[DU_POPUPS];
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
@@ -655,6 +699,32 @@ void du_submenu_reload(struct du_ui *, unsigned level);
  * the pressed button index (cancel index for Esc) and the edit text.
  * du_render_dialog paints an owned dialog window's canvas (the glue's job). */
 void du_render_dialog(struct du_ui *);
+/* fx-owned-dialogs-2 (docs/design/owned-windows.md). Dialogs stack: a dialog
+ * opened from a dialog's callbacks (changed, accept, the Find callback,
+ * hooks) is owned by that dialog and keeps it, with its state, until it
+ * closes; du_dialog_nest makes the next dialog opened stack the same way from
+ * anywhere else. du_dialog_close closes the current one (its parent comes
+ * back); du_dialog_close_all closes them all. du_dialog_depth counts the
+ * dialogs below the current one; du_dialog_level(u, k) is dialog k (0 the
+ * bottom, depth the current one). */
+void du_dialog_nest(struct du_ui *);
+unsigned du_dialog_depth(const struct du_ui *);
+const struct du_dialog *du_dialog_level(const struct du_ui *, unsigned level);
+void du_dialog_close_all(struct du_ui *);
+/* Size the current dialog: centred in the window, or in its own owned
+ * window's client coordinates (fx-owned-dialogs); custom dialogs that set
+ * their own size use it instead of writing dialog.box. */
+void du_dialog_place(struct du_ui *, int w, int h);
+/* Window glue: paint dialog `level` below the current one into its window. */
+void du_render_dialog_level(struct du_ui *, unsigned level);
+/* fx-owned-dialogs-2: the open pop-ups (menus, combo list, tooltip, What's
+ * This? text) when popup_windows is set; du_render_popup paints one at the
+ * origin of a canvas of its size; du_popup_placed records where the desktop
+ * put it (in its view's client coordinates). */
+unsigned du_popups(struct du_ui *, struct du_popup_box *out, unsigned max);
+void du_render_popup(struct du_ui *, const struct du_popup_box *, struct du_canvas *);
+void du_popup_placed(struct du_ui *, const struct du_popup_box *, int x, int y);
+void du_popups_close(struct du_ui *);
 void du_message(struct du_ui *, int id, const char *title, const char *text, int icon,
                 const char *const *buttons, unsigned count, int def, int cancel);
 void du_input_box(struct du_ui *, int id, const char *title, const char *prompt, const char *initial);
@@ -834,6 +904,7 @@ int du_clipboard_path(const char *); /* optional host/provider path, NULL restor
 
 /* Desktop window glue: handshake, surface, back buffer, damage, events. */
 struct ciuki_notify_event;
+#define DU_TX_MAX 16   /* the main window and its owned windows share it (a full ring retries next turn) */
 struct du_window {
     struct du_completion *completion;
     int channel, surface, configured, closing, closed, error;
@@ -856,7 +927,7 @@ struct du_window {
     struct ciuki_surface_info old_info;
     uint32_t *old_pixels, *old_back;
     uint32_t configure_serial, request_serial, request_width, request_height, last_serial;
-    struct ciuki_message tx[16]; unsigned head, count;
+    struct ciuki_message tx[DU_TX_MAX]; unsigned head, count;
     struct du_rect damage; int damaged;
     struct du_rect damages[DU_REGIONS]; unsigned damage_count;
     struct du_ui *ui;
@@ -898,7 +969,18 @@ struct du_window {
         uint32_t *pixels, *back;
         struct du_rect damage, sent_caret;
         char title[96];
+        /* fx-owned-dialogs-2: a pop-up's identity (struct du_popup_box) and
+         * the window that owns it (0 the main window). */
+        struct du_popup_box popup;
+        unsigned owner;
     } owned;
+    /* fx-owned-dialogs-2: the windows of the dialogs below the current one
+     * (owned[k] of du_ui.dialog_stack[k]), the pop-up windows, the numbers
+     * waiting for their CLOSED (bit n) and the next number to try. */
+    struct du_owned owned_levels[DU_DIALOG_DEPTH];
+    struct du_owned owned_popups[DU_POPUPS];
+    uint64_t owned_closing;
+    unsigned owned_next;
 };
 enum { DU_SESSION_VETO = 0, DU_SESSION_AGREE = 1, DU_SESSION_ASKING = 2 };
 /* fx-notify: desktop notifications (docs/design/notifications.md), the

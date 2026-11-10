@@ -132,7 +132,7 @@ static void properties(struct serial_app *a)
     const char *const buttons[] = {"OK", _("Cancel")};
     du_message(a->ui, SV_D_PROPS, _("Connection Properties"), "", 0, buttons, 2, 0, 1);
     struct du_dialog *d = &a->ui->dialog; int w = 360, h = 190;
-    d->box = (struct du_rect){(a->ui->canvas.width - w) / 2, (a->ui->canvas.height - h) / 2, w, h};
+    du_dialog_place(a->ui, w, h);   /* fx-owned-dialogs-2: centred in the window, or its own owned window */
     d->items[0].box = (struct du_rect){d->box.x + w - 174, d->box.y + h - 34, 75, 23};
     d->items[1].box = (struct du_rect){d->box.x + w - 93, d->box.y + h - 34, 75, 23};
     static const char *const names[3] = {N_("&Port (COM 1-8):"), N_("&Bits per second:"), N_("&Format (8N1, 7E1...):")};

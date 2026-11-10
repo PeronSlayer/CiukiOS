@@ -2912,7 +2912,7 @@ static void bin_properties(struct files_app *a)
     struct du_dialog *d = &a->ui->dialog;
     int w = a->width - 8 < 520 ? a->width - 8 : 520, h = 270;
     if (h > a->height - 8) h = a->height - 8;
-    d->box = (struct du_rect){(a->width - w) / 2, (a->height - h) / 2, w, h};
+    du_dialog_place(a->ui, w, h);   /* fx-owned-dialogs-2: centred in the window, or its own owned window */
     int by = d->box.y + h - 34;
     d->items[BP_OK].box = (struct du_rect){d->box.x + w - 262, by, 75, 23};
     d->items[BP_CANCEL].box = (struct du_rect){d->box.x + w - 181, by, 75, 23};

@@ -2075,7 +2075,7 @@ static void custom_dialog(int id, const char *title, int w, int h)
     du_message(ui,id,title,"",0,buttons,2,0,1);
     struct du_dialog *d=&ui->dialog;
     w=imin(w,ui->canvas.width-8); h=imin(h,ui->canvas.height-8);
-    d->box=(struct du_rect){(ui->canvas.width-w)/2,(ui->canvas.height-h)/2,w,h};
+    du_dialog_place(ui,w,h);   /* fx-owned-dialogs-2: centred in the window, or its own owned window */
     d->items[0].box=(struct du_rect){d->box.x+w-174,d->box.y+h-34,75,23};
     d->items[1].box=(struct du_rect){d->box.x+w-93,d->box.y+h-34,75,23};
     d->focus=2;

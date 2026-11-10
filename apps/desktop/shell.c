@@ -4438,6 +4438,11 @@ static void internal_size(const struct desktop *d, int kind, uint32_t *w, uint32
     case DESK_INTERNAL_ABOUT: *w = 540; *h = 420; break;
     case DESK_INTERNAL_AUTOPLAY: *w = 430; *h = 252; break;
     case DESK_INTERNAL_RUN: *w = 372; *h = 128; break;
+    case DESK_INTERNAL_RUN_BROWSE: {   /* fx-owned-dialogs-2: the file dialog's own size */
+        const struct du_ui *b=d->sh.run ? d->sh.run->browser : NULL;
+        *w=b ? (uint32_t)(b->dialog.box.w-2*DESK_BORDER) : 594; *h=b ? (uint32_t)(b->dialog.box.h-DESK_TITLE-DESK_BORDER) : 373;
+        break;
+    }
     case DESK_INTERNAL_SHUTDOWN: {int extra=shutdown_rows(d)-3;*w=392;*h=176+(extra>0 ? extra*SD_RADIO_STEP : 0);break;}
     case DESK_INTERNAL_POWER: {
         unsigned lines=1;
@@ -4470,6 +4475,11 @@ static int internal_open(struct desktop *d, int kind, int notice)
     if (!background) { desk_v3_revoke(d); desk_v3_pointer_release(d); }
     uint32_t owner=!notice && kind==DESK_INTERNAL_MESSAGE && d->focus>=0 ?
         (d->clients[d->focus].internal==DESK_INTERNAL_MESSAGE ? d->clients[d->focus].owner_id : d->clients[d->focus].window_id) : 0;
+    if (kind==DESK_INTERNAL_RUN_BROWSE) {   /* fx-owned-dialogs-2: owned by Run */
+        int run=internal_find(d,DESK_INTERNAL_RUN);
+        if (run<0) return -1;
+        owner=d->clients[run].window_id;
+    }
     int i = kind==DESK_INTERNAL_CONSOLE ? -1 : internal_find(d, kind);
     if (i >= 0 && kind != DESK_INTERNAL_MESSAGE) {
         if (!notice) {
@@ -4505,7 +4515,7 @@ static int internal_open(struct desktop *d, int kind, int notice)
     c->info.width = w; c->info.height = h;
     snprintf(c->title, sizeof(c->title), "%s", kind==DESK_INTERNAL_SHORTCUT_WIZARD ? _("Create Shortcut") : kind == DESK_INTERNAL_ABOUT ? _("About CiukiOS") : kind == DESK_INTERNAL_RUN ? C_("dialog title","Run") :
              kind == DESK_INTERNAL_SHUTDOWN ? _("Shut Down CiukiOS") : kind == DESK_INTERNAL_POWER ? _("Shutting down...") : kind == DESK_INTERNAL_AUTOPLAY ? _("AutoPlay") : kind==DESK_INTERNAL_PROGRAMS ? _("Programs") :
-             kind==DESK_INTERNAL_END_TASK ? d->end_task.name : d->sh.message_title);
+             kind==DESK_INTERNAL_END_TASK ? d->end_task.name : kind==DESK_INTERNAL_RUN_BROWSE ? _("Browse") : d->sh.message_title);
     c->frame = desk_frame(w, h, 0, DESK_BAR);
     if (kind == DESK_INTERNAL_ABOUT) { d->about = i; d->sh.about_tab = 0; d->sh.about_scroll = 0; d->sh.want_reload |= 2; }
     if (kind == DESK_INTERNAL_RUN) {
@@ -4527,6 +4537,13 @@ static int internal_open(struct desktop *d, int kind, int notice)
     if (anchor) for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].window_id==anchor) {
         struct desk_box f=d->clients[k].frame;
         x=f.x+(f.w-c->frame.w)/2; y=f.y+(f.h-c->frame.h)/2;
+    }
+    if (kind==DESK_INTERNAL_RUN_BROWSE) {   /* centred on Run, inside the work area (DS_CENTER) */
+        struct desk_box work=desk_work_area(d);
+        if (x+c->frame.w>work.x+work.w) x=work.x+work.w-c->frame.w;
+        if (y+c->frame.h>work.y+work.h) y=work.y+work.h-c->frame.h;
+        if (x<work.x) x=work.x;
+        if (y<work.y) y=work.y;
     }
     desk_move(d, i, x, y);
     if (!background) {
@@ -4552,6 +4569,7 @@ int desk_internal_open(struct desktop *d, int kind)
 { return internal_open(d,kind,0); }
 int desk_internal_notice(struct desktop *d, int kind)
 { return internal_open(d,kind,1); }
+static void run_browse_closed(struct desktop *);
 void desk_internal_closed(struct desktop *d, int index)
 {
     if (d->clients[index].internal==DESK_INTERNAL_MESSAGE)
@@ -4559,11 +4577,14 @@ void desk_internal_closed(struct desktop *d, int index)
     if(d->clients[index].console_view)dc_release(d,index);
     if (d->clients[index].internal==DESK_INTERNAL_SHORTCUT_WIZARD && d->sh.folder) { d->sh.folder->wizard_window=-1; desk_folder_shortcut_close(d); }
     if (d->about == index) d->about = -1;
+    if (d->clients[index].internal==DESK_INTERNAL_RUN_BROWSE) run_browse_closed(d);   /* fx-owned-dialogs-2: Close is Cancel */
     if (d->clients[index].internal==DESK_INTERNAL_RUN && d->sh.run) {
         struct desk_run_ui *r=d->sh.run;
-        if (r->browser) du_dialog_close(r->browser);
+        run_browse_closed(d);
+        int b=internal_find(d,DESK_INTERNAL_RUN_BROWSE);
         free(r->browser); free(r->pixels); free(r->entries); free(r); d->sh.run=NULL;
         d->sh.run_history_request=0;
+        if (b>=0) desk_drop_client(d,b);   /* Run's Browse goes with it */
     }
     if (d->clients[index].internal==DESK_INTERNAL_MESSAGE && d->sh.confirm) {   /* closing the question answers No */
         int action=d->sh.confirm; d->sh.confirm=0;
@@ -5079,9 +5100,11 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         about_page(d, &c, content);
         push_button(&c, button_box(content, 0, 1), _("OK"), 1);
         break;
+    case DESK_INTERNAL_RUN_BROWSE:
+        if (d->sh.run && d->sh.run->browser) run_browser_paint(d,content,clip);
+        break;
     case DESK_INTERNAL_RUN: {
         struct desk_run_ui *r=d->sh.run;
-        if (r && r->browser) { run_browser_paint(d,content,clip); break; }
         du_icon_blit(&c, content.x + 12, content.y + 12, desk_shell_icon("go-jump", 32), 32, DU_ICON_NORMAL);
         multiline(&c, content.x + 56, content.y + 14, d->sh.prompt_mode==1 ? _("Type an address, folder or file to open.") : d->sh.prompt_mode==2 ? _("Type the existing folder to use as a new toolbar.") : d->sh.prompt_mode==3 ? _("Type a new name for this Start menu item.") : _("Type the name of a program, folder, document,\nor Internet resource, and CiukiOS will open it for you."), SH_INK);
         du_label(&c, content.x + 12, content.y + 52 + (22 - DU_GLYPH_H) / 2, C_("dialog:run","&Open:"), SH_INK, 1);
@@ -5275,15 +5298,18 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
         }
         if (desk_contains(button_box(content, 0, 1), x, y)) desk_request_close(d, index);
         return 1;
+    case DESK_INTERNAL_RUN_BROWSE: {
+        struct desk_run_ui *r=d->sh.run; if (!r || !r->browser) return 1;
+        struct du_ui *u=r->browser;
+        struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=x-content.x+u->dialog.box.x+DESK_BORDER,.value2=y-content.y+u->dialog.box.y+DESK_TITLE};
+        run_browser_input(d,&e);
+        e=(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1}; run_browser_input(d,&e);
+        if (r->browser) { e.value=0; run_browser_input(d,&e); }
+        return 1;
+    }
     case DESK_INTERNAL_RUN: {
         struct desk_run_ui *r=d->sh.run; if (!r) return 1;
-        if (r->browser) {
-            struct du_ui *u=r->browser;
-            struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=x-content.x+u->dialog.box.x+DESK_BORDER,.value2=y-content.y+u->dialog.box.y+DESK_TITLE};
-            run_browser_input(d,&e);
-            e=(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1}; run_browser_input(d,&e);
-            if (r->browser) { e.value=0; run_browser_input(d,&e); }
-        } else if (desk_contains(button_box(content,0,3),x,y)) run_commit(d,index);
+        if (desk_contains(button_box(content,0,3),x,y)) run_commit(d,index);
         else if (desk_contains(button_box(content,1,3),x,y)) desk_request_close(d,index);
         else if (desk_contains(button_box(content,2,3),x,y)) run_browse(d);
         else if (y>=content.y+52 && y<content.y+74 && x>=content.x+content.w-32) { r->dropdown=!r->dropdown; run_resize(d); }
@@ -6071,9 +6097,12 @@ static int menu_letter(struct desktop *d, int level, unsigned ch)
 }
 int desk_shell_wheel(struct desktop *d, int detents)
 {
+    if (d->focus>=0 && d->clients[d->focus].internal==DESK_INTERNAL_RUN_BROWSE && d->sh.run && d->sh.run->browser) {
+        struct ciuki_input_event e={.type=CIUKI_INPUT_WHEEL,.value=detents}; run_browser_input(d,&e);
+        return 1;
+    }
     if (d->focus>=0 && d->clients[d->focus].internal==DESK_INTERNAL_RUN && d->sh.run) {
-        if (d->sh.run->browser) { struct ciuki_input_event e={.type=CIUKI_INPUT_WHEEL,.value=detents}; run_browser_input(d,&e); }
-        else { run_select(d,d->sh.run->selected-detents); damage(d,desk_outer(&d->clients[d->focus])); }
+        run_select(d,d->sh.run->selected-detents); damage(d,desk_outer(&d->clients[d->focus]));
         return 1;
     }
     if (d->sh.levels) {
@@ -6109,8 +6138,9 @@ static int internal_key(struct desktop *d, int index, int code, int value)
     struct desk_client *c = &d->clients[index];
     if (c->internal==DESK_INTERNAL_SHORTCUT) return shortcut_key(d,index,code,value);
     if (c->internal==DESK_INTERNAL_TRANSFER) { desk_folder_dialog_key(d,code,value); return 1; }
-    if (c->internal==DESK_INTERNAL_RUN && d->sh.run && d->sh.run->browser && value==0) {
-        struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; run_browser_input(d,&e); return 1;
+    if (c->internal==DESK_INTERNAL_RUN_BROWSE) {   /* fx-owned-dialogs-2: the Browse window's keys, releases included */
+        if (d->sh.run && d->sh.run->browser) { struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; run_browser_input(d,&e); }
+        return 1;
     }
     if (value == 0) return 1;
     if (c->internal==DESK_INTERNAL_SHORTCUT_WIZARD) { desk_folder_shortcut_key(d,code,ciuki_keymap_char(d->sh.cfg.keyboard,(unsigned)code,keymap_mods(d))); return 1; }
@@ -6148,9 +6178,6 @@ static int internal_key(struct desktop *d, int index, int code, int value)
     }
     case DESK_INTERNAL_RUN: {
         struct desk_run_ui *r=d->sh.run; if (!r) return 1;
-        if (r->browser) {
-            struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; run_browser_input(d,&e); return 1;
-        }
         d->shell_caret_hidden=0; d->shell_caret_next=0;
         if (code==DU_KEY_ESC) { if (r->dropdown) { r->dropdown=0; run_resize(d); } else desk_request_close(d,index); }
         else if (code==DU_KEY_TAB) r->focus=(r->focus+((d->sh.modifiers&DU_SHIFT)?3:1))%4;
@@ -6790,7 +6817,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
         /* AltGr characters reach the Run field; other Alt chords are ignored here. */
         if ((d->sh.modifiers & DU_ALT) && d->sh.alt_code != 0x138 &&
             d->clients[d->focus].internal!=DESK_INTERNAL_CONSOLE &&
-            !(d->clients[d->focus].internal==DESK_INTERNAL_RUN && d->sh.run && d->sh.run->browser)) return 1;
+            d->clients[d->focus].internal!=DESK_INTERNAL_RUN_BROWSE) return 1;
         return internal_key(d, d->focus, code, value);
     }
     if (d->focus<0 && value && code==DU_KEY_F5) { desktop_refresh(d); return 1; }

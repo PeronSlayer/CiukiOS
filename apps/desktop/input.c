@@ -61,10 +61,11 @@ static void release(struct desktop *d, const struct ciuki_input_event *base)
         e.code = k; route(d, d->focus, DESK_KEY, &e); d->keys[k] = 0;
     }
     e.type = CIUKI_INPUT_BUTTON;
+    int target = desk_routed_target(d);   /* fx-owned-dialogs-2: a pressed pop-up gets its release */
     for (int b = 1; b <= 3; b++) if (d->routed_buttons & (1u << (b-1))) {
-        e.code = b; route(d, d->focus, DESK_BUTTON, &e);
+        e.code = b; route(d, target, DESK_BUTTON, &e);
     }
-    d->routed_buttons = 0;
+    d->routed_buttons = 0; d->routed_popup = 0;
 }
 /* Focus changes tint the caption and thin frame edges, never the client well. */
 static void focus_damage(struct desktop *d, int i)
@@ -142,6 +143,7 @@ void desk_window_record(const struct desktop *d, int i, const char *state)
      * every hover: never recorded. */
     if (c->version==DESK_V3_VERSION && !(c->v3_style & DESK_V3_MODAL) &&
         !c->title[0] && (c->v3_style & 3u) == DESK_V3_POPUP) return;
+    if (desk_noactivate(c)) return;   /* fx-owned-dialogs-2: native menus, lists and tips, likewise */
     char line[200], title[48];
     desk_diag_token(title, sizeof(title), c->title);
     int n = snprintf(line, sizeof(line), "[desktop] window pid=%u window=%u owner=%u modal=%u state=%s title=%s",
@@ -151,6 +153,9 @@ void desk_window_record(const struct desktop *d, int i, const char *state)
 }
 void desk_focus(struct desktop *d, int i)
 {
+    /* fx-owned-dialogs-2: a menu, list or tooltip is never activated; its owner is. */
+    for (unsigned n=0; i>=0 && i<DESK_CLIENTS && n<DESK_CLIENTS && desk_noactivate(&d->clients[i]); n++)
+        i=desk_window_slot(d,d->clients[i].owner_id);
     i=desk_modal_target(d,i);
     if (d->power.state && i>=0 && i<DESK_CLIENTS && d->clients[i].internal!=DESK_INTERNAL_POWER) return;
     if (i >= 0 && (i >= DESK_CLIENTS || !d->clients[i].window || d->clients[i].minimized)) return;
@@ -286,8 +291,8 @@ void desk_cursor_update(struct desktop *d)
         shape=e==1 ? DESK_CURSOR_DRAG_COPY : e==2 ? DESK_CURSOR_DRAG_MOVE : e==4 ? DESK_CURSOR_DRAG_LINK : DESK_CURSOR_FORBIDDEN;
     } else if (d->drag>=0) {
         shape=DESK_CURSOR_MOVE; edges=d->resize_edges;
-    } else if (d->routed_buttons && d->focus>=0) {
-        shape=d->clients[d->focus].cursor;
+    } else if (d->routed_buttons && desk_routed_target(d)>=0) {
+        shape=d->clients[desk_routed_target(d)].cursor;
     } else if (!d->sh.levels && !d->sh.switcher && !d->sh.volume_open && !d->sh.network_open &&
                !d->sh.media_open && !(desk_shell_notification_hit && desk_shell_notification_hit(d,d->mouse_x,d->mouse_y))) {
         int i=desk_hit(d,d->mouse_x,d->mouse_y);
@@ -650,7 +655,7 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
             } else desk_move(d, d->drag, d->mouse_x - d->drag_x, d->mouse_y - d->drag_y);
         } else title_track(d);
         int target=d->v3_pointer_window && (d->clients[d->v3_pointer_window-1].v3_pointer&DESK_V3_CAPTURE) ?
-            d->v3_pointer_window-1 : d->routed_buttons ? d->focus : desk_hit(d,d->mouse_x,d->mouse_y);
+            d->v3_pointer_window-1 : d->routed_buttons ? desk_routed_target(d) : desk_hit(d,d->mouse_x,d->mouse_y);
         if (d->drag < 0 && target>=0 && desk_modal_target(d,target)==target) {
             struct desk_box content = desk_content(&d->clients[target]);
             /* MOTION carries client-relative absolute position in value/value2;
@@ -680,6 +685,29 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
         if (d->v3_pointer_window && (d->clients[d->v3_pointer_window-1].v3_pointer&DESK_V3_CAPTURE)) {
             int vi=d->v3_pointer_window-1;
             e.value2=0; route(d,vi,DESK_BUTTON,&e); break;
+        }
+        /* fx-owned-dialogs-2: a press outside a program's open menus, lists
+         * and tooltips ends them (they hold the pointer, as on Windows 98). */
+        if (e.value) desk_popups_dismiss(d, i, d->mouse_x, d->mouse_y);
+        if (e.value && i>=0 && desk_noactivate(&d->clients[i]) && !d->routed_buttons) {
+            /* A press on such a pop-up reaches it without activating it. */
+            struct desk_box b=desk_content(&d->clients[i]);
+            struct ciuki_input_event motion=e;
+            motion.type=CIUKI_INPUT_MOTION; motion.code=0; motion.value=d->mouse_x-b.x; motion.value2=d->mouse_y-b.y;
+            route(d,i,DESK_MOTION,&motion);
+            d->routed_popup=d->clients[i].window_id; d->routed_buttons|=mask;
+            e.value2=0; route(d,i,DESK_BUTTON,&e);
+            break;
+        }
+        if (e.value && i>=0 && desk_noactivate(&d->clients[i])) {
+            if (d->routed_popup==d->clients[i].window_id) { d->routed_buttons|=mask; e.value2=0; route(d,i,DESK_BUTTON,&e); }
+            break;
+        }
+        if (!e.value && d->routed_popup && (d->routed_buttons & mask)) {
+            int target=desk_routed_target(d);
+            d->routed_buttons&=~mask; if (!d->routed_buttons) d->routed_popup=0;
+            if (target>=0) { e.value2=0; route(d,target,DESK_BUTTON,&e); }
+            break;
         }
         /* Start menu, taskbar, tray, desktop icons and context menus (shell.c). */
         int menu_was_open = d->shell && d->sh.levels;

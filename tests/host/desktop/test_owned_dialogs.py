@@ -1,5 +1,7 @@
 """fx-owned-dialogs: native dialogs are separate top-level windows owned by
 their opener (Windows 98 DialogBox / MessageBox model, docs/design/owned-windows.md).
+fx-owned-dialogs-2: dialogs of dialogs stack as windows owned by their parent;
+menus, combo lists, tooltips and What's This? text are owned pop-up windows.
 
 owned_dialogs_test.c runs the production desktop (protocol, window manager,
 compositor, shell) and the production libdeskui window glue of the real
@@ -90,10 +92,14 @@ class OwnedDialogTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
             for line in ("PASS message box", "PASS property sheet", "PASS minimise/restore", "PASS caption buttons",
                          "PASS modeless Find", "PASS help pop-up", "PASS Win32 owned windows",
-                         "PASS nested chain and owner close", "PASS fx-owned-dialogs end to end"):
+                         "PASS nested chain and owner close", "PASS three levels", "PASS menu outside the owner",
+                         "PASS combo list outside the dialog", "PASS tooltips and What's This?", "PASS in-window stack", "PASS protocol forms",
+                         "PASS fx-owned-dialogs end to end"):
                 self.assertIn(line, result.stdout)
             names = sorted(p.stem for p in frames.glob("*.xrgb"))
-            self.assertEqual(names, ["advanced-centred", "advanced-dragged-outside", "control-display"])
+            self.assertEqual(names, ["advanced-centred", "advanced-dragged-outside", "combo-dropped-up", "combo-outside-dialog",
+                                     "control-display", "menu-at-screen-edge", "menu-outside-owner", "three-levels", "tooltip",
+                                     "tooltip-above-pointer", "whats-this"])
             target = os.environ.get("CIUKI_OWNED_FRAMES")
             if target:
                 Path(target).mkdir(parents=True, exist_ok=True)

@@ -362,11 +362,25 @@ enum desk_opcode {
      *   taskbar button, stays above its owner, is hidden while its owner is
      *   minimised, is centred on its owner in the work area when created,
      *   and closes with its owner; a modal one disables its owner (input to
-     *   the owner activates it). A refused window gets CLOSED (byte 3 = n). */
+     *   the owner activates it). A refused window gets CLOSED (byte 3 = n).
+     * fx-owned-dialogs-2: the owner may be another owned window (a dialog of
+     *   a dialog). DESK_OWNED_NOACTIVATE (with DESK_V3_POPUP) makes a pop-up
+     *   that never takes the activation: menus, combo box lists, tooltips and
+     *   What's This? text (Windows 98 shows them with SWP_NOACTIVATE; the
+     *   owner keeps its active caption and the keyboard). A press on it is
+     *   routed to it without activating it; a press anywhere outside it and
+     *   outside its owner's client area sends it CLOSE_REQUEST (the menu
+     *   loop's WM_CANCELMODE). The 28-byte form adds signed alt-x, alt-y:
+     *   where the pop-up goes when it does not fit in the work area at x, y
+     *   (a menu or list that opens upward or to the left, a tooltip above
+     *   the pointer; TrackPopupMenuEx's exclusion rule); it is then clamped
+     *   to the work area. Its CONFIGURE has 28 bytes: the v2.1 fields plus
+     *   the signed x, y the desktop chose, in the owner's client coordinates. */
     DESK_OWNED_WINDOW = 108
 };
-#define DESK_OWNED_MAX 8u
-#define DESK_OWNED_STYLES (DESK_V3_POPUP|DESK_V3_MODAL|DESK_V3_CONTEXTHELP)
+#define DESK_OWNED_MAX 32u
+#define DESK_OWNED_NOACTIVATE 64u
+#define DESK_OWNED_STYLES (DESK_V3_POPUP|DESK_V3_MODAL|DESK_V3_CONTEXTHELP|DESK_OWNED_NOACTIVATE)
 #define DESK_NOTIFY_HEAD 1u
 #define DESK_NOTIFY_SUMMARY 2u
 #define DESK_NOTIFY_BODY 3u

@@ -22,7 +22,10 @@ static void roundtrip(void)
 {
     for (unsigned i=0;i<4;i++) { deliver(); assert(du_window_turn(&window,i+1)==1); }
     deliver();
-    assert(!window.replacement && !window.request_serial && rt_surfaces()==1 && rt_mappings()==2 && rt_handles()==2);
+    /* fx-owned-dialogs-2: an open menu has its own pop-up window and surface. */
+    unsigned n=1;
+    for (unsigned k=0;k<DU_POPUPS;k++) n+=window.owned_popups[k].state>0;
+    assert(!window.replacement && !window.request_serial && rt_surfaces()==n && rt_mappings()==2*n && rt_handles()==2*n);
 }
 int main(int argc,char **argv)
 {

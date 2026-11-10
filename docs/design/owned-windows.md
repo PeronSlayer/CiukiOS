@@ -1,7 +1,9 @@
 # Owned windows: native dialogs as separate top-level windows (fx-owned-dialogs)
 
-Status: implemented on `wt/fx-owned-dialogs` (directive `docs/directives/fx-owned-dialogs.md`).
-Validation record: `docs/validation/fx-owned-dialogs.md`.
+Status: implemented on `wt/fx-owned-dialogs` (directive `docs/directives/fx-owned-dialogs.md`);
+round 2 (dialog stack, pop-up windows, Run > Browse) on `wt/fx-owned-dialogs-2`
+(directive `docs/directives/fx-owned-dialogs-2.md`).
+Validation records: `docs/validation/fx-owned-dialogs.md`, `docs/validation/fx-owned-dialogs-2.md`.
 
 ## Problem
 
@@ -100,13 +102,87 @@ directly in 300+ places). With the window glue (`du_window_open` sets `u->dialog
   and drawn there as before. Without the glue (host renders, the desktop's in-process users) the
   in-window path is unchanged, so every pinned toolkit frame stays valid.
 
+## Round 2: dialogs of dialogs (fx-owned-dialogs-2)
+
+Windows 98: a dialog procedure that calls `DialogBox`, `MessageBox`, `PropertySheet` or a common
+dialog passes its own window as the owner; the parent stays, disabled, with its controls and state,
+and is active again when the child ends. The toolkit now keeps a stack of dialogs:
+
+- `u->dialog` is always the current (top) dialog, so the 300+ call sites that read and write it are
+  unchanged; the dialogs below it live in `u->dialog_stack` (`DU_DIALOG_DEPTH` = 4 below the top).
+- Every dialog has an identity (`du_dialog.serial`). A dialog opened while the application callback
+  of the current dialog runs (`changed`, `accept`, `on_event`, `on_key`, `on_press`, the Find
+  callback) stacks on it; `du_dialog_nest()` does the same from anywhere else. Opening a dialog with
+  the same kind and id as the current one rebuilds it in place (a refreshed list, a dialog brought
+  back after its child) and keeps its window. Any other opening replaces the current dialog, as
+  before: a program that closes a dialog and opens the next one keeps its behaviour.
+- `du_dialog_close()` closes the current dialog and brings the parent back as it was;
+  `du_dialog_close_all()` empties the stack. `finish()` and the event loop never act on a parent
+  that came back in place of the dialog whose callback closed or stacked on it.
+- `du_dialog.on_result` sends a dialog's result to the toolkit instead of `DU_EV_DIALOG`; the file
+  dialog uses it for its prompts (the Save As overwrite prompt, `OFN_CREATEPROMPT`, the error
+  messages and the new folder name are message or input boxes owned by the file dialog, as
+  `OFN_OVERWRITEPROMPT` "causes the Save As dialog box to generate a message box"). Without the
+  window glue they stay panels over the file dialog (pinned frames unchanged).
+- Window glue: each dialog of the stack keeps its own owned window (`w->owned_levels`), each owned
+  by the window of the dialog below it (the first by the main window); a parent's window is painted
+  again when its activation changes (`du_render_dialog_level`). Inside the window (no glue, or the
+  desktop refused a window) the parents are drawn below the current dialog, inactive.
+
+## Round 2: menus, combo lists, tooltips and What's This? text as pop-up windows
+
+Windows 98 shows menus (`#32768`), combo box lists (`ComboLBox`), tooltips (`tooltips_class32`)
+and WinHelp context pop-ups as `WS_POPUP` windows owned by the window they belong to, shown with
+`SWP_NOACTIVATE`: they may extend past the owner, they are kept on the screen, the owner keeps its
+active caption and the keyboard, and a press outside them ends them (the menu loop's capture and
+`WM_CANCELMODE`, `CBN_CLOSEUP`).
+
+- Protocol: `DESK_OWNED_NOACTIVATE` (with `DESK_V3_POPUP`) on `OWNED_WINDOW`, whose 28-byte form adds
+  the place the pop-up takes when it does not fit in the work area (alt-x, alt-y); the pop-up's
+  CONFIGURE has 28 bytes and reports where the desktop put it in the owner's client coordinates.
+  `DESK_OWNED_MAX` is 32.
+- Desktop: a no-activate pop-up is created above its owner without taking the activation (no open
+  or close sound, no window record); a press on it is routed to it without activating it (its
+  release and drag follow it, `routed_popup`); `desk_focus` of a pop-up activates its owner; a
+  press anywhere outside every pop-up and outside the pop-up owner's client area sends the pop-up
+  CLOSE_REQUEST (`desk_popups_dismiss`). Placement: at x, y of the owner's client area; if it
+  leaves the work area on the right or at the bottom, its alternative x or y when that fits; then
+  clamped to the work area.
+- Toolkit: with `u->popup_windows` (set by the window glue) menu boxes, the combo list and tips are
+  not clamped to the canvas; each asks for Windows' first place with its alternative: a context
+  menu at the point (up and left of it), a menu bar drop-down below its title (above it), a cascade
+  right of its parent item (left of the parent), a combo list below the box (above it), a tooltip
+  21 px below the pointer (above it), What's This? text below the click (above it). `du_popups()`
+  lists the open pop-ups, `du_render_popup()` paints one at a canvas origin, `du_popup_placed()`
+  records where the desktop put it, and the geometry (hit testing, cascades) follows that place.
+  The main window and the dialog windows no longer draw them.
+- Glue: one pop-up window per open menu level, combo list, tooltip and What's This? text
+  (`w->owned_popups`, `DU_POPUPS` = 8), owned by the window of the view they belong to; their input
+  is translated to that view's coordinates and handled by the view (the menu loop sees it as with
+  Windows' capture); CLOSE_REQUEST ends them; a refused pop-up window puts all of them back inside
+  the windows (the old clamped drawing).
+
+## Round 2: Run > Browse and the other dialogs replaced in place
+
+- The shell's Run dialog no longer turns into its Browse dialog: Browse is a separate internal
+  window (`DESK_INTERNAL_RUN_BROWSE`) owned by Run (modal: Run beeps and flashes Browse when
+  clicked), centred on Run inside the work area; Run keeps its size, title and command; closing
+  Browse is Cancel; closing Run takes Browse with it.
+- Print > Properties (libprint) used a private copy of the Print dialog and drew Printer Properties
+  in its place; it is now a dialog stacked on Print (`du_dialog_nest`).
+- File Types > DDE (Files) now stacks on File Types (opened from its callback).
+- Dialogs that set `dialog.box` themselves in window coordinates (libprint, Paint, Serial Terminal,
+  Files: Recycle Bin properties, Find, Briefcase, Open With, File Types, DDE) now size themselves
+  with the public `du_dialog_place()`, so they are laid out correctly in their own windows (round 1
+  drew them offset in the owned window); inside a window the box is the same as before.
+
 ## Limits
 
-- `du_ui` holds one dialog at a time; a dialog opened from a dialog replaces it as before (now as a
-  new window owned by the main window). The protocol and the desktop support chains (tested with a
-  nested window); stacking dialogs in `du_ui` would change the replace semantics 300+ call sites
-  rely on and is left to a follow-up directive.
-- Menus, combo-box lists, tooltips and What's This? text stay inside the window that opened them
-  (Windows 98 shows them as pop-up windows that may extend past it).
-- The shell's Run dialog turns itself into its Browse dialog in place (an internal window); Windows
-  98 opens Browse as a separate window owned by Run.
+- Setup keeps its full-screen design (no desktop).
+- The Run dialog's command history is still a list that grows the Run window, not a pop-up.
+- Control Panel > Advanced Display Properties > "Change adapter driver..." closes the sheet and
+  shows the Device Manager page; Windows 98 opens the Update Device Driver Wizard owned by the
+  sheet. Files' drive Properties > "Defragment Now" / "Disk Cleanup" close the sheet before the
+  tool opens (Windows 98 starts the tool program with the sheet still open).
+- Pop-up windows take desktop client slots (16 in all); when none is left the toolkit draws the
+  pop-ups inside the window again.
