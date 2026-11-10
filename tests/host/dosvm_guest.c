@@ -807,7 +807,15 @@ static void t23_charge_calls(uint64_t serialized, uint64_t path, uint64_t plain)
          * two path reads for a VGA register write. */
         double head_clocks = T23_SERIALIZED_NS + (cause == DOSVM_COST_VGA_IO ? 2 * T23_PATH_NS : 0);
         double base = average ? average : 21600.0;
-        ns = t23_doomfs2 ? 6600.0 : (base - head_clocks) * code / t23x_head_code_ns(cause) + clocks;
+        /* fx-wc2-pmflags: the HEAD code time is calibrated for the port
+         * causes only. Scaling any other cause's ordinary average by the
+         * I/O exit's 348.7 ns charged a trap-entry PM CLI/STI 64 us (56.6
+         * us x 397/349) against the trials' 4.5-6.0 us (vm_perf_cost
+         * pm_flags, 712f000a and de346273): such a lean exit costs the
+         * fixed model's trial price instead. */
+        bool calibrated = cause == DOSVM_COST_IO || cause == DOSVM_COST_PIT_PIC || cause == DOSVM_COST_VGA_IO;
+        ns = t23_doomfs2 ? 6600.0 : calibrated ? (base - head_clocks) * code / t23x_head_code_ns(cause) + clocks :
+            t23_fixed_price(cause, true) - t23_stamp_ns;
         t23x_lean_charged[cause] += (uint64_t)ns;
     } else ns = average ? average - t23_stamp_ns : trap * t23_ratio(cause);
     if (!t23_fx27 && !t23_doomfs2) return;
@@ -1206,6 +1214,66 @@ static void isr_ring_dump(void)
                (unsigned long long)e->tick, e->vector, e->pm, e->cs, e->eip, e->isr0, e->isr1, e->irr1, e->depth0, e->depth1, e->vif);
     }
 }
+/* fx-wc2-pmflags GUEST_EXIT_SITES=1: #GP(0) and #DB exits by guest site
+ * (mode, CS:EIP, first opcode, route), the top sites printed at the end with
+ * their code bytes, for the classification of flag and port exits.
+ * Diagnostic only; nothing in the guest or the monitor changes. */
+#define SITE_SLOTS 4096u
+static struct exit_site { uint64_t count, fast, lean; uint32_t eip; uint16_t cs; uint8_t pm, vector, op, used, code[32]; } exit_sites[SITE_SLOTS];
+static int site_on = -1;
+/* fx-wc2-pmflags: session counts for the cost bound (the opl and
+ * flags lines of stats()): exits that accessed an OPL alias, and PM CLI/STI
+ * exits by route. */
+static uint64_t opl_port_exits, pmf_exits, pmf_fast, pmf_lean;
+static bool opl_alias(uint16_t port)
+{
+    uint16_t sb = gv->audio.sb.base;
+    return (port >= 0x388 && port <= 0x38B) || (sb && ((port >= sb && port <= sb + 3) || port == sb + 8 || port == sb + 9));
+}
+static struct exit_site *site_of(const struct v86_frame *hw)
+{
+    if (site_on < 0) site_on = getenv("GUEST_EXIT_SITES") != 0;
+    if (!site_on || (hw->tf.vector != 13 && hw->tf.vector != 1) || (hw->tf.vector == 13 && hw->tf.err)) return 0;
+    bool pm = !(hw->tf.eflags & V86_VM);
+    uint32_t key = (hw->tf.eip * 2654435761u) ^ ((uint32_t)hw->tf.cs << 7) ^ hw->tf.vector ^ (pm ? 0x55u : 0);
+    for (unsigned i = 0; i < SITE_SLOTS; i++) {
+        struct exit_site *s = &exit_sites[(key + i) % SITE_SLOTS];
+        if (s->used && (s->eip != hw->tf.eip || s->cs != (uint16_t)hw->tf.cs || s->pm != pm || s->vector != hw->tf.vector)) continue;
+        if (!s->used) {
+            uint8_t op = 0;
+            uint32_t lin = pm ? dpmi_fault_linear(gv, hw) : ((uint32_t)hw->tf.cs << 4) + hw->tf.eip;
+            (void)dosvm_read(gv, lin, &op, 1);
+            *s = (struct exit_site){.eip = hw->tf.eip, .cs = (uint16_t)hw->tf.cs, .pm = pm, .vector = (uint8_t)hw->tf.vector, .op = op, .used = 1};
+            for (unsigned b = 0; b < sizeof(s->code); b++) (void)dosvm_read(gv, lin - 12 + b, &s->code[b], 1);
+        }
+        return s;
+    }
+    return 0;
+}
+static int site_cmp(const void *a, const void *b)
+{
+    const struct exit_site *x = a, *y = b;
+    return x->count < y->count ? 1 : x->count > y->count ? -1 : 0;
+}
+static void sites_report(void)
+{
+    if (site_on <= 0) return;
+    static struct exit_site sorted[SITE_SLOTS];
+    memcpy(sorted, exit_sites, sizeof(sorted));
+    qsort(sorted, SITE_SLOTS, sizeof(sorted[0]), site_cmp);
+    uint64_t by_op[256][2] = {{0}};
+    for (unsigned i = 0; i < SITE_SLOTS; i++) if (sorted[i].used) by_op[sorted[i].op][sorted[i].pm] += sorted[i].count;
+    for (unsigned op = 0; op < 256; op++) for (unsigned pm = 0; pm < 2; pm++) if (by_op[op][pm])
+        printf("H61 EXIT OP pm=%u op=%02x exits=%llu\n", pm, op, (unsigned long long)by_op[op][pm]);
+    for (unsigned i = 0; i < 40 && sorted[i].used; i++) {
+        const struct exit_site *s = &sorted[i];
+        printf("H61 EXIT SITE vec=%u pm=%u %04x:%08x op=%02x exits=%llu fast=%llu lean=%llu", s->vector, s->pm, s->cs, s->eip,
+               s->op, (unsigned long long)s->count, (unsigned long long)s->fast, (unsigned long long)s->lean);
+        printf(" code-12:");
+        for (unsigned b = 0; b < sizeof(s->code); b++) printf(b == 12 ? " [%02x]" : " %02x", s->code[b]);
+        printf("\n");
+    }
+}
 static void deliver(unsigned vector, uint32_t err, uint32_t cr2)
 {
     struct v86_frame hw = cpu;
@@ -1213,6 +1281,7 @@ static void deliver(unsigned vector, uint32_t err, uint32_t cr2)
     uint16_t cs_before = (uint16_t)cpu.tf.cs; uint32_t eip_before = cpu.tf.eip; bool pm_before = !(cpu.tf.eflags & V86_VM);
     hw.tf.vector = vector; hw.tf.err = err; fake_cr2 = cr2;
     lean_diag(&hw);
+    struct exit_site *site = site_of(&hw);
     unsigned cost = getenv("GUEST_COSTS") || t23_doomfs2 ? replay_cause(&hw) : 13;
     uint64_t begin = getenv("GUEST_COSTS") ? replay_clock() : 0;
     g_current = gv->task; gv->continuation = 0x12345678; cpu_flags = 0;
@@ -1277,6 +1346,11 @@ static void deliver(unsigned vector, uint32_t err, uint32_t cr2)
     t23x_fast_exit = gv->perf.fast_exits != fast_before;
 #endif
     t23_charge_calls(total - path, path, host_plain_calls - plain0);
+    if (site) { site->count++; site->fast += t23x_fast_exit; site->lean += t23x_lean_exit && !t23x_fast_exit; }
+    if (gv->perf.cause == DOSVM_COST_IO && gv->perf.io_valid && opl_alias(gv->perf.io_port)) opl_port_exits++;
+    if (gv->perf.cause == DOSVM_COST_PM_FLAGS && vector == 13) {
+        pmf_exits++; pmf_fast += t23x_fast_exit; pmf_lean += t23x_lean_exit && !t23x_fast_exit;
+    }
     if (isr_ring_on && (gv->monitor.pic[0].isr != isr_before || gv->dpmi.depth != depth_before)) {
         isr_ring[isr_ring_pos++ % ISR_RING] = (struct isr_event){g_ticks, eip_before, cs_before, (uint8_t)vector,
             isr_before, gv->monitor.pic[0].isr, gv->monitor.pic[0].irr, depth_before, (uint8_t)gv->dpmi.depth,
@@ -2060,6 +2134,25 @@ static void stats(const char *name)
     printf("  ems phase=%s calls=%u rm=%u pm=%u call=%u stub=%u maps=%u windows=%u ptes=%u same=%u moves=%u move_bytes=%llu ems_calls=%08x\n",
            name, ems->calls, ems->rm, ems->pm, ems->call, ems->calls - ems->rm - ems->pm - ems->call, ems->maps,
            ems->windows, ems->ptes, ems->same, ems->moves, (unsigned long long)ems->move_bytes, gv->info.ems_calls);
+    /* fx-wc2-pmflags: OPL register writes (data port), the exits that
+     * reached an OPL alias, the accesses retired in runs; PM CLI/STI exits
+     * by route and the T23 model's charge for them. */
+    printf("  opl phase=%s writes=%llu exits=%llu runs=%u reads_retired=%u writes_retired=%u\n", name,
+           (unsigned long long)gv->audio.opl_writes, (unsigned long long)opl_port_exits, gv->perf.oplpoll.runs,
+           gv->perf.oplpoll.reads,
+#ifdef FX_WC2_PMFLAGS_BASELINE
+           0u);        /* -DFX_WC2_PMFLAGS_BASELINE: the sources before fx-wc2-pmflags */
+#else
+           gv->perf.oplpoll.writes);
+#endif
+    /* A guest that never ran DOSREADY.COM leaves dos_ready clear: every
+     * lean and trap-entry exit is then refused with reason=state, as in
+     * fx-wc2-ems's replay image (docs/validation/fx-wc2-pmflags.md 1.2). */
+    printf("  lean phase=%s dos_ready=%u lean=%u fast=%u\n", name, gv->info.dos_ready, gv->perf.lean_exits,
+           gv->perf.fast_exits);
+    printf("  pm_flags phase=%s exits=%llu fast=%llu lean=%llu ordinary=%llu t23_ms=%.1f\n", name,
+           (unsigned long long)pmf_exits, (unsigned long long)pmf_fast, (unsigned long long)pmf_lean,
+           (unsigned long long)(pmf_exits - pmf_fast - pmf_lean), t23_charged_ns[DOSVM_COST_PM_FLAGS] / 1e6);
     if (getenv("GUEST_COSTS")) {
         static const char *const causes[14] = {"rm_int", "rm_iret", "rm_flags", "pm_int", "pm_flags", "switch",
             "vga_io", "vga_pf", "pit_pic", "kbd", "io", "db", "timer", "other"};
@@ -2482,6 +2575,7 @@ int main(int argc, char **argv)
         printf("restore edge: FAIL (requested PM boundary was not reached)\n");
         failures++;
     }
+    sites_report();
     printf("debug traps: rm=%llu flags=%llu returns=%llu other=%llu\n",
            (unsigned long long)db_rm, (unsigned long long)db_flags,
            (unsigned long long)db_return, (unsigned long long)db_other);

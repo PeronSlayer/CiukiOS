@@ -557,9 +557,11 @@ static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsign
      * within the 240-byte record (vm_perf_exits has 34 bytes left). */
     rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_cpu vm=%u gen=%u n=%u ms=%u guest_us=%llu monitor_us=%llu oplpoll=%u/%u/%u",
                   id, gen, n, s->ms, s->guest_us, s->monitor_us, s->oplpoll.runs, s->oplpoll.reads, s->oplpoll.insns);
-    rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_share vm=%u gen=%u n=%u guest_permille=%llu monitor_permille=%llu off_cpu_us=%llu",
+    /* fx-wc2-pmflags: oplw=, the OPL index/data writes those runs retired
+     * (vm_perf_cpu has no room left for a fourth field). */
+    rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_share vm=%u gen=%u n=%u guest_permille=%llu monitor_permille=%llu off_cpu_us=%llu oplw=%u",
                   id, gen, n, wall ? s->guest_us * 1000 / wall : 0,
-                  wall ? s->monitor_us * 1000 / wall : 0, wall > cpu ? wall - cpu : 0);
+                  wall ? s->monitor_us * 1000 / wall : 0, wall > cpu ? wall - cpu : 0, s->oplpoll.writes);
     rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_chain vm=%u gen=%u n=%u cumulative=1 bios=%u iret=%u cache=%u/%u",
                   id, gen, n, v->dpmi.chain.bios, v->dpmi.chain.iret,
                   v->dpmi.chain.cache_hits, v->dpmi.chain.cache_misses);
@@ -820,6 +822,7 @@ static void perf_disk_report(struct dosvm *v)
     s->oplpoll.runs = r->oplpoll.runs - v->perf.last_oplpoll.runs;
     s->oplpoll.reads = r->oplpoll.reads - v->perf.last_oplpoll.reads;
     s->oplpoll.insns = r->oplpoll.insns - v->perf.last_oplpoll.insns;
+    s->oplpoll.writes = r->oplpoll.writes - v->perf.last_oplpoll.writes;
     v->perf.last_oplpoll = r->oplpoll;
     s->dac_batched = DELTA(dac_batched, last_dac_batched);
     s->dac_counted = DELTA(dac_counted, last_dac_counted);

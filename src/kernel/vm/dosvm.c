@@ -158,6 +158,22 @@ static bool lean_port(const struct dosvm *v, uint16_t port, unsigned width)
         port == 0xA1 || port == 0x201 || (port >= 0x388 && port <= 0x38B) || port <= 0x0F ||
         (port >= 0x80 && port <= 0x8F) || (port >= 0xC0 && port <= 0xDF);
 }
+/* fx-wc2-pmflags: the Sound Blaster DSP's status and data reads (base+0Ah
+ * read data, +0Ch write-buffer status, +0Eh read-buffer status and 8-bit
+ * IRQ acknowledge, +0Fh 16-bit acknowledge), the DSP-ready polls before
+ * and after every command byte. The lean route only: the handler is the
+ * ordinary exit's (dosvm_audio_port through the registry) and lean_after
+ * hands any obligation the read leaves (a pending virtual IRQ, DMA pins
+ * to settle) to the ordinary tail. Command writes (+0Ch) keep the
+ * ordinary route: they start and stop transfers. DOSBox answers these
+ * ports without a trap (src/hardware/sblaster.cpp read_sb); Windows 9x
+ * gives the owning VM its ports untrapped (Disable_Local_Trapping). */
+static bool lean_dsp_read(const struct dosvm *v, uint16_t port, unsigned width, bool write)
+{
+    uint16_t sb = v->audio.sb.base;
+    return !write && width == 1 && sb &&
+        (port == sb + 0xA || port == sb + 0xC || port == sb + 0xE || port == sb + 0xF);
+}
 /* fx-exitcost: the byte ports dosvm_trap_fast retires (with the VGA
  * selects), and the imm8 sites where lean_io met one. */
 static bool fast_port(const struct dosvm *v, uint16_t port)
@@ -386,7 +402,8 @@ static int lean_io(struct dosvm *v, struct v86_frame *f, int *error)
             if (len == 2 && fast_port(v, port)) fast_site_learn(v, v->frame_pm, (uint16_t)f->tf.cs, f->tf.eip);
         }
         if (!(op & 1)) width = 1;
-        if (!lean_port(v, port, width)) return 0; /* not a hot port: no candidate */
+        if (!lean_port(v, port, width) && !lean_dsp_read(v, port, width, op & 2))
+            return 0; /* not a hot port: no candidate */
     }
     route_candidate(v);
     if (!lean_before(v, f)) return 0;
@@ -441,8 +458,9 @@ static int lean_io(struct dosvm *v, struct v86_frame *f, int *error)
     f->tf.eip += len;
     if (!cs || !cs->big) f->tf.eip &= 0xFFFF;
     if (!v->frame_pm) v->monitor.stats.insn[write ? V86_OUT : V86_IN]++;
-    /* fx-oplpoll: the status-read delay that follows, in this exit. */
-    if (!write && width == 1 && opl_poll_port(v, port)) {
+    /* fx-oplpoll: the status-read delay that follows, in this exit;
+     * fx-wc2-pmflags: after an index or data write as well. */
+    if (width == 1 && opl_poll_port(v, port)) {
         e = dosvm_opl_poll(v, f, cs);
         if (e) {
             *error = v->frame_pm ? (e < 0 ? e : -EFAULT) : v86_abort(&v->monitor, f, e);
@@ -660,8 +678,10 @@ static bool fast_retire(struct dosvm *v, struct trap_frame *tf, const struct dpm
     }
     tf->eip += len;
     if (!cs || !cs->big) tf->eip &= 0xFFFF;
-    /* fx-oplpoll: a status read retires the delay that follows with it. */
-    if (!select && !write && opl_poll_port(v, port)) {
+    /* fx-oplpoll: a status read retires the delay that follows with it;
+     * fx-wc2-pmflags: an index or data write too (the register write's
+     * delays and its second OUT, dosvm_opl_poll.inc). */
+    if (!select && opl_poll_port(v, port)) {
         int e = dosvm_opl_poll(v, f, cs);
         if (e) {
             /* A device error at a later read: reported by the tail. */
