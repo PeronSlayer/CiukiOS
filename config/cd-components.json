@@ -73,7 +73,7 @@
      "decision": "not in plan 10 (the reference is installed when provisioned, build_image.py dos_conformance); ships with the pinned FreeDOS packages, which carry their sources"},
     {"id": "dos-unified", "title": "Unified DOS kernel (FreeDOS fork with the CiukiDOS identity)", "class": "copyleft",
      "licence": "GPL-2.0-or-later (kernel fork), GPL-2.0 (FreeCOM), LGPL-2.0-or-later (SUPPL)",
-     "paths": ["/system/dos/UNIFIED.IMG", "/system/dos/UNIFIED.SHA", "/system/dos/KERNEL.SYS", "/system/dos/COMMAND.COM", "/system/dos/REALDOS.COM", "/system/dos/WIN.COM", "/system/dos/sys/", "/system/rescue/", "/system/licenses/CIUKIDOS.TXT", "/system/licenses/CIUKIDOS.JSN",
+     "paths": ["/system/dos/UNIFIED.IMG", "/system/dos/UNIFIED.SHA", "/system/dos/KERNEL.SYS", "/system/dos/COMMAND.COM", "/system/dos/IT/", "/system/dos/REALDOS.COM", "/system/dos/WIN.COM", "/system/dos/sys/", "/system/rescue/", "/system/licenses/CIUKIDOS.TXT", "/system/licenses/CIUKIDOS.JSN",
                "/system/licenses/FDK-GPL2.TXT", "/system/licenses/FREECOM.TXT", "/system/licenses/SUPPL.TXT", "/system/licenses/SHARE.TXT"],
      "archives": ["UNIDOS.ZIP"], "licence_files": [],
      "decision": "plan 10, row DOS personality; the paths are those f3-55's build_image.py installs when the unified guest is qualified (unified-dos-contract.md distribution notices)"},
@@ -208,6 +208,7 @@
         "/system/dos/D48PLAN.TXT",
         "/system/dos/KERNEL.SYS",
         "/system/dos/COMMAND.COM",
+        "/system/dos/IT/",
         "/system/dos/REALDOS.COM",
         "/system/dos/WIN.COM",
         "/system/dos/sys/"
