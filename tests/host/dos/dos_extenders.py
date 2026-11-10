@@ -22,6 +22,10 @@ of the VMM's DPMI host:
 
 - Duke Nukem 3D v1.3d shareware (fx-duke3d), through DUKE3D.BAT and its
   bound DOS/4GW Professional extender, with and without EMMXXXX0.
+- fx-wc2-pmflags (war2-cost): the Warcraft II demo for 30 simulated seconds
+  under the fixed T23 model (an -O2 runner), with bounds on the exits per
+  OPL register write of its real-mode AIL OPL3 driver and on the share of
+  PM CLI/STI exits taken on the trap-entry or lean route.
 
 Regression cover for 2026-10-25 (docs/design/dos-dpmi-contract.md,
 "Selector 40h" and "Nested saved flags images"): DOS/4GW's own INT 21h
@@ -136,14 +140,12 @@ def war2(cpu, image, name, menu):
     return log
 
 
-def war2_perf(image):
-    """t23-dosperf (docs/validation/t23-dos-window-lag-2026-10-25.md), only
-    with DOSX_PERF=1: the demo for 30 simulated seconds under the fx-27 T23
-    time model, one GUEST_PLAY_PERF line per second (exit causes, lean
-    exits, CLI proof cache, seed demand, DAC bursts, armed flags images).
-    The model charges host code time, so the runner is built as
-    memory.compile_cpu builds it but with -O2 and no sanitizers."""
+def compile_cpu_o2():
+    """The runner as memory.compile_cpu builds it but with -O2 and no
+    sanitizers: the T23 models charge host code time."""
     cpu = OUT / "dosvm_vm_cpu_o2"
+    if cpu.exists():
+        return cpu
     subprocess.run(["clang", "-DFS_HOST", "-DCIUKI_DOSVM_FILE_CPU", "-D_POSIX_C_SOURCE=200809L", "-std=c17", "-O2", "-g",
                     "-Wall", "-Wextra", "-Werror", "-Wno-pointer-to-int-cast", "-pthread",
                     "-Isrc/kernel/include", "-Ibuild/host", "tests/host/dosvm_guest.c", "tests/host/dosvm_guest_cpu.c",
@@ -151,6 +153,15 @@ def war2_perf(image):
                     "src/kernel/vm/virtual_vga_bios.c", "src/kernel/vm/vga_x86.c", "src/kernel/vm/vga_presenter.c",
                     *h56.FS, "src/kernel/fs/partition.c", "src/kernel/drivers/blkpart.c", *memory.VM, "-lx86emu",
                     "-o", str(cpu)], cwd=ROOT, check=True)
+    return cpu
+
+
+def war2_perf(image):
+    """t23-dosperf (docs/validation/t23-dos-window-lag-2026-10-25.md), only
+    with DOSX_PERF=1: the demo for 30 simulated seconds under the fx-27 T23
+    time model, one GUEST_PLAY_PERF line per second (exit causes, lean
+    exits, CLI proof cache, seed demand, DAC bursts, armed flags images)."""
+    cpu = compile_cpu_o2()
     code, log = run(cpu, image, "war2-perf", ["shell:CD \\WAR2", "-", "play:WAR2.EXE", "WAR2"],
                     GUEST_PLAY_MS="30000", GUEST_PLAY_KEYS="01@12000,01@14000", GUEST_PLAY_PERF="1",
                     GUEST_PERF="1", GUEST_T23="1", GUEST_T23_MODEL="fx27", GUEST_SLICE="200000")
@@ -161,6 +172,38 @@ def war2_perf(image):
         span = (float(b["t"]) - float(a["t"])) / 1000
         rate = {k: (float(b[k]) - float(a[k])) / span for k in ("traps", "lean", "missed", "unprovable", "dac")}
         print("DOSX war2-perf intro per second: " + " ".join(f"{k}={v:.0f}" for k, v in rate.items()), flush=True)
+
+
+def war2_cost(image):
+    """fx-wc2-pmflags cost bound: the demo for 30 simulated seconds (intro
+    and title music on the SB16's OPL3) under the fixed T23 model. Its
+    real-mode AIL OPL3 driver writes a register as OUT index, 6 status
+    reads (in al,dx; dec ah; jnz), OUT data, 8 reads: 16 exits a register
+    write before, one now (the index OUT's run retires the rest; a run that
+    stops at a pending IRQ adds the reads after it). DOS/4GW's and the
+    game's PM CLI/STI trap as on Windows 9x (CPL 3 > IOPL 0) and take the
+    trap-entry or lean route. Replay figures, not hardware evidence."""
+    cpu = compile_cpu_o2()
+    code, log = run(cpu, image, "war2-cost", ["shell:CD \\WAR2", "-", "play:WAR2.EXE", "WAR2"],
+                    GUEST_PLAY_MS="30000", GUEST_PLAY_KEYS="01@12000,01@14000", GUEST_PERF="1",
+                    GUEST_T23="1", GUEST_T23_MODEL="fixed", GUEST_SLICE="200000")
+    opl = re.search(r"^  opl phase=play writes=(\d+) exits=(\d+) runs=(\d+) reads_retired=(\d+) writes_retired=(\d+)$",
+                    log, re.M)
+    flags = re.search(r"^  pm_flags phase=play exits=(\d+) fast=(\d+) lean=(\d+) ordinary=(\d+) t23_ms=([0-9.]+)$",
+                      log, re.M)
+    check(code == 0 and "guest runner: PASS" in log and opl and flags, f"war2-cost: runner verdict (exit {code})")
+    check(re.search(r"^  lean phase=play dos_ready=1 ", log, re.M) is not None,
+          "war2-cost: DOSREADY ran, so lean and trap-entry exits are possible (dos_ready=1)")
+    if not (opl and flags):
+        return
+    writes, exits = int(opl.group(1)), int(opl.group(2))
+    pm, fast, lean = int(flags.group(1)), int(flags.group(2)), int(flags.group(3))
+    print(f"DOSX war2-cost: opl writes={writes} exits={exits} per_write={exits / max(writes, 1):.2f} "
+          f"retired reads={opl.group(4)} writes={opl.group(5)}; pm_flags exits={pm} fast={fast} lean={lean} "
+          f"ordinary={flags.group(4)} t23_ms={flags.group(5)}", flush=True)
+    check(writes >= 5000, f"war2-cost: the music wrote the OPL3 ({writes} register writes)")
+    check(exits <= 3 * writes, f"war2-cost: at most 3 exits per OPL register write ({exits}/{writes}; 16 before)")
+    check(pm and fast + lean >= 0.85 * pm, f"war2-cost: PM CLI/STI on the trap-entry or lean route ({fast + lean}/{pm})")
 
 
 def duke3d(cpu, image, name):
@@ -303,6 +346,7 @@ def main():
         polling_games(cpu, image)
     war2(cpu, image, "war2-ems", True)
     duke3d(cpu, image, "duke3d-ems")
+    war2_cost(image)
     if os.environ.get("DOSX_PERF"):
         war2_perf(image)
     # The same guest without the EMMXXXX0 device: DOS/4GW Professional probes

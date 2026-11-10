@@ -42,7 +42,10 @@ static void exitcost_replay(bool pm, bool entry, struct exitcost_state *out, uns
     struct dosvm *v = fx27_vm(pm);
     dosvm_pit_init(v); dosvm_opl_init(v);
     v->monitor.vif = false; v->dpmi.if_armed = false; v->dpmi.return_steps = 0;
-    const uint8_t code[] = {0xEE, 0x90, 0xEC, 0x90, 0xE6, 0x20, 0x90, 0xE4, 0x21, 0x90,
+    /* fx-wc2-pmflags: an OPL write starts a run too (dosvm_opl_poll.inc),
+     * so the byte after the OUT is CLD, which no run retires: every access
+     * of this replay stays its own exit, as the sequence below requires. */
+    const uint8_t code[] = {0xEE, 0xFC, 0xEC, 0x90, 0xE6, 0x20, 0x90, 0xE4, 0x21, 0x90,
                             0xE6, 0x43, 0x90, 0xE4, 0x40, 0x90};
     CHECK(!dosvm_write(v, fx27_linear(pm), code, sizeof(code)));
     uint32_t base = fx27_code(pm);

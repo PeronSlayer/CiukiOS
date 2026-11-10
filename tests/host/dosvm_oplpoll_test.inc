@@ -10,7 +10,10 @@
  * as before fx-oplpoll), through dosvm_trap (lean) and through trap entry.
  * The registers, flags, EIP, OPL and PIT state, the V86 instruction counts
  * and the boundary where an IRQ becomes pending must be identical; the
- * exit counts must drop as stated. Included by dosvm_test.c.
+ * exit counts must drop as stated. fx-wc2-pmflags: the AIL/Miles shape
+ * (DEC AH, FE CC), the ModRM INC/DEC forms (FF /0 /1) and the register
+ * write's OUTs retire in the same run: one exit per OPL register write.
+ * Included by dosvm_test.c.
  * SPDX-License-Identifier: GPL-2.0-only */
 
 /* The CPU for one instruction at CS:EIP (libcvx): true when it would trap
@@ -149,10 +152,10 @@ static unsigned oplpoll_route(const struct oplpoll_case *k, unsigned mode, struc
     cur.tf.eflags = (cur.tf.eflags & ~0x8D5u) | k->flags;
     if (!k->pm) { cur.tf.user_ss = 0x2000; cur.tf.user_esp = 0x1000; }
     if (k->setup) k->setup(v);
-    unsigned runs0 = v->perf.oplpoll.runs, reads0 = v->perf.oplpoll.reads;
+    unsigned runs0 = v->perf.oplpoll.runs, reads0 = v->perf.oplpoll.reads + v->perf.oplpoll.writes;
     oplpoll_exec(v, cur.tf.cs, fx27_code(k->pm) + place + k->len - 1, mode, o);
     oplpoll_capture(v, s);
-    *runs = v->perf.oplpoll.runs - runs0; *reads = v->perf.oplpoll.reads - reads0;
+    *runs = v->perf.oplpoll.runs - runs0; *reads = v->perf.oplpoll.reads + v->perf.oplpoll.writes - reads0;
     destroy(v, true); empty();
     g_tsc_per_ms = oplpoll_rate; fake_tsc = oplpoll_tsc;
     return o->exits;
@@ -303,6 +306,33 @@ static void test_oplpoll_shapes(void)
     struct oplpoll_code cross = {0};
     oc(&cross, 3, 0xBA, 0x88, 0x03); oc(&cross, 3, 0xB9, 10, 0); l = cross.n;
     oc(&cross, 1, 0xEC); oc_jcc(&cross, 0xE2, l); oc(&cross, 1, 0x90);
+    /* fx-wc2-pmflags: the AIL/Miles real-mode OPL3 write (Warcraft II's
+     * driver, V86): mov dx,220h; mov al,bl; out dx,al; mov ah,6;
+     * L1: in al,dx; dec ah; jnz L1; mov al,cl; inc dx; out dx,al; dec dx;
+     * mov ah,8; L2: in al,dx; dec ah; jnz L2; nop. Three register writes. */
+    struct oplpoll_code ail = {0};
+    oc(&ail, 3, 0xBA, 0x20, 0x02);
+    for (unsigned w = 0; w < 3; w++) {
+        oc(&ail, 2, 0xB3, 0x20 + w); oc(&ail, 2, 0xB1, 0x40 + w);
+        oc(&ail, 2, 0x8A, 0xC3); oc(&ail, 1, 0xEE); oc(&ail, 2, 0xB4, 6); l = ail.n;
+        oc(&ail, 1, 0xEC); oc(&ail, 2, 0xFE, 0xCC); oc_jcc(&ail, 0x75, l);
+        oc(&ail, 2, 0x8A, 0xC1); oc(&ail, 1, 0x42); oc(&ail, 1, 0xEE); oc(&ail, 1, 0x4A); oc(&ail, 2, 0xB4, 8); l = ail.n;
+        oc(&ail, 1, 0xEC); oc(&ail, 2, 0xFE, 0xCC); oc_jcc(&ail, 0x75, l);
+    }
+    oc(&ail, 1, 0x90);
+    /* The ModRM forms in 32-bit code: L: in al,dx; dec ecx (FF C9); jnz L;
+     * inc ebx (FF C3); 8-bit INC through 7Fh: inc bl (FE C3) sets OF. */
+    struct oplpoll_code ffdec = {0};
+    oc(&ffdec, 5, 0xBA, 0x88, 0x03, 0, 0); oc(&ffdec, 5, 0xB9, 12, 0, 0, 0); oc(&ffdec, 2, 0xB3, 0x7F); l = ffdec.n;
+    oc(&ffdec, 1, 0xEC); oc(&ffdec, 2, 0xFF, 0xC9); oc_jcc(&ffdec, 0x75, l);
+    oc(&ffdec, 2, 0xFE, 0xC3); oc(&ffdec, 1, 0xEC); oc(&ffdec, 1, 0x90);
+    /* A write to another port ends the run (the PIC's EOI here); the read
+     * after it starts again with its own exit. */
+    struct oplpoll_code other = {0};
+    oc(&other, 3, 0xBA, 0x88, 0x03); oc(&other, 3, 0xB9, 5, 0); l = other.n;
+    oc(&other, 1, 0xEC); oc_jcc(&other, 0xE2, l);
+    oc(&other, 3, 0xBA, 0x20, 0x00); oc(&other, 2, 0xB0, 0x20); oc(&other, 1, 0xEE);
+    oc(&other, 3, 0xBA, 0x88, 0x03); oc(&other, 1, 0xEC); oc(&other, 1, 0x90);
     /* An IRQ inside the delay: id detection and Duke's loop (100 reads). */
     struct oplpoll_code duke100 = {0};
     oc(&duke100, 5, 0xB9, 0x88, 0x03, 0, 0); oc(&duke100, 5, 0xBB, 100, 0, 0, 0); l = duke100.n;
@@ -310,11 +340,15 @@ static void test_oplpoll_shapes(void)
     oc(&duke100, 2, 0x85, 0xDB); oc_jcc(&duke100, 0x7F, l); oc(&duke100, 1, 0x90);
 
     const struct oplpoll_case cases[] = {
-        {"id alOut 6+35", false, id.b, id.n, 0, 0, 0, 0, 0, 0, 0, 43, 4, 0},
+        {"id alOut 6+35", false, id.b, id.n, 0, 0, 0, 0, 0, 0, 0, 43, 1, 0},
         {"id detection IN/LOOP 100", false, loop.b, loop.n, 0, 0, 0, 0, 0, 0, 0, 100, 2, 0},
-        {"ROTT SUB/IN/DEC/JNZ 6+27", true, rott.b, rott.n, 0, 0, 0, 0, 0, 0x220, 0, 35, 4, 0},
-        {"Duke3D MOV/DEC/SUB/IN/TEST/JG 6+27 bank 1", true, duke.b, duke.n, 0, 0, 0, 0, V86_CF, 0x220, 0, 35, 4, 0},
-        {"DMX reload [mem] 6, base+1 27", true, dmx.b, dmx.n, 0, 0x220, 0, 0, 0, 0x220, 0, 35, 4, 0},
+        {"ROTT SUB/IN/DEC/JNZ 6+27", true, rott.b, rott.n, 0, 0, 0, 0, 0, 0x220, 0, 35, 1, 0},
+        {"Duke3D MOV/DEC/SUB/IN/TEST/JG 6+27 bank 1", true, duke.b, duke.n, 0, 0, 0, 0, V86_CF, 0x220, 0, 35, 1, 0},
+        {"DMX reload [mem] 6, base+1 27", true, dmx.b, dmx.n, 0, 0x220, 0, 0, 0, 0x220, 0, 35, 1, 0},
+        {"AIL OUT/IN/DEC AH/JNZ 6+8, 3 writes", false, ail.b, ail.n, 0, 0, 0, 0, V86_CF, 0x220, 0, 48, 1, 0},
+        {"FF DEC ECX/JNZ 12, FE INC BL OF", true, ffdec.b, ffdec.n, 0, 0, 0, 0, 0, 0, 0, 13, 1, 0},
+        {"OUT to the PIC ends the run", false, other.b, other.n, 0, 0, 0, 0, 0, 0, 0, 7, 3, 0},
+        {"AIL 3 writes, IRQ 0 pending inside (IF clear)", false, ail.b, ail.n, 0, 0, 0, 0, 0, 0x220, oplpoll_irq_pending, 48, 7, 0},
         {"DMX16 MOV DX,[mem] 27", false, dmx16.b, dmx16.n, 0, 0, 0, 0, 0, 0, 0, 27, 1, 0},
         {"straight line 9", true, line.b, line.n, 0, 0, 0, 0, 0, 0, 0, 9, 1, 0},
         {"IN/LOOPNE ZF set", false, loopne.b, loopne.n, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0},
@@ -332,7 +366,8 @@ static void test_oplpoll_shapes(void)
     };
     for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) oplpoll_check(&cases[i]);
 }
-/* The window's vm_perf_cpu row carries oplpoll=runs/reads/insns. */
+/* The window's vm_perf_cpu row carries oplpoll=runs/reads/insns, its
+ * vm_perf_share row oplw=, the retired writes (fx-wc2-pmflags). */
 static void test_oplpoll_record(void)
 {
     uint64_t rate = g_tsc_per_ms, tsc = fake_tsc;
@@ -340,19 +375,23 @@ static void test_oplpoll_record(void)
     struct dosvm *v = fx27_vm(false);
     dosvm_pit_init(v); dosvm_opl_init(v);
     v->monitor.vif = false;
-    /* mov cx,27; L: sub ax,ax; in al,dx; dec cx; jnz L; nop: 26 reads, 104 instructions after the first. */
-    const uint8_t code[] = {0xB9, 27, 0, 0x29, 0xC0, 0xEC, 0x49, 0x75, 0xFA, 0x90};
+    /* mov cx,27; L: sub ax,ax; in al,dx; dec cx; jnz L; inc dx; mov al,1;
+     * out dx,al; nop: 26 reads, 104 instructions after the first, then
+     * (fx-wc2-pmflags) the data write in the same run: DEC, JNZ, INC, MOV and
+     * the OUT, 5 instructions. */
+    const uint8_t code[] = {0xB9, 27, 0, 0x29, 0xC0, 0xEC, 0x49, 0x75, 0xFA, 0x42, 0xB0, 0x01, 0xEE, 0x90};
     CHECK(!dosvm_write(v, fx27_linear(false), code, sizeof(code)));
     v->perf.report_tick = g_ticks;
     struct oplpoll_obs o;
     cur.tf.eip = 0; cur.tf.edx = 0x388;
     oplpoll_exec(v, cur.tf.cs, sizeof(code) - 1, OPLPOLL_ENTRY, &o);
-    CHECK(o.exits == 1 && v->perf.oplpoll.runs == 1 && v->perf.oplpoll.reads == 26 && v->perf.oplpoll.insns == 26 * 4);
-    cpu_row[0] = 0;
+    CHECK(o.exits == 1 && v->perf.oplpoll.runs == 1 && v->perf.oplpoll.reads == 26 && v->perf.oplpoll.writes == 1 &&
+          v->perf.oplpoll.insns == 26 * 4 + 5);
+    cpu_row[0] = share_row[0] = 0;
     g_ticks += DOSVM_PERF_INTERVAL; sti();
     dosvm_perf_report(v);
-    const char *row = strstr(cpu_row, "oplpoll=");
-    CHECK(row && !strncmp(row, "oplpoll=1/26/104", 16));
+    const char *row = strstr(cpu_row, "oplpoll="), *w = strstr(share_row, " oplw=");
+    CHECK(row && !strncmp(row, "oplpoll=1/26/109", 16) && w && !strcmp(w, " oplw=1"));
     destroy(v, true); empty();
     g_tsc_per_ms = rate; fake_tsc = tsc;
     printf("fx-oplpoll record: %s PASS\n", row ? row : "(missing)");

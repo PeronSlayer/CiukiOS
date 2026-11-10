@@ -721,6 +721,7 @@ static char fault_pc_record[256], fault_regs_record[256], fault_stack_record[256
 static unsigned fault_pc_records, fault_regs_records, fault_stack_records;
 static char phase_rows[4][256]; /* fx-exitcost: vm_perf_phase rows */
 static char cpu_row[256];       /* fx-oplpoll: the last vm_perf_cpu row */
+static char share_row[256];     /* fx-wc2-pmflags: the last vm_perf_share row (oplw=) */
 static char ems_row[256];       /* fx-wc2-ems: the last vm_perf_ems row */
 static char pm_flags_row[256];  /* fx-t20-dospm: PM flags/PVI window counters */
 static char pvi_rows[DOSVM_PVI_REFUSALS + 1][256];
@@ -742,6 +743,7 @@ void rec_diag_disk_bootlog(const char *probe,const char *fmt,...)
     if (strstr(extra, "group=vm_stack part=0 ")) { strcpy(fault_stack_record, wire); fault_stack_records++; }
     if (strstr(extra, "group=vm_perf_phase ")) strcpy(phase_rows[phase_row_count++ % 4], wire);
     if (strstr(extra, "group=vm_perf_cpu ")) strcpy(cpu_row, wire);
+    if (strstr(extra, "group=vm_perf_share ")) strcpy(share_row, wire);
     if (strstr(extra, "group=vm_perf_ems ")) strcpy(ems_row, wire);
     if (strstr(extra, "group=vm_perf_pm_flags ")) strcpy(pm_flags_row, wire);
     if (strstr(extra, "group=vm_perf_pvi ")) strcpy(pvi_rows[pvi_row_count++ % ARRAY_SIZE(pvi_rows)], wire);

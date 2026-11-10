@@ -68,7 +68,9 @@ static void exit_poll_bench(void)
     CHECK(!dosvm_write(v, 0x30000, input, sizeof(input)));
     /* fx-fsload: the OPL/SB ports Warcraft II polls (220h/222h: 20-23 us an
      * exit on the T23) beside the 4 us VGA status port 3DAh. */
-    const uint16_t ports[] = {0x201, 0x20, 0x21, 0x40, 0x3DA, 0x388, 0x220, 0x222, 0x22E};
+    /* fx-wc2-pmflags: the DSP's read data, write status and read status
+     * (22Ah, 22Ch, 22Eh) take the lean route. */
+    const uint16_t ports[] = {0x201, 0x20, 0x21, 0x40, 0x3DA, 0x388, 0x220, 0x222, 0x22A, 0x22C, 0x22E};
     for (unsigned p = 0; p < ARRAY_SIZE(ports); p++) {
         unsigned lean = v->perf.lean_exits, exits = v->perf.exits[0];
         uint64_t begin = exit_ns();
@@ -79,6 +81,7 @@ static void exit_poll_bench(void)
         }
         uint64_t elapsed = exit_ns() - begin;
         CHECK(v->perf.exits[0] == exits + n);
+        if (ports[p] >= 0x22A && ports[p] <= 0x22E) CHECK(v->perf.lean_exits - lean == n);
         printf("poll_bench port=%03x accesses=%u exits=%u lean=%u avg_ns=%llu exits_per_cpu_second=%llu\n",
                ports[p], n, n, v->perf.lean_exits - lean,
                (unsigned long long)(elapsed / n), (unsigned long long)(1000000000ull * n / elapsed));
@@ -568,7 +571,7 @@ static void exit_dpmichain_bench(void)
 #else
 #define OPLPOLL_READS(v) ((v)->perf.oplpoll.reads)
 #endif
-static void exit_oplwrite_case(const char *name, bool pm, const struct oplpoll_code *code, uint16_t port, unsigned writes)
+static double exit_oplwrite_case(const char *name, bool pm, const struct oplpoll_code *code, uint16_t port, unsigned writes)
 {
     struct dosvm *v = fx27_vm(pm);
     dosvm_pit_init(v); dosvm_opl_init(v);
@@ -600,6 +603,7 @@ static void exit_oplwrite_case(const char *name, bool pm, const struct oplpoll_c
            (double)exits / writes, (double)fast / writes, (double)(OPLPOLL_READS(v) - reads) / writes,
            (unsigned long long)(cycles / writes), (unsigned long long)(cycles / exits), insn < 0 ? -1 : insn / writes);
     perf_switch(0); destroy(v, true); empty();
+    return (double)exits / writes;
 }
 static void exit_oplwrite_bench(void)
 {
@@ -636,10 +640,32 @@ static void exit_oplwrite_bench(void)
     struct oplpoll_code id = {0};
     oc(&id, 2, 0x89, 0xCA); oc(&id, 1, 0xEE); oc_rep(&id, 0xEC, 6); oc(&id, 1, 0x42); oc(&id, 2, 0xB0, 0x01);
     oc(&id, 1, 0xEE); oc(&id, 1, 0x4A); oc_rep(&id, 0xEC, 35); oc(&id, 1, 0x90);
-    exit_oplwrite_case("pm_apogee_220", true, &duke, 0x220, writes);
-    exit_oplwrite_case("pm_apogee_222", true, &duke, 0x222, writes);
-    exit_oplwrite_case("pm_dmx_388", true, &dmx, 0x388, writes);
-    exit_oplwrite_case("rm_id_alout_388", false, &id, 0x388, writes);
+    /* fx-wc2-pmflags: the AIL/Miles real-mode OPL3 driver (Warcraft II,
+     * V86, DX = port): mov al,bl; out dx,al; mov ah,6; L1: in al,dx;
+     * dec ah; jnz L1; mov al,cl; inc dx; out dx,al; dec dx; mov ah,8;
+     * L2: in al,dx; dec ah; jnz L2; nop. 16 exits a write before. */
+    struct oplpoll_code ail = {0};
+    oc(&ail, 2, 0x8A, 0xD8); oc(&ail, 2, 0xB1, 0x01); oc(&ail, 2, 0x8A, 0xC3); oc(&ail, 1, 0xEE);
+    oc(&ail, 2, 0xB4, 6); l = ail.n; oc(&ail, 1, 0xEC); oc(&ail, 2, 0xFE, 0xCC); oc_jcc(&ail, 0x75, l);
+    oc(&ail, 2, 0x8A, 0xC1); oc(&ail, 1, 0x42); oc(&ail, 1, 0xEE); oc(&ail, 1, 0x4A);
+    oc(&ail, 2, 0xB4, 8); l = ail.n; oc(&ail, 1, 0xEC); oc(&ail, 2, 0xFE, 0xCC); oc_jcc(&ail, 0x75, l);
+    oc(&ail, 1, 0x90);
+    /* Cost bound (fx-wc2-pmflags): one exit per OPL register write, the
+     * index OUT's; every delay read and the data OUT retire in its run. */
+    double per_write[] = {
+        exit_oplwrite_case("pm_apogee_220", true, &duke, 0x220, writes),
+        exit_oplwrite_case("pm_apogee_222", true, &duke, 0x222, writes),
+        exit_oplwrite_case("pm_dmx_388", true, &dmx, 0x388, writes),
+        exit_oplwrite_case("rm_id_alout_388", false, &id, 0x388, writes),
+        exit_oplwrite_case("rm_ail_220", false, &ail, 0x220, writes),
+        exit_oplwrite_case("rm_ail_222", false, &ail, 0x222, writes),
+    };
+#ifndef OPLPOLL_HEAD_BASELINE
+    for (unsigned i = 0; i < ARRAY_SIZE(per_write); i++) CHECK(per_write[i] <= 1.0);
+    printf("oplwrite_bench bound: at most 1 exit per OPL register write PASS\n");
+#else
+    (void)per_write;
+#endif
     tsc_clock_hook = 0; g_tsc_per_ms = rate;
 }
 /* fx-img25-a: identical physical pairs on the lean and entry routes.

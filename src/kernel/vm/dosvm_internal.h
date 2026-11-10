@@ -115,8 +115,9 @@ enum dosvm_vga_reg { DOSVM_VGA_SR_INDEX, DOSVM_VGA_SR_MASK, DOSVM_VGA_SR_OTHER,
     DOSVM_VGA_GC_INDEX, DOSVM_VGA_GC_READ, DOSVM_VGA_GC_MODE, DOSVM_VGA_GC_OTHER,
     DOSVM_VGA_CRTC, DOSVM_VGA_DAC, DOSVM_VGA_OTHER, DOSVM_VGA_REGS };
 /* fx-oplpoll: exits that retired an OPL status-read run, the reads they
- * retired without an exit, and the instructions (reads included). */
-struct dosvm_oplpoll_count { uint32_t runs, reads, insns; };
+ * retired without an exit, and the instructions (reads included);
+ * fx-wc2-pmflags: the OPL index/data writes retired in the same runs. */
+struct dosvm_oplpoll_count { uint32_t runs, reads, insns, writes; };
 /* fx-wc2-ems: LIM EMS 4.0 work (dosvm_ems.c), cumulative per VM. calls:
  * every INT 67h function served; rm/pm/call: those answered by the monitor
  * at the first trap of a V86 INT 67h, of a PM INT 67h and of DPMI
