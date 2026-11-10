@@ -77,7 +77,7 @@ class GLTests(unittest.TestCase):
   spec=importlib.util.spec_from_file_location('glbuild',ROOT/'sdk/libgl/build.py');gl=importlib.util.module_from_spec(spec);spec.loader.exec_module(gl)
   lib=gl.host_tinygl(sanitize=sanitize)
   units=[ROOT/'sdk/win32/gdi32'/n for n in gdi32.SOURCES if n not in ('compiler.c','compiler.S')]
-  units += [ROOT/'sdk/win32/services/bytes.c',ROOT/'tests/host/win32/gdi32/support.c',ROOT/'tests/host/win32/no_environment.c',HERE/'engine.c',HERE/'census.c',HERE/'amendment.c',HERE/'review.c',HERE/'amendment2.c',HERE/'transport.c',HERE/'fixture.c',HERE/'quake3.c',HERE/'raster.c',HERE/'raster_reference.c']
+  units += [ROOT/'sdk/win32/services/bytes.c',ROOT/'tests/host/win32/gdi32/support.c',ROOT/'tests/host/win32/no_environment.c',HERE/'engine.c',HERE/'census.c',HERE/'amendment.c',HERE/'review.c',HERE/'amendment2.c',HERE/'transport.c',HERE/'fixture.c',HERE/'quake3.c',HERE/'raster.c',HERE/'raster_reference.c',HERE/'q3savage.c']
   units += list((ROOT/'sdk/win32/opengl32').glob('*.c'))+[ROOT/'sdk/libgl/software/renderer.c']
   units += [HERE/'perfgl.c']
   fixture_source=(ROOT/'tests/host/savage3d_backend_test.c').read_text()
@@ -254,10 +254,10 @@ class GLTests(unittest.TestCase):
    self.assertRegex(rest,r' w=640 h=480$')
   reasons={r for _,_,r,_,_,_ in states}
   self.assertIn('fog',reasons)
-  self.assertTrue(any('t0=512x512' in rest for *_,rest in states),states)
+  self.assertTrue(any('t0=1024x1024' in rest for *_,rest in states),states)
   # distinct per context: no signature line repeats
   self.assertEqual(len({(c,flags,rest,reason) for c,n,reason,kind,flags,rest in states}),len(states))
-  draws=re.findall(r'^\[gl\] draws c=\d+ ms=(\d+) frames=(\d+) hw=(\d+) cpu=(\d+) refused=(\d+) switches=(\d+) cpu_frames=(\d+) states=(\d+) hardware=(\d) failed=(\d)$',p.stdout,re.M)
+  draws=re.findall(r'^\[gl\] draws c=\d+ ms=(\d+) frames=(\d+) hw=(\d+) cpu=(\d+) refused=(\d+) switches=(\d+) cpu_frames=(\d+) states=(\d+) hardware=(\d) failed=(\d) losses=\d+ waits=\d+$',p.stdout,re.M)
   self.assertGreaterEqual(len(draws),3,p.stdout)
   self.assertTrue(all(int(ms)>=1000 for ms,*_ in draws))
   self.assertTrue(any(int(hw)>0 and int(cpu)>0 and fail=='0' and hwon=='1' for ms,fr,hw,cpu,ref,sw,cf,st,hwon,fail in draws))
@@ -267,6 +267,21 @@ class GLTests(unittest.TestCase):
   lost=re.findall(r'^\[gl\] hardware lost .* permanent=(\d)',p.stdout,re.M)
   self.assertEqual(lost,['1'])
   self.assertRegex(p.stdout,r'\[gl\] path=(?:scalar|mmx-sse1) phase=select reason=context_failed')
+ def test_q3_savage_refused_states(self):
+  # fx-q3-savage (T23 982b2c54): the eight refused Quake III states on the
+  # fake Savage with the T23 heap and transfer costs, a timed-out submit
+  # that reopens (permanent=0) and a hang retired after eight losses.
+  p=subprocess.run([str(self.binary),'--q3-savage'],capture_output=True,text=True,timeout=900)
+  print(p.stdout[-6000:],end='');self.assertEqual(p.returncode,0,p.stdout[-6000:]+p.stderr[-6000:])
+  self.assertIn('PASS fx-q3-savage',p.stdout)
+  row=re.search(r'^GL_Q3_SAVAGE states=8 triangles=\d+ clipped_triangles=(\d+) gpu_draws=(\d+) cpu_draws=0 refused_states=0 ',p.stdout,re.M)
+  self.assertTrue(row and row[1]==row[2],p.stdout[-4000:])
+  self.assertNotRegex(p.stdout,r'(?m)^\[gl\] refused state .* reason=(scissor|texture-layout|sampler) ')
+  # Back-pressure codes only (ETIMEDOUT, then EAGAIN behind the job the
+  # never-completing device keeps queued): nine reopened losses, then the hang.
+  lost=re.findall(r'^\[gl\] hardware lost .* code=(-110|-11|-16) permanent=(\d)',p.stdout,re.M)
+  self.assertEqual([k for _,k in lost],['0']*9+['1'])
+  self.assertEqual(lost[0][0],'-110')
  def test_hardware_quake3_default_format_replay(self):
   p=subprocess.run([str(self.binary),'--hardware-quake3-default'],capture_output=True,text=True,timeout=900)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)

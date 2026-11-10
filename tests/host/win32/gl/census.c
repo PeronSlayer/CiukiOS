@@ -28,6 +28,8 @@ void test_gl_diagnostic(const char *line) {
       !strncmp(line,"[gl] refused state ",19) || !strncmp(line,"[gl] draws ",11) ||
       !strncmp(line,"[gl] cpu frames ",16) || !strncmp(line,"[gl] hardware lost ",19)) {
     assert(strlen(line)<=240); /* Same physical debug-record bound as below. */
+    extern void gl_q3_line(const char *) __attribute__((weak));
+    if (gl_q3_line) gl_q3_line(line); /* fx-q3-savage counts refusals and losses */
     puts(line); return;
   }
   if (!recording) return;
@@ -118,14 +120,26 @@ void gl_census_tests(void) {
   assert(strstr(last_class,"stage1=1,128,128,9729,9729,10497,10497,8448") && strstr(last_class,"offset=-1 w_q20=524288,2097152 uv_abs_q16=8650752"));
   c.sw.sfactor=GL_SRC_ALPHA_SATURATE;
   gl_census_draw(&c,v); c.frames++; gl_census_frame(&c); assert(strstr(last_class,"verdict=blend-pair"));
+  /* fx-q3-savage: the reference is the trusted Savage (Mesa's driver):
+   * 512-wide textures (T23 982b2c54 refused 512x256/512x512), a W ratio
+   * over 4 and a partial scissor are admitted; the wire's 1024 texture
+   * ceiling, a W ratio over 65536 and an empty scissor box are not. */
   c.sw.sfactor=GL_DST_COLOR; t[0].image[0].w=512;
+  gl_census_draw(&c,v); c.frames++; gl_census_frame(&c); assert(strstr(last_class,"verdict=admit"));
+  t[0].image[0].w=2048;
   gl_census_draw(&c,v); c.frames++; gl_census_frame(&c); assert(strstr(last_class,"verdict=texture-layout"));
   t[0].image[0].w=256; t[0].min=GL_LINEAR_MIPMAP_LINEAR;
   gl_census_draw(&c,v); c.frames++; gl_census_frame(&c); assert(strstr(last_class,"verdict=texture-layout"));
   t[0].min=GL_LINEAR; v[2].qw[0]=v[2].qw[1]=2097168;
-  gl_census_draw(&c,v); c.frames++; gl_census_frame(&c); assert(strstr(last_class,"verdict=w-range"));
+  gl_census_draw(&c,v); c.frames++; gl_census_frame(&c); assert(strstr(last_class,"verdict=admit"));
+  { struct sw_vertex saved=v[0];
+    v[0].qw[0]=v[0].qw[1]=16; v[0].uv[0][0]=v[0].uv[1][0]=128; v[0].uv[0][1]=v[0].uv[1][1]=-128;
+    gl_census_draw(&c,v); c.frames++; gl_census_frame(&c); assert(strstr(last_class,"verdict=w-range"));
+    v[0]=saved; }
   v[2].qw[0]=v[2].qw[1]=2097152;
   c.sw.box[2]=31;
+  gl_census_draw(&c,v); c.frames++; gl_census_frame(&c); assert(strstr(last_class,"verdict=admit"));
+  c.sw.box[2]=0;
   gl_census_draw(&c,v); c.frames++; gl_census_frame(&c); assert(strstr(last_class,"verdict=scissor"));
   c.sw.box[2]=32;
   for (unsigned i=0;i<257;i++) { c.sw.offset=(int)i; gl_census_draw(&c,v); }

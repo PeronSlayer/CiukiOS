@@ -86,7 +86,7 @@ static struct render3d_vertex v(int x,int y,uint32_t z,uint32_t color,int u,int 
 static void security(void)
 {
     init(&fake_family); struct render3d_caps caps; render3d_query_caps(&service,&caps);
-    assert(caps.features==R3D_ALL_FEATURES && !caps.hardware_features && caps.ring_bytes==262144);
+    assert(caps.features==R3D_WIRE_FEATURES && !caps.hardware_features && caps.ring_bytes==262144);
     uint32_t c=create(10,R3D_AUTO),foreign=create(11,R3D_SOFTWARE),other=create(10,R3D_SOFTWARE);
     uint32_t t=image(10,c,R3D_COLOR,16,16,NULL), d=image(10,c,R3D_D16,16,16,NULL);
     uint32_t a=image(11,foreign,R3D_COLOR,16,16,NULL), z=image(10,other,R3D_COLOR,16,16,NULL);

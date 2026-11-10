@@ -155,8 +155,9 @@ static void texture(unsigned name, unsigned size) {
 #if defined(GL_KERNEL_FAMILY_UNICHROME)
 static int h1_fog_models; /* VIA refusal scope: opengl32 refuses fogged models */
 #endif
-/* fx-gl-fallback mixed frames: fogged models, a 512x512 cutout texture
- * (above every adapter's sampled size) and a fully fogged frame. */
+/* fx-gl-fallback mixed frames: fogged models, a 1024x1024 cutout texture
+ * (above the sampled size of every adapter's test heap; fx-q3-savage admits
+ * 512 on the T23 heaps) and a fully fogged frame. */
 static int mixed_fog_models, mixed_large_cutouts, mixed_fog_all;
 static void frame(int multipass) {
   glDepthMask(GL_TRUE);
@@ -977,7 +978,7 @@ void gl_quake3_lease_flow(int default_format) {
 
 
 /* fx-gl-fallback: Quake III's state mix through production GL/GDI/wire and
- * the fake Savage. Fogged models and a 512x512 cutout texture are states the
+ * the fake Savage. Fogged models and a 1024x1024 cutout texture are states the
  * encoder cannot express: they are drawn on the CPU for those draws only and
  * the context stays on render3d (Mesa classic-driver Fallback model). The
  * mixed frames are compared with a software-only rendering of the same
@@ -1014,7 +1015,7 @@ static void mixed_setup(unsigned w, unsigned h, unsigned *pixels, HDC *dc, HGLRC
     glClientActiveTextureARB(GL_TEXTURE0_ARB+u); glEnableClientState(GL_TEXTURE_COORD_ARRAY);
   }
   glActiveTextureARB(GL_TEXTURE0_ARB); glClientActiveTextureARB(GL_TEXTURE0_ARB);
-  large_texture(2048, 512);
+  large_texture(2048, 1024); /* fx-q3-savage: above the T23 heap's 512 */
   glFogi(GL_FOG_MODE, GL_LINEAR); glFogf(GL_FOG_START, 0); glFogf(GL_FOG_END, 2);
   { float fog[4] = {0.5f, 0.25f, 0.125f, 1}; glFogfv(GL_FOG_COLOR, fog); }
 }
@@ -1120,7 +1121,7 @@ void gl_quake3_mixed(void) {
   free(pixels);
   gl_kernel_teardown(); gl_kernel_mode(640, 480); gl_hardware_native(0); savage_frames = 0;
   mixed_clock_ms = 0;
-  puts("PASS fx-gl-fallback Quake III state mix: fog and 512x512 cutouts drawn on the CPU per draw, context kept on render3d, mixed frames match the software reference, hysteresis frames end, real fault retires hardware for good");
+  puts("PASS fx-gl-fallback Quake III state mix: fog and 1024x1024 cutouts drawn on the CPU per draw, context kept on render3d, mixed frames match the software reference, hysteresis frames end, real fault retires hardware for good");
 }
 #endif /* Savage-only T23 lease evidence */
 

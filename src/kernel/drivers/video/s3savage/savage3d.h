@@ -30,6 +30,9 @@ const struct render3d_backend *savage3d_backend(void);
  * admit 256 triangles at up to 625 us of feeding each. */
 #define SAVAGE3D_STREAM_WINDOWS 8u
 #define SAVAGE3D_TEXTURE_MIN (256u * 1024u)
+/* fx-q3-savage: the texture size the heap admits (Mesa savage rule). */
+#define SAVAGE3D_TEXTURE_LOG2_MAX 10u
+uint32_t savage3d_texture_limit(uint32_t pool);
 #define SAVAGE3D_PROBE_TOTAL_US 20000000u
 #define SAVAGE3D_PROBE_CLIENT_US 5000000u
 #define SAVAGE3D_PROBE_PHASE_US 500000u
@@ -255,6 +258,9 @@ struct savage3d_device {
     /* Trial evidence: on-demand downloads and CPU target uploads (pixels),
      * uploads skipped because the job initialized the whole attachment. */
     uint64_t downloads, download_pixels, uploads, upload_pixels, upload_skips;
+    /* fx-q3-savage: runtime transfer slices that reached the bound and were
+     * resumed by a later slice (back-pressure, not a failure). */
+    uint64_t transfer_slices;
     uint64_t slice_started, readback_until;
     uint32_t failed_phase, expected, actual, guard_offset;
     /* fx-t30: the sampled pixel a full-size/attachment comparison refused

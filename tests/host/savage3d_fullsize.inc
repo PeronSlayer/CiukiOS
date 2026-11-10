@@ -771,11 +771,18 @@ static void large_batch3d(void)
     FULL_CHECK(render3d_step(&scratch3d)==1 && linear->stale);
     read_delay3d=1;
     uint64_t download_start=m.us;
-    FULL_CHECK(render3d_readback(&scratch3d,7,context[0],handles[0][3],frame_copy,sizeof(frame_copy))==-ETIMEDOUT);
+    /* fx-q3-savage: the bound ends a slice (-EAGAIN, progress kept), not
+     * the context; the next READ resumes and completes. */
+    FULL_CHECK(render3d_readback(&scratch3d,7,context[0],handles[0][3],frame_copy,sizeof(frame_copy))==-EAGAIN);
     uint64_t download_us=m.us-download_start;
-    read_delay3d=0;
     FULL_CHECK(download_us>=SAVAGE3D_READBACK_US && download_us<SAVAGE3D_READBACK_US+2000);
-    FULL_CHECK(render3d_wait(&scratch3d,7,context[0],fence,0)==-ETIMEDOUT);
+    FULL_CHECK(linear->stale && linear->transferred);
+    unsigned resumed=0; int read_e;
+    do { read_e=render3d_readback(&scratch3d,7,context[0],handles[0][3],frame_copy,sizeof(frame_copy)); resumed++; }
+    while (read_e==-EAGAIN && resumed<16);
+    read_delay3d=0;
+    FULL_CHECK(!read_e && !linear->stale && !linear->transferred);
+    FULL_CHECK(!render3d_wait(&scratch3d,7,context[0],fence,0));
     FULL_CHECK(!scratch3d.quarantined && !gpu3d.lost && gpu3d.fullsize_qualified &&
         test_engine.cpu_safe && !test_engine.event_pending && !test_engine.quarantined);
     FULL_CHECK(!m.reg[0x850c/4] && !m.reg[0x48c40/4] && !m.reg[0x48c24/4]);
@@ -835,9 +842,20 @@ static void runtime_partial3d(unsigned w,unsigned h)
     uint64_t start=m.us;
     int e=clear_job3d(R3D_CLEAR_DEPTH,0x222222,0,0);
     uint64_t elapsed=m.us-start; read_delay3d=0;
-    FULL_CHECK(e==-ETIMEDOUT && elapsed<SAVAGE3D_READBACK_US+10000);
+    /* fx-q3-savage: the bound ends a resumable slice; finish the download. */
+    FULL_CHECK(e==-EAGAIN && elapsed<SAVAGE3D_READBACK_US+10000);
     FULL_CHECK(m.reg[0x8128/4]==saved_mask);
-    printf("runtime masked D24S8 %ux%u: engine preserves components/bits/mask; total readback timeout=%llu us restored without quarantine PASS\n",
+    const struct render3d_backend *b=savage3d_backend();
+    struct render3d_resource *depth=&scratch3d.contexts[0].resources[1];
+    read_delay3d=1;
+    for (unsigned i=0;i<16 && e==-EAGAIN;i++) {
+        FULL_CHECK(!b->enter(&gpu3d)); e=b->download(&gpu3d,depth);
+        FULL_CHECK(!b->idle(&gpu3d)); b->leave(&gpu3d);
+    }
+    read_delay3d=0;
+    FULL_CHECK(!e && !depth->transferred);
+    for (unsigned i=0;i<w*h;i++) FULL_CHECK(z[i]==0xaa222222u);
+    printf("runtime masked D24S8 %ux%u: engine preserves components/bits/mask; readback slice at %llu us resumed to completion without quarantine PASS\n",
         w,h,(unsigned long long)elapsed);
 }
 static void attachments3d(unsigned w,unsigned h,bool d24,unsigned fault,bool paced)

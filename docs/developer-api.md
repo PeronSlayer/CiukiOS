@@ -7593,7 +7593,7 @@ the native render3d contract; unknown state is rejected before submission.
 
 ```c
 #define W32_RENDER3D 514u
-#define CIUKI_R3D_VERSION 3u
+#define CIUKI_R3D_VERSION 4u
 #define CIUKI_R3D_QUERY 1u
 #define CIUKI_R3D_OPEN 2u
 #define CIUKI_R3D_CLOSE 3u
@@ -7641,6 +7641,15 @@ tested vertex alpha must be constant within each triangle.
 #define CIUKI_R3D_ALPHA_REF_6BIT 8u
 ```
 
+fx-q3-savage (AGENTS.md Driver method): the device draws any vertex of the
+wire ranges as its Mesa driver sends it; the sample-space envelopes above
+are diagnostics only. GL_CLAMP samples as clamp-to-edge (Mesa savagetex.c
+savage4_set_wrap_mode: GL_CLAMP and GL_CLAMP_TO_EDGE are TAM_Clamp).
+
+```c
+#define CIUKI_R3D_TRUSTED_SAMPLING 16u
+```
+
 Qualified sample-space policy, not a silicon precision specification.
 
 ```c
@@ -7656,6 +7665,15 @@ Qualified sample-space policy, not a silicon precision specification.
 #define CIUKI_R3D_TEXTURE1 64u
 #define CIUKI_R3D_STENCIL_TEST 128u
 #define CIUKI_R3D_CLEAR_STENCIL 256u
+```
+
+Wire v4: clears and triangles are clipped to ciuki_r3d_draw.scissor, a
+non-empty rectangle inside the target in target pixels (top-left origin,
+rows downward); Linux savage_emit_clip_rect_s4 and savage_dispatch_clear.
+The rectangle is zero without the flag.
+
+```c
+#define CIUKI_R3D_SCISSOR 512u
 #define CIUKI_R3D_LESS 0u
 #define CIUKI_R3D_NEVER 1u
 #define CIUKI_R3D_ALWAYS 2u
@@ -7756,6 +7774,12 @@ struct ciuki_r3d_stencil {
     uint32_t zpass;
     uint32_t clear;
 };
+struct ciuki_r3d_scissor {
+    uint32_t x;
+    uint32_t y;
+    uint32_t width;
+    uint32_t height;
+};
 struct ciuki_r3d_draw {
     uint32_t flags;
     uint32_t target;
@@ -7771,6 +7795,7 @@ struct ciuki_r3d_draw {
     int32_t uv1[768][2];
     struct ciuki_r3d_vertex vertices[768];
     struct ciuki_r3d_stencil stencil;
+    struct ciuki_r3d_scissor scissor;
 };
 struct ciuki_r3d_caps {
     uint32_t version;

@@ -299,6 +299,15 @@ void gl_test_lease_hook(void)
     printf("GL_T23_SWITCH desktop=1024x768 lease=%ux%u generation=42->43 heap_first=%u heap_bytes=%u PASS\n",
         w,h,gpu3d.heap.first,gpu3d.heap.bytes);
 }
+/* fx-q3-savage: T23 aperture costs (ns per write, us per read), WAITs that
+ * answer ETIMEDOUT before the dispatch, and the backend's slice/scissor
+ * counters. */
+static unsigned inject_wait_timeouts;
+void gl_kernel_t23_costs(unsigned write_ns,unsigned read_us)
+{ write_delay_ns3d=write_ns; write_carry_ns3d=0; read_delay3d=read_us; }
+void gl_kernel_inject_wait_timeouts(unsigned n) { inject_wait_timeouts=n; }
+unsigned gl_kernel_transfer_slices(void) { return (unsigned)gpu3d.transfer_slices; }
+void gl_kernel_scissored(unsigned out[2]) { out[0]=scissored3d; out[1]=scissored_clears3d; }
 #else
 /* These entry points exercise the Savage/T23 owner, absent from this family
  * model. Fail explicitly if a caller accidentally selects those workloads. */
@@ -338,6 +347,9 @@ int w32_render3d_host_exchange(struct ciuki_w32_render3d_args *a,void *payload)
 {
     /* Independent RAM snapshot is the syscall staging seam. No process
      * pointer reaches the service; READ/QUERY publish only on success. */
+#ifndef GL_KERNEL_FAMILY_RADEON
+    if (a->action==CIUKI_R3D_WAIT && inject_wait_timeouts) { inject_wait_timeouts--; return -ETIMEDOUT; }
+#endif
     struct ciuki_w32_render3d_args copied=*a;
     void *data=copied.bytes ? calloc(1,copied.bytes) : 0;
     bool output=a->action==CIUKI_R3D_QUERY || a->action==CIUKI_R3D_READ;
@@ -387,7 +399,11 @@ void gl_savage_begin(void) {
     admission_world_ok=admission_entities_ok=admission_switches=admission_previous=0;
     memset(admission_refused,0,sizeof(admission_refused));
 }
+/* fx-q3-savage: every triangle the engine sent to the GPU or the CPU. */
+static unsigned host_draws[2];
+void gl_kernel_host_draws(unsigned out[2]) { out[0]=host_draws[0]; out[1]=host_draws[1]; }
 void gl_host_draw(const struct sw_state *s,const struct sw_vertex *v,int hardware) {
+    host_draws[hardware ? 1 : 0]++;
     if (!admission_live) return;
     static struct gl_hw_command g;
     static struct render3d_request q;
