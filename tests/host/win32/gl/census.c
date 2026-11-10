@@ -24,7 +24,9 @@ unsigned gl_census_test_option(char *out,unsigned cap) {
   memcpy(out,setting,n+1); return n;
 }
 void test_gl_diagnostic(const char *line) {
-  if (!strncmp(line,"GL_SW ",6) || !strncmp(line,"[gl] path=",10)) {
+  if (!strncmp(line,"GL_SW ",6) || !strncmp(line,"[gl] path=",10) ||
+      !strncmp(line,"[gl] refused state ",19) || !strncmp(line,"[gl] draws ",11) ||
+      !strncmp(line,"[gl] cpu frames ",16) || !strncmp(line,"[gl] hardware lost ",19)) {
     assert(strlen(line)<=240); /* Same physical debug-record bound as below. */
     puts(line); return;
   }

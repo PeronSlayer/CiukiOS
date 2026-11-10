@@ -107,6 +107,6 @@ const struct render3d_backend *tdfx3d_backend(void)
         .layout=tdfx3d_layout,.validate=validate,.enter=enter,.leave=leave,
         .execute=execute,
         .idle=idle,.quarantine=quarantine,.max_size=R3D_MAX_SIZE,.texture_pool_bytes=pool,
-        .query_caps=caps,.detach=detach,.attach=tdfx3d_owner_attach,.whole_context_fallback=true};
+        .query_caps=caps,.detach=detach,.attach=tdfx3d_owner_attach};
     return &b;
 }

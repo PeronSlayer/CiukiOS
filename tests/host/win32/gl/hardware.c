@@ -170,6 +170,7 @@ const struct gl_hw_driver *w32_gdi_render3d(unsigned version) {
   assert(version == GL_HW_VERSION); return &fake;
 }
 void gl_hardware_enable(void) { enabled = 1; }
+void gl_hardware_disable(void) { enabled = 0; }
 void gl_hardware_sample(unsigned w, unsigned h, unsigned passes, unsigned frames) {
   if (!enabled) return;
   static uint64_t previous[6];
@@ -363,20 +364,31 @@ void gl_hardware_tests(void) {
   glViewport(0,0,16,16); glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT); triangle(0);
   assert(SwapBuffers(dc) && presents==presented+2);
   end(dc,rc); gl_test_dc=0; gl_test_popup=0; gl_test_generation=12; gl_test_token=11;
-  /* Fatal/unsupported-state fallback belongs to the HGLRC, not its current
-   * drawable/provider. Resize, capability change and rebind cannot reopen it. */
-  for (unsigned fault=0;fault<4;fault++) {
+  /* fx-gl-fallback: a state the provider cannot express (accept<0) after a
+   * submitted hardware prefix is drawn on the CPU for those draws only; the
+   * context stays open and later draws are submitted again. */
+  {
+    dc=make(&rc);
+    unsigned before=submissions,opened=opens;
+    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT); triangle(0); glFlush();
+    assert(submissions>before);
+    fail_accept=1;
+    scene(); assert(checksum()==golden && live==1);
+    fail_accept=0;
+    before=submissions;
+    scene(); assert(checksum()==golden && submissions>before && opens==opened && live==1);
+    end(dc,rc);
+  }
+  puts("PASS per-draw fallback: refused states drawn on the CPU after a hardware prefix, context kept, later draws submitted");
+  /* Fatal fallback belongs to the HGLRC, not its current drawable/provider.
+   * Resize, capability change and rebind cannot reopen it. */
+  for (unsigned fault=1;fault<4;fault++) {
     dc=make(&rc);
     gl_test_dc=dc; gl_test_owner=pthread_self(); gl_test_width=gl_test_height=32; gl_test_popup=1;
-    if (!fault) { /* Unsupported state after a submitted hardware prefix. */
-      unsigned before=submissions;
-      glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT); triangle(0); glFlush();
-      assert(submissions>before);
-    }
-    fail_accept=fault==0; fail_submit=fault==1 ? submissions+1 : 0;
+    fail_submit=fault==1 ? submissions+1 : 0;
     fail_finish=fault==2; fail_read=fault==3;
     scene(); assert(checksum()==golden && !live);
-    fail_accept=fail_submit=fail_finish=fail_read=0;
+    fail_submit=fail_finish=fail_read=0;
     unsigned submitted=submissions,opened=opens;
     generation++;
     gl_test_width=gl_test_height=16;
@@ -389,7 +401,7 @@ void gl_hardware_tests(void) {
     /* A fresh HGLRC can still acquire the healthy provider. */
     dc=make(&rc); scene(); assert(submissions>submitted && opens>opened && checksum()==golden); end(dc,rc);
   }
-  puts("PASS permanent fallback: unsupported state/submit/finish/read failures survive resize, generation and rebind; new HGLRC reopens");
+  puts("PASS permanent fallback: submit/finish/read failures survive resize, generation and rebind; new HGLRC reopens");
   enabled=0;
   gl_hardware_stats();
   puts("PASS render3d adapter: mixed draws, delayed submit, partial read failure, replay recovery, mode generation, CopyTexImage, texture versions/LRU, process detach");

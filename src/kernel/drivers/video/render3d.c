@@ -452,40 +452,14 @@ int render3d_submit(struct render3d_service *s, uint32_t p, uint32_t id,
             if (e) return e;
         }
     }
-    if (software && c->hardware && s->backend->whole_context_fallback) {
-        /* A refused AUTO state retires hardware for this entire context.
-         * The hardware branch above proves there are no outstanding jobs;
-         * completed attachments already have canonical RAM readback. */
-        if (s->backend->download) {
-            /* A backend with download leaves completed attachments resident:
-             * synchronize them first so no hardware-rendered pixel is lost.
-             * One aggregate slice includes every presenter retry. Completed
-             * shadows stay fresh across submission retries; hardware/heap
-             * ownership remains until the entire context is synchronized.
-             * An indivisible backend download retains its own bound. */
-            uint64_t until=s->host.now_us(s->host.ctx)+R3D_SYNC_RETRY_US;
-            s->busy=true;
-            for (unsigned i=0;!e && i<R3D_RESOURCES;i++) {
-                struct render3d_resource *a=&c->resources[i];
-                if (!a->live || !a->stale || !a->hardware || !a->resident || a->kind==R3D_TEXTURE) continue;
-                e=sync_owned_until(s,c,a,until);
-            }
-            s->busy=false;
-            if (e) return e==-EBUSY ? -EAGAIN : e;
-        }
-        for (unsigned i=0;i<R3D_RESOURCES;i++) if (c->resources[i].live) {
-            struct render3d_resource *a=&c->resources[i];
-            a->hardware=a->resident=false; a->offset=a->reserved=0;
-        }
-        c->hardware=false;
-        /* The last hardware context returns the owner's revocable heap, as
-         * collect() does when such a context is destroyed. */
-        bool last=true;
-        for (unsigned i=0;i<R3D_CONTEXTS;i++)
-            if (s->contexts[i].live && s->contexts[i].hardware) last=false;
-        if (last && s->backend->unreserve) s->backend->unreserve(s->device);
-    }
-    if (software && work>R3D_PIXEL_BUDGET) return -EAGAIN;
+    /* fx-gl-fallback (Mesa classic-driver Fallback, Direct3D HAL per-command
+     * error offset): an AUTO refusal draws this job on the scalar path and
+     * the context keeps its hardware residency. render3d_step synchronizes
+     * the job's device-resident attachments before the scalar slice and
+     * marks the written ones non-resident, so the next hardware job uploads
+     * the canonical shadows; no other attachment moves. A hardware context's
+     * scalar job is bounded by the hardware work limit checked above and
+     * executes in the usual bounded slices. */
     for (unsigned i=0;i<R3D_REFS;i++) if (r[i]) {
         r[i]->references++;
         r[i]->last_use=s->sequence+1;

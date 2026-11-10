@@ -41,8 +41,12 @@ struct gl_hw_driver {
   void (*close)(unsigned context);
   /* Check ALL state, sampler, precision, origin and coverage semantics.
    * A NULL vertex list denotes clear; mask contains GL buffer bits.
-   * 1=accept, 0=temporary refusal, negative=keep this context in software;
-   * the caller drains/closes and replays its pending journal before fallback. */
+   * 1=accept, 0=temporary refusal, negative=this command cannot be
+   * expressed. Either refusal draws that command on the CPU over a
+   * synchronised copy of the targets; the context stays on hardware and
+   * reloads the targets before its next batch (fx-gl-fallback: Mesa's
+   * classic-driver Fallback/swrast model). Only transport, submit, finish,
+   * read and repeated load failures retire the context. */
   int (*accept)(unsigned context, const struct sw_state *, unsigned mask,
                 const struct sw_vertex *, unsigned count);
   /* Upload/read full canonical top-down color and D16/D24/S8 attachments.
@@ -82,6 +86,9 @@ int gl_hw_swap_front(struct gl_context *);
  * without readback or replay (the old pixels may already be freed). */
 void gl_hw_release(struct gl_context *);
 void gl_hw_software(struct gl_context *);
+/* Frame boundary (SwapBuffers, native frame end): per-frame hysteresis of
+ * the per-draw CPU fallback and the once-per-second draw record. */
+void gl_hw_frame(struct gl_context *);
 int gl_hw_triangle(struct gl_context *, const struct sw_vertex *);
 int gl_hw_clear(struct gl_context *, unsigned, unsigned, unsigned);
 int gl_hw_present(struct gl_context *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);

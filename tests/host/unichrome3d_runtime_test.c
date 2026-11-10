@@ -195,8 +195,9 @@ static void fallback(void)
     unsigned draws=uc_fake.draws;
     assert(!run_job(&receipt) && service.contexts[0].hardware && uc_fake.draws==draws+1);
     assert(lookup(handles[0])->stale && lookup(handles[1])->stale && lookup(handles[3])->stale);
-    /* Documented numeric refusal: the service latches the whole context to
-     * software, first downloading the hardware-rendered attachments. The
+    /* Documented numeric refusal (fx-gl-fallback): the service draws this
+     * job on the scalar path only, after downloading the job's own
+     * hardware-rendered attachments; the context keeps the hardware. The
      * second draw has no clear, so every pixel of the first one is visible
      * outside its triangle and below it through the depth test. */
     request(R3D_TEXTURED|R3D_DEPTH_TEST|R3D_COPY);
@@ -205,22 +206,23 @@ static void fallback(void)
     unsigned before=uc_fake.writes;
     uint64_t downloads=uc_device.downloads,reads=uc_fake.cpu_reads;
     assert(!render3d_submit(&service,7,context,&draw,sizeof(draw),&receipt));
-    assert(!service.contexts[0].hardware && uc_fake.writes==before);
-    assert(uc_device.downloads==downloads+3 && uc_fake.cpu_reads>=reads+3*32*32);
-    for (unsigned i=0;i<R3D_REFS;i++) assert(!lookup(handles[i])->stale && !lookup(handles[i])->hardware);
+    assert(service.contexts[0].hardware && uc_fake.writes==before);
     o.refs[2]=draw.texture; o.refs_cpu[2]=&o.expected[2];
     o.expected[2]=*lookup(handles[2]); o.expected[2].shadow=malloc(o.expected[2].bytes); assert(o.expected[2].shadow);
     memcpy(o.expected[2].shadow,lookup(handles[2])->shadow,o.expected[2].bytes);
     oracle_draw(&o);
     while (service.queued) assert(render3d_step(&service)>=0);
     assert(!render3d_wait(&service,7,context,receipt,100));
-    assert(uc_fake.writes==before && uc_fake.draws==draws+1);
-    oracle_check(&o,"latch");
+    assert(uc_fake.writes==before && uc_fake.draws==draws+1 && service.contexts[0].hardware);
+    assert(uc_device.downloads==downloads+3 && uc_fake.cpu_reads>=reads+3*32*32);
+    for (unsigned i=0;i<4;i++) if (i!=2)
+        assert(!lookup(handles[i])->stale && lookup(handles[i])->hardware && !lookup(handles[i])->resident);
+    oracle_check(&o,"per-job");
     request(R3D_CLEAR_COLOR); draw.count=0; memset(draw.vertices,0,sizeof(draw.vertices));memset(draw.uv1,0,sizeof(draw.uv1));
     assert(!render3d_submit(&service,7,context,&draw,sizeof(draw),&receipt));
     while (service.queued) assert(render3d_step(&service)>=0);
-    assert(uc_fake.writes==before && !render3d_close(&service)); uc_finish();
-    puts("PASS unqualified AUTO/required policy, qualified numeric refusal before emission, whole-context software latch after a completed hardware job; hardware pixels downloaded before the latch survive");
+    assert(uc_fake.writes>before && service.contexts[0].hardware && !render3d_close(&service)); uc_finish();
+    puts("PASS unqualified AUTO/required policy, qualified numeric refusal before emission, per-job scalar draw after a completed hardware job (its attachments downloaded first), hardware resumed");
 }
 /* Finding 4: the backend measures work exactly as the service does. A
  * fractional batch packed to max_pixel_work stays hardware; one more pixel

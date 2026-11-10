@@ -113,7 +113,7 @@ int w32_render3d_host_exchange(struct ciuki_w32_render3d_args *a,void *payload)
 /* H1 measurements run after the real per-boot fake-silicon qualification. */
 static unsigned admission_live,admission_class,admission_scope;
 /* Also replay the fixture's existing world/entity prefix independently.
- * Complete frames above retain their original ADD state and fallback. */
+ * Complete frames above retain their original ADD state, drawn on the CPU. */
 unsigned gl_kernel_h1_scenarios(void) { return 3; }
 void gl_savage_scope(unsigned s) { admission_scope=s; }
 static uint64_t admission_gpu,admission_cpu,admission_world,admission_entities;
@@ -164,7 +164,10 @@ void gl_savage_end(unsigned w,unsigned h,unsigned frame,unsigned gpu_draws,uint6
     CHECK(admission_world_ok*100>=95*admission_world && admission_entities_ok*100>=95*admission_entities);
     CHECK(admission_switches<=1);
     if (admission_scope==2) CHECK(gpu_draws==2202 && gpu_fragments && !cpu_draws && !admission_switches);
-    else CHECK(!gpu_draws && !gpu_fragments && cpu_draws==(admission_scope ? 4600u : 3000u));
+    /* fx-gl-fallback: only the 398 HUD triangles with the unimplemented ADD
+     * environment are drawn on the CPU; the context stays on the engine. */
+    else CHECK(gpu_draws==(admission_scope ? 4202u : 2602u) && gpu_fragments && cpu_draws==398 &&
+               admission_refused[4]==398 && !admission_refused[5]);
     CHECK(!admission_refused[0] && !admission_refused[1] && !admission_refused[2] && !admission_refused[3]);
     if (admission_scope==2) CHECK(!admission_refused[4] && !admission_refused[5]);
     else CHECK(admission_refused[4]);

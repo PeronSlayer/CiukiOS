@@ -102,11 +102,13 @@ static void context_fallback(void)
         glBegin(GL_TRIANGLES); glColor3f(1,0,0);
         glVertex2f(-.75f,-.75f); glVertex2f(.75f,-.75f); glVertex2f(-.75f,.75f); glEnd(); glFinish();
         assert(glGetError()==GL_NO_ERROR);
-        assert(gl_kernel_draws()==1 && gl_hw_active(gl_current())==(pass==0));
+        /* fx-gl-fallback: the fogged pass is drawn on the CPU only; the
+         * context stays on the engine and the next pass is an engine draw. */
+        assert(gl_kernel_draws()==(pass==2 ? 2u : 1u) && gl_hw_active(gl_current()));
     }
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && DeleteDC(dc));
     gl_kernel_teardown(); gl_hardware_native(0);
-    puts("PASS Intel GL context: engine draw, unsupported fog migration, software remains pinned after fog is disabled");
+    puts("PASS Intel GL context: engine draw, unsupported fog drawn on the CPU for that pass, engine draw again after fog is disabled");
 }
 void gl_i830_replay(int synthetic)
 {

@@ -222,11 +222,13 @@ static void service(void)
     struct render3d_fence f;assert(!render3d_submit(&hardware,7,c,&request,sizeof(request),&f));
     while(hardware.queued) assert(render3d_step(&hardware)==1);
     assert(!render3d_wait(&hardware,7,c,f,0) && sis_model.writes==writes);
-    assert(!hardware.contexts[0].hardware);
+    /* fx-gl-fallback: the refused ADD job ran on the scalar path only; the
+     * context keeps the hardware and the next MODULATE job reaches the model. */
+    assert(hardware.contexts[0].hardware);
     request.state.sampler[0].combine=R3D_MODULATE;
     assert(!render3d_submit(&hardware,7,c,&request,sizeof(request),&f));
     while(hardware.queued) assert(render3d_step(&hardware)==1);
-    assert(!render3d_wait(&hardware,7,c,f,0) && sis_model.writes==writes);
+    assert(!render3d_wait(&hardware,7,c,f,0) && sis_model.writes>writes && hardware.contexts[0].hardware);
     assert(!render3d_close(&hardware));sis_model_destroy();
     puts("PASS SiS service: unqualified/315 software, 63 flag combinations, fenced execution, unsupported ADD emits zero writes");
 }

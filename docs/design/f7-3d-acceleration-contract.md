@@ -400,7 +400,7 @@ pinned sources, before its code is written:
 | --- | --- | --- |
 | Nomination | `render3d_family` in the 2D driver's registration unit; `status` moves from `R3D_NOT_IMPLEMENTED` to `R3D_UNQUALIFIED` only when `backend` is set. The existing 2D PCI match table is authoritative; a backend never widens it. | `s3savage_register.c:9` |
 | Device record | Private `<family>3d_device`: engine pointer, memory callbacks (read/write/enter/leave, owner-only), claimed heap extent, generation, `qualified/probing/locked/lost`, fullsize/perspective qualification flags, counters (`packets/triangles/copies`), `failed_phase`, expected/actual/guard records. No client ever sees device addresses. | `savage3d.h` `struct savage3d_device` |
-| Validation | `validate()` refuses every state the engine cannot express or the backend has not qualified **before** any emission: compare functions, blend factors, combine modes, filters, texture formats/sizes, REPEAT ranges, W range, target sizes, work bound. Refusal selects the scalar path for the whole context (whole-context fallback), never a partial hardware pass. | `savage3d.c` validate, `savage-fullsize-admission.md` |
+| Validation | `validate()` refuses every state the engine cannot express or the backend has not qualified **before** any emission: compare functions, blend factors, combine modes, filters, texture formats/sizes, REPEAT ranges, W range, target sizes, work bound. Refusal selects the scalar path for that job only (fx-gl-fallback per-job fallback; formerly whole-context), never a partial hardware pass. | `savage3d.c` validate, `savage-fullsize-admission.md` |
 | Layout | `layout()` computes padded pitches, tiles/subtiles, mip offsets and guard pages for colour, depth and textures; pure functions, host-tested against independent fixtures. | `savage3d_texture_offset`, `savage3d_mip_offset`, `savage3d_plan_vram` |
 | Encoders | Pure packet/register encoders (vertex serialization, state image, clear, copy) with integer-only arithmetic (Q16.16 inputs, round-ties-to-even IEEE conversion where the engine takes floats). They are the fixtures the fake engine decodes. | `savage3d_triangle_packet`, `savage3d_hw_triangle_packet` |
 | Transport | Bounded submission with the existing idle signature, deadline, read cap and dead-MMIO detection; a watchdog on every wait; both-engine drain before an event/fence publishes. CPU PIO/MMIO first. **AGP, bus-master DMA and host-memory command rings stay unavailable** until a separate transport directive (unchanged rule). | `savage2d` BCI transport, `render3d_transport.c` |
@@ -1114,6 +1114,19 @@ For unsupported optional hardware state, use the software backend for the
 whole frame/context before side effects. Do not alternate CPU/GPU fragments
 against incompatible tiled depth or partially updated color buffers. A
 switch after a fault requires loss/recreation and RAM reconstruction.
+
+**Amendment fx-gl-fallback (2026-11-10, owner's driver method):** superseded
+for refused states. As in Mesa's classic drivers (`savageFallback`,
+`radeonFallback`, `intelFallback`: flush, wait idle, swrast on the same
+buffers) and the Direct3D HAL's per-command `dwErrorOffset`, a state the
+encoder or backend cannot express is drawn on the CPU for that draw or job
+only, over a synchronised canonical copy (opengl32 readback, render3d
+`sync_owned`), and the attachments are reloaded before the next hardware
+batch. The context stays on hardware; whole CPU frames are only a bounded,
+non-permanent hysteresis. Only real faults (device loss, hang, quarantine,
+transport/submit/finish/read failures, a repeated upload failure) retire a
+context. `whole_context_fallback` no longer exists. Record:
+`docs/validation/fx-gl-fallback.md`.
 
 The same program/API runs on the E500, generic VBE cards and the existing
 QEMU VGA models. Software correctness is mandatory; **1024×768 at 60 fps

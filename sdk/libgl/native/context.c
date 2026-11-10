@@ -7,12 +7,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifdef CIUKI_GL_HOST_MODEL
 /* The kernel ABI header spells these for the SDK; the host libc had them. */
 #undef WIFEXITED
 #undef WEXITSTATUS
 #undef WIFSIGNALED
 #undef WTERMSIG
+#undef CLOCKS_PER_SEC
 #endif
 #include "../../win32/opengl32/internal.h"
 #include "../include/ciuki/gl.h"
@@ -62,6 +64,12 @@ void gl_prepare_present(struct gl_context *c, HDC dc) { (void)c; (void)dc; }
  * glFinish complete the engine's work and the application presents. */
 BOOL gl_present(struct gl_context *c, int front) { (void)c; (void)front; return 1; }
 const char *ciuki_gl_native_option(const char *name) { return getenv(name); }
+/* fx-gl-fallback: monotonic milliseconds for the once-per-second records. */
+uint64_t ciuki_gl_native_now_ms(void) {
+  struct timespec t;
+  if (clock_gettime(CLOCK_MONOTONIC, &t)) return 0;
+  return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u + 1u;
+}
 void ciuki_gl_native_log(const char *line, unsigned bytes) {
   (void)bytes;
   fprintf(stderr, "%s\n", line);
@@ -179,6 +187,7 @@ static void account(struct gl_context *c) {
   else if (c->frame_software_draws) software_frames++;
   c->frame_hardware_draws = c->frame_software_draws = 0;
   c->frames++;
+  gl_hw_frame(c);
   if (c->census) gl_census_frame(c);
   extern void ciuki_gl_native_frame(void);
   ciuki_gl_native_frame();

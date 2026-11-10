@@ -361,6 +361,7 @@ BOOL W32API w32_gl_swap(HDC dc) {
     w32_copy(c->front_color, c->back_color, c->sw.width * c->sw.height * 4);
   }
   c->frames++;
+  gl_hw_frame(c);
   if (c->census) gl_census_frame(c);
   return 1;
 }

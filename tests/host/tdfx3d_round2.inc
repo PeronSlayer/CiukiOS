@@ -141,7 +141,8 @@ static void service_replay(void)
         }
         unsigned before=m.draws,cpu=0,gpu=0;
         /* Ordered H1 state families: world/lightmap, entity, alpha/HUD,
-         * mipmapped pass and perspective after the whole-context latch. */
+         * one refused mipmapped pass (fx-gl-fallback: scalar for that job
+         * only) and the NEAREST passes back on the engine. */
         for (unsigned pass=0;pass<12;pass++) {
             if (pass==8) request.state.sampler[0].filter=R3D_BILINEAR_MIP;
             if (pass==9) request.state.sampler[0].filter=R3D_NEAREST;
@@ -151,14 +152,14 @@ static void service_replay(void)
             assert(!render3d_wait(s,1,context,f,0));
             if (m.draws>draws) gpu++; else cpu++;
         }
-        assert(gpu==8 && cpu==4 && m.draws==before+8 && !s->contexts[0].hardware);
+        assert(gpu==11 && cpu==1 && m.draws==before+11 && s->contexts[0].hardware);
         for (unsigned i=0;i<R3D_RESOURCES;i++) if (s->contexts[0].resources[i].live) {
             const struct render3d_resource *r=&s->contexts[0].resources[i];
-            assert(!r->hardware && !r->resident && !r->offset && !r->reserved);
+            assert(r->hardware && r->reserved);
         }
         assert(!render3d_readback(s,1,context,copy,copies,sizeof(copies)));
         assert(!render3d_close(s));
-        printf("TDFX_H1_STATE_REPLAY chip=%s gpu_draws=%u cpu_draws=%u cpu_copies=%llu uploads=%llu whole_context_fallback=1\n",
+        printf("TDFX_H1_STATE_REPLAY chip=%s gpu_draws=%u cpu_draws=%u cpu_copies=%llu uploads=%llu per_job_fallback=1\n",
             chip ? "VSA100" : "Voodoo3",gpu,cpu,(unsigned long long)device.cpu_copies,(unsigned long long)device.uploads);
     }
     free(s);

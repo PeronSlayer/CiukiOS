@@ -117,12 +117,32 @@ struct gl_context {
    * frame_* counts reset at each frame boundary. */
   uint64_t hardware_draws, software_draws, refusals, fallbacks;
   uint64_t frame_hardware_draws, frame_software_draws;
+  /* fx-gl-fallback (Mesa classic-driver Fallback / swrast model): a state
+   * the provider cannot express is drawn on the CPU for that draw only;
+   * the hardware context stays. refused_draws counts those draws,
+   * transitions the hardware-to-CPU switches they caused (each costs a
+   * synchronised copy and a later re-upload). cpu_frame: the current frame
+   * runs whole on the CPU (hysteresis), cpu_frames frames remain of it,
+   * cpu_backoff is the next length (doubling to a bound, never permanent).
+   * frame_base/window_base: counter snapshots at the last frame boundary
+   * and at the start of the per-second record window. refused_state:
+   * signatures of the distinct refused states already logged. */
+  uint64_t refused_draws, transitions, cpu_frame_count;
+  unsigned cpu_frame, cpu_frames, cpu_backoff;
+  uint64_t frame_base[4], window_base[5], window_ms, frame_log_ms;
+  unsigned window_frames;
+  uint32_t refused_state[32];
+  unsigned refused_states, refused_states_unlogged;
 };
 int gl_target(HDC, unsigned *, unsigned *, unsigned *);
 void gl_census_open(struct gl_context *);
 void gl_sw_record(const struct gl_context *, int);
 void gl_hw_loss_record(const struct gl_context *, unsigned line, int code, int permanent);
 void gl_hw_refusal_record(struct gl_context *, unsigned, const struct sw_vertex *, const char *);
+void gl_hw_refused_state_record(struct gl_context *, unsigned, const struct sw_vertex *, const char *);
+void gl_hw_draw_record(struct gl_context *, uint64_t now, const uint64_t delta[5]);
+void gl_hw_frame_record(struct gl_context *, uint64_t hardware, uint64_t refused, uint64_t transitions);
+uint64_t gl_now_ms(void);
 void gl_census_draw(struct gl_context *, const struct sw_vertex *);
 void gl_census_clear(struct gl_context *, unsigned);
 void gl_census_frame(struct gl_context *);

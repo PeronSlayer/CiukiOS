@@ -639,7 +639,7 @@ const struct render3d_backend *uc3d_backend(void)
         .layout=layout,.validate=validate,.enter=enter,.leave=leave,.execute=execute,
         .idle=idle,.quarantine=quarantine,.attach=uc3d_owner_attach,.max_size=1024,
         .detach=detach,.texture_pool_bytes=pool,.query_caps=caps,
-        .resident_bytes=(sizeof(struct uc3d_device)+4095u)&~4095u,.whole_context_fallback=true,
+        .resident_bytes=(sizeof(struct uc3d_device)+4095u)&~4095u,
         .prepare=uc3d_owner_prepare,.reserve=reserve_context,.unreserve=unreserve_context,
         .download=download};
     return &backend;

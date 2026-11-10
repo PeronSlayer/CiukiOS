@@ -185,9 +185,10 @@ static void fogged_frame(struct gfx_scene *s)
 }
 static void state_fallback(unsigned w,unsigned h,struct gfx_scene *s)
 {
-    /* Unsupported state (fog) moves the whole context to the scalar path
-     * before any side effect of that draw (contract 7.2): the frame equals
-     * the software frame and the context never reopens hardware. */
+    /* fx-gl-fallback (Mesa classic-driver Fallback model): an unsupported
+     * state (fog) is drawn on the CPU for that draw only, over a synchronised
+     * copy of the targets. The frame equals the software frame, the context
+     * stays on the provider and later frames reach the GPU again. */
     uint32_t *reference=malloc((size_t)w*h*4); assert(reference);
     gl_native_setup(2); s->width=w; s->height=h;
     assert(!ciuki_gl_set_backend(CIUKI_GL_BACKEND_SOFTWARE));
@@ -197,17 +198,19 @@ static void state_fallback(unsigned w,unsigned h,struct gfx_scene *s)
     render(s,2,phases[1]);
     struct ciuki_gl_status before=status();
     assert(before.backend==CIUKI_GL_BACKEND_HARDWARE && !before.fallbacks);
+    unsigned draws=gl_native_draws();
     fogged_frame(s);
     struct ciuki_gl_status after=status();
     assert(!memcmp(reference,s->target ? s->target : s->pixels,(size_t)w*h*4));
-    assert(after.fallbacks==1 && after.hardware_failed && after.backend==CIUKI_GL_BACKEND_SOFTWARE &&
+    assert(!after.fallbacks && !after.hardware_failed && after.backend==CIUKI_GL_BACKEND_HARDWARE &&
+        gl_native_draws()>draws && /* the tiles of the fogged frame */
         after.hardware_frames==before.hardware_frames+1 && /* the tiles frame */
-        after.software_frames==before.software_frames+1);  /* the fogged frame */
-    unsigned draws=gl_native_draws();
+        after.software_frames==before.software_frames+1);  /* the fogged triangle's frame */
+    draws=gl_native_draws();
     render(s,2,phases[1]);
-    assert(gl_native_draws()==draws && ciuki_gl_set_backend(CIUKI_GL_BACKEND_HARDWARE)==-ENODEV);
+    assert(gl_native_draws()>draws && !ciuki_gl_set_backend(CIUKI_GL_BACKEND_HARDWARE));
     ciuki_gl_close(); gl_native_teardown(); free(reference);
-    puts("PASS unsupported state (fog): whole-context software fallback with the exact software frame, latched");
+    puts("PASS unsupported state (fog): drawn on the CPU for that draw with the exact software frame, context kept on the GPU");
 }
 static void fullscreen(const uint32_t *golden,unsigned w,unsigned h,struct gfx_scene *s)
 {
