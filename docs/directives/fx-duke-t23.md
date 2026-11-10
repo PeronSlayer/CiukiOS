@@ -1,10 +1,10 @@
 # fx-duke-t23: Duke Nukem 3D on the T23: slow spots (game and music) and weapon-sprite artifacts
 
-- **Written:** 2026-11-10 22:30 by the lead.
+- **Written:** 2026-11-10 22:18 by the lead.
 - **Base:** `wt/beta-img34it` at `571800816` or later (worktree `../CiukiOS-wt-fx-duke-t23`).
 - **Owner method** (AGENTS.md "Driver method"): trust the hardware, copy working sequences (Windows 9x VMM/VDD
   behaviour, DOSBox, Linux/XFree86 VGA code), record the source of each sequence.
-- **Owner report** (2026-11-10 22:25, after a play session on package 10, identity 982b2c54):
+- **Owner report** (2026-11-10 22:17, after a play session on package 10, identity 982b2c54):
   - "In alcuni punti inizia a rallentare il gioco e l'audio": in some spots the game and its audio slow down.
   - "A volte gli sprite della pistola hanno artefatti tipo trasparenza": sometimes the weapon sprite shows
     see-through artifacts.
