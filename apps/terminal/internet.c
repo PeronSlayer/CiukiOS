@@ -2,6 +2,7 @@
  * Native Terminal foreground input and nonblocking sockets; no shell commands.
  * SPDX-License-Identifier: MIT */
 #include "terminal.h"
+#include "l10n.h"
 #include <ciuki/net.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -168,9 +169,9 @@ static int ftp_client(struct terminal *t,int fd,struct sockaddr_in peer,struct i
 {
     struct ftp *f=calloc(1,sizeof(*f));if(!f)return -ENOMEM;f->t=t;f->fd=fd;f->peer=peer;
     char line[1024];int e=ftp_reply(f);if(e==120)e=ftp_reply(f);if(e!=220) { e=e<0?e:-EIO;goto done; }
-    term_write(t,"User: ");e=input_line(in,line,sizeof(line),0);if(e<=0) { e=e?e:-ECANCELED;goto done; }
+    term_write(t,_("User: "));e=input_line(in,line,sizeof(line),0);if(e<=0) { e=e?e:-ECANCELED;goto done; }
     int code=ftp_command(f,"USER",line);erase(line,sizeof(line));
-    if(code==331) { term_write(t,"Password: ");e=input_line(in,line,sizeof(line),1);if(e<=0) { e=e?e:-ECANCELED;goto done; }
+    if(code==331) { term_write(t,_("Password: "));e=input_line(in,line,sizeof(line),1);if(e<=0) { e=e?e:-ECANCELED;goto done; }
         code=ftp_command(f,"PASS",line);erase(line,sizeof(line)); }
     if(code!=230) { e=code<0?code:-EACCES;goto done; }
     e=0;
@@ -188,7 +189,7 @@ static int ftp_client(struct terminal *t,int fd,struct sockaddr_in peer,struct i
         else if(!strcasecmp(cmd,"rename")&&n==3) { code=ftp_command(f,"RNFR",args[1]);if(code==350)code=ftp_command(f,"RNTO",args[2]); }
         else if(!strcasecmp(cmd,"dir")||!strcasecmp(cmd,"ls"))e=ftp_transfer(f,!strcasecmp(cmd,"dir")?"LIST":"NLST",n>1?args[1]:0,0);
         else if((!strcasecmp(cmd,"get")||!strcasecmp(cmd,"put"))&&(n==2||n==3))e=ftp_transfer(f,!strcasecmp(cmd,"get")?"RETR":"STOR",!strcasecmp(cmd,"get")?args[1]:n==3?args[2]:args[1],!strcasecmp(cmd,"get")&&n==3?args[2]:args[1]);
-        else term_write(t,"Commands: ascii binary pwd cd dir ls get put delete mkdir rmdir rename quit\n");
+        else term_write(t,_("Commands: ascii binary pwd cd dir ls get put delete mkdir rmdir rename quit\n"));
         if(code<0)e=code;
     }
 done:erase(line,sizeof(line));erase(f,sizeof(*f));free(f);return e;
@@ -229,7 +230,7 @@ static int telnet_byte(struct terminal *t,int fd,struct telnet *s,unsigned c)
 static int telnet_client(struct terminal *t,int fd,struct input *in)
 {
     struct telnet *s=calloc(1,sizeof(*s));if(!s)return -ENOMEM;int e=0,sent_eof=0;char line[1024];
-    term_write(t,"Connected. Line mode; Ctrl+C disconnects.\n");
+    term_write(t,_("Connected. Line mode; Ctrl+C disconnects.\n"));
     for(;;) {
         t->input_secret=s->him[1];
         if(interrupted(t)) { e=-EINTR;break; }
@@ -248,7 +249,7 @@ static int telnet_client(struct terminal *t,int fd,struct input *in)
 }
 int term_internet_command(struct terminal *t,int n,char **args)
 {
-    if(n<2||n>3) { term_write(t,"Usage: FTP, TELNET, POP3, SMTP or NEWS host [port]\n");return -EINVAL; }
+    if(n<2||n>3) { term_write(t,_("Usage: FTP, TELNET, POP3, SMTP or NEWS host [port]\n"));return -EINVAL; }
     static const char *const names[]={"FTP","TELNET","POP3","SMTP","NEWS"};
     static const unsigned ports[]={21,23,110,25,119};unsigned kind=0;
     while(kind<5&&strcasecmp(args[0],names[kind]))kind++;if(kind==5)return -EINVAL;

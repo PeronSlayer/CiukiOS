@@ -251,7 +251,7 @@ static int session(struct smb_client *c,struct smb_io io,const struct smb_path *
     if(!c||!path||!user||!password||!domain||!io.send||!io.recv)return -EINVAL;
     if(printer && (!strcmp(path->share,"IPC$")||!strcmp(path->share,"ipc$")))return -EINVAL;
     *c=(struct smb_client){.io=io,.max_buffer=SMB_WIRE,.flags2=0x4005};
-    begin(c,0x72,0);int r=append(c,"\2NT LM 0.12",12);if(!r)r=request(c);
+    begin(c,0x72,0);int r=append(c,"\2NT LM 0.12",12);if(!r)r=request(c);  /* l10n-ignore */
     c->flags2&=~4u; /* Signing is activated only after selecting a user key. */
     if(r)return r;if((r=words(c,17)))return r;
     unsigned char *p=c->wire+33;

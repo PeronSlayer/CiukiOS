@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT
  * Proleptic Gregorian calendar arithmetic for the Clock and Calendar. */
 #include "clock.h"
-const char *const clock_month_names[12] = { "January", "February", "March", "April", "May", "June", "July",
-                                            "August", "September", "October", "November", "December" };
-const char *const clock_weekday_names[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+#include "l10n.h"
+const char *const clock_month_names[12] = { N_("January"), N_("February"), N_("March"), N_("April"), N_("May"), N_("June"), N_("July"),
+                                            N_("August"), N_("September"), N_("October"), N_("November"), N_("December") };
+const char *const clock_weekday_names[7] = { N_("Sunday"), N_("Monday"), N_("Tuesday"), N_("Wednesday"), N_("Thursday"), N_("Friday"), N_("Saturday") };
 int clock_leap(int y) { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; }
 int clock_days_in_month(int y, int m)
 {

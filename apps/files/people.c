@@ -2,8 +2,9 @@
 /* profile_lock.h pulls in <signal.h>; it must precede people.h (abi.h defines ILL_* macros that clash with it). */
 #include "../control/profile_lock.h"
 #include "people.h"
+#include "l10n.h"
 
-#define PEOPLE_HEADER "CiukiOS Address Book 1\n"
+#define PEOPLE_HEADER "CiukiOS Address Book 1\n"  /* l10n-ignore */
 #define PEOPLE_BYTES (sizeof(PEOPLE_HEADER) + PEOPLE_CONTACTS * 320)
 static int contact_field(const char *s,size_t capacity,int required)
 {
@@ -128,7 +129,7 @@ static void people_results(struct people_app *a)
         a->items[i]=(struct du_item){.text={c->name,c->email,c->phone}};
     }
     struct du_widget *list=du_get(a->ui,PEOPLE_LIST);list->items=a->items;list->count=a->matches;list->active=0;list->scroll=0;
-    char status[96];snprintf(status,sizeof(status),"%u contact%s found.",a->matches,a->matches==1?"":"s");
+    char status[96];snprintf(status,sizeof(status),P_("%u contact found.","%u contacts found.",a->matches),a->matches);
     people_new(a);people_status(a,status);
 }
 static void people_reload(struct people_app *a)
@@ -136,7 +137,7 @@ static void people_reload(struct people_app *a)
     a->ready=a->directory[0] && !people_load(a->directory,&a->book);
     people_results(a);
     du_get(a->ui,PEOPLE_SAVE)->disabled=!a->ready;du_get(a->ui,PEOPLE_NEW)->disabled=!a->ready;
-    if(!a->ready)people_status(a,a->directory[0]?"Address book could not be read. Check the file and try Find Now again.":"A signed-in user profile is required for the address book.");
+    if(!a->ready)people_status(a,a->directory[0]?_("Address book could not be read. Check the file and try Find Now again."):_("A signed-in user profile is required for the address book."));
 }
 static void people_event(struct du_ui *ui,const struct du_event *e,void *ctx)
 {
@@ -157,11 +158,11 @@ static void people_event(struct du_ui *ui,const struct du_event *e,void *ctx)
     struct people_contact c={0};
     const char *name=du_get(a->ui,PEOPLE_NAME)->text,*email=du_get(a->ui,PEOPLE_EMAIL)->text,*phone=du_get(a->ui,PEOPLE_PHONE)->text;
     if(e->id==PEOPLE_SAVE && (strlen(name)>=sizeof(c.name) || strlen(email)>=sizeof(c.email) || strlen(phone)>=sizeof(c.phone))) {
-        people_status(a,"Contact is too long (name 95, e-mail 159, phone 63 bytes).");return;
+        people_status(a,_("Contact is too long (name 95, e-mail 159, phone 63 bytes)."));return;
     }
     if(e->id==PEOPLE_SAVE) { strcpy(c.name,name);strcpy(c.email,email);strcpy(c.phone,phone); }
     if(people_change(a->directory,a->selected?&a->original:NULL,e->id==PEOPLE_SAVE?&c:NULL)) {
-        people_status(a,errno==EAGAIN?"Contact changed in another window. Click Find Now and select it again.":errno==EINVAL?"Enter a name and single-line contact details.":errno==ENOSPC?"The address book is full (128 contacts).":"Contact could not be saved. Your stored contacts have been kept.");return;
+        people_status(a,errno==EAGAIN?_("Contact changed in another window. Click Find Now and select it again."):errno==EINVAL?_("Enter a name and single-line contact details."):errno==ENOSPC?_("The address book is full (128 contacts)."):_("Contact could not be saved. Your stored contacts have been kept."));return;
     }
     people_reload(a);
     du_focus(ui,PEOPLE_FILTER);
@@ -171,20 +172,20 @@ void people_attach(struct people_app *a,struct du_ui *ui,const char *directory)
     memset(a,0,sizeof(*a));a->ui=ui;
     if(directory && strlen(directory)<sizeof(a->directory))strcpy(a->directory,directory);
     ui->event=people_event;ui->user=a;
-    du_add(ui,DU_LABEL,1800,(struct du_rect){16,12,400,18},"Find people in your local address book by name:");
+    du_add(ui,DU_LABEL,1800,(struct du_rect){16,12,400,18},_("Find people in your local address book by name:"));
     du_add(ui,DU_EDIT,PEOPLE_FILTER,(struct du_rect){16,36,430,24},"");
-    du_add(ui,DU_BUTTON,PEOPLE_FIND,(struct du_rect){460,36,124,24},"Find Now")->def=1;
+    du_add(ui,DU_BUTTON,PEOPLE_FIND,(struct du_rect){460,36,124,24},_("Find Now"))->def=1;
     struct du_widget *list=du_add(ui,DU_LISTVIEW,PEOPLE_LIST,(struct du_rect){16,72,568,112},"");
     list->view=DU_DETAILS;list->column_count=3;
-    list->columns[0]=(struct du_column){"Name",170,0};list->columns[1]=(struct du_column){"E-mail",240,0};list->columns[2]=(struct du_column){"Phone",140,0};
-    const char *labels[]={"Name","E-mail","Phone"};
+    list->columns[0]=(struct du_column){_("Name"),170,0};list->columns[1]=(struct du_column){"E-mail",240,0};list->columns[2]=(struct du_column){_("Phone"),140,0};
+    const char *labels[]={_("Name"),"E-mail",_("Phone")};
     for(unsigned i=0;i<3;i++) {
         du_add(ui,DU_LABEL,1801+(int)i,(struct du_rect){16,198+(int)i*32,64,20},labels[i]);
         du_add(ui,DU_EDIT,PEOPLE_NAME+(int)i,(struct du_rect){84,194+(int)i*32,500,24},"");
     }
-    du_add(ui,DU_BUTTON,PEOPLE_NEW,(struct du_rect){16,294,100,26},"New");
-    du_add(ui,DU_BUTTON,PEOPLE_SAVE,(struct du_rect){128,294,100,26},"Save");
-    du_add(ui,DU_BUTTON,PEOPLE_DELETE,(struct du_rect){240,294,100,26},"Delete");
+    du_add(ui,DU_BUTTON,PEOPLE_NEW,(struct du_rect){16,294,100,26},_("New"));
+    du_add(ui,DU_BUTTON,PEOPLE_SAVE,(struct du_rect){128,294,100,26},_("Save"));
+    du_add(ui,DU_BUTTON,PEOPLE_DELETE,(struct du_rect){240,294,100,26},_("Delete"));
     du_add(ui,DU_LABEL,PEOPLE_STATUS,(struct du_rect){16,332,568,40},"");
     people_reload(a);
     du_focus(ui,PEOPLE_FILTER);

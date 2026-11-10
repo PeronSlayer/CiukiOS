@@ -2,6 +2,7 @@
  * /Programs/logview: CiukiOS Log Viewer (desktop client, protocol v2).
  * Usage: logview [--channel-fd=N] [--test=logview] */
 #include "logview.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,7 +18,7 @@ int main(int argc, char **argv)
     int w, h;
     acc_window_size(LV_W, LV_H, &w, &h);
     if (test) { w = LV_W; h = LV_H; }
-    if (du_window_open_resizable(&m->window, &m->ui, channel, w, h, "Log Viewer", 440, 280)) {
+    if (du_window_open_resizable(&m->window, &m->ui, channel, w, h, _("Log Viewer"), 440, 280)) {
         fprintf(stderr, "logview: desktop connection failed: %s\n", strerror(errno)); free(m); return 1;
     }
     if (lv_attach(&m->app, &m->ui)) { du_window_destroy(&m->window); free(m); return 1; }

@@ -15,6 +15,7 @@
  * before Word 6, single-sprm piece modifiers (prm variant 1) of fast-saved files, floating drawings, compressed
  * metafile BLIPs. */
 #include "rich.h"
+#include "l10n.h"
 #include "ole.h"
 #include <errno.h>
 #include <stdlib.h>
@@ -934,22 +935,22 @@ int wp_word_read(struct wp_doc *dst, const uint8_t *buf, size_t n, struct wp_rep
     memset(rep, 0, sizeof(*rep));
     struct wp_ole ole;
     int e = wp_ole_open(&ole, buf, n);
-    if (e) { rep->reason = e == -EINVAL ? "This is not a valid Word document." : NULL; return e; }
+    if (e) { rep->reason = e == -EINVAL ? _("This is not a valid Word document.") : NULL; return e; }
     uint8_t *main = NULL, *tbl = NULL, *dat = NULL; size_t mainlen = 0, tbllen = 0, datlen = 0;
     struct wd w; memset(&w, 0, sizeof(w));
     struct wp_doc work; memset(&work, 0, sizeof(work));
     e = wp_ole_read(&ole, "WordDocument", &main, &mainlen);
-    if (e) { rep->reason = "This compound file is not a Word document."; wp_ole_close(&ole); return e == -ENOENT ? -EINVAL : e; }
+    if (e) { rep->reason = _("This compound file is not a Word document."); wp_ole_close(&ole); return e == -ENOENT ? -EINVAL : e; }
     w.main = (struct span){main, mainlen};
     unsigned wident = g16(w.main, 0), nfib = g16(w.main, 2), flags = g16(w.main, 10);
-    if ((wident != 0xa5ec && wident != 0xa5dc) || mainlen < 0x60) { rep->reason = "This is not a Word 6 or later document."; e = -EINVAL; goto out; }
-    if (nfib < 101) { rep->reason = "Documents saved by versions of Word before Word 6.0 cannot be opened."; e = -ENOTSUP; goto out; }
-    if (flags & 0x100) { rep->reason = "The document is protected by a password and cannot be opened."; e = -ENOTSUP; goto out; }
+    if ((wident != 0xa5ec && wident != 0xa5dc) || mainlen < 0x60) { rep->reason = _("This is not a Word 6 or later document."); e = -EINVAL; goto out; }
+    if (nfib < 101) { rep->reason = _("Documents saved by versions of Word before Word 6.0 cannot be opened."); e = -ENOTSUP; goto out; }
+    if (flags & 0x100) { rep->reason = _("The document is protected by a password and cannot be opened."); e = -ENOTSUP; goto out; }
     w.w97 = nfib > 105; w.mac = g16(w.main, 0x14) == 256; w.rep = rep;
     rep->version = !w.w97 ? (nfib >= 104 ? 95u : 6u) : 97u;
     uint32_t fcmin, ccp, fcstsh, lcbstsh, fcchpx, lcbchpx, fcpapx, lcbpapx, fcffn, lcbffn, fcclx, lcbclx, fclst = 0, lcblst = 0, fclfo = 0, lcblfo = 0, ccpother = 0;
     if (!w.w97) {
-        if (mainlen < 0x168) { rep->reason = "The Word document is damaged."; e = -EINVAL; goto out; }
+        if (mainlen < 0x168) { rep->reason = _("The Word document is damaged."); e = -EINVAL; goto out; }
         fcmin = g32(w.main, 0x18); ccp = g32(w.main, 0x34);
         for (unsigned o = 0x38; o <= 0x50; o += 4) ccpother += g32(w.main, o) & 0x3fffffffu;
         fcstsh = g32(w.main, 0x60); lcbstsh = g32(w.main, 0x64); fcchpx = g32(w.main, 184); lcbchpx = g32(w.main, 188);
@@ -957,7 +958,7 @@ int wp_word_read(struct wp_doc *dst, const uint8_t *buf, size_t n, struct wp_rep
         fcclx = g32(w.main, 352); lcbclx = g32(w.main, 356);
         w.tbl = w.main;
     } else {
-        if (mainlen < 0x1ae || g16(w.main, 32) < 14) { rep->reason = "The Word document is damaged."; e = -EINVAL; goto out; }
+        if (mainlen < 0x1ae || g16(w.main, 32) < 14) { rep->reason = _("The Word document is damaged."); e = -EINVAL; goto out; }
         fcmin = g32(w.main, 0x18); ccp = g32(w.main, 0x4c);
         for (unsigned o = 0x50; o <= 0x6c; o += 4) ccpother += g32(w.main, o) & 0x3fffffffu;
         fcstsh = g32(w.main, 0xa2); lcbstsh = g32(w.main, 0xa6); fcchpx = g32(w.main, 0xfa); lcbchpx = g32(w.main, 0xfe);
@@ -965,9 +966,9 @@ int wp_word_read(struct wp_doc *dst, const uint8_t *buf, size_t n, struct wp_rep
         fcclx = g32(w.main, 0x1a2); lcbclx = g32(w.main, 0x1a6);
         if (mainlen >= 0x2f2) { fclst = g32(w.main, 0x2e2); lcblst = g32(w.main, 0x2e6); fclfo = g32(w.main, 0x2ea); lcblfo = g32(w.main, 0x2ee); }
         e = wp_ole_read(&ole, flags & 0x200 ? "1Table" : "0Table", &tbl, &tbllen);
-        if (e) { rep->reason = "The Word document has no table stream."; e = e == -ENOENT ? -EINVAL : e; goto out; }
+        if (e) { rep->reason = _("The Word document has no table stream."); e = e == -ENOENT ? -EINVAL : e; goto out; }
         w.tbl = (struct span){tbl, tbllen};
-        if (wp_ole_read(&ole, "Data", &dat, &datlen)) { dat = NULL; datlen = 0; }
+        if (wp_ole_read(&ole, "Data", &dat, &datlen)) { dat = NULL; datlen = 0; }  /* l10n-ignore */
         w.data = (struct span){dat, datlen};
     }
     if (ccp > WP_LIMIT) { e = -EFBIG; goto out; }
@@ -978,7 +979,7 @@ int wp_word_read(struct wp_doc *dst, const uint8_t *buf, size_t n, struct wp_rep
     w.doc = &work;
     e = build_pieces(&w, fcmin, fcclx, lcbclx, (flags & 4) != 0);
     if (!e && ccp) e = decode_text(&w);
-    if (e) { if (e == -EINVAL) rep->reason = "The Word document is damaged."; goto out; }
+    if (e) { if (e == -EINVAL) rep->reason = _("The Word document is damaged."); goto out; }
     w.default_ftc = 0;
     e = load_styles(&w, fcstsh, lcbstsh);
     if (e) goto out;

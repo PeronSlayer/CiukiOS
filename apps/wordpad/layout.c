@@ -9,7 +9,7 @@
 
 #define TAB_DEFAULT 720   /* twips: half an inch, as WordPad */
 
-const struct wp_paper wp_papers[] = {{"Letter", 12240, 15840}, {"Legal", 12240, 20160}, {"A4", 11906, 16838}, {"A5", 8392, 11906}};
+const struct wp_paper wp_papers[] = {{"Letter", 12240, 15840}, {"Legal", 12240, 20160}, {"A4", 11906, 16838}, {"A5", 8392, 11906}};  /* l10n-ignore */
 const unsigned wp_paper_count = sizeof(wp_papers) / sizeof(*wp_papers);
 struct wp_page_setup wp_default_page_setup(int a4)
 {

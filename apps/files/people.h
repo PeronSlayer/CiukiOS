@@ -3,7 +3,7 @@
 #define CIUKI_FIND_PEOPLE_H
 #include "../libdeskui/deskui.h"
 #define PEOPLE_CONTACTS 128
-#define PEOPLE_DATA "CiukiOS/Address Book"
+#define PEOPLE_DATA "CiukiOS/Address Book"  /* l10n-ignore */
 struct people_contact { char name[96], email[160], phone[64]; };
 struct people_book { unsigned count; struct people_contact contact[PEOPLE_CONTACTS]; };
 int people_load(const char *directory,struct people_book *);

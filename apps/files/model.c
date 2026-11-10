@@ -23,6 +23,7 @@ extern int getpid(void);
 #include <strings.h>
 #include <errno.h>
 #include <time.h>
+#include "l10n.h"
 
 static unsigned fold(unsigned c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 static int rb_job_begin(struct fm_job *);
@@ -145,8 +146,8 @@ int fm_posix_path(char *out, const char *in)
     if (!in) return -EINVAL;
     char path[FM_PATH]; size_t used = 0;
     const char *p = in;
-    if (!*in || !compare(in, "Computer")) { out[0] = 0; return 0; }
-    if (!compare(in, "Recycle Bin") || !compare(in, FM_RECYCLE)) { strcpy(out, FM_RECYCLE); return 0; }
+    if (!*in || !compare(in, "Computer")) { out[0] = 0; return 0; }  /* l10n-ignore */
+    if (!compare(in, "Recycle Bin") || !compare(in, FM_RECYCLE)) { strcpy(out, FM_RECYCLE); return 0; }  /* l10n-ignore */
     int unc=(in[0]=='/'||in[0]=='\\')&&(in[1]=='/'||in[1]=='\\');
     if(unc) {
         path[used++]='/';path[used++]='/';p+=2;
@@ -177,8 +178,8 @@ int fm_display_path(char *out, const char *in)
     char path[FM_PATH];
     int r = fm_posix_path(path, in);
     if (r) return r;
-    if (!path[0]) { strcpy(out, "Computer"); return 0; }
-    if (!compare(path, FM_RECYCLE)) { strcpy(out, "Recycle Bin"); return 0; }
+    if (!path[0]) { strcpy(out, "Computer"); return 0; }  /* l10n-ignore */
+    if (!compare(path, FM_RECYCLE)) { strcpy(out, "Recycle Bin"); return 0; }  /* l10n-ignore */
     if(unc_root(path)) { for(size_t i=0;i<=strlen(path);i++)out[i]=path[i]=='/'?'\\':path[i];return 0; }
     const char *p = path + 1; char drive = 'C';
     if (mnt_letter(path)) {
@@ -234,7 +235,7 @@ int fm_volumes_slots(const struct fm_vfs *fs, uint32_t slots, fm_emit emit, void
 }
 int fm_volumes(const struct fm_vfs *fs, fm_emit emit, void *ctx) { return fm_volumes_slots(fs, 0, emit, ctx); }
 
-static const char *const computer_names[]={"Control Panel","Printers","Dial-Up Networking","Scheduled Tasks"};
+static const char *const computer_names[]={"Control Panel","Printers","Dial-Up Networking","Scheduled Tasks"};  /* l10n-ignore */
 static const char *const computer_programs[]={"control","printers","dialup","schedtask"};
 const char *fm_computer_program(const struct fm_model *m,unsigned index)
 {
@@ -313,24 +314,24 @@ static const char *suffix(const char *name)
 }
 
 static const struct { const char *ext, *type; enum fm_kind kind; } types[] = {
-    {"txt", "Text Document", FM_KIND_TEXT}, {"md", "Markdown Document", FM_KIND_TEXT},
-    {"log", "Log File", FM_KIND_TEXT}, {"cfg", "Configuration Settings", FM_KIND_TEXT},
-    {"ini", "Configuration Settings", FM_KIND_TEXT}, {"conf", "Configuration Settings", FM_KIND_TEXT},
-    {"csv", "CSV Document", FM_KIND_TEXT}, {"json", "JSON Document", FM_KIND_TEXT},
-    {"lua", "Lua Script", FM_KIND_SCRIPT}, {"c", "C Source File", FM_KIND_SCRIPT},
-    {"h", "C Header File", FM_KIND_SCRIPT}, {"asm", "Assembly Source File", FM_KIND_SCRIPT},
-    {"bat", "MS-DOS Batch File", FM_KIND_SCRIPT}, {"sh", "Shell Script", FM_KIND_SCRIPT},
-    {"htm", "HTML Document", FM_KIND_TEXT}, {"html", "HTML Document", FM_KIND_TEXT},
-    {"bmp", "Bitmap Image", FM_KIND_IMAGE}, {"png", "PNG Image", FM_KIND_IMAGE},
-    {"tif", "TIFF Image", FM_KIND_IMAGE}, {"tiff", "TIFF Image", FM_KIND_IMAGE},
-    {"xrgb", "XRGB Image", FM_KIND_IMAGE}, {"pcx", "PCX Image", FM_KIND_IMAGE},
-    {"mp3", "MP3 Audio", FM_KIND_AUDIO}, {"ogg", "Ogg Vorbis Audio", FM_KIND_AUDIO},
-    {"m3u", "Music Playlist", FM_KIND_AUDIO},
-    {"wav", "Wave Sound", FM_KIND_AUDIO}, {"mid", "MIDI Sequence", FM_KIND_AUDIO},
-    {"com", "MS-DOS Application", FM_KIND_APP}, {"exe", "Application", FM_KIND_APP},
-    {"elf", "ELF Program", FM_KIND_FILE}, {"img", "Disk Image", FM_KIND_FILE},
-    {"lnk", "Shortcut", FM_KIND_FILE}, {"pif", "MS-DOS Shortcut", FM_KIND_APP},
-    {"iso", "CD-ROM Image", FM_KIND_FILE}, {"zip", "ZIP Archive", FM_KIND_FILE},
+    {"txt", N_("Text Document"), FM_KIND_TEXT}, {"md", N_("Markdown Document"), FM_KIND_TEXT},
+    {"log", N_("Log File"), FM_KIND_TEXT}, {"cfg", N_("Configuration Settings"), FM_KIND_TEXT},
+    {"ini", N_("Configuration Settings"), FM_KIND_TEXT}, {"conf", N_("Configuration Settings"), FM_KIND_TEXT},
+    {"csv", N_("CSV Document"), FM_KIND_TEXT}, {"json", N_("JSON Document"), FM_KIND_TEXT},
+    {"lua", N_("Lua Script"), FM_KIND_SCRIPT}, {"c", N_("C Source File"), FM_KIND_SCRIPT},
+    {"h", N_("C Header File"), FM_KIND_SCRIPT}, {"asm", N_("Assembly Source File"), FM_KIND_SCRIPT},
+    {"bat", N_("MS-DOS Batch File"), FM_KIND_SCRIPT}, {"sh", N_("Shell Script"), FM_KIND_SCRIPT},
+    {"htm", N_("HTML Document"), FM_KIND_TEXT}, {"html", N_("HTML Document"), FM_KIND_TEXT},
+    {"bmp", N_("Bitmap Image"), FM_KIND_IMAGE}, {"png", N_("PNG Image"), FM_KIND_IMAGE},
+    {"tif", N_("TIFF Image"), FM_KIND_IMAGE}, {"tiff", N_("TIFF Image"), FM_KIND_IMAGE},
+    {"xrgb", N_("XRGB Image"), FM_KIND_IMAGE}, {"pcx", N_("PCX Image"), FM_KIND_IMAGE},
+    {"mp3", N_("MP3 Audio"), FM_KIND_AUDIO}, {"ogg", N_("Ogg Vorbis Audio"), FM_KIND_AUDIO},
+    {"m3u", N_("Music Playlist"), FM_KIND_AUDIO},
+    {"wav", N_("Wave Sound"), FM_KIND_AUDIO}, {"mid", N_("MIDI Sequence"), FM_KIND_AUDIO},
+    {"com", N_("MS-DOS Application"), FM_KIND_APP}, {"exe", N_("Application"), FM_KIND_APP},
+    {"elf", N_("ELF Program"), FM_KIND_FILE}, {"img", N_("Disk Image"), FM_KIND_FILE},
+    {"lnk", N_("Shortcut"), FM_KIND_FILE}, {"pif", N_("MS-DOS Shortcut"), FM_KIND_APP},
+    {"iso", N_("CD-ROM Image"), FM_KIND_FILE}, {"zip", N_("ZIP Archive"), FM_KIND_FILE},
 };
 
 enum fm_kind fm_kind(const struct fm_entry *e)
@@ -344,16 +345,17 @@ enum fm_kind fm_kind(const struct fm_entry *e)
 
 const char *fm_type_name(const struct fm_entry *e, char *buffer, size_t size)
 {
-    if (e->meta.type == FM_DIR) return "File Folder";
-    if (e->meta.type != FM_FILE) return "Device";
+    if (e->meta.type == FM_DIR) return _("File Folder");
+    if (e->meta.type != FM_FILE) return _("Device");
     if (e->registered_type[0]) return e->registered_type;
-    if (e->meta.exec) return "Application";
+    if (e->meta.exec) return _("Application");
     const char *ext = suffix(e->name);
-    if (!ext) return "File";
-    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) if (!compare(ext, types[i].ext)) return types[i].type;
-    size_t n = 0;
-    for (; ext[n] && n + 6 < size && n < 8; n++) buffer[n] = (char)(ext[n] >= 'a' && ext[n] <= 'z' ? ext[n] - 32 : ext[n]);
-    snprintf(buffer + n, size - n, " File");
+    if (!ext) return _("File");
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) if (!compare(ext, types[i].ext)) return _(types[i].type);
+    char upper[9]; size_t n = 0;
+    for (; ext[n] && n + 6 < size && n < 8; n++) upper[n] = (char)(ext[n] >= 'a' && ext[n] <= 'z' ? ext[n] - 32 : ext[n]);
+    upper[n] = 0;
+    snprintf(buffer, size, _("%s File"), upper);
     return buffer;
 }
 
@@ -918,8 +920,8 @@ static int copy_name(struct fm_job *j, const char *source, char *target)
     const char *base = fm_basename(source);
     for (unsigned n = 1; n < 1000; n++) {
         char name[FM_NAME]; struct fm_meta meta;
-        if (n == 1) snprintf(name, sizeof(name), "Copy of %s", base);
-        else snprintf(name, sizeof(name), "Copy (%u) of %s", n, base);
+        if (n == 1) snprintf(name, sizeof(name), _("Copy of %s"), base);
+        else snprintf(name, sizeof(name), _("Copy (%u) of %s"), n, base);
         int r = fm_join(target, j->destination, name);
         if (r) return r;
         r = j->fs.stat_path(j->fs.ctx, target, &meta);

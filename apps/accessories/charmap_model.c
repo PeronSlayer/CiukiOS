@@ -2,29 +2,30 @@
  * Character Map model: Unicode subsets, grid scrolling, selection, code point
  * to UTF-8 and the Windows Alt+0nnn keystroke. */
 #include "charmap.h"
+#include "l10n.h"
 #include <stdio.h>
 #include <string.h>
 
 /* Blocks of the Unicode Character Database (Blocks.txt); the first block starts at the space,
  * as the Windows 98 Basic Latin subrange shows printable characters only. */
 const struct charmap_subset charmap_subsets[] = {
-    {"Basic Latin", 0x20, 0x7e},
-    {"Latin-1 Supplement", 0xa0, 0xff},
-    {"Latin Extended-A", 0x100, 0x17f},
-    {"Latin Extended-B", 0x180, 0x24f},
-    {"IPA Extensions", 0x250, 0x2af},
-    {"Greek and Coptic", 0x370, 0x3ff},
-    {"Cyrillic", 0x400, 0x4ff},
-    {"General Punctuation", 0x2000, 0x206f},
-    {"Currency Symbols", 0x20a0, 0x20cf},
-    {"Letterlike Symbols", 0x2100, 0x214f},
-    {"Number Forms", 0x2150, 0x218f},
-    {"Arrows", 0x2190, 0x21ff},
-    {"Mathematical Operators", 0x2200, 0x22ff},
-    {"Box Drawing", 0x2500, 0x257f},
-    {"Block Elements", 0x2580, 0x259f},
-    {"Geometric Shapes", 0x25a0, 0x25ff},
-    {"Miscellaneous Symbols", 0x2600, 0x26ff},
+    {N_("Basic Latin"), 0x20, 0x7e},
+    {N_("Latin-1 Supplement"), 0xa0, 0xff},
+    {N_("Latin Extended-A"), 0x100, 0x17f},
+    {N_("Latin Extended-B"), 0x180, 0x24f},
+    {N_("IPA Extensions"), 0x250, 0x2af},
+    {N_("Greek and Coptic"), 0x370, 0x3ff},
+    {N_("Cyrillic"), 0x400, 0x4ff},
+    {N_("General Punctuation"), 0x2000, 0x206f},
+    {N_("Currency Symbols"), 0x20a0, 0x20cf},
+    {N_("Letterlike Symbols"), 0x2100, 0x214f},
+    {N_("Number Forms"), 0x2150, 0x218f},
+    {N_("Arrows"), 0x2190, 0x21ff},
+    {N_("Mathematical Operators"), 0x2200, 0x22ff},
+    {N_("Box Drawing"), 0x2500, 0x257f},
+    {N_("Block Elements"), 0x2580, 0x259f},
+    {N_("Geometric Shapes"), 0x25a0, 0x25ff},
+    {N_("Miscellaneous Symbols"), 0x2600, 0x26ff},
 };
 const unsigned charmap_subset_count = sizeof(charmap_subsets) / sizeof(charmap_subsets[0]);
 

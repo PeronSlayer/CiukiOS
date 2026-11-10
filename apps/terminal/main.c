@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "terminal.h"
+#include "l10n.h"
 #include "../../sdk/libdisk/partition_tool.h"
 #include "../desktop/profile.h" /* sec-user-04: My Documents is per user */
 #include <ciuki/net.h>
@@ -31,7 +32,7 @@ static int format(void *ctx,int write,struct ciuki_media_format *r)
     if (r->drive>=3) {
         int fixed=pt_format_drive(r->drive,write!=0,r);
         if (fixed!=-ENOENT) {
-            if(fixed==1) { term_write(&((struct native_terminal *)ctx)->app,"Restart the computer to use the new drive\n");return 0; }
+            if(fixed==1) { term_write(&((struct native_terminal *)ctx)->app,_("Restart the computer to use the new drive\n"));return 0; }
             return fixed;
         }
     }
@@ -107,9 +108,9 @@ static void message(struct du_window *w,const struct desk_packet *p,void *ctx)
     for(unsigned i=0;i<16;i++)if(x->pending[i].serial==p->serial && x->pending[i].opcode==p->request) {
         x->pending[i].serial=0;
         char *capture=x->app.capture; x->app.capture=NULL; /* desktop replies are independent grid output */
-        if(p->result<0)term_printf(&x->app,"Desktop: %s (error %d)\n",strerror(-p->result),-p->result);
-        else if(p->request==DESK_LAUNCH)term_printf(&x->app,"Started PID %d.\n",p->result);
-        else term_write(&x->app,"Desktop request accepted.\n"); x->app.capture=capture; return;
+        if(p->result<0)term_printf(&x->app,_("Desktop: %s (error %d)\n"),term_strerror(-p->result),-p->result);
+        else if(p->request==DESK_LAUNCH)term_printf(&x->app,_("Started PID %d.\n"),p->result);
+        else term_write(&x->app,_("Desktop request accepted.\n")); x->app.capture=capture; return;
     }
 }
 int main(int argc,char **argv)
@@ -120,7 +121,7 @@ int main(int argc,char **argv)
         else if(script || argv[i][0]=='-')return 2; else script=argv[i];
     }
     struct native_terminal *x=calloc(1,sizeof(*x)); if(!x)return 1;
-    if(du_window_open_resizable(&x->window,&x->ui,channel,TERM_WIDTH,TERM_HEIGHT,"Terminal",304,168)) { free(x); return 1; }
+    if(du_window_open_resizable(&x->window,&x->ui,channel,TERM_WIDTH,TERM_HEIGHT,_("Terminal"),304,168)) { free(x); return 1; }
     du_help_topic(&x->ui, "terminal"); /* G15 */
     struct term_host h={.fs=*fm_native_vfs(),.ctx=x,.net=net,.network_command=term_network_command,.mixer=mixer,.volume=volume,.processes=processes,.display=display,
         .run=term_run_command,.registry=term_registry_command,.format=format,.launch=launch,.kill=kill,.power=power,.cwd=cwd,.now=now,.pump=pump,.quit=quit,
@@ -128,7 +129,7 @@ int main(int argc,char **argv)
     if(term_attach(&x->app,&x->ui,&h)) { du_window_destroy(&x->window); free(x); return 1; }
     x->window.user=x; x->window.message=message; x->window.close_request=close_request;
     x->window.query_end_session=query_end_session;
-    if(chdir(profile_home()))term_printf(&x->app,"Working directory: %s\n",strerror(errno));
-    if(script) { x->app.busy=1; int r=term_lua(&x->app,script,0,NULL); x->app.busy=0; if(r)term_printf(&x->app,"Lua: %s\n",strerror(-r)); }
+    if(chdir(profile_home()))term_printf(&x->app,_("Working directory: %s\n"),term_strerror(errno));
+    if(script) { x->app.busy=1; int r=term_lua(&x->app,script,0,NULL); x->app.busy=0; if(r)term_printf(&x->app,_("Lua: %s\n"),term_strerror(-r)); }
     int r=du_run(&x->window,NULL,NULL); term_detach(&x->app); du_window_destroy(&x->window); free(x); return r<0 ? 1 : 0;
 }

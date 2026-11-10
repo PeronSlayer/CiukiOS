@@ -264,7 +264,7 @@ static int qic_write(struct bk_work *w,int fd)
     if(!e)e=qwrite_pass(&q,nodes,count,order,&data,&catalog);
     if(!e && (q.segments>65533 || data>UINT32_MAX || catalog>UINT32_MAX))e=-EFBIG;
     uint8_t header[256]={0};
-    if(!e){memcpy(header,"VTBL",4);qput16(header+4,3);qput16(header+6,2+q.segments);memcpy(header+8,"CiukiOS Backup",14);
+    if(!e){memcpy(header,"VTBL",4);qput16(header+4,3);qput16(header+6,2+q.segments);memcpy(header+8,"CiukiOS Backup",14);  /* l10n-ignore */
         header[56]=0x24;header[57]=1;qput16(header+58,0x5341);qput16(header+60,0x49);memcpy(header+62,"CMS",3);
         wr32(header+76,256);wr32(header+92,(uint32_t)catalog);wr32(header+96,(uint32_t)data);memcpy(header+106,"CIUKIOS",7);header[122]=3;header[124]=q.packed ? 0x81 : 0;header[125]=7;
         memcpy(header+128,"MDID",4);unsigned at=132;

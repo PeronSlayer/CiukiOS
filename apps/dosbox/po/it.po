@@ -1,0 +1,883 @@
+# CiukiOS dosbox: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS dosbox\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/dosbox/clipboard.h
+msgid "Mark is available in DOS text modes."
+msgstr "La selezione è disponibile solo nelle modalità testo DOS."
+
+#: apps/dosbox/clipboard.h
+msgid "Mark text with the mouse or Shift+arrows. Enter copies; Esc cancels."
+msgstr "Contrassegnare il testo con il mouse o con Maiusc+frecce. Invio copia, Esc annulla."
+
+#: apps/dosbox/clipboard.h
+msgid "Select text with Mark first."
+msgstr "Contrassegnare prima il testo."
+
+#: apps/dosbox/clipboard.h
+msgid "Not enough memory to copy text."
+msgstr "Memoria insufficiente per copiare il testo."
+
+#: apps/dosbox/clipboard.h
+msgid "The guest OEM code page is unavailable or unsupported."
+msgstr "La tabella codici OEM del sistema ospite non è disponibile o non è supportata."
+
+#: apps/dosbox/clipboard.h
+msgid "The DOS text mode changed. Select the text again."
+msgstr "La modalità testo DOS è cambiata. Contrassegnare di nuovo il testo."
+
+#: apps/dosbox/clipboard.h
+msgid "Cannot write to the clipboard."
+msgstr "Impossibile scrivere negli Appunti."
+
+#: apps/dosbox/clipboard.h
+msgid "Text copied to the clipboard."
+msgstr "Testo copiato negli Appunti."
+
+#: apps/dosbox/dosbox.c
+msgid "The DOS working directory could not be entered. Launch cancelled."
+msgstr "Impossibile accedere alla cartella di lavoro DOS. Avvio annullato."
+
+#: apps/dosbox/dosbox.c
+msgid "Full screen is unavailable on this display."
+msgstr "La modalità a schermo intero non è disponibile su questo schermo."
+
+#: apps/dosbox/dosbox.c
+msgid "Wait for the current input to finish."
+msgstr "Attendere il completamento dell'input corrente."
+
+#: apps/dosbox/dosbox.c
+msgid "Some text cannot be represented in the guest OEM code page."
+msgstr "Alcuni caratteri non sono rappresentabili nella tabella codici OEM del sistema ospite."
+
+#: apps/dosbox/dosbox.c
+msgid "The guest OEM code page is unsupported."
+msgstr "La tabella codici OEM del sistema ospite non è supportata."
+
+#: apps/dosbox/dosbox.c
+msgid "Cannot paste clipboard text."
+msgstr "Impossibile incollare il testo degli Appunti."
+
+#: apps/dosbox/dosbox.c
+msgid "Pasting text..."
+msgstr "Incollamento del testo in corso..."
+
+#: apps/dosbox/dosbox.c
+msgid "Cannot save window settings."
+msgstr "Impossibile salvare le impostazioni della finestra."
+
+#: apps/dosbox/dosbox.c
+msgid "Cannot save properties."
+msgstr "Impossibile salvare le proprietà."
+
+#: apps/dosbox/dosbox.c
+msgid "Check the settings before writing the .PIF file."
+msgstr "Controllare le impostazioni prima di scrivere il file .PIF."
+
+#: apps/dosbox/dosbox.c
+msgid "A .PIF file needs the program's full path (X:\\FOLDER\\PROGRAM.EXE)."
+msgstr "Per il file .PIF è necessario il percorso completo del programma (X:\\CARTELLA\\PROGRAMMA.EXE)."
+
+#: apps/dosbox/dosbox.c
+#, c-format
+msgid "Cannot write the .PIF file beside the program: %s."
+msgstr "Impossibile scrivere il file .PIF accanto al programma: %s."
+
+#: apps/dosbox/dosbox.c
+#, c-format
+msgid "Wrote %s beside the program."
+msgstr "File %s scritto accanto al programma."
+
+#: apps/dosbox/dosbox.c
+msgid "The TrueType font is unavailable; showing the VGA raster."
+msgstr "Il carattere TrueType non è disponibile: viene usato il raster VGA."
+
+#: apps/dosbox/dosbox.c
+msgid "Invalid program properties. Showing the defaults."
+msgstr "Proprietà del programma non valide. Vengono mostrati i valori predefiniti."
+
+#: apps/dosbox/dosbox.c
+#, c-format
+msgid "Settings imported from %s."
+msgstr "Impostazioni importate da %s."
+
+#: apps/dosbox/dosbox.c
+msgid "Invalid program properties. Using defaults."
+msgstr "Proprietà del programma non valide. Vengono usati i valori predefiniti."
+
+#: apps/dosbox/dosbox.c
+msgid "Preparing..."
+msgstr "Preparazione in corso..."
+
+#: apps/dosbox/dosbox.c
+msgid "Full screen unavailable"
+msgstr "Schermo intero non disponibile"
+
+#: apps/dosbox/dosbox.c
+#, c-format
+msgid "Checking the DOS system files: %u%%"
+msgstr "Controllo dei file di sistema DOS: %u%%"
+
+#: apps/dosbox/dosbox.c
+msgid "Starting the DOS session..."
+msgstr "Avvio della sessione DOS in corso..."
+
+#: apps/dosbox/dosbox.c
+msgid "Unable to start"
+msgstr "Impossibile avviare"
+
+#: apps/dosbox/dosbox.c
+msgid "A COM or LPT port is in use. Check Game properties."
+msgstr "Una porta COM o LPT è in uso. Controllare le proprietà del gioco."
+
+#: apps/dosbox/dosbox.c
+msgid "The DOS system files are damaged (checksum mismatch)."
+msgstr "I file di sistema DOS sono danneggiati (checksum non corrispondente)."
+
+#: apps/dosbox/dosbox.c
+msgid "Game controller"
+msgstr "Periferica di gioco"
+
+#: apps/dosbox/dosbox.c
+msgid "Selected controller is absent. Using the first available joystick, or none if disconnected."
+msgstr "La periferica selezionata non è presente. Viene usato il primo joystick disponibile, o nessuno se scollegato."
+
+#: apps/dosbox/dosbox.c
+msgid "Game peripherals"
+msgstr "Periferiche del gioco"
+
+#: apps/dosbox/dosbox.c
+msgid "Unavailable ports: COM uses null; LPT is off. Check Game properties."
+msgstr "Porte non disponibili: COM usa la porta nulla, LPT è disattivata. Controllare le proprietà del gioco."
+
+#: apps/dosbox/dosbox.c
+msgid "Invalid port settings: using previous settings or defaults. Check Game properties."
+msgstr "Impostazioni delle porte non valide: vengono usate quelle precedenti o i valori predefiniti. Controllare le proprietà del gioco."
+
+#: apps/dosbox/dosbox.c
+msgid " Joystick uses first available."
+msgstr " Il joystick usa il primo disponibile."
+
+#: apps/dosbox/dosbox.c
+#, c-format
+msgid "Clipboard: %s"
+msgstr "Appunti: %s"
+
+#: apps/dosbox/dosbox.c
+msgid "Cannot insert dropped paths now. Finish the current input or check the guest code page."
+msgstr "Impossibile inserire ora i percorsi trascinati. Completare l'input corrente o controllare la tabella codici del sistema ospite."
+
+#: apps/dosbox/dosbox.c
+msgid "Dropped paths inserted. Press Enter when the command is ready."
+msgstr "Percorsi trascinati inseriti. Premere Invio quando il comando è pronto."
+
+#: apps/dosbox/dosbox.c
+#, c-format
+msgid "Finished - %s"
+msgstr "Terminato - %s"
+
+#: apps/dosbox/dosbox.c
+msgid "The program has ended. Read its messages, then close this window."
+msgstr "Il programma è terminato. Leggere i messaggi, quindi chiudere questa finestra."
+
+#: apps/dosbox/dosbox.c
+msgid "The program has finished. This DOS window will remain open."
+msgstr "Il programma è terminato. Questa finestra DOS rimarrà aperta."
+
+#: apps/dosbox/dosbox.c
+msgid "Game data is full"
+msgstr "Dati del gioco pieni"
+
+#: apps/dosbox/dosbox.c
+msgid "Drive C: is full"
+msgstr "L'unità C: è piena"
+
+#: apps/dosbox/dosbox.c
+msgid "Game data is full (64 MiB limit or disk space). Further writes are disabled. Export or reset data in Properties."
+msgstr "I dati del gioco sono pieni (limite di 64 MiB o spazio su disco esaurito). Le scritture successive sono disattivate. Esportare o reimpostare i dati in Proprietà."
+
+#: apps/dosbox/dosbox.c
+msgid "Drive C: is full (256 MiB limit or disk space). Further writes to C: are disabled."
+msgstr "L'unità C: è piena (limite di 256 MiB o spazio su disco esaurito). Le scritture successive su C: sono disattivate."
+
+#: apps/dosbox/dosbox.c
+msgid "Back in the window"
+msgstr "Ritorno nella finestra"
+
+#: apps/dosbox/dosbox.c
+msgid "Running full screen — Alt+Enter to return"
+msgstr "Esecuzione a schermo intero — premere Alt+Invio per tornare"
+
+#: apps/dosbox/dosbox.c
+msgid "The DOS session has ended"
+msgstr "La sessione DOS è terminata"
+
+#: apps/dosbox/dosbox.c
+msgid "Close this window when you have finished reading it."
+msgstr "Chiudere questa finestra al termine della lettura."
+
+#: apps/dosbox/dosbox.c
+msgid "The DOS session stopped"
+msgstr "La sessione DOS si è interrotta"
+
+#: apps/dosbox/dosbox.c
+msgid "Startup timed out"
+msgstr "Tempo scaduto per l'avvio"
+
+#: apps/dosbox/dosbox.c
+msgid "The program stopped with an error. Close this window."
+msgstr "Il programma si è interrotto con un errore. Chiudere questa finestra."
+
+#: apps/dosbox/dosbox.c
+msgid "Close this window and try again."
+msgstr "Chiudere questa finestra e riprovare."
+
+#: apps/dosbox/dosbox.c apps/dosbox/loading.h
+msgid "Program did not start"
+msgstr "Il programma non è stato avviato"
+
+#: apps/dosbox/dosbox.c
+msgid "Check the program name and its files."
+msgstr "Controllare il nome del programma e i relativi file."
+
+#: apps/dosbox/dosbox.c
+msgid "The program has not displayed a frame."
+msgstr "Il programma non ha visualizzato alcun fotogramma."
+
+#: apps/dosbox/dosbox.c
+msgid "Paste stopped: text or the guest code page changed."
+msgstr "Incollamento interrotto: il testo o la tabella codici del sistema ospite è cambiato."
+
+#: apps/dosbox/dosbox.c
+msgid "Paste stopped. Clipboard input could not be delivered."
+msgstr "Incollamento interrotto. Impossibile consegnare l'input degli Appunti."
+
+#: apps/dosbox/dosmode.h
+msgid "CiukiOS provides XMS and the HMA (the VMM's memory manager)."
+msgstr "CiukiOS fornisce XMS e HMA (il gestore di memoria del VMM)."
+
+#: apps/dosbox/dosmode.h
+msgid "CiukiOS provides EMS and upper memory blocks (the VMM's memory manager)."
+msgstr "CiukiOS fornisce EMS e blocchi di memoria superiore (il gestore di memoria del VMM)."
+
+#: apps/dosbox/dosmode.h
+msgid "CiukiOS provides the mouse (INT 33h, with the wheel)."
+msgstr "CiukiOS fornisce il mouse (INT 33h, con la rotellina)."
+
+#: apps/dosbox/dosmode.h
+msgid "CiukiOS provides CD-ROM access (MSCDEX 2.23)."
+msgstr "CiukiOS fornisce l'accesso al CD-ROM (MSCDEX 2.23)."
+
+#: apps/dosbox/dosmode.h
+msgid "CiukiOS caches the disks."
+msgstr "CiukiOS gestisce la cache dei dischi."
+
+#: apps/dosbox/dosmode.h
+msgid "Batch labels, GOTO, SHIFT and parameters are not available: each line is typed at the prompt."
+msgstr "Etichette batch, GOTO, SHIFT e parametri non sono disponibili: ogni riga viene digitata al prompt."
+
+#: apps/dosbox/dosmode.h
+msgid "The session already loads this CiukiOS driver."
+msgstr "La sessione carica già questo driver di CiukiOS."
+
+#: apps/dosbox/dosmode.h
+msgid "No ANSI console driver is loaded in the session."
+msgstr "Nella sessione non è caricato alcun driver di console ANSI."
+
+#: apps/dosbox/dosmode.h
+msgid "The DOS version table cannot be changed."
+msgstr "La tabella delle versioni DOS non può essere modificata."
+
+#: apps/dosbox/dosmode.h
+msgid "The session uses code page 437."
+msgstr "La sessione usa la tabella codici 437."
+
+#: apps/dosbox/dosmode.h
+msgid "Compressed drives are not supported."
+msgstr "Le unità compresse non sono supportate."
+
+#: apps/dosbox/dosmode.h
+msgid "CiukiOS cannot load DOS device drivers into the session."
+msgstr "CiukiOS non può caricare driver di periferica DOS nella sessione."
+
+#: apps/dosbox/dosmode.h
+msgid "The CiukiDOS shell keeps a command history."
+msgstr "La shell CiukiDOS conserva la cronologia dei comandi."
+
+#: apps/dosbox/dosmode.h
+msgid "The session already loads SHARE."
+msgstr "La sessione carica già SHARE."
+
+#: apps/dosbox/dosmode.h
+msgid "Empty line."
+msgstr "Riga vuota."
+
+#: apps/dosbox/dosmode.h
+msgid "Startup menus are not available in CiukiDOS mode."
+msgstr "I menu di avvio non sono disponibili in modalità CiukiDOS."
+
+#: apps/dosbox/dosmode.h
+msgid "The session keeps DOS=UMB,LOW: the kernel stays in conventional memory, upper memory is linked."
+msgstr "La sessione mantiene DOS=UMB,LOW: il kernel resta nella memoria convenzionale e la memoria superiore è collegata."
+
+#: apps/dosbox/dosmode.h
+msgid "The session provides FILES=40."
+msgstr "La sessione fornisce FILES=40."
+
+#: apps/dosbox/dosmode.h
+msgid "The session provides FILES=40; more open files are not available."
+msgstr "La sessione fornisce FILES=40: non sono disponibili altri file aperti."
+
+#: apps/dosbox/dosmode.h
+msgid "The session provides FCBS=16."
+msgstr "La sessione fornisce FCBS=16."
+
+#: apps/dosbox/dosmode.h
+msgid "The session provides FCBS=16; more FCBs are not available."
+msgstr "La sessione fornisce FCBS=16: non sono disponibili altri FCB."
+
+#: apps/dosbox/dosmode.h
+msgid "CiukiOS caches the disks; the session keeps BUFFERS=10."
+msgstr "CiukiOS gestisce la cache dei dischi: la sessione mantiene BUFFERS=10."
+
+#: apps/dosbox/dosmode.h
+msgid "The session provides drive letters up to Z."
+msgstr "La sessione fornisce lettere di unità fino a Z."
+
+#: apps/dosbox/dosmode.h
+msgid "The CiukiOS VMM handles hardware interrupts; the session keeps its stacks."
+msgstr "Il VMM di CiukiOS gestisce gli interrupt hardware: la sessione mantiene i propri stack."
+
+#: apps/dosbox/dosmode.h
+msgid "Typed at the prompt."
+msgstr "Digitato al prompt."
+
+#: apps/dosbox/dosmode.h
+msgid "Too long for the DOS prompt (96 characters)."
+msgstr "Troppo lungo per il prompt DOS (96 caratteri)."
+
+#: apps/dosbox/dosmode.h
+msgid "Loaded at the prompt before the AUTOEXEC.BAT lines."
+msgstr "Caricato al prompt prima delle righe di AUTOEXEC.BAT."
+
+#: apps/dosbox/dosmode.h
+msgid "The session's command interpreter is the CiukiDOS shell."
+msgstr "L'interprete dei comandi della sessione è la shell CiukiDOS."
+
+#: apps/dosbox/dosmode.h
+msgid "The session uses code page 437 and United States conventions."
+msgstr "La sessione usa la tabella codici 437 e le convenzioni degli Stati Uniti."
+
+#: apps/dosbox/dosmode.h
+msgid "Keyboard lock states follow CiukiOS."
+msgstr "Lo stato dei tasti di blocco segue CiukiOS."
+
+#: apps/dosbox/dosmode.h
+msgid "Startup switches are not available."
+msgstr "Le opzioni di avvio non sono disponibili."
+
+#: apps/dosbox/dosmode.h
+msgid "Not available in the CiukiDOS session."
+msgstr "Non disponibile nella sessione CiukiDOS."
+
+#: apps/dosbox/dosmode.h
+msgid "ECHO ON and OFF apply to batch files: each line is typed at the prompt."
+msgstr "ECHO ON e OFF riguardano i file batch: ogni riga viene digitata al prompt."
+
+#: apps/dosbox/dosmode.h
+msgid "EXIT ends the CiukiDOS mode session: type it at the prompt to return to CiukiOS."
+msgstr "EXIT termina la sessione in modalità CiukiDOS: digitarlo al prompt per tornare a CiukiOS."
+
+#: apps/dosbox/dosmode.h
+msgid "Windows is not started from CiukiDOS mode: type EXIT to return to CiukiOS."
+msgstr "Windows non viene avviato dalla modalità CiukiDOS: digitare EXIT per tornare a CiukiOS."
+
+#: apps/dosbox/loading.h
+msgid "The game stopped updating the full screen. It is still running in this window."
+msgstr "Il gioco ha smesso di aggiornare lo schermo intero. È ancora in esecuzione in questa finestra."
+
+#: apps/dosbox/loading.h
+msgid "Full screen could not continue on this display. The game is still running in this window."
+msgstr "Impossibile continuare a schermo intero su questo schermo. Il gioco è ancora in esecuzione in questa finestra."
+
+#: apps/dosbox/loading.h
+#, c-format
+msgid "Loading %s..."
+msgstr "Caricamento di %s..."
+
+#: apps/dosbox/loading.h
+msgid "Starting program"
+msgstr "Avvio del programma"
+
+#: apps/dosbox/network_settings.h
+msgid "IPX (LAN)"
+msgstr "IPX (LAN)"
+
+#: apps/dosbox/network_settings.h
+msgid "off (default)"
+msgstr "disattivata (predefinito)"
+
+#: apps/dosbox/program.h apps/dosbox/window.h
+msgid "None"
+msgstr "Nessuno"
+
+#: apps/dosbox/program.h
+msgid "Page Up"
+msgstr "Pag su"
+
+#: apps/dosbox/program.h
+msgid "Page Down"
+msgstr "Pag giù"
+
+#: apps/dosbox/program.h
+msgid "End"
+msgstr "Fine"
+
+#: apps/dosbox/program.h
+msgid "Home"
+msgstr "Home"
+
+#: apps/dosbox/program.h
+msgid "Left"
+msgstr "Sinistra"
+
+#: apps/dosbox/program.h
+msgid "Up"
+msgstr "Su"
+
+#: apps/dosbox/program.h
+msgid "Right"
+msgstr "Destra"
+
+#: apps/dosbox/program.h
+msgid "Down"
+msgstr "Giù"
+
+#: apps/dosbox/program.h
+msgid "Insert"
+msgstr "Ins"
+
+#: apps/dosbox/program.h
+msgid "Delete"
+msgstr "Canc"
+
+#: apps/dosbox/program.h
+msgid "Space"
+msgstr "Spazio"
+
+#: apps/dosbox/program.h
+msgid "Shift+"
+msgstr "Maiusc+"
+
+#: apps/dosbox/window.h
+msgid "Fit"
+msgstr "Adatta"
+
+#: apps/dosbox/window.h
+msgid "Automatic (paged)"
+msgstr "Automatico (paginato)"
+
+#: apps/dosbox/window.h
+msgid "Locked (compatibility)"
+msgstr "Bloccato (compatibilità)"
+
+#: apps/dosbox/window.h
+msgid "Window"
+msgstr "Finestra"
+
+#: apps/dosbox/window.h
+msgid "Full screen"
+msgstr "Schermo intero"
+
+#: apps/dosbox/window.h
+msgid "Exclusive full screen"
+msgstr "Schermo intero esclusivo"
+
+#: apps/dosbox/window.h
+msgid "Full screen for graphics"
+msgstr "Schermo intero per la grafica"
+
+#: apps/dosbox/window.h
+msgid "Normal window"
+msgstr "Finestra normale"
+
+#: apps/dosbox/window.h
+msgid "Minimized"
+msgstr "Ridotta a icona"
+
+#: apps/dosbox/window.h
+msgid "Maximized"
+msgstr "Ingrandita"
+
+#: apps/dosbox/window.h
+msgid "Default"
+msgstr "Predefinita"
+
+#: apps/dosbox/window.h
+msgid "Null port"
+msgstr "Porta nulla"
+
+#: apps/dosbox/window.h
+msgid "Disabled"
+msgstr "Disattivata"
+
+#: apps/dosbox/window.h
+msgid "Physical COM at 3F8h"
+msgstr "COM fisica a 3F8h"
+
+#: apps/dosbox/window.h
+msgid "Physical COM at 2F8h"
+msgstr "COM fisica a 2F8h"
+
+#: apps/dosbox/window.h
+msgid "Physical COM at 3E8h"
+msgstr "COM fisica a 3E8h"
+
+#: apps/dosbox/window.h
+msgid "Physical COM at 2E8h"
+msgstr "COM fisica a 2E8h"
+
+#: apps/dosbox/window.h
+msgid "System COM1"
+msgstr "COM1 di sistema"
+
+#: apps/dosbox/window.h
+msgid "System COM2"
+msgstr "COM2 di sistema"
+
+#: apps/dosbox/window.h
+msgid "System COM3"
+msgstr "COM3 di sistema"
+
+#: apps/dosbox/window.h
+msgid "System COM4"
+msgstr "COM4 di sistema"
+
+#: apps/dosbox/window.h
+msgid "System COM5"
+msgstr "COM5 di sistema"
+
+#: apps/dosbox/window.h
+msgid "System COM6"
+msgstr "COM6 di sistema"
+
+#: apps/dosbox/window.h
+msgid "System COM7"
+msgstr "COM7 di sistema"
+
+#: apps/dosbox/window.h
+msgid "System COM8"
+msgstr "COM8 di sistema"
+
+#: apps/dosbox/window.h
+msgid "VGA raster (the program's own)"
+msgstr "Raster VGA (quello del programma)"
+
+#: apps/dosbox/window.h
+msgid "TrueType: Liberation Mono"
+msgstr "TrueType: Liberation Mono"
+
+#: apps/dosbox/window.h
+msgid "Auto"
+msgstr "Auto"
+
+#: apps/dosbox/window.h
+msgid "Command line"
+msgstr "Riga di comando"
+
+#: apps/dosbox/window.h
+msgid "Working directory"
+msgstr "Cartella di lavoro"
+
+#: apps/dosbox/window.h
+msgid "Batch file"
+msgstr "File batch"
+
+#: apps/dosbox/window.h
+msgid "Shortcut key"
+msgstr "Tasto di scelta rapida"
+
+#: apps/dosbox/window.h
+msgid "Run"
+msgstr "Esegui"
+
+#: apps/dosbox/window.h
+msgid "Close on exit"
+msgstr "Chiudi all'uscita"
+
+#: apps/dosbox/window.h
+msgid "Prevent MS-DOS-based programs from detecting Windows"
+msgstr "Impedisci ai programmi basati su DOS di rilevare Windows"
+
+#: apps/dosbox/window.h
+msgid "Write .PIF file"
+msgstr "Scrivi file .PIF"
+
+#: apps/dosbox/window.h
+msgid "Font size"
+msgstr "Dimensione carattere"
+
+#: apps/dosbox/window.h
+msgid "Font"
+msgstr "Carattere"
+
+#: apps/dosbox/window.h
+msgid "Conventional memory (KB)"
+msgstr "Memoria convenzionale (KB)"
+
+#: apps/dosbox/window.h
+msgid "Expanded (EMS) memory (KB)"
+msgstr "Memoria espansa (EMS) (KB)"
+
+#: apps/dosbox/window.h
+msgid "Extended (XMS) memory (KB)"
+msgstr "Memoria estesa (XMS) (KB)"
+
+#: apps/dosbox/window.h
+msgid "MS-DOS protected-mode (DPMI) (KB)"
+msgstr "Modalità protetta DOS (DPMI) (KB)"
+
+#: apps/dosbox/window.h
+msgid "XMS / EMS / DPMI pool"
+msgstr "Pool XMS / EMS / DPMI"
+
+#: apps/dosbox/window.h
+msgid "Initial environment (bytes)"
+msgstr "Ambiente iniziale (byte)"
+
+#: apps/dosbox/window.h
+msgid "Uses HMA"
+msgstr "Usa HMA"
+
+#: apps/dosbox/window.h
+msgid "Usage"
+msgstr "Utilizzo"
+
+#: apps/dosbox/window.h
+msgid "Display toolbar"
+msgstr "Visualizza barra degli strumenti"
+
+#: apps/dosbox/window.h
+msgid "Restore settings on startup"
+msgstr "Ripristina impostazioni all'avvio"
+
+#: apps/dosbox/window.h
+msgid "Fast ROM emulation"
+msgstr "Emulazione ROM veloce"
+
+#: apps/dosbox/window.h
+msgid "Dynamic video memory allocation"
+msgstr "Allocazione dinamica della memoria video"
+
+#: apps/dosbox/window.h
+msgid "Continue in background"
+msgstr "Continua in background"
+
+#: apps/dosbox/window.h
+msgid "Allow screen saver"
+msgstr "Consenti screen saver"
+
+#: apps/dosbox/window.h
+msgid "Exclusive mode (mouse)"
+msgstr "Modalità esclusiva (mouse)"
+
+#: apps/dosbox/window.h
+msgid "Allow fast pasting"
+msgstr "Consenti incollamento rapido"
+
+#: apps/dosbox/window.h
+msgid "Warn if still active"
+msgstr "Avvisa se ancora attivo"
+
+#: apps/dosbox/window.h
+msgid "Idle sensitivity (0-100)"
+msgstr "Sensibilità di inattività (0-100)"
+
+#: apps/dosbox/window.h
+msgid "Windows shortcut keys (cleared: the program gets the key)"
+msgstr "Tasti di scelta rapida di Windows (se deselezionati, il tasto va al programma)"
+
+#: apps/dosbox/window.h
+msgid "COM1 modem / serial"
+msgstr "COM1 modem / seriale"
+
+#: apps/dosbox/window.h
+msgid "COM2 modem / serial"
+msgstr "COM2 modem / seriale"
+
+#: apps/dosbox/window.h
+msgid "COM3 modem / serial"
+msgstr "COM3 modem / seriale"
+
+#: apps/dosbox/window.h
+msgid "COM4 modem / serial"
+msgstr "COM4 modem / seriale"
+
+#: apps/dosbox/window.h
+msgid "Program"
+msgstr "Programma"
+
+#: apps/dosbox/window.h
+msgid "Memory"
+msgstr "Memoria"
+
+#: apps/dosbox/window.h
+msgid "Screen"
+msgstr "Schermo"
+
+#: apps/dosbox/window.h
+msgid "Misc"
+msgstr "Varie"
+
+#: apps/dosbox/window.h
+msgid "Ports"
+msgstr "Porte"
+
+#: apps/dosbox/window.h
+msgid "Mark text"
+msgstr "Contrassegna testo"
+
+#: apps/dosbox/window.h
+msgid "Copy"
+msgstr "Copia"
+
+#: apps/dosbox/window.h
+msgid "Paste"
+msgstr "Incolla"
+
+#: apps/dosbox/window.h
+msgid "Properties"
+msgstr "Proprietà"
+
+#: apps/dosbox/window.h
+msgid "Background"
+msgstr "Sfondo"
+
+#: apps/dosbox/window.h
+msgid "Font settings"
+msgstr "Impostazioni carattere"
+
+#: apps/dosbox/window.h
+msgid "Not enough memory to save properties."
+msgstr "Memoria insufficiente per salvare le proprietà."
+
+#: apps/dosbox/window.h
+msgid "Cannot save properties. Check command, paths and available disk space."
+msgstr "Impossibile salvare le proprietà. Controllare comando, percorsi e spazio disponibile su disco."
+
+#: apps/dosbox/window.h
+msgid "Saved. Command, folder, batch and memory changes apply on the next launch."
+msgstr "Salvato. Le modifiche a comando, cartella, file batch e memoria saranno applicate al prossimo avvio."
+
+#: apps/dosbox/window.h
+#, c-format
+msgid "CONFIG.SYS line %d is too long or past line %u."
+msgstr "La riga %d di CONFIG.SYS è troppo lunga o supera la riga %u."
+
+#: apps/dosbox/window.h
+#, c-format
+msgid "AUTOEXEC.BAT line %d is too long or past line %u."
+msgstr "La riga %d di AUTOEXEC.BAT è troppo lunga o supera la riga %u."
+
+#: apps/dosbox/window.h
+msgid "These CiukiDOS mode settings are not valid."
+msgstr "Queste impostazioni della modalità CiukiDOS non sono valide."
+
+#: apps/dosbox/window.h
+msgid "CiukiDOS mode settings are saved with OK or Apply."
+msgstr "Le impostazioni della modalità CiukiDOS vengono salvate con OK o Applica."
+
+#: apps/dosbox/window.h
+msgid "Background: keeps running"
+msgstr "Sfondo: continua l'esecuzione"
+
+#: apps/dosbox/window.h
+msgid "Background: paused"
+msgstr "Sfondo: in pausa"
+
+#: apps/dosbox/window.h
+msgid "Mark text (active)"
+msgstr "Contrassegna testo (attivo)"
+
+#: apps/dosbox/window.h
+msgid "Advanced Program Settings"
+msgstr "Impostazioni avanzate del programma"
+
+#: apps/dosbox/window.h
+msgid "CiukiDOS mode"
+msgstr "Modalità CiukiDOS"
+
+#: apps/dosbox/window.h
+msgid "Warn before entering CiukiDOS mode"
+msgstr "Avvisa prima di entrare in modalità CiukiDOS"
+
+#: apps/dosbox/window.h
+msgid "Use current CiukiDOS configuration"
+msgstr "Usa la configurazione CiukiDOS corrente"
+
+#: apps/dosbox/window.h
+msgid "Specify a new CiukiDOS configuration"
+msgstr "Specifica una nuova configurazione CiukiDOS"
+
+#: apps/dosbox/window.h
+msgid "(Shut Down > Restart in CiukiDOS mode)"
+msgstr "(Chiudi sessione > Riavvia in modalità CiukiDOS)"
+
+#: apps/dosbox/window.h
+msgid "CONFIG.SYS for CiukiDOS mode:"
+msgstr "CONFIG.SYS per la modalità CiukiDOS:"
+
+#: apps/dosbox/window.h
+msgid "AUTOEXEC.BAT for CiukiDOS mode:"
+msgstr "AUTOEXEC.BAT per la modalità CiukiDOS:"
+
+#: apps/dosbox/window.h
+msgid "Compatibility: disable CPU virtual interrupts"
+msgstr "Compatibilità: disattiva gli interrupt virtuali della CPU"
+
+#: apps/dosbox/window.h
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/dosbox/window.h
+msgid "DOS Program Properties"
+msgstr "Proprietà del programma DOS"
+
+#: apps/dosbox/window.h
+msgid "Advanced..."
+msgstr "Avanzate..."
+
+#: apps/dosbox/window.h
+msgid "Shortcut key: press it (Backspace clears). Advanced... sets CiukiDOS mode. Command, folder and batch apply next launch. F6 changes page."
+msgstr "Tasto di scelta rapida: premerlo (Backspace lo cancella). Avanzate... imposta la modalità CiukiDOS. Comando, cartella e file batch si applicano al prossimo avvio. F6 cambia scheda."
+
+#: apps/dosbox/window.h
+msgid "VGA raster keeps the program's own glyphs. TrueType redraws text screens with Liberation Mono; graphics stay raster."
+msgstr "Il raster VGA mantiene i caratteri del programma. TrueType ridisegna le schermate di testo con Liberation Mono; la grafica resta raster."
+
+#: apps/dosbox/window.h
+msgid "Auto shares the window's memory pool; a number caps it, None leaves no EMS or XMS. Applies at the next launch."
+msgstr "Auto condivide il pool di memoria della finestra; un numero lo limita, Nessuna non lascia né EMS né XMS. Si applica al prossimo avvio."
+
+#: apps/dosbox/window.h
+msgid "For graphics: text in a window, graphics full screen. Exclusive pauses in the background. Alt+Enter switches and is kept."
+msgstr "Per la grafica: testo in finestra, grafica a schermo intero. Esclusivo si ferma in background. Alt+Invio passa da una modalità all'altra e viene ricordato."
+
+#: apps/dosbox/window.h
+msgid "A cleared shortcut key goes to the program. Exclusive mode keeps the pointer in this window until Alt+Tab."
+msgstr "Un tasto di scelta rapida deselezionato va al programma. La modalità esclusiva mantiene il puntatore in questa finestra fino ad Alt+Tab."
+
+#: apps/dosbox/window.h
+msgid "Physical ports are leased exclusively at the next launch. Configure the modem in your DOS program. Default keeps Game properties."
+msgstr "Le porte fisiche vengono riservate in esclusiva al prossimo avvio. Configurare il modem nel programma DOS. Predefinita mantiene le proprietà del gioco."
+
+#: apps/dosbox/window.h
+msgid "Apply"
+msgstr "Applica"

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Image Viewer window on libdeskui: toolbar, painted image area, status bar. */
 #include "viewer.h"
+#include "l10n.h"
 #include "../libdeskui/job.h"
 #include "../libdeskui/recent.h"
 #include "wallpaper.h"
@@ -72,11 +73,11 @@ static void status(struct viewer_app *a)
 {
     char text[256];
     if (a->loaded)
-        snprintf(text, sizeof(text), "%.80s   %d x %d %s   %d%%%s   %d of %u%s", acc_basename(a->path), a->image.width, a->image.height,
-                 a->image.format, effective_zoom(a), a->zoom ? "" : " (fit)", a->index + 1, a->count,
-                 a->rotation == 1 ? "   rotated right" : a->rotation == 2 ? "   rotated 180" : a->rotation == 3 ? "   rotated left" : "");
-    else snprintf(text, sizeof(text), "%s", a->error[0] ? a->error : "Open an image with File > Open, or from Files.");
-    if (a->loaded && a->pages>1) { size_t used=strlen(text);snprintf(text+used,sizeof(text)-used,"   Page %u of %u",a->page+1,a->pages); }
+        snprintf(text, sizeof(text), _("%.80s   %d x %d %s   %d%%%s   %d of %u%s"), acc_basename(a->path), a->image.width, a->image.height,
+                 a->image.format, effective_zoom(a), a->zoom ? "" : _(" (fit)"), a->index + 1, a->count,
+                 a->rotation == 1 ? _("   rotated right") : a->rotation == 2 ? _("   rotated 180") : a->rotation == 3 ? _("   rotated left") : "");
+    else snprintf(text, sizeof(text), "%s", a->error[0] ? a->error : _("Open an image with File > Open, or from Files."));
+    if (a->loaded && a->pages>1) { size_t used=strlen(text);snprintf(text+used,sizeof(text)-used,_("   Page %u of %u"),a->page+1,a->pages); }
     struct du_widget *status_widget=du_get(a->ui,V_STATUS);
     if (strcmp(status_widget->text,text)) { du_set_text(status_widget,text); du_invalidate(a->ui,status_widget->box); }
     int many = a->count > 1;
@@ -191,8 +192,8 @@ int viewer_open(struct viewer_app *a, const char *path)
     memset(a->edited,0,sizeof(a->edited));
     if (err) {
         snprintf(a->error, sizeof(a->error), "%.80s: %s", acc_basename(path),
-                 err == -EINVAL ? "not a supported image (PNG, JPEG, BMP, GIF)" : err == -EFBIG ? "the image is too large" :
-                 err == -ENOMEM ? "not enough memory" : err == -ENOENT ? "the file was not found" : "the file could not be read");
+                 err == -EINVAL ? _("not a supported image (PNG, JPEG, BMP, GIF)") : err == -EFBIG ? _("the image is too large") :
+                 err == -ENOMEM ? _("not enough memory") : err == -ENOENT ? _("the file was not found") : _("the file could not be read"));
         free(data);
     } else { a->image = image; a->document=data;a->document_size=size;a->pages=pages;a->loaded = 1; a->error[0] = 0; du_recent_add(path); }
     if (a->ui) { du_invalidate(a->ui,viewer_area(a)); status(a); }
@@ -203,7 +204,7 @@ static void rotate(struct viewer_app *a, int turns)
 {
     if (!a->loaded) return;
     int r = viewer_rotate(&a->image, turns);
-    if (r) { snprintf(a->error, sizeof(a->error), "Not enough memory to rotate the picture."); du_message(a->ui, V_D_INFO, "Image Viewer", a->error, DU_DLG_ICON_WARNING, NULL, 0, 0, 0); a->error[0] = 0; return; }
+    if (r) { snprintf(a->error, sizeof(a->error), _("Not enough memory to rotate the picture.")); du_message(a->ui, V_D_INFO, _("Image Viewer"), a->error, DU_DLG_ICON_WARNING, NULL, 0, 0, 0); a->error[0] = 0; return; }
     a->rotation = (a->rotation + turns) & 3;
     a->page_rotation[a->page]=(unsigned)a->rotation;
     invalidate_thumb(a,a->page);
@@ -215,15 +216,15 @@ static void set_wallpaper(struct viewer_app *a, int mode)
 {
     if (!a->loaded || !a->wallpaper) return;
     if (!acc_wallpaper_supported(a->path)) {
-        du_message(a->ui, V_D_INFO, "Image Viewer", "The desktop can use BMP, PNG, JPEG and GIF pictures as wallpaper.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+        du_message(a->ui, V_D_INFO, _("Image Viewer"), _("The desktop can use BMP, PNG, JPEG and GIF pictures as wallpaper."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         return;
     }
     int r = a->wallpaper(a->host, a->path, mode);
     char text[200];
-    if (r) snprintf(text, sizeof(text), "The wallpaper could not be set: %s.", r == -ENAMETOOLONG ? "the file name is too long" : "an error occurred");
-    else snprintf(text, sizeof(text), "The picture is now the wallpaper (%s)%s.", mode == 0 ? "centered" : mode == 1 ? "tiled" : "stretched",
-                  a->rotation ? "; the rotation is not saved in the file" : "");
-    du_message(a->ui, V_D_INFO, "Image Viewer", text, r ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+    if (r) snprintf(text, sizeof(text), _("The wallpaper could not be set: %s."), r == -ENAMETOOLONG ? _("the file name is too long") : _("an error occurred"));
+    else snprintf(text, sizeof(text), _("The picture is now the wallpaper (%s)%s."), mode == 0 ? _("centered") : mode == 1 ? _("tiled") : _("stretched"),
+                  a->rotation ? _("; the rotation is not saved in the file") : "");
+    du_message(a->ui, V_D_INFO, _("Image Viewer"), text, r ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO, NULL, 0, 0, 0);
 }
 static void request_open(struct viewer_app *a,const char *path)
 {
@@ -353,7 +354,7 @@ int viewer_print_render(void *ctx,FILE *f,unsigned driver,const struct cp_page *
                 for(int x=0;x<im->width;x++)fprintf(f,"%06x",im->pixels[(size_t)y*im->width+x]&0xffffffu);
                 fputc('\n',f);
             }
-            fputs("grestore showpage\n",f);
+            fputs("grestore showpage\n",f);  /* l10n-ignore */
         } else {
             dw=dw*75/72;dh=dh*75/72;unsigned rowbytes=(dw+7)/8;
             uint8_t *row=malloc(rowbytes);if(!row)return -1;
@@ -388,8 +389,8 @@ int viewer_close(struct viewer_app *a)
     if(a->scanning){a->scan_cancel=1;return 0;}
     for(unsigned i=0;i<a->pages;i++)if(a->edited[i]) {
         if(!a->ui->dialog.kind) {
-            static const char *const choices[]={"Save &As...","&Discard","Cancel"};
-            du_message(a->ui,V_D_CHANGES,"Image Viewer","Save the annotations before continuing?\nPNG, BMP and JPEG save the current page. TIFF saves every page.\nThe original document is kept.",DU_DLG_ICON_QUESTION,choices,3,0,2);
+            const char *choices[]={C_("dialog:viewer-changes","Save &As..."),C_("dialog:viewer-changes","&Discard"),_("Cancel")};
+            du_message(a->ui,V_D_CHANGES,_("Image Viewer"),_("Save the annotations before continuing?\nPNG, BMP and JPEG save the current page. TIFF saves every page.\nThe original document is kept."),DU_DLG_ICON_QUESTION,choices,3,0,2);
         }
         return 0;
     }
@@ -426,8 +427,8 @@ void viewer_paint(struct du_ui *u, void *user)
     c->clip = du_intersection(saved,area);
     if (a->loaded) viewer_blit(c, area, &a->image, effective_zoom(a), a->scroll_x, a->scroll_y);
     else {
-        const char *line1 = a->error[0] ? "The image cannot be shown." : "CiukiOS Image Viewer";
-        const char *line2 = a->error[0] ? a->error : "PNG, JPEG, BMP and GIF pictures";
+        const char *line1 = a->error[0] ? _("The image cannot be shown.") : _("CiukiOS Image Viewer");
+        const char *line2 = a->error[0] ? a->error : _("PNG, JPEG, BMP and GIF pictures");
         du_text(c, area.x + (area.w - du_text_width(line1)) / 2, area.y + area.h / 2 - 12, line1, 0xffffffu);
         du_text(c, area.x + (area.w - du_text_width(line2)) / 2, area.y + area.h / 2 + 4, line2, 0xdbe5e7u);
     }
@@ -461,40 +462,40 @@ int viewer_acquire(struct viewer_app *a)
     int twain=!strcmp(a->source_url,"twain:");
     if(twain?!a->twain_acquire:!a->scan_io.open)return -ENODEV;
     a->scanning=1;a->scan_cancel=0;
-    if(a->ui)du_set_text(du_get(a->ui,V_STATUS),"Scanning... Press Escape to cancel.");
+    if(a->ui)du_set_text(du_get(a->ui,V_STATUS),_("Scanning... Press Escape to cancel."));
     uint8_t *data=NULL;size_t bytes=0;int e=twain?a->twain_acquire(a->host,&data,&bytes):scan_acquire(&a->scanner,&a->scan_io,&data,&bytes);
     struct viewer_image image={0};unsigned pages=1;
     if(!e&&a->scan_cancel)e=-ECANCELED;
-    if(!e)e=viewer_decode(data,bytes,"Scan",&image);
+    if(!e)e=viewer_decode(data,bytes,"Scan",&image)  /* l10n-ignore */;
     if(!e&&!strcmp(image.format,"TIFF")) { int n=viewer_tiff_pages(data,bytes);if(n<0)e=n;else pages=(unsigned)n; }
     if(!e) {
         viewer_free(&a->image);clear_thumbs(a);free(a->document);
         a->image=image;a->document=data;a->document_size=bytes;a->loaded=1;
         a->pages=pages;a->page=a->note_count=0;a->rotation=a->zoom=a->scroll_x=a->scroll_y=0;
         memset(a->page_rotation,0,sizeof(a->page_rotation));memset(a->edited,0,sizeof(a->edited));a->edited[0]=1;
-        strcpy(a->path,"Untitled Scan");strcpy(a->names[0],"Untitled Scan");
+        strcpy(a->path,_("Untitled Scan"));strcpy(a->names[0],_("Untitled Scan"));
         a->error[0]=0;a->count=1;a->index=0;
     }else { free(data);viewer_free(&image); }
     a->scanning=0;if(a->ui){status(a);du_invalidate(a->ui,viewer_area(a));}return e;
 }
 static const struct du_menu_item file_template[] = {
-    {"&Open...", V_M_OPEN, 0x18, DU_CTRL, 0}, {"&Previous Image", V_M_PREV, DU_KEY_PGUP, 0, DU_ITEM_DISABLED},
-    {"&Next Image", V_M_NEXT, DU_KEY_PGDN, 0, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
-    {"Page Set&up...", V_M_PAGESETUP, 0, 0, 0}, {"&Print...", V_M_PRINT, 0x19, DU_CTRL, 0},
-    {"Set As Wallpaper (&Centered)", V_M_WALL_CENTER, 0, 0, DU_ITEM_DISABLED}, {"Set As Wallpaper (&Tiled)", V_M_WALL_TILE, 0, 0, DU_ITEM_DISABLED},
-    {"Set As Wallpaper (&Stretched)", V_M_WALL_STRETCH, 0, 0, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {"E&xit", V_M_EXIT, 0, 0, 0}, {"Save &As...", V_M_SAVE_AS, 0x1f, DU_CTRL | DU_SHIFT, DU_ITEM_DISABLED}, {"Save All Pages as &TIFF...",V_M_SAVE_TIFF,0,0,DU_ITEM_DISABLED},
-    {"Select &Source...",V_M_SOURCE,0,0,0},{"&Acquire",V_M_ACQUIRE,0,0,0} };
+    {NC_("menu:viewer-file", "&Open..."), V_M_OPEN, 0x18, DU_CTRL, 0}, {NC_("menu:viewer-file", "&Previous Image"), V_M_PREV, DU_KEY_PGUP, 0, DU_ITEM_DISABLED},
+    {NC_("menu:viewer-file", "&Next Image"), V_M_NEXT, DU_KEY_PGDN, 0, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
+    {NC_("menu:viewer-file", "Page Set&up..."), V_M_PAGESETUP, 0, 0, 0}, {NC_("menu:viewer-file", "&Print..."), V_M_PRINT, 0x19, DU_CTRL, 0},
+    {NC_("menu:viewer-file", "Set As Wallpaper (&Centered)"), V_M_WALL_CENTER, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:viewer-file", "Set As Wallpaper (&Tiled)"), V_M_WALL_TILE, 0, 0, DU_ITEM_DISABLED},
+    {NC_("menu:viewer-file", "Set As Wallpaper (&Stretched)"), V_M_WALL_STRETCH, 0, 0, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:viewer-file", "E&xit"), V_M_EXIT, 0, 0, 0}, {NC_("menu:viewer-file", "Save &As..."), V_M_SAVE_AS, 0x1f, DU_CTRL | DU_SHIFT, DU_ITEM_DISABLED}, {NC_("menu:viewer-file", "Save All Pages as &TIFF..."),V_M_SAVE_TIFF,0,0,DU_ITEM_DISABLED},
+    {NC_("menu:viewer-file", "Select &Source..."),V_M_SOURCE,0,0,0},{NC_("menu:viewer-file", "&Acquire"),V_M_ACQUIRE,0,0,0} };
 static const struct du_menu_item view_template[] = {
-    {"Zoom &In", V_M_IN, 0, 0, 0}, {"Zoom &Out", V_M_OUT, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
-    {"&Best Fit", V_M_FIT, 0, 0, 0}, {"&Actual Size", V_M_ACTUAL, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
-    {"Rotate &Right", V_M_RIGHT, 0x13, DU_CTRL, DU_ITEM_DISABLED}, {"Rotate &Left", V_M_LEFT, 0x26, DU_CTRL, DU_ITEM_DISABLED},
-    {"Rotate &180 Degrees", V_M_TURN, 0, 0, DU_ITEM_DISABLED},
-    {"Previous &Page",V_M_PPAGE,DU_KEY_PGUP,DU_CTRL,DU_ITEM_DISABLED},{"Next P&age",V_M_NPAGE,DU_KEY_PGDN,DU_CTRL,DU_ITEM_DISABLED},
-    {"Page &Thumbnails",V_M_THUMBS,0,0,DU_ITEM_DISABLED} };
+    {NC_("menu:viewer-view", "Zoom &In"), V_M_IN, 0, 0, 0}, {NC_("menu:viewer-view", "Zoom &Out"), V_M_OUT, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
+    {NC_("menu:viewer-view", "&Best Fit"), V_M_FIT, 0, 0, 0}, {NC_("menu:viewer-view", "&Actual Size"), V_M_ACTUAL, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
+    {NC_("menu:viewer-view", "Rotate &Right"), V_M_RIGHT, 0x13, DU_CTRL, DU_ITEM_DISABLED}, {NC_("menu:viewer-view", "Rotate &Left"), V_M_LEFT, 0x26, DU_CTRL, DU_ITEM_DISABLED},
+    {NC_("menu:viewer-view", "Rotate &180 Degrees"), V_M_TURN, 0, 0, DU_ITEM_DISABLED},
+    {NC_("menu:viewer-view", "Previous &Page"),V_M_PPAGE,DU_KEY_PGUP,DU_CTRL,DU_ITEM_DISABLED},{NC_("menu:viewer-view", "Next P&age"),V_M_NPAGE,DU_KEY_PGDN,DU_CTRL,DU_ITEM_DISABLED},
+    {NC_("menu:viewer-view", "Page &Thumbnails"),V_M_THUMBS,0,0,DU_ITEM_DISABLED} };
 static const struct du_menu_item annotation_template[]={
-    {"&Line",V_M_LINE,0,0,0},{"&Rectangle",V_M_RECT,0,0,0},{"&Highlight",V_M_HIGHLIGHT,0,0,0},
-    {"&Text...",V_M_TEXT,0,0,0},{"&Undo Annotation",V_M_UNDO_NOTE,0x2c,DU_CTRL,0},{"&Color...",V_M_COLOR,0,0,0}};
-static const struct du_menu_item help_template[] = { {"&About Image Viewer", V_M_ABOUT, 0, 0, 0} };
+    {NC_("menu:viewer-annotation", "&Line"),V_M_LINE,0,0,0},{NC_("menu:viewer-annotation", "&Rectangle"),V_M_RECT,0,0,0},{NC_("menu:viewer-annotation", "&Highlight"),V_M_HIGHLIGHT,0,0,0},
+    {NC_("menu:viewer-annotation", "&Text..."),V_M_TEXT,0,0,0},{NC_("menu:viewer-annotation", "&Undo Annotation"),V_M_UNDO_NOTE,0x2c,DU_CTRL,0},{NC_("menu:viewer-annotation", "&Color..."),V_M_COLOR,0,0,0}};
+static const struct du_menu_item help_template[] = { {NC_("menu:viewer-help", "&About Image Viewer"), V_M_ABOUT, 0, 0, 0} };
 
 int viewer_attach(struct viewer_app *a, struct du_ui *u, const struct viewer_fs *fs)
 {
@@ -503,21 +504,25 @@ int viewer_attach(struct viewer_app *a, struct du_ui *u, const struct viewer_fs 
     memcpy(a->view_items, view_template, sizeof(view_template));
     memcpy(a->help_items, help_template, sizeof(help_template));
     memcpy(a->annotation_items,annotation_template,sizeof(annotation_template));a->ink=0xff0000;
-    a->menus[0] = (struct du_menu){"&File", a->file_items, 15};
-    a->menus[1] = (struct du_menu){"&View", a->view_items, 12};
-    a->menus[2] = (struct du_menu){"&Annotation",a->annotation_items,6};
-    a->menus[3] = (struct du_menu){"&Help", a->help_items, 1};
+    for (unsigned i = 0; i < 15; i++) if (a->file_items[i].label[0]) a->file_items[i].label = C_("menu:viewer-file", a->file_items[i].label);
+    for (unsigned i = 0; i < 12; i++) if (a->view_items[i].label[0]) a->view_items[i].label = C_("menu:viewer-view", a->view_items[i].label);
+    for (unsigned i = 0; i < 6; i++) a->annotation_items[i].label = C_("menu:viewer-annotation", a->annotation_items[i].label);
+    a->help_items[0].label = C_("menu:viewer-help", a->help_items[0].label);
+    a->menus[0] = (struct du_menu){C_("menu:viewer-bar", "&File"), a->file_items, 15};
+    a->menus[1] = (struct du_menu){C_("menu:viewer-bar", "&View"), a->view_items, 12};
+    a->menus[2] = (struct du_menu){C_("menu:viewer-bar", "&Annotation"),a->annotation_items,6};
+    a->menus[3] = (struct du_menu){C_("menu:viewer-bar", "&Help"), a->help_items, 1};
     u->menus = a->menus; u->menu_count = 4;
     struct du_rect zero = {0, 0, 0, 0};
     du_add(u, DU_TOOLBAR, V_BAND, zero, "");
     static const struct { int id; const char *icon, *tip; } tools[7] = {
-        {V_OPEN, "document-open", "Open"}, {V_PREV, "go-previous", "Previous Image"}, {V_NEXT, "go-next", "Next Image"},
-        {V_OUT, "list-remove", "Zoom Out"}, {V_IN, "list-add", "Zoom In"},
-        {V_FIT, "view-fullscreen", "Best Fit"}, {V_ACTUAL, "image-x-generic", "Actual Size"} };
+        {V_OPEN, "document-open", N_("Open")}, {V_PREV, "go-previous", N_("Previous Image")}, {V_NEXT, "go-next", N_("Next Image")},
+        {V_OUT, "list-remove", N_("Zoom Out")}, {V_IN, "list-add", N_("Zoom In")},
+        {V_FIT, "view-fullscreen", N_("Best Fit")}, {V_ACTUAL, "image-x-generic", N_("Actual Size")} };
     for (int i = 0; i < 7; i++) {
         struct du_widget *b = du_add(u, DU_TOOLBUTTON, tools[i].id, zero, "");
         b->icon = du_icon_argb(tools[i].icon, 22); b->icon_size = b->icon ? 22 : 0;
-        du_set_tip(b, tools[i].tip);
+        du_set_tip(b, _(tools[i].tip));
     }
     du_add(u, DU_SEPARATOR, V_TSEP1, zero, ""); du_add(u, DU_SEPARATOR, V_TSEP2, zero, ""); du_add(u, DU_SEPARATOR, V_TSEP3, zero, "");
     du_add(u, DU_STATUS, V_STATUS, zero, "");
@@ -540,17 +545,19 @@ void viewer_detach(struct viewer_app *a) {
 static void save_dialog(struct viewer_app *a)
 {
     static const struct du_file_filter types[] = {
-        {"Bitmap (*.bmp)", "*.bmp"}, {"PNG (*.png)", "*.png"}, {"JPEG (*.jpg;*.jpeg;*.jpe)", "*.jpg;*.jpeg;*.jpe"}, {"TIFF, all pages (*.tif;*.tiff)","*.tif;*.tiff"}
+        {N_("Bitmap (*.bmp)"), "*.bmp"}, {N_("PNG (*.png)"), "*.png"}, {N_("JPEG (*.jpg;*.jpeg;*.jpe)"), "*.jpg;*.jpeg;*.jpe"}, {N_("TIFF, all pages (*.tif;*.tiff)"),"*.tif;*.tiff"}
     };
     static const char *const names[] = {"Picture.bmp", "Picture.png", "Picture.jpg","Document.tif"};
     static const char *const extensions[] = {"bmp", "png", "jpg","tif"};
     unsigned f = (unsigned)a->export_format;
+    static struct du_file_filter filter;   /* the dialog keeps the pointer while it is open */
+    filter = (struct du_file_filter){_(types[f].label), types[f].pattern};
     struct du_file_options o = {.folder = a->folder[0] ? a->folder : "/", .name = names[f],
         .flags = DU_FILE_SAVE | DU_FILE_OVERWRITE_PROMPT | DU_FILE_PATH_MUST_EXIST,
-        .title = "Save Picture As", .filters = &types[f], .filter_count = 1, .default_ext = extensions[f],
+        .title = _("Save Picture As"), .filters = &filter, .filter_count = 1, .default_ext = extensions[f],
         .lister = a->fs->list, .lister_ctx = a->fs->ctx};
     if (du_file_open(a->ui, V_D_SAVE, &o))
-        du_message(a->ui, V_D_INFO, "Save Picture", "The destination folder cannot be opened.", DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
+        du_message(a->ui, V_D_INFO, _("Save Picture"), _("The destination folder cannot be opened."), DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
 }
 
 static int quality_accept(struct du_ui *u, int button, void *ctx)
@@ -589,7 +596,7 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
     case DU_EV_DIALOG:
         if(id==V_D_SOURCE&&!e->index&&e->text) {
             int r=viewer_select_source(a,e->text);
-            du_message(u,V_D_INFO,"Select Source",r?strerror(-r):"The scanner source is selected. Use File > Acquire to scan.",r?DU_DLG_ICON_WARNING:DU_DLG_ICON_INFO,NULL,0,0,0);
+            du_message(u,V_D_INFO,_("Select Source"),r?strerror(-r):_("The scanner source is selected. Use File > Acquire to scan."),r?DU_DLG_ICON_WARNING:DU_DLG_ICON_INFO,NULL,0,0,0);
             break;
         }
         if((id==V_D_FORMAT && e->index==3) || ((id==V_D_SAVE || id==V_D_QUALITY) && e->index==1)) { a->pending_open[0]=0;a->pending_exit=0; }
@@ -612,7 +619,7 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
             a->export_format = formats[e->index];
             if (a->export_format == VIEWER_JPEG) {
                 char quality[8]; snprintf(quality, sizeof(quality), "%d", a->jpeg_quality ? a->jpeg_quality : 90);
-                du_input_box(u, V_D_QUALITY, "JPEG Quality", "Quality (1-100). Higher quality makes a larger file.\nJPEG is lossy; choose PNG to keep exact picture colours.", quality);
+                du_input_box(u, V_D_QUALITY, _("JPEG Quality"), _("Quality (1-100). Higher quality makes a larger file.\nJPEG is lossy; choose PNG to keep exact picture colours."), quality);
                 u->dialog.accept = quality_accept; u->dialog.accept_ctx = a;
             } else save_dialog(a);
         }
@@ -621,11 +628,11 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
             const char *error = NULL;
             int err = 0;
             if (!viewer_export_matches(e->text, a->export_format))
-                error = "The file extension does not match the selected format.\nUse .bmp, .png, .jpg/.jpeg/.jpe or .tif/.tiff for that format.";
+                error = _("The file extension does not match the selected format.\nUse .bmp, .png, .jpg/.jpeg/.jpe or .tif/.tiff for that format.");
             else if (is_source(a, e->text))
-                error = "Choose a different file name to keep the original picture intact.";
+                error = _("Choose a different file name to keep the original picture intact.");
             else err = a->export_format==VIEWER_TIFF ? viewer_save_document(a,e->text) : viewer_export(&a->image, e->text, a->export_format, a->jpeg_quality);
-            if (err || error) du_message(u, V_D_INFO, "Save Picture", error ? error : strerror(-err), DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
+            if (err || error) du_message(u, V_D_INFO, _("Save Picture"), error ? error : strerror(-err), DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
             else {
                 du_recent_add(e->text);
                 if(a->export_format==VIEWER_TIFF)memset(a->edited,0,sizeof(a->edited));else a->edited[a->page]=0;
@@ -647,10 +654,10 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
     }
     case DU_EV_ACTIVATE:
         switch (id) {
-        case V_M_SOURCE:du_input_box(u,V_D_SOURCE,"Select Source",a->twain_select?"Enter twain: for an installed TWAIN source, or an eSCL scanner URL.":"Network scanner address (eSCL), for example http://192.168.1.20/eSCL",a->source_url);break;
+        case V_M_SOURCE:du_input_box(u,V_D_SOURCE,_("Select Source"),a->twain_select?_("Enter twain: for an installed TWAIN source, or an eSCL scanner URL."):_("Network scanner address (eSCL), for example http://192.168.1.20/eSCL"),a->source_url);break;
         case V_M_ACQUIRE: {
             int r=viewer_acquire(a);
-            if(r)du_message(u,V_D_INFO,"Acquire",r==-EBUSY?"Save the current document before acquiring another image.":r==-ENODEV?"Select a scanner source first.":strerror(-r),DU_DLG_ICON_WARNING,NULL,0,0,0);
+            if(r)du_message(u,V_D_INFO,_("Acquire"),r==-EBUSY?_("Save the current document before acquiring another image."):r==-ENODEV?_("Select a scanner source first."):strerror(-r),DU_DLG_ICON_WARNING,NULL,0,0,0);
             break;
         }
         case V_M_PPAGE: if(a->page)(void)viewer_page(a,a->page-1);break;
@@ -661,12 +668,12 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
         case V_M_COLOR:du_color_dialog(u,V_D_COLOR,a->ink,NULL,0);break;
         case V_M_SAVE_AS:
             if (a->loaded && !a->loading) {
-                static const char *const formats[] = {"&PNG", "&JPEG...", "&BMP","Cancel"};
-                du_message(u, V_D_FORMAT, "Save Picture Format", "Save the displayed picture as:\nPNG and BMP keep exact colours. JPEG is smaller and lossy.\nUse File > Save All Pages as TIFF for a multipage document.", DU_DLG_ICON_NONE, formats, 4, 0, 3);
+                const char *formats[] = {"&PNG", "&JPEG...", "&BMP", _("Cancel")};  /* l10n-ignore */
+                du_message(u, V_D_FORMAT, _("Save Picture Format"), _("Save the displayed picture as:\nPNG and BMP keep exact colours. JPEG is smaller and lossy.\nUse File > Save All Pages as TIFF for a multipage document."), DU_DLG_ICON_NONE, formats, 4, 0, 3);
             }
             break;
         case V_M_SAVE_TIFF:if(a->loaded && !a->loading) { a->export_format=VIEWER_TIFF;save_dialog(a); }break;
-        case V_M_OPEN: case V_OPEN: du_file_dialog(u, V_D_OPEN, 0, "Open", a->folder[0] ? a->folder : "/", "", a->fs->list, a->fs->ctx); break;
+        case V_M_OPEN: case V_OPEN: du_file_dialog(u, V_D_OPEN, 0, _("Open"), a->folder[0] ? a->folder : "/", "", a->fs->list, a->fs->ctx); break;
         case V_M_PREV: case V_PREV: step(a, -1); break;
         case V_M_NEXT: case V_NEXT: step(a, 1); break;
         case V_M_IN: case V_IN: zoom(a, viewer_zoom_step(effective_zoom(a), 1)); break;
@@ -679,8 +686,8 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
         case V_M_EXIT: a->pending_exit=1;if(viewer_close(a) && a->quit)a->quit(a->host); break;
         case V_M_PAGESETUP: case V_M_PRINT: if (a->printing && (id==V_M_PAGESETUP || a->loaded)) a->printing(a->host,id==V_M_PAGESETUP); break;
         case V_M_ABOUT:
-            du_message(u, V_D_INFO, "About Image Viewer", "CiukiOS Image Viewer - Classic computing, one woof at a time.\n"
-                       "Decoding: stb_image v2.30; export: stb_image_write v1.16\n(MIT or Public Domain). Viewer code: MIT.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+            du_message(u, V_D_INFO, _("About Image Viewer"), _("CiukiOS Image Viewer - Classic computing, one woof at a time.\n"
+                       "Decoding: stb_image v2.30; export: stb_image_write v1.16\n(MIT or Public Domain). Viewer code: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
             break;
         default: break;
         }
@@ -706,7 +713,7 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
         else if(e->index==DU_POINTER_CANCEL)a->dragging=0;
         else if(e->index==DU_POINTER_UP && a->dragging) {
             a->dragging=0;
-            if(a->annotate==VIEWER_NOTE_TEXT)du_input_box(u,V_D_TEXT,"Text Annotation","Text to place on the page (up to 127 characters).","");
+            if(a->annotate==VIEWER_NOTE_TEXT)du_input_box(u,V_D_TEXT,_("Text Annotation"),_("Text to place on the page (up to 127 characters)."),"");
             else { struct viewer_annotation note={.kind=(unsigned)a->annotate,.x=a->mark_x,.y=a->mark_y,.x2=x,.y2=y,.color=a->annotate==VIEWER_NOTE_HIGHLIGHT ? 0xffff00 : a->ink};(void)viewer_add_annotation(a,&note); }
         }
         break;

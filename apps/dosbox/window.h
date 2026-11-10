@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #ifndef CIUKI_DOSBOX_WINDOW_H
 #define CIUKI_DOSBOX_WINDOW_H
+#include "../../sdk/libciuki/intl_runtime.h"   /* D_() */
 #include "dosmode.h"
 #include "fit.h"
 #include "../libdeskui/deskui.h"
@@ -36,19 +37,21 @@ struct dosbox_field {
     const char *name; unsigned page, offset, maximum; const char *const *choices;
     unsigned kind, row, col, cols; const uint32_t *values;
 };
-static const char *const db_zoom[]={"Fit","100%","125%"};
-static const char *const db_memory[]={"Automatic (paged)","Locked (compatibility)"};
+static const char *const db_zoom[]={N_("Fit"),"100%","125%"};
+static const char *const db_memory[]={N_("Automatic (paged)"),N_("Locked (compatibility)")};
 /* fx-dosfull: Screen "Usage", indexed by DOSBOX_SCREEN_* (program.h). */
-static const char *const db_screen[]={"Window","Full screen","Exclusive full screen","Full screen for graphics"};
+static const char *const db_screen[]={N_("Window"),N_("Full screen"),N_("Exclusive full screen"),N_("Full screen for graphics")};
 /* fx-pif: Program "Run", Font and the Memory page choices (program.h values). */
-static const char *const db_run[]={"Normal window","Minimized","Maximized"};
-static const char *const db_com[]={"Default","Null port","Disabled","Physical COM at 3F8h","Physical COM at 2F8h","Physical COM at 3E8h","Physical COM at 2E8h",
-    "System COM1","System COM2","System COM3","System COM4","System COM5","System COM6","System COM7","System COM8"};
-static const char *const db_fonts[]={"VGA raster (the program's own)","TrueType: Liberation Mono"};
-static const char *const db_conventional[]={"Auto","160","200","240","280","320","360","400","440","480","520","560","600"};
-static const char *const db_ems[]={"Auto","None","1024","2048","4096","8192","16384"};
-static const char *const db_dpmi[]={"Auto","1024","2048","4096","8192","16384"};
-static const char *const db_environment[]={"Auto","256","512","1024","2048","4096"};
+static const char *const db_run[]={N_("Normal window"),N_("Minimized"),N_("Maximized")};
+static const char *const db_com[]={N_("Default"),N_("Null port"),N_("Disabled"),N_("Physical COM at 3F8h"),N_("Physical COM at 2F8h"),N_("Physical COM at 3E8h"),N_("Physical COM at 2E8h"),
+    N_("System COM1"),N_("System COM2"),N_("System COM3"),N_("System COM4"),N_("System COM5"),N_("System COM6"),N_("System COM7"),N_("System COM8")};
+static const char *const db_fonts[]={N_("VGA raster (the program's own)"),N_("TrueType: Liberation Mono")};
+static const char *const db_conventional[]={N_("Auto"),"160","200","240","280","320","360","400","440","480","520","560","600"};
+static const char *const db_ems[]={N_("Auto"),N_("None"),"1024","2048","4096","8192","16384"};
+static const char *const db_dpmi[]={N_("Auto"),"1024","2048","4096","8192","16384"};
+static const char *const db_environment[]={N_("Auto"),"256","512","1024","2048","4096"};
+/* Marked tables (N_) are translated where they are drawn. */
+static inline const char *db_tr(const char *s) { return D_("dosbox", s); }
 #define DB_ON(name,page,member,max,choices,kind,row,col,cols,values) \
     {name,page,offsetof(struct dosbox_profile,member),max,choices,kind,row,col,cols,values}
 #define DB_TEXT(name,page,member,max,row) DB_ON(name,page,member,max,NULL,DB_KIND_TEXT,row,0,1,NULL)
@@ -59,36 +62,36 @@ static const char *const db_environment[]={"Auto","256","512","1024","2048","409
 #define DB_CHECK(name,page,member,row,col,cols) DB_ON(name,page,member,1,NULL,DB_KIND_CHECK,row,col,cols,NULL)
 #define DB_KEY(name,bit,row,col) DB_ON(name,4,windows_keys,bit,NULL,DB_KIND_BIT,row,col,3,NULL)
 static const struct dosbox_field db_fields[]={
-    DB_TEXT("Command line",0,command,96,0),
-    DB_TEXT("Working directory",0,directory,93,1),
-    DB_TEXT("Batch file",0,batch,96,2),
-    DB_ON("Shortcut key",0,hotkey,0,NULL,DB_KIND_HOTKEY,3,0,1,NULL),
-    DB_COMBO("Run",0,run,db_run,4),
-    DB_CHECK("Close on exit",0,close_on_exit,5,0,1),
-    DB_CHECK("Prevent MS-DOS-based programs from detecting Windows",0,hide_windows,6,0,1),
-    DB_ON("Write .PIF file",0,magic,0,NULL,DB_KIND_BUTTON,7,0,1,NULL),
-    DB_COMBO("Font size",1,zoom,db_zoom,0),
-    DB_COMBO("Font",1,font,db_fonts,1),
-    DB_VALUES("Conventional memory (KB)",2,conventional,db_conventional,dosbox_conventional_choices,0),
-    DB_VALUES("Expanded (EMS) memory (KB)",2,ems,db_ems,dosbox_ems_choices,1),
-    DB_VALUES("Extended (XMS) memory (KB)",2,xms,db_ems,dosbox_xms_choices,2),
-    DB_VALUES("MS-DOS protected-mode (DPMI) (KB)",2,dpmi,db_dpmi,dosbox_dpmi_choices,3),
-    DB_COMBO("XMS / EMS / DPMI pool",2,memory,db_memory,4),
-    DB_VALUES("Initial environment (bytes)",2,environment,db_environment,dosbox_environment_choices,5),
-    DB_CHECK("Uses HMA",2,use_hma,6,0,1),
-    DB_COMBO("Usage",3,screen,db_screen,0),
-    DB_CHECK("Display toolbar",3,toolbar,1,0,1),
-    DB_CHECK("Restore settings on startup",3,restore_settings,2,0,1),
-    DB_CHECK("Fast ROM emulation",3,fast_rom,3,0,1),
-    DB_CHECK("Dynamic video memory allocation",3,dynamic_video,4,0,1),
-    DB_CHECK("Continue in background",4,background,0,0,2),
-    DB_CHECK("Allow screen saver",4,screen_saver,0,1,2),
+    DB_TEXT(N_("Command line"),0,command,96,0),
+    DB_TEXT(N_("Working directory"),0,directory,93,1),
+    DB_TEXT(N_("Batch file"),0,batch,96,2),
+    DB_ON(N_("Shortcut key"),0,hotkey,0,NULL,DB_KIND_HOTKEY,3,0,1,NULL),
+    DB_COMBO(N_("Run"),0,run,db_run,4),
+    DB_CHECK(N_("Close on exit"),0,close_on_exit,5,0,1),
+    DB_CHECK(N_("Prevent MS-DOS-based programs from detecting Windows"),0,hide_windows,6,0,1),
+    DB_ON(N_("Write .PIF file"),0,magic,0,NULL,DB_KIND_BUTTON,7,0,1,NULL),
+    DB_COMBO(N_("Font size"),1,zoom,db_zoom,0),
+    DB_COMBO(N_("Font"),1,font,db_fonts,1),
+    DB_VALUES(N_("Conventional memory (KB)"),2,conventional,db_conventional,dosbox_conventional_choices,0),
+    DB_VALUES(N_("Expanded (EMS) memory (KB)"),2,ems,db_ems,dosbox_ems_choices,1),
+    DB_VALUES(N_("Extended (XMS) memory (KB)"),2,xms,db_ems,dosbox_xms_choices,2),
+    DB_VALUES(N_("MS-DOS protected-mode (DPMI) (KB)"),2,dpmi,db_dpmi,dosbox_dpmi_choices,3),
+    DB_COMBO(N_("XMS / EMS / DPMI pool"),2,memory,db_memory,4),
+    DB_VALUES(N_("Initial environment (bytes)"),2,environment,db_environment,dosbox_environment_choices,5),
+    DB_CHECK(N_("Uses HMA"),2,use_hma,6,0,1),
+    DB_COMBO(N_("Usage"),3,screen,db_screen,0),
+    DB_CHECK(N_("Display toolbar"),3,toolbar,1,0,1),
+    DB_CHECK(N_("Restore settings on startup"),3,restore_settings,2,0,1),
+    DB_CHECK(N_("Fast ROM emulation"),3,fast_rom,3,0,1),
+    DB_CHECK(N_("Dynamic video memory allocation"),3,dynamic_video,4,0,1),
+    DB_CHECK(N_("Continue in background"),4,background,0,0,2),
+    DB_CHECK(N_("Allow screen saver"),4,screen_saver,0,1,2),
     DB_CHECK("QuickEdit",4,quickedit,1,0,2),
-    DB_CHECK("Exclusive mode (mouse)",4,mouse_exclusive,1,1,2),
-    DB_CHECK("Allow fast pasting",4,fast_paste,2,0,2),
-    DB_CHECK("Warn if still active",4,warn,2,1,2),
-    DB_ON("Idle sensitivity (0-100)",4,idle,100,NULL,DB_KIND_SLIDER,3,0,1,NULL),
-    DB_ON("Windows shortcut keys (cleared: the program gets the key)",4,magic,0,NULL,DB_KIND_LABEL,4,0,1,NULL),
+    DB_CHECK(N_("Exclusive mode (mouse)"),4,mouse_exclusive,1,1,2),
+    DB_CHECK(N_("Allow fast pasting"),4,fast_paste,2,0,2),
+    DB_CHECK(N_("Warn if still active"),4,warn,2,1,2),
+    DB_ON(N_("Idle sensitivity (0-100)"),4,idle,100,NULL,DB_KIND_SLIDER,3,0,1,NULL),
+    DB_ON(N_("Windows shortcut keys (cleared: the program gets the key)"),4,magic,0,NULL,DB_KIND_LABEL,4,0,1,NULL),
     DB_KEY("Alt+Tab",CIUKI_DOSVM_KEY_ALT_TAB,5,0),
     DB_KEY("Ctrl+Esc",CIUKI_DOSVM_KEY_CTRL_ESC,5,1),
     DB_KEY("Alt+PrtSc",CIUKI_DOSVM_KEY_ALT_PRTSC,5,2),
@@ -96,10 +99,10 @@ static const struct dosbox_field db_fields[]={
     DB_KEY("Alt+Esc",CIUKI_DOSVM_KEY_ALT_ESC,6,1),
     DB_KEY("PrtSc",CIUKI_DOSVM_KEY_PRTSC,6,2),
     DB_KEY("Alt+Enter",CIUKI_DOSVM_KEY_ALT_ENTER,7,0),
-    DB_COMBO("COM1 modem / serial",5,com[0],db_com,0),
-    DB_COMBO("COM2 modem / serial",5,com[1],db_com,1),
-    DB_COMBO("COM3 modem / serial",5,com[2],db_com,2),
-    DB_COMBO("COM4 modem / serial",5,com[3],db_com,3),
+    DB_COMBO(N_("COM1 modem / serial"),5,com[0],db_com,0),
+    DB_COMBO(N_("COM2 modem / serial"),5,com[1],db_com,1),
+    DB_COMBO(N_("COM3 modem / serial"),5,com[2],db_com,2),
+    DB_COMBO(N_("COM4 modem / serial"),5,com[3],db_com,3),
 };
 #undef DB_KEY
 #undef DB_CHECK
@@ -108,7 +111,7 @@ static const struct dosbox_field db_fields[]={
 #undef DB_TEXT
 #undef DB_ON
 #define DB_FIELD_COUNT (sizeof(db_fields)/sizeof(*db_fields))
-static const char *const db_pages[]={"Program","Font","Memory","Screen","Misc","Ports"};
+static const char *const db_pages[]={N_("Program"),N_("Font"),N_("Memory"),N_("Screen"),N_("Misc"),N_("Ports")};
 static inline int db_kind(unsigned i) { return (int)db_fields[i].kind; }
 static inline int db_text_field(unsigned i) { return db_kind(i)==DB_KIND_TEXT; }
 /* Fields that take the focus (labels and fixed information do not). */
@@ -119,14 +122,14 @@ static inline int db_focusable(unsigned i) { return db_kind(i)!=DB_KIND_INFO && 
 enum { DB_TOOL_MARK, DB_TOOL_COPY, DB_TOOL_PASTE, DB_TOOL_FULL, DB_TOOL_PROPS, DB_TOOL_BACKGROUND, DB_TOOL_ZOOM, DB_TOOL_FONT, DB_TOOLS };
 struct db_tool { int x, w; const char *icon, *glyph, *tip; };
 static const struct db_tool db_tools[DB_TOOLS]={
-    {112,24,"edit-select-all","M","Mark text"},
-    {136,24,"edit-copy","C","Copy"},
-    {160,24,"edit-paste","P","Paste"},
-    {192,24,"view-fullscreen","F","Full screen"},
-    {224,24,"document-properties","Pr","Properties"},
-    {248,24,"preferences-desktop-wallpaper","B","Background"},
-    {4,100,NULL,NULL,"Font size"},
-    {272,24,"preferences-desktop-font","A","Font settings"},
+    {112,24,"edit-select-all","M",N_("Mark text")},
+    {136,24,"edit-copy","C",N_("Copy")},
+    {160,24,"edit-paste","P",N_("Paste")},
+    {192,24,"view-fullscreen","F",N_("Full screen")},
+    {224,24,"document-properties","Pr",N_("Properties")},   /* l10n-ignore */
+    {248,24,"preferences-desktop-wallpaper","B",N_("Background")},
+    {4,100,NULL,NULL,N_("Font size")},
+    {272,24,"preferences-desktop-font","A",N_("Font settings")},
 };
 #define DB_COMBO_ITEM 22
 static inline int db_tool_at(int x, int y)
@@ -264,18 +267,18 @@ static inline int db_save_profile(const struct dosbox_window *w)
 static inline int db_apply(struct dosbox_window *w, int close_sheet)
 {
     struct dosbox_profile *p=malloc(sizeof(*p));
-    if(!p){db_notice(w,"Not enough memory to save properties.");return DB_NONE;}*p=w->draft;
+    if(!p){db_notice(w,D_("dosbox", N_("Not enough memory to save properties.")));return DB_NONE;}*p=w->draft;
     if(w->base_valid){
         if(p->zoom==w->profile.zoom)p->zoom=w->base_zoom;else p->saved_view=0;
         if(p->font==w->profile.font)p->font=w->base_font;else p->saved_view=0;
         if(p->screen==w->profile.screen)p->screen=w->base_screen;else p->saved_view=0;
     }else if(p->zoom!=w->profile.zoom || p->font!=w->profile.font || p->screen!=w->profile.screen)p->saved_view=0;
-    if (dosbox_profile_save(p)) { free(p);db_notice(w,"Cannot save properties. Check command, paths and available disk space."); return DB_NONE; }
+    if (dosbox_profile_save(p)) { free(p);db_notice(w,D_("dosbox", N_("Cannot save properties. Check command, paths and available disk space."))); return DB_NONE; }
     w->base_zoom=p->zoom;w->base_font=p->font;w->base_screen=p->screen;w->base_valid=1;
     w->draft.saved_view=p->saved_view;free(p);
     w->profile=w->draft; w->properties=!close_sheet; w->dirty=1;
     dosbox_profile_view_clamp(&w->profile,&w->scroll_x,&w->scroll_y);
-    db_notice(w,"Saved. Command, folder, batch and memory changes apply on the next launch.");
+    db_notice(w,D_("dosbox", N_("Saved. Command, folder, batch and memory changes apply on the next launch.")));
     return DB_APPLY;
 }
 /* ---- fx-dosmode: Advanced Program Settings ------------------------------
@@ -334,13 +337,12 @@ static inline void db_advanced_ok(struct dosbox_window *w)
     int config=dosbox_dosmode_text_error(m->config,DOSBOX_DOSMODE_CONFIG_LINE), autoexec=dosbox_dosmode_text_error(m->autoexec,DOSBOX_COMMAND_MAX);
     char text[128];
     if (config || autoexec) {
-        snprintf(text,sizeof(text),"%s line %d is too long or past line %u.",config ? "CONFIG.SYS" : "AUTOEXEC.BAT",config ? config : autoexec,DOSBOX_DOSMODE_LINES);
+        snprintf(text,sizeof(text),config ? D_("dosbox", N_("CONFIG.SYS line %d is too long or past line %u.")) : D_("dosbox", N_("AUTOEXEC.BAT line %d is too long or past line %u.")),config ? config : autoexec,DOSBOX_DOSMODE_LINES);
         db_notice(w,text); return;
     }
-    if (!dosbox_dosmode_valid(m)) { db_notice(w,"These CiukiDOS mode settings are not valid."); return; }
+    if (!dosbox_dosmode_valid(m)) { db_notice(w,D_("dosbox", N_("These CiukiDOS mode settings are not valid."))); return; }
     w->draft.dosmode=*m; w->draft.disable_vme=w->disable_vme_draft; w->advanced=0;
-    snprintf(text,sizeof(text),"CiukiDOS mode settings are saved with OK or Apply.");
-    db_notice(w,text);
+    db_notice(w,D_("dosbox", N_("CiukiDOS mode settings are saved with OK or Apply.")));
 }
 /* A character or line break that keeps the text valid; refused otherwise. */
 static inline void db_adv_type(struct dosbox_window *w, int field, char ch)
@@ -650,7 +652,7 @@ static inline void db_paint_toolbar(struct dosbox_window *w, struct du_canvas *c
         const struct db_tool *t=&db_tools[i];
         int hot=w->hover==i+1, down=w->pressed==i+1 && hot;
         if (i==DB_TOOL_ZOOM) {
-            db_combo(c,(struct du_rect){t->x,3,t->w,22},db_zoom[w->profile.zoom],0,w->font_menu);
+            db_combo(c,(struct du_rect){t->x,3,t->w,22},db_tr(db_zoom[w->profile.zoom]),0,w->font_menu);
             continue;
         }
         int on=down || (i==DB_TOOL_MARK && w->marking) || (i==DB_TOOL_BACKGROUND && w->profile.background);
@@ -667,9 +669,9 @@ static inline void db_paint_tip(struct dosbox_window *w, struct du_canvas *c)
 {
     if (!db_tip_visible(w)) return;
     const struct db_tool *t=&db_tools[w->hover-1];
-    const char *text=t->tip;
-    if (w->hover-1==DB_TOOL_BACKGROUND) text=w->profile.background ? "Background: keeps running" : "Background: paused";
-    if (w->hover-1==DB_TOOL_MARK && w->marking) text="Mark text (active)";
+    const char *text=db_tr(t->tip);
+    if (w->hover-1==DB_TOOL_BACKGROUND) text=w->profile.background ? D_("dosbox", N_("Background: keeps running")) : D_("dosbox", N_("Background: paused"));
+    if (w->hover-1==DB_TOOL_MARK && w->marking) text=D_("dosbox", N_("Mark text (active)"));
     int width=du_text_width(text)+10, x=t->x+t->w/2-width/2;
     if (x<0) x=0;
     if (x+width>640) x=640-width;
@@ -710,38 +712,39 @@ static inline void db_paint_advanced(struct dosbox_window *w, struct du_canvas *
     const struct dosbox_dosmode *m=&w->dosmode_draft;
     du_fill(c,box,DU_FACE); du_edge(c,box,DU_RAISED);
     db_rect(c,DB_ADV_X+3,DB_ADV_Y+3,DB_ADV_W-6,18,DU_SELECT);
-    du_text_fit(c,DB_ADV_X+8,DB_ADV_Y+8,DB_ADV_W-20,"Advanced Program Settings",DU_SELECT_INK);
-    static const char *const names[]={"CiukiDOS mode","Warn before entering CiukiDOS mode",
-        "Use current CiukiDOS configuration","Specify a new CiukiDOS configuration"};
+    du_text_fit(c,DB_ADV_X+8,DB_ADV_Y+8,DB_ADV_W-20,D_("dosbox", N_("Advanced Program Settings")),DU_SELECT_INK);
+    static const char *const names[]={N_("CiukiDOS mode"),N_("Warn before entering CiukiDOS mode"),
+        N_("Use current CiukiDOS configuration"),N_("Specify a new CiukiDOS configuration")};
     for (int f=DB_ADV_MODE;f<=DB_ADV_CUSTOM;f++) {
         struct du_rect r=db_adv_rect(f); int on=db_adv_enabled(w,f), focus=w->advanced_field==f;
         if (f<=DB_ADV_WARN) db_checkbox(c,(struct du_rect){r.x,r.y+2,13,13},(int)(f==DB_ADV_MODE ? m->enabled : m->warn));
         else db_radio(c,r.x,r.y+2,f==DB_ADV_CUSTOM ? (int)m->custom : !m->custom);
-        du_text_fit(c,r.x+20,r.y+4,r.w-24,names[f],on ? DU_INK : DU_SHADOW);
-        if (focus) db_dots(c,(struct du_rect){r.x+17,r.y+1,du_text_width(names[f])+6,17});
+        const char *name=db_tr(names[f]);
+        du_text_fit(c,r.x+20,r.y+4,r.w-24,name,on ? DU_INK : DU_SHADOW);
+        if (focus) db_dots(c,(struct du_rect){r.x+17,r.y+1,du_text_width(name)+6,17});
     }
     if (m->key[0]=='@')
-        du_text_fit(c,DB_ADV_X+150,DB_ADV_Y+38,DB_ADV_W-166,"(Shut Down > Restart in CiukiDOS mode)",DU_SHADOW);
+        du_text_fit(c,DB_ADV_X+150,DB_ADV_Y+38,DB_ADV_W-166,D_("dosbox", N_("(Shut Down > Restart in CiukiDOS mode)")),DU_SHADOW);
     for (int f=DB_ADV_CONFIG;f<=DB_ADV_AUTOEXEC;f++) {
         struct du_rect r=db_adv_rect(f); int on=db_adv_enabled(w,f);
-        du_text_fit(c,r.x,r.y-16,r.w,f==DB_ADV_CONFIG ? "CONFIG.SYS for CiukiDOS mode:" : "AUTOEXEC.BAT for CiukiDOS mode:",on ? DU_INK : DU_SHADOW);
+        du_text_fit(c,r.x,r.y-16,r.w,f==DB_ADV_CONFIG ? D_("dosbox", N_("CONFIG.SYS for CiukiDOS mode:")) : D_("dosbox", N_("AUTOEXEC.BAT for CiukiDOS mode:")),on ? DU_INK : DU_SHADOW);
         db_lines(c,r,f==DB_ADV_CONFIG ? m->config : m->autoexec,w->advanced_field==f,on);
     }
     struct du_rect r=db_adv_rect(DB_ADV_VME);
     db_checkbox(c,(struct du_rect){r.x,r.y+2,13,13},(int)w->disable_vme_draft);
-    const char *compat="Compatibility: disable CPU virtual interrupts";
+    const char *compat=D_("dosbox", N_("Compatibility: disable CPU virtual interrupts"));
     du_text_fit(c,r.x+20,r.y+4,r.w-24,compat,DU_INK);
     if (w->advanced_field==DB_ADV_VME) db_dots(c,(struct du_rect){r.x+17,r.y+1,r.w-17,17});
     if (w->notice[0]) du_text_fit(c,DB_ADV_X+16,DB_ADV_Y+366,DB_ADV_W-32,w->notice,DU_INK);
     db_button(c,db_adv_rect(DB_ADV_OK),"OK",w->advanced_field!=DB_ADV_CANCEL,0);
-    db_button(c,db_adv_rect(DB_ADV_CANCEL),"Cancel",w->advanced_field==DB_ADV_CANCEL,0);
+    db_button(c,db_adv_rect(DB_ADV_CANCEL),D_("dosbox", N_("Cancel")),w->advanced_field==DB_ADV_CANCEL,0);
 }
 static inline void db_paint_sheet(struct dosbox_window *w, struct du_canvas *c)
 {
     struct du_rect sheet={DB_SX,DB_SY,DB_SW,DB_SH};
     du_fill(c,sheet,DU_FACE); du_edge(c,sheet,DU_RAISED);
     db_rect(c,DB_SX+3,DB_SY+3,DB_SW-6,18,DU_SELECT);
-    du_text_fit(c,DB_SX+8,DB_SY+8,DB_SW-20,"DOS Program Properties",DU_SELECT_INK);
+    du_text_fit(c,DB_SX+8,DB_SY+8,DB_SW-20,D_("dosbox", N_("DOS Program Properties")),DU_SELECT_INK);
     /* Page panel, then tabs (the active one joins the page). */
     struct du_rect page={DB_PAGE_X,DB_PAGE_Y,DB_PAGE_W,DB_PAGE_H};
     db_rect(c,page.x,page.y,page.w,1,DU_HILITE); db_rect(c,page.x,page.y,1,page.h,DU_HILITE);
@@ -755,9 +758,10 @@ static inline void db_paint_sheet(struct dosbox_window *w, struct du_canvas *c)
         db_rect(c,r.x+1,r.y+1,1,1,DU_HILITE);
         db_rect(c,r.x+r.w-1,r.y+2,1,r.h-2,DU_DARK); db_rect(c,r.x+r.w-2,r.y+1,1,r.h-1,DU_SHADOW);
         if (sel) db_rect(c,r.x+1,DB_PAGE_Y,r.w-3,1,DU_FACE);
-        int tx=x+(DB_TAB_W-du_text_width(db_pages[i]))/2, ty=DB_TAB_Y+6+(sel ? 0 : 1);
-        du_text_fit(c,tx,ty,DB_TAB_W-4,db_pages[i],DU_INK);
-        if (sel) db_dots(c,(struct du_rect){tx-3,ty-3,du_text_width(db_pages[i])+6,15});
+        const char *tab=db_tr(db_pages[i]);
+        int tx=x+(DB_TAB_W-du_text_width(tab))/2, ty=DB_TAB_Y+6+(sel ? 0 : 1);
+        du_text_fit(c,tx,ty,DB_TAB_W-4,tab,DU_INK);
+        if (sel) db_dots(c,(struct du_rect){tx-3,ty-3,du_text_width(tab)+6,15});
     }
     for (unsigned i=0;i<DB_FIELD_COUNT;i++) if ((int)db_fields[i].page==w->page) {
         struct du_rect row=db_row(i), ctl=db_control(i); int focus=!w->advanced_focus && w->field==(int)i;
@@ -765,19 +769,19 @@ static inline void db_paint_sheet(struct dosbox_window *w, struct du_canvas *c)
         if (kind==DB_KIND_CHECK || kind==DB_KIND_BIT || kind==DB_KIND_INFO) {
             db_checkbox(c,ctl,db_checked(&w->draft,i));
             if (kind==DB_KIND_INFO) du_fill(c,(struct du_rect){ctl.x+2,ctl.y+2,ctl.w-4,1},DU_FACE);   /* fixed: no edit */
-            int lx=ctl.x+ctl.w+7, lw=du_text_width(db_fields[i].name);
-            du_text_fit(c,lx,ctl.y+2,row.w-30,db_fields[i].name,kind==DB_KIND_INFO ? DU_SHADOW : DU_INK);
+            int lx=ctl.x+ctl.w+7, lw=du_text_width(db_tr(db_fields[i].name));
+            du_text_fit(c,lx,ctl.y+2,row.w-30,db_tr(db_fields[i].name),kind==DB_KIND_INFO ? DU_SHADOW : DU_INK);
             if (focus) db_dots(c,(struct du_rect){lx-3,ctl.y-2,lw+6,17});
             continue;
         }
-        if (kind==DB_KIND_LABEL) { du_text_fit(c,row.x+8,row.y+7,row.w-16,db_fields[i].name,DU_INK); continue; }
-        if (kind==DB_KIND_BUTTON) { db_button(c,ctl,db_fields[i].name,0,0); if (focus) db_dots(c,(struct du_rect){ctl.x+3,ctl.y+3,ctl.w-6,ctl.h-6}); continue; }
-        du_text_fit(c,row.x+8,row.y+7,220,db_fields[i].name,DU_INK);
+        if (kind==DB_KIND_LABEL) { du_text_fit(c,row.x+8,row.y+7,row.w-16,db_tr(db_fields[i].name),DU_INK); continue; }
+        if (kind==DB_KIND_BUTTON) { db_button(c,ctl,db_tr(db_fields[i].name),0,0); if (focus) db_dots(c,(struct du_rect){ctl.x+3,ctl.y+3,ctl.w-6,ctl.h-6}); continue; }
+        du_text_fit(c,row.x+8,row.y+7,220,db_tr(db_fields[i].name),DU_INK);
         if (kind==DB_KIND_TEXT) db_edit(c,ctl,db_text(&w->draft,i),focus);
         else if (kind==DB_KIND_HOTKEY) {
             char key[48]; dosbox_hotkey_text(*db_value(&w->draft,i),key,sizeof(key));
             db_edit(c,ctl,key,focus);
-        } else if (kind==DB_KIND_COMBO) db_combo(c,ctl,db_fields[i].choices[db_choice(&w->draft,i)],focus,0);
+        } else if (kind==DB_KIND_COMBO) db_combo(c,ctl,db_tr(db_fields[i].choices[db_choice(&w->draft,i)]),focus,0);
         else {
             char value[16]; snprintf(value,sizeof(value),"%u",*db_value(&w->draft,i));
             db_slider(c,ctl,*db_value(&w->draft,i),db_fields[i].maximum,focus);
@@ -786,22 +790,22 @@ static inline void db_paint_sheet(struct dosbox_window *w, struct du_canvas *c)
     }
     if (!w->page) {   /* fx-dosmode: Program > Advanced... */
         struct du_rect b=db_advanced_button();
-        db_button(c,b,"Advanced...",0,0);
+        db_button(c,b,D_("dosbox", N_("Advanced...")),0,0);
         if (w->advanced_focus) db_dots(c,(struct du_rect){b.x+4,b.y+4,b.w-8,b.h-8});
     }
-    static const char *const help[]={"Shortcut key: press it (Backspace clears). Advanced... sets CiukiDOS mode. Command, folder and batch apply next launch. F6 changes page.",
-        "VGA raster keeps the program's own glyphs. TrueType redraws text screens with Liberation Mono; graphics stay raster.",
-        "Auto shares the window's memory pool; a number caps it, None leaves no EMS or XMS. Applies at the next launch.",
-        "For graphics: text in a window, graphics full screen. Exclusive pauses in the background. Alt+Enter switches and is kept.",
-        "A cleared shortcut key goes to the program. Exclusive mode keeps the pointer in this window until Alt+Tab.",
-        "Physical ports are leased exclusively at the next launch. Configure the modem in your DOS program. Default keeps Game properties."};
+    static const char *const help[]={N_("Shortcut key: press it (Backspace clears). Advanced... sets CiukiDOS mode. Command, folder and batch apply next launch. F6 changes page."),
+        N_("VGA raster keeps the program's own glyphs. TrueType redraws text screens with Liberation Mono; graphics stay raster."),
+        N_("Auto shares the window's memory pool; a number caps it, None leaves no EMS or XMS. Applies at the next launch."),
+        N_("For graphics: text in a window, graphics full screen. Exclusive pauses in the background. Alt+Enter switches and is kept."),
+        N_("A cleared shortcut key goes to the program. Exclusive mode keeps the pointer in this window until Alt+Tab."),
+        N_("Physical ports are leased exclusively at the next launch. Configure the modem in your DOS program. Default keeps Game properties.")};
     _Static_assert(sizeof(help)==sizeof(db_pages),"one help string per property page");
     db_rect(c,page.x+10,page.y+page.h-DB_HELP_H,page.w-20,1,DU_SHADOW); db_rect(c,page.x+10,page.y+page.h-DB_HELP_H+1,page.w-20,1,DU_HILITE);
-    du_text_wrap(c,(struct du_rect){page.x+12,page.y+page.h-DB_HELP_H+6,page.w-24,28},help[w->page],DU_INK);
+    du_text_wrap(c,(struct du_rect){page.x+12,page.y+page.h-DB_HELP_H+6,page.w-24,28},db_tr(help[w->page]),DU_INK);
     if (w->notice[0]) du_text_fit(c,page.x+12,page.y+page.h-18,page.w-24,w->notice,DU_INK);
     db_button(c,db_button_rect(0),"OK",1,0);
-    db_button(c,db_button_rect(1),"Cancel",0,0);
-    db_button(c,db_button_rect(2),"Apply",0,0);
+    db_button(c,db_button_rect(1),D_("dosbox", N_("Cancel")),0,0);
+    db_button(c,db_button_rect(2),D_("dosbox", N_("Apply")),0,0);
     if (w->advanced) db_paint_advanced(w,c);
 }
 static inline void db_paint_rows(struct dosbox_window *w, struct du_canvas *c, const uint32_t *guest,
@@ -867,7 +871,7 @@ static inline void db_paint_rows(struct dosbox_window *w, struct du_canvas *c, c
         for (int i=0;i<3;i++) {
             struct du_rect row={list.x+1,list.y+1+i*DB_COMBO_ITEM,list.w-2,DB_COMBO_ITEM};
             if (w->font_choice==i) du_fill(c,row,DU_SELECT);
-            du_text_fit(c,row.x+5,row.y+7,row.w-8,db_zoom[i],w->font_choice==i ? DU_SELECT_INK : DU_INK);
+            du_text_fit(c,row.x+5,row.y+7,row.w-8,db_tr(db_zoom[i]),w->font_choice==i ? DU_SELECT_INK : DU_INK);
         }
     }
     if (!w->properties) {

@@ -76,7 +76,7 @@ static void dp_tunnel(struct dp_call *c)
 {
     struct dp_ops *o=&c->ops;int error=0,sent_stop=0,was_up=0;
     struct ciuki_dialup r={.version=CIUKI_DUN_VERSION,.size=sizeof(r),.flags=CIUKI_DUN_VPN};
-    dp_progress(c,"Connecting to the VPN server...",0,NULL);
+    dp_progress(c,_("Connecting to the VPN server..."),0,NULL);
     if(!o->tunnel)error=-ENOSYS;
     if(!error)error=o->tunnel(o->context,CIUKI_DUN_GET,&r);
     if(!error) {
@@ -93,7 +93,7 @@ static void dp_tunnel(struct dp_call *c)
     }
     while(!error) {
         if(dp_stopping(c) && !sent_stop) {
-            struct ciuki_dialup d=r;error=o->tunnel(o->context,CIUKI_DUN_DISCONNECT,&d);if(error)break;r=d;sent_stop=1;dp_progress(c,"Disconnecting...",0,NULL);
+            struct ciuki_dialup d=r;error=o->tunnel(o->context,CIUKI_DUN_DISCONNECT,&d);if(error)break;r=d;sent_stop=1;dp_progress(c,_("Disconnecting..."),0,NULL);
         }
         struct ciuki_dialup g={.version=CIUKI_DUN_VERSION,.size=sizeof(g),.flags=CIUKI_DUN_VPN};
         error=o->tunnel(o->context,CIUKI_DUN_GET,&g);if(error)break;
@@ -104,11 +104,11 @@ static void dp_tunnel(struct dp_call *c)
         if(g.state==CIUKI_DUN_FAILED) { error=g.error?g.error:-EIO;break; }
         if(g.state==CIUKI_DUN_OFFLINE) { if(!sent_stop && !was_up)error=-ECONNRESET;break; }
         was_up|=g.state==CIUKI_DUN_CONNECTED;
-        dp_progress(c,sent_stop?"Disconnecting...":g.state==CIUKI_DUN_CONNECTED?"Connected":g.state==CIUKI_DUN_NEGOTIATING?"Verifying the user name and password...":"Connecting to the VPN server...",0,&s);
+        dp_progress(c,sent_stop?_("Disconnecting..."):g.state==CIUKI_DUN_CONNECTED?_("Connected"):g.state==CIUKI_DUN_NEGOTIATING?_("Verifying the user name and password..."):_("Connecting to the VPN server..."),0,&s);
         o->sleep(o->context,100);
     }
     dp_wipe(&r,sizeof(r));
-    char message[128];if(error && error!=-ECANCELED)snprintf(message,sizeof(message),"Connection failed: %s",strerror(-error));else snprintf(message,sizeof(message),"Disconnected");
+    char message[128];if(error && error!=-ECANCELED)snprintf(message,sizeof(message),_("Connection failed: %s"),strerror(-error));else snprintf(message,sizeof(message),_("Disconnected"));
     dp_progress(c,message,error==-ECANCELED?0:error,NULL);
 }
 static void dp_worker(void *v)
@@ -118,16 +118,16 @@ static void dp_worker(void *v)
     struct ciuki_ppp_config config={.version=CIUKI_PPP_VERSION,.size=sizeof(config),.flags=c->connection.ppp_flags&7u,.authentication=c->connection.authentication,.address=c->connection.address,.dns={c->connection.dns[0],c->connection.dns[1]}};
     if(c->connection.domain[0])snprintf(config.username,sizeof(config.username),"%s\\%s",c->connection.domain,c->connection.username);else snprintf(config.username,sizeof(config.username),"%s",c->connection.username);
     snprintf(config.password,sizeof(config.password),"%s",c->connection.password);
-    dp_progress(c,"Opening the modem...",0,NULL);fd=(o->open)(o->context,c->connection.port);if(fd<0) { error=-errno;goto done; }
+    dp_progress(c,_("Opening the modem..."),0,NULL);fd=(o->open)(o->context,c->connection.port);if(fd<0) { error=-errno;goto done; }
     struct ciuki_com_line line={.version=CIUKI_COM_VERSION,.size=sizeof(line),.baud=c->connection.baud,.data_bits=8,.stop_bits=1,.parity=CIUKI_COM_PARITY_NONE,.rx_trigger=1};
     struct ciuki_com_modem modem={.version=CIUKI_COM_VERSION,.size=sizeof(modem)};
     if(o->control(o->context,fd,COM_SET_LINE,&line,sizeof(line)) || o->control(o->context,fd,COM_SET_MODEM,&modem,sizeof(modem))) { error=-errno;goto done; }
     if((error=dp_wait(c,150)))goto done;modem.outputs=CIUKI_COM_DTR|CIUKI_COM_RTS|(c->connection.outputs&CIUKI_COM_RTS_CTS);
     if(o->control(o->context,fd,COM_SET_MODEM,&modem,sizeof(modem))) { error=-errno;goto done; }
-    dp_progress(c,"Initializing the modem...",0,NULL);
-    if((error=dp_command(c,fd,"ATZ\r",0,5000)) || (error=dp_command(c,fd,"ATE0V1&C1&D2\r",0,5000)))goto done;
-    char dial[40];snprintf(dial,sizeof(dial),"ATDT%s\r",c->connection.phone);dp_progress(c,"Dialing...",0,NULL);if((error=dp_command(c,fd,dial,1,90000)))goto done;
-    dp_progress(c,"Verifying the user name and password...",0,NULL);
+    dp_progress(c,_("Initializing the modem..."),0,NULL);
+    if((error=dp_command(c,fd,"ATZ\r",0,5000)) || (error=dp_command(c,fd,"ATE0V1&C1&D2\r",0,5000)))goto done;  /* l10n-ignore */
+    char dial[40];snprintf(dial,sizeof(dial),"ATDT%s\r",c->connection.phone);dp_progress(c,_("Dialing..."),0,NULL);if((error=dp_command(c,fd,dial,1,90000)))goto done;
+    dp_progress(c,_("Verifying the user name and password..."),0,NULL);
     if(o->control(o->context,fd,COM_PPP_START,&config,sizeof(config))) { error=-errno;goto done; }started=1;
     dp_wipe(config.password,sizeof(config.password));dp_wipe(c->connection.password,sizeof(c->connection.password));
     unsigned char pending[CIUKI_PPP_CHUNK];size_t bytes=0,sent=0;
@@ -136,14 +136,14 @@ static void dp_worker(void *v)
         uint64_t now=o->now(o->context);if(now==UINT64_MAX) { error=-EIO;break; }
         if(dp_stopping(c) && !stopping) {
             status=(struct ciuki_ppp_status){.version=CIUKI_PPP_VERSION,.size=sizeof(status),.token=config.token};
-            if(o->control(o->context,fd,COM_PPP_STOP,&status,sizeof(status))) { error=-errno;break; }stopping=1;stop_at=now;dp_progress(c,"Disconnecting...",0,&status);
+            if(o->control(o->context,fd,COM_PPP_STOP,&status,sizeof(status))) { error=-errno;break; }stopping=1;stop_at=now;dp_progress(c,_("Disconnecting..."),0,&status);
         }
         if(stopping && now-stop_at>=3000)break;
         status=(struct ciuki_ppp_status){.version=CIUKI_PPP_VERSION,.size=sizeof(status),.token=config.token};
         if(o->control(o->context,fd,COM_PPP_STATUS,&status,sizeof(status))) { error=-errno;break; }
         if(status.state==CIUKI_PPP_FAILED) { error=status.error?status.error:-EIO;dp_progress(c,NULL,0,&status);break; }
         if(status.state==CIUKI_PPP_IDLE) { if(!stopping)error=-ECONNRESET;break; }
-        dp_progress(c,stopping?"Disconnecting...":status.state==CIUKI_PPP_CONNECTED?"Connected":status.phase>=9?"Logging on to the network...":"Verifying the user name and password...",0,&status);
+        dp_progress(c,stopping?_("Disconnecting..."):status.state==CIUKI_PPP_CONNECTED?_("Connected"):status.phase>=9?_("Logging on to the network..."):_("Verifying the user name and password..."),0,&status);
         packet=(struct ciuki_ppp_data){.version=CIUKI_PPP_VERSION,.size=sizeof(packet),.token=config.token};
         ssize_t n=o->read(o->context,fd,packet.data,sizeof(packet.data));
         if(n>0 && (size_t)n<=sizeof(packet.data)) { packet.length=(unsigned)n;if(o->control(o->context,fd,COM_PPP_INPUT,&packet,sizeof(packet))) { error=-errno;break; } }
@@ -165,7 +165,7 @@ done:
         struct ciuki_com_modem hangup={.version=CIUKI_COM_VERSION,.size=sizeof(hangup)};(void)o->control(o->context,fd,COM_SET_MODEM,&hangup,sizeof(hangup));(o->close)(o->context,fd);
     }
     (void)started;dp_wipe(&config,sizeof(config));dp_wipe(c->connection.password,sizeof(c->connection.password));
-    char message[128];if(error && error!=-ECANCELED)snprintf(message,sizeof(message),"Connection failed: %s",strerror(-error));else snprintf(message,sizeof(message),"Disconnected");dp_progress(c,message,error== -ECANCELED?0:error,NULL);
+    char message[128];if(error && error!=-ECANCELED)snprintf(message,sizeof(message),_("Connection failed: %s"),strerror(-error));else snprintf(message,sizeof(message),_("Disconnected"));dp_progress(c,message,error== -ECANCELED?0:error,NULL);
 }
 static int dp_active(struct dp_call *c) { return c && c->job.started && !du_job_ready(&c->job); }
 static void dp_free(struct dp_call *c)

@@ -3,6 +3,7 @@
  * Protocol Manual, negotiated bounded packets and 6/12-bit checksum or CRC-16/KERMIT.
  * The caller chooses the local file: remote names are metadata only. */
 #include "transfer.h"
+#include "l10n.h"
 #include "xmodem.h"
 #include <errno.h>
 #include <stdio.h>
@@ -12,18 +13,18 @@
 static void fail(struct transfer *t,const char *why)
 { t->state=-1;snprintf(t->message,sizeof(t->message),"%s",why); }
 static void put(struct transfer *t,uint8_t c)
-{ if(t->out_length<sizeof(t->out))t->out[t->out_length++]=c;else fail(t,"Output overflow"); }
+{ if(t->out_length<sizeof(t->out))t->out[t->out_length++]=c;else fail(t,_("Output overflow")); }
 static void emit(struct transfer *t,const uint8_t *p,size_t n)
 { for(size_t i=0;i<n;i++)put(t,p[i]); }
 static void remember(struct transfer *t,size_t start)
 {
     size_t n=t->out_length-start;
-    if(n>sizeof(t->last)) { fail(t,"Packet too large");return; }
+    if(n>sizeof(t->last)) { fail(t,_("Packet too large"));return; }
     memcpy(t->last,t->out+start,n);t->last_length=n;t->quiet=0;
 }
 static void repeat(struct transfer *t)
 {
-    if(++t->retries>10) { fail(t,"Retry limit exceeded");return; }
+    if(++t->retries>10) { fail(t,_("Retry limit exceeded"));return; }
     emit(t,t->last,t->last_length);t->quiet=0;
 }
 size_t transfer_take(struct transfer *t,uint8_t *out,size_t cap)
@@ -33,8 +34,8 @@ size_t transfer_take(struct transfer *t,uint8_t *out,size_t cap)
 }
 static int write_data(struct transfer *t,const uint8_t *p,size_t n)
 {
-    if(t->position>UINT32_MAX-n || (t->known_size && n>t->size-t->position)) { fail(t,"Invalid file length");return 0; }
-    if(n && t->io.write(t->io.ctx,p,n)) { fail(t,"File write failed");return 0; }
+    if(t->position>UINT32_MAX-n || (t->known_size && n>t->size-t->position)) { fail(t,_("Invalid file length"));return 0; }
+    if(n && t->io.write(t->io.ctx,p,n)) { fail(t,_("File write failed"));return 0; }
     t->position+=(uint32_t)n;return 1;
 }
 static void info(struct transfer *t,uint8_t *out,size_t cap)
@@ -45,17 +46,17 @@ static void info(struct transfer *t,uint8_t *out,size_t cap)
 static int read_info(struct transfer *t,const uint8_t *p,size_t n)
 {
     const uint8_t *zero=memchr(p,0,n);
-    if(!zero || zero==p) { fail(t,"Missing remote filename");return 0; }
+    if(!zero || zero==p) { fail(t,_("Missing remote filename"));return 0; }
     size_t at=(size_t)(zero-p)+1;t->known_size=0;
-    if (at>sizeof(t->name) || memchr(p,'/',at) || memchr(p,'\\',at) || memchr(p,':',at) || p[0]=='.') { fail(t,"Invalid remote filename");return 0; }
+    if (at>sizeof(t->name) || memchr(p,'/',at) || memchr(p,'\\',at) || memchr(p,':',at) || p[0]=='.') { fail(t,_("Invalid remote filename"));return 0; }
     memcpy(t->name,p,at);
     if(at<n && p[at]>='0' && p[at]<='9') {
         uint32_t size=0;
         while(at<n && p[at]>='0' && p[at]<='9') {
-            unsigned digit=p[at++]-'0';if(size>(UINT32_MAX-digit)/10) { fail(t,"File too large");return 0; }
+            unsigned digit=p[at++]-'0';if(size>(UINT32_MAX-digit)/10) { fail(t,_("File too large"));return 0; }
             size=size*10+digit;
         }
-        if(at==n || (p[at] && p[at]!=' ')) { fail(t,"Invalid file size");return 0; }
+        if(at==n || (p[at] && p[at]!=' ')) { fail(t,_("Invalid file size"));return 0; }
         t->size=size;t->known_size=1;
     }
     return 1;
@@ -64,12 +65,12 @@ void transfer_set_batch(struct transfer *t,const struct transfer_batch_io *io) {
 static int begin_file(struct transfer *t)
 {
     t->position=0;
-    if (t->batch.begin && t->batch.begin(t->batch.ctx,t->name,t->size,t->known_size)<0) { fail(t,"Cannot open received file");return 0; }
+    if (t->batch.begin && t->batch.begin(t->batch.ctx,t->name,t->size,t->known_size)<0) { fail(t,_("Cannot open received file"));return 0; }
     return 1;
 }
 static int finish_file(struct transfer *t)
 {
-    if (t->batch.finish && t->batch.finish(t->batch.ctx)<0) { fail(t,"Cannot save received file");return 0; }
+    if (t->batch.finish && t->batch.finish(t->batch.ctx)<0) { fail(t,_("Cannot save received file"));return 0; }
     t->files++;return 1;
 }
 static int next_file(struct transfer *t)
@@ -77,9 +78,9 @@ static int next_file(struct transfer *t)
     t->files++;
     if (!t->batch.next) return 0;
     int n=t->batch.next(t->batch.ctx,t->name,sizeof(t->name),&t->size);
-    if (n<0) { fail(t,"Cannot open next file");return -1; }
+    if (n<0) { fail(t,_("Cannot open next file"));return -1; }
     if (n) {
-        if (!*t->name || strlen(t->name)>100 || strpbrk(t->name,"/\\:")) { fail(t,"Invalid batch filename");return -1; }
+        if (!*t->name || strlen(t->name)>100 || strpbrk(t->name,"/\\:")) { fail(t,_("Invalid batch filename"));return -1; }
         t->position=0;t->known_size=1;t->retries=0;
     }
     return n;
@@ -95,7 +96,7 @@ static void yblock(struct transfer *t,const uint8_t *p,size_t size,unsigned numb
 static void ynext(struct transfer *t)
 {
     uint8_t data[1024];int n=t->io.read(t->io.ctx,data,sizeof(data));
-    if(n<0 || n>1024) { fail(t,"File read failed");return; }
+    if(n<0 || n>1024) { fail(t,_("File read failed"));return; }
     if(!n) { size_t at=t->out_length;put(t,4);remember(t,at);t->phase=Y_EOT;return; }
     size_t size=n>128 ? 1024 : 128;
     memset(data+n,0x1a,size-(size_t)n);t->position+=(unsigned)n;
@@ -121,7 +122,7 @@ static void ybyte(struct transfer *t,uint8_t c)
     if(!t->used) {
         if(c==4) {
             if(t->phase==Y_RECEIVE_END) { put(t,6);put(t,'C');return; }
-            if(t->phase!=Y_RECEIVE || (t->known_size && t->position!=t->size)) { fail(t,"Premature end of file");return; }
+            if(t->phase!=Y_RECEIVE || (t->known_size && t->position!=t->size)) { fail(t,_("Premature end of file"));return; }
             /* Standard two-EOT handshake. */
             if(!t->end) { t->end=1;put(t,0x15);return; }
             if (!finish_file(t)) return;
@@ -133,11 +134,11 @@ static void ybyte(struct transfer *t,uint8_t c)
     t->frame[t->used++]=c;if(t->used<t->want)return;
     t->used=0;size_t size=t->want-5;uint8_t *data=t->frame+3;
     uint16_t crc=xmodem_crc16(data,size);unsigned number=t->frame[1];
-    if((uint8_t)(number+t->frame[2])!=255 || data[size]!=(uint8_t)(crc>>8) || data[size+1]!=(uint8_t)crc) { if(++t->retries>10)fail(t,"Too many corrupt blocks");else put(t,0x15);return; }
+    if((uint8_t)(number+t->frame[2])!=255 || data[size]!=(uint8_t)(crc>>8) || data[size+1]!=(uint8_t)crc) { if(++t->retries>10)fail(t,_("Too many corrupt blocks"));else put(t,0x15);return; }
     if(t->phase==Y_HEADER || t->phase==Y_RECEIVE_END) {
         if(number) { put(t,0x15);return; }
         if(!data[0]) { put(t,6);t->state=1;return; }
-        if(t->phase==Y_RECEIVE_END && !t->batch.begin) { fail(t,"Select a new local destination for the next file");return; }
+        if(t->phase==Y_RECEIVE_END && !t->batch.begin) { fail(t,_("Select a new local destination for the next file"));return; }
         if(!read_info(t,data,size))return;
         if (!begin_file(t))return;
         t->phase=Y_RECEIVE;t->seq=1;t->end=0;put(t,6);put(t,'C');return;
@@ -172,7 +173,7 @@ static void kpacket(struct transfer *t,unsigned seq,uint8_t type,const uint8_t *
     size_t at=t->out_length;uint8_t packet[100];
     unsigned check=type=='S' || (type=='Y' && t->phase=='S') ? 1 : t->kcheck_type;
     if(!check)check=1;
-    if(n+2+check>94) { fail(t,"Kermit packet too long");return; }
+    if(n+2+check>94) { fail(t,_("Kermit packet too long"));return; }
     packet[0]=1;packet[1]=(uint8_t)(n+2+check+32);packet[2]=(uint8_t)(seq+32);packet[3]=type;
     if(n)memcpy(packet+4,data,n);
     if(type=='Y' && t->phase=='S' && n>7)packet[11]=(uint8_t)('0'+t->kcheck_type);
@@ -215,12 +216,12 @@ static void knext(struct transfer *t)
     if(t->phase=='S') {
         t->phase='F';size_t n=strlen(t->name);
         size_t encoded=kencode(t,(const uint8_t *)t->name,n,data);
-        if(encoded>t->kmax-2-t->kcheck_type) { fail(t,"Filename exceeds negotiated packet size");return; }
+        if(encoded>t->kmax-2-t->kcheck_type) { fail(t,_("Filename exceeds negotiated packet size"));return; }
         kpacket(t,t->seq,'F',data,encoded,1);
     } else if(t->phase=='F' || t->phase=='D') {
         size_t want=(t->kmax-2-t->kcheck_type)/3;if(want>sizeof(raw))want=sizeof(raw);
         int n=t->io.read(t->io.ctx,raw,want);
-        if(n<0 || (size_t)n>want) { fail(t,"File read failed");return; }
+        if(n<0 || (size_t)n>want) { fail(t,_("File read failed"));return; }
         if(!n) { t->phase='Z';kpacket(t,t->seq,'Z',NULL,0,1); }
         else { t->phase='D';t->position+=(unsigned)n;size_t encoded=kencode(t,raw,(size_t)n,data);kpacket(t,t->seq,'D',data,encoded,1); }
     } else if(t->phase=='Z') {
@@ -238,11 +239,11 @@ static void kframe(struct transfer *t)
     uint8_t expected[3]={0};
     if(len>=4+check)kchecks(expected,p+1,len-1-check,check);
     if(len<4+check || p[2]<32 || p[2]>95 || memcmp(p+len-check,expected,check)) {
-        if(++t->retries>10)fail(t,"Too many corrupt packets");
+        if(++t->retries>10)fail(t,_("Too many corrupt packets"));
         else if(!t->sending)kpacket(t,t->seq,'N',NULL,0,0);return;
     }
     unsigned seq=p[2]-32,type=p[3];uint8_t *data=p+4;size_t n=len-4-check;
-    if(type=='E') { fail(t,"Remote Kermit error");return; }
+    if(type=='E') { fail(t,_("Remote Kermit error"));return; }
     if(t->sending) {
         if(type=='N' && (seq==t->seq || seq==((t->seq+1)&63))) { repeat(t);return; }
         if(type!='Y' || seq!=t->seq)return;
@@ -259,7 +260,7 @@ static void kframe(struct transfer *t)
     if(type=='S' && !t->phase) { knegotiate(t,data,n);t->phase='S'; }
     else if(type=='F' && (t->phase=='S' || (t->phase=='Z' && t->batch.begin))) {
         uint8_t name[128];size_t at=0;
-        for(size_t i=0;i<n;i++) { uint8_t c=data[i];if(c=='#') { if(++i==n) { fail(t,"Invalid Kermit filename");return; }c=data[i];if(c>=63 && c<=95)c^=64; }if(at+1>=sizeof(name)) { fail(t,"Kermit filename too long");return; }name[at++]=c; }
+        for(size_t i=0;i<n;i++) { uint8_t c=data[i];if(c=='#') { if(++i==n) { fail(t,_("Invalid Kermit filename"));return; }c=data[i];if(c>=63 && c<=95)c^=64; }if(at+1>=sizeof(name)) { fail(t,_("Kermit filename too long"));return; }name[at++]=c; }
         name[at++]=0;
         if(!read_info(t,name,at))return;
         if(!begin_file(t))return;t->phase='F';
@@ -269,16 +270,16 @@ static void kframe(struct transfer *t)
         for(size_t i=0;i<n;i++) {
             uint8_t c=data[i];unsigned repeat=1,high=0;
             if(t->krxrpt && c=='~') {
-                if(++i==n || data[i]<33 || data[i]>126) { fail(t,"Invalid Kermit repeat count");return; }
-                repeat=data[i]-32;if(++i==n) { fail(t,"Missing Kermit repeated byte");return; }c=data[i];
+                if(++i==n || data[i]<33 || data[i]>126) { fail(t,_("Invalid Kermit repeat count"));return; }
+                repeat=data[i]-32;if(++i==n) { fail(t,_("Missing Kermit repeated byte"));return; }c=data[i];
             }
-            if(t->krx8 && c=='&') { high=128;if(++i==n) { fail(t,"Missing Kermit eighth-bit byte");return; }c=data[i]; }
+            if(t->krx8 && c=='&') { high=128;if(++i==n) { fail(t,_("Missing Kermit eighth-bit byte"));return; }c=data[i]; }
             if(c=='#') {
-                if(++i==n) { fail(t,"Invalid Kermit quoting");return; }
+                if(++i==n) { fail(t,_("Invalid Kermit quoting"));return; }
                 c=data[i];if((c&127)>=63 && (c&127)<=95)c^=64;
             }
             c|=(uint8_t)high;
-            if(repeat>sizeof(decoded)) { fail(t,"Kermit repeat overflow");return; }
+            if(repeat>sizeof(decoded)) { fail(t,_("Kermit repeat overflow"));return; }
             memset(decoded,c,repeat);if(!write_data(t,decoded,repeat))return;
         }
         t->phase='D';
@@ -295,7 +296,7 @@ static void kbyte(struct transfer *t,uint8_t c)
         if(c<35 || c>126) { t->used=0;return; }
         t->want=(size_t)c-32+2;
     }
-    if(t->used>=sizeof(t->frame)) { fail(t,"Packet overflow");return; }
+    if(t->used>=sizeof(t->frame)) { fail(t,_("Packet overflow"));return; }
     t->frame[t->used++]=c;
     if(t->used==t->want) { kframe(t);t->used=0; }
 }
@@ -338,7 +339,7 @@ static void znext(struct transfer *t)
 {
     uint8_t data[1024];size_t want=t->kmax && t->kmax<1024 ? t->kmax : 1024;
     int n=t->io.read(t->io.ctx,data,want);size_t at=t->out_length;
-    if(n<0 || n>1024) { fail(t,"File read failed");return; }
+    if(n<0 || n>1024) { fail(t,_("File read failed"));return; }
     if(!n) { zheader(t,ZEOF,t->position,0);t->phase=Z_EOF; }
     else { zheader(t,ZDATA,t->position,1);zdata(t,data,(size_t)n,'k');t->position+=(unsigned)n;t->phase=Z_DATA; }
     remember(t,at);
@@ -348,19 +349,19 @@ static void zresponse(struct transfer *t,unsigned type,uint32_t pos)
 static void zreceived_header(struct transfer *t)
 {
     uint8_t *h=t->header;
-    if(xmodem_crc16(h,5)!=((unsigned)h[5]<<8|h[6])) { if(++t->retries>10) { fail(t,"Too many corrupt headers");return; }zresponse(t,t->sending ? ZNAK : ZRPOS,t->position);return; }
+    if(xmodem_crc16(h,5)!=((unsigned)h[5]<<8|h[6])) { if(++t->retries>10) { fail(t,_("Too many corrupt headers"));return; }zresponse(t,t->sending ? ZNAK : ZRPOS,t->position);return; }
     unsigned type=h[0];uint32_t pos=position(h+1);t->header_type=(int)type;
-    if(type==ZABORT || type==ZFERR) { fail(t,"Remote transfer failed");return; }
+    if(type==ZABORT || type==ZFERR) { fail(t,_("Remote transfer failed"));return; }
     if(t->sending) {
         if(type==ZRINIT) {
             if(t->phase==Z_INIT || t->phase==Z_FILE) { t->kmax=pos&65535u;zfile(t); }
             else if(t->phase==Z_EOF) { int more=next_file(t);if(more<0)return;if(more)zfile(t);else { zresponse(t,ZFIN,0);t->phase=Z_FIN; } }
         } else if(type==ZRPOS && t->phase!=Z_FIN) {
-            if(pos>t->size || t->io.seek(t->io.ctx,pos)) { fail(t,"Invalid restart offset");return; }
+            if(pos>t->size || t->io.seek(t->io.ctx,pos)) { fail(t,_("Invalid restart offset"));return; }
             t->position=pos;t->retries=0;znext(t);
         } else if(type==ZACK && t->phase==Z_DATA && pos==t->position) { t->retries=0;znext(t); }
         else if(type==ZFIN && t->phase==Z_FIN) { put(t,'O');put(t,'O');t->state=1; }
-        else if(type==ZSKIP) { fail(t,"Receiver skipped the file"); }
+        else if(type==ZSKIP) { fail(t,_("Receiver skipped the file")); }
         else if(type==ZNAK)repeat(t);
         return;
     }
@@ -382,7 +383,7 @@ static void zreceived_data(struct transfer *t)
     size_t n=t->used-2;uint16_t got=(uint16_t)((unsigned)t->frame[n]<<8|t->frame[n+1]);
     t->frame[n]=(uint8_t)t->end;
     if(xmodem_crc16(t->frame,n+1)!=got) {
-        t->parse=0;t->used=0;if(++t->retries>10) { fail(t,"Too many corrupt subpackets");return; }zresponse(t,ZRPOS,t->position);return;
+        t->parse=0;t->used=0;if(++t->retries>10) { fail(t,_("Too many corrupt subpackets"));return; }zresponse(t,ZRPOS,t->position);return;
     }
     if(t->header_type==ZFILE) {
         if(t->phase==Z_INIT || (t->phase==Z_EOF && t->batch.begin)) {
@@ -415,7 +416,7 @@ static void zbyte(struct transfer *t,uint8_t c)
             int v=unquote(c);if(v<0) { t->parse=0;t->used=0;zresponse(t,ZRPOS,t->position);return; }
             c=(uint8_t)v;
         } else if(c==24) { t->escape=1;return; }
-        if(t->used>=1026) { fail(t,"ZMODEM data too long");return; }
+        if(t->used>=1026) { fail(t,_("ZMODEM data too long"));return; }
         t->frame[t->used++]=c;
         if(t->end && ++t->crc_bytes==2)zreceived_data(t);
         return;
@@ -446,7 +447,7 @@ int transfer_init(struct transfer *t,int protocol,int sending,const struct trans
 {
     if(protocol<TRANSFER_YMODEM || protocol>TRANSFER_KERMIT || !io || !io->read || !io->write || !io->seek || !name || !*name || strlen(name)>100)return -EINVAL;
     memset(t,0,sizeof(*t));t->io=*io;t->protocol=protocol;t->sending=sending;t->size=size;t->known_size=sending;
-    snprintf(t->name,sizeof(t->name),"%s",name);snprintf(t->message,sizeof(t->message),"Waiting for peer");
+    snprintf(t->name,sizeof(t->name),"%s",name);snprintf(t->message,sizeof(t->message),_("Waiting for peer"));
     t->kmax=80;t->kquote='#';t->keol=13;
     if(protocol==TRANSFER_KERMIT && sending) { t->phase='S';kpacket(t,0,'S',kparams,sizeof(kparams),1); }
     if(protocol==TRANSFER_ZMODEM) { if(sending)zresponse(t,ZRQINIT,0);else zresponse(t,ZRINIT,1024); }
@@ -459,7 +460,7 @@ size_t transfer_input(struct transfer *t,const uint8_t *in,size_t n)
     while(at<n && t->state>=0 && sizeof(t->out)-t->out_length>=2400) {
         uint8_t c=in[at++];t->quiet=0;
         if(t->protocol!=TRANSFER_KERMIT) {
-            if(c==24 && (t->protocol==TRANSFER_ZMODEM || !t->used)) { if(++t->cans>=(t->protocol==TRANSFER_YMODEM ? 2u : 5u)) { t->state=-2;snprintf(t->message,sizeof(t->message),"Cancelled by peer");break; } }
+            if(c==24 && (t->protocol==TRANSFER_ZMODEM || !t->used)) { if(++t->cans>=(t->protocol==TRANSFER_YMODEM ? 2u : 5u)) { t->state=-2;snprintf(t->message,sizeof(t->message),_("Cancelled by peer"));break; } }
             else t->cans=0;
         }
         if(t->protocol==TRANSFER_YMODEM)ybyte(t,c);
@@ -476,7 +477,7 @@ void transfer_tick(struct transfer *t,unsigned ms)
     unsigned timeout=t->sending ? 10000 : 20000;
     if(t->quiet<timeout)return;
     t->quiet=0;
-    if(++t->retries>10) { fail(t,"Peer timed out");return; }
+    if(++t->retries>10) { fail(t,_("Peer timed out"));return; }
     if(t->sending) { if(t->last_length)emit(t,t->last,t->last_length); }
     else if(t->protocol==TRANSFER_YMODEM) {
         t->used=0;put(t,t->phase==Y_HEADER || t->phase==Y_RECEIVE_END ? 'C' : 0x15);
@@ -487,7 +488,7 @@ void transfer_cancel(struct transfer *t)
 {
     t->out_length=0;
     if(t->protocol==TRANSFER_KERMIT) {
-        static const uint8_t text[]="Transfer cancelled";kpacket(t,t->seq,'E',text,sizeof(text)-1,0);
+        static const uint8_t text[]="Transfer cancelled";   /* l10n-ignore: Kermit wire text */kpacket(t,t->seq,'E',text,sizeof(text)-1,0);
     } else for(unsigned i=0;i<8;i++)put(t,24);
-    t->state=-2;snprintf(t->message,sizeof(t->message),"Transfer cancelled");
+    t->state=-2;snprintf(t->message,sizeof(t->message),_("Transfer cancelled"));
 }

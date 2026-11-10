@@ -2,6 +2,7 @@
  * Bounded passive help layout. All drawing respects the canvas damage clip.
  * Text offsets remain those of the parser (including inline object bytes). */
 #include "help.h"
+#include "l10n.h"
 #include "../desktop/theme.h"
 #include <errno.h>
 #include <stdlib.h>
@@ -41,7 +42,7 @@ static void image_draw(struct du_canvas *c,const struct hf_image *i,struct du_re
 {
     if (!i->rgba) {
         du_outline(c,box,0x9a3030);
-        du_text_fit(c,box.x+3,box.y+3,box.w-6,i->alt[0] ? i->alt : "Image unavailable",0x9a3030);
+        du_text_fit(c,box.x+3,box.y+3,box.w-6,i->alt[0] ? i->alt : _("Image unavailable"),0x9a3030);
         return;
     }
     struct du_rect visible=du_intersection(box,c->clip);
@@ -191,7 +192,7 @@ void help_surface_event(struct help_app *a,const struct du_event *e)
             help_render_page(p,NULL,body(a),a->external_offset,a->page_scroll,0,NULL,e->x,e->y,&hit);
             for (unsigned i=0;i<p->link_count;i++) if (hit>=p->links[i].start && hit<p->links[i].end) {
                 int error=help_follow(a,p->links[i].target);
-                if (error) du_message(a->ui,H_D_INFO,"CiukiOS Help","This help link could not be opened.",DU_DLG_ICON_WARNING,NULL,0,0,0);
+                if (error) du_message(a->ui,H_D_INFO,_("CiukiOS Help"),_("This help link could not be opened."),DU_DLG_ICON_WARNING,NULL,0,0,0);
                 return;
             }
         } else if (e->index==DU_POINTER_CANCEL) a->ta.drag=DU_TA_DRAG_NONE;

@@ -2,6 +2,7 @@
  * Native Briefcase relationships. RK-mobile chapter 19. The persisted format
  * is CiukiOS-specific; no Windows Briefcase database compatibility is implied. */
 #include <unistd.h>
+#include "l10n.h"
 #include <signal.h>
 #include "briefcase.h"
 #include "../../src/kernel/include/ciuki/sha256.h"
@@ -680,6 +681,6 @@ int bc_split(struct briefcase *b,unsigned i)
 }
 const char *bc_status_name(enum bc_status status)
 {
-    static const char *const names[]={"Up-to-date","Update Briefcase copy","Update original","Conflict: both changed","Original unavailable","Copy missing","Cannot read files"};
-    return (unsigned)status<sizeof(names)/sizeof(*names) ? names[status] : "Unknown";
+    static const char *const names[]={N_("Up-to-date"),N_("Update Briefcase copy"),N_("Update original"),N_("Conflict: both changed"),N_("Original unavailable"),N_("Copy missing"),N_("Cannot read files")};
+    return (unsigned)status<sizeof(names)/sizeof(*names) ? _(names[status]) : _("Unknown");
 }

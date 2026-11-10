@@ -11,6 +11,16 @@
 #include "dialer_model.h"
 #include "../../sdk/win32/tapi32/core.h"
 
+/* fx-l10n: DIALER.EXE is a freestanding Win32 program (no libc, no intl runtime).
+ * N_()/NC_() only mark the msgids for scripts/l10n.py; dtr() translates them from
+ * the table at the end of this file (generated from apps/accessories/po/it.po and
+ * checked by tests/host/l10n/test_apps.py, Windows-1252 strings). */
+#define N_(s) s
+#define NC_(c, s) s
+struct dialer_tr { const char *en, *it; };
+static const char *dtr(const char *s);
+extern uint16_t W32API GetUserDefaultUILanguage(void);
+
 extern char *W32API GetCommandLineA(void);
 extern void W32API ExitProcess(uint32_t);
 extern void W32API GetLocalTime(SYSTEMTIME *);
@@ -76,7 +86,7 @@ static int st_remove(void *ctx, const char *name)
 static const struct dialer_store store = {0, st_get, st_set, st_remove};
 static void save(void)
 {
-    if (dialer_save(&store, &book)) MessageBoxA(window, "Phone Dialer could not save its settings.", "Phone Dialer", MB_OK | MB_ICONEXCLAMATION);
+    if (dialer_save(&store, &book)) MessageBoxA(window, dtr(N_("Phone Dialer could not save its settings.")), dtr(N_("Phone Dialer")), MB_OK | MB_ICONEXCLAMATION);
 }
 
 /* ---- dialog templates ---- */
@@ -131,7 +141,7 @@ static intptr_t W32API status_proc(HWND h, UINT m, WPARAM w, LPARAM l)
     if (m == WM_INITDIALOG) {
         status_dialog = h;
         SetDlgItemTextA(h, D_NUMBER, current.number);
-        SetDlgItemTextA(h, D_NAME, current.name[0] ? current.name : "(no name)");
+        SetDlgItemTextA(h, D_NAME, current.name[0] ? current.name : dtr(N_("(no name)")));
         SetDlgItemTextA(h, D_STATUS, status_text);
         EnableWindow(GetDlgItem(h, IDOK), 0);
         return 1;
@@ -140,7 +150,7 @@ static intptr_t W32API status_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         EnableWindow(GetDlgItem(h, IDOK), connected);
         if (!calling) {
             if (closing) { status_dialog = 0; EndDialog(h, 0); }
-            else { SetDlgItemTextA(h, IDCANCEL, "Close"); EnableWindow(GetDlgItem(h, IDCANCEL), 1); }
+            else { SetDlgItemTextA(h, IDCANCEL, dtr(N_("Close"))); EnableWindow(GetDlgItem(h, IDCANCEL), 1); }
         }
         return 1;
     }
@@ -152,7 +162,7 @@ static intptr_t W32API status_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         closing = 1;
         if (call && !drop_request) { drop_request = lineDrop(call, 0, 0); if (drop_request < 0) drop_request = 0; }
         if (!call || !calling) { status_dialog = 0; EndDialog(h, 0); }
-        else { status(talked ? "You can talk now. The modem is leaving the line..." : "Hanging up..."); EnableWindow(GetDlgItem(h, IDOK), 0); EnableWindow(GetDlgItem(h, IDCANCEL), 0); }
+        else { status(talked ? dtr(N_("You can talk now. The modem is leaving the line...")) : dtr(N_("Hanging up..."))); EnableWindow(GetDlgItem(h, IDOK), 0); EnableWindow(GetDlgItem(h, IDCANCEL), 0); }
         return 1;
     }
     if (m == WM_CLOSE) { SendMessageA(h, WM_COMMAND, IDCANCEL, 0); return 1; }
@@ -174,27 +184,27 @@ static void W32API tapi_event(DWORD device, DWORD message, DWORD_PTR instance_da
     (void)instance_data; (void)p3;
     if (message == LINE_REQUEST) { request_pending = 1; if (!calling) check_requests(); return; }
     if (message == LINE_REPLY) {
-        if ((LONG)p1 == make_request && p2) { status("The call could not be placed. Check the modem and its connection."); calling = 0; call = 0; finish_log(); if (status_dialog) SendMessageA(status_dialog, WM_USER + 1, 0, 0); }
+        if ((LONG)p1 == make_request && p2) { status(dtr(N_("The call could not be placed. Check the modem and its connection."))); calling = 0; call = 0; finish_log(); if (status_dialog) SendMessageA(status_dialog, WM_USER + 1, 0, 0); }
         return;
     }
     if (message != LINE_CALLSTATE || (HCALL)(uintptr_t)device != call) return;
     switch (p1) {
-    case LINECALLSTATE_DIALTONE: status("Waiting for a dial tone..."); break;
-    case LINECALLSTATE_DIALING: status("Dialing..."); break;
-    case LINECALLSTATE_PROCEEDING: status("Dialing..."); break;
+    case LINECALLSTATE_DIALTONE: status(dtr(N_("Waiting for a dial tone..."))); break;
+    case LINECALLSTATE_DIALING: status(dtr(N_("Dialing..."))); break;
+    case LINECALLSTATE_PROCEEDING: status(dtr(N_("Dialing..."))); break;
     case LINECALLSTATE_CONNECTED:
         connected = 1; started = GetTickCount();
-        status("Lift the receiver, and then click Talk. To disconnect, click Hang Up.");
+        status(dtr(N_("Lift the receiver, and then click Talk. To disconnect, click Hang Up.")));
         if (status_dialog) SendMessageA(status_dialog, WM_USER + 1, 0, 0);
         break;
     case LINECALLSTATE_DISCONNECTED:
-        status(p2 == LINEDISCONNECTMODE_BUSY ? "The line is busy." : p2 == LINEDISCONNECTMODE_NODIALTONE ? "There is no dial tone. Check that the phone line is connected." :
-               p2 == LINEDISCONNECTMODE_NOANSWER ? "There was no answer." : "The call could not be completed.");
+        status(p2 == LINEDISCONNECTMODE_BUSY ? dtr(N_("The line is busy.")) : p2 == LINEDISCONNECTMODE_NODIALTONE ? dtr(N_("There is no dial tone. Check that the phone line is connected.")) :
+               p2 == LINEDISCONNECTMODE_NOANSWER ? dtr(N_("There was no answer.")) : dtr(N_("The call could not be completed.")));
         connected = 0;
         if (!drop_request) { drop_request = lineDrop(call, 0, 0); if (drop_request < 0) drop_request = 0; }
         break;
     case LINECALLSTATE_IDLE:
-        if (!talked && status_text[0] && connected) status("Disconnected.");
+        if (!talked && status_text[0] && connected) status(dtr(N_("Disconnected.")));
         call_ended();
         break;
     default: break;
@@ -203,8 +213,8 @@ static void W32API tapi_event(DWORD device, DWORD message, DWORD_PTR instance_da
 static void dial(const char *typed, const char *name)
 {
     if (calling) return;
-    if (!dialer_valid_number(typed)) { MessageBoxA(window, "Type a telephone number of up to 40 digits. Use + and parentheses for international numbers, for example +1 (425) 555-0100.", "Phone Dialer", MB_OK | MB_ICONEXCLAMATION); return; }
-    if (!lines) { MessageBoxA(window, "No modem is installed. Install a modem in Control Panel > Modems.", "Phone Dialer", MB_OK | MB_ICONEXCLAMATION); return; }
+    if (!dialer_valid_number(typed)) { MessageBoxA(window, dtr(N_("Type a telephone number of up to 40 digits. Use + and parentheses for international numbers, for example +1 (425) 555-0100.")), dtr(N_("Phone Dialer")), MB_OK | MB_ICONEXCLAMATION); return; }
+    if (!lines) { MessageBoxA(window, dtr(N_("No modem is installed. Install a modem in Control Panel > Modems.")), dtr(N_("Phone Dialer")), MB_OK | MB_ICONEXCLAMATION); return; }
     char country[8], area[8], canonical[TC_ADDRESS];
     uint32_t code = 1;
     if (tapiGetLocationInfoA(country, area)) { country[0] = '1'; country[1] = 0; area[0] = 0; }
@@ -214,10 +224,10 @@ static void dial(const char *typed, const char *name)
     LINETRANSLATEOUTPUT *t = (LINETRANSLATEOUTPUT *)out;
     t->dwTotalSize = sizeof(out);
     if (lineTranslateAddressA(app, book.line < lines ? book.line : 0, versions[0], canonical, 0, 0, t)) {
-        MessageBoxA(window, "The number cannot be dialed from the current location. Check Tools > Dialing Properties.", "Phone Dialer", MB_OK | MB_ICONEXCLAMATION);
+        MessageBoxA(window, dtr(N_("The number cannot be dialed from the current location. Check Tools > Dialing Properties.")), dtr(N_("Phone Dialer")), MB_OK | MB_ICONEXCLAMATION);
         return;
     }
-    if (!open_line()) { MessageBoxA(window, "The modem is in use by another program, or it could not be opened.", "Phone Dialer", MB_OK | MB_ICONEXCLAMATION); return; }
+    if (!open_line()) { MessageBoxA(window, dtr(N_("The modem is in use by another program, or it could not be opened.")), dtr(N_("Phone Dialer")), MB_OK | MB_ICONEXCLAMATION); return; }
     static uint8_t params[sizeof(LINECALLPARAMS) + 2 * DIALER_NAME + 16];
     for (unsigned i = 0; i < sizeof(params); i++) params[i] = 0;
     LINECALLPARAMS *cp = (LINECALLPARAMS *)params;
@@ -236,8 +246,8 @@ static void dial(const char *typed, const char *name)
     make_request = lineMakeCallA(line, &call, (const char *)out + t->dwDialableStringOffset, 0, cp);
     if (make_request <= 0) {
         call = 0;
-        MessageBoxA(window, make_request == (LONG)LINEERR_RESOURCEUNAVAIL || make_request == (LONG)LINEERR_CALLUNAVAIL ? "The modem is in use by another program." :
-                    "The call could not be placed.", "Phone Dialer", MB_OK | MB_ICONEXCLAMATION);
+        MessageBoxA(window, make_request == (LONG)LINEERR_RESOURCEUNAVAIL || make_request == (LONG)LINEERR_CALLUNAVAIL ? dtr(N_("The modem is in use by another program.")) :
+                    dtr(N_("The call could not be placed.")), dtr(N_("Phone Dialer")), MB_OK | MB_ICONEXCLAMATION);
         current.number[0] = 0;
         return;
     }
@@ -247,14 +257,14 @@ static void dial(const char *typed, const char *name)
     for (unsigned i = 0; i < book.recents; i++) SendMessageA(number_box, CB_ADDSTRING, 0, (LPARAM)book.recent[i]);
     SetWindowTextA(number_box, typed);
     save();
-    status("Dialing...");
+    status(dtr(N_("Dialing...")));
     struct tpl d = {template_buffer, 0};
-    begin(&d, 220, 104, "Dialing");
-    item(&d, 0xffff, STATIC, 0, 8, 8, 40, 10, "Number:"); item(&d, D_NUMBER, STATIC, 0, 52, 8, 160, 10, "");
-    item(&d, 0xffff, STATIC, 0, 8, 22, 40, 10, "Name:"); item(&d, D_NAME, STATIC, 0, 52, 22, 160, 10, "");
+    begin(&d, 220, 104, dtr(N_("Dialing")));
+    item(&d, 0xffff, STATIC, 0, 8, 8, 40, 10, dtr(N_("Number:"))); item(&d, D_NUMBER, STATIC, 0, 52, 8, 160, 10, "");
+    item(&d, 0xffff, STATIC, 0, 8, 22, 40, 10, dtr(N_("Name:"))); item(&d, D_NAME, STATIC, 0, 52, 22, 160, 10, "");
     item(&d, D_STATUS, STATIC, 0, 8, 40, 204, 34, "");
-    item(&d, IDOK, BUTTON, WS_TABSTOP | BS_DEFPUSHBUTTON, 104, 82, 50, 14, "&Talk");
-    item(&d, IDCANCEL, BUTTON, WS_TABSTOP, 162, 82, 50, 14, "&Hang Up");
+    item(&d, IDOK, BUTTON, WS_TABSTOP | BS_DEFPUSHBUTTON, 104, 82, 50, 14, dtr(NC_("dialog:dialer-call", "&Talk")));
+    item(&d, IDCANCEL, BUTTON, WS_TABSTOP, 162, 82, 50, 14, dtr(NC_("dialog:dialer-call", "&Hang Up")));
     run_dialog(&d, status_proc, 0);
     status_dialog = 0;
 }
@@ -289,7 +299,7 @@ static intptr_t W32API speed_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         e = (struct speed_edit *)l;
         for (unsigned i = 0; i < DIALER_SPEED; i++) {
             char row[DIALER_NAME + DIALER_NUMBER + 8]; row[0] = (char)('1' + i); row[1] = ' '; row[2] = 0;
-            tc_append(row, sizeof(row), book.speed[i].number[0] ? book.speed[i].name : "(empty)");
+            tc_append(row, sizeof(row), book.speed[i].number[0] ? book.speed[i].name : dtr(N_("(empty)")));
             SendDlgItemMessageA(h, S_LIST, LB_ADDSTRING, 0, (LPARAM)row);
         }
         SendDlgItemMessageA(h, S_LIST, LB_SETCURSEL, e->slot, 0);
@@ -305,14 +315,14 @@ static intptr_t W32API speed_proc(HWND h, UINT m, WPARAM w, LPARAM l)
     } else if (id == IDOK || id == S_DIAL) {
         char name[DIALER_NAME], number[DIALER_NUMBER];
         get(h, S_NAME, name, sizeof(name)); get(h, S_NUMBER, number, sizeof(number));
-        if (dialer_set_speed(&book, e->slot, name, number)) { MessageBoxA(h, "Type a name and a telephone number of up to 40 digits.", "Speed Dial", MB_OK | MB_ICONEXCLAMATION); return 1; }
+        if (dialer_set_speed(&book, e->slot, name, number)) { MessageBoxA(h, dtr(N_("Type a name and a telephone number of up to 40 digits.")), dtr(N_("Speed Dial")), MB_OK | MB_ICONEXCLAMATION); return 1; }
         save(); speed_labels();
         e->dial = id == S_DIAL;
         EndDialog(h, IDOK);
     } else if (id == S_CLEAR) {
         dialer_set_speed(&book, e->slot, "", ""); save(); speed_labels();
         SetDlgItemTextA(h, S_NAME, ""); SetDlgItemTextA(h, S_NUMBER, "");
-        char row[12] = "1 (empty)"; row[0] = (char)('1' + e->slot);
+        char row[32]; row[0] = (char)('1' + e->slot); row[1] = ' '; row[2] = 0; tc_append(row, sizeof(row), dtr(N_("(empty)")));
         SendDlgItemMessageA(h, S_LIST, LB_DELETESTRING, e->slot, 0); SendDlgItemMessageA(h, S_LIST, LB_INSERTSTRING, e->slot, (LPARAM)row);
         SendDlgItemMessageA(h, S_LIST, LB_SETCURSEL, e->slot, 0);
     } else if (id == IDCANCEL) EndDialog(h, IDCANCEL);
@@ -321,14 +331,14 @@ static intptr_t W32API speed_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 static void edit_speed(unsigned slot)
 {
     struct tpl d = {template_buffer, 0};
-    begin(&d, 250, 132, "Program Speed Dial");
+    begin(&d, 250, 132, dtr(N_("Program Speed Dial")));
     item(&d, S_LIST, LISTBOX, WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY, 8, 8, 100, 96, "");
-    item(&d, 0xffff, STATIC, 0, 116, 8, 126, 10, "&Name:"); item(&d, S_NAME, EDIT, WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, 116, 20, 126, 13, "");
-    item(&d, 0xffff, STATIC, 0, 116, 40, 126, 10, "Number to &dial:"); item(&d, S_NUMBER, EDIT, WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, 116, 52, 126, 13, "");
-    item(&d, S_CLEAR, BUTTON, WS_TABSTOP, 116, 72, 60, 14, "C&lear");
-    item(&d, IDOK, BUTTON, WS_TABSTOP | BS_DEFPUSHBUTTON, 8, 112, 54, 14, "&Save");
-    item(&d, S_DIAL, BUTTON, WS_TABSTOP, 68, 112, 72, 14, "Save and &Dial");
-    item(&d, IDCANCEL, BUTTON, WS_TABSTOP, 188, 112, 54, 14, "Cancel");
+    item(&d, 0xffff, STATIC, 0, 116, 8, 126, 10, dtr(NC_("dialog:dialer-speed", "&Name:"))); item(&d, S_NAME, EDIT, WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, 116, 20, 126, 13, "");
+    item(&d, 0xffff, STATIC, 0, 116, 40, 126, 10, dtr(NC_("dialog:dialer-speed", "Number to &dial:"))); item(&d, S_NUMBER, EDIT, WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, 116, 52, 126, 13, "");
+    item(&d, S_CLEAR, BUTTON, WS_TABSTOP, 116, 72, 60, 14, dtr(NC_("dialog:dialer-speed", "C&lear")));
+    item(&d, IDOK, BUTTON, WS_TABSTOP | BS_DEFPUSHBUTTON, 8, 112, 54, 14, dtr(NC_("dialog:dialer-speed", "&Save")));
+    item(&d, S_DIAL, BUTTON, WS_TABSTOP, 68, 112, 72, 14, dtr(NC_("dialog:dialer-speed", "Save and &Dial")));
+    item(&d, IDCANCEL, BUTTON, WS_TABSTOP, 188, 112, 54, 14, dtr(N_("Cancel")));
     struct speed_edit e = {slot, 0};
     if (run_dialog(&d, speed_proc, (LPARAM)&e) == IDOK && e.dial && book.speed[e.slot].number[0]) dial(book.speed[e.slot].number, book.speed[e.slot].name);
 }
@@ -353,7 +363,7 @@ static intptr_t W32API log_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         EndDialog(h, IDOK);
         dial(pick.number, pick.name);
     } else if (id == L_CLEAR) {
-        if (MessageBoxA(h, "Delete all entries in the call log?", "Call Log", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+        if (MessageBoxA(h, dtr(N_("Delete all entries in the call log?")), dtr(N_("Call Log")), MB_YESNO | MB_ICONQUESTION) == IDYES) {
             dialer_log_clear(&book); save(); SendDlgItemMessageA(h, L_LIST, LB_RESETCONTENT, 0, 0);
         }
     } else if (id == IDCANCEL) EndDialog(h, IDCANCEL);
@@ -362,11 +372,11 @@ static intptr_t W32API log_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 static void show_log(void)
 {
     struct tpl d = {template_buffer, 0};
-    begin(&d, 300, 180, "Call Log");
+    begin(&d, 300, 180, dtr(N_("Call Log")));
     item(&d, L_LIST, LISTBOX, WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_USETABSTOPS, 8, 8, 284, 140, "");
-    item(&d, L_DIAL, BUTTON, WS_TABSTOP, 8, 158, 54, 14, "&Dial");
-    item(&d, L_CLEAR, BUTTON, WS_TABSTOP, 68, 158, 60, 14, "&Clear Log");
-    item(&d, IDCANCEL, BUTTON, WS_TABSTOP | BS_DEFPUSHBUTTON, 238, 158, 54, 14, "Close");
+    item(&d, L_DIAL, BUTTON, WS_TABSTOP, 8, 158, 54, 14, dtr(NC_("dialog:dialer-log", "&Dial")));
+    item(&d, L_CLEAR, BUTTON, WS_TABSTOP, 68, 158, 60, 14, dtr(NC_("dialog:dialer-log", "&Clear Log")));
+    item(&d, IDCANCEL, BUTTON, WS_TABSTOP | BS_DEFPUSHBUTTON, 238, 158, 54, 14, dtr(N_("Close")));
     run_dialog(&d, log_proc, 0);
 }
 
@@ -378,7 +388,7 @@ static intptr_t W32API connect_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         static uint8_t caps_buf[1024];
         for (DWORD i = 0; i < lines; i++) {
             LINEDEVCAPS *c = (LINEDEVCAPS *)caps_buf; c->dwTotalSize = sizeof(caps_buf);
-            const char *name = !lineGetDevCapsA(app, i, versions[i], 0, c) && c->dwLineNameSize ? (const char *)caps_buf + c->dwLineNameOffset : "Line";
+            const char *name = !lineGetDevCapsA(app, i, versions[i], 0, c) && c->dwLineNameSize ? (const char *)caps_buf + c->dwLineNameOffset : dtr(N_("Line"));
             SendDlgItemMessageA(h, C_LINE, CB_ADDSTRING, 0, (LPARAM)name);
         }
         SendDlgItemMessageA(h, C_LINE, CB_SETCURSEL, book.line < lines ? book.line : 0, 0);
@@ -403,13 +413,13 @@ static intptr_t W32API connect_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 static void connect_using(void)
 {
     struct tpl d = {template_buffer, 0};
-    begin(&d, 260, 96, "Connect Using");
-    item(&d, 0xffff, STATIC, 0, 8, 8, 40, 10, "&Line:");
+    begin(&d, 260, 96, dtr(N_("Connect Using")));
+    item(&d, 0xffff, STATIC, 0, 8, 8, 40, 10, dtr(NC_("dialog:dialer-connect", "&Line:")));
     item(&d, C_LINE, COMBO, WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST, 50, 6, 140, 100, "");
-    item(&d, C_PROPS, BUTTON, WS_TABSTOP, 196, 5, 56, 14, "Line &Properties");
-    item(&d, C_REQUESTS, BUTTON, WS_TABSTOP | BS_AUTOCHECKBOX, 8, 34, 244, 20, "&Use Phone Dialer to handle voice call requests from other programs");
+    item(&d, C_PROPS, BUTTON, WS_TABSTOP, 196, 5, 56, 14, dtr(NC_("dialog:dialer-connect", "Line &Properties")));
+    item(&d, C_REQUESTS, BUTTON, WS_TABSTOP | BS_AUTOCHECKBOX, 8, 34, 244, 20, dtr(NC_("dialog:dialer-connect", "&Use Phone Dialer to handle voice call requests from other programs")));
     item(&d, IDOK, BUTTON, WS_TABSTOP | BS_DEFPUSHBUTTON, 140, 74, 54, 14, "OK");
-    item(&d, IDCANCEL, BUTTON, WS_TABSTOP, 198, 74, 54, 14, "Cancel");
+    item(&d, IDCANCEL, BUTTON, WS_TABSTOP, 198, 74, 54, 14, dtr(N_("Cancel")));
     run_dialog(&d, connect_proc, 0);
 }
 
@@ -436,9 +446,9 @@ static void command(unsigned id)
         if (!tapiGetLocationInfoA(country, area)) tc_atou(country, &code); else area[0] = 0;
         int have = number[0] && !dialer_canonical(code, area, number, canonical, sizeof(canonical));
         LONG e = lineTranslateDialogA(app, book.line < lines ? book.line : 0, TAPI_CURRENT_VERSION, window, have ? canonical : 0);
-        if (e && e != (LONG)LINEERR_INUSE) MessageBoxA(window, "Dialing Properties could not be opened.", "Phone Dialer", MB_OK | MB_ICONEXCLAMATION);
+        if (e && e != (LONG)LINEERR_INUSE) MessageBoxA(window, dtr(N_("Dialing Properties could not be opened.")), dtr(N_("Phone Dialer")), MB_OK | MB_ICONEXCLAMATION);
     } else if (id == M_LOG) show_log();
-    else if (id == M_ABOUT) MessageBoxA(window, "Phone Dialer\r\n\r\nDials voice calls through your modem, using the location and calling card information in Dialing Properties.", "About Phone Dialer", MB_OK | MB_ICONASTERISK);
+    else if (id == M_ABOUT) MessageBoxA(window, dtr(N_("Phone Dialer\r\n\r\nDials voice calls through your modem, using the location and calling card information in Dialing Properties.")), dtr(N_("About Phone Dialer")), MB_OK | MB_ICONASTERISK);
     else if (id == M_EXIT) PostMessageA(window, WM_CLOSE, 0, 0);
 }
 static LRESULT W32API window_proc(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -452,7 +462,7 @@ static LRESULT W32API window_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     if (m == WM_CLOSE) {
-        if (calling && MessageBoxA(h, "A call is in progress. Hang up and close Phone Dialer?", "Phone Dialer", MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
+        if (calling && MessageBoxA(h, dtr(N_("A call is in progress. Hang up and close Phone Dialer?")), dtr(N_("Phone Dialer")), MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
         if (call) lineDrop(call, 0, 0);
         DestroyWindow(h);
         return 0;
@@ -465,17 +475,17 @@ static HWND child(const char *klass, const char *label, DWORD style, int x, int 
 static HMENU menus(void)
 {
     HMENU bar = CreateMenu(), file = CreatePopupMenu(), edit = CreatePopupMenu(), tools = CreatePopupMenu(), help = CreatePopupMenu();
-    AppendMenuA(file, MF_STRING, M_EXIT, "E&xit");
-    AppendMenuA(edit, MF_STRING, M_SPEED, "&Speed Dial...");
-    AppendMenuA(tools, MF_STRING, M_CONNECT, "&Connect Using...");
-    AppendMenuA(tools, MF_STRING, M_DIALPROPS, "&Dialing Properties...");
+    AppendMenuA(file, MF_STRING, M_EXIT, dtr(NC_("menu:dialer-main", "E&xit")));
+    AppendMenuA(edit, MF_STRING, M_SPEED, dtr(NC_("menu:dialer-main", "&Speed Dial...")));
+    AppendMenuA(tools, MF_STRING, M_CONNECT, dtr(NC_("menu:dialer-main", "&Connect Using...")));
+    AppendMenuA(tools, MF_STRING, M_DIALPROPS, dtr(NC_("menu:dialer-main", "&Dialing Properties...")));
     AppendMenuA(tools, MF_SEPARATOR, 0, 0);
-    AppendMenuA(tools, MF_STRING, M_LOG, "Show &Log");
-    AppendMenuA(help, MF_STRING, M_ABOUT, "&About Phone Dialer");
-    AppendMenuA(bar, MF_POPUP, (uintptr_t)file, "&File");
-    AppendMenuA(bar, MF_POPUP, (uintptr_t)edit, "&Edit");
-    AppendMenuA(bar, MF_POPUP, (uintptr_t)tools, "&Tools");
-    AppendMenuA(bar, MF_POPUP, (uintptr_t)help, "&Help");
+    AppendMenuA(tools, MF_STRING, M_LOG, dtr(NC_("menu:dialer-main", "Show &Log")));
+    AppendMenuA(help, MF_STRING, M_ABOUT, dtr(NC_("menu:dialer-main", "&About Phone Dialer")));
+    AppendMenuA(bar, MF_POPUP, (uintptr_t)file, dtr(NC_("menu:dialer-bar", "&File")));
+    AppendMenuA(bar, MF_POPUP, (uintptr_t)edit, dtr(NC_("menu:dialer-bar", "&Edit")));
+    AppendMenuA(bar, MF_POPUP, (uintptr_t)tools, dtr(NC_("menu:dialer-bar", "&Tools")));
+    AppendMenuA(bar, MF_POPUP, (uintptr_t)help, dtr(NC_("menu:dialer-bar", "&Help")));
     return bar;
 }
 void W32API entry(void)
@@ -485,22 +495,22 @@ void W32API entry(void)
     WNDCLASSA wc = {0};
     wc.lpfnWndProc = window_proc; wc.hInstance = instance; wc.hbrBackground = (HBRUSH)(uintptr_t)16; wc.lpszClassName = "CiukiPhoneDialer";
     if (!RegisterClassA(&wc)) ExitProcess(1);
-    window = CreateWindowExA(0, wc.lpszClassName, "Phone Dialer", 0x00ca0000u, 120, 90, 320, 330, 0, menus(), instance, 0);
+    window = CreateWindowExA(0, wc.lpszClassName, dtr(N_("Phone Dialer")), 0x00ca0000u, 120, 90, 320, 330, 0, menus(), instance, 0);
     if (!window) ExitProcess(1);
-    child("STATIC", "&Number to dial:", 0, 12, 10, 200, 18, 0xffff);
+    child("STATIC", dtr(NC_("dialog:dialer", "&Number to dial:")), 0, 12, 10, 200, 18, 0xffff);
     number_box = child("COMBOBOX", "", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWN | CBS_AUTOHSCROLL, 12, 30, 200, 200, ID_NUMBER);
     SendMessageA(number_box, CB_LIMITTEXT, DIALER_NUMBER - 1, 0);
     for (unsigned i = 0; i < book.recents; i++) SendMessageA(number_box, CB_ADDSTRING, 0, (LPARAM)book.recent[i]);
-    child("BUTTON", "&Dial", WS_TABSTOP | BS_DEFPUSHBUTTON, 222, 28, 76, 26, ID_DIAL);
-    static const char *const keys[] = {"1", "2 ABC", "3 DEF", "4 GHI", "5 JKL", "6 MNO", "7 PQRS", "8 TUV", "9 WXYZ", "*", "0", "#"};
+    child("BUTTON", dtr(NC_("dialog:dialer", "&Dial")), WS_TABSTOP | BS_DEFPUSHBUTTON, 222, 28, 76, 26, ID_DIAL);
+    static const char *const keys[] = {"1", "2 ABC", "3 DEF", "4 GHI", "5 JKL", "6 MNO", "7 PQRS", "8 TUV", "9 WXYZ", "*", "0", "#"};  /* l10n-ignore */
     for (unsigned i = 0; i < 12; i++) child("BUTTON", keys[i], WS_TABSTOP, 12 + (int)(i % 3) * 64, 66 + (int)(i / 3) * 40, 60, 36, ID_KEYS + i);
-    child("STATIC", "Speed dial", 0, 210, 66, 90, 16, 0xffff);
+    child("STATIC", dtr(N_("Speed dial")), 0, 210, 66, 90, 16, 0xffff);
     for (unsigned i = 0; i < DIALER_SPEED; i++) speed_buttons[i] = child("BUTTON", "", WS_TABSTOP, 210, 84 + (int)i * 26, 90, 24, ID_SPEED + i);
     speed_labels();
     DWORD version = TAPI_CURRENT_VERSION;
     LINEINITIALIZEEXPARAMS p = {0};
     p.dwTotalSize = sizeof(p); p.dwOptions = LINEINITIALIZEEXOPTION_USEHIDDENWINDOW;
-    if (lineInitializeExA(&app, instance, tapi_event, "Phone Dialer", &lines, &version, &p)) { app = 0; lines = 0; }
+    if (lineInitializeExA(&app, instance, tapi_event, "Phone Dialer", &lines, &version, &p)) { app = 0; lines = 0; }  /* l10n-ignore: TAPI application name */
     for (DWORD i = 0; app && i < lines && i < 16; i++) {
         LINEEXTENSIONID ext;
         if (lineNegotiateAPIVersion(app, i, 0x00010004, TAPI_CURRENT_VERSION, &versions[i], &ext)) versions[i] = 0x00010004;
@@ -518,3 +528,86 @@ void W32API entry(void)
     save();
     ExitProcess(0);
 }
+
+/* BEGIN generated dialer table (tests/host/l10n/test_apps.py, CIUKI_L10N_WRITE_DIALER=1) */
+static const struct dialer_tr dialer_it[] = {
+    {"&About Phone Dialer", "&Informazioni su Composizione numeri"},  /* l10n-ignore */
+    {"&Clear Log", "Cancella &registro"},  /* l10n-ignore */
+    {"&Connect Using...", "&Connetti tramite..."},  /* l10n-ignore */
+    {"&Dial", "&Componi"},  /* l10n-ignore */
+    {"&Dialing Properties...", "&Propriet\340 di composizione..."},  /* l10n-ignore */
+    {"&Edit", "&Modifica"},  /* l10n-ignore */
+    {"&File", "&File"},  /* l10n-ignore */
+    {"&Hang Up", "&Riaggancia"},  /* l10n-ignore */
+    {"&Help", "&?"},  /* l10n-ignore */
+    {"&Line:", "&Linea:"},  /* l10n-ignore */
+    {"&Name:", "&Nome:"},  /* l10n-ignore */
+    {"&Number to dial:", "&Numero da comporre:"},  /* l10n-ignore */
+    {"&Save", "&Salva"},  /* l10n-ignore */
+    {"&Speed Dial...", "&Selezione rapida..."},  /* l10n-ignore */
+    {"&Talk", "&Parla"},  /* l10n-ignore */
+    {"&Tools", "&Strumenti"},  /* l10n-ignore */
+    {"&Use Phone Dialer to handle voice call requests from other programs", "&Usa Composizione numeri per gestire le richieste di chiamate vocali da altri programmi"},  /* l10n-ignore */
+    {"(empty)", "(vuoto)"},  /* l10n-ignore */
+    {"(no name)", "(senza nome)"},  /* l10n-ignore */
+    {"A call is in progress. Hang up and close Phone Dialer?", "\310 in corso una chiamata. Riagganciare e chiudere Composizione numeri?"},  /* l10n-ignore */
+    {"About Phone Dialer", "Informazioni su Composizione numeri"},  /* l10n-ignore */
+    {"C&lear", "&Cancella"},  /* l10n-ignore */
+    {"Call Log", "Registro chiamate"},  /* l10n-ignore */
+    {"Cancel", "Annulla"},  /* l10n-ignore */
+    {"Close", "Chiudi"},  /* l10n-ignore */
+    {"Connect Using", "Connetti tramite"},  /* l10n-ignore */
+    {"Delete all entries in the call log?", "Eliminare tutte le voci del registro chiamate?"},  /* l10n-ignore */
+    {"Dialing", "Composizione in corso"},  /* l10n-ignore */
+    {"Dialing Properties could not be opened.", "Impossibile aprire Propriet\340 di composizione."},  /* l10n-ignore */
+    {"Dialing...", "Composizione in corso..."},  /* l10n-ignore */
+    {"Disconnected.", "Disconnesso."},  /* l10n-ignore */
+    {"E&xit", "&Esci"},  /* l10n-ignore */
+    {"Hanging up...", "Riaggancio in corso..."},  /* l10n-ignore */
+    {"Lift the receiver, and then click Talk. To disconnect, click Hang Up.", "Sollevare la cornetta, quindi fare clic su Parla. Per disconnettersi, fare clic su Riaggancia."},  /* l10n-ignore */
+    {"Line", "Linea"},  /* l10n-ignore */
+    {"Line &Properties", "&Propriet\340 linea"},  /* l10n-ignore */
+    {"Name:", "Nome:"},  /* l10n-ignore */
+    {"No modem is installed. Install a modem in Control Panel > Modems.", "Nessun modem installato. Installare un modem da Pannello di controllo > Modem."},  /* l10n-ignore */
+    {"Number to &dial:", "Numero da co&mporre:"},  /* l10n-ignore */
+    {"Number:", "Numero:"},  /* l10n-ignore */
+    {"Phone Dialer", "Composizione numeri"},  /* l10n-ignore */
+    {"Phone Dialer\r\n\r\nDials voice calls through your modem, using the location and calling card information in Dialing Properties.", "Composizione numeri\r\n\r\nEffettua chiamate vocali tramite il modem, usando le informazioni su localit\340 e carta telefonica contenute in Propriet\340 di composizione."},  /* l10n-ignore */
+    {"Phone Dialer could not save its settings.", "Composizione numeri non \350 riuscito a salvare le impostazioni."},  /* l10n-ignore */
+    {"Program Speed Dial", "Programma selezione rapida"},  /* l10n-ignore */
+    {"Save and &Dial", "Salva e c&omponi"},  /* l10n-ignore */
+    {"Show &Log", "Mostra &registro"},  /* l10n-ignore */
+    {"Speed Dial", "Selezione rapida"},  /* l10n-ignore */
+    {"Speed dial", "Selezione rapida"},  /* l10n-ignore */
+    {"The call could not be completed.", "Impossibile completare la chiamata."},  /* l10n-ignore */
+    {"The call could not be placed.", "Impossibile effettuare la chiamata."},  /* l10n-ignore */
+    {"The call could not be placed. Check the modem and its connection.", "Impossibile effettuare la chiamata. Controllare il modem e la relativa connessione."},  /* l10n-ignore */
+    {"The line is busy.", "La linea \350 occupata."},  /* l10n-ignore */
+    {"The modem is in use by another program, or it could not be opened.", "Il modem \350 in uso da un altro programma oppure non \350 stato possibile aprirlo."},  /* l10n-ignore */
+    {"The modem is in use by another program.", "Il modem \350 in uso da un altro programma."},  /* l10n-ignore */
+    {"The number cannot be dialed from the current location. Check Tools > Dialing Properties.", "Impossibile comporre il numero dalla posizione corrente. Controllare Strumenti > Propriet\340 di composizione."},  /* l10n-ignore */
+    {"There is no dial tone. Check that the phone line is connected.", "Segnale di linea assente. Verificare che la linea telefonica sia collegata."},  /* l10n-ignore */
+    {"There was no answer.", "Nessuna risposta."},  /* l10n-ignore */
+    {"Type a name and a telephone number of up to 40 digits.", "Digitare un nome e un numero di telefono di massimo 40 cifre."},  /* l10n-ignore */
+    {"Type a telephone number of up to 40 digits. Use + and parentheses for international numbers, for example +1 (425) 555-0100.", "Digitare un numero di telefono di massimo 40 cifre. Usare + e le parentesi per i numeri internazionali, ad esempio +1 (425) 555-0100."},  /* l10n-ignore */
+    {"Waiting for a dial tone...", "In attesa del segnale di linea..."},  /* l10n-ignore */
+    {"You can talk now. The modem is leaving the line...", "Ora \350 possibile parlare. Il modem sta lasciando la linea..."},  /* l10n-ignore */
+};
+static const unsigned dialer_it_count = sizeof(dialer_it) / sizeof(dialer_it[0]);
+
+static const char *dtr(const char *s)
+{
+    static int italian = -1;
+    if (italian < 0) italian = (GetUserDefaultUILanguage() & 0x3ff) == 0x10;
+    if (!italian) return s;
+    unsigned lo = 0, hi = dialer_it_count;
+    while (lo < hi) {
+        unsigned mid = (lo + hi) / 2; const char *a = s, *b = dialer_it[mid].en;
+        while (*a && *a == *b) { a++; b++; }
+        int d = (unsigned char)*a - (unsigned char)*b;
+        if (!d) return dialer_it[mid].it;
+        if (d < 0) hi = mid; else lo = mid + 1;
+    }
+    return s;
+}
+/* END generated dialer table */

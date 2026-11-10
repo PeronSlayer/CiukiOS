@@ -1,0 +1,850 @@
+# CiukiOS terminal: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS terminal\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/terminal/app.c
+msgid "Press any key to continue . . .\n"
+msgstr "Premere un tasto per continuare . . .\n"
+
+#: apps/terminal/app.c
+#, c-format
+msgid "History: %s (error %d)\n"
+msgstr "Cronologia: %s (errore %d)\n"
+
+#: apps/terminal/app.c
+#, c-format
+msgid "Lua: %s (error %d)\n"
+msgstr "Lua: %s (errore %d)\n"
+
+#: apps/terminal/app.c
+#, c-format
+msgid "Power: %s (error %d)\n"
+msgstr "Alimentazione: %s (errore %d)\n"
+
+#: apps/terminal/app.c
+msgid "Power request sent.\n"
+msgstr "Richiesta di alimentazione inviata.\n"
+
+#: apps/terminal/app.c
+msgctxt "menu:terminal"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/terminal/app.c
+msgctxt "menu:terminal"
+msgid "C&lear"
+msgstr "C&ancella"
+
+#: apps/terminal/app.c
+msgctxt "menu:terminal"
+msgid "&Help"
+msgstr "&Guida"
+
+#: apps/terminal/app.c
+msgid "CiukiOS Terminal. Type HELP for commands.\n"
+msgstr "Terminale di CiukiOS. Digitare HELP per l'elenco dei comandi.\n"
+
+#: apps/terminal/commands.c
+msgid "No such file or directory"
+msgstr "Impossibile trovare il file o la cartella specificati"
+
+#: apps/terminal/commands.c
+msgid "File exists"
+msgstr "Il file esiste già"
+
+#: apps/terminal/commands.c
+msgid "Permission denied"
+msgstr "Accesso negato"
+
+#: apps/terminal/commands.c
+msgid "Not owner"
+msgstr "Operazione non consentita"
+
+#: apps/terminal/commands.c
+msgid "Operation not permitted"
+msgstr "Operazione non consentita"
+
+#: apps/terminal/commands.c
+msgid "Not a directory"
+msgstr "Il percorso non è una cartella"
+
+#: apps/terminal/commands.c
+msgid "Is a directory"
+msgstr "Il percorso è una cartella"
+
+#: apps/terminal/commands.c
+msgid "Invalid argument"
+msgstr "Sintassi del comando errata"
+
+#: apps/terminal/commands.c
+msgid "No space left on device"
+msgstr "Spazio su disco insufficiente"
+
+#: apps/terminal/commands.c
+msgid "Device or resource busy"
+msgstr "Periferica o risorsa occupata"
+
+#: apps/terminal/commands.c
+msgid "Not enough space"
+msgstr "Memoria insufficiente"
+
+#: apps/terminal/commands.c
+msgid "Cannot allocate memory"
+msgstr "Memoria insufficiente"
+
+#: apps/terminal/commands.c
+msgid "I/O error"
+msgstr "Errore di I/O"
+
+#: apps/terminal/commands.c
+msgid "Directory not empty"
+msgstr "La cartella non è vuota"
+
+#: apps/terminal/commands.c
+msgid "Read-only file system"
+msgstr "File system di sola lettura"
+
+#: apps/terminal/commands.c
+msgid "Arg list too long"
+msgstr "Elenco degli argomenti troppo lungo"
+
+#: apps/terminal/commands.c
+msgid "Argument list too long"
+msgstr "Elenco degli argomenti troppo lungo"
+
+#: apps/terminal/commands.c
+msgid "File name too long"
+msgstr "Nome file troppo lungo"
+
+#: apps/terminal/commands.c
+msgid "Function not implemented"
+msgstr "Funzione non implementata"
+
+#: apps/terminal/commands.c
+msgid "No such device"
+msgstr "Periferica non trovata"
+
+#: apps/terminal/commands.c
+msgid "Cross-device link"
+msgstr "Impossibile spostare il file su un'altra unità"
+
+#: apps/terminal/commands.c
+msgid "Interrupted system call"
+msgstr "Operazione interrotta"
+
+#: apps/terminal/commands.c
+msgid "Bad file number"
+msgstr "Handle di file non valido"
+
+#: apps/terminal/commands.c
+msgid "Bad file descriptor"
+msgstr "Handle di file non valido"
+
+#: apps/terminal/commands.c
+msgid "Not supported"
+msgstr "Operazione non supportata"
+
+#: apps/terminal/commands.c
+msgid "Operation not supported"
+msgstr "Operazione non supportata"
+
+#: apps/terminal/commands.c
+msgid "Connection timed out"
+msgstr "Timeout della connessione"
+
+#: apps/terminal/commands.c
+msgid "Connection refused"
+msgstr "Connessione rifiutata"
+
+#: apps/terminal/commands.c
+msgid "Connection reset by peer"
+msgstr "Connessione reimpostata dal computer remoto"
+
+#: apps/terminal/commands.c
+msgid "Host is unreachable"
+msgstr "Computer non raggiungibile"
+
+#: apps/terminal/commands.c
+msgid "No route to host"
+msgstr "Nessun percorso verso il computer"
+
+#: apps/terminal/commands.c
+msgid "Network is unreachable"
+msgstr "Rete non raggiungibile"
+
+#: apps/terminal/commands.c
+msgid "Too many open files"
+msgstr "Troppi file aperti"
+
+#: apps/terminal/commands.c
+#, c-format
+msgid "Staging cleanup: %s (error %d)\n"
+msgstr "Pulizia dell'area temporanea: %s (errore %d)\n"
+
+#: apps/terminal/commands.c
+#, c-format
+msgid "Driver: %.16s  present: %u\nMAC: %02x:%02x:%02x:%02x:%02x:%02x\nCarrier: %s  state: %s (%.24s)\n"
+msgstr "Driver: %.16s  presente: %u\nMAC: %02x:%02x:%02x:%02x:%02x:%02x\nPortante: %s  stato: %s (%.24s)\n"
+
+#: apps/terminal/commands.c
+msgctxt "net link"
+msgid "up"
+msgstr "attiva"
+
+#: apps/terminal/commands.c
+msgctxt "net link"
+msgid "down"
+msgstr "assente"
+
+#: apps/terminal/commands.c
+msgctxt "net link"
+msgid "unknown"
+msgstr "sconosciuta"
+
+#: apps/terminal/commands.c apps/terminal/script.c
+msgctxt "net state"
+msgid "running"
+msgstr "in esecuzione"
+
+#: apps/terminal/commands.c apps/terminal/script.c
+msgctxt "net state"
+msgid "quarantined"
+msgstr "in quarantena"
+
+#: apps/terminal/commands.c apps/terminal/script.c
+msgctxt "net state"
+msgid "stopped"
+msgstr "arrestato"
+
+#: apps/terminal/commands.c
+#, c-format
+msgid "Volume: L %u R %u  mute: %s\n"
+msgstr "Volume: S %u D %u  disattiva audio: %s\n"
+
+#: apps/terminal/commands.c
+msgctxt "mute state"
+msgid "on"
+msgstr "sì"
+
+#: apps/terminal/commands.c
+msgctxt "mute state"
+msgid "off"
+msgstr "no"
+
+#: apps/terminal/commands.c
+msgid "Volume change requested.\n"
+msgstr "Modifica del volume richiesta.\n"
+
+#: apps/terminal/commands.c
+msgid "End Task requested.\n"
+msgstr "Termina operazione richiesto.\n"
+
+#: apps/terminal/commands.c
+#, c-format
+msgid "Usable: %llu KiB  Free: %llu KiB\nKernel heap: %llu KiB (%u bytes)\n"
+msgstr "Utilizzabile: %llu KiB  Libera: %llu KiB\nHeap del kernel: %llu KiB (%u byte)\n"
+
+#: apps/terminal/commands.c
+msgid "PID     PPID    Pages   Process\n"
+msgstr "PID     PPID    Pagine  Processo\n"
+
+#: apps/terminal/commands.c
+#, c-format
+msgid "Current: %ux%u %u bpp\nAvailable modes:\n"
+msgstr "Corrente: %ux%u %u bpp\nModalità disponibili:\n"
+
+#: apps/terminal/commands.c
+msgctxt "dialog:terminal-power"
+msgid "&Yes"
+msgstr "&Sì"
+
+#: apps/terminal/commands.c
+msgctxt "dialog:terminal-power"
+msgid "&No"
+msgstr "&No"
+
+#: apps/terminal/commands.c apps/terminal/main.c
+msgid "Terminal"
+msgstr "Terminale"
+
+#: apps/terminal/commands.c
+msgid "Close programs and reboot CiukiOS?"
+msgstr "Chiudere i programmi e riavviare CiukiOS?"
+
+#: apps/terminal/commands.c
+msgid "Close programs and shut down CiukiOS?"
+msgstr "Chiudere i programmi e arrestare CiukiOS?"
+
+#: apps/terminal/commands.c
+msgid "DIR/ls [path]          CD/cd [path|Computer]\nCOPY/cp src dst        MOVE/mv src dst     REN src dst\nDEL/rm files           MD/mkdir dir       RD/rmdir dir\nTYPE/cat files         CLS/clear          ECHO text\nVER  HELP  EXIT        START program [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]\nFTP host [port]       TELNET host [port]\nPOP3 host [port]      SMTP host [port]      NEWS host [port]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua args]  script.lua [args]   RUN native-program [args]\nSCANREG [/BACKUP] [/COMMENT=text] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f src]\nSCANDISK [d:] [/A] [/THOROUGH] [/AUTOFIX]   WIN (after Command prompt only)\nSET [name=value]       ATTRIB [+R -R +H -H +S -S +A -A] [files]\nLABEL [d:] [text]      VOL [d:]            CHKDSK [d:]\nFIND [/I /V /C /N] \"text\" [files]   SORT [/R]   MORE\nIPCONFIG [/ALL]        FORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:label] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   name.bat [args]\nBatch: ECHO ON/OFF REM :label GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT root\\key [name [literal]]. Quote paths with spaces; * and ? match names.\nTab: complete path; Up/Down: history; PgUp/PgDn: scroll.\nCtrl+C: copy selection or interrupt; Ctrl+V: paste.\nDisk tools: BACKUP, RESTORE, FDISK (type the command for help).\nInteractive Lua: .exit returns to the command prompt.\n"
+msgstr "DIR/ls [percorso]      CD/cd [percorso|Computer]\nCOPY/cp orig dest      MOVE/mv orig dest   REN orig dest\nDEL/rm file            MD/mkdir cartella  RD/rmdir cartella\nTYPE/cat file          CLS/clear          ECHO testo\nVER  HELP  EXIT        START programma [file]\nPING host             TRACERT host\nIPCONFIG [/all|/release|/renew]  NETSTAT [-s]\nFTP host [porta]      TELNET host [porta]\nPOP3 host [porta]     SMTP host [porta]     NEWS host [porta]\nNET                   AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY            MEM\nDATE  TIME            SHUTDOWN            REBOOT\nLUA [script.lua arg]  script.lua [arg]   RUN programma-nativo [arg]\nSCANREG [/BACKUP] [/COMMENT=testo] [/RESTORE [n]] [/FIX]   SFC [/UPDATE f | /RESTORE f orig]\nSCANDISK [d:] [/A] [/THOROUGH] [/AUTOFIX]   WIN (solo dal prompt dei comandi)\nSET [nome=valore]      ATTRIB [+R -R +H -H +S -S +A -A] [file]\nLABEL [d:] [testo]     VOL [d:]            CHKDSK [d:]\nFIND [/I /V /C /N] \"testo\" [file]   SORT [/R]   MORE\nIPCONFIG [/ALL]  FORMAT unità: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:etichetta] YES\ncmd | cmd   cmd > file   cmd >> file   cmd < file   nome.bat [arg]\nBatch: ECHO ON/OFF REM :etichetta GOTO IF [NOT] EXIST/ERRORLEVEL/a==b FOR CALL SHIFT PAUSE EXIT [/B]\nREG QUERY|ADD|DELETE|IMPORT|EXPORT radice\\chiave [nome [valore]]. Racchiudere tra virgolette i percorsi con spazi; * e ? corrispondono ai nomi.\nTab: completa il percorso; Su/Giù: cronologia; PgSu/PgGiù: scorrimento.\nCtrl+C: copia la selezione o interrompe; Ctrl+V: incolla.\nStrumenti disco: BACKUP, RESTORE, FDISK (digitare il comando per la Guida).\nLua interattivo: .exit torna al prompt dei comandi.\n"
+
+#: apps/terminal/commands.c
+msgid "Command too long.\n"
+msgstr "Comando troppo lungo.\n"
+
+#: apps/terminal/commands.c
+msgid "CiukiOS native Terminal\nClassic computing, one woof at a time.\n"
+msgstr "Terminale nativo di CiukiOS\nClassic computing, one woof at a time.\n"
+
+#: apps/terminal/commands.c
+msgid "Launch requested.\n"
+msgstr "Avvio richiesto.\n"
+
+#: apps/terminal/commands.c
+msgid "Lua 5.4.8. Type .exit to return.\n"
+msgstr "Lua 5.4.8. Digitare .exit per tornare al prompt.\n"
+
+#: apps/terminal/commands.c apps/terminal/script.c
+#, c-format
+msgid "%s: %s (error %d)\n"
+msgstr "%s: %s (errore %d)\n"
+
+#: apps/terminal/commands.c
+msgid "Syntax"
+msgstr "Sintassi"
+
+#: apps/terminal/disktools.c
+#, c-format
+msgid "%u file, %llu bytes: %s\n"
+msgid_plural "%u files, %llu bytes: %s\n"
+msgstr[0] "%u file, %llu byte: %s\n"
+msgstr[1] "%u file, %llu byte: %s\n"
+
+#: apps/terminal/disktools.c
+msgid "BACKUP FULL archive file-or-folder [...]\nBACKUP FULLRAW archive.qic file-or-folder [...]\nUse .qic for compressed Windows Backup interchange, .cbk for native CRC archives.\nBACKUP DIFF full-archive archive\nBACKUP VERIFY archive\nRESTORE archive ORIGINAL|folder NEVER|OLDER|ALWAYS\n"
+msgstr "BACKUP FULL archivio file-o-cartella [...]\nBACKUP FULLRAW archivio.qic file-o-cartella [...]\nUsare .qic per l'interscambio compresso con Backup di Windows, .cbk per gli archivi CRC nativi.\nBACKUP DIFF archivio-completo archivio\nBACKUP VERIFY archivio\nRESTORE archivio ORIGINAL|cartella NEVER|OLDER|ALWAYS\n"
+
+#: apps/terminal/disktools.c
+#, c-format
+msgid "Completed: %u file(s), %u folder(s), %u skipped, %llu bytes.\n"
+msgstr "Completato: %u file, %u cartella/e, %u ignorati, %llu byte.\n"
+
+#: apps/terminal/disktools.c
+#, c-format
+msgid "Current fixed disk: %u. Capacity: %llu sectors. Usable LBA ceiling: %llu.\n"
+msgstr "Disco fisso corrente: %u. Capacità: %llu settori. Limite LBA utilizzabile: %llu.\n"
+
+#: apps/terminal/disktools.c
+msgid "Number  Active  Type  Start LBA  Sectors\n"
+msgstr "Numero  Attiva  Tipo  LBA iniziale  Settori\n"
+
+#: apps/terminal/disktools.c
+msgid "FDISK disk [Y|N [PRIMARY|EXTENDED|LOGICAL start-LBA sectors YES]]\nFDISK disk Y|N DELETE|ACTIVE number YES\nFDISK disk displays information. Disk numbers: 0..3.\nPartition changes destroy access to affected data. Back up first.\n"
+msgstr "FDISK disco [Y|N [PRIMARY|EXTENDED|LOGICAL LBA-iniziale settori YES]]\nFDISK disco Y|N DELETE|ACTIVE numero YES\nFDISK disco visualizza le informazioni. Numeri di disco: 0..3.\nLe modifiche alle partizioni rendono inaccessibili i dati interessati. Eseguire prima un backup.\n"
+
+#: apps/terminal/disktools.c
+msgid "Do you wish to enable large disk support (Y/N)?\nRepeat FDISK with Y (FAT32; older DOS cannot read it) or N (FAT16, up to 2 GiB).\n"
+msgstr "Attivare il supporto per i dischi di grandi dimensioni (Y/N)?\nRipetere FDISK con Y (FAT32; le versioni di DOS meno recenti non possono leggerlo) o N (FAT16, fino a 2 GiB).\n"
+
+#: apps/terminal/disktools.c
+msgid "No changes written. Add YES to confirm partition changes.\n"
+msgstr "Nessuna modifica scritta. Aggiungere YES per confermare le modifiche alle partizioni.\n"
+
+#: apps/terminal/disktools.c
+msgid "Partition table saved and verified. New partitions still require Format in Disk Management. Restart the computer to use a new drive on the system disk.\n"
+msgstr "Tabella delle partizioni salvata e verificata. Le nuove partizioni richiedono ancora la formattazione in Gestione disco. Riavviare il computer per usare una nuova unità sul disco di sistema.\n"
+
+#: apps/terminal/disktools.c
+#, c-format
+msgid "Partition operation: %s (code %d, errno %d).\n"
+msgstr "Operazione sulle partizioni: %s (codice %d, errno %d).\n"
+
+#: apps/terminal/format.c
+msgid "FORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:label] YES\nOmit /Q for a full surface check. ALL data will be erased.\n"
+msgstr "FORMAT unità: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:etichetta] YES\nOmettere /Q per un controllo completo della superficie. TUTTI i dati verranno cancellati.\n"
+
+#: apps/terminal/format.c
+#, c-format
+msgid "Drive %c:  %llu bytes  FAT%u\nWARNING: Formatting erases ALL data on this drive.\n"
+msgstr "Unità %c:  %llu byte  FAT%u\nATTENZIONE: la formattazione cancella TUTTI i dati presenti nell'unità.\n"
+
+#: apps/terminal/format.c
+msgid "No changes written. Repeat at the prompt with YES to confirm.\n"
+msgstr "Nessuna modifica scritta. Ripetere al prompt con YES per confermare.\n"
+
+#: apps/terminal/format.c
+#, c-format
+msgid "Format complete. %llu bytes, %u bytes per allocation unit. Label: %.11s\n"
+msgstr "Formattazione completata. %llu byte, %u byte per unità di allocazione. Etichetta: %.11s\n"
+
+#: apps/terminal/format.c
+#, c-format
+msgid "Format complete. %llu bytes. Label: %.11s\n"
+msgstr "Formattazione completata. %llu byte. Etichetta: %.11s\n"
+
+#: apps/terminal/internet.c apps/terminal/mail.inc
+msgid "User: "
+msgstr "Utente: "
+
+#: apps/terminal/internet.c apps/terminal/mail.inc
+msgid "Password: "
+msgstr "Password: "
+
+#: apps/terminal/internet.c
+msgid "Commands: ascii binary pwd cd dir ls get put delete mkdir rmdir rename quit\n"
+msgstr "Comandi: ascii binary pwd cd dir ls get put delete mkdir rmdir rename quit\n"
+
+#: apps/terminal/internet.c
+msgid "Connected. Line mode; Ctrl+C disconnects.\n"
+msgstr "Connesso. Modalità riga; Ctrl+C disconnette.\n"
+
+#: apps/terminal/internet.c
+msgid "Usage: FTP, TELNET, POP3, SMTP or NEWS host [port]\n"
+msgstr "Sintassi: FTP, TELNET, POP3, SMTP o NEWS host [porta]\n"
+
+#: apps/terminal/lua.c apps/terminal/main.c
+#, c-format
+msgid "Lua: %s\n"
+msgstr "Lua: %s\n"
+
+#: apps/terminal/mail.inc
+msgid "stat, list, uidl, get number file, top number lines file, delete number, reset, noop, quit\n"
+msgstr "stat, list, uidl, get numero file, top numero righe file, delete numero, reset, noop, quit\n"
+
+#: apps/terminal/mail.inc
+msgid "from address, to address, send message-file, reset, quit\n"
+msgstr "from indirizzo, to indirizzo, send file-messaggio, reset, quit\n"
+
+#: apps/terminal/mail.inc
+msgid "list, group name, article/head/body number file, next, last, auth user, post message-file, quit\n"
+msgstr "list, group nome, article/head/body numero file, next, last, auth utente, post file-messaggio, quit\n"
+
+#: apps/terminal/main.c
+msgid "Restart the computer to use the new drive\n"
+msgstr "Riavviare il computer per usare la nuova unità\n"
+
+#: apps/terminal/main.c
+#, c-format
+msgid "Desktop: %s (error %d)\n"
+msgstr "Desktop: %s (errore %d)\n"
+
+#: apps/terminal/main.c
+#, c-format
+msgid "Started PID %d.\n"
+msgstr "Avviato PID %d.\n"
+
+#: apps/terminal/main.c
+msgid "Desktop request accepted.\n"
+msgstr "Richiesta al desktop accettata.\n"
+
+#: apps/terminal/main.c
+#, c-format
+msgid "Working directory: %s\n"
+msgstr "Cartella di lavoro: %s\n"
+
+#: apps/terminal/native_commands.c
+#, c-format
+msgid "Process exited with code %d.\n"
+msgstr "Il processo è terminato con codice %d.\n"
+
+#: apps/terminal/native_commands.c
+msgid "REG QUERY root\\key [name]\nREG ADD root\\key [name literal | name STRING text]\nREG DELETE root\\key [name] /F\nREG IMPORT root file\nREG EXPORT root\\key file\nLiteral: quoted string, integer, true/false, or hex:bytes.\n"
+msgstr "REG QUERY radice\\chiave [nome]\nREG ADD radice\\chiave [nome valore | nome STRING testo]\nREG DELETE radice\\chiave [nome] /F\nREG IMPORT radice file\nREG EXPORT radice\\chiave file\nValore: stringa tra virgolette, numero intero, true/false o hex:byte.\n"
+
+#: apps/terminal/native_commands.c
+msgid "Registry operation completed.\n"
+msgstr "Operazione sul Registro di sistema completata.\n"
+
+#: apps/terminal/network.c
+msgid "No network adapters.\n"
+msgstr "Nessuna scheda di rete.\n"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "%s: DHCP is not enabled.\n"
+msgstr "%s: DHCP non attivato.\n"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "%s (%s)  RX %llu  TX %llu\n                         Received          Sent\n"
+msgstr "%s (%s)  RX %llu  TX %llu\n                         Ricevuti          Inviati\n"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "Bytes                    %llu  %llu\nUnicast packets          %llu  %llu\nNon-unicast packets      %llu  %llu\nDiscards                 %llu  %llu\nErrors                   %llu  %llu\nUnknown protocols        %llu\n"
+msgstr "Byte                     %llu  %llu\nPacchetti unicast        %llu  %llu\nPacchetti non unicast    %llu  %llu\nScartati                 %llu  %llu\nErrori                   %llu  %llu\nProtocolli sconosciuti   %llu\n"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "%s (%s)  %s\n  IP Address: %s\n  Subnet Mask: %s\n  Default Gateway: %s\n"
+msgstr "%s (%s)  %s\n  Indirizzo IP: %s\n  Subnet mask: %s\n  Gateway predefinito: %s\n"
+
+#: apps/terminal/network.c
+msgctxt "link state"
+msgid "connected"
+msgstr "connessa"
+
+#: apps/terminal/network.c
+msgctxt "link state"
+msgid "disconnected"
+msgstr "disconnessa"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "  Host: %s  DHCP: %s\n  MAC: %02x:%02x:%02x:%02x:%02x:%02x\n"
+msgstr "  Host: %s  DHCP: %s\n  MAC: %02x:%02x:%02x:%02x:%02x:%02x\n"
+
+#: apps/terminal/network.c
+msgctxt "DHCP state"
+msgid "yes"
+msgstr "sì"
+
+#: apps/terminal/network.c
+msgctxt "DHCP state"
+msgid "no"
+msgstr "no"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "  DNS: %s\n"
+msgstr "  DNS: %s\n"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "  Lease: %u seconds, %u remaining\n"
+msgstr "  Lease: %u secondi, %u rimanenti\n"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "%s Statistics\n  Received = %u\n  Sent = %u\n  Discarded = %u\n  Errors = %u\n  Checksum Errors = %u\n  Length Errors = %u\n  Memory Errors = %u\n  Protocol Errors = %u\n"
+msgstr "Statistiche %s\n  Ricevuti = %u\n  Inviati = %u\n  Scartati = %u\n  Errori = %u\n  Errori di checksum = %u\n  Errori di lunghezza = %u\n  Errori di memoria = %u\n  Errori di protocollo = %u\n"
+
+#: apps/terminal/network.c
+msgid "Destination      Netmask          Gateway          Interface\n"
+msgstr "Destinazione     Netmask          Gateway          Interfaccia\n"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "  Active Opens = %u\n  Passive Opens = %u\n  Failed Connection Attempts = %u\n  Reset Connections = %u\n  Current Connections = %u\n  Segments Received = %u\n  Segments Sent = %u\n  Segments Retransmitted = %u\n  Receive Errors = %u\n  Resets Sent = %u\n"
+msgstr "  Aperture attive = %u\n  Aperture passive = %u\n  Tentativi di connessione non riusciti = %u\n  Connessioni reimpostate = %u\n  Connessioni correnti = %u\n  Segmenti ricevuti = %u\n  Segmenti inviati = %u\n  Segmenti ritrasmessi = %u\n  Errori di ricezione = %u\n  Reimpostazioni inviate = %u\n"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "  No Ports = %u\n  Receive Errors = %u\n"
+msgstr "  Nessuna porta = %u\n  Errori di ricezione = %u\n"
+
+#: apps/terminal/network.c
+msgid "Proto Local Address           Foreign Address         State         PID\n"
+msgstr "Proto Indirizzo locale            Indirizzo remoto        Stato         PID\n"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "%s  %llu ms (destination unreachable)"
+msgstr "%s  %llu ms (destinazione non raggiungibile)"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "Cannot resolve %s: DNS lookup failed.\n"
+msgstr "Impossibile risolvere %s: ricerca DNS non riuscita.\n"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "Tracing route to %s [%s]\n"
+msgstr "Traccia del percorso verso %s [%s]\n"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "Pinging %s [%s]\n"
+msgstr "Esecuzione di Ping %s [%s]\n"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "Packets: Sent = %u, Received = %u, Lost = %u\n"
+msgstr "Pacchetti: inviati = %u, ricevuti = %u, persi = %u\n"
+
+#: apps/terminal/network_use.inc
+msgid "Status        Local  Remote\n"
+msgstr "Stato         Locale Remoto\n"
+
+#: apps/terminal/network_use.inc
+msgid "Disconnected"
+msgstr "Disconnesso"
+
+#: apps/terminal/network_use.inc
+msgid " (persistent)"
+msgstr " (permanente)"
+
+#: apps/terminal/network_use.inc
+msgid "The network connection was deleted.\n"
+msgstr "La connessione di rete è stata eliminata.\n"
+
+#: apps/terminal/network_use.inc
+#, c-format
+msgid "Drive %c: is connected to %s.\n"
+msgstr "L'unità %c: è connessa a %s.\n"
+
+#: apps/terminal/recovery.c
+msgid "Registry Checker can be used by administrators only.\n"
+msgstr "Il Controllo del Registro di sistema è riservato agli amministratori.\n"
+
+#: apps/terminal/recovery.c
+msgid "Registry Checker found no backups in C:\\SYSTEM\\SYSBCKUP.\n"
+msgstr "Il Controllo del Registro di sistema non ha trovato backup in C:\\SYSTEM\\SYSBCKUP.\n"
+
+#: apps/terminal/recovery.c
+msgid "Choose a backup to restore: SCANREG /RESTORE n\n"
+msgstr "Scegliere il backup da ripristinare: SCANREG /RESTORE n\n"
+
+#: apps/terminal/recovery.c
+msgid "Started"
+msgstr "Avviato"
+
+#: apps/terminal/recovery.c
+msgid "Not started"
+msgstr "Non avviato"
+
+#: apps/terminal/recovery.c
+msgid "Damaged"
+msgstr "Danneggiato"
+
+#: apps/terminal/recovery.c
+msgid "That backup cannot be restored.\n"
+msgstr "Impossibile ripristinare questo backup.\n"
+
+#: apps/terminal/recovery.c
+#, c-format
+msgid "Registry Checker will restore %s (%s) when CiukiOS starts again.\nType REBOOT to restart CiukiOS.\n"
+msgstr "Il Controllo del Registro di sistema ripristinerà %s (%s) al prossimo avvio di CiukiOS.\nDigitare REBOOT per riavviare CiukiOS.\n"
+
+#: apps/terminal/recovery.c
+#, c-format
+msgid "The %s root of the registry is damaged.\n"
+msgstr "La radice %s del Registro di sistema è danneggiata.\n"
+
+#: apps/terminal/recovery.c
+#, c-format
+msgid "Registry Checker restored it from %s. Type REBOOT to restart.\n"
+msgstr "Il Controllo del Registro di sistema l'ha ripristinata da %s. Digitare REBOOT per riavviare.\n"
+
+#: apps/terminal/recovery.c
+msgid "No backup holds a good copy.\n"
+msgstr "Nessun backup contiene una copia valida.\n"
+
+#: apps/terminal/recovery.c
+msgid "Type SCANREG /FIX to restore it from the newest good backup.\n"
+msgstr "Digitare SCANREG /FIX per ripristinarla dal backup valido più recente.\n"
+
+#: apps/terminal/recovery.c
+msgid "Registry Checker found no errors in the system registry.\n"
+msgstr "Il Controllo del Registro di sistema non ha trovato errori nel Registro di sistema.\n"
+
+#: apps/terminal/recovery.c
+#, c-format
+msgid "Registry and configuration files backed up to C:\\SYSTEM\\SYSBCKUP\\%s.\n"
+msgstr "Eseguito il backup del Registro di sistema e dei file di configurazione in C:\\SYSTEM\\SYSBCKUP\\%s.\n"
+
+#: apps/terminal/recovery.c
+#, c-format
+msgid "ScanDisk cannot check drive %c: (%s).\n"
+msgstr "ScanDisk non può controllare l'unità %c: (%s).\n"
+
+#: apps/terminal/recovery.c
+#, c-format
+msgid "ScanDisk, drive %c: (%s)\n"
+msgstr "ScanDisk, unità %c: (%s)\n"
+
+#: apps/terminal/recovery.c
+msgid "Thorough"
+msgstr "Completo"
+
+#: apps/terminal/recovery.c
+msgid "Standard"
+msgstr "Standard"
+
+#: apps/terminal/recovery.c
+msgid "Type REBOOT to restart and fix the errors now.\n"
+msgstr "Digitare REBOOT per riavviare e correggere subito gli errori.\n"
+
+#: apps/terminal/recovery.c
+msgid "Type SCANDISK /AUTOFIX to repair them at the next start.\n"
+msgstr "Digitare SCANDISK /AUTOFIX per ripararli al prossimo avvio.\n"
+
+#: apps/terminal/recovery.c
+#, c-format
+msgid "The verification information of %s was updated.\n"
+msgstr "Le informazioni di verifica di %s sono state aggiornate.\n"
+
+#: apps/terminal/recovery.c
+msgid "The source file is not the original CiukiOS file.\n"
+msgstr "Il file di origine non è il file originale di CiukiOS.\n"
+
+#: apps/terminal/recovery.c
+#, c-format
+msgid "%s was restored; the previous file is in C:\\SYSTEM\\HELPDESK\\SFC.\n"
+msgstr "%s è stato ripristinato; il file precedente si trova in C:\\SYSTEM\\HELPDESK\\SFC.\n"
+
+#: apps/terminal/recovery.c
+msgid "Removed component:"
+msgstr "Componente rimosso:"
+
+#: apps/terminal/recovery.c
+msgid "Deleted:"
+msgstr "Eliminato:"
+
+#: apps/terminal/recovery.c
+msgid "Changed:"
+msgstr "Modificato:"
+
+#: apps/terminal/recovery.c
+#, c-format
+msgid "System File Checker: %u files checked, %u changed, %u deleted.\n"
+msgstr "Controllo file di sistema: %u file controllati, %u modificati, %u eliminati.\n"
+
+#: apps/terminal/recovery.c
+msgid "SFC /UPDATE file keeps a new version; SFC /RESTORE file source restores the original.\n"
+msgstr "SFC /UPDATE file mantiene una nuova versione; SFC /RESTORE file origine ripristina l'originale.\n"
+
+#: apps/terminal/recovery.c
+msgid "The desktop is already running.\n"
+msgstr "Il desktop è già in esecuzione.\n"
+
+#: apps/terminal/script.c
+msgid "Syntax error in the redirection.\n"
+msgstr "Errore di sintassi nel reindirizzamento.\n"
+
+#: apps/terminal/script.c
+msgid "GOTO: only in a batch file.\n"
+msgstr "GOTO: consentito solo in un file batch.\n"
+
+#: apps/terminal/script.c
+#, c-format
+msgid "Label not found - %s\n"
+msgstr "Etichetta non trovata - %s\n"
+
+#: apps/terminal/script.c
+msgid "Batch files are nested too deeply.\n"
+msgstr "I file batch sono annidati a un livello troppo profondo.\n"
+
+#: apps/terminal/script.c
+msgid "The batch file ran too long and was stopped.\n"
+msgstr "Il file batch è rimasto in esecuzione troppo a lungo ed è stato interrotto.\n"
+
+#: apps/terminal/script.c
+msgid "The line is too long.\n"
+msgstr "La riga è troppo lunga.\n"
+
+#: apps/terminal/script.c
+msgid "The command is too long after expanding variables.\n"
+msgstr "Il comando è troppo lungo dopo l'espansione delle variabili.\n"
+
+#: apps/terminal/script.c
+msgid "FIND: the search string is missing.\n"
+msgstr "FIND: stringa di ricerca mancante.\n"
+
+#: apps/terminal/script.c
+msgid "FIND: no input.\n"
+msgstr "FIND: nessun input.\n"
+
+#: apps/terminal/script.c
+msgid "SORT: no input.\n"
+msgstr "SORT: nessun input.\n"
+
+#: apps/terminal/script.c
+msgid "MORE: no input.\n"
+msgstr "MORE: nessun input.\n"
+
+#: apps/terminal/script.c
+#, c-format
+msgid "%s: folders keep their attributes.\n"
+msgstr "%s: le cartelle mantengono i propri attributi.\n"
+
+#: apps/terminal/script.c
+#, c-format
+msgid " Volume in drive %c is %s\n"
+msgstr " Il volume nell'unità %c è %s\n"
+
+#: apps/terminal/script.c
+#, c-format
+msgid " Volume in drive %c has no label\n"
+msgstr " Il volume nell'unità %c non ha etichetta\n"
+
+#: apps/terminal/script.c
+msgid "CHKDSK checks only: /F is not available, nothing is repaired.\n"
+msgstr "CHKDSK esegue solo il controllo: /F non è disponibile, non viene riparato nulla.\n"
+
+#: apps/terminal/script.c
+#, c-format
+msgid " Volume %s\n"
+msgstr " Volume %s\n"
+
+#: apps/terminal/script.c
+#, c-format
+msgid "%14llu bytes total disk space\n"
+msgstr "%14llu byte di spazio totale su disco\n"
+
+#: apps/terminal/script.c
+#, c-format
+msgid "%14llu bytes in %llu hidden files\n"
+msgstr "%14llu byte in %llu file nascosti\n"
+
+#: apps/terminal/script.c
+#, c-format
+msgid "%14llu bytes in %llu folders\n"
+msgstr "%14llu byte in %llu cartelle\n"
+
+#: apps/terminal/script.c
+#, c-format
+msgid "%14llu bytes in %llu user files\n"
+msgstr "%14llu byte in %llu file utente\n"
+
+#: apps/terminal/script.c
+#, c-format
+msgid "%14llu bytes available on disk\n"
+msgstr "%14llu byte disponibili su disco\n"
+
+#: apps/terminal/script.c
+msgid "No errors are looked for in the file system: this is a read-only survey (use ScanDisk for repairs).\n"
+msgstr "Il file system non viene controllato per rilevare errori: questa è una verifica di sola lettura (usare ScanDisk per le riparazioni).\n"
+
+#: apps/terminal/script.c
+msgid "CiukiOS IP Configuration\n\nEthernet adapter:\n"
+msgstr "Configurazione IP di CiukiOS\n\nScheda Ethernet:\n"
+
+#: apps/terminal/script.c
+#, c-format
+msgid "   Description . . . . . . . . : %.16s\n   Physical Address. . . . . . : %02X-%02X-%02X-%02X-%02X-%02X\n"
+msgstr "   Descrizione . . . . . . . . : %.16s\n   Indirizzo fisico. . . . . . : %02X-%02X-%02X-%02X-%02X-%02X\n"
+
+#: apps/terminal/script.c
+#, c-format
+msgid "   Media State . . . . . . . . : %s\n"
+msgstr "   Stato del supporto. . . . . : %s\n"
+
+#: apps/terminal/script.c
+msgid "Connected"
+msgstr "Connesso"
+
+#: apps/terminal/script.c
+msgid "Cable disconnected"
+msgstr "Cavo scollegato"
+
+#: apps/terminal/script.c
+msgid "Unknown"
+msgstr "Sconosciuto"
+
+#: apps/terminal/script.c
+#, c-format
+msgid "   IP Address. . . . . . . . . : %u.%u.%u.%u\n"
+msgstr "   Indirizzo IP. . . . . . . . : %u.%u.%u.%u\n"
+
+#: apps/terminal/script.c
+msgid "   IP Address. . . . . . . . . : 0.0.0.0\n"
+msgstr "   Indirizzo IP. . . . . . . . : 0.0.0.0\n"
+
+#: apps/terminal/script.c
+#, c-format
+msgid "   Adapter state . . . . . . . : %s\n"
+msgstr "   Stato della scheda. . . . . : %s\n"
+
+#: apps/terminal/script.c
+#, c-format
+msgid "Environment variable %s not defined\n"
+msgstr "Variabile di ambiente %s non definita\n"

@@ -201,10 +201,10 @@ static inline int dosbox_pif_export(const struct dosbox_profile *p, const char *
     dosbox_pif_put(b+0xA5,64,params);
     b[0xE6]=1; b[0xE8]=0xFF; b[0xE9]=25; b[0xEA]=80; dosbox_pif_w16(b+0xED,7);
     static const struct { const char *name; unsigned at, next, size; } records[]={
-        {"MICROSOFT PIFEX",DOSBOX_PIF_BASIC,DOSBOX_PIF_AT_286,DOSBOX_PIF_BASIC},
-        {"WINDOWS 286 3.0",DOSBOX_PIF_AT_286,DOSBOX_PIF_AT_386,DOSBOX_PIF_286},
-        {"WINDOWS 386 3.0",DOSBOX_PIF_AT_386,DOSBOX_PIF_AT_VMM,DOSBOX_PIF_386},
-        {"WINDOWS VMM 4.0",DOSBOX_PIF_AT_VMM,0xFFFFu,DOSBOX_PIF_VMM}};
+        {"MICROSOFT PIFEX",DOSBOX_PIF_BASIC,DOSBOX_PIF_AT_286,DOSBOX_PIF_BASIC},   /* l10n-ignore */
+        {"WINDOWS 286 3.0",DOSBOX_PIF_AT_286,DOSBOX_PIF_AT_386,DOSBOX_PIF_286},   /* l10n-ignore */
+        {"WINDOWS 386 3.0",DOSBOX_PIF_AT_386,DOSBOX_PIF_AT_VMM,DOSBOX_PIF_386},   /* l10n-ignore */
+        {"WINDOWS VMM 4.0",DOSBOX_PIF_AT_VMM,0xFFFFu,DOSBOX_PIF_VMM}};   /* l10n-ignore */
     for (unsigned i=0;i<4;i++) {
         uint8_t *h=out+records[i].at;
         memcpy(h,records[i].name,15);
@@ -247,8 +247,8 @@ static inline int dosbox_pif_export(const struct dosbox_profile *p, const char *
     for (unsigned i=0;i<8;i++) dosbox_pif_w16(v+0xC6+2*i,unknown[i]);
     dosbox_pif_w16(v+0xD6,(p->quickedit ? 0u : 1u)|(p->mouse_exclusive ? 2u : 0u));
     dosbox_pif_w16(v+0xDE,0x1Cu|(p->font==DOSBOX_FONT_TRUETYPE ? 0x800u : 0x400u));
-    dosbox_pif_put(v+0xEA,32,"Terminal");
-    dosbox_pif_put(v+0x10A,32,"Lucida Console");
+    dosbox_pif_put(v+0xEA,32,"Terminal");   /* l10n-ignore */
+    dosbox_pif_put(v+0x10A,32,"Lucida Console");   /* l10n-ignore */
     dosbox_pif_w16(v+0x12C,1u|(p->toolbar ? 2u : 0u));
     dosbox_pif_w16(v+0x12E,p->restore_settings ? 0 : 1);
     dosbox_pif_w16(v+0x13C,0x16); dosbox_pif_w16(v+0x140,1);

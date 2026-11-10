@@ -3,6 +3,7 @@
  * Usage: help [--channel-fd=N] [--test=help] [topic:<id> | text file]
  * A program's F1 and Help menu start it as "help topic:<program>". */
 #include "help.h"
+#include "l10n.h"
 #include "../libdeskui/job.h"
 #include "../desktop/help_request.h"
 #include <errno.h>
@@ -58,7 +59,7 @@ static void idle(void *arg)
             else r=help_open_bytes(&m->app,m->path,m->text,m->length);
 
         }
-        if (r) du_message(&m->ui,H_D_INFO,"CiukiOS Help",r==-ENOSYS ? "This help command is not supported." : r==-ENOENT ? "The requested help file or topic was not found." : r==-EINVAL ? "This help file is invalid or damaged." : r==-EFBIG ? "This help file is too large to display." : strerror(-r),DU_DLG_ICON_WARNING,NULL,0,0,0);
+        if (r) du_message(&m->ui,H_D_INFO,_("CiukiOS Help"),r==-ENOSYS ? _("This help command is not supported.") : r==-ENOENT ? _("The requested help file or topic was not found.") : r==-EINVAL ? _("This help file is invalid or damaged.") : r==-EFBIG ? _("This help file is too large to display.") : strerror(-r),DU_DLG_ICON_WARNING,NULL,0,0,0);
         hf_close(m->document); m->document=NULL; free(m->text); m->text=NULL;
     } else if (m->pending[0] && !m->opening.started && m->window.configured && !m->ui.dirty && m->ui.frame_count) {
         memcpy(m->working,m->pending,sizeof(m->working)); m->pending[0]=0;
@@ -67,7 +68,7 @@ static void idle(void *arg)
         m->open_revision=m->app.ta.revision;
         m->opening_revision=m->request_revision;
         int r=du_job_start_ui(&m->opening,read_help,m,&m->ui);
-        if (r) du_message(&m->ui,H_D_INFO,"CiukiOS Help",strerror(-r),DU_DLG_ICON_WARNING,NULL,0,0,0);
+        if (r) du_message(&m->ui,H_D_INFO,_("CiukiOS Help"),strerror(-r),DU_DLG_ICON_WARNING,NULL,0,0,0);
     }
 }
 static int reopen_back(struct help_app *a,const struct help_location *b)
@@ -84,13 +85,13 @@ static void request(struct help_main *m,const char *argument)
     if (desk_help_decode(argument,&r) && ((r.format==1 && r.command==2) || (r.format==2 && r.command==18))) { du_window_close(&m->window); return; }
     if (!strncmp(argument,"topic:",6)) {
         int e=help_open_argument(&m->app,argument); m->pending[0]=0;
-        if (e) du_message(&m->ui,H_D_INFO,"CiukiOS Help","The requested help topic was not found.",DU_DLG_ICON_WARNING,NULL,0,0,0);
+        if (e) du_message(&m->ui,H_D_INFO,_("CiukiOS Help"),_("The requested help topic was not found."),DU_DLG_ICON_WARNING,NULL,0,0,0);
         return;
     }
     int e=help_request_current(&m->app,argument);
     if (e!=-EAGAIN) {
         m->pending[0]=0;
-        if (e) du_message(&m->ui,H_D_INFO,"CiukiOS Help",e==-ENOSYS ? "This help command is not supported." : "The requested help topic was not found.",DU_DLG_ICON_WARNING,NULL,0,0,0);
+        if (e) du_message(&m->ui,H_D_INFO,_("CiukiOS Help"),e==-ENOSYS ? _("This help command is not supported.") : _("The requested help topic was not found."),DU_DLG_ICON_WARNING,NULL,0,0,0);
         return;
     }
     snprintf(m->pending,sizeof(m->pending),"%s",argument);
@@ -107,7 +108,7 @@ int main(int argc, char **argv)
     struct help_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
     char title[64]; int w, h;
-    acc_title(title, sizeof(title), "CiukiOS Help", path && strncmp(path,"topic:",6) && strncmp(path,"hlp:",4) && strncmp(path,"chm:",4) ? path : NULL);
+    acc_title(title, sizeof(title), _("CiukiOS Help"), path && strncmp(path,"topic:",6) && strncmp(path,"hlp:",4) && strncmp(path,"chm:",4) ? path : NULL);
     acc_window_size(HELP_W, HELP_H, &w, &h);
     if (test) { w = HELP_W; h = HELP_H; }
     if (du_window_open_resizable(&m->window, &m->ui, channel, w, h, title, 440, 280)) {

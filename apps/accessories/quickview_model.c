@@ -2,6 +2,7 @@
  * Quick View model: bounded reading, text normalisation and layout, and the
  * MZ/NE/PE header summary of executables. No drawing here. */
 #include "quickview.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -138,19 +139,19 @@ int qv_exe_parse(const uint8_t dos[64], const uint8_t *nt, size_t nt_len, struct
 const char *qv_machine_name(unsigned m)
 {
     switch (m) {
-    case 0x14c: return "Intel 386 (x86)"; case 0x8664: return "x64 (AMD64)"; case 0x1c0: return "ARM";
-    case 0x1c4: return "ARM Thumb-2"; case 0xaa64: return "ARM64"; case 0x200: return "Intel Itanium";
-    case 0x166: return "MIPS R4000"; case 0x184: return "Alpha"; case 0x1f0: return "PowerPC"; case 0x1a2: return "Hitachi SH3";
-    default: return "unknown";
+    case 0x14c: return "Intel 386 (x86)"; case 0x8664: return "x64 (AMD64)"; case 0x1c0: return "ARM"; /* l10n-ignore: CPU names */
+    case 0x1c4: return "ARM Thumb-2"; case 0xaa64: return "ARM64"; case 0x200: return "Intel Itanium"; /* l10n-ignore */
+    case 0x166: return "MIPS R4000"; case 0x184: return "Alpha"; case 0x1f0: return "PowerPC"; case 0x1a2: return "Hitachi SH3"; /* l10n-ignore */
+    default: return _("unknown");
     }
 }
 const char *qv_subsystem_name(unsigned s)
 {
     switch (s) {
-    case 1: return "Native (no subsystem)"; case 2: return "Windows graphical (GUI)"; case 3: return "Windows console (CUI)";
-    case 5: return "OS/2 console"; case 7: return "POSIX console"; case 9: return "Windows CE graphical";
-    case 10: return "EFI application"; case 11: return "EFI boot service driver"; case 12: return "EFI runtime driver";
-    default: return "unknown";
+    case 1: return _("Native (no subsystem)"); case 2: return _("Windows graphical (GUI)"); case 3: return _("Windows console (CUI)");
+    case 5: return _("OS/2 console"); case 7: return _("POSIX console"); case 9: return _("Windows CE graphical");
+    case 10: return _("EFI application"); case 11: return _("EFI boot service driver"); case 12: return _("EFI runtime driver");
+    default: return _("unknown");
     }
 }
 
@@ -166,24 +167,24 @@ void qv_exe_format(const struct qv_exe *x, const char *name, uint64_t file_size,
 {
     if (!cap) return;
     out[0] = 0;
-    put(out, cap, "File:\t%s\nSize:\t%llu bytes\n", name, (unsigned long long)file_size);
+    put(out, cap, _("File:\t%s\nSize:\t%llu bytes\n"), name, (unsigned long long)file_size);
     if (!x->valid) {
-        put(out, cap, "\nThis file does not begin with an MZ header, so it is not a DOS or Windows executable.\n");
+        put(out, cap, _("\nThis file does not begin with an MZ header, so it is not a DOS or Windows executable.\n"));
         return;
     }
     if (x->pe) {
-        put(out, cap, "Type:\t%s %s\n", x->pe64 ? "Win64 (PE32+)" : "Win32 (PE)", x->dll ? "dynamic-link library" : "program");
-        put(out, cap, "Machine:\t%s (0x%04x)\n", qv_machine_name(x->machine), x->machine);
-        put(out, cap, "Subsystem:\t%s", qv_subsystem_name(x->subsystem));
-        if (x->major_sub || x->minor_sub) put(out, cap, ", version %u.%u", x->major_sub, x->minor_sub);
-        put(out, cap, "\n");
-        put(out, cap, "Image version:\t%u.%u\nRequired OS version:\t%u.%u\nSections:\t%u\nEntry point:\t0x%08x\nImage size:\t%u bytes\n",
+        put(out, cap, "%s", x->pe64 ? (x->dll ? _("Type:\tWin64 (PE32+) dynamic-link library\n") : _("Type:\tWin64 (PE32+) program\n"))
+                              : (x->dll ? _("Type:\tWin32 (PE) dynamic-link library\n") : _("Type:\tWin32 (PE) program\n")));
+        put(out, cap, _("Machine:\t%s (0x%04x)\n"), qv_machine_name(x->machine), x->machine);
+        if (x->major_sub || x->minor_sub) put(out, cap, _("Subsystem:\t%s, version %u.%u\n"), qv_subsystem_name(x->subsystem), x->major_sub, x->minor_sub);
+        else put(out, cap, _("Subsystem:\t%s\n"), qv_subsystem_name(x->subsystem));
+        put(out, cap, _("Image version:\t%u.%u\nRequired OS version:\t%u.%u\nSections:\t%u\nEntry point:\t0x%08x\nImage size:\t%u bytes\n"),
             x->major_image, x->minor_image, x->major_os, x->minor_os, x->sections, (unsigned)x->entry, (unsigned)x->image_size);
-    } else if (x->ne == 1) put(out, cap, "Type:\tWindows 16-bit (NE) program or library\n");
-    else if (x->ne == 2) put(out, cap, "Type:\tLE/LX executable (DOS extender or OS/2)\n");
-    else put(out, cap, "Type:\tMS-DOS executable (MZ)\n");
-    if (version && version[0]) put(out, cap, "\nVersion information:\n%s\n", version[0] == '\n' ? version + 1 : version);
-    else if (x->pe) put(out, cap, "\nThis file has no readable version resource.\n");
+    } else if (x->ne == 1) put(out, cap, _("Type:\tWindows 16-bit (NE) program or library\n"));
+    else if (x->ne == 2) put(out, cap, _("Type:\tLE/LX executable (DOS extender or OS/2)\n"));
+    else put(out, cap, _("Type:\tMS-DOS executable (MZ)\n"));
+    if (version && version[0]) put(out, cap, _("\nVersion information:\n%s\n"), version[0] == '\n' ? version + 1 : version);
+    else if (x->pe) put(out, cap, _("\nThis file has no readable version resource.\n"));
 }
 
 int qv_exe_summary(const char *path, int (*version)(const char *, char *, size_t), char *out, size_t cap)

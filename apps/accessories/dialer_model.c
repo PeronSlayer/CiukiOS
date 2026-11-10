@@ -51,7 +51,7 @@ static void two(char *out, unsigned cap, unsigned v) { char d[4] = {(char)('0' +
 void dialer_log_line(const struct dialer_call *c, char *out, unsigned cap)
 {
     char n[12];
-    tc_copy(out, cap, c->incoming ? "Incoming" : "Outgoing");
+    tc_copy(out, cap, c->incoming ? "Incoming" : "Outgoing");  /* l10n-ignore: PE-side model (no intl runtime); keys and log words stay English */
     tc_append(out, cap, "\t");
     tc_append(out, cap, c->name[0] ? c->name : c->number);
     if (c->name[0]) { tc_append(out, cap, " ("); tc_append(out, cap, c->number); tc_append(out, cap, ")"); }
@@ -60,8 +60,8 @@ void dialer_log_line(const struct dialer_call *c, char *out, unsigned cap)
     tc_utoa(n, sizeof(n), c->year); tc_append(out, cap, n); tc_append(out, cap, " ");
     two(out, cap, c->hour); tc_append(out, cap, ":"); two(out, cap, c->minute);
     tc_append(out, cap, "\t");
-    if (!c->completed) tc_append(out, cap, "Not connected");
-    else if (!c->seconds) tc_append(out, cap, "Connected");
+    if (!c->completed) tc_append(out, cap, "Not connected");  /* l10n-ignore: PE-side model (no intl runtime); keys and log words stay English */
+    else if (!c->seconds) tc_append(out, cap, "Connected");  /* l10n-ignore: PE-side model (no intl runtime); keys and log words stay English */
     else {
         tc_utoa(n, sizeof(n), c->seconds / 60); tc_append(out, cap, n); tc_append(out, cap, " min ");
         tc_utoa(n, sizeof(n), c->seconds % 60); tc_append(out, cap, n); tc_append(out, cap, " sec");
@@ -110,19 +110,19 @@ int dialer_load(const struct dialer_store *st, struct dialer_book *b)
     char key[32], value[256], a[64], c[64];
     dialer_defaults(b);
     for (unsigned i = 0; i < DIALER_SPEED; i++) {
-        name_of(key, sizeof(key), "Name", i + 1);
+        name_of(key, sizeof(key), "Name", i + 1);  /* l10n-ignore: PE-side model (no intl runtime); keys and log words stay English */
         if (st->get(st->ctx, key, a, sizeof(a))) a[0] = 0;
-        name_of(key, sizeof(key), "Number", i + 1);
+        name_of(key, sizeof(key), "Number", i + 1);  /* l10n-ignore: PE-side model (no intl runtime); keys and log words stay English */
         if (st->get(st->ctx, key, c, sizeof(c))) c[0] = 0;
         if (c[0] && dialer_set_speed(b, i, a, c)) b->speed[i].name[0] = b->speed[i].number[0] = 0;
     }
     for (unsigned i = 0; i < DIALER_RECENT; i++) {
-        name_of(key, sizeof(key), "Last dialed ", i + 1);
+        name_of(key, sizeof(key), "Last dialed ", i + 1);  /* l10n-ignore: PE-side model (no intl runtime); keys and log words stay English */
         if (st->get(st->ctx, key, c, sizeof(c)) || !dialer_valid_number(c)) break;
         tc_copy(b->recent[b->recents++], DIALER_NUMBER, c);
     }
     for (unsigned i = 0; i < DIALER_LOG; i++) {
-        name_of(key, sizeof(key), "Call ", i + 1);
+        name_of(key, sizeof(key), "Call ", i + 1);  /* l10n-ignore: PE-side model (no intl runtime); keys and log words stay English */
         if (st->get(st->ctx, key, value, sizeof(value))) break;
         struct dialer_call k; tc_fill(&k, 0, sizeof(k));
         char f[8][64]; int ok = 1;
@@ -141,7 +141,7 @@ int dialer_load(const struct dialer_store *st, struct dialer_book *b)
         k.seconds = sec; k.completed = f[6][0] == '1';
         b->log[b->logs++] = k;
     }
-    if (!st->get(st->ctx, "Line", value, sizeof(value))) tc_atou(value, &b->line);
+    if (!st->get(st->ctx, "Line", value, sizeof(value))) tc_atou(value, &b->line);  /* l10n-ignore: PE-side model (no intl runtime); keys and log words stay English */
     return 0;
 }
 static void digits(char *out, unsigned cap, uint32_t v, unsigned width)
@@ -155,15 +155,15 @@ int dialer_save(const struct dialer_store *st, const struct dialer_book *b)
     char key[32], value[256];
     int e = 0;
     for (unsigned i = 0; i < DIALER_SPEED && !e; i++) {
-        name_of(key, sizeof(key), "Name", i + 1); e = st->set(st->ctx, key, b->speed[i].name);
-        name_of(key, sizeof(key), "Number", i + 1); if (!e) e = st->set(st->ctx, key, b->speed[i].number);
+        name_of(key, sizeof(key), "Name", i + 1); e = st->set(st->ctx, key, b->speed[i].name);  /* l10n-ignore: PE-side model (no intl runtime); keys and log words stay English */
+        name_of(key, sizeof(key), "Number", i + 1); if (!e) e = st->set(st->ctx, key, b->speed[i].number);  /* l10n-ignore: PE-side model (no intl runtime); keys and log words stay English */
     }
     for (unsigned i = 0; i < DIALER_RECENT && !e; i++) {
-        name_of(key, sizeof(key), "Last dialed ", i + 1);
+        name_of(key, sizeof(key), "Last dialed ", i + 1);  /* l10n-ignore: PE-side model (no intl runtime); keys and log words stay English */
         if (i < b->recents) e = st->set(st->ctx, key, b->recent[i]); else st->remove(st->ctx, key);
     }
     for (unsigned i = 0; i < DIALER_LOG && !e; i++) {
-        name_of(key, sizeof(key), "Call ", i + 1);
+        name_of(key, sizeof(key), "Call ", i + 1);  /* l10n-ignore: PE-side model (no intl runtime); keys and log words stay English */
         if (i >= b->logs) { st->remove(st->ctx, key); continue; }
         const struct dialer_call *c = &b->log[i];
         tc_copy(value, sizeof(value), c->incoming ? "I|" : "O|");
@@ -177,6 +177,6 @@ int dialer_save(const struct dialer_store *st, const struct dialer_book *b)
         tc_append(value, sizeof(value), c->completed ? "|1|" : "|0|");
         e = st->set(st->ctx, key, value);
     }
-    if (!e) { tc_utoa(value, sizeof(value), b->line); e = st->set(st->ctx, "Line", value); }
+    if (!e) { tc_utoa(value, sizeof(value), b->line); e = st->set(st->ctx, "Line", value); }  /* l10n-ignore: PE-side model (no intl runtime); keys and log words stay English */
     return e;
 }

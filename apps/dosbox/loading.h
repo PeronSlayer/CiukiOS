@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #ifndef CIUKI_DOSBOX_LOADING_H
 #define CIUKI_DOSBOX_LOADING_H
+#include "../../sdk/libciuki/intl_runtime.h"   /* D_() */
 #include "../libdeskui/deskui.h"
 #include "../desktop/catalog.h"
 #include <errno.h>
@@ -19,8 +20,8 @@ static inline const char *dosbox_launch_icon(const char *command)
  * (it keeps running there); STATUS.reason (errno) names why. */
 static inline const char *dosbox_return_text(int error)
 {
-    return error==ETIMEDOUT ? "The game stopped updating the full screen. It is still running in this window." :
-                              "Full screen could not continue on this display. The game is still running in this window.";
+    return error==ETIMEDOUT ? D_("dosbox", N_("The game stopped updating the full screen. It is still running in this window.")) :
+                              D_("dosbox", N_("Full screen could not continue on this display. The game is still running in this window."));
 }
 /* f3-61: a session that stopped by itself after it was shown: a guest fault
  * or a DOS deadline (dosvm reasons 2 and 4) keeps the window with a message;
@@ -56,7 +57,7 @@ static inline void dosbox_panel_framed(struct du_canvas *canvas, const char *fra
     du_icon_draw(canvas,120,202,du_icon(DU_ICON_CIUKI,32),DU_ICON_NORMAL);
     du_icon_draw(canvas,box.x+box.w-40,box.y+7,du_icon(icon,16),DU_ICON_NORMAL);
     char title[80];
-    snprintf(title,sizeof(title),error ? "%s" : "Loading %s...",error ? error : name);
+    snprintf(title,sizeof(title),error ? "%s" : D_("dosbox", N_("Loading %s...")),error ? error : name);
     struct du_rect old=canvas->clip;
     canvas->clip=du_intersection(old,(struct du_rect){166,200,350,24});
     du_text_font(canvas,desk_theme->font_bold,166,202,title,DU_INK); canvas->clip=old;
@@ -70,13 +71,13 @@ static inline void dosbox_panel_framed(struct du_canvas *canvas, const char *fra
 static inline void dosbox_panel_progress(struct du_canvas *canvas, const char *name, const char *icon,
                                          const char *detail, unsigned permille)
 {
-    dosbox_panel_framed(canvas,"Starting program",name,icon,NULL,detail,0);
+    dosbox_panel_framed(canvas,D_("dosbox", N_("Starting program")),name,icon,NULL,detail,0);
     du_progress_paint(canvas,(struct du_rect){120,272,400,18},(int)(permille>1000u ? 1000u : permille),1000,0);
 }
 static inline void dosbox_panel(struct du_canvas *canvas, const char *name,
                                 const char *icon, const char *error, const char *detail,
                                 uint64_t elapsed)
 {
-    dosbox_panel_framed(canvas,error ? "Program did not start" : "Starting program",name,icon,error,detail,elapsed);
+    dosbox_panel_framed(canvas,error ? D_("dosbox", N_("Program did not start")) : D_("dosbox", N_("Starting program")),name,icon,error,detail,elapsed);
 }
 #endif

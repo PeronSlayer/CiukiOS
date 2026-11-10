@@ -16,7 +16,7 @@ static inline int dosbox_startup_keys(const struct dosbox_startup *s,struct dosb
     if(strlen(s->executable)+!!*s->arguments+strlen(s->arguments)>254)return -1;
     char line[392],drive[3]={s->directory[0],':',0};
     unsigned at=0;int n=dosbox_profile_line(drive,keys,at,capacity);if(n<0)return -1;at=(unsigned)n;
-    snprintf(line,sizeof(line),"CD %s",s->directory);
+    snprintf(line,sizeof(line),"CD %s",s->directory);   /* l10n-ignore */
     n=dosbox_profile_line(line,keys,at,capacity);if(n<0)return -1;at=(unsigned)n;
     snprintf(line,sizeof(line),"%s%s%s",s->executable,*s->arguments?" ":"",s->arguments);
     /* An executable path is not part of DOS's 126-byte argument tail. */

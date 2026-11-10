@@ -4,6 +4,7 @@
  * Listen/Connect, View Host, Change and Close. The host goes back to waiting
  * when its guest hangs up, as the Windows host does. */
 #include "dcc.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -31,8 +32,8 @@ static void setup_show(struct dcc_app *a)
     unsigned baud = 0; for (unsigned i = 0; i < DCC_BAUDS; i++) if (dcc_bauds[i] == a->settings.baud) baud = i;
     du_get(a->ui, DCC_BAUD)->value = (int)baud;
     du_get(a->ui, DCC_USE_PASSWORD)->value = (int)a->settings.password_on;
-    set_text(a, DCC_USE_PASSWORD, "&Use password protection");
-    set_text(a, DCC_PASSWORD_LABEL, host ? "Password:" : "Host password (if any):");
+    set_text(a, DCC_USE_PASSWORD, C_("dialog:dcc-setup", "&Use password protection"));
+    set_text(a, DCC_PASSWORD_LABEL, host ? _("Password:") : _("Host password (if any):"));
     set_state(a, DCC_USE_PASSWORD, 0, !host);
     set_state(a, DCC_PASSWORD, 0, host && !a->settings.password_on);
     du_invalidate(a->ui, (struct du_rect){ 0, 0, DCC_W, DCC_H });
@@ -44,32 +45,32 @@ static void describe(struct dcc_app *a)
     a->detail[0] = 0;
     switch (a->live.state) {
     case CIUKI_DUN_DIALING:
-        snprintf(a->status, sizeof(a->status), host ? "Waiting for the guest computer to connect over %s..." : "Connecting to the host computer over %s...", port); break;
+        snprintf(a->status, sizeof(a->status), host ? _("Waiting for the guest computer to connect over %s...") : _("Connecting to the host computer over %s..."), port); break;
     case CIUKI_DUN_NEGOTIATING:
-        snprintf(a->status, sizeof(a->status), host ? "Checking the guest computer's password..." : "Verifying user name and password..."); break;
+        snprintf(a->status, sizeof(a->status), host ? _("Checking the guest computer's password...") : _("Verifying user name and password...")); break;
     case CIUKI_DUN_CONNECTED:
-        if (host) snprintf(a->status, sizeof(a->status), "Connected to the guest computer (%s) over %s.", peer, port);
-        else if (a->host_name[0]) snprintf(a->status, sizeof(a->status), "Connected to host %s (%s) over %s.", a->host_name, peer, port);
-        else snprintf(a->status, sizeof(a->status), "Connected to the host computer (%s) over %s.", peer, port);
-        snprintf(a->detail, sizeof(a->detail), host ? "The guest can use the folders and printers this computer shares." :
-                 "Click View Host to browse the host computer's shared folders.");
+        if (host) snprintf(a->status, sizeof(a->status), _("Connected to the guest computer (%s) over %s."), peer, port);
+        else if (a->host_name[0]) snprintf(a->status, sizeof(a->status), _("Connected to host %s (%s) over %s."), a->host_name, peer, port);
+        else snprintf(a->status, sizeof(a->status), _("Connected to the host computer (%s) over %s."), peer, port);
+        snprintf(a->detail, sizeof(a->detail), host ? _("The guest can use the folders and printers this computer shares.") :
+                 _("Click View Host to browse the host computer's shared folders."));
         break;
     case CIUKI_DUN_FAILED:
         dcc_error_text(a->live.error, a->status, sizeof(a->status), a->settings.port); break;
     default:
-        snprintf(a->status, sizeof(a->status), host ? "Not listening. Click Listen to wait for the guest computer on %s." :
-                 "Not connected. Click Connect to connect to the host computer on %s.", port);
+        snprintf(a->status, sizeof(a->status), host ? _("Not listening. Click Listen to wait for the guest computer on %s.") :
+                 _("Not connected. Click Connect to connect to the host computer on %s."), port);
         break;
     }
     if (host && !a->detail[0] && !a->sharing)
-        snprintf(a->detail, sizeof(a->detail), "File and Printer Sharing is off: the guest will not see any shared folders.");
+        snprintf(a->detail, sizeof(a->detail), _("File and Printer Sharing is off: the guest will not see any shared folders."));
 }
 static void status_show(struct dcc_app *a)
 {
     describe(a);
     set_text(a, DCC_STATUS, a->status); set_text(a, DCC_DETAIL, a->detail);
     int host = a->settings.role == DCC_HOST, busy = active(a);
-    set_text(a, DCC_START, busy ? "&Disconnect" : host ? "&Listen" : "&Connect");
+    set_text(a, DCC_START, busy ? C_("dcc start", "&Disconnect") : host ? C_("dcc start", "&Listen") : C_("dialog:dcc-status", "&Connect"));
     set_state(a, DCC_START, 0, 0);
     set_state(a, DCC_VIEW, host, !(a->live.state == CIUKI_DUN_CONNECTED && a->live.peer));
 }
@@ -92,17 +93,17 @@ static void refresh(struct dcc_app *a)
 static void error_box(struct dcc_app *a, const char *text)
 {
     static const char *const ok[] = { "OK" };
-    du_message(a->ui, DCC_D_ERROR, "Direct Cable Connection", text, DU_DLG_ICON_ERROR, ok, 1, 0, 0);
+    du_message(a->ui, DCC_D_ERROR, _("Direct Cable Connection"), text, DU_DLG_ICON_ERROR, ok, 1, 0, 0);
 }
 static void start(struct dcc_app *a)
 {
     refresh(a);
     if (active(a) && !(a->live.flags & (CIUKI_DUN_CABLE_HOST | CIUKI_DUN_CABLE_GUEST))) {
-        error_box(a, "Another Dial-Up Networking connection is using the serial connection. Disconnect it first."); return;
+        error_box(a, _("Another Dial-Up Networking connection is using the serial connection. Disconnect it first.")); return;
     }
     struct ciuki_dialup r; struct du_widget *pw = du_get(a->ui, DCC_PASSWORD);
     if (a->settings.role == DCC_HOST && a->settings.password_on && pw && !pw->text[0]) {
-        error_box(a, "Passwords are not saved. Click Change and type the password the guest computer must use."); return;
+        error_box(a, _("Passwords are not saved. Click Change and type the password the guest computer must use.")); return;
     }
     int e = dcc_record(&a->settings, pw ? pw->text : "", a->live.generation, &r);
     a->sharing = a->backend && a->backend->sharing ? a->backend->sharing(a->backend->ctx) : -1;
@@ -149,12 +150,12 @@ static void finish(struct dcc_app *a)
     s.password_on = s.role == DCC_HOST && du_get(a->ui, DCC_USE_PASSWORD)->value;
     if (s.port == DCC_LPT) {
         static const char *const ok[] = { "OK" };
-        du_message(a->ui, DCC_D_PARALLEL, "Direct Cable Connection",
-                   "Parallel cable connections are not available: CiukiOS has no network transport for the LPT port. "
-                   "Connect the computers with a null-modem serial cable and choose its COM port.", DU_DLG_ICON_WARNING, ok, 1, 0, 0);
+        du_message(a->ui, DCC_D_PARALLEL, _("Direct Cable Connection"),
+                   _("Parallel cable connections are not available: CiukiOS has no network transport for the LPT port. "
+                   "Connect the computers with a null-modem serial cable and choose its COM port."), DU_DLG_ICON_WARNING, ok, 1, 0, 0);
         return;
     }
-    if (s.password_on && !du_get(a->ui, DCC_PASSWORD)->text[0]) { error_box(a, "Type the password the guest computer must use."); return; }
+    if (s.password_on && !du_get(a->ui, DCC_PASSWORD)->text[0]) { error_box(a, _("Type the password the guest computer must use.")); return; }
     a->settings = s;
     char text[128];
     if (dcc_settings_format(&s, text, sizeof(text)) > 0 && a->backend && a->backend->save) (void)a->backend->save(a->backend->ctx, text);
@@ -184,7 +185,7 @@ void dcc_event(struct du_ui *u, const struct du_event *e, void *user)
     case DCC_VIEW: {
         char unc[32];
         if (!dcc_host_path(a->live.peer, unc, sizeof(unc)) && a->backend && a->backend->open_host && a->backend->open_host(a->backend->ctx, unc))
-            error_box(a, "Files could not be opened on the host computer's shared folders.");
+            error_box(a, _("Files could not be opened on the host computer's shared folders."));
         break;
     }
     case DCC_CHANGE: stop(a); show_page(a, DCC_PAGE_SETUP); break;
@@ -213,27 +214,27 @@ void dcc_attach(struct dcc_app *a, struct du_ui *u, const struct dcc_backend *b)
     for (unsigned i = 0; i < DCC_BAUDS; i++) { snprintf(bauds[i], sizeof(bauds[i]), "%u bps", dcc_bauds[i]); a->baud_items[i] = (struct du_item){ .text = { bauds[i] } }; }
     /* Setup page. */
     du_add(u, DU_CANVAS, DCC_INTRO, (struct du_rect){ 20, 12, 460, 40 },
-           "Direct Cable Connection links two computers with a null-modem serial cable. The guest computer uses the folders the host computer shares.");
-    struct du_widget *w = du_add(u, DU_RADIO, DCC_ROLE_HOST, (struct du_rect){ 30, 60, 440, 22 }, "&Host: this computer has the information you want");
+           _("Direct Cable Connection links two computers with a null-modem serial cable. The guest computer uses the folders the host computer shares."));
+    struct du_widget *w = du_add(u, DU_RADIO, DCC_ROLE_HOST, (struct du_rect){ 30, 60, 440, 22 }, C_("dialog:dcc-setup", "&Host: this computer has the information you want"));
     w->total = 1;
-    w = du_add(u, DU_RADIO, DCC_ROLE_GUEST, (struct du_rect){ 30, 86, 440, 22 }, "&Guest: this computer uses the host's information");
+    w = du_add(u, DU_RADIO, DCC_ROLE_GUEST, (struct du_rect){ 30, 86, 440, 22 }, C_("dialog:dcc-setup", "&Guest: this computer uses the host's information"));
     w->total = 1;
-    du_add(u, DU_LABEL, DCC_PORT_LABEL, (struct du_rect){ 30, 122, 120, 20 }, "&Port:");
+    du_add(u, DU_LABEL, DCC_PORT_LABEL, (struct du_rect){ 30, 122, 120, 20 }, C_("dialog:dcc-setup", "&Port:"));
     w = du_add(u, DU_COMBO, DCC_PORT, (struct du_rect){ 160, 118, 220, 24 }, ""); w->items = a->port_items; w->count = DCC_PORTS;
-    du_add(u, DU_LABEL, DCC_BAUD_LABEL, (struct du_rect){ 30, 156, 120, 20 }, "&Speed:");
+    du_add(u, DU_LABEL, DCC_BAUD_LABEL, (struct du_rect){ 30, 156, 120, 20 }, C_("dialog:dcc-setup", "&Speed:"));
     w = du_add(u, DU_COMBO, DCC_BAUD, (struct du_rect){ 160, 152, 220, 24 }, ""); w->items = a->baud_items; w->count = DCC_BAUDS;
-    du_add(u, DU_CHECKBOX, DCC_USE_PASSWORD, (struct du_rect){ 30, 192, 300, 22 }, "&Use password protection");
-    du_add(u, DU_LABEL, DCC_PASSWORD_LABEL, (struct du_rect){ 30, 226, 180, 20 }, "Password:");
+    du_add(u, DU_CHECKBOX, DCC_USE_PASSWORD, (struct du_rect){ 30, 192, 300, 22 }, C_("dialog:dcc-setup", "&Use password protection"));
+    du_add(u, DU_LABEL, DCC_PASSWORD_LABEL, (struct du_rect){ 30, 226, 180, 20 }, _("Password:"));
     w = du_add(u, DU_EDIT, DCC_PASSWORD, (struct du_rect){ 210, 222, 170, 24 }, ""); w->secret = 1;
-    w = du_add(u, DU_BUTTON, DCC_FINISH, (struct du_rect){ 280, 292, 96, 26 }, "&Finish"); w->def = 1;
-    du_add(u, DU_BUTTON, DCC_CANCEL, (struct du_rect){ 384, 292, 96, 26 }, "Cancel");
+    w = du_add(u, DU_BUTTON, DCC_FINISH, (struct du_rect){ 280, 292, 96, 26 }, C_("dialog:dcc-setup", "&Finish")); w->def = 1;
+    du_add(u, DU_BUTTON, DCC_CANCEL, (struct du_rect){ 384, 292, 96, 26 }, _("Cancel"));
     /* Status page. */
     du_add(u, DU_CANVAS, DCC_STATUS, (struct du_rect){ 20, 24, 460, 60 }, "");
     du_add(u, DU_CANVAS, DCC_DETAIL, (struct du_rect){ 20, 96, 460, 60 }, "");
-    du_add(u, DU_BUTTON, DCC_START, (struct du_rect){ 20, 292, 104, 26 }, "&Connect");
-    du_add(u, DU_BUTTON, DCC_VIEW, (struct du_rect){ 132, 292, 104, 26 }, "&View Host");
-    du_add(u, DU_BUTTON, DCC_CHANGE, (struct du_rect){ 244, 292, 104, 26 }, "C&hange...");
-    du_add(u, DU_BUTTON, DCC_CLOSE, (struct du_rect){ 376, 292, 104, 26 }, "Close");
+    du_add(u, DU_BUTTON, DCC_START, (struct du_rect){ 20, 292, 104, 26 }, C_("dialog:dcc-status", "&Connect"));
+    du_add(u, DU_BUTTON, DCC_VIEW, (struct du_rect){ 132, 292, 104, 26 }, C_("dialog:dcc-status", "&View Host"));
+    du_add(u, DU_BUTTON, DCC_CHANGE, (struct du_rect){ 244, 292, 104, 26 }, C_("dialog:dcc-status", "C&hange..."));
+    du_add(u, DU_BUTTON, DCC_CLOSE, (struct du_rect){ 376, 292, 104, 26 }, _("Close"));
     u->event = dcc_event; u->user = a; u->paint = dcc_paint;
     refresh(a);
     a->sharing = b && b->sharing ? b->sharing(b->ctx) : -1;

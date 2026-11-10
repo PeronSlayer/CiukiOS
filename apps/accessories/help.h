@@ -28,6 +28,11 @@ struct help_topic { const char *id, *title, *book, *keywords, *text; };
 extern const struct help_topic help_topics[];
 extern const unsigned help_topic_count;
 
+/* The translated (current language) title, keywords and text of topic t; the table
+ * itself keeps the English msgids, which are also the stable keys. */
+const char *help_title(unsigned topic);
+const char *help_keywords(unsigned topic);
+const char *help_text(unsigned topic);
 /* ---- the topic model (pure: no UI) ---- */
 int help_topic_find(const char *id);                      /* index into help_topics, or -1 */
 /* The topic id of an argument "topic:<id>"; -1 when it is not one or unknown. */

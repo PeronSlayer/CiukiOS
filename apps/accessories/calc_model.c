@@ -5,6 +5,7 @@
  * Windows 98 Scientific Calculator: operator precedence with parentheses,
  * Dec/Hex/Oct/Bin integers (64-bit two's complement), Inv/Hyp, angle units. */
 #include "calc.h"
+#include "l10n.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -56,7 +57,7 @@ static void fail(struct calc *c, const char *message)
 }
 static void show_value(struct calc *c)
 {
-    if (isnan(c->value) || isinf(c->value)) { fail(c, "Result of function is undefined."); return; }
+    if (isnan(c->value) || isinf(c->value)) { fail(c, _("Result of function is undefined.")); return; }
     char text[72]; format(c, text, sizeof(text), c->value); show_text(c, text);
 }
 static void show_entry(struct calc *c) { show_text(c, c->entry[0] && strcmp(c->entry, "-") ? c->entry : "0"); }
@@ -120,14 +121,14 @@ static int compute(struct calc *c, enum calc_op op, double l, double r, double *
     case CALC_SUB: *out = l - r; break;
     case CALC_MUL: *out = l * r; break;
     case CALC_DIV:
-        if (r == 0) { fail(c, l == 0 ? "Result of function is undefined." : "Cannot divide by zero."); return -1; }
+        if (r == 0) { fail(c, l == 0 ? _("Result of function is undefined.") : _("Cannot divide by zero.")); return -1; }
         *out = l / r; break;
     case CALC_MOD:
-        if (r == 0) { fail(c, "Cannot divide by zero."); return -1; }
+        if (r == 0) { fail(c, _("Cannot divide by zero.")); return -1; }
         *out = fmod(l, r); break;
     case CALC_POW: *out = pow(l, r); break;
     case CALC_ROOT:
-        if (r == 0) { fail(c, "Invalid input for function."); return -1; }
+        if (r == 0) { fail(c, _("Invalid input for function.")); return -1; }
         *out = l < 0 && r == floor(r) && fmod(r, 2) != 0 ? -pow(-l, 1.0 / r) : pow(l, 1.0 / r); break;
     case CALC_AND: *out = (double)(a & b); break;
     case CALC_OR: *out = (double)(a | b); break;
@@ -165,7 +166,7 @@ static int reduce(struct calc *c, double *x, int min_prec, enum calc_op *last, d
         if (last) { *last = (enum calc_op)p.op; *right = *x; }
         if (compute(c, (enum calc_op)p.op, p.value, *x, &v)) return -1;
         *x = v;
-        if (isnan(v) || isinf(v)) { fail(c, "Result of function is undefined."); return -1; }
+        if (isnan(v) || isinf(v)) { fail(c, _("Result of function is undefined.")); return -1; }
     }
     return 0;
 }
@@ -178,7 +179,7 @@ static void sci_operator(struct calc *c, enum calc_op op)
         if (c->op != CALC_NONE && c->depth && c->stack[c->depth - 1].op != -1) x = c->stack[--c->depth].value;
     }
     if (reduce(c, &x, precedence(op), NULL, NULL)) return;
-    if (c->depth >= CALC_STACK) { fail(c, "Invalid input for function."); return; }
+    if (c->depth >= CALC_STACK) { fail(c, _("Invalid input for function.")); return; }
     c->value = x; show_value(c);
     if (c->error) return;
     c->stack[c->depth].value = x; c->stack[c->depth].op = (int)op; c->depth++;
@@ -252,7 +253,7 @@ static void put_entry(struct calc *c, double v)
 /* A unary function's result replaces the displayed operand; the next digit starts a new number. */
 static void set_result(struct calc *c, double v)
 {
-    if (isnan(v) || isinf(v)) { fail(c, "Invalid input for function."); return; }
+    if (isnan(v) || isinf(v)) { fail(c, _("Invalid input for function.")); return; }
     put_entry(c, v);
 }
 void calc_negate(struct calc *c)
@@ -276,14 +277,14 @@ void calc_sqrt(struct calc *c)
 {
     if (c->error) return;
     double v = calc_current(c);
-    if (v < 0) { fail(c, "Invalid input for function."); return; }
+    if (v < 0) { fail(c, _("Invalid input for function.")); return; }
     set_result(c, sqrt(v));
 }
 void calc_reciprocal(struct calc *c)
 {
     if (c->error) return;
     double v = calc_current(c);
-    if (v == 0) { fail(c, "Cannot divide by zero."); return; }
+    if (v == 0) { fail(c, _("Cannot divide by zero.")); return; }
     set_result(c, 1.0 / v);
 }
 void calc_memory_clear(struct calc *c) { c->memory = 0; c->has_memory = 0; }
@@ -333,7 +334,7 @@ void calc_binary(struct calc *c, enum calc_op op)
 void calc_open_paren(struct calc *c)
 {
     if (c->error || !c->scientific) return;
-    if (c->depth >= CALC_STACK) { fail(c, "Invalid input for function."); return; }
+    if (c->depth >= CALC_STACK) { fail(c, _("Invalid input for function.")); return; }
     c->stack[c->depth].value = 0; c->stack[c->depth].op = -1; c->depth++;
     c->op = CALC_NONE; c->last_op = CALC_NONE; c->value = 0; c->entering = c->typed = 0;
     show_value(c);
@@ -373,10 +374,10 @@ static void trig(struct calc *c, int which)   /* 0 sin, 1 cos, 2 tan */
     double v = calc_current(c), r;
     if (c->hyp) {
         static double (*const direct[3])(double) = {sinh, cosh, tanh}, (*const inverse[3])(double) = {asinh, acosh, atanh};
-        if (c->inv && ((which == 1 && v < 1) || (which == 2 && fabs(v) >= 1))) { c->inv = c->hyp = 0; fail(c, "Invalid input for function."); return; }
+        if (c->inv && ((which == 1 && v < 1) || (which == 2 && fabs(v) >= 1))) { c->inv = c->hyp = 0; fail(c, _("Invalid input for function.")); return; }
         r = (c->inv ? inverse : direct)[which](v);
     } else if (c->inv) {
-        if (which != 2 && fabs(v) > 1) { c->inv = c->hyp = 0; fail(c, "Invalid input for function."); return; }
+        if (which != 2 && fabs(v) > 1) { c->inv = c->hyp = 0; fail(c, _("Invalid input for function.")); return; }
         r = from_rad(c, which == 0 ? asin(v) : which == 1 ? acos(v) : atan(v));
     } else {
         double a = to_rad(c, v);
@@ -392,21 +393,21 @@ void calc_log(struct calc *c)
 {
     if (c->error) return;
     double v = calc_current(c);
-    if (!c->inv && v <= 0) { c->inv = c->hyp = 0; fail(c, "Invalid input for function."); return; }
+    if (!c->inv && v <= 0) { c->inv = c->hyp = 0; fail(c, _("Invalid input for function.")); return; }
     unary_done(c, c->inv ? pow(10, v) : log10(v));
 }
 void calc_ln(struct calc *c)
 {
     if (c->error) return;
     double v = calc_current(c);
-    if (!c->inv && v <= 0) { c->inv = c->hyp = 0; fail(c, "Invalid input for function."); return; }
+    if (!c->inv && v <= 0) { c->inv = c->hyp = 0; fail(c, _("Invalid input for function.")); return; }
     unary_done(c, c->inv ? exp(v) : log(v));
 }
 void calc_square(struct calc *c)
 {
     if (c->error) return;
     double v = calc_current(c);
-    if (c->inv && v < 0) { c->inv = c->hyp = 0; fail(c, "Invalid input for function."); return; }
+    if (c->inv && v < 0) { c->inv = c->hyp = 0; fail(c, _("Invalid input for function.")); return; }
     unary_done(c, c->inv ? sqrt(v) : v * v);
 }
 void calc_cube(struct calc *c) { if (!c->error) { double v = calc_current(c); unary_done(c, c->inv ? cbrt(v) : v * v * v); } }
@@ -414,8 +415,8 @@ void calc_factorial(struct calc *c)
 {
     if (c->error) return;
     double v = calc_current(c), r = 1;
-    if (v < 0 && v == floor(v)) { c->inv = c->hyp = 0; fail(c, "Invalid input for function."); return; }
-    if (v > 170) { c->inv = c->hyp = 0; fail(c, "Result of function is undefined."); return; }
+    if (v < 0 && v == floor(v)) { c->inv = c->hyp = 0; fail(c, _("Invalid input for function.")); return; }
+    if (v > 170) { c->inv = c->hyp = 0; fail(c, _("Result of function is undefined.")); return; }
     if (v == floor(v)) for (int i = 2; i <= (int)v; i++) r *= i;
     else r = tgamma(v + 1);
     unary_done(c, r);
@@ -472,7 +473,7 @@ static void stat_result(struct calc *c, int kind)   /* 0 ave, 1 sum, 2 s */
     if (c->error) return;
     int n = c->nstat; double sum = 0, sq = 0;
     for (int i = 0; i < n; i++) { sum += c->stat[i]; sq += c->stat[i] * c->stat[i]; }
-    if (!n || (kind == 2 && !c->inv && n < 2)) { c->inv = c->hyp = 0; fail(c, "Invalid input for function."); return; }
+    if (!n || (kind == 2 && !c->inv && n < 2)) { c->inv = c->hyp = 0; fail(c, _("Invalid input for function.")); return; }
     double r;
     if (kind == 0) r = (c->inv ? sq : sum) / n;
     else if (kind == 1) r = c->inv ? sq : sum;

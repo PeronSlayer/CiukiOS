@@ -2,6 +2,7 @@
  * /Programs/dcc: Direct Cable Connection (desktop client, protocol v2).
  * Usage: dcc [--channel-fd=N] [--test=dcc] */
 #include "dcc.h"
+#include "l10n.h"
 #include "../desktop/protocol.h"
 #include "../netshare/share.h"
 #include <ciuki/net.h>
@@ -84,7 +85,7 @@ int main(int argc, char **argv)
     x->udp = -1;
     static struct dcc_backend backend;
     backend = (struct dcc_backend){ call, query, answer, open_host, sharing, load, save, x };
-    if (du_window_open(&x->window, &x->ui, channel, DCC_W, DCC_H, "Direct Cable Connection")) {
+    if (du_window_open(&x->window, &x->ui, channel, DCC_W, DCC_H, _("Direct Cable Connection"))) {
         fprintf(stderr, "dcc: desktop connection failed: %s\n", strerror(errno)); free(x); return 1;
     }
     du_help_topic(&x->ui, "network");

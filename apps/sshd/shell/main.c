@@ -1,6 +1,7 @@
 /* fx-ota ssh: /WINDOWS/COMMAND/ciuki-shell entry point (see shell.h).
  * SPDX-License-Identifier: MIT */
 #include "shell.h"
+#include "l10n.h"
 #include <ciuki/abi.h>
 #include <ciuki/security.h>
 #include <signal.h>
@@ -13,7 +14,7 @@
 void shell_audit(const struct shell *s, const char *format, ...)
 {
     char text[400];
-    int n = snprintf(text, sizeof(text), "shell user=%s peer=%s admin=%u ", s->user, s->peer, s->admin ? 1u : 0u);
+    int n = snprintf(text, sizeof(text), "shell user=%s peer=%s admin=%u ", s->user, s->peer, s->admin ? 1u : 0u);  /* l10n-ignore */
     if (n < 0 || (size_t)n >= sizeof(text)) return;
     va_list ap;
     va_start(ap, format);
@@ -35,7 +36,7 @@ static int run_line(struct shell *s, char *line)
 {
     char *argv[SHELL_ARGS_MAX];
     int argc = shell_split(line, argv, SHELL_ARGS_MAX);
-    if (argc < 0) { shell_write(s, "ciuki-shell: too many arguments\n"); return 2; }
+    if (argc < 0) { shell_write(s, _("ciuki-shell: too many arguments\n")); return 2; }
     if (!argc) return 0;
     return shell_execute(s, argc, argv);
 }
@@ -62,19 +63,19 @@ int main(int argc, char **argv)
     if (ciuki_security_self(&self) == 0 && self.uid != CIUKI_UID_SYSTEM && !self.session_id)
         for (uint32_t i = 0; i < self.group_count && i < 8; i++) if (self.groups[i] == CIUKI_GID_ADMINISTRATORS) member = true;
     if (!member) {
-        shell_audit(&s, "refused: not running under an administrator credential (uid=%u)", (unsigned)self.uid);
-        shell_write(&s, "ciuki-shell: must run under the authenticated administrator's credential\n");
+        shell_audit(&s, "refused: not running under an administrator credential (uid=%u)", (unsigned)self.uid);  /* l10n-ignore */
+        shell_write(&s, _("ciuki-shell: must run under the authenticated administrator's credential\n"));
         return 126;
     }
     if (!s.admin) {
-        shell_audit(&s, "refused: not an administrator account");
-        shell_write(&s, "ciuki-shell: administrator account required\n");
+        shell_audit(&s, "refused: not an administrator account");  /* l10n-ignore */
+        shell_write(&s, _("ciuki-shell: administrator account required\n"));
         return 126;
     }
     if (argc >= 3 && !strcmp(argv[1], "-c")) {
         char line[SHELL_LINE_MAX];
         snprintf(line, sizeof(line), "%s", argv[2]);
-        shell_audit(&s, "exec %s", line);
+        shell_audit(&s, "exec %s", line);  /* l10n-ignore */
         int status = run_line(&s, line);
         return status & 0xff;
     }
@@ -82,8 +83,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: ciuki-shell [-c command]\n");
         return 2;
     }
-    shell_audit(&s, "login shell%s", s.pty ? " (pty)" : "");
-    shell_printf(&s, "CiukiOS remote shell. Administrator account %s. Type help for the commands.\n", s.user);
+    shell_audit(&s, "login shell%s", s.pty ? " (pty)" : "");  /* l10n-ignore */
+    shell_printf(&s, _("CiukiOS remote shell. Administrator account %s. Type help for the commands.\n"), s.user);
     char line[SHELL_LINE_MAX];
     while (!s.quit) {
         shell_printf(&s, "%s@ciuki# ", s.user);
@@ -91,7 +92,7 @@ int main(int argc, char **argv)
         if (n == -1) break;
         if (n == -2) continue;
         if (!n) continue;
-        shell_audit(&s, "cmd %s", line);
+        shell_audit(&s, "cmd %s", line);  /* l10n-ignore */
         s.status = run_line(&s, line);
         if (s.status && !s.quit) shell_printf(&s, "[exit %d]\n", s.status);
     }

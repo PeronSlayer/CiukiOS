@@ -10,6 +10,7 @@
  * Local Settings\Application Data\{NetSurf,Crash} folders are superseded
  * (docs/validation/sec-sysvc2.md). */
 #include "logview.h"
+#include "l10n.h"
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -133,8 +134,8 @@ static void add_crash(struct lv_list *l, int win32, unsigned long sequence, cons
                       const char *name, const char *path)
 {
     char title[64], tail[40];
-    snprintf(tail, sizeof(tail), "%s", exe[0] ? exe : "unknown program");
-    snprintf(title, sizeof(title), "%s %lu: %s", win32 ? "Win32 crash" : "Crash", sequence, tail);
+    snprintf(tail, sizeof(tail), "%s", exe[0] ? exe : _("unknown program"));
+    snprintf(title, sizeof(title), win32 ? _("Win32 crash %lu: %s") : _("Crash %lu: %s"), sequence, tail);
     add(l, LV_CRASH, sequence, title, scope, name, path);
 }
 /* Crash reports of a service scope: CRASHn.TXT (native), WCRASHn.TXT (Win32),
@@ -157,22 +158,22 @@ void lv_scan(struct lv_list *l, const char *root)
     memset(l, 0, sizeof(*l));
     scanned_root = root ? root : "";
     char path[256];
-    display(path, LV_MACHINE, "BOOT.LOG"); add(l, LV_BOOT, 0, "Boot log", LV_MACHINE, "BOOT.LOG", path);
-    display(path, LV_USER, "NETSURF.LOG"); add(l, LV_NETSURF, 0, "NetSurf log", LV_USER, "NETSURF.LOG", path);
+    display(path, LV_MACHINE, "BOOT.LOG"); add(l, LV_BOOT, 0, _("Boot log"), LV_MACHINE, "BOOT.LOG", path);
+    display(path, LV_USER, "NETSURF.LOG"); add(l, LV_NETSURF, 0, _("NetSurf log"), LV_USER, "NETSURF.LOG", path);
     char setup[512];
     snprintf(setup, sizeof(setup), "%s/SYSTEM/SETUP.LOG", root);
     FILE *f = fopen(setup, "rb");
-    if (f) { fclose(f); add(l, LV_SETUP, 0, "Setup log", 0, NULL, setup); }
+    if (f) { fclose(f); add(l, LV_SETUP, 0, _("Setup log"), 0, NULL, setup); }
     /* The other system logs, when present (administrators). */
-    static const struct { const char *name, *title; enum lv_kind kind; } named[] = {
-        {"BOOT1.LOG", "Previous boot log", LV_BOOT}, {"BOOT2.LOG", "Older boot log", LV_BOOT},
-        {"SCANDISK.LOG", "ScanDisk log", LV_SYSTEM}, {"SFC.LOG", "System File Checker log", LV_SYSTEM},
-        {"SELFTEST.LOG", "Self-test log", LV_SYSTEM}, {"NETSURF.LOG", "Earlier NetSurf log", LV_NETSURF} };
+    static const struct { const char *name, *title; enum lv_kind kind; } named[] = { /* titles translated at use */
+        {"BOOT1.LOG", N_("Previous boot log"), LV_BOOT}, {"BOOT2.LOG", N_("Older boot log"), LV_BOOT},
+        {"SCANDISK.LOG", N_("ScanDisk log"), LV_SYSTEM}, {"SFC.LOG", N_("System File Checker log"), LV_SYSTEM},
+        {"SELFTEST.LOG", N_("Self-test log"), LV_SYSTEM}, {"NETSURF.LOG", N_("Earlier NetSurf log"), LV_NETSURF} };
     for (unsigned i = 0; i < sizeof(named) / sizeof(*named); i++) {
         char probe[1]; size_t got; unsigned long total;
         if (log_read(root, LV_MACHINE, named[i].name, 0, probe, 0, &got, &total)) continue;
         display(path, LV_MACHINE, named[i].name);
-        add(l, named[i].kind, 0, named[i].title, LV_MACHINE, named[i].name, path);
+        add(l, named[i].kind, 0, _(named[i].title), LV_MACHINE, named[i].name, path);
     }
     /* NetSurf logs held for a session without a profile (first start). */
     char name[LV_NAME]; unsigned long total;
@@ -180,7 +181,7 @@ void lv_scan(struct lv_list *l, const char *root)
         const char *leaf = strrchr(name, '/');
         if (!leaf || !same(leaf + 1, "NETSURF.LOG")) continue;
         display(path, LV_MACHINE, name);
-        add(l, LV_NETSURF, 0, "NetSurf log (first start)", LV_MACHINE, name, path);
+        add(l, LV_NETSURF, 0, _("NetSurf log (first start)"), LV_MACHINE, name, path);
     }
     unsigned first = l->count;
     scan_crashes(l, root, LV_USER);

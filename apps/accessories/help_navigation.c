@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "help.h"
+#include "l10n.h"
 #include "../desktop/help_request.h"
 #include <errno.h>
 #include <stdlib.h>
@@ -126,18 +127,18 @@ void help_links(struct help_app *a)
     if (a->topic==-2 && a->document) {
         struct hf_page *p=&a->document->pages[a->external_page];
         char target[32];
-        if (a->external_offset) { snprintf(target,sizeof(target),"part:%u",(unsigned)(a->external_offset>HF_TEXT_LIMIT ? a->external_offset-HF_TEXT_LIMIT : 0)); link_add(a,"Previous part of this topic",target); }
-        if (p->length-a->external_offset>HF_TEXT_LIMIT) { snprintf(target,sizeof(target),"part:%u",(unsigned)(a->external_offset+HF_TEXT_LIMIT)); link_add(a,"Next part of this topic",target); }
+        if (a->external_offset) { snprintf(target,sizeof(target),"part:%u",(unsigned)(a->external_offset>HF_TEXT_LIMIT ? a->external_offset-HF_TEXT_LIMIT : 0)); link_add(a,_("Previous part of this topic"),target); }
+        if (p->length-a->external_offset>HF_TEXT_LIMIT) { snprintf(target,sizeof(target),"part:%u",(unsigned)(a->external_offset+HF_TEXT_LIMIT)); link_add(a,_("Next part of this topic"),target); }
         if (a->document->format==1) {
-            if (p->browse_prev!=UINT32_MAX) link_add(a,"Previous topic in sequence","macro:Prev()");
-            if (p->browse_next!=UINT32_MAX) link_add(a,"Next topic in sequence","macro:Next()");
+            if (p->browse_prev!=UINT32_MAX) link_add(a,_("Previous topic in sequence"),"macro:Prev()");
+            if (p->browse_next!=UINT32_MAX) link_add(a,_("Next topic in sequence"),"macro:Next()");
         }
         for (unsigned i=0;i<p->link_count;i++) {
             struct hf_link *l=&p->links[i]; char label[160];
             size_t n=l->end>=l->start && l->end<=p->length ? l->end-l->start : 0;
             if (n>sizeof(label)-1) n=sizeof(label)-1;
             if (n) { memcpy(label,p->text+l->start,n); label[n]=0; for (size_t k=0;k<n;k++) if ((unsigned char)label[k]<32) label[k]=' '; }
-            else snprintf(label,sizeof(label),"Related topic %u",i+1);
+            else snprintf(label,sizeof(label),_("Related topic %u"),i+1);
             link_add(a,label,l->target);
         }
     } else if (a->topic>=0) {
@@ -147,16 +148,16 @@ void help_links(struct help_app *a)
             if (!strcmp(t->id,id) || !strcmp(t->id,"troubleshooting")) {
                 char target[32],label[160]; snprintf(target,sizeof(target),"wizard:%u",i);
                 int topic=help_topic_find(id); if (topic<0) continue;
-                snprintf(label,sizeof(label),"Troubleshooter: %s",help_topics[topic].title); link_add(a,label,target);
+                snprintf(label,sizeof(label),_("Troubleshooter: %s"),help_title((unsigned)topic)); link_add(a,label,target);
             }
         }
         for (unsigned i=0;i<help_topic_count;i++) {
             const struct help_topic *other=&help_topics[i];
             if ((int)i==a->topic || !other->book || !t->book || strcmp(other->book,t->book)) continue;
-            char target[64]; snprintf(target,sizeof(target),"topic:%s",other->id); link_add(a,other->title,target);
+            char target[64]; snprintf(target,sizeof(target),"topic:%s",other->id); link_add(a,help_title(i),target);
         }
-        link_add(a,"Help contents","topic:welcome");
-        link_add(a,"Troubleshooting","topic:troubleshooting");
+        link_add(a,_("Help contents"),"topic:welcome");
+        link_add(a,_("Troubleshooting"),"topic:troubleshooting");
     }
     struct du_widget *w=du_get(a->ui,H_LINKS);
     w->items=a->link_rows; w->count=a->link_count; w->active=w->scroll=0;

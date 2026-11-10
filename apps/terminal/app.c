@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "terminal.h"
+#include "l10n.h"
 #include "../desktop/profile.h" /* sec-user-04: My Documents is per user */
 #include "../libdeskui/internal.h"
 #include <errno.h>
@@ -77,7 +78,7 @@ int term_pause(struct terminal *t)
 {
     if(!t->host.pump)return -ENOSYS;
     int r=term_foreground_begin(t,TERM_FOREGROUND_PAUSE); if(r)return r;
-    term_write(t,"Press any key to continue . . .\n");
+    term_write(t,_("Press any key to continue . . .\n"));
     while(!t->pause_key && !t->interrupted && !t->quit) {
         t->host.pump(t->host.ctx);
         if(!t->pause_key && !t->interrupted && !t->quit) {
@@ -96,6 +97,26 @@ static int finish_line(struct terminal *t)
     }
     t->lines[(t->first+t->count++)%TERM_SCROLLBACK]=s; t->used=0; t->pending[0]=0; return 0;
 }
+/* Italian output: the cell grid holds one byte per cell, so the accented
+ * letters the catalogs use are kept as cell codes 0x14..0x1F (the term_write
+ * filter never stores a control code otherwise) and drawn and copied as UTF-8. */
+static const char *const cell_letters[]={"\xc3\xa0","\xc3\xa8","\xc3\xa9","\xc3\xac","\xc3\xb2","\xc3\xb9",
+    "\xc3\x80","\xc3\x88","\xc3\x89","\xc3\x8c","\xc3\x92","\xc3\x99"};
+#define CELL_FIRST 0x14u
+static unsigned fold_utf8(const char **sp,unsigned c)
+{
+    const char *s=*sp;
+    if(c==0xc3 && ((unsigned char)s[0]&0xc0)==0x80)
+        for(unsigned i=0;i<sizeof(cell_letters)/sizeof(*cell_letters);i++)
+            if((unsigned char)cell_letters[i][1]==(unsigned char)s[0]) { *sp=s+1; return CELL_FIRST+i; }
+    while(((unsigned char)*s&0xc0)==0x80)s++;
+    *sp=s; return '?';
+}
+static const char *cell_text(unsigned char cell,char *one)
+{
+    if(cell>=CELL_FIRST && cell<CELL_FIRST+sizeof(cell_letters)/sizeof(*cell_letters)) return cell_letters[cell-CELL_FIRST];
+    one[0]=(char)cell; one[1]=0; return one;
+}
 void term_write(struct terminal *t,const char *s)
 {
     if(t->capture) {
@@ -105,12 +126,13 @@ void term_write(struct terminal *t,const char *s)
     t->output_serial++;
     while(*s) {
         unsigned c=(unsigned char)*s++;
+        if(c>=0xc2 && c<0xf8)c=fold_utf8(&s,c);
         if(c=='\n') { if(finish_line(t))break; }
         else if(c=='\r')continue;
         else if(c=='\t') { unsigned n=8-t->used%8; while(n--)term_write(t," "); }
         else {
             if(t->used==TERM_LINE && finish_line(t))break;
-            t->pending[t->used++]=(char)(c<32 || c>=127 ? '?' : c); t->pending[t->used]=0;
+            t->pending[t->used++]=(char)((c<32 && !(c>=CELL_FIRST && c<CELL_FIRST+12)) || c>=127 ? '?' : c); t->pending[t->used]=0;
         }
     }
     if(t->ui)update(t);
@@ -167,11 +189,11 @@ void term_submit(struct terminal *t)
     t->input[0]=0; t->cursor=t->anchor=0; t->follow=1; t->selection_a=t->selection_b=0; t->output_focus=0;
     remember(t,line); t->history_at=t->history_count; t->draft[0]=0;
     t->history_error=term_history_save(t);
-    if(t->history_error)term_printf(t,"History: %s (error %d)\n",strerror(-t->history_error),-t->history_error);
+    if(t->history_error)term_printf(t,_("History: %s (error %d)\n"),term_strerror(-t->history_error),-t->history_error);
     t->busy=1; t->interrupted=0;
     if(t->lua_mode) {
         int r=term_lua_line(t,line);
-        if(r && r!=-EINVAL && r!=-EINTR)term_printf(t,"Lua: %s (error %d)\n",strerror(-r),-r);
+        if(r && r!=-EINVAL && r!=-EINTR)term_printf(t,_("Lua: %s (error %d)\n"),term_strerror(-r),-r);
     } else term_execute(t,line);
     t->busy=0; if(t->used)term_write(t,"\n"); update(t);
 }
@@ -203,10 +225,10 @@ void term_complete(struct terminal *t)
     if(n+3>=DU_TEXT_MAX)return;
     memcpy(replacement,token,prefix); strcpy(replacement+prefix,c.common);
     if(c.count==1 && c.directory)strcat(replacement,back ? "\\" : "/");
-    if(strchr(replacement,' ') || quote || t->input[start]=='"') { memmove(replacement+1,replacement,n+1); replacement[0]='"'; replacement[n+1]='"'; replacement[n+2]=0; n+=2; }
+    if(strchr(replacement,' ') || quote || t->input[start]=='"') { memmove(replacement+1,replacement,n+1); replacement[0]='"'; replacement[n+1]='"'; replacement[n+2]=0; n+=2; } /* l10n-ignore */
     size_t tail=strlen(t->input+t->cursor);
     /* Consume a closing quote already to the right of the caret. */
-    if(t->input[t->cursor]=='"' && n && replacement[n-1]=='"') { t->cursor++; tail--; }
+    if(t->input[t->cursor]=='"' && n && replacement[n-1]=='"') { t->cursor++; tail--; } /* l10n-ignore */
     if(start+n+tail>=sizeof(t->input))return;
     memmove(t->input+start+n,t->input+t->cursor,tail+1); memcpy(t->input+start,replacement,n); t->cursor=start+n;
     t->anchor=t->cursor; t->selection_a=t->selection_b=0; t->output_focus=0; t->follow=1; update(t);
@@ -235,12 +257,12 @@ static void copy_selection(struct terminal *t)
     size_t a=t->selection_a,b=t->selection_b; if(a>b) { size_t x=a; a=b; b=x; }
     unsigned rows=total(t); if(a==b || a/t->columns>=rows)return;
     if(b>(size_t)rows*t->columns)b=(size_t)rows*t->columns;
-    char *s=malloc(b-a+rows+1); if(!s)return; size_t used=0;
+    char *s=malloc(2*(b-a)+rows+1); if(!s)return; size_t used=0;
     for(unsigned row=(unsigned)(a/t->columns);row<rows && (size_t)row*t->columns<b;row++) {
         char text[TERM_LINE+1]; view_row(t,row,text,sizeof(text)); size_t n=strlen(text);
         size_t left=row==a/t->columns ? a%t->columns : 0, right=b/t->columns==row ? b%t->columns : t->columns;
         if(right>n)right=n;
-        if(left<right) { memcpy(s+used,text+left,right-left); used+=right-left; }
+        for(size_t k=left;k<right;k++) { char one[2]; const char *u=cell_text((unsigned char)text[k],one); while(*u)s[used++]=*u++; }
         if((size_t)(row+1)*t->columns<=b && row+1<rows)s[used++]='\n';
     }
     s[used]=0; du_clipboard_set(s); free(s);
@@ -269,7 +291,7 @@ static void paint(struct du_ui *u,void *ctx)
             size_t lo=t->anchor<t->cursor?t->anchor:t->cursor,hi=t->anchor>t->cursor?t->anchor:t->cursor;
             int selected=(cell>=a && cell<b) || (cell>=start+lo && cell<start+hi);
             if(selected)du_fill(&c,(struct du_rect){box.x+(int)x*TERM_CELL_W,box.y+(int)y*TERM_CELL_H,TERM_CELL_W,TERM_CELL_H},DU_SELECT);
-            char letter[]={text[x],0}; du_text_font(&c,DESK_FONT_MONO,box.x+(int)x*TERM_CELL_W,box.y+(int)y*TERM_CELL_H+2,letter,selected ? DU_SELECT_INK : 0xe8f0e8);
+            char one[2]; du_text_font(&c,DESK_FONT_MONO,box.x+(int)x*TERM_CELL_W,box.y+(int)y*TERM_CELL_H+2,cell_text((unsigned char)text[x],one),selected ? DU_SELECT_INK : 0xe8f0e8);
         }
     }
     if((!t->busy || (t->foreground==TERM_FOREGROUND_CHILD && !t->child_eof)) && t->follow && t->anchor==t->cursor && a==b) {
@@ -306,7 +328,7 @@ void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
     if(e->type==DU_EV_DIALOG && e->id==50) {
         unsigned action=t->pending_power; t->pending_power=0;
         if(!e->index && action) { int r=t->host.power ? t->host.power(t->host.ctx,action) : -ENOSYS;
-            if(r)term_printf(t,"Power: %s (error %d)\n",strerror(-r),-r); else term_write(t,"Power request sent.\n"); }
+            if(r)term_printf(t,_("Power: %s (error %d)\n"),term_strerror(-r),-r); else term_write(t,_("Power request sent.\n")); }
         return;
     }
     if(e->type==DU_EV_CHANGE && e->id==SCROLL) { t->top=(unsigned)du_get(u,SCROLL)->value; t->follow=0; update(t); return; }
@@ -419,11 +441,11 @@ int term_attach(struct terminal *t,struct du_ui *u,const struct term_host *h)
     struct du_widget *g=du_add(u,DU_CANVAS,GRID,(struct du_rect){0},""); if(!g)return -ENOMEM; g->accepts_tab=1; g->pointer_cursor=DESK_CURSOR_TEXT;
     struct du_widget *s=du_add(u,DU_SCROLLBAR,SCROLL,(struct du_rect){0},""); if(!s)return -ENOMEM; s->vertical=1;
     /* Keep the grid at 80x25: actions are available from the context menu. */
-    t->menu_items[0]=(struct du_menu_item){"&Copy",COPY,0,0,0};
-    t->menu_items[1]=(struct du_menu_item){"C&lear",CLEAR,0,0,0}; t->menu_items[2]=(struct du_menu_item){"&Help",HELP,0,0,0};
+    t->menu_items[0]=(struct du_menu_item){C_("menu:terminal","&Copy"),COPY,0,0,0};
+    t->menu_items[1]=(struct du_menu_item){C_("menu:terminal","C&lear"),CLEAR,0,0,0}; t->menu_items[2]=(struct du_menu_item){C_("menu:terminal","&Help"),HELP,0,0,0};
     layout(u,t); du_focus(u,GRID); t->history_error=term_history_load(t);
-    term_write(t,"CiukiOS Terminal. Type HELP for commands.\n");
-    if(t->history_error)term_printf(t,"History: %s (error %d)\n",strerror(-t->history_error),-t->history_error);
+    term_write(t,_("CiukiOS Terminal. Type HELP for commands.\n"));
+    if(t->history_error)term_printf(t,_("History: %s (error %d)\n"),term_strerror(-t->history_error),-t->history_error);
     return 0;
 }
 void term_detach(struct terminal *t)

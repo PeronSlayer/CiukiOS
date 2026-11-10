@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "fonts.h"
+#include "l10n.h"
 #include <ciuki/font.h>
 #include <dirent.h>
 #include <errno.h>
@@ -123,7 +124,7 @@ static int apply(void *ctx,struct du_textarea *ta,struct du_font_choice *c)
     int at=match(f,c);
     if (at<0 && f->initial) {
         /* Missing saved family/style: use an actual installed regular face. */
-        strcpy(c->family,"Liberation Mono"); c->style=0; at=match(f,c);
+        strcpy(c->family,"Liberation Mono"); c->style=0; at=match(f,c);  /* l10n-ignore */
         if (at<0 && f->count) at=0;
         if (at>=0) { strcpy(c->family,f->faces[at].family); c->style=f->faces[at].style; }
     }
@@ -148,7 +149,7 @@ static int apply(void *ctx,struct du_textarea *ta,struct du_font_choice *c)
 static void sample(struct du_canvas *c,struct du_rect box,const struct du_font_choice *choice,void *ctx)
 {
     struct editor_fonts *f=ctx;int at=match(f,choice);
-    if (at<0 || choice->points<6 || choice->points>72) {du_text(c,box.x,box.y,"Style unavailable",DU_GRAY);return;}
+    if (at<0 || choice->points<6 || choice->points>72) {du_text(c,box.x,box.y,_("Style unavailable"),DU_GRAY);return;}
     struct ciuki_font_face *face=NULL;
     if (!ciuki_font_open(f->faces[at].path,&face)) {
         struct du_rect old=c->clip;c->clip=du_intersection(old,box);

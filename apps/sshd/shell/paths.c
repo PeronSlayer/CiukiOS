@@ -19,6 +19,7 @@
  * Paths are normalised first ("\" to "/", repeated "/", no ".." or ".").
  * No SDK dependency: tests/host/sshd compiles this file. SPDX-License-Identifier: MIT */
 #include "shell.h"
+#include "l10n.h"
 #include <string.h>
 
 /* The kernel's SECRET/SEALED defaults (security_policy.c) and the update lane's
@@ -106,19 +107,19 @@ int shell_path_protected(const char *path)
                *c3 = component(norm, 3, &n3), *c4 = component(norm, 4, &n4);
     if (!c0) return 0;
     int windows = name_equal(c0, n0, "Windows");
-    int profile = windows && c1 && name_equal(c1, n1, "Profiles") && c2;
+    int profile = windows && c1 && name_equal(c1, n1, "Profiles") && c2;  /* l10n-ignore */
     for (size_t i = 0; i < sizeof(hive_names) / sizeof(*hive_names); i++) {
         if (windows && c1 && name_equal(c1, n1, hive_names[i])) return 1;    /* /Windows/USER.CRG */
         if (profile && c3 && name_equal(c3, n3, hive_names[i])) return 1;    /* <profile>/USER.CRG */
     }
-    if (profile && c3 && name_equal(c3, n3, "Settings") && c4 &&
-        (name_equal(c4, n4, "Registry") || name_equal(c4, n4, "Restart"))) return 1;
+    if (profile && c3 && name_equal(c3, n3, "Settings") && c4 &&  /* l10n-ignore */
+        (name_equal(c4, n4, "Registry") || name_equal(c4, n4, "Restart"))) return 1;  /* l10n-ignore */
     /* accel*.cfg among the machine settings (the display attempt files) */
-    if (name_equal(c0, n0, "System") && c1 && name_equal(c1, n1, "Settings") && c2 && !c3 && n2 >= 9 &&
+    if (name_equal(c0, n0, "System") && c1 && name_equal(c1, n1, "Settings") && c2 && !c3 && n2 >= 9 &&  /* l10n-ignore */
         name_equal(c2, 5, "accel") && name_equal(c2 + n2 - 4, 4, ".cfg")) return 1;
     /* An 8.3 alias (NAME~N) of a system name: the kernel matches the long
      * name it resolves to; the shell refuses the alias spelling outright. */
-    if (windows || name_equal(c0, n0, "System") || name_equal(c0, n0, "Programs"))
+    if (windows || name_equal(c0, n0, "System") || name_equal(c0, n0, "Programs"))  /* l10n-ignore */
         for (unsigned i = 0;; i++) {
             size_t n;
             const char *c = component(norm, i, &n);
@@ -184,24 +185,24 @@ int shell_scp_allowed(int argc, char *argv[], const char **path, const char **wh
     *path = 0; *why = "";
     for (int i = 0; i < argc; i++) {
         const char *a = argv[i];
-        if (!shell_argument_clean(a)) { *why = "argument with \\, : or .."; return 0; }
-        if (a[0] != '-' || !a[1]) { if (*path) { *why = "one path only"; return 0; } *path = a; continue; }
+        if (!shell_argument_clean(a)) { *why = N_("argument with \\, : or .."); return 0; }
+        if (a[0] != '-' || !a[1]) { if (*path) { *why = N_("one path only"); return 0; } *path = a; continue; }
         for (const char *f = a + 1; *f; f++) {
             if (*f == 't') to = 1;
             else if (*f == 'f') from = 1;
             else if (*f == 'r') recursive = 1;
-            else if (*f != 'v' && *f != 'p' && *f != 'd') { *why = "option not allowed"; return 0; }
+            else if (*f != 'v' && *f != 'p' && *f != 'd') { *why = N_("option not allowed"); return 0; }
         }
     }
-    if (to == from || !*path) { *why = "scp needs -t or -f and a path"; return 0; }
-    if (to && !shell_path_writable(*path)) { *why = "destination outside /Documents or a profile, or protected"; return 0; }
-    if (from && !shell_path_readable(*path)) { *why = "protected source"; return 0; }
+    if (to == from || !*path) { *why = N_("scp needs -t or -f and a path"); return 0; }
+    if (to && !shell_path_writable(*path)) { *why = N_("destination outside /Documents or a profile, or protected"); return 0; }
+    if (from && !shell_path_readable(*path)) { *why = N_("protected source"); return 0; }
     if (recursive) {
         /* a recursive download walks the tree: only /Documents and profiles */
         char norm[512];
         if (shell_path_normalize(*path, norm, sizeof(norm)) ||
             !(prefix_match(norm, "/Documents") || prefix_match(norm, "/Windows/Profiles"))) {
-            *why = "recursive transfer outside /Documents or a profile"; return 0;
+            *why = N_("recursive transfer outside /Documents or a profile"); return 0;
         }
     }
     return 1;

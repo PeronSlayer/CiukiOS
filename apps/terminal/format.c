@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * G27B: generation-checked G29 format service; no write before explicit YES. */
 #include "terminal.h"
+#include "l10n.h"
 #include <ctype.h>
 #include <errno.h>
 #include <stdlib.h>
@@ -9,7 +10,7 @@
 int term_format_command(struct terminal *t,int n,char **a)
 {
     if (n<2) {
-        term_write(t,"FORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:label] YES\nOmit /Q for a full surface check. ALL data will be erased.\n"); return 0;
+        term_write(t,_("FORMAT drive: [/Q] [/FS:FAT12|FAT16|FAT32] [/V:label] YES\nOmit /Q for a full surface check. ALL data will be erased.\n")); return 0;
     }
     if (strlen(a[1])!=2 || a[1][1]!=':' || !isalpha((unsigned char)a[1][0])) return -EINVAL;
     unsigned drive=(unsigned)(toupper((unsigned char)a[1][0])-'A');
@@ -32,13 +33,13 @@ int term_format_command(struct terminal *t,int n,char **a)
     if (family) f.filesystem=family;
     unsigned bit=f.filesystem==12 ? CIUKI_FORMAT_FAT12 : f.filesystem==16 ? CIUKI_FORMAT_FAT16 : f.filesystem==32 ? CIUKI_FORMAT_FAT32 : 0;
     if (!bit || !(f.supported_filesystems & bit)) return -EINVAL;
-    term_printf(t,"Drive %c:  %llu bytes  FAT%u\nWARNING: Formatting erases ALL data on this drive.\n",'A'+drive,(unsigned long long)f.sectors*512,f.filesystem);
-    if (!confirmed || t->capture) { term_write(t,"No changes written. Repeat at the prompt with YES to confirm.\n"); return -ECANCELED; }
+    term_printf(t,_("Drive %c:  %llu bytes  FAT%u\nWARNING: Formatting erases ALL data on this drive.\n"),'A'+drive,(unsigned long long)f.sectors*512,f.filesystem);
+    if (!confirmed || t->capture) { term_write(t,_("No changes written. Repeat at the prompt with YES to confirm.\n")); return -ECANCELED; }
     if (t->interrupted || t->quit) return -ECANCELED;
     f.flags=flags ? flags : drive<2 ? CIUKI_FORMAT_LOW_LEVEL : 0;
     if (label) memcpy(f.label,label,strlen(label)+1);
     e=t->host.format(t->host.ctx,1,&f);
-    if (!e && f.cluster_bytes) term_printf(t,"Format complete. %llu bytes, %u bytes per allocation unit. Label: %.11s\n",(unsigned long long)f.sectors*512,f.cluster_bytes,f.label);
-    else if (!e) term_printf(t,"Format complete. %llu bytes. Label: %.11s\n",(unsigned long long)f.sectors*512,f.label);
+    if (!e && f.cluster_bytes) term_printf(t,_("Format complete. %llu bytes, %u bytes per allocation unit. Label: %.11s\n"),(unsigned long long)f.sectors*512,f.cluster_bytes,f.label);
+    else if (!e) term_printf(t,_("Format complete. %llu bytes. Label: %.11s\n"),(unsigned long long)f.sectors*512,f.label);
     return e;
 }

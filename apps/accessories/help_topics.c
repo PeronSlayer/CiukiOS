@@ -4,13 +4,14 @@
  * wording (src/apps/about.c on legacy-0.8). Program topics are keyed by the
  * program name in /Programs (the argument of du_help_topic). */
 #include "help.h"
+#include "l10n.h"
 #include <stdlib.h>
 #include <string.h>
 
 const struct help_topic help_topics[] = {
-{"welcome", "Welcome to CiukiOS", NULL,
- "welcome;CiukiOS;Ciuki;dedication;overview",
-"Welcome to CiukiOS\n"
+{"welcome", N_("Welcome to CiukiOS"), NULL,
+ N_("welcome;CiukiOS;Ciuki;dedication;overview"),
+N_("Welcome to CiukiOS\n"
 "\n"
 "Welcome to CiukiOS - Classic computing, one woof at a time.\n"
 "\n"
@@ -26,12 +27,12 @@ const struct help_topic help_topics[] = {
 "to read any text file.\n"
 "\n"
 "CiukiOS is dedicated to Ciuki, the dog of the boot screen and of\n"
-"the logo.\n"},
+"the logo.\n")},
 
 /* ---- Using CiukiOS ---- */
-{"start", "Getting started", "Using CiukiOS",
- "Start menu;windows;taskbar;close box;title bar;programs menu",
-"Getting started\n"
+{"start", N_("Getting started"), NC_("help book", "Using CiukiOS"),
+ N_("Start menu;windows;taskbar;close box;title bar;programs menu"),
+N_("Getting started\n"
 "\n"
 "1. Click Start at the left of the taskbar, or press the Windows\n"
 "   key or Ctrl+Esc, to open the Start menu. It lists Programs,\n"
@@ -43,10 +44,10 @@ const struct help_topic help_topics[] = {
 "   closes it; programs with unsaved work ask first.\n"
 "4. Files shows the disk: CiukiOS (/), Applications (/Programs),\n"
 "   System (/system) and your folder (/Documents).\n"
-"5. Click Start, then Shut Down, before switching the computer off.\n"},
-{"desktop", "The desktop", "Using CiukiOS",
- "desktop;icons;wallpaper;taskbar;tray;notification area;Recycle Bin;Start menu;context menu",
-"The desktop\n"
+"5. Click Start, then Shut Down, before switching the computer off.\n")},
+{"desktop", N_("The desktop"), NC_("help book", "Using CiukiOS"),
+ N_("desktop;icons;wallpaper;taskbar;tray;notification area;Recycle Bin;Start menu;context menu"),
+N_("The desktop\n"
 "\n"
 "The desktop holds icons for Computer, your documents and the\n"
 "Recycle Bin, and any shortcuts you add. Double-click an icon to\n"
@@ -63,10 +64,10 @@ const struct help_topic help_topics[] = {
 "to empty it. Choose Start > Settings > Control Panel to change\n"
 "the wallpaper, colours, sounds and other settings.\n"
 "\n"
-"Press F1 with the desktop selected to open this topic.\n"},
-{"keys", "Keyboard shortcuts", "Using CiukiOS",
- "shortcuts;keyboard;hotkeys;accelerator;F1;Alt+Tab;Alt+F4;Ctrl+C;Ctrl+V",
-"Keyboard shortcuts\n"
+"Press F1 with the desktop selected to open this topic.\n")},
+{"keys", N_("Keyboard shortcuts"), NC_("help book", "Using CiukiOS"),
+ N_("shortcuts;keyboard;hotkeys;accelerator;F1;Alt+Tab;Alt+F4;Ctrl+C;Ctrl+V"),
+N_("Keyboard shortcuts\n"
 "\n"
 "In every window\n"
 "  F1               Help for the program.\n"
@@ -94,10 +95,10 @@ const struct help_topic help_topics[] = {
 "Clock      Arrows move the day, PgUp/PgDn the month,\n"
 "           Home today.\n"
 "Volume     Up/Down and PgUp/PgDn volume, Left/Right balance,\n"
-"           M mute.\n"},
-{"help", "Using Help", "Using CiukiOS",
- "Help;contents;index;search;F1;What's This;tooltips;Back;topics",
-"Using Help\n"
+"           M mute.\n")},
+{"help", N_("Using Help"), NC_("help book", "Using CiukiOS"),
+ N_("Help;contents;index;search;F1;What's This;tooltips;Back;topics"),
+N_("Using Help\n"
 "\n"
 "Open Help with F1 in any program (you see the topic about that\n"
 "program), from Start > Help, or from a program's Help menu.\n"
@@ -119,10 +120,10 @@ const struct help_topic help_topics[] = {
 "  What's This? Press Shift+F1, or click the ? button in the title\n"
 "               bar of a dialog, then click a control to read\n"
 "               what it does.\n"
-"File > Open shows any text file in this window, read-only.\n"},
-{"disk", "Files and folders", "Using CiukiOS",
- "files;folders;disk;FAT32;long names;/Documents;/Programs;/system;Recycle Bin",
-"Files and folders\n"
+"File > Open shows any text file in this window, read-only.\n")},
+{"disk", N_("Files and folders"), NC_("help book", "Using CiukiOS"),
+ N_("files;folders;disk;FAT32;long names;/Documents;/Programs;/system;Recycle Bin"),
+N_("Files and folders\n"
 "\n"
 "The system disk is FAT32. Long names are supported. Folders:\n"
 "  /Programs   programs (each one appears in the Start menu)\n"
@@ -134,10 +135,10 @@ const struct help_topic help_topics[] = {
 "\n"
 "Open a file in Files with Enter or a double click: text files\n"
 "open in CiukNote, pictures in the Image Viewer, programs run.\n"
-"Deleting a file moves it to the Recycle Bin.\n"},
-{"dos", "DOS and games", "Using CiukiOS",
- "DOS;games;virtual machine;CiukiDOS;Sound Blaster;full screen;dosbox",
-"DOS and games\n"
+"Deleting a file moves it to the Recycle Bin.\n")},
+{"dos", N_("DOS and games"), NC_("help book", "Using CiukiOS"),
+ N_("DOS;games;virtual machine;CiukiDOS;Sound Blaster;full screen;dosbox"),
+N_("DOS and games\n"
 "\n"
 "The DOS window (dosbox) starts CiukiDOS in a virtual 8086 machine\n"
 "shown in a desktop window, with a virtual VGA, keyboard, mouse,\n"
@@ -148,10 +149,10 @@ const struct help_topic help_topics[] = {
 "Commands inside CiukiDOS: DIR, CD, TYPE, COPY, DEL, REN, MD, RD,\n"
 "VER, HELP. DOS games are not distributed with CiukiOS; copy your\n"
 "own to the disk. Start > Programs > Games starts the bundled\n"
-"shareware games.\n"},
-{"sound", "Sound and volume", "Using CiukiOS",
- "sound;volume;mute;audio;AC'97;speakers;balance",
-"Sound and volume\n"
+"shareware games.\n")},
+{"sound", N_("Sound and volume"), NC_("help book", "Using CiukiOS"),
+ N_("sound;volume;mute;audio;AC'97;speakers;balance"),
+N_("Sound and volume\n"
 "\n"
 "CiukiOS plays sound through Intel AC'97 compatible audio. Volume\n"
 "Control sets the master volume (0 to 100), the balance and mute;\n"
@@ -161,12 +162,12 @@ const struct help_topic help_topics[] = {
 "never change the master volume.\n"
 "\n"
 "Control Panel > Sounds and Audio chooses the sound for each\n"
-"event, such as the start-up chime, a warning or a new e-mail.\n"},
+"event, such as the start-up chime, a warning or a new e-mail.\n")},
 
 /* ---- Programs ---- */
-{"files", "Files", "Programs",
- "Files;folders;copy;move;rename;delete;Recycle Bin;properties;view;address bar;icons;details;sort",
-"Files\n"
+{"files", N_("Files"), NC_("help book", "Programs"),
+ N_("Files;folders;copy;move;rename;delete;Recycle Bin;properties;view;address bar;icons;details;sort"),
+N_("Files\n"
 "\n"
 "Files shows the disks and folders of the computer. The folder\n"
 "tree is on the left and the contents of the open folder on the\n"
@@ -187,10 +188,10 @@ const struct help_topic help_topics[] = {
 "Go          Back (Alt+Left), Forward (Alt+Right), Up One Level\n"
 "            (Alt+Up), the Address Bar (Alt+D) and the main\n"
 "            places: Computer, Programs, Documents, Desktop,\n"
-"            System, Games, Control Panel and the Recycle Bin.\n"},
-{"ciuknote", "CiukNote", "Programs",
- "CiukNote;Notepad;text editor;find;replace;word wrap;font;go to;save;open",
-"CiukNote\n"
+"            System, Games, Control Panel and the Recycle Bin.\n")},
+{"ciuknote", N_("CiukNote"), NC_("help book", "Programs"),
+ N_("CiukNote;Notepad;text editor;find;replace;word wrap;font;go to;save;open"),
+N_("CiukNote\n"
 "\n"
 "CiukNote edits plain text files, like Notepad. Files may be up to\n"
 "60 KB.\n"
@@ -205,10 +206,10 @@ const struct help_topic help_topics[] = {
 "View    Status Bar, with the line and column.\n"
 "\n"
 "Double-click selects a word. Right-click for a menu of editing\n"
-"commands.\n"},
-{"wordpad", "WordPad", "Programs",
- "WordPad;word processor;rich text;RTF;document;write;doc;wri;editor;print;insert;object;picture",
-"WordPad\n"
+"commands.\n")},
+{"wordpad", N_("WordPad"), NC_("help book", "Programs"),
+ N_("WordPad;word processor;rich text;RTF;document;write;doc;wri;editor;print;insert;object;picture"),
+N_("WordPad\n"
 "\n"
 "WordPad writes and edits documents with fonts, colours, bullets,\n"
 "tabs and pictures. It opens Rich Text Format (.rtf), Word 6, 95\n"
@@ -227,11 +228,11 @@ const struct help_topic help_topics[] = {
 "Format    Font, Bullet Style, Paragraph and Tabs.\n"
 "\n"
 "Press F1 for this Help and Shift+F1, then click a button, to see\n"
-"what it does.\n"
+"what it does.\n")
 },
-{"wordpad-formatting", "Formatting text in WordPad", "Programs",
- "format;font;bold;italic;underline;colour;paragraph;alignment;justify;bullets;indent;WordPad",
-"Formatting text in WordPad\n"
+{"wordpad-formatting", N_("Formatting text in WordPad"), NC_("help book", "Programs"),
+ N_("format;font;bold;italic;underline;colour;paragraph;alignment;justify;bullets;indent;WordPad"),
+N_("Formatting text in WordPad\n"
 "\n"
 "Select the text, then choose Format > Font or use the format bar:\n"
 "font, size, colour, Bold (Ctrl+B), Italic (Ctrl+I) and Underline\n"
@@ -244,11 +245,11 @@ const struct help_topic help_topics[] = {
 "both margins). Format > Bullet Style starts a bulleted list;\n"
 "press Enter on an empty bullet to end it.\n"
 "\n"
-"Format > Tabs sets the tab stops of the selected paragraphs.\n"
+"Format > Tabs sets the tab stops of the selected paragraphs.\n")
 },
-{"wordpad-ruler", "WordPad ruler, tabs and units", "Programs",
- "ruler;indent;tab stop;units;inches;centimeters;points;picas;word wrap;no wrap;wrap to ruler;options;WordPad",
-"WordPad ruler, tabs and units\n"
+{"wordpad-ruler", N_("WordPad ruler, tabs and units"), NC_("help book", "Programs"),
+ N_("ruler;indent;tab stop;units;inches;centimeters;points;picas;word wrap;no wrap;wrap to ruler;options;WordPad"),
+N_("WordPad ruler, tabs and units\n"
 "\n"
 "The ruler shows the margins of the paragraph at the caret. Drag\n"
 "the top marker to change the first-line indent, the lower left\n"
@@ -261,11 +262,11 @@ const struct help_topic help_topics[] = {
 "centimeters, points or picas) for the ruler and the dialogs, and\n"
 "the word wrap of each kind of document: to the window, no wrap\n"
 "(lines run on, use the scroll bar) or to the ruler (the width of\n"
-"the printed page).\n"
+"the printed page).\n")
 },
-{"wordpad-pictures", "Pictures and objects in WordPad", "Programs",
- "picture;image;object;bitmap;BMP;PNG;JPEG;GIF;insert object;embedded;WordPad",
-"Pictures and objects in WordPad\n"
+{"wordpad-pictures", N_("Pictures and objects in WordPad"), NC_("help book", "Programs"),
+ N_("picture;image;object;bitmap;BMP;PNG;JPEG;GIF;insert object;embedded;WordPad"),
+N_("Pictures and objects in WordPad\n"
 "\n"
 "Insert > Picture puts a BMP, PNG, JPEG or GIF file at the caret.\n"
 "Insert > Object offers a new blank Bitmap Image or a picture\n"
@@ -275,11 +276,11 @@ const struct help_topic help_topics[] = {
 "\n"
 "Pictures and objects in documents from other programs are shown\n"
 "when they are PNG, JPEG or bitmaps; other kinds are kept and\n"
-"shown as a frame.\n"
+"shown as a frame.\n")
 },
-{"wordpad-files", "Word and Write files in WordPad", "Programs",
- "Word;doc;wri;Write;import;convert;Windows 3.1;Word 6;Word 97;WordPad",
-"Word and Write files in WordPad\n"
+{"wordpad-files", N_("Word and Write files in WordPad"), NC_("help book", "Programs"),
+ N_("Word;doc;wri;Write;import;convert;Windows 3.1;Word 6;Word 97;WordPad"),
+N_("Word and Write files in WordPad\n"
 "\n"
 "WordPad opens Word for Windows 6.0, Word 95 and Word 97 and\n"
 "later documents (.doc) and Write documents (.wri) with their\n"
@@ -290,22 +291,22 @@ const struct help_topic help_topics[] = {
 "\n"
 "Documents with a password, and files from versions of Word\n"
 "before 6.0, cannot be opened. Save the document as Rich Text\n"
-"Format or text in the program that made it.\n"
+"Format or text in the program that made it.\n")
 },
-{"wordpad-printing", "Printing from WordPad", "Programs",
- "print;printer;preview;page setup;paper;margins;pages;WordPad",
-"Printing from WordPad\n"
+{"wordpad-printing", N_("Printing from WordPad"), NC_("help book", "Programs"),
+ N_("print;printer;preview;page setup;paper;margins;pages;WordPad"),
+N_("Printing from WordPad\n"
 "\n"
 "File > Print Preview shows the pages with the margins of File >\n"
 "Page Setup. File > Print (Ctrl+P) or the Print button of the\n"
 "preview opens the Print dialog: choose the printer, the pages and\n"
 "the number of copies, or print to a file. PostScript and PCL\n"
 "printers print the fonts, colours and pictures; a text printer\n"
-"prints the characters. The job appears in Printers.\n"
+"prints the characters. The job appears in Printers.\n")
 },
-{"ciukide", "CiukIDE", "Programs",
- "CiukIDE;IDE;compiler;build;run;project;C;program;developer",
-"CiukIDE\n"
+{"ciukide", N_("CiukIDE"), NC_("help book", "Programs"),
+ N_("CiukIDE;IDE;compiler;build;run;project;C;program;developer"),
+N_("CiukIDE\n"
 "\n"
 "CiukIDE is a small development environment for C programs that\n"
 "run on CiukiOS. It builds with the Tiny C Compiler.\n"
@@ -318,10 +319,10 @@ const struct help_topic help_topics[] = {
 "Edit     Undo, Cut, Copy, Paste and Select All.\n"
 "\n"
 "Build messages appear below the source. The Developer guide has\n"
-"the programming interface and examples.\n"},
-{"paint", "CiukPaint", "Programs",
- "CiukPaint;Paint;drawing;bitmap;pencil;brush;fill;text;select;colour;zoom;flip;rotate",
-"CiukPaint\n"
+"the programming interface and examples.\n")},
+{"paint", N_("CiukPaint"), NC_("help book", "Programs"),
+ N_("CiukPaint;Paint;drawing;bitmap;pencil;brush;fill;text;select;colour;zoom;flip;rotate"),
+N_("CiukPaint\n"
 "\n"
 "CiukPaint draws and edits pictures (BMP and PNG files).\n"
 "\n"
@@ -340,10 +341,10 @@ const struct help_topic help_topics[] = {
 "          Show Grid (Ctrl+G) and Text Font.\n"
 "Image     Flip/Rotate (Ctrl+R), Invert Colours (Ctrl+I),\n"
 "          Attributes (Ctrl+E) for the size, Clear Image and\n"
-"          Draw Opaque.\n"},
-{"tasks", "Task Manager", "Programs",
- "Task Manager;tasks;processes;End Task;End Process;Switch To;performance;CPU;memory;not responding",
-"Task Manager\n"
+"          Draw Opaque.\n")},
+{"tasks", N_("Task Manager"), NC_("help book", "Programs"),
+ N_("Task Manager;tasks;processes;End Task;End Process;Switch To;performance;CPU;memory;not responding"),
+N_("Task Manager\n"
 "\n"
 "Task Manager lists what is running. Open it from Start >\n"
 "Settings, or press Ctrl+Alt+Del.\n"
@@ -359,10 +360,10 @@ const struct help_topic help_topics[] = {
 "              the totals of processes, threads and uptime.\n"
 "\n"
 "View > Update Speed chooses High, Normal, Low or Paused; Refresh\n"
-"Now (F5) updates once. File > Shut Down closes the session.\n"},
-{"control", "Control Panel", "Programs",
- "Control Panel;settings;display;mouse;keyboard;sounds;date;time;system;network;power;game controllers;add remove programs;drivers",
-"Control Panel\n"
+"Now (F5) updates once. File > Shut Down closes the session.\n")},
+{"control", N_("Control Panel"), NC_("help book", "Programs"),
+ N_("Control Panel;settings;display;mouse;keyboard;sounds;date;time;system;network;power;game controllers;add remove programs;drivers"),
+N_("Control Panel\n"
 "\n"
 "The Control Panel changes how the computer looks and behaves.\n"
 "Open it from Start > Settings; its pages are also listed there.\n"
@@ -383,10 +384,10 @@ const struct help_topic help_topics[] = {
 "                 program's uninstaller.\n"
 "Game controllers Joysticks and their calibration.\n"
 "\n"
-"Changes apply when you click OK or Apply.\n"},
-{"calc", "Calculator", "Programs",
- "Calculator;calculate;memory;percent;square root;arithmetic",
-"Calculator\n"
+"Changes apply when you click OK or Apply.\n")},
+{"calc", N_("Calculator"), NC_("help book", "Programs"),
+ N_("Calculator;calculate;memory;percent;square root;arithmetic"),
+N_("Calculator\n"
 "\n"
 "Calculator does standard arithmetic. Click the buttons or type\n"
 "on the keyboard.\n"
@@ -399,10 +400,10 @@ const struct help_topic help_topics[] = {
 "              Ctrl+P add to memory.\n"
 "\n"
 "Copy (Ctrl+C) puts the display on the clipboard and Paste\n"
-"(Ctrl+V) enters a number from it.\n"},
-{"clock", "Clock", "Programs",
- "Clock;calendar;time;date;analog;digital;month",
-"Clock\n"
+"(Ctrl+V) enters a number from it.\n")},
+{"clock", N_("Clock"), NC_("help book", "Programs"),
+ N_("Clock;calendar;time;date;analog;digital;month"),
+N_("Clock\n"
 "\n"
 "Clock shows an analog and a digital clock and a month calendar.\n"
 "\n"
@@ -412,10 +413,10 @@ const struct help_topic help_topics[] = {
 "\n"
 "To change the time, date or time zone, use Control Panel > Date\n"
 "and Time (also reached by double-clicking the clock in the\n"
-"taskbar).\n"},
-{"quickview", "Quick View", "Programs",
- "Quick View;preview;view a file;text;pictures;programs;Open File for Editing",
-"Quick View\n"
+"taskbar).\n")},
+{"quickview", N_("Quick View"), NC_("help book", "Programs"),
+ N_("Quick View;preview;view a file;text;pictures;programs;Open File for Editing"),
+N_("Quick View\n"
 "\n"
 "Quick View shows a file without opening its program. Right-click\n"
 "a text file, a picture or a program in Files or on the desktop\n"
@@ -429,10 +430,10 @@ const struct help_topic help_topics[] = {
 "  Arrow keys, PgUp, PgDn         Scroll the text.\n"
 "\n"
 "Programs are shown as a summary of their header. Very large text\n"
-"files are shown in part, with a notice in the status bar.\n"},
-{"serial", "Serial Terminal", "Programs",
- "serial;COM;modem;dial;answer;phone;transfer;XMODEM;YMODEM;ZMODEM;Kermit",
-"Serial Terminal\n\n"
+"files are shown in part, with a notice in the status bar.\n")},
+{"serial", N_("Serial Terminal"), NC_("help book", "Programs"),
+ N_("serial;COM;modem;dial;answer;phone;transfer;XMODEM;YMODEM;ZMODEM;Kermit"),
+N_("Serial Terminal\n\n"
 "Use Call > Properties to choose a COM port, speed and framing.\n"
 "Connect opens a direct serial session. Call > Dial sends a phone\n"
 "number to a Hayes-compatible modem on that port; Answer Call\n"
@@ -448,11 +449,11 @@ const struct help_topic help_topics[] = {
 "Kermit can send several selected files or receive into a folder.\n"
 "Existing receive files are kept. View also has flow control and\n"
 "Automatic ZMODEM Receive, with a saved destination folder.\n"
-"The native connection format is not a HyperTerminal .ht file.\n"},
+"The native connection format is not a HyperTerminal .ht file.\n")},
 
-{"briefcase", "Briefcase", "Programs",
- "Briefcase;synchronize;portable;conflict;original;split",
-"Briefcase\n\n"
+{"briefcase", N_("Briefcase"), NC_("help book", "Programs"),
+ N_("Briefcase;synchronize;portable;conflict;original;split"),
+N_("Briefcase\n\n"
 "Use File > New Briefcase to select or create a folder, then Add\n"
 "File to keep a portable copy of an original file. Open Briefcase\n"
 "opens an existing folder of relationships. Dragging files into\n"
@@ -468,11 +469,11 @@ const struct help_topic help_topics[] = {
 "Add Folder tracks a directory tree, including empty folders.\n"
 "Up to 256 file or folder relationships are tracked. Conflicting\n"
 "trees require choosing a whole version. Document-specific merging\n"
-"and the Windows Briefcase database format are not supported.\n"},
+"and the Windows Briefcase database format are not supported.\n")},
 
-{"viewer", "Image Viewer", "Programs",
- "Image Viewer;pictures;PNG;JPEG;BMP;GIF;TIFF;annotations;thumbnails;zoom;best fit",
-"Image Viewer\n"
+{"viewer", N_("Image Viewer"), NC_("help book", "Programs"),
+ N_("Image Viewer;pictures;PNG;JPEG;BMP;GIF;TIFF;annotations;thumbnails;zoom;best fit"),
+N_("Image Viewer\n"
 "\n"
 "Image Viewer shows PNG, JPEG, BMP, GIF and TIFF pictures. Open a\n"
 "picture from File > Open or from Files; the other pictures in\n"
@@ -490,10 +491,10 @@ const struct help_topic help_topics[] = {
 "on the picture after selecting a tool. Save As exports the\n"
 "current page; Save All Pages as TIFF exports the document.\n"
 "Annotations are flattened into saved pictures. Scanner\n"
-"acquisition is not available.\n"},
-{"mixer", "Volume Control", "Programs",
- "Volume Control;volume;balance;mute;speakers",
-"Volume Control\n"
+"acquisition is not available.\n")},
+{"mixer", N_("Volume Control"), NC_("help book", "Programs"),
+ N_("Volume Control;volume;balance;mute;speakers"),
+N_("Volume Control\n"
 "\n"
 "Volume Control sets the master volume, the left-right balance\n"
 "and mute. The speaker in the notification area offers a quick\n"
@@ -503,18 +504,18 @@ const struct help_topic help_topics[] = {
 "  Left, Right            Balance.\n"
 "  M                      Mute or unmute.\n"
 "\n"
-"The settings are kept after a restart. See Sound and volume.\n"},
-{"charmap", "Character Map", "Programs",
- "Character Map;characters;symbols;copy;font",
-"Character Map\n"
+"The settings are kept after a restart. See Sound and volume.\n")},
+{"charmap", N_("Character Map"), NC_("help book", "Programs"),
+ N_("Character Map;characters;symbols;copy;font"),
+N_("Character Map\n"
 "\n"
 "Character Map shows the characters of the system font. Click a\n"
 "character to select it; click it again, or choose Select, to add\n"
 "it to the Characters to copy box. Copy puts that text on the\n"
-"clipboard to paste into another program.\n"},
-{"music", "Music Player", "Programs",
- "Music Player;music;WAV;MP3;Ogg;playlist;play;pause;stop",
-"Music Player\n"
+"clipboard to paste into another program.\n")},
+{"music", N_("Music Player"), NC_("help book", "Programs"),
+ N_("Music Player;music;WAV;MP3;Ogg;playlist;play;pause;stop"),
+N_("Music Player\n"
 "\n"
 "Music Player plays WAV, MP3 and Ogg Vorbis files and M3U\n"
 "playlists.\n"
@@ -526,10 +527,10 @@ const struct help_topic help_topics[] = {
 "\n"
 "Double-click an entry of the playlist to play it. Playback\n"
 "continues through the list. The master volume is set in Volume\n"
-"Control.\n"},
-{"regedit", "Registry Editor", "Programs",
- "Registry Editor;registry;key;value;string;integer;boolean;binary;import;export;find",
-"Registry Editor\n"
+"Control.\n")},
+{"regedit", N_("Registry Editor"), NC_("help book", "Programs"),
+ N_("Registry Editor;registry;key;value;string;integer;boolean;binary;import;export;find"),
+N_("Registry Editor\n"
 "\n"
 "Registry Editor shows and changes the registry, the settings\n"
 "store of the system and its programs. Wrong changes can stop\n"
@@ -542,10 +543,10 @@ const struct help_topic help_topics[] = {
 "File  Import merges a registry file, Export branch saves the\n"
 "      selected key and its subkeys, Refresh (F5) rereads.\n"
 "Edit  New key, string, integer, boolean or binary value; Edit\n"
-"      value; Delete; Find (Ctrl+F) and Find next (F3).\n"},
-{"hwreport", "Hardware Report", "Programs",
- "Hardware Report;hardware;report;devices;drivers;PCI;save;rescue",
-"Hardware Report\n"
+"      value; Delete; Find (Ctrl+F) and Find next (F3).\n")},
+{"hwreport", N_("Hardware Report"), NC_("help book", "Programs"),
+ N_("Hardware Report;hardware;report;devices;drivers;PCI;save;rescue"),
+N_("Hardware Report\n"
 "\n"
 "Hardware Report collects what CiukiOS found in the computer: the\n"
 "processor, memory, disks, display, network, audio and USB\n"
@@ -553,10 +554,10 @@ const struct help_topic help_topics[] = {
 "problem or to check that a machine is supported.\n"
 "\n"
 "Save writes the report as a text file; the file can be read in\n"
-"CiukNote or in this Help window.\n"},
-{"terminal", "Terminal", "Programs",
- "Terminal;command prompt;commands;DIR;CD;COPY;DEL;TYPE;Lua;shell;batch",
-"Terminal\n"
+"CiukNote or in this Help window.\n")},
+{"terminal", N_("Terminal"), NC_("help book", "Programs"),
+ N_("Terminal;command prompt;commands;DIR;CD;COPY;DEL;TYPE;Lua;shell;batch"),
+N_("Terminal\n"
 "\n"
 "Terminal is a command prompt in a window.\n"
 "\n"
@@ -573,18 +574,18 @@ const struct help_topic help_topics[] = {
 "Quote paths with spaces; * and ? match names. Tab completes a\n"
 "path, Up and Down recall the history, PgUp and PgDn scroll.\n"
 "Ctrl+C copies the selection or interrupts a command; Ctrl+V\n"
-"pastes. Right-click for Copy, Clear and Help.\n"},
-{"gfxdemo", "Graphics Demo", "Programs",
- "Graphics Demo;graphics;benchmark;acceleration;display;test",
-"Graphics Demo\n"
+"pastes. Right-click for Copy, Clear and Help.\n")},
+{"gfxdemo", N_("Graphics Demo"), NC_("help book", "Programs"),
+ N_("Graphics Demo;graphics;benchmark;acceleration;display;test"),
+N_("Graphics Demo\n"
 "\n"
 "Graphics Demo draws animated scenes and measures the display:\n"
 "a screen-size fill, a 256 x 256 copy and a screen-size 8 x 8\n"
 "pattern. It shows whether the display driver accelerates\n"
-"drawing. Close the window to stop it.\n"},
-{"dosbox", "DOS Window", "Programs",
- "DOS Window;dosbox;DOS;CiukiDOS;virtual machine;games;keyboard;mouse;full screen",
-"DOS Window\n"
+"drawing. Close the window to stop it.\n")},
+{"dosbox", N_("DOS Window"), NC_("help book", "Programs"),
+ N_("DOS Window;dosbox;DOS;CiukiDOS;virtual machine;games;keyboard;mouse;full screen"),
+N_("DOS Window\n"
 "\n"
 "The DOS window runs one CiukiDOS virtual machine. Click inside\n"
 "it to give it the keyboard and mouse; press Alt+Tab or click\n"
@@ -602,36 +603,36 @@ const struct help_topic help_topics[] = {
 "remembers the choice for that program. Properties > Screen in the\n"
 "window's toolbar, or in the program file's Properties, sets it.\n"
 "If the display cannot show the game full screen, it keeps\n"
-"running in the window.\n"},
-{"lua", "Lua", "Programs",
- "Lua;script;scripting;interpreter;.lua",
-"Lua\n"
+"running in the window.\n")},
+{"lua", N_("Lua"), NC_("help book", "Programs"),
+ N_("Lua;script;scripting;interpreter;.lua"),
+N_("Lua\n"
 "\n"
 "The Lua 5.4 interpreter runs scripts. Start it from Terminal:\n"
 "\n"
 "  LUA script.lua args    runs a script\n"
 "  LUA                    interactive mode; .exit leaves it\n"
 "\n"
-"A file ending in .lua can also be run by its name.\n"},
-{"netsurf", "NetSurf", "Programs",
- "NetSurf;browser;web;internet;address;links;pages;download",
-"NetSurf\n"
+"A file ending in .lua can also be run by its name.\n")},
+{"netsurf", N_("NetSurf"), NC_("help book", "Programs"),
+ N_("NetSurf;browser;web;internet;address;links;pages;download"),
+N_("NetSurf\n"
 "\n"
 "NetSurf is the web browser. Type an address in the address bar\n"
 "and press Enter; click a link to follow it. The Back and Forward\n"
 "buttons move through the pages you have seen. The network\n"
-"adapter must be connected: see Control Panel > Network.\n"},
-{"demo", "Ciuki Demo", "Programs",
- "Ciuki Demo;demo;portrait;graphics",
-"Ciuki Demo\n"
+"adapter must be connected: see Control Panel > Network.\n")},
+{"demo", N_("Ciuki Demo"), NC_("help book", "Programs"),
+ N_("Ciuki Demo;demo;portrait;graphics"),
+N_("Ciuki Demo\n"
 "\n"
 "Ciuki Demo is a small window that shows the Ciuki portrait. It\n"
-"also checks that the desktop and the graphics path work.\n"},
+"also checks that the desktop and the graphics path work.\n")},
 
 /* ---- Troubleshooting ---- */
-{"troubleshooting", "Troubleshooting", "Troubleshooting",
- "troubleshooting;problems;trouble;repair;Safe mode",
-"Troubleshooting\n"
+{"troubleshooting", N_("Troubleshooting"), NC_("help book", "Troubleshooting"),
+ N_("troubleshooting;problems;trouble;repair;Safe mode"),
+N_("Troubleshooting\n"
 "\n"
 "Choose the problem that matches yours:\n"
 "  A program is not responding\n"
@@ -642,10 +643,10 @@ const struct help_topic help_topics[] = {
 "  Files or the disk give errors\n"
 "\n"
 "Safe mode: choose it in the boot menu to start without drivers\n"
-"that failed before.\n"},
-{"hung", "A program is not responding", "Troubleshooting",
- "not responding;hung;frozen;End Task;Task Manager;pointer;keyboard",
-"A program is not responding\n"
+"that failed before.\n")},
+{"hung", N_("A program is not responding"), NC_("help book", "Troubleshooting"),
+ N_("not responding;hung;frozen;End Task;Task Manager;pointer;keyboard"),
+N_("A program is not responding\n"
 "\n"
 "1. Wait a few seconds: a program busy with a long job may\n"
 "   answer in a moment.\n"
@@ -656,10 +657,10 @@ const struct help_topic help_topics[] = {
 "   then click the desktop; the desktop repairs held keys and\n"
 "   buttons.\n"
 "4. If the whole desktop does not answer, restart the computer\n"
-"   and, if it happens again, start in Safe mode.\n"},
-{"nosound", "There is no sound", "Troubleshooting",
- "no sound;silent;mute;volume;speakers;audio;AC'97",
-"There is no sound\n"
+"   and, if it happens again, start in Safe mode.\n")},
+{"nosound", N_("There is no sound"), NC_("help book", "Troubleshooting"),
+ N_("no sound;silent;mute;volume;speakers;audio;AC'97"),
+N_("There is no sound\n"
 "\n"
 "1. Check that the speakers are on, plugged in and turned up.\n"
 "2. Open Volume Control and make sure Mute is clear and the\n"
@@ -668,10 +669,10 @@ const struct help_topic help_topics[] = {
 "   the list; the Hardware Report shows whether an audio device\n"
 "   was found.\n"
 "4. DOS games use their own sound settings: choose Sound Blaster\n"
-"   16 in the game's setup.\n"},
-{"display-trouble", "The screen looks wrong", "Troubleshooting",
- "display;screen;resolution;colours;flicker;black screen;monitor",
-"The screen looks wrong\n"
+"   16 in the game's setup.\n")},
+{"display-trouble", N_("The screen looks wrong"), NC_("help book", "Troubleshooting"),
+ N_("display;screen;resolution;colours;flicker;black screen;monitor"),
+N_("The screen looks wrong\n"
 "\n"
 "1. Open Control Panel > Display > Settings and choose a\n"
 "   resolution that the monitor supports; CiukiOS asks you to\n"
@@ -679,10 +680,10 @@ const struct help_topic help_topics[] = {
 "2. If the picture is unreadable, restart and choose Safe mode\n"
 "   in the boot menu, then choose the resolution again.\n"
 "3. Wrong colours or a garbled wallpaper: choose another one on\n"
-"   the Background page.\n"},
-{"dosgame-trouble", "A DOS game will not start", "Troubleshooting",
- "DOS game;game;will not start;memory;sound;crash;dosbox",
-"A DOS game will not start\n"
+"   the Background page.\n")},
+{"dosgame-trouble", N_("A DOS game will not start"), NC_("help book", "Troubleshooting"),
+ N_("DOS game;game;will not start;memory;sound;crash;dosbox"),
+N_("A DOS game will not start\n"
 "\n"
 "1. Check the file name at the DOS prompt: DIR shows the files\n"
 "   of the folder, then type the program's name.\n"
@@ -690,20 +691,20 @@ const struct help_topic help_topics[] = {
 "   DMA 1) and its music to OPL3 / Adlib.\n"
 "3. Close other windows first: the DOS window needs memory.\n"
 "4. Games are not included with CiukiOS except the shareware\n"
-"   games in Programs > Games.\n"},
-{"network-trouble", "The network does not work", "Troubleshooting",
- "network;Internet;adapter;address;DHCP;cable;browser",
-"The network does not work\n"
+"   games in Programs > Games.\n")},
+{"network-trouble", N_("The network does not work"), NC_("help book", "Troubleshooting"),
+ N_("network;Internet;adapter;address;DHCP;cable;browser"),
+N_("The network does not work\n"
 "\n"
 "1. Check that the network cable is plugged in at both ends.\n"
 "2. Open Control Panel > Network: the adapter must be listed\n"
 "   and connected, with an address. The NET command in Terminal\n"
 "   shows the same.\n"
 "3. If no adapter is listed, the Hardware Report shows whether\n"
-"   the network device was found and which driver owns it.\n"},
-{"disk-trouble", "Files or the disk give errors", "Troubleshooting",
- "disk;errors;file;cannot be read;scandisk;FAT32;full",
-"Files or the disk give errors\n"
+"   the network device was found and which driver owns it.\n")},
+{"disk-trouble", N_("Files or the disk give errors"), NC_("help book", "Troubleshooting"),
+ N_("disk;errors;file;cannot be read;scandisk;FAT32;full"),
+N_("Files or the disk give errors\n"
 "\n"
 "1. A file that cannot be read may be on a removable disk that\n"
 "   has been taken out: put it back, or copy the file first.\n"
@@ -712,42 +713,42 @@ const struct help_topic help_topics[] = {
 "3. A full disk refuses new files: empty the Recycle Bin and\n"
 "   delete files you no longer need.\n"
 "4. Always shut down with Start > Shut Down, so that everything\n"
-"   is written to the disk first.\n"},
+"   is written to the disk first.\n")},
 
 /* ---- Reference ---- */
-{"startup-trouble", "Startup and shutdown problems", "Troubleshooting",
- "startup;shutdown;boot;restart;recovery",
-"Startup and shutdown problems\n\n"
+{"startup-trouble", N_("Startup and shutdown problems"), NC_("help book", "Troubleshooting"),
+ N_("startup;shutdown;boot;restart;recovery"),
+N_("Startup and shutdown problems\n\n"
 "Select the troubleshooter below. It asks when the problem began and helps\n"
 "you compare a failed startup with a working configuration. Record the last\n"
-"boot message and save your work before restarting or changing a driver.\n"},
-{"memory-trouble", "Not enough memory", "Troubleshooting",
- "memory;resources;allocation;programs",
-"Not enough memory\n\n"
+"boot message and save your work before restarting or changing a driver.\n")},
+{"memory-trouble", N_("Not enough memory"), NC_("help book", "Troubleshooting"),
+ N_("memory;resources;allocation;programs"),
+N_("Not enough memory\n\n"
 "Select the troubleshooter below. Check whether closing unused programs\n"
 "allows the operation to finish. Save work before closing a program. Compare\n"
-"the program's requirements with Hardware Report and record the exact error.\n"},
-{"print-trouble", "Printing problems", "Troubleshooting",
- "printing;printer;paper;port;test page",
-"Printing problems\n\n"
+"the program's requirements with Hardware Report and record the exact error.\n")},
+{"print-trouble", N_("Printing problems"), NC_("help book", "Troubleshooting"),
+ N_("printing;printer;paper;port;test page"),
+N_("Printing problems\n\n"
 "Select the troubleshooter below. First distinguish a printer fault from\n"
 "a connection or program problem by printing the printer's own test page.\n"
-"Then check its port and try a short document in another program.\n"},
-{"hardware-trouble", "Hardware conflicts", "Troubleshooting",
- "hardware;conflicts;resources;devices;driver",
-"Hardware conflicts\n\n"
+"Then check its port and try a short document in another program.\n")},
+{"hardware-trouble", N_("Hardware conflicts"), NC_("help book", "Troubleshooting"),
+ N_("hardware;conflicts;resources;devices;driver"),
+N_("Hardware conflicts\n\n"
 "Select the troubleshooter below. Compare Hardware Report with the device\n"
 "documentation and the last working configuration. Record device and driver\n"
-"changes. Turn the power off before moving internal hardware.\n"},
-{"graphics-trouble", "Windows game graphics problems", "Troubleshooting",
- "graphics;Windows games;DirectX;OpenGL;display",
-"Windows game graphics problems\n\n"
+"changes. Turn the power off before moving internal hardware.\n")},
+{"graphics-trouble", N_("Windows game graphics problems"), NC_("help book", "Troubleshooting"),
+ N_("graphics;Windows games;DirectX;OpenGL;display"),
+N_("Windows game graphics problems\n\n"
 "Select the troubleshooter below. Determine whether the problem affects one\n"
 "game or several. Check the game's required graphics API and the supported\n"
-"adapter and display mode. Record the exact error before changing settings.\n"},
-{"about", "About CiukiOS", "Reference",
- "About;version;copyright;Ciuki;licence",
-"About CiukiOS\n"
+"adapter and display mode. Record the exact error before changing settings.\n")},
+{"about", N_("About CiukiOS"), NC_("help book", "Reference"),
+ N_("About;version;copyright;Ciuki;licence"),
+N_("About CiukiOS\n"
 "\n"
 "CiukiOS - Classic computing, one woof at a time.\n"
 "Version 0.9.2 pre-alpha\n"
@@ -760,10 +761,10 @@ const struct help_topic help_topics[] = {
 "\n"
 "Copyright Alcybercloud.it and the CiukiOS contributors.\n"
 "The kernel is GPL-2.0-only; desktop programs and libdeskui\n"
-"are MIT.\n"},
-{"credits", "Credits and licences", "Reference",
- "credits;licences;licenses;Tango;stb_image;Lua;newlib;copyright",
-"Credits and licences\n"
+"are MIT.\n")},
+{"credits", N_("Credits and licences"), NC_("help book", "Reference"),
+ N_("credits;licences;licenses;Tango;stb_image;Lua;newlib;copyright"),
+N_("Credits and licences\n"
 "\n"
 "Tango Icon Theme 0.8.90         Public Domain (assets/icons)\n"
 "stb_image v2.30, Sean Barrett   MIT or Public Domain\n"
@@ -773,13 +774,13 @@ const struct help_topic help_topics[] = {
 "CiukiDOS                        FreeDOS components, GPL\n"
 "\n"
 "The Ciuki portrait and photograph are project assets of\n"
-"CiukiOS; the code licences do not cover them.\n"},
+"CiukiOS; the code licences do not cover them.\n")},
 };
 const unsigned help_topic_count = sizeof(help_topics) / sizeof(help_topics[0]);
 
 /* ---- the topic model ---- */
 static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
-static int alnum(int c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+static int alnum(int c) { return c >= 0x80 /* UTF-8 letters */ || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 static int prefix_nocase(const char *s, const char *p, size_t n)
 {
     for (size_t i = 0; i < n; i++) if (!s[i] || lower((unsigned char)s[i]) != lower((unsigned char)p[i])) return 0;
@@ -793,6 +794,12 @@ static int compare_nocase(const char *a, const char *b)
         if (!x) return 0;
     }
 }
+
+/* The table keeps the English msgids (they are also what the host tests and the
+ * id lookups see); every displayed or searched string goes through these. */
+const char *help_title(unsigned topic) { return topic < help_topic_count ? _(help_topics[topic].title) : ""; }
+const char *help_keywords(unsigned topic) { return topic < help_topic_count ? _(help_topics[topic].keywords) : ""; }
+const char *help_text(unsigned topic) { return topic < help_topic_count ? _(help_topics[topic].text) : ""; }
 
 int help_topic_find(const char *id)
 {
@@ -817,7 +824,7 @@ unsigned help_book_count(void)
     }
     return n;
 }
-const char *help_book(unsigned book)
+static const char *raw_book(unsigned book)
 {
     unsigned n = 0;
     for (unsigned i = 0; i < help_topic_count; i++) {
@@ -828,10 +835,15 @@ const char *help_book(unsigned book)
     }
     return NULL;
 }
+const char *help_book(unsigned book)
+{
+    const char *name = raw_book(book);
+    return name ? C_("help book", name) : NULL;
+}
 int help_topic_book(unsigned topic)
 {
     if (topic >= help_topic_count || !help_topics[topic].book) return -1;
-    for (unsigned b = 0; b < help_book_count(); b++) if (!strcmp(help_book(b), help_topics[topic].book)) return (int)b;
+    for (unsigned b = 0; b < help_book_count(); b++) if (!strcmp(raw_book(b), help_topics[topic].book)) return (int)b;
     return -1;
 }
 
@@ -845,7 +857,7 @@ unsigned help_index_build(struct help_index_entry *out, unsigned capacity)
 {
     unsigned n = 0;
     for (unsigned t = 0; t < help_topic_count; t++) {
-        const char *p = help_topics[t].keywords;
+        const char *p = help_keywords(t);
         while (p && *p) {
             const char *end = strchr(p, ';');
             size_t len = end ? (size_t)(end - p) : strlen(p);
@@ -900,9 +912,9 @@ unsigned help_search(const char *query, struct help_hit *hits, unsigned capacity
     for (unsigned t = 0; t < help_topic_count; t++) {
         unsigned score = 0; int all = 1;
         for (unsigned w = 0; w < count && all; w++) {
-            unsigned title = count_word(help_topics[t].title, words[w], lengths[w]);
-            unsigned keywords = count_word(help_topics[t].keywords, words[w], lengths[w]);
-            unsigned text = count_word(help_topics[t].text, words[w], lengths[w]);
+            unsigned title = count_word(help_title(t), words[w], lengths[w]);
+            unsigned keywords = count_word(help_keywords(t), words[w], lengths[w]);
+            unsigned text = count_word(help_text(t), words[w], lengths[w]);
             if (!title && !keywords && !text) all = 0;
             score += title * 8 + keywords * 6 + (text < 10 ? text : 10);
         }

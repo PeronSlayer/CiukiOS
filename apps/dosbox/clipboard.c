@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT. Windows 9x DOS window Mark/Copy/Paste. */
 #include "clipboard.h"
+#include "l10n.h"
 #include "autorun.h"
 #include "clipboard_settings.h"
 #include "../desktop/win32_adapter.h"

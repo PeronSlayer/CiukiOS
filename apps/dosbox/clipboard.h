@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #ifndef CIUKI_DOSBOX_CLIPBOARD_H
 #define CIUKI_DOSBOX_CLIPBOARD_H
+#include "../../sdk/libciuki/intl_runtime.h"   /* D_() */
 #include "window.h"
 #include <ciuki/dosvm.h>
 #include <stdlib.h>
@@ -32,23 +33,23 @@ static inline int db_mark(struct dosbox_window *w, uint32_t id, uint32_t generat
     if (db_policy(w,id,generation)) { w->marking=0; return -1; }
     if (ciuki_dosvm(CIUKI_DOSVM_TEXT_CHUNK,&c) || !c.text_chunk.columns || c.text_chunk.columns>160 ||
         !c.text_chunk.rows || c.text_chunk.rows>100) {
-        db_end_mark(w,id,generation); db_notice(w,"Mark is available in DOS text modes."); return -1;
+        db_end_mark(w,id,generation); db_notice(w,D_("dosbox", N_("Mark is available in DOS text modes."))); return -1;
     }
     w->columns=c.text_chunk.columns; w->rows=c.text_chunk.rows;
     db_select(w); w->x0=w->x1; w->y0=w->y1; w->selecting=1;
-    db_notice(w,"Mark text with the mouse or Shift+arrows. Enter copies; Esc cancels.");
+    db_notice(w,D_("dosbox", N_("Mark text with the mouse or Shift+arrows. Enter copies; Esc cancels.")));
     return 0;
 }
 static inline int db_copy(struct dosbox_window *w, uint32_t id, uint32_t generation)
 {
-    if (!w->marking || !w->selected) { db_notice(w,"Select text with Mark first."); return -1; }
+    if (!w->marking || !w->selected) { db_notice(w,D_("dosbox", N_("Select text with Mark first."))); return -1; }
     int left=w->x0<w->x1 ? w->x0 : w->x1, right=w->x0>w->x1 ? w->x0 : w->x1;
     int top=w->y0<w->y1 ? w->y0 : w->y1, bottom=w->y0>w->y1 ? w->y0 : w->y1;
     size_t capacity=(size_t)(right-left+1)*(size_t)(bottom-top+1)*3u+(size_t)(bottom-top+1)*2u+1u;
-    char *text=malloc(capacity); if (!text) { db_notice(w,"Not enough memory to copy text."); return -1; }
+    char *text=malloc(capacity); if (!text) { db_notice(w,D_("dosbox", N_("Not enough memory to copy text."))); return -1; }
     struct ciuki_dosvm_command session;db_command(&session,id,generation);
     if(ciuki_dosvm(CIUKI_DOSVM_SESSION,&session) || !db_oem_table(session.text.code_page)) {
-        free(text);db_notice(w,"The guest OEM code page is unavailable or unsupported.");return -1;
+        free(text);db_notice(w,D_("dosbox", N_("The guest OEM code page is unavailable or unsupported.")));return -1;
     }
     size_t at=0;
     for (int row=top;row<=bottom;row++) {
@@ -57,7 +58,7 @@ static inline int db_copy(struct dosbox_window *w, uint32_t id, uint32_t generat
             struct ciuki_dosvm_command c; db_command(&c,id,generation);
             c.text_chunk.row=(unsigned)row; c.text_chunk.column=(unsigned)col;
             if (ciuki_dosvm(CIUKI_DOSVM_TEXT_CHUNK,&c) || c.text_chunk.columns!=w->columns || c.text_chunk.rows!=w->rows) {
-                free(text); db_end_mark(w,id,generation); db_notice(w,"The DOS text mode changed. Select the text again."); return -1;
+                free(text); db_end_mark(w,id,generation); db_notice(w,D_("dosbox", N_("The DOS text mode changed. Select the text again."))); return -1;
             }
             for (unsigned i=0;i<CIUKI_DOSVM_TEXT_BYTES && col<=right;i++,col++) at+=db_oem_utf8(session.text.code_page,c.text_chunk.characters[i],text+at);
         }
@@ -66,8 +67,8 @@ static inline int db_copy(struct dosbox_window *w, uint32_t id, uint32_t generat
     }
     text[at]=0;
     int error=du_clipboard_set_n(text,at); free(text);
-    if (error) { db_notice(w,"Cannot write to the clipboard."); return -1; }
-    db_end_mark(w,id,generation); db_notice(w,"Text copied to the clipboard."); return 0;
+    if (error) { db_notice(w,D_("dosbox", N_("Cannot write to the clipboard."))); return -1; }
+    db_end_mark(w,id,generation); db_notice(w,D_("dosbox", N_("Text copied to the clipboard."))); return 0;
 }
 void dos_clip_init(int channel, uint32_t *pixels);
 void dos_clip_settings(const char *program);

@@ -1,6 +1,7 @@
 /* fx-ota ssh: the shell's built-in commands and the administrator rule.
  * SPDX-License-Identifier: MIT */
 #include "shell.h"
+#include "l10n.h"
 #include <ciuki/abi.h>
 #include <ciuki/power.h>
 #include <dirent.h>
@@ -14,7 +15,7 @@
 #include <unistd.h>
 
 static const char help_text[] =
-    "CiukiOS remote shell commands\n"
+    N_("CiukiOS remote shell commands\n"
     "  help                      this list\n"
     "  whoami                    the account and its authority\n"
     "  ciuki-status              image/build identity, installed identity, uptime, network\n"
@@ -32,12 +33,12 @@ static const char help_text[] =
     "The session runs under your administrator account: the kernel refuses SECRET system paths and\n"
     "writes to SEALED ones, as at the console (system files change only through ciuki-update).\n"
     "scp and ciuki-screenshot write under /Documents or a profile only.\n"
-    "No network access in a remote session (sockets and network paths need a console session; beta).\n";
+    "No network access in a remote session (sockets and network paths need a console session; beta).\n");
 
 static int protected_path(struct shell *s, const char *what, const char *path)
 {
-    shell_printf(s, "%s: %s: protected system path (use ciuki-update for system files, ciuki-logs for logs)\n", what, path);
-    shell_audit(s, "refused %s %s", what, path);
+    shell_printf(s, _("%s: %s: protected system path (use ciuki-update for system files, ciuki-logs for logs)\n"), what, path);
+    shell_audit(s, "refused %s %s", what, path);  /* l10n-ignore */
     return 126;
 }
 
@@ -45,7 +46,7 @@ static int cmd_dir(struct shell *s, const char *path)
 {
     if (!shell_path_readable(path)) return protected_path(s, "dir", path);
     DIR *d = opendir(path);
-    if (!d) { shell_printf(s, "dir: %s: %s\n", path, strerror(errno)); return 1; }
+    if (!d) { shell_printf(s, _("dir: %s: %s\n"), path, strerror(errno)); return 1; }
     struct dirent *e;
     unsigned count = 0;
     while ((e = readdir(d))) {
@@ -53,13 +54,13 @@ static int cmd_dir(struct shell *s, const char *path)
         struct stat st;
         snprintf(full, sizeof(full), "%s/%s", path, e->d_name);
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        if (stat(full, &st) == 0 && (st.st_mode & S_IFDIR)) shell_printf(s, "%12s  %s/\n", "<DIR>", e->d_name);
+        if (stat(full, &st) == 0 && (st.st_mode & S_IFDIR)) shell_printf(s, "%12s  %s/\n", "<DIR>", e->d_name) /* l10n-ignore */;
         else if (stat(full, &st) == 0) shell_printf(s, "%12lld  %s\n", (long long)st.st_size, e->d_name);
         else shell_printf(s, "%12s  %s\n", "?", e->d_name);
         count++;
     }
     closedir(d);
-    shell_printf(s, "%u entries\n", count);
+    shell_printf(s, P_("%u entry\n", "%u entries\n", count), count);
     return 0;
 }
 
@@ -67,14 +68,14 @@ static int cmd_type(struct shell *s, const char *path)
 {
     if (!shell_path_readable(path)) return protected_path(s, "type", path);
     int fd = open(path, O_RDONLY);
-    if (fd < 0) { shell_printf(s, "type: %s: %s\n", path, strerror(errno)); return 1; }
+    if (fd < 0) { shell_printf(s, _("type: %s: %s\n"), path, strerror(errno)); return 1; }
     static char buffer[4096];
     ssize_t n;
     bool first = true;
     while ((n = read(fd, buffer, sizeof(buffer) - 1)) > 0) {
         if (first && memchr(buffer, 0, (size_t)n)) {
             close(fd);
-            shell_printf(s, "type: %s: binary file (use scp)\n", path);
+            shell_printf(s, _("type: %s: binary file (use scp)\n"), path);
             return 1;
         }
         first = false;
@@ -97,18 +98,18 @@ static int cmd_scp(struct shell *s, int argc, char *argv[])
 {
     const char *path, *why;
     if (!shell_scp_allowed(argc - 1, argv + 1, &path, &why)) {
-        shell_printf(s, "scp: refused: %s\n", why);
-        shell_audit(s, "refused scp %s", why);
+        shell_printf(s, _("scp: refused: %s\n"), _(why));
+        shell_audit(s, "refused scp %s", why);  /* l10n-ignore */
         return 126;
     }
-    shell_audit(s, "scp %s %s", argv[1], path);
+    shell_audit(s, "scp %s %s", argv[1], path);  /* l10n-ignore */
     return shell_run_program(s, "scp", argc - 1, argv + 1, false);
 }
 
 static int power(struct shell *s, uint32_t action, const char *what)
 {
     shell_audit(s, "%s requested", what);
-    shell_printf(s, "%s: requested\n", what);
+    shell_printf(s, _("%s: requested\n"), what);
     if (ciuki_power(action) < 0) {
         shell_printf(s, "%s: %s\n", what, strerror(errno));
         return 1;
@@ -124,41 +125,41 @@ int shell_execute(struct shell *s, int argc, char *argv[])
      * policy under the administrator credential is the real boundary). */
     for (int i = 1; i < argc; i++)
         if (!shell_argument_clean(argv[i])) {
-            shell_printf(s, "%s: argument %d refused (\\, : or ..)\n", c, i);
-            shell_audit(s, "refused argument %s", c);
+            shell_printf(s, _("%s: argument %d refused (\\, : or ..)\n"), c, i);
+            shell_audit(s, "refused argument %s", c);  /* l10n-ignore */
             return 126;
         }
-    if (IS("help") || IS("?")) { shell_write(s, help_text); return 0; }
+    if (IS("help") || IS("?")) { shell_write(s, _(help_text)); return 0; }
     if (IS("exit") || IS("logout") || IS("quit")) { s->quit = true; return 0; }
     if (IS("whoami")) {
-        shell_printf(s, "%s (%s) from %s\n", s->user, s->admin ? "administrator" : "standard account", s->peer);
+        shell_printf(s, _("%s (%s) from %s\n"), s->user, s->admin ? _("administrator") : _("standard account"), s->peer);
         return 0;
     }
     if (IS("ciuki-status") || IS("status")) return shell_status(s);
     if (IS("ciuki-logs")) return shell_logs(s, argc > 1 ? argv[1] : "boot");
     if (IS("dir") || IS("ls")) return cmd_dir(s, argc > 1 ? argv[1] : "/");
     if (IS("type") || IS("cat")) {
-        if (argc < 2) { shell_printf(s, "usage: type <file>\n"); return 2; }
+        if (argc < 2) { shell_write(s, _("usage: type <file>\n")); return 2; }
         return cmd_type(s, argv[1]);
     }
-    if (IS("cd")) { shell_write(s, "cd: the remote shell has no working folder; use full paths\n"); return 1; }
-    if (!s->admin) { shell_printf(s, "%s: administrator account required\n", c); return 126; }
+    if (IS("cd")) { shell_write(s, _("cd: the remote shell has no working folder; use full paths\n")); return 1; }
+    if (!s->admin) { shell_printf(s, _("%s: administrator account required\n"), c); return 126; }
     if (IS("reboot") || IS("ciuki-reboot")) return power(s, CIUKI_POWER_REBOOT, "reboot");
     if (IS("shutdown") || IS("poweroff") || IS("ciuki-shutdown"))
         return power(s, CIUKI_POWER_OFF, "shutdown");
     if (IS("ciuki-screenshot")) {
-        if (argc < 2) { shell_printf(s, "usage: ciuki-screenshot <file.bmp>\n"); return 2; }
+        if (argc < 2) { shell_write(s, _("usage: ciuki-screenshot <file.bmp>\n")); return 2; }
         if (!shell_path_writable(argv[1])) return protected_path(s, "ciuki-screenshot", argv[1]);
         return shell_screenshot(s, argv[1]);
     }
     if (IS("scp")) return cmd_scp(s, argc, argv);
     if (IS("ciuki-stop")) {
-        if (argc < 2) { shell_printf(s, "usage: ciuki-stop <pid|name>\n"); return 2; }
+        if (argc < 2) { shell_write(s, _("usage: ciuki-stop <pid|name>\n")); return 2; }
         return shell_stop(s, argv[1]);
     }
     if (IS("ciuki-ps") || IS("ps")) return shell_list_processes(s);
     if (IS("ciuki-run")) {
-        if (argc < 2) { shell_printf(s, "usage: ciuki-run <program> [args] | ciuki-run --list\n"); return 2; }
+        if (argc < 2) { shell_write(s, _("usage: ciuki-run <program> [args] | ciuki-run --list\n")); return 2; }
         if (!strcmp(argv[1], "--list")) { int e = cmd_dir(s, SHELL_COMMAND_DIR); return cmd_dir(s, "/Programs") | e; }
         if (shell_name_equal(argv[1], "scp")) return cmd_scp(s, argc - 1, argv + 1);
         return shell_run_program(s, argv[1], argc - 2, argv + 2, true);

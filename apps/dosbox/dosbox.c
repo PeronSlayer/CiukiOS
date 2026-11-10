@@ -11,6 +11,7 @@
  * to close the session and reboot into physical CiukiDOS (DESK_DOS_MODE).
  * SPDX-License-Identifier: MIT */
 #include "autorun.h"
+#include "l10n.h"
 #include "startup.h"
 #include <strings.h>
 #include <ciuki/dosvm.h>
@@ -135,7 +136,7 @@ static int autorun_step(uint32_t id, uint32_t generation, int focused, int promp
         struct ciuki_dosvm_command c;command(&c,id,generation);
         c.text.buffer=(uint32_t)(uintptr_t)startup_guest_directory;c.text.capacity=sizeof(startup_guest_directory);
         if(ciuki_dosvm(CIUKI_DOSVM_SESSION,&c) || strcasecmp(startup_guest_directory,startup.directory)) {
-            db_notice(&window,"The DOS working directory could not be entered. Launch cancelled.");
+            db_notice(&window,_("The DOS working directory could not be entered. Launch cancelled."));
             autorun_next=autorun_count;return 0;
         }
     }
@@ -289,7 +290,7 @@ static int user_fullscreen(uint32_t id, uint32_t generation, const char *source)
 {
     int r=fullscreen_enter(id,generation);
     if (r>0) { remember_usage(id,generation,1,source); return 1; }
-    db_notice(&window,"Full screen is unavailable on this display.");
+    db_notice(&window,_("Full screen is unavailable on this display."));
     return 0;
 }
 static int window_action(int action, uint32_t id, uint32_t generation, int fullscreen)
@@ -307,24 +308,24 @@ static int window_action(int action, uint32_t id, uint32_t generation, int fulls
     }
     else if (action==DB_CANCEL_MARK) db_end_mark(&window,id,generation);
     else if (action==DB_PASTE) {
-        if (autorun_next<autorun_count || dos_clip_pasting()) { db_notice(&window,"Wait for the current input to finish."); return 0; }
+        if (autorun_next<autorun_count || dos_clip_pasting()) { db_notice(&window,_("Wait for the current input to finish.")); return 0; }
         if (window.marking) db_end_mark(&window,id,generation);
         int error=dos_clip_action(3);
-        if(error)db_notice(&window,error==-EILSEQ ? "Some text cannot be represented in the guest OEM code page." :
-            error==-EOPNOTSUPP ? "The guest OEM code page is unsupported." : "Cannot paste clipboard text.");
-        else db_notice(&window,"Pasting text...");
+        if(error)db_notice(&window,error==-EILSEQ ? _("Some text cannot be represented in the guest OEM code page.") :
+            error==-EOPNOTSUPP ? _("The guest OEM code page is unsupported.") : _("Cannot paste clipboard text."));
+        else db_notice(&window,_("Pasting text..."));
     } else if (action==DB_FULLSCREEN) {
         (void)dos_clip_action(0);
         if (window.marking) db_end_mark(&window,id,generation);
         if (!fullscreen) (void)user_fullscreen(id,generation,"toolbar");
         else {
             command(&c,id,generation);
-            if (ciuki_dosvm(CIUKI_DOSVM_FULLSCREEN,&c)) db_notice(&window,"Full screen is unavailable on this display.");
+            if (ciuki_dosvm(CIUKI_DOSVM_FULLSCREEN,&c)) db_notice(&window,_("Full screen is unavailable on this display."));
         }
     } else if (action==DB_VIEW) {
-        if (db_remember_view(&window)) db_notice(&window,"Cannot save window settings.");
+        if (db_remember_view(&window)) db_notice(&window,_("Cannot save window settings."));
     } else if (action==DB_APPLY) {
-        if (db_save_profile(&window)) db_notice(&window,"Cannot save properties.");
+        if (db_save_profile(&window)) db_notice(&window,_("Cannot save properties."));
         /* fx-pif: QuickEdit and Exclusive mode are also the window menu's
          * (G5); shortcut key, Run, screen saver, mouse and keys go to the desktop. */
         dos_clip_modes((int)window.profile.quickedit,(int)window.profile.mouse_exclusive);
@@ -335,13 +336,13 @@ static int window_action(int action, uint32_t id, uint32_t generation, int fulls
     } else if (action==DB_EXPORT_PIF) {
         /* fx-pif: the PIF beside the program, from the sheet's current values. */
         char pif[32], text[128];
-        if (!dosbox_profile_valid(&window.draft)) db_notice(&window,"Check the settings before writing the .PIF file.");
+        if (!dosbox_profile_valid(&window.draft)) db_notice(&window,_("Check the settings before writing the .PIF file."));
         else if (dosbox_pif_save(&window.draft,NULL,pif,sizeof(pif))) {
             int error=errno;
-            if (error==EINVAL) snprintf(text,sizeof(text),"A .PIF file needs the program's full path (X:\\FOLDER\\PROGRAM.EXE).");
-            else snprintf(text,sizeof(text),"Cannot write the .PIF file beside the program: %s.",strerror(error));
+            if (error==EINVAL) snprintf(text,sizeof(text),_("A .PIF file needs the program's full path (X:\\FOLDER\\PROGRAM.EXE)."));
+            else snprintf(text,sizeof(text),_("Cannot write the .PIF file beside the program: %s."),strerror(error));
             db_notice(&window,text);
-        } else { snprintf(text,sizeof(text),"Wrote %s beside the program.",pif); db_notice(&window,text); }
+        } else { snprintf(text,sizeof(text),_("Wrote %s beside the program."),pif); db_notice(&window,text); }
     }
     return 0;
 }
@@ -388,7 +389,7 @@ static const uint32_t *text_source(uint32_t id, uint32_t generation, const uint3
         if (tt.glyphs) tt.glyphs->ready=0;
     }
     if (!tt.face) {
-        if (!tt.warned) { tt.warned=1; db_notice(&window,"The TrueType font is unavailable; showing the VGA raster."); }
+        if (!tt.warned) { tt.warned=1; db_notice(&window,_("The TrueType font is unavailable; showing the VGA raster.")); }
         return guest;
     }
     struct ciuki_dosvm_command c; command(&c,id,generation);
@@ -413,10 +414,10 @@ static int dosbox_settings(int channel, const char *path)
     memset(&window,0,sizeof(window)); window.standalone=1;
     if(dosbox_profile_default_key(&window.profile,key))return 2;
     int loaded=dosbox_profile_load(&window.profile);
-    if (loaded<0) snprintf(text,sizeof(text),"Invalid program properties. Showing the defaults.");
+    if (loaded<0) snprintf(text,sizeof(text),_("Invalid program properties. Showing the defaults."));
     else if (!loaded) {
         char pif[32];
-        if (dosbox_pif_adopt(&window.profile,pif,sizeof(pif))>0) snprintf(text,sizeof(text),"Settings imported from %s.",pif);
+        if (dosbox_pif_adopt(&window.profile,pif,sizeof(pif))>0) snprintf(text,sizeof(text),_("Settings imported from %s."),pif);
     }
     db_properties(&window);
     if (text[0]) db_notice(&window,text);
@@ -540,13 +541,13 @@ int main(int argc, char **argv)
     if(startup.executable)window.profile.command[0]=0;
     window.profile.memory=game ? dosbox_memory_load(game) : 0;
     int loaded=dosbox_profile_load(&window.profile);
-    if (loaded<0) db_notice(&window,"Invalid program properties. Using defaults.");
+    if (loaded<0) db_notice(&window,_("Invalid program properties. Using defaults."));
     else if (!loaded) {
         /* fx-pif: a PIF beside the program (Windows 98 looks there first)
          * becomes its profile the first time it starts. */
         char pif[32];
         if (dosbox_pif_adopt(&window.profile,pif,sizeof(pif))>0) {
-            char text[96]; snprintf(text,sizeof(text),"Settings imported from %s.",pif); db_notice(&window,text);
+            char text[96]; snprintf(text,sizeof(text),_("Settings imported from %s."),pif); db_notice(&window,text);
             fprintf(stderr,"dosbox: pif imported %s key=%s\n",pif,window.profile.key);
         }
     }
@@ -629,9 +630,9 @@ int main(int argc, char **argv)
     int panel_sent = 0, panel_redraw = 0, notice_painted = 0, redraw = 1, save_full_seen=0;
     unsigned precise_rows = 1;
     const char *failure = NULL;
-    char detail[80] = "Preparing...";
+    char detail[80]; snprintf(detail, sizeof(detail), "%s", _("Preparing..."));
     char fullscreen_notice[128]="";
-    const char *fullscreen_title="Full screen unavailable";
+    const char *fullscreen_title=_("Full screen unavailable");
     char finished[DESK_TITLE_MAX+1];
     const char *frame_title=name;
     uint64_t fullscreen_notice_until=0;
@@ -659,12 +660,12 @@ int main(int argc, char **argv)
     for (unsigned checks = 0;; checks++) {
         command(&c, 0, 0);
         if (ciuki_dosvm(CIUKI_DOSVM_IMAGE_QUERY, &c) || c.state != CIUKI_DOSVM_IMAGE_VERIFYING) {
-            if (checks && loading) dosbox_panel(&canvas, name, icon, NULL, "Preparing...", 0);
+            if (checks && loading) dosbox_panel(&canvas, name, icon, NULL, _("Preparing..."), 0);
             break;
         }
         int service = pre_create_service(channel, &server, &configured, &focused);
         if (service) { result = service > 0 ? 0 : 1; goto done; }
-        snprintf(detail, sizeof(detail), "Checking the DOS system files: %u%%", (unsigned)(c.changed > 1000u ? 100u : c.changed / 10u));
+        snprintf(detail, sizeof(detail), _("Checking the DOS system files: %u%%"), (unsigned)(c.changed > 1000u ? 100u : c.changed / 10u));
         dosbox_panel_progress(&canvas, name, icon, detail, c.changed);
         if (configured) {
             desk_message(&m, DESK_DAMAGE, 20);
@@ -674,7 +675,7 @@ int main(int argc, char **argv)
         struct pollfd wait = {channel, POLLIN, 0};
         if (poll(&wait, 1, 200) < 0 && errno != EINTR) goto done;
     }
-    snprintf(detail, sizeof(detail), "Preparing...");
+    snprintf(detail, sizeof(detail), _("Preparing..."));
     command(&c, 0, 0); c.surface_fd = vm_surface; memcpy(c.name, name, len);
     c.launch.kernel=kernel; c.launch.game=game; c.launch.memory=memory;
     dosbox_profile_cpu(&window.profile,&c);
@@ -720,13 +721,13 @@ int main(int argc, char **argv)
             if (checking) {
                 if ((int)image.changed == checked) continue;
                 checked = (int)image.changed;
-                snprintf(detail, sizeof(detail), "Checking the DOS system files: %u%%",
+                snprintf(detail, sizeof(detail), _("Checking the DOS system files: %u%%"),
                          (unsigned)(image.changed > 1000u ? 100u : image.changed / 10u));
                 dosbox_panel_progress(&canvas, name, icon, detail, image.changed);
                 desk_put32(m.data + 12, CIUKI_DOSVM_WIDTH); desk_put32(m.data + 16, CIUKI_DOSVM_HEIGHT);
                 panel_shown = 0;
             } else if (!panel_shown) {
-                snprintf(detail, sizeof(detail), "Starting the DOS session...");
+                snprintf(detail, sizeof(detail), _("Starting the DOS session..."));
                 dosbox_panel(&canvas, name, icon, NULL, detail, now - started);
                 desk_put32(m.data + 12, CIUKI_DOSVM_WIDTH); desk_put32(m.data + 16, CIUKI_DOSVM_HEIGHT);
                 panel_shown = 1; checked = -1; pulse_at = now;
@@ -740,17 +741,17 @@ int main(int argc, char **argv)
             painted = 1;
         }
         du_job_finish(&create_job);
-        if (painted) { redraw = 1; panel_redraw = 1; panel_sent = 0; snprintf(detail, sizeof(detail), "Preparing..."); }
+        if (painted) { redraw = 1; panel_redraw = 1; panel_sent = 0; snprintf(detail, sizeof(detail), _("Preparing...")); }
     }
     c = create_request.command;
     if (create_request.result) {
         int error = create_request.error;
         struct ciuki_dosvm_command image;
         command(&image, 0, 0);
-        failure = "Unable to start";
-        snprintf(detail, sizeof(detail), "%s", error==EBUSY ? "A COM or LPT port is in use. Check Game properties." : strerror(error));
+        failure = _("Unable to start");
+        snprintf(detail, sizeof(detail), "%s", error==EBUSY ? _("A COM or LPT port is in use. Check Game properties.") : strerror(error));
         if (error == EIO && !ciuki_dosvm(CIUKI_DOSVM_IMAGE_QUERY, &image) && image.state == CIUKI_DOSVM_IMAGE_MISMATCH)
-            snprintf(detail, sizeof(detail), "The DOS system files are damaged (checksum mismatch).");
+            snprintf(detail, sizeof(detail), _("The DOS system files are damaged (checksum mismatch)."));
         loading = 1; result = 1;
     } else {
         id = c.id; generation = c.generation;
@@ -760,18 +761,18 @@ int main(int argc, char **argv)
             if (ciuki_dosvm(CIUKI_DOSVM_FOCUS, &f)) focused = 0;
         }
         if (c.changed&CIUKI_DOSVM_JOYSTICK_FALLBACK) {
-            fullscreen_title="Game controller";
-            snprintf(fullscreen_notice,sizeof(fullscreen_notice),"Selected controller is absent. Using the first available joystick, or none if disconnected.");
+            fullscreen_title=_("Game controller");
+            snprintf(fullscreen_notice,sizeof(fullscreen_notice),_("Selected controller is absent. Using the first available joystick, or none if disconnected."));
             fullscreen_notice_until=now_ms()+5000;
             fprintf(stderr,"dosbox: %s\n",fullscreen_notice);
         }
         if (c.changed&(CIUKI_DOSVM_PORT_FALLBACK|CIUKI_DOSVM_PORT_SETTINGS_INVALID)) {
-            fullscreen_title="Game peripherals";
+            fullscreen_title=_("Game peripherals");
             snprintf(fullscreen_notice,sizeof(fullscreen_notice),"%s%s",
                 c.changed&CIUKI_DOSVM_PORT_FALLBACK ?
-                "Unavailable ports: COM uses null; LPT is off. Check Game properties." :
-                "Invalid port settings: using previous settings or defaults. Check Game properties.",
-                c.changed&CIUKI_DOSVM_JOYSTICK_FALLBACK ? " Joystick uses first available." : "");
+                _("Unavailable ports: COM uses null; LPT is off. Check Game properties.") :
+                _("Invalid port settings: using previous settings or defaults. Check Game properties."),
+                c.changed&CIUKI_DOSVM_JOYSTICK_FALLBACK ? _(" Joystick uses first available.") : "");
             fullscreen_notice_until=now_ms()+10000;
             fprintf(stderr,"dosbox: %s\n",fullscreen_notice);
         }
@@ -837,7 +838,7 @@ int main(int argc, char **argv)
                 if (window.marking) db_end_mark(&window,id,generation);
                 dos_clip_policy(window.profile.fast_paste);
                 int error=(packet.flags==3 && (autorun_next<autorun_count)) ? -EBUSY : dos_clip_action(packet.flags);
-                if (error) { snprintf(fullscreen_notice,sizeof(fullscreen_notice),"Clipboard: %s",strerror(-error)); fullscreen_notice_until=now_ms()+3000; notice_painted=0; }
+                if (error) { snprintf(fullscreen_notice,sizeof(fullscreen_notice),_("Clipboard: %s"),strerror(-error)); fullscreen_notice_until=now_ms()+3000; notice_painted=0; }
                 else if (packet.flags==4 || packet.flags==5) {
                     /* fx-pif: the window menu's QuickEdit and Exclusive mode
                      * are the Misc page's; keep the profile and the desktop in step. */
@@ -845,7 +846,7 @@ int main(int argc, char **argv)
                     window.profile.mouse_exclusive=(uint32_t)dos_clip_exclusive();
                     window.draft.quickedit=window.profile.quickedit; window.draft.mouse_exclusive=window.profile.mouse_exclusive;
                     if (dosbox_profile_mouse_save(window.profile.key,window.profile.quickedit,window.profile.mouse_exclusive))
-                        db_notice(&window,"Cannot save properties.");
+                        db_notice(&window,_("Cannot save properties."));
                     if (send_policy(channel,&window.profile)) goto done;
                 }
                 continue;
@@ -872,8 +873,8 @@ int main(int argc, char **argv)
             } else if (packet.opcode == DESK_DROP_FILES) {
                 int e=!id || failure || loading || fullscreen || window.properties || window.font_menu ||
                     autorun_next<autorun_count ? -EBUSY : dos_clip_drop(DESK_DRAG_FILE);
-                db_notice(&window,e ? "Cannot insert dropped paths now. Finish the current input or check the guest code page." :
-                    "Dropped paths inserted. Press Enter when the command is ready.");
+                db_notice(&window,e ? _("Cannot insert dropped paths now. Finish the current input or check the guest code page.") :
+                    _("Dropped paths inserted. Press Enter when the command is ready."));
             } else if (packet.opcode == DESK_PING) {
                 desk_message(&m, DESK_PONG, 8); desk_put32(m.data + 4, packet.serial);
                 if (send_packet(channel, &m)) goto done;
@@ -995,23 +996,23 @@ int main(int argc, char **argv)
                     /* Show the program's text screen (its error message) and
                      * title the window "Finished - <name>", as Windows 98 does. */
                     struct ciuki_message t;
-                    snprintf(finished,sizeof(finished),"Finished - %s",name);
+                    snprintf(finished,sizeof(finished),_("Finished - %s"),name);
                     frame_title=finished;
                     size_t n=strlen(finished);
                     desk_message(&t,DESK_SET_TITLE,8+(unsigned)n);
                     desk_put32(t.data+4,(uint32_t)n); memcpy(t.data+8,finished,n);
                     if (send_packet(channel,&t)) goto done;
-                    db_notice(&window,"The program has ended. Read its messages, then close this window.");
-                } else db_notice(&window,"The program has finished. This DOS window will remain open.");
+                    db_notice(&window,_("The program has ended. Read its messages, then close this window."));
+                } else db_notice(&window,_("The program has finished. This DOS window will remain open."));
             }
         }
         if ((c.changed&CIUKI_DOSVM_SAVE_FULL) && !save_full_seen) {
             save_full_seen=1;
             /* fx-dosc: a window without a Games title holds the user's own
              * persistent C: (256 MiB journal), not a title's game data. */
-            fullscreen_title=game ? "Game data is full" : "Drive C: is full";
-            if (game) snprintf(fullscreen_notice,sizeof(fullscreen_notice),"Game data is full (64 MiB limit or disk space). Further writes are disabled. Export or reset data in Properties.");
-            else snprintf(fullscreen_notice,sizeof(fullscreen_notice),"Drive C: is full (256 MiB limit or disk space). Further writes to C: are disabled.");
+            fullscreen_title=game ? _("Game data is full") : _("Drive C: is full");
+            if (game) snprintf(fullscreen_notice,sizeof(fullscreen_notice),_("Game data is full (64 MiB limit or disk space). Further writes are disabled. Export or reset data in Properties."));
+            else snprintf(fullscreen_notice,sizeof(fullscreen_notice),_("Drive C: is full (256 MiB limit or disk space). Further writes to C: are disabled."));
             fullscreen_notice_until=now_ms()+8000; notice_painted=0;
             fs_auto.stopped=1;            /* the notice stays readable in the window */
             if (fullscreen) {
@@ -1032,7 +1033,7 @@ int main(int argc, char **argv)
             else fs_auto.stopped=1;
             /* Still painted as full screen: the kernel ended the session
              * itself (watchdog, display error); the game keeps running. */
-            fullscreen_title=fullscreen_painted ? "Back in the window" : "Full screen unavailable";
+            fullscreen_title=fullscreen_painted ? _("Back in the window") : _("Full screen unavailable");
             snprintf(fullscreen_notice,sizeof(fullscreen_notice),"%s",
                      fullscreen_painted ? dosbox_return_text((int)c.reason) : strerror((int)c.reason));
             fullscreen_notice_until=now_ms()+3000;
@@ -1058,7 +1059,7 @@ int main(int argc, char **argv)
         }
         if (fullscreen) {
             if (!fullscreen_painted && configured) {
-                dosbox_panel(&canvas,name,icon,NULL,"Running full screen — Alt+Enter to return",0);
+                dosbox_panel(&canvas,name,icon,NULL,_("Running full screen — Alt+Enter to return"),0);
                 desk_message(&m,DESK_DAMAGE,20);
                 desk_put32(m.data+12,CIUKI_DOSVM_WIDTH); desk_put32(m.data+16,CIUKI_DOSVM_HEIGHT);
                 if (send_packet(channel,&m)) goto done;
@@ -1076,7 +1077,7 @@ int main(int argc, char **argv)
                 /* The shell ended through EXIT (control port, reason EXIT) with
                  * "Close on exit" off: Windows 98 keeps the window and titles it
                  * "Finished - <name>". */
-                snprintf(finished,sizeof(finished),"Finished - %s",name);
+                snprintf(finished,sizeof(finished),_("Finished - %s"),name);
                 frame_title=finished;
                 if (!c.reason) {
                     struct ciuki_message t;
@@ -1085,13 +1086,13 @@ int main(int argc, char **argv)
                     desk_put32(t.data+4,(uint32_t)n); memcpy(t.data+8,finished,n);
                     if (send_packet(channel,&t)) goto done;
                 }
-                failure="The DOS session has ended";
-                snprintf(detail,sizeof(detail),"Close this window when you have finished reading it.");
+                failure=_("The DOS session has ended");
+                snprintf(detail,sizeof(detail),_("Close this window when you have finished reading it."));
                 result=0; goto panel;
             }
-            failure = shown ? "The DOS session stopped" : c.reason == 4 ? "Startup timed out" : "Unable to start";
+            failure = shown ? _("The DOS session stopped") : c.reason == 4 ? _("Startup timed out") : _("Unable to start");
             snprintf(detail, sizeof(detail), "%s", c.name[0] ? c.name : shown ?
-                     "The program stopped with an error. Close this window." : "Close this window and try again.");
+                     _("The program stopped with an error. Close this window.") : _("Close this window and try again."));
             result = 1;
             goto panel;
         }
@@ -1110,16 +1111,16 @@ int main(int argc, char **argv)
             if (loading) panel_redraw=1;
         }
         if (polled_launch && (c.changed & CIUKI_DOSVM_LAUNCH_FAILED)) {
-            failure = "Program did not start";
-            snprintf(detail, sizeof(detail), "%s", c.name[0] ? c.name : "Check the program name and its files.");
+            failure = _("Program did not start");
+            snprintf(detail, sizeof(detail), "%s", c.name[0] ? c.name : _("Check the program name and its files."));
             result = 1;
             goto panel;
         }
         if (c.state == CIUKI_DOSVM_RUNNING && autorun_next < autorun_count && !window.properties && !window.font_menu && !window.marking && !dos_clip_marking() && !dos_clip_pasting()) {
             if (!autorun_at) autorun_at = now_ms();
             if (autorun_step(id, generation, focused, !!(c.changed&CIUKI_DOSVM_SHELL_READY))) {
-                failure = "Unable to start";
-                snprintf(detail, sizeof(detail), "%s", errno==EBUSY ? "A COM or LPT port is in use. Check Game properties." : strerror(errno));
+                failure = _("Unable to start");
+                snprintf(detail, sizeof(detail), "%s", errno==EBUSY ? _("A COM or LPT port is in use. Check Game properties.") : strerror(errno));
                 result = 1;
                 goto panel;
             }
@@ -1142,14 +1143,14 @@ int main(int argc, char **argv)
                         (unsigned)id,(unsigned)generation,(unsigned)(now_ms()-launch_at));
                 loading = 0; shown = 1; redraw = 1;
             } else {
-                failure = "Startup timed out";
-                snprintf(detail, sizeof(detail), "The program has not displayed a frame.");
+                failure = _("Startup timed out");
+                snprintf(detail, sizeof(detail), _("The program has not displayed a frame."));
                 result = 1;
             }
         }
         if (loading) goto panel;
         int paste_error=dos_clip_error();
-        if(paste_error)db_notice(&window,paste_error==-EILSEQ ? "Paste stopped: text or the guest code page changed." : "Paste stopped. Clipboard input could not be delivered.");
+        if(paste_error)db_notice(&window,paste_error==-EILSEQ ? _("Paste stopped: text or the guest code page changed.") : _("Paste stopped. Clipboard input could not be delivered."));
         if (configured && (redraw || window.dirty || (video_events&CIUKI_DOSVM_EVENT_VIDEO))) {
             command(&c, id, generation);
             c.presentation.redraw=redraw;

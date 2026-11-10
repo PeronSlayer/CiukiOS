@@ -29,13 +29,16 @@
     "update": {"sources": ["apps/update"], "catalog": "apps/update/po", "area": "apps"},
     "dosbox": {"sources": ["apps/dosbox"], "catalog": "apps/dosbox/po", "area": "apps"},
     "serial": {"sources": ["apps/serial"], "catalog": "apps/serial/po", "area": "apps"},
+    "gfxdemo": {"sources": ["apps/gfxdemo"], "catalog": "apps/gfxdemo/po", "area": "apps"},
+    "demo": {"sources": ["apps/demo"], "catalog": "apps/demo/po", "area": "apps"},
+    "sshshell": {"sources": ["apps/sshd/shell"], "catalog": "apps/sshd/shell/po", "area": "apps"},
     "setup": {"sources": ["apps/setup"], "catalog": "apps/setup/po", "area": "setup"},
     "netsurf": {"sources": ["sdk/netsurf/port"], "catalog": "sdk/netsurf/po", "area": "netsurf"}
   },
   "areas": {
     "desktop": "desktop shell, libdeskui common dialogs and controls, logon/welcome/lock screens (lane desktop)",
     "control": "Control Panel and applets, Task Manager, System Tools, Registry Editor, printers, network sharing, recovery (lane control)",
-    "apps": "Files, CiukNote, WordPad, Paint, accessories, media, games, Terminal, CiukIDE, hwreport, ciuki-update, DOS Box (lane apps)",
+    "apps": "Files, CiukNote, WordPad, Paint, accessories, media, games, Terminal, CiukIDE, hwreport, ciuki-update, DOS Box, serial, graphics demo, ciuki-shell (lane apps)",
     "setup": "Setup CD program (lane setup-ext)",
     "netsurf": "NetSurf browser chrome, downloads and fetch errors (lane setup-ext)"
   },

@@ -1,15 +1,16 @@
 /* SPDX-License-Identifier: MIT
  * Direct Cable Connection: settings, kernel record, RFC 1002 node status. */
 #include "dcc.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 const unsigned dcc_bauds[DCC_BAUDS] = { 115200, 57600, 38400, 19200 };
-static const char *const ports[DCC_PORTS] = { "Serial cable on COM1", "Serial cable on COM2", "Serial cable on COM3",
-                                             "Serial cable on COM4", "Parallel cable on LPT1" };
-const char *dcc_port_label(unsigned port) { return port < DCC_PORTS ? ports[port] : "Unknown port"; }
+static const char *const ports[DCC_PORTS] = { N_("Serial cable on COM1"), N_("Serial cable on COM2"), N_("Serial cable on COM3"),
+                                             N_("Serial cable on COM4"), N_("Parallel cable on LPT1") };
+const char *dcc_port_label(unsigned port) { return port < DCC_PORTS ? _(ports[port]) : _("Unknown port"); }
 void dcc_settings_default(struct dcc_settings *s) { *s = (struct dcc_settings){ DCC_GUEST, 0, 115200, 0 }; }
 static int baud_valid(unsigned baud)
 { for (unsigned i = 0; i < DCC_BAUDS; i++) if (dcc_bauds[i] == baud) return 1; return 0; }
@@ -102,14 +103,14 @@ const char *dcc_error_text(int error, char *out, size_t cap, unsigned port)
 {
     unsigned com = port + 1;
     switch (-error) {
-    case EACCES: snprintf(out, cap, "The password was not accepted by the host computer."); break;
-    case EPERM: snprintf(out, cap, "Only an administrator can let another computer connect to this one. Log on as an administrator to be the host, or use this computer as the guest."); break;
-    case ETIMEDOUT: snprintf(out, cap, "The other computer did not answer. Check the cable and that the host is listening."); break;
-    case EBUSY: snprintf(out, cap, "COM%u is in use by another program or connection. Close it and try again.", com); break;
-    case ENODEV: case ENOENT: case ENXIO: snprintf(out, cap, "This computer has no COM%u port.", com); break;
-    case ENETDOWN: case ECONNRESET: snprintf(out, cap, "The other computer closed the connection."); break;
-    case EIO: snprintf(out, cap, "The cable connection on COM%u was lost.", com); break;
-    default: snprintf(out, cap, "The connection could not be made (error %d).", error); break;
+    case EACCES: snprintf(out, cap, _("The password was not accepted by the host computer.")); break;
+    case EPERM: snprintf(out, cap, _("Only an administrator can let another computer connect to this one. Log on as an administrator to be the host, or use this computer as the guest.")); break;
+    case ETIMEDOUT: snprintf(out, cap, _("The other computer did not answer. Check the cable and that the host is listening.")); break;
+    case EBUSY: snprintf(out, cap, _("COM%u is in use by another program or connection. Close it and try again."), com); break;
+    case ENODEV: case ENOENT: case ENXIO: snprintf(out, cap, _("This computer has no COM%u port."), com); break;
+    case ENETDOWN: case ECONNRESET: snprintf(out, cap, _("The other computer closed the connection.")); break;
+    case EIO: snprintf(out, cap, _("The cable connection on COM%u was lost."), com); break;
+    default: snprintf(out, cap, _("The connection could not be made (error %d)."), error); break;
     }
     return out;
 }

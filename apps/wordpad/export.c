@@ -207,7 +207,7 @@ static int compound(struct bytes *b,char **out,size_t *len)
     for (unsigned i=0;i<109;i++) w32(p+76+4*i,i<nf ? data+1+i : UINT32_MAX);
     memcpy(p+512,b->p,b->n);
     uint8_t *dir=p+512+(size_t)data*512;
-    const char *names[]={"Root Entry","WordDocument"};
+    const char *names[]={"Root Entry","WordDocument"}; /* l10n-ignore: OLE stream name */
     for (unsigned i=0;i<2;i++) {
         uint8_t *q=dir+128*i;for (unsigned j=0;names[i][j];j++) w16(q+2*j,(unsigned char)names[i][j]);
         w16(q+64,(unsigned)(strlen(names[i])+1)*2);q[66]=(uint8_t)(i ? 2 : 5);q[67]=1;

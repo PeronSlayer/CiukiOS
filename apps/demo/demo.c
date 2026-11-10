@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "desktop.h"
+#include "l10n.h"
 #include "gate.h"
 #include "theme.h"
 #include <ciuki/raw.h>
@@ -59,13 +60,13 @@ static void draw_region(uint32_t *pixels, const char *typed, unsigned motion, un
     if (y0<(int)HEADER) {
         int end=y1<(int)HEADER ? y1 : (int)HEADER;
         for (int y=y0;y<end;y++) for (unsigned x=0;x<WIDTH;x++) pixels[y*WIDTH+x]=y==(int)HEADER-1 ? 0x8a8f94u : 0xe8e4d8u;
-        text(pixels,10,10,"Type here:");
+        text(pixels,10,10,_("Type here:"));
         for (int y=26;y<48;y++) for (unsigned x=10;x<WIDTH-10;x++) {
             int edge=y==26||x==10 ? 1 : (y==47||x==WIDTH-11) ? 2 : 0;
             if (y>=y0 && y<y1) pixels[y*WIDTH+x]=edge==1 ? 0x7a7f84u : edge==2 ? 0xffffffu : 0xfcfcfcu;
         }
         text(pixels,14,31,typed);
-        char s[64]; snprintf(s,sizeof(s),"Motion %u   Buttons %u",motion,buttons); text(pixels,10,58,s);
+        char s[64]; snprintf(s,sizeof(s),_("Motion %u   Buttons %u"),motion,buttons); text(pixels,10,58,s);
     }
 }
 static void draw(uint32_t *pixels, const char *typed, unsigned motion, unsigned buttons)
@@ -158,7 +159,7 @@ int main(int argc, char **argv)
     draw(pixels,typed,motion,buttons);
     struct ciuki_message m;
     desk_message(&m,DESK_HELLO,4); if (send_wait(channel,&m)) return 1;
-    const char *title=!strcmp(kind,"none") ? "Ciuki Demo" : kind;
+    const char *title=!strcmp(kind,"none") ? _("Ciuki Demo") : kind;
     unsigned len=(unsigned)strlen(title);
     desk_message(&m,DESK_CREATE_WINDOW,16+len);
     desk_put32(m.data+4,WIDTH); desk_put32(m.data+8,HEIGHT); desk_put32(m.data+12,len);

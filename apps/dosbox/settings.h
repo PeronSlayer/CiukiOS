@@ -24,7 +24,7 @@ static inline unsigned dosbox_game(const char *command)
 static inline unsigned dosbox_kernel_value(const char *value)
 { (void)value; return CIUKI_DOSVM_UNIFIED; }
 static inline const char *dosbox_kernel_label(unsigned value)
-{ (void)value; return "CiukiDOS unified"; }
+{ (void)value; return "CiukiDOS unified";   /* l10n-ignore: stderr evidence */ }
 static inline int dosbox_setting_path(unsigned game,char *out,size_t size)
 {
     if (!game || game>DESK_GAME_COUNT) { errno=EINVAL; return -1; }
@@ -35,7 +35,7 @@ static inline int dosbox_setting_path(unsigned game,char *out,size_t size)
 static inline unsigned dosbox_memory_value(const char *value)
 { return value && !strcmp(value,"locked") ? CIUKI_DOSVM_MEMORY_LOCKED : CIUKI_DOSVM_MEMORY_PAGED; }
 static inline const char *dosbox_memory_label(unsigned value)
-{ return value==CIUKI_DOSVM_MEMORY_LOCKED ? "locked (compatibility)" : "paged (default)"; }
+{ return value==CIUKI_DOSVM_MEMORY_LOCKED ? "locked (compatibility)" : "paged (default)"; }   /* l10n-ignore: stderr evidence */
 /* Exactly "DOS kernel=unified\n", optionally followed by "DOS memory=locked\n"
  * (f3-46, the Windows 98 PIF "XMS/EMS memory locked" role); any other
  * content is the default: the unified CiukiDOS kernel with the paged pool. */
@@ -49,8 +49,8 @@ static inline void dosbox_settings_load(unsigned game,unsigned *kernel,unsigned 
     int error=ferror(file); fclose(file);
     if (error) return;
     text[n]=0;
-    static const char unified[]="DOS kernel=unified\n";
-    static const char locked[]="DOS memory=locked\n";
+    static const char unified[]="DOS kernel=unified\n";   /* l10n-ignore */
+    static const char locked[]="DOS memory=locked\n";   /* l10n-ignore */
     /* Exact grammar, including EOF: malformed, embedded NUL, oversized or
      * retired kernel tokens fall back to the unified pageable profile. */
     size_t m=sizeof(unified)-1;

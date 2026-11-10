@@ -18,6 +18,7 @@
  * (SFC.LST and /System/Update are SEALED, BUILD.TXT is PROGRAM).
  * SPDX-License-Identifier: MIT */
 #include "shell.h"
+#include "l10n.h"
 #include <ciuki/abi.h>
 #include <ciuki/devices.h>
 #include <ciuki/net.h>
@@ -85,7 +86,7 @@ int shell_status(struct shell *s)
         d->version = CIUKI_DEVICES_VERSION; d->size = sizeof(*d);
         if (ciuki_devices(d) == 0) {
             unsigned long long ms = d->uptime_ms, sec = ms / 1000;
-            shell_printf(s, "uptime_ms=%llu\nuptime=%lluh %02llum %02llus\nboot_options=%.*s\n", ms, sec / 3600,
+            shell_printf(s, "uptime_ms=%llu\nuptime=%lluh %02llum %02llus\nboot_options=%.*s\n", ms, sec / 3600,  /* l10n-ignore */
                          (sec / 60) % 60, sec % 60, (int)sizeof(d->boot_options), d->boot_options);
         }
         free(d);
@@ -107,7 +108,7 @@ static int print_log(struct shell *s, const char *name)
     for (;;) {
         size_t got = 0;
         if (ciuki_system_log_read(CIUKI_SYSTEM_LOG_MACHINE, name, offset, buffer, sizeof(buffer), &got, &total) < 0) {
-            shell_printf(s, "ciuki-logs: %s: %s\n", name, strerror(errno));
+            shell_printf(s, _("ciuki-logs: %s: %s\n"), name, strerror(errno));
             return 1;
         }
         if (!got) break;
@@ -135,7 +136,7 @@ int shell_logs(struct shell *s, const char *name)
             uint32_t total = 0;
             if (ciuki_system_log_list(CIUKI_SYSTEM_LOG_MACHINE, i, leaf, &total) < 0) {
                 if (errno == ENOENT) return 0;
-                shell_printf(s, "ciuki-logs: list: %s\n", strerror(errno));
+                shell_printf(s, _("ciuki-logs: list: %s\n"), strerror(errno));
                 return 1;
             }
             shell_printf(s, "%10lu  %s\n", (unsigned long)total, leaf);
@@ -147,7 +148,7 @@ int shell_logs(struct shell *s, const char *name)
     else if (!strcmp(name, "boot2")) leaf = "BOOT2.LOG";
     else if (!strcmp(name, "ssh")) leaf = "SSH.LOG";
     else if (!*name || strchr(name, '\\') || strchr(name, ':') || strstr(name, "..") || strlen(name) >= CIUKI_SYSTEM_LOG_NAME_MAX) {
-        shell_printf(s, "ciuki-logs: a log name as `ciuki-logs list` prints it\n");
+        shell_printf(s, _("ciuki-logs: a log name as `ciuki-logs list` prints it\n"));
         return 2;
     }
     return print_log(s, leaf);

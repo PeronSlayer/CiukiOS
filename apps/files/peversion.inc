@@ -80,12 +80,12 @@ static int version_node(const unsigned char *p,unsigned available,unsigned depth
     if (!depth) {
         if (type || value_bytes<52 || !version_key(p+6,key_bytes,"VS_VERSION_INFO") || ver32(p+at)!=0xfeef04bdu) return 0;
         uint32_t fm=ver32(p+at+8),fl=ver32(p+at+12),pm=ver32(p+at+16),pl=ver32(p+at+20);
-        snprintf(out,cap,"File version:\t%u.%u.%u.%u\nProduct version:\t%u.%u.%u.%u",
+        snprintf(out,cap,_("File version:\t%u.%u.%u.%u\nProduct version:\t%u.%u.%u.%u"),
             fm>>16,fm&65535,fl>>16,fl&65535,pm>>16,pm&65535,pl>>16,pl&65535);
     } else if (type && value_bytes) {
         static const char *const keys[]={"CompanyName","FileDescription","ProductName","LegalCopyright","OriginalFilename"};
-        static const char *const labels[]={"Company","Description","Product","Copyright","Original filename"};
-        for (unsigned i=0;i<5;i++) if (version_key(p+6,key_bytes,keys[i])) version_string(out,cap,labels[i],p+at,value_bytes);
+        static const char *const labels[]={N_("Company"),N_("Description"),N_("Product"),N_("Copyright"),N_("Original filename")};
+        for (unsigned i=0;i<5;i++) if (version_key(p+6,key_bytes,keys[i])) version_string(out,cap,_(labels[i]),p+at,value_bytes);
     }
     at=(at+value_bytes+3)&~3u;
     while (at+8<=bytes) {

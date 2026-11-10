@@ -1,0 +1,483 @@
+# CiukiOS games: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS games\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/games/freecell_view.c
+#, c-format
+msgid "Game #%u   Moves: %d   Wins: %d  Losses: %d"
+msgstr "Partita n. %u   Mosse: %d   Vinte: %d  Perse: %d"
+
+#: apps/games/freecell_view.c
+msgctxt "menu:fc-game"
+msgid "&New Game"
+msgstr "&Nuova partita"
+
+#: apps/games/freecell_view.c
+msgctxt "menu:fc-game"
+msgid "&Select Game..."
+msgstr "&Seleziona partita..."
+
+#: apps/games/freecell_view.c
+msgctxt "menu:fc-game"
+msgid "&Restart Game"
+msgstr "&Ricomincia partita"
+
+#: apps/games/freecell_view.c
+msgctxt "menu:fc-game"
+msgid "&Undo"
+msgstr "&Annulla"
+
+#: apps/games/freecell_view.c
+msgctxt "menu:fc-game"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/games/freecell_view.c
+msgctxt "menu:fc-help"
+msgid "&Help Topics"
+msgstr "&Argomenti della Guida"
+
+#: apps/games/freecell_view.c
+msgctxt "menu:fc-help"
+msgid "&About FreeCell"
+msgstr "&Informazioni su FreeCell"
+
+#: apps/games/freecell_view.c
+msgctxt "menu:fc-bar"
+msgid "&Game"
+msgstr "&Partita"
+
+#: apps/games/freecell_view.c
+msgctxt "menu:fc-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/games/freecell_view.c
+msgid "Congratulations! You won.\nDeal another game?"
+msgstr "Complimenti, hai vinto!\nDistribuire un'altra partita?"
+
+#: apps/games/freecell_view.c
+msgid "Sorry, you lose: there are no more moves."
+msgstr "Partita persa: non ci sono altre mosse possibili."
+
+#: apps/games/freecell_view.c
+msgid "Enter a game number from 1 to 32000."
+msgstr "Immettere un numero di partita compreso tra 1 e 32000."
+
+#: apps/games/freecell_view.c
+msgid "Game Number"
+msgstr "Numero partita"
+
+#: apps/games/freecell_view.c
+msgid "Game number (1 - 32000):"
+msgstr "Numero partita (1 - 32000):"
+
+#: apps/games/freecell_view.c
+msgid "FreeCell Help"
+msgstr "Guida di FreeCell"
+
+#: apps/games/freecell_view.c
+msgid "Build the four foundations from ace to king in suit.\nMove one card at a time to a free cell, or a run of alternating colours down a column; the run length is limited by the free cells and empty columns.\nClick a card, then where it goes, or drag it. Double click or right click sends a card on.\nF2 starts a new game, F3 selects a game number, F10 undoes."
+msgstr "Costruire le quattro pile base dall'asso al re dello stesso seme.\nSpostare una carta alla volta in una cella libera, oppure una sequenza a colori alterni lungo una colonna; la lunghezza della sequenza dipende dalle celle libere e dalle colonne vuote.\nFare clic su una carta e poi sulla destinazione, oppure trascinarla. Con un doppio clic o con il pulsante destro la carta va alla pila base.\nF2 avvia una nuova partita, F3 seleziona un numero di partita, F10 annulla l'ultima mossa."
+
+#: apps/games/freecell_view.c
+msgid "About FreeCell"
+msgstr "Informazioni su FreeCell"
+
+#: apps/games/freecell_view.c
+msgid "CiukiOS FreeCell - Classic computing, one woof at a time.\nGame numbers 1 - 32000 deal like Windows FreeCell.\nCode: MIT."
+msgstr "CiukiOS FreeCell - Classic computing, one woof at a time.\nLe partite da 1 a 32000 vengono distribuite come in FreeCell di Windows.\nCodice: MIT."
+
+#: apps/games/hearts_main.c apps/games/hearts_view.c
+msgid "Hearts"
+msgstr "Cuori"
+
+#: apps/games/hearts_view.c
+msgid "You"
+msgstr "Tu"
+
+#: apps/games/hearts_view.c
+msgid "West"
+msgstr "Ovest"
+
+#: apps/games/hearts_view.c
+msgid "North"
+msgstr "Nord"
+
+#: apps/games/hearts_view.c
+msgid "East"
+msgstr "Est"
+
+#: apps/games/hearts_view.c
+msgid "Select three cards to pass left, then click Pass."
+msgstr "Selezionare tre carte da passare a sinistra, quindi fare clic su Passa."
+
+#: apps/games/hearts_view.c
+msgid "Select three cards to pass right, then click Pass."
+msgstr "Selezionare tre carte da passare a destra, quindi fare clic su Passa."
+
+#: apps/games/hearts_view.c
+msgid "Select three cards to pass across, then click Pass."
+msgstr "Selezionare tre carte da passare al giocatore di fronte, quindi fare clic su Passa."
+
+#: apps/games/hearts_view.c
+msgid "Select three cards to pass none, then click Pass."
+msgstr "In questa mano non si passano carte."
+
+#: apps/games/hearts_view.c
+msgid "Your turn."
+msgstr "Tocca a te."
+
+#: apps/games/hearts_view.c
+#, c-format
+msgid "%s is playing..."
+msgstr "Sta giocando %s..."
+
+#: apps/games/hearts_view.c
+msgid "You take the trick."
+msgstr "Prendi la mano."
+
+#: apps/games/hearts_view.c
+#, c-format
+msgid "%s takes the trick."
+msgstr "%s prende la mano."
+
+#: apps/games/hearts_view.c
+msgid "Round over."
+msgstr "Mano terminata."
+
+#: apps/games/hearts_view.c
+msgid "Game over: You won."
+msgstr "Partita terminata: hai vinto."
+
+#: apps/games/hearts_view.c
+#, c-format
+msgid "Game over: %s won."
+msgstr "Partita terminata: ha vinto %s."
+
+#: apps/games/hearts_view.c
+msgctxt "menu:hearts-game"
+msgid "&New Game"
+msgstr "&Nuova partita"
+
+#: apps/games/hearts_view.c
+msgctxt "menu:hearts-game"
+msgid "&Scores..."
+msgstr "&Punteggio..."
+
+#: apps/games/hearts_view.c
+msgctxt "menu:hearts-game"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/games/hearts_view.c
+msgctxt "menu:hearts-help"
+msgid "&Help Topics"
+msgstr "&Argomenti della Guida"
+
+#: apps/games/hearts_view.c
+msgctxt "menu:hearts-help"
+msgid "&About Hearts"
+msgstr "&Informazioni su Cuori"
+
+#: apps/games/hearts_view.c
+msgctxt "menu:hearts-bar"
+msgid "&Game"
+msgstr "&Partita"
+
+#: apps/games/hearts_view.c
+msgctxt "menu:hearts-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/games/hearts_view.c
+msgid "&Pass 3 Cards"
+msgstr "&Passa 3 carte"
+
+#: apps/games/hearts_view.c
+#, c-format
+msgid "You shot the moon! Everyone else scores 26.\n\n%s"
+msgstr "Hai fatto cappotto! Tutti gli altri ricevono 26 punti.\n\n%s"
+
+#: apps/games/hearts_view.c
+#, c-format
+msgid "%s shot the moon! Everyone else scores 26.\n\n%s"
+msgstr "%s ha fatto cappotto! Tutti gli altri ricevono 26 punti.\n\n%s"
+
+#: apps/games/hearts_view.c
+#, c-format
+msgid "Round over.\n\n%s"
+msgstr "Mano terminata.\n\n%s"
+
+#: apps/games/hearts_view.c
+msgid "\n\nYou won the game with the lowest score."
+msgstr "\n\nHai vinto la partita con il punteggio più basso."
+
+#: apps/games/hearts_view.c
+#, c-format
+msgid "\n\n%s won the game with the lowest score."
+msgstr "\n\n%s ha vinto la partita con il punteggio più basso."
+
+#: apps/games/hearts_view.c
+msgid "The two of clubs leads."
+msgstr "Il due di fiori apre la prima mano."
+
+#: apps/games/hearts_view.c
+msgid "Hearts have not been broken yet."
+msgstr "Non è ancora stato giocato nessun cuori."
+
+#: apps/games/hearts_view.c
+msgid "You must follow suit."
+msgstr "Bisogna rispondere al seme."
+
+#: apps/games/hearts_view.c
+msgid "Scores"
+msgstr "Punteggio"
+
+#: apps/games/hearts_view.c
+msgid "Hearts Help"
+msgstr "Guida di Cuori"
+
+#: apps/games/hearts_view.c
+msgid "Avoid hearts (1 point each) and the queen of spades (13). The lowest score wins when someone reaches 100.\nPass three cards each round (left, right, across, then none); the two of clubs leads; follow suit; hearts cannot lead until broken.\nTake all 26 points (shoot the moon) and everyone else scores 26.\nClick a card to select it for passing or to play it."
+msgstr "Evitare le carte di cuori (1 punto ciascuna) e la donna di picche (13 punti). Quando un giocatore raggiunge 100 punti vince chi ha il punteggio più basso.\nA ogni mano si passano tre carte (a sinistra, a destra, di fronte, poi nessuna); il due di fiori apre la prima mano; bisogna rispondere al seme; non si può aprire con cuori finché non ne è stato giocato uno.\nChi prende tutti i 26 punti fa cappotto e gli altri ricevono 26 punti ciascuno.\nFare clic su una carta per selezionarla da passare o per giocarla."
+
+#: apps/games/hearts_view.c
+msgid "About Hearts"
+msgstr "Informazioni su Cuori"
+
+#: apps/games/hearts_view.c
+msgid "CiukiOS Hearts - Classic computing, one woof at a time.\nOne player against three computer players.\nCode: MIT."
+msgstr "CiukiOS Cuori - Classic computing, one woof at a time.\nUn giocatore contro tre avversari controllati dal computer.\nCodice: MIT."
+
+#: apps/games/mines_main.c apps/games/mines_view.c
+msgid "Minesweeper"
+msgstr "Prato fiorito"
+
+#: apps/games/mines_view.c
+msgctxt "menu:mines-game"
+msgid "&New"
+msgstr "&Nuova"
+
+#: apps/games/mines_view.c
+msgctxt "menu:mines-game"
+msgid "&Beginner"
+msgstr "&Principiante"
+
+#: apps/games/mines_view.c
+msgctxt "menu:mines-game"
+msgid "&Intermediate"
+msgstr "&Intermedio"
+
+#: apps/games/mines_view.c
+msgctxt "menu:mines-game"
+msgid "&Expert"
+msgstr "&Esperto"
+
+#: apps/games/mines_view.c
+msgctxt "menu:mines-game"
+msgid "&Custom..."
+msgstr "Pe&rsonalizza..."
+
+#: apps/games/mines_view.c
+msgctxt "menu:mines-game"
+msgid "&Marks (?)"
+msgstr "&Segni (?)"
+
+#: apps/games/mines_view.c
+msgctxt "menu:mines-game"
+msgid "Best &Times..."
+msgstr "&Tempi migliori..."
+
+#: apps/games/mines_view.c
+msgctxt "menu:mines-game"
+msgid "E&xit"
+msgstr "Es&ci"
+
+#: apps/games/mines_view.c
+msgctxt "menu:mines-help"
+msgid "&Help Topics"
+msgstr "&Argomenti della Guida"
+
+#: apps/games/mines_view.c
+msgctxt "menu:mines-help"
+msgid "&About Minesweeper"
+msgstr "&Informazioni su Prato fiorito"
+
+#: apps/games/mines_view.c
+msgctxt "menu:mines-bar"
+msgid "&Game"
+msgstr "&Partita"
+
+#: apps/games/mines_view.c
+msgctxt "menu:mines-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/games/mines_view.c
+#, c-format
+msgid "You have the fastest time for beginner level (%d seconds)."
+msgstr "Hai il tempo migliore per il livello Principiante (%d secondi)."
+
+#: apps/games/mines_view.c
+#, c-format
+msgid "You have the fastest time for intermediate level (%d seconds)."
+msgstr "Hai il tempo migliore per il livello Intermedio (%d secondi)."
+
+#: apps/games/mines_view.c
+#, c-format
+msgid "You have the fastest time for expert level (%d seconds)."
+msgstr "Hai il tempo migliore per il livello Esperto (%d secondi)."
+
+#: apps/games/mines_view.c
+msgid "Anonymous"
+msgstr "Anonimo"
+
+#: apps/games/mines_view.c
+#, c-format
+msgid "Beginner:\t%d seconds\t%s\nIntermediate:\t%d seconds\t%s\nExpert:\t%d seconds\t%s"
+msgstr "Principiante:\t%d secondi\t%s\nIntermedio:\t%d secondi\t%s\nEsperto:\t%d secondi\t%s"
+
+#: apps/games/mines_view.c
+msgid "Fastest Mine Sweepers"
+msgstr "Tempi migliori"
+
+#: apps/games/mines_view.c
+msgid "Enter three numbers: height, width and mines."
+msgstr "Immettere tre numeri: altezza, larghezza e mine."
+
+#: apps/games/mines_view.c
+msgid "Custom Field"
+msgstr "Campo personalizzato"
+
+#: apps/games/mines_view.c
+msgid "Height, width and mines, for example 16 30 99:"
+msgstr "Altezza, larghezza e mine, ad esempio 16 30 99:"
+
+#: apps/games/mines_view.c
+msgid "Minesweeper Help"
+msgstr "Guida di Prato fiorito"
+
+#: apps/games/mines_view.c
+msgid "Left click opens a square, right click flags it (twice for ? with Marks).\nBoth buttons, or the middle button, on a number opens its neighbours when the flags match.\nOpen every square without a mine to win. The first click is always safe.\nF2 starts a new game."
+msgstr "Il pulsante sinistro scopre una casella, il destro la segna con una bandierina (due volte per ? con Segni attivato).\nEntrambi i pulsanti, o il pulsante centrale, su un numero scoprono le caselle vicine quando le bandierine corrispondono.\nPer vincere bisogna scoprire tutte le caselle senza mine. Il primo clic non trova mai una mina.\nF2 avvia una nuova partita."
+
+#: apps/games/mines_view.c
+msgid "About Minesweeper"
+msgstr "Informazioni su Prato fiorito"
+
+#: apps/games/mines_view.c
+msgid "CiukiOS Minesweeper - Classic computing, one woof at a time.\nCode: MIT."
+msgstr "CiukiOS Prato fiorito - Classic computing, one woof at a time.\nCodice: MIT."
+
+#: apps/games/solitaire_main.c apps/games/solitaire_view.c
+msgid "Solitaire"
+msgstr "Solitario"
+
+#: apps/games/solitaire_view.c
+#, c-format
+msgid "You won!   No scoring   Moves: %d"
+msgstr "Hai vinto!   Nessun punteggio   Mosse: %d"
+
+#: apps/games/solitaire_view.c
+#, c-format
+msgid "No scoring   Moves: %d"
+msgstr "Nessun punteggio   Mosse: %d"
+
+#: apps/games/solitaire_view.c
+#, c-format
+msgid "You won!   Score: %d"
+msgstr "Hai vinto!   Punteggio: %d"
+
+#: apps/games/solitaire_view.c
+#, c-format
+msgid "Score: %d"
+msgstr "Punteggio: %d"
+
+#: apps/games/solitaire_view.c
+#, c-format
+msgid "   Time: %d"
+msgstr "   Tempo: %d"
+
+#: apps/games/solitaire_view.c
+msgctxt "menu:sol-game"
+msgid "&Deal"
+msgstr "&Distribuisci"
+
+#: apps/games/solitaire_view.c
+msgctxt "menu:sol-game"
+msgid "&Undo"
+msgstr "&Annulla"
+
+#: apps/games/solitaire_view.c
+msgctxt "menu:sol-game"
+msgid "Draw &One"
+msgstr "Pesca &una carta"
+
+#: apps/games/solitaire_view.c
+msgctxt "menu:sol-game"
+msgid "Draw &Three"
+msgstr "Pesca &tre carte"
+
+#: apps/games/solitaire_view.c
+msgctxt "menu:sol-game"
+msgid "&Standard scoring"
+msgstr "Punteggio &standard"
+
+#: apps/games/solitaire_view.c
+msgctxt "menu:sol-game"
+msgid "T&imed game"
+msgstr "Partita a te&mpo"
+
+#: apps/games/solitaire_view.c
+msgctxt "menu:sol-game"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/games/solitaire_view.c
+msgctxt "menu:sol-help"
+msgid "&Help Topics"
+msgstr "&Argomenti della Guida"
+
+#: apps/games/solitaire_view.c
+msgctxt "menu:sol-help"
+msgid "&About Solitaire"
+msgstr "&Informazioni su Solitario"
+
+#: apps/games/solitaire_view.c
+msgctxt "menu:sol-bar"
+msgid "&Game"
+msgstr "&Partita"
+
+#: apps/games/solitaire_view.c
+msgctxt "menu:sol-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/games/solitaire_view.c
+#, c-format
+msgid "Congratulations, you won!\nScore: %d"
+msgstr "Complimenti, hai vinto!\nPunteggio: %d"
+
+#: apps/games/solitaire_view.c
+msgid "Solitaire Help"
+msgstr "Guida di Solitario"
+
+#: apps/games/solitaire_view.c
+msgid "Drag cards, or runs of alternating colours, down the columns; build the four foundations from ace to king in suit.\nClick the stock to draw; click the empty stock to turn the waste over.\nDouble click, or right click, sends a card to a foundation.\nF2 deals again; Ctrl+Z undoes the last move.\nStandard scoring: waste to column +5, to foundation +10, turning a card +5, foundation to column -15."
+msgstr "Trascinare le carte, o le sequenze a colori alterni, lungo le colonne; costruire le quattro pile base dall'asso al re dello stesso seme.\nFare clic sul mazzo per pescare; fare clic sul mazzo vuoto per rigirare gli scarti.\nCon un doppio clic o con il pulsante destro una carta va alla pila base.\nF2 distribuisce di nuovo; Ctrl+Z annulla l'ultima mossa.\nPunteggio standard: dagli scarti a una colonna +5, a una pila base +10, carta girata +5, da una pila base a una colonna -15."
+
+#: apps/games/solitaire_view.c
+msgid "About Solitaire"
+msgstr "Informazioni su Solitario"
+
+#: apps/games/solitaire_view.c
+msgid "CiukiOS Solitaire - Classic computing, one woof at a time.\nCode: MIT."
+msgstr "CiukiOS Solitario - Classic computing, one woof at a time.\nCodice: MIT."

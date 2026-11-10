@@ -4,6 +4,7 @@
  * 0.8 implementation. Flat heap images and libdeskui replace DOS/XMS and CAPP.
  * One editor per process, with the same implementation in the host harness. */
 #include "paint.h"
+#include "l10n.h"
 #if defined(__i386__) || defined(CIUKI_SYSTEM_CLIPBOARD)
 #define SYSTEM_CLIPBOARD 1
 #include "../libdeskui/clipboard.h"
@@ -205,7 +206,7 @@ static void commit_op(void)
     if (!op_open) return;
     if (!op_ok) {
         restore_all(); op_open=0; drop_undo();
-        strcpy(status,"There was not enough memory. The operation was cancelled.");
+        strcpy(status,_("There was not enough memory. The operation was cancelled."));
         return;
     }
     op_open = 0;
@@ -735,7 +736,7 @@ static int copy_selection(void)
         if (!error) { error=du_clip_empty(); if (!error) error=du_clip_put(DESK_CF_DIB,dib,bytes); int closed=du_clip_close(); if (!error) error=closed; }
     }
     free(dib);
-    if (error) { du_message(ui,999,"Clipboard","The picture could not be copied to the clipboard.",DU_DLG_ICON_INFO,NULL,0,0,0); return 0; }
+    if (error) { du_message(ui,999,_("Clipboard"),_("The picture could not be copied to the clipboard."),DU_DLG_ICON_INFO,NULL,0,0,0); return 0; }
 #endif
     return 1;
 }
@@ -857,24 +858,24 @@ static int resize_canvas(int w, int h)
 }
 
 static const char *const tool_names[NTOOLS] = {
-    "Select", "Eraser", "Fill", "Pick Colour", "Magnifier", "Pencil", "Brush", "Airbrush",
-    "Text", "Line", "Curve", "Rectangle", "Polygon", "Ellipse", "Rounded Rectangle" };
+    N_("Select"), N_("Eraser"), N_("Fill"), N_("Pick Colour"), N_("Magnifier"), N_("Pencil"), N_("Brush"), N_("Airbrush"),
+    N_("Text"), N_("Line"), N_("Curve"), N_("Rectangle"), N_("Polygon"), N_("Ellipse"), N_("Rounded Rectangle") };
 static const char *const tool_hints[NTOOLS] = {
-    "Drag to select a rectangle; drag inside it to move it (Ctrl: a copy).",
-    "Erases to the background colour. Right button: only the foreground colour.",
-    "Fills a closed area with the colour.",
-    "Takes a colour from the picture.",
-    "Left click: closer. Right click: farther.",
-    "Draws freehand lines one pixel wide.",
-    "Paints with the brush shape chosen below.",
-    "Sprays the colour; hold the button to spray more.",
-    "Click where the text goes, then type. Click again to place it.",
-    "Draws a straight line with the width chosen below.",
-    "Draw a line, then drag twice to bend it.",
-    "Draws a rectangle in the style chosen below.",
-    "Drag the first side, click each corner, double-click to close.",
-    "Draws an ellipse in the style chosen below.",
-    "Draws a rectangle with rounded corners." };
+    N_("Drag to select a rectangle; drag inside it to move it (Ctrl: a copy)."),
+    N_("Erases to the background colour. Right button: only the foreground colour."),
+    N_("Fills a closed area with the colour."),
+    N_("Takes a colour from the picture."),
+    N_("Left click: closer. Right click: farther."),
+    N_("Draws freehand lines one pixel wide."),
+    N_("Paints with the brush shape chosen below."),
+    N_("Sprays the colour; hold the button to spray more."),
+    N_("Click where the text goes, then type. Click again to place it."),
+    N_("Draws a straight line with the width chosen below."),
+    N_("Draw a line, then drag twice to bend it."),
+    N_("Draws a rectangle in the style chosen below."),
+    N_("Drag the first side, click each corner, double-click to close."),
+    N_("Draws an ellipse in the style chosen below."),
+    N_("Draws a rectangle with rounded corners.") };
 /* Tool box pictures, 16 x 16: . face  # ink  + shadow  o paper  p rose
  * y yellow  w brown  b blue  l light. */
 static const char *const glyph_src[NTOOLS] = {
@@ -1189,12 +1190,12 @@ static char path[DU_TEXT_MAX], status_title[DESK_TITLE_MAX + 1];
 static void update_title(void)
 {
     const char *name = strrchr(path, '/'); name = name ? name + 1 : path;
-    snprintf(status_title, sizeof(status_title), "%.70s - CiukPaint", path[0] ? name : "Untitled");
+    snprintf(status_title, sizeof(status_title), "%.70s - CiukPaint", path[0] ? name : _("Untitled"));
     for (char *p=status_title; *p; p++) if ((unsigned char)*p<32 || (unsigned char)*p>126) *p='?';
     if (title_cb) title_cb(callback_host, status_title);
 }
 static void message(const char *msg) { du_message(ui, 999, "CiukPaint", msg, DU_DLG_ICON_INFO, NULL, 0, 0, 0); }
-static void no_memory(void) { message("There is not enough memory. Make the picture smaller or close other programs."); }
+static void no_memory(void) { message(_("There is not enough memory. Make the picture smaller or close other programs.")); }
 
 static int curve_stage, drag, drag_mode;
 static void finish_pending(void);
@@ -1561,34 +1562,61 @@ static void tool_up(int x, int y)
 #define ITEM(label, id, key, mod) {label, id, key, mod, 0}
 #define SEP {"", 0, 0, 0, DU_ITEM_SEPARATOR}
 static struct du_menu_item file_items[] = {
-    ITEM("&New", M_NEW, 0x31, DU_CTRL), ITEM("&Open...", M_OPEN, 0x18, DU_CTRL),
-    ITEM("&Save", M_SAVE, 0x1f, DU_CTRL), ITEM("Save &As...", M_SAVEAS, 0, 0), SEP,
-    ITEM("Page Set&up...", M_PAGESETUP, 0, 0), ITEM("&Print...", M_PRINT, 0x19, DU_CTRL), SEP,
-    ITEM("Set As &Wallpaper (Tiled)", M_WALL_TILE, 0, 0), ITEM("Set As Wallpaper (&Centered)", M_WALL_CENTER, 0, 0), SEP,
-    ITEM("E&xit", M_EXIT, DU_KEY_F4, DU_ALT) };
+    ITEM(NC_("menu:paint-file", "&New"), M_NEW, 0x31, DU_CTRL), ITEM(NC_("menu:paint-file", "&Open..."), M_OPEN, 0x18, DU_CTRL),
+    ITEM(NC_("menu:paint-file", "&Save"), M_SAVE, 0x1f, DU_CTRL), ITEM(NC_("menu:paint-file", "Save &As..."), M_SAVEAS, 0, 0), SEP,
+    ITEM(NC_("menu:paint-file", "Page Set&up..."), M_PAGESETUP, 0, 0), ITEM(NC_("menu:paint-file", "&Print..."), M_PRINT, 0x19, DU_CTRL), SEP,
+    ITEM(NC_("menu:paint-file", "Set As &Wallpaper (Tiled)"), M_WALL_TILE, 0, 0), ITEM(NC_("menu:paint-file", "Set As Wallpaper (&Centered)"), M_WALL_CENTER, 0, 0), SEP,
+    ITEM(NC_("menu:paint-file", "E&xit"), M_EXIT, DU_KEY_F4, DU_ALT) };
 static struct du_menu_item edit_items[] = {
-    ITEM("&Undo", M_UNDO, 0x2c, DU_CTRL), ITEM("&Repeat", M_REDO, 0x15, DU_CTRL), SEP,
-    ITEM("Cu&t", M_CUT, 0x2d, DU_CTRL), ITEM("&Copy", M_COPY, 0x2e, DU_CTRL),
-    ITEM("&Paste", M_PASTE, 0x2f, DU_CTRL), ITEM("C&lear Selection", M_CLEARSEL, DU_KEY_DELETE, 0),
-    ITEM("Select &All", M_SELALL, 0x1e, DU_CTRL) };
+    ITEM(NC_("menu:paint-edit", "&Undo"), M_UNDO, 0x2c, DU_CTRL), ITEM(NC_("menu:paint-edit", "&Repeat"), M_REDO, 0x15, DU_CTRL), SEP,
+    ITEM(NC_("menu:paint-edit", "Cu&t"), M_CUT, 0x2d, DU_CTRL), ITEM(NC_("menu:paint-edit", "&Copy"), M_COPY, 0x2e, DU_CTRL),
+    ITEM(NC_("menu:paint-edit", "&Paste"), M_PASTE, 0x2f, DU_CTRL), ITEM(NC_("menu:paint-edit", "C&lear Selection"), M_CLEARSEL, DU_KEY_DELETE, 0),
+    ITEM(NC_("menu:paint-edit", "Select &All"), M_SELALL, 0x1e, DU_CTRL) };
 static struct du_menu_item view_items[] = {
-    ITEM("&Tool Box", M_TOOLBOX, 0x14, DU_CTRL), ITEM("&Colour Box", M_COLORBOX, 0x26, DU_CTRL),
-    ITEM("&Status Bar", M_STATUS, 0, 0), SEP, ITEM("Zoom &In", M_ZOOMIN, DU_KEY_PGDN, DU_CTRL),
-    ITEM("Zoom &Out", M_ZOOMOUT, DU_KEY_PGUP, DU_CTRL), ITEM("&1x (Actual Size)", M_Z1, 0, 0),
+    ITEM(NC_("menu:paint-view", "&Tool Box"), M_TOOLBOX, 0x14, DU_CTRL), ITEM(NC_("menu:paint-view", "&Colour Box"), M_COLORBOX, 0x26, DU_CTRL),
+    ITEM(NC_("menu:paint-view", "&Status Bar"), M_STATUS, 0, 0), SEP, ITEM(NC_("menu:paint-view", "Zoom &In"), M_ZOOMIN, DU_KEY_PGDN, DU_CTRL),
+    ITEM(NC_("menu:paint-view", "Zoom &Out"), M_ZOOMOUT, DU_KEY_PGUP, DU_CTRL), ITEM(NC_("menu:paint-view", "&1x (Actual Size)"), M_Z1, 0, 0),
     ITEM("&2x", M_Z2, 0, 0), ITEM("&4x", M_Z4, 0, 0), ITEM("&6x", M_Z6, 0, 0), ITEM("&8x", M_Z8, 0, 0), SEP,
-    ITEM("Show &Grid", M_GRID, 0x22, DU_CTRL), ITEM("Text &Font...", M_FONT, 0, 0) };
+    ITEM(NC_("menu:paint-view", "Show &Grid"), M_GRID, 0x22, DU_CTRL), ITEM(NC_("menu:paint-view", "Text &Font..."), M_FONT, 0, 0) };
 static struct du_menu_item image_items[] = {
-    ITEM("&Flip/Rotate...", M_FLIP, 0x13, DU_CTRL), ITEM("&Stretch/Skew...", M_STRETCH, 0x11, DU_CTRL), ITEM("&Invert Colours", M_INVERT, 0x17, DU_CTRL),
-    ITEM("&Attributes...", M_ATTR, 0x12, DU_CTRL), ITEM("&Clear Image", M_CLEARIMG, 0, 0), SEP,
-    ITEM("&Draw Opaque", M_OPAQUE, 0, 0) };
-static struct du_menu_item color_items[] = {ITEM("&Edit Colors...", M_COLOURS, 0, 0)};
-static struct du_menu_item help_items[] = {ITEM("&Help Topics", M_HELP, DU_KEY_F1, 0), SEP, ITEM("&About CiukPaint", M_ABOUT, 0, 0)};
+    ITEM(NC_("menu:paint-image", "&Flip/Rotate..."), M_FLIP, 0x13, DU_CTRL), ITEM(NC_("menu:paint-image", "&Stretch/Skew..."), M_STRETCH, 0x11, DU_CTRL), ITEM(NC_("menu:paint-image", "&Invert Colours"), M_INVERT, 0x17, DU_CTRL),
+    ITEM(NC_("menu:paint-image", "&Attributes..."), M_ATTR, 0x12, DU_CTRL), ITEM(NC_("menu:paint-image", "&Clear Image"), M_CLEARIMG, 0, 0), SEP,
+    ITEM(NC_("menu:paint-image", "&Draw Opaque"), M_OPAQUE, 0, 0) };
+static struct du_menu_item color_items[] = {ITEM(NC_("menu:paint-colors", "&Edit Colors..."), M_COLOURS, 0, 0)};
+static struct du_menu_item help_items[] = {ITEM(NC_("menu:paint-help", "&Help Topics"), M_HELP, DU_KEY_F1, 0), SEP, ITEM(NC_("menu:paint-help", "&About CiukPaint"), M_ABOUT, 0, 0)};
 #define MENU(label, items) {label, items, sizeof(items) / sizeof(items[0])}
-static struct du_menu menus[] = {MENU("&File", file_items), MENU("&Edit", edit_items), MENU("&View", view_items), MENU("&Image", image_items), MENU("&Colors", color_items), MENU("&Help", help_items)};
+static struct du_menu menus[] = {MENU(NC_("menu:paint-bar", "&File"), file_items), MENU(NC_("menu:paint-bar", "&Edit"), edit_items), MENU(NC_("menu:paint-bar", "&View"), view_items), MENU(NC_("menu:paint-bar", "&Image"), image_items), MENU(NC_("menu:paint-bar", "&Colors"), color_items), MENU(NC_("menu:paint-bar", "&Help"), help_items)};
 static struct du_menu_item context_items[] = {
-    ITEM("Cu&t", M_CUT, 0, 0), ITEM("&Copy", M_COPY, 0, 0), ITEM("&Paste", M_PASTE, 0, 0),
-    ITEM("C&lear Selection", M_CLEARSEL, 0, 0), ITEM("Select &All", M_SELALL, 0, 0), SEP,
-    ITEM("&Flip/Rotate...", M_FLIP, 0, 0), ITEM("&Invert Colours", M_INVERT, 0, 0) };
+    ITEM(NC_("menu:paint-context", "Cu&t"), M_CUT, 0, 0), ITEM(NC_("menu:paint-context", "&Copy"), M_COPY, 0, 0), ITEM(NC_("menu:paint-context", "&Paste"), M_PASTE, 0, 0),
+    ITEM(NC_("menu:paint-context", "C&lear Selection"), M_CLEARSEL, 0, 0), ITEM(NC_("menu:paint-context", "Select &All"), M_SELALL, 0, 0), SEP,
+    ITEM(NC_("menu:paint-context", "&Flip/Rotate..."), M_FLIP, 0, 0), ITEM(NC_("menu:paint-context", "&Invert Colours"), M_INVERT, 0, 0) };
+/* The tables above hold the English labels; they are translated in place when the window attaches.
+ * The pristine labels are kept so that attaching again (or after a language change) starts from English. */
+#define COUNT_OF(a) (sizeof(a) / sizeof((a)[0]))
+static void translate_items(struct du_menu_item *items, unsigned count, const char *context, const char **orig)
+{
+    for (unsigned i = 0; i < count; i++) {
+        if (!items[i].label && !orig[i]) continue;
+        if (!orig[i]) orig[i] = items[i].label;
+        items[i].label = C_(context, orig[i]);
+    }
+}
+static void translate_menus(void)
+{
+    static const char *file_en[COUNT_OF(file_items)], *edit_en[COUNT_OF(edit_items)], *view_en[COUNT_OF(view_items)], *image_en[COUNT_OF(image_items)],
+                      *color_en[COUNT_OF(color_items)], *help_en[COUNT_OF(help_items)], *context_en[COUNT_OF(context_items)], *bar_en[COUNT_OF(menus)];
+    translate_items(file_items, COUNT_OF(file_items), "menu:paint-file", file_en);
+    translate_items(edit_items, COUNT_OF(edit_items), "menu:paint-edit", edit_en);
+    translate_items(view_items, COUNT_OF(view_items), "menu:paint-view", view_en);
+    translate_items(image_items, COUNT_OF(image_items), "menu:paint-image", image_en);
+    translate_items(color_items, COUNT_OF(color_items), "menu:paint-colors", color_en);
+    translate_items(help_items, COUNT_OF(help_items), "menu:paint-help", help_en);
+    translate_items(context_items, COUNT_OF(context_items), "menu:paint-context", context_en);
+    for (unsigned i = 0; i < COUNT_OF(menus); i++) {
+        if (!bar_en[i]) bar_en[i] = menus[i].label;
+        menus[i].label = C_("menu:paint-bar", bar_en[i]);
+    }
+}
 static void flag(struct du_menu_item *m, unsigned bit, int yes) { if (yes) m->flags |= bit; else m->flags &= ~bit; }
 static void update_menus(void)
 {
@@ -1642,7 +1670,7 @@ static void layout(void)
     st->panels[0] = imax(1, W - 212); st->panels[1] = 104;
     char hint[100], position[32] = "", size[40];
     snprintf(hint, sizeof(hint), "%s", status[0] ? status : tool==T_SELECT && free_select ?
-             "Drag to select a free-form area; drag inside it to move (Ctrl: copy)." : tool_hints[tool]);
+             _("Drag to select a free-form area; drag inside it to move (Ctrl: copy).") : _(tool_hints[tool]));
     if (ptr_x >= 0) snprintf(position, sizeof(position), "%d, %d", ptr_x, ptr_y);
     snprintf(size, sizeof(size), "%d x %d", sel_on ? selw : cv.w, sel_on ? selh : cv.h);
     char status_text[sizeof(st->text)];
@@ -1752,11 +1780,11 @@ static void paint_options(void)
     case T_SELECT:
         for (i=0;i<2;i++) {
             on=free_select==i; opt_row(i,18,on);
-            ui_text(ox+3,oy+i*18+4,i?"Free":"Rect",on?C_PAPER:C_INK);
+            ui_text(ox+3,oy+i*18+4,i?_("Free"):_("Rect"),on?C_PAPER:C_INK);
         }
         for (i=0;i<2;i++) {
             on=opaque==!i; if(on)ui_rect(ox,oy+36+i*20,OPT_W-4,20,C_TITLE);
-            ui_text(ox+3,oy+40+i*20,i?"Clear":"Opaque",on?C_PAPER:C_INK);
+            ui_text(ox+3,oy+40+i*20,i?_("Clear"):_("Opaque"),on?C_PAPER:C_INK);
         }
         break;
     case T_TEXT:
@@ -2037,13 +2065,13 @@ static void run_pending(void);
 static void error_message(int r)
 {
     if (r == -ENOMEM) no_memory();
-    else if (r == -EFBIG) message("This picture is too large. Maximum: 2048 x 1200 pixels (either orientation).");
-    else if (r == -EINVAL) message("Cannot read this picture. CiukPaint opens BMP, PNG, GIF and JPEG files.");
+    else if (r == -EFBIG) message(_("This picture is too large. Maximum: 2048 x 1200 pixels (either orientation)."));
+    else if (r == -EINVAL) message(_("Cannot read this picture. CiukPaint opens BMP, PNG, GIF and JPEG files."));
     else if (r) message(strerror(-r));
 }
 static void custom_dialog(int id, const char *title, int w, int h)
 {
-    static const char *const buttons[] = {"OK", "Cancel"};
+    const char *buttons[] = {"OK", _("Cancel")};   /* l10n-ignore: OK is the same in Italian */
     du_message(ui,id,title,"",0,buttons,2,0,1);
     struct du_dialog *d=&ui->dialog;
     w=imin(w,ui->canvas.width-8); h=imin(h,ui->canvas.height-8);
@@ -2080,58 +2108,58 @@ static int accept_controls(struct du_ui *u, int button, void *arg)
         if (button==2) { du_set_text(&d->items[3],"512"); du_set_text(&d->items[5],"384"); return 1; }
         candidate_w=number(d->items[3].text,MAX_W); candidate_h=number(d->items[5].text,MAX_H);
         if (!candidate_w || !candidate_h) {
-            du_set_text(&d->items[6],"Width: 1-2048. Height: 1-1200."); return 1;
+            du_set_text(&d->items[6],_("Width: 1-2048. Height: 1-1200.")); return 1;
         }
     } else if (d->id==D_FLIP) {
         for (int i=0;i<5;i++) if (d->items[2+i].value) candidate_transform=i+1;
     } else if (d->id==D_STRETCH) {
         static const int lo[4]={PAINT_STRETCH_MIN,PAINT_STRETCH_MIN,-PAINT_SKEW_MAX,-PAINT_SKEW_MAX}, hi[4]={PAINT_STRETCH_MAX,PAINT_STRETCH_MAX,PAINT_SKEW_MAX,PAINT_SKEW_MAX};
         for (int i=0;i<4;i++) if (!integer(d->items[3+i*2].text,lo[i],hi[i],&candidate_stretch[i])) {
-            du_set_text(&d->items[2+i*2],"Out of range - see the limits:"); return 1;
+            du_set_text(&d->items[2+i*2],_("Out of range - see the limits:")); return 1;
         }
     } else if (d->id==D_FORMAT) {
         for (int i=0;i<5;i++) if (d->items[2+i].value) candidate_format=(enum paint_format)i;
         candidate_quality=jpeg_quality;
         if (candidate_format==PAINT_JPEG && !integer(d->items[8].text,1,100,&candidate_quality)) {
-            du_set_text(&d->items[7],"JPEG quality must be 1-100:"); d->focus=8; return 1;
+            du_set_text(&d->items[7],_("JPEG quality must be 1-100:")); d->focus=8; return 1;
         }
     } else if (d->id==D_FONT) {
         candidate_font=d->items[2].active; candidate_scale=number(d->items[4].text,4);
         candidate_bold=d->items[5].value;
-        if (!candidate_scale) { du_set_text(&d->items[3],"Scale (1-4):"); return 1; }
+        if (!candidate_scale) { du_set_text(&d->items[3],_("Scale (1-4):")); return 1; }
     }
     return 0;
 }
 static void attributes_dialog(void)
 {
     /* Default is a third button, matching the original Attributes panel. */
-    custom_dialog(D_ATTR,"Attributes",400,210);
+    custom_dialog(D_ATTR,_("Attributes"),400,210);
     struct du_dialog *d=&ui->dialog;
-    d->items[2]=d->items[0]; d->items[2].id=-1002; du_set_text(&d->items[2],"&Default");
+    d->items[2]=d->items[0]; d->items[2].id=-1002; du_set_text(&d->items[2],_("&Default"));
     d->items[0].box.x-=80; d->items[1].box.x-=80;
     d->items[2].box.x=d->box.x+d->box.w-93;
     d->buttons=3; d->cancel=1;
     /* Put the third button last among button slots, fields start at 3. */
     char width[12],height[12]; snprintf(width,sizeof(width),"%d",cv.w); snprintf(height,sizeof(height),"%d",cv.h);
-    control(3,DU_EDIT,width,92,60,70,22); control(4,DU_LABEL,"&Height:",174,60,56,22);
-    control(5,DU_EDIT,height,235,60,70,22); control(6,DU_LABEL,"Units: pixels. Colours: 24-bit RGB.",14,108,370,22);
-    control(7,DU_LABEL,"&Width:",14,60,70,22);
+    control(3,DU_EDIT,width,92,60,70,22); control(4,DU_LABEL,_("&Height:"),174,60,56,22);
+    control(5,DU_EDIT,height,235,60,70,22); control(6,DU_LABEL,_("Units: pixels. Colours: 24-bit RGB."),14,108,370,22);
+    control(7,DU_LABEL,_("&Width:"),14,60,70,22);
     d->focus=3; d->accept=accept_controls;
 }
 static void flip_dialog(void)
 {
-    custom_dialog(D_FLIP,"Flip and Rotate",350,210);
-    static const char *const labels[]={"Flip &horizontal","Flip &vertical","Rotate &90 degrees","Rotate &180 degrees","Rotate &270 degrees"};
-    for (int i=0;i<5;i++) { struct du_widget *w=control(2+(unsigned)i,DU_RADIO,labels[i],20,36+i*23,280,20); w->value=i==0; }
+    custom_dialog(D_FLIP,_("Flip and Rotate"),350,210);
+    static const char *const labels[]={NC_("dialog:paint-flip", "Flip &horizontal"),NC_("dialog:paint-flip", "Flip &vertical"),NC_("dialog:paint-flip", "Rotate &90 degrees"),NC_("dialog:paint-flip", "Rotate &180 degrees"),NC_("dialog:paint-flip", "Rotate &270 degrees")};
+    for (int i=0;i<5;i++) { struct du_widget *w=control(2+(unsigned)i,DU_RADIO,C_("dialog:paint-flip", labels[i]),20,36+i*23,280,20); w->value=i==0; }
     ui->dialog.accept=accept_controls;
 }
 static void stretch_dialog(void)
 {
-    custom_dialog(D_STRETCH,"Stretch and Skew",380,220);
-    static const char *const names[4]={"Stretch &horizontal, 1-500 %:","Stretch &vertical, 1-500 %:","Skew h&orizontal, -89 to 89 degrees:","Skew v&ertical, -89 to 89 degrees:"};
+    custom_dialog(D_STRETCH,_("Stretch and Skew"),380,220);
+    static const char *const names[4]={NC_("dialog:paint-stretch", "Stretch &horizontal, 1-500 %:"),NC_("dialog:paint-stretch", "Stretch &vertical, 1-500 %:"),NC_("dialog:paint-stretch", "Skew h&orizontal, -89 to 89 degrees:"),NC_("dialog:paint-stretch", "Skew v&ertical, -89 to 89 degrees:")};
     static const char *const defaults[4]={"100","100","0","0"};
     for (int i=0;i<4;i++) {
-        control(2+(unsigned)i*2,DU_LABEL,names[i],14,36+i*34,250,22);
+        control(2+(unsigned)i*2,DU_LABEL,C_("dialog:paint-stretch", names[i]),14,36+i*34,250,22);
         control(3+(unsigned)i*2,DU_EDIT,defaults[i],274,34+i*34,70,22);
     }
     ui->dialog.focus=3; ui->dialog.accept=accept_controls;
@@ -2143,17 +2171,17 @@ static void colours_dialog(void)
 }
 static void format_dialog(void)
 {
-    custom_dialog(D_FORMAT,"Save As - File Format",350,280);
-    static const char *const labels[]={"Original 8-bit bitmap (*.bmp)","24-bit bitmap (*.bmp)","PNG image (*.png)","GIF image (*.gif)","JPEG image (*.jpg)"};
-    for (int i=0;i<5;i++) { struct du_widget *w=control(2+(unsigned)i,DU_RADIO,labels[i],20,38+i*25,310,22); w->value=i==(int)save_format; }
+    custom_dialog(D_FORMAT,_("Save As - File Format"),350,280);
+    static const char *const labels[]={N_("Original 8-bit bitmap (*.bmp)"),N_("24-bit bitmap (*.bmp)"),N_("PNG image (*.png)"),N_("GIF image (*.gif)"),N_("JPEG image (*.jpg)")};
+    for (int i=0;i<5;i++) { struct du_widget *w=control(2+(unsigned)i,DU_RADIO,_(labels[i]),20,38+i*25,310,22); w->value=i==(int)save_format; }
     char quality[8]; snprintf(quality,sizeof(quality),"%d",jpeg_quality);
-    control(7,DU_LABEL,"JPEG &quality (1-100):",20,180,218,22);
+    control(7,DU_LABEL,_("JPEG &quality (1-100):"),20,180,218,22);
     control(8,DU_EDIT,quality,248,180,60,22);
     ui->dialog.accept=accept_controls;
 }
 static void font_dialog(void)
 {
-    nfonts=1; snprintf(font_files[0],sizeof(font_files[0]),"CIUKIOS.CFN"); snprintf(font_names[0],sizeof(font_names[0]),"CiukiOS Sans");
+    nfonts=1; snprintf(font_files[0],sizeof(font_files[0]),"CIUKIOS.CFN"); snprintf(font_names[0],sizeof(font_names[0]),"CiukiOS Sans");  /* l10n-ignore: font face name */
     DIR *dir=opendir(font_dir); struct dirent *entry;
     while (dir && (entry=readdir(dir)) && nfonts<32) {
         size_t n=strlen(entry->d_name);
@@ -2172,14 +2200,14 @@ static void font_dialog(void)
         font_rows[i]=(struct du_item){.text={font_names[i]}};
         if (!strcmp(font_files[i],font_file)) active=i;
     }
-    custom_dialog(D_FONT,"Text Font",380,268);
+    custom_dialog(D_FONT,_("Text Font"),380,268);
     struct du_widget *list=control(2,DU_LISTVIEW,"",14,38,352,122);
     list->items=font_rows; list->count=nfonts; list->active=active; list->view=DU_LIST; list->focus_rect=1;
     du_list_ensure(list,active);
-    control(3,DU_LABEL,"Scale (1-4):",14,180,94,22);
+    control(3,DU_LABEL,_("Scale (1-4):"),14,180,94,22);
     char scale[8]; snprintf(scale,sizeof(scale),"%d",text_scale);
     control(4,DU_EDIT,scale,112,180,45,22);
-    control(5,DU_CHECKBOX,"&Bold",196,180,110,22)->value=text_bold;
+    control(5,DU_CHECKBOX,_("&Bold"),196,180,110,22)->value=text_bold;
     ui->dialog.accept=accept_controls;
 }
 static void file_dialog(int save)
@@ -2195,12 +2223,16 @@ static void file_dialog(int save)
         strcat(name,format_ext(save_format));
     }
     /* The shared dialog supplies the file types, the default extension and the replace prompt. */
-    static const struct du_file_filter open_types[]={{"Pictures (*.bmp;*.png;*.gif;*.jpg)","*.bmp;*.png;*.gif;*.jpg;*.jpeg;*.jpe"},{"Bitmap Files (*.bmp)","*.bmp"},
-        {"PNG Images (*.png)","*.png"},{"GIF Images (*.gif)","*.gif"},{"JPEG Images (*.jpg)","*.jpg;*.jpeg;*.jpe"},{"All Files (*.*)","*.*"}};
-    static const struct du_file_filter save_types[]={{"Bitmap Files (*.bmp)","*.bmp"},{"PNG Images (*.png)","*.png"},
-        {"GIF Images (*.gif)","*.gif"},{"JPEG Images (*.jpg)","*.jpg"},{"All Files (*.*)","*.*"}};
+    static const struct du_file_filter open_en[]={{N_("Pictures (*.bmp;*.png;*.gif;*.jpg)"),"*.bmp;*.png;*.gif;*.jpg;*.jpeg;*.jpe"},{N_("Bitmap Files (*.bmp)"),"*.bmp"},
+        {N_("PNG Images (*.png)"),"*.png"},{N_("GIF Images (*.gif)"),"*.gif"},{N_("JPEG Images (*.jpg)"),"*.jpg;*.jpeg;*.jpe"},{N_("All Files (*.*)"),"*.*"}};
+    static const struct du_file_filter save_en[]={{N_("Bitmap Files (*.bmp)"),"*.bmp"},{N_("PNG Images (*.png)"),"*.png"},
+        {N_("GIF Images (*.gif)"),"*.gif"},{N_("JPEG Images (*.jpg)"),"*.jpg"},{N_("All Files (*.*)"),"*.*"}};
+    /* The dialog keeps the filter list while it is open: translated copies in static storage (the labels live in the catalog). */
+    static struct du_file_filter open_types[COUNT_OF(open_en)], save_types[COUNT_OF(save_en)];
+    for (unsigned i=0;i<COUNT_OF(open_en);i++) open_types[i]=(struct du_file_filter){_(open_en[i].label),open_en[i].pattern};
+    for (unsigned i=0;i<COUNT_OF(save_en);i++) save_types[i]=(struct du_file_filter){_(save_en[i].label),save_en[i].pattern};
     struct du_file_options o={.flags=save?DU_FILE_SAVE|DU_FILE_OVERWRITE_PROMPT:DU_FILE_FILE_MUST_EXIST,
-        .title=save?"Save As (BMP, PNG, GIF or JPEG)":"Open (BMP, PNG, GIF or JPEG)",.folder=folder,.name=save?name:"",
+        .title=save?_("Save As (BMP, PNG, GIF or JPEG)"):_("Open (BMP, PNG, GIF or JPEG)"),.folder=folder,.name=save?name:"",
         .filters=save?save_types:open_types,.filter_count=save?5:6,
         .filter_index=save?(save_format==PAINT_PNG?1:save_format==PAINT_GIF?2:save_format==PAINT_JPEG?3:0):0,
         .default_ext=format_ext(save_format)+1};
@@ -2220,8 +2252,8 @@ static void ask_then(int action)
     finish_pending(); drop_selection();
     if (!dirty) { pending=action; run_pending(); return; }
     pending=action;
-    static const char *const buttons[]={"Yes","No","Cancel"};
-    du_message(ui,D_CHANGES,"CiukPaint","Save changes to the picture?",DU_DLG_ICON_QUESTION,buttons,3,0,2);
+    const char *buttons[]={_("Yes"),_("No"),_("Cancel")};
+    du_message(ui,D_CHANGES,"CiukPaint",_("Save changes to the picture?"),DU_DLG_ICON_QUESTION,buttons,3,0,2);
 }
 /* G3: the pending command is dropped; an abandoned exit declines the close. */
 static void abandon(void)
@@ -2237,7 +2269,7 @@ static void stretch_skew_apply(void)
     if (sel_on) {
         if (!lift(0)) return;
         r=paint_stretch_skew(&flt,&n,candidate_stretch[0],candidate_stretch[1],candidate_stretch[2],candidate_stretch[3],selection_mask.pixels ? MASKED_PIXEL : bg);
-        if (r) { if (r==-ENOMEM) no_memory(); else message("The picture would be too large."); return; }
+        if (r) { if (r==-ENOMEM) no_memory(); else message(_("The picture would be too large.")); return; }
         sel_damage();
         img_free(&flt); flt=n; selw=flt.w; selh=flt.h;
         sel_damage(); float_render();
@@ -2245,7 +2277,7 @@ static void stretch_skew_apply(void)
     }
     if (op_open) return;
     r=paint_stretch_skew(&cv,&n,candidate_stretch[0],candidate_stretch[1],candidate_stretch[2],candidate_stretch[3],bg);
-    if (r) { if (r==-ENOMEM) no_memory(); else message("The picture would be too large."); return; }
+    if (r) { if (r==-ENOMEM) no_memory(); else message(_("The picture would be too large.")); return; }
     make_room();
     replace_canvas(&n);
     dmg_all();
@@ -2265,8 +2297,8 @@ static void set_wallpaper(int mode)
     if (n<0 || (size_t)n>=sizeof(file)) { error_message(-ENAMETOOLONG); return; }
     int r=paint_write_image(file,PAINT_BMP24,&cv);
     if (!r) r=wallpaper_cb(wallpaper_host,file,mode);
-    if (r) message(r==-EINVAL ? "This picture cannot be used as the wallpaper." : strerror(-r));
-    else message(mode==PAINT_WALL_TILE ? "The picture is now the wallpaper (tiled)." : "The picture is now the wallpaper (centered).");
+    if (r) message(r==-EINVAL ? _("This picture cannot be used as the wallpaper.") : strerror(-r));
+    else message(mode==PAINT_WALL_TILE ? _("The picture is now the wallpaper (tiled).") : _("The picture is now the wallpaper (centered)."));
 }
 void paint_wallpaper_callback(int (*set)(void *, const char *, int), void *host, const char *folder)
 { wallpaper_cb=set; wallpaper_host=host; wallpaper_folder=folder; }
@@ -2287,12 +2319,12 @@ static void dialog_result(const struct du_event *e)
         /* The dialog already added the default extension and asked before replacing a file. */
         const char *ext=strrchr(e->text,'.');
         snprintf(pending_path,sizeof(pending_path),"%s",e->text);
-        if (!ext || !format_of(ext,&save_format)) { abandon(); message("Use the .bmp, .png, .gif or .jpg extension."); return; }
+        if (!ext || !format_of(ext,&save_format)) { abandon(); message(_("Use the .bmp, .png, .gif or .jpg extension.")); return; }
         do_save(pending_path);
     }
     else if (e->id==D_FORMAT) { if (!e->index) {
         save_format=candidate_format; jpeg_quality=candidate_quality;
-        if (settings_save()) du_message(ui,D_SETTINGS,"CiukPaint","Program settings could not be saved.\nYou can still save the picture.",DU_DLG_ICON_INFO,NULL,0,0,0);
+        if (settings_save()) du_message(ui,D_SETTINGS,"CiukPaint",_("Program settings could not be saved.\nYou can still save the picture."),DU_DLG_ICON_INFO,NULL,0,0,0);
         else file_dialog(1);
     } }
     else if (e->id==D_SETTINGS) file_dialog(1);
@@ -2303,7 +2335,7 @@ static void dialog_result(const struct du_event *e)
         uint32_t color;
         if (!e->index && !du_color_parse(e->text,&color)) define_colour((int)(color>>16)&255,(int)(color>>8)&255,(int)color&255);
         /* Add to Custom Colors updates the shared dialog array even on Cancel. */
-        if (settings_save()) message("Program settings could not be saved.");
+        if (settings_save()) message(_("Program settings could not be saved."));
     }
     else if (e->id==D_FONT && !e->index) {
         if (candidate_font<nfonts) snprintf(font_file,sizeof(font_file),"%s",font_files[candidate_font]);
@@ -2346,9 +2378,9 @@ void paint_command(int id)
     case M_OPAQUE: opaque=!opaque; if (floating) float_render(); if (text_on) text_render(); break;
     case M_HELP:
         if (!du_help(ui, NULL)) break;   /* G15: the CiukPaint topic in CiukiOS Help */
-        message("Choose a tool; its options appear below the tool box.\nLeft: foreground. Right: background. Palette: left/right click.\nSelect: choose Rect or Free, then drag the selection.\nDrag inside to move (Ctrl: copy). Arrows move it.\nRight-click a selection for the edit menu.\nText: click, type, click outside to place. Esc cancels.\nCurve: draw a line, then drag twice to bend it.\nPolygon: drag first side, click corners, double-click to close.\nRight eraser: erase only the foreground colour.\nCtrl+Z Undo, Ctrl+Y Repeat, Ctrl+X/C/V Cut/Copy/Paste.\nCtrl+A Select All, Del Clear, Ctrl+I Invert, Ctrl+R Rotate.\nCtrl+E Attributes, Ctrl+T/L Tool/Colour Box, Ctrl+G Grid.\nCtrl+PgDn/PgUp Zoom. Arrows scroll; PgUp/PgDn page."); break;
+        message(_("Choose a tool; its options appear below the tool box.\nLeft: foreground. Right: background. Palette: left/right click.\nSelect: choose Rect or Free, then drag the selection.\nDrag inside to move (Ctrl: copy). Arrows move it.\nRight-click a selection for the edit menu.\nText: click, type, click outside to place. Esc cancels.\nCurve: draw a line, then drag twice to bend it.\nPolygon: drag first side, click corners, double-click to close.\nRight eraser: erase only the foreground colour.\nCtrl+Z Undo, Ctrl+Y Repeat, Ctrl+X/C/V Cut/Copy/Paste.\nCtrl+A Select All, Del Clear, Ctrl+I Invert, Ctrl+R Rotate.\nCtrl+E Attributes, Ctrl+T/L Tool/Colour Box, Ctrl+G Grid.\nCtrl+PgDn/PgUp Zoom. Arrows scroll; PgUp/PgDn page.")); break;
     case M_ABOUT:
-        du_message(ui,999,"About CiukPaint","CiukPaint\nClassic computing, one woof at a time.\nOriginal CiukiOS bitmap editor, native desktop edition.\nBMP (1/4/8/24/32-bit) and PNG import.\nOriginal 8-bit BMP, 24-bit BMP and PNG save.\nOne undo/redo level. Maximum 2048 x 1200 pixels.",DU_DLG_ICON_INFO,NULL,0,0,0);
+        du_message(ui,999,_("About CiukPaint"),_("CiukPaint\nClassic computing, one woof at a time.\nOriginal CiukiOS bitmap editor, native desktop edition.\nBMP (1/4/8/24/32-bit) and PNG import.\nOriginal 8-bit BMP, 24-bit BMP and PNG save.\nOne undo/redo level. Maximum 2048 x 1200 pixels."),DU_DLG_ICON_INFO,NULL,0,0,0);
         du_dialog_icon(ui,du_icon_argb(DU_ICON_CIUKI,32)); break;
     }
     layout();
@@ -2530,12 +2562,13 @@ int paint_attach(struct du_ui *u)
     text=text_edit.text;
     if (!img_alloc(&cv,DEF_W,DEF_H)) { du_ta_free(&text_edit); ui=NULL; return -ENOMEM; }
     img_fill(&cv,WHITE); path[0]=0; scx=scy=0;
+    translate_menus();
     u->menus=menus; u->menu_count=sizeof(menus)/sizeof(menus[0]); u->event=event; u->paint=render; u->layout=relayout; u->user=NULL;
     if (!du_add(u,DU_CANVAS,P_CANVAS,(struct du_rect){0,0,1,1},"")) goto full;
     du_add(u,DU_SCROLLBAR,P_HSCROLL,(struct du_rect){0,0,1,1},"");
     du_add(u,DU_SCROLLBAR,P_VSCROLL,(struct du_rect){0,0,1,1},"");
     du_add(u,DU_STATUS,P_STATUS,(struct du_rect){0,0,1,1},"");
-    for (int i=0;i<NTOOLS;i++) if (!du_add(u,DU_CANVAS,P_TOOL+i,(struct du_rect){0,0,1,1},tool_names[i])) goto full;
+    for (int i=0;i<NTOOLS;i++) if (!du_add(u,DU_CANVAS,P_TOOL+i,(struct du_rect){0,0,1,1},_(tool_names[i]))) goto full;
     for (int i=0;i<NSWATCH;i++) if (!du_add(u,DU_CANVAS,P_SWATCH+i,(struct du_rect){0,0,1,1},"")) goto full;
     if (!du_add(u,DU_CANVAS,P_OPTIONS,(struct du_rect){0,0,1,1},"")) goto full;
     layout(); du_focus(u,P_CANVAS); update_title(); return 0;

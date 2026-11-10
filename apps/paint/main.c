@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * /Programs/paint [--channel-fd=N] [--test=paint] [BMP/PNG path]. */
 #include "paint.h"
+#include "l10n.h"
 #include "../accessories/acc.h"
 #include "../libprint/dialog.h"
 #include "../accessories/wallpaper.h"
@@ -17,9 +18,9 @@ static void print_request(void *arg,int setup)
     struct paint_state s;paint_snapshot(&s);
     size_t count=(size_t)s.width*s.height;
     uint32_t *pixels=malloc(count*sizeof(*pixels));
-    if (!pixels) { du_message(&m->ui,999,"Print","Not enough memory to print.",DU_DLG_ICON_ERROR,NULL,0,0,0);return; }
+    if (!pixels) { du_message(&m->ui,999,_("Print"),_("Not enough memory to print."),DU_DLG_ICON_ERROR,NULL,0,0,0);return; }
     for (int y=0;y<s.height;y++) for (int x=0;x<s.width;x++) pixels[(size_t)y*s.width+x]=paint_pixel(x,y);
-    cp_ui_image(&m->printing,&m->ui,paint_path()[0]?acc_basename(paint_path()):"Untitled - CiukPaint",pixels,(unsigned)s.width,(unsigned)s.height);
+    cp_ui_image(&m->printing,&m->ui,paint_path()[0]?acc_basename(paint_path()):_("Untitled - CiukPaint"),pixels,(unsigned)s.width,(unsigned)s.height);
     free(pixels);
 }
 static void print_event(struct du_ui *u,const struct du_event *e,void *arg)
@@ -53,7 +54,7 @@ int main(int argc, char **argv)
     int width,height; acc_window_size(PAINT_W,PAINT_H,&width,&height);
     if (width<360) width=360; if (height<384) height=384;
     if (test) { width=PAINT_W; height=PAINT_H; }
-    if (du_window_open_resizable(&m->window,&m->ui,channel,width,height,"Untitled - CiukPaint",360,384)) {
+    if (du_window_open_resizable(&m->window,&m->ui,channel,width,height,_("Untitled - CiukPaint"),360,384)) {
         fprintf(stderr,"paint: desktop connection failed: %s\n",strerror(errno)); free(m); return 1;
     }
     du_help_topic(&m->ui, "paint");   /* G15: F1 opens this program's Help topic */

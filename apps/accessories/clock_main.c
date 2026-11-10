@@ -2,6 +2,7 @@
  * /Programs/clock: CiukiOS Clock and Calendar (desktop client, protocol v2).
  * Usage: clock [--channel-fd=N] [--test=clock] */
 #include "clock.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,7 +31,7 @@ int main(int argc, char **argv)
     if (acc_args(argc, argv, "clock", &channel, &test_mode, &path) || path) return 2;
     struct { struct du_window window; struct du_ui ui; struct clock_app app; } *m = calloc(1, sizeof(*m));
     if (!m) return 1;
-    if (du_window_open(&m->window, &m->ui, channel, CLOCK_W, CLOCK_H, "Clock and Calendar")) {
+    if (du_window_open(&m->window, &m->ui, channel, CLOCK_W, CLOCK_H, _("Clock and Calendar"))) {
         fprintf(stderr, "clock: desktop connection failed: %s\n", strerror(errno)); free(m); return 1;
     }
     du_window_set_flags(&m->window, DU_WINDOW_TOPMOST_MENU);

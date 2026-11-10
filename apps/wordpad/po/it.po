@@ -1,0 +1,1173 @@
+# CiukiOS wordpad: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS wordpad\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/wordpad/app.c
+msgid "&Yes"
+msgstr "&Sì"
+
+#: apps/wordpad/app.c
+msgid "&No"
+msgstr "&No"
+
+#: apps/wordpad/app.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/wordpad/app.c
+msgid "Automatic"
+msgstr "Automatico"
+
+#: apps/wordpad/app.c
+msgid "Black"
+msgstr "Nero"
+
+#: apps/wordpad/app.c
+msgid "Maroon"
+msgstr "Marrone"
+
+#: apps/wordpad/app.c
+msgid "Green"
+msgstr "Verde scuro"
+
+#: apps/wordpad/app.c
+msgid "Olive"
+msgstr "Verde oliva"
+
+#: apps/wordpad/app.c
+msgid "Navy"
+msgstr "Blu scuro"
+
+#: apps/wordpad/app.c
+msgid "Purple"
+msgstr "Viola"
+
+#: apps/wordpad/app.c
+msgid "Teal"
+msgstr "Verde acqua"
+
+#: apps/wordpad/app.c
+msgid "Gray"
+msgstr "Grigio"
+
+#: apps/wordpad/app.c
+msgid "Silver"
+msgstr "Argento"
+
+#: apps/wordpad/app.c
+msgid "Red"
+msgstr "Rosso"
+
+#: apps/wordpad/app.c
+msgid "Lime"
+msgstr "Verde"
+
+#: apps/wordpad/app.c
+msgid "Yellow"
+msgstr "Giallo"
+
+#: apps/wordpad/app.c
+msgid "Blue"
+msgstr "Blu"
+
+#: apps/wordpad/app.c
+msgid "Fuchsia"
+msgstr "Fucsia"
+
+#: apps/wordpad/app.c
+msgid "Aqua"
+msgstr "Azzurro"
+
+#: apps/wordpad/app.c
+msgid "White"
+msgstr "Bianco"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-file"
+msgid "&New"
+msgstr "&Nuovo"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-file"
+msgid "&Open..."
+msgstr "&Apri..."
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-file"
+msgid "&Save"
+msgstr "&Salva"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-file"
+msgid "Save &As..."
+msgstr "Salva &con nome..."
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-file"
+msgid "&Print..."
+msgstr "Stam&pa..."
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-file"
+msgid "Print Pre&view"
+msgstr "Anteprima di sta&mpa"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-file"
+msgid "Page Set&up..."
+msgstr "Imposta pa&gina..."
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-file"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-edit"
+msgid "&Undo"
+msgstr "&Annulla"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-edit"
+msgid "&Redo"
+msgstr "&Ripeti"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-edit"
+msgid "Cu&t"
+msgstr "&Taglia"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-edit"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-edit"
+msgid "&Paste"
+msgstr "I&ncolla"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-edit"
+msgid "C&lear"
+msgstr "Cancel&la"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-edit"
+msgid "Select &All"
+msgstr "Seleziona tutt&o"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-edit"
+msgid "&Find..."
+msgstr "Tro&va..."
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-edit"
+msgid "Find &Next"
+msgstr "Trova &successivo"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-edit"
+msgid "R&eplace..."
+msgstr "Sostit&uisci..."
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-edit"
+msgid "&Edit Object"
+msgstr "&Modifica oggetto"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-edit"
+msgid "&Update Link"
+msgstr "Agg&iorna collegamento"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-view"
+msgid "&Toolbar"
+msgstr "&Barra degli strumenti"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-view"
+msgid "&Format Bar"
+msgstr "Barra del &formato"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-view"
+msgid "&Ruler"
+msgstr "&Righello"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-view"
+msgid "&Status Bar"
+msgstr "Barra di &stato"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-view"
+msgid "&Options..."
+msgstr "&Opzioni..."
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-insert"
+msgid "&Date and Time..."
+msgstr "&Data e ora..."
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-insert"
+msgid "&Picture..."
+msgstr "&Immagine..."
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-insert"
+msgid "&Object..."
+msgstr "&Oggetto..."
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-format"
+msgid "&Font..."
+msgstr "&Carattere..."
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-format"
+msgid "&Bullet Style"
+msgstr "&Stile elenco puntato"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-format"
+msgid "&Paragraph..."
+msgstr "&Paragrafo..."
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-format"
+msgid "&Tabs..."
+msgstr "&Tabulazioni..."
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-help"
+msgid "&Help Topics"
+msgstr "&Argomenti della Guida"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-help"
+msgid "&What's This?"
+msgstr "&Che cos'è?"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-help"
+msgid "&About WordPad"
+msgstr "&Informazioni su WordPad"
+
+#: apps/wordpad/app.c
+msgid "Document"
+msgstr "Documento"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "%s\n%s.\n---\n%s (error %d)"
+msgstr "%s\n%s.\n---\n%s (errore %d)"
+
+#: apps/wordpad/app.c
+msgid "Not enough memory to lay out the document"
+msgstr "Memoria insufficiente per impaginare il documento"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "Page %d of %u"
+msgstr "Pagina %d di %u"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "%s%s%s%s\tLn %d, Col %d"
+msgstr "%s%s%s%s\tRiga %d, Col %d"
+
+#: apps/wordpad/app.c
+msgid "The document is at its size limit"
+msgstr "Il documento ha raggiunto il limite di dimensioni"
+
+#: apps/wordpad/app.c
+msgid "Not enough memory"
+msgstr "Memoria insufficiente"
+
+#: apps/wordpad/app.c
+msgid "Embedded Object"
+msgstr "Oggetto incorporato"
+
+#: apps/wordpad/app.c
+msgid "Object"
+msgstr "Oggetto"
+
+#: apps/wordpad/app.c
+msgid "Bitmap"
+msgstr "Bitmap"
+
+#: apps/wordpad/app.c
+msgid "Metafile"
+msgstr "Metafile"
+
+#: apps/wordpad/app.c
+msgid "Picture"
+msgstr "Immagine"
+
+#: apps/wordpad/app.c
+msgid "Media Clip: double-click"
+msgstr "Clip multimediale: fare doppio clic"
+
+#: apps/wordpad/app.c
+msgid "Unsupported metafile"
+msgstr "Metafile non supportato"
+
+#: apps/wordpad/app.c
+msgid "inches"
+msgstr "pollici"
+
+#: apps/wordpad/app.c
+msgid "centimeters"
+msgstr "centimetri"
+
+#: apps/wordpad/app.c
+msgid "points"
+msgstr "punti"
+
+#: apps/wordpad/app.c
+msgid "picas"
+msgstr "pica"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "Finished searching the document.\n\"%s\" was not found."
+msgstr "Ricerca nel documento terminata.\nImpossibile trovare \"%s\"."
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "Cannot find \"%.40s\""
+msgstr "Impossibile trovare \"%.40s\""
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "Replaced %ld occurrence"
+msgid_plural "Replaced %ld occurrences"
+msgstr[0] "Sostituita %ld occorrenza"
+msgstr[1] "Sostituite %ld occorrenze"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "%u picture and %u embedded object cannot be shown or kept by WordPad.\nThey are left out of the document.\n"
+msgstr "WordPad non può visualizzare né conservare %u immagine e %u oggetto incorporato.\nVengono esclusi dal documento.\n"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "%u picture and %u embedded objects cannot be shown or kept by WordPad.\nThey are left out of the document.\n"
+msgstr "WordPad non può visualizzare né conservare %u immagine e %u oggetti incorporati.\nVengono esclusi dal documento.\n"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "%u pictures and %u embedded object cannot be shown or kept by WordPad.\nThey are left out of the document.\n"
+msgstr "WordPad non può visualizzare né conservare %u immagini e %u oggetto incorporato.\nVengono esclusi dal documento.\n"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "%u pictures and %u embedded objects cannot be shown or kept by WordPad.\nThey are left out of the document.\n"
+msgstr "WordPad non può visualizzare né conservare %u immagini e %u oggetti incorporati.\nVengono esclusi dal documento.\n"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "%u picture is in a format WordPad cannot read.\n"
+msgid_plural "%u pictures are in a format WordPad cannot read.\n"
+msgstr[0] "%u immagine è in un formato che WordPad non riesce a leggere.\n"
+msgstr[1] "%u immagini sono in un formato che WordPad non riesce a leggere.\n"
+
+#: apps/wordpad/app.c
+msgid "This document uses a code page other than Windows-1252.\nAccented characters may look different.\n"
+msgstr "Il documento usa una tabella codici diversa da Windows-1252.\nI caratteri accentati potrebbero apparire diversi.\n"
+
+#: apps/wordpad/app.c
+msgid "Headers, footers, footnotes and text boxes are not shown.\n"
+msgstr "Intestazioni, piè di pagina, note a piè di pagina e caselle di testo non vengono visualizzate.\n"
+
+#: apps/wordpad/app.c
+msgid "The document is saved as Rich Text Format.\n"
+msgstr "Il documento viene salvato in formato Rich Text Format.\n"
+
+#: apps/wordpad/app.c
+msgid "This file is a picture, not a document. Use Insert > Picture to put it in a document."
+msgstr "Questo file è un'immagine, non un documento. Per inserirla in un documento, usare Inserisci > Immagine."
+
+#: apps/wordpad/app.c
+msgid "This kind of file cannot be opened."
+msgstr "Impossibile aprire questo tipo di file."
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "The file is larger than 16 MiB and cannot be opened:\n%s"
+msgstr "Il file supera i 16 MiB e non può essere aperto:\n%s"
+
+#: apps/wordpad/app.c
+msgid "The file could not be opened:"
+msgstr "Impossibile aprire il file:"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "Save changes to %s?"
+msgstr "Salvare le modifiche a %s?"
+
+#: apps/wordpad/app.c
+msgid "Save"
+msgstr "Salva"
+
+#: apps/wordpad/app.c
+msgid "You are about to save the document in a Text-Only format, which will remove all formatting.\nAre you sure you want to do this?"
+msgstr "Si sta per salvare il documento in formato solo testo: tutta la formattazione andrà persa.\nContinuare?"
+
+#: apps/wordpad/app.c
+msgid "The file could not be saved:"
+msgstr "Impossibile salvare il file:"
+
+#: apps/wordpad/app.c
+msgid "Save As"
+msgstr "Salva con nome"
+
+#: apps/wordpad/app.c
+msgid "Open"
+msgstr "Apri"
+
+#: apps/wordpad/app.c
+msgid "The folder could not be opened:"
+msgstr "Impossibile aprire la cartella:"
+
+#: apps/wordpad/app.c
+msgid "That file name is not valid:"
+msgstr "Nome di file non valido:"
+
+#: apps/wordpad/app.c
+msgid "The file was not found:"
+msgstr "File non trovato:"
+
+#: apps/wordpad/app.c
+msgid "That name is a folder:"
+msgstr "Il nome indicato è una cartella:"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "%s already exists.\n\nDo you want to replace it?"
+msgstr "%s esiste già.\n\nSostituirlo?"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "Enter an indent as a number, in %s unless you add a unit, for example 0.5."
+msgstr "Immettere il rientro come numero, in %s se non si aggiunge un'unità, ad esempio 0,5."
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "Left indent (%s):"
+msgstr "Rientro sinistro (%s):"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "Right indent (%s):"
+msgstr "Rientro destro (%s):"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "First line (%s):"
+msgstr "Prima riga (%s):"
+
+#: apps/wordpad/app.c
+msgid "Alignment:"
+msgstr "Allineamento:"
+
+#: apps/wordpad/app.c
+msgid "Paragraph"
+msgstr "Paragrafo"
+
+#: apps/wordpad/app.c
+msgid "Indentation"
+msgstr "Rientri"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-paragraph"
+msgid "&Left"
+msgstr "&Sinistra"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-paragraph"
+msgid "&Center"
+msgstr "&Centro"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-paragraph"
+msgid "&Right"
+msgstr "&Destra"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-paragraph"
+msgid "&Justify"
+msgstr "&Giustif."
+
+#: apps/wordpad/app.c
+msgid "Use L, C, R or D after a colon for tab alignment."
+msgstr "Per l'allineamento della tabulazione usare L, C, R o D dopo i due punti."
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "Tab stops are positions in %s, for example 0.5 1.5:R 3:D."
+msgstr "Le tabulazioni sono posizioni in %s, ad esempio 0.5 1.5:R 3:D."
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "At most %u tab stops can be set."
+msgstr "È possibile impostare al massimo %u tabulazioni."
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "Tab stop positions (%s, separated by spaces):"
+msgstr "Posizioni delle tabulazioni (%s, separate da spazi):"
+
+#: apps/wordpad/app.c
+msgid "Optional suffix: :L left, :C center, :R right, :D decimal."
+msgstr "Suffisso facoltativo: :L sinistra, :C centro, :R destra, :D decimale."
+
+#: apps/wordpad/app.c
+msgid "Leave empty for default stops every half inch."
+msgstr "Lasciare vuoto per le tabulazioni predefinite ogni mezzo pollice."
+
+#: apps/wordpad/app.c
+msgid "Tabs"
+msgstr "Tabulazioni"
+
+#: apps/wordpad/app.c
+msgid "Tab stops"
+msgstr "Tabulazioni"
+
+#: apps/wordpad/app.c
+msgid "The Font dialog could not be opened:"
+msgstr "Impossibile aprire la finestra Carattere:"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "Enter the margins in %s, for example 0.75."
+msgstr "Immettere i margini in %s, ad esempio 0,75."
+
+#: apps/wordpad/app.c
+msgid "The margins leave no room for text on the page."
+msgstr "I margini non lasciano spazio per il testo nella pagina."
+
+#: apps/wordpad/app.c
+msgid "Paper:"
+msgstr "Carta:"
+
+#: apps/wordpad/app.c
+msgid "Left:"
+msgstr "Sinistro:"
+
+#: apps/wordpad/app.c
+msgid "Right:"
+msgstr "Destro:"
+
+#: apps/wordpad/app.c
+msgid "Top:"
+msgstr "Superiore:"
+
+#: apps/wordpad/app.c
+msgid "Bottom:"
+msgstr "Inferiore:"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "Margins (%s)"
+msgstr "Margini (%s)"
+
+#: apps/wordpad/app.c
+msgid "Page Setup"
+msgstr "Imposta pagina"
+
+#: apps/wordpad/app.c
+msgid "Page"
+msgstr "Pagina"
+
+#: apps/wordpad/app.c
+msgid "Paper"
+msgstr "Carta"
+
+#: apps/wordpad/app.c
+msgid "&Landscape"
+msgstr "&Orizzontale"
+
+#: apps/wordpad/app.c
+msgid "Available formats:"
+msgstr "Formati disponibili:"
+
+#: apps/wordpad/app.c
+msgid "Date and Time"
+msgstr "Data e ora"
+
+#: apps/wordpad/app.c
+msgid "Format"
+msgstr "Formato"
+
+#: apps/wordpad/app.c
+msgid "Rich Text"
+msgstr "Rich Text"
+
+#: apps/wordpad/app.c
+msgid "Text"
+msgstr "Testo"
+
+#: apps/wordpad/app.c
+msgid "Word"
+msgstr "Word"
+
+#: apps/wordpad/app.c
+msgid "Write"
+msgstr "Write"
+
+#: apps/wordpad/app.c
+msgid "Measurement units:"
+msgstr "Unità di misura:"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "Word wrap, %s documents:"
+msgstr "A capo automatico, documenti %s:"
+
+#: apps/wordpad/app.c
+msgid "Show:"
+msgstr "Mostra:"
+
+#: apps/wordpad/app.c
+msgid "Options"
+msgstr "Opzioni"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-options"
+msgid "&Inches"
+msgstr "&Pollici"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-options"
+msgid "&Centimeters"
+msgstr "&Centimetri"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-options"
+msgid "&Points"
+msgstr "Pun&ti"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-options"
+msgid "Pi&cas"
+msgstr "Pic&a"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-options"
+msgid "Wrap to &window"
+msgstr "A capo alla &finestra"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-options"
+msgid "&No wrap"
+msgstr "&Nessun a capo"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-options"
+msgid "Wrap to &ruler"
+msgstr "A capo al &righello"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-options"
+msgid "&Toolbar"
+msgstr "&Barra degli strumenti"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-options"
+msgid "&Format bar"
+msgstr "Barra del for&mato"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-options"
+msgid "&Ruler"
+msgstr "Rig&hello"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-options"
+msgid "&Status bar"
+msgstr "Barra di &stato"
+
+#: apps/wordpad/app.c
+msgid "The file was not found."
+msgstr "File non trovato."
+
+#: apps/wordpad/app.c
+msgid "That name is a folder."
+msgstr "Il nome indicato è una cartella."
+
+#: apps/wordpad/app.c
+msgid "WordPad cannot read this kind of picture here."
+msgstr "WordPad non può leggere qui questo tipo di immagine."
+
+#: apps/wordpad/app.c
+msgid "The picture is too large."
+msgstr "L'immagine è troppo grande."
+
+#: apps/wordpad/app.c
+msgid "There is not enough memory for the picture."
+msgstr "Memoria insufficiente per l'immagine."
+
+#: apps/wordpad/app.c
+msgid "The file is not a picture WordPad can read (BMP, PNG, JPEG or GIF)."
+msgstr "Il file non è un'immagine leggibile da WordPad (BMP, PNG, JPEG o GIF)."
+
+#: apps/wordpad/app.c
+msgid "Object insertion cancelled."
+msgstr "Inserimento dell'oggetto annullato."
+
+#: apps/wordpad/app.c
+msgid "The registered OLE server could not create this object."
+msgstr "Il server OLE registrato non è riuscito a creare l'oggetto."
+
+#: apps/wordpad/app.c
+msgid "File name of a picture or OLE document:"
+msgstr "Nome del file di un'immagine o di un documento OLE:"
+
+#: apps/wordpad/app.c
+msgid "File name of a BMP, PNG, JPEG or GIF picture:"
+msgstr "Nome del file di un'immagine BMP, PNG, JPEG o GIF:"
+
+#: apps/wordpad/app.c
+msgid "Link keeps the source file connected to this document."
+msgstr "Il file di origine resta collegato a questo documento."
+
+#: apps/wordpad/app.c
+msgid "The object is embedded and kept in the document."
+msgstr "L'oggetto viene incorporato e conservato nel documento."
+
+#: apps/wordpad/app.c
+msgid "The picture is inserted at the caret and kept in the document."
+msgstr "L'immagine viene inserita e conservata nel documento."
+
+#: apps/wordpad/app.c
+msgid "Insert Object"
+msgstr "Inserisci oggetto"
+
+#: apps/wordpad/app.c
+msgid "Create &New"
+msgstr "Crea &nuovo"
+
+#: apps/wordpad/app.c
+msgid "Bitmap Image"
+msgstr "Immagine bitmap"
+
+#: apps/wordpad/app.c
+msgid "Object Type"
+msgstr "Tipo di oggetto"
+
+#: apps/wordpad/app.c
+msgid "Create from &File"
+msgstr "Crea da &file"
+
+#: apps/wordpad/app.c
+msgid "&Link"
+msgstr "Co&llega"
+
+#: apps/wordpad/app.c
+msgid "WordPad Help"
+msgstr "Guida di WordPad"
+
+#: apps/wordpad/app.c
+msgid "File: Ctrl+N New, Ctrl+O Open, Ctrl+S Save, Ctrl+P Print, Print Preview, Page Setup\nEdit: Ctrl+Z Undo, Ctrl+Y Redo, Ctrl+X/C/V, Ctrl+A, Ctrl+F Find, F3 Next, Ctrl+H Replace\nFormat: Ctrl+B Bold, Ctrl+I Italic, Ctrl+U Underline, Ctrl+L Left, Ctrl+E Center,\nCtrl+R Right, Ctrl+J Justify, Bullet Style, Paragraph, Tabs\nInsert: Date and Time, Picture, Object\n---\nFiles: Rich Text Format (.rtf), text (.txt), Word 6, 95 and 97 (.doc) and Write (.wri) up to 16 MiB."
+msgstr "File: Ctrl+N Nuovo, Ctrl+O Apri, Ctrl+S Salva, Ctrl+P Stampa, Anteprima di stampa, Imposta pagina\nModifica: Ctrl+Z Annulla, Ctrl+Y Ripeti, Ctrl+X/C/V, Ctrl+A, Ctrl+F Trova, F3 Successivo, Ctrl+H Sostituisci\nFormato: Ctrl+B Grassetto, Ctrl+I Corsivo, Ctrl+U Sottolineato, Ctrl+L Sinistra, Ctrl+E Centro,\nCtrl+R Destra, Ctrl+J Giustificato, Stile elenco puntato, Paragrafo, Tabulazioni\nInserisci: Data e ora, Immagine, Oggetto\n---\nFile: Rich Text Format (.rtf), testo (.txt), Word 6, 95 e 97 (.doc) e Write (.wri) fino a 16 MiB."
+
+#: apps/wordpad/app.c
+msgid "Printing is not available in this session."
+msgstr "La stampa non è disponibile in questa sessione."
+
+#: apps/wordpad/app.c
+msgid "Insert Picture"
+msgstr "Inserisci immagine"
+
+#: apps/wordpad/app.c
+msgid "About WordPad"
+msgstr "Informazioni su WordPad"
+
+#: apps/wordpad/app.c
+msgid "CiukiOS WordPad\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nFonts: Liberation (SIL OFL 1.1).\nTango 0.8.90 icons: Public Domain.\nlibdeskui and WordPad: MIT licence."
+msgstr "CiukiOS WordPad\nClassic computing, one woof at a time.\n---\nDedicato a Ciuki.\nCaratteri: Liberation (SIL OFL 1.1).\nIcone Tango 0.8.90: pubblico dominio.\nlibdeskui e WordPad: licenza MIT."
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-find"
+msgid "&Up"
+msgstr "S&u"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-find"
+msgid "&Down"
+msgstr "&Giù"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-find-on"
+msgid "[x] Match &case"
+msgstr "[x] &Maiuscole/minuscole"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-find"
+msgid "[ ] Match &case"
+msgstr "[ ] &Maiuscole/minuscole"
+
+#: apps/wordpad/app.c
+msgid "The font table is full:"
+msgstr "La tabella dei caratteri è piena:"
+
+#: apps/wordpad/app.c
+msgid "Media Object"
+msgstr "Oggetto multimediale"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "Cannot play this media object (error %d)."
+msgstr "Impossibile riprodurre questo oggetto multimediale (errore %d)."
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-context"
+msgid "Cu&t"
+msgstr "&Taglia"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-context"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-context"
+msgid "&Paste"
+msgstr "I&ncolla"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-context"
+msgid "Select &All"
+msgstr "Seleziona tutt&o"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-context"
+msgid "&Font..."
+msgstr "Ca&rattere..."
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-context"
+msgid "&Bullet Style"
+msgstr "&Stile elenco puntato"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-context"
+msgid "&Paragraph..."
+msgstr "&Paragrafo..."
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-bar"
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-bar"
+msgid "&View"
+msgstr "&Visualizza"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-bar"
+msgid "&Insert"
+msgstr "&Inserisci"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-bar"
+msgid "F&ormat"
+msgstr "F&ormato"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/wordpad/app.c
+msgid "New"
+msgstr "Nuovo"
+
+#: apps/wordpad/app.c
+msgid "Creates a new, empty document."
+msgstr "Crea un nuovo documento vuoto."
+
+#: apps/wordpad/app.c
+msgid "Opens a Rich Text Format, Word, Write or text document."
+msgstr "Apre un documento Rich Text Format, Word, Write o di testo."
+
+#: apps/wordpad/app.c
+msgid "Saves the document under its name."
+msgstr "Salva il documento con il nome attuale."
+
+#: apps/wordpad/app.c
+msgid "Print"
+msgstr "Stampa"
+
+#: apps/wordpad/app.c
+msgid "Prints the document."
+msgstr "Stampa il documento."
+
+#: apps/wordpad/app.c
+msgid "Print Preview"
+msgstr "Anteprima di stampa"
+
+#: apps/wordpad/app.c
+msgid "Shows the pages as they will print."
+msgstr "Mostra le pagine come verranno stampate."
+
+#: apps/wordpad/app.c
+msgid "Find"
+msgstr "Trova"
+
+#: apps/wordpad/app.c
+msgid "Looks for text in the document."
+msgstr "Cerca il testo nel documento."
+
+#: apps/wordpad/app.c
+msgid "Cut"
+msgstr "Taglia"
+
+#: apps/wordpad/app.c
+msgid "Moves the selection to the Clipboard."
+msgstr "Sposta la selezione negli Appunti."
+
+#: apps/wordpad/app.c
+msgid "Copy"
+msgstr "Copia"
+
+#: apps/wordpad/app.c
+msgid "Copies the selection to the Clipboard."
+msgstr "Copia la selezione negli Appunti."
+
+#: apps/wordpad/app.c
+msgid "Paste"
+msgstr "Incolla"
+
+#: apps/wordpad/app.c
+msgid "Inserts the contents of the Clipboard at the caret."
+msgstr "Inserisce il contenuto degli Appunti nel punto di inserimento."
+
+#: apps/wordpad/app.c
+msgid "Undo"
+msgstr "Annulla"
+
+#: apps/wordpad/app.c
+msgid "Takes back the last change; repeat to go back further."
+msgstr "Annulla l'ultima modifica; ripetere per tornare ancora indietro."
+
+#: apps/wordpad/app.c
+msgid "Date/Time"
+msgstr "Data/ora"
+
+#: apps/wordpad/app.c
+msgid "Inserts the date or the time at the caret."
+msgstr "Inserisce la data o l'ora nel punto di inserimento."
+
+#: apps/wordpad/app.c
+msgid "Font"
+msgstr "Carattere"
+
+#: apps/wordpad/app.c
+msgid "Changes the font of the selected text."
+msgstr "Cambia il carattere del testo selezionato."
+
+#: apps/wordpad/app.c
+msgid "Font Size"
+msgstr "Dimensione carattere"
+
+#: apps/wordpad/app.c
+msgid "Changes the size of the selected text."
+msgstr "Cambia la dimensione del testo selezionato."
+
+#: apps/wordpad/app.c
+msgid "Color"
+msgstr "Colore"
+
+#: apps/wordpad/app.c
+msgid "Changes the color of the selected text."
+msgstr "Cambia il colore del testo selezionato."
+
+#: apps/wordpad/app.c
+msgid "Bold"
+msgstr "Grassetto"
+
+#: apps/wordpad/app.c
+msgid "Makes the selected text bold, or turns bold off."
+msgstr "Applica o rimuove il grassetto al testo selezionato."
+
+#: apps/wordpad/app.c
+msgid "Italic"
+msgstr "Corsivo"
+
+#: apps/wordpad/app.c
+msgid "Makes the selected text italic, or turns italic off."
+msgstr "Applica o rimuove il corsivo al testo selezionato."
+
+#: apps/wordpad/app.c
+msgid "Underline"
+msgstr "Sottolineato"
+
+#: apps/wordpad/app.c
+msgid "Underlines the selected text, or removes the underline."
+msgstr "Sottolinea il testo selezionato o rimuove la sottolineatura."
+
+#: apps/wordpad/app.c
+msgid "Align Left"
+msgstr "Allinea a sinistra"
+
+#: apps/wordpad/app.c
+msgid "Aligns the paragraph with the left margin."
+msgstr "Allinea il paragrafo al margine sinistro."
+
+#: apps/wordpad/app.c
+msgid "Center"
+msgstr "Centra"
+
+#: apps/wordpad/app.c
+msgid "Centers the paragraph between the margins."
+msgstr "Centra il paragrafo tra i margini."
+
+#: apps/wordpad/app.c
+msgid "Align Right"
+msgstr "Allinea a destra"
+
+#: apps/wordpad/app.c
+msgid "Aligns the paragraph with the right margin."
+msgstr "Allinea il paragrafo al margine destro."
+
+#: apps/wordpad/app.c
+msgid "Bullets"
+msgstr "Elenco puntato"
+
+#: apps/wordpad/app.c
+msgid "Starts or ends a bulleted list."
+msgstr "Inizia o termina un elenco puntato."
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-preview"
+msgid "&Print..."
+msgstr "&Stampa..."
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-preview"
+msgid "Pre&vious"
+msgstr "&Precedente"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-preview"
+msgid "&Next Page"
+msgstr "S&uccessiva"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-preview"
+msgid "Zoom &Out"
+msgstr "Zoom &indietro"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-preview"
+msgid "Zoom &In"
+msgstr "Zoom &avanti"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-preview"
+msgid "&Close"
+msgstr "&Chiudi"
+
+#: apps/wordpad/app.c
+msgid "Drag to dock the bar at a window edge"
+msgstr "Trascinare per ancorare la barra a un bordo della finestra"
+
+#: apps/wordpad/app.c
+msgid "Type your document here. Use the Format menu or the format bar to change how it looks."
+msgstr "Digitare qui il documento. Per cambiarne l'aspetto, usare il menu Formato o la barra del formato."
+
+#: apps/wordpad/app.c
+msgid "Drag the markers to change the indents of the paragraph; click to add a tab stop and drag it off the ruler to remove it."
+msgstr "Trascinare i marcatori per cambiare i rientri del paragrafo; fare clic per aggiungere una tabulazione e trascinarla fuori dal righello per rimuoverla."
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-find"
+msgid "Find &what:"
+msgstr "Trova &cosa:"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-find"
+msgid "Find &Next"
+msgstr "Trova &successivo"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-find"
+msgid "Replace &with:"
+msgstr "Sostituisci co&n:"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-find"
+msgid "&Replace"
+msgstr "S&ostituisci"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-find"
+msgid "Replace &All"
+msgstr "Sostituisci &tutto"
+
+#: apps/wordpad/main.c
+msgid "Untitled - WordPad"
+msgstr "Senza nome - WordPad"
+
+#: apps/wordpad/main.c
+msgid "The file is larger than 16 MiB."
+msgstr "Il file supera i 16 MiB."
+
+#: apps/wordpad/msword.c
+msgid "This is not a valid Word document."
+msgstr "Questo non è un documento Word valido."
+
+#: apps/wordpad/msword.c
+msgid "This compound file is not a Word document."
+msgstr "Questo file composto non è un documento Word."
+
+#: apps/wordpad/msword.c
+msgid "This is not a Word 6 or later document."
+msgstr "Questo non è un documento Word 6 o successivo."
+
+#: apps/wordpad/msword.c
+msgid "Documents saved by versions of Word before Word 6.0 cannot be opened."
+msgstr "Impossibile aprire i documenti salvati con versioni di Word precedenti alla 6.0."
+
+#: apps/wordpad/msword.c
+msgid "The document is protected by a password and cannot be opened."
+msgstr "Il documento è protetto da password e non può essere aperto."
+
+#: apps/wordpad/msword.c
+msgid "The Word document is damaged."
+msgstr "Il documento Word è danneggiato."
+
+#: apps/wordpad/msword.c
+msgid "The Word document has no table stream."
+msgstr "Il documento Word non contiene il flusso delle tabelle."
+
+#: apps/wordpad/write.c
+msgid "This is not a Write document."
+msgstr "Questo non è un documento Write."
+
+#: apps/wordpad/write.c
+msgid "This is a Word document, not a Write document."
+msgstr "Questo è un documento Word, non un documento Write."
+
+#: apps/wordpad/write.c
+msgid "The Write document is damaged."
+msgstr "Il documento Write è danneggiato."

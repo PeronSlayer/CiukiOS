@@ -2,6 +2,7 @@
  * Minesweeper window: LED mine counter and timer, the face button, the board
  * and the Game menu. */
 #include "mines.h"
+#include "l10n.h"
 #include <stdio.h>
 #include <string.h>
 #define LED_W 13
@@ -125,12 +126,12 @@ void mines_paint(struct du_ui *u, void *user)
     }
 }
 static const struct du_menu_item game_template[] = {
-    {"&New", MN_NEW, DU_KEY_F2, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
-    {"&Beginner", MN_BEGINNER, 0, 0, DU_ITEM_RADIO}, {"&Intermediate", MN_INTERMEDIATE, 0, 0, DU_ITEM_RADIO},
-    {"&Expert", MN_EXPERT, 0, 0, DU_ITEM_RADIO}, {"&Custom...", MN_CUSTOM, 0, 0, DU_ITEM_RADIO},
-    {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {"&Marks (?)", MN_MARKS, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
-    {"Best &Times...", MN_BEST, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {"E&xit", MN_EXIT, 0, 0, 0} };
-static const struct du_menu_item help_template[] = { {"&Help Topics", MN_HELP, DU_KEY_F1, 0, 0}, {"&About Minesweeper", MN_ABOUT, 0, 0, 0} };
+    {NC_("menu:mines-game", "&New"), MN_NEW, DU_KEY_F2, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
+    {NC_("menu:mines-game", "&Beginner"), MN_BEGINNER, 0, 0, DU_ITEM_RADIO}, {NC_("menu:mines-game", "&Intermediate"), MN_INTERMEDIATE, 0, 0, DU_ITEM_RADIO},
+    {NC_("menu:mines-game", "&Expert"), MN_EXPERT, 0, 0, DU_ITEM_RADIO}, {NC_("menu:mines-game", "&Custom..."), MN_CUSTOM, 0, 0, DU_ITEM_RADIO},
+    {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:mines-game", "&Marks (?)"), MN_MARKS, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
+    {NC_("menu:mines-game", "Best &Times..."), MN_BEST, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:mines-game", "E&xit"), MN_EXIT, 0, 0, 0} };
+static const struct du_menu_item help_template[] = { {NC_("menu:mines-help", "&Help Topics"), MN_HELP, DU_KEY_F1, 0, 0}, {NC_("menu:mines-help", "&About Minesweeper"), MN_ABOUT, 0, 0, 0} };
 static void sync_menu(struct mines_app *a)
 {
     for (int i = 0; i < 4; i++) a->game_items[2 + i].flags = DU_ITEM_RADIO | (a->game.level == i ? DU_ITEM_CHECKED : 0);
@@ -148,8 +149,10 @@ void mines_attach(struct mines_app *a, struct du_ui *u)
     if (a->best_path) mines_best_load(&a->game, a->best_path);
     memcpy(a->game_items, game_template, sizeof(game_template));
     memcpy(a->help_items, help_template, sizeof(help_template));
-    a->menus[0] = (struct du_menu){"&Game", a->game_items, 12};
-    a->menus[1] = (struct du_menu){"&Help", a->help_items, 2};
+    games_translate_items(a->game_items, sizeof(game_template) / sizeof(*game_template), "menu:mines-game");
+    games_translate_items(a->help_items, sizeof(help_template) / sizeof(*help_template), "menu:mines-help");
+    a->menus[0] = (struct du_menu){C_("menu:mines-bar", "&Game"), a->game_items, 12};
+    a->menus[1] = (struct du_menu){C_("menu:mines-bar", "&Help"), a->help_items, 2};
     u->menus = a->menus; u->menu_count = 2;
     du_add(u, DU_CANVAS, MN_CANVAS, (struct du_rect){0, PANEL_Y - 2, u->canvas.width, u->canvas.height - PANEL_Y + 2}, "");
     sync_menu(a); u->focus = -1; u->dirty = 1;
@@ -186,20 +189,24 @@ static void after_move(struct mines_app *a, enum mines_state before)
     if (before == MINES_READY && m->state == MINES_PLAYING) du_timer_start(a->ui, MN_TIMER, 1000000000ull, 1);
     if (m->state == MINES_WON || m->state == MINES_LOST) du_timer_stop(a->ui, MN_TIMER);
     if (m->state == MINES_WON && before != MINES_WON && mines_qualifies(m)) {
-        int level = mines_record(m, "Anonymous");
+        int level = mines_record(m, "Anonymous");  /* l10n-ignore: stored, shown translated */
         if (a->best_path) mines_best_save(m, a->best_path);
         char text[128];
-        snprintf(text, sizeof(text), "You have the fastest time for %s level (%d seconds).", level == 0 ? "beginner" : level == 1 ? "intermediate" : "expert", m->seconds);
-        du_message(a->ui, MN_BEST, "Minesweeper", text, DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+        snprintf(text, sizeof(text), level == 0 ? _("You have the fastest time for beginner level (%d seconds).") :
+                                     level == 1 ? _("You have the fastest time for intermediate level (%d seconds).") :
+                                                  _("You have the fastest time for expert level (%d seconds)."), m->seconds);
+        du_message(a->ui, MN_BEST, _("Minesweeper"), text, DU_DLG_ICON_INFO, NULL, 0, 0, 0);
     }
     du_invalidate(a->ui, (struct du_rect){0, PANEL_Y - 2, a->ui->canvas.width, a->ui->canvas.height - PANEL_Y + 2});
 }
+/* The stored default name stays English in the best-times file; it is shown in the UI language. */
+static const char *shown_name(const char *name) { return strcmp(name, "Anonymous") ? name : _("Anonymous"); }
 static void show_best(struct mines_app *a)
 {
     char text[400]; const struct mines_best *b = &a->game.best;
-    snprintf(text, sizeof(text), "Beginner:\t%d seconds\t%s\nIntermediate:\t%d seconds\t%s\nExpert:\t%d seconds\t%s",
-             b->seconds[0], b->name[0], b->seconds[1], b->name[1], b->seconds[2], b->name[2]);
-    du_message(a->ui, MN_BEST, "Fastest Mine Sweepers", text, DU_DLG_ICON_NONE, NULL, 0, 0, 0);
+    snprintf(text, sizeof(text), _("Beginner:\t%d seconds\t%s\nIntermediate:\t%d seconds\t%s\nExpert:\t%d seconds\t%s"),
+             b->seconds[0], shown_name(b->name[0]), b->seconds[1], shown_name(b->name[1]), b->seconds[2], shown_name(b->name[2]));
+    du_message(a->ui, MN_BEST, _("Fastest Mine Sweepers"), text, DU_DLG_ICON_NONE, NULL, 0, 0, 0);
 }
 static void pointer(struct mines_app *a, const struct du_event *e)
 {
@@ -255,7 +262,7 @@ void mines_event(struct du_ui *u, const struct du_event *e, void *user)
             if (sscanf(e->text, "%d %d %d %c", &h, &w, &n, &extra) == 3) {
                 mines_set_level(&a->game, MINES_CUSTOM, w, h, n);   /* clamped like Windows: 9-30 wide, 9-24 high (what the window shows), 10 to (w-1)(h-1) mines */
                 sync_menu(a); level_changed(a);
-            } else du_message(u, MN_CUSTOM_BOX + 1, "Minesweeper", "Enter three numbers: height, width and mines.", DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
+            } else du_message(u, MN_CUSTOM_BOX + 1, _("Minesweeper"), _("Enter three numbers: height, width and mines."), DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
         }
         return;
     case DU_EV_ACTIVATE:
@@ -265,14 +272,14 @@ void mines_event(struct du_ui *u, const struct du_event *e, void *user)
         } else if (e->id == MN_CUSTOM) {   /* Windows asks for the height, width and mines of a custom field */
             char initial[24]; const struct mines *m = &a->game;
             snprintf(initial, sizeof(initial), "%d %d %d", m->level == MINES_CUSTOM ? m->h : 16, m->level == MINES_CUSTOM ? m->w : 16, m->level == MINES_CUSTOM ? m->mines : 40);
-            du_input_box(u, MN_CUSTOM_BOX, "Custom Field", "Height, width and mines, for example 16 30 99:", initial);
+            du_input_box(u, MN_CUSTOM_BOX, _("Custom Field"), _("Height, width and mines, for example 16 30 99:"), initial);
         } else if (e->id == MN_MARKS) { a->game.marks_enabled = !a->game.marks_enabled; sync_menu(a); }
         else if (e->id == MN_BEST) show_best(a);
         else if (e->id == MN_EXIT) { if (a->quit) a->quit(a->host); }
         else if (e->id == MN_HELP)
-            du_message(u, 1, "Minesweeper Help", "Left click opens a square, right click flags it (twice for ? with Marks).\nBoth buttons, or the middle button, on a number opens its neighbours when the flags match.\nOpen every square without a mine to win. The first click is always safe.\nF2 starts a new game.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+            du_message(u, 1, _("Minesweeper Help"), _("Left click opens a square, right click flags it (twice for ? with Marks).\nBoth buttons, or the middle button, on a number opens its neighbours when the flags match.\nOpen every square without a mine to win. The first click is always safe.\nF2 starts a new game."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         else if (e->id == MN_ABOUT)
-            du_message(u, 2, "About Minesweeper", "CiukiOS Minesweeper - Classic computing, one woof at a time.\nCode: MIT.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+            du_message(u, 2, _("About Minesweeper"), _("CiukiOS Minesweeper - Classic computing, one woof at a time.\nCode: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         return;
     default: return;
     }

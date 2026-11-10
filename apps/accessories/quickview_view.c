@@ -3,6 +3,7 @@
  * Text uses the theme's monospace face (6 x 13 cells) at five integer font
  * steps; Page view wraps the text at 80 columns on a white page. */
 #include "quickview.h"
+#include "l10n.h"
 #include "../desktop/catalog.h"
 #include "../desktop/font_codes.h"
 #include "../desktop/theme.h"
@@ -76,12 +77,12 @@ const char *qv_edit_program(const char *path)
 static void status(struct qv_app *a)
 {
     char text[320];
-    if (a->content == QV_EMPTY) snprintf(text, sizeof(text), "%s", a->error[0] ? a->error : "Quick View: choose a file in Files and use its Quick View command, or drop a file here.");
+    if (a->content == QV_EMPTY) snprintf(text, sizeof(text), "%s", a->error[0] ? a->error : _("Quick View: choose a file in Files and use its Quick View command, or drop a file here."));
     else if (a->content == QV_IMAGE)
         snprintf(text, sizeof(text), "%.80s   %d x %d %s   %u%%", acc_basename(a->path), a->image.width, a->image.height, a->image.format,
                  (unsigned)viewer_fit_percent(&a->image, qv_area(a).w, qv_area(a).h));
-    else snprintf(text, sizeof(text), "%.60s   Line %u of %u   Font %u%%%s%s%s", acc_basename(a->path), a->top + 1, a->text.count ? a->text.count : 1,
-                  qv_font_percent(a->font), a->page ? "   Page view" : "", a->note[0] ? "   " : "", a->note);
+    else snprintf(text, sizeof(text), _("%.60s   Line %u of %u   Font %u%%%s%s%s"), acc_basename(a->path), a->top + 1, a->text.count ? a->text.count : 1,
+                  qv_font_percent(a->font), a->page ? _("   Page view") : "", a->note[0] ? "   " : "", a->note);
     struct du_widget *w = du_get(a->ui, QV_STATUS);
     if (strcmp(w->text, text)) { du_set_text(w, text); du_invalidate(a->ui, w->box); }
     int text_view = a->content == QV_TEXT || a->content == QV_SUMMARY_TEXT;
@@ -118,14 +119,14 @@ int qv_open(struct qv_app *a, const char *path)
     snprintf(a->path, sizeof(a->path), "%s", path);
     const char *name = acc_basename(path);
     int err = 0;
-    if (kind == DESK_QV_NONE) { err = -ENOEXEC; snprintf(a->error, sizeof(a->error), "%.80s: there is no viewer for this type of file.", name); }
+    if (kind == DESK_QV_NONE) { err = -ENOEXEC; snprintf(a->error, sizeof(a->error), _("%.80s: there is no viewer for this type of file."), name); }
     else if (kind == DESK_QV_TEXT) {
         uint8_t *data; size_t n; uint64_t total;
         err = qv_read_file(path, QV_TEXT_MAX, &data, &n, &total);
         if (!err) { err = qv_text_set(&a->text, data, n, total); free(data); }
         if (!err) {
             a->content = QV_TEXT; relayout_text(a);
-            if (a->text.truncated) snprintf(a->note, sizeof(a->note), "Partial preview: the first %u KiB of %llu bytes",
+            if (a->text.truncated) snprintf(a->note, sizeof(a->note), _("Partial preview: the first %u KiB of %llu bytes"),
                                             (unsigned)(a->text.len / 1024), (unsigned long long)total);
         }
     } else if (kind == DESK_QV_IMAGE) {
@@ -142,14 +143,14 @@ int qv_open(struct qv_app *a, const char *path)
     }
     if (err && kind != DESK_QV_NONE) {
         /* The message names the kind of file that failed: a program is not "a picture". */
-        const char *invalid = kind == DESK_QV_IMAGE ? "not a supported picture (BMP, PNG, JPEG, GIF)" :
-                              kind == DESK_QV_TEXT ? "this text file cannot be previewed" :
-                              "not a DOS or Windows program (no MZ header) or its header is damaged";
-        const char *too_big = kind == DESK_QV_IMAGE ? "the picture is too large to preview" : "the file is too large to preview";
+        const char *invalid = kind == DESK_QV_IMAGE ? _("not a supported picture (BMP, PNG, JPEG, GIF)") :
+                              kind == DESK_QV_TEXT ? _("this text file cannot be previewed") :
+                              _("not a DOS or Windows program (no MZ header) or its header is damaged");
+        const char *too_big = kind == DESK_QV_IMAGE ? _("the picture is too large to preview") : _("the file is too large to preview");
         snprintf(a->error, sizeof(a->error), "%.80s: %s", name,
                  err == -EINVAL ? invalid : err == -EFBIG ? too_big :
-                 err == -ENOMEM ? "not enough memory" : err == -ENOENT ? "the file was not found" : err == -EISDIR ? "this is a folder" :
-                 err == -ENOTSUP ? "this is not an ordinary file" : err == -EACCES ? "access to the file was denied" : "the file could not be read");
+                 err == -ENOMEM ? _("not enough memory") : err == -ENOENT ? _("the file was not found") : err == -EISDIR ? _("this is a folder") :
+                 err == -ENOTSUP ? _("this is not an ordinary file") : err == -EACCES ? _("access to the file was denied") : _("the file could not be read"));
     }
     if (err) { qv_text_free(&a->text); viewer_free(&a->image); a->content = QV_EMPTY; }
     if (a->ui) refresh(a);
@@ -247,8 +248,8 @@ void qv_paint(struct du_ui *u, void *user)
         viewer_blit(c, inner, &a->image, viewer_fit_percent(&a->image, inner.w, inner.h), 0, 0);
     } else {
         du_fill(c, inner, IMAGE_BG);
-        const char *l1 = a->error[0] ? "The file cannot be shown." : "Quick View";
-        const char *l2 = a->error[0] ? a->error : "Text, pictures and programs";
+        const char *l1 = a->error[0] ? _("The file cannot be shown.") : _("Quick View");
+        const char *l2 = a->error[0] ? a->error : _("Text, pictures and programs");
         du_text(c, inner.x + (inner.w - du_text_width(l1)) / 2, inner.y + inner.h / 2 - 12, l1, 0xffffffu);
         du_text(c, inner.x + (inner.w - du_text_width(l2)) / 2, inner.y + inner.h / 2 + 4, l2, 0xdbe5e7u);
     }
@@ -256,12 +257,16 @@ void qv_paint(struct du_ui *u, void *user)
 }
 
 /* ---- window ---- */
+static void translate_items(struct du_menu_item *items, unsigned count, const char *context)
+{
+    for (unsigned i = 0; i < count; i++) if (items[i].label && items[i].label[0]) items[i].label = C_(context, items[i].label);
+}
 static const struct du_menu_item file_template[] = {
-    {"&Open File for Editing", QV_M_EDIT, 0, 0, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {"E&xit", QV_M_EXIT, 0, 0, 0} };
+    {NC_("menu:quickview-file", "&Open File for Editing"), QV_M_EDIT, 0, 0, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:quickview-file", "E&xit"), QV_M_EXIT, 0, 0, 0} };
 static const struct du_menu_item view_template[] = {
-    {"Increase &Font", QV_M_IN, 0, 0, DU_ITEM_DISABLED}, {"&Decrease Font", QV_M_OUT, 0, 0, DU_ITEM_DISABLED},
-    {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {"&Page View", QV_M_PAGE, 0, 0, DU_ITEM_DISABLED} };
-static const struct du_menu_item help_template[] = { {"&About Quick View", QV_M_ABOUT, 0, 0, 0} };
+    {NC_("menu:quickview-view", "Increase &Font"), QV_M_IN, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:quickview-view", "&Decrease Font"), QV_M_OUT, 0, 0, DU_ITEM_DISABLED},
+    {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:quickview-view", "&Page View"), QV_M_PAGE, 0, 0, DU_ITEM_DISABLED} };
+static const struct du_menu_item help_template[] = { {NC_("menu:quickview-help", "&About Quick View"), QV_M_ABOUT, 0, 0, 0} };
 
 int qv_attach(struct qv_app *a, struct du_ui *u)
 {
@@ -269,9 +274,12 @@ int qv_attach(struct qv_app *a, struct du_ui *u)
     memcpy(a->file_items, file_template, sizeof(file_template));
     memcpy(a->view_items, view_template, sizeof(view_template));
     memcpy(a->help_items, help_template, sizeof(help_template));
-    a->menus[0] = (struct du_menu){"&File", a->file_items, 3};
-    a->menus[1] = (struct du_menu){"&View", a->view_items, 4};
-    a->menus[2] = (struct du_menu){"&Help", a->help_items, 1};
+    translate_items(a->file_items, sizeof(file_template) / sizeof(*file_template), "menu:quickview-file");
+    translate_items(a->view_items, sizeof(view_template) / sizeof(*view_template), "menu:quickview-view");
+    translate_items(a->help_items, sizeof(help_template) / sizeof(*help_template), "menu:quickview-help");
+    a->menus[0] = (struct du_menu){C_("menu:quickview-bar", "&File"), a->file_items, 3};
+    a->menus[1] = (struct du_menu){C_("menu:quickview-bar", "&View"), a->view_items, 4};
+    a->menus[2] = (struct du_menu){C_("menu:quickview-bar", "&Help"), a->help_items, 1};
     u->menus = a->menus; u->menu_count = 3;
     struct du_rect zero = {0, 0, 0, 0};
     struct du_widget *canvas = du_add(u, DU_CANVAS, QV_CANVAS, zero, "");
@@ -330,7 +338,7 @@ void qv_event(struct du_ui *u, const struct du_event *e, void *user)
             const char *program = a->content != QV_EMPTY ? qv_edit_program(a->path) : NULL;
             if (program && a->edit) {
                 int r = a->edit(a->host, program, a->path);
-                if (r) du_message(u, QV_D_INFO, "Quick View", "The file could not be opened for editing.", DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
+                if (r) du_message(u, QV_D_INFO, _("Quick View"), _("The file could not be opened for editing."), DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
             }
             break;
         }
@@ -339,8 +347,8 @@ void qv_event(struct du_ui *u, const struct du_event *e, void *user)
         case QV_M_PAGE: set_page(a, !a->page); break;
         case QV_M_EXIT: if (a->quit) a->quit(a->host); break;
         case QV_M_ABOUT:
-            du_message(u, QV_D_INFO, "About Quick View", "CiukiOS Quick View - Classic computing, one woof at a time.\n"
-                       "Previews text, pictures (stb_image v2.30) and programs without opening them. Code: MIT.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+            du_message(u, QV_D_INFO, _("About Quick View"), _("CiukiOS Quick View - Classic computing, one woof at a time.\n"
+                       "Previews text, pictures (stb_image v2.30) and programs without opening them. Code: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
             break;
         default: break;
         }
