@@ -706,8 +706,7 @@ const struct render3d_backend *mach64_3d_backend(void)
         .layout=layout,.validate=validate,.enter=enter,.leave=leave,.execute=execute,
         .idle=idle,.quarantine=quarantine,.attach=mach64_3d_owner_attach,.max_size=64,.detach=detach,
         .texture_pool_bytes=texture_pool_bytes,.capabilities=&capabilities,.query_caps=query_caps,
-        .resident_bytes=(sizeof(struct mach64_3d_device)+4095u)&~4095u,
-        .whole_context_fallback=true};
+        .resident_bytes=(sizeof(struct mach64_3d_device)+4095u)&~4095u};
     return &backend;
 }
 

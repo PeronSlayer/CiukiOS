@@ -172,8 +172,10 @@ void gl_savage_end(unsigned w,unsigned h,unsigned frame,unsigned gpu_draws,uint6
         CHECK(gpu_draws==expected && gpu_fragments && !cpu_draws && !admission_switches);
         CHECK(!admission_refused[4] && !admission_refused[5]);
     } else {
-        /* VirtualBox GL backend: ADD is unqualified (TEXTURE_OPS 0); one such
-         * state retires the whole GL context, including buffered draws. */
-        CHECK(!gpu_draws && !gpu_fragments && cpu_draws==(admission_scope ? 4600u : 3000u) && admission_refused[4]);
+        /* VirtualBox GL backend: ADD is unqualified (TEXTURE_OPS 0). Since
+         * fx-gl-fallback only the 398 ADD HUD triangles are drawn on the CPU;
+         * the context stays on the model for the rest of the frame. */
+        CHECK(gpu_draws==(admission_scope ? 4202u : 2602u) && gpu_fragments && cpu_draws==398 &&
+              admission_refused[4]==398 && !admission_refused[5]);
     }
 }

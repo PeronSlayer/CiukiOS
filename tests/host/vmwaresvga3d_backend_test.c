@@ -415,19 +415,20 @@ static void service(void)
         if (flags&R3D_COPY) CHECK(!render3d_destroy_resource(&hardware,7,c,request.copy_target));
     }
     CHECK(M.draws==draws+63 && hardware.contexts[0].hardware);
-    /* ADD is unqualified here: the whole context retires to software, with
-     * no further FIFO batch for it. */
+    /* ADD is unqualified here: fx-gl-fallback draws that job on the scalar
+     * path (no FIFO batch) and keeps the context on the hardware; the next
+     * MODULATE job is a FIFO batch again. */
     uint64_t batches=M.batches;
     request.state.sampler[0].combine=R3D_ADD; request.flags=R3D_TEXTURED|R3D_CLEAR_COLOR; request.depth=request.copy_target=0;
     struct render3d_fence f; CHECK(!render3d_submit(&hardware,7,c,&request,sizeof(request),&f));
     while (hardware.queued) CHECK(render3d_step(&hardware)==1);
-    CHECK(!render3d_wait(&hardware,7,c,f,0) && M.batches==batches && !hardware.contexts[0].hardware);
+    CHECK(!render3d_wait(&hardware,7,c,f,0) && M.batches==batches && hardware.contexts[0].hardware);
     request.state.sampler[0].combine=R3D_MODULATE;
     CHECK(!render3d_submit(&hardware,7,c,&request,sizeof(request),&f));
     while (hardware.queued) CHECK(render3d_step(&hardware)==1);
-    CHECK(!render3d_wait(&hardware,7,c,f,0) && M.batches==batches);
+    CHECK(!render3d_wait(&hardware,7,c,f,0) && M.batches>batches && hardware.contexts[0].hardware);
     CHECK(!render3d_close(&hardware)); svga_model_destroy();
-    puts("PASS SVGA3D service: unqualified software, 63 flag combinations fenced on the model, refused ADD retires the whole context with zero batches");
+    puts("PASS SVGA3D service: unqualified software, 63 flag combinations fenced on the model, refused ADD drawn on the scalar path for that job only, hardware resumed");
 }
 static void eviction(void)
 {

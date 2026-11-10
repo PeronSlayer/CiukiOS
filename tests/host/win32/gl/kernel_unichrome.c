@@ -160,14 +160,12 @@ void gl_savage_end(unsigned w,unsigned h,unsigned frame,unsigned gpu_draws,uint6
         (unsigned long long)admission_refused[4],(unsigned long long)admission_refused[5],(unsigned long long)downloads);
     CHECK(admission_world && admission_entities);
     if (admission_scope==2) {
-        /* opengl32 refuses the fogged models after 1602 hardware-eligible
-         * triangles were journaled: the unsubmitted journal is replayed on
-         * the RAM checkpoint and the context stays software for the rest of
-         * its life; nothing else is refused and no kernel job ran. */
-        CHECK(!gpu_draws && !gpu_fragments && cpu_draws==3000 && admission_refused[2]==600 && !downloads);
+        /* fx-gl-fallback: opengl32 draws only the 600 fogged model triangles
+         * on the CPU, over a synchronised (downloaded) copy of the targets;
+         * the context stays on the engine for the other 2400 in every frame. */
+        CHECK(gpu_draws==2400 && gpu_fragments && cpu_draws==600 && admission_refused[2]==600 && downloads);
         CHECK(!admission_refused[0] && !admission_refused[1] && !admission_refused[3] && !admission_refused[4]);
-        if (!frame) CHECK(admission_gpu==1602 && admission_refused[5]==798 && admission_switches==1);
-        else CHECK(!admission_gpu && admission_refused[5]==2400 && !admission_switches);
+        CHECK(admission_gpu==2400 && !admission_refused[5] && admission_switches==2);
         return;
     }
     CHECK(admission_world_ok*100>=95*admission_world && admission_entities_ok*100>=95*admission_entities);

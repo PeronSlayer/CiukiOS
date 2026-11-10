@@ -571,8 +571,7 @@ const struct render3d_backend *sis3d_backend(void)
     static const struct render3d_backend b={.features=SIS3D_FEATURES,.qualified=qualified,.layout=layout,
         .validate=validate,.enter=enter,.leave=leave,.execute=execute,.idle=idle,.quarantine=quarantine,
         .attach=sis3d_owner_attach,.max_size=64,.detach=detach,.texture_pool_bytes=texture_pool_bytes,
-        .capabilities=&caps,.query_caps=query_caps,.resident_bytes=(sizeof(struct sis3d_device)+4095)&~4095u,
-        .whole_context_fallback=true};
+        .capabilities=&caps,.query_caps=query_caps,.resident_bytes=(sizeof(struct sis3d_device)+4095)&~4095u};
     return &b;
 }
 

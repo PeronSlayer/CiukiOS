@@ -379,6 +379,6 @@ const struct render3d_backend *virge3d_backend(void)
     static const struct render3d_backend backend={.features=R3D_FEATURES,
         .qualified=qualified,.layout=layout,.validate=validate,.enter=enter,.leave=leave,
         .execute=execute,.idle=idle,.quarantine=quarantine,.attach=attach,.max_size=1024,
-        .query_caps=query_caps,.whole_context_fallback=true};
+        .query_caps=query_caps};
     return &backend;
 }

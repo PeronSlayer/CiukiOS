@@ -38,5 +38,7 @@ class SvgaH1Tests(unittest.TestCase):
             if scope=='prefix':
                 self.assertEqual(int(gpu),2202); self.assertGreater(int(fragments),0); self.assertEqual(int(cpu),0)
             else:
-                self.assertEqual(int(gpu),0); self.assertEqual(int(cpu),4600 if scope=='complete-multipass' else 3000)
+                # fx-gl-fallback: only the 398 ADD HUD triangles on the CPU.
+                self.assertEqual(int(gpu),4202 if scope=='complete-multipass' else 2602)
+                self.assertGreater(int(fragments),0); self.assertEqual(int(cpu),398)
 if __name__=='__main__':unittest.main()

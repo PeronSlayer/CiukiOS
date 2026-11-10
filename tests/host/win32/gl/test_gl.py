@@ -240,6 +240,33 @@ class GLTests(unittest.TestCase):
   check_savage_h1(p.stdout)
   self.assertEqual(len(re.findall(r'^GL_T23_LEASE .* retained_targets=1 minimum_recheck=1 PASS$',p.stdout,re.M)),2)
   check_lease_flow(p.stdout,16)
+ def test_hardware_mixed_fallback(self):
+  # fx-gl-fallback: refused states are drawn on the CPU per draw, the
+  # context stays on render3d; one log line per distinct refused state and
+  # a per-second draw record; a real fault still retires hardware for good.
+  p=subprocess.run([str(self.binary),'--hardware-mixed'],capture_output=True,text=True,timeout=900)
+  print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+  self.assertIn('PASS fx-gl-fallback Quake III state mix',p.stdout)
+  self.assertEqual(len(re.findall(r'^GL_MIXED frame=',p.stdout,re.M)),10)
+  states=re.findall(r'^\[gl\] refused state c=(\d+) n=(\d+) reason=(\S+) (draw|clear) flags=([0-9a-f]+)(.*)$',p.stdout,re.M)
+  self.assertTrue(states,p.stdout)
+  for c,n,reason,kind,flags,rest in states:
+   self.assertRegex(rest,r' w=640 h=480$')
+  reasons={r for _,_,r,_,_,_ in states}
+  self.assertIn('fog',reasons)
+  self.assertTrue(any('t0=512x512' in rest for *_,rest in states),states)
+  # distinct per context: no signature line repeats
+  self.assertEqual(len({(c,flags,rest,reason) for c,n,reason,kind,flags,rest in states}),len(states))
+  draws=re.findall(r'^\[gl\] draws c=\d+ ms=(\d+) frames=(\d+) hw=(\d+) cpu=(\d+) refused=(\d+) switches=(\d+) cpu_frames=(\d+) states=(\d+) hardware=(\d) failed=(\d)$',p.stdout,re.M)
+  self.assertGreaterEqual(len(draws),3,p.stdout)
+  self.assertTrue(all(int(ms)>=1000 for ms,*_ in draws))
+  self.assertTrue(any(int(hw)>0 and int(cpu)>0 and fail=='0' and hwon=='1' for ms,fr,hw,cpu,ref,sw,cf,st,hwon,fail in draws))
+  self.assertTrue(any(int(cf)>0 for ms,fr,hw,cpu,ref,sw,cf,st,hwon,fail in draws))
+  self.assertRegex(p.stdout,r'(?m)^\[gl\] cpu frames c=\d+ frames=1 ')
+  # Only the real fault is permanent.
+  lost=re.findall(r'^\[gl\] hardware lost .* permanent=(\d)',p.stdout,re.M)
+  self.assertEqual(lost,['1'])
+  self.assertRegex(p.stdout,r'\[gl\] path=(?:scalar|mmx-sse1) phase=select reason=context_failed')
  def test_hardware_quake3_default_format_replay(self):
   p=subprocess.run([str(self.binary),'--hardware-quake3-default'],capture_output=True,text=True,timeout=900)
   print(p.stdout,end='');self.assertEqual(p.returncode,0,p.stdout+p.stderr)
@@ -343,14 +370,15 @@ class Sis300GLTests(unittest.TestCase):
     {(scope,w,h,str(f)) for scope in ('prefix','complete','complete-multipass')
      for w,h in (('640','480'),('1024','768')) for f in range(3)})
   for scope,w,h,frame,gpu,fragments,cpu,cpu_fragments in rows:
-   # ADD is outside the source-audited capability set; complete frames
-   # retire hardware for the whole context, including buffered draws.
+   # ADD is outside the source-audited capability set: fx-gl-fallback draws
+   # only the 398 ADD HUD triangles on the CPU, the context stays on the engine.
    if scope=='prefix':
     self.assertEqual(int(gpu),2202);self.assertGreater(int(fragments),0)
     self.assertEqual((int(cpu),int(cpu_fragments)),(0,0))
    else:
-    self.assertEqual((int(gpu),int(fragments)),(0,0))
-    self.assertEqual(int(cpu),4600 if scope=='complete-multipass' else 3000)
+    self.assertEqual(int(gpu),4202 if scope=='complete-multipass' else 2602)
+    self.assertGreater(int(fragments),0)
+    self.assertEqual(int(cpu),398)
     self.assertGreater(int(cpu_fragments),0)
 
 class VirgeGLTests(unittest.TestCase):
@@ -391,11 +419,11 @@ def check_unichrome_h1(output):
   for w,h in (('640','480'),('1024','768')) for f in range(3)}
  for scope,w,h,frame,gpu,fragments,cpu,cpu_fragments,queued,fog,software,downloads in rows:
   if scope=='refusal':
-   # opengl32 refuses the fogged models: its unsubmitted journal (1602
-   # eligible triangles in frame 0) is replayed in software and the
-   # context stays software; refused_fog and context_software are nonzero.
-   assert gpu==fragments==downloads=='0' and int(cpu)==3000 and int(cpu_fragments)>0 and int(fog)==600
-   assert (int(queued),int(software))==((1602,798) if frame=='0' else (0,2400))
+   # fx-gl-fallback: opengl32 draws only the 600 fogged model triangles on
+   # the CPU over a downloaded copy; the other 2400 stay on the engine in
+   # every frame and no draw is counted against a software context.
+   assert int(gpu)==int(queued)==2400 and int(fragments)>0 and int(cpu)==600 and int(cpu_fragments)>0
+   assert int(fog)==600 and software=='0' and int(downloads)>0
   else:
    assert int(gpu)==(4600 if scope=='complete-multipass' else 3000) and int(fragments)>0
    assert cpu==cpu_fragments==fog==software=='0'
@@ -464,7 +492,7 @@ def check_i830_h1(output,synthetic):
    assert gpu==fragments==queued==wgpu==egpu=='0'
    assert int(cpu)==int(direct)==count and int(cpu_fragments)>0
  if synthetic:
-  assert 'PASS Intel GL context: engine draw, unsupported fog migration, software remains pinned after fog is disabled' in output
+  assert 'PASS Intel GL context: engine draw, unsupported fog drawn on the CPU for that pass, engine draw again after fog is disabled' in output
  assert 'PASS Intel H1 production GL/GDI/wire' in output
 
 class Rage128GLTests(unittest.TestCase):

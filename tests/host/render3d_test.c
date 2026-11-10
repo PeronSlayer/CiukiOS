@@ -231,19 +231,20 @@ static void hardware(void)
     assert(!service.contexts[0].hardware && !service.contexts[0].resources[0].hardware);
     q=clear(t,0xabcdef); submit(1,c,&q); drain(); assert(!hardware_writes);
     assert(!render3d_close(&service));
-    /* Refusal after a completed GPU draw permanently selects the canonical
-     * scalar path; a later supported state cannot switch this context back. */
-    struct render3d_backend latch_family=fake_family;
-    latch_family.whole_context_fallback=true;
-    init(&latch_family); qualify=true; c=create(1,R3D_AUTO);
+    /* fx-gl-fallback: a refusal after a completed GPU draw runs that job on
+     * the canonical scalar path only; the context keeps its hardware
+     * residency and the next supported job is executed by the backend. */
+    init(&fake_family); qualify=true; c=create(1,R3D_AUTO);
     t=image(1,c,R3D_COLOR,16,16,NULL); q=clear(t,0xff112233);
     submit(1,c,&q); drain(); assert(hardware_writes==1);
     unsupported_command=true; q.clear_color=0xff445566;
     submit(1,c,&q); drain();
-    assert(!service.contexts[0].hardware && hardware_writes==1);
-    assert(!service.contexts[0].resources[0].offset && !service.contexts[0].resources[0].hardware);
+    assert(service.contexts[0].hardware && hardware_writes==1);
+    assert(service.contexts[0].resources[0].offset && service.contexts[0].resources[0].hardware &&
+           !service.contexts[0].resources[0].resident);
+    assert(*(uint32_t *)service.contexts[0].resources[0].shadow==0xff445566);
     unsupported_command=false; q.clear_color=0xff778899;
-    submit(1,c,&q); drain(); assert(hardware_writes==1);
+    submit(1,c,&q); drain(); assert(hardware_writes==2 && service.contexts[0].hardware);
     assert(*(uint32_t *)service.contexts[0].resources[0].shadow==0xff778899);
     assert(!render3d_close(&service));
     /* Quarantine retains every possibly referenced allocation, no retry. */
@@ -270,31 +271,27 @@ static int latch_download(void *ctx,struct render3d_resource *r)
 {
     (void)ctx;
     unsigned index=(unsigned)(r-service.contexts[0].resources);
-    assert(index<R3D_RESOURCES && !latch_seen[index] && service.busy && r->references==1);
+    assert(index<R3D_RESOURCES && !latch_seen[index] && service.busy && r->references>=1);
     latch_seen[index]=true; latch_downloads++; now+=15000;
     *(uint32_t *)r->shadow=0xff000000u|r->handle;
     return 0;
 }
-static void latch_unreserve(void *ctx)
-{
-    (void)ctx; latch_releases++;
-    assert(latch_downloads==R3D_RESOURCES && !service.contexts[0].hardware);
-    for (unsigned i=0;i<R3D_RESOURCES;i++) {
-        const struct render3d_resource *r=&service.contexts[0].resources[i];
-        assert(!r->stale && !r->hardware && !r->resident && !r->offset && !r->references);
-    }
-}
-static void paced_latch(void)
+static void latch_unreserve(void *ctx) { (void)ctx; latch_releases++; }
+/* fx-gl-fallback (Mesa classic-driver Fallback): a refused AUTO job of a
+ * download backend's hardware context synchronizes only its own stale
+ * attachment (after presenter retries), runs on the scalar path over that
+ * copy and leaves every other attachment GPU-resident; the next supported
+ * job runs on the backend, which reloads the written shadow. The context is
+ * never retired and the owner heap is not returned. */
+static void per_job_download(void)
 {
     struct render3d_backend backend=fake_family;
-    backend.whole_context_fallback=true; backend.download=latch_download;
+    backend.download=latch_download;
     backend.enter=latch_enter; backend.unreserve=latch_unreserve;
     init(&backend); qualify=true;
     uint32_t c=create(1,R3D_AUTO),target=0;
     latch_downloads=latch_releases=0; memset(latch_seen,0,sizeof(latch_seen));
     for (unsigned i=0;i<R3D_RESOURCES;i++) {
-        /* Start at the next free page so this readback fixture does not hit
-         * the separate allocator's 64-collision search bound. */
         service.heap_first=0x300000u+i*4096;
         uint32_t t=image(1,c,R3D_COLOR,1,1,NULL); if (!i) target=t;
         /* Completed hardware attachments with stale canonical shadows. */
@@ -302,34 +299,23 @@ static void paced_latch(void)
     }
     service.heap_first=0x300000u;
     struct render3d_request q=clear(target,0xffc0ffee);
-    struct render3d_fence f={0};
-    unsupported_command=true;
-    unsigned retries=0;
-    /* Presenter conflicts and every download share one call allowance. */
-    for (;;) {
-        uint64_t before=now,sequence=service.sequence;
-        latch_busy=3;
-        int e=render3d_submit(&service,1,c,&q,sizeof(q),&f);
-        assert(now-before<=35000 && !service.busy);
-        if (!e) break;
-        assert(e==-EAGAIN && !f.sequence && !service.queued && service.sequence==sequence);
-        assert(service.contexts[0].hardware && !latch_releases && !service.contexts[0].failure);
-        for (unsigned i=0;i<R3D_RESOURCES;i++) {
-            const struct render3d_resource *r=&service.contexts[0].resources[i];
-            assert(r->hardware && r->offset && r->resident && !r->references);
-            assert(r->stale==!latch_seen[i]);
-        }
-        assert(++retries<R3D_RESOURCES);
-    }
-    assert(retries>1 && latch_downloads==R3D_RESOURCES && latch_releases==1);
-    for (unsigned i=0;i<R3D_RESOURCES;i++) {
+    unsupported_command=true; latch_busy=3;
+    unsigned writes=hardware_writes;
+    submit(1,c,&q); drain();
+    assert(latch_downloads==1 && latch_seen[0] && !latch_releases && hardware_writes==writes);
+    assert(service.contexts[0].hardware && !service.contexts[0].failure);
+    const struct render3d_resource *first=&service.contexts[0].resources[0];
+    assert(*(uint32_t *)first->shadow==0xffc0ffee && !first->stale && !first->resident && first->hardware && first->offset);
+    for (unsigned i=1;i<R3D_RESOURCES;i++) {
         const struct render3d_resource *r=&service.contexts[0].resources[i];
-        assert(*(uint32_t *)r->shadow==(0xff000000u|r->handle));
+        assert(r->hardware && r->offset && r->resident && r->stale && !r->references);
     }
-    drain();
-    assert(*(uint32_t *)service.contexts[0].resources[0].shadow==0xffc0ffee);
+    unsupported_command=false; q.clear_color=0xff0badf0;
+    submit(1,c,&q); drain();
+    assert(hardware_writes==writes+1 && service.contexts[0].hardware && first->stale);
+    assert(*(uint32_t *)first->shadow==0xff0badf0); /* the fake engine writes the shadow */
     assert(!render3d_close(&service) && latch_releases==1 && !outstanding);
-    puts("paced latch PASS: 256 stale attachments, 15 ms downloads and presenter retries share a call budget; progress survives EAGAIN; ownership and heap released only after all shadows synchronize");
+    puts("per-job fallback PASS: a refused job of a GPU-resident context downloads only its own attachment after presenter retries, runs on the CPU, the context and 255 other resident attachments stay on hardware, the next job runs on the backend");
 }
 static void limits(void)
 {
@@ -512,7 +498,7 @@ int main(int argc,char **argv)
     canonical_rgb565();
     if (argc==2 && !strcmp(argv[1],"queued-close")) queued_close();
     else if (argc==2 && !strcmp(argv[1],"completed-receipts")) completed_receipts();
-    else { security(); software(); queues(); hardware(); paced_latch(); limits(); layouts(); diagnostic(); queued_close(); completed_receipts(); scalar_numeric_bounds(); }
+    else { security(); software(); queues(); hardware(); per_job_download(); limits(); layouts(); diagnostic(); queued_close(); completed_receipts(); scalar_numeric_bounds(); }
     assert(!outstanding);
     puts("universal 3D host model PASS"); fflush(stdout); return 0;
 }

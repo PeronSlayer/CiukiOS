@@ -340,6 +340,136 @@ void gl_hw_refusal_record(struct gl_context *c,unsigned mask,const struct sw_ver
   if (g) gl_dealloc(g);
   if (r) gl_dealloc(r);
 }
+static void hex(struct census_line *l,const char *s,uint32_t n) {
+  word(l,s);
+  char text[9]; unsigned used=0;
+  do { text[used++]="0123456789abcdef"[n&15]; n>>=4; } while (n);
+  while (used) { char d[2]={text[--used],0}; word(l,d); }
+}
+/* fx-gl-fallback: milliseconds for the once-per-second records; zero when
+ * the platform has no clock (the caller then counts frames instead). */
+uint64_t gl_now_ms(void) {
+#if defined(CIUKI_GL_NATIVE)
+  extern uint64_t ciuki_gl_native_now_ms(void);
+  return ciuki_gl_native_now_ms();
+#elif defined(W32_HOST_MODEL)
+  extern uint64_t gl_test_now_ms(void) __attribute__((weak));
+  return gl_test_now_ms ? gl_test_now_ms() : 0;
+#else
+  extern void *W32API GetModuleHandleA(const char *);
+  extern void *W32API GetProcAddress(void *,const char *);
+  static DWORD (W32API *tick)(void);
+  static unsigned bound;
+  if (!bound) {
+    bound=1;
+    void *module=GetModuleHandleA("kernel32.dll");
+    if (module) tick=GetProcAddress(module,"GetTickCount");
+  }
+  /* GetTickCount wraps after 49.7 days; differences of the low 32 bits stay
+   * exact, and zero is reserved for "no clock". */
+  static uint64_t high; static DWORD last;
+  if (!tick) return 0;
+  DWORD t=tick();
+  if (t<last) high+=(uint64_t)1<<32;
+  last=t;
+  return (high|t)+1;
+#endif
+}
+/* fx-gl-fallback (owner directive: no silent software fallback). One line
+ * per distinct refused state per context: enables (flags), blend factors,
+ * alpha and depth functions, colour mask, and per texture unit its size,
+ * internal format, MIN/MAG filters, S/T wraps and environment. The census
+ * class names the first encoder rule under the fully qualified reference
+ * profile; "device-caps" means only this adapter's capabilities refused it.
+ * Signatures are kept per HGLRC; past 32 they are counted, not logged. */
+void gl_hw_refused_state_record(struct gl_context *c,unsigned mask,const struct sw_vertex *v,const char *what) {
+  const struct sw_state *s=&c->sw;
+  unsigned flags=(s->depth_test ? 1u : 0)|(s->depth_write ? 2u : 0)|(s->alpha_test ? 4u : 0)|
+    (s->blend ? 8u : 0)|(s->fog ? 16u : 0)|(s->stencil_test ? 32u : 0)|(s->scissor ? 64u : 0)|
+    (s->unit[0].enabled ? 128u : 0)|(s->unit[1].enabled ? 256u : 0)|(s->color_mask!=~0u ? 512u : 0)|
+    (s->offset ? 1024u : 0)|(s->rgb565 ? 2048u : 0)|(s->depth24 ? 4096u : 0)|(s->color2 ? 8192u : 0)|
+    (s->color_disabled ? 16384u : 0)|(v ? 0 : 32768u);
+  uint32_t sig=2166136261u;
+#define MIX(x) (sig=(sig^(uint32_t)(x))*16777619u)
+  /* Only the state that applies: a disabled test keeps its old function. */
+  MIX(flags); MIX(v ? 0 : mask); MIX(s->color_mask);
+  if (s->blend) { MIX(s->sfactor); MIX(s->dfactor); }
+  if (s->alpha_test) { MIX(s->alpha_func); MIX(s->alpha_ref); }
+  if (s->depth_test) MIX(s->depth_func);
+  for (unsigned u=0;u<2;u++) if (v && s->unit[u].enabled && s->unit[u].texture) {
+    const struct sw_texture *t=s->unit[u].texture;
+    MIX(t->image[0].w); MIX(t->image[0].h); MIX(t->image[0].internal); MIX(t->min); MIX(t->mag);
+    MIX(t->wrap_s); MIX(t->wrap_t); MIX(s->unit[u].mode);
+  }
+  const char *reason=what;
+  if (!reason && v && s->offset) {
+    int64_t zmax=s->depth24 ? 16777215 : 65535;
+    for (unsigned i=0;i<3;i++) if ((int64_t)v[i].z+s->offset<0 || (int64_t)v[i].z+s->offset>zmax) reason=reasons[C_OFFSET];
+  }
+  struct gl_hw_command *g=0; struct render3d_request *r=0;
+  if (!reason) {
+    g=gl_alloc(sizeof(*g)); r=gl_alloc(sizeof(*r));
+    if (g && r) {
+      g->state=*s; g->clear_mask=mask; g->count=v ? 3 : 0;
+      g->clear_depth=s->depth24 ? 16777215u : 65535u;
+      if (v) memcpy(g->vertices,v,3*sizeof(*v));
+      unsigned n=verdict_command(c,g,r);
+      reason=n ? reasons[n] : "device-caps";
+    }
+    gl_dealloc(g); gl_dealloc(r);
+  }
+  if (!reason) reason="unknown";
+  for (const char *p=reason;*p;p++) MIX(*p);
+#undef MIX
+  for (unsigned i=0;i<c->refused_states && i<32;i++) if (c->refused_state[i]==sig) return;
+  if (c->refused_states>=32) { c->refused_states_unlogged++; return; }
+  c->refused_state[c->refused_states++]=sig;
+  struct census_line l={0};
+  word(&l,"[gl] refused state");
+  field(&l," c=",(uintptr_t)c->handle); field(&l," n=",c->refused_states);
+  word(&l," reason="); word(&l,reason); word(&l,v ? " draw" : " clear");
+  hex(&l," flags=",flags);
+  if (!v) hex(&l," mask=",mask);
+  if (s->blend) { hex(&l," blend=",(uint32_t)s->sfactor); hex(&l,"/",(uint32_t)s->dfactor); }
+  if (s->alpha_test) { hex(&l," alpha=",(uint32_t)s->alpha_func); field(&l,"/",(uint64_t)(unsigned)s->alpha_ref); }
+  if (s->depth_test) hex(&l," depth=",(uint32_t)s->depth_func);
+  if (s->color_mask!=~0u) hex(&l," cmask=",s->color_mask);
+  for (unsigned u=0;v && u<2;u++) if (s->unit[u].enabled && s->unit[u].texture) {
+    const struct sw_texture *t=s->unit[u].texture;
+    word(&l,u ? " t1=" : " t0="); number(&l,t->image[0].w); word(&l,"x"); number(&l,t->image[0].h);
+    hex(&l," i=",(uint32_t)t->image[0].internal);
+    hex(&l," f=",(uint32_t)t->min); hex(&l,"/",(uint32_t)t->mag);
+    hex(&l," w=",(uint32_t)t->wrap_s); hex(&l,"/",(uint32_t)t->wrap_t);
+    hex(&l," e=",(uint32_t)s->unit[u].mode);
+  }
+  field(&l," w=",s->width); field(&l," h=",s->height);
+  word(&l,"\n"); gl_debug_write(l.data,l.used);
+}
+/* fx-gl-fallback: once per second while a context runs, how many draws the
+ * provider executed (hw) and how many ran on the CPU (cpu), of which refused
+ * states (refused) with their hardware-to-CPU switches (switches), and the
+ * frames that ran whole on the CPU by hysteresis (cpu_frames). */
+void gl_hw_draw_record(struct gl_context *c,uint64_t ms,const uint64_t d[5]) {
+  struct census_line l={0};
+  word(&l,"[gl] draws");
+  field(&l," c=",(uintptr_t)c->handle); field(&l," ms=",ms); field(&l," frames=",c->window_frames);
+  field(&l," hw=",d[0]); field(&l," cpu=",d[1]); field(&l," refused=",d[2]);
+  field(&l," switches=",d[3]); field(&l," cpu_frames=",d[4]);
+  field(&l," states=",c->refused_states+c->refused_states_unlogged);
+  field(&l," hardware=",(uint64_t)gl_hw_active(c)); field(&l," failed=",c->hardware_failed);
+  word(&l,"\n"); gl_debug_write(l.data,l.used);
+}
+/* The hysteresis switch to whole CPU frames, at most once per second. */
+void gl_hw_frame_record(struct gl_context *c,uint64_t hardware,uint64_t refused,uint64_t switches) {
+  uint64_t now=gl_now_ms();
+  if (now && c->frame_log_ms && now-c->frame_log_ms<1000) return;
+  c->frame_log_ms=now ? now : 1;
+  struct census_line l={0};
+  word(&l,"[gl] cpu frames");
+  field(&l," c=",(uintptr_t)c->handle); field(&l," frames=",c->cpu_frames);
+  field(&l," hw=",hardware); field(&l," refused=",refused); field(&l," switches=",switches);
+  word(&l,"\n"); gl_debug_write(l.data,l.used);
+}
 static void emit(const struct gl_context *context,struct census_line *l) {
   static unsigned serial;
   unsigned record=++serial,offset=0,index=0;

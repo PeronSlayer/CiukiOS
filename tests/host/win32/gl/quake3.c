@@ -155,6 +155,9 @@ static void texture(unsigned name, unsigned size) {
 #if defined(GL_KERNEL_FAMILY_UNICHROME)
 static int h1_fog_models; /* VIA refusal scope: opengl32 refuses fogged models */
 #endif
+/* fx-gl-fallback mixed frames: fogged models, a 512x512 cutout texture
+ * (above every adapter's sampled size) and a fully fogged frame. */
+static int mixed_fog_models, mixed_large_cutouts, mixed_fog_all;
 static void frame(int multipass) {
   glDepthMask(GL_TRUE);
   glDepthFunc(GL_LEQUAL);
@@ -162,6 +165,7 @@ static void frame(int multipass) {
   glDisable(GL_ALPHA_TEST);
   glEnable(GL_DEPTH_TEST);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+  if (mixed_fog_all) glEnable(GL_FOG);
   glActiveTextureARB((GL_TEXTURE0_ARB + 1));
   glDisable(GL_TEXTURE_2D);
   glActiveTextureARB(GL_TEXTURE0_ARB);
@@ -183,7 +187,9 @@ static void frame(int multipass) {
     glBlendFunc(GL_DST_COLOR, GL_ZERO);
     glDepthFunc(GL_EQUAL);
     if (savage_frames) glTexCoordPointer(2,GL_FLOAT,16,&uv[0][2]);
+    if (mixed_fog_all) glDisable(GL_FOG); /* the lightmap pass stays on the GPU */
     draw(800);
+    if (mixed_fog_all) glEnable(GL_FOG);
     if (savage_frames) glTexCoordPointer(2,GL_FLOAT,16,uv);
     glDepthFunc(GL_LEQUAL);
     glDisable(GL_BLEND);
@@ -195,8 +201,10 @@ static void frame(int multipass) {
 #if defined(GL_KERNEL_FAMILY_UNICHROME)
   if (h1_fog_models) glEnable(GL_FOG);
 #endif
+  if (mixed_fog_models) glEnable(GL_FOG);
   mesh(300, 30, 0.25f, 1, 1);
   draw(300); /* models: 600 */
+  if (mixed_fog_models && !mixed_fog_all) glDisable(GL_FOG);
 #if defined(GL_KERNEL_FAMILY_UNICHROME)
   if (h1_fog_models) glDisable(GL_FOG);
 #endif
@@ -206,8 +214,10 @@ static void frame(int multipass) {
   glDepthMask(GL_FALSE);
   glEnable(GL_BLEND);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  if (mixed_large_cutouts) glBindTexture(GL_TEXTURE_2D, 2048);
   mesh(100, 20, 0, 0.75f, 1);
   draw(100); /* cutouts: 200 */
+  if (mixed_large_cutouts) glBindTexture(GL_TEXTURE_2D, 1024);
   glAlphaFunc(GL_GREATER, 0);
   glBlendFunc(GL_ONE, GL_ONE);
   glEnable(GL_POLYGON_OFFSET_FILL);
@@ -221,6 +231,7 @@ static void frame(int multipass) {
   glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_ADD);
   mesh(199, 40, 0, 0.5f, 0);
   draw(199); /* 2D HUD: 398 */
+  if (mixed_fog_all) glDisable(GL_FOG);
   assert(glGetError() == GL_NO_ERROR);
 }
 static unsigned checksum(unsigned w, unsigned h) {
@@ -964,6 +975,153 @@ void gl_quake3_lease_flow(int default_format) {
     p.cDepthBits);
 }
 
+
+/* fx-gl-fallback: Quake III's state mix through production GL/GDI/wire and
+ * the fake Savage. Fogged models and a 512x512 cutout texture are states the
+ * encoder cannot express: they are drawn on the CPU for those draws only and
+ * the context stays on render3d (Mesa classic-driver Fallback model). The
+ * mixed frames are compared with a software-only rendering of the same
+ * frames; a fully fogged frame triggers whole CPU frames (hysteresis) that
+ * end when the state returns; a real fault (the kernel drops the context)
+ * still retires hardware for good. */
+static uint64_t mixed_clock_ms;
+uint64_t gl_test_now_ms(void) { return mixed_clock_ms; }
+static void large_texture(unsigned name, unsigned size) {
+  unsigned char *data = malloc(size * size * 4); assert(data);
+  for (unsigned i = 0; i < size * size; i++) {
+    data[i*4] = 32 + (i * 5) % 224; data[i*4+1] = 48 + (i * 11) % 200;
+    data[i*4+2] = 96 + (i * 3) % 160; data[i*4+3] = (i % 7) ? 255 : 0;
+  }
+  glBindTexture(GL_TEXTURE_2D, name);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+  glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glBindTexture(GL_TEXTURE_2D, 1024);
+  free(data);
+}
+struct mixed_frame { unsigned gpu, cpu; uint8_t *pixels; };
+static void mixed_setup(unsigned w, unsigned h, unsigned *pixels, HDC *dc, HGLRC *rc) {
+  struct w32_dib dib = test_dib(pixels, w, h, 32, 0, 1);
+  *dc = w32_gdi_surface_dc(&dib, (POINT){0}, 0, 0); assert(*dc);
+  PIXELFORMATDESCRIPTOR p = {.nSize=40,.nVersion=1,.dwFlags=PFD_DOUBLEBUFFER|PFD_SUPPORT_OPENGL,
+    .cColorBits=32,.cDepthBits=16};
+  assert(SetPixelFormat(*dc, ChoosePixelFormat(*dc, &p), &p));
+  *rc = wglCreateContext(*dc); assert(*rc && wglMakeCurrent(*dc, *rc));
+  glViewport(0,0,w,h); glEnable(GL_SCISSOR_TEST); glScissor(0,0,w,h);
+  glEnableClientState(GL_VERTEX_ARRAY); glEnableClientState(GL_COLOR_ARRAY);
+  for (unsigned u=0;u<2;u++) {
+    glActiveTextureARB(GL_TEXTURE0_ARB+u); texture(1024+u,256>>u);
+    glClientActiveTextureARB(GL_TEXTURE0_ARB+u); glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+  }
+  glActiveTextureARB(GL_TEXTURE0_ARB); glClientActiveTextureARB(GL_TEXTURE0_ARB);
+  large_texture(2048, 512);
+  glFogi(GL_FOG_MODE, GL_LINEAR); glFogf(GL_FOG_START, 0); glFogf(GL_FOG_END, 2);
+  { float fog[4] = {0.5f, 0.25f, 0.125f, 1}; glFogfv(GL_FOG_COLOR, fog); }
+}
+/* Frame kinds: 0 plain, 1 mixed (fogged models + large cutouts), 2 all fog
+ * except the lightmap pass. */
+static const unsigned mixed_plan[] = {0, 1, 1, 2, 1, 1, 1, 1, 0, 0};
+#define MIXED_FRAMES (sizeof(mixed_plan) / sizeof(mixed_plan[0]))
+static void mixed_run(HDC dc, unsigned w, unsigned h, struct mixed_frame *out, unsigned frames, int hardware) {
+  extern unsigned gl_kernel_draws(void);
+  for (unsigned f = 0; f < frames; f++) {
+    unsigned kind = mixed_plan[f];
+    mixed_fog_models = mixed_large_cutouts = kind == 1; mixed_fog_all = kind == 2;
+    unsigned before = hardware ? gl_kernel_draws() : 0;
+#ifdef SW_PROFILE
+    uint64_t triangles = work[SW_TRIANGLE];
+#endif
+    frame(1);
+    out[f].pixels = malloc(w * h * 4); assert(out[f].pixels);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, out[f].pixels);
+    assert(SwapBuffers(dc) && glGetError() == GL_NO_ERROR);
+    mixed_clock_ms += 400;
+    out[f].gpu = hardware ? gl_kernel_draws() - before : 0;
+#ifdef SW_PROFILE
+    out[f].cpu = (unsigned)(work[SW_TRIANGLE] - triangles);
+#else
+    out[f].cpu = 0;
+#endif
+  }
+  mixed_fog_models = mixed_large_cutouts = mixed_fog_all = 0;
+}
+static void mixed_compare(const uint8_t *a, const uint8_t *b, unsigned n, unsigned *over2, unsigned *maximum) {
+  *over2 = *maximum = 0;
+  for (unsigned i = 0; i < n; i++) {
+    unsigned worst = 0;
+    for (unsigned k = 0; k < 3; k++) {
+      unsigned d = a[i*4+k] > b[i*4+k] ? a[i*4+k] - b[i*4+k] : b[i*4+k] - a[i*4+k];
+      if (d > worst) worst = d;
+    }
+    if (worst > 2) (*over2)++;
+    if (worst > *maximum) *maximum = worst;
+  }
+}
+void gl_quake3_mixed(void) {
+  extern void gl_hardware_native(int), gl_hardware_disable(void), gl_kernel_teardown(void);
+  extern void gl_kernel_mode(unsigned, unsigned), gl_kernel_fullscreen_setup(unsigned, unsigned);
+  extern void gl_kernel_process_exit(void);
+  extern unsigned gl_kernel_draws(void);
+  const unsigned w = 640, h = 480;
+  savage_frames = 1;
+  struct mixed_frame reference[MIXED_FRAMES], mixed[MIXED_FRAMES];
+  /* Software reference: no provider at all. */
+  gl_hardware_disable(); gl_hardware_native(0);
+  unsigned *pixels = calloc(w * h, 4); assert(pixels);
+  HDC dc; HGLRC rc;
+  mixed_setup(w, h, pixels, &dc, &rc);
+  mixed_run(dc, w, h, reference, MIXED_FRAMES, 0);
+  assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && DeleteDC(dc));
+  /* Production path over the fake Savage. */
+  gl_hardware_native(1); gl_kernel_mode(w, h); gl_kernel_fullscreen_setup(w, h);
+  mixed_clock_ms = 1000;
+  mixed_setup(w, h, pixels, &dc, &rc);
+  mixed_run(dc, w, h, mixed, MIXED_FRAMES, 1);
+  const char *renderer = (const char *)glGetString(GL_RENDERER);
+  assert(renderer && strstr(renderer, "render3d")); /* still on hardware */
+  for (unsigned f = 0; f < MIXED_FRAMES; f++) {
+    unsigned over2, maximum;
+    mixed_compare(mixed[f].pixels, reference[f].pixels, w * h, &over2, &maximum);
+    printf("GL_MIXED frame=%u kind=%u gpu_draws=%u cpu_draws=%u reference_cpu=%u over2=%u max_delta=%u\n",
+      f, mixed_plan[f], mixed[f].gpu, mixed[f].cpu, reference[f].cpu, over2, maximum);
+    assert(reference[f].cpu == 4600 && !reference[f].gpu);
+    /* Driver method: the GPU-versus-scalar difference is a diagnostic
+     * bound (the all-GPU frame 0 differs on edge texels too); frames
+     * drawn whole on the CPU over the synchronised copy are exact. */
+    assert(over2 * 200 <= w * h);
+    if (!mixed[f].gpu) assert(!memcmp(mixed[f].pixels, reference[f].pixels, w * h * 4));
+  }
+  /* Frame 0: all GPU. Mixed frames: the 600 fogged model and 200 large-
+   * texture cutout triangles on the CPU, the other 3800 on the GPU. */
+  assert(mixed[0].gpu == 4600 && !mixed[0].cpu);
+  assert(mixed[1].gpu == 3800 && mixed[1].cpu == 800);
+  assert(mixed[2].gpu == 3800 && mixed[2].cpu == 800);
+  /* Frame 3 fogs everything but the lightmap pass: 3000 refused draws and
+   * two hardware-to-CPU switches, over the hysteresis bound, so frame 4
+   * runs whole on the CPU; frame 5 retries the GPU (mixed). */
+  assert(mixed[3].gpu == 1600 && mixed[3].cpu == 3000);
+  assert(!mixed[4].gpu && mixed[4].cpu == 4600);
+  for (unsigned f = 5; f < 8; f++) assert(mixed[f].gpu == 3800 && mixed[f].cpu == 800);
+  /* The state returns: the GPU draws everything again, no permanent latch. */
+  assert(mixed[8].gpu == 4600 && !mixed[8].cpu && mixed[9].gpu == 4600 && !mixed[9].cpu);
+  for (unsigned f = 0; f < MIXED_FRAMES; f++) { free(mixed[f].pixels); free(reference[f].pixels); }
+  /* A real fault: the kernel drops the process's contexts. The journal is
+   * replayed on the CPU, the context selects the CPU path for good. */
+  gl_kernel_process_exit();
+  struct mixed_frame lost[2];
+  mixed_run(dc, w, h, lost, 1, 1);
+  unsigned draws = gl_kernel_draws();
+  mixed_run(dc, w, h, lost + 1, 1, 1);
+  renderer = (const char *)glGetString(GL_RENDERER);
+  assert(renderer && !strstr(renderer, "render3d") && gl_kernel_draws() == draws);
+  assert(!lost[1].gpu && lost[1].cpu == 4600);
+  free(lost[0].pixels); free(lost[1].pixels);
+  assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && DeleteDC(dc));
+  free(pixels);
+  gl_kernel_teardown(); gl_kernel_mode(640, 480); gl_hardware_native(0); savage_frames = 0;
+  mixed_clock_ms = 0;
+  puts("PASS fx-gl-fallback Quake III state mix: fog and 512x512 cutouts drawn on the CPU per draw, context kept on render3d, mixed frames match the software reference, hysteresis frames end, real fault retires hardware for good");
+}
 #endif /* Savage-only T23 lease evidence */
 
 #endif /* family H1 replay */

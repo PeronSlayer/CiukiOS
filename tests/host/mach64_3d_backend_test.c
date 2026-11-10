@@ -655,7 +655,8 @@ static void fallback(void)
     mach64_3d_backend()->quarantine(&M.device);
     CHECK(M.device.lost && !M.device.contained && M.engine.quarantined && !M.engine.cpu_safe && !M.writes);
     close_services();
-    /* Whole-context fallback: one refused AUTO job retires hardware. */
+    /* fx-gl-fallback: a refused AUTO job runs on the scalar path only; the
+     * next supported job is executed by the engine again. */
     services(128,96,true,true,true);
     static struct render3d_request q;
     struct texspec t={R3D_ARGB8888,64,64,0};
@@ -666,8 +667,9 @@ static void fallback(void)
     CHECK(!submit(&hw,&a,&q) && M.draws>draws); CHECK(!submit(&sw,&b,&q));
     q.flags=R3D_TEXTURED; q.state.sampler[0].filter=R3D_TRILINEAR; draws=M.draws;
     CHECK(!submit(&hw,&a,&q) && M.draws==draws); CHECK(!submit(&sw,&b,&q));
+    CHECK(hw.contexts[0].hardware);
     q.state.sampler[0].filter=R3D_BILINEAR;
-    CHECK(!submit(&hw,&a,&q) && M.draws==draws); CHECK(!submit(&sw,&b,&q));
+    CHECK(!submit(&hw,&a,&q) && M.draws>draws && hw.contexts[0].hardware); CHECK(!submit(&sw,&b,&q));
     compare(&a,&b,64,64,false,false,false);
     destroy(&a,&b);
     /* Texture pool pressure: LRU eviction and re-upload keep results. */
@@ -689,9 +691,11 @@ static void fallback(void)
     }
     compare(&a,&b,64,64,false,false,false);
     destroy(&a,&b);
-    printf("PASS mach64 fallback: unqualified chip software-only, whole-context latch after a refused AUTO state, texture eviction and re-upload\n");
+    printf("PASS mach64 fallback: unqualified chip software-only, per-job scalar draw of a refused AUTO state with hardware resumed, texture eviction and re-upload\n");
     close_services();
-    /* A software work-budget retry must not undo the whole-context latch. */
+    /* fx-gl-fallback: a refused job above the scalar budget of a software
+     * context is admitted for a hardware context (bounded by the hardware
+     * work limit, executed in scalar slices); the context stays hardware. */
     services(256,256,true,true,true);
     a=make_set(&hw,R3D_AUTO,256,256,0,0);
     memset(&q,0,sizeof(q)); q.flags=R3D_CLEAR_COLOR; q.count=6;
@@ -699,9 +703,9 @@ static void fallback(void)
     for (unsigned i=0;i<6;i++) q.vertices[i]=(struct render3d_vertex){i%3==1 ? 256<<16 : 0,
         i%3==2 ? 256<<16 : 0,0,65536,0xffffffffu,0,0};
     draws=M.draws;
-    CHECK(submit(&hw,&a,&q)==-EAGAIN && !hw.contexts[0].hardware && M.draws==draws);
+    CHECK(!submit(&hw,&a,&q) && hw.contexts[0].hardware && M.draws==draws);
     q.count=0; memset(q.vertices,0,sizeof(q.vertices)); memset(&q.state,0,sizeof(q.state));
-    CHECK(!submit(&hw,&a,&q) && M.draws==draws);
+    CHECK(!submit(&hw,&a,&q) && hw.contexts[0].hardware);
     CHECK(!render3d_destroy_context(&hw,7,a.ctx)); close_services();
 }
 
