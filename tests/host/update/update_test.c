@@ -3,6 +3,9 @@
  * path rules, payload offsets, trial settings, and real ECDSA P-256 DER
  * signatures made by openssl (tests/host/test_update_package.py drives it:
  * argv = manifest file, signature file, public point hex, optional package).
+ * fx-delta-update: the cup=2 `file patch` grammar, the in-place rule and the
+ * CDL1 decoder (fs/update_delta.c); `update_test --delta <base> <delta> <out>`
+ * applies a delta file through the kernel's decoder for the Python suite.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/update.h>
 #include <ciuki/sha256.h>
@@ -160,16 +163,157 @@ static void test_package(const char *package_path, const char *pub_hex)
     for (unsigned i = 0; i < h.files; i++) {
         struct update_entry e; CHECK(update_manifest_entry((const char *)p + 16, m, &h, i, &e) == 0);
         if (e.action == UPDATE_REMOVE) continue;
-        uint8_t d[32]; sha256(p + 16 + m + s + e.payload_offset, e.size, d);
-        if (memcmp(d, e.sha256, 32)) fprintf(stderr, "payload hash mismatch: %s\n", e.path);
-        CHECK(!memcmp(d, e.sha256, 32));
+        /* fx-delta-update: a patch's payload is its delta, signed by its own hash */
+        const uint8_t *want = e.action == UPDATE_PATCH ? e.delta_sha256 : e.sha256;
+        uint8_t d[32]; sha256(p + 16 + m + s + e.payload_offset, update_entry_payload(&e), d);
+        if (memcmp(d, want, 32)) fprintf(stderr, "payload hash mismatch: %s\n", e.path);
+        CHECK(!memcmp(d, want, 32));
     }
-    printf("package: files=%u payload=%u version=%s\n", h.files, pl, h.version);
+    unsigned patches = 0;
+    for (unsigned i = 0; i < h.files; i++) { struct update_entry e; if (!update_manifest_entry((const char *)p + 16, m, &h, i, &e) && e.action == UPDATE_PATCH) patches++; }
+    printf("package: files=%u payload=%u version=%s cup=%u patches=%u\n", h.files, pl, h.version, h.cup, patches);
     free(p);
+}
+/* ---- fx-delta-update ---- */
+#define H64(c) c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c
+static const char patch_manifest[] =
+    "cup=2\nversion=1.0.2 test\ncreated=2026-11-10T00:00:00Z\nbase_image_sha256=unknown\n"
+    "base_identity=89abcdef89abcdef89abcdef89abcdef89abcdef89abcdef89abcdef89abcdef\n"
+    "target_identity=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+    "file replace 100 " H64("1") " /System/VMM.ELF\n"
+    "file patch 54607872 " H64("2") " 54607872 " H64("3") " 23811 " H64("4") " /System/DOS/UNIFIED.IMG\n"
+    "file add 10 " H64("5") " /Programs/x y\n"
+    "file replace 318 " H64("6") " /System/SFC.LST\n";
+static void test_patch_manifest(void)
+{
+    struct update_header h; struct update_entry e;
+    CHECK(update_manifest_parse(patch_manifest, sizeof(patch_manifest) - 1, &h) == 0 && h.cup == 2 && h.files == 4);
+    CHECK(update_manifest_entry(patch_manifest, sizeof(patch_manifest) - 1, &h, 1, &e) == 0 && e.action == UPDATE_PATCH &&
+          e.size == 54607872u && e.base_size == 54607872u && e.delta_size == 23811u && e.payload_offset == 100 &&
+          e.sha256[0] == 0x22 && e.base_sha256[31] == 0x33 && e.delta_sha256[5] == 0x44 && !strcmp(e.path, "/System/DOS/UNIFIED.IMG"));
+    CHECK(update_entry_payload(&e) == 23811u);
+    /* the payload counts the delta, not the file it rebuilds */
+    CHECK(update_manifest_entry(patch_manifest, sizeof(patch_manifest) - 1, &h, 2, &e) == 0 && e.payload_offset == 100 + 23811 &&
+          !strcmp(e.path, "/Programs/x y") && e.base_size == 0 && e.delta_size == 0);
+    CHECK(update_manifest_entry(patch_manifest, sizeof(patch_manifest) - 1, &h, 3, &e) == 0 && e.payload_offset == 100 + 23811 + 10);
+    CHECK(update_payload_total(patch_manifest, sizeof(patch_manifest) - 1, &h) == 100 + 23811 + 10 + 318);
+    /* cup=1 never carries a patch (an older agent's grammar); cup=3 is newer than this agent */
+    char text[sizeof(patch_manifest)];
+    memcpy(text, patch_manifest, sizeof(text)); text[4] = '1';
+    CHECK(update_manifest_parse(text, sizeof(text) - 1, &h) == -22);
+    memcpy(text, patch_manifest, sizeof(text)); text[4] = '3';
+    CHECK(update_manifest_parse(text, sizeof(text) - 1, &h) == -22 && h.cup == 3);
+    const char *bad[] = {
+        /* delta smaller than its header */
+        "file patch 5 " H64("2") " 5 " H64("3") " 15 " H64("4") " /Programs/x\n",
+        /* a missing field: the path would be read as the delta hash */
+        "file patch 5 " H64("2") " 5 " H64("3") " 20 /Programs/x\n",
+        "file patch 5 " H64("2") " 5 " H64("3") " 20 " H64("4") "\n",
+        "file patch 5 " H64("2") " x " H64("3") " 20 " H64("4") " /Programs/x\n",
+        "file patch 5 " H64("2") " 5 " H64("z") " 20 " H64("4") " /Programs/x\n",
+        "file patch 5 " H64("2") " 5 " H64("3") " 20 " H64("4") " /System/Update/x\n",
+    };
+    const char head[] = "cup=2\nversion=x\ncreated=y\nbase_image_sha256=unknown\n"
+        "base_identity=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+        "target_identity=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+        char m[1024]; snprintf(m, sizeof(m), "%s%s", head, bad[i]);
+        int r = update_manifest_parse(m, strlen(m), &h);
+        if (r == 0) fprintf(stderr, "accepted bad patch line %u\n", i);
+        CHECK(r < 0);
+    }
+    /* the in-place rule: 8 MiB and up, never the files the loader reads */
+    CHECK(update_in_place("/System/DOS/UNIFIED.IMG", 54607872u) && !update_in_place("/System/DOS/UNIFIED.IMG", (8u << 20) - 1));
+    CHECK(update_in_place("/System/DOS/UNIFIED.IMG", 8u << 20));
+    CHECK(!update_in_place("/System/VMM.ELF", 64u << 20) && !update_in_place("/system/dos/kernel.sys", 64u << 20));
+}
+/* An in-memory delta/base/target for the decoder. */
+struct mem { const uint8_t *delta, *source; uint32_t delta_bytes; uint8_t out[256]; uint32_t used; int fail_at; };
+static int mem_delta(void *c, uint32_t at, void *buf, uint32_t n) { struct mem *m = c; memcpy(buf, m->delta + at, n); return 0; }
+static int mem_source(void *c, uint32_t at, void *buf, uint32_t n) { struct mem *m = c; memcpy(buf, m->source + at, n); return 0; }
+static int mem_sink(void *c, const void *buf, uint32_t n)
+{
+    struct mem *m = c;
+    if (m->fail_at >= 0 && m->used + n > (uint32_t)m->fail_at) return -5;
+    if (m->used + n > sizeof(m->out)) return -27;
+    memcpy(m->out + m->used, buf, n); m->used += n; return 0;
+}
+static void put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+static int run_mem(struct mem *m, const uint8_t *delta, uint32_t n, uint32_t source_bytes, uint32_t target, uint8_t digest[32])
+{
+    m->delta = delta; m->delta_bytes = n; m->used = 0;
+    struct update_delta_io io = { .ctx = m, .delta_bytes = n, .source_bytes = source_bytes, .delta = mem_delta, .source = mem_source, .sink = mem_sink };
+    uint8_t buf[16]; struct sha256_ctx h; sha256_init(&h);
+    int e = update_delta_apply(&io, target, buf, sizeof(buf), &h);
+    sha256_final(&h, digest);
+    return e;
+}
+static void test_delta(void)
+{
+    static const uint8_t base[41] = "0123456789abcdefghijklmnopqrstuvwxyzABCD";   /* 40 bytes used */
+    /* target = base[10..30) + "NEW!" + base[0..10): COPY 20 @10, ADD 4, COPY 10 @0 */
+    uint8_t d[64]; uint32_t n = 0;
+    memcpy(d, "CDL1", 4); put32(d + 4, 40); put32(d + 8, 34); put32(d + 12, 3); n = 16;
+    put32(d + n, 0x80000000u | 20); put32(d + n + 4, 10); n += 8;
+    put32(d + n, 4); memcpy(d + n + 4, "NEW!", 4); n += 8;
+    put32(d + n, 0x80000000u | 10); put32(d + n + 4, 0); n += 8;
+    static const uint8_t want[] = "abcdefghijklmnopqrstNEW!0123456789";
+    struct mem m = { .source = base, .fail_at = -1 }; uint8_t digest[32], expect[32];
+    sha256(want, 34, expect);
+    CHECK(run_mem(&m, d, n, 40, 34, digest) == 0 && m.used == 34 && !memcmp(m.out, want, 34) && !memcmp(digest, expect, 32));
+    /* a dry run (no sink) hashes the same bytes */
+    { struct update_delta_io io = { .ctx = &m, .delta_bytes = n, .source_bytes = 40, .delta = mem_delta, .source = mem_source, .sink = 0 };
+      m.delta = d; uint8_t buf[16]; struct sha256_ctx h; sha256_init(&h);
+      CHECK(update_delta_apply(&io, 34, buf, sizeof(buf), &h) == 0); sha256_final(&h, digest); CHECK(!memcmp(digest, expect, 32)); }
+    /* refusals: every one before a byte moves past a bound */
+    CHECK(run_mem(&m, d, n, 41, 34, digest) == -22);                 /* base of another size */
+    CHECK(run_mem(&m, d, n, 40, 35, digest) == -22);                 /* another target size */
+    CHECK(run_mem(&m, d, n - 1, 40, 34, digest) == -22);             /* truncated */
+    uint8_t x[80]; memcpy(x, d, n); x[n] = 0;
+    CHECK(run_mem(&m, x, n + 1, 40, 34, digest) == -22);             /* bytes after the last op */
+    memcpy(x, d, n); put32(x + 20, 31);                              /* COPY 20 @31: past the base */
+    CHECK(run_mem(&m, x, n, 40, 34, digest) == -22);
+    memcpy(x, d, n); put32(x + 16, 0x80000000u | 0);                 /* zero length */
+    CHECK(run_mem(&m, x, n, 40, 34, digest) == -22);
+    memcpy(x, d, n); put32(x + 16, 0x80000000u | 30);                /* longer than the target left */
+    CHECK(run_mem(&m, x, n, 40, 34, digest) == -22);
+    memcpy(x, d, n); put32(x + 12, 2);                               /* fewer ops than bytes */
+    CHECK(run_mem(&m, x, n, 40, 34, digest) == -22);
+    memcpy(x, d, n); put32(x + 12, UPDATE_DELTA_OPS_MAX + 1);
+    CHECK(run_mem(&m, x, n, 40, 34, digest) == -22);
+    memcpy(x, d, n); x[0] = 'X';
+    CHECK(run_mem(&m, x, n, 40, 34, digest) == -22);
+    memcpy(x, d, n); put32(x + 24, 0x7fffffffu);                     /* ADD longer than the delta */
+    CHECK(run_mem(&m, x, n, 40, 34, digest) == -22);
+    /* the sink's error comes back as it is */
+    m.fail_at = 22; CHECK(run_mem(&m, d, n, 40, 34, digest) == -5); m.fail_at = -1;
+}
+/* --delta <base> <delta> <out>: the kernel decoder over files (stdio). */
+struct files { FILE *delta, *source, *out; };
+static int f_read(FILE *f, uint32_t at, void *buf, uint32_t n) { return fseek(f, (long)at, SEEK_SET) || fread(buf, 1, n, f) != n ? -5 : 0; }
+static int f_delta(void *c, uint32_t at, void *buf, uint32_t n) { return f_read(((struct files *)c)->delta, at, buf, n); }
+static int f_source(void *c, uint32_t at, void *buf, uint32_t n) { return f_read(((struct files *)c)->source, at, buf, n); }
+static int f_sink(void *c, const void *buf, uint32_t n) { return fwrite(buf, 1, n, ((struct files *)c)->out) == n ? 0 : -5; }
+static int apply_files(const char *base, const char *delta, const char *out)
+{
+    struct files f = { fopen(delta, "rb"), fopen(base, "rb"), fopen(out, "wb") };
+    if (!f.delta || !f.source || !f.out) { fprintf(stderr, "cannot open files\n"); return 2; }
+    fseek(f.delta, 0, SEEK_END); fseek(f.source, 0, SEEK_END);
+    struct update_delta_io io = { .ctx = &f, .delta_bytes = (uint32_t)ftell(f.delta), .source_bytes = (uint32_t)ftell(f.source),
+                                  .delta = f_delta, .source = f_source, .sink = f_sink };
+    uint32_t sb, tb, ops;
+    int e = update_delta_header(&io, &sb, &tb, &ops);
+    static uint8_t buf[4096]; struct sha256_ctx h; sha256_init(&h);
+    if (!e) e = update_delta_apply(&io, tb, buf, sizeof(buf), &h);
+    uint8_t d[32]; char hex[65]; sha256_final(&h, d); update_hex(d, 32, hex, sizeof(hex));
+    fclose(f.delta); fclose(f.source); fclose(f.out);
+    printf("delta: result=%d bytes=%u ops=%u sha256=%s\n", e, tb, ops, hex);
+    return e != 0;
 }
 int main(int argc, char **argv)
 {
-    test_manifest(); test_paths(); test_trial(); test_hex();
+    if (argc == 5 && !strcmp(argv[1], "--delta")) return apply_files(argv[2], argv[3], argv[4]);
+    test_manifest(); test_paths(); test_trial(); test_hex(); test_patch_manifest(); test_delta();
     if (argc >= 4) test_signature(argv[1], argv[2], argv[3]);
     if (argc >= 5) test_package(argv[4], argv[3]);
     printf("update_test: %u failures\n", failures);

@@ -5,6 +5,14 @@
  * rollback copy present), the interrupted operation must resume to the same
  * final state, and both FAT copies must scan clean. The package signature is
  * stubbed here (update_test.c covers BearSSL with real keys).
+ * fx-delta-update: a cup=2 package of CDL1 patches (the kernel through
+ * <path>.cup, a disk-image-like file rewritten in place): a wrong base, a
+ * damaged delta and a delta that does not give the signed file are refused
+ * at staging; the staged files are the deltas; the apply's space check is the
+ * exact peak of plan_space (one byte less is refused); a rollback copy that
+ * is not the base fails the apply, which restores the set; every device
+ * event of the staging, the apply (in-place rewrite included) and the
+ * rollback is cut once.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define main storage_fixture_main
 #include "test_storage.c"
@@ -41,7 +49,7 @@ static void write_file(const char *path, const void *data, size_t n)
 static bool file_is(const char *path, const void *data, size_t n)
 {
     struct fat_entry e; if (vfs_stat(&table, path, &e) || e.size != n) return false;
-    static uint8_t buf[8192]; int h = vfs_open(&table, path, VFS_READ, VFS_DENY_WRITE, 0); if (h < 0) return false;
+    static uint8_t buf[1u << 17]; int h = vfs_open(&table, path, VFS_READ, VFS_DENY_WRITE, 0); if (h < 0) return false;
     size_t got = 0; int r = vfs_read(&table, h, buf, sizeof(buf), &got); (void)vfs_close(&table, h);
     return !r && got == n && !memcmp(buf, data, n);
 }
@@ -142,14 +150,16 @@ static void check_new(void)
 }
 /* Bootable after any cut: the kernel file, or its rollback copy for the
  * loader's second path (elf.inc rollback_kernel), is always complete. */
+static const uint8_t *next_kernel = new_kernel; static uint32_t next_kernel_bytes = NEW_KERNEL; /* the scenario's new kernel */
 static void check_bootable(void)
 {
-    bool kernel = file_is("C:/System/VMM.ELF", old_kernel, sizeof(old_kernel)) || file_is("C:/System/VMM.ELF", new_kernel, sizeof(new_kernel));
+    bool kernel = file_is("C:/System/VMM.ELF", old_kernel, sizeof(old_kernel)) || file_is("C:/System/VMM.ELF", next_kernel, next_kernel_bytes);
     bool copy = file_is("C:/System/Rollback/System/VMM.ELF", old_kernel, sizeof(old_kernel));
     if (!kernel) CHECK(copy);
-    /* A partially written kernel is never published under its final name. */
+    /* A partially written kernel is never published under its final name
+     * (fx-delta-update: a patched kernel too: never in place). */
     struct fat_entry e;
-    if (!vfs_stat(&table, "C:/System/VMM.ELF", &e)) CHECK(e.size == OLD_KERNEL || e.size == NEW_KERNEL);
+    if (!vfs_stat(&table, "C:/System/VMM.ELF", &e)) CHECK(e.size == OLD_KERNEL || e.size == next_kernel_bytes);
 }
 static void scans_clean(void)
 {
@@ -343,6 +353,266 @@ static void cuts(void)
     (void)vfs_rmdir(&table, "C:/System/Update"); (void)vfs_rmdir(&table, "C:/Programs");
     stop(s, true); bootlog_reset(); media[0].undo_count = 0;
 }
+/* fx-delta-update (space-check class): a resumed apply (cut half way, the
+ * rollback set is this update's) that finds no room no longer just cancels
+ * the package over a half-changed system: it restores the set (H2 path). */
+static void resumed_apply_no_room(void)
+{
+    struct storage *s = start(); OK(storage_enable_write(s, 2)); install_old(); OK(stage_work()); durable_baseline(s); bootlog_reset();
+    unsigned events = count_events(apply_work);
+    s = start(); OK(storage_enable_write(s, 2));
+    media[0].cut_at = media[0].events + events / 2;
+    CHECK(apply_work() < 0 && media[0].cut);
+    discard_cut(s); bootlog_reset();
+    s = start(); OK(storage_enable_write(s, 2));
+    CHECK(present("C:/System/Update/PENDING") && present("C:/System/Rollback/MANIFEST.CUP"));
+    CHECK(!file_is("C:/System/VMM.ELF", old_kernel, sizeof(old_kernel)) || !file_is("C:/Programs/desktop", old_desktop, sizeof(old_desktop)) ||
+          present("C:/Programs/newtool"));                                           /* something changed already */
+    uint64_t free_bytes = 0; uint32_t cluster = 0; OK(vfs_free_space(&table, 2, &free_bytes, &cluster));
+    update_apply_margin_bytes = free_bytes + 1;
+    struct update_result out;
+    int e = update_boot_apply(&table, 2, &out);
+    update_apply_margin_bytes = 1u << 20;
+    if (e != -FS_ENOSPC || !out.rolled_back) fprintf(stderr, "resumed apply without room: error=%d rolled_back=%u\n", e, out.rolled_back);
+    CHECK(e == -FS_ENOSPC && out.rolled_back);
+    check_old(true);
+    CHECK(!present("C:/System/Update/PENDING") && !present("C:/System/Update/Stage"));
+    const char *paths[] = { "C:/System/VMM.ELF", "C:/Programs/desktop", "C:/Programs/oldtool", "C:/System/SFC.LST", "C:/System/Update/APPLIED.TXT" };
+    for (unsigned i = 0; i < sizeof(paths) / sizeof(*paths); i++) { e = vfs_delete(&table, paths[i]); CHECK(!e || e == -FS_ENOENT); }
+    (void)vfs_rmdir(&table, "C:/System/Update"); (void)vfs_rmdir(&table, "C:/Programs");
+    stop(s, true); bootlog_reset(); media[0].undo_count = 0;
+    puts("PASS fx-delta-update: a resumed apply without room restores the rollback set instead of cancelling over changed files");
+}
+/* ---- fx-delta-update: a cup=2 package of CDL1 patches ---- */
+#define OLD_IMAGE 65536u
+#define NEW_IMAGE (65536u + 1024u)
+#define PATCHED_KERNEL (OLD_KERNEL + 300u)
+static uint8_t old_image[OLD_IMAGE], new_image[NEW_IMAGE], patched_kernel[PATCHED_KERNEL];
+static uint8_t kernel_delta[256 + 300], image_delta[512 + 1024 + 100]; static uint32_t kernel_delta_bytes, image_delta_bytes;
+static char patch_sfc[512], patch_identity[UPDATE_HEX];
+static uint8_t patch_package[8192]; static uint32_t patch_package_bytes;
+struct dbuild { uint8_t *d; uint32_t n, ops; uint8_t *t; uint32_t tn; const uint8_t *src; };
+static void d_begin(struct dbuild *b, uint32_t source, uint32_t target)
+{ memcpy(b->d, "CDL1", 4); fs_wr32(b->d + 4, source); fs_wr32(b->d + 8, target); b->n = 16; b->ops = 0; b->tn = 0; }
+static void d_copy(struct dbuild *b, uint32_t from, uint32_t length)
+{ fs_wr32(b->d + b->n, 0x80000000u | length); fs_wr32(b->d + b->n + 4, from); b->n += 8; b->ops++; memcpy(b->t + b->tn, b->src + from, length); b->tn += length; }
+static void d_add(struct dbuild *b, const uint8_t *literal, uint32_t length)
+{ fs_wr32(b->d + b->n, length); memcpy(b->d + b->n + 4, literal, length); b->n += 4 + length; b->ops++; memcpy(b->t + b->tn, literal, length); b->tn += length; }
+static uint32_t d_end(struct dbuild *b) { fs_wr32(b->d + 12, b->ops); return b->n; }
+static void patch_fixture(void)
+{
+    fill(old_image, sizeof(old_image), 'U');
+    for (uint32_t i = 0; i < OLD_IMAGE; i += 4096) memset(old_image + i, 0, 512);       /* a disk image's empty sectors */
+    static uint8_t italian[1024], fix[100];
+    for (unsigned i = 0; i < sizeof(italian); i++) italian[i] = (uint8_t)"Benvenuto in CiukiDOS "[i % 22];
+    fill(fix, sizeof(fix), 'Z');
+    /* the image: an inserted region (the new COMMAND.COM grew) and a rewritten one */
+    struct dbuild b = { .d = image_delta, .t = new_image, .src = old_image };
+    d_begin(&b, OLD_IMAGE, NEW_IMAGE);
+    d_copy(&b, 0, 20000); d_add(&b, italian, sizeof(italian)); d_copy(&b, 20000, 20000); d_add(&b, fix, sizeof(fix));
+    d_copy(&b, 40100, OLD_IMAGE - 40100);
+    image_delta_bytes = d_end(&b); CHECK(b.tn == NEW_IMAGE && image_delta_bytes <= sizeof(image_delta));
+    /* the kernel: 300 new bytes in the middle */
+    static uint8_t code[300]; fill(code, sizeof(code), 'K');
+    struct dbuild k = { .d = kernel_delta, .t = patched_kernel, .src = old_kernel };
+    d_begin(&k, OLD_KERNEL, PATCHED_KERNEL); d_copy(&k, 0, 1000); d_add(&k, code, sizeof(code)); d_copy(&k, 1000, OLD_KERNEL - 1000);
+    kernel_delta_bytes = d_end(&k); CHECK(k.tn == PATCHED_KERNEL && kernel_delta_bytes <= sizeof(kernel_delta));
+    char kh[65], ih[65];
+    hexof(patched_kernel, sizeof(patched_kernel), kh); hexof(new_image, sizeof(new_image), ih);
+    snprintf(patch_sfc, sizeof(patch_sfc), "; CiukiOS System File Checker baseline: sha256 size path\n%s %u /System/DOS/UNIFIED.IMG\n%s %u /System/VMM.ELF\n",
+             ih, NEW_IMAGE, kh, PATCHED_KERNEL);
+    hexof(patch_sfc, strlen(patch_sfc), patch_identity);
+}
+/* wrong_target: the manifest names another result (the dry run must refuse) */
+static void build_patch_package(bool wrong_target)
+{
+    char k[65], ko[65], kd[65], im[65], io[65], id[65], sf[65];
+    hexof(patched_kernel, sizeof(patched_kernel), k); hexof(old_kernel, sizeof(old_kernel), ko); hexof(kernel_delta, kernel_delta_bytes, kd);
+    hexof(new_image, sizeof(new_image), im); hexof(old_image, sizeof(old_image), io); hexof(image_delta, image_delta_bytes, id);
+    hexof(patch_sfc, strlen(patch_sfc), sf);
+    if (wrong_target) im[0] = im[0] == '0' ? '1' : '0';
+    char manifest[2048];
+    int n = snprintf(manifest, sizeof(manifest),
+        "cup=2\nversion=1.0.2 patch\ncreated=2026-11-10T00:00:00Z\nbase_image_sha256=unknown\nbase_identity=%s\ntarget_identity=%s\n"
+        "file patch %u %s %u %s %u %s /System/VMM.ELF\n"
+        "file patch %u %s %u %s %u %s /System/DOS/UNIFIED.IMG\n"
+        "file replace %u %s /System/SFC.LST\n",
+        old_identity, patch_identity, PATCHED_KERNEL, k, OLD_KERNEL, ko, kernel_delta_bytes, kd,
+        NEW_IMAGE, im, OLD_IMAGE, io, image_delta_bytes, id, (unsigned)strlen(patch_sfc), sf);
+    CHECK(n > 0 && (size_t)n < sizeof(manifest));
+    uint32_t payload = kernel_delta_bytes + image_delta_bytes + (uint32_t)strlen(patch_sfc), at = 0;
+    uint8_t head[16]; memcpy(head, "CUP1", 4); fs_wr32(head + 4, (uint32_t)n); fs_wr32(head + 8, 2); fs_wr32(head + 12, payload);
+#define PUT(d, len) do { CHECK(at + (len) <= sizeof(patch_package)); memcpy(patch_package + at, d, len); at += (uint32_t)(len); } while (0)
+    PUT(head, 16); PUT(manifest, (size_t)n); PUT("OK", 2);
+    PUT(kernel_delta, kernel_delta_bytes); PUT(image_delta, image_delta_bytes); PUT(patch_sfc, strlen(patch_sfc));
+#undef PUT
+    patch_package_bytes = at;
+}
+static int patch_read(void *ctx, uint32_t at, void *buf, uint32_t n)
+{
+    (void)ctx; if (at > patch_package_bytes || n > patch_package_bytes - at) return -FS_EINVAL;
+    memcpy(buf, patch_package + at, n); return 0;
+}
+static struct update_source patch_src(void) { struct update_source s = { .ctx = 0, .bytes = patch_package_bytes, .read = patch_read }; return s; }
+static void install_patch_base(void)
+{
+    install_old();
+    int e = vfs_mkdir(&table, "C:/System/DOS", 0); CHECK(!e || e == -FS_EEXIST);
+    write_file("C:/System/DOS/UNIFIED.IMG", old_image, sizeof(old_image));
+}
+static void check_old2(bool rollback_set_gone)
+{
+    CHECK(file_is("C:/System/VMM.ELF", old_kernel, sizeof(old_kernel)));
+    CHECK(file_is("C:/System/DOS/UNIFIED.IMG", old_image, sizeof(old_image)));
+    CHECK(file_is("C:/System/SFC.LST", old_sfc, strlen(old_sfc)));
+    CHECK(!present("C:/System/VMM.ELF.cup") && !present("C:/System/DOS/UNIFIED.IMG.cup") && !present("C:/System/SFC.LST.cup"));
+    char id[UPDATE_HEX]; OK(update_identity(&table, 2, id)); CHECK(!strcmp(id, old_identity));
+    if (rollback_set_gone) CHECK(!present("C:/System/Rollback"));
+}
+static void check_new2(void)
+{
+    CHECK(file_is("C:/System/VMM.ELF", patched_kernel, sizeof(patched_kernel)));
+    CHECK(file_is("C:/System/DOS/UNIFIED.IMG", new_image, sizeof(new_image)));
+    CHECK(file_is("C:/System/SFC.LST", patch_sfc, strlen(patch_sfc)));
+    CHECK(!present("C:/System/Update/PENDING") && !present("C:/System/Update/MANIFEST.CUP") && !present("C:/System/Update/Stage"));
+    CHECK(!present("C:/System/VMM.ELF.cup") && !present("C:/System/DOS/UNIFIED.IMG.cup"));
+    /* the rollback set holds the bases, whole */
+    CHECK(file_is("C:/System/Rollback/System/VMM.ELF", old_kernel, sizeof(old_kernel)));
+    CHECK(file_is("C:/System/Rollback/System/DOS/UNIFIED.IMG", old_image, sizeof(old_image)));
+    CHECK(file_is("C:/System/Rollback/System/SFC.LST", old_sfc, strlen(old_sfc)));
+    char id[UPDATE_HEX]; OK(update_identity(&table, 2, id)); CHECK(!strcmp(id, patch_identity));
+}
+static uint64_t cl(uint64_t bytes) { return (bytes + 511u) / 512u * 512u; }   /* fat32.img: 512-byte clusters */
+static uint64_t patch_peak(void)
+{
+    /* plan_space for [kernel patch via .cup, image patch in place, SFC.LST via .cup] */
+    uint64_t ko = cl(OLD_KERNEL), kn = cl(PATCHED_KERNEL), uo = cl(OLD_IMAGE), un = cl(NEW_IMAGE), so = cl(strlen(old_sfc)), sn = cl(strlen(patch_sfc));
+    uint64_t a = ko + kn, b = kn + uo, c = kn + un + so + sn;
+    return a > b ? (a > c ? a : c) : (b > c ? b : c);
+}
+static void patch_stage_apply_rollback(void)
+{
+    struct storage *s = start(); OK(storage_enable_write(s, 2));
+    install_patch_base();
+    char reason[96]; struct update_source p = patch_src(); struct update_result out;
+    /* a wrong base is refused before anything is staged */
+    old_image[30000] ^= 0x55; write_file("C:/System/DOS/UNIFIED.IMG", old_image, sizeof(old_image)); old_image[30000] ^= 0x55;
+    int r = update_stage(&table, 2, &p, old_identity, false, reason);
+    if (r != -116) fprintf(stderr, "wrong base: error=%d reason=[%s]\n", r, reason);
+    CHECK(r == -116 && strstr(reason, "differs from the version"));
+    CHECK(!present("C:/System/Update/PENDING") && !present("C:/System/Update/Stage"));
+    write_file("C:/System/DOS/UNIFIED.IMG", old_image, sizeof(old_image));
+    /* a damaged delta byte: the signed delta hash */
+    uint32_t delta_at = patch_package_bytes - (uint32_t)strlen(patch_sfc) - image_delta_bytes + 40;
+    patch_package[delta_at] ^= 1;
+    CHECK(update_stage(&table, 2, &p, old_identity, false, reason) == -FS_EILSEQ && strstr(reason, "do not match"));
+    patch_package[delta_at] ^= 1;
+    CHECK(!present("C:/System/Update/PENDING"));
+    /* a delta whose result is not the signed file: the dry run at staging */
+    build_patch_package(true); p = patch_src();
+    r = update_stage(&table, 2, &p, old_identity, false, reason);
+    if (r != -FS_EILSEQ) fprintf(stderr, "wrong result: error=%d reason=[%s]\n", r, reason);
+    CHECK(r == -FS_EILSEQ && strstr(reason, "patch does not produce"));
+    CHECK(!present("C:/System/Update/PENDING") && !present("C:/System/Update/Stage"));
+    build_patch_package(false); p = patch_src();
+    /* staging keeps the deltas, not the files they rebuild */
+    OK(update_stage(&table, 2, &p, old_identity, false, reason));
+    struct fat_entry st;
+    CHECK(!vfs_stat(&table, "C:/System/Update/Stage/F0000000.BIN", &st) && st.size == kernel_delta_bytes);
+    CHECK(!vfs_stat(&table, "C:/System/Update/Stage/F0000001.BIN", &st) && st.size == image_delta_bytes);
+    check_old2(true);
+    /* the apply's room is the exact plan_space peak: the image's in-place
+     * rewrite needs no second copy (through a temp it would need cl(NEW_IMAGE) more) */
+    uint64_t free_bytes = 0; uint32_t cluster = 0; OK(vfs_free_space(&table, 2, &free_bytes, &cluster)); CHECK(cluster == 512);
+    update_apply_margin_bytes = free_bytes - patch_peak() + 1;
+    CHECK(update_boot_apply(&table, 2, &out) == -FS_ENOSPC && !out.rolled_back);
+    CHECK(!present("C:/System/Update/PENDING") && !present("C:/System/Rollback"));
+    check_old2(true);
+    OK(update_stage(&table, 2, &p, old_identity, false, reason));
+    OK(vfs_free_space(&table, 2, &free_bytes, &cluster));
+    update_apply_margin_bytes = free_bytes - patch_peak();
+    r = update_boot_apply(&table, 2, &out);
+    if (r) fprintf(stderr, "apply at the exact peak: error=%d\n", r);
+    OK(r);
+    update_apply_margin_bytes = 1u << 20;
+    CHECK(out.files == 3 && out.applied == 3 && out.kernel_changed && !strcmp(out.target, patch_identity));
+    check_new2();
+    OK(update_boot_rollback(&table, 2, &out));
+    CHECK(out.applied == 3 && out.kernel_changed);
+    check_old2(true);
+    /* the base changed between staging and the apply: the rollback copy is
+     * not the delta's base, the rebuild fails its hash, the set goes back */
+    OK(update_stage(&table, 2, &p, old_identity, false, reason));
+    static uint8_t other[OLD_IMAGE]; fill(other, sizeof(other), 'Q');
+    write_file("C:/System/DOS/UNIFIED.IMG", other, sizeof(other));
+    r = update_boot_apply(&table, 2, &out);
+    CHECK(r == -FS_EILSEQ && out.rolled_back);
+    CHECK(file_is("C:/System/DOS/UNIFIED.IMG", other, sizeof(other)) && file_is("C:/System/VMM.ELF", old_kernel, sizeof(old_kernel)));
+    CHECK(!present("C:/System/Update/PENDING") && !present("C:/System/Rollback") && !present("C:/System/DOS/UNIFIED.IMG.cup"));
+    write_file("C:/System/DOS/UNIFIED.IMG", old_image, sizeof(old_image));
+    check_old2(true);
+    stop(s, true); scans_clean(); reset();
+    puts("PASS fx-delta-update: wrong base, damaged delta and wrong result refused at staging; deltas staged; exact in-place peak; apply; rollback; changed base restores the set");
+}
+static int stage_work2(void) { char reason[96]; struct update_source p = patch_src(); return update_stage(&table, 2, &p, old_identity, false, reason); }
+static void after_stage_cut2(void)
+{
+    struct update_status st; OK(update_status(&table, 2, &st));
+    check_old2(true);
+    struct update_result out;
+    if (!st.pending) { OK(update_cancel(&table, 2)); CHECK(!present("C:/System/Update/Stage")); OK(stage_work2()); }
+    OK(update_boot_apply(&table, 2, &out)); check_new2();
+    OK(update_boot_rollback(&table, 2, &out)); check_old2(true);
+}
+static void after_apply_cut2(void)
+{
+    struct update_result out;
+    int e = update_boot_apply(&table, 2, &out);
+    if (e && e != -FS_ENOENT) fprintf(stderr, "patch apply resume after cut %u: error=%d applied=%u skipped=%u\n", current_cut, e, out.applied, out.skipped);
+    if (e == -FS_ENOENT) OK(update_cancel(&table, 2)); else OK(e);
+    check_new2();
+    OK(update_boot_rollback(&table, 2, &out)); check_old2(true);
+}
+static void after_rollback_cut2(void)
+{
+    struct update_result out;
+    int e = update_boot_rollback(&table, 2, &out);
+    CHECK(e == 0 || e == -FS_ENOENT);
+    check_old2(true);
+}
+static void patch_cuts(void)
+{
+    next_kernel = patched_kernel; next_kernel_bytes = PATCHED_KERNEL;
+    struct storage *s = start(); OK(storage_enable_write(s, 2)); install_patch_base(); durable_baseline(s); bootlog_reset();
+    cut_every_event("patch staging", stage_work2, after_stage_cut2);
+    s = start(); OK(storage_enable_write(s, 2)); OK(stage_work2()); durable_baseline(s); bootlog_reset();
+    cut_every_event("patch apply (kernel via .cup, image in place)", apply_work, after_apply_cut2);
+    s = start(); OK(storage_enable_write(s, 2)); OK(apply_work()); check_new2(); durable_baseline(s); bootlog_reset();
+    cut_every_event("patch rollback (image in place)", rollback_work, after_rollback_cut2);
+    s = start(); OK(storage_enable_write(s, 2));
+    struct update_result out; int e = update_boot_rollback(&table, 2, &out); CHECK(!e || e == -FS_ENOENT);
+    const char *paths[] = { "C:/System/VMM.ELF", "C:/Programs/desktop", "C:/Programs/oldtool", "C:/System/SFC.LST", "C:/System/Update/APPLIED.TXT",
+                            "C:/System/DOS/UNIFIED.IMG" };
+    for (unsigned i = 0; i < sizeof(paths) / sizeof(*paths); i++) { e = vfs_delete(&table, paths[i]); CHECK(!e || e == -FS_ENOENT); }
+    (void)vfs_rmdir(&table, "C:/System/DOS"); (void)vfs_rmdir(&table, "C:/System/Update"); (void)vfs_rmdir(&table, "C:/Programs");
+    stop(s, true); bootlog_reset(); media[0].undo_count = 0;
+    next_kernel = new_kernel; next_kernel_bytes = NEW_KERNEL;
+}
+static void patch_scenario(void)
+{
+    update_inplace_min_bytes = 32768;   /* the 64 KiB image goes in place, the kernel never does */
+    patch_fixture(); build_patch_package(false);
+    patch_stage_apply_rollback();
+    /* leave the harness baseline for the cuts */
+    struct storage *s = start(); OK(storage_enable_write(s, 2));
+    const char *paths[] = { "C:/System/VMM.ELF", "C:/Programs/desktop", "C:/Programs/oldtool", "C:/System/SFC.LST", "C:/System/Update/APPLIED.TXT",
+                            "C:/System/DOS/UNIFIED.IMG" };
+    for (unsigned i = 0; i < sizeof(paths) / sizeof(*paths); i++) { int e = vfs_delete(&table, paths[i]); CHECK(!e || e == -FS_ENOENT); }
+    (void)vfs_rmdir(&table, "C:/System/DOS"); (void)vfs_rmdir(&table, "C:/System/Update"); (void)vfs_rmdir(&table, "C:/Programs");
+    stop(s, true); reset();
+    patch_cuts();
+    update_inplace_min_bytes = 8u << 20;
+}
 int main(int argc, char **argv)
 {
     CHECK(argc == 4);
@@ -353,6 +623,8 @@ int main(int argc, char **argv)
     stage_apply_rollback();
     absent_and_preexisting();
     cuts();
+    resumed_apply_no_room();
+    patch_scenario();
     for (unsigned i = 0; i < 3; i++) fake_close(&media[i]);
     printf("fx-ota update apply: %u checks\n", checks);
     return 0;

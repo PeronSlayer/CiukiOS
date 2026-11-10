@@ -22,7 +22,14 @@
 #define UPDATE_PATH_MAX 160u          /* the SFC.LST limit (abi.h sfc_restore.path) */
 #define UPDATE_HEX 65u
 
-enum update_action { UPDATE_REPLACE = 1, UPDATE_ADD = 2, UPDATE_REMOVE = 3 };
+enum update_action { UPDATE_REPLACE = 1, UPDATE_ADD = 2, UPDATE_REMOVE = 3,
+    UPDATE_PATCH = 4 /* fx-delta-update: a CDL1 delta over the installed file (cup=2) */ };
+/* Package formats this agent reads: cup=1 (whole files) and cup=2 (whole
+ * files and `file patch` CDL1 deltas). The capability text is part of the
+ * kernel image (the refusal reason of a newer format): scripts/make_update.py
+ * looks for "patch=cdl1" in the installed VMM.ELF before it emits patches. */
+#define UPDATE_CUP_MAX 2u
+#define UPDATE_CAPABILITIES "cup=1,2 patch=cdl1"
 
 /* Header lines of the manifest (key=value, LF-terminated, in this order;
  * unknown keys are ignored, "file" lines follow). */
@@ -42,11 +49,21 @@ struct update_entry {
     uint8_t sha256[32];
     char path[UPDATE_PATH_MAX];         /* "/System/VMM.ELF" style, as SFC.LST */
     uint32_t payload_offset;            /* within the payload section */
+    /* fx-delta-update, UPDATE_PATCH only: the installed file the delta was
+     * built against, and the delta (the entry's payload bytes). */
+    uint32_t base_size, delta_size;
+    uint8_t base_sha256[32], delta_sha256[32];
 };
-/* 0 or -errno (EINVAL: malformed; E2BIG: limits; ENAMETOOLONG). */
+/* Payload bytes of one entry: the delta of a patch, the file of add/replace. */
+static inline uint32_t update_entry_payload(const struct update_entry *e)
+{ return e->action == UPDATE_REMOVE ? 0u : e->action == UPDATE_PATCH ? e->delta_size : e->size; }
+/* 0 or -errno (EINVAL: malformed; E2BIG: limits; ENAMETOOLONG).
+ * cup=2 adds "file patch <size> <sha256> <base size> <base sha256> <delta
+ * size> <delta sha256> <path>"; a cup=1 manifest with a patch line is malformed. */
 int update_manifest_parse(const char *text, size_t n, struct update_header *out);
 /* The index-th "file" line (0-based); -ENOENT past the last. Payload offsets
- * are the running sum of the sizes of the preceding add/replace entries. */
+ * are the running sum of the payload bytes of the preceding entries
+ * (update_entry_payload). */
 int update_manifest_entry(const char *text, size_t n, const struct update_header *, unsigned index,
                           struct update_entry *out);
 /* A path an update may touch: absolute, no ".", "..", "//" or "\", not under
@@ -64,9 +81,32 @@ size_t update_slen(const char *);
 bool update_same(const char *, const char *);
 bool update_same_fold(const char *, const char *);
 bool update_hex_text(const char *, size_t n);   /* n hex digits then NUL */
-/* Sum of the add/replace sizes (the package's payload section). */
+/* Sum of the entries' payload bytes (the package's payload section). */
 uint32_t update_payload_total(const char *text, size_t n, const struct update_header *);
 int update_unhex(const char *hex, uint8_t *out, size_t n);
+
+/* ---- fx-delta-update: CDL1 deltas (fs/update_delta.c, pure) ----
+ * "CDL1" | u32 base bytes | u32 target bytes | u32 op count | ops, where an op
+ * is a u32 word (bit 31: COPY, else ADD; bits 0-30: length, 1 or more) then
+ * COPY: u32 base offset; ADD: the literal bytes. Little-endian, no padding,
+ * nothing after the last op. */
+#define UPDATE_DELTA_MAGIC "CDL1"
+#define UPDATE_DELTA_HEADER 16u
+#define UPDATE_DELTA_OPS_MAX (1u << 22)
+struct sha256_ctx;
+struct update_delta_io {
+    void *ctx;
+    uint32_t delta_bytes, source_bytes;
+    int (*delta)(void *ctx, uint32_t at, void *buf, uint32_t n);    /* the delta's bytes */
+    int (*source)(void *ctx, uint32_t at, void *buf, uint32_t n);   /* the base file's bytes */
+    int (*sink)(void *ctx, const void *buf, uint32_t n);            /* the target in order; 0: a dry run */
+};
+int update_delta_header(const struct update_delta_io *, uint32_t *source_bytes, uint32_t *target_bytes, uint32_t *ops);
+/* Decode the whole delta: the target's bytes go to sink and into hash. 0, or
+ * -EINVAL (malformed, wrong base or target size, out of bounds) or the
+ * callbacks' error. buf: the caller's work buffer (16 bytes or more). */
+int update_delta_apply(const struct update_delta_io *, uint32_t target_bytes, uint8_t *buf, uint32_t buf_bytes,
+                       struct sha256_ctx *hash);
 
 /* ---- VFS side ---- */
 struct vfs_table;
@@ -117,7 +157,13 @@ struct update_result { uint32_t files, applied, skipped; char target[UPDATE_HEX]
     bool rolled_back; /* H2: the failed apply restored the rollback set and cancelled the package */ };
 #define UPDATE_ABSENT_SUFFIX ".absent"  /* <rollback path>.absent: the target did not exist (M2) */
 int update_boot_apply(struct vfs_table *t, unsigned drive, struct update_result *out);
-extern uint64_t update_apply_margin_bytes; /* free bytes required beyond copies + temp (1 MiB) */
+extern uint64_t update_apply_margin_bytes; /* free bytes required beyond the apply's peak (1 MiB) */
+/* fx-delta-update: files of at least this size (8 MiB) are published in place
+ * (truncate and rewrite the target from its source, which stays until the
+ * operation ends) instead of through <path>.cup, except the files the loader
+ * reads (/System/VMM.ELF, /System/DOS/KERNEL.SYS). The host harness lowers it. */
+extern uint64_t update_inplace_min_bytes;
+bool update_in_place(const char *path, uint32_t size);
 /* Restore every file of the rollback set (reverse order), delete added files,
  * then remove the set. Idempotent. -ENOENT: no rollback set. */
 int update_boot_rollback(struct vfs_table *t, unsigned drive, struct update_result *out);

@@ -7,19 +7,35 @@
       src/kernel/include/ciuki/update_key.h (both tracked, replaced together).
   make_update.py build --base <build-manifest.json|ciukios.img> --image build/f0/ciukios.img
                        [--out build/f0/update/<version>.cup] [--key ...] [--base-image-sha256 HEX]
+                       [--base-image <installed ciukios.img>] [--delta auto|always|never]
+                       [--delta-threshold 0.5] [--budget BYTES [--rollback-bytes N] [--cluster-bytes 4096]]
       Diff the canonical build (its build-manifest.json beside the image)
       against the base image's file set, extract the changed system files
       from the image with mcopy, write and sign the package, then verify it
       with the public key (openssl dgst -verify).
-  make_update.py inspect <package.cup> [--pub config/update-public-key.pem]
-      Print the manifest and verify the signature.
+      fx-delta-update: a replaced file whose base bytes are known (--base is
+      an image, or --base-image) ships as a CDL1 delta (`file patch`, cup=2)
+      when the delta is below --delta-threshold of the file; `auto` emits
+      patches only when the installed kernel reads them ("patch=cdl1" in its
+      VMM.ELF). --budget (free bytes of the system volume before the upload)
+      splits the update automatically into packages that each fit the
+      kernel's own space check: the code (kernel, programs, services) stays
+      in the first package, data trees (DEFERRABLE) move to later ones;
+      each part gets <out>-<k>of<n>.cup and <out>-<k>of<n>.state.json (the
+      next part's --base). --defer splits by hand as before.
+  make_update.py inspect <package.cup> [--pub config/update-public-key.pem] [--base-image ciukios.img]
+      Print the manifest and verify the signature and every payload hash
+      (with --base-image, also every patch's result).
   make_update.py serve [--dir build/f0/update] [--bind 0.0.0.0] [--port 8080]
       Plain HTTP on the LAN (http.server) for a CiukiOS that fetches by URL;
       the trial cycle (scripts/ciuki_deploy.py) copies packages over scp.
 
 Package layout (docs/design/ciukios-update.md 3.1; src/kernel/include/ciuki/update.h):
   "CUP1" | u32 manifest bytes | u32 signature bytes | u32 payload bytes |
-  manifest text | DER ECDSA signature of SHA-256(manifest) | files' bytes in order.
+  manifest text | DER ECDSA signature of SHA-256(manifest) | files' bytes (patches: their deltas) in order.
+CDL1 delta (fs/update_delta.c, docs/design/ciukios-update.md 3.4):
+  "CDL1" | u32 base bytes | u32 target bytes | u32 ops | ops; op = u32 word
+  (bit 31 COPY, bits 0-30 length) + COPY: u32 base offset / ADD: the literal bytes.
 The manifest lists only system files (the SFC.LST baseline set, plus
 /System/BUILD.TXT and /System/SFC.LST, whose SHA-256 is the installed identity).
 """
@@ -37,6 +53,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,6 +71,24 @@ INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons/", 
 IDENTITY_LAST = ("/system/build.txt", "/system/sfc.lst")   # the identity switches last
 PATH_MAX = 159
 HEX = re.compile(r"^[0-9a-f]{64}$")
+# fx-delta-update (docs/design/ciukios-update.md 3.4, docs/validation/fx-delta-update.md)
+DELTA_MAGIC = b"CDL1"
+DELTA_BLOCK = 256                 # source index granularity (bytes)
+DELTA_MIN_BYTES = 64 * 1024       # smaller files always ship whole
+DELTA_THRESHOLD = 0.5             # a patch only when its delta is below this fraction of the file
+DELTA_OP_MAX = 0x7FFFFFFF
+DELTA_OPS_MAX = 1 << 22           # UPDATE_DELTA_OPS_MAX
+CAPABILITY = b"patch=cdl1"        # UPDATE_CAPABILITIES in the kernel image
+# The kernel's space model (fs/update.c plan_space, update_in_place).
+INPLACE_MIN_BYTES = 8 << 20
+LOADER_FILES = ("/system/vmm.elf", "/system/dos/kernel.sys")
+STAGE_MARGIN = 4 << 20
+# Data trees an automatic split may move to a later package: no program or
+# service depends on their exact version at the next start, so an
+# intermediate system with the new code and the previous data still boots and
+# accepts the next package (the img34 manual split deferred /System/DOS/).
+DEFERRABLE = ("/system/dos/", "/system/fonts/", "/system/icons/", "/system/cursors/", "/system/sounds/",
+              "/system/wallpapers/", "/system/assets/", "/system/netsurf/", "/system/web/", "/windows/fonts/")
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -172,6 +207,25 @@ def base_files(base: Path) -> tuple[dict[str, tuple[str, int]], str | None]:
         files["/System/SFC.LST"] = (sha256_bytes(text.encode("ascii")), len(text))
         build = mcopy_out(base, "/System/BUILD.TXT")
         files["/System/BUILD.TXT"] = (sha256_bytes(build), len(build))
+        # fx-delta-update: /System/DOS/ and /System/Web/ are update files outside
+        # the SFC baseline (INCLUDE beyond SFC_INCLUDE): list and hash them, so an
+        # image base knows them (they were shipped as `add` before) and a patch
+        # can use them as bases.
+        known = {p.casefold() for p in files}
+        for folder in ("/System/DOS", "/System/Web"):
+            listing = subprocess.run(["mdir", "-b", "-/", "-i", fat_volume(base), "::" + folder], capture_output=True, text=True)
+            for line in listing.stdout.splitlines() if listing.returncode == 0 else []:
+                path = line.strip()
+                if not path.startswith("::/") or path.endswith("/"):
+                    continue
+                path = path[2:]
+                if path.casefold() in known:
+                    continue
+                try:
+                    data = mcopy_out(base, path)
+                except subprocess.CalledProcessError:
+                    continue                      # a folder
+                files[path] = (sha256_bytes(data), len(data))
         print("hashing the base image (one pass) ...", file=sys.stderr, flush=True)
         h = hashlib.sha256()
         with base.open("rb") as stream:
@@ -179,6 +233,16 @@ def base_files(base: Path) -> tuple[dict[str, tuple[str, int]], str | None]:
                 h.update(chunk)
         return files, h.hexdigest()
     raise SystemExit("make_update: --base is a build-manifest.json or a ciukios.img")
+
+
+def partial_sfc(files, note: str) -> bytes:
+    """SFC.LST of an intermediate file set. fx-delta-update: /System/DOS/ and
+    /System/Web/ are outside the SFC baseline, so a part that changes only
+    them would install the identity it started from (the deploy would see the
+    target identity before the apply, and a failed apply as a success): a
+    comment line naming the part keeps every intermediate identity distinct.
+    SFC readers skip ';' lines (apps/sysrecovery/sfc.c, proc/syscalls_sysvc.c)."""
+    return (sfc_list_text(files) + f"; partial update {note}\n").encode("ascii")
 
 
 def defer_files(image: Path, new_files, old_files, defer, overrides):
@@ -196,18 +260,180 @@ def defer_files(image: Path, new_files, old_files, defer, overrides):
     for folded, path in fold_old.items():
         if folded.startswith(prefixes) and folded not in IDENTITY_LAST:
             result[path] = old_files[path]
-    text = sfc_list_text(result).encode("ascii")
+    text = partial_sfc(result, "deferring " + " ".join(defer) + f" toward {identity_of(new_files)}")
     result[sfc_key] = (sha256_bytes(text), len(text))
     overrides[sfc_key] = text
     return result
 
 
+# ---- fx-delta-update: CDL1 deltas ----
+def _match_len(a: bytes, i: int, b: bytes, j: int) -> int:
+    """Length of the common run a[i:] == b[j:]."""
+    n = min(len(a) - i, len(b) - j)
+    k, step = 0, 1 << 16
+    while k < n:
+        m = min(step, n - k)
+        if a[i + k:i + k + m] == b[j + k:j + k + m]:
+            k += m
+            continue
+        if m <= 64:
+            while k < n and a[i + k] == b[j + k]:
+                k += 1
+            return k
+        step = max(64, m // 16)
+    return k
+
+
+def cdl_diff(source: bytes, target: bytes, limit: int | None = None) -> bytes | None:
+    """A deterministic CDL1 delta of target against source, or None once it
+    would reach `limit` bytes. rsync/xdelta-style block matching: the source
+    is indexed at DELTA_BLOCK-aligned offsets by CRC-32 (verified byte by byte),
+    every target position first tries the same offset (a disk image changes
+    in place), then the index; matches extend forward and back."""
+    block = DELTA_BLOCK
+    index: dict[int, int] = {}
+    view = memoryview(source)
+    for off in range(0, len(source) - block + 1, block):
+        index.setdefault(zlib.crc32(view[off:off + block]), off)
+    tview = memoryview(target)
+    ops: list[tuple[bool, int, int]] = []          # (copy, source offset or target offset, length)
+    size = 16
+    n, t, literal = len(target), 0, 0
+
+    def emit(copy: bool, start: int, length: int):
+        nonlocal size
+        while length:
+            part = min(length, DELTA_OP_MAX)
+            if copy and ops and ops[-1][0] and ops[-1][1] + ops[-1][2] == start and ops[-1][2] + part <= DELTA_OP_MAX:
+                ops[-1] = (True, ops[-1][1], ops[-1][2] + part)
+            elif not copy and ops and not ops[-1][0] and ops[-1][1] + ops[-1][2] == start and ops[-1][2] + part <= DELTA_OP_MAX:
+                ops[-1] = (False, ops[-1][1], ops[-1][2] + part)
+                size += part
+            else:
+                ops.append((copy, start, part))
+                size += 8 if copy else 4 + part
+            start += part
+            length -= part
+
+    while t < n:
+        s = -1
+        if t + 16 <= n and t + 16 <= len(source) and target[t:t + 16] == source[t:t + 16]:
+            s = t
+        elif t + block <= n:
+            cand = index.get(zlib.crc32(tview[t:t + block]))
+            if cand is not None and source[cand:cand + block] == target[t:t + block]:
+                s = cand
+        if s < 0:
+            t += 1
+            if limit is not None and size + (t - literal) >= limit:
+                return None
+            continue
+        while t > literal and s > 0 and target[t - 1] == source[s - 1]:
+            t -= 1
+            s -= 1
+        if t > literal:
+            emit(False, literal, t - literal)
+        length = _match_len(source, s, target, t)
+        emit(True, s, length)
+        t += length
+        literal = t
+        if limit is not None and size >= limit:
+            return None
+    if n > literal:
+        emit(False, literal, n - literal)
+    if len(ops) > DELTA_OPS_MAX:
+        return None
+    out = bytearray(struct.pack("<4sIII", DELTA_MAGIC, len(source), len(target), len(ops)))
+    for copy, start, length in ops:
+        if copy:
+            out += struct.pack("<II", 0x80000000 | length, start)
+        else:
+            out += struct.pack("<I", length) + target[start:start + length]
+    if limit is not None and len(out) >= limit:
+        return None
+    return bytes(out)
+
+
+def cdl_apply(source: bytes, delta: bytes) -> bytes:
+    """The reference decoder, with the kernel's checks (fs/update_delta.c)."""
+    if len(delta) < 16 or delta[:4] != DELTA_MAGIC:
+        raise ValueError("not a CDL1 delta")
+    _, base, target, count = struct.unpack_from("<4sIII", delta)
+    if base != len(source) or count > DELTA_OPS_MAX:
+        raise ValueError("CDL1 delta for another base")
+    out, at = bytearray(), 16
+    for _ in range(count):
+        if at + 4 > len(delta):
+            raise ValueError("truncated CDL1 delta")
+        (word,) = struct.unpack_from("<I", delta, at)
+        at += 4
+        length = word & 0x7FFFFFFF
+        if not length or length > target - len(out):
+            raise ValueError("CDL1 op past the target")
+        if word & 0x80000000:
+            if at + 4 > len(delta):
+                raise ValueError("truncated CDL1 delta")
+            (start,) = struct.unpack_from("<I", delta, at)
+            at += 4
+            if start + length > base:
+                raise ValueError("CDL1 copy past the base")
+            out += source[start:start + length]
+        else:
+            if at + length > len(delta):
+                raise ValueError("truncated CDL1 delta")
+            out += delta[at:at + length]
+            at += length
+    if len(out) != target or at != len(delta):
+        raise ValueError("CDL1 delta length mismatch")
+    return bytes(out)
+
+
+class Sources:
+    """Bytes of a recorded file version: overrides (regenerated SFC.LST) or
+    any of the images whose copy has the recorded hash."""
+    def __init__(self, images):
+        self.images = [Path(i) for i in images if i]
+        self.known: dict[str, bytes] = {}
+
+    def add(self, data: bytes):
+        self.known[sha256_bytes(data)] = data
+
+    def find(self, path: str, digest: str, size: int) -> bytes | None:
+        if digest in self.known:
+            return self.known[digest]
+        for image in self.images:
+            try:
+                data = mcopy_out(image, path)
+            except subprocess.CalledProcessError:
+                continue
+            if len(data) == size and sha256_bytes(data) == digest:
+                self.known[digest] = data
+                return data
+        return None
+
+
+def kernel_reads_patches(old_files, sources: Sources) -> bool | None:
+    """Whether the installed kernel (the base's /System/VMM.ELF, which stages
+    and applies the package) reads `file patch`: None when its bytes are unknown."""
+    for path, (digest, size) in old_files.items():
+        if path.casefold() == "/system/vmm.elf":
+            data = sources.find(path, digest, size)
+            return None if data is None else CAPABILITY in data
+    return None
+
+
 def manifest_text(version: str, base_image: str, base_identity: str, target_identity: str, entries) -> str:
     created = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    lines = [f"cup=1", f"version={version}", f"created={created}", f"base_image_sha256={base_image}",
+    patches = any(e[0] == "patch" for e in entries)
+    lines = [f"cup={2 if patches else 1}", f"version={version}", f"created={created}", f"base_image_sha256={base_image}",
              f"base_identity={base_identity}", f"target_identity={target_identity}"]
-    for action, size, digest, path in entries:
-        lines.append(f"file {action} {size} {digest if action != 'remove' else '-'} {path}")
+    for e in entries:
+        action, size, digest, path = e[:4]
+        if action == "patch":
+            base_size, base_digest, delta = e[4], e[5], e[6]
+            lines.append(f"file patch {size} {digest} {base_size} {base_digest} {len(delta)} {sha256_bytes(delta)} {path}")
+        else:
+            lines.append(f"file {action} {size} {digest if action != 'remove' else '-'} {path}")
     return "\n".join(lines) + "\n"
 
 
@@ -235,26 +461,8 @@ def verify(manifest: bytes, signature: bytes, pub: Path) -> bool:
         return result.returncode == 0
 
 
-def build_package(image: Path, base: Path, out: Path | None, key: Path, base_image_override: str | None,
-                  pub: Path = PUBLIC_PEM, version: str | None = None, allow_same: bool = False,
-                  defer: tuple[str, ...] = (), state_out: Path | None = None) -> Path:
-    manifest_path = image.parent / "build-manifest.json"
-    manifest = json.loads(manifest_path.read_text())
-    if manifest.get("image") and manifest.get("image_sha256"):
-        pass
-    new_files = manifest_files(manifest)
-    old_files, base_image = base_files(base)
-    overrides: dict[str, bytes] = {}
-    if defer:
-        new_files = defer_files(image, new_files, old_files, defer, overrides)
-    if base_image_override:
-        base_image = base_image_override
-    base_image = base_image or "unknown"
-    if base_image != "unknown" and not HEX.match(base_image):
-        raise SystemExit("make_update: base image SHA-256 must be 64 lowercase hex digits")
-    base_identity, target_identity = identity_of(old_files), identity_of(new_files)
-    if base_identity == target_identity and not allow_same:
-        raise SystemExit("make_update: the base already has this identity; nothing to update")
+def diff_entries(old_files, new_files):
+    """add/replace/remove entries in the kernel's order, identity files last."""
     entries = []
     fold_new = {p.casefold(): p for p in new_files}
     fold_old = {p.casefold(): p for p in old_files}
@@ -273,39 +481,284 @@ def build_package(image: Path, base: Path, out: Path | None, key: Path, base_ima
         if folded in fold_new:
             path = fold_new[folded]
             digest, size = new_files[path]
-            entries.append(("replace" if folded in fold_old else "add", size, digest, path))
-    for _, _, _, path in entries:
-        check_path(path)
-    version = version or manifest.get("version_full") or manifest.get("version", "unknown")
+            if folded not in fold_old or old_files[fold_old[folded]] != (digest, size):
+                entries.append(("replace" if folded in fold_old else "add", size, digest, path))
+    for entry in entries:
+        check_path(entry[3])
+    return entries
+
+
+class Builder:
+    """One update from a base file set to the new image, as one package or a
+    budget-driven sequence (fx-delta-update)."""
+    def __init__(self, image: Path, sources: Sources, deltas: bool, threshold: float, overrides: dict[str, bytes]):
+        self.image, self.sources, self.deltas, self.threshold = image, sources, deltas, threshold
+        self.overrides = overrides
+        self.delta_cache: dict[tuple[str, str], bytes | None] = {}
+
+    def new_bytes(self, path: str, digest: str, size: int) -> bytes:
+        data = self.overrides.get(path)
+        if data is None:
+            data = self.sources.known.get(digest)
+        if data is None:
+            data = mcopy_out(self.image, path)
+        if len(data) != size or sha256_bytes(data) != digest:
+            raise SystemExit(f"make_update: {path} in the image differs from its manifest record")
+        self.sources.known[digest] = data
+        return data
+
+    def with_patches(self, entries, old_files):
+        """replace -> patch where the delta is worth it (and the base bytes are known)."""
+        if not self.deltas:
+            return entries
+        fold_old = {p.casefold(): p for p in old_files}
+        out = []
+        for e in entries:
+            action, size, digest, path = e
+            base = old_files.get(fold_old.get(path.casefold(), ""))
+            if action != "replace" or size < DELTA_MIN_BYTES or base is None:
+                out.append(e)
+                continue
+            key = (base[0], digest)
+            if key not in self.delta_cache:
+                source = self.sources.find(path, base[0], base[1])
+                delta = None
+                if source is not None:
+                    delta = cdl_diff(source, self.new_bytes(path, digest, size), int(size * self.threshold))
+                    if delta is not None and cdl_apply(source, delta) != self.new_bytes(path, digest, size):
+                        raise SystemExit(f"make_update: the CDL1 delta of {path} does not reproduce the file")
+                self.delta_cache[key] = delta
+            delta = self.delta_cache[key]
+            out.append(e if delta is None else ("patch", size, digest, path, base[1], base[0], delta))
+        return out
+
+    def payload_of(self, e) -> int:
+        return 0 if e[0] == "remove" else len(e[6]) if e[0] == "patch" else e[1]
+
+
+# ---- the kernel's space checks, mirrored (fs/update.c plan_space, update_stage) ----
+def rounded(n: int, cluster: int) -> int:
+    return (n + cluster - 1) // cluster * cluster if cluster > 1 else n
+
+
+def in_place(path: str, size: int) -> bool:
+    return size >= INPLACE_MIN_BYTES and path.casefold() not in LOADER_FILES
+
+
+def space_model(entries, before, package_bytes: int, rollback_bytes: int, cluster: int, payload_of):
+    """(bytes the staging needs free before the upload, the rollback set this
+    apply leaves, the free-space change of the whole cycle) for one package
+    over the file set `before` (path casefold -> size)."""
+    staged = running = peak = copies = net = 0
+    for e in entries:
+        action, size, path = e[0], e[1], e[3]
+        staged += rounded(payload_of(e), cluster)
+        cur = before.get(path.casefold())
+        old = rounded(cur, cluster) if cur is not None else 0
+        if cur is not None:
+            running += old
+            copies += old
+            peak = max(peak, running)
+        if action == "remove":
+            net -= old
+            continue
+        fresh = rounded(size, cluster)
+        transient = fresh - old if in_place(path, size) else fresh
+        peak = max(peak, running + transient)
+        running += fresh - old
+        peak = max(peak, running)
+        net += fresh - old
+    need = rounded(package_bytes, cluster) + staged + max(0, peak - rollback_bytes) + STAGE_MARGIN
+    return need, copies, net + copies - rollback_bytes
+
+
+def write_package(builder: Builder, entries, out: Path, key: Path, pub: Path, version: str, base_image: str,
+                  base_identity: str, target_identity: str) -> Path:
     text = manifest_text(version, base_image, base_identity, target_identity, entries).encode("ascii")
+    if len(text) > 256 * 1024 or len(entries) > 4096:
+        raise SystemExit("make_update: the manifest exceeds the kernel's limits (256 KiB, 4096 files); use --budget or --defer")
     signature = sign(text, key)
     if not verify(text, signature, pub):
         raise SystemExit("make_update: the signature does not verify with config/update-public-key.pem (key pair mismatch)")
-    out = out or image.parent / "update" / f"{version.replace(' ', '_')}-{target_identity[:8]}.cup"
     out.parent.mkdir(parents=True, exist_ok=True)
-    payload_bytes = sum(size for action, size, _, _ in entries if action != "remove")
+    payload_bytes = sum(builder.payload_of(e) for e in entries)
     temp = out.with_suffix(".cup.part")
     with temp.open("wb") as stream:
         stream.write(HEADER.pack(MAGIC, len(text), len(signature), payload_bytes))
         stream.write(text)
         stream.write(signature)
-        for action, size, digest, path in entries:
-            if action == "remove":
+        for e in entries:
+            if e[0] == "remove":
                 continue
-            data = overrides[path] if path in overrides else mcopy_out(image, path)
-            if len(data) != size or sha256_bytes(data) != digest:
-                raise SystemExit(f"make_update: {path} in the image differs from its manifest record")
-            stream.write(data)
+            stream.write(e[6] if e[0] == "patch" else builder.new_bytes(e[3], e[2], e[1]))
     temp.replace(out)
-    if state_out:
-        # The installed file set after this package: the --base of the next
-        # package of a split update (--defer).
-        state_out.write_text(json.dumps({"image_sha256": base_image, "payloads": [
-            {"path": path, "sha256": digest, "size": size} for path, (digest, size) in sorted(new_files.items())]},
-            indent=1) + "\n")
-    print(f"{out} files={len(entries)} payload={payload_bytes} base_identity={base_identity} target_identity={target_identity} "
-          f"base_image={base_image} sha256={sha256_bytes(out.read_bytes())}")
+    patches = sum(1 for e in entries if e[0] == "patch")
+    print(f"{out} files={len(entries)} patches={patches} payload={payload_bytes} base_identity={base_identity} "
+          f"target_identity={target_identity} base_image={base_image} sha256={sha256_bytes(out.read_bytes())}")
     return out
+
+
+def write_state(path: Path, base_image: str, files):
+    path.write_text(json.dumps({"image_sha256": base_image, "payloads": [
+        {"path": p, "sha256": digest, "size": size} for p, (digest, size) in sorted(files.items())]}, indent=1) + "\n")
+
+
+def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_image_override: str | None,
+                   pub: Path = PUBLIC_PEM, version: str | None = None, allow_same: bool = False,
+                   defer: tuple[str, ...] = (), state_out: Path | None = None, base_image_file: Path | None = None,
+                   delta: str = "auto", delta_threshold: float = DELTA_THRESHOLD, budget: int | None = None,
+                   rollback_bytes: int = 0, cluster: int = 4096) -> list[tuple[Path, Path | None]]:
+    manifest_path = image.parent / "build-manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    new_files = manifest_files(manifest)
+    old_files, base_image = base_files(base)
+    overrides: dict[str, bytes] = {}
+    if defer and budget is not None:
+        raise SystemExit("make_update: --defer and --budget are two ways to split; pass one")
+    if defer:
+        new_files = defer_files(image, new_files, old_files, defer, overrides)
+    if base_image_override:
+        base_image = base_image_override
+    base_image = base_image or "unknown"
+    if base_image != "unknown" and not HEX.match(base_image):
+        raise SystemExit("make_update: base image SHA-256 must be 64 lowercase hex digits")
+    base_identity, target_identity = identity_of(old_files), identity_of(new_files)
+    if base_identity == target_identity and not allow_same:
+        raise SystemExit("make_update: the base already has this identity; nothing to update")
+    version = version or manifest.get("version_full") or manifest.get("version", "unknown")
+    images = [base_image_file or (base if base.suffix == ".img" else None), image]
+    sources = Sources(images)
+    for data in overrides.values():
+        sources.add(data)
+    if delta not in ("auto", "always", "never"):
+        raise SystemExit("make_update: --delta is auto, always or never")
+    use_deltas = delta == "always"
+    if delta == "auto":
+        reads = kernel_reads_patches(old_files, sources)
+        use_deltas = bool(reads)
+        if reads is None:
+            print("make_update: no base bytes for the installed kernel (pass --base-image): whole files only", file=sys.stderr)
+        elif not reads:
+            print("make_update: the installed kernel predates `file patch` (no patch=cdl1 marker): whole files only", file=sys.stderr)
+    builder = Builder(image, sources, use_deltas, delta_threshold, overrides)
+    stem = out or image.parent / "update" / f"{version.replace(' ', '_')}-{target_identity[:8]}.cup"
+    if budget is None:
+        entries = builder.with_patches(diff_entries(old_files, new_files), old_files)
+        package = write_package(builder, entries, stem, key, pub, version, base_image, base_identity, target_identity)
+        if state_out:
+            # The installed file set after this package: the --base of the next
+            # package of a split update (--defer).
+            write_state(state_out, base_image, new_files)
+        return [(package, state_out)]
+    parts = plan_split(image, builder, old_files, new_files, budget, rollback_bytes, cluster)
+    results = []
+    state, identity = old_files, base_identity
+    for k, (files, entries) in enumerate(parts, 1):
+        name = stem if len(parts) == 1 else stem.with_name(f"{stem.stem}-{k}of{len(parts)}.cup")
+        target = identity_of(files)
+        label = version
+        if k < len(parts):
+            suffix = f" part {k}/{len(parts)}"
+            label = version[:47 - len(suffix)] + suffix     # the manifest's version field holds 47 characters
+        package = write_package(builder, entries, name, key, pub, label, base_image, identity, target)
+        state_path = state_out if (len(parts) == 1 and state_out) else name.with_suffix(".state.json")
+        write_state(state_path, base_image, files)
+        results.append((package, state_path))
+        state, identity = files, target
+    return results
+
+
+def plan_split(image: Path, builder: Builder, old_files, new_files, budget: int, rollback_bytes: int, cluster: int):
+    """Budget-driven split: [(file set after the part, its entries)], each
+    part passing the kernel's staging check (space_model) on the free space
+    the previous parts leave. The first part holds every change outside
+    DEFERRABLE (code and services move together, like the identity), then as
+    many deferrable changes as fit; later parts take the rest in path order.
+    Intermediate parts regenerate SFC.LST for their file set (defer_files);
+    BUILD.TXT changes with the first part."""
+    sfc_key = next(p for p in new_files if p.casefold() == "/system/sfc.lst")
+    if sfc_list_text(new_files).encode("ascii") != mcopy_out(image, sfc_key):
+        raise SystemExit("make_update: --budget needs sfc_list_text to reproduce the image's SFC.LST")
+    changes = [e for e in diff_entries(old_files, new_files) if e[3].casefold() not in IDENTITY_LAST]
+    core = [e for e in changes if not e[3].casefold().startswith(DEFERRABLE)]
+    pool = [e for e in changes if e[3].casefold().startswith(DEFERRABLE)]
+    fold_new = {p.casefold(): p for p in new_files}
+
+    def files_after(state, chosen, first: bool):
+        files = dict(state)
+        fold = {p.casefold(): p for p in files}
+        for e in chosen:
+            folded = e[3].casefold()
+            if folded in fold:
+                del files[fold[folded]]
+            if e[0] != "remove":
+                files[fold_new[folded]] = new_files[fold_new[folded]]
+        if first and "/system/build.txt" in fold_new:
+            folded_files = {p.casefold(): p for p in files}
+            if "/system/build.txt" in folded_files:
+                del files[folded_files["/system/build.txt"]]
+            files[fold_new["/system/build.txt"]] = new_files[fold_new["/system/build.txt"]]
+        last = not [e for e in changes if e not in chosen_all + chosen]
+        sfc_old = next((p for p in files if p.casefold() == "/system/sfc.lst"), None)
+        if sfc_old:
+            del files[sfc_old]
+        if last:
+            files[sfc_key] = new_files[sfc_key]
+        else:
+            text = partial_sfc(files, f"{len(parts) + 1} toward {identity_of(new_files)}")
+            files[sfc_key] = (sha256_bytes(text), len(text))
+            builder.sources.add(text)
+        return files
+
+    def attempt(state, chosen, first, rollback):
+        files = files_after(state, chosen, first)
+        entries = builder.with_patches(diff_entries(state, files), state)
+        before = {p.casefold(): size for p, (_, size) in state.items()}
+        manifest = len(manifest_text("x" * 48, "0" * 64, "0" * 64, "0" * 64, entries))
+        package = HEADER.size + manifest + 80 + sum(builder.payload_of(e) for e in entries)
+        need, copies, used = space_model(entries, before, package, rollback, cluster, builder.payload_of)
+        return files, entries, need, copies, used
+
+    parts = []
+    chosen_all: list = []
+    state, free, rollback = old_files, budget, rollback_bytes
+    first = True
+    while first or len(chosen_all) < len(changes):
+        chosen = list(core) if first else []
+        result = attempt(state, chosen, first, rollback)
+        if result[2] > free:
+            if first:
+                raise SystemExit(f"make_update: the code part of the update needs {result[2]} bytes free, the budget is {free}")
+        for e in (pool if first else [c for c in changes if c not in chosen_all]):
+            if e in chosen:
+                continue
+            trial = attempt(state, chosen + [e], first, rollback)
+            if trial[2] <= free:
+                chosen.append(e)
+                result = trial
+        if not first and not chosen:
+            left = [c[3] for c in changes if c not in chosen_all]
+            raise SystemExit(f"make_update: {left[0]} does not fit the budget even alone ({free} bytes free)")
+        if first and result[2] > free:
+            raise SystemExit(f"make_update: the code part of the update needs {result[2]} bytes free, the budget is {free}")
+        chosen_all += chosen
+        files, entries, need, copies, used = attempt(state, chosen, first, rollback)
+        print(f"make_update: part {len(parts) + 1}: files={len(entries)} needs={need} free={free} rollback_set={copies}",
+              file=sys.stderr)
+        parts.append((files, entries))
+        free -= used
+        state, rollback, first = files, copies, False
+    return parts
+
+
+def build_package(image: Path, base: Path, out: Path | None, key: Path, base_image_override: str | None,
+                  pub: Path = PUBLIC_PEM, version: str | None = None, allow_same: bool = False,
+                  defer: tuple[str, ...] = (), state_out: Path | None = None, **options) -> Path:
+    """One package (scripts/ciuki_deploy.py, --defer); build_packages splits."""
+    parts = build_packages(image, base, out, key, base_image_override, pub, version, allow_same, defer, state_out, **options)
+    if len(parts) != 1:
+        raise SystemExit("make_update: the update needs several packages; use build_packages")
+    return parts[0][0]
 
 
 def parse_package(data: bytes):
@@ -326,8 +779,26 @@ def inspect(args):
     ok = verify(manifest, signature, Path(args.pub))
     sys.stdout.write(manifest.decode("ascii"))
     at = 0
+    base_image = Path(args.base_image) if getattr(args, "base_image", None) else None
     for line in manifest.decode("ascii").splitlines():
-        if line.startswith("file ") and not line.startswith("file remove"):
+        if line.startswith("file patch "):
+            # fx-delta-update: the delta's hash; with --base-image, its result too
+            _, _, size, digest, base_size, base_digest, delta_size, delta_digest, path = line.split(" ", 8)
+            chunk = payload[at:at + int(delta_size)]
+            at += int(delta_size)
+            if sha256_bytes(chunk) != delta_digest:
+                print(f"PAYLOAD MISMATCH: {line}")
+                ok = False
+            elif base_image:
+                base = Sources([base_image]).find(path, base_digest, int(base_size))
+                try:
+                    result = cdl_apply(base, chunk) if base is not None else None
+                except ValueError:
+                    result = None
+                if result is None or len(result) != int(size) or sha256_bytes(result) != digest:
+                    print(f"PATCH MISMATCH: {line}")
+                    ok = False
+        elif line.startswith("file ") and not line.startswith("file remove"):
             _, _, size, digest, _ = line.split(" ", 4)
             chunk = payload[at:at + int(size)]
             at += int(size)
@@ -402,9 +873,17 @@ def main(argv=None):
     b.add_argument("--allow-same-identity", action="store_true", help="tests: package a build against itself")
     b.add_argument("--defer", action="append", default=[], help="split update: keep the base version of paths under this prefix")
     b.add_argument("--state-out", help="split update: write the installed file set after this package (the next --base)")
+    b.add_argument("--base-image", help="the installed image (its files are the bases of patches; default: --base when it is an image)")
+    b.add_argument("--delta", default="auto", choices=("auto", "always", "never"),
+                   help="CDL1 patches for replaced files: auto = when the installed kernel reads them")
+    b.add_argument("--delta-threshold", type=float, default=DELTA_THRESHOLD, help="largest delta, as a fraction of the file")
+    b.add_argument("--budget", type=int, help="free bytes on the system volume before the upload: split automatically to fit")
+    b.add_argument("--rollback-bytes", type=int, default=0, help="bytes of the rollback set already on the machine (purged by the next apply)")
+    b.add_argument("--cluster-bytes", type=int, default=4096, help="the system volume's cluster size")
     i = sub.add_parser("inspect")
     i.add_argument("package")
     i.add_argument("--pub", default=str(PUBLIC_PEM))
+    i.add_argument("--base-image", help="check every patch's result against this installed image")
     s = sub.add_parser("serve")
     s.add_argument("--dir", default=str(ROOT / "build/f0/update"))
     s.add_argument("--bind", help="LAN address to listen on (default: the interface toward the LAN)")
@@ -413,9 +892,12 @@ def main(argv=None):
     if args.command == "keygen":
         keygen(args)
     elif args.command == "build":
-        build_package(Path(args.image), Path(args.base), Path(args.out) if args.out else None, Path(args.key),
-                      args.base_image_sha256, Path(args.pub), args.version, args.allow_same_identity,
-                      tuple(args.defer), Path(args.state_out) if args.state_out else None)
+        build_packages(Path(args.image), Path(args.base), Path(args.out) if args.out else None, Path(args.key),
+                       args.base_image_sha256, Path(args.pub), args.version, args.allow_same_identity,
+                       tuple(args.defer), Path(args.state_out) if args.state_out else None,
+                       base_image_file=Path(args.base_image) if args.base_image else None, delta=args.delta,
+                       delta_threshold=args.delta_threshold, budget=args.budget, rollback_bytes=args.rollback_bytes,
+                       cluster=args.cluster_bytes)
     elif args.command == "inspect":
         return inspect(args)
     elif args.command == "serve":

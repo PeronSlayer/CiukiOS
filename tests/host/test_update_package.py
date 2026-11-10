@@ -4,6 +4,11 @@ building a package from a small FAT image and two build manifests (base and
 new), inspect's verification, and the kernel's own parser/verifier
 (tests/host/update/update_test.c: fs/update_manifest.c, fs/update_sign.c on
 BearSSL) checking the same package. No QEMU, no image build.
+fx-delta-update: CDL1 patches (a UNIFIED.IMG-like FAT disk image whose
+COMMAND.COM and CIUKISH.COM change, rebuilt through the kernel's decoder),
+the kernel-capability gate, a wrong base caught by inspect, the budget-driven
+split checked against the kernel's space model and replayed on a host model
+of the file set, and --defer kept.
 SPDX-License-Identifier: GPL-2.0-only"""
 from pathlib import Path
 import hashlib
@@ -14,6 +19,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import random
 import tempfile
 import unittest
 
@@ -39,6 +45,7 @@ class Harness:
         recipe = runpy.run_path(str(ROOT / "src/kernel/lib/bearssl/build.py"))
         self.binary = self.dir / "update_test"
         sources = [ROOT / "tests/host/update/update_test.c", ROOT / "src/kernel/fs/update_manifest.c",
+                   ROOT / "src/kernel/fs/update_delta.c",
                    ROOT / "src/kernel/fs/update_sign.c", ROOT / "src/kernel/lib/sha256.c", *recipe["sources"]()]
         run("clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
             "-fno-sanitize-recover=undefined", *recipe["flags"](), "-DFS_HOST", "-D_POSIX_C_SOURCE=200809L",
@@ -87,9 +94,9 @@ class UpdatePackageTests(unittest.TestCase):
         files["/System/BUILD.TXT"] = f"schema=1\nsource_commit=test\nkernel_elf_sha256={sha256(kernel)}\n".encode("ascii")
         return files
 
-    def fat_image(self, path: Path, files: dict):
+    def fat_image(self, path: Path, files: dict, mib: int = 16):
         with path.open("wb") as stream:
-            stream.truncate(16 * 1024 * 1024)
+            stream.truncate(mib * 1024 * 1024)
         run("mkfs.fat", "-F", "16", "-s", "4", "-n", "CIUKITEST", path)
         made = set()
         for name, data in files.items():
@@ -172,6 +179,276 @@ class UpdatePackageTests(unittest.TestCase):
                                "--out", str(work / "same.cup"), "--key", str(h.key), "--pub", str(h.pub)], capture_output=True, text=True)
         self.assertNotEqual(same.returncode, 0)
         self.assertIn("nothing to update", same.stderr)
+
+    # ---- fx-delta-update ----
+    def records(self, files: dict) -> dict:
+        make = runpy.run_path(str(MAKE))
+        return {p: (sha256(d), len(d)) for p, d in files.items() if p.casefold().startswith(make["INCLUDE"])}
+
+    def system_set(self, extra: dict, kernel: bytes) -> dict:
+        """A system file set with its SFC.LST and BUILD.TXT, as build_image.py stages them."""
+        make = runpy.run_path(str(MAKE))
+        files = {"/System/VMM.ELF": kernel, "/Programs/desktop": b"D" * 1200, **extra}
+        files["/System/SFC.LST"] = make["sfc_list_text"](self.records(files)).encode("ascii")
+        files["/System/BUILD.TXT"] = f"schema=1\nkernel_elf_sha256={sha256(kernel)}\n".encode("ascii")
+        return files
+
+    def unified_pair(self, work: Path):
+        """A UNIFIED.IMG-like FAT16 disk image and the same image with a new
+        (Italian) COMMAND.COM and CIUKISH.COM written by mtools: the change
+        moves clusters, FAT entries and directory entries, not only file bytes."""
+        rng = random.Random(1110)
+        inner = work / "inner"
+        inner.mkdir(exist_ok=True)
+        files = {"/COMMAND.COM": rng.randbytes(85480), "/CIUKISH.COM": rng.randbytes(384), "/KERNEL.SYS": rng.randbytes(71236),
+                 "/DOOM/DOOM1.WAD": rng.randbytes(4 << 20), "/QUAKE/PAK0.PAK": rng.randbytes(6 << 20),
+                 "/WOLF3D/WOLF3D.EXE": rng.randbytes(300000)}
+        base = inner / "base.img"
+        self.fat_image(base, files, mib=24)
+        new = inner / "new.img"
+        shutil.copyfile(base, new)
+        italian = bytearray(files["/COMMAND.COM"])
+        for _ in range(40):                     # translated messages, some longer
+            at = rng.randrange(40000, len(italian) - 300)
+            italian[at:at + 80] = rng.randbytes(80 + rng.randrange(0, 60))
+        for _ in range(500):                    # relocated code
+            italian[rng.randrange(0, 40000)] = rng.randrange(256)
+        (inner / "COMMAND.COM").write_bytes(italian)
+        (inner / "CIUKISH.COM").write_bytes(files["/CIUKISH.COM"] + b"Benvenuto in CiukiDOS\r\n$" * 12)
+        run("mcopy", "-o", "-i", new, inner / "COMMAND.COM", "::/COMMAND.COM")
+        run("mcopy", "-o", "-i", new, inner / "CIUKISH.COM", "::/CIUKISH.COM")
+        return base.read_bytes(), new.read_bytes()
+
+    def build(self, *args, check=True):
+        h = HARNESS
+        result = subprocess.run([sys.executable, "-I", str(MAKE), "build", *map(str, args), "--key", str(h.key), "--pub", str(h.pub)],
+                                capture_output=True, text=True)
+        if check and result.returncode:
+            self.fail(f"make_update build failed: {result.stderr}")
+        return result
+
+    def test_delta_unified_image(self):
+        h = HARNESS
+        work = h.dir / "delta"
+        work.mkdir(exist_ok=True)
+        old_unified, new_unified = self.unified_pair(work)
+        self.assertEqual(len(old_unified), len(new_unified))
+        make = runpy.run_path(str(MAKE))
+        capable = b"\x7fELF" + b"K" * 4000 + make["CAPABILITY"] + b"K" * 1000
+        old = self.system_set({"/System/DOS/UNIFIED.IMG": old_unified, "/System/DOS/UNIFIED.SHA": sha256(old_unified).encode()}, capable)
+        new = self.system_set({"/System/DOS/UNIFIED.IMG": new_unified, "/System/DOS/UNIFIED.SHA": sha256(new_unified).encode(),
+                               "/Programs/newtool": b"T" * 900}, capable + b"N" * 100)
+        base_dir, new_dir = work / "base", work / "new"
+        base_dir.mkdir(exist_ok=True)
+        new_dir.mkdir(exist_ok=True)
+        base_img, new_img = base_dir / "ciukios.img", new_dir / "ciukios.img"
+        self.fat_image(base_img, old, mib=64)
+        self.fat_image(new_img, new, mib=64)
+        (new_dir / "build-manifest.json").write_text(json.dumps(self.manifest_for(new, "cd" * 32, "1.0.2 test")))
+        out = work / "delta.cup"
+        result = self.build("--base", base_img, "--image", new_img, "--out", out)
+        self.assertIn("patches=1", result.stdout)
+        data = out.read_bytes()
+        _, m, s, p = struct.unpack_from("<4sIII", data)
+        lines = data[16:16 + m].decode("ascii").splitlines()
+        self.assertEqual(lines[0], "cup=2")
+        patch = [l for l in lines if l.startswith("file patch ")]
+        self.assertEqual(len(patch), 1)
+        _, _, size, digest, base_size, base_digest, delta_size, delta_digest, path = patch[0].split(" ", 8)
+        self.assertEqual(path, "/System/DOS/UNIFIED.IMG")
+        self.assertEqual((int(size), digest, int(base_size), base_digest), (len(new_unified), sha256(new_unified), len(old_unified), sha256(old_unified)))
+        # the real change is ~5 KB of COMMAND.COM plus the directory and FAT sectors:
+        # the package carries a few KB, not 24 MiB
+        self.assertLess(int(delta_size), 64 * 1024)
+        self.assertLess(len(data), 256 * 1024)
+        # the kernel's own decoder (fs/update_delta.c) rebuilds the image from the delta
+        names = [l.split(" ")[1] for l in lines if l.startswith("file ")]
+        offset = 16 + m + s
+        for line in lines:
+            if not line.startswith("file "):
+                continue
+            fields = line.split(" ")
+            if fields[1] == "patch":
+                break
+            offset += 0 if fields[1] == "remove" else int(fields[2])
+        delta = data[offset:offset + int(delta_size)]
+        self.assertEqual(sha256(delta), delta_digest)
+        (work / "unified.cdl").write_bytes(delta)
+        (work / "unified-base.img").write_bytes(old_unified)
+        applied = run(h.binary, "--delta", work / "unified-base.img", work / "unified.cdl", work / "unified-out.img")
+        self.assertIn(f"result=0 bytes={len(new_unified)}", applied.stdout)
+        self.assertIn(f"sha256={sha256(new_unified)}", applied.stdout)
+        self.assertEqual((work / "unified-out.img").read_bytes(), new_unified)
+        self.assertEqual(make["cdl_apply"](old_unified, delta), new_unified)
+        # the kernel's parser and verifier accept the cup=2 package; inspect checks every patch's result
+        (work / "manifest.txt").write_bytes(data[16:16 + m])
+        (work / "manifest.sig").write_bytes(data[16 + m:16 + m + s])
+        check = run(h.binary, work / "manifest.txt", work / "manifest.sig", h.point, out)
+        self.assertIn("update_test: 0 failures", check.stdout)
+        self.assertIn("cup=2 patches=1", check.stdout)
+        inspect = run(sys.executable, "-I", MAKE, "inspect", out, "--pub", h.pub, "--base-image", base_img)
+        self.assertIn("signature=valid", inspect.stdout)
+        self.assertNotIn("MISMATCH", inspect.stdout)
+        # a wrong base: inspect against the new image reports the patch (the kernel refuses it at staging, test_update_apply.c)
+        wrong = subprocess.run([sys.executable, "-I", str(MAKE), "inspect", str(out), "--pub", str(h.pub), "--base-image", str(new_img)],
+                               capture_output=True, text=True)
+        self.assertNotEqual(wrong.returncode, 0)
+        self.assertIn("PATCH MISMATCH", wrong.stdout)
+        # deterministic: the same inputs give the same delta
+        again = work / "again.cup"
+        self.build("--base", base_img, "--image", new_img, "--out", again)
+        adata = again.read_bytes()
+        _, am, _, _ = struct.unpack_from("<4sIII", adata)
+        self.assertEqual(adata[-p:], data[-p:])
+        self.assertTrue(any(l.startswith("file patch ") for l in adata[16:16 + am].decode("ascii").splitlines()))
+        # an installed kernel without the capability gets whole files (auto), or patches only when forced
+        old_plain = self.system_set({"/System/DOS/UNIFIED.IMG": old_unified, "/System/DOS/UNIFIED.SHA": sha256(old_unified).encode()},
+                                    b"\x7fELF" + b"K" * 5000)
+        plain_img = work / "plain-base.img"
+        self.fat_image(plain_img, old_plain, mib=64)
+        plain = self.build("--base", plain_img, "--image", new_img, "--out", work / "plain.cup")
+        self.assertIn("patches=0", plain.stdout)
+        self.assertIn("predates `file patch`", plain.stderr)
+        self.assertTrue(data[16:16 + m].startswith(b"cup=2\n"))
+        plain_data = (work / "plain.cup").read_bytes()
+        self.assertTrue(plain_data[16:].startswith(b"cup=1\n"))
+        self.assertGreater(len(plain_data), len(new_unified))
+        forced = self.build("--base", plain_img, "--image", new_img, "--out", work / "forced.cup", "--delta", "always")
+        self.assertIn("patches=1", forced.stdout)
+        # a manifest base without bytes: whole files, said so
+        (base_dir / "build-manifest.json").write_text(json.dumps(self.manifest_for(old, "ab" * 32, "1.0.1 test")))
+        nobytes = self.build("--base", base_dir / "build-manifest.json", "--image", new_img, "--out", work / "nobytes.cup")
+        self.assertIn("patches=0", nobytes.stdout)
+        self.assertIn("--base-image", nobytes.stderr)
+        withbytes = self.build("--base", base_dir / "build-manifest.json", "--base-image", base_img, "--image", new_img,
+                               "--out", work / "withbytes.cup")
+        self.assertIn("patches=1", withbytes.stdout)
+        # the threshold: a delta must be smaller than that fraction of the file
+        none = self.build("--base", base_img, "--image", new_img, "--out", work / "none.cup", "--delta-threshold", "0.0001")
+        self.assertIn("patches=0", none.stdout)
+
+    def apply_model(self, state: dict, package: Path):
+        """The kernel's staging and apply on a host model of the file set
+        (path -> bytes): every hash, the base of every patch, identities."""
+        make = runpy.run_path(str(MAKE))
+        data = package.read_bytes()
+        _, m, s, p = struct.unpack_from("<4sIII", data)
+        manifest = data[16:16 + m].decode("ascii").splitlines()
+        header = dict(l.split("=", 1) for l in manifest if not l.startswith("file "))
+        sfc = next(v for k, v in state.items() if k.casefold() == "/system/sfc.lst")
+        self.assertEqual(header["base_identity"], sha256(sfc), f"{package.name} built for another installed version")
+        at = 16 + m + s
+        fold = {k.casefold(): k for k in state}
+        for line in manifest:
+            if not line.startswith("file "):
+                continue
+            fields = line.split(" ")
+            action = fields[1]
+            if action == "remove":
+                path = line.split(" ", 4)[4]
+                state.pop(fold.get(path.casefold(), path), None)
+                continue
+            if action == "patch":
+                size, digest, base_size, base_digest, delta_size = int(fields[2]), fields[3], int(fields[4]), fields[5], int(fields[6])
+                path = line.split(" ", 8)[8]
+                current = state[fold[path.casefold()]]
+                self.assertEqual((len(current), sha256(current)), (base_size, base_digest), f"wrong base for {path}")
+                body = make["cdl_apply"](current, data[at:at + delta_size])
+                at += delta_size
+            else:
+                size, digest = int(fields[2]), fields[3]
+                path = line.split(" ", 4)[4]
+                body = data[at:at + size]
+                at += size
+            self.assertEqual((len(body), sha256(body)), (size, digest), path)
+            state.pop(fold.get(path.casefold(), path), None)
+            state[path] = body
+            fold = {k.casefold(): k for k in state}
+        self.assertEqual(at, len(data))
+        sfc = next(v for k, v in state.items() if k.casefold() == "/system/sfc.lst")
+        self.assertEqual(sha256(sfc), header["target_identity"])
+        return header, [l for l in manifest if l.startswith("file ")]
+
+    def test_budget_split(self):
+        h = HARNESS
+        work = h.dir / "split"
+        work.mkdir(exist_ok=True)
+        make = runpy.run_path(str(MAKE))
+        rng = random.Random(1111)
+        kernel = b"\x7fELF" + rng.randbytes(6000)
+        old = self.system_set({"/System/DOS/UNIFIED.IMG": rng.randbytes(1500000), "/System/Wallpapers/a.bmp": rng.randbytes(1000000),
+                               "/System/fonts/UI.CFN": b"font" * 100, "/Programs/oldtool": b"O" * 300}, kernel)
+        new = self.system_set({"/System/DOS/UNIFIED.IMG": rng.randbytes(1500000), "/System/Wallpapers/a.bmp": rng.randbytes(1000000),
+                               "/System/Wallpapers/b.bmp": rng.randbytes(1000000), "/System/fonts/UI.CFN": b"FONT" * 100,
+                               "/Programs/newtool": b"T" * 800}, b"\x7fELF" + rng.randbytes(7000))
+        base_img, new_img = work / "base.img", work / "new" / "ciukios.img"
+        new_img.parent.mkdir(exist_ok=True)
+        self.fat_image(base_img, old, mib=32)
+        self.fat_image(new_img, new, mib=32)
+        (new_img.parent / "build-manifest.json").write_text(json.dumps(self.manifest_for(new, "cd" * 32, "1.0.3 split")))
+        budget = 11 * 1024 * 1024
+        # too small for the code part: refused, nothing written
+        small = self.build("--base", base_img, "--image", new_img, "--out", work / "small.cup", "--budget", 4 * 1024 * 1024, check=False)
+        self.assertNotEqual(small.returncode, 0)
+        self.assertIn("the code part of the update needs", small.stderr)
+        # one package would need more than the budget (the old --defer case)
+        whole = self.build("--base", base_img, "--image", new_img, "--out", work / "whole.cup", "--delta", "never")
+        whole_pkg = work / "whole.cup"
+        before = {p.casefold(): len(d) for p, d in old.items()}
+        _, entries = self.apply_model(dict(old), whole_pkg)
+        parsed = [(l.split(" ")[1], int(l.split(" ")[2]), l.split(" ")[3], l.split(" ", 4)[4]) for l in entries]
+        need, _, _ = make["space_model"](parsed, before, whole_pkg.stat().st_size, 0, 4096, lambda e: 0 if e[0] == "remove" else e[1])
+        self.assertGreater(need, budget)
+        # the automatic split
+        result = self.build("--base", base_img, "--image", new_img, "--out", work / "upd.cup", "--budget", budget, "--delta", "never")
+        parts = sorted(work.glob("upd-*of*.cup"))
+        self.assertGreaterEqual(len(parts), 2, result.stderr)
+        self.assertEqual(len(parts), int(parts[0].stem.rsplit("of", 1)[1]))
+        state = dict(old)
+        free, rollback = budget, 0
+        identities = []
+        for k, part in enumerate(parts, 1):
+            before = {p.casefold(): len(d) for p, d in state.items()}
+            header, lines = self.apply_model(state, part)
+            identities.append((header["base_identity"], header["target_identity"]))
+            parsed = [(l.split(" ")[1], int(l.split(" ")[2]), l.split(" ")[3], l.split(" ", 4)[4]) for l in lines]
+            need, copies, used = make["space_model"](parsed, before, part.stat().st_size, rollback, 4096,
+                                                     lambda e: 0 if e[0] == "remove" else e[1])
+            self.assertLessEqual(need, free, f"part {k} does not fit the free space the earlier parts leave")
+            free -= used
+            rollback = copies
+            paths = [l.split(" ", 4)[4] for l in lines]
+            self.assertEqual(paths[-1], "/System/SFC.LST", "the identity switches last in every part")
+            if k == 1:
+                for core in ("/System/VMM.ELF", "/Programs/newtool", "/Programs/oldtool", "/System/BUILD.TXT"):
+                    self.assertIn(core, paths, "code, services and BUILD.TXT change together in the first part")
+                self.assertIn("part 1/", header["version"])
+            else:
+                self.assertTrue(all(p.casefold().startswith(make["DEFERRABLE"]) or p == "/System/SFC.LST" for p in paths), paths)
+            # the state file is the next part's --base
+            state_file = part.with_suffix(".state.json")
+            records = {r["path"]: (r["sha256"], r["size"]) for r in json.loads(state_file.read_text())["payloads"]}
+            self.assertEqual(records, {p: (sha256(d), len(d)) for p, d in state.items() if p.casefold().startswith(make["INCLUDE"])})
+        for (_, target), (base, _) in zip(identities, identities[1:]):
+            self.assertEqual(target, base, "each part is built for the identity the previous one installs")
+        self.assertEqual(identities[-1][1], sha256(new["/System/SFC.LST"]))
+        self.assertEqual({p: sha256(d) for p, d in state.items()}, {p: sha256(d) for p, d in new.items()},
+                         "the parts together install the new image's file set")
+        # one package when everything fits; --defer keeps working (the img34 hand split)
+        roomy = self.build("--base", base_img, "--image", new_img, "--out", work / "roomy.cup", "--budget", 64 * 1024 * 1024, "--delta", "never")
+        self.assertTrue((work / "roomy.cup").exists() and not list(work.glob("roomy-*of*.cup")), roomy.stderr)
+        deferred = self.build("--base", base_img, "--image", new_img, "--out", work / "defer1.cup", "--defer", "/System/DOS/",
+                              "--state-out", work / "defer1.json", "--delta", "never")
+        self.assertIn("files=", deferred.stdout)
+        state = dict(old)
+        _, lines = self.apply_model(state, work / "defer1.cup")
+        self.assertFalse(any("/System/DOS/" in l for l in lines))
+        second = self.build("--base", work / "defer1.json", "--image", new_img, "--out", work / "defer2.cup", "--delta", "never")
+        self.assertIn("files=", second.stdout)
+        self.apply_model(state, work / "defer2.cup")
+        self.assertEqual({p: sha256(d) for p, d in state.items()}, {p: sha256(d) for p, d in new.items()})
+        both = self.build("--base", base_img, "--image", new_img, "--out", work / "both.cup", "--defer", "/System/DOS/", "--budget", budget, check=False)
+        self.assertNotEqual(both.returncode, 0)
 
     def test_public_key_header_matches_the_pem(self):
         """config/update-public-key.pem and ciuki/update_key.h are the same key."""

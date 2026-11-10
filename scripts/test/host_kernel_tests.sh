@@ -978,10 +978,10 @@ for storage_test in test_storage_namespace test_storage test_log_recovery test_p
         storage_extra=("$root/tests/host/security/subject_fixture.c")
     fi
     if [[ $storage_test == test_update_apply ]]; then
-        storage_extra=("$root/src/kernel/fs/update.c" "$root/src/kernel/fs/update_manifest.c")
+        storage_extra=("$root/src/kernel/fs/update.c" "$root/src/kernel/fs/update_manifest.c" "$root/src/kernel/fs/update_delta.c")
     fi
     if [[ $storage_test == test_power_end ]]; then
-        storage_extra=("$root/tests/host/security/subject_fixture.c" "$root/src/kernel/fs/update.c" "$root/src/kernel/fs/update_manifest.c")
+        storage_extra=("$root/tests/host/security/subject_fixture.c" "$root/src/kernel/fs/update.c" "$root/src/kernel/fs/update_manifest.c" "$root/src/kernel/fs/update_delta.c")
     fi
     clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
         -ffunction-sections -fdata-sections -Wl,--gc-sections \

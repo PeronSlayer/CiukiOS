@@ -123,36 +123,68 @@ static int header_line(struct update_header *h, const char *s, size_t n)
     }
     return 0; /* unknown keys are for newer tools; the signature covers them */
 }
-/* "file <replace|add|remove> <size> <sha256|-> <path>" */
-static int file_line(const char *s, size_t n, struct update_entry *e)
+/* One space-separated field: [*w, *w + k) with the cursor moved past it and
+ * its separator; false when no separator (and so no later field) follows. */
+static bool field(const char **w, size_t *left, size_t *k)
+{
+    *k = 0;
+    while (*k < *left && (*w)[*k] != ' ') (*k)++;
+    return *k < *left;
+}
+static void advance(const char **w, size_t *left, size_t k) { *w += k + 1; *left -= k + 1; }
+static bool parse_sha(const char *w, size_t k, uint8_t out[32])
+{
+    if (k != 64) return false;
+    for (unsigned i = 0; i < 32; i++) {
+        int a = hexval(w[2 * i]), b = hexval(w[2 * i + 1]);
+        if (a < 0 || b < 0) return false;
+        out[i] = (uint8_t)(a << 4 | b);
+    }
+    return true;
+}
+/* "file <replace|add|remove> <size> <sha256|-> <path>", and with cup=2
+ * "file patch <size> <sha256> <base size> <base sha256> <delta size> <delta sha256> <path>" */
+static int file_line(const char *s, size_t n, uint32_t cup, struct update_entry *e)
 {
     size_t at = 5; /* after "file " */
     if (n < at) return -FS_EINVAL;
     const char *w = s + at; size_t left = n - at, k = 0;
-    while (k < left && w[k] != ' ') k++;
+    e->base_size = e->delta_size = 0;
+    __builtin_memset(e->base_sha256, 0, 32); __builtin_memset(e->delta_sha256, 0, 32);
+    bool more = field(&w, &left, &k);
     if (k == 7 && !__builtin_memcmp(w, "replace", 7)) e->action = UPDATE_REPLACE;
     else if (k == 3 && !__builtin_memcmp(w, "add", 3)) e->action = UPDATE_ADD;
     else if (k == 6 && !__builtin_memcmp(w, "remove", 6)) e->action = UPDATE_REMOVE;
+    else if (k == 5 && !__builtin_memcmp(w, "patch", 5) && cup >= 2) e->action = UPDATE_PATCH;
     else return -FS_EINVAL;
-    if (k >= left) return -FS_EINVAL;
-    w += k + 1; left -= k + 1; k = 0;
-    while (k < left && w[k] != ' ') k++;
-    if (!parse_u32(w, k, &e->size) || k >= left) return -FS_EINVAL;
-    w += k + 1; left -= k + 1; k = 0;
-    while (k < left && w[k] != ' ') k++;
+    if (!more) return -FS_EINVAL;
+    advance(&w, &left, k);
+    more = field(&w, &left, &k);
+    if (!parse_u32(w, k, &e->size) || !more) return -FS_EINVAL;
+    advance(&w, &left, k);
+    more = field(&w, &left, &k);
     if (e->action == UPDATE_REMOVE) {
         if (k != 1 || w[0] != '-' || e->size) return -FS_EINVAL;
         __builtin_memset(e->sha256, 0, 32);
-    } else {
-        if (k != 64) return -FS_EINVAL;
-        for (unsigned i = 0; i < 32; i++) {
-            int a = hexval(w[2 * i]), b = hexval(w[2 * i + 1]);
-            if (a < 0 || b < 0) return -FS_EINVAL;
-            e->sha256[i] = (uint8_t)(a << 4 | b);
-        }
+    } else if (!parse_sha(w, k, e->sha256)) return -FS_EINVAL;
+    if (!more) return -FS_EINVAL;
+    advance(&w, &left, k);
+    if (e->action == UPDATE_PATCH) {
+        /* The base the delta was built against and the delta itself, both
+         * covered by the manifest's signature. A delta is at least its header. */
+        more = field(&w, &left, &k);
+        if (!parse_u32(w, k, &e->base_size) || !more) return -FS_EINVAL;
+        advance(&w, &left, k);
+        more = field(&w, &left, &k);
+        if (!parse_sha(w, k, e->base_sha256) || !more) return -FS_EINVAL;
+        advance(&w, &left, k);
+        more = field(&w, &left, &k);
+        if (!parse_u32(w, k, &e->delta_size) || !more || e->delta_size < UPDATE_DELTA_HEADER) return -FS_EINVAL;
+        advance(&w, &left, k);
+        more = field(&w, &left, &k);
+        if (!parse_sha(w, k, e->delta_sha256) || !more) return -FS_EINVAL;
+        advance(&w, &left, k);
     }
-    if (k >= left) return -FS_EINVAL;
-    w += k + 1; left -= k + 1;
     if (!left || left >= sizeof(e->path)) return -FS_ENAMETOOLONG;
     if (!copy_field(e->path, sizeof(e->path), w, left)) return -FS_EINVAL;
     return update_path_allowed(e->path) ? 0 : -FS_EACCES;
@@ -170,12 +202,12 @@ int update_manifest_parse(const char *text, size_t n, struct update_header *out)
         if (!len) return -FS_EINVAL;
         if (len >= 5 && !__builtin_memcmp(text + at, "file ", 5)) {
             struct update_entry e;
-            int r = file_line(text + at, len, &e);
+            int r = file_line(text + at, len, out->cup, &e);
             if (r) return r;
             if (!files) { files = true; out->first_file = at; }
             if (out->files == UPDATE_FILES_MAX) return -FS_EFBIG;
             out->files++;
-            if (e.action != UPDATE_REMOVE) payload += e.size;
+            payload += update_entry_payload(&e);
             if (payload > UINT32_MAX) return -FS_EFBIG;
         } else {
             if (files) return -FS_EINVAL; /* header lines precede every file line */
@@ -184,7 +216,7 @@ int update_manifest_parse(const char *text, size_t n, struct update_header *out)
         }
         at = end + 1;
     }
-    if (out->cup != 1 || !out->version[0] || !out->base_image[0] || !out->base_identity[0] || !out->target_identity[0] || !out->files)
+    if (out->cup < 1 || out->cup > UPDATE_CUP_MAX || !out->version[0] || !out->base_image[0] || !out->base_identity[0] || !out->target_identity[0] || !out->files)
         return -FS_EINVAL;
     return 0;
 }
@@ -195,20 +227,29 @@ int update_manifest_entry(const char *text, size_t n, const struct update_header
     while (at < n) {
         size_t end = at;
         while (end < n && text[end] != '\n') end++;
-        int r = file_line(text + at, end - at, out);
+        int r = file_line(text + at, end - at, h->cup, out);
         if (r) return r;
         out->payload_offset = offset;
         if (i == index) return 0;
-        if (out->action != UPDATE_REMOVE) offset += out->size;
+        offset += update_entry_payload(out);
         i++; at = end + 1;
     }
     return -FS_ENOENT;
+}
+/* fx-delta-update: the in-place publication rule (update.h). The loader
+ * reads VMM.ELF and the CiukiDOS kernel straight from FAT, before any apply
+ * can resume, so those two are never rewritten in place. */
+uint64_t update_inplace_min_bytes = 8u << 20;
+bool update_in_place(const char *path, uint32_t size)
+{
+    if ((uint64_t)size < update_inplace_min_bytes) return false;
+    return !update_same_fold(path, "/System/VMM.ELF") && !update_same_fold(path, "/System/DOS/KERNEL.SYS");
 }
 /* The payload bytes the manifest expects. */
 uint32_t update_payload_total(const char *text, size_t n, const struct update_header *h)
 {
     struct update_entry e; uint32_t total = 0;
-    for (unsigned i = 0; i < h->files; i++) if (!update_manifest_entry(text, n, h, i, &e) && e.action != UPDATE_REMOVE) total += e.size;
+    for (unsigned i = 0; i < h->files; i++) if (!update_manifest_entry(text, n, h, i, &e)) total += update_entry_payload(&e);
     return total;
 }
 

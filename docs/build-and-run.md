@@ -373,6 +373,19 @@ python3 scripts/make_update.py inspect build/f0/update/<file>.cup
 python3 scripts/make_update.py serve --port 8080     # binds the LAN interface; LAN clients only
 ```
 
+Large files that changed little (`/System/DOS/UNIFIED.IMG`) ship as CDL1 byte
+deltas (`file patch`, docs/design/ciukios-update.md 3.4) when the installed
+image's bytes are at hand and its kernel reads patches; a volume short of room
+gets the update split automatically (`--budget`, the free bytes of the system
+volume before the upload):
+
+```sh
+python3 scripts/make_update.py build --base legacy/local/deploy/installed-manifest.json \
+    --base-image <installed ciukios.img> --budget 116000000 --image build/f0/ciukios.img
+    # -> <version>-<identity8>.cup, or -1of2.cup, -2of2.cup with their .state.json
+python3 scripts/make_update.py inspect <file>.cup --base-image <installed ciukios.img>   # checks every patch
+```
+
 On CiukiOS (administrators): `ciuki-update stage <package.cup>` verifies the
 signature and every file hash and arms the apply for the next start;
 `ciuki-update status`, `confirm`, `cancel`, `rollback`, `trial on|off`. The
@@ -387,6 +400,7 @@ are on the machine (`legacy/local/ssh/lead_ed25519`):
 ```sh
 python3 scripts/ciuki_deploy.py --host 192.168.1.23 --base build/f0/build-manifest.json   # first time
 python3 scripts/ciuki_deploy.py --host 192.168.1.23                                      # afterwards
+python3 scripts/ciuki_deploy.py --host 192.168.1.23 --base-image <installed ciukios.img> --budget 116000000
 ```
 
 It builds, pushes (`scp`), stages, reboots, waits for SSH, verifies
@@ -396,7 +410,8 @@ It builds, pushes (`scp`), stages, reboots, waits for SSH, verifies
 keeps every deployment.
 
 Host tests: `tests/host/test_update_package.py` (package build, openssl
-signature, the kernel's parser and BearSSL verifier),
+signature, the kernel's parser and BearSSL verifier, CDL1 patches of a
+UNIFIED.IMG-like disk image through the kernel's decoder, the budget split),
 `tests/host/fs/test_update_apply.c` (every device event of staging, apply and
 rollback cut once), `tests/host/bootstat_test.c` and `test_startup_menu.py`
 (the loader's Last Known Good count and the menu item), all in

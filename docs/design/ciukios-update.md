@@ -349,7 +349,7 @@ offset 8   u32 signature bytes (s, <= 80: DER ECDSA)
 offset 12  u32 payload bytes (p)
 offset 16  manifest text (ASCII, LF lines)
 16+m       DER ECDSA P-256 signature of SHA-256(manifest text)
-16+m+s     the files' bytes, concatenated in manifest order, no padding
+16+m+s     the files' bytes (a patch: its delta), concatenated in manifest order, no padding
 ```
 
 `src/kernel/include/ciuki/update.h` defines the limits; `scripts/make_update.py`
@@ -358,7 +358,7 @@ writes it; `fs/update.c` reads it through a bounded `update_source`.
 ### 3.2 Manifest
 
 ```
-cup=1
+cup=1                      (2 when the package has a patch line)
 version=<version_full of the new build>
 created=<ISO 8601 UTC>
 base_image_sha256=<64 hex|unknown>
@@ -367,6 +367,7 @@ target_identity=<64 hex>
 file replace <size> <sha256> <path>
 file add <size> <sha256> <path>
 file remove 0 - <path>
+file patch <size> <sha256> <base size> <base sha256> <delta size> <delta sha256> <path>   (cup=2 only)
 ```
 
 Header lines come first, in any order, unknown keys tolerated (a newer tool's
@@ -374,7 +375,14 @@ fields are still covered by the signature); `base_identity` is always the
 installed identity the package was built for (no wildcard, review L3); `file`
 lines follow, at most 4096.
 Paths are the `SFC.LST` spelling (`/System/VMM.ELF`, `/Programs/desktop`), at
-most 159 bytes. Payload offsets are the running sum of the add/replace sizes.
+most 159 bytes. Payload offsets are the running sum of the add/replace sizes
+and the patches' delta sizes. A `file patch` line (fx-delta-update, 3.4) is
+signed like every other line, so the signature covers the base the delta was
+built against, the delta's own SHA-256 and the result's size and SHA-256. An
+agent older than cup=2 refuses such a package as malformed; this agent
+refuses cup 3 and later with "the package needs a newer update agent (this one
+reads cup=1,2 patch=cdl1)", a string `make_update.py` looks for in the
+installed `VMM.ELF` before it emits patches.
 
 **Signing key.** ECDSA P-256 generated on the development PC
 (`make_update.py keygen`): the private key stays untracked in
@@ -410,6 +418,44 @@ leading space, `<path>.cup` (its own temporary name), and anything under
 and secrets are never part of an update (System Restore excludes My Documents
 for the same reason).
 
+### 3.4 CDL1 deltas (fx-delta-update)
+
+Research and decision: `docs/validation/fx-delta-update.md`. A CDL1 delta is
+the VCDIFF instruction model (RFC 3284) reduced to COPY from the base file at
+an explicit offset and ADD of literal bytes, in one window, without RUN,
+address caches or secondary compression:
+
+```
+offset 0   "CDL1"
+offset 4   u32 base bytes
+offset 8   u32 target bytes
+offset 12  u32 op count
+16         ops: u32 word (bit 31: COPY, else ADD; bits 0-30: length >= 1)
+           COPY: + u32 base offset;  ADD: + the literal bytes
+```
+
+Little-endian, nothing after the last op. `fs/update_delta.c` decodes it in a
+stream with one 4 KiB buffer: the target comes out in order, every op is
+bounds-checked against the base, the target and the delta before any byte
+moves, and the output is hashed as it goes. `scripts/make_update.py`
+(`cdl_diff`) builds it deterministically with rsync/xdelta-style block
+matching: same-offset runs first (a disk image changes in place), then a
+CRC-32 index of the base at 256-byte boundaries, matches extended both ways.
+A replaced file of 64 KiB or more ships as a patch when its delta is below
+`--delta-threshold` (default 0.5) of the file and the base bytes are known
+(`--base` is an image, or `--base-image`). Measured on the real
+`/System/DOS/UNIFIED.IMG` (54,607,872 bytes): a new 90,112-byte COMMAND.COM and
+a new CIUKISH.COM written by mtools give a 92,324-byte delta in 0.08 s.
+
+**In place.** A file of `update_inplace_min_bytes` (8 MiB) or more is published
+by rewriting the target (truncate, write, commit) instead of through
+`<path>.cup`, except `/System/VMM.ELF` and `/System/DOS/KERNEL.SYS`, which the
+loader reads before any apply can resume. The source of such a rewrite (the
+staged copy, or the rollback copy plus the staged delta) is never modified and
+outlives the operation, so a cut leaves a torn target that the resumed run
+rewrites from the source alone: the rollback copy is the journal (Android's
+block OTA needs a stash because it patches the source blocks themselves).
+
 ## 4. Staging (the update client, administrators only)
 
 `ciuki-update stage <package>` (and `ciuki-update <package>`) calls system call
@@ -422,13 +468,20 @@ The kernel (`proc/syscalls_sysvc.c` -> `fs/update.c update_stage`):
 2. verifies the header, the signature, parses the manifest, checks the payload
    total, every path (3.3), the base identity against the installed one
    (`ESTALE` otherwise, unless `base_identity=any`), the base image against
-   `BASE.TXT` when both are known, and the free space (twice the payload plus
-   4 MiB: staged bytes and the rollback copies);
+   `BASE.TXT` when both are known, every patch's base (the installed file's
+   size and SHA-256 must be the manifest's, `ESTALE` otherwise), and the free
+   space in real bytes, rounded to clusters: the staged files (whole files,
+   deltas) plus the apply's peak (section 6, step 2) less an older rollback
+   set the apply purges first, plus 4 MiB (fx-delta-update; it was twice the
+   payload, which a delta no longer measures);
 3. refuses while an earlier update is still **armed** (`EBUSY`: confirm or roll
    back first), and removes the leftovers of an earlier staging;
 4. streams each add/replace file into `C:\SYSTEM\UPDATE\STAGE\Fnnnnnnn.BIN`
    (index = manifest position), hashing while writing; a mismatch is `EILSEQ`
-   and the staging is undone;
+   and the staging is undone. A patch stages its delta (hash checked the same
+   way), then runs it over the installed base with the output hashed: a result
+   other than the signed file is `EILSEQ` ("a patch does not produce the file
+   the signed manifest names");
 5. writes `C:\SYSTEM\UPDATE\MANIFEST.CUP` (header + manifest + signature, payload
    length 0) and **last**, committed, `C:\SYSTEM\UPDATE\PENDING`: its presence
    arms the apply. A power cut before it leaves nothing armed; a later staging
@@ -526,9 +579,15 @@ trial settings (5.4), then:
 `update_boot_apply` (idempotent, resumable at any point):
 
 1. `PENDING` present, `MANIFEST.CUP` re-verified (signature, grammar);
-2. room: the current bytes of every existing target not yet copied, plus the
-   largest file (the in-flight temp), plus 1 MiB, against `vfs_free_space`;
-   `ENOSPC` cancels the package before anything is touched (review H2);
+2. room (`plan_space`, fx-delta-update): walking the manifest in order with
+   cluster-rounded sizes, each existing target not yet copied adds its
+   rollback copy, each publication adds its temp (then the old file goes) or,
+   in place, the growth new - old; the peak of that running total, less an
+   older set purged in step 3, plus 1 MiB, against `vfs_free_space`. `ENOSPC`
+   cancels the package before anything is touched (review H2); on a resumed
+   run (the set is this update's) it takes the step 6 path instead, since
+   files have already changed. A rollback manifest that cannot be read leaves
+   everything as it is and PENDING for the next start;
 3. the rollback set: an old (confirmed) set is purged, manifest last; the
    manifest is copied to `ROLLBACK\MANIFEST.CUP` (a set that already holds the
    same manifest is this update's interrupted run);
@@ -539,8 +598,11 @@ trial settings (5.4), then:
    target that already has the new size and hash is skipped; otherwise the
    staged bytes go to `<path>.cup` (hash checked while copying), then **delete
    target, rename temp** (the storage contract's delete/rename ordering;
-   "ordinary overwrite contents are not crash-atomic", so no file is ever
-   overwritten in place);
+   "ordinary overwrite contents are not crash-atomic"). A patch rebuilds the
+   bytes from the rollback copy and the staged delta (hash checked while
+   writing; a rollback copy that is not the base fails here and step 6
+   restores the set). A file of 8 MiB or more (not the kernel) is rewritten in
+   place from its source (3.4), which needs no second copy of the file;
 5. `APPLIED.TXT` (target identity, version), `BASE.TXT` when still unknown,
    then `PENDING` deleted first and the staged bytes removed;
 6. on any failure after step 2: `update_boot_rollback` (the set goes back,
@@ -554,14 +616,18 @@ index"), so `install_file` recopies the temp into fresh slots and renames
 again. The same steps run for the rollback copies.
 
 `update_boot_rollback` (reverse order): a file with a rollback copy is put back
-through the same temp/delete/rename sequence (skipped when the target already
+through the same temp/delete/rename sequence (in place from the copy for a file
+of 8 MiB or more, 3.4) (skipped when the target already
 matches the copy); a target recorded `.absent` is deleted; an entry the apply
 never reached (neither copy nor record) is left alone. Then the set is purged (manifest
 last), `APPLIED.TXT` says `rolled_back=1`, and a pending package of the version
 being abandoned is cancelled first.
 
 Power-cut evidence: `tests/host/fs/test_update_apply.c` cuts every device event
-of a staging (143), an apply (372) and a rollback (205) once on the production
+of a staging (143), an apply (381) and a rollback (211) once, and of a cup=2
+patch package (fx-delta-update: kernel patched through `<path>.cup`, a 64 KiB
+image rewritten in place with the harness threshold at 32 KiB) a staging
+(115), an apply (547) and a rollback (281), on the production
 FAT/VFS over the fake media; after each cut the volume must still boot
 (`SYSTEM/VMM.ELF` complete, or its rollback copy), the resumed operation must
 reach the same final state as an uninterrupted one, and both FAT copies scan
@@ -629,7 +695,21 @@ a completed start clears the count.
   diffs it against the base (`build-manifest.json` or the base `ciukios.img`,
   whose `SFC.LST`/`BUILD.TXT` are read with `mcopy`), extracts the changed
   files from the new image with `mcopy`, signs, verifies with the public PEM and
-  writes `build/f0/update/<version>-<identity8>.cup`.
+  writes `build/f0/update/<version>-<identity8>.cup`. fx-delta-update:
+  `--base-image`, `--delta auto|always|never` and `--delta-threshold` (3.4;
+  `auto` only when the installed kernel reads patches); `--budget <free bytes
+  before the upload>` (with `--rollback-bytes`, `--cluster-bytes`) splits the
+  update automatically into `<out>-<k>of<n>.cup` packages that each pass the
+  kernel's staging check (its space model, mirrored as `space_model`) on the
+  room the earlier parts leave: every change outside the data trees of
+  `DEFERRABLE` (`/System/DOS/`, fonts, icons, cursors, sounds, wallpapers,
+  assets, NetSurf, Web, `/Windows/Fonts/`) and `BUILD.TXT` stay in the first
+  part, so code and services change together; each part writes
+  `<out>-<k>of<n>.state.json`, the next part's base. Intermediate `SFC.LST`
+  files carry a `; partial update ...` comment line, so every part has its own
+  identity even when it changes only `/System/DOS/` (outside the SFC
+  baseline). `--defer` keeps the manual split. A base `ciukios.img` now lists
+  and hashes `/System/DOS/` and `/System/Web/` too.
 - `scripts/ciuki_deploy.py --host <ip>`: build the package against the last
   deployed manifest (`legacy/local/deploy/installed-manifest.json`; `--base` the
   first time), `scp` it to `/Documents/Updates/`, `ssh ... ciuki-update stage`,
@@ -639,6 +719,10 @@ a completed start clears the count.
   `legacy/local/physical/<identity>/deploy-<timestamp>/`, one result line, and a
   JSON line per deployment in `legacy/local/deploy/journal.jsonl`. Plain
   `ssh`/`scp` with the lead key (`legacy/local/ssh/lead_ed25519`).
+  fx-delta-update: `--budget`, `--base-image`, `--delta`, `--rollback-bytes`
+  pass to `make_update.build_packages`; the parts are deployed in order (stage,
+  reboot, identity, confirm), and after each confirmed part its state file
+  becomes the installed manifest; `--package` takes several files.
 
 ## 9. Interfaces with the other lanes
 

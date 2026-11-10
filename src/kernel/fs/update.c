@@ -7,7 +7,14 @@
  * cut anywhere resumes at the next start; the verified bytes go to
  * <path>.cup first, then delete + rename publish them (the storage contract's
  * operation-specific delete/rename ordering). Host-tested over the fake media
- * of tests/host/fs (test_update_apply.c). SPDX-License-Identifier: GPL-2.0-only */
+ * of tests/host/fs (test_update_apply.c).
+ * fx-delta-update: `file patch` entries carry a CDL1 delta (fs/update_delta.c)
+ * over the installed file; staging verifies the base and dry-runs the delta,
+ * the apply rebuilds the target from its rollback copy (the base, kept until
+ * the next update), and files of update_inplace_min_bytes or more are
+ * rewritten in place from a source that outlives the operation. Space checks
+ * count the real bytes, entry by entry (plan_space).
+ * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/update.h>
 #include <ciuki/bootstat.h>
 #include <ciuki/sha256.h>
@@ -28,6 +35,7 @@
 struct work {
     struct vfs_table *t; unsigned drive;
     char a[FS_PATH_BYTES], b[FS_PATH_BYTES], c[FS_PATH_BYTES], d[FS_PATH_BYTES]; /* d: make_parents only */
+    char s[FS_PATH_BYTES]; /* fx-delta-update: the apply's staged file (whole file or delta) */
     uint8_t buffer[CHUNK];
     char *manifest; size_t manifest_bytes;
     uint8_t signature[UPDATE_SIGNATURE_MAX]; size_t signature_bytes;
@@ -35,8 +43,8 @@ struct work {
     struct update_entry entry;
 };
 static int err(int e) { return e >= 0 ? e : e < -FS_EUCLEAN ? -FS_EIO : e; }
-/* H2: the margin kept free beyond the rollback copies and the largest temp
- * (1 MiB; the host harness raises it to exercise the refusal). */
+/* H2: the margin kept free beyond the apply's peak (plan_space; 1 MiB; the
+ * host harness raises it to exercise the refusal). */
 uint64_t update_apply_margin_bytes = 1u << 20;
 static int join(char out[FS_PATH_BYTES], unsigned drive, const char *a, const char *b)
 {
@@ -132,23 +140,86 @@ static int read_package_at(struct work *w, void *ctx, uint32_t at, void *buf, ui
     if (at > s->bytes || n > s->bytes - at) return -FS_EINVAL;
     return s->read(s->ctx, at, buf, n);
 }
-/* Copy a whole file (size from its entry) to `to`, verified against its own
- * digest (a torn copy fails, the caller retries). */
-static int copy_file(struct work *w, const char *from, const char *to)
+/* ---- fx-delta-update: a CDL1 delta over two FAT files ---- */
+struct delta_files { struct work *w; struct file_reader delta, source; int out; };
+static int delta_bytes(void *ctx, uint32_t at, void *buf, uint32_t n)
+{ struct delta_files *d = ctx; return read_file_at(d->w, &d->delta, at, buf, n); }
+static int source_bytes(void *ctx, uint32_t at, void *buf, uint32_t n)
+{ struct delta_files *d = ctx; return read_file_at(d->w, &d->source, at, buf, n); }
+static int target_bytes(void *ctx, const void *buf, uint32_t n)
 {
+    struct delta_files *d = ctx; size_t done = 0;
+    int e = err(vfs_write(d->w->t, d->out, buf, n, &done));
+    return e ? e : done != n ? -FS_EIO : 0;
+}
+/* Run the delta file `delta` over the base file `source`: into a new file
+ * `to` (committed; deleted again on any failure) or, with to == 0, as a dry
+ * run. The produced bytes must hash to sha; a malformed delta, a base of the
+ * wrong size or a wrong result is -EILSEQ (it does not match what the
+ * signed manifest says). */
+static int run_delta(struct work *w, const char *to, const char *source, const char *delta, uint32_t size, const uint8_t sha[32])
+{
+    struct fat_entry s, d;
+    if (!exists(w, source, &s) || (s.attr & FAT_ATTR_DIR) || !exists(w, delta, &d) || (d.attr & FAT_ATTR_DIR)) return -FS_ENOENT;
+    struct delta_files f = { w, { -1, 0 }, { -1, 0 }, -1 };
+    f.delta.fd = vfs_open(w->t, delta, VFS_READ, VFS_DENY_WRITE, 0);
+    if (f.delta.fd < 0) return err(f.delta.fd);
+    int e = 0;
+    f.source.fd = vfs_open(w->t, source, VFS_READ, VFS_DENY_WRITE, 0);
+    if (f.source.fd < 0) e = err(f.source.fd);
+    if (!e && to) {
+        e = make_parents(w, to);
+        if (!e) { f.out = vfs_open(w->t, to, VFS_WRITE | VFS_CREATE | VFS_TRUNCATE, VFS_DENY_ALL, 0); if (f.out < 0) e = err(f.out); }
+    }
+    struct sha256_ctx h; sha256_init(&h);
+    if (!e) {
+        struct update_delta_io io = { .ctx = &f, .delta_bytes = d.size, .source_bytes = s.size,
+                                      .delta = delta_bytes, .source = source_bytes, .sink = to ? target_bytes : 0 };
+        e = update_delta_apply(&io, size, w->buffer, sizeof(w->buffer), &h);
+        if (e == -FS_EINVAL) e = -FS_EILSEQ;
+    }
+    if (f.out >= 0) { if (!e) e = err(vfs_commit(w->t, f.out)); int c = err(vfs_close(w->t, f.out)); if (!e) e = c; }
+    if (f.source.fd >= 0) { int c = err(vfs_close(w->t, f.source.fd)); if (!e) e = c; }
+    { int c = err(vfs_close(w->t, f.delta.fd)); if (!e) e = c; }
+    uint8_t got[32]; sha256_final(&h, got);
+    if (!e && __builtin_memcmp(got, sha, 32)) e = -FS_EILSEQ;
+    if (e) { TRACE("delta %s over %s -> %s size=%u error=%d\n", delta, source, to ? to : "(dry run)", size, e); if (f.out >= 0) (void)vfs_delete(w->t, to); }
+    return e;
+}
+/* The bytes of a publication into a new file `to`: the whole file `source`
+ * (verified against sha when given), or the delta `delta` over the base
+ * `source` (fx-delta-update; `size` and sha from the manifest). */
+static int produce(struct work *w, const char *to, const char *source, const char *delta, uint32_t size, const uint8_t *sha)
+{
+    if (delta) return run_delta(w, to, source, delta, size, sha);
     struct fat_entry e;
-    if (!exists(w, from, &e)) return -FS_ENOENT;
-    struct file_reader r = { vfs_open(w->t, from, VFS_READ, VFS_DENY_WRITE, 0), 0 };
+    if (!exists(w, source, &e) || (e.attr & FAT_ATTR_DIR)) return -FS_ENOENT;
+    struct file_reader r = { vfs_open(w->t, source, VFS_READ, VFS_DENY_WRITE, 0), 0 };
     if (r.fd < 0) return err(r.fd);
-    int x = write_from(w, to, read_file_at, &r, 0, e.size, 0);
+    int x = write_from(w, to, read_file_at, &r, 0, e.size, sha);
     int c = err(vfs_close(w->t, r.fd));
     return x ? x : c;
 }
-/* Publish `source` as `target`: <target>.cup gets the bytes (verified
- * against sha when given), then delete + rename. A cut between the delete
- * and the rename leaves <target>.cup, found again by the next run. */
-static int install_file(struct work *w, const char *target, const char *source, const uint8_t *sha)
+/* Copy a whole file (size from its entry) to `to` (a torn copy fails, the
+ * caller retries). */
+static int copy_file(struct work *w, const char *from, const char *to) { return produce(w, to, from, 0, 0, 0); }
+/* Publish `source` (or the delta `delta` over the base `source`) as
+ * `target`: <target>.cup gets the bytes (verified against sha when given),
+ * then delete + rename. A cut between the delete and the rename leaves
+ * <target>.cup, found again by the next run.
+ * fx-delta-update: in_place (update_in_place) rewrites the target itself
+ * (truncate, write, commit): its source outlives the operation (the staged
+ * copy until PENDING goes, the rollback copy until the set is replaced), so a
+ * cut leaves a torn target that the resumed run, which reads only the source,
+ * rewrites; the volume needs no room for a second copy of a large file. */
+static int install_file(struct work *w, const char *target, const char *source, const char *delta, const uint8_t *sha,
+                        uint32_t size, bool in_place)
 {
+    if (in_place) {
+        int r = produce(w, target, source, delta, size, sha);
+        if (r) TRACE("install in place %s error=%d\n", target, r);
+        return r;
+    }
     size_t n = update_slen(target);
     if (n + 5 > FS_PATH_BYTES) return -FS_ENAMETOOLONG;
     char *temp = w->b; __builtin_memcpy(temp, target, n); __builtin_memcpy(temp + n, UPDATE_TEMP_SUFFIX, 5);
@@ -162,11 +233,7 @@ static int install_file(struct work *w, const char *target, const char *source, 
     if (!temp_ok) {
         if (!exists(w, source, &s)) return -FS_ENOENT;
         (void)vfs_delete(w->t, temp);
-        struct file_reader r = { vfs_open(w->t, source, VFS_READ, VFS_DENY_WRITE, 0), 0 };
-        if (r.fd < 0) return err(r.fd);
-        e = write_from(w, temp, read_file_at, &r, 0, s.size, sha);
-        int c = err(vfs_close(w->t, r.fd));
-        if (!e) e = c;
+        e = produce(w, temp, source, delta, size, sha);
         if (e) return e;
     }
     e = vfs_delete(w->t, target);
@@ -178,13 +245,7 @@ static int install_file(struct work *w, const char *target, const char *source, 
          * copy gets a complete entry set in free slots (fat_rename). */
         TRACE("install rename %s -> %s: no slot, recopying\n", temp, target);
         (void)vfs_delete(w->t, temp);
-        struct fat_entry s2;
-        if (!exists(w, source, &s2)) return -FS_ENOENT;
-        struct file_reader r = { vfs_open(w->t, source, VFS_READ, VFS_DENY_WRITE, 0), 0 };
-        if (r.fd < 0) return err(r.fd);
-        e = write_from(w, temp, read_file_at, &r, 0, s2.size, sha);
-        int c = err(vfs_close(w->t, r.fd));
-        if (!e) e = c;
+        e = produce(w, temp, source, delta, size, sha);
         if (!e) e = err(vfs_rename(w->t, temp, target));
     }
     if (e) TRACE("install rename %s -> %s error=%d\n", temp, target, e);
@@ -335,6 +396,60 @@ static int read_text(struct work *w, const char *path, char *out, size_t cap, si
     return e;
 }
 
+/* ---- fx-delta-update: the real bytes of a staging and an apply ----
+ * Every size is rounded up to the volume's cluster. The apply walks the
+ * manifest in order; for each entry it may make the rollback copy of an
+ * existing target (kept: + its size), then publish the new bytes through
+ * <path>.cup (transient + new size, then the old file goes) or in place
+ * (truncate and rewrite: + new - old). The peak of that running total is what
+ * the volume must hold beyond its current use; an older rollback set is
+ * purged before any copy (step 3), so its bytes count as room. Remove
+ * entries free nothing until the end (conservative); a target that already
+ * holds the new bytes is still counted (no hashing here). */
+static uint64_t round_up(uint64_t bytes, uint32_t cluster) { return cluster > 1 ? (bytes + cluster - 1) / cluster * cluster : bytes; }
+struct space_plan { uint64_t staged, peak, credit; };
+static int plan_space(struct work *w, bool same_set, uint32_t cluster, struct space_plan *out)
+{
+    int64_t running = 0, peak = 0;
+    out->staged = 0;
+    for (unsigned i = 0; i < w->header.files; i++) {
+        int e = update_manifest_entry(w->manifest, w->manifest_bytes, &w->header, i, &w->entry);
+        if (e) return e;
+        out->staged += round_up(update_entry_payload(&w->entry), cluster);
+        if (join(w->a, w->drive, w->entry.path, 0) || join(w->c, w->drive, UPDATE_ROLLBACK_DIR, w->entry.path)) continue;
+        struct fat_entry cur; bool present = exists(w, w->a, &cur) && !(cur.attr & FAT_ATTR_DIR);
+        int64_t old = present ? (int64_t)round_up(cur.size, cluster) : 0;
+        if (present && !(same_set && exists(w, w->c, 0))) { running += old; if (running > peak) peak = running; }
+        if (w->entry.action == UPDATE_REMOVE) continue;
+        int64_t fresh = (int64_t)round_up(w->entry.size, cluster);
+        int64_t transient = update_in_place(w->entry.path, w->entry.size) ? fresh - old : fresh;
+        if (running + transient > peak) peak = running + transient;
+        running += fresh - old;
+        if (running > peak) peak = running;
+    }
+    out->peak = (uint64_t)peak;
+    return 0;
+}
+/* The bytes of the rollback set on the volume (its copies; the manifest and
+ * the .absent records are within the margins), 0 without a valid set. */
+static uint64_t rollback_set_bytes(struct vfs_table *t, unsigned drive, uint32_t cluster)
+{
+    struct work *o = work_new(t, drive);
+    if (!o) return 0;
+    uint64_t total = 0;
+    if (!load_manifest(o, UPDATE_ROLLBACK_MANIFEST)) {
+        for (unsigned i = 0; i < o->header.files; i++) {
+            struct fat_entry f;
+            if (update_manifest_entry(o->manifest, o->manifest_bytes, &o->header, i, &o->entry) ||
+                join(o->c, drive, UPDATE_ROLLBACK_DIR, o->entry.path)) continue;
+            if (exists(o, o->c, &f) && !(f.attr & FAT_ATTR_DIR)) total += round_up(f.size, cluster);
+        }
+    }
+    work_free(o);
+    return total;
+}
+static uint64_t room_needed(const struct space_plan *p) { return p->peak > p->credit ? p->peak - p->credit : 0; }
+
 /* ---- public VFS operations ---- */
 int update_identity(struct vfs_table *t, unsigned drive, char out[UPDATE_HEX])
 {
@@ -406,7 +521,12 @@ int update_stage(struct vfs_table *t, unsigned drive, const struct update_source
     if (!e) e = pkg->read(pkg->ctx, UPDATE_HEADER_BYTES, w->manifest, m);
     if (!e) { e = pkg->read(pkg->ctx, UPDATE_HEADER_BYTES + m, w->signature, s); w->signature_bytes = s; }
     if (!e) { e = update_verify_signature((const uint8_t *)w->manifest, m, w->signature, s); if (e) say(reason, "the package signature is not the CiukiOS update key's"); }
-    if (!e) { e = update_manifest_parse(w->manifest, m, &w->header); if (e) say(reason, e == -FS_EACCES ? "the manifest names a file updates may not touch" : "malformed manifest"); }
+    if (!e) {
+        e = update_manifest_parse(w->manifest, m, &w->header);
+        if (e) say(reason, e == -FS_EACCES ? "the manifest names a file updates may not touch" :
+                   w->header.cup > UPDATE_CUP_MAX ? "the package needs a newer update agent (this one reads " UPDATE_CAPABILITIES ")" :
+                   "malformed manifest");
+    }
     if (!e && update_payload_total(w->manifest, m, &w->header) != p) { say(reason, "payload size does not match the manifest"); e = -FS_EINVAL; }
     if (!e && (!current_identity || !update_same_fold(w->header.base_identity, current_identity))) {
         say(reason, "the package was built for another installed version (base identity)"); e = -FS_ESTALE_LOCAL;
@@ -417,9 +537,30 @@ int update_stage(struct vfs_table *t, unsigned drive, const struct update_source
         text[64] = 0;
         say(reason, "the package was built for another base image"); e = -FS_ESTALE_LOCAL;
     }
+    /* fx-delta-update: a patch applies only to the exact file it was built
+     * against (size and SHA-256 from the signed manifest). */
+    for (unsigned i = 0; !e && i < w->header.files; i++) {
+        e = update_manifest_entry(w->manifest, m, &w->header, i, &w->entry);
+        if (e || w->entry.action != UPDATE_PATCH) continue;
+        e = join(w->a, drive, w->entry.path, 0);
+        if (!e && !file_matches(w, w->a, w->entry.base_size, w->entry.base_sha256)) {
+            say(reason, "a file to patch differs from the version the package was built for"); e = -FS_ESTALE_LOCAL;
+        }
+    }
+    /* fx-delta-update: the real bytes (plan_space): the staged files (whole
+     * files, deltas), then the apply's peak less an older set it purges,
+     * and 4 MiB; formerly twice the payload, which a patch no longer measures. */
     uint64_t free_bytes = 0; uint32_t cluster = 0;
-    if (!e && !vfs_free_space(w->t, drive, &free_bytes, &cluster) && free_bytes < 2ull * p + 4u * 1024u * 1024u) {
-        say(reason, "not enough free space on the system volume for the package and its rollback set"); e = -FS_ENOSPC;
+    if (!e && !vfs_free_space(w->t, drive, &free_bytes, &cluster)) {
+        struct space_plan plan;
+        e = plan_space(w, false, cluster, &plan);
+        if (!e) {
+            plan.credit = rollback_set_bytes(t, drive, cluster);
+            uint64_t need = plan.staged + room_needed(&plan) + 4u * 1024u * 1024u;
+            TRACE("stage: free=%llu staged=%llu peak=%llu credit=%llu\n", (unsigned long long)free_bytes, (unsigned long long)plan.staged,
+                  (unsigned long long)plan.peak, (unsigned long long)plan.credit);
+            if (free_bytes < need) { say(reason, "not enough free space on the system volume for the staged files and the rollback set"); e = -FS_ENOSPC; }
+        }
     }
     if (!e) e = update_cancel(t, drive); /* leftovers of an earlier staging */
     if (!e) e = join(w->a, drive, UPDATE_STAGE_DIR, 0);
@@ -431,10 +572,21 @@ int update_stage(struct vfs_table *t, unsigned drive, const struct update_source
     for (unsigned i = 0; !e && i < w->header.files; i++) {
         e = update_manifest_entry(w->manifest, m, &w->header, i, &w->entry);
         if (e || w->entry.action == UPDATE_REMOVE) continue;
+        bool patch = w->entry.action == UPDATE_PATCH;
         if (!e) e = stage_path(w, w->a, i);
-        if (!e) e = write_from(w, w->a, read_package_at, (void *)pkg, UPDATE_HEADER_BYTES + m + s + w->entry.payload_offset, w->entry.size, w->entry.sha256);
-        if (e == -FS_EILSEQ) say(reason, "a file's bytes do not match the signed manifest");
-        else if (e) say(reason, "cannot write the staged files");
+        if (!e) e = write_from(w, w->a, read_package_at, (void *)pkg, UPDATE_HEADER_BYTES + m + s + w->entry.payload_offset,
+                               update_entry_payload(&w->entry), patch ? w->entry.delta_sha256 : w->entry.sha256);
+        if (e == -FS_EILSEQ) { say(reason, "a file's bytes do not match the signed manifest"); continue; }
+        if (e) { say(reason, "cannot write the staged files"); continue; }
+        /* fx-delta-update: the staged delta, run over the installed base with
+         * its output hashed, must give the signed target before PENDING arms
+         * the apply (the apply runs it again over the rollback copy). */
+        if (patch) {
+            e = join(w->c, drive, w->entry.path, 0);
+            if (!e) e = run_delta(w, 0, w->c, w->a, w->entry.size, w->entry.sha256);
+            if (e == -FS_EILSEQ) say(reason, "a patch does not produce the file the signed manifest names");
+            else if (e) say(reason, "cannot verify a staged patch");
+        }
     }
     if (!e) {
         /* MANIFEST.CUP: header + manifest + signature, exactly as the package. */
@@ -484,27 +636,36 @@ int update_boot_apply(struct vfs_table *t, unsigned drive, struct update_result 
     if (!e && exists(w, w->a, 0)) {
         uint8_t have[32], want[32]; uint32_t n;
         /* The rollback manifest is MANIFEST.CUP's exact copy: compare files. */
-        if (!join(w->b, drive, UPDATE_MANIFEST, 0) && !hash_file(w, w->b, want, &n) && !hash_file(w, w->a, have, &n))
-            same_set = !__builtin_memcmp(have, want, 32);
+        e = join(w->b, drive, UPDATE_MANIFEST, 0);
+        if (!e) e = hash_file(w, w->b, want, &n);
+        int r = e ? 0 : hash_file(w, w->a, have, &n);
+        /* fx-delta-update: different bytes (an older set, or a torn copy of
+         * this manifest) mean another set; a read error is evidence of
+         * neither: purging could drop the copies a resumed in-place rewrite
+         * rebuilds from, and restoring could undo a confirmed version, so
+         * this start changes nothing and PENDING stays for the next one. */
+        if (!e && !r) same_set = !__builtin_memcmp(have, want, 32);
+        else if (!e) e = r;
+        if (e) { TRACE("apply: rollback manifest unreadable error=%d\n", e); work_free(w); return e; }
     }
-    /* H2: the room the apply still needs: every rollback copy not yet made
-     * (the current bytes of each existing target) and the largest in-flight
-     * temp, with a 1 MiB margin. Checked before anything is touched. */
+    /* H2: the room the apply still needs (plan_space: the rollback copies not
+     * made yet, every publication's temp or in-place growth, in order, less
+     * an older set this apply purges first), with a 1 MiB margin. Checked
+     * before anything is touched. */
     if (!e) {
-        uint64_t need = update_apply_margin_bytes, largest = 0; struct fat_entry cur;
-        for (unsigned i = 0; !e && i < w->header.files; i++) {
-            e = update_manifest_entry(w->manifest, w->manifest_bytes, &w->header, i, &w->entry);
-            if (e) break;
-            if (w->entry.size > largest) largest = w->entry.size;
-            if (join(w->a, drive, w->entry.path, 0) || join(w->c, drive, UPDATE_ROLLBACK_DIR, w->entry.path)) continue;
-            if (exists(w, w->a, &cur) && !(cur.attr & FAT_ATTR_DIR) && !(same_set && exists(w, w->c, 0))) need += cur.size;
+        uint64_t free_bytes = 0; uint32_t cluster = 0; struct space_plan plan = { 0, 0, 0 };
+        if (!vfs_free_space(w->t, drive, &free_bytes, &cluster)) {
+            e = plan_space(w, same_set, cluster, &plan);
+            if (!e && !same_set) plan.credit = rollback_set_bytes(t, drive, cluster);
+            if (!e && free_bytes < room_needed(&plan) + update_apply_margin_bytes) {
+                TRACE("apply: free=%llu peak=%llu credit=%llu\n", (unsigned long long)free_bytes, (unsigned long long)plan.peak,
+                      (unsigned long long)plan.credit);
+                e = -FS_ENOSPC;
+            }
         }
-        uint64_t free_bytes = 0; uint32_t cluster = 0;
-        if (!e && !vfs_free_space(w->t, drive, &free_bytes, &cluster) && free_bytes < need + largest) {
-            TRACE("apply: free=%llu need=%llu\n", (unsigned long long)free_bytes, (unsigned long long)(need + largest));
-            e = -FS_ENOSPC;
-        }
-        if (e) { (void)update_cancel(t, drive); work_free(w); return e; } /* nothing changed yet */
+        /* nothing changed yet: cancel. A resumed run (same_set) has already
+         * changed files: its failure takes the H2 path below and restores the set. */
+        if (e && !same_set) { (void)update_cancel(t, drive); work_free(w); return e; }
     }
     if (!e && !same_set) {
         e = join(w->a, drive, UPDATE_ROLLBACK_DIR, 0);
@@ -552,8 +713,12 @@ int update_boot_apply(struct vfs_table *t, unsigned drive, struct update_result 
             continue;
         }
         if (present && file_matches(w, w->a, w->entry.size, w->entry.sha256)) { out->skipped++; continue; }
-        e = stage_path(w, w->c, i);
-        if (!e) e = install_file(w, w->a, w->c, w->entry.sha256);
+        e = stage_path(w, w->s, i);
+        /* fx-delta-update: a patch rebuilds the target from its rollback copy
+         * (the base, checked at staging) and the staged delta. */
+        bool patch = w->entry.action == UPDATE_PATCH;
+        if (!e) e = install_file(w, w->a, patch ? w->c : w->s, patch ? w->s : 0, w->entry.sha256, w->entry.size,
+                                 update_in_place(w->entry.path, w->entry.size));
         if (!e) {
             out->applied++;
             if (update_same_fold(w->entry.path, "/System/VMM.ELF")) out->kernel_changed = true;
@@ -620,7 +785,7 @@ int update_boot_rollback(struct vfs_table *t, unsigned drive, struct update_resu
         if (exists(w, w->c, &rb) && !(rb.attr & FAT_ATTR_DIR)) {
             uint8_t d[32]; uint32_t size;
             if (!hash_file(w, w->c, d, &size) && file_matches(w, w->a, size, d)) { out->skipped++; continue; }
-            e = install_file(w, w->a, w->c, 0);
+            e = install_file(w, w->a, w->c, 0, 0, rb.size, update_in_place(w->entry.path, rb.size));
             if (!e) { out->applied++; if (update_same_fold(w->entry.path, "/System/VMM.ELF")) out->kernel_changed = true; }
         } else if (exists(w, absent, 0)) {   /* M2: the target did not exist before the update */
             int d = vfs_delete(w->t, w->a);
