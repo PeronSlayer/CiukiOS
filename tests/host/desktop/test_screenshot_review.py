@@ -41,6 +41,9 @@ class ScreenshotReviewTests(unittest.TestCase):
         token=re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*',re.S)
         for path in sorted((ROOT/'apps').rglob('*')):
             if path.suffix not in ('.c','.h','.inc') or path.name in ('ui_fonts.h','stb_image.h'): continue
+            # fx-l10n: the Startup Disk files are DOS text in code page 437 (Italian
+            # accents as 85h/8Ah/...), written to the floppy, never drawn by the desktop.
+            if path.name=='startup_disk.h': continue
             for match in token.finditer(path.read_text(errors='strict')):
                 raw=match.group()
                 if not raw.startswith('"'): continue
