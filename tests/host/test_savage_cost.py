@@ -127,18 +127,20 @@ class SavageCostTests(unittest.TestCase):
                 record = dict(re.findall(r'(\w+)=(\w+)', line))
                 precision[record['model']] = record
         t23 = precision['t23_level2']
-        # The level-2 chip refuses where the T23 did at 1024x768: 227:0, red
-        # 0x24 (img34 ff240c00), after the T23's order of work (3.37M steps).
-        self.assertEqual(int(t23['refused_x']), 227)
-        self.assertEqual(int(t23['actual'], 16) >> 16 & 255, 0x24)
+        # fx-t34 round 2 (lead decision: the position allowance is retired).
+        # With MAX D LEVEL 15 the level-2 chip is refused at once, at 0:0
+        # with the word img31c recorded at 1024x768 (ff040d00, BOOT.LOG
+        # 475); with the allowance img34 needed 3.37M steps to reach 227:0.
+        self.assertEqual(int(t23['refused_x']), 0)
+        self.assertEqual(int(t23['actual'], 16), 0xff040d00)
         steps = int(t23['steps'])
-        self.assertGreater(steps, 1000000)
-        self.assertLess(steps, 4000000)
+        self.assertLess(steps, 20000)
         self.assertLessEqual(int(t23['max_pixel_steps']), 1 << 24)
         self.assertEqual(t23['capped'], '0')
         # The old sample_bounds divided 64-bit box offsets by the texture
-        # side: 80.7M __divdi3 calls (32.5 per step) for this refusal.
-        self.assertLess(int(t23['divides']), steps)
+        # side: 32.5 __divdi3 calls per oracle step (80.7M for img34's
+        # 2.49M-step refusal); now about one per step.
+        self.assertLess(int(t23['divides']), 2*steps)
         # dMax 0: the chip reads level 0, every pixel passes the centre check.
         exact = precision['exact']
         self.assertEqual(exact['refused_x'], '9999')

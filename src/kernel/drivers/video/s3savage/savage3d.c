@@ -904,7 +904,7 @@ static int state(struct savage3d_device *d,const struct render3d_request *q,stru
          * (kind=centre); the phase-0 refusals at 72:0, 227:0 and 286:0 and
          * img31c's "position deviations" are that level, not a sample
          * position. dMax 0 leaves level 0 as the only level. */
-        ctrl[stage]=0x00200000u|(mips ? 10u<<3 : 0x40u)|filter|(mips ? 4u : 0u)|((mips ? t->levels-1 : 0u)<<12)|
+        ctrl[stage]=0x00200000u|(mips ? SAVAGE3D_MIP_DBIAS<<3 : 0x40u)|filter|(mips ? 4u : 0u)|((mips ? t->levels-1 : 0u)<<12)|
             (s->repeat_u ? 0u : 1u<<16)|(s->repeat_v ? 0u : 1u<<18);
         bool rgb=t->format==R3D_RGB565 || t->format==R3D_L8,alpha=t->format==R3D_A8;
         /* RE046-B MM485A0: stage 1 preserves CURRENT, not diffuse (or
@@ -2067,11 +2067,27 @@ static int fullsize_compare(struct savage3d_device *d,struct render3d_resource *
                 uint32_t raw=az24[i]&0xffffffu; /* the stored word, before the readback XOR */
                 raw^=0xffffffu; /* read_pixel XORs the whole 24 bits; undo */
                 bool fits=false;
-                for (int n=-1;n<=1 && !fits;n++) {
-                    int64_t candidate=(int64_t)(0xffffffu^zb)+n;
-                    if (candidate<0 || candidate>0xffffff) continue;
-                    uint32_t cleared=savage3d_d24_truncate((uint32_t)candidate);
-                    fits=raw==(uint32_t)candidate || raw==cleared || (cleared && raw==cleared-1);
+                /* fx-t34 (T23 img34 5310/6068/6255: D24S8 phase 5 refused at
+                 * 0:0, expected 00119586 actual 001158df, depth_error 15527):
+                 * the vertices are sent with Mesa 7.7's SUBPIXEL_Y -0.375
+                 * (savagecontext.h 319, savageCalcViewport savagestate.c 698;
+                 * savage3d_hw_triangle_packet), against -0.5 for x, so the
+                 * chip evaluates the attributes 1/8 pixel above the pixel
+                 * centre the reference uses. That phase's plane rises
+                 * 0x700003 over 59 rows: 124407/8 = 15551, the recorded
+                 * difference within one 16-bit-significand step. D16 and
+                 * colours absorb it in their tolerance; the exact D24 model
+                 * accepts the reference word at the centre or at that sample
+                 * point (depth24_shift, per triangle plane, attachment_probe). */
+                for (unsigned k=0;k<3 && !fits;k++) {
+                    int32_t shift=k==0 ? 0 : k==1 ? d->depth24_shift[0] : d->depth24_shift[1];
+                    if (k && !shift) continue;
+                    for (int n=-1;n<=1 && !fits;n++) {
+                        int64_t candidate=(int64_t)(0xffffffu^zb)+shift+n;
+                        if (candidate<0 || candidate>0xffffff) continue;
+                        uint32_t cleared=savage3d_d24_truncate((uint32_t)candidate);
+                        fits=raw==(uint32_t)candidate || raw==cleared || (cleared && raw==cleared-1);
+                    }
                 }
                 if (!fits) FULLSIZE_REFUSE(zb,za);
             } else if (delta>1) FULLSIZE_REFUSE(zb,za);
@@ -2471,6 +2487,22 @@ static int attachment_probe(struct savage3d_device *d,struct render3d_service *r
                 if (phase==4) q->vertices[i].z=0x100000u+
                     (q->vertices[i].x ? 0x500001u : 0)+(q->vertices[i].y ? 0x700003u : 0);
             }
+        }
+        /* fx-t34: the depth change from the pixel centre to the chip's
+         * sample point 1/8 pixel above it (SUBPIXEL_Y, fullsize_compare),
+         * for the lowest and highest plane of the scene. */
+        d->depth24_shift[0]=d->depth24_shift[1]=0;
+        if (depth24) for (unsigned t=0;t+2<q->count;t+=3) {
+            const struct render3d_vertex *v=&q->vertices[t];
+            int64_t x1=(v[1].x-v[0].x)/256,y1=(v[1].y-v[0].y)/256,x2=(v[2].x-v[0].x)/256,y2=(v[2].y-v[0].y)/256;
+            int64_t z1=(int64_t)v[1].z-v[0].z,z2=(int64_t)v[2].z-v[0].z,den=x1*y2-x2*y1;
+            if (!den) continue;
+            /* dz per Q8 row step is (x1*z2-x2*z1)/den; times 256/8. */
+            int64_t shift=(x1*z2-x2*z1)*32/den;
+            if (shift<-0xffffff) shift=-0xffffff;
+            if (shift>0xffffff) shift=0xffffff;
+            if (shift<d->depth24_shift[0]) d->depth24_shift[0]=(int32_t)shift;
+            if (shift>d->depth24_shift[1]) d->depth24_shift[1]=(int32_t)shift;
         }
         struct render3d_resource *selected[R3D_REFS]; memcpy(selected,hw,sizeof(selected));
         if (!(q->flags&R3D_TEXTURED)) selected[2]=0;

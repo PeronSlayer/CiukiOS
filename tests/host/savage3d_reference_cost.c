@@ -72,9 +72,10 @@ static void resources(struct render3d_resource storage[R3D_REFS],
  * With MAX D LEVEL 15 the chip read the level-2 texels of the stage-0 ramp
  * (the img34 precision profiles); its 1024x768 refusal was phase 1 at
  * 227:0, red 0x24, after 210847 compare slices (16 oracle steps each,
- * 3.37M steps, 20.5 s of CPU). The chip here is the scalar reference with
- * stage 0's level 0 replaced by its level-2 texels (point lookup), which
- * reproduces that pixel; "exact" is the reference itself (dMax 0). */
+ * 3.37M steps, 20.5 s of CPU) under the fx-t31 position allowance, and
+ * img31c's, before it, at 0:0 with ff040d00. The chip here is the scalar
+ * reference with stage 0's level 0 replaced by its level-2 texels (point
+ * lookup), which reproduces both; "exact" is the reference itself (dMax 0). */
 static struct precision_counter { unsigned checkpoints; } counter;
 static int count_checkpoint(void *ctx) { ((struct precision_counter *)ctx)->checkpoints++; return 0; }
 static uint64_t frozen_now(void *ctx) { (void)ctx; return 0; }

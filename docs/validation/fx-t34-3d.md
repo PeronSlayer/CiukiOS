@@ -142,7 +142,7 @@ The complete run's profiles, row 0 red at x = 0,1,2,3,4,5,6,7,8,12,16,…:
   minification. The next boot's `kind=affine` at 1024x768 must read
   5,6,7,8,9,10,11,12,13 (±1) at x=0..8 instead of 4,4,5,8,8,8,9,12,12.
 
-## Bounded gate cost
+## Bounded gate cost (round 1; the position search it measures was removed in Round 2)
 
 | Change | Effect (host, scalar reference as the chip unless noted) |
 | --- | --- |
@@ -168,7 +168,7 @@ deviations", is the level-2 read above; retiring it once the next boot
 shows level 0 would make the gate both strict and fast. That is the
 lead's decision.
 
-## Next blockers, from the same evidence (not changed here)
+## Next blockers, from the same evidence (round 1; mip and D24 resolved in Round 2 below)
 
 - **Mip LOD.** `kind=mip` (TRILINEAR, dBias 10, level-coded texture) read
   56 (level 3) at all 16 points of all three modes. GL LOD is 3.09/2.77/
@@ -233,3 +233,83 @@ lead's decision.
   golden; `img34` fault 36 refused at phase 1 x=279 with affine
   4,4,8,8; fault 37 profile 0000; owner variant 62 `fullsize_prepare
   error=-110`; `test_savage_cost` 80.7 M divisions for 2.49 M steps.
+
+## Round 2 (lead directive, 2026-11-10): mip LOD, D24 sample point, allowance retired
+
+### Mip phases
+
+- **What CiukiOS writes against Mesa.** For each GL min filter Mesa 7.7
+  `savage4_set_filter_mode` (`savagetex.c` 1120–1152) writes NEAREST →
+  point, LINEAR → bilinear, NEAREST/LINEAR_MIPMAP_NEAREST → point/bilinear
+  with EML, *_MIPMAP_LINEAR → trilinear (11b) with EML; dBias = LodBias·32
+  + `SAVAGE4_LOD_OFFSET` 10 (1371–1380, `savagetex.c` 55); dMax = lastLevel
+  − firstLevel (1388/1575). `state()` writes the same for every mipmapped
+  sampler (dBias 10, now named `SAVAGE3D_MIP_DBIAS`); the only difference
+  was dMax for non-mipmapped samplers (round 1).
+- **What the chip does with it.** RE046-B p. 190–191: MIPMAP LEVEL BIAS is
+  "Constant offset to MIPmap level (S4.4)", so 10 = +0.625 level (Mesa's
+  comment reads it as ×32, 0.3125: "an offset of ~0.3"). RE046-B gives no
+  LOD formula, rounding rule or blend fraction. The img34 `kind=mip`
+  records (5286, 6015, 6237) read 56 = level 3 at every point of all three
+  modes, where GL's LOD is 3.09 (640x480), 2.77 (800x600), 2.42 (1024x768):
+  only an offset in [0.58, 0.91) with the single level floor(LOD) and no
+  blending gives that (0.3125 gives level 2 at 1024x768; GL+0.625 blended
+  gives 67/62/57).
+- **Fix: the reference models it.** A pixel of a phase with mipmapped
+  samplers is explained under GL's rule or, as a whole model (all channels,
+  both stages, one witness), under the SuperSavage's: LOD +
+  `SAVAGE3D_MIP_LOD_BIAS_Q8` (dBias·16 = 160/256), the single level
+  floor(LOD) for BILINEAR_MIP and TRILINEAR, no blend
+  (`precision_mip_rule`, `precision_position.savage`). A first version
+  merged the two rules' intervals channel by channel; `review4`'s
+  joint-trilinear fault (independent UV per level) then passed, so the
+  rules are tried separately. The fixture chip models the SuperSavage with
+  `sampling_model3d.savage_mip` (fault 36); by default it stays GL's, so
+  the GL-conformance fixtures (fixed function, sampled shaders, Quake
+  base/lightmap) keep their meaning. BILINEAR_MIP's rule is the trilinear
+  measurement's; `kind=mip_nearest` checks it.
+- **Regression** (`shader img34`, fault 36 at 640x480, 1024x768 and
+  800x600): the profile's mip kind must read 56 at all 16 points (the
+  img34 words) and every precision phase qualifies. Round-1 code with the
+  same chip refuses at precision phase 5 (BILINEAR_MIP), 320:256 at
+  640x480.
+
+### D24S8 phase 5
+
+- **Cause.** No document gives the chip's sample point (RE046-B has
+  none). CiukiOS sends Mesa's SUBPIXEL_X −0.5 and SUBPIXEL_Y −0.375
+  (`savagecontext.h` 318–319, `savageCalcViewport` `savagestate.c`
+  696–698), so the chip samples 1/8 pixel above the centre the reference
+  uses (fx-t30 found the same at an edge tie). Phase 5's plane rises
+  0x700003 over 59 rows: 124407 per row, one eighth 15551; recorded
+  15527 (00119586 against 001158df), the rest the 16-bit-significand
+  truncation.
+- **Fix: the comparison models it.** `attachment_probe` derives each
+  triangle's depth change over 1/8 row (`depth24_shift`, min/max), and the
+  D24 check accepts the reference word at the centre or at that point,
+  with the unchanged truncation model. D16 and colours keep their
+  tolerances; the stencil byte and the clear stay exact.
+- **Regression** (`shader img34-d24`, attachment fault 10: the fixture
+  chip at the T23's sample point with 16 significant Z bits): round-1 code
+  refuses at 0:0 with expected 00119586 actual 00115900 depth_error 15494
+  (the T23: 00119586/001158df/15527); now qualified, depth_error 15551.
+
+### Position allowance retired (lead decision)
+
+The fx-t31 position search (tier 2 of `precision_pixel_controlled`, its
+hint and `PRECISION_POSITION_*`) is removed; the gate checks the exact
+pixel centre with the 2^24 per-pixel guard. Fixture faults 30, 34 and 35
+are refused at precision phase 1 at 0:0, 1:0 and 0:0 (as b460443b3 did),
+each after about 11 k oracle steps (≈66 ms at the T23's 6.0 µs/step; under
+the allowance a refusal cost 0.9–1.3 M and fault 35's accepted gate 858 M
+at 640x480). The level-2 cost model now refuses at 0:0 with ff040d00,
+img31c's 1024x768 word, after 10965 steps.
+
+### Round-2 results
+
+`test_render3d` 32 OK, the savage group 42 OK, `test_libgl` 5 OK, `shader
+img31` and `shader img34` PASS. A chip with the T23's dMax-fixed sampling,
+mip rule and 1/8-pixel depth point qualifies all 24 precision phases in
+0.96 M, 2.41 M and 1.50 M oracle steps at 640x480, 1024x768 and 800x600.
+The SuperSavage rule is tried first: GL first cost about 1000 steps per mip
+pixel (244 M at 1024x768).
