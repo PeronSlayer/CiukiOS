@@ -78,18 +78,18 @@ int shell_run_program(struct shell *s, const char *name, int argc, char *argv[],
     if (!relay) {
         struct ciuki_spawn_fd fds[] = {{0, 0}, {1, 1}, {2, 2}};
         ciuki_pid_t pid = ciuki_spawn(path, child_argv, environ, fds, 3, CIUKI_SPAWN_NEW_GROUP);
-        if (pid < 0) { shell_printf(s, _("%s: cannot start: %s\n"), name, strerror(errno)); return 1; }
+        if (pid < 0) { shell_printf(s, _("%s: cannot start: %s\n"), name, ciuki_strerror(errno)); return 1; }
         int status = 0;
         if (wait_status((pid_t)pid, &status)) return 1;
         return WIFEXITED(status) ? (int)WEXITSTATUS(status) : 128 + (int)WTERMSIG(status);
     }
     int in[2], out[2];
-    if (pipe(in) || pipe(out)) { shell_printf(s, _("%s: pipe: %s\n"), name, strerror(errno)); return 1; }
+    if (pipe(in) || pipe(out)) { shell_printf(s, _("%s: pipe: %s\n"), name, ciuki_strerror(errno)); return 1; }
     struct ciuki_spawn_fd fds[] = {{in[0], 0}, {out[1], 1}, {out[1], 2}};
     ciuki_pid_t pid = ciuki_spawn(path, child_argv, environ, fds, 3, CIUKI_SPAWN_NEW_GROUP);
     close(in[0]); close(out[1]);
     if (pid < 0) {
-        shell_printf(s, _("%s: cannot start: %s\n"), name, strerror(errno));
+        shell_printf(s, _("%s: cannot start: %s\n"), name, ciuki_strerror(errno));
         close(in[1]); close(out[0]);
         return 1;
     }
@@ -165,7 +165,7 @@ int shell_list_processes(struct shell *s)
     struct ciuki_proc_record *r;
     unsigned count;
     int e = processes(&r, &count);
-    if (e) { shell_printf(s, _("ciuki-ps: %s\n"), strerror(e)); return 1; }
+    if (e) { shell_printf(s, _("ciuki-ps: %s\n"), ciuki_strerror(e)); return 1; }
     shell_printf(s, "%6s %6s %6s %5s  %s\n", "PID", "PPID", "PGID", "STATE", "NAME");
     for (unsigned i = 0; i < count; i++)
         shell_printf(s, "%6u %6u %6u %5u  %.32s\n", r[i].pid, r[i].ppid, r[i].pgid, r[i].state, r[i].name);
@@ -199,7 +199,7 @@ int shell_stop(struct shell *s, const char *what)
         struct ciuki_proc_record *r;
         unsigned count;
         int e = processes(&r, &count);
-        if (e) { shell_printf(s, _("ciuki-stop: %s\n"), strerror(e)); return 1; }
+        if (e) { shell_printf(s, _("ciuki-stop: %s\n"), ciuki_strerror(e)); return 1; }
         pid = 0;
         for (unsigned i = 0; i < count; i++) {
             const char *base = strrchr(r[i].name, '/');
@@ -221,7 +221,7 @@ int shell_stop(struct shell *s, const char *what)
     }
     shell_audit(s, "stop pid=%lu", pid);  /* l10n-ignore */
     if (ciuki_proc_terminate((ciuki_pid_t)pid, SIGTERM, -1) < 0) {
-        shell_printf(s, _("ciuki-stop: pid %lu: %s\n"), pid, strerror(errno));
+        shell_printf(s, _("ciuki-stop: pid %lu: %s\n"), pid, ciuki_strerror(errno));
         return 1;
     }
     shell_printf(s, _("ciuki-stop: SIGTERM sent to pid %lu\n"), pid);

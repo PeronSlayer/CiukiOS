@@ -74,6 +74,11 @@ msgid "Cancel"
 msgstr "Annulla"
 
 #: apps/setup/app.c
+#, c-format
+msgid "%s\n\nNothing has been written to the disk."
+msgstr "%s\n\nNessun dato è stato scritto sul disco."
+
+#: apps/setup/app.c
 msgid "Programs are closed and devices have stopped.\nIt is now safe to turn off your computer."
 msgstr "I programmi sono chiusi e le periferiche arrestate.\nÈ ora possibile spegnere il computer."
 
@@ -82,9 +87,18 @@ msgstr "I programmi sono chiusi e le periferiche arrestate.\nÈ ora possibile sp
 msgid "Programs are closed and devices have stopped.\nIt is now safe to turn off your computer.\nPower-off returned error %d."
 msgstr "I programmi sono chiusi e le periferiche arrestate.\nÈ ora possibile spegnere il computer.\nLo spegnimento ha restituito l'errore %d."
 
+#: apps/setup/app.c
+#, c-format
+msgid "%s failed (error %d): %s. Try again in a moment."
+msgstr "%s non riuscito (errore %d): %s. Riprovare tra qualche istante."
+
 #: apps/setup/app.c apps/setup/pages.c
 msgid "Shut down"
 msgstr "Arresta il sistema"
+
+#: apps/setup/app.c apps/setup/pages.c
+msgid "Restart"
+msgstr "Riavvia"
 
 #: apps/setup/app.c
 msgid "Power off"
@@ -123,6 +137,11 @@ msgstr "\n\nFile: %s"
 #, c-format
 msgid "\n\nSectors: LBA %llu, %llu sectors"
 msgstr "\n\nSettori: LBA %llu, %llu settori"
+
+#: apps/setup/app.c
+#, c-format
+msgid "%s%s\n\nAttempt %u of %u."
+msgstr "%s%s\n\nTentativo %u di %u."
 
 #: apps/setup/app.c apps/setup/pages.c
 msgid "Hardware report"
@@ -1318,10 +1337,6 @@ msgid "Install"
 msgstr "Installa"
 
 #: apps/setup/pages.c
-msgid "Restart"
-msgstr "Riavvia"
-
-#: apps/setup/pages.c
 msgid "Close"
 msgstr "Chiudi"
 
@@ -1545,6 +1560,11 @@ msgstr "La chiave %s non fa parte del file di risposte."
 
 #: apps/setup/pages.c
 #, c-format
+msgid "%s appears more than once."
+msgstr "%s compare più di una volta."
+
+#: apps/setup/pages.c
+#, c-format
 msgid "The value of %s is not valid."
 msgstr "Il valore di %s non è valido."
 
@@ -1703,3 +1723,8 @@ msgstr "Impossibile leggere %s (errore %d). Registri salvati: %u."
 #, c-format
 msgid "Cannot copy %s to USB (error %d)."
 msgstr "Impossibile copiare %s su USB (errore %d)."
+
+#: apps/setup/rescue.c
+#, c-format
+msgid "%u logs copied to %s; %u unavailable. ATA disks were read only."
+msgstr "%u registri copiati in %s; %u non disponibili. I dischi ATA sono stati solo letti."

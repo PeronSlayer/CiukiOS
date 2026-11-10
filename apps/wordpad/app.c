@@ -94,7 +94,7 @@ static void failure(struct wp_app *a, const char *what, const char *name, int er
 {
     char shown[48]; shorten(shown, sizeof(shown), name, 44);
     if (error < 0) error = -error;
-    box(a, D_INFO, "WordPad", DU_DLG_ICON_ERROR, NULL, 0, 0, 0, _("%s\n%s.\n---\n%s (error %d)"), what, shown, strerror(error), error);
+    box(a, D_INFO, "WordPad", DU_DLG_ICON_ERROR, NULL, 0, 0, 0, _("%s\n%s.\n---\n%s (error %d)"), what, shown, ciuki_strerror(error), error);
 }
 uint32_t wp_digest(const struct du_ui *ui)
 {

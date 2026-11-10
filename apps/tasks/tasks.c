@@ -28,7 +28,7 @@ static void message_box(struct tasks_app *a, const char *title, const char *text
 static void error_box(struct tasks_app *a, const char *what, int error)
 {
     char text[256];
-    snprintf(text, sizeof(text), _("%s\n%s (error %d)"), what, error == EPERM ? _("Access is denied.") : strerror(error), error);
+    snprintf(text, sizeof(text), _("%s\n%s (error %d)"), what, error == EPERM ? _("Access is denied.") : ciuki_strerror(error), error);
     message_box(a, _("Task Manager"), text, DU_DLG_ICON_ERROR);
 }
 static int request(struct tasks_app *a, unsigned opcode, uint32_t first, uint32_t second, const char *name)

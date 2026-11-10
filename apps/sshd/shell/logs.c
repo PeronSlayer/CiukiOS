@@ -108,7 +108,7 @@ static int print_log(struct shell *s, const char *name)
     for (;;) {
         size_t got = 0;
         if (ciuki_system_log_read(CIUKI_SYSTEM_LOG_MACHINE, name, offset, buffer, sizeof(buffer), &got, &total) < 0) {
-            shell_printf(s, _("ciuki-logs: %s: %s\n"), name, strerror(errno));
+            shell_printf(s, _("ciuki-logs: %s: %s\n"), name, ciuki_strerror(errno));
             return 1;
         }
         if (!got) break;
@@ -136,7 +136,7 @@ int shell_logs(struct shell *s, const char *name)
             uint32_t total = 0;
             if (ciuki_system_log_list(CIUKI_SYSTEM_LOG_MACHINE, i, leaf, &total) < 0) {
                 if (errno == ENOENT) return 0;
-                shell_printf(s, _("ciuki-logs: list: %s\n"), strerror(errno));
+                shell_printf(s, _("ciuki-logs: list: %s\n"), ciuki_strerror(errno));
                 return 1;
             }
             shell_printf(s, "%10lu  %s\n", (unsigned long)total, leaf);

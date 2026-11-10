@@ -59,7 +59,7 @@ static int request(const struct scan_source *s,const struct scan_io *io,const ch
     int e=cleanup?0:checkpoint(io);if(e)return e;
     e=io->open(io->ctx,s->host,s->port,cleanup);if(e)return e;
     char head[1536];size_t body_n=body?strlen(body):0;
-    int h=snprintf(head,sizeof(head),"%s %s HTTP/1.0\r\nHost: %s:%u\r\nConnection: close\r\nAccept: */*\r\nContent-Type: text/xml\r\nContent-Length: %zu\r\n\r\n",method,path,s->host,s->port,body_n);
+    int h=snprintf(head,sizeof(head),"%s %s HTTP/1.0\r\nHost: %s:%u\r\nConnection: close\r\nAccept: */*\r\nContent-Type: text/xml\r\nContent-Length: %zu\r\n\r\n",method,path,s->host,s->port,body_n); /* l10n-ignore: HTTP request */
     if(h<0 || (size_t)h>=sizeof(head))e=-EFBIG;
     for(unsigned part=0;part<2&&!e;part++) {
         const char *data=part?body:head;size_t n=part?body_n:(size_t)h,at=0;

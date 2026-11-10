@@ -126,7 +126,7 @@ static inline int dosbox_real_prepare_startup(const char *command,const char *ke
         if(!error && italian && dr_puts("\r\nCOUNTRY=039",cfg)==EOF)error=EIO;   /* l10n-ignore */
         if(!error && dr_puts(italian ? "\r\nSHELL=C:\\SYSTEM\\DOS\\REALDOS.COM /IT\r\n" : "\r\nSHELL=C:\\SYSTEM\\DOS\\REALDOS.COM\r\n",cfg)==EOF)error=EIO;   /* l10n-ignore */
         if(dr_puts(italian ? "@ECHO OFF\r\nSET COMSPEC=C:\\SYSTEM\\DOS\\IT\\COMMAND.COM\r\nPATH C:\\SYSTEM\\DOS;%PATH%\r\n"   /* l10n-ignore */
-                           : "@ECHO OFF\r\nSET COMSPEC=C:\\SYSTEM\\DOS\\COMMAND.COM\r\nPATH C:\\SYSTEM\\DOS;%PATH%\r\n",bat)==EOF)error=EIO;
+                           : "@ECHO OFF\r\nSET COMSPEC=C:\\SYSTEM\\DOS\\COMMAND.COM\r\nPATH C:\\SYSTEM\\DOS;%PATH%\r\n",bat)==EOF)error=EIO;   /* l10n-ignore */
         if(!error && custom && dosbox_real_lines(bat,p->dosmode.autoexec))error=errno;
         if(!custom && dr_puts("IF EXIST C:\\WINDOWS\\DOSSTART.BAT CALL C:\\WINDOWS\\DOSSTART.BAT\r\n"   /* l10n-ignore */
                             "IF NOT EXIST C:\\WINDOWS\\DOSSTART.BAT IF EXIST C:\\DOSSTART.BAT CALL C:\\DOSSTART.BAT\r\n",bat)==EOF)error=EIO;   /* l10n-ignore */

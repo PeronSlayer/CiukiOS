@@ -20,7 +20,7 @@ static const struct du_menu_item edit_menu[]={
 static const struct du_menu_item help_menu[]={{NC_("menu:ide-help", "Developer &guide"),IDE_GUIDE,0,0,0}};
 static void failure(struct ide_app *a,int r)
 {
-    char text[256]; snprintf(text,sizeof(text),_("%s (error %d)"),strerror(r<0 ? -r : r),r<0 ? -r : r);
+    char text[256]; snprintf(text,sizeof(text),_("%s (error %d)"),ciuki_strerror(r<0 ? -r : r),r<0 ? -r : r);
     du_message(a->ui,IDE_MESSAGE,"CiukIDE",text,DU_DLG_ICON_ERROR,NULL,0,0,0);
 }
 static int path(char *out,size_t cap,const char *folder,const char *name)

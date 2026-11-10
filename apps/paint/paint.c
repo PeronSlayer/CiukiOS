@@ -1576,7 +1576,7 @@ static struct du_menu_item view_items[] = {
     ITEM(NC_("menu:paint-view", "&Tool Box"), M_TOOLBOX, 0x14, DU_CTRL), ITEM(NC_("menu:paint-view", "&Colour Box"), M_COLORBOX, 0x26, DU_CTRL),
     ITEM(NC_("menu:paint-view", "&Status Bar"), M_STATUS, 0, 0), SEP, ITEM(NC_("menu:paint-view", "Zoom &In"), M_ZOOMIN, DU_KEY_PGDN, DU_CTRL),
     ITEM(NC_("menu:paint-view", "Zoom &Out"), M_ZOOMOUT, DU_KEY_PGUP, DU_CTRL), ITEM(NC_("menu:paint-view", "&1x (Actual Size)"), M_Z1, 0, 0),
-    ITEM("&2x", M_Z2, 0, 0), ITEM("&4x", M_Z4, 0, 0), ITEM("&6x", M_Z6, 0, 0), ITEM("&8x", M_Z8, 0, 0), SEP,
+    ITEM("&2x", M_Z2, 0, 0), ITEM("&4x", M_Z4, 0, 0), ITEM("&6x", M_Z6, 0, 0), ITEM("&8x", M_Z8, 0, 0), SEP, /* l10n-ignore: zoom factors */
     ITEM(NC_("menu:paint-view", "Show &Grid"), M_GRID, 0x22, DU_CTRL), ITEM(NC_("menu:paint-view", "Text &Font..."), M_FONT, 0, 0) };
 static struct du_menu_item image_items[] = {
     ITEM(NC_("menu:paint-image", "&Flip/Rotate..."), M_FLIP, 0x13, DU_CTRL), ITEM(NC_("menu:paint-image", "&Stretch/Skew..."), M_STRETCH, 0x11, DU_CTRL), ITEM(NC_("menu:paint-image", "&Invert Colours"), M_INVERT, 0x17, DU_CTRL),
@@ -2067,7 +2067,7 @@ static void error_message(int r)
     if (r == -ENOMEM) no_memory();
     else if (r == -EFBIG) message(_("This picture is too large. Maximum: 2048 x 1200 pixels (either orientation)."));
     else if (r == -EINVAL) message(_("Cannot read this picture. CiukPaint opens BMP, PNG, GIF and JPEG files."));
-    else if (r) message(strerror(-r));
+    else if (r) message(ciuki_strerror(-r));
 }
 static void custom_dialog(int id, const char *title, int w, int h)
 {
@@ -2297,7 +2297,7 @@ static void set_wallpaper(int mode)
     if (n<0 || (size_t)n>=sizeof(file)) { error_message(-ENAMETOOLONG); return; }
     int r=paint_write_image(file,PAINT_BMP24,&cv);
     if (!r) r=wallpaper_cb(wallpaper_host,file,mode);
-    if (r) message(r==-EINVAL ? _("This picture cannot be used as the wallpaper.") : strerror(-r));
+    if (r) message(r==-EINVAL ? _("This picture cannot be used as the wallpaper.") : ciuki_strerror(-r));
     else message(mode==PAINT_WALL_TILE ? _("The picture is now the wallpaper (tiled).") : _("The picture is now the wallpaper (centered)."));
 }
 void paint_wallpaper_callback(int (*set)(void *, const char *, int), void *host, const char *folder)

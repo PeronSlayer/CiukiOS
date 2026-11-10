@@ -12,6 +12,7 @@
 #define CIUKI_INTL_RUNTIME_H
 #include "../sysroot-overlay/include/ciuki/intl.h"
 #include "intl_model.h"
+#include "intl_strerror.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -198,6 +199,20 @@ CIUKI_INTL_WEAK void ciuki_intl_dos_country(unsigned *country, unsigned *code_pa
     int italian = ciuki_intl_language() == CIUKI_LANG_IT;
     if (country) *country = italian ? 39u : 1u;
     if (code_page) *code_page = italian ? 850u : 437u;
+}
+/* strerror() for user-visible texts: the Italian table when the UI language is Italian and the
+ * caller's catalog is loaded (a missing catalog means English, like every other text), else the C
+ * library's message. Never NULL; valid until the next call (like strerror). */
+CIUKI_INTL_WEAK const char *ciuki_dstrerror(const char *domain, int number)
+{
+    ciuki_intl_lock_();
+    int italian = ciuki_intl_catalog_locked_(domain) != NULL;
+    ciuki_intl_unlock_();
+    if (italian) {
+        const char *text = cim_errno_text_it(number);
+        if (text) return text;
+    }
+    return strerror(number);
 }
 CIUKI_INTL_WEAK size_t ciuki_intl_accel(const char *label, char *out, size_t size, unsigned *mark)
 { return cim_accel(label, out, size, mark); }

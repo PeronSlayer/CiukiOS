@@ -278,8 +278,8 @@ static void launch_failed(struct desktop *d,int result)
     const struct ap_content *c=&d->sh.autoplay.content;
     if (result==-ENOEXEC) return;
     const char *name=strrchr(c->program,'/'); name=name ? name+1 : c->inf.open;
-    char text[200]; snprintf(text,sizeof(text),"%.48s could not be started.\n%.80s (error %d)",name,strerror(-result),-result);
-    desk_shell_notice(d,"AutoPlay",text,1);
+    char text[200]; snprintf(text,sizeof(text),_("%.48s could not be started.\n%.80s (error %d)"),name,ciuki_strerror(-result),-result);
+    desk_shell_notice(d,_("AutoPlay"),text,1);
 }
 static void execute_later(struct desktop *d)
 {

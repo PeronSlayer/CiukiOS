@@ -426,7 +426,7 @@ static void prepare(struct st_app *a)
     int retry = cls == SETUP_ERR_SOURCE_READ || cls == SETUP_ERR_MEDIA_REMOVED;
     const char *const both[] = {_("Retry"), _("Cancel")}, *const cancel[] = {_("Cancel")};
     char text[400];
-    snprintf(text, sizeof(text), "%s\n\nNothing has been written to the disk.", st_error_text(cls));
+    snprintf(text, sizeof(text), _("%s\n\nNothing has been written to the disk."), st_error_text(cls));
     a->failed_class = cls;
     du_message(a->ui, ST_DLG_PREPARE, st_error_title(cls), text, DU_DLG_ICON_ERROR, retry ? both : cancel, retry ? 2 : 1, 0, retry ? 1 : 0);
 }
@@ -477,10 +477,10 @@ static void power_tick(struct st_app *a)
     } else {
         a->power_requested=0; a->restart_requested=0;
         if (action==CIUKI_POWER_REBOOT) { a->restart_state=0; a->countdown_deadline=UINT64_MAX; }
-        snprintf(text,sizeof(text),"%s failed (error %d): %s. Try again in a moment.",
-                 action==CIUKI_POWER_OFF ? _("Shut down") : "Restart",-e,strerror(-e));
+        snprintf(text,sizeof(text),_("%s failed (error %d): %s. Try again in a moment."),
+                 action==CIUKI_POWER_OFF ? _("Shut down") : _("Restart"),-e,ciuki_strerror(-e));
     }
-    st_message(a,action==CIUKI_POWER_OFF ? _("Shut down") : "Restart",text,DU_DLG_ICON_WARNING);
+    st_message(a,action==CIUKI_POWER_OFF ? _("Shut down") : _("Restart"),text,DU_DLG_ICON_WARNING);
 }
 static void power_begin(struct st_app *a, int action)
 {
@@ -591,7 +591,7 @@ static enum setup_decision cb_error(void *ctx, const struct setup_error *e)
     char text[700], where[300] = "";
     if (e->path[0]) snprintf(where, sizeof(where), _("\n\nFile: %s"), e->path);
     else if (e->count) snprintf(where, sizeof(where), _("\n\nSectors: LBA %llu, %llu sectors"), (unsigned long long)e->lba, (unsigned long long)e->count);
-    snprintf(text, sizeof(text), "%s%s\n\nAttempt %u of %u.", st_error_text(e->cls), where, e->attempt, SETUP_RETRY_MAX);
+    snprintf(text, sizeof(text), _("%s%s\n\nAttempt %u of %u."), st_error_text(e->cls), where, e->attempt, SETUP_RETRY_MAX);
     const char *const both[] = {_("Retry"), _("Cancel")}, *const cancel[] = {_("Cancel")};
     du_message(a->ui, ST_DLG_ERROR, st_error_title(e->cls), text, DU_DLG_ICON_ERROR, retry ? both : cancel, retry ? 2 : 1, 0, retry ? 1 : 0);
     int choice = modal(a, ST_DLG_ERROR);
@@ -659,7 +659,7 @@ static void install_run(struct st_app *a)
         char text[700], where[300] = "";
         if (a->error_valid && a->error.path[0]) snprintf(where, sizeof(where), _("\n\nFile: %s"), a->error.path);
         else if (a->error_valid && a->error.count) snprintf(where, sizeof(where), _("\n\nSectors: LBA %llu, %llu sectors"), (unsigned long long)a->error.lba, (unsigned long long)a->error.count);
-        snprintf(text, sizeof(text), "%s%s\n\nAttempt %u of %u.", st_error_text(cls), where, a->error_valid && a->error.attempt ? a->error.attempt : 1, SETUP_RETRY_MAX);
+        snprintf(text, sizeof(text), _("%s%s\n\nAttempt %u of %u."), st_error_text(cls), where, a->error_valid && a->error.attempt ? a->error.attempt : 1, SETUP_RETRY_MAX);
         const char *const cancel[] = {_("Cancel")};
         du_message(a->ui, ST_DLG_ERROR, st_error_title(cls), text, DU_DLG_ICON_ERROR, cancel, 1, 0, 0);
         modal(a, ST_DLG_ERROR);

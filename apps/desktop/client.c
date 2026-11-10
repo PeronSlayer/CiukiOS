@@ -2527,7 +2527,7 @@ void desk_launch_completed(struct desktop *d, const struct desk_launch_request *
             return;
         }
         if (result<0) {
-            snprintf(text,sizeof(text),_("'%s' could not be started.\n%s (%d)"),name,strerror(-result),-result);
+            snprintf(text,sizeof(text),_("'%s' could not be started.\n%s (%d)"),name,ciuki_strerror(-result),-result);
             desk_shell_notice(d,C_("dialog title","Run"),text,1);
         }
         return;
@@ -2955,8 +2955,8 @@ void desk_power_tick(struct desktop *d)
     if (error==ENOSYS) snprintf(text,sizeof(text),action==1 ?
                                _("Restart is not available yet: this kernel has no\npower interface (call 73). Turn the computer off\nwith its power button once the disk is idle.\n%s (error %d).") :
                                _("Shut down is not available yet: this kernel has no\npower interface (call 73). Turn the computer off\nwith its power button once the disk is idle.\n%s (error %d)."),
-                               strerror(error),error);
-    else snprintf(text,sizeof(text),action==1 ? _("Restart failed (error %d): %s.") : _("Shut down failed (error %d): %s."),error,strerror(error));
+                               ciuki_strerror(error),error);
+    else snprintf(text,sizeof(text),action==1 ? _("Restart failed (error %d): %s.") : _("Shut down failed (error %d): %s."),error,ciuki_strerror(error));
     desk_shell_message(d,_("Shut Down CiukiOS"),text,1);
 }
 
@@ -3750,8 +3750,8 @@ void desk_w32_fault_dialog(struct desktop *d,const struct ciuki_w32_fault *f)
     case W32_REFUSE_SERVER:snprintf(text,sizeof(text),"%s",_("The Windows program server is not available. Please try again."));break;
     /* fx-autorun: a 16-bit Windows (NE) program other than an InstallShield 5
      * setup stub; Windows 98 runs these in its Win16 subsystem. */
-    case W32_REFUSE_WIN16:snprintf(text,sizeof(text),"%.63s is a 16-bit Windows program. It needs 16-bit Windows support, which this version of CiukiOS does not include.",f->exe);break;
-    default:snprintf(text,sizeof(text),"%.63s is not a valid Win32 application.",f->exe);break;
+    case W32_REFUSE_WIN16:snprintf(text,sizeof(text),_("%.63s is a 16-bit Windows program. It needs 16-bit Windows support, which this version of CiukiOS does not include."),f->exe);break;
+    default:snprintf(text,sizeof(text),_("%.63s is not a valid Win32 application."),f->exe);break;
     }
     desk_shell_notice_dialog(d,_("Error Starting Program"),text,DU_DLG_ICON_ERROR,3,f->pid,0,NULL);
 }

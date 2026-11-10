@@ -290,7 +290,7 @@ static void refresh(struct printers *a)
         a->job_items[n-1].text[5]=a->sizes[n-1];a->job_items[n-1].text[6]=a->submitted[n-1];
     }
     w=du_get(&a->ui,JOBS);w->items=a->job_items;w->count=n;if(w->active>=n)w->active=0;
-    du_set_text(du_get(&a->ui,STATUS),a->error?strerror(a->error):_("Print jobs continue in the background. Offline jobs retry automatically."));
+    du_set_text(du_get(&a->ui,STATUS),a->error?ciuki_strerror(a->error):_("Print jobs continue in the background. Offline jobs retry automatically."));
     du_set_text(du_get(&a->ui,OFFLINE),a->offline?_("Use Printer Online"):_("Use Printer Offline"));
     du_set_text(du_get(&a->ui,PRINTER_PAUSE),a->config.printers[a->selected].paused?_("Resume Printer"):_("Pause Printer"));
     a->printer_menu[2].flags=a->config.printers[a->selected].paused?DU_ITEM_CHECKED:0;
@@ -403,13 +403,13 @@ static void idle(void *v)
     if(du_job_ready(&a->work)){
         du_job_finish(&a->work);memcpy(a->capture,a->loaded_capture,sizeof(a->capture));a->config=a->loaded_config;a->offline_mask=a->loaded_offline_mask;a->count=a->loaded_count;memcpy(a->jobs,a->loaded_jobs,a->count*sizeof(a->jobs[0]));memcpy(a->details,a->loaded_details,a->count*sizeof(a->details[0]));refresh(a);
         if(a->command==PRINT_DROP){
-            char status[256];snprintf(status,sizeof(status),P_("%u of %u document queued%s%s","%u of %u documents queued%s%s",a->drop_count),a->drop_submitted,a->drop_count,a->error?": ":".",a->error?strerror(a->error):"");
+            char status[256];snprintf(status,sizeof(status),P_("%u of %u document queued%s%s","%u of %u documents queued%s%s",a->drop_count),a->drop_submitted,a->drop_count,a->error?": ":".",a->error?ciuki_strerror(a->error):"");
             du_set_text(du_get(&a->ui,STATUS),status);
             if(!a->handler_count)drop_free(a);
         }
         if((a->command==FINISH || a->command==CONNECT) && a->notice){
             char status[256];
-            snprintf(status,sizeof(status),_("The network printer is not available (%s). %s"),strerror(a->notice),
+            snprintf(status,sizeof(status),_("The network printer is not available (%s). %s"),ciuki_strerror(a->notice),
                      a->command==FINISH?_("It was added offline: documents wait on this computer until you choose Use Printer Online."):_("It stays offline."));
             du_set_text(du_get(&a->ui,STATUS),status);
         }
@@ -420,7 +420,7 @@ static void idle(void *v)
             int e=a->dispatch(a,a->handlers[a->handler_next]);
             if(e && e!=-EAGAIN){a->error=-e;a->handler_next++;}
         }else{
-            char text[256];snprintf(text,sizeof(text),P_("%u of %u document submitted%s%s","%u of %u documents submitted%s%s",a->drop_count),a->drop_submitted,a->drop_count,a->error?": ":".",a->error?strerror(a->error):"");
+            char text[256];snprintf(text,sizeof(text),P_("%u of %u document submitted%s%s","%u of %u documents submitted%s%s",a->drop_count),a->drop_submitted,a->drop_count,a->error?": ":".",a->error?ciuki_strerror(a->error):"");
             du_set_text(du_get(&a->ui,STATUS),text);drop_free(a);
         }
     }

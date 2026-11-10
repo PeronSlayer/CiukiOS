@@ -78,7 +78,7 @@ int main(int argc, char **argv)
         if (error >= 0) {
             error = serial_open_profile(&m->app, native_path);
         }
-        if (error < 0) du_message(&m->ui, SV_D_INFO, _("Open Connection"), m->app.term.message[0] ? m->app.term.message : strerror(-error), DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
+        if (error < 0) du_message(&m->ui, SV_D_INFO, _("Open Connection"), m->app.term.message[0] ? m->app.term.message : ciuki_strerror(-error), DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
         serial_tick(&m->app, 0);
     }
     du_timer_start(&m->ui, SV_TIMER, 20000000ull, 1);   /* the port is polled every 20 ms */

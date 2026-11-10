@@ -423,7 +423,7 @@ static int folder_async_service(struct desktop *d)
     if (a->error) {
         if (command==FA_DELETE || command==FA_EMPTY) pending_free(f);
         if (command==FA_PICKER || command==FA_CHECK || command==DF_SHORTCUT_FINISH) {
-            snprintf(f->wizard_error,sizeof(f->wizard_error),"%s (%d)",strerror(-a->error),-a->error); shortcut_damage(d);
+            snprintf(f->wizard_error,sizeof(f->wizard_error),"%s (%d)",ciuki_strerror(-a->error),-a->error); shortcut_damage(d);
         } else error(d,a->error);
     } else if (command==FA_DELETE || command==FA_EMPTY) {
         f->policy=a->policy; f->model.fixed=a->model.fixed;

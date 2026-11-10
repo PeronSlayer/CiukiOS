@@ -508,7 +508,7 @@ void desk_shell_notify(struct desktop *d,const char *title,const char *text,int 
 void desk_shell_notify_error(struct desktop *d,const char *title,int error)
 {
     if (error<0) error=-error;
-    char text[320]; snprintf(text,sizeof(text),"%s (%d)",strerror(error),error);
+    char text[320]; snprintf(text,sizeof(text),"%s (%d)",ciuki_strerror(error),error);
     desk_shell_notify(d,title,text,DU_DLG_ICON_ERROR,SH_NOTIFY_DETAILS);
 }
 /* fx-notify section 8: the system sources with their own actions. */

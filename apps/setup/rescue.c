@@ -86,7 +86,7 @@ static int rescue_copy(struct st_app *a, char *result, size_t cap)
         if(r){snprintf(result,cap,_("Cannot copy %s to USB (error %d)."),files[k],-r);return r;}
         copied++;
     }
-    snprintf(result,cap,"%u logs copied to %s; %u unavailable. ATA disks were read only.",copied,directory,missing);
+    snprintf(result,cap,_("%u logs copied to %s; %u unavailable. ATA disks were read only."),copied,directory,missing);
     return 0;
 }
 

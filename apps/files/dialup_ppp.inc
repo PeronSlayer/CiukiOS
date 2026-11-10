@@ -108,7 +108,7 @@ static void dp_tunnel(struct dp_call *c)
         o->sleep(o->context,100);
     }
     dp_wipe(&r,sizeof(r));
-    char message[128];if(error && error!=-ECANCELED)snprintf(message,sizeof(message),_("Connection failed: %s"),strerror(-error));else snprintf(message,sizeof(message),_("Disconnected"));
+    char message[128];if(error && error!=-ECANCELED)snprintf(message,sizeof(message),_("Connection failed: %s"),ciuki_strerror(-error));else snprintf(message,sizeof(message),_("Disconnected"));
     dp_progress(c,message,error==-ECANCELED?0:error,NULL);
 }
 static void dp_worker(void *v)
@@ -165,7 +165,7 @@ done:
         struct ciuki_com_modem hangup={.version=CIUKI_COM_VERSION,.size=sizeof(hangup)};(void)o->control(o->context,fd,COM_SET_MODEM,&hangup,sizeof(hangup));(o->close)(o->context,fd);
     }
     (void)started;dp_wipe(&config,sizeof(config));dp_wipe(c->connection.password,sizeof(c->connection.password));
-    char message[128];if(error && error!=-ECANCELED)snprintf(message,sizeof(message),_("Connection failed: %s"),strerror(-error));else snprintf(message,sizeof(message),_("Disconnected"));dp_progress(c,message,error== -ECANCELED?0:error,NULL);
+    char message[128];if(error && error!=-ECANCELED)snprintf(message,sizeof(message),_("Connection failed: %s"),ciuki_strerror(-error));else snprintf(message,sizeof(message),_("Disconnected"));dp_progress(c,message,error== -ECANCELED?0:error,NULL);
 }
 static int dp_active(struct dp_call *c) { return c && c->job.started && !du_job_ready(&c->job); }
 static void dp_free(struct dp_call *c)

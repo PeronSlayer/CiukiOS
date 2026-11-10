@@ -72,7 +72,7 @@ static void failure(struct cn_app *a, const char *what, const char *name, int er
 {
     char shown[48]; shorten(shown, sizeof(shown), name, 44);
     if (error < 0) error = -error;
-    box(a, D_INFO, "CiukNote", DU_DLG_ICON_ERROR, NULL, 0, 0, 0, "%s\n%s.\n---\n%s (error %d)", what, shown, strerror(error), error);
+    box(a, D_INFO, "CiukNote", DU_DLG_ICON_ERROR, NULL, 0, 0, 0, "%s\n%s.\n---\n%s (error %d)", what, shown, ciuki_strerror(error), error);
 }
 static const char *document_name(const struct cn_app *a) { return a->named ? cn_basename(a->path) : _("Untitled"); }
 static const char *text_of(struct cn_app *a, int id) { return W(a, id)->text; }

@@ -15,7 +15,7 @@ static void error(struct bc_app *a,int e)
 {
     if (!e) return;
     const char *s=e==-EAGAIN ? _("The files or Briefcase changed during the update. Refresh or open the Briefcase again before retrying.") :
-                  e==-EBUSY ? _("This Briefcase is in use, or its lock owner cannot be verified. Retry after the other update finishes.") : strerror(-e);
+                  e==-EBUSY ? _("This Briefcase is in use, or its lock owner cannot be verified. Retry after the other update finishes.") : ciuki_strerror(-e);
     du_message(a->ui,BC_D_INFO,_("Briefcase"),s,DU_DLG_ICON_ERROR,NULL,0,0,0);
 }
 static void refresh(struct bc_app *a)

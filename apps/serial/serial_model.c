@@ -403,7 +403,7 @@ static void automatic_input(struct serial_term *t,const uint8_t *data,size_t n)
             t->zdetect[t->zdetect_used++]=c;
             if (t->zdetect_used==sizeof(init)) {
                 int e=serial_receive_files(t,t->receive_folder,TRANSFER_ZMODEM);
-                if (e) { deliver(t,t->zdetect,t->zdetect_used);t->zdetect_used=0;snprintf(t->message,sizeof(t->message),_("Automatic receive: %s"),strerror(-e));continue; }
+                if (e) { deliver(t,t->zdetect,t->zdetect_used);t->zdetect_used=0;snprintf(t->message,sizeof(t->message),_("Automatic receive: %s"),ciuki_strerror(-e));continue; }
                 (void)transfer_input(t->transfer,t->zdetect,t->zdetect_used);t->zdetect_used=0;
                 (void)transfer_input(t->transfer,data+i+1,n-i-1);transfer_drain(t);return;
             }
@@ -544,7 +544,7 @@ void serial_status_line(const struct serial_term *t, char *out, size_t size)
     char fmt[8]; serial_format_text(&t->line, fmt, sizeof(fmt));
     if (!t->connected) { snprintf(out, size, _("Disconnected   COM%u %u %s%s%s"), t->port, t->line.baud, fmt, t->message[0] ? "   " : "", t->message); return; }
     const char *state=t->call==SERIAL_CALL_INIT ? _("Initializing") : t->call==SERIAL_CALL_DIAL ? _("Calling") : _("Connected");
-    snprintf(out, size, "%s   COM%u %u %s   %s %s %s %s   RX %llu  TX %llu%s%s%s", state,t->port, t->line.baud, fmt,
+    snprintf(out, size, "%s   COM%u %u %s   %s %s %s %s   RX %llu  TX %llu%s%s%s", state,t->port, t->line.baud, fmt, /* l10n-ignore: modem status line: technical signal names */
              t->outputs & SERIAL_DTR ? "DTR" : "dtr", t->outputs & SERIAL_RTS ? "RTS" : "rts", t->status.modem & 0x10 ? "CTS" : "cts", t->status.modem & 0x20 ? "DSR" : "dsr",
              (unsigned long long)t->received, (unsigned long long)t->transmitted, t->capture ? "   CAPTURE" : "",
              t->xm_active ? "   " : t->message[0] ? "   " : "", t->xm_active ? (t->transfer ? t->transfer->message : t->xm.message) : t->message);

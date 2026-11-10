@@ -59,7 +59,7 @@ static void idle(void *arg)
             else r=help_open_bytes(&m->app,m->path,m->text,m->length);
 
         }
-        if (r) du_message(&m->ui,H_D_INFO,_("CiukiOS Help"),r==-ENOSYS ? _("This help command is not supported.") : r==-ENOENT ? _("The requested help file or topic was not found.") : r==-EINVAL ? _("This help file is invalid or damaged.") : r==-EFBIG ? _("This help file is too large to display.") : strerror(-r),DU_DLG_ICON_WARNING,NULL,0,0,0);
+        if (r) du_message(&m->ui,H_D_INFO,_("CiukiOS Help"),r==-ENOSYS ? _("This help command is not supported.") : r==-ENOENT ? _("The requested help file or topic was not found.") : r==-EINVAL ? _("This help file is invalid or damaged.") : r==-EFBIG ? _("This help file is too large to display.") : ciuki_strerror(-r),DU_DLG_ICON_WARNING,NULL,0,0,0);
         hf_close(m->document); m->document=NULL; free(m->text); m->text=NULL;
     } else if (m->pending[0] && !m->opening.started && m->window.configured && !m->ui.dirty && m->ui.frame_count) {
         memcpy(m->working,m->pending,sizeof(m->working)); m->pending[0]=0;
@@ -68,7 +68,7 @@ static void idle(void *arg)
         m->open_revision=m->app.ta.revision;
         m->opening_revision=m->request_revision;
         int r=du_job_start_ui(&m->opening,read_help,m,&m->ui);
-        if (r) du_message(&m->ui,H_D_INFO,_("CiukiOS Help"),strerror(-r),DU_DLG_ICON_WARNING,NULL,0,0,0);
+        if (r) du_message(&m->ui,H_D_INFO,_("CiukiOS Help"),ciuki_strerror(-r),DU_DLG_ICON_WARNING,NULL,0,0,0);
     }
 }
 static int reopen_back(struct help_app *a,const struct help_location *b)

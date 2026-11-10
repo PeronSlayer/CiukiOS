@@ -9060,6 +9060,11 @@ Windows clipboard format ids (Winuser.h).
 #define DESK_CF_PRIVATELAST 0x2ffu
 #define DESK_CF_REGISTERED 0xc000u
 #define DESK_CLIP_PREFERRED_DROPEFFECT "Preferred DropEffect"
+```
+
+l10n-ignore
+
+```c
 struct desk_clip_wire {
     uint32_t serial;
     uint32_t op;
@@ -9875,6 +9880,15 @@ stripped length (out is always terminated when size > 0).
 
 ```c
 size_t ciuki_intl_accel(const char *label, char *out, size_t size, unsigned *mark);
+```
+
+strerror() for text shown to the user: Italian when the UI language is Italian and the domain's
+catalog is loaded (the table of sdk/libciuki/intl_strerror.h), otherwise the C library's English
+message. Never NULL. ciuki_strerror(n) uses the file's CIUKI_TEXT_DOMAIN.
+
+```c
+const char *ciuki_dstrerror(const char *domain, int number);
+#define ciuki_strerror(number) ciuki_dstrerror(CIUKI_TEXT_DOMAIN, (number))
 ```
 
 Marking macros. CIUKI_TEXT_DOMAIN must be defined by the source file

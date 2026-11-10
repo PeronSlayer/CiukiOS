@@ -227,6 +227,14 @@ Rules:
 - Kernel, boot, serial and log messages are not marked.
 - Not user text (a protocol keyword, a file name, a font face): leave it
   unmarked and, when the lint flags it, add `/* l10n-ignore */` on the line.
+- Errors: show `ciuki_strerror(errno)` (Italian table when the UI language is
+  Italian), never `strerror()`, in a window, dialog, notice or shell output;
+  diagnostics on stderr and logs keep `strerror()`.
+- Reports: the hardware report (`apps/hwreport`) translates its prose and
+  labels; section tags (`[CPU]`) and register-level `key=value` records stay
+  English so support tooling and developers read every report alike. The
+  ScanDisk text is translated for the user (`scandisk_text()`), while
+  `SCANDISK.LOG` and the kernel's startup report stay English.
 
 ### 6.2 Add or update a catalog
 
@@ -235,6 +243,8 @@ python3 scripts/l10n.py extract --domain <domain>   # creates/updates <dir>/po/i
 $EDITOR <dir>/po/it.po                                # fill msgstr / msgstr[0..1]
 python3 scripts/l10n.py check --domain <domain>      # must print "catalogs complete"
 python3 scripts/l10n.py lint --area <area>           # unmarked English literals of the lane
+                                                      # also &-labels ("&OK"), one-word labels passed to UI
+                                                      # calls and format strings that carry a sentence
 python3 scripts/l10n.py stats                        # progress per domain and area
 ```
 

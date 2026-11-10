@@ -73,6 +73,12 @@ void ciuki_intl_dos_country(unsigned *country, unsigned *code_page);
  * stripped length (out is always terminated when size > 0). */
 size_t ciuki_intl_accel(const char *label, char *out, size_t size, unsigned *mark);
 
+/* strerror() for text shown to the user: Italian when the UI language is Italian and the domain's
+ * catalog is loaded (the table of sdk/libciuki/intl_strerror.h), otherwise the C library's English
+ * message. Never NULL. ciuki_strerror(n) uses the file's CIUKI_TEXT_DOMAIN. */
+const char *ciuki_dstrerror(const char *domain, int number);
+#define ciuki_strerror(number) ciuki_dstrerror(CIUKI_TEXT_DOMAIN, (number))
+
 /* Marking macros. CIUKI_TEXT_DOMAIN must be defined by the source file
  * (or its l10n.h) before _(), C_() or P_() expand; scripts/l10n.py checks
  * that it matches config/l10n.json. */

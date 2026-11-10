@@ -77,30 +77,6 @@ msgid "&Down"
 msgstr "&Giù"
 
 #: apps/libdeskui/commdlg.c
-msgctxt "dialog title"
-msgid "Color"
-msgstr "Colore"
-
-#: apps/libdeskui/commdlg.c
-msgid "OK"
-msgstr "OK"
-
-#: apps/libdeskui/commdlg.c
-msgctxt "dialog:color"
-msgid "&Define Custom Colors >>"
-msgstr "&Definisci colori personalizzati >>"
-
-#: apps/libdeskui/commdlg.c
-msgctxt "dialog:color"
-msgid "&Basic colors:"
-msgstr "Colori di &base:"
-
-#: apps/libdeskui/commdlg.c
-msgctxt "dialog:color"
-msgid "&Custom colors:"
-msgstr "Colori &personalizzati:"
-
-#: apps/libdeskui/commdlg.c
 msgctxt "dialog:color"
 msgid "Hu&e:"
 msgstr "&Tinta:"
@@ -129,6 +105,30 @@ msgstr "&Verde:"
 msgctxt "dialog:color"
 msgid "Bl&ue:"
 msgstr "Bl&u:"
+
+#: apps/libdeskui/commdlg.c
+msgctxt "dialog title"
+msgid "Color"
+msgstr "Colore"
+
+#: apps/libdeskui/commdlg.c
+msgid "OK"
+msgstr "OK"
+
+#: apps/libdeskui/commdlg.c
+msgctxt "dialog:color"
+msgid "&Define Custom Colors >>"
+msgstr "&Definisci colori personalizzati >>"
+
+#: apps/libdeskui/commdlg.c
+msgctxt "dialog:color"
+msgid "&Basic colors:"
+msgstr "Colori di &base:"
+
+#: apps/libdeskui/commdlg.c
+msgctxt "dialog:color"
+msgid "&Custom colors:"
+msgstr "Colori &personalizzati:"
 
 #: apps/libdeskui/commdlg.c
 msgctxt "dialog:color"

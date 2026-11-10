@@ -1162,7 +1162,7 @@ static const char *status_text(struct st_app *a)
     if (!strcmp(r, SETUP_ST_VERSION)) return _("This Setup reads answer files of version 1 only.");
     if (!strcmp(r, SETUP_ST_SECTION)) return k[0] ? st_pool(a, _("The section [%s] is not part of the answer file."), k) : _("The answer file has no [Setup] section.");
     if (!strcmp(r, SETUP_ST_UNKNOWN_KEY)) return st_pool(a, _("The key %s is not part of the answer file."), k);
-    if (!strcmp(r, SETUP_ST_DUPLICATE)) return st_pool(a, "%s appears more than once.", k);
+    if (!strcmp(r, SETUP_ST_DUPLICATE)) return st_pool(a, _("%s appears more than once."), k);
     if (!strcmp(r, SETUP_ST_VALUE)) return st_pool(a, _("The value of %s is not valid."), k);
     if (!strcmp(r, SETUP_ST_DEPENDENCY)) return _("The shareware games need the DOS personality: add dos to Components.");
     if (!strcmp(r, SETUP_ST_MISSING)) return st_pool(a, _("The answer file has no value for %s."), k);

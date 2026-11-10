@@ -54,7 +54,7 @@ static void print_request(void *arg,int setup)
     if (setup) cp_ui_setup(&m->printing,&m->ui);
     else {
         void *snapshot=viewer_print_snapshot(&m->app);
-        if(!snapshot)du_message(&m->ui,V_D_INFO,_("Printing"),strerror(errno),DU_DLG_ICON_WARNING,NULL,0,0,0);
+        if(!snapshot)du_message(&m->ui,V_D_INFO,_("Printing"),ciuki_strerror(errno),DU_DLG_ICON_WARNING,NULL,0,0,0);
         else cp_ui_document(&m->printing,&m->ui,acc_basename(m->app.path),snapshot,viewer_print_render,viewer_print_release);
     }
 }

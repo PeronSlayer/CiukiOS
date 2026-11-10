@@ -224,7 +224,7 @@ static void page_dialog(struct cp_ui *p,struct du_ui *u,int properties)
 void cp_ui_setup(struct cp_ui *p,struct du_ui *u)
 {
     if(p->active || p->job.started)return;
-    if(init(p)){notice(u,strerror(errno));return;}
+    if(init(p)){notice(u,ciuki_strerror(errno));return;}
     page_dialog(p,u,0);p->active=2;
 }
 void cp_ui_properties(struct cp_ui *p,struct du_ui *u,unsigned printer)
@@ -251,7 +251,7 @@ static int print_event(struct du_ui *u,const struct du_event *event)
 }
 static void print_dialog(struct cp_ui *p,struct du_ui *u)
 {
-    if(init(p)){discard(p);notice(u,strerror(errno));return;}
+    if(init(p)){discard(p);notice(u,ciuki_strerror(errno));return;}
     unsigned selected=p->printer<CP_PRINTERS?p->printer:p->config->default_printer;
     box(u,PRINT_DIALOG,C_("dialog:print", "Print"),352);du_set_text(&u->dialog.items[0],C_("dialog:print", "&Print"));
     label(u,3,C_("dialog:print", "&Name:"),12,36,70);struct du_widget *list=field(u,2,DU_COMBO,"",34);position(u,2,86,34,260,22);
@@ -336,14 +336,14 @@ int cp_ui_event(struct cp_ui *p,struct du_ui *u,const struct du_event *e)
         }
         int error=errno;
         p->release(p->document);p->document=NULL;p->render=NULL;p->release=NULL;
-        if(failed) { discard(p);notice(u,strerror(error));return 1; }
+        if(failed) { discard(p);notice(u,ciuki_strerror(error));return 1; }
     } else if (p->formatted) { /* prepare on the UI owner; the worker only writes */
         cp_doc_free(&p->doc);
         int pr=p->prepare(p->prepare_ctx,&p->page,p->config->printers[p->printer].driver,&p->doc);
         if (pr) { discard(p);notice(u,pr==-ENOMEM?_("Not enough memory to print."):_("The document could not be prepared for printing."));return 1; }
     }
     int r=du_job_start_ui(&p->job,submit,p,u);
-    if (r) { discard(p);notice(u,strerror(-r)); }
+    if (r) { discard(p);notice(u,ciuki_strerror(-r)); }
     return 1;
 }
 void cp_ui_poll(struct cp_ui *p,struct du_ui *u)
@@ -351,7 +351,7 @@ void cp_ui_poll(struct cp_ui *p,struct du_ui *u)
     if (!du_job_ready(&p->job) || u->dialog.kind) return;
     du_job_finish(&p->job);discard(p);
     char text[128];
-    if (p->result<0) snprintf(text,sizeof(text),_("The document could not be queued: %s"),strerror(p->error));
+    if (p->result<0) snprintf(text,sizeof(text),_("The document could not be queued: %s"),ciuki_strerror(p->error));
     else snprintf(text,sizeof(text),_("Document queued as job %d. Open Printers to view or cancel it."),p->result);
     notice(u,text);
 }

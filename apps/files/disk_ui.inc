@@ -576,7 +576,7 @@ static void disk_service(struct files_app *a)
             char text[256];
             if (w->mode==DISK_CLEAN_RUN) {
                 char first[96]; first[0]=0;
-                if (view.first_error) snprintf(first,sizeof(first),_("\nFirst error: %s"),strerror(-view.first_error));
+                if (view.first_error) snprintf(first,sizeof(first),_("\nFirst error: %s"),ciuki_strerror(-view.first_error));
                 snprintf(text,sizeof(text),_("%s\nDeleted: %u file(s), %llu bytes\nSkipped: %u    Errors: %u%s"),view.state==FM_CLEAN_CANCELLED ? _("Disk Cleanup cancelled.") : _("Disk Cleanup finished."),
                     view.items,(unsigned long long)view.bytes,view.skipped,view.errors,first);
             }

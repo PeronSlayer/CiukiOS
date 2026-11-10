@@ -255,7 +255,7 @@ int sfc_log(const char *root, const struct sfc_result *r, int64_t now)
     size_t cap = 128 + (size_t)r->count * (sizeof(r->problems[0].path) + 128), used = 0;
     char *text = malloc(cap);
     if (!text) return -ENOMEM;
-    int n = snprintf(text, cap, "%s System File Checker: %u checked, %u changed, %u deleted\n", when, r->checked, r->changed, r->deleted);
+    int n = snprintf(text, cap, "%s System File Checker: %u checked, %u changed, %u deleted\n", when, r->checked, r->changed, r->deleted); /* l10n-ignore: SFC system log entry stays English */
     if (n > 0) used = (size_t)n < cap ? (size_t)n : cap - 1;
     for (unsigned i = 0; i < r->count && used < cap - 1; i++) {
         n = snprintf(text + used, cap - used, "  %s %s %s\n", r->problems[i].state == SFC_REMOVED_COMPONENT ? "removed-component" : r->problems[i].state == SFC_DELETED ? "deleted" : "changed", r->problems[i].path, r->problems[i].component);

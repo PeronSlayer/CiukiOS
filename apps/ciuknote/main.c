@@ -114,12 +114,12 @@ static void idle(void *arg)
         if (!r) r=cn_open_bytes(&m->app,m->resolved,m->raw,m->length);
         else if (r==-ENOENT) cn_open_argument(&m->app,m->resolved);
         if (r==-EFBIG) cn_offer_wordpad(&m->app,m->resolved);
-        else if (r && r!=-ENOENT) du_message(&m->ui,999,"CiukNote",strerror(-r),DU_DLG_ICON_ERROR,NULL,0,0,0);
+        else if (r && r!=-ENOENT) du_message(&m->ui,999,"CiukNote",ciuki_strerror(-r),DU_DLG_ICON_ERROR,NULL,0,0,0);
         free(m->raw); m->raw=NULL; m->path=NULL;
     } else if (m->path && !m->opening.started && m->window.configured && !m->ui.dirty && m->ui.frame_count) {
         m->open_revision=m->app.ta.revision;
         int r=du_job_start_ui(&m->opening,load_argument,m,&m->ui);
-        if (r) { du_message(&m->ui,999,"CiukNote",strerror(-r),DU_DLG_ICON_ERROR,NULL,0,0,0); m->path=NULL; }
+        if (r) { du_message(&m->ui,999,"CiukNote",ciuki_strerror(-r),DU_DLG_ICON_ERROR,NULL,0,0,0); m->path=NULL; }
     }
     if (m->checkpoint > m->sent && !m->window.damaged && !m->ui.dirty &&
         !du_window_ping(&m->window, CHECKPOINT_SERIAL + (unsigned)m->sent + 1)) {
