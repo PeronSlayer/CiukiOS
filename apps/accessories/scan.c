@@ -169,8 +169,8 @@ int scan_select(struct scan_source *selected,const char *url,const struct scan_i
     if(!e) {
         /* Capabilities of the chosen physical input, not another source. */
         char *end=NULL,*begin=block(xml,"PlatenInputCaps",&end);
-        if(begin)strcpy(s.input,"Platen");
-        else { begin=block(xml,"AdfSimplexInputCaps",&end);if(begin)strcpy(s.input,"Feeder"); }
+        if(begin)strcpy(s.input,"Platen");  /* l10n-ignore: eSCL InputSource */
+        else { begin=block(xml,"AdfSimplexInputCaps",&end);if(begin)strcpy(s.input,"Feeder"); }  /* l10n-ignore */
         if(!begin||!end)e=-ENOTSUP;
         else {
             *end=0;

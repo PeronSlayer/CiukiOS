@@ -33,6 +33,7 @@
 #include "../dosbox/program.h"
 #include "../desktop/profile.h" /* sec-user-05 */
 #include "people.h"
+#include "l10n.h"
 
 #define CHECKPOINT_SERIAL 0xf2310000u
 
@@ -170,7 +171,7 @@ static void idle(void *arg)
     }
     char display[FM_PATH], title[DESK_TITLE_MAX + 1];
     if (!files_display_path(&m->app,display, m->app.model.path)) {
-        snprintf(title, sizeof(title), "%s - %.*s", m->app.model.searching ? "Find" : "Files", (int)sizeof(title) - 9, display);
+        snprintf(title, sizeof(title), "%s - %.*s", m->app.model.searching ? _("Find") : _("Files"), (int)sizeof(title) - 9, display);
         for (unsigned i = 0; title[i]; i++) if ((unsigned char)title[i] < 32 || (unsigned char)title[i] > 126) title[i] = '?';
         if (strcmp(title, m->title) && !du_window_set_title(&m->window, title)) strcpy(m->title, title);
     }
@@ -366,7 +367,7 @@ static int find_people(int channel)
 {
     struct { struct du_window window; struct du_ui ui; struct people_app app; } *m=calloc(1,sizeof(*m));
     if(!m)return 1;
-    if(du_window_open(&m->window,&m->ui,channel,600,376,"Find People")) { free(m);return 1; }
+    if(du_window_open(&m->window,&m->ui,channel,600,376,_("Find People"))) { free(m);return 1; }
     char directory[256];
     people_attach(&m->app,&m->ui,profile_data(directory,sizeof(directory),PEOPLE_DATA,1));
     int result=du_run(&m->window,NULL,NULL);
@@ -410,7 +411,7 @@ int main(int argc, char **argv)
         }
         else if (!strncmp(argv[i],"--properties=",13)) { property=argv[i]+13; if (!property[0]) return 2; }
         /* G2: the desktop's Recycle Bin icon opens the bin, or its Properties. */
-        else if (!strcmp(argv[i], "recycle:properties")) { path = "Recycle Bin"; bin_properties = 1; }
+        else if (!strcmp(argv[i], "recycle:properties")) { path = "Recycle Bin"; bin_properties = 1; }  /* l10n-ignore */
         else if (!strcmp(argv[i], "find:")) { find = 1; path = FM_COMPUTER; }
         else if (!strcmp(argv[i], "people:")) people=1;
         else if (!strcmp(argv[i], "computer:")) computer=1;
@@ -442,7 +443,7 @@ int main(int argc, char **argv)
     if (test) { width = 760; height = 520; }
     char display[FM_PATH], title[DESK_TITLE_MAX + 1];
     if (files_display_path(&m->app,display, path)) { free(m); return 2; }
-    snprintf(title, sizeof(title), "Files - %.*s", (int)sizeof(title) - 9, display);
+    snprintf(title, sizeof(title), _("Files - %.*s"), (int)sizeof(title) - 9, display);
     for (unsigned i = 0; title[i]; i++) if ((unsigned char)title[i] < 32 || (unsigned char)title[i] > 126) title[i] = '?';
     strcpy(m->title, title);
     if (du_window_open_resizable(&m->window, &m->ui, channel, width, height, title, 600, 360)) {

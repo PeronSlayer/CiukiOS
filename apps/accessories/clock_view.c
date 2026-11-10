@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Clock and Calendar window: analog face, digital time, month calendar. */
 #include "clock.h"
+#include "l10n.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -24,9 +25,10 @@ struct du_rect clock_grid_cell(int cell)
 static void status(struct clock_app *a)
 {
     char text[128]; struct clock_date s = a->selected;
-    snprintf(text, sizeof(text), "%s, %d %s %d - day %d, week %d",
-             clock_weekday_names[clock_weekday(s.year, s.month, s.day)], s.day, clock_month_names[s.month - 1], s.year,
+    snprintf(text, sizeof(text), _("%s, %d %s %d - day %d, week %d"),
+             _(clock_weekday_names[clock_weekday(s.year, s.month, s.day)]), s.day, _(clock_month_names[s.month - 1]), s.year,
              clock_day_of_year(s.year, s.month, s.day), clock_iso_week(s.year, s.month, s.day));
+    if (text[0] >= 'a' && text[0] <= 'z') text[0] = (char)(text[0] - 'a' + 'A');   /* Italian day names are lower case */
     du_set_text(du_get(a->ui, CLOCK_STATUS), text);
 }
 static void show_month_of(struct clock_app *a, struct clock_date t)
@@ -107,13 +109,14 @@ void clock_paint(struct du_ui *u, void *user)
     du_fill(c, box, DU_WINDOW); du_edge(c, box, DU_SUNKEN_THIN);
     du_text(c, FACE_X - du_text_width(text) / 2, box.y + 5, text, DU_INK);
     /* Calendar: month title, weekday header and the 6x7 grid. */
-    snprintf(text, sizeof(text), "%s %d", clock_month_names[a->shown_month - 1], a->shown_year);
+    snprintf(text, sizeof(text), "%s %d", _(clock_month_names[a->shown_month - 1]), a->shown_year);
+    if (text[0] >= 'a' && text[0] <= 'z') text[0] = (char)(text[0] - 'a' + 'A');   /* Italian month names are lower case */
     du_text(c, GRID_X + 7 * CELL_W / 2 - du_text_width(text) / 2, 34, text, DU_INK);
     struct du_rect frame = { GRID_X - 2, GRID_Y - 18, 7 * CELL_W + 4, 6 * CELL_H + 20 };
     du_fill(c, frame, DU_WINDOW); du_edge(c, frame, DU_SUNKEN);
-    static const char *const heads[7] = { "Su", "Mo", "Tu", "We", "Th", "Fr", "Sa" };
+    static const char *const heads[7] = { N_("Su"), N_("Mo"), N_("Tu"), N_("We"), N_("Th"), N_("Fr"), N_("Sa") };
     du_fill(c, (struct du_rect){GRID_X, GRID_Y - 16, 7 * CELL_W, 14}, DU_SELECT);
-    for (int i = 0; i < 7; i++) du_text(c, GRID_X + i * CELL_W + (CELL_W - du_text_width(heads[i])) / 2, GRID_Y - 12, heads[i], DU_SELECT_INK);
+    for (int i = 0; i < 7; i++) du_text(c, GRID_X + i * CELL_W + (CELL_W - du_text_width(_(heads[i]))) / 2, GRID_Y - 12, _(heads[i]), DU_SELECT_INK);
     for (int cell = 0; cell < 42; cell++) {
         struct clock_date t = clock_cell_date(a->shown_year, a->shown_month, cell);
         struct du_rect r = clock_grid_cell(cell);
@@ -128,8 +131,8 @@ void clock_paint(struct du_ui *u, void *user)
 }
 
 static const struct du_menu_item view_template[] = {
-    {"&Seconds Hand", CLOCK_M_SECONDS, 0, 0, DU_ITEM_CHECKED}, {"&24-Hour Clock", CLOCK_M_24H, 0, 0, DU_ITEM_CHECKED} };
-static const struct du_menu_item help_template[] = { {"&About Clock", CLOCK_M_ABOUT, 0, 0, 0} };
+    {NC_("menu:clock-view", "&Seconds Hand"), CLOCK_M_SECONDS, 0, 0, DU_ITEM_CHECKED}, {NC_("menu:clock-view", "&24-Hour Clock"), CLOCK_M_24H, 0, 0, DU_ITEM_CHECKED} };
+static const struct du_menu_item help_template[] = { {NC_("menu:clock-help", "&About Clock"), CLOCK_M_ABOUT, 0, 0, 0} };
 
 void clock_attach(struct clock_app *a, struct du_ui *u, int64_t (*source)(void *), void *host)
 {
@@ -137,14 +140,16 @@ void clock_attach(struct clock_app *a, struct du_ui *u, int64_t (*source)(void *
     u->event = clock_event; u->user = a; u->paint = clock_paint;
     memcpy(a->view_items, view_template, sizeof(view_template));
     memcpy(a->help_items, help_template, sizeof(help_template));
-    a->menus[0] = (struct du_menu){"&View", a->view_items, 2};
-    a->menus[1] = (struct du_menu){"&Help", a->help_items, 1};
+    for (int i = 0; i < 2; i++) a->view_items[i].label = C_("menu:clock-view", a->view_items[i].label);
+    a->help_items[0].label = C_("menu:clock-help", a->help_items[0].label);
+    a->menus[0] = (struct du_menu){C_("menu:clock-bar", "&View"), a->view_items, 2};
+    a->menus[1] = (struct du_menu){C_("menu:clock-bar", "&Help"), a->help_items, 1};
     u->menus = a->menus; u->menu_count = 2;
     du_add(u, DU_BUTTON, CLOCK_PREV, (struct du_rect){GRID_X - 2, 28, 22, 20}, "<");
     du_add(u, DU_BUTTON, CLOCK_NEXT, (struct du_rect){GRID_X + 7 * CELL_W - 20, 28, 22, 20}, ">");
     /* One hit target under the painted grid: the pointer position picks the day. */
     du_add(u, DU_TOOLBUTTON, CLOCK_GRID, (struct du_rect){GRID_X, GRID_Y, 7 * CELL_W, 6 * CELL_H}, "");
-    du_add(u, DU_BUTTON, CLOCK_TODAY, (struct du_rect){GRID_X + 7 * CELL_W / 2 - 40, 204, 80, 22}, "&Today");
+    du_add(u, DU_BUTTON, CLOCK_TODAY, (struct du_rect){GRID_X + 7 * CELL_W / 2 - 40, 204, 80, 22}, C_("dialog:clock", "&Today"));
     du_add(u, DU_STATUS, CLOCK_STATUS, (struct du_rect){0, CLOCK_H - 20, CLOCK_W, 20}, "");
     clock_update(a);
     u->focus = -1;
@@ -168,8 +173,8 @@ void clock_event(struct du_ui *u, const struct du_event *e, void *user)
         } else if (e->id == CLOCK_M_SECONDS) { a->seconds_hand = !a->seconds_hand; a->view_items[0].flags = a->seconds_hand ? DU_ITEM_CHECKED : 0; }
         else if (e->id == CLOCK_M_24H) { a->h24 = !a->h24; a->view_items[1].flags = a->h24 ? DU_ITEM_CHECKED : 0; }
         else if (e->id == CLOCK_M_ABOUT)
-            du_message(u, 1, "About Clock", "CiukiOS Clock and Calendar - Classic computing, one woof at a time.\n"
-                       "It shows the local time of the system time zone (Date/Time Properties).\nCode: MIT.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+            du_message(u, 1, _("About Clock"), _("CiukiOS Clock and Calendar - Classic computing, one woof at a time.\n"
+                       "It shows the local time of the system time zone (Date/Time Properties).\nCode: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         u->focus = -1;
         break;
     case DU_EV_KEY: {

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * HTML Help text, anchors and HHC/HHK sitemap objects. No active content. */
 #include "helpfile.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -93,9 +94,9 @@ int hf_markup(struct hf_page *page,const char *input,size_t n,int sitemap,struct
             const char *tag=input+start; size_t len=at-start; at++;
             if (tag_is(tag,len,"script") || tag_is(tag,len,"style")) {
                 if (!sitemap && tag_is(tag,len,"script")) {
-                    const char notice[]="[Unsupported active content]";
-                    if (sizeof(notice)-1>HF_PAGE_LIMIT-used) { error=-EFBIG; break; }
-                    memcpy(text+used,notice,sizeof(notice)-1); used+=sizeof(notice)-1;
+                    const char *notice=_("[Unsupported active content]");
+                    if (strlen(notice)>HF_PAGE_LIMIT-used) { error=-EFBIG; break; }
+                    memcpy(text+used,notice,strlen(notice)); used+=strlen(notice);
                 }
                 const char *close=tag_is(tag,len,"script") ? "</script>" : "</style>"; size_t size=strlen(close);
                 while (size<=n-at && strncasecmp(input+at,close,size)) at++;
@@ -132,9 +133,9 @@ int hf_markup(struct hf_page *page,const char *input,size_t n,int sitemap,struct
             }
             if (skip) continue;
             if (tag_is(tag,len,"object") || tag_is(tag,len,"iframe") || tag_is(tag,len,"embed")) {
-                const char notice[]="[Unsupported active content]";
-                if (sizeof(notice)-1>HF_PAGE_LIMIT-used) { error=-EFBIG; break; }
-                memcpy(text+used,notice,sizeof(notice)-1); used+=sizeof(notice)-1;
+                const char *notice=_("[Unsupported active content]");
+                if (strlen(notice)>HF_PAGE_LIMIT-used) { error=-EFBIG; break; }
+                memcpy(text+used,notice,strlen(notice)); used+=strlen(notice);
             }
             if (tag_is(tag,len,"img")) {
                 char source[256],alt[128],value[32];
@@ -142,9 +143,9 @@ int hf_markup(struct hf_page *page,const char *input,size_t n,int sitemap,struct
                 int a=attribute(tag,len,"alt",alt,sizeof(alt));
                 if (r<=0 || a<0 || used==HF_PAGE_LIMIT) { error=r<0 || a<0 ? -EFBIG : -EINVAL; break; }
                 if (rich.image_count==HF_IMAGES) {
-                    const char notice[]="[Image limit reached]";
-                    if (sizeof(notice)-1>HF_PAGE_LIMIT-used) { error=-EFBIG; break; }
-                    memcpy(text+used,notice,sizeof(notice)-1); used+=sizeof(notice)-1; continue;
+                    const char *notice=_("[Image limit reached]");
+                    if (strlen(notice)>HF_PAGE_LIMIT-used) { error=-EFBIG; break; }
+                    memcpy(text+used,notice,strlen(notice)); used+=strlen(notice); continue;
                 }
                 error=hf_image_add(&rich,used,source,alt); if (error) break;
                 struct hf_image *image=&rich.images[rich.image_count-1];

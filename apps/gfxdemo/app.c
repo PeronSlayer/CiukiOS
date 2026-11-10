@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "gfxdemo.h"
+#include "l10n.h"
 #include "../desktop/rows.h"
 #include <errno.h>
 #include <stdio.h>
@@ -14,7 +15,7 @@ static int scene_top(const struct gfx_app *a,const struct du_canvas *c)
 { return a->page && two_rows(c) ? 92 : 66; }
 const char *gfx_backend_name(unsigned policy)
 {
-    return policy==CIUKI_GL_BACKEND_HARDWARE ? "Hardware" : policy==CIUKI_GL_BACKEND_SOFTWARE ? "Software" : "Automatic";
+    return policy==CIUKI_GL_BACKEND_HARDWARE ? _("Hardware") : policy==CIUKI_GL_BACKEND_SOFTWARE ? _("Software") : _("Automatic");
 }
 /* Presentation mode (contract 6): windowed frames are copied into the
  * desktop's composition; a lease presents by GPU copy or CPU copy. */
@@ -35,16 +36,16 @@ void gfx_set_backend(struct gfx_app *a,unsigned policy)
      * keeps rendering in software and the status line says so. */
     a->backend_error=ciuki_gl_set_backend(policy);
     if (a->ui && du_get(a->ui,GFX_BACKEND)) {
-        char text[40];snprintf(text,sizeof(text),"Backend: %s",gfx_backend_name(policy));
+        char text[40];snprintf(text,sizeof(text),_("Backend: %s"),gfx_backend_name(policy));
         du_set_text(du_get(a->ui,GFX_BACKEND),text);du_invalidate_widget(a->ui,GFX_BACKEND);
     }
 }
 int gfx_status_line(const struct gfx_app *a,char *out,size_t cap)
 {
-    const char *active=a->gl.backend==CIUKI_GL_BACKEND_HARDWARE ? "hardware 3D" : "software";
-    const char *note=a->gl.hardware_failed ? "; hardware failed, software for this context" :
-        a->backend_error ? "; hardware unavailable" : "";
-    return snprintf(out,cap,"OpenGL %s (%s): GPU frames %llu  CPU frames %llu  refused %llu  fallbacks %llu%s",
+    const char *active=a->gl.backend==CIUKI_GL_BACKEND_HARDWARE ? _("hardware 3D") : _("software");
+    const char *note=a->gl.hardware_failed ? _("; hardware failed, software for this context") :
+        a->backend_error ? _("; hardware unavailable") : "";
+    return snprintf(out,cap,_("OpenGL %s (%s): GPU frames %llu  CPU frames %llu  refused %llu  fallbacks %llu%s"),
         active,gfx_backend_name(a->backend),(unsigned long long)a->gl.hardware_frames,
         (unsigned long long)a->gl.software_frames,(unsigned long long)a->gl.refusals,
         (unsigned long long)a->gl.fallbacks,note);
@@ -97,9 +98,9 @@ static void event(struct du_ui *u,const struct du_event *e,void *ctx)
         (void)a->request(a->request_ctx,DESK_LEASE,0);
     } else if (e->type==DU_EV_ACTIVATE && e->id==GFX_SHADE) {
         a->gouraud=!a->gouraud;
-        du_set_text(du_get(u,GFX_SHADE),a->gouraud ? "Gouraud shading" : "Flat shading"); du_invalidate_widget(u,GFX_SHADE); du_invalidate(u,a->viewport);
+        du_set_text(du_get(u,GFX_SHADE),a->gouraud ? _("Gouraud shading") : _("Flat shading")); du_invalidate_widget(u,GFX_SHADE); du_invalidate(u,a->viewport);
     } else if (e->type==DU_EV_ACTIVATE && e->id==GFX_PAUSE) {
-        a->paused=!a->paused; du_set_text(du_get(u,GFX_PAUSE),a->paused ? "Resume" : "Pause"); du_invalidate_widget(u,GFX_PAUSE);
+        a->paused=!a->paused; du_set_text(du_get(u,GFX_PAUSE),a->paused ? _("Resume") : _("Pause")); du_invalidate_widget(u,GFX_PAUSE);
     } else if (e->type==DU_EV_ACTIVATE && e->id==GFX_RUN && !a->bench_running) {
         memset(a->results,0,sizeof(a->results)); a->bench_index=0; a->bench_running=1;
         if (!a->request || a->request(a->request_ctx,DESK_GFX_BENCH,0)) {
@@ -112,18 +113,18 @@ void gfx_attach(struct gfx_app *a,struct du_ui *u,const uint32_t *portrait)
 {
     memset(a,0,sizeof(*a)); a->ui=u; a->portrait=portrait;
     a->native_resolution=1; a->backend=CIUKI_GL_BACKEND_AUTO;
-    a->tabs[0].text[0]="2D benchmark"; a->tabs[1].text[0]="OpenGL cube"; a->tabs[2].text[0]="OpenGL tiles";
+    a->tabs[0].text[0]=_("2D benchmark"); a->tabs[1].text[0]=_("OpenGL cube"); a->tabs[2].text[0]=_("OpenGL tiles");
     struct du_widget *tabs=du_add(u,DU_TABS,GFX_TABS,(struct du_rect){0},"");
     tabs->items=a->tabs; tabs->count=3;
-    du_add(u,DU_BUTTON,GFX_RUN,(struct du_rect){0},"Run benchmark");
-    du_add(u,DU_BUTTON,GFX_SHADE,(struct du_rect){0},"Flat shading");
-    du_add(u,DU_BUTTON,GFX_PAUSE,(struct du_rect){0},"Pause");
-    du_add(u,DU_BUTTON,GFX_BACKEND,(struct du_rect){0},"Backend: Automatic");
-    du_add(u,DU_CHECKBOX,GFX_NATIVE,(struct du_rect){0},"Native resolution")->value=1;
-    du_add(u,DU_BUTTON,GFX_FULLSCREEN,(struct du_rect){0},"Full screen");
-    du_tooltip(u,GFX_BACKEND,"Automatic uses qualified 3D hardware when available; Hardware requires it; Software always renders on the CPU.");
-    du_tooltip(u,GFX_NATIVE,"Render at the size of the view (or of the screen in full screen) instead of 320 x 240 scaled.");
-    du_tooltip(u,GFX_FULLSCREEN,"Show the scene on the whole screen. Press Esc to return.");
+    du_add(u,DU_BUTTON,GFX_RUN,(struct du_rect){0},_("Run benchmark"));
+    du_add(u,DU_BUTTON,GFX_SHADE,(struct du_rect){0},_("Flat shading"));
+    du_add(u,DU_BUTTON,GFX_PAUSE,(struct du_rect){0},_("Pause"));
+    du_add(u,DU_BUTTON,GFX_BACKEND,(struct du_rect){0},_("Backend: Automatic"));
+    du_add(u,DU_CHECKBOX,GFX_NATIVE,(struct du_rect){0},_("Native resolution"))->value=1;
+    du_add(u,DU_BUTTON,GFX_FULLSCREEN,(struct du_rect){0},_("Full screen"));
+    du_tooltip(u,GFX_BACKEND,_("Automatic uses qualified 3D hardware when available; Hardware requires it; Software always renders on the CPU."));
+    du_tooltip(u,GFX_NATIVE,_("Render at the size of the view (or of the screen in full screen) instead of 320 x 240 scaled."));
+    du_tooltip(u,GFX_FULLSCREEN,_("Show the scene on the whole screen. Press Esc to return."));
     u->event=event; u->paint=gfx_paint; u->layout=layout; u->user=a;
     show_controls(u,a);
     layout(u,a);
@@ -211,8 +212,8 @@ static void label(struct du_canvas *c,int x,int y,const char *text,uint32_t colo
 { du_text_fit(c,x,y,c->width-x-16,text,colour); }
 static void rate(char *out,size_t cap,const struct gfx_result *r)
 {
-    if (r->error) { snprintf(out,cap,"Unavailable (%d)",-r->error); return; }
-    if (!r->samples || !r->ns) { snprintf(out,cap,"Waiting for sample"); return; }
+    if (r->error) { snprintf(out,cap,_("Unavailable (%d)"),-r->error); return; }
+    if (!r->samples || !r->ns) { snprintf(out,cap,_("Waiting for sample")); return; }
     /* Decimal MB/s, one destination byte counted once for a copy. */
     uint64_t mb100=r->bytes*100000ull/r->ns,us=r->ns/r->samples/1000;
     snprintf(out,cap,"%llu.%02llu MB/s  %llu.%03llu ms/batch",(unsigned long long)(mb100/100),
@@ -221,8 +222,8 @@ static void rate(char *out,size_t cap,const struct gfx_result *r)
 static void benchmark(struct gfx_app *a,struct du_canvas *c)
 {
     int col=(c->width-48)/2, y=74;
-    label(c,20,y,"Accelerator (scanout)",DU_INK); label(c,32+col,y,"Software + CPU upload",DU_INK);
-    const char *names[3]={"Screen-size fill","256 x 256 copy","Screen-size 8 x 8 pattern"};
+    label(c,20,y,_("Accelerator (scanout)"),DU_INK); label(c,32+col,y,_("Software + CPU upload"),DU_INK);
+    const char *names[3]={_("Screen-size fill"),_("256 x 256 copy"),_("Screen-size 8 x 8 pattern")};
     char text[96];
     for (unsigned op=0;op<3;op++) {
         y=100+(int)op*52;
@@ -230,9 +231,9 @@ static void benchmark(struct gfx_app *a,struct du_canvas *c)
         rate(text,sizeof(text),&a->results[op]); du_text_fit(c,20,y+18,col-8,text,DU_INK);
         rate(text,sizeof(text),&a->results[op+3]); du_text_fit(c,32+col,y+18,col-8,text,DU_INK);
     }
-    label(c,20,c->height-123,a->bench_running ? "Sampling: four timed batches per result, one request at a time." :
-        "Run briefly fills the display; the desktop is restored after each sample.",DU_GRAY);
-    label(c,20,c->height-103,"Destination MB/s; hardware requires completed kernel ops.",DU_GRAY);
+    label(c,20,c->height-123,a->bench_running ? _("Sampling: four timed batches per result, one request at a time.") :
+        _("Run briefly fills the display; the desktop is restored after each sample."),DU_GRAY);
+    label(c,20,c->height-103,_("Destination MB/s; hardware requires completed kernel ops."),DU_GRAY);
 }
 static void scene_layout(struct gfx_app *a)
 {
@@ -330,7 +331,7 @@ void gfx_paint(struct du_ui *u,void *ctx)
     struct gfx_app *a=ctx; struct du_canvas *c=&u->canvas; char text[192];
     /* Completed frames: the desktop's present completion (windowed) or the
      * kernel's completed lease copy (full screen); never submissions. */
-    snprintf(text,sizeof(text),"Frame %llu  %llu.%llu FPS  %llu.%03llu ms/frame",(unsigned long long)a->total_frames,(unsigned long long)(a->fps10/10),
+    snprintf(text,sizeof(text),_("Frame %llu  %llu.%llu FPS  %llu.%03llu ms/frame"),(unsigned long long)a->total_frames,(unsigned long long)(a->fps10/10),
         (unsigned long long)(a->fps10%10),(unsigned long long)(a->ms1000/1000),(unsigned long long)(a->ms1000%1000));
     if (!a->page) du_text_fit(c,240,42,c->width-256,text,DU_INK);
     else {
@@ -361,17 +362,17 @@ void gfx_paint(struct du_ui *u,void *ctx)
             int n=snprintf(line,sizeof(line),"%s%sRender %u x %u in %d x %d (%s)",two_rows(c) ? "" : text,two_rows(c) ? "" : "  ",
                 a->scene.width,a->scene.height,c->width,c->height,gfx_present_name(a));
             if (a->have_timing && n>0 && (size_t)n<sizeof(line))
-                snprintf(line+n,sizeof(line)-(size_t)n,"  R/S/W %llu/%llu/%llu us",(unsigned long long)(a->render_ns/1000),
+                snprintf(line+n,sizeof(line)-(size_t)n,_("  R/S/W %llu/%llu/%llu us"),(unsigned long long)(a->render_ns/1000),
                     (unsigned long long)(a->submit_ns/1000),(unsigned long long)(a->wait_ns/1000));
             label(c,16,c->height-90,line,DU_GRAY);
         }
     }
     int compact=a->page && compact_scene(c);
     du_hline(c,8,c->height-(compact ? 46 : 77),c->width-16,DU_SHADOW);
-    if (!a->have_info) snprintf(text,sizeof(text),"System info: waiting for desktop");
-    else if (a->info_error) snprintf(text,sizeof(text),"System info: %u x %u, %u bpp; accelerator query unavailable (%d)",
+    if (!a->have_info) snprintf(text,sizeof(text),_("System info: waiting for desktop"));
+    else if (a->info_error) snprintf(text,sizeof(text),_("System info: %u x %u, %u bpp; accelerator query unavailable (%d)"),
         a->display_w,a->display_h,a->bpp,-a->info_error);
-    else snprintf(text,sizeof(text),"System info: %u x %u, %u bpp; driver=%s ops=%llu quarantined=%u",
+    else snprintf(text,sizeof(text),_("System info: %u x %u, %u bpp; driver=%s ops=%llu quarantined=%u"),
         a->display_w,a->display_h,a->bpp,a->engine.driver_id[0] ? a->engine.driver_id : "unavailable",
         (unsigned long long)a->accelerator.operations,a->accelerator.quarantined);
     label(c,12,c->height-(compact ? 35 : 64),text,DU_INK);
@@ -381,14 +382,14 @@ void gfx_paint(struct du_ui *u,void *ctx)
             snprintf(text,sizeof(text),"%llu.%llu FPS  %s",(unsigned long long)(a->fps10/10),(unsigned long long)(a->fps10%10),status);
         } else gfx_status_line(a,text,sizeof(text));
         if (a->full_error && a->full_state==GFX_WINDOWED && !compact)
-            snprintf(text+strlen(text),sizeof(text)-strlen(text),"; full screen refused (%d)",-a->full_error);
-    } else if (a->have_desktop) snprintf(text,sizeof(text),"Desktop average: present %llu.%03llu ms  composite %llu.%03llu ms",
+            snprintf(text+strlen(text),sizeof(text)-strlen(text),_("; full screen refused (%d)"),-a->full_error);
+    } else if (a->have_desktop) snprintf(text,sizeof(text),_("Desktop average: present %llu.%03llu ms  composite %llu.%03llu ms"),
         (unsigned long long)(a->desktop_present_ns/1000000),(unsigned long long)(a->desktop_present_ns/1000%1000),
         (unsigned long long)(a->desktop_composite_ns/1000000),(unsigned long long)(a->desktop_composite_ns/1000%1000));
-    else snprintf(text,sizeof(text),"Desktop average: collecting present / composite times");
+    else snprintf(text,sizeof(text),_("Desktop average: collecting present / composite times"));
     label(c,12,c->height-(compact ? 18 : 45),text,DU_INK);
     if (compact) return;
-    label(c,12,c->height-24,a->scene.error ? "OpenGL rendering failed; see the application log." :
-        !a->portrait ? "Ciuki texture unavailable: install the approved portrait payload." :
-        "TinyGL by Fabrice Bellard, Gek (DMHSW), and C-Chads. FPS counts completed frames.",DU_GRAY);
+    label(c,12,c->height-24,a->scene.error ? _("OpenGL rendering failed; see the application log.") :
+        !a->portrait ? _("Ciuki texture unavailable: install the approved portrait payload.") :
+        _("TinyGL by Fabrice Bellard, Gek (DMHSW), and C-Chads. FPS counts completed frames."),DU_GRAY);
 }

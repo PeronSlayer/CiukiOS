@@ -106,7 +106,8 @@ class MediaPlayer(unittest.TestCase):
         self.assertIn('/Programs/mplayer',defaults)
         shell=(ROOT/'apps/desktop/shell.c').read_text()
         self.assertIn('"mplayer", "Media Player", "video-x-generic", "entertainment"',shell)
-        self.assertIn('"Entertainment","folder",SH_ACT_SUBMENU,SH_MENU_ENTERTAINMENT',shell)
+        # fx-l10n: the label may be marked for translation (_(), C_("ctx", ...), an accelerator).
+        self.assertRegex(shell,r'(?:_\(|C_\("[^"]*",\s*)?"&?Entertainment"\)?,\s*"folder",\s*SH_ACT_SUBMENU,\s*SH_MENU_ENTERTAINMENT')
         image=(ROOT/'scripts/build_image.py').read_text()
         self.assertIn('"/Programs/mplayer": DESKTOP / "mplayer"',image)
         self.assertIn('sources["/System/Win32/mplayer.exe"]',image)

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Volume Control window (Windows 98 "Volume Control" master column). */
 #include "mixer.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -23,7 +24,7 @@ void mixer_join(uint32_t left, uint32_t right, int *volume, int *balance)
     else *balance = -(100 - (int)(right * 100 / v));
 }
 
-static const char *const line_names[]={"Master","Wave","MIDI","CD Audio","Line In","Microphone"};
+static const char *const line_names[]={N_("Master"),N_("Wave"),"MIDI",N_("CD Audio"),N_("Line In"),N_("Microphone")};
 static int line_id(unsigned line,unsigned kind) { return MX_LINE_BASE+(int)line*10+(int)kind; }
 static void lines_show(struct mixer_app *a)
 {
@@ -38,18 +39,17 @@ static void lines_show(struct mixer_app *a)
         v->disabled=m->disabled=!l->available;
         b->disabled=!l->available || a->recording || i==CIUKI_MIXER_MIC;
         char text[64];
-        snprintf(text,sizeof(text),a->recording ? (l->selected ? "[x] Select" : "[ ] Select") :
-                 (l->mute ? "[x] Mute" : "[ ] Mute"));
+        snprintf(text,sizeof(text),"[%c] %s",(a->recording ? l->selected : l->mute) ? 'x' : ' ',a->recording ? _("Select") : _("Mute"));
         changed|=strcmp(m->text,text)!=0; du_set_text(m,text);
-        snprintf(text,sizeof(text),l->available ? "%d%%" : "Unavailable",a->line_volume[i]);
+        snprintf(text,sizeof(text),l->available ? "%d%%" : _("Unavailable"),a->line_volume[i]);
         changed|=strcmp(label->text,text)!=0; du_set_text(label,text);
         struct du_widget *group=du_get(a->ui,line_id(i,4));
-        const char *name=a->recording && i==CIUKI_MIXER_WAVE ? "Stereo Mix" : line_names[i];
+        const char *name=a->recording && i==CIUKI_MIXER_WAVE ? _("Stereo Mix") : _(line_names[i]);
         if (group && strcmp(group->text,name)) { changed=1; du_set_text(group,name); }
         if (changed) du_invalidate(a->ui,(struct du_rect){108+(int)(i-1)*102,58,102,230});
     }
     struct du_widget *mode=du_get(a->ui,MX_MODE);
-    const char *caption=a->recording ? "&Playback controls" : "&Recording controls";
+    const char *caption=a->recording ? C_("mixer mode", "&Playback controls") : C_("mixer mode", "&Recording controls");
     if (mode && strcmp(mode->text,caption)) { du_set_text(mode,caption); du_invalidate(a->ui,mode->box); }
 }
 static void lines_refresh(struct mixer_app *a)
@@ -65,7 +65,7 @@ static void lines_refresh(struct mixer_app *a)
     int e=a->backend && a->backend->line_get ? a->backend->line_get(a->backend->ctx,&boost) : -ENODEV;
     a->boost_available=!e && boost.available;a->boost=boost.left!=0;
     struct du_widget *w=du_get(a->ui,MX_BOOST);
-    if(w){w->disabled=!a->boost_available;du_set_text(w,a->boost ? "[x] Microphone boost" : "[ ] Microphone boost");du_invalidate(a->ui,w->box);}
+    if(w){w->disabled=!a->boost_available;{char t[96];snprintf(t,sizeof(t),"[%c] %s",a->boost ? 'x' : ' ',_("Microphone boost"));du_set_text(w,t);}du_invalidate(a->ui,w->box);}
     lines_show(a);
 }
 static void lines_apply(struct mixer_app *a)
@@ -75,7 +75,7 @@ static void lines_apply(struct mixer_app *a)
         mixer_split(a->line_volume[i],a->line_balance[i],&l.left,&l.right);
         l.available=l.reserved=0;
         int e=a->backend && a->backend->line_set ? a->backend->line_set(a->backend->ctx,&l) : -ENODEV;
-        if (e) snprintf(a->status,sizeof(a->status),"The %s control could not be changed (error %d)",line_names[i],e);
+        if (e) snprintf(a->status,sizeof(a->status),_("The %s control could not be changed (error %d)"),_(line_names[i]),e);
     }
     a->line_pending=0;
 }
@@ -88,11 +88,11 @@ static void show(struct mixer_app *a)
         snprintf(text,sizeof(text),"%s",w->text);
         if (w->id==MX_VOLUME) value=100-a->volume;
         if (w->id==MX_BALANCE) value=a->balance+100;
-        if (w->id==MX_MUTE) snprintf(text,sizeof(text),a->mute ? "[x] &Mute" : "[ ] &Mute");
+        if (w->id==MX_MUTE) snprintf(text,sizeof(text),"[%c] %s",a->mute ? 'x' : ' ',C_("dialog:mixer","&Mute"));
         if (w->id==MX_LEVEL) {
             uint32_t l,r; mixer_split(a->volume,a->balance,&l,&r);
             if (l==r) snprintf(text,sizeof(text),"%d%%",a->volume);
-            else snprintf(text,sizeof(text),"L %u  R %u",(unsigned)l,(unsigned)r);
+            else snprintf(text,sizeof(text),_("L %u  R %u"),(unsigned)l,(unsigned)r);
         }
         if (w->id>=MX_VOLUME && w->id<=MX_MUTE) disabled=!a->available || a->recording;
         if (w->id==MX_STATUS) snprintf(text,sizeof(text),"%s",a->status);
@@ -103,14 +103,14 @@ static void show(struct mixer_app *a)
 }
 static void describe(struct mixer_app *a)
 {
-    if (!a->available) snprintf(a->status, sizeof(a->status), "No mixer: /dev/mixer is unavailable (error %d)", a->error);
-    else if (a->waiting || a->pending) snprintf(a->status, sizeof(a->status), "Applying...");
-    else if (a->master.save_state == CIUKI_MIXER_SAVED) snprintf(a->status, sizeof(a->status), "Saved in C:\\SYSTEM\\AUDIO.CFG");
+    if (!a->available) snprintf(a->status, sizeof(a->status), _("No mixer: /dev/mixer is unavailable (error %d)"), a->error);
+    else if (a->waiting || a->pending) snprintf(a->status, sizeof(a->status), _("Applying..."));
+    else if (a->master.save_state == CIUKI_MIXER_SAVED) snprintf(a->status, sizeof(a->status), _("Saved in C:\\SYSTEM\\AUDIO.CFG"));
     /* fx-9b: a volume-key change is applied at once and saved by the desktop
      * once the keys are quiet (error 0). */
-    else if (a->master.save_state == CIUKI_MIXER_UNSAVED && !a->master.save_error) snprintf(a->status, sizeof(a->status), "Applied by the volume keys; saved shortly");
-    else if (a->master.save_state == CIUKI_MIXER_UNSAVED) snprintf(a->status, sizeof(a->status), "Applied, not saved (error %d)", (int)a->master.save_error);
-    else snprintf(a->status, sizeof(a->status), "Default setting (nothing saved yet)");
+    else if (a->master.save_state == CIUKI_MIXER_UNSAVED && !a->master.save_error) snprintf(a->status, sizeof(a->status), _("Applied by the volume keys; saved shortly"));
+    else if (a->master.save_state == CIUKI_MIXER_UNSAVED) snprintf(a->status, sizeof(a->status), _("Applied, not saved (error %d)"), (int)a->master.save_error);
+    else snprintf(a->status, sizeof(a->status), _("Default setting (nothing saved yet)"));
 }
 void mixer_refresh(struct mixer_app *a)
 {
@@ -129,7 +129,7 @@ static void apply(struct mixer_app *a)
     uint32_t l, r; mixer_split(a->volume, a->balance, &l, &r);
     a->pending = 0;
     int err = a->backend && a->backend->set ? a->backend->set(a->backend->ctx, l, r, (uint32_t)a->mute) : -ENODEV;
-    if (err) { snprintf(a->status, sizeof(a->status), "The volume could not be changed (error %d)", err); show(a); return; }
+    if (err) { snprintf(a->status, sizeof(a->status), _("The volume could not be changed (error %d)"), err); show(a); return; }
     a->waiting = 1; describe(a); show(a);
 }
 void mixer_result(struct mixer_app *a, int result)
@@ -137,46 +137,48 @@ void mixer_result(struct mixer_app *a, int result)
     a->waiting = 0;
     if (result) {
         mixer_refresh(a);
-        snprintf(a->status, sizeof(a->status), result == -EPERM ? "Only the desktop can change the volume (access denied)" :
-                 result == -ENODEV ? "The desktop has no mixer control handle" : "The volume could not be changed (error %d)", result);
+        snprintf(a->status, sizeof(a->status), result == -EPERM ? _("Only the desktop can change the volume (access denied)") :
+                 result == -ENODEV ? _("The desktop has no mixer control handle") : _("The volume could not be changed (error %d)"), result);
         show(a);
         return;
     }
     mixer_refresh(a);
 }
 
-static const struct du_menu_item options_template[] = { {"&Refresh", MX_M_REFRESH, DU_KEY_F5, 0, 0} };
-static const struct du_menu_item help_template[] = { {"&About Volume Control", MX_M_ABOUT, 0, 0, 0} };
+static const struct du_menu_item options_template[] = { {NC_("menu:mixer-options", "&Refresh"), MX_M_REFRESH, DU_KEY_F5, 0, 0} };
+static const struct du_menu_item help_template[] = { {NC_("menu:mixer-help", "&About Volume Control"), MX_M_ABOUT, 0, 0, 0} };
 
 void mixer_attach(struct mixer_app *a, struct du_ui *u, const struct mixer_backend *backend)
 {
     a->ui = u; a->backend = backend; u->event = mixer_event; u->user = a;
     memcpy(a->options_items, options_template, sizeof(options_template));
     memcpy(a->help_items, help_template, sizeof(help_template));
-    a->menus[0] = (struct du_menu){"&Options", a->options_items, 1};
-    a->menus[1] = (struct du_menu){"&Help", a->help_items, 1};
+    a->options_items[0].label = C_("menu:mixer-options", a->options_items[0].label);
+    a->help_items[0].label = C_("menu:mixer-help", a->help_items[0].label);
+    a->menus[0] = (struct du_menu){C_("menu:mixer-bar", "&Options"), a->options_items, 1};
+    a->menus[1] = (struct du_menu){C_("menu:mixer-bar", "&Help"), a->help_items, 1};
     u->menus = a->menus; u->menu_count = 2;
-    du_add(u, DU_GROUP, MX_GROUP, (struct du_rect){8, 28, 96, 230}, "Master");
+    du_add(u, DU_GROUP, MX_GROUP, (struct du_rect){8, 28, 96, 230}, _("Master"));
     struct du_widget *v = du_add(u, DU_TRACKBAR, MX_VOLUME, (struct du_rect){44, 86, 26, 110}, "");
     du_trackbar_set(v, 0, 100, 0, 2, 10, 0);
     du_add(u, DU_LABEL, MX_LEVEL, (struct du_rect){14, 200, 86, 16}, "");
-    du_add(u, DU_BUTTON, MX_MUTE, (struct du_rect){18, 224, 76, 22}, "[ ] &Mute");
-    du_add(u,DU_BUTTON,MX_MODE,(struct du_rect){8,2,220,24},"&Recording controls");
-    du_add(u,DU_BUTTON,MX_BOOST,(struct du_rect){360,2,250,24},"[ ] Microphone boost");
+    du_add(u, DU_BUTTON, MX_MUTE, (struct du_rect){18, 224, 76, 22}, "[ ] &Mute");  /* l10n-ignore (replaced by show() with the translated label) */
+    du_add(u,DU_BUTTON,MX_MODE,(struct du_rect){8,2,220,24},C_("mixer mode", "&Recording controls"));
+    du_add(u,DU_BUTTON,MX_BOOST,(struct du_rect){360,2,250,24},"[ ] Microphone boost");  /* l10n-ignore (replaced by lines_refresh) */
     struct du_widget *b = du_add(u, DU_TRACKBAR, MX_BALANCE, (struct du_rect){24, 56, 64, 24}, "");
     du_trackbar_set(b, 0, 200, 100, 5, 20, 0);
-    du_add(u, DU_LABEL, MX_LEFT, (struct du_rect){14, 60, 10, 18}, "L");
-    du_add(u, DU_LABEL, MX_RIGHT, (struct du_rect){90, 60, 10, 18}, "R");
+    du_add(u, DU_LABEL, MX_LEFT, (struct du_rect){14, 60, 10, 18}, C_("balance", "L"));
+    du_add(u, DU_LABEL, MX_RIGHT, (struct du_rect){90, 60, 10, 18}, C_("balance", "R"));
     du_add(u, DU_STATUS, MX_STATUS, (struct du_rect){0, MIXER_H - 20, MIXER_W, 20}, "");
     for (unsigned i=1;i<=5;i++) {
         int x=108+(int)(i-1)*102;
-        du_add(u,DU_GROUP,line_id(i,4),(struct du_rect){x,28,100,230},line_names[i]);
+        du_add(u,DU_GROUP,line_id(i,4),(struct du_rect){x,28,100,230},_(line_names[i]));
         struct du_widget *vol=du_add(u,DU_TRACKBAR,line_id(i,0),(struct du_rect){x+37,86,26,110},"");
         du_trackbar_set(vol,0,100,0,2,10,0);
         struct du_widget *bal=du_add(u,DU_TRACKBAR,line_id(i,1),(struct du_rect){x+8,56,84,24},"");
         du_trackbar_set(bal,0,200,100,5,20,0);
         du_add(u,DU_LABEL,line_id(i,3),(struct du_rect){x+6,200,88,18},"");
-        du_add(u,DU_BUTTON,line_id(i,2),(struct du_rect){x+6,224,88,22},"[ ] Mute");
+        du_add(u,DU_BUTTON,line_id(i,2),(struct du_rect){x+6,224,88,22},"[ ] Mute");  /* l10n-ignore (replaced by lines_show) */
     }
     for (unsigned i=0;i<u->count;i++) if (u->widgets[i].id!=MX_STATUS) u->widgets[i].box.y+=30;
     mixer_refresh(a);
@@ -220,9 +222,9 @@ void mixer_event(struct du_ui *u, const struct du_event *e, void *user)
             unsigned level=a->boost ? 0 : 100;
             struct ciuki_mixer_line boost={.version=1,.size=sizeof(boost),.line=CIUKI_MIXER_MIC_BOOST,.left=level,.right=level};
             int error=a->backend->line_set ? a->backend->line_set(a->backend->ctx,&boost) : -ENODEV;
-            if(error)snprintf(a->status,sizeof(a->status),"Microphone boost failed (error %d)",error);
+            if(error)snprintf(a->status,sizeof(a->status),_("Microphone boost failed (error %d)"),error);
             else a->boost^=1;
-            du_set_text(du_get(u,MX_BOOST),a->boost ? "[x] Microphone boost" : "[ ] Microphone boost");
+            {char t[96];snprintf(t,sizeof(t),"[%c] %s",a->boost ? 'x' : ' ',_("Microphone boost"));du_set_text(du_get(u,MX_BOOST),t);}
             du_invalidate(u,du_get(u,MX_BOOST)->box);
         }
         else if (e->id==MX_MODE) {
@@ -232,8 +234,8 @@ void mixer_event(struct du_ui *u, const struct du_event *e, void *user)
         else if (e->id == MX_MUTE) { a->mute = !a->mute; apply(a); }
         else if (e->id == MX_M_REFRESH) mixer_refresh(a);
         else if (e->id == MX_M_ABOUT)
-            du_message(u, 1, "About Volume Control", "CiukiOS Volume Control - Classic computing, one woof at a time.\n"
-                       "Playback and recording lines supplied by the audio device.\nCode: MIT.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+            du_message(u, 1, _("About Volume Control"), _("CiukiOS Volume Control - Classic computing, one woof at a time.\n"
+                       "Playback and recording lines supplied by the audio device.\nCode: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         u->focus = -1;
         break;
     case DU_EV_KEY: {

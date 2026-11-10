@@ -92,6 +92,7 @@ int term_attach(struct terminal *, struct du_ui *, const struct term_host *);
 void term_detach(struct terminal *);
 void term_write(struct terminal *, const char *);
 void term_printf(struct terminal *, const char *, ...);
+const char *term_strerror(int); /* strerror text through the terminal catalog */
 int term_execute(struct terminal *, const char *);
 /* G14 (recovery.c): 1 when the command is SCANREG, SCANDISK, SFC or WIN. */
 int term_recovery(struct terminal *, int n, char **argv, int *result);

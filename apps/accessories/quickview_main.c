@@ -3,6 +3,7 @@
  * Usage: quickview [--channel-fd=N] [--test=quickview] [path]
  * Started by the Quick View command of Files and of desktop file icons. */
 #include "quickview.h"
+#include "l10n.h"
 #include "../desktop/protocol.h"
 #include <errno.h>
 #include <stdio.h>
@@ -38,7 +39,7 @@ int main(int argc, char **argv)
     struct qv_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
     char title[64]; int w, h;
-    acc_title(title, sizeof(title), "Quick View", path);
+    acc_title(title, sizeof(title), _("Quick View"), path);
     acc_window_size(QV_W, QV_H, &w, &h);
     if (test) { w = QV_W; h = QV_H; }
     if (du_window_open_resizable(&m->window, &m->ui, channel, w, h, title, 320, 200)) {

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "recorder.h"
+#include "l10n.h"
 #include <ciuki/audio.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -80,16 +81,16 @@ int main(int argc,char **argv)
     if (acc_args(argc,argv,"recorder",&channel,&test,&path)) return 2;
     struct recorder_main *m=calloc(1,sizeof(*m)); if (!m) return 1;
     m->input=m->output=-1;
-    if (du_window_open(&m->window,&m->ui,channel,REC_W,REC_H,"Sound Recorder")) { free(m); return 1; }
+    if (du_window_open(&m->window,&m->ui,channel,REC_W,REC_H,_("Sound Recorder"))) { free(m); return 1; }
     struct recorder_backend backend={start,capture,playback,stop,m};
     recorder_attach(&m->app,&m->ui,&m->window,&backend);
     inputs(m);
     m->window.close_request=closing; m->window.user=m;
     int error=path ? recorder_open(&m->app,path) : 0;
     if (error) {
-        du_message(&m->ui,1700,"Sound Recorder",error==-EFBIG ?
-            "Cannot open: the recording exceeds the 60 second limit or the file is too large." :
-            "Cannot open this file. Use PCM (8/16-bit) or Microsoft/IMA ADPCM WAV, 8000-48000 Hz, mono/stereo.",DU_DLG_ICON_ERROR,NULL,0,0,0);
+        du_message(&m->ui,1700,_("Sound Recorder"),error==-EFBIG ?
+            _("Cannot open: the recording exceeds the 60 second limit or the file is too large.") :
+            _("Cannot open this file. Use PCM (8/16-bit) or Microsoft/IMA ADPCM WAV, 8000-48000 Hz, mono/stereo."),DU_DLG_ICON_ERROR,NULL,0,0,0);
     }
     du_timer_start(&m->ui,REC_TICK,10000000ull,1);
     if (test) du_window_move(&m->window,24,48);

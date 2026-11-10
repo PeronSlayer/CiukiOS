@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "terminal.h"
+#include "l10n.h"
 #include "../tasks/model.h"
 #include <errno.h>
 #include <stdarg.h>
@@ -10,6 +11,24 @@
 #pragma weak term_recovery /* recovery.c; host tests link the commands alone */
 static unsigned lower(unsigned c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 static int equal(const char *a, const char *b) { return fm_same_path(a,b); }
+/* The C library's error text, translated through the catalog: the table lists
+ * the newlib and glibc wordings so that each one has a catalogued Italian text. */
+const char *term_strerror(int e)
+{
+    static const char *const known[]={
+        N_("No such file or directory"), N_("File exists"), N_("Permission denied"), N_("Not owner"),
+        N_("Operation not permitted"), N_("Not a directory"), N_("Is a directory"), N_("Invalid argument"),
+        N_("No space left on device"), N_("Device or resource busy"), N_("Not enough space"),
+        N_("Cannot allocate memory"), N_("I/O error"), N_("Directory not empty"), N_("Read-only file system"),
+        N_("Arg list too long"), N_("Argument list too long"), N_("File name too long"),
+        N_("Function not implemented"), N_("No such device"), N_("Cross-device link"),
+        N_("Interrupted system call"), N_("Bad file number"), N_("Bad file descriptor"),
+        N_("Not supported"), N_("Operation not supported"), N_("Connection timed out"),
+        N_("Connection refused"), N_("Connection reset by peer"), N_("Host is unreachable"),
+        N_("No route to host"), N_("Network is unreachable"), N_("Too many open files")};
+    (void)known;
+    return _(strerror(e<0 ? -e : e));
+}
 static int wildcard(const char *p, const char *s);
 int term_wildcard(const char *p, const char *s) { return wildcard(p,s); }
 static int wildcard(const char *p, const char *s)
@@ -46,7 +65,7 @@ int term_parse(char *s, char **argv)
 __attribute__((noinline)) int term_path(struct terminal *t, const char *in, char *out)
 {
     char raw[FM_PATH], normalized[FM_PATH]; int r;
-    if (equal(in,"Computer")) { out[0] = 0; return 0; }
+    if (equal(in,"Computer")) { out[0] = 0; return 0; } /* l10n-ignore */
     if (*in == '/' || (in[0] && in[1] == ':')) {
         if ((r = fm_posix_path(raw,in))) return r;
     } else {
@@ -191,7 +210,7 @@ static int transfer(struct terminal *t,int move,struct matches *m,const char *ar
         }
         int cleanup=cleanup_stage(t,stage);
         if(cleanup) { int retry=cleanup_stage(t,stage); if(!retry || retry==-ENOENT)cleanup=0; }
-        if(cleanup)term_printf(t,"Staging cleanup: %s (error %d)\n",strerror(-cleanup),-cleanup);
+        if(cleanup)term_printf(t,_("Staging cleanup: %s (error %d)\n"),term_strerror(-cleanup),-cleanup);
         if(!r && cleanup)r=cleanup;
         if(!r && move) {
             struct fm_job *remove=calloc(1,sizeof(*remove)); if(!remove)return -ENOMEM;
@@ -223,37 +242,37 @@ static int system_cmd(struct terminal *t,int n,char **a)
         struct ciuki_net_state s={.version=1,.size=sizeof(s)};
         r=t->host.net ? t->host.net(t->host.ctx,&s) : -ENODEV; if(r)return r;
         if(s.version!=1 || s.size!=sizeof(s))return -EIO;
-        term_printf(t,"Driver: %.16s  present: %u\nMAC: %02x:%02x:%02x:%02x:%02x:%02x\nCarrier: %s  state: %s (%.24s)\n",
+        term_printf(t,_("Driver: %.16s  present: %u\nMAC: %02x:%02x:%02x:%02x:%02x:%02x\nCarrier: %s  state: %s (%.24s)\n"),
             s.driver,s.present,s.mac[0],s.mac[1],s.mac[2],s.mac[3],s.mac[4],s.mac[5],
-            s.link==CIUKI_NET_LINK_UP ? "up" : s.link==CIUKI_NET_LINK_DOWN ? "down" : "unknown",
-            s.state==CIUKI_NET_RUNNING ? "running" : s.state==CIUKI_NET_QUARANTINED ? "quarantined" : "stopped",s.reason); return 0;
+            s.link==CIUKI_NET_LINK_UP ? C_("net link","up") : s.link==CIUKI_NET_LINK_DOWN ? C_("net link","down") : C_("net link","unknown"),
+            s.state==CIUKI_NET_RUNNING ? C_("net state","running") : s.state==CIUKI_NET_QUARANTINED ? C_("net state","quarantined") : C_("net state","stopped"),s.reason); return 0;
     }
     if(equal(c,"AUDIO")) {
         struct ciuki_mixer_master m={.version=1,.size=sizeof(m)};
         r=t->host.mixer ? t->host.mixer(t->host.ctx,&m) : -ENODEV; if(r)return r;
         if(m.version!=1 || m.size!=sizeof(m) || m.left>100 || m.right>100 || m.mute>1)return -EIO;
-        if(n==1) { term_printf(t,"Volume: L %u R %u  mute: %s\n",m.left,m.right,m.mute ? "on" : "off"); return 0; }
+        if(n==1) { term_printf(t,_("Volume: L %u R %u  mute: %s\n"),m.left,m.right,m.mute ? C_("mute state","on") : C_("mute state","off")); return 0; }
         if(n==3 && equal(a[1],"volume")) { unsigned long v; if((r=number(a[2],100,&v)))return r; m.left=m.right=(uint32_t)v; }
         else if(n==2 && (equal(a[1],"mute") || equal(a[1],"unmute")))m.mute=equal(a[1],"mute");
         else return -EINVAL;
         r=t->host.volume ? t->host.volume(t->host.ctx,m.left,m.right,m.mute) : -ENODEV;
-        if(!r)term_write(t,"Volume change requested.\n"); return r;
+        if(!r)term_write(t,_("Volume change requested.\n")); return r;
     }
     if(equal(c,"TASKS") || equal(c,"MEM")) {
         if(equal(c,"TASKS") && n==3 && equal(a[1],"KILL")) {
             unsigned long pid; if((r=number(a[2],INT_MAX,&pid)) || !pid)return -EINVAL;
             r=t->host.kill ? t->host.kill(t->host.ctx,(uint32_t)pid) : -ENOSYS;
-            if(!r)term_write(t,"End Task requested.\n"); return r;
+            if(!r)term_write(t,_("End Task requested.\n")); return r;
         }
         if(n!=1)return -EINVAL;
         void *buffer=malloc(TM_LIST_BYTES); struct tm_model *m=calloc(1,sizeof(*m));
         if(!buffer || !m) { free(buffer); free(m); return -ENOMEM; }
         tm_init(m); r=t->host.processes ? t->host.processes(t->host.ctx,buffer,TM_LIST_BYTES) : -ENOSYS;
         if(r>=0)r=tm_update(m,buffer,TM_LIST_BYTES,r);
-        if(!r && equal(c,"MEM"))term_printf(t,"Usable: %llu KiB  Free: %llu KiB\nKernel heap: %llu KiB (%u bytes)\n",
+        if(!r && equal(c,"MEM"))term_printf(t,_("Usable: %llu KiB  Free: %llu KiB\nKernel heap: %llu KiB (%u bytes)\n"),
             (unsigned long long)m->system.usable_pages*4,(unsigned long long)m->system.free_pages*4,
             (unsigned long long)m->system.kheap_pages*4,m->system.kheap_bytes);
-        else if(!r) { term_write(t,"PID     PPID    Pages   Process\n"); for(unsigned i=0;i<m->count;i++)term_printf(t,"%-7u %-7u %-7u %s\n",m->processes[i].pid,m->processes[i].ppid,m->processes[i].pages,m->processes[i].name); }
+        else if(!r) { term_write(t,_("PID     PPID    Pages   Process\n")); for(unsigned i=0;i<m->count;i++)term_printf(t,"%-7u %-7u %-7u %s\n",m->processes[i].pid,m->processes[i].ppid,m->processes[i].pages,m->processes[i].name); }
         free(buffer); free(m); return r;
     }
     if(equal(c,"DISPLAY")) {
@@ -261,7 +280,7 @@ static int system_cmd(struct terminal *t,int n,char **a)
         struct ciuki_display_info d={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(d)};
         r=t->host.display ? t->host.display(t->host.ctx,&d) : -ENOSYS; if(r)return r;
         if(d.version!=CIUKI_DISPLAY_VERSION || d.size!=sizeof(d) || d.mode_count>32)return -EIO;
-        term_printf(t,"Current: %ux%u %u bpp\nAvailable modes:\n",d.width,d.height,d.bpp);
+        term_printf(t,_("Current: %ux%u %u bpp\nAvailable modes:\n"),d.width,d.height,d.bpp);
         for(unsigned i=0;i<d.mode_count;i++)term_printf(t,"%04x  %ux%u %u bpp%s\n",d.modes[i].id,d.modes[i].width,d.modes[i].height,d.modes[i].bpp,d.modes[i].current ? " *" : ""); return 0;
     }
     if(equal(c,"DATE") || equal(c,"TIME")) {
@@ -273,13 +292,13 @@ static int system_cmd(struct terminal *t,int n,char **a)
         if(n!=1)return -EINVAL;
         if(t->capture)return -EPERM; /* confirmations must be visible */
         t->pending_power=equal(c,"REBOOT") ? CIUKI_POWER_REBOOT : CIUKI_POWER_OFF;
-        static const char *const buttons[]={"&Yes","&No"};
-        du_message(t->ui,50,"Terminal",equal(c,"REBOOT") ? "Close programs and reboot CiukiOS?" : "Close programs and shut down CiukiOS?",DU_DLG_ICON_QUESTION,buttons,2,1,1); return 0;
+        static const char *const buttons[]={NC_("dialog:terminal-power","&Yes"),NC_("dialog:terminal-power","&No")};
+        du_message(t->ui,50,_("Terminal"),equal(c,"REBOOT") ? _("Close programs and reboot CiukiOS?") : _("Close programs and shut down CiukiOS?"),DU_DLG_ICON_QUESTION,(const char *const[]){C_("dialog:terminal-power",buttons[0]),C_("dialog:terminal-power",buttons[1])},2,1,1); return 0;
     }
     return -ENOSYS;
 }
 static const char help[]=
-"DIR/ls [path]          CD/cd [path|Computer]\n"
+N_("DIR/ls [path]          CD/cd [path|Computer]\n"
 "COPY/cp src dst        MOVE/mv src dst     REN src dst\n"
 "DEL/rm files           MD/mkdir dir       RD/rmdir dir\n"
 "TYPE/cat files         CLS/clear          ECHO text\n"
@@ -304,16 +323,16 @@ static const char help[]=
 "Tab: complete path; Up/Down: history; PgUp/PgDn: scroll.\n"
 "Ctrl+C: copy selection or interrupt; Ctrl+V: paste.\n"
 "Disk tools: BACKUP, RESTORE, FDISK (type the command for help).\n"
-"Interactive Lua: .exit returns to the command prompt.\n";
+"Interactive Lua: .exit returns to the command prompt.\n");
 int term_command(struct terminal *t,const char *line)
 {
-    if(strlen(line)>=DU_TEXT_MAX) { term_write(t,"Command too long.\n"); return -E2BIG; }
+    if(strlen(line)>=DU_TEXT_MAX) { term_write(t,_("Command too long.\n")); return -E2BIG; }
     char text[DU_TEXT_MAX]; strcpy(text,line); char *a[TERM_ARGS]; int n=term_parse(text,a),r=0;
     if(n<0)r=n;
     else if(!n)return 0;
-    else if(equal(a[0],"HELP")) { if(n!=1)r=-EINVAL; else term_write(t,help); }
+    else if(equal(a[0],"HELP")) { if(n!=1)r=-EINVAL; else term_write(t,_(help)); }
     else if(equal(a[0],"ECHO")) { for(int i=1;i<n;i++) { if(i>1)term_write(t," "); term_write(t,a[i]); } term_write(t,"\n"); }
-    else if(equal(a[0],"VER")) { if(n!=1)r=-EINVAL; else term_write(t,"CiukiOS native Terminal\nClassic computing, one woof at a time.\n"); }
+    else if(equal(a[0],"VER")) { if(n!=1)r=-EINVAL; else term_write(t,_("CiukiOS native Terminal\nClassic computing, one woof at a time.\n")); }
     else if(equal(a[0],"EXIT")) { if(n!=1)r=-EINVAL; else if(t->capture)r=-EPERM; else { t->quit=1; if(t->host.quit)t->host.quit(t->host.ctx); } }
     else if(equal(a[0],"CLS") || equal(a[0],"clear")) {
         if(n!=1)r=-EINVAL; else if(!t->capture) { for(unsigned i=0;i<t->count;i++)free(t->lines[(t->first+i)%TERM_SCROLLBACK]); t->first=t->count=t->used=t->top=0; t->pending[0]=0; t->selection_a=t->selection_b=0; }
@@ -323,7 +342,7 @@ int term_command(struct terminal *t,const char *line)
     else if(equal(a[0],"BACKUP") || equal(a[0],"RESTORE") || equal(a[0],"FDISK"))r=t->host.disktool ? t->host.disktool(t->host.ctx,n,a) : -ENOSYS;
     else if(equal(a[0],"REG"))r=t->host.registry ? t->host.registry(t,n,a) : -ENOSYS;
     else if(equal(a[0],"FORMAT"))r=term_format_command(t,n,a);
-    else if(equal(a[0],"DIR") || equal(a[0],"ls"))r=n>2 ? -EINVAL : directory(t,n==2 ? a[1] : t->cwd[0] ? t->cwd : "Computer");
+    else if(equal(a[0],"DIR") || equal(a[0],"ls"))r=n>2 ? -EINVAL : directory(t,n==2 ? a[1] : t->cwd[0] ? t->cwd : "Computer"); /* l10n-ignore */
     else if(equal(a[0],"CD") || (n==1 && strlen(a[0])==2 && a[0][1]==':')) {
         if(equal(a[0],"CD") && n==1) { char display[FM_PATH]; if(fm_display_path(display,t->cwd))snprintf(display,sizeof(display),"%s",t->cwd); term_printf(t,"%s\n",display); }
         else if(n>2)r=-EINVAL;
@@ -356,16 +375,16 @@ int term_command(struct terminal *t,const char *line)
             if(!*name || strlen(name)>DESK_TITLE_MAX || strpbrk(name," /\\\t"))r=-EINVAL;
             if(!r && n==3) { r=term_path(t,a[2],path); if(!r && !path[0])r=-EINVAL; }
             if(!r)r=t->host.launch ? t->host.launch(t->host.ctx,name,n==3 ? path : NULL) : -ENOSYS;
-            if(!r)term_write(t,"Launch requested.\n"); }
+            if(!r)term_write(t,_("Launch requested.\n")); }
     }
     else if(equal(a[0],"LUA") || (strlen(a[0])>4 && equal(a[0]+strlen(a[0])-4,".lua"))) {
         if(t->busy==2)r=-EBUSY;
-        else if(equal(a[0],"LUA") && n==1) { t->lua_mode=1; term_write(t,"Lua 5.4.8. Type .exit to return.\n"); }
+        else if(equal(a[0],"LUA") && n==1) { t->lua_mode=1; term_write(t,_("Lua 5.4.8. Type .exit to return.\n")); }
         else r=term_lua(t,equal(a[0],"LUA") ? a[1] : a[0],n-(equal(a[0],"LUA") ? 2 : 1),a+(equal(a[0],"LUA") ? 2 : 1));
     }
     else if(term_extra(t,n,a,&r)) {}
     else r=system_cmd(t,n,a);
-    if(r<0)term_printf(t,"%s: %s (error %d)\n",n>0 ? a[0] : "Syntax",strerror(-r),-r);
+    if(r<0)term_printf(t,_("%s: %s (error %d)\n"),n>0 ? a[0] : _("Syntax"),term_strerror(-r),-r);
     if(t->ui)du_invalidate(t->ui,(struct du_rect){4,4,t->ui->canvas.width-8,t->ui->canvas.height-8}); return r;
 }
 int term_glob(struct terminal *t,const char *pattern,char ***names,unsigned *count)

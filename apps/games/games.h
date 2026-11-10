@@ -35,4 +35,6 @@ void card_draw_back(struct du_canvas *, int x, int y);
 void card_draw_slot(struct du_canvas *, int x, int y, const char *mark);
 void card_draw_suit(struct du_canvas *, int cx, int cy, int size, int suit, uint32_t color);
 #define TABLE_GREEN 0x008000u
+/* fx-l10n: menu labels of a copied template, translated in the games catalog with a menu context. */
+void games_translate_items(struct du_menu_item *, unsigned count, const char *context);
 #endif

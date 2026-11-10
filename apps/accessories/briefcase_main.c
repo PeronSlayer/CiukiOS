@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "briefcase.h"
+#include "l10n.h"
 #include "com_bridge.h"
 #include "../files/backup.h"
 #include <errno.h>
@@ -38,7 +39,7 @@ int main(int argc,char **argv)
     int channel,test; const char *path;
     if (acc_args(argc,argv,"briefcase",&channel,&test,&path)) return 2;
     struct bc_main *m=calloc(1,sizeof(*m)); if (!m) return 1;
-    int e=du_window_open_resizable(&m->window,&m->ui,channel,BC_W,BC_H,"Briefcase",440,240);
+    int e=du_window_open_resizable(&m->window,&m->ui,channel,BC_W,BC_H,_("Briefcase"),440,240);
     if (e) { free(m); return 1; }
     e=bc_attach(&m->app,&m->ui,fm_native_backup_vfs());
     if (!e) {
@@ -48,7 +49,7 @@ int main(int argc,char **argv)
         if (path) {
             char native[FM_PATH]; e=acc_native_path(path,native,sizeof(native));
             if (e>=0) e=bc_app_open(&m->app,e ? native : path,0);
-            if (e) du_message(&m->ui,BC_D_INFO,"Open Briefcase",strerror(-e),DU_DLG_ICON_ERROR,NULL,0,0,0);
+            if (e) du_message(&m->ui,BC_D_INFO,_("Open Briefcase"),strerror(-e),DU_DLG_ICON_ERROR,NULL,0,0,0);
         }
         if (test) du_window_move(&m->window,24,48);
         e=du_run(&m->window,poll_case,m);

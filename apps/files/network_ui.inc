@@ -5,16 +5,16 @@ static void network_secret_clear(char *p,size_t n)
 static void network_paint(struct du_ui *u,void *ctx)
 {
     struct files_app *a=ctx;
-    static const char *const labels[]={"Drive:","Folder:","User name:","Password:","Domain:"};
+    static const char *const labels[]={N_("Drive:"),N_("Folder:"),N_("User name:"),N_("Password:"),N_("Domain:")};
     unsigned count=a->network.disconnect?1:5;
     for(unsigned i=0;i<count;i++) {
         struct du_rect box=u->dialog.items[4+i].box;
-        du_text(&u->canvas,u->dialog.box.x+20,box.y+5,labels[i],DU_INK);
+        du_text(&u->canvas,u->dialog.box.x+20,box.y+5,_(labels[i]),DU_INK);
     }
     if(!a->network.disconnect) {
         struct du_rect box=u->dialog.items[9].box;
-        du_text(&u->canvas,u->dialog.box.x+20,box.y+30,"Example: \\\\computer\\share",DU_INK);
-        du_text(&u->canvas,u->dialog.box.x+20,box.y+49,"Passwords are cleared at logoff.",DU_INK);
+        du_text(&u->canvas,u->dialog.box.x+20,box.y+30,_("Example: \\\\computer\\share"),DU_INK);
+        du_text(&u->canvas,u->dialog.box.x+20,box.y+49,_("Passwords are cleared at logoff."),DU_INK);
     }
 }
 static int network_accept(struct du_ui *u,int button,void *ctx)
@@ -26,7 +26,7 @@ static int network_accept(struct du_ui *u,int button,void *ctx)
     int invalid=letter<'D'||letter>'Z'||(drive[1]&&drive[1]!=':')||(drive[1]&&drive[2]);
     if(!q->disconnect && (!u->dialog.items[5].text[0]||strlen(u->dialog.items[5].text)>=sizeof(q->unc) ||
         strlen(u->dialog.items[6].text)>=sizeof(q->user)||strlen(u->dialog.items[7].text)>=sizeof(q->password)||strlen(u->dialog.items[8].text)>=sizeof(q->domain)))invalid=1;
-    if(invalid) { snprintf(u->dialog.text,sizeof(u->dialog.text),"Enter a drive from D: to Z: and a network folder.");return 1; }
+    if(invalid) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Enter a drive from D: to Z: and a network folder."));return 1; }
     q->drive[0]=(char)letter;q->drive[1]=':';q->drive[2]=0;
     if(!q->disconnect) {
         strcpy(q->unc,u->dialog.items[5].text);strcpy(q->user,u->dialog.items[6].text);
@@ -34,7 +34,7 @@ static int network_accept(struct du_ui *u,int button,void *ctx)
     }
     int r=scan_submit(a,SCAN_NETWORK,NULL,0);
     network_secret_clear(q->password,sizeof(q->password));network_secret_clear(u->dialog.items[7].text,sizeof(u->dialog.items[7].text));
-    if(r) { snprintf(u->dialog.text,sizeof(u->dialog.text),"Cannot start the network request: %s",reason(r));return 1; }
+    if(r) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot start the network request: %s"),reason(r));return 1; }
     return 0;
 }
 static void network_dialog(struct files_app *a,int disconnect)
@@ -43,17 +43,18 @@ static void network_dialog(struct files_app *a,int disconnect)
     struct files_network_request *q=&a->network;q->disconnect=disconnect;
     if(!q->drive[0])strcpy(q->drive,"Z:");
     if(disconnect) { char drive=fm_drive_letter(a->model.path);if(drive>='D'&&drive<='Z')q->drive[0]=drive; }
-    static const struct du_item page[]={{.text={"Connection"}}};
-    du_property_sheet(a->ui,D_NETWORK,disconnect?"Disconnect Network Drive":q->reconnect?"Reconnect Network Drive":"Map Network Drive",520,disconnect?190:376,page,1);
+    static struct du_item page[]={{.text={N_("Connection")}}};
+    page[0].text[0]=_(page[0].text[0]);
+    du_property_sheet(a->ui,D_NETWORK,disconnect?_("Disconnect Network Drive"):q->reconnect?_("Reconnect Network Drive"):_("Map Network Drive"),520,disconnect?190:376,page,1);
     struct du_dialog *d=&a->ui->dialog;d->accept=network_accept;d->accept_ctx=a;d->paint=network_paint;d->sheet_ctx=a;d->items[2].hidden=1;
     const char *texts[]={q->drive,q->unc,q->user,"",q->domain};
     for(unsigned i=0;i<(disconnect?1u:5u);i++) {
         struct du_widget *w=du_property_control(a->ui,4+i,DU_EDIT,760+(int)i,(struct du_rect){132,60+(int)i*32,360,23},texts[i]);
         if(q->reconnect&&i!=3)w->disabled=1;
-        if(i==3) { w->secret=1;w->help="Type the share or account password. It is not saved to disk.";strcpy(w->tip,"Password"); }
+        if(i==3) { w->secret=1;w->help=_("Type the share or account password. It is not saved to disk.");strcpy(w->tip,_("Password")); }
     }
     if(!disconnect) {
-        struct du_widget *remember=du_property_control(a->ui,9,DU_CHECKBOX,765,(struct du_rect){132,220,360,23},"&Reconnect next time");
+        struct du_widget *remember=du_property_control(a->ui,9,DU_CHECKBOX,765,(struct du_rect){132,220,360,23},_("&Reconnect next time"));
         remember->value=q->remember;remember->disabled=q->reconnect;
     }
     d->focus=q->reconnect?7:4;

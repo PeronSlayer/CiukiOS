@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "terminal.h"
+#include "l10n.h"
 #include <lua.h>
 #include <lauxlib.h>
 #include <lualib.h>
@@ -23,8 +24,8 @@ static int print(lua_State *L)
 static int run(lua_State *L)
 {
     struct terminal *t=owner(L); const char *s=luaL_checkstring(L,1); int error;
-    char *out=term_capture(t,s,&error); if(!out)return luaL_error(L,"command capture failed (%d)",-error);
-    if(error==-EOVERFLOW) { free(out); return luaL_error(L,"command output exceeds 1 MiB"); }
+    char *out=term_capture(t,s,&error); if(!out)return luaL_error(L,"command capture failed (%d)",-error); /* l10n-ignore */
+    if(error==-EOVERFLOW) { free(out); return luaL_error(L,"command output exceeds 1 MiB"); } /* l10n-ignore */
     lua_pushstring(L,out); lua_pushinteger(L,error); free(out); return 2;
 }
 static int create(struct terminal *t)
@@ -40,9 +41,9 @@ static int execute(struct terminal *t,int status)
 {
     lua_State *L=t->lua; int previous=t->busy; t->busy=2;
     if(status==LUA_OK)status=lua_pcall(L,0,LUA_MULTRET,0);
-    if(status!=LUA_OK)term_printf(t,"Lua: %s\n",lua_tostring(L,-1));
+    if(status!=LUA_OK)term_printf(t,_("Lua: %s\n"),lua_tostring(L,-1));
     else if(lua_gettop(L)) { lua_pushcfunction(L,print); lua_insert(L,1); status=lua_pcall(L,lua_gettop(L)-1,0,0);
-        if(status!=LUA_OK)term_printf(t,"Lua: %s\n",lua_tostring(L,-1)); }
+        if(status!=LUA_OK)term_printf(t,_("Lua: %s\n"),lua_tostring(L,-1)); }
     lua_settop(L,0); t->busy=previous; return status==LUA_OK ? 0 : t->interrupted ? -EINTR : -EINVAL;
 }
 int term_lua(struct terminal *t,const char *name,int argc,char **argv)

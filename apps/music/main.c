@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * /Programs/music [--channel-fd=N] [--test=music] [file, playlist or folder]. */
 #include "view.h"
+#include "l10n.h"
 #include <ciuki/audio.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -152,7 +153,7 @@ int main(int argc, char **argv)
     m->runtime=music_runtime_start(&m->output);
     if (!m->runtime) { free(m); return 1; }
     int w,h; acc_window_size(560,420,&w,&h);
-    if (du_window_open_resizable(&m->window,&m->ui,channel,w,h,"Music Player",420,300)) {
+    if (du_window_open_resizable(&m->window,&m->ui,channel,w,h,_("Music Player"),420,300)) {
         fprintf(stderr,"music: desktop connection failed: %s\n",strerror(errno)); music_runtime_destroy(m->runtime); free(m); return 1;
     }
     du_help_topic(&m->ui, "music");   /* G15: F1 opens this program's Help topic */

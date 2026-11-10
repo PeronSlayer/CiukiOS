@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * CiukiOS connections: direct-COM v1 and modem v2; not HyperTerminal .ht. */
 #include "serial.h"
+#include "l10n.h"
 #include <errno.h>
 #include <string.h>
 #include <stdlib.h>
@@ -14,7 +15,7 @@ int fsync(int);
 static int format(const struct serial_term *t, char *out, size_t cap)
 {
     int n=snprintf(out, cap,
-        "CiukiOS Serial %u\nport=%u\nbaud=%u\ndata=%d\nparity=%d\nstop=%d\noutputs=%u\necho=%d\nsend_lf=%d\nreceive_lf=%d\nansi=%d\n",
+        "CiukiOS Serial %u\nport=%u\nbaud=%u\ndata=%d\nparity=%d\nstop=%d\noutputs=%u\necho=%d\nsend_lf=%d\nreceive_lf=%d\nansi=%d\n",  /* l10n-ignore */
         t->receive_folder[0] ? 3u : t->phone[0] ? 2u : 1u,t->port, t->line.baud, t->line.data_bits, t->line.parity,
         t->line.stop_bits, t->outputs, t->local_echo, t->send_lf, t->receive_lf, t->ansi);
     if ((t->phone[0] || t->receive_folder[0]) && n>=0 && (size_t)n<cap) n+=snprintf(out+n,cap-(size_t)n,"phone=%s\n",t->phone);
@@ -70,7 +71,7 @@ int serial_profile_load(struct serial_term *t, const char *path)
     if (!p) return -ENOMEM;
     int used = 0; unsigned version=0;
     int fields = sscanf(data,
-        "CiukiOS Serial %1u\nport=%3u\nbaud=%6u\ndata=%2d\nparity=%2d\nstop=%2d\noutputs=%3u\necho=%2d\nsend_lf=%2d\nreceive_lf=%2d\nansi=%2d\n%n",
+        "CiukiOS Serial %1u\nport=%3u\nbaud=%6u\ndata=%2d\nparity=%2d\nstop=%2d\noutputs=%3u\necho=%2d\nsend_lf=%2d\nreceive_lf=%2d\nansi=%2d\n%n",  /* l10n-ignore */
         &version,&p->port, &p->line.baud, &p->line.data_bits, &p->line.parity, &p->line.stop_bits,
         &p->outputs, &p->local_echo, &p->send_lf, &p->receive_lf, &p->ansi, &used);
     if (fields==11 && version==2 && used>0 && (size_t)used<n) {

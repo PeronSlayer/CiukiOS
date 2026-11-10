@@ -2,6 +2,7 @@
  * /Programs/mixer: CiukiOS Volume Control (desktop client, protocol v2).
  * Usage: mixer [--channel-fd=N] [--test=mixer] */
 #include "mixer.h"
+#include "l10n.h"
 #include <ciuki/audio.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -59,7 +60,7 @@ int main(int argc, char **argv)
     x->fd = -1;
     static struct mixer_backend backend;
     backend = (struct mixer_backend){ get, set, x, line_get, line_set };
-    if (du_window_open(&x->window, &x->ui, channel, MIXER_W, MIXER_H, "Volume Control")) {
+    if (du_window_open(&x->window, &x->ui, channel, MIXER_W, MIXER_H, _("Volume Control"))) {
         fprintf(stderr, "mixer: desktop connection failed: %s\n", strerror(errno)); free(x); return 1;
     }
     du_help_topic(&x->ui, "mixer");   /* G15: F1 opens this program's Help topic */

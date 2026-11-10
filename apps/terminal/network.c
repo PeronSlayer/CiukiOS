@@ -1,6 +1,7 @@
 /* Interactive IPv4 diagnostics over the existing native socket API.
  * SPDX-License-Identifier: MIT */
 #include "terminal.h"
+#include "l10n.h"
 #include "icmp.h"
 #include <ciuki/net.h>
 #include <arpa/inet.h>
@@ -41,20 +42,20 @@ static int config(struct terminal *t,int argc,char **argv,int statistics)
         else if(strcasecmp(argv[1],"/all"))return -EINVAL;
     } else if(argc!=1)return -EINVAL;
     struct ciuki_net_control r={.size=sizeof(r),.version=1};
-    if(ciuki_net_info(CIUKI_NET_INFO_CONFIG,&r,sizeof(r))) { if(errno==ENODEV) { term_write(t,"No network adapters.\n");return 0; }return -errno; }
+    if(ciuki_net_info(CIUKI_NET_INFO_CONFIG,&r,sizeof(r))) { if(errno==ENODEV) { term_write(t,_("No network adapters.\n"));return 0; }return -errno; }
     unsigned count=r.count;
     for(unsigned i=0;i<count;i++) {
         r=(struct ciuki_net_control){.size=sizeof(r),.version=1,.index=i};
-        if(ciuki_net_info(CIUKI_NET_INFO_CONFIG,&r,sizeof(r))) { if(errno==ENODEV) { term_write(t,"No network adapters.\n");return 0; }return -errno; }
-        if(op!=CIUKI_NETCTL_GET && !r.config.dhcp) { term_printf(t,"%s: DHCP is not enabled.\n",r.name);continue; }
+        if(ciuki_net_info(CIUKI_NET_INFO_CONFIG,&r,sizeof(r))) { if(errno==ENODEV) { term_write(t,_("No network adapters.\n"));return 0; }return -errno; }
+        if(op!=CIUKI_NETCTL_GET && !r.config.dhcp) { term_printf(t,_("%s: DHCP is not enabled.\n"),r.name);continue; }
         if(op!=CIUKI_NETCTL_GET && ciuki_net_control(op,&r))return -errno;
         if(statistics) {
             struct ciuki_net_counters q={.version=1,.size=sizeof(q),.index=i};
             int fd=open("/dev/net",O_RDONLY);if(fd<0)return -errno;
             int e=ciuki_devctl(fd,NET_GET_COUNTERS,&q,sizeof(q));int saved=e<0?-errno:0;close(fd);if(saved)return saved;
-            term_printf(t,"%s (%s)  RX %llu  TX %llu\n                         Received          Sent\n",r.name,r.driver,
+            term_printf(t,_("%s (%s)  RX %llu  TX %llu\n                         Received          Sent\n"),r.name,r.driver,
                 (unsigned long long)r.rx_packets,(unsigned long long)r.tx_packets);
-            term_printf(t,"Bytes                    %llu  %llu\nUnicast packets          %llu  %llu\nNon-unicast packets      %llu  %llu\nDiscards                 %llu  %llu\nErrors                   %llu  %llu\nUnknown protocols        %llu\n",
+            term_printf(t,_("Bytes                    %llu  %llu\nUnicast packets          %llu  %llu\nNon-unicast packets      %llu  %llu\nDiscards                 %llu  %llu\nErrors                   %llu  %llu\nUnknown protocols        %llu\n"),
                 (unsigned long long)q.rx_bytes,(unsigned long long)q.tx_bytes,
                 (unsigned long long)q.rx_unicast,(unsigned long long)q.tx_unicast,
                 (unsigned long long)q.rx_nonunicast,(unsigned long long)q.tx_nonunicast,
@@ -62,17 +63,17 @@ static int config(struct terminal *t,int argc,char **argv,int statistics)
                 (unsigned long long)q.rx_errors,(unsigned long long)q.tx_errors,(unsigned long long)q.rx_unknown);
         } else {
             char ip[16],mask[16],gateway[16];ip_text(ip,r.address);ip_text(mask,r.mask);ip_text(gateway,r.gateway);
-            term_printf(t,"%s (%s)  %s\n  IP Address: %s\n  Subnet Mask: %s\n  Default Gateway: %s\n",r.name,r.driver,r.link==CIUKI_NET_LINK_UP?"connected":"disconnected",ip,mask,gateway);
+            term_printf(t,_("%s (%s)  %s\n  IP Address: %s\n  Subnet Mask: %s\n  Default Gateway: %s\n"),r.name,r.driver,r.link==CIUKI_NET_LINK_UP?C_("link state","connected"):C_("link state","disconnected"),ip,mask,gateway);
             if(argc==2) {
-                term_printf(t,"  Host: %s  DHCP: %s\n  MAC: %02x:%02x:%02x:%02x:%02x:%02x\n",r.config.hostname,r.config.dhcp?"yes":"no",r.mac[0],r.mac[1],r.mac[2],r.mac[3],r.mac[4],r.mac[5]);
-                for(unsigned d=0;d<3;d++)if(r.dns[d]) { ip_text(ip,r.dns[d]);term_printf(t,"  DNS: %s\n",ip); }
-                term_printf(t,"  Lease: %u seconds, %u remaining\n",r.lease_seconds,r.lease_remaining);
+                term_printf(t,_("  Host: %s  DHCP: %s\n  MAC: %02x:%02x:%02x:%02x:%02x:%02x\n"),r.config.hostname,r.config.dhcp?C_("DHCP state","yes"):C_("DHCP state","no"),r.mac[0],r.mac[1],r.mac[2],r.mac[3],r.mac[4],r.mac[5]);
+                for(unsigned d=0;d<3;d++)if(r.dns[d]) { ip_text(ip,r.dns[d]);term_printf(t,_("  DNS: %s\n"),ip); }
+                term_printf(t,_("  Lease: %u seconds, %u remaining\n"),r.lease_seconds,r.lease_remaining);
             }
         }
         if(t->host.pump)t->host.pump(t->host.ctx);
         if(t->interrupted)return -EINTR;
     }
-    if(!count)term_write(t,"No network adapters.\n");
+    if(!count)term_write(t,_("No network adapters.\n"));
     return 0;
 }
 struct netstat_options { int all,numeric,statistics,ethernet,routes;unsigned protocol,interval; };
@@ -106,7 +107,7 @@ static int netstat_options(int argc,char **argv,struct netstat_options *o)
 }
 static void protocol_stats(struct terminal *t,const char *name,const struct ciuki_net_protocol_stats *s)
 {
-    term_printf(t,"%s Statistics\n  Received = %u\n  Sent = %u\n  Discarded = %u\n  Errors = %u\n  Checksum Errors = %u\n  Length Errors = %u\n  Memory Errors = %u\n  Protocol Errors = %u\n",
+    term_printf(t,_("%s Statistics\n  Received = %u\n  Sent = %u\n  Discarded = %u\n  Errors = %u\n  Checksum Errors = %u\n  Length Errors = %u\n  Memory Errors = %u\n  Protocol Errors = %u\n"),
         name,s->received,s->sent,s->dropped,s->errors,s->checksum_errors,s->length_errors,s->memory_errors,s->protocol_errors);
 }
 static int netstat_once(struct terminal *t,const struct netstat_options *o)
@@ -116,7 +117,7 @@ static int netstat_once(struct terminal *t,const struct netstat_options *o)
         struct ciuki_net_routes routes;
         if(ciuki_net_info(CIUKI_NET_INFO_ROUTES,&routes,sizeof(routes)))return -errno;
         if(routes.version!=1 || routes.size!=sizeof(routes) || routes.count>CIUKI_NET_ROUTES_MAX)return -EIO;
-        term_write(t,"Destination      Netmask          Gateway          Interface\n");
+        term_write(t,_("Destination      Netmask          Gateway          Interface\n"));
         for(unsigned i=0;i<routes.count;i++) {
             struct ciuki_net_route *r=&routes.routes[i];char ip[16],mask[16],gw[16],net[16];
             ip_text(ip,r->interface_address);ip_text(mask,r->mask);ip_text(gw,r->gateway);ip_text(net,r->destination);
@@ -131,10 +132,10 @@ static int netstat_once(struct terminal *t,const struct netstat_options *o)
         if(!o->protocol || o->protocol==IPPROTO_ICMP)protocol_stats(t,"ICMP",&s.icmp);
         if(!o->protocol || o->protocol==IPPROTO_TCP) {
             protocol_stats(t,"TCP",&s.tcp);
-            term_printf(t,"  Active Opens = %u\n  Passive Opens = %u\n  Failed Connection Attempts = %u\n  Reset Connections = %u\n  Current Connections = %u\n  Segments Received = %u\n  Segments Sent = %u\n  Segments Retransmitted = %u\n  Receive Errors = %u\n  Resets Sent = %u\n",s.tcp_active_opens,s.tcp_passive_opens,s.tcp_failed_connects,s.tcp_resets,s.tcp_connections,s.tcp_received,s.tcp_sent,s.tcp_retransmitted,s.tcp_receive_errors,s.tcp_reset_segments);
+            term_printf(t,_("  Active Opens = %u\n  Passive Opens = %u\n  Failed Connection Attempts = %u\n  Reset Connections = %u\n  Current Connections = %u\n  Segments Received = %u\n  Segments Sent = %u\n  Segments Retransmitted = %u\n  Receive Errors = %u\n  Resets Sent = %u\n"),s.tcp_active_opens,s.tcp_passive_opens,s.tcp_failed_connects,s.tcp_resets,s.tcp_connections,s.tcp_received,s.tcp_sent,s.tcp_retransmitted,s.tcp_receive_errors,s.tcp_reset_segments);
         }
         if(!o->protocol || o->protocol==IPPROTO_UDP) {
-            protocol_stats(t,"UDP",&s.udp);term_printf(t,"  No Ports = %u\n  Receive Errors = %u\n",s.udp_no_ports,s.udp_receive_errors);
+            protocol_stats(t,"UDP",&s.udp);term_printf(t,_("  No Ports = %u\n  Receive Errors = %u\n"),s.udp_no_ports,s.udp_receive_errors);
         }
     }
     if(o->statistics || o->ethernet || o->routes)return 0;
@@ -142,7 +143,7 @@ static int netstat_once(struct terminal *t,const struct netstat_options *o)
     if(ciuki_net_info(CIUKI_NET_INFO_SOCKETS,list,sizeof(*list))) { int e=errno;free(list);return -e; }
     if(list->version!=1 || list->size!=sizeof(*list) || list->count>CIUKI_SOCKET_MAX) { free(list);return -EIO; }
     static const char *const states[]={"CLOSED","LISTENING","CONNECTING","ESTABLISHED","CLOSE_WAIT"};
-    term_write(t,"Proto Local Address           Foreign Address         State         PID\n");
+    term_write(t,_("Proto Local Address           Foreign Address         State         PID\n"));
     for(unsigned i=0;i<list->count;i++) {
         struct ciuki_net_socket_info *s=&list->sockets[i];
         if(s->type!=SOCK_STREAM && s->type!=SOCK_DGRAM)continue;
@@ -179,7 +180,7 @@ static int probe(struct terminal *t,int fd,const struct sockaddr_in *target,unsi
     int hop=(int)ttl;
     if(setsockopt(fd,IPPROTO_IP,IP_TTL,&hop,sizeof(hop)))return -errno;
     uint8_t packet[40]={8,0,0,0,(uint8_t)(id>>8),(uint8_t)id,(uint8_t)(sequence>>8),(uint8_t)sequence};
-    memcpy(packet+8,"CiukiOS classic computing",25);
+    memcpy(packet+8,"CiukiOS classic computing",25); /* l10n-ignore */
     uint16_t checksum=term_icmp_checksum(packet,sizeof(packet));packet[2]=(uint8_t)(checksum>>8);packet[3]=(uint8_t)checksum;
     uint64_t start=milliseconds(),end=start+wait;
     if(sendto(fd,packet,sizeof(packet),0,(const void *)target,sizeof(*target))<0)return -errno;
@@ -195,7 +196,8 @@ static int probe(struct terminal *t,int fd,const struct sockaddr_in *target,unsi
         int match=term_icmp_match(received,(size_t)n,id,sequence,target->sin_addr.s_addr);
         if(!match)continue;
         char ip[16];ip_text(ip,source.sin_addr.s_addr);
-        term_printf(t,"%s  %llu ms%s",ip,(unsigned long long)(milliseconds()-start),match==3?" (destination unreachable)":"");
+        if(match==3)term_printf(t,_("%s  %llu ms (destination unreachable)"),ip,(unsigned long long)(milliseconds()-start));
+        else term_printf(t,"%s  %llu ms",ip,(unsigned long long)(milliseconds()-start));
         return match;
     }
     term_write(t,"*");return 0;
@@ -231,12 +233,12 @@ int term_network_command(struct terminal *t,int argc,char **argv)
         if(ciuki_resolve4_query(&query))return -errno;
         if(query.status==4) { struct timespec delay={.tv_nsec=10000000};nanosleep(&delay,NULL); }
     }
-    if(query.status) { term_printf(t,"Cannot resolve %s: DNS lookup failed.\n",name);return -EINVAL; }
+    if(query.status) { term_printf(t,_("Cannot resolve %s: DNS lookup failed.\n"),name);return -EINVAL; }
     struct sockaddr_in target={.sin_family=AF_INET,.sin_addr={.s_addr=query.address}};
     int r;
     int fd=socket(AF_INET,SOCK_RAW|SOCK_NONBLOCK,IPPROTO_ICMP);if(fd<0)return -errno;
     unsigned id=(unsigned)getpid()&65535,sequence=0,received=0;
-    char ip[16];ip_text(ip,target.sin_addr.s_addr);term_printf(t,"%s %s [%s]\n",trace?"Tracing route to":"Pinging",name,ip);
+    char ip[16];ip_text(ip,target.sin_addr.s_addr);term_printf(t,trace?_("Tracing route to %s [%s]\n"):_("Pinging %s [%s]\n"),name,ip);
     for(unsigned hop=1;hop<=(trace?hops:count);hop++) {
         if(trace)term_printf(t,"%2u  ",hop);
         int reached=0;
@@ -249,7 +251,7 @@ int term_network_command(struct terminal *t,int argc,char **argv)
         }
         if(trace && reached)break;
     }
-    if(!trace)term_printf(t,"Packets: Sent = %u, Received = %u, Lost = %u\n",count,received,count-received);
+    if(!trace)term_printf(t,_("Packets: Sent = %u, Received = %u, Lost = %u\n"),count,received,count-received);
     r=0;
 done:
     close(fd);return r;

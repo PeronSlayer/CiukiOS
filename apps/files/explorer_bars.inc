@@ -95,8 +95,8 @@ static int favorite_name_check(const char *name)
 }
 static const char *favorite_name_reason(int r)
 {
-    return r==-ENAMETOOLONG ? "The name is too long. Type a shorter name." :
-           "A name cannot be empty, end with a space or a period, or contain any of the following characters:\n\\ / : * ? \" < > |";
+    return r==-ENAMETOOLONG ? _("The name is too long. Type a shorter name.") :
+           _("A name cannot be empty, end with a space or a period, or contain any of the following characters:\n\\ / : * ? \" < > |");
 }
 
 /* ---- the subfolder cache ---- */
@@ -109,7 +109,7 @@ static int favdir_find(const struct files_app *a,const char *path)
 static int favorites_links_path(char *out)
 {
     char *root=malloc(FM_PATH); if (!root) return -ENOMEM;
-    sh_favorites_path(root,FM_PATH); int r=fm_join(out,root,"Links"); free(root); return r;
+    sh_favorites_path(root,FM_PATH); int r=fm_join(out,root,"Links"); free(root); return r;  /* l10n-ignore */
 }
 static int bar_is_open(const struct files_app *a,const char *path)
 {
@@ -183,7 +183,7 @@ static int favdir_same(const struct files_favdir *d,const struct files_favjob *j
 }
 
 /* ---- lists built from a listing ---- */
-static const char *const fav_info[]={"(Empty)","(Loading...)"};
+static const char *const fav_info[]={N_("(Empty)"),N_("(Loading...)")};
 /* The items of slot `slot` from listing `dir`, entries from `first`; a folder
  * cascades while another level fits (DU_SUBMENU_DEPTH), else it opens. */
 static unsigned fav_items(struct files_app *a,unsigned slot,int dir,unsigned first)
@@ -195,7 +195,7 @@ static unsigned fav_items(struct files_app *a,unsigned slot,int dir,unsigned fir
     struct du_menu_item *items=a->fav_slot_items[slot];
     const struct files_favdir *d=dir>=0 ? a->favdirs[dir] : NULL;
     a->fav_slot_dir[slot]=dir; a->fav_slot_first[slot]=first;
-    if (!d || !d->loaded) { items[0]=(struct du_menu_item){fav_info[1],0,0,0,DU_ITEM_DISABLED}; return 1; }
+    if (!d || !d->loaded) { items[0]=(struct du_menu_item){_(fav_info[1]),0,0,0,DU_ITEM_DISABLED}; return 1; }
     int fit=(a->height-6)/DU_MENU_ITEM_H; unsigned maximum=fit<2?2u:(unsigned)fit, n=0;
     if (maximum>FILES_FAVDIR_MAX) maximum=FILES_FAVDIR_MAX;
     int more=d->truncated;
@@ -204,8 +204,8 @@ static unsigned fav_items(struct files_app *a,unsigned slot,int dir,unsigned fir
         items[n++]=(struct du_menu_item){d->v[k].label,FAV_ITEM(slot,k),0,0,d->v[k].dir && slot<DU_SUBMENU_DEPTH?DU_ITEM_SUBMENU:0};
     }
     /* Windows 98 menus scroll past the screen; here the rest opens the folder. */
-    if (more) items[n++]=(struct du_menu_item){"More...",FAV_ITEM(slot,FAV_MORE_INDEX),0,0,0};
-    if (!n) items[n++]=(struct du_menu_item){fav_info[0],0,0,0,DU_ITEM_DISABLED};
+    if (more) items[n++]=(struct du_menu_item){_("More..."),FAV_ITEM(slot,FAV_MORE_INDEX),0,0,0};
+    if (!n) items[n++]=(struct du_menu_item){_(fav_info[0]),0,0,0,DU_ITEM_DISABLED};
     return n;
 }
 /* The folder a Favorites menu item stands for. */
@@ -232,7 +232,7 @@ static const struct du_menu_item *favorites_cascade(struct files_app *a,int id,u
         /* Open bar folders can pin every cache slot. Keep the folder
          * reachable through its original command instead of an inert arrow. */
         *count=fav_items(a,level+1,-1,0);
-        if (*count) a->fav_slot_items[level+1][0]=(struct du_menu_item){"Open Folder...",id,0,0,0};
+        if (*count) a->fav_slot_items[level+1][0]=(struct du_menu_item){_("Open Folder..."),id,0,0,0};
         return *count ? a->fav_slot_items[level+1] : NULL;
     }
     favdir_request(a,dir);   /* shown from the cache meanwhile; re-read each time it opens */
@@ -331,7 +331,7 @@ static int bar_add(struct files_app *a,unsigned *n,struct du_item item,struct fi
 {
     if (*n+1>=FILES_BAR_ROWS) {
         if (*n+1==FILES_BAR_ROWS) {   /* the rest: open the Favorites folder */
-            a->bar_rows[*n]=(struct du_item){.text={"More..."},.icon16=named("place:folder",16)};
+            a->bar_rows[*n]=(struct du_item){.text={_("More...")},.icon16=named("place:folder",16)};
             a->bar_refs[(*n)++]=(struct files_barref){-1,0,BAR_MORE,0};
         }
         return 0;
@@ -342,7 +342,7 @@ static void bar_children(struct files_app *a,const char *path,unsigned depth,uns
 {
     int dir=favdir_find(a,path); const struct files_favdir *d=dir>=0?a->favdirs[dir]:NULL;
     if (!d || !d->loaded || !d->count) {
-        bar_add(a,n,(struct du_item){.text={fav_info[d && d->loaded?0:1]},.depth=(uint8_t)depth},(struct files_barref){-1,0,BAR_INFO,0});
+        bar_add(a,n,(struct du_item){.text={_(fav_info[d && d->loaded?0:1])},.depth=(uint8_t)depth},(struct files_barref){-1,0,BAR_INFO,0});
         return;
     }
     char *child=malloc(FM_PATH); if (!child) return;
@@ -355,8 +355,8 @@ static void bar_children(struct files_app *a,const char *path,unsigned depth,uns
     }
     free(child);
 }
-static const char *const weekdays[]={"Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"};
-static const char *const weeks_ago[]={"Last Week","2 Weeks Ago","3 Weeks Ago","4 Weeks Ago"};
+static const char *const weekdays[]={N_("Sunday"),N_("Monday"),N_("Tuesday"),N_("Wednesday"),N_("Thursday"),N_("Friday"),N_("Saturday")};
+static const char *const weeks_ago[]={N_("Last Week"),N_("2 Weeks Ago"),N_("3 Weeks Ago"),N_("4 Weeks Ago")};
 /* History groups (Internet Explorer's History bar by date): key 0 Today,
  * 1..6 an earlier day of this week (weeks start on Monday), 7.. the weeks
  * before ("Last Week", "2 Weeks Ago", ...). */
@@ -369,9 +369,9 @@ static unsigned history_key(long today,int weekday,long day)
 }
 static const char *history_group(unsigned key,long today,int weekday)
 {
-    if (!key) return "Today";
-    if (key<=6) return weekdays[((weekday-(int)key)%7+7)%7];
-    (void)today; return key-7<4 ? weeks_ago[key-7] : "Earlier";
+    if (!key) return _("Today");
+    if (key<=6) return _(weekdays[((weekday-(int)key)%7+7)%7]);
+    (void)today; return key-7<4 ? _(weeks_ago[key-7]) : _("Earlier");
 }
 static const char *const root_labels[]={"A:\\","B:\\","C:\\","D:\\","E:\\","F:\\","G:\\","H:\\","I:\\","J:\\","K:\\","L:\\","M:\\",
                                         "N:\\","O:\\","P:\\","Q:\\","R:\\","S:\\","T:\\","U:\\","V:\\","W:\\","X:\\","Y:\\","Z:\\"};
@@ -401,7 +401,7 @@ static void bar_history(struct files_app *a,unsigned *n)
     uint32_t present=0; const struct fm_navigation *nav=&a->navigation;
     for (unsigned i=0;i<nav->visits;i++) present|=1u<<history_key(today,weekday,fm_local_day(nav->visit[i].when,NULL));
     if (!a->history_init) { a->history_init=1; a->history_open=a->history_sites=1u; }   /* Today and its sites open */
-    const char *site=a->system_labels[0][0] ? a->system_labels[0] : "Computer";
+    const char *site=a->system_labels[0][0] ? a->system_labels[0] : _("Computer");
     /* Oldest first, Today last, as Internet Explorer's History bar lists them. */
     for (int key=31;key>=0;key--) {
         if (!(present&(1u<<key))) continue;
@@ -454,7 +454,7 @@ static void bar_rows(struct files_app *a)
             if (!bar_add(a,&n,item,(struct files_barref){-1,(uint16_t)i,BAR_ROOT,0})) break;
             if (open) bar_children(a,a->favorite_paths[i],1,&n);
         }
-        if (root && a->favorite_more) bar_add(a,&n,(struct du_item){.text={"More..."},.icon16=named("place:folder",16)},(struct files_barref){-1,0,BAR_MORE,0});
+        if (root && a->favorite_more) bar_add(a,&n,(struct du_item){.text={_("More...")},.icon16=named("place:folder",16)},(struct files_barref){-1,0,BAR_MORE,0});
         free(root);
     } else if (!(a->navigation.hidden&FM_HIDE_TREE) && bar==FM_BAR_HISTORY) bar_history(a,&n);
     a->bar_count=n; w->items=a->bar_rows; w->count=n;
@@ -570,12 +570,12 @@ static void favorites_service(struct files_app *a)
 static void favorite_root(char *out) { sh_favorites_path(out,FM_PATH); }
 static void favorite_in_text(struct files_app *a,char *out,size_t cap)
 {
-    char *root=malloc(FM_PATH); if (!root) { snprintf(out,cap,"Favorites"); return; }
+    char *root=malloc(FM_PATH); if (!root) { snprintf(out,cap,_("Favorites")); return; }
     favorite_root(root);
     size_t n=strlen(root);
     if (a->favorite_in[0] && fm_beneath(a->favorite_in,root) && !fm_same_path(a->favorite_in,root))
-        snprintf(out,cap,"Create in:  Favorites%s",a->favorite_in+n);
-    else snprintf(out,cap,"Create in:  Favorites");
+        snprintf(out,cap,_("Create in:  Favorites%s"),a->favorite_in+n);
+    else snprintf(out,cap,_("Create in:  Favorites"));
     for (char *p=out;*p;p++) if (*p=='/') *p='\\';
     free(root);
 }
@@ -595,10 +595,10 @@ static int favorite_accept(struct du_ui *u,int button,void *ctx)
  * Favorites folder to create it in. */
 static void favorite_dialog(struct files_app *a,const char *name)
 {
-    static const char *const buttons[]={"OK","Cancel","Create &in..."};
-    du_form_dialog(a->ui,D_FAVORITE,"Add Favorite","Files will add this folder to your Favorites list.",440,206,buttons,3,1);
+    const char *buttons[] = {"OK",_("Cancel"),_("Create &in...")};
+    du_form_dialog(a->ui,D_FAVORITE,_("Add Favorite"),_("Files will add this folder to your Favorites list."),440,206,buttons,3,1);
     struct du_dialog *d=&a->ui->dialog; d->accept=favorite_accept; d->accept_ctx=a;
-    du_property_control(a->ui,4,DU_LABEL,0,(struct du_rect){14,42,50,22},"&Name:");
+    du_property_control(a->ui,4,DU_LABEL,0,(struct du_rect){14,42,50,22},_("&Name:"));
     du_property_control(a->ui,5,DU_EDIT,AF_NAME,(struct du_rect){66,42,356,22},name);
     char text[FM_PATH+32]; favorite_in_text(a,text,sizeof(text));
     du_property_control(a->ui,6,DU_LABEL,AF_IN,(struct du_rect){14,74,408,22},text);
@@ -703,22 +703,22 @@ static void organize_changed(struct du_ui *u,const struct du_event *e,void *ctx)
         }
         free(root);
     } else if (e->id==OG_CREATE) {
-        du_input_box(u,D_FAV_NEWFOLDER,"Create New Folder","Type the name of the new folder:","New Folder");
+        du_input_box(u,D_FAV_NEWFOLDER,_("Create New Folder"),_("Type the name of the new folder:"),_("New Folder"));
     } else if (k>=0 && !organize_links(a,(unsigned)k) && !fm_join(o->target,o->folder,o->v[k].name)) {
         snprintf(o->selected,FM_NAME,"%s",o->v[k].name);
         if (e->id==OG_RENAME) {
             char *name=strdup(o->v[k].name);
-            if (name) { size_t n=strlen(name); if (!o->v[k].dir && n>4) name[n-4]=0; du_input_box(u,D_FAV_RENAME,"Rename","Type the new name:",name); }
+            if (name) { size_t n=strlen(name); if (!o->v[k].dir && n>4) name[n-4]=0; du_input_box(u,D_FAV_RENAME,_("Rename"),_("Type the new name:"),name); }
             free(name);
         } else if (e->id==OG_MOVE) {
-            int r=favorites_browse(a,D_FAV_MOVE,"Browse for Folder","Choose the folder you want to move this item to:",o->folder);
+            int r=favorites_browse(a,D_FAV_MOVE,_("Browse for Folder"),_("Choose the folder you want to move this item to:"),o->folder);
             if (r) organize_show(a);
         } else if (e->id==OG_DELETE) {
             if (rb_policy_load(&a->model.fs,&a->policy)) rb_policy_default(&a->policy);
             char title[96], text[DU_DIALOG_TEXT]; char *name=favorite_label(o->v[k].name,o->v[k].dir);
             rb_delete_prompt(1,o->v[k].dir,name?name:o->v[k].name,rb_would_recycle(&a->policy,a->model.fixed,0,o->target),title,sizeof(title),text,sizeof(text));
             free(name);
-            static const char *const yes_no[]={"&Yes","&No"};
+            const char *yes_no[] = {_("&Yes"),_("&No")};
             du_message(u,D_FAV_DELETE,title,text,DU_DLG_ICON_QUESTION,yes_no,2,0,1);
         }
     }
@@ -737,17 +737,17 @@ static void organize_show(struct files_app *a)
         o->v=j->v; o->count=j->count; j->v=NULL; j->count=0; favjob_free(j);
     }
     o->rows=calloc(o->count?o->count:1,sizeof(*o->rows));
-    static const char *const close[]={"Close"};
-    du_form_dialog(a->ui,D_FAV_ORGANIZE,"Organize Favorites",
-        "To create a new folder, click Create Folder. To rename, move or delete\nan item, select it and click Rename, Move to Folder or Delete.",
+    const char *close[]={_("Close")};
+    du_form_dialog(a->ui,D_FAV_ORGANIZE,_("Organize Favorites"),
+        _("To create a new folder, click Create Folder. To rename, move or delete\nan item, select it and click Rename, Move to Folder or Delete."),
         480,340,close,1,0);
     struct du_dialog *d=&a->ui->dialog; d->changed=organize_changed; d->sheet_ctx=a;
     char text[FM_PATH+16], *root=malloc(FM_PATH);
     if (root) {
         favorite_root(root); size_t n=strlen(root);
-        snprintf(text,sizeof(text),"Favorites%s",fm_beneath(o->folder,root)?o->folder+n:"");
+        snprintf(text,sizeof(text),"%s%s",_("Favorites"),fm_beneath(o->folder,root)?o->folder+n:"");
         for (char *p=text;*p;p++) if (*p=='/') *p='\\';
-    } else snprintf(text,sizeof(text),"Favorites");
+    } else snprintf(text,sizeof(text),_("Favorites"));
     free(root);
     du_property_control(a->ui,4,DU_LABEL,OG_PATH,(struct du_rect){14,52,260,22},text);
     du_property_control(a->ui,5,DU_LABEL,0,(struct du_rect){0,0,0,0},"")->hidden=1;
@@ -758,17 +758,17 @@ static void organize_show(struct files_app *a)
         if (o->selected[0] && !strcmp(o->selected,o->v[i].name)) { o->rows[i].selected=1; list->active=i; }
     }
     if (!o->rows) list->count=0;
-    du_property_control(a->ui,7,DU_BUTTON,OG_UP,(struct du_rect){324,50,140,24},"&Up One Level");
-    du_property_control(a->ui,8,DU_BUTTON,OG_CREATE,(struct du_rect){324,80,140,24},"Create &Folder");
-    du_property_control(a->ui,9,DU_BUTTON,OG_RENAME,(struct du_rect){324,110,140,24},"&Rename");
-    du_property_control(a->ui,10,DU_BUTTON,OG_MOVE,(struct du_rect){324,140,140,24},"&Move to Folder...");
-    du_property_control(a->ui,11,DU_BUTTON,OG_DELETE,(struct du_rect){324,170,140,24},"&Delete");
+    du_property_control(a->ui,7,DU_BUTTON,OG_UP,(struct du_rect){324,50,140,24},C_("dialog:files-organize", "&Up One Level"));
+    du_property_control(a->ui,8,DU_BUTTON,OG_CREATE,(struct du_rect){324,80,140,24},C_("dialog:files-organize", "Create &Folder"));
+    du_property_control(a->ui,9,DU_BUTTON,OG_RENAME,(struct du_rect){324,110,140,24},C_("dialog:files-organize", "&Rename"));
+    du_property_control(a->ui,10,DU_BUTTON,OG_MOVE,(struct du_rect){324,140,140,24},C_("dialog:files-organize", "&Move to Folder..."));
+    du_property_control(a->ui,11,DU_BUTTON,OG_DELETE,(struct du_rect){324,170,140,24},C_("dialog:files-organize", "&Delete"));
     d->focus=6; organize_buttons(a);
 }
 static void favorites_organize(struct files_app *a)
 {
     if (!a->organize) {
-        a->organize=calloc(1,sizeof(*a->organize)); if (!a->organize) { error_box(a,"Favorites","Cannot organize Favorites:",-ENOMEM); return; }
+        a->organize=calloc(1,sizeof(*a->organize)); if (!a->organize) { error_box(a,_("Favorites"),_("Cannot organize Favorites:"),-ENOMEM); return; }
         favorite_root(a->organize->folder);
     }
     int e=a->model.fs.mkdir(a->model.fs.ctx,a->organize->folder); (void)e;
@@ -790,7 +790,7 @@ static int organize_delete(struct files_app *a,const char *path)
 static void organize_error(struct files_app *a,const char *what,int e)
 {
     char text[DU_DIALOG_TEXT]; snprintf(text,sizeof(text),"%s\n\n%s",what,e==-EINVAL||e==-ENAMETOOLONG?favorite_name_reason(e):reason(e));
-    du_message(a->ui,D_FAV_ERROR,"Organize Favorites",text,DU_DLG_ICON_ERROR,NULL,0,0,0);
+    du_message(a->ui,D_FAV_ERROR,_("Organize Favorites"),text,DU_DLG_ICON_ERROR,NULL,0,0,0);
 }
 static void favorites_changed(struct files_app *a)
 {
@@ -805,10 +805,10 @@ static int favorites_dialog_result(struct files_app *a,const struct du_event *e)
     if (e->id==D_FAVORITE) {
         if (e->index==0) {
             int r=scan_submit(a,SCAN_FAVORITES,a->favorite_name,1);
-            if (r) error_box(a,"Favorites","Cannot use Favorites:",r);
+            if (r) error_box(a,_("Favorites"),_("Cannot use Favorites:"),r);
         } else if (e->index==2) {
-            int r=favorites_browse(a,D_FAV_CREATE_IN,"Create in","Choose the Favorites folder the new favorite goes in:",a->favorite_in);
-            if (r) { error_box(a,"Favorites","Cannot use Favorites:",r); return 1; }
+            int r=favorites_browse(a,D_FAV_CREATE_IN,_("Create in"),_("Choose the Favorites folder the new favorite goes in:"),a->favorite_in);
+            if (r) { error_box(a,_("Favorites"),_("Cannot use Favorites:"),r); return 1; }
         }
         return 1;
     }
@@ -832,13 +832,13 @@ static int favorites_dialog_result(struct files_app *a,const struct du_event *e)
     char *path=malloc(FM_PATH), *to=malloc(FM_PATH);
     if (!path || !to) r=-ENOMEM;
     else if (e->id==D_FAV_NEWFOLDER && e->index==0) {
-        what="Cannot create the folder.";
+        what=_("Cannot create the folder.");
         r=fm_valid_name(e->text?e->text:"");
         if (!r) r=fm_join(path,o->folder,e->text);
         if (!r) r=a->model.fs.mkdir(a->model.fs.ctx,path);
         if (!r) snprintf(o->selected,FM_NAME,"%s",e->text);
     } else if (e->id==D_FAV_RENAME && e->index==0) {
-        what="Cannot rename the item.";
+        what=_("Cannot rename the item.");
         int dir=0; for (unsigned i=0;i<o->count;i++) if (!strcmp(o->v[i].name,o->selected)) dir=o->v[i].dir;
         const char *name=e->text?e->text:"";
         r=dir?fm_valid_name(name):favorite_name_check(name);
@@ -851,7 +851,7 @@ static int favorites_dialog_result(struct files_app *a,const struct du_event *e)
             if (!r) snprintf(o->selected,FM_NAME,"%s",file);
             free(file); } }
     } else if (e->id==D_FAV_MOVE && e->index==0 && e->text) {
-        what="Cannot move the item.";
+        what=_("Cannot move the item.");
         r=fm_posix_path(path,e->text);
         if (!r) r=fm_join(to,path,fm_basename(o->target));
         struct fm_meta meta;
@@ -859,7 +859,7 @@ static int favorites_dialog_result(struct files_app *a,const struct du_event *e)
         else if (!r && !a->model.fs.stat_path(a->model.fs.ctx,to,&meta)) r=-EEXIST;
         else if (!r) r=a->model.fs.rename(a->model.fs.ctx,o->target,to);
     } else if (e->id==D_FAV_DELETE && e->index==0) {
-        what="Cannot delete the item.";
+        what=_("Cannot delete the item.");
         r=organize_delete(a,o->target);
         if (!r) o->selected[0]=0;
     }

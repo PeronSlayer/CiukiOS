@@ -33,7 +33,7 @@ static inline void dosbox_clipboard_load(uint64_t key,struct dosbox_clipboard_se
     if (dosbox_clipboard_path(key,path,sizeof(path))) return;
     FILE *f=fopen(path,"rb"); if (!f) return;
     size_t n=fread(text,1,sizeof(text),f); int error=ferror(f); fclose(f);
-    static const char grammar[]="DOS clipboard=1\nQuickEdit=0\nExclusive=0\n";
+    static const char grammar[]="DOS clipboard=1\nQuickEdit=0\nExclusive=0\n";   /* l10n-ignore */
     if (error || n!=sizeof(grammar)-1 || (text[26]!='0' && text[26]!='1') || (text[38]!='0' && text[38]!='1')) return;
     unsigned quick=text[26]-'0',exclusive=text[38]-'0'; text[26]=text[38]='0';
     if (!memcmp(text,grammar,n)) *s=(struct dosbox_clipboard_settings){quick,exclusive};
@@ -52,7 +52,7 @@ static inline int dosbox_clipboard_save(uint64_t key,const struct dosbox_clipboa
         if (fd<0 && errno!=EEXIST) return -errno;
     }
     if (fd<0) return -EEXIST;
-    int n=snprintf(text,sizeof(text),"DOS clipboard=1\nQuickEdit=%u\nExclusive=%u\n",s->quick_edit,s->exclusive);
+    int n=snprintf(text,sizeof(text),"DOS clipboard=1\nQuickEdit=%u\nExclusive=%u\n",s->quick_edit,s->exclusive);   /* l10n-ignore */
     ssize_t done=0;
     while (done<n) {
         ssize_t k=write(fd,text+done,(size_t)(n-done));

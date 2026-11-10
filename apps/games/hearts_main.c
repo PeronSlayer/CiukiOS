@@ -2,6 +2,7 @@
  * /Programs/hearts: CiukiOS Hearts (desktop client, protocol v2).
  * Usage: hearts [--channel-fd=N] [--test=hearts] */
 #include "hearts.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,7 +16,7 @@ int main(int argc, char **argv)
     if (acc_args(argc, argv, "hearts", &channel, &test, &path) || path) return 2;
     struct he_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
-    if (du_window_open(&m->window, &m->ui, channel, HE_W, HE_H, "Hearts")) {
+    if (du_window_open(&m->window, &m->ui, channel, HE_W, HE_H, _("Hearts"))) {
         fprintf(stderr, "hearts: desktop connection failed: %s\n", strerror(errno)); free(m); return 1;
     }
     hearts_new_game(&m->app.game, test ? 1 : (uint32_t)time(NULL) ^ 0x4ea47500u);

@@ -2,6 +2,7 @@
  * Serial Terminal window: the 80x24 grid, the Call, Transfer and View menus,
  * the Properties dialog and the status bar. */
 #include "serial.h"
+#include "l10n.h"
 #include "../desktop/profile.h" /* sec-user-04: My Documents is per user */
 #include <errno.h>
 #include <stdio.h>
@@ -64,25 +65,29 @@ void serial_paint(struct du_ui *u, void *user)
     if (!back && a->term.connected && (u->now / 500000000ull) % 2 == 0)   /* a blinking block cursor */
         du_fill(&c, (struct du_rect){box.x + s->col * CELL_W, box.y + s->row * CELL_H + 13, CELL_W, 2}, 0xc0c0c0u);
 }
+static void translate_items(struct du_menu_item *items, unsigned count, const char *context)
+{
+    for (unsigned i = 0; i < count; i++) if (items[i].label && items[i].label[0]) items[i].label = C_(context, items[i].label);
+}
 static const struct du_menu_item file_template[] = {
-    {"&New", SV_NEW, 0, 0, 0}, {"&Open...", SV_OPEN, 0, 0, 0},
-    {"&Save", SV_SAVE, 0, 0, 0}, {"Save &As...", SV_SAVE_AS, 0, 0, 0} };
+    {NC_("menu:serial-file", "&New"), SV_NEW, 0, 0, 0}, {NC_("menu:serial-file", "&Open..."), SV_OPEN, 0, 0, 0},
+    {NC_("menu:serial-file", "&Save"), SV_SAVE, 0, 0, 0}, {NC_("menu:serial-file", "Save &As..."), SV_SAVE_AS, 0, 0, 0} };
 static const struct du_menu_item call_template[] = {
-    {"&Connect", SV_CONNECT, 0, 0, 0}, {"&Disconnect", SV_DISCONNECT, 0, 0, DU_ITEM_DISABLED}, {"&Properties...", SV_PROPERTIES, 0, 0, 0},
-    {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {"E&xit", SV_EXIT, DU_KEY_F4, DU_ALT, 0},
-    {"&Dial...",SV_DIAL,0,0,0},{"&Answer Call",SV_ANSWER,0,0,0} };
+    {NC_("menu:serial-call", "&Connect"), SV_CONNECT, 0, 0, 0}, {NC_("menu:serial-call", "&Disconnect"), SV_DISCONNECT, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-call", "&Properties..."), SV_PROPERTIES, 0, 0, 0},
+    {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:serial-call", "E&xit"), SV_EXIT, DU_KEY_F4, DU_ALT, 0},
+    {NC_("menu:serial-call", "&Dial..."),SV_DIAL,0,0,0},{NC_("menu:serial-call", "&Answer Call"),SV_ANSWER,0,0,0} };
 static const struct du_menu_item transfer_template[] = {
-    {"Send &Text File...", SV_SEND_TEXT, 0, 0, DU_ITEM_DISABLED}, {"Send File (&XMODEM)...", SV_XM_SEND, 0, 0, DU_ITEM_DISABLED},
-    {"Send File (XMODEM-&1K)...", SV_XM_SEND_1K, 0, 0, DU_ITEM_DISABLED}, {"&Capture Text...", SV_CAPTURE, 0, 0, DU_ITEM_DISABLED},
-    {"&Receive File (XMODEM)...", SV_XM_RECEIVE, 0, 0, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
-    {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {"Cancel &Transfer", SV_XM_CANCEL, 0, 0, DU_ITEM_DISABLED},
-    {"Send File (YMODEM)...", SV_YM_SEND, 0, 0, DU_ITEM_DISABLED}, {"Receive File (YMODEM)...", SV_YM_RECEIVE, 0, 0, DU_ITEM_DISABLED},
-    {"Send File (ZMODEM)...", SV_ZM_SEND, 0, 0, DU_ITEM_DISABLED}, {"Receive File (ZMODEM)...", SV_ZM_RECEIVE, 0, 0, DU_ITEM_DISABLED},
-    {"Send File (Kermit)...", SV_KERMIT_SEND, 0, 0, DU_ITEM_DISABLED}, {"Receive File (Kermit)...", SV_KERMIT_RECEIVE, 0, 0, DU_ITEM_DISABLED} };
+    {NC_("menu:serial-transfer", "Send &Text File..."), SV_SEND_TEXT, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-transfer", "Send File (&XMODEM)..."), SV_XM_SEND, 0, 0, DU_ITEM_DISABLED},
+    {NC_("menu:serial-transfer", "Send File (XMODEM-&1K)..."), SV_XM_SEND_1K, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-transfer", "&Capture Text..."), SV_CAPTURE, 0, 0, DU_ITEM_DISABLED},
+    {NC_("menu:serial-transfer", "&Receive File (XMODEM)..."), SV_XM_RECEIVE, 0, 0, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
+    {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:serial-transfer", "Cancel &Transfer"), SV_XM_CANCEL, 0, 0, DU_ITEM_DISABLED},
+    {NC_("menu:serial-transfer", "Send File (YMODEM)..."), SV_YM_SEND, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-transfer", "Receive File (YMODEM)..."), SV_YM_RECEIVE, 0, 0, DU_ITEM_DISABLED},
+    {NC_("menu:serial-transfer", "Send File (ZMODEM)..."), SV_ZM_SEND, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-transfer", "Receive File (ZMODEM)..."), SV_ZM_RECEIVE, 0, 0, DU_ITEM_DISABLED},
+    {NC_("menu:serial-transfer", "Send File (Kermit)..."), SV_KERMIT_SEND, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-transfer", "Receive File (Kermit)..."), SV_KERMIT_RECEIVE, 0, 0, DU_ITEM_DISABLED} };
 static const struct du_menu_item view_template[] = {
-    {"&Local echo", SV_ECHO, 0, 0, 0}, {"&ANSI terminal", SV_ANSI, 0, 0, DU_ITEM_CHECKED}, {"Send line &feed with return", SV_SEND_LF, 0, 0, 0},
-    {"Add line feed to &incoming returns", SV_RECEIVE_LF, 0, 0, 0}, {"C&lear screen", SV_CLEAR, 0, 0, 0}, {"&DTR", SV_DTR, 0, 0, DU_ITEM_DISABLED}, {"&RTS", SV_RTS, 0, 0, DU_ITEM_DISABLED}, {"CTS/RTS &flow control", SV_FLOW, 0, 0, 0}, {"Automatic &ZMODEM Receive...", SV_AUTO_ZMODEM, 0, 0, 0} };
-static const struct du_menu_item help_template[] = { {"&About Serial Terminal", SV_ABOUT, 0, 0, 0} };
+    {NC_("menu:serial-view", "&Local echo"), SV_ECHO, 0, 0, 0}, {NC_("menu:serial-view", "&ANSI terminal"), SV_ANSI, 0, 0, DU_ITEM_CHECKED}, {NC_("menu:serial-view", "Send line &feed with return"), SV_SEND_LF, 0, 0, 0},
+    {NC_("menu:serial-view", "Add line feed to &incoming returns"), SV_RECEIVE_LF, 0, 0, 0}, {NC_("menu:serial-view", "C&lear screen"), SV_CLEAR, 0, 0, 0}, {NC_("menu:serial-view", "&DTR"), SV_DTR, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-view", "&RTS"), SV_RTS, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-view", "CTS/RTS &flow control"), SV_FLOW, 0, 0, 0}, {NC_("menu:serial-view", "Automatic &ZMODEM Receive..."), SV_AUTO_ZMODEM, 0, 0, 0} };
+static const struct du_menu_item help_template[] = { {NC_("menu:serial-help", "&About Serial Terminal"), SV_ABOUT, 0, 0, 0} };
 
 int serial_open_profile(struct serial_app *a, const char *path)
 {
@@ -97,10 +102,13 @@ void serial_attach(struct serial_app *a, struct du_ui *u)
     memcpy(a->file_items, file_template, sizeof(file_template));
     memcpy(a->call_items, call_template, sizeof(call_template)); memcpy(a->transfer_items, transfer_template, sizeof(transfer_template));
     memcpy(a->view_items, view_template, sizeof(view_template)); memcpy(a->help_items, help_template, sizeof(help_template));
-    a->menus[0] = (struct du_menu){"&Call", a->call_items, 7}; a->menus[1] = (struct du_menu){"&Transfer", a->transfer_items, 14};
-    a->menus[2] = (struct du_menu){"&View", a->view_items, 9}; a->menus[3] = (struct du_menu){"&Help", a->help_items, 1};
+    translate_items(a->file_items, 4, "menu:serial-file"); translate_items(a->call_items, 7, "menu:serial-call");
+    translate_items(a->transfer_items, 14, "menu:serial-transfer"); translate_items(a->view_items, 9, "menu:serial-view");
+    translate_items(a->help_items, 1, "menu:serial-help");
+    a->menus[0] = (struct du_menu){C_("menu:serial-bar", "&Call"), a->call_items, 7}; a->menus[1] = (struct du_menu){C_("menu:serial-bar", "&Transfer"), a->transfer_items, 14};
+    a->menus[2] = (struct du_menu){C_("menu:serial-bar", "&View"), a->view_items, 9}; a->menus[3] = (struct du_menu){C_("menu:serial-bar", "&Help"), a->help_items, 1};
     memmove(a->menus + 1, a->menus, 4 * sizeof(*a->menus));
-    a->menus[0] = (struct du_menu){"&File", a->file_items, 4};
+    a->menus[0] = (struct du_menu){C_("menu:serial-bar", "&File"), a->file_items, 4};
     u->menus = a->menus; u->menu_count = 5;
     du_add(u, DU_CANVAS, SV_CANVAS, grid_box(), "")->accepts_tab = 1;
     du_add(u, DU_STATUS, SV_STATUS, (struct du_rect){0, u->canvas.height - 20, u->canvas.width, 20}, "");
@@ -121,17 +129,17 @@ static void properties(struct serial_app *a)
 {
     char value[3][16]; struct serial_line *l = &a->term.line;
     snprintf(value[0], sizeof(value[0]), "%u", a->term.port); snprintf(value[1], sizeof(value[1]), "%u", l->baud); serial_format_text(l, value[2], sizeof(value[2]));
-    static const char *const buttons[] = {"OK", "Cancel"};
-    du_message(a->ui, SV_D_PROPS, "Connection Properties", "", 0, buttons, 2, 0, 1);
+    const char *const buttons[] = {"OK", _("Cancel")};
+    du_message(a->ui, SV_D_PROPS, _("Connection Properties"), "", 0, buttons, 2, 0, 1);
     struct du_dialog *d = &a->ui->dialog; int w = 360, h = 190;
     d->box = (struct du_rect){(a->ui->canvas.width - w) / 2, (a->ui->canvas.height - h) / 2, w, h};
     d->items[0].box = (struct du_rect){d->box.x + w - 174, d->box.y + h - 34, 75, 23};
     d->items[1].box = (struct du_rect){d->box.x + w - 93, d->box.y + h - 34, 75, 23};
-    static const char *const names[3] = {"&Port (COM 1-8):", "&Bits per second:", "&Format (8N1, 7E1...):"};
+    static const char *const names[3] = {N_("&Port (COM 1-8):"), N_("&Bits per second:"), N_("&Format (8N1, 7E1...):")};
     for (unsigned i = 0; i < 3; i++) {
         struct du_widget *label = &d->items[2 + i * 2], *edit = &d->items[3 + i * 2];
         memset(label, 0, sizeof(*label)); label->kind = DU_LABEL; label->id = -8000 - (int)(2 + i * 2); label->total = 1;
-        label->box = (struct du_rect){d->box.x + 14, d->box.y + 36 + (int)i * 34, 160, 22}; du_set_text(label, names[i]);
+        label->box = (struct du_rect){d->box.x + 14, d->box.y + 36 + (int)i * 34, 160, 22}; du_set_text(label, _(names[i]));
         memset(edit, 0, sizeof(*edit)); edit->kind = DU_EDIT; edit->id = -8000 - (int)(3 + i * 2); edit->total = 1;
         edit->box = (struct du_rect){d->box.x + 184, d->box.y + 34 + (int)i * 34, 100, 22}; du_set_text(edit, value[i]);
     }
@@ -150,13 +158,13 @@ static int apply_properties(struct serial_app *a)
 }
 static void file_dialog(struct serial_app *a, int id, int save, const char *title, const char *name)
 {
-    if (du_file_dialog(a->ui, id, save, title, a->folder, name, du_posix_lister, NULL)) du_message(a->ui, SV_D_INFO, "Serial Terminal", "Not enough memory.", DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
+    if (du_file_dialog(a->ui, id, save, title, a->folder, name, du_posix_lister, NULL)) du_message(a->ui, SV_D_INFO, _("Serial Terminal"), _("Not enough memory."), DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
 }
 static void report(struct serial_app *a, int r)
 {
     if (!r) return;
     if (!a->term.message[0]) snprintf(a->term.message, sizeof(a->term.message), "%s", strerror(-r));   /* the model already explained a connection failure */
-    du_message(a->ui, SV_D_INFO, "Serial Terminal", a->term.message, DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
+    du_message(a->ui, SV_D_INFO, _("Serial Terminal"), a->term.message, DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
 }
 void serial_event(struct du_ui *u, const struct du_event *e, void *user)
 {
@@ -211,23 +219,23 @@ void serial_event(struct du_ui *u, const struct du_event *e, void *user)
         t->message[0] = 0;
         switch (e->id) {
         case SV_NEW: serial_profile_new(t); a->profile_path[0] = 0; break;
-        case SV_OPEN: file_dialog(a, SV_D_OPEN, 0, "Open Connection", ""); break;
+        case SV_OPEN: file_dialog(a, SV_D_OPEN, 0, _("Open Connection"), ""); break;
         case SV_SAVE:
             if (a->profile_path[0]) { report(a, serial_profile_save(t, a->profile_path)); break; }
             /* fall through */
-        case SV_SAVE_AS: file_dialog(a, SV_D_SAVE, 1, "Save Connection As", "connection.cserial"); break;
+        case SV_SAVE_AS: file_dialog(a, SV_D_SAVE, 1, _("Save Connection As"), "connection.cserial"); break;
         case SV_FLOW: report(a, serial_set_modem(t, t->outputs ^ SERIAL_RTS_CTS)); break;
         case SV_CONNECT: report(a, t->phone[0] ? serial_dial(t,t->phone) : serial_connect(t)); break;
-        case SV_DIAL: du_input_box(u,SV_D_PHONE,"Dial Modem","Phone number (up to 32 characters).\nDigits, + * # comma (pause) and W (wait for dial tone).",t->phone); break;
+        case SV_DIAL: du_input_box(u,SV_D_PHONE,_("Dial Modem"),_("Phone number (up to 32 characters).\nDigits, + * # comma (pause) and W (wait for dial tone)."),t->phone); break;
         case SV_ANSWER: report(a,serial_answer(t)); break;
         case SV_DISCONNECT: serial_disconnect(t); break;
         case SV_PROPERTIES: properties(a); break;
         case SV_EXIT: if (a->quit) a->quit(a->host); break;
-        case SV_SEND_TEXT: file_dialog(a, SV_D_TEXT, 0, "Send Text File", ""); break;
+        case SV_SEND_TEXT: file_dialog(a, SV_D_TEXT, 0, _("Send Text File"), ""); break;
         case SV_AUTO_ZMODEM:
             if (t->auto_zmodem) { t->auto_zmodem=0;t->zdetect_used=0; }
             else {
-                struct du_folder_options o={.title="Automatic ZMODEM Receive",.prompt="Choose where to save incoming files. Existing files will be kept.",.initial=a->folder,.lister=du_posix_lister};
+                struct du_folder_options o={.title=_("Automatic ZMODEM Receive"),.prompt=_("Choose where to save incoming files. Existing files will be kept."),.initial=a->folder,.lister=du_posix_lister};
                 report(a,du_folder_dialog(u,SV_D_AUTO_FOLDER,&o));
             }
             break;
@@ -237,16 +245,16 @@ void serial_event(struct du_ui *u, const struct du_event *e, void *user)
             int protocol=(e->id-SV_YM_SEND)/2+1;a->xm_kind=10+protocol;
             if (sending) {
                 a->selection=(struct du_file_result){.files=a->selected_files,.capacity=sizeof(a->selected_files)};
-                struct du_file_options o={.flags=DU_FILE_ALLOW_MULTIPLE|DU_FILE_FILE_MUST_EXIST,.title="Send Files",.folder=a->folder,.name="",.lister=du_posix_lister,.result=&a->selection};
+                struct du_file_options o={.flags=DU_FILE_ALLOW_MULTIPLE|DU_FILE_FILE_MUST_EXIST,.title=_("Send Files"),.folder=a->folder,.name="",.lister=du_posix_lister,.result=&a->selection};
                 report(a,du_file_open(u,SV_D_SEND,&o));
             } else {
-                struct du_folder_options o={.title="Receive Files",.prompt="Choose the destination folder. Existing files will be kept.",.initial=a->folder,.lister=du_posix_lister};
+                struct du_folder_options o={.title=_("Receive Files"),.prompt=_("Choose the destination folder. Existing files will be kept."),.initial=a->folder,.lister=du_posix_lister};
                 report(a,du_folder_dialog(u,SV_D_RECEIVE_FOLDER,&o));
             }
             break;
         }
-        case SV_XM_SEND: case SV_XM_SEND_1K: a->xm_kind = e->id == SV_XM_SEND ? 1 : 2; file_dialog(a, SV_D_SEND, 0, "Send File", ""); break;
-        case SV_XM_RECEIVE: a->xm_kind = 3; file_dialog(a, SV_D_RECEIVE, 1, "Receive File", "received.bin"); break;
+        case SV_XM_SEND: case SV_XM_SEND_1K: a->xm_kind = e->id == SV_XM_SEND ? 1 : 2; file_dialog(a, SV_D_SEND, 0, _("Send File"), ""); break;
+        case SV_XM_RECEIVE: a->xm_kind = 3; file_dialog(a, SV_D_RECEIVE, 1, _("Receive File"), "received.bin"); break;
         case SV_XM_CANCEL: serial_xmodem_cancel(t); break;
         case SV_ECHO: t->local_echo = !t->local_echo; break;
         case SV_ANSI: t->ansi = !t->ansi; t->screen.ansi = t->ansi; break;
@@ -256,7 +264,7 @@ void serial_event(struct du_ui *u, const struct du_event *e, void *user)
         case SV_DTR: report(a, serial_set_modem(t, t->outputs ^ SERIAL_DTR)); break;
         case SV_RTS: if (!(t->outputs & SERIAL_RTS_CTS)) report(a, serial_set_modem(t, t->outputs ^ SERIAL_RTS)); break;
         case SV_ABOUT:
-            du_message(u, SV_D_INFO, "About Serial Terminal", "CiukiOS Serial Terminal - Classic computing, one woof at a time.\nNative COM ports, modem calls, TTY/ANSI, text capture,\nX/Y/ZMODEM and Kermit. Code: MIT.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+            du_message(u, SV_D_INFO, _("About Serial Terminal"), _("CiukiOS Serial Terminal - Classic computing, one woof at a time.\nNative COM ports, modem calls, TTY/ANSI, text capture,\nX/Y/ZMODEM and Kermit. Code: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
             break;
         default: return;
         }

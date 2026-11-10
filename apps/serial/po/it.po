@@ -1,0 +1,664 @@
+# CiukiOS serial: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS serial\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/serial/serial_main.c apps/serial/serial_view.c
+msgid "Serial Terminal"
+msgstr "Terminale seriale"
+
+#: apps/serial/serial_main.c apps/serial/serial_view.c
+msgid "Open Connection"
+msgstr "Apri connessione"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "COM%u could not be opened: the port is in use"
+msgstr "Impossibile aprire COM%u: la porta è in uso"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "COM%u could not be opened: there is no such port"
+msgstr "Impossibile aprire COM%u: la porta non esiste"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "COM%u could not be opened: an error occurred"
+msgstr "Impossibile aprire COM%u: si è verificato un errore"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "COM%u could not be set up"
+msgstr "Impossibile configurare COM%u"
+
+#: apps/serial/serial_model.c
+msgid "The modem did not accept the DTR hang-up"
+msgstr "Il modem non ha accettato la disconnessione tramite DTR"
+
+#: apps/serial/serial_model.c
+msgid "Transfer cancelled: the port was closed"
+msgstr "Trasferimento annullato: la porta è stata chiusa"
+
+#: apps/serial/serial_model.c
+msgid "Initializing modem"
+msgstr "Inizializzazione del modem"
+
+#: apps/serial/serial_model.c
+msgid "The modem command queue is full"
+msgstr "La coda dei comandi del modem è piena"
+
+#: apps/serial/serial_model.c
+msgid "Answering call"
+msgstr "Risposta alla chiamata"
+
+#: apps/serial/serial_model.c
+msgid "Dialling"
+msgstr "Composizione numero"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Modem %s"
+msgstr "Modem: %s"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Modem: %s"
+msgstr "Modem: %s"
+
+#: apps/serial/serial_model.c
+msgid "The modem response is too long"
+msgstr "La risposta del modem è troppo lunga"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Transfer complete: %u bytes"
+msgstr "Trasferimento completato: %u byte"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Transfer cancelled: %u bytes"
+msgstr "Trasferimento annullato: %u byte"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Transfer failed: %u bytes"
+msgstr "Trasferimento non riuscito: %u byte"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Transfer complete: %u file"
+msgid_plural "Transfer complete: %u files"
+msgstr[0] "Trasferimento completato: %u file"
+msgstr[1] "Trasferimento completato: %u file"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Transfer cancelled: %u file"
+msgid_plural "Transfer cancelled: %u files"
+msgstr[0] "Trasferimento annullato: %u file"
+msgstr[1] "Trasferimento annullato: %u file"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Transfer failed: %u file"
+msgid_plural "Transfer failed: %u files"
+msgstr[0] "Trasferimento non riuscito: %u file"
+msgstr[1] "Trasferimento non riuscito: %u file"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Automatic receive: %s"
+msgstr "Ricezione automatica: %s"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Transfer complete: %s"
+msgstr "Trasferimento completato: %s"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Transfer cancelled: %s"
+msgstr "Trasferimento annullato: %s"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Transfer failed: %s"
+msgstr "Trasferimento non riuscito: %s"
+
+#: apps/serial/serial_model.c
+msgid "The port reported a write error"
+msgstr "La porta ha segnalato un errore di scrittura"
+
+#: apps/serial/serial_model.c
+msgid "Modem call timed out"
+msgstr "Tempo scaduto per la chiamata del modem"
+
+#: apps/serial/serial_model.c
+msgid "The port status is unavailable"
+msgstr "Lo stato della porta non è disponibile"
+
+#: apps/serial/serial_model.c
+msgid "Modem: NO CARRIER"
+msgstr "Modem: NO CARRIER"
+
+#: apps/serial/serial_model.c
+msgid "The port reported a read error"
+msgstr "La porta ha segnalato un errore di lettura"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Sending %u bytes"
+msgstr "Invio di %u byte in corso"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Receiving %u bytes"
+msgstr "Ricezione di %u byte in corso"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Disconnected   COM%u %u %s%s%s"
+msgstr "Disconnesso   COM%u %u %s%s%s"
+
+#: apps/serial/serial_model.c
+msgid "Initializing"
+msgstr "Inizializzazione"
+
+#: apps/serial/serial_model.c
+msgid "Calling"
+msgstr "Chiamata in corso"
+
+#: apps/serial/serial_model.c
+msgid "Connected"
+msgstr "Connesso"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-file"
+msgid "&New"
+msgstr "&Nuovo"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-file"
+msgid "&Open..."
+msgstr "&Apri..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-file"
+msgid "&Save"
+msgstr "&Salva"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-file"
+msgid "Save &As..."
+msgstr "Salva &con nome..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-call"
+msgid "&Connect"
+msgstr "&Connetti"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-call"
+msgid "&Disconnect"
+msgstr "&Disconnetti"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-call"
+msgid "&Properties..."
+msgstr "&Proprietà..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-call"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-call"
+msgid "&Dial..."
+msgstr "Co&mponi..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-call"
+msgid "&Answer Call"
+msgstr "&Rispondi alla chiamata"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Send &Text File..."
+msgstr "Invia file di &testo..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Send File (&XMODEM)..."
+msgstr "Invia file (&XMODEM)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Send File (XMODEM-&1K)..."
+msgstr "Invia file (XMODEM-&1K)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "&Capture Text..."
+msgstr "&Cattura testo..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "&Receive File (XMODEM)..."
+msgstr "&Ricevi file (XMODEM)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Cancel &Transfer"
+msgstr "&Annulla trasferimento"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Send File (YMODEM)..."
+msgstr "Invia file (YMODEM)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Receive File (YMODEM)..."
+msgstr "Ricevi file (YMODEM)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Send File (ZMODEM)..."
+msgstr "Invia file (ZMODEM)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Receive File (ZMODEM)..."
+msgstr "Ricevi file (ZMODEM)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Send File (Kermit)..."
+msgstr "Invia file (Kermit)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Receive File (Kermit)..."
+msgstr "Ricevi file (Kermit)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-view"
+msgid "&Local echo"
+msgstr "&Eco locale"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-view"
+msgid "&ANSI terminal"
+msgstr "Terminale &ANSI"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-view"
+msgid "Send line &feed with return"
+msgstr "Invia avanzamento &riga con invio"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-view"
+msgid "Add line feed to &incoming returns"
+msgstr "Aggiungi avanzamento riga agli &invii in ingresso"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-view"
+msgid "C&lear screen"
+msgstr "&Cancella schermo"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-view"
+msgid "&DTR"
+msgstr "&DTR"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-view"
+msgid "&RTS"
+msgstr "R&TS"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-view"
+msgid "CTS/RTS &flow control"
+msgstr "Controllo di &flusso CTS/RTS"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-view"
+msgid "Automatic &ZMODEM Receive..."
+msgstr "Ricezione automatica &ZMODEM..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-help"
+msgid "&About Serial Terminal"
+msgstr "&Informazioni su Terminale seriale"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-bar"
+msgid "&Call"
+msgstr "&Chiamata"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-bar"
+msgid "&Transfer"
+msgstr "&Trasferimento"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-bar"
+msgid "&View"
+msgstr "&Visualizza"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/serial/serial_view.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/serial/serial_view.c
+msgid "Connection Properties"
+msgstr "Proprietà connessione"
+
+#: apps/serial/serial_view.c
+msgid "&Port (COM 1-8):"
+msgstr "&Porta (COM 1-8):"
+
+#: apps/serial/serial_view.c
+msgid "&Bits per second:"
+msgstr "&Bit al secondo:"
+
+#: apps/serial/serial_view.c
+msgid "&Format (8N1, 7E1...):"
+msgstr "&Formato (8N1, 7E1...):"
+
+#: apps/serial/serial_view.c
+msgid "Not enough memory."
+msgstr "Memoria insufficiente."
+
+#: apps/serial/serial_view.c
+msgid "Save Connection As"
+msgstr "Salva connessione con nome"
+
+#: apps/serial/serial_view.c
+msgid "Dial Modem"
+msgstr "Componi numero con il modem"
+
+#: apps/serial/serial_view.c
+msgid "Phone number (up to 32 characters).\nDigits, + * # comma (pause) and W (wait for dial tone)."
+msgstr "Numero di telefono (fino a 32 caratteri).\nCifre, + * # virgola (pausa) e W (attesa del segnale di linea)."
+
+#: apps/serial/serial_view.c
+msgid "Send Text File"
+msgstr "Invia file di testo"
+
+#: apps/serial/serial_view.c
+msgid "Automatic ZMODEM Receive"
+msgstr "Ricezione automatica ZMODEM"
+
+#: apps/serial/serial_view.c
+msgid "Choose where to save incoming files. Existing files will be kept."
+msgstr "Scegliere dove salvare i file in arrivo. I file esistenti verranno conservati."
+
+#: apps/serial/serial_view.c
+msgid "Send Files"
+msgstr "Invia file"
+
+#: apps/serial/serial_view.c
+msgid "Receive Files"
+msgstr "Ricevi file"
+
+#: apps/serial/serial_view.c
+msgid "Choose the destination folder. Existing files will be kept."
+msgstr "Scegliere la cartella di destinazione. I file esistenti verranno conservati."
+
+#: apps/serial/serial_view.c
+msgid "Send File"
+msgstr "Invia file"
+
+#: apps/serial/serial_view.c
+msgid "Receive File"
+msgstr "Ricevi file"
+
+#: apps/serial/serial_view.c
+msgid "About Serial Terminal"
+msgstr "Informazioni su Terminale seriale"
+
+#: apps/serial/serial_view.c
+msgid "CiukiOS Serial Terminal - Classic computing, one woof at a time.\nNative COM ports, modem calls, TTY/ANSI, text capture,\nX/Y/ZMODEM and Kermit. Code: MIT."
+msgstr "CiukiOS Terminale seriale - Classic computing, one woof at a time.\nPorte COM native, chiamate via modem, TTY/ANSI, cattura del testo,\nX/Y/ZMODEM e Kermit. Codice: MIT."
+
+#: apps/serial/transfer.c
+msgid "Output overflow"
+msgstr "Overflow del buffer di uscita"
+
+#: apps/serial/transfer.c
+msgid "Packet too large"
+msgstr "Pacchetto troppo grande"
+
+#: apps/serial/transfer.c
+msgid "Retry limit exceeded"
+msgstr "Limite di tentativi superato"
+
+#: apps/serial/transfer.c
+msgid "Invalid file length"
+msgstr "Lunghezza del file non valida"
+
+#: apps/serial/transfer.c
+msgid "File write failed"
+msgstr "Scrittura del file non riuscita"
+
+#: apps/serial/transfer.c
+msgid "Missing remote filename"
+msgstr "Nome file remoto mancante"
+
+#: apps/serial/transfer.c
+msgid "Invalid remote filename"
+msgstr "Nome file remoto non valido"
+
+#: apps/serial/transfer.c
+msgid "File too large"
+msgstr "File troppo grande"
+
+#: apps/serial/transfer.c
+msgid "Invalid file size"
+msgstr "Dimensione del file non valida"
+
+#: apps/serial/transfer.c
+msgid "Cannot open received file"
+msgstr "Impossibile aprire il file ricevuto"
+
+#: apps/serial/transfer.c
+msgid "Cannot save received file"
+msgstr "Impossibile salvare il file ricevuto"
+
+#: apps/serial/transfer.c
+msgid "Cannot open next file"
+msgstr "Impossibile aprire il file successivo"
+
+#: apps/serial/transfer.c
+msgid "Invalid batch filename"
+msgstr "Nome file del gruppo non valido"
+
+#: apps/serial/transfer.c
+msgid "File read failed"
+msgstr "Lettura del file non riuscita"
+
+#: apps/serial/transfer.c
+msgid "Premature end of file"
+msgstr "Fine del file prematura"
+
+#: apps/serial/transfer.c
+msgid "Too many corrupt blocks"
+msgstr "Troppi blocchi danneggiati"
+
+#: apps/serial/transfer.c
+msgid "Select a new local destination for the next file"
+msgstr "Selezionare una nuova destinazione locale per il file successivo"
+
+#: apps/serial/transfer.c
+msgid "Kermit packet too long"
+msgstr "Pacchetto Kermit troppo lungo"
+
+#: apps/serial/transfer.c
+msgid "Filename exceeds negotiated packet size"
+msgstr "Il nome file supera la dimensione del pacchetto concordata"
+
+#: apps/serial/transfer.c
+msgid "Too many corrupt packets"
+msgstr "Troppi pacchetti danneggiati"
+
+#: apps/serial/transfer.c
+msgid "Remote Kermit error"
+msgstr "Errore Kermit remoto"
+
+#: apps/serial/transfer.c
+msgid "Invalid Kermit filename"
+msgstr "Nome file Kermit non valido"
+
+#: apps/serial/transfer.c
+msgid "Kermit filename too long"
+msgstr "Nome file Kermit troppo lungo"
+
+#: apps/serial/transfer.c
+msgid "Invalid Kermit repeat count"
+msgstr "Conteggio di ripetizione Kermit non valido"
+
+#: apps/serial/transfer.c
+msgid "Missing Kermit repeated byte"
+msgstr "Byte ripetuto Kermit mancante"
+
+#: apps/serial/transfer.c
+msgid "Missing Kermit eighth-bit byte"
+msgstr "Byte dell'ottavo bit Kermit mancante"
+
+#: apps/serial/transfer.c
+msgid "Invalid Kermit quoting"
+msgstr "Quotatura Kermit non valida"
+
+#: apps/serial/transfer.c
+msgid "Kermit repeat overflow"
+msgstr "Overflow di ripetizione Kermit"
+
+#: apps/serial/transfer.c
+msgid "Packet overflow"
+msgstr "Overflow del pacchetto"
+
+#: apps/serial/transfer.c
+msgid "Too many corrupt headers"
+msgstr "Troppe intestazioni danneggiate"
+
+#: apps/serial/transfer.c
+msgid "Remote transfer failed"
+msgstr "Trasferimento remoto non riuscito"
+
+#: apps/serial/transfer.c
+msgid "Invalid restart offset"
+msgstr "Offset di ripresa non valido"
+
+#: apps/serial/transfer.c
+msgid "Receiver skipped the file"
+msgstr "Il ricevente ha saltato il file"
+
+#: apps/serial/transfer.c
+msgid "Too many corrupt subpackets"
+msgstr "Troppi sottopacchetti danneggiati"
+
+#: apps/serial/transfer.c
+msgid "ZMODEM data too long"
+msgstr "Dati ZMODEM troppo lunghi"
+
+#: apps/serial/transfer.c
+msgid "Waiting for peer"
+msgstr "In attesa dell'altro computer"
+
+#: apps/serial/transfer.c
+msgid "Cancelled by peer"
+msgstr "Annullato dall'altro computer"
+
+#: apps/serial/transfer.c
+msgid "Peer timed out"
+msgstr "Tempo scaduto per l'altro computer"
+
+#: apps/serial/transfer.c
+msgid "Transfer cancelled"
+msgstr "Trasferimento annullato"
+
+#: apps/serial/xmodem.c
+msgid "Waiting for the receiver"
+msgstr "In attesa del ricevente"
+
+#: apps/serial/xmodem.c
+msgid "Waiting for the sender"
+msgstr "In attesa del mittente"
+
+#: apps/serial/xmodem.c
+msgid "The file could not be read"
+msgstr "Impossibile leggere il file"
+
+#: apps/serial/xmodem.c
+msgid "Finishing"
+msgstr "Completamento in corso"
+
+#: apps/serial/xmodem.c
+msgid "Too many errors: the transfer was abandoned"
+msgstr "Troppi errori: il trasferimento è stato interrotto"
+
+#: apps/serial/xmodem.c
+msgid "Cancelled by the receiver"
+msgstr "Annullato dal ricevente"
+
+#: apps/serial/xmodem.c
+#, c-format
+msgid "Sending (%s)"
+msgstr "Invio in corso (%s)"
+
+#: apps/serial/xmodem.c
+#, c-format
+msgid "Sent %u blocks"
+msgstr "Inviati %u blocchi"
+
+#: apps/serial/xmodem.c
+msgid "The file could not be written"
+msgstr "Impossibile scrivere il file"
+
+#: apps/serial/xmodem.c
+msgid "Blocks arrived out of order"
+msgstr "Blocchi arrivati in ordine errato"
+
+#: apps/serial/xmodem.c
+#, c-format
+msgid "Receiving block %u"
+msgstr "Ricezione del blocco %u"
+
+#: apps/serial/xmodem.c
+msgid "Cancelled by the sender"
+msgstr "Annullato dal mittente"
+
+#: apps/serial/xmodem.c
+#, c-format
+msgid "Received %u blocks, %llu bytes"
+msgstr "Ricevuti %u blocchi, %llu byte"
+
+#: apps/serial/xmodem.c
+msgid "The receiver did not answer"
+msgstr "Il ricevente non ha risposto"
+
+#: apps/serial/xmodem.c
+msgid "The sender did not answer"
+msgstr "Il mittente non ha risposto"
+
+#: apps/serial/xmodem.c
+msgid "Cancelled"
+msgstr "Annullato"

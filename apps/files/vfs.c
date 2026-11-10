@@ -19,6 +19,7 @@
 #include <ciuki/fileinfo.h>
 #include <ciuki/runtime.h>
 #endif
+#include "l10n.h"
 
 #include "network_vfs.inc"
 
@@ -159,7 +160,7 @@ static int cleanup_internet_cache(void *ctx,char out[FM_PATH])
 {
     (void)ctx;
     const char *home=profile_home();
-    int n=snprintf(out,FM_PATH,"%s/%s/Cache",home,!strcmp(home,"/Documents") ? "NetSurf" : "Application Data/NetSurf");
+    int n=snprintf(out,FM_PATH,"%s/%s/Cache",home,!strcmp(home,"/Documents") ? "NetSurf" : "Application Data/NetSurf");  /* l10n-ignore */
     return n<0 || n>=FM_PATH ? -ENAMETOOLONG : 0;
 }
 const struct fm_vfs *fm_native_cleanup_vfs(void)

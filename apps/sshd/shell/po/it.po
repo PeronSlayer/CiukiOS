@@ -1,0 +1,249 @@
+# CiukiOS sshshell: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS sshshell\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/sshd/shell/builtins.c
+msgid "CiukiOS remote shell commands\n  help                      this list\n  whoami                    the account and its authority\n  ciuki-status              image/build identity, installed identity, uptime, network\n  ciuki-logs [list|boot|boot1|boot2|ssh|<name>]   BOOT*.LOG and the system logs\n  dir [path]                list a folder            type <file>   print a file\n  exit                      end the session\n  ciuki-update <args>       the CiukiOS Update command (stage|status|confirm|cancel|rollback|trial)\n  ciuki-run <program> [args]  start /WINDOWS/COMMAND/<program> or /Programs/<program> and relay\n                            its console (Ctrl-C stops it)\n  ciuki-run --list          the tools and programs; ciuki-ps lists the running processes\n  ciuki-stop <pid|name>     end a process\n  ciuki-screenshot <file>   save the panel as a 24-bit BMP\n  reboot (ciuki-reboot)     restart the machine        shutdown   power off\n  <program> [args]          any other /WINDOWS/COMMAND or /Programs name runs as a program\nThe session runs under your administrator account: the kernel refuses SECRET system paths and\nwrites to SEALED ones, as at the console (system files change only through ciuki-update).\nscp and ciuki-screenshot write under /Documents or a profile only.\nNo network access in a remote session (sockets and network paths need a console session; beta).\n"
+msgstr "Comandi della shell remota di CiukiOS\n  help                      questo elenco\n  whoami                    l'account e i relativi privilegi\n  ciuki-status              identità dell'immagine e della build, identità installata, tempo di attività, rete\n  ciuki-logs [list|boot|boot1|boot2|ssh|<nome>]   BOOT*.LOG e i registri di sistema\n  dir [percorso]            elenca una cartella      type <file>   stampa un file\n  exit                      termina la sessione\n  ciuki-update <argomenti>  il comando CiukiOS Update (stage|status|confirm|cancel|rollback|trial)\n  ciuki-run <programma> [argomenti]  avvia /WINDOWS/COMMAND/<programma> o /Programs/<programma> e ne\n                            inoltra la console (Ctrl-C lo interrompe)\n  ciuki-run --list          gli strumenti e i programmi; ciuki-ps elenca i processi in esecuzione\n  ciuki-stop <pid|nome>     termina un processo\n  ciuki-screenshot <file>   salva il pannello come BMP a 24 bit\n  reboot (ciuki-reboot)     riavvia il computer        shutdown   spegne il computer\n  <programma> [argomenti]   qualsiasi altro nome in /WINDOWS/COMMAND o /Programs viene eseguito come programma\nLa sessione è eseguita con il proprio account amministratore: il kernel rifiuta i percorsi di sistema SECRET e\nle scritture in quelli SEALED, come alla console (i file di sistema si modificano solo con ciuki-update).\nscp e ciuki-screenshot scrivono solo in /Documents o in un profilo.\nNessun accesso alla rete in una sessione remota (socket e percorsi di rete richiedono una sessione alla console; beta).\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "%s: %s: protected system path (use ciuki-update for system files, ciuki-logs for logs)\n"
+msgstr "%s: %s: percorso di sistema protetto (usare ciuki-update per i file di sistema, ciuki-logs per i registri)\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "dir: %s: %s\n"
+msgstr "dir: %s: %s\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "%u entry\n"
+msgid_plural "%u entries\n"
+msgstr[0] "%u voce\n"
+msgstr[1] "%u voci\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "type: %s: %s\n"
+msgstr "type: %s: %s\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "type: %s: binary file (use scp)\n"
+msgstr "type: %s: file binario (usare scp)\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "scp: refused: %s\n"
+msgstr "scp: operazione rifiutata: %s\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "%s: requested\n"
+msgstr "%s: operazione richiesta\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "%s: argument %d refused (\\, : or ..)\n"
+msgstr "%s: argomento %d rifiutato (\\, : o ..)\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "%s (%s) from %s\n"
+msgstr "%s (%s) da %s\n"
+
+#: apps/sshd/shell/builtins.c
+msgid "administrator"
+msgstr "amministratore"
+
+#: apps/sshd/shell/builtins.c
+msgid "standard account"
+msgstr "account standard"
+
+#: apps/sshd/shell/builtins.c
+msgid "usage: type <file>\n"
+msgstr "Sintassi: type <file>\n"
+
+#: apps/sshd/shell/builtins.c
+msgid "cd: the remote shell has no working folder; use full paths\n"
+msgstr "cd: la shell remota non ha una cartella di lavoro; usare percorsi completi\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "%s: administrator account required\n"
+msgstr "%s: è richiesto un account amministratore\n"
+
+#: apps/sshd/shell/builtins.c
+msgid "usage: ciuki-screenshot <file.bmp>\n"
+msgstr "Sintassi: ciuki-screenshot <file.bmp>\n"
+
+#: apps/sshd/shell/builtins.c
+msgid "usage: ciuki-stop <pid|name>\n"
+msgstr "Sintassi: ciuki-stop <pid|nome>\n"
+
+#: apps/sshd/shell/builtins.c
+msgid "usage: ciuki-run <program> [args] | ciuki-run --list\n"
+msgstr "Sintassi: ciuki-run <programma> [argomenti] | ciuki-run --list\n"
+
+#: apps/sshd/shell/logs.c
+#, c-format
+msgid "ciuki-logs: %s: %s\n"
+msgstr "ciuki-logs: %s: %s\n"
+
+#: apps/sshd/shell/logs.c
+#, c-format
+msgid "ciuki-logs: list: %s\n"
+msgstr "ciuki-logs: list: %s\n"
+
+#: apps/sshd/shell/logs.c
+msgid "ciuki-logs: a log name as `ciuki-logs list` prints it\n"
+msgstr "ciuki-logs: specificare un nome di registro come lo mostra `ciuki-logs list`\n"
+
+#: apps/sshd/shell/main.c
+msgid "ciuki-shell: too many arguments\n"
+msgstr "ciuki-shell: troppi argomenti\n"
+
+#: apps/sshd/shell/main.c
+msgid "ciuki-shell: must run under the authenticated administrator's credential\n"
+msgstr "ciuki-shell: deve essere eseguita con le credenziali dell'amministratore autenticato\n"
+
+#: apps/sshd/shell/main.c
+msgid "ciuki-shell: administrator account required\n"
+msgstr "ciuki-shell: è richiesto un account amministratore\n"
+
+#: apps/sshd/shell/main.c
+#, c-format
+msgid "CiukiOS remote shell. Administrator account %s. Type help for the commands.\n"
+msgstr "Shell remota di CiukiOS. Account amministratore %s. Digitare help per l'elenco dei comandi.\n"
+
+#: apps/sshd/shell/paths.c
+msgid "argument with \\, : or .."
+msgstr "argomento contenente \\, : o .."
+
+#: apps/sshd/shell/paths.c
+msgid "one path only"
+msgstr "un solo percorso consentito"
+
+#: apps/sshd/shell/paths.c
+msgid "option not allowed"
+msgstr "opzione non consentita"
+
+#: apps/sshd/shell/paths.c
+msgid "scp needs -t or -f and a path"
+msgstr "scp richiede -t o -f e un percorso"
+
+#: apps/sshd/shell/paths.c
+msgid "destination outside /Documents or a profile, or protected"
+msgstr "destinazione esterna a /Documents o a un profilo, oppure protetta"
+
+#: apps/sshd/shell/paths.c
+msgid "protected source"
+msgstr "origine protetta"
+
+#: apps/sshd/shell/paths.c
+msgid "recursive transfer outside /Documents or a profile"
+msgstr "trasferimento ricorsivo esterno a /Documents o a un profilo"
+
+#: apps/sshd/shell/run.c
+msgid "no such program in /WINDOWS/COMMAND or /Programs"
+msgstr "programma non trovato in /WINDOWS/COMMAND o /Programs"
+
+#: apps/sshd/shell/run.c
+msgid "invalid program name"
+msgstr "nome di programma non valido"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "%s: cannot start: %s\n"
+msgstr "%s: impossibile avviare il programma: %s\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "%s: pipe: %s\n"
+msgstr "%s: pipe: %s\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "[%s started, pid %d; Ctrl-C ends it]\n"
+msgstr "[%s avviato, pid %d; Ctrl-C lo termina]\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "[%s ended: exit %d]\n"
+msgstr "[%s terminato: uscita %d]\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "[%s ended: signal %d]\n"
+msgstr "[%s terminato: segnale %d]\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "ciuki-ps: %s\n"
+msgstr "ciuki-ps: %s\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "ciuki-stop: %s\n"
+msgstr "ciuki-stop: %s\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "ciuki-stop: no process named %s\n"
+msgstr "ciuki-stop: nessun processo di nome %s\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "ciuki-stop: pid %lu is a SYSTEM process or its credential is unknown; refused\n"
+msgstr "ciuki-stop: il pid %lu è un processo SYSTEM o le sue credenziali sono sconosciute; operazione rifiutata\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "ciuki-stop: pid %lu: %s\n"
+msgstr "ciuki-stop: pid %lu: %s\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "ciuki-stop: SIGTERM sent to pid %lu\n"
+msgstr "ciuki-stop: SIGTERM inviato al pid %lu\n"
+
+#: apps/sshd/shell/screenshot.c
+#, c-format
+msgid "ciuki-screenshot: capture query: %s\n"
+msgstr "ciuki-screenshot: richiesta di acquisizione: %s\n"
+
+#: apps/sshd/shell/screenshot.c
+msgid "ciuki-screenshot: no panel\n"
+msgstr "ciuki-screenshot: nessun pannello disponibile\n"
+
+#: apps/sshd/shell/screenshot.c
+msgid "ciuki-screenshot: out of memory\n"
+msgstr "ciuki-screenshot: memoria insufficiente\n"
+
+#: apps/sshd/shell/screenshot.c
+#, c-format
+msgid "ciuki-screenshot: capture: %s\n"
+msgstr "ciuki-screenshot: acquisizione: %s\n"
+
+#: apps/sshd/shell/screenshot.c
+#, c-format
+msgid "ciuki-screenshot: %s: %s\n"
+msgstr "ciuki-screenshot: %s: %s\n"
+
+#: apps/sshd/shell/screenshot.c
+#, c-format
+msgid "ciuki-screenshot: write %s: %s\n"
+msgstr "ciuki-screenshot: scrittura di %s: %s\n"
+
+#: apps/sshd/shell/screenshot.c
+#, c-format
+msgid "ciuki-screenshot: %s (%ux%u, %u bytes)\n"
+msgstr "ciuki-screenshot: %s (%ux%u, %u byte)\n"

@@ -10,4 +10,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 int fm_native_version(const char *path, char *out, size_t cap);
+/* peversion.inc is marked in the files text domain: use that domain's strings here. */
+#include "../files/l10n.h"
 #include "../files/peversion.inc"

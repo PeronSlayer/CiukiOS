@@ -2,6 +2,7 @@
  * /Programs/viewer: the CiukiOS Image Viewer (desktop client, protocol v2).
  * Usage: viewer [--channel-fd=N] [--test=viewer] [path] */
 #include "viewer.h"
+#include "l10n.h"
 #include "../libprint/dialog.h"
 #include "wallpaper.h"
 #include "com_bridge.h"
@@ -53,7 +54,7 @@ static void print_request(void *arg,int setup)
     if (setup) cp_ui_setup(&m->printing,&m->ui);
     else {
         void *snapshot=viewer_print_snapshot(&m->app);
-        if(!snapshot)du_message(&m->ui,V_D_INFO,"Printing",strerror(errno),DU_DLG_ICON_WARNING,NULL,0,0,0);
+        if(!snapshot)du_message(&m->ui,V_D_INFO,_("Printing"),strerror(errno),DU_DLG_ICON_WARNING,NULL,0,0,0);
         else cp_ui_document(&m->printing,&m->ui,acc_basename(m->app.path),snapshot,viewer_print_render,viewer_print_release);
     }
 }
@@ -84,7 +85,7 @@ int main(int argc, char **argv)
     struct viewer_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
     char title[64]; int w, h;
-    acc_title(title, sizeof(title), "Image Viewer", path);
+    acc_title(title, sizeof(title), _("Image Viewer"), path);
     acc_window_size(VIEWER_W, VIEWER_H, &w, &h);
     if (test) { w = VIEWER_W; h = VIEWER_H; }
     if (du_window_open_resizable(&m->window, &m->ui, channel, w, h, title, 320, 240)) {

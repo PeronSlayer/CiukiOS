@@ -2,6 +2,7 @@
  * /Programs/serial: CiukiOS Serial Terminal (desktop client, protocol v2).
  * Usage: serial [--channel-fd=N] [--test=serial] [connection.cserial]. Ports: /dev/com1 .. /dev/com8 (f1-111 native COM ABI). */
 #include "serial.h"
+#include "l10n.h"
 #include <ciuki/com.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -64,7 +65,7 @@ int main(int argc, char **argv)
     if (!m) return 1;
     int w, h;
     acc_window_size(SERIAL_W, SERIAL_H, &w, &h);
-    if (du_window_open(&m->window, &m->ui, channel, w, h, "Serial Terminal")) {
+    if (du_window_open(&m->window, &m->ui, channel, w, h, _("Serial Terminal"))) {
         fprintf(stderr, "serial: desktop connection failed: %s\n", strerror(errno)); free(m); return 1;
     }
     serial_init(&m->app.term, serial_native_ops());
@@ -77,7 +78,7 @@ int main(int argc, char **argv)
         if (error >= 0) {
             error = serial_open_profile(&m->app, native_path);
         }
-        if (error < 0) du_message(&m->ui, SV_D_INFO, "Open Connection", m->app.term.message[0] ? m->app.term.message : strerror(-error), DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
+        if (error < 0) du_message(&m->ui, SV_D_INFO, _("Open Connection"), m->app.term.message[0] ? m->app.term.message : strerror(-error), DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
         serial_tick(&m->app, 0);
     }
     du_timer_start(&m->ui, SV_TIMER, 20000000ull, 1);   /* the port is polled every 20 ms */

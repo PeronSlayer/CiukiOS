@@ -694,27 +694,27 @@ unsigned rb_classify(const struct rb_policy *policy, uint32_t fixed, unsigned fl
 void rb_delete_prompt(unsigned count, int folder, const char *name, int recycle, char *title, size_t title_size, char *text, size_t text_size)
 {
     if (!count) {   /* Empty Recycle Bin when the number of items is not at hand */
-        snprintf(title, title_size, "Confirm Multiple File Delete");
-        snprintf(text, text_size, "Are you sure you want to delete all of the items in the Recycle Bin?");
+        snprintf(title, title_size, _("Confirm Multiple File Delete"));
+        snprintf(text, text_size, _("Are you sure you want to delete all of the items in the Recycle Bin?"));
     } else if (count > 1) {
-        snprintf(title, title_size, "Confirm Multiple File Delete");
-        snprintf(text, text_size, recycle ? "Are you sure you want to send these %u items to the Recycle Bin?" : "Are you sure you want to delete these %u items?", count);
+        snprintf(title, title_size, _("Confirm Multiple File Delete"));
+        snprintf(text, text_size, recycle ? _("Are you sure you want to send these %u items to the Recycle Bin?") : _("Are you sure you want to delete these %u items?"), count);
     } else if (folder) {
-        snprintf(title, title_size, "Confirm Folder Delete");
-        snprintf(text, text_size, recycle ? "Are you sure you want to remove the folder '%.120s' and move all its contents to the Recycle Bin?" :
-                 "Are you sure you want to remove the folder '%.120s' and all its contents?", name);
+        snprintf(title, title_size, _("Confirm Folder Delete"));
+        snprintf(text, text_size, recycle ? _("Are you sure you want to remove the folder '%.120s' and move all its contents to the Recycle Bin?") :
+                 _("Are you sure you want to remove the folder '%.120s' and all its contents?"), name);
     } else {
-        snprintf(title, title_size, "Confirm File Delete");
-        snprintf(text, text_size, recycle ? "Are you sure you want to send '%.120s' to the Recycle Bin?" : "Are you sure you want to delete '%.120s'?", name);
+        snprintf(title, title_size, _("Confirm File Delete"));
+        snprintf(text, text_size, recycle ? _("Are you sure you want to send '%.120s' to the Recycle Bin?") : _("Are you sure you want to delete '%.120s'?"), name);
     }
 }
 const char *rb_refusal_text(int reason)
 {
     switch (reason) {
-    case RB_REFUSE_LARGE: return "is too large for the Recycle Bin and was not deleted.\nIncrease the Recycle Bin's maximum size, or hold Shift while you delete to remove it permanently.";
-    case RB_REFUSE_LONG: return "has a path that is too long for the Recycle Bin and was not deleted.\nHold Shift while you delete to remove it permanently.";
-    case RB_REFUSE_UNKNOWN: return "cannot be restored because its original location is not known.\nDrag it out of the Recycle Bin instead.";
-    default: return "was not deleted.";
+    case RB_REFUSE_LARGE: return _("is too large for the Recycle Bin and was not deleted.\nIncrease the Recycle Bin's maximum size, or hold Shift while you delete to remove it permanently.");
+    case RB_REFUSE_LONG: return _("has a path that is too long for the Recycle Bin and was not deleted.\nHold Shift while you delete to remove it permanently.");
+    case RB_REFUSE_UNKNOWN: return _("cannot be restored because its original location is not known.\nDrag it out of the Recycle Bin instead.");
+    default: return _("was not deleted.");
     }
 }
 

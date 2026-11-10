@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "gfxdemo.h"
+#include "l10n.h"
 #include "../desktop/rows.h"
 #include "../accessories/acc.h"
 #include "fps.h"
@@ -359,7 +360,7 @@ int main(int argc,char **argv)
         free(r);return 1;
     }
     int width,height;acc_window_size(760,660,&width,&height);
-    if (du_window_open_resizable(&r->window,&r->ui,channel,width,height,"Graphics Demo",560,360)) {
+    if (du_window_open_resizable(&r->window,&r->ui,channel,width,height,_("Graphics Demo"),560,360)) {
         fprintf(stderr,"gfxdemo: desktop connection failed: %s\n",strerror(errno)); free(r->portrait);free(r);return 1;
     }
     du_help_topic(&r->ui, "gfxdemo");   /* G15: F1 opens this program's Help topic */

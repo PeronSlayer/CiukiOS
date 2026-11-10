@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Serial Terminal model: connection, keyboard, capture, text and XMODEM transfers. */
 #include "serial.h"
+#include "l10n.h"
 #if !defined(__linux__) && !defined(__APPLE__)
 #include <unistd.h>
 #else
@@ -62,10 +63,10 @@ int serial_connect(struct serial_term *t)
 {
     if (t->connected) return 0;
     int r = t->ops.open(t->ops.ctx, t->port);
-    if (r) { snprintf(t->message, sizeof(t->message), "COM%u could not be opened: %s", t->port, r == -EBUSY ? "the port is in use" : r == -ENOENT || r == -ENODEV ? "there is no such port" : "an error occurred"); return r; }
+    if (r) { snprintf(t->message, sizeof(t->message), r == -EBUSY ? _("COM%u could not be opened: the port is in use") : r == -ENOENT || r == -ENODEV ? _("COM%u could not be opened: there is no such port") : _("COM%u could not be opened: an error occurred"), t->port); return r; }
     r = t->ops.configure(t->ops.ctx, &t->line);
     if (!r && t->ops.modem) r = t->ops.modem(t->ops.ctx, t->outputs);
-    if (r) { t->ops.close(t->ops.ctx); snprintf(t->message, sizeof(t->message), "COM%u could not be set up", t->port); return r; }
+    if (r) { t->ops.close(t->ops.ctx); snprintf(t->message, sizeof(t->message), _("COM%u could not be set up"), t->port); return r; }
     t->connected = 1; t->tx_head = t->tx_count = 0; t->message[0] = 0;
     return 0;
 }
@@ -73,13 +74,13 @@ void serial_disconnect(struct serial_term *t)
 {
     if (!t->connected) return;
     if (t->call!=SERIAL_CALL_NONE && t->ops.modem && t->ops.modem(t->ops.ctx,t->outputs & ~SERIAL_DTR))
-        snprintf(t->message,sizeof(t->message),"The modem did not accept the DTR hang-up");
+        snprintf(t->message,sizeof(t->message),_("The modem did not accept the DTR hang-up"));
     t->call=SERIAL_CALL_NONE; t->call_ms=t->response_length=0; t->carrier_seen=0;
     if (t->xm_active) {      /* a transfer cannot outlive the connection */
         serial_xmodem_cancel(t); xmodem_cancel(&t->xm);
         if (t->xm_file) { fclose(t->xm_file); t->xm_file = NULL; }
         if (!t->xm_sending && !t->transfer) remove(t->xm_path);
-        snprintf(t->message, sizeof(t->message), "Transfer cancelled: the port was closed");
+        snprintf(t->message, sizeof(t->message), _("Transfer cancelled: the port was closed"));
         t->xm_active = 0;
         if (t->transfer_temp[0]) { remove(t->transfer_temp);t->transfer_temp[0]=0; }
         free(t->transfer);t->transfer=NULL;
@@ -145,10 +146,10 @@ static int call_begin(struct serial_term *t,int answering)
     int e=serial_connect(t); if (e) return e;
     e=serial_set_modem(t,t->outputs|SERIAL_DTR);
     if (e) { serial_disconnect(t); return e; }
-    static const uint8_t init[]="ATQ0V1E0&D2&C1S0=0\r";
+    static const uint8_t init[]="ATQ0V1E0&D2&C1S0=0\r";   /* l10n-ignore */
     queue_bytes(t,init,sizeof(init)-1);
     t->call=SERIAL_CALL_INIT; t->answering=answering; t->call_ms=t->response_length=0; t->carrier_seen=0;
-    snprintf(t->message,sizeof(t->message),"Initializing modem"); return 0;
+    snprintf(t->message,sizeof(t->message),_("Initializing modem")); return 0;
 }
 int serial_dial(struct serial_term *t,const char *phone)
 {
@@ -168,15 +169,15 @@ static void call_line(struct serial_term *t)
     const char *s=t->response;
     if (t->call==SERIAL_CALL_INIT && !strcmp(s,"OK")) {
         char command[40]; int n=t->answering ? snprintf(command,sizeof(command),"ATA\r") : snprintf(command,sizeof(command),"ATDT%s\r",t->phone);
-        if (n<0 || (size_t)n>=sizeof(command) || queue_bytes(t,(const uint8_t *)command,(size_t)n)!=(size_t)n) { call_fail(t,"The modem command queue is full"); return; }
+        if (n<0 || (size_t)n>=sizeof(command) || queue_bytes(t,(const uint8_t *)command,(size_t)n)!=(size_t)n) { call_fail(t,_("The modem command queue is full")); return; }
         t->call=SERIAL_CALL_DIAL; t->call_ms=0;
-        snprintf(t->message,sizeof(t->message),"%s",t->answering ? "Answering call" : "Dialling");
+        snprintf(t->message,sizeof(t->message),"%s",t->answering ? _("Answering call") : _("Dialling"));
     } else if (t->call==SERIAL_CALL_DIAL && !strncmp(s,"CONNECT",7) && (!s[7] || s[7]==' ')) {
         t->call=SERIAL_CALL_ONLINE; t->call_ms=0;
-        snprintf(t->message,sizeof(t->message),"Modem %s",s);
+        snprintf(t->message,sizeof(t->message),_("Modem %s"),s);
     } else if (!strcmp(s,"BUSY") || !strcmp(s,"NO CARRIER") || !strcmp(s,"NO DIALTONE") ||
                !strcmp(s,"NO DIAL TONE") || !strcmp(s,"NO ANSWER") || !strcmp(s,"ERROR")) {
-        char why[96]; snprintf(why,sizeof(why),"Modem: %s",s); call_fail(t,why);
+        char why[96]; snprintf(why,sizeof(why),_("Modem: %s"),s); call_fail(t,why);
     }
     t->response_length=0;
 }
@@ -187,7 +188,7 @@ static size_t call_input(struct serial_term *t,const uint8_t *p,size_t n)
         uint8_t ch=p[i++];
         if (ch=='\r' || ch=='\n') { if (t->response_length) call_line(t); }
         else if (ch>=32 && ch<127) {
-            if (t->response_length==sizeof(t->response)-1) { call_fail(t,"The modem response is too long"); break; }
+            if (t->response_length==sizeof(t->response)-1) { call_fail(t,_("The modem response is too long")); break; }
             t->response[t->response_length++]=(char)ch;
         }
     }
@@ -381,10 +382,10 @@ static void transfer_finish(struct serial_term *t,unsigned elapsed_ms)
         if(!t->xm_sending && x->state==1 && !bad && rename(t->transfer_temp,t->xm_path))bad=1;
         if(bad)x->state=-1;
         if(t->transfer_temp[0]) { remove(t->transfer_temp);t->transfer_temp[0]=0; }
-        snprintf(t->message,sizeof(t->message),"Transfer %s: %u bytes",x->state==1 ? "complete" : x->state==-2 ? "cancelled" : "failed",x->position);
+        snprintf(t->message,sizeof(t->message),x->state==1 ? _("Transfer complete: %u bytes") : x->state==-2 ? _("Transfer cancelled: %u bytes") : _("Transfer failed: %u bytes"),x->position);
     }
     if(!t->xm_sending && x->state==1 && (t->xm_linger_ms+=elapsed_ms)<3000)return;
-    snprintf(t->message,sizeof(t->message),"Transfer %s: %u file(s)",x->state==1 ? "complete" : x->state==-2 ? "cancelled" : "failed",x->files);
+    snprintf(t->message,sizeof(t->message),x->state==1 ? P_("Transfer complete: %u file","Transfer complete: %u files",x->files) : x->state==-2 ? P_("Transfer cancelled: %u file","Transfer cancelled: %u files",x->files) : P_("Transfer failed: %u file","Transfer failed: %u files",x->files),x->files);
     free(t->transfer);t->transfer=NULL;t->xm_active=0;batch_clear(t);
 }
 static void deliver(struct serial_term *,const uint8_t *,size_t);
@@ -402,7 +403,7 @@ static void automatic_input(struct serial_term *t,const uint8_t *data,size_t n)
             t->zdetect[t->zdetect_used++]=c;
             if (t->zdetect_used==sizeof(init)) {
                 int e=serial_receive_files(t,t->receive_folder,TRANSFER_ZMODEM);
-                if (e) { deliver(t,t->zdetect,t->zdetect_used);t->zdetect_used=0;snprintf(t->message,sizeof(t->message),"Automatic receive: %s",strerror(-e));continue; }
+                if (e) { deliver(t,t->zdetect,t->zdetect_used);t->zdetect_used=0;snprintf(t->message,sizeof(t->message),_("Automatic receive: %s"),strerror(-e));continue; }
                 (void)transfer_input(t->transfer,t->zdetect,t->zdetect_used);t->zdetect_used=0;
                 (void)transfer_input(t->transfer,data+i+1,n-i-1);transfer_drain(t);return;
             }
@@ -426,12 +427,12 @@ static void xm_finish_if_done(struct serial_term *t, unsigned elapsed_ms)
     if (!t->xm_active || !xmodem_finished(&t->xm) || t->xm.pending_length) return;
     if (!t->xm_sending && t->xm.state == XM_DONE && (t->xm_linger_ms += elapsed_ms) < XM_LINGER_MS) {   /* the file is complete: close it now, stay quiet-ready */
         if (t->xm_file) { fclose(t->xm_file); t->xm_file = NULL; }
-        snprintf(t->message, sizeof(t->message), "Transfer complete: %s", t->xm.message);
+        snprintf(t->message, sizeof(t->message), _("Transfer complete: %s"), t->xm.message);
         return;
     }
     t->xm_linger_ms = 0;
     if (t->xm_file) { fclose(t->xm_file); t->xm_file = NULL; }
-    snprintf(t->message, sizeof(t->message), "%s: %s", t->xm.state == XM_DONE ? "Transfer complete" : t->xm.state == XM_CANCELLED ? "Transfer cancelled" : "Transfer failed", t->xm.message);
+    snprintf(t->message, sizeof(t->message), t->xm.state == XM_DONE ? _("Transfer complete: %s") : t->xm.state == XM_CANCELLED ? _("Transfer cancelled: %s") : _("Transfer failed: %s"), t->xm.message);
     if ((t->xm.state == XM_FAILED || t->xm.state == XM_CANCELLED) && !t->xm_sending) remove(t->xm_path);   /* never leave a half-received file */
     t->xm_active = 0;
 }
@@ -442,7 +443,7 @@ static void flush_output(struct serial_term *t)
         uint8_t chunk[256]; size_t n = t->tx_count < sizeof(chunk) ? t->tx_count : sizeof(chunk);
         for (size_t i = 0; i < n; i++) chunk[i] = t->tx[(t->tx_head + i) % SERIAL_TX];
         int w = t->ops.write(t->ops.ctx, chunk, n);
-        if (w <= 0) { if (w < 0) { snprintf(t->message, sizeof(t->message), "The port reported a write error"); t->tx_count = 0; } break; }
+        if (w <= 0) { if (w < 0) { snprintf(t->message, sizeof(t->message), _("The port reported a write error")); t->tx_count = 0; } break; }
         t->tx_head = (t->tx_head + (unsigned)w) % SERIAL_TX; t->tx_count -= (unsigned)w; t->transmitted += (uint64_t)w;
     }
 }
@@ -464,11 +465,11 @@ void serial_pump(struct serial_term *t, unsigned elapsed_ms)
     if (!t->connected) return;
     if (t->call==SERIAL_CALL_INIT || t->call==SERIAL_CALL_DIAL) {
         unsigned limit=t->call==SERIAL_CALL_INIT ? 5000u : 60000u;
-        if (elapsed_ms>=limit-t->call_ms) { call_fail(t,"Modem call timed out"); return; }
+        if (elapsed_ms>=limit-t->call_ms) { call_fail(t,_("Modem call timed out")); return; }
         t->call_ms+=elapsed_ms;
     }
     if (t->ops.status && t->ops.status(t->ops.ctx, &t->status)) {
-        snprintf(t->message, sizeof(t->message), "The port status is unavailable");
+        snprintf(t->message, sizeof(t->message), _("The port status is unavailable"));
         if (t->outputs & SERIAL_RTS_CTS) {
             /* A quarantined port blocks I/O, not local transfer completion. */
             if (t->transfer) { transfer_drain(t); transfer_finish(t, 0); }
@@ -478,7 +479,7 @@ void serial_pump(struct serial_term *t, unsigned elapsed_ms)
     }
     if (t->call==SERIAL_CALL_ONLINE && t->ops.status) {
         if (t->status.modem & 0x80) t->carrier_seen=1;
-        else if (t->carrier_seen) { call_fail(t,"Modem: NO CARRIER"); return; }
+        else if (t->carrier_seen) { call_fail(t,_("Modem: NO CARRIER")); return; }
     }
     /* Hardware backpressure is not a lost packet. Keep protocol timers still
      * while bytes wait for CTS, including bytes already queued in the driver. */
@@ -509,10 +510,10 @@ void serial_pump(struct serial_term *t, unsigned elapsed_ms)
         } else automatic_input(t, buffer, (size_t)n);
         if (n < (int)sizeof(buffer)) break;
     }
-    if (n < 0) { snprintf(t->message, sizeof(t->message), "The port reported a read error"); }
+    if (n < 0) { snprintf(t->message, sizeof(t->message), _("The port reported a read error")); }
     if(t->transfer) {
         transfer_tick(t->transfer,elapsed_ms);transfer_drain(t);
-        if(!t->transfer->state)snprintf(t->transfer->message,sizeof(t->transfer->message),"%s %u bytes",t->xm_sending ? "Sending" : "Receiving",t->transfer->position);
+        if(!t->transfer->state)snprintf(t->transfer->message,sizeof(t->transfer->message),t->xm_sending ? _("Sending %u bytes") : _("Receiving %u bytes"),t->transfer->position);
         transfer_finish(t,elapsed_ms);
     }
     else if (t->xm_active) {
@@ -541,8 +542,8 @@ void serial_clear(struct serial_term *t) { screen_clear(&t->screen); t->scroll_b
 void serial_status_line(const struct serial_term *t, char *out, size_t size)
 {
     char fmt[8]; serial_format_text(&t->line, fmt, sizeof(fmt));
-    if (!t->connected) { snprintf(out, size, "Disconnected   COM%u %u %s%s%s", t->port, t->line.baud, fmt, t->message[0] ? "   " : "", t->message); return; }
-    const char *state=t->call==SERIAL_CALL_INIT ? "Initializing" : t->call==SERIAL_CALL_DIAL ? "Calling" : "Connected";
+    if (!t->connected) { snprintf(out, size, _("Disconnected   COM%u %u %s%s%s"), t->port, t->line.baud, fmt, t->message[0] ? "   " : "", t->message); return; }
+    const char *state=t->call==SERIAL_CALL_INIT ? _("Initializing") : t->call==SERIAL_CALL_DIAL ? _("Calling") : _("Connected");
     snprintf(out, size, "%s   COM%u %u %s   %s %s %s %s   RX %llu  TX %llu%s%s%s", state,t->port, t->line.baud, fmt,
              t->outputs & SERIAL_DTR ? "DTR" : "dtr", t->outputs & SERIAL_RTS ? "RTS" : "rts", t->status.modem & 0x10 ? "CTS" : "cts", t->status.modem & 0x20 ? "DSR" : "dsr",
              (unsigned long long)t->received, (unsigned long long)t->transmitted, t->capture ? "   CAPTURE" : "",

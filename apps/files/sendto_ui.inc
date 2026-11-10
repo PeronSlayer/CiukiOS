@@ -49,7 +49,7 @@ static int send_service_prepare(void *ctx)
     if(e)a->job.error=-e;return e==-ECANCELED?0:e;
 }
 static void briefcase_default(struct files_operations *o)
-{ if(!o->service_root[0])profile_child(o->service_root,sizeof(o->service_root),"Desktop/My Briefcase"); }
+{ if(!o->service_root[0])profile_child(o->service_root,sizeof(o->service_root),"Desktop/My Briefcase"); }  /* l10n-ignore */
 static int send_service_start(struct files_app *a,int service)
 {
     struct files_operations *o=operations(a);if(!o)return -ENOMEM;
@@ -67,10 +67,10 @@ static int operations_finished(struct files_app *a)
     int service=o->service;o->service=0;operations_paths_free(o);
     if(a->job.state==FM_FAILED) {
         if(service==OP_SERVICE_MAIL && a->job.error==ENOENT)
-            du_message(a->ui,D_INFO,"Mail Recipient","No default mail client is registered. Install a mail application and register it under Software\\Clients\\Mail.",DU_DLG_ICON_INFO,NULL,0,0,0);
+            du_message(a->ui,D_INFO,_("Mail Recipient"),_("No default mail client is registered. Install a mail application and register it under Software\\Clients\\Mail."),DU_DLG_ICON_INFO,NULL,0,0,0);
         else if(service==OP_SERVICE_MAIL && a->job.error==ENOTSUP)
-            du_message(a->ui,D_INFO,"Mail Recipient","The default mail client has neither a native draft command nor a registered Simple MAPI DLLPath. Install or repair its mail integration.",DU_DLG_ICON_INFO,NULL,0,0,0);
-        else error_box(a,service==OP_SERVICE_MAIL?"Mail Recipient":"Briefcase","Cannot complete the operation:",-a->job.error);
+            du_message(a->ui,D_INFO,_("Mail Recipient"),_("The default mail client has neither a native draft command nor a registered Simple MAPI DLLPath. Install or repair its mail integration."),DU_DLG_ICON_INFO,NULL,0,0,0);
+        else error_box(a,service==OP_SERVICE_MAIL?_("Mail Recipient"):_("Briefcase"),_("Cannot complete the operation:"),-a->job.error);
     } else if(a->job.state==FM_DONE && service==OP_SERVICE_MAIL) {
         int e=operation_spawn_record(a,&o->mail_record);
         if(e<0) { a->model.fs.unlink(a->model.fs.ctx,o->draft);o->draft[0]=0;error_box(a,"Mail Recipient","Cannot open the mail draft:",e); }
@@ -84,7 +84,7 @@ static void briefcase_select(struct files_app *a)
     if(i<o->briefcase.count) {
         du_set_text(&d->items[10],o->briefcase.records[i].source);
         snprintf(d->text,sizeof(d->text),"%s. Updates copy changed files in either direction. When both changed, choose the original or Briefcase copy.",fm_briefcase_state_name(o->briefcase_states[i]));
-    } else { du_set_text(&d->items[10],"");snprintf(d->text,sizeof(d->text),"This Briefcase has no related files. Use Send To > Briefcase to add files or folders."); }
+    } else { du_set_text(&d->items[10],"");snprintf(d->text,sizeof(d->text),_("This Briefcase has no related files. Use Send To > Briefcase to add files or folders.")); }
     for(unsigned k=0;k<8;k++)if(k!=1 && k!=2 && k!=7)d->items[k].disabled=i>=o->briefcase.count;
     du_invalidate(a->ui,d->box);
 }
@@ -101,7 +101,7 @@ static int briefcase_accept(struct du_ui *u,int button,void *ctx)
     char *native=malloc(FM_PATH);if(!native)return 1;
     int e=fm_posix_path(native,u->dialog.items[9].text);
     if(!e && !native[0])e=-EINVAL;
-    if(e) { snprintf(u->dialog.text,sizeof(u->dialog.text),"Choose an absolute Briefcase folder.");free(native);return 1; }
+    if(e) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Choose an absolute Briefcase folder."));free(native);return 1; }
     /* A changed folder must publish its own list before any action uses a
      * row index. The old sheet's row must never modify another Briefcase. */
     o->briefcase_button=fm_same_path(native,o->briefcase.root)?button:-1;
@@ -112,19 +112,20 @@ static int briefcase_accept(struct du_ui *u,int button,void *ctx)
 static void briefcase_dialog(struct files_app *a)
 {
     struct files_operations *o=a->operations;
-    static const char *const buttons[]={"&Update","Close","Update &All","Use &Original","Use &Briefcase","&Split","&Find Original","O&pen Briefcase"};
-    du_message(a->ui,D_OP_BRIEFCASE,"Briefcase - Update Status","",0,buttons,4,0,1);
+    static const char *const buttons[]={N_("&Update"),N_("Close"),N_("Update &All"),N_("Use &Original"),N_("Use &Briefcase"),N_("&Split"),N_("&Find Original"),N_("O&pen Briefcase")};
+    const char *first_buttons[4]={_(buttons[0]),_(buttons[1]),_(buttons[2]),_(buttons[3])};
+    du_message(a->ui,D_OP_BRIEFCASE,_("Briefcase - Update Status"),"",0,first_buttons,4,0,1);
     struct du_dialog *d=&a->ui->dialog;int w=a->width-12<690?a->width-12:690,h=a->height-12<410?a->height-12:410;
     d->box=(struct du_rect){(a->width-w)/2,(a->height-h)/2,w,h};
-    for(unsigned i=4;i<8;i++)bin_control(a,i,DU_BUTTON,buttons[i],0,0,1,1)->id=d->items[0].id-(int)i;
+    for(unsigned i=4;i<8;i++)bin_control(a,i,DU_BUTTON,_(buttons[i]),0,0,1,1)->id=d->items[0].id-(int)i;
     d->buttons=8;int bw=(w-24)/4;
     for(unsigned i=0;i<8;i++)d->items[i].box=(struct du_rect){d->box.x+12+(int)(i%4)*bw,d->box.y+h-60+(int)(i/4)*28,bw-4,23};
-    bin_control(a,11,DU_LABEL,"Briefcase &folder:",12,82,115,22);
+    bin_control(a,11,DU_LABEL,_("Briefcase &folder:"),12,82,115,22);
     bin_control(a,9,DU_EDIT,o->service_root,132,82,w-144,22);
     struct du_widget *list=bin_control(a,8,DU_LISTVIEW,"",12,112,w-24,h-224);
-    list->view=DU_DETAILS;list->column_count=2;list->columns[0]=(struct du_column){"Name",(w-28)/2,0};list->columns[1]=(struct du_column){"Update status",(w-28)/2,0};
+    list->view=DU_DETAILS;list->column_count=2;list->columns[0]=(struct du_column){_("Name"),(w-28)/2,0};list->columns[1]=(struct du_column){_("Update status"),(w-28)/2,0};
     list->items=o->briefcase_rows;list->count=o->briefcase.count;list->active=o->briefcase_index<o->briefcase.count?o->briefcase_index:0;list->selection_active=1;
-    bin_control(a,12,DU_LABEL,"Original:",12,h-100,64,22);
+    bin_control(a,12,DU_LABEL,_("Original:"),12,h-100,64,22);
     bin_control(a,10,DU_LABEL,"",80,h-100,w-92,34);
     d->focus=8;d->accept=briefcase_accept;d->accept_ctx=a;d->on_event=briefcase_event;
     briefcase_select(a);

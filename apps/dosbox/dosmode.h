@@ -16,6 +16,7 @@
  * SPDX-License-Identifier: MIT */
 #ifndef CIUKI_DOSBOX_DOSMODE_H
 #define CIUKI_DOSBOX_DOSMODE_H
+#include "../../sdk/libciuki/intl_runtime.h"   /* D_() */
 #include "program.h"
 #include <ctype.h>
 #include <stdlib.h>
@@ -30,7 +31,7 @@
 /* Restart in MS-DOS mode with the current configuration: Windows 98's
  * "Exit To Dos" PIF ran DOSSTART.BAT; CiukiOS runs one from the user's own
  * private C: when it exists. */
-#define DOSBOX_DOSSTART_LINE "IF EXIST C:\\DOSSTART.BAT C:\\DOSSTART.BAT"
+#define DOSBOX_DOSSTART_LINE "IF EXIST C:\\DOSSTART.BAT C:\\DOSSTART.BAT"   /* l10n-ignore */
 /* Key events beyond the G17 profile's: every mapped line, typed. */
 #define DOSBOX_DOSMODE_KEYS (4u*(2u*DOSBOX_DOSMODE_TEXT+2u*DOSBOX_DOSMODE_LINES*8u+64u))
 
@@ -71,12 +72,18 @@ static const char *const dm_cd[]={"OAKCDROM.SYS","VIDE-CDD.SYS","VIDECDD.SYS","A
     "UDVD2.SYS","XCDROM.SYS","GSCDROM.SYS","SBIDE.SYS","AOATAPI.SYS","MTMCDAI.SYS","ECSCDIDE.SYS","SSCDROM.SYS","TEAC_CDI.SYS",NULL};
 static const char *const dm_own[]={"CIUKIDF.SYS","CIUKIEMM.SYS",NULL};
 static const char *const dm_codepage[]={"DISPLAY.SYS","COUNTRY.SYS","KEYBOARD.SYS","PRINTER.SYS",NULL};
-#define DM_XMS "CiukiOS provides XMS and the HMA (the VMM's memory manager)."
-#define DM_EMS "CiukiOS provides EMS and upper memory blocks (the VMM's memory manager)."
-#define DM_MOUSE "CiukiOS provides the mouse (INT 33h, with the wheel)."
-#define DM_CD "CiukiOS provides CD-ROM access (MSCDEX 2.23)."
-#define DM_CACHE "CiukiOS caches the disks."
-#define DM_FLOW "Batch labels, GOTO, SHIFT and parameters are not available: each line is typed at the prompt."
+static inline const char *dm_text_xms(void) { return D_("dosbox", N_("CiukiOS provides XMS and the HMA (the VMM's memory manager).")); }
+#define DM_XMS dm_text_xms()
+static inline const char *dm_text_ems(void) { return D_("dosbox", N_("CiukiOS provides EMS and upper memory blocks (the VMM's memory manager).")); }
+#define DM_EMS dm_text_ems()
+static inline const char *dm_text_mouse(void) { return D_("dosbox", N_("CiukiOS provides the mouse (INT 33h, with the wheel).")); }
+#define DM_MOUSE dm_text_mouse()
+static inline const char *dm_text_cd(void) { return D_("dosbox", N_("CiukiOS provides CD-ROM access (MSCDEX 2.23).")); }
+#define DM_CD dm_text_cd()
+static inline const char *dm_text_cache(void) { return D_("dosbox", N_("CiukiOS caches the disks.")); }
+#define DM_CACHE dm_text_cache()
+static inline const char *dm_text_flow(void) { return D_("dosbox", N_("Batch labels, GOTO, SHIFT and parameters are not available: each line is typed at the prompt.")); }
+#define DM_FLOW dm_text_flow()
 static inline unsigned dm_driver(const char *value, const char **reason)
 {
     char name[16]; dm_base(value,name,0);
@@ -84,13 +91,13 @@ static inline unsigned dm_driver(const char *value, const char **reason)
     if (dm_in(name,dm_ems)) { *reason=DM_EMS; return DOSBOX_DM_PROVIDED; }
     if (dm_in(name,dm_mouse)) { *reason=DM_MOUSE; return DOSBOX_DM_PROVIDED; }
     if (dm_in(name,dm_cd)) { *reason=DM_CD; return DOSBOX_DM_PROVIDED; }
-    if (dm_in(name,dm_own)) { *reason="The session already loads this CiukiOS driver."; return DOSBOX_DM_PROVIDED; }
+    if (dm_in(name,dm_own)) { *reason=D_("dosbox", N_("The session already loads this CiukiOS driver.")); return DOSBOX_DM_PROVIDED; }
     if (!strcmp(name,"SMARTDRV.EXE") || !strcmp(name,"SMARTDRV.SYS")) { *reason=DM_CACHE; return DOSBOX_DM_PROVIDED; }
-    if (!strcmp(name,"ANSI.SYS") || !strcmp(name,"NANSI.SYS")) { *reason="No ANSI console driver is loaded in the session."; return DOSBOX_DM_UNSUPPORTED; }
-    if (!strcmp(name,"SETVER.EXE")) { *reason="The DOS version table cannot be changed."; return DOSBOX_DM_UNSUPPORTED; }
-    if (dm_in(name,dm_codepage)) { *reason="The session uses code page 437."; return DOSBOX_DM_UNSUPPORTED; }
-    if (!strcmp(name,"DBLSPACE.SYS") || !strcmp(name,"DRVSPACE.SYS")) { *reason="Compressed drives are not supported."; return DOSBOX_DM_UNSUPPORTED; }
-    *reason="CiukiOS cannot load DOS device drivers into the session."; return DOSBOX_DM_UNSUPPORTED;
+    if (!strcmp(name,"ANSI.SYS") || !strcmp(name,"NANSI.SYS")) { *reason=D_("dosbox", N_("No ANSI console driver is loaded in the session.")); return DOSBOX_DM_UNSUPPORTED; }
+    if (!strcmp(name,"SETVER.EXE")) { *reason=D_("dosbox", N_("The DOS version table cannot be changed.")); return DOSBOX_DM_UNSUPPORTED; }
+    if (dm_in(name,dm_codepage)) { *reason=D_("dosbox", N_("The session uses code page 437.")); return DOSBOX_DM_UNSUPPORTED; }
+    if (!strcmp(name,"DBLSPACE.SYS") || !strcmp(name,"DRVSPACE.SYS")) { *reason=D_("dosbox", N_("Compressed drives are not supported.")); return DOSBOX_DM_UNSUPPORTED; }
+    *reason=D_("dosbox", N_("CiukiOS cannot load DOS device drivers into the session.")); return DOSBOX_DM_UNSUPPORTED;
 }
 /* A program the session or the VMM already provides (AUTOEXEC.BAT and
  * INSTALL=): typing it would load a second, competing owner. */
@@ -100,8 +107,8 @@ static inline const char *dm_provided_program(const char *command)
     if (!strcmp(name,"MSCDEX") || !strcmp(name,"SHSUCDX")) return DM_CD;
     if (!strcmp(name,"MOUSE") || !strcmp(name,"CTMOUSE") || !strcmp(name,"LMOUSE")) return DM_MOUSE;
     if (!strcmp(name,"SMARTDRV") || !strcmp(name,"LBACACHE")) return DM_CACHE;
-    if (!strcmp(name,"DOSKEY")) return "The CiukiDOS shell keeps a command history.";
-    if (!strcmp(name,"SHARE")) return "The session already loads SHARE.";
+    if (!strcmp(name,"DOSKEY")) return D_("dosbox", N_("The CiukiDOS shell keeps a command history."));
+    if (!strcmp(name,"SHARE")) return D_("dosbox", N_("The session already loads SHARE."));
     if (!strcmp(name,"HIMEM") || !strcmp(name,"HIMEMX")) return DM_XMS;
     if (!strcmp(name,"EMM386") || !strcmp(name,"JEMM386") || !strcmp(name,"JEMMEX")) return DM_EMS;
     return NULL;
@@ -118,10 +125,10 @@ static inline unsigned dm_number(const char *s, unsigned *value)
 static inline unsigned dm_config(const char *s, char typed[DOSBOX_COMMAND_MAX+1], const char **reason)
 {
     typed[0]=0;
-    if (!*s) { *reason="Empty line."; return DOSBOX_DM_IGNORED; }
+    if (!*s) { *reason=D_("dosbox", N_("Empty line.")); return DOSBOX_DM_IGNORED; }
     if (*s==';' || dm_word(s,"REM")) { *reason="Comment."; return DOSBOX_DM_IGNORED; }
     if (*s=='[' || dm_word(s,"MENUITEM") || dm_word(s,"MENUDEFAULT") || dm_word(s,"MENUCOLOR") ||
-        dm_word(s,"SUBMENU") || dm_word(s,"INCLUDE")) { *reason="Startup menus are not available in CiukiDOS mode."; return DOSBOX_DM_UNSUPPORTED; }
+        dm_word(s,"SUBMENU") || dm_word(s,"INCLUDE")) { *reason=D_("dosbox", N_("Startup menus are not available in CiukiDOS mode.")); return DOSBOX_DM_UNSUPPORTED; }
     char name[16]; size_t n=0;
     while (s[n] && s[n]!='=' && s[n]!=' ' && s[n]!='?' && n<15) { name[n]=(char)toupper((unsigned char)s[n]); n++; }
     name[n]=0;
@@ -131,47 +138,47 @@ static inline unsigned dm_config(const char *s, char typed[DOSBOX_COMMAND_MAX+1]
     if (assigned) value++;
     while (*value==' ') value++;
     unsigned number;
-    if (!strcmp(name,"DOS") && assigned) { *reason="The session keeps DOS=UMB,LOW: the kernel stays in conventional memory, upper memory is linked."; return DOSBOX_DM_PROVIDED; }
+    if (!strcmp(name,"DOS") && assigned) { *reason=D_("dosbox", N_("The session keeps DOS=UMB,LOW: the kernel stays in conventional memory, upper memory is linked.")); return DOSBOX_DM_PROVIDED; }
     if ((!strcmp(name,"FILES") || !strcmp(name,"FILESHIGH")) && assigned && dm_number(value,&number) && number) {
-        *reason=number<=DOSBOX_SESSION_FILES ? "The session provides FILES=40." : "The session provides FILES=40; more open files are not available.";
+        *reason=number<=DOSBOX_SESSION_FILES ? D_("dosbox", N_("The session provides FILES=40.")) : D_("dosbox", N_("The session provides FILES=40; more open files are not available."));
         return number<=DOSBOX_SESSION_FILES ? DOSBOX_DM_PROVIDED : DOSBOX_DM_UNSUPPORTED;
     }
     if ((!strcmp(name,"FCBS") || !strcmp(name,"FCBSHIGH")) && assigned && dm_number(value,&number) && number) {
-        *reason=number<=DOSBOX_SESSION_FCBS ? "The session provides FCBS=16." : "The session provides FCBS=16; more FCBs are not available.";
+        *reason=number<=DOSBOX_SESSION_FCBS ? D_("dosbox", N_("The session provides FCBS=16.")) : D_("dosbox", N_("The session provides FCBS=16; more FCBs are not available."));
         return number<=DOSBOX_SESSION_FCBS ? DOSBOX_DM_PROVIDED : DOSBOX_DM_UNSUPPORTED;
     }
-    if ((!strcmp(name,"BUFFERS") || !strcmp(name,"BUFFERSHIGH")) && assigned && dm_number(value,&number)) { *reason="CiukiOS caches the disks; the session keeps BUFFERS=10."; return DOSBOX_DM_PROVIDED; }
+    if ((!strcmp(name,"BUFFERS") || !strcmp(name,"BUFFERSHIGH")) && assigned && dm_number(value,&number)) { *reason=D_("dosbox", N_("CiukiOS caches the disks; the session keeps BUFFERS=10.")); return DOSBOX_DM_PROVIDED; }
     if ((!strcmp(name,"LASTDRIVE") || !strcmp(name,"LASTDRIVEHIGH")) && assigned &&
-        isalpha((unsigned char)value[0]) && (!value[1] || value[1]==' ')) { *reason="The session provides drive letters up to Z."; return DOSBOX_DM_PROVIDED; }
-    if ((!strcmp(name,"STACKS") || !strcmp(name,"STACKSHIGH")) && assigned && dm_number(value,&number)) { *reason="The CiukiOS VMM handles hardware interrupts; the session keeps its stacks."; return DOSBOX_DM_PROVIDED; }
+        isalpha((unsigned char)value[0]) && (!value[1] || value[1]==' ')) { *reason=D_("dosbox", N_("The session provides drive letters up to Z.")); return DOSBOX_DM_PROVIDED; }
+    if ((!strcmp(name,"STACKS") || !strcmp(name,"STACKSHIGH")) && assigned && dm_number(value,&number)) { *reason=D_("dosbox", N_("The CiukiOS VMM handles hardware interrupts; the session keeps its stacks.")); return DOSBOX_DM_PROVIDED; }
     if (!strcmp(name,"BREAK") && assigned && (dm_word(value,"ON") || dm_word(value,"OFF"))) {
-        snprintf(typed,DOSBOX_COMMAND_MAX+1,"BREAK %s",dm_word(value,"ON") ? "ON" : "OFF");
-        *reason="Typed at the prompt."; return DOSBOX_DM_APPLIED;
+        snprintf(typed,DOSBOX_COMMAND_MAX+1,"BREAK %s",dm_word(value,"ON") ? "ON" : "OFF");   /* l10n-ignore */
+        *reason=D_("dosbox", N_("Typed at the prompt.")); return DOSBOX_DM_APPLIED;
     }
     if (!strcmp(name,"SET") && *value && strchr(value,'=') && value[0]!='=') {
-        if (strlen(value)+4>DOSBOX_COMMAND_MAX) { *reason="Too long for the DOS prompt (96 characters)."; return DOSBOX_DM_UNSUPPORTED; }
-        snprintf(typed,DOSBOX_COMMAND_MAX+1,"SET %s",value); *reason="Typed at the prompt."; return DOSBOX_DM_APPLIED;
+        if (strlen(value)+4>DOSBOX_COMMAND_MAX) { *reason=D_("dosbox", N_("Too long for the DOS prompt (96 characters).")); return DOSBOX_DM_UNSUPPORTED; }
+        snprintf(typed,DOSBOX_COMMAND_MAX+1,"SET %s",value); *reason=D_("dosbox", N_("Typed at the prompt.")); return DOSBOX_DM_APPLIED;   /* l10n-ignore */
     }
     if ((!strcmp(name,"DEVICE") || !strcmp(name,"DEVICEHIGH")) && assigned && *value) return dm_driver(value,reason);
     if ((!strcmp(name,"INSTALL") || !strcmp(name,"INSTALLHIGH")) && assigned && *value) {
         const char *provided=dm_provided_program(value);
         if (provided) { *reason=provided; return DOSBOX_DM_PROVIDED; }
         int high=!strcmp(name,"INSTALLHIGH");
-        if (strlen(value)+(high ? 3u : 0u)>DOSBOX_COMMAND_MAX) { *reason="Too long for the DOS prompt (96 characters)."; return DOSBOX_DM_UNSUPPORTED; }
+        if (strlen(value)+(high ? 3u : 0u)>DOSBOX_COMMAND_MAX) { *reason=D_("dosbox", N_("Too long for the DOS prompt (96 characters).")); return DOSBOX_DM_UNSUPPORTED; }
         snprintf(typed,DOSBOX_COMMAND_MAX+1,"%s%s",high ? "LH " : "",value);
-        *reason="Loaded at the prompt before the AUTOEXEC.BAT lines."; return DOSBOX_DM_APPLIED;
+        *reason=D_("dosbox", N_("Loaded at the prompt before the AUTOEXEC.BAT lines.")); return DOSBOX_DM_APPLIED;
     }
-    if (!strcmp(name,"SHELL") || !strcmp(name,"SHELLHIGH")) { *reason="The session's command interpreter is the CiukiDOS shell."; return DOSBOX_DM_UNSUPPORTED; }
-    if (!strcmp(name,"COUNTRY")) { *reason="The session uses code page 437 and United States conventions."; return DOSBOX_DM_UNSUPPORTED; }
-    if (!strcmp(name,"NUMLOCK")) { *reason="Keyboard lock states follow CiukiOS."; return DOSBOX_DM_UNSUPPORTED; }
-    if (!strcmp(name,"SWITCHES")) { *reason="Startup switches are not available."; return DOSBOX_DM_UNSUPPORTED; }
-    *reason="Not available in the CiukiDOS session."; return DOSBOX_DM_UNSUPPORTED;
+    if (!strcmp(name,"SHELL") || !strcmp(name,"SHELLHIGH")) { *reason=D_("dosbox", N_("The session's command interpreter is the CiukiDOS shell.")); return DOSBOX_DM_UNSUPPORTED; }
+    if (!strcmp(name,"COUNTRY")) { *reason=D_("dosbox", N_("The session uses code page 437 and United States conventions.")); return DOSBOX_DM_UNSUPPORTED; }
+    if (!strcmp(name,"NUMLOCK")) { *reason=D_("dosbox", N_("Keyboard lock states follow CiukiOS.")); return DOSBOX_DM_UNSUPPORTED; }
+    if (!strcmp(name,"SWITCHES")) { *reason=D_("dosbox", N_("Startup switches are not available.")); return DOSBOX_DM_UNSUPPORTED; }
+    *reason=D_("dosbox", N_("Not available in the CiukiDOS session.")); return DOSBOX_DM_UNSUPPORTED;
 }
 static inline unsigned dm_autoexec(const char *s, char typed[DOSBOX_COMMAND_MAX+1], const char **reason)
 {
     typed[0]=0;
     while (*s=='@' || *s==' ') s++;
-    if (!*s) { *reason="Empty line."; return DOSBOX_DM_IGNORED; }
+    if (!*s) { *reason=D_("dosbox", N_("Empty line.")); return DOSBOX_DM_IGNORED; }
     if ((s[0]==':' && s[1]==':') || dm_word(s,"REM")) { *reason="Comment."; return DOSBOX_DM_IGNORED; }
     if (s[0]==':' || dm_word(s,"GOTO") || dm_word(s,"SHIFT")) { *reason=DM_FLOW; return DOSBOX_DM_UNSUPPORTED; }
     for (const char *p=s;*p;p++) if (p[0]=='%' && p[1]>='0' && p[1]<='9') { *reason=DM_FLOW; return DOSBOX_DM_UNSUPPORTED; }
@@ -179,18 +186,18 @@ static inline unsigned dm_autoexec(const char *s, char typed[DOSBOX_COMMAND_MAX+
     if (dm_word(s,"ECHO")) {
         const char *state=s+4; while (*state==' ') state++;
         if ((dm_word(state,"OFF") && !state[3]) || (dm_word(state,"ON") && !state[2])) {
-            *reason="ECHO ON and OFF apply to batch files: each line is typed at the prompt."; return DOSBOX_DM_IGNORED;
+            *reason=D_("dosbox", N_("ECHO ON and OFF apply to batch files: each line is typed at the prompt.")); return DOSBOX_DM_IGNORED;
         }
     }
-    if (dm_word(s,"EXIT")) { *reason="EXIT ends the CiukiDOS mode session: type it at the prompt to return to CiukiOS."; return DOSBOX_DM_UNSUPPORTED; }
+    if (dm_word(s,"EXIT")) { *reason=D_("dosbox", N_("EXIT ends the CiukiDOS mode session: type it at the prompt to return to CiukiOS.")); return DOSBOX_DM_UNSUPPORTED; }
     const char *program=s;
     if (dm_word(s,"LH") || dm_word(s,"LOADHIGH")) { program=s+strcspn(s," "); while (*program==' ') program++; }
     char name[16]; dm_base(program,name,1);
-    if (!strcmp(name,"WIN")) { *reason="Windows is not started from CiukiDOS mode: type EXIT to return to CiukiOS."; return DOSBOX_DM_UNSUPPORTED; }
+    if (!strcmp(name,"WIN")) { *reason=D_("dosbox", N_("Windows is not started from CiukiDOS mode: type EXIT to return to CiukiOS.")); return DOSBOX_DM_UNSUPPORTED; }
     const char *provided=dm_provided_program(program);
     if (provided) { *reason=provided; return DOSBOX_DM_PROVIDED; }
     snprintf(typed,DOSBOX_COMMAND_MAX+1,"%s",s);
-    *reason="Typed at the prompt."; return DOSBOX_DM_APPLIED;
+    *reason=D_("dosbox", N_("Typed at the prompt.")); return DOSBOX_DM_APPLIED;
 }
 /* The session plan. NULL or "Use current MS-DOS configuration": nothing is
  * typed, except DOSSTART.BAT for Restart in MS-DOS mode (restart != 0).

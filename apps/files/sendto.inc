@@ -271,8 +271,8 @@ int fm_briefcase_status(const struct fm_vfs *fs,const struct fm_briefcase *b,uns
 }
 const char *fm_briefcase_state_name(enum fm_briefcase_state state)
 {
-    static const char *const names[]={"Up to date","Update Briefcase copy","Update original","Both changed - choose a copy","Original unavailable (orphan)","Briefcase copy missing","Both copies missing","Unavailable (check access or media)"};
-    return (unsigned)state<sizeof(names)/sizeof(*names)?names[state]:"Unavailable";
+    static const char *const names[]={N_("Up to date"),N_("Update Briefcase copy"),N_("Update original"),N_("Both changed - choose a copy"),N_("Original unavailable (orphan)"),N_("Briefcase copy missing"),N_("Both copies missing"),N_("Unavailable (check access or media)")};
+    return (unsigned)state<sizeof(names)/sizeof(*names)?_(names[state]):_("Unavailable");
 }
 struct bc_discovery {
     const struct fm_vfs *fs;
@@ -422,7 +422,7 @@ int fm_mail_client(struct desk_launch_record *record,const char *draft)
         if(e==-ENOENT)continue;
         if(e)return e;
         if(!command[0])return -EINVAL;
-        e=fm_command_record("\"/System/Win32/sendmail.exe\" \"%1\"",draft,record);
+        e=fm_command_record("\"/System/Win32/sendmail.exe\" \"%1\"",draft,record);  /* l10n-ignore */
         return e?e:1; /* The helper re-reads the current client and consumes
                        * a selection manifest, never an .eml draft. */
     }
@@ -451,7 +451,7 @@ static int mail_headers(const struct fm_vfs *fs,int fd,const char *name,const ch
             while(offset+take<bytes) {
                 unsigned token=encoded[offset+take]=='%'?3:1;if(take+token>60)break;take+=token;
             }
-            at+=(unsigned)snprintf(header+at,512+5*n-at,"filename*%u*=%s%.*s",section,section?"":"UTF-8''",(int)take,encoded+offset);
+            at+=(unsigned)snprintf(header+at,512+5*n-at,"filename*%u*=%s%.*s",section,section?"":"UTF-8''",(int)take,encoded+offset);  /* l10n-ignore */
             offset+=take;section++;
             if(offset<bytes) { memcpy(header+at,";\r\n ",4);at+=4; }
         }
@@ -474,7 +474,7 @@ int fm_mail_draft(const struct fm_vfs *fs,const char *folder,char *const *paths,
     }
     if(fd<0) { out[0]=0;return fd; }
     char boundary[64],header[400];snprintf(boundary,sizeof(boundary),"=_CiukiSendTo_%u",id);
-    int n=snprintf(header,sizeof(header),"To: \r\nSubject: Files from CiukiOS\r\nX-Unsent: 1\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"%s\"\r\n\r\n--%s\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nPlease see the attached files.\r\n",boundary,boundary);
+    int n=snprintf(header,sizeof(header),"To: \r\nSubject: Files from CiukiOS\r\nX-Unsent: 1\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"%s\"\r\n\r\n--%s\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\nPlease see the attached files.\r\n",boundary,boundary);   /* l10n-ignore */
     e=bc_write(fs,fd,header,(unsigned)n);
     static const char b64[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     for(unsigned i=0;i<count && !e;i++) {

@@ -12,6 +12,7 @@
  * Restart, or the SSH session's reboot command (call 73 is the desktop's
  * alone, ciuki/power.h). SPDX-License-Identifier: MIT */
 #include <ciuki/abi.h>
+#include "l10n.h"
 #include <ciuki/recovery.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -26,7 +27,7 @@ static const char *state_name(uint32_t s)
 }
 static void show(const struct ciuki_update_job *j)
 {
-    printf("identity=%s\nbase=%s\nstate=%s\nfails=%u limit=%u generation=%u\n", j->identity, j->base, state_name(j->state),
+    printf("identity=%s\nbase=%s\nstate=%s\nfails=%u limit=%u generation=%u\n", j->identity, j->base, state_name(j->state), /* l10n-ignore */
            j->fails, j->limit, j->generation);
     printf("pending=%u target=%s version=%s files=%u\n", (j->flags & CIUKI_UPDATE_FLAG_PENDING) ? 1u : 0u,
            j->target[0] ? j->target : "-", j->pending_version[0] ? j->pending_version : "-", j->pending_files);
@@ -40,15 +41,15 @@ static int run(uint32_t action, const char *path)
     memset(&j, 0, sizeof(j));
     j.action = action;
     if (path) {
-        if (strlen(path) >= sizeof(j.path)) { fprintf(stderr, "ciuki-update: path too long\n"); return 2; }
+        if (strlen(path) >= sizeof(j.path)) { fprintf(stderr, _("ciuki-update: path too long\n")); return 2; }
         memcpy(j.path, path, strlen(path) + 1);
     }
     int r = ciuki_update(&j);
     int saved = errno;
     show(&j);
     if (r) {
-        printf("result=%d error=%s\n", -saved, saved == EPERM ? "EPERM (administrators only)" : saved == EILSEQ ? "EILSEQ (signature or hash)" :
-               saved == ESTALE ? "ESTALE (built for another installed version)" : saved == EBUSY ? "EBUSY (confirm or roll back first)" :
+        printf("result=%d error=%s\n", -saved, saved == EPERM ? _("EPERM (administrators only)") : saved == EILSEQ ? _("EILSEQ (signature or hash)") :
+               saved == ESTALE ? _("ESTALE (built for another installed version)") : saved == EBUSY ? _("EBUSY (confirm or roll back first)") :
                saved == ENOENT ? "ENOENT" : saved == ENOSPC ? "ENOSPC" : strerror(saved));
         return 1;
     }
@@ -124,6 +125,6 @@ int main(int argc, char **argv)
     if (argc >= 3 && !strcmp(argv[1], "trial")) return trial(argc - 2, argv + 2);
     const char *package = argc == 3 && !strcmp(argv[1], "stage") ? argv[2] : argc == 2 && argv[1][0] == '/' ? argv[1] : 0;
     if (package) return run(CIUKI_UPDATE_STAGE, package);
-    fprintf(stderr, "usage: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | trial on [key=value ...] | trial off\n");
+    fprintf(stderr, _("usage: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | trial on [key=value ...] | trial off\n"));
     return 2;
 }

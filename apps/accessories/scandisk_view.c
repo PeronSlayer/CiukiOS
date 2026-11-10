@@ -3,6 +3,7 @@
  * Start/Stop; the blocking check and log run on an owned worker. The UI
  * stops between drives, never in the middle of a metadata repair. */
 #include "scandisk.h"
+#include "l10n.h"
 #include "../sysrecovery/recovery.h"
 #include <ciuki/recovery.h>
 #include <errno.h>
@@ -41,7 +42,7 @@ static void drives(struct scandisk_app *a, int wanted)
         if (stat(path, &st) || !S_ISDIR(st.st_mode)) continue;
         unsigned i = a->count++;
         a->drives[i] = d;
-        snprintf(a->labels[i], sizeof(a->labels[i]), "%s (%c:)", d == 2 ? "Local Disk" : "Drive", 'A' + d);
+        snprintf(a->labels[i], sizeof(a->labels[i]), "%s (%c:)", d == 2 ? _("Local Disk") : _("Drive"), 'A' + d);
         memset(&a->items[i], 0, sizeof(a->items[i]));
         a->items[i].text[0] = a->labels[i];
         a->items[i].icon16 = du_icon_argb("drive-harddisk", 16);
@@ -51,28 +52,28 @@ static void drives(struct scandisk_app *a, int wanted)
 void scandisk_attach(struct scandisk_app *a, struct du_ui *u, int drive)
 {
     a->ui = u; u->event = scandisk_event; u->user = a; u->service=scandisk_service;
-    a->file_items[0] = (struct du_menu_item){ "E&xit", SD_M_EXIT, 0, 0, 0 };
-    a->help_items[0] = (struct du_menu_item){ "&About ScanDisk", SD_M_ABOUT, 0, 0, 0 };
-    a->menus[0] = (struct du_menu){ "&File", a->file_items, 1 };
-    a->menus[1] = (struct du_menu){ "&Help", a->help_items, 1 };
+    a->file_items[0] = (struct du_menu_item){ C_("menu:scandisk-file", "E&xit"), SD_M_EXIT, 0, 0, 0 };
+    a->help_items[0] = (struct du_menu_item){ C_("menu:scandisk-help", "&About ScanDisk"), SD_M_ABOUT, 0, 0, 0 };
+    a->menus[0] = (struct du_menu){ C_("menu:scandisk-bar", "&File"), a->file_items, 1 };
+    a->menus[1] = (struct du_menu){ C_("menu:scandisk-bar", "&Help"), a->help_items, 1 };
     u->menus = a->menus; u->menu_count = 2;
     drives(a, drive);
-    du_add(u, DU_LABEL, SD_LABEL, (struct du_rect){12, 28, 396, 16}, "Select the drive(s) you want to check for errors:");
-    struct du_widget *w = du_add(u, DU_LISTVIEW, SD_DRIVES, (struct du_rect){12, 48, 396, 90}, "No drive to check.");
+    du_add(u, DU_LABEL, SD_LABEL, (struct du_rect){12, 28, 396, 16}, _("Select the drive(s) you want to check for errors:"));
+    struct du_widget *w = du_add(u, DU_LISTVIEW, SD_DRIVES, (struct du_rect){12, 48, 396, 90}, _("No drive to check."));
     w->view = DU_LIST; w->items = a->items; w->count = a->count; w->selection_external = 1;
     for (unsigned i = 0; i < a->count; i++) if (a->items[i].selected) w->active = i;
-    du_add(u, DU_GROUP, SD_TYPE, (struct du_rect){12, 146, 396, 70}, "Type of test");
-    w = du_add(u, DU_RADIO, SD_STANDARD, (struct du_rect){24, 164, 370, 18}, "&Standard (checks files and folders for errors)");
+    du_add(u, DU_GROUP, SD_TYPE, (struct du_rect){12, 146, 396, 70}, _("Type of test"));
+    w = du_add(u, DU_RADIO, SD_STANDARD, (struct du_rect){24, 164, 370, 18}, C_("dialog:scandisk", "&Standard (checks files and folders for errors)"));
     w->total = 1; w->value = 1;
-    w = du_add(u, DU_RADIO, SD_THOROUGH, (struct du_rect){24, 186, 370, 18}, "&Thorough (also scans the disk surface for errors)");
+    w = du_add(u, DU_RADIO, SD_THOROUGH, (struct du_rect){24, 186, 370, 18}, C_("dialog:scandisk", "&Thorough (also scans the disk surface for errors)"));
     w->total = 1;
-    du_add(u, DU_CHECKBOX, SD_AUTOFIX, (struct du_rect){12, 222, 396, 18}, "Automatically &fix errors")->value = 1;
-    du_add(u, DU_CHECKBOX, SD_SAVE_LOST, (struct du_rect){12, 242, 196, 18}, "Save &lost fragments as files")->value = 1;
-    du_add(u, DU_CHECKBOX, SD_COPY_CROSS, (struct du_rect){212, 242, 196, 18}, "&Copy cross-linked files")->value = 1;
-    du_add(u, DU_BUTTON, SD_START, (struct du_rect){246, 266, 78, 23}, "&Start")->def = 1;
-    du_add(u, DU_BUTTON, SD_CLOSE, (struct du_rect){330, 266, 78, 23}, "Close");
+    du_add(u, DU_CHECKBOX, SD_AUTOFIX, (struct du_rect){12, 222, 396, 18}, C_("dialog:scandisk", "Automatically &fix errors"))->value = 1;
+    du_add(u, DU_CHECKBOX, SD_SAVE_LOST, (struct du_rect){12, 242, 196, 18}, C_("dialog:scandisk", "Save &lost fragments as files"))->value = 1;
+    du_add(u, DU_CHECKBOX, SD_COPY_CROSS, (struct du_rect){212, 242, 196, 18}, C_("dialog:scandisk", "&Copy cross-linked files"))->value = 1;
+    du_add(u, DU_BUTTON, SD_START, (struct du_rect){246, 266, 78, 23}, C_("scandisk start", "&Start"))->def = 1;
+    du_add(u, DU_BUTTON, SD_CLOSE, (struct du_rect){330, 266, 78, 23}, _("Close"));
     du_add(u, DU_PROGRESS, SD_PROGRESS, (struct du_rect){12, 270, 226, 16}, "")->total = 1;
-    du_add(u, DU_STATUS, SD_STATUS, (struct du_rect){0, SD_H - 20, SD_W, 20}, "Ready");
+    du_add(u, DU_STATUS, SD_STATUS, (struct du_rect){0, SD_H - 20, SD_W, 20}, _("Ready"));
     u->focus = SD_START;
 }
 static unsigned selected_mask(struct scandisk_app *a)
@@ -102,8 +103,8 @@ static void enable(struct scandisk_app *a, int on)
 static void finish(struct scandisk_app *a)
 {
     a->checking=0; enable(a,1); du_timer_stop(a->ui,SD_TIMER);
-    du_set_text(du_get(a->ui,SD_START),"&Start"); du_invalidate_widget(a->ui,SD_START);
-    status(a,a->stopping ? "Stopped after the current drive." : "Ready");
+    du_set_text(du_get(a->ui,SD_START),C_("scandisk start", "&Start")); du_invalidate_widget(a->ui,SD_START);
+    status(a,a->stopping ? _("Stopped after the current drive.") : _("Ready"));
     if (a->close_pending && a->quit) a->quit(a->host);
 }
 static void *check_worker(void *ctx)
@@ -111,12 +112,12 @@ static void *check_worker(void *ctx)
     struct scandisk_worker *w=ctx;
     if (ciuki_scandisk(w->drive,w->flags,&w->result)) {
         w->error=errno;
-        snprintf(w->report,sizeof(w->report),"ScanDisk could not check drive %c: (%s).",'A'+w->drive,strerror(w->error));
+        snprintf(w->report,sizeof(w->report),_("ScanDisk could not check drive %c: (%s)."),'A'+w->drive,strerror(w->error));
     } else {
         (void)scandisk_log("",&w->result,(int64_t)time(NULL));
         size_t n=scandisk_text(&w->result,w->report,sizeof(w->report));
         if ((w->result.flags&CIUKI_SCANDISK_SCHEDULED) && n+80<sizeof(w->report))
-            snprintf(w->report+n,sizeof(w->report)-n,"\nRestart CiukiOS (Start, Shut Down, Restart) to fix them now.");
+            snprintf(w->report+n,sizeof(w->report)-n,_("\nRestart CiukiOS (Start, Shut Down, Restart) to fix them now."));
     }
     __atomic_store_n(&w->done,1,__ATOMIC_RELEASE);
     du_wake(w->ui); return NULL;
@@ -140,7 +141,7 @@ static void check_next(struct scandisk_app *a)
     }
     if (e) {
         free(w); a->pending=0; finish(a);
-        snprintf(a->report,sizeof(a->report),"ScanDisk could not start its worker (%s).",strerror(e));
+        snprintf(a->report,sizeof(a->report),_("ScanDisk could not start its worker (%s)."),strerror(e));
         du_message(a->ui,SD_RESULT,"ScanDisk",a->report,DU_DLG_ICON_ERROR,NULL,0,0,0);
     } else { a->worker=w; du_timer_start(a->ui,SD_TIMER,50000000ull,1); }
 }
@@ -153,14 +154,14 @@ static void scandisk_service(struct du_ui *u,void *ctx)
     unsigned drive=w->drive; int error=w->error; free(w);
     a->completed++; du_get(u,SD_PROGRESS)->value=(int)a->completed; du_invalidate_widget(u,SD_PROGRESS);
     if (a->close_pending) { finish(a); return; }
-    char title[48]; snprintf(title,sizeof(title),"ScanDisk Results - (%c:)",'A'+drive);
+    char title[48]; snprintf(title,sizeof(title),_("ScanDisk Results - (%c:)"),'A'+drive);
     du_message(u,SD_RESULT,title,a->report,error ? DU_DLG_ICON_ERROR :
         a->last.flags&CIUKI_SCANDISK_ERRORS ? DU_DLG_ICON_WARNING : DU_DLG_ICON_INFO,NULL,0,0,0);
 }
 static void stop(struct scandisk_app *a)
 {
     a->stopping=1; a->pending=0;
-    if (a->worker) status(a,"Stopping after the current drive...");
+    if (a->worker) status(a,_("Stopping after the current drive..."));
     else finish(a);
 }
 int scandisk_close_request(struct scandisk_app *a)
@@ -179,10 +180,10 @@ static void start(struct scandisk_app *a)
     a->pending = selected_mask(a);
     a->checking = 1; a->stopping=a->close_pending=0; a->completed=a->selected_count=0;
     for (unsigned i=0;i<a->count;i++) if (a->pending&(1u<<i)) a->selected_count++;
-    enable(a, 0); du_set_text(du_get(a->ui,SD_START),"S&top"); du_invalidate_widget(a->ui,SD_START);
+    enable(a, 0); du_set_text(du_get(a->ui,SD_START),C_("scandisk start", "S&top")); du_invalidate_widget(a->ui,SD_START);
     char text[64]; unsigned first = 0;
     while (first < a->count && !(a->pending & (1u << first))) first++;
-    snprintf(text, sizeof(text), "Checking drive %c:...", 'A' + a->drives[first < a->count ? first : 0]);
+    snprintf(text, sizeof(text), _("Checking drive %c:..."), 'A' + a->drives[first < a->count ? first : 0]);
     status(a, text);
     struct du_widget *p = du_get(a->ui, SD_PROGRESS); p->total = (int)a->selected_count; p->value = 0; du_invalidate_widget(a->ui, SD_PROGRESS);
     du_timer_start(a->ui, SD_TIMER, 50000000ull, 0);
@@ -195,9 +196,9 @@ void scandisk_event(struct du_ui *u, const struct du_event *e, void *user)
         if (e->id == SD_START) { if (a->checking) stop(a); else start(a); }
         else if ((e->id == SD_CLOSE || e->id == SD_M_EXIT) && scandisk_close_request(a) && a->quit) a->quit(a->host);
         else if (e->id == SD_M_ABOUT)
-            du_message(u, 0, "About ScanDisk", "CiukiOS ScanDisk - Classic computing, one woof at a time.\n"
+            du_message(u, 0, _("About ScanDisk"), _("CiukiOS ScanDisk - Classic computing, one woof at a time.\n"
                        "Checks FAT drives: files and folders, lost fragments, cross-linked files and, with Thorough, "
-                       "the disk surface.\nCode: MIT.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+                       "the disk surface.\nCode: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         break;
     case DU_EV_SELECT:
         if (e->id == SD_DRIVES && e->index >= 0 && (unsigned)e->index < a->count) {
@@ -217,7 +218,7 @@ void scandisk_event(struct du_ui *u, const struct du_event *e, void *user)
             if (a->pending) {
                 unsigned i = 0;
                 while (i < a->count && !(a->pending & (1u << i))) i++;
-                char text[64]; snprintf(text, sizeof(text), "Checking drive %c:...", 'A' + a->drives[i < a->count ? i : 0]);
+                char text[64]; snprintf(text, sizeof(text), _("Checking drive %c:..."), 'A' + a->drives[i < a->count ? i : 0]);
                 status(a, text);
                 du_timer_start(u, SD_TIMER, 50000000ull, 0);
             } else check_next(a);

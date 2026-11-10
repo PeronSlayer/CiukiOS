@@ -16,7 +16,7 @@ static struct ciuki_message incoming;
 static struct mp_session session;
 static int native(uint32_t n,uintptr_t a,uintptr_t b,uintptr_t c)
 {
-    int r;__asm__ volatile("int $0x80":"=a"(r):"a"(n),"b"(a),"c"(b),"d"(c):"memory","cc");return r;
+    int r;__asm__ volatile("int $0x80":"=a"(r):"a"(n),"b"(a),"c"(b),"d"(c):"memory","cc");return r;  /* l10n-ignore */
 }
 static uint32_t send(void *ctx,uint32_t id,uint32_t msg,uint32_t flags,void *p)
 { (void)ctx;return mciSendCommandA(id,msg,flags,(uintptr_t)p); }
@@ -62,7 +62,7 @@ void W32API entry(void)
     HANDLE instance=GetModuleHandleA(0);
     WNDCLASSA wc={.lpfnWndProc=procedure,.hInstance=instance,.lpszClassName="CiukiMediaBroker"};
     if(!RegisterClassA(&wc))ExitProcess(1);
-    window=CreateWindowExA(0,wc.lpszClassName,"Media Player",0,0,0,1,1,0,0,instance,0);
+    window=CreateWindowExA(0,wc.lpszClassName,"Media Player",0,0,0,1,1,0,0,instance,0);  /* l10n-ignore: hidden broker window */
     consumed=CreateEventA(0,0,0,0);session.command=send;
     CiukiMediaActive(0);
     if(!window || !consumed || !CreateThread(0,65536,receiver,0,0,0))ExitProcess(1);

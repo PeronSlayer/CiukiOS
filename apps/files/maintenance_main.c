@@ -16,7 +16,7 @@ static int defrag(void *ctx,int step,struct ciuki_media_defrag *r)
 static int scan(void *ctx,unsigned drive,uint32_t flags,struct ciuki_scandisk *r)
 { (void)ctx; return ciuki_scandisk(drive,flags,r) ? -errno : 0; }
 static void report(void *ctx,unsigned drive,int error)
-{ (void)ctx; printf("diskmaint: drive=%c result=%d\n",'A'+drive,error); }
+{ (void)ctx; printf("diskmaint: drive=%c result=%d\n",'A'+drive,error); }  /* l10n-ignore */
 int main(int argc,char **argv)
 {
     int tool=0,drive=-1,all=0;

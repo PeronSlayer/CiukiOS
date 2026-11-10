@@ -1,0 +1,211 @@
+# CiukiOS music: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS music\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/music/main.c apps/music/view.c
+msgid "Music Player"
+msgstr "Lettore musicale"
+
+#: apps/music/view.c
+msgid "Unsupported file or invalid playlist"
+msgstr "File non supportato o playlist non valida"
+
+#: apps/music/view.c
+msgid "Cannot open "
+msgstr "Impossibile aprire "
+
+#: apps/music/view.c
+#, c-format
+msgid "Cannot open %.*s%s: %s"
+msgstr "Impossibile aprire %.*s%s: %s"
+
+#: apps/music/view.c
+#, c-format
+msgid "%s   %u track   Space: play/pause, S: stop, PgUp/PgDn: previous/next"
+msgid_plural "%s   %u tracks   Space: play/pause, S: stop, PgUp/PgDn: previous/next"
+msgstr[0] "%s   %u brano   Spazio: riproduci/pausa, S: interrompi, PgSu/PgGiù: precedente/successivo"
+msgstr[1] "%s   %u brani   Spazio: riproduci/pausa, S: interrompi, PgSu/PgGiù: precedente/successivo"
+
+#: apps/music/view.c
+msgid "Buffering..."
+msgstr "Riempimento buffer..."
+
+#: apps/music/view.c
+msgid "Playing"
+msgstr "Riproduzione"
+
+#: apps/music/view.c
+msgid "Paused"
+msgstr "In pausa"
+
+#: apps/music/view.c
+msgid "Loading..."
+msgstr "Caricamento in corso..."
+
+#: apps/music/view.c
+msgid "Closing"
+msgstr "Chiusura"
+
+#: apps/music/view.c
+msgid "Stopped"
+msgstr "Interrotto"
+
+#: apps/music/view.c
+msgid "No mixer"
+msgstr "Nessun mixer"
+
+#: apps/music/view.c
+#, c-format
+msgid "Master: %d%%"
+msgstr "Generale: %d%%"
+
+#: apps/music/view.c
+msgctxt "menu:music-file"
+msgid "&Open..."
+msgstr "&Apri..."
+
+#: apps/music/view.c
+msgctxt "menu:music-file"
+msgid "&Add Files..."
+msgstr "Aggiungi &file..."
+
+#: apps/music/view.c
+msgctxt "menu:music-file"
+msgid "Add &Folder..."
+msgstr "Aggiungi ca&rtella..."
+
+#: apps/music/view.c
+msgctxt "menu:music-file"
+msgid "&Save Playlist..."
+msgstr "&Salva playlist..."
+
+#: apps/music/view.c
+msgctxt "menu:music-file"
+msgid "&Clear Playlist"
+msgstr "&Cancella playlist"
+
+#: apps/music/view.c
+msgctxt "menu:music-file"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/music/view.c
+msgctxt "menu:music-play"
+msgid "&Play"
+msgstr "Ri&produci"
+
+#: apps/music/view.c
+msgctxt "menu:music-play"
+msgid "&Pause"
+msgstr "P&ausa"
+
+#: apps/music/view.c
+msgctxt "menu:music-play"
+msgid "&Stop"
+msgstr "&Interrompi"
+
+#: apps/music/view.c
+msgctxt "menu:music-play"
+msgid "P&revious"
+msgstr "Pre&cedente"
+
+#: apps/music/view.c
+msgctxt "menu:music-play"
+msgid "&Next"
+msgstr "&Successivo"
+
+#: apps/music/view.c
+msgctxt "menu:music-help"
+msgid "&About Music Player"
+msgstr "&Informazioni su Lettore musicale"
+
+#: apps/music/view.c
+msgctxt "menu:music-bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/music/view.c
+msgctxt "menu:music-bar"
+msgid "&Playback"
+msgstr "&Riproduzione"
+
+#: apps/music/view.c
+msgctxt "menu:music-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/music/view.c
+msgctxt "dialog:music"
+msgid "< &Prev"
+msgstr "< Pr&ec."
+
+#: apps/music/view.c
+msgctxt "dialog:music"
+msgid "&Play"
+msgstr "Ri&produci"
+
+#: apps/music/view.c
+msgctxt "dialog:music"
+msgid "Pa&use"
+msgstr "P&ausa"
+
+#: apps/music/view.c
+msgctxt "dialog:music"
+msgid "&Stop"
+msgstr "&Interrompi"
+
+#: apps/music/view.c
+msgctxt "dialog:music"
+msgid "&Next >"
+msgstr "&Succ. >"
+
+#: apps/music/view.c
+msgid "Playlist"
+msgstr "Playlist"
+
+#: apps/music/view.c
+msgid "Music and Playlists (*.wav;*.mp3;*.ogg;*.m3u)"
+msgstr "Musica e playlist (*.wav;*.mp3;*.ogg;*.m3u)"
+
+#: apps/music/view.c
+msgid "All Files (*.*)"
+msgstr "Tutti i file (*.*)"
+
+#: apps/music/view.c
+msgid "Open Music or Playlist"
+msgstr "Apri musica o playlist"
+
+#: apps/music/view.c
+msgid "Add Music or Playlist"
+msgstr "Aggiungi musica o playlist"
+
+#: apps/music/view.c
+msgid "Add Folder"
+msgstr "Aggiungi cartella"
+
+#: apps/music/view.c
+msgid "Folder path (including subfolders):"
+msgstr "Percorso della cartella (sottocartelle incluse):"
+
+#: apps/music/view.c
+msgid "Playlists (*.m3u)"
+msgstr "Playlist (*.m3u)"
+
+#: apps/music/view.c
+msgid "Save Playlist"
+msgstr "Salva playlist"
+
+#: apps/music/view.c
+msgid "About Music Player"
+msgstr "Informazioni su Lettore musicale"
+
+#: apps/music/view.c
+msgid "CiukiOS Music Player - Classic computing, one woof at a time.\nWAV PCM, MP3 (minimp3, CC0), Ogg Vorbis (stb_vorbis, MIT).\nSpace: play/pause; S: stop; arrows: seek 5 seconds.\nPgUp/PgDn: track; Ctrl+O: open; Ctrl+S: save playlist."
+msgstr "CiukiOS Lettore musicale - Classic computing, one woof at a time.\nWAV PCM, MP3 (minimp3, CC0), Ogg Vorbis (stb_vorbis, MIT).\nSpazio: riproduci/pausa; S: interrompi; frecce: sposta di 5 secondi.\nPgSu/PgGiù: brano; Ctrl+O: apri; Ctrl+S: salva playlist."

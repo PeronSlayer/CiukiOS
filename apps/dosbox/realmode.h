@@ -117,11 +117,11 @@ static inline int dosbox_real_prepare_startup(const char *command,const char *ke
         int custom=command[0] && p->dosmode.custom;
         if(custom ? dosbox_real_lines(cfg,p->dosmode.config) : dosbox_real_copy_text(cfg,DOSBOX_REAL_ROOT "/CONFIG.SYS"))error=errno;
         if(!error && dr_puts("\r\nSHELL=C:\\SYSTEM\\DOS\\REALDOS.COM\r\n",cfg)==EOF)error=EIO;
-        if(dr_puts("@ECHO OFF\r\nSET COMSPEC=C:\\SYSTEM\\DOS\\COMMAND.COM\r\nPATH C:\\SYSTEM\\DOS;%PATH%\r\n",bat)==EOF)error=EIO;
+        if(dr_puts("@ECHO OFF\r\nSET COMSPEC=C:\\SYSTEM\\DOS\\COMMAND.COM\r\nPATH C:\\SYSTEM\\DOS;%PATH%\r\n",bat)==EOF)error=EIO;   /* l10n-ignore */
         if(!error && custom && dosbox_real_lines(bat,p->dosmode.autoexec))error=errno;
-        if(!custom && dr_puts("IF EXIST C:\\WINDOWS\\DOSSTART.BAT CALL C:\\WINDOWS\\DOSSTART.BAT\r\n"
-                            "IF NOT EXIST C:\\WINDOWS\\DOSSTART.BAT IF EXIST C:\\DOSSTART.BAT CALL C:\\DOSSTART.BAT\r\n",bat)==EOF)error=EIO;
-        if(dr_puts("PATH C:\\SYSTEM\\DOS;%PATH%\r\n",bat)==EOF)error=EIO;
+        if(!custom && dr_puts("IF EXIST C:\\WINDOWS\\DOSSTART.BAT CALL C:\\WINDOWS\\DOSSTART.BAT\r\n"   /* l10n-ignore */
+                            "IF NOT EXIST C:\\WINDOWS\\DOSSTART.BAT IF EXIST C:\\DOSSTART.BAT CALL C:\\DOSSTART.BAT\r\n",bat)==EOF)error=EIO;   /* l10n-ignore */
+        if(dr_puts("PATH C:\\SYSTEM\\DOS;%PATH%\r\n",bat)==EOF)error=EIO;   /* l10n-ignore */
         if(command[0]){
             char directory[97];snprintf(directory,sizeof(directory),"%s",
                 explicit_directory && *explicit_directory ? explicit_directory : p->directory);
@@ -135,13 +135,13 @@ static inline int dosbox_real_prepare_startup(const char *command,const char *ke
                  * and return to the GUI if Start in cannot be selected. */
                 if(strpbrk(directory,"\t\r\n;&|><\"%"))error=EINVAL;
                 if(!error && directory[1]==':' && dr_printf(bat,"%c:\r\n",directory[0])<0)error=EIO;
-                if(!error && dr_printf(bat,"CD %s\r\nIF ERRORLEVEL 1 GOTO CIUKI_RETURN\r\n",directory)<0)error=EIO;
+                if(!error && dr_printf(bat,"CD %s\r\nIF ERRORLEVEL 1 GOTO CIUKI_RETURN\r\n",directory)<0)error=EIO;   /* l10n-ignore */
             }
-            if(p->batch[0] && dr_printf(bat,"CALL %s\r\n",p->batch)<0)error=EIO;
+            if(p->batch[0] && dr_printf(bat,"CALL %s\r\n",p->batch)<0)error=EIO;   /* l10n-ignore */
             char lines[DOSBOX_LINES_MAX][DOSBOX_COMMAND_MAX+4];
             int n=dosbox_command_lines(command,lines);
             if(n<0)error=EINVAL;
-            if(n>=0 && dr_printf(bat,"CALL %s\r\n",command)<0)error=EIO;
+            if(n>=0 && dr_printf(bat,"CALL %s\r\n",command)<0)error=EIO;   /* l10n-ignore */
             if(dr_puts(":CIUKI_RETURN\r\nC:\\SYSTEM\\DOS\\WIN.COM\r\n",bat)==EOF)error=EIO;
         }
     }

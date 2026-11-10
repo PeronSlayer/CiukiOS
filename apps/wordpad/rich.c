@@ -90,8 +90,8 @@ int wp_reset(struct wp_doc *d)
     d->npara = 1;
     memset(d->fonts, 0, sizeof(d->fonts));
     strcpy(d->fonts[0].name, "Arial"); d->fonts[0].family = WP_SANS;
-    strcpy(d->fonts[1].name, "Times New Roman"); d->fonts[1].family = WP_SERIF;
-    strcpy(d->fonts[2].name, "Courier New"); d->fonts[2].family = WP_MONO;
+    strcpy(d->fonts[1].name, "Times New Roman"); d->fonts[1].family = WP_SERIF;  /* l10n-ignore */
+    strcpy(d->fonts[2].name, "Courier New"); d->fonts[2].family = WP_MONO;  /* l10n-ignore */
     d->nfonts = 3;
     for (unsigned i = 0; i < sizeof(standard_colors) / sizeof(*standard_colors); i++) d->colors[i] = standard_colors[i];
     d->ncolors = (unsigned)(sizeof(standard_colors) / sizeof(*standard_colors));
@@ -149,8 +149,8 @@ static int icontains(const char *s, const char *needle)
 }
 unsigned wp_family_for_name(const char *name)
 {
-    static const char *const mono[] = {"courier", "consolas", "mono", "lucida console", "fixed", "terminal", "typewriter", "menlo"};
-    static const char *const serif[] = {"times", "georgia", "cambria", "garamond", "palatino", "book antiqua", "century",
+    static const char *const mono[] = {"courier", "consolas", "mono", "lucida console", "fixed", "terminal", "typewriter", "menlo"};  /* l10n-ignore */
+    static const char *const serif[] = {"times", "georgia", "cambria", "garamond", "palatino", "book antiqua", "century",  /* l10n-ignore */
                                         "roman", "minion", "bookman"};
     if (icontains(name, "sans")) return WP_SANS;
     for (unsigned i = 0; i < sizeof(mono) / sizeof(*mono); i++) if (icontains(name, mono[i])) return WP_MONO;

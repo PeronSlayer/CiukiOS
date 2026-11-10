@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #ifndef CIUKI_DOSBOX_PROGRAM_H
 #define CIUKI_DOSBOX_PROGRAM_H
+#include "../../sdk/libciuki/intl_runtime.h"   /* D_() */
 #include "settings.h"
 #include "autorun.h"
 #include <dirent.h>
@@ -140,16 +141,16 @@ static inline uint32_t dosbox_hotkey_make(unsigned code, int shift, int ctrl, in
 static inline void dosbox_hotkey_text(uint32_t hotkey, char *out, size_t size)
 {
     unsigned vk=hotkey&255u, mods=hotkey>>8;
-    if (!hotkey) { snprintf(out,size,"None"); return; }
-    static const char *const nav[]={"Page Up","Page Down","End","Home","Left","Up","Right","Down"};
-    char name[16];
+    if (!hotkey) { snprintf(out,size,"%s",D_("dosbox", N_("None"))); return; }
+    static const char *const nav[]={N_("Page Up"),N_("Page Down"),N_("End"),N_("Home"),N_("Left"),N_("Up"),N_("Right"),N_("Down")};
+    char name[24];
     if (vk>=0x70 && vk<=0x7B) snprintf(name,sizeof(name),"F%u",vk-0x6F);
-    else if (vk>=0x21 && vk<=0x28) snprintf(name,sizeof(name),"%s",nav[vk-0x21]);
-    else if (vk==0x2D || vk==0x2E) snprintf(name,sizeof(name),"%s",vk==0x2D ? "Insert" : "Delete");
-    else if (vk==' ') snprintf(name,sizeof(name),"Space");
+    else if (vk>=0x21 && vk<=0x28) snprintf(name,sizeof(name),"%s",D_("dosbox", nav[vk-0x21]));
+    else if (vk==0x2D || vk==0x2E) snprintf(name,sizeof(name),"%s",vk==0x2D ? D_("dosbox", N_("Insert")) : D_("dosbox", N_("Delete")));
+    else if (vk==' ') snprintf(name,sizeof(name),"%s",D_("dosbox", N_("Space")));
     else snprintf(name,sizeof(name),"%c",(char)vk);
     snprintf(out,size,"%s%s%s%s",mods&DOSBOX_HOTKEY_CONTROL ? "Ctrl+" : "",mods&DOSBOX_HOTKEY_ALT ? "Alt+" : "",
-             mods&DOSBOX_HOTKEY_SHIFT ? "Shift+" : "",name);
+             mods&DOSBOX_HOTKEY_SHIFT ? D_("dosbox", N_("Shift+")) : "",name);
 }
 
 static inline void dosbox_profile_default(struct dosbox_profile *p, const char *command)

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "view.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -44,7 +45,7 @@ static int seek_pixel(const struct du_widget *w, int value)
 void music_update(struct music_app *a, const struct music_snapshot *s)
 {
     a->snapshot=*s; struct du_ui *u=a->ui;
-    char text[DU_TEXT_MAX]; const char *name=s->playlist.count ? acc_basename(s->playlist.path[s->current]) : "Music Player";
+    char text[DU_TEXT_MAX]; const char *name=s->playlist.count ? acc_basename(s->playlist.path[s->current]) : _("Music Player");
     text_changed(u,M_TITLE,name);
     uint64_t seconds=s->rate ? s->position/s->rate : 0, total=s->rate ? s->duration/s->rate : 0;
     snprintf(text,sizeof(text),"%llu:%02llu / %llu:%02llu",(unsigned long long)(seconds/60),(unsigned long long)(seconds%60),
@@ -73,17 +74,18 @@ void music_update(struct music_app *a, const struct music_snapshot *s)
     int error=a->local_error ? a->local_error : s->error;
     if (error) {
         const char *file=acc_basename(s->error_path[0] ? s->error_path : name);
-        const char *reason=error==-EINVAL ? "Unsupported file or invalid playlist" : strerror(-error);
+        const char *reason=error==-EINVAL ? _("Unsupported file or invalid playlist") : strerror(-error);
         char suffix[200]; snprintf(suffix,sizeof(suffix),"...: %s",reason);
-        int room=u->canvas.width-16-du_text_width("Cannot open ")-du_text_width(suffix);
+        int room=u->canvas.width-16-du_text_width(_("Cannot open "))-du_text_width(suffix);
         size_t fit=desk_text_fit_chars(desk_theme->font_ui,file,room>0 ? room : 0);
-        snprintf(text,sizeof(text),"Cannot open %.*s%s: %s",(int)fit,file,file[fit] ? "..." : "",reason);
+        snprintf(text,sizeof(text),_("Cannot open %.*s%s: %s"),(int)fit,file,file[fit] ? "..." : "",reason);
     }
-    else snprintf(text,sizeof(text),"%s   %u tracks   Space: play/pause, S: stop, PgUp/PgDn: previous/next",
-                  s->buffering ? "Buffering..." : s->state==MUSIC_PLAYING ? "Playing" : s->state==MUSIC_PAUSED ? "Paused" : s->state==MUSIC_LOADING ? "Loading..." :
-                  s->state==MUSIC_CLOSING ? "Closing" : "Stopped",s->playlist.count);
+    else snprintf(text,sizeof(text),P_("%s   %u track   Space: play/pause, S: stop, PgUp/PgDn: previous/next",
+                                       "%s   %u tracks   Space: play/pause, S: stop, PgUp/PgDn: previous/next",s->playlist.count),
+                  s->buffering ? _("Buffering...") : s->state==MUSIC_PLAYING ? _("Playing") : s->state==MUSIC_PAUSED ? _("Paused") : s->state==MUSIC_LOADING ? _("Loading...") :
+                  s->state==MUSIC_CLOSING ? _("Closing") : _("Stopped"),s->playlist.count);
     text_changed(u,M_STATUS,text);
-    snprintf(text,sizeof(text),a->volume_error ? "No mixer" : "Master: %d%%",a->volume);
+    snprintf(text,sizeof(text),a->volume_error ? _("No mixer") : _("Master: %d%%"),a->volume);
     text_changed(u,M_LEVEL,text);
 }
 static void volume(struct music_app *a)
@@ -96,29 +98,31 @@ static void volume(struct music_app *a)
         if (w->value!=a->volume) { w->value=a->volume; du_invalidate(a->ui,w->box); }
     }
     if (w->disabled!=(r!=0)) { w->disabled=r!=0; du_invalidate(a->ui,w->box); }
-    char text[64]; snprintf(text,sizeof(text),r ? "No mixer" : "Master: %d%%",a->volume);
+    char text[64]; snprintf(text,sizeof(text),r ? _("No mixer") : _("Master: %d%%"),a->volume);
     text_changed(a->ui,M_LEVEL,text);
 }
 void music_attach(struct music_app *a, struct du_ui *u, const struct music_ui_backend *backend)
 {
     memset(a,0,sizeof(*a)); a->ui=u; a->backend=backend; u->user=a; u->event=music_event; u->layout=layout;
     struct du_menu_item file[]={
-        {"&Open...",M_OPEN,0x18,DU_CTRL,0},{"&Add Files...",M_ADD,0,0,0},{"Add &Folder...",M_FOLDER,0,0,0},
-        {"&Save Playlist...",M_SAVE,0x1f,DU_CTRL,0},{"&Clear Playlist",M_CLEAR,0,0,0},{"E&xit",M_EXIT,0,0,0}};
-    struct du_menu_item play[]={ {"&Play",M_PLAY,0,0,0},{"&Pause",M_PAUSE,0,0,0},{"&Stop",M_STOP,0,0,0},
-        {"P&revious",M_PREV,DU_KEY_PGUP,0,0},{"&Next",M_NEXT,DU_KEY_PGDN,0,0}};
+        {C_("menu:music-file","&Open..."),M_OPEN,0x18,DU_CTRL,0},{C_("menu:music-file","&Add Files..."),M_ADD,0,0,0},
+        {C_("menu:music-file","Add &Folder..."),M_FOLDER,0,0,0},{C_("menu:music-file","&Save Playlist..."),M_SAVE,0x1f,DU_CTRL,0},
+        {C_("menu:music-file","&Clear Playlist"),M_CLEAR,0,0,0},{C_("menu:music-file","E&xit"),M_EXIT,0,0,0}};
+    struct du_menu_item play[]={ {C_("menu:music-play","&Play"),M_PLAY,0,0,0},{C_("menu:music-play","&Pause"),M_PAUSE,0,0,0},
+        {C_("menu:music-play","&Stop"),M_STOP,0,0,0},{C_("menu:music-play","P&revious"),M_PREV,DU_KEY_PGUP,0,0},
+        {C_("menu:music-play","&Next"),M_NEXT,DU_KEY_PGDN,0,0}};
     memcpy(a->file_items,file,sizeof(file)); memcpy(a->play_items,play,sizeof(play));
-    a->help_items[0]=(struct du_menu_item){"&About Music Player",M_ABOUT,0,0,0};
-    a->menus[0]=(struct du_menu){"&File",a->file_items,6}; a->menus[1]=(struct du_menu){"&Playback",a->play_items,5};
-    a->menus[2]=(struct du_menu){"&Help",a->help_items,1}; u->menus=a->menus; u->menu_count=3;
+    a->help_items[0]=(struct du_menu_item){C_("menu:music-help","&About Music Player"),M_ABOUT,0,0,0};
+    a->menus[0]=(struct du_menu){C_("menu:music-bar","&File"),a->file_items,6}; a->menus[1]=(struct du_menu){C_("menu:music-bar","&Playback"),a->play_items,5};
+    a->menus[2]=(struct du_menu){C_("menu:music-bar","&Help"),a->help_items,1}; u->menus=a->menus; u->menu_count=3;
     struct du_rect zero={0};
     du_add(u,DU_LABEL,M_TITLE,zero,""); du_add(u,DU_LABEL,M_TIME,zero,"");
     struct du_widget *seek=du_add(u,DU_TRACKBAR,M_SEEK,zero,""); du_trackbar_set(seek,0,1000,0,10,100,0);
-    const char *labels[]={"< &Prev","&Play","Pa&use","&Stop","&Next >"}; int ids[]={M_PREV,M_PLAY,M_PAUSE,M_STOP,M_NEXT};
+    const char *labels[]={C_("dialog:music","< &Prev"),C_("dialog:music","&Play"),C_("dialog:music","Pa&use"),C_("dialog:music","&Stop"),C_("dialog:music","&Next >")}; int ids[]={M_PREV,M_PLAY,M_PAUSE,M_STOP,M_NEXT};
     for (unsigned i=0;i<5;i++) du_add(u,DU_BUTTON,ids[i],zero,labels[i]);
     du_add(u,DU_LABEL,M_LEVEL,zero,""); struct du_widget *v=du_add(u,DU_TRACKBAR,M_VOLUME,zero,""); du_trackbar_set(v,0,100,0,2,10,0);
     struct du_widget *list=du_add(u,DU_LISTVIEW,M_LIST,zero,""); list->view=DU_DETAILS; list->inactive_selection=1;
-    list->column_count=1; list->columns[0]=(struct du_column){"Playlist",360,0};
+    list->column_count=1; list->columns[0]=(struct du_column){_("Playlist"),360,0};
     du_add(u,DU_STATUS,M_STATUS,zero,""); layout(u,a); music_update(a,&a->snapshot); volume(a); u->focus=-1;
     du_timer_start(u,M_POLL,1000000000ull,1);
 }
@@ -160,16 +164,16 @@ void music_event(struct du_ui *u, const struct du_event *e, void *ctx)
         switch (e->id) {
         case M_OPEN: case M_ADD:
             {
-                static const struct du_file_filter types[]={{"Music and Playlists (*.wav;*.mp3;*.ogg;*.m3u)","*.wav;*.mp3;*.ogg;*.m3u"},{"All Files (*.*)","*.*"}};
-                struct du_file_options o={.flags=DU_FILE_FILE_MUST_EXIST,.title=e->id==M_OPEN ? "Open Music or Playlist" : "Add Music or Playlist",
+                const struct du_file_filter types[]={{_("Music and Playlists (*.wav;*.mp3;*.ogg;*.m3u)"),"*.wav;*.mp3;*.ogg;*.m3u"},{_("All Files (*.*)"),"*.*"}};
+                struct du_file_options o={.flags=DU_FILE_FILE_MUST_EXIST,.title=e->id==M_OPEN ? _("Open Music or Playlist") : _("Add Music or Playlist"),
                     .folder="/Documents/Music",.name="",.filters=types,.filter_count=2};
                 du_file_open(u,e->id==M_OPEN ? M_D_OPEN : M_D_ADD,&o);
             } break;
-        case M_FOLDER: du_input_box(u,M_D_FOLDER,"Add Folder","Folder path (including subfolders):","/Documents/Music"); break;
+        case M_FOLDER: du_input_box(u,M_D_FOLDER,_("Add Folder"),_("Folder path (including subfolders):"),"/Documents/Music"); break;
         case M_SAVE:
             {
-                static const struct du_file_filter types[]={{"Playlists (*.m3u)","*.m3u"},{"All Files (*.*)","*.*"}};
-                struct du_file_options o={.flags=DU_FILE_SAVE|DU_FILE_OVERWRITE_PROMPT,.title="Save Playlist",.folder="/Documents/Music",
+                const struct du_file_filter types[]={{_("Playlists (*.m3u)"),"*.m3u"},{_("All Files (*.*)"),"*.*"}};
+                struct du_file_options o={.flags=DU_FILE_SAVE|DU_FILE_OVERWRITE_PROMPT,.title=_("Save Playlist"),.folder="/Documents/Music",
                     .name="playlist.m3u",.filters=types,.filter_count=2,.default_ext="m3u"};
                 du_file_open(u,M_D_SAVE,&o);
             } break;
@@ -181,9 +185,9 @@ void music_event(struct du_ui *u, const struct du_event *e, void *ctx)
         case M_PREV: music_send(a,MUSIC_PREV,NULL,0); break;
         case M_NEXT: music_send(a,MUSIC_NEXT,NULL,0); break;
         case M_ABOUT:
-            du_message(u,M_ABOUT,"About Music Player","CiukiOS Music Player - Classic computing, one woof at a time.\n"
+            du_message(u,M_ABOUT,_("About Music Player"),_("CiukiOS Music Player - Classic computing, one woof at a time.\n"
                        "WAV PCM, MP3 (minimp3, CC0), Ogg Vorbis (stb_vorbis, MIT).\nSpace: play/pause; S: stop; arrows: seek 5 seconds.\n"
-                       "PgUp/PgDn: track; Ctrl+O: open; Ctrl+S: save playlist.",DU_DLG_ICON_INFO,NULL,0,0,0); break;
+                       "PgUp/PgDn: track; Ctrl+O: open; Ctrl+S: save playlist."),DU_DLG_ICON_INFO,NULL,0,0,0); break;
         default: return;
         }
         u->focus=-1;

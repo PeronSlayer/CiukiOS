@@ -119,18 +119,18 @@ static int mail_login(struct mail *m,struct input *in,const char *user)
 {
     char account[128]={0},password[128]={0};int e=0;
     if(!user) {
-        term_write(m->t,"User: ");e=input_line(in,account,sizeof(account),0);
+        term_write(m->t,_("User: "));e=input_line(in,account,sizeof(account),0);
         if(e<=0)return e?e:-EINVAL;user=account;
     }
-    e=*user?mail_send(m,m->kind==2?"USER":"AUTHINFO USER",user):-EINVAL;
+    e=*user?mail_send(m,m->kind==2?"USER":"AUTHINFO USER",user):-EINVAL; /* l10n-ignore */
     if(!e) {
         int r=mail_reply(m,0);if(r<0)e=r;
         else if(m->kind==2?r!=200:r!=381&&r!=281)e=-EACCES;
         else if(m->kind!=2&&r==281)goto done;
     }
     if(!e) {
-        term_write(m->t,"Password: ");int r=input_line(in,password,sizeof(password),1);
-        e=r<=0?r?r:-EINVAL:mail_command(m,m->kind==2?"PASS":"AUTHINFO PASS",password,m->kind==2?200:281,0);
+        term_write(m->t,_("Password: "));int r=input_line(in,password,sizeof(password),1);
+        e=r<=0?r?r:-EINVAL:mail_command(m,m->kind==2?"PASS":"AUTHINFO PASS",password,m->kind==2?200:281,0); /* l10n-ignore */
     }
 done:erase(account,sizeof(account));erase(password,sizeof(password));return e;
 }
@@ -159,7 +159,7 @@ static int mail_client(struct terminal *t,int fd,struct input *in,int kind)
         const char *c=args[0];
         if(!strcasecmp(c,"quit")&&n==1) { e=mail_command(m,"QUIT",0,kind==2?200:kind==3?221:205,1);break; }
         if(!strcasecmp(c,"help")&&n==1) {
-            term_write(t,kind==2?"stat, list, uidl, get number file, top number lines file, delete number, reset, noop, quit\n":kind==3?"from address, to address, send message-file, reset, quit\n":"list, group name, article/head/body number file, next, last, auth user, post message-file, quit\n");continue;
+            term_write(t,kind==2?_("stat, list, uidl, get number file, top number lines file, delete number, reset, noop, quit\n"):kind==3?_("from address, to address, send message-file, reset, quit\n"):_("list, group name, article/head/body number file, next, last, auth user, post message-file, quit\n"));continue;
         }
         if(kind==2) {
             if(n==1&&(!strcasecmp(c,"stat")||!strcasecmp(c,"noop")||!strcasecmp(c,"reset")))e=mail_command(m,!strcasecmp(c,"stat")?"STAT":!strcasecmp(c,"noop")?"NOOP":"RSET",0,200,1);

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * G27B native execution and libreg CLI. Existing spawn/file/registry ABI only. */
 #include <unistd.h>
+#include "l10n.h"
 #include <sys/wait.h>
 #include <signal.h>
 #include <fcntl.h>
@@ -103,7 +104,7 @@ int term_run_command(struct terminal *t,int n,char **a)
     if (old_pipe!=SIG_ERR)signal(SIGPIPE,old_pipe);
     if (!e) e=killed ? -EINTR : (status & 0x7f) ? 128+(status & 0x7f) : (status>>8)&255;
     /* Positive child exit status is a shell result, not a native errno. */
-    if (e>0) { t->errorlevel=e;term_printf(t,"Process exited with code %d.\n",e); }
+    if (e>0) { t->errorlevel=e;term_printf(t,_("Process exited with code %d.\n"),e); }
  done:
     for (unsigned i=0;i<2;i++) { if(input[i]>=0)close(input[i]);if(output[i]>=0)close(output[i]); }
     free(env); return e;
@@ -112,7 +113,7 @@ int term_run_command(struct terminal *t,int n,char **a)
 static int fail(void) { return errno ? -errno : -EIO; }
 int term_registry_at(struct terminal *t,int n,char **a,const char *directory)
 {
-    if (n<3) { term_write(t,"REG QUERY root\\key [name]\nREG ADD root\\key [name literal | name STRING text]\nREG DELETE root\\key [name] /F\nREG IMPORT root file\nREG EXPORT root\\key file\nLiteral: quoted string, integer, true/false, or hex:bytes.\n"); return n==1 ? 0 : -EINVAL; }
+    if (n<3) { term_write(t,_("REG QUERY root\\key [name]\nREG ADD root\\key [name literal | name STRING text]\nREG DELETE root\\key [name] /F\nREG IMPORT root file\nREG EXPORT root\\key file\nLiteral: quoted string, integer, true/false, or hex:bytes.\n")); return n==1 ? 0 : -EINVAL; }
     char *key=malloc(strlen(a[2])+1);if(!key)return -ENOMEM;
     strcpy(key,a[2]);char *sep=strchr(key,'\\');if(!sep)sep=strchr(key,'/');
     if(sep)*sep=0;
@@ -154,7 +155,7 @@ int term_registry_at(struct terminal *t,int n,char **a,const char *directory)
         char file[FM_PATH];e=n==4 ? term_path(t,a[3],file) : -EINVAL;
         if(!e && (!strcasecmp(a[1],"IMPORT") ? reg_import(root,file) : reg_export(root,key,file)))e=fail();
     } else e=-EINVAL;
-    if(!e && strcasecmp(a[1],"QUERY"))term_write(t,"Registry operation completed.\n");
+    if(!e && strcasecmp(a[1],"QUERY"))term_write(t,_("Registry operation completed.\n"));
     reg_close_root(root);free(key);return e;
 }
 int term_registry_command(struct terminal *t,int n,char **a)

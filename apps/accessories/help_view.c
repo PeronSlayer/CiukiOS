@@ -2,6 +2,7 @@
  * CiukiOS Help window: Contents, Index and Search tabs on the left, the
  * read-only topic text on the right, Back, a status bar. */
 #include "help.h"
+#include "l10n.h"
 #include "../libdeskui/recent.h"
 #include <errno.h>
 #include <stdio.h>
@@ -96,7 +97,7 @@ static void contents_rebuild(struct help_app *a)
         last_book = book;
         if (book >= 0 && !a->open_books[book]) continue;
         a->rows[n] = (struct help_row){(int)i, book};
-        a->contents[n] = (struct du_item){.text = {help_topics[i].title}, .depth = book >= 0, .selected = (int)i == a->topic};
+        a->contents[n] = (struct du_item){.text = {help_title(i)}, .depth = book >= 0, .selected = (int)i == a->topic};
         n++;
     }
     (void)books;
@@ -165,10 +166,11 @@ static void topic_load(struct help_app *a, int topic)
     /* Topics are hard-wrapped near 68 columns in the source; the view is narrower, so a
      * wrapped paragraph would break twice. Join the continuation lines of a paragraph
      * (same length, '\n' -> ' ', so every offset is unchanged) and let the text area wrap. */
-    size_t tn = strlen(help_topics[topic].text);
+    const char *body = help_text((unsigned)topic);
+    size_t tn = strlen(body);
     char *flow = malloc(tn + 1);
     if (flow) {
-        memcpy(flow, help_topics[topic].text, tn + 1);
+        memcpy(flow, body, tn + 1);
         for (size_t i = 0, start = 0; i < tn; i++) {
             if (flow[i] != '\n') continue;
             size_t len = i - start, next = i + 1;
@@ -182,7 +184,7 @@ static void topic_load(struct help_app *a, int topic)
             start = next;
         }
     }
-    help_load_text(a, flow ? flow : help_topics[topic].text, tn, help_topics[topic].title);
+    help_load_text(a, flow ? flow : body, tn, help_title((unsigned)topic));
     free(flow);
     help_links(a);
     index_fill(a);
@@ -222,7 +224,7 @@ void help_back(struct help_app *a)
     } else { topic_load(a,b.topic); help_layout(a); }
     a->restoring=0;
     if (!e) a->back_count--;
-    else du_message(a->ui,H_D_INFO,"CiukiOS Help","The previous help file or topic could not be reopened.",DU_DLG_ICON_WARNING,NULL,0,0,0);
+    else du_message(a->ui,H_D_INFO,_("CiukiOS Help"),_("The previous help file or topic could not be reopened."),DU_DLG_ICON_WARNING,NULL,0,0,0);
     back_state(a);
 }
 static void index_fill(struct help_app *);
@@ -324,10 +326,10 @@ int help_open_file(struct help_app *a, const char *path)
     free(data);
     if (err) {
         char text[300];
-        snprintf(text, sizeof(text), "The file cannot be shown:\n%.200s\n%s", path,
-                 err == -EFBIG ? "It is larger than 60 KB." : err == -EINVAL ? "It is not a text file." :
-                 err == -ENOENT ? "The file was not found." : "It could not be read.");
-        du_message(a->ui, H_D_INFO, "CiukiOS Help", text, DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
+        snprintf(text, sizeof(text), _("The file cannot be shown:\n%.200s\n%s"), path,
+                 err == -EFBIG ? _("It is larger than 60 KB.") : err == -EINVAL ? _("It is not a text file.") :
+                 err == -ENOENT ? _("The file was not found.") : _("It could not be read."));
+        du_message(a->ui, H_D_INFO, _("CiukiOS Help"), text, DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
         return err;
     }
     return 0;
@@ -363,7 +365,7 @@ static void index_fill(struct help_app *a)
     for (unsigned i = 0; i < a->index_count; i++) {
         int dup = (i && !strcasecmp(a->index[i].keyword, a->index[i - 1].keyword)) ||
                   (i + 1 < a->index_count && !strcasecmp(a->index[i].keyword, a->index[i + 1].keyword));
-        if (dup) snprintf(a->index_labels[i], sizeof(a->index_labels[i]), "%s - %.63s", a->index[i].keyword, a->topic==-2 ? a->document->pages[a->index[i].topic].title : help_topics[a->index[i].topic].title);
+        if (dup) snprintf(a->index_labels[i], sizeof(a->index_labels[i]), "%s - %.63s", a->index[i].keyword, a->topic==-2 ? a->document->pages[a->index[i].topic].title : help_title(a->index[i].topic));
         else snprintf(a->index_labels[i], sizeof(a->index_labels[i]), "%s", a->index[i].keyword);
         a->index_rows[i] = (struct du_item){.text = {a->index_labels[i]}};
     }
@@ -391,22 +393,27 @@ void help_search_run(struct help_app *a)
             if (hf_page_matches(a->document,i,e->text)>0) a->hits[a->hit_count++]=(struct help_hit){i,1};
         }
     } else a->hit_count = help_search(e->text, a->hits, HELP_HITS_MAX);
-    for (unsigned i = 0; i < a->hit_count; i++) a->hit_rows[i] = (struct du_item){.text = {a->topic==-2 ? a->document->pages[a->hits[i].topic].title : help_topics[a->hits[i].topic].title}};
+    for (unsigned i = 0; i < a->hit_count; i++) a->hit_rows[i] = (struct du_item){.text = {a->topic==-2 ? a->document->pages[a->hits[i].topic].title : help_title(a->hits[i].topic)}};
     l->items = a->hit_rows; l->count = a->hit_count; l->active = 0; l->scroll = 0;
-    if (!e->text[0]) snprintf(a->hit_status, sizeof(a->hit_status), "Type a word to search for.");
-    else if (!a->hit_count) snprintf(a->hit_status, sizeof(a->hit_status), "No topics found.");
-    else snprintf(a->hit_status, sizeof(a->hit_status), "%u topic%s found.", a->hit_count, a->hit_count == 1 ? "" : "s");
+    if (!e->text[0]) snprintf(a->hit_status, sizeof(a->hit_status), _("Type a word to search for."));
+    else if (!a->hit_count) snprintf(a->hit_status, sizeof(a->hit_status), _("No topics found."));
+    else snprintf(a->hit_status, sizeof(a->hit_status), P_("%u topic found.", "%u topics found.", a->hit_count), a->hit_count);
     status(a, a->hit_status);
     du_invalidate_widget(a->ui, H_SEARCH_LIST);
 }
 
 static const struct du_menu_item file_template[] = {
-    {"&Back", H_M_BACK, DU_KEY_LEFT, DU_ALT, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
-    {"&Open...", H_M_OPEN, 0x18, DU_CTRL, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {"E&xit", H_M_EXIT, 0, 0, 0} };
+    {NC_("menu:help-file", "&Back"), H_M_BACK, DU_KEY_LEFT, DU_ALT, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
+    {NC_("menu:help-file", "&Open..."), H_M_OPEN, 0x18, DU_CTRL, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:help-file", "E&xit"), H_M_EXIT, 0, 0, 0} };
 static const struct du_menu_item edit_template[] = {
-    {"&Copy", H_M_COPY, 0x2e, DU_CTRL, 0}, {"Select &All", H_M_SELALL, 0x1e, DU_CTRL, 0} };
+    {NC_("menu:help-edit", "&Copy"), H_M_COPY, 0x2e, DU_CTRL, 0}, {NC_("menu:help-edit", "Select &All"), H_M_SELALL, 0x1e, DU_CTRL, 0} };
 static const struct du_menu_item help_template[] = {
-    {"&Using Help", H_M_HELP, DU_KEY_F1, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {"&About CiukiOS Help", H_M_ABOUT, 0, 0, 0} };
+    {NC_("menu:help-help", "&Using Help"), H_M_HELP, DU_KEY_F1, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:help-help", "&About CiukiOS Help"), H_M_ABOUT, 0, 0, 0} };
+
+static void translate_items(struct du_menu_item *items, unsigned count, const char *context)
+{
+    for (unsigned i = 0; i < count; i++) if (items[i].label && items[i].label[0]) items[i].label = C_(context, items[i].label);
+}
 
 static void resize_layout(struct du_ui *u, void *user)
 { (void)u; help_layout(user); }
@@ -427,40 +434,43 @@ int help_attach(struct help_app *a, struct du_ui *u)
     memcpy(a->file_items, file_template, sizeof(file_template));
     memcpy(a->edit_items, edit_template, sizeof(edit_template));
     memcpy(a->help_items, help_template, sizeof(help_template));
-    a->menus[0] = (struct du_menu){"&File", a->file_items, 5};
-    a->menus[1] = (struct du_menu){"&Edit", a->edit_items, 2};
-    a->menus[2] = (struct du_menu){"&Help", a->help_items, 3};
+    translate_items(a->file_items, sizeof(file_template) / sizeof(*file_template), "menu:help-file");
+    translate_items(a->edit_items, sizeof(edit_template) / sizeof(*edit_template), "menu:help-edit");
+    translate_items(a->help_items, sizeof(help_template) / sizeof(*help_template), "menu:help-help");
+    a->menus[0] = (struct du_menu){C_("menu:help-bar", "&File"), a->file_items, 5};
+    a->menus[1] = (struct du_menu){C_("menu:help-bar", "&Edit"), a->edit_items, 2};
+    a->menus[2] = (struct du_menu){C_("menu:help-bar", "&Help"), a->help_items, 3};
     u->menus = a->menus; u->menu_count = 3;
     du_help_topic(u, "help");
     struct du_rect zero = {0, 0, 0, 0};
-    struct du_widget *w = du_add(u, DU_BUTTON, H_BACK, zero, "&Back");
-    du_set_tip(w, "Back to the previous topic"); w->help = "Returns to the topic you read before this one."; w->disabled = 1;
+    struct du_widget *w = du_add(u, DU_BUTTON, H_BACK, zero, _("&Back"));
+    du_set_tip(w, _("Back to the previous topic")); w->help = _("Returns to the topic you read before this one."); w->disabled = 1;
     w = du_add(u, DU_TABS, H_TABS, zero, "");
-    a->tabs[0].text[0] = "Contents"; a->tabs[1].text[0] = "Index"; a->tabs[2].text[0] = "Search";
+    a->tabs[0].text[0] = _("Contents"); a->tabs[1].text[0] = _("Index"); a->tabs[2].text[0] = _("Search");
     w->items = a->tabs; w->count = 3;
     w = du_add(u, DU_TREE, H_TREE, zero, "");
-    w->inactive_selection = 1; w->help = "Books hold the topics. Click a topic to read it; press Enter or double-click a book to open it.";
+    w->inactive_selection = 1; w->help = _("Books hold the topics. Click a topic to read it; press Enter or double-click a book to open it.");
     w = du_add(u, DU_EDIT, H_INDEX_EDIT, zero, "");
-    w->help = "Type the first letters of a word to find it in the index list.";
+    w->help = _("Type the first letters of a word to find it in the index list.");
     w = du_add(u, DU_LISTVIEW, H_INDEX_LIST, zero, "");
-    w->view = DU_DETAILS; w->inactive_selection = 1; w->columns[0] = (struct du_column){"Index", LIST_W - 28, 0}; w->column_count = 1;
-    w->help = "Click an entry to read its topic.";
+    w->view = DU_DETAILS; w->inactive_selection = 1; w->columns[0] = (struct du_column){_("Index"), LIST_W - 28, 0}; w->column_count = 1;
+    w->help = _("Click an entry to read its topic.");
     w = du_add(u, DU_EDIT, H_SEARCH_EDIT, zero, "");
-    w->help = "Type the words to look for. A topic is listed when it contains every word.";
-    w = du_add(u, DU_BUTTON, H_SEARCH_GO, zero, "List &Topics");
-    du_set_tip(w, "Search all topics"); w->help = "Lists the topics that contain every word you typed.";
+    w->help = _("Type the words to look for. A topic is listed when it contains every word.");
+    w = du_add(u, DU_BUTTON, H_SEARCH_GO, zero, _("List &Topics"));
+    du_set_tip(w, _("Search all topics")); w->help = _("Lists the topics that contain every word you typed.");
     w = du_add(u, DU_LISTVIEW, H_SEARCH_LIST, zero, "");
-    w->view = DU_DETAILS; w->inactive_selection = 1; w->columns[0] = (struct du_column){"Topics found", LIST_W - 28, 0}; w->column_count = 1;
-    w->help = "Click a topic to read it.";
+    w->view = DU_DETAILS; w->inactive_selection = 1; w->columns[0] = (struct du_column){_("Topics found"), LIST_W - 28, 0}; w->column_count = 1;
+    w->help = _("Click a topic to read it.");
     w = du_add(u, DU_TEXTAREA, H_TEXT, zero, "");
     w->data = &a->ta;
     w=du_add(u,DU_SCROLLBAR,H_PAGE_SCROLL,zero,""); w->vertical=1; w->hidden=1;
     du_add(u, DU_STATUS, H_STATUS, zero, "");
-    du_add(u,DU_LABEL,H_LINK_LABEL,zero,"Related topics");
-    w=du_add(u,DU_LISTVIEW,H_LINKS,zero,""); w->view=DU_DETAILS; w->columns[0]=(struct du_column){"Links",380,0}; w->column_count=1;
-    du_set_tip(w, "Open a related topic"); w->help="Select a link and press Enter or double-click to open it. Back returns to the previous topic.";
+    du_add(u,DU_LABEL,H_LINK_LABEL,zero,_("Related topics"));
+    w=du_add(u,DU_LISTVIEW,H_LINKS,zero,""); w->view=DU_DETAILS; w->columns[0]=(struct du_column){_("Links"),380,0}; w->column_count=1;
+    du_set_tip(w, _("Open a related topic")); w->help=_("Select a link and press Enter or double-click to open it. Back returns to the previous topic.");
     const int ids[]={H_WIZ_BACK,H_WIZ_NEXT,H_WIZ_CANCEL,H_WIZ_YES,H_WIZ_NO};
-    const char *labels[]={"< &Back","&Next >","Cancel","&Yes","&No"};
+    const char *labels[]={_("< &Back"),_("&Next >"),_("Cancel"),_("&Yes"),_("&No")};
     for (unsigned i=0;i<5;i++) { w=du_add(u,i>=3 ? DU_RADIO : DU_BUTTON,ids[i],zero,labels[i]); w->hidden=1; if (i>=3) w->total=1; }
     index_fill(a);
     help_layout(a);
@@ -517,7 +527,7 @@ void help_event(struct du_ui *u, const struct du_event *e, void *user)
     case DU_EV_OPEN:
         if (e->id==H_LINKS && e->index>=0 && (unsigned)e->index<a->link_count) {
             int error=help_follow(a,a->link_targets[e->index]);
-            if (error) du_message(u,H_D_INFO,"CiukiOS Help",error==-ENOSYS ? "This help command or link is not supported." : "The requested help topic was not found.",DU_DLG_ICON_WARNING,NULL,0,0,0);
+            if (error) du_message(u,H_D_INFO,_("CiukiOS Help"),error==-ENOSYS ? _("This help command or link is not supported.") : _("The requested help topic was not found."),DU_DLG_ICON_WARNING,NULL,0,0,0);
         } else if (e->id == H_TREE && e->index >= 0 && (unsigned)e->index < a->row_count) {
             if (a->rows[e->index].topic < 0 || a->contents[e->index].children) book_toggle(a, (unsigned)e->index);
             else if (a->topic==-2) (void)help_document_show(a,(unsigned)a->rows[e->index].topic);
@@ -538,12 +548,12 @@ void help_event(struct du_ui *u, const struct du_event *e, void *user)
     case DU_EV_DIALOG:
         if (e->id == H_D_OPEN && !e->index && e->text && e->text[0]) {
             int error=help_open_argument(a,e->text);
-            if (error) du_message(u,H_D_INFO,"CiukiOS Help","The help file could not be opened.",DU_DLG_ICON_WARNING,NULL,0,0,0);
+            if (error) du_message(u,H_D_INFO,_("CiukiOS Help"),_("The help file could not be opened."),DU_DLG_ICON_WARNING,NULL,0,0,0);
         }
         break;
     case DU_EV_ACTIVATE:
         if (e->id>=H_WIZ_BACK && e->id<=H_WIZ_NO) help_wizard_action(a,e->id);
-        else if (e->id == H_M_OPEN) du_file_dialog(u, H_D_OPEN, 0, "Open", "/", "", du_posix_lister, NULL);
+        else if (e->id == H_M_OPEN) du_file_dialog(u, H_D_OPEN, 0, _("Open"), "/", "", du_posix_lister, NULL);
         else if (e->id == H_M_EXIT) { if (a->quit) a->quit(a->host); }
         else if (e->id == H_M_COPY) copy_selection(a);
         else if (e->id == H_M_SELALL) { du_ta_select_all(&a->ta); du_focus(u, H_TEXT); du_invalidate_widget(u,H_TEXT); }
@@ -551,7 +561,7 @@ void help_event(struct du_ui *u, const struct du_event *e, void *user)
         else if (e->id == H_M_HELP) help_show_topic(a, help_topic_find("help"));
         else if (e->id == H_SEARCH_GO) help_search_run(a);
         else if (e->id == H_M_ABOUT)
-            du_message(u, H_D_INFO, "About CiukiOS Help", "CiukiOS Help - Classic computing, one woof at a time.\nContents, Index, Search, troubleshooters and Windows help files.\nViewer: MIT. CHM/LZX decoder: libmspack, LGPL 2.1. See /system/licenses for notices.",
+            du_message(u, H_D_INFO, _("About CiukiOS Help"), _("CiukiOS Help - Classic computing, one woof at a time.\nContents, Index, Search, troubleshooters and Windows help files.\nViewer: MIT. CHM/LZX decoder: libmspack, LGPL 2.1. See /system/licenses for notices."),
                        DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         break;
     default: return;

@@ -630,7 +630,7 @@ static void write_pic(struct sb *b, const struct wp_pic *p)
     if (!p->objkind) { if (p->kind && p->len) put_picture(b, p); return; }
     int gw = p->goalw > 0 ? p->goalw : 1440, gh = p->goalh > 0 ? p->goalh : 720;
     char cls[32]; clean_name(cls, p->cls);
-    putf(b, "{\\object%s{\\*\\objclass %s}\\objw%d\\objh%d", p->objkind == WP_OBJ_LINK ? "\\objlink" : p->objkind == WP_OBJ_AUTLINK ? "\\objautlink" : "\\objemb", cls, gw, gh);
+    putf(b, "{\\object%s{\\*\\objclass %s}\\objw%d\\objh%d", p->objkind == WP_OBJ_LINK ? "\\objlink" : p->objkind == WP_OBJ_AUTLINK ? "\\objautlink" : "\\objemb", cls, gw, gh);  /* l10n-ignore */
     if (p->objlen) {
         puts_(b, "{\\*\\objdata\n");
         /* RTF's counted binary form keeps a full PCM media object within the
@@ -650,9 +650,9 @@ int wp_rtf_write(const struct wp_doc *d, char **out, size_t *len)
     puts_(&b, "{\\rtf1\\ansi\\ansicpg1252\\deff0\\deflang1033\n{\\fonttbl");
     for (unsigned i = 0; i < d->nfonts; i++) {
         char name[32]; clean_name(name, d->fonts[i].name);
-        putf(&b, "{\\f%u\\%s\\fcharset0 %s;}", i, d->fonts[i].family == WP_SERIF ? "froman" : d->fonts[i].family == WP_MONO ? "fmodern" : "fswiss", name);
+        putf(&b, "{\\f%u\\%s\\fcharset0 %s;}", i, d->fonts[i].family == WP_SERIF ? "froman" : d->fonts[i].family == WP_MONO ? "fmodern" : "fswiss", name);  /* l10n-ignore */
     }
-    putf(&b, "{\\f%u\\fnil\\fcharset2 Symbol;}}\n{\\colortbl ;", symbol);
+    putf(&b, "{\\f%u\\fnil\\fcharset2 Symbol;}}\n{\\colortbl ;", symbol);  /* l10n-ignore */
     for (unsigned i = 1; i < d->ncolors; i++)
         putf(&b, "\\red%u\\green%u\\blue%u;", (d->colors[i] >> 16) & 255, (d->colors[i] >> 8) & 255, d->colors[i] & 255);
     puts_(&b, "}\n\\viewkind4\\uc1 ");

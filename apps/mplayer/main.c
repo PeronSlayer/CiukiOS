@@ -1,5 +1,6 @@
 /* Native Media Player controls over the shared MCI path. SPDX-License-Identifier: MIT */
 #include "runtime.h"
+#include "l10n.h"
 #include "../accessories/acc.h"
 #include "../libdeskui/clipboard.h"
 #include "../libdeskui/clipstore.h"
@@ -29,12 +30,12 @@ static void label(struct app *a,int id,const char *text)
 static void show(struct app *a)
 {
     char text[512];struct mp_selection *s=&a->selection;
-    label(a,TITLE,a->display_path[0]?acc_basename(a->display_path):a->path[0]?acc_basename(a->path):s->kind==MP_CD?"Audio CD":"Media Player");
-    if(s->scale==MP_FRAMES)snprintf(text,sizeof(text),"Frame %u / %u",s->position,s->length?s->length-1:0);
-    else if(s->scale==MP_TRACKS)snprintf(text,sizeof(text),"Track %u / %u",a->reply.track,a->reply.tracks);
+    label(a,TITLE,a->display_path[0]?acc_basename(a->display_path):a->path[0]?acc_basename(a->path):s->kind==MP_CD?_("Audio CD"):_("Media Player"));
+    if(s->scale==MP_FRAMES)snprintf(text,sizeof(text),_("Frame %u / %u"),s->position,s->length?s->length-1:0);
+    else if(s->scale==MP_TRACKS)snprintf(text,sizeof(text),_("Track %u / %u"),a->reply.track,a->reply.tracks);
     else snprintf(text,sizeof(text),"%u:%02u.%03u",a->reply.milliseconds/60000,a->reply.milliseconds/1000%60,a->reply.milliseconds%1000);
     label(a,POSITION,text);
-    snprintf(text,sizeof(text),"Selection: %u to %u %s",s->in,s->out,a->reply.has_video?"frames":"ms");label(a,SELECTION,text);
+    snprintf(text,sizeof(text),a->reply.has_video?_("Selection: %u to %u frames"):_("Selection: %u to %u ms"),s->in,s->out);label(a,SELECTION,text);
     struct du_widget *seek=du_get(&a->ui,SEEK);
     seek->hi=10000;seek->disabled=!s->length || a->busy;
     if(a->ui.capture<0)seek->value=s->length>1?(int)((uint64_t)s->position*10000/(s->length-1)):0;
@@ -52,9 +53,10 @@ static void show(struct app *a)
     a->scale[TRACKS-TIME].flags=s->kind!=MP_CD?DU_ITEM_DISABLED:0;
     a->options[0].flags=s->rewind?DU_ITEM_CHECKED:0;a->options[1].flags=s->repeat?DU_ITEM_CHECKED:0;
     if(a->error){
-        if(s->kind==MP_CD)snprintf(text,sizeof(text),"CD audio unavailable: drive, disc or driver does not support this operation (error %d).",a->error);
-        else snprintf(text,sizeof(text),"Media operation failed (error %d).",a->error);
-    }else snprintf(text,sizeof(text),"%s%s",a->busy?"Working...":a->reply.mode==MP_PLAYING?"Playing":a->reply.mode==MP_PAUSED?"Paused":"Stopped",a->reply.has_video?" - video in its own window":"");
+        if(s->kind==MP_CD)snprintf(text,sizeof(text),_("CD audio unavailable: drive, disc or driver does not support this operation (error %d)."),a->error);
+        else snprintf(text,sizeof(text),_("Media operation failed (error %d)."),a->error);
+    }else{const char *state=a->busy?_("Working..."):a->reply.mode==MP_PLAYING?_("Playing"):a->reply.mode==MP_PAUSED?_("Paused"):_("Stopped");
+        snprintf(text,sizeof(text),a->reply.has_video?_("%s - video in its own window"):"%s",state);}
     label(a,STATUS,text);
 }
 static int send(struct app *a,unsigned op,uint32_t value)
@@ -109,7 +111,7 @@ static void open_path(struct app *a,const char *path)
         e=du_media_temp(v.media,v.bytes,extracted,sizeof(extracted));
         if(e){free(raw);a->error=e;show(a);return;}
         kind=v.kind;actual=extracted;
-        snprintf(display,sizeof(display),"%s",v.source[0]?v.source:"Sound Recording");
+        snprintf(display,sizeof(display),"%s",v.source[0]?v.source:_("Sound Recording"));
     }else{
         const char *ext=strrchr(path,'.');
         if(ext && (!strcasecmp(ext,".mid") || !strcasecmp(ext,".rmi")))kind=MP_MIDI;
@@ -178,9 +180,9 @@ static void event(struct du_ui *u,const struct du_event *e,void *ctx)
     }
     if(e->type!=DU_EV_ACTIVATE)return;
     switch(e->id){
-    case OPEN:du_file_dialog(u,DIALOG,0,"Open media file","/Documents","",du_posix_lister,0);break;
+    case OPEN:du_file_dialog(u,DIALOG,0,_("Open media file"),"/Documents","",du_posix_lister,0);break;
     case DEVICE_WAVE:case DEVICE_MIDI:case DEVICE_AVI:
-        du_file_dialog(u,DIALOG,0,"Open media file","/Documents","",du_posix_lister,0);break;
+        du_file_dialog(u,DIALOG,0,_("Open media file"),"/Documents","",du_posix_lister,0);break;
     case DEVICE_CD:
         open_cd(a);break;
     case PLAY:play(a);break;
@@ -240,24 +242,24 @@ int main(int argc,char **argv)
     if(acc_args(argc,argv,"mplayer",&channel,&test,&path) || (transfer && path!=transfer)){if(transfer)unlink(transfer);return 2;}
     struct app *a=calloc(1,sizeof(*a));if(!a){if(transfer)unlink(transfer);return 1;}
     int w,h;acc_window_size(520,290,&w,&h);
-    if(du_window_open_resizable(&a->window,&a->ui,channel,w,h,"Media Player",480,270)){if(transfer)unlink(transfer);free(a);return 1;}
+    if(du_window_open_resizable(&a->window,&a->ui,channel,w,h,_("Media Player"),480,270)){if(transfer)unlink(transfer);free(a);return 1;}
     a->runtime=mp_runtime_start(wake,a);
     if(!a->runtime){if(transfer)unlink(transfer);du_window_destroy(&a->window);free(a);return 1;}
-    a->file[0]=(struct du_menu_item){"&Open...",OPEN,0x18,DU_CTRL,0};
-    a->file[1]=(struct du_menu_item){"&Copy Object",COPY,0x2e,DU_CTRL,0};a->file[2]=(struct du_menu_item){"E&xit",EXIT,0,0,0};
-    const char *devices[]={"&Wave Audio...","&MIDI Sequencer...","&AVI Video...","&CD Audio"};
-    const char *scales[]={"&Time","&Frames","&Tracks"};
+    a->file[0]=(struct du_menu_item){C_("menu:mplayer-file","&Open..."),OPEN,0x18,DU_CTRL,0};
+    a->file[1]=(struct du_menu_item){C_("menu:mplayer-file","&Copy Object"),COPY,0x2e,DU_CTRL,0};a->file[2]=(struct du_menu_item){C_("menu:mplayer-file","E&xit"),EXIT,0,0,0};
+    const char *devices[]={C_("menu:mplayer-device","&Wave Audio..."),C_("menu:mplayer-device","&MIDI Sequencer..."),C_("menu:mplayer-device","&AVI Video..."),C_("menu:mplayer-device","&CD Audio")};
+    const char *scales[]={C_("menu:mplayer-scale","&Time"),C_("menu:mplayer-scale","&Frames"),C_("menu:mplayer-scale","&Tracks")};
     for(unsigned i=0;i<4;i++)a->device[i]=(struct du_menu_item){devices[i],DEVICE_WAVE+(int)i,0,0,0};
     for(unsigned i=0;i<3;i++)a->scale[i]=(struct du_menu_item){scales[i],TIME+(int)i,0,0,0};
-    a->options[0]=(struct du_menu_item){"Auto &rewind",REWIND,0,0,0};a->options[1]=(struct du_menu_item){"Auto re&peat",REPEAT,0,0,0};
-    a->edit[0]=(struct du_menu_item){"&Copy Object",COPY,0x2e,DU_CTRL,0};
-    a->menus[0]=(struct du_menu){"&File",a->file,3};a->menus[1]=(struct du_menu){"&Edit",a->edit,1};
-    a->menus[2]=(struct du_menu){"&Device",a->device,4};a->menus[3]=(struct du_menu){"&Scale",a->scale,3};a->menus[4]=(struct du_menu){"&Options",a->options,2};
+    a->options[0]=(struct du_menu_item){C_("menu:mplayer-options","Auto &rewind"),REWIND,0,0,0};a->options[1]=(struct du_menu_item){C_("menu:mplayer-options","Auto re&peat"),REPEAT,0,0,0};
+    a->edit[0]=(struct du_menu_item){C_("menu:mplayer-edit","&Copy Object"),COPY,0x2e,DU_CTRL,0};
+    a->menus[0]=(struct du_menu){C_("menu:mplayer-bar","&File"),a->file,3};a->menus[1]=(struct du_menu){C_("menu:mplayer-bar","&Edit"),a->edit,1};
+    a->menus[2]=(struct du_menu){C_("menu:mplayer-bar","&Device"),a->device,4};a->menus[3]=(struct du_menu){C_("menu:mplayer-bar","&Scale"),a->scale,3};a->menus[4]=(struct du_menu){C_("menu:mplayer-bar","&Options"),a->options,2};
     a->ui.menus=a->menus;a->ui.menu_count=5;a->ui.event=event;a->ui.layout=layout;a->ui.paint=paint;a->ui.user=a;
     struct du_rect zero={0};
     du_add(&a->ui,DU_LABEL,TITLE,zero,"");du_add(&a->ui,DU_LABEL,POSITION,zero,"");du_add(&a->ui,DU_LABEL,SELECTION,zero,"");
     struct du_widget *seek=du_add(&a->ui,DU_TRACKBAR,SEEK,zero,"");du_trackbar_set(seek,0,1,0,1,10,0);
-    const char *buttons[]={"<","&Play","Pa&use","&Stop",">","Mark &In","Mark &Out"};
+    const char *buttons[]={"<",C_("dialog:mplayer","&Play"),C_("dialog:mplayer","Pa&use"),C_("dialog:mplayer","&Stop"),">",C_("dialog:mplayer","Mark &In"),C_("dialog:mplayer","Mark &Out")};
     int ids[]={BACK,PLAY,PAUSE,STOP,FORWARD,MARK_IN,MARK_OUT};
     for(unsigned i=0;i<7;i++)du_add(&a->ui,DU_BUTTON,ids[i],zero,buttons[i]);
     du_add(&a->ui,DU_STATUS,STATUS,zero,"");layout(&a->ui,a);show(a);

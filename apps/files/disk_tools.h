@@ -2,13 +2,14 @@
 #ifndef CIUKI_FILES_DISK_TOOLS_H
 #define CIUKI_FILES_DISK_TOOLS_H
 #include "model.h"
+#include "../../sdk/sysroot-overlay/include/ciuki/intl.h"   /* N_() */
 enum { FM_TOOL_NONE, FM_TOOL_DEFRAG, FM_TOOL_CLEANUP, FM_TOOL_CONVERT, FM_TOOL_BACKUP };
 struct fm_disk_tool { const char *name, *label, *argument; };
 static const struct fm_disk_tool fm_disk_tools[] = {
-    {"defrag", "Disk Defragmenter", "--disk-tool=defrag"},
-    {"cleanup", "Disk Cleanup", "--disk-tool=cleanup"},
-    {"convert", "Drive Converter (FAT32)", "--disk-tool=convert"},
-    {"backup", "Backup", "--disk-tool=backup"},
+    {"defrag", N_("Disk Defragmenter"), "--disk-tool=defrag"},
+    {"cleanup", N_("Disk Cleanup"), "--disk-tool=cleanup"},
+    {"convert", N_("Drive Converter (FAT32)"), "--disk-tool=convert"},
+    {"backup", N_("Backup"), "--disk-tool=backup"},
 };
 #define FM_DISK_TOOL_COUNT (sizeof(fm_disk_tools) / sizeof(*fm_disk_tools))
 /* Missing settings use CHECK; corrupt records never publish partial flags. */

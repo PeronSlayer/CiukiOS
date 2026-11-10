@@ -9,8 +9,9 @@
 #include "../desktop/network_launch.h"
 #include "../../sdk/libciuki/name_wire.h"
 #include "../netshare/browse_view.h"
+#include "l10n.h"   /* self-contained: network_objects_test includes this file directly */
 #define FN_LIMIT 64
-#define FN_CONNECTION_DATA "CiukiOS/Dial-Up Networking"
+#define FN_CONNECTION_DATA "CiukiOS/Dial-Up Networking"  /* l10n-ignore */
 #ifndef FN_LMHOSTS_PATH
 #define FN_LMHOSTS_PATH "/system/settings/LMHOSTS"
 #endif
@@ -241,7 +242,7 @@ static __attribute__((noinline)) void fn_lookup(struct fn_objects *a)
             if (n>=1500 || bytes!=sizeof(from) || from.sin_family!=AF_INET ||
                 from.sin_port!=htons(137) || !fn_source_allowed(networks,count,from.sin_addr.s_addr) ||
                 !fn_nb_answer(reply,(size_t)n,id,a->query,address)) continue;
-            fn_add_peer(a,a->query,"NetBIOS name service",NULL);
+            fn_add_peer(a,a->query,_("NetBIOS name service"),NULL);
             for (unsigned i=0;i<a->count;i++) if (fn_equal(a->peers[i].name,a->query)) snprintf(a->peers[i].address,16,"%s",address);
             free(reply);close(fd);return;
         }
@@ -293,7 +294,7 @@ static int fn_connection_valid(const struct fn_connection *c)
 }
 static int fn_serial_format(const struct fn_connection *c,char *out,size_t cap)
 {
-    return snprintf(out,cap,"CiukiOS Serial 2\nport=%u\nbaud=%u\ndata=%u\nparity=%u\nstop=%u\noutputs=%u\necho=%u\nsend_lf=%u\nreceive_lf=%u\nansi=%u\nphone=%s\n",
+    return snprintf(out,cap,"CiukiOS Serial 2\nport=%u\nbaud=%u\ndata=%u\nparity=%u\nstop=%u\noutputs=%u\necho=%u\nsend_lf=%u\nreceive_lf=%u\nansi=%u\nphone=%s\n",  /* l10n-ignore */
         c->port,c->baud,c->data,c->parity,c->stop,c->outputs,c->echo,c->send_lf,c->receive_lf,c->ansi,c->phone);
 }
 static int fn_connection_format(const struct fn_connection *c,char *out,size_t cap)
@@ -302,7 +303,7 @@ static int fn_connection_format(const struct fn_connection *c,char *out,size_t c
     char password[127];size_t length=c->remember?strlen(c->password):0;
     static const char hex[]="0123456789ABCDEF";
     for (size_t i=0;i<length;i++) { password[i*2]=hex[(unsigned char)c->password[i]>>4];password[i*2+1]=hex[(unsigned char)c->password[i]&15]; }password[length*2]=0;
-    return snprintf(out,cap,"CiukiOS Dial-Up 1\nport=%u\nbaud=%u\ndata=%u\nparity=%u\nstop=%u\noutputs=%u\necho=%u\nsend_lf=%u\nreceive_lf=%u\nansi=%u\nphone=%s\nusername=%s\ndomain=%s\npassword=%s\nauth=%u\nflags=%u\naddress=%u\ndns1=%u\ndns2=%u\nremember=%u\n",
+    return snprintf(out,cap,"CiukiOS Dial-Up 1\nport=%u\nbaud=%u\ndata=%u\nparity=%u\nstop=%u\noutputs=%u\necho=%u\nsend_lf=%u\nreceive_lf=%u\nansi=%u\nphone=%s\nusername=%s\ndomain=%s\npassword=%s\nauth=%u\nflags=%u\naddress=%u\ndns1=%u\ndns2=%u\nremember=%u\n",  /* l10n-ignore */
         c->port,c->baud,c->data,c->parity,c->stop,c->outputs,c->echo,c->send_lf,c->receive_lf,c->ansi,c->phone,
         c->username,c->domain,password,c->authentication,c->ppp_flags,c->address,c->dns[0],c->dns[1],c->remember);
 }
@@ -327,7 +328,7 @@ static __attribute__((noinline)) int fn_connection_read(const char *directory,co
     size_t n=fread(data,1,sizeof(data),f);int error=ferror(f)?EIO:0;if (fclose(f) && !error) error=errno;
     if (error) return -error;if (n>=sizeof(data) || memchr(data,0,n)) return -EINVAL;
     data[n]=0;memset(c,0,sizeof(*c));snprintf(c->name,sizeof(c->name),"%s",name);c->legacy=(unsigned)legacy;
-    const char *header=legacy?"CiukiOS Serial 2\n":"CiukiOS Dial-Up 1\n";size_t h=strlen(header);if (strncmp(data,header,h)) return -EINVAL;
+    const char *header=legacy?"CiukiOS Serial 2\n":"CiukiOS Dial-Up 1\n";size_t h=strlen(header);if (strncmp(data,header,h)) return -EINVAL;  /* l10n-ignore */
     int used=0;
     int fields=sscanf(data+h,"port=%3u\nbaud=%6u\ndata=%2u\nparity=%2u\nstop=%2u\noutputs=%3u\necho=%2u\nsend_lf=%2u\nreceive_lf=%2u\nansi=%2u\nphone=%32[0-9+*#,WwA-Za-z.-]\n%n",
         &c->port,&c->baud,&c->data,&c->parity,&c->stop,&c->outputs,&c->echo,&c->send_lf,&c->receive_lf,&c->ansi,c->phone,&used);
@@ -434,59 +435,59 @@ static void fn_build(struct fn_objects *a)
 {
     struct du_ui *u=a->ui;u->count=0;u->focus=-1;
     if (!a->dialup) {
-        fn_add(a,DU_LABEL,2190,16,16,130,20,"&Named:");fn_add(a,DU_EDIT,FN_QUERY,144,12,300,25,a->query);
-        fn_add(a,DU_BUTTON,FN_SEARCH,456,12,128,26,"Find &Now");fn_add(a,DU_BUTTON,FN_STOP,456,46,128,26,"&Stop")->disabled=!a->job.started;
-        fn_add(a,DU_LABEL,2191,16,56,420,32,"Use a computer name, or * and ? for the workgroup browse list.");
+        fn_add(a,DU_LABEL,2190,16,16,130,20,_("&Named:"));fn_add(a,DU_EDIT,FN_QUERY,144,12,300,25,a->query);
+        fn_add(a,DU_BUTTON,FN_SEARCH,456,12,128,26,_("Find &Now"));fn_add(a,DU_BUTTON,FN_STOP,456,46,128,26,_("&Stop"))->disabled=!a->job.started;
+        fn_add(a,DU_LABEL,2191,16,56,420,32,_("Use a computer name, or * and ? for the workgroup browse list."));
         struct du_widget *w=fn_add(a,DU_LISTVIEW,FN_LIST,16,96,568,230,"");w->items=a->items;w->count=a->count;w->view=DU_DETAILS;w->column_count=3;
-        w->columns[0]=(struct du_column){"Computer",160,0};w->columns[1]=(struct du_column){"Description",245,0};w->columns[2]=(struct du_column){"Address",135,0};
+        w->columns[0]=(struct du_column){_("Computer"),160,0};w->columns[1]=(struct du_column){_("Description"),245,0};w->columns[2]=(struct du_column){_("Address"),135,0};
         for (unsigned i=0;i<a->count;i++) a->items[i]=(struct du_item){.text={a->peers[i].name,a->peers[i].comment,a->peers[i].address}};
-        fn_add(a,DU_BUTTON,FN_OPEN,16,340,170,26,"&Open Computer")->disabled=!a->count || a->job.started;
+        fn_add(a,DU_BUTTON,FN_OPEN,16,340,170,26,_("&Open Computer"))->disabled=!a->count || a->job.started;
     } else if (a->editing) {
-        static const char *const tabs[]={"General","Server Types","TCP/IP"};for(unsigned i=0;i<3;i++)a->config_tabs[i]=(struct du_item){.text={tabs[i]}};
+        static const char *const tabs[]={N_("General"),N_("Server Types"),"TCP/IP"};for(unsigned i=0;i<3;i++)a->config_tabs[i]=(struct du_item){.text={_(tabs[i])}};
         struct du_widget *t=fn_add(a,DU_TABS,FN_CONFIG_TABS,16,12,568,310,"");t->items=a->config_tabs;t->count=3;t->active=(unsigned)a->config_page;
         char port[16],baud[16];snprintf(port,sizeof(port),"%u",a->desired.port);snprintf(baud,sizeof(baud),"%u",a->desired.baud);
         if(!a->config_page) {
             int tunnel=a->desired.port==FN_VPN_PORT;
-            static const char *const labels[]={"&Name:","&Telephone number:","&COM port (1-8):","&Speed (bits per second):"};
+            static const char *const labels[]={N_("&Name:"),N_("&Telephone number:"),N_("&COM port (1-8):"),N_("&Speed (bits per second):")};
             const char *values[]={a->desired.name,a->desired.phone,tunnel?"":port,tunnel?"":baud};
             for(unsigned i=0;i<4;i++) {
-                fn_add(a,DU_LABEL,2191+(int)i,30,58+(int)i*46,220,20,i==1 && tunnel?"&Host name or IP address:":labels[i]);
+                fn_add(a,DU_LABEL,2191+(int)i,30,58+(int)i*46,220,20,i==1 && tunnel?_("&Host name or IP address:"):_(labels[i]));
                 fn_add(a,DU_EDIT,FN_NAME+(int)i,260,54+(int)i*46,300,25,values[i])->disabled=(uint8_t)(i>=2 && tunnel);
             }
-            fn_add(a,DU_CHECKBOX,FN_FLOW,30,251,520,24,"&Hardware flow control (RTS/CTS)")->value=!tunnel && (a->desired.outputs&CIUKI_COM_RTS_CTS);
+            fn_add(a,DU_CHECKBOX,FN_FLOW,30,251,520,24,_("&Hardware flow control (RTS/CTS)"))->value=!tunnel && (a->desired.outputs&CIUKI_COM_RTS_CTS);
             du_get(a->ui,FN_FLOW)->disabled=(uint8_t)tunnel;
-            fn_add(a,DU_CHECKBOX,FN_VPN,30,281,520,24,"Connect through the Microsoft &VPN Adapter")->value=tunnel;
+            fn_add(a,DU_CHECKBOX,FN_VPN,30,281,520,24,_("Connect through the Microsoft &VPN Adapter"))->value=tunnel;
         } else if(a->config_page==1) {
-            fn_add(a,DU_LABEL,2191,30,56,150,20,"&User name:");fn_add(a,DU_EDIT,FN_USER,190,52,370,25,a->desired.username);
-            fn_add(a,DU_LABEL,2192,30,94,150,20,"&Domain:");fn_add(a,DU_EDIT,FN_DOMAIN,190,90,370,25,a->desired.domain);
-            fn_add(a,DU_LABEL,2193,30,132,150,20,"&Password:");fn_add(a,DU_CANVAS,FN_PASSWORD,190,128,370,25,"");
-            fn_add(a,DU_CHECKBOX,FN_REMEMBER,190,162,370,24,"&Save password")->value=a->desired.remember;
-            fn_add(a,DU_LABEL,2194,30,201,150,20,"&Authentication:");
-            static const char *const names[]={"Any supported","PAP","CHAP-MD5","MS-CHAP","MS-CHAP v2"};static const unsigned auth[]={15,1,2,4,8};
-            for(unsigned i=0;i<5;i++)a->auth_items[i]=(struct du_item){.text={names[i]}};
+            fn_add(a,DU_LABEL,2191,30,56,150,20,_("&User name:"));fn_add(a,DU_EDIT,FN_USER,190,52,370,25,a->desired.username);
+            fn_add(a,DU_LABEL,2192,30,94,150,20,_("&Domain:"));fn_add(a,DU_EDIT,FN_DOMAIN,190,90,370,25,a->desired.domain);
+            fn_add(a,DU_LABEL,2193,30,132,150,20,_("&Password:"));fn_add(a,DU_CANVAS,FN_PASSWORD,190,128,370,25,"");
+            fn_add(a,DU_CHECKBOX,FN_REMEMBER,190,162,370,24,_("&Save password"))->value=a->desired.remember;
+            fn_add(a,DU_LABEL,2194,30,201,150,20,_("&Authentication:"));
+            static const char *const names[]={N_("Any supported"),"PAP","CHAP-MD5","MS-CHAP",N_("MS-CHAP v2")};static const unsigned auth[]={15,1,2,4,8};
+            for(unsigned i=0;i<5;i++)a->auth_items[i]=(struct du_item){.text={_(names[i])}};
             struct du_widget *authbox=fn_add(a,DU_COMBO,FN_AUTH,190,197,370,25,"");authbox->items=a->auth_items;authbox->count=5;for(unsigned i=0;i<5;i++)if(a->desired.authentication==auth[i])authbox->active=i;
-            fn_add(a,DU_CHECKBOX,FN_VJ,30,250,530,24,"&Use IP header compression")->value=!!(a->desired.ppp_flags&CIUKI_PPP_VJ);
+            fn_add(a,DU_CHECKBOX,FN_VJ,30,250,530,24,_("&Use IP header compression"))->value=!!(a->desired.ppp_flags&CIUKI_PPP_VJ);
             /* MPPE is negotiated by the tunnel; the modem relay does not offer it. */
-            struct du_widget *encrypt=fn_add(a,DU_CHECKBOX,FN_ENCRYPT,30,280,530,24,"Require data &encryption (VPN)");
+            struct du_widget *encrypt=fn_add(a,DU_CHECKBOX,FN_ENCRYPT,30,280,530,24,_("Require data &encryption (VPN)"));
             encrypt->value=a->desired.port==FN_VPN_PORT && (a->desired.ppp_flags&FN_PPP_ENCRYPT);encrypt->disabled=a->desired.port!=FN_VPN_PORT;
         } else {
-            unsigned addresses[]={a->desired.address,a->desired.dns[0],a->desired.dns[1]};static const char *const labels[]={"IP address (blank: server):","Primary DNS:","Secondary DNS:"};static const int ids[]={FN_IP,FN_DNS1,FN_DNS2};
-            for(unsigned i=0;i<3;i++) { char ip[16]="";if(addresses[i]) { const unsigned char *b=(const void *)&addresses[i];snprintf(ip,sizeof(ip),"%u.%u.%u.%u",b[0],b[1],b[2],b[3]); }fn_add(a,DU_LABEL,2191+(int)i,30,58+(int)i*44,260,20,labels[i]);fn_add(a,DU_EDIT,ids[i],310,54+(int)i*44,250,25,ip); }
-            fn_add(a,DU_CHECKBOX,FN_PEER_DNS,30,198,530,24,"&Server assigned name server addresses")->value=!!(a->desired.ppp_flags&CIUKI_PPP_PEER_DNS);
-            fn_add(a,DU_CHECKBOX,FN_GATEWAY,30,240,530,24,"Use &default gateway on remote network")->value=!!(a->desired.ppp_flags&CIUKI_PPP_DEFAULT_ROUTE);
+            unsigned addresses[]={a->desired.address,a->desired.dns[0],a->desired.dns[1]};static const char *const labels[]={N_("IP address (blank: server):"),N_("Primary DNS:"),N_("Secondary DNS:")};static const int ids[]={FN_IP,FN_DNS1,FN_DNS2};
+            for(unsigned i=0;i<3;i++) { char ip[16]="";if(addresses[i]) { const unsigned char *b=(const void *)&addresses[i];snprintf(ip,sizeof(ip),"%u.%u.%u.%u",b[0],b[1],b[2],b[3]); }fn_add(a,DU_LABEL,2191+(int)i,30,58+(int)i*44,260,20,_(labels[i]));fn_add(a,DU_EDIT,ids[i],310,54+(int)i*44,250,25,ip); }
+            fn_add(a,DU_CHECKBOX,FN_PEER_DNS,30,198,530,24,_("&Server assigned name server addresses"))->value=!!(a->desired.ppp_flags&CIUKI_PPP_PEER_DNS);
+            fn_add(a,DU_CHECKBOX,FN_GATEWAY,30,240,530,24,_("Use &default gateway on remote network"))->value=!!(a->desired.ppp_flags&CIUKI_PPP_DEFAULT_ROUTE);
         }
-        fn_add(a,DU_BUTTON,FN_SAVE,160,338,130,26,"&Save");fn_add(a,DU_BUTTON,FN_CONNECT_SAVE,305,338,130,26,"&Connect");fn_add(a,DU_BUTTON,FN_BACK,450,338,134,26,"Cancel");
+        fn_add(a,DU_BUTTON,FN_SAVE,160,338,130,26,_("&Save"));fn_add(a,DU_BUTTON,FN_CONNECT_SAVE,305,338,130,26,_("&Connect"));fn_add(a,DU_BUTTON,FN_BACK,450,338,134,26,_("Cancel"));
     } else {
         struct du_widget *w=fn_add(a,DU_LISTVIEW,FN_LIST,16,16,568,250,"");w->items=a->items;w->count=a->count;w->view=DU_DETAILS;w->column_count=2;
-        w->columns[0]=(struct du_column){"Connection",280,0};w->columns[1]=(struct du_column){"Telephone number",260,0};
+        w->columns[0]=(struct du_column){_("Connection"),280,0};w->columns[1]=(struct du_column){_("Telephone number"),260,0};
         for (unsigned i=0;i<a->count;i++) a->items[i]=(struct du_item){.text={a->connections[i].name,a->connections[i].phone}};
         int busy=dp_active(a->call);
-        fn_add(a,DU_BUTTON,FN_NEW,16,282,170,26,"Make &New Connection")->disabled=busy;
-        fn_add(a,DU_BUTTON,FN_EDIT,198,282,120,26,"&Properties...")->disabled=!a->count || busy;
-        fn_add(a,DU_BUTTON,FN_DELETE,330,282,120,26,"&Delete")->disabled=!a->count || busy;
-        fn_add(a,DU_BUTTON,FN_OPEN,462,282,122,26,"&Connect")->disabled=!a->count || busy;
-        fn_add(a,DU_BUTTON,FN_DISCONNECT,16,330,170,26,"&Disconnect")->disabled=!busy;
-        fn_add(a,DU_LABEL,2197,198,328,386,42,busy?"Closing this folder keeps the connection active.":"PPP connections use the native TCP/IP network.");
+        fn_add(a,DU_BUTTON,FN_NEW,16,282,170,26,_("Make &New Connection"))->disabled=busy;
+        fn_add(a,DU_BUTTON,FN_EDIT,198,282,120,26,_("&Properties..."))->disabled=!a->count || busy;
+        fn_add(a,DU_BUTTON,FN_DELETE,330,282,120,26,_("&Delete"))->disabled=!a->count || busy;
+        fn_add(a,DU_BUTTON,FN_OPEN,462,282,122,26,_("&Connect"))->disabled=!a->count || busy;
+        fn_add(a,DU_BUTTON,FN_DISCONNECT,16,330,170,26,_("&Disconnect"))->disabled=!busy;
+        fn_add(a,DU_LABEL,2197,198,328,386,42,busy?_("Closing this folder keeps the connection active."):_("PPP connections use the native TCP/IP network."));
     }
     char shown[sizeof(a->status)];snprintf(shown,sizeof(shown),"%s",a->status);
     size_t length=strlen(shown);
@@ -499,7 +500,7 @@ static void fn_schedule(struct fn_objects *a,int operation)
 {
     if (a->job.started) return;
     a->operation=operation;__atomic_store_n(&a->cancelled,0,__ATOMIC_RELEASE);
-    snprintf(a->status,sizeof(a->status),"%s",operation==FN_FIND?"Searching the network...":operation==FN_LOAD?"Reading connections...":"Saving connection changes...");
+    snprintf(a->status,sizeof(a->status),"%s",operation==FN_FIND?_("Searching the network..."):operation==FN_LOAD?_("Reading connections..."):_("Saving connection changes..."));
     a->work=malloc(sizeof(*a->work));
     int r=a->work?0:-ENOMEM;
     if (a->work) {
@@ -507,7 +508,7 @@ static void fn_schedule(struct fn_objects *a,int operation)
         r=du_job_start_ui(&a->job,fn_background,a->work,a->ui);
         if (r) { free(a->work);a->work=NULL; }
     }
-    if (r) snprintf(a->status,sizeof(a->status),"Cannot start the worker: %s",strerror(-r));
+    if (r) snprintf(a->status,sizeof(a->status),_("Cannot start the worker: %s"),strerror(-r));
     fn_build(a);
 }
 static int fn_number(const char *s,unsigned *out)
@@ -549,13 +550,13 @@ static void fn_connect(struct fn_objects *a,const struct fn_connection *c)
 #ifndef FILES_NETWORK_TEST
     if(!ops)ops=&dp_native_ops;
 #endif
-    if(!ops) { snprintf(a->status,sizeof(a->status),"No modem transport is available.");fn_build(a);return; }
-    a->call=dp_start(c,a->ui,ops);if(!a->call)snprintf(a->status,sizeof(a->status),"Cannot start the connection: %s",strerror(errno));else snprintf(a->status,sizeof(a->status),c->port==FN_VPN_PORT?"Connecting to the VPN server...":"Opening the modem...");fn_build(a);
+    if(!ops) { snprintf(a->status,sizeof(a->status),_("No modem transport is available."));fn_build(a);return; }
+    a->call=dp_start(c,a->ui,ops);if(!a->call)snprintf(a->status,sizeof(a->status),_("Cannot start the connection: %s"),strerror(errno));else snprintf(a->status,sizeof(a->status),c->port==FN_VPN_PORT?_("Connecting to the VPN server..."):_("Opening the modem..."));fn_build(a);
 }
 static void fn_event(struct du_ui *u,const struct du_event *e,void *v)
 {
     struct fn_objects *a=v;
-    if (a->job.started) { if (e->type==DU_EV_ACTIVATE && e->id==FN_STOP) { __atomic_store_n(&a->cancelled,1,__ATOMIC_RELEASE);du_set_text(du_get(u,FN_STATUS),"Stopping the search..."); }return; }
+    if (a->job.started) { if (e->type==DU_EV_ACTIVATE && e->id==FN_STOP) { __atomic_store_n(&a->cancelled,1,__ATOMIC_RELEASE);du_set_text(du_get(u,FN_STATUS),_("Stopping the search...")); }return; }
     if (e->type==DU_EV_DIALOG && e->id==FN_CONFIRM) { if (e->index==0) fn_schedule(a,FN_REMOVE);return; }
     if(e->id==FN_PASSWORD && e->type==DU_EV_KEY && a->editing) {
         size_t n=strlen(a->desired.password);if(e->key==DU_KEY_BACKSPACE && n)a->desired.password[n-1]=0;else if(e->ch>=32 && e->ch<127 && n+1<sizeof(a->desired.password)) { a->desired.password[n]=(char)e->ch;a->desired.password[n+1]=0; }u->dirty=1;return;
@@ -574,14 +575,14 @@ static void fn_event(struct du_ui *u,const struct du_event *e,void *v)
     if(e->id==FN_DISCONNECT) { if(a->call)__atomic_store_n(&a->call->stop,1,__ATOMIC_RELEASE);return; }
     if (e->id==FN_SEARCH) {
         const char *s=du_get(u,FN_QUERY)->text;size_t n=strlen(s);
-        if (n>=sizeof(a->query)) { du_set_text(du_get(u,FN_STATUS),"Enter up to 63 characters.");return; }
+        if (n>=sizeof(a->query)) { du_set_text(du_get(u,FN_STATUS),_("Enter up to 63 characters."));return; }
         if (!*s) s="*";snprintf(a->query,sizeof(a->query),"%s",s);
-        if (!strchr(s,'*') && !strchr(s,'?') && !fn_computer_valid(s)) { du_set_text(du_get(u,FN_STATUS),"Enter a NetBIOS computer name of 1 to 15 letters, digits, - or _.");return; }
+        if (!strchr(s,'*') && !strchr(s,'?') && !fn_computer_valid(s)) { du_set_text(du_get(u,FN_STATUS),_("Enter a NetBIOS computer name of 1 to 15 letters, digits, - or _."));return; }
         fn_schedule(a,FN_FIND);return;
     }
     if (e->id==FN_BACK) { a->editing=0;fn_build(a);return; }
     if ((e->id==FN_SAVE || e->id==FN_CONNECT_SAVE) && a->editing) {
-        if(!fn_capture(a) || !fn_connection_valid(&a->desired)) { du_set_text(du_get(u,FN_STATUS),a->desired.port==FN_VPN_PORT?"Check the name, the VPN server's host name or IP address and the credentials.":"Check the name, telephone number, COM port, speed and credentials.");return; }
+        if(!fn_capture(a) || !fn_connection_valid(&a->desired)) { du_set_text(du_get(u,FN_STATUS),a->desired.port==FN_VPN_PORT?_("Check the name, the VPN server's host name or IP address and the credentials."):_("Check the name, telephone number, COM port, speed and credentials."));return; }
         a->connect_after_save=e->id==FN_CONNECT_SAVE;fn_schedule(a,FN_STORE);return;
     }
     if (e->id==FN_NEW && a->dialup) {
@@ -591,19 +592,19 @@ static void fn_event(struct du_ui *u,const struct du_event *e,void *v)
     unsigned at=w->active;
     if (a->dialup && e->id==FN_EDIT) { a->original=a->desired=a->connections[at];a->config_page=0;a->editing=1;a->status[0]=0;fn_build(a);return; }
     if (a->dialup && e->id==FN_DELETE) {
-        a->original=a->connections[at];const char *buttons[]={"Delete","Cancel"};
-        du_message(u,FN_CONFIRM,"Delete Connection","Delete the selected saved connection?",DU_DLG_ICON_QUESTION,buttons,2,1,1);return;
+        a->original=a->connections[at];const char *buttons[]={_("Delete"),_("Cancel")};
+        du_message(u,FN_CONFIRM,_("Delete Connection"),_("Delete the selected saved connection?"),DU_DLG_ICON_QUESTION,buttons,2,1,1);return;
     }
     if (e->id==FN_OPEN || e->id==FN_LIST) {
         char path[384];const char *program;
         if(a->dialup) {
             a->original=a->desired=a->connections[at];
-            if(a->desired.authentication && !a->desired.password[0]) { a->editing=1;a->config_page=1;snprintf(a->status,sizeof(a->status),"Enter the connection password, then choose Connect.");fn_build(a); }
+            if(a->desired.authentication && !a->desired.password[0]) { a->editing=1;a->config_page=1;snprintf(a->status,sizeof(a->status),_("Enter the connection password, then choose Connect."));fn_build(a); }
             else fn_connect(a,&a->desired);return;
         }
         else { snprintf(path,sizeof(path),"\\\\%s",a->peers[at].name);program="files"; }
         int r=a->launch?a->launch(a->host,program,path):-ENOSYS;
-        if (r) { snprintf(a->status,sizeof(a->status),"Cannot open the connection: %s",strerror(r<0?-r:r));du_set_text(du_get(u,FN_STATUS),a->status); }
+        if (r) { snprintf(a->status,sizeof(a->status),_("Cannot open the connection: %s"),strerror(r<0?-r:r));du_set_text(du_get(u,FN_STATUS),a->status); }
     }
 }
 static void fn_idle(void *v)
@@ -612,7 +613,7 @@ static void fn_idle(void *v)
     if(a->call) {
         char text[128];struct ciuki_ppp_status status;int call_error;pthread_mutex_lock(&a->call->lock);snprintf(text,sizeof(text),"%s",a->call->progress);status=a->call->status;call_error=a->call->error;pthread_mutex_unlock(&a->call->lock);
         if(text[0]) {
-            if(!call_error && dp_active(a->call) && status.state==CIUKI_PPP_CONNECTED && !dp_stopping(a->call)) { const unsigned char *ip=(const void *)&status.address;snprintf(a->status,sizeof(a->status),"Connected: %s  %u.%u.%u.%u",a->call->connection.name,ip[0],ip[1],ip[2],ip[3]); }
+            if(!call_error && dp_active(a->call) && status.state==CIUKI_PPP_CONNECTED && !dp_stopping(a->call)) { const unsigned char *ip=(const void *)&status.address;snprintf(a->status,sizeof(a->status),_("Connected: %s  %u.%u.%u.%u"),a->call->connection.name,ip[0],ip[1],ip[2],ip[3]); }
             else snprintf(a->status,sizeof(a->status),"%s",text);
             struct du_widget *label=du_get(a->ui,FN_STATUS);if(label && strcmp(label->text,a->status))du_set_text(label,a->status);
         }
@@ -626,10 +627,10 @@ static void fn_idle(void *v)
         memcpy(a->peers,result->peers,sizeof(a->peers));memcpy(a->connections,result->connections,sizeof(a->connections));
         free(result);a->work=NULL;
     }
-    if (a->error) snprintf(a->status,sizeof(a->status),"The operation could not finish: %s",strerror(a->error));
-    else if (fn_cancelled(a)) snprintf(a->status,sizeof(a->status),"Search stopped. %u computer(s) found.",a->count);
-    else if (a->dialup) snprintf(a->status,sizeof(a->status),"%u connection(s). %d invalid connection file(s) ignored.",a->count,a->ignored);
-    else snprintf(a->status,sizeof(a->status),"%u computer(s) found. Wildcards search the workgroup browse list.",a->count);
+    if (a->error) snprintf(a->status,sizeof(a->status),_("The operation could not finish: %s"),strerror(a->error));
+    else if (fn_cancelled(a)) snprintf(a->status,sizeof(a->status),_("Search stopped. %u computer(s) found."),a->count);
+    else if (a->dialup) snprintf(a->status,sizeof(a->status),_("%u connection(s). %d invalid connection file(s) ignored."),a->count,a->ignored);
+    else snprintf(a->status,sizeof(a->status),_("%u computer(s) found. Wildcards search the workgroup browse list."),a->count);
     if (!a->error && a->operation==FN_STORE) a->editing=0;
     fn_build(a);
     if(!a->error && a->operation==FN_STORE && a->connect_after_save) { a->connect_after_save=0;fn_connect(a,&a->desired); }
@@ -679,17 +680,17 @@ static void fn_message(struct du_window *w,const struct desk_packet *p,void *v)
 {
     (void)w;struct fn_window *m=v;
     if (p->opcode==DESK_TASK_RESULT && p->request==DESK_LAUNCH && p->serial==m->serial && p->result<0) {
-        snprintf(m->app.status,sizeof(m->app.status),"The provider could not start: %s",strerror(-p->result));
+        snprintf(m->app.status,sizeof(m->app.status),_("The provider could not start: %s"),strerror(-p->result));
         struct du_widget *label=du_get(&m->ui,FN_STATUS);if (label) du_set_text(label,m->app.status);
     }
 }
 static int files_network_run(int channel,int dialup)
 {
     struct fn_window *m=calloc(1,sizeof(*m));if (!m) return 1;
-    if (du_window_open(&m->window,&m->ui,channel,600,430,dialup?"Dial-Up Networking":"Find: Computer")) { free(m);return 1; }
+    if (du_window_open(&m->window,&m->ui,channel,600,430,dialup?_("Dial-Up Networking"):_("Find: Computer"))) { free(m);return 1; }
     char directory[256];const char *path=dialup?profile_data(directory,sizeof(directory),FN_CONNECTION_DATA,1):NULL;
     m->window.message=fn_message;m->window.user=m;m->window.close_request=fn_close_request;m->window.query_end_session=fn_session_request;m->app.launch=fn_launch;m->app.interface=fn_native_interface;m->app.host=m;fn_attach(&m->app,&m->ui,dialup,path);
-    if (dialup && (!path || !*path)) { snprintf(m->app.status,sizeof(m->app.status),"The connection folder could not be opened.");fn_build(&m->app); }
+    if (dialup && (!path || !*path)) { snprintf(m->app.status,sizeof(m->app.status),_("The connection folder could not be opened."));fn_build(&m->app); }
     du_help_topic(&m->ui,dialup?"network":"files");int r=du_run(&m->window,fn_window_idle,m);fn_destroy(&m->app);du_window_destroy(&m->window);free(m);return r<0?1:0;
 }
 #endif

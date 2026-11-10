@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Serial Terminal screen model. */
 #include "screen.h"
+#include "l10n.h"
 #include <string.h>
 
 enum { S_NORMAL, S_ESC, S_CSI };

@@ -8,6 +8,7 @@
  * Ctrl-C into ciuki_proc_terminate(SIGTERM), then SIGKILL on a second one.
  * SPDX-License-Identifier: MIT */
 #include "shell.h"
+#include "l10n.h"
 #include <ciuki/abi.h>
 #include <ciuki/proc.h>
 #include <ciuki/spawn.h>
@@ -66,35 +67,35 @@ int shell_run_program(struct shell *s, const char *name, int argc, char *argv[],
     char path[160];
     int e = program_path(name, path, sizeof(path));
     if (e) {
-        shell_printf(s, "%s: %s\n", name, e == ENOENT ? "no such program in /WINDOWS/COMMAND or /Programs" : "invalid program name");
+        shell_printf(s, "%s: %s\n", name, e == ENOENT ? _("no such program in /WINDOWS/COMMAND or /Programs") : _("invalid program name"));
         return 127;
     }
     char *child_argv[SHELL_ARGS_MAX + 2];
     child_argv[0] = (char *)name;
     for (int i = 0; i < argc && i < SHELL_ARGS_MAX; i++) child_argv[i + 1] = argv[i];
     child_argv[argc < SHELL_ARGS_MAX ? argc + 1 : SHELL_ARGS_MAX + 1] = NULL;
-    shell_audit(s, "run %s", path);
+    shell_audit(s, "run %s", path);  /* l10n-ignore */
     if (!relay) {
         struct ciuki_spawn_fd fds[] = {{0, 0}, {1, 1}, {2, 2}};
         ciuki_pid_t pid = ciuki_spawn(path, child_argv, environ, fds, 3, CIUKI_SPAWN_NEW_GROUP);
-        if (pid < 0) { shell_printf(s, "%s: cannot start: %s\n", name, strerror(errno)); return 1; }
+        if (pid < 0) { shell_printf(s, _("%s: cannot start: %s\n"), name, strerror(errno)); return 1; }
         int status = 0;
         if (wait_status((pid_t)pid, &status)) return 1;
         return WIFEXITED(status) ? (int)WEXITSTATUS(status) : 128 + (int)WTERMSIG(status);
     }
     int in[2], out[2];
-    if (pipe(in) || pipe(out)) { shell_printf(s, "%s: pipe: %s\n", name, strerror(errno)); return 1; }
+    if (pipe(in) || pipe(out)) { shell_printf(s, _("%s: pipe: %s\n"), name, strerror(errno)); return 1; }
     struct ciuki_spawn_fd fds[] = {{in[0], 0}, {out[1], 1}, {out[1], 2}};
     ciuki_pid_t pid = ciuki_spawn(path, child_argv, environ, fds, 3, CIUKI_SPAWN_NEW_GROUP);
     close(in[0]); close(out[1]);
     if (pid < 0) {
-        shell_printf(s, "%s: cannot start: %s\n", name, strerror(errno));
+        shell_printf(s, _("%s: cannot start: %s\n"), name, strerror(errno));
         close(in[1]); close(out[0]);
         return 1;
     }
     fcntl(out[0], F_SETFL, fcntl(out[0], F_GETFL, 0) | O_NONBLOCK);
     fcntl(in[1], F_SETFL, fcntl(in[1], F_GETFL, 0) | O_NONBLOCK);
-    shell_printf(s, "[%s started, pid %d; Ctrl-C ends it]\n", name, (int)pid);
+    shell_printf(s, _("[%s started, pid %d; Ctrl-C ends it]\n"), name, (int)pid);
     bool child_open = true, input_open = true;
     int interrupts = 0;
     for (;;) {
@@ -109,7 +110,7 @@ int shell_run_program(struct shell *s, const char *name, int argc, char *argv[],
                 relay_out(s, out[0], &child_open);
             }
             close(out[0]); close(in[1]);
-            shell_printf(s, "[%s ended: %s %d]\n", name, WIFEXITED(status) ? "exit" : "signal",
+            shell_printf(s, WIFEXITED(status) ? _("[%s ended: exit %d]\n") : _("[%s ended: signal %d]\n"), name,
                          WIFEXITED(status) ? (int)WEXITSTATUS(status) : (int)WTERMSIG(status));
             return WIFEXITED(status) ? (int)WEXITSTATUS(status) : 128 + (int)WTERMSIG(status);
         }
@@ -123,7 +124,7 @@ int shell_run_program(struct shell *s, const char *name, int argc, char *argv[],
             if (n <= 0) { input_open = false; close(in[1]); in[1] = -1; continue; }
             if (c == 0x03 && s->pty) {
                 interrupts++;
-                shell_write(s, interrupts == 1 ? "^C [SIGTERM]\n" : "^C [SIGKILL]\n");
+                shell_write(s, interrupts == 1 ? "^C [SIGTERM]\n" : "^C [SIGKILL]\n");  /* l10n-ignore */
                 ciuki_proc_terminate((ciuki_pid_t)pid, interrupts == 1 ? SIGTERM : SIGKILL, -1);
                 continue;
             }
@@ -164,7 +165,7 @@ int shell_list_processes(struct shell *s)
     struct ciuki_proc_record *r;
     unsigned count;
     int e = processes(&r, &count);
-    if (e) { shell_printf(s, "ciuki-ps: %s\n", strerror(e)); return 1; }
+    if (e) { shell_printf(s, _("ciuki-ps: %s\n"), strerror(e)); return 1; }
     shell_printf(s, "%6s %6s %6s %5s  %s\n", "PID", "PPID", "PGID", "STATE", "NAME");
     for (unsigned i = 0; i < count; i++)
         shell_printf(s, "%6u %6u %6u %5u  %.32s\n", r[i].pid, r[i].ppid, r[i].pgid, r[i].state, r[i].name);
@@ -198,7 +199,7 @@ int shell_stop(struct shell *s, const char *what)
         struct ciuki_proc_record *r;
         unsigned count;
         int e = processes(&r, &count);
-        if (e) { shell_printf(s, "ciuki-stop: %s\n", strerror(e)); return 1; }
+        if (e) { shell_printf(s, _("ciuki-stop: %s\n"), strerror(e)); return 1; }
         pid = 0;
         for (unsigned i = 0; i < count; i++) {
             const char *base = strrchr(r[i].name, '/');
@@ -206,7 +207,7 @@ int shell_stop(struct shell *s, const char *what)
             if (!strncmp(base, what, 32)) { pid = r[i].pid; break; }
         }
         free((uint8_t *)r - sizeof(struct ciuki_proc_system));
-        if (!pid) { shell_printf(s, "ciuki-stop: no process named %s\n", what); return 1; }
+        if (!pid) { shell_printf(s, _("ciuki-stop: no process named %s\n"), what); return 1; }
     }
     /* SYSTEM processes (uid 0: the kernel roles, the services, this shell's
      * own lineage) are never ended from the remote shell unless the shell
@@ -214,15 +215,15 @@ int shell_stop(struct shell *s, const char *what)
     struct ciuki_credential cred;
     memset(&cred, 0, sizeof(cred));
     if (!descendant((uint32_t)pid) && (ciuki_security_process((uint32_t)pid, &cred) != 0 || cred.uid == CIUKI_UID_SYSTEM)) {
-        shell_printf(s, "ciuki-stop: pid %lu is a SYSTEM process or its credential is unknown; refused\n", pid);
-        shell_audit(s, "refused stop pid=%lu", pid);
+        shell_printf(s, _("ciuki-stop: pid %lu is a SYSTEM process or its credential is unknown; refused\n"), pid);
+        shell_audit(s, "refused stop pid=%lu", pid);  /* l10n-ignore */
         return 126;
     }
-    shell_audit(s, "stop pid=%lu", pid);
+    shell_audit(s, "stop pid=%lu", pid);  /* l10n-ignore */
     if (ciuki_proc_terminate((ciuki_pid_t)pid, SIGTERM, -1) < 0) {
-        shell_printf(s, "ciuki-stop: pid %lu: %s\n", pid, strerror(errno));
+        shell_printf(s, _("ciuki-stop: pid %lu: %s\n"), pid, strerror(errno));
         return 1;
     }
-    shell_printf(s, "ciuki-stop: SIGTERM sent to pid %lu\n", pid);
+    shell_printf(s, _("ciuki-stop: SIGTERM sent to pid %lu\n"), pid);
     return 0;
 }

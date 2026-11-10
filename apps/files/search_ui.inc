@@ -28,7 +28,7 @@ static int find_accept(struct du_ui *u, int button, void *ctx)
         if (!a->find_edit.size_mode) a->find_edit.size_mode = 1;
         invalid |= !!fm_search_size(a->find_size, &a->find_edit.size_bytes);
     }
-    if (invalid) { snprintf(d->title, sizeof(d->title), "Find - Check dates (YYYY-MM-DD) and size (KiB)"); u->dirty = 1; return 1; }
+    if (invalid) { snprintf(d->title, sizeof(d->title), _("Find - Check dates (YYYY-MM-DD) and size (KiB)")); u->dirty = 1; return 1; }
     return 0;
 }
 static void find_pair(struct files_app *a, unsigned index, const char *label, const char *text, int y)
@@ -39,30 +39,32 @@ static void find_pair(struct files_app *a, unsigned index, const char *label, co
 }
 static void find_dialog(struct files_app *a)
 {
-    static const char *const buttons[] = {"&Find Now", "Cancel", "&Next Page"};
-    static const char *const titles[] = {"Find: Name & Location", "Find: Date", "Find: Advanced"};
-    du_message(a->ui, D_FIND, titles[a->find_page], "", 0, buttons, 3, 0, 1);
+    const char *buttons[] = {_("&Find Now"), _("Cancel"), _("&Next Page")};
+    char title[96];   /* the ampersand is an argument: it is not an accelerator */
+    if (a->find_page == 0) snprintf(title, sizeof(title), _("Find: Name %c Location"), '&');
+    else snprintf(title, sizeof(title), "%s", a->find_page == 1 ? _("Find: Date") : _("Find: Advanced"));
+    du_message(a->ui, D_FIND, title, "", 0, buttons, 3, 0, 1);
     struct du_dialog *d = &a->ui->dialog;
     int w = a->width-16 < 540 ? a->width-16 : 540, h = 306;
     d->box = (struct du_rect){(a->width-w)/2, (a->height-h)/2, w, h};
     for (unsigned i = 0; i < 3; i++) d->items[i].box = (struct du_rect){d->box.x+w-300+(int)i*96, d->box.y+h-34, 90, 24};
     if (a->find_page == 0) {
-        find_pair(a, 3, "&Named (wildcards, or part of a name):", a->find_edit.named, 36);
-        find_pair(a, 5, "&Containing text:", a->find_edit.containing, 92);
-        find_pair(a, 7, "&Look in (folder, drive or Computer):", a->find_edit.look_in, 148);
-        bin_control(a, 9, DU_CHECKBOX, "Include &subfolders", 16, 210, w-32, 24)->value = (uint8_t)a->find_edit.recursive;
+        find_pair(a, 3, _("&Named (wildcards, or part of a name):"), a->find_edit.named, 36);
+        find_pair(a, 5, _("&Containing text:"), a->find_edit.containing, 92);
+        find_pair(a, 7, _("&Look in (folder, drive or Computer):"), a->find_edit.look_in, 148);
+        bin_control(a, 9, DU_CHECKBOX, _("Include &subfolders"), 16, 210, w-32, 24)->value = (uint8_t)a->find_edit.recursive;
     } else if (a->find_page == 1) {
-        find_pair(a, 3, "&From (YYYY-MM-DD, inclusive):", a->find_from, 36);
-        find_pair(a, 5, "&Through (YYYY-MM-DD, inclusive):", a->find_to, 96);
-        bin_control(a, 7, DU_LABEL, "Leave either date empty for no limit.", 16, 152, w-32, 20);
-        static const char *const dates[]={"&Modified","&Created","Last &accessed"};
+        find_pair(a, 3, _("&From (YYYY-MM-DD, inclusive):"), a->find_from, 36);
+        find_pair(a, 5, _("&Through (YYYY-MM-DD, inclusive):"), a->find_to, 96);
+        bin_control(a, 7, DU_LABEL, _("Leave either date empty for no limit."), 16, 152, w-32, 20);
+        static const char *const dates[]={N_("&Modified"),N_("&Created"),N_("Last &accessed")};
         int column=(w-32)/3;
         for (unsigned i=0;i<3;i++)
-            bin_control(a,8+i,DU_RADIO,dates[i],16+(int)i*column,186,column,24)->value=a->find_edit.date_kind==i;
+            bin_control(a,8+i,DU_RADIO,_(dates[i]),16+(int)i*column,186,column,24)->value=a->find_edit.date_kind==i;
     } else {
-        find_pair(a, 3, "Of &type (all, folders, files, .txt or *.txt):", a->find_edit.type, 36);
-        find_pair(a, 5, "&Size in KiB (blank for any size):", a->find_size, 104);
-        bin_control(a, 7, DU_CHECKBOX, "At &most (unchecked: at least)", 16, 176, w-32, 24)->value = a->find_edit.size_mode == 2;
+        find_pair(a, 3, _("Of &type (all, folders, files, .txt or *.txt):"), a->find_edit.type, 36);
+        find_pair(a, 5, _("&Size in KiB (blank for any size):"), a->find_size, 104);
+        bin_control(a, 7, DU_CHECKBOX, _("At &most (unchecked: at least)"), 16, 176, w-32, 24)->value = a->find_edit.size_mode == 2;
     }
     d->focus = 4; d->accept = find_accept; d->accept_ctx = a; a->ui->dirty = 1;
 }
@@ -76,7 +78,7 @@ static void find_stop(struct files_app *a)
     pthread_mutex_unlock(&w->lock);
     scan_free(pending); scan_free(result);
     a->loading = a->reading = a->find_running = 0;
-    snprintf(a->note, sizeof(a->note), "Search stopped. Previous results retained.");
+    snprintf(a->note, sizeof(a->note), _("Search stopped. Previous results retained."));
     files_update(a);
 }
 void files_find(struct files_app *a)

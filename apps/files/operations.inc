@@ -587,7 +587,7 @@ int fm_shortcut_named(struct fm_model *m,const struct desk_launch_record *r,cons
      * partial UTF-8 character. */
     char *base=malloc(FM_NAME); if (!base) { free(bytes); free(name); return -ENOMEM; }
     if (title) { if (strlen(title)+5>=FM_NAME) e=-ENAMETOOLONG; else snprintf(base,FM_NAME,"%s",title); }
-    else snprintf(base,FM_NAME,"Shortcut to %.63s",r->label);
+    else snprintf(base,FM_NAME,_("Shortcut to %.63s"),r->label);
     if (e) base[0]=0;
     size_t cut=strlen(base); while (cut && ((unsigned char)base[cut-1]&0xc0)==0x80) cut--;
     if (cut && (unsigned char)base[cut-1]>=0xc0) {   /* the last sequence must be complete */
@@ -943,14 +943,14 @@ int fm_convert_compatibility(const struct fm_vfs *fs,unsigned drive,struct fm_co
     for(unsigned i=0;i<sizeof(hibernate)/sizeof(hibernate[0]);i++) {
         char path[FM_PATH];struct fm_meta m;e=fm_join(path,root,hibernate[i]);if(e)return e;
         e=fs->stat_path(fs->ctx,path,&m);
-        if(!e)op_compat_warning(out,hibernate[i],NULL,"disable firmware hibernation before conversion");
+        if(!e)op_compat_warning(out,hibernate[i],NULL,_("disable firmware hibernation before conversion"));
         else if(e!=-ENOENT)out->incomplete++;
     }
     static const struct {const char *file,*reason;} drivers[]={
-        {"SQUATDVR.SYS","SyQuest driver requires a FAT32-compatible update"},
-        {"SQDRIVER.SYS","SyQuest driver requires a FAT32-compatible update"},
-        {"SQATDRV.SYS","SyQuest driver requires a FAT32-compatible update"},
-        {"ASPIDISK.SYS","Adaptec ASPIDISK requires version 4.01 or later"}};
+        {"SQUATDVR.SYS",N_("SyQuest driver requires a FAT32-compatible update")},
+        {"SQDRIVER.SYS",N_("SyQuest driver requires a FAT32-compatible update")},
+        {"SQATDRV.SYS",N_("SyQuest driver requires a FAT32-compatible update")},
+        {"ASPIDISK.SYS",N_("Adaptec ASPIDISK requires version 4.01 or later")}};
     static const char *const directories[]={"","DOS","WINDOWS","WINDOWS/SYSTEM","SCSI"};
     for(unsigned d=0;d<sizeof(directories)/sizeof(directories[0]);d++)for(unsigned i=0;i<sizeof(drivers)/sizeof(drivers[0]);i++) {
         char directory[FM_PATH],path[FM_PATH];struct fm_meta m;
@@ -959,17 +959,17 @@ int fm_convert_compatibility(const struct fm_vfs *fs,unsigned drive,struct fm_co
         if(!e)e=fm_join(path,directory,drivers[i].file);
         if(e)return e;
         e=fs->stat_path(fs->ctx,path,&m);
-        if(!e)op_compat_warning(out,path,NULL,drivers[i].reason);
+        if(!e)op_compat_warning(out,path,NULL,_(drivers[i].reason));
         else if(e!=-ENOENT && e!=-ENOTDIR)out->incomplete++;
     }
     static const struct {const char *name,*reason;unsigned major,minor;int block;} catalogue[]={
-        {"System Commander","requires version 3 or later",3,0,1},
-        {"PhDISK","requires version 5 and a compatible BIOS",5,0,0},
-        {"Disk Manager","requires 7.04 or later and /L=0",7,4,0},
-        {"Jaz Tools","check with Iomega for a FAT32-compatible update",0,0,0},
-        {"JazTools","check with Iomega for a FAT32-compatible update",0,0,0},
-        {"SyQuest","requires a FAT32-compatible driver update",0,0,0},
-        {"ASPIDISK","requires version 4.01 or later",4,1,0}};
+        {"System Commander",N_("requires version 3 or later"),3,0,1},  /* l10n-ignore */
+        {"PhDISK",N_("requires version 5 and a compatible BIOS"),5,0,0},
+        {"Disk Manager",N_("requires 7.04 or later and /L=0"),7,4,0},  /* l10n-ignore */
+        {"Jaz Tools",N_("check with Iomega for a FAT32-compatible update"),0,0,0},  /* l10n-ignore */
+        {"JazTools",N_("check with Iomega for a FAT32-compatible update"),0,0,0},
+        {"SyQuest",N_("requires a FAT32-compatible driver update"),0,0,0},
+        {"ASPIDISK",N_("requires version 4.01 or later"),4,1,0}};
     static const uint32_t roots[]={W32R_HKLM,W32R_HKCU};
     static const char key[]="Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
     if(!fm_registry_exchange)return 0; /* no installed Windows personality */
@@ -984,7 +984,7 @@ int fm_convert_compatibility(const struct fm_vfs *fs,unsigned drive,struct fm_co
         (void)fm_registry_root_get(roots[h],path,"DisplayVersion",version,sizeof(version));
         for(unsigned c=0;c<sizeof(catalogue)/sizeof(catalogue[0]);c++)if(op_compat_contains(name,catalogue[c].name)) {
             if(!catalogue[c].major || !op_compat_version(version,catalogue[c].major,catalogue[c].minor)) {
-                op_compat_warning(out,name,version,catalogue[c].reason);
+                op_compat_warning(out,name,version,_(catalogue[c].reason));
                 if(catalogue[c].block)out->blocked=1;
             }
         }
@@ -1039,7 +1039,7 @@ int fm_associate(const char *path,const char *program)
 static int op_command_record(const char *command,const char *file,const char *const *extra,struct desk_launch_record *r)
 {
     memset(r,0,sizeof(*r)); r->show=1;
-    snprintf(r->label,sizeof(r->label),"%.63s",!strncasecmp(file,"http://",7) || !strncasecmp(file,"https://",8)?"Web page":fm_basename(file));
+    snprintf(r->label,sizeof(r->label),"%.63s",!strncasecmp(file,"http://",7) || !strncasecmp(file,"https://",8)?_("Web page"):fm_basename(file));
     const char *p=command; while (*p==' ' || *p=='\t') p++;
     int quoted=*p=='"'; if (quoted) p++; unsigned at=0;
     while (*p && (quoted ? *p!='"' : *p!=' ' && *p!='\t')) {
@@ -1098,9 +1098,9 @@ int fm_browser_default(void)
     static const char *const protocols[]={"http","https"};
     for(unsigned i=0;!e && i<2;i++) {
         char key[80];snprintf(key,sizeof(key),"%s\\shell\\open\\command",protocols[i]);
-        e=fm_registry_set(key,"","\"/Programs/netsurf\" \"%1\"");
+        e=fm_registry_set(key,"","\"/Programs/netsurf\" \"%1\"");  /* l10n-ignore */
         if(!e) { snprintf(key,sizeof(key),"%s\\shell",protocols[i]);e=fm_registry_set(key,"","open"); }
-        if(!e)e=fm_registry_set(protocols[i],"URL Protocol","");
+        if(!e)e=fm_registry_set(protocols[i],"URL Protocol","");  /* l10n-ignore */
     }
     return e;
 }
@@ -1109,7 +1109,7 @@ static int op_url_association(const char *url,struct desk_launch_record *r)
     char command[1536];
     const char *key=!strncasecmp(url,"https://",8)?"https\\shell\\open\\command":"http\\shell\\open\\command";
     int e=op_command_get(key,command,sizeof(command));
-    if(e==-ENOENT || e==-ENOSYS || e==-EPIPE)strcpy(command,"\"/Programs/netsurf\" \"%1\"");
+    if(e==-ENOENT || e==-ENOSYS || e==-EPIPE)strcpy(command,"\"/Programs/netsurf\" \"%1\"");  /* l10n-ignore */
     else if(e)return e;
     return fm_command_record(command,url,r);
 }
@@ -1134,7 +1134,7 @@ int fm_association(const char *path,const char *verb,struct desk_launch_record *
     }
     if (e) return e==-ENOENT ? -ENOEXEC : e;
     if (!compare(cls,"txtfile") && !strcmp(command,"ciuknote.exe \"%1\""))
-        strcpy(command,"\"/Programs/ciuknote\" \"%1\"");
+        strcpy(command,"\"/Programs/ciuknote\" \"%1\"");  /* l10n-ignore */
     return fm_command_record(command,path,r);
 }
 int fm_association_uses_dde(const char *path,const char *verb)
@@ -1212,7 +1212,7 @@ int fm_launch_resolve_ex(const struct fm_vfs *fs,const char *path,const char *ve
         e=fm_posix_path(current,current); if (e) break;
         struct fm_meta meta; e=fs->stat_path(fs->ctx,current,&meta); if (e) break;
         if (meta.type==FM_DIR) {
-            strcpy(r->label,"Files"); strcpy(r->target,"/Programs/files");
+            strcpy(r->label,_("Files")); strcpy(r->target,"/Programs/files");
             if (strlen(current)+3>sizeof(r->arguments)) { e=-E2BIG; break; }
             snprintf(r->arguments,sizeof(r->arguments),"\"%s\"",current); e=1; break;
         }
@@ -1260,7 +1260,7 @@ int fm_launch_resolve_ex(const struct fm_vfs *fs,const char *path,const char *ve
             if (e) break;
             int dde=fm_association_uses_dde(current,verb);
             if(dde>0) {
-                if(strchr(current,'"') || (verb && strchr(verb,'"'))) { e=-EINVAL;break; }
+                if(strchr(current,'"') || (verb && strchr(verb,'"'))) { e=-EINVAL;break; }  /* l10n-ignore */
                 strcpy(r->target,"/System/Win32/assocopen.exe");
                 int n=snprintf(r->arguments,sizeof(r->arguments),"\"%s\" \"%s\"",current,verb?verb:"");
                 if(n<0 || (unsigned)n>=sizeof(r->arguments)) { e=-E2BIG;break; }
@@ -1301,7 +1301,7 @@ int fm_shellnew(struct fm_model *m,const char *ext,char out[FM_PATH])
         else e=fm_posix_path(path,template_path);
         if (!e) e=op_read(&m->fs,path,&data,1024*1024,&n);
     }
-    if (!e) e=fm_unique(m,"New Document",ext,name);
+    if (!e) e=fm_unique(m,_("New Document"),ext,name);
     if (!e) e=fm_join(out,m->path,name);
     if (!e) e=fm_write_new(&m->fs,out,data,n);
     free(data); return e;

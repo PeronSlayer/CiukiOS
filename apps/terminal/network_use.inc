@@ -37,14 +37,14 @@ static int net_use(struct terminal *t,int argc,char **argv)
     if(e)goto done;
     if(!device || (!target&&!remove)) {
         int drive=device?use_letter(device):0;if(device&&!drive) { e=-EINVAL;goto done; }
-        term_write(t,"Status        Local  Remote\n");unsigned found=0;
+        term_write(t,_("Status        Local  Remote\n"));unsigned found=0;
         for(unsigned i=0;i<26;i++) {
             memset(q,0,sizeof(*q));q->operation=CIUKI_NETWORK_ENUM;q->index=i;
             e=use_call(q);if(e==-ENOENT) { e=0;break; }if(e)break;
             if(drive&&q->letter!=(unsigned)drive)continue;
             char local[3]={(char)q->letter,':',0};if(!q->letter)local[0]=0;
-            term_printf(t,"%-13s %-6s %s%s\n",q->connected?"OK":"Disconnected",local,q->target,
-                q->flags&CIUKI_NETWORK_REMEMBER?" (persistent)":"");found++;
+            term_printf(t,"%-13s %-6s %s%s\n",q->connected?"OK":_("Disconnected"),local,q->target,
+                q->flags&CIUKI_NETWORK_REMEMBER?_(" (persistent)"):"");found++;
         }if(!e&&device&&!found)e=-ENOENT;goto done;
     }
     if(remove) {
@@ -53,7 +53,7 @@ static int net_use(struct terminal *t,int argc,char **argv)
         q->letter=(unsigned)use_letter(device);
         if(!q->letter) {
             if(strlen(device)>=sizeof(q->target)) { e=-ENAMETOOLONG;goto done; }strcpy(q->target,device);
-        }e=use_call(q);if(!e)term_write(t,"The network connection was deleted.\n");goto done;
+        }e=use_call(q);if(!e)term_write(t,_("The network connection was deleted.\n"));goto done;
     }
     q->letter=(unsigned)use_letter(device);
     if(!q->letter&&strcmp(device,"*")) { e=-EINVAL;goto done; }
@@ -70,7 +70,7 @@ static int net_use(struct terminal *t,int argc,char **argv)
     else for(unsigned drive='C';drive<='Z';drive++) {
         q->letter=drive;if(password)strcpy(q->password,password);e=use_call(q);if(e!=-EEXIST)break;
     }
-    if(!e)term_printf(t,"Drive %c: is connected to %s.\n",q->letter,q->target);
+    if(!e)term_printf(t,_("Drive %c: is connected to %s.\n"),q->letter,q->target);
 done:
     use_erase(q,sizeof(*q));free(q);return e;
 }

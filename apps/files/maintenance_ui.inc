@@ -97,18 +97,18 @@ static void maintenance_paint(struct du_ui *u,void *ctx)
             bits&CIUKI_DEFRAG_DIRECTORY ? 0x207020 : bits&CIUKI_DEFRAG_USED ? 0x2255cc : 0xffffff;
         du_fill(&u->canvas,(struct du_rect){x+(int)(i%32)*14,y+(int)(i/32)*10,12,8},color);
     }
-    du_text(&u->canvas,x,y+47,"White Free   Blue Used   Red Fragmented",DU_INK);
-    du_text(&u->canvas,x,y+63,"Green Directory   Black Bad   Mixed: highest priority",DU_INK);
+    du_text(&u->canvas,x,y+47,_("White Free   Blue Used   Red Fragmented"),DU_INK);
+    du_text(&u->canvas,x,y+63,_("Green Directory   Black Bad   Mixed: highest priority"),DU_INK);
 }
 static void maintenance_status(struct files_maintenance *w,char *text,size_t capacity)
 {
     struct ciuki_media_defrag r; int paused,restarts,moved;
     pthread_mutex_lock(&w->lock); r=w->defrag; paused=w->pause; restarts=w->restarts; moved=w->moved; pthread_mutex_unlock(&w->lock);
-    if (w->mode==M_ANALYZE && w->started) snprintf(text,capacity,"Analyzing drive contents...");
-    else snprintf(text,capacity,"Files: %u    Fragmented: %u (%u%%)\n%s  Files moved: %d%s",
+    if (w->mode==M_ANALYZE && w->started) snprintf(text,capacity,_("Analyzing drive contents..."));
+    else snprintf(text,capacity,_("Files: %u    Fragmented: %u (%u%%)\n%s  Files moved: %d%s"),
         r.files,r.fragmented,r.files ? (unsigned)((uint64_t)r.fragmented*100/r.files) : 0,
-        w->started ? paused ? "Paused after the current file." : "Defragmenting..." : "Ready.",moved,
-        restarts ? "\nDrive contents changed... restarting" : "");
+        w->started ? paused ? _("Paused after the current file.") : _("Defragmenting...") : _("Ready."),moved,
+        restarts ? _("\nDrive contents changed... restarting") : "");
 }
 static void maintenance_changed(struct du_ui *u,const struct du_event *e,void *ctx)
 {
@@ -120,7 +120,7 @@ static void maintenance_changed(struct du_ui *u,const struct du_event *e,void *c
     if (e->id==M_REMEMBER && !w->started) w->remember=u->dialog.items[9].value;
     if (e->type==DU_EV_ACTIVATE && e->id==M_PAUSE && w->started && w->mode==M_DEFRAG) {
         pthread_mutex_lock(&w->lock); w->pause=!w->pause; pthread_cond_broadcast(&w->changed); pthread_mutex_unlock(&w->lock);
-        du_set_text(&u->dialog.items[8],w->pause ? "&Resume" : "&Pause");
+        du_set_text(&u->dialog.items[8],w->pause ? C_("dialog:files-maint", "&Resume") : C_("dialog:files-maint", "&Pause"));
         maintenance_status(w,u->dialog.text,sizeof(u->dialog.text));
     }
     du_invalidate(u,u->dialog.box);
@@ -143,7 +143,7 @@ static int maintenance_accept(struct du_ui *u,int button,void *ctx)
         /* Re-analyze with Settings before the first move. */
         w->mode=M_DEFRAG; w->defrag.ordinal=0;
         int e=maintenance_launch(a,M_DEFRAG);
-        if (e) error_box(a,"Disk Defragmenter","Cannot start the worker:",e);
+        if (e) error_box(a,_("Disk Defragmenter"),_("Cannot start the worker:"),e);
         return 1;
     }
     return 0;
@@ -151,31 +151,32 @@ static int maintenance_accept(struct du_ui *u,int button,void *ctx)
 static void maintenance_sheet(struct files_app *a)
 {
     struct files_maintenance *w=a->maintenance;
-    static const struct du_item tabs[]={{.text={"Options"}}};
+    static struct du_item tabs[]={{.text={N_("Options")}}};
+    tabs[0].text[0]=_(tabs[0].text[0]);
     char title[80]; unsigned drive=w->mode>=M_CONVERT_QUERY ? w->convert.drive : w->defrag.drive;
-    snprintf(title,sizeof(title),"%s - %c:",w->mode>=M_CONVERT_QUERY ? "Drive Converter (FAT32)" : "Disk Defragmenter",'A'+drive);
+    snprintf(title,sizeof(title),"%s - %c:",w->mode>=M_CONVERT_QUERY ? _("Drive Converter (FAT32)") : _("Disk Defragmenter"),'A'+drive);
     du_property_sheet(a->ui,D_MAINT,title,520,390,tabs,1);
     struct du_dialog *d=&a->ui->dialog; d->accept=maintenance_accept; d->accept_ctx=a;
     d->changed=maintenance_changed; d->sheet_ctx=a; d->paint=maintenance_paint;
     d->items[2].hidden=1; d->items[2].disabled=1;
-    du_set_text(&d->items[0],"&Start"); d->items[0].disabled=w->started || w->error;
-    du_set_text(&d->items[1],w->started && w->mode==M_DEFRAG ? "S&top" : "&Close");
+    du_set_text(&d->items[0],C_("dialog:files-maint", "&Start")); d->items[0].disabled=w->started || w->error;
+    du_set_text(&d->items[1],w->started && w->mode==M_DEFRAG ? C_("dialog:files-maint", "S&top") : C_("dialog:files-maint", "&Close"));
     if (w->mode>=M_CONVERT_QUERY) {
-        snprintf(d->text,sizeof(d->text),"%s",w->mode==M_CONVERT ? (w->convert.reserved&CIUKI_CONVERT_NEXT_BOOT ? "Scheduling conversion for the next start..." : "Converting the drive. Please wait.\nDo not remove or power off the disk.") : "Reading fixed drive information...");
+        snprintf(d->text,sizeof(d->text),"%s",w->mode==M_CONVERT ? (w->convert.reserved&CIUKI_CONVERT_NEXT_BOOT ? _("Scheduling conversion for the next start...") : _("Converting the drive. Please wait.\nDo not remove or power off the disk.")) : _("Reading fixed drive information..."));
         d->items[0].disabled=1; d->items[1].disabled=w->started; return;
     }
     pthread_mutex_lock(&w->lock); int paused=w->pause; pthread_mutex_unlock(&w->lock);
     maintenance_status(w,d->text,sizeof(d->text));
-    du_property_control(a->ui,4,DU_CHECKBOX,M_DETAILS,(struct du_rect){24,108,450,24},"Show &Details (drive ranges)")->value=w->details;
-    struct du_widget *check=du_property_control(a->ui,5,DU_CHECKBOX,M_CHECK,(struct du_rect){24,136,450,24},"&Check the drive for errors first");
+    du_property_control(a->ui,4,DU_CHECKBOX,M_DETAILS,(struct du_rect){24,108,450,24},C_("dialog:files-maint", "Show &Details (drive ranges)"))->value=w->details;
+    struct du_widget *check=du_property_control(a->ui,5,DU_CHECKBOX,M_CHECK,(struct du_rect){24,136,450,24},C_("dialog:files-maint", "&Check the drive for errors first"));
     check->value=w->check; check->disabled=w->started;
-    struct du_widget *rearrange=du_property_control(a->ui,6,DU_CHECKBOX,M_REARRANGE,(struct du_rect){24,164,470,24},"Rearrange program files so they start faster");
+    struct du_widget *rearrange=du_property_control(a->ui,6,DU_CHECKBOX,M_REARRANGE,(struct du_rect){24,164,470,24},_("Rearrange program files so they start faster"));
     rearrange->value=w->rearrange; rearrange->disabled=w->started;
     du_property_control(a->ui,7,DU_LABEL,0,(struct du_rect){40,190,450,22},"")->hidden=1;
-    snprintf(rearrange->tip,sizeof(rearrange->tip),"Use recorded program and library startup reads.");
-    struct du_widget *pause=du_property_control(a->ui,8,DU_BUTTON,M_PAUSE,(struct du_rect){365,73,120,25},paused ? "&Resume" : "&Pause");
+    snprintf(rearrange->tip,sizeof(rearrange->tip),_("Use recorded program and library startup reads."));
+    struct du_widget *pause=du_property_control(a->ui,8,DU_BUTTON,M_PAUSE,(struct du_rect){365,73,120,25},paused ? C_("dialog:files-maint", "&Resume") : C_("dialog:files-maint", "&Pause"));
     pause->disabled=!w->started || w->mode!=M_DEFRAG;
-    struct du_widget *remember=du_property_control(a->ui,9,DU_CHECKBOX,M_REMEMBER,(struct du_rect){24,190,450,24},"Use these settings for &all sessions");
+    struct du_widget *remember=du_property_control(a->ui,9,DU_CHECKBOX,M_REMEMBER,(struct du_rect){24,190,450,24},C_("dialog:files-maint", "Use these settings for &all sessions"));
     remember->value=w->remember; remember->disabled=w->started;
 }
 static int maintenance_result(struct files_app *a,const struct du_event *e)
@@ -184,7 +185,7 @@ static int maintenance_result(struct files_app *a,const struct du_event *e)
     if (!w || e->id<D_MAINT || e->id>D_MAINT_RESULT) return 0;
     if (e->id==D_CONVERT_WARNING && e->index==0) {
         int error=maintenance_launch(a,M_CONVERT);
-        if (error) error_box(a,"Drive Converter","Cannot start the worker:",error);
+        if (error) error_box(a,_("Drive Converter"),_("Cannot start the worker:"),error);
     }
     return 1;
 }
@@ -203,36 +204,36 @@ static void maintenance_service(struct files_app *a)
     pthread_join(w->thread,NULL); w->started=0;
     if (a->close_pending) { if (a->close) a->close(a); return; }
     du_dialog_close(a->ui);
-    if (error) error_box(a,w->mode>=M_CONVERT_QUERY ? "Drive Converter" : "Disk Defragmenter",
-        "The operation could not be completed. Close files on this drive and check it for errors:",error);
+    if (error) error_box(a,w->mode>=M_CONVERT_QUERY ? _("Drive Converter") : _("Disk Defragmenter"),
+        _("The operation could not be completed. Close files on this drive and check it for errors:"),error);
     else if (w->mode==M_ANALYZE) {
         w->check=!!(w->defrag.flags&CIUKI_DEFRAG_CHECK);
         w->rearrange=!!(w->defrag.flags&CIUKI_DEFRAG_STARTUP);
         maintenance_sheet(a);
     }
     else if (w->mode==M_CONVERT_QUERY) {
-        char text[1536]; snprintf(text,sizeof(text),"Convert fixed drive %c: to FAT32 (%u bytes per cluster)?\nBack up your files first. You cannot return to FAT16.\nOlder DOS and dual-boot systems may no longer read this drive.\n%s%s%s%sContinue?",'A'+w->convert.drive,w->convert.cluster_bytes,
-            w->convert.reserved&CIUKI_CONVERT_NEXT_BOOT ? "Conversion will run at the next start.\n" : "",
-            w->compatibility.found ? "Compatibility checks (catalogue 1):\n" : "",w->compatibility.text,
-            w->compatibility.incomplete ? "Some compatibility checks could not finish.\n" : "");
+        char text[1536]; snprintf(text,sizeof(text),_("Convert fixed drive %c: to FAT32 (%u bytes per cluster)?\nBack up your files first. You cannot return to FAT16.\nOlder DOS and dual-boot systems may no longer read this drive.\n%s%s%s%sContinue?"),'A'+w->convert.drive,w->convert.cluster_bytes,
+            w->convert.reserved&CIUKI_CONVERT_NEXT_BOOT ? _("Conversion will run at the next start.\n") : "",
+            w->compatibility.found ? _("Compatibility checks (catalogue 1):\n") : "",w->compatibility.text,
+            w->compatibility.incomplete ? _("Some compatibility checks could not finish.\n") : "");
         if(w->compatibility.blocked || w->compatibility.incomplete) {
-            du_message(a->ui,D_MAINT_RESULT,"Drive Converter (FAT32)",w->compatibility.blocked ? w->compatibility.text : "The compatibility checks could not finish. Try again after closing the other disk tools.",DU_DLG_ICON_WARNING,NULL,0,0,0);return;
+            du_message(a->ui,D_MAINT_RESULT,_("Drive Converter (FAT32)"),w->compatibility.blocked ? w->compatibility.text : _("The compatibility checks could not finish. Try again after closing the other disk tools."),DU_DLG_ICON_WARNING,NULL,0,0,0);return;
         }
-        du_message(a->ui,D_CONVERT_WARNING,"Drive Converter (FAT32)",text,DU_DLG_ICON_WARNING,yes_no,2,1,1);
+        du_message(a->ui,D_CONVERT_WARNING,_("Drive Converter (FAT32)"),text,DU_DLG_ICON_WARNING,yes_no,2,1,1);
     } else {
         char text[240];
         if (w->mode==M_CONVERT) {
-            if (w->convert.reserved&CIUKI_CONVERT_NEXT_BOOT) snprintf(text,sizeof(text),"Drive %c: conversion scheduled for the next start.\nSave your work and restart to convert to FAT32.",'A'+w->convert.drive);
-            else snprintf(text,sizeof(text),"Drive %c: successfully converted to FAT32.\nAllocation unit: %u bytes.",'A'+w->convert.drive,w->convert.cluster_bytes);
+            if (w->convert.reserved&CIUKI_CONVERT_NEXT_BOOT) snprintf(text,sizeof(text),_("Drive %c: conversion scheduled for the next start.\nSave your work and restart to convert to FAT32."),'A'+w->convert.drive);
+            else snprintf(text,sizeof(text),_("Drive %c: successfully converted to FAT32.\nAllocation unit: %u bytes."),'A'+w->convert.drive,w->convert.cluster_bytes);
         }
-        else snprintf(text,sizeof(text),"%s\nFiles moved: %d\nFragmented files remaining: %u (%u%%)\nFiles in use or without working space may stay fragmented.",
-            w->stop ? "Defragmentation stopped." : "Defragmentation finished.",w->moved,w->defrag.fragmented,
+        else snprintf(text,sizeof(text),_("%s\nFiles moved: %d\nFragmented files remaining: %u (%u%%)\nFiles in use or without working space may stay fragmented."),
+            w->stop ? _("Defragmentation stopped.") : _("Defragmentation finished."),w->moved,w->defrag.fragmented,
             w->defrag.files ? (unsigned)((uint64_t)w->defrag.fragmented*100/w->defrag.files) : 0);
         if (w->mode==M_DEFRAG && w->settings_error) {
             size_t n=strlen(text);
-            snprintf(text+n,sizeof(text)-n,"\nSettings could not be saved (%d).",-w->settings_error);
+            snprintf(text+n,sizeof(text)-n,_("\nSettings could not be saved (%d)."),-w->settings_error);
         }
-        du_message(a->ui,D_MAINT_RESULT,w->mode==M_CONVERT ? "Drive Converter" : "Disk Defragmenter",text,DU_DLG_ICON_INFO,NULL,0,0,0);
+        du_message(a->ui,D_MAINT_RESULT,w->mode==M_CONVERT ? _("Drive Converter") : _("Disk Defragmenter"),text,DU_DLG_ICON_INFO,NULL,0,0,0);
     }
 }
 int files_maintenance_open(struct files_app *a,unsigned drive,int convert)

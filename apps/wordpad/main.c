@@ -2,6 +2,7 @@
  * /Programs/wordpad: a WordPad-class rich text editor on libdeskui (G28).
  * Usage: wordpad [--channel-fd=N] [path] */
 #include "fonts.h"
+#include "l10n.h"
 #include "image.h"
 #include "objects.h"
 #include "../accessories/com_bridge.h"
@@ -68,7 +69,7 @@ static void host_declined(void *p) { du_window_close_reply(&((struct pad_main *)
 static void host_print(void *p, const struct cp_page *initial)
 {
     struct pad_main *m = p;
-    cp_ui_doc(&m->printing, &m->ui, m->app.named ? cn_basename(m->app.path) : "Untitled - WordPad", initial, wp_print_prepare, &m->app);
+    cp_ui_doc(&m->printing, &m->ui, m->app.named ? cn_basename(m->app.path) : _("Untitled - WordPad"), initial, wp_print_prepare, &m->app);
 }
 static void print_event(struct du_ui *u, const struct du_event *e, void *arg)
 {
@@ -169,7 +170,7 @@ static void idle(void *arg)
         if (!r && m->length > WP_FILE_MAX) r = -EFBIG;
         if (!r) r = wp_open_bytes(&m->app, m->resolved, m->raw, m->length);
         if (r) du_message(&m->ui, 999, "WordPad", (r == -ENOTSUP || r == -EINVAL) && m->app.reason ? m->app.reason :
-                          r == -EFBIG ? "The file is larger than 16 MiB." : strerror(-r), DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
+                          r == -EFBIG ? _("The file is larger than 16 MiB.") : strerror(-r), DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
         free(m->raw); m->raw = NULL; m->path = NULL;
         wp_refresh(&m->app);
     } else if (m->path && !m->opening.started && m->window.configured && !m->ui.dirty && m->ui.frame_count) {
@@ -194,7 +195,7 @@ int main(int argc, char **argv)
     if (!m) return 1;
     char title[64] = "WordPad";
     if (path) {   /* the protocol has no title update: the file's name is part of the creation title */
-        size_t n = (size_t)snprintf(title, sizeof(title), "WordPad - %s", cn_basename(path));
+        size_t n = (size_t)snprintf(title, sizeof(title), "WordPad - %s", cn_basename(path));  /* l10n-ignore: product name */
         for (size_t i = 0; i < n && i < sizeof(title) - 1; i++) if ((unsigned char)title[i] < 0x20 || (unsigned char)title[i] > 0x7e) title[i] = '?';
     }
     long dw = 640, dh = 480;

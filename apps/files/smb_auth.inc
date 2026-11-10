@@ -71,7 +71,7 @@ int smb_password_responses(const char *password,const uint8_t challenge[8],uint8
     for(size_t i=0;i<n && i<14;i++) { unsigned char c=(unsigned char)password[i];if(c>=128)oem=0;upper[i]=c>='a'&&c<='z'?c-32:c; }
     memset(lm,0,24);
     if(oem) {
-        memset(hash,0,sizeof(hash));smb_des(upper,(const unsigned char *)"KGS!@#$%",hash);smb_des(upper+7,(const unsigned char *)"KGS!@#$%",hash+8);
+        memset(hash,0,sizeof(hash));smb_des(upper,(const unsigned char *)"KGS!@#$%",hash);smb_des(upper+7,(const unsigned char *)"KGS!@#$%",hash+8);  /* l10n-ignore */
         for(unsigned i=0;i<3;i++)smb_des(hash+i*7,challenge,lm+i*8);
     }
     smb_wipe(unicode,sizeof(unicode));smb_wipe(hash,sizeof(hash));smb_wipe(upper,sizeof(upper));return 0;

@@ -2,6 +2,7 @@
  * WordPad application logic. Layout of the file: helpers, editing core,
  * view and painting, find, files, dialogs, commands, events, lifecycle. */
 #include "app.h"
+#include "l10n.h"
 #include "ole.h"
 #include "../libdeskui/clipboard.h"
 #include "../libdeskui/clipstore.h"
@@ -31,34 +32,44 @@ enum { K_N = 0x31, K_O = 0x18, K_S = 0x1f, K_P = 0x19, K_Z = 0x2c, K_Y = 0x15, K
 #define TEXT_FILTER "*.rtf;*.doc;*.wri;*.txt"
 #define PIC_FILTER "*.bmp;*.png;*.jpg;*.jpeg;*.gif"
 
-static const char *const yes_no_cancel[] = {"&Yes", "&No", "Cancel"};
-static const char *const yes_no[] = {"&Yes", "&No"};
-static const char *const color_names[] = {"Automatic", "Black", "Maroon", "Green", "Olive", "Navy", "Purple", "Teal", "Gray",
-                                          "Silver", "Red", "Lime", "Yellow", "Blue", "Fuchsia", "Aqua", "White"};
+static const char *const yes_no_cancel_en[] = {N_("&Yes"), N_("&No"), N_("Cancel")};
+/* Translated at attach time (the catalog strings live for the whole process). */
+static const char *yes_no_cancel[3], *yes_no[2];
+static void translate_buttons(void)
+{
+    for (unsigned i = 0; i < 3; i++) yes_no_cancel[i] = _(yes_no_cancel_en[i]);
+    yes_no[0] = yes_no_cancel[0]; yes_no[1] = yes_no_cancel[1];
+}
+static void translate_items(struct du_menu_item *items, unsigned count, const char *context)
+{
+    for (unsigned i = 0; i < count; i++) if (items[i].label) items[i].label = C_(context, items[i].label);
+}
+static const char *const color_names[] = {N_("Automatic"), N_("Black"), N_("Maroon"), N_("Green"), N_("Olive"), N_("Navy"), N_("Purple"), N_("Teal"), N_("Gray"),
+                                          N_("Silver"), N_("Red"), N_("Lime"), N_("Yellow"), N_("Blue"), N_("Fuchsia"), N_("Aqua"), N_("White")};
 static char size_names[16][6];
 static const unsigned sizes_hp[] = {16, 18, 20, 22, 24, 28, 32, 36, 40, 44, 48, 52, 56, 72, 96, 144};   /* 8..72 pt */
 static const int zoom_steps[] = {25, 35, 50, 70, 100, 140};
 
 static const struct du_menu_item file_template[] = {
-    {"&New", M_NEW, K_N, DU_CTRL, 0}, {"&Open...", M_OPEN, K_O, DU_CTRL, 0}, {"&Save", M_SAVE, K_S, DU_CTRL, 0},
-    {"Save &As...", M_SAVEAS, 0, 0, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
-    {"&Print...", M_PRINT, K_P, DU_CTRL, 0}, {"Print Pre&view", M_PREVIEW, 0, 0, 0},
-    {"Page Set&up...", M_PAGESETUP, 0, 0, 0}, {"E&xit", M_EXIT, 0, 0, 0}};
+    {NC_("menu:wordpad-file", "&New"), M_NEW, K_N, DU_CTRL, 0}, {NC_("menu:wordpad-file", "&Open..."), M_OPEN, K_O, DU_CTRL, 0}, {NC_("menu:wordpad-file", "&Save"), M_SAVE, K_S, DU_CTRL, 0},
+    {NC_("menu:wordpad-file", "Save &As..."), M_SAVEAS, 0, 0, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
+    {NC_("menu:wordpad-file", "&Print..."), M_PRINT, K_P, DU_CTRL, 0}, {NC_("menu:wordpad-file", "Print Pre&view"), M_PREVIEW, 0, 0, 0},
+    {NC_("menu:wordpad-file", "Page Set&up..."), M_PAGESETUP, 0, 0, 0}, {NC_("menu:wordpad-file", "E&xit"), M_EXIT, 0, 0, 0}};
 static const struct du_menu_item edit_template[] = {
-    {"&Undo", M_UNDO, K_Z, DU_CTRL, 0}, {"&Redo", M_REDO, K_Y, DU_CTRL, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
-    {"Cu&t", M_CUT, K_X, DU_CTRL, 0}, {"&Copy", M_COPY, K_C, DU_CTRL, 0}, {"&Paste", M_PASTE, K_V, DU_CTRL, 0},
-    {"C&lear", M_CLEAR, DU_KEY_DELETE, 0, 0}, {"Select &All", M_SELALL, K_A, DU_CTRL, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
-    {"&Find...", M_FIND, K_F, DU_CTRL, 0}, {"Find &Next", M_FINDNEXT, K_F3, 0, 0}, {"R&eplace...", M_REPLACE, K_H, DU_CTRL, 0},
-    {"&Edit Object", M_OBJECT_EDIT, 0, 0, 0}, {"&Update Link", M_OBJECT_UPDATE, 0, 0, 0}};
+    {NC_("menu:wordpad-edit", "&Undo"), M_UNDO, K_Z, DU_CTRL, 0}, {NC_("menu:wordpad-edit", "&Redo"), M_REDO, K_Y, DU_CTRL, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
+    {NC_("menu:wordpad-edit", "Cu&t"), M_CUT, K_X, DU_CTRL, 0}, {NC_("menu:wordpad-edit", "&Copy"), M_COPY, K_C, DU_CTRL, 0}, {NC_("menu:wordpad-edit", "&Paste"), M_PASTE, K_V, DU_CTRL, 0},
+    {NC_("menu:wordpad-edit", "C&lear"), M_CLEAR, DU_KEY_DELETE, 0, 0}, {NC_("menu:wordpad-edit", "Select &All"), M_SELALL, K_A, DU_CTRL, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
+    {NC_("menu:wordpad-edit", "&Find..."), M_FIND, K_F, DU_CTRL, 0}, {NC_("menu:wordpad-edit", "Find &Next"), M_FINDNEXT, K_F3, 0, 0}, {NC_("menu:wordpad-edit", "R&eplace..."), M_REPLACE, K_H, DU_CTRL, 0},
+    {NC_("menu:wordpad-edit", "&Edit Object"), M_OBJECT_EDIT, 0, 0, 0}, {NC_("menu:wordpad-edit", "&Update Link"), M_OBJECT_UPDATE, 0, 0, 0}};
 static const struct du_menu_item view_template[] = {
-    {"&Toolbar", M_TOOLBAR, 0, 0, 0}, {"&Format Bar", M_FORMATBAR, 0, 0, 0}, {"&Ruler", M_RULER, 0, 0, 0}, {"&Status Bar", M_STATUS, 0, 0, 0},
-    {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}, {"&Options...", M_OPTIONS, 0, 0, 0}};
-static const struct du_menu_item insert_template[] = {{"&Date and Time...", M_DATETIME, 0, 0, 0}, {"&Picture...", M_INSERTPIC, 0, 0, 0}, {"&Object...", M_INSERTOBJ, 0, 0, 0}};
+    {NC_("menu:wordpad-view", "&Toolbar"), M_TOOLBAR, 0, 0, 0}, {NC_("menu:wordpad-view", "&Format Bar"), M_FORMATBAR, 0, 0, 0}, {NC_("menu:wordpad-view", "&Ruler"), M_RULER, 0, 0, 0}, {NC_("menu:wordpad-view", "&Status Bar"), M_STATUS, 0, 0, 0},
+    {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:wordpad-view", "&Options..."), M_OPTIONS, 0, 0, 0}};
+static const struct du_menu_item insert_template[] = {{NC_("menu:wordpad-insert", "&Date and Time..."), M_DATETIME, 0, 0, 0}, {NC_("menu:wordpad-insert", "&Picture..."), M_INSERTPIC, 0, 0, 0}, {NC_("menu:wordpad-insert", "&Object..."), M_INSERTOBJ, 0, 0, 0}};
 static const struct du_menu_item format_template[] = {
-    {"&Font...", M_FONT, 0, 0, 0}, {"&Bullet Style", M_BULLET, 0, 0, 0}, {"&Paragraph...", M_PARAGRAPH, 0, 0, 0},
-    {"&Tabs...", M_TABS, 0, 0, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}};
+    {NC_("menu:wordpad-format", "&Font..."), M_FONT, 0, 0, 0}, {NC_("menu:wordpad-format", "&Bullet Style"), M_BULLET, 0, 0, 0}, {NC_("menu:wordpad-format", "&Paragraph..."), M_PARAGRAPH, 0, 0, 0},
+    {NC_("menu:wordpad-format", "&Tabs..."), M_TABS, 0, 0, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}};
 static const struct du_menu_item help_template[] = {
-    {"&Help Topics", M_HELP, DU_KEY_F1, 0, 0}, {"&What's This?", M_CONTEXTHELP, DU_KEY_F1, DU_SHIFT, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}, {"&About WordPad", M_ABOUT, 0, 0, 0}};
+    {NC_("menu:wordpad-help", "&Help Topics"), M_HELP, DU_KEY_F1, 0, 0}, {NC_("menu:wordpad-help", "&What's This?"), M_CONTEXTHELP, DU_KEY_F1, DU_SHIFT, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:wordpad-help", "&About WordPad"), M_ABOUT, 0, 0, 0}};
 /* Positions inside the menus (wp_refresh updates their flags). */
 enum { E_UNDO = 0, E_REDO, E_CUT = 3, E_COPY, E_PASTE, E_CLEAR };
 
@@ -66,7 +77,7 @@ enum { E_UNDO = 0, E_REDO, E_CUT = 3, E_COPY, E_PASTE, E_CLEAR };
 
 static struct du_widget *W(struct wp_app *a, int id) { return du_get(a->ui, id); }
 static void set_flag(struct du_menu_item *item, unsigned flag, int on) { if (on) item->flags |= flag; else item->flags &= ~flag; }
-static const char *document_name(const struct wp_app *a) { return a->named ? cn_basename(a->path) : "Document"; }
+static const char *document_name(const struct wp_app *a) { return a->named ? cn_basename(a->path) : _("Document"); }
 static void box(struct wp_app *a, int id, const char *title, int icon, const char *const *buttons, unsigned count,
                 int def, int cancel, const char *fmt, ...)
 {
@@ -83,7 +94,7 @@ static void failure(struct wp_app *a, const char *what, const char *name, int er
 {
     char shown[48]; shorten(shown, sizeof(shown), name, 44);
     if (error < 0) error = -error;
-    box(a, D_INFO, "WordPad", DU_DLG_ICON_ERROR, NULL, 0, 0, 0, "%s\n%s.\n---\n%s (error %d)", what, shown, strerror(error), error);
+    box(a, D_INFO, "WordPad", DU_DLG_ICON_ERROR, NULL, 0, 0, 0, _("%s\n%s.\n---\n%s (error %d)"), what, shown, strerror(error), error);
 }
 uint32_t wp_digest(const struct du_ui *ui)
 {
@@ -112,13 +123,19 @@ static int wrap_width(const struct wp_app *a)
     if (a->wrap[a->format] == WP_WRAP_RULER) { int p = page_width_px(a); if (p > 16) w = p; }
     return w;
 }
+/* The width a widget needs for its text (drawn with its accelerator mark removed), never below `min`. */
+static int fit_width(const struct du_widget *w, int min, int pad)
+{
+    int n = du_text_width(w->text) + pad;
+    return n > min ? n : min;
+}
 static void relayout(struct wp_app *a)
 {
     int width = wrap_width(a);
     a->lay.nowrap = a->wrap[a->format] == WP_WRAP_NONE;
     unsigned from = a->dirty_para == NO_PARA ? a->lay.pcount : a->dirty_para;
     int e = wp_layout_build(&a->lay, &a->doc, tops(a), width, from);
-    if (e) snprintf(a->note, sizeof(a->note), "Not enough memory to lay out the document");
+    if (e) snprintf(a->note, sizeof(a->note), _("Not enough memory to lay out the document"));
     a->dirty_para = NO_PARA;
     struct du_widget *sb = W(a, W_SCROLL), *hb = W(a, W_HSCROLL);
     int need_h = !a->preview && a->lay.content_w + 2 * PAD > a->doc_box.w;
@@ -209,8 +226,8 @@ void wp_refresh(struct wp_app *a)
     int line = wp_layout_line_of(&a->lay, a->cursor), col = 0;
     if (a->lay.n) for (size_t i = a->lay.lines[line].start; i < a->cursor && i < a->doc.len; i++) col += ((unsigned char)a->doc.text[i] & 0xc0) != 0x80;
     char text[200];
-    if (a->preview) snprintf(text, sizeof(text), "Page %d of %u", a->preview_page + 1, a->pages.count);
-    else snprintf(text, sizeof(text), "%s%s%s%s\tLn %d, Col %d", document_name(a), a->modified ? " *" : "", a->note[0] ? "   " : "", a->note, line + 1, col + 1);
+    if (a->preview) snprintf(text, sizeof(text), _("Page %d of %u"), a->preview_page + 1, a->pages.count);
+    else snprintf(text, sizeof(text), _("%s%s%s%s\tLn %d, Col %d"), document_name(a), a->modified ? " *" : "", a->note[0] ? "   " : "", a->note, line + 1, col + 1);
     struct du_widget *st = W(a, W_STATUS);
     if (st && strcmp(st->text, text)) { du_set_text(st, text); du_invalidate_widget(a->ui, W_STATUS); }
     int sel = has_selection(a);
@@ -301,8 +318,8 @@ static void set_cursor(struct wp_app *a, size_t pos, int extend, int keep_want)
 }
 static int memory_note(struct wp_app *a, int e)
 {
-    if (e == -EFBIG) snprintf(a->note, sizeof(a->note), "The document is at its size limit");
-    else if (e) snprintf(a->note, sizeof(a->note), "Not enough memory");
+    if (e == -EFBIG) snprintf(a->note, sizeof(a->note), _("The document is at its size limit"));
+    else if (e) snprintf(a->note, sizeof(a->note), _("Not enough memory"));
     wp_refresh(a);
     return e;
 }
@@ -492,7 +509,7 @@ static int insert_picture(struct wp_app *a, struct wp_pic *p)
 
 /* ---- clipboard ----------------------------------------------------------------------------------------------- */
 
-#define RTF_FORMAT_NAME "Rich Text Format"
+#define RTF_FORMAT_NAME "Rich Text Format"  /* l10n-ignore: clipboard format name */
 
 /* Publishes the selection on the system clipboard (G5) as Unicode text, Rich Text Format and, for a lone picture, a DIB.
  * Without a desktop clipboard (-ENOSYS) the text goes to the toolkit's own clipboard. */
@@ -557,7 +574,7 @@ static int clip_get_format(unsigned format, void **data, uint32_t *n)
 /* Paste from the system clipboard: Rich Text Format first (formatting survives between programs), then text, then a picture. */
 static int paste_system(struct wp_app *a)
 {
-    int object=du_clip_register("Embedded Object");
+    int object=du_clip_register(_("Embedded Object"));
     if(object>0 && du_clip_available((unsigned)object)==1){
         void *cfb=NULL;uint32_t cn=0;
         if(!clip_get_format((unsigned)object,&cfb,&cn) && cfb){
@@ -666,13 +683,13 @@ static void draw_picture(struct paint_ctx *p, const struct wp_piece *pc)
             for (int xx = r.x; xx < r.x + r.w; xx++) dst[xx] = row[((int64_t)(xx - x) * ok->pxw) / w];
         }
     } else {
-        static const char *const kind[] = {"Object", "PNG", "JPEG", "Bitmap", "Metafile", "Metafile", "Picture"};
+        static const char *const kind[] = {N_("Object"), "PNG", "JPEG", N_("Bitmap"), N_("Metafile"), N_("Metafile"), N_("Picture")};
         du_fill(c, (struct du_rect){x, y, w, h}, 0xf0f0f0u);
         du_outline(c, (struct du_rect){x, y, w, h}, 0x808080u);
-        char label[48]; snprintf(label, sizeof(label), "%s", pic->cls[0] ? pic->cls : kind[pic->kind < 7 ? pic->kind : 0]);
-        if(!strcmp(pic->cls,DU_MEDIA_CLASS))snprintf(label,sizeof(label),"Media Clip: double-click");
+        char label[48]; snprintf(label, sizeof(label), "%s", pic->cls[0] ? pic->cls : _(kind[pic->kind < 7 ? pic->kind : 0]));
+        if(!strcmp(pic->cls,DU_MEDIA_CLASS))snprintf(label,sizeof(label),_("Media Clip: double-click"));
         if ((pic->kind == WP_PIC_WMF || pic->kind == WP_PIC_EMF) && pic->px_error == -ENOTSUP)
-            snprintf(label, sizeof(label), "Unsupported metafile");
+            snprintf(label, sizeof(label), _("Unsupported metafile"));
         if (w > 40 && h > 14) du_text(c, x + 4, y + 3, label, 0x606060u);
     }
     if (p->selected && p->sel_x0 <= pc->x && p->sel_x1 >= pc->x + pc->w) {
@@ -769,7 +786,7 @@ static void paint_doc(struct wp_app *a, struct du_canvas *c)
 
 /* ---- measurement units (View > Options): the dialogs, the ruler and the status bar use the chosen one ------------------------ */
 
-static const char *const unit_names[WP_UNITS] = {"inches", "centimeters", "points", "picas"};
+static const char *const unit_names[WP_UNITS] = {N_("inches"), N_("centimeters"), N_("points"), N_("picas")};
 static const char *const unit_short[WP_UNITS] = {"\"", " cm", " pt", " pi"};
 /* Twips per unit as a fraction (a centimetre is 566.93 twips). */
 static const int64_t unit_tw[WP_UNITS] = {1440, 56693, 20, 240}, unit_den[WP_UNITS] = {1, 100, 1, 1};
@@ -1054,7 +1071,8 @@ void wp_layout_ui(struct wp_app *a)
         int px = 6;
         for (unsigned i = 0; i < 6; i++) {
             struct du_widget *b = W(a, ids[i]);
-            b->hidden = 0; b->box = (struct du_rect){px, y + 3, widths[i], TOOLBAR_H - 6}; px += widths[i] + 4;
+            int bw = fit_width(b, widths[i], 8);   /* wider for a longer translation; English keeps its width */
+            b->hidden = 0; b->box = (struct du_rect){px, y + 3, bw, TOOLBAR_H - 6}; px += bw + 4;
         }
         y += TOOLBAR_H;
     } else {
@@ -1078,12 +1096,18 @@ void wp_layout_ui(struct wp_app *a)
     int fy = bar_y + 4;
     static const int find_ids[] = {W_FLABEL, W_FIND, W_FNEXT, W_FDIR, W_FCASE, W_FCLOSE};
     static const int replace_ids[] = {W_RLABEL, W_REPL, W_RONE, W_RALL};
-    W(a, W_FLABEL)->box = (struct du_rect){6, fy, 84, EDIT_H}; W(a, W_FIND)->box = (struct du_rect){92, fy, 150, EDIT_H};
-    W(a, W_FNEXT)->box = (struct du_rect){248, fy, 76, EDIT_H}; W(a, W_FDIR)->box = (struct du_rect){328, fy, 54, EDIT_H};
-    W(a, W_FCASE)->box = (struct du_rect){386, fy, 108, EDIT_H}; W(a, W_FCLOSE)->box = (struct du_rect){498, fy, 24, EDIT_H};
+    /* Column widths grow with the translated labels; the English text fits the minimums, so its frame is unchanged. */
+    int lw = fit_width(W(a, W_FLABEL), 84, 0), rw = fit_width(W(a, W_RLABEL), 84, 0), nw = fit_width(W(a, W_FNEXT), 76, 8), dw = fit_width(W(a, W_FDIR), 54, 8);
+    int cw = fit_width(W(a, W_FCASE), 108, 8), ow = fit_width(W(a, W_RONE), 76, 8), aw = fit_width(W(a, W_RALL), 90, 8);
+    if (rw > lw) lw = rw;
+    if (ow > nw) nw = ow;
+    int ex = 6 + lw + 2, nx = ex + 150 + 6, dx = nx + nw + 4, cx = dx + dw + 4, xx = cx + cw + 4;
+    W(a, W_FLABEL)->box = (struct du_rect){6, fy, lw, EDIT_H}; W(a, W_FIND)->box = (struct du_rect){ex, fy, 150, EDIT_H};
+    W(a, W_FNEXT)->box = (struct du_rect){nx, fy, nw, EDIT_H}; W(a, W_FDIR)->box = (struct du_rect){dx, fy, dw, EDIT_H};
+    W(a, W_FCASE)->box = (struct du_rect){cx, fy, cw, EDIT_H}; W(a, W_FCLOSE)->box = (struct du_rect){xx, fy, 24, EDIT_H};
     fy += EDIT_H + 2;
-    W(a, W_RLABEL)->box = (struct du_rect){6, fy, 84, EDIT_H}; W(a, W_REPL)->box = (struct du_rect){92, fy, 150, EDIT_H};
-    W(a, W_RONE)->box = (struct du_rect){248, fy, 76, EDIT_H}; W(a, W_RALL)->box = (struct du_rect){328, fy, 90, EDIT_H};
+    W(a, W_RLABEL)->box = (struct du_rect){6, fy, lw, EDIT_H}; W(a, W_REPL)->box = (struct du_rect){ex, fy, 150, EDIT_H};
+    W(a, W_RONE)->box = (struct du_rect){nx, fy, nw, EDIT_H}; W(a, W_RALL)->box = (struct du_rect){nx + nw + 4, fy, aw, EDIT_H};
     for (unsigned i = 0; i < 6; i++) W(a, find_ids[i])->hidden = !a->find_mode || preview;
     for (unsigned i = 0; i < 4; i++) W(a, replace_ids[i])->hidden = a->find_mode != 2 || preview;
     if (preview) preview_fit(a);
@@ -1202,7 +1226,7 @@ static int find_next(struct wp_app *a)
     long at = find_text(&a->doc, needle, n, a->find_up ? lo : hi, a->match_case, a->find_up);
     if (at < 0) {
         char shown[48]; shorten(shown, sizeof(shown), needle, 40);
-        box(a, D_INFO, "WordPad", DU_DLG_ICON_INFO, NULL, 0, 0, 0, "Finished searching the document.\n\"%s\" was not found.", shown);
+        box(a, D_INFO, "WordPad", DU_DLG_ICON_INFO, NULL, 0, 0, 0, _("Finished searching the document.\n\"%s\" was not found."), shown);
         return -1;
     }
     a->anchor = (size_t)at; a->cursor = (size_t)at + n; a->last_edit = WP_EDIT_OTHER;
@@ -1224,7 +1248,7 @@ static void replace_all(struct wp_app *a)
     size_t n = strlen(needle), r = strlen(repl);
     if (!n) { show_find(a, 2); return; }
     long count = 0, at = find_text(&a->doc, needle, n, 0, a->match_case, 0);
-    if (at < 0) { box(a, D_INFO, "WordPad", DU_DLG_ICON_INFO, NULL, 0, 0, 0, "Cannot find \"%.40s\"", needle); return; }
+    if (at < 0) { box(a, D_INFO, "WordPad", DU_DLG_ICON_INFO, NULL, 0, 0, 0, _("Cannot find \"%.40s\""), needle); return; }
     edit_begin(a, WP_EDIT_OTHER);
     mark_dirty(a, (size_t)at);
     size_t from = 0;
@@ -1237,7 +1261,7 @@ static void replace_all(struct wp_app *a)
     }
     a->cursor = a->anchor = from > a->doc.len ? a->doc.len : from; a->last_edit = WP_EDIT_OTHER;
     changed(a);
-    snprintf(a->note, sizeof(a->note), "Replaced %ld occurrence%s", count, count == 1 ? "" : "s");
+    snprintf(a->note, sizeof(a->note), P_("Replaced %ld occurrence", "Replaced %ld occurrences", count), count);
     wp_refresh(a);
 }
 
@@ -1269,16 +1293,20 @@ static void open_notice(struct wp_app *a, int fmt, const struct wp_report *rep)
     char text[DU_DIALOG_TEXT]; size_t k = 0;
     text[0] = 0;
     if (rep->skipped_pictures || rep->skipped_objects)
-        k += (size_t)snprintf(text + k, sizeof(text) - k, "%u picture%s and %u embedded object%s cannot be shown or kept by WordPad.\nThey are left out of the document.\n",
-                              rep->skipped_pictures, rep->skipped_pictures == 1 ? "" : "s", rep->skipped_objects, rep->skipped_objects == 1 ? "" : "s");
+        k += (size_t)snprintf(text + k, sizeof(text) - k,
+                              rep->skipped_pictures == 1 ? (rep->skipped_objects == 1 ? _("%u picture and %u embedded object cannot be shown or kept by WordPad.\nThey are left out of the document.\n")
+                                                                                       : _("%u picture and %u embedded objects cannot be shown or kept by WordPad.\nThey are left out of the document.\n"))
+                                                         : (rep->skipped_objects == 1 ? _("%u pictures and %u embedded object cannot be shown or kept by WordPad.\nThey are left out of the document.\n")
+                                                                                       : _("%u pictures and %u embedded objects cannot be shown or kept by WordPad.\nThey are left out of the document.\n")),
+                              rep->skipped_pictures, rep->skipped_objects);
     if (rep->unsupported_pictures && k + 120 < sizeof(text))
-        k += (size_t)snprintf(text + k, sizeof(text) - k, "%u picture%s in a format WordPad cannot read.\n", rep->unsupported_pictures, rep->unsupported_pictures == 1 ? " is" : "s are");
+        k += (size_t)snprintf(text + k, sizeof(text) - k, P_("%u picture is in a format WordPad cannot read.\n", "%u pictures are in a format WordPad cannot read.\n", rep->unsupported_pictures), rep->unsupported_pictures);
     if (fmt == WP_FMT_RTF && rep->unknown_charset && k + 120 < sizeof(text))
-        k += (size_t)snprintf(text + k, sizeof(text) - k, "This document uses a code page other than Windows-1252.\nAccented characters may look different.\n");
+        k += (size_t)snprintf(text + k, sizeof(text) - k, _("This document uses a code page other than Windows-1252.\nAccented characters may look different.\n"));
     if (rep->ignored_parts && k + 120 < sizeof(text))
-        k += (size_t)snprintf(text + k, sizeof(text) - k, "Headers, footers, footnotes and text boxes are not shown.\n");
+        k += (size_t)snprintf(text + k, sizeof(text) - k, _("Headers, footers, footnotes and text boxes are not shown.\n"));
     if ((fmt == WP_FMT_WORD || fmt == WP_FMT_WRITE) && k + 120 < sizeof(text))
-        k += (size_t)snprintf(text + k, sizeof(text) - k, "The document is saved as Rich Text Format.\n");
+        k += (size_t)snprintf(text + k, sizeof(text) - k, _("The document is saved as Rich Text Format.\n"));
     if (!k) return;
     if (text[k - 1] == '\n') text[k - 1] = 0;
     box(a, D_NOTICE, "WordPad", DU_DLG_ICON_WARNING, NULL, 0, 0, 0, "%s", text);
@@ -1293,7 +1321,7 @@ int wp_open_bytes(struct wp_app *a, const char *path, const char *raw, size_t n)
     if (wp_is_rtf(raw, n)) { fmt = WP_FMT_RTF; e = wp_rtf_read(&fresh, raw, n, &rep); }
     else if (wp_is_word(raw, n)) { fmt = WP_FMT_WORD; e = wp_word_read(&fresh, (const uint8_t *)raw, n, &rep); }
     else if (wp_is_write(raw, n)) { fmt = WP_FMT_WRITE; e = wp_write_read(&fresh, (const uint8_t *)raw, n, &rep); }
-    else if (is_picture_file(raw, n)) { e = -EINVAL; rep.reason = "This file is a picture, not a document. Use Insert > Picture to put it in a document."; }
+    else if (is_picture_file(raw, n)) { e = -EINVAL; rep.reason = _("This file is a picture, not a document. Use Insert > Picture to put it in a document."); }
     else e = wp_text_read(&fresh, raw, n);
     if (e) { wp_free(&fresh); a->reason = rep.reason; return e; }
     wp_free(&a->doc); a->doc = fresh;
@@ -1311,10 +1339,10 @@ static void load_failure(struct wp_app *a, const char *path, int r)
 {
     if (r == -ENOTSUP || (r == -EINVAL && a->reason)) {
         char shown[48]; shorten(shown, sizeof(shown), cn_basename(path), 44);
-        box(a, D_INFO, "WordPad", DU_DLG_ICON_ERROR, NULL, 0, 0, 0, "%s\n%s", a->reason ? a->reason : "This kind of file cannot be opened.", shown);
+        box(a, D_INFO, "WordPad", DU_DLG_ICON_ERROR, NULL, 0, 0, 0, "%s\n%s", a->reason ? a->reason : _("This kind of file cannot be opened."), shown);
     }
-    else if (r == -EFBIG) box(a, D_INFO, "WordPad", DU_DLG_ICON_ERROR, NULL, 0, 0, 0, "The file is larger than 16 MiB and cannot be opened:\n%s", cn_basename(path));
-    else failure(a, "The file could not be opened:", cn_basename(path), r);
+    else if (r == -EFBIG) box(a, D_INFO, "WordPad", DU_DLG_ICON_ERROR, NULL, 0, 0, 0, _("The file is larger than 16 MiB and cannot be opened:\n%s"), cn_basename(path));
+    else failure(a, _("The file could not be opened:"), cn_basename(path), r);
 }
 static int load_file(struct wp_app *a, const char *path)
 {
@@ -1369,7 +1397,7 @@ static void ask_save_changes(struct wp_app *a, enum wp_after after)
 {
     char name[28]; shorten(name, sizeof(name), document_name(a), 24);
     a->after = after;
-    box(a, D_CHANGES, "WordPad", DU_DLG_ICON_QUESTION, yes_no_cancel, 3, 0, 2, "Save changes to %s?", name);
+    box(a, D_CHANGES, "WordPad", DU_DLG_ICON_QUESTION, yes_no_cancel, 3, 0, 2, _("Save changes to %s?"), name);
 }
 static void guard(struct wp_app *a, enum wp_after after)
 {
@@ -1388,12 +1416,12 @@ static void command_save(struct wp_app *a)
     if (!a->named || imported(a)) { file_dialog(a, 1, ""); return; }   /* a Word or Write document is saved under a new .rtf name */
     if (a->format == WP_FMT_TEXT && has_formatting(&a->doc)) {
         snprintf(a->pending_path, sizeof(a->pending_path), "%s", a->path);
-        box(a, D_TEXTWARN, "Save", DU_DLG_ICON_WARNING, yes_no, 2, 1, 1,
-            "You are about to save the document in a Text-Only format, which will remove all formatting.\nAre you sure you want to do this?");
+        box(a, D_TEXTWARN, _("Save"), DU_DLG_ICON_WARNING, yes_no, 2, 1, 1,
+            _("You are about to save the document in a Text-Only format, which will remove all formatting.\nAre you sure you want to do this?"));
         return;
     }
     int r = save_file(a, a->path, a->format);
-    if (r) failure(a, "The file could not be saved:", document_name(a), r);
+    if (r) failure(a, _("The file could not be saved:"), document_name(a), r);
     wp_refresh(a);
 }
 
@@ -1450,10 +1478,10 @@ static void file_dialog(struct wp_app *a, int save, const char *name)
     }
     /* G28: WordPad appends .rtf and asks about replacing the resulting name itself (D_REPLACE), so the picker does
      * not prompt on the typed name (G16's du_file_dialog would). */
-    struct du_file_options o = {.flags = save ? DU_FILE_SAVE : 0, .title = save ? "Save As" : "Open", .folder = folder,
+    struct du_file_options o = {.flags = save ? DU_FILE_SAVE : 0, .title = save ? _("Save As") : _("Open"), .folder = folder,
                                 .name = name, .lister = lister, .lister_ctx = a};
     int r = du_file_open(a->ui, save ? D_SAVE : D_OPEN, &o);
-    if (r) { failure(a, "The folder could not be opened:", folder, r); abandon(a); }
+    if (r) { failure(a, _("The folder could not be opened:"), folder, r); abandon(a); }
 }
 static int ends_with_text_ext(const char *name)
 {
@@ -1466,7 +1494,7 @@ static void save_as_target(struct wp_app *a, const char *target)
     int format = ends_with_text_ext(cn_basename(target)) ? WP_FMT_TEXT :
                  ext && !strcasecmp(ext,".doc") ? WP_FMT_WORD : ext && !strcasecmp(ext,".wri") ? WP_FMT_WRITE : WP_FMT_RTF;
     int r = save_file(a, target, format);
-    if (r) { failure(a, "The file could not be saved:", cn_basename(target), r); abandon(a); return; }
+    if (r) { failure(a, _("The file could not be saved:"), cn_basename(target), r); abandon(a); return; }
     static char folder[CN_PATH]; folder_of(folder, sizeof(folder), target);
     snprintf(a->dir, sizeof(a->dir), "%s", folder);
     proceed(a);
@@ -1475,7 +1503,7 @@ static void file_chosen(struct wp_app *a, int save, const char *chosen)
 {
     static char target[CN_PATH], with[CN_PATH + 8], folder[CN_PATH];
     struct cn_stat st;
-    if (cn_resolve(target, "/", chosen)) { failure(a, "That file name is not valid:", cn_basename(chosen), EINVAL); abandon(a); return; }
+    if (cn_resolve(target, "/", chosen)) { failure(a, _("That file name is not valid:"), cn_basename(chosen), EINVAL); abandon(a); return; }
     folder_of(folder, sizeof(folder), target);
     snprintf(a->dir, sizeof(a->dir), "%s", folder);
     const char *base = cn_basename(target);
@@ -1493,7 +1521,7 @@ static void file_chosen(struct wp_app *a, int save, const char *chosen)
             if (!cn_resolve(target, "/", with)) r = a->fs->stat(a->fs->ctx, target, &st);
         }
         if (!r && st.dir) r = -EISDIR;
-        if (r) { failure(a, r == -ENOENT ? "The file was not found:" : "The file could not be opened:", cn_basename(target), r); abandon(a); return; }
+        if (r) { failure(a, r == -ENOENT ? _("The file was not found:") : _("The file could not be opened:"), cn_basename(target), r); abandon(a); return; }
         r = load_file(a, target);
         if (r) { load_failure(a, target, r); abandon(a); return; }
         a->after = WP_AFTER_NONE;
@@ -1503,16 +1531,16 @@ static void file_chosen(struct wp_app *a, int save, const char *chosen)
         snprintf(with, sizeof(with), "%s.rtf", target);
         if (!cn_resolve(target, "/", with)) r = a->fs->stat(a->fs->ctx, target, &st);
     }
-    if (!r && st.dir) { failure(a, "That name is a folder:", cn_basename(target), EISDIR); abandon(a); return; }
+    if (!r && st.dir) { failure(a, _("That name is a folder:"), cn_basename(target), EISDIR); abandon(a); return; }
     snprintf(a->pending_path, sizeof(a->pending_path), "%s", target);
     if (!r) {
         char shown[40]; shorten(shown, sizeof(shown), cn_basename(target), 36);
-        box(a, D_REPLACE, "Save As", DU_DLG_ICON_WARNING, yes_no, 2, 1, 1, "%s already exists.\n\nDo you want to replace it?", shown);
+        box(a, D_REPLACE, _("Save As"), DU_DLG_ICON_WARNING, yes_no, 2, 1, 1, _("%s already exists.\n\nDo you want to replace it?"), shown);
         return;
     }
     if (ends_with_text_ext(cn_basename(target)) && has_formatting(&a->doc)) {
-        box(a, D_TEXTWARN, "Save", DU_DLG_ICON_WARNING, yes_no, 2, 1, 1,
-            "You are about to save the document in a Text-Only format, which will remove all formatting.\nAre you sure you want to do this?");
+        box(a, D_TEXTWARN, _("Save"), DU_DLG_ICON_WARNING, yes_no, 2, 1, 1,
+            _("You are about to save the document in a Text-Only format, which will remove all formatting.\nAre you sure you want to do this?"));
         return;
     }
     save_as_target(a, target);
@@ -1521,9 +1549,9 @@ int wp_open_path(struct wp_app *a, const char *path)
 {
     static char target[CN_PATH]; struct cn_stat st;
     int r = cn_resolve(target, "/", path);
-    if (r) { failure(a, "The file could not be opened:", path, r); return r; }
+    if (r) { failure(a, _("The file could not be opened:"), path, r); return r; }
     r = a->fs->stat(a->fs->ctx, target, &st);
-    if (r == -ENOENT) { failure(a, "The file was not found:", cn_basename(target), -r); return r; }
+    if (r == -ENOENT) { failure(a, _("The file was not found:"), cn_basename(target), -r); return r; }
     if (!r && st.dir) r = -EISDIR;
     if (!r) r = load_file(a, target);
     if (r) load_failure(a, target, r);
@@ -1556,7 +1584,7 @@ static int paragraph_accept(struct du_ui *u, int button, void *ctx)
     int v[3];
     for (unsigned i = 0; i < 3; i++)
         if (parse_units(u->dialog.items[4 + i].text, a->units, &v[i]) || v[i] < (i == 2 ? -WP_INDENT_MAX : 0)) {
-            snprintf(u->dialog.text, sizeof(u->dialog.text), "Enter an indent as a number, in %s unless you add a unit, for example 0.5.", unit_names[a->units]);
+            snprintf(u->dialog.text, sizeof(u->dialog.text), _("Enter an indent as a number, in %s unless you add a unit, for example 0.5."), _(unit_names[a->units]));
             return 1;
         }
     struct wp_pstyle st = {WP_P_ALIGN | WP_P_LEFT | WP_P_FIRST | WP_P_RIGHT, wp_default_pattr()};
@@ -1569,22 +1597,22 @@ static int paragraph_accept(struct du_ui *u, int button, void *ctx)
 static void paragraph_paint(struct du_ui *u, void *ctx)
 {
     struct wp_app *a = ctx; char t[48];
-    snprintf(t, sizeof(t), "Left indent (%s):", unit_names[a->units]); label_at(u, 4, t, 0, -16);
-    snprintf(t, sizeof(t), "Right indent (%s):", unit_names[a->units]); label_at(u, 5, t, 0, -16);
-    snprintf(t, sizeof(t), "First line (%s):", unit_names[a->units]); label_at(u, 6, t, 0, -16);
-    label_at(u, 7, "Alignment:", 0, -18);
+    snprintf(t, sizeof(t), _("Left indent (%s):"), _(unit_names[a->units])); label_at(u, 4, t, 0, -16);
+    snprintf(t, sizeof(t), _("Right indent (%s):"), _(unit_names[a->units])); label_at(u, 5, t, 0, -16);
+    snprintf(t, sizeof(t), _("First line (%s):"), _(unit_names[a->units])); label_at(u, 6, t, 0, -16);
+    label_at(u, 7, _("Alignment:"), 0, -18);
 }
 static void paragraph_dialog(struct wp_app *a)
 {
-    sheet_open(a, D_PARAGRAPH, "Paragraph", 340, 290, "Indentation", paragraph_accept, paragraph_paint);
+    sheet_open(a, D_PARAGRAPH, _("Paragraph"), 340, 290, _("Indentation"), paragraph_accept, paragraph_paint);
     struct wp_pattr pa = wp_pattr_at(&a->doc, a->cursor);
     char b[3][24];
     format_units(b[0], sizeof(b[0]), pa.left, a->units); format_units(b[1], sizeof(b[1]), pa.right, a->units); format_units(b[2], sizeof(b[2]), pa.left + pa.first, a->units);
     for (unsigned i = 0; i < 3; i++)
         du_property_control(a->ui, 4 + i, DU_EDIT, 300 + (int)i, (struct du_rect){24, 52 + (int)i * 46, 130, 22}, b[i]);
-    static const char *const names[] = {"&Left", "&Center", "&Right", "&Justify"};
+    static const char *const names[] = {NC_("dialog:wordpad-paragraph", "&Left"), NC_("dialog:wordpad-paragraph", "&Center"), NC_("dialog:wordpad-paragraph", "&Right"), NC_("dialog:wordpad-paragraph", "&Justify")};
     for (unsigned i = 0; i < 4; i++) {
-        struct du_widget *w = du_property_control(a->ui, 7 + i, DU_RADIO, 310 + (int)i, (struct du_rect){24 + (int)i * 76, 186, 72, 22}, names[i]);
+        struct du_widget *w = du_property_control(a->ui, 7 + i, DU_RADIO, 310 + (int)i, (struct du_rect){24 + (int)i * 76, 186, 72, 22}, C_("dialog:wordpad-paragraph", names[i]));
         w->total = 73; w->value = pa.align == i;
     }
 }
@@ -1607,11 +1635,11 @@ static int tabs_accept(struct du_ui *u, int button, void *ctx)
             if (!strcmp(kind,"C") || !strcmp(kind,"c")) align=WP_TAB_CENTER;
             else if (!strcmp(kind,"R") || !strcmp(kind,"r")) align=WP_TAB_RIGHT;
             else if (!strcmp(kind,"D") || !strcmp(kind,"d")) align=WP_TAB_DECIMAL;
-            else if (strcmp(kind,"L") && strcmp(kind,"l")) { snprintf(u->dialog.text,sizeof(u->dialog.text),"Use L, C, R or D after a colon for tab alignment."); return 1; }
+            else if (strcmp(kind,"L") && strcmp(kind,"l")) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("Use L, C, R or D after a colon for tab alignment.")); return 1; }
         }
         int t;
-        if (parse_units(one, a->units, &t) || t <= 0) { snprintf(u->dialog.text, sizeof(u->dialog.text), "Tab stops are positions in %s, for example 0.5 1.5:R 3:D.", unit_names[a->units]); return 1; }
-        if (st.v.ntabs >= WP_TABS) { snprintf(u->dialog.text,sizeof(u->dialog.text),"At most %u tab stops can be set.",WP_TABS); return 1; }
+        if (parse_units(one, a->units, &t) || t <= 0) { snprintf(u->dialog.text, sizeof(u->dialog.text), _("Tab stops are positions in %s, for example 0.5 1.5:R 3:D."), _(unit_names[a->units])); return 1; }
+        if (st.v.ntabs >= WP_TABS) { snprintf(u->dialog.text,sizeof(u->dialog.text),_("At most %u tab stops can be set."),WP_TABS); return 1; }
         int at = (int)st.v.ntabs;
         while (at > 0 && st.v.tabs[at - 1] > t) { st.v.tabs[at] = st.v.tabs[at - 1]; st.v.tab_align[at]=st.v.tab_align[at-1]; at--; }
         if ((at > 0 && st.v.tabs[at - 1] == t) || (at < st.v.ntabs && st.v.tabs[at] == t)) continue;
@@ -1624,13 +1652,13 @@ static int tabs_accept(struct du_ui *u, int button, void *ctx)
 static void tabs_paint(struct du_ui *u, void *ctx)
 {
     struct wp_app *a = ctx; char t[80];
-    snprintf(t, sizeof(t), "Tab stop positions (%s, separated by spaces):", unit_names[a->units]); label_at(u, 4, t, 0, -16);
-    label_at(u, 4, "Optional suffix: :L left, :C center, :R right, :D decimal.", 0, 30);
-    label_at(u, 4, "Leave empty for default stops every half inch.", 0, 48);
+    snprintf(t, sizeof(t), _("Tab stop positions (%s, separated by spaces):"), _(unit_names[a->units])); label_at(u, 4, t, 0, -16);
+    label_at(u, 4, _("Optional suffix: :L left, :C center, :R right, :D decimal."), 0, 30);
+    label_at(u, 4, _("Leave empty for default stops every half inch."), 0, 48);
 }
 static void tabs_dialog(struct wp_app *a)
 {
-    sheet_open(a, D_TABS, "Tabs", 410, 220, "Tab stops", tabs_accept, tabs_paint);
+    sheet_open(a, D_TABS, _("Tabs"), 410, 220, _("Tab stops"), tabs_accept, tabs_paint);
     struct wp_pattr pa = wp_pattr_at(&a->doc, a->cursor);
     char text[160] = ""; size_t k = 0;
     for (unsigned i = 0; i < pa.ntabs && k + 12 < sizeof(text); i++) {
@@ -1667,7 +1695,7 @@ static void font_dialog(struct wp_app *a)
         .underline = !!(current.flags & WP_UNDERLINE), .strikeout = !!(current.flags & WP_STRIKE), .color = a->doc.colors[current.color]};
     snprintf(c.family, sizeof(c.family), "%s", a->doc.fonts[current.font].name);
     if (du_font_dialog(a->ui, D_FONT, &c, faces, a->doc.nfonts, 0, font_sample, a))
-        failure(a, "The Font dialog could not be opened:", "", ENOMEM);
+        failure(a, _("The Font dialog could not be opened:"), "", ENOMEM);
     else du_font_size_limits(a->ui, WP_SIZE_MIN / 2, WP_SIZE_MAX / 2);
 }
 
@@ -1679,12 +1707,12 @@ static int page_accept(struct du_ui *u, int button, void *ctx)
     struct du_dialog *d = &u->dialog;
     int m[4];
     for (unsigned i = 0; i < 4; i++)
-        if (parse_units(d->items[6 + i].text, a->units, &m[i]) || m[i] < 0) { snprintf(d->text, sizeof(d->text), "Enter the margins in %s, for example 0.75.", unit_names[a->units]); return 1; }
+        if (parse_units(d->items[6 + i].text, a->units, &m[i]) || m[i] < 0) { snprintf(d->text, sizeof(d->text), _("Enter the margins in %s, for example 0.75."), _(unit_names[a->units])); return 1; }
     unsigned paper = d->items[4].active;
     if (paper >= wp_paper_count) paper = 0;
     struct wp_page_setup s = {wp_papers[paper].w, wp_papers[paper].h, m[0], m[1], m[2], m[3], d->items[5].value != 0};
     int pw = s.landscape ? s.paper_h : s.paper_w, ph = s.landscape ? s.paper_w : s.paper_h;
-    if (s.left + s.right >= pw - 720 || s.top + s.bottom >= ph - 720) { snprintf(d->text, sizeof(d->text), "The margins leave no room for text on the page."); return 1; }
+    if (s.left + s.right >= pw - 720 || s.top + s.bottom >= ph - 720) { snprintf(d->text, sizeof(d->text), _("The margins leave no room for text on the page.")); return 1; }
     a->page = s;
     du_dialog_close(u);
     a->preview_valid = 0;
@@ -1693,20 +1721,22 @@ static int page_accept(struct du_ui *u, int button, void *ctx)
 static void page_paint(struct du_ui *u, void *ctx)
 {
     struct wp_app *a = ctx; char t[40];
-    label_at(u, 4, "Paper:", 0, -16);
-    static const char *const names[] = {"Left:", "Right:", "Top:", "Bottom:"};
-    for (unsigned i = 0; i < 4; i++) label_at(u, 6 + (int)i, names[i], -52, 4);
-    snprintf(t, sizeof(t), "Margins (%s)", unit_names[a->units]); label_at(u, 6, t, -52, -20);
+    label_at(u, 4, _("Paper:"), 0, -16);
+    static const char *const names[] = {N_("Left:"), N_("Right:"), N_("Top:"), N_("Bottom:")};
+    int margin_dx = 52;   /* the labels sit left of their edit boxes; a longer translation moves them further left */
+    for (unsigned i = 0; i < 4; i++) { int need = du_text_width(_(names[i])) + 6; if (need > margin_dx) margin_dx = need; }
+    for (unsigned i = 0; i < 4; i++) label_at(u, 6 + (int)i, _(names[i]), -margin_dx, 4);
+    snprintf(t, sizeof(t), _("Margins (%s)"), _(unit_names[a->units])); label_at(u, 6, t, -52, -20);
 }
 static void page_dialog(struct wp_app *a)
 {
-    sheet_open(a, D_PAGESETUP, "Page Setup", 400, 320, "Page", page_accept, page_paint);
+    sheet_open(a, D_PAGESETUP, _("Page Setup"), 400, 320, _("Page"), page_accept, page_paint);
     for (unsigned i = 0; i < wp_paper_count; i++) { snprintf(a->color_names[i], sizeof(a->color_names[i]), "%s", wp_papers[i].name); a->color_items[i] = (struct du_item){.text = {a->color_names[i]}}; }
     struct du_widget *l = du_property_control(a->ui, 4, DU_LISTVIEW, 350, (struct du_rect){24, 56, 130, 100}, "");
-    l->items = a->color_items; l->count = wp_paper_count; l->view = DU_DETAILS; l->column_count = 1; l->columns[0] = (struct du_column){"Paper", 112, 0};
+    l->items = a->color_items; l->count = wp_paper_count; l->view = DU_DETAILS; l->column_count = 1; l->columns[0] = (struct du_column){_("Paper"), 112, 0};
     l->inactive_selection = 1; l->selection_active = 1; l->active = 0;
     for (unsigned i = 0; i < wp_paper_count; i++) if (wp_papers[i].w == a->page.paper_w && wp_papers[i].h == a->page.paper_h) l->active = i;
-    struct du_widget *o = du_property_control(a->ui, 5, DU_CHECKBOX, 351, (struct du_rect){24, 168, 130, 22}, "&Landscape");
+    struct du_widget *o = du_property_control(a->ui, 5, DU_CHECKBOX, 351, (struct du_rect){24, 168, 130, 22}, _("&Landscape"));
     o->value = a->page.landscape;
     int v[4] = {a->page.left, a->page.right, a->page.top, a->page.bottom};
     for (unsigned i = 0; i < 4; i++) {
@@ -1752,19 +1782,19 @@ static int date_accept(struct du_ui *u, int button, void *ctx)
     replace_selection(a, text, strlen(text), WP_EDIT_OTHER);
     return 0;
 }
-static void date_paint(struct du_ui *u, void *ctx) { (void)ctx; label_at(u, 4, "Available formats:", 0, -16); }
+static void date_paint(struct du_ui *u, void *ctx) { (void)ctx; label_at(u, 4, _("Available formats:"), 0, -16); }
 static void date_dialog(struct wp_app *a)
 {
     date_formats(a);
-    sheet_open(a, D_DATETIME, "Date and Time", 340, 260, "Date and Time", date_accept, date_paint);
+    sheet_open(a, D_DATETIME, _("Date and Time"), 340, 260, _("Date and Time"), date_accept, date_paint);
     struct du_widget *l = du_property_control(a->ui, 4, DU_LISTVIEW, 360, (struct du_rect){24, 56, 270, 140}, "");
-    l->items = a->date_items; l->count = 7; l->view = DU_DETAILS; l->column_count = 1; l->columns[0] = (struct du_column){"Format", 252, 0};
+    l->items = a->date_items; l->count = 7; l->view = DU_DETAILS; l->column_count = 1; l->columns[0] = (struct du_column){_("Format"), 252, 0};
     l->inactive_selection = 1; l->selection_active = 1; l->active = 0;
 }
 
 /* ---- options and settings (View > Options) ---------------------------------------------------------------------------------- */
 
-static const char *const format_label[WP_FORMATS] = {"Rich Text", "Text", "Word", "Write"};
+static const char *const format_label[WP_FORMATS] = {N_("Rich Text"), N_("Text"), N_("Word"), N_("Write")};
 static const char *const wrap_keys[WP_FORMATS] = {"wrap_rich", "wrap_text", "wrap_word", "wrap_write"};
 static void settings_save(struct wp_app *a)
 {
@@ -1816,27 +1846,27 @@ static int options_accept(struct du_ui *u, int button, void *ctx)
 static void options_paint(struct du_ui *u, void *ctx)
 {
     struct wp_app *a = ctx; char t[64];
-    label_at(u, 4, "Measurement units:", 0, -18);
-    snprintf(t, sizeof(t), "Word wrap, %s documents:", format_label[a->format]); label_at(u, 8, t, 0, -18);
-    label_at(u, 11, "Show:", 0, -18);
+    label_at(u, 4, _("Measurement units:"), 0, -18);
+    snprintf(t, sizeof(t), _("Word wrap, %s documents:"), _(format_label[a->format])); label_at(u, 8, t, 0, -18);
+    label_at(u, 11, _("Show:"), 0, -18);
 }
 static void options_dialog(struct wp_app *a)
 {
-    sheet_open(a, D_OPTIONS, "Options", 400, 300, "Options", options_accept, options_paint);
-    static const char *const names[WP_UNITS] = {"&Inches", "&Centimeters", "&Points", "Pi&cas"};
+    sheet_open(a, D_OPTIONS, _("Options"), 400, 300, _("Options"), options_accept, options_paint);
+    static const char *const names[WP_UNITS] = {NC_("dialog:wordpad-options", "&Inches"), NC_("dialog:wordpad-options", "&Centimeters"), NC_("dialog:wordpad-options", "&Points"), NC_("dialog:wordpad-options", "Pi&cas")};
     for (int i = 0; i < WP_UNITS; i++) {
-        struct du_widget *w = du_property_control(a->ui, 4 + (unsigned)i, DU_RADIO, 400 + i, (struct du_rect){24, 60 + i * 24, 150, 22}, names[i]);
+        struct du_widget *w = du_property_control(a->ui, 4 + (unsigned)i, DU_RADIO, 400 + i, (struct du_rect){24, 60 + i * 24, 150, 22}, C_("dialog:wordpad-options", names[i]));
         w->total = 401; w->value = a->units == i;
     }
-    static const char *const wraps[3] = {"Wrap to &window", "&No wrap", "Wrap to &ruler"};
+    static const char *const wraps[3] = {NC_("dialog:wordpad-options", "Wrap to &window"), NC_("dialog:wordpad-options", "&No wrap"), NC_("dialog:wordpad-options", "Wrap to &ruler")};
     for (int i = 0; i < 3; i++) {
-        struct du_widget *w = du_property_control(a->ui, 8 + (unsigned)i, DU_RADIO, 410 + i, (struct du_rect){204, 60 + i * 24, 170, 22}, wraps[i]);
+        struct du_widget *w = du_property_control(a->ui, 8 + (unsigned)i, DU_RADIO, 410 + i, (struct du_rect){204, 60 + i * 24, 170, 22}, C_("dialog:wordpad-options", wraps[i]));
         w->total = 411; w->value = a->wrap[a->format] == i;
     }
-    static const char *const shows[4] = {"&Toolbar", "&Format bar", "&Ruler", "&Status bar"};
+    static const char *const shows[4] = {NC_("dialog:wordpad-options", "&Toolbar"), NC_("dialog:wordpad-options", "&Format bar"), NC_("dialog:wordpad-options", "&Ruler"), NC_("dialog:wordpad-options", "&Status bar")};
     const int on[4] = {a->show_toolbar, a->show_format, a->show_ruler, a->show_status};
     for (int i = 0; i < 4; i++) {
-        struct du_widget *w = du_property_control(a->ui, 11 + (unsigned)i, DU_CHECKBOX, 420 + i, (struct du_rect){24 + (i % 2) * 170, 168 + (i / 2) * 24, 160, 22}, shows[i]);
+        struct du_widget *w = du_property_control(a->ui, 11 + (unsigned)i, DU_CHECKBOX, 420 + i, (struct du_rect){24 + (i % 2) * 170, 168 + (i / 2) * 24, 160, 22}, C_("dialog:wordpad-options", shows[i]));
         w->value = on[i];
     }
 }
@@ -1900,9 +1930,9 @@ static int picture_from_file(struct wp_app *a, const char *typed, struct wp_pic 
 }
 static const char *picture_error(int r)
 {
-    return r == -ENOENT ? "The file was not found." : r == -EISDIR ? "That name is a folder." : r == -ENOTSUP ? "WordPad cannot read this kind of picture here." :
-           r == -EFBIG ? "The picture is too large." : r == -ENOMEM ? "There is not enough memory for the picture." :
-           "The file is not a picture WordPad can read (BMP, PNG, JPEG or GIF).";
+    return r == -ENOENT ? _("The file was not found.") : r == -EISDIR ? _("That name is a folder.") : r == -ENOTSUP ? _("WordPad cannot read this kind of picture here.") :
+           r == -EFBIG ? _("The picture is too large.") : r == -ENOMEM ? _("There is not enough memory for the picture.") :
+           _("The file is not a picture WordPad can read (BMP, PNG, JPEG or GIF).");
 }
 static void insert_blank_bitmap(struct wp_app *a)
 {
@@ -1945,7 +1975,7 @@ static int object_accept(struct du_ui *u, int button, void *ctx)
             if(a->object_cancel){if(p)wp_pic_unref(p);p=NULL;r=-ECANCELED;}
         }
         if(!u->dialog.kind){if(p)wp_pic_unref(p);return 0;}
-        if(r) {snprintf(d->text,sizeof(d->text),"%s",r==-ECANCELED?"Object insertion cancelled.":"The registered OLE server could not create this object.");return 1;}
+        if(r) {snprintf(d->text,sizeof(d->text),"%s",r==-ECANCELED?_("Object insertion cancelled."):_("The registered OLE server could not create this object."));return 1;}
     }
     if (r) { snprintf(d->text, sizeof(d->text), "%s", picture_error(r)); return 1; }
     du_dialog_close(u);
@@ -1955,8 +1985,8 @@ static int object_accept(struct du_ui *u, int button, void *ctx)
 static void object_paint(struct du_ui *u, void *ctx)
 {
     struct wp_app *a=ctx;
-    label_at(u, 7, (a->object_from_file||a->object_operation)?"File name of a picture or OLE document:":"File name of a BMP, PNG, JPEG or GIF picture:", 0, -16);
-    label_at(u, 7, a->object_operation?"Link keeps the source file connected to this document.":a->object_from_file?"The object is embedded and kept in the document.":"The picture is inserted at the caret and kept in the document.", 0, a->object_operation?58:30);
+    label_at(u, 7, (a->object_from_file||a->object_operation)?_("File name of a picture or OLE document:"):_("File name of a BMP, PNG, JPEG or GIF picture:"), 0, -16);
+    label_at(u, 7, a->object_operation?_("Link keeps the source file connected to this document."):a->object_from_file?_("The object is embedded and kept in the document."):_("The picture is inserted at the caret and kept in the document."), 0, a->object_operation?58:30);
 }
 static void object_dialog(struct wp_app *a)
 {
@@ -1967,18 +1997,18 @@ static void object_dialog(struct wp_app *a)
         if(n>0 && n<=31)a->object_class_count=(unsigned)n;
         if(a->object_cancel)return;
     }
-    sheet_open(a, D_INSERTOBJ, "Insert Object", 400, a->object_operation?330:300, "Insert Object", object_accept, object_paint);
-    struct du_widget *r1 = du_property_control(a->ui, 4, DU_RADIO, 430, (struct du_rect){24, 48, 160, 22}, "Create &New");
+    sheet_open(a, D_INSERTOBJ, _("Insert Object"), 400, a->object_operation?330:300, _("Insert Object"), object_accept, object_paint);
+    struct du_widget *r1 = du_property_control(a->ui, 4, DU_RADIO, 430, (struct du_rect){24, 48, 160, 22}, _("Create &New"));
     r1->total = 431; r1->value = 1;
-    a->object_items[0] = (struct du_item){.text = {"Bitmap Image"}};
+    a->object_items[0] = (struct du_item){.text = {_("Bitmap Image")}};
     struct du_widget *l = du_property_control(a->ui, 5, DU_LISTVIEW, 432, (struct du_rect){40, 72, 330, 52}, "");
     for(unsigned i=0;i<a->object_class_count;i++)a->object_items[i+1]=(struct du_item){.text={a->object_classes[i].name}};
-    l->items = a->object_items; l->count = (int)a->object_class_count+1; l->view = DU_DETAILS; l->column_count = 1; l->columns[0] = (struct du_column){"Object Type", 310, 0};
+    l->items = a->object_items; l->count = (int)a->object_class_count+1; l->view = DU_DETAILS; l->column_count = 1; l->columns[0] = (struct du_column){_("Object Type"), 310, 0};
     l->inactive_selection = 1; l->selection_active = 1; l->active = 0;
-    struct du_widget *r2 = du_property_control(a->ui, 6, DU_RADIO, 433, (struct du_rect){24, 140, 160, 22}, "Create from &File");
+    struct du_widget *r2 = du_property_control(a->ui, 6, DU_RADIO, 433, (struct du_rect){24, 140, 160, 22}, _("Create from &File"));
     r2->total = 431; r2->value = 0;
     du_property_control(a->ui, 7, DU_EDIT, 434, (struct du_rect){40, 188, 330, 22}, "");
-    struct du_widget *link=du_property_control(a->ui,8,DU_CHECKBOX,435,(struct du_rect){40,214,160,22},"&Link");
+    struct du_widget *link=du_property_control(a->ui,8,DU_CHECKBOX,435,(struct du_rect){40,214,160,22},_("&Link"));
     link->hidden=!a->object_operation;
 }
 static void object_modify(struct wp_app *a,enum wp_object_op op)
@@ -2020,7 +2050,7 @@ static void popup_colors(struct wp_app *a)
 {
     struct du_widget *b = W(a, W_COLORBTN);
     for (unsigned i = 0; i < a->doc.ncolors; i++) {
-        if (i < sizeof(color_names) / sizeof(*color_names)) snprintf(a->color_names[i], sizeof(a->color_names[i]), "%s", color_names[i]);
+        if (i < sizeof(color_names) / sizeof(*color_names)) snprintf(a->color_names[i], sizeof(a->color_names[i]), "%s", _(color_names[i]));
         else snprintf(a->color_names[i], sizeof(a->color_names[i]), "#%06X", (unsigned)a->doc.colors[i]);
         a->list_popup[i] = (struct du_menu_item){a->color_names[i], P_COLOR + (int)i, 0, 0, a->cmix.color == (int)i ? DU_ITEM_CHECKED : 0};
     }
@@ -2032,13 +2062,13 @@ static void popup_colors(struct wp_app *a)
 /* The Help window (G15) when CiukiOS Help can be started; this box when it cannot. */
 static void help_box(struct wp_app *a)
 {
-    box(a, D_INFO, "WordPad Help", DU_DLG_ICON_INFO, NULL, 0, 0, 0,
-        "File: Ctrl+N New, Ctrl+O Open, Ctrl+S Save, Ctrl+P Print, Print Preview, Page Setup\n"
+    box(a, D_INFO, _("WordPad Help"), DU_DLG_ICON_INFO, NULL, 0, 0, 0,
+        _("File: Ctrl+N New, Ctrl+O Open, Ctrl+S Save, Ctrl+P Print, Print Preview, Page Setup\n"
         "Edit: Ctrl+Z Undo, Ctrl+Y Redo, Ctrl+X/C/V, Ctrl+A, Ctrl+F Find, F3 Next, Ctrl+H Replace\n"
         "Format: Ctrl+B Bold, Ctrl+I Italic, Ctrl+U Underline, Ctrl+L Left, Ctrl+E Center,\n"
         "Ctrl+R Right, Ctrl+J Justify, Bullet Style, Paragraph, Tabs\n"
         "Insert: Date and Time, Picture, Object\n"
-        "---\nFiles: Rich Text Format (.rtf), text (.txt), Word 6, 95 and 97 (.doc) and Write (.wri) up to 16 MiB.");
+        "---\nFiles: Rich Text Format (.rtf), text (.txt), Word 6, 95 and 97 (.doc) and Write (.wri) up to 16 MiB."));
 }
 static void page_to_cp(const struct wp_page_setup *s, struct cp_page *p)
 {
@@ -2049,7 +2079,7 @@ static void page_to_cp(const struct wp_page_setup *s, struct cp_page *p)
 }
 static void print_document(struct wp_app *a)
 {
-    if (!a->print) { box(a, D_INFO, "WordPad", DU_DLG_ICON_INFO, NULL, 0, 0, 0, "Printing is not available in this session."); return; }
+    if (!a->print) { box(a, D_INFO, "WordPad", DU_DLG_ICON_INFO, NULL, 0, 0, 0, _("Printing is not available in this session.")); return; }
     struct cp_page cp;
     page_to_cp(&a->page, &cp);
     a->print(a->host, &cp);
@@ -2059,8 +2089,8 @@ static void picture_dialog(struct wp_app *a)
     static char folder[CN_PATH];
     snprintf(folder, sizeof(folder), "%s", a->dir[0] ? a->dir : "/");
     snprintf(a->filter, sizeof(a->filter), "%s", PIC_FILTER);
-    int r = du_file_dialog(a->ui, D_PICFILE, 0, "Insert Picture", folder, "", lister, a);
-    if (r) { strcpy(a->filter, TEXT_FILTER); failure(a, "The folder could not be opened:", folder, r); }
+    int r = du_file_dialog(a->ui, D_PICFILE, 0, _("Insert Picture"), folder, "", lister, a);
+    if (r) { strcpy(a->filter, TEXT_FILTER); failure(a, _("The folder could not be opened:"), folder, r); }
 }
 static void command(struct wp_app *a, int id)
 {
@@ -2126,13 +2156,13 @@ static void command(struct wp_app *a, int id)
     case M_COLORMENU: case W_COLORBTN: popup_colors(a); break;
     case M_HELP: if (!du_help(a->ui, NULL)) break; help_box(a); break;   /* G15: the WordPad topics in CiukiOS Help */
     case M_ABOUT:
-        box(a, D_INFO, "About WordPad", DU_DLG_ICON_INFO, NULL, 0, 0, 0,
-            "CiukiOS WordPad\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nFonts: Liberation (SIL OFL 1.1).\n"
-            "Tango 0.8.90 icons: Public Domain.\nlibdeskui and WordPad: MIT licence.");
+        box(a, D_INFO, _("About WordPad"), DU_DLG_ICON_INFO, NULL, 0, 0, 0,
+            _("CiukiOS WordPad\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nFonts: Liberation (SIL OFL 1.1).\n"
+            "Tango 0.8.90 icons: Public Domain.\nlibdeskui and WordPad: MIT licence."));
         break;
     case W_FNEXT: find_next(a); break;
-    case W_FDIR: a->find_up = !a->find_up; du_set_text(W(a, W_FDIR), a->find_up ? "&Up" : "&Down"); break;
-    case W_FCASE: a->match_case = !a->match_case; du_set_text(W(a, W_FCASE), a->match_case ? "[x] Match &case" : "[ ] Match &case"); break;
+    case W_FDIR: a->find_up = !a->find_up; du_set_text(W(a, W_FDIR), a->find_up ? C_("dialog:wordpad-find", "&Up") : C_("dialog:wordpad-find", "&Down")); break;
+    case W_FCASE: a->match_case = !a->match_case; du_set_text(W(a, W_FCASE), a->match_case ? C_("dialog:wordpad-find-on", "[x] Match &case") : C_("dialog:wordpad-find", "[ ] Match &case")); break;
     case W_FCLOSE: hide_find(a); break;
     case W_RONE: replace_one(a); break;
     case W_RALL: replace_all(a); break;
@@ -2149,7 +2179,7 @@ static void dialog_result(struct wp_app *a, int id, int index, const char *text)
             if (!du_font_parse(text, &c)) {
                 int font = wp_font_find(&a->doc, c.family);
                 if (font < 0) font = wp_font_add(&a->doc, c.family, WP_SANS);
-                if (font < 0) { failure(a, "The font table is full:", c.family, ENOMEM); break; }
+                if (font < 0) { failure(a, _("The font table is full:"), c.family, ENOMEM); break; }
                 unsigned flags = (c.style & DU_FONT_BOLD ? WP_BOLD : 0) | (c.style & DU_FONT_ITALIC ? WP_ITALIC : 0) |
                                  (c.underline ? WP_UNDERLINE : 0) | (c.strikeout ? WP_STRIKE : 0);
                 struct wp_cstyle st = {font, (int)c.points * 2, wp_color_add(&a->doc, c.color), flags,
@@ -2163,12 +2193,12 @@ static void dialog_result(struct wp_app *a, int id, int index, const char *text)
             if (!a->named || imported(a)) { file_dialog(a, 1, ""); return; }
             if (a->format == WP_FMT_TEXT && has_formatting(&a->doc)) {
                 snprintf(a->pending_path, sizeof(a->pending_path), "%s", a->path);
-                box(a, D_TEXTWARN, "Save", DU_DLG_ICON_WARNING, yes_no, 2, 1, 1,
-                    "You are about to save the document in a Text-Only format, which will remove all formatting.\nAre you sure you want to do this?");
+                box(a, D_TEXTWARN, _("Save"), DU_DLG_ICON_WARNING, yes_no, 2, 1, 1,
+                    _("You are about to save the document in a Text-Only format, which will remove all formatting.\nAre you sure you want to do this?"));
                 return;
             }
             int r = save_file(a, a->path, a->format);
-            if (r) { abandon(a); failure(a, "The file could not be saved:", document_name(a), r); }
+            if (r) { abandon(a); failure(a, _("The file could not be saved:"), document_name(a), r); }
             else proceed(a);
         } else if (index == 1) proceed(a);
         else abandon(a);
@@ -2193,8 +2223,8 @@ static void dialog_result(struct wp_app *a, int id, int index, const char *text)
     case D_REPLACE:
         if (index == 0) {
             if (ends_with_text_ext(cn_basename(a->pending_path)) && has_formatting(&a->doc))
-                box(a, D_TEXTWARN, "Save", DU_DLG_ICON_WARNING, yes_no, 2, 1, 1,
-                    "You are about to save the document in a Text-Only format, which will remove all formatting.\nAre you sure you want to do this?");
+                box(a, D_TEXTWARN, _("Save"), DU_DLG_ICON_WARNING, yes_no, 2, 1, 1,
+                    _("You are about to save the document in a Text-Only format, which will remove all formatting.\nAre you sure you want to do this?"));
             else save_as_target(a, a->pending_path);
         } else file_dialog(a, 1, cn_basename(a->pending_path));
         break;
@@ -2203,7 +2233,7 @@ static void dialog_result(struct wp_app *a, int id, int index, const char *text)
             if (a->pending_path[0] && strcmp(a->pending_path, a->path)) save_as_target(a, a->pending_path);
             else {
                 int r = save_file(a, a->path, WP_FMT_TEXT);
-                if (r) { abandon(a); failure(a, "The file could not be saved:", document_name(a), r); }
+                if (r) { abandon(a); failure(a, _("The file could not be saved:"), document_name(a), r); }
                 else proceed(a);
             }
         } else abandon(a);
@@ -2358,7 +2388,7 @@ int wp_activate_media(struct wp_app *a,size_t at)
     struct wp_pic *p=wp_pic_at(&a->doc,at);if(!p || p->objkind!=WP_OBJ_EMB || strcmp(p->cls,DU_MEDIA_CLASS))return -ENOTSUP;
     const void *data=NULL;uint32_t n=0;int e=du_media_from_ole1(p->objdata,p->objlen,&data,&n);
     if(!e)e=a->activate_media?a->activate_media(a->host,data,n):-ENOSYS;
-    if(e)box(a,999,"Media Object",DU_DLG_ICON_ERROR,NULL,0,0,0,"Cannot play this media object (error %d).",e);
+    if(e)box(a,999,_("Media Object"),DU_DLG_ICON_ERROR,NULL,0,0,0,_("Cannot play this media object (error %d)."),e);
     return e;
 }
 static void handle_key(struct wp_app *a, const struct du_event *e)
@@ -2473,8 +2503,8 @@ static void handle_pointer(struct wp_app *a, const struct du_event *e)
         if (pos < lo || pos > hi) set_cursor(a, pos, 0, 0);
     } else if (e->index == DU_POINTER_UP && e->key == 2) {   /* the menu opens on release: the canvas has let go of the pointer by then */
         wp_refresh(a);
-        static const struct { const char *label; int id; } rows[] = {{"Cu&t", M_CUT}, {"&Copy", M_COPY}, {"&Paste", M_PASTE}, {"Select &All", M_SELALL},
-                                                                     {"&Font...", M_FONT}, {"&Bullet Style", M_BULLET}, {"&Paragraph...", M_PARAGRAPH}};
+        const struct { const char *label; int id; } rows[] = {{C_("menu:wordpad-context", "Cu&t"), M_CUT}, {C_("menu:wordpad-context", "&Copy"), M_COPY}, {C_("menu:wordpad-context", "&Paste"), M_PASTE}, {C_("menu:wordpad-context", "Select &All"), M_SELALL},
+                                                                     {C_("menu:wordpad-context", "&Font..."), M_FONT}, {C_("menu:wordpad-context", "&Bullet Style"), M_BULLET}, {C_("menu:wordpad-context", "&Paragraph..."), M_PARAGRAPH}};
         int sel = has_selection(a);
         for (unsigned i = 0; i < 7; i++) {
             unsigned disabled = (rows[i].id == M_CUT || rows[i].id == M_COPY) && !sel ? DU_ITEM_DISABLED : rows[i].id == M_PASTE && !clipboard_text()[0] ? DU_ITEM_DISABLED : 0;
@@ -2672,22 +2702,29 @@ int wp_attach(struct wp_app *a, struct du_ui *u)
     memcpy(a->file_items, file_template, sizeof(file_template)); memcpy(a->edit_items, edit_template, sizeof(edit_template));
     memcpy(a->view_items, view_template, sizeof(view_template)); memcpy(a->insert_items, insert_template, sizeof(insert_template));
     memcpy(a->format_items, format_template, sizeof(format_template)); memcpy(a->help_items, help_template, sizeof(help_template));
-    a->menus[0] = (struct du_menu){"&File", a->file_items, sizeof(file_template) / sizeof(*file_template)};
-    a->menus[1] = (struct du_menu){"&Edit", a->edit_items, sizeof(edit_template) / sizeof(*edit_template)};
-    a->menus[2] = (struct du_menu){"&View", a->view_items, sizeof(view_template) / sizeof(*view_template)};
-    a->menus[3] = (struct du_menu){"&Insert", a->insert_items, sizeof(insert_template) / sizeof(*insert_template)};
-    a->menus[4] = (struct du_menu){"F&ormat", a->format_items, 4};   /* the separator row stays unused */
-    a->menus[5] = (struct du_menu){"&Help", a->help_items, sizeof(help_template) / sizeof(*help_template)};
+    translate_buttons();
+    translate_items(a->file_items, sizeof(file_template) / sizeof(*file_template), "menu:wordpad-file");
+    translate_items(a->edit_items, sizeof(edit_template) / sizeof(*edit_template), "menu:wordpad-edit");
+    translate_items(a->view_items, sizeof(view_template) / sizeof(*view_template), "menu:wordpad-view");
+    translate_items(a->insert_items, sizeof(insert_template) / sizeof(*insert_template), "menu:wordpad-insert");
+    translate_items(a->format_items, sizeof(format_template) / sizeof(*format_template), "menu:wordpad-format");
+    translate_items(a->help_items, sizeof(help_template) / sizeof(*help_template), "menu:wordpad-help");
+    a->menus[0] = (struct du_menu){C_("menu:wordpad-bar", "&File"), a->file_items, sizeof(file_template) / sizeof(*file_template)};
+    a->menus[1] = (struct du_menu){C_("menu:wordpad-bar", "&Edit"), a->edit_items, sizeof(edit_template) / sizeof(*edit_template)};
+    a->menus[2] = (struct du_menu){C_("menu:wordpad-bar", "&View"), a->view_items, sizeof(view_template) / sizeof(*view_template)};
+    a->menus[3] = (struct du_menu){C_("menu:wordpad-bar", "&Insert"), a->insert_items, sizeof(insert_template) / sizeof(*insert_template)};
+    a->menus[4] = (struct du_menu){C_("menu:wordpad-bar", "F&ormat"), a->format_items, 4};   /* the separator row stays unused */
+    a->menus[5] = (struct du_menu){C_("menu:wordpad-bar", "&Help"), a->help_items, sizeof(help_template) / sizeof(*help_template)};
     u->menus = a->menus; u->menu_count = 6;
     struct du_rect zero = {0, 0, 0, 0};
     du_add(u, DU_TOOLBAR, W_TOOLBAR, zero, "");
-    static const struct { int id; const char *tip, *help; } toolbar_tips[] = {
-        {M_NEW, "New", "Creates a new, empty document."}, {M_OPEN, "Open", "Opens a Rich Text Format, Word, Write or text document."},
-        {M_SAVE, "Save", "Saves the document under its name."}, {M_PRINT, "Print", "Prints the document."},
-        {M_PREVIEW, "Print Preview", "Shows the pages as they will print."}, {M_FIND, "Find", "Looks for text in the document."},
-        {M_CUT, "Cut", "Moves the selection to the Clipboard."}, {M_COPY, "Copy", "Copies the selection to the Clipboard."},
-        {M_PASTE, "Paste", "Inserts the contents of the Clipboard at the caret."}, {M_UNDO, "Undo", "Takes back the last change; repeat to go back further."},
-        {M_DATETIME, "Date/Time", "Inserts the date or the time at the caret."}};
+    const struct { int id; const char *tip, *help; } toolbar_tips[] = {
+        {M_NEW, _("New"), _("Creates a new, empty document.")}, {M_OPEN, _("Open"), _("Opens a Rich Text Format, Word, Write or text document.")},
+        {M_SAVE, _("Save"), _("Saves the document under its name.")}, {M_PRINT, _("Print"), _("Prints the document.")},
+        {M_PREVIEW, _("Print Preview"), _("Shows the pages as they will print.")}, {M_FIND, _("Find"), _("Looks for text in the document.")},
+        {M_CUT, _("Cut"), _("Moves the selection to the Clipboard.")}, {M_COPY, _("Copy"), _("Copies the selection to the Clipboard.")},
+        {M_PASTE, _("Paste"), _("Inserts the contents of the Clipboard at the caret.")}, {M_UNDO, _("Undo"), _("Takes back the last change; repeat to go back further.")},
+        {M_DATETIME, _("Date/Time"), _("Inserts the date or the time at the caret.")}};
     for (unsigned i = 0; i < sizeof(toolbar_buttons) / sizeof(*toolbar_buttons); i++) {
         if (toolbar_buttons[i].icon) {
             const char *tip = NULL, *help = NULL;
@@ -2697,37 +2734,37 @@ int wp_attach(struct wp_app *a, struct du_ui *u)
     }
     du_add(u, DU_TOOLBAR, W_FORMATBAR, zero, "");
     /* Win98 WordPad: the font name and size are editable combo boxes with drop-down lists. */
-    struct du_widget *f = du_add(u, DU_COMBO, W_FONTBTN, zero, ""); if (f) { f->editable = 1; du_set_tip(f, "Font"); f->help = "Changes the font of the selected text."; }
-    struct du_widget *sz = du_add(u, DU_COMBO, W_SIZEBTN, zero, ""); if (sz) { sz->editable = 1; du_set_tip(sz, "Font Size"); sz->help = "Changes the size of the selected text."; }
-    add_tool(a, W_COLORBTN, "preferences-desktop-theme", 22, 0, "Color", "Changes the color of the selected text.");
+    struct du_widget *f = du_add(u, DU_COMBO, W_FONTBTN, zero, ""); if (f) { f->editable = 1; du_set_tip(f, _("Font")); f->help = _("Changes the font of the selected text."); }
+    struct du_widget *sz = du_add(u, DU_COMBO, W_SIZEBTN, zero, ""); if (sz) { sz->editable = 1; du_set_tip(sz, _("Font Size")); sz->help = _("Changes the size of the selected text."); }
+    add_tool(a, W_COLORBTN, "preferences-desktop-theme", 22, 0, _("Color"), _("Changes the color of the selected text."));
     du_add(u, DU_SEPARATOR, W_SEP1 + 10, zero, ""); du_add(u, DU_SEPARATOR, W_SEP1 + 11, zero, "");
     /* B, I and U are drawn as letters by paint_hook (bold, slanted, underlined), not as an icon. */
-    add_tool(a, M_BOLD, NULL, 22, 0, "Bold", "Makes the selected text bold, or turns bold off."); add_tool(a, M_ITALIC, NULL, 22, 0, "Italic", "Makes the selected text italic, or turns italic off.");
-    add_tool(a, M_UNDERLINE, NULL, 22, 0, "Underline", "Underlines the selected text, or removes the underline.");
-    add_tool(a, M_LEFT, "action:align-left", 22, 0, "Align Left", "Aligns the paragraph with the left margin."); add_tool(a, M_CENTER, "action:align-center", 22, 0, "Center", "Centers the paragraph between the margins.");
-    add_tool(a, M_RIGHT, "action:align-right", 22, 0, "Align Right", "Aligns the paragraph with the right margin.");
-    add_tool(a, M_BULLET, "format-indent-more", 22, 0, "Bullets", "Starts or ends a bulleted list.");
+    add_tool(a, M_BOLD, NULL, 22, 0, _("Bold"), _("Makes the selected text bold, or turns bold off.")); add_tool(a, M_ITALIC, NULL, 22, 0, _("Italic"), _("Makes the selected text italic, or turns italic off."));
+    add_tool(a, M_UNDERLINE, NULL, 22, 0, _("Underline"), _("Underlines the selected text, or removes the underline."));
+    add_tool(a, M_LEFT, "action:align-left", 22, 0, _("Align Left"), _("Aligns the paragraph with the left margin.")); add_tool(a, M_CENTER, "action:align-center", 22, 0, _("Center"), _("Centers the paragraph between the margins."));
+    add_tool(a, M_RIGHT, "action:align-right", 22, 0, _("Align Right"), _("Aligns the paragraph with the right margin."));
+    add_tool(a, M_BULLET, "format-indent-more", 22, 0, _("Bullets"), _("Starts or ends a bulleted list."));
     du_add(u, DU_TOOLBAR, W_PVBAR, zero, "");
-    static const struct { int id; const char *label; } pv[] = {{M_PV_PRINT, "&Print..."}, {M_PV_PREV, "Pre&vious"}, {M_PV_NEXT, "&Next Page"}, {M_PV_ZOOMOUT, "Zoom &Out"}, {M_PV_ZOOMIN, "Zoom &In"}, {M_PV_CLOSE, "&Close"}};
+    const struct { int id; const char *label; } pv[] = {{M_PV_PRINT, C_("dialog:wordpad-preview", "&Print...")}, {M_PV_PREV, C_("dialog:wordpad-preview", "Pre&vious")}, {M_PV_NEXT, C_("dialog:wordpad-preview", "&Next Page")}, {M_PV_ZOOMOUT, C_("dialog:wordpad-preview", "Zoom &Out")}, {M_PV_ZOOMIN, C_("dialog:wordpad-preview", "Zoom &In")}, {M_PV_CLOSE, C_("dialog:wordpad-preview", "&Close")}};
     for (unsigned i = 0; i < 6; i++) du_add(u, DU_BUTTON, pv[i].id, zero, pv[i].label);
     for(unsigned i=0;i<2;i++) {
         struct du_widget *grip=du_add(u,DU_CANVAS,i?W_FBGRIP:W_TBGRIP,zero,"");
-        if(!grip)return -ENOMEM;du_set_tip(grip,"Drag to dock the bar at a window edge");
+        if(!grip)return -ENOMEM;du_set_tip(grip,_("Drag to dock the bar at a window edge"));
     }
     struct du_widget *doc = du_add(u, DU_CANVAS, W_DOC, zero, "");
     if (!doc) return -ENOMEM;
     doc->accepts_tab = 1; doc->wheel_events = 1; doc->pointer_cursor = DESK_CURSOR_TEXT;
-    du_set_tip(doc, NULL); doc->help = "Type your document here. Use the Format menu or the format bar to change how it looks.";
+    du_set_tip(doc, NULL); doc->help = _("Type your document here. Use the Format menu or the format bar to change how it looks.");
     struct du_widget *ruler = du_add(u, DU_CANVAS, W_RULER, zero, "");
-    if (ruler) { du_set_tip(ruler, NULL); ruler->help = "Drag the markers to change the indents of the paragraph; click to add a tab stop and drag it off the ruler to remove it."; }
+    if (ruler) { du_set_tip(ruler, NULL); ruler->help = _("Drag the markers to change the indents of the paragraph; click to add a tab stop and drag it off the ruler to remove it."); }
     struct du_widget *sb = du_add(u, DU_SCROLLBAR, W_SCROLL, zero, ""); if (sb) sb->vertical = 1;
     struct du_widget *hb = du_add(u, DU_SCROLLBAR, W_HSCROLL, zero, ""); if (hb) { hb->vertical = 0; hb->hidden = 1; }
     du_add(u, DU_STATUS, W_STATUS, zero, "");
-    du_add(u, DU_LABEL, W_FLABEL, zero, "Find &what:"); du_add(u, DU_EDIT, W_FIND, zero, "");
-    du_add(u, DU_BUTTON, W_FNEXT, zero, "Find &Next"); du_add(u, DU_BUTTON, W_FDIR, zero, "&Down");
-    du_add(u, DU_BUTTON, W_FCASE, zero, "[ ] Match &case"); du_add(u, DU_BUTTON, W_FCLOSE, zero, "X");
-    du_add(u, DU_LABEL, W_RLABEL, zero, "Replace &with:"); du_add(u, DU_EDIT, W_REPL, zero, "");
-    du_add(u, DU_BUTTON, W_RONE, zero, "&Replace"); du_add(u, DU_BUTTON, W_RALL, zero, "Replace &All");
+    du_add(u, DU_LABEL, W_FLABEL, zero, C_("dialog:wordpad-find", "Find &what:")); du_add(u, DU_EDIT, W_FIND, zero, "");
+    du_add(u, DU_BUTTON, W_FNEXT, zero, C_("dialog:wordpad-find", "Find &Next")); du_add(u, DU_BUTTON, W_FDIR, zero, C_("dialog:wordpad-find", "&Down"));
+    du_add(u, DU_BUTTON, W_FCASE, zero, C_("dialog:wordpad-find", "[ ] Match &case")); du_add(u, DU_BUTTON, W_FCLOSE, zero, "X");
+    du_add(u, DU_LABEL, W_RLABEL, zero, C_("dialog:wordpad-find", "Replace &with:")); du_add(u, DU_EDIT, W_REPL, zero, "");
+    du_add(u, DU_BUTTON, W_RONE, zero, C_("dialog:wordpad-find", "&Replace")); du_add(u, DU_BUTTON, W_RALL, zero, C_("dialog:wordpad-find", "Replace &All"));
     du_timer_start(u, 1, 530000000ull, 1);
     settings_load(a);
     wp_layout_ui(a);

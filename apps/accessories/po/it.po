@@ -1,0 +1,4267 @@
+# CiukiOS accessories: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS accessories\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/accessories/briefcase.c
+msgid "Up-to-date"
+msgstr "Aggiornato"
+
+#: apps/accessories/briefcase.c
+msgid "Update Briefcase copy"
+msgstr "Aggiorna copia nella Valigetta"
+
+#: apps/accessories/briefcase.c
+msgid "Update original"
+msgstr "Aggiorna originale"
+
+#: apps/accessories/briefcase.c
+msgid "Conflict: both changed"
+msgstr "Conflitto: modificati entrambi"
+
+#: apps/accessories/briefcase.c
+msgid "Original unavailable"
+msgstr "Originale non disponibile"
+
+#: apps/accessories/briefcase.c
+msgid "Copy missing"
+msgstr "Copia mancante"
+
+#: apps/accessories/briefcase.c
+msgid "Cannot read files"
+msgstr "Impossibile leggere i file"
+
+#: apps/accessories/briefcase.c
+msgid "Unknown"
+msgstr "Sconosciuto"
+
+#: apps/accessories/briefcase_main.c apps/accessories/briefcase_view.c apps/accessories/help_topics.c
+msgid "Briefcase"
+msgstr "Valigetta"
+
+#: apps/accessories/briefcase_main.c apps/accessories/briefcase_view.c
+msgid "Open Briefcase"
+msgstr "Apri Valigetta"
+
+#: apps/accessories/briefcase_view.c
+msgid "The files or Briefcase changed during the update. Refresh or open the Briefcase again before retrying."
+msgstr "I file o la Valigetta sono cambiati durante l'aggiornamento. Aggiornare la visualizzazione o riaprire la Valigetta prima di riprovare."
+
+#: apps/accessories/briefcase_view.c
+msgid "This Briefcase is in use, or its lock owner cannot be verified. Retry after the other update finishes."
+msgstr "Questa Valigetta è in uso oppure non è possibile verificare chi ne detiene il blocco. Riprovare al termine dell'altro aggiornamento."
+
+#: apps/accessories/briefcase_view.c
+#, c-format
+msgid "%u file(s) - %.*s"
+msgstr "%u file - %.*s"
+
+#: apps/accessories/briefcase_view.c
+msgid "File > New Briefcase or Open Briefcase to begin."
+msgstr "Per iniziare, scegliere Nuova Valigetta o Apri Valigetta dal menu File."
+
+#: apps/accessories/briefcase_view.c
+msgctxt "dialog:briefcase-conflict"
+msgid "Use &Original"
+msgstr "Usa &originale"
+
+#: apps/accessories/briefcase_view.c
+msgctxt "dialog:briefcase-conflict"
+msgid "Use &Copy"
+msgstr "Usa &copia"
+
+#: apps/accessories/briefcase_view.c apps/accessories/dcc_view.c apps/accessories/dialer.c apps/accessories/help_view.c apps/accessories/msconfig_view.c apps/accessories/recorder.c apps/accessories/viewer_view.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/accessories/briefcase_view.c
+#, c-format
+msgid "Both copies of %.*s have changed.\nChoose the version to keep in both locations.\nCancel keeps both versions unchanged."
+msgstr "Entrambe le copie di %.*s sono state modificate.\nScegliere la versione da mantenere in entrambe le posizioni.\nAnnulla mantiene entrambe le versioni invariate."
+
+#: apps/accessories/briefcase_view.c
+msgid "Resolve Conflict"
+msgstr "Risolvi conflitto"
+
+#: apps/accessories/briefcase_view.c
+msgctxt "menu:briefcase-file"
+msgid "&New Briefcase..."
+msgstr "&Nuova Valigetta..."
+
+#: apps/accessories/briefcase_view.c
+msgctxt "menu:briefcase-file"
+msgid "&Open Briefcase..."
+msgstr "&Apri Valigetta..."
+
+#: apps/accessories/briefcase_view.c
+msgctxt "menu:briefcase-file"
+msgid "&Add File..."
+msgstr "Aggiungi &file..."
+
+#: apps/accessories/briefcase_view.c
+msgctxt "menu:briefcase-file"
+msgid "Add &Folder..."
+msgstr "Aggiungi &cartella..."
+
+#: apps/accessories/briefcase_view.c
+msgctxt "menu:briefcase-file"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/accessories/briefcase_view.c
+msgctxt "menu:briefcase-briefcase"
+msgid "&Update Selection"
+msgstr "&Aggiorna selezione"
+
+#: apps/accessories/briefcase_view.c
+msgctxt "menu:briefcase-briefcase"
+msgid "Update &All"
+msgstr "Aggiorna &tutto"
+
+#: apps/accessories/briefcase_view.c
+msgctxt "menu:briefcase-briefcase"
+msgid "&Split from Original..."
+msgstr "&Dividi dall'originale..."
+
+#: apps/accessories/briefcase_view.c
+msgctxt "menu:briefcase-briefcase"
+msgid "Find &Original"
+msgstr "Trova &originale"
+
+#: apps/accessories/briefcase_view.c
+msgctxt "menu:briefcase-briefcase"
+msgid "&Refresh"
+msgstr "Aggiorna &visualizzazione"
+
+#: apps/accessories/briefcase_view.c
+msgctxt "menu:briefcase-help"
+msgid "&About Briefcase"
+msgstr "&Informazioni su Valigetta"
+
+#: apps/accessories/briefcase_view.c
+msgctxt "menu:briefcase-bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/accessories/briefcase_view.c
+msgctxt "menu:briefcase-bar"
+msgid "&Briefcase"
+msgstr "&Valigetta"
+
+#: apps/accessories/briefcase_view.c
+msgctxt "menu:briefcase-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/accessories/briefcase_view.c
+msgid "Name"
+msgstr "Nome"
+
+#: apps/accessories/briefcase_view.c apps/accessories/msconfig_view.c
+msgid "Status"
+msgstr "Stato"
+
+#: apps/accessories/briefcase_view.c
+msgid "Original location"
+msgstr "Posizione originale"
+
+#: apps/accessories/briefcase_view.c
+msgid "New Briefcase"
+msgstr "Nuova Valigetta"
+
+#: apps/accessories/briefcase_view.c
+msgid "Select a folder, or use Make New Folder to create a Briefcase."
+msgstr "Selezionare una cartella oppure usare Crea nuova cartella per creare una Valigetta."
+
+#: apps/accessories/briefcase_view.c
+msgid "Select a Briefcase folder."
+msgstr "Selezionare una cartella Valigetta."
+
+#: apps/accessories/briefcase_view.c
+msgid "About Briefcase"
+msgstr "Informazioni su Valigetta"
+
+#: apps/accessories/briefcase_view.c
+msgid "CiukiOS Briefcase\nClassic computing, one woof at a time.\nTrack originals, update copies and resolve conflicts.\nNative relationship format. Code: MIT; SHA-256: GPL-2.0-only."
+msgstr "CiukiOS Valigetta\nClassic computing, one woof at a time.\nTiene traccia degli originali, aggiorna le copie e risolve i conflitti.\nFormato delle relazioni nativo. Codice: MIT; SHA-256: GPL-2.0-only."
+
+#: apps/accessories/briefcase_view.c
+msgid "Add File to Briefcase"
+msgstr "Aggiungi file alla Valigetta"
+
+#: apps/accessories/briefcase_view.c
+msgid "Add Folder to Briefcase"
+msgstr "Aggiungi cartella alla Valigetta"
+
+#: apps/accessories/briefcase_view.c
+msgid "Choose the original folder to synchronize."
+msgstr "Scegliere la cartella originale da sincronizzare."
+
+#: apps/accessories/briefcase_view.c
+#, c-format
+msgid "%u file(s) updated or already current.\n%u file(s) need attention. Select a conflict to resolve it."
+msgstr "%u file aggiornati o già aggiornati.\n%u file richiedono attenzione. Selezionare un conflitto per risolverlo."
+
+#: apps/accessories/briefcase_view.c
+msgid "Update All"
+msgstr "Aggiorna tutto"
+
+#: apps/accessories/briefcase_view.c
+msgid "Original Location"
+msgstr "Posizione originale"
+
+#: apps/accessories/briefcase_view.c
+msgctxt "dialog:briefcase-split"
+msgid "&Split"
+msgstr "&Dividi"
+
+#: apps/accessories/briefcase_view.c
+msgid "Split from Original"
+msgstr "Dividi dall'originale"
+
+#: apps/accessories/briefcase_view.c
+msgid "Keep this copy as an independent file?\nNeither file will be deleted. Future updates will stop."
+msgstr "Mantenere questa copia come file indipendente?\nNessun file verrà eliminato. Gli aggiornamenti futuri verranno interrotti."
+
+#: apps/accessories/calc_main.c apps/accessories/help_topics.c
+msgid "Calculator"
+msgstr "Calcolatrice"
+
+#: apps/accessories/calc_model.c
+msgid "Result of function is undefined."
+msgstr "Il risultato della funzione non è definito."
+
+#: apps/accessories/calc_model.c
+msgid "Cannot divide by zero."
+msgstr "Impossibile dividere per zero."
+
+#: apps/accessories/calc_model.c
+msgid "Invalid input for function."
+msgstr "Input non valido per la funzione."
+
+#: apps/accessories/calc_view.c
+msgid "Sta"
+msgstr "Sta"
+
+#: apps/accessories/calc_view.c
+msgid "Ave"
+msgstr "Ave"
+
+#: apps/accessories/calc_view.c
+msgid "Sum"
+msgstr "Sum"
+
+#: apps/accessories/calc_view.c
+msgid "Dat"
+msgstr "Dat"
+
+#: apps/accessories/calc_view.c
+msgid "Exp"
+msgstr "Exp"
+
+#: apps/accessories/calc_view.c
+msgid "Mod"
+msgstr "Mod"
+
+#: apps/accessories/calc_view.c
+msgid "And"
+msgstr "And"
+
+#: apps/accessories/calc_view.c
+msgid "Or"
+msgstr "Or"
+
+#: apps/accessories/calc_view.c
+msgid "Xor"
+msgstr "Xor"
+
+#: apps/accessories/calc_view.c
+msgid "Lsh"
+msgstr "Lsh"
+
+#: apps/accessories/calc_view.c
+msgid "Not"
+msgstr "Not"
+
+#: apps/accessories/calc_view.c
+msgid "Int"
+msgstr "Int"
+
+#: apps/accessories/calc_view.c
+msgctxt "menu:calc-edit"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/accessories/calc_view.c
+msgctxt "menu:calc-edit"
+msgid "&Paste"
+msgstr "I&ncolla"
+
+#: apps/accessories/calc_view.c
+msgctxt "menu:calc-view"
+msgid "&Standard"
+msgstr "&Standard"
+
+#: apps/accessories/calc_view.c
+msgctxt "menu:calc-view"
+msgid "S&cientific"
+msgstr "S&cientifica"
+
+#: apps/accessories/calc_view.c
+msgctxt "menu:calc-view"
+msgid "&Digit grouping"
+msgstr "&Raggruppa cifre"
+
+#: apps/accessories/calc_view.c
+msgctxt "menu:calc-help"
+msgid "&Help Topics"
+msgstr "&Argomenti della Guida"
+
+#: apps/accessories/calc_view.c
+msgctxt "menu:calc-help"
+msgid "&About Calculator"
+msgstr "&Informazioni su Calcolatrice"
+
+#: apps/accessories/calc_view.c
+msgid "Hex"
+msgstr "Esa"
+
+#: apps/accessories/calc_view.c
+msgid "Dec"
+msgstr "Dec"
+
+#: apps/accessories/calc_view.c
+msgid "Oct"
+msgstr "Ott"
+
+#: apps/accessories/calc_view.c
+msgid "Bin"
+msgstr "Bin"
+
+#: apps/accessories/calc_view.c
+msgid "Degrees"
+msgstr "Gradi"
+
+#: apps/accessories/calc_view.c
+msgid "Radians"
+msgstr "Radianti"
+
+#: apps/accessories/calc_view.c
+msgid "Grads"
+msgstr "Gradienti"
+
+#: apps/accessories/calc_view.c
+msgid "Inv"
+msgstr "Inv"
+
+#: apps/accessories/calc_view.c
+msgid "Hyp"
+msgstr "Iper"
+
+#: apps/accessories/calc_view.c
+msgctxt "menu:calc-bar"
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/accessories/calc_view.c
+msgctxt "menu:calc-bar"
+msgid "&View"
+msgstr "&Visualizza"
+
+#: apps/accessories/calc_view.c
+msgctxt "menu:calc-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/accessories/calc_view.c
+msgid "Statistics Box"
+msgstr "Finestra statistica"
+
+#: apps/accessories/calc_view.c
+msgctxt "dialog:calc-stat"
+msgid "C&AD"
+msgstr "C&AD"
+
+#: apps/accessories/calc_view.c
+msgid "Calculator Help"
+msgstr "Guida di Calcolatrice"
+
+#: apps/accessories/calc_view.c
+msgid "Type numbers and operators on the keyboard or click the keys.\nEnter or = : result     Esc : C     Del : CE     Backspace\n@ : square root     r : 1/x     % : percent     F9 : +/-\nCtrl+L MC   Ctrl+R MR   Ctrl+M MS   Ctrl+P M+"
+msgstr "Digitare numeri e operatori sulla tastiera oppure fare clic sui tasti.\nInvio o = : risultato     Esc : C     Canc : CE     Backspace\n@ : radice quadrata     r : 1/x     % : percentuale     F9 : +/-\nCtrl+L MC   Ctrl+R MR   Ctrl+M MS   Ctrl+P M+"
+
+#: apps/accessories/calc_view.c
+#, c-format
+msgid "CiukiOS Calculator - Classic computing, one woof at a time.\nStandard and Scientific views, double precision.\nCode: MIT.\nCtrl+L MC   Ctrl+R MR   Ctrl+M MS   Ctrl+P M+\nScientific: s sin  o cos  t tan  l log  n ln  q x^2  # x^3  y x^y  ! n!\np pi  x Exp  m dms  ; Int  i Inv  h Hyp  v F-E  ( )  %s\nF2 Degrees  F3 Radians  F4 Grads  F5 Hex  F6 Dec  F7 Oct  F8 Bin\nCtrl+A Ave  Ctrl+S Statistics Box  Ctrl+T s  Ctrl+D Dat"
+msgstr "CiukiOS Calcolatrice - Classic computing, one woof at a time.\nVisualizzazioni Standard e Scientifica, doppia precisione.\nCodice: MIT.\nCtrl+L MC   Ctrl+R MR   Ctrl+M MS   Ctrl+P M+\nScientifica: s sin  o cos  t tan  l log  n ln  q x^2  # x^3  y x^y  ! n!\np pi  x Exp  m dms  ; Int  i Inv  h Iper  v F-E  ( )  %s\nF2 Gradi  F3 Radianti  F4 Gradienti  F5 Esa  F6 Dec  F7 Ott  F8 Bin\nCtrl+A Ave  Ctrl+S Finestra statistica  Ctrl+T s  Ctrl+D Dat"
+
+#: apps/accessories/calc_view.c
+msgid "About Calculator"
+msgstr "Informazioni su Calcolatrice"
+
+#: apps/accessories/calc_view.c
+msgid "CiukiOS Calculator - Classic computing, one woof at a time.\nStandard and Scientific views, double precision.\nCode: MIT."
+msgstr "CiukiOS Calcolatrice - Classic computing, one woof at a time.\nVisualizzazioni Standard e Scientifica, doppia precisione.\nCodice: MIT."
+
+#: apps/accessories/charmap_main.c apps/accessories/help_topics.c
+msgid "Character Map"
+msgstr "Mappa caratteri"
+
+#: apps/accessories/charmap_model.c
+msgid "Basic Latin"
+msgstr "Latino di base"
+
+#: apps/accessories/charmap_model.c
+msgid "Latin-1 Supplement"
+msgstr "Supplemento Latin-1"
+
+#: apps/accessories/charmap_model.c
+msgid "Latin Extended-A"
+msgstr "Latino esteso-A"
+
+#: apps/accessories/charmap_model.c
+msgid "Latin Extended-B"
+msgstr "Latino esteso-B"
+
+#: apps/accessories/charmap_model.c
+msgid "IPA Extensions"
+msgstr "Estensioni IPA"
+
+#: apps/accessories/charmap_model.c
+msgid "Greek and Coptic"
+msgstr "Greco e copto"
+
+#: apps/accessories/charmap_model.c
+msgid "Cyrillic"
+msgstr "Cirillico"
+
+#: apps/accessories/charmap_model.c
+msgid "General Punctuation"
+msgstr "Punteggiatura generale"
+
+#: apps/accessories/charmap_model.c
+msgid "Currency Symbols"
+msgstr "Simboli di valuta"
+
+#: apps/accessories/charmap_model.c
+msgid "Letterlike Symbols"
+msgstr "Simboli simili a lettere"
+
+#: apps/accessories/charmap_model.c
+msgid "Number Forms"
+msgstr "Forme numeriche"
+
+#: apps/accessories/charmap_model.c
+msgid "Arrows"
+msgstr "Frecce"
+
+#: apps/accessories/charmap_model.c
+msgid "Mathematical Operators"
+msgstr "Operatori matematici"
+
+#: apps/accessories/charmap_model.c
+msgid "Box Drawing"
+msgstr "Disegno di riquadri"
+
+#: apps/accessories/charmap_model.c
+msgid "Block Elements"
+msgstr "Elementi a blocchi"
+
+#: apps/accessories/charmap_model.c
+msgid "Geometric Shapes"
+msgstr "Forme geometriche"
+
+#: apps/accessories/charmap_model.c
+msgid "Miscellaneous Symbols"
+msgstr "Simboli vari"
+
+#: apps/accessories/charmap_view.c
+#, c-format
+msgid "U+%04X   %s%s%s   decimal %u   %s"
+msgstr "U+%04X   %s%s%s   decimale %u   %s"
+
+#: apps/accessories/charmap_view.c
+msgid "(space)"
+msgstr "(spazio)"
+
+#: apps/accessories/charmap_view.c
+#, c-format
+msgid "U+%04X   not in this font   %s"
+msgstr "U+%04X   non presente in questo tipo di carattere   %s"
+
+#: apps/accessories/charmap_view.c
+#, c-format
+msgid "Keystroke: %s"
+msgstr "Tasti: %s"
+
+#: apps/accessories/charmap_view.c
+msgid "none"
+msgstr "nessuno"
+
+#: apps/accessories/charmap_view.c
+msgctxt "menu:charmap-help"
+msgid "&About Character Map"
+msgstr "&Informazioni su Mappa caratteri"
+
+#: apps/accessories/charmap_view.c
+msgctxt "menu:charmap-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/accessories/charmap_view.c
+msgid "Font:"
+msgstr "Tipo di carattere:"
+
+#: apps/accessories/charmap_view.c
+msgid "Unicode subset:"
+msgstr "Sottoinsieme Unicode:"
+
+#: apps/accessories/charmap_view.c
+msgid "Go to U+"
+msgstr "Vai a U+"
+
+#: apps/accessories/charmap_view.c
+msgid "Characters to copy:"
+msgstr "Caratteri da copiare:"
+
+#: apps/accessories/charmap_view.c
+msgctxt "dialog:charmap"
+msgid "&Select"
+msgstr "&Seleziona"
+
+#: apps/accessories/charmap_view.c
+msgctxt "dialog:charmap"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/accessories/charmap_view.c
+msgid "The font file could not be read; showing the built-in face."
+msgstr "Impossibile leggere il file del tipo di carattere; viene usato il tipo di carattere incorporato."
+
+#: apps/accessories/charmap_view.c
+msgid "Not in a listed Unicode subset (hexadecimal code, for example 00E9)."
+msgstr "Non presente in un sottoinsieme Unicode elencato (codice esadecimale, ad esempio 00E9)."
+
+#: apps/accessories/charmap_view.c
+msgid "About Character Map"
+msgstr "Informazioni su Mappa caratteri"
+
+#: apps/accessories/charmap_view.c
+msgid "CiukiOS Character Map - Classic computing, one woof at a time.\nAny installed font, Unicode subsets, Go to Unicode.\nCode: MIT."
+msgstr "CiukiOS Mappa caratteri - Classic computing, one woof at a time.\nQualsiasi tipo di carattere installato, sottoinsiemi Unicode, Vai a Unicode.\nCodice: MIT."
+
+#: apps/accessories/clipbrd_main.c
+msgid "ANSI text"
+msgstr "Testo ANSI"
+
+#: apps/accessories/clipbrd_main.c
+msgid "Bitmap"
+msgstr "Bitmap"
+
+#: apps/accessories/clipbrd_main.c
+msgid "OEM text"
+msgstr "Testo OEM"
+
+#: apps/accessories/clipbrd_main.c
+msgid "Owner display"
+msgstr "Visualizzazione proprietario"
+
+#: apps/accessories/clipbrd_main.c
+msgid "Metafile picture"
+msgstr "Immagine metafile"
+
+#: apps/accessories/clipbrd_main.c
+msgid "Palette"
+msgstr "Tavolozza"
+
+#: apps/accessories/clipbrd_main.c
+msgid "Enhanced metafile"
+msgstr "Metafile avanzato"
+
+#: apps/accessories/clipbrd_main.c
+msgid "Unicode text"
+msgstr "Testo Unicode"
+
+#: apps/accessories/clipbrd_main.c
+msgid "Files (CF_HDROP)"
+msgstr "File (CF_HDROP)"
+
+#: apps/accessories/clipbrd_main.c
+msgid "Locale"
+msgstr "Impostazioni locali"
+
+#: apps/accessories/clipbrd_main.c
+msgid "DIB V5"
+msgstr "DIB V5"
+
+#: apps/accessories/clipbrd_main.c
+msgid "Private format"
+msgstr "Formato privato"
+
+#: apps/accessories/clipbrd_main.c
+msgid "This picture contains unsupported drawing data. Its original data is retained."
+msgstr "Questa immagine contiene dati di disegno non supportati. I dati originali vengono conservati."
+
+#: apps/accessories/clipbrd_main.c
+msgid "This picture exceeds the preview limits. Its original data is retained."
+msgstr "Questa immagine supera i limiti dell'anteprima. I dati originali vengono conservati."
+
+#: apps/accessories/clipbrd_main.c
+msgid "There is not enough memory to preview this picture."
+msgstr "Memoria insufficiente per l'anteprima di questa immagine."
+
+#: apps/accessories/clipbrd_main.c
+msgid "This picture is damaged. Its original data is retained."
+msgstr "Questa immagine è danneggiata. I dati originali vengono conservati."
+
+#: apps/accessories/clipbrd_main.c
+#, c-format
+msgid "%u: %s (%u bytes)"
+msgstr "%u: %s (%u byte)"
+
+#: apps/accessories/clipbrd_main.c
+#, c-format
+msgid "%u: %s (unavailable)"
+msgstr "%u: %s (non disponibile)"
+
+#: apps/accessories/clipbrd_main.c
+#, c-format
+msgid "%s — %u formats"
+msgstr "%s — %u formati"
+
+#: apps/accessories/clipbrd_main.c
+msgid "Clipboard is empty"
+msgstr "Gli Appunti sono vuoti"
+
+#: apps/accessories/clipbrd_main.c
+msgid "Open Clipboard"
+msgstr "Apri Appunti"
+
+#: apps/accessories/clipbrd_main.c
+msgid "Save Clipboard"
+msgstr "Salva Appunti"
+
+#: apps/accessories/clipbrd_main.c
+msgid "Yes"
+msgstr "Sì"
+
+#: apps/accessories/clipbrd_main.c
+msgid "No"
+msgstr "No"
+
+#: apps/accessories/clipbrd_main.c
+msgid "Clipboard Viewer"
+msgstr "Visualizzatore Appunti"
+
+#: apps/accessories/clipbrd_main.c
+msgid "Do you want to clear the contents of the Clipboard?"
+msgstr "Cancellare il contenuto degli Appunti?"
+
+#: apps/accessories/clipbrd_main.c
+msgid "The clipboard operation failed. The format may be unsupported, too large, or the file unavailable."
+msgstr "Operazione sugli Appunti non riuscita. Il formato potrebbe non essere supportato, essere troppo grande oppure il file potrebbe non essere disponibile."
+
+#: apps/accessories/clipbrd_main.c
+msgctxt "menu:clipbrd-file"
+msgid "&Open..."
+msgstr "&Apri..."
+
+#: apps/accessories/clipbrd_main.c
+msgctxt "menu:clipbrd-file"
+msgid "&Save As..."
+msgstr "&Salva con nome..."
+
+#: apps/accessories/clipbrd_main.c
+msgctxt "menu:clipbrd-file"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/accessories/clipbrd_main.c
+msgctxt "menu:clipbrd-edit"
+msgid "&Delete"
+msgstr "&Elimina"
+
+#: apps/accessories/clipbrd_main.c
+msgctxt "menu:clipbrd-bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/accessories/clipbrd_main.c
+msgctxt "menu:clipbrd-bar"
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/accessories/clipbrd_main.c
+msgctxt "menu:clipbrd-bar"
+msgid "&Display"
+msgstr "&Visualizza"
+
+#: apps/accessories/clock_main.c
+msgid "Clock and Calendar"
+msgstr "Orologio e calendario"
+
+#: apps/accessories/clock_model.c
+msgid "January"
+msgstr "gennaio"
+
+#: apps/accessories/clock_model.c
+msgid "February"
+msgstr "febbraio"
+
+#: apps/accessories/clock_model.c
+msgid "March"
+msgstr "marzo"
+
+#: apps/accessories/clock_model.c
+msgid "April"
+msgstr "aprile"
+
+#: apps/accessories/clock_model.c
+msgid "May"
+msgstr "maggio"
+
+#: apps/accessories/clock_model.c
+msgid "June"
+msgstr "giugno"
+
+#: apps/accessories/clock_model.c
+msgid "July"
+msgstr "luglio"
+
+#: apps/accessories/clock_model.c
+msgid "August"
+msgstr "agosto"
+
+#: apps/accessories/clock_model.c
+msgid "September"
+msgstr "settembre"
+
+#: apps/accessories/clock_model.c
+msgid "October"
+msgstr "ottobre"
+
+#: apps/accessories/clock_model.c
+msgid "November"
+msgstr "novembre"
+
+#: apps/accessories/clock_model.c
+msgid "December"
+msgstr "dicembre"
+
+#: apps/accessories/clock_model.c
+msgid "Sunday"
+msgstr "domenica"
+
+#: apps/accessories/clock_model.c
+msgid "Monday"
+msgstr "lunedì"
+
+#: apps/accessories/clock_model.c
+msgid "Tuesday"
+msgstr "martedì"
+
+#: apps/accessories/clock_model.c
+msgid "Wednesday"
+msgstr "mercoledì"
+
+#: apps/accessories/clock_model.c
+msgid "Thursday"
+msgstr "giovedì"
+
+#: apps/accessories/clock_model.c
+msgid "Friday"
+msgstr "venerdì"
+
+#: apps/accessories/clock_model.c
+msgid "Saturday"
+msgstr "sabato"
+
+#: apps/accessories/clock_view.c
+#, c-format
+msgid "%s, %d %s %d - day %d, week %d"
+msgstr "%s, %d %s %d - giorno %d, settimana %d"
+
+#: apps/accessories/clock_view.c
+msgid "Su"
+msgstr "Do"
+
+#: apps/accessories/clock_view.c
+msgid "Mo"
+msgstr "Lu"
+
+#: apps/accessories/clock_view.c
+msgid "Tu"
+msgstr "Ma"
+
+#: apps/accessories/clock_view.c
+msgid "We"
+msgstr "Me"
+
+#: apps/accessories/clock_view.c
+msgid "Th"
+msgstr "Gi"
+
+#: apps/accessories/clock_view.c
+msgid "Fr"
+msgstr "Ve"
+
+#: apps/accessories/clock_view.c
+msgid "Sa"
+msgstr "Sa"
+
+#: apps/accessories/clock_view.c
+msgctxt "menu:clock-view"
+msgid "&Seconds Hand"
+msgstr "&Lancetta dei secondi"
+
+#: apps/accessories/clock_view.c
+msgctxt "menu:clock-view"
+msgid "&24-Hour Clock"
+msgstr "Orologio a &24 ore"
+
+#: apps/accessories/clock_view.c
+msgctxt "menu:clock-help"
+msgid "&About Clock"
+msgstr "&Informazioni su Orologio"
+
+#: apps/accessories/clock_view.c
+msgctxt "menu:clock-bar"
+msgid "&View"
+msgstr "&Visualizza"
+
+#: apps/accessories/clock_view.c
+msgctxt "menu:clock-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/accessories/clock_view.c
+msgctxt "dialog:clock"
+msgid "&Today"
+msgstr "&Oggi"
+
+#: apps/accessories/clock_view.c
+msgid "About Clock"
+msgstr "Informazioni su Orologio"
+
+#: apps/accessories/clock_view.c
+msgid "CiukiOS Clock and Calendar - Classic computing, one woof at a time.\nIt shows the local time of the system time zone (Date/Time Properties).\nCode: MIT."
+msgstr "CiukiOS Orologio e calendario - Classic computing, one woof at a time.\nMostra l'ora locale del fuso orario del sistema (Proprietà - Data/ora).\nCodice: MIT."
+
+#: apps/accessories/dcc_main.c apps/accessories/dcc_view.c
+msgid "Direct Cable Connection"
+msgstr "Connessione diretta via cavo"
+
+#: apps/accessories/dcc_model.c
+msgid "Serial cable on COM1"
+msgstr "Cavo seriale su COM1"
+
+#: apps/accessories/dcc_model.c
+msgid "Serial cable on COM2"
+msgstr "Cavo seriale su COM2"
+
+#: apps/accessories/dcc_model.c
+msgid "Serial cable on COM3"
+msgstr "Cavo seriale su COM3"
+
+#: apps/accessories/dcc_model.c
+msgid "Serial cable on COM4"
+msgstr "Cavo seriale su COM4"
+
+#: apps/accessories/dcc_model.c
+msgid "Parallel cable on LPT1"
+msgstr "Cavo parallelo su LPT1"
+
+#: apps/accessories/dcc_model.c
+msgid "Unknown port"
+msgstr "Porta sconosciuta"
+
+#: apps/accessories/dcc_model.c
+msgid "The password was not accepted by the host computer."
+msgstr "La password non è stata accettata dal computer host."
+
+#: apps/accessories/dcc_model.c
+msgid "Only an administrator can let another computer connect to this one. Log on as an administrator to be the host, or use this computer as the guest."
+msgstr "Solo un amministratore può consentire a un altro computer di connettersi a questo. Accedere come amministratore per fare da host oppure usare questo computer come guest."
+
+#: apps/accessories/dcc_model.c
+msgid "The other computer did not answer. Check the cable and that the host is listening."
+msgstr "L'altro computer non ha risposto. Controllare il cavo e verificare che l'host sia in ascolto."
+
+#: apps/accessories/dcc_model.c
+#, c-format
+msgid "COM%u is in use by another program or connection. Close it and try again."
+msgstr "COM%u è in uso da un altro programma o da un'altra connessione. Chiudere il programma o la connessione e riprovare."
+
+#: apps/accessories/dcc_model.c
+#, c-format
+msgid "This computer has no COM%u port."
+msgstr "Questo computer non dispone della porta COM%u."
+
+#: apps/accessories/dcc_model.c
+msgid "The other computer closed the connection."
+msgstr "L'altro computer ha chiuso la connessione."
+
+#: apps/accessories/dcc_model.c
+#, c-format
+msgid "The cable connection on COM%u was lost."
+msgstr "La connessione via cavo su COM%u è stata interrotta."
+
+#: apps/accessories/dcc_model.c
+#, c-format
+msgid "The connection could not be made (error %d)."
+msgstr "Impossibile stabilire la connessione (errore %d)."
+
+#: apps/accessories/dcc_view.c
+msgctxt "dialog:dcc-setup"
+msgid "&Use password protection"
+msgstr "&Usa protezione con password"
+
+#: apps/accessories/dcc_view.c
+msgid "Password:"
+msgstr "Password:"
+
+#: apps/accessories/dcc_view.c
+msgid "Host password (if any):"
+msgstr "Password host (se presente):"
+
+#: apps/accessories/dcc_view.c
+#, c-format
+msgid "Waiting for the guest computer to connect over %s..."
+msgstr "In attesa della connessione del computer guest tramite %s..."
+
+#: apps/accessories/dcc_view.c
+#, c-format
+msgid "Connecting to the host computer over %s..."
+msgstr "Connessione al computer host tramite %s..."
+
+#: apps/accessories/dcc_view.c
+msgid "Checking the guest computer's password..."
+msgstr "Verifica della password del computer guest in corso..."
+
+#: apps/accessories/dcc_view.c
+msgid "Verifying user name and password..."
+msgstr "Verifica di nome utente e password in corso..."
+
+#: apps/accessories/dcc_view.c
+#, c-format
+msgid "Connected to the guest computer (%s) over %s."
+msgstr "Connesso al computer guest (%s) tramite %s."
+
+#: apps/accessories/dcc_view.c
+#, c-format
+msgid "Connected to host %s (%s) over %s."
+msgstr "Connesso all'host %s (%s) tramite %s."
+
+#: apps/accessories/dcc_view.c
+#, c-format
+msgid "Connected to the host computer (%s) over %s."
+msgstr "Connesso al computer host (%s) tramite %s."
+
+#: apps/accessories/dcc_view.c
+msgid "The guest can use the folders and printers this computer shares."
+msgstr "Il guest può usare le cartelle e le stampanti condivise da questo computer."
+
+#: apps/accessories/dcc_view.c
+msgid "Click View Host to browse the host computer's shared folders."
+msgstr "Fare clic su Visualizza host per sfogliare le cartelle condivise del computer host."
+
+#: apps/accessories/dcc_view.c
+#, c-format
+msgid "Not listening. Click Listen to wait for the guest computer on %s."
+msgstr "Non in ascolto. Fare clic su Ascolta per attendere il computer guest su %s."
+
+#: apps/accessories/dcc_view.c
+#, c-format
+msgid "Not connected. Click Connect to connect to the host computer on %s."
+msgstr "Non connesso. Fare clic su Connetti per connettersi al computer host su %s."
+
+#: apps/accessories/dcc_view.c
+msgid "File and Printer Sharing is off: the guest will not see any shared folders."
+msgstr "La condivisione di file e stampanti è disattivata: il guest non vedrà alcuna cartella condivisa."
+
+#: apps/accessories/dcc_view.c
+msgctxt "dcc start"
+msgid "&Disconnect"
+msgstr "&Disconnetti"
+
+#: apps/accessories/dcc_view.c
+msgctxt "dcc start"
+msgid "&Listen"
+msgstr "&Ascolta"
+
+#: apps/accessories/dcc_view.c
+msgctxt "dialog:dcc-status"
+msgid "&Connect"
+msgstr "&Connetti"
+
+#: apps/accessories/dcc_view.c
+msgid "Another Dial-Up Networking connection is using the serial connection. Disconnect it first."
+msgstr "Un'altra connessione di Accesso remoto sta usando la connessione seriale. Disconnetterla prima."
+
+#: apps/accessories/dcc_view.c
+msgid "Passwords are not saved. Click Change and type the password the guest computer must use."
+msgstr "Le password non vengono salvate. Fare clic su Cambia e digitare la password che il computer guest deve usare."
+
+#: apps/accessories/dcc_view.c
+msgid "Parallel cable connections are not available: CiukiOS has no network transport for the LPT port. Connect the computers with a null-modem serial cable and choose its COM port."
+msgstr "Le connessioni tramite cavo parallelo non sono disponibili: CiukiOS non dispone di un trasporto di rete per la porta LPT. Collegare i computer con un cavo seriale null-modem e scegliere la relativa porta COM."
+
+#: apps/accessories/dcc_view.c
+msgid "Type the password the guest computer must use."
+msgstr "Digitare la password che il computer guest deve usare."
+
+#: apps/accessories/dcc_view.c
+msgid "Files could not be opened on the host computer's shared folders."
+msgstr "Impossibile aprire i file nelle cartelle condivise del computer host."
+
+#: apps/accessories/dcc_view.c
+msgid "Direct Cable Connection links two computers with a null-modem serial cable. The guest computer uses the folders the host computer shares."
+msgstr "Connessione diretta via cavo collega due computer con un cavo seriale null-modem. Il computer guest usa le cartelle condivise dal computer host."
+
+#: apps/accessories/dcc_view.c
+msgctxt "dialog:dcc-setup"
+msgid "&Host: this computer has the information you want"
+msgstr "&Host: questo computer contiene le informazioni desiderate"
+
+#: apps/accessories/dcc_view.c
+msgctxt "dialog:dcc-setup"
+msgid "&Guest: this computer uses the host's information"
+msgstr "&Guest: questo computer usa le informazioni dell'host"
+
+#: apps/accessories/dcc_view.c
+msgctxt "dialog:dcc-setup"
+msgid "&Port:"
+msgstr "&Porta:"
+
+#: apps/accessories/dcc_view.c
+msgctxt "dialog:dcc-setup"
+msgid "&Speed:"
+msgstr "&Velocità:"
+
+#: apps/accessories/dcc_view.c
+msgctxt "dialog:dcc-setup"
+msgid "&Finish"
+msgstr "&Fine"
+
+#: apps/accessories/dcc_view.c
+msgctxt "dialog:dcc-status"
+msgid "&View Host"
+msgstr "&Visualizza host"
+
+#: apps/accessories/dcc_view.c
+msgctxt "dialog:dcc-status"
+msgid "C&hange..."
+msgstr "Ca&mbia..."
+
+#: apps/accessories/dcc_view.c apps/accessories/dialer.c apps/accessories/scandisk_view.c
+msgid "Close"
+msgstr "Chiudi"
+
+#: apps/accessories/dialer.c
+msgid "Phone Dialer could not save its settings."
+msgstr "Composizione numeri non è riuscito a salvare le impostazioni."
+
+#: apps/accessories/dialer.c
+msgid "Phone Dialer"
+msgstr "Composizione numeri"
+
+#: apps/accessories/dialer.c
+msgid "(no name)"
+msgstr "(senza nome)"
+
+#: apps/accessories/dialer.c
+msgid "You can talk now. The modem is leaving the line..."
+msgstr "Ora è possibile parlare. Il modem sta lasciando la linea..."
+
+#: apps/accessories/dialer.c
+msgid "Hanging up..."
+msgstr "Riaggancio in corso..."
+
+#: apps/accessories/dialer.c
+msgid "The call could not be placed. Check the modem and its connection."
+msgstr "Impossibile effettuare la chiamata. Controllare il modem e la relativa connessione."
+
+#: apps/accessories/dialer.c
+msgid "Waiting for a dial tone..."
+msgstr "In attesa del segnale di linea..."
+
+#: apps/accessories/dialer.c
+msgid "Dialing..."
+msgstr "Composizione in corso..."
+
+#: apps/accessories/dialer.c
+msgid "Lift the receiver, and then click Talk. To disconnect, click Hang Up."
+msgstr "Sollevare la cornetta, quindi fare clic su Parla. Per disconnettersi, fare clic su Riaggancia."
+
+#: apps/accessories/dialer.c
+msgid "The line is busy."
+msgstr "La linea è occupata."
+
+#: apps/accessories/dialer.c
+msgid "There is no dial tone. Check that the phone line is connected."
+msgstr "Segnale di linea assente. Verificare che la linea telefonica sia collegata."
+
+#: apps/accessories/dialer.c
+msgid "There was no answer."
+msgstr "Nessuna risposta."
+
+#: apps/accessories/dialer.c
+msgid "The call could not be completed."
+msgstr "Impossibile completare la chiamata."
+
+#: apps/accessories/dialer.c
+msgid "Disconnected."
+msgstr "Disconnesso."
+
+#: apps/accessories/dialer.c
+msgid "Type a telephone number of up to 40 digits. Use + and parentheses for international numbers, for example +1 (425) 555-0100."
+msgstr "Digitare un numero di telefono di massimo 40 cifre. Usare + e le parentesi per i numeri internazionali, ad esempio +1 (425) 555-0100."
+
+#: apps/accessories/dialer.c
+msgid "No modem is installed. Install a modem in Control Panel > Modems."
+msgstr "Nessun modem installato. Installare un modem da Pannello di controllo > Modem."
+
+#: apps/accessories/dialer.c
+msgid "The number cannot be dialed from the current location. Check Tools > Dialing Properties."
+msgstr "Impossibile comporre il numero dalla posizione corrente. Controllare Strumenti > Proprietà di composizione."
+
+#: apps/accessories/dialer.c
+msgid "The modem is in use by another program, or it could not be opened."
+msgstr "Il modem è in uso da un altro programma oppure non è stato possibile aprirlo."
+
+#: apps/accessories/dialer.c
+msgid "The modem is in use by another program."
+msgstr "Il modem è in uso da un altro programma."
+
+#: apps/accessories/dialer.c
+msgid "The call could not be placed."
+msgstr "Impossibile effettuare la chiamata."
+
+#: apps/accessories/dialer.c
+msgid "Dialing"
+msgstr "Composizione in corso"
+
+#: apps/accessories/dialer.c
+msgid "Number:"
+msgstr "Numero:"
+
+#: apps/accessories/dialer.c
+msgid "Name:"
+msgstr "Nome:"
+
+#: apps/accessories/dialer.c
+msgctxt "dialog:dialer-call"
+msgid "&Talk"
+msgstr "&Parla"
+
+#: apps/accessories/dialer.c
+msgctxt "dialog:dialer-call"
+msgid "&Hang Up"
+msgstr "&Riaggancia"
+
+#: apps/accessories/dialer.c
+msgid "(empty)"
+msgstr "(vuoto)"
+
+#: apps/accessories/dialer.c
+msgid "Type a name and a telephone number of up to 40 digits."
+msgstr "Digitare un nome e un numero di telefono di massimo 40 cifre."
+
+#: apps/accessories/dialer.c
+msgid "Speed Dial"
+msgstr "Selezione rapida"
+
+#: apps/accessories/dialer.c
+msgid "Program Speed Dial"
+msgstr "Programma selezione rapida"
+
+#: apps/accessories/dialer.c
+msgctxt "dialog:dialer-speed"
+msgid "&Name:"
+msgstr "&Nome:"
+
+#: apps/accessories/dialer.c
+msgctxt "dialog:dialer-speed"
+msgid "Number to &dial:"
+msgstr "Numero da co&mporre:"
+
+#: apps/accessories/dialer.c
+msgctxt "dialog:dialer-speed"
+msgid "C&lear"
+msgstr "&Cancella"
+
+#: apps/accessories/dialer.c
+msgctxt "dialog:dialer-speed"
+msgid "&Save"
+msgstr "&Salva"
+
+#: apps/accessories/dialer.c
+msgctxt "dialog:dialer-speed"
+msgid "Save and &Dial"
+msgstr "Salva e c&omponi"
+
+#: apps/accessories/dialer.c
+msgid "Delete all entries in the call log?"
+msgstr "Eliminare tutte le voci del registro chiamate?"
+
+#: apps/accessories/dialer.c
+msgid "Call Log"
+msgstr "Registro chiamate"
+
+#: apps/accessories/dialer.c
+msgctxt "dialog:dialer-log"
+msgid "&Dial"
+msgstr "&Componi"
+
+#: apps/accessories/dialer.c
+msgctxt "dialog:dialer-log"
+msgid "&Clear Log"
+msgstr "Cancella &registro"
+
+#: apps/accessories/dialer.c
+msgid "Line"
+msgstr "Linea"
+
+#: apps/accessories/dialer.c
+msgid "Connect Using"
+msgstr "Connetti tramite"
+
+#: apps/accessories/dialer.c
+msgctxt "dialog:dialer-connect"
+msgid "&Line:"
+msgstr "&Linea:"
+
+#: apps/accessories/dialer.c
+msgctxt "dialog:dialer-connect"
+msgid "Line &Properties"
+msgstr "&Proprietà linea"
+
+#: apps/accessories/dialer.c
+msgctxt "dialog:dialer-connect"
+msgid "&Use Phone Dialer to handle voice call requests from other programs"
+msgstr "&Usa Composizione numeri per gestire le richieste di chiamate vocali da altri programmi"
+
+#: apps/accessories/dialer.c
+msgid "Dialing Properties could not be opened."
+msgstr "Impossibile aprire Proprietà di composizione."
+
+#: apps/accessories/dialer.c
+msgid "Phone Dialer\r\n\r\nDials voice calls through your modem, using the location and calling card information in Dialing Properties."
+msgstr "Composizione numeri\r\n\r\nEffettua chiamate vocali tramite il modem, usando le informazioni su località e carta telefonica contenute in Proprietà di composizione."
+
+#: apps/accessories/dialer.c
+msgid "About Phone Dialer"
+msgstr "Informazioni su Composizione numeri"
+
+#: apps/accessories/dialer.c
+msgid "A call is in progress. Hang up and close Phone Dialer?"
+msgstr "È in corso una chiamata. Riagganciare e chiudere Composizione numeri?"
+
+#: apps/accessories/dialer.c
+msgctxt "menu:dialer-main"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/accessories/dialer.c
+msgctxt "menu:dialer-main"
+msgid "&Speed Dial..."
+msgstr "&Selezione rapida..."
+
+#: apps/accessories/dialer.c
+msgctxt "menu:dialer-main"
+msgid "&Connect Using..."
+msgstr "&Connetti tramite..."
+
+#: apps/accessories/dialer.c
+msgctxt "menu:dialer-main"
+msgid "&Dialing Properties..."
+msgstr "&Proprietà di composizione..."
+
+#: apps/accessories/dialer.c
+msgctxt "menu:dialer-main"
+msgid "Show &Log"
+msgstr "Mostra &registro"
+
+#: apps/accessories/dialer.c
+msgctxt "menu:dialer-main"
+msgid "&About Phone Dialer"
+msgstr "&Informazioni su Composizione numeri"
+
+#: apps/accessories/dialer.c
+msgctxt "menu:dialer-bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/accessories/dialer.c
+msgctxt "menu:dialer-bar"
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/accessories/dialer.c
+msgctxt "menu:dialer-bar"
+msgid "&Tools"
+msgstr "&Strumenti"
+
+#: apps/accessories/dialer.c
+msgctxt "menu:dialer-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/accessories/dialer.c
+msgctxt "dialog:dialer"
+msgid "&Number to dial:"
+msgstr "&Numero da comporre:"
+
+#: apps/accessories/dialer.c
+msgctxt "dialog:dialer"
+msgid "&Dial"
+msgstr "&Componi"
+
+#: apps/accessories/dialer.c
+msgid "Speed dial"
+msgstr "Selezione rapida"
+
+#: apps/accessories/help_hlp.c
+msgid "HLP bitmap"
+msgstr "Immagine HLP"
+
+#: apps/accessories/help_hlp.c
+msgid "Invalid HLP graphic"
+msgstr "Immagine HLP non valida"
+
+#: apps/accessories/help_hlp.c
+msgid "Unsupported HLP graphic"
+msgstr "Immagine HLP non supportata"
+
+#: apps/accessories/help_hlp.c
+msgid "Unsupported active HLP object"
+msgstr "Oggetto attivo HLP non supportato"
+
+#: apps/accessories/help_main.c apps/accessories/help_render.c apps/accessories/help_view.c
+msgid "CiukiOS Help"
+msgstr "Guida di CiukiOS"
+
+#: apps/accessories/help_main.c
+msgid "This help command is not supported."
+msgstr "Questo comando della Guida non è supportato."
+
+#: apps/accessories/help_main.c
+msgid "The requested help file or topic was not found."
+msgstr "Impossibile trovare il file o l'argomento della Guida richiesto."
+
+#: apps/accessories/help_main.c
+msgid "This help file is invalid or damaged."
+msgstr "Il file della Guida non è valido o è danneggiato."
+
+#: apps/accessories/help_main.c
+msgid "This help file is too large to display."
+msgstr "Il file della Guida è troppo grande per essere visualizzato."
+
+#: apps/accessories/help_main.c apps/accessories/help_view.c
+msgid "The requested help topic was not found."
+msgstr "Impossibile trovare l'argomento della Guida richiesto."
+
+#: apps/accessories/help_markup.c
+msgid "[Unsupported active content]"
+msgstr "[Contenuto attivo non supportato]"
+
+#: apps/accessories/help_markup.c
+msgid "[Image limit reached]"
+msgstr "[Limite di immagini raggiunto]"
+
+#: apps/accessories/help_navigation.c
+msgid "Previous part of this topic"
+msgstr "Parte precedente di questo argomento"
+
+#: apps/accessories/help_navigation.c
+msgid "Next part of this topic"
+msgstr "Parte successiva di questo argomento"
+
+#: apps/accessories/help_navigation.c
+msgid "Previous topic in sequence"
+msgstr "Argomento precedente della sequenza"
+
+#: apps/accessories/help_navigation.c
+msgid "Next topic in sequence"
+msgstr "Argomento successivo della sequenza"
+
+#: apps/accessories/help_navigation.c
+#, c-format
+msgid "Related topic %u"
+msgstr "Argomento correlato %u"
+
+#: apps/accessories/help_navigation.c
+#, c-format
+msgid "Troubleshooter: %s"
+msgstr "Procedura guidata: %s"
+
+#: apps/accessories/help_navigation.c
+msgid "Help contents"
+msgstr "Sommario della Guida"
+
+#: apps/accessories/help_navigation.c apps/accessories/help_topics.c
+msgid "Troubleshooting"
+msgstr "Risoluzione dei problemi"
+
+#: apps/accessories/help_render.c
+msgid "Image unavailable"
+msgstr "Immagine non disponibile"
+
+#: apps/accessories/help_render.c
+msgid "This help link could not be opened."
+msgstr "Impossibile aprire il collegamento della Guida."
+
+#: apps/accessories/help_topics.c
+msgid "Welcome to CiukiOS"
+msgstr "Benvenuti in CiukiOS"
+
+#: apps/accessories/help_topics.c
+msgid "welcome;CiukiOS;Ciuki;dedication;overview"
+msgstr "benvenuto;CiukiOS;Ciuki;dedica;panoramica"
+
+#: apps/accessories/help_topics.c
+msgid "Welcome to CiukiOS\n\nWelcome to CiukiOS - Classic computing, one woof at a time.\n\nCiukiOS is a retro gaming operating system for PCs of the late\n1990s and early 2000s and for their emulated twins. It boots its\nown 32-bit kernel, runs native programs on a POSIX-like interface,\nand keeps DOS programs and games in virtual machines shown in\ndesktop windows.\n\nChoose a topic on the Contents tab, look a word up on the Index\ntab, or search the whole of Help on the Search tab. Press F1 in\nany program to see the topic about that program. Use File > Open\nto read any text file.\n\nCiukiOS is dedicated to Ciuki, the dog of the boot screen and of\nthe logo.\n"
+msgstr "Benvenuti in CiukiOS\n\nBenvenuti in CiukiOS - Classic computing, one woof at a time.\n\nCiukiOS è un sistema operativo retro per il gioco, pensato per i PC\ndella fine degli anni Novanta e dei primi anni Duemila e per i loro\ngemelli emulati. Si avvia con un kernel a 32 bit proprio, esegue\nprogrammi nativi su un'interfaccia simile a POSIX e mantiene i\nprogrammi e i giochi DOS in macchine virtuali mostrate in finestre\ndel desktop.\n\nScegliere un argomento nella scheda Sommario, cercare una parola\nnella scheda Indice oppure cercare in tutta la Guida nella scheda\nTrova. Premere F1 in qualsiasi programma per vedere l'argomento che\nlo riguarda. Usare File > Apri per leggere un file di testo.\n\nCiukiOS è dedicato a Ciuki, il cane della schermata di avvio e del\nlogo.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Getting started"
+msgstr "Primi passi"
+
+#: apps/accessories/help_topics.c
+msgctxt "help book"
+msgid "Using CiukiOS"
+msgstr "Uso di CiukiOS"
+
+#: apps/accessories/help_topics.c
+msgid "Start menu;windows;taskbar;close box;title bar;programs menu"
+msgstr "menu Avvio;finestre;barra delle applicazioni;pulsante di chiusura;barra del titolo;menu Programmi"
+
+#: apps/accessories/help_topics.c
+msgid "Getting started\n\n1. Click Start at the left of the taskbar, or press the Windows\n   key or Ctrl+Esc, to open the Start menu. It lists Programs,\n   Documents, Settings, Help, Run and Shut Down.\n2. Click a program to open it in a window. Each open window has a\n   button on the taskbar; click it to bring the window to the\n   front, or to minimize it again.\n3. Drag a window by its title bar. The close box in the title bar\n   closes it; programs with unsaved work ask first.\n4. Files shows the disk: CiukiOS (/), Applications (/Programs),\n   System (/system) and your folder (/Documents).\n5. Click Start, then Shut Down, before switching the computer off.\n"
+msgstr "Primi passi\n\n1. Fare clic su Avvio, a sinistra della barra delle\n   applicazioni, oppure premere il tasto Windows o\n   Ctrl+Esc per aprire il menu Avvio. Il menu elenca\n   Programmi, Documenti, Impostazioni, Guida in\n   linea, Esegui e Chiudi sessione.\n2. Fare clic su un programma per aprirlo in una\n   finestra. Ogni finestra aperta ha un pulsante\n   sulla barra delle applicazioni: fare clic su di\n   esso per portare la finestra in primo piano o per\n   ridurla di nuovo a icona.\n3. Trascinare una finestra dalla barra del titolo.\n   Il pulsante di chiusura sulla barra del titolo la\n   chiude; i programmi con modifiche non salvate\n   chiedono prima conferma.\n4. Files mostra il disco: CiukiOS (/), Applicazioni\n   (/Programs), Sistema (/system) e la cartella\n   dell'utente (/Documents).\n5. Prima di spegnere il computer fare clic su Avvio,\n   quindi su Chiudi sessione.\n"
+
+#: apps/accessories/help_topics.c
+msgid "The desktop"
+msgstr "Il desktop"
+
+#: apps/accessories/help_topics.c
+msgid "desktop;icons;wallpaper;taskbar;tray;notification area;Recycle Bin;Start menu;context menu"
+msgstr "desktop;icone;sfondo;barra delle applicazioni;area di notifica;Cestino;menu Avvio;menu di scelta rapida"
+
+#: apps/accessories/help_topics.c
+msgid "The desktop\n\nThe desktop holds icons for Computer, your documents and the\nRecycle Bin, and any shortcuts you add. Double-click an icon to\nopen it; right-click for its menu, or right-click the empty\ndesktop to arrange icons, refresh or change the display.\n\nThe taskbar at the bottom has the Start button, one button for\neach open window, and the notification area (the tray) with the\nvolume, network, battery and clock. Rest the pointer on a tray\nicon to see what it shows. Click the speaker for a quick volume\nslider with Mute; double-click the clock to set the date and time.\n\nDeleted files go to the Recycle Bin; open it to restore them or\nto empty it. Choose Start > Settings > Control Panel to change\nthe wallpaper, colours, sounds and other settings.\n\nPress F1 with the desktop selected to open this topic.\n"
+msgstr "Il desktop\n\nIl desktop contiene le icone di Risorse del computer, dei documenti\ne del Cestino, oltre ai collegamenti aggiunti dall'utente. Fare\ndoppio clic su un'icona per aprirla; fare clic con il pulsante\ndestro per aprirne il menu, oppure sul desktop vuoto per disporre\nle icone, aggiornare o cambiare lo schermo.\n\nLa barra delle applicazioni in basso contiene il pulsante Avvio,\nun pulsante per ogni finestra aperta e l'area di notifica con\nvolume, rete, batteria e orologio. Posare il puntatore su\nun'icona dell'area di notifica per vedere cosa indica. Fare clic\nsull'altoparlante per un cursore del volume con Disattiva audio;\nfare doppio clic sull'orologio per impostare data e ora.\n\nI file eliminati finiscono nel Cestino; aprirlo per ripristinarli\no per svuotarlo. Scegliere Avvio > Impostazioni > Pannello di\ncontrollo per cambiare sfondo, colori, suoni e altre impostazioni.\n\nPremere F1 con il desktop selezionato per aprire questo argomento.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Keyboard shortcuts"
+msgstr "Tasti di scelta rapida"
+
+#: apps/accessories/help_topics.c
+msgid "shortcuts;keyboard;hotkeys;accelerator;F1;Alt+Tab;Alt+F4;Ctrl+C;Ctrl+V"
+msgstr "scelte rapide;tastiera;tasti di scelta rapida;acceleratore;F1;Alt+Tab;Alt+F4;Ctrl+C;Ctrl+V"
+
+#: apps/accessories/help_topics.c
+msgid "Keyboard shortcuts\n\nIn every window\n  F1               Help for the program.\n  Shift+F1         What's This?: click a control to explain it.\n  Alt or F10       Open the menu bar; arrows move, Enter chooses.\n  Alt+letter       Open that menu or press that button.\n  Tab, Shift+Tab   Move between controls.\n  Esc              Close a menu or a dialog.\n  Ctrl+C/X/V       Copy, cut and paste text.\n\nOn the desktop\n  Win or Ctrl+Esc  Open the Start menu.\n  Alt+Tab          Switch between windows.\n  Alt+F4           Close the active window.\n\nFiles      Enter open, F2 rename, Del delete, F5 refresh,\n           Backspace up one level.\nCiukNote   Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+F find,\n           F3 find next, Ctrl+H replace, Ctrl+G go to, F5 date.\nTasks      Del ends the selected task or process.\nCalculator Enter =, Esc C, Del CE, @ square root, r 1/x,\n           F9 +/-, Ctrl+L/R/M/P memory.\nViewer     PgUp/PgDn previous/next picture, + and - zoom,\n           F best fit, 1 actual size, arrows scroll.\nClock      Arrows move the day, PgUp/PgDn the month,\n           Home today.\nVolume     Up/Down and PgUp/PgDn volume, Left/Right balance,\n           M mute.\n"
+msgstr "Tasti di scelta rapida\n\nIn ogni finestra\n  F1               Guida del programma.\n  Maiusc+F1        Cos'è questo?: fare clic su un\n                   controllo per vederne la\n                   spiegazione.\n  Alt o F10        Attiva la barra dei menu; le\n                   frecce si spostano, Invio\n                   sceglie.\n  Alt+lettera      Apre quel menu o preme quel\n                   pulsante.\n  Tab, Maiusc+Tab  Passa da un controllo all'altro.\n  Esc              Chiude un menu o una finestra di\n                   dialogo.\n  Ctrl+C/X/V       Copia, taglia e incolla il testo.\n\nSul desktop\n  Win o Ctrl+Esc   Apre il menu Avvio.\n  Alt+Tab          Passa da una finestra all'altra.\n  Alt+F4           Chiude la finestra attiva.\n\nFiles           Invio apre, F2 rinomina, Canc\n                elimina, F5 aggiorna, Backspace sale\n                di un livello.\nCiukNote        Ctrl+N nuovo, Ctrl+O apri, Ctrl+S\n                salva, Ctrl+F trova, F3 trova\n                successivo, Ctrl+H sostituisci,\n                Ctrl+G vai a, F5 data.\nAttività        Canc termina l'attività o il\n                processo selezionato.\nCalcolatrice    Invio =, Esc C, Canc CE, @ radice\n                quadrata, r 1/x, F9 +/-,\n                Ctrl+L/R/M/P memoria.\nVisualizzatore  Pag su/Pag giù immagine\n                precedente/successiva, + e - zoom, F\n                adatta alla finestra, 1 dimensioni\n                reali, frecce scorrono.\nOrologio        Le frecce spostano il giorno, Pag\n                su/Pag giù il mese, Home torna a\n                oggi.\nVolume          Su/Giù e Pag su/Pag giù volume,\n                Sinistra/Destra bilanciamento, M\n                disattiva audio.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Using Help"
+msgstr "Uso della Guida"
+
+#: apps/accessories/help_topics.c
+msgid "Help;contents;index;search;F1;What's This;tooltips;Back;topics"
+msgstr "Guida;sommario;indice;trova;ricerca;F1;Cos'è questo;suggerimenti;Indietro;argomenti"
+
+#: apps/accessories/help_topics.c
+msgid "Using Help\n\nOpen Help with F1 in any program (you see the topic about that\nprogram), from Start > Help, or from a program's Help menu.\n\nContents   Books hold the topics. Double-click a book, or press\n           Right and Left, to open and close it; click a topic to\n           read it.\nIndex      Type the first letters of a word; the list jumps to\n           it. Press Enter or double-click to read the topic.\nSearch     Type words and click List Topics. A topic is listed\n           when it contains every word; words match the start of\n           longer words (print finds printing). Put several words\n           in quotation marks to find them together.\nBack       Returns to the topic you read before.\n\nOther help in every program\n  Tooltips     Rest the pointer on a button; a yellow label\n               names it.\n  What's This? Press Shift+F1, or click the ? button in the title\n               bar of a dialog, then click a control to read\n               what it does.\nFile > Open shows any text file in this window, read-only.\n"
+msgstr "Uso della Guida\n\nAprire la Guida con F1 in qualsiasi programma (si vede l'argomento\nrelativo a quel programma), da Avvio > Guida in linea oppure dal\nmenu ? di un programma.\n\nSommario   I libri contengono gli argomenti. Fare\n           doppio clic su un libro, oppure premere\n           Destra e Sinistra, per aprirlo e\n           chiuderlo; fare clic su un argomento per\n           leggerlo.\nIndice     Digitare le prime lettere di una parola;\n           l'elenco si sposta su di essa. Premere\n           Invio o fare doppio clic per leggere\n           l'argomento.\nTrova      Digitare le parole e fare clic su Elenca\n           argomenti. Un argomento viene elencato se\n           le contiene tutte; le parole\n           corrispondono all'inizio di quelle più\n           lunghe (stampa trova stampante).\n           Racchiudere più parole tra virgolette per\n           cercarle insieme.\nIndietro   Torna all'argomento letto in precedenza.\n\nAltri aiuti disponibili in ogni programma\n  Suggerimenti   Posare il puntatore su un pulsante;\n                 un'etichetta gialla ne indica il\n                 nome.\n  Cos'è questo?  Premere Maiusc+F1, oppure fare clic\n                 sul pulsante ? nella barra del\n                 titolo di una finestra di dialogo,\n                 quindi fare clic su un controllo\n                 per leggerne la funzione.\nFile > Apri mostra qualsiasi file di testo in questa finestra, in\nsola lettura.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Files and folders"
+msgstr "File e cartelle"
+
+#: apps/accessories/help_topics.c
+msgid "files;folders;disk;FAT32;long names;/Documents;/Programs;/system;Recycle Bin"
+msgstr "file;cartelle;disco;FAT32;nomi lunghi;/Documents;/Programs;/system;Cestino"
+
+#: apps/accessories/help_topics.c
+msgid "Files and folders\n\nThe system disk is FAT32. Long names are supported. Folders:\n  /Programs   programs (each one appears in the Start menu)\n  /Documents  your documents and the recent documents list\n              (/Documents/recent.lst)\n  /system     system files, licences and assets\n  /Games      bundled shareware games disk\n  /tmp        temporary files\n\nOpen a file in Files with Enter or a double click: text files\nopen in CiukNote, pictures in the Image Viewer, programs run.\nDeleting a file moves it to the Recycle Bin.\n"
+msgstr "File e cartelle\n\nIl disco di sistema è FAT32. Sono supportati i nomi lunghi. Cartelle:\n  /Programs   programmi (ciascuno compare nel menu\n              Avvio)\n  /Documents  i documenti dell'utente e l'elenco dei\n              documenti recenti\n              (/Documents/recent.lst)\n  /system     file di sistema, licenze e risorse\n  /Games      disco dei giochi shareware inclusi\n  /tmp        file temporanei\n\nAprire un file in Files con Invio o con un doppio clic: i file di\ntesto si aprono in CiukNote, le immagini nel Visualizzatore\nimmagini, i programmi vengono eseguiti. L'eliminazione di un file\nlo sposta nel Cestino.\n"
+
+#: apps/accessories/help_topics.c
+msgid "DOS and games"
+msgstr "DOS e giochi"
+
+#: apps/accessories/help_topics.c
+msgid "DOS;games;virtual machine;CiukiDOS;Sound Blaster;full screen;dosbox"
+msgstr "DOS;giochi;macchina virtuale;CiukiDOS;Sound Blaster;schermo intero;dosbox"
+
+#: apps/accessories/help_topics.c
+msgid "DOS and games\n\nThe DOS window (dosbox) starts CiukiDOS in a virtual 8086 machine\nshown in a desktop window, with a virtual VGA, keyboard, mouse,\nSound Blaster 16 and OPL3 music. Click the window to give it the\nkeyboard. Closing the window ends the machine. See the DOS\nWindow topic for the details.\n\nCommands inside CiukiDOS: DIR, CD, TYPE, COPY, DEL, REN, MD, RD,\nVER, HELP. DOS games are not distributed with CiukiOS; copy your\nown to the disk. Start > Programs > Games starts the bundled\nshareware games.\n"
+msgstr "DOS e giochi\n\nLa finestra DOS (dosbox) avvia CiukiDOS in una macchina virtuale\n8086 mostrata in una finestra del desktop, con VGA, tastiera,\nmouse, Sound Blaster 16 e musica OPL3 virtuali. Fare clic nella\nfinestra per darle la tastiera. La chiusura della finestra termina\nla macchina. Per i dettagli vedere l'argomento Finestra DOS.\n\nComandi disponibili in CiukiDOS: DIR, CD, TYPE, COPY, DEL, REN, MD,\nRD, VER, HELP. I giochi DOS non sono distribuiti con CiukiOS:\ncopiare i propri sul disco. Avvio > Programmi > Giochi avvia i\ngiochi shareware inclusi.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Sound and volume"
+msgstr "Audio e volume"
+
+#: apps/accessories/help_topics.c
+msgid "sound;volume;mute;audio;AC'97;speakers;balance"
+msgstr "audio;volume;disattiva audio;suono;AC'97;altoparlanti;bilanciamento"
+
+#: apps/accessories/help_topics.c
+msgid "Sound and volume\n\nCiukiOS plays sound through Intel AC'97 compatible audio. Volume\nControl sets the master volume (0 to 100), the balance and mute;\nthe setting is saved in C:\\SYSTEM\\AUDIO.CFG and kept after a\nrestart. A muted system stays muted until you clear Mute. DOS\ngames use the virtual Sound Blaster; their own volume settings\nnever change the master volume.\n\nControl Panel > Sounds and Audio chooses the sound for each\nevent, such as the start-up chime, a warning or a new e-mail.\n"
+msgstr "Audio e volume\n\nCiukiOS riproduce l'audio tramite schede compatibili Intel AC'97.\nControllo volume imposta il volume principale (da 0 a 100), il\nbilanciamento e la disattivazione dell'audio; l'impostazione viene\nsalvata in C:\\SYSTEM\\AUDIO.CFG e mantenuta dopo il riavvio. Un\nsistema con audio disattivato resta muto finché non si deseleziona\nDisattiva audio. I giochi DOS usano la Sound Blaster virtuale; le\nloro impostazioni del volume non modificano mai il volume\nprincipale.\n\nPannello di controllo > Suoni e audio permette di scegliere il suono\ndi ogni evento, come il suono di avvio, un avviso o un nuovo\nmessaggio di posta.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Files"
+msgstr "Files"
+
+#: apps/accessories/help_topics.c
+msgctxt "help book"
+msgid "Programs"
+msgstr "Programmi"
+
+#: apps/accessories/help_topics.c
+msgid "Files;folders;copy;move;rename;delete;Recycle Bin;properties;view;address bar;icons;details;sort"
+msgstr "Files;cartelle;copia;sposta;rinomina;elimina;Cestino;proprietà;visualizza;barra degli indirizzi;icone;dettagli;ordina"
+
+#: apps/accessories/help_topics.c
+msgid "Files\n\nFiles shows the disks and folders of the computer. The folder\ntree is on the left and the contents of the open folder on the\nright.\n\nOpen        Double-click, or select and press Enter. Text files\n            open in CiukNote; File > Open with CiukNote forces it.\nNew         File > New Folder and New Text Document.\nRename      Select and press F2.\nDelete      Select and press Del; the item goes to the Recycle\n            Bin (Go > Recycle Bin restores or empties it).\nCopy, move  Edit > Cut, Copy and Paste, or drag between folders;\n            the pointer shows the effect.\nProperties  Alt+Enter shows the size, dates and type.\n\nView        Large Icons, List and Details; sort by Name, Size,\n            Type or Modified; F5 refreshes.\nGo          Back (Alt+Left), Forward (Alt+Right), Up One Level\n            (Alt+Up), the Address Bar (Alt+D) and the main\n            places: Computer, Programs, Documents, Desktop,\n            System, Games, Control Panel and the Recycle Bin.\n"
+msgstr "Files\n\nFiles mostra le unità e le cartelle del computer. L'albero delle\ncartelle è a sinistra e il contenuto della cartella aperta a\ndestra.\n\nApri        Doppio clic, oppure selezionare e\n            premere Invio. I file di testo si aprono\n            in CiukNote; File > Apri con CiukNote lo\n            impone.\nNuovo       File > Nuova cartella e Nuovo documento\n            di testo.\nRinomina    Selezionare e premere F2.\nElimina     Selezionare e premere Canc; l'elemento\n            viene spostato nel Cestino (Vai >\n            Cestino permette di ripristinarlo o di\n            svuotarlo).\nCopia       Per copiare o spostare: Modifica >\n            Taglia, Copia e Incolla, oppure\n            trascinare tra le cartelle; il puntatore\n            mostra l'effetto.\nProprietà   Alt+Invio mostra dimensione, date e\n            tipo.\n\nVisualizza  Icone grandi, Elenco e Dettagli;\n            ordinamento per Nome, Dimensione, Tipo o\n            Data modifica; F5 aggiorna.\nVai         Indietro (Alt+Sinistra), Avanti\n            (Alt+Destra), Livello superiore\n            (Alt+Su), la barra degli indirizzi\n            (Alt+D) e le posizioni principali:\n            Risorse del computer, Programmi,\n            Documenti, Desktop, Sistema, Giochi,\n            Pannello di controllo e Cestino.\n"
+
+#: apps/accessories/help_topics.c
+msgid "CiukNote"
+msgstr "CiukNote"
+
+#: apps/accessories/help_topics.c
+msgid "CiukNote;Notepad;text editor;find;replace;word wrap;font;go to;save;open"
+msgstr "CiukNote;Blocco note;editor di testo;trova;sostituisci;a capo automatico;carattere;vai a;salva;apri"
+
+#: apps/accessories/help_topics.c
+msgid "CiukNote\n\nCiukNote edits plain text files, like Notepad. Files may be up to\n60 KB.\n\nFile    New (Ctrl+N), Open (Ctrl+O), Save (Ctrl+S), Save As and\n        Exit. A document with unsaved changes asks before it is\n        replaced or closed.\nEdit    Undo (Ctrl+Z), Cut, Copy, Paste, Delete, Find (Ctrl+F),\n        Find Next (F3), Replace (Ctrl+H), Go To (Ctrl+G), Select\n        All (Ctrl+A) and Time/Date (F5).\nFormat  Word Wrap and Font (regular or bold).\nView    Status Bar, with the line and column.\n\nDouble-click selects a word. Right-click for a menu of editing\ncommands.\n"
+msgstr "CiukNote\n\nCiukNote modifica file di testo semplice, come il Blocco note. I\nfile possono arrivare a 60 KB.\n\nFile      Nuovo (Ctrl+N), Apri (Ctrl+O), Salva\n          (Ctrl+S), Salva con nome ed Esci. Un\n          documento con modifiche non salvate chiede\n          conferma prima di essere sostituito o\n          chiuso.\nModifica  Annulla (Ctrl+Z), Taglia, Copia, Incolla,\n          Elimina, Trova (Ctrl+F), Trova successivo\n          (F3), Sostituisci (Ctrl+H), Vai a\n          (Ctrl+G), Seleziona tutto (Ctrl+A) e\n          Ora/data (F5).\nFormato   A capo automatico e Carattere (normale o\n          grassetto).\nVisualizza  Barra di stato, con riga e colonna.\n\nUn doppio clic seleziona una parola. Fare clic con il pulsante\ndestro per un menu di comandi di modifica.\n"
+
+#: apps/accessories/help_topics.c
+msgid "WordPad"
+msgstr "WordPad"
+
+#: apps/accessories/help_topics.c
+msgid "WordPad;word processor;rich text;RTF;document;write;doc;wri;editor;print;insert;object;picture"
+msgstr "WordPad;elaboratore di testi;rich text;RTF;documento;write;doc;wri;editor;stampa;inserisci;oggetto;immagine"
+
+#: apps/accessories/help_topics.c
+msgid "WordPad\n\nWordPad writes and edits documents with fonts, colours, bullets,\ntabs and pictures. It opens Rich Text Format (.rtf), Word 6, 95\nand 97 (.doc), Write (.wri) and text (.txt) files up to 16 MB and\nsaves Rich Text Format or text. A document opened from Word or\nWrite is saved under a new .rtf name.\n\nFile      New, Open, Save, Save As, Print (Ctrl+P), Print Preview,\n          Page Setup and Exit.\nEdit      Undo and Redo (Ctrl+Z, Ctrl+Y) go back and forward over\n          many changes. Cut, Copy and Paste keep the formatting\n          between WordPad windows and other programs. Find,\n          Find Next (F3) and Replace (Ctrl+H).\nView      Toolbar, Format Bar, Ruler, Status Bar and Options.\nInsert    Date and Time, Picture and Object.\nFormat    Font, Bullet Style, Paragraph and Tabs.\n\nPress F1 for this Help and Shift+F1, then click a button, to see\nwhat it does.\n"
+msgstr "WordPad\n\nWordPad scrive e modifica documenti con caratteri, colori, elenchi\npuntati, tabulazioni e immagini. Apre file Rich Text Format (.rtf),\nWord 6, 95 e 97 (.doc), Write (.wri) e di testo (.txt) fino a 16 MB\ne salva in Rich Text Format o in testo. Un documento aperto da Word\no da Write viene salvato con un nuovo nome .rtf.\n\nFile       Nuovo, Apri, Salva, Salva con nome,\n           Stampa (Ctrl+P), Anteprima di stampa,\n           Imposta pagina ed Esci.\nModifica   Annulla e Ripeti (Ctrl+Z, Ctrl+Y)\n           permettono di tornare indietro e avanti\n           su molte modifiche. Taglia, Copia e\n           Incolla mantengono la formattazione tra\n           le finestre di WordPad e gli altri\n           programmi. Trova, Trova successivo (F3) e\n           Sostituisci (Ctrl+H).\nVisualizza Barra degli strumenti, Barra del formato, Righello,\n           Barra di stato e Opzioni.\nInserisci  Data e ora, Immagine e Oggetto.\nFormato    Carattere, Stile elenco puntato,\n           Paragrafo e Tabulazioni.\n\nPremere F1 per questa Guida e Maiusc+F1, quindi fare clic su un\npulsante, per vedere cosa fa.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Formatting text in WordPad"
+msgstr "Formattazione del testo in WordPad"
+
+#: apps/accessories/help_topics.c
+msgid "format;font;bold;italic;underline;colour;paragraph;alignment;justify;bullets;indent;WordPad"
+msgstr "formato;carattere;grassetto;corsivo;sottolineato;colore;paragrafo;allineamento;giustificato;elenchi puntati;rientro;WordPad"
+
+#: apps/accessories/help_topics.c
+msgid "Formatting text in WordPad\n\nSelect the text, then choose Format > Font or use the format bar:\nfont, size, colour, Bold (Ctrl+B), Italic (Ctrl+I) and Underline\n(Ctrl+U). With nothing selected the choice applies to the text\nyou type next.\n\nFormat > Paragraph sets the left, right and first-line indents and\nthe alignment: Left (Ctrl+L), Center (Ctrl+E), Right (Ctrl+R) or\nJustify (Ctrl+J, which spreads the words of every full line to\nboth margins). Format > Bullet Style starts a bulleted list;\npress Enter on an empty bullet to end it.\n\nFormat > Tabs sets the tab stops of the selected paragraphs.\n"
+msgstr "Formattazione del testo in WordPad\n\nSelezionare il testo, quindi scegliere Formato > Carattere oppure\nusare la barra del formato: carattere, dimensione, colore,\nGrassetto (Ctrl+B), Corsivo (Ctrl+I) e Sottolineato (Ctrl+U). Se\nnon è selezionato nulla, la scelta vale per il testo digitato in\nseguito.\n\nFormato > Paragrafo imposta i rientri sinistro, destro e della\nprima riga e l'allineamento: A sinistra (Ctrl+L), Al centro\n(Ctrl+E), A destra (Ctrl+R) oppure Giustificato (Ctrl+J, che\ndistribuisce le parole di ogni riga piena fino a entrambi i\nmargini). Formato > Stile elenco puntato avvia un elenco puntato;\npremere Invio su un punto vuoto per terminarlo.\n\nFormato > Tabulazioni imposta le tabulazioni dei paragrafi\nselezionati.\n"
+
+#: apps/accessories/help_topics.c
+msgid "WordPad ruler, tabs and units"
+msgstr "Righello, tabulazioni e unità di WordPad"
+
+#: apps/accessories/help_topics.c
+msgid "ruler;indent;tab stop;units;inches;centimeters;points;picas;word wrap;no wrap;wrap to ruler;options;WordPad"
+msgstr "righello;rientro;tabulazione;unità;pollici;centimetri;punti;pica;a capo automatico;nessun a capo;a capo al righello;opzioni;WordPad"
+
+#: apps/accessories/help_topics.c
+msgid "WordPad ruler, tabs and units\n\nThe ruler shows the margins of the paragraph at the caret. Drag\nthe top marker to change the first-line indent, the lower left\nmarker to move the left indent and the right marker to change\nthe right indent. Click an empty place on the ruler to add a tab\nstop, drag a tab stop to move it, or drag it off the ruler to\nremove it. The change applies to the selected paragraphs.\n\nView > Options chooses the measurement units (inches,\ncentimeters, points or picas) for the ruler and the dialogs, and\nthe word wrap of each kind of document: to the window, no wrap\n(lines run on, use the scroll bar) or to the ruler (the width of\nthe printed page).\n"
+msgstr "Righello, tabulazioni e unità di WordPad\n\nIl righello mostra i margini del paragrafo in cui si trova il\ncursore. Trascinare l'indicatore superiore per cambiare il rientro\ndella prima riga, quello inferiore sinistro per spostare il\nrientro sinistro e quello destro per cambiare il rientro destro.\nFare clic su un punto vuoto del righello per aggiungere una\ntabulazione, trascinare una tabulazione per spostarla oppure\ntrascinarla fuori dal righello per rimuoverla. La modifica si\napplica ai paragrafi selezionati.\n\nVisualizza > Opzioni sceglie le unità di misura (pollici,\ncentimetri, punti o pica) per il righello e le finestre di\ndialogo, e l'a capo automatico di ogni tipo di documento: alla\nfinestra, nessun a capo (le righe proseguono, usare la barra di\nscorrimento) oppure al righello (la larghezza della pagina\nstampata).\n"
+
+#: apps/accessories/help_topics.c
+msgid "Pictures and objects in WordPad"
+msgstr "Immagini e oggetti in WordPad"
+
+#: apps/accessories/help_topics.c
+msgid "picture;image;object;bitmap;BMP;PNG;JPEG;GIF;insert object;embedded;WordPad"
+msgstr "immagine;figura;oggetto;bitmap;BMP;PNG;JPEG;GIF;inserisci oggetto;incorporato;WordPad"
+
+#: apps/accessories/help_topics.c
+msgid "Pictures and objects in WordPad\n\nInsert > Picture puts a BMP, PNG, JPEG or GIF file at the caret.\nInsert > Object offers a new blank Bitmap Image or a picture\nfrom a file. A picture is part of the document: it is kept when\nyou save as Rich Text Format, copied with the text, and printed.\nA picture wider than the page is reduced to fit.\n\nPictures and objects in documents from other programs are shown\nwhen they are PNG, JPEG or bitmaps; other kinds are kept and\nshown as a frame.\n"
+msgstr "Immagini e oggetti in WordPad\n\nInserisci > Immagine colloca nel punto del cursore un file BMP, PNG,\nJPEG o GIF. Inserisci > Oggetto offre una nuova Immagine bitmap\nvuota oppure un'immagine da file. Un'immagine fa parte del\ndocumento: viene mantenuta quando si salva in Rich Text Format,\ncopiata con il testo e stampata. Un'immagine più larga della pagina\nviene ridotta per adattarsi.\n\nLe immagini e gli oggetti nei documenti di altri programmi vengono\nmostrati se sono PNG, JPEG o bitmap; gli altri tipi vengono\nconservati e mostrati come un riquadro.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Word and Write files in WordPad"
+msgstr "File Word e Write in WordPad"
+
+#: apps/accessories/help_topics.c
+msgid "Word;doc;wri;Write;import;convert;Windows 3.1;Word 6;Word 97;WordPad"
+msgstr "Word;doc;wri;Write;importa;converti;Windows 3.1;Word 6;Word 97;WordPad"
+
+#: apps/accessories/help_topics.c
+msgid "Word and Write files in WordPad\n\nWordPad opens Word for Windows 6.0, Word 95 and Word 97 and\nlater documents (.doc) and Write documents (.wri) with their\nfonts, sizes, bold, italic, underline, colours, alignment,\nindents, tab stops, bullets and pictures. Tables become\ntab-separated lines. Headers, footers, footnotes and text boxes\nare not shown; WordPad says so when it opens such a file.\n\nDocuments with a password, and files from versions of Word\nbefore 6.0, cannot be opened. Save the document as Rich Text\nFormat or text in the program that made it.\n"
+msgstr "File Word e Write in WordPad\n\nWordPad apre i documenti di Word per Windows 6.0, Word 95, Word 97 e\nsuccessivi (.doc) e i documenti Write (.wri) con caratteri,\ndimensioni, grassetto, corsivo, sottolineato, colori,\nallineamento, rientri, tabulazioni, elenchi puntati e immagini. Le\ntabelle diventano righe separate da tabulazioni. Intestazioni,\npiè di pagina, note a piè di pagina e caselle di testo non vengono\nmostrati; WordPad lo segnala quando apre un file di questo tipo.\n\nI documenti protetti da password e i file di versioni di Word\nprecedenti alla 6.0 non possono essere aperti. Salvare il\ndocumento in Rich Text Format o in testo nel programma che lo ha\ncreato.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Printing from WordPad"
+msgstr "Stampa da WordPad"
+
+#: apps/accessories/help_topics.c
+msgid "print;printer;preview;page setup;paper;margins;pages;WordPad"
+msgstr "stampa;stampante;anteprima;imposta pagina;carta;margini;pagine;WordPad"
+
+#: apps/accessories/help_topics.c
+msgid "Printing from WordPad\n\nFile > Print Preview shows the pages with the margins of File >\nPage Setup. File > Print (Ctrl+P) or the Print button of the\npreview opens the Print dialog: choose the printer, the pages and\nthe number of copies, or print to a file. PostScript and PCL\nprinters print the fonts, colours and pictures; a text printer\nprints the characters. The job appears in Printers.\n"
+msgstr "Stampa da WordPad\n\nFile > Anteprima di stampa mostra le pagine con i margini di File >\nImposta pagina. File > Stampa (Ctrl+P) o il pulsante Stampa\ndell'anteprima apre la finestra di dialogo Stampa: scegliere la\nstampante, le pagine e il numero di copie, oppure stampare su file.\nLe stampanti PostScript e PCL stampano caratteri, colori e\nimmagini; una stampante di solo testo stampa i caratteri. Il\nprocesso compare in Stampanti.\n"
+
+#: apps/accessories/help_topics.c
+msgid "CiukIDE"
+msgstr "CiukIDE"
+
+#: apps/accessories/help_topics.c
+msgid "CiukIDE;IDE;compiler;build;run;project;C;program;developer"
+msgstr "CiukIDE;IDE;compilatore;compila;esegui;progetto;C;programma;sviluppo"
+
+#: apps/accessories/help_topics.c
+msgid "CiukIDE\n\nCiukIDE is a small development environment for C programs that\nrun on CiukiOS. It builds with the Tiny C Compiler.\n\nProject  New Project creates a Hello window or Hello console\n         program in /Documents/Developer. Open Project (Ctrl+O)\n         loads one, Save (Ctrl+S) stores the source, Build (F7)\n         compiles it and Run (F5) starts it. Open project.cfg\n         shows the project's settings in Files.\nEdit     Undo, Cut, Copy, Paste and Select All.\n\nBuild messages appear below the source. The Developer guide has\nthe programming interface and examples.\n"
+msgstr "CiukIDE\n\nCiukIDE è un piccolo ambiente di sviluppo per programmi C che\ngirano su CiukiOS. Compila con il Tiny C Compiler.\n\nProgetto  Nuovo progetto crea un programma Hello con\n          finestra o Hello console in\n          /Documents/Developer. Apri progetto\n          (Ctrl+O) ne carica uno, Salva (Ctrl+S)\n          memorizza il sorgente, Compila (F7) lo\n          compila ed Esegui (F5) lo avvia. Apri\n          project.cfg mostra le impostazioni del\n          progetto in Files.\nModifica  Annulla, Taglia, Copia, Incolla e\n          Seleziona tutto.\n\nI messaggi di compilazione compaiono sotto il sorgente. La guida\nper sviluppatori contiene l'interfaccia di programmazione e alcuni\nesempi.\n"
+
+#: apps/accessories/help_topics.c
+msgid "CiukPaint"
+msgstr "CiukPaint"
+
+#: apps/accessories/help_topics.c
+msgid "CiukPaint;Paint;drawing;bitmap;pencil;brush;fill;text;select;colour;zoom;flip;rotate"
+msgstr "CiukPaint;Paint;disegno;bitmap;matita;pennello;riempimento;testo;seleziona;colore;zoom;rifletti;ruota"
+
+#: apps/accessories/help_topics.c
+msgid "CiukPaint\n\nCiukPaint draws and edits pictures (BMP and PNG files).\n\nTool Box  Select, Eraser, Fill, Pick Colour, Magnifier, Pencil,\n          Brush, Airbrush, Text, Line, Curve, Rectangle, Polygon,\n          Ellipse and Rounded Rectangle. Rest the pointer on a\n          tool to read what it does; options appear below the\n          tools.\nColours   Click for the foreground colour, right-click for the\n          background colour.\nFile      New (Ctrl+N), Open (Ctrl+O), Save (Ctrl+S), Save As.\nEdit      Undo (Ctrl+Z), Repeat (Ctrl+Y), Cut, Copy, Paste,\n          Clear Selection and Select All.\nView      Tool Box (Ctrl+T), Colour Box (Ctrl+L), Status Bar,\n          Zoom In and Out (Ctrl+PgDn and Ctrl+PgUp), 1x to 8x,\n          Show Grid (Ctrl+G) and Text Font.\nImage     Flip/Rotate (Ctrl+R), Invert Colours (Ctrl+I),\n          Attributes (Ctrl+E) for the size, Clear Image and\n          Draw Opaque.\n"
+msgstr "CiukPaint\n\nCiukPaint disegna e modifica immagini (file BMP e PNG).\n\nStrumenti   Selezione, Gomma, Riempimento, Selezione\n            colore, Lente di ingrandimento, Matita,\n            Pennello, Aerografo, Testo, Linea,\n            Curva, Rettangolo, Poligono, Ellisse e\n            Rettangolo arrotondato. Posare il\n            puntatore su uno strumento per leggerne\n            la funzione; le opzioni compaiono sotto\n            gli strumenti.\nColori      Fare clic per il colore di primo piano,\n            fare clic con il pulsante destro per il\n            colore di sfondo.\nFile        Nuovo (Ctrl+N), Apri (Ctrl+O), Salva\n            (Ctrl+S), Salva con nome.\nModifica    Annulla (Ctrl+Z), Ripeti (Ctrl+Y),\n            Taglia, Copia, Incolla, Cancella\n            selezione e Seleziona tutto.\nVisualizza  Casella degli strumenti (Ctrl+T),\n            Casella dei colori (Ctrl+L), Barra di\n            stato, Ingrandisci e Riduci (Ctrl+Pag\n            giù e Ctrl+Pag su), da 1x a 8x, Mostra\n            griglia (Ctrl+G) e Carattere del testo.\nImmagine    Rifletti/Ruota (Ctrl+R), Inverti colori\n            (Ctrl+I), Attributi (Ctrl+E) per le\n            dimensioni, Cancella immagine e Disegna\n            opaco.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Task Manager"
+msgstr "Gestione attività"
+
+#: apps/accessories/help_topics.c
+msgid "Task Manager;tasks;processes;End Task;End Process;Switch To;performance;CPU;memory;not responding"
+msgstr "Gestione attività;attività;processi;Termina operazione;Termina processo;Passa a;prestazioni;CPU;memoria;non risponde"
+
+#: apps/accessories/help_topics.c
+msgid "Task Manager\n\nTask Manager lists what is running. Open it from Start >\nSettings, or press Ctrl+Alt+Del.\n\nApplications  The open windows and whether each one is running\n              or not responding. End Task closes the selected\n              window's program, Switch To brings it forward and\n              New Task starts a program by name.\nProcesses     Every process with its PID, parent, threads,\n              memory and CPU use. End Process stops the selected\n              one (Del does the same).\nPerformance   CPU use and its history, memory, kernel memory and\n              the totals of processes, threads and uptime.\n\nView > Update Speed chooses High, Normal, Low or Paused; Refresh\nNow (F5) updates once. File > Shut Down closes the session.\n"
+msgstr "Gestione attività\n\nGestione attività elenca ciò che è in esecuzione. Aprirla da Avvio >\nImpostazioni oppure premere Ctrl+Alt+Canc.\n\nApplicazioni  Le finestre aperte e se ciascuna è in\n              esecuzione o non risponde. Termina\n              operazione chiude il programma della\n              finestra selezionata, Passa a lo porta\n              in primo piano e Nuova attività avvia\n              un programma dal nome.\nProcessi      Ogni processo con PID, genitore,\n              thread, memoria e uso della CPU.\n              Termina processo arresta quello\n              selezionato (Canc fa lo stesso).\nPrestazioni   Uso della CPU e relativo andamento,\n              memoria, memoria del kernel e i totali\n              di processi, thread e tempo di\n              attività.\n\nVisualizza > Velocità di aggiornamento sceglie Alta, Normale,\nBassa o Sospeso; Aggiorna ora (F5) aggiorna una volta. File >\nChiudi sessione chiude la sessione.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Control Panel"
+msgstr "Pannello di controllo"
+
+#: apps/accessories/help_topics.c
+msgid "Control Panel;settings;display;mouse;keyboard;sounds;date;time;system;network;power;game controllers;add remove programs;drivers"
+msgstr "Pannello di controllo;impostazioni;schermo;mouse;tastiera;suoni;data;ora;sistema;rete;risparmio energia;periferiche di gioco;installazione applicazioni;driver"
+
+#: apps/accessories/help_topics.c
+msgid "Control Panel\n\nThe Control Panel changes how the computer looks and behaves.\nOpen it from Start > Settings; its pages are also listed there.\n\nDisplay          Background (wallpaper and its position), Appear-\n                 ance (colour scheme) and Settings (resolution).\nMouse, Keyboard  Pointer speed, double-click time, buttons, the\n                 keyboard layout (US or Italian) and repeat.\nSounds and Audio Volume, and the sound for each event.\nDate and Time    Set the clock, the time zone and the date.\nSystem           General information, Hardware check, Logs and\n                 the Drivers installed, with their resources.\nNetwork          The adapters, addresses and connection state.\nPower            Battery and power settings.\nStorage          Disks and removable devices; Safely Remove.\nAdd/Remove Programs\n                 Installed programs and games; Remove runs the\n                 program's uninstaller.\nGame controllers Joysticks and their calibration.\n\nChanges apply when you click OK or Apply.\n"
+msgstr "Pannello di controllo\n\nIl Pannello di controllo cambia l'aspetto e il comportamento del\ncomputer. Aprirlo da Avvio > Impostazioni; le sue pagine sono\nelencate anche lì.\n\nSchermo            Sfondo (sfondo del desktop e\n                   relativa posizione), Aspetto\n                   (combinazione di colori) e\n                   Impostazioni (risoluzione).\nMouse, Tastiera    Velocità del puntatore, tempo del\n                   doppio clic, pulsanti, layout di\n                   tastiera (US o italiano) e\n                   ripetizione.\nSuoni e audio      Volume e suono di ogni evento.\nData/ora           Imposta l'orologio, il fuso\n                   orario e la data.\nSistema            Informazioni generali, Controllo\n                   dell'hardware, Log e Driver\n                   installati, con le relative\n                   risorse.\nRete               Schede, indirizzi e stato della\n                   connessione.\nRisparmio energia  Batteria e impostazioni di\n                   alimentazione.\nArchiviazione      Dischi e periferiche rimovibili;\n                   Rimozione sicura dell'hardware.\nApplicazioni       Installazione applicazioni:\n                   programmi e giochi installati;\n                   Rimuovi esegue il programma di\n                   disinstallazione.\nGiochi             Periferiche di gioco: joystick e\n                   relativa calibrazione.\n\nLe modifiche si applicano facendo clic su OK o su Applica.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Calculator;calculate;memory;percent;square root;arithmetic"
+msgstr "Calcolatrice;calcolo;memoria;percentuale;radice quadrata;aritmetica"
+
+#: apps/accessories/help_topics.c
+msgid "Calculator\n\nCalculator does standard arithmetic. Click the buttons or type\non the keyboard.\n\n  + - * /     Operators; Enter or = gives the result.\n  %           Percentage; @ square root; r reciprocal (1/x).\n  F9          Change sign.\n  Esc         Clear (C); Del clears the entry (CE).\n  Ctrl+L      Clear memory; Ctrl+R recall; Ctrl+M store;\n              Ctrl+P add to memory.\n\nCopy (Ctrl+C) puts the display on the clipboard and Paste\n(Ctrl+V) enters a number from it.\n"
+msgstr "Calcolatrice\n\nLa Calcolatrice esegue le operazioni aritmetiche standard. Fare\nclic sui pulsanti oppure digitare sulla tastiera.\n\n  + - * /     Operatori; Invio o = dà il risultato.\n  %           Percentuale; @ radice quadrata; r\n              reciproco (1/x).\n  F9          Cambia segno.\n  Esc         Cancella (C); Canc cancella la voce\n              (CE).\n  Ctrl+L      Cancella la memoria; Ctrl+R richiama;\n              Ctrl+M memorizza; Ctrl+P aggiunge alla\n              memoria.\n\nCopia (Ctrl+C) mette il display negli Appunti e Incolla (Ctrl+V)\ninserisce un numero dagli Appunti.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Clock"
+msgstr "Orologio"
+
+#: apps/accessories/help_topics.c
+msgid "Clock;calendar;time;date;analog;digital;month"
+msgstr "Orologio;calendario;ora;data;analogico;digitale;mese"
+
+#: apps/accessories/help_topics.c
+msgid "Clock\n\nClock shows an analog and a digital clock and a month calendar.\n\n  Left, Right     Move the selected day.\n  PgUp, PgDn      Show the previous or next month.\n  Home            Go back to today.\n\nTo change the time, date or time zone, use Control Panel > Date\nand Time (also reached by double-clicking the clock in the\ntaskbar).\n"
+msgstr "Orologio\n\nL'Orologio mostra un orologio analogico e uno digitale e un\ncalendario mensile.\n\n  Sinistra, Destra  Spostano il giorno selezionato.\n  Pag su, Pag giù   Mostrano il mese precedente o\n                    successivo.\n  Home              Torna a oggi.\n\nPer cambiare l'ora, la data o il fuso orario usare Pannello di\ncontrollo > Data/ora (si raggiunge anche con un doppio clic\nsull'orologio nella barra delle applicazioni).\n"
+
+#: apps/accessories/help_topics.c apps/accessories/quickview_main.c apps/accessories/quickview_view.c
+msgid "Quick View"
+msgstr "Visualizzazione rapida"
+
+#: apps/accessories/help_topics.c
+msgid "Quick View;preview;view a file;text;pictures;programs;Open File for Editing"
+msgstr "Visualizzazione rapida;anteprima;visualizza un file;testo;immagini;programmi;Apri file per la modifica"
+
+#: apps/accessories/help_topics.c
+msgid "Quick View\n\nQuick View shows a file without opening its program. Right-click\na text file, a picture or a program in Files or on the desktop\nand choose Quick View. You can also drop another file onto the\nQuick View window.\n\n  File > Open File for Editing   Opens the file in its program.\n  View > Increase Font (+)       Larger text.\n  View > Decrease Font (-)       Smaller text.\n  View > Page View               Wraps the text on a page.\n  Arrow keys, PgUp, PgDn         Scroll the text.\n\nPrograms are shown as a summary of their header. Very large text\nfiles are shown in part, with a notice in the status bar.\n"
+msgstr "Visualizzazione rapida\n\nLa Visualizzazione rapida mostra un file senza aprire il relativo\nprogramma. Fare clic con il pulsante destro su un file di testo,\nun'immagine o un programma in Files o sul desktop e scegliere\nVisualizzazione rapida. È anche possibile trascinare un altro file\nnella finestra della Visualizzazione rapida.\n\n  File > Apri file per la modifica\n      Apre il file nel suo programma.\n  Visualizza > Ingrandisci carattere (+)\n      Rende più grande il testo.\n  Visualizza > Riduci carattere (-)\n      Rende più piccolo il testo.\n  Visualizza > Vista pagina\n      Manda a capo il testo in una pagina.\n  Tasti freccia, Pag su, Pag giù\n      Scorrono il testo.\n\nI programmi vengono mostrati come riepilogo della loro intestazione.\nI file di testo molto grandi vengono mostrati in parte, con un\navviso nella barra di stato.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Serial Terminal"
+msgstr "Terminale seriale"
+
+#: apps/accessories/help_topics.c
+msgid "serial;COM;modem;dial;answer;phone;transfer;XMODEM;YMODEM;ZMODEM;Kermit"
+msgstr "seriale;COM;modem;chiama;rispondi;telefono;trasferimento;XMODEM;YMODEM;ZMODEM;Kermit"
+
+#: apps/accessories/help_topics.c
+msgid "Serial Terminal\n\nUse Call > Properties to choose a COM port, speed and framing.\nConnect opens a direct serial session. Call > Dial sends a phone\nnumber to a Hayes-compatible modem on that port; Answer Call\nanswers an incoming call. Disconnect drops DTR to hang up.\n\nPhone numbers accept digits, +, *, #, comma for a pause and W\nto wait for a dial tone. Initialization times out after five\nseconds; a call after sixty. Busy, no carrier and other failures\nappear in the status bar.\n\nFile > Save As keeps the connection in a .cserial file. Open\nor double-click that file to reconnect; a saved phone number\ndials the modem. File > New restores a direct COM connection.\nUse Transfer for text/capture or XMODEM. YMODEM, ZMODEM and\nKermit can send several selected files or receive into a folder.\nExisting receive files are kept. View also has flow control and\nAutomatic ZMODEM Receive, with a saved destination folder.\nThe native connection format is not a HyperTerminal .ht file.\n"
+msgstr "Terminale seriale\n\nUsare Chiama > Proprietà per scegliere una porta COM, la velocità e\nil formato dei dati. Connetti apre una sessione seriale diretta.\nChiama > Componi invia un numero di telefono a un modem compatibile\nHayes su quella porta; Rispondi alla chiamata risponde a una\nchiamata in arrivo. Disconnetti abbassa DTR per riagganciare.\n\nI numeri di telefono accettano cifre, +, *, #, la virgola per una\npausa e W per attendere il segnale di linea. L'inizializzazione\nscade dopo cinque secondi; una chiamata dopo sessanta. Occupato,\nassenza di portante e altri errori compaiono nella barra di stato.\n\nFile > Salva con nome mantiene la connessione in un file .cserial.\nAprire o fare doppio clic su quel file per riconnettersi; un numero\ndi telefono salvato chiama il modem. File > Nuovo ripristina una\nconnessione COM diretta. Usare Trasferisci per testo/acquisizione\no XMODEM. YMODEM, ZMODEM e Kermit possono inviare più file\nselezionati o ricevere in una cartella. I file di ricezione già\nesistenti vengono conservati. Visualizza offre anche il controllo\ndi flusso e la Ricezione ZMODEM automatica, con una cartella di\ndestinazione salvata.\nIl formato nativo della connessione non è un file .ht di\nHyperTerminal.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Briefcase;synchronize;portable;conflict;original;split"
+msgstr "Valigetta;sincronizza;portatile;conflitto;originale;separa"
+
+#: apps/accessories/help_topics.c
+msgid "Briefcase\n\nUse File > New Briefcase to select or create a folder, then Add\nFile to keep a portable copy of an original file. Open Briefcase\nopens an existing folder of relationships. Dragging files into\nthe window also adds them.\n\nRefresh checks the contents of both files. Update Selection or\nUpdate All copies the changed version over its unchanged partner.\nIf both files changed, select the file and choose which version\nto keep. Update All leaves conflicts for you to resolve.\n\nAn unavailable original never deletes the portable copy. A missing\nportable copy can be restored from the original. Split from\nOriginal keeps both files and stops tracking their relationship.\nFind Original shows the original file's location.\n\nAdd Folder tracks a directory tree, including empty folders.\nUp to 256 file or folder relationships are tracked. Conflicting\ntrees require choosing a whole version. Document-specific merging\nand the Windows Briefcase database format are not supported.\n"
+msgstr "Valigetta\n\nUsare File > Nuova valigetta per selezionare o creare una cartella,\nquindi Aggiungi file per mantenere una copia portatile di un file\noriginale. Apri valigetta apre una cartella di relazioni esistente.\nAnche il trascinamento di file nella finestra li aggiunge.\n\nAggiorna controlla il contenuto di entrambi i file. Aggiorna\nselezione o Aggiorna tutto copia la versione modificata sul file\ncorrispondente non modificato. Se sono cambiati entrambi i file,\nselezionare il file e scegliere quale versione mantenere.\nAggiorna tutto lascia i conflitti da risolvere.\n\nUn originale non disponibile non elimina mai la copia portatile. Una\ncopia portatile mancante può essere ripristinata dall'originale.\nSepara dall'originale mantiene entrambi i file e interrompe il\ncontrollo della loro relazione. Trova originale mostra la posizione\ndel file originale.\n\nAggiungi cartella tiene traccia di un albero di directory, comprese\nle cartelle vuote. Si possono tracciare fino a 256 relazioni tra\nfile o cartelle. Gli alberi in conflitto richiedono la scelta di\nun'intera versione. L'unione specifica dei documenti e il formato\ndel database Valigetta di Windows non sono supportati.\n"
+
+#: apps/accessories/help_topics.c apps/accessories/viewer_main.c apps/accessories/viewer_view.c
+msgid "Image Viewer"
+msgstr "Visualizzatore immagini"
+
+#: apps/accessories/help_topics.c
+msgid "Image Viewer;pictures;PNG;JPEG;BMP;GIF;TIFF;annotations;thumbnails;zoom;best fit"
+msgstr "Visualizzatore immagini;immagini;PNG;JPEG;BMP;GIF;TIFF;annotazioni;miniature;zoom;adatta alla finestra"
+
+#: apps/accessories/help_topics.c
+msgid "Image Viewer\n\nImage Viewer shows PNG, JPEG, BMP, GIF and TIFF pictures. Open a\npicture from File > Open or from Files; the other pictures in\nthe same folder follow.\n\n  PgUp, PgDn      Previous and next picture.\n  + and -         Zoom in and out.\n  F               Fit the picture to the window.\n  1               Actual size.\n  Arrow keys      Scroll a picture larger than the window.\n  Ctrl+PgUp/PgDn  Previous and next TIFF page.\n\nView > Page Thumbnails shows the document pages. Annotation\noffers Line, Rectangle, Highlight, Text, Color and Undo. Draw\non the picture after selecting a tool. Save As exports the\ncurrent page; Save All Pages as TIFF exports the document.\nAnnotations are flattened into saved pictures. Scanner\nacquisition is not available.\n"
+msgstr "Visualizzatore immagini\n\nIl Visualizzatore immagini mostra immagini PNG, JPEG, BMP, GIF e\nTIFF. Aprire un'immagine da File > Apri o da Files; seguono le\naltre immagini della stessa cartella.\n\n  Pag su, Pag giù  Immagine precedente e successiva.\n  + e -            Ingrandisce e riduce.\n  F                Adatta l'immagine alla finestra.\n  1                Dimensioni reali.\n  Tasti freccia    Scorrono un'immagine più grande\n                   della finestra.\n  Ctrl+Pag su/giù  Pagina TIFF precedente e\n                   successiva.\n\nVisualizza > Miniature pagina mostra le pagine del documento. Il\nmenu Annotazione offre Linea, Rettangolo, Evidenzia, Testo, Colore\ne Annulla. Disegnare sull'immagine dopo aver selezionato uno\nstrumento. Salva con nome esporta la pagina corrente; Salva tutte\nle pagine come TIFF esporta il documento. Le annotazioni vengono\nfuse nelle immagini salvate. L'acquisizione da scanner non è\ndisponibile.\n"
+
+#: apps/accessories/help_topics.c apps/accessories/mixer_main.c
+msgid "Volume Control"
+msgstr "Controllo volume"
+
+#: apps/accessories/help_topics.c
+msgid "Volume Control;volume;balance;mute;speakers"
+msgstr "Controllo volume;volume;bilanciamento;disattiva audio;altoparlanti"
+
+#: apps/accessories/help_topics.c
+msgid "Volume Control\n\nVolume Control sets the master volume, the left-right balance\nand mute. The speaker in the notification area offers a quick\nvolume slider with Mute.\n\n  Up, Down, PgUp, PgDn   Volume.\n  Left, Right            Balance.\n  M                      Mute or unmute.\n\nThe settings are kept after a restart. See Sound and volume.\n"
+msgstr "Controllo volume\n\nControllo volume imposta il volume principale, il bilanciamento\nsinistro-destro e la disattivazione dell'audio. L'altoparlante\nnell'area di notifica offre un cursore del volume rapido con\nDisattiva audio.\n\n  Su, Giù, Pag su, Pag giù   Volume.\n  Sinistra, Destra           Bilanciamento.\n  M                          Disattiva o riattiva\n                             l'audio.\n\nLe impostazioni vengono mantenute dopo il riavvio. Vedere Audio e\nvolume.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Character Map;characters;symbols;copy;font"
+msgstr "Mappa caratteri;caratteri;simboli;copia;carattere"
+
+#: apps/accessories/help_topics.c
+msgid "Character Map\n\nCharacter Map shows the characters of the system font. Click a\ncharacter to select it; click it again, or choose Select, to add\nit to the Characters to copy box. Copy puts that text on the\nclipboard to paste into another program.\n"
+msgstr "Mappa caratteri\n\nLa Mappa caratteri mostra i caratteri del tipo di carattere di\nsistema. Fare clic su un carattere per selezionarlo; fare di nuovo\nclic su di esso, oppure scegliere Seleziona, per aggiungerlo alla\ncasella Caratteri da copiare. Copia mette quel testo negli Appunti\nper incollarlo in un altro programma.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Music Player"
+msgstr "Lettore musicale"
+
+#: apps/accessories/help_topics.c
+msgid "Music Player;music;WAV;MP3;Ogg;playlist;play;pause;stop"
+msgstr "Lettore musicale;musica;WAV;MP3;Ogg;playlist;riproduci;pausa;stop"
+
+#: apps/accessories/help_topics.c
+msgid "Music Player\n\nMusic Player plays WAV, MP3 and Ogg Vorbis files and M3U\nplaylists.\n\nFile      Open a file, playlist or folder; Add Files or Add\n          Folder to the playlist; Save Playlist (Ctrl+S); Clear\n          Playlist.\nPlayback  Play, Pause, Stop, Previous (PgUp) and Next (PgDn).\n\nDouble-click an entry of the playlist to play it. Playback\ncontinues through the list. The master volume is set in Volume\nControl.\n"
+msgstr "Lettore musicale\n\nIl Lettore musicale riproduce file WAV, MP3 e Ogg Vorbis e playlist\nM3U.\n\nFile         Apre un file, una playlist o una\n             cartella; Aggiungi file o Aggiungi\n             cartella alla playlist; Salva playlist\n             (Ctrl+S); Cancella playlist.\nRiproduzione Riproduci, Pausa, Stop, Precedente (Pag su) e\n             Successivo (Pag giù).\n\nFare doppio clic su una voce della playlist per riprodurla. La\nriproduzione prosegue lungo l'elenco. Il volume principale si\nimposta in Controllo volume.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Registry Editor"
+msgstr "Editor del Registro di sistema"
+
+#: apps/accessories/help_topics.c
+msgid "Registry Editor;registry;key;value;string;integer;boolean;binary;import;export;find"
+msgstr "Editor del Registro di sistema;Registro di sistema;chiave;valore;stringa;intero;booleano;binario;importa;esporta;trova"
+
+#: apps/accessories/help_topics.c
+msgid "Registry Editor\n\nRegistry Editor shows and changes the registry, the settings\nstore of the system and its programs. Wrong changes can stop\nprograms from working: export a branch before editing it.\n\nThe tree on the left lists the roots: System, Desktop, Programs,\nUsers and Hardware. The values of the selected key are on the\nright.\n\nFile  Import merges a registry file, Export branch saves the\n      selected key and its subkeys, Refresh (F5) rereads.\nEdit  New key, string, integer, boolean or binary value; Edit\n      value; Delete; Find (Ctrl+F) and Find next (F3).\n"
+msgstr "Editor del Registro di sistema\n\nL'Editor del Registro di sistema mostra e modifica il Registro di\nsistema, l'archivio delle impostazioni del sistema e dei suoi\nprogrammi. Modifiche errate possono impedire il funzionamento dei\nprogrammi: esportare un ramo prima di modificarlo.\n\nL'albero a sinistra elenca le radici: System, Desktop, Programs,\nUsers e Hardware. I valori della chiave selezionata sono a destra.\n\nFile      Importa unisce un file del Registro,\n          Esporta ramo salva la chiave selezionata e\n          le sue sottochiavi, Aggiorna (F5) rilegge.\nModifica  Nuova chiave, nuovo valore stringa,\n          intero, booleano o binario; Modifica\n          valore; Elimina; Trova (Ctrl+F) e Trova\n          successivo (F3).\n"
+
+#: apps/accessories/help_topics.c
+msgid "Hardware Report"
+msgstr "Rapporto hardware"
+
+#: apps/accessories/help_topics.c
+msgid "Hardware Report;hardware;report;devices;drivers;PCI;save;rescue"
+msgstr "Rapporto hardware;hardware;rapporto;periferiche;driver;PCI;salva;ripristino"
+
+#: apps/accessories/help_topics.c
+msgid "Hardware Report\n\nHardware Report collects what CiukiOS found in the computer: the\nprocessor, memory, disks, display, network, audio and USB\ndevices, and which driver owns each. Use it to describe a\nproblem or to check that a machine is supported.\n\nSave writes the report as a text file; the file can be read in\nCiukNote or in this Help window.\n"
+msgstr "Rapporto hardware\n\nIl Rapporto hardware raccoglie ciò che CiukiOS ha trovato nel\ncomputer: processore, memoria, dischi, schermo, rete, audio e\nperiferiche USB, e quale driver gestisce ciascuna. Usarlo per\ndescrivere un problema o per verificare che una macchina sia\nsupportata.\n\nSalva scrive il rapporto in un file di testo; il file può essere\nletto in CiukNote o in questa finestra della Guida.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Terminal"
+msgstr "Terminale"
+
+#: apps/accessories/help_topics.c
+msgid "Terminal;command prompt;commands;DIR;CD;COPY;DEL;TYPE;Lua;shell;batch"
+msgstr "Terminale;prompt dei comandi;comandi;DIR;CD;COPY;DEL;TYPE;Lua;shell;batch"
+
+#: apps/accessories/help_topics.c
+msgid "Terminal\n\nTerminal is a command prompt in a window.\n\nDIR/ls [path]          CD/cd [path|Computer]\nCOPY/cp src dst        MOVE/mv src dst     REN src dst\nDEL/rm files           MD/mkdir dir        RD/rmdir dir\nTYPE/cat files         CLS/clear           ECHO text\nVER  HELP  EXIT        START program [file]\nNET                    AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY             MEM\nDATE  TIME             SHUTDOWN            REBOOT\nLUA [script.lua args]  script.lua [args]\n\nQuote paths with spaces; * and ? match names. Tab completes a\npath, Up and Down recall the history, PgUp and PgDn scroll.\nCtrl+C copies the selection or interrupts a command; Ctrl+V\npastes. Right-click for Copy, Clear and Help.\n"
+msgstr "Terminale\n\nIl Terminale è un prompt dei comandi in una finestra.\n\nDIR/ls [percorso]      CD/cd [percorso|Computer]\nCOPY/cp orig dest      MOVE/mv orig dest   REN orig dest\nDEL/rm file            MD/mkdir cartella   RD/rmdir cartella\nTYPE/cat file          CLS/clear           ECHO testo\nVER  HELP  EXIT        START programma [file]\nNET                    AUDIO [volume 0..100|mute|unmute]\nTASKS [KILL pid]       DISPLAY             MEM\nDATE  TIME             SHUTDOWN            REBOOT\nLUA [script.lua arg]   script.lua [arg]\n\nRacchiudere tra virgolette i percorsi con spazi; * e ? sostituiscono\nparti dei nomi. Tab completa un percorso, Su e Giù richiamano la\ncronologia, Pag su e Pag giù scorrono. Ctrl+C copia la selezione o\ninterrompe un comando; Ctrl+V incolla. Fare clic con il pulsante\ndestro per Copia, Cancella e Guida.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Graphics Demo"
+msgstr "Demo grafica"
+
+#: apps/accessories/help_topics.c
+msgid "Graphics Demo;graphics;benchmark;acceleration;display;test"
+msgstr "Demo grafica;grafica;benchmark;accelerazione;schermo;prova"
+
+#: apps/accessories/help_topics.c
+msgid "Graphics Demo\n\nGraphics Demo draws animated scenes and measures the display:\na screen-size fill, a 256 x 256 copy and a screen-size 8 x 8\npattern. It shows whether the display driver accelerates\ndrawing. Close the window to stop it.\n"
+msgstr "Demo grafica\n\nLa Demo grafica disegna scene animate e misura lo schermo: un\nriempimento a tutto schermo, una copia 256 x 256 e un motivo 8 x 8\na tutto schermo. Mostra se il driver dello schermo accelera il\ndisegno. Chiudere la finestra per interromperla.\n"
+
+#: apps/accessories/help_topics.c
+msgid "DOS Window"
+msgstr "Finestra DOS"
+
+#: apps/accessories/help_topics.c
+msgid "DOS Window;dosbox;DOS;CiukiDOS;virtual machine;games;keyboard;mouse;full screen"
+msgstr "Finestra DOS;dosbox;DOS;CiukiDOS;macchina virtuale;giochi;tastiera;mouse;schermo intero"
+
+#: apps/accessories/help_topics.c
+msgid "DOS Window\n\nThe DOS window runs one CiukiDOS virtual machine. Click inside\nit to give it the keyboard and mouse; press Alt+Tab or click\nanother window to leave. F1 and the other keys go to the DOS\nprogram, not to Help, while the window has the focus.\n\nClosing the window ends the machine; the window asks first when\na program is running. Programs > Games opens the window and\nstarts a bundled game; to start your own, type its name at the\nDOS prompt.\n\nA game starts full screen when it switches to a graphics mode;\nits text screens and the DOS prompt stay in the window. Alt+Enter\nswitches between full screen and the window, and the window\nremembers the choice for that program. Properties > Screen in the\nwindow's toolbar, or in the program file's Properties, sets it.\nIf the display cannot show the game full screen, it keeps\nrunning in the window.\n"
+msgstr "Finestra DOS\n\nLa finestra DOS esegue una macchina virtuale CiukiDOS. Fare clic\nal suo interno per darle la tastiera e il mouse; premere Alt+Tab o\nfare clic su un'altra finestra per uscire. F1 e gli altri tasti\nvanno al programma DOS, non alla Guida, finché la finestra ha il\nfocus.\n\nLa chiusura della finestra termina la macchina; la finestra chiede\nconferma se è in esecuzione un programma. Programmi > Giochi apre\nla finestra e avvia un gioco incluso; per avviare un proprio\nprogramma digitarne il nome al prompt DOS.\n\nUn gioco si avvia a schermo intero quando passa a una modalità\ngrafica; le schermate di testo e il prompt DOS restano nella\nfinestra. Alt+Invio passa dallo schermo intero alla finestra e\nviceversa, e la finestra ricorda la scelta per quel programma.\nProprietà > Schermo nella barra degli strumenti della finestra, o\nnelle Proprietà del file del programma, la imposta. Se lo schermo\nnon può mostrare il gioco a schermo intero, questo continua a\ngirare nella finestra.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Lua"
+msgstr "Lua"
+
+#: apps/accessories/help_topics.c
+msgid "Lua;script;scripting;interpreter;.lua"
+msgstr "Lua;script;scripting;interprete;.lua"
+
+#: apps/accessories/help_topics.c
+msgid "Lua\n\nThe Lua 5.4 interpreter runs scripts. Start it from Terminal:\n\n  LUA script.lua args    runs a script\n  LUA                    interactive mode; .exit leaves it\n\nA file ending in .lua can also be run by its name.\n"
+msgstr "Lua\n\nL'interprete Lua 5.4 esegue script. Avviarlo dal Terminale:\n\n  LUA script.lua arg   esegue uno script\n  LUA                  modalità interattiva; .exit\n                       per uscire\n\nUn file con estensione .lua può anche essere eseguito dal suo nome.\n"
+
+#: apps/accessories/help_topics.c
+msgid "NetSurf"
+msgstr "NetSurf"
+
+#: apps/accessories/help_topics.c
+msgid "NetSurf;browser;web;internet;address;links;pages;download"
+msgstr "NetSurf;browser;web;internet;indirizzo;collegamenti;pagine;download"
+
+#: apps/accessories/help_topics.c
+msgid "NetSurf\n\nNetSurf is the web browser. Type an address in the address bar\nand press Enter; click a link to follow it. The Back and Forward\nbuttons move through the pages you have seen. The network\nadapter must be connected: see Control Panel > Network.\n"
+msgstr "NetSurf\n\nNetSurf è il browser Web. Digitare un indirizzo nella barra degli\nindirizzi e premere Invio; fare clic su un collegamento per\nseguirlo. I pulsanti Indietro e Avanti scorrono le pagine già\nviste. La scheda di rete deve essere connessa: vedere Pannello di\ncontrollo > Rete.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Ciuki Demo"
+msgstr "Ciuki Demo"
+
+#: apps/accessories/help_topics.c
+msgid "Ciuki Demo;demo;portrait;graphics"
+msgstr "Ciuki Demo;demo;ritratto;grafica"
+
+#: apps/accessories/help_topics.c
+msgid "Ciuki Demo\n\nCiuki Demo is a small window that shows the Ciuki portrait. It\nalso checks that the desktop and the graphics path work.\n"
+msgstr "Ciuki Demo\n\nCiuki Demo è una piccola finestra che mostra il ritratto di Ciuki.\nVerifica inoltre che il desktop e il percorso grafico funzionino.\n"
+
+#: apps/accessories/help_topics.c
+msgctxt "help book"
+msgid "Troubleshooting"
+msgstr "Risoluzione dei problemi"
+
+#: apps/accessories/help_topics.c
+msgid "troubleshooting;problems;trouble;repair;Safe mode"
+msgstr "risoluzione dei problemi;problemi;guasti;ripristino;Modalità provvisoria"
+
+#: apps/accessories/help_topics.c
+msgid "Troubleshooting\n\nChoose the problem that matches yours:\n  A program is not responding\n  There is no sound\n  The screen looks wrong\n  A DOS game will not start\n  The network does not work\n  Files or the disk give errors\n\nSafe mode: choose it in the boot menu to start without drivers\nthat failed before.\n"
+msgstr "Risoluzione dei problemi\n\nScegliere il problema che corrisponde al proprio:\n  Un programma non risponde\n  Non c'è audio\n  Lo schermo non è visualizzato correttamente\n  Un gioco DOS non si avvia\n  La rete non funziona\n  File o disco restituiscono errori\n\nModalità provvisoria: sceglierla nel menu di avvio per avviare il\nsistema senza i driver che hanno causato errori in precedenza.\n"
+
+#: apps/accessories/help_topics.c
+msgid "A program is not responding"
+msgstr "Un programma non risponde"
+
+#: apps/accessories/help_topics.c
+msgid "not responding;hung;frozen;End Task;Task Manager;pointer;keyboard"
+msgstr "non risponde;bloccato;Termina operazione;Gestione attività;puntatore;tastiera"
+
+#: apps/accessories/help_topics.c
+msgid "A program is not responding\n\n1. Wait a few seconds: a program busy with a long job may\n   answer in a moment.\n2. Open Task Manager (Ctrl+Alt+Del, or Start > Settings), choose\n   the program on the Applications tab and click End Task.\n   Unsaved work in that program is lost.\n3. If the pointer or the keyboard stops, press and release Alt,\n   then click the desktop; the desktop repairs held keys and\n   buttons.\n4. If the whole desktop does not answer, restart the computer\n   and, if it happens again, start in Safe mode.\n"
+msgstr "Un programma non risponde\n\n1. Attendere qualche secondo: un programma impegnato\n   in un lavoro lungo può rispondere tra poco.\n2. Aprire Gestione attività (Ctrl+Alt+Canc, oppure\n   Avvio > Impostazioni), scegliere il programma\n   nella scheda Applicazioni e fare clic su Termina\n   operazione. Il lavoro non salvato in quel\n   programma andrà perso.\n3. Se il puntatore o la tastiera smettono di\n   funzionare, premere e rilasciare Alt, quindi fare\n   clic sul desktop; il desktop ripristina i tasti e\n   i pulsanti rimasti premuti.\n4. Se l'intero desktop non risponde, riavviare il\n   computer e, se il problema si ripresenta, avviare\n   in Modalità provvisoria.\n"
+
+#: apps/accessories/help_topics.c
+msgid "There is no sound"
+msgstr "Non c'è audio"
+
+#: apps/accessories/help_topics.c
+msgid "no sound;silent;mute;volume;speakers;audio;AC'97"
+msgstr "nessun audio;muto;disattiva audio;volume;altoparlanti;audio;AC'97"
+
+#: apps/accessories/help_topics.c
+msgid "There is no sound\n\n1. Check that the speakers are on, plugged in and turned up.\n2. Open Volume Control and make sure Mute is clear and the\n   volume is above zero.\n3. Open Control Panel > Sounds and Audio and play a sound from\n   the list; the Hardware Report shows whether an audio device\n   was found.\n4. DOS games use their own sound settings: choose Sound Blaster\n   16 in the game's setup.\n"
+msgstr "Non c'è audio\n\n1. Controllare che gli altoparlanti siano accesi,\n   collegati e con il volume alzato.\n2. Aprire Controllo volume e verificare che\n   Disattiva audio sia deselezionato e che il volume\n   sia superiore a zero.\n3. Aprire Pannello di controllo > Suoni e audio e\n   riprodurre un suono dall'elenco; il Rapporto\n   hardware mostra se è stata trovata una periferica\n   audio.\n4. I giochi DOS usano le proprie impostazioni audio:\n   scegliere Sound Blaster 16 nella configurazione\n   del gioco.\n"
+
+#: apps/accessories/help_topics.c
+msgid "The screen looks wrong"
+msgstr "Lo schermo non è visualizzato correttamente"
+
+#: apps/accessories/help_topics.c
+msgid "display;screen;resolution;colours;flicker;black screen;monitor"
+msgstr "schermo;risoluzione;colori;sfarfallio;schermo nero;monitor"
+
+#: apps/accessories/help_topics.c
+msgid "The screen looks wrong\n\n1. Open Control Panel > Display > Settings and choose a\n   resolution that the monitor supports; CiukiOS asks you to\n   confirm within 15 seconds or goes back to the old mode.\n2. If the picture is unreadable, restart and choose Safe mode\n   in the boot menu, then choose the resolution again.\n3. Wrong colours or a garbled wallpaper: choose another one on\n   the Background page.\n"
+msgstr "Lo schermo non è visualizzato correttamente\n\n1. Aprire Pannello di controllo > Schermo >\n   Impostazioni e scegliere una risoluzione\n   supportata dal monitor; CiukiOS chiede di\n   confermare entro 15 secondi, altrimenti torna\n   alla modalità precedente.\n2. Se l'immagine è illeggibile, riavviare e\n   scegliere la Modalità provvisoria nel menu di\n   avvio, quindi scegliere di nuovo la risoluzione.\n3. Colori errati o sfondo alterato: scegliere un\n   altro sfondo nella pagina Sfondo.\n"
+
+#: apps/accessories/help_topics.c
+msgid "A DOS game will not start"
+msgstr "Un gioco DOS non si avvia"
+
+#: apps/accessories/help_topics.c
+msgid "DOS game;game;will not start;memory;sound;crash;dosbox"
+msgstr "gioco DOS;gioco;non si avvia;memoria;audio;arresto anomalo;dosbox"
+
+#: apps/accessories/help_topics.c
+msgid "A DOS game will not start\n\n1. Check the file name at the DOS prompt: DIR shows the files\n   of the folder, then type the program's name.\n2. Set the game's sound to Sound Blaster 16 (port 220, IRQ 7,\n   DMA 1) and its music to OPL3 / Adlib.\n3. Close other windows first: the DOS window needs memory.\n4. Games are not included with CiukiOS except the shareware\n   games in Programs > Games.\n"
+msgstr "Un gioco DOS non si avvia\n\n1. Controllare il nome del file al prompt DOS: DIR\n   mostra i file della cartella, quindi digitare il\n   nome del programma.\n2. Impostare l'audio del gioco su Sound Blaster 16\n   (porta 220, IRQ 7, DMA 1) e la musica su OPL3 /\n   Adlib.\n3. Chiudere prima le altre finestre: la finestra DOS\n   richiede memoria.\n4. CiukiOS non include giochi, a eccezione dei\n   giochi shareware in Programmi > Giochi.\n"
+
+#: apps/accessories/help_topics.c
+msgid "The network does not work"
+msgstr "La rete non funziona"
+
+#: apps/accessories/help_topics.c
+msgid "network;Internet;adapter;address;DHCP;cable;browser"
+msgstr "rete;Internet;scheda;indirizzo;DHCP;cavo;browser"
+
+#: apps/accessories/help_topics.c
+msgid "The network does not work\n\n1. Check that the network cable is plugged in at both ends.\n2. Open Control Panel > Network: the adapter must be listed\n   and connected, with an address. The NET command in Terminal\n   shows the same.\n3. If no adapter is listed, the Hardware Report shows whether\n   the network device was found and which driver owns it.\n"
+msgstr "La rete non funziona\n\n1. Controllare che il cavo di rete sia collegato a\n   entrambe le estremità.\n2. Aprire Pannello di controllo > Rete: la scheda\n   deve essere elencata e connessa, con un\n   indirizzo. Il comando NET nel Terminale mostra le\n   stesse informazioni.\n3. Se non è elencata alcuna scheda, il Rapporto\n   hardware mostra se la periferica di rete è stata\n   trovata e quale driver la gestisce.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Files or the disk give errors"
+msgstr "File o disco restituiscono errori"
+
+#: apps/accessories/help_topics.c
+msgid "disk;errors;file;cannot be read;scandisk;FAT32;full"
+msgstr "disco;errori;file;impossibile leggere;scandisk;FAT32;pieno"
+
+#: apps/accessories/help_topics.c
+msgid "Files or the disk give errors\n\n1. A file that cannot be read may be on a removable disk that\n   has been taken out: put it back, or copy the file first.\n2. Remove USB sticks and cards with Safely Remove (Files or\n   Control Panel > Storage) so that nothing is lost.\n3. A full disk refuses new files: empty the Recycle Bin and\n   delete files you no longer need.\n4. Always shut down with Start > Shut Down, so that everything\n   is written to the disk first.\n"
+msgstr "File o disco restituiscono errori\n\n1. Un file che non può essere letto potrebbe\n   trovarsi su un disco rimovibile che è stato\n   estratto: reinserirlo oppure copiare prima il\n   file.\n2. Rimuovere le chiavette USB e le schede con\n   Rimozione sicura (Files o Pannello di controllo >\n   Archiviazione) per non perdere dati.\n3. Un disco pieno rifiuta nuovi file: svuotare il\n   Cestino ed eliminare i file non più necessari.\n4. Chiudere sempre il sistema con Avvio > Chiudi\n   sessione, in modo che tutto venga prima scritto\n   sul disco.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Startup and shutdown problems"
+msgstr "Problemi di avvio e arresto"
+
+#: apps/accessories/help_topics.c
+msgid "startup;shutdown;boot;restart;recovery"
+msgstr "avvio;arresto;boot;riavvio;ripristino"
+
+#: apps/accessories/help_topics.c
+msgid "Startup and shutdown problems\n\nSelect the troubleshooter below. It asks when the problem began and helps\nyou compare a failed startup with a working configuration. Record the last\nboot message and save your work before restarting or changing a driver.\n"
+msgstr "Problemi di avvio e arresto\n\nSelezionare la procedura guidata di risoluzione qui sotto. Chiede\nquando è iniziato il problema e aiuta a confrontare un avvio non\nriuscito con una configurazione funzionante. Annotare l'ultimo\nmessaggio di avvio e salvare il lavoro prima di riavviare o di\ncambiare un driver.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Not enough memory"
+msgstr "Memoria insufficiente"
+
+#: apps/accessories/help_topics.c
+msgid "memory;resources;allocation;programs"
+msgstr "memoria;risorse;allocazione;programmi"
+
+#: apps/accessories/help_topics.c
+msgid "Not enough memory\n\nSelect the troubleshooter below. Check whether closing unused programs\nallows the operation to finish. Save work before closing a program. Compare\nthe program's requirements with Hardware Report and record the exact error.\n"
+msgstr "Memoria insufficiente\n\nSelezionare la procedura guidata di risoluzione qui sotto.\nVerificare se la chiusura dei programmi inutilizzati consente di\ncompletare l'operazione. Salvare il lavoro prima di chiudere un\nprogramma. Confrontare i requisiti del programma con il Rapporto\nhardware e annotare l'errore esatto.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Printing problems"
+msgstr "Problemi di stampa"
+
+#: apps/accessories/help_topics.c
+msgid "printing;printer;paper;port;test page"
+msgstr "stampa;stampante;carta;porta;pagina di prova"
+
+#: apps/accessories/help_topics.c
+msgid "Printing problems\n\nSelect the troubleshooter below. First distinguish a printer fault from\na connection or program problem by printing the printer's own test page.\nThen check its port and try a short document in another program.\n"
+msgstr "Problemi di stampa\n\nSelezionare la procedura guidata di risoluzione qui sotto. Per\nprima cosa distinguere un guasto della stampante da un problema di\nconnessione o di programma stampando la pagina di prova della\nstampante. Quindi controllare la porta e provare un breve\ndocumento in un altro programma.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Hardware conflicts"
+msgstr "Conflitti hardware"
+
+#: apps/accessories/help_topics.c
+msgid "hardware;conflicts;resources;devices;driver"
+msgstr "hardware;conflitti;risorse;periferiche;driver"
+
+#: apps/accessories/help_topics.c
+msgid "Hardware conflicts\n\nSelect the troubleshooter below. Compare Hardware Report with the device\ndocumentation and the last working configuration. Record device and driver\nchanges. Turn the power off before moving internal hardware.\n"
+msgstr "Conflitti hardware\n\nSelezionare la procedura guidata di risoluzione qui sotto.\nConfrontare il Rapporto hardware con la documentazione della\nperiferica e con l'ultima configurazione funzionante. Annotare le\nmodifiche a periferiche e driver. Spegnere il computer prima di\nspostare componenti interni.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Windows game graphics problems"
+msgstr "Problemi grafici dei giochi Windows"
+
+#: apps/accessories/help_topics.c
+msgid "graphics;Windows games;DirectX;OpenGL;display"
+msgstr "grafica;giochi Windows;DirectX;OpenGL;schermo"
+
+#: apps/accessories/help_topics.c
+msgid "Windows game graphics problems\n\nSelect the troubleshooter below. Determine whether the problem affects one\ngame or several. Check the game's required graphics API and the supported\nadapter and display mode. Record the exact error before changing settings.\n"
+msgstr "Problemi grafici dei giochi Windows\n\nSelezionare la procedura guidata di risoluzione qui sotto.\nStabilire se il problema riguarda un solo gioco o più giochi.\nControllare l'API grafica richiesta dal gioco, la scheda e la\nmodalità dello schermo supportate. Annotare l'errore esatto prima\ndi modificare le impostazioni.\n"
+
+#: apps/accessories/help_topics.c
+msgid "About CiukiOS"
+msgstr "Informazioni su CiukiOS"
+
+#: apps/accessories/help_topics.c
+msgctxt "help book"
+msgid "Reference"
+msgstr "Riferimenti"
+
+#: apps/accessories/help_topics.c
+msgid "About;version;copyright;Ciuki;licence"
+msgstr "Informazioni su;versione;copyright;Ciuki;licenza"
+
+#: apps/accessories/help_topics.c
+msgid "About CiukiOS\n\nCiukiOS - Classic computing, one woof at a time.\nVersion 0.9.2 pre-alpha\n\nDedicated to Ciuki\n\nIn loving memory of Ciuk (Ciuki), the beloved dog behind\nCiukiOS. Though you are no longer here, your memory lives on\nevery time this system starts.\n\nCopyright Alcybercloud.it and the CiukiOS contributors.\nThe kernel is GPL-2.0-only; desktop programs and libdeskui\nare MIT.\n"
+msgstr "Informazioni su CiukiOS\n\nCiukiOS - Classic computing, one woof at a time.\nVersione 0.9.2 pre-alpha\n\nDedicato a Ciuki\n\nIn ricordo affettuoso di Ciuk (Ciuki), il cane amatissimo dietro\nCiukiOS. Anche se non sei più qui, il tuo ricordo vive ogni volta\nche questo sistema si avvia.\n\nCopyright Alcybercloud.it e i collaboratori di CiukiOS.\nIl kernel è GPL-2.0-only; i programmi del desktop e libdeskui\nsono MIT.\n"
+
+#: apps/accessories/help_topics.c
+msgid "Credits and licences"
+msgstr "Riconoscimenti e licenze"
+
+#: apps/accessories/help_topics.c
+msgid "credits;licences;licenses;Tango;stb_image;Lua;newlib;copyright"
+msgstr "riconoscimenti;licenze;Tango;stb_image;Lua;newlib;copyright"
+
+#: apps/accessories/help_topics.c
+msgid "Credits and licences\n\nTango Icon Theme 0.8.90         Public Domain (assets/icons)\nstb_image v2.30, Sean Barrett   MIT or Public Domain\n                                (/system/licenses/stb_image.txt)\nLua 5.4.8                       MIT (/system/licenses)\nnewlib                          BSD-style (/system/licenses)\nCiukiDOS                        FreeDOS components, GPL\n\nThe Ciuki portrait and photograph are project assets of\nCiukiOS; the code licences do not cover them.\n"
+msgstr "Riconoscimenti e licenze\n\nTango Icon Theme 0.8.90         Pubblico dominio (assets/icons)\nstb_image v2.30, Sean Barrett   MIT o pubblico dominio\n                                (/system/licenses/stb_image.txt)\nLua 5.4.8                       MIT (/system/licenses)\nnewlib                          Di tipo BSD (/system/licenses)\nCiukiDOS                        Componenti FreeDOS, GPL\n\nIl ritratto e la fotografia di Ciuki sono risorse del progetto\nCiukiOS; le licenze del codice non le riguardano.\n"
+
+#: apps/accessories/help_view.c
+msgid "The previous help file or topic could not be reopened."
+msgstr "Impossibile riaprire il file o l'argomento precedente della Guida."
+
+#: apps/accessories/help_view.c
+#, c-format
+msgid "The file cannot be shown:\n%.200s\n%s"
+msgstr "Impossibile visualizzare il file:\n%.200s\n%s"
+
+#: apps/accessories/help_view.c
+msgid "It is larger than 60 KB."
+msgstr "Supera i 60 KB."
+
+#: apps/accessories/help_view.c
+msgid "It is not a text file."
+msgstr "Non è un file di testo."
+
+#: apps/accessories/help_view.c
+msgid "The file was not found."
+msgstr "File non trovato."
+
+#: apps/accessories/help_view.c
+msgid "It could not be read."
+msgstr "Impossibile leggerlo."
+
+#: apps/accessories/help_view.c
+msgid "Type a word to search for."
+msgstr "Digitare una parola da cercare."
+
+#: apps/accessories/help_view.c
+msgid "No topics found."
+msgstr "Nessun argomento trovato."
+
+#: apps/accessories/help_view.c
+#, c-format
+msgid "%u topic found."
+msgid_plural "%u topics found."
+msgstr[0] "%u argomento trovato."
+msgstr[1] "%u argomenti trovati."
+
+#: apps/accessories/help_view.c
+msgctxt "menu:help-file"
+msgid "&Back"
+msgstr "&Indietro"
+
+#: apps/accessories/help_view.c
+msgctxt "menu:help-file"
+msgid "&Open..."
+msgstr "&Apri..."
+
+#: apps/accessories/help_view.c
+msgctxt "menu:help-file"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/accessories/help_view.c
+msgctxt "menu:help-edit"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/accessories/help_view.c
+msgctxt "menu:help-edit"
+msgid "Select &All"
+msgstr "Seleziona tutt&o"
+
+#: apps/accessories/help_view.c
+msgctxt "menu:help-help"
+msgid "&Using Help"
+msgstr "&Uso della Guida"
+
+#: apps/accessories/help_view.c
+msgctxt "menu:help-help"
+msgid "&About CiukiOS Help"
+msgstr "&Informazioni sulla Guida di CiukiOS"
+
+#: apps/accessories/help_view.c
+msgctxt "menu:help-bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/accessories/help_view.c
+msgctxt "menu:help-bar"
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/accessories/help_view.c
+msgctxt "menu:help-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/accessories/help_view.c
+msgid "&Back"
+msgstr "&Indietro"
+
+#: apps/accessories/help_view.c
+msgid "Back to the previous topic"
+msgstr "Torna all'argomento precedente"
+
+#: apps/accessories/help_view.c
+msgid "Returns to the topic you read before this one."
+msgstr "Torna all'argomento letto prima di questo."
+
+#: apps/accessories/help_view.c
+msgid "Contents"
+msgstr "Sommario"
+
+#: apps/accessories/help_view.c
+msgid "Index"
+msgstr "Indice"
+
+#: apps/accessories/help_view.c
+msgid "Search"
+msgstr "Trova"
+
+#: apps/accessories/help_view.c
+msgid "Books hold the topics. Click a topic to read it; press Enter or double-click a book to open it."
+msgstr "I libri contengono gli argomenti. Fare clic su un argomento per leggerlo; premere Invio o fare doppio clic su un libro per aprirlo."
+
+#: apps/accessories/help_view.c
+msgid "Type the first letters of a word to find it in the index list."
+msgstr "Digitare le prime lettere di una parola per cercarla nell'elenco dell'indice."
+
+#: apps/accessories/help_view.c
+msgid "Click an entry to read its topic."
+msgstr "Fare clic su una voce per leggere il relativo argomento."
+
+#: apps/accessories/help_view.c
+msgid "Type the words to look for. A topic is listed when it contains every word."
+msgstr "Digitare le parole da cercare. Un argomento viene elencato se le contiene tutte."
+
+#: apps/accessories/help_view.c
+msgid "List &Topics"
+msgstr "Elenca &argomenti"
+
+#: apps/accessories/help_view.c
+msgid "Search all topics"
+msgstr "Cerca in tutti gli argomenti"
+
+#: apps/accessories/help_view.c
+msgid "Lists the topics that contain every word you typed."
+msgstr "Elenca gli argomenti che contengono tutte le parole digitate."
+
+#: apps/accessories/help_view.c
+msgid "Topics found"
+msgstr "Argomenti trovati"
+
+#: apps/accessories/help_view.c
+msgid "Click a topic to read it."
+msgstr "Fare clic su un argomento per leggerlo."
+
+#: apps/accessories/help_view.c
+msgid "Related topics"
+msgstr "Argomenti correlati"
+
+#: apps/accessories/help_view.c
+msgid "Links"
+msgstr "Collegamenti"
+
+#: apps/accessories/help_view.c
+msgid "Open a related topic"
+msgstr "Apri un argomento correlato"
+
+#: apps/accessories/help_view.c
+msgid "Select a link and press Enter or double-click to open it. Back returns to the previous topic."
+msgstr "Selezionare un collegamento e premere Invio o fare doppio clic per aprirlo. Indietro torna all'argomento precedente."
+
+#: apps/accessories/help_view.c
+msgid "< &Back"
+msgstr "< &Indietro"
+
+#: apps/accessories/help_view.c apps/accessories/help_wizard.c
+msgid "&Next >"
+msgstr "&Avanti >"
+
+#: apps/accessories/help_view.c
+msgid "&Yes"
+msgstr "&Sì"
+
+#: apps/accessories/help_view.c
+msgid "&No"
+msgstr "&No"
+
+#: apps/accessories/help_view.c
+msgid "This help command or link is not supported."
+msgstr "Questo comando o collegamento della Guida non è supportato."
+
+#: apps/accessories/help_view.c
+msgid "The help file could not be opened."
+msgstr "Impossibile aprire il file della Guida."
+
+#: apps/accessories/help_view.c apps/accessories/viewer_view.c
+msgid "Open"
+msgstr "Apri"
+
+#: apps/accessories/help_view.c
+msgid "About CiukiOS Help"
+msgstr "Informazioni sulla Guida di CiukiOS"
+
+#: apps/accessories/help_view.c
+msgid "CiukiOS Help - Classic computing, one woof at a time.\nContents, Index, Search, troubleshooters and Windows help files.\nViewer: MIT. CHM/LZX decoder: libmspack, LGPL 2.1. See /system/licenses for notices."
+msgstr "Guida di CiukiOS - Classic computing, one woof at a time.\nSommario, Indice, Trova, procedure guidate di risoluzione dei problemi e file della Guida di Windows.\nVisualizzatore: MIT. Decodificatore CHM/LZX: libmspack, LGPL 2.1. Per le note legali vedere /system/licenses."
+
+#: apps/accessories/help_wizard.c
+msgid "Does the problem happen in another program?"
+msgstr "Il problema si verifica anche in un altro programma?"
+
+#: apps/accessories/help_wizard.c
+msgid "The problem may affect a shared component. Open Hardware Report and compare the drivers in use."
+msgstr "Il problema potrebbe riguardare un componente condiviso. Aprire il Rapporto hardware e confrontare i driver in uso."
+
+#: apps/accessories/help_wizard.c
+msgid "The problem is limited to this program. Save other work, then close it in Task Manager and start it again."
+msgstr "Il problema è limitato a questo programma. Salvare il lavoro negli altri programmi, quindi chiuderlo da Gestione attività e riavviarlo."
+
+#: apps/accessories/help_wizard.c
+msgid "After restarting the program, can you complete the operation?"
+msgstr "Dopo aver riavviato il programma, è possibile completare l'operazione?"
+
+#: apps/accessories/help_wizard.c
+msgid "Is the master volume muted or at zero?"
+msgstr "Il volume principale è disattivato o a zero?"
+
+#: apps/accessories/help_wizard.c
+msgid "Open Volume Control. Clear Mute and raise Master and Wave. Check the speaker cable and volume."
+msgstr "Aprire Controllo volume. Deselezionare Disattiva audio e alzare Principale e Wave. Controllare il cavo degli altoparlanti e il loro volume."
+
+#: apps/accessories/help_wizard.c
+msgid "Check Wave volume and the output connector. Try a known sound in another program; inspect the audio device in Hardware Report."
+msgstr "Controllare il volume Wave e il connettore di uscita. Provare un suono noto in un altro programma; esaminare la periferica audio nel Rapporto hardware."
+
+#: apps/accessories/help_wizard.c
+msgid "After checking the volume and connection, can you hear sound?"
+msgstr "Dopo aver controllato il volume e il collegamento, si sente l'audio?"
+
+#: apps/accessories/help_wizard.c
+msgid "Did the problem start after changing the display mode?"
+msgstr "Il problema è iniziato dopo aver cambiato la modalità dello schermo?"
+
+#: apps/accessories/help_wizard.c
+msgid "Open Display settings. Select the previous supported mode and confirm only if the picture is readable."
+msgstr "Aprire le impostazioni dello schermo. Selezionare la modalità supportata precedente e confermare solo se l'immagine è leggibile."
+
+#: apps/accessories/help_wizard.c
+msgid "Check the monitor connection and its controls. Inspect the display adapter in Hardware Report and try a supported lower resolution."
+msgstr "Controllare il collegamento del monitor e i suoi comandi. Esaminare la scheda video nel Rapporto hardware e provare una risoluzione inferiore supportata."
+
+#: apps/accessories/help_wizard.c
+msgid "Is the screen readable in the supported mode?"
+msgstr "Lo schermo è leggibile nella modalità supportata?"
+
+#: apps/accessories/help_wizard.c
+msgid "Does the program run from the DOS prompt?"
+msgstr "Il programma funziona dal prompt DOS?"
+
+#: apps/accessories/help_wizard.c
+msgid "Check its working directory, sound configuration and required data files. Compare the settings used when it ran."
+msgstr "Controllare la sua cartella di lavoro, la configurazione audio e i file di dati necessari. Confrontare le impostazioni usate quando funzionava."
+
+#: apps/accessories/help_wizard.c
+msgid "Read the game's requirements. Check its files and conventional/extended memory requirements in the DOS session."
+msgstr "Leggere i requisiti del gioco. Controllare i suoi file e i requisiti di memoria convenzionale/estesa nella sessione DOS."
+
+#: apps/accessories/help_wizard.c
+msgid "Does the game start with the required files and settings?"
+msgstr "Il gioco si avvia con i file e le impostazioni richiesti?"
+
+#: apps/accessories/help_wizard.c
+msgid "Is the network cable connected and is link detected?"
+msgstr "Il cavo di rete è collegato e il collegamento viene rilevato?"
+
+#: apps/accessories/help_wizard.c
+msgid "Check the IP address, subnet mask and gateway. Try an address on the local network before testing DNS names."
+msgstr "Controllare indirizzo IP, subnet mask e gateway. Provare un indirizzo della rete locale prima di verificare i nomi DNS."
+
+#: apps/accessories/help_wizard.c
+msgid "Connect the cable and check the switch port. Inspect the network device and link status before changing IP settings."
+msgstr "Collegare il cavo e controllare la porta dello switch. Esaminare la periferica di rete e lo stato del collegamento prima di modificare le impostazioni IP."
+
+#: apps/accessories/help_wizard.c
+msgid "Can you reach the local network now?"
+msgstr "Ora è possibile raggiungere la rete locale?"
+
+#: apps/accessories/help_wizard.c
+msgid "Can Files read another file on the same disk?"
+msgstr "Files riesce a leggere un altro file dello stesso disco?"
+
+#: apps/accessories/help_wizard.c
+msgid "The original file may be damaged. Preserve it and check a backup. Avoid overwriting the only copy."
+msgstr "Il file originale potrebbe essere danneggiato. Conservarlo e controllare una copia di backup. Evitare di sovrascrivere l'unica copia."
+
+#: apps/accessories/help_wizard.c
+msgid "Stop unnecessary disk writes. Check free space, the connection and Hardware Report. Back up readable files before a repair."
+msgstr "Interrompere le scritture non necessarie sul disco. Controllare lo spazio libero, il collegamento e il Rapporto hardware. Eseguire il backup dei file leggibili prima di una riparazione."
+
+#: apps/accessories/help_wizard.c
+msgid "Can you read the file from a verified backup or another disk?"
+msgstr "È possibile leggere il file da un backup verificato o da un altro disco?"
+
+#: apps/accessories/help_wizard.c
+msgid "Did startup or shutdown fail after a configuration change?"
+msgstr "L'avvio o l'arresto non è riuscito dopo una modifica della configurazione?"
+
+#: apps/accessories/help_wizard.c
+msgid "Record the change. Restore the last working setting or driver using the available recovery tools. Save other work before restarting."
+msgstr "Annotare la modifica. Ripristinare l'ultima impostazione o l'ultimo driver funzionante usando gli strumenti di ripristino disponibili. Salvare il lavoro negli altri programmi prima di riavviare."
+
+#: apps/accessories/help_wizard.c
+msgid "Disconnect optional devices and record the last boot message. Compare Hardware Report and boot logs with a working startup."
+msgstr "Scollegare le periferiche facoltative e annotare l'ultimo messaggio di avvio. Confrontare il Rapporto hardware e i log di avvio con un avvio funzionante."
+
+#: apps/accessories/help_wizard.c
+msgid "Does the system start and shut down normally after the check?"
+msgstr "Dopo il controllo, il sistema si avvia e si arresta normalmente?"
+
+#: apps/accessories/help_wizard.c
+msgid "Does closing unused programs allow the operation to finish?"
+msgstr "La chiusura dei programmi inutilizzati consente di completare l'operazione?"
+
+#: apps/accessories/help_wizard.c
+msgid "Memory pressure may be the cause. Save your work, close unused programs and retry the operation in one program at a time."
+msgstr "La causa potrebbe essere la scarsità di memoria. Salvare il lavoro, chiudere i programmi inutilizzati e ripetere l'operazione in un programma alla volta."
+
+#: apps/accessories/help_wizard.c
+msgid "Record the exact error, program and operation. Check the program's memory requirements and the physical memory reported by Hardware Report."
+msgstr "Annotare l'errore esatto, il programma e l'operazione. Controllare i requisiti di memoria del programma e la memoria fisica indicata dal Rapporto hardware."
+
+#: apps/accessories/help_wizard.c
+msgid "Can the operation complete with enough available memory?"
+msgstr "L'operazione può essere completata con memoria disponibile sufficiente?"
+
+#: apps/accessories/help_wizard.c
+msgid "Can the printer print its own test page?"
+msgstr "La stampante riesce a stampare la propria pagina di prova?"
+
+#: apps/accessories/help_wizard.c
+msgid "Check its connection, selected port and paper. Try a short document in another program and check the printer's status."
+msgstr "Controllare il collegamento, la porta selezionata e la carta. Provare un breve documento in un altro programma e controllare lo stato della stampante."
+
+#: apps/accessories/help_wizard.c
+msgid "Check power, paper and ink or toner. Follow the printer's manual to clear an error before retrying from the computer."
+msgstr "Controllare alimentazione, carta e inchiostro o toner. Seguire il manuale della stampante per eliminare un errore prima di riprovare dal computer."
+
+#: apps/accessories/help_wizard.c
+msgid "Can a short document be printed now?"
+msgstr "Ora è possibile stampare un breve documento?"
+
+#: apps/accessories/help_wizard.c
+msgid "Did the problem begin after adding or changing a device?"
+msgstr "Il problema è iniziato dopo aver aggiunto o modificato una periferica?"
+
+#: apps/accessories/help_wizard.c
+msgid "Record the new device and driver. Compare the resources in Hardware Report. Restore the last working configuration if needed; turn power off before moving internal hardware."
+msgstr "Annotare la nuova periferica e il driver. Confrontare le risorse nel Rapporto hardware. Se necessario, ripristinare l'ultima configurazione funzionante; spegnere il computer prima di spostare componenti interni."
+
+#: apps/accessories/help_wizard.c
+msgid "Inspect Hardware Report for missing devices or resource conflicts. Compare the device requirements and supported driver with the hardware documentation."
+msgstr "Controllare nel Rapporto hardware se mancano periferiche o ci sono conflitti di risorse. Confrontare i requisiti della periferica e il driver supportato con la documentazione dell'hardware."
+
+#: apps/accessories/help_wizard.c
+msgid "Does the device work after correcting its configuration?"
+msgstr "La periferica funziona dopo aver corretto la configurazione?"
+
+#: apps/accessories/help_wizard.c
+msgid "Does the problem affect more than one Windows game?"
+msgstr "Il problema riguarda più di un gioco Windows?"
+
+#: apps/accessories/help_wizard.c
+msgid "Check the display adapter and supported graphics API in Hardware Report and the game's requirements. Try a supported display mode."
+msgstr "Controllare nel Rapporto hardware la scheda video e l'API grafica supportata, e i requisiti del gioco. Provare una modalità dello schermo supportata."
+
+#: apps/accessories/help_wizard.c
+msgid "Check this game's configuration, data files and required API. Record the exact failure and test another title with the same requirements."
+msgstr "Controllare la configurazione, i file di dati e l'API richiesta da questo gioco. Annotare l'errore esatto e provare un altro titolo con gli stessi requisiti."
+
+#: apps/accessories/help_wizard.c
+msgid "Does the game run with a supported mode and graphics API?"
+msgstr "Il gioco funziona con una modalità e un'API grafica supportate?"
+
+#: apps/accessories/help_wizard.c
+#, c-format
+msgid "Troubleshooter\n\n%s\n\nChoose Yes or No, then Next. Back revisits your answers. Cancel returns to Help. No settings change automatically."
+msgstr "Procedura guidata\n\n%s\n\nScegliere Sì o No, quindi Avanti. Indietro riesamina le risposte. Annulla torna alla Guida. Nessuna impostazione viene modificata automaticamente."
+
+#: apps/accessories/help_wizard.c
+#, c-format
+msgid "Troubleshooter\n\n%s\n\n%s"
+msgstr "Procedura guidata\n\n%s\n\n%s"
+
+#: apps/accessories/help_wizard.c
+msgid "Troubleshooter complete\n\nThe problem is resolved. Keep a note of the change that helped. Choose Finish to return to Help."
+msgstr "Procedura guidata completata\n\nIl problema è stato risolto. Annotare la modifica che ha aiutato. Scegliere Fine per tornare alla Guida."
+
+#: apps/accessories/help_wizard.c
+msgid "Further assistance\n\nThe problem is still present. Record the exact error and the checks you tried. Open Hardware Report to collect device and driver information. Consult the component's documentation. Choose Finish to return to Help."
+msgstr "Ulteriore assistenza\n\nIl problema persiste. Annotare l'errore esatto e i controlli eseguiti. Aprire il Rapporto hardware per raccogliere le informazioni su periferiche e driver. Consultare la documentazione del componente. Scegliere Fine per tornare alla Guida."
+
+#: apps/accessories/help_wizard.c
+msgid "Troubleshooter"
+msgstr "Procedura guidata"
+
+#: apps/accessories/help_wizard.c
+msgid "&Finish"
+msgstr "&Fine"
+
+#: apps/accessories/logview_main.c
+msgid "Log Viewer"
+msgstr "Visualizzatore log"
+
+#: apps/accessories/logview_model.c
+msgid "unknown program"
+msgstr "programma sconosciuto"
+
+#: apps/accessories/logview_model.c
+#, c-format
+msgid "Win32 crash %lu: %s"
+msgstr "Arresto anomalo Win32 %lu: %s"
+
+#: apps/accessories/logview_model.c
+#, c-format
+msgid "Crash %lu: %s"
+msgstr "Arresto anomalo %lu: %s"
+
+#: apps/accessories/logview_model.c
+msgid "Boot log"
+msgstr "Log di avvio"
+
+#: apps/accessories/logview_model.c
+msgid "NetSurf log"
+msgstr "Log di NetSurf"
+
+#: apps/accessories/logview_model.c
+msgid "Setup log"
+msgstr "Log di Setup"
+
+#: apps/accessories/logview_model.c
+msgid "Previous boot log"
+msgstr "Log di avvio precedente"
+
+#: apps/accessories/logview_model.c
+msgid "Older boot log"
+msgstr "Log di avvio meno recente"
+
+#: apps/accessories/logview_model.c
+msgid "ScanDisk log"
+msgstr "Log di ScanDisk"
+
+#: apps/accessories/logview_model.c
+msgid "System File Checker log"
+msgstr "Log di Controllo file di sistema"
+
+#: apps/accessories/logview_model.c
+msgid "Self-test log"
+msgstr "Log dell'autotest"
+
+#: apps/accessories/logview_model.c
+msgid "Earlier NetSurf log"
+msgstr "Log precedente di NetSurf"
+
+#: apps/accessories/logview_model.c
+msgid "NetSurf log (first start)"
+msgstr "Log di NetSurf (primo avvio)"
+
+#: apps/accessories/logview_view.c
+#, c-format
+msgid "%s is a system log.\n\nSystem logs can be read by administrators only."
+msgstr "%s è un log di sistema.\n\nI log di sistema possono essere letti solo dagli amministratori."
+
+#: apps/accessories/logview_view.c
+#, c-format
+msgid "There is no %s yet.\n\n%s is created by %s."
+msgstr "%s non è ancora disponibile.\n\nIl file %s viene creato %s."
+
+#: apps/accessories/logview_view.c
+msgctxt "log source"
+msgid "the system at startup"
+msgstr "dal sistema all'avvio"
+
+#: apps/accessories/logview_view.c
+msgctxt "log source"
+msgid "NetSurf when a page fails to load"
+msgstr "da NetSurf quando una pagina non viene caricata"
+
+#: apps/accessories/logview_view.c
+msgctxt "log source"
+msgid "Setup"
+msgstr "da Setup"
+
+#: apps/accessories/logview_view.c
+msgctxt "log source"
+msgid "the system"
+msgstr "dal sistema"
+
+#: apps/accessories/logview_view.c
+msgctxt "log source"
+msgid "the system when a program faults"
+msgstr "dal sistema quando un programma genera un errore"
+
+#: apps/accessories/logview_view.c
+#, c-format
+msgid "%s cannot be read: %s"
+msgstr "Impossibile leggere %s: %s"
+
+#: apps/accessories/logview_view.c
+#, c-format
+msgid "%s (not available)"
+msgstr "%s (non disponibile)"
+
+#: apps/accessories/logview_view.c
+#, c-format
+msgid "%s (read-only): last %u of %lu bytes"
+msgstr "%s (sola lettura): ultimi %u di %lu byte"
+
+#: apps/accessories/logview_view.c
+#, c-format
+msgid "%s (read-only): %lu bytes"
+msgstr "%s (sola lettura): %lu byte"
+
+#: apps/accessories/logview_view.c
+msgctxt "menu:logview-file"
+msgid "&Refresh"
+msgstr "&Aggiorna"
+
+#: apps/accessories/logview_view.c
+msgctxt "menu:logview-file"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/accessories/logview_view.c
+msgctxt "menu:logview-edit"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/accessories/logview_view.c
+msgctxt "menu:logview-edit"
+msgid "Select &All"
+msgstr "Seleziona tutt&o"
+
+#: apps/accessories/logview_view.c
+msgctxt "menu:logview-view"
+msgid "&Word Wrap"
+msgstr "&A capo automatico"
+
+#: apps/accessories/logview_view.c
+msgctxt "menu:logview-help"
+msgid "&About Log Viewer"
+msgstr "&Informazioni sul Visualizzatore log"
+
+#: apps/accessories/logview_view.c
+msgctxt "menu:logview-bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/accessories/logview_view.c
+msgctxt "menu:logview-bar"
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/accessories/logview_view.c
+msgctxt "menu:logview-bar"
+msgid "&View"
+msgstr "&Visualizza"
+
+#: apps/accessories/logview_view.c
+msgctxt "menu:logview-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/accessories/logview_view.c
+msgid "Logs"
+msgstr "Log"
+
+#: apps/accessories/logview_view.c
+msgid "About Log Viewer"
+msgstr "Informazioni sul Visualizzatore log"
+
+#: apps/accessories/logview_view.c
+msgid "CiukiOS Log Viewer - Classic computing, one woof at a time.\nBoot, NetSurf, Setup and crash logs, read-only.\nCode: MIT."
+msgstr "Visualizzatore log di CiukiOS - Classic computing, one woof at a time.\nLog di avvio, di NetSurf, di Setup e di arresto anomalo, in sola lettura.\nCodice: MIT."
+
+#: apps/accessories/mixer_view.c
+msgid "Master"
+msgstr "Principale"
+
+#: apps/accessories/mixer_view.c
+msgid "Wave"
+msgstr "Wave"
+
+#: apps/accessories/mixer_view.c apps/accessories/recorder.c
+msgid "CD Audio"
+msgstr "CD audio"
+
+#: apps/accessories/mixer_view.c apps/accessories/recorder.c
+msgid "Line In"
+msgstr "Ingresso linea"
+
+#: apps/accessories/mixer_view.c apps/accessories/recorder.c
+msgid "Microphone"
+msgstr "Microfono"
+
+#: apps/accessories/mixer_view.c
+msgid "Select"
+msgstr "Seleziona"
+
+#: apps/accessories/mixer_view.c
+msgid "Mute"
+msgstr "Disattiva"
+
+#: apps/accessories/mixer_view.c apps/accessories/recorder.c
+msgid "Unavailable"
+msgstr "Non disponibile"
+
+#: apps/accessories/mixer_view.c apps/accessories/recorder.c
+msgid "Stereo Mix"
+msgstr "Missaggio stereo"
+
+#: apps/accessories/mixer_view.c
+msgctxt "mixer mode"
+msgid "&Playback controls"
+msgstr "&Controlli di riproduzione"
+
+#: apps/accessories/mixer_view.c
+msgctxt "mixer mode"
+msgid "&Recording controls"
+msgstr "&Controlli di registrazione"
+
+#: apps/accessories/mixer_view.c
+msgid "Microphone boost"
+msgstr "Amplificazione microfono"
+
+#: apps/accessories/mixer_view.c
+#, c-format
+msgid "The %s control could not be changed (error %d)"
+msgstr "Impossibile modificare il controllo %s (errore %d)"
+
+#: apps/accessories/mixer_view.c
+msgctxt "dialog:mixer"
+msgid "&Mute"
+msgstr "&Disattiva"
+
+#: apps/accessories/mixer_view.c
+#, c-format
+msgid "L %u  R %u"
+msgstr "S %u  D %u"
+
+#: apps/accessories/mixer_view.c
+#, c-format
+msgid "No mixer: /dev/mixer is unavailable (error %d)"
+msgstr "Nessun mixer: /dev/mixer non disponibile (errore %d)"
+
+#: apps/accessories/mixer_view.c
+msgid "Applying..."
+msgstr "Applicazione in corso..."
+
+#: apps/accessories/mixer_view.c
+msgid "Saved in C:\\SYSTEM\\AUDIO.CFG"
+msgstr "Salvato in C:\\SYSTEM\\AUDIO.CFG"
+
+#: apps/accessories/mixer_view.c
+msgid "Applied by the volume keys; saved shortly"
+msgstr "Applicato dai tasti del volume; salvataggio a breve"
+
+#: apps/accessories/mixer_view.c
+#, c-format
+msgid "Applied, not saved (error %d)"
+msgstr "Applicato, non salvato (errore %d)"
+
+#: apps/accessories/mixer_view.c
+msgid "Default setting (nothing saved yet)"
+msgstr "Impostazione predefinita (nulla ancora salvato)"
+
+#: apps/accessories/mixer_view.c
+#, c-format
+msgid "The volume could not be changed (error %d)"
+msgstr "Impossibile modificare il volume (errore %d)"
+
+#: apps/accessories/mixer_view.c
+msgid "Only the desktop can change the volume (access denied)"
+msgstr "Solo il desktop può modificare il volume (accesso negato)"
+
+#: apps/accessories/mixer_view.c
+msgid "The desktop has no mixer control handle"
+msgstr "Il desktop non dispone di un handle di controllo del mixer"
+
+#: apps/accessories/mixer_view.c
+msgctxt "menu:mixer-options"
+msgid "&Refresh"
+msgstr "&Aggiorna"
+
+#: apps/accessories/mixer_view.c
+msgctxt "menu:mixer-help"
+msgid "&About Volume Control"
+msgstr "&Informazioni su Controllo volume"
+
+#: apps/accessories/mixer_view.c
+msgctxt "menu:mixer-bar"
+msgid "&Options"
+msgstr "&Opzioni"
+
+#: apps/accessories/mixer_view.c
+msgctxt "menu:mixer-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/accessories/mixer_view.c
+msgctxt "balance"
+msgid "L"
+msgstr "S"
+
+#: apps/accessories/mixer_view.c
+msgctxt "balance"
+msgid "R"
+msgstr "D"
+
+#: apps/accessories/mixer_view.c
+#, c-format
+msgid "Microphone boost failed (error %d)"
+msgstr "Amplificazione microfono non riuscita (errore %d)"
+
+#: apps/accessories/mixer_view.c
+msgid "About Volume Control"
+msgstr "Informazioni su Controllo volume"
+
+#: apps/accessories/mixer_view.c
+msgid "CiukiOS Volume Control - Classic computing, one woof at a time.\nPlayback and recording lines supplied by the audio device.\nCode: MIT."
+msgstr "CiukiOS Controllo volume - Classic computing, one woof at a time.\nLinee di riproduzione e registrazione fornite dal dispositivo audio.\nCodice: MIT."
+
+#: apps/accessories/msconfig_main.c
+msgid "System Configuration Utility"
+msgstr "Utilità configurazione di sistema"
+
+#: apps/accessories/msconfig_model.c
+msgid "Load the accelerated display driver"
+msgstr "Carica il driver di visualizzazione accelerato"
+
+#: apps/accessories/msconfig_model.c
+msgid "Load the sound drivers"
+msgstr "Carica i driver audio"
+
+#: apps/accessories/msconfig_model.c
+msgid "Load the network drivers"
+msgstr "Carica i driver di rete"
+
+#: apps/accessories/msconfig_model.c
+msgid "Load the USB drivers"
+msgstr "Carica i driver USB"
+
+#: apps/accessories/msconfig_model.c
+msgid "Load the serial, parallel, floppy and game ports"
+msgstr "Carica le porte seriali, parallele, floppy e game"
+
+#: apps/accessories/msconfig_model.c
+msgid "Load power management (APM and ACPI)"
+msgstr "Carica la gestione del risparmio energia (APM e ACPI)"
+
+#: apps/accessories/msconfig_model.c
+msgid "Run the startup programs"
+msgstr "Esegui i programmi di avvio"
+
+#: apps/accessories/msconfig_view.c
+msgid "General"
+msgstr "Generale"
+
+#: apps/accessories/msconfig_view.c
+msgid "Advanced"
+msgstr "Avanzate"
+
+#: apps/accessories/msconfig_view.c
+msgid "Automatic Skip Driver"
+msgstr "Salto automatico driver"
+
+#: apps/accessories/msconfig_view.c
+msgid "Tools"
+msgstr "Strumenti"
+
+#: apps/accessories/msconfig_view.c
+msgid "Driver class"
+msgstr "Classe driver"
+
+#: apps/accessories/msconfig_view.c
+msgid "Failed starts"
+msgstr "Avvii non riusciti"
+
+#: apps/accessories/msconfig_view.c
+msgid "Backup"
+msgstr "Backup"
+
+#: apps/accessories/msconfig_view.c
+msgid "Date"
+msgstr "Data"
+
+#: apps/accessories/msconfig_view.c
+msgid "Comment"
+msgstr "Commento"
+
+#: apps/accessories/msconfig_view.c
+msgid "File"
+msgstr "File"
+
+#: apps/accessories/msconfig_view.c
+msgid "Accelerated display driver"
+msgstr "Driver di visualizzazione accelerato"
+
+#: apps/accessories/msconfig_view.c
+msgid "Sound drivers"
+msgstr "Driver audio"
+
+#: apps/accessories/msconfig_view.c
+msgid "Network drivers"
+msgstr "Driver di rete"
+
+#: apps/accessories/msconfig_view.c
+msgid "USB drivers"
+msgstr "Driver USB"
+
+#: apps/accessories/msconfig_view.c
+msgid "Serial, parallel, floppy and game ports"
+msgstr "Porte seriali, parallele, floppy e game"
+
+#: apps/accessories/msconfig_view.c
+msgid "Power management"
+msgstr "Risparmio energia"
+
+#: apps/accessories/msconfig_view.c
+msgid "Startup programs"
+msgstr "Programmi di avvio"
+
+#: apps/accessories/msconfig_view.c
+#, c-format
+msgid "Skipped (start %u)"
+msgstr "Saltato (avvio %u)"
+
+#: apps/accessories/msconfig_view.c
+msgid "Turned off"
+msgstr "Disattivato"
+
+#: apps/accessories/msconfig_view.c
+msgid "Loaded"
+msgstr "Caricato"
+
+#: apps/accessories/msconfig_view.c
+msgid "This system drive has no boot status record: the Automatic Skip Driver agent is not available."
+msgstr "Questa unità di sistema non dispone di un record dello stato di avvio: l'agente Salto automatico driver non è disponibile."
+
+#: apps/accessories/msconfig_view.c
+msgid "These driver classes stopped CiukiOS from starting twice and are skipped. Select one and click Enable to load it again."
+msgstr "Queste classi di driver hanno impedito per due volte l'avvio di CiukiOS e vengono saltate. Selezionarne una e fare clic su Attiva per caricarla di nuovo."
+
+#: apps/accessories/msconfig_view.c
+msgid "No driver class has stopped CiukiOS from starting. Classes that fail twice are listed here and skipped."
+msgstr "Nessuna classe di driver ha impedito l'avvio di CiukiOS. Le classi che falliscono due volte vengono elencate qui e saltate."
+
+#: apps/accessories/msconfig_view.c
+msgid "Damaged"
+msgstr "Danneggiato"
+
+#: apps/accessories/msconfig_view.c
+msgid "Started"
+msgstr "Avviato"
+
+#: apps/accessories/msconfig_view.c
+msgid "Not started"
+msgstr "Non avviato"
+
+#: apps/accessories/msconfig_view.c
+#, c-format
+msgid "%s was removed using CiukiOS Setup. Use CiukiOS Setup to re-add this component."
+msgstr "%s è stato rimosso tramite l'installazione di CiukiOS. Usare l'installazione di CiukiOS per aggiungere di nuovo questo componente."
+
+#: apps/accessories/msconfig_view.c
+msgid "Removed component: "
+msgstr "Componente rimosso: "
+
+#: apps/accessories/msconfig_view.c
+msgid "Deleted"
+msgstr "Eliminato"
+
+#: apps/accessories/msconfig_view.c
+msgid "Changed"
+msgstr "Modificato"
+
+#: apps/accessories/msconfig_view.c
+msgctxt "menu:msconfig-file"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/accessories/msconfig_view.c
+msgctxt "menu:msconfig-help"
+msgid "&About System Configuration"
+msgstr "&Informazioni su Utilità configurazione di sistema"
+
+#: apps/accessories/msconfig_view.c
+msgctxt "menu:msconfig-bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/accessories/msconfig_view.c
+msgctxt "menu:msconfig-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/accessories/msconfig_view.c
+msgid "Startup selection"
+msgstr "Selezione dell'avvio"
+
+#: apps/accessories/msconfig_view.c
+msgctxt "dialog:msconfig-general"
+msgid "&Normal startup - load all device drivers"
+msgstr "&Avvio normale - carica tutti i driver di periferica"
+
+#: apps/accessories/msconfig_view.c
+msgctxt "dialog:msconfig-general"
+msgid "&Diagnostic startup - show the Startup menu at the next start"
+msgstr "Avvio &diagnostico - mostra il menu di avvio al prossimo avvio"
+
+#: apps/accessories/msconfig_view.c
+msgctxt "dialog:msconfig-general"
+msgid "&Selective startup"
+msgstr "Avvio &selettivo"
+
+#: apps/accessories/msconfig_view.c
+msgctxt "dialog:msconfig-advanced"
+msgid "&Enable Startup menu (shown at every start)"
+msgstr "&Attiva il menu di avvio (mostrato a ogni avvio)"
+
+#: apps/accessories/msconfig_view.c
+msgctxt "dialog:msconfig-advanced"
+msgid "Disable Scan&Disk after bad shutdown"
+msgstr "Disattiva Scan&Disk dopo un arresto anomalo"
+
+#: apps/accessories/msconfig_view.c
+msgctxt "dialog:msconfig-advanced"
+msgid "Run ScanDisk after bad shutdown &without asking"
+msgstr "Esegui ScanDisk dopo un arresto anomalo &senza chiedere"
+
+#: apps/accessories/msconfig_view.c
+msgctxt "dialog:msconfig-advanced"
+msgid "Copy the boot log to the &serial port (COM1)"
+msgstr "Copia il log di avvio sulla &porta seriale (COM1)"
+
+#: apps/accessories/msconfig_view.c
+msgid "These settings are kept in C:\\SYSTEM\\BOOT.CFG. Hold Ctrl or press F8 while the computer starts for the Startup menu."
+msgstr "Queste impostazioni sono memorizzate in C:\\SYSTEM\\BOOT.CFG. Tenere premuto Ctrl o premere F8 durante l'avvio del computer per visualizzare il menu di avvio."
+
+#: apps/accessories/msconfig_view.c
+msgctxt "dialog:msconfig-skip"
+msgid "&Enable"
+msgstr "&Attiva"
+
+#: apps/accessories/msconfig_view.c
+msgid "Registry Checker"
+msgstr "Controllo registro di sistema"
+
+#: apps/accessories/msconfig_view.c
+msgid "No registry backup yet."
+msgstr "Nessun backup del registro disponibile."
+
+#: apps/accessories/msconfig_view.c
+msgctxt "dialog:msconfig-tools"
+msgid "&Back Up Now"
+msgstr "Esegui &backup ora"
+
+#: apps/accessories/msconfig_view.c
+msgid "To restore a backup, type SCANREG /RESTORE in the Terminal, then restart."
+msgstr "Per ripristinare un backup, digitare SCANREG /RESTORE nel Terminale, quindi riavviare."
+
+#: apps/accessories/msconfig_view.c
+msgid "System File Checker"
+msgstr "Controllo file di sistema"
+
+#: apps/accessories/msconfig_view.c
+msgid "Click Scan Files to check the system files."
+msgstr "Fare clic su Esamina file per controllare i file di sistema."
+
+#: apps/accessories/msconfig_view.c
+msgctxt "dialog:msconfig-tools"
+msgid "Scan &Files"
+msgstr "Esamina &file"
+
+#: apps/accessories/msconfig_view.c
+msgctxt "dialog:msconfig-tools"
+msgid "&Update"
+msgstr "&Aggiorna"
+
+#: apps/accessories/msconfig_view.c
+msgctxt "dialog:msconfig-tools"
+msgid "&Restore..."
+msgstr "&Ripristina..."
+
+#: apps/accessories/msconfig_view.c
+msgctxt "dialog:msconfig-buttons"
+msgid "&Apply"
+msgstr "&Applica"
+
+#: apps/accessories/msconfig_view.c
+msgid "Changes on General and Advanced apply at the next start."
+msgstr "Le modifiche in Generale e Avanzate vengono applicate al prossimo avvio."
+
+#: apps/accessories/msconfig_view.c
+msgid "Selective and Diagnostic startup need the boot status record (reinstall from the Setup CD)."
+msgstr "L'avvio selettivo e diagnostico richiedono il record dello stato di avvio (reinstallare dal CD di installazione)."
+
+#: apps/accessories/msconfig_view.c
+#, c-format
+msgid "The settings could not be saved: %s."
+msgstr "Impossibile salvare le impostazioni: %s."
+
+#: apps/accessories/msconfig_view.c
+msgid "System Configuration"
+msgstr "Configurazione di sistema"
+
+#: apps/accessories/msconfig_view.c
+msgid "You must restart your computer before the new settings will take effect."
+msgstr "È necessario riavviare il computer prima che le nuove impostazioni diventino effettive."
+
+#: apps/accessories/msconfig_view.c
+msgid "Only administrators can back up the registry."
+msgstr "Solo gli amministratori possono eseguire il backup del registro."
+
+#: apps/accessories/msconfig_view.c
+#, c-format
+msgid "Registry Checker could not back up the registry: %s."
+msgstr "Controllo registro di sistema non è riuscito a eseguire il backup del registro: %s."
+
+#: apps/accessories/msconfig_view.c
+#, c-format
+msgid "The registry and configuration files were backed up to C:\\SYSTEM\\SYSBCKUP\\%s."
+msgstr "I file del registro e di configurazione sono stati salvati in C:\\SYSTEM\\SYSBCKUP\\%s."
+
+#: apps/accessories/msconfig_view.c
+msgid "System File Checker is scanning the system files..."
+msgstr "Controllo file di sistema: esame dei file di sistema in corso..."
+
+#: apps/accessories/msconfig_view.c
+#, c-format
+msgid "System File Checker could not read its baseline: %s."
+msgstr "Controllo file di sistema non è riuscito a leggere i dati di riferimento: %s."
+
+#: apps/accessories/msconfig_view.c
+#, c-format
+msgid "%u files checked: %u changed, %u deleted."
+msgstr "%u file controllati: %u modificati, %u eliminati."
+
+#: apps/accessories/msconfig_view.c
+msgid "Use CiukiOS Setup to re-add this component."
+msgstr "Usare l'installazione di CiukiOS per aggiungere di nuovo questo componente."
+
+#: apps/accessories/msconfig_view.c
+msgid "Restore File"
+msgstr "Ripristina file"
+
+#: apps/accessories/msconfig_view.c
+msgid "Restore from (folder holding the original files):"
+msgstr "Ripristina da (cartella contenente i file originali):"
+
+#: apps/accessories/msconfig_view.c
+#, c-format
+msgid "The verification information could not be updated: %s."
+msgstr "Impossibile aggiornare le informazioni di verifica: %s."
+
+#: apps/accessories/msconfig_view.c
+#, c-format
+msgid "%s is now the verified version."
+msgstr "%s è ora la versione verificata."
+
+#: apps/accessories/msconfig_view.c
+#, c-format
+msgid "The driver class could not be enabled: %s."
+msgstr "Impossibile attivare la classe di driver: %s."
+
+#: apps/accessories/msconfig_view.c
+#, c-format
+msgid "%s will be loaded again at the next start."
+msgstr "%s verrà caricato di nuovo al prossimo avvio."
+
+#: apps/accessories/msconfig_view.c
+msgid "About System Configuration"
+msgstr "Informazioni su Configurazione di sistema"
+
+#: apps/accessories/msconfig_view.c
+msgid "CiukiOS System Configuration - Classic computing, one woof at a time.\nStartup selection, BOOT.CFG options, the Automatic Skip Driver agent, Registry Checker and System File Checker.\nCode: MIT."
+msgstr "CiukiOS Configurazione di sistema - Classic computing, one woof at a time.\nSelezione dell'avvio, opzioni di BOOT.CFG, agente Salto automatico driver, Controllo registro di sistema e Controllo file di sistema.\nCodice: MIT."
+
+#: apps/accessories/msconfig_view.c
+msgid "That file is not the original CiukiOS file."
+msgstr "Questo file non è il file CiukiOS originale."
+
+#: apps/accessories/msconfig_view.c
+#, c-format
+msgid "The file could not be restored: %s."
+msgstr "Impossibile ripristinare il file: %s."
+
+#: apps/accessories/msconfig_view.c
+msgid "The file was restored; the previous one is in C:\\SYSTEM\\HELPDESK\\SFC."
+msgstr "Il file è stato ripristinato; quello precedente si trova in C:\\SYSTEM\\HELPDESK\\SFC."
+
+#: apps/accessories/quickview_model.c
+msgid "unknown"
+msgstr "sconosciuto"
+
+#: apps/accessories/quickview_model.c
+msgid "Native (no subsystem)"
+msgstr "Nativo (nessun sottosistema)"
+
+#: apps/accessories/quickview_model.c
+msgid "Windows graphical (GUI)"
+msgstr "Windows grafico (GUI)"
+
+#: apps/accessories/quickview_model.c
+msgid "Windows console (CUI)"
+msgstr "Windows console (CUI)"
+
+#: apps/accessories/quickview_model.c
+msgid "OS/2 console"
+msgstr "Console OS/2"
+
+#: apps/accessories/quickview_model.c
+msgid "POSIX console"
+msgstr "Console POSIX"
+
+#: apps/accessories/quickview_model.c
+msgid "Windows CE graphical"
+msgstr "Windows CE grafico"
+
+#: apps/accessories/quickview_model.c
+msgid "EFI application"
+msgstr "Applicazione EFI"
+
+#: apps/accessories/quickview_model.c
+msgid "EFI boot service driver"
+msgstr "Driver dei servizi di avvio EFI"
+
+#: apps/accessories/quickview_model.c
+msgid "EFI runtime driver"
+msgstr "Driver di runtime EFI"
+
+#: apps/accessories/quickview_model.c
+#, c-format
+msgid "File:\t%s\nSize:\t%llu bytes\n"
+msgstr "File:\t%s\nDimensione:\t%llu byte\n"
+
+#: apps/accessories/quickview_model.c
+msgid "\nThis file does not begin with an MZ header, so it is not a DOS or Windows executable.\n"
+msgstr "\nIl file non inizia con un'intestazione MZ, quindi non è un eseguibile DOS o Windows.\n"
+
+#: apps/accessories/quickview_model.c
+msgid "Type:\tWin64 (PE32+) dynamic-link library\n"
+msgstr "Tipo:\tlibreria a collegamento dinamico Win64 (PE32+)\n"
+
+#: apps/accessories/quickview_model.c
+msgid "Type:\tWin64 (PE32+) program\n"
+msgstr "Tipo:\tprogramma Win64 (PE32+)\n"
+
+#: apps/accessories/quickview_model.c
+msgid "Type:\tWin32 (PE) dynamic-link library\n"
+msgstr "Tipo:\tlibreria a collegamento dinamico Win32 (PE)\n"
+
+#: apps/accessories/quickview_model.c
+msgid "Type:\tWin32 (PE) program\n"
+msgstr "Tipo:\tprogramma Win32 (PE)\n"
+
+#: apps/accessories/quickview_model.c
+#, c-format
+msgid "Machine:\t%s (0x%04x)\n"
+msgstr "Macchina:\t%s (0x%04x)\n"
+
+#: apps/accessories/quickview_model.c
+#, c-format
+msgid "Subsystem:\t%s, version %u.%u\n"
+msgstr "Sottosistema:\t%s, versione %u.%u\n"
+
+#: apps/accessories/quickview_model.c
+#, c-format
+msgid "Subsystem:\t%s\n"
+msgstr "Sottosistema:\t%s\n"
+
+#: apps/accessories/quickview_model.c
+#, c-format
+msgid "Image version:\t%u.%u\nRequired OS version:\t%u.%u\nSections:\t%u\nEntry point:\t0x%08x\nImage size:\t%u bytes\n"
+msgstr "Versione immagine:\t%u.%u\nVersione SO richiesta:\t%u.%u\nSezioni:\t%u\nPunto di ingresso:\t0x%08x\nDimensione immagine:\t%u byte\n"
+
+#: apps/accessories/quickview_model.c
+msgid "Type:\tWindows 16-bit (NE) program or library\n"
+msgstr "Tipo:\tprogramma o libreria Windows a 16 bit (NE)\n"
+
+#: apps/accessories/quickview_model.c
+msgid "Type:\tLE/LX executable (DOS extender or OS/2)\n"
+msgstr "Tipo:\teseguibile LE/LX (DOS extender oppure OS/2)\n"
+
+#: apps/accessories/quickview_model.c
+msgid "Type:\tMS-DOS executable (MZ)\n"
+msgstr "Tipo:\teseguibile MS-DOS (MZ)\n"
+
+#: apps/accessories/quickview_model.c
+#, c-format
+msgid "\nVersion information:\n%s\n"
+msgstr "\nInformazioni sulla versione:\n%s\n"
+
+#: apps/accessories/quickview_model.c
+msgid "\nThis file has no readable version resource.\n"
+msgstr "\nIl file non contiene una risorsa versione leggibile.\n"
+
+#: apps/accessories/quickview_view.c
+msgid "Quick View: choose a file in Files and use its Quick View command, or drop a file here."
+msgstr "Visualizzazione rapida: scegliere un file in Files e usare il relativo comando Visualizzazione rapida, oppure trascinare qui un file."
+
+#: apps/accessories/quickview_view.c
+#, c-format
+msgid "%.60s   Line %u of %u   Font %u%%%s%s%s"
+msgstr "%.60s   Riga %u di %u   Carattere %u%%%s%s%s"
+
+#: apps/accessories/quickview_view.c
+msgid "   Page view"
+msgstr "   Vista pagina"
+
+#: apps/accessories/quickview_view.c
+#, c-format
+msgid "%.80s: there is no viewer for this type of file."
+msgstr "%.80s: non esiste un visualizzatore per questo tipo di file."
+
+#: apps/accessories/quickview_view.c
+#, c-format
+msgid "Partial preview: the first %u KiB of %llu bytes"
+msgstr "Anteprima parziale: primi %u KiB di %llu byte"
+
+#: apps/accessories/quickview_view.c
+msgid "not a supported picture (BMP, PNG, JPEG, GIF)"
+msgstr "immagine non supportata (BMP, PNG, JPEG, GIF)"
+
+#: apps/accessories/quickview_view.c
+msgid "this text file cannot be previewed"
+msgstr "impossibile visualizzare in anteprima questo file di testo"
+
+#: apps/accessories/quickview_view.c
+msgid "not a DOS or Windows program (no MZ header) or its header is damaged"
+msgstr "non è un programma DOS o Windows (manca l'intestazione MZ) oppure l'intestazione è danneggiata"
+
+#: apps/accessories/quickview_view.c
+msgid "the picture is too large to preview"
+msgstr "l'immagine è troppo grande per l'anteprima"
+
+#: apps/accessories/quickview_view.c
+msgid "the file is too large to preview"
+msgstr "il file è troppo grande per l'anteprima"
+
+#: apps/accessories/quickview_view.c apps/accessories/recorder.c apps/accessories/viewer_view.c
+msgid "not enough memory"
+msgstr "memoria insufficiente"
+
+#: apps/accessories/quickview_view.c apps/accessories/viewer_view.c
+msgid "the file was not found"
+msgstr "file non trovato"
+
+#: apps/accessories/quickview_view.c
+msgid "this is a folder"
+msgstr "è una cartella"
+
+#: apps/accessories/quickview_view.c
+msgid "this is not an ordinary file"
+msgstr "non è un file normale"
+
+#: apps/accessories/quickview_view.c
+msgid "access to the file was denied"
+msgstr "accesso al file negato"
+
+#: apps/accessories/quickview_view.c apps/accessories/viewer_view.c
+msgid "the file could not be read"
+msgstr "impossibile leggere il file"
+
+#: apps/accessories/quickview_view.c
+msgid "The file cannot be shown."
+msgstr "Impossibile visualizzare il file."
+
+#: apps/accessories/quickview_view.c
+msgid "Text, pictures and programs"
+msgstr "Testo, immagini e programmi"
+
+#: apps/accessories/quickview_view.c
+msgctxt "menu:quickview-file"
+msgid "&Open File for Editing"
+msgstr "&Apri file per la modifica"
+
+#: apps/accessories/quickview_view.c
+msgctxt "menu:quickview-file"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/accessories/quickview_view.c
+msgctxt "menu:quickview-view"
+msgid "Increase &Font"
+msgstr "Ingrandisci &carattere"
+
+#: apps/accessories/quickview_view.c
+msgctxt "menu:quickview-view"
+msgid "&Decrease Font"
+msgstr "&Riduci carattere"
+
+#: apps/accessories/quickview_view.c
+msgctxt "menu:quickview-view"
+msgid "&Page View"
+msgstr "Vista &pagina"
+
+#: apps/accessories/quickview_view.c
+msgctxt "menu:quickview-help"
+msgid "&About Quick View"
+msgstr "&Informazioni sulla Visualizzazione rapida"
+
+#: apps/accessories/quickview_view.c
+msgctxt "menu:quickview-bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/accessories/quickview_view.c
+msgctxt "menu:quickview-bar"
+msgid "&View"
+msgstr "&Visualizza"
+
+#: apps/accessories/quickview_view.c
+msgctxt "menu:quickview-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/accessories/quickview_view.c
+msgid "The file could not be opened for editing."
+msgstr "Impossibile aprire il file per la modifica."
+
+#: apps/accessories/quickview_view.c
+msgid "About Quick View"
+msgstr "Informazioni sulla Visualizzazione rapida"
+
+#: apps/accessories/quickview_view.c
+msgid "CiukiOS Quick View - Classic computing, one woof at a time.\nPreviews text, pictures (stb_image v2.30) and programs without opening them. Code: MIT."
+msgstr "Visualizzazione rapida di CiukiOS - Classic computing, one woof at a time.\nAnteprima di testo, immagini (stb_image v2.30) e programmi senza aprirli. Codice: MIT."
+
+#: apps/accessories/recorder.c
+msgid "8000 Hz"
+msgstr "8000 Hz"
+
+#: apps/accessories/recorder.c
+msgid "11025 Hz"
+msgstr "11025 Hz"
+
+#: apps/accessories/recorder.c
+msgid "16000 Hz"
+msgstr "16000 Hz"
+
+#: apps/accessories/recorder.c
+msgid "22050 Hz"
+msgstr "22050 Hz"
+
+#: apps/accessories/recorder.c
+msgid "32000 Hz"
+msgstr "32000 Hz"
+
+#: apps/accessories/recorder.c
+msgid "44100 Hz"
+msgstr "44100 Hz"
+
+#: apps/accessories/recorder.c
+msgid "48000 Hz"
+msgstr "48000 Hz"
+
+#: apps/accessories/recorder.c
+msgid "Mono"
+msgstr "Mono"
+
+#: apps/accessories/recorder.c
+msgid "Stereo"
+msgstr "Stereo"
+
+#: apps/accessories/recorder.c
+msgid "8-bit PCM"
+msgstr "PCM a 8 bit"
+
+#: apps/accessories/recorder.c
+msgid "16-bit PCM"
+msgstr "PCM a 16 bit"
+
+#: apps/accessories/recorder.c
+msgid "IMA ADPCM"
+msgstr "IMA ADPCM"
+
+#: apps/accessories/recorder.c
+msgid "MS ADPCM"
+msgstr "MS ADPCM"
+
+#: apps/accessories/recorder.c
+msgid "GSM 6.10"
+msgstr "GSM 6.10"
+
+#: apps/accessories/recorder.c
+msgid "  (unsaved)"
+msgstr "  (non salvato)"
+
+#: apps/accessories/recorder.c
+#, c-format
+msgid "Source: %s"
+msgstr "Origine: %s"
+
+#: apps/accessories/recorder.c
+#, c-format
+msgid "Stop failed (error %d)"
+msgstr "Interruzione non riuscita (errore %d)"
+
+#: apps/accessories/recorder.c
+msgid "Stopped"
+msgstr "Interrotto"
+
+#: apps/accessories/recorder.c
+msgid "no audio device is available"
+msgstr "nessun dispositivo audio disponibile"
+
+#: apps/accessories/recorder.c
+msgid "this audio driver does not support recording"
+msgstr "questo driver audio non supporta la registrazione"
+
+#: apps/accessories/recorder.c
+msgid "the audio device is in use"
+msgstr "il dispositivo audio è in uso"
+
+#: apps/accessories/recorder.c
+msgid "device error or capture overrun"
+msgstr "errore del dispositivo o overrun di acquisizione"
+
+#: apps/accessories/recorder.c
+#, c-format
+msgid "Audio failed: %s; captured data retained"
+msgstr "Errore audio: %s; i dati acquisiti sono stati conservati"
+
+#: apps/accessories/recorder.c
+msgid "Save As..."
+msgstr "Salva con nome..."
+
+#: apps/accessories/recorder.c
+msgid "Discard"
+msgstr "Scarta"
+
+#: apps/accessories/recorder.c apps/accessories/recorder_main.c
+msgid "Sound Recorder"
+msgstr "Registratore di suoni"
+
+#: apps/accessories/recorder.c
+msgid "Save changes to the recording?"
+msgstr "Salvare le modifiche alla registrazione?"
+
+#: apps/accessories/recorder.c
+msgid "Save WAV"
+msgstr "Salva WAV"
+
+#: apps/accessories/recorder.c
+msgid "Cannot open: recording exceeds the 60 second limit or file is too large."
+msgstr "Impossibile aprire: la registrazione supera il limite di 60 secondi o il file è troppo grande."
+
+#: apps/accessories/recorder.c
+#, c-format
+msgid "File operation failed (error %d)"
+msgstr "Operazione sul file non riuscita (errore %d)"
+
+#: apps/accessories/recorder.c apps/accessories/scandisk_view.c
+msgid "Ready"
+msgstr "Pronto"
+
+#: apps/accessories/recorder.c
+msgid "Recording GSM 6.10 (60 second limit)"
+msgstr "Registrazione GSM 6.10 in corso (limite di 60 secondi)"
+
+#: apps/accessories/recorder.c
+msgid "Recording (60 second limit)"
+msgstr "Registrazione in corso (limite di 60 secondi)"
+
+#: apps/accessories/recorder.c
+msgid "Playing"
+msgstr "Riproduzione in corso"
+
+#: apps/accessories/recorder.c
+msgid "Insert WAV at current position"
+msgstr "Inserisci WAV nella posizione corrente"
+
+#: apps/accessories/recorder.c
+msgid "Mix WAV at current position"
+msgstr "Combina WAV nella posizione corrente"
+
+#: apps/accessories/recorder.c
+#, c-format
+msgid "Copy Object failed (error %d)"
+msgstr "Copia oggetto non riuscita (errore %d)"
+
+#: apps/accessories/recorder.c
+msgid "Sound object copied"
+msgstr "Oggetto audio copiato"
+
+#: apps/accessories/recorder.c
+msgid "Save the current recording before opening another."
+msgstr "Salvare la registrazione corrente prima di aprirne un'altra."
+
+#: apps/accessories/recorder.c
+msgid "Open WAV (PCM or ADPCM, up to 60 seconds)"
+msgstr "Apri WAV (PCM o ADPCM, fino a 60 secondi)"
+
+#: apps/accessories/recorder.c
+msgid "Save the current recording before starting a new one."
+msgstr "Salvare la registrazione corrente prima di iniziarne una nuova."
+
+#: apps/accessories/recorder.c
+#, c-format
+msgid "File: %s\n%s, %u Hz, %s, %u-bit\n%u frames, %u.%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"
+msgstr "File: %s\n%s, %u Hz, %s, %u bit\n%u campioni, %u.%03u secondi\nModifica: 48000 Hz, stereo, 16 bit (limite di 60 secondi)"
+
+#: apps/accessories/recorder.c
+msgid "Microsoft ADPCM"
+msgstr "Microsoft ADPCM"
+
+#: apps/accessories/recorder.c
+msgid "mono"
+msgstr "mono"
+
+#: apps/accessories/recorder.c
+msgid "stereo"
+msgstr "stereo"
+
+#: apps/accessories/recorder.c
+msgid "No file opened or saved.\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"
+msgstr "Nessun file aperto o salvato.\nModifica: 48000 Hz, stereo, 16 bit (limite di 60 secondi)"
+
+#: apps/accessories/recorder.c
+msgid "Recording Properties"
+msgstr "Proprietà registrazione"
+
+#: apps/accessories/recorder.c
+msgid "Speed doubled"
+msgstr "Velocità raddoppiata"
+
+#: apps/accessories/recorder.c
+msgid "Cannot slow down: result exceeds the 60 second limit."
+msgstr "Impossibile rallentare: il risultato supera il limite di 60 secondi."
+
+#: apps/accessories/recorder.c
+msgid "Speed halved"
+msgstr "Velocità dimezzata"
+
+#: apps/accessories/recorder.c
+msgid "Cannot add echo: result exceeds the 60 second limit."
+msgstr "Impossibile aggiungere l'eco: il risultato supera il limite di 60 secondi."
+
+#: apps/accessories/recorder.c
+msgid "Echo added (100 ms, 50%)"
+msgstr "Eco aggiunto (100 ms, 50%)"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-file"
+msgid "&New"
+msgstr "&Nuovo"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-file"
+msgid "&Open..."
+msgstr "&Apri..."
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-file"
+msgid "Save &As..."
+msgstr "Salva &con nome..."
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-file"
+msgid "&Properties"
+msgstr "&Proprietà"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-file"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-edit"
+msgid "Delete &before current position"
+msgstr "Elimina &prima della posizione corrente"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-edit"
+msgid "Delete &after current position"
+msgstr "Elimina &dopo la posizione corrente"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-edit"
+msgid "&Insert File..."
+msgstr "&Inserisci file..."
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-edit"
+msgid "&Mix with File..."
+msgstr "&Combina con file..."
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-edit"
+msgid "&Copy Object"
+msgstr "Copia &oggetto"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-effects"
+msgid "Increase &volume"
+msgstr "Aumenta &volume"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-effects"
+msgid "Decrease v&olume"
+msgstr "Diminuisci v&olume"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-effects"
+msgid "Increase &speed (100%)"
+msgstr "Aumenta v&elocità (100%)"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-effects"
+msgid "&Decrease speed (100%)"
+msgstr "&Diminuisci velocità (100%)"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-effects"
+msgid "Add &echo"
+msgstr "Aggiungi e&co"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-effects"
+msgid "&Reverse"
+msgstr "&Inverti"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-bar"
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-bar"
+msgid "Effe&cts"
+msgstr "Effe&tti"
+
+#: apps/accessories/recorder.c
+msgid "Record"
+msgstr "Registra"
+
+#: apps/accessories/recorder.c
+msgid "Play"
+msgstr "Riproduci"
+
+#: apps/accessories/recorder.c
+msgid "Stop"
+msgstr "Stop"
+
+#: apps/accessories/recorder.c
+msgid "Open..."
+msgstr "Apri..."
+
+#: apps/accessories/recorder.c
+msgid "New"
+msgstr "Nuovo"
+
+#: apps/accessories/recorder.c
+msgid "Reverse"
+msgstr "Inverti"
+
+#: apps/accessories/recorder.c
+msgid "Volume +25%"
+msgstr "Volume +25%"
+
+#: apps/accessories/recorder.c
+msgid "Volume -20%"
+msgstr "Volume -20%"
+
+#: apps/accessories/recorder.c
+msgid "Delete before"
+msgstr "Elimina prima"
+
+#: apps/accessories/recorder.c
+msgid "Delete after"
+msgstr "Elimina dopo"
+
+#: apps/accessories/recorder.c
+msgid "Properties"
+msgstr "Proprietà"
+
+#: apps/accessories/recorder.c
+msgid "Source: Microphone"
+msgstr "Origine: Microfono"
+
+#: apps/accessories/recorder.c
+msgid "Input level:"
+msgstr "Livello di ingresso:"
+
+#: apps/accessories/recorder.c
+msgid "Position (editing and playback):"
+msgstr "Posizione (modifica e riproduzione):"
+
+#: apps/accessories/recorder.c
+msgid "Save As format (PCM, ADPCM or GSM):"
+msgstr "Formato di Salva con nome (PCM, ADPCM o GSM):"
+
+#: apps/accessories/recorder_main.c
+msgid "Cannot open: the recording exceeds the 60 second limit or the file is too large."
+msgstr "Impossibile aprire: la registrazione supera il limite di 60 secondi o il file è troppo grande."
+
+#: apps/accessories/recorder_main.c
+msgid "Cannot open this file. Use PCM (8/16-bit) or Microsoft/IMA ADPCM WAV, 8000-48000 Hz, mono/stereo."
+msgstr "Impossibile aprire questo file. Usare WAV PCM (8/16 bit) o ADPCM Microsoft/IMA, 8000-48000 Hz, mono/stereo."
+
+#: apps/accessories/scandisk_view.c
+msgid "Local Disk"
+msgstr "Disco locale"
+
+#: apps/accessories/scandisk_view.c
+msgid "Drive"
+msgstr "Unità"
+
+#: apps/accessories/scandisk_view.c
+msgctxt "menu:scandisk-file"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/accessories/scandisk_view.c
+msgctxt "menu:scandisk-help"
+msgid "&About ScanDisk"
+msgstr "&Informazioni su ScanDisk"
+
+#: apps/accessories/scandisk_view.c
+msgctxt "menu:scandisk-bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/accessories/scandisk_view.c
+msgctxt "menu:scandisk-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/accessories/scandisk_view.c
+msgid "Select the drive(s) you want to check for errors:"
+msgstr "Selezionare le unità da controllare per rilevare eventuali errori:"
+
+#: apps/accessories/scandisk_view.c
+msgid "No drive to check."
+msgstr "Nessuna unità da controllare."
+
+#: apps/accessories/scandisk_view.c
+msgid "Type of test"
+msgstr "Tipo di controllo"
+
+#: apps/accessories/scandisk_view.c
+msgctxt "dialog:scandisk"
+msgid "&Standard (checks files and folders for errors)"
+msgstr "&Standard (controlla file e cartelle per rilevare errori)"
+
+#: apps/accessories/scandisk_view.c
+msgctxt "dialog:scandisk"
+msgid "&Thorough (also scans the disk surface for errors)"
+msgstr "&Completo (esegue anche la scansione della superficie del disco)"
+
+#: apps/accessories/scandisk_view.c
+msgctxt "dialog:scandisk"
+msgid "Automatically &fix errors"
+msgstr "Correggi &automaticamente gli errori"
+
+#: apps/accessories/scandisk_view.c
+msgctxt "dialog:scandisk"
+msgid "Save &lost fragments as files"
+msgstr "Salva i frammenti &persi come file"
+
+#: apps/accessories/scandisk_view.c
+msgctxt "dialog:scandisk"
+msgid "&Copy cross-linked files"
+msgstr "Copia i file con collegamenti &incrociati"
+
+#: apps/accessories/scandisk_view.c
+msgctxt "scandisk start"
+msgid "&Start"
+msgstr "&Avvia"
+
+#: apps/accessories/scandisk_view.c
+msgid "Stopped after the current drive."
+msgstr "Arrestato dopo l'unità corrente."
+
+#: apps/accessories/scandisk_view.c
+#, c-format
+msgid "ScanDisk could not check drive %c: (%s)."
+msgstr "ScanDisk non è riuscito a controllare l'unità %c: (%s)."
+
+#: apps/accessories/scandisk_view.c
+msgid "\nRestart CiukiOS (Start, Shut Down, Restart) to fix them now."
+msgstr "\nRiavviare CiukiOS (Avvio, Chiudi sessione, Riavvia il sistema) per correggerli ora."
+
+#: apps/accessories/scandisk_view.c
+#, c-format
+msgid "ScanDisk could not start its worker (%s)."
+msgstr "ScanDisk non è riuscito ad avviare il proprio thread di lavoro (%s)."
+
+#: apps/accessories/scandisk_view.c
+#, c-format
+msgid "ScanDisk Results - (%c:)"
+msgstr "Risultati di ScanDisk - (%c:)"
+
+#: apps/accessories/scandisk_view.c
+msgid "Stopping after the current drive..."
+msgstr "Arresto dopo l'unità corrente..."
+
+#: apps/accessories/scandisk_view.c
+msgctxt "scandisk start"
+msgid "S&top"
+msgstr "&Interrompi"
+
+#: apps/accessories/scandisk_view.c
+#, c-format
+msgid "Checking drive %c:..."
+msgstr "Controllo dell'unità %c: in corso..."
+
+#: apps/accessories/scandisk_view.c
+msgid "About ScanDisk"
+msgstr "Informazioni su ScanDisk"
+
+#: apps/accessories/scandisk_view.c
+msgid "CiukiOS ScanDisk - Classic computing, one woof at a time.\nChecks FAT drives: files and folders, lost fragments, cross-linked files and, with Thorough, the disk surface.\nCode: MIT."
+msgstr "CiukiOS ScanDisk - Classic computing, one woof at a time.\nControlla le unità FAT: file e cartelle, frammenti persi, file con collegamenti incrociati e, con Completo, la superficie del disco.\nCodice: MIT."
+
+#: apps/accessories/viewer_main.c
+msgid "Printing"
+msgstr "Stampa in corso"
+
+#: apps/accessories/viewer_view.c
+#, c-format
+msgid "%.80s   %d x %d %s   %d%%%s   %d of %u%s"
+msgstr "%.80s   %d x %d %s   %d%%%s   %d di %u%s"
+
+#: apps/accessories/viewer_view.c
+msgid " (fit)"
+msgstr " (adatta)"
+
+#: apps/accessories/viewer_view.c
+msgid "   rotated right"
+msgstr "   ruotata a destra"
+
+#: apps/accessories/viewer_view.c
+msgid "   rotated 180"
+msgstr "   ruotata di 180"
+
+#: apps/accessories/viewer_view.c
+msgid "   rotated left"
+msgstr "   ruotata a sinistra"
+
+#: apps/accessories/viewer_view.c
+msgid "Open an image with File > Open, or from Files."
+msgstr "Aprire un'immagine con File > Apri oppure dall'applicazione File."
+
+#: apps/accessories/viewer_view.c
+#, c-format
+msgid "   Page %u of %u"
+msgstr "   Pagina %u di %u"
+
+#: apps/accessories/viewer_view.c
+msgid "not a supported image (PNG, JPEG, BMP, GIF)"
+msgstr "formato immagine non supportato (PNG, JPEG, BMP, GIF)"
+
+#: apps/accessories/viewer_view.c
+msgid "the image is too large"
+msgstr "l'immagine è troppo grande"
+
+#: apps/accessories/viewer_view.c
+msgid "Not enough memory to rotate the picture."
+msgstr "Memoria insufficiente per ruotare l'immagine."
+
+#: apps/accessories/viewer_view.c
+msgid "The desktop can use BMP, PNG, JPEG and GIF pictures as wallpaper."
+msgstr "Il desktop può usare immagini BMP, PNG, JPEG e GIF come sfondo."
+
+#: apps/accessories/viewer_view.c
+#, c-format
+msgid "The wallpaper could not be set: %s."
+msgstr "Impossibile impostare lo sfondo: %s."
+
+#: apps/accessories/viewer_view.c
+msgid "the file name is too long"
+msgstr "il nome del file è troppo lungo"
+
+#: apps/accessories/viewer_view.c
+msgid "an error occurred"
+msgstr "si è verificato un errore"
+
+#: apps/accessories/viewer_view.c
+#, c-format
+msgid "The picture is now the wallpaper (%s)%s."
+msgstr "L'immagine è ora lo sfondo del desktop (%s)%s."
+
+#: apps/accessories/viewer_view.c
+msgid "centered"
+msgstr "centrata"
+
+#: apps/accessories/viewer_view.c
+msgid "tiled"
+msgstr "affiancata"
+
+#: apps/accessories/viewer_view.c
+msgid "stretched"
+msgstr "estesa"
+
+#: apps/accessories/viewer_view.c
+msgid "; the rotation is not saved in the file"
+msgstr "; la rotazione non viene salvata nel file"
+
+#: apps/accessories/viewer_view.c
+msgctxt "dialog:viewer-changes"
+msgid "Save &As..."
+msgstr "Salva con &nome..."
+
+#: apps/accessories/viewer_view.c
+msgctxt "dialog:viewer-changes"
+msgid "&Discard"
+msgstr "&Scarta"
+
+#: apps/accessories/viewer_view.c
+msgid "Save the annotations before continuing?\nPNG, BMP and JPEG save the current page. TIFF saves every page.\nThe original document is kept."
+msgstr "Salvare le annotazioni prima di continuare?\nPNG, BMP e JPEG salvano la pagina corrente. TIFF salva tutte le pagine.\nIl documento originale viene conservato."
+
+#: apps/accessories/viewer_view.c
+msgid "The image cannot be shown."
+msgstr "Impossibile visualizzare l'immagine."
+
+#: apps/accessories/viewer_view.c
+msgid "CiukiOS Image Viewer"
+msgstr "CiukiOS Visualizzatore immagini"
+
+#: apps/accessories/viewer_view.c
+msgid "PNG, JPEG, BMP and GIF pictures"
+msgstr "Immagini PNG, JPEG, BMP e GIF"
+
+#: apps/accessories/viewer_view.c
+msgid "Scanning... Press Escape to cancel."
+msgstr "Acquisizione in corso... Premere Esc per annullare."
+
+#: apps/accessories/viewer_view.c
+msgid "Untitled Scan"
+msgstr "Scansione senza nome"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-file"
+msgid "&Open..."
+msgstr "&Apri..."
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-file"
+msgid "&Previous Image"
+msgstr "Immagine &precedente"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-file"
+msgid "&Next Image"
+msgstr "Immagine &successiva"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-file"
+msgid "Page Set&up..."
+msgstr "Imposta pa&gina..."
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-file"
+msgid "&Print..."
+msgstr "S&tampa..."
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-file"
+msgid "Set As Wallpaper (&Centered)"
+msgstr "Imposta come sfondo (&centrata)"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-file"
+msgid "Set As Wallpaper (&Tiled)"
+msgstr "Imposta come sfondo (a&ffiancata)"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-file"
+msgid "Set As Wallpaper (&Stretched)"
+msgstr "Imposta come sfondo (&estesa)"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-file"
+msgid "E&xit"
+msgstr "Esc&i"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-file"
+msgid "Save &As..."
+msgstr "Salva con &nome..."
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-file"
+msgid "Save All Pages as &TIFF..."
+msgstr "Salva t&utte le pagine come TIFF..."
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-file"
+msgid "Select &Source..."
+msgstr "Seleziona &origine..."
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-file"
+msgid "&Acquire"
+msgstr "Ac&quisisci"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-view"
+msgid "Zoom &In"
+msgstr "&Ingrandisci"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-view"
+msgid "Zoom &Out"
+msgstr "Ridu&ci"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-view"
+msgid "&Best Fit"
+msgstr "&Adatta alla finestra"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-view"
+msgid "&Actual Size"
+msgstr "Dimensioni &effettive"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-view"
+msgid "Rotate &Right"
+msgstr "Ruota a &destra"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-view"
+msgid "Rotate &Left"
+msgstr "Ruota a &sinistra"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-view"
+msgid "Rotate &180 Degrees"
+msgstr "Ruota di &180 gradi"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-view"
+msgid "Previous &Page"
+msgstr "&Pagina precedente"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-view"
+msgid "Next P&age"
+msgstr "Pagina s&uccessiva"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-view"
+msgid "Page &Thumbnails"
+msgstr "&Miniature pagine"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-annotation"
+msgid "&Line"
+msgstr "&Linea"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-annotation"
+msgid "&Rectangle"
+msgstr "&Rettangolo"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-annotation"
+msgid "&Highlight"
+msgstr "&Evidenzia"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-annotation"
+msgid "&Text..."
+msgstr "&Testo..."
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-annotation"
+msgid "&Undo Annotation"
+msgstr "&Annulla annotazione"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-annotation"
+msgid "&Color..."
+msgstr "C&olore..."
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-help"
+msgid "&About Image Viewer"
+msgstr "&Informazioni su Visualizzatore immagini"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-bar"
+msgid "&View"
+msgstr "&Visualizza"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-bar"
+msgid "&Annotation"
+msgstr "&Annotazioni"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/accessories/viewer_view.c
+msgid "Previous Image"
+msgstr "Immagine precedente"
+
+#: apps/accessories/viewer_view.c
+msgid "Next Image"
+msgstr "Immagine successiva"
+
+#: apps/accessories/viewer_view.c
+msgid "Zoom Out"
+msgstr "Riduci"
+
+#: apps/accessories/viewer_view.c
+msgid "Zoom In"
+msgstr "Ingrandisci"
+
+#: apps/accessories/viewer_view.c
+msgid "Best Fit"
+msgstr "Adatta alla finestra"
+
+#: apps/accessories/viewer_view.c
+msgid "Actual Size"
+msgstr "Dimensioni effettive"
+
+#: apps/accessories/viewer_view.c
+msgid "Bitmap (*.bmp)"
+msgstr "Bitmap (*.bmp)"
+
+#: apps/accessories/viewer_view.c
+msgid "PNG (*.png)"
+msgstr "PNG (*.png)"
+
+#: apps/accessories/viewer_view.c
+msgid "JPEG (*.jpg;*.jpeg;*.jpe)"
+msgstr "JPEG (*.jpg;*.jpeg;*.jpe)"
+
+#: apps/accessories/viewer_view.c
+msgid "TIFF, all pages (*.tif;*.tiff)"
+msgstr "TIFF, tutte le pagine (*.tif;*.tiff)"
+
+#: apps/accessories/viewer_view.c
+msgid "Save Picture As"
+msgstr "Salva immagine con nome"
+
+#: apps/accessories/viewer_view.c
+msgid "Save Picture"
+msgstr "Salva immagine"
+
+#: apps/accessories/viewer_view.c
+msgid "The destination folder cannot be opened."
+msgstr "Impossibile aprire la cartella di destinazione."
+
+#: apps/accessories/viewer_view.c
+msgid "Select Source"
+msgstr "Seleziona origine"
+
+#: apps/accessories/viewer_view.c
+msgid "The scanner source is selected. Use File > Acquire to scan."
+msgstr "L'origine dello scanner è selezionata. Usare File > Acquisisci per eseguire la scansione."
+
+#: apps/accessories/viewer_view.c
+msgid "JPEG Quality"
+msgstr "Qualità JPEG"
+
+#: apps/accessories/viewer_view.c
+msgid "Quality (1-100). Higher quality makes a larger file.\nJPEG is lossy; choose PNG to keep exact picture colours."
+msgstr "Qualità (1-100). Una qualità maggiore produce un file più grande.\nJPEG comporta una perdita di dati; scegliere PNG per mantenere i colori esatti dell'immagine."
+
+#: apps/accessories/viewer_view.c
+msgid "The file extension does not match the selected format.\nUse .bmp, .png, .jpg/.jpeg/.jpe or .tif/.tiff for that format."
+msgstr "L'estensione del file non corrisponde al formato selezionato.\nUsare .bmp, .png, .jpg/.jpeg/.jpe o .tif/.tiff per quel formato."
+
+#: apps/accessories/viewer_view.c
+msgid "Choose a different file name to keep the original picture intact."
+msgstr "Scegliere un nome di file diverso per mantenere intatta l'immagine originale."
+
+#: apps/accessories/viewer_view.c
+msgid "Enter twain: for an installed TWAIN source, or an eSCL scanner URL."
+msgstr "Immettere twain: per un'origine TWAIN installata oppure l'URL di uno scanner eSCL."
+
+#: apps/accessories/viewer_view.c
+msgid "Network scanner address (eSCL), for example http://192.168.1.20/eSCL"
+msgstr "Indirizzo dello scanner di rete (eSCL), ad esempio http://192.168.1.20/eSCL"
+
+#: apps/accessories/viewer_view.c
+msgid "Acquire"
+msgstr "Acquisisci"
+
+#: apps/accessories/viewer_view.c
+msgid "Save the current document before acquiring another image."
+msgstr "Salvare il documento corrente prima di acquisire un'altra immagine."
+
+#: apps/accessories/viewer_view.c
+msgid "Select a scanner source first."
+msgstr "Selezionare prima un'origine dello scanner."
+
+#: apps/accessories/viewer_view.c
+msgid "Save Picture Format"
+msgstr "Formato di salvataggio dell'immagine"
+
+#: apps/accessories/viewer_view.c
+msgid "Save the displayed picture as:\nPNG and BMP keep exact colours. JPEG is smaller and lossy.\nUse File > Save All Pages as TIFF for a multipage document."
+msgstr "Salvare l'immagine visualizzata come:\nPNG e BMP mantengono i colori esatti. JPEG è più piccolo ma comporta una perdita di dati.\nUsare File > Salva tutte le pagine come TIFF per un documento a più pagine."
+
+#: apps/accessories/viewer_view.c
+msgid "About Image Viewer"
+msgstr "Informazioni su Visualizzatore immagini"
+
+#: apps/accessories/viewer_view.c
+msgid "CiukiOS Image Viewer - Classic computing, one woof at a time.\nDecoding: stb_image v2.30; export: stb_image_write v1.16\n(MIT or Public Domain). Viewer code: MIT."
+msgstr "CiukiOS Visualizzatore immagini - Classic computing, one woof at a time.\nDecodifica: stb_image v2.30; esportazione: stb_image_write v1.16\n(MIT o dominio pubblico). Codice del visualizzatore: MIT."
+
+#: apps/accessories/viewer_view.c
+msgid "Text Annotation"
+msgstr "Annotazione di testo"
+
+#: apps/accessories/viewer_view.c
+msgid "Text to place on the page (up to 127 characters)."
+msgstr "Testo da inserire nella pagina (massimo 127 caratteri)."

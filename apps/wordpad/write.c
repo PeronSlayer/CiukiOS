@@ -11,6 +11,7 @@
  * bitmap and metafile pictures (monochrome and 16-colour bitmaps become DIBs, metafiles are kept), static DIB objects.
  * Header and footer paragraphs, section properties and other OLE objects are not shown (counted). */
 #include "rich.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -152,21 +153,21 @@ int wp_write_read(struct wp_doc *dst, const uint8_t *buf, size_t n, struct wp_re
     if (!rep) rep = &none;
     memset(rep, 0, sizeof(*rep));
     struct wspan f = {buf, n};
-    if (!wp_is_write((const char *)buf, n)) { rep->reason = "This is not a Write document."; return -EINVAL; }
+    if (!wp_is_write((const char *)buf, n)) { rep->reason = _("This is not a Write document."); return -EINVAL; }
     rep->version = 3;
     uint32_t fcmac = r32(f, 14);
     unsigned pnpara = r16(f, 18), pnfntb = r16(f, 20), pnffntb = r16(f, 28), pnmac = r16(f, 96);
     if (r16(f, 0) == 0xbe32) { /* OLE objects present: pictures that are objects are handled below */ }
-    if (!pnmac) { rep->reason = "This is a Word document, not a Write document."; return -EINVAL; }
-    if (fcmac < 128) { rep->reason = "The Write document is damaged."; return -EINVAL; }
+    if (!pnmac) { rep->reason = _("This is a Word document, not a Write document."); return -EINVAL; }
+    if (fcmac < 128) { rep->reason = _("The Write document is damaged."); return -EINVAL; }
     if (fcmac > n) fcmac = (uint32_t)n;
     unsigned pnchar = (fcmac + 127) / 128;
-    if (pnpara < pnchar || pnfntb < pnpara || (size_t)pnfntb * 128 > n + 128) { rep->reason = "The Write document is damaged."; return -EINVAL; }
+    if (pnpara < pnchar || pnfntb < pnpara || (size_t)pnfntb * 128 > n + 128) { rep->reason = _("The Write document is damaged."); return -EINVAL; }
     if ((uint64_t)(fcmac - 128) > WP_LIMIT) return -EFBIG;
     struct fod *chars = NULL, *paras = NULL; unsigned nch = 0, npa = 0;
     int e = read_fods(f, pnchar, pnpara, &chars, &nch);
     if (!e) e = read_fods(f, pnpara, pnfntb, &paras, &npa);
-    if (e) { free(chars); free(paras); if (e == -EINVAL) rep->reason = "The Write document is damaged."; return e; }
+    if (e) { free(chars); free(paras); if (e == -EINVAL) rep->reason = _("The Write document is damaged."); return e; }
     struct wp_doc work;
     e = wp_init(&work);
     if (e) { free(chars); free(paras); return e; }

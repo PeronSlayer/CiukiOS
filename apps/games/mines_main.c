@@ -2,6 +2,7 @@
  * /Programs/mines: CiukiOS Minesweeper (desktop client, protocol v2).
  * Usage: mines [--channel-fd=N] [--test=mines]. Best times: ~/.minesweeper (HOME, else /System/settings). */
 #include "mines.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,7 +30,7 @@ int main(int argc, char **argv)
     int r = 0;
     for (;;) {
         reopen_w = 0;
-        if (du_window_open(&m->window, &m->ui, channel, w, h, "Minesweeper")) {
+        if (du_window_open(&m->window, &m->ui, channel, w, h, _("Minesweeper"))) {
             fprintf(stderr, "mines: desktop connection failed: %s\n", strerror(errno)); free(m); return 1;
         }
         mines_attach(&m->app, &m->ui);

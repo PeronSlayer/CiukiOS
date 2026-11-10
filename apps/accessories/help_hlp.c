@@ -2,6 +2,7 @@
  * WinHelp 3.1/4 topic text reader. Format research: Wine winhlp32/hlpfile.c.
  * All offsets use checked integer ranges; no cast of disk data to a struct. */
 #include "helpfile.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -247,7 +248,7 @@ static int bitmap(struct hlp *h,struct hf_page *page,size_t position,struct span
         if (!tmp) e=-ENOMEM;
         else { e=lz77(pixels,tmp,cap,&expanded); if (!e) e=rle((struct span){tmp,expanded},bmp+head,bytes); free(tmp); }
     }
-    if (!e) e=hf_image_add(page,position,"","HLP bitmap");
+    if (!e) e=hf_image_add(page,position,"",_("HLP bitmap"));
     if (!e) e=hf_image_decode(h->d,&page->images[page->image_count-1],bmp,head+bytes);
     if (!e && values[7]==1 && colors) {
         struct hf_image *image=&page->images[page->image_count-1]; const uint8_t *last=s.p+(colors-1)*4;
@@ -338,13 +339,13 @@ static int paragraph(struct hlp *h,struct hf_page *topic,const uint8_t *record,s
                     e=graphic_decode(h,topic,used,(struct span){format.p,bytes});
                     if (e && e!=-ENOMEM && images<HF_IMAGES) {
                         int image_error=e;
-                        if (topic->image_count==images) e=hf_image_add(topic,used,"",image_error==-EINVAL ? "Invalid HLP graphic" : "Unsupported HLP graphic");
+                        if (topic->image_count==images) e=hf_image_add(topic,used,"",image_error==-EINVAL ? _("Invalid HLP graphic") : _("Unsupported HLP graphic"));
                         else e=0;
                         if (!e) topic->images[topic->image_count-1].error=image_error;
                     }
                 }
                 if (e==-ENOSYS && topic->image_count<HF_IMAGES) {
-                    e=hf_image_add(topic,used,"","Unsupported active HLP object");
+                    e=hf_image_add(topic,used,"",_("Unsupported active HLP object"));
                     if (!e) topic->images[topic->image_count-1].error=-ENOSYS;
                 }
                 if (e) break;

@@ -6,6 +6,7 @@
 #include "../libdeskui/job.h"
 #include "../libdeskui/recent.h"
 #include "../libprint/dialog.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,7 +26,7 @@ static void print_request(void *arg,int setup)
 {
     struct note_main *m=arg;
     if (setup) cp_ui_setup(&m->printing,&m->ui);
-    else cp_ui_text(&m->printing,&m->ui,m->app.named?cn_basename(m->app.path):"Untitled - CiukNote",m->app.ta.text,m->app.ta.len);
+    else cp_ui_text(&m->printing,&m->ui,m->app.named?cn_basename(m->app.path):_("Untitled - CiukNote"),m->app.ta.text,m->app.ta.len);
 }
 static void print_event(struct du_ui *u,const struct du_event *e,void *arg)
 {
@@ -58,7 +59,7 @@ static void on_message(struct du_window *w, const struct desk_packet *pk, void *
 {
     struct note_main *m = ((struct cn_app *)p)->host; (void)w;
     if (pk->opcode == DESK_TASK_RESULT && pk->request == DESK_LAUNCH && pk->serial == m->launch_serial && pk->result < 0)
-        du_message(&m->ui, 998, "CiukNote", "WordPad could not be started.", DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
+        du_message(&m->ui, 998, "CiukNote", _("WordPad could not be started."), DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
 }
 static void host_declined(void *p) { du_window_close_reply(&((struct note_main *)p)->window, 0); }
 
@@ -165,7 +166,7 @@ int main(int argc, char **argv)
     if (!m) return 1;
     char title[64] = "CiukNote";
     if (path) { /* the protocol has no title update: the file's name is part of the creation title */
-        size_t n = (size_t)snprintf(title, sizeof(title), "CiukNote - %s", cn_basename(path));
+        size_t n = (size_t)snprintf(title, sizeof(title), "CiukNote - %s", cn_basename(path));  /* l10n-ignore: product name */
         for (size_t i = 0; i < n && i < sizeof(title) - 1; i++) if ((unsigned char)title[i] < 0x20 || (unsigned char)title[i] > 0x7e) title[i] = '?';
     }
     int width, height;
