@@ -85,6 +85,12 @@ static bool prepare62;
  * 420 ms of its own work and charges its yield 99 ms of scheduler latency
  * (519 ms in all: refused before the fix, qualified after). */
 static bool minimum63;
+/* fx-t34 (T23 863c29ad 1024x768 minimum: 659 ms, 633 ms in 26 yields at
+ * P_IDLE during logon): variant 64's first minimum gives 600 ms to one
+ * yield; the overrun is contention: marker cleared, deferred, retried once. */
+static bool jumped64;
+static unsigned retry_sleeps15;
+static unsigned deferred64,retry_sleeps64,results64,contended64;
 static unsigned minimum_yields63,minimums63;
 static unsigned prepare_yields62,max_prepare_yields62,refusals62,prepares62;
 static uint64_t yield_started61;
@@ -151,6 +157,7 @@ void task_yield(void)
     if (variant3==62 && prepare62 && prepare_yields62<30) {
         now3+=17042; if (++prepare_yields62>max_prepare_yields62) max_prepare_yields62=prepare_yields62;
     }
+    if (variant3==64 && minimum63 && !jumped64) { jumped64=true; now3+=600000; }
     if (variant3==63 && minimum63 && minimum_yields63<38) { now3+=99000; minimum_yields63++; }
     if (variant3==61 && minimum_calls3>=2) { yield_started61=now3; now3+=86474; yields61++; }
     if ((variant3==15 || variant3==16) && size_of(THREE_KEY)) now3+=variant3==15 ? 600000 : SAVAGE3D_PROBE_TOTAL_US;
@@ -171,7 +178,9 @@ void task_yield(void)
 void task_sleep_ms(uint32_t ms)
 {
     assert(!locked3 && (ms==1 || (variant3==28 && ms==10000 && deferred28==1 && !retry_sleeps28++) ||
-        (variant3==29 && ms==SAVAGE3D_MARKER_RETRY_MS && !prepared3 && !retry_sleeps29++)));
+        (variant3==29 && ms==SAVAGE3D_MARKER_RETRY_MS && !prepared3 && !retry_sleeps29++) ||
+        (variant3==64 && ms==10000 && deferred64==1 && !retry_sleeps64++) ||
+        (variant3==15 && ms==10000 && !retry_sleeps15++)));
     if (variant3!=43 && variant3!=46) now3+=ms*1000ull;
     if ((variant3==39 || variant3==40 || (variant3>=43 && variant3<=56)) && !worker_running3) {
         client_sleeps3++;
@@ -338,6 +347,13 @@ void klog(const char *fmt,...)
         minimum63=strstr(line,"state=begin")!=0;
         if (minimum63) { minimum_yields63=0; now3+=420000; } /* the phase's own work: 420 ms, under the 500 ms allowance */
         else { assert(strstr(line,"error=0")); minimums63++; }
+    }
+    if (variant3==64 && strstr(line,"phase=minimum index=")) minimum63=strstr(line,"state=begin")!=0;
+    if (variant3==64 && strstr(line,"[3d] probe phase=contended reason=budget_phase marker=clear")) contended64++;
+    if (variant3==64 && strstr(line,"phase=deferred reason=budget_phase retry_ms=")) deferred64++;
+    if (variant3==64 && strstr(line,"[3d] probe result=")) {
+        assert(results64++ ? strstr(line,"result=qualified") && strstr(line,"marker=clear") :
+            strstr(line,"result=deferred reason=budget_phase") && strstr(line,"marker=clear"));
     }
     if (variant3==63 && strstr(line,"[3d] probe result=")) assert(strstr(line,"result=qualified") && strstr(line,"marker=clear"));
     if ((variant3==5 || variant3==11) && strstr(line,"[3d] probe result=")) assert(strstr(line,"marker=unknown"));
@@ -856,13 +872,17 @@ int main(int argc,char **argv)
         goto teardown;
     }
     bool admitted=variant3==21 || variant3==22 || variant3==23 || variant3==24 || variant3==25 || variant3==26 ||
-        variant3==28 || variant3==29 || variant3==37 || variant3==38 || (variant3>=39 && variant3<=56) || variant3==61 || variant3==62 || variant3==63;
+        variant3==28 || variant3==29 || variant3==37 || variant3==38 || (variant3>=39 && variant3<=56) || variant3==61 || variant3==62 || variant3==63 || variant3==64;
     assert(!locked3 && !prepared3 && engine3.render3d_qualified==admitted);
     if (variant3==62) {
         /* Nine preparations (three modes, full-size, D24/S8, RGB565), each
          * with the T23's 30 slow yields, and no optional gate refused. */
         assert(prepares62==9 && max_prepare_yields62==30 && !refusals62);
         puts("fx-t34 img34: gate preparation yields are scheduler latency, not a hardware phase overrun PASS");
+    }
+    if (variant3==64) {
+        assert(contended64==1 && deferred64==1 && retry_sleeps64==1 && results64==2);
+        puts("fx-t34 863c29ad: contended minimum overrun clears the marker, deferred and retried once, qualified PASS");
     }
     if (variant3==63) {
         assert(minimums63>=1 && minimum_yields63>=1);
@@ -887,8 +907,11 @@ int main(int argc,char **argv)
         /* Variant 21: the default census refuses the full-size scratch in
          * preflight (-ENOMEM); the restored minimum stays admitted. Variant
          * 23: a clean optional refusal does not stop the other gate. */
-        assert(claimed3==2 && released3==2 && !quarantined3 && !stores3 && !size_of(THREE_KEY) &&
-            commits==2 && truncates==1 && engine3.active && !engine3.quarantined);
+        /* fx-t34 variant 64: the contended minimum's marker cycle, then the
+         * retry's own cycle (two BEGIN/CLEAR pairs, two claim pairs). */
+        unsigned cycles=variant3==64 ? 2 : 1;
+        assert(claimed3==2*cycles && released3==2*cycles && !quarantined3 && !stores3 && !size_of(THREE_KEY) &&
+            commits==2*cycles && truncates==cycles && engine3.active && !engine3.quarantined);
         if (variant3==26 || variant3==51) {
             /* Total overrun in the first D24/S8 gate: only that gate is
              * refused, no further gate starts, the 640x480 full-size target
@@ -1054,15 +1077,20 @@ int main(int argc,char **argv)
         if (variant3==10) assert(registers10==5);
     }
     else {
-        assert(claimed3==2 && released3==2 && !quarantined3 && !stores3);
+        /* fx-t34: variant 15's first overrun is contention on an idle engine
+         * (marker cleared, deferred); its retry overruns again and keeps it. */
+        unsigned attempts=variant3==15 ? 2 : 1;
+        assert(claimed3==2*attempts && released3==2*attempts && !quarantined3 && !stores3);
         if (variant3==2) assert(size_of(THREE_KEY)==14 && !commits && !truncates);
         if (variant3==6) assert(!size_of(THREE_KEY) && commits==2 && truncates==1);
         if (variant3==11) assert(size_of(THREE_KEY)==14 && commits==1 && !truncates);
         if (variant3==15 || variant3==16) {
-            assert(size_of(THREE_KEY)==14 && commits==1 && !truncates && engine3.active && !engine3.quarantined);
+            unsigned begins=variant3==15 ? 3 : 1, clears=variant3==15 ? 1 : 0;
+            assert(size_of(THREE_KEY)==14 && commits==begins && truncates==clears && engine3.active && !engine3.quarantined);
+            if (variant3==15) assert(retry_sleeps15==1);
             bool previous=false;
             assert(!display_attempt_marker(&storage,"3d-s3savage",0x5333,0x8c2e,0,false,&previous,0) && previous);
-            assert(commits==1 && !stores3); /* next boot cannot retry */
+            assert(commits==begins && !stores3); /* next boot cannot retry */
         }
     }
     if (variant3==2) {

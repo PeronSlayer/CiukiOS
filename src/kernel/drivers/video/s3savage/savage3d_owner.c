@@ -128,6 +128,10 @@ static unsigned probe_cost_count;
 /* fx-selftest: the last qualification's outcome and phases, read-only. */
 static struct render3d_qualification_report last_report;
 static const char *budget_reason;
+/* fx-t34 (T23 863c29ad, 1024x768 minimum: 659 ms, 633 ms of them in 26 yields
+ * at P_IDLE during logon, 561 us of engine time): a mandatory phase overrun
+ * spent mostly waiting for the CPU is boot contention, not an engine fault. */
+static bool budget_contended;
 /* f7-1213 review P2-1 (lead decision, amendment 1): every gate after the
  * qualified minimum is optional. It must finish SAVAGE3D_PROBE_MARKER_US
  * before the total so that the marker CLEAR keeps its own budget, and an
@@ -172,7 +176,10 @@ static int probe_check(void)
         else if (now-probe_started-probe_credit(now)>=total) reason="budget_total";
         else if (!cpu_active && now>=phase_deadline && !device.hang_gate) { reason="budget_phase"; phase=true; }
         if (reason && (auxiliary || revalidating)) { optional_reason=reason; optional_phase=phase; }
-        else if (reason) budget_reason=reason;
+        else if (reason) {
+            budget_reason=reason;
+            budget_contended=phase && phase_yield_us*2>=now-phase_started;
+        }
     }
     return budget_reason || optional_reason ? -ETIMEDOUT : 0;
 }
@@ -1033,7 +1040,7 @@ static void qualification(void)
             .result="blocked",.reason="mode_changed",.marker="clear"};
         return;
     }
-    probe_active=true; budget_reason=0; checkpoint_count=0; revalidating=false;
+    probe_active=true; budget_reason=0; budget_contended=false; checkpoint_count=0; revalidating=false;
     device.hang_gate=0; device.optional_hang=false; /* fx-t26: this attempt's only */
     cpu_credit=0; cpu_active=false; probe_cancelled=false;
     probe_cost_count=0;
@@ -1227,7 +1234,13 @@ static void qualification(void)
      * boot qualifies again. An overrun outside the attachments (guard)
      * still keeps the durable marker. */
     bool hang_boot_only=device.hang_gate && !device.guard_offset;
-    if (marker_fresh && (!device.lost || hang_boot_only) && !budget_reason) {
+    /* fx-t34: a contended overrun on a restored, idle engine clears the
+     * marker (nothing went wrong in the hardware) and is retried once by the
+     * background worker, like a pre-marker overrun (fx-accellost). */
+    bool contended=budget_contended && budget_reason && background_run && !probe_retried &&
+        !device.lost && !device.refused && !device.hang_gate && engine_restored();
+    if (contended) klog("[3d] probe phase=contended reason=%s marker=clear retry=1",budget_reason);
+    if (marker_fresh && (!device.lost || hang_boot_only) && (!budget_reason || contended)) {
         /* Every hardware write is over here: the total budget was checked
          * above and is not charged for a slow CLEAR (fx-savage3d). */
         int clear=probe_marker(pci,true,0,0);
@@ -1288,7 +1301,7 @@ static void qualification(void)
      * is boot contention (T23: 500 ms preflight), not a result. The
      * background worker retries it once (probe_main). */
     probe_deferred=background_run && !probe_retried && e==-ETIMEDOUT && budget_reason && !device.lost &&
-        !marker_fresh && !marker_retained && !marker_unknown && !device.packets;
+        ((!marker_fresh && !marker_retained && !marker_unknown && !device.packets) || (contended && !marker_fresh));
     /* fx-savage3d2: refused = a contained engine failure; the marker is
      * cleared like any clean refusal and the next boot probes again. */
     const char *result=requalify && e==-EAGAIN ? "requalify" :
