@@ -592,6 +592,8 @@ static bool mip_gradient(const struct render3d_request *q,unsigned first,unsigne
     int64_t ratio=(hi+lo-1)/lo;
     return (int64_t)size*(33+2*magnitude)*(512*ratio*perimeter+area)<=262144*area;
 }
+/* fx-t34: the refusing line, logged by render3d's AUTO fallback. */
+#define R3D_REFUSE() do { render3d_refusal_line=__LINE__; return -EOPNOTSUPP; } while (0)
 static int validate(void *device,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 {
     struct savage3d_device *d=device;
@@ -615,50 +617,55 @@ static int validate(void *device,const struct render3d_request *q,struct render3
     if (!(q->flags&R3D_COPY) && r[3]) return -EINVAL;
     if (!(q->flags&R3D_TEXTURE1) && r[4]) return -EINVAL;
     if (r[0]->kind==R3D_COLOR565 && ((!d->color565_testing && !d->color565_qualified) ||
-        (r[1] && r[1]->kind!=R3D_D16))) return -EOPNOTSUPP;
+        (r[1] && r[1]->kind!=R3D_D16))) R3D_REFUSE();
     uint32_t zmax=r[1] && r[1]->kind==R3D_D24S8 ? 16777215u : 65535u;
     if (q->clear_depth>zmax || (r[1] && r[1]->kind==R3D_D24S8 &&
         !d->depth24_testing && !d->depth24_qualified) ||
-        ((q->flags&(R3D_STENCIL_TEST|R3D_CLEAR_STENCIL)) && (!r[1] || r[1]->kind!=R3D_D24S8))) return -EOPNOTSUPP;
+        ((q->flags&(R3D_STENCIL_TEST|R3D_CLEAR_STENCIL)) && (!r[1] || r[1]->kind!=R3D_D24S8))) R3D_REFUSE();
     /* fx-t30 review H4: RE046-B p. 201 (MM485D0, stencil control) forbids
      * the stencil test together with the alpha test. Refused as unsupported
      * state: render3d.c falls back to the scalar path under R3D_AUTO. */
-    if ((q->flags&R3D_STENCIL_TEST) && q->state.alpha_test) return -EOPNOTSUPP;
+    if ((q->flags&R3D_STENCIL_TEST) && q->state.alpha_test) R3D_REFUSE();
     for (unsigned stage=0;stage<2;stage++) if (q->flags&(stage ? R3D_TEXTURE1 : R3D_TEXTURED)) {
         const struct render3d_resource *t=r[stage ? 4 : 2];
         unsigned limit=d->perspective_qualified || d->fullsize_testing ? 256 : 64;
-        if (t->width>limit || t->height>limit) return -EOPNOTSUPP;
+        if (t->width>limit || t->height>limit) R3D_REFUSE();
         /* DECAL of alpha-only textures has no GL-defined hardware meaning. */
-        if (q->state.sampler[stage].combine==R3D_DECAL && t->format==R3D_A8) return -EOPNOTSUPP;
+        if (q->state.sampler[stage].combine==R3D_DECAL && t->format==R3D_A8) R3D_REFUSE();
     }
     if ((q->flags&R3D_COPY) && (!r[3] || (r[0]->kind==R3D_COLOR565 ? r[3]->kind!=R3D_LINEAR565 :
         (r[3]->kind!=R3D_LINEAR_COLOR && r[3]->kind!=R3D_COLOR)) ||
         r[3]->width!=r[0]->width || r[3]->height!=r[0]->height)) return -EINVAL;
-    if ((q->flags&R3D_COPY) && r[3]->kind==R3D_COLOR) return -EOPNOTSUPP;
+    if ((q->flags&R3D_COPY) && r[3]->kind==R3D_COLOR) R3D_REFUSE();
     for (unsigned i=0;i<q->count;i++) if (q->vertices[i].x<0 || q->vertices[i].y<0 ||
         q->vertices[i].x>(int32_t)(r[0]->width<<16) || q->vertices[i].y>(int32_t)(r[0]->height<<16)) return -EINVAL;
     if (!d->fullsize_testing && !d->perspective_qualified && q->state.blend &&
-        (q->state.source>R3D_INV_SRC_ALPHA || q->state.destination>R3D_INV_SRC_ALPHA)) return -EOPNOTSUPP;
-    if (d->fullsize_qualified && !d->fullsize_testing && (q->flags&R3D_TEXTURED))
+        (q->state.source>R3D_INV_SRC_ALPHA || q->state.destination>R3D_INV_SRC_ALPHA)) R3D_REFUSE();
+    /* Owner decision 2026-11-10 (AGENTS.md "Driver method"): the vertex
+     * grid, the 4x 1/w range and the mip-gradient envelope existed only
+     * because the precision oracle qualified that envelope. Mesa's savage
+     * driver sends any vertex; without the oracle the chip draws it (T23
+     * a442412b: Quake III's first draws were refused, 0 triangles drawn). */
+    if (savage3d_precision_gate && d->fullsize_qualified && !d->fullsize_testing && (q->flags&R3D_TEXTURED))
       for (unsigned first=0;first<q->count;first+=3) {
         bool varying=q->vertices[first].rhw!=q->vertices[first+1].rhw ||
                      q->vertices[first].rhw!=q->vertices[first+2].rhw;
         if (!varying) continue;
-        if (!d->perspective_qualified) return -EOPNOTSUPP;
+        if (!d->perspective_qualified) R3D_REFUSE();
         unsigned lo=UINT32_MAX,hi=0;
         for (unsigned i=first;i<first+3;i++) {
             const struct render3d_vertex *v=&q->vertices[i];
-            if (v->rhw<32768 || v->rhw>16777216 || (v->x&4095) || (v->y&4095)) return -EOPNOTSUPP;
+            if (v->rhw<32768 || v->rhw>16777216 || (v->x&4095) || (v->y&4095)) R3D_REFUSE();
             if (v->rhw<lo) lo=v->rhw;
             if (v->rhw>hi) hi=v->rhw;
         }
-        if (hi>4*lo) return -EOPNOTSUPP;
+        if (hi>4*lo) R3D_REFUSE();
       }
-    if (d->fullsize_qualified && !d->fullsize_testing)
+    if (savage3d_precision_gate && d->fullsize_qualified && !d->fullsize_testing)
       for (unsigned stage=0;stage<2;stage++) if ((q->flags&(stage ? R3D_TEXTURE1 : R3D_TEXTURED)) &&
           q->state.sampler[stage].filter>=R3D_NEAREST_MIP)
         for (unsigned first=0;first<q->count;first+=3)
-            if (!mip_gradient(q,first,stage,r[stage ? 4 : 2])) return -EOPNOTSUPP;
+            if (!mip_gradient(q,first,stage,r[stage ? 4 : 2])) R3D_REFUSE();
     uint32_t words[28]; unsigned count;
     for (unsigned first=0;first<q->count;first+=3) {
         int e=draw_packet(q,zmax,first,words,&count); if (e) return e;

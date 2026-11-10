@@ -7,6 +7,8 @@
 _Static_assert(sizeof(struct render3d_request) <= R3D_JOB_BYTES, "job bound");
 _Static_assert(sizeof(((struct render3d_service *)0)->ring) == 262144, "ring bound");
 
+unsigned render3d_refusal_line;
+static unsigned refusal_logs;
 static struct render3d_context *context(struct render3d_service *s, uint32_t p, uint32_t h)
 {
     for (unsigned i=0;i<R3D_CONTEXTS;i++) {
@@ -425,6 +427,9 @@ int render3d_submit(struct render3d_service *s, uint32_t p, uint32_t id,
         if (q->flags&~s->backend->features) {
             if (c->policy!=R3D_AUTO) return -EOPNOTSUPP;
             software=true;
+            if (refusal_logs<8) { refusal_logs++;
+                klog("[3d] runtime refused features flags=%08x unsupported=%08x count=%u",
+                    q->flags,q->flags&~s->backend->features,q->count); }
         }
         if (!software) {
             /* Pin both selected textures before eviction; a bound/in-flight
@@ -433,8 +438,15 @@ int render3d_submit(struct render3d_service *s, uint32_t p, uint32_t id,
             for (unsigned i=0;i<R3D_REFS && !e;i++) if (r[i] && r[i]->kind==R3D_TEXTURE && !r[i]->offset)
                 e=texture_reserve(s,r[i]);
             for (unsigned i=0;i<R3D_REFS;i++) if (r[i]) r[i]->references--;
+            render3d_refusal_line=0;
             if (!e) e=s->backend->validate(s->device,q,r);
-            if (e==-EOPNOTSUPP && c->policy==R3D_AUTO) { software=true; e=0; }
+            if (e==-EOPNOTSUPP && c->policy==R3D_AUTO) {
+                software=true; e=0;
+                if (refusal_logs<8) { refusal_logs++;
+                    klog("[3d] runtime refused state flags=%08x count=%u line=%u blend=%u alpha_test=%u filter0=%u filter1=%u width=%u height=%u",
+                        q->flags,q->count,render3d_refusal_line,q->state.blend,q->state.alpha_test,
+                        q->state.sampler[0].filter,q->state.sampler[1].filter,r[0]->width,r[0]->height); }
+            }
             if (e) return e;
         }
     }

@@ -313,4 +313,6 @@ static inline enum render3d_fault render3d_fault_decide(bool contained, bool qua
  * (charged or owner lost) and from a pre-engine refusal (blocked). */
 static inline const char *render3d_probe_result(int error, bool lost, bool refused, const char *blocked)
 { return !error ? "qualified" : lost ? "failed" : refused ? "refused" : blocked; }
+/* fx-t34: the backend line that last refused a state (diagnostics). */
+extern unsigned render3d_refusal_line;
 #endif
