@@ -944,7 +944,7 @@ static int fullsize_diagnostic(struct render3d_service **scratch)
      * the T23, savage3d_precision.h); capped=1 names a refusal ended by a
      * step bound rather than an exhausted search. */
     klog("[3d] precision result=%s error=%d delta_q16=%u filter_bits=%u lod_delta_q8=16 allowance=%u phase=%u samples=%u levels0=%u levels1=%u expected=%08x actual=%08x x=%d y=%d steps=%u max_steps=%u capped=%u",
-        device.perspective_qualified ? "qualified" : "refused",device.precision_error,
+        !savage3d_precision_gate && !device.precision_error ? "not_gated" : device.perspective_qualified ? "qualified" : "refused",device.precision_error,
         device.sample_delta_q16,device.filter_fraction_bits,1u /* PRECISION_COLOR_ALLOWANCE, savage3d_precision.h */,device.precision_phase,device.precision_samples,
         device.measured_filter_levels[0],device.measured_filter_levels[1],device.expected,device.actual,
         precision_sample ? (int)device.fail_x : -1,precision_sample ? (int)device.fail_y : -1,

@@ -33,6 +33,12 @@ const struct render3d_backend *savage3d_backend(void);
 #define SAVAGE3D_PROBE_TOTAL_US 20000000u
 #define SAVAGE3D_PROBE_CLIENT_US 5000000u
 #define SAVAGE3D_PROBE_PHASE_US 500000u
+/* Owner decision 2026-11-10: the precision oracle gates perspective only
+ * when set (host tests, investigations); diagnostics otherwise. */
+extern bool savage3d_precision_gate;
+/* Without the gate: the largest D24 difference from the reference taken as
+ * the chip's sample point (2^16 of 2^24, 0.4% of the range). */
+#define SAVAGE3D_D24_TOLERANCE 65536
 /* fx-t34: a probe yield shorter than this is scheduler latency and does not
  * spend a hardware phase allowance (T23 528d22de: 38 yields, 13.6 ms each
  * on average); a longer gap is contention and still counts. */

@@ -274,6 +274,11 @@ class RenderTests(unittest.TestCase):
         self.run_shader_case("img30")
         self.run_shader_case("img30-power")
 
+    def test_precision_not_gated(self):
+        # Owner decision 2026-11-10 (Windows 98 / Mesa savage model): the
+        # functional gates decide; precision mismatches are diagnostics.
+        self.run_shader_case("nogate")
+
     def test_t23_img34_unmipped_level(self):
         # fx-t34: T23 img34 read level 2 of a non-mipmapped texture under
         # EML=0 with MAX D LEVEL 15 (precision refused at phase 1, row 0);

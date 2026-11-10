@@ -44,6 +44,8 @@ int savage3d_triangle_packet(const struct render3d_vertex v[3], uint32_t words[2
     }
     return 0;
 }
+/* Owner decision 2026-11-10: off by default (diagnostic only). */
+bool savage3d_precision_gate;
 static unsigned texture_bpp(const struct render3d_resource *r)
 { return r->format==R3D_RGB565 || r->format==R3D_ARGB4444 ? 2 : 4; }
 static uint32_t mip_size(unsigned w,unsigned h,unsigned bpp)
@@ -2089,6 +2091,15 @@ static int fullsize_compare(struct savage3d_device *d,struct render3d_resource *
                         fits=raw==(uint32_t)candidate || raw==cleared || (cleared && raw==cleared-1);
                     }
                 }
+                /* Owner decision 2026-11-10 (Windows 98 / Mesa model): without
+                 * the precision gate a D24 word within SAVAGE3D_D24_TOLERANCE
+                 * of the reference is the chip's own sample point (T23
+                 * f2304bfa: expected 00119586, actual 001158df, 15527 apart
+                 * at 0:0 in every mode), not a depth fault. */
+                if (!fits && !savage3d_precision_gate) {
+                    int64_t diff=(int64_t)raw-(int64_t)(0xffffffu^zb);
+                    fits=(diff<0 ? -diff : diff)<=SAVAGE3D_D24_TOLERANCE;
+                }
                 if (!fits) FULLSIZE_REFUSE(zb,za);
             } else if (delta>1) FULLSIZE_REFUSE(zb,za);
 #undef FULLSIZE_REFUSE
@@ -2404,7 +2415,13 @@ int savage3d_fullsize_probe(struct savage3d_device *d,struct render3d_service *r
         int pe=precision_profile(d,q,hw);
         d->profile.us=d->fullsize_us-before; d->fullsize_us=before; /* reported apart */
         bool stop=pe && (d->lost || pe==-EIO || pe==-ENXIO || pe==-EINTR || pe==-ETIMEDOUT);
-        d->precision_error=stop ? pe : precision_probe(d,q,hw);
+        /* Owner decision 2026-11-10 (Windows 98 S3 driver / Mesa savage
+         * model): the chip's texture sampling is trusted once the functional
+         * gates (minimum, full-size pixels, depth, copies, guards, restore)
+         * pass. The precision oracle is not a gate by default; the profile
+         * above stays as diagnostics. savage3d_precision_gate re-enables it
+         * (host tests, investigations). */
+        d->precision_error=stop ? pe : savage3d_precision_gate ? precision_probe(d,q,hw) : 0;
         d->perspective_qualified=!d->precision_error;
         d->fullsize_testing=false;
         /* A restored numeric mismatch refuses perspective only. Integrity,

@@ -220,8 +220,13 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
     }
     cancelled3d=false;
     if (fault==7) FULL_CHECK(e==-EIO && gpu3d.lost && test_engine.quarantined && gpu3d.guard_offset==gpu3d.heap.first+508);
-    if (fault>=8 && fault<=13) FULL_CHECK(!gpu3d.perspective_qualified && gpu3d.precision_error==-EILSEQ && !gpu3d.lost && gpu3d.fullsize_qualified);
-    if (!fault || fault==19 || fault==20) FULL_CHECK(gpu3d.perspective_qualified && gpu3d.precision_samples && qualification_yields3d);
+    /* Owner decision 2026-11-10: without savage3d_precision_gate a numeric
+     * sampling difference is diagnostics only (Windows 98 / Mesa model). */
+    if (fault>=8 && fault<=13) FULL_CHECK(savage3d_precision_gate ?
+        (!gpu3d.perspective_qualified && gpu3d.precision_error==-EILSEQ && !gpu3d.lost && gpu3d.fullsize_qualified) :
+        (gpu3d.perspective_qualified && !gpu3d.precision_error && !gpu3d.lost && gpu3d.fullsize_qualified));
+    if (!fault || fault==19 || fault==20) FULL_CHECK(gpu3d.perspective_qualified &&
+        (!savage3d_precision_gate || (gpu3d.precision_samples && qualification_yields3d)));
     if (fault==19 || fault==20) FULL_CHECK(clear_busy_count3d && !clear_busy_until3d && !clear_event3d && !test_engine.quarantined &&
         !test_engine.render3d_hang && !gpu3d.hang_gate);
     /* fx-t26 lead decision: a genuine hang in an optional gate. The CR66

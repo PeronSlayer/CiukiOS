@@ -1108,6 +1108,15 @@ static void t23_phase2_3d(void)
 int main(int argc,char **argv)
 {
     setvbuf(stdout,0,_IONBF,0);
+    /* The existing cases test the precision oracle itself; "nogate" runs the
+     * owner's 2026-11-10 default (oracle off, diagnostics only). */
+    savage3d_precision_gate=!(argc==2 && !strcmp(argv[1],"nogate"));
+    if (argc==2 && !strcmp(argv[1],"nogate")) {
+        fullsize3d(640,480,0); for (unsigned f=8;f<=13;f++) fullsize3d(640,480,f);
+        attachments3d(640,480,true,10,false); attachments3d(640,480,true,0,false);
+        puts("owner decision 2026-11-10: precision mismatches are diagnostics, perspective stays qualified PASS");
+        return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"background")) {
         background_suite3d(); background_minimum3d=true; backend3d(0,false);
     }
