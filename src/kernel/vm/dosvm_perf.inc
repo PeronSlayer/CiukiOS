@@ -621,6 +621,15 @@ static void perf_periodic(struct dosvm *v, const struct dosvm_perf_sample *s)
     else klog_periodic("[dosvm] perf_cost vm=%u cause=%s exits=%u us=%llu path=%s vector=%02x ax=%04x calls=%u vector_us=%llu irq0=%u",
         id, perf_names[top], s->cost_count[top], s->cost_us[top], hot->id < 256 ? "int" : hot->id < 512 ? "bios" : "pm",
         hot->id & 255, hot->ax, hot->count, perf_us(hot->cycles), s->irqs[0]);
+    /* fx-t34-dos: cumulative INT 21h 3Fh/42h answered by the monitor (no
+     * V86 kernel entry) and declined to the kernel, when they changed. */
+    struct dosvm_unified_info u;
+    if (dosvm_file_unified_info && dosvm_file_unified_info(v, &u) &&
+        u.fast_reads + u.fast_seeks + u.fast_declined != v->perf.ifs_fast_seen) {
+        v->perf.ifs_fast_seen = u.fast_reads + u.fast_seeks + u.fast_declined;
+        klog_periodic("[dosvm] ifs_fast vm=%u reads=%u seeks=%u bytes=%llu declined=%u gate_reads=%u",
+            id, u.fast_reads, u.fast_seeks, (unsigned long long)u.fast_bytes, u.fast_declined, u.reads - u.fast_reads);
+    }
 }
 
 /* fx-exitcost: the window's DOSVM_PHASE_ROWS costliest causes, each with

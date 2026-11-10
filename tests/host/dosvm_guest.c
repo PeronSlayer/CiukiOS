@@ -2079,6 +2079,15 @@ static void stats(const char *name)
                video.maps, video.flushes);
     printf("  rows ok=%08x%08x%08x fail=%08x%08x%08x\n", info.stats.rows_ok[2], info.stats.rows_ok[1], info.stats.rows_ok[0],
            info.stats.rows_fail[2], info.stats.rows_fail[1], info.stats.rows_fail[0]);
+#ifdef CIUKI_DOSVM_FILE_CPU
+    /* fx-t34-dos: the unified IFS's reads (gate and monitor) and the INT 21h
+     * 3Fh/42h calls the monitor answered without entering the kernel. */
+    struct dosvm_unified_info unified;
+    if (dosvm_file_unified_info(gv, &unified))
+        printf("  ifs %s: reads=%u read_bytes=%llu fast_reads=%u fast_seeks=%u fast_bytes=%llu fast_declined=%u requests=%u\n",
+               name, unified.reads, (unsigned long long)unified.read_bytes, unified.fast_reads, unified.fast_seeks,
+               (unsigned long long)unified.fast_bytes, unified.fast_declined, unified.requests);
+#endif
 }
 
 int main(int argc, char **argv)
@@ -2239,6 +2248,9 @@ int main(int argc, char **argv)
      * (the b453bc92 T23 state). The ROM and base stay those of kernel=unified. */
     if (guest_kernel==2 && getenv("GUEST_UNIFIED_UNBOUND")) gv->kernel=0;
 #endif
+    /* fx-t34-dos GUEST_NO_FILE_FAST=1: the kernel-only INT 21h 3Fh/42h route
+     * (every call enters the fork), for A/B replays of the monitor's handle path. */
+    if (getenv("GUEST_NO_FILE_FAST")) gv->file_fast_off = true;
     CHECK(dosvm_boot(gv) == 0);
     /* fx-doswin3: the VM's space is current while its worker runs (worker()
      * loads it), so window PTE swaps invalidate (INVLPG, counted). */

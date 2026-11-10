@@ -274,22 +274,27 @@ static bool retry_write(struct dfv2_ifs *s,struct dfv2_ifs_file *r,int *error,ui
     }
     return !*error;
 }
-static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
-    struct sft f; struct dfv2_ifs_file *r=0; unsigned i; int e0=file_of(s,k,&f,&r,&i); if (e0) return e0;
+/* sec-k05: every transfer rechecks the retained subject and the object's
+ * current label (logoff, revocation, policy change deny here). */
+static int rw_allowed(struct dfv2_ifs *s,const struct dfv2_ifs_file *r,bool writing) {
     if (writing && s->view[r->guest].readonly) return -FS_EACCES;
-    /* sec-k05: every transfer rechecks the retained subject and the object's
-     * current label (logoff, revocation, policy change deny here). */
     const struct dos_host_gate *gate=gate_of(s,r->guest);
     if (gate) { int denied=r->object ? gate->recheck(gate,r->table,r->object,writing ? POLICY_WRITE : POLICY_READ) : -FS_EACCES;
         if (denied) return gate_denied(s,denied); }
-    uint8_t d[4]; if (!grd(s,sda(s,DFV2_SDA_DTA),d,4)) return IFS_BAD_POINTER;
-    struct dos_file_far data=at(u16(d+2),u16(d)); unsigned want=k->cx; uint32_t pos=u32(f.b+0x15);
+    return 0;
+}
+/* The transfer of a redirector read/write (1108h/1109h) at the SFT
+ * position, into or out of the guest's linear buffer. fx-t34-dos: shared by
+ * the gate (buffer = SDA DTA) and the monitor's INT 21h handle path, whose
+ * count may exceed 64 KiB for a 32-bit DPMI client's buffer. */
+static int rw_transfer(struct dfv2_ifs *s,struct sft *fp,struct dfv2_ifs_file *r,unsigned i,
+                       uint32_t buffer,uint32_t want,bool writing,uint32_t *moved) {
+    struct sft f=*fp; uint32_t pos=u32(f.b+0x15);
     if (r->unbuffered && ((want|pos)&511u)) return -FS_EINVAL;
     s->request.bypass_vm_cache=r->unbuffered;
     /* Handle I/O buffers advance linearly across offset FFFFh, as K2043's
      * rwblock/adjust_far does. The SDA DTA is not a fixed segmented record.
      * Validate the complete guest range before any transfer or mutation. */
-    uint32_t buffer=lin(data);
     if (want && !s->ops.check(s->ops.arg,buffer,want,!writing)) return IFS_BAD_POINTER;
     uint64_t position; int e=vfs_seek(r->table,r->handle,pos,VFS_SEEK_SET,&position); if (e) return e;
     size_t total=0;
@@ -336,7 +341,68 @@ static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
     }
     if (!sft_write(s,i,&f)) return IFS_BAD_POINTER;
     if (writing) { s->stats.writes++; s->stats.written_bytes+=total; } else { s->stats.reads++; s->stats.read_bytes+=total; }
-    k->cx=(uint16_t)total; return 0;
+    *fp=f; *moved=(uint32_t)total; return 0;
+}
+static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
+    struct sft f; struct dfv2_ifs_file *r=0; unsigned i; int e0=file_of(s,k,&f,&r,&i); if (e0) return e0;
+    int e=rw_allowed(s,r,writing); if (e) return e;
+    uint8_t d[4]; if (!grd(s,sda(s,DFV2_SDA_DTA),d,4)) return IFS_BAD_POINTER;
+    uint32_t moved=0;
+    e=rw_transfer(s,&f,r,i,lin(at(u16(d+2),u16(d))),k->cx,writing,&moved); if (e) return e;
+    k->cx=(uint16_t)moved; return 0;
+}
+/* fx-t34-dos: INT 21h AH=3Fh (read) and AH=42h (seek) on a handle of an
+ * owned redirector SFT, answered by the monitor before any V86 DOS code
+ * runs, as Windows 98's IFSMgr answers file INT 21h calls in ring 0 from
+ * its V86 INT 21h hook (DDK: Hook_V86_Int_Chain; IFSMgr's handle-based
+ * services). The result is the one K2043 produces for the same call:
+ * get_sft_idx (JFT of the current PSP, SDA+10h), idx_to_sft, DosRWSft's
+ * access test and remote_rw (1108h, served by rw_transfer exactly as the
+ * gate serves it), SftSeek for modes 0-2 and long_check/short_check
+ * (AX or DX:AX, CF clear, CritErrCode SUCCESS). Every condition the kernel
+ * would act on differently declines (0) before any guest-visible change:
+ * InDOS set, a pending INT 24h Retry, a closed/foreign/device handle, a
+ * write-only read, an error with no byte moved (the kernel then replays
+ * the call and raises its own error or INT 24h), seek-from-end on a shared
+ * SFT (remote_lseek). Docs: docs/validation/fx-t34-dos.md. */
+static int fast_sft(struct dfv2_ifs *s,uint16_t handle,struct sft *f,struct dfv2_ifs_file **r,unsigned *index) {
+    const struct dfv2_layout *l=layout(s); uint8_t b[0x38];
+    if (!grd(s,l->field[DFV2_INDOS],b,1) || b[0] || !grd(s,l->field[DFV2_PSP],b,2)) return IFS_CHAIN;
+    uint16_t psp=u16(b);
+    if (!psp || !grd(s,at(psp,0),b,sizeof(b)) || u16(b)!=0x20cd || handle>=u16(b+0x32)) return IFS_CHAIN;
+    uint8_t idx;
+    if (!grd(s,plus(at(u16(b+0x36),u16(b+0x34)),handle),&idx,1) || idx==0xff || idx>=l->sft_count) return IFS_CHAIN;
+    struct dfv2_call k={.es=l->slot[idx].seg,.di=l->slot[idx].off};
+    int e=file_of(s,&k,f,r,index);
+    if (e) return e;
+    return u16(f->b) ? 0 : IFS_CHAIN;   /* sft_count 0: idx_to_sft's closed entry */
+}
+int dfv2_ifs_handle_fast(struct dfv2_ifs *s,struct dfv2_fast *q) {
+    if (!s->active || s->retry.armed || s->unified->pending || s->unified->dead || !s->unified->bound ||
+        (q->ah!=0x3f && q->ah!=0x42) || (q->ah==0x42 && q->al>2)) return 0;
+    const struct dfv2_layout *l=layout(s);
+    begin(s,now(s));
+    struct fs_request_scope scope; fs_request_enter(&scope,&s->request);
+    struct sft f; struct dfv2_ifs_file *r=0; unsigned i=0;
+    int e=fast_sft(s,q->handle,&f,&r,&i);
+    uint16_t mode=e ? 0 : u16(f.b+2);
+    if (!e && q->ah==0x3f) {
+        e=(mode&1u) ? IFS_CHAIN : rw_allowed(s,r,false);   /* DosRWSft: O_WRONLY is DE_ACCESS */
+        if (!e) e=rw_transfer(s,&f,r,i,q->buffer,q->count,false,&q->result);
+    } else if (!e) {
+        uint32_t pos=q->offset;
+        if (q->al==1) pos+=u32(f.b+0x15);
+        else if (q->al==2 && (mode&(0x30u|0x40u))) e=IFS_CHAIN;   /* remote_lseek, 1121h */
+        else if (q->al==2) pos+=u32(f.b+0x11);
+        if (!e) { w32(f.b+0x15,pos); e=sft_write(s,i,&f) ? 0 : IFS_BAD_POINTER; }
+        q->result=pos;
+    }
+    fs_request_leave(&scope);
+    if (e) { s->stats.fast_declined++; return 0; }
+    /* int21_service: CritErrCode = SUCCESS for AH 38h-4Fh (a later 59h). */
+    uint8_t zero[2]={0,0}; (void)gwr(s,l->field[DFV2_ERROR],zero,2);
+    if (q->ah==0x3f) { s->stats.fast_reads++; s->stats.fast_bytes+=q->result; } else s->stats.fast_seeks++;
+    return 1;
 }
 static int do_lock(struct dfv2_ifs *s,struct dfv2_call *k) {
     struct sft f; struct dfv2_ifs_file *r=0; unsigned i; int e0=file_of(s,k,&f,&r,&i); if (e0) return e0;

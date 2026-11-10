@@ -2095,6 +2095,20 @@ static int interrupt_dispatch(void *arg, struct v86_frame *f, uint8_t vector)
         int network = dosvm_network_interrupt(v, f, vector);
         if (network != -ENOSYS) return network;
     }
+    /* fx-t34-dos: a real-mode program's handle read/seek on the bound
+     * kernel's IFS, answered here instead of entering the kernel (dos_file_vm.c
+     * dosvm_file_fast21; Windows 98 IFSMgr's V86 INT 21h hook). */
+    if (vector==0x21 && dosvm_file_fast21 && ((uint8_t)(f->tf.eax>>8)==0x3f || (uint8_t)(f->tf.eax>>8)==0x42)) {
+        struct dosvm_fast21 q={(uint8_t)(f->tf.eax>>8),(uint8_t)f->tf.eax,(uint16_t)f->tf.ebx,
+            ((uint32_t)(uint16_t)f->ds<<4)+(uint16_t)f->tf.edx,(uint16_t)f->tf.ecx,
+            ((uint32_t)(uint16_t)f->tf.ecx<<16)|(uint16_t)f->tf.edx,0};
+        if (dosvm_file_fast21(v,&q)) {
+            f->tf.eax=(f->tf.eax&0xFFFF0000u)|(q.result&0xFFFFu);
+            if (q.ah==0x42) f->tf.edx=(f->tf.edx&0xFFFF0000u)|(q.result>>16);
+            f->tf.eflags&=~V86_CF;
+            return 0;
+        }
+    }
     if (dosvm_file_interrupt && (vector==0x21 || vector==0x2f || vector==0xfe)) {
         int file=dosvm_file_interrupt(v,f,vector,0); /* DOS_FILE_V86 */
         if (file!=-ENOSYS) return file;
