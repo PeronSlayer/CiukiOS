@@ -6,6 +6,8 @@
 #include "../libprint/dialog.h"
 #include "wallpaper.h"
 #include "com_bridge.h"
+#include "../desktop/profile.h"
+#include "../desktop/personal_dir.h"
 #include <sys/stat.h>
 #include <unistd.h>
 #include <errno.h>
@@ -21,14 +23,32 @@ static int scan_checkpoint(void *ctx)
     if(m->window.closed)m->app.scan_cancel=1;
     return m->app.scan_cancel?-ECANCELED:0;
 }
+/* The selected TWAIN source file: the user's own (<personal directory>/
+ * imaging-twain-source), else for reading the machine copy an earlier
+ * release wrote; the machine file only for a profile-less process. */
+static const char *twain_source(char *out,size_t cap,int reading)
+{
+    static const char machine[]=DESK_MACHINE_SETTINGS_DIR "/imaging-twain-source";
+    if(!desk_personal_path(out,cap,"imaging-twain-source"))return machine;
+    struct stat st;
+    if(reading && stat(out,&st) && !stat(machine,&st) && S_ISREG(st.st_mode))return machine;
+    return out;
+}
 static int twain_worker(struct viewer_main *m,int selecting,uint8_t **data,size_t *bytes)
 {
-    const char *source="/system/settings/imaging-twain-source";char folder[128],temporary[160];int e=-EEXIST;
+    /* fx-settings-save-2: the selected source is the user's choice and the
+     * scan's work folder is the user's temporary folder (TMPDIR, the profile's
+     * Local Settings\Temp, profile.h); a standard user may not write either
+     * machine folder (/system/settings, /WINDOWS/TEMP). */
+    char own[320];const char *source=twain_source(own,sizeof(own),0);
+    char folder[256],temporary[288];int e=-EEXIST;
+    const char *temp=profile_root_path()?profile_temp():"/WINDOWS/TEMP";
     for(unsigned i=0;i<100;i++) {
-        snprintf(folder,sizeof(folder),"/WINDOWS/TEMP/imaging-twain-%u-%u",(unsigned)getpid(),i);
+        snprintf(folder,sizeof(folder),"%s/imaging-twain-%u-%u",temp,(unsigned)getpid(),i);
         if(!mkdir(folder,0700)){e=0;break;}if(errno!=EEXIST)return -errno;
     }
     if(e)return e;snprintf(temporary,sizeof(temporary),"%s/result",folder);
+    if(!selecting)source=twain_source(own,sizeof(own),1);
     const char *args[]={selecting?"select":"acquire",selecting?temporary:source,temporary};
     e=acc_com_run("/System/Win32/twainscan.exe",args,3,6|ACC_COM_INTERACTIVE,scan_checkpoint,m);
     if(!e&&selecting){if(rename(temporary,source))e=-errno;}
@@ -98,7 +118,8 @@ int main(int argc, char **argv)
     m->app.quit = quit; m->app.host = m;
     m->app.twain_select=twain_select;m->app.twain_acquire=twain_acquire;
     struct stat selected_source;
-    if(!stat("/system/settings/imaging-twain-source",&selected_source)&&S_ISREG(selected_source.st_mode))strcpy(m->app.source_url,"twain:");
+    char twain_own[320];
+    if(!stat(twain_source(twain_own,sizeof(twain_own),1),&selected_source)&&S_ISREG(selected_source.st_mode))strcpy(m->app.source_url,"twain:");
     m->app.printing=print_request;m->ui.event=print_event;
     m->app.quit = quit; m->app.host = m; m->app.wallpaper = wallpaper;
     m->app.asynchronous=1; m->path=path;

@@ -6,6 +6,8 @@
 #include "../libprint/dialog.h"
 #include "../accessories/wallpaper.h"
 #include "../desktop/profile.h"
+#include "../desktop/personal_dir.h"
+#include "../desktop/personal_adopt.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,9 +62,21 @@ int main(int argc, char **argv)
     du_help_topic(&m->ui, "paint");   /* G15: F1 opens this program's Help topic */
     if (paint_attach(&m->ui)) { du_window_destroy(&m->window); free(m); return 1; }
     if (!test) {
-        const char *home=getenv("HOME"); char settings[PAINT_PATH_MAX];
-        int n=snprintf(settings,sizeof(settings),"%s/ciukpaint.cfg",home && *home ? home : "/System/settings");
-        int r=n<0 || (size_t)n>=sizeof(settings) ? -ENAMETOOLONG : paint_settings_load(settings);
+        /* fx-settings-save-2: CiukPaint's colours are a per-user setting
+         * (Windows keeps Paint's in HKCU\Software\Microsoft\Windows\
+         * CurrentVersion\Applets\Paint): <personal directory>/ciukpaint.cfg
+         * (personal_dir.h). The first read in a profile adopts the copy an
+         * earlier release kept in HOME (My Documents) or the machine folder. */
+        const char *home=getenv("HOME"); char settings[PAINT_PATH_MAX], legacy[PAINT_PATH_MAX];
+        int n=snprintf(legacy,sizeof(legacy),"%s/ciukpaint.cfg",home && *home ? home : DESK_MACHINE_SETTINGS_DIR);
+        if (n<0 || (size_t)n>=sizeof(legacy)) legacy[0]=0;
+        int r=-ENAMETOOLONG;
+        if (desk_personal_path(settings,sizeof(settings),"ciukpaint.cfg")) {
+            char machine[PAINT_PATH_MAX];
+            if (desk_personal_adopt(settings,legacy)==-ENOENT && desk_session_legacy(machine,sizeof(machine),"ciukpaint.cfg"))
+                (void)desk_personal_adopt(settings,machine);
+            r=paint_settings_load(settings);
+        } else if (legacy[0]) r=paint_settings_load(legacy);
         if (r && r!=-ENOENT) fprintf(stderr,"paint: settings: %s\n",strerror(-r));
     }
     paint_callbacks(quit,title,m); paint_decline_callback(declined); m->window.close_request=closing;

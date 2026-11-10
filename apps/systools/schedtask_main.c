@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: MIT
  * /Programs/schedtask: Scheduled Tasks (desktop client, protocol v2).
  * Usage: schedtask [--channel-fd=N] [--test=schedtask]
- * The task file is /system/settings/schedule.cfg, replaced atomically; the clock is the system zone's local time. */
+ * The task file is the user's <personal directory>/schedule.cfg (schedule_path.h), replaced atomically; the clock is the system zone's local time. */
 #define _POSIX_C_SOURCE 200809L
 #include "schedtask_ui.h"
 #include "sysreq.h"
+#include "schedule_path.h"
 #include "../accessories/acc.h"
 #include <dirent.h>
 #include <errno.h>
@@ -36,7 +37,8 @@ static int64_t now_minutes(void *ctx)
 static int load(void *ctx, char *text, size_t cap, size_t *length)
 {
     (void)ctx;
-    int fd = open(SS_PATH, O_RDONLY | O_CLOEXEC);
+    char path[320];
+    int fd = open(ss_session_path(path, sizeof(path)), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -errno;
     size_t done = 0; int e = 0;
     while (done < cap) {
@@ -54,7 +56,8 @@ static int load(void *ctx, char *text, size_t cap, size_t *length)
 static int save(void *ctx, const char *text, size_t length)
 {
     (void)ctx;
-    static const char temp[] = SS_PATH ".tmp";
+    char path[320], temp[336];
+    snprintf(temp, sizeof(temp), "%s.tmp", ss_session_path(path, sizeof(path)));
     int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
     if (fd < 0) return -errno;
     int e = 0; size_t done = 0;
@@ -66,9 +69,9 @@ static int save(void *ctx, const char *text, size_t length)
     }
     if (!e && fsync(fd)) e = -errno;
     if (close(fd) && !e) e = -errno;
-    if (!e && rename(temp, SS_PATH)) {
+    if (!e && rename(temp, path)) {
         e = -errno;
-        if (e == -EEXIST && !unlink(SS_PATH) && !rename(temp, SS_PATH)) e = 0;   /* a backend that does not replace */
+        if (e == -EEXIST && !unlink(path) && !rename(temp, path)) e = 0;   /* a backend that does not replace */
     }
     if (e) unlink(temp);
     return e;

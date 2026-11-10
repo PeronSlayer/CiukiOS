@@ -3430,7 +3430,10 @@ static void dialog_result(struct files_app *a, const struct du_event *e)
     case D_BIN_PROPS:
         if (e->index == 0) {
             int r = rb_policy_save(&a->model.fs, &a->bin_edit);
-            if (r) error_box(a, _("Recycle Bin"), _("The Recycle Bin settings could not be saved:"), r);
+            /* fx-settings-save-2: the bin policy is machine-wide (Windows keeps
+             * it in HKLM ...\Explorer\BitBucket); a standard user is told so. */
+            if (r == -EACCES || r == -EPERM) du_message(a->ui, D_INFO, _("Recycle Bin"), _("You must be an administrator to change this setting."), DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
+            else if (r) error_box(a, _("Recycle Bin"), _("The Recycle Bin settings could not be saved:"), r);
             else { snprintf(a->note, sizeof(a->note), _("Recycle Bin settings saved")); files_update(a); }
         }
         break;

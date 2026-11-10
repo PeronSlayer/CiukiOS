@@ -29,7 +29,7 @@ static void undo_info_stop(struct fm_job *j)
 {
     for(unsigned step=0;j->state==FM_RUNNING;step++) { assert(step<50000);fm_job_step(j); }
     assert(j->state==FM_FAILED || j->state==FM_CANCELLED);assert(!j->undo_return && !j->cleanup_error);
-    assert(fake_lookup(FM_UNDO_FILE ".lck")<0 && fake_lookup("/RECYCLED/INFO2.lck")<0);
+    assert(fake_lookup(FM_UNDO_LOCK_FILE)<0 && fake_lookup("/RECYCLED/INFO2.lck")<0);
 }
 /* Dense legacy fixtures exceed fake_vfs's 40 KiB per-file storage. Present
  * their actual bytes through a read-only VFS instead of enlarging every node. */

@@ -927,7 +927,7 @@ static int folder_execute(struct desktop *d,const struct folder_command *q)
         return folder_async_command(d,q);
     if (command==DF_PASTE) return job(d,FM_COPY,q->clipboard,q->clipboard_count,&q->destination,2);
     if (command==DF_UNDO) {
-        int r=job_begin(d); char *paths[]={FM_UNDO_FILE};
+        int r=job_begin(d); char *paths[]={(char *)FM_UNDO_FILE};
         if (!r) r=fm_job_start(&f->job,&m->fs,FM_MOVE,paths,1,m->path);
         if (!r) {
             f->expected=malloc(sizeof(*f->expected));

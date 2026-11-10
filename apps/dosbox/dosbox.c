@@ -18,6 +18,7 @@
 #include <ciuki/channel.h>
 #include <ciuki/surface.h>
 #include "../desktop/protocol.h"
+#include "../desktop/personal_dir.h"
 #include <errno.h>
 #include <poll.h>
 #include <signal.h>
@@ -871,8 +872,9 @@ int main(int argc, char **argv)
                 desk_message(&m,DESK_ACCEPT_FILES,8);desk_put32(m.data+4,1);
                 if(send_packet(channel,&m))goto done;
             } else if (packet.opcode == DESK_DROP_FILES) {
+                char drag[320];   /* fx-settings-save-2: the session's data object (personal_dir.h) */
                 int e=!id || failure || loading || fullscreen || window.properties || window.font_menu ||
-                    autorun_next<autorun_count ? -EBUSY : dos_clip_drop(DESK_DRAG_FILE);
+                    autorun_next<autorun_count ? -EBUSY : dos_clip_drop(desk_session_path(drag,sizeof(drag),"files.drag") ? drag : DESK_DRAG_FILE);
                 db_notice(&window,e ? _("Cannot insert dropped paths now. Finish the current input or check the guest code page.") :
                     _("Dropped paths inserted. Press Enter when the command is ready."));
             } else if (packet.opcode == DESK_PING) {

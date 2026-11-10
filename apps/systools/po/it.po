@@ -1302,8 +1302,8 @@ msgid "About Scheduled Tasks"
 msgstr "Informazioni su Operazioni pianificate"
 
 #: apps/systools/schedtask_ui.c
-msgid "CiukiOS Scheduled Tasks - Classic computing, one woof at a time.\nTasks are stored in /system/settings/schedule.cfg and run by the desktop while CiukiOS is running."
-msgstr "Operazioni pianificate di CiukiOS - Classic computing, one woof at a time.\nLe operazioni sono memorizzate in /system/settings/schedule.cfg ed eseguite dal desktop mentre CiukiOS è in esecuzione."
+msgid "CiukiOS Scheduled Tasks - Classic computing, one woof at a time.\nYour tasks are stored in your user profile and run by the desktop while you are logged on."
+msgstr "Operazioni pianificate di CiukiOS - Classic computing, one woof at a time.\nLe operazioni sono memorizzate nel profilo utente ed eseguite dal desktop mentre si è connessi."
 
 #: apps/systools/sysinfo.c
 msgid "System devices"

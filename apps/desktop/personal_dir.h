@@ -55,4 +55,63 @@ static inline const char *desk_personal_path(char *out,size_t cap,const char *le
     memcpy(out,directory,a); out[a]='/'; memcpy(out+a+1,leaf,b+1);
     return out;
 }
+/* fx-settings-save-2: the folder of the session's per-user state files that
+ * programs keep beside desktop.cfg (Folder Options, WordPad and CiukPaint
+ * options, Scheduled Tasks, the Files undo journal, the drag data object and
+ * the shell's hand-off files): the personal directory above, or the machine
+ * folder of a profile-less process (bootstrap desktop, host tools), where
+ * every program kept them before. */
+#ifndef DESK_MACHINE_SETTINGS_DIR   /* host tests redirect the machine folder */
+#define DESK_MACHINE_SETTINGS_DIR "/system/settings"
+#endif
+static inline const char *desk_session_directory(char *out,size_t cap)
+{
+    if (desk_personal_directory(out,cap)) return out;
+    if (cap<sizeof(DESK_MACHINE_SETTINGS_DIR)) return NULL;
+    memcpy(out,DESK_MACHINE_SETTINGS_DIR,sizeof(DESK_MACHINE_SETTINGS_DIR));
+    return out;
+}
+/* <session directory>/<leaf>; NULL only when it does not fit. */
+static inline const char *desk_session_path(char *out,size_t cap,const char *leaf)
+{
+    char directory[256];
+    if (!desk_session_directory(directory,sizeof(directory))) return NULL;
+    size_t a=strlen(directory),b=strlen(leaf);
+    if (a+1+b>=cap) return NULL;
+    memcpy(out,directory,a); out[a]='/'; memcpy(out+a+1,leaf,b+1);
+    return out;
+}
+/* The machine-folder copy of a per-user file an earlier release wrote, the
+ * source of the first-read migration; NULL when the session already uses
+ * the machine folder (nothing to migrate). */
+static inline const char *desk_session_legacy(char *out,size_t cap,const char *leaf)
+{
+    char own[256];
+    if (!desk_personal_directory(own,sizeof(own))) return NULL;
+    size_t a=sizeof(DESK_MACHINE_SETTINGS_DIR)-1,b=strlen(leaf);
+    if (a+1+b>=cap) return NULL;
+    memcpy(out,DESK_MACHINE_SETTINGS_DIR,a); out[a]='/'; memcpy(out+a+1,leaf,b+1);
+    return out;
+}
+/* A hand-off file another process of the session wrote: exactly
+ * <dir>/<prefix><rest> with no further '/', where <dir> is the machine
+ * folder or a profile's Settings folder (/Windows/Profiles/<name>/Settings),
+ * compared without case (FAT). A shape check only: the kernel decides who
+ * may read or remove it. */
+static inline int desk_session_handoff(const char *path,const char *prefix)
+{
+    if (!path || !prefix) return 0;
+    size_t at;
+    if (!strncasecmp(path,DESK_MACHINE_SETTINGS_DIR "/",sizeof(DESK_MACHINE_SETTINGS_DIR))) at=sizeof(DESK_MACHINE_SETTINGS_DIR);
+    else {
+        static const char profiles[]="/Windows/Profiles/";
+        if (strncasecmp(path,profiles,sizeof(profiles)-1)) return 0;
+        const char *name=path+sizeof(profiles)-1, *slash=strchr(name,'/');
+        if (!slash || slash==name || (slash-name==1 && name[0]=='.') || (slash-name==2 && name[0]=='.' && name[1]=='.')) return 0;
+        if (strncasecmp(slash,"/Settings/",10)) return 0;
+        at=(size_t)(slash-path)+10;
+    }
+    size_t p=strlen(prefix);
+    return !strncasecmp(path+at,prefix,p) && path[at+p] && !strchr(path+at,'/');
+}
 #endif

@@ -98,10 +98,26 @@ static DWORD sm_dos(struct sm_context *c,const char *native,unsigned n,char *out
     BOOL lossy=0;int used=WideCharToMultiByte(0,0x400,c->wide,wide,out,SM_PATH,0,&lossy);
     if(!used || lossy)return 1113;return 0;
 }
+static unsigned sm_prefix(const char *path,const char *prefix)
+{
+    unsigned i=0;
+    for(;prefix[i];i++) { char ch=path[i];if(ch>='A' && ch<='Z')ch=(char)(ch+32);if(ch!=prefix[i])return 0; }
+    return i;
+}
+/* fx-settings-save-2: Files writes the selection in the session's personal
+ * directory, /Windows/Profiles/<name>/Settings (apps/desktop/personal_dir.h
+ * desk_session_handoff), or the machine folder of a profile-less session. */
 static int sm_manifest_name(const char *path)
 {
-    static const char prefix[]="/system/settings/selection-";unsigned i=0;
-    for(;i<sizeof(prefix)-1;i++) { char ch=path[i];if(ch>='A' && ch<='Z')ch=(char)(ch+32);if(ch!=prefix[i])return 0; }
+    unsigned i=sm_prefix(path,"/system/settings/selection-");
+    if(!i) {
+        unsigned at=sm_prefix(path,"/windows/profiles/"),name=at;
+        if(!at)return 0;
+        while(path[at] && path[at]!='/')at++;
+        if(at==name || (at-name==1 && path[name]=='.') || (at-name==2 && path[name]=='.' && path[name+1]=='.'))return 0;
+        unsigned tail=sm_prefix(path+at,"/settings/selection-");if(!tail)return 0;
+        i=at+tail;
+    }
     unsigned digits=0;while(path[i]>='0' && path[i]<='9') { i++;if(++digits>10)return 0; }
     return digits && sm_length(path+i)==4 && sm_equal(path+i,".dat",4);
 }
@@ -110,9 +126,9 @@ DWORD sendmail_run(const char *manifest,DWORD *mapi_error)
     *mapi_error=0;if(!manifest || !sm_manifest_name(manifest))return 87;
     HANDLE heap=GetProcessHeap();struct sm_context *c=HeapAlloc(heap,8,sizeof(*c));
     if(!c) {
-        /* The validated selection name is short ASCII, so even allocation
+        /* The validated selection name (a profile name included) fits here, so even allocation
          * failure can remove the sender's private handoff file. */
-        char cleanup[80];unsigned at=0;cleanup[at++]='C';cleanup[at++]=':';
+        char cleanup[300];unsigned at=0;cleanup[at++]='C';cleanup[at++]=':';
         for(unsigned i=0;manifest[i] && at+1<sizeof(cleanup);i++)cleanup[at++]=manifest[i]=='/'?'\\':manifest[i];
         cleanup[at]=0;DeleteFileA(cleanup);return 8;
     }

@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: MIT
  * /Programs/mines: CiukiOS Minesweeper (desktop client, protocol v2).
- * Usage: mines [--channel-fd=N] [--test=mines]. Best times: ~/.minesweeper (HOME, else /System/settings). */
+ * Usage: mines [--channel-fd=N] [--test=mines]. Best times: <personal directory>/minesweeper.cfg (personal_dir.h). */
 #include "mines.h"
 #include "l10n.h"
+#include "../desktop/personal_dir.h"
+#include "../desktop/personal_adopt.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,8 +21,14 @@ int main(int argc, char **argv)
     struct mines_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
     int w, h;
-    const char *home = getenv("HOME");
-    snprintf(m->path, sizeof(m->path), "%s/minesweeper.cfg", home && *home ? home : "/System/settings");
+    /* fx-settings-save-2: the best times are the user's (Windows XP keeps
+     * them in HKCU\Control Panel\Minesweeper): <personal directory>/
+     * minesweeper.cfg (personal_dir.h); the first read in a profile adopts
+     * the copy an earlier release kept in HOME (My Documents). */
+    const char *home = getenv("HOME"); char legacy[sizeof(m->path)];
+    snprintf(legacy, sizeof(legacy), "%s/minesweeper.cfg", home && *home ? home : DESK_MACHINE_SETTINGS_DIR);
+    if (desk_personal_path(m->path, sizeof(m->path), "minesweeper.cfg")) (void)desk_personal_adopt(m->path, legacy);
+    else snprintf(m->path, sizeof(m->path), "%s", legacy);
     if (!test) m->app.best_path = m->path;
     mines_init(&m->app.game, test ? 1 : (uint32_t)time(NULL) ^ 0x5eed1234u);
     if (test) acc_window_size(MINES_W, MINES_H, &w, &h);   /* the harness keeps the full-size window */

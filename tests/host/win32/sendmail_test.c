@@ -10,8 +10,8 @@ static unsigned manifest_live,deleted,loads,unloads,calls,allocations,open_handl
 static unsigned fail_alloc,alloc_call,fail_read,read_call,fail_close,fail_delete,fail_load,no_export,no_default,no_dll,expand_dll,personal_default;
 static DWORD mapi_result,attributes_error;
 static struct {unsigned live,node,offset;} fds[16];
-static const char native_name[]="/system/settings/selection-17.dat";
-static const char dos_name[]="C:\\system\\settings\\selection-17.dat";
+static const char *native_name="/system/settings/selection-17.dat";
+static const char *dos_name="C:\\system\\settings\\selection-17.dat";
 static const char *const attachment_paths[]={"C:\\work\\a.txt","D:\\word notes.bin","A:\\caf\xe9.txt"};
 static const unsigned char attachment_data[][5]={{'f','i','r','s','t'},{0,255,1,2,3},{'t','h','i','r','d'}};
 static unsigned expected_files;
@@ -145,5 +145,12 @@ int main(void)
     reset();const char *folder[]={"/work"};selection(folder,1);run(267,0);
     reset();const char *unicode[]={"/work/\xe4\xb8\xad.txt"};selection(unicode,1);run(1113,0);
     reset();DWORD domain=9;assert(sendmail_run("/work/a.txt",&domain)==87 && !deleted && !calls);manifest_live=0;
+    /* fx-settings-save-2: Files writes the selection in the session's
+     * personal directory; other shapes stay refused. */
+    static const char *const refused[]={"/Windows/Profiles/../Settings/selection-1.dat","/Windows/Profiles//Settings/selection-1.dat",
+        "/Windows/Profiles/u/Documents/selection-1.dat","/Windows/Profiles/u/Settings/x/selection-1.dat","/Windows/Profiles/u/Settings/selection-.dat"};
+    for(unsigned i=0;i<sizeof(refused)/sizeof(*refused);i++) { reset();assert(sendmail_run(refused[i],&domain)==87 && !deleted && !calls);manifest_live=0; }
+    native_name="/Windows/Profiles/Ciuki User/Settings/selection-4.dat";dos_name="C:\\Windows\\Profiles\\Ciuki User\\Settings\\selection-4.dat";
+    reset();run(0,0);assert(calls==1);
     puts("PASS Simple MAPI helper: PE32 records; HKCU/HKLM DLLPath and expansion; real multi-file descriptors/bytes; C:/D:/A: UTF-8-to-ACP paths; modal compose flags; cancellation, unsupported API, missing provider/export, I/O/allocation/validation/cleanup failures");return 0;
 }

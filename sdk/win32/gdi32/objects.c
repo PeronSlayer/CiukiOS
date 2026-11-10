@@ -11,6 +11,8 @@ G23_IMPORT void *W32API CreateFileA(const char *,DWORD,DWORD,void *,DWORD,DWORD,
 G23_IMPORT BOOL W32API ReadFile(void *,void *,DWORD,DWORD *,void *);
 G23_IMPORT BOOL W32API CloseHandle(void *);
 G23_IMPORT DWORD W32API GetTickCount(void);
+G23_IMPORT DWORD W32API GetLastError(void);
+G23_IMPORT DWORD W32API GetEnvironmentVariableA(const char *,char *,DWORD); /* fx-settings-save-2 */
 #define SLOTS 4095u
 static struct {
   struct object *object;
@@ -652,7 +654,18 @@ static unsigned display_dpi(void) {
   if(!dpi) dpi=96;
   last=now;
   char *text=gdi_alloc(AP_SETTINGS_MAX+1); if(!text) return dpi;
-  void *file=CreateFileA("C:\\system\\settings\\desktop.cfg",0x80000000u,7,0,3,0,0);
+  /* fx-settings-save-2: the user's own Settings\desktop.cfg (where USER's
+   * SystemParametersInfo and the Control Panel write), else the machine
+   * default, as regional_io.h reads the regional formats. */
+  void *file=(void *)(intptr_t)-1;
+  char own[224]; DWORD saved=GetLastError(), length=GetEnvironmentVariableA("USERPROFILE",own,sizeof(own)-24);
+  if(length && length<sizeof(own)-24) {
+    static const char leaf[]="\\Settings\\desktop.cfg";
+    for(unsigned i=0;i<sizeof(leaf);i++) own[length+i]=leaf[i];
+    file=CreateFileA(own,0x80000000u,7,0,3,0,0);
+  }
+  if(file==(void *)(intptr_t)-1) file=CreateFileA("C:\\system\\settings\\desktop.cfg",0x80000000u,7,0,3,0,0);
+  SetLastError(saved);
   DWORD n=0;
   if(file!=(void *)(intptr_t)-1) {
     if(ReadFile(file,text,AP_SETTINGS_MAX,&n,0) && n<=AP_SETTINGS_MAX) {

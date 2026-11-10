@@ -1,4 +1,5 @@
 #include "../desktop/input_text.h"
+#include "../desktop/personal_dir.h"
 /* SPDX-License-Identifier: MIT
  * Widget registry, input dispatch, focus/release, timers and simple widgets. */
 #include "internal.h"
@@ -111,7 +112,11 @@ const char *du_clipboard_get(void)
 
 /* The shell's drag data object (apps/files/transfer.c fm_drag_save): "X",
  * then one "<D|F>/path" line per item. */
-static char drop_source[DU_TEXT_MAX] = DESK_DRAG_FILE;
+/* fx-settings-save-2: the data object is a per-user session file, in the
+ * session's personal directory as Files writes it (apps/files/model.h,
+ * personal_dir.h); empty here means "resolve it", a host test may name
+ * another one. */
+static char drop_source[DU_TEXT_MAX];
 int du_drop_source(const char *path)
 {
     if (!path || !*path || strlen(path) >= sizeof(drop_source)) return -1;
@@ -122,7 +127,10 @@ int du_drop_entry(unsigned index, char *out, size_t size, int *folder)
 {
     if (out && size) out[0] = 0;
     if (folder) *folder = 0;
-    int fd = open(drop_source, O_RDONLY | O_CLOEXEC);
+    char resolved[DU_TEXT_MAX];
+    const char *source = drop_source[0] ? drop_source :
+        desk_session_path(resolved, sizeof(resolved), "files.drag") ? resolved : DESK_DRAG_FILE;
+    int fd = open(source, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -errno;
     char block[256], line[DU_TEXT_MAX + 2]; size_t used = 0; unsigned lines = 0; int result = 0;
     for (;;) {

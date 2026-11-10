@@ -449,6 +449,38 @@ static int compare_prefix(const char *a, const char *b, UINT n) {
       return 1;
   return 0;
 }
+/* fx-settings-save-2: SystemParametersInfo's appearance keys are per user
+ * (HKCU\Control Panel\Desktop, Windows 98 Resource Kit Table 31.8): in a
+ * profile session they go to the user's own Settings\desktop.cfg, the
+ * file the session desktop reads (apps/desktop/personal_dir.h), never to
+ * the machine C:\system\settings\desktop.cfg that a standard user may
+ * not write. USERPROFILE is the DOS-spelled C:\Windows\Profiles\<name>
+ * (sdk/win32/services/start.c); the native spelling the rename gate takes
+ * is derived from it for printable-ASCII names, the others keep the
+ * machine file (no lossy code-page round trip). 0: no profile session. */
+static int appearance_personal(char dos[256], char dos_temp[288], char native[256], char native_temp[288]) {
+  static const char leaf[]="\\Settings\\desktop.cfg", suffix[]=".appearance.tmp";
+  char root[200]; DWORD saved=GetLastError();
+  DWORD n=GetEnvironmentVariableA("USERPROFILE",root,sizeof(root));
+  SetLastError(saved);
+  if(!n || n>=sizeof(root) || n<4 || (root[0]|32)!='c' || root[1]!=':' || root[2]!='\\') return 0;
+  for(DWORD i=0;i<n;i++) {
+    unsigned char c=(unsigned char)root[i];
+    if(c<0x20 || c>0x7e || c=='/' || (c=='\\' && root[i+1]=='.')) return 0;
+  }
+  while(n>3 && root[n-1]=='\\') n--;
+  if(n+sizeof(leaf)+sizeof(suffix)>256) return 0;
+  DWORD at=0;
+  for(DWORD i=0;i<n;i++) dos[at++]=root[i];
+  for(DWORD i=0;i<sizeof(leaf);i++) dos[at+i]=leaf[i];
+  at=0;
+  for(DWORD i=2;dos[i];i++) native[at++]=dos[i]=='\\' ? '/' : dos[i];
+  native[at]=0;
+  DWORD d=0; while(dos[d]) { dos_temp[d]=dos[d]; d++; }
+  DWORD v=0; while(native[v]) { native_temp[v]=native[v]; v++; }
+  for(DWORD i=0;i<sizeof(suffix);i++) { dos_temp[d+i]=suffix[i]; native_temp[v+i]=suffix[i]; }
+  return 1;
+}
 /* Merge only the shared appearance keys. CREATE_NEW serializes writers;
  * flush and replace publish a complete file, preserving unrelated settings. */
 BOOL u32_appearance_commit(const struct appearance *a) {
@@ -459,6 +491,12 @@ BOOL u32_appearance_commit(const struct appearance *a) {
   UINT saved=u32_suspend(); DWORD count=0, used=0, error=0;
   const char *path="C:\\system\\settings\\desktop.cfg";
   const char *temporary="C:\\system\\settings\\desktop.cfg.appearance.tmp";
+  const char *native_path="/system/settings/desktop.cfg";
+  const char *native_temporary="/system/settings/desktop.cfg.appearance.tmp";
+  char own[256], own_temp[288], own_native[256], own_native_temp[288];
+  if(appearance_personal(own,own_temp,own_native,own_native_temp)) {
+    path=own; temporary=own_temp; native_path=own_native; native_temporary=own_native_temp;
+  }
   HANDLE in=CreateFileA(path,0x80000000u,7,0,3,0,0);
   if(in!=K32_INVALID) {
     if(!ReadFile(in,data,AP_SETTINGS_MAX,&count,0) || count==AP_SETTINGS_MAX) error=13;
@@ -490,7 +528,7 @@ BOOL u32_appearance_commit(const struct appearance *a) {
     CloseHandle(out);
     if(!error) {
       int32_t status=(int32_t)u32_backend.gate(CIUKI_SYS_RENAME,
-        U32_PTR("/system/settings/desktop.cfg.appearance.tmp"),U32_PTR("/system/settings/desktop.cfg"),0);
+        U32_PTR(native_temporary),U32_PTR(native_path),0);
       if(status<0) error=status==-13 ? 5 : 29;
     }
     if(error) DeleteFileA(temporary);

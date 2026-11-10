@@ -225,7 +225,9 @@ struct pf_status {
 void pf_summarize(struct pf_status *out, const struct pf_input *in);
 
 /* ---- SY-7 Scheduler service ---- */
+#ifndef SS_PATH   /* host tests redirect the machine folder */
 #define SS_PATH "/system/settings/schedule.cfg"
+#endif
 #define SS_TEXT 8192
 struct ss_host {
     void *ctx;

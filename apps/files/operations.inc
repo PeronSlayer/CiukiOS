@@ -171,7 +171,7 @@ static int undo_remove(const struct fm_vfs *fs,const char *path)
 static int undo_recover(const struct fm_vfs *fs, int require_owner)
 {
     uint8_t *p=NULL; unsigned n=0;
-    int e=op_read(fs,FM_UNDO_FILE ".lck",&p,24,&n);
+    int e=op_read(fs,FM_UNDO_LOCK_FILE,&p,24,&n);
     if (e==-ENOENT) return 0;
     if (e) return e;
     int stale=!require_owner;
@@ -187,13 +187,13 @@ static int undo_recover(const struct fm_vfs *fs, int require_owner)
      * the guard. Startup requires proof of death for a recorded owner. */
     if (!stale) return -EEXIST;
     e=undo_remove(fs,FM_UNDO_FILE);
-    if (!e) e=undo_remove(fs,FM_UNDO_FILE ".lck");
+    if (!e) e=undo_remove(fs,FM_UNDO_LOCK_FILE);
     return e;
 }
 /* Keep the persistent owner record through inverse execution/publication. */
 static int undo_lock(const struct fm_vfs *fs)
 {
-    int e=fs->mkdir(fs->ctx,"/system/settings"); if (e && e!=-EEXIST) return e;
+    int e=fs->mkdir(fs->ctx,fm_session_file(FM_SESSION_DIR)); if (e && e!=-EEXIST) return e;
     e=undo_guard(1); if (e) return e;
     e=undo_recover(fs,0);
     uint32_t pid=0; uint64_t start=0;
@@ -203,7 +203,7 @@ static int undo_lock(const struct fm_vfs *fs)
         uint8_t record[24]={0}; memcpy(record,"CIUKULK1",8);
         desk_link_put32(record+8,pid); desk_link_put32(record+16,(uint32_t)start);
         desk_link_put32(record+20,(uint32_t)(start>>32));
-        e=fm_write_new(fs,FM_UNDO_FILE ".lck",record,sizeof(record));
+        e=fm_write_new(fs,FM_UNDO_LOCK_FILE,record,sizeof(record));
     }
     (void)undo_guard(0);
     return e;
@@ -221,7 +221,7 @@ int fm_undo_session_start(const struct fm_vfs *fs)
 }
 static void undo_unlock(struct fm_job *j)
 {
-    if (j->undo_locked) { j->fs.unlink(j->fs.ctx,FM_UNDO_FILE ".lck"); j->undo_locked=0; }
+    if (j->undo_locked) { j->fs.unlink(j->fs.ctx,FM_UNDO_LOCK_FILE); j->undo_locked=0; }
 }
 /* Merged journal "CIUKUND3": header (magic, level count, 0), then the
  * levels oldest first. A level is kind, flags, entry count, 0, and its
@@ -345,7 +345,7 @@ static int undo_stack_write(const struct fm_vfs *fs,const uint8_t *old,unsigned 
  * the size bound; replace discards every earlier level first. */
 static int undo_save_level(const struct fm_vfs *fs,const struct fm_undo_log *log,int replace)
 {
-    int directory=fs->mkdir(fs->ctx,"/system/settings"); if (directory && directory!=-EEXIST) return directory;
+    int directory=fs->mkdir(fs->ctx,fm_session_file(FM_SESSION_DIR)); if (directory && directory!=-EEXIST) return directory;
     unsigned add=undo_level_size(log); if (!log->count || add>UNDO_LIMIT-16) return -EINVAL;
     uint8_t *old=NULL; unsigned n=0,levels=0,offsets[FM_UNDO_LEVELS+1];
     int e=replace?0:undo_stack_read(fs,&old,&n,&levels,offsets);
@@ -519,7 +519,7 @@ int fm_rename_undo(struct fm_model *m,unsigned index,const char *name)
         if (!journal) journal=undo_save(&m->fs,&log);
         if (journal) m->fs.unlink(m->fs.ctx,FM_UNDO_FILE);
     }
-    m->fs.unlink(m->fs.ctx,FM_UNDO_FILE ".lck");
+    m->fs.unlink(m->fs.ctx,FM_UNDO_LOCK_FILE);
     fm_undo_free(&log); return e;
 }
 static int undo_start_locked(struct fm_job *j,const struct fm_vfs *fs)
@@ -565,7 +565,7 @@ int fm_undo_start(struct fm_job *j,const struct fm_vfs *fs)
     if (!fm_undo_supported(fs)) return -ENOSYS;
     int e=undo_lock(fs); if (e) return e==-EEXIST ? -EBUSY : e;
     e=undo_start_locked(j,fs);
-    if (e) fs->unlink(fs->ctx,FM_UNDO_FILE ".lck"); else j->undo_locked=1;
+    if (e) fs->unlink(fs->ctx,FM_UNDO_LOCK_FILE); else j->undo_locked=1;
     return e;
 }
 
@@ -1427,12 +1427,12 @@ int fm_shell_selection_write(const struct fm_vfs *fs,char *const *paths,unsigned
     uint8_t *data=malloc(size); if (!data) return -ENOMEM;
     memcpy(data,"CIUKSEL1",8); desk_link_put32(data+8,count); unsigned at=12;
     for (unsigned i=0;i<count;i++) { unsigned n=(unsigned)strlen(paths[i]); desk_link_put32(data+at,n); at+=4; memcpy(data+at,paths[i],n); at+=n; }
-    int e=fs->mkdir(fs->ctx,"/system/settings"); if (e==-EEXIST) e=0;
+    int e=fs->mkdir(fs->ctx,fm_session_file(FM_SESSION_DIR)); if (e==-EEXIST) e=0;
     if (!e) {
         e=-EEXIST;
         for (unsigned attempt=0;e==-EEXIST && attempt<128;attempt++) {
             unsigned id=__atomic_add_fetch(&serial,1,__ATOMIC_RELAXED);
-            snprintf(out,FM_PATH,"/system/settings/selection-%u.dat",id); e=fm_write_new(fs,out,data,size);
+            snprintf(out,FM_PATH,"%s/selection-%u.dat",fm_session_file(FM_SESSION_DIR),id); e=fm_write_new(fs,out,data,size);
         }
     }
     free(data); if(e)out[0]=0; return e;
