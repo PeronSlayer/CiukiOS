@@ -208,3 +208,4 @@ Documenti di design, validazione, fonti esterne.
 | [Prova di img34 sul T23, correzioni notturne, aggiornamento via SSH in tre pacchetti](2026-11-10-01-aggiornamento-t23-in-tre-pacchetti.md) | 10 novembre 2026 | prova hardware, integrazione, verifica, decisione |
 | [Metodo dei driver: kernel proprio, fiducia nell'hardware, sequenze copiate da driver funzionanti](2026-11-10-02-metodo-driver-kernel-proprio.md) | 10 novembre 2026 | decisione, prova hardware |
 | [Pacchetto 10 definitivo: 3D, riavvii, finestre di dialogo, logon, impostazioni per utente, OPL3, EMS, aggiornamenti delta](2026-11-10-03-pacchetto-10-definitivo.md) | 10 novembre 2026 | prova hardware, integrazione, verifica, decisione |
+| [Immagine pulita di prova con volume di sistema da 1 GiB e scrittura di C: prima dei servizi d'avvio](2026-11-10-04-immagine-pulita-1gb.md) | 10 novembre 2026 | decisione, correzione, verifica |
