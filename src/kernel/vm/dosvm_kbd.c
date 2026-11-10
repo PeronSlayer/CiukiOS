@@ -69,14 +69,14 @@ static void kbd_pace(struct dosvm *v)
         uint64_t foreground = d->guest && g_tsc_per_ms ? dosvm_foreground_clock(v) - d->foreground : 0;
         unsigned reason = !d->guest ? DOSVM_KEY_BIOS : !g_tsc_per_ms ? DOSVM_KEY_UNCALIBRATED :
             d->catchup ? DOSVM_KEY_QUEUED : !foreground ? DOSVM_KEY_NO_FOREGROUND : DOSVM_KEY_LIVE;
-        uint32_t exposure = (uint32_t)v->pit.us - d->since;
+        uint32_t exposure = (uint32_t)v->pit.exec_us - d->since;
         if (d->guest && g_tsc_per_ms && !foreground) {
             if (!d->catchup) k->stats.partial++;
-            d->catchup = true; d->since = (uint32_t)v->pit.us;
+            d->catchup = true; d->since = (uint32_t)v->pit.exec_us;
         }
-        uint32_t held = (uint32_t)v->pit.us - d->since;
+        uint32_t held = (uint32_t)v->pit.exec_us - d->since;
         if (d->made && d->catchup && held < DOSVM_KBD_HOLD_US) {
-            k->hold_until = v->pit.us + (DOSVM_KBD_HOLD_US - held); k->stats.paced++;
+            k->hold_until = v->pit.exec_us + (DOSVM_KBD_HOLD_US - held); k->stats.paced++;
         }
         if (k->exposure_count == DOSVM_KBD_EXPOSURES) {
             k->exposure_head = (k->exposure_head + 1) % DOSVM_KBD_EXPOSURES;
@@ -86,7 +86,7 @@ static void kbd_pace(struct dosvm *v)
         *e = (struct dosvm_key_exposure){.foreground = foreground,
             .excluded = v->perf.return_unproven_cycles + v->perf.return_pending_cycles,
             .seq = k->head_seq, .us = exposure,
-            .hold = k->hold_until ? (uint32_t)(k->hold_until - v->pit.us) : 0,
+            .hold = k->hold_until ? (uint32_t)(k->hold_until - v->pit.exec_us) : 0,
             .code = d->code, .bits = d->bits,
             .return_bits = (uint8_t)kbd_stack_bits(v, &v->perf.return_frame), .reason = (uint8_t)reason};
         return;
@@ -100,7 +100,7 @@ static void kbd_unhold(struct dosvm *v)
 }
 void dosvm_kbd_clock(struct dosvm *v)
 {
-    if (v->kbd.hold_until && v->pit.us >= v->kbd.hold_until) kbd_unhold(v);
+    if (v->kbd.hold_until && v->pit.exec_us >= v->kbd.hold_until) kbd_unhold(v);
 }
 static void kbd_advance(struct dosvm *v)
 {
@@ -148,7 +148,7 @@ static uint8_t kbd_pop(struct dosvm *v, bool guest)
         if (!d->code) continue;
         if (!d->made && d->make_seq == k->head_seq) {
             d->made = true; d->guest = guest; d->catchup = guest && d->released;
-            d->since = (uint32_t)v->pit.us;
+            d->since = (uint32_t)v->pit.exec_us;
             if (guest) {
                 d->foreground = dosvm_foreground_clock(v);
                 /* Only a guest make without proven foreground execution

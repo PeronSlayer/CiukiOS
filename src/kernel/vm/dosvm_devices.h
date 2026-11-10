@@ -21,7 +21,8 @@ struct dosvm_pit_channel {
     bool latched, status_latched, null_count, bcd, gate, running, out, load;
 };
 /* One PIC request and at most one following coalesced request. HLT may
- * wait for a future edge; an off-CPU runnable VM cannot earn that wakeup. */
+ * wait for a future edge. fx-duke-t23: the oscillator follows wall time, so
+ * an off-CPU runnable VM finds at most these two requests when it resumes. */
 #define DOSVM_PIT_OWED_MAX 2u
 #define DOSVM_PIT_HZ 1193182u
 struct dosvm_pit {
@@ -36,6 +37,15 @@ struct dosvm_pit {
     uint8_t refresh; /* fx-port61: 61h bit 4 flip-flop, one change per read */
     uint64_t refresh_edges; /* counter 1 periods since that read */
     uint32_t io_delay_us;   /* fx-exitcost: ISA cycle time retired, applied at the next sync */
+    /* fx-duke-t23: the oscillator follows wall time (TSC) while the VM is
+     * not parked; wall_at is the last sync's stamp, lead the cycles the
+     * oscillator ran ahead of wall time through the CPU+ISA floor. */
+    uint64_t wall_at, lead;
+    bool wall_set;          /* wall_at holds a calibrated stamp */
+    /* fx-duke-t23: the VM's own time, the previous oscillator clock (native
+     * guest and I/O execution, ISA credit, HLT, parked I/O credit): the
+     * keyboard's held-break pacing measures guest exposure, not wall time. */
+    uint64_t exec_us, exec_fraction;
 };
 struct dosvm_kbd {
     uint8_t bytes[DOSVM_KBD_BYTES], held[64];

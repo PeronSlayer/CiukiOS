@@ -1379,6 +1379,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_fx16_test.inc"     /* fx-16: T23 trial e831e685 replays */
 #include "dosvm_dospic_test.inc"   /* fx-dospic: early EOI and handler completion */
 #include "dosvm_irq0poll_test.inc"
+#include "dosvm_duke_t23_test.inc"  /* fx-duke-t23: wall-time IRQ 0 under the T23 Duke3D shares */
 #include "dosvm_fx22_test.inc"     /* fx-22: T23 trial f441c5bd full-screen return */
 #include "dosvm_properties_test.inc"
 #include "dosvm_pif_test.inc"         /* fx-pif: PIF memory limits and Windows shortcut keys */
@@ -1484,6 +1485,7 @@ int main(void)
     }
     if (getenv("CIUKI_VM_MODEX")) { test_modex(getenv("CIUKI_VM_MODEX")); printf("fx-modex checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_IRQ0POLL")) { test_irq0poll(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_DUKET23")) { test_duke_t23(); printf("fx-duke-t23 checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_IRQ0INT")) { test_irq0int(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_KBDLOSS")) { test_kbdloss(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_KEYHOLD")) { test_keyhold(); free(ram); fflush(stdout); return 0; }
@@ -1619,6 +1621,7 @@ int main(void)
     test_acc28_exec_terminate_address();
     test_gameport();
     test_irq0poll();
+    test_duke_t23();
     test_irq0int();
     test_kbdloss();
     test_keyhold();

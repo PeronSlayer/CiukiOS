@@ -253,7 +253,7 @@ static void keycollapse_return_probe(struct dosvm *v, unsigned progress, unsigne
     CHECK(e->hold == (progress ? 0 : DOSVM_KBD_HOLD_US));
     CHECK(e->return_bits == kbd_stack_bits(v, &hw.tf));
     if (!progress) {
-        CHECK(v->kbd.hold_until - v->pit.us == DOSVM_KBD_HOLD_US);
+        CHECK(v->kbd.hold_until - v->pit.exec_us == DOSVM_KBD_HOLD_US);
         CHECK(!(device_in(v, 0x64) & 1));
     }
     perf_switch(v); g_current = saved; sti();

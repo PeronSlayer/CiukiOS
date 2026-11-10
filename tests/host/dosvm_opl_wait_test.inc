@@ -195,12 +195,14 @@ static void test_opl_waits(void)
                 CHECK(initial == 0); /* OPL3, including bits 2:1 */
                 opl_probe_write(v, pm, burst, port, 2, 0xFF);
                 opl_probe_write(v, pm, burst, port, 4, 0x21);
-                uint64_t pcm = v->audio.clock, pit = v->pit.us;
+                uint64_t pcm = v->audio.clock, pit = v->pit.us, exec = v->pit.exec_us;
                 opl_probe_wait(v, pm, burst, port, wait);
                 uint8_t final = opl_probe_io(v, pm, burst, port, false, 0);
                 if ((final & 0xE0) != 0xC0) failed++;
                 if (wait == OPL_PROBE_READS || wait == OPL_PROBE_DESCHEDULE) CHECK(v->audio.clock == pcm);
-                if (wait == OPL_PROBE_DESCHEDULE) CHECK(v->pit.us == pit + 1);
+                /* fx-duke-t23: descheduled time runs the PIT (wall time),
+                 * not the VM's own clock (the 1 us status read only). */
+                if (wait == OPL_PROBE_DESCHEDULE) CHECK(v->pit.exec_us == exec + 1 && v->pit.us > pit + 1);
             }
             printf("fx-wackyopl %s %s port=%03x %s wait=%s: failed=%u/12 %s\n",
                    calibrated ? "TSC" : "no-TSC", pm ? "PM32" : "V86", port,

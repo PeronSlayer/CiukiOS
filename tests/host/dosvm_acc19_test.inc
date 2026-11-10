@@ -46,10 +46,13 @@ static void test_acc19_idle_keyboard(void)
                 static const uint8_t expected[] = {0x01, 0x81, 0x15, 0x95, 0xE0, 0x1C, 0xE0, 0x9C};
                 CHECK(at == sizeof(expected) && !memcmp(got, expected, sizeof(expected)));
                 CHECK(!v->kbd.count && !v->kbd.stats.drops && g_ticks - start <= 700);
-                /* A runnable VM off CPU still earns no catch-up time. */
-                uint64_t before = v->pit.us;
+                /* A runnable VM off CPU still earns no keyboard catch-up
+                 * time (fx-duke-t23: its own clock, exec_us); the PIT
+                 * oscillator follows wall time with at most two requests. */
+                uint64_t before = v->pit.exec_us, wall = v->pit.us;
                 perf_switch(0); fake_tsc += 1000000; g_ticks += 1000; host_clock_tick();
-                CHECK(v->pit.us == before);
+                CHECK(v->pit.exec_us == before && v->pit.us >= wall + 999000u);
+                CHECK(v->pit.owed + !!(v->monitor.pic[0].irr & 1) <= DOSVM_PIT_OWED_MAX);
                 destroy(v, true); empty(); cases++;
             }
         }

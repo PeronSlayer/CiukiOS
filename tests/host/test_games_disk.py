@@ -599,6 +599,24 @@ class Warcraft2DemoTests(unittest.TestCase):
 
 
 class Duke3DSharewareTests(unittest.TestCase):
+    def test_screen_mode_never_draws_into_the_displayed_page(self):
+        """fx-duke-t23: T23 boot 48 flipped 200-287 times a second (3D4h
+        exits 1000-1436 per 5 s); a 60 or 70 Hz scanout. Chain mode (0)
+        draws frames into the page on screen there (the see-through weapon
+        sprite); the generated configuration must not."""
+        import configparser
+        for refresh in (60, 70):
+            self.assertGreater(build_flip_model(0, 287, refresh), 0)
+            self.assertEqual(build_flip_model(0, 60, refresh), 0)
+        files = {path: data for path, data, _ in games.generated_files()}
+        cfg = configparser.ConfigParser(interpolation=None)
+        cfg.read_string(files["/DUKE3D/DUKE3D.CFG"].decode("ascii"))
+        mode = cfg.getint("Screen Setup", "ScreenMode")
+        for fps in (35, 70, 140, 200, 250, 287, 400):
+            for refresh in (60, 70):
+                with self.subTest(fps=fps, refresh=refresh):
+                    self.assertEqual(build_flip_model(mode, fps, refresh), 0)
+
     def test_original_release_and_complete_licence_file_list(self):
         record, files, docs = games.package_files("duke3d-shareware")
         self.assertEqual(record["sha256"], "c67efd179022bc6d9bde54f404c707cbcbdc15423c20be72e277bc2bdddf3d0e")
@@ -634,7 +652,7 @@ class Duke3DSharewareTests(unittest.TestCase):
         files = {path: data for path, data, _ in games.generated_files()}
         cfg = configparser.ConfigParser(interpolation=None)
         cfg.read_string(files["/DUKE3D/DUKE3D.CFG"].decode("ascii"))
-        self.assertEqual([cfg.getint("Screen Setup", key) for key in ("ScreenMode", "ScreenWidth", "ScreenHeight")], [0, 320, 200])
+        self.assertEqual([cfg.getint("Screen Setup", key) for key in ("ScreenMode", "ScreenWidth", "ScreenHeight")], [2, 320, 200])
         self.assertEqual([cfg.getint("Sound Setup", key) for key in
                           ("FXDevice", "MusicDevice", "BlasterType", "BlasterInterrupt", "BlasterDma8", "BlasterDma16", "MusicToggle")],
                          [0, 0, 6, 5, 1, 5, 1])
@@ -657,6 +675,45 @@ class Duke3DSharewareTests(unittest.TestCase):
                      "run tests/host/dos/run_unified_file.sh first (fork qualification)")
 @unittest.skipUnless(shutil.which("mcopy") and shutil.which("nasm") and (dos.WATCOM / "binl64/wcl386").is_file(),
                      "requires mtools, nasm and Open Watcom")
+def build_flip_model(screen_mode, fps, refresh_hz, seconds=2.0):
+    """fx-duke-t23: frames drawn into the page the CRTC is scanning out.
+
+    Build's nextpage() as Duke Nukem 3D 1.3D ships it (Ken Silverman's
+    ENGINE.C of 1995-05-08, case 0; the same sequence in DUKE3D.EXE):
+    chain mode rotates 65536 // 16128 = 4 unchained pages, writes CRTC 0Ch
+    once per frame and waits for vertical retrace only with two pages; the
+    next frame is drawn at once into the following page. The VGA latches the
+    start address at vertical retrace (IBM VGA Technical Reference, CRTC
+    registers 0Ch/0Dh), so a page stays on screen until the first retrace
+    after its successor's flip. Screen Buffered (2) draws in RAM and copies
+    the whole frame to A0000h: displayed memory only receives finished
+    frames, so no frame shows a scene without its weapon sprite.
+    Returns the number of frames drawn into the displayed page."""
+    if screen_mode != 0:
+        return 0
+    pages = 65536 // ((320 * 200 // 4 + 255) & ~255)
+    frame, period = 1.0 / fps, 1.0 / refresh_hz
+    shown, pending, draw, seen, bad = 0, 0, 1, set(), 0
+    t, next_retrace, n = 0.0, period, 0
+    while t < seconds:
+        end = t + frame
+        hit = False
+        # The page `draw` is rendered during [t, end); the CRTC switches
+        # to the pending start address at every retrace in between.
+        while True:
+            if shown == draw:
+                hit = True
+            if next_retrace >= end:
+                break
+            shown = pending
+            next_retrace += period
+        bad += hit
+        pending = draw  # the flip at the end of the frame: one CRTC write
+        draw = (draw + 1) % pages
+        t, n = end, n + 1
+    return bad
+
+
 class DosImageAssemblyTests(unittest.TestCase):
     """Runs the real scripts/build_dos_image.py build() (system payloads,
     unified install, FAT writer) into a temporary directory, never the

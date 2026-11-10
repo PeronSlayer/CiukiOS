@@ -63,6 +63,8 @@ void dosvm_pit_init(struct dosvm *v)
     memset(&v->pit, 0, sizeof(v->pit));
     v->pit_coalesced = 0;
     v->pit.guest_at = dosvm_guest_clock(v) + dosvm_io_clock(v);
+    v->pit.wall_set = g_tsc_per_ms != 0;
+    v->pit.wall_at = v->pit.wall_set ? dosvm_perf_stamp() : 0;
     for (unsigned i = 0; i < 3; i++) {
         struct dosvm_pit_channel *c = &v->pit.channel[i];
         /* fx-port61: POST leaves counter 1 at 18 (IBM PC AT BIOS TEST1
@@ -249,9 +251,10 @@ static void pit_irq0(struct dosvm *v, uint64_t edges)
     if (owed > v->pit.owed_max) v->pit.owed_max = owed;
     v->pit.owed = owed;
 }
-static void pit_advance_us(struct dosvm *v, uint64_t us)
+static void pit_advance_clock(struct dosvm *v, uint64_t us, uint64_t exec_us)
 {
     uint32_t flags = irq_save();
+    v->pit.exec_us += exec_us;
     uint64_t fraction = us % 1000000u * DOSVM_PIT_HZ + v->pit.clock_fraction;
     uint64_t clocks = us / 1000000u * DOSVM_PIT_HZ + fraction / 1000000u;
     v->pit.clock_fraction = fraction % 1000000u;
@@ -275,6 +278,8 @@ static void pit_advance_us(struct dosvm *v, uint64_t us)
     dosvm_kbd_clock(v); /* fx-keyhold: a paced break may load now */
     irq_restore(flags);
 }
+/* Wall and VM time together: the uncalibrated tick path, park credit. */
+static inline void pit_advance_us(struct dosvm *v, uint64_t us) { pit_advance_clock(v, us, us); }
 void dosvm_pit_advance(struct dosvm *v, uint64_t ticks)
 {
     pit_advance_us(v, ticks * 1000u);
@@ -293,17 +298,41 @@ void dosvm_pit_io_delay(struct dosvm *v, unsigned us)
     v->pit.io_delay_us += us;
     irq_restore(flags);
 }
+/* fx-duke-t23 (T23 Duke3D, boot 48): the oscillator ran on the VM's own
+ * execution clock (native guest time plus trapped I/O). Monitor work for
+ * every other exit (timer, PM INT/flags, host IRQ, mode switches: 12-18 %
+ * of the T23's CPU) and the time other tasks ran (audio refill, desktop:
+ * about 17 %) stopped it, so IRQ 0, and with it the game clock and the
+ * timer-driven OPL music, ran at 65-80 % of real time and slowed further
+ * as monitor load rose. The 8254 counts its own 1.193182 MHz CLK whatever
+ * the CPU does (Intel 231164-005); DOSBox advances one emulated ms per real
+ * ms and lowers the CPU budget instead (dosbox.cpp increaseticks, SVN
+ * r4494); Windows 9x VTD simulates the rate the VM programmed and delivers
+ * a missed tick once the previous handler has returned (Win 3.1 DDK, VPICD
+ * VID_IRET_Proc: "The Virtual Timer uses similar logic"). The oscillator
+ * now follows wall time while the VM is not parked. The previous clock
+ * stays a floor: an interval never advances less than its native guest
+ * and I/O time plus the ISA cycles a burst retired (dosvm_pit_io_delay),
+ * and what that floor ran ahead of wall time (lead) is paid back from the
+ * following wall time, so the oscillator neither falls behind nor drifts
+ * ahead of real time. Delivery is unchanged: at most two requests
+ * (DOSVM_PIT_OWED_MAX), coalescing behind an unfinished handler, and the
+ * foreground gate (pit_foreground_ready) between two handlers. */
 void dosvm_pit_sync(struct dosvm *v)
 {
     if (!g_tsc_per_ms) return;
     uint32_t flags = irq_save();
     /* A polled IN/OUT executes in the monitor. Excluding that execution
-     * makes the oscillator run slower as polling becomes more frequent. */
+     * made the floor run slower as polling becomes more frequent. */
+    uint64_t now = dosvm_perf_stamp();
     uint64_t guest = dosvm_guest_clock(v) + dosvm_io_clock(v), cycles = guest - v->pit.guest_at;
+    /* No stamp yet (created before calibration) or a stamp ahead of the
+     * clock: this interval runs on the VM's own clock alone. */
+    bool stamped = v->pit.wall_set && now >= v->pit.wall_at;
+    uint64_t wall = stamped ? now - v->pit.wall_at : 0;
     uint32_t delay = v->pit.io_delay_us;
-    v->pit.guest_at = guest; v->pit.io_delay_us = 0;
+    v->pit.guest_at = guest; v->pit.wall_at = now; v->pit.wall_set = true; v->pit.io_delay_us = 0;
     if (v->pit.halted) {
-        uint64_t now = dosvm_perf_stamp();
         /* HLT begins/ends at synchronized boundaries. Use its precise
          * interval instead of whole host ticks, which can overlap the
          * execution preceding HLT by nearly a millisecond every cycle.
@@ -315,14 +344,25 @@ void dosvm_pit_sync(struct dosvm *v)
     /* Rebase both clocks while suspended. Callers synchronize before
      * setting parked and once more before clearing it, even if the clock
      * worker never ran between those two boundaries. */
-    if (v->fullscreen_parked || !cycles) {
-        if (delay) pit_advance_us(v, delay);    /* earned before the park */
+    if (v->fullscreen_parked) {
+        v->pit.lead = 0;
+        if (delay) pit_advance_us(v, delay); /* earned before the park */
         irq_restore(flags); return;
     }
-    uint64_t fraction = cycles % g_tsc_per_ms * 1000u + v->pit.cycle_fraction;
-    uint64_t us = cycles / g_tsc_per_ms * 1000u + fraction / g_tsc_per_ms + delay;
+    uint64_t floor = cycles + (uint64_t)delay * g_tsc_per_ms / 1000u;
+    if (!stamped) wall = floor;
+    uint64_t advance = wall > v->pit.lead ? wall - v->pit.lead : 0;
+    if (advance < floor) advance = floor;
+    v->pit.lead = v->pit.lead + advance - wall;
+    uint64_t fraction = advance % g_tsc_per_ms * 1000u + v->pit.cycle_fraction;
+    uint64_t us = advance / g_tsc_per_ms * 1000u + fraction / g_tsc_per_ms;
     v->pit.cycle_fraction = fraction % g_tsc_per_ms;
-    if (us) pit_advance_us(v, us);
+    /* The VM's own time keeps the previous clock exactly (whole delay
+     * microseconds, its own cycle residue). */
+    fraction = cycles % g_tsc_per_ms * 1000u + v->pit.exec_fraction;
+    uint64_t exec = cycles / g_tsc_per_ms * 1000u + fraction / g_tsc_per_ms + delay;
+    v->pit.exec_fraction = fraction % g_tsc_per_ms;
+    if (us || exec) pit_advance_clock(v, us, exec);
     irq_restore(flags);
 }
 void dosvm_pit_halt(struct dosvm *v, bool halted)
