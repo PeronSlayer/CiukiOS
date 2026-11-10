@@ -16,6 +16,9 @@
  * timeline has work left inside this tick's allowance. Task context. */
 bool dosvm_clock_turn(unsigned slot, uint32_t *generation);
 void dosvm_clock_service(void);   /* the vm-clock task's turns, all VMs */
+/* fx-t34-dos: one VM's turns (and the output poll) on its own worker,
+ * for the tick that interrupted that worker. Task context, IF enabled. */
+void dosvm_clock_service_slot(unsigned slot);
 int dosvm_clock_start(void);      /* the vm-clock task, once, thread context */
 void dosvm_clock_signal(void);    /* PIT top half: O(1) wake and deadline */
 #endif

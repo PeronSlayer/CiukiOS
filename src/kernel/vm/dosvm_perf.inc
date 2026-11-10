@@ -621,6 +621,9 @@ static void perf_periodic(struct dosvm *v, const struct dosvm_perf_sample *s)
     else klog_periodic("[dosvm] perf_cost vm=%u cause=%s exits=%u us=%llu path=%s vector=%02x ax=%04x calls=%u vector_us=%llu irq0=%u",
         id, perf_names[top], s->cost_count[top], s->cost_us[top], hot->id < 256 ? "int" : hot->id < 512 ? "bios" : "pm",
         hot->id & 255, hot->ax, hot->count, perf_us(hot->cycles), s->irqs[0]);
+    /* fx-t34-dos: cumulative ticks whose VM clock turn ran on the VM's own
+     * worker (no vm-clock dispatch) and ticks that woke the vm-clock task. */
+    klog_periodic("[dosvm] clock vm=%u inline=%u signalled=%u", id, v->clock_inline_ticks, v->clock_signal_ticks);
     /* fx-t34-dos: cumulative INT 21h 3Fh/42h answered by the monitor (no
      * V86 kernel entry) and declined to the kernel, when they changed. */
     struct dosvm_unified_info u;

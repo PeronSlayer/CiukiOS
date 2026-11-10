@@ -167,6 +167,141 @@ start:
     jc fail
     test ax, ax
     jnz fail
+    ; Phase 5 (sharing): a DUP handle and a child PSP's inherited handle
+    ; share the SFT and its position; a region this process locked stays
+    ; readable through its own handles; a read past the end moves nothing.
+    mov byte [step], 20
+    mov ah, 0x45
+    mov bx, [handle]
+    int 0x21
+    jc fail
+    mov [dup], ax
+    mov ax, 0x4200
+    mov bx, [handle]
+    xor cx, cx
+    mov dx, 0x2000
+    call dos
+    jc fail
+    mov byte [step], 21
+    mov ah, 0x3F
+    mov bx, [dup]
+    mov cx, 16
+    mov dx, BUF
+    call dos
+    jc fail
+    cmp ax, 16
+    jne fail
+    mov ebp, 0x2000
+    mov cx, ax
+    call verify
+    jc fail
+    mov byte [step], 22
+    call tell                           ; the original handle moved too
+    cmp eax, 0x2010
+    jne fail
+    ; Child PSP inside this segment (CS+F00h, below the stack's page).
+    mov byte [step], 23
+    mov ax, cs
+    add ax, 0x0F00
+    mov [child], ax
+    mov dx, ax
+    mov si, cs
+    add si, 0x1000
+    mov ah, 0x55
+    int 0x21
+    mov ah, 0x50
+    mov bx, [child]
+    int 0x21
+    mov byte [step], 24
+    mov ah, 0x3F
+    mov bx, [handle]
+    mov cx, 16
+    mov dx, BUF
+    call dos
+    jc .child_fail
+    cmp ax, 16
+    jne .child_fail
+    mov ebp, 0x2010
+    mov cx, ax
+    call verify
+    jc .child_fail
+    mov ah, 0x3E                        ; the child's reference only
+    mov bx, [handle]
+    int 0x21
+    jc .child_fail
+    mov ah, 0x50
+    mov bx, cs
+    int 0x21
+    mov byte [step], 25
+    call tell
+    cmp eax, 0x2020
+    jne fail
+    ; SHARE lock owned by this process: its handles still read it.
+    mov byte [step], 26
+    mov ax, 0x5C00
+    mov bx, [handle]
+    xor cx, cx
+    mov dx, 0x3000
+    xor si, si
+    mov di, 16
+    int 0x21
+    jc fail
+    mov ax, 0x4200
+    mov bx, [dup]
+    xor cx, cx
+    mov dx, 0x3000
+    call dos
+    jc fail
+    mov ah, 0x3F
+    mov bx, [dup]
+    mov cx, 16
+    mov dx, BUF
+    call dos
+    jc fail
+    cmp ax, 16
+    jne fail
+    mov ebp, 0x3000
+    mov cx, ax
+    call verify
+    jc fail
+    mov ax, 0x5C01
+    mov bx, [handle]
+    xor cx, cx
+    mov dx, 0x3000
+    xor si, si
+    mov di, 16
+    int 0x21
+    jc fail
+    ; Past the end: seek to 50000h, read 16: AX=0, CF clear, no move.
+    mov byte [step], 27
+    mov ax, 0x4200
+    mov bx, [handle]
+    mov cx, 5
+    xor dx, dx
+    call dos
+    jc fail
+    mov ah, 0x3F
+    mov bx, [dup]
+    mov cx, 16
+    mov dx, BUF
+    call dos
+    jc fail
+    test ax, ax
+    jnz fail
+    call tell
+    cmp eax, 0x50000
+    jne fail
+    mov ah, 0x3E
+    mov bx, [dup]
+    int 0x21
+    jc fail
+    jmp .phase5
+.child_fail:
+    mov ah, 0x50
+    mov bx, cs
+    int 0x21
+    jmp fail
+.phase5:
     ; Phase 5: errors stay the kernel's: a closed handle is error 6.
     mov byte [step], 13
     mov ah, 0x3E
@@ -213,6 +348,22 @@ fail:
 dos:
     inc word [calls]
     int 0x21
+    ret
+
+; EAX = the original handle's position (42h AL=1, offset 0).
+tell:
+    mov ax, 0x4201
+    mov bx, [handle]
+    xor cx, cx
+    xor dx, dx
+    call dos
+    jc .bad
+    shl edx, 16
+    movzx eax, ax
+    or eax, edx
+    ret
+.bad:
+    mov eax, 0xFFFFFFFF
     ret
 
 ; EBP = file offset of BUF[0], CX = bytes; CF set on the first mismatch.
@@ -284,6 +435,8 @@ pass_message db 'READPAT PASS', 13, 10, '$'
 fail_message db 'READPAT FAIL step='
 fail_step db '00', 13, 10, '$'
 handle dw 0
+dup dw 0
+child dw 0
 calls dw 0
 left dw 0
 step db 0

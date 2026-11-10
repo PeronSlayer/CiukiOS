@@ -206,3 +206,89 @@ reads (1,361,222 of 1,491,020 bytes) and 222 seeks answered by the monitor,
 - Time the VM is off the CPU during play: 18-20 %; `[cpu] top` lists
   audio-refill 8.5 %, vm-clock 4.6 %, device-work 3.1 %, desktop 1.9 %.
 - OPL status reads (220h/222h): 21-36 us an exit on the T23 in play.
+
+## Sharing semantics of the monitor route (lead request 2026-11-10)
+
+The monitor route reads the JFT of the current PSP and the SFT entry in DOS
+memory and writes the position back into the SFT, as K2043 does, so:
+
+- duplicated handles (45h) and handles a child PSP inherits (55h, then 50h
+  to make it current) name the same SFT and share its position;
+- a region locked with 5Ch stays subject to the VFS lock check of the same
+  transfer code the gate runs (`rw_transfer`, owner from the SFT's PSP); a
+  lock violation is an error with no byte moved, so the call is declined
+  and the kernel raises its own error or INT 24h;
+- a read at or past the end of the file returns AX=0, CF clear, and leaves
+  the position unchanged (`rw_transfer` publishes position + 0).
+
+READPAT.COM phase 5 checks each of these (a 45h duplicate reads at the
+original's position and moves it; a 55h child's inherited handle reads at
+the shared position and closes only its own reference; the locked region
+reads through the duplicate, then unlocks; seek to 50000h and read returns
+0 with the position kept) and passes on both routes, so both routes give
+the same answers.
+
+## Play costs (lead request 2026-11-10): vm-clock, timer exit, refill, device-work
+
+T23 img34 play windows n=8 to n=16: `[cpu] top` dosvm 746, audio-refill 85,
+vm-clock 46, device-work 31, desktop 19 permille; `vm_perf_service`
+timer_us 66 ms and audio_us 36 ms in 5 s (4,998 ticks: the VM clock turn
+itself is 13 + 7 us a tick); timer exits 4,230-4,410 a window at 58 us
+(entry 12, tail 43 us).
+
+Windows 98 reference: VTD virtualises the timer per VM and VPICD simulates
+IRQ 0 into a VM when that VM runs; global and per-VM time-outs
+(Set_VM_Time_Out counts the VM's own run time, Set_Global_Time_Out wall
+time) call their callbacks in ring 0 from the one timer interrupt, with a
+tardiness in ECX (Win95 DDK, *Time-Out Callback Procedures*,
+<https://techshelps.github.io/MSDN/WIN95DDK/HTML/S32E4.HTM>; Virtual
+Devices 3.1, *Set_VM_Time_Out*,
+<https://fragglet.github.io/dos-help-files/vdag31qh.hlp/Set_VM_Time_Out.html>;
+KB Q169592 on their asynchronous use,
+<https://techshelps.github.io/MSDN/KB/Source/win32ddk/q169592.htm>). No
+second thread is switched in per tick for a VM's timer and DMA bookkeeping.
+
+**vm-clock, changed.** fx-9 moved the VM clock to its own audio-class task
+woken by every PIT tick: about 2,000 context switches a second in play,
+46 us a tick of which 20 us is the turn itself. Now, when the tick
+interrupts the only started VM's own worker, `dosvm_tick` sets
+`clock_inline` instead of waking vm-clock, and the worker runs the same
+turns (`dosvm_clock_service_slot`, same allowance, same preemption points,
+plus the output poll) in its exit tail after the pool hold is released;
+any IRQ the turn raises is delivered at that exit's IF-clear return. When
+another task holds the CPU, two VMs run, or the previous tick's turn is
+still pending (the worker is in a long monitor operation), the tick wakes
+vm-clock as before: the clock never waits more than one tick for the
+worker. Records: `[dosvm] clock vm= inline= signalled=`.
+
+Host measurement, `tests/host/t23_vm_clock_test.c` (the fx-9 T23 replay,
+production scheduler, kwait, vm-clock task), full screen, no key:
+
+| | game CPU | vm-clock | clock gap max | IRQ age max / avg | frames dropped |
+| --- | --- | --- | --- | --- | --- |
+| fx-9 | 68.4 % | 3.2 % | 1 ms | 0.9 / 0.4 ms | 0 |
+| fx-9 + inline clock | 70.5 % | 0.3 % | 1 ms | 1.4 / 0.5 ms | 0 |
+
+7,201 of 8,000 ticks served inline; every fx-9 gate holds (every tick
+served, gap <= 2 ms, IRQ age <= 2 ms, no drop, no vm-clock demotion,
+refill wake unchanged). On the T23 the expected cut is most of vm-clock's
+46 permille less the 20 us turn now charged to the VM: about +2.5 to +3
+points for the game.
+
+**Host timer exit, open.** Its 43 us tail is the ordinary exit tail run
+once per host tick (IRQ delivery, services, checkpoints); the inline clock
+adds its 20 us turn there and removes the switch pair. Its residual cost
+needs the T23's per-step figures (`DOSVM_EXIT_PROBE`), which the host bench
+cannot reproduce (fx-exitcost: 80-90x cache effect).
+
+**audio-refill (8.5 %), not changed.** The refill renders the emulated
+OPL3 (Duke's music: `path=opl`, `[vm-audio] opl_writes`) and mixes it with
+the SB16 PCM into 256-frame AC'97 periods; under Windows 98 an OPL3 is a
+chip on the sound card and costs nothing. Skipping refills that have lead
+would only move the same rendering; cutting it needs a cheaper OPL core or
+rate, an audio quality decision for the owner. Lead and wake policy
+(fullscreen 2 ms deadline, f3-39) unchanged.
+
+**device-work (3.1 %), not changed.** No per-callback record in the img34
+log attributes it; after fx-fsload the tick queues only the 100-tick Win32
+deferred part. Needs a `[cpu]`/kwork breakdown on hardware before any cut.

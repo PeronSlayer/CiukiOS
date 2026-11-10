@@ -155,6 +155,7 @@ struct scenario {
     unsigned switch_us;     /* dispatch cost of one device-work turn */
     unsigned throttle_us;   /* its extra while the shared device budget is exhausted */
     bool fx9b;              /* fx-9b: key persistence off the device band */
+    bool inline_clock;      /* fx-t34-dos: the interrupted VM worker runs its own turn */
 };
 struct result {
     unsigned ticks, services, gap_max_ms, gaps_over_1, gaps_over_20;
@@ -165,6 +166,7 @@ struct result {
     uint64_t writer_ms;     /* fx-9b: due to completion of the one save (wall) */
     unsigned writer_saves;
     double vm_pct, device_pct, dwork_pct, thinkpad_pct;
+    double guest_pct, vclock_pct; unsigned inline_ticks;   /* fx-t34-dos */
     double key_vm_pct, key_device_pct, key_dwork_pct, key_thinkpad_pct;
 };
 static struct scenario sc;
@@ -173,7 +175,8 @@ static struct result res;
 #define STEADY_MS 4000u      /* the session before the key (L4974-L5213) */
 #define RUN_MS(s) (SETTLE_MS+STEADY_MS+(s).key_ms+4000u)
 static uint64_t run_end;
-static uint64_t task_us[8], key_us[8];
+static uint64_t task_us[8], key_us[8], inline_us;
+static bool inline_due;
 static unsigned task_slot(const struct task *t)
 {
     return t==&vm ? 0 : t==&dwork ? 1 : t==&vclock ? 2 : t==&net ? 3 : t==&storage ? 4 :
@@ -217,6 +220,13 @@ static void cpu(uint64_t us)
         if (key_phase()) key_us[task_slot(on_cpu)]+=step;
         if (cycles==boundary()) {
             do_tick();
+            /* fx-t34-dos: the timer exit of the interrupted VM worker runs
+             * its clock turn in its tail (dosvm.c dosvm_clock_inline). */
+            if (on_cpu==&vm && inline_due) {
+                uint64_t start=task_us[0]; inline_due=false;
+                dosvm_clock_service_slot(0);
+                inline_us+=task_us[0]-start;   /* the VM task's own time only */
+            }
             /* IRQ return to ring 3 (guest or native user code) preempts; the
              * kernel is non-preemptible outside its safe points. */
             if (coro_of(on_cpu)->preemptible && g_need_resched) schedule();
@@ -300,6 +310,12 @@ void dosvm_tick(void)
         kwork_queue(f046_clock_work,(void *)(uintptr_t)VM_GENERATION); return;
     }
     if (sc.f046) { kwork_queue(f046_tick_work,0); return; }
+    /* fx-t34-dos: dosvm.c dosvm_tick's choice for one started VM. */
+    if (sc.inline_clock && g_current==&vm && !inline_due) {
+        inline_due=true;
+        if (g_ticks>=SETTLE_MS) res.inline_ticks++;
+        return;
+    }
     dosvm_clock_signal();
 }
 
@@ -363,6 +379,7 @@ static void finish(void)
     double total=(double)(run_end*1000u);
     res.ticks=(unsigned)g_ticks;
     res.vm_pct=100*task_us[0]/total; res.dwork_pct=100*task_us[1]/total;
+    res.guest_pct=100*(task_us[0]-inline_us)/total; res.vclock_pct=100*task_us[2]/total;
     res.thinkpad_pct=100*task_us[6]/total;
     res.device_pct=100*(task_us[1]+task_us[2]+task_us[3]+task_us[4]+task_us[5]+task_us[6])/total;
     if (sc.key_ms) {
@@ -452,16 +469,16 @@ int main(void)
      * the [cpu] deferred coalesced counter) and device-work demotions
      * (1264-1338 per 2 s). */
     static const struct scenario cases[]={
-        {"full screen, volume key, f0-46 (control)",true,true,12000,1200,24,28,false},
-        {"full screen, volume key, fx-9",false,true,12000,1200,24,28,false},
-        {"window, volume key, f0-46 (control)",true,false,12000,3000,24,28,false},
-        {"window, volume key, fx-9",false,false,12000,3000,24,28,false},
-        {"full screen, no key, f0-46 (control)",true,true,0,1200,24,28,false},
-        {"full screen, no key, fx-9",false,true,0,1200,24,28,false},
+        {"full screen, volume key, f0-46 (control)",true,true,12000,1200,24,28,false,false},
+        {"full screen, volume key, fx-9",false,true,12000,1200,24,28,false,false},
+        {"window, volume key, f0-46 (control)",true,false,12000,3000,24,28,false,false},
+        {"window, volume key, fx-9",false,false,12000,3000,24,28,false,false},
+        {"full screen, no key, f0-46 (control)",true,true,0,1200,24,28,false,false},
+        {"full screen, no key, fx-9",false,true,0,1200,24,28,false,false},
         /* fx-9b: the key path applies only; one save by the desktop writer */
-        {"window, no key, fx-9",false,false,0,3000,24,28,false},
-        {"full screen, volume key, fx-9 + fx-9b",false,true,12000,1200,24,28,true},
-        {"window, volume key, fx-9 + fx-9b",false,false,12000,3000,24,28,true},
+        {"window, no key, fx-9",false,false,0,3000,24,28,false,false},
+        {"full screen, volume key, fx-9 + fx-9b",false,true,12000,1200,24,28,true,false},
+        {"window, volume key, fx-9 + fx-9b",false,false,12000,3000,24,28,true,false},
     };
     struct result r[sizeof(cases)/sizeof(*cases)];
     printf("FX-9 replay T23 423b803a: VM clock beside the device class (%u ms settle, %u ms steady, 12 s volume-key phase):\n",
@@ -508,13 +525,29 @@ int main(void)
         CHECK(x->key_device_pct<=base->device_pct+2.0 && x->writer_saves==1 && x->writer_ms<1000u);
         CHECK(x->key_vm_pct>r[i==7 ? 1 : 3].key_vm_pct+5.0); /* against fx-9 alone */
     }
+    /* fx-t34-dos: full screen, no key, the clock turn on the interrupted
+     * VM worker. Gates of fx-9 unchanged (every tick served, gap <= 2 ms,
+     * IRQ age <= 2 ms, no frame dropped, vm-clock never demoted, refill
+     * keeps its wake); the game's own CPU (VM task less the inline turns)
+     * gains the vm-clock dispatch. */
+    {
+        struct scenario x={"full screen, no key, fx-9 + inline clock",false,true,0,1200,24,28,false,true};
+        struct result y=run(&x); row(&x,&y);
+        printf("  %-40s fx-t34-dos: inline ticks=%u game=%.1f%% (fx-9 %.1f%%) vm-clock=%.1f%% (fx-9 %.1f%%)\n","",
+               y.inline_ticks,y.guest_pct,r[5].guest_pct,y.vclock_pct,r[5].vclock_pct);
+        CHECK(!y.refill_own_overruns && y.refill_wake_max_us<=2000u);
+        CHECK(y.services>=y.ticks-SETTLE_MS-2u && y.gap_max_ms<=2u && !y.gaps_over_20);
+        CHECK(y.age_max_us<=2000u && !y.dropped_frames && !y.vclock_overruns && !y.vclock_own_overruns);
+        CHECK(y.inline_ticks*10u>=(y.ticks-SETTLE_MS)*8u);           /* most ticks interrupt the game */
+        CHECK(y.guest_pct>=r[5].guest_pct+1.0 && y.vclock_pct*4.0<=r[5].vclock_pct);
+    }
     /* Sensitivity: a constant per-turn cost from 20 to 56 us. fx-9 holds
      * its gates at every cost; f0-46 diverges to the backlog from 36 us. */
     printf("FX-9 sensitivity, full screen with the volume key, constant device-work turn cost:\n");
     for (unsigned us=20;us<=56;us+=4) for (unsigned f=0;f<2;f++) {
         char name[64];
         snprintf(name,sizeof(name),"turn %u us, %s",us,f ? "fx-9" : "f0-46 (control)");
-        struct scenario x={name,!f,true,12000,1200,us,0,false};
+        struct scenario x={name,!f,true,12000,1200,us,0,false,false};
         struct result y=run(&x); row(&x,&y);
         CHECK(!y.refill_own_overruns && y.refill_wake_max_us<=2000u);
         if (f) CHECK(y.gap_max_ms<=2u && y.age_max_us<=2000u && !y.dropped_frames && !y.vclock_overruns && !y.vclock_own_overruns);

@@ -374,6 +374,9 @@ struct dosvm {
     bool no_hma;
     bool slow_video, retain_video;
     bool file_fast_off;                 /* fx-t34-dos: host A/B replay of the kernel-only route; never set by the kernel */
+    bool clock_inline;                  /* fx-t34-dos: the tick interrupted this worker; its exit runs the clock turn */
+    bool clock_inline_off;              /* fx-t34-dos: host A/B replay of the vm-clock-only route; never set by the kernel */
+    uint32_t clock_inline_ticks, clock_signal_ticks; /* fx-t34-dos: ticks served inline / by the vm-clock task */
     uint32_t fullscreen_ip, fullscreen_cs;
     uint64_t fullscreen_progress;
     int fullscreen_error;
