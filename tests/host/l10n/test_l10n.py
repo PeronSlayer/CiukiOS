@@ -324,7 +324,9 @@ class RepositoryTests(unittest.TestCase):
                 continue
             for e in L10N.parse_po(po.read_text()):
                 for s in e.strs:
-                    bad = sorted({c for c in s if ord(c) not in covered and c not in "\n\t\r"})   # \r: Win32 MessageBox CR LF (Phone Dialer)
+                    # \r: Win32 MessageBox CR LF (Phone Dialer); \x01: Setup's heading
+                    # markup (apps/setup), a control byte that is never drawn.
+                    bad = sorted({c for c in s if ord(c) not in covered and c not in "\n\t\r\x01"})
                     self.assertFalse(bad, f"{po}: {e.msgid!r} uses glyphs outside the UI fonts: {bad}")
 
     def test_italian_plural_rule_matches_cldr(self):
