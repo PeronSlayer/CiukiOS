@@ -30,6 +30,8 @@ static struct {
     unsigned checks2d;
     uint32_t inherited_fifo;
     bool bad_copy;
+    /* fx-trust-hw: red levels added to Q2/Q3 fragments (Q1 too with bias_minimum). */
+    unsigned color_bias; bool bias_minimum;
     bool drop; /* fx-3dquar: the engine consumes a draw and renders nothing */
 } m;
 static uint8_t texture_cache[2][BYTES];
@@ -171,6 +173,9 @@ static void draw_engine(unsigned command)
         uint32_t off=m.reg[0x1ec/4]+y*m.reg[0x1f0/4]+x*b;
         unsigned old=load(off,b);
         c=blend(c,b==2 ? expand(old) : old,alpha);
+        if (m.color_bias && (m.bias_minimum || device.qualification_phase>=2)) {
+            unsigned red=c>>16&255; red=red>=128 ? red-m.color_bias : red+m.color_bias; c=(c&~0xff0000u)|(red<<16);
+        }
         if (mode&512) { store(off,b==2 ? pack(c) : c,b); m.fragments++; }
         if (mode&1024) store(depth,z,b);
     }
@@ -502,6 +507,7 @@ static void fallback(void)
 #else
 int main(void)
 {
+    tdfx3d_precision_gate=true; /* fx-trust-hw: the cases test the oracle */
     cases(); refusals(); failures(); fallback(); round2();
     puts("Host model evidence only; real-card Q1-Q4 is required in every boot.");
     return 0;

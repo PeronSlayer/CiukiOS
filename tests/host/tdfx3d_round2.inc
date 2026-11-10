@@ -292,4 +292,38 @@ static void mip_storage(void)
     }
     puts("PASS square mip storage: 8/4/2/1 levels, 16/32-bit small tails, both TMU partitions, canonical-shadow differential and guards; mip filtering remains refused");
 }
-static void round2(void) { texture_cases(); qualifications(); texture_faults(); service_replay(); eviction(); interrupted_transfers(); mip_storage(); }
+/* fx-trust-hw, owner decision 2026-11-10: with tdfx3d_precision_gate off a
+ * Q2/Q3 numeric difference from the scalar model is diagnostics (Q1-Q3 pass);
+ * with it on it refuses; a Q1 difference, an engine that stays busy or an
+ * overwritten guard still refuse. Off-grid vertices are admitted (12.4 snap). */
+static void nogate(void)
+{
+    const struct render3d_host host={0,allocate,free_memory,software_clock,0};
+    for (unsigned variant=0;variant<5;variant++) {
+        tdfx3d_precision_gate=variant==1;
+        texture_setup(0,8,R3D_ARGB4444,false);
+        device.mode_width=96; device.mode_height=80;
+        m.color_bias=variant<2 || variant==4 ? 24 : 0; m.bias_minimum=variant==4;
+        if (variant==2) m.after_launch=true;
+        if (variant==3) m.corrupt=true;
+        int e=tdfx3d_qualify(&device,&host);
+        printf("tdfx nogate variant=%u: e=%d Q1=%u Q2=%u Q3=%u mismatches=%u lost=%u\n",variant,e,
+            device.phase_pass[0],device.phase_pass[1],device.phase_pass[2],device.oracle_mismatches,device.lost);
+        if (!variant) assert(!e && device.phase_pass[0] && device.phase_pass[1] && device.phase_pass[2] &&
+            device.oracle_mismatches && !device.lost);
+        else assert(e && !device.phase_pass[2]);
+        if (variant==2 || variant==3) assert(device.lost);
+        m.color_bias=0; m.bias_minimum=false; m.after_launch=m.corrupt=false;
+    }
+    tdfx3d_precision_gate=false;
+    texture_setup(0,8,R3D_ARGB4444,false);
+    request.vertices[0].x+=1234; request.vertices[1].y+=77;
+    struct tdfx3d_commands image;
+    int admitted=tdfx3d_encode(&device,&request,refs,&image);
+    tdfx3d_precision_gate=true;
+    int refused=tdfx3d_encode(&device,&request,refs,&image);
+    printf("tdfx nogate off-grid: encode=%d gated=%d\n",admitted,refused);
+    assert(!admitted && refused==-EOPNOTSUPP);
+    puts("PASS tdfx owner decision 2026-11-10: Q2/Q3 reference mismatch is diagnostics, Q1/busy/guard faults still refuse");
+}
+static void round2(void) { nogate(); texture_cases(); qualifications(); texture_faults(); service_replay(); eviction(); interrupted_transfers(); mip_storage(); }

@@ -55,6 +55,12 @@ struct vmsvga3d_memory {
     int (*enter)(void *, uint32_t);
     void (*leave)(void *);
 };
+/* fx-trust-hw, owner decision 2026-11-10 (AGENTS.md "Driver method"): the
+ * comparisons with the scalar model (full-size reference pixels, precision
+ * probe, combiner trials) and the envelopes they qualified (1/16-pixel grid,
+ * 1/w range, uniform colour under varying W, mip gradient) gate features only
+ * when set (host tests); diagnostics otherwise. */
+extern bool vmsvga3d_precision_gate;
 struct vmsvga3d_device {
     struct render3d_qualification *qualification;
     struct vmsvga_engine *engine;
@@ -73,6 +79,8 @@ struct vmsvga3d_device {
     int32_t precision_error;
     uint32_t sample_count, reference_checksum, hardware_checksum;
     uint32_t max_channel_error, max_depth_error;
+    /* fx-trust-hw: reference differences seen with the gate off (diagnostics). */
+    uint32_t oracle_mismatches;
     uint64_t fullsize_us;
     const char *refusal;
     struct render3d_service *consumer;

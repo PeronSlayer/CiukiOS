@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include "virge3d.h"
+/* fx-trust-hw: off by default (diagnostics only), as savage3d_precision_gate. */
+bool virge3d_precision_gate;
 
 uint32_t virge3d_rgb565(uint32_t p)
 {

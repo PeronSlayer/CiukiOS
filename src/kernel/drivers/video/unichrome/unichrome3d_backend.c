@@ -276,16 +276,20 @@ static int validate(void *owner,const struct render3d_request *q,struct render3d
         for (unsigned i=first;i<first+3;i++) {
             const struct render3d_vertex *v=&q->vertices[i];
             if (v->x<0 || v->y<0 || v->x>(int32_t)(r[0]->width<<16) || v->y>(int32_t)(r[0]->height<<16) || v->z>65535) return -EINVAL;
-            if ((v->x&4095) || (v->y&4095)) return -EOPNOTSUPP;
+            /* fx-trust-hw: positions go to the engine as IEEE singles
+             * (unichrome3d.c); the grid only kept the scalar oracle exact. */
+            if (uc3d_precision_gate && ((v->x&4095) || (v->y&4095))) return -EOPNOTSUPP;
             if (v->rhw<lo) lo=v->rhw;
             if (v->rhw>hi) hi=v->rhw;
         }
         if ((q->flags&R3D_TEXTURED) && !d->probing) {
-            if (lo!=hi && (!d->perspective_qualified || lo<32768 || hi>4*lo)) return -EOPNOTSUPP;
+            if (lo!=hi && (!d->perspective_qualified ||
+                (uc3d_precision_gate && (lo<32768 || hi>4*lo)))) return -EOPNOTSUPP;
             if (lo!=hi) for (unsigned stage=0;stage<2;stage++) if ((q->flags&(stage ? R3D_TEXTURE1 : R3D_TEXTURED)) &&
                 (r[stage ? 4 : 2]->width>256 || r[stage ? 4 : 2]->height>256)) return -EOPNOTSUPP;
             for (unsigned stage=0;stage<2;stage++) if ((q->flags&(stage ? R3D_TEXTURE1 : R3D_TEXTURED)) &&
-                q->state.sampler[stage].filter>=R3D_NEAREST_MIP && !mip_gradient(q,first,stage,r[stage ? 4 : 2])) return -EOPNOTSUPP;
+                q->state.sampler[stage].filter>=R3D_NEAREST_MIP && uc3d_precision_gate &&
+                !mip_gradient(q,first,stage,r[stage ? 4 : 2])) return -EOPNOTSUPP;
         }
     }
     /* The service's own measure: a batch packed exactly to max_pixel_work is

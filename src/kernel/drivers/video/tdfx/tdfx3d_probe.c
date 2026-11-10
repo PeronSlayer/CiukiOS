@@ -42,8 +42,10 @@ static int create(struct scratch *p,struct tdfx3d_experiment *d,const struct ren
     if (e) destroy(p,h);
     return e;
 }
-static int compare(struct tdfx3d_experiment *d,const struct scratch *gpu,const struct scratch *cpu)
+static int compare(struct tdfx3d_experiment *d,const struct scratch *gpu,const struct scratch *cpu,bool oracle)
 {
+    /* fx-trust-hw: Q1 (oracle) decides; Q2/Q3 reference differences are
+     * counted unless tdfx3d_precision_gate is set. */
     for (unsigned i=0;i<R3D_REFS;i++) if (i!=2 && i!=4) {
         const struct render3d_resource *a=gpu->r[i],*b=cpu->r[i];
         for (unsigned n=0;n<a->width*a->height;n++) {
@@ -54,13 +56,13 @@ static int compare(struct tdfx3d_experiment *d,const struct scratch *gpu,const s
             if (i==1) {
                 d->actual=((const uint16_t *)a->shadow)[n]; d->expected=((const uint16_t *)b->shadow)[n];
                 int delta=(int)d->actual-(int)d->expected;
-                if (delta < -1 || delta>1) return -EIO;
+                if (delta < -1 || delta>1) { if (oracle) return -EIO; d->oracle_mismatches++; }
             } else {
                 d->actual=((const uint32_t *)a->shadow)[n]; d->expected=((const uint32_t *)b->shadow)[n];
                 for (unsigned shift=0;shift<32;shift+=8) {
                     int a=(d->actual>>shift)&255,b=(d->expected>>shift)&255;
                     if (d->chip==TDFX3D_VOODOO3 && shift<24) { unsigned bits=shift==8 ? 2 : 3; a>>=bits; b>>=bits; }
-                    if (a-b < -1 || a-b>1) return -EIO;
+                    if (a-b < -1 || a-b>1) { if (oracle) return -EIO; d->oracle_mismatches++; break; }
                 }
             }
             d->samples++;
@@ -74,6 +76,7 @@ int tdfx3d_qualify(struct tdfx3d_experiment *d,const struct render3d_host *host)
         !d->marker_fresh || !d->shadow_valid || d->lost || d->locked || d->probing ||
         !d->mode_width || !d->mode_height || d->mode_width>R3D_MAX_SIZE || d->mode_height>R3D_MAX_SIZE) return -ENODEV;
     d->qualified=false; memset(d->phase_pass,0,sizeof(d->phase_pass)); d->samples=0; d->probing=true;
+    d->oracle_mismatches=0;
     struct render3d_request *q=host->alloc(host->ctx,sizeof(*q));
     if (!q) { d->probing=false; return -ENOMEM; }
     uint64_t start=host->now_us(host->ctx);
@@ -135,7 +138,7 @@ int tdfx3d_qualify(struct tdfx3d_experiment *d,const struct render3d_host *host)
             e=r3d_probe_scalar(d->qualification,q,cr,host);
             if (e) break;
             e=tdfx3d_experiment_run(d,q,gr);
-            if (!e) e=compare(d,&gpu,&cpu);
+            if (!e) e=compare(d,&gpu,&cpu,!phase || tdfx3d_precision_gate);
             if (host->yield) host->yield(host->ctx);
         }
         destroy(&cpu,host); destroy(&gpu,host);

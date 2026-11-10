@@ -442,8 +442,44 @@ static void qualification(void)
         uc_device.samples,uc_device.channel_error,uc_device.depth_error,uc_device.filter_levels[0],uc_device.filter_levels[1]);
     uc_finish();
 }
+/* fx-trust-hw, owner decision 2026-11-10: with uc3d_precision_gate off the
+ * Q3 precision oracle does not run and a Q2 numeric difference from the
+ * scalar model is diagnostics (the sampling faults of failures() included);
+ * with it on the same difference refuses; Q1 (the minimum), a hang or a guard
+ * overrun still refuse 3D. */
+static void nogate(void)
+{
+    for (unsigned variant=0;variant<6;variant++) {
+        uc3d_precision_gate=variant==1;
+        uc_prepare(64,64);
+        int err=uc3d_probe_minimum(&uc_device,&host); assert(!err);
+        if (variant<2) uc_fake.color_bias=6;
+        if (variant==2) uc_fake.hang_after_draw=true;
+        if (variant==3) uc_fake.corrupt_guard=true;
+        if (variant==4) uc_fake.force_affine=true;
+        if (variant==5) uc_fake.color_bias=6; /* before Q1: the minimum still decides */
+        if (variant==5) err=uc3d_probe(&uc_device,&host);
+        else err=uc3d_probe_fullsize(&uc_device,&host,64,64);
+        printf("VIA nogate variant=%u: err=%d mismatches=%u lost=%u expected=%08x actual=%08x\n",variant,err,
+            uc_device.oracle_mismatches,uc_device.lost,uc_device.expected,uc_device.actual);
+        if (variant==0 || variant==4) assert(!err && !uc_device.lost && (variant || uc_device.oracle_mismatches));
+        else assert(err<0);
+        if (variant==2 || variant==3) assert(uc_device.lost && uc_engine.quarantined);
+        uc_finish();
+    }
+    /* The whole probe with the gate off: Q1, Q2 and Q4 qualify, no Q3. */
+    uc3d_precision_gate=false;
+    uc_prepare(64,64); uc_fake.force_affine=true;
+    assert(!uc3d_probe(&uc_device,&host) && uc_device.qualified && uc_device.perspective_qualified);
+    uc_finish();
+    uc3d_precision_gate=true;
+    puts("PASS VIA owner decision 2026-11-10: Q2/Q3 reference mismatch is diagnostics, Q1/hang/guard faults still disable 3D");
+}
 int main(void)
 {
+    /* The existing cases test the oracle itself (fx-trust-hw). */
+    uc3d_precision_gate=true;
+    nogate();
     qualification();
     states();
     fallback(); work_bound(); resident(); budgets(); failures(); cumulative_clear_timeout();

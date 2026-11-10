@@ -26,6 +26,8 @@ static unsigned draw3d,copy3d,writes3d,memory3d,allocations3d;
 static uint64_t fragments3d;
 static unsigned corruption3d,read_delay3d,write_delay3d,delay_calls3d;
 static bool frozen3d;
+/* fx-trust-hw: red levels added to every 3D fragment (numeric only). */
+static unsigned color_bias3d;
 static bool dropping3d,bad_restore3d,fifo_stuck3d,cache_stuck3d;
 struct sampling_model3d { unsigned interpolant_bits,address_bits,filter_bits; bool round_weights,affine; long double bias; unsigned address_integer_bits; };
 static struct sampling_model3d sampling3d={24,12,8,false,false,0,14};
@@ -285,7 +287,9 @@ static void raster3d(void)
         unsigned alpha=m.reg[0x1c14/4];
         if((pp&(1u<<23)) && !compare3d(color>>24,alpha&255,alpha>>8&7)) continue;
         uint32_t ca=destination3d(cb,cp,4,xx,yy);
-        store3d(ca,blend3d(color,load3d(ca,4),m.reg[0x1c20/4]),4);
+        uint32_t out3d=blend3d(color,load3d(ca,4),m.reg[0x1c20/4]);
+        if (color_bias3d) { unsigned red=out3d>>16&255; red=red>=128 ? red-color_bias3d : red+color_bias3d; out3d=(out3d&~0xff0000u)|(red<<16); }
+        store3d(ca,out3d,4);
         if (depth_write) store3d(da,depth,2);
     }
     draw3d++;
@@ -348,7 +352,7 @@ static void prepare(unsigned bpp)
 {
     CHECK(!locks && !allocations3d && bpp==32); memset(&m,0,sizeof(m));
     memset(ram3d,0x7a,sizeof(ram3d)); draw3d=copy3d=writes3d=memory3d=count3d=0;
-    corruption3d=read_delay3d=write_delay3d=delay_calls3d=0;frozen3d=false; dropping3d=bad_restore3d=fifo_stuck3d=cache_stuck3d=false;
+    corruption3d=read_delay3d=write_delay3d=delay_calls3d=color_bias3d=0;frozen3d=false; dropping3d=bad_restore3d=fifo_stuck3d=cache_stuck3d=false;
     test_engine=(struct radeon_engine){.group=&group3d,.group_id=RADEON_R100,.active=true,.cpu_safe=true,
         .render3d_qualified=true,.local_bytes=16*1024*1024,
         .io={0,read_engine3d,write_engine3d,clock3d,delay3d,drain3d}};

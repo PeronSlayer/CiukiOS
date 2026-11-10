@@ -92,6 +92,8 @@ struct matrox3d_device {
     uint32_t mode_width, mode_height;
     uint32_t sample_count, reference_checksum, hardware_checksum;
     uint32_t max_channel_error, max_depth_error;
+    /* fx-trust-hw: reference differences seen with the gate off (diagnostics). */
+    uint32_t oracle_mismatches;
     uint64_t fullsize_us;
     struct render3d_service *consumer;
     void (*lost_notify)(void *);
@@ -108,6 +110,11 @@ struct matrox3d_device {
     bool refused, contained;
 };
 #define MATROX3D_DIRTY_STATE 1u
+/* fx-trust-hw, owner decision 2026-11-10 (AGENTS.md "Driver method"): the
+ * comparisons with the scalar model (full-size reference pixels, the
+ * precision probe, the 1/16-pixel vertex grid) gate features only when set
+ * (host tests, investigations); diagnostics otherwise. */
+extern bool matrox3d_precision_gate;
 /* Pure setup for one triangle (first vertex index), both encodings. */
 int matrox3d_setup(const struct render3d_request *, unsigned first, unsigned encoding,
                    struct matrox3d_trap out[2], unsigned *count);

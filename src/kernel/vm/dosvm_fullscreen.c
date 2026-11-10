@@ -771,6 +771,11 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
         fullscreen_status_virtual=toggles==FS_STATUS_READS-1;
         vga_hardware_load(&v->vga,&hardware);
         bad=vga_hardware_verify(&v->vga,&hardware);
+        /* fx-trust-hw: a readback difference is diagnostics; a floating
+         * bus or a display kept off still refuses (vga_hardware_verify_decide). */
+        unsigned seen=bad;
+        bad=vga_hardware_verify_decide(bad,&v->vga,&hardware);
+        if (seen && !bad) klog("[dosvm] fullscreen_readback vm=%u registers=%x decided=0",key.id,seen);
     }
     if (bad) {
         klog("[dosvm] fullscreen_transport_fault vm=%u registers=%x",key.id,bad);

@@ -21,6 +21,11 @@ struct virge3d_io {
     void (*leave)(void *);
     void (*quarantine)(void *);
 };
+/* fx-trust-hw, owner decision 2026-11-10 (AGENTS.md "Driver method"): the
+ * Q2 (mode size) and Q3 (state sweep) comparisons with the scalar model gate
+ * features only when set (host tests); diagnostics otherwise. Q1, the
+ * engine's own copy, the 2D check and the hang/guard faults always decide. */
+extern bool virge3d_precision_gate;
 struct virge3d_device {
     struct virge3d_io io;
     struct render3d_extent heap;
@@ -29,6 +34,8 @@ struct virge3d_device {
     uint64_t packets, triangles, copies;
     uint32_t failed_reg, expected, actual, guard_offset;
     uint32_t failed_phase;
+    /* fx-trust-hw: reference differences seen with the gate off (diagnostics). */
+    uint32_t oracle_mismatches;
     /* fx-3dquar (render3d_contained): VIRGE3D_DIRTY_STATE from the first 3D
      * register write until the saved values were rewritten and read back
      * equal on an idle engine. unproved: the job saw no idle proof or an

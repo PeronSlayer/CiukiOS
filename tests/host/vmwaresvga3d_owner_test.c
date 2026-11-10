@@ -129,6 +129,7 @@ extern void vmsvga3d_desktop_presented(uint32_t);
 int main(int argc,char **argv)
 {
     assert(argc==2); variant3=(unsigned)atoi(argv[1]); reset();
+    vmsvga3d_precision_gate=true; /* fx-trust-hw: the variants test the oracle */
     enum svga_host host=variant3==1 ? SVGA_HOST_QEMU : variant3==14 ? SVGA_HOST_VBOX_GL :
         variant3==15 ? SVGA_HOST_VBOX_DX : SVGA_HOST_VMWARE;
     svga_model_init(256,64,host);

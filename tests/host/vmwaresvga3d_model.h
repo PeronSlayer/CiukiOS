@@ -44,6 +44,7 @@ struct vmsvga3d_model {
      * devcaps only through SVGA_REG_DEV_CAP (Linux v6.1 vmwgfx_devcaps.c). */
     bool hang, wrong_fence, drop_draws, corrupt_guard, revoked, stuck_clock, bad_caps, gb_objects;
     bool fail_context_destroy;
+    unsigned color_bias; /* fx-trust-hw: red levels added to 3D fragments (numeric only) */
 };
 extern struct vmsvga3d_model svga_model;
 void svga_model_init(unsigned width, unsigned height, enum svga_host host);

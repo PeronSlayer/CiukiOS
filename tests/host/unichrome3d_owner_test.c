@@ -343,6 +343,7 @@ static void amendment_regressions(void)
 }
 int main(void)
 {
+    uc3d_precision_gate=true; /* fx-trust-hw: the cases test the oracle */
     reset(); g_boot.options[0]=0;
     uc3d_boot_diagnostic(&uc_engine,&uc_framebuffer,(struct vfs *)1,16u<<20);
     assert(!creates && !claims && !begins && !uc_fake.writes); uc_finish();

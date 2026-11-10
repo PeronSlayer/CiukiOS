@@ -34,6 +34,12 @@ class Matrox3DTests(unittest.TestCase):
         binary = self.build('fullsize', ['tests/host/matrox3d_test.c', *COMMON])
         subprocess.run([str(binary), 'fullsize'], check=True)
 
+    def test_precision_not_gated(self):
+        # fx-trust-hw, owner decision 2026-11-10: reference mismatches are
+        # diagnostics with matrox3d_precision_gate off; real faults still refuse.
+        binary = self.build('nogate', ['tests/host/matrox3d_test.c', *COMMON])
+        subprocess.run([str(binary), 'nogate'], check=True)
+
     def test_service(self):
         binary = self.build('service', ['tests/host/matrox3d_service_test.c', *COMMON,
                                         VIDEO+'render3d_native.c'])

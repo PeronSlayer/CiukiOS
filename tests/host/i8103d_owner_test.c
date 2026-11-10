@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../src/kernel/drivers/video/i810/i8103d_owner.c"
+/* fx-trust-hw: defined by i8103d.c in the kernel; this fixture links only the owner. */
+bool i8103d_precision_gate;
 static uint32_t registers[0x80000/4];
 static struct i810_engine test_engine;
 static struct fb_device framebuffer;
@@ -141,6 +143,7 @@ static void dispose(void) { free((void *)aperture); aperture=0; free((void *)tes
 int main(int argc,char **argv)
 {
     setvbuf(stdout,0,_IONBF,0);
+    i8103d_precision_gate=true; /* fx-trust-hw: the cases test the oracle */
     if (argc>1) {
         (void)argv;
         setup(); stop_clock=1;

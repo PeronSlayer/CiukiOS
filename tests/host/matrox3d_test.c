@@ -271,8 +271,42 @@ static void formats(void)
     }
     puts("Matrox G200/G400: all six canonical texture formats and admitted combiners PASS");
 }
+/* fx-trust-hw, owner decision 2026-11-10: with matrox3d_precision_gate off a
+ * numeric difference from the scalar model is diagnostics (perspective stays
+ * qualified); with it on the same difference refuses; a real fault (a wedged
+ * engine, a guard overrun) still disables 3D either way. */
+static void nogate(void)
+{
+    for (unsigned gate=0;gate<2;gate++) {
+        matrox3d_precision_gate=gate;
+        prepare(640,480,true); device.fullsize_testing=false; device.perspective_qualified=false;
+        model.color_bias=6;
+        int e=matrox3d_fullsize_probe(&device,&reference);
+        printf("Matrox nogate gate=%u: e=%d full=%u perspective=%u mismatches=%u channel_error=%u expected=%08x actual=%08x\n",
+            gate,e,device.fullsize_qualified,device.perspective_qualified,device.oracle_mismatches,
+            device.max_channel_error,device.expected,device.actual);
+        if (gate) assert(e==-EILSEQ && !device.fullsize_qualified && !device.perspective_qualified);
+        else assert(!e && device.fullsize_qualified && device.perspective_qualified && !device.lost &&
+            device.oracle_mismatches && device.max_channel_error>2 && !device.precision_samples);
+        finish();
+    }
+    matrox3d_precision_gate=false;
+    for (unsigned fault=0;fault<2;fault++) {
+        prepare(640,480,true); device.fullsize_testing=false; device.perspective_qualified=false;
+        if (fault) model.corrupt=true; else model.wedge_launch=true;
+        model.step=1;
+        int e=matrox3d_fullsize_probe(&device,&reference);
+        assert(e && device.lost && !device.fullsize_qualified && !device.perspective_qualified && engine.quarantined && !model.locks);
+        finish();
+    }
+    puts("Matrox owner decision 2026-11-10: reference mismatch is diagnostics, wedge/guard faults still disable 3D PASS");
+}
 int main(int argc,char **argv)
 {
+    /* The existing cases test the oracle itself; "nogate" runs the owner's
+     * 2026-11-10 default (fx-trust-hw). */
+    matrox3d_precision_gate=true;
+    if (argc>1 && !strcmp(argv[1],"nogate")) { nogate(); return 0; }
     if (argc>1 && !strcmp(argv[1],"fullsize")) { fullsize(640,480,true); fullsize(1024,768,true); fullsize(640,480,false); return 0; }
     differential(); formats(); minimum(false,true,0); minimum(false,true,1); minimum(false,false,0);
     minimum(true,true,0); fuzz_and_faults(); packet_fuzz(); return 0;

@@ -201,6 +201,9 @@ static double model_edge(const struct model_vertex *a,const struct model_vertex 
 { return (b->x-a->x)*(y-a->y)-(b->y-a->y)*(x-a->x); }
 static bool model_top(const struct model_vertex *a,const struct model_vertex *b)
 { return b->y<a->y || (b->y==a->y && b->x>a->x); }
+/* fx-trust-hw: red 5-bit levels added to 3D fragments while set: a numeric
+ * difference, no fault. */
+static unsigned model_color_bias;
 static void model_render(const struct model_state *s,uint8_t *mem,uint64_t *fragments)
 {
     for (unsigned first=0;first<s->count;first+=3) {
@@ -266,7 +269,12 @@ static void model_render(const struct model_state *s,uint8_t *mem,uint64_t *frag
                 }
                 color=result;
             }
-            uint16_t packed=model_encode565(color); memcpy(mem+s->dest+y*s->pitch+x*2,&packed,2);
+            uint16_t packed=model_encode565(color);
+            if (model_color_bias) {
+                unsigned red=packed>>11; red=red>=16 ? red-model_color_bias : red+model_color_bias;
+                packed=(uint16_t)((packed&0x07ffu)|(red<<11));
+            }
+            memcpy(mem+s->dest+y*s->pitch+x*2,&packed,2);
             if (s->b2&1) { uint16_t depth=(uint16_t)z; memcpy(mem+s->depth+y*s->pitch+x*2,&depth,2); }
             (*fragments)++;
         }

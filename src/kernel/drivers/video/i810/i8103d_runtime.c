@@ -30,7 +30,9 @@ static int validate(void *owner,const struct render3d_request *q,struct render3d
             (q->vertices[i-i%3].color>>24)) return -EOPNOTSUPP;
     uint64_t work=0;
     for (unsigned i=0;i<q->count;i++) {
-        if ((q->vertices[i].x&4095) || (q->vertices[i].y&4095)) return -EOPNOTSUPP;
+        /* fx-trust-hw: positions are IEEE singles (i8103d.c); the grid only
+         * kept the scalar oracle exact. */
+        if (i8103d_precision_gate && ((q->vertices[i].x&4095) || (q->vertices[i].y&4095))) return -EOPNOTSUPP;
         if (i%3==2) {
             int32_t xmin=q->vertices[i].x,xmax=xmin,ymin=q->vertices[i].y,ymax=ymin;
             for (unsigned j=i-2;j<i;j++) {

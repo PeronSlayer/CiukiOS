@@ -84,6 +84,7 @@ void desktop_buffer_free(void *data,uint32_t bytes,enum mm_owner owner)
 { (void)bytes; assert(owner==MM_IO_REQUEST); kfree(data); }
 int main(int argc,char **argv)
 {
+    tdfx3d_precision_gate=true; /* fx-trust-hw: the cases test the oracle */
     assert(argc==2); const char *scenario=argv[1];
     bool h3=strstr(scenario,"h3")!=0;
     setup(h3 ? 0 : 1);

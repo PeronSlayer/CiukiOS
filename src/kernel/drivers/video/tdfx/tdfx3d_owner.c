@@ -374,13 +374,14 @@ static void qualification(void *arg)
     if (pinned) bg_prepared();
     uint64_t ended=now(0);
     bg.control.result=error;
-    klog("[3d] probe driver=tdfx result=%s reason=%s elapsed_us=%llu error=%d pci=%04x:%04x generation=%u width=%u height=%u Q1=%u Q2=%u Q3=%u Q4=%u phase=%u samples=%u expected=%08x actual=%08x guard=%u triangles=%llu cpu_copies=%llu uploads=%llu marker=%s contained=%u accel2d=%u",
+    klog("[3d] probe driver=tdfx result=%s reason=%s elapsed_us=%llu error=%d pci=%04x:%04x generation=%u width=%u height=%u Q1=%u Q2=%u Q3=%u Q4=%u phase=%u samples=%u expected=%08x actual=%08x guard=%u triangles=%llu cpu_copies=%llu uploads=%llu marker=%s contained=%u accel2d=%u oracle=%s oracle_mismatches=%u",
         device.qualified ? "qualified" : device.lost ? "failed" : "refused",device.qualified ? "Q1_Q4" : reason,
         ended>=started ? ended-started : 0,error,pci->vendor,pci->device,
         device.generation,device.mode_width,device.mode_height,device.phase_pass[0],device.phase_pass[1],
         device.phase_pass[2],device.phase_pass[3],device.qualification_phase,device.samples,device.expected,
         device.actual,device.guard_offset,device.triangles,device.cpu_copies,device.uploads,
-        device.marker_fresh ? "retained" : "clear",device.contained,e->active && !e->quarantined);
+        device.marker_fresh ? "retained" : "clear",device.contained,e->active && !e->quarantined,
+        tdfx3d_precision_gate ? "gate" : "diagnostic",device.oracle_mismatches);
 }
 
 void tdfx3d_desktop_presented(uint32_t generation) { bg_presented(generation); }

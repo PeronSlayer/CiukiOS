@@ -17,6 +17,7 @@ struct mach64_3d_model {
     bool dead, fifo_error, stuck, full, frozen, drop, corrupt_guard, bad_restore;
     bool block1_off, mirror_off, wrong_tie, hang_after_draw, depth_truncate;
     unsigned full_after; /* FIFO stops draining after this many writes */
+    unsigned color_bias; /* fx-trust-hw: red levels added to 3D fragments (numeric only) */
 };
 extern struct mach64_3d_model m64m;
 void m64m_init(unsigned width, unsigned height);

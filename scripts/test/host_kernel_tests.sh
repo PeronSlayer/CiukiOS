@@ -128,6 +128,11 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/src/kernel/drivers/video/s3savage/supersavage_mode.c" "$root/src/kernel/vm/vga_hardware.c" \
     "$root/src/kernel/vm/virtual_vga.c" -o "$out/supersavage_display_test"
 ASAN_OPTIONS=detect_leaks=0 "$out/supersavage_display_test"
+# fx-trust-hw: DOS full-screen VGA readback is diagnostics; a floating bus refuses.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/vga_readback_test.c" \
+    "$root/src/kernel/vm/vga_hardware.c" "$root/src/kernel/vm/virtual_vga.c" -o "$out/vga_readback_test"
+ASAN_OPTIONS=detect_leaks=0 "$out/vga_readback_test"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -Wl,--gc-sections -fsanitize=address,undefined -I "$root/src/kernel/include" \
     "$root/tests/host/record_runtime_test.c" "$root/src/kernel/lib/fmt.c" -o "$out/record_runtime_test"

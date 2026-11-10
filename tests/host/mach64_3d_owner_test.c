@@ -107,6 +107,7 @@ extern void mach64_3d_desktop_presented(uint32_t);
 int main(int argc,char **argv)
 {
     assert(argc==2); variant3=(unsigned)atoi(argv[1]); reset();
+    mach64_3d_precision_gate=true; /* fx-trust-hw: the variants test the oracle */
     unsigned w=variant3==18 ? 1024 : 320,h=variant3==18 ? 768 : 240;
     m64m_init(w,h);
     g_boot.display.vram_bytes=M64M_VRAM;

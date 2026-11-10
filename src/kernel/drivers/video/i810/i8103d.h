@@ -50,6 +50,12 @@ struct i8103d_io {
     int (*check2d)(void *);
     void (*fault)(void *);
 };
+/* fx-trust-hw, owner decision 2026-11-10 (AGENTS.md "Driver method"): the
+ * full-mode (Q2/Q3) comparisons with the scalar model and the 1/16-pixel
+ * vertex grid gate features only when set (host tests); diagnostics
+ * otherwise. The 64x64 minimum (Q1), the engine's own copy, the 2D pixel
+ * check and the ring/guard/idle faults always decide. */
+extern bool i8103d_precision_gate;
 struct i8103d_device {
     struct render3d_qualification *qualification;
     struct i8103d_heap heap;
@@ -62,6 +68,8 @@ struct i8103d_device {
     struct render3d_request baseline_request;
     uint64_t triangles, submissions;
     uint32_t max_color_error, max_depth_error, failed_phase;
+    /* fx-trust-hw: reference differences seen with the gate off (diagnostics). */
+    uint32_t oracle_mismatches;
     /* fx-3dquar (render3d_contained): I8103D_DIRTY_RING from begin (the
      * borrowed low ring, fences, status page and high-ring enable) until
      * finish verified every register, guard and the idle proof. unproved:

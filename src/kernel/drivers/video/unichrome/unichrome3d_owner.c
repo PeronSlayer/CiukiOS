@@ -392,14 +392,17 @@ static void qualification(void)
             e=uc3d_probe_minimum(&device,&host); reason="Q1_minimum";
             if (!e) e=probe_check(0);
             probe_phase("minimum",0,false,e);
-            if (!e) {
+            /* fx-trust-hw (Windows 98 / Mesa unichrome model): Q1 drew,
+             * copied, kept its guards and restored; the Q3 precision oracle
+             * runs only under uc3d_precision_gate. */
+            if (!e && uc3d_precision_gate) {
                 probe_phase("precision",0,true,0);
                 e=uc3d_probe_precision(&device,&host); reason="Q3_precision";
                 if (!e) e=probe_check(0);
                 probe_phase("precision",0,false,e);
             }
             klog("[3d] precision driver=unichrome result=%s error=%d phase=%u samples=%u delta_q16=4096 channel_tolerance=2 depth_tolerance=1 filter_levels0=%u filter_levels1=%u",
-                !e ? "qualified" : "refused",e,device.precision_phase,device.samples,device.filter_levels[0],device.filter_levels[1]);
+                !e ? (uc3d_precision_gate ? "qualified" : "not_gated") : "refused",e,device.precision_phase,device.samples,device.filter_levels[0],device.filter_levels[1]);
             if (!e) {
                 raster_precision=true;
                 /* Q2 for the current mode, then the usual lease sizes (Quake
@@ -419,16 +422,17 @@ static void qualification(void)
                         continue;
                     }
                     device.mode_width=widths[i]; device.mode_height=heights[i];
-                    device.fill_ns=device.transfer_ns=0;
+                    device.fill_ns=device.transfer_ns=0; device.oracle_mismatches=0;
                     probe_phase("fullsize",i,true,0);
                     int g=uc3d_probe_fullsize(&device,&host,widths[i],heights[i]);
                     if (!g) g=probe_check(0);
                     probe_phase("fullsize",i,false,g);
                     targets[i].full=!g && !device.lost;
                     targets[i].fill_ns=device.fill_ns; targets[i].transfer_ns=device.transfer_ns;
-                    klog("[3d] fullsize driver=unichrome result=%s error=%d width=%u height=%u fill_ns=%u transfer_ns=%u samples=%u channel_error=%u depth_error=%u quarantined=%u",
+                    klog("[3d] fullsize driver=unichrome result=%s error=%d width=%u height=%u fill_ns=%u transfer_ns=%u samples=%u channel_error=%u depth_error=%u quarantined=%u oracle=%s oracle_mismatches=%u",
                         targets[i].full ? "qualified" : "refused",g,widths[i],heights[i],device.fill_ns,device.transfer_ns,
-                        device.samples,device.channel_error,device.depth_error,device.lost);
+                        device.samples,device.channel_error,device.depth_error,device.lost,
+                        uc3d_precision_gate ? "gate" : "diagnostic",device.oracle_mismatches);
                     more=optional_contained("fullsize");
                 }
                 optional_gate=false;

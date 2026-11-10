@@ -6,6 +6,8 @@
 #include <ciuki/abi.h>
 #include "mach64_3d.h"
 #include "registers3d.h"
+/* fx-trust-hw: off by default (diagnostics only), as savage3d_precision_gate. */
+bool mach64_3d_precision_gate;
 
 uint32_t mach64_3d_fixed_ieee(uint32_t value,unsigned fractional)
 {
@@ -63,7 +65,12 @@ int mach64_3d_triangle(const struct render3d_request *q,unsigned first,bool seco
     const struct render3d_vertex *v=q->vertices+first;
     int32_t xq[3],yq[3];
     for (unsigned i=0;i<3;i++) {
-        if (!mach64_3d_on_grid(&v[i]) || v[i].z>65535 || v[i].rhw<256 || v[i].rhw>16777216 ||
+        /* fx-trust-hw: X_Y is 14.2 fixed point. Without the gate an off-grid
+         * position is truncated to the quarter pixel below, as Mesa's
+         * mach64_tris.c converts window coordinates (SUBPIXEL bias aside). */
+        bool position=mach64_3d_precision_gate ? mach64_3d_on_grid(&v[i]) :
+            v[i].x>=0 && v[i].y>=0 && v[i].x<=1024*65536 && v[i].y<=1024*65536;
+        if (!position || v[i].z>65535 || v[i].rhw<256 || v[i].rhw>16777216 ||
             !uv_range(v[i].u) || !uv_range(v[i].v) || !uv_range(q->uv1[first+i][0]) ||
             !uv_range(q->uv1[first+i][1])) return -EINVAL;
         xq[i]=v[i].x>>14; yq[i]=v[i].y>>14;
@@ -186,6 +193,7 @@ static int perspective_admission(const struct mach64_3d_device *d,const struct r
         const struct render3d_vertex *v=q->vertices+first;
         if (v[0].rhw==v[1].rhw && v[0].rhw==v[2].rhw) continue;
         if (!d->perspective_qualified && !d->fullsize_testing) return -EOPNOTSUPP;
+        if (!mach64_3d_precision_gate) continue; /* fx-trust-hw: oracle envelope below */
         uint32_t lo=UINT32_MAX,hi=0;
         for (unsigned i=0;i<3;i++) {
             if (v[i].rhw<32768 || v[i].rhw>16777216) return -EOPNOTSUPP;
@@ -201,6 +209,8 @@ static int perspective_admission(const struct mach64_3d_device *d,const struct r
  * |z0-z2|+|z1-z2| < 32768 (render3d_scalar.c fraction/interpolate). */
 static int depth_admission(const struct render3d_request *q)
 {
+    /* fx-trust-hw: a bound of the oracle's arithmetic, not of the chip. */
+    if (!mach64_3d_precision_gate) return 0;
     if (!(q->flags&(R3D_DEPTH_TEST|R3D_DEPTH_WRITE))) return 0;
     for (unsigned first=0;first<q->count;first+=3) {
         const struct render3d_vertex *v=q->vertices+first;
@@ -244,7 +254,8 @@ static int validate(void *device,const struct render3d_request *q,struct render3
     /* Everything below is a capability refusal: AUTO selects software for
      * the whole context and nothing is emitted. */
     if ((q->flags&R3D_COPY) && r[3]->kind==R3D_COLOR) return -EOPNOTSUPP;
-    for (unsigned i=0;i<q->count;i++) if (!mach64_3d_on_grid(&q->vertices[i])) return -EOPNOTSUPP;
+    if (mach64_3d_precision_gate)
+        for (unsigned i=0;i<q->count;i++) if (!mach64_3d_on_grid(&q->vertices[i])) return -EOPNOTSUPP;
     for (unsigned stage=0;stage<2;stage++) if (q->flags&(stage ? R3D_TEXTURE1 : R3D_TEXTURED)) {
         int e=sampler_admission(d,q,stage,r[stage ? 4 : 2]); if (e) return e;
     }
@@ -949,15 +960,30 @@ static int fullsize_compare(struct mach64_3d_device *d,struct render3d_resource 
         unsigned row=i/hw[0]->width;
         if (!(i%hw[0]->width) && r3d_probe_checkpoint(d->qualification)) return -ETIMEDOUT;
         if (row%16 && row!=hw[0]->height-1) continue;
-        if (a[i]!=copy[i] || (a[i]==0xff102030u)!=(b[i]==0xff102030u)) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+        /* The engine's own copy of its own pixels is a functional check
+         * (hardware against hardware) and always decides. */
+        if (a[i]!=copy[i]) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+        /* fx-trust-hw: the scalar reference is an oracle. With the gate off
+         * its differences are recorded (first one, maxima) and do not refuse. */
+        bool mismatch=(a[i]==0xff102030u)!=(b[i]==0xff102030u);
+        if (mismatch && mach64_3d_precision_gate) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+        uint32_t expected=b[i],actual=a[i];
         for (unsigned shift=0;shift<32;shift+=8) {
             unsigned ac=a[i]>>shift&255,bc=b[i]>>shift&255,delta=ac>bc ? ac-bc : bc-ac;
             if (delta>d->max_channel_error) d->max_channel_error=delta;
-            if (delta>2) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+            if (delta>2) {
+                if (mach64_3d_precision_gate) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+                mismatch=true;
+            }
         }
         unsigned delta=az[i]>bz[i] ? az[i]-bz[i] : bz[i]-az[i];
         if (delta>d->max_depth_error) d->max_depth_error=delta;
-        if (delta>1) { d->expected=bz[i]; d->actual=az[i]; return -EILSEQ; }
+        if (delta>1) {
+            if (mach64_3d_precision_gate) { d->expected=bz[i]; d->actual=az[i]; return -EILSEQ; }
+            if (!mismatch) { expected=bz[i]; actual=az[i]; }
+            mismatch=true;
+        }
+        if (mismatch && !d->oracle_mismatches++) { d->expected=expected; d->actual=actual; }
         ah=(ah^a[i])*16777619u; ah=(ah^az[i])*16777619u;
         bh=(bh^b[i])*16777619u; bh=(bh^bz[i])*16777619u;
         d->sample_count++;
@@ -1123,7 +1149,7 @@ int mach64_3d_fullsize_probe(struct mach64_3d_device *d,struct render3d_service 
     }
     if (hw[0]->width!=d->mode_width || hw[0]->height!=d->mode_height) return -EINVAL;
     uint64_t before=d->engine->render3d_writes;
-    d->fullsize_testing=true; d->probing=true; d->engine->render3d_qualified=true;
+    d->fullsize_testing=true; d->probing=true; d->engine->render3d_qualified=true; d->oracle_mismatches=0;
     struct render3d_request *q=(void *)d->consumer->ring[0];
     int e=0;
     for (unsigned phase=0;phase<4 && !e;phase++) {
@@ -1144,7 +1170,14 @@ int mach64_3d_fullsize_probe(struct mach64_3d_device *d,struct render3d_service 
     }
     if (!e) {
         d->fullsize_qualified=true; d->failed_phase=0;
-        e=precision_probe(d,q,hw,ref);
+        /* fx-trust-hw (Windows 98 / Mesa mach64 model): the full-size scenes
+         * drew, copied and restored; the precision, alpha and blend oracle
+         * phases run only under mach64_3d_precision_gate. */
+        if (mach64_3d_precision_gate) e=precision_probe(d,q,hw,ref);
+        else {
+            d->precision_error=d->alpha_error=d->blend_error=0;
+            d->perspective_qualified=d->alpha_qualified=d->blend_qualified=true;
+        }
         if (d->lost && !e) e=-EIO;
     }
     if (!d->lost && d->engine->render3d_writes!=before) {

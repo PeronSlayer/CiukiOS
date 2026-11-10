@@ -42,8 +42,11 @@ static int resources(struct probe *p,struct i8103d_device *d,const struct render
     }
     return 0;
 }
-static int compare(struct probe *p,struct i8103d_device *d)
+static int compare(struct probe *p,struct i8103d_device *d,bool oracle)
 {
+    /* fx-trust-hw: reference differences decide only when oracle is set
+     * (Q1, or the gate); otherwise they are counted. The R3D_COPY target is
+     * a CPU copy here (i8103d_runtime.c), not an engine check. */
     for (unsigned i=0;i<4;i++) if (i!=2) {
         unsigned n=p->hw[i].width*p->hw[i].height;
         for (unsigned x=0;x<n;x++) {
@@ -51,7 +54,7 @@ static int compare(struct probe *p,struct i8103d_device *d)
                 unsigned a=((uint16_t *)p->hw[i].shadow)[x],b=((uint16_t *)p->ref[i].shadow)[x];
                 unsigned delta=a>b ? a-b : b-a;
                 if (delta>d->max_depth_error) d->max_depth_error=delta;
-                if (delta>1) return -EIO;
+                if (delta>1) { if (oracle) return -EIO; d->oracle_mismatches++; }
             } else {
                 uint32_t a=i8103d_rgb565(((uint32_t *)p->hw[i].shadow)[x]);
                 uint32_t b=i8103d_rgb565(((uint32_t *)p->ref[i].shadow)[x]);
@@ -59,7 +62,7 @@ static int compare(struct probe *p,struct i8103d_device *d)
                     unsigned shift=k==0 ? 11 : k==1 ? 5 : 0,mask=k==1 ? 63 : 31;
                     unsigned ca=(a>>shift)&mask,cb=(b>>shift)&mask,delta=ca>cb ? ca-cb : cb-ca;
                     if (delta>d->max_color_error) d->max_color_error=delta;
-                    if (delta>1) return -EIO;
+                    if (delta>1) { if (oracle) return -EIO; d->oracle_mismatches++; }
                 }
             }
         }
@@ -138,7 +141,7 @@ int i8103d_probe(struct i8103d_device *d,const struct render3d_host *host)
         d->lost || d->qualified || d->probing || d->width<64 || d->height<64 ||
         d->width>R3D_MAX_SIZE || d->height>R3D_MAX_SIZE) return -EINVAL;
     struct probe *p=host->alloc(host->ctx,sizeof(*p)); if (!p) return -ENOMEM;
-    memset(p,0,sizeof(*p)); d->probing=true;
+    memset(p,0,sizeof(*p)); d->probing=true; d->oracle_mismatches=0;
     int e=0;
     unsigned width=d->width,height=d->height;
     /* Minimum first, then independent full-mode target/list/precision checks.
@@ -166,7 +169,7 @@ int i8103d_probe(struct i8103d_device *d,const struct render3d_host *host)
                 else if (e) { d->unproved=d->dirty!=0; i8103d_fault(d,false); }
                 i8103d_backend()->leave(d);
             }
-            if (!e) { e=compare(p,d); if (e) i8103d_fault(d,false); }
+            if (!e) { e=compare(p,d,!pass || i8103d_precision_gate); if (e) i8103d_fault(d,false); }
             if (host->yield) host->yield(host->ctx);
         }
         for (unsigned i=0;i<R3D_REFS;i++) {

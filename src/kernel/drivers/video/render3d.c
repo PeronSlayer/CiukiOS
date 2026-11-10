@@ -9,6 +9,11 @@ _Static_assert(sizeof(((struct render3d_service *)0)->ring) == 262144, "ring bou
 
 unsigned render3d_refusal_line;
 static unsigned refusal_logs;
+/* fx-trust-hw: the AUTO refusal records (160827ccf) are the only klog use in
+ * this service. A weak reference keeps the family host harnesses, which link
+ * render3d.c without a log sink, building; the kernel always defines klog. */
+extern void klog(const char *fmt, ...) __attribute__((weak));
+#define R3D_REFUSAL_LOG(...) do { if (klog && refusal_logs<8) { refusal_logs++; klog(__VA_ARGS__); } } while (0)
 static struct render3d_context *context(struct render3d_service *s, uint32_t p, uint32_t h)
 {
     for (unsigned i=0;i<R3D_CONTEXTS;i++) {
@@ -427,9 +432,8 @@ int render3d_submit(struct render3d_service *s, uint32_t p, uint32_t id,
         if (q->flags&~s->backend->features) {
             if (c->policy!=R3D_AUTO) return -EOPNOTSUPP;
             software=true;
-            if (refusal_logs<8) { refusal_logs++;
-                klog("[3d] runtime refused features flags=%08x unsupported=%08x count=%u",
-                    q->flags,q->flags&~s->backend->features,q->count); }
+            R3D_REFUSAL_LOG("[3d] runtime refused features flags=%08x unsupported=%08x count=%u",
+                q->flags,q->flags&~s->backend->features,q->count);
         }
         if (!software) {
             /* Pin both selected textures before eviction; a bound/in-flight
@@ -442,10 +446,9 @@ int render3d_submit(struct render3d_service *s, uint32_t p, uint32_t id,
             if (!e) e=s->backend->validate(s->device,q,r);
             if (e==-EOPNOTSUPP && c->policy==R3D_AUTO) {
                 software=true; e=0;
-                if (refusal_logs<8) { refusal_logs++;
-                    klog("[3d] runtime refused state flags=%08x count=%u line=%u blend=%u alpha_test=%u filter0=%u filter1=%u width=%u height=%u",
-                        q->flags,q->count,render3d_refusal_line,q->state.blend,q->state.alpha_test,
-                        q->state.sampler[0].filter,q->state.sampler[1].filter,r[0]->width,r[0]->height); }
+                R3D_REFUSAL_LOG("[3d] runtime refused state flags=%08x count=%u line=%u blend=%u alpha_test=%u filter0=%u filter1=%u width=%u height=%u",
+                    q->flags,q->count,render3d_refusal_line,q->state.blend,q->state.alpha_test,
+                    q->state.sampler[0].filter,q->state.sampler[1].filter,r[0]->width,r[0]->height);
             }
             if (e) return e;
         }

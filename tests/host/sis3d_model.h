@@ -10,6 +10,7 @@ struct sis3d_model {
     uint64_t clock, writes, memory_writes, fragments, draws, blits;
     unsigned credits, reads, locks;
     uint8_t module;
+    unsigned color_bias; /* fx-trust-hw: red levels added to 3D fragments (numeric only) */
     bool dead, full, stuck, busy, hang_after_fire, bad_restore, drop, corrupt_guard, affine;
 };
 extern struct sis3d_model sis_model;

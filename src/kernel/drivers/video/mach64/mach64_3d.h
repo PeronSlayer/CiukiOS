@@ -35,6 +35,12 @@ struct mach64_3d_saved {
     unsigned level;
     bool valid;
 };
+/* fx-trust-hw, owner decision 2026-11-10 (AGENTS.md "Driver method"): the
+ * comparisons with the scalar model (full-size reference pixels, the
+ * precision/alpha/blend phases) and the envelopes they qualified (1/4-pixel
+ * grid, 1/w range, D16 plane span) gate features only when set (host tests);
+ * diagnostics otherwise. */
+extern bool mach64_3d_precision_gate;
 struct mach64_3d_device {
     struct render3d_qualification *qualification;
     struct m64_engine *engine;
@@ -51,6 +57,8 @@ struct mach64_3d_device {
     int32_t selfcheck_error;
     uint32_t sample_count, reference_checksum, hardware_checksum;
     uint32_t max_channel_error, max_depth_error, coverage_mismatches;
+    /* fx-trust-hw: reference differences seen with the gate off (diagnostics). */
+    uint32_t oracle_mismatches;
     uint64_t fullsize_us, qualification_started;
     uint64_t packets, triangles, copies, clears;
     uint32_t failed_phase, failed_register, expected, actual, guard_offset;
