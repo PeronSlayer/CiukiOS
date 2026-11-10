@@ -13,6 +13,12 @@ extern bool input_power_resume_ready(void) __attribute__((weak));
  * the DOS owner: return/capture it before touching device or firmware state. */
 extern int dosvm_fullscreen_prepare_power(void) __attribute__((weak));
 extern void dosvm_fullscreen_finish_power(void) __attribute__((weak));
+/* fx-t34-reboot (core/power.c, drivers/fbdev.c; weak for the harnesses
+ * without them): each terminal step leaves its black-box stage record
+ * before it runs, and a restart stops the display accelerator. */
+extern void power_shutdown_stage(const char *) __attribute__((weak));
+extern void power_shutdown_display(void) __attribute__((weak));
+static void stage(const char *name) { if (power_shutdown_stage) power_shutdown_stage(name); }
 static bool display_terminal,display_held,display_preparing;
 static unsigned sleep_stage;
 static bool sleep_failed, sleep_preparing;
@@ -74,11 +80,18 @@ int power_devices_quiesce_terminal(void)
      * and the logon screen's message). */
     last_refusal = (struct power_refusal){0};
     int e=refuse(CIUKI_POWER_COMPONENT_PROVIDER,0,terminal_begin());if(e)return e;
+    stage("dos-display");
     e = refuse(CIUKI_POWER_COMPONENT_PROVIDER, 0, display_prepare());
-    if (!e) e = refuse(CIUKI_POWER_COMPONENT_NETWORK, 0, net_power_quiesce());
-    if (!e) e = refuse(CIUKI_POWER_COMPONENT_AUDIO, 0, audio_power_quiesce());
-    if (!e) e = refuse(CIUKI_POWER_COMPONENT_USB, 0, usb_power_quiesce());
+    /* fx-t34-reboot: a restart returns the accelerator to its firmware
+     * state after the DOS owner returned it (core/power.c; never a refusal). */
+    if (!e && power_shutdown_display) power_shutdown_display();
+    if (!e) { stage("network"); e = refuse(CIUKI_POWER_COMPONENT_NETWORK, 0, net_power_quiesce()); }
+    if (!e) { stage("audio"); e = refuse(CIUKI_POWER_COMPONENT_AUDIO, 0, audio_power_quiesce()); }
+    if (!e) { stage("usb"); e = refuse(CIUKI_POWER_COMPONENT_USB, 0, usb_power_quiesce()); }
     if (!e) {
+        /* The last durable record: the ATA fence stops the disk, then the
+         * reset or the soft-off (power_stage.h POWER_STAGE_FINAL). */
+        stage("disk");
         e = ata_power_quiesce();
         uint32_t channel = e ? ata_power_refused_channel(NULL) : 0;
         refuse(CIUKI_POWER_COMPONENT_DISK, channel == UINT32_MAX ? 0 : channel, e);

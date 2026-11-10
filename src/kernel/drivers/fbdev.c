@@ -57,6 +57,9 @@ static unsigned drawing;
 static bool accel_inflight;
 static bool render3d_preparing;
 static bool render3d_mode_waiting;
+/* fx-t34-reboot: call 73 settles the acceleration attempts before the final
+ * flush: no new 3D pin, and the one in progress is asked to cancel. */
+static bool render3d_shutdown;
 static void (*render3d_cancel_prepare)(void);
 static uint32_t video_cache_epoch;
 static struct display_batch *batch_owner;
@@ -1380,7 +1383,7 @@ int fbdev_render3d_prepare_cancel(uint32_t generation,void (*cancel)(void))
     if (!initialized || !live()) return -EBUSY;
     kmutex_lock(&presenter);
     int e=-EBUSY;
-    if (!changing && !render3d_mode_waiting && !accel_initializing && !render3d_preparing &&
+    if (!changing && !render3d_mode_waiting && !render3d_shutdown && !accel_initializing && !render3d_preparing &&
         acceleration && device.generation==generation) {
         render3d_cancel_prepare=cancel;
         render3d_preparing=true; e=0;
@@ -1393,7 +1396,58 @@ int fbdev_render3d_prepare(uint32_t generation)
 }
 bool fbdev_render3d_interrupted(void)
 {
-    return render3d_mode_waiting;
+    return render3d_mode_waiting || render3d_shutdown;
+}
+/* fx-t34-reboot (core/power.c settle_display_attempts): on, no new 3D
+ * preparation pin is granted and the pin in progress is cancelled (the
+ * owner's cancellation clears its attempt marker, render3d_probe_worker.h,
+ * savage3d_owner.c); off (a refused shutdown) reopens them. */
+void fbdev_attempts_shutdown(bool on)
+{
+    /* No presenter lock: the shutdown must not wait for a stuck drawer. A
+     * single-word latch, read under the presenter by the pin's grant; the
+     * cancellation is read once, as fbdev_change_begin does. */
+    if (!initialized) return;
+    __atomic_store_n(&render3d_shutdown,on,__ATOMIC_SEQ_CST);
+    void (*cancel)(void)=render3d_cancel_prepare;
+    if (on && __atomic_load_n(&render3d_preparing,__ATOMIC_SEQ_CST) && cancel) cancel();
+}
+/* A 2D activation (marker BEGIN to CLEAR: accel_queued) or a 3D
+ * qualification pin is in progress. Single-word reads, no lock. */
+bool fbdev_attempts_busy(void)
+{
+    return initialized && (__atomic_load_n(&accel_queued,__ATOMIC_RELAXED) ||
+        __atomic_load_n(&accel_initializing,__ATOMIC_RELAXED) || __atomic_load_n(&render3d_preparing,__ATOMIC_RELAXED));
+}
+/* fx-t34-reboot: the terminal display stop of a restart (core/power_quiesce.c),
+ * after the storage stop. As fbdev_change_begin, the bound driver's stop
+ * leaves the engine idle, its command interface off and the firmware
+ * registers restored; nothing re-arms it (changing stays set: no submission
+ * and no mode change until the reset). Bounded: the 3D pin wait and the
+ * presenter lock share one deadline; the driver stops are bounded
+ * themselves (fx-accellost). Never refuses the restart: the result is
+ * recorded by the caller and the hard reset follows. */
+#pragma weak kmutex_lock_until
+int fbdev_power_stop(uint32_t bound_ms)
+{
+    if (!initialized) return 0;
+    uint64_t started=g_ticks;
+    render3d_shutdown=true;
+    if (render3d_preparing && render3d_cancel_prepare) render3d_cancel_prepare();
+    while (render3d_preparing && g_ticks-started<bound_ms) task_sleep_ms(1);
+    uint64_t spent=g_ticks-started;
+    uint32_t left=spent<bound_ms ? (uint32_t)(bound_ms-spent) : 0;
+    if (kmutex_lock_until) { if (!kmutex_lock_until(&presenter,deadline_after_ms(left))) return -ETIMEDOUT; }
+    else kmutex_lock(&presenter);
+    changing=true;
+    int e=0;
+    if (render3d_preparing || accel_initializing || accel_inflight || batch_owner) e=-EBUSY;
+    else if (acceleration) {
+        e=acceleration->stop(acceleration->ctx);
+        if (!e) acceleration=0;
+    }
+    presenter_unlock();
+    return e;
 }
 void fbdev_render3d_prepared(void)
 {

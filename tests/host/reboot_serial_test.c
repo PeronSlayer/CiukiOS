@@ -21,6 +21,7 @@ static void pulse(void *ctx) { (void)ctx; drained(); longjmp(reset_return, 1); }
 static void delay(void *ctx) { (void)ctx; drained(); }
 static void triple(void *ctx) { (void)ctx; CHECK(false); }
 static bool hard(void *ctx) { (void)ctx; drained(); return hard_available; }
+static void firmware(void *ctx) { (void)ctx; drained(); }
 #define REBOOT_HOST
 #define REBOOT_HOST_RUNTIME
 #include "../../src/kernel/core/reboot.c"

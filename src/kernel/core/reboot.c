@@ -13,13 +13,22 @@
  * reboot) call netlog_flush unconditionally; net/lwip/netlog_udp.c defines
  * the real one, this default links when netlog is absent. */
 __attribute__((weak)) int netlog_flush(uint32_t timeout_ms) { (void)timeout_ms; return 0; }
+unsigned reboot_cf9_writes(uint8_t current, bool two_step, uint8_t out[3])
+{
+    uint8_t base = (uint8_t)(current & ~0x0eu);   /* FULL_RST, RST_CPU, SYS_RST clear */
+    unsigned n = 0;
+    if (current & 0x04u) out[n++] = base;          /* RST_CPU 1 -> 0 with SYS_RST 0: no reset */
+    if (two_step) out[n++] = (uint8_t)(base | 0x02u);
+    out[n++] = (uint8_t)(base | 0x06u);             /* SYS_RST 1, RST_CPU 0 -> 1: hard reset */
+    return n;
+}
 static bool hard_reset(const struct reboot_ops *ops, void *ctx)
 {
     if (!ops->hard || !ops->hard(ctx)) return false;
-    for (unsigned n = 0; n < 100; n++) ops->delay(ctx);
+    for (unsigned n = 0; n < REBOOT_HARD_SETTLE; n++) ops->delay(ctx);
     return true;
 }
-static void cpu_reset(const struct reboot_ops *ops, void *ctx, bool hard_after)
+static void cpu_reset(const struct reboot_ops *ops, void *ctx)
 {
     for (unsigned n = 0; n < 10000; n++) {
         if (!(ops->status(ctx) & 2)) { ops->pulse(ctx); break; }
@@ -27,13 +36,24 @@ static void cpu_reset(const struct reboot_ops *ops, void *ctx, bool hard_after)
     }
     /* Give the 8042 time to assert reset before invalidating the IDT. */
     for (unsigned n = 0; n < 100; n++) ops->delay(ctx);
-    if (hard_after) hard_reset(ops, ctx);
     ops->triple(ctx);
 }
+/* fx-t34-reboot (T23 242560ce: 2 of 3 desktop restarts stayed on the last
+ * frame after "[storage] shutdown complete"; apply-boot restarts with few
+ * devices active always restarted). The 8042 pulse is only an INIT# to the
+ * CPU (ICH3-M RCIN#): the NIC, AC'97 and USB bus masters and the Savage
+ * engine keep their state into the firmware's warm POST, and the pulse
+ * reset the CPU before the hard reset that followed it was ever written.
+ * The qualified hard reset (PCIRST#) now comes first, as Windows writes the
+ * FADT RESET_REG (ICH firmware: 0CF9h, value 06h) before it falls back to
+ * the keyboard controller; the 8042 pulse and the triple fault remain the
+ * fallbacks for machines without it (docs/validation/fx-t34-reboot.md). */
 void reboot_sequence(const struct reboot_ops *ops, void *ctx)
 {
     ops->disable(ctx);
-    cpu_reset(ops, ctx, true);
+    if (ops->firmware) ops->firmware(ctx);
+    (void)hard_reset(ops, ctx);
+    cpu_reset(ops, ctx);
 }
 /* Review 4 finding 3 and review 5 finding 1: the keyboard pulse is a CPU
  * INIT and leaves PCI bus masters running; when the device fence left DMA
@@ -41,6 +61,7 @@ void reboot_sequence(const struct reboot_ops *ops, void *ctx)
  * fallback never follows it. The caller keeps interrupts and resources. */
 bool reboot_pci_reset(const struct reboot_ops *ops, void *ctx)
 {
+    if (ops->hard && ops->firmware) ops->firmware(ctx);
     return hard_reset(ops, ctx);
 }
 #ifndef REBOOT_HOST
@@ -67,11 +88,16 @@ static void triple(void *ctx)
 /* Review 3, finding 3: the keyboard pulse and the triple fault are a CPU
  * INIT, not a PCI reset (ICH3 datasheet 82801CA, 5.11.1.2 and 9.7.5). An
  * Intel ISA/LPC bridge (PIIX4, ICH: class 0601h, vendor 8086h, bus 0) has
- * the reset control register RST_CNT at I/O 0CF9h: SYS_RST (bit 1) set,
- * then RST_CPU (bit 2) rising, is a hard reset that asserts PCIRST# (not
- * the FULL_RST of bit 3, which stays clear: no power cycle). Written only
+ * the reset control register RST_CNT at I/O 0CF9h: RST_CPU (bit 2) rising
+ * with SYS_RST (bit 1) set is a hard reset that asserts PCIRST# for 1 ms
+ * (not the FULL_RST of bit 3, which stays clear: no power cycle). fx-t34-
+ * reboot: on an ICH one write of 06h, the ICH3-M SMBus "hard reset without
+ * cycling" equivalent (290716-001 Table 5-93) and the single byte a FADT
+ * RESET_REG writes, never 02h first: Table 5-30 lists a write with SYS_RST
+ * rising and RST_CPU 0 as an INIT# source, a soft reset that would preempt
+ * the hard one. PIIX keeps 02h then 06h (reboot_cf9_writes). Written only
  * when such a bridge is found. */
-static bool intel_bridge(void)
+static uint16_t intel_bridge(void)
 {
     for (unsigned dev = 0; dev < 32; dev++) {
         uint32_t address = 0x80000000u | dev << 11;
@@ -79,22 +105,39 @@ static bool intel_bridge(void)
         uint32_t id = inl(0xcfc);
         if (id == 0xffffffffu || (id & 0xffffu) != 0x8086u) continue;
         outl(0xcf8, address | 8);
-        if ((inl(0xcfc) >> 16) == 0x0601u) return true;
+        if ((inl(0xcfc) >> 16) == 0x0601u) return (uint16_t)(id >> 16);
     }
-    return false;
+    return 0;
 }
 static bool hard(void *ctx)
 {
     (void)ctx;
-    if (!intel_bridge()) return false;
-    outb(0xcf9, 0x02); delay(0); outb(0xcf9, 0x06);
+    uint16_t bridge = intel_bridge();
+    if (!bridge) return false;
+    /* PIIX 122Eh, PIIX3 7000h, PIIX4 7110h: the two-write order. */
+    bool piix = bridge == 0x122eu || bridge == 0x7000u || bridge == 0x7110u;
+    uint8_t writes[3];
+    unsigned n = reboot_cf9_writes(inb(0xcf9), piix, writes);
+    for (unsigned i = 0; i < n; i++) { outb(0xcf9, writes[i]); delay(0); }
     return true;
+}
+/* Linux arch/x86/kernel/reboot.c machine_real_restart: "Write zero to CMOS
+ * register number 0x0f, which the BIOS POST routine will recognize as
+ * telling it to do a proper reboot" (index 8Fh: NMI masked for the cycle).
+ * The index is left at 0Fh with NMI enabled, the native policy, for the
+ * PCI-only path that may return (fs_cmos.inc selects before every access). */
+static void firmware(void *ctx)
+{
+    (void)ctx;
+    outb(0x70, 0x8f); delay(0);
+    outb(0x71, 0x00); delay(0);
+    outb(0x70, 0x0f); delay(0);
 }
 #endif
 #if !defined(REBOOT_HOST) || defined(REBOOT_HOST_RUNTIME)
 __attribute__((noreturn)) void kernel_reboot(void)
 {
-    static const struct reboot_ops ops = { disable, status, pulse, delay, triple, hard };
+    static const struct reboot_ops ops = { disable, status, pulse, delay, triple, hard, firmware };
     /* The IRQ-owned software queue must precede the final hardware TEMT.
      * Keep IF clear from the drain through reset: no producer can refill it.
      * See docs/validation/fx-acc2-safe.md. */
@@ -105,7 +148,7 @@ __attribute__((noreturn)) void kernel_reboot(void)
 }
 int kernel_reboot_pci_only(void)
 {
-    static const struct reboot_ops ops = { disable, status, pulse, delay, triple, hard };
+    static const struct reboot_ops ops = { disable, status, pulse, delay, triple, hard, firmware };
     uint32_t f = irq_save();
     serial_flush();
     bool written = reboot_pci_reset(&ops, 0);

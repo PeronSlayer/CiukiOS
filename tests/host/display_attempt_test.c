@@ -259,8 +259,36 @@ static void registry_status(void)
     assert(!display_attempt_prepare(&storage,&alias,&savage_pci,true,&retained) && retained && size_of(KEY));
     puts("registry attempt status: Savage keyed+legacy and Trident private+keyed retained/clean, device-keyed pattern, user retry clear-then-consume across every storage cut, other-key/malformed/read-only requests, invalid declarations PASS");
 }
+/* fx-t34-reboot: past the programs a shutdown refuses every new attempt
+ * BEGIN (nothing new can be durable as "in progress" when storage stops);
+ * CLEAR still ends an attempt in progress; open markers are counted. */
+void display_attempt_shutdown(bool);
+unsigned display_attempts_open(void);
+static void shutdown_latch(void)
+{
+    bool previous=true;
+    reset();
+    assert(!begin(&previous) && !previous && display_attempts_open()==1);
+    display_attempt_shutdown(true);
+    /* A new attempt is refused before any write; the open one may clear. */
+    unsigned w=writes;
+    assert(display_attempt_marker(&storage,"3d-s3savage",0x5333,0x8c2e,NULL,false,&previous,NULL)==-ECANCELED &&
+           !previous && writes==w && file("C:/system/settings/accel-3d-s3savage-5333-8c2e.cfg")<0);
+    assert(!display_attempt_marker(&storage,"s3savage",0x5333,0x8c2e,LEGACY,true,NULL,NULL));
+    assert(!files[file(KEY)].size && display_attempts_open()==0);
+    /* A retained record is still reported as retained, not refused. */
+    put(KEY,"accel=attempt\n");
+    assert(!begin(&previous) && previous);
+    /* A refused shutdown reopens BEGIN. */
+    display_attempt_shutdown(false);
+    assert(!display_attempt_marker(&storage,"3d-s3savage",0x5333,0x8c2e,NULL,false,&previous,NULL) && !previous &&
+           display_attempts_open()==1);
+    assert(!display_attempt_marker(&storage,"3d-s3savage",0x5333,0x8c2e,NULL,true,NULL,NULL) && display_attempts_open()==0);
+    puts("shutdown latch: BEGIN refused (-ECANCELED, nothing written), CLEAR allowed, retained still reported, reopened on refusal, open count PASS");
+}
 int main(void)
 {
+    shutdown_latch();
     bool previous;
     registry_status();
     reset(); reenter=true;
