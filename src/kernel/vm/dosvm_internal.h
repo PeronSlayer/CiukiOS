@@ -568,6 +568,7 @@ struct dosvm {
         uint32_t exits[6]; /* #GP, #PF, #DB, host timer, other, protected-mode total */
         uint64_t guest_cycles, monitor_cycles, present_cycles, harvest_cycles, log_cycles;
         uint32_t ifs_fast_seen;         /* fx-t34-dos: served+declined at the last ifs_fast row */
+        uint32_t clock_seen;            /* fx-t34-dos: inline+signalled ticks at the last clock row */
         /* Scheduled trapped-I/O execution belongs to device time too, but
          * retains its monitor performance attribution. fx-dosvm-beta1:
          * so does a trap that retired a software interrupt or its return

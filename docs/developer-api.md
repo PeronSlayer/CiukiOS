@@ -910,10 +910,18 @@ trusted logon UI's input grant; code = CIUKI_SECURITY_SECURE_ATTENTION.
 #define CIUKI_REG_SS 18
 
 #define CIUKI_SIGBIT(signo) (UINT64_C(1) << ((signo) - 1))
+```
+
+Host builds that also include the host <sys/wait.h> (fx-l10n: the intl
+runtime pulls libc headers into desktop host tests) keep the host's.
+
+```c
+#ifndef WIFEXITED
 #define WIFEXITED(status) (((uint32_t)(status) & 0x7fu) == 0)
 #define WEXITSTATUS(status) (((uint32_t)(status) >> 8) & 0xffu)
 #define WIFSIGNALED(status) (((uint32_t)(status) & 0x7fu) != 0)
 #define WTERMSIG(status) ((uint32_t)(status) & 0x7fu)
+#endif
 #define CIUKI_PTHREAD_MUTEX_INITIALIZER {{0}}
 #define CIUKI_PTHREAD_COND_INITIALIZER {{0}}
 #define CIUKI_PTHREAD_ONCE_INIT 0

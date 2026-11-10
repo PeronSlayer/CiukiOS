@@ -73,8 +73,14 @@ class LogonFrameTests(unittest.TestCase):
             return {line.split()[-1] for line in lines if len(line.split()) >= 3}
         symbols = exports(out / 'compositor.o')
         self.assertFalse(any(s.startswith('pixman_region') for s in symbols))
+        # fx-l10n: the header-only intl runtime (sdk/libciuki/intl_runtime.h)
+        # defines weak symbols on purpose; a weak definition yields to the
+        # SDK's and cannot collide, so only strong definitions are compared.
+        weak = {line.split()[-1] for line in subprocess.check_output(
+                    ['nm', '-g', '--defined-only', str(out / 'compositor.o')], text=True).splitlines()
+                if len(line.split()) >= 3 and line.split()[-2] in ('W', 'V')}
         sdk_symbols = set().union(*(exports(p) for p in (sdk / 'sysroot/lib').glob('*.a')))
-        self.assertFalse(symbols & sdk_symbols, sorted(symbols & sdk_symbols))
+        self.assertFalse((symbols - weak) & sdk_symbols, sorted((symbols - weak) & sdk_symbols))
         kernel_flags = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['CFLAGS']
         for source in ('grants', 'syscalls_file'):
             subprocess.run(['clang', *kernel_flags, '-I', str(ROOT / 'src/kernel/include'), '-c',

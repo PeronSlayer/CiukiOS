@@ -9,6 +9,9 @@
 #define __i386__
 #define DU_DLG_ICON_INFO 0
 #define SH_NOTIFY_DETAILS 0
+/* fx-l10n: the extracted desktop code marks its texts with _(); the English
+ * catalog is the identity (ciuki/intl.h). */
+#define _(msgid) (msgid)
 struct desktop { uint64_t now_ns; struct { struct { uint64_t expires; } notification; } sh; };
 static struct ciuki_devices_info inventory;
 static unsigned queries, notices;
