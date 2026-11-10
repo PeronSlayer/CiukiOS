@@ -274,6 +274,18 @@ void gl_debug_write(const char *line,unsigned bytes) {
   (void)result;
 #endif
 }
+/* fx-t34: where the render3d context was lost (backend.c line), the
+ * provider's code and whether software takes over for good. */
+void gl_hw_loss_record(const struct gl_context *c, unsigned line, int code, int permanent) {
+  struct census_line l={0};
+  word(&l,"[gl] hardware lost");
+  field(&l," c=",(uintptr_t)c->handle);
+  field(&l," site=",line);
+  word(&l," code="); if (code<0) { word(&l,"-"); field(&l,"",(uintptr_t)(unsigned)-code); } else field(&l,"",(uintptr_t)code);
+  field(&l," permanent=",(uintptr_t)permanent);
+  field(&l," width=",c->sw.width); field(&l," height=",c->sw.height);
+  word(&l,"\n"); gl_debug_write(l.data,l.used);
+}
 void gl_sw_record(const struct gl_context *c, int closing) {
   struct census_line l={0};
   const char *worker=c->sw.cpu==SW_CPU_PACKED ? "mmx-sse1" : "scalar";
