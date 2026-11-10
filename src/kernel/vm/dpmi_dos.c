@@ -703,6 +703,16 @@ int dpmi_dos_int21(struct dosvm *v, struct v86_frame *f)
             xl_refuse(v, f, 5, "buffer");
             return 0;
         }
+        /* fx-t34-dos: a read the monitor answers for the kernel goes
+         * straight into the client's buffer, the whole count in one call,
+         * with no TLB chunk round trips (section 8.2.4's result: the total
+         * count in AX/EAX, CF clear). */
+        struct dosvm_fast21 q = {0x3F, (uint8_t)f->tf.eax, (uint16_t)f->tf.ebx, p.s.lin, p.s.total, 0, 0};
+        if (ah == 0x3F && count && dosvm_file_fast21 && dosvm_file_fast21(v, &q)) {
+            if (v->dpmi.bits32) f->tf.eax = q.result; else dpmi_low(&f->tf.eax, (uint16_t)q.result);
+            dpmi_carry(f, false);
+            return 0;
+        }
         e = xl_rw(v, f, &p);
     } else if (!e) e = xl_issue(v, f, &p);
     if (e == XE_TLB || e == XE_PTR) xl_failed(v, f, e);

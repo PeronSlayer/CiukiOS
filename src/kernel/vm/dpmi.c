@@ -888,7 +888,7 @@ static int service(struct dosvm *v, struct v86_frame *f, unsigned ax, struct dpm
         switch (ax) {
         case 0x0300: case 0x0301: case 0x0302: {
             int e = dpmi_translation(v, f, ax);
-            return e == 0 ? 2 : e;
+            return e == 0 ? 2 : e == 3 ? 0 : e;
         }
         case 0x0303: {
             uint32_t lin, off = dpmi_off(v, f->tf.esi), soff = dpmi_off(v, f->tf.edi);

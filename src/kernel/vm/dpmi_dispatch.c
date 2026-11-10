@@ -300,6 +300,18 @@ int dpmi_default_int(struct dosvm *v, struct v86_frame *f, uint8_t n, bool iret)
     case 0x21: {
         if ((ax >> 8) == 0x4C || (ax >> 8) == 0x00 || (ax >> 8) == 0x31) return dpmi_terminate_int(v, f, 0x21, 0);
         if ((ax >> 8) == 0x2C && dosvm_dos_time(v, f)) return 0; /* fx-fsload */
+        /* fx-t34-dos: 42h is register-only (reflected below); answered by
+         * the monitor as the kernel would answer it, DX:AX and CF. */
+        if ((ax >> 8) == 0x42 && dosvm_file_fast21) {
+            struct dosvm_fast21 q = {0x42, (uint8_t)ax, (uint16_t)f->tf.ebx, 0, 0,
+                ((uint32_t)(uint16_t)f->tf.ecx << 16) | (uint16_t)f->tf.edx, 0};
+            if (dosvm_file_fast21(v, &q)) {
+                dpmi_low(&f->tf.eax, (uint16_t)q.result);
+                dpmi_low(&f->tf.edx, (uint16_t)(q.result >> 16));
+                dpmi_carry(f, false);
+                return 0;
+            }
+        }
         /* fx-dpmi21: the advertised MS-DOS extensions translate pointers;
          * register-only functions keep the plain reflection below. */
         int e = dpmi_dos_int21(v, f);

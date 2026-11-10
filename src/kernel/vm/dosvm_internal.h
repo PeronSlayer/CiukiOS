@@ -374,6 +374,10 @@ struct dosvm {
     uint16_t country; /* fx-l10n: 1 or 39, CIUKISH startup query DX and the NLS service */
     bool no_hma;
     bool slow_video, retain_video;
+    bool file_fast_off;                 /* fx-t34-dos: host A/B replay of the kernel-only route; never set by the kernel */
+    bool clock_inline;                  /* fx-t34-dos: the tick interrupted this worker; its exit runs the clock turn */
+    bool clock_inline_off;              /* fx-t34-dos: host A/B replay of the vm-clock-only route; never set by the kernel */
+    uint32_t clock_inline_ticks, clock_signal_ticks; /* fx-t34-dos: ticks served inline / by the vm-clock task */
     uint32_t fullscreen_ip, fullscreen_cs;
     uint64_t fullscreen_progress;
     int fullscreen_error;
@@ -563,6 +567,7 @@ struct dosvm {
         uint64_t last_remap;
         uint32_t exits[6]; /* #GP, #PF, #DB, host timer, other, protected-mode total */
         uint64_t guest_cycles, monitor_cycles, present_cycles, harvest_cycles, log_cycles;
+        uint32_t ifs_fast_seen;         /* fx-t34-dos: served+declined at the last ifs_fast row */
         /* Scheduled trapped-I/O execution belongs to device time too, but
          * retains its monitor performance attribution. fx-dosvm-beta1:
          * so does a trap that retired a software interrupt or its return
@@ -741,9 +746,20 @@ int dosvm_file_flush(struct dosvm *) __attribute__((weak));
 struct dosvm_unified_info {
     bool active; uint32_t owned, requests, opens, closes, reads, failed, critical, expired, refusals, held, start;
     uint64_t read_bytes;
+    uint32_t fast_reads, fast_seeks, fast_declined; uint64_t fast_bytes;   /* fx-t34-dos */
     struct { uint16_t fn, error; char name[13]; } failure[8];   /* f3-61c: first min(failed, 8) */
 };
 bool dosvm_file_unified_info(const struct dosvm *,struct dosvm_unified_info *) __attribute__((weak));
+/* fx-t34-dos: INT 21h AH=3Fh/42h on a handle of the bound unified kernel's
+ * IFS, answered by the monitor at the point the real-mode INT 21h would be
+ * entered (V86 INT 21h, DPMI 0300h/0302h, the host's PM INT 21h handler),
+ * as Windows 98's IFSMgr V86 INT 21h hook answers them. Only while IVT 21h
+ * is still the kernel's own entry and ErrorMode is 0 (no real-mode hook
+ * would miss the call). buffer is a VM linear address; count may exceed
+ * 64 KiB from the PM handler. true: result holds AX (3Fh) or DX:AX (42h),
+ * CF clear; false: run the kernel's INT 21h as before. */
+struct dosvm_fast21 { uint8_t ah, al; uint16_t handle; uint32_t buffer, count, offset, result; };
+bool dosvm_file_fast21(struct dosvm *, struct dosvm_fast21 *) __attribute__((weak));
 /* fx-10 MSCDEX (dosvm_cdaudio.c): INT 2Fh AH=15h from V86 code and from
  * DPMI 0300h. -ENOSYS for other calls or a VM without a CD slot. Weak for
  * the standalone monitor fixtures that do not link the CD audio task. */

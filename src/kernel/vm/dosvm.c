@@ -1728,6 +1728,7 @@ bool dosvm_compat_rte200(struct dosvm *v, struct v86_frame *f)
     return true;
 }
 
+static void dosvm_clock_inline(struct dosvm *v);
 bool dosvm_trap(struct trap_frame *tf)
 {
     struct dosvm *v = owner(g_current);
@@ -1955,6 +1956,7 @@ bool dosvm_trap(struct trap_frame *tf)
      * device state just programmed; then the VM's pages are pageable again. */
     if (v->info.state < DOSVM_STOPPING) dosvm_pool_settle(v);
     dosvm_pool_hold(v, false);
+    if (__atomic_load_n(&v->clock_inline, __ATOMIC_ACQUIRE)) dosvm_clock_inline(v); /* fx-t34-dos */
     dosvm_present_checkpoint(v);
     dosvm_clipboard_checkpoint(v);
     kpreempt_point(); /* complete emulation transaction, before diagnostics */
@@ -2094,6 +2096,20 @@ static int interrupt_dispatch(void *arg, struct v86_frame *f, uint8_t vector)
     if (vector == 0x2f || vector == 0x7a || vector == 0xfc) {
         int network = dosvm_network_interrupt(v, f, vector);
         if (network != -ENOSYS) return network;
+    }
+    /* fx-t34-dos: a real-mode program's handle read/seek on the bound
+     * kernel's IFS, answered here instead of entering the kernel (dos_file_vm.c
+     * dosvm_file_fast21; Windows 98 IFSMgr's V86 INT 21h hook). */
+    if (vector==0x21 && dosvm_file_fast21 && ((uint8_t)(f->tf.eax>>8)==0x3f || (uint8_t)(f->tf.eax>>8)==0x42)) {
+        struct dosvm_fast21 q={(uint8_t)(f->tf.eax>>8),(uint8_t)f->tf.eax,(uint16_t)f->tf.ebx,
+            ((uint32_t)(uint16_t)f->ds<<4)+(uint16_t)f->tf.edx,(uint16_t)f->tf.ecx,
+            ((uint32_t)(uint16_t)f->tf.ecx<<16)|(uint16_t)f->tf.edx,0};
+        if (dosvm_file_fast21(v,&q)) {
+            f->tf.eax=(f->tf.eax&0xFFFF0000u)|(q.result&0xFFFFu);
+            if (q.ah==0x42) f->tf.edx=(f->tf.edx&0xFFFF0000u)|(q.result>>16);
+            f->tf.eflags&=~V86_CF;
+            return 0;
+        }
     }
     if (dosvm_file_interrupt && (vector==0x21 || vector==0x2f || vector==0xfe)) {
         int file=dosvm_file_interrupt(v,f,vector,0); /* DOS_FILE_V86 */
@@ -2849,15 +2865,41 @@ void dosvm_disk_poll(void)
 void dosvm_tick(void)
 {
     if (!slots) return;
-    bool started = false;
+    unsigned started = 0;
+    struct dosvm *own = 0;
     for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
         struct dosvm *v = &slots[i];
         if (!v->started || !dosvm_valid(v->info.key)) continue;
         dosvm_audio_sample(v, g_current == v->task);
         dosvm_disk_tick_one(v);
-        started = true;
+        if (g_current == v->task) own = v;
+        started++;
     }
+    /* fx-t34-dos: the tick interrupted the only started VM's own worker
+     * (guest code or its monitor). That worker runs the clock turn at its
+     * exit boundary (dosvm_trap, dosvm_clock_inline), as Windows 9x runs a
+     * VM's VTD/VPICD timer work in that VM's context: no switch to the
+     * vm-clock task and back on every tick (T23 img34 play: vm-clock 46
+     * permille, its turn 13+7 us a tick, the rest dispatch). A turn still
+     * pending from the previous tick, another VM, or another task on the
+     * CPU keep the vm-clock wake, so the clock never waits more than one
+     * tick for the worker. */
+    if (started == 1 && own && !own->clock_inline_off && !__atomic_load_n(&own->clock_inline, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&own->clock_inline, true, __ATOMIC_RELEASE);
+        own->clock_inline_ticks++;
+        return;
+    }
+    for (unsigned i = 0; started && i < DOSVM_LIMIT; i++)
+        if (slots[i].started && dosvm_valid(slots[i].info.key)) slots[i].clock_signal_ticks++;
     if (started) dosvm_clock_signal();
+}
+/* fx-t34-dos: the worker's own clock turn for the tick that interrupted it
+ * (dosvm_tick). Thread context, IF enabled, no pool hold: the same state
+ * the vm-clock task's service runs in. */
+static void dosvm_clock_inline(struct dosvm *v)
+{
+    if (!__atomic_exchange_n(&v->clock_inline, false, __ATOMIC_ACQ_REL)) return;
+    dosvm_clock_service_slot((unsigned)(v - slots));
 }
 const uint16_t *dosvm_text(const struct dosvm *v, unsigned *cursor)
 {

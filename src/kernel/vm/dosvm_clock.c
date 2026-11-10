@@ -33,17 +33,29 @@
 #include "dosvm_clock.h"
 extern void audio_vm_output_poll(void) __attribute__((weak));
 
+static void clock_slot(unsigned slot)
+{
+    uint32_t generation = 0;
+    for (unsigned turn = 1; dosvm_clock_turn(slot, &generation); turn++) {
+        /* The tick allowance is exhausted after DOSVM_CLOCK_TURNS; the
+         * next tick grants the remaining backlog (dosvm_audio_advance). */
+        if (turn >= DOSVM_CLOCK_TURNS) break;
+        kpreempt_point();
+    }
+}
+/* fx-t34-dos: the same turns for the one VM whose own worker the tick
+ * interrupted, run by that worker at its exit boundary (dosvm.c), as
+ * Windows 9x's VTD and VPICD run a VM's timer work in that VM's context
+ * at the next event processing instead of switching to another thread. */
+void dosvm_clock_service_slot(unsigned slot)
+{
+    if (slot >= DOSVM_CLOCK_SLOTS) return;
+    clock_slot(slot);
+    if (audio_vm_output_poll) audio_vm_output_poll();
+}
 void dosvm_clock_service(void)
 {
-    for (unsigned slot = 0; slot < DOSVM_CLOCK_SLOTS; slot++) {
-        uint32_t generation = 0;
-        for (unsigned turn = 1; dosvm_clock_turn(slot, &generation); turn++) {
-            /* The tick allowance is exhausted after DOSVM_CLOCK_TURNS; the
-             * next tick grants the remaining backlog (dosvm_audio_advance). */
-            if (turn >= DOSVM_CLOCK_TURNS) break;
-            kpreempt_point();
-        }
-    }
+    for (unsigned slot = 0; slot < DOSVM_CLOCK_SLOTS; slot++) clock_slot(slot);
     /* Thread context, physical IF enabled. Poll every attached audio slot,
      * even if a guest is idle, has only OPL output, or has an IRQ in flight.
      * Only due checks/counter copies and a bounded work enqueue run here;

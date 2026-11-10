@@ -37,6 +37,8 @@ struct dfv2_ifs_stats {
     uint32_t denied,hidden; /* sec-k05: host-view gate denials, entries not listed */
     uint32_t slow,reattempts; /* fx-dosvm-beta1: requests over 2 s or replayed; internal wait expiries replayed */
     uint64_t read_bytes,written_bytes;
+    uint32_t fast_reads,fast_seeks,fast_declined; /* fx-t34-dos: INT 21h 3Fh/42h answered by the monitor */
+    uint64_t fast_bytes;
 };
 /* f3-61c: the first owned requests that ended in a DOS error, for evidence
  * records: original function (11xxh or direct call, including 71xxh), DOS
@@ -102,6 +104,13 @@ int dfv2_ifs_map_host(struct dfv2_ifs *,unsigned guest,struct vfs_table *,unsign
                       const struct dos_host_gate *gate);
 /* Fill the DFV2 backend; prepare/commit of event 0 phase 1 is the barrier. */
 void dfv2_ifs_backend(struct dfv2_ifs *,struct dfv2_backend *);
+/* fx-t34-dos: INT 21h AH=3Fh (read count bytes into the guest linear
+ * buffer; count may exceed 64 KiB for a DPMI client) or AH=42h (AL mode,
+ * offset = CX:DX) on handle, answered from the monitor with the result the
+ * bound kernel would produce. 1 served (result = bytes read or the new
+ * position), 0 declined: the caller runs the kernel's own INT 21h. */
+struct dfv2_fast { uint8_t ah,al; uint16_t handle; uint32_t buffer,count,offset,result; };
+int dfv2_ifs_handle_fast(struct dfv2_ifs *,struct dfv2_fast *);
 /* Number of native descriptions/searches still held (ledger checks). */
 unsigned dfv2_ifs_held(const struct dfv2_ifs *);
 #endif

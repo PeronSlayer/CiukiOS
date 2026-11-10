@@ -518,7 +518,8 @@ bool dosvm_file_unified_info(const struct dosvm *v,struct dosvm_unified_info *ou
     const struct dfv2_ifs_stats *t=&r->ifs.stats;
     *out=(struct dosvm_unified_info){.active=r->ifs.active,.owned=r->ifs.owned,.requests=t->requests,.opens=t->opens,
         .closes=t->closes,.reads=t->reads,.failed=t->failed,.critical=t->critical,.expired=t->expired,
-        .refusals=t->refusals,.held=dfv2_ifs_held(&r->ifs),.start=r->start,.read_bytes=t->read_bytes};
+        .refusals=t->refusals,.held=dfv2_ifs_held(&r->ifs),.start=r->start,.read_bytes=t->read_bytes,
+        .fast_reads=t->fast_reads,.fast_seeks=t->fast_seeks,.fast_declined=t->fast_declined,.fast_bytes=t->fast_bytes};
     _Static_assert(DFV2_IFS_FAILURES==8,"failure list size");
     for (unsigned i=0;i<DFV2_IFS_FAILURES && i<t->failed;i++) {
         out->failure[i].fn=r->ifs.failure[i].fn; out->failure[i].error=r->ifs.failure[i].error;
@@ -537,6 +538,15 @@ bool dosvm_file_kernel_int21(const struct dosvm *v,uint32_t vector) {
     struct dos_file_far e=l->field[DFV2_ERRMODE]; uint8_t mode=1;
     return (vector>>16)==l->data_seg && (vector&0xffffu)<l->data_bytes &&
         !dosvm_read((struct dosvm *)v,((uint32_t)e.seg<<4)+e.off,&mode,1) && !mode;
+}
+bool dosvm_file_fast21(struct dosvm *v,struct dosvm_fast21 *q) {
+    struct unified_runtime *r=(struct unified_runtime *)v->unified; uint32_t i21;
+    if (!r || v->kernel!=2 || v->file_fast_off || !r->ifs.active || file_stopped(v) ||
+        dosvm_read(v,0x21*4,&i21,4) || !dosvm_file_kernel_int21(v,i21)) return false;
+    struct dfv2_fast f={.ah=q->ah,.al=q->al,.handle=q->handle,.buffer=q->buffer,.count=q->count,.offset=q->offset};
+    if (!dfv2_ifs_handle_fast(&r->ifs,&f)) return false;
+    q->result=f.result;
+    return true;
 }
 int dosvm_file_disk(struct dosvm *v,uint32_t lba,void *sector,bool write) {
     if (!v->file_volume) return -ENOSYS;

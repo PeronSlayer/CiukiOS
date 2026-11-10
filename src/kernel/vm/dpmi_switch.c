@@ -344,7 +344,8 @@ static int real_timer_chain(struct dosvm *v, struct v86_frame *f, uint16_t image
     return e ? e : 1;
 }
 
-/* 0300h/0301h/0302h. Returns 0 switched, 1 failure (CF), <0 fault. */
+/* 0300h/0301h/0302h. Returns 0 switched, 1 failure (CF), 3 completed in
+ * protected mode (fx-t34-dos, CF clear), <0 fault. */
 int dpmi_translation(struct dosvm *v, struct v86_frame *f, unsigned ax)
 {
     struct dpmi *d = &v->dpmi;
@@ -378,6 +379,28 @@ int dpmi_translation(struct dosvm *v, struct v86_frame *f, unsigned ax)
     if (ax == 0x0300 && d->clients &&
         ((vector == 0x21 && (ah == 0x4C || ah == 0x00 || ah == 0x31)) || vector == 0x20 || vector == 0x27)) {
         return dpmi_terminate_int(v, f, vector, &n);
+    }
+    /* fx-t34-dos: a handle read/seek the extender passes to DOS (0300h
+     * INT 21h; DOS/4GW calls the IVT 21h entry with an IRET frame, 0302h)
+     * is answered here when the monitor answers it for the kernel: no V86
+     * entry, no return stub, the call structure as DOS's IRET leaves it. */
+    if (dosvm_file_fast21 && !words && (ah == 0x3F || ah == 0x42) && (ax == 0x0300 ? vector == 0x21 : ax == 0x0302)) {
+        uint16_t ivt[2];
+        if (ax == 0x0300 || (!dosvm_read(v, 0x21 * 4, ivt, sizeof(ivt)) && n.tf.cs == ivt[1] && n.tf.eip == ivt[0])) {
+            struct dosvm_fast21 q = {ah, (uint8_t)n.tf.eax, (uint16_t)n.tf.ebx,
+                ((uint32_t)(uint16_t)n.ds << 4) + (uint16_t)n.tf.edx, (uint16_t)n.tf.ecx,
+                ((uint32_t)(uint16_t)n.tf.ecx << 16) | (uint16_t)n.tf.edx, 0};
+            if (dosvm_file_fast21(v, &q)) {
+                uint16_t image = vm_u16(s + 0x20);
+                dpmi_low(&n.tf.eax, (uint16_t)q.result);
+                if (ah == 0x42) dpmi_low(&n.tf.edx, (uint16_t)(q.result >> 16));
+                struct_write(v, s, &n, false);
+                vm_w16(s + 0x20, (uint16_t)(((image & 0x0cd5u) & ~V86_CF) | 2u | (image & V86_IF)));
+                if (dosvm_read(v, lin + 0x0c, s + 0x0c, 4) || dosvm_write(v, lin, s, 0x2a)) return -EFAULT;
+                d->stats.realcalls++;
+                return 3;
+            }
+        }
     }
     struct dpmi_record *r;
     if (dpmi_push_record(v, f, DPMI_REC_REALCALL, &r)) return 1;
