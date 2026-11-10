@@ -7,11 +7,17 @@ static void menu_work(void *ctx)
     out->error=m->menu_edit.operation==SH_EDIT_ADD ? sh_shortcut_add(m->menu_edit.destination,m->menu_edit.path,m->menu_edit.name,m->menu_args) : sh_edit_apply(&m->menu_edit);
     struct ciuki_settings *cfg=malloc(sizeof(*cfg));struct sh_folder_snapshot *s=malloc(sizeof(*s));
     if (!cfg || !s) { if (!out->error) out->error=-ENOMEM;free(cfg);free(s);return; }
-    cfg_defaults(cfg);sh_snapshot_load(s,cfg);
-    size_t prefix=strlen(SH_START_FOLDER);
+    /* fx-settings-save: the user's own Start Menu beside All Users'. */
+    char own_programs[CFG_PATH_MAX],own_start[CFG_PATH_MAX];
+    int own=profile_folder(own_programs,sizeof(own_programs),"Start Menu/Programs") && profile_folder(own_start,sizeof(own_start),"Start Menu"); /* l10n-ignore: profile folder names */
+    cfg_defaults(cfg);sh_snapshot_load_user(s,cfg,own ? own_programs : NULL);
+    const char *starts[2]={SH_START_FOLDER,own ? own_start : NULL};
     for (unsigned k=0;k<s->count && out->count<CP_MENU_MAX;k++) {
         const struct sh_folder_item *e=&s->entries[k];
-        if (!strncmp(e->path,SH_START_FOLDER,prefix) && e->path[prefix]=='/') out->entries[out->count++]=*e;
+        for (unsigned i=0;i<2;i++) {
+            size_t prefix=starts[i] ? strlen(starts[i]) : 0;
+            if (prefix && !strncmp(e->path,starts[i],prefix) && e->path[prefix]=='/') { out->entries[out->count++]=*e; break; }
+        }
     }
     free(cfg);free(s);
 }

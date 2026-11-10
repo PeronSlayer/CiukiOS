@@ -184,7 +184,14 @@ static int internet_event(struct cp_app *a,const struct du_event *e)
     }
     if(e->id!=I_APPLY)return 0;
     if(internet_capture(a))text(a,C_STATUS,_("Enter valid home, search, proxy, history and security settings."));
-    else if(!a->host.internet_save || a->host.internet_save(a->host.ctx,&a->internet))text(a,C_STATUS,_("Internet settings could not be saved."));
+    else if((errno=0,!a->host.internet_save || a->host.internet_save(a->host.ctx,&a->internet))) {
+        /* fx-settings-save: Content Advisor is a machine setting (HKLM
+         * Ratings); everything else is the user's own and saves for a
+         * standard user. Say which case failed, and why. */
+        int error=errno ? errno : EIO;
+        if(error==EPERM) text(a,C_STATUS,_("Your Internet settings were saved, but only administrators can change Content Advisor: that change was not saved."));
+        else { char body[200];snprintf(body,sizeof(body),_("Internet settings could not be saved: %s (%d)."),ciuki_strerror(error),error);text(a,C_STATUS,body); }
+    }
     else text(a,C_STATUS,_("Saved. Open a new browser window to apply."));
     return 1;
 }

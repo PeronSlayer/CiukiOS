@@ -420,6 +420,9 @@ struct cp_app {
     uint32_t advanced_colour;
     struct sound_scheme display_original_sounds;
     int display_sounds_dirty;
+    /* fx-settings-save: errno of the theme sound scheme when Apply saved
+     * the rest of the display settings without it (0: nothing failed). */
+    int display_partial;
     char monitor_line[160];
     int appearance_item, appearance_scheme;
     struct du_item appearance_items[AP_ITEMS], appearance_schemes[AP_BUILTINS+AP_SCHEMES];
@@ -577,6 +580,7 @@ void cp_display_saved(struct cp_app *, int error);
 void cp_settings_saved(struct cp_app *, int error);
 void cp_program_removed(struct cp_app *, int result); /* fx-accuninst G9 */
 int cp_display_store(struct cp_app *);
+int cp_display_partial_report(struct cp_app *);
 void cp_display_accept(struct cp_app *);
 int cp_display_leave(struct cp_app *);
 int cp_close(struct cp_app *);

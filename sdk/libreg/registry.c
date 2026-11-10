@@ -378,7 +378,12 @@ struct reg_root *reg_open_root_at(const char *name, const char *directory)
 #if defined(__CIUKIOS__) && !defined(__linux__)
     char personal[256];
     if(!strcmp(canonical,"Desktop")&&!strcmp(directory,REG_DIRECTORY)){
+        /* fx-settings-save: the session desktop has CIUKI_PROFILE_SETTINGS
+         * from the kernel; the programs it starts (Control Panel, NetSurf)
+         * receive the same desktop.cfg as CIUKI_SETTINGS. Both name the
+         * user's own profile, so both find the same personal root. */
         const char *settings=getenv("CIUKI_PROFILE_SETTINGS");
+        if(!settings||strncmp(settings,"/Windows/Profiles/",18))settings=getenv("CIUKI_SETTINGS");
         if(!settings||strncmp(settings,"/Windows/Profiles/",18)){reg_fail(EACCES);return NULL;}
         if(reg_settings_directory(settings,personal,sizeof(personal)))return NULL;
         directory=personal;

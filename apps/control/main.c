@@ -19,6 +19,8 @@
 #include <ciuki/runtime.h>
 #include "../desktop/users_worker.h"
 #include "../desktop/profile.h"
+#include "../desktop/personal_dir.h"
+#include "panel_geometry.h"
 #include <ciuki/channel.h>
 #include "../../sdk/sysroot-overlay/include/ciuki/dosvm.h"
 #ifdef __i386__
@@ -313,28 +315,23 @@ static int settings_result(struct cp_main *m, int *error)
     pthread_mutex_unlock(&m->writer.lock);
     return ready;
 }
-/* Panel geometry is independent of desktop preferences and display rollback. */
+/* Panel geometry is independent of desktop preferences and display rollback.
+ * fx-settings-save: it is a per-user window placement (Windows keeps window
+ * positions in HKCU), saved beside the user's desktop.cfg; the machine copy
+ * an earlier release wrote in /system/settings is the default it starts from
+ * (panel_geometry.h). */
 static void panel_size(int *width, int *height)
 {
-    *width=CP_WIDTH; *height=CP_HEIGHT;
-    FILE *f=fopen(CFG_DIR "/control.size","r");
-    int w,h; char extra;
-    if (f) {
-        if (fscanf(f,"%d %d %c",&w,&h,&extra)==2 && w>=CP_WIDTH && h>=CP_HEIGHT && w<=1600 && h<=1200) { *width=w; *height=h; }
-        fclose(f);
-    }
+    char user[256];
+    cp_geometry_load(desk_personal_directory(user,sizeof(user)),CFG_DIR,width,height);
 }
 static void remember_size(struct cp_main *m)
 {
     if (!m->window.resizable) return; /* property applets do not replace the browser geometry */
     int w=m->ui.canvas.width,h=m->ui.canvas.height;
     if (w==m->saved_w && h==m->saved_h) return;
-    FILE *f=fopen(CFG_DIR "/control.tmp","w");
-    if (!f) return;
-    int ok=fprintf(f,"%d %d\n",w,h)>0 && !fflush(f) && !fsync(fileno(f));
-    if (fclose(f)) ok=0;
-    if (ok && !rename(CFG_DIR "/control.tmp",CFG_DIR "/control.size")) { m->saved_w=w; m->saved_h=h; }
-    else unlink(CFG_DIR "/control.tmp");
+    char user[256]; const char *folder=desk_personal_directory(user,sizeof(user));
+    if (!cp_geometry_save(folder ? folder : CFG_DIR,w,h)) { m->saved_w=w; m->saved_h=h; }
 }
 
 static int load(void *ctx, char *text, size_t size, size_t *length)
@@ -613,10 +610,12 @@ static int usb_hwid_name(void *ctx, unsigned vendor, unsigned device, char *out,
 }
 static int sound_validate(void *ctx, const char *path)
 { (void)ctx; return sound_validate_file(path); }
+/* fx-settings-save: named schemes are the user's own (HKCU\AppEvents\
+ * Schemes\Names), with the machine folder's schemes listed after them. */
 static int sound_schemes(void *ctx, char names[][SOUND_SCHEME_NAME], unsigned cap)
-{ (void)ctx; return sound_scheme_list_at(SOUND_SCHEMES_DIR,names,cap); }
+{ (void)ctx; char user[300]; return sound_scheme_list_in(sound_scheme_user_directory(user,sizeof(user)),SOUND_SCHEMES_DIR,names,cap); }
 static int sound_scheme(void *ctx, unsigned op, const char *name, struct sound_scheme *s)
-{ (void)ctx; return sound_scheme_at(SOUND_SCHEMES_DIR,op,name,s); }
+{ (void)ctx; char user[300]; return sound_scheme_in(sound_scheme_user_directory(user,sizeof(user)),SOUND_SCHEMES_DIR,op,name,s); }
 static int load_sounds(void *ctx, char *text, size_t size, size_t *length)
 {
     (void)ctx; struct sound_scheme s;
@@ -1654,8 +1653,15 @@ static int internet_write(void *ctx,const struct cp_internet_options *o)
     if(internet_load(INTERNET_OPTIONS_PATH,previous)) { free(previous);return -1; }
     int denied=!self_admin(ctx) && (previous->advisor!=o->advisor || previous->unrated!=o->unrated ||
        memcmp(previous->ratings,o->ratings,sizeof(o->ratings)) || strcmp(previous->approved,o->approved));
-    free(previous);if(denied) { errno=EPERM;return -1; }
-    return internet_save(INTERNET_OPTIONS_PATH,o);
+    if(!denied) { free(previous);return internet_save(INTERNET_OPTIONS_PATH,o); }
+    /* fx-settings-save: a standard user's own options are still saved; only
+     * the Content Advisor change (machine policy) is refused (EPERM). */
+    struct cp_internet_options *own=malloc(sizeof(*own));
+    int result=own ? 0 : -1;
+    if(own) { *own=*o;internet_machine_fields(own,previous);result=internet_save(INTERNET_OPTIONS_PATH,own);memset(own,0,sizeof(*own));free(own); }
+    free(previous);
+    if(!result) errno=EPERM;
+    return -1;
 }
 static int internet_default(void *ctx)
 { (void)ctx;fm_registry_exchange=desk_w32_exchange;return fm_browser_default(); }

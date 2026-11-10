@@ -168,6 +168,14 @@ static int hw_commit(struct cp_app *a, struct hp_store *before)
     free(before);
     return r;
 }
+/* fx-settings-save: HWPROF.CFG is a machine setting saved through the
+ * SYSTEM setting service; a standard user gets the Windows answer, not an
+ * errno text. */
+static void hw_save_error(char *out, size_t cap, int w)
+{
+    if (w == -EPERM || w == -EACCES) snprintf(out, cap, "%s", _("You must be an administrator to change this setting."));
+    else snprintf(out, cap, _("The settings could not be saved: %s."), ciuki_strerror(-w));
+}
 static void hw_message(struct cp_app *a, const char *title, const char *body, int icon)
 { du_message(a->ui, H_DM_RESULT, title, body, icon, NULL, 0, 0, 0); }
 
@@ -267,7 +275,7 @@ static void dm_run(struct cp_app *a, uint32_t id, int action, const char *arg)
     hp_apply(&a->hp, a->hp.active, d, action, arg, &r);
     if (!r.error) {
         int w = hw_commit(a, snap);
-        if (w) { r.error = w; snprintf(r.message, sizeof(r.message), _("The settings could not be saved: %s."), ciuki_strerror(-w)); r.needs_restart = 0; }
+        if (w) { r.error = w; hw_save_error(r.message, sizeof(r.message), w); r.needs_restart = 0; }
     } else free(snap);
     char body[256];
     snprintf(body, sizeof(body), "%s%s", r.message, !r.error && r.needs_restart ? _("\n\nRestart the computer for the change to take effect.") : "");
@@ -476,7 +484,7 @@ static void aw_next_click(struct cp_app *a)
         int w = hw_commit(a, snap);
         if (w) {
             wz->page = AW_FINISH;
-            snprintf(wz->summary, sizeof(wz->summary), _("The settings could not be saved: %s."), ciuki_strerror(-w));
+            hw_save_error(wz->summary, sizeof(wz->summary), w);
             build(a);
             hw_message(a, _("Add New Hardware"), wz->summary, DU_DLG_ICON_ERROR);
             return;
@@ -717,7 +725,7 @@ static int hp_commit_op(struct cp_app *a, int e, struct hp_store *snap, const ch
 {
     if (e) { a->hp = *snap; free(snap); hp_error(a, e); return e; }
     int w = hw_commit(a, snap);
-    if (w) { char m[96]; snprintf(m, sizeof(m), _("The settings could not be saved: %s."), ciuki_strerror(-w)); hw_message(a, _("Hardware Profiles"), m, DU_DLG_ICON_ERROR); return w; }
+    if (w) { char m[96]; hw_save_error(m, sizeof(m), w); hw_message(a, _("Hardware Profiles"), m, DU_DLG_ICON_ERROR); return w; }
     hp_sync(a);
     text(a, C_STATUS, done);
     return 0;
@@ -737,7 +745,7 @@ static int hp_sheet_accept(struct du_ui *u, int button, void *ctx)
     if (!e) a->hp.p[i].portable = d->items[5].value != 0;
     if (e) { a->hp = *snap; free(snap); snprintf(d->text, sizeof(d->text), "%s", e == -EEXIST ? _("Cannot apply: a profile with this name already exists.") : _("Cannot apply: the name is not valid.")); return 1; }
     int w = hw_commit(a, snap);
-    if (w) { snprintf(d->text, sizeof(d->text), _("Cannot save: %s."), ciuki_strerror(-w)); return 1; }
+    if (w) { if (w == -EPERM || w == -EACCES) hw_save_error(d->text, sizeof(d->text), w); else snprintf(d->text, sizeof(d->text), _("Cannot save: %s."), ciuki_strerror(-w)); return 1; }
     snprintf(d->text, sizeof(d->text), _("Hardware profile \"%s\".\nA portable computer can start with different hardware."), a->hp.p[i].name);
     hp_sync(a);
     return button == 2;

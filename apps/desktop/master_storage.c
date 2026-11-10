@@ -16,6 +16,7 @@
 #include <pthread.h>
 #include "master_registry.h"
 #include "sound_storage.h"
+#include "personal_dir.h"
 
 #define MASTER_WORK_BYTES (4u * 1024u * 1024u)
 union master_block { struct { size_t bytes; int available; } h; max_align_t alignment; };
@@ -105,8 +106,11 @@ struct rt *reg_hardware(uint64_t previous)
  * name itself, which sec-user-05 turned into a directory. */
 static const char *personal_settings(char out[PERSONAL_DIRECTORY_MAX])
 {
-    const char *s=getenv("CIUKI_PROFILE_SETTINGS");
-    if (!s || s[0]!='/' || strlen(s)>=200) return NULL;
+    /* fx-settings-save: CIUKI_PROFILE_SETTINGS (session desktop), else the
+     * CIUKI_SETTINGS a program started by the desktop receives
+     * (personal_dir.h); never the machine settings file. */
+    const char *s=desk_personal_settings();
+    if (!s) return NULL;
     return reg_settings_directory(s,out,PERSONAL_DIRECTORY_MAX) ? NULL : out;
 }
 static struct reg_root *preference_root(const char *directory,const char **key,char personal_dir[PERSONAL_DIRECTORY_MAX])
