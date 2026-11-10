@@ -1193,6 +1193,25 @@ static void qualification(void)
                     device.precision_error=0; device.precision_phase=device.precision_samples=0;
                     device.precision_steps=device.precision_pixel_steps=0; device.precision_capped=false;
                     device.fullsize_qualified=device.perspective_qualified=device.depth24_qualified=device.color565_qualified=false;
+                    if (!savage3d_precision_gate) {
+                        /* Owner decision 2026-11-10 (AGENTS.md "Driver method"):
+                         * the full-size, D24/S8, RGB565 and precision
+                         * comparisons are oracles of the software model, not
+                         * functional tests. The minimum (draw, depth, copy,
+                         * guards, restore) qualified this engine; real faults
+                         * stay contained at run time (hang detection, reset,
+                         * quarantine). T23 682255cd: under Quake III's load
+                         * these comparisons ran past the 20 s total budget at
+                         * its 640x480 mode change and refused 3D. */
+                        device.fullsize_qualified=device.perspective_qualified=true;
+                        device.depth24_qualified=device.color565_qualified=true;
+                        device.sample_delta_q16=CIUKI_R3D_SAMPLE_DELTA_Q16;
+                        device.filter_fraction_bits=CIUKI_R3D_FILTER_FRACTION_BITS;
+                        klog("[3d] probe phase=target_trusted width=%u height=%u full=1 perspective=1 d24s8=1 rgb565=1 oracle=off",
+                            device.mode_width,device.mode_height);
+                        save_target(i);
+                        continue;
+                    }
                     (void)fullsize_diagnostic(&scratch);
                     bool more=optional_contained("fullsize");
                     for (unsigned depth24=2;more && depth24-->0;) {

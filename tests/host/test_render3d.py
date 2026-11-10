@@ -218,7 +218,8 @@ class RenderTests(unittest.TestCase):
         # P_IDLE took 511 ms (qualified; preparation is CPU work); 63 the
         # 528d22de 1024x768 minimum whose 38 yields took 515 ms (qualified);
         # 64 the 863c29ad minimum spent in yields: contention, deferred, qualified.
-        for variant in range(1,65):
+        # 65: the owner's 2026-11-10 default, oracles off (trusted targets).
+        for variant in range(1,66):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.

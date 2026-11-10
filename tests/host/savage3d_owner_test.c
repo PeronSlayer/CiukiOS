@@ -90,6 +90,7 @@ static bool minimum63;
  * yield; the overrun is contention: marker cleared, deferred, retried once. */
 static bool jumped64;
 static unsigned retry_sleeps15;
+static unsigned trusted65;
 static unsigned deferred64,retry_sleeps64,results64,contended64;
 static unsigned minimum_yields63,minimums63;
 static unsigned prepare_yields62,max_prepare_yields62,refusals62,prepares62;
@@ -349,6 +350,8 @@ void klog(const char *fmt,...)
         else { assert(strstr(line,"error=0")); minimums63++; }
     }
     if (variant3==64 && strstr(line,"phase=minimum index=")) minimum63=strstr(line,"state=begin")!=0;
+    if (variant3==65 && strstr(line,"[3d] probe phase=target_trusted ") && strstr(line,"oracle=off")) trusted65++;
+    if (variant3==65 && strstr(line,"[3d] probe result=")) assert(strstr(line,"result=qualified") && strstr(line,"marker=clear"));
     if (variant3==64 && strstr(line,"[3d] probe phase=contended reason=budget_phase marker=clear")) contended64++;
     if (variant3==64 && strstr(line,"phase=deferred reason=budget_phase retry_ms=")) deferred64++;
     if (variant3==64 && strstr(line,"[3d] probe result=")) {
@@ -743,6 +746,9 @@ static void owner_free3(void *ctx,void *p) { (void)ctx; kfree(p); }
 int main(int argc,char **argv)
 {
     assert(argc==2 || argc==3); variant3=(unsigned)atoi(argv[1]); reset();
+    /* The variants test the oracle gates; 65 runs the owner's 2026-11-10
+     * default (oracles off: the minimum qualifies every target mode). */
+    savage3d_precision_gate=variant3!=65;
     if (argc==3) { assert(variant3==23); fail_page3=(unsigned)atoi(argv[2]); }
     g_boot.display.vram_bytes=16*1024*1024;
     strcpy(g_boot.options,variant3==0 ? "x3d=probe 3d=probeX" : "3d=probe");
@@ -872,7 +878,7 @@ int main(int argc,char **argv)
         goto teardown;
     }
     bool admitted=variant3==21 || variant3==22 || variant3==23 || variant3==24 || variant3==25 || variant3==26 ||
-        variant3==28 || variant3==29 || variant3==37 || variant3==38 || (variant3>=39 && variant3<=56) || variant3==61 || variant3==62 || variant3==63 || variant3==64;
+        variant3==28 || variant3==29 || variant3==37 || variant3==38 || (variant3>=39 && variant3<=56) || variant3==61 || variant3==62 || variant3==63 || variant3==64 || variant3==65;
     assert(!locked3 && !prepared3 && engine3.render3d_qualified==admitted);
     if (variant3==62) {
         /* Nine preparations (three modes, full-size, D24/S8, RGB565), each
@@ -917,6 +923,10 @@ int main(int argc,char **argv)
              * refused, no further gate starts, the 640x480 full-size target
              * is kept and the marker CLEAR still had its 1 s reserve. */
             assert(fullsize_calls3==1 && !optional_calls3[0] && optional_calls3[1]==1 && optional_refusals3==1);
+        } else if (variant3==65) {
+            /* Owner decision 2026-11-10: no oracle runs, three trusted targets. */
+            assert(!fullsize_calls3 && !optional_calls3[0] && !optional_calls3[1] && trusted65==3);
+            puts("owner decision 2026-11-10: the minimum qualifies 640x480, 1024x768 and 800x600 without oracle gates PASS");
         } else {
             assert(fullsize_calls3==3);
             assert(optional_calls3[0]==3 && optional_calls3[1]==3);
