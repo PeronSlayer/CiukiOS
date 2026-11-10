@@ -7,6 +7,7 @@
 #include "../../src/kernel/drivers/video/s3savage/savage3d.c"
 void cost_reset(void);
 void cost_report(unsigned, unsigned, unsigned, unsigned);
+uint64_t cost_calls(void);
 static struct render3d_request request;
 struct resume_model {
     uint64_t us, start, maximum;
@@ -67,6 +68,55 @@ static void resources(struct render3d_resource storage[R3D_REFS],
         }
     }
 }
+/* fx-t34 (T23 img34): the precision oracle's work on the T23's own words.
+ * With MAX D LEVEL 15 the chip read the level-2 texels of the stage-0 ramp
+ * (the img34 precision profiles); its 1024x768 refusal was phase 1 at
+ * 227:0, red 0x24, after 210847 compare slices (16 oracle steps each,
+ * 3.37M steps, 20.5 s of CPU). The chip here is the scalar reference with
+ * stage 0's level 0 replaced by its level-2 texels (point lookup), which
+ * reproduces that pixel; "exact" is the reference itself (dMax 0). */
+static struct precision_counter { unsigned checkpoints; } counter;
+static int count_checkpoint(void *ctx) { ((struct precision_counter *)ctx)->checkpoints++; return 0; }
+static uint64_t frozen_now(void *ctx) { (void)ctx; return 0; }
+static void precision_t23(bool level2)
+{
+    const unsigned w=1024,h=768;
+    struct render3d_resource gate[R3D_REFS],chip_storage[R3D_REFS],*r[R3D_REFS],*chip[R3D_REFS];
+    resources(gate,r,w,h,0); resources(chip_storage,chip,w,h,0);
+    struct savage3d_device d={0};
+    assert(!precision_scene(&d,&request,r,0));
+    assert(!precision_scene(&d,&request,chip,0));
+    if (level2) {
+        struct render3d_resource *t=chip[2];
+        uint32_t *base=t->shadow,*level=(void *)((uint8_t *)t->shadow+t->level_offset[2]);
+        for (unsigned y=0;y<256;y++) for (unsigned x=0;x<256;x++) base[y*256+x]=level[(y/4)*64+x/4];
+    }
+    struct render3d_host host={.now_us=frozen_now};
+    struct render3d_job job={0};
+    while (!render3d_scalar_sample_slice(&request,chip,&job,&host)) {}
+    const uint32_t *a=chip[0]->shadow; const uint16_t *az=chip[1]->shadow;
+    struct precision_work work={.ctx=&counter,.checkpoint=count_checkpoint};
+    unsigned refused=w,max_pixel=0; uint32_t word=0;
+    cost_reset();
+    bool capped=false;
+    for (unsigned x=0;x<w && refused==w;x++) {
+        unsigned start=work.steps;
+#ifndef FX_T34_BEFORE
+        work.pixel_start=start; work.pixel_cap=PRECISION_PIXEL_STEPS;
+#endif
+        if (!precision_pixel_controlled(&request,r,x,0,a[x],az[x],CIUKI_R3D_SAMPLE_DELTA_Q16,CIUKI_R3D_FILTER_FRACTION_BITS,&work)) {
+            refused=x; word=a[x];
+        }
+        if (work.steps-start>max_pixel) max_pixel=work.steps-start;
+    }
+#ifndef FX_T34_BEFORE
+    capped=work.capped;
+#endif
+    printf("PRECISION model=%s width=%u refused_x=%u actual=%08x steps=%u max_pixel_steps=%u capped=%u divides=%llu\n",
+        level2 ? "t23_level2" : "exact",w,refused==w ? 9999 : refused,word,work.steps,max_pixel,capped,
+        (unsigned long long)cost_calls());
+    for (unsigned i=0;i<R3D_REFS;i++) { free(r[i]->shadow); free(chip[i]->shadow); }
+}
 int main(void)
 {
     const unsigned sizes[][2]={{640,480},{1024,768},{800,600}};
@@ -119,6 +169,7 @@ int main(void)
         }
         for (unsigned i=0;i<R3D_REFS;i++) free(r[i]->shadow);
     }
+    precision_t23(true); precision_t23(false);
     printf("REFERENCE hash=%08x\n",hash);
     return 0;
 }

@@ -889,8 +889,22 @@ static int state(struct savage3d_device *d,const struct render3d_request *q,stru
         unsigned filter=s->filter==R3D_NEAREST || s->filter==R3D_NEAREST_MIP ? 0 : s->filter==R3D_TRILINEAR ? 3 : 1;
         bool mips=s->filter>=R3D_NEAREST_MIP;
         /* Mesa savage4_set_filter_mode + SAVAGE4_LOD_OFFSET=10 for
-         * mipmapped sampling; retain the pinned minimum's bias 8 otherwise. */
-        ctrl[stage]=0x00200000u|(mips ? 10u<<3 : 0x40u)|filter|(mips ? 4u : 0u)|((mips ? t->levels-1 : 15u)<<12)|
+         * mipmapped sampling; retain the pinned minimum's bias 8 otherwise.
+         * fx-t34: MAX D LEVEL (bits 15-12, RE046-B p. 190-191) is the
+         * last sampled level. Mesa 7.7 programs dMax = lastLevel -
+         * firstLevel (savagetex.c 1388/1575), and for GL_NEAREST and
+         * GL_LINEAR driCalculateTextureFirstLastLevel (dri/common/texmem.c
+         * 1267-1271) sets both to the base level, so dMax is 0 for every
+         * non-mipmapped filter. CiukiOS wrote 15 there, relying on EML=0
+         * alone ("treat texture as a single map level"). The T23 does not
+         * honour EML=0 under minification: img34's precision profiles
+         * (kind=perspective/affine, 640/800/1024) read the level-2 ramp
+         * (x*255/63, four base texels per step) wherever the footprint is
+         * at least one texel per pixel, and level 0 only when magnified
+         * (kind=centre); the phase-0 refusals at 72:0, 227:0 and 286:0 and
+         * img31c's "position deviations" are that level, not a sample
+         * position. dMax 0 leaves level 0 as the only level. */
+        ctrl[stage]=0x00200000u|(mips ? 10u<<3 : 0x40u)|filter|(mips ? 4u : 0u)|((mips ? t->levels-1 : 0u)<<12)|
             (s->repeat_u ? 0u : 1u<<16)|(s->repeat_v ? 0u : 1u<<18);
         bool rgb=t->format==R3D_RGB565 || t->format==R3D_L8,alpha=t->format==R3D_A8;
         /* RE046-B MM485A0: stage 1 preserves CURRENT, not diffuse (or
@@ -2175,6 +2189,7 @@ static int precision_probe(struct savage3d_device *d,struct render3d_request *q,
 {
     d->sample_delta_q16=CIUKI_R3D_SAMPLE_DELTA_Q16;
     d->filter_fraction_bits=CIUKI_R3D_FILTER_FRACTION_BITS;
+    d->precision_steps=d->precision_pixel_steps=0; d->precision_capped=false;
     int e=0;
     for (unsigned phase=0;phase<24 && !e;phase++) {
         probe_phase(d,"precision",phase+1,true,0);
@@ -2206,11 +2221,18 @@ static int precision_probe(struct savage3d_device *d,struct render3d_request *q,
                 unsigned x=d->probe_work.column;
                 if (!(x%16)) { e=probe_work_pause(d); if (e) break; }
                 unsigned at=y*hw[0]->width+x;
+                /* fx-t34: the per-pixel step bound (savage3d_precision.h);
+                 * it ends the search as a refusal of this pixel, reported
+                 * capped=1. */
+                work.pixel_start=work.steps; work.pixel_cap=PRECISION_PIXEL_STEPS;
                 /* Full rectangle has no holes; D16/coverage/copy are separate
                  * from colour envelopes and never inherit their tolerance. */
-                if (a[at]!=copy[at] ||
-                    !precision_pixel_controlled(q,hw,x,y,a[at],az[at],d->sample_delta_q16,d->filter_fraction_bits,&work)) {
+                bool explained=a[at]==copy[at] &&
+                    precision_pixel_controlled(q,hw,x,y,a[at],az[at],d->sample_delta_q16,d->filter_fraction_bits,&work);
+                if (work.steps-work.pixel_start>d->precision_pixel_steps) d->precision_pixel_steps=work.steps-work.pixel_start;
+                if (!explained) {
                     d->expected=0; d->actual=a[at]; d->fail_x=x; d->fail_y=y; d->fail_valid=true;
+                    d->precision_capped=work.capped;
                     e=work.error ? work.error : -EILSEQ; break;
                 }
                 d->precision_samples++;
@@ -2231,15 +2253,16 @@ static int precision_probe(struct savage3d_device *d,struct render3d_request *q,
             if (count<192) e=-EILSEQ;
         }
         e=probe_work_end(d,e);
+        d->precision_steps=UINT32_MAX-d->precision_steps<work.steps ? UINT32_MAX : d->precision_steps+work.steps;
         d->probe_cost[4]+=probe_clock(d)-cost;
         probe_phase(d,"precision",phase+1,false,e);
     }
     if (!e) d->precision_phase=0;
     return e;
 }
-/* fx-t31 review: hardware sampling profile, drawn after the precision gate
- * on the same allocations and never a decision input. Row 0 red at
- * profile_x (clamped to the mode width) of four draws:
+/* fx-t31 review: hardware sampling profile, drawn (fx-t34: before) the
+ * precision gate on the same allocations and never a decision input. Row 0
+ * red at profile_x (clamped to the mode width) of six draws:
  *   0 perspective ramp: precision phase 0 as drawn (W 0.5 -> 2.0);
  *   1 the same ramp affine (every W 1): a difference between 0 and 1 is
  *     the chip's perspective interpolation, a shared deviation is its
@@ -2254,6 +2277,15 @@ static int precision_probe(struct savage3d_device *d,struct render3d_request *q,
  *     pixel centres sample texel -0.47 at x=0 (red 120), 0.03 at x=8 (8)
  *     and 0.53 at x=16 (135); a half-texel convention moves that profile
  *     by eight pixels (0 or 255 at x=0).
+ *   4 fx-t34 mip_persp: kind 2's level-coded texture and sixteen repeats
+ *     under kind 0's perspective W (0.5 -> 2.0), TRILINEAR: the GL LOD
+ *     falls along row 0 (about 4 at x=0 to 2.5 at x=256 at 1024x768), so
+ *     a blending chip gives red 16*LOD+8 changing smoothly and one that
+ *     only selects a level gives steps of 16. img34's kind 2 read 56 (level
+ *     3) at all three modes, where GL+0.625 blends to 57/62/67;
+ *   5 fx-t34 mip_nearest: kind 4 with BILINEAR_MIP: where the chip's level
+ *     steps (floor(LOD+b) or the GL nearest level) for the bias it was
+ *     given (dBias 10).
  * Stage 1 keeps red 255 (MODULATE passes stage 0's red). */
 static const uint16_t profile_x[SAVAGE3D_PROFILE_POINTS]={0,1,2,3,4,5,6,7,8,12,16,32,64,128,256,0xffff};
 static int precision_profile(struct savage3d_device *d,struct render3d_request *q,
@@ -2272,22 +2304,24 @@ static int precision_profile(struct savage3d_device *d,struct render3d_request *
         e=probe_work_end(d,e);
         if (e) break;
         struct render3d_resource *t=hw[2];
-        if (kind) for (unsigned i=0;i<6;i++) q->vertices[i].rhw=65536;
+        if (kind && kind<4) for (unsigned i=0;i<6;i++) q->vertices[i].rhw=65536;
+        bool coded=kind==2 || kind>=4;
         if (kind>=2) {
             for (unsigned level=0;level<t->levels;level++) {
                 unsigned side=t->width>>level; if (!side) side=1;
                 uint32_t *pixels=(void *)((uint8_t *)t->shadow+t->level_offset[level]);
                 for (unsigned y=0;y<side;y++) for (unsigned x=0;x<side;x++)
-                    pixels[y*side+x]=kind==2 ? 0xff000000u|((16*level+8)<<16) : (x&1) ? 0xffff0000u : 0xff000000u;
+                    pixels[y*side+x]=coded ? 0xff000000u|((16*level+8)<<16) : (x&1) ? 0xffff0000u : 0xff000000u;
             }
             t->resident=false;
-            q->state.sampler[0]=(struct render3d_sampler){R3D_MODULATE,kind==2 ? R3D_TRILINEAR : R3D_BILINEAR,1,1};
+            q->state.sampler[0]=(struct render3d_sampler){R3D_MODULATE,
+                kind==5 ? R3D_BILINEAR_MIP : coded ? R3D_TRILINEAR : R3D_BILINEAR,1,1};
             for (unsigned i=0;i<6;i++) {
                 unsigned x=q->vertices[i].x!=0,y=q->vertices[i].y!=0;
-                /* kind 2: sixteen repeats; kind 3: one texel per sixteen
-                 * pixels (u spans width/16 texels of 256), v on row 0. */
-                q->vertices[i].u=kind==2 ? (int32_t)(x*16*65536) : (int32_t)(x*w*16);
-                q->vertices[i].v=kind==2 ? (int32_t)(y*16*65536) : 0;
+                /* kinds 2, 4, 5: sixteen repeats; kind 3: one texel per
+                 * sixteen pixels (u spans width/16 texels of 256), v on row 0. */
+                q->vertices[i].u=coded ? (int32_t)(x*16*65536) : (int32_t)(x*w*16);
+                q->vertices[i].v=coded ? (int32_t)(y*16*65536) : 0;
             }
         }
         if (!e) e=validate(d,q,hw);
@@ -2339,18 +2373,23 @@ int savage3d_fullsize_probe(struct savage3d_device *d,struct render3d_service *r
     if (!e) {
         d->fullsize_qualified=true; d->failed_phase=0;
         d->fullsize_testing=true;
-        d->precision_error=precision_probe(d,q,hw);
+        /* fx-t34: the profile is never a decision input, but it is the only
+         * record of the chip's sampling. Drawn after the gate (fx-t31) it
+         * was lost whenever the gate was interrupted: img34's first two
+         * boots spent 31.7 s and 20.6 s in precision phase 1 before a
+         * full-screen DOS session and Quake III's mode change (-EINTR), and
+         * the four records stayed valid=0. It now runs first (six draws;
+         * the first four took 0.48-0.85 s on the T23). Its own failure is
+         * reported in the profile record and, as before, never decides:
+         * only an engine loss, -EIO/-ENXIO or a cancellation or timeout
+         * (which the gate's first checkpoint would meet) end the attempt
+         * here; any other error leaves the gate to run. */
+        uint64_t before=d->fullsize_us;
+        int pe=precision_profile(d,q,hw);
+        d->profile.us=d->fullsize_us-before; d->fullsize_us=before; /* reported apart */
+        bool stop=pe && (d->lost || pe==-EIO || pe==-ENXIO || pe==-EINTR || pe==-ETIMEDOUT);
+        d->precision_error=stop ? pe : precision_probe(d,q,hw);
         d->perspective_qualified=!d->precision_error;
-        /* fx-t31 review: the profile runs after the gate, qualified or
-         * refused, unless the gate lost the engine; its own hardware
-         * failure keeps the gate's containment (lost/timeouts) and is
-         * reported in the profile record, never as a qualification. */
-        if (!d->lost && (!d->precision_error || d->precision_error==-EILSEQ)) {
-            uint64_t before=d->fullsize_us;
-            int pe=precision_profile(d,q,hw);
-            d->profile.us=d->fullsize_us-before; d->fullsize_us=before; /* reported apart */
-            if (pe && (d->lost || pe==-EIO || pe==-ENXIO)) d->precision_error=pe;
-        }
         d->fullsize_testing=false;
         /* A restored numeric mismatch refuses perspective only. Integrity,
          * engine and restoration failures keep their existing containment. */

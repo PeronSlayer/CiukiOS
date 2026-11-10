@@ -10,6 +10,8 @@
 #include "../../src/kernel/lib/divdi3.c"
 static uint64_t calls,old_steps,new_steps,word_divides;
 void cost_reset(void) { calls=old_steps=new_steps=word_divides=0; }
+/* fx-t34: 64-bit division helper calls since the last reset. */
+uint64_t cost_calls(void) { return calls; }
 void cost_report(unsigned w,unsigned h,unsigned format,unsigned phase)
 {
     printf("DIVCOST width=%u height=%u format=%u phase=%u calls=%llu old_steps=%llu new_steps=%llu word_divides=%llu\n",

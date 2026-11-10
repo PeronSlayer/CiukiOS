@@ -4,6 +4,9 @@ static unsigned pressure_reads3d;
 static unsigned qualification_yields3d;
 static unsigned job_yields3d;
 static void job_yield3d(void *ctx) { (void)ctx; job_yields3d++; fbdev_render3d_yield(); }
+/* fx-t34 (T23 img34 lines 886-1325): a full-screen request cancels the
+ * attempt after precision phase 1 has explained 164 pixels (-EINTR). */
+static bool cancel_precision3d, cancelled3d;
 static int qualification_checkpoint3d(void *ctx)
 {
     (void)ctx;
@@ -11,7 +14,8 @@ static int qualification_checkpoint3d(void *ctx)
     FULL_CHECK(!m.reg[0x48c40/4] && !m.reg[0x850c/4] && !m.reg[0x48c24/4]);
     qualification_yields3d++;
     if (enter_refused3d) { enter_refused3d=false; m.us+=enter_yield_us3d; }
-    return 0;
+    if (cancel_precision3d && gpu3d.precision_phase==1 && gpu3d.precision_samples>=164) cancelled3d=true;
+    return cancelled3d ? -EINTR : 0;
 }
 /* FX_T30_BEFORE builds the fx-t30 checks against the fx-t29 sources: the
  * img30 faults must refuse/hang there and qualify here. */
@@ -144,6 +148,10 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
     /* 35: the attribute sample 0.375 px left of the centre (the T23's 1:0
      * word at 640x480), within the lead's one-pixel allowance. */
     sampling3d.position_px=fault==35 ? -0.375L : 0;
+    /* 36: the T23's img34 level selection with EML=0 (sampling_model3d). */
+    sampling3d.eml_level=fault==36 ? 2 : 0;
+    /* 37: the img34 cancellation inside precision phase 1. */
+    cancel_precision3d=fault==37; cancelled3d=false;
     /* 33: the img31c 800x600 words (expected bf263235, actual c0223034) are
      * reproduced by a mip level below the reference's (LOD 2.77 sampled at
      * level 2) and a half-texel address offset at the mip levels, both
@@ -161,14 +169,48 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
     gpu3d.probe_checkpoint=0;
     read_delay3d=0; slow_guard3d=false; sampling3d.affine=false; sampling3d.bias=0; probe_filter_bits3d=0; probe_lod_bias3d=0; probe_address_bits3d=0;
     sampling3d.integer_center=false; fence_busy_us3d=0; transient_busy3d=0; enter_yield_us3d=0;
-    precision_bias3d=0; gate_lod_bias3d=0; sampling3d.span_reciprocal=0; sampling3d.position_px=0;
+    precision_bias3d=0; gate_lod_bias3d=0; sampling3d.span_reciprocal=0; sampling3d.position_px=0; sampling3d.eml_level=0;
+    cancel_precision3d=false;
     if (e) fprintf(stderr,"fullsize %ux%u fault=%u error=%d phase=%u expected=%08x actual=%08x channel=%u depth=%u ref=%u:%u:%u:%u x=%u y=%u\n",
         w,h,fault,e,gpu3d.failed_phase,gpu3d.expected,gpu3d.actual,gpu3d.max_channel_error,gpu3d.max_depth_error,
         gpu3d.probe_reference[0],gpu3d.probe_reference[1],gpu3d.probe_reference[2],gpu3d.probe_reference[3],gpu3d.fail_x,gpu3d.fail_y);
     stall_triangle3d=0; ge_triangle3d=0;
     bool success=!fault || fault==5 || (fault>=8 && fault<=14) || fault==19 || fault==20 || fault==23 ||
-        T30_SUCCESS(fault==25 || fault==26) || fault==27 || fault==30 || fault==34 || fault==35 || T31_SUCCESS(fault==33);
-    FULL_CHECK((e==0)==success && gpu3d.fullsize_qualified==success);
+        T30_SUCCESS(fault==25 || fault==26) || fault==27 || fault==30 || fault==34 || fault==35 || T31_SUCCESS(fault==33) || fault==36;
+    FULL_CHECK((e==0)==success && gpu3d.fullsize_qualified==(success || fault==37)); /* 37: phases 1-4 passed */
+    /* fx-t34 (T23 img34 BOOT records 5283/6012/6234: precision refused at
+     * phase 1, row 0, x=72/227/286): with MAX D LEVEL 15 the chip read the
+     * level-2 ramp under EML=0. Mesa's dMax 0 for a non-mipmapped sampler
+     * leaves only level 0: every precision phase qualifies, and the
+     * profile's affine ramp is level 0's (1024x768: 5,6,7,8 at x=0..3,
+     * where img34 recorded the level-2 4,4,5,8). */
+    if (fault==36) {
+        printf("img34 %ux%u: perspective %s error=%d phase=%u x=%d y=%d actual=%08x affine=%u,%u,%u,%u steps=%u max_steps=%u capped=%u\n",w,h,
+            gpu3d.perspective_qualified ? "qualified" : "refused",gpu3d.precision_error,gpu3d.precision_phase,
+            gpu3d.fail_valid ? (int)gpu3d.fail_x : -1,gpu3d.fail_valid ? (int)gpu3d.fail_y : -1,gpu3d.actual,
+            gpu3d.profile.red[1][0],gpu3d.profile.red[1][1],gpu3d.profile.red[1][2],gpu3d.profile.red[1][3],
+#ifdef FX_T34_BEFORE
+            0u,0u,0u);
+#else
+            gpu3d.precision_steps,gpu3d.precision_pixel_steps,gpu3d.precision_capped);
+#endif
+        FULL_CHECK(!e && gpu3d.fullsize_qualified && gpu3d.perspective_qualified && !gpu3d.precision_error &&
+            gpu3d.profile.valid[1] && gpu3d.profile.red[1][1]>gpu3d.profile.red[1][0] && gpu3d.profile.red[1][2]>gpu3d.profile.red[1][1]);
+    }
+    /* fx-t34 (img34 1325-1331): the cancelled gate's profile records were
+     * all valid=0, because the profile ran after the gate. It now runs
+     * first: all six kinds are recorded before the cancellation, which
+     * still refuses the attempt as -EINTR with nothing lost. */
+    if (fault==37) {
+        printf("img34 cancel %ux%u: error=%d precision=%d phase=%u samples=%u profile=",w,h,e,
+            gpu3d.precision_error,gpu3d.precision_phase,gpu3d.precision_samples);
+        for (unsigned kind=0;kind<SAVAGE3D_PROFILE_KINDS;kind++) printf("%u",gpu3d.profile.valid[kind]);
+        printf("\n");
+        FULL_CHECK(cancelled3d && e==-EINTR && gpu3d.precision_error==-EINTR && !gpu3d.perspective_qualified &&
+            gpu3d.precision_phase==1 && gpu3d.precision_samples>=164 && gpu3d.precision_samples<200 && !gpu3d.lost && !test_engine.quarantined && !gpu3d.profile.error);
+        for (unsigned kind=0;kind<SAVAGE3D_PROFILE_KINDS;kind++) FULL_CHECK(gpu3d.profile.valid[kind]);
+    }
+    cancelled3d=false;
     if (fault==7) FULL_CHECK(e==-EIO && gpu3d.lost && test_engine.quarantined && gpu3d.guard_offset==gpu3d.heap.first+508);
     if (fault>=8 && fault<=13) FULL_CHECK(!gpu3d.perspective_qualified && gpu3d.precision_error==-EILSEQ && !gpu3d.lost && gpu3d.fullsize_qualified);
     if (!fault || fault==19 || fault==20) FULL_CHECK(gpu3d.perspective_qualified && gpu3d.precision_samples && qualification_yields3d);
@@ -293,6 +335,9 @@ static void fullsize3d(unsigned w,unsigned h,unsigned fault)
             fault==30 ? "colour bias -3" : fault==34 ? "span reciprocal" : "position -0.375 px",
             gpu3d.perspective_qualified ? "qualified" : "refused",gpu3d.precision_error,gpu3d.precision_phase,
             gpu3d.fail_valid ? (int)gpu3d.fail_x : -1,gpu3d.fail_valid ? (int)gpu3d.fail_y : -1,gpu3d.actual);
+#ifndef FX_T34_BEFORE
+        printf("img31 steps=%u max_steps=%u capped=%u\n",gpu3d.precision_steps,gpu3d.precision_pixel_steps,gpu3d.precision_capped);
+#endif
 #ifndef FX_T31_BEFORE
         for (unsigned kind=0;kind<SAVAGE3D_PROFILE_KINDS;kind++) {
             printf("img31 profile kind=%u valid=%u red=",kind,gpu3d.profile.valid[kind]);

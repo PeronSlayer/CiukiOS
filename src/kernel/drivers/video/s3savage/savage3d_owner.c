@@ -140,8 +140,15 @@ static const char *optional_reason;
 static unsigned checkpoint_count;
 static uint64_t probe_now(void)
 { return pending_engine->io.now_us(pending_engine->io.ctx); }
+/* fx-t34 (T23 img34, 640x480 fullsize_prepare: elapsed 556419 us, of
+ * which 511255 us in 30 yields, error=-110 budget_phase): building the
+ * scratch services and the gate textures is finite host work with no
+ * engine access, like the reference and compare slices. At P_IDLE during
+ * logon its scheduler latency, not the work, spent the 500 ms hardware
+ * phase allowance and refused the 640x480 gates. */
+static bool preparing;
 static bool cpu_work(void)
-{ return device.probe_work.kind==SAVAGE3D_PROBE_REFERENCE || device.probe_work.kind==SAVAGE3D_PROBE_COMPARE; }
+{ return preparing || device.probe_work.kind==SAVAGE3D_PROBE_REFERENCE || device.probe_work.kind==SAVAGE3D_PROBE_COMPARE; }
 static uint64_t probe_credit(uint64_t now)
 { return cpu_credit+(cpu_active ? now-cpu_started : 0); }
 static int probe_check(void)
@@ -888,10 +895,11 @@ static int fullsize_diagnostic(struct render3d_service **scratch)
     if (*scratch) { (void)render3d_close(*scratch); host_free(0,*scratch); *scratch=0; }
     struct render3d_service *reference=0;
     probe_phase(0,"fullsize_prepare",0,true,0);
-    device.fullsize_testing=true;
+    device.fullsize_testing=true; preparing=true;
     int e=scratch_create(scratch,device.mode_width,device.mode_height,true,true);
     device.fullsize_testing=false;
     if (!e) e=scratch_create(&reference,device.mode_width,device.mode_height,true,false);
+    preparing=false;
     probe_phase(0,"fullsize_prepare",0,false,e);
     if (!e) {
         device.consumer=*scratch;
@@ -911,16 +919,20 @@ static int fullsize_diagnostic(struct render3d_service **scratch)
         full_sample ? (int)device.fail_x : -1,full_sample ? (int)device.fail_y : -1);
     /* fx-t31: allowance= is the envelope's final channel allowance (one
      * level, savage-fullsize-admission.md round 2). */
-    klog("[3d] precision result=%s error=%d delta_q16=%u filter_bits=%u lod_delta_q8=16 allowance=%u phase=%u samples=%u levels0=%u levels1=%u expected=%08x actual=%08x x=%d y=%d",
+    /* fx-t34: steps/max_steps are the oracle's work (6.0 us per step on
+     * the T23, savage3d_precision.h); capped=1 names a refusal ended by a
+     * step bound rather than an exhausted search. */
+    klog("[3d] precision result=%s error=%d delta_q16=%u filter_bits=%u lod_delta_q8=16 allowance=%u phase=%u samples=%u levels0=%u levels1=%u expected=%08x actual=%08x x=%d y=%d steps=%u max_steps=%u capped=%u",
         device.perspective_qualified ? "qualified" : "refused",device.precision_error,
         device.sample_delta_q16,device.filter_fraction_bits,1u /* PRECISION_COLOR_ALLOWANCE, savage3d_precision.h */,device.precision_phase,device.precision_samples,
         device.measured_filter_levels[0],device.measured_filter_levels[1],device.expected,device.actual,
-        precision_sample ? (int)device.fail_x : -1,precision_sample ? (int)device.fail_y : -1);
+        precision_sample ? (int)device.fail_x : -1,precision_sample ? (int)device.fail_y : -1,
+        device.precision_steps,device.precision_pixel_steps,(unsigned)device.precision_capped);
     /* fx-t31 review: the hardware sampling profile (savage3d.c
      * precision_profile): row 0 red at x= for the perspective ramp, the
      * affine ramp, the mip-level texture (red=16*LOD+8) and the texel-centre
      * pattern. Evidence for the next trial, never a decision input. */
-    static const char *const kinds[SAVAGE3D_PROFILE_KINDS]={"perspective","affine","mip","centre"};
+    static const char *const kinds[SAVAGE3D_PROFILE_KINDS]={"perspective","affine","mip","centre","mip_persp","mip_nearest"};
     const struct savage3d_precision_profile *pf=&device.profile;
     for (unsigned kind=0;kind<SAVAGE3D_PROFILE_KINDS;kind++) {
         char xs[SAVAGE3D_PROFILE_POINTS*5],reds[SAVAGE3D_PROFILE_POINTS*4]; unsigned nx=0,nr=0;
@@ -944,10 +956,11 @@ static int attachment_diagnostic(struct render3d_service **scratch,bool depth24)
     if (*scratch) { (void)render3d_close(*scratch); host_free(0,*scratch); *scratch=0; }
     struct render3d_service *reference=0;
     probe_phase(0,prepare,0,true,0);
-    device.depth24_testing=depth24; device.color565_testing=!depth24; device.fullsize_testing=true;
+    device.depth24_testing=depth24; device.color565_testing=!depth24; device.fullsize_testing=true; preparing=true;
     int e=scratch_create(scratch,device.mode_width,device.mode_height,true,true);
     device.fullsize_testing=false;
     if (!e) e=scratch_create(&reference,device.mode_width,device.mode_height,true,false);
+    preparing=false;
     probe_phase(0,prepare,0,false,e);
     if (!e) {
         device.consumer=*scratch;
@@ -1157,6 +1170,7 @@ static void qualification(void)
                     device.expected=device.actual=device.guard_offset=0; device.fullsize_us=0;
                     device.fail_x=device.fail_y=0; device.fail_valid=false;
                     device.precision_error=0; device.precision_phase=device.precision_samples=0;
+                    device.precision_steps=device.precision_pixel_steps=0; device.precision_capped=false;
                     device.fullsize_qualified=device.perspective_qualified=device.depth24_qualified=device.color565_qualified=false;
                     (void)fullsize_diagnostic(&scratch);
                     bool more=optional_contained("fullsize");
