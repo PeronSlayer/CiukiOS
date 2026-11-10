@@ -33,6 +33,10 @@ const struct render3d_backend *savage3d_backend(void);
 #define SAVAGE3D_PROBE_TOTAL_US 20000000u
 #define SAVAGE3D_PROBE_CLIENT_US 5000000u
 #define SAVAGE3D_PROBE_PHASE_US 500000u
+/* fx-t34: a probe yield shorter than this is scheduler latency and does not
+ * spend a hardware phase allowance (T23 528d22de: 38 yields, 13.6 ms each
+ * on average); a longer gap is contention and still counts. */
+#define SAVAGE3D_PROBE_YIELD_CREDIT_US 100000u
 #define SAVAGE3D_PROBE_MARKER_US 1000000u
 /* img25 BEGIN waited 3.244 s in VFS. Keep CLEAR's separate 1 s reserve
  * inside the attempt; this never authorizes a failed BEGIN. */

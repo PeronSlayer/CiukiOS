@@ -215,8 +215,9 @@ class RenderTests(unittest.TestCase):
         # fx-t30: 61 the img30 cached minimum whose first checkpoint yields
         # 86 ms to a loading game (qualified; the 50 ms bound is engine time).
         # fx-t34: 62 the img34 640x480 fullsize_prepare whose 30 yields at
-        # P_IDLE took 511 ms (qualified; preparation is CPU work).
-        for variant in range(1,63):
+        # P_IDLE took 511 ms (qualified; preparation is CPU work); 63 the
+        # 528d22de 1024x768 minimum whose 38 yields took 515 ms (qualified).
+        for variant in range(1,64):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.

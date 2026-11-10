@@ -80,6 +80,12 @@ static unsigned yields61,revalidate_records61;
  * first 30 yields of every gate preparation 17042 us of scheduler latency
  * (511255/30) and 100 us of CPU per clock read. */
 static bool prepare62;
+/* fx-t34 (T23 528d22de 1024x768 minimum: 553612 us, 38 yields of 515461 us
+ * in all, engine 550 us, -110 budget_phase): variant 63 gives the minimum
+ * 420 ms of its own work and charges its yield 99 ms of scheduler latency
+ * (519 ms in all: refused before the fix, qualified after). */
+static bool minimum63;
+static unsigned minimum_yields63,minimums63;
 static unsigned prepare_yields62,max_prepare_yields62,refusals62,prepares62;
 static uint64_t yield_started61;
 static struct task worker_task3;
@@ -145,6 +151,7 @@ void task_yield(void)
     if (variant3==62 && prepare62 && prepare_yields62<30) {
         now3+=17042; if (++prepare_yields62>max_prepare_yields62) max_prepare_yields62=prepare_yields62;
     }
+    if (variant3==63 && minimum63 && minimum_yields63<38) { now3+=99000; minimum_yields63++; }
     if (variant3==61 && minimum_calls3>=2) { yield_started61=now3; now3+=86474; yields61++; }
     if ((variant3==15 || variant3==16) && size_of(THREE_KEY)) now3+=variant3==15 ? 600000 : SAVAGE3D_PROBE_TOTAL_US;
     if (variant3>=49 && variant3<=56 && observed3 && observed3->probe_work.kind) now3+=2000;
@@ -327,6 +334,12 @@ void klog(const char *fmt,...)
     if (variant3==62 && strstr(line,"phase=optional_refused")) refusals62++;
     if (variant3==62 && strstr(line,"[3d] probe result=")) assert(strstr(line,"result=qualified") && strstr(line,"marker=clear"));
     if (strstr(line,"phase=minimum index=0 state=begin")) minimum_started3++;
+    if (variant3==63 && strstr(line,"phase=minimum index=")) {
+        minimum63=strstr(line,"state=begin")!=0;
+        if (minimum63) { minimum_yields63=0; now3+=420000; } /* the phase's own work: 420 ms, under the 500 ms allowance */
+        else { assert(strstr(line,"error=0")); minimums63++; }
+    }
+    if (variant3==63 && strstr(line,"[3d] probe result=")) assert(strstr(line,"result=qualified") && strstr(line,"marker=clear"));
     if ((variant3==5 || variant3==11) && strstr(line,"[3d] probe result=")) assert(strstr(line,"marker=unknown"));
     if (!strstr(line," cost=") && !strstr(line," cost_") && (strstr(line,"d24s8") || strstr(line,"D24S8"))) d24_logs3++;
     if (variant3==42 && strstr(line," cost=")) {
@@ -843,13 +856,17 @@ int main(int argc,char **argv)
         goto teardown;
     }
     bool admitted=variant3==21 || variant3==22 || variant3==23 || variant3==24 || variant3==25 || variant3==26 ||
-        variant3==28 || variant3==29 || variant3==37 || variant3==38 || (variant3>=39 && variant3<=56) || variant3==61 || variant3==62;
+        variant3==28 || variant3==29 || variant3==37 || variant3==38 || (variant3>=39 && variant3<=56) || variant3==61 || variant3==62 || variant3==63;
     assert(!locked3 && !prepared3 && engine3.render3d_qualified==admitted);
     if (variant3==62) {
         /* Nine preparations (three modes, full-size, D24/S8, RGB565), each
          * with the T23's 30 slow yields, and no optional gate refused. */
         assert(prepares62==9 && max_prepare_yields62==30 && !refusals62);
         puts("fx-t34 img34: gate preparation yields are scheduler latency, not a hardware phase overrun PASS");
+    }
+    if (variant3==63) {
+        assert(minimums63>=1 && minimum_yields63>=1);
+        printf("fx-t34 528d22de: minimum-phase yields are scheduler latency, not engine time (%u yields) PASS\n",minimum_yields63);
     }
     if (variant3==21) {
         assert(prepare_ok3 && minimum_started3 && !page_live3);

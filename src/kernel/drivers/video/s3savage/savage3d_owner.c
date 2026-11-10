@@ -220,6 +220,20 @@ static int probe_checkpoint(void *ctx)
         if (cpu_work() && !cpu_active) {
             cpu_credit+=resumed-now;
             phase_deadline=resumed+SAVAGE3D_PROBE_PHASE_US;
+        } else if (phase_deadline!=UINT64_MAX) {
+            /* fx-t34 (T23 528d22de, 1024x768 minimum: 553612 us elapsed, of
+             * which 515461 us in 38 yields at P_IDLE during logon, -110
+             * budget_phase, marker retained, 2D off at the next boot; its
+             * engine time was 550 us): the time this checkpoint gave away
+             * is scheduler latency, not engine time. A hung engine stalls
+             * the probe's own register reads and waits, which still spend
+             * the allowance; the 20 s total budget still stops a hang.
+             * Only a gap below SAVAGE3D_PROBE_YIELD_CREDIT_US is ordinary
+             * scheduler latency; a longer one (boot contention, owner variant
+             * 28's deferral; a frozen system, variant 15) still spends the
+             * allowance and keeps those outcomes. */
+            uint64_t gap=resumed-now;
+            if (gap<SAVAGE3D_PROBE_YIELD_CREDIT_US) phase_deadline+=gap;
         }
         next_yield=resumed+1000;
     }
