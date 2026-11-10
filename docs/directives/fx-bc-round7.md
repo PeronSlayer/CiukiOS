@@ -1,0 +1,53 @@
+# fx-bc round 7: remaining network and DOS rows (owner away 2026-11-11 to 11-13)
+
+- **Written:** 2026-11-10 22:45 by the lead.
+- **Owner decision 2026-11-10 22:23:** no hardware image until he returns; use the two days to complete the
+  missing features, so that the image he receives is complete and working. Lanes follow `fx-bc.md`
+  (research the Windows 98 behaviour, implement completely, write host tests that fail on the old code,
+  run toolkit frames through the real toolkit, compile for i686, add ABI oracle rows, update the inventory row).
+- **Base:** `wt/beta-img34it` at `571800816` or later. Each lane has its own worktree.
+
+## Lane `nw3` (worktree `../CiukiOS-wt-fx-bc-nw3`)
+
+Inventory rows NW-13 and FM-36 (`docs/design/os-feature-inventory.md`). Their remaining text:
+
+1. **NetBIOS API for programs and games (NW-13).** "General game NetBIOS APIs and resolver-side WINS remain
+   open."
+   - The Win32 `Netbios()` NCB interface in `netapi32`: NCBADDNAME/ADDGRNAME/DELNAME, NCBCALL/LISTEN/SEND/RECV/
+     HANGUP, NCBDGSEND/DGRECV/BCST, NCBASTAT (including the adapter MAC that programs read), NCBENUM,
+     NCBRESET and NCBCANCEL, with async post routines and events. It must run over the existing NetBIOS-over-TCP
+     (RFC 1001/1002) name, session and datagram services in `apps/netshare/`.
+   - The DOS INT 5Ch NetBIOS interface for DOS VMs, as Windows 98 VNETBIOS provides it, with the same
+     services and NCB semantics.
+   - The resolver-side WINS client (H-node order: WINS, broadcast, LMHOSTS) for name queries.
+   - Sources: the IBM NetBIOS Application Development Guide, RFC 1001/1002, Microsoft `Netbios` documentation,
+     Wine `dlls/netapi32/netbios.c` and Samba `nmbd`.
+2. **Map Network Drive remainder (FM-36):**
+   - volume-space queries over SMB (`GetDiskFreeSpace(Ex)` on a mapped drive and on a UNC root, from
+     TRANS2_QUERY_FS_INFORMATION) instead of the explicit failure;
+   - the prompt for an unmapped UNC path that needs credentials;
+   - the persistent per-user password cache (Windows 98 `.PWL` behaviour: remember a password, unlocked at
+     logon, cleared on request);
+   - the remaining metadata, volume and section APIs named in the row.
+   - Sources: MS-CIFS/MS-SMB, Wine `mpr`.
+
+## Lane `dos2` (worktree `../CiukiOS-wt-fx-bc-dos2`)
+
+Inventory row DOS-3. Its remaining items:
+- **Protected system-range and provenance interface** for PIF settings, as named in the row.
+- **The Suggest MS-DOS mode / Configuration wizard** of the MS-DOS mode Advanced settings, in CiukiDOS
+  naming: never "MS-DOS mode" in the UI. The wizard proposes CONFIG/AUTOEXEC options (EMS, mouse, CD-ROM,
+  disk cache, sound driver lines) from the program and the machine, as Windows 98 `APPS.INF` and its
+  wizard do.
+- **Complete foreign custom PIF records:** read and write every Windows 9x PIF section (the 386 Enhanced,
+  Windows 286, Windows NT 3.1/4.0 sections and the Windows 98 VMM sections) with round-trip preservation of
+  unknown sections.
+- **Private AUTOEXEC PATH discovery:** the program's PATH as Windows 98 derives it.
+- Sources: the Windows 98 Resource Kit (`build/rskt`, read only, never copied into tracked files), Microsoft
+  KB articles on PIF and `APPS.INF`, and the published PIF format descriptions.
+
+## For both lanes
+
+- No QEMU, no image builds, no commits, no helper agents.
+- Run long suites with `nice -n 19`.
+- Report in `build/codex/fx-bc-<lane>.md`, including the checks the lead should run in QEMU.
