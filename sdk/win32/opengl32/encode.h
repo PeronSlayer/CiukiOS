@@ -170,6 +170,20 @@ static inline int gl_hw_scissor_full(const struct sw_state *s) {
   return !s->scissor || (s->box[0]<=0 && s->box[1]<=0 &&
     (int64_t)s->box[0]+s->box[2]>=s->width && (int64_t)s->box[1]+s->box[3]>=s->height);
 }
+/* fx-q3-savage: the GL scissor box (window coordinates, bottom-left origin)
+ * clipped to the target and turned into the wire's top-left rectangle, as
+ * Mesa 7.11.2 savageioctl.c clips it before savageIntersectClipRects. Zero
+ * when the box covers no pixel. */
+static inline int gl_hw_scissor_rect(const struct sw_state *s,struct ciuki_r3d_scissor *out) {
+  int64_t x0=s->box[0]>0 ? s->box[0] : 0,y0=s->box[1]>0 ? s->box[1] : 0;
+  int64_t x1=(int64_t)s->box[0]+(s->box[2]>0 ? s->box[2] : 0);
+  int64_t y1=(int64_t)s->box[1]+(s->box[3]>0 ? s->box[3] : 0);
+  if (x1>(int64_t)s->width) x1=s->width;
+  if (y1>(int64_t)s->height) y1=s->height;
+  if (x1<=x0 || y1<=y0) return 0;
+  *out=(struct ciuki_r3d_scissor){(uint32_t)x0,(uint32_t)(s->height-y1),(uint32_t)(x1-x0),(uint32_t)(y1-y0)};
+  return 1;
+}
 static inline int gl_hw_clamp_interior(const struct ciuki_r3d_caps *caps,const struct gl_hw_command *g,unsigned unit) {
   const struct sw_texture *t=g->state.unit[unit].texture;
   unsigned margin=caps->sampling_features&CIUKI_R3D_PROJECTIVE_BILINEAR ? CIUKI_R3D_SAMPLE_DELTA_Q16/2 : 0;
@@ -201,10 +215,18 @@ static int gl_hw_encode(const struct ciuki_r3d_caps *caps, const struct gl_hw_co
     unsigned depth, unsigned copy, struct render3d_request *out) {
   const struct sw_state *s = &g->state;
   *out = (struct render3d_request){0};
+  /* fx-q3-savage: a partial scissor needs the device's wire v4 scissor. */
+  struct ciuki_r3d_scissor box={0};
+  int scissored=!gl_hw_scissor_full(s);
+  if (scissored && (!(caps->features&CIUKI_R3D_SCISSOR) || !gl_hw_scissor_rect(s,&box))) return -1;
+  /* Owner decision 2026-11-10 (AGENTS.md Driver method): a device that
+   * reports trusted sampling draws any vertex of the wire ranges, as Mesa
+   * sends it; the sample-space envelopes stay with the other devices. */
+  const int trusted=(caps->sampling_features&CIUKI_R3D_TRUSTED_SAMPLING)!=0;
   if (!s->width || !s->height || s->width > R3D_MAX_SIZE || s->height > R3D_MAX_SIZE ||
       g->count > caps->max_vertices || g->count>R3D_VERTICES || g->count % 3 ||
       (s->rgb565 && !(caps->color_formats&CIUKI_R3D_RGB565)) ||
-      s->color_disabled || s->color2 || s->color_mask != UINT32_MAX || !gl_hw_scissor_full(s) ||
+      s->color_disabled || s->color2 || s->color_mask != UINT32_MAX ||
       (s->depth24 && !(caps->depth_formats&CIUKI_R3D_D24S8)) || s->fog ||
       (g->clear_mask & ~(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT))) return -1;
   out->target = target;
@@ -273,7 +295,7 @@ static int gl_hw_encode(const struct ciuki_r3d_caps *caps, const struct gl_hw_co
         !t->image[0].pixels || (!rgb && !rgba) ||
         (t->wrap_s!=GL_CLAMP_TO_EDGE && t->wrap_s!=GL_REPEAT && t->wrap_s!=GL_CLAMP) ||
         (t->wrap_t!=GL_CLAMP_TO_EDGE && t->wrap_t!=GL_REPEAT && t->wrap_t!=GL_CLAMP) ||
-        !gl_hw_clamp_interior(caps,g,u) ||
+        (!trusted && !gl_hw_clamp_interior(caps,g,u)) ||
         (t->mag!=GL_NEAREST && t->mag!=GL_LINEAR) ||
         (t->min!=GL_NEAREST && t->min!=GL_LINEAR && t->min!=GL_NEAREST_MIPMAP_NEAREST &&
          t->min!=GL_NEAREST_MIPMAP_LINEAR && t->min!=GL_LINEAR_MIPMAP_NEAREST && t->min!=GL_LINEAR_MIPMAP_LINEAR) ||
@@ -303,6 +325,7 @@ static int gl_hw_encode(const struct ciuki_r3d_caps *caps, const struct gl_hw_co
     out->flags|=R3D_DEPTH_TEST; out->depth=depth; out->state.depth_func=R3D_ALWAYS;
   }
   if (!out->flags) return -1;
+  if (scissored) { out->flags|=CIUKI_R3D_SCISSOR; out->scissor=box; }
   for (unsigned i = 0; i < g->count; i++) {
     const struct sw_vertex *v = &g->vertices[i];
     struct render3d_vertex *r = &out->vertices[i];
@@ -318,7 +341,9 @@ static int gl_hw_encode(const struct ciuki_r3d_caps *caps, const struct gl_hw_co
     r->color = (unsigned)v->color[3] << 24 | (unsigned)v->color[0] << 16 |
                (unsigned)v->color[1] << 8 | (unsigned)v->color[2];
     for (unsigned unit=0;unit<2;unit++) if (out->flags & (unit ? R3D_TEXTURE1 : R3D_TEXTURED)) {
-      bool precise=gl_hw_projective_bilinear(caps,g,i-i%3,unit);
+      bool precise=trusted || gl_hw_projective_bilinear(caps,g,i-i%3,unit);
+      /* Shared reciprocal-W normalization and REPEAT rebasing (exact). */
+      bool normalized=precise && (caps->sampling_features&(CIUKI_R3D_PROJECTIVE_BILINEAR|CIUKI_R3D_TRUSTED_SAMPLING));
       if (v->qw[unit] < (precise ? 1 : 4096) || v->qw[unit] > 268435456) return -1;
       if (!precise && (v->qw[unit]&15)) return -1;
       /* Even a sub-Q16 difference can choose a different nearest texel.
@@ -331,7 +356,7 @@ static int gl_hw_encode(const struct ciuki_r3d_caps *caps, const struct gl_hw_co
       int64_t tq = (int64_t)v->uv[unit][1] * 1048576;
       if (!precise && (uq % v->qw[unit] || tq % v->qw[unit])) return -1;
       int64_t u = uq / v->qw[unit], t = tq / v->qw[unit];
-      if (precise && (caps->sampling_features&CIUKI_R3D_PROJECTIVE_BILINEAR)) {
+      if (normalized) {
         u-=gl_hw_uv_base(g,i-i%3,unit,0); t-=gl_hw_uv_base(g,i-i%3,unit,1);
       }
       if (u < -16*65536 || u > 16*65536 || t < -16*65536 || t > 16*65536) return -1;
@@ -341,10 +366,12 @@ static int gl_hw_encode(const struct ciuki_r3d_caps *caps, const struct gl_hw_co
       if (unit) { out->uv1[i][0]=(int32_t)u; out->uv1[i][1]=(int32_t)t; }
       else { r->u=(int32_t)u; r->v=(int32_t)t; }
       unsigned rw=((unsigned)v->qw[unit]+(precise ? 8 : 0))/16;
-      if (precise && (caps->sampling_features&CIUKI_R3D_PROJECTIVE_BILINEAR)) {
+      if (normalized) {
         unsigned hi=0;
         for (unsigned j=i-i%3;j<i-i%3+3;j++) if ((unsigned)g->vertices[j].qw[unit]>hi) hi=g->vertices[j].qw[unit];
         rw=(unsigned)(((uint64_t)(unsigned)v->qw[unit]*16777216+hi/2)/hi);
+        /* The wire's reciprocal W is [1/256,256]: a W ratio over 65536. */
+        if (rw<256) return -1;
       }
       if (unit && v->qw[unit]!=v->qw[0]) return -1;
       r->rhw=rw;

@@ -250,6 +250,12 @@ int render3d_scalar_probe_pixel(const struct render3d_request *q,struct render3d
     if (q->flags&R3D_DEPTH_WRITE) *depth=z;
     return 0;
 }
+/* fx-q3-savage: the wire v4 scissor rectangle (target pixels, top-left). */
+static bool scissored(const struct render3d_request *q, unsigned x, unsigned y)
+{
+    const struct ciuki_r3d_scissor *b=&q->scissor;
+    return (q->flags&R3D_SCISSOR) && (x<b->x || y<b->y || x-b->x>=b->width || y-b->y>=b->height);
+}
 static void triangle(const struct render3d_request *q, struct render3d_resource *const r[R3D_REFS],
                      struct render3d_job *j, const struct render3d_host *host, uint64_t start, bool sampled)
 {
@@ -276,6 +282,7 @@ static void triangle(const struct render3d_request *q, struct render3d_resource 
         if (sampled && x>left && !(x%64) && host && host->now_us(host->ctx)-start>=1000) {
             j->row=y; j->column=x; return;
         }
+        if (scissored(q,x,y)) continue;
         int64_t px=((int64_t)x<<16)+32768, py=((int64_t)y<<16)+32768;
         int64_t a=edge(&v[1],&v[2],px,py), b=edge(&v[2],&v[0],px,py), c=edge(&v[0],&v[1],px,py);
         if (a<0 || b<0 || c<0 || (!a && !top_left(&v[1],&v[2])) ||
@@ -363,6 +370,7 @@ static int scalar_slice(const struct render3d_request *q, struct render3d_resour
               if (sampled && y%16 && y!=r[0]->height-1) continue;
               if (y>j->row && host && host->now_us(host->ctx)-start>=1000) { end=y; break; }
               for (unsigned x=0;x<r[0]->width;x++) {
+                if (scissored(q,x,y)) continue;
                 if (q->flags&R3D_CLEAR_COLOR) ((uint32_t *)r[0]->shadow)[y*r[0]->width+x]=
                     r[0]->kind==R3D_COLOR565 ? render3d_expand565(render3d_pack565(q->clear_color)) : q->clear_color;
                 if (r[1] && r[1]->kind==R3D_D24S8) {

@@ -46,6 +46,26 @@ int savage3d_triangle_packet(const struct render3d_vertex v[3], uint32_t words[2
 }
 /* Owner decision 2026-11-10: off by default (diagnostic only). */
 bool savage3d_precision_gate;
+static uint32_t texture_pool_bytes(void *owner);
+/* fx-q3-savage: Mesa 7.11.2 savage_xmesa.c 424-434 advertises
+ * driCalculateMaxTextureLevels(heaps, ..., 4 bytes per texel, log2 11
+ * (2048x2048), no 3D/cube/rect, 12 mipmaps at once, GL_FALSE, 0), and
+ * Mesa 7.7 dri/common/texmem.c fill_in_maximums/get_max_size picks the
+ * largest power of two whose whole mip chain (texels_this_map_size:
+ * 4/3 of level 0, 4 bytes per texel, rounded to the heap granularity)
+ * fits once per texture unit (MaxTextureUnits 2 on Savage4 and later) in
+ * the card heap. CiukiOS's tiled layout and wire stop at 1024 (R3D_MIPS),
+ * and the f7-11 qualified 256 stays the floor: texture_reserve pins both
+ * bound textures and evicts the others, as before. */
+uint32_t savage3d_texture_limit(uint32_t pool)
+{
+    for (unsigned log2=SAVAGE3D_TEXTURE_LOG2_MAX;log2>8;log2--) {
+        uint64_t texels=((((uint64_t)1<<(2*log2))*4+2)/3);
+        uint64_t bytes=(texels*4+4095)&~(uint64_t)4095;
+        if ((uint64_t)pool/bytes>=2) return 1u<<log2;
+    }
+    return 256;
+}
 static unsigned texture_bpp(const struct render3d_resource *r)
 { return r->format==R3D_RGB565 || r->format==R3D_ARGB4444 ? 2 : 4; }
 static uint32_t mip_size(unsigned w,unsigned h,unsigned bpp)
@@ -601,8 +621,12 @@ static int validate(void *device,const struct render3d_request *q,struct render3
         d->heap.first>UINT32_MAX-d->heap.bytes || (d->heap.first&4095u) || (d->heap.bytes&4095u) ||
         (uint64_t)d->heap.first+d->heap.bytes>16u*1024*1024 || d->heap.bytes<=SAVAGE3D_TEXTURE_MIN ||
         (d->texture_bytes && ((d->texture_bytes&4095u) || d->texture_bytes<SAVAGE3D_TEXTURE_MIN || d->texture_bytes>=d->heap.bytes)) ||
-        !q || !r || !q->flags || (q->flags&~R3D_ALL_FEATURES) ||
+        !q || !r || !q->flags || (q->flags&~R3D_WIRE_FEATURES) ||
         render3d_validate_state(q) || q->count>(fullsize(d) ? R3D_VERTICES : 3u) || q->count%3 || !extent(d,r[0]) || (r[0]->kind!=R3D_COLOR && r[0]->kind!=R3D_COLOR565)) return -EINVAL;
+    if ((q->flags&R3D_SCISSOR) ? !q->scissor.width || !q->scissor.height ||
+        q->scissor.x>=r[0]->width || q->scissor.y>=r[0]->height ||
+        q->scissor.width>r[0]->width-q->scissor.x || q->scissor.height>r[0]->height-q->scissor.y :
+        (q->scissor.x || q->scissor.y || q->scissor.width || q->scissor.height)) return -EINVAL;
     for (unsigned i=0;i<R3D_REFS;i++) if (r[i]) {
         if (!extent(d,r[i])) return -EINVAL;
         for (unsigned j=0;j<i;j++) if (r[j] && r[i]!=r[j] && overlaps((struct render3d_extent){r[i]->offset,r[i]->reserved},
@@ -628,7 +652,7 @@ static int validate(void *device,const struct render3d_request *q,struct render3
     if ((q->flags&R3D_STENCIL_TEST) && q->state.alpha_test) R3D_REFUSE();
     for (unsigned stage=0;stage<2;stage++) if (q->flags&(stage ? R3D_TEXTURE1 : R3D_TEXTURED)) {
         const struct render3d_resource *t=r[stage ? 4 : 2];
-        unsigned limit=d->perspective_qualified || d->fullsize_testing ? 256 : 64;
+        unsigned limit=d->perspective_qualified || d->fullsize_testing ? savage3d_texture_limit(texture_pool_bytes(d)) : 64;
         if (t->width>limit || t->height>limit) R3D_REFUSE();
         /* DECAL of alpha-only textures has no GL-defined hardware meaning. */
         if (q->state.sampler[stage].combine==R3D_DECAL && t->format==R3D_A8) R3D_REFUSE();
@@ -778,22 +802,45 @@ static int guards_sample(struct savage3d_device *d,const struct render3d_resourc
     }
     return 0;
 }
+/* fx-q3-savage: a runtime transfer slice that reached SAVAGE3D_READBACK_US
+ * keeps its progress in r->transferred and answers -EAGAIN (back-pressure):
+ * render3d keeps the job queued, or the READ is retried, and the next slice
+ * resumes. T23 982b2c54: the first Quake III job had to upload a 640x480
+ * colour and D24S8 attachment (614400 aperture writes, uploads=2
+ * upload_pixels=614400) under the one 200 ms bound; the timeout failed the
+ * context and opengl32 took it as a permanent loss. Qualification keeps
+ * its own budgets and errors. */
+static bool runtime_job(const struct savage3d_device *d)
+{ return !d->probing && !d->fullsize_testing && !d->depth24_testing && !d->color565_testing && !d->probe_checkpoint; }
+static int transfer_slice(struct savage3d_device *d,struct render3d_resource *r,unsigned done,int e)
+{
+    if (e!=-ETIMEDOUT || !runtime_job(d) || !d->readback_until ||
+        d->engine->io.now_us(d->engine->io.ctx)<d->readback_until) return e;
+    d->engine->io.drain(d->engine->io.ctx);
+    r->transferred=done; d->transfer_slices++;
+    return -EAGAIN;
+}
 static int upload(struct savage3d_device *d,struct render3d_resource *r,const struct render3d_request *q)
 {
     /* Resident runtime attachments are already in VRAM: no per-job reads. */
     if (r->resident) return q ? 0 : guards(d,r,false);
-    int e=guards(d,r,true); if (e) return e;
-    /* A job whose first engine operation overwrites the whole attachment (a
-     * complete clear, or the copy into the linear target) never uploads the
-     * previous contents: a frame that starts with a full clear is GPU-only. */
-    if (q && r->kind!=R3D_TEXTURE && initialized_by(q,r)) { r->resident=true; d->upload_skips++; return 0; }
-    if (q && r->kind!=R3D_TEXTURE) { d->uploads++; d->upload_pixels+=r->width*r->height; }
+    unsigned done=r->transferred,n=0;
+    int e=0;
+    if (!done) {
+        e=guards(d,r,true); if (e) return e;
+        /* A job whose first engine operation overwrites the whole attachment (a
+         * complete clear, or the copy into the linear target) never uploads the
+         * previous contents: a frame that starts with a full clear is GPU-only. */
+        if (q && r->kind!=R3D_TEXTURE && initialized_by(q,r)) { r->resident=true; d->upload_skips++; return 0; }
+        if (q && r->kind!=R3D_TEXTURE) { d->uploads++; d->upload_pixels+=r->width*r->height; }
+    }
     unsigned window=0;
     if (r->kind==R3D_COLOR || r->kind==R3D_D16 || r->kind==R3D_D24S8 || r->kind==R3D_COLOR565) {
         e=tile(d,r); if (e) return e;
         unsigned bytes=pixel_bytes(r), pitch=bytes==2 ? 4096 : 8192;
-        for (unsigned y=0;y<r->height;y++) for (unsigned x=0;x<r->width;x++) {
-            e=transfer_window(d,&window); if (e) return e;
+        for (unsigned y=done/r->width;y<r->height;y++) for (unsigned x=y==done/r->width ? done%r->width : 0;x<r->width;x++) {
+            n=y*r->width+x;
+            e=transfer_window(d,&window); if (e) return transfer_slice(d,r,n,e);
             uint32_t value=0; memcpy(&value,(uint8_t *)r->shadow+y*r->pitch+x*(r->kind==R3D_D16 ? 2 : 4),r->kind==R3D_D16 ? 2 : 4);
             if (r->kind==R3D_D16) value=65535-value;
             else if (r->kind==R3D_COLOR565) value=render3d_pack565(value);
@@ -807,10 +854,11 @@ static int upload(struct savage3d_device *d,struct render3d_resource *r,const st
             unsigned pw=tail ? 4 : w<8 ? 8 : w,ph=tail ? 4 : h<8 ? 8 : h;
             uint32_t first; (void)savage3d_mip_offset(r,level,0,0,&first);
             for (unsigned y=0;y<ph;y++) for (unsigned x=0;x<pw;x++) {
+                if (n++<done) continue; /* resumed slice: already written */
                 if (!((y*pw+x)%128) && d->probe_checkpoint && !d->locked) {
                     int e=probe_checkpoint(d); if (e) return e;
                 }
-                e=transfer_window(d,&window); if (e) return e;
+                e=transfer_window(d,&window); if (e) return transfer_slice(d,r,n-1,e);
                 uint32_t off,value=((uint32_t *)((uint8_t *)r->shadow+r->level_offset[level]))[(y%h)*w+x%w];
                 if (tail) off=first+(y*8+x)*bpp;
                 else {
@@ -827,14 +875,15 @@ static int upload(struct savage3d_device *d,struct render3d_resource *r,const st
             at+=mip_size(w,h,bpp); w=w>1 ? w/2 : 1; h=h>1 ? h/2 : 1;
         }
     } else for (unsigned y=0;y<r->height;y++) for (unsigned x=0;x<r->width;x++) {
-        e=transfer_window(d,&window); if (e) return e;
+        if (n++<done) continue;
+        e=transfer_window(d,&window); if (e) return transfer_slice(d,r,n-1,e);
         uint32_t off=y*r->pitch+x*4,value;
         memcpy(&value,(uint8_t *)r->shadow+off,4);
         if (r->kind==R3D_TEXTURE) (void)savage3d_texture_offset(r->width,r->height,x,y,&off);
         if (r->kind==R3D_LINEAR565) { off=y*r->width*2+x*2; value=render3d_pack565(value); }
         memory_write(d,false,base(r)+off,value,pixel_bytes(r));
     }
-    d->engine->io.drain(d->engine->io.ctx); r->resident=true; return 0;
+    d->engine->io.drain(d->engine->io.ctx); r->resident=true; r->transferred=0; return 0;
 }
 static uint32_t descriptor(const struct render3d_resource *r,bool tiled)
 {
@@ -857,13 +906,24 @@ static int copy_resource(struct savage3d_device *d,const struct render3d_resourc
     if (tracing(d)) memcpy(d->evidence.copy_words,words,sizeof(words));
     return packet(d,words,ARRAY_SIZE(words));
 }
-static int clear_resource(struct savage3d_device *d,struct render3d_resource *r,uint32_t value)
+/* fx-q3-savage: the rectangle a clear fills. Linux v6.1 savage_dispatch_clear
+ * fills each clip box (BCI_X_Y(x1,y1), BCI_W_H(x2-x1,y2-y1)); Mesa 7.11.2
+ * savageioctl.c intersects the cliprects with the GL scissor first. */
+static uint32_t clear_xy(const struct render3d_request *q)
+{ return q && (q->flags&R3D_SCISSOR) ? ((q->scissor.y<<16)|q->scissor.x)&0x0fff0fffu : 0; }
+static uint32_t clear_wh(const struct render3d_request *q,const struct render3d_resource *r)
+{
+    return q && (q->flags&R3D_SCISSOR) ? ((q->scissor.height<<16)|q->scissor.width)&0x0fff0fffu :
+        (r->height<<16)|r->width;
+}
+static int clear_resource(struct savage3d_device *d,struct render3d_resource *r,uint32_t value,
+                          const struct render3d_request *q)
 {
     if (r->kind==R3D_COLOR565) value=render3d_pack565(value);
     if (r->kind==R3D_D16) value=65535-value;
     /* RECT + XP/YP, ROP copy, SEND_COLOR, DEST_PBD_NEW. Linux clear and
      * X.Org SAVAGESelectBuffer supply the inline PBD and destination layout. */
-    uint32_t words[]={0x4bcc8c00u,base(r),descriptor(r,true),value,0,(r->height<<16)|r->width};
+    uint32_t words[]={0x4bcc8c00u,base(r),descriptor(r,true),value,clear_xy(q),clear_wh(q,r)};
     return packet(d,words,6);
 }
 /* Linux v6.1 savage_dispatch_clear: BITPLANEWTMASK gates rectangle writes.
@@ -871,11 +931,11 @@ static int clear_resource(struct savage3d_device *d,struct render3d_resource *r,
 static int clear_depth_stencil(struct savage3d_device *d,const struct render3d_request *q,
                               struct render3d_resource *r)
 {
-    if (r->kind==R3D_D16) return clear_resource(d,r,q->clear_depth);
+    if (r->kind==R3D_D16) return clear_resource(d,r,q->clear_depth,q);
     uint32_t mask=(q->flags&R3D_CLEAR_DEPTH) ? 0xffffffu : 0;
     if (q->flags&R3D_CLEAR_STENCIL) mask|=(uint32_t)q->stencil.write_mask<<24;
     int e=setreg(d,0xd7,mask);
-    if (!e) e=clear_resource(d,r,(q->stencil.clear<<24)|(q->clear_depth^0xffffffu));
+    if (!e) e=clear_resource(d,r,(q->stencil.clear<<24)|(q->clear_depth^0xffffffu),q);
     if (!e) e=setreg(d,0xd7,UINT32_MAX);
     return e;
 }
@@ -932,6 +992,16 @@ static int state(struct savage3d_device *d,const struct render3d_request *q,stru
     if (q->flags&R3D_STENCIL_TEST) stencil=alpha_func[st->function]|8u|
         (st->read_mask<<4)|(st->write_mask<<12)|(st->fail<<20)|(st->zfail<<23)|(st->zpass<<26);
     bool d24=r[1] && r[1]->kind==R3D_D24S8;
+    /* fx-q3-savage: Linux v6.1 savage_emit_clip_rect_s4 (savage_state.c
+     * 62-86): DrawCtrl0 (0x35) bits 10-0 / 23-12 = x1 / y1, DrawCtrl1 (0x36)
+     * the inclusive x2-1 / y2-1 (SAVAGE_SCISSOR_MASK_S4 00FFF7FF); Mesa
+     * 7.11.2 savage_3d_reg.h savageRegDrawCtrl0/1. Without a scissor the box
+     * is the whole target, the value every earlier job programmed. */
+    uint32_t sx0=0,sy0=0,sx1=r[0]->width-1,sy1=r[0]->height-1;
+    if (q->flags&R3D_SCISSOR) {
+        sx0=q->scissor.x; sy0=q->scissor.y;
+        sx1=q->scissor.x+q->scissor.width-1; sy1=q->scissor.y+q->scissor.height-1;
+    }
     uint32_t values[]={local,
         ctrl[0],ctrl[1],r[2] ? base(r[2])|2u : base(r[0])|2u,
         r[4] ? base(r[4])|2u : base(r[0])|2u,blend[0],blend[1],desc,
@@ -948,7 +1018,8 @@ static int state(struct savage3d_device *d,const struct render3d_request *q,stru
          * the bounded hardware trial of the alternative. */
         (r[0]->kind==R3D_COLOR565 ? 0 : 0x80000000u)|((base(r[0])>>11)<<8)|
             ((r[0]->width+(r[0]->kind==R3D_COLOR565 ? 63 : 31))>>(r[0]->kind==R3D_COLOR565 ? 6 : 5)),
-        0x800u|(q->state.alpha_ref<<24),(1u<<26)|(r[0]->width-1)|((r[0]->height-1)<<12)|
+        0x800u|(q->state.alpha_ref<<24)|(sx0&0x7ffu)|((sy0<<12)&0xfff000u),
+        (1u<<26)|(sx1&0x7ffu)|((sy1<<12)&0xfff000u)|
         (q->state.alpha_test ? 0x80000000u|((uint32_t)alpha_func[q->state.alpha_func]<<28) : 0),0x1818u,0x4f000000u};
     if (sweeping(d)) {
         if (d->sweep_options&SWEEP_DP_OFF) values[13]&=~0x800u;
@@ -995,20 +1066,31 @@ static int read_resource(struct savage3d_device *d,struct render3d_resource *r)
 {
     if (r->kind==R3D_TEXTURE) return guards(d,r,false);
     int e=aliased(r) ? tile(d,r) : 0; if (e) return e;
-    for (unsigned y=0;y<r->height;y++) {
+    /* fx-q3-savage: a download resumes at the first window it has not read. */
+    unsigned total=r->width*r->height,resume=r->transferred<=total ? r->transferred : 0;
+    for (unsigned y=resume/r->width;y<r->height;y++) {
         /* On-demand downloads publish complete canonical attachments
          * (qualification samples in probe_read, never here). */
-        for (unsigned first=0;first<r->width;first+=128) {
+        for (unsigned first=y==resume/r->width ? resume%r->width : 0;first<r->width;first+=128) {
             /* Runtime download: yield the presenter between windows. */
             if ((y || first) && d->locked && d->job_yield && !d->probe_checkpoint) d->job_yield(d->memory.ctx);
             uint64_t start=d->engine->io.now_us(d->engine->io.ctx);
             unsigned end=first+128; if (end>r->width) end=r->width;
             for (unsigned x=first;x<end;x++) read_pixel(d,r,x,y);
             uint64_t now=d->engine->io.now_us(d->engine->io.ctx);
-            if (now-start>=1000 || (d->readback_until && now>=d->readback_until)) return -ETIMEDOUT;
+            /* A 128-pixel window over 1 ms is a stalled bus (a fault of the
+             * device); reaching the transfer bound is back-pressure: keep
+             * the completed rows and resume in the next slice. */
+            if (now-start>=1000) return -ETIMEDOUT;
+            if (d->readback_until && now>=d->readback_until && y*r->width+end<r->width*r->height)
+                return transfer_slice(d,r,y*r->width+end,-ETIMEDOUT);
         }
     }
-    return guards(d,r,false);
+    /* Every pixel is read; a guard check cut by the bound resumes alone. */
+    e=guards(d,r,false);
+    if (e==-ETIMEDOUT) return transfer_slice(d,r,total,e);
+    r->transferred=0;
+    return e;
 }
 static void quarantine(void *device);
 /* Staged diagnostic samples are taken only under the existing engine claim
@@ -1211,7 +1293,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
     }
     if (!e && (q->flags&R3D_CLEAR_COLOR)) {
         uint32_t before=d->engine->status; started=now_us(d);
-        e=clear_resource(d,r[0],q->clear_color);
+        e=clear_resource(d,r[0],q->clear_color,q);
         trace(d,"clear_color",0x4bcc8c00u,6,before,started,e);
     }
     if (!e && (q->flags&(R3D_CLEAR_DEPTH|R3D_CLEAR_STENCIL))) {
@@ -1342,6 +1424,7 @@ static int download(void *device,struct render3d_resource *r)
     d->readback_until=0;
     if (tile_restore(d,saved_tile)) { quarantine(d); return -EIO; }
     if (!e) { d->failed_phase=0; d->downloads++; d->download_pixels+=r->width*r->height; }
+    else if (e==-EAGAIN) d->failed_phase=0; /* a resumable slice, not a fault */
     return e;
 }
 static bool qualified(void *device,uint32_t generation)
@@ -1509,6 +1592,9 @@ static int probe_read(struct savage3d_device *d,struct render3d_resource *r)
  * D24/S8 components, every stencil bit) or the copy; never a CPU upload. */
 static bool initialized_by(const struct render3d_request *q,const struct render3d_resource *r)
 {
+    /* fx-q3-savage: a scissored clear leaves the pixels outside its box. */
+    if ((q->flags&R3D_SCISSOR) && r->kind!=R3D_LINEAR_COLOR && r->kind!=R3D_LINEAR565 &&
+        (q->scissor.x || q->scissor.y || q->scissor.width<r->width || q->scissor.height<r->height)) return false;
     switch (r->kind) {
     case R3D_COLOR: case R3D_COLOR565: return q->flags&R3D_CLEAR_COLOR;
     case R3D_D16: return q->flags&R3D_CLEAR_DEPTH;
@@ -1630,7 +1716,10 @@ static void query_caps(void *owner,struct ciuki_r3d_caps *out)
         out->sampling_features=CIUKI_R3D_AFFINE_EXACT;
         if (d->perspective_qualified) {
             out->sampling_features|=CIUKI_R3D_PROJECTIVE_BILINEAR;
-            out->max_texture_size=256; out->blend_factors=1023;
+            out->max_texture_size=savage3d_texture_limit(texture_pool_bytes((void *)d)); out->blend_factors=1023;
+            /* Owner decision 2026-11-10 (AGENTS.md Driver method): without the
+             * oracle gate the chip draws what Mesa's savage driver sends. */
+            if (!savage3d_precision_gate) out->sampling_features|=CIUKI_R3D_TRUSTED_SAMPLING;
         }
     }
 }
@@ -1642,12 +1731,12 @@ static uint32_t texture_pool_bytes(void *owner)
 const struct render3d_backend *savage3d_backend(void)
 {
     static const struct ciuki_r3d_caps capabilities={
-        .version=CIUKI_R3D_VERSION,.features=R3D_ALL_FEATURES,.max_size=64,
+        .version=CIUKI_R3D_VERSION,.features=R3D_WIRE_FEATURES,.max_size=64,
         .max_vertices=3,.texture_units=2,.max_texture_size=64,
         .depth_formats=CIUKI_R3D_D16,.color_formats=CIUKI_R3D_ARGB8888,
         .texture_formats=63,.depth_functions=255,.alpha_functions=255,
         .blend_factors=15,.combine_modes=15,.filters=31,.max_pixel_work=4096};
-    static const struct render3d_backend backend={.features=R3D_ALL_FEATURES,.qualified=qualified,
+    static const struct render3d_backend backend={.features=R3D_WIRE_FEATURES,.qualified=qualified,
         .layout=layout,.validate=validate,.enter=enter,.leave=leave,.execute=execute,
         .idle=idle,.quarantine=quarantine,.attach=savage3d_owner_attach,.max_size=64,.detach=detach,
         .texture_pool_bytes=texture_pool_bytes,.capabilities=&capabilities,.query_caps=query_caps,

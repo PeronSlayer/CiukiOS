@@ -2,6 +2,7 @@
  * This layer has no device names/registers. SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
 #include "admission.h"
+#include "minimum.h" /* render3d wire errno (fx-q3-savage back-pressure) */
 struct hw_texture {
   const struct sw_texture *source;
   uint64_t revision, age;
@@ -76,6 +77,10 @@ static const struct gl_hw_driver *driver(void) {
       !d->texture || !d->free_texture || !d->submit || !d->finish)
     return 0;
   return d;
+}
+unsigned gl_hw_waits(void) {
+  const struct gl_hw_driver *d = driver();
+  return d && d->waits ? d->waits() : 0;
 }
 static void clear_scalar(const struct gl_hw_command *q) {
   if (!q->clear_mask) return;
@@ -158,7 +163,25 @@ static int revoked(struct gl_context *c) {
   struct gl_hw_caps caps = {0};
   return !h->driver->query(c->dc, &f, &caps) || caps.generation != h->caps.generation;
 }
-static void fail(struct gl_context *c) { lose(c, !revoked(c)); }
+/* fx-q3-savage (AGENTS.md Driver method: only real faults retire a device).
+ * T23 982b2c54: `[gl] hardware lost site=171 code=-110 permanent=1`, the
+ * submit's wait for the previous job (100 ms) while that job uploaded a
+ * 640x480 colour and D24S8 target, retired Quake III's context for good.
+ * ETIMEDOUT, EAGAIN and EBUSY that survive the provider's bounded retries
+ * are back-pressure: the context is replayed onto RAM and reopened at the
+ * next call. Device loss, quarantine (EIO, ENODEV, ...) stays permanent,
+ * and so does back-pressure that never completes: GL_HW_TRANSIENT_LOSSES
+ * losses without a completed frame or readback in between are a hang. */
+#define GL_HW_TRANSIENT_LOSSES 8u
+static int transient(int code) { return code==-ETIMEDOUT || code==-EAGAIN || code==-EBUSY; }
+static void fail(struct gl_context *c) {
+  int permanent=!revoked(c);
+  if (permanent && transient(loss_code) && c->transient_losses<GL_HW_TRANSIENT_LOSSES) {
+    permanent=0; c->transient_losses++;
+  }
+  if (!permanent) c->losses++;
+  lose(c, permanent);
+}
 /* fx-t34 (T23 a442412b/5dc4dfc5: Quake III's render3d context was lost with
  * 0 triangles and no kernel refusal): the site and code of every loss. */
 #define FAIL(c,e) do { loss_line=__LINE__; loss_code=(e); fail(c); } while (0)
@@ -183,9 +206,10 @@ static void materialize_front(struct gl_context *c) {
   struct gl_hw_context *h = c->hardware;
   if (!h || !h->front_pending) return;
   h->front_pending = 0;
-  if (h->context && h->driver->read_presented &&
-      h->driver->read_presented(h->context, c->front_color, c->sw.width, c->sw.height))
-    FAIL(c, 0);
+  if (h->context && h->driver->read_presented) {
+    int e = h->driver->read_presented(h->context, c->front_color, c->sw.width, c->sw.height);
+    if (e) FAIL(c, e);
+  }
 }
 void gl_hw_sync(struct gl_context *c) {
   struct gl_hw_context *h = c->hardware;
@@ -207,9 +231,9 @@ void gl_hw_sync(struct gl_context *c) {
   if (s.depth24) { s.depth24 = (uint32_t *)(staging + at); at += pixels * 4; }
   else { s.depth = (uint16_t *)(staging + at); at += pixels * 2; }
   if (s.stencil) s.stencil = staging + at;
-  if (h->driver->finish(h->context) || h->driver->read(h->context, &s)) {
-    gl_dealloc(staging); FAIL(c, 0); return;
-  }
+  { int e = h->driver->finish(h->context);
+    if (!e) e = h->driver->read(h->context, &s);
+    if (e) { gl_dealloc(staging); FAIL(c, e); return; } }
   const struct sw_state *old = h->head ? &h->head->command.state : &h->target;
   w32_copy(old->color, s.color, pixels * 4);
   if (old->color2) w32_copy(old->color2, s.color2, pixels * 4);
@@ -219,6 +243,7 @@ void gl_hw_sync(struct gl_context *c) {
   gl_dealloc(staging);
   discard(h, 0);
   h->gpu_only = 0;
+  c->transient_losses = 0;
 }
 void gl_hw_coherent(struct gl_context *c) {
   materialize_front(c);
@@ -284,7 +309,9 @@ void gl_hw_probe(struct gl_context *c) {
         caps.query_error==GL_HW_QUERY_BUSY ? "qualification_busy" : "target_unqualified";
     goto selected;
   }
-  if (c->hardware && (c->hardware->driver != d ||
+  /* fx-q3-savage: a back-pressure loss left the session closed (context 0)
+   * on the same generation; reopen it like a revoked one. */
+  if (c->hardware && (c->hardware->driver != d || !c->hardware->context ||
       memcmp(&c->hardware->caps, &caps, sizeof(caps)))) {
     /* Checkpoint the old session if it still answers; a new generation
      * that revoked it fails the reads, which fail() treats as revocation
@@ -550,6 +577,7 @@ int gl_hw_present(struct gl_context *c, unsigned token, unsigned generation,
   int presented = h->driver->present(h->context, token, generation, width, height, bpp, pitch);
   /* GPU frame: no readback; the swap records the front buffer lazily. */
   h->presented = presented > 0;
+  if (presented > 0) c->transient_losses = 0;
   return presented;
 }
 /* fx-gl-fallback hysteresis. A frame that switched from hardware to the

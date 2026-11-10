@@ -13,6 +13,8 @@ static uint8_t ram3d[0x7ff000];
 static uint8_t *ram_storage3d;
 static uint32_t batch3d[32], count3d, need3d;
 static unsigned draw3d, copy3d, writes3d, memory3d, corruption3d, allocations3d;
+/* fx-q3-savage: scissored triangles and clears the model executed. */
+static unsigned scissored3d, scissored_clears3d;
 static bool dropping3d, bad_restore3d, black_texture3d;
 /* fx-savage3d: the T23 answers FFFFFFFFh for the 3D state block (MM485xx);
  * power_stuck3d ignores MM48C24 writes; power_writes3d counts them. */
@@ -74,6 +76,9 @@ static uint32_t read_t23_3d(void *ctx,uint32_t reg)
     return model_read(ctx,reg);
 }
 static unsigned read_delay3d,attachment_fault3d,scanout_copies3d,memory_writes3d;
+/* fx-q3-savage: aperture/linear write cost in ns (the T23's estimated
+ * ~0.4 us per uncached VRAM write), accumulated into the fake clock. */
+static unsigned write_delay_ns3d,write_carry_ns3d;
 static uint64_t fragments3d;
 static bool slow_guard3d;
 static bool background_minimum3d;
@@ -176,10 +181,13 @@ static void raster3d(void)
     CHECK(!(dc&0x7fc00000u));
     CHECK(!!(dc&0x80u)==(gpu3d.sweep_active==13));
     bool color565=!(dc&0x80000000u); unsigned colorbytes=color565 ? 2 : 4;
-    uint32_t scissor=m.reg[0x485e4/4];
+    /* fx-q3-savage: DrawCtrl0/DrawCtrl1 carry the inclusive scissor box
+     * (Linux savage_emit_clip_rect_s4); nothing outside it is written. */
+    uint32_t scissor=m.reg[0x485e4/4],scissor0=m.reg[0x485e0/4];
+    unsigned sx0=scissor0&0x7ff,sy0=(scissor0>>12)&0xfff;
     unsigned width=(scissor&0x7ff)+1,height=((scissor>>12)&0xfff)+1;
-    CHECK(width<=1024 && height<=1024 && cp==((width*colorbytes+127)&~127u));
-    CHECK(!depth_enabled || zp==((width*zbytes+127)&~127u));
+    CHECK(width<=1024 && height<=1024 && sx0<width && sy0<height && width*colorbytes<=cp && cp<=1024*4);
+    CHECK(!depth_enabled || width*zbytes<=zp);
     long double x[3],y[3],z[3],u[3],v[3],u1[3],v1[3],rw[3]; uint32_t colors[3];
     for (unsigned i=0;i<3;i++) {
         const uint32_t *p=batch3d+1+i*stride;
@@ -202,10 +210,11 @@ static void raster3d(void)
         unsigned from=(i+1)%3,to=(i+2)%3;
         inclusive[i]=y[to]<y[from] || (y[to]==y[from] && x[to]>x[from]);
     }
-    unsigned left=(unsigned)fmaxl(0,floorl(fminl(x[0],fminl(x[1],x[2]))));
+    unsigned left=(unsigned)fmaxl(sx0,floorl(fminl(x[0],fminl(x[1],x[2]))));
     unsigned right=(unsigned)fminl(width,ceill(fmaxl(x[0],fmaxl(x[1],x[2]))));
-    unsigned top=(unsigned)fmaxl(0,floorl(fminl(y[0],fminl(y[1],y[2]))));
+    unsigned top=(unsigned)fmaxl(sy0,floorl(fminl(y[0],fminl(y[1],y[2]))));
     unsigned bottom=(unsigned)fminl(height,ceill(fmaxl(y[0],fmaxl(y[1],y[2]))));
+    if (sx0 || sy0) scissored3d++;
     for (unsigned yy=top;yy<bottom;yy++) for (unsigned xx=left;xx<right;xx++) {
         long double px=xx+0.5L,py=yy+(sampling3d.integer_center && !gpu3d.precision_phase ? 0.375L : 0.5L);
         /* Keep exact edge numerators until the last division. Normalizing
@@ -350,8 +359,11 @@ static void interpret3d(void)
     } else if (cmd==0x4bcc8c00) {
         CHECK(need3d==6);
         uint32_t bd=batch3d[2]; unsigned bytes=(bd>>16&255)/8,w=batch3d[5]&65535,h=batch3d[5]>>16;
+        unsigned x0=batch3d[4]&0xfff,y0=batch3d[4]>>16&0xfff;
         bool front=batch3d[1]==0;
-        CHECK((bd&0x13000000u)==(front ? 0x10000000u : 0x11000000u) && !batch3d[4]);
+        CHECK((bd&0x13000000u)==(front ? 0x10000000u : 0x11000000u) && !(batch3d[4]&0xf000f000u));
+        CHECK(!front || !batch3d[4]);
+        if (batch3d[4]) scissored_clears3d++;
         m.reg[0x8170/4]=batch3d[1]; m.reg[0x8174/4]=bd;
         uint32_t mask=m.reg[0x8128/4];
         for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
@@ -359,7 +371,8 @@ static void interpret3d(void)
                 CHECK(w==device.width && h==device.height && bytes==device.bpp/8 && mask==UINT32_MAX);
                 memcpy(device.mapped+y*device.pitch+x*bytes,&batch3d[3],bytes);
             } else {
-                uint32_t address=destination3d(batch3d[1],(bd&65535)*bytes,bytes,x,y);
+                CHECK(x0+x<(bd&65535));
+                uint32_t address=destination3d(batch3d[1],(bd&65535)*bytes,bytes,x0+x,y0+y);
                 store3d(address,(load3d(address,bytes)&~mask)|(batch3d[3]&mask),bytes);
             }
         }
@@ -497,6 +510,7 @@ static uint32_t memory_read3d(void *ctx,bool alias,uint32_t offset,unsigned byte
 static void memory_write3d(void *ctx,bool alias,uint32_t offset,uint32_t value,unsigned bytes)
 {
     (void)ctx; CHECK(locks==1 || (gpu3d.probe_checkpoint && !alias)); memory3d++; memory_writes3d+=alias;
+    if (write_delay_ns3d) { write_carry_ns3d+=write_delay_ns3d; m.us+=write_carry_ns3d/1000; write_carry_ns3d%=1000; }
     if (alias && gpu3d.sweep_active==11 && sweep_seed_expire3d && !sweep_seed_expired3d) {
         m.us+=1100; sweep_seed_expired3d=true;
     }
@@ -549,7 +563,7 @@ static void native_consumer3d(const struct render3d_host *host,const uint32_t *t
     CHECK(!render3d_native_refresh(&scratch3d) && scratch3d.backend &&
         scratch3d.next_handle==previous_handle && scratch3d.sequence==123);
     struct render3d_caps caps; render3d_query_caps(&scratch3d,&caps);
-    CHECK(caps.hardware_features==R3D_ALL_FEATURES && caps.hardware_max_size==64);
+    CHECK(caps.hardware_features==R3D_WIRE_FEATURES && caps.hardware_max_size==64);
     uint32_t c,handles[4]; CHECK(!render3d_create_context(&scratch3d,7,R3D_HARDWARE_REQUIRED,&c));
     enum render3d_kind kind[]={R3D_COLOR,R3D_D16,R3D_TEXTURE,R3D_LINEAR_COLOR};
     for (unsigned i=0;i<4;i++) CHECK(!render3d_create_resource(&scratch3d,7,c,kind[i],i==2 ? 32 : 64,i==2 ? 16 : 64,
@@ -1105,6 +1119,7 @@ static void t23_phase2_3d(void)
     puts("T23 runtime phase-2 failure: MM48C24 3F00h and MM48C40 restored by MMIO, 3D lost, 2D engine kept PASS");
 }
 #include "savage3d_probe2.inc"
+#include "savage3d_q3.inc"
 int main(int argc,char **argv)
 {
     setvbuf(stdout,0,_IONBF,0);
@@ -1162,6 +1177,9 @@ int main(int argc,char **argv)
     /* fx-t30 review H3: a busy command interface at the MM48C24 write. */
     else if (argc==2 && !strcmp(argv[1],"img30-power")) { fullsize3d(64,64,28); fullsize3d(64,64,29); }
     else if (argc==2 && !strcmp(argv[1],"probe2-format")) backend3d(0,false);
+    /* fx-q3-savage (T23 982b2c54): Mesa texture limit, hardware scissor,
+     * sliced 640x480 colour + D24S8 transfers instead of a context failure. */
+    else if (argc==2 && !strcmp(argv[1],"q3")) q3_suite3d();
     else if (argc==2 && !strcmp(argv[1],"probe2-decisions")) probe2_decisions3d();
     else if (argc==2 && !strcmp(argv[1],"t23")) {
         attachments3d(1024,768,true,0,false); attachments3d(1024,768,true,0,true);

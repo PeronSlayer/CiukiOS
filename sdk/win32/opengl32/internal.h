@@ -133,6 +133,13 @@ struct gl_context {
   unsigned window_frames;
   uint32_t refused_state[32];
   unsigned refused_states, refused_states_unlogged;
+  /* fx-q3-savage: back-pressure losses (a bounded wait or transfer that
+   * still answered ETIMEDOUT/EAGAIN/EBUSY on a healthy device): the context
+   * is closed, replayed and reopened at the next call instead of retiring
+   * the hardware path. transient_losses counts them since the last proven
+   * completion; past GL_HW_TRANSIENT_LOSSES the device counts as hung. */
+  unsigned transient_losses;
+  uint64_t losses;
 };
 int gl_target(HDC, unsigned *, unsigned *, unsigned *);
 void gl_census_open(struct gl_context *);

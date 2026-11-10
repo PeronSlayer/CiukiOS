@@ -5,8 +5,9 @@
 #define W32_GL_BACKEND_H
 #include "../../libgl/software/renderer.h"
 /* v4: failed queries carry their transport error for selection diagnostics.
- * Old providers must refuse this private layout before writing caps. */
-#define GL_HW_VERSION 4u
+ * Old providers must refuse this private layout before writing caps.
+ * v5 (fx-q3-savage): optional waits(), the provider's back-pressure retries. */
+#define GL_HW_VERSION 5u
 #define GL_HW_VERTICES 768u
 #define GL_HW_TEXTURES 64u
 #define GL_HW_BATCHES 64u
@@ -66,6 +67,9 @@ struct gl_hw_driver {
   /* Optional (f7-15): read the completed copy of the last successful present
    * (top-down XRGB, width*height words) for the front buffer, on demand. */
   int (*read_presented)(unsigned context, uint32_t *pixels, unsigned width, unsigned height);
+  /* Optional (fx-q3-savage): calls the provider repeated after ETIMEDOUT,
+   * EAGAIN or EBUSY (bounded back-pressure), cumulative per process. */
+  unsigned (*waits)(void);
 };
 struct gl_context;
 void gl_hw_probe(struct gl_context *);
@@ -94,4 +98,5 @@ int gl_hw_clear(struct gl_context *, unsigned, unsigned, unsigned);
 int gl_hw_present(struct gl_context *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned);
 void gl_hw_texture_changed(struct sw_texture *);
 int gl_hw_active(const struct gl_context *);
+unsigned gl_hw_waits(void);
 #endif

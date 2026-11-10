@@ -21,7 +21,7 @@ static bool reported, marker_fresh, marker_retained, marker_unknown;
 static bool cache_borrowed, stopping, probe_active, revalidation_pending, cache_return_pending;
 static uint32_t scheduled_generation;
 static uint64_t runtime_triangles, runtime_copies, runtime_scanouts;
-static uint64_t runtime_downloads, runtime_download_pixels, runtime_uploads, runtime_upload_pixels, runtime_upload_skips;
+static uint64_t runtime_downloads, runtime_download_pixels, runtime_uploads, runtime_upload_pixels, runtime_upload_skips, runtime_transfer_slices;
 /* Raster evidence survives scanout generations, never a different device or
  * firmware VRAM layout. The layout key is deliberately stricter than PCI ID. */
 static struct {
@@ -504,10 +504,11 @@ static void return_heap(void *ctx)
         device.lost=true; lost_notify(0);
     }
     fbdev_render3d_prepared();
-    klog("[3d] runtime state=release generation=%u triangles=%llu copies=%llu scanouts=%llu downloads=%llu download_pixels=%llu uploads=%llu upload_pixels=%llu upload_skips=%llu error=%d",
+    klog("[3d] runtime state=release generation=%u triangles=%llu copies=%llu scanouts=%llu downloads=%llu download_pixels=%llu uploads=%llu upload_pixels=%llu upload_skips=%llu transfer_slices=%llu error=%d",
         device.generation,device.triangles-runtime_triangles,device.copies-runtime_copies,device.scanouts-runtime_scanouts,
         device.downloads-runtime_downloads,device.download_pixels-runtime_download_pixels,device.uploads-runtime_uploads,
-        device.upload_pixels-runtime_upload_pixels,device.upload_skips-runtime_upload_skips,e);
+        device.upload_pixels-runtime_upload_pixels,device.upload_skips-runtime_upload_skips,
+        device.transfer_slices-runtime_transfer_slices,e);
 }
 static int reserve_heap(void *ctx)
 {
@@ -545,7 +546,7 @@ static int reserve_heap(void *ctx)
     if (!e) {
         runtime_triangles=device.triangles; runtime_copies=device.copies; runtime_scanouts=device.scanouts;
         runtime_downloads=device.downloads; runtime_download_pixels=device.download_pixels;
-        runtime_uploads=device.uploads; runtime_upload_pixels=device.upload_pixels; runtime_upload_skips=device.upload_skips;
+        runtime_uploads=device.uploads; runtime_upload_pixels=device.upload_pixels; runtime_upload_skips=device.upload_skips; runtime_transfer_slices=device.transfer_slices;
         klog("[3d] runtime state=reserve generation=%u width=%u height=%u heap_first=%u heap_bytes=%u texture_bytes=%u transfer_bound_us=%u revalidate_bound_us=%u mode_ready_bound_us=%u",
             device.generation,device.mode_width,device.mode_height,device.heap.first,device.heap.bytes,device.texture_bytes,
             SAVAGE3D_READBACK_US,SAVAGE3D_REVALIDATE_US,SAVAGE3D_MODE_READY_US);

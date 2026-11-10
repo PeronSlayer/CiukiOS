@@ -69,20 +69,26 @@ void gl_census_open(struct gl_context *c) {
   if (c->census) c->census->period=n;
 }
 /* The reference is the fully qualified Savage profile, independent of the
- * installed adapter. The same encoder used by GDI makes the final verdict. */
+ * installed adapter. The same encoder used by GDI makes the final verdict.
+ * fx-q3-savage: that profile is the trusted Savage of the owner decision
+ * 2026-11-10 (Mesa's savage driver): wire v4 scissor, textures to the
+ * 1024 layout ceiling, GL_CLAMP as clamp-to-edge, any vertex of the wire
+ * ranges. The classes below name the first wire rule a refused command
+ * breaks; sample-space envelopes are no longer reference rules. */
 static unsigned verdict_command(const struct gl_context *context,struct gl_hw_command *g,struct render3d_request *request) {
   const struct sw_state *s=&g->state;
   const struct gl_hw_format format={s->width,s->height,context->depth_bits,
     context->stencil_bits,(unsigned)s->rgb565};
   if (!gl_hw_format_supported(&format)) return C_FORMAT;
-  const struct ciuki_r3d_caps caps={.features=R3D_ALL_FEATURES,
+  const struct ciuki_r3d_caps caps={.features=R3D_ALL_FEATURES|CIUKI_R3D_SCISSOR,
     .depth_formats=CIUKI_R3D_D16|CIUKI_R3D_D24S8,.color_formats=CIUKI_R3D_ARGB8888|CIUKI_R3D_RGB565,.max_size=1024,.max_width=1024,.max_height=1024,
-    .max_vertices=R3D_VERTICES,.texture_units=2,.max_texture_size=256,.depth_functions=255,
+    .max_vertices=R3D_VERTICES,.texture_units=2,.max_texture_size=1024,.depth_functions=255,
     .alpha_functions=255,.blend_factors=1023,.combine_modes=15,.filters=31,
-    .sampling_features=CIUKI_R3D_AFFINE_EXACT|CIUKI_R3D_PROJECTIVE_BILINEAR};
+    .sampling_features=CIUKI_R3D_AFFINE_EXACT|CIUKI_R3D_PROJECTIVE_BILINEAR|CIUKI_R3D_TRUSTED_SAMPLING};
   if (!gl_hw_encode(&caps,g,1,2,0,request)) return C_ADMIT;
   if (g->clear_mask&~(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT|GL_STENCIL_BUFFER_BIT)) return C_STATE;
-  if (!gl_hw_scissor_full(s)) return C_SCISSOR;
+  struct ciuki_r3d_scissor box;
+  if (!gl_hw_scissor_full(s) && !gl_hw_scissor_rect(s,&box)) return C_SCISSOR;
   if (s->color_disabled || s->color2 || s->color_mask!=~0u) return C_MASK;
   if (s->fog) return C_FOG;
   for (unsigned i=0;i<3;i++) if ((int64_t)g->vertices[i].z+s->offset<0 ||
@@ -92,13 +98,15 @@ static unsigned verdict_command(const struct gl_context *context,struct gl_hw_co
       dst==R3D_DST_COLOR || dst==R3D_INV_DST_COLOR)) return C_BLEND;
   for (unsigned u=0;u<2;u++) if (s->unit[u].enabled) {
     const struct sw_texture *t=s->unit[u].texture;
-    if (!gl_hw_texture_complete(t) || t->image[0].w>256 || t->image[0].h>256 ||
+    if (!gl_hw_texture_complete(t) || t->image[0].w>caps.max_texture_size || t->image[0].h>caps.max_texture_size ||
         (!gl_hw_texture_rgb(t->image[0].internal) && !gl_hw_texture_rgba(t->image[0].internal))) return C_TEXTURE;
     if (gl_r3d_combine(s->unit[u].mode)<0 || (u && !s->unit[0].enabled)) return C_STAGE;
     if ((t->wrap_s!=GL_REPEAT && t->wrap_s!=GL_CLAMP_TO_EDGE && t->wrap_s!=GL_CLAMP) ||
         (t->wrap_t!=GL_REPEAT && t->wrap_t!=GL_CLAMP_TO_EDGE && t->wrap_t!=GL_CLAMP) ||
-        !gl_hw_clamp_interior(&caps,g,u) || t->mag!=GL_LINEAR ||
-        (t->min!=GL_LINEAR && t->min!=GL_LINEAR_MIPMAP_NEAREST && t->min!=GL_LINEAR_MIPMAP_LINEAR)) return C_SAMPLER;
+        (t->mag!=GL_LINEAR && t->mag!=GL_NEAREST) ||
+        (t->min!=GL_NEAREST && t->min!=GL_LINEAR && t->min!=GL_NEAREST_MIPMAP_NEAREST &&
+         t->min!=GL_NEAREST_MIPMAP_LINEAR && t->min!=GL_LINEAR_MIPMAP_NEAREST &&
+         t->min!=GL_LINEAR_MIPMAP_LINEAR)) return C_SAMPLER;
     int lo=INT32_MAX,hi=0;
     for (unsigned i=0;i<3;i++) {
       const struct sw_vertex *v=g->vertices+i;
@@ -108,11 +116,10 @@ static unsigned verdict_command(const struct gl_context *context,struct gl_hw_co
       if (v->qw[u]>hi) hi=v->qw[u];
       for (unsigned k=0;k<2;k++) {
         int64_t a=(int64_t)v->uv[u][k]*1048576/v->qw[u],b=a-gl_hw_uv_base(g,0,u,k);
-        if (a<-(int64_t)4096*65536 || a>(int64_t)4096*65536 || b < -16*65536 || b>16*65536) return C_UV;
+        if (b < -16*65536 || b>16*65536) return C_UV;
       }
     }
-    if ((int64_t)hi>4*(int64_t)lo) return C_W;
-    if (!gl_hw_projective_bilinear(&caps,g,0,u)) return C_MIP;
+    if ((int64_t)hi>65536*(int64_t)lo) return C_W;
   }
   return C_STATE;
 }
@@ -457,6 +464,9 @@ void gl_hw_draw_record(struct gl_context *c,uint64_t ms,const uint64_t d[5]) {
   field(&l," switches=",d[3]); field(&l," cpu_frames=",d[4]);
   field(&l," states=",c->refused_states+c->refused_states_unlogged);
   field(&l," hardware=",(uint64_t)gl_hw_active(c)); field(&l," failed=",c->hardware_failed);
+  /* fx-q3-savage: reopened back-pressure losses and the provider's
+   * bounded retries (process total). */
+  field(&l," losses=",c->losses); field(&l," waits=",gl_hw_waits());
   word(&l,"\n"); gl_debug_write(l.data,l.used);
 }
 /* The hysteresis switch to whole CPU frames, at most once per second. */

@@ -377,6 +377,9 @@ int main(int argc, char **argv) {
     { extern void gl_quake3_savage(int); gl_quake3_savage(!strcmp(argv[1],"--hardware-quake3-default")); }
     test_reset(); return 0;
   }
+  if (argc > 1 && !strcmp(argv[1], "--q3-savage")) {
+    extern void gl_q3_savage(void); gl_q3_savage(); test_reset(); return 0;
+  }
   if (argc > 1 && !strcmp(argv[1], "--amendment2")) {
     gl_amendment2_tests(argc > 2 ? argv[2] : 0);
     test_reset();

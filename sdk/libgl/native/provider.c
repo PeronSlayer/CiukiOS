@@ -49,6 +49,10 @@ static void provider_free(void *p, unsigned n) { (void)n; free(p); }
 #define GL_PROVIDER_FREE(p,n) provider_free(p,n)
 #define GL_PROVIDER_COPY(d,s,n) memcpy(d,s,n)
 #define GL_PROVIDER_ZERO(p,n) memset(p,0,n)
+#ifndef CIUKI_GL_HOST_MODEL
+/* fx-q3-savage: 1 ms between back-pressure retries (provider.inc). */
+#define GL_PROVIDER_PAUSE() ((void)ciuki_syscall(CIUKI_SYS_SLEEP_MS, 1, 0, 0, 0, 0, 0))
+#endif
 #include "../../win32/opengl32/provider.inc"
 
 void ciuki_gl_native_frame(void) { cache.valid = 0; }
@@ -71,7 +75,7 @@ int ciuki_gl_native_available(const struct gl_hw_format *f) {
 }
 static const struct gl_hw_driver native_provider = {GL_HW_VERSION, sizeof(native_provider), cached_query,
   open_provider, close_provider, accept, load, read_provider, texture, free_texture, submit, finish_provider, present,
-  read_presented};
+  read_presented, waits_provider};
 const struct gl_hw_driver *ciuki_gl_native_render3d(unsigned version) {
   return version == GL_HW_VERSION ? &native_provider : 0;
 }

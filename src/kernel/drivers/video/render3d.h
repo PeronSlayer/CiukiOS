@@ -25,6 +25,11 @@
 #define R3D_FEATURES 63u
 #define R3D_TEXTURE1 CIUKI_R3D_TEXTURE1
 #define R3D_ALL_FEATURES 511u
+/* fx-q3-savage: wire v4 scissor. Not in R3D_ALL_FEATURES: a backend claims
+ * it explicitly (R3D_WIRE_FEATURES); render3d draws it on the scalar path
+ * for every other backend under R3D_AUTO. */
+#define R3D_SCISSOR CIUKI_R3D_SCISSOR
+#define R3D_WIRE_FEATURES (R3D_ALL_FEATURES|R3D_SCISSOR)
 #define R3D_STENCIL_TEST CIUKI_R3D_STENCIL_TEST
 #define R3D_CLEAR_STENCIL CIUKI_R3D_CLEAR_STENCIL
 #define R3D_DEPTH_FLAGS (R3D_CLEAR_DEPTH|R3D_DEPTH_TEST|R3D_DEPTH_WRITE|R3D_STENCIL_TEST|R3D_CLEAR_STENCIL)
@@ -147,6 +152,11 @@ struct render3d_resource {
     /* stale: the resident device copy is newer than the canonical shadow
      * (backends with download only); the shadow is synchronized on demand. */
     bool live, pending_free, hardware, resident, stale;
+    /* fx-q3-savage: accesses of a sliced CPU transfer already done (an
+     * upload toward residency, or a download of a stale attachment). A
+     * slice that reaches the transfer bound keeps it and returns -EAGAIN;
+     * the next slice resumes. Zero whenever the copy in flight changes. */
+    uint32_t transferred;
     uint32_t format, levels, level_offset[R3D_MIPS];
     uint64_t last_use;
     void *shadow;

@@ -86,7 +86,7 @@ void render3d_backend_caps(const struct render3d_service *s,struct ciuki_r3d_cap
 void render3d_query_caps(const struct render3d_service *s, struct render3d_caps *caps)
 {
     struct ciuki_r3d_caps hw; render3d_backend_caps(s,&hw);
-    *caps=(struct render3d_caps){2,R3D_ALL_FEATURES,usable(s) ? s->backend->features : 0,
+    *caps=(struct render3d_caps){2,R3D_WIRE_FEATURES,usable(s) ? s->backend->features : 0,
         R3D_MAX_SIZE,2,R3D_JOBS*R3D_JOB_BYTES,R3D_JOB_BYTES,R3D_JOBS,R3D_RAM_LIMIT,hw.max_size, s->texture_first ? s->heap_end-s->texture_first : 0u};
 }
 void render3d_init_family(struct render3d_service *s, const struct render3d_host *h,
@@ -204,7 +204,7 @@ static int texture_reserve(struct render3d_service *s, struct render3d_resource 
             }
         }
         if (!victim) return -ENOMEM;
-        victim->offset=0; victim->resident=false;
+        victim->offset=0; victim->resident=false; victim->transferred=0;
     }
     return -EAGAIN;
 }
@@ -355,10 +355,15 @@ static void resources(struct render3d_context *c, const struct render3d_request 
 { r[0]=resource(c,q->target); r[1]=resource(c,q->depth); r[2]=resource(c,q->texture); r[3]=resource(c,q->copy_target); r[4]=resource(c,q->texture1); }
 static int validate(struct render3d_context *c, const struct render3d_request *q, struct render3d_resource *r[R3D_REFS], uint32_t *work)
 {
-    if (!q->flags || (q->flags&~R3D_ALL_FEATURES) || q->count>R3D_VERTICES || q->count%3) return -EINVAL;
+    if (!q->flags || (q->flags&~R3D_WIRE_FEATURES) || q->count>R3D_VERTICES || q->count%3) return -EINVAL;
     if (render3d_validate_state(q)) return -EINVAL;
     resources(c,q,r);
     if (!r[0] || r[0]->pending_free || (r[0]->kind!=R3D_COLOR && r[0]->kind!=R3D_COLOR565)) return -EINVAL;
+    /* fx-q3-savage: a non-empty scissor inside the target, else all zero. */
+    const struct ciuki_r3d_scissor *box=&q->scissor;
+    if ((q->flags&R3D_SCISSOR) ? !box->width || !box->height || box->x>=r[0]->width || box->y>=r[0]->height ||
+        box->width>r[0]->width-box->x || box->height>r[0]->height-box->y :
+        (box->x || box->y || box->width || box->height)) return -EINVAL;
     if ((q->flags&R3D_DEPTH_FLAGS) ?
         (!r[1] || r[1]->pending_free || (r[1]->kind!=R3D_D16 && r[1]->kind!=R3D_D24S8) || r[1]->width!=r[0]->width || r[1]->height!=r[0]->height) : q->depth!=0) return -EINVAL;
     if ((q->flags&R3D_TEXTURED) ? (!r[2] || r[2]->pending_free || r[2]->kind!=R3D_TEXTURE || !q->count) : q->texture!=0) return -EINVAL;
@@ -492,13 +497,17 @@ static int sync_owned_until(struct render3d_service *s,struct render3d_context *
         r->references++;
         e=s->backend->download(s->device,r);
         int idle=s->backend->idle(s->device);
-        if (!e) e=idle;
-        if (e && (e!=-ETIMEDOUT || idle)) render3d_device_lost(s);
+        if (!e || e==-EAGAIN) e=idle ? idle : e;
+        if (e && e!=-EAGAIN && (e!=-ETIMEDOUT || idle)) render3d_device_lost(s);
         s->backend->leave(s->device);
         if (!s->quarantined) r->references--;
     }
-    if (!e) r->stale=false;
-    else if (c && !c->failure && e!=-EBUSY) c->failure=e;
+    /* fx-q3-savage: -EAGAIN is a download slice that reached the transfer
+     * bound on a proven-idle engine with its progress kept (back-pressure,
+     * never a context failure); the caller retries and the next slice
+     * resumes where this one stopped. */
+    if (!e) { r->stale=false; r->transferred=0; }
+    else if (c && !c->failure && e!=-EBUSY && e!=-EAGAIN) c->failure=e;
     return e;
 }
 static int sync_owned(struct render3d_service *s,struct render3d_context *c,struct render3d_resource *r)
@@ -547,11 +556,15 @@ int render3d_step(struct render3d_service *s)
             if (!e) {
                 e=s->backend->execute(s->device,q,r);
                 int idle=s->backend->idle(s->device);
-                if (!e) e=idle;
+                if (!e || e==-EAGAIN) e=idle ? idle : e;
                 /* A bounded CPU transfer can time out after completed engine
                  * work and successful restoration. Fail that context without
-                 * quarantining an owner that still proves idle. */
-                if (e && (e!=-ETIMEDOUT || idle)) render3d_device_lost(s);
+                 * quarantining an owner that still proves idle. fx-q3-savage:
+                 * -EAGAIN is a transfer slice that reached its bound before
+                 * any engine command, registers restored and the engine
+                 * proven idle: the job stays queued and resumes (sliced
+                 * upload), neither a loss nor a context failure. */
+                if (e && e!=-EAGAIN && (e!=-ETIMEDOUT || idle)) render3d_device_lost(s);
                 s->backend->leave(s->device);
             } else if (e!=-EAGAIN && e!=-EBUSY) render3d_device_lost(s);
         }
@@ -565,10 +578,10 @@ int render3d_step(struct render3d_service *s)
     if (e==-EAGAIN || e==-EBUSY) return e;
     /* Device-resident result: shadows of written attachments are now stale. */
     if (!e && c->hardware && !j->software && s->backend && s->backend->download) {
-        if (r[0] && (q->count || (q->flags&R3D_CLEAR_COLOR))) r[0]->stale=true;
+        if (r[0] && (q->count || (q->flags&R3D_CLEAR_COLOR))) { r[0]->stale=true; r[0]->transferred=0; }
         if (r[1] && ((q->flags&(R3D_CLEAR_DEPTH|R3D_CLEAR_STENCIL)) ||
-            (q->count && (q->flags&(R3D_DEPTH_WRITE|R3D_STENCIL_TEST))))) r[1]->stale=true;
-        if (r[3] && (q->flags&R3D_COPY)) r[3]->stale=true;
+            (q->count && (q->flags&(R3D_DEPTH_WRITE|R3D_STENCIL_TEST))))) { r[1]->stale=true; r[1]->transferred=0; }
+        if (r[3] && (q->flags&R3D_COPY)) { r[3]->stale=true; r[3]->transferred=0; }
     }
     if (!done && !e) {
         /* Round-robin at every bounded scalar slice, without a second ring
@@ -581,7 +594,7 @@ int render3d_step(struct render3d_service *s)
             if (c->resources[i].copied_from==q->target) c->resources[i].copied_from=0;
     if (!e && (q->flags&R3D_COPY)) r[3]->copied_from=j->software ? 0 : q->target;
     if (!e && j->software && c->hardware) for (unsigned i=0;i<R3D_REFS;i++)
-        if (r[i] && r[i]->kind!=R3D_TEXTURE) r[i]->resident=false;
+        if (r[i] && r[i]->kind!=R3D_TEXTURE) { r[i]->resident=false; r[i]->transferred=0; }
     if (e && !c->failure) c->failure=e;
     c->completed=j->fence.sequence; c->ordinal_completed=j->fence.ordinal; c->queued--;
     if (!(s->quarantined && c->hardware)) for (unsigned i=0;i<R3D_REFS;i++) if (r[i]) r[i]->references--;
@@ -646,7 +659,7 @@ int render3d_upload(struct render3d_service *s, uint32_t p, uint32_t id,
     for (unsigned i=0;i<R3D_RESOURCES;i++)
         if (c->resources[i].copied_from==h) c->resources[i].copied_from=0;
     r->copied_from=0;
-    memcpy(r->shadow,input,bytes); canonicalize_color(r); r->resident=false; r->stale=false; return 0;
+    memcpy(r->shadow,input,bytes); canonicalize_color(r); r->resident=false; r->stale=false; r->transferred=0; return 0;
 }
 /* Only the lease presenter calls this, after its authority/gamma/scale
  * checks. A retained linear shadow is not proof that its former tiled source

@@ -48,7 +48,7 @@ class RenderTests(unittest.TestCase):
         # match the existing single/two-pass Quake-like GL replay workloads.
         mhz = 1000
         self.assertEqual(256*28,7168)
-        self.assertLess(28804,65536)
+        self.assertLess(28820,65536)
         for triangles in (1024,3000,4600):
             batches=(triangles+255)//256
             # Draw: 17 state, write-mask setup/restore, bitmap restore and events.
@@ -111,7 +111,7 @@ class RenderTests(unittest.TestCase):
         keys=['sizeof.ciuki_r3d_draw','offsetof.ciuki_r3d_draw.uv1',
               'offsetof.ciuki_r3d_draw.vertices','rows.ciuki_r3d_draw.uv1',
               'components.ciuki_r3d_draw.uv1','strideof.ciuki_r3d_draw.uv1']
-        expected=(28804,1124,7268,768,2,8)
+        expected=(28820,1124,7268,768,2,8)
         flags=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))['CFLAGS']
         OUT.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(dir=OUT) as tmp:
@@ -162,6 +162,19 @@ class RenderTests(unittest.TestCase):
             'src/kernel/drivers/video/render3d.c','src/kernel/drivers/video/render3d_scalar.c',
             'src/kernel/drivers/video/render3d_native.c',
             'src/kernel/drivers/video/s3savage/savage3d.c'])
+
+    def test_q3_savage(self):
+        # fx-q3-savage (T23 982b2c54): Mesa's heap texture limit, hardware
+        # scissor and clip-box clears against the scalar path, and the 640x480
+        # colour + D24S8 transfers sliced instead of failing the context.
+        OUT.mkdir(parents=True, exist_ok=True)
+        source=(ROOT/'tests/host/savage2d_test.c').read_text()
+        (OUT/'savage2d_fixture.inc').write_text(source.replace('\nint main(void)\n','\nint frozen_2d_main(void)\n'))
+        self.build_run('backend-q3',['tests/host/savage3d_backend_test.c','src/kernel/lib/fmt.c',
+            'sdk/libgl/software/renderer.c',
+            'src/kernel/drivers/video/render3d.c','src/kernel/drivers/video/render3d_scalar.c',
+            'src/kernel/drivers/video/render3d_native.c',
+            'src/kernel/drivers/video/s3savage/savage3d.c'],args=['q3'])
 
     def test_owner(self):
         OUT.mkdir(parents=True, exist_ok=True)
