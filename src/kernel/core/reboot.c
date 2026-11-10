@@ -28,16 +28,6 @@ static bool hard_reset(const struct reboot_ops *ops, void *ctx)
     for (unsigned n = 0; n < REBOOT_HARD_SETTLE; n++) ops->delay(ctx);
     return true;
 }
-static void cpu_reset(const struct reboot_ops *ops, void *ctx)
-{
-    for (unsigned n = 0; n < 10000; n++) {
-        if (!(ops->status(ctx) & 2)) { ops->pulse(ctx); break; }
-        ops->delay(ctx);
-    }
-    /* Give the 8042 time to assert reset before invalidating the IDT. */
-    for (unsigned n = 0; n < 100; n++) ops->delay(ctx);
-    ops->triple(ctx);
-}
 /* fx-t34-reboot (T23 242560ce: 2 of 3 desktop restarts stayed on the last
  * frame after "[storage] shutdown complete"; apply-boot restarts with few
  * devices active always restarted). The 8042 pulse is only an INIT# to the
@@ -48,12 +38,22 @@ static void cpu_reset(const struct reboot_ops *ops, void *ctx)
  * FADT RESET_REG (ICH firmware: 0CF9h, value 06h) before it falls back to
  * the keyboard controller; the 8042 pulse and the triple fault remain the
  * fallbacks for machines without it (docs/validation/fx-t34-reboot.md). */
+/* fx-t34-reboot round 2 (T23 80747ffe, 2026-11-10): with that order the
+ * restart after an update's apply, which has always reset with the 8042
+ * pulse first, stayed on the splash screen. The pre-fx-t34 order is back
+ * (8042 pulse, then 0CF9h 02h/06h, then the triple fault), the sequence the
+ * T23's apply restarts and Windows 98 (keyboard controller) take; the
+ * desktop-restart hangs were before the reset (shutdown stage records). */
 void reboot_sequence(const struct reboot_ops *ops, void *ctx)
 {
     ops->disable(ctx);
-    if (ops->firmware) ops->firmware(ctx);
+    for (unsigned n = 0; n < 10000; n++) {
+        if (!(ops->status(ctx) & 2)) { ops->pulse(ctx); break; }
+        ops->delay(ctx);
+    }
+    for (unsigned n = 0; n < 100; n++) ops->delay(ctx);
     (void)hard_reset(ops, ctx);
-    cpu_reset(ops, ctx);
+    ops->triple(ctx);
 }
 /* Review 4 finding 3 and review 5 finding 1: the keyboard pulse is a CPU
  * INIT and leaves PCI bus masters running; when the device fence left DMA
@@ -116,9 +116,9 @@ static bool hard(void *ctx)
     if (!bridge) return false;
     /* PIIX 122Eh, PIIX3 7000h, PIIX4 7110h: the two-write order. */
     bool piix = bridge == 0x122eu || bridge == 0x7000u || bridge == 0x7110u;
-    uint8_t writes[3];
-    unsigned n = reboot_cf9_writes(inb(0xcf9), piix, writes);
-    for (unsigned i = 0; i < n; i++) { outb(0xcf9, writes[i]); delay(0); }
+    (void)piix;
+    /* fx-t34-reboot round 2: the pre-fx-t34 writes (T23 apply restarts). */
+    outb(0xcf9, 0x02); delay(0); outb(0xcf9, 0x06);
     return true;
 }
 /* Linux arch/x86/kernel/reboot.c machine_real_restart: "Write zero to CMOS

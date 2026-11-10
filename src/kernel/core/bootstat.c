@@ -264,7 +264,10 @@ int bootstat_update_arm(uint8_t limit, bool rollback_set, bool complete)
 void bootstat_clean_shutdown(void)
 {
     if (!bound) return;
-    fs_lock_take(&guard);
+    /* fx-t34-reboot round 2 (T23 5dc4dfc5: the 13:41 restart's last durable
+     * record is "shutdown stage=bootstat"): this runs after the storage stop,
+     * so it never waits for the record's lock; a busy lock skips the mark. */
+    if (!fs_lock_try_take(&guard)) { if (klog) klog("[update] clean shutdown mark skipped: record busy"); return; }
     bool due = !completed && hold && presented;
     if (due) { rec.state = 0; rec.active = 0; rec.auto_restarts = 0; dirty = false; }
     fs_lock_drop(&guard);
