@@ -7,6 +7,10 @@
  * length between writes. Samples must agree exactly: VSBHDA accumulates in
  * int16_t (wrapping), the port in int32_t, so the port's samples are compared
  * modulo 2^16, which addition preserves.
+ * fx-opl3-adaptive: the same scripts run the port's light mode
+ * (opl3_set_light, rendered with opl3_generate_native) against DBOPL's own
+ * Chip::Setup(24000), so the light mode is exactly DBOPL at 24000 Hz before
+ * its interpolation to 48 kHz (tests/host/audio/opl3_adaptive_test.c).
  * SPDX-License-Identifier: GPL-2.0-or-later (links DBOPL) */
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +32,7 @@ static int16_t ref_out[4 * 512];
 static int32_t port_out[2 * 512];
 static unsigned long long frames, sounding;
 static unsigned silent_proofs, frozen_proofs;
+static bool light; /* fx-opl3-adaptive: port in light mode, ref at 24000 Hz */
 /* fx-dosaudioidle: opl3_silent is a proof that the port stays at exact zero
  * until its next register write. Check it on a copy, so the compared stream
  * is untouched; the port is itself sample-exact against DBOPL above. */
@@ -53,7 +58,8 @@ static void generate(unsigned n)
     bool stereo = ref->opl3Active != 0;
     CHECK(!stereo == !port.opl3_active);
     ref->Generate(ref_out, n);
-    opl3_generate(&port, port_out, n);
+    if (light) opl3_generate_native(&port, port_out, n);
+    else opl3_generate(&port, port_out, n);
     for (unsigned i = 0; i < n; i++) {
         int16_t l = stereo ? ref_out[i * 2] : ref_out[i], r = stereo ? ref_out[i * 2 + 1] : ref_out[i];
         if ((int16_t)port_out[i * 2] != l || (int16_t)port_out[i * 2 + 1] != r) {
@@ -163,5 +169,23 @@ int main(void)
     CHECK(silent_proofs > 50 && frozen_proofs == 1);
     std::printf("OPL3 C port vs pinned DBOPL C++: PASS (%llu frames, %llu sounding, %u silence proofs held for 0.25 s, %u checks)\n",
                 frames, sounding, silent_proofs, checks);
+    /* fx-opl3-adaptive: light mode against DBOPL at 24000 Hz. */
+    unsigned long long exact_frames = frames, exact_sounding = sounding;
+    light = true; frames = sounding = 0;
+    unsigned exact_proofs = silent_proofs;
+    for (unsigned round = 0; round < 6; round++) {
+        ref = new DBOPL::Chip(true);
+        ref->Setup(OPL3_LIGHT_RATE);
+        opl3_init(&port);
+        opl3_set_light(&port, true);
+        generate(64);
+        CHECK(opl3_light(&port) && port.light && port.lfo_add == port.noise_add && port.lfo_add > 8000u);
+        if (round == 0) note();
+        else script(round % 2 == 0, 6000);
+        delete ref;
+    }
+    CHECK(sounding > frames / 4 && silent_proofs > exact_proofs + 50);
+    std::printf("OPL3 C port light mode vs pinned DBOPL C++ Setup(%u): PASS (%llu frames, %llu sounding, %u more silence proofs; exact %llu/%llu)\n",
+                OPL3_LIGHT_RATE, frames, sounding, silent_proofs - exact_proofs, exact_frames, exact_sounding);
     return 0;
 }

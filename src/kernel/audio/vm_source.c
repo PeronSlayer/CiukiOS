@@ -13,6 +13,8 @@
 #include <ciuki/dosvm_audio.h>
 #include <ciuki/opl3.h>
 #include <ciuki/work.h>
+#include <ciuki/cpustat.h>
+#pragma weak cpu_totals_snapshot /* fx-opl3-adaptive: absent in host fixtures */
 #pragma weak dosvm_audio_midi_registers /* old renderer-only host fixtures */
 #pragma weak dosvm_audio_midi_bank
 struct audio_dma_device;
@@ -724,11 +726,44 @@ static void skip_to(struct vm_slot *s, uint32_t token, uint64_t t)
     }
     s->stream = false; s->starving = false;
 }
+/* fx-opl3-adaptive (owner decision 2026-11-10, "Leggera, automatica"): the
+ * software OPL3 stays exact while the CPU has headroom and runs its light
+ * mode (opl3.h) while the machine is saturated. Headroom is the scheduler's
+ * own accounting (cpu_totals_snapshot: idle-class time over the window, the
+ * DOS VMs' HLT/INT 16h/INT 28h/INT 2Fh 1680h idle included) plus the audio
+ * service's deadline count; one decision per OPL3_POLICY_WINDOW_MS while FM
+ * renders, in the refill worker that owns every chip. Callers: fm_render
+ * below and the native MIDI synthesizer (midi.c). */
+static struct opl3_policy opl_policy;
+static struct { struct cpu_totals at; uint64_t deadlines, tick; bool primed; } opl_window;
+bool audio_opl_adapt(void)
+{
+    if (!cpu_totals_snapshot) return false;
+    uint64_t now = g_ticks;
+    if (opl_window.primed && now - opl_window.tick < OPL3_POLICY_WINDOW_MS) return opl_policy.light;
+    struct cpu_totals t;
+    cpu_totals_snapshot(&t);
+    /* A window much longer than nominal spans a pause without FM: start a
+     * new one instead of judging the pause. */
+    if (opl_window.primed && now - opl_window.tick <= 4u * OPL3_POLICY_WINDOW_MS) {
+        unsigned busy = opl3_busy_permille(t.cycles - opl_window.at.cycles, t.idle - opl_window.at.idle);
+        bool late = audio.deadlines != opl_window.deadlines;
+        if (opl3_policy_window(&opl_policy, busy, late))
+            klog_periodic("[audio] opl mode=%s reason=%s cpu=%u.%u%% window_ms=%u deadlines=%llu changes=%u",
+                          opl_policy.light ? "light" : "exact", opl3_policy_reason_name(opl_policy.reason),
+                          busy / 10u, busy % 10u, (unsigned)(now - opl_window.tick),
+                          (unsigned long long)audio.deadlines, opl_policy.changes);
+    }
+    opl_window.at = t; opl_window.deadlines = audio.deadlines; opl_window.tick = now; opl_window.primed = true;
+    return opl_policy.light;
+}
 static void fm_render(struct vm_slot *s,int32_t *out,unsigned frames)
 {
-    if (s->opl_used) opl3_generate(&s->chip,out,frames);
+    bool light = (s->opl_used || s->midi_used) && audio_opl_adapt();
+    if (s->opl_used) { opl3_set_light(&s->chip, light); opl3_generate(&s->chip,out,frames); }
     if (s->midi_used && s->midi_port<2) {
         for (unsigned chip=0;chip<2;chip++) {
+            opl3_set_light(&s->midi_chip[chip], light);
             opl3_generate(&s->midi_chip[chip],midi_buf,frames);
             for (unsigned i=0;i<frames*2;i++) out[i]+=sat16(midi_buf[i]);
         }

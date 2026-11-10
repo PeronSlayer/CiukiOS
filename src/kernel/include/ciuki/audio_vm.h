@@ -88,6 +88,9 @@ void audio_vm_ring(struct audio_vm_tap *out);
 void audio_vm_mix(int64_t (*sums)[2], unsigned frames);
 void audio_vm_tap(const struct audio_frame *out, unsigned frames);
 bool audio_vm_active(void);
+/* fx-opl3-adaptive: the OPL3 mode the refill worker wants now (true: light),
+ * one policy decision per window while FM renders (vm_source.c). */
+bool audio_opl_adapt(void);
 bool audio_vm_playing(void); /* read-only snapshot for mixer diagnostics */
 unsigned audio_vm_playing_count(void);
 /* Any VM source attached (refill policy, audio_refill_lead). */

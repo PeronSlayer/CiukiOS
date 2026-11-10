@@ -14,6 +14,8 @@
 #pragma weak es137x_midi_pending
 #pragma weak audio_dma
 #pragma weak audio_playback_device
+extern bool audio_opl_adapt(void); /* fx-opl3-adaptive, vm_source.c */
+#pragma weak audio_opl_adapt
 struct audio_midi {
     struct opl3_chip chip[MIDI_FM_CHIPS]; /* fx-bc-dos: 36 FM voices on two OPL3s */
     struct midi_fm control;
@@ -98,6 +100,8 @@ void audio_midi_mix(struct audio_stream *s,int64_t (*sum)[2],unsigned frames)
     unsigned end=m->phase+frames*OPL3_RATE, consumed=end/rate, count=consumed+1;
     unsigned cached=m->have_cached ? 1 : 0;
     if (cached) for (unsigned c=0;c<2;c++) midi_samples[c]=m->cached[c];
+    bool light=audio_opl_adapt && audio_opl_adapt(); /* exact while the CPU has headroom */
+    for (unsigned chip=0;chip<MIDI_FM_CHIPS;chip++) opl3_set_light(&m->chip[chip],light);
     opl3_generate(&m->chip[0],midi_samples+cached*2,count-cached);
     for (unsigned chip=1;chip<MIDI_FM_CHIPS;chip++) {   /* the second OPL3 mixes before rate conversion */
         opl3_generate(&m->chip[chip],midi_second,count-cached);

@@ -100,6 +100,20 @@ clang -std=c17 -O2 -g -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L \
 
 }
 host_run_group vm-cost group_vm_cost
+group_opl3_adaptive() {
+# fx-opl3-adaptive: exact mode pinned to the pre-directive output, light mode
+# tolerance, glitch-free switching, policy (sanitized), then the cost ratio
+# of light against exact (optimized; host timing, three tries).
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+ -D_POSIX_C_SOURCE=200809L -DCIUKI_HOST_OPL3 -I "$root/src/kernel/include" \
+ "$root/tests/host/audio/opl3_adaptive_test.c" "$root/src/kernel/audio/opl3.c" -lm -o "$out/opl3_adaptive_test"
+"$out/opl3_adaptive_test" --no-cost
+clang -std=c17 -O2 -g -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L -DCIUKI_HOST_OPL3 \
+ -I "$root/src/kernel/include" "$root/tests/host/audio/opl3_adaptive_test.c" "$root/src/kernel/audio/opl3.c" \
+ -lm -o "$out/opl3_adaptive_cost"
+"$out/opl3_adaptive_cost" --cost
+}
+host_run_group opl3-adaptive group_opl3_adaptive
 group_midi() {
 # G22C bounded native MIDI byte queue and FM synthesis, independent of VMs.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
