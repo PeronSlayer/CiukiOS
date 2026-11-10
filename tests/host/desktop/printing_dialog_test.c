@@ -18,6 +18,17 @@ void du_message(struct du_ui *u,int id,const char *title,const char *text,int ic
     u->dialog.id=id;u->dialog.count=2;u->dialog.cancel=cancel;
     snprintf(u->dialog.title,sizeof(u->dialog.title),"%s",title);
 }
+/* fx-owned-dialogs-2: the toolkit's placement and dialog stack, as libdeskui
+ * has them without the window glue (centred in the window, no stack). */
+void du_dialog_place(struct du_ui *u,int w,int h)
+{
+    if (w>u->canvas.width-8) w=u->canvas.width-8;
+    if (h>u->canvas.height-8) h=u->canvas.height-8;
+    u->dialog.box=(struct du_rect){(u->canvas.width-w)/2,(u->canvas.height-h)/2,w,h};
+}
+void du_dialog_nest(struct du_ui *u) { (void)u; }
+unsigned du_dialog_depth(const struct du_ui *u) { (void)u; return 0; }
+int du_dialog_id(const struct du_ui *u) { return u->dialog.kind ? u->dialog.id : 0; }
 struct prepare_seen { int calls, fail; unsigned last_driver; struct cp_page last_page; };
 static int prepare(void *ctx,const struct cp_page *page,unsigned driver,struct cp_doc *out)
 {

@@ -242,7 +242,7 @@ void desk_drop_client(struct desktop *d, int i)
     uint32_t pid=c->pid, owner=c->owner_id, id=c->window_id;
     if (id) desk_shell_program_remove(d,id);
     char application[sizeof(c->application)]; memcpy(application,c->application,sizeof(application));
-    int was_focused=d->focus==i, background_notice=c->notice_flash_ns!=0;
+    int was_focused=d->focus==i, background_notice=c->notice_flash_ns!=0, popup=desk_noactivate(c);
     if (d->focus == i) desk_focus(d, -1);
     if(d->drag==i && d->geometry_outline) desk_geometry_end(d,1);
     if (d->drag == i) { d->drag = -1; d->resize_edges=0; d->keyboard_geometry=0; }
@@ -254,7 +254,8 @@ void desk_drop_client(struct desktop *d, int i)
         }
     }
     if (c->taskman) d->sh.close_program=0;
-    if (c->window) desk_sound(d,SOUND_WINDOW_CLOSE);
+    if (c->window && !popup) desk_sound(d,SOUND_WINDOW_CLOSE);
+    if (popup && d->routed_popup==id) d->routed_popup=0;
     if (c->window) desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
     /* f2-95: a closing program (an installer) may have added shortcuts. */
     if (c->window && !c->internal) d->v3_links_force|=DESK_LINKS_SCAN;
@@ -284,7 +285,7 @@ void desk_drop_client(struct desktop *d, int i)
                 d->clients[j].window && !d->clients[j].minimized) next=j;
             d->menu_focus=next;
         }
-    } else if (was_focused || (d->focus < 0 && !background_notice)) {
+    } else if (was_focused || (d->focus < 0 && !background_notice && !popup)) {
         int next=desk_next_window(d,i,pid,application);
         for (int j=0;j<DESK_CLIENTS;j++) if (owner && d->clients[j].window_id==owner &&
             d->clients[j].window && !d->clients[j].minimized) next=j;
@@ -518,6 +519,13 @@ static void configure(struct desktop *d, int i, int committed)
     if (c->minor) {
         desk_put32(m.data + 12, committed ? c->applied_serial : c->resize_serial);
         desk_put32(m.data + 16, committed ? DESK_CONFIGURE_COMMITTED : 0);
+    }
+    if (c->owned_sub && (c->v3_style&3)==DESK_V3_POPUP && c->minor==DESK_RESIZE_MINOR) {
+        /* fx-owned-dialogs-2: where the pop-up went in its owner's client area
+         * (it may have been flipped or kept inside the work area). */
+        int owner=window_by_id(d,c->owner_id);
+        struct desk_box o=owner>=0 ? desk_content(&d->clients[owner]) : (struct desk_box){0,0,0,0};
+        m.length=28; desk_put32(m.data+20,(uint32_t)(c->frame.x-o.x)); desk_put32(m.data+24,(uint32_t)(c->frame.y-o.y));
     }
     if (c->minor==DESK_PLACEMENT_MINOR) {
         desk_put32(m.data+20,(uint32_t)c->frame.x); desk_put32(m.data+24,(uint32_t)c->frame.y);
@@ -1117,7 +1125,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             close_attachments(d, m, -1); desk_drop_client(d, i); return;
         }
         c->surface = m->fds[0]; c->info = s; c->pixels = pixels; c->window = 1;
-        desk_sound(d,SOUND_WINDOW_OPEN);
+        if (!desk_noactivate(c)) desk_sound(d,SOUND_WINDOW_OPEN);   /* a menu or list has its own sounds */
         c->resizable = (p.flags & DESK_RESIZABLE) != 0;
         c->min_width = p.min_width; c->min_height = p.min_height;
         c->max_width = p.max_width; c->max_height = p.max_height;
@@ -1146,7 +1154,11 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         /* fx-t31-ui: a new top-level window is activated, as a Win32 one
          * is (DESK_V3 path); the activation closes an open Start menu
          * (desk_focus) instead of leaving the menu above the new window. */
-        if (desk_web_client(c) || desk_autoplay_present_blocked(d,c)) desk_background(d,i);
+        if (desk_noactivate(c)) {
+            /* fx-owned-dialogs-2: a menu, list or tooltip shows above its
+             * owner without taking the activation (SWP_NOACTIVATE). */
+            c->order=++d->order; desk_v3_restack(d);
+        } else if (desk_web_client(c) || desk_autoplay_present_blocked(d,c)) desk_background(d,i);
         else if (!c->minimized) desk_focus(d, i);
         if (c->owned_sub) {
             /* No placement tail, Run state or power target: the owner has them. */
@@ -1920,6 +1932,7 @@ static void owned_receive(struct desktop *d, int i, const struct ciuki_message *
     c->owner_id=d->clients[owner].window_id;
     c->v3_style=p.style|(d->clients[owner].v3_style&DESK_V3_TOPMOST);
     c->owned_at=(int)p.flags; c->owned_x=p.x; c->owned_y=p.y;
+    c->owned_alt_x=(int32_t)p.ui_x; c->owned_alt_y=(int32_t)p.ui_y;
     c->launch_origin=a->launch_origin;
     memcpy(c->application,a->application,sizeof(c->application));
     memcpy(c->image,a->image,sizeof(c->image));
@@ -1933,6 +1946,13 @@ struct desk_box desk_owned_place(const struct desktop *d, int i)
     if (c->owned_at && owner>=0) {
         struct desk_box content=desk_content(&d->clients[owner]);
         f.x=content.x+c->owned_x; f.y=content.y+c->owned_y;
+        /* fx-owned-dialogs-2: a pop-up that does not fit takes its other
+         * place when that one fits (a menu opens upward or to the left of
+         * the point, a cascade on the left of its parent, a list drops up,
+         * a tooltip goes above the pointer: TrackPopupMenuEx, CBS_DROPDOWN). */
+        int32_t ax=content.x+c->owned_alt_x, ay=content.y+c->owned_alt_y;
+        if (f.x+f.w>work.x+work.w && ax!=f.x && ax>=work.x) f.x=ax;
+        if (f.y+f.h>work.y+work.h && ay!=f.y && ay>=work.y) f.y=ay;
     } else { f.x=o.x+(o.w-f.w)/2; f.y=o.y+(o.h-f.h)/2; }
     if (f.x+f.w>work.x+work.w) f.x=work.x+work.w-f.w;
     if (f.y+f.h>work.y+work.h) f.y=work.y+work.h-f.h;
@@ -1969,6 +1989,29 @@ static int owner_root(const struct desktop *d, int i)
 /* The task a window belongs to is active: it or a window it owns has the focus. */
 int desk_task_active(const struct desktop *d, int i)
 { return i>=0 && d->focus>=0 && owner_root(d,d->focus)==i; }
+int desk_window_slot(const struct desktop *d, uint32_t id) { return window_by_id(d,id); }
+/* fx-owned-dialogs-2: Windows 98 menus, combo lists and tooltips capture the
+ * pointer while shown: a press anywhere else ends them (the menu loop's
+ * WM_CANCELMODE, CBN_CLOSEUP). A press inside the pop-up, or on its owner's
+ * client area (where the program itself closes it and eats the press, as
+ * the menu loop does), leaves it to the program. */
+void desk_popups_dismiss(struct desktop *d, int hit, int32_t x, int32_t y)
+{
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        struct desk_client *c=&d->clients[k];
+        if (!desk_noactivate(c) || c->minimized || k==hit || c->close_pending) continue;
+        int owner=window_by_id(d,c->owner_id);
+        if (owner>=0 && owner==hit && desk_contains(desk_content(&d->clients[owner]),x,y)) continue;
+        if (hit>=0 && desk_noactivate(&d->clients[hit]) && d->clients[hit].v3_peer==c->v3_peer) continue;   /* another pop-up of the same menu */
+        struct ciuki_message m; desk_message(&m,DESK_CLOSE_REQUEST,4);
+        desk_queue(d,k,&m);
+    }
+}
+int desk_routed_target(const struct desktop *d)
+{
+    int k=d->routed_popup ? window_by_id(d,d->routed_popup) : -1;
+    return k>=0 ? k : d->focus;
+}
 void desk_modal_alert(struct desktop *d, int modal)
 {
     if (modal<0 || modal>=DESK_CLIENTS || !d->clients[modal].window) return;
@@ -2919,7 +2962,7 @@ void desk_power_cancel(struct desktop *d)
         d->clients[i].closing=0; d->clients[i].close_sent_ns=0; d->clients[i].session_end=0;
     }
     d->sh.modifiers=0; d->sh.logo_down=d->sh.alt_routed=d->sh.alt_used=d->sh.alt_code=0;
-    memset(d->keys,0,sizeof(d->keys)); d->buttons=d->routed_buttons=0;
+    memset(d->keys,0,sizeof(d->keys)); d->buttons=d->routed_buttons=0; d->routed_popup=0;
     d->sh.want_save=d->sh.want_mixer=d->sh.want_reload=d->sh.want_power=0;
     desk_focus(d,focus>=0 && d->clients[focus].window ? focus : -1);
     desk_theme_changed(d);

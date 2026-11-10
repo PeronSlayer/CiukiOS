@@ -52,6 +52,9 @@ struct du_rect du_menu_box(const struct du_ui *u, const struct du_menu_item *ite
     for (unsigned i = 0; i < n; i++) h += item_h(&items[i]);
     int w = 3 + 20 + labels + (accel ? 20 + accel : 0) + 20 + 3;
     if (w < 110) w = 110;
+    /* fx-owned-dialogs-2: a menu in its own pop-up window may leave the
+     * window; the desktop keeps it on the screen. */
+    if (u->popup_windows) return (struct du_rect){x, y, w, h};
     if (x + w > u->canvas.width) x = u->canvas.width - w;
     if (y + h > u->canvas.height) y = u->canvas.height - h;
     if (x < 0) x = 0;
@@ -156,25 +159,67 @@ static int item_top(const struct du_menu_item *items, unsigned index, struct du_
     return at;
 }
 
+/* fx-owned-dialogs-2: a pop-up's identity from what it shows and where it
+ * was asked to appear (a new identity is a new window). */
+uintptr_t du_popup_key(int kind, int level, const void *content, unsigned count, struct du_rect r)
+{
+    uint32_t h = 2166136261u;
+    uint32_t v[8] = {(uint32_t)kind, (uint32_t)level, (uint32_t)(uintptr_t)content, count,
+                     (uint32_t)r.x, (uint32_t)r.y, (uint32_t)r.w, (uint32_t)r.h};
+    for (unsigned i = 0; i < 8; i++) for (unsigned b = 0; b < 4; b++) { h ^= (v[i] >> (8 * b)) & 0xffu; h *= 16777619u; }
+    return (uintptr_t)h ^ (uintptr_t)content;
+}
+
 /* fx-bc-fm1: menu levels. Level 0 is the drop-down or popup, level k the
  * cascade k-1. Each child opens beside its parent item, or on the left when
- * it would leave the window (Windows cascades the same way). */
-static const struct du_menu_item *level_items(const struct du_ui *u, unsigned level, unsigned *n, struct du_rect *box)
+ * it would leave the window (Windows cascades the same way).
+ * fx-owned-dialogs-2: with pop-up windows (u->popup_windows) each level is
+ * asked for where Windows puts it first (below the menu bar title, at the
+ * point, right of the parent item) with the place it takes when that does
+ * not fit on the screen (above the title, up and left of the point, left of
+ * the parent); the desktop picks one and reports it (du_popup_placed). */
+static const struct du_menu_item *level_geometry(const struct du_ui *u, unsigned level, unsigned *n, struct du_rect *box,
+                                                 struct du_popup_box *ask)
 {
     unsigned count; struct du_rect parent;
     const struct du_menu_item *items = open_items(u, &count, &parent);
     if (!items) { *n = 0; return NULL; }
+    struct du_popup_box want = {.kind = DU_POPUP_MENU, .level = 0, .box = parent, .alt_x = parent.x, .alt_y = parent.y};
+    if (u->popup_windows) {
+        if (u->popup) { want.alt_x = parent.x - parent.w; want.alt_y = parent.y - parent.h; }
+        else { struct du_rect t = du_menu_title(u, (unsigned)u->menu); want.alt_y = t.y - parent.h; }
+        want.key = du_popup_key(DU_POPUP_MENU, 0, items, count, parent);
+        int x, y;
+        if (du_popup_at(u, DU_POPUP_MENU, 0, want.key, &x, &y)) { parent.x = x; parent.y = y; }
+    }
     for (unsigned k = 0; k < level; k++) {
         if (k >= u->cascades) { *n = 0; return NULL; }
         const struct du_cascade *c = &u->cascade[k];
         if (c->parent < 0 || (unsigned)c->parent >= count) { *n = 0; return NULL; }
         struct du_rect size = du_menu_box(u, c->items, c->count, 0, 0);
         int x = parent.x + parent.w - 3, y = item_top(items, (unsigned)c->parent, parent) - 3;
-        if (x + size.w > u->canvas.width && parent.x - size.w + 3 >= 0) x = parent.x - size.w + 3;
+        if (!u->popup_windows && x + size.w > u->canvas.width && parent.x - size.w + 3 >= 0) x = parent.x - size.w + 3;
+        int alt_x = parent.x - size.w + 3;
         parent = du_menu_box(u, c->items, c->count, x, y);
         items = c->items; count = c->count;
+        if (u->popup_windows) {
+            want = (struct du_popup_box){.kind = DU_POPUP_MENU, .level = (int)k + 1, .box = parent, .alt_x = alt_x, .alt_y = parent.y};
+            want.key = du_popup_key(DU_POPUP_MENU, (int)k + 1, items, count, parent);
+            int px, py;
+            if (du_popup_at(u, DU_POPUP_MENU, (int)k + 1, want.key, &px, &py)) { parent.x = px; parent.y = py; }
+        }
     }
+    if (ask) { *ask = want; ask->at = parent; }
     *n = count; *box = parent; return items;
+}
+static const struct du_menu_item *level_items(const struct du_ui *u, unsigned level, unsigned *n, struct du_rect *box)
+{ return level_geometry(u, level, n, box, NULL); }
+int du_menu_popup(const struct du_ui *u, unsigned level, struct du_popup_box *out)
+{
+    unsigned n; struct du_rect box;
+    if (level > u->cascades || !level_geometry(u, level, &n, &box, out)) return 0;
+    out->view = u->popup && u->popup_in_dialog && u->dialog_shown;
+    return 1;
 }
 struct du_rect du_menu_level_box(const struct du_ui *u, unsigned level)
 { unsigned n; struct du_rect box = {0, 0, 0, 0}; return level_items(u, level, &n, &box) ? box : (struct du_rect){0, 0, 0, 0}; }
@@ -201,7 +246,7 @@ void du_draw_menus(struct du_ui *u)
                  open && platinum ? DU_SELECT_INK : DU_INK, 1);
     }
     unsigned n; struct du_rect box;
-    const struct du_menu_item *items = open_items(u, &n, &box);
+    const struct du_menu_item *items = u->popup_windows ? NULL : open_items(u, &n, &box);   /* fx-owned-dialogs-2: in their own windows */
     if (items) {
         struct du_rect saved=c->clip;
         if(u->menu_opened && u->now>=u->menu_opened && u->now-u->menu_opened<120000000ull) {
@@ -215,6 +260,21 @@ void du_draw_menus(struct du_ui *u)
         }
     }
     desk_theme=saved;
+}
+
+/* fx-owned-dialogs-2: menu level `level` alone at the origin of canvas c (its
+ * pop-up window). */
+void du_menu_render_level(struct du_ui *u, unsigned level, struct du_canvas *c)
+{
+    unsigned n; struct du_rect box;
+    const struct du_menu_item *items = level_items(u, level, &n, &box);
+    if (!items) return;
+    struct desk_theme role; const struct desk_theme *saved = desk_theme_role(&role, AP_MENU);
+    struct du_canvas keep = u->canvas;
+    u->canvas = *c; u->canvas.clip = (struct du_rect){0, 0, c->width, c->height};
+    draw_dropdown(u, items, n, (struct du_rect){0, 0, box.w, box.h}, level_item(u, level));
+    u->canvas = keep;
+    desk_theme = saved;
 }
 
 static void menu_damage(struct du_ui *u)

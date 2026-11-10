@@ -3,6 +3,7 @@
  * Behaviour and sources: docs/design/common-dialogs.md. Integer-only, no
  * allocation; transient overlays (combo list, tooltip) are drawn last. */
 #include "internal.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,8 +55,24 @@ const char *du_combo_text(const struct du_widget *w)
     return w->items && w->value >= 0 && (unsigned)w->value < w->count && w->items[w->value].text[0] ? w->items[w->value].text[0] : "";
 }
 
+/* fx-owned-dialogs-2: the list in its own pop-up window (Windows 98's
+ * ComboLBox): below the box, or above it when it does not fit on the
+ * screen (the desktop decides and reports, du_popup_placed). */
+static struct du_rect combo_request(const struct du_widget *w, int *alt_y)
+{
+    int rows = (int)w->count < COMBO_ROWS ? (int)w->count : COMBO_ROWS;
+    if (rows < 1) rows = 1;
+    struct du_rect r = {w->box.x, w->box.y + w->box.h - 1, w->box.w, rows * DU_ROW + 4};
+    if (alt_y) *alt_y = w->box.y + 1 - r.h;
+    return r;
+}
 static struct du_rect combo_list(const struct du_ui *u, const struct du_widget *w)
 {
+    if (u->popup_windows) {
+        struct du_rect r = combo_request(w, NULL); int x, y;
+        if (du_popup_at(u, DU_POPUP_COMBO, 0, du_popup_key(DU_POPUP_COMBO, 0, w, w->count, r), &x, &y)) { r.x = x; r.y = y; }
+        return r;
+    }
     int rows = (int)w->count < COMBO_ROWS ? (int)w->count : COMBO_ROWS;
     if (rows < 1) rows = 1;
     struct du_rect r = {w->box.x, w->box.y + w->box.h - 1, w->box.w, rows * DU_ROW + 4};
@@ -66,11 +83,10 @@ static struct du_rect combo_list(const struct du_ui *u, const struct du_widget *
 }
 static int combo_rows(const struct du_ui *u, const struct du_widget *w)
 { struct du_rect r = combo_list(u, w); return (r.h - 4) / DU_ROW; }
+static struct du_sb combo_sb_in(struct du_rect r, const struct du_widget *w)
+{ return (struct du_sb){{r.x + r.w - 17, r.y + 1, 16, r.h - 2}, 1, w->scroll, (int)w->count, (r.h - 4) / DU_ROW}; }
 static struct du_sb combo_sb(const struct du_ui *u, const struct du_widget *w)
-{
-    struct du_rect r = combo_list(u, w);
-    return (struct du_sb){{r.x + r.w - 17, r.y + 1, 16, r.h - 2}, 1, w->scroll, (int)w->count, combo_rows(u, w)};
-}
+{ return combo_sb_in(combo_list(u, w), w); }
 static void combo_show(struct du_ui *u, struct du_widget *w, int index)
 {
     int rows = combo_rows(u, w);
@@ -204,15 +220,15 @@ void du_draw_combo(struct du_canvas *c, struct du_widget *w, int focused, int wi
     du_triangle(c, btn.x + btn.w / 2 + down, btn.y + btn.h / 2 + down, 1, 4, w->disabled ? DU_GRAY : DU_INK);
 }
 
-static void draw_combo_list(struct du_ui *u)
+static void draw_combo_list_at(struct du_ui *u, struct du_rect r)
 {
     struct du_widget *w = u->combo_open;
     if (!w) return;
-    struct du_canvas *c = &u->canvas; struct du_rect r = combo_list(u, w), keep = c->clip;
+    struct du_canvas *c = &u->canvas; struct du_rect keep = c->clip;
     c->clip = du_intersection(keep, r);
     if (c->clip.w <= 0 || c->clip.h <= 0) { c->clip = keep; return; }
     du_fill(c, r, DU_WINDOW); du_outline(c, r, DU_DARK);
-    int rows = combo_rows(u, w), bar = (int)w->count > rows;
+    int rows = (r.h - 4) / DU_ROW, bar = (int)w->count > rows;
     int text_w = r.w - 4 - (bar ? 17 : 0);
     for (int n = 0; n < rows && w->scroll + n < (int)w->count; n++) {
         int i = w->scroll + n;
@@ -225,9 +241,11 @@ static void draw_combo_list(struct du_ui *u)
         du_text(c, tx, row.y + (DU_ROW - DU_GLYPH_H) / 2, w->items[i].text[0] ? w->items[i].text[0] : "", hot ? DU_SELECT_INK : DU_INK);
         c->clip = old;
     }
-    if (bar) { struct du_sb s = combo_sb(u, w); du_sb_draw(c, &s, u->combo_pressed == 3 ? 3 : 0); }
+    if (bar) { struct du_sb s = combo_sb_in(r, w); du_sb_draw(c, &s, u->combo_pressed == 3 ? 3 : 0); }
     c->clip = keep;
 }
+static void draw_combo_list(struct du_ui *u)
+{ if (u->combo_open) draw_combo_list_at(u, combo_list(u, u->combo_open)); }
 
 static int combo_item_at(struct du_ui *u, int x, int y)
 {
@@ -615,6 +633,9 @@ static void tip_box(struct du_ui *u)
 {
     int w = du_text_width(u->tip.text) + 10, h = DU_GLYPH_H + 8;
     int x = u->mouse_x, y = u->mouse_y + 21;      /* below the pointer, clear of its image */
+    /* fx-owned-dialogs-2: a tooltip window may leave the window (the desktop
+     * keeps it on the screen, above the pointer when there is no room below). */
+    if (u->popup_windows) { u->tip.box = (struct du_rect){x, y, w, h}; return; }
     if (x + w > u->canvas.width) x = u->canvas.width - w;
     if (y + h > u->canvas.height) y = u->mouse_y - h - 2;
     if (x < 0) x = 0;
@@ -691,12 +712,14 @@ void du_help_tip_show(struct du_ui *u, const char *text)
     if (!text || !*text) return;
     int lines = du_text_wrap(NULL, (struct du_rect){0, 0, HELP_TIP_MAX_W - 12, 4096}, text, 0);
     int w = HELP_TIP_MAX_W, h = lines * (desk_font_line(desk_theme->font_ui) + 1) + 10;
-    if (w > u->canvas.width) w = u->canvas.width;
+    if (w > u->canvas.width && !u->popup_windows) w = u->canvas.width;
     int x = u->mouse_x, y = u->mouse_y + 20;
-    if (x + w > u->canvas.width) x = u->canvas.width - w;
-    if (x < 0) x = 0;
-    if (y + h > u->canvas.height) y = u->mouse_y - h - 2;
-    if (y < 0) y = 0;
+    if (!u->popup_windows) {   /* fx-owned-dialogs-2: a pop-up window may leave the window */
+        if (x + w > u->canvas.width) x = u->canvas.width - w;
+        if (x < 0) x = 0;
+        if (y + h > u->canvas.height) y = u->mouse_y - h - 2;
+        if (y < 0) y = 0;
+    }
     u->help_tip.box = (struct du_rect){x, y, w, h}; u->help_tip.text = text;
     u->help_tip.visible = u->help_tip.context = 1; u->help_tip.widget = -1; u->help_tip.hide_ns = 0;
     u->help_tip_in_dialog = u->dialog_view;
@@ -730,6 +753,7 @@ static void draw_tip(struct du_ui *u)
 
 void du_draw_overlays(struct du_ui *u)
 {
+    if (u->popup_windows) return;   /* fx-owned-dialogs-2: each in its own pop-up window */
     struct du_rect clip = u->canvas.clip;
     /* fx-owned-dialogs: each overlay is drawn in the window it belongs to. */
     if (u->combo_open && du_overlay_here(u, du_in_dialog(u, u->combo_open))) draw_combo_list(u);
@@ -738,6 +762,88 @@ void du_draw_overlays(struct du_ui *u)
     u->canvas.clip = clip;
     if (du_overlay_here(u, u->help_tip_in_dialog)) draw_help_tip(u);
     u->canvas.clip = clip;
+}
+
+/* ---- fx-owned-dialogs-2: pop-up windows ------------------------------
+ * Windows 98 shows menus (#32768), combo box lists (ComboLBox), tooltips
+ * (tooltips_class32) and What's This? text as WS_POPUP windows owned by the
+ * window they belong to, shown without activation and free to extend past
+ * it, kept on the screen. The window glue gives each one a window
+ * (DESK_OWNED_NOACTIVATE); the toolkit keeps their state and geometry in the
+ * owning view's client coordinates. */
+int du_popup_at(const struct du_ui *u, int kind, int level, uintptr_t key, int *x, int *y)
+{
+    for (unsigned i = 0; i < DU_POPUPS; i++) {
+        const struct du_popup_place *p = &u->popup_placed[i];
+        if (p->kind == kind && p->level == level && p->key == key) { *x = p->x; *y = p->y; return 1; }
+    }
+    return 0;
+}
+void du_popup_placed(struct du_ui *u, const struct du_popup_box *b, int x, int y)
+{
+    int forget = x == INT_MIN;
+    struct du_popup_place *free_slot = NULL;
+    for (unsigned i = 0; i < DU_POPUPS; i++) {
+        struct du_popup_place *p = &u->popup_placed[i];
+        if (p->kind == b->kind && p->level == b->level) {
+            if (forget) { if (p->key == b->key) *p = (struct du_popup_place){0}; return; }
+            *p = (struct du_popup_place){b->key, b->kind, b->level, x, y};
+            u->popup_dirty = 1; return;
+        }
+        if (!p->kind && !free_slot) free_slot = p;
+    }
+    if (forget || !free_slot) return;
+    *free_slot = (struct du_popup_place){b->key, b->kind, b->level, x, y};
+    u->popup_dirty = 1;
+}
+unsigned du_popups(struct du_ui *u, struct du_popup_box *out, unsigned max)
+{
+    unsigned n = 0;
+    if (!u->popup_windows) return 0;
+    for (unsigned level = 0; level <= u->cascades && n < max; level++)
+        if (du_menu_popup(u, level, &out[n])) n++; else break;
+    if (u->combo_open && n < max) {
+        struct du_widget *w = u->combo_open; int alt_y;
+        struct du_rect r = combo_request(w, &alt_y);
+        out[n++] = (struct du_popup_box){.kind = DU_POPUP_COMBO, .view = in_dialog(u, w) && u->dialog_shown, .box = r,
+                                          .at = combo_list(u, w), .alt_x = r.x, .alt_y = alt_y,
+                                          .key = du_popup_key(DU_POPUP_COMBO, 0, w, w->count, r)};
+    }
+    if (u->tip.visible && n < max) {
+        struct du_rect r = u->tip.box;
+        out[n++] = (struct du_popup_box){.kind = DU_POPUP_TIP, .view = u->tip.w && in_dialog(u, u->tip.w) && u->dialog_shown,
+                                          .box = r, .at = r, .alt_x = r.x, .alt_y = r.y - 21 - r.h - 2,
+                                          .key = du_popup_key(DU_POPUP_TIP, 0, u->tip.w, 0, r)};
+    }
+    if (u->help_tip.visible && u->help_tip.text && n < max) {
+        struct du_rect r = u->help_tip.box;
+        out[n++] = (struct du_popup_box){.kind = DU_POPUP_HELP, .view = u->help_tip_in_dialog && u->dialog_shown,
+                                          .box = r, .at = r, .alt_x = r.x, .alt_y = r.y - 20 - r.h - 2,
+                                          .key = du_popup_key(DU_POPUP_HELP, 0, u->help_tip.text, 0, r)};
+    }
+    return n;
+}
+void du_render_popup(struct du_ui *u, const struct du_popup_box *b, struct du_canvas *c)
+{
+    struct du_rect all = {0, 0, c->width, c->height};
+    c->clip = all;
+    if (b->kind == DU_POPUP_MENU) { du_menu_render_level(u, (unsigned)b->level, c); return; }
+    struct du_canvas keep = u->canvas;
+    u->canvas = *c; u->canvas.clip = all;
+    if (b->kind == DU_POPUP_COMBO && u->combo_open) draw_combo_list_at(u, all);
+    else if (b->kind == DU_POPUP_TIP) {
+        struct du_rect box = u->tip.box; u->tip.box = all; draw_tip(u); u->tip.box = box;
+    } else if (b->kind == DU_POPUP_HELP) {
+        struct du_rect box = u->help_tip.box; u->help_tip.box = all; draw_help_tip(u); u->help_tip.box = box;
+    }
+    u->canvas = keep;
+}
+/* The desktop ended them (a press outside them, protocol.h DESK_OWNED_WINDOW). */
+void du_popups_close(struct du_ui *u)
+{
+    if (u->menu >= 0 || u->popup) du_menu_close(u);
+    if (u->combo_open) du_combo_drop(u, u->combo_open, 0);
+    du_tip_hide(u); du_help_tip_hide(u);
 }
 
 /* Clear every pointer into a widget array that is about to disappear. */

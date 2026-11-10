@@ -57,7 +57,10 @@ static void box(struct du_ui *u,int id,const char *title,int desired)
     struct du_dialog *d=&u->dialog;
     int w=u->canvas.width-8,h=u->canvas.height-8;
     if (w>480) w=480;if (h>desired) h=desired;
-    d->box=(struct du_rect){(u->canvas.width-w)/2,(u->canvas.height-h)/2,w,h};
+    /* fx-owned-dialogs-2: the toolkit places it (centred in the window, or in
+     * its own owned window); an owned dialog is not limited by the window. */
+    if (u->dialog_owned) { w=480; h=desired; }
+    du_dialog_place(u,w,h); w=d->box.w; h=d->box.h;
     d->items[0].box=(struct du_rect){d->box.x+w-174,d->box.y+h-30,75,23};
     d->items[1].box=(struct du_rect){d->box.x+w-93,d->box.y+h-30,75,23};
     d->focus=2;u->dirty=1;
@@ -239,8 +242,13 @@ static void print_changed(struct du_ui *u,const struct du_event *event,void *arg
     struct cp_ui *p=arg;
     if(event->id==-32002){print_status(p,u);return;}
     if(event->id==-32010 && event->type==DU_EV_ACTIVATE){
-        p->parent_dialog=malloc(sizeof(*p->parent_dialog));if(!p->parent_dialog)return;
-        *p->parent_dialog=u->dialog;page_dialog(p,u,0);u->dialog.items[0].text[0]=0;
+        /* fx-owned-dialogs-2: Printer Properties is a dialog owned by Print
+         * (PrintDlg's Properties button); the toolkit keeps Print, with its
+         * state, below it and brings it back when it closes. */
+        unsigned depth=du_dialog_depth(u);
+        du_dialog_nest(u);page_dialog(p,u,0);
+        if(du_dialog_depth(u)!=depth+1){p->active=0;discard(p);return;}   /* Print could not be kept: no memory */
+        u->dialog.items[0].text[0]=0;
         du_set_text(&u->dialog.items[0],"OK");snprintf(u->dialog.title,sizeof(u->dialog.title),"%s",_("Printer Properties"));p->active=3;
     }
 }
@@ -318,10 +326,11 @@ int cp_ui_event(struct cp_ui *p,struct du_ui *u,const struct du_event *e)
 {
     if (e->type!=DU_EV_DIALOG || (e->id!=PRINT_DIALOG && e->id!=PAGE_DIALOG && e->id!=PRINT_NOTICE)) return 0;
     if (e->id==PRINT_NOTICE) return 1;
+    int was=p->active;
     p->active=0;
     if(e->id==PAGE_DIALOG){
         p->result=e->index==0;
-        if(p->parent_dialog){u->dialog=*p->parent_dialog;free(p->parent_dialog);p->parent_dialog=NULL;p->active=1;u->dirty=1;}
+        if(was==3 && du_dialog_id(u)==PRINT_DIALOG){p->active=1;u->dirty=1;}   /* back in Print, as it was */
         return 1;
     }
     if (e->index!=0) { discard(p);return 1; }

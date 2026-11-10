@@ -106,7 +106,7 @@ static void open_with(struct files_app *a,const char *path)
     const char *buttons[] = {_("&Open"),_("Cancel"),_("&Browse...")};
     du_message(a->ui,D_OP_WITH,_("Open With"),_("Choose the program to open this file."),DU_DLG_ICON_NONE,buttons,3,0,1);
     struct du_dialog *d=&a->ui->dialog; int w=a->width-12<510?a->width-12:510;
-    d->box=(struct du_rect){(a->width-w)/2,(a->height-210)/2,w,210};
+    du_dialog_place(a->ui,w,210);   /* fx-owned-dialogs-2: centred in the window, or its own owned window */
     for (unsigned i=0;i<3;i++) d->items[i].box=(struct du_rect){d->box.x+w-260+(int)i*82,d->box.y+176,78,23};
     bin_control(a,5,DU_LABEL,_("&Program (for example /Programs/ciuknote or C:\\Windows\\App.exe):"),14,66,w-28,38);
     bin_control(a,3,DU_EDIT,o->program,14,108,w-28,23);
@@ -205,7 +205,7 @@ static void type_dde(struct files_app *a)
     char title[96];snprintf(title,sizeof(title),_("File Types - %s DDE"),o->type.verb);
     du_message(a->ui,D_OP_DDE,title,_("Leave DDE command empty to use only the application command."),0,buttons,2,0,1);
     d=&a->ui->dialog;int w=a->width-12<600?a->width-12:600;
-    d->box=(struct du_rect){(a->width-w)/2,(a->height-280)/2,w,280};
+    du_dialog_place(a->ui,w,280);   /* fx-owned-dialogs-2: owned by File Types (a dialog of a dialog) */
     for(unsigned i=0;i<2;i++)d->items[i].box=(struct du_rect){d->box.x+w-178+(int)i*82,d->box.y+246,78,23};
     const char *labels[]={_("DDE command:"),_("Application:"),_("Topic:"),_("If not running:")};
     const char *fields[]={o->type.dde[o->dde_action].command,o->type.dde[o->dde_action].application,
@@ -237,7 +237,7 @@ static void file_types_sheet(struct files_app *a)
     du_message(a->ui,D_OP_TYPES,_("Folder Options - File Types"),"",0,buttons,4,0,1);
     struct du_dialog *d=&a->ui->dialog; int w=a->width-12<600?a->width-12:600;
     int h=a->height-12<390?a->height-12:390;
-    d->box=(struct du_rect){(a->width-w)/2,(a->height-h)/2,w,h};
+    du_dialog_place(a->ui,w,h);   /* fx-owned-dialogs-2: centred in the window, or its own owned window */
     /* du_message's stock row holds four buttons; this custom sheet lays
      * out five and supplies the fifth closing-button identity explicitly. */
     bin_control(a,4,DU_BUTTON,buttons[4],0,0,1,1)->id=d->items[0].id-4;

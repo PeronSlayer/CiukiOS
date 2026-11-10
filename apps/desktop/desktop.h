@@ -164,6 +164,7 @@ struct desk_client {
     int owner_hidden;
     int owned_at;                 /* the window asked for owned_x/y in its owner's client area */
     int32_t owned_x, owned_y;
+    int32_t owned_alt_x, owned_alt_y;   /* fx-owned-dialogs-2: a pop-up's place when x/y does not fit */
     unsigned alert_flashes;
     uint64_t alert_ns;
     uint32_t v3_limits[4];       /* G4: WM_GETMINMAXINFO track sizes (min w/h, max w/h), 0 default */
@@ -259,6 +260,10 @@ static inline int desk_task_visible(const struct desk_client *c)
 /* fx-acc10: a client the liveness PING covers. desk_tick sends PINGs and
  * desktop_pause_ns takes PING deadlines from exactly this set; a hidden
  * window (minimized==2) has neither, as fx-q3shortcut decided. */
+/* fx-owned-dialogs-2: an owned pop-up that never takes the activation
+ * (menus, combo lists, tooltips; protocol.h DESK_OWNED_NOACTIVATE). */
+static inline int desk_noactivate(const struct desk_client *c)
+{ return c->window && c->owned_sub && (c->v3_style&DESK_OWNED_NOACTIVATE); }
 static inline int desk_ping_tracked(const struct desk_client *c)
 {
     return c->channel>=0 && c->hello && c->minimized!=2 && !c->owned_sub &&
@@ -584,6 +589,7 @@ struct desktop {
     } animation;
     uint8_t keys[513];
     uint32_t buttons, routed_buttons;
+    uint32_t routed_popup;   /* fx-owned-dialogs-2: the no-activate pop-up that took the held buttons (window id) */
     uint64_t order, now_ns, clock_second, presents, inputs, received, replied;
     void (*input_pending)(void); /* independent desktop stall observer */
     struct desk_damage damage;
@@ -1078,6 +1084,12 @@ uint64_t desk_modal_alert_deadline(const struct desktop *);
 #define DESK_ALERT_FLASH_NS 70000000ull
 /* The task (root owner) of slot i is active: i or a window it owns has the focus. */
 int desk_task_active(const struct desktop *, int index);
+/* fx-owned-dialogs-2: the slot of window id (or -1); the no-activate pop-ups
+ * a press at (x, y) on slot hit dismisses (CLOSE_REQUEST); the window that
+ * receives held buttons (a pop-up pressed without activation, or the focus). */
+int desk_window_slot(const struct desktop *, uint32_t id);
+void desk_popups_dismiss(struct desktop *, int hit, int32_t x, int32_t y);
+int desk_routed_target(const struct desktop *);
 /* fx-acc1: "[desktop] window pid= window= owner= modal= state= title=" once
  * per title or visibility change of a program window (v3), also in quiet
  * boots (input.c). state: shown, minimized, hidden or closed. */

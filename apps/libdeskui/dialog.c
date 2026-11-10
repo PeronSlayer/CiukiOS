@@ -238,14 +238,81 @@ static void release(struct du_ui *u)
     if (d->free_state) d->free_state(d->state);
 }
 
+/* fx-owned-dialogs-2: the toolkit's dialog stack. A dialog opened from a
+ * dialog is owned by it (Windows 98: DialogBox, MessageBox and the common
+ * dialogs called from a dialog procedure take that dialog as owner; the
+ * owner keeps its controls and state and comes back when the child ends).
+ * The current dialog is always u->dialog (the 300+ call sites read and write
+ * it directly); the ones below it live in u->dialog_stack. */
+static int stacked(const struct du_ui *u, unsigned serial)
+{
+    for (unsigned k = 0; k < u->dialog_depth; k++) if (u->dialog_stack[k]->dialog.serial == serial) return 1;
+    return 0;
+}
+static int push(struct du_ui *u)
+{
+    if (u->dialog_depth >= DU_DIALOG_DEPTH) return 0;
+    struct du_dialog_level *l = malloc(sizeof(*l));
+    if (!l) return 0;
+    /* Pointers into the dialog's items (open list, tooltip, held repeat,
+     * undo) do not follow it into the stack. */
+    du_overlays_forget(u, u->dialog.items, DU_DIALOG_ITEMS);
+    du_menu_close(u);
+    if (u->dialog_view) du_view_leave(u, 1);
+    du_release(u);
+    memcpy(&l->dialog, &u->dialog, sizeof(l->dialog));
+    l->dialog.dragging = 0; l->dialog.capture = -1;
+    l->canvas = u->dialog_canvas; l->shown = u->dialog_shown; l->focused = u->dialog_focused; l->dirty = 1;
+    u->dialog_stack[u->dialog_depth++] = l;
+    u->dialog_shown = 0; u->dialog_dirty = 0; u->dialog_focused = 0; u->dialog_canvas = (struct du_canvas){0};
+    u->popup_in_dialog = u->help_tip_in_dialog = 0;
+    return 1;
+}
+/* Exchange the current dialog with dialog `level` below it, in place (no
+ * copy of 50 KB on the stack). The window glue paints a parent this way. */
+void du_dialog_level_swap(struct du_ui *u, unsigned level)
+{
+    if (level >= u->dialog_depth) return;
+    unsigned char *a = (unsigned char *)&u->dialog, *b = (unsigned char *)&u->dialog_stack[level]->dialog;
+    unsigned char t[1024];
+    for (size_t at = 0; at < sizeof(u->dialog); at += sizeof(t)) {
+        size_t n = sizeof(u->dialog) - at < sizeof(t) ? sizeof(u->dialog) - at : sizeof(t);
+        memcpy(t, a + at, n); memcpy(a + at, b + at, n); memcpy(b + at, t, n);
+    }
+}
+void du_dialog_nest(struct du_ui *u) { if (u && u->dialog.kind) u->dialog_nest = 1; }
+unsigned du_dialog_depth(const struct du_ui *u) { return u->dialog_depth; }
+const struct du_dialog *du_dialog_level(const struct du_ui *u, unsigned level)
+{
+    if (level < u->dialog_depth) return &u->dialog_stack[level]->dialog;
+    return level == u->dialog_depth && u->dialog.kind ? &u->dialog : NULL;
+}
+/* Application code that runs for the current dialog (changed, accept, hooks):
+ * a dialog it opens is owned by this one. */
+#define FROM_DIALOG(u, stmt) do { unsigned du_calling_ = (u)->dialog_calling; (u)->dialog_calling = (u)->dialog.serial; \
+        stmt; (u)->dialog_calling = du_calling_; } while (0)
+
 static void begin(struct du_ui *u, enum du_dialog_kind kind, int id, const char *title, const char *text)
 {
     struct du_dialog *d = &u->dialog;
+    /* A program that rebuilds the dialog it shows (the same kind and id: a
+     * refreshed list, the next page, the dialog brought back after its child)
+     * replaces it in place and keeps its window. Any other dialog opened from
+     * the current one's callbacks, or after du_dialog_nest, is owned by it. */
+    int rebuild = d->kind && d->kind == kind && d->id == id;
+    int nest = d->kind && !rebuild && (u->dialog_nest || (u->dialog_calling && u->dialog_calling == d->serial));
+    unsigned serial = rebuild ? d->serial : 0;
+    u->dialog_nest = 0;
     if (d->kind) dialog_damage(u);
-    release(u);
+    if (!nest || !push(u)) release(u);
     memset(d, 0, sizeof(*d));
     d->kind = kind; d->id = id; d->capture = -1;
-    u->dialog_serial++;   /* fx-owned-dialogs: a new dialog is a new owned window */
+    if (!serial) {
+        u->dialog_serial++;   /* fx-owned-dialogs: a new dialog is a new owned window */
+        if (!u->dialog_serial) u->dialog_serial++;
+        serial = u->dialog_serial;
+    }
+    d->serial = serial;
     snprintf(d->title, sizeof(d->title), "%s", title ? title : "");
     snprintf(d->text, sizeof(d->text), "%s", text ? text : "");
     du_menu_close(u);
@@ -480,6 +547,10 @@ struct file_state {
     unsigned look_count;
     int panel_dx, panel_dy, panel_w, panel_h;
     char title[96];
+    /* fx-owned-dialogs-2: a prompt or message waiting to open as a dialog
+     * owned by the file dialog (the Save As overwrite prompt, OFN_*PROMPT
+     * and the error messages are MessageBoxes owned by it in Windows 98). */
+    int deferred, sub_window; char deferred_edit[DU_TEXT_MAX];
 };
 #define FILE_STATE(d) ((struct file_state *)(d)->state)
 static int file_event(struct du_ui *, const struct du_event *);
@@ -841,7 +912,26 @@ void du_dialog_close(struct du_ui *u)
     struct du_dialog *d = &u->dialog;
     release(u);
     memset(d,0,sizeof(*d)); d->capture=-1;
+    if (u->dialog_depth) {
+        /* fx-owned-dialogs-2: the parent comes back as it was. Its window
+         * still exists; the glue closes the child's at its next turn. */
+        if (u->dialog_view) du_view_leave(u, 1);
+        struct du_dialog_level *l = u->dialog_stack[--u->dialog_depth];
+        u->dialog_stack[u->dialog_depth] = NULL;
+        memcpy(d, &l->dialog, sizeof(*d));
+        u->dialog_canvas = l->canvas; u->dialog_shown = l->shown; u->dialog_focused = l->focused; u->dialog_dirty = 1;
+        u->view_mouse_x = u->view_mouse_y = -1; u->view_capture = u->view_hover = -1;
+        u->popup_in_dialog = u->help_tip_in_dialog = 0;
+        free(l);
+        dialog_damage(u);
+        if (!u->dialog_owned && u->dirty != 1) u->dirty = 1;   /* in the window: the parent is drawn again whole */
+        return;
+    }
     if (u->focus>=0 && (unsigned)u->focus<u->count) du_invalidate(u,u->widgets[u->focus].box);
+}
+void du_dialog_close_all(struct du_ui *u)
+{
+    while (u->dialog.kind || u->dialog_depth) du_dialog_close(u);
 }
 
 static int file_result(struct du_ui *u, const char *path);
@@ -849,8 +939,18 @@ static int file_result(struct du_ui *u, const char *path);
 static void finish(struct du_ui *u, int index)
 {
     struct du_dialog *d = &u->dialog;
+    unsigned me = d->serial;
     int kept = 0;
-    if (d->accept) DU_APP_CALL(u, kept = d->accept(u, index, d->accept_ctx));
+    if (d->accept) FROM_DIALOG(u, DU_APP_CALL(u, kept = d->accept(u, index, d->accept_ctx)));
+    if (d->serial != me) {
+        /* fx-owned-dialogs-2: the callback closed, replaced or stacked on its
+         * dialog. A dialog it opened on top keeps this one; a dialog it closed
+         * reports as before (DU_EV_DIALOG of a cleared dialog), and nothing
+         * else that is open now is closed in its place. */
+        if (kept || stacked(u, me)) { dialog_damage(u); return; }
+        du_emit(u, (struct du_event){.type = DU_EV_DIALOG, .id = 0, .index = index, .text = ""});
+        return;
+    }
     if (kept) { dialog_damage(u); return; }
     char text[DU_TEXT_MAX] = "";
     if (d->kind == DU_DLG_INPUT) snprintf(text, sizeof(text), "%s", d->items[2].text);
@@ -862,14 +962,18 @@ static void finish(struct du_ui *u, int index)
     }
     int id = d->id; unsigned key = (unsigned)d->result;
     unsigned mods = (d->kind == DU_DLG_OPEN || d->kind == DU_DLG_SAVE) && d->items[F_READONLY].value ? DU_FILE_READONLY : 0;
+    void (*result)(struct du_ui *, int, const char *, void *) = d->on_result; void *ctx = d->result_ctx;
     du_dialog_close(u);
+    if (result) { result(u, index, text, ctx); return; }   /* a toolkit-owned nested dialog */
     du_emit(u, (struct du_event){.type = DU_EV_DIALOG, .id = id, .index = index, .key = key, .modifiers = mods, .text = text});
 }
 
 void du_dialog_finish(struct du_ui *u, int index, const char *text)
 {
     int id = u->dialog.id; unsigned key = (unsigned)u->dialog.result;
+    void (*result)(struct du_ui *, int, const char *, void *) = u->dialog.on_result; void *ctx = u->dialog.result_ctx;
     du_dialog_close(u);
+    if (result) { result(u, index, text, ctx); return; }
     du_emit(u, (struct du_event){.type = DU_EV_DIALOG, .id = id, .index = index, .key = key, .text = text});
 }
 
@@ -927,11 +1031,26 @@ static void sub_close(struct du_ui *u)
     d->focus = F_NAME; dialog_damage(u);
 }
 
+static void sub_panel(struct du_ui *u, int kind, const char *text, int icon, const char *edit);
 static void sub_open(struct du_ui *u, int kind, const char *text, int icon, const char *edit)
 {
     struct du_dialog *d = &u->dialog; struct file_state *f = FILE_STATE(d);
+    if (u->dialog_owned && u->dialog_depth < DU_DIALOG_DEPTH) {
+        /* fx-owned-dialogs-2: its own window owned by the file dialog, opened
+         * once the event at hand is handled (sub_flush). */
+        d->sub = kind; f->sub_icon = icon;
+        snprintf(f->sub_text, sizeof(f->sub_text), "%s", text);
+        f->deferred = kind; snprintf(f->deferred_edit, sizeof(f->deferred_edit), "%s", edit ? edit : "");
+        return;
+    }
+    sub_panel(u, kind, text, icon, edit);
+}
+/* The prompt as a panel over the dialog, inside its window (no window glue). */
+static void sub_panel(struct du_ui *u, int kind, const char *text, int icon, const char *edit)
+{
+    struct du_dialog *d = &u->dialog; struct file_state *f = FILE_STATE(d);
     d->sub = kind; f->sub_icon = icon;
-    snprintf(f->sub_text, sizeof(f->sub_text), "%s", text);
+    if (text != f->sub_text) snprintf(f->sub_text, sizeof(f->sub_text), "%s", text);
     int pw = d->box.w - 40; if (pw > 380) pw = 380; if (pw < 160) pw = d->box.w - 8;
     struct du_rect measure = {0, 0, pw - 28 - (icon ? 46 : 0), 4000};
     int th = du_text_wrap(NULL, measure, f->sub_text, 0) * (desk_font_line(desk_theme->font_ui) + 1);
@@ -1217,6 +1336,45 @@ static void file_newdir_accept(struct du_ui *u)
     }
 }
 
+static void sub_yes(struct du_ui *u);
+static void sub_no(struct du_ui *u);
+/* fx-owned-dialogs-2: the owned prompt answered; the file dialog is current again. */
+static void sub_result(struct du_ui *u, int index, const char *text, void *ctx)
+{
+    (void)ctx;
+    struct du_dialog *d = &u->dialog;
+    if (d->kind != DU_DLG_OPEN && d->kind != DU_DLG_SAVE) return;
+    struct file_state *f = FILE_STATE(d);
+    int kind = d->sub;
+    f->sub_window = 0;
+    if (kind == SUB_NEWDIR && index == 0) du_set_text(&d->items[F_SUB_EDIT], text ? text : "");
+    if (index == 0 && kind != SUB_MESSAGE) sub_yes(u);
+    else if (kind == SUB_CONFIRM || kind == SUB_CREATE) { f->pending[0] = 0; d->sub = SUB_NONE; d->focus = F_NAME; dialog_damage(u); }
+    else { d->sub = SUB_NONE; d->focus = F_NAME; dialog_damage(u); }
+}
+static void sub_flush(struct du_ui *u)
+{
+    struct du_dialog *d = &u->dialog;
+    if ((d->kind != DU_DLG_OPEN && d->kind != DU_DLG_SAVE) || !d->state) return;
+    struct file_state *f = FILE_STATE(d);
+    int kind = f->deferred;
+    if (!kind) return;
+    f->deferred = 0;
+    if (u->dialog_depth >= DU_DIALOG_DEPTH) { sub_panel(u, kind, f->sub_text, f->sub_icon, f->deferred_edit); return; }
+    char title[96]; snprintf(title, sizeof(title), "%s", d->title);
+    unsigned parent = d->serial;
+    f->sub_window = 1;
+    du_dialog_nest(u);
+    if (kind == SUB_NEWDIR) du_input_box(u, ID_SUB_EDIT, _("New Folder"), f->sub_text, f->deferred_edit);
+    else if (kind == SUB_MESSAGE) du_message(u, ID_SUB_YES, title, f->sub_text, f->sub_icon, NULL, 0, 0, 0);
+    else {
+        const char *yes_no[3]; yes_no[0] = _("&Yes"); yes_no[1] = _("&No"); yes_no[2] = _("Cancel");
+        du_message(u, ID_SUB_YES, title, f->sub_text, f->sub_icon, yes_no, kind == SUB_CREATE ? 3 : 2, 1, kind == SUB_CREATE ? 2 : 1);
+    }
+    if (u->dialog_depth && u->dialog_stack[u->dialog_depth - 1]->dialog.serial == parent)
+        u->dialog.on_result = sub_result;   /* answers come back to the file dialog, not the program */
+}
+
 static void sub_yes(struct du_ui *u)
 {
     struct du_dialog *d = &u->dialog;
@@ -1243,10 +1401,24 @@ static void process(struct du_ui *u)
     struct du_dialog *d = &u->dialog;
     struct du_event pending[4]; unsigned n = d->pending_count;
     memcpy(pending, d->pending, sizeof(pending)); d->pending_count = 0;
-    for (unsigned k = 0; k < n && d->kind; k++) {
+    unsigned me = d->serial;
+    for (unsigned k = 0; k < n && d->kind && d->serial == me; k++) {
         struct du_event *e = &pending[k];
-        if (d->sheet && d->changed) DU_APP_CALL(u, d->changed(u, e, d->sheet_ctx));
-        if (d->on_event && d->on_event(u, e)) continue;
+        if (d->sheet && d->changed) FROM_DIALOG(u, DU_APP_CALL(u, d->changed(u, e, d->sheet_ctx)));
+        if (d->serial != me) {
+            /* fx-owned-dialogs-2: the application closed or stacked on this
+             * dialog. Its remaining events never reach whatever dialog is
+             * current now; a closing button of the dialog it closed still
+             * reports as before (DU_EV_DIALOG of a cleared dialog). */
+            if (!stacked(u, me) && ((e->type == DU_EV_ACTIVATE && e->id <= ID_BUTTON && e->id > ID_BUTTON - 4) ||
+                                   e->type == DU_EV_CANCEL || (e->type == DU_EV_COMMIT && e->id == ID_EDIT)))
+                du_emit(u, (struct du_event){.type = DU_EV_DIALOG, .id = 0,
+                                             .index = e->type == DU_EV_ACTIVATE ? ID_BUTTON - e->id : 0, .text = ""});
+            break;
+        }
+        int consumed = 0;
+        if (d->on_event) FROM_DIALOG(u, consumed = d->on_event(u, e));
+        if (consumed) continue;
         int file = d->kind == DU_DLG_OPEN || d->kind == DU_DLG_SAVE;
         if (e->type == DU_EV_ACTIVATE && e->id <= ID_BUTTON && e->id > ID_BUTTON - 4) {
             int index = ID_BUTTON - e->id;
@@ -1266,6 +1438,7 @@ static void process(struct du_ui *u)
         else if (e->type == DU_EV_COMMIT && d->accept) finish(u, 0);
         else if (e->type == DU_EV_CANCEL) finish(u, d->cancel);
     }
+    sub_flush(u);
 }
 
 #define DIALOG_CALL(stmt) do { \
@@ -1405,7 +1578,7 @@ static int file_press(struct du_ui *u, int button, int x, int y)
 static void file_draw(struct du_ui *u)
 {
     struct du_dialog *d = &u->dialog; struct file_state *f = FILE_STATE(d);
-    if (!d->sub) return;
+    if (!d->sub || f->sub_window || f->deferred) return;   /* fx-owned-dialogs-2: the prompt has its own window */
     struct du_canvas *c = &u->canvas;
     struct du_rect pr = {d->box.x + f->panel_dx, d->box.y + f->panel_dy, f->panel_w, f->panel_h};
     du_shadow(c, pr, 4);
@@ -1438,17 +1611,21 @@ void du_dialog_wheel(struct du_ui *u, int detents)
     }
 }
 
-void du_dialog_key(struct du_ui *u, unsigned code)
+static void dialog_key(struct du_ui *u, unsigned code);
+void du_dialog_key(struct du_ui *u, unsigned code) { dialog_key(u, code); sub_flush(u); }
+static void dialog_key(struct du_ui *u, unsigned code)
 {
     struct du_dialog *d = &u->dialog;
     struct du_widget *f = d->focus >= 0 && (unsigned)d->focus < d->count ? &d->items[d->focus] : NULL;
-    if (d->on_key && d->on_key(u, code)) return;
+    int consumed = 0;
+    if (d->on_key) FROM_DIALOG(u, consumed = d->on_key(u, code));
+    if (consumed) return;
     if (code == DU_KEY_ESC) { finish(u, d->cancel); return; }
     if (d->sheet && code == DU_KEY_TAB && (u->modifiers & DU_CTRL)) {
         struct du_widget *tabs = &d->items[3];
         if (tabs->count) {
             tabs->active = (tabs->active + ((u->modifiers & DU_SHIFT) ? tabs->count - 1 : 1)) % tabs->count;
-            if (d->changed) DU_APP_CALL(u, d->changed(u, &(struct du_event){.type=DU_EV_SELECT, .id=ID_BAR, .index=(int)tabs->active}, d->sheet_ctx));
+            if (d->changed) FROM_DIALOG(u, DU_APP_CALL(u, d->changed(u, &(struct du_event){.type=DU_EV_SELECT, .id=ID_BAR, .index=(int)tabs->active}, d->sheet_ctx)));
             dialog_damage(u);
         }
         return;
@@ -1539,18 +1716,23 @@ struct du_widget *du_dialog_item_at(struct du_ui *u, int x, int y)
     return NULL;
 }
 
-void du_dialog_press(struct du_ui *u, int button)
+static void dialog_press(struct du_ui *u, int button);
+void du_dialog_press(struct du_ui *u, int button) { dialog_press(u, button); sub_flush(u); }
+static void dialog_press(struct du_ui *u, int button)
 {
     struct du_dialog *d = &u->dialog;
     int x = u->mouse_x, y = u->mouse_y;
     /* A control-free custom surface owns its entire pointer route, including
      * clicks outside its bounds (Help context popups dismiss on any click). */
-    if (!d->count && d->on_draw && d->on_press && d->on_press(u,button,x,y)) return;
+    int consumed = 0;
+    if (!d->count && d->on_draw && d->on_press) FROM_DIALOG(u, consumed = d->on_press(u,button,x,y));
+    if (consumed) return;
     if (!du_contains(d->box, x, y)) return;
     if (button == 1 && du_contains(close_box(d), x, y)) { finish(u, d->cancel); return; }
     if (button == 1 && d->help_button && du_contains(du_dialog_help_box(u), x, y)) { du_context_help(u, 1); dialog_damage(u); return; }
     if (button == 1 && y < body_y(d)) { d->dragging = 1; d->drag_x = x - d->box.x; d->drag_y = y - d->box.y; return; }
-    if (d->on_press && d->on_press(u, button, x, y)) return;
+    if (d->on_press) FROM_DIALOG(u, consumed = d->on_press(u, button, x, y));
+    if (consumed) return;
     for (unsigned i = d->count; i > 0; i--) {
         struct du_widget *w = &d->items[i - 1];
         if (w->hidden || !du_contains(w->box, x, y)) continue;

@@ -1191,6 +1191,7 @@ void du_invalidate(struct du_ui *u, struct du_rect r)
     /* fx-owned-dialogs: an owned dialog window repaints whole (it is small;
      * the glue presents only changed pixels); its own invalidations never
      * touch the main window's regions. */
+    if (u->popup_windows) u->popup_dirty=1;   /* fx-owned-dialogs-2: a pop-up window may show it */
     if (u->dialog_shown) { u->dialog_dirty=1; if (u->dialog_view) return; }
     r=du_intersection(r,(struct du_rect){0,0,u->canvas.width,u->canvas.height});
     if (r.w<=0 || r.h<=0 || u->dirty==1) return;
@@ -1228,6 +1229,19 @@ void du_scroll(struct du_ui *u, struct du_rect r, int dx, int dy)
     if (dx) du_invalidate(u,(struct du_rect){dx>0?r.x:r.x+r.w+dx,dest.y,dx>0?dx:-dx,dest.h});
 }
 
+/* fx-owned-dialogs-2: dialogs stacked below the current one, drawn inside
+ * the window (no window glue, or the desktop refused their windows). */
+static void draw_parents(struct du_ui *u)
+{
+    int focused=u->focused_window; struct du_rect clip=u->canvas.clip;
+    for (unsigned k=0;k<u->dialog_depth;k++) {
+        du_dialog_level_swap(u,k);
+        u->focused_window=0; u->canvas.clip=clip; du_draw_dialog(u);
+        du_dialog_level_swap(u,k);
+    }
+    u->focused_window=focused; u->canvas.clip=clip;
+}
+
 void du_render(struct du_ui *u)
 {
     struct du_canvas *c=&u->canvas;
@@ -1260,7 +1274,10 @@ void du_render(struct du_ui *u)
         c->clip=repaint;
         if (u->paint) u->paint(u,u->user);
         c->clip=repaint; du_draw_menus(u);
-        if (!owned) {
+        if (!u->dialog_owned) {
+            /* fx-owned-dialogs-2: the dialogs below the current one first,
+             * inactive, then the current one above them. */
+            if (u->dialog_depth) { c->clip=repaint; draw_parents(u); }
             c->clip=repaint; du_draw_dialog(u);
             if (u->dialog.kind && u->popup) { c->clip=repaint; du_draw_menus(u); }
         }
@@ -1283,7 +1300,7 @@ void du_render_dialog(struct du_ui *u)
     struct du_rect all={0,0,c->width,c->height};
     c->clip=all; du_fill(c,all,DU_FACE);
     if (u->dialog.kind) { c->clip=all; du_draw_dialog(u); }
-    if (u->popup && u->popup_in_dialog) {
+    if (u->popup && u->popup_in_dialog && !u->popup_windows) {
         /* Only the pop-up: the menu bar belongs to the main window. */
         unsigned menus=u->menu_count; u->menu_count=0;
         c->clip=all; du_draw_menus(u); u->menu_count=menus;
@@ -1292,6 +1309,29 @@ void du_render_dialog(struct du_ui *u)
     c->clip=all;
     u->dialog_dirty=0;
     du_view_leave(u,entered);
+}
+
+/* fx-owned-dialogs-2: the window of dialog `level` below the current one:
+ * that dialog alone, with its own active state, none of the current
+ * dialog's menus or overlays. */
+void du_render_dialog_level(struct du_ui *u, unsigned level)
+{
+    if (level>=u->dialog_depth) return;
+    struct du_dialog_level *l=u->dialog_stack[level];
+    if (!l->shown || !l->canvas.pixels) return;
+    if (u->dialog_view) du_view_leave(u,1);
+    struct du_widget *combo=u->combo_open; int tip=u->tip.visible, help=u->help_tip.visible;
+    const struct du_menu_item *popup=u->popup; int popup_in=u->popup_in_dialog, help_in=u->help_tip_in_dialog;
+    struct du_canvas canvas=u->dialog_canvas; int shown=u->dialog_shown, focused=u->dialog_focused, dirty=u->dialog_dirty;
+    u->combo_open=NULL; u->tip.visible=0; u->help_tip.visible=0; u->popup=NULL; u->popup_in_dialog=u->help_tip_in_dialog=0;
+    du_dialog_level_swap(u,level);
+    u->dialog_canvas=l->canvas; u->dialog_shown=1; u->dialog_focused=l->focused;
+    du_render_dialog(u);
+    du_dialog_level_swap(u,level);
+    u->dialog_canvas=canvas; u->dialog_shown=shown; u->dialog_focused=focused; u->dialog_dirty=dirty;
+    u->combo_open=combo; u->tip.visible=tip; u->help_tip.visible=help; u->popup=popup;
+    u->popup_in_dialog=popup_in; u->help_tip_in_dialog=help_in;
+    l->dirty=0;
 }
 
 /* ---- per-widget input ---- */

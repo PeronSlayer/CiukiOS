@@ -2422,11 +2422,22 @@ static void row_run(unsigned m)
     click(c.x+80,c.y+82,CIUKI_BUTTON_LEFT); assert(!d.sh.run->dropdown && d.sh.run_length); step("mouse selects history");
     tap(DU_KEY_TAB); tap(DU_KEY_TAB); tap(DU_KEY_TAB); assert(d.sh.run->focus==3); step("Browse keyboard focus");
     char previous[DESK_RUN_MAX]; strcpy(previous,d.sh.run_text);
+    struct desk_box run_frame=d.clients[run].frame; char run_title[sizeof(d.clients[run].title)]; strcpy(run_title,d.clients[run].title);
     tap(DU_KEY_ENTER); assert(d.sh.run->browser && d.sh.run->browse_pending); step("Browse opens without directory I/O");
+    {   /* fx-owned-dialogs-2: Browse is a separate window owned by Run (GetOpenFileName with Run as hwndOwner) */
+        int browse=d.focus; assert(browse>=0 && browse!=run && d.clients[browse].internal==DESK_INTERNAL_RUN_BROWSE);
+        assert(d.clients[browse].owner_id==d.clients[run].window_id && desk_modal_target(&d,run)==browse);
+        assert(!strcmp(d.clients[browse].title,"Browse") && !strcmp(d.clients[run].title,run_title));
+        assert(!memcmp(&d.clients[run].frame,&run_frame,sizeof(run_frame)) && !desk_task_visible(&d.clients[browse]));
+        struct desk_box work=desk_work_area(&d), b=d.clients[browse].frame;
+        assert(b.x>=work.x && b.y>=work.y && b.x+b.w<=work.x+work.w && b.y+b.h<=work.y+work.h);
+        desk_focus(&d,run); assert(d.focus==browse); step("Browse is a window owned by Run; Run keeps its place and title");
+    }
     struct du_file_entry entries[2]={{.name="folder",.directory=1},{.name="game.exe",.directory=0}};
     d.sh.run->browse_pending=0;
     desk_run_browse_ready(&d,"/Programs",entries,2,0); step("Browse directory snapshot arrives");
     tap(DU_KEY_ESC); assert(!d.sh.run->browser && !strcmp(previous,d.sh.run_text)); step("Browse Cancel preserves command");
+    assert(d.focus==run && desk_modal_target(&d,run)==run); step("Run is active again after Browse");
     key(0x38,1); tap(0x30); key(0x38,0); assert(d.sh.run->browser); step("Alt+B reopens Browse");
     d.sh.run->browse_pending=0; desk_run_browse_ready(&d,"/Programs",entries,2,0); step("Browse populated");
     key(0x2a,1); tap(DU_KEY_TAB); key(0x2a,0); tap(DU_KEY_ENTER);

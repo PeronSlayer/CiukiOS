@@ -116,7 +116,7 @@ static void briefcase_dialog(struct files_app *a)
     const char *first_buttons[4]={_(buttons[0]),_(buttons[1]),_(buttons[2]),_(buttons[3])};
     du_message(a->ui,D_OP_BRIEFCASE,_("Briefcase - Update Status"),"",0,first_buttons,4,0,1);
     struct du_dialog *d=&a->ui->dialog;int w=a->width-12<690?a->width-12:690,h=a->height-12<410?a->height-12:410;
-    d->box=(struct du_rect){(a->width-w)/2,(a->height-h)/2,w,h};
+    du_dialog_place(a->ui,w,h);   /* fx-owned-dialogs-2: centred in the window, or its own owned window */
     for(unsigned i=4;i<8;i++)bin_control(a,i,DU_BUTTON,_(buttons[i]),0,0,1,1)->id=d->items[0].id-(int)i;
     d->buttons=8;int bw=(w-24)/4;
     for(unsigned i=0;i<8;i++)d->items[i].box=(struct du_rect){d->box.x+12+(int)(i%4)*bw,d->box.y+h-60+(int)(i/4)*28,bw-4,23};

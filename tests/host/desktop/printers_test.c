@@ -152,8 +152,9 @@ int main(void)
     assert(a->config.printers[1].page.width==595 && a->config.printers[1].page.height==842);
     cp_ui_text(&a->property,&a->ui,"Unsaved document","Full document",13);assert(a->property.active==1);
     frame(a,"native-print");a->ui.dialog.focus=10;du_dialog_key(&a->ui,DU_KEY_ENTER);
-    assert(a->property.active==3 && a->property.parent_dialog);frame(a,"native-print-properties");
-    du_dialog_key(&a->ui,DU_KEY_ESC);assert(a->property.active==1 && !a->property.parent_dialog);
+    /* fx-owned-dialogs-2: Printer Properties stacks on Print, which it owns. */
+    assert(a->property.active==3 && du_dialog_depth(&a->ui)==1 && du_dialog_level(&a->ui,0)->id==31000);frame(a,"native-print-properties");
+    du_dialog_key(&a->ui,DU_KEY_ESC);assert(a->property.active==1 && !du_dialog_depth(&a->ui) && du_dialog_id(&a->ui)==31000);   /* Print (libprint PRINT_DIALOG) */
     du_dialog_key(&a->ui,DU_KEY_ESC);assert(!a->property.active && !a->property.snapshot && !a->work.started);
     cp_ui_setup(&a->property,&a->ui);frame(a,"native-page-setup");du_dialog_key(&a->ui,DU_KEY_ESC);
     cp_ui_destroy(&a->property);

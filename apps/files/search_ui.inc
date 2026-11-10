@@ -46,7 +46,7 @@ static void find_dialog(struct files_app *a)
     du_message(a->ui, D_FIND, title, "", 0, buttons, 3, 0, 1);
     struct du_dialog *d = &a->ui->dialog;
     int w = a->width-16 < 540 ? a->width-16 : 540, h = 306;
-    d->box = (struct du_rect){(a->width-w)/2, (a->height-h)/2, w, h};
+    du_dialog_place(a->ui, w, h);   /* fx-owned-dialogs-2: centred in the window, or its own owned window */
     for (unsigned i = 0; i < 3; i++) d->items[i].box = (struct du_rect){d->box.x+w-300+(int)i*96, d->box.y+h-34, 90, 24};
     if (a->find_page == 0) {
         find_pair(a, 3, _("&Named (wildcards, or part of a name):"), a->find_edit.named, 36);

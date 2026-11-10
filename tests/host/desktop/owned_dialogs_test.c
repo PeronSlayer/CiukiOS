@@ -4,6 +4,8 @@
  * desktop (protocol, window manager, compositor, shell) and the production
  * libdeskui window glue (apps/libdeskui/client.c) of the real Control Panel,
  * joined by an in-process channel; surfaces are shared file mappings.
+ * fx-owned-dialogs-2: dialogs stacked three deep, menus, combo lists,
+ * tooltips and What's This? text as owned pop-up windows.
  * Never guest evidence.
  * usage: owned_dialogs_test portrait.xrgb [capture-dir]
  * SPDX-License-Identifier: MIT */
@@ -80,7 +82,8 @@ int ciuki_channel_recv(int fd, struct ciuki_message *m, uint32_t flags)
 static int desk_send(int fd, const struct ciuki_message *m, uint32_t flags)
 {
     assert((fd == desk_fd || fd == w32_fd) && !m->fd_count);
-    struct desk_packet p; assert(desk_parse(m, 0, NULL, &p));
+    struct desk_packet p;
+    if (!desk_parse(m, 0, NULL, &p)) { fprintf(stderr, "unparsable desktop message op=%u length=%u byte3=%u\n", m->data[1], m->length, m->data[3]); abort(); }
     struct ciuki_message copy = *m; copy.sender_pid = 1;
     assert(sent_count < 4096); sent[sent_count] = copy; sent_flags[sent_count++] = flags;
     if (fd == desk_fd) push(&to_client, &copy);   /* the Win32 fixture's replies are only recorded */
@@ -441,6 +444,356 @@ static void test_win32_owned(void)
     puts("PASS Win32 owned windows: modal redirect with beep/flash, no taskbar button, hidden/restored with the owner, task active");
 }
 
+
+/* ---- fx-owned-dialogs-2 ------------------------------------------------ */
+static int popup_slot(unsigned skip)
+{
+    for (int i = 0; i < DESK_CLIENTS; i++)
+        if (desk_noactivate(&d->clients[i]) && d->clients[i].v3_peer == (unsigned)anchor + 1 && !skip--) return i;
+    return -1;
+}
+static int popup_count(void)
+{ int n = 0; for (int i = 0; i < DESK_CLIENTS; i++) n += desk_noactivate(&d->clients[i]) && d->clients[i].v3_peer == (unsigned)anchor + 1; return n; }
+static void click_at_widget(int slot, struct du_rect box)
+{
+    struct desk_box c = desk_content(&d->clients[slot]);
+    click(c.x + box.x + box.w / 2, c.y + box.y + box.h / 2);
+}
+static int inside_work(struct desk_box f)
+{
+    struct desk_box w = desk_work_area(d);
+    return f.x >= w.x && f.y >= w.y && f.x + f.w <= w.x + w.w && f.y + f.h <= w.y + w.h;
+}
+static int outside(struct desk_box f, struct desk_box o)
+{ return f.x < o.x || f.y < o.y || f.x + f.w > o.x + o.w || f.y + f.h > o.y + o.h; }
+/* A point of the screen on no window and not on the taskbar. */
+static void click_nowhere(void)
+{
+    struct desk_box work = desk_work_area(d);
+    for (int y = work.y + 4; y < work.y + work.h - 4; y += 16)
+        for (int x = work.x + 4; x < work.x + work.w - 4; x += 16)
+            if (desk_hit(d, x, y) < 0 && x > 120) { click(x, y); return; }
+    assert(!"no free desktop point");
+}
+
+/* Display Properties > Advanced > Change...: a dialog opened from a dialog
+ * is owned by it and stacks on it; the parent keeps its state and window. */
+static void level_b_changed(struct du_ui *u, const struct du_event *e, void *ctx)
+{
+    (void)ctx;
+    if (e->type == DU_EV_ACTIVATE && e->id == 9312) du_message(u, 9303, "Level C", "The third dialog, owned by the second.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+}
+static void level_a_changed(struct du_ui *u, const struct du_event *e, void *ctx)
+{
+    (void)ctx;
+    if (e->type != DU_EV_ACTIVATE || e->id != 9311) return;
+    static const char *const buttons[2] = {"OK", "Cancel"};
+    du_form_dialog(u, 9302, "Level B", "The second dialog, owned by the first.", 380, 200, buttons, 2, 1);
+    u->dialog.changed = level_b_changed;
+    du_property_control(u, 4, DU_BUTTON, 9312, (struct du_rect){20, 60, 140, 26}, "&Change...");
+}
+static void test_three_levels(const char *dir)
+{
+    static struct du_item pages[1]; pages[0].text[0] = "General";
+    du_property_sheet(&ui, 9300, "Level A", 460, 340, pages, 1);
+    ui.dialog.changed = level_a_changed;
+    du_property_control(&ui, 4, DU_BUTTON, 9311, (struct du_rect){24, 42, 150, 26}, "&Advanced...");
+    du_property_control(&ui, 5, DU_EDIT, 9313, (struct du_rect){24, 84, 220, 22}, "");
+    pump();
+    int a = dialog_slot(); assert(a >= 0 && !du_dialog_depth(&ui));
+    unsigned a_serial = ui.dialog.serial;
+    du_set_text(&ui.dialog.items[5], "edited before Advanced"); ui.dialog.items[5].cursor = 3; ui.dialog.focus = 5;
+    click_at_widget(a, ui.dialog.items[4].box);
+    int b = dialog_slot(); assert(b >= 0 && b != a && du_dialog_depth(&ui) == 1 && !strcmp(ui.dialog.title, "Level B"));
+    assert(d->clients[a].window && d->clients[b].owner_id == d->clients[a].window_id);
+    assert(d->clients[b].owned_sub != d->clients[a].owned_sub && win.owned_levels[0].n == d->clients[a].owned_sub);
+    unsigned b_serial = ui.dialog.serial;
+    click_at_widget(b, ui.dialog.items[4].box);
+    int c = dialog_slot(); assert(c >= 0 && c != a && c != b && du_dialog_depth(&ui) == 2 && ui.dialog.kind == DU_DLG_MESSAGE);
+    struct desk_client *A = &d->clients[a], *B = &d->clients[b], *C = &d->clients[c], *owner = &d->clients[anchor];
+    assert(C->owner_id == B->window_id && B->owner_id == A->window_id && A->owner_id == owner->window_id);
+    assert(desk_modal_target(d, anchor) == c && desk_modal_target(d, a) == c && desk_modal_target(d, b) == c && d->focus == c);
+    assert(owner->order < A->order && A->order < B->order && B->order < C->order);
+    assert(!desk_task_visible(A) && !desk_task_visible(B) && !desk_task_visible(C) && desk_task_active(d, anchor));
+    /* Each one centred on its owner (all inside the work area here). */
+    assert(abs(C->frame.x - (B->frame.x + (B->frame.w - C->frame.w) / 2)) <= 1 && abs(C->frame.y - (B->frame.y + (B->frame.h - C->frame.h) / 2)) <= 1);
+    assert(abs(B->frame.x - (A->frame.x + (A->frame.w - B->frame.w) / 2)) <= 1);
+    /* The parents' windows stay painted with their own content. */
+    const struct du_dialog *level_a = du_dialog_level(&ui, 0);
+    assert(level_a && level_a->serial == a_serial && !strcmp(level_a->items[5].text, "edited before Advanced"));
+    capture(dir, "three-levels");
+    /* A click on the first dialog (disabled by the chain) beeps and flashes the third. */
+    struct desk_box ca = desk_content(A);
+    click(ca.x + 6, ca.y + ca.h - 6);
+    assert(d->focus == c && C->alert_flashes > 0);
+    for (unsigned k = 0; k < 8; k++) { now += DESK_ALERT_FLASH_NS; d->now_ns = now; desk_heartbeat(d, now); }
+    uint32_t a_window = A->window_id, b_window = B->window_id;
+    key(DU_KEY_ENTER);   /* C: OK */
+    const struct du_event *e = last_event(DU_EV_DIALOG);
+    assert(e && e->id == 9303 && e->index == 0);
+    assert(du_dialog_depth(&ui) == 1 && ui.dialog.serial == b_serial && dialog_slot() == b && d->clients[b].window_id == b_window);
+    assert(d->focus == b && !d->clients[c].window);
+    key(DU_KEY_ESC);   /* B: Cancel */
+    e = last_event(DU_EV_DIALOG);
+    assert(e && e->id == 9302 && e->index == 1);
+    assert(!du_dialog_depth(&ui) && ui.dialog.serial == a_serial && dialog_slot() == a && d->clients[a].window_id == a_window && d->focus == a);
+    assert(!strcmp(ui.dialog.items[5].text, "edited before Advanced"));   /* the parent kept its state */
+    assert(ui.dialog.focus == 4);   /* and the focus on the button that opened the child */
+    key(DU_KEY_ESC);
+    assert(!ui.dialog.kind && dialog_slot() < 0 && d->focus == anchor);
+    puts("PASS three levels: a dialog of a dialog of a dialog, each owned by the one below, parents kept with their state and windows");
+}
+
+/* Context menu and its cascade: owned pop-up windows that may leave the
+ * owner, kept on the screen (opened upward/left at the screen edge), never
+ * activated, closed by a press outside. */
+static struct du_menu_item menu_items[10], sub_items[6];
+static const struct du_menu_item *test_submenu(struct du_ui *u, int id, unsigned level, unsigned *count, void *ctx)
+{ (void)u; (void)id; (void)level; (void)ctx; *count = 6; return sub_items; }
+static void test_menu_outside(const char *dir)
+{
+    static char labels[16][24];
+    for (unsigned k = 0; k < 10; k++) { snprintf(labels[k], sizeof(labels[k]), "Command %u", k + 1); menu_items[k] = (struct du_menu_item){labels[k], 9400 + (int)k, 0, 0, 0}; }
+    menu_items[4].flags = DU_ITEM_SUBMENU; menu_items[4].label = "More";
+    for (unsigned k = 0; k < 6; k++) { snprintf(labels[10 + k], sizeof(labels[10 + k]), "Sub %u", k + 1); sub_items[k] = (struct du_menu_item){labels[10 + k], 9450 + (int)k, 0, 0, 0}; }
+    ui.submenu = test_submenu;
+    struct desk_client *owner = &d->clients[anchor];
+    desk_move(d, anchor, 120, DESK_BAR + 40); pump();
+    struct desk_box content = desk_content(owner);
+    /* Near the owner's bottom right: the menu goes past its frame. */
+    du_popup(&ui, menu_items, 10, ui.canvas.width - 40, ui.canvas.height - 30, 0);
+    pump();
+    int m = popup_slot(0); assert(m >= 0 && popup_count() == 1);
+    struct desk_client *M = &d->clients[m];
+    assert(M->owner_id == owner->window_id && (M->v3_style & DESK_OWNED_NOACTIVATE) && !desk_task_visible(M));
+    assert(d->focus == anchor && ui.focused_window);   /* the owner keeps the activation and its caption */
+    assert(M->frame.x == content.x + ui.canvas.width - 40 && M->frame.y == content.y + ui.canvas.height - 30);
+    assert(outside(M->frame, owner->frame) && inside_work(M->frame) && M->order > owner->order);
+    struct du_rect box = du_menu_level_box(&ui, 0);
+    assert(box.x == ui.canvas.width - 40 && box.w == M->frame.w && box.h == M->frame.h);
+    assert(M->pixels[(size_t)(3 + 19 / 2) * (M->info.stride / 4) + 30] != 0);
+    /* Hover the cascade item: its child opens right of it, outside the owner too. */
+    point(M->frame.x + 30, M->frame.y + 3 + 4 * DU_MENU_ITEM_H + DU_MENU_ITEM_H / 2);
+    assert(ui.cascades == 1 && popup_count() == 2);
+    int s = popup_slot(1); if (d->clients[s].frame.w == M->frame.w && d->clients[s].frame.h == M->frame.h) s = popup_slot(0);
+    struct desk_client *S = &d->clients[s];
+    assert(S->owner_id == owner->window_id && S->frame.x >= M->frame.x + M->frame.w - 3 - 1 && inside_work(S->frame));
+    capture(dir, "menu-outside-owner");
+    /* A click on a cascade entry runs it; the owner was never deactivated. */
+    unsigned before = event_count;
+    point(S->frame.x + 30, S->frame.y + 3 + DU_MENU_ITEM_H + DU_MENU_ITEM_H / 2);
+    struct ciuki_input_event press = {.type = CIUKI_INPUT_BUTTON, .code = CIUKI_BUTTON_LEFT, .value = 1, .monotonic_ns = now};
+    desk_input(d, &press); pump(); assert(d->focus == anchor);
+    press.value = 0; desk_input(d, &press); pump();
+    const struct du_event *e = last_event(DU_EV_ACTIVATE);
+    assert(event_count > before && e && e->id == 9451);
+    assert(!ui.popup && popup_count() == 0 && d->focus == anchor);
+    /* At the screen's bottom right corner: the menu opens up and left of the point. */
+    struct desk_box work = desk_work_area(d);
+    desk_move(d, anchor, work.x + work.w - owner->frame.w, work.y + work.h - owner->frame.h); pump();
+    content = desk_content(owner);
+    int px = ui.canvas.width - 40, py = ui.canvas.height - 30;
+    du_popup(&ui, menu_items, 10, px, py, 0);
+    pump();
+    m = popup_slot(0); assert(m >= 0); M = &d->clients[m];
+    assert(inside_work(M->frame));
+    assert(M->frame.x + M->frame.w == content.x + px && M->frame.y + M->frame.h == content.y + py);
+    box = du_menu_level_box(&ui, 0);   /* the toolkit follows where the desktop put it */
+    assert(content.x + box.x == M->frame.x && content.y + box.y == M->frame.y);
+    point(M->frame.x + 30, M->frame.y + 3 + 4 * DU_MENU_ITEM_H + DU_MENU_ITEM_H / 2);
+    assert(popup_count() == 2);
+    s = popup_slot(0) == m ? popup_slot(1) : popup_slot(0); S = &d->clients[s];
+    assert(S->frame.x + S->frame.w <= M->frame.x + 3 + 1 && inside_work(S->frame));   /* the cascade opens on the left */
+    capture(dir, "menu-at-screen-edge");
+    /* Esc closes the cascade, a second Esc the menu (keys stay with the owner). */
+    key(DU_KEY_ESC); assert(ui.popup && !ui.cascades && popup_count() == 1);
+    /* A press outside: the desktop ends the menu (CLOSE_REQUEST), nothing else happens. */
+    before = event_count;
+    click_nowhere();
+    assert(!ui.popup && popup_count() == 0);
+    for (unsigned k = before; k < event_count; k++) assert(events[k].type != DU_EV_ACTIVATE);
+    desk_focus(d, anchor); pump();
+    desk_move(d, anchor, 120, DESK_BAR + 40); pump();
+    ui.submenu = NULL;
+    puts("PASS menu outside the owner: owned no-activate pop-ups, past the owner's frame, opened up/left at the screen edge, cascade on the left, Esc, press outside");
+}
+
+/* A combo box list of a dialog: past the dialog's frame, dropped up at the
+ * screen's bottom, closed by a press outside. */
+static struct du_item combo_rows[20];
+static void test_combo_outside(const char *dir)
+{
+    static char texts[20][16];
+    for (unsigned k = 0; k < 20; k++) { snprintf(texts[k], sizeof(texts[k]), "Entry %u", k + 1); combo_rows[k] = (struct du_item){.text = {texts[k]}}; }
+    static const char *const buttons[2] = {"OK", "Cancel"};
+    du_form_dialog(&ui, 9500, "Choose", "Pick one entry:", 320, 150, buttons, 2, 1);
+    struct du_widget *combo = du_property_control(&ui, 4, DU_COMBO, 9501, (struct du_rect){20, 40, 200, 22}, "");
+    du_combo_set(combo, combo_rows, 20, 0);
+    ui.dialog.focus = 4;
+    pump();
+    int dlg = dialog_slot(); assert(dlg >= 0);
+    struct desk_client *D = &d->clients[dlg];
+    struct du_rect cb = ui.dialog.items[4].box;
+    struct desk_box content = desk_content(D);
+    click(content.x + cb.x + cb.w - 6, content.y + cb.y + cb.h / 2);
+    assert(ui.combo_open && popup_count() == 1);
+    int l = popup_slot(0); struct desk_client *L = &d->clients[l];
+    assert(L->owner_id == D->window_id && d->focus == dlg);   /* owned by the dialog, which stays active */
+    assert(L->frame.y == content.y + cb.y + cb.h - 1 && L->frame.x == content.x + cb.x);
+    assert(L->frame.y + L->frame.h > D->frame.y + D->frame.h);   /* past the dialog's bottom edge */
+    capture(dir, "combo-outside-dialog");
+    /* The third entry, clicked in the list window. */
+    click(L->frame.x + 20, L->frame.y + 2 + 2 * DU_ROW + DU_ROW / 2);
+    assert(!ui.combo_open && popup_count() == 0 && ui.dialog.items[4].value == 2);
+    /* At the bottom of the work area the list drops up, still whole on the screen. */
+    struct desk_box work = desk_work_area(d);
+    desk_move(d, dlg, D->frame.x, work.y + work.h - D->frame.h); pump();
+    content = desk_content(D);
+    key(DU_KEY_F4);
+    assert(ui.combo_open && popup_count() == 1);
+    l = popup_slot(0); L = &d->clients[l];
+    assert(inside_work(L->frame) && L->frame.y + L->frame.h == content.y + cb.y + 1);
+    capture(dir, "combo-dropped-up");
+    click_nowhere();   /* the desktop is activated, the list ends (CBN_CLOSEUP) */
+    assert(!ui.combo_open && popup_count() == 0 && ui.dialog.kind);
+    desk_focus(d, anchor); pump();   /* the task again: its dialog takes the focus */
+    assert(d->focus == dlg);
+    key(DU_KEY_ESC);
+    assert(!ui.dialog.kind && dialog_slot() < 0);
+    puts("PASS combo list outside the dialog: owned by the dialog, past its frame, dropped up at the screen edge, pick, press outside");
+}
+
+/* Tooltips and What's This? text: below the pointer, above it at the
+ * screen's bottom edge, owned by the window of the control. */
+static void test_tooltips(const char *dir)
+{
+    static const char *const buttons[2] = {"OK", "Cancel"};
+    du_form_dialog(&ui, 9600, "Tips", "Hover the button.", 320, 150, buttons, 2, 1);
+    struct du_widget *b = du_property_control(&ui, 4, DU_BUTTON, 9601, (struct du_rect){20, 40, 120, 24}, "&Details");
+    du_set_tip(b, "Shows the details of the selected entry");
+    b->help = "Opens a window with every detail of the entry that is selected in the list.";
+    du_dialog_help_button(&ui, 1);
+    pump();
+    int dlg = dialog_slot(); assert(dlg >= 0);
+    struct desk_client *D = &d->clients[dlg];
+    struct desk_box content = desk_content(D);
+    struct du_rect bb = ui.dialog.items[4].box;
+    int mx = content.x + bb.x + 10, my = content.y + bb.y + 8;
+    if (now < ui.now) { now = ui.now; d->now_ns = now; }   /* the toolkit's clock may have been set by the real one */
+    point(mx, my);
+    now += 700000000ull; d->now_ns = now; pump();
+    assert(ui.tip.visible && popup_count() == 1);
+    int t = popup_slot(0); struct desk_client *T = &d->clients[t];
+    assert(T->owner_id == D->window_id && d->focus == dlg);
+    assert(T->frame.x == mx && T->frame.y == my + 21 && inside_work(T->frame));
+    capture(dir, "tooltip");
+    point(mx + 200, my + 60);   /* away: gone */
+    assert(!ui.tip.visible && popup_count() == 0);
+    /* At the bottom edge of the screen the tip goes above the pointer. */
+    struct desk_box work = desk_work_area(d);
+    desk_move(d, dlg, D->frame.x, work.y + work.h - D->frame.h); pump();
+    content = desk_content(D);
+    du_set_tip(&ui.dialog.items[0], "Accepts the dialog");
+    struct du_rect ok = ui.dialog.items[0].box;
+    int ox = content.x + ok.x + 10, oy = content.y + ok.y + 8;
+    assert(oy + 21 + DU_GLYPH_H + 8 > work.y + work.h);
+    point(ox, oy);
+    now += 700000000ull; d->now_ns = now; pump();
+    assert(ui.tip.visible && popup_count() == 1);
+    t = popup_slot(0); T = &d->clients[t];
+    assert(T->frame.y + T->frame.h <= oy && inside_work(T->frame));
+    capture(dir, "tooltip-above-pointer");
+    point(ox - 200, oy - 40);
+    bb = ui.dialog.items[4].box; mx = content.x + bb.x + 10; my = content.y + bb.y + 8;
+    /* What's This?: the "?" button, then the control: its text in a pop-up window. */
+    struct desk_box help = desk_help_box(D);
+    click(help.x + help.w / 2, help.y + help.h / 2);
+    assert(ui.whats_this);
+    click(mx, my);
+    assert(ui.help_tip.visible && popup_count() == 1);
+    t = popup_slot(0); T = &d->clients[t];
+    assert(T->owner_id == D->window_id && inside_work(T->frame) && T->frame.w == 210 && d->focus == dlg);
+    capture(dir, "whats-this");
+    click(content.x + 6, content.y + content.h - 6);   /* a click ends it */
+    assert(!ui.help_tip.visible && popup_count() == 0);
+    key(DU_KEY_ESC);
+    assert(!ui.dialog.kind);
+    puts("PASS tooltips and What's This?: owned pop-up windows below the pointer, above it at the screen edge");
+}
+
+/* The protocol forms of round 2: a no-activate window is a frameless,
+ * modeless pop-up; the 28-byte request carries the alternative place; a
+ * pop-up's CONFIGURE carries the place the desktop chose. */
+static void test_protocol_forms(void)
+{
+    struct ciuki_message m; struct desk_packet p;
+    desk_message(&m, DESK_OWNED_WINDOW, 28); m.data[0] = DESK_SHELL_VERSION; m.data[2] = DESK_RESIZE_MINOR; m.data[3] = 5;
+    desk_put32(m.data + 4, 0); desk_put32(m.data + 8, DESK_V3_POPUP | DESK_OWNED_NOACTIVATE);
+    desk_put32(m.data + 12, 40); desk_put32(m.data + 16, 50); desk_put32(m.data + 20, (uint32_t)-60); desk_put32(m.data + 24, 10);
+    assert(desk_parse(&m, 1, NULL, &p) && p.x == 40 && p.y == 50 && (int32_t)p.ui_x == -60 && (int32_t)p.ui_y == 10);
+    struct ciuki_message bad = m; desk_put32(bad.data + 8, DESK_OWNED_NOACTIVATE);   /* not a pop-up */
+    assert(!desk_parse(&bad, 1, NULL, &p));
+    bad = m; desk_put32(bad.data + 8, DESK_V3_POPUP | DESK_OWNED_NOACTIVATE | DESK_V3_MODAL);
+    assert(!desk_parse(&bad, 1, NULL, &p));
+    bad = m; desk_put32(bad.data + 8, DESK_V3_MODAL);   /* an alternative place is a pop-up's */
+    assert(!desk_parse(&bad, 1, NULL, &p));
+    desk_message(&m, DESK_CONFIGURE, 28); m.data[0] = DESK_SHELL_VERSION; m.data[2] = DESK_RESIZE_MINOR; m.data[3] = 5;
+    desk_put32(m.data + 4, 100); desk_put32(m.data + 8, 80); desk_put32(m.data + 12, 1); desk_put32(m.data + 16, DESK_CONFIGURE_COMMITTED);
+    desk_put32(m.data + 20, (uint32_t)-12); desk_put32(m.data + 24, 300);
+    assert(desk_parse(&m, 0, NULL, &p) && p.index == 1 && p.x == -12 && p.y == 300);
+    bad = m; bad.data[3] = 0;   /* the main window's CONFIGURE keeps its 20 bytes */
+    assert(!desk_parse(&bad, 0, NULL, &p));
+    puts("PASS protocol forms: no-activate pop-ups, alternative place, pop-up CONFIGURE with its place");
+}
+
+/* Without the window glue (host renders, the desktop's in-process users) the
+ * dialogs stack inside the window: the parent is drawn below its child and
+ * comes back with its state; menus keep the in-window clamping. */
+static void test_in_window_stack(void)
+{
+    static uint32_t pixels[480 * 360];
+    struct du_ui *p = calloc(1, sizeof(*p)); assert(p);
+    du_init(p, pixels, 480, 360);
+    assert(!p->dialog_owned && !p->popup_windows);
+    static struct du_item pages[1]; pages[0].text[0] = "General";
+    du_property_sheet(p, 9700, "Parent", 360, 260, pages, 1);
+    du_property_control(p, 4, DU_EDIT, 9701, (struct du_rect){20, 40, 200, 22}, "parent text");
+    struct du_rect parent = p->dialog.box; unsigned serial = p->dialog.serial;
+    du_dialog_nest(p);
+    du_message(p, 9702, "Child", "Owned by the parent.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+    assert(du_dialog_depth(p) == 1 && p->dialog.kind == DU_DLG_MESSAGE);
+    struct du_rect child = p->dialog.box;
+    assert(child.w < parent.w);
+    p->dirty = 1; du_render(p);
+    /* The parent's frame shows where the child does not cover it. */
+    uint32_t face = pixels[(size_t)(parent.y + parent.h - 6) * 480 + (size_t)(parent.x + 6)];
+    assert(face != 0);
+    assert(pixels[(size_t)(parent.y + 4) * 480 + (size_t)(parent.x + parent.w / 2)] != pixels[(size_t)(child.y + child.h / 2) * 480 + (size_t)(child.x + 4)] ||
+           child.y > parent.y + 4);
+    du_dialog_close(p);
+    assert(!du_dialog_depth(p) && p->dialog.serial == serial && !strcmp(p->dialog.items[4].text, "parent text"));
+    /* An application's replacement keeps the old semantics: no stacking. */
+    du_message(p, 9703, "Replacement", "Replaces the sheet.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+    assert(!du_dialog_depth(p) && p->dialog.id == 9703);
+    du_dialog_close_all(p);
+    /* Menus in the window are clamped to it as before. */
+    du_popup(p, menu_items, 10, 470, 350, 0);
+    struct du_rect m = du_menu_level_box(p, 0);
+    assert(m.x + m.w <= 480 && m.y + m.h <= 360);
+    du_menu_close(p);
+    /* With pop-up windows, a menu bar drop-down asks to open above its title when it has no room below. */
+    static struct du_menu bar[1]; bar[0] = (struct du_menu){"&File", menu_items, 10};
+    p->menus = bar; p->menu_count = 1; p->popup_windows = 1;
+    du_menu_open(p, 0, 0);
+    struct du_popup_box boxes[DU_POPUPS];
+    unsigned n = du_popups(p, boxes, DU_POPUPS);
+    struct du_rect title = du_menu_title(p, 0);
+    assert(n == 1 && boxes[0].kind == DU_POPUP_MENU && boxes[0].box.y == title.y + title.h && boxes[0].alt_y == title.y - boxes[0].box.h && !boxes[0].view);
+    du_menu_close(p); p->menus = NULL; p->menu_count = 0;
+    free(p);
+    puts("PASS in-window stack: parent drawn below its child and restored with its state, replacement unchanged, menus clamped in the window");
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2 || argc == 3);
@@ -476,6 +829,12 @@ int main(int argc, char **argv)
     test_modeless_find();
     test_help_popup();
     test_win32_owned();
+    test_three_levels(dir);
+    test_menu_outside(dir);
+    test_combo_outside(dir);
+    test_tooltips(dir);
+    test_in_window_stack();
+    test_protocol_forms();
     test_nested_and_owner_close();
     cp_detach(&app);
     win.channel = -1;   /* the desktop side already went */

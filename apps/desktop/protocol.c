@@ -855,13 +855,22 @@ int desk_parse(const struct ciuki_message *m, int client,
         break;
     case DESK_OWNED_WINDOW:
         /* fx-owned-dialogs: reserve owned window byte 3 under its owner. */
-        if (!client || !m->data[3] || (m->length!=12 && m->length!=20)) return 0;
+        if (!client || !m->data[3] || (m->length!=12 && m->length!=20 && m->length!=28)) return 0;
         p->index=desk_get32(m->data+4); p->style=desk_get32(m->data+8);
         if (p->index>DESK_OWNED_MAX || p->index==m->data[3] || (p->style&~DESK_OWNED_STYLES) ||
-            ((p->style&DESK_V3_POPUP) && (p->style&DESK_V3_CONTEXTHELP))) return 0;
-        if (m->length==20) {
+            ((p->style&DESK_V3_POPUP) && (p->style&DESK_V3_CONTEXTHELP)) ||
+            /* fx-owned-dialogs-2: a no-activate window is a pop-up (menu, list, tip) */
+            ((p->style&DESK_OWNED_NOACTIVATE) && ((p->style&3)!=DESK_V3_POPUP || (p->style&DESK_V3_MODAL)))) return 0;
+        if (m->length>=20) {
             p->x=(int32_t)desk_get32(m->data+12); p->y=(int32_t)desk_get32(m->data+16); p->flags=1;
             if (p->x<-32768 || p->x>32767 || p->y<-32768 || p->y>32767) return 0;
+            /* the alternative place (alt-x, alt-y), the same as x, y when absent */
+            p->ui_x=(uint32_t)p->x; p->ui_y=(uint32_t)p->y;
+        }
+        if (m->length==28) {
+            int32_t ax=(int32_t)desk_get32(m->data+20), ay=(int32_t)desk_get32(m->data+24);
+            if (ax<-32768 || ax>32767 || ay<-32768 || ay>32767 || !(p->style&DESK_V3_POPUP)) return 0;
+            p->ui_x=(uint32_t)ax; p->ui_y=(uint32_t)ay;
         }
         n=m->length; break;
     case DESK_CLOSED:
@@ -978,7 +987,14 @@ int desk_parse(const struct ciuki_message *m, int client,
         n = 12;
         break;
     case DESK_CONFIGURE:
-        if (client || m->length != (placement ? 40u : resize ? 20u : 12u)) return 0;
+        /* fx-owned-dialogs-2: an owned pop-up's CONFIGURE (28 bytes) adds
+         * where the desktop placed it in its owner's client area. */
+        if (client || (m->length != (placement ? 40u : resize ? 20u : 12u) &&
+                       !(resize && !placement && m->data[3] && m->length == 28u))) return 0;
+        if (m->length == 28u && !placement) {
+            p->x = (int32_t)desk_get32(m->data + 20); p->y = (int32_t)desk_get32(m->data + 24); p->index = 1;
+            if (p->x < -32768 || p->x > 32767 || p->y < -32768 || p->y > 32767) return 0;
+        }
         p->width = desk_get32(m->data + 4);
         p->height = desk_get32(m->data + 8);
         if (!p->width || !p->height || p->width > 2048 || p->height > 2048) return 0;
@@ -998,7 +1014,7 @@ int desk_parse(const struct ciuki_message *m, int client,
                 p->placement.normal_x< -8192 || p->placement.normal_x>8192 ||
                 p->placement.normal_y< -8192 || p->placement.normal_y>8192) return 0;
         }
-        n = placement ? 40 : resize ? 20 : 12;
+        n = placement ? 40 : resize ? (m->length == 28u ? 28 : 20) : 12;
         break;
     case DESK_FOCUS:
         if (client || m->length != 8) return 0;
