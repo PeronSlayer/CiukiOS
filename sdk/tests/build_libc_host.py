@@ -22,7 +22,7 @@ def build(lua_files=False):
     inputs=[ROOT/'sdk/newlib/recipe.json',ROOT/'sdk/crt/start.c',ROOT/'sdk/libpthread/pthread.c',
             ROOT/'sdk/tests/libc_host.c',ROOT/'sdk/tests/libc_smoke.c',ROOT/'sdk/tests/regional_smoke.inc',ROOT/'sdk/tests/libc_start64.S',
             ROOT/'sdk/tests/host_runtime.h',Path(__file__),*sorted((ROOT/'sdk/libciuki').glob('*.c')),
-            ROOT/'sdk/libciuki/regional_model.h',*sorted((ROOT/'sdk/newlib/patches').glob('*.patch'))]
+            ROOT/'sdk/libciuki/regional_model.h',ROOT/'sdk/libciuki/regional_file.h',*sorted((ROOT/'sdk/newlib/patches').glob('*.patch'))]
     program='lua-files-host' if lua_files else 'libc-host'
     lua_source=None
     if lua_files:

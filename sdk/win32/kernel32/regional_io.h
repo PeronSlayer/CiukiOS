@@ -5,29 +5,45 @@ void k32_regional_host(struct regional *) __attribute__((weak));
 static void k32_regional(struct regional *r)
 { reg_defaults(r,0); if(k32_regional_host) k32_regional_host(r); reg_sanitize(r); }
 #else
+/* 1 when the file was read or is absent, 0 when reading failed. */
+static int k32_regional_file(struct regional *r,const char *path)
+{
+  HANDLE file=CreateFileA(path,0x80000000u,7,0,3,0,0);
+  if(file==K32_INVALID) return 1;
+  char bytes[256],line[160]; unsigned used=0,total=0; int long_line=0,ok=1;
+  for(;;) {
+    DWORD got=0;
+    if(!ReadFile(file,bytes,sizeof(bytes),&got,0)) { ok=0; break; }
+    if(!got) break;
+    total+=got; if(total>REG_FILE_MAX) { ok=0; break; }
+    for(DWORD i=0;i<got;i++) {
+      if(bytes[i]=='\n') {
+        if(!long_line) { line[used]=0; reg_line(r,line); }
+        used=0; long_line=0;
+      } else if(used+1<sizeof(line)) line[used++]=bytes[i]; else long_line=1;
+    }
+  }
+  if(ok && used && !long_line) { line[used]=0; reg_line(r,line); }
+  CloseHandle(file);
+  return ok;
+}
+/* fx-settings-save: the machine file gives the defaults and the user's
+ * own Settings\desktop.cfg (Control Panel > Regional Settings) overrides
+ * them, as HKCU\Control Panel\International overrides the defaults on
+ * Windows (Windows 98 Resource Kit, Table 31.11); before, a Win32 program
+ * saw only the machine file. */
 static void k32_regional(struct regional *r)
 {
   reg_defaults(r,0);
   DWORD saved=GetLastError();
   /* C is the system volume even when a program changes its current drive. */
-  HANDLE file=CreateFileA("C:\\system\\settings\\desktop.cfg",0x80000000u,7,0,3,0,0);
-  if(file!=K32_INVALID) {
-    char bytes[256],line[160]; unsigned used=0,total=0; int long_line=0,ok=1;
-    for(;;) {
-      DWORD got=0;
-      if(!ReadFile(file,bytes,sizeof(bytes),&got,0)) { ok=0; break; }
-      if(!got) break;
-      total+=got; if(total>REG_FILE_MAX) { ok=0; break; }
-      for(DWORD i=0;i<got;i++) {
-        if(bytes[i]=='\n') {
-          if(!long_line) { line[used]=0; reg_line(r,line); }
-          used=0; long_line=0;
-        } else if(used+1<sizeof(line)) line[used++]=bytes[i]; else long_line=1;
-      }
-    }
-    if(ok && used && !long_line) { line[used]=0; reg_line(r,line); }
-    if(!ok) reg_defaults(r,0);
-    CloseHandle(file);
+  if(!k32_regional_file(r,"C:\\system\\settings\\desktop.cfg")) reg_defaults(r,0);
+  char own[224]; DWORD n=GetEnvironmentVariableA("USERPROFILE",own,sizeof(own)-24);
+  if(n && n<sizeof(own)-24) {
+    static const char leaf[]="\\Settings\\desktop.cfg";
+    for(unsigned i=0;i<sizeof(leaf);i++) own[n+i]=leaf[i];
+    struct regional machine=*r;
+    if(!k32_regional_file(r,own)) *r=machine;
   }
   reg_sanitize(r); SetLastError(saved);
 }

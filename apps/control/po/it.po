@@ -501,7 +501,7 @@ msgstr "L'immagine è stata modificata."
 msgid "The account was turned on or off."
 msgstr "L'account è stato attivato o disattivato."
 
-#: apps/control/accounts.inc apps/control/app.c apps/control/setup_ui.inc
+#: apps/control/accounts.inc apps/control/app.c apps/control/fonts.c apps/control/hardware.inc apps/control/setup_ui.inc
 msgid "You must be an administrator to change this setting."
 msgstr "Per modificare questa impostazione è necessario essere amministratori."
 
@@ -848,8 +848,9 @@ msgid "Settings could not be read. Your saved preferences have been kept."
 msgstr "Impossibile leggere le impostazioni. Le preferenze salvate sono state mantenute."
 
 #: apps/control/app.c
-msgid "Sound settings could not be saved."
-msgstr "Impossibile salvare le impostazioni audio."
+#, c-format
+msgid "Sound settings could not be saved: %s (%d)."
+msgstr "Impossibile salvare le impostazioni audio: %s (%d)."
 
 #: apps/control/app.c
 msgid "Saved. Restart to apply sound settings."
@@ -884,10 +885,6 @@ msgid "A desktop Web item has an invalid URL."
 msgstr "Un elemento Web del desktop ha un URL non valido."
 
 #: apps/control/app.c
-msgid "The theme sound scheme could not be saved."
-msgstr "Impossibile salvare la combinazione di suoni del tema."
-
-#: apps/control/app.c
 msgid "Display settings could not be saved."
 msgstr "Impossibile salvare le impostazioni dello schermo."
 
@@ -898,6 +895,15 @@ msgstr "Salvataggio dell'anteprima dello schermo in corso..."
 #: apps/control/app.c
 msgid "Preview applied. Cancel restores your previous settings."
 msgstr "Anteprima applicata. Annulla ripristina le impostazioni precedenti."
+
+#: apps/control/app.c
+#, c-format
+msgid "The display settings were saved, but the theme sound scheme could not be saved: %s (%d). Your other theme settings are kept; press Apply to try again."
+msgstr "Le impostazioni dello schermo sono state salvate, ma non è stato possibile salvare la combinazione di suoni del tema: %s (%d). Le altre impostazioni del tema sono state mantenute; scegliere Applica per riprovare."
+
+#: apps/control/app.c
+msgid "Theme partly applied"
+msgstr "Tema applicato solo in parte"
 
 #: apps/control/app.c
 msgid "Waiting for display settings to finish saving..."
@@ -1157,6 +1163,10 @@ msgstr "Impossibile avviare l'operazione sul menu Avvio. Riprovare."
 #: apps/control/app.c
 msgid "Updating Start menu..."
 msgstr "Aggiornamento del menu Avvio in corso..."
+
+#: apps/control/app.c
+msgid "This item is in the Start menu of all users. You must be an administrator to change it."
+msgstr "Questo elemento si trova nel menu Avvio di tutti gli utenti. Per modificarlo è necessario essere amministratori."
 
 #: apps/control/app.c
 msgid "The Start menu operation failed. Check the path and try again."
@@ -1764,6 +1774,10 @@ msgstr "Impossibile salvare la combinazione. Scegliere un nome personalizzato va
 #: apps/control/app.c
 msgid "Named scheme saved."
 msgstr "Combinazione con nome salvata."
+
+#: apps/control/app.c
+msgid "This scheme is shared by all users. You must be an administrator to delete it."
+msgstr "Questa combinazione è condivisa da tutti gli utenti. Per eliminarla è necessario essere amministratori."
 
 #: apps/control/app.c
 msgid "Scheme could not be deleted."
@@ -4874,17 +4888,17 @@ msgid "Hardware profile settings could not be read; defaults are in use."
 msgstr "Impossibile leggere le impostazioni dei profili hardware; sono in uso i valori predefiniti."
 
 #: apps/control/hardware.inc
+#, c-format
+msgid "The settings could not be saved: %s."
+msgstr "Impossibile salvare le impostazioni: %s."
+
+#: apps/control/hardware.inc
 msgid "The device is no longer in the inventory. Choose Refresh."
 msgstr "La periferica non è più presente nell'inventario. Scegliere Aggiorna."
 
 #: apps/control/hardware.inc
 msgid "Not enough memory."
 msgstr "Memoria insufficiente."
-
-#: apps/control/hardware.inc
-#, c-format
-msgid "The settings could not be saved: %s."
-msgstr "Impossibile salvare le impostazioni: %s."
 
 #: apps/control/hardware.inc
 msgid "\n\nRestart the computer for the change to take effect."
@@ -5700,8 +5714,13 @@ msgid "Enter valid home, search, proxy, history and security settings."
 msgstr "Immettere impostazioni valide per pagina iniziale, ricerca, proxy, cronologia e protezione."
 
 #: apps/control/internet.inc
-msgid "Internet settings could not be saved."
-msgstr "Impossibile salvare le impostazioni Internet."
+msgid "Your Internet settings were saved, but only administrators can change Content Advisor: that change was not saved."
+msgstr "Le impostazioni Internet sono state salvate, ma solo gli amministratori possono modificare Supervisore contenuto: questa modifica non è stata salvata."
+
+#: apps/control/internet.inc
+#, c-format
+msgid "Internet settings could not be saved: %s (%d)."
+msgstr "Impossibile salvare le impostazioni Internet: %s (%d)."
 
 #: apps/control/internet.inc
 msgid "Saved. Open a new browser window to apply."

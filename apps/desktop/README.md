@@ -7,7 +7,9 @@ limits, input recovery, research, evidence and f2-09 integration requirements.
 
 The canonical image installs native programs in `/Programs`. The desktop uses
 `PATH=/Programs` and `HOME=/Documents`, opens `/Documents` from its Documents
-icon, and keeps the recent list at `/Documents/recent.lst`. The boot-volume
+icon, and keeps the recent list at `$HOME/recent.lst` (a logged-on user's
+`<profile>/Documents/recent.lst`; `/Documents/recent.lst` without a profile,
+fx-settings-save). The boot-volume
 folders display as `Programs`, `Documents`, `System` and `Games`; runtime
 `/system` paths continue to resolve through case-insensitive lookup (owner
 decision 2026-10-12, f2-35).

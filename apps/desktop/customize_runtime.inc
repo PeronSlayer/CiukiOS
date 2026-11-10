@@ -130,7 +130,7 @@ static void *custom_thread(void *arg)
         if (!s && !error) error=-ENOMEM;
         if (s) sh_snapshot_load_user(s,&w->cfg,w->user_programs);
         if (!error && w->edit.operation==SH_EDIT_CLEAR) { w->cfg.recent_count=0;memset(w->cfg.recent,0,sizeof(w->cfg.recent)); }
-        else sh_recent_merge(&w->cfg,SH_RECENT_FILE);
+        else { char recent[CFG_PATH_MAX]; sh_recent_merge(&w->cfg,sh_recent_path(recent,sizeof(recent))); }
         pthread_mutex_lock(&w->lock);
         w->result=s;w->error=error;w->operation=w->edit.operation;w->ready=1;w->busy=0;
         w->result_gen=gen;w->result_start=started;w->result_end=monotonic();w->result_entries=s ? s->count : 0;

@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include "internet_options.h"
+#include "../desktop/personal_dir.h"
 static __attribute__((unused,noinline)) int internet_load_file(const char *path,struct cp_internet_options *out)
 {
     internet_defaults(out);FILE *f=fopen(path,"r");if(!f)return errno==ENOENT?0:-1;
@@ -95,11 +96,49 @@ static inline int internet_proxy_path(char path[600],int create)
     }
     strcat(path,"/Proxy.cfg");return 0;
 }
+/* fx-settings-save: Internet Options are per user, like Internet Explorer's
+ * HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings (home
+ * page, proxy, cache, history, the zone lists and their settings: zones
+ * are per user unless the Security_HKLM_only policy is set, KB 182569).
+ * Content Advisor stays per machine (HKLM ...\Policies\Ratings) and only an
+ * administrator changes it. INTERNET_OPTIONS_PATH is the machine file: the
+ * defaults every user starts from and the Content Advisor policy. The
+ * user's own file is <personal directory>/internet.cfg (personal_dir.h);
+ * on the first read in a profile it is created from the machine values. */
+static inline const char *internet_user_path(char out[600])
+{ return desk_personal_path(out,600,"internet.cfg"); }
+static inline void internet_machine_fields(struct cp_internet_options *to,const struct cp_internet_options *from)
+{
+    to->advisor=from->advisor; to->unrated=from->unrated;
+    memcpy(to->ratings,from->ratings,sizeof(to->ratings));
+    memcpy(to->approved,from->approved,sizeof(to->approved));
+    memcpy(to->rating_paths,from->rating_paths,sizeof(to->rating_paths));
+    memcpy(to->rating_settings,from->rating_settings,sizeof(to->rating_settings));
+}
+static inline int internet_machine_changed(const struct cp_internet_options *a,const struct cp_internet_options *b)
+{
+    return a->advisor!=b->advisor || a->unrated!=b->unrated || memcmp(a->ratings,b->ratings,sizeof(a->ratings)) ||
+           strcmp(a->approved,b->approved) || memcmp(a->rating_paths,b->rating_paths,sizeof(a->rating_paths)) ||
+           memcmp(a->rating_settings,b->rating_settings,sizeof(a->rating_settings));
+}
 static __attribute__((unused,noinline)) int internet_load(const char *path,struct cp_internet_options *out)
 {
     int result=internet_load_file(path,out);
     if(result) { out->policy_error=1;return result; }
     if(strcmp(path,INTERNET_OPTIONS_PATH))return 0;
+    char user[600];
+    if(internet_user_path(user)) {
+        struct cp_internet_options *own=calloc(1,sizeof(*own));if(!own)return -1;
+        struct stat st;
+        if(stat(user,&st)) {
+            /* First read in this profile: adopt the machine values. */
+            if(errno==ENOENT) { *own=*out;own->proxy_user[0]=own->proxy_password[0]=0;(void)internet_save_file(user,own); }
+        } else if(!internet_load_file(user,own)) {
+            internet_machine_fields(own,out);*out=*own;
+        }
+        /* An unreadable or damaged own file leaves the machine values. */
+        memset(own,0,sizeof(*own));free(own);
+    }
     out->proxy_user[0]=out->proxy_password[0]=0;
     char private_path[600];struct cp_internet_options *credentials=calloc(1,sizeof(*credentials));if(!credentials)return -1;
     if(!internet_proxy_path(private_path,0) && !internet_load_file(private_path,credentials) &&
@@ -108,6 +147,11 @@ static __attribute__((unused,noinline)) int internet_load(const char *path,struc
     }
     memset(credentials,0,sizeof(*credentials));free(credentials);return 0;
 }
+/* The user's options go to the user's file; the machine file is written
+ * only when a Content Advisor field changed (an administrator: the Control
+ * Panel refuses the change for other accounts, and the kernel the write),
+ * keeping its own defaults for the other fields. A process without a
+ * session profile writes the machine file, as before. */
 static inline int internet_save(const char *path,const struct cp_internet_options *o)
 {
     if(strcmp(path,INTERNET_OPTIONS_PATH))return internet_save_file(path,o);
@@ -117,6 +161,17 @@ static inline int internet_save(const char *path,const struct cp_internet_option
         if(o->proxy_user[0] || o->proxy_password[0])return -1;
     } else if(internet_save_file(private_path,o))return -1;
     struct cp_internet_options *policy=malloc(sizeof(*policy));if(!policy)return -1;*policy=*o;policy->proxy_user[0]=policy->proxy_password[0]=0;
-    int result=internet_save_file(path,policy);memset(policy,0,sizeof(*policy));free(policy);return result;
+    char user[600];int result;
+    if(!internet_user_path(user)) result=internet_save_file(path,policy);
+    else if(!(result=internet_save_file(user,policy))) {
+        struct cp_internet_options *machine=calloc(1,sizeof(*machine));
+        if(!machine) result=-1;
+        else {
+            if(internet_load_file(path,machine)) internet_defaults(machine);
+            if(internet_machine_changed(machine,policy)) { internet_machine_fields(machine,policy);result=internet_save_file(path,machine); }
+            memset(machine,0,sizeof(*machine));free(machine);
+        }
+    }
+    int error=errno;memset(policy,0,sizeof(*policy));free(policy);errno=error;return result;
 }
 #endif

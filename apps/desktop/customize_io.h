@@ -272,6 +272,18 @@ static inline void sh_snapshot_load_user(struct sh_folder_snapshot *s,const stru
 }
 static inline void sh_snapshot_load(struct sh_folder_snapshot *s,const struct ciuki_settings *cfg)
 { sh_snapshot_load_user(s,cfg,NULL); }
+/* fx-settings-save: the recent documents list is per user ($HOME/recent.lst,
+ * libdeskui du_recent_file: the profile's Documents in a session, as Windows
+ * keeps Recent in the profile); SH_RECENT_FILE is the profile-less one. */
+static inline const char *sh_recent_path(char *out,size_t cap)
+{
+    const char *home=getenv("HOME");
+    /* Only a profile session's HOME (never a host or bootstrap HOME). */
+    if (!home || strncmp(home,"/Windows/Profiles/",18) || strstr(home,"/..")) return SH_RECENT_FILE;
+    size_t n=strlen(home);
+    int w=snprintf(out,cap,"%s%srecent.lst",home,n && home[n-1]=='/' ? "" : "/");
+    return w>0 && (size_t)w<cap ? out : SH_RECENT_FILE;
+}
 static inline int sh_recent_clear(const char *path)
 { return unlink(path) && errno!=ENOENT ? -errno : 0; }
 static inline int sh_menu_remove(const char *path,unsigned depth)
@@ -333,7 +345,7 @@ static inline int sh_edit_apply(const struct sh_edit_request *r)
         return rename(r->path,path) ? -errno : 0;
     }
     case SH_EDIT_ORDER: return sh_order_write(r);
-    case SH_EDIT_CLEAR: return sh_recent_clear(SH_RECENT_FILE);
+    case SH_EDIT_CLEAR: { char recent[CFG_PATH_MAX]; return sh_recent_clear(sh_recent_path(recent,sizeof(recent))); }
     case SH_EDIT_TOOLBAR: { struct stat st; if (!sh_path_valid(r->path)) return -EINVAL;return stat(r->path,&st) ? -errno : S_ISDIR(st.st_mode) ? 0 : -ENOTDIR; }
     default: return 0;
     }

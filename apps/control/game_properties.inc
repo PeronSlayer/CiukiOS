@@ -87,7 +87,11 @@ static void game_poll(struct cp_app *a)
     if (a->host.game_poll(a->host.ctx,&r)<=0) return;
     a->game_busy=0;
     if (r.game!=a->joystick_game) return;
-    if (r.error) { a->game_save=0;game_note(a,_("Port settings could not be saved or read. Refresh or try Apply again.")); }
+    /* fx-settings-save: a DOS title's port settings are machine settings
+     * (C:\SYSTEM\SETTINGS, read by the kernel at the title's start, like a
+     * PIF beside the program on Windows 98): Windows answer for a user. */
+    if (r.error==-EACCES || r.error==-EPERM) { a->game_save=0;game_note(a,_("You must be an administrator to change this setting.")); }
+    else if (r.error) { a->game_save=0;game_note(a,_("Port settings could not be saved or read. Refresh or try Apply again.")); }
     else {
         a->game_ports=r.ports;a->game_loaded=1;
         if (!r.saved) {

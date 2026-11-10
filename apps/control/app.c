@@ -171,8 +171,12 @@ static int secure_pref_save(struct cp_app *a, const char *key, int value)
 static int sound_commit(struct cp_app *a, const struct sound_scheme *next)
 {
     size_t n=sound_format(next,a->sound_text,sizeof(a->sound_text));
+    errno=0;
     if (!n || !a->host.save_sounds || a->host.save_sounds(a->host.ctx,a->sound_text,n)) {
-        text(a,C_STATUS,_("Sound settings could not be saved.")); return -1;
+        int error=!n ? EINVAL : errno ? errno : EIO;
+        char body[200];   /* fx-settings-save: say why */
+        snprintf(body,sizeof(body),_("Sound settings could not be saved: %s (%d)."),ciuki_strerror(error),error);
+        text(a,C_STATUS,body); return -1;
     }
     a->sounds=*next;
     int r=a->host.apply ? a->host.apply(a->host.ctx,DESK_SETTINGS_SOUND_RELOAD,0,0) : -1;
@@ -255,30 +259,54 @@ int cp_display_store(struct cp_app *a)
     static struct ciuki_settings current; static char out[CFG_TEXT_MAX];
     if (load(a,&current)) return -1;
     display_copy(&current, &a->cfg);
+    /* fx-settings-save: Apply writes everything it can. A theme's sound
+     * scheme that cannot be saved no longer stops its wallpaper, colours,
+     * pointers, saver and icons (desktop.cfg) from being saved; the failure
+     * is reported by name and reason, the scheme stays pending for the next
+     * Apply, and OK keeps the dialog open (cp_display_partial_report). */
+    int sounds_saved=0; a->display_partial=0;
     if(a->display_sounds_dirty && a->host.save_sounds) {
         size_t sounds=sound_format(&a->sounds,a->sound_text,sizeof(a->sound_text));
-        if(!sounds || a->host.save_sounds(a->host.ctx,a->sound_text,sounds)) {
-            text(a,C_STATUS,_("The theme sound scheme could not be saved.")); return -1;
-        }
+        errno=0;
+        if(!sounds) a->display_partial=EINVAL;
+        else if(a->host.save_sounds(a->host.ctx,a->sound_text,sounds)) a->display_partial=errno ? errno : EIO;
+        else sounds_saved=1;
     }
     size_t n = cfg_format(&current, out, sizeof(out));
     if (!n || !a->host.save || a->host.save(a->host.ctx, out, n)) {
-        if(a->display_sounds_dirty && a->host.save_sounds) {
+        a->display_partial=0;
+        if(sounds_saved) {
             size_t restore=sound_format(&a->display_original_sounds,a->sound_text,sizeof(a->sound_text));
             if(restore) (void)a->host.save_sounds(a->host.ctx,a->sound_text,restore);
             if(a->host.apply) a->host.apply(a->host.ctx,DESK_SETTINGS_SOUND_RELOAD,0,0);
         }
         text(a, C_STATUS, _("Display settings could not be saved.")); return -1;
     }
-    if(a->display_sounds_dirty && a->host.apply) a->host.apply(a->host.ctx,DESK_SETTINGS_SOUND_RELOAD,0,0);
+    if(sounds_saved && a->host.apply) a->host.apply(a->host.ctx,DESK_SETTINGS_SOUND_RELOAD,0,0);
     du_theme_use(a->ui,cfg_effective_theme(&a->cfg));
     a->cfg_loaded=1;
     if(a->cfg.appearance_set) desk_appearance_apply(&a->cfg.appearance);
     a->display_preview = 1; a->display_dirty = 0;
     a->display_write = a->host.save_async;
     if (a->host.apply) a->host.apply(a->host.ctx, DESK_SETTINGS_RELOAD, 0, 0);
-    text(a, C_STATUS, a->display_write ? _("Saving display preview...") : _("Preview applied. Cancel restores your previous settings."));
+    if (a->display_write) text(a, C_STATUS, _("Saving display preview..."));
+    else if (!cp_display_partial_report(a)) text(a, C_STATUS, _("Preview applied. Cancel restores your previous settings."));
     return 0;
+}
+/* fx-settings-save: after the display settings were saved, say exactly
+ * which theme item was not, and why; keep it pending (Apply stays enabled)
+ * and the dialog open. 1 when a failure was reported. */
+int cp_display_partial_report(struct cp_app *a)
+{
+    if (!a->display_partial) return 0;
+    int error=a->display_partial; a->display_partial=0;
+    char body[256];
+    snprintf(body,sizeof(body),_("The display settings were saved, but the theme sound scheme could not be saved: %s (%d). Your other theme settings are kept; press Apply to try again."),
+             ciuki_strerror(error),error);
+    text(a,C_STATUS,body);
+    a->display_accept=0; a->display_dirty=1;
+    du_message(a->ui,D_INFO,_("Theme partly applied"),body,DU_DLG_ICON_WARNING,NULL,0,0,0);
+    return 1;
 }
 void cp_display_accept(struct cp_app *a)
 {
@@ -367,6 +395,8 @@ void cp_settings_saved(struct cp_app *a, int error)
         }
     }
     if (a->mode_state==CP_MODE_SAVE) { cp_display_saved(a,error); return; }
+    if (!error && cp_display_partial_report(a)) { cp_display_sync(a); return; }   /* fx-settings-save */
+    if (error) a->display_partial=0;
     if (!error && a->display_accept) cp_display_accept(a);
     if (error) {
         if (error<0) error=-error;
@@ -849,12 +879,30 @@ void cp_menu_poll(struct cp_app *a)
     if (!a->menu.error && a->menu.operation==SH_EDIT_CLEAR) { a->menu_cleared=1;a->cfg.recent_count=0;changed(a); }
     if (!a->menu.error && a->host.programs_changed && a->menu.operation!=SH_EDIT_REFRESH) a->host.programs_changed(a->host.ctx);
     if (a->page==CP_TASKBAR && a->taskbar_tab==1) build(a);
-    text(a,C_STATUS,a->menu.error ? _("The Start menu operation failed. Check the path and try again.") : _("Start menu updated."));
+    text(a,C_STATUS,a->menu.error==-EACCES || a->menu.error==-EPERM ? _("This item is in the Start menu of all users. You must be an administrator to change it.") :
+                    a->menu.error ? _("The Start menu operation failed. Check the path and try again.") : _("Start menu updated."));
 }
 static void menu_refresh(struct cp_app *a)
 {
     if (a->menu_busy) return;
     memset(&a->menu_edit,0,sizeof(a->menu_edit));a->menu_edit.operation=SH_EDIT_REFRESH;menu_begin(a);
+}
+/* fx-settings-save: Taskbar Properties > Start Menu Programs edits the
+ * logged-on user's own Start Menu (<profile>/Start Menu/Programs,
+ * CSIDL_PROGRAMS), as Windows 98 with user profiles and Windows XP do; the
+ * All Users folder is the machine's (an administrator's). Without a session
+ * profile the All Users folder is the only one. */
+static const char *menu_programs_folder(char out[CFG_PATH_MAX])
+{ return profile_folder(out,CFG_PATH_MAX,"Start Menu/Programs") ? out : SH_PROGRAMS_FOLDER; } /* l10n-ignore: profile folder names */
+static int menu_folder_allowed(const char *folder)
+{
+    char own[CFG_PATH_MAX]; const char *roots[2]={SH_PROGRAMS_FOLDER,menu_programs_folder(own)};
+    if (strstr(folder,"/../")) return 0;
+    for (unsigned i=0;i<2;i++) {
+        size_t n=strlen(roots[i]);
+        if (!strncmp(folder,roots[i],n) && (!folder[n] || folder[n]=='/')) return 1;
+    }
+    return 0;
 }
 static int taskbar_event(struct cp_app *a,const struct du_event *e)
 {
@@ -885,12 +933,12 @@ static int taskbar_event(struct cp_app *a,const struct du_event *e)
     case CP_ADD_ARGS:
         if (e->type==DU_EV_DIALOG && !e->index && e->text) {
             snprintf(a->menu_args,sizeof(a->menu_args),"%s",e->text);
-            du_input_box(u,CP_ADD_FOLDER,_("Select Program Folder"),_("Choose a folder in Start Menu/Programs (subfolders are allowed):"),SH_PROGRAMS_FOLDER);
+            char own[CFG_PATH_MAX];
+            du_input_box(u,CP_ADD_FOLDER,_("Select Program Folder"),_("Choose a folder in Start Menu/Programs (subfolders are allowed):"),menu_programs_folder(own));
         }return 1;
     case CP_ADD_FOLDER:
         if (e->type==DU_EV_DIALOG && !e->index && e->text) {
-            size_t prefix=strlen(SH_PROGRAMS_FOLDER);
-            if (strlen(e->text)>=sizeof(a->menu_folder) || strncmp(e->text,SH_PROGRAMS_FOLDER,prefix) || (e->text[prefix] && e->text[prefix]!='/') || strstr(e->text,"/../")) {
+            if (strlen(e->text)>=sizeof(a->menu_folder) || !menu_folder_allowed(e->text)) {
                 text(a,C_STATUS,_("Choose a folder inside Start Menu/Programs."));return 1;
             }
             strcpy(a->menu_folder,e->text);
@@ -914,7 +962,10 @@ static int taskbar_event(struct cp_app *a,const struct du_event *e)
             strcpy(a->menu_edit.path,a->menu.entries[a->menu_selected].path);menu_begin(a);
         }return 1;
     case CP_START_ADVANCED:
-        if (e->type==DU_EV_ACTIVATE && (!a->host.menu_explore || a->host.menu_explore(a->host.ctx,SH_START_FOLDER))) text(a,C_STATUS,_("The Start Menu folder could not be opened."));
+        if (e->type==DU_EV_ACTIVATE) {
+            char own[CFG_PATH_MAX]; const char *start=profile_folder(own,sizeof(own),"Start Menu") ? own : SH_START_FOLDER; /* l10n-ignore: profile folder name */
+            if (!a->host.menu_explore || a->host.menu_explore(a->host.ctx,start)) text(a,C_STATUS,_("The Start Menu folder could not be opened."));
+        }
         return 1;
     case CP_START_CLEAR:
         if (e->type==DU_EV_ACTIVATE) { memset(&a->menu_edit,0,sizeof(a->menu_edit));a->menu_edit.operation=SH_EDIT_CLEAR;menu_begin(a); }
@@ -1791,8 +1842,9 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         break;
     case C_SCHEME_DELETE:
         if (e->type==DU_EV_ACTIVATE && a->sound_named[0]) {
-            if (!a->host.sound_scheme || a->host.sound_scheme(a->host.ctx,SOUND_SCHEME_DELETE,a->sound_named,&a->sounds))
-                text(a,C_STATUS,_("Scheme could not be deleted."));
+            int r=a->host.sound_scheme ? a->host.sound_scheme(a->host.ctx,SOUND_SCHEME_DELETE,a->sound_named,&a->sounds) : -ENOSYS;
+            if (r) text(a,C_STATUS,r==-EACCES || r==-EPERM ? _("This scheme is shared by all users. You must be an administrator to delete it.") :
+                                   _("Scheme could not be deleted."));
             else { a->sound_named[0]=0; build(a); text(a,C_STATUS,_("Named scheme deleted; active sounds retained.")); }
         }
         break;

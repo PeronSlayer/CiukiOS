@@ -230,7 +230,11 @@ static void read_fonts(void *arg)
     if(j->operation==CP_FONT_INSTALL)j->error=a->host.font_install(a->host.ctx,j->source,j->copy);
     if(j->operation==CP_FONT_DELETE)j->error=a->host.font_remove(a->host.ctx,&j->remove);
     enumerate(a);
-    if(j->operation)snprintf(a->font_status,sizeof(a->font_status),j->error ? _("Font change failed: %s") : j->operation==CP_FONT_INSTALL ? _("Font installed.") : _("Font removed."),
+    /* fx-settings-save: installed fonts are machine-wide (HKLM\...\Fonts);
+     * a standard user gets the Windows answer, not an errno text. */
+    if(j->operation && (j->error==-EACCES || j->error==-EPERM))
+        snprintf(a->font_status,sizeof(a->font_status),"%s",_("You must be an administrator to change this setting."));
+    else if(j->operation)snprintf(a->font_status,sizeof(a->font_status),j->error ? _("Font change failed: %s") : j->operation==CP_FONT_INSTALL ? _("Font installed.") : _("Font removed."),
         j->error ? ciuki_strerror(-j->error) : "");
 }
 static void change(struct cp_app *a,int operation,const char *source,int copy)
