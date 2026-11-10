@@ -1581,6 +1581,7 @@ void storage_boot_services_start(struct storage *s,bool disk_log,bool paging)
     vfs_unlock(&s->vfs);
     storage_boot_services_service(s);
 }
+#ifndef FS_HOST
 /* img35 (owner's 1 GiB trial image, 2026-11-10): a FAT32 volume above
  * 1048576 sectors mounts read-only behind the background integrity census.
  * On the system volume C: the accounts first boot (bootstrap.sid) and sshd's
@@ -1610,6 +1611,7 @@ static void storage_system_volume_settle(struct storage *s, struct storage_volum
     klog("[storage] system volume settle drive=C pending=%u mode=%s steps=%u ms=%u log_dir=%d",
          v->fat.mount_pending?1u:0u,v->fat.readonly?"ro":"rw",steps,fs_now_ms()-began,e);
 }
+#endif
 unsigned storage_census_service(struct storage *s, uint32_t now)
 {
     if (!s || !s->ready || s->stopped || s->setup_mode) return 0;
