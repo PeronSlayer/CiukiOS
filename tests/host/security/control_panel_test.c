@@ -106,21 +106,38 @@ int ciuki_channel_recv(int fd, struct ciuki_message *msg, uint32_t flags)
     return n == (ssize_t)sizeof(*msg) ? 1 : -1;
 }
 int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c) { (void)op; (void)c; return -1; }
+static void remember_cpt(int fd,uint32_t w,uint32_t h);
 int ciuki_surface_create(uint32_t w,uint32_t h,uint32_t format)
 {
-    assert(w==CP_WIDTH && h==CP_HEIGHT && format==CIUKI_SURFACE_XRGB8888);
+    /* fx-owned-dialogs: modal dialogs (the first-password prompt) are owned
+     * windows with their own surfaces; any window fits the 4096x4096 bound. */
+    assert(w && h && w<=4096 && h<=4096 && format==CIUKI_SURFACE_XRGB8888);
     char path[512];
     assert(snprintf(path,sizeof(path),"%s/cpt-surface-XXXXXX",getenv("TMPDIR"))<(int)sizeof(path));
     int fd=mkstemp(path); assert(fd>=0); unlink(path);
-    assert(!ftruncate(fd,((off_t)w*h*4+4095)&~(off_t)4095)); return fd;
+    assert(!ftruncate(fd,((off_t)w*h*4+4095)&~(off_t)4095)); remember_cpt(fd,w,h); return fd;
+}
+/* fx-owned-dialogs: each surface keeps its own size (an owned dialog window is
+ * smaller than the Control Panel); fds index a small table. */
+static struct { int fd; uint32_t w, h; } surfaces_cpt[64];
+static void remember_cpt(int fd,uint32_t w,uint32_t h)
+{
+    for (unsigned i=0;i<64;i++) if (!surfaces_cpt[i].w || surfaces_cpt[i].fd==fd) {
+        surfaces_cpt[i].fd=fd; surfaces_cpt[i].w=w; surfaces_cpt[i].h=h; return; }
+    assert(0);
+}
+static void size_cpt(int fd,uint32_t *w,uint32_t *h)
+{
+    *w=CP_WIDTH; *h=CP_HEIGHT;
+    for (unsigned i=0;i<64;i++) if (surfaces_cpt[i].w && surfaces_cpt[i].fd==fd) { *w=surfaces_cpt[i].w; *h=surfaces_cpt[i].h; return; }
 }
 int ciuki_surface_info(int fd,struct ciuki_surface_info *info)
 {
-    (void)fd; *info=(struct ciuki_surface_info){sizeof(*info),CP_WIDTH,CP_HEIGHT,CP_WIDTH*4,
-        CIUKI_SURFACE_XRGB8888,(CP_WIDTH*CP_HEIGHT*4+4095)&~4095u}; return 0;
+    uint32_t w,h; size_cpt(fd,&w,&h);
+    *info=(struct ciuki_surface_info){sizeof(*info),w,h,w*4,CIUKI_SURFACE_XRGB8888,(w*h*4+4095)&~4095u}; return 0;
 }
 void *ciuki_surface_map(int fd,int prot)
-{ return mmap(NULL,(CP_WIDTH*CP_HEIGHT*4+4095)&~4095u,prot,MAP_SHARED,fd,0); }
+{ uint32_t w,h; size_cpt(fd,&w,&h); return mmap(NULL,(w*h*4+4095)&~4095u,prot,MAP_SHARED,fd,0); }
 int ciuki_proc_list(void *out,uint32_t cap) { (void)out; (void)cap; errno=ENOSYS; return -1; }
 
 void cpt_open(const struct lgn_client_sys *sys,const struct lgn_client_sys *desktop_sys,
