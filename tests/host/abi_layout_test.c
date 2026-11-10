@@ -976,17 +976,17 @@ _Static_assert(DESK_CLIP_DISPLAY==11 && DESK_CLIP_DISPLAY_REPLY==12 && DESK_CLIP
 /* fx-os-terminal2: temporary key wait is native toolkit state only. */
 _Static_assert(sizeof(((struct du_ui *)0)->key_wait)==4,"fx-os-terminal2 du_ui.key_wait width");
 #if defined(__i386__)
-_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==164512,"fx-os-terminal2 du_ui.key_wait offset");
+_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==164520,"fx-os-terminal2 du_ui.key_wait offset");
 _Static_assert(_Alignof(struct du_ui)==4,"fx-os-terminal2 du_ui alignment");
 /* fx-bc-fm1: cascading submenu state appended after key_wait (native toolkit
  * only); round 2: a stack of DU_SUBMENU_DEPTH cascades of 16-byte records. */
-_Static_assert(__builtin_offsetof(struct du_ui,submenu)==164516,"fx-bc-fm1 du_ui.submenu offset");
-_Static_assert(__builtin_offsetof(struct du_ui,submenu_ctx)==164520,"fx-bc-fm1 du_ui.submenu_ctx offset");
-_Static_assert(__builtin_offsetof(struct du_ui,cascade)==164524,"fx-bc-fm1 du_ui.cascade offset");
+_Static_assert(__builtin_offsetof(struct du_ui,submenu)==164524,"fx-bc-fm1 du_ui.submenu offset");
+_Static_assert(__builtin_offsetof(struct du_ui,submenu_ctx)==164528,"fx-bc-fm1 du_ui.submenu_ctx offset");
+_Static_assert(__builtin_offsetof(struct du_ui,cascade)==164532,"fx-bc-fm1 du_ui.cascade offset");
 _Static_assert(sizeof(struct du_cascade)==16 && __builtin_offsetof(struct du_cascade,items)==0 && __builtin_offsetof(struct du_cascade,count)==4 &&
                __builtin_offsetof(struct du_cascade,parent)==8 && __builtin_offsetof(struct du_cascade,item)==12,"fx-bc-fm1 du_cascade layout");
-_Static_assert(__builtin_offsetof(struct du_ui,cascades)==164780,"fx-bc-fm1 du_ui.cascades offset");
-_Static_assert(sizeof(struct du_ui)==164784,"fx-bc-fm1 du_ui size");
+_Static_assert(__builtin_offsetof(struct du_ui,cascades)==164788,"fx-bc-fm1 du_ui.cascades offset");
+_Static_assert(sizeof(struct du_ui)==164916,"fx-bc-fm1 du_ui size (fx-owned-dialogs: owned dialog window state)");
 #endif
 _Static_assert(DU_ITEM_SUBMENU==32u && !(DU_ITEM_SUBMENU&(DU_ITEM_DISABLED|DU_ITEM_CHECKED|DU_ITEM_RADIO|DU_ITEM_SEPARATOR|DU_ITEM_DEFAULT)),"fx-bc-fm1 cascade flag distinct");
 _Static_assert(DU_SUBMENU_DEPTH==16 && DU_SUBMENU_PROBE==~0u,"fx-bc-fm1 round 2 cascade depth and probe level");
@@ -1002,9 +1002,9 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(((struct du_ui *)0)->text
 _Static_assert(__builtin_offsetof(struct du_ui,text_caret)==__builtin_offsetof(struct du_ui,undo)+sizeof(((struct du_ui *)0)->undo),"canvas caret callback appended offset");
 _Static_assert(sizeof(((struct du_ui *)0)->text_caret)==sizeof(void *),"canvas caret callback extent");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_ui)==164784,"UI with canvas caret callback size (fx-bc-fm1 cascade stack appended after key_wait)");
+_Static_assert(sizeof(struct du_ui)==164916,"UI with canvas caret callback size (fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state)");
 _Static_assert(_Alignof(struct du_ui)==4,"UI with canvas caret callback alignment");
-_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==164508,"canvas caret callback target offset");
+_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==164516,"canvas caret callback target offset");
 _Static_assert(sizeof(struct du_ta_font)==24,"text font adapter size");
 _Static_assert(_Alignof(struct du_ta_font)==4,"text font adapter alignment");
 _Static_assert(__builtin_offsetof(struct du_ta_font,ctx)==0,"text font ctx");
@@ -1015,7 +1015,7 @@ _Static_assert(__builtin_offsetof(struct du_ta_font,width)==16,"text font width 
 _Static_assert(__builtin_offsetof(struct du_ta_font,draw)==20,"text font draw callback");
 _Static_assert(sizeof(struct du_textarea)==208,"textarea with scalable font size");
 _Static_assert(__builtin_offsetof(struct du_textarea,caret_hidden)==0,"textarea existing caret offset preserved");
-_Static_assert(sizeof(struct du_window)==5396,"native window with caret size (fx-notify: notify_event and notify_serial appended)");
+_Static_assert(sizeof(struct du_window)==5600,"native window with caret size (fx-notify: notify_event and notify_serial appended; fx-owned-dialogs: owned dialog windows)");
 _Static_assert(__builtin_offsetof(struct du_window,sent_text_caret)==5372,"native window caret offset");
 _Static_assert(__builtin_offsetof(struct du_window,notify_event)==5388,"fx-notify du_window.notify_event");
 _Static_assert(__builtin_offsetof(struct du_window,notify_serial)==5392,"fx-notify du_window.notify_serial");
@@ -1137,7 +1137,7 @@ _Static_assert(sizeof(du_rename_fn)==4,"G16B folder rename callback");
 #endif
 #if defined(__i386__)
 /* Extent/offsets of the integrated toolkit; the older oracle was stale. */
-_Static_assert(sizeof(struct du_window)==5396,"G11B toolkit window extent (fx-notify: 8 bytes appended)");
+_Static_assert(sizeof(struct du_window)==5600,"G11B toolkit window extent (fx-notify: 8 bytes appended; fx-owned-dialogs: owned dialog windows)");
 _Static_assert(__builtin_offsetof(struct du_window,power_event)==5360,"G11B toolkit power callback");
 _Static_assert(__builtin_offsetof(struct du_window,power_serial)==5364,"G11B toolkit power serial");
 _Static_assert(__builtin_offsetof(struct du_window,power_reply_pending)==5368,"G11B toolkit power reply");
