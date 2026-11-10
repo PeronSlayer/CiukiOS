@@ -112,7 +112,7 @@ static int host_call(void *ctx, unsigned service, uint32_t op, const void *body,
 static unsigned view_records;
 static void host_log(void *ctx, const char *line)
 { (void)ctx; if (strstr(line,"[logon-ui] view")) view_records++; }
-static const struct lui_host host = { NULL, host_now, host_call, host_log };
+static const struct lui_host host = { NULL, host_now, host_call, host_log, NULL };
 
 /* ---- helpers ------------------------------------------------------------ */
 static uint32_t pixels[LUI_W * LUI_H];

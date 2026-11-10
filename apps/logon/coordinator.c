@@ -705,7 +705,16 @@ static void ui_state(struct lgn *g, unsigned i)
     struct lgn_session *s=&g->session;
     int e=0;
     switch (c.command) {
-    case LGN_CMD_QUERY: break;
+    case LGN_CMD_QUERY:
+        /* fx-logon-latency: a hidden LOGON_UI asks again within milliseconds
+         * after a domain switch (the kernel concealed the session: logoff,
+         * a desktop crash). Check the session now rather than at the next
+         * WATCH_MS turn, so the answer already names the trusted screen.
+         * Same check, same transitions, earlier; nothing else changes. */
+        if (s->phase==LGN_ACTIVE && g->mode==LGN_MODE_HIDDEN && !g->enter_reason) {
+            s->next_poll=now_of(g)+WATCH_MS; session_watch(g);
+        }
+        break;
     case LGN_CMD_ATTENTION: attention(g); break;
     case LGN_CMD_ACKNOWLEDGE: if (!g->power_progress) { set_message(g,LGN_MSG_NONE,0); g->power_refused=0; } break;
     case LGN_CMD_OVERRIDE:   /* sec-user-04: armed on the current locked console only */

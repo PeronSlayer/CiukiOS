@@ -47,7 +47,33 @@ static int call(void *ctx, unsigned service, uint32_t op, const void *body, size
     return e;
 }
 static void log_line(void *ctx, const char *line) { (void)ctx; lgn_log_ciuki(line); }
-static const struct lui_host host={NULL,now_ms,call,log_line};
+/* fx-logon-latency: microseconds from the TSC, calibrated against the 1 ms
+ * monotonic clock over the first seconds of the process (the TSC rate is
+ * fixed on the supported i686 baseline). Until 200 ms of calibration exist
+ * the millisecond clock is used. The result never runs backwards. */
+static struct { uint64_t tsc0, ms0, per_ms, last; int frozen; } clock_us;
+static uint64_t cycles(void)
+{
+#if defined(__i386__) || defined(__x86_64__)
+    return __builtin_ia32_rdtsc();
+#else
+    return 0;
+#endif
+}
+static uint64_t now_us(void *ctx)
+{
+    (void)ctx;
+    uint64_t ms=now_ms(NULL), tsc=cycles(), us;
+    if (!clock_us.tsc0) { clock_us.tsc0=tsc; clock_us.ms0=ms; }
+    if (!clock_us.frozen && ms-clock_us.ms0>=200 && tsc>clock_us.tsc0) {
+        clock_us.per_ms=(tsc-clock_us.tsc0)/(ms-clock_us.ms0);
+        if (ms-clock_us.ms0>=4000) clock_us.frozen=1;
+    }
+    us=clock_us.per_ms ? clock_us.ms0*1000+(tsc-clock_us.tsc0)*1000/clock_us.per_ms : ms*1000;
+    if (us<clock_us.last) us=clock_us.last;
+    return clock_us.last=us;
+}
+static const struct lui_host host={NULL,now_ms,call,log_line,now_us};
 
 static int descriptor(const char *name)
 {
@@ -82,11 +108,85 @@ static int surface_open(void)
     screen.lfb_bytes_per_pixel=(fb.bpp+7)/8;
     du_screen_invalidate(&screen);
     desk_accel_reset(&screen,fb.generation);
+    /* fx-logon-latency: a new mode rebuilds the sampling tables and, by the
+     * cache contract, the static layer. */
+    lui_frame_invalidate(&frame); lui_static_invalidate();
     return 0;
 }
 static uint64_t monotonic_ns(void) { return now_ms(NULL)*1000000ull; }
+/* fx-logon-latency: one "[logon-ui] frame" record per view change, per
+ * first frame after start or a domain switch, with the cost of every stage
+ * since the trigger (retries included), plus the cost of the hover/typing
+ * frames presented while the previous view was shown. */
+static struct {
+    const char *reason;
+    uint64_t start_us, redraw_us, step_us;
+    uint32_t mode; int view, logged;
+    unsigned attempts, inputs;
+    uint64_t input_max_us, input_sum_us;
+    struct lui_cost cost;
+    struct lui_frame_stats fs;
+} rec;
+static void drop(void)
+{
+    struct lui_cost c; struct lui_frame_stats f;
+    lui_cost_take(&ui,&c); lui_frame_stats_take(&frame,&f);
+    memset(&rec.cost,0,sizeof(rec.cost)); memset(&rec.fs,0,sizeof(rec.fs));
+    rec.redraw_us=0; rec.attempts=0;
+}
+static void arm(const char *reason)
+{
+    if (rec.reason) return;   /* the earliest trigger owns the wait and the costs */
+    drop();                   /* not the idle polls before it */
+    rec.reason=reason; rec.start_us=now_us(NULL);
+}
+static void collect(void)
+{
+    struct lui_cost c; struct lui_frame_stats f;
+    lui_cost_take(&ui,&c); lui_frame_stats_take(&frame,&f);
+    rec.cost.query_us+=c.query_us; rec.cost.list_us+=c.list_us; rec.cost.static_us+=c.static_us; rec.cost.view_us+=c.view_us;
+    rec.cost.queries+=c.queries; rec.cost.lists+=c.lists; rec.cost.static_builds+=c.static_builds;
+    rec.fs.diff_us+=f.diff_us; rec.fs.compose_us+=f.compose_us; rec.fs.composed_px+=f.composed_px;
+    rec.fs.damage_px+=f.damage_px; rec.fs.binds+=f.binds; rec.fs.full+=f.full; rec.fs.damage_boxes+=f.damage_boxes;
+}
+static unsigned clip_us(uint64_t v) { return v>4000000000ull ? 4000000000u : (unsigned)v; }
+static void frame_record(void)
+{
+    collect();
+    uint32_t mode=ui.state_valid ? ui.state.mode : 0;
+    int changed=!rec.logged || mode!=rec.mode || ui.view!=rec.view;
+    uint64_t render=rec.cost.static_us+rec.cost.view_us+rec.fs.diff_us+rec.redraw_us;
+    if (!rec.reason && !changed) {
+        /* An input frame: hover, typing, focus or status on the same view. */
+        rec.inputs++; rec.input_sum_us+=render;
+        if (render>rec.input_max_us) rec.input_max_us=render;
+    } else {
+        char line[232];
+        uint64_t end=now_us(NULL), start=rec.reason ? rec.start_us : rec.step_us;
+        uint64_t compose=rec.fs.compose_us, redraw=rec.redraw_us, present=redraw>compose ? redraw-compose : 0;
+        snprintf(line,sizeof(line),"[logon-ui] frame mode=%s view=%s reason=%s wait_ms=%u query_us=%u list_us=%u "
+                 "static_us=%u view_us=%u diff_us=%u compose_us=%u present_us=%u total_us=%u",
+                 lui_mode_name(mode),lui_view_name(ui.view),rec.reason ? rec.reason : "view",
+                 clip_us((end-start)/1000),clip_us(rec.cost.query_us),clip_us(rec.cost.list_us),clip_us(rec.cost.static_us),
+                 clip_us(rec.cost.view_us),clip_us(rec.fs.diff_us),clip_us(compose),clip_us(present),
+                 clip_us(render+rec.cost.query_us+rec.cost.list_us));
+        lgn_log_ciuki(line);
+        snprintf(line,sizeof(line),"[logon-ui] frame-detail queries=%u lists=%u builds=%u attempts=%u binds=%u full=%u "
+                 "damage=%u damage_px=%u composed_px=%u screen=%ux%u inputs=%u input_max_us=%u input_avg_us=%u mhz=%u",
+                 rec.cost.queries,rec.cost.lists,rec.cost.static_builds,rec.attempts,rec.fs.binds,rec.fs.full,
+                 rec.fs.damage_boxes,clip_us(rec.fs.damage_px),clip_us(rec.fs.composed_px),screen.width,screen.height,
+                 rec.inputs,clip_us(rec.input_max_us),rec.inputs ? clip_us(rec.input_sum_us/rec.inputs) : 0u,
+                 (unsigned)(clock_us.per_ms/1000));
+        lgn_log_ciuki(line);
+        rec.mode=mode; rec.view=ui.view; rec.logged=1;
+        rec.inputs=0; rec.input_sum_us=rec.input_max_us=0;
+    }
+    rec.reason=NULL; rec.attempts=0; rec.redraw_us=0;
+    memset(&rec.cost,0,sizeof(rec.cost)); memset(&rec.fs,0,sizeof(rec.fs));
+}
 static int present(void)
 {
+    rec.attempts++;
     if (surface_open()) return -EAGAIN;
     int e=desk_pointer_sync(&screen);
     if (e) return e;
@@ -94,7 +194,9 @@ static int present(void)
     if (ui.dirty || !screen.frame_valid) lui_frame_bind(&screen,&frame,&ui);
     screen.now_ns=monotonic_ns();
     errno=0;
+    uint64_t begin=now_us(NULL);
     int r=desk_redraw(&screen);
+    rec.redraw_us+=now_us(NULL)-begin;
     /* Accelerator callbacks return negative errors directly; the shared
      * compositor can return -1 without changing errno during recovery. */
     if (r<0) return errno ? -errno : r<-1 ? r : -EIO;
@@ -141,9 +243,12 @@ static void sleep_ms(unsigned ms)
  * regressions with the real view and compositor. */
 static int step(const struct ciuki_input_event *events,int n,int owed)
 {
+    rec.step_us=now_us(NULL);
+    if (!rec.reason) drop();   /* an unarmed record covers this step only */
     for (int i=0;i<n;i++) {
         struct ciuki_input_event e=events[i];
         if (e.type==CIUKI_INPUT_RESYNC || e.type==CIUKI_INPUT_ATTENTION) {
+            arm(e.type==CIUKI_INPUT_RESYNC ? "resync" : "attention");
             du_screen_resync(&screen);
             /* A hidden session can change modes. Restore/apply motion only
              * after surface_open has refreshed the physical clamp bounds. */
@@ -163,14 +268,20 @@ static int step(const struct ciuki_input_event *events,int n,int owed)
     }
     int was_visible=ui.visible;
     lui_tick(&ui);
-    if (ui.visible && desk_theme_poll(DESK_SETTINGS_PATH,monotonic_ns())) ui.dirty=1;
+    if (ui.visible && desk_theme_poll(DESK_SETTINGS_PATH,monotonic_ns())) {
+        /* fx-logon-latency: a theme change rebuilds the cached layer. */
+        lui_static_invalidate(); lui_frame_invalidate(&frame); ui.dirty=1;
+    }
     /* RESYNC already restored the hotspot before this batch's motion.
      * Rebuild the frame without requesting that old position a second time. */
-    if (ui.visible && !was_visible) { du_screen_invalidate(&screen); owed=1; }
+    if (ui.visible && !was_visible) { du_screen_invalidate(&screen); owed=1; arm("show"); }
     if (ui.visible && (ui.dirty || owed || screen.cursor_dirty || screen.pointer_next)) {
+        int view_change=ui.dirty || owed;
         int e=present();
         lui_presented(&ui,e);
         owed=e!=0;
+        if (!e && view_change) frame_record();
+        else if (!e && !rec.reason) drop();   /* pointer-only frame */
     }
     return owed;
 }
@@ -185,6 +296,8 @@ int main(void)
     }
     int flags=fcntl(N.input,F_GETFL);
     if (flags>=0) (void)fcntl(N.input,F_SETFL,flags|O_NONBLOCK);
+    (void)now_us(NULL);   /* fx-logon-latency: start the TSC calibration */
+    arm("start");
     const uint32_t *portrait;
     load_portrait(&portrait);
     lgn_client_init(&logon_link,&lgn_client_ciuki,LGN_SERVICE_LOGON,LGN_ROLE_LOGON);
@@ -200,12 +313,20 @@ int main(void)
     screen.commands=ciuki_display_commands; screen.batch=ciuki_display_batch; screen.fence=ciuki_display_fence;
     screen.display_info=ciuki_display_info;
     screen.pointer_position=desk_native_pointer_position;
+    /* fx-logon-latency: LOGON_UI is resident; build the static layer now so
+     * the first trusted frame only copies it (Winlogon keeps its desktop). */
+    {
+        struct du_canvas c={frame.design,LUI_W,LUI_H,{0,0,LUI_W,LUI_H}};
+        desk_theme_logical(1); lui_paint(&ui,&c); desk_theme_logical(0);
+    }
     lgn_log_ciuki("[logon-ui] trusted logon screen starting");
     int owed=1;
     for (;;) {
         struct ciuki_input_event events[32];
         int n=ciuki_input_read(N.input,events,32);
         owed=step(events,n,owed);
-        sleep_ms(ui.visible ? (owed ? 10u : 20u) : 100u);
+        /* fx-logon-latency: a hidden UI looks for the RESYNC of a domain
+         * switch every 20 ms (was 100 ms), every 10 ms while one settles. */
+        sleep_ms(ui.visible ? (owed ? 10u : 20u) : now_ms(NULL)<ui.settle_until ? 10u : 20u);
     }
 }
