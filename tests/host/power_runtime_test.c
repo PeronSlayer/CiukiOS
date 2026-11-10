@@ -46,6 +46,7 @@ static int nested_result;
 static struct power_refusal refusal, predicted;
 static unsigned preflights;
 static char before_sync[256];
+static char history[4096];   /* tentative; defined below */
 void power_devices_refusal(struct power_refusal *out) { *out=refusal; }
 int power_devices_quiesce_preflight(struct power_refusal *out)
 {
@@ -53,14 +54,21 @@ int power_devices_quiesce_preflight(struct power_refusal *out)
 }
 int storage_sync(void)
 {
-    strcpy(before_sync,last);
+    /* The records written before the flush (fx-t34-reboot: the attempt
+     * settle now logs between the preflight and the flush). */
+    snprintf(before_sync,sizeof(before_sync),"%s",strstr(history,"[power] preflight") ? strstr(history,"[power] preflight") : last);
     stage('S');
     if (during_sync) { int (*nested)(void)=during_sync; during_sync=0; nested_result=nested(); }
     if (!sync_error) disk.stopped=true;
     return sync_error;
 }
 void net_shutdown(void) { assert(disk.stopped); stage('N'); }
-int power_devices_quiesce_terminal(void) { assert(disk.stopped); net_shutdown(); stage('Q'); return quiesce_error; }
+void power_shutdown_display(void);
+int power_devices_quiesce_terminal(void)
+{
+    assert(disk.stopped); power_shutdown_display();   /* as core/power_quiesce.c, after the DOS owner */
+    net_shutdown(); stage('Q'); return quiesce_error;
+}
 /* Review 4, findings 3-5: the forced path's own ATA storage fence (terminal), the hard-PCI-reset-first reboot. */
 static int ata_fence_result;
 int ata_power_quiesce(void) { stage('A'); return ata_fence_result; }
@@ -112,6 +120,30 @@ int power_s5_fallback_off(bool forced)
     assert(!power_source_orderly_shutdown(0) || power_source_emergency_stopped());
     stage('X'); s5_offs++; if (forced) s5_forced_offs++; return s5_result;
 }
+/* fx-t34-reboot: the shutdown stage records, the restart watchdog, the
+ * display stop of a restart and the acceleration-attempt settle, as
+ * power.c sees them (weak there; recorded here, outside order[]). */
+static unsigned watchdog_arms, watchdog_ms, reports;
+static char watchdog_after[32];
+static unsigned attempt_latch, attempt_releases, fbdev_latch, busy_polls, busy_until;
+static char latch_before[32];
+void display_attempt_shutdown(bool) __attribute__((weak));
+unsigned display_attempts_open(void) __attribute__((weak));
+void fbdev_attempts_shutdown(bool) __attribute__((weak));
+bool fbdev_attempts_busy(void) __attribute__((weak));
+int fbdev_power_stop(uint32_t) __attribute__((weak));
+void power_watchdog_arm(uint32_t ms) { watchdog_arms++; watchdog_ms=ms; snprintf(watchdog_after,sizeof(watchdog_after),"%s",order); }
+void power_previous_shutdown_report(void) { reports++; }
+static unsigned display_stops;
+int fbdev_power_stop(uint32_t ms) { assert(ms==2000 && disk.stopped); display_stops++; return -EIO; }
+void display_attempt_shutdown(bool on)
+{
+    if (on) { attempt_latch++; snprintf(latch_before,sizeof(latch_before),"%s",order); assert(!disk.stopped); }
+    else attempt_releases++;
+}
+unsigned display_attempts_open(void) { return 1; }
+void fbdev_attempts_shutdown(bool on) { if (on) fbdev_latch++; }
+bool fbdev_attempts_busy(void) { return ++busy_polls<busy_until; }
 #include "../../src/kernel/core/power_source.c"
 #include "../../src/kernel/core/power.c"
 /* A REBOOT that resets returns through reboot_return: POWER_RESET. */
@@ -138,8 +170,10 @@ static void provide(enum power_source_kind kind)
     const struct power_source_ops ops = {.soft_off=provider_off, .can_off=kind == POWER_SOURCE_ACPI ? provider_can_off : NULL};
     assert(!power_source_reserve(kind, &ops) && !power_source_activate(kind));
 }
+static void t34_reset(void);
 static void reset(void)
 {
+    t34_reset();
     disk=(struct storage){.ready=true}; desktop.pid=42;
     security_fixture_identity(&desktop,501,1,false,0); stages=checkpoints=0; audio_stage=false; audio_error=0;
     desktop.setup_capability=false; setup_active=false;
@@ -688,6 +722,56 @@ static void test_netlog_order(void)
     assert(netlog_flushes == 1 && !strcmp(netlog_order, "F") && netlog_bound <= 1000);
     puts("PASS fx-ota netlog flush after the storage flush, before the network quiesce, <=1 s (orderly and forced)");
 }
+static void t34_reset(void)
+{
+    watchdog_arms=watchdog_ms=display_stops=0; watchdog_after[0]=latch_before[0]=0;
+    attempt_latch=attempt_releases=fbdev_latch=busy_polls=busy_until=0; attempts_settled=false;
+}
+/* fx-t34-reboot (T23 242560ce: 2 of 3 desktop restarts hung after the
+ * storage stop with nothing durable to name the step). Fails on the img34
+ * power.c: no stage records, no watchdog, no settle, no display stop. */
+static void test_t34_reboot(void)
+{
+    const char *stage_order[]={"[power] shutdown stage=netlog kind=reboot","[power] shutdown stage=bootstat kind=reboot"};
+    reset();
+    if (!setjmp(reboot_return)) { (void)power_syscall(CIUKI_POWER_REBOOT); assert(0); }
+    assert(!strcmp(order,"SNQR"));
+    /* Each stage record precedes its stage and is checkpointed (durable). */
+    const char *a=strstr(history,stage_order[0]), *b=strstr(history,stage_order[1]);
+    assert(a && b && a<b && checkpoints>=3);
+    /* The watchdog is armed once, past the point of no return (after S), with the 20 s bound. */
+    assert(watchdog_arms==1 && watchdog_ms==POWER_RESTART_WATCHDOG_MS && !strcmp(watchdog_after,"S"));
+    /* A restart stops the display accelerator at the terminal quiesce, once;
+     * its failure is recorded and never refuses the restart. */
+    assert(display_stops==1 && strstr(history,"[power] shutdown stage=display kind=reboot") &&
+           strstr(history,"[power] display stop result=-5"));
+    /* The attempts settle before the storage flush, after nothing ran. */
+    assert(attempt_latch==1 && fbdev_latch==1 && !strcmp(latch_before,"") && !attempt_releases);
+    assert(strstr(history,"[accel] shutdown attempts busy=0 open=1"));
+    /* A power off: kind=off records, no watchdog, no display stop. */
+    reset(); assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SNQP"));
+    assert(strstr(history,"[power] shutdown stage=netlog kind=off") && strstr(history,"[power] shutdown stage=bootstat kind=off"));
+    assert(!watchdog_arms && !display_stops && attempt_latch==1);
+    /* An attempt in progress is waited for, bounded by POWER_ATTEMPT_SETTLE_MS. */
+    reset(); busy_until=5; uint64_t t0=fake_ms;
+    if (!setjmp(reboot_return)) { (void)power_syscall(CIUKI_POWER_REBOOT); assert(0); }
+    assert(busy_polls==5 && fake_ms-t0==40 && strstr(history,"[accel] shutdown attempts busy=0 open=1 waited_ms=40"));
+    reset(); busy_until=UINT32_MAX; t0=fake_ms;
+    if (!setjmp(reboot_return)) { (void)power_syscall(CIUKI_POWER_REBOOT); assert(0); }
+    assert(fake_ms-t0>=POWER_ATTEMPT_SETTLE_MS && fake_ms-t0<=POWER_ATTEMPT_SETTLE_MS+10 &&
+           strstr(history,"[accel] shutdown attempts busy=1"));
+    /* A refusal before the flush reopens the attempts; a retry settles again. */
+    reset(); sync_error=-EBUSY;
+    assert(power_syscall(CIUKI_POWER_REBOOT)==-EBUSY && attempt_latch==1 && attempt_releases==1 && !watchdog_arms);
+    sync_error=0;
+    if (!setjmp(reboot_return)) { (void)power_syscall(CIUKI_POWER_REBOOT); assert(0); }
+    assert(attempt_latch==2 && watchdog_arms==1);
+    /* Past the point of no return a refusal is not a release (storage stopped). */
+    reset(); quiesce_error=-EIO; assert(power_call(CIUKI_POWER_REBOOT)==POWER_RESET && !attempt_releases && watchdog_arms==1);
+    /* The boot report runs from power_discover. */
+    unsigned before=reports; power_discover(); assert(reports==before+1);
+    puts("PASS power runtime fx-t34-reboot: durable stage records past the storage stop, restart watchdog armed after the flush only for a restart, display stop for a restart only, acceleration attempts settled (bounded) before the flush and reopened on a refusal, previous-shutdown report at boot");
+}
 int main(void)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
@@ -731,7 +815,8 @@ int main(void)
     }
     reset(); assert(power_syscall(CIUKI_POWER_OFF)==-EIO && !strcmp(order,"SNQP"));
     assert(power_syscall(CIUKI_POWER_QUERY)&CIUKI_POWER_STOPPED);
-    assert(strstr(durable,"stopped devices and leases retained") && checkpoints==2);
+    /* fx-t34-reboot: two more durable records, the netlog and bootstat stages. */
+    assert(strstr(durable,"stopped devices and leases retained") && checkpoints==4);
     reset(); qualified=false;
     assert(power_syscall(CIUKI_POWER_OFF)==-ENOTSUP && !strcmp(order,"SNQ"));
     assert(strstr(durable,"safe to turn off") && strstr(durable,"provider=acpi"));
@@ -749,5 +834,6 @@ int main(void)
     test_g11();
     test_hibernate();
     test_s5_fallback();
+    test_t34_reboot();
     return 0;
 }

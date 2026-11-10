@@ -10,6 +10,29 @@
 static struct vfs_table attempt_table;
 static bool attempt_busy;
 
+/* fx-t34-reboot: a shutdown past its programs refuses every new attempt
+ * BEGIN (-ECANCELED; CLEAR and the diagnostic stay allowed), so no attempt
+ * can start between the settle and the final flush (core/power.c). The
+ * keyed markers this boot began and has not cleared are counted for the
+ * shutdown record: an attempt the owner retained on purpose (a failed or
+ * overrun qualification) stays one. */
+#define ATTEMPT_OPEN_MAX 8u
+static bool attempt_shutdown;
+static char open_paths[ATTEMPT_OPEN_MAX][80];
+static unsigned open_count, open_lost;
+void display_attempt_shutdown(bool on) { attempt_shutdown=on; }
+unsigned display_attempts_open(void) { return open_count+open_lost; }
+static void open_note(const char *path, bool begun)
+{
+    for (unsigned i=0; i<open_count; i++) if (!strncmp(open_paths[i],path,sizeof(open_paths[i]))) {
+        if (!begun) { open_count--; if (i!=open_count) memcpy(open_paths[i],open_paths[open_count],sizeof(open_paths[i])); }
+        return;
+    }
+    if (!begun) return;
+    if (open_count==ATTEMPT_OPEN_MAX) { open_lost++; return; }
+    ksnprintf(open_paths[open_count++],sizeof(open_paths[0]),"%s",path);
+}
+
 static int marker_write(const char *path, const char *data, size_t size, bool clear)
 {
     int fd=vfs_open(&attempt_table,path,VFS_WRITE | (clear ? 0 : VFS_CREATE),VFS_DENY_ALL,0);
@@ -87,8 +110,10 @@ int display_attempt_marker(struct vfs *vfs, const char *id, uint16_t vendor,
         }
     }
     if (vfs->volumes[2]->readonly) { err=-FS_EROFS; goto out; }
+    if (attempt_shutdown && !clear && !diagnostic) { err=-ECANCELED; goto out; }
     const char *data=diagnostic ? diagnostic : "accel=attempt\n";
     err=marker_write(path,data,strlen(data),clear);
+    if (!err && !diagnostic) open_note(path,!clear);
 out:
     vfs_table_destroy(&attempt_table);
 done:

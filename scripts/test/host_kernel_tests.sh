@@ -329,6 +329,11 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/power_runtime_test.c" \
     "$root/tests/host/security/subject_fixture.c" -o "$out/power_runtime_test"
 "$out/power_runtime_test"
+# fx-t34-reboot: the previous-shutdown reading of the black-box replay and
+# the restart watchdog of call 73.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/power_stage_test.c" -o "$out/power_stage_test"
+"$out/power_stage_test"
 # fx-acpioff: the ACPI S5 register fallback (SCI_EN handshake, status/GPE
 # clearing, PM1a/PM1b writes, bounds, registry owner refusal, hint states).
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \

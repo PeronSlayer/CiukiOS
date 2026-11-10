@@ -44,7 +44,17 @@
 #include <ciuki/power_source.h>
 #include <ciuki/power_sleep.h>
 #include <ciuki/ata_power.h>
+#include <ciuki/power_stage.h>
 #pragma weak blackbox_checkpoint
+/* fx-t34-reboot (core/power_stage.c, drivers/video/attempt.c, fbdev.c),
+ * weak for the harnesses without them. */
+#pragma weak power_watchdog_arm
+#pragma weak power_previous_shutdown_report
+extern void display_attempt_shutdown(bool) __attribute__((weak));
+extern unsigned display_attempts_open(void) __attribute__((weak));
+extern void fbdev_attempts_shutdown(bool) __attribute__((weak));
+extern bool fbdev_attempts_busy(void) __attribute__((weak));
+extern int fbdev_power_stop(uint32_t bound_ms) __attribute__((weak));
 extern void dosvm_image_end_session(bool ending) __attribute__((weak));
 #endif
 
@@ -457,7 +467,39 @@ static uint32_t power_progress;
 static void power_checkpoint(void)
 { if (blackbox_checkpoint) (void)blackbox_checkpoint(); }
 void power_discover(void)
-{ klog("[power] ACPI/APM ownership and soft-off qualification belong to the power_source provider"); }
+{
+    klog("[power] ACPI/APM ownership and soft-off qualification belong to the power_source provider");
+    /* fx-t34-reboot: where the previous boot's shutdown stopped. */
+    if (power_previous_shutdown_report) power_previous_shutdown_report();
+}
+/* fx-t34-reboot: past the storage stop every stage first leaves a durable
+ * black-box record (the raw sectors stay writable until the ATA fence, the
+ * last step), so the next boot names the stage a hang stopped at
+ * (power_stage.c). Also called by core/power_quiesce.c for each step. */
+static const char *power_stage_kind = "reboot";
+void power_shutdown_stage(const char *name)
+{
+    klog("[power] shutdown stage=%s kind=%s", name, power_stage_kind);
+    power_checkpoint();
+}
+/* fx-t34-reboot, called by core/power_quiesce.c after the DOS display owner
+ * returned: a restart returns the accelerator to its firmware state (engine
+ * idle, command interface off, firmware registers), as before a VBE mode
+ * change (fx-q3vbe: the T23's video BIOS must find the chip the way it left
+ * it), so a CPU-only reset's video POST runs on a known chip. Best effort
+ * and bounded: a failed stop is recorded, never a refusal; the hard reset
+ * follows. A power off keeps the display: the desktop still shows "It is
+ * now safe to turn off your computer" when no soft-off exists. */
+#define POWER_DISPLAY_STOP_MS 2000u
+static bool display_stop_wanted;
+void power_shutdown_display(void)
+{
+    if (!display_stop_wanted || !fbdev_power_stop) return;
+    display_stop_wanted = false;
+    power_shutdown_stage("display");
+    int e = fbdev_power_stop(POWER_DISPLAY_STOP_MS);
+    klog("[power] display stop result=%d", e);
+}
 #ifndef POWER_HOST
 int32_t power_status_query(uint32_t address, uint32_t bytes)
 {
@@ -524,8 +566,42 @@ static int flush_storage(void)
 extern int power_end_quiesce_storage(struct process *, int (*)(uint32_t)) __attribute__((weak));
 extern void power_end_release(int, const char *) __attribute__((weak));
 extern int power_shutdown_right(struct process *, uint32_t) __attribute__((weak));
+/* fx-t34-reboot: an acceleration attempt still between its durable BEGIN and CLEAR
+ * markers when storage stops would be read at the next boot as a failed
+ * attempt and turn acceleration off. Before the first flush, after the
+ * programs ended, no new attempt may begin (attempt.c refuses BEGIN), a 3D
+ * qualification in progress is cancelled (its cancellation clears its
+ * marker), and the shutdown waits, bounded, for the attempts in progress to
+ * end. A refused shutdown reopens both (power_syscall). */
+#define POWER_ATTEMPT_SETTLE_MS 2000u
+static bool attempts_settled;
+static void settle_display_attempts(uint32_t bound_ms)
+{
+    if (attempts_settled || !display_attempt_shutdown) return;
+    attempts_settled = true;
+    display_attempt_shutdown(true);
+    if (fbdev_attempts_shutdown) fbdev_attempts_shutdown(true);
+    uint64_t end = deadline_after_ms(bound_ms);
+    unsigned waited = 0;
+    bool busy = fbdev_attempts_busy && fbdev_attempts_busy();
+    while (busy && !deadline_passed(end)) {
+        task_sleep_ms(10); waited += 10;
+        busy = fbdev_attempts_busy();
+    }
+    klog("[accel] shutdown attempts busy=%u open=%u waited_ms=%u bound_ms=%u", busy,
+         display_attempts_open ? display_attempts_open() : 0, waited, bound_ms);
+}
+static void release_display_attempts(void)
+{
+    if (!attempts_settled) return;
+    attempts_settled = false;
+    display_attempt_shutdown(false);
+    if (fbdev_attempts_shutdown) fbdev_attempts_shutdown(false);
+}
 static int flush_within(uint32_t remaining_ms)
 {
+    if (!storage_flushed)
+        settle_display_attempts(remaining_ms / 4 < POWER_ATTEMPT_SETTLE_MS ? remaining_ms / 4 : POWER_ATTEMPT_SETTLE_MS);
     flush_budget_ms = remaining_ms;
     int e = flush_storage();
     flush_budget_ms = UINT32_MAX;
@@ -553,6 +629,7 @@ static int power_sequence(bool off, struct process *caller)
         }
         /* The end stage and up to three flushes, all inside the request's
          * one deadline (12 s from the console, 60 s remote). */
+        if (!power_end_quiesce_storage && !storage_flushed) settle_display_attempts(POWER_ATTEMPT_SETTLE_MS);
         e = power_end_quiesce_storage && !storage_flushed ? power_end_quiesce_storage(caller, flush_within) : flush_storage();
         /* EBUSY after the last attempt is still a refusal before any storage
          * change: the requester (desktop Force, the remote shell) may ask
@@ -561,13 +638,23 @@ static int power_sequence(bool off, struct process *caller)
             if (e != -EBUSY) power_progress = CIUKI_POWER_UNCERTAIN;
             return e;
         }
+        /* fx-t34-reboot: the point of no return. A restart must now end in
+         * a reset whatever a later stage does: the watchdog bounds them all
+         * (a power off keeps its safe-to-turn-off end state instead). */
+        power_stage_kind = off ? "off" : "reboot";
+        if (!off && power_watchdog_arm) power_watchdog_arm(POWER_RESTART_WATCHDOG_MS);
         /* Review L5: after the storage flush, so its records reach the LAN
          * too; before the quiesce stops the network. At most 1 s. */
+        power_shutdown_stage("netlog");
         if (netlog_flush) (void)netlog_flush(POWER_NETLOG_FLUSH_MS);
         /* fx-ota L2: an orderly shutdown of an unconfirmed (held) start is
          * not a failed start for the loader's Last Known Good count. */
+        power_shutdown_stage("bootstat");
         if (bootstat_clean_shutdown) bootstat_clean_shutdown();
         power_progress = CIUKI_POWER_UNCERTAIN;
+        /* fx-t34-reboot: a restart also stops the display accelerator
+         * (power_shutdown_display, inside the terminal quiesce). */
+        display_stop_wanted = !off;
         e = power_devices_quiesce_terminal ? power_devices_quiesce_terminal() : -ENOTSUP;
         if (e) {
             struct power_refusal r = {0};
@@ -595,6 +682,8 @@ static int power_sequence(bool off, struct process *caller)
         /* The orderly-shutdown proof for every provider: ACPI S5 and APM Off. */
         power_source_mark_stopped();
     }
+    /* The record text is anchored by the acceptance suites; kernel_reboot
+     * writes the qualified hard reset before the 8042 pulse (fx-t34-reboot). */
     if (!off) { klog("[power] stage=reset fallback=8042-triple-fault"); power_checkpoint(); kernel_reboot(); }
     struct power_source_snapshot provider; power_source_snapshot(&provider);
     const char *name = provider.provider == POWER_SOURCE_ACPI ? "acpi" : provider.provider == POWER_SOURCE_APM ? "apm" : "none";
@@ -893,6 +982,7 @@ int32_t power_syscall(uint32_t action)
     struct storage *volumes = storage_get();
     bool stopped = storage_flushed || (volumes && volumes->stopped);   /* a failed log flush stops storage too */
     if (e && !stopped) {
+        release_display_attempts();
         if (power_end_release)
             power_end_release(e, power_component_name((power_refused_bits & CIUKI_POWER_REFUSED_MASK) >> CIUKI_POWER_REFUSED_SHIFT));
     } else if (e)

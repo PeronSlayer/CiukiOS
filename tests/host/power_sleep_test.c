@@ -45,6 +45,16 @@ int net_power_quiesce_blocked(void) { predictions++; return predict==1 ? -5 : 0;
 int audio_power_quiesce_blocked(void) { predictions++; return predict==2 ? -5 : 0; }
 int usb_power_quiesce_blocked(void) { predictions++; return predict==3 ? -5 : 0; }
 int ata_power_quiesce_blocked(uint32_t *channel) { predictions++; if (predict==4) { *channel=1; return -16; } return 0; }
+/* fx-t34-reboot: each terminal step's stage record before it runs (the
+ * last durable one, "disk", before the ATA fence) and the display stop
+ * after the DOS owner returned; core/power.c in the kernel. */
+static char stages[128];
+static unsigned display_stops;
+void power_shutdown_stage(const char *) __attribute__((weak));
+void power_shutdown_stage(const char *name)
+{ size_t n=strlen(stages); snprintf(stages+n,sizeof(stages)-n,"%s%s",n ? "," : "",name); }
+void power_shutdown_display(void) __attribute__((weak));
+void power_shutdown_display(void) { display_stops++; power_shutdown_stage("display"); }
 #include "../../src/kernel/core/power_quiesce.c"
 int dosvm_fullscreen_prepare_power(void) {
     display_returns++;
@@ -120,5 +130,18 @@ int main(void)
     puts("PASS fx-hlautorun refusal: terminal quiesce names network/audio/USB/ATA (with channel), clears on success; preflight predicts each owner read-only");
     assert(power_devices_display_prepare()==-EBUSY && display_terminal && !power_devices_resume_ready());
     puts("PASS terminal sleep refusal: critical preparation cannot clear the shutdown display latch");
+    /* fx-t34-reboot: a completed barrier leaves one record per step, in
+     * order, the display stop after the DOS owner; a refusing step leaves
+     * no record of a later one; the suspend path writes none. */
+    stages[0]=0; display_stops=0; quiesce_fail=0;
+    assert(!power_devices_quiesce_terminal());
+    assert(!strcmp(stages,"dos-display,display,network,audio,usb,disk") && display_stops==1);
+    stages[0]=0; quiesce_fail=2;
+    assert(power_devices_quiesce_terminal()==-EIO && !strcmp(stages,"dos-display,display,network,audio"));
+    stages[0]=0; quiesce_fail=0; display_error=-EBUSY; display_stops=0;
+    assert(power_devices_quiesce_terminal()==-EBUSY && !strcmp(stages,"dos-display") && !display_stops);
+    display_error=0; stages[0]=0;
+    (void)power_devices_quiesce(); assert(!stages[0]);
+    puts("PASS fx-t34-reboot stage records: one per terminal step in order, display stop after the DOS owner, none after a refusal or on the forced/suspend path");
     return 0;
 }

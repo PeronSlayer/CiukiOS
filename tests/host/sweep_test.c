@@ -112,32 +112,74 @@ static void order_tests(void)
     probes_dispatch(&selected,&t,&h);
     assert(calls==16 && begins==3 && ends==3); /* F4 has no F2 app framing */
 }
-static unsigned stage, delays, polls; static bool stuck;
+static unsigned stage, delays, polls, firmwares; static bool stuck;
 static void disable(void *c) { (void)c; assert(stage==0); stage=1; }
 static uint8_t status(void *c) { (void)c; assert(stage==1); polls++; return stuck ? 2 : 0; }
 static void pulse(void *c) { (void)c; assert(stage==1); stage=2; }
 static void delay(void *c) { (void)c; assert(stage==1 || stage==2); delays++; }
 static void triple(void *c) { (void)c; assert(stage==(stuck ? 1u : 2u)); assert(delays>=100); stage=3; }
-/* Review 3, finding 3: the qualified hard reset follows the 8042 pulse and its settle time, before the triple fault. */
-static unsigned hards, hard_stage; static bool hard_first, hard_qualified=true;
-static bool hard(void *c) { (void)c; if (!hard_first) assert(stage==(stuck ? 1u : 2u) && delays>=100); hard_stage=stage; if (hard_qualified) hards++; return hard_qualified; }
+/* fx-t34-reboot (T23 242560ce: desktop restarts hung after the storage
+ * stop): the qualified hard reset (PCIRST#) comes FIRST, before the 8042
+ * pulse (an INIT# only) and before any status poll, after the firmware
+ * handoff (CMOS 0Fh). Fails on the old order (hard after pulse). */
+static unsigned hards, hard_stage, hard_delays, hard_polls; static bool hard_qualified=true;
+static bool hard(void *c)
+{
+    (void)c; assert(stage==1 && firmwares==1); hard_stage=stage; hard_delays=delays; hard_polls=polls;
+    if (hard_qualified) hards++;
+    return hard_qualified;
+}
+static void firmware(void *c) { (void)c; assert(stage==1 && !polls && !delays && !hards); firmwares++; }
+static void cf9_tests(void)
+{
+    uint8_t w[3];
+    /* ICH: one write 06h from a clear register, reserved bits kept, FULL_RST cleared. */
+    assert(reboot_cf9_writes(0x00,false,w)==1 && w[0]==0x06);
+    assert(reboot_cf9_writes(0xf9,false,w)==1 && w[0]==0xf7);   /* 1111 1001: bit 3 dropped, bits 7:4 and 0 kept */
+    /* A set RST_CPU first falls with SYS_RST 0 (no reset event), then 06h. */
+    assert(reboot_cf9_writes(0x06,false,w)==2 && w[0]==0x00 && w[1]==0x06);
+    assert(reboot_cf9_writes(0x02,false,w)==1 && w[0]==0x06);
+    /* ICH never writes SYS_RST alone with RST_CPU 0 (ICH3-M Table 5-30: INIT#). */
+    for (unsigned v=0; v<256; v++) {
+        unsigned n=reboot_cf9_writes((uint8_t)v,false,w); uint8_t prev=(uint8_t)v;
+        assert(n>=1 && n<=2 && (w[n-1]&0x0e)==0x06);
+        for (unsigned i=0;i<n;i++) {
+            assert(!((w[i]&0x02) && !(w[i]&0x04)));
+            assert((w[i]&0xf1)==(v&0xf1));
+            prev=w[i];
+        }
+        (void)prev;
+    }
+    /* PIIX keeps the Linux BOOT_CF9 two-write order. */
+    assert(reboot_cf9_writes(0x00,true,w)==2 && w[0]==0x02 && w[1]==0x06);
+    assert(reboot_cf9_writes(0x04,true,w)==3 && w[0]==0x00 && w[1]==0x02 && w[2]==0x06);
+}
 int main(void)
 {
-    selection_tests(); order_tests(); operator_tests();
-    const struct reboot_ops ops = {disable,status,pulse,delay,triple,0};   /* no hard reset: the former sequence */
-    reboot_sequence(&ops,0); assert(stage==3 && polls==1 && delays==100);
+    selection_tests(); order_tests(); operator_tests(); cf9_tests();
+    const struct reboot_ops ops = {disable,status,pulse,delay,triple,0,0};   /* no hard reset: the former sequence */
+    reboot_sequence(&ops,0); assert(stage==3 && polls==1 && delays==100 && !firmwares);
     stuck=true; stage=delays=polls=0; reboot_sequence(&ops,0);
     assert(stage==3 && polls==10000 && delays==10100);
-    const struct reboot_ops with_hard = {disable,status,pulse,delay,triple,hard};
+    const struct reboot_ops with_hard = {disable,status,pulse,delay,triple,hard,firmware};
     stuck=false; stage=delays=polls=0; reboot_sequence(&with_hard,0);
-    assert(stage==3 && hards==1 && delays==200);   /* pulse, 100 delays, hard reset, 100 delays, triple */
+    /* firmware, hard reset, its 1 ms settle, then the pulse, 100 delays, triple */
+    assert(stage==3 && hards==1 && hard_stage==1 && !hard_delays && !hard_polls && firmwares==1 &&
+           polls==1 && delays==REBOOT_HARD_SETTLE+100);
+    /* A hard reset that did not take still ends in the 8042 pulse and the triple fault. */
+    stuck=true; stage=delays=polls=hards=firmwares=0; reboot_sequence(&with_hard,0);
+    assert(stage==3 && hards==1 && polls==10000 && delays==REBOOT_HARD_SETTLE+10100);
+    /* Unqualified (no Intel bridge): nothing written, straight to the pulse. */
+    hard_qualified=false; stuck=false; stage=delays=polls=hards=firmwares=0; reboot_sequence(&with_hard,0);
+    assert(stage==3 && !hards && polls==1 && delays==100);
+    hard_qualified=true;
     /* Review 5, finding 1: with the DMA unresolved only the hard PCI reset is
      * written, never the CPU-only steps; unqualified, nothing at all. */
-    hard_first=true; stuck=false; stage=1; delays=polls=hards=0;
-    assert(reboot_pci_reset(&with_hard,0) && hards==1 && hard_stage==1 && !polls && delays==100 && stage==1);
-    hard_qualified=false; stage=1; delays=polls=hards=0;
+    stuck=false; stage=1; delays=polls=hards=firmwares=0;
+    assert(reboot_pci_reset(&with_hard,0) && hards==1 && hard_stage==1 && !polls && delays==REBOOT_HARD_SETTLE && stage==1);
+    hard_qualified=false; stage=1; delays=polls=hards=firmwares=0;
     assert(!reboot_pci_reset(&with_hard,0) && !hards && !polls && !delays && stage==1);
     assert(!reboot_pci_reset(&ops,0) && !polls && !delays);   /* no hard op: unqualified */
-    hard_qualified=true; hard_first=false;
-    puts("PASS sweep: selectors, stable tables, continue after failure, F2 framing, bounded 8042/triple order");
+    hard_qualified=true;
+    puts("PASS sweep: selectors, stable tables, continue after failure, F2 framing, hard reset first then bounded 8042/triple order, 0CF9h writes");
 }
