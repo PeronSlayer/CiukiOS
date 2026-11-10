@@ -721,6 +721,7 @@ static char fault_pc_record[256], fault_regs_record[256], fault_stack_record[256
 static unsigned fault_pc_records, fault_regs_records, fault_stack_records;
 static char phase_rows[4][256]; /* fx-exitcost: vm_perf_phase rows */
 static char cpu_row[256];       /* fx-oplpoll: the last vm_perf_cpu row */
+static char ems_row[256];       /* fx-wc2-ems: the last vm_perf_ems row */
 static char pm_flags_row[256];  /* fx-t20-dospm: PM flags/PVI window counters */
 static char pvi_rows[DOSVM_PVI_REFUSALS + 1][256];
 static unsigned pvi_row_count;
@@ -741,6 +742,7 @@ void rec_diag_disk_bootlog(const char *probe,const char *fmt,...)
     if (strstr(extra, "group=vm_stack part=0 ")) { strcpy(fault_stack_record, wire); fault_stack_records++; }
     if (strstr(extra, "group=vm_perf_phase ")) strcpy(phase_rows[phase_row_count++ % 4], wire);
     if (strstr(extra, "group=vm_perf_cpu ")) strcpy(cpu_row, wire);
+    if (strstr(extra, "group=vm_perf_ems ")) strcpy(ems_row, wire);
     if (strstr(extra, "group=vm_perf_pm_flags ")) strcpy(pm_flags_row, wire);
     if (strstr(extra, "group=vm_perf_pvi ")) strcpy(pvi_rows[pvi_row_count++ % ARRAY_SIZE(pvi_rows)], wire);
     if ((unsigned)n > max_record) max_record = n;
@@ -1431,11 +1433,13 @@ static void test_t23dosperf(void) {}
 #include "dosvm_t26_test.inc"
 #include "dosvm_dospm_test.inc"
 #include "dosvm_dpmichain_test.inc"
+#include "dosvm_ems_test.inc"     /* fx-wc2-ems: INT 67h in one exit, windowed remap, storm bound */
 int main(void)
 {
     ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
     memset(ram, 0, HOST_PAGES * PAGE_SIZE);
     init_slot_storage();
+    if (getenv("CIUKI_VM_EMS")) { test_ems_wc2(); printf("fx-wc2-ems checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMICHAIN")) { test_dpmichain(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_ACC19")) { test_livekey(); test_acc19_idle_keyboard(); test_acc19_vga(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_VME")) { test_perfdos(); test_vme(); free(ram); fflush(stdout); return 0; }
@@ -1574,7 +1578,7 @@ int main(void)
     test_maximum_creation();
     test_maximum_teardown();
     test_vga_transaction_bound();
-    test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_desktop_c(); test_lifecycle_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_devices(); test_audio(); test_dpmi(); test_dpmichain(); test_dpmi21(""); test_dos_mouse();
+    test_admission(); test_creation_failures(); test_memory_disk(); test_bios_bounds(); test_vm_identity(); test_desktop_c(); test_lifecycle_records(); test_cleanup_errors(); test_memory_services(true); test_memory_services(false); test_ems_wc2(); test_devices(); test_audio(); test_dpmi(); test_dpmichain(); test_dpmi21(""); test_dos_mouse();
 #ifdef CIUKI_DOSVM_GUEST_CPU
     test_rte200();
 #endif

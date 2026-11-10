@@ -402,6 +402,23 @@ int dpmi_translation(struct dosvm *v, struct v86_frame *f, unsigned ax)
             }
         }
     }
+    /* fx-wc2-ems: LIM EMS through 0300h INT 67h, or 0302h to the vector's
+     * own entry, answered like the V86 INT 67h trap (dosvm_ems_direct): the
+     * structure's real-mode DS/ES name the buffers, no V86 entry, no stub
+     * exit, no return stub; the flags come back as the stub's IRET leaves
+     * them (EMS reports in AH only). */
+    if (!words && (ax == 0x0300 ? vector == 0x67 : ax == 0x0302 && n.tf.cs == 0xF100 && !n.tf.eip)) {
+        uint16_t image = vm_u16(s + 0x20);
+        int ems = dosvm_ems_direct(v, &n, DOSVM_EMS_CALL);
+        if (ems < 0 && ems != -ENOSYS) return ems;
+        if (!ems) {
+            struct_write(v, s, &n, false);
+            vm_w16(s + 0x20, (uint16_t)((image & 0x0cd5u) | 2u | (image & V86_IF)));
+            if (dosvm_read(v, lin + 0x0c, s + 0x0c, 4) || dosvm_write(v, lin, s, 0x2a)) return -EFAULT;
+            d->stats.realcalls++;
+            return 3;
+        }
+    }
     struct dpmi_record *r;
     if (dpmi_push_record(v, f, DPMI_REC_REALCALL, &r)) return 1;
     r->sel = sel; r->off = off; r->vector = vector;

@@ -43,18 +43,38 @@ static uint8_t ems_map_valid(struct dosvm *v,const struct vm_map map[4])
 /* f3-46: a window page is an alias of a pool page, never a copy. The pool
  * object publishes it while the page is resident, folds the old alias's
  * access/dirty history before replacing it, and resolves a fault through
- * it like one on the pool linear address (dosvm_pool.c). */
+ * it like one on the pool linear address (dosvm_pool.c).
+ * fx-wc2-ems: only the windows whose mapping changes are rewritten, as
+ * DOSBox (ems.cpp EMM_MapPage: four PAGING_MapPage per mapped window) and
+ * Jemm (EMS.ASM EMS_MAP_ABS_PAGE_EX: the four PTEs of one window) do; the
+ * old code rewrote all sixteen window pages for every request. A window
+ * that keeps its (handle, logical page, handle serial) keeps its PTEs: the
+ * pool keeps an alias's PTE coherent with residency itself (aliases(),
+ * dosvm_pool.c), and every path that moves or frees a handle's pages
+ * (Functions 6 and 17) unmaps its windows before, so an unchanged triple
+ * always names the same pool pages. Each rewritten PTE is invalidated by
+ * INVLPG in pte_set; no CR3 reload flushes the game's working set. */
+static bool ems_same(const struct vm_map *a,const struct vm_map *b)
+{ return a->handle==b->handle && (!a->handle || (a->page==b->page && a->serial==b->serial)); }
 static void ems_map_apply(struct dosvm *v,const struct vm_map map[4])
 {
-    for (unsigned i=0;i<4;i++) for (unsigned j=0;j<4;j++) {
-        uint32_t pool=0;
-        if (map[i].handle) {
-            struct vm_ems_handle *h=ems_handle(v,map[i].handle);
-            pool=h->block.base+map[i].page*VM_EMS_PAGE+j*PAGE_SIZE;
+    struct dosvm_ems_count *c=&v->perf.ems;
+    bool changed=false;
+    for (unsigned i=0;i<4;i++) {
+        bool same=ems_same(&map[i],&v->memory.map[i]);
+        v->memory.map[i]=map[i]; /* an unmapped entry keeps its page word (Function 15 records) */
+        if (same) { c->same++; continue; }
+        changed=true; c->windows++; c->ptes+=VM_EMS_PAGE/PAGE_SIZE;
+        for (unsigned j=0;j<VM_EMS_PAGE/PAGE_SIZE;j++) {
+            uint32_t pool=0;
+            if (map[i].handle) {
+                struct vm_ems_handle *h=ems_handle(v,map[i].handle);
+                pool=h->block.base+map[i].page*VM_EMS_PAGE+j*PAGE_SIZE;
+            }
+            dosvm_pool_window(v,i*4+j,pool);
         }
-        dosvm_pool_window(v,i*4+j,pool);
     }
-    memcpy(v->memory.map,map,sizeof(v->memory.map));
+    if (changed) c->maps++;
 }
 /* fx-biomquit: the windows still naming a handle's logical pages from
  * `first` on, when those pages go (Function 6 Deallocate Pages, Function 17
@@ -150,6 +170,7 @@ static uint8_t ems_move(struct dosvm *v,struct v86_frame *f,bool exchange)
     }
     bool overlap=ems_overlap(addr[0],addr[1],n);
     if (exchange && overlap) return 0x97;
+    v->perf.ems.moves++; v->perf.ems.move_bytes+=n;
     if (dosvm_copy_region(v,addr[0],addr[1],n,exchange)) return 0xA2;
     return overlap ? 0x92 : 0;
 }
@@ -235,7 +256,7 @@ int dosvm_ems_return(struct dosvm *v,struct v86_frame *f)
     f->tf.eax&=~0xFF00u; v->memory.depth--; return 0;
 }
 
-int dosvm_ems(struct dosvm *v,struct v86_frame *f)
+static int ems_service(struct dosvm *v,struct v86_frame *f)
 {
     unsigned fn=(f->tf.eax>>8)&255, sub=f->tf.eax&255, handle=(uint16_t)f->tf.edx;
     if (fn>=0x40 && fn<=0x5D) v->info.ems_calls|=1u<<(fn-0x40);
@@ -377,4 +398,77 @@ int dosvm_ems(struct dosvm *v,struct v86_frame *f)
     }
     f->tf.eax=(f->tf.eax&~0xFF00u)|((uint32_t)error<<8);
     return 0;
+}
+int dosvm_ems(struct dosvm *v,struct v86_frame *f)
+{
+    uint64_t begin=dosvm_perf_stamp();
+    int e=ems_service(v,f);
+    v->perf.ems.calls++; v->perf.ems.cycles+=dosvm_perf_stamp()-begin;
+    return e;
+}
+/* fx-wc2-ems: LIM EMS 4.0 functions whose input and output are registers
+ * only (no DS:SI/ES:DI structure, no stack frame). A protected-mode INT 67h
+ * reaches real mode with the client's registers but no real-mode segment
+ * for a pointer (DPMI 0.9 section 2.4), so only these are answered in
+ * protected mode; the rest keep the reflection. */
+bool dosvm_ems_register_only(uint16_t ax)
+{
+    unsigned ah=ax>>8, al=ax&255;
+    switch (ah) {
+    case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: case 0x46:
+    case 0x47: case 0x48: case 0x4B: case 0x4C: case 0x51: case 0x52:
+        return true;
+    case 0x4E: return al==3;
+    case 0x4F: return al==2;
+    case 0x54: return al==2;
+    case 0x56: return al==2;
+    case 0x58: return al==1;
+    default: return false;
+    }
+}
+/* fx-wc2-ems: INT 67h answered at the first trap, as Jemm's ring-0
+ * Int67_Entry does (EMS.ASM: when the IVT segment of vector 67h is still
+ * its own, the EMM serves the call without leaving the INT; otherwise
+ * Int67_Indirect reflects to the hooked chain) and as DOSBox's INT 67h
+ * callback returns from a native handler. Before, every call reflected to
+ * the F100:0000 stub and took a second exit there (INT FEh), a third
+ * without VME (its IRET). Only while the guest's vector is the stub's own
+ * (a TSR hooking INT 67h keeps the reflection and sees every call), and
+ * never for Functions 27 Alter Page Map and Jump / 28 and Call (55h, 56h):
+ * they rewrite the INT's own IRET frame, which only the stub path has.
+ * f: a V86 frame (route rm, or a DPMI real-mode call structure, route
+ * call) or the PM client frame (route pm, register-only functions). */
+/* fx-wc2-ems: the functions the lean return may answer: status, frame,
+ * counts, mapping and map save/restore. They read and write registers,
+ * VM-owned conventional memory (50h's DS:SI pairs, never the frame:
+ * ems_buffer) and the frame PTEs only, so they never wait for a pool page
+ * and need no transaction hold (dosvm_pool_hold). Allocation (43h),
+ * release (45h), reallocation (51h), moves (57h) and the rest touch pool
+ * contents and keep the ordinary tail, still in one exit. */
+bool dosvm_ems_lean_ok(uint16_t ax)
+{
+    unsigned ah=ax>>8, al=ax&255;
+    switch (ah) {
+    case 0x40: case 0x41: case 0x42: case 0x44: case 0x46: case 0x47: case 0x48: case 0x4B: case 0x4C:
+        return true;
+    case 0x50: return al<=1;
+    default: return false;
+    }
+}
+bool dosvm_ems_direct_ok(struct dosvm *v,uint16_t ax,enum dosvm_ems_route route)
+{
+    uint16_t ivt[2];
+    unsigned ah=ax>>8;
+    if ((ah==0x55 || ah==0x56) && (ax&255)!=2) return false;
+    if (route==DOSVM_EMS_PM && !dosvm_ems_register_only(ax)) return false;
+    return !dosvm_read(v,0x67*4,ivt,sizeof(ivt)) && !ivt[0] && ivt[1]==0xF100;
+}
+int dosvm_ems_direct(struct dosvm *v,struct v86_frame *f,enum dosvm_ems_route route)
+{
+    if (!dosvm_ems_direct_ok(v,(uint16_t)f->tf.eax,route)) return -ENOSYS;
+    int e=dosvm_ems(v,f);
+    if (route==DOSVM_EMS_RM) v->perf.ems.rm++;
+    else if (route==DOSVM_EMS_PM) v->perf.ems.pm++;
+    else v->perf.ems.call++;
+    return e;
 }

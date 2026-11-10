@@ -321,6 +321,14 @@ int dpmi_default_int(struct dosvm *v, struct v86_frame *f, uint8_t n, bool iret)
     case 0x33:
         if (dosvm_mouse_query(v, f)) return 0;
         break;
+    case 0x67: {
+        /* fx-wc2-ems: register-only LIM EMS functions answered here while
+         * the real-mode vector is the EMM stub's own (dosvm_ems_direct):
+         * no switch to real mode, stub exit, IRET and return stub. */
+        int e = dosvm_ems_direct(v, f, DOSVM_EMS_PM);
+        if (e != -ENOSYS) return e;
+        break;
+    }
     case 0x20: case 0x27:
         return dpmi_terminate_int(v, f, n, 0);
     case 0x10: {
