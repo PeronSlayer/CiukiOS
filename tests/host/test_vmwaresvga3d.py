@@ -43,6 +43,8 @@ class Svga3DTests(unittest.TestCase):
     def test_hosts(self): self.run_mode('hosts')
     def test_ieee(self): self.run_mode('ieee')
     def test_layouts(self): self.run_mode('layouts')
+    # fx-trust-hw, owner decision 2026-11-10: diagnostics; real faults still refuse.
+    def test_precision_not_gated(self): self.run_mode('nogate')
     def test_faults(self):
         for variant in range(5): self.run_mode('fault',str(variant))
     def test_owner(self):

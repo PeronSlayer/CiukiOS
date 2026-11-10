@@ -28,6 +28,7 @@ struct model {
     unsigned writes,reads,submits,saves,restores,enters,leaves,quarantines,fragments;
     unsigned fail_submit,fail_write,fail_read,fail_save,fail_restore,idle_calls,fail_idle,revoke_write;
     unsigned selfchecks,fail_selfcheck;
+    unsigned color_bias; /* fx-trust-hw: red levels added to 3D fragments (numeric only) */
     bool live,lock,frozen,corrupt_guard;
     uint64_t clock,step;
     unsigned capacity;
@@ -199,6 +200,7 @@ static void raster(const struct state *s,struct vertex v[3])
             }
             src=out;
         }
+        if (model.color_bias) { unsigned red=src>>16&255; red=red>=128 ? red-model.color_bias : red+model.color_bias; src=(src&~0xff0000u)|(red<<16); }
         put32(at,src); model.fragments++;
         if (s->writes&1) put16(s->depth+y*s->zp+x*2,(uint16_t)depth);
     }
@@ -933,8 +935,44 @@ static void qualification(void)
     }
     puts("PASS probe refusal, oracle isolation, 2D self-check failure, upload/submit/idle faults and generation loss containment");
 }
+/* fx-trust-hw, owner decision 2026-11-10: with intel3d_precision_gate off a
+ * numeric difference from the scalar model in the full-size and precision
+ * phases is diagnostics and a clean precision phase admits texturing; with it
+ * on the precision phase never does; the minimum's mismatch, a failed 2D
+ * self-check or idle proof still refuse 3D. */
+static int run_phase(enum intel3d_probe_phase phase,unsigned bias,unsigned fault)
+{
+    probe_fixture(phase); assert(!intel3d_probe_begin(&device,&probe));
+    model.color_bias=bias;
+    if (fault==1) model.fail_selfcheck=1;
+    if (fault==2) model.fail_idle=2;
+    int e;
+    while (!(e=intel3d_probe_step(&device,&probe))) {}
+    printf("Intel nogate phase=%u bias=%u fault=%u gate=%u: e=%d mismatches=%u precision=%u lost=%u\n",phase,bias,fault,
+        intel3d_precision_gate,e,probe.oracle_mismatches,device.precision_qualified,device.lost);
+    return e;
+}
+static void nogate(void)
+{
+    intel3d_precision_gate=false;
+    assert(run_phase(INTEL3D_FULLSIZE,6,0)==1 && probe.oracle_mismatches && device.fullsize_qualified); probe_free();
+    assert(run_phase(INTEL3D_PRECISION,6,0)==1 && device.precision_qualified && !device.lost);
+    struct ciuki_r3d_caps caps; intel3d_backend()->query_caps(&device,&caps);
+    assert(caps.texture_units==2 && caps.max_texture_size==256); probe_free();
+    assert(run_phase(INTEL3D_PRECISION,0,0)==1 && device.precision_qualified); probe_free();
+    assert(run_phase(INTEL3D_MINIMUM,6,0)<0 && !device.qualified); probe_free();
+    assert(run_phase(INTEL3D_PRECISION,0,1)<0 && !device.precision_qualified && device.lost); probe_free();
+    assert(run_phase(INTEL3D_FULLSIZE,0,2)<0 && !device.fullsize_qualified && device.lost); probe_free();
+    intel3d_precision_gate=true;
+    int e=run_phase(INTEL3D_PRECISION,6,0); assert(e<0 && !device.precision_qualified); probe_free();
+    e=run_phase(INTEL3D_FULLSIZE,6,0); assert(e<0 && !device.fullsize_qualified); probe_free();
+    puts("PASS Intel owner decision 2026-11-10: full-size/precision mismatch is diagnostics, texturing admitted; minimum/self-check/idle faults still refuse");
+}
 int main(int argc,char **argv)
 {
+    /* The existing cases test the oracle itself (fx-trust-hw). */
+    intel3d_precision_gate=true;
+    if (argc==2 && !strcmp(argv[1],"nogate")) { nogate(); return 0; }
     if (argc==2 && !strcmp(argv[1],"fuzz")) fuzz();
     else { fixed(); differential(); extended(); failures(); fallback(); service_fallback(); service_residency(); snapshots();
         shadow_restoration(); qualification(); }

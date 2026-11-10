@@ -294,9 +294,51 @@ static void service3d(void)
     CHECK(evicted && draw3d==42);CHECK(!render3d_close(&scratch3d));finish();
     printf("native attachment/capabilities and software-only unqualified chip; 42 generation fences and texture evictions=%u PASS\n",evicted);
 }
+/* fx-trust-hw, owner decision 2026-11-10: with radeon3d_precision_gate off a
+ * numeric difference from the scalar model is diagnostics, perspective and
+ * off-grid vertices stay in hardware; a copy that differs from the engine's
+ * own pixels or a stuck FIFO still disables 3D. */
+static void nogate3d(void)
+{
+    for(unsigned gate=0;gate<2;gate++) {
+        radeon3d_precision_gate=gate;
+        setup3d(true,640,480);gpu3d.fullsize_testing=false;color_bias3d=6;
+        int e=radeon3d_fullsize_probe(&gpu3d,&reference3d);
+        printf("Radeon nogate gate=%u: e=%d full=%u perspective=%u mismatches=%u channel_error=%u\n",gate,e,
+            gpu3d.fullsize_qualified,gpu3d.perspective_qualified,gpu3d.oracle_mismatches,gpu3d.max_channel_error);
+        if(gate) CHECK(e==-EILSEQ && !gpu3d.fullsize_qualified && !gpu3d.perspective_qualified);
+        else CHECK(!e && gpu3d.fullsize_qualified && gpu3d.perspective_qualified && !gpu3d.lost &&
+            gpu3d.oracle_mismatches && gpu3d.max_channel_error>2 && !gpu3d.precision_samples);
+        if(!gate) {
+            /* Off the 1/16 grid, varying 1/w beyond 4x: admitted without the gate. */
+            static struct render3d_request q; q=basic3d();
+            q.vertices[0].x+=1234;q.vertices[1].y+=77;q.vertices[0].rhw=65536;q.vertices[1].rhw=65536*8;
+            struct render3d_resource *r[5];for(unsigned i=0;i<5;i++) r[i]=&scratch3d.contexts[0].resources[i];
+            if(!(q.flags&R3D_TEXTURE1)) r[4]=0;
+            CHECK(!radeon3d_backend()->validate(&gpu3d,&q,r));
+            radeon3d_precision_gate=true; CHECK(radeon3d_backend()->validate(&gpu3d,&q,r)==-EOPNOTSUPP);
+            radeon3d_precision_gate=false;
+        }
+        teardown3d();
+    }
+    radeon3d_precision_gate=false;
+    for(unsigned fault=0;fault<2;fault++) {
+        setup3d(true,640,480);gpu3d.fullsize_testing=false;
+        if(fault) fifo_stuck3d=true; else corruption3d=2;
+        int e=radeon3d_fullsize_probe(&gpu3d,&reference3d);
+        printf("Radeon nogate fault=%u: e=%d lost=%u quarantined=%u\n",fault,e,gpu3d.lost,test_engine.quarantined);
+        CHECK(e && !gpu3d.fullsize_qualified && !gpu3d.perspective_qualified);
+        if(fault) CHECK(gpu3d.lost);
+        fifo_stuck3d=false;corruption3d=0;teardown3d();
+    }
+    puts("Radeon owner decision 2026-11-10: reference mismatch is diagnostics, copy/FIFO faults still disable 3D PASS");
+}
 int main(int argc,char **argv)
 {
     setbuf(stdout,0);
+    /* The existing cases test the oracle itself (fx-trust-hw). */
+    radeon3d_precision_gate=true;
+    if(argc>1 && !strcmp(argv[1],"nogate")) { nogate3d(); return 0; }
     if(argc>2 && !strcmp(argv[1],"fullsize")) full_probe3d(atoi(argv[2]),640,480);
     else if(argc>1 && !strcmp(argv[1],"fullsize")) { for(unsigned r=0;r<2;r++) { full_probe3d(r,640,480);full_probe3d(r,800,600);full_probe3d(r,1024,768); } }
     else { for(unsigned r=0;r<2;r++) for(unsigned f=0;f<11;f++) minimum3d(r,f);watchdog3d();fuzz3d();service3d();differential3d(false);differential3d(true);formats_blends3d(false);formats_blends3d(true); }

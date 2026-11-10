@@ -203,6 +203,7 @@ static void triangle(void)
             }
         } else assert(!((scale>>11)&3) && ((scale>>16)&63)==1);
         result|=alpha_mux((al>>8)&7,frag>>24,old>>24)<<24;
+        if (M.color_bias) { unsigned red=result>>16&255; red=red>=128 ? red-M.color_bias : red+M.color_bias; result=(result&~0xff0000u)|(red<<16); }
         store(ca,result,4);
         if ((zc&1) && (zc&0x100)) store(za,depth,2);
         M.fragments++;

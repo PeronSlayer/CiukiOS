@@ -6,6 +6,8 @@
  * Ciuki validation/transaction code: SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include "intel3d.h"
+/* fx-trust-hw: off by default (diagnostics only), as savage3d_precision_gate. */
+bool intel3d_precision_gate;
 
 /* Integer IEEE single, round to nearest even; no kernel floating point. */
 uint32_t intel3d_fixed_ieee(int32_t value,unsigned fractional)
@@ -138,7 +140,7 @@ int intel3d_validate(const struct intel3d_device *d,const struct render3d_reques
              * Bounding the depth span keeps the mathematical interpolation
              * difference below one D16 unit, before rounding. Wider gradients
              * need a separately measured envelope; never widen the oracle. */
-            if ((q->flags&(R3D_DEPTH_TEST|R3D_DEPTH_WRITE)) && hz-lz>32768u) return -EOPNOTSUPP;
+            if (intel3d_precision_gate && (q->flags&(R3D_DEPTH_TEST|R3D_DEPTH_WRITE)) && hz-lz>32768u) return -EOPNOTSUPP;
             /* A one-unit interpolation bound does not prove which side of
              * a depth/alpha comparison threshold a sample lands on. Until
              * precision is measured, client comparisons use constant depth

@@ -78,6 +78,7 @@ extern void intel3d_desktop_presented(uint32_t);
 int main(int argc,char **argv)
 {
     assert(argc==2); variant=(unsigned)strtoul(argv[1],0,10); setup();
+    intel3d_precision_gate=true; /* fx-trust-hw: the variants test the oracle */
     shared=(struct intel_engine){.chip=&shared_chip,.active=true,.cpu_safe=true,
         .fb={.width=96,.height=80},.io={.now=clock_us}};
     if (variant==4) model.fail_selfcheck=1;

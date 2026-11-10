@@ -167,9 +167,40 @@ static void probe_tests(void)
         assert(!probe_allocations && !model.locked);
     }
 }
+/* fx-trust-hw, owner decision 2026-11-10: with virge3d_precision_gate off a
+ * Q2/Q3 numeric difference from the scalar model is diagnostics (the
+ * candidate qualifies); with it on it refuses; a Q1 difference, a stuck FIFO
+ * or a damaged guard still refuse. */
+static void nogate_tests(void)
+{
+    for (unsigned variant=0;variant<5;variant++) {
+        virge3d_precision_gate=variant==1;
+        setup(); assert(!probe_allocations);
+        marker_begins=marker_ends=self_checks=allocation_calls=fail_allocation=0;
+        marker_retained=fail_2d=fail_clear=false; claim_ok=true;
+        struct virge3d_probe_host p={.host={&model,probe_alloc,probe_free,vm_now,0},
+            .claim_valid=claim_valid,.marker_begin=marker_begin,.marker_end=marker_end,
+            .check_2d=check_2d,.rgb565_attachment=true};
+        model.color_bias=variant<2 || variant==4 ? 24 : 0; model.bias_after=variant==4 ? 0 : 2;
+        if (variant==2) model.fifo_stuck=model.clock_stuck=true;
+        if (variant==3) model.damage=true;
+        int e=virge3d_probe(&device,&p);
+        printf("ViRGE nogate variant=%u: e=%d qualified=%u mismatches=%u lost=%u\n",variant,e,
+            backend->qualified(&device,42),device.oracle_mismatches,device.lost);
+        if (!variant) assert(!e && backend->qualified(&device,42) && device.oracle_mismatches && !device.lost);
+        else assert(e && !backend->qualified(&device,42));
+        if (variant==2 || variant==3) assert(device.lost);
+        assert(!probe_allocations && !model.locked);
+    }
+    virge3d_precision_gate=true;
+    puts("ViRGE owner decision 2026-11-10: Q2/Q3 reference mismatch is diagnostics, Q1/FIFO/guard faults still refuse PASS");
+}
 int main(void)
 {
+    /* The existing cases test the oracle itself (fx-trust-hw). */
+    virge3d_precision_gate=true;
     backend=virge3d_backend();
+    nogate_tests();
     for (unsigned word=0;word<65536;word++) {
         unsigned r=(word>>11)*255/31,g=((word>>5)&63)*255/63,b=(word&31)*255/31;
         uint32_t result=virge3d_rgb565(0xff000000u|(r<<16)|(g<<8)|b);

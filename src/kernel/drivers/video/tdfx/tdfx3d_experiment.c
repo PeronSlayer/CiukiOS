@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include "tdfx3d.h"
+/* fx-trust-hw: off by default (diagnostics only), as savage3d_precision_gate. */
+bool tdfx3d_precision_gate;
 
 #define BASE 0x200000u
 #define GUARD 0xa55ac33cu
@@ -81,6 +83,9 @@ static int triangle(const struct tdfx3d_experiment *d,const struct render3d_requ
     struct tdfx3d_commands *out,unsigned first)
 {
     struct render3d_vertex v[3]; memcpy(v,q->vertices+first,sizeof(v));
+    /* fx-trust-hw: the setup unit takes 12.4 positions; snap once so every
+     * delta below uses the same truncated vertex (no-op on the grid). */
+    for (unsigned i=0;i<3;i++) { v[i].x&=~4095; v[i].y&=~4095; }
     unsigned order[3]={first,first+1,first+2};
     for (unsigned i=0;i<3;i++) for (unsigned j=i+1;j<3;j++)
         if (v[j].y<v[i].y || (v[j].y==v[i].y && v[j].x<v[i].x)) {
@@ -173,7 +178,7 @@ int tdfx3d_encode(const struct tdfx3d_experiment *d,const struct render3d_reques
             v->z>65535 || v->rhw<256 || v->rhw>16777216) return -EINVAL;
         if (v->u < -4*65536 || v->u>4*65536 || v->v < -4*65536 || v->v>4*65536 ||
             q->uv1[i][0] < -4*65536 || q->uv1[i][0]>4*65536 || q->uv1[i][1] < -4*65536 || q->uv1[i][1]>4*65536) return -EOPNOTSUPP;
-        if ((v->x&4095) || (v->y&4095)) return -EOPNOTSUPP;
+        if (tdfx3d_precision_gate && ((v->x&4095) || (v->y&4095))) return -EOPNOTSUPP;
     }
     if (q->count && (q->flags&R3D_TEXTURED) && q->state.alpha_test &&
         q->state.alpha_func!=R3D_ALWAYS && q->state.alpha_func!=R3D_NEVER) return -EOPNOTSUPP;

@@ -241,6 +241,7 @@ static void test_maestro(void)
         CHECK(backend_dma_init(d)<0 && !d->touched && !d->state.ready && pages_used==baseline && !maestro_hw.run_writes);
         CHECK(!maestro_hw.gpio_writes && !maestro_hw.resets && !maestro_hw.irq_acks);
     }
+    maestro_clock_gate=true; /* fx-trust-hw: these faults test the former gate */
     for (unsigned fault=0;fault<5;fault++) {
         maestro_setup(AUDIO_MAESTRO2E);
         if (!fault) maestro_hw.codec_busy=true;
@@ -251,6 +252,17 @@ static void test_maestro(void)
         CHECK(backend_dma_init(d)<0 && !d->state.ready && pages_used==baseline && !audio.quarantined);
         CHECK(maestro_hw.tick<=1000);
     }
+    /* fx-trust-hw, owner decision 2026-11-10 (Linux es1968.c model): without
+     * the gate an out-of-range clock keeps 48000 Hz and the device comes up;
+     * a DMA position that never moves still refuses it. */
+    maestro_clock_gate=false;
+    maestro_setup(AUDIO_MAESTRO2E); maestro_hw.clock=30000;
+    CHECK(!backend_dma_init(d) && d->state.ready && d->maestro_engine.clock==48000);
+    CHECK(!audio_backend_stop()); audio_backend_shutdown(); CHECK(pages_used==baseline);
+    maestro_setup(AUDIO_MAESTRO2E); maestro_hw.no_progress=true;
+    CHECK(backend_dma_init(d)<0 && !d->state.ready && pages_used==baseline && !audio.quarantined);
+    puts("Maestro owner decision 2026-11-10: out-of-range clock keeps 48000 Hz, a stalled DMA position still refuses PASS");
+    maestro_clock_gate=true;
     maestro_setup(AUDIO_MAESTRO2E); second_claim_failure=13;
     CHECK(backend_dma_init(d)==-EBUSY && !maestro_hw.writes && pages_used==baseline);
     /* Underrun immediately gates, then thread stop proves before clearing. */

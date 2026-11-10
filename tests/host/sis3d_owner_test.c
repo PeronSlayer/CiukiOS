@@ -95,6 +95,7 @@ void fbdev_render3d_leave(void) {assert(sis_model.locks==1);sis_model.locks=0;}
 #include "render3d_bgqual_fixture.h"
 extern void sis3d_desktop_presented(uint32_t);
 int main(int argc,char **argv) {
+    sis3d_precision_gate=true; /* fx-trust-hw: the variants test the oracle */
     assert(argc==2);variant3=(unsigned)atoi(argv[1]);reset();sis_model_init(256,64);
     sis_model.engine.cursor_offset=16u*1024*1024-4096;
     sis_model.engine.fb.phys=0xe0000000;

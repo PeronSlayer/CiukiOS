@@ -12,6 +12,7 @@ static void drain_jobs(void)
 { for (unsigned i=0;hardware.queued && i<10000;i++) assert(render3d_step(&hardware)>0); assert(!hardware.queued); }
 int main(void)
 {
+    matrox3d_precision_gate=true; /* fx-trust-hw: the suite tests the oracle */
     prepare(64,64,false);
     assert(!render3d_close(&hardware) && !render3d_close(&reference) && !allocations);
     device.fullsize_testing=false; device.fullsize_qualified=true;

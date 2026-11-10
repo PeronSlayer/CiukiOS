@@ -11,6 +11,8 @@
 #include <ciuki/display_driver.h>
 #include "radeon3d.h"
 #include "radeon3d_regs.h"
+/* fx-trust-hw: off by default (diagnostics only), as savage3d_precision_gate. */
+bool radeon3d_precision_gate;
 
 /* ---- Serialization fixtures ------------------------------------------- */
 uint32_t radeon3d_fixed_ieee(uint32_t value, unsigned fractional)
@@ -345,7 +347,10 @@ static int validate(void *device,const struct render3d_request *q,struct render3
     if ((q->flags&R3D_COPY) && (r[3]->kind==R3D_COLOR || r[3]->width%16)) return -EOPNOTSUPP;
     for (unsigned i=0;i<q->count;i++) if (q->vertices[i].x<0 || q->vertices[i].y<0 ||
         q->vertices[i].x>(int32_t)(r[0]->width<<16) || q->vertices[i].y>(int32_t)(r[0]->height<<16)) return -EINVAL;
-    for (unsigned i=0;i<q->count;i++)
+    /* fx-trust-hw: X and Y go to the engine as IEEE singles (SE_PORT_DATA0,
+     * X.Org radeon_exa_render.c); the 1/16-pixel grid only kept the scalar
+     * oracle exact. Mesa's radeon/r200 drivers send any window position. */
+    if (radeon3d_precision_gate) for (unsigned i=0;i<q->count;i++)
         if ((q->vertices[i].x&4095) || (q->vertices[i].y&4095)) return -EOPNOTSUPP;
     if (!d->fullsize_testing && !d->perspective_qualified && q->state.blend &&
         (q->state.source>R3D_INV_SRC_ALPHA || q->state.destination>R3D_INV_SRC_ALPHA)) return -EOPNOTSUPP;
@@ -355,6 +360,8 @@ static int validate(void *device,const struct render3d_request *q,struct render3
                      q->vertices[first].rhw!=q->vertices[first+2].rhw;
         if (!varying) continue;
         if (!d->perspective_qualified) return -EOPNOTSUPP;
+        /* fx-trust-hw: the 1/w range and 4x ratio are the oracle's envelope. */
+        if (!radeon3d_precision_gate) continue;
         unsigned lo=UINT32_MAX,hi=0;
         for (unsigned i=first;i<first+3;i++) {
             const struct render3d_vertex *v=&q->vertices[i];
@@ -364,7 +371,7 @@ static int validate(void *device,const struct render3d_request *q,struct render3
         }
         if (hi>4*lo) return -EOPNOTSUPP;
       }
-    if (d->fullsize_qualified && !d->fullsize_testing)
+    if (radeon3d_precision_gate && d->fullsize_qualified && !d->fullsize_testing)
       for (unsigned stage=0;stage<2;stage++) if ((q->flags&(stage ? R3D_TEXTURE1 : R3D_TEXTURED)) &&
           q->state.sampler[stage].filter>=R3D_NEAREST_MIP)
         for (unsigned first=0;first<q->count;first+=3)
@@ -911,15 +918,30 @@ static int fullsize_compare(struct radeon3d_device *d,struct render3d_resource *
         unsigned row=i/hw[0]->width;
         if (!(i%hw[0]->width) && r3d_probe_checkpoint(d->qualification)) return -ETIMEDOUT;
         if (row%16 && row!=hw[0]->height-1) continue;
-        if (a[i]!=copy[i] || (a[i]==0xff102030u)!=(b[i]==0xff102030u)) return -EILSEQ;
+        /* The engine's own copy of its own pixels is a functional check
+         * (hardware against hardware) and always decides. */
+        if (a[i]!=copy[i]) return -EILSEQ;
+        /* fx-trust-hw: the scalar reference is an oracle. With the gate off
+         * its differences are recorded (first one, maxima) and do not refuse. */
+        bool mismatch=(a[i]==0xff102030u)!=(b[i]==0xff102030u);
+        if (mismatch && radeon3d_precision_gate) return -EILSEQ;
+        uint32_t expected=b[i],actual=a[i];
         for (unsigned shift=0;shift<32;shift+=8) {
             unsigned ac=a[i]>>shift&255,bc=b[i]>>shift&255,delta=ac>bc ? ac-bc : bc-ac;
             if (delta>d->max_channel_error) d->max_channel_error=delta;
-            if (delta>2) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+            if (delta>2) {
+                if (radeon3d_precision_gate) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+                mismatch=true;
+            }
         }
         unsigned delta=az[i]>bz[i] ? az[i]-bz[i] : bz[i]-az[i];
         if (delta>d->max_depth_error) d->max_depth_error=delta;
-        if (delta>1) { d->expected=bz[i]; d->actual=az[i]; return -EILSEQ; }
+        if (delta>1) {
+            if (radeon3d_precision_gate) { d->expected=bz[i]; d->actual=az[i]; return -EILSEQ; }
+            if (!mismatch) { expected=bz[i]; actual=az[i]; }
+            mismatch=true;
+        }
+        if (mismatch && !d->oracle_mismatches++) { d->expected=expected; d->actual=actual; }
         ah=(ah^a[i])*16777619u; ah=(ah^az[i])*16777619u;
         bh=(bh^b[i])*16777619u; bh=(bh^bz[i])*16777619u;
         d->sample_count++;
@@ -1057,7 +1079,7 @@ int radeon3d_fullsize_probe(struct radeon3d_device *d,struct render3d_service *r
         if (!hw[i]->shadow || !ref[i]->shadow || hw[i]->bytes!=ref[i]->bytes) return -EINVAL;
     }
     if (hw[0]->width!=d->mode_width || hw[0]->height!=d->mode_height) return -EINVAL;
-    d->fullsize_testing=true;
+    d->fullsize_testing=true; d->oracle_mismatches=0;
     struct render3d_request *q=(void *)d->consumer->ring[0];
     int e=0;
     for (unsigned phase=0;phase<4 && !e;phase++) {
@@ -1077,7 +1099,10 @@ int radeon3d_fullsize_probe(struct radeon3d_device *d,struct render3d_service *r
     if (!e) {
         d->fullsize_qualified=true; d->failed_phase=0;
         d->fullsize_testing=true;
-        d->precision_error=precision_probe(d,q,hw,ref);
+        /* fx-trust-hw (Windows 98 / Mesa radeon model): the full-size scenes
+         * drew, copied and restored; the precision oracle runs only under
+         * radeon3d_precision_gate. */
+        d->precision_error=radeon3d_precision_gate ? precision_probe(d,q,hw,ref) : 0;
         d->fullsize_testing=false;
         d->perspective_qualified=!d->precision_error;
         if (d->lost || d->refused || (d->precision_error && d->precision_error!=-EILSEQ && d->precision_error!=-ETIMEDOUT))

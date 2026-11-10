@@ -185,9 +185,10 @@ static void qualification(void *arg)
             do { e=intel3d_probe_step(&device,&s->probe); kpreempt_point(); } while (!e);
             if (e==1) e=0;
         }
-        if (s) klog("[3d] driver=intel2d phase=%u result=%d cases=%u samples=%u color_error=%u depth_error=%u first_case=%u resource=%u pixel=%u expected=%08x actual=%08x",
+        if (s) klog("[3d] driver=intel2d phase=%u result=%d cases=%u samples=%u color_error=%u depth_error=%u first_case=%u resource=%u pixel=%u expected=%08x actual=%08x oracle=%s oracle_mismatches=%u",
             phase,e,s->probe.next,s->probe.samples,s->probe.color_error,s->probe.depth_error,
-            s->probe.failed_case,s->probe.failed_resource,s->probe.failed_pixel,s->probe.expected,s->probe.actual);
+            s->probe.failed_case,s->probe.failed_resource,s->probe.failed_pixel,s->probe.expected,s->probe.actual,
+            intel3d_precision_gate ? "gate" : "diagnostic",s->probe.oracle_mismatches);
         scratch_free(s);
         /* A restored precision refusal keeps only the measured minimum/full
          * subset. Texture capabilities stay zero; engine failures quarantine. */

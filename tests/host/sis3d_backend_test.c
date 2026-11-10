@@ -283,8 +283,39 @@ static void eviction(void)
     }
     assert(!render3d_close(&hardware));sis_model_destroy();puts("PASS SiS 256 KiB pool: immutable upload, LRU eviction/reupload, queued pin and pending-free fence");
 }
+/* fx-trust-hw, owner decision 2026-11-10: with sis3d_precision_gate off a
+ * numeric difference from the scalar model is diagnostics (3D and
+ * perspective stay qualified); with it on the same difference refuses; a
+ * guard overrun or a hung engine still disables 3D. */
+static void nogate(void)
+{
+    for(unsigned variant=0;variant<4;variant++) {
+        sis3d_precision_gate=variant==1;
+        sis_model_init(256,64);sis_model_resources(&hardware,64,64,true,false);sis_model.device.consumer=&hardware;
+        assert(!sis3d_probe(&sis_model.device));assert(!render3d_close(&hardware));
+        sis_model.device.fullsize_testing=true;sis_model_resources(&hardware,256,64,true,true);sis_model_resources(&reference,256,64,false,true);
+        sis_model.device.fullsize_testing=false;sis_model.device.consumer=&hardware;
+        if(variant<2) sis_model.color_bias=6;
+        if(variant==2) sis_model.corrupt_guard=true;
+        if(variant==3) {sis_model.hang_after_fire=true;sis_model.stuck=true;}
+        int e=sis3d_fullsize_probe(&sis_model.device,&reference);
+        printf("SiS nogate variant=%u: e=%d qualified=%u perspective=%u mismatches=%u channel_error=%u lost=%u\n",variant,e,
+            sis3d_backend()->qualified(&sis_model.device,42),sis_model.device.perspective_qualified,
+            sis_model.device.oracle_mismatches,sis_model.device.max_channel_error,sis_model.device.lost);
+        if(variant==0) assert(!e && sis3d_backend()->qualified(&sis_model.device,42) && sis_model.device.oracle_mismatches &&
+            sis_model.device.max_channel_error>2 && !sis_model.device.precision_samples);
+        else assert(e && !sis3d_backend()->qualified(&sis_model.device,42));
+        if(variant>=2) assert(sis_model.device.lost);
+        assert(!sis_model.locks);
+        assert(!render3d_close(&hardware));assert(!render3d_close(&reference));sis_model_destroy();
+    }
+    puts("PASS SiS owner decision 2026-11-10: reference mismatch is diagnostics, guard/hang faults still disable 3D");
+}
 int main(int argc,char **argv)
 {
+    /* The existing cases test the oracle itself (fx-trust-hw). */
+    sis3d_precision_gate=!(argc>1 && !strcmp(argv[1],"nogate"));
+    if(argc>1 && !strcmp(argv[1],"nogate")) nogate(); else
     if(argc>1 && !strcmp(argv[1],"qualification")) qualification(false);
     else if(argc>1 && !strcmp(argv[1],"budget")) qualification(true);
     else if(argc>1 && !strcmp(argv[1],"layouts")) layouts();

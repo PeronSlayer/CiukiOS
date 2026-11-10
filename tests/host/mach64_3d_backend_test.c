@@ -705,9 +705,61 @@ static void fallback(void)
     CHECK(!render3d_destroy_context(&hw,7,a.ctx)); close_services();
 }
 
+/* fx-trust-hw, owner decision 2026-11-10: with mach64_3d_precision_gate off a
+ * numeric difference from the scalar model is diagnostics (full size,
+ * perspective, alpha and blend stay qualified, the narrow mode included, and
+ * off-grid vertices are admitted); with it on the same difference refuses; a
+ * hang or a guard overrun still disables 3D and charges the 2D engine. */
+static void nogate(void)
+{
+    for (unsigned variant=0;variant<5;variant++) {
+        mach64_3d_precision_gate=variant==1;
+        unsigned w=variant==4 ? 128 : 320,h=variant==4 ? 96 : 240;
+        m64m_init(w,h);
+        struct render3d_service scratch,full,reference;
+        m64m_resources(&scratch,64,64,true,false); M.device.consumer=&scratch;
+        CHECK(!mach64_3d_probe(&M.device) && M.device.minimum_qualified);
+        M.device.consumer=0; CHECK(!render3d_close(&scratch));
+        M.device.fullsize_testing=true;
+        m64m_resources(&full,w,h,true,true); m64m_resources(&reference,w,h,false,true);
+        M.device.fullsize_testing=false; M.device.consumer=&full;
+        if (variant<2) M.color_bias=6;
+        if (variant==2) M.hang_after_draw=true;
+        if (variant==3) M.corrupt_guard=true;
+        int e=mach64_3d_fullsize_probe(&M.device,&reference);
+        printf("Mach64 nogate variant=%u: e=%d qualified=%u perspective=%u alpha=%u blend=%u mismatches=%u channel_error=%u lost=%u\n",
+            variant,e,M.device.qualified,M.device.perspective_qualified,M.device.alpha_qualified,M.device.blend_qualified,
+            M.device.oracle_mismatches,M.device.max_channel_error,M.device.lost);
+        if (variant==0 || variant==4) {
+            CHECK(!e && M.device.qualified && M.device.perspective_qualified && M.device.alpha_qualified &&
+                M.device.blend_qualified && !M.device.lost && !M.device.precision_samples);
+            if (!variant) CHECK(M.device.oracle_mismatches && M.device.max_channel_error>2);
+            /* A quarter-pixel-off vertex is admitted and encoded (truncated). */
+            static struct render3d_request q; memset(&q,0,sizeof(q));
+            q.flags=R3D_CLEAR_COLOR; q.count=3;
+            q.vertices[0]=(struct render3d_vertex){(4<<16)+1234,(4<<16)+77,0,65536,0xff204080,0,0};
+            q.vertices[1]=(struct render3d_vertex){40<<16,4<<16,0,65536,0xff204080,0,0};
+            q.vertices[2]=(struct render3d_vertex){4<<16,40<<16,0,65536,0xff204080,0,0};
+            struct render3d_resource *r[R3D_REFS]={&full.contexts[0].resources[0]};
+            M.device.consumer=&full;
+            CHECK(!mach64_3d_backend()->validate(&M.device,&q,r));
+            mach64_3d_precision_gate=true; CHECK(mach64_3d_backend()->validate(&M.device,&q,r)==-EOPNOTSUPP);
+            mach64_3d_precision_gate=false;
+        } else CHECK(e && !M.device.qualified && !M.device.perspective_qualified);
+        if (variant==2 || variant==3) CHECK(M.device.lost && M.engine.quarantined);
+        CHECK(!M.locks);
+        M.device.consumer=0;
+        if (M.device.lost) render3d_device_lost(&full);
+        (void)render3d_close(&full); CHECK(!render3d_close(&reference)); m64m_destroy();
+    }
+    puts("PASS Mach64 owner decision 2026-11-10: reference mismatch is diagnostics, hang/guard faults still disable 3D");
+}
 int main(int argc,char **argv)
 {
     const char *mode=argc>1 ? argv[1] : "differential";
+    /* The existing modes test the oracle itself (fx-trust-hw). */
+    mach64_3d_precision_gate=strcmp(mode,"nogate")!=0;
+    if (!strcmp(mode,"nogate")) { nogate(); return 0; }
     if (!strcmp(mode,"encoders")) encoders();
     else if (!strcmp(mode,"differential")) differential();
     else if (!strcmp(mode,"qualification")) qualification();

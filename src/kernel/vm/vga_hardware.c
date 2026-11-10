@@ -423,6 +423,19 @@ void vga_hardware_read_palette(cvga_state *v, const struct vga_hardware_regs *wa
         hw_rd(b,status); hw_wr(b,0x3C0,(uint8_t)i); v->attr[i]=hw_rd(b,0x3C1);
     }
 }
+bool vga_readback_gate;
+unsigned vga_hardware_verify_decide(unsigned bad, const cvga_state *v, const struct vga_hardware_bus *b)
+{
+    if (!bad) return 0;
+    if (vga_readback_gate) return bad;
+    uint8_t misc=hw_rd(b,0x3CC),index=hw_rd(b,0x3C4);
+    if (misc==0xFF && index==0xFF) return bad|VGA_HARDWARE_FLOATING;
+    hw_wr(b,0x3C4,0); uint8_t reset=hw_rd(b,0x3C5);
+    hw_wr(b,0x3C4,1); uint8_t clocking=hw_rd(b,0x3C5);
+    hw_wr(b,0x3C4,v->seq_index);
+    if (((reset^v->seq[0])&3) || ((clocking^v->seq[1])&0x20)) return bad|VGA_HARDWARE_DISPLAY_OFF;
+    return 0;
+}
 unsigned vga_hardware_verify(const cvga_state *v, const struct vga_hardware_bus *b)
 {
     static const uint8_t sr_mask[]={3,0x3D,15,0x3F,14};

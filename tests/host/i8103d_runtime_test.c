@@ -75,12 +75,16 @@ static int decode(const uint32_t *p,size_t n,struct model_state *state)
     }
     return 0;
 }
+/* fx-trust-hw: numeric biases for the full-mode (failed_phase>84) and Q1 scenes. */
+static unsigned color_bias,color_bias_minimum;
 static int submit(void *ctx,const uint32_t *p,size_t n)
 {
     (void)ctx; assert(active);
     if (hang) return -ETIMEDOUT;
     struct model_state state; assert(!decode(p,n,&state));
+    model_color_bias=device.failed_phase>84 ? color_bias : color_bias_minimum;
     if (!drop) model_render(&state,memory,&fragments);
+    model_color_bias=0;
     if (corrupt) memory[device.heap.range.first]^=1;
     return 0;
 }
@@ -184,10 +188,38 @@ static void eviction(void)
     assert(!render3d_close(s) && !s->ram_bytes); free(s); free(q);
     puts("i810 immutable RGB565 textures: 256-KiB fence-aware LRU pool, eviction/reupload, 19 GPU draws, native pixels PASS");
 }
+/* fx-trust-hw, owner decision 2026-11-10: with i8103d_precision_gate off a
+ * full-mode numeric difference from the scalar model is diagnostics (3D
+ * qualifies); with it on it refuses; the minimum, a guard overrun or a hang
+ * still refuse 3D. */
+static void nogate(const struct render3d_host *host)
+{
+    for (unsigned variant=0;variant<5;variant++) {
+        i8103d_precision_gate=variant==1;
+        setup(320,200);
+        color_bias=variant<2 ? 3 : 0;
+        if (variant==2) corrupt=1;
+        if (variant==3) hang=1;
+        if (variant==4) color_bias_minimum=3; /* the minimum still decides */
+        int e=i8103d_probe(&device,host);
+        printf("i810 nogate variant=%u: e=%d qualified=%u mismatches=%u color_lsb=%u lost=%u\n",variant,e,device.qualified,
+            device.oracle_mismatches,device.max_color_error,device.lost);
+        if (!variant) assert(!e && device.qualified && device.oracle_mismatches && device.max_color_error>1 && !device.lost);
+        else assert(e<0 && !device.qualified);
+        if (variant==2 || variant==3) assert(device.lost);
+        assert(enters==leaves);
+        color_bias=color_bias_minimum=0;
+    }
+    i8103d_precision_gate=true;
+    puts("i810 owner decision 2026-11-10: full-mode reference mismatch is diagnostics, guard/hang faults still disable 3D PASS");
+}
 int main(void)
 {
     setvbuf(stdout,0,_IONBF,0); memory=malloc(32*1024*1024); assert(memory);
     struct render3d_host host={0,allocate,release,now,0};
+    /* The existing cases test the oracle itself (fx-trust-hw). */
+    i8103d_precision_gate=true;
+    nogate(&host);
     setup(320,200);
     assert(!i8103d_probe(&device,&host));
     assert(device.qualified && !device.lost && checks==168 && enters==leaves && begins==finishes && device.triangles==848);

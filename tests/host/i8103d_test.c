@@ -377,6 +377,7 @@ static void refusal(void)
 int main(void)
 {
     setvbuf(stdout,0,_IONBF,0);
+    i8103d_precision_gate=true; /* fx-trust-hw: the cases test the oracle */
     memory=malloc(heap.range.first+heap.range.bytes); assert(memory);
     texture_layout(); matrix(); security(); aliases(); refusal(); cleanup(); free(memory);
     return 0;

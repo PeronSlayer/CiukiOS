@@ -518,9 +518,44 @@ static void layouts(void)
     svga_model_destroy();
     printf("PASS SVGA3D layout: %u tight mip chains with guards, mode-gated targets, staging plan above the scanout lease\n",n);
 }
+/* fx-trust-hw, owner decision 2026-11-10: with vmsvga3d_precision_gate off a
+ * numeric difference from the scalar model is diagnostics (full size,
+ * perspective and every combiner the SVGA3D caps advertise stay in hardware);
+ * with it on the same difference refuses; a hang or guard overrun still
+ * disables 3D. */
+static void nogate(void)
+{
+    for (unsigned variant=0;variant<4;variant++) {
+        vmsvga3d_precision_gate=variant==1;
+        svga_model_init(256,64,SVGA_HOST_VMWARE);
+        svga_model_resources(&hardware,64,64,true,false); M.device.consumer=&hardware;
+        CHECK(!vmsvga3d_probe(&M.device)); CHECK(!render3d_close(&hardware));
+        M.device.fullsize_testing=true;
+        svga_model_resources(&hardware,256,64,true,true); svga_model_resources(&reference,256,64,false,true);
+        M.device.fullsize_testing=false; M.device.consumer=&hardware;
+        if (variant<2) M.color_bias=6;
+        if (variant==2) M.hang=true;
+        if (variant==3) M.corrupt_guard=true;
+        int e=vmsvga3d_fullsize_probe(&M.device,&reference);
+        printf("SVGA3D nogate variant=%u: e=%d full=%u perspective=%u combine=%x mismatches=%u channel_error=%u lost=%u\n",variant,e,
+            M.device.fullsize_qualified,M.device.perspective_qualified,M.device.combine,M.device.oracle_mismatches,
+            M.device.max_channel_error,M.device.lost);
+        uint32_t all=VMSVGA3D_COMBINE_REPLACE0|VMSVGA3D_COMBINE_REPLACE1|VMSVGA3D_COMBINE_ADD|VMSVGA3D_COMBINE_DECAL;
+        if (variant==0) CHECK(!e && M.device.fullsize_qualified && M.device.perspective_qualified && M.device.combine==all &&
+            M.device.oracle_mismatches && M.device.max_channel_error>2 && !M.device.precision_samples && !M.device.lost);
+        else CHECK(e && !M.device.fullsize_qualified && !M.device.perspective_qualified);
+        if (variant>=2) CHECK(M.device.lost && M.engine.quarantined);
+        CHECK(!M.locks);
+        CHECK(!render3d_close(&hardware)); CHECK(!render3d_close(&reference)); svga_model_destroy();
+    }
+    puts("PASS SVGA3D owner decision 2026-11-10: reference mismatch is diagnostics, hang/guard faults still disable 3D");
+}
 int main(int argc,char **argv)
 {
     const char *mode=argc>1 ? argv[1] : "differential";
+    /* The existing modes test the oracle itself (fx-trust-hw). */
+    vmsvga3d_precision_gate=strcmp(mode,"nogate")!=0;
+    if (!strcmp(mode,"nogate")) { nogate(); return 0; }
     if (!strcmp(mode,"differential")) { differential(SVGA_HOST_VMWARE); differential(SVGA_HOST_VBOX_GL); }
     else if (!strcmp(mode,"qualification")) {
         qualify(SVGA_HOST_VMWARE,256,64,false); qualify(SVGA_HOST_VMWARE,640,480,false); qualify(SVGA_HOST_VMWARE,1024,768,false);

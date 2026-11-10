@@ -23,6 +23,9 @@ struct matrox_model {
     unsigned dac_index;
     unsigned reject_encoding;
     unsigned read_delay;
+    /* fx-trust-hw: a numeric difference of this many red levels on every
+     * 3D fragment (sampling/rounding unlike the scalar model, no fault). */
+    unsigned color_bias;
     uint8_t dac[256];
     uint64_t time, step, fragments;
     bool full, busy, wedge_launch, dead, no_draw, corrupt, bad_restore;
@@ -223,6 +226,10 @@ static void model_triangle(unsigned lines)
                 unsigned a=model_factor(ac&15,src,dst,shift,false),b=model_factor(ac>>4&15,src,dst,shift,true);
                 unsigned c=((src>>shift&255)*a+(dst>>shift&255)*b+127)/255;
                 out|=(c>255 ? 255 : c)<<shift;
+            }
+            if (model.color_bias) {
+                unsigned red=out>>16&255; red=red>=128 ? red-model.color_bias : red+model.color_bias;
+                out=(out&~0xff0000u)|(red<<16);
             }
             model_store(at,out,4); model.fragments++;
             if ((ctl>>4&7)==3) model_store(za,z,2);

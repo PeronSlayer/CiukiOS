@@ -19,6 +19,7 @@ struct uc_fake {
     bool busy,dead,stopped_clock,invalid,corrupt_guard,drop_restore,break_2d;
     bool budget_jump,hang_after_draw;
     bool force_nearest,force_level0,force_affine;
+    unsigned color_bias; /* fx-trust-hw: red levels added to 3D fragments (numeric only) */
     bool texture_dirty;
     unsigned cache_flushes;
     unsigned busy_reads;
@@ -221,6 +222,7 @@ static void uc_raster(struct uc_fake *f)
         if ((f->state[0]&0x800) && !uc_compare(shaded>>24,f->state[0x33]&255,(f->state[0x33]>>8)&7)) continue;
         uint32_t off=(f->state[0x40]|f->state[0x41]<<24)+(unsigned)y*(f->state[0x42]&0x3fff)+(unsigned)x*4;
         if (f->state[0]&2) shaded=uc_blend(f,shaded,uc_memread(f,off,4));
+        if (f->color_bias) { unsigned red=shaded>>16&255; red=red>=128 ? red-f->color_bias : red+f->color_bias; shaded=(shaded&~0xff0000u)|(red<<16); }
         /* Colour-write enable is independently decoded (fixture-only old
          * packets without it deliberately draw nothing on this engine). */
         if (f->state[0]&0x10000) uc_memwrite(f,off,shaded,4);

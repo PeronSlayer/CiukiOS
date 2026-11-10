@@ -93,17 +93,24 @@ static int compare_result(struct virge3d_device *d,struct probe_scratch *s,const
     unsigned pixels=s->resource[0].width*s->resource[0].height;
     const uint32_t *color=s->resource[0].shadow,*reference=s->reference[0].shadow,*copy=s->resource[3].shadow;
     const uint16_t *z=s->resource[1].shadow,*expected_z=s->reference[1].shadow;
+    /* fx-trust-hw: Q1 (failed_phase 1) is the functional test; Q2/Q3
+     * reference differences decide only under virge3d_precision_gate. The
+     * engine's copy of its own pixels is hardware against hardware. */
+    bool oracle=d->failed_phase<=1 || virge3d_precision_gate;
     for (unsigned i=0;i<pixels;i++) {
-        if (z[i]!=expected_z[i] || copy[i]!=color[i]) {
-            d->expected=z[i]!=expected_z[i] ? expected_z[i] : color[i];
-            d->actual=z[i]!=expected_z[i] ? z[i] : copy[i]; return -EIO;
-        }
+        if (copy[i]!=color[i]) { d->expected=color[i]; d->actual=copy[i]; return -EIO; }
+        bool mismatch=z[i]!=expected_z[i];
+        if (mismatch && oracle) { d->expected=expected_z[i]; d->actual=z[i]; return -EIO; }
         /* Compare in attachment units, never expanded eight-bit units. */
         const unsigned shifts[3]={3,10,19},masks[3]={31,63,31};
         for (unsigned c=0;c<3;c++) {
             int error=(int)((color[i]>>shifts[c])&masks[c])-(int)((reference[i]>>shifts[c])&masks[c]);
-            if (error>1 || error< -1) { d->expected=reference[i]; d->actual=color[i]; return -EIO; }
+            if (error>1 || error< -1) {
+                if (oracle) { d->expected=reference[i]; d->actual=color[i]; return -EIO; }
+                mismatch=true;
+            }
         }
+        if (mismatch && !d->oracle_mismatches++) { d->expected=reference[i]; d->actual=color[i]; }
     }
     return 0;
 }
@@ -142,7 +149,7 @@ int virge3d_probe(struct virge3d_device *d,const struct virge3d_probe_host *p)
     int e=prepare_scratch(d,s,&p->host,d->mode_width,d->mode_height);
     if (e) goto free_scratch;
     e=p->marker_begin(p->host.ctx,V3D_MARKER,0x5333,(uint16_t)d->device); if (e) goto free_scratch;
-    d->probing=true;
+    d->probing=true; d->oracle_mismatches=0;
     uint64_t start=p->host.now_us(p->host.ctx);
     uint32_t budget=p->budget_us ? p->budget_us : 2000000;
     d->failed_phase=1;
@@ -192,9 +199,10 @@ int virge3d_probe(struct virge3d_device *d,const struct virge3d_probe_host *p)
     }
     if (!e && !d->lost) { d->failed_phase=0; d->qualified=true; }
     else d->qualified=d->fullsize_qualified=d->precision_qualified=false;
-    klog("[3d] driver=s3virge phase=Q4 result=%s error=%d candidate=%u native=0 lost=%u marker_retained=%u contained=%u accel2d=%u",
+    klog("[3d] driver=s3virge phase=Q4 result=%s error=%d candidate=%u native=0 lost=%u marker_retained=%u contained=%u accel2d=%u oracle=%s oracle_mismatches=%u",
         d->qualified ? "qualified" : d->lost ? "failed" : "refused",e,
-        d->qualified,d->lost,!marker_cleared,d->contained,!d->charged);
+        d->qualified,d->lost,!marker_cleared,d->contained,!d->charged,
+        virge3d_precision_gate ? "gate" : "diagnostic",d->oracle_mismatches);
 free_scratch:
     release_scratch(s,&p->host); p->host.free(p->host.ctx,s);
     return e;

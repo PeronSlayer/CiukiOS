@@ -53,6 +53,10 @@ class Mach64ThreeDTests(unittest.TestCase):
     def test_fallback(self):
         self.run_backend('fallback')
 
+    def test_precision_not_gated(self):
+        # fx-trust-hw, owner decision 2026-11-10: diagnostics; real faults still refuse.
+        self.run_backend('nogate')
+
     def test_owner(self):
         binary = build('owner', ['tests/host/mach64_3d_owner_test.c', *COMMON,
                                  VIDEO + 'mach64/mach64_3d_owner.c', VIDEO + 'attempt.c',

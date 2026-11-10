@@ -94,6 +94,12 @@ struct uc3d_memory {
     void (*leave)(void *);
     bool (*valid)(void *);
 };
+/* fx-trust-hw, owner decision 2026-11-10 (AGENTS.md "Driver method"): the
+ * comparisons with the scalar model (Q2 full-size reference pixels, the Q3
+ * precision probe and its filter-level count) and the envelopes they
+ * qualified (1/16-pixel grid, 1/w range, mip gradient) gate features only
+ * when set (host tests); diagnostics otherwise. Q1 (the minimum) decides. */
+extern bool uc3d_precision_gate;
 struct uc3d_device {
     struct uc_engine *engine;
     struct uc3d_memory memory;
@@ -122,6 +128,8 @@ struct uc3d_device {
     uint32_t wait_us, job_work;
     /* Q2 measurements: slowest engine ns/pixel, CPU ns per VRAM access. */
     uint32_t fill_ns, transfer_ns;
+    /* fx-trust-hw: reference differences seen with the gate off (diagnostics). */
+    uint32_t oracle_mismatches;
     uint64_t engine_us, engine_pixels, transfer_until, execution_until, restore_until;
     /* Runtime evidence: on-demand downloads, uploads, skipped uploads. */
     uint64_t downloads, download_pixels, uploads, upload_pixels, upload_skips;

@@ -63,7 +63,7 @@ int intel3d_probe_begin(struct intel3d_device *d,struct intel3d_probe *p)
     if (p->phase!=INTEL3D_PRECISION) d->fullsize_qualified=false;
     d->precision_qualified=false;
     d->probing=true; p->active=true;
-    p->next=p->samples=p->color_error=p->depth_error=0; p->error=0;
+    p->next=p->samples=p->color_error=p->depth_error=p->oracle_mismatches=0; p->error=0;
     p->failed_case=p->failed_resource=p->failed_pixel=0; p->expected=p->actual=0;
     p->cases=p->phase==INTEL3D_PRECISION ? 80u : p->phase==INTEL3D_FULLSIZE ? 128u : 126u;
     return 0;
@@ -174,6 +174,9 @@ static void prepare(struct intel3d_probe *p,struct render3d_resource *hw[R3D_REF
 static int compare(struct intel3d_probe *p,struct render3d_resource *const hw[R3D_REFS])
 {
     int result=0;
+    /* fx-trust-hw: the minimum is the functional test and always decides;
+     * full-size and precision differences are diagnostics without the gate. */
+    bool oracle=p->phase==INTEL3D_MINIMUM || intel3d_precision_gate;
     for (unsigned i=0;i<R3D_REFS;i++) if (hw[i] && hw[i]->kind!=R3D_TEXTURE) {
         for (unsigned k=0;k<hw[i]->width*hw[i]->height;k++) {
             bool mismatch=false;
@@ -194,7 +197,12 @@ static int compare(struct intel3d_probe *p,struct render3d_resource *const hw[R3
                     if (delta>2) mismatch=true;
                 }
             }
-            if (mismatch) {
+            if (mismatch && !oracle) {
+                if (!p->oracle_mismatches++) {
+                    p->failed_case=p->next; p->failed_resource=i; p->failed_pixel=k;
+                    p->expected=expected; p->actual=actual;
+                }
+            } else if (mismatch) {
                 if (!p->error) {
                     p->failed_case=p->next; p->failed_resource=i; p->failed_pixel=k;
                     p->expected=expected; p->actual=actual; p->error=-EIO;
@@ -265,7 +273,10 @@ int intel3d_probe_step(struct intel3d_device *d,struct intel3d_probe *p)
         if (p->phase==INTEL3D_FULLSIZE) d->fullsize_qualified=true;
         /* Diagnostics alone cannot establish a gen2 sample/LOD/filter/depth
          * envelope. Deliberately retain software for these broader states. */
-        if (p->phase==INTEL3D_PRECISION) return p->error ? p->error : (p->error=-EOPNOTSUPP);
+        if (p->phase==INTEL3D_PRECISION) {
+            if (!intel3d_precision_gate && !p->error) { d->precision_qualified=true; return 1; }
+            return p->error ? p->error : (p->error=-EOPNOTSUPP);
+        }
         return 1;
     }
     return 0;

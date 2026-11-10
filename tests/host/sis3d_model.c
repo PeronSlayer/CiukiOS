@@ -165,6 +165,7 @@ static void raster(void)
             out=0;unsigned f=reg(0x8a50);
             for(unsigned s=0;s<32;s+=8){unsigned n=((c>>s&255)*factor(f&15,c,old,s)+(old>>s&255)*factor(f>>4&15,c,old,s)+127)/255;out|=(n>255 ? 255 : n)<<s;}
         }
+        if(M.color_bias){unsigned red=out>>16&255;red=red>=128 ? red-M.color_bias : red+M.color_bias;out=(out&~0xff0000u)|(red<<16);}
         store(ca,out,4);if(enable&0x100000) store(za,depth,2);M.fragments++;
     }
 }

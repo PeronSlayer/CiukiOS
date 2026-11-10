@@ -37,6 +37,10 @@ class Intel3DTests(unittest.TestCase):
     def test_packet_and_validator_fuzz(self):
         subprocess.run([str(self.binary), 'fuzz'], check=True)
 
+    def test_precision_not_gated(self):
+        # fx-trust-hw, owner decision 2026-11-10: diagnostics; real faults still refuse.
+        subprocess.run([str(self.binary), 'nogate'], check=True)
+
     def test_owner(self):
         sanitizer = 'address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'
         binary = OUT / 'owner'
@@ -92,7 +96,8 @@ class Intel3DTests(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(set(names), {'intel3d_fixed_ieee', 'intel3d_layout', 'intel3d_mip_row', 'intel3d_validate',
                                       'intel3d_encode', 'intel3d_backend', 'intel3d_baseline',
-                                      'intel3d_fault'})  # fx-3dquar: containment decision
+                                      'intel3d_fault',  # fx-3dquar: containment decision
+                                      'intel3d_precision_gate'})  # fx-trust-hw: oracle gate flag
         probe = OUT / 'intel3d_probe.o'
         subprocess.run(['clang', *module.CFLAGS, '-I', str(ROOT / 'src/kernel/include'),
                         '-c', str(ROOT / 'src/kernel/drivers/video/intel2d/intel3d_probe.c'),
@@ -109,9 +114,9 @@ class Intel3DTests(unittest.TestCase):
             symbols = subprocess.check_output(['nm', '--defined-only', '--extern-only', str(unit)], text=True)
             all_names += [line.split()[-1] for line in symbols.splitlines()]
         self.assertEqual(len(all_names), len(set(all_names)))
-        self.assertEqual(len(all_names), 17)  # fx-3dquar: + intel3d_fault
+        self.assertEqual(len(all_names), 18)  # fx-3dquar: + intel3d_fault; fx-trust-hw: + intel3d_precision_gate
         self.assertIn('intel3d_desktop_presented', all_names)
-        print('PASS i686 target flags, 4096-byte frame limit, no FPU/SIMD, 17 unique backend/probe/owner definitions')
+        print('PASS i686 target flags, 4096-byte frame limit, no FPU/SIMD, 18 unique backend/probe/owner definitions')
         for source in ('engine.c', 'driver.c'):
             unit = OUT / source.replace('.c', '.o')
             subprocess.run(['clang', *module.CFLAGS, '-I', str(ROOT / 'src/kernel/include'),
@@ -122,8 +127,8 @@ class Intel3DTests(unittest.TestCase):
             symbols = subprocess.check_output(['nm', '--defined-only', '--extern-only', str(unit)], text=True)
             all_names += [line.split()[-1] for line in symbols.splitlines()]
         self.assertEqual(len(all_names), len(set(all_names)))
-        self.assertEqual(len(all_names), 34)  # fx-3dquar: + intel3d_fault
-        print('PASS all five Intel production units: 34 unique external definitions')
+        self.assertEqual(len(all_names), 35)  # fx-3dquar: + intel3d_fault; fx-trust-hw: + intel3d_precision_gate
+        print('PASS all five Intel production units: 35 unique external definitions')
 
 
 if __name__ == '__main__':

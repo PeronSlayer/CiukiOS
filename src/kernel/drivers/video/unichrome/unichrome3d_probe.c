@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include "unichrome3d.h"
+/* fx-trust-hw: off by default (diagnostics only), as savage3d_precision_gate. */
+bool uc3d_precision_gate;
 struct probe {
     struct render3d_request request;
     struct render3d_resource hardware[R3D_REFS], reference[R3D_REFS];
@@ -243,8 +245,12 @@ static int pace(struct uc3d_device *d,const struct render3d_host *host,uint64_t 
  * sampled reference renders; Q1/Q3 compare every pixel. */
 static bool sampled_row(unsigned y,unsigned height,unsigned step) { return !(y%step) || y+1==height; }
 static int compare(struct uc3d_device *d,struct probe *p,const struct render3d_host *host,uint64_t started,
-                   bool precise,unsigned step)
+                   bool precise,unsigned step,unsigned stage)
 {
+    /* fx-trust-hw: Q1 (the minimum) is the functional test and always
+     * decides; Q2/Q3 reference differences are diagnostics without the gate.
+     * The engine's own copy of its pixels is hardware against hardware. */
+    bool oracle=stage==1 || uc3d_precision_gate;
     unsigned width=p->hardware[0].width,height=p->hardware[0].height;
     for (unsigned y=0;y<height;y++) {
         if (!sampled_row(y,height,step)) continue;
@@ -254,9 +260,10 @@ static int compare(struct uc3d_device *d,struct probe *p,const struct render3d_h
             uint32_t az=((uint16_t *)p->hardware[1].shadow)[i];
             uint32_t expected=((uint32_t *)p->reference[0].shadow)[i];
             uint32_t ez=((uint16_t *)p->reference[1].shadow)[i];
-            if (actual!=((uint32_t *)p->hardware[3].shadow)[i] ||
-                !(precise ? precision_pixel(d,p,x,y,actual,az) : pixel_match(d,actual,az,expected,ez))) {
-                d->expected=expected;d->actual=actual;return -EIO;
+            if (actual!=((uint32_t *)p->hardware[3].shadow)[i]) { d->expected=expected;d->actual=actual;return -EIO; }
+            if (!(precise ? precision_pixel(d,p,x,y,actual,az) : pixel_match(d,actual,az,expected,ez))) {
+                if (oracle) { d->expected=expected;d->actual=actual;return -EIO; }
+                if (!d->oracle_mismatches++) { d->expected=expected;d->actual=actual; }
             }
             d->samples++;
             if (!(i&127)) { int err=pace(d,host,started); if (err) return err; }
@@ -346,7 +353,7 @@ static int gate(struct uc3d_device *d,const struct render3d_host *host,unsigned 
             if (fill>d->fill_ns) d->fill_ns=(uint32_t)fill;
             if (access>d->transfer_ns) d->transfer_ns=(uint32_t)access;
         }
-        if (!err) err=compare(d,p,host,started,phase>=2,step);
+        if (!err) err=compare(d,p,host,started,phase>=2,step,stage);
         if (!err && stage==3 && phase==8) {
             bool seen[2][256]={{false}};
             for (unsigned i=0;i<w*h;i++) {
@@ -358,7 +365,7 @@ static int gate(struct uc3d_device *d,const struct render3d_host *host,unsigned 
             for (unsigned unit=0;unit<2;unit++) {
                 d->filter_levels[unit]=0;
                 for (unsigned value=0;value<256;value++) d->filter_levels[unit]+=seen[unit][value];
-                if (d->filter_levels[unit]<32) err=-EIO;
+                if (d->filter_levels[unit]<32 && uc3d_precision_gate) err=-EIO;
             }
         }
         if (!err) err=pace(d,host,started);
@@ -393,7 +400,8 @@ int uc3d_probe(struct uc3d_device *d,const struct render3d_host *host)
     d->fill_ns=d->transfer_ns=d->job_work=d->wait_us=0;
     uint64_t started=host->now_us(host->ctx);
     int err=uc3d_probe_minimum(d,host);
-    if (!err) err=uc3d_probe_precision(d,host);
+    /* fx-trust-hw: the precision oracle runs only under the gate. */
+    if (!err && uc3d_precision_gate) err=uc3d_probe_precision(d,host);
     if (!err) err=uc3d_probe_fullsize(d,host,d->mode_width,d->mode_height);
     if (!err && host->now_us(host->ctx)-started>=UC3D_PROBE_TOTAL_US) err=-ETIMEDOUT;
     if (!err) err=uc3d_budgets(d);

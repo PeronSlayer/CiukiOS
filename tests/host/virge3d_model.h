@@ -12,6 +12,8 @@ struct virge_model {
     uint32_t reg[0x10000/4];
     uint32_t first,end,reads,writes,memory_writes,draws,fragments,quarantines;
     unsigned fifo_after;
+    /* fx-trust-hw: red levels added to fragments of draws after bias_after (numeric only). */
+    unsigned color_bias, bias_after;
     bool fifo_stuck,dead,clock_stuck,busy,damage,restore_fault,locked,drop;
     uint64_t clock;
 };
@@ -71,6 +73,10 @@ static void vm_triangle(struct virge_model *m)
                 unsigned v=pixel[c];
                 if (((cmd>>18)&3)==3) v=(v*pixel[3]+((dst>>(c*8))&255)*(255-pixel[3])+127)/255;
                 out|=v<<(c*8);
+            }
+            if (m->color_bias && m->draws>=m->bias_after) {
+                unsigned red=out>>16&255; red=red>=128 ? red-m->color_bias : red+m->color_bias;
+                out=(out&~0xff0000u)|(red<<16);
             }
             assert(at>=m->first && at+3<=m->end); memcpy(m->ram+at,&out,3);
             if (cmd&(1u<<23)) { unsigned at_z=z_base+y*zstride+(unsigned)x*2;

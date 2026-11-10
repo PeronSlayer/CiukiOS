@@ -256,6 +256,14 @@ static bool maestro_ack(struct audio_dma_device *d)
     audio_hw_write(d,4,1,2); audio_hw_write(d,0x1a,4,1);
     return true; /* leave unrelated ASSP/MIDI/volume causes untouched */
 }
+/* fx-trust-hw, owner decision 2026-11-10 (AGENTS.md "Driver method"): Linux
+ * v6.12 sound/pci/es1968.c es1968_measure_clock() never fails the probe. It
+ * rescales the 48 kHz clock only for a measurement within 40000..50000 Hz
+ * and otherwise keeps the default ("clocking to %d"). Without this gate a
+ * measurement outside that window, or a sleep that the scheduler stretched
+ * outside 50..100 ms, keeps 48000 Hz as Linux does; only a DMA position that
+ * never moved (a real fault) refuses the device. Set: the former refusal. */
+bool maestro_clock_gate;
 static int maestro_measure_clock(struct audio_dma_device *d)
 {
     d->maestro_engine.clock=48000; d->state.rate=48000;
@@ -268,9 +276,20 @@ static int maestro_measure_clock(struct audio_dma_device *d)
     int stop=maestro_halt(d);
     if (stop) { d->state.quarantine=true; return stop; }
     if (e) return e;
-    if (elapsed<50 || elapsed>100 || !frame) return -ETIMEDOUT;
-    d->maestro_engine.clock=frame*1000/(unsigned)elapsed;
-    if (d->maestro_engine.clock<40000 || d->maestro_engine.clock>50000) return -EIO;
+    if (!frame) return -ETIMEDOUT;
+    if (elapsed<50 || elapsed>100) {
+        if (maestro_clock_gate) return -ETIMEDOUT;
+        klog("[audio] maestro clock measurement elapsed_ms=%llu frame=%u: keeping 48000 Hz (es1968.c model)",
+            (unsigned long long)elapsed,frame);
+        return 0;
+    }
+    unsigned measured=frame*1000/(unsigned)elapsed;
+    if (measured<40000 || measured>50000) {
+        if (maestro_clock_gate) { d->maestro_engine.clock=measured; return -EIO; }
+        klog("[audio] maestro clock measured=%u outside 40000..50000: keeping 48000 Hz (es1968.c model)",measured);
+        return 0;
+    }
+    d->maestro_engine.clock=measured;
     return 0;
 }
 static int maestro_prepare(struct audio_dma_device *d)

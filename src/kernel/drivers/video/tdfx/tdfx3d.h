@@ -71,6 +71,12 @@ struct tdfx3d_memory {
     int (*check_2d)(void *);
     void (*quarantine)(void *);
 };
+/* fx-trust-hw, owner decision 2026-11-10 (AGENTS.md "Driver method"): the
+ * Q2/Q3 comparisons with the scalar model and the 1/16-pixel vertex grid gate
+ * features only when set (host tests); diagnostics otherwise. Without it an
+ * off-grid vertex is truncated to the chip's 12.4 vertex format, as Glide and
+ * Mesa's tdfx driver snap window coordinates. Q1 and real faults decide. */
+extern bool tdfx3d_precision_gate;
 struct tdfx3d_experiment {
     struct render3d_qualification *qualification;
     enum tdfx3d_chip chip;
@@ -88,6 +94,8 @@ struct tdfx3d_experiment {
     uint32_t texture_first, texture_bytes, mode_width, mode_height;
     bool qualified, probing, cpu_idle, phase_pass[4];
     uint32_t expected, actual, samples, qualification_phase;
+    /* fx-trust-hw: reference differences seen with the gate off (diagnostics). */
+    uint32_t oracle_mismatches;
     uint64_t cpu_copies, uploads;
     struct render3d_service *consumer;
     void (*detach_notify)(void *);

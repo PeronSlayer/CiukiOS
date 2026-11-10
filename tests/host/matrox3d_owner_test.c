@@ -148,6 +148,7 @@ extern void matrox3d_desktop_presented(uint32_t);
 int main(int argc,char **argv)
 {
     assert(argc==2); variant3=(unsigned)atoi(argv[1]); reset();
+    matrox3d_precision_gate=true; /* fx-trust-hw: the variants test the oracle */
     g_boot.display.vram_bytes=16*1024*1024;
     strcpy(g_boot.options,variant3==0 ? "x3d=probe 3d=probeX" : "3d=probe");
     memset(&model,0,sizeof(model)); model.credits=model.capacity=16;

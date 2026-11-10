@@ -29,6 +29,8 @@ class Sis3DTests(unittest.TestCase):
  def test_layouts(self):subprocess.run([str(self.binary),'layouts'],check=True)
  def test_eviction(self):subprocess.run([str(self.binary),'eviction'],check=True)
  def test_service(self):subprocess.run([str(self.binary),'service'],check=True)
+ # fx-trust-hw, owner decision 2026-11-10: diagnostics; real faults still refuse.
+ def test_precision_not_gated(self):subprocess.run([str(self.binary),'nogate'],check=True)
  def test_faults(self):
   for variant in range(6):subprocess.run([str(self.binary),'fault',str(variant)],check=True)
  def test_owner(self):

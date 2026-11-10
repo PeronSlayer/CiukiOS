@@ -69,6 +69,13 @@ struct intel3d_device {
  * self-check after a job, which is never contained (even after a refusal). */
 void intel3d_fault(struct intel3d_device *, bool charge);
 enum intel3d_probe_phase { INTEL3D_MINIMUM, INTEL3D_FULLSIZE, INTEL3D_PRECISION };
+/* fx-trust-hw, owner decision 2026-11-10 (AGENTS.md "Driver method"): the
+ * full-size and precision comparisons with the scalar model, and the D16
+ * plane-span envelope the oracle needed, gate features only when set (host
+ * tests); diagnostics otherwise. With it clear a precision phase whose scenes
+ * drew, restored and passed the 2D self-check admits texturing (Windows 98 /
+ * Mesa i915 model: the sampler is trusted). The minimum still decides. */
+extern bool intel3d_precision_gate;
 /* All storage is allocated by the owner before presenter entry. hw and scalar
  * have disjoint canonical shadows of identical shapes. The request is large:
  * keep it off the kernel stack. One step runs one comparison outside/inside
@@ -79,6 +86,8 @@ struct intel3d_probe {
     unsigned failed_case, failed_resource, failed_pixel;
     uint32_t expected, actual;
     int error;
+    /* fx-trust-hw: reference differences seen with the gate off (diagnostics). */
+    unsigned oracle_mismatches;
     bool active;
     struct render3d_request *request;
     struct render3d_resource *hw[R3D_REFS], *scalar[R3D_REFS];
@@ -99,7 +108,8 @@ int intel3d_baseline(struct intel3d_device *, const struct render3d_request *,
                      struct render3d_resource *const [R3D_REFS]);
 int intel3d_probe_begin(struct intel3d_device *, struct intel3d_probe *);
 /* 0 = another budgeted window, 1 = completed, negative = refusal/fault.
- * Precision is diagnostic only: no measured silicon envelope exists yet. */
+ * Under intel3d_precision_gate precision is diagnostic only (no measured
+ * silicon envelope); without it a clean precision phase admits texturing. */
 int intel3d_probe_step(struct intel3d_device *, struct intel3d_probe *);
 uint32_t intel3d_heap_bytes(unsigned width,unsigned height);
 /* Shared-owner glue. Allocation/claims remain in driver.c. */

@@ -161,6 +161,7 @@ void radeon_engine_quarantine(struct radeon_engine *s,const char *reason)
 extern void radeon3d_desktop_presented(uint32_t);
 int main(int argc,char **argv)
 {
+    radeon3d_precision_gate=true; /* fx-trust-hw: the variants test the oracle */
     assert(argc==2); variant3=(unsigned)atoi(argv[1]); reset();
     g_boot.display.vram_bytes=16*1024*1024;
     if (getenv("CIUKI_TEST_LARGE_SCANOUT")) {

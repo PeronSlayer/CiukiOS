@@ -52,6 +52,20 @@ void vga_hardware_load_blanked(const cvga_state *, const struct vga_hardware_bus
 void vga_hardware_unblank(const cvga_state *, const struct vga_hardware_bus *);
 /* Bit 0: misc/enable, 1: sequencer, 2: GC, 3: CRTC, 4: attribute. */
 unsigned vga_hardware_verify(const cvga_state *, const struct vga_hardware_bus *);
+/* fx-trust-hw, owner decision 2026-11-10 (AGENTS.md "Driver method"): a
+ * register that reads back differently from the model is diagnostics unless
+ * vga_readback_gate is set (host tests): Windows 98's VDD and Linux vgacon
+ * program the VGA without verifying reads, and SVGA chips define reserved
+ * and extension bits their own way. Two outcomes are real faults and always
+ * decide: a floating bus (3CCh and the sequencer index both read FFh:
+ * nothing decodes the VGA ports, bit 7) and a display the adapter keeps off
+ * (SR00 synchronous/asynchronous reset or SR01 Screen Off reading back
+ * differently from the model: the screen would stay black, bit 6). Returns
+ * the bits that refuse the transfer. */
+#define VGA_HARDWARE_FLOATING 0x80u
+#define VGA_HARDWARE_DISPLAY_OFF 0x40u
+extern bool vga_readback_gate;
+unsigned vga_hardware_verify_decide(unsigned bad, const cvga_state *, const struct vga_hardware_bus *);
 /* fx-egablank: the adapter registers one full-screen BIOS transfer began
  * from (the capture's model), compared with the model when it ends. */
 struct vga_hardware_regs {
