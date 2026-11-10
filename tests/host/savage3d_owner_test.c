@@ -75,6 +75,12 @@ static uint32_t heap_first3=0x300000;
 static struct savage3d_device *observed3;
 static unsigned minimum_calls3;
 static unsigned yields61,revalidate_records61;
+/* fx-t34 (T23 img34 640x480 fullsize_prepare: 556419 us elapsed, 30 yields
+ * of 511255 us in all, -110 budget_phase): variant 62 charges each of the
+ * first 30 yields of every gate preparation 17042 us of scheduler latency
+ * (511255/30) and 100 us of CPU per clock read. */
+static bool prepare62;
+static unsigned prepare_yields62,max_prepare_yields62,refusals62,prepares62;
 static uint64_t yield_started61;
 static struct task worker_task3;
 struct task *g_current;
@@ -136,6 +142,9 @@ void task_yield(void)
         assert(!swapcontext(&mode_worker,&mode_caller));
     }
     if (variant3==41) { now3+=2000; paced_yields3++; }
+    if (variant3==62 && prepare62 && prepare_yields62<30) {
+        now3+=17042; if (++prepare_yields62>max_prepare_yields62) max_prepare_yields62=prepare_yields62;
+    }
     if (variant3==61 && minimum_calls3>=2) { yield_started61=now3; now3+=86474; yields61++; }
     if ((variant3==15 || variant3==16) && size_of(THREE_KEY)) now3+=variant3==15 ? 600000 : SAVAGE3D_PROBE_TOTAL_US;
     if (variant3>=49 && variant3<=56 && observed3 && observed3->probe_work.kind) now3+=2000;
@@ -309,6 +318,14 @@ void klog(const char *fmt,...)
             strstr(line,"result=deferred reason=budget_phase error=-110 hardware=0") && strstr(line,"marker=clear"));
     }
     if (strstr(line,"phase=prepare index=0 state=end") && strstr(line,"error=0")) prepare_ok3++;
+    if (variant3==62 && (strstr(line,"phase=fullsize_prepare ") || strstr(line,"phase=d24s8_prepare ") ||
+        strstr(line,"phase=rgb565_prepare "))) {
+        prepare62=strstr(line,"state=begin")!=0;
+        if (prepare62) prepare_yields62=0;
+        else { assert(strstr(line,"error=0")); prepares62++; }
+    }
+    if (variant3==62 && strstr(line,"phase=optional_refused")) refusals62++;
+    if (variant3==62 && strstr(line,"[3d] probe result=")) assert(strstr(line,"result=qualified") && strstr(line,"marker=clear"));
     if (strstr(line,"phase=minimum index=0 state=begin")) minimum_started3++;
     if ((variant3==5 || variant3==11) && strstr(line,"[3d] probe result=")) assert(strstr(line,"marker=unknown"));
     if (!strstr(line," cost=") && !strstr(line," cost_") && (strstr(line,"d24s8") || strstr(line,"D24S8"))) d24_logs3++;
@@ -483,7 +500,7 @@ static void write_engine3(void *ctx,uint32_t reg,uint32_t value)
     else regs30[reg/4]=value;
 }
 static void drain_engine3(void *ctx) { (void)ctx; }
-static uint64_t clock_engine3(void *ctx) { (void)ctx; if (variant3==41) now3++; if ((variant3==55 || variant3==56) && !mode_probe_done) now3+=locked3 ? 1 : 100; return now3; }
+static uint64_t clock_engine3(void *ctx) { (void)ctx; if (variant3==41) now3++; if (variant3==62 && prepare62) now3+=100; if ((variant3==55 || variant3==56) && !mode_probe_done) now3+=locked3 ? 1 : 100; return now3; }
 static void fault_engine3(void *ctx) { (void)ctx; engine3.cpu_safe=false; }
 int savage2d_render3d_batch(struct savage2d *s,const uint32_t *words,unsigned n)
 { (void)s; (void)words; (void)n; assert(0); return -EIO; }
@@ -709,7 +726,7 @@ int main(int argc,char **argv)
             .drain=drain_engine3,.fault=fault_engine3,.read16=read16_engine3}};
     if (variant3==1) engine3.cursor_offset=0x801000;
     /* Variants 22-23, 26-27: fewer 2D rows leave room for full-size and D24 scratch. */
-    if (variant3==22 || variant3==23 || variant3==26 || variant3==27) { engine3.rows=768; heap_first3=0x300000; }
+    if (variant3==22 || variant3==23 || variant3==26 || variant3==27 || variant3==62) { engine3.rows=768; heap_first3=0x300000; }
     storage_observer=marker_deadline3;
     if (variant3==17 || variant3==24 || variant3==25 || variant3==38 || variant3==61) { g_boot.display.vram_bytes=15532032; engine3.cursor_offset=15532032-4096; }
     if (variant3==2) put(THREE_KEY,"accel=attempt\n");
@@ -826,8 +843,14 @@ int main(int argc,char **argv)
         goto teardown;
     }
     bool admitted=variant3==21 || variant3==22 || variant3==23 || variant3==24 || variant3==25 || variant3==26 ||
-        variant3==28 || variant3==29 || variant3==37 || variant3==38 || (variant3>=39 && variant3<=56) || variant3==61;
+        variant3==28 || variant3==29 || variant3==37 || variant3==38 || (variant3>=39 && variant3<=56) || variant3==61 || variant3==62;
     assert(!locked3 && !prepared3 && engine3.render3d_qualified==admitted);
+    if (variant3==62) {
+        /* Nine preparations (three modes, full-size, D24/S8, RGB565), each
+         * with the T23's 30 slow yields, and no optional gate refused. */
+        assert(prepares62==9 && max_prepare_yields62==30 && !refusals62);
+        puts("fx-t34 img34: gate preparation yields are scheduler latency, not a hardware phase overrun PASS");
+    }
     if (variant3==21) {
         assert(prepare_ok3 && minimum_started3 && !page_live3);
         puts("bounded heap: background prepare reached minimum; page scratch fully released PASS");

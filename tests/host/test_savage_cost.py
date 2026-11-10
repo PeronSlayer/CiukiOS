@@ -113,6 +113,39 @@ class SavageCostTests(unittest.TestCase):
                       f'division_work_ratio={ratio:.6f} projected_scalar_us={wall:.0f} '
                       f'phase_budget_us=500000 slices={slices} max_slice_with_yield_us={longest:.0f} '
                       f'resumable_completes=1 noncpu_budget_us=20000000')
+        # fx-t34 (T23 img34): the precision oracle on the T23's own words.
+        # Calibration from the img34 cost records of the three refused
+        # precision phases (compare_us - yield_us over 16 steps per compare
+        # slice) and of the two interrupted ones: 6.0 us per oracle step.
+        for compare_us, yield_us, slices in ((23114840, 3108389, 208196), (78415140, 58113330, 210847),
+                                             (24967030, 3954397, 218926), (31414915, 18190438, 138538),
+                                             (20493466, 15403320, 53007)):
+            self.assertAlmostEqual((compare_us-yield_us)/(16*slices), 6.0, delta=0.15)
+        precision = {}
+        for line in outputs[1].splitlines():
+            if line.startswith('PRECISION '):
+                record = dict(re.findall(r'(\w+)=(\w+)', line))
+                precision[record['model']] = record
+        t23 = precision['t23_level2']
+        # The level-2 chip refuses where the T23 did at 1024x768: 227:0, red
+        # 0x24 (img34 ff240c00), after the T23's order of work (3.37M steps).
+        self.assertEqual(int(t23['refused_x']), 227)
+        self.assertEqual(int(t23['actual'], 16) >> 16 & 255, 0x24)
+        steps = int(t23['steps'])
+        self.assertGreater(steps, 1000000)
+        self.assertLess(steps, 4000000)
+        self.assertLessEqual(int(t23['max_pixel_steps']), 1 << 24)
+        self.assertEqual(t23['capped'], '0')
+        # The old sample_bounds divided 64-bit box offsets by the texture
+        # side: 80.7M __divdi3 calls (32.5 per step) for this refusal.
+        self.assertLess(int(t23['divides']), steps)
+        # dMax 0: the chip reads level 0, every pixel passes the centre check.
+        exact = precision['exact']
+        self.assertEqual(exact['refused_x'], '9999')
+        self.assertLessEqual(int(exact['steps']), 2*1024)
+        print(f"T23 MODEL precision_row0 t23_level2_steps={steps} t23_us_per_step=6.0 "
+              f"old_projection_s={steps*6.0e-6:.1f} divides_per_step={int(t23['divides'])/steps:.4f} "
+              f"exact_steps={exact['steps']}")
         print(outputs[1], end='')
 
 

@@ -90,8 +90,16 @@ static bool background_minimum3d;
  * against the reference's 14.4) while 0:0 stays exact, as recorded
  * (img31c BOOT.LOG 345). No single such model also gives the 1024x768
  * ff040d00 at 0:0 (475); the hardware profile records decide. */
-struct sampling_model3d { unsigned interpolant_bits, address_bits, filter_bits; bool round_weights, affine, integer_center; long double bias; unsigned address_integer_bits; unsigned span_reciprocal; long double position_px; };
-static struct sampling_model3d sampling3d={24,12,8,false,false,false,0,14,0,0};
+/* fx-t34 (T23 img34 precision profiles): eml_level N models what the chip
+ * did with EML=0 (RE046-B p. 190: "treat texture as a single map level")
+ * and MAX D LEVEL 15: wherever a stage-0 sample's normalized coordinate
+ * lay outside [0,1] (the precision ramps, u -2..2) it read level min(N,
+ * MAX D LEVEL) by point lookup (1024x768 perspective row 0: 4,8,12,...,68,
+ * the level-2 texels x*255/63); in-range samples (the full-size phases,
+ * the magnified centre profile) read level 0. A fixture model of the
+ * recorded words, not a claim about the silicon's rule. */
+struct sampling_model3d { unsigned interpolant_bits, address_bits, filter_bits; bool round_weights, affine, integer_center; long double bias; unsigned address_integer_bits; unsigned span_reciprocal; long double position_px; unsigned eml_level; };
+static struct sampling_model3d sampling3d={24,12,8,false,false,false,0,14,0,0,0};
 static unsigned probe_filter_bits3d;
 static unsigned probe_address_bits3d;
 static long double probe_lod_bias3d;
@@ -1136,6 +1144,10 @@ int main(int argc,char **argv)
         attachments3d(640,480,false,8,false); attachments3d(1024,768,false,8,false);
         fullsize3d(800,600,33);
     }
+    /* fx-t34 (img34): a cancellation inside precision phase 1 keeps the
+     * profile (37); the chip's level choice under EML=0 with MAX D LEVEL
+     * 15 (fault 36), on Mesa's dMax 0 for a non-mipmapped sampler. */
+    else if (argc==2 && !strcmp(argv[1],"img34")) { fullsize3d(1024,768,37); fullsize3d(640,480,36); fullsize3d(1024,768,36); }
     /* fx-t30 review H3: a busy command interface at the MM48C24 write. */
     else if (argc==2 && !strcmp(argv[1],"img30-power")) { fullsize3d(64,64,28); fullsize3d(64,64,29); }
     else if (argc==2 && !strcmp(argv[1],"probe2-format")) backend3d(0,false);

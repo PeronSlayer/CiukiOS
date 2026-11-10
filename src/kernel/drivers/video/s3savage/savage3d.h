@@ -97,7 +97,7 @@ struct savage3d_probe_sample {
     uint32_t us;
     int error;
 };
-#define SAVAGE3D_PROFILE_KINDS 4u
+#define SAVAGE3D_PROFILE_KINDS 6u
 #define SAVAGE3D_PROFILE_POINTS 16u
 struct savage3d_precision_profile {
     bool valid[SAVAGE3D_PROFILE_KINDS];
@@ -223,6 +223,11 @@ struct savage3d_device {
     struct savage3d_precision_profile profile;
     int32_t precision_error;
     uint32_t precision_phase;
+    /* fx-t34: oracle work of the precision gate (savage3d_precision.h
+     * precision_expired steps): total (saturating), the largest single
+     * pixel, and whether a pixel or phase hit its step bound. */
+    uint32_t precision_steps, precision_pixel_steps;
+    bool precision_capped;
     uint32_t mode_width, mode_height;
     uint32_t sample_count, reference_checksum, hardware_checksum;
     uint32_t max_channel_error, max_depth_error;

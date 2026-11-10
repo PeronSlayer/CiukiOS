@@ -214,7 +214,9 @@ class RenderTests(unittest.TestCase):
         # minimum kept, re-run after the 2D recovery (passing / failing).
         # fx-t30: 61 the img30 cached minimum whose first checkpoint yields
         # 86 ms to a loading game (qualified; the 50 ms bound is engine time).
-        for variant in range(1,62):
+        # fx-t34: 62 the img34 640x480 fullsize_prepare whose 30 yields at
+        # P_IDLE took 511 ms (qualified; preparation is CPU work).
+        for variant in range(1,63):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.
@@ -269,6 +271,12 @@ class RenderTests(unittest.TestCase):
         # (review F1) refused engine entries whose retry yields are enter_us.
         self.run_shader_case("img30")
         self.run_shader_case("img30-power")
+
+    def test_t23_img34_unmipped_level(self):
+        # fx-t34: T23 img34 read level 2 of a non-mipmapped texture under
+        # EML=0 with MAX D LEVEL 15 (precision refused at phase 1, row 0);
+        # Mesa's dMax 0 keeps level 0 and the precision gate qualifies.
+        self.run_shader_case("img34")
 
     def test_cache_epoch(self):
         self.run_shader_case("cache")

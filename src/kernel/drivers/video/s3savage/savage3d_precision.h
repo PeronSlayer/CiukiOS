@@ -23,7 +23,34 @@
 #ifndef PRECISION_NEAR_LEVELS
 #define PRECISION_NEAR_LEVELS 3u
 #endif
+/* fx-t34 (T23 img34): the oracle's work is counted in precision_expired
+ * steps. The T23 spent 6.0 us per step (compare_us - yield_us over 16
+ * steps per compare slice: 640x480 20.01 s / 208196 slices, 1024x768
+ * 20.30 s / 210847, 800x600 21.01 s / 218926, all three refusing at
+ * phase 1). One pixel's witness search is otherwise bounded only by its
+ * candidate count (two axes, up to 2x1024 moved points, twenty fits of up
+ * to ~900 sources each, then the exhaustive centre search): minutes on a
+ * 1 GHz Pentium III. A pixel not explained within PRECISION_PIXEL_STEPS
+ * is refused (capped=1 in the precision record): a guard against a
+ * runaway search, not a time budget. It lies above every explained pixel
+ * measured: 1138464 steps with the scalar reference as the chip (1024x768,
+ * phase 4); the fixture chip whose every sample sits 0.375 px left (fault
+ * 35, accepted by the lead's fx-t31 position allowance) needs more than
+ * 2^21 for one pixel of phase 11 at 1024x768 and 858 M steps for the
+ * 640x480 gate. No bound per phase: that chip needs more than 2^24 steps
+ * in phase 1 alone at 640x480. */
+#define PRECISION_PIXEL_STEPS (1u<<24)
 struct precision_arithmetic { unsigned bits; bool rounded,separable; };
+/* fx-t34: box*width/full with a 32-bit division. Box offsets are at most
+ * the sample delta (4096, Q16 base texels) or the LOD box, and texture
+ * sides at most 2048, so |b*width| < 2^30 and the quotient (truncated
+ * toward zero, as before) is unchanged. The i686 kernel otherwise calls
+ * __divdi3 four times per sample_bounds, up to 96 times per oracle step. */
+static int32_t precision_scale(int32_t b,unsigned width,unsigned full)
+{
+    if (b>-(1<<19) && b<(1<<19) && width<=2048 && full<=2048) return b*(int32_t)width/(int32_t)full;
+    return (int32_t)((int64_t)b*width/full);
+}
 static int32_t sample_floor(int32_t a)
 { return a>=0 ? a/65536 : -1-(-1-a)/65536; }
 static unsigned sample_address(int a,unsigned n,bool repeat)
@@ -68,8 +95,8 @@ static void sample_bounds(const struct render3d_resource *r,const struct render3
     int32_t y=(int32_t)((int64_t)v*height/256)-32768;
     /* A common normalized UV feeds all mip levels; only its per-level
      * filter fractions are quantized. Offsets are base-level texels. */
-    int32_t xs[4]={x+(int64_t)box[stage*3][0]*width/r->width,x+(int64_t)box[stage*3][1]*width/r->width};
-    int32_t ys[4]={y+(int64_t)box[stage*3+1][0]*height/r->height,y+(int64_t)box[stage*3+1][1]*height/r->height};
+    int32_t xs[4]={x+precision_scale(box[stage*3][0],width,r->width),x+precision_scale(box[stage*3][1],width,r->width)};
+    int32_t ys[4]={y+precision_scale(box[stage*3+1][0],height,r->height),y+precision_scale(box[stage*3+1][1],height,r->height)};
     unsigned nx=xs[0]==xs[1] ? 1 : 2,ny=ys[0]==ys[1] ? 1 : 2;
     int32_t boundary=(sample_floor(xs[0])+1)*65536;
     if (boundary<xs[1]) xs[nx++]=boundary;
@@ -182,6 +209,9 @@ static void precision_blend(const struct render3d_state *s,unsigned lo,unsigned 
 }
 struct precision_work {
     void *ctx; int (*checkpoint)(void *); int error; unsigned steps;
+    /* fx-t34: the step count when the current pixel started, its bound
+     * (0 = none) and whether a bound ended a search. */
+    unsigned pixel_start, pixel_cap; bool capped;
     /* fx-t31 position allowance: the displacement (axis, step/steps) that
      * explained the previous pixel of this phase is tried first; a chip's
      * sample-position deviation changes slowly along a triangle. */
@@ -196,7 +226,8 @@ static bool precision_expired(const struct precision_position *p)
     struct precision_work *w=p->work;
     if (!w || !w->checkpoint) return false;
     if (!w->error && !(w->steps++%16)) w->error=w->checkpoint(w->ctx);
-    return w->error!=0;
+    if (w->pixel_cap && w->steps-w->pixel_start>w->pixel_cap) w->capped=true;
+    return w->error!=0 || (w->pixel_cap && w->capped);
 }
 static void precision_source(const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS],
     const struct precision_position *p,const int32_t box[6][2],unsigned lower[4],unsigned upper[4])
@@ -411,15 +442,23 @@ static bool precision_pixel_controlled(const struct render3d_request *q,struct r
             unsigned steps=steps_of[axis];
             if (!steps) continue;
             if (pass==0 && (!work || !work->hint_valid || work->hint_axis!=axis)) continue;
-            int from=-(int)steps,to=(int)steps;
+            int from=-(int)steps,to=(int)steps,centre=0;
             if (pass==0) { /* the hint, rescaled to this pixel's steps, and its neighbours */
-                int centre=(int)((int64_t)work->hint_s*(int64_t)steps/(int64_t)work->hint_steps);
+                centre=(int)((int64_t)work->hint_s*(int64_t)steps/(int64_t)work->hint_steps);
                 from=centre-1; to=centre+1;
                 if (from<-(int)steps) from=-(int)steps;
                 if (to>(int)steps) to=(int)steps;
             }
-            for (int s=from;s<=to;s++) {
-                if (!s) continue;
+            /* fx-t34: the same candidates, nearest the centre (or the hint)
+             * first. Acceptance is existential over this set, so only the
+             * work changes: 54.8M -> 6.4M steps for phases 0-6 at 640x480
+             * with the scalar reference as the chip (its witnesses lie a
+             * few steps from the centre, which the old -steps..+steps scan
+             * reached last). */
+            int reach=to-centre>centre-from ? to-centre : centre-from;
+            for (int n=0;n<=2*reach;n++) {
+                int s=centre+((n&1) ? (n+1)/2 : -(n/2));
+                if (s<from || s>to || !s) continue;
                 if (precision_expired(&p)) return false;
                 struct precision_position moved=p;
                 for (unsigned stage=0;stage<2;stage++) for (unsigned k=0;k<2;k++)
