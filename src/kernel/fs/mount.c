@@ -1581,6 +1581,35 @@ void storage_boot_services_start(struct storage *s,bool disk_log,bool paging)
     vfs_unlock(&s->vfs);
     storage_boot_services_service(s);
 }
+/* img35 (owner's 1 GiB trial image, 2026-11-10): a FAT32 volume above
+ * 1048576 sectors mounts read-only behind the background integrity census.
+ * On the system volume C: the accounts first boot (bootstrap.sid) and sshd's
+ * host key then met EROFS about 1 s before the census opened the write
+ * session, and neither retries EROFS. Windows 98 has the boot volume
+ * writable before any service starts, so C: finishes the same bounded
+ * census steps here, before the boot services, and gets its log directory
+ * as the small-volume path in storage_enable_write does. Other volumes keep
+ * the background census. */
+static void storage_system_volume_settle(struct storage *s, struct storage_volume *v)
+{
+    if (!s || !v || !v->fat.mount_pending || !v->write_requested) return;
+    uint32_t began=fs_now_ms(), steps=0;
+    uint64_t bound=(uint64_t)v->fat.fat_sectors/16u+4096u; /* 64 sectors a step, integrity + background passes */
+    while (v->fat.mount_pending && v->fat.census && steps<bound) {
+        v->census_next_ms=0;
+        if (!storage_census_service(s,fs_now_ms()) && v->fat.mount_pending) break;
+        steps++;
+    }
+    int e=0;
+    if (!v->fat.mount_pending && !v->fat.readonly) {
+        vfs_lock(&s->vfs,vfs_drive_mask(2)); vfs_tag_locked(&s->vfs,"mount"); vfs_site_locked(&s->vfs,"mount");
+        e=VFS_IO(&s->vfs,log_directory(&v->fat));
+        vfs_unlock(&s->vfs);
+        fs_service();
+    }
+    klog("[storage] system volume settle drive=C pending=%u mode=%s steps=%u ms=%u log_dir=%d",
+         v->fat.mount_pending?1u:0u,v->fat.readonly?"ro":"rw",steps,fs_now_ms()-began,e);
+}
 unsigned storage_census_service(struct storage *s, uint32_t now)
 {
     if (!s || !s->ready || s->stopped || s->setup_mode) return 0;
@@ -2412,6 +2441,7 @@ void storage_init(void)
         struct storage_volume *v = storage_volume(s, d);
         if (!v) continue;
         if (policy.enable_write && !v->error) storage_enable_write(s, d);
+        if (d == 2 && policy.enable_write) storage_system_volume_settle(s, v);
         drivers_storage_add((struct activation_entry){ .kind = ACTIVATION_MOUNT,
             .drive = d, .disk = v->disk, .partition = v->partition, .type = v->fat.type,
             .readonly = v->fat.readonly, .reasons = v->fat.ro_reasons, .error = v->error,
