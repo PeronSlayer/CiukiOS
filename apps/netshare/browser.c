@@ -19,6 +19,16 @@ int ns_nb_decode(const uint8_t *p,size_t n,char out[17])
     for (unsigned i=0;i<16;i++) { unsigned hi=p[1+i*2],lo=p[2+i*2];if (hi<'A' || hi>'P' || lo<'A' || lo>'P') return -1;out[i]=(char)((hi-'A')*16+lo-'A'); }
     out[16]=0;return 0;
 }
+size_t ns_session_reply(const struct ns_config *c,const char called[16],uint32_t local,uint8_t out[10],int *good)
+{
+    char name[17];memcpy(name,called,16);name[16]=0;unsigned suffix=(unsigned char)name[15];name[15]=0;
+    for (int i=14;i>=0 && name[i]==' ';i--) name[i]=0;
+    *good=suffix==0x20 && (ns_equal(name,c->computer) || ns_equal(name,"*SMBSERVER"));
+    memset(out,0,10);
+    if (*good) { out[0]=0x82;return 4; }
+    if (!local) { out[0]=0x83;out[3]=1;out[4]=0x82;return 5; }
+    out[0]=0x84;out[3]=6;memcpy(out+4,&local,4);out[8]=(uint8_t)(NS_RETARGET_PORT>>8);out[9]=(uint8_t)NS_RETARGET_PORT;return 10;
+}
 static int owns(const struct ns_config *c,char name[17],int master)
 {
     unsigned suffix=(unsigned char)name[15];name[15]=0;for (int i=14;i>=0 && name[i]==' ';i--) name[i]=0;

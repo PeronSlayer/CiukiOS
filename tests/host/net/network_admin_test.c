@@ -11,7 +11,7 @@ static int password(void *ctx,const char *server,const char *user,const char *ol
 int main(void)
 {
     assert(!prior_router_main());struct np_router r;struct backend b={0};struct np_identity who={1000,5};
-    np_init(&r,(struct np_host){&b,occupied,save_provider});assert(!np_register(&r,&ops,&b));assert(!np_password_register(&r,ops.name,password));
+    np_init(&r,(struct np_host){&b,occupied,save_provider,0});assert(!np_register(&r,&ops,&b));assert(!np_password_register(&r,ops.name,password));
     uint32_t installed,bindings,generation;np_configuration(&r,&installed,&bindings,&generation);assert(installed==3 && bindings==3 && generation==1);
     policy_error=-ENOSPC;assert(np_configure(&r,0,0,generation,policy,&b)==-ENOSPC);np_configuration(&r,&installed,&bindings,&generation);assert(installed==3 && generation==1);
     policy_error=0;assert(!np_configure(&r,0,0,generation,policy,&b));assert(np_configure(&r,3,3,generation,policy,&b)==-EAGAIN);

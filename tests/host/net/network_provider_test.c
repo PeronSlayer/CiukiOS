@@ -42,6 +42,8 @@ static int mutate_provider(void *ctx,unsigned op,const char *a,const char *b,con
 { (void)ctx; (void)info; assert(op<=4 && *a=='\\'); assert(op!=3 || (b && *b=='\\')); return 0; }
 static int lock_provider(void *ctx,uint32_t fid,uint64_t a,uint64_t n,bool exclusive,bool unlock)
 { (void)a; (void)n; (void)exclusive;(void)unlock; return flush_provider(ctx,fid); }
+static int volume_provider(void *ctx,struct np_volume *v)
+{ (void)ctx; *v=(struct np_volume){.total=1u<<30,.free_bytes=1u<<28,.available=1u<<28,.sector_bytes=512,.cluster_bytes=4096,.serial=0x1234}; memcpy(v->filesystem,"NTFS",5); return 0; }
 static uint32_t occupied(void *ctx) { return ((struct backend *)ctx)->occupied; }
 static int save_provider(void *ctx,struct np_identity who,const struct np_mapping *maps,unsigned n)
 {
@@ -49,10 +51,15 @@ static int save_provider(void *ctx,struct np_identity who,const struct np_mappin
     if(b->fail_save) return -ENOSPC;
     b->count=n; memcpy(b->saved,maps,n*sizeof(*maps)); return 0;
 }
+/* fx-bc-nw3: the user's password list store. */
+static struct np_cached stored[NP_CACHE];
+static unsigned stored_count,cache_saves;
+static int save_cache_provider(void *ctx,struct np_identity who,const struct np_cached *list,unsigned n)
+{ (void)ctx; assert(who.uid==1000); cache_saves++; stored_count=n; memcpy(stored,list,n*sizeof(*list)); return 0; }
 static int emitted(void *ctx,const char *name,const struct np_info *info)
 { assert(!strcmp(name,"file") && info->size==8); (*(unsigned *)ctx)++; return 0; }
 static const struct np_ops ops={"SMB",accepts,connect_provider,disconnect_provider,stat_provider,list_provider,
-    open_provider,close_provider,io_provider,flush_provider,truncate_provider,mutate_provider,lock_provider};
+    open_provider,close_provider,io_provider,flush_provider,truncate_provider,mutate_provider,lock_provider,volume_provider};
 struct thread_arg { struct np_router *r; struct np_identity who; };
 static void *concurrent_files(void *ctx)
 {
@@ -68,7 +75,7 @@ int main(void)
 {
     struct vfs *v=calloc(1,sizeof(*v)); assert(v); struct backend b={0};
     struct np_identity who={1000,5}, other={1001,6};
-    assert(!vfs_network_register(v,&ops,&b,(struct np_host){&b,occupied,save_provider}));
+    assert(!vfs_network_register(v,&ops,&b,(struct np_host){&b,occupied,save_provider,save_cache_provider}));
     struct np_router *r=v->network; assert(r);
     assert(np_register(r,&ops,&b)==-EEXIST);
     struct np_mapping m={.letter='Z',.flags=NP_REMEMBER,.target="\\\\server\\share\\folder",.user="owner",.domain="WORKGROUP"};
@@ -124,6 +131,39 @@ int main(void)
     fd=np_open(r,who,"Z:\\file",0,&info); assert(fd>0);
     np_logoff(r,who); assert(np_io(r,who,fd,0,data,4,false)==-ENOTCONN); assert(!np_close(r,who,fd));
     assert(np_query(r,who,0,&m,&connected)==-ENOENT);
+    /* fx-bc-nw3 password list: "Save this password in your password list"
+     * keeps an accepted share password; a later logon unlocks it and
+     * connections without a password use it; logoff wipes it. */
+    struct np_identity later={1000,7};
+    b.require_password=1;
+    assert(np_stat(r,later,"\\\\server\\share3\\file",&info)==-EACCES);
+    struct np_mapping keep={.letter=0,.flags=NP_SAVE_PASSWORD,.target="\\\\server\\share3",.user="owner",.domain="WORKGROUP"};
+    assert(!np_map(r,later,&keep,"secret") && cache_saves==1 && stored_count==1);
+    assert(!strcmp(stored[0].resource,"\\\\SERVER\\SHARE3") && stored[0].type==NP_CACHE_NETWORK && !strcmp(stored[0].password,"secret"));
+    assert(!strcmp(stored[0].user,"owner") && !strcmp(stored[0].domain,"WORKGROUP"));
+    struct np_mapping plain={.letter=0,.target="\\\\server\\share4"};
+    assert(!np_map(r,later,&plain,"secret") && cache_saves==1); /* no SAVE flag: nothing kept */
+    struct np_volume vol; /* fx-bc-nw3: the share's space, by UNC root or path */
+    assert(!np_volume(r,later,"\\\\server\\share3\\file",&vol) && vol.total==1u<<30 && vol.available==1u<<28 && !strcmp(vol.filesystem,"NTFS"));
+    assert(np_volume(r,other,"Q:\\",&vol)==-ENOENT);
+    char secret[128]; assert(np_cache_get(r,later,"\\\\SERVER\\SHARE3",NP_CACHE_NETWORK,secret)==-EACCES);
+    struct np_cached row; assert(!np_cache_query(r,later,0,NP_CACHE_ANY,&row) && !row.password[0] && !strcmp(row.resource,"\\\\SERVER\\SHARE3"));
+    np_logoff(r,later); assert(np_cache_query(r,later,0,NP_CACHE_ANY,&row)==-ENOENT);
+    struct np_identity next={1000,8};
+    assert(np_stat(r,next,"\\\\server\\share3\\file",&info)==-EACCES);       /* locked */
+    assert(!np_cache_unlock(r,next,stored,stored_count));                          /* logon */
+    b.last_password[0]=0;
+    assert(!np_stat(r,next,"//server/share3/file",&info) && !strcmp(b.last_password,"secret"));
+    struct np_mapping remembered={.letter='Y',.flags=NP_REMEMBER|NP_RESTORE,.target="\\\\server\\share3",.user="owner",.domain="WORKGROUP"};
+    struct np_identity third={1000,9}; assert(!np_cache_unlock(r,third,stored,stored_count));
+    assert(!np_map(r,third,&remembered,"") && !np_stat(r,third,"Y:\\file",&info));   /* restored letter reconnects from the list */
+    /* Program entries (WNetCachePassword) are readable by the same user. */
+    assert(!np_cache_set(r,next,"GAME:ROOM",2,0,0,"pw") && cache_saves==2 && stored_count==2);
+    assert(!np_cache_get(r,next,"game:room",2,secret) && !strcmp(secret,"pw"));
+    assert(np_cache_get(r,other,"game:room",2,secret)==-ENOENT);
+    assert(!np_cache_forget(r,next,"GAME:ROOM",2) && stored_count==1);
+    assert(!np_cache_forget(r,next,"",NP_CACHE_ANY) && stored_count==0 && cache_saves==4);  /* clear on request */
+    np_logoff(r,next); np_logoff(r,third); np_logoff(r,later); b.require_password=0;
     vfs_network_destroy(v); assert(!v->network); free(v); assert(!allocations && b.connects==b.disconnects && b.opens>=b.closes);
     puts("PASS provider registration, session ownership, UNC/maps, atomic profile failure, lazy restore, busy/force, stale handles, no write replay and logoff");
     return 0;

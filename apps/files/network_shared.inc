@@ -25,6 +25,21 @@ static int network_same_target(const char *a,const char *b)
     }
     return 1;
 }
+/* \\server\share of a UNC path in either separator form. */
+static int network_unc_root(const char *path,char *root,size_t cap)
+{
+    if(!((path[0]=='/'||path[0]=='\\')&&(path[1]=='/'||path[1]=='\\')))return -ENOENT;
+    size_t n=2;unsigned parts=0;root[0]=root[1]='\\';
+    for(const char *p=path+2;*p;p++) {
+        char c=*p=='/'?'\\':*p;
+        if(c=='\\'&&++parts==2)break;
+        if(n+1>=cap)return -ENAMETOOLONG;
+        root[n++]=c;
+    }
+    root[n]=0;
+    const char *separator=strchr(root+2,'\\');
+    return !separator||separator==root+2||!separator[1]?-ENOENT:0;
+}
 static int network_find(unsigned letter,struct ciuki_network_mapping *m)
 {
     for(unsigned i=0;i<26;i++) {
@@ -41,6 +56,23 @@ int fm_network_action(struct files_network_request *q)
         if(q->query) {
             /* The failed path is canonical native /mnt/<letter>/... . Query
              * executes on Files' worker; it never waits on the UI thread. */
+            char root[FM_PATH];
+            if(!network_unc_root(q->unc,root,sizeof(root))) {
+                /* Windows 98 asks for the password of an unmapped share the
+                 * first time it refuses access ("Enter Network Password").
+                 * A refusal on a live connection is a file ACL error. */
+                e=0;
+                for(unsigned i=0;!e;i++) {
+                    memset(m,0,sizeof(*m));m->operation=CIUKI_NETWORK_ENUM;m->index=i;
+                    int r=provider_call(m);if(r)break;
+                    if(!m->letter&&m->connected&&network_same_target(m->target,root))e=-EACCES;
+                }
+                if(!e) {
+                    strcpy(q->retry,q->unc);strcpy(q->unc,root);q->user[0]=q->domain[0]=0;q->drive[0]=0;
+                    q->remember=1;q->device_less=1;q->reconnect=0;q->disconnect=0;
+                }
+                goto done;
+            }
             int letter=0;
             if(!strncmp(q->unc,"/mnt/",5)&&q->unc[5]&&(!q->unc[6]||q->unc[6]=='/'))letter=q->unc[5];
             if(letter>='a'&&letter<='z')letter-=32;
@@ -54,8 +86,8 @@ int fm_network_action(struct files_network_request *q)
             goto done;
         }
         m->operation=q->disconnect ? CIUKI_NETWORK_DISCONNECT : q->reconnect ? CIUKI_NETWORK_RECONNECT : CIUKI_NETWORK_MAP;
-        m->flags=q->disconnect || q->remember ? CIUKI_NETWORK_REMEMBER : 0;
-        m->letter=(unsigned char)q->drive[0];
+        m->flags=q->device_less ? (q->remember ? CIUKI_NETWORK_SAVE_PASSWORD : 0) : q->disconnect || q->remember ? CIUKI_NETWORK_REMEMBER : 0;
+        m->letter=q->device_less ? 0 : (unsigned char)q->drive[0];
         if(strlen(q->unc)>=sizeof(m->target)) e=-ENAMETOOLONG;
         else { strcpy(m->target,q->unc); memcpy(m->user,q->user,sizeof(m->user));
             memcpy(m->domain,q->domain,sizeof(m->domain)); memcpy(m->password,q->password,sizeof(m->password));

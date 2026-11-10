@@ -8,6 +8,8 @@
 extern struct np_smb_transport network_tcp_transport;
 /* WNetAddConnection2(RESOURCETYPE_PRINT): a device-less printer connection. */
 _Static_assert(NP_PRINT==CIUKI_NETWORK_PRINT,"printer connection flag");
+_Static_assert(NP_SAVE_PASSWORD==CIUKI_NETWORK_SAVE_PASSWORD && NP_CACHE_NETWORK==CIUKI_NETWORK_CACHE_SHARE &&
+               NP_CACHE_ANY==CIUKI_NETWORK_CACHE_ANY,"password list ABI");
 static struct vfs *system_vfs;
 static int policy_load(struct vfs *);
 static fs_lock sessions_lock;
@@ -80,11 +82,70 @@ static int save(void *ctx,struct np_identity id,const struct np_mapping *m,unsig
     if(initialized) { if(e) (void)vfs_delete(t,temp); vfs_table_destroy(t); }
     erase(f,sizeof(*f)); fs_contig_free(f,sizeof(*f)); fs_contig_free(t,sizeof(*t)); return e;
 }
+/* fx-bc-nw3: the user's password list. Windows 98 keeps USERNAME.PWL in
+ * the Windows folder, encrypted with the logon password; the CiukiOS logon
+ * never gives the kernel that password, so the list lives under the
+ * SYSTEM-only /System/Security tree (policy SECRET: no user, administrator
+ * or program reads it), one file per account, written atomically. */
+struct pwl_file { uint32_t magic, version, count; struct np_cached entries[NP_CACHE]; };
+static int pwl_path(uint32_t uid,char *out,unsigned size,bool temporary)
+{
+    int n=ksnprintf(out,size,"C:/System/Security/PWL%u.%s",(unsigned)uid,temporary ? "NEW" : "PWL");
+    return n<0 || (unsigned)n>=size ? -ENAMETOOLONG : 0;
+}
+static int save_cache(void *ctx,struct np_identity id,const struct np_cached *list,unsigned count)
+{
+    struct vfs *v=ctx; if(count>NP_CACHE) return -EINVAL;
+    struct pwl_file *f=fs_contig_alloc(sizeof(*f)); struct vfs_table *t=fs_contig_alloc(sizeof(*t));
+    if(!f || !t) { fs_contig_free(f,sizeof(*f)); fs_contig_free(t,sizeof(*t)); return -ENOMEM; }
+    memset(f,0,sizeof(*f)); f->magic=0x314c5750; f->version=1; f->count=count; memcpy(f->entries,list,count*sizeof(*list));
+    for(unsigned i=0;i<count;i++) f->entries[i].session=0;
+    char target[64],temp[64]; int e=pwl_path(id.uid,target,sizeof(target),false);
+    if(!e) e=pwl_path(id.uid,temp,sizeof(temp),true);
+    bool initialized=false;
+    if(!e) { e=px_error(vfs_table_init(v,t,2)); initialized=!e; }
+    int h=e ? e : vfs_open(t,temp,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
+    if(!e && h<0) e=px_error(h);
+    if(h>=0) {
+        size_t done=0,bytes=12+count*sizeof(struct np_cached);
+        e=px_error(vfs_write(t,h,f,bytes,&done)); if(!e && done!=bytes) e=-EIO;
+        if(!e) e=px_error(vfs_commit(t,h));
+        int close=px_error(vfs_close(t,h)); if(!e) e=close;
+    }
+    if(!e) { struct px_namespace *s=0; e=files_attach(v,&s);
+        if(!e) { vfs_lock(v,0); e=px_rename_locked(s,s->root,temp,target); vfs_unlock(v); } }
+    if(initialized) { if(e) (void)vfs_delete(t,temp); vfs_table_destroy(t); }
+    erase(f,sizeof(*f)); fs_contig_free(f,sizeof(*f)); fs_contig_free(t,sizeof(*t)); return e;
+}
+/* Logon: unlock the list into the router for this session. A missing list
+ * is empty; a damaged one is ignored (the user types passwords again). */
+static void load_cache(struct vfs *v,struct np_identity id)
+{
+    struct pwl_file *f=fs_contig_alloc(sizeof(*f)); struct vfs_table *t=fs_contig_alloc(sizeof(*t));
+    char path[64]; int e=!f || !t ? -ENOMEM : pwl_path(id.uid,path,sizeof(path),false);
+    bool initialized=false;
+    if(!e) { e=px_error(vfs_table_init(v,t,2)); initialized=!e; }
+    int h=e ? e : vfs_open(t,path,VFS_READ,VFS_DENY_WRITE,0);
+    if(!e && h>=0) {
+        memset(f,0,sizeof(*f)); size_t got=0; e=px_error(vfs_read(t,h,f,sizeof(*f),&got));
+        if(!e && (got<12 || f->magic!=0x314c5750 || f->version!=1 || f->count>NP_CACHE || got!=12+f->count*sizeof(struct np_cached))) e=-EINVAL;
+        for(unsigned i=0;!e && i<f->count;i++) {
+            struct np_cached *c=&f->entries[i];
+            if(c->uid!=id.uid || !terminated(c->resource,sizeof(c->resource)) || !terminated(c->user,sizeof(c->user)) ||
+               !terminated(c->domain,sizeof(c->domain)) || !terminated(c->password,sizeof(c->password)) || c->type>255) e=-EINVAL;
+        }
+        (void)vfs_close(t,h);
+        if(!e) (void)np_cache_unlock(v->network,id,f->entries,f->count);
+    }
+    if(initialized) vfs_table_destroy(t);
+    if(f) { erase(f,sizeof(*f)); fs_contig_free(f,sizeof(*f)); }
+    fs_contig_free(t,sizeof(*t));
+}
 int network_runtime_init(struct vfs *v)
 {
     if(system_vfs) return system_vfs==v ? 0 : -EBUSY;
     fs_lock_init(&sessions_lock);
-    int e=vfs_network_smb_register(v,&network_tcp_transport,(struct np_host){v,occupied,save});
+    int e=vfs_network_smb_register(v,&network_tcp_transport,(struct np_host){v,occupied,save,save_cache});
     if(!e) {system_vfs=v;e=policy_load(v);if(e) {v->network->installed=0;v->network->bindings=0;}}
     else fs_lock_destroy(&sessions_lock);
     return e;
@@ -141,6 +202,7 @@ int network_session_restore(struct vfs *v,const struct security_subject *subject
     if(initialized) vfs_table_destroy(t);
     fs_contig_free(f,sizeof(*f)); fs_contig_free(t,sizeof(*t));
     if(e==-ENOENT) e=0;
+    if(!e) load_cache(v,id); /* fx-bc-nw3: the password list unlocks at logon */
     if(e) { np_logoff(v->network,id); memset(&restored[slot],0,sizeof(restored[slot])); }
     fs_lock_drop(&sessions_lock); return e;
 }
@@ -165,7 +227,7 @@ int network_mapping_control(struct vfs *v,const struct security_subject *s,struc
 {
     struct np_identity id; int e=network_identity(s,&id);
     if(!e && (q->version!=CIUKI_NETWORK_VERSION || q->size!=sizeof(*q) || q->connected ||
-       (q->flags&~(NP_REMEMBER|NP_FORCE|CIUKI_NETWORK_PRINT)) ||
+       (q->flags&~(NP_REMEMBER|NP_FORCE|CIUKI_NETWORK_PRINT|CIUKI_NETWORK_SAVE_PASSWORD)) ||
        ((q->flags&CIUKI_NETWORK_PRINT) && q->operation!=CIUKI_NETWORK_MAP))) e=-EINVAL;
     if(!e) e=network_session_restore(v,s);
     struct np_mapping *m=fs_contig_alloc(sizeof(*m)); if(!m && !e) e=-ENOMEM;
@@ -181,6 +243,24 @@ int network_mapping_control(struct vfs *v,const struct security_subject *s,struc
                 terminated(q->target,sizeof(q->target))?np_cancel_name(v->network,id,q->target,q->flags):-EINVAL;
             break;
         case CIUKI_NETWORK_RECONNECT: e=np_reconnect(v->network,id,q->letter,q->password); break;
+        case CIUKI_NETWORK_CACHE_SET: case CIUKI_NETWORK_CACHE_GET: case CIUKI_NETWORK_CACHE_REMOVE: {
+            if(!terminated(q->target,260) || q->index>(q->operation==CIUKI_NETWORK_CACHE_REMOVE ? 256u : 255u)) { e=-EINVAL; break; }
+            if(q->operation==CIUKI_NETWORK_CACHE_SET) e=np_cache_set(v->network,id,q->target,q->index,m->user,m->domain,q->password);
+            else if(q->operation==CIUKI_NETWORK_CACHE_REMOVE) e=np_cache_forget(v->network,id,q->target,q->index);
+            else { char secret[128]; e=np_cache_get(v->network,id,q->target,q->index,secret);
+                erase(q->password,sizeof(q->password)); if(!e) memcpy(q->password,secret,sizeof(secret)); erase(secret,sizeof(secret));
+                q->size=sizeof(*q); goto out; }
+            break;
+        }
+        case CIUKI_NETWORK_CACHE_ENUM: {
+            struct np_cached *c=fs_contig_alloc(sizeof(*c)); if(!c) { e=-ENOMEM; break; }
+            e=q->letter>256 ? -EINVAL : np_cache_query(v->network,id,q->index,q->letter,c);
+            erase(q->password,sizeof(q->password));
+            if(!e) { memset(q->target,0,sizeof(q->target)); memcpy(q->target,c->resource,sizeof(c->resource));
+                memcpy(q->user,c->user,sizeof(q->user)); memcpy(q->domain,c->domain,sizeof(q->domain));
+                memcpy(q->password,c->password,sizeof(q->password)); q->index=c->type; }
+            erase(c,sizeof(*c)); fs_contig_free(c,sizeof(*c)); fs_contig_free(m,sizeof(*m)); return e;
+        }
         case CIUKI_NETWORK_QUERY: case CIUKI_NETWORK_ENUM: {
             bool connected; e=q->operation==CIUKI_NETWORK_ENUM?np_query_resource(v->network,id,q->index,m,&connected):np_query(v->network,id,q->index,m,&connected);
             if(!e) { q->letter=m->letter; q->flags=m->flags; q->connected=connected;
@@ -203,7 +283,9 @@ int network_mapping_control(struct vfs *v,const struct security_subject *s,struc
         default: e=-EINVAL; break;
         }
     }
-    erase(q->password,sizeof(q->password)); fs_contig_free(m,sizeof(*m)); return e;
+    erase(q->password,sizeof(q->password));
+out:
+    fs_contig_free(m,sizeof(*m)); return e;
 }
 int network_mapping_user(struct process *p,struct vfs *v,uint32_t address,uint32_t bytes)
 {

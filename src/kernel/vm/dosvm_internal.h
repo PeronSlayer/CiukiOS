@@ -338,6 +338,7 @@ struct dosvm {
      * dosvm_trap_fast decodes only where a port access is expected. */
     struct { uint32_t eip; uint16_t cs; bool pm; } fast_site[16];
     bool network_attached;     /* fx-27: IPX/NE2000 events are dispatched at exits */
+    void *netbios;             /* fx-bc-nw3: INT 5Ch state (dosvm_netbios.c), lazily created */
     /* Owner-armed command launch. The prompt never arms this gate. */
     bool launch_armed, launch_enter_consumed, launch_exec, launch_ready, launch_failed;
     uint16_t launch_cs, launch_ss, launch_sp;

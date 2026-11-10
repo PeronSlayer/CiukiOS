@@ -37,6 +37,7 @@
 #pragma weak np_disconnect
 #pragma weak np_query
 #pragma weak np_handle_check
+#pragma weak np_volume
 static int vn_identity(struct vfs_table *t,struct np_identity *id)
 {
     if(!t->subject || !security_subject_credential || !security_subject_live || !security_subject_live(t->subject)) return -FS_EACCES;
@@ -203,6 +204,12 @@ int vfs_network_mapping(struct vfs_table *t,unsigned op,struct np_mapping *m,con
     case 4: return np_disconnect(t->vfs->network,id,m->letter,0);
     default: return -FS_EOPNOTSUPP;
     }
+}
+int vfs_network_space(struct vfs_table *t,const char *p,struct np_volume *out)
+{
+    struct np_identity id; int e=vn_identity(t,&id); if(e) return e;
+    if(!t->vfs->network) return -FS_EOPNOTSUPP;
+    return np_volume(t->vfs->network,id,p,out);
 }
 struct vn_listing { struct vfs_find *find; struct fat_entry *entry; unsigned skip; bool found; const char *pattern; };
 static int vn_emit(void *arg,const char *name,const struct np_info *info)

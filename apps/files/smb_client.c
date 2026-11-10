@@ -500,6 +500,57 @@ int smb_set_info(struct smb_client *c,const char *path,const struct smb_info *in
     put64(data+16,(uint64_t)info->modified*10000000+116444736000000000ull);put32(data+32,info->attributes);
     return trans2(c,6,params,pn,data,40,reply,&pl,out,&ol);
 }
+static int fs_info(struct smb_client *c,unsigned level,unsigned char *out,unsigned *bytes)
+{
+    unsigned char params[2],reply[4];unsigned pl=sizeof(reply);put16(params,(uint16_t)level);
+    return trans2(c,3,params,2,NULL,0,reply,&pl,out,bytes);
+}
+int smb_volume(struct smb_client *c,struct smb_volume *v)
+{
+    if(!v || c->ipc || c->printer)return -EOPNOTSUPP;
+    *v=(struct smb_volume){.max_component=12};memcpy(v->filesystem,"FAT",4);
+    unsigned char data[512];unsigned n=sizeof(data);int r=-EOPNOTSUPP;
+    if(c->caps&16) {
+        r=fs_info(c,0x103,data,&n);
+        if(!r && n>=24) {
+            uint64_t total=get64(data),free_units=get64(data+8);uint32_t spu=get32(data+16),bps=get32(data+20);
+            if(!spu || !bps || bps>65536 || spu>65536)return poison(c,-EPROTO);
+            uint64_t unit=(uint64_t)spu*bps;
+            if(total>UINT64_MAX/unit || free_units>total)return poison(c,-EPROTO);
+            v->sector_bytes=bps;v->cluster_bytes=(uint32_t)unit;v->total=total*unit;v->free_bytes=v->available=free_units*unit;
+        } else if(!r) return poison(c,-EPROTO);
+        if(c->dead)return r;
+    }
+    if(r) {
+        n=sizeof(data);r=fs_info(c,1,data,&n);if(r)return r;
+        if(n<18)return poison(c,-EPROTO);
+        uint32_t spu=get32(data+4),units=get32(data+8),avail=get32(data+12);unsigned bps=get16(data+16);
+        if(!spu || !bps || spu>65536 || avail>units)return poison(c,-EPROTO);
+        uint64_t unit=(uint64_t)spu*bps;
+        v->sector_bytes=bps;v->cluster_bytes=(uint32_t)unit;v->total=units*unit;v->free_bytes=v->available=avail*unit;
+    }
+    /* Label and serial: optional information, never a reason to fail. */
+    n=sizeof(data);
+    if((c->caps&16) && !fs_info(c,0x102,data,&n) && n>=18) {
+        uint32_t length=get32(data+12);v->serial=get32(data+8);
+        if(length<=n-18 && length<=2*32)(void)utf8_name(data+18,length,1,v->label,sizeof(v->label));
+    } else if(!c->dead) {
+        n=sizeof(data);
+        if(!fs_info(c,2,data,&n) && n>=5) {
+            int unicode=(c->flags2&0x8000)!=0;unsigned length=data[4]*(unicode?2u:1u);v->serial=get32(data);
+            if(length<=n-5 && length<=64)(void)utf8_name(data+5,length,unicode,v->label,sizeof(v->label));
+        }
+    }
+    if(c->dead)return -EPROTO;
+    n=sizeof(data);
+    if((c->caps&16) && !fs_info(c,0x105,data,&n) && n>=12) {
+        uint32_t length=get32(data+8);v->flags=get32(data);
+        if(get32(data+4) && get32(data+4)<=255)v->max_component=get32(data+4);
+        char name[16];if(length<=n-12 && length<=2*15 && !utf8_name(data+12,length,1,name,sizeof(name)))memcpy(v->filesystem,name,sizeof(name));
+    }
+    if(c->dead)return -EPROTO;
+    return 0;
+}
 int smb_lock(struct smb_client *c,uint16_t fid,uint64_t start,uint64_t length,int unlock)
 { return smb_lock_ex(c,fid,start,length,1,unlock); }
 int smb_lock_ex(struct smb_client *c,uint16_t fid,uint64_t start,uint64_t length,int exclusive,int unlock)

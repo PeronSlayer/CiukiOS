@@ -5,6 +5,8 @@
 #include "dos_unified_ifs.h"
 #include "dos_drive.h"
 #include "dos_storage_request.h"
+#include "../fs/vfs_network.h"
+#pragma weak vfs_network_space /* standalone DOS fixtures link no network router */
 extern void klog(const char *,...) __attribute__((weak));
 /* dos_file_error_from_fs() shares dos_file.c's internal error namespace. */
 #define IFS_BAD_POINTER (-207)
@@ -416,12 +418,26 @@ static int do_seek_end(struct dfv2_ifs *s,struct dfv2_call *k) {
     w32(f.b+0x11,ent.size); if (!sft_write(s,i,&f)) return IFS_BAD_POINTER;
     k->dx=(uint16_t)(next>>16); k->ax=(uint16_t)next; return 0;
 }
+/* fx-bc-nw3: a mapped network drive's space comes from the server
+ * (TRANS2_QUERY_FS_INFORMATION through the provider), as Windows 98's
+ * redirector answers INT 2Fh/110Ch; DOS sees 16-bit cluster counts. */
+static int network_space(struct dfv2_ifs *s,unsigned g,struct dfv2_call *k) {
+    if (!vfs_network_space) return -FS_EOPNOTSUPP;
+    char root[4]={(char)('A'+g),':','\\',0};
+    struct np_volume v; int e=vfs_network_space(use(s,s->view[g].table,0),root,&v); if (e) return e;
+    uint32_t cluster=v.cluster_bytes ? v.cluster_bytes : 512,spc=cluster/512 ? cluster/512 : 1;
+    uint64_t total=v.total/cluster,avail=v.available/cluster;
+    uint32_t t32=total>0xffffffffu ? 0xffffffffu : (uint32_t)total,a32=avail>0xffffffffu ? 0xffffffffu : (uint32_t)avail;
+    dos_drive_space(&spc,&t32,&a32);
+    k->ax=(uint16_t)((0xf8u<<8)|(spc&255)); k->bx=(uint16_t)t32; k->cx=512; k->dx=(uint16_t)a32; return 0;
+}
 static int do_space(struct dfv2_ifs *s,struct dfv2_call *k) {
     const struct dfv2_layout *l=layout(s); uint32_t base=lin(l->cds),p=((uint32_t)k->es<<4)+k->di;
     if (p<base || (p-base)%l->cds_stride || (p-base)/l->cds_stride>=l->cds_count) return IFS_CHAIN;
     unsigned g=(p-base)/l->cds_stride;
     if (!(s->owned&(1u<<g))) return IFS_CHAIN;
     int e=view_live(s,g); if (e) return e;
+    if (s->view[g].network) return network_space(s,g,k);
     struct vfs_table *t=use(s,s->view[g].table,0); struct fat_volume *vol=t->vfs->volumes[s->view[g].drive];
     uint64_t bytes; uint32_t cluster;
     if ((e=vfs_free_space(t,s->view[g].drive,&bytes,&cluster))) return e;
@@ -485,6 +501,13 @@ static int drive_query(struct dfv2_ifs *s,struct dfv2_call *k) {
         else if (al==9) { k->ax=0x300; k->dx=s->view[g].network?0x1200:0x200; } /* direct sector I/O prohibited */
         else k->ax&=0xff00;
         return 0;
+    }
+    if (s->view[g].network && ah==0x36) {
+        /* No DPB exists for a redirected drive; 36h asks the redirector. */
+        struct dfv2_call space=*k; struct dos_file_far cds=plus(layout(s)->cds,g*layout(s)->cds_stride);
+        space.es=cds.seg; space.di=cds.off;
+        if ((e=do_space(s,&space))) return e;
+        k->ax=space.ax&255; k->bx=space.dx; k->cx=space.cx; k->dx=space.bx; return 0;
     }
     if ((e=refresh_dpb(s,g,true))) return e;
     struct dos_file_far dp=drive_dpb(s,g);

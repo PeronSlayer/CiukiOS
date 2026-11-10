@@ -36,6 +36,7 @@ static void release(struct np_connection *c)
     if(c->context) c->ops->disconnect(c->context);
     wipe(c,sizeof(*c)); fs_contig_free(c,sizeof(*c));
 }
+static void cache_drop(struct np_router *,unsigned);
 void np_init(struct np_router *r,struct np_host host)
 { memset(r,0,sizeof(*r)); fs_lock_init(&r->lock); r->host=host;r->installed=3;r->bindings=3;r->configuration_generation=1; }
 void np_destroy(struct np_router *r)
@@ -48,6 +49,7 @@ void np_destroy(struct np_router *r)
         fs_contig_free(h,sizeof(*h));
     }
     for(unsigned i=0;i<NP_CONNECTIONS;i++) if(r->connections[i]) release(r->connections[i]);
+    for(unsigned i=0;i<NP_CACHE;i++) if(r->cache[i]) cache_drop(r,i);
     fs_lock_destroy(&r->lock); memset(r,0,sizeof(*r));
 }
 int np_register(struct np_router *r,const struct np_ops *ops,void *ctx)
@@ -136,6 +138,112 @@ static int resolve(struct np_router *r,struct np_identity who,const char *p,char
 }
 int np_resolve(struct np_router *r,struct np_identity who,const char *p,char out[NP_PATH])
 { fs_lock_take(&r->lock); int e=resolve(r,who,p,out); fs_lock_drop(&r->lock); return e; }
+/* ---- fx-bc-nw3 password list ---------------------------------------- */
+static bool cache_name(const char *a,const char *b)
+{
+    for(;;) { unsigned x=(unsigned char)*a++,y=(unsigned char)*b++;
+        if(x=='/')x='\\';if(y=='/')y='\\';if(x>='a'&&x<='z')x-=32;if(y>='a'&&y<='z')y-=32;
+        if(x!=y)return false;if(!x)return true; }
+}
+static struct np_cached *cache_find(struct np_router *r,struct np_identity who,const char *resource,unsigned type)
+{
+    for(unsigned i=0;i<NP_CACHE;i++) {
+        struct np_cached *c=r->cache[i];
+        if(c && c->uid==who.uid && c->session==who.session && (type==NP_CACHE_ANY || c->type==type) && cache_name(c->resource,resource)) return c;
+    }
+    return 0;
+}
+static void cache_drop(struct np_router *r,unsigned i)
+{ wipe(r->cache[i],sizeof(*r->cache[i])); fs_contig_free(r->cache[i],sizeof(*r->cache[i])); r->cache[i]=0; }
+static int cache_save(struct np_router *r,struct np_identity who)
+{
+    if(!r->host.save_cache) return 0;
+    struct np_cached *list=fs_contig_alloc(NP_CACHE*sizeof(*list)); if(!list) return -ENOMEM;
+    unsigned n=0;
+    for(unsigned i=0;i<NP_CACHE;i++) if(r->cache[i] && r->cache[i]->uid==who.uid && r->cache[i]->session==who.session) list[n++]=*r->cache[i];
+    int e=r->host.save_cache(r->host.ctx,who,list,n);
+    wipe(list,NP_CACHE*sizeof(*list)); fs_contig_free(list,NP_CACHE*sizeof(*list)); return e;
+}
+static bool bounded(const char *s,size_t n) { return s && memchr(s,0,n)!=0; }
+static int cache_put(struct np_router *r,struct np_identity who,const char *resource,unsigned type,const char *user,const char *domain,const char *password)
+{
+    if(!who.session || type>255 || !bounded(resource,260) || !resource[0] || !bounded(user,128) || !bounded(domain,128) || !bounded(password,128)) return -EINVAL;
+    struct np_cached *c=cache_find(r,who,resource,type);
+    if(!c) {
+        unsigned slot=NP_CACHE; for(unsigned i=0;i<NP_CACHE;i++) if(!r->cache[i]) { slot=i; break; }
+        if(slot==NP_CACHE) return -ENOSPC;
+        c=fs_contig_alloc(sizeof(*c)); if(!c) return -ENOMEM;
+        r->cache[slot]=c;
+    }
+    memset(c,0,sizeof(*c)); c->uid=who.uid; c->session=who.session; c->type=type;
+    memcpy(c->resource,resource,strlen(resource)+1); memcpy(c->user,user,strlen(user)+1);
+    memcpy(c->domain,domain,strlen(domain)+1); memcpy(c->password,password,strlen(password)+1);
+    if(type==NP_CACHE_NETWORK) for(char *p=c->resource;*p;p++) { if(*p=='/')*p='\\'; if(*p>='a'&&*p<='z')*p=(char)(*p-32); }
+    return 0;
+}
+/* The password list supplies a share's password when nothing else did:
+ * restored maps, implicit UNC access and maps without a password. */
+static void cache_password(struct np_router *r,struct np_connection *c)
+{
+    char root[260]; unsigned n=root_length(c->mapping.target);
+    if(!n || n>=sizeof(root)) return;
+    memcpy(root,c->mapping.target,n); root[n]=0;
+    struct np_cached *e=cache_find(r,c->identity,root,NP_CACHE_NETWORK);
+    if(!e) return;
+    if(!c->mapping.user[0] && !c->mapping.domain[0]) {
+        memcpy(c->mapping.user,e->user,sizeof(e->user)); memcpy(c->mapping.domain,e->domain,sizeof(e->domain));
+    } else if(strcmp(c->mapping.user,e->user) || strcmp(c->mapping.domain,e->domain)) return;
+    memcpy(c->password,e->password,sizeof(c->password));
+}
+int np_cache_unlock(struct np_router *r,struct np_identity who,const struct np_cached *list,unsigned count)
+{
+    if(!who.session || count>NP_CACHE || (count && !list)) return -EINVAL;
+    fs_lock_take(&r->lock); int e=0;
+    for(unsigned i=0;i<NP_CACHE;i++) if(r->cache[i] && r->cache[i]->uid==who.uid && r->cache[i]->session==who.session) cache_drop(r,i);
+    for(unsigned i=0;!e && i<count;i++)
+        e=cache_put(r,who,list[i].resource,list[i].type,list[i].user,list[i].domain,list[i].password);
+    fs_lock_drop(&r->lock); return e;
+}
+int np_cache_set(struct np_router *r,struct np_identity who,const char *resource,unsigned type,const char *user,const char *domain,const char *password)
+{
+    fs_lock_take(&r->lock); int e=cache_put(r,who,resource,type,user?user:"",domain?domain:"",password);
+    if(!e) e=cache_save(r,who);
+    fs_lock_drop(&r->lock); return e;
+}
+int np_cache_get(struct np_router *r,struct np_identity who,const char *resource,unsigned type,char password[128])
+{
+    if(type>255 || !bounded(resource,260)) return -EINVAL;
+    /* The redirector's share passwords never leave the kernel. */
+    if(type==NP_CACHE_NETWORK) return -EACCES;
+    fs_lock_take(&r->lock); struct np_cached *c=cache_find(r,who,resource,type); int e=c ? 0 : -ENOENT;
+    if(c) memcpy(password,c->password,128);
+    fs_lock_drop(&r->lock); return e;
+}
+int np_cache_forget(struct np_router *r,struct np_identity who,const char *resource,unsigned type)
+{
+    if(type>NP_CACHE_ANY || !bounded(resource,260)) return -EINVAL;
+    fs_lock_take(&r->lock); int e=-ENOENT;
+    for(unsigned i=0;i<NP_CACHE;i++) {
+        struct np_cached *c=r->cache[i];
+        if(!c || c->uid!=who.uid || c->session!=who.session || (type!=NP_CACHE_ANY && c->type!=type) || (resource[0] && !cache_name(c->resource,resource))) continue;
+        cache_drop(r,i); e=0;
+    }
+    if(!resource[0] && type==NP_CACHE_ANY) e=0; /* clearing an empty list succeeds */
+    if(!e) e=cache_save(r,who);
+    fs_lock_drop(&r->lock); return e;
+}
+int np_cache_query(struct np_router *r,struct np_identity who,unsigned index,unsigned type,struct np_cached *out)
+{
+    if(!out || type>NP_CACHE_ANY) return -EINVAL;
+    fs_lock_take(&r->lock); int e=-ENOENT;
+    for(unsigned i=0;i<NP_CACHE;i++) {
+        struct np_cached *c=r->cache[i];
+        if(!c || c->uid!=who.uid || c->session!=who.session || (type!=NP_CACHE_ANY && c->type!=type)) continue;
+        if(index--) continue;
+        *out=*c; if(c->type==NP_CACHE_NETWORK) wipe(out->password,sizeof(out->password)); e=0; break;
+    }
+    fs_lock_drop(&r->lock); return e;
+}
 static int ready(struct np_router *r,struct np_connection *c)
 {
     if(r->installed!=3 || !r->bindings)return -ENETDOWN;
@@ -149,6 +257,7 @@ static int ready(struct np_router *r,struct np_connection *c)
             memcpy(c->password,other->password,sizeof(c->password));break;
         }
     }
+    if(!c->password[0] && !(c->mapping.flags&NP_PRINT)) cache_password(r,c);
     if(r->epoch==UINT32_MAX) return -EOVERFLOW;
     c->epoch=++r->epoch;
     return c->ops->connect(c->provider,&c->mapping,c->password,&c->context);
@@ -195,10 +304,12 @@ static int save(struct np_router *r,struct np_identity who,int replace,struct np
 int np_map(struct np_router *r,struct np_identity who,const struct np_mapping *m,const char *password)
 {
     if(!who.session || !m || !memchr(m->target,0,sizeof(m->target)) || !memchr(m->user,0,sizeof(m->user)) ||
-       !memchr(m->domain,0,sizeof(m->domain)) || (m->flags&~(NP_REMEMBER|NP_RESTORE|NP_PRINT)) || (m->letter&&!letter(m->letter)) ||
+       !memchr(m->domain,0,sizeof(m->domain)) || (m->flags&~(NP_REMEMBER|NP_RESTORE|NP_PRINT|NP_SAVE_PASSWORD)) || (m->letter&&!letter(m->letter)) ||
        ((m->flags&NP_PRINT) && (m->letter || (m->flags&(NP_REMEMBER|NP_RESTORE))))) return -EINVAL;
     struct np_mapping *copy=fs_contig_alloc(sizeof(*copy)); if(!copy) return -ENOMEM;
     *copy=*m; copy->letter=(unsigned)letter(copy->letter); int e=canonical(m->target,copy->target);
+    bool keep=(m->flags&NP_SAVE_PASSWORD) && password && *password && !(m->flags&(NP_RESTORE|NP_PRINT));
+    copy->flags&=~NP_SAVE_PASSWORD;
     if(!copy->letter)copy->flags&=NP_PRINT; /* WNet device-less connections are temporary. */
     if(e) { fs_contig_free(copy,sizeof(*copy)); return e; }
     fs_lock_take(&r->lock);
@@ -240,7 +351,15 @@ int np_map(struct np_router *r,struct np_identity who,const struct np_mapping *m
         if(!e && !(info.attributes&16)) e=-ENOTDIR;
     }
     if(!e && (copy->flags&NP_REMEMBER) && !(copy->flags&NP_RESTORE)) e=save(r,who,(int)slot,c);
-    if(!e) { c->mapping.flags&=~NP_RESTORE; r->connections[slot]=c; c=0; }
+    if(!e) { c->mapping.flags&=~NP_RESTORE; r->connections[slot]=c; }
+    if(!e && keep) {
+        /* "Save this password in your password list": only after the server
+         * accepted it. A failed list update does not undo the connection. */
+        char root[260]; unsigned n=root_length(c->mapping.target);
+        if(n && n<sizeof(root)) { memcpy(root,c->mapping.target,n); root[n]=0;
+            if(!cache_put(r,who,root,NP_CACHE_NETWORK,c->mapping.user,c->mapping.domain,c->password)) (void)cache_save(r,who); }
+    }
+    if(!e) c=0;
     if(c) release(c);
     fs_lock_drop(&r->lock); fs_contig_free(copy,sizeof(*copy)); return e;
 }
@@ -305,6 +424,8 @@ void np_logoff(struct np_router *r,struct np_identity who)
 {
     fs_lock_take(&r->lock);
     for(unsigned i=0;i<NP_CONNECTIONS;i++) if(r->connections[i] && same(r->connections[i]->identity,who)) detach(r,i);
+    /* The password list is locked again: its copy leaves memory. */
+    for(unsigned i=0;i<NP_CACHE;i++) if(r->cache[i] && r->cache[i]->uid==who.uid && r->cache[i]->session==who.session) cache_drop(r,i);
     fs_lock_drop(&r->lock);
 }
 static int query(struct np_router *r,struct np_identity who,unsigned index,struct np_mapping *m,bool *connected,bool all)
@@ -464,6 +585,14 @@ static int path_op(struct np_router *r,struct np_identity who,const char *p,stru
 }
 int np_stat(struct np_router *r,struct np_identity who,const char *p,struct np_info *info)
 { return info ? path_op(r,who,p,info,0,0) : -EINVAL; }
+int np_volume(struct np_router *r,struct np_identity who,const char *p,struct np_volume *out)
+{
+    if(!out) return -EINVAL;
+    char *path=fs_contig_alloc(NP_PATH); if(!path) return -ENOMEM;
+    fs_lock_take(&r->lock); struct np_connection *c=0; int e=lookup(r,who,p,&c,path,false);
+    if(!e) e=c->ops->volume ? result(r,c,c->ops->volume(c->context,out)) : -EOPNOTSUPP;
+    fs_lock_drop(&r->lock); fs_contig_free(path,NP_PATH); return e;
+}
 int np_list(struct np_router *r,struct np_identity who,const char *p,np_emit emit,void *arg)
 { return emit ? path_op(r,who,p,0,emit,arg) : -EINVAL; }
 int np_mutate(struct np_router *r,struct np_identity who,unsigned op,const char *a,const char *b,const struct np_info *info)

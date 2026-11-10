@@ -39,16 +39,32 @@ DWORD mpr_control(struct ciuki_network_mapping *q)
         assert(!strcmp(q->target,"\\\\server"));
         if(q->index>=40) { e=-ENOENT;break; }
         snprintf(q->target,sizeof(q->target),"\\\\server\\Share%u",q->index);q->flags=q->index==39?CIUKI_NETWORK_PRINT:0;return 0;
+    case CIUKI_NETWORK_CACHE_SET:e=np_cache_set(router,identity,q->target,q->index,q->user,q->domain,q->password);break;
+    case CIUKI_NETWORK_CACHE_REMOVE:e=np_cache_forget(router,identity,q->target,q->index);break;
     default:abort();
     }
     if(!e&&q->operation==CIUKI_NETWORK_ENUM) {
         q->letter=m.letter;q->flags=m.flags;q->connected=connected;strcpy(q->target,m.target);strcpy(q->user,m.user);strcpy(q->domain,m.domain);
     }memset(q->password,0,sizeof(q->password));return mpr_test_error(e);
 }
+/* fx-bc-nw3: the password-list reads keep the password field. */
+DWORD mpr_cache_get(struct ciuki_network_mapping *q)
+{
+    assert(q->version==CIUKI_NETWORK_VERSION&&q->size==sizeof(*q));int e;
+    if(q->operation==CIUKI_NETWORK_CACHE_GET) { char secret[128];e=np_cache_get(router,identity,q->target,q->index,secret);if(!e)memcpy(q->password,secret,128); }
+    else {
+        assert(q->operation==CIUKI_NETWORK_CACHE_ENUM);struct np_cached c;e=np_cache_query(router,identity,q->index,q->letter,&c);
+        if(!e) { strcpy(q->target,c.resource);strcpy(q->user,c.user);memcpy(q->password,c.password,128);q->index=c.type; }
+    }
+    return mpr_test_error(e);
+}
+static unsigned enumerated;
+static BOOL W32API enumerate(PASSWORD_CACHE_ENTRY *e,DWORD param)
+{ assert(param==77);assert(e->cbResource==9&&!memcmp(e->abResource,"GAME:ROOM",9)&&e->cbPassword==2&&!memcmp(e->abResource+9,"pw",2)&&e->nType==2);enumerated++;return 1; }
 static void wide(const char *s,WCHAR *out) { while(*s)*out++=(uint8_t)*s++;*out=0; }
 int main(void)
 {
-    struct backend b={.occupied=7};struct np_router core;np_init(&core,(struct np_host){&b,occupied,save_provider});router=&core;
+    struct backend b={.occupied=7};struct np_router core;np_init(&core,(struct np_host){&b,occupied,save_provider,0});router=&core;
     assert(!np_register(router,&ops,&b));
     NETRESOURCEA r={.dwType=1,.lpLocalName="Z:",.lpRemoteName="\\\\server\\share"};
     assert(!WNetAddConnection2A(&r,"secret","WORKGROUP\\owner",CONNECT_UPDATE_PROFILE));assert(b.count==1);
@@ -104,8 +120,24 @@ int main(void)
     assert(WNetConnectionDialog((HWND)(uintptr_t)7,1)==~0u&&dialogs==1);
     assert(WNetConnectionDialog(0,2)==87&&dialogs==1);
     NETRESOURCEW interactive={.dwType=1,.lpLocalName=local,.lpRemoteName=target};
-    assert(WNetAddConnection3W((HWND)(uintptr_t)7,&interactive,0,0,CONNECT_INTERACTIVE)==~0u&&dialogs==2);
+    /* fx-bc-nw3: CONNECT_INTERACTIVE connects first and prompts only when
+     * the server refuses; CONNECT_PROMPT always offers the dialog. */
+    assert(WNetAddConnection3W((HWND)(uintptr_t)7,&interactive,0,0,CONNECT_INTERACTIVE)==85&&dialogs==1); /* Z: is assigned: no prompt */
     assert(!WNetCancelConnection2W(local,1,0)&&!b.count);
+    assert(WNetAddConnection3W((HWND)(uintptr_t)7,&interactive,0,0,CONNECT_INTERACTIVE|CONNECT_PROMPT)==~0u&&dialogs==2);
+    b.require_password=1;
+    NETRESOURCEA refused={.dwType=1,.lpRemoteName="\\\\server\\share7"};
+    assert(WNetAddConnection3A((HWND)(uintptr_t)7,&refused,0,0,CONNECT_INTERACTIVE)==~0u&&dialogs==3);
+    b.require_password=0;
+    /* Windows 9x password cache API (Wine pwcache.c semantics). */
+    assert(!WNetCachePassword("GAME:ROOM",9,"pw",2,2,0));
+    char pw[8];unsigned short n=sizeof(pw);assert(!WNetGetCachedPassword("GAME:ROOM",9,pw,&n,2)&&n==2&&!memcmp(pw,"pw",2));
+    n=1;assert(WNetGetCachedPassword("GAME:ROOM",9,pw,&n,2)==234);
+    n=sizeof(pw);assert(WNetGetCachedPassword("GAME:ROOM",9,pw,&n,3)==1223);
+    assert(!WNetEnumCachedPasswords("GAME",4,2,enumerate,77)&&enumerated==1);
+    assert(!WNetEnumCachedPasswords("OTHER",5,2,enumerate,77)&&enumerated==1);
+    assert(!WNetRemoveCachedPassword("GAME:ROOM",9,2));n=sizeof(pw);assert(WNetGetCachedPassword("GAME:ROOM",9,pw,&n,2)==1223);
+    assert(WNetCachePassword("A\0B",3,"pw",2,2,0)==87);
     assert(!WNetAddConnection2A(&r,"secret","WORKGROUP\\owner",CONNECT_REDIRECT));
     count=sizeof(remote);assert(!WNetGetConnectionA("D:",remote,&count));assert(!WNetCancelConnection2A("D:",1,0));
     assert(WNetGetConnectionA("C:",remote,&count)==2250);

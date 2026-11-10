@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
 #include <time.h>
 #include <unistd.h>
 #include "name_wire.h"
@@ -41,13 +43,27 @@ static int exchange(const unsigned char *query,size_t size,const struct sockaddr
 done:
     close(fd);if(error) { errno=error;return -1; }return 0;
 }
-int ciuki_netbios_resolve(const char *name,unsigned suffix,uint32_t *address)
+/* fx-bc-nw3: Windows 98 H-node order (Resource Kit chapter 17, NetBIOS name
+ * resolution): WINS, then broadcast, then LMHOSTS. The kernel NetBIOS engine
+ * owns the WINS servers (DHCP option 44 or explicit), the scope and the name
+ * cache, and answers for local names (CIUKI_NETBIOS_RESOLVE). 0 resolved,
+ * 1 not found there, -1 when the control is unavailable. */
+static int engine_resolve(const char *name,unsigned suffix,uint32_t *address)
 {
-    if(!name || !address || suffix>255) { errno=EINVAL;return -1; }
-    unsigned char query[50];size_t size=cu_nbns_query(query,transaction(),name,suffix);
-    if(!size) { errno=EINVAL;return -1; }
-    FILE *f=fopen("/system/settings/LMHOSTS","r");
-    if(f) { int found=cu_lmhosts_lookup(next_byte,f,name,suffix,address);fclose(f);if(found)return 0; }
+    int fd=open("/dev/net",O_RDONLY|O_CLOEXEC);if(fd<0)return -1;
+    uint32_t found[8]={0};
+    struct ciuki_netbios_ncb q={.version=CIUKI_NETBIOS_VERSION,.size=sizeof(q),.buffer=(uint32_t)(uintptr_t)found,
+                                .length=sizeof(found),.command=CIUKI_NETBIOS_RESOLVE};
+    memset(q.callname,' ',15);
+    for(size_t i=0;name[i];i++) { unsigned c=(unsigned char)name[i];q.callname[i]=(uint8_t)(c>='a' && c<='z'?c-32:c); }
+    q.callname[15]=(uint8_t)suffix;
+    int r=ciuki_devctl(fd,NET_NETBIOS,&q,sizeof(q)),saved=errno;close(fd);
+    if(r<0) { errno=saved;return saved==EINTR?1:-1; }
+    if(!q.retcode && q.length>=4) { *address=found[0];return 0; }
+    return 1;
+}
+static int broadcast_resolve(const unsigned char *query,size_t size,uint32_t *address)
+{
     struct ciuki_net_control c={.size=sizeof(c),.version=1};
     if(ciuki_net_info(CIUKI_NET_INFO_CONFIG,&c,sizeof(c)))return -1;
     unsigned count=c.count;
@@ -58,6 +74,20 @@ int ciuki_netbios_resolve(const char *name,unsigned suffix,uint32_t *address)
         if(!exchange(query,size,&server,1,address,NULL,0))return 0;
         if(errno==EINTR)return -1;
     }
+    return 1;
+}
+int ciuki_netbios_resolve(const char *name,unsigned suffix,uint32_t *address)
+{
+    if(!name || !address || suffix>255) { errno=EINVAL;return -1; }
+    unsigned char query[50];size_t size=cu_nbns_query(query,transaction(),name,suffix);
+    if(!size) { errno=EINVAL;return -1; }
+    int r=engine_resolve(name,suffix,address);
+    if(!r)return 0;
+    if(r<0 && errno==EINTR)return -1;
+    /* Without the kernel engine (an older kernel), broadcast directly. */
+    if(r<0) { r=broadcast_resolve(query,size,address);if(!r)return 0;if(errno==EINTR)return -1; }
+    FILE *f=fopen("/system/settings/LMHOSTS","r");
+    if(f) { int found=cu_lmhosts_lookup(next_byte,f,name,suffix,address);fclose(f);if(found)return 0; }
     errno=EHOSTUNREACH;return -1;
 }
 int ciuki_hosts_reverse4(uint32_t address,char *hostname,size_t cap)

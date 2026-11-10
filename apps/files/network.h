@@ -4,6 +4,9 @@
 #include "model.h"
 struct files_network_request {
     int disconnect, remember, reconnect, query;
+    /* fx-bc-nw3: an unmapped \\server\share asks for its password; remember
+     * then means "Save this password in your password list". */
+    int device_less;
     char drive[4], unc[FM_PATH], user[128], password[128], domain[128];
     char retry[FM_PATH];
 };

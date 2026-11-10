@@ -27,6 +27,9 @@
 #include <ciuki/lpt.h>
 #pragma weak lpt_device_close
 #pragma weak audio_device_close
+/* fx-bc-nw3: a NetBIOS environment belongs to its /dev/net description. */
+void netbios_device_close(struct file_description *);
+#pragma weak netbios_device_close
 #pragma weak px_fat_transaction_locked
 #pragma weak vfs_file_wait_locked
 #pragma weak vfs_turn_take_locked
@@ -140,6 +143,7 @@ int file_description_close(struct file_description *d)
     if (audio_device_close) audio_device_close(d);
     if (com_device_close) com_device_close(d);
     if (lpt_device_close) lpt_device_close(d);
+    if (netbios_device_close && d->node && d->node->kind == PX_NET) netbios_device_close(d);
     /* No namespace/drive reservation while draining speculative transport. */
     cache_stream_close(&d->lock_description.stream);
     if (d->node) {

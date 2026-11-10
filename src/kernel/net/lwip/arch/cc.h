@@ -44,6 +44,9 @@ void ciuki_lwip_seed(uint64_t);
 typedef uintptr_t sys_prot_t;
 struct netif;
 int ciuki_dun_input(struct netif *) __attribute__((weak));
+struct pbuf;
+/* fx-bc-nw3: NetBIOS-over-TCP name/datagram input (netbios_runtime.c). */
+int ciuki_nbt_input(struct pbuf *, struct netif *) __attribute__((weak));
 struct ip4_addr;
 struct netif *ciuki_ip4_route(const struct ip4_addr *) __attribute__((weak));
 struct pbuf;
