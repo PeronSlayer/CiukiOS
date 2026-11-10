@@ -68,3 +68,16 @@ This lane closes DOS-3 after `dos2` (`5c8eff953`, `build/codex/fx-bc-dos2.md`).
   - Sources: Windows 98 Resource Kit "Protected" (read only), and the DOS memory layout of the unified kernel.
 - **Host tests:** a violation fixture that fails on the old code, `--dosvm` green, and the game replays not
   regressed.
+
+## Lane `nw4` (added 2026-11-11 00:32, worktree `../CiukiOS-wt-fx-bc-nw4`, based on `wt/fx-bc-nw3`)
+
+This lane closes FM-36 after `nw3` (`ce28d84d6`, `build/codex/fx-bc-nw3.md`). Remaining work:
+- **Timestamps:** setting creation, access and write timestamps over SMB (`SetFileTime` and DOS 5701h/5705h/
+  5707h on mapped drives and UNC paths), with TRANS2_SET_FILE_INFORMATION / SET_PATH_INFORMATION (NT levels
+  first, then the Windows 9x SMB_INFO_STANDARD fallback).
+- **Memory-mapped files:** keep memory-mapped files on network drives coherent, as Windows 98 does for
+  network files: no oplock-based caching without a lease, and flush and reread at the documented points.
+- **MPR dialog:** add the "Save this password in your password list" check box, wired to the nw3 password
+  list.
+- **Sources:** MS-CIFS, MS-SMB, Wine `kernel32`/`mpr`, Samba.
+- **Host tests:** they must fail on the old code; frames reviewed; ABI rows for any new record.
