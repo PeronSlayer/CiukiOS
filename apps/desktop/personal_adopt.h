@@ -38,7 +38,9 @@ static inline int desk_personal_adopt(const char *user,const char *source)
     if (n<0 || (size_t)n>=sizeof(temporary)) { close(in); return -ENAMETOOLONG; }
     int out=open(temporary,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
     if (out<0) { int e=-errno; close(in); return e; }
-    char block[4096]; int e=0;
+    /* 1 KiB: the helper is inlined into callers under the desktop's 4 KiB
+     * frame limit (-Wframe-larger-than); a migration copies once per user. */
+    char block[1024]; int e=0;
     for (;;) {
         ssize_t got=read(in,block,sizeof(block));
         if (got<0 && errno==EINTR) continue;
