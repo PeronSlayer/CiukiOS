@@ -8958,8 +8958,35 @@ NOTIFY_EVENT (desktop to client): serial, kind (DESK_NOTIFY_ACTION_INVOKED
   4 undefined), key bytes (0..23), key ("default" for the body).
 
 ```c
-DESK_NOTIFY = 106, DESK_NOTIFY_EVENT = 107
+DESK_NOTIFY = 106, DESK_NOTIFY_EVENT = 107,
+```
+
+fx-owned-dialogs (docs/design/owned-windows.md): owned top-level
+windows of a native (v2) client on its own channel, the Windows 98
+DialogBox / MessageBox model (CreateWindowEx with an owner). Header
+byte 3 of every v2 message names the window it concerns: 0 the
+connection's main window, 1..DESK_OWNED_MAX an owned window.
+OWNED_WINDOW (client to desktop, byte 3 = n, 12 or 20 bytes, no fds):
+  owner (0 the main window, 1..DESK_OWNED_MAX an open owned window),
+  style (DESK_V3_MODAL, DESK_V3_CONTEXTHELP, DESK_V3_POPUP for a
+  frameless pop-up), optionally signed x, y: the window's top left in
+  the owner's client coordinates (DialogBox template coordinates),
+  instead of centring it on the owner. It reserves window n, which the
+  client then creates with CREATE_WINDOW (byte 3 = n) and drives with
+  DAMAGE, MOVE, SET_TITLE, SET_CURSOR, TEXT_CARET and CLOSE. The
+  desktop sends that window's CONFIGURE, FOCUS, KEY, MOTION, BUTTON,
+  PING, CLOSE_REQUEST, CLOSED and (DESK_V3_CONTEXTHELP) the empty
+  DESK_V3_HELP of its "?" caption button with byte 3 = n. An owned window has no
+  taskbar button, stays above its owner, is hidden while its owner is
+  minimised, is centred on its owner in the work area when created,
+  and closes with its owner; a modal one disables its owner (input to
+  the owner activates it). A refused window gets CLOSED (byte 3 = n).
+
+```c
+DESK_OWNED_WINDOW = 108
 };
+#define DESK_OWNED_MAX 8u
+#define DESK_OWNED_STYLES (DESK_V3_POPUP|DESK_V3_MODAL|DESK_V3_CONTEXTHELP)
 #define DESK_NOTIFY_HEAD 1u
 #define DESK_NOTIFY_SUMMARY 2u
 #define DESK_NOTIFY_BODY 3u
@@ -9293,6 +9320,12 @@ optional physical DOS_MODE Start in
 ```c
 struct ciuki_desktop_placement placement;
     uint32_t placement_version;
+    uint32_t owned;
+```
+
+fx-owned-dialogs: v2 header byte 3, the owned window (0 the main window)
+
+```c
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 ```
@@ -11000,9 +11033,13 @@ Source: `apps/libdeskui/deskui.h`.
 SPDX-License-Identifier: MIT
 libdeskui: integer-only widget toolkit for CiukiOS desktop clients (f2-31).
 
-One client window per desktop channel (protocol v2). Everything, dialogs
-included, is drawn inside that window's surface. Rendering is a pure
-function of the widget state: equal state gives equal pixels.
+One main window per desktop channel (protocol v2). fx-owned-dialogs: with
+the desktop glue (du_window_open) every dialog is a separate top-level
+window owned by the main window (protocol.h DESK_OWNED_WINDOW, the
+Windows 98 DialogBox / MessageBox model, docs/design/owned-windows.md);
+without it (host renders, embedded uses) the dialog is drawn inside the
+window's surface as before. Rendering is a pure function of the widget
+state: equal state gives equal pixels.
 
 ```c
 #ifndef CIUKI_DESKUI_H
@@ -11861,7 +11898,12 @@ unsigned overlay;
 
 items from this index on are drawn by on_draw (0: none)
 
+fx-owned-dialogs: a modeless dialog (Find, Replace) leaves its owner
+usable; popup: a frameless pop-up (Help pop-ups) whose box is given
+in the owner's client coordinates.
+
 ```c
+int modeless, popup;
 };
 
 struct du_timer { uint64_t deadline, interval; int id, active, repeat; };
@@ -11985,6 +12027,29 @@ const struct du_menu_item *(*submenu)(struct du_ui *, int id, unsigned level, un
     void *submenu_ctx;
     struct du_cascade cascade[DU_SUBMENU_DEPTH];
     unsigned cascades;
+```
+
+fx-owned-dialogs: the dialog in its own owned window. The window glue
+sets dialog_owned; then u->dialog is laid out in that window's client
+coordinates (its frame at -border, -title, outside the canvas) and
+painted on dialog_canvas by du_render_dialog, never on the main canvas.
+dialog_shown: the owned window exists, dialog_view: the toolkit is
+handling that window (its input or paint), dialog_dirty: it needs
+painting, dialog_focused: it is the active window, dialog_serial:
+changes with every new dialog (one window per dialog), dialog_origin:
+where a popup dialog asked to appear in main-window coordinates;
+view_*: the other view's pointer, saved while one view is current;
+popup_in_dialog, help_tip_in_dialog: the open pop-up menu or What's
+This? text belongs to the dialog window.
+
+```c
+int dialog_owned, dialog_shown, dialog_view, dialog_dirty, dialog_focused;
+    unsigned dialog_serial;
+    struct du_canvas dialog_canvas;
+    struct du_rect dialog_origin;
+    int view_mouse_x, view_mouse_y, view_capture, view_hover, view_focused;
+    struct du_canvas view_canvas;
+    int popup_in_dialog, help_tip_in_dialog;
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
@@ -12165,10 +12230,13 @@ replacing its items; closing also measures its previous descendants.
 void du_submenu_reload(struct du_ui *, unsigned level);
 ```
 
-Dialogs: modal panels inside the window. DU_EV_DIALOG reports the
-pressed button index (cancel index for Esc) and the edit text.
+Dialogs: modal dialog windows owned by the main window (fx-owned-dialogs;
+panels inside the window without the desktop glue). DU_EV_DIALOG reports
+the pressed button index (cancel index for Esc) and the edit text.
+du_render_dialog paints an owned dialog window's canvas (the glue's job).
 
 ```c
+void du_render_dialog(struct du_ui *);
 void du_message(struct du_ui *, int id, const char *title, const char *text, int icon,
                 const char *const *buttons, unsigned count, int def, int cancel);
 void du_input_box(struct du_ui *, int id, const char *title, const char *prompt, const char *initial);
@@ -12544,6 +12612,25 @@ notifications (ciuki_notify); NULL ignores them.
 ```c
 void (*notify_event)(struct du_window *, const struct ciuki_notify_event *, void *);
     uint32_t notify_serial;
+```
+
+fx-owned-dialogs: the dialog's owned window (protocol.h
+DESK_OWNED_WINDOW, window 1 of this connection). state: 0 none,
+1 created (waiting for its CONFIGURE), 2 shown, -1 refused by the
+desktop (dialogs are drawn inside the window again); n: its window
+number (1..DESK_OWNED_MAX, a new one per window, so that the CLOSED
+of a closed window never ends its successor); origin: where a pop-up
+was asked to appear in the main window's client coordinates.
+
+```c
+struct du_owned {
+        int state, surface, width, height, damaged, origin_x, origin_y;
+        unsigned n, serial, style, cursor_sent;
+        struct ciuki_surface_info info;
+        uint32_t *pixels, *back;
+        struct du_rect damage, sent_caret;
+        char title[96];
+    } owned;
 };
 enum { DU_SESSION_VETO = 0, DU_SESSION_AGREE = 1, DU_SESSION_ASKING = 2 };
 ```

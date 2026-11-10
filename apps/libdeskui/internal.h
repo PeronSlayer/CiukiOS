@@ -106,4 +106,31 @@ void du_dialog_motion(struct du_ui *);
 void du_dialog_release(struct du_ui *, int button);
 void du_dialog_tick(struct du_ui *);
 uint64_t du_dialog_deadline(const struct du_ui *);
+/* fx-owned-dialogs (docs/design/owned-windows.md). The input or paint at hand
+ * concerns the dialog: always for a dialog drawn inside the window, and for
+ * a dialog in its own owned window only while the toolkit handles that
+ * window (dialog_view). */
+static inline int du_dialog_active(const struct du_ui *u)
+{ return u->dialog.kind && (!u->dialog_shown || u->dialog_view); }
+/* The dialog window's view: its canvas, pointer, active state; and back. A
+ * nested enter is a no-op (returns 0); du_view_leave(u, the result). */
+#define DU_OWNED_MAX 2048
+/* The owned window's client canvas (NULL: the window is gone). */
+void du_dialog_window(struct du_ui *, uint32_t *pixels, int width, int height);
+void du_dialog_shift(struct du_ui *, int dx, int dy);
+void du_dialog_cancel(struct du_ui *);
+int du_view_enter(struct du_ui *);
+void du_view_leave(struct du_ui *, int entered);
+/* Application code (event handler, sheet and accept callbacks) always runs
+ * in the main window's view: its invalidations and canvas are the main
+ * window's even while it handles a dialog window's input. */
+int du_view_main(struct du_ui *);
+void du_view_restore(struct du_ui *, int left);
+#define DU_APP_CALL(u, stmt) do { int du_left_ = du_view_main(u); stmt; du_view_restore((u), du_left_); } while (0)
+/* The widget lives in the dialog (its items). */
+static inline int du_in_dialog(const struct du_ui *u, const struct du_widget *w)
+{ return w >= u->dialog.items && w < u->dialog.items + DU_DIALOG_ITEMS; }
+/* The overlay belongs to the view being painted (owned dialog windows only). */
+static inline int du_overlay_here(const struct du_ui *u, int in_dialog)
+{ return !u->dialog_shown || in_dialog == (u->dialog_view != 0); }
 #endif

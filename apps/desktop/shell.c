@@ -2053,7 +2053,8 @@ static void draw_taskbar(struct desktop *d, struct desk_box clip)
         if (!desk_intersect(button, b, &part)) continue;
         struct du_canvas bc = canvas(d, part);
         struct du_rect r = {button.x + 1, button.y, button.w - 2, button.h};
-        int active = (d->focus == i && !d->clients[i].minimized) != !!d->clients[i].flash;
+        /* fx-owned-dialogs: a task whose dialog is active shows its button pressed. */
+        int active = (desk_task_active(d, i) && !d->clients[i].minimized) != !!d->clients[i].flash;
         int hot=d->sh.hover_target==16+i;
         struct desk_paint p=painter(&bc);
         desk_paint_task(&p,r.x,r.y,r.w,r.h,
@@ -4299,7 +4300,7 @@ void desk_shell_reconcile(struct desktop *d)
         const struct desk_client *c=&d->clients[i];
         if (now.box.w>0) {
             now.icon=client_icon(d,i);
-            now.flags=((d->focus==i && !c->minimized) != !!c->flash ? 1u : 0u)|(d->sh.hover_target==16+i ? 2u : 0u)|(c->minimized ? 4u : 0u)|
+            now.flags=((desk_task_active(d,i) && !c->minimized) != !!c->flash ? 1u : 0u)|(d->sh.hover_target==16+i ? 2u : 0u)|(c->minimized ? 4u : 0u)|
                 (d->sh.taskbar_key && d->sh.task_pick==i ? 8u : 0u);
             snprintf(now.title,sizeof(now.title),"%s",c->closing ? _("Closing...") : c->unresponsive ? _("Not responding") : c->title);
         }
@@ -5609,7 +5610,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
                 d->sh.menu_owner = i;
                 desk_menu_open(d, SH_MENU_TASK, x, bar.y);
             } else if (button == CIUKI_BUTTON_LEFT) {
-                if (d->clients[i].minimized || d->focus == i) desk_minimize(d, i);
+                if (d->clients[i].minimized || desk_task_active(d, i)) desk_minimize(d, i);
                 else desk_focus(d, i);
             }
             break;
@@ -6324,7 +6325,7 @@ static int taskbar_keys(struct desktop *d, int code)
         if (pick == DESK_CLIENTS) { desk_menu_close(d); desk_menu_open(d, SH_MENU_START, 0, 0); d->sh.menus[0].hot = 0; d->sh.start_keyboard = 1; }
         else if (pick >= 0) {
             /* The click on a task button: restore a minimised window, minimise the active one. */
-            if (d->clients[pick].minimized || d->focus == pick) desk_minimize(d, pick);
+            if (d->clients[pick].minimized || desk_task_active(d, pick)) desk_minimize(d, pick);
             else desk_focus(d, pick);
         }
         return 1;

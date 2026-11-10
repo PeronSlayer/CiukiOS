@@ -652,7 +652,15 @@ void du_tip_motion(struct du_ui *u, struct du_widget *under)
     if (under && !u->tip.visible && u->tip.due != UINT64_MAX) u->tip.due = u->now + TIP_INITIAL_NS;   /* only a stationary pointer shows it */
 }
 
+static void tip_tick(struct du_ui *u);
 void du_tip_tick(struct du_ui *u)
+{
+    /* fx-owned-dialogs: a dialog control's tooltip is placed in its window. */
+    int entered=u->tip.w && du_in_dialog(u,u->tip.w) ? du_view_enter(u) : 0;
+    tip_tick(u);
+    du_view_leave(u,entered);
+}
+static void tip_tick(struct du_ui *u)
 {
     /* G15/G15B guards also apply to tooltips armed before the UI changes. */
     if (!tip_allowed(u) || (u->tip.w && u->tip.w->hidden)) { du_tip_hide(u); return; }
@@ -691,6 +699,7 @@ void du_help_tip_show(struct du_ui *u, const char *text)
     if (y < 0) y = 0;
     u->help_tip.box = (struct du_rect){x, y, w, h}; u->help_tip.text = text;
     u->help_tip.visible = u->help_tip.context = 1; u->help_tip.widget = -1; u->help_tip.hide_ns = 0;
+    u->help_tip_in_dialog = u->dialog_view;
     du_invalidate(u, u->help_tip.box);
 }
 
@@ -722,9 +731,13 @@ static void draw_tip(struct du_ui *u)
 void du_draw_overlays(struct du_ui *u)
 {
     struct du_rect clip = u->canvas.clip;
-    draw_combo_list(u); u->canvas.clip = clip;
-    draw_tip(u); u->canvas.clip = clip;
-    draw_help_tip(u); u->canvas.clip = clip;
+    /* fx-owned-dialogs: each overlay is drawn in the window it belongs to. */
+    if (u->combo_open && du_overlay_here(u, du_in_dialog(u, u->combo_open))) draw_combo_list(u);
+    u->canvas.clip = clip;
+    if (!u->tip.w || du_overlay_here(u, du_in_dialog(u, u->tip.w))) draw_tip(u);
+    u->canvas.clip = clip;
+    if (du_overlay_here(u, u->help_tip_in_dialog)) draw_help_tip(u);
+    u->canvas.clip = clip;
 }
 
 /* Clear every pointer into a widget array that is about to disappear. */

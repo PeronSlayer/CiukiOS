@@ -50,6 +50,7 @@ static void embedded_media_failed(const char *argument)
 }
 static void power_target(struct desktop *, uint32_t, const char *, int owned, int w32);
 static void v3_configure(struct desktop *, int);
+static int window_by_id(const struct desktop *, uint32_t);
 static void session_answer(struct desktop *, int, uint32_t, uint32_t);
 static void v3_lease_event(struct desktop *, int, unsigned);
 static int lease_request(struct desktop *, int, const struct desk_packet *);
@@ -221,7 +222,9 @@ void desk_drop_client(struct desktop *d, int i)
     if (!strcmp(c->application,"help")) { d->help_starting=0; d->help_pending[0]=0; memset(d->help_users,0,sizeof(d->help_users)); }
     if (c->version==DESK_V3_VERSION && !c->v3_peer)
         for (unsigned k=0;k<DESK_CLIENTS;k++) if (d->help_users[k]==c->pid) d->help_users[k]=0;
-    if (c->version==DESK_V3_VERSION && !c->v3_peer) {
+    /* fx-owned-dialogs: the owned windows of a native (v2) connection share
+     * its channel as a v3 program's windows do; they go with it. */
+    if (!c->v3_peer) {
         for (int j=0;j<DESK_CLIENTS;j++) if (d->clients[j].v3_peer==(unsigned)i+1) desk_drop_client(d,j);
     }
     if (d->v3_lease_window==c->window_id && c->window_id) desk_v3_revoke(d);
@@ -377,11 +380,41 @@ static void v3_refill(struct desktop *d, int pi)
     }
     if (!p->v3_over_count && p->v3_busy) v3_set_busy(d,pi,0);
 }
+/* fx-owned-dialogs: a message for a v2 owned window travels on its anchor's
+ * channel with the window's number in header byte 3 (protocol.h). Under
+ * backpressure its state replies stay pending on the owned slot (desk_flush
+ * of the anchor retries them) and lost input resynchronises the client. */
+static void owned_queue(struct desktop *d, int i, const struct ciuki_message *m)
+{
+    struct desk_client *c=&d->clients[i], *a=&d->clients[c->v3_peer-1];
+    unsigned op=m->data[1];
+    int committed=op==DESK_CONFIGURE && c->minor && desk_get32(m->data+16);
+    if (a->channel<0) { queued_attachments_close(d,m); return; }
+    if (a->tx_count==DESK_TX_MAX || a->v3_over_count) {
+        if (op==DESK_CONFIGURE) { if (committed) c->commit_pending=1; else c->configure_pending=1; }
+        else if (op==DESK_FOCUS) c->focus_pending=1;
+        else if (op==DESK_CLOSE_REQUEST || op==DESK_CLOSED) c->close_pending=1;
+        else if (op==DESK_KEY || op==DESK_BUTTON || op==DESK_MOTION) a->resync_pending=1;
+        queued_attachments_close(d,m); return;
+    }
+    if (op==DESK_CONFIGURE) { if (committed) c->commit_pending=0; else c->configure_pending=0; }
+    if (!a->tx_count) a->v3_progress_ns=d->now_ns;
+    struct ciuki_message *q=&a->tx[(a->tx_head+a->tx_count++)%DESK_TX_MAX];
+    *q=*m; q->data[0]=(uint8_t)c->version; q->data[2]=(uint8_t)c->minor; q->data[3]=(uint8_t)c->owned_sub;
+}
+int desk_owned_slot(const struct desktop *d, int anchor, unsigned n)
+{
+    if (anchor<0 || anchor>=DESK_CLIENTS || !n) return -1;
+    for (int k=0;k<DESK_CLIENTS;k++)
+        if (d->clients[k].owned_sub==n && d->clients[k].v3_peer==(unsigned)anchor+1 && d->clients[k].channel>=0) return k;
+    return -1;
+}
 void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
 {
     if (i < 0 || i >= DESK_CLIENTS) { queued_attachments_close(d,m); return; }
     struct desk_client *c = &d->clients[i];
     if (c->channel < 0) { queued_attachments_close(d,m); return; }
+    if (c->owned_sub && c->v3_peer && c->version!=DESK_V3_VERSION) { owned_queue(d,i,m); return; }
     if (c->version==DESK_V3_VERSION) {
         struct ciuki_message wire=*m;
         if (m->data[0]!=DESK_V3_VERSION) {
@@ -433,7 +466,7 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
     if (m->data[1] == DESK_CONFIGURE && (m->length == 20 || m->length == 40) && !desk_get32(m->data + 16)) {
         for (unsigned k = 0; k < c->tx_count; k++) {
             struct ciuki_message *q = &c->tx[(c->tx_head + k) % DESK_TX_MAX];
-            if (q->data[1] == DESK_CONFIGURE && q->length == m->length && !desk_get32(q->data + 16)) {
+            if (q->data[1] == DESK_CONFIGURE && q->length == m->length && !q->data[3] && !desk_get32(q->data + 16)) {
                 *q = *m; q->data[0] = (uint8_t)c->version; q->data[2] = (uint8_t)c->minor;
                 c->configure_pending = 0; return;
             }
@@ -447,7 +480,7 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
             desk_get32(m->data+16)==CIUKI_INPUT_MOTION && c->tx_count) {
             unsigned last=(c->tx_head+c->tx_count-1)%DESK_TX_MAX;
             struct ciuki_message *q=&c->tx[last];
-            if (q->data[1] == DESK_MOTION && q->length==44 &&
+            if (q->data[1] == DESK_MOTION && q->length==44 && !q->data[3] &&
                 desk_get32(q->data+16)==CIUKI_INPUT_MOTION) {
                 *q=*m; q->data[0]=(uint8_t)c->version; q->data[2]=(uint8_t)c->minor;
                 return;
@@ -511,13 +544,15 @@ void desk_flush(struct desktop *d, int i)
          * two windows can share the receiving thread, so a late UNFOCUS
          * could otherwise withdraw that thread's newer FOCUS. */
         int external_focus=d->focus>=0 && d->clients[d->focus].channel>=0;
+        /* fx-owned-dialogs: the window a v2 message names (header byte 3). */
+        int target=message->data[0]!=DESK_V3_VERSION && message->data[3] ? desk_owned_slot(d,i,message->data[3]) : i;
         if (message->data[1] == DESK_FOCUS && message->length == 8) {
             if (!desk_get32(message->data+4)) {
                 if (!external_focus) flags |= CIUKI_CHANNEL_UNFOCUS;
             }
-            else if (i==d->focus) flags |= CIUKI_CHANNEL_FOCUS;
+            else if (target==d->focus) flags |= CIUKI_CHANNEL_FOCUS;
         }
-        if (i == d->focus && message->length == 44 &&
+        if (target == d->focus && message->length == 44 &&
             (message->data[1] == DESK_KEY || message->data[1] == DESK_BUTTON || message->data[1] == DESK_MOTION) &&
             desk_get32(message->data+16) != CIUKI_INPUT_RESYNC)
             flags |= CIUKI_CHANNEL_INPUT;
@@ -568,19 +603,24 @@ void desk_flush(struct desktop *d, int i)
     }
     if (c->channel>=0 && c->gfx_reply_pending && c->tx_count<DESK_TX_MAX)
         desk_gfx_complete(d,i,c->gfx_result,c->gfx_completed_ns,c->gfx_next_ns);
-    if (c->channel >= 0 && !c->tx_count) {
+    /* fx-owned-dialogs: the owned windows' retried state replies follow
+     * their anchor's (they share its channel and transmit ring). */
+    for (int k=-1; k<DESK_CLIENTS && c->channel>=0 && !c->tx_count; k++) {
+        int j=k<0 ? i : k;
+        if (k>=0 && (!d->clients[k].owned_sub || d->clients[k].v3_peer!=(unsigned)i+1)) continue;
+        struct desk_client *w=&d->clients[j];
         struct ciuki_message m;
-        if (c->commit_pending) { c->commit_pending = 0; configure(d, i, 1); }
-        if (c->configure_pending) {
-            c->configure_pending=0; configure(d,i,!c->minor || !c->resize_serial);
+        if (w->commit_pending) { w->commit_pending = 0; configure(d, j, 1); }
+        if (w->configure_pending) {
+            w->configure_pending=0; configure(d,j,!w->minor || !w->resize_serial);
         }
-        if (c->focus_pending) {
-            desk_message(&m,DESK_FOCUS,8); desk_put32(m.data+4,(uint32_t)(d->focus==i));
-            c->focus_pending=0; desk_queue(d,i,&m);
+        if (w->focus_pending) {
+            desk_message(&m,DESK_FOCUS,8); desk_put32(m.data+4,(uint32_t)(d->focus==j));
+            w->focus_pending=0; desk_queue(d,j,&m);
         }
-        if (c->close_pending) {
-            desk_message(&m,c->version>=DESK_SHELL_VERSION ? DESK_CLOSE_REQUEST : DESK_CLOSED,4);
-            c->close_pending=0; desk_queue(d,i,&m);
+        if (w->close_pending) {
+            desk_message(&m,w->version>=DESK_SHELL_VERSION ? DESK_CLOSE_REQUEST : DESK_CLOSED,4);
+            w->close_pending=0; desk_queue(d,j,&m);
         }
     }
     if (c->channel >= 0 && c->tx_count<DESK_TX_MAX && c->resync_pending) {
@@ -914,18 +954,21 @@ void desk_gfx_complete(struct desktop *d, int i, int result, uint64_t completed,
 }
 static void input_state(struct desktop *, int, uint32_t);
 static int input_setting(struct desktop *, const struct desk_packet *);
+static void owned_receive(struct desktop *, int, const struct ciuki_message *);
 void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
 {
     if (m->length && m->data[0]==DESK_V3_VERSION) { (void)desk_v3_receive(d,i,m); return; }
     struct desk_client *c = &d->clients[i];
     if (c->version==DESK_V3_VERSION) { close_attachments(d,m,-1); desk_drop_client(d,i); return; }
+    /* fx-owned-dialogs: header byte 3 names an owned window of this connection. */
+    if (m->length>=4 && m->data[3] && !c->owned_sub) { owned_receive(d,i,m); return; }
     struct desk_packet p;
     struct ciuki_surface_info s = c->info;
     int create = m->length >= 4 && (m->data[1] == DESK_CREATE_WINDOW || m->data[1] == DESK_DAMAGE || m->data[1]==DESK_GFX_FRAME) && m->fd_count == 1;
     int info_ok = !create || !d->ops.info(m->fds[0], &s);
     uint32_t swap= (m->length==68 || m->length==84) && m->data[1]==DESK_GFX_FRAME ? desk_get32(m->data+64) :
         m->length==24 && m->data[1]==DESK_DAMAGE ? desk_get32(m->data+20) : 0;
-    if (c->channel < 0 || !info_ok || !desk_parse(m, 1, &s, &p) ||
+    if (c->channel < 0 || !info_ok || !desk_parse(m, 1, &s, &p) || p.owned!=c->owned_sub ||
         !m->sender_pid || (c->pid && c->pid != m->sender_pid) ||
         (c->hello && (c->version != m->data[0] || c->minor != m->data[2])) ||
         (!c->hello && p.opcode != DESK_HELLO) ||
@@ -943,7 +986,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         struct ciuki_message closed;
         desk_message(&closed, DESK_CLOSED, 4);
         if (c->version==DESK_SHELL_VERSION) closed.data[0]=DESK_SHELL_VERSION;
-        closed.data[2]=(uint8_t)c->minor;
+        closed.data[2]=(uint8_t)c->minor; closed.data[3]=(uint8_t)c->owned_sub;
         if (c->channel >= 0) d->ops.send(c->channel, &closed, DONTWAIT);
         desk_drop_client(d, i);
         return;
@@ -1083,8 +1126,19 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         c->window_id = d->next_window_id;
         memcpy(c->title, p.title, sizeof(c->title));
         c->frame = desk_frame(s.width, s.height, 0, DESK_BAR);
-        unsigned slot=d->cascade++%8;
-        desk_move(d, i, 20 + (int)slot * 18, DESK_BAR + 20 + (int)slot * 18);
+        if ((c->v3_style&3)==DESK_V3_POPUP) c->frame=(struct desk_box){0,DESK_BAR,(int32_t)s.width,(int32_t)s.height};
+        if (c->owned_sub) {
+            /* fx-owned-dialogs: centred on its owner, inside the work area
+             * (DS_CENTER keeps a dialog in the work area); hidden while an
+             * owner in its chain is minimised. */
+            struct desk_box f=desk_owned_place(d,i);
+            desk_move(d,i,f.x,f.y);
+            for (int k=window_by_id(d,c->owner_id), n=0; k>=0 && n<DESK_CLIENTS; k=window_by_id(d,d->clients[k].owner_id), n++)
+                if (d->clients[k].minimized) { c->minimized=1; c->owner_hidden=1; break; }
+        } else {
+            unsigned slot=d->cascade++%8;
+            desk_move(d, i, 20 + (int)slot * 18, DESK_BAR + 20 + (int)slot * 18);
+        }
         desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
         if(c->minor!=DESK_PLACEMENT_MINOR) configure(d,i,1);
         if (c->awaiting_frame) c->window_ns=client_clock(d);
@@ -1093,8 +1147,10 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
          * is (DESK_V3 path); the activation closes an open Start menu
          * (desk_focus) instead of leaving the menu above the new window. */
         if (desk_web_client(c) || desk_autoplay_present_blocked(d,c)) desk_background(d,i);
-        else desk_focus(d, i);
-        if (p.placement_version) {
+        else if (!c->minimized) desk_focus(d, i);
+        if (c->owned_sub) {
+            /* No placement tail, Run state or power target: the owner has them. */
+        } else if (p.placement_version) {
             desk_move(d,i,p.placement.normal_x,p.placement.normal_y);
             if (p.placement.show&CIUKI_DESKTOP_MAXIMIZED) desk_zoom(d,i);
             if (p.placement.show&CIUKI_DESKTOP_MINIMIZED) desk_minimize(d,i);
@@ -1115,7 +1171,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         if (d->tasks_test && d->tasks_stage == 3 && c->pid == d->tasks_demo_pid) {
             d->tasks_stage = 4; d->tasks_demo_window = c->window_id;
         }
-        if (d->power.state) {
+        if (d->power.state && !c->owned_sub) {
             power_target(d,c->pid,c->title,0,c->version==DESK_V3_VERSION && c->v3_win32_hwnd);
             desk_request_close(d,i);
         }
@@ -1274,7 +1330,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
     case DESK_CLOSE:
         desk_message(&reply, DESK_CLOSED, 4);
         if (c->version==DESK_SHELL_VERSION) reply.data[0]=DESK_SHELL_VERSION;
-        reply.data[2]=(uint8_t)c->minor;
+        reply.data[2]=(uint8_t)c->minor; reply.data[3]=(uint8_t)c->owned_sub;
         d->ops.send(c->channel, &reply, DONTWAIT);
         desk_drop_client(d, i);
         break;
@@ -1719,6 +1775,7 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
 {
     d->now_ns = now;
     desk_saver_tick(d);
+    desk_modal_alert_tick(d);   /* fx-owned-dialogs */
     if (d->v3_lease_poll) d->v3_lease_poll(d);
     if (d->v3_lease_state==2) desk_v3_revoke(d);
     v3_restore_poll(d,now);
@@ -1812,21 +1869,150 @@ void desk_shell_enable(struct desktop *d)
     desk_shell_apply(d);
     desk_damage_add(&d->damage,(struct desk_box){0,0,(int32_t)d->width,(int32_t)d->height},d->width,d->height);
 }
+/* ---- fx-owned-dialogs: owned windows of native (v2) clients ------------
+ * Windows 98 model (docs/design/owned-windows.md): CreateWindowEx with an
+ * owner; DialogBox and MessageBox create owned windows. */
+static void owned_refuse(struct desktop *d, int anchor, unsigned n, const char *why)
+{
+    struct desk_client *a=&d->clients[anchor]; struct ciuki_message m;
+    fprintf(stderr,"[desktop] owned window refused pid=%u window=%u n=%u: %s\n",a->pid,a->window_id,n,why);
+    desk_message(&m,DESK_CLOSED,4); m.data[0]=DESK_SHELL_VERSION; m.data[2]=(uint8_t)a->minor; m.data[3]=(uint8_t)n;
+    desk_queue(d,anchor,&m);
+}
+static void owned_receive(struct desktop *d, int i, const struct ciuki_message *m)
+{
+    struct desk_client *a=&d->clients[i];
+    unsigned n=m->data[3];
+    struct desk_packet p;
+    /* Only the authenticated connection of a created native window may own
+     * windows; anything else is the protocol error it was before. */
+    if (a->channel<0 || a->v3_peer || !a->hello || a->version!=DESK_SHELL_VERSION || !a->window ||
+        !m->sender_pid || (a->pid && a->pid!=m->sender_pid) || m->data[0]!=DESK_SHELL_VERSION ||
+        m->data[2]!=a->minor || n>DESK_OWNED_MAX) {
+        close_attachments(d,m,-1); desk_drop_client(d,i); return;
+    }
+    int k=desk_owned_slot(d,i,n);
+    if (m->data[1]!=DESK_OWNED_WINDOW) {
+        /* A window the desktop already closed (its owner went, it was
+         * refused): its late traffic is dropped alone. */
+        if (k<0) { close_attachments(d,m,-1); return; }
+        desk_receive(d,k,m);
+        return;
+    }
+    if (!desk_parse(m,1,NULL,&p)) { close_attachments(d,m,-1); desk_drop_client(d,i); return; }
+    if (k>=0) { owned_refuse(d,i,n,"in use"); return; }   /* l10n-ignore: diagnostic record */
+    int owner=p.index ? desk_owned_slot(d,i,p.index) : i;
+    if (owner<0 || !d->clients[owner].window) { owned_refuse(d,i,n,"no owner"); return; }   /* l10n-ignore: diagnostic record */
+    int slot=-1;
+    for (int j=0;j<DESK_CLIENTS;j++) if (d->clients[j].channel<0 && !d->clients[j].internal) { slot=j; break; }
+    int tier=DESK_SLOT_PROGRAM;
+    if (slot>=0 && !desk_slot_available(d,DESK_SLOT_PROGRAM)) {
+        /* As a v3 prompt: the modal prompt of a program being closed may
+         * take the emergency slot (review P2-6). */
+        if ((p.style&DESK_V3_MODAL) && process_being_closed(d,a->pid) && desk_slot_available(d,DESK_SLOT_PROMPT)) tier=DESK_SLOT_PROMPT;
+        else { slot=-1; slot_refused(d,"owned window",a->pid); }   /* l10n-ignore: diagnostic record */
+    }
+    if (slot<0) { owned_refuse(d,i,n,"no slot"); return; }   /* l10n-ignore: diagnostic record */
+    struct desk_client *c=&d->clients[slot]; memset(c,0,sizeof(*c));
+    c->slot_tier=tier; c->channel=a->channel; c->surface=-1;
+    c->hello=1; c->version=a->version; c->minor=a->minor; c->pid=a->pid;
+    c->v3_peer=(unsigned)i+1; c->owned_sub=n;
+    c->owner_id=d->clients[owner].window_id;
+    c->v3_style=p.style|(d->clients[owner].v3_style&DESK_V3_TOPMOST);
+    c->owned_at=(int)p.flags; c->owned_x=p.x; c->owned_y=p.y;
+    c->launch_origin=a->launch_origin;
+    memcpy(c->application,a->application,sizeof(c->application));
+    memcpy(c->image,a->image,sizeof(c->image));
+}
+struct desk_box desk_owned_place(const struct desktop *d, int i)
+{
+    const struct desk_client *c=&d->clients[i];
+    struct desk_box f=c->frame, work=desk_work_area(d);
+    int owner=window_by_id(d,c->owner_id);
+    struct desk_box o=owner>=0 && !d->clients[owner].minimized ? d->clients[owner].frame : work;
+    if (c->owned_at && owner>=0) {
+        struct desk_box content=desk_content(&d->clients[owner]);
+        f.x=content.x+c->owned_x; f.y=content.y+c->owned_y;
+    } else { f.x=o.x+(o.w-f.w)/2; f.y=o.y+(o.h-f.h)/2; }
+    if (f.x+f.w>work.x+work.w) f.x=work.x+work.w-f.w;
+    if (f.y+f.h>work.y+work.h) f.y=work.y+work.h-f.h;
+    if (f.x<work.x) f.x=work.x;
+    if (f.y<work.y) f.y=work.y;
+    return f;
+}
+/* "An owned window is hidden when its owner is minimized"; restoring the
+ * owner shows them again. Hidden windows are not told (Win32 owned popups
+ * keep their own show state); the whole chain follows. */
+void desk_owned_show(struct desktop *d, int i, int show)
+{
+    if (i<0 || i>=DESK_CLIENTS || !d->clients[i].window_id) return;
+    uint32_t id=d->clients[i].window_id;
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        struct desk_client *c=&d->clients[k];
+        if (!c->window || c->owner_id!=id || k==i) continue;
+        if (!show && !c->minimized) { c->minimized=1; c->owner_hidden=1; }
+        else if (show && c->owner_hidden) { c->minimized=0; c->owner_hidden=0; }
+        else continue;
+        desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
+        desk_owned_show(d,k,show);
+    }
+}
+static int owner_root(const struct desktop *d, int i)
+{
+    for (unsigned n=0; i>=0 && n<DESK_CLIENTS && d->clients[i].owner_id; n++) {
+        int o=window_by_id(d,d->clients[i].owner_id);
+        if (o<0) break;
+        i=o;
+    }
+    return i;
+}
+/* The task a window belongs to is active: it or a window it owns has the focus. */
+int desk_task_active(const struct desktop *d, int i)
+{ return i>=0 && d->focus>=0 && owner_root(d,d->focus)==i; }
+void desk_modal_alert(struct desktop *d, int modal)
+{
+    if (modal<0 || modal>=DESK_CLIENTS || !d->clients[modal].window) return;
+    struct desk_client *c=&d->clients[modal];
+    desk_sound(d,SOUND_INFORMATION);   /* MessageBeep(MB_OK): the default beep */
+    c->alert_flashes=6; c->alert_ns=d->now_ns+DESK_ALERT_FLASH_NS; c->flash=1;
+    desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
+}
+void desk_modal_alert_tick(struct desktop *d)
+{
+    for (int i=0;i<DESK_CLIENTS;i++) {
+        struct desk_client *c=&d->clients[i];
+        if (!c->alert_flashes || d->now_ns<c->alert_ns) continue;
+        if (!c->window) { c->alert_flashes=0; continue; }
+        c->alert_flashes--; c->flash=c->alert_flashes&1; c->alert_ns=d->now_ns+DESK_ALERT_FLASH_NS;
+        if (!c->alert_flashes) c->flash=0;
+        desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
+    }
+}
+uint64_t desk_modal_alert_deadline(const struct desktop *d)
+{
+    uint64_t next=UINT64_MAX;
+    for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].alert_flashes && d->clients[i].alert_ns<next) next=d->clients[i].alert_ns;
+    return next;
+}
 void desk_minimize(struct desktop *d, int i)
 {
     if (!d->shell || i<0 || i>=DESK_CLIENTS || !d->clients[i].window) return;
     struct desk_client *c = &d->clients[i];
     int modal=desk_modal_target(d,i);
-    if (modal!=i) { desk_focus(d,modal); return; }
+    /* fx-owned-dialogs: an inactive task with a modal dialog is brought
+     * forward (its dialog takes the focus); the active one minimises with
+     * every window it owns, as a taskbar click does on Windows 98. */
+    if (modal!=i && !desk_task_active(d,i)) { desk_focus(d,modal); return; }
     if (c->owner_id) return;
     if(d->drag==i && d->geometry_outline) desk_geometry_end(d,1);
     struct desk_box from=c->minimized ? desk_task_button(d,i) : c->frame;
     desk_sound(d,c->minimized ? SOUND_RESTORE : SOUND_MINIMISE);
-    if (c->minimized) { c->minimized=0; desk_focus(d,i); }
+    if (c->minimized) { c->minimized=0; desk_owned_show(d,i,1); desk_focus(d,i); }
     else {
         c->minimized=1;
-        if (d->drag==i) d->drag=-1;
-        if (d->focus==i) {
+        if (d->drag>=0 && owner_root(d,d->drag)==i) d->drag=-1;
+        desk_owned_show(d,i,0);
+        if (d->focus>=0 && d->clients[d->focus].minimized) {
             int next=desk_next_window(d,i,c->pid,c->application);
             desk_focus(d,next);
         }
@@ -2012,12 +2198,15 @@ int desk_minimize_all(struct desktop *d)
     int mark[DESK_CLIENTS], n=0;
     for (int i=0;i<DESK_CLIENTS;i++) { mark[i]=desk_minimizable(d,i); n+=mark[i]; }
     if (!n) return 0;
-    /* Native dialogs owned by a window that goes to the taskbar follow it. */
-    for (int i=0;i<DESK_CLIENTS;i++) {
-        const struct desk_client *c=&d->clients[i];
-        if (c->window && !c->minimized && c->owner_id && c->internal && c->version!=DESK_V3_VERSION) {
+    /* Every window owned by a window that goes to the taskbar follows it
+     * (fx-owned-dialogs: native and Win32 dialogs too, whole chains). */
+    for (int changed=1; changed; ) {
+        changed=0;
+        for (int i=0;i<DESK_CLIENTS;i++) {
+            const struct desk_client *c=&d->clients[i];
+            if (mark[i] || !c->window || c->minimized || !c->owner_id) continue;
             int owner=window_by_id(d,c->owner_id);
-            if (owner>=0 && mark[owner]==1) mark[i]=2;
+            if (owner>=0 && mark[owner]) { mark[i]=2; changed=1; }
         }
     }
     arrange_save(d,DESK_ARRANGE_MINIMIZE_ALL);
@@ -2026,6 +2215,7 @@ int desk_minimize_all(struct desktop *d)
         struct desk_client *c=&d->clients[i];
         c->minimized=1;
         desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
+        if (mark[i]==2) { c->owner_hidden=1; continue; }   /* hidden with its owner, not told */
         if (c->version==DESK_V3_VERSION) v3_configure(d,i);
         else if (c->minor==DESK_PLACEMENT_MINOR) configure(d,i,1);
     }
@@ -2056,6 +2246,7 @@ int desk_arrange_undo(struct desktop *d)
             if (c->minimized && !s->minimized) {
                 c->minimized=0;
                 desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
+                if (c->owner_hidden) { c->owner_hidden=0; continue; }
                 if (c->version==DESK_V3_VERSION) v3_configure(d,i);
                 else if (c->minor==DESK_PLACEMENT_MINOR) configure(d,i,1);
             }
@@ -2351,8 +2542,10 @@ void desk_context_help(struct desktop *d, int index)
 {
     if (index<0 || index>=DESK_CLIENTS || !d->clients[index].window) return;
     struct desk_client *c=&d->clients[index]; struct ciuki_message m;
-    if (c->version!=DESK_V3_VERSION || !(c->v3_style&DESK_V3_CONTEXTHELP)) return;
-    desk_v3_message(&m,DESK_V3_HELP,0,0,c->v3_id,c->v3_generation);
+    if (!(c->v3_style&DESK_V3_CONTEXTHELP)) return;
+    if (c->version==DESK_V3_VERSION) desk_v3_message(&m,DESK_V3_HELP,0,0,c->v3_id,c->v3_generation);
+    else if (c->owned_sub) desk_message(&m,DESK_V3_HELP,4);   /* fx-owned-dialogs: byte 3 added by desk_queue */
+    else return;
     desk_queue(d,index,&m);
 }
 int desk_help_argument(const char *argument)
@@ -3484,7 +3677,8 @@ void desk_v3_restack(struct desktop *d)
     for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].window) {
         list[n++]=k;
         if (d->clients[k].version==DESK_V3_VERSION) v3=1;
-        if (d->clients[k].version==DESK_V3_VERSION || d->clients[k].v3_style&DESK_V3_TOPMOST || d->clients[k].internal) any=1;
+        if (d->clients[k].version==DESK_V3_VERSION || d->clients[k].v3_style&DESK_V3_TOPMOST || d->clients[k].internal ||
+            d->clients[k].owner_id) any=1;
     }
     if (!any) return;
     if (d->shell) list[n++]=DESK_CLIENTS;

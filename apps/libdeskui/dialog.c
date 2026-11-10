@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MIT
- * Modal dialogs drawn inside the client window: message box, input box,
- * file open/save and progress with Cancel. */
+ * Dialogs: message box, input box, file open/save, progress with Cancel,
+ * property sheets and forms. fx-owned-dialogs: with the desktop glue each is
+ * a separate top-level window owned by the main window (the Windows 98
+ * DialogBox model, docs/design/owned-windows.md), laid out in that window's
+ * client coordinates; without it, a panel drawn inside the client window. */
 #include "internal.h"
 #include "l10n.h"
 #include "../desktop/profile.h"
@@ -39,6 +42,8 @@ struct du_dialog_places {
 };
 static void dialog_damage(struct du_ui *u)
 {
+    /* fx-owned-dialogs: an owned dialog never paints on the main canvas. */
+    if (u->dialog_owned) { u->dialog_dirty=1; return; }
     struct du_rect box=u->dialog.box;
     if (box.w<=0 || box.h<=0) return;
     int s=desk_theme->shadow_size;
@@ -240,6 +245,7 @@ static void begin(struct du_ui *u, enum du_dialog_kind kind, int id, const char 
     release(u);
     memset(d, 0, sizeof(*d));
     d->kind = kind; d->id = id; d->capture = -1;
+    u->dialog_serial++;   /* fx-owned-dialogs: a new dialog is a new owned window */
     snprintf(d->title, sizeof(d->title), "%s", title ? title : "");
     snprintf(d->text, sizeof(d->text), "%s", text ? text : "");
     du_menu_close(u);
@@ -250,6 +256,19 @@ static void begin(struct du_ui *u, enum du_dialog_kind kind, int id, const char 
 static void place(struct du_ui *u, int w, int h)
 {
     struct du_dialog *d = &u->dialog;
+    if (u->dialog_owned) {
+        /* fx-owned-dialogs: its own window, whose frame (title bar and
+         * borders, drawn by the desktop) lies outside the client canvas; the
+         * desktop centres it on the owner inside the work area. */
+        int b = DESK_FRAME_BORDER, t = DESK_FRAME_TITLE;
+        if (w > DU_OWNED_MAX) w = DU_OWNED_MAX;
+        if (h > DU_OWNED_MAX) h = DU_OWNED_MAX;
+        if (w < 2 * b + 1) w = 2 * b + 1;
+        if (h < t + b + 1) h = t + b + 1;
+        d->box = (struct du_rect){-b, -t, w, h};
+        dialog_damage(u);
+        return;
+    }
     if (w > u->canvas.width - 8) w = u->canvas.width - 8;
     if (h > u->canvas.height - 8) h = u->canvas.height - 8;
     dialog_damage(u);
@@ -300,7 +319,7 @@ void du_message(struct du_ui *u, int id, const char *title, const char *text, in
         else snprintf(label,sizeof(label),"%s",buttons[i]);
         item(d, i, DU_BUTTON, ID_BUTTON - (int)i, label);
     }
-    int w,h; du_message_size(d->text,icon,count,u->canvas.width-8,&w,&h);
+    int w,h; du_message_size(d->text,icon,count,u->dialog_owned ? 480 : u->canvas.width-8,&w,&h);
     place(u, w, DESK_FRAME_TITLE + h + 3);
     button_row(d, count, d->box.y + d->box.h - 3 - 10 - BTN_H);
 }
@@ -347,7 +366,7 @@ void du_progress(struct du_ui *u, int id, const char *title, const char *text, u
     int tw, lines; measure(d->text, &tw, &lines);
     if (lines < 3) lines = 3;
     int height = 3 + TITLE_H + 12 + lines * LINE_H + 8 + 16 + 14 + BTN_H + 10 + 3;
-    if (height > u->canvas.height - 8) height = u->canvas.height - 8;
+    if (!u->dialog_owned && height > u->canvas.height - 8) height = u->canvas.height - 8;
     if (fresh || d->box.h != height) {
         place(u, lines > 3 ? 460 : 360, height);
         d->items[1].box = (struct du_rect){d->box.x + 14, d->box.y + d->box.h - 3 - 10 - BTN_H - 14 - 16, d->box.w - 28, 16};
@@ -358,7 +377,8 @@ void du_progress(struct du_ui *u, int id, const char *title, const char *text, u
     d->items[1].value = (int)(value > 0x7fffffffu ? 0x7fffffffu : value);
     d->items[1].total = (int)(total > 0x7fffffffu ? 0x7fffffffu : total);
     /* Keep full invalidation and merge any pending bounded repaint. */
-    if (changed) {
+    if (changed && u->dialog_owned) u->dialog_dirty = 1;
+    else if (changed) {
         if (!u->dirty) u->dirty = 2;
         else if (u->dirty==3) du_invalidate(u,d->box);
     }
@@ -829,7 +849,9 @@ static int file_result(struct du_ui *u, const char *path);
 static void finish(struct du_ui *u, int index)
 {
     struct du_dialog *d = &u->dialog;
-    if (d->accept && d->accept(u, index, d->accept_ctx)) { dialog_damage(u); return; }
+    int kept = 0;
+    if (d->accept) DU_APP_CALL(u, kept = d->accept(u, index, d->accept_ctx));
+    if (kept) { dialog_damage(u); return; }
     char text[DU_TEXT_MAX] = "";
     if (d->kind == DU_DLG_INPUT) snprintf(text, sizeof(text), "%s", d->items[2].text);
     if ((d->kind == DU_DLG_OPEN || d->kind == DU_DLG_SAVE) && index == 0) {
@@ -1223,7 +1245,7 @@ static void process(struct du_ui *u)
     memcpy(pending, d->pending, sizeof(pending)); d->pending_count = 0;
     for (unsigned k = 0; k < n && d->kind; k++) {
         struct du_event *e = &pending[k];
-        if (d->sheet && d->changed) d->changed(u, e, d->sheet_ctx);
+        if (d->sheet && d->changed) DU_APP_CALL(u, d->changed(u, e, d->sheet_ctx));
         if (d->on_event && d->on_event(u, e)) continue;
         int file = d->kind == DU_DLG_OPEN || d->kind == DU_DLG_SAVE;
         if (e->type == DU_EV_ACTIVATE && e->id <= ID_BUTTON && e->id > ID_BUTTON - 4) {
@@ -1426,7 +1448,7 @@ void du_dialog_key(struct du_ui *u, unsigned code)
         struct du_widget *tabs = &d->items[3];
         if (tabs->count) {
             tabs->active = (tabs->active + ((u->modifiers & DU_SHIFT) ? tabs->count - 1 : 1)) % tabs->count;
-            if (d->changed) d->changed(u, &(struct du_event){.type=DU_EV_SELECT, .id=ID_BAR, .index=(int)tabs->active}, d->sheet_ctx);
+            if (d->changed) DU_APP_CALL(u, d->changed(u, &(struct du_event){.type=DU_EV_SELECT, .id=ID_BAR, .index=(int)tabs->active}, d->sheet_ctx));
             dialog_damage(u);
         }
         return;
@@ -1593,17 +1615,19 @@ void du_draw_dialog(struct du_ui *u)
     struct du_canvas *c = &u->canvas;
     struct du_rect b = d->box;
     const struct desk_theme *t = desk_theme;
-    if (t->shadow_size) du_shadow(c, b, t->shadow_size);
-    /* The frame of every window (theme.c desk_paint_frame): same title bar,
-     * height, close button, outline and corners; a modal dialog has only
-     * the close button (it cannot be minimised or rolled up on its own). */
-    struct du_rect v = du_intersection(c->clip, (struct du_rect){0, 0, c->width, c->height});
-    struct desk_paint p = {c->pixels, c->width, c->height, v.x, v.y, v.w, v.h};
-    struct desk_frame_style style = {.title = d->title, .active = u->focused_window, .buttons = DESK_TB_CLOSE,
-                                     .hot = d->close_hot && du_contains(close_box(d), u->mouse_x, u->mouse_y) ? DESK_TB_CLOSE : 0};
-    if (d->help_button) style.buttons |= DESK_TB_HELP;
-    if (d->help_button && d->help_hot) style.hot = DESK_TB_HELP;
-    desk_paint_frame(&p, b.x, b.y, b.w, b.h, &style);
+    if (!u->dialog_view) {   /* fx-owned-dialogs: an owned window's frame is the desktop's */
+        if (t->shadow_size) du_shadow(c, b, t->shadow_size);
+        /* The frame of every window (theme.c desk_paint_frame): same title bar,
+         * height, close button, outline and corners; a modal dialog has only
+         * the close button (it cannot be minimised or rolled up on its own). */
+        struct du_rect v = du_intersection(c->clip, (struct du_rect){0, 0, c->width, c->height});
+        struct desk_paint p = {c->pixels, c->width, c->height, v.x, v.y, v.w, v.h};
+        struct desk_frame_style style = {.title = d->title, .active = u->focused_window, .buttons = DESK_TB_CLOSE,
+                                         .hot = d->close_hot && du_contains(close_box(d), u->mouse_x, u->mouse_y) ? DESK_TB_CLOSE : 0};
+        if (d->help_button) style.buttons |= DESK_TB_HELP;
+        if (d->help_button && d->help_hot) style.hot = DESK_TB_HELP;
+        desk_paint_frame(&p, b.x, b.y, b.w, b.h, &style);
+    }
     int top = body_y(d);
     if (d->kind == DU_DLG_MESSAGE) {
         int ix = b.x + 16, tx = ix + (d->icon ? 46 : 0);
@@ -1638,4 +1662,71 @@ void du_draw_dialog(struct du_ui *u)
     }
     if (d->on_draw) { struct du_rect keep = c->clip; d->on_draw(u); c->clip = keep; }
     desk_theme=saved;
+}
+
+/* ---- fx-owned-dialogs: the dialog's own window ----
+ * Windows 98 (docs/design/owned-windows.md): DialogBox, MessageBox,
+ * PropertySheet and the common dialogs create top-level windows owned by
+ * the calling window. The window glue (client.c) creates that window for
+ * u->dialog and calls du_dialog_window with its client canvas; the toolkit
+ * then handles the window's input and paint in the dialog's view. */
+void du_dialog_window(struct du_ui *u, uint32_t *pixels, int width, int height)
+{
+    if (u->dialog_view) du_view_leave(u, 1);
+    if (!pixels) {
+        if (u->popup && u->popup_in_dialog) du_menu_close(u);
+        u->popup_in_dialog = 0;
+        u->dialog_shown = 0; u->dialog_dirty = 0; u->dialog_focused = 0;
+        u->dialog_canvas = (struct du_canvas){0};
+        return;
+    }
+    u->dialog_canvas = (struct du_canvas){pixels, width, height, {0, 0, width, height}};
+    u->dialog_shown = 1; u->dialog_dirty = 1; u->dialog_focused = 0;
+    u->view_mouse_x = u->view_mouse_y = -1; u->view_capture = u->view_hover = -1;
+}
+/* Move the dialog and its controls by (dx, dy): an owned dialog that has to
+ * be drawn inside the window after all (the desktop refused its window). */
+void du_dialog_shift(struct du_ui *u, int dx, int dy)
+{
+    struct du_dialog *d = &u->dialog;
+    d->box.x += dx; d->box.y += dy;
+    for (unsigned i = 0; i < d->count && i < DU_DIALOG_ITEMS; i++) { d->items[i].box.x += dx; d->items[i].box.y += dy; }
+}
+int du_view_enter(struct du_ui *u)
+{
+    if (!u->dialog_shown || u->dialog_view) return 0;
+    struct du_canvas c = u->canvas; u->canvas = u->dialog_canvas; u->view_canvas = c;
+    int x = u->mouse_x, y = u->mouse_y; u->mouse_x = u->view_mouse_x; u->mouse_y = u->view_mouse_y; u->view_mouse_x = x; u->view_mouse_y = y;
+    int capture = u->capture, hover = u->hover; u->capture = u->view_capture; u->hover = u->view_hover;
+    u->view_capture = capture; u->view_hover = hover;
+    u->view_focused = u->focused_window; u->focused_window = u->dialog_focused;
+    u->dialog_view = 1;
+    return 1;
+}
+void du_view_leave(struct du_ui *u, int entered)
+{
+    if (!entered || !u->dialog_view) return;
+    u->dialog_canvas = u->canvas; u->canvas = u->view_canvas;
+    int x = u->mouse_x, y = u->mouse_y; u->mouse_x = u->view_mouse_x; u->mouse_y = u->view_mouse_y; u->view_mouse_x = x; u->view_mouse_y = y;
+    int capture = u->capture, hover = u->hover; u->capture = u->view_capture; u->hover = u->view_hover;
+    u->view_capture = capture; u->view_hover = hover;
+    u->dialog_focused = u->focused_window; u->focused_window = u->view_focused;
+    u->dialog_view = 0;
+}
+int du_view_main(struct du_ui *u)
+{
+    if (!u->dialog_view) return 0;
+    du_view_leave(u, 1);
+    return 1;
+}
+void du_view_restore(struct du_ui *u, int left)
+{ if (left) (void)du_view_enter(u); }
+/* The dialog window's Close (caption button, Alt+F4, the desktop's close):
+ * as its close button inside the window, IDCANCEL (WM_CLOSE of a dialog). */
+void du_dialog_cancel(struct du_ui *u)
+{
+    struct du_dialog *d = &u->dialog;
+    if (!d->kind) return;
+    if (!d->count && d->on_draw) { du_dialog_close(u); return; }
+    finish(u, d->cancel);
 }

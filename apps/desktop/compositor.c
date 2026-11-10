@@ -159,7 +159,9 @@ struct desk_box desk_close_box(const struct desk_client *c) { return title_box(c
  * paint_frame: not the Platinum pinstripes); a click on it opens the window menu. */
 struct desk_box desk_caption_icon_box(const struct desktop *d, const struct desk_client *c)
 {
-    if (!d->shell || !c->window || (c->v3_style&3)==DESK_V3_POPUP || desk_theme->title_style==DESK_TITLE_PINSTRIPE || c->frame.w<56)
+    /* fx-owned-dialogs: a native dialog window (DS_MODALFRAME) has no caption icon. */
+    if (!d->shell || !c->window || (c->v3_style&3)==DESK_V3_POPUP || desk_theme->title_style==DESK_TITLE_PINSTRIPE || c->frame.w<56 ||
+        c->owned_sub)
         return (struct desk_box){0};
     return (struct desk_box){c->frame.x+6,c->frame.y+4,16,16};
 }
@@ -801,7 +803,7 @@ static struct desk_frame_style frame_style(struct desktop *d, int i)
     unsigned hot=code && (code-1)/4==i ? 1u<<((code-1)%4) : 0;
     return (struct desk_frame_style){
         .title=c->closing ? _("Closing...") : c->unresponsive ? _("Not responding") : c->title,
-        .icon=desk_shell_window_icon ? desk_shell_window_icon(d,i,16) : NULL,
+        .icon=desk_shell_window_icon && !c->owned_sub ? desk_shell_window_icon(d,i,16) : NULL,
         .active=((i==d->focus) != !!c->flash) && !c->unresponsive, .alert=c->unresponsive, .collapsed=c->collapsed, .maximized=c->zoomed,
         .buttons=(c->v3_style&DESK_V3_CONTEXTHELP) && (c->v3_style&3)==DESK_V3_OVERLAPPED ? DESK_TB_CLOSE|DESK_TB_HELP :
             d->shell && !c->owner_id && (c->v3_style&3)!=DESK_V3_TOOL ? DESK_TB_CLOSE|DESK_TB_MINIMIZE|(desk_can_zoom(c) ? DESK_TB_COLLAPSE : 0) : DESK_TB_CLOSE,

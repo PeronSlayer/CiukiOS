@@ -154,6 +154,18 @@ struct desk_client {
     uint32_t v3_icon16[256], v3_icon32[1024];
     unsigned v3_icon_mask;
     uint32_t owner_id;           /* shell modal owner, stable across slot reuse */
+    /* fx-owned-dialogs: owned_sub is the v2 owned window number (protocol.h
+     * DESK_OWNED_WINDOW, header byte 3) of a slot that shares its anchor's
+     * channel (v3_peer); owner_hidden: hidden because an owner in its chain
+     * is minimised (Windows: owned windows are hidden with their owner);
+     * alert_flashes/alert_ns: caption flashes left after a click on the
+     * disabled owner of this modal window, and the next toggle. */
+    unsigned owned_sub;
+    int owner_hidden;
+    int owned_at;                 /* the window asked for owned_x/y in its owner's client area */
+    int32_t owned_x, owned_y;
+    unsigned alert_flashes;
+    uint64_t alert_ns;
     uint32_t v3_limits[4];       /* G4: WM_GETMINMAXINFO track sizes (min w/h, max w/h), 0 default */
     void *console_view; /* private desktop-owned Win32 console presentation */
     int minimized, internal, closing, program;   /* internal: DESK_INTERNAL_* kind; program: 1 Files, 2 CiukNote, 3 Control Panel */
@@ -239,15 +251,17 @@ static inline int desk_can_zoom(const struct desk_client *c)
 { return c->resizable || (c->dosbox && c->minor==DESK_PLACEMENT_MINOR); }
 static inline int desk_task_visible(const struct desk_client *c)
 {
-    return c->window && !desk_web_client(c) && (c->version!=DESK_V3_VERSION ||
-        ((c->v3_style&3)!=DESK_V3_TOOL && !c->owner_id && c->minimized!=2));
+    /* fx-owned-dialogs: the shell buttons unowned windows only (Win32, native
+     * dialog windows and the shell's own message boxes owned by a program). */
+    return c->window && !desk_web_client(c) && !c->owner_id && !c->owned_sub && (c->version!=DESK_V3_VERSION ||
+        ((c->v3_style&3)!=DESK_V3_TOOL && c->minimized!=2));
 }
 /* fx-acc10: a client the liveness PING covers. desk_tick sends PINGs and
  * desktop_pause_ns takes PING deadlines from exactly this set; a hidden
  * window (minimized==2) has neither, as fx-q3shortcut decided. */
 static inline int desk_ping_tracked(const struct desk_client *c)
 {
-    return c->channel>=0 && c->hello && c->minimized!=2 &&
+    return c->channel>=0 && c->hello && c->minimized!=2 && !c->owned_sub &&
         (c->version!=DESK_V3_VERSION || c->window);
 }
 struct desk_ops {
@@ -1050,6 +1064,20 @@ void desk_flush(struct desktop *, int index);
 void desk_heartbeat(struct desktop *, uint64_t now_ns);
 void desk_focus(struct desktop *, int index);
 int desk_modal_target(const struct desktop *, int index);
+/* fx-owned-dialogs: the slot of v2 owned window n of anchor slot a, or -1;
+ * an owned window's initial place (centred on its owner, in the work area);
+ * hide (minimised owner) or show again the windows owned by slot i. */
+int desk_owned_slot(const struct desktop *, int anchor, unsigned n);
+struct desk_box desk_owned_place(const struct desktop *, int index);
+void desk_owned_show(struct desktop *, int index, int show);
+/* Windows 98: a click on a window disabled by its modal dialog beeps and
+ * flashes the dialog's caption (WM_SETCURSOR HTERROR, FlashWindow). */
+void desk_modal_alert(struct desktop *, int modal);
+void desk_modal_alert_tick(struct desktop *);
+uint64_t desk_modal_alert_deadline(const struct desktop *);
+#define DESK_ALERT_FLASH_NS 70000000ull
+/* The task (root owner) of slot i is active: i or a window it owns has the focus. */
+int desk_task_active(const struct desktop *, int index);
 /* fx-acc1: "[desktop] window pid= window= owner= modal= state= title=" once
  * per title or visibility change of a program window (v3), also in quiet
  * boots (input.c). state: shown, minimized, hidden or closed. */

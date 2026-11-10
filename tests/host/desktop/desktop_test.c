@@ -333,7 +333,8 @@ static void test_resize_protocol(void)
         bad=m;bad.data[2]=0;assert(!desk_parse(&bad,client,&s,&p));
         bad=m;bad.data[0]=1;assert(!desk_parse(&bad,client,&s,&p));
         bad=m;bad.data[2]=3;assert(!desk_parse(&bad,client,&s,&p));
-        bad=m;bad.data[3]=1;assert(!desk_parse(&bad,client,&s,&p));
+        /* fx-owned-dialogs: byte 3 names an owned window (1..DESK_OWNED_MAX) only. */
+        bad=m;bad.data[3]=DESK_OWNED_MAX+1;assert(!desk_parse(&bad,client,&s,&p));
         bad=m;bad.fd_count=client?0:1;assert(!desk_parse(&bad,client,&s,&p));
         bad=m;bad.data[255]=1;assert(!desk_parse(&bad,client,&s,&p));
     }
