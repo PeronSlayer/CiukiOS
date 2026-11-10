@@ -139,6 +139,16 @@ class Deploy:
             self.step("stage", result=st.get("result", staged.returncode), reason=st.get("reason", staged.stderr.strip()[:120]))
             if staged.returncode != 0:
                 return self.finish(False, f"staging refused: {st.get('reason', staged.stderr.strip())}")
+            # The staged copy holds every byte: overwrite the uploaded package with
+            # an empty file (the remote shell has no delete) so its space is free
+            # for the apply and the next package of a split update.
+            empty = DEPLOY_DIR / "empty.cup"
+            empty.write_bytes(b"")
+            try:
+                self.scp(empty, remote)
+                self.step("package-freed", remote=remote)
+            except subprocess.CalledProcessError:
+                self.step("package-freed", remote=remote, result="failed")
             # 3. reboot and wait
             # The machine restarts under the session, so the command never
             # returns: a dropped connection or a timeout here is the expected

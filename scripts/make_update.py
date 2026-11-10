@@ -181,6 +181,27 @@ def base_files(base: Path) -> tuple[dict[str, tuple[str, int]], str | None]:
     raise SystemExit("make_update: --base is a build-manifest.json or a ciukios.img")
 
 
+def defer_files(image: Path, new_files, old_files, defer, overrides):
+    """A split update (2026-11-10, img34 base: a 106 MB package does not fit
+    the 512 MiB system volume, whose staging needs the package plus twice its
+    payload free): paths under a --defer prefix keep their base record, and
+    SFC.LST is regenerated for that intermediate file set (the identity)."""
+    prefixes = tuple(d.casefold() for d in defer)
+    sfc_key = next(p for p in new_files if p.casefold() == "/system/sfc.lst")
+    image_sfc = mcopy_out(image, sfc_key)
+    if sfc_list_text(new_files).encode("ascii") != image_sfc:
+        raise SystemExit("make_update: --defer needs sfc_list_text to reproduce the image's SFC.LST")
+    fold_old = {p.casefold(): p for p in old_files}
+    result = {p: r for p, r in new_files.items() if not p.casefold().startswith(prefixes)}
+    for folded, path in fold_old.items():
+        if folded.startswith(prefixes) and folded not in IDENTITY_LAST:
+            result[path] = old_files[path]
+    text = sfc_list_text(result).encode("ascii")
+    result[sfc_key] = (sha256_bytes(text), len(text))
+    overrides[sfc_key] = text
+    return result
+
+
 def manifest_text(version: str, base_image: str, base_identity: str, target_identity: str, entries) -> str:
     created = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     lines = [f"cup=1", f"version={version}", f"created={created}", f"base_image_sha256={base_image}",
@@ -215,13 +236,17 @@ def verify(manifest: bytes, signature: bytes, pub: Path) -> bool:
 
 
 def build_package(image: Path, base: Path, out: Path | None, key: Path, base_image_override: str | None,
-                  pub: Path = PUBLIC_PEM, version: str | None = None, allow_same: bool = False) -> Path:
+                  pub: Path = PUBLIC_PEM, version: str | None = None, allow_same: bool = False,
+                  defer: tuple[str, ...] = (), state_out: Path | None = None) -> Path:
     manifest_path = image.parent / "build-manifest.json"
     manifest = json.loads(manifest_path.read_text())
     if manifest.get("image") and manifest.get("image_sha256"):
         pass
     new_files = manifest_files(manifest)
     old_files, base_image = base_files(base)
+    overrides: dict[str, bytes] = {}
+    if defer:
+        new_files = defer_files(image, new_files, old_files, defer, overrides)
     if base_image_override:
         base_image = base_image_override
     base_image = base_image or "unknown"
@@ -267,11 +292,17 @@ def build_package(image: Path, base: Path, out: Path | None, key: Path, base_ima
         for action, size, digest, path in entries:
             if action == "remove":
                 continue
-            data = mcopy_out(image, path)
+            data = overrides[path] if path in overrides else mcopy_out(image, path)
             if len(data) != size or sha256_bytes(data) != digest:
                 raise SystemExit(f"make_update: {path} in the image differs from its manifest record")
             stream.write(data)
     temp.replace(out)
+    if state_out:
+        # The installed file set after this package: the --base of the next
+        # package of a split update (--defer).
+        state_out.write_text(json.dumps({"image_sha256": base_image, "payloads": [
+            {"path": path, "sha256": digest, "size": size} for path, (digest, size) in sorted(new_files.items())]},
+            indent=1) + "\n")
     print(f"{out} files={len(entries)} payload={payload_bytes} base_identity={base_identity} target_identity={target_identity} "
           f"base_image={base_image} sha256={sha256_bytes(out.read_bytes())}")
     return out
@@ -369,6 +400,8 @@ def main(argv=None):
     b.add_argument("--base-image-sha256", help="the SHA-256 of the installed base image when the base manifest lacks it")
     b.add_argument("--version")
     b.add_argument("--allow-same-identity", action="store_true", help="tests: package a build against itself")
+    b.add_argument("--defer", action="append", default=[], help="split update: keep the base version of paths under this prefix")
+    b.add_argument("--state-out", help="split update: write the installed file set after this package (the next --base)")
     i = sub.add_parser("inspect")
     i.add_argument("package")
     i.add_argument("--pub", default=str(PUBLIC_PEM))
@@ -381,7 +414,8 @@ def main(argv=None):
         keygen(args)
     elif args.command == "build":
         build_package(Path(args.image), Path(args.base), Path(args.out) if args.out else None, Path(args.key),
-                      args.base_image_sha256, Path(args.pub), args.version, args.allow_same_identity)
+                      args.base_image_sha256, Path(args.pub), args.version, args.allow_same_identity,
+                      tuple(args.defer), Path(args.state_out) if args.state_out else None)
     elif args.command == "inspect":
         return inspect(args)
     elif args.command == "serve":
