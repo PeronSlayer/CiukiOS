@@ -597,6 +597,10 @@ static void dos_video_frame(unsigned available,unsigned zoom)
     if (available) {
         if (available==2) { d.commands=stretch_info; d.batch=stretch_batch; d.fence=stretch_fence; }
         d.accel=service; desk_accel_reset(&d,55);
+        /* img34: the first frame of a display generation is one full CPU
+         * present (it tells the kernel a desktop frame is on screen); the
+         * accelerated transport is measured from the next frame on. */
+        redraw(); copies=window_copies=fills=uploads=cursor_moves=stretches=0; uploaded_pixels=0;
     }
     int i=window_new(10,20,640,480,40,40);
     uint32_t *pixels=(uint32_t *)d.clients[i].pixels;

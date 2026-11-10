@@ -2020,7 +2020,13 @@ static void vram_reset(struct desktop *d)
 }
 void desk_accel_reset(struct desktop *d, uint32_t generation)
 {
-    if (d->accel_generation && generation!=d->accel_generation) d->restore_cpu_frame=1;
+    /* img34 (T23 netlog): the first frame of every display generation, the
+     * very first one included, is one full CPU present. Accelerated frames
+     * never reach the kernel's present path, so without it the kernel never
+     * saw a desktop frame: no Last Known Good completion, no pager start, no
+     * entropy/DOS-image milestones, and the trial boot watchdog panicked a
+     * working desktop after 300 s. */
+    if (generation!=d->accel_generation) d->restore_cpu_frame=1;
     d->scanout_valid=0; d->move_damage.count=0;
     d->hw_cursor=0; d->cursor_dirty=1; d->copy_pending=0;
     /* f2-96: a new generation follows a stopped engine (fbdev_change_begin)
