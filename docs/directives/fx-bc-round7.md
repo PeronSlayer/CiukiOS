@@ -81,3 +81,20 @@ This lane closes FM-36 after `nw3` (`ce28d84d6`, `build/codex/fx-bc-nw3.md`). Re
   list.
 - **Sources:** MS-CIFS, MS-SMB, Wine `kernel32`/`mpr`, Samba.
 - **Host tests:** they must fail on the old code; frames reviewed; ABI rows for any new record.
+
+## Lane `nw5` (added 2026-11-11 06:20, worktree `../CiukiOS-wt-fx-bc-nw5`)
+
+Rows NW-8 (browser) and NW-11 (Dial-Up). Their remaining text:
+
+- **NW-8, the remaining features:**
+  - the broader IE Internet Options (the Windows 98 IE 5 tabs and settings the row lists as missing);
+  - HTTP authentication beyond Basic: Digest (RFC 7616/2617) and NTLM, as IE 5 offers them for intranet sites;
+  - cross-process JavaScript WindowProxy and named-window targeting (`window.open(url, name)` and
+    `target=name` reaching an existing browser window in another process).
+  - Sources: NetSurf upstream, the RFCs, MS-NLMP, and the IE 5 documentation.
+- **NW-11, the Dial-Up Server:** answering incoming calls with the PPP server role that nw2 put in place.
+  This means the Windows 98 Dial-Up Server UI (Allow caller access, password, server type), modem answer,
+  and authentication.
+- **For both rows:** host tests that fail on the old code, reviewed frames, i686 builds, ABI rows for new
+  records, and an inventory update. No QEMU, no image builds, no commits, no helper agents. Report in
+  `build/codex/fx-bc-nw5.md`.
