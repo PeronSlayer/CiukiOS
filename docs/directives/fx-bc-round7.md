@@ -236,3 +236,26 @@ monitors WM-19, and OS uninstall BT-15.
   frames, use Italian and English strings, build for i686, add ABI rows, and update the inventory. No QEMU,
   no image builds, no commits, no helper agents. Report in `build/codex/fx-bc-<lane>.md`. If your context
   gets tight, stop at a clean boundary and write a handover.
+
+## Lane `q3gate` (added 2026-11-11 18:00, worktree `../CiukiOS-wt-fx-bc-q3gate`)
+
+The acc-t23 item 2 sustained-play gate (`docs/design/win32-play-gate.md`) cannot pass for the Quake III demo.
+The private plan now exists (`legacy/local/win32-play/workloads.json` in the integration worktree, private,
+never tracked), and its validator run found four code gaps:
+1. **Provider set:** `acceptance_census.Resolver` must accept the staged `builtin-store.json` with a fallback
+   to the base provider folder, as the image builder's `win32_payloads` builds the image. Today it resolves
+   ole32 against the generated placeholder, not the Wine ole32 in the image.
+2. **Intro path:** a per-record, explicit way to declare the intro path not applicable when the title decodes
+   its intro inside the game (RoQ). Keep "missing is not_run" for every declared path.
+3. **Coverage classification:** classify the exports that are really implemented in the image so they stop
+   counting as unresolved: ntdll forwards, wsock32 ordinals, Wine ole32 Co*, opengl32 wgl*, gdi32
+   SwapBuffers/SetPixelFormat/DescribePixelFormat, user32 CloseWindow and the kernel32 entries listed in the
+   lead's notes. Each one must be verified against the real export and implementation; nothing is promoted
+   blindly.
+4. **Capture case:** an `f5:win32-play` suite case with a mastered fixture of the installed demo tree. Its
+   payload identity must match the plan's `payload_sha256`, so the lead can produce `play-11-serial.log` and
+   `play-11-identity.json` on the same image as acceptance.
+
+Rules: host tests that fail on the old code, no QEMU, no image builds, no commits, no helper agents. No title
+names, media or private paths in tracked files: use generic IDs as the contract requires. Report in
+`build/codex/fx-bc-q3gate.md`, with the exact QEMU commands for the lead.
