@@ -4,8 +4,8 @@
 #include "internal.h"
 #include <w32/controls.h>
 #include <w32/ui_language.h>
-enum { DRIVE=101,FOLDER,USER,PASSWORD,REMEMBER,STATUS,BROWSE,FINISHED=0x8061 };
-struct sheet { HWND window;BOOL disconnect,busy,browsing,restoring;DWORD flags,result;HANDLE worker;char drive[4],target[1040],user[256],password[128];
+enum { DRIVE=101,FOLDER,USER,PASSWORD,REMEMBER,STATUS,BROWSE,SAVE,FINISHED=0x8061 };
+struct sheet { HWND window;BOOL disconnect,busy,browsing,restoring,save;DWORD flags,result;HANDLE worker;char drive[4],target[1040],user[256],password[128];
     char **resources;unsigned resource_count,resource_capacity; };
 static void free_resources(struct sheet *s)
 { for(unsigned i=0;i<s->resource_count;i++)mpr_free(s->resources[i]);mpr_free(s->resources);s->resources=0;s->resource_count=s->resource_capacity=0; }
@@ -48,8 +48,8 @@ static unsigned control(uint8_t *p,unsigned at,unsigned id,unsigned klass,DWORD 
 }
 static void template(uint8_t *p,BOOL disconnect)
 {
-    put32(p,WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_CENTER);put16(p+8,disconnect?5:14);
-    put16(p+14,300);put16(p+16,disconnect?94:202);
+    put32(p,WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_CENTER);put16(p+8,disconnect?5:15);
+    put16(p+14,300);put16(p+16,disconnect?94:218);
     unsigned at=text(p,22,disconnect?W32_TEXT("Disconnect Network Drive","Disconnetti unit\xe0 di rete"):W32_TEXT("Map Network Drive","Connetti unit\xe0 di rete"));
     at=control(p,at,200,0x82,0,10,14,50,12,W32_TEXT("Drive:","Unit\xe0:"));
     at=control(p,at,DRIVE,0x81,WS_TABSTOP|0x800000,65,12,48,14,"");
@@ -62,9 +62,13 @@ static void template(uint8_t *p,BOOL disconnect)
         at=control(p,at,203,0x82,0,10,90,50,12,"Password:");
         at=control(p,at,PASSWORD,0x81,WS_TABSTOP|0x800000|0x80|0x20,65,88,222,14,"");
         at=control(p,at,REMEMBER,0x80,WS_TABSTOP|BS_AUTOCHECKBOX,65,112,222,14,W32_TEXT("Reconnect at logon","Riconnetti all'accesso"));
-        at=control(p,at,204,0x82,0,65,132,222,12,W32_TEXT("Example: \\\\computer\\share","Esempio: \\\\computer\\condivisione"));
+        /* fx-bc-nw4: Windows 98 "Enter Network Password" box; the kernel
+         * keeps the password in the user's list once the server accepts it. */
+        at=control(p,at,SAVE,0x80,WS_TABSTOP|BS_AUTOCHECKBOX,65,128,222,14,
+            W32_TEXT("Save this password in your password list","Salva questa password nell'elenco password"));
+        at=control(p,at,204,0x82,0,65,148,222,12,W32_TEXT("Example: \\\\computer\\share","Esempio: \\\\computer\\condivisione"));
     }
-    int bottom=disconnect?50:156;
+    int bottom=disconnect?50:172;
     at=control(p,at,STATUS,0x82,0,10,bottom,278,16,"");
     at=control(p,at,IDOK,0x80,WS_TABSTOP|BS_DEFPUSHBUTTON,170,bottom+22,56,16,"OK");
     (void)control(p,at,IDCANCEL,0x80,WS_TABSTOP,232,bottom+22,56,16,W32_TEXT("Cancel","Annulla"));
@@ -76,7 +80,7 @@ static DWORD W32API connect_worker(void *arg)
     else if(s->disconnect)s->result=WNetCancelConnection2A(s->drive,CONNECT_UPDATE_PROFILE,0);
     else {
         NETRESOURCEA resource={.dwType=RESOURCETYPE_DISK,.lpLocalName=s->drive,.lpRemoteName=s->target};
-        s->result=WNetAddConnection2A(&resource,s->password,s->user,s->flags&~(CONNECT_INTERACTIVE|CONNECT_PROMPT));
+        s->result=mpr_add_connection(&resource,s->password,s->user,s->flags&~(CONNECT_INTERACTIVE|CONNECT_PROMPT),s->save);
     }
     mpr_erase(s->password,sizeof(s->password));PostMessageA(s->window,FINISHED,0,0);return 0;
 }
@@ -89,6 +93,7 @@ static intptr_t W32API procedure(HWND h,UINT message,WPARAM w,LPARAM l)
             SetDlgItemTextA(h,FOLDER,s->target);SetDlgItemTextA(h,USER,s->user);
             SendDlgItemMessageA(h,FOLDER,CB_LIMITTEXT,1039,0);SendDlgItemMessageA(h,USER,0xc5,255,0);
             SendDlgItemMessageA(h,PASSWORD,0xc5,127,0);CheckDlgButton(h,REMEMBER,!!(s->flags&CONNECT_UPDATE_PROFILE));
+            CheckDlgButton(h,SAVE,1); /* checked, as the Windows 98 password box and Files */
         }SendDlgItemMessageA(h,DRIVE,0xc5,2,0);
         if(s->restoring) { EnableWindow(GetDlgItem(h,DRIVE),0);EnableWindow(GetDlgItem(h,FOLDER),0);
             EnableWindow(GetDlgItem(h,BROWSE),0);EnableWindow(GetDlgItem(h,REMEMBER),0); }
@@ -126,7 +131,7 @@ static intptr_t W32API procedure(HWND h,UINT message,WPARAM w,LPARAM l)
         if(!s->disconnect) {
             GetDlgItemTextA(h,FOLDER,s->target,sizeof(s->target));GetDlgItemTextA(h,USER,s->user,sizeof(s->user));
             GetDlgItemTextA(h,PASSWORD,s->password,sizeof(s->password));SetDlgItemTextA(h,PASSWORD,"");
-            s->flags=IsDlgButtonChecked(h,REMEMBER)?CONNECT_UPDATE_PROFILE:0;
+            s->flags=IsDlgButtonChecked(h,REMEMBER)?CONNECT_UPDATE_PROFILE:0;s->save=IsDlgButtonChecked(h,SAVE)==1;
         }
         s->browsing=(w&0xffff)==BROWSE;
         s->busy=1;EnableWindow(GetDlgItem(h,IDOK),0);EnableWindow(GetDlgItem(h,IDCANCEL),0);EnableWindow(GetDlgItem(h,BROWSE),0);SetDlgItemTextA(h,STATUS,s->browsing?W32_TEXT("Browsing...","Ricerca in corso..."):W32_TEXT("Connecting...","Connessione in corso..."));

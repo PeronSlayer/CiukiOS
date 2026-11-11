@@ -449,7 +449,9 @@ static int lfn_attr(struct dfv2_ifs *s,struct dfv2_call *k,char *name,unsigned g
     case 8: k->di=times.create_date; k->cx=times.create_time; k->si=times.create_tenths; return 0;
     }
     uint64_t ft; e=lfn_filetime(k->di,action==5 ? 0 : k->cx,action==7 ? k->si : 0,&ft);
-    return e ? e : vfs_times(t,name,&times);
+    /* fx-bc-nw4: only the time this call names (a network file sends one
+     * field; FAT keeps the other two exactly as stored). */
+    return e ? e : vfs_set_times(t,name,&times,action==3 ? VFS_TIME_WRITE : action==5 ? VFS_TIME_ACCESS : VFS_TIME_CREATE);
 }
 static int lfn_delete(struct dfv2_ifs *s,struct dfv2_call *k,char *name,unsigned g) {
     if (s->view[g].readonly) return -FS_EACCES;
@@ -686,6 +688,9 @@ static int lfn_mutation_drive(struct dfv2_ifs *s,const struct dfv2_call *k) {
     if (!grd(s,layout(s)->field[DFV2_DRIVE],&current,1) ||
         !grd(s,at(k->ds,(k->ax&255)==0x6c ? k->si : k->dx),b,2)) return IFS_BAD_POINTER;
     unsigned logical=current;
+    /* fx-bc-nw4: a UNC name belongs to no drive letter (view 26); the
+     * current drive's view says nothing about it. */
+    if ((b[0]=='\\' || b[0]=='/') && (b[1]=='\\' || b[1]=='/')) return s->view[26].readonly ? -FS_EACCES : 0;
     if (b[1]==':') {
         unsigned c=b[0]; if (c>='a' && c<='z') c-=32;
         if (c<'A' || c>'Z') return IFS_BAD_PARENT;

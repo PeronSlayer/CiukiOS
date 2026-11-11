@@ -6,6 +6,15 @@
 #include "../../../src/kernel/vm/dos_file.h"
 #include "../../../src/kernel/vm/dos_unified_ifs.h"
 static uint8_t dos_guest[0x110000];
+/* fx-bc-nw4: the provider's metadata calls (SetFileTime, DOS 57xxh, 7143h). */
+static unsigned meta_calls;static bool meta_by_fid;static struct np_info meta_info;static char meta_path[NP_PATH];
+/* fx-bc-nw4: the mapped-section coherence hooks (win32/sections.c in the
+ * kernel) as fdtable.c calls them for network files. */
+static unsigned sync_calls,changed_calls;static uint64_t changed_at;static uint32_t changed_bytes;static const struct px_node *synced;
+int w32_file_sync(struct px_node *n) { sync_calls++;synced=n;return 0; }
+void w32_file_changed(struct px_node *n,uint64_t off,const void *b,uint32_t bytes)
+{ (void)b;CHECK(n==synced);changed_calls++;changed_at=off;changed_bytes=bytes; }
+bool w32_file_needs_sync(struct px_node *n) { (void)n;return false; }
 static bool dos_check(void *arg,uint32_t at,size_t n,bool write)
 { (void)arg;(void)write;return at<=sizeof(dos_guest) && n<=sizeof(dos_guest)-at; }
 static void dos_read(void *arg,uint32_t at,void *p,size_t n) { (void)arg;memcpy(p,dos_guest+at,n); }
@@ -37,6 +46,14 @@ static void test_dos_redirector(struct vfs_table *t)
     CHECK(!strcmp((char *)dos_guest+0x10000,"Y:") && !strcmp((char *)dos_guest+0x11000,"\\\\server\\share") && f.cx==0x1234 && f.bx==4);
     memcpy(dos_guest+0x12000,"Y:\\file",8);f=(struct dos_file_frame){.ax=0x3d02,.ds=0x1200};dos_call(d,&f);unsigned h=f.ax;
     f=(struct dos_file_frame){.ax=0x3f00,.bx=(uint16_t)h,.cx=2,.ds=0x1300};dos_call(d,&f);CHECK(f.ax==2);
+    /* fx-bc-nw4: 5707h/5706h/5705h/5704h on the read/write mapped handle (its FID). */
+    uint16_t cd,ct;CHECK(clock_utc_fat(946684800,&cd,&ct));unsigned calls=meta_calls;
+    CHECK(dos_file_serves(0x21,0x5707)&&dos_file_serves(0x21,0x5704)&&!dos_file_serves(0x21,0x5702));
+    f=(struct dos_file_frame){.ax=0x5707,.bx=(uint16_t)h,.cx=ct,.dx=cd,.si=112};dos_call(d,&f);
+    CHECK(meta_calls==calls+1&&meta_by_fid&&meta_info.set==NP_SET_CREATED&&meta_info.created==946684801&&meta_info.created_ms==120);
+    f=(struct dos_file_frame){.ax=0x5706,.bx=(uint16_t)h};dos_call(d,&f);CHECK(f.dx==cd&&f.cx==ct&&f.si==112);
+    f=(struct dos_file_frame){.ax=0x5705,.bx=(uint16_t)h,.dx=cd};dos_call(d,&f);CHECK(meta_info.set==NP_SET_ACCESSED&&meta_info.accessed==946684800-946684800%86400);
+    f=(struct dos_file_frame){.ax=0x5704,.bx=(uint16_t)h};dos_call(d,&f);CHECK(f.dx==cd&&!f.cx);
     f=(struct dos_file_frame){.ax=0x3e00,.bx=(uint16_t)h};dos_call(d,&f);
     memcpy(dos_guest+0x10000,"Y:",3);f=(struct dos_file_frame){.ax=0x5f04,.ds=0x1000};dos_call(d,&f);
     memcpy(dos_guest+0x12000,"\\\\server\\share\\file",20);f=(struct dos_file_frame){.ax=0x3d00,.ds=0x1200};dos_call(d,&f);h=f.ax;
@@ -46,8 +63,8 @@ static void test_dos_redirector(struct vfs_table *t)
 }
 static void unified_call(struct dfv2_backend *b,unsigned role,struct dfv2_call *k)
 {
-    struct dfv2_critical critical={0};CHECK(b->request(b->arg,role,k,&critical)==DOS_FILE_DONE);
-    CHECK(!(k->flags&1)&&!critical.raise);
+    struct dfv2_critical critical={0};uint16_t in_ax=k->ax;CHECK(b->request(b->arg,role,k,&critical)==DOS_FILE_DONE);
+    if((k->flags&1)||critical.raise)fprintf(stderr,"unified fail in=%04x ax=%04x\n",in_ax,k->ax);CHECK(!(k->flags&1)&&!critical.raise);
 }
 static void test_unified_redirector(struct vfs_table *t)
 {
@@ -126,6 +143,31 @@ static void test_unified_redirector(struct vfs_table *t)
     fs_wr16(dos_guest+0x84000,0);
     k=(struct dfv2_call){.ax=0x716c,.bx=0x40,.dx=1,.ds=0x1200};unified_call(&b,DFV2_ROLE_DIRECT,&k);
     CHECK(k.ax==0&&s->file[0].guest==26&&dos_guest[0x20040]==0);
+    /* fx-bc-nw4: INT 21h AX=5704h-5707h on the redirected handle (MS-DOS 7;
+     * K2043 answers error 1). Read-only handle: the server gets the change
+     * by name, one field per call. */
+    {
+        fs_wr16(dos_guest+0x20000,0x20cd);CHECK(b.claim[0x57>>3]&(1u<<(0x57&7)));
+        uint16_t cd,ct,ad,at;CHECK(clock_utc_fat(946684800,&cd,&ct)&&clock_utc_fat(946771200,&ad,&at));
+        unsigned calls=meta_calls;
+        k=(struct dfv2_call){.ax=0x5707,.bx=0,.cx=ct,.dx=cd,.si=112};unified_call(&b,DFV2_ROLE_DIRECT,&k);
+        CHECK(meta_calls==calls+1&&!meta_by_fid&&meta_info.set==NP_SET_CREATED&&meta_info.created==946684801&&meta_info.created_ms==120);
+        CHECK(!strcmp(meta_path,"\\file"));
+        k=(struct dfv2_call){.ax=0x5706,.bx=0};unified_call(&b,DFV2_ROLE_DIRECT,&k);CHECK(k.dx==cd&&k.cx==ct&&k.si==112);
+        k=(struct dfv2_call){.ax=0x5705,.bx=0,.dx=ad};unified_call(&b,DFV2_ROLE_DIRECT,&k);
+        CHECK(meta_calls==calls+2&&meta_info.set==NP_SET_ACCESSED&&meta_info.accessed==946771200);
+        k=(struct dfv2_call){.ax=0x5704,.bx=0,.cx=0x1234};unified_call(&b,DFV2_ROLE_DIRECT,&k);CHECK(k.dx==ad&&!k.cx);
+        k=(struct dfv2_call){.ax=0x5707,.bx=0,.cx=ct,.dx=cd,.si=200};
+        CHECK(b.request(b.arg,DFV2_ROLE_DIRECT,&k,&critical)==DOS_FILE_DONE&&(k.flags&1)&&k.ax==13&&meta_calls==calls+2);
+        k=(struct dfv2_call){.ax=0x5700,.bx=0};CHECK(b.request(b.arg,DFV2_ROLE_DIRECT,&k,&critical)==DOS_FILE_CHAIN);
+        /* LFN 7143h BL=5: the access date alone, never a rewritten write time. */
+        strcpy((char *)dos_guest+0x12000,"\\\\server\\share\\file");
+        k=(struct dfv2_call){.ax=0x7143,.bx=5,.di=ad,.ds=0x1200};unified_call(&b,DFV2_ROLE_DIRECT,&k);
+        CHECK(meta_calls==calls+3&&meta_info.set==NP_SET_ACCESSED&&meta_info.accessed==946771200);
+        k=(struct dfv2_call){.ax=0x7143,.bx=1,.cx=0x21,.ds=0x1200};unified_call(&b,DFV2_ROLE_DIRECT,&k);
+        CHECK(meta_calls==calls+4&&meta_info.set==NP_SET_ATTRIBUTES&&meta_info.attributes==0x21);
+        puts("PASS fx-bc-nw4 unified IFS: 5704h-5707h by handle and 7143h BL=1/5 send only the named field");
+    }
     k=(struct dfv2_call){.ax=0x1108,.cx=2,.es=0x8400};unified_call(&b,DFV2_ROLE_LOCAL,&k);CHECK(k.cx==2);
     k=(struct dfv2_call){.ax=0x1106,.es=0x8400};unified_call(&b,DFV2_ROLE_LOCAL,&k);
     CHECK(!s->file[0].used);
@@ -187,6 +229,11 @@ static int remote_truncate(void *p,uint32_t fid,uint64_t n)
 { (void)p;CHECK(fid);unlocked();if(n>sizeof(remote_bytes))return -EFBIG;remote_size=(unsigned)n;return 0; }
 static int remote_mutate(void *p,unsigned op,const char *a,const char *b,const struct np_info *i)
 { (void)p;(void)a;(void)b;(void)i;CHECK(op<5);unlocked();remote_mutations++;return 0; }
+static int remote_metadata(void *p,const uint32_t *fid,const char *path,const struct np_info *i)
+{
+    (void)p;unlocked();meta_calls++;meta_by_fid=fid!=0;meta_info=*i;snprintf(meta_path,sizeof(meta_path),"%s",path);
+    if(fid)CHECK(*fid);return 0;
+}
 static int remote_lock(void *p,uint32_t fid,uint64_t a,uint64_t n,bool exclusive,bool unlock)
 { (void)p;(void)a;(void)n;CHECK(fid);unlocked();remote_locks++;remote_exclusive=exclusive;remote_unlock=unlock;return remote_lock_error; }
 /* fx-bc-nw3: the share's volume (TRANS2_QUERY_FS_INFORMATION in SMB). */
@@ -198,7 +245,7 @@ static int share_volume(void *p,struct np_volume *v)
     memcpy(v->label,"Data",5);memcpy(v->filesystem,"NTFS",5);return 0;
 }
 static const struct np_ops remote_ops={"test",remote_accepts,remote_connect,remote_disconnect,remote_stat,remote_list,
-    remote_open,remote_close,remote_io,remote_flush,remote_truncate,remote_mutate,remote_lock,share_volume};
+    remote_open,remote_close,remote_io,remote_flush,remote_truncate,remote_mutate,remote_lock,share_volume,remote_metadata};
 int main(int argc,char **argv)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);controller.state=T_RUNNING;g_current=&controller;proc_init();vfs_init(&vfs);
@@ -321,6 +368,68 @@ int main(int argc,char **argv)
             CHECK(print_connects==1 && print_opens==3 && print_closes==3 && !memcmp(remote_bytes,"DOS",3));
             vfs_table_destroy(table);free(table);
             CHECK(!np_cancel_name(vfs.network,who,"\\\\server\\laser",0));
+        } else if(!strcmp(argv[1],"times")) {
+            /* fx-bc-nw4: SetFileTime through the open handle (the server's
+             * FID), GetFileTime from the stored fields, SetFileAttributes
+             * alone, DOS 5701h on a read-only legacy handle (by name) and
+             * masked path times. Before: W32_F_TIMES returned 19, 5701h at
+             * close failed, attributes rewrote the write time. */
+            uint16_t d,t;struct ciuki_w32_file_info fi={0};
+            CHECK(clock_utc_fat(946684800,&d,&t));fi.create_date=d;fi.create_time=t;fi.create_tenths=112;
+            CHECK(clock_utc_fat(946771200,&d,&t));fi.access_date=d;
+            CHECK(clock_utc_fat(946782246,&d,&t));fi.write_date=d;fi.write_time=t;
+            struct ciuki_w32_file_args w=open_request("Z:\\file",0xc0000000u,7,3);CHECK(!w.error);uint32_t h=w.result;
+            CHECK(!ua_write(client->memory,USER2,&fi,sizeof(fi)));
+            w=(struct ciuki_w32_file_args){.action=W32_F_TIMES,.handle=h,.buffer=USER2,.bytes=sizeof(fi),.flags=7};
+            CHECK(!w32_file_call(client_thread,&w)&&!w.error);
+            CHECK(meta_calls==1&&meta_by_fid&&meta_info.set==(NP_SET_CREATED|NP_SET_ACCESSED|NP_SET_MODIFIED)&&!strcmp(meta_path,"\\file"));
+            CHECK(meta_info.created==946684801&&meta_info.created_ms==120&&meta_info.accessed==946771200&&meta_info.modified==946782246);
+            w=(struct ciuki_w32_file_args){.action=W32_F_STAT,.handle=h,.buffer=USER2,.bytes=sizeof(fi)};
+            CHECK(!w32_file_call(client_thread,&w)&&!w.error);
+            struct ciuki_w32_file_info got;CHECK(!ua_read(client->memory,&got,USER2,sizeof(got)));
+            CHECK(got.create_date==fi.create_date&&got.create_time==fi.create_time&&got.create_tenths==112);
+            CHECK(got.access_date==fi.access_date&&got.write_date==fi.write_date&&got.write_time==fi.write_time);
+            w=(struct ciuki_w32_file_args){.action=W32_F_TIMES,.handle=h,.buffer=USER2,.bytes=sizeof(fi),.flags=2};
+            fi.access_date=0;CHECK(!ua_write(client->memory,USER2,&fi,sizeof(fi)));
+            CHECK(!w32_file_call(client_thread,&w)&&w.error&&meta_calls==1); /* no valid date: nothing sent */
+            close_handle(h);
+            put_path(USER,"Z:\\file");w=(struct ciuki_w32_file_args){.action=W32_F_ATTR,.path=USER,.flags=1};
+            CHECK(!w32_file_call(client_thread,&w)&&!w.error);
+            CHECK(meta_calls==2&&!meta_by_fid&&meta_info.set==NP_SET_ATTRIBUTES&&meta_info.attributes==1);
+            struct vfs_table *table=calloc(1,sizeof(*table));CHECK(table);CHECK(!vfs_table_init_subject(&vfs,table,2,client->subject));
+            int legacy=vfs_open(table,"Z:\\file",VFS_READ,VFS_DENY_NONE,0);CHECK(legacy>=0);
+            CHECK(!vfs_handle_times(table,legacy,fi.write_date,fi.write_time));
+            CHECK(meta_calls==3&&!meta_by_fid&&meta_info.set==NP_SET_MODIFIED&&meta_info.modified==946782246&&!strcmp(meta_path,"\\file"));
+            struct fat_times ft={.create_date=fi.create_date,.create_time=fi.create_time,.create_tenths=7};
+            CHECK(!vfs_handle_set_times(table,legacy,&ft,VFS_TIME_CREATE)&&meta_info.set==NP_SET_CREATED&&meta_info.created==946684800&&meta_info.created_ms==70);
+            struct fat_entry fe;CHECK(!vfs_handle_stat(table,legacy,&fe,0)&&fe.times.create_date==fi.create_date&&fe.times.create_tenths==7);
+            CHECK(!vfs_close(table,legacy));
+            legacy=vfs_open(table,"Z:\\file",VFS_READ|VFS_WRITE,VFS_DENY_NONE,0);CHECK(legacy>=0);
+            CHECK(meta_calls==4);CHECK(!vfs_handle_times(table,legacy,fi.write_date,fi.write_time)&&meta_by_fid&&meta_calls==5);
+            CHECK(!vfs_close(table,legacy));
+            ft=(struct fat_times){.access_date=got.access_date};
+            CHECK(!vfs_set_times(table,"Z:\\file",&ft,VFS_TIME_ACCESS)&&meta_calls==6&&meta_info.set==NP_SET_ACCESSED);
+            CHECK(!vfs_attrib(table,"Z:\\file",0x20)&&meta_calls==7&&meta_info.set==NP_SET_ATTRIBUTES&&meta_info.attributes==0x20);
+            vfs_table_destroy(table);free(table);
+            puts("PASS fx-bc-nw4 times: SetFileTime by FID, GetFileTime, SetFileAttributes alone, DOS 5701h/creation by name on a read-only handle, masked path times");
+        } else if(!strcmp(argv[1],"mapped")) {
+            /* fx-bc-nw4: network reads and writes flush mapped pages first and
+             * update resident ones after; Z:\file and its UNC are one file. */
+            int fd=file_open(client,"/mnt/z/file",O_RDWR,0);CHECK(fd>=0);struct file_description *fdd=file_fd(client,fd);
+            size_t done=0;char b[4]={0};
+            vfs_lock(&vfs,0);CHECK(!file_io_locked(fdd,"abc",3,true,true,2,&done)&&done==3);vfs_unlock(&vfs);
+            CHECK(sync_calls==1&&synced==fdd->node&&changed_calls==1&&changed_at==2&&changed_bytes==3);
+            int64_t pos;CHECK(!locked_seek(fdd,1,SEEK_SET,&pos));
+            vfs_lock(&vfs,0);CHECK(!file_io_locked(fdd,"Z",1,true,false,0,&done)&&done==1);vfs_unlock(&vfs);
+            CHECK(sync_calls==2&&changed_calls==2&&changed_at==1&&changed_bytes==1);
+            vfs_lock(&vfs,0);CHECK(!file_io_locked(fdd,b,3,false,true,0,&done)&&done==3);vfs_unlock(&vfs);
+            CHECK(sync_calls==3&&changed_calls==2);
+            int unc=file_open(client,"//server/share/file",O_RDONLY,0);CHECK(unc>=0);
+            int other=file_open(client,"//server/share/otherfile",O_RDONLY,0);CHECK(other>=0);
+            CHECK(file_fd(client,unc)->node!=fdd->node&&px_network_same_file(fdd->node,file_fd(client,unc)->node));
+            CHECK(!px_network_same_file(fdd->node,file_fd(client,other)->node));
+            CHECK(!file_close(client,fd)&&!file_close(client,unc)&&!file_close(client,other));
+            puts("PASS fx-bc-nw4 mapped coherence: network I/O syncs and updates mapped pages; aliases are one remote file");
         } else if(!strcmp(argv[1],"drives")) {
             struct ciuki_w32_disk_info disk;
             /* fx-bc-nw3: GetDiskFreeSpace(Ex)/GetVolumeInformation ask the server. */

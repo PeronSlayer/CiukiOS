@@ -497,6 +497,14 @@ static inline bool vfs_file_version_equal(const struct vfs_file_version *a, cons
         a->first==b->first && a->size==b->size && a->write_date==b->write_date && a->write_time==b->write_time;
 }
 int vfs_handle_times(struct vfs_table *, int, uint16_t date, uint16_t time);
+/* fx-bc-nw4: the creation, last-access and write fields named by mask
+ * (DOS 5701h/5705h/5707h, LFN 7143h BL=3/5/7). Fields outside mask keep
+ * their stored values; a network file sends only the named ones. */
+#define VFS_TIME_CREATE 1u
+#define VFS_TIME_ACCESS 2u
+#define VFS_TIME_WRITE 4u
+#define VFS_TIME_ALL 7u
+int vfs_handle_set_times(struct vfs_table *, int, const struct fat_times *, unsigned mask);
 /* Admission observes the explicit request or the task-scoped f1-83 calldown
  * context. Reacquisition retires published references under short bookkeeping
  * locks even after cancellation; it never issues more storage on an expired
@@ -587,6 +595,7 @@ int vfs_pagefile_map(struct vfs_table *, int, struct vfs_pagefile_cursor *, uint
 int vfs_stat(struct vfs_table *, const char *, struct fat_entry *);
 int vfs_attrib(struct vfs_table *, const char *, uint8_t attr);
 int vfs_times(struct vfs_table *, const char *, const struct fat_times *);
+int vfs_set_times(struct vfs_table *, const char *, const struct fat_times *, unsigned mask);
 int vfs_find_first(struct vfs_table *, const char *pattern, uint8_t mask, struct vfs_find *, struct fat_entry *);
 int vfs_find_next(struct vfs_table *, struct vfs_find *, struct fat_entry *);
 int vfs_rename(struct vfs_table *, const char *from, const char *to);

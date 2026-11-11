@@ -40,7 +40,7 @@ def compile_fixture(extra=(), *, profile=False):
 class NetworkIntegrationTests(unittest.TestCase):
     def test_frontends(self):
         binary = compile_fixture()
-        for mode in ('locks', 'directories', 'drives', 'searches', 'relative-searches', 'admission', 'printer', None):
+        for mode in ('locks', 'directories', 'drives', 'times', 'mapped', 'searches', 'relative-searches', 'admission', 'printer', None):
             subprocess.run([binary] + ([mode] if mode else []), check=True, timeout=60,
                            env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
 

@@ -143,8 +143,10 @@ static int status_error(struct smb_client *c)
     if(!status)return 0;
     if(!(get16(p+10)&0x4000)) {
         unsigned cls=p[5],code=get16(p+7);
-        if(cls==1) { switch(code) { case 2:case 3:return -ENOENT;case 5:case 12:return -EACCES;case 32:return -EBUSY;case 33:return -EAGAIN;case 80:case 183:return -EEXIST;case 145:return -ENOTEMPTY;case 18:return -ENODATA;case 112:return -ENOSPC; } }
+        if(cls==1) { switch(code) { case 2:case 3:return -ENOENT;case 5:case 12:return -EACCES;case 32:return -EBUSY;case 33:return -EAGAIN;case 80:case 183:return -EEXIST;case 145:return -ENOTEMPTY;case 18:return -ENODATA;case 112:return -ENOSPC;
+            case 1:case 124:return -EOPNOTSUPP; } } /* ERRbadfunc, ERRunknownlevel (fx-bc-nw4) */
         if(cls==2 && (code==2||code==4))return -EACCES;
+        if(cls==2 && code==0xffff)return -EOPNOTSUPP; /* ERRSRV/ERRnosupport */
         if(cls==2 && code==7)return -ENODEV; /* ERRSRV/ERRinvdevice */
         return -EIO;
     }
@@ -160,6 +162,8 @@ static int status_error(struct smb_client *c)
     case 0xc0000103:return -ENOTDIR;
     case 0x80000006:return -ENODATA;
     case 0xc00000bb:return -ENOTSUP;
+    /* fx-bc-nw4: an information level the server does not implement. */
+    case 0xc0000002:case 0xc0000003:case 0xc0000148:return -EOPNOTSUPP;
     case 0xc0000008:return -EBADF;
     case 0xc00000cb:case 0xc0000010:return -ENODEV; /* BAD_DEVICE_TYPE, INVALID_DEVICE_REQUEST */
     default:return -EIO;
@@ -232,8 +236,17 @@ static int request(struct smb_client *c)
 }
 static int words(struct smb_client *c,unsigned n) { return c->wire[32]>=n?0:poison(c,-EPROTO); }
 static int64_t unix_time(uint64_t t) { return t>=116444736000000000ull?(int64_t)((t-116444736000000000ull)/10000000):0; }
+static uint32_t unix_ms(uint64_t t) { return t>=116444736000000000ull?(uint32_t)((t-116444736000000000ull)%10000000/10000):0; }
+/* fx-bc-nw4: creation, last-access and last-write FILETIMEs in a row
+ * (SMB_QUERY_FILE_BASIC_INFO, NT_CREATE_ANDX, FIND_FILE_BOTH_DIRECTORY_INFO). */
+static void file_times(struct smb_info *i,const unsigned char *p)
+{ i->created=unix_time(get64(p));i->created_ms=unix_ms(get64(p));i->accessed=unix_time(get64(p+8));i->modified=unix_time(get64(p+16)); }
 static void basic_info(struct smb_info *i,const unsigned char *p)
-{ i->modified=unix_time(get64(p+16));i->attributes=get32(p+32); }
+{ file_times(i,p);i->attributes=get32(p+32); }
+/* Core UTIME fields are seconds since 1970 in the server's local time
+ * (Samba pull_dos_date3 adds the negotiated zone offset). */
+static int64_t server_utime(const struct smb_client *c,uint32_t t)
+{ return t ? (int64_t)t+(int64_t)c->time_zone*60 : 0; }
 
 static int session(struct smb_client *,struct smb_io,const struct smb_path *,const char *,const char *,const char *,
                    int (*)(void *,void *,size_t),void *,int);
@@ -262,6 +275,7 @@ static int session(struct smb_client *c,struct smb_io io,const struct smb_path *
     if(c->security&2) { if(p[33]!=8||c->bytes<8)return poison(c,-EPROTO);memcpy(c->challenge,c->wire+c->data,8); }
     else if(*password)return poison(c,-EACCES); /* never leak a plaintext password */
     if(c->caps&4)c->flags2|=0x8000;
+    c->time_zone=(int16_t)get16(p+31);
     uint64_t server_time=get64(p+23);
     unsigned char lm[24]={0},nt[560]={0},nonce[8]={0},key[16]={0},target[512]={0};
     if((r=smb_password_responses(password,c->challenge,lm,nt)))return r;
@@ -355,7 +369,8 @@ int smb_open(struct smb_client *c,const char *path,int flags,uint16_t *fid,struc
         size_t start=c->length+(!!(c->flags2&0x8000)&&(c->length&1));r=string(c,normalized,0);
         if(r)return r;put16(p+5,(uint16_t)(c->length-start-((c->flags2&0x8000)?2:1)));
         if((r=request(c))||(r=words(c,34)))return r;
-        p=c->wire+33;*fid=get16(p+5);*info=(struct smb_info){.size=get64(p+55),.allocated=get64(p+47),.modified=unix_time(get64(p+27)),.attributes=get32(p+43)};
+        p=c->wire+33;*fid=get16(p+5);*info=(struct smb_info){.size=get64(p+55),.allocated=get64(p+47),.attributes=get32(p+43)};
+        file_times(info,p+11);
         return 0;
     }
     if(flags&SMB_OPEN_DELETE_ON_CLOSE) return -EOPNOTSUPP;
@@ -366,7 +381,7 @@ int smb_open(struct smb_client *c,const char *path,int flags,uint16_t *fid,struc
     put16(p+6,(uint16_t)((share<<4)|(flags&O_ACCMODE)));put16(p+8,0x16);put16(p+10,0x20);
     unsigned function=flags&O_CREAT?0x10:0;function|=(flags&O_EXCL)?0:(flags&O_TRUNC)?2:1;put16(p+16,(uint16_t)function);
     if((r=string(c,normalized,0))||(r=request(c))||(r=words(c,15)))return r;
-    p=c->wire+33;*fid=get16(p+4);*info=(struct smb_info){.size=get32(p+12),.modified=get32(p+8),.attributes=get16(p+6)};return 0;
+    p=c->wire+33;*fid=get16(p+4);*info=(struct smb_info){.size=get32(p+12),.modified=server_utime(c,get32(p+8)),.attributes=get16(p+6)};return 0;
 }
 int smb_read(struct smb_client *c,uint16_t fid,uint64_t offset,void *out,unsigned n)
 {
@@ -470,7 +485,7 @@ int smb_stat(struct smb_client *c,const char *path,struct smb_info *info)
     }
     char norm[SMB_PATH];int r=smb_normalize(path,norm);if(r)return r;
     begin(c,8,0);r=append(c,"\4",1);if(!r)r=string(c,norm,0);if(!r)r=request(c);if(r)return r;if((r=words(c,10)))return r;
-    *info=(struct smb_info){.attributes=get16(c->wire+33),.modified=get32(c->wire+35),.size=get32(c->wire+39)};return 0;
+    *info=(struct smb_info){.attributes=get16(c->wire+33),.modified=server_utime(c,get32(c->wire+35)),.size=get32(c->wire+39)};return 0;
 }
 static int path_command(struct smb_client *c,unsigned cmd,const char *path)
 {
@@ -493,12 +508,79 @@ int smb_truncate(struct smb_client *c,uint16_t fid,uint64_t size)
     return trans2(c,8,params,6,data,8,reply,&pl,out,&ol);
 }
 int smb_set_info(struct smb_client *c,const char *path,const struct smb_info *info)
+{ return smb_set_basic(c,path,-1,info,SMB_SET_ATTRIBUTES|SMB_SET_MODIFIED); }
+/* ---- fx-bc-nw4: timestamp and attribute setting (MS-CIFS 3.2.4.13). */
+static int valid_time(int64_t t) { return t>0 && (uint64_t)t<(UINT64_MAX-116444736000000000ull)/10000000-1; }
+static uint64_t filetime(int64_t t,uint32_t ms) { return (uint64_t)t*10000000+(uint64_t)ms*10000+116444736000000000ull; }
+/* Days since 1970-01-01 to the civil date (H. Hinnant, chrono-compatible
+ * low-level date algorithms, days_from_civil inverse). */
+static void civil(int64_t days,int64_t *year,unsigned *month,unsigned *day)
+{
+    days+=719468;int64_t era=(days>=0?days:days-146096)/146097;unsigned doe=(unsigned)(days-era*146097);
+    unsigned yoe=(doe-doe/1460+doe/36524-doe/146096)/365,doy=doe-(365*yoe+yoe/4-yoe/100),mp=(5*doy+2)/153;
+    *day=doy-(153*mp+2)/5+1;*month=mp<10?mp+3:mp-9;*year=(int64_t)yoe+era*400+(*month<=2);
+}
+/* MS-CIFS 2.2.1.4.1/2: SMB_DATE day 0-4, month 5-8, year-1980 9-15;
+ * SMB_TIME two-second units 0-4, minutes 5-10, hours 11-15. The fields hold
+ * the server's local time: local = UTC - zone (Samba make_dos_date). */
+uint32_t smb_dos_datetime(int64_t utc,int zone_minutes)
+{
+    int64_t local=utc-(int64_t)zone_minutes*60;if(local<0)return 0;
+    int64_t year;unsigned month,day,seconds=(unsigned)(local%86400);civil(local/86400,&year,&month,&day);
+    if(year<1980 || year>2107)return 0;
+    uint32_t date=(uint32_t)((year-1980)<<9)|(month<<5)|day,time=((seconds/3600)<<11)|((seconds/60%60)<<5)|(seconds%60/2);
+    return date<<16|time;
+}
+static int set_params(struct smb_client *c,const char *path,int fid,unsigned level,unsigned char *params,unsigned *pn)
+{
+    if(fid<0)return path_params(c,path,level,params,pn);
+    memset(params,0,6);put16(params,(uint16_t)fid);put16(params+2,(uint16_t)level);*pn=6;return 0;
+}
+static int set_nt(struct smb_client *c,const char *path,int fid,const struct smb_info *i,unsigned mask)
 {
     unsigned char params[SMB_PATH*2+8],data[40]={0},reply[4],out[4];unsigned pn,pl=sizeof(reply),ol=sizeof(out);
-    if(!info || info->modified<0 || (uint64_t)info->modified>(UINT64_MAX-116444736000000000ull)/10000000)return -EINVAL;
-    int r=path_params(c,path,0x101,params,&pn);if(r)return r;
-    put64(data+16,(uint64_t)info->modified*10000000+116444736000000000ull);put32(data+32,info->attributes);
-    return trans2(c,6,params,pn,data,40,reply,&pl,out,&ol);
+    int r=set_params(c,path,fid,0x101,params,&pn);if(r)return r;
+    if(mask&SMB_SET_CREATED)put64(data,filetime(i->created,i->created_ms));
+    if(mask&SMB_SET_ACCESSED)put64(data+8,filetime(i->accessed,0));
+    if(mask&SMB_SET_MODIFIED)put64(data+16,filetime(i->modified,0));
+    if(mask&SMB_SET_ATTRIBUTES)put32(data+32,i->attributes&0x37u?i->attributes&0x37u:0x80u);
+    return trans2(c,fid<0?6:8,params,pn,data,40,reply,&pl,out,&ol);
+}
+static int set_standard(struct smb_client *c,const char *path,int fid,const struct smb_info *i,unsigned mask)
+{
+    unsigned char params[SMB_PATH*2+8],data[22]={0},reply[4],out[4];unsigned pn,pl=sizeof(reply),ol=sizeof(out);
+    static const unsigned bits[3]={SMB_SET_CREATED,SMB_SET_ACCESSED,SMB_SET_MODIFIED};
+    const int64_t when[3]={i->created,i->accessed,i->modified};
+    for(unsigned k=0;k<3;k++)if(mask&bits[k]) {
+        uint32_t stamp=smb_dos_datetime(when[k],c->time_zone);if(!stamp)return -EINVAL;
+        put16(data+4*k,(uint16_t)(stamp>>16));put16(data+4*k+2,(uint16_t)stamp);
+    }
+    int r=set_params(c,path,fid,1,params,&pn);if(r)return r;
+    return trans2(c,fid<0?6:8,params,pn,data,sizeof(data),reply,&pl,out,&ol);
+}
+static int set_attributes(struct smb_client *c,const char *path,uint32_t attributes)
+{
+    char norm[SMB_PATH];int r=smb_normalize(path,norm);if(r)return r;
+    /* MS-CIFS 2.2.4.10.1: LastWriteTime 0 leaves the time unchanged. */
+    begin(c,9,8);put16(c->wire+33,(uint16_t)(attributes&0x37u));
+    r=append(c,"\4",1);if(!r)r=string(c,norm,0);if(!r)r=request(c);return r;
+}
+int smb_set_basic(struct smb_client *c,const char *path,int fid,const struct smb_info *i,unsigned mask)
+{
+    if(!c || !path || !i || !mask || (mask&~15u) || fid>65535 || ((mask&SMB_SET_CREATED) && (!valid_time(i->created) || i->created_ms>999)) ||
+       ((mask&SMB_SET_ACCESSED) && !valid_time(i->accessed)) || ((mask&SMB_SET_MODIFIED) && !valid_time(i->modified)))return -EINVAL;
+    if(c->ipc || c->printer)return -EOPNOTSUPP;
+    int r=-EOPNOTSUPP;
+    if(c->caps&16) {
+        r=set_nt(c,path,fid,i,mask);
+        if((r!=-EOPNOTSUPP && r!=-ENOTSUP) || c->dead)return r;
+    }
+    /* Windows 9x server: SMB_INFO_STANDARD for the times, then the core
+     * attribute command (SMB_INFO_STANDARD carries no attributes). */
+    r=0;
+    if(mask&(SMB_SET_CREATED|SMB_SET_ACCESSED|SMB_SET_MODIFIED))r=set_standard(c,path,fid,i,mask);
+    if(!r && (mask&SMB_SET_ATTRIBUTES))r=set_attributes(c,path,i->attributes);
+    return r;
 }
 static int fs_info(struct smb_client *c,unsigned level,unsigned char *out,unsigned *bytes)
 {
@@ -587,7 +669,7 @@ int smb_list(struct smb_client *c,const char *path,smb_emit emit,void *ctx)
             const unsigned char *e=data+at;unsigned next=get32(e),bytes=get32(e+60);
             if(bytes>dl-at-94 || (i+1<count && (next<94+bytes||next>dl-at)) || (i+1==count && next)) { r=poison(c,-EPROTO);break; }
             char *name=buffer->name;r=utf8_name(e+94,bytes,!!(c->flags2&0x8000),name,sizeof(buffer->name));if(r)break;
-            struct smb_info info={.size=get64(e+40),.allocated=get64(e+48),.modified=unix_time(get64(e+24)),.attributes=get32(e+56)};
+            struct smb_info info={.size=get64(e+40),.allocated=get64(e+48),.attributes=get32(e+56)};file_times(&info,e+8);
             unsigned short_bytes=e[68];
             if(short_bytes>24 || (short_bytes&1)) { r=poison(c,-EPROTO);break; }
             if(short_bytes) { r=utf8_name(e+70,short_bytes,1,info.alias,sizeof(info.alias));if(r)break; }

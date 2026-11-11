@@ -3,7 +3,9 @@
 #include <ciuki/files.h>
 #include <ciuki/vfs_hooks.h>
 #include "../../fs/network_native.h"
+#include <ciuki/clock.h> /* fx-bc-nw4: SetFileTime on network files (FAT local -> UTC) */
 #pragma weak px_network_metadata_locked
+#pragma weak px_network_handle_metadata_locked
 #pragma weak px_network_lock_locked
 #pragma weak np_stat
 #pragma weak np_print_request
@@ -789,7 +791,32 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
         else if (a->bytes != sizeof(f) ||
                  copy_from_user(&f, a->buffer, sizeof(f)))
           e = -EFAULT;
-        else if (d->node->ro) {
+        else if (d->node->network) {
+          /* fx-bc-nw4: SetFileTime on a network file, through its handle:
+           * the server's creation, access and write times (MS-CIFS 3.2.4.13). */
+          struct np_info info = {0};
+          int64_t utc = 0;
+          if (a->flags & 1) {
+            if (!clock_fat_utc(f.create_date, f.create_time, &utc)) e = -EINVAL;
+            info.created = utc + f.create_tenths / 100;
+            info.created_ms = (uint32_t)(f.create_tenths % 100) * 10;
+            info.set |= NP_SET_CREATED;
+          }
+          if (!e && (a->flags & 2)) {
+            if (!clock_fat_utc(f.access_date, 0, &utc)) e = -EINVAL;
+            info.accessed = utc;
+            info.set |= NP_SET_ACCESSED;
+          }
+          if (!e && (a->flags & 4)) {
+            if (!clock_fat_utc(f.write_date, f.write_time, &utc)) e = -EINVAL;
+            info.modified = utc;
+            info.set |= NP_SET_MODIFIED;
+          }
+          if (!e && info.set)
+            e = px_network_handle_metadata_locked(d, &info);
+          if (!e)
+            px_changed_locked(d->node);
+        } else if (d->node->ro) {
           /* fx-bc-ntfsw: SetFileTime on a writable NTFS volume (UTC). */
           uint64_t c = a->flags & 1 ? fs_dos_filetime(f.create_date, f.create_time, f.create_tenths) : 0;
           uint64_t at = a->flags & 2 ? fs_dos_filetime(f.access_date, 0, 0) : 0;
@@ -1034,6 +1061,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       if (!e) {
         if(r.node->network) {
           struct np_info info=r.node->network->info; info.attributes=(info.attributes&16)|(a->flags&39u);
+          info.set=NP_SET_ATTRIBUTES; /* fx-bc-nw4: the write time is not rewritten */
           e=px_network_metadata_locked(r.node,&info);
         } else if (r.node->ro) {
           /* fx-bc-ntfsw: SetFileAttributes on a writable NTFS volume. */

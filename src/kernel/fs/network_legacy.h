@@ -7,4 +7,5 @@ static int vn_handle(struct vfs_table *,int,unsigned,void *,size_t,size_t *,uint
 static int vn_stat_mutate(struct vfs_table *,const char *,const char *,unsigned,struct fat_entry *,int *);
 static int vn_find_first(struct vfs_table *,const char *,uint8_t,struct vfs_find *,struct fat_entry *,int *);
 static int vn_find_next(struct vfs_table *,struct vfs_find *,struct fat_entry *);
-static int vn_metadata(struct vfs_table *,const char *,int,const struct fat_times *,int *);
+static int vn_metadata(struct vfs_table *,const char *,int,const struct fat_times *,unsigned,int *);
+static int vn_handle_times(struct vfs_table *,int,const struct fat_times *,unsigned,int *);

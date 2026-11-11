@@ -18,7 +18,8 @@ static int accepts(const char *p) { return p[0]=='\\' && p[1]=='\\'; }
 static void begin(struct np_smb_connection *c)
 { if(c->transport->begin) c->transport->begin(c->transport->ctx,c->owner); }
 static struct np_info info_from(const struct smb_info *i)
-{ struct np_info out={.size=i->size,.allocated=i->allocated,.modified=i->modified,.attributes=i->attributes};
+{ struct np_info out={.size=i->size,.allocated=i->allocated,.modified=i->modified,.attributes=i->attributes,
+      .created=i->created,.accessed=i->accessed,.created_ms=i->created_ms};
   memcpy(out.alias,i->alias,sizeof(out.alias));return out; }
 static void disconnect(void *ctx)
 {
@@ -77,6 +78,19 @@ static int flush(void *ctx,uint32_t fid)
 { struct np_smb_connection *c=ctx; begin(c); return smb_flush(&c->client,(uint16_t)fid); }
 static int truncate_file(void *ctx,uint32_t fid,uint64_t n)
 { struct np_smb_connection *c=ctx; begin(c); if(c->client.printer) return -EOPNOTSUPP; return smb_truncate(&c->client,(uint16_t)fid,n); }
+/* fx-bc-nw4: set 0 is the older "attributes and a known write time". */
+static int metadata(void *ctx,const uint32_t *fid,const char *path,const struct np_info *info)
+{
+    struct np_smb_connection *c=ctx; begin(c);
+    if(c->client.printer || c->client.ipc) return -EOPNOTSUPP;
+    unsigned set=info->set ? info->set : NP_SET_ATTRIBUTES|(info->modified>0 ? NP_SET_MODIFIED : 0);
+    if(set&~(NP_SET_ATTRIBUTES|NP_SET_CREATED|NP_SET_ACCESSED|NP_SET_MODIFIED)) return -EINVAL;
+    _Static_assert(NP_SET_ATTRIBUTES==SMB_SET_ATTRIBUTES && NP_SET_CREATED==SMB_SET_CREATED &&
+                   NP_SET_ACCESSED==SMB_SET_ACCESSED && NP_SET_MODIFIED==SMB_SET_MODIFIED,"one metadata mask");
+    struct smb_info i={.modified=info->modified,.attributes=info->attributes,.created=info->created,
+        .accessed=info->accessed,.created_ms=info->created_ms};
+    return smb_set_basic(&c->client,path,fid ? (int)(uint16_t)*fid : -1,&i,set);
+}
 static int mutate(void *ctx,unsigned op,const char *a,const char *b,const struct np_info *info)
 {
     struct np_smb_connection *c=ctx; begin(c);
@@ -86,7 +100,7 @@ static int mutate(void *ctx,unsigned op,const char *a,const char *b,const struct
     case 1: return smb_unlink(&c->client,a);
     case 2: return smb_rmdir(&c->client,a);
     case 3: return smb_rename(&c->client,a,b);
-    case 4: { struct smb_info i={.size=info->size,.allocated=info->allocated,.modified=info->modified,.attributes=info->attributes}; return smb_set_info(&c->client,a,&i); }
+    case 4: return metadata(ctx,0,a,info);
     default: return -EINVAL;
     }
 }
@@ -115,7 +129,7 @@ static int change_password(void *ctx,const char *server,const char *user,const c
     fs_contig_free(m,sizeof(*m));return e;
 }
 static const struct np_ops smb_ops={"Microsoft Windows Network",accepts,connect,disconnect,stat,list,open_file,
-    close_file,io,flush,truncate_file,mutate,lock_range,volume};
+    close_file,io,flush,truncate_file,mutate,lock_range,volume,metadata};
 int np_smb_register(struct np_router *r,struct np_smb_transport *t)
 {
     if(!t || !t->open || !t->close) return -EINVAL;

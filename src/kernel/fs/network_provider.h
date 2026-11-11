@@ -38,7 +38,16 @@ struct np_mapping {
     unsigned dos_data;
     char target[NP_PATH], user[128], domain[128];
 };
-struct np_info { uint64_t size, allocated; int64_t modified; uint32_t attributes; char alias[40]; };
+/* Times are UTC seconds since 1970 (0 unknown). fx-bc-nw4: creation and
+ * last-access times, creation milliseconds, and for metadata changes (op 4,
+ * np_handle_metadata) the NP_SET_* fields to change; set 0 keeps the older
+ * meaning "attributes and write time". */
+struct np_info { uint64_t size, allocated; int64_t modified; uint32_t attributes; char alias[40];
+    int64_t created, accessed; uint32_t created_ms, set; };
+#define NP_SET_ATTRIBUTES 1u
+#define NP_SET_CREATED 2u
+#define NP_SET_ACCESSED 4u
+#define NP_SET_MODIFIED 8u
 typedef int (*np_emit)(void *,const char *,const struct np_info *);
 /* fx-bc-nw3: the remote volume behind a connection (GetDiskFreeSpace(Ex),
  * GetVolumeInformation, INT 21h AH=36h/7303h). Sizes in bytes. */
@@ -67,6 +76,9 @@ struct np_ops {
     int (*lock)(void *,uint32_t,uint64_t,uint64_t,bool exclusive,bool unlock);
     /* Appended (positional layout preserved); NULL: -EOPNOTSUPP. */
     int (*volume)(void *,struct np_volume *);
+    /* fx-bc-nw4: metadata of an open file (fid) or of a path (fid NULL),
+     * the fields named by info->set. NULL: op 4 of mutate, by path. */
+    int (*metadata)(void *,const uint32_t *fid,const char *path,const struct np_info *);
 };
 /* Atomic replacement of the complete remembered mapping set for this user.
  * No passwords are passed to storage. Failure leaves published maps intact.
@@ -109,6 +121,9 @@ int np_map(struct np_router *,struct np_identity,const struct np_mapping *,const
 int np_disconnect(struct np_router *,struct np_identity,unsigned letter,unsigned flags);
 int np_cancel_name(struct np_router *,struct np_identity,const char *unc,unsigned flags);
 int np_reconnect(struct np_router *,struct np_identity,unsigned letter,const char *password);
+/* fx-bc-nw4: flags NP_SAVE_PASSWORD keeps an accepted password in the
+ * user's password list (the MPR password box's "Save this password"). */
+int np_reconnect_ex(struct np_router *,struct np_identity,unsigned letter,const char *password,unsigned flags);
 int np_query(struct np_router *,struct np_identity,unsigned index,struct np_mapping *,bool *connected);
 int np_query_resource(struct np_router *,struct np_identity,unsigned index,struct np_mapping *,bool *connected);
 void np_logoff(struct np_router *,struct np_identity);
@@ -144,6 +159,9 @@ int np_io(struct np_router *,struct np_identity,int,uint64_t,void *,unsigned,boo
 int np_flush(struct np_router *,struct np_identity,int);
 int np_truncate(struct np_router *,struct np_identity,int,uint64_t);
 int np_lock(struct np_router *,struct np_identity,int,uint64_t,uint64_t,bool);
+/* fx-bc-nw4: SetFileTime, DOS 5701h/5705h/5707h: metadata through an open
+ * handle (the provider's handle, MS-CIFS TRANS2_SET_FILE_INFORMATION). */
+int np_handle_metadata(struct np_router *,struct np_identity,int,const struct np_info *);
 /* 0 mkdir, 1 unlink, 2 rmdir, 3 rename, 4 metadata. */
 int np_mutate(struct np_router *,struct np_identity,unsigned,const char *,const char *,const struct np_info *);
 #endif

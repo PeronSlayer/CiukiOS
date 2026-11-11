@@ -13,6 +13,8 @@ extern int file_section_io_locked(struct file_description *,void *,size_t,bool,b
 /* sec-k03: weak only so the personality RAM fixture can model its file;
  * the kernel always links fdtable.c (H04 checks the definition). */
 extern int file_description_authorize_locked(struct file_description *, unsigned) __attribute__((weak));
+/* fx-bc-nw4: one remote file behind two redirector nodes (network_native.inc). */
+extern bool px_network_same_file(const struct px_node *, const struct px_node *) __attribute__((weak));
 /* A file-backed section or a new view needs the caller's current rights on
  * the source object: read, plus write for a shared writable mapping. Paging
  * and writeback then run under that admission (fdtable.c). */
@@ -33,6 +35,11 @@ struct section_data {
     uint8_t digest[32];
     struct kmutex lock;
     bool syncing;
+    /* fx-bc-nw4, network files: views mapped now, and per resident page the
+     * SHA-256 of the bytes last read from or written to the server (NULL
+     * until the first page; without it every resident page is written). */
+    uint32_t views;
+    uint8_t *clean;
 };
 struct w32_view {
     struct w32_view *next;
@@ -41,7 +48,7 @@ struct w32_view {
     uint32_t base, bytes, offset, access;
     uint32_t *credits;
     uint32_t active;
-    bool image, cow, writable, registered, busy;
+    bool image, cow, writable, registered, busy, counted;
 };
 static struct w32_view *view_at(struct uaddr *u, uint32_t va)
 {
@@ -54,6 +61,28 @@ static struct w32_view *view_at(struct uaddr *u, uint32_t va)
     return 0;
 }
 bool w32_view_contains(struct uaddr *u, uint32_t va) { return view_at(u, va) != 0; }
+/* fx-bc-nw4: Windows keeps no coherence for a remote file between machines
+ * (CreateFileMapping remarks): a section on a network file holds no page
+ * the server has not just given or taken. Flush writes only the pages that
+ * changed since (never stale bytes over another client's writes), and when
+ * its last view is unmapped the section drops its pages, so the next
+ * MapViewOfFile reads the server again. No oplock is ever requested. */
+static bool section_remote(const struct section_data *s)
+{ return s->file && s->kind != W32_SEC_IMAGE && s->file->u.file.description->node->network; }
+static bool same_file(const struct px_node *a, const struct px_node *b)
+{ return a == b || (px_network_same_file && px_network_same_file(a, b)); }
+static void section_mark_clean(struct section_data *s, unsigned index, uint32_t n)
+{
+    if (!section_remote(s) || !s->pages[index]) return;
+    if (!s->clean) s->clean = w32_alloc(s->count * 32);
+    if (s->clean) sha256(P2V(s->pages[index]), n, s->clean + index * 32);
+}
+static bool section_page_dirty(const struct section_data *s, unsigned index, uint32_t n)
+{
+    if (!section_remote(s) || !s->clean) return true;
+    uint8_t digest[32]; sha256(P2V(s->pages[index]), n, digest);
+    return memcmp(digest, s->clean + index * 32, 32) != 0;
+}
 static uint32_t section_page(struct section_data *s, unsigned index)
 {
     if (s->pages[index])
@@ -87,7 +116,22 @@ static uint32_t section_page(struct section_data *s, unsigned index)
     if (descriptor) descriptor->io_in_flight=0;
     s->pages[index] = page;
     w32_accounts.pages++;
+    if (s->file) {
+        uint32_t n = s->bytes - index * PAGE_SIZE;
+        section_mark_clean(s, index, n > PAGE_SIZE ? PAGE_SIZE : n);
+    }
     return page;
+}
+/* Called with s->lock held, no view mapped: the server's bytes are reread. */
+static void section_drop_pages(struct section_data *s)
+{
+    for (unsigned i = 0; i < s->count; i++)
+        if (s->pages[i]) {
+            mm_free(s->pages[i], MM_USER_SHARED);
+            s->pages[i] = 0;
+            w32_accounts.pages--;
+        }
+    if (s->clean) memset(s->clean, 0, s->count * 32);
 }
 uint32_t w32_shared_frame;
 void w32_section_destroy(struct w32_object *o)
@@ -106,6 +150,7 @@ void w32_section_destroy(struct w32_object *o)
         }
     if (s->committed && ledger_promise) ledger_promise(MM_USER_SHARED,0,-(int32_t)s->committed);
     w32_release(s->file);
+    w32_free(s->clean, s->count * 32);
     w32_free(s->pages, s->count * 4);
     w32_free(s->protection, s->count * 4);
     w32_free(s, sizeof(*s));
@@ -168,10 +213,14 @@ static int section_flush(struct section_data *s, bool locked)
             uint32_t off = i * PAGE_SIZE, n = s->bytes - off;
             if (n > PAGE_SIZE)
                 n = PAGE_SIZE;
+            if (!section_page_dirty(s, i, n))
+                continue; /* fx-bc-nw4: never rewrite a remote page we only read */
             size_t done = 0;
             err = file_section_io_locked(d, P2V(s->pages[i]), n, true, true, off, &done);
             if (!err && done != n)
                 err = -EIO;
+            if (!err)
+                section_mark_clean(s, i, n);
         }
     if (!locked)
         vfs_unlock(d->node->space->vfs);
@@ -184,7 +233,7 @@ bool w32_file_needs_sync(struct px_node *node)
     for (struct w32_object *o=w32_objects;o;o=o->next) {
         if (o->type!=W32_OBJ_SECTION || !o->u.section) continue;
         struct section_data *s=o->u.section;
-        if (s->file && !s->syncing && s->file->u.file.description->node==node &&
+        if (s->file && !s->syncing && same_file(s->file->u.file.description->node,node) &&
             (s->protect&(W32_PAGE_READWRITE|W32_PAGE_EXECUTE_READWRITE))) return true;
     }
     return false;
@@ -199,7 +248,7 @@ int w32_file_sync(struct px_node *node)
         int err = 0;
         if (o->type == W32_OBJ_SECTION && o->u.section) {
             struct section_data *s = o->u.section;
-            if (s->file && s->file->u.file.description->node == node)
+            if (s->file && same_file(s->file->u.file.description->node, node))
                 err = section_flush(s, true);
         }
         w32_release(o);
@@ -216,7 +265,7 @@ void w32_file_changed(struct px_node *node, uint64_t off, const void *buffer, ui
     for (struct w32_object *o = w32_objects; o; o = o->next)
         if (o->type == W32_OBJ_SECTION && o->u.section) {
             struct section_data *s = o->u.section;
-            if (!s->file || s->file->u.file.description->node != node || s->syncing)
+            if (!s->file || !same_file(s->file->u.file.description->node, node) || s->syncing)
                 continue;
             const uint8_t *b = buffer;
             uint64_t pos = off;
@@ -228,8 +277,12 @@ void w32_file_changed(struct px_node *node, uint64_t off, const void *buffer, ui
                     n = left;
                 if (n > s->bytes - pos)
                     n = s->bytes - (uint32_t)pos;
-                if (s->pages[index])
+                if (s->pages[index]) {
                     memcpy((uint8_t *)P2V(s->pages[index]) + within, b, n);
+                    /* The server holds these bytes now (sync ran first). */
+                    uint32_t page_bytes = s->bytes - index * PAGE_SIZE;
+                    section_mark_clean(s, index, page_bytes > PAGE_SIZE ? PAGE_SIZE : page_bytes);
+                }
                 pos += n;
                 b += n;
                 left -= n;
@@ -298,6 +351,8 @@ static void view_free(struct w32_view *v)
     }
     if (s->file && v->registered && v->writable && !v->cow && s->writable_views && !--s->writable_views)
         s->writer = 0;
+    if (v->counted && s->views)
+        s->views--;
     w32_release(v->section);
     w32_release(v->object);
     w32_accounts.views--;
@@ -431,6 +486,8 @@ static int map_view(struct process *p, struct w32_object *o, uint32_t *address, 
     struct vfs_file_identity *identity=s->file?s->file->u.file.description->identity:0;
     ua_backing_identity(p->memory,base,v->bytes,identity,identity?identity->generation:0,offset/PAGE_SIZE);
     v->registered = true;
+    v->counted = true;
+    s->views++;
     v->next = p->w32->views;
     p->w32->views = v;
     *address = base;
@@ -464,7 +521,19 @@ static int unmap_view(struct process *p, uint32_t base, bool exiting)
         at = &(*at)->next;
     if (*at)
         *at = v->next;
+    struct w32_object *section = v->section;
+    w32_retain(section);
     view_free(v);
+    /* fx-bc-nw4: the last view of a network file is gone; once every changed
+     * page is on the server, the next view rereads it. */
+    struct section_data *s = section->u.section;
+    if (!err && s && !s->views && section_remote(s)) {
+        kmutex_lock(&s->lock);
+        if (!s->views && !section_flush(s, false))
+            section_drop_pages(s);
+        kmutex_unlock(&s->lock);
+    }
+    w32_release(section);
     return err;
 }
 void w32_views_cleanup(struct process *p)
@@ -702,7 +771,7 @@ uint32_t w32_section_call(struct proc_thread *t, struct ciuki_w32_section_args *
             if (it != o && it->type == W32_OBJ_SECTION && it->u.section) {
                 struct section_data *candidate = it->u.section;
                 if (candidate->file
-                    && candidate->file->u.file.description->node == file->u.file.description->node) {
+                    && same_file(candidate->file->u.file.description->node, file->u.file.description->node)) {
                     shared = candidate;
                     break;
                 }
@@ -716,6 +785,13 @@ uint32_t w32_section_call(struct proc_thread *t, struct ciuki_w32_section_args *
                 uint32_t extra=fresh->count-shared->count;
                 shared->committed+=extra; fresh->committed-=extra;
                 memcpy(fresh->pages, shared->pages, shared->count * 4);
+                if (shared->clean) {
+                    /* fx-bc-nw4: digests follow the grown page array. */
+                    uint8_t *clean = w32_alloc(fresh->count * 32);
+                    if (clean) memcpy(clean, shared->clean, shared->count * 32);
+                    w32_free(shared->clean, shared->count * 32);
+                    shared->clean = clean;
+                }
                 w32_free(shared->pages, shared->count * 4);
                 w32_free(shared->protection, shared->count * 4);
                 shared->pages = fresh->pages;

@@ -242,7 +242,7 @@ int network_mapping_control(struct vfs *v,const struct security_subject *s,struc
             e=q->letter?np_disconnect(v->network,id,q->letter,q->flags):
                 terminated(q->target,sizeof(q->target))?np_cancel_name(v->network,id,q->target,q->flags):-EINVAL;
             break;
-        case CIUKI_NETWORK_RECONNECT: e=np_reconnect(v->network,id,q->letter,q->password); break;
+        case CIUKI_NETWORK_RECONNECT: e=np_reconnect_ex(v->network,id,q->letter,q->password,q->flags&CIUKI_NETWORK_SAVE_PASSWORD); break;
         case CIUKI_NETWORK_CACHE_SET: case CIUKI_NETWORK_CACHE_GET: case CIUKI_NETWORK_CACHE_REMOVE: {
             if(!terminated(q->target,260) || q->index>(q->operation==CIUKI_NETWORK_CACHE_REMOVE ? 256u : 255u)) { e=-EINVAL; break; }
             if(q->operation==CIUKI_NETWORK_CACHE_SET) e=np_cache_set(v->network,id,q->target,q->index,m->user,m->domain,q->password);

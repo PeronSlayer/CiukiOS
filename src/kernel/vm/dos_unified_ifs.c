@@ -374,9 +374,9 @@ static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
  * write-only read, an error with no byte moved (the kernel then replays
  * the call and raises its own error or INT 24h), seek-from-end on a shared
  * SFT (remote_lseek). Docs: docs/validation/fx-t34-dos.md. */
-static int fast_sft(struct dfv2_ifs *s,uint16_t handle,struct sft *f,struct dfv2_ifs_file **r,unsigned *index) {
+static int handle_sft(struct dfv2_ifs *s,uint16_t handle,struct sft *f,struct dfv2_ifs_file **r,unsigned *index,bool outside_dos) {
     const struct dfv2_layout *l=layout(s); uint8_t b[0x38];
-    if (!grd(s,l->field[DFV2_INDOS],b,1) || b[0] || !grd(s,l->field[DFV2_PSP],b,2)) return IFS_CHAIN;
+    if ((outside_dos && (!grd(s,l->field[DFV2_INDOS],b,1) || b[0])) || !grd(s,l->field[DFV2_PSP],b,2)) return IFS_CHAIN;
     uint16_t psp=u16(b);
     if (!psp || !grd(s,at(psp,0),b,sizeof(b)) || u16(b)!=0x20cd || handle>=u16(b+0x32)) return IFS_CHAIN;
     uint8_t idx;
@@ -385,6 +385,36 @@ static int fast_sft(struct dfv2_ifs *s,uint16_t handle,struct sft *f,struct dfv2
     int e=file_of(s,&k,f,r,index);
     if (e) return e;
     return u16(f->b) ? 0 : IFS_CHAIN;   /* sft_count 0: idx_to_sft's closed entry */
+}
+static int fast_sft(struct dfv2_ifs *s,uint16_t handle,struct sft *f,struct dfv2_ifs_file **r,unsigned *index)
+{ return handle_sft(s,handle,f,r,index,true); }
+/* fx-bc-nw4: INT 21h AX=5704h-5707h, the MS-DOS 7 last-access and creation
+ * times of a handle (Windows 95 SDK "Interrupt 21h Function 5704h-5707h";
+ * RBIL #3001-#3004): 5704h CX=0 (no access time), DX=date; 5705h sets the
+ * date (CX, a time, is not supported and is ignored); 5706h CX=time, DX=date,
+ * SI=10 ms units 0-199; 5707h sets them. K2043 has no 5702h-5707h (error 1),
+ * so the claimed direct call answers them for every owned SFT, local or
+ * redirected; 5700h/5701h and foreign handles chain to the kernel. */
+static int handle_times(struct dfv2_ifs *s,struct dfv2_call *k) {
+    unsigned al=k->ax&255;
+    if (al<4 || al>7) return IFS_CHAIN;
+    struct sft f; struct dfv2_ifs_file *r=0; unsigned i=0;
+    int e=handle_sft(s,k->bx,&f,&r,&i,false); if (e) return e;
+    struct fat_entry ent;
+    if (al==4 || al==6) {
+        if ((e=vfs_handle_stat(r->table,r->handle,&ent,0))) return e;
+        if (al==4) { k->cx=0; k->dx=ent.times.access_date; }
+        else { k->cx=ent.times.create_time; k->dx=ent.times.create_date; k->si=ent.times.create_tenths; }
+        return 0;
+    }
+    if (s->view[r->guest].readonly) return -FS_EACCES;
+    struct fat_times times={0};
+    if (al==5) times.access_date=k->dx;
+    else { if (k->si>199) return IFS_DOS(13); times.create_date=k->dx; times.create_time=k->cx; times.create_tenths=(uint8_t)k->si; }
+    e=vfs_handle_set_times(r->table,r->handle,&times,al==5 ? VFS_TIME_ACCESS : VFS_TIME_CREATE);
+    if (e==-FS_EINVAL) return IFS_DOS(13);   /* not a valid date/time */
+    if (!e) r->dirty=true;
+    return e;
 }
 int dfv2_ifs_handle_fast(struct dfv2_ifs *s,struct dfv2_fast *q) {
     if (!s->active || s->retry.armed || s->unified->pending || s->unified->dead || !s->unified->bound ||
@@ -838,7 +868,8 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
     bool lfn_write=lfn && (sub==0x39 || sub==0x3a || sub==0x41 || sub==0x56 ||
         (sub==0x6c && ((k->bx&3) || (k->dx&0x10) || (k->dx&15)==2)) ||
         (sub==0x43 && ((k->bx&255)==1 || (k->bx&255)==3 || (k->bx&255)==5 || (k->bx&255)==7)));
-    bool durable=lfn_write || (lfn && sub==0x6c) || (!direct && (sub==0x01 || sub==0x03 || sub==0x05 || sub==0x06 || sub==0x07 ||
+    bool times_write=direct && (k->ax==0x5705 || k->ax==0x5707); /* fx-bc-nw4 */
+    bool durable=times_write || lfn_write || (lfn && sub==0x6c) || (!direct && (sub==0x01 || sub==0x03 || sub==0x05 || sub==0x06 || sub==0x07 ||
         sub==0x09 || sub==0x0e || sub==0x11 || sub==0x13 || sub==0x17 || sub==0x20 || sub==0x2e));
     struct dfv2_call original=*k;
     if (k->retry) {
@@ -850,7 +881,7 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
         s->stats.retries++;
     }
     s->retry.armed=false;
-    bool mutation=lfn ? lfn_write : durable && sub!=0x06 && sub!=0x07 && sub!=0x20;
+    bool mutation=lfn ? lfn_write : times_write || (durable && sub!=0x06 && sub!=0x07 && sub!=0x20);
     uint64_t start=now(s); uint64_t completed;
     uint32_t commits=s->write_progress ? s->write_progress(s->host.arg,&completed) : 0;
     unsigned attempts=0; int e;
@@ -863,7 +894,7 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
          * a nonmutating open-or-create. The LFN open routine owns that decision. */
         if (!e && !device && lfn_write && sub!=0x6c) e=lfn_mutation_drive(s,k);
         if (!e && !device && mutation && !(lfn && sub==0x6c) && s->write_ready) e=s->write_ready(s->host.arg);
-        if (!e && !device)e=lfn?lfn_service(s,k):direct?(k->ax>>8)==0x5f?network_direct(s,k):drive_query(s,k):dispatch(s,k,sub);
+        if (!e && !device)e=lfn?lfn_service(s,k):direct?(k->ax>>8)==0x5f?network_direct(s,k):(k->ax>>8)==0x57?handle_times(s,k):drive_query(s,k):dispatch(s,k,sub);
         fs_request_leave(&scope);
         /* fx-dosvm-beta1: -VFS_ETIMEOUT here is an internal bounded wait
          * (journal capacity without progress, a command's queue age, a
@@ -892,7 +923,7 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
     if (e==IFS_CHAIN) { *k=original; s->stats.chained++; return DOS_FILE_CHAIN; }
     s->stats.owned++;
     if (!e) { k->flags&=~1u; return DOS_FILE_DONE; }
-    bool writing=lfn_write || (!direct && (sub==0x09 || sub==0x0e || sub==0x13 || sub==0x11 || sub==0x03 || sub==0x01 || sub==0x17));
+    bool writing=lfn_write || times_write || (!direct && (sub==0x09 || sub==0x0e || sub==0x13 || sub==0x11 || sub==0x03 || sub==0x01 || sub==0x17));
     unsigned code; *k=original; dos_error(k,e,writing,&code);
     if (lfn) lfn_extended_error(s,e,writing,code);
     struct dfv2_ifs_failure failure={.fn=original.ax,.error=k->ax};
@@ -922,7 +953,9 @@ static enum dos_file_result request(void *arg,unsigned role,struct dfv2_call *k,
     }
     if (critical_error(e,sub) && !nocrit && !vfs_request_check(&s->request)) {
         unsigned g=2; char native[FS_PATH_BYTES]; struct sft f; int i=slot(s,k->es,k->di);
+        struct sft hf; struct dfv2_ifs_file *hr=0; unsigned hi=0;
         if (lfn) g=s->lfn.drive;
+        else if (direct && (original.ax>>8)==0x57) { if (!handle_sft(s,original.bx,&hf,&hr,&hi,false)) g=hr->guest; }
         else if (direct) {
             uint8_t current=2; (void)grd(s,layout(s)->field[DFV2_DRIVE],&current,1);
             unsigned ah=original.ax>>8,drive=ah==0x44 || ah==0x69 ? original.bx&255 : original.dx&255;
@@ -1054,7 +1087,7 @@ void dfv2_ifs_backend(struct dfv2_ifs *s,struct dfv2_backend *b) {
         [0x39>>3]=(1u<<(0x39&7))|(1u<<(0x3a&7))|(1u<<(0x3b&7))|(1u<<(0x3c&7))|(1u<<(0x3d&7)),
         [0x41>>3]=(1u<<(0x41&7))|(1u<<(0x43&7))|(1u<<(0x44&7))|(1u<<(0x47&7)),
         [0x4e>>3]=(1u<<(0x4e&7))|(1u<<(0x4f&7)),
-        [0x56>>3]=1u<<(0x56&7),[0x5b>>3]=(1u<<(0x5b&7))|(1u<<(0x5f&7)),
+        [0x56>>3]=(1u<<(0x56&7))|(1u<<(0x57&7)),   /* fx-bc-nw4: 5704h-5707h */[0x5b>>3]=(1u<<(0x5b&7))|(1u<<(0x5f&7)),
         [0x69>>3]=1u<<(0x69&7)|(1u<<(0x6c&7)),[0x73>>3]=(1u<<(0x73&7))|(1u<<(0x71&7))};
     *b=(struct dfv2_backend){prepare,commit,request,complete,destroy,claims,s};
 }

@@ -59,7 +59,7 @@ static int save_cache_provider(void *ctx,struct np_identity who,const struct np_
 static int emitted(void *ctx,const char *name,const struct np_info *info)
 { assert(!strcmp(name,"file") && info->size==8); (*(unsigned *)ctx)++; return 0; }
 static const struct np_ops ops={"SMB",accepts,connect_provider,disconnect_provider,stat_provider,list_provider,
-    open_provider,close_provider,io_provider,flush_provider,truncate_provider,mutate_provider,lock_provider,volume_provider};
+    open_provider,close_provider,io_provider,flush_provider,truncate_provider,mutate_provider,lock_provider,volume_provider,0};
 struct thread_arg { struct np_router *r; struct np_identity who; };
 static void *concurrent_files(void *ctx)
 {

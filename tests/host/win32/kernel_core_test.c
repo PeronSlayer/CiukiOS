@@ -823,6 +823,48 @@ static void test_shared_tick(void)
     printf("w32 shared tick: extents=%u+%u old_walk_steps=%u old_host_cycles=%llu new_walk_steps=0 new_host_cycles=%llu PASS\n",
            extents,small,old_steps,(unsigned long long)old_cycles,(unsigned long long)new_cycles);
 }
+/* fx-bc-nw4: a section on a network file (the model node marked remote).
+ * Windows keeps no coherence for remote files between machines: a flush
+ * must not rewrite a page this machine only read over another client's
+ * change, and a view mapped after the last unmap rereads the server.
+ * Before: every resident page was written back and pages lived as long as
+ * the mapping object, so the second view kept the stale bytes. */
+static uint64_t model_remote_tag[4];
+static void test_network_sections(void)
+{
+    struct process *p;struct proc_thread *t=object_process(proc_supervisor(),&p);
+    g_current=t->task;t->task->state=T_RUNNING;
+    memset(&model_file,0,sizeof(model_file));memset(&model_node,0,sizeof(model_node));memset(model_data,0,sizeof(model_data));
+    model_node.kind=PX_FILE;model_node.space=&model_space;model_space.vfs=&model_vfs;model_node.entry.size=8192;
+    model_node.network=(struct px_network_node *)(void *)model_remote_tag;
+    model_file.node=&model_node;model_file.flags=O_RDWR;
+    model_file.object=(struct proc_object){model_file_retain,model_file_release,false};model_file_refs=1;
+    p->fds[10].object=&model_file.object;
+    struct ciuki_w32_object_args a={.action=W32_OBJ_CREATE,.type=W32_OBJ_FILE,.source=10,.access=3};
+    CHECK(!w32_object_call(t,&a)&&!a.error);uint32_t file=a.result;
+    struct ciuki_w32_section_args sec={.kind=W32_SEC_FILE,.file=file,.bytes=8192,.protect=W32_PAGE_READWRITE};
+    CHECK(!w32_section_call(t,&sec)&&!sec.error);uint32_t section=sec.result;
+    memcpy(model_data,"AAAA",4);memcpy(model_data+4096,"BBBB",4);
+    struct ciuki_w32_view_args va={.action=W32_VIEW_MAP,.section=section,.bytes=8192,.access=W32_FILE_MAP_WRITE};
+    CHECK(!w32_view_call(t,&va)&&!va.error);uint32_t base=va.address;char got[5]={0};
+    CHECK(!ua_read(p->memory,got,base,4)&&!memcmp(got,"AAAA",4));
+    CHECK(!ua_read(p->memory,got,base+4096,4)&&!memcmp(got,"BBBB",4));
+    memcpy(model_data,"XXXX",4);                         /* another computer's write */
+    CHECK(!ua_write(p->memory,base+4096,"CCCC",4));     /* this view changes page 1 only */
+    va=(struct ciuki_w32_view_args){.action=W32_VIEW_FLUSH,.address=base};CHECK(!w32_view_call(t,&va)&&!va.error);
+    CHECK(!memcmp(model_data,"XXXX",4)&&!memcmp(model_data+4096,"CCCC",4));
+    unsigned resident=w32_accounts.pages;
+    va=(struct ciuki_w32_view_args){.action=W32_VIEW_UNMAP,.address=base};CHECK(!w32_view_call(t,&va)&&!va.error);
+    CHECK(w32_accounts.pages==resident-2);
+    memcpy(model_data+4096,"DDDD",4);
+    va=(struct ciuki_w32_view_args){.action=W32_VIEW_MAP,.section=section,.bytes=8192,.access=W32_FILE_MAP_READ};
+    CHECK(!w32_view_call(t,&va)&&!va.error);base=va.address;
+    CHECK(!ua_read(p->memory,got,base,4)&&!memcmp(got,"XXXX",4));
+    CHECK(!ua_read(p->memory,got,base+4096,4)&&!memcmp(got,"DDDD",4));
+    va=(struct ciuki_w32_view_args){.action=W32_VIEW_UNMAP,.address=base};CHECK(!w32_view_call(t,&va)&&!va.error);
+    stop_collect(p);model_node.network=0;CHECK(!model_file_refs);
+    puts("w32 network section: dirty-only flush, reread after the last view PASS");
+}
 #ifdef W32_KERNEL_BRIDGE
 #define main kernel_mechanism_main
 #endif
@@ -861,6 +903,6 @@ int main(int argc, char **argv)
         CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
     }
 #endif
-    test_memory();test_records();test_fpu();test_context();test_spawn_exceptions();test_objects_sections();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();
+    test_memory();test_records();test_fpu();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);printf("w32 core: checks=%u PASS\n",checks);free(ram);return 0;
 }

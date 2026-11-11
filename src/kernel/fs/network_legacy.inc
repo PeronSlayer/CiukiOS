@@ -38,6 +38,7 @@
 #pragma weak np_query
 #pragma weak np_handle_check
 #pragma weak np_volume
+#pragma weak np_handle_metadata
 static int vn_identity(struct vfs_table *t,struct np_identity *id)
 {
     if(!t->subject || !security_subject_credential || !security_subject_live || !security_subject_live(t->subject)) return -FS_EACCES;
@@ -76,6 +77,36 @@ static void vn_entry(const struct np_info *i,struct fat_entry *e)
     e->size=i->size>UINT32_MAX ? UINT32_MAX : (uint32_t)i->size;
     uint16_t date,time;
     if(clock_utc_fat && clock_utc_fat(i->modified,&date,&time)) { e->times.write_date=date; e->times.write_time=time; }
+    /* fx-bc-nw4: creation (10 ms) and last-access date (DOS 5704h/5706h, 71A6h). */
+    if(clock_utc_fat && i->created>0 && clock_utc_fat(i->created,&date,&time)) {
+        e->times.create_date=date; e->times.create_time=time; e->times.create_tenths=(uint8_t)((i->created&1)*100+(i->created_ms%1000)/10);
+    }
+    if(clock_utc_fat && i->accessed>0 && clock_utc_fat(i->accessed,&date,&time)) e->times.access_date=date;
+}
+/* fx-bc-nw4: DOS FAT-local fields to the provider's UTC record. mask:
+ * VFS_TIME_CREATE/ACCESS/WRITE; attr<0 keeps the attributes. */
+static int vn_info(const struct fat_times *t,unsigned mask,int attr,struct np_info *i)
+{
+    i->set=attr>=0 ? NP_SET_ATTRIBUTES : 0;
+    if(attr>=0) i->attributes=(i->attributes&16)|((unsigned)attr&39u);
+    if(!t) mask=0;
+    /* vfs_times (all three): a FAT date 0 records no time; never send it. */
+    if(mask==VFS_TIME_ALL) { if(!t->create_date) mask&=~VFS_TIME_CREATE; if(!t->access_date) mask&=~VFS_TIME_ACCESS; }
+    if(mask && !clock_fat_utc) return -FS_EINVAL;
+    if(mask&VFS_TIME_CREATE) {
+        if(t->create_tenths>199 || !clock_fat_utc(t->create_date,t->create_time,&i->created)) return -FS_EINVAL;
+        i->created+=t->create_tenths/100; i->created_ms=(uint32_t)(t->create_tenths%100)*10; i->set|=NP_SET_CREATED;
+    }
+    if(mask&VFS_TIME_ACCESS) { if(!clock_fat_utc(t->access_date,0,&i->accessed)) return -FS_EINVAL; i->set|=NP_SET_ACCESSED; }
+    if(mask&VFS_TIME_WRITE) { if(!clock_fat_utc(t->write_date,t->write_time,&i->modified)) return -FS_EINVAL; i->set|=NP_SET_MODIFIED; }
+    return 0;
+}
+static void vn_apply(struct np_info *r,const struct np_info *i)
+{
+    if(i->set&NP_SET_ATTRIBUTES) r->attributes=i->attributes;
+    if(i->set&NP_SET_CREATED) { r->created=i->created; r->created_ms=i->created_ms; }
+    if(i->set&NP_SET_ACCESSED) r->accessed=i->accessed;
+    if(i->set&NP_SET_MODIFIED) r->modified=i->modified;
 }
 static int vn_open(struct vfs_table *t,const char *p,unsigned flags,unsigned deny,unsigned dos_mode,unsigned *status,int *handled)
 {
@@ -166,6 +197,9 @@ static int vn_handle(struct vfs_table *t,int h,unsigned op,void *p,size_t n,size
     case 4: if(p) vn_entry(&f->info,p); if(position) *position=d->position; e=0; break;
     case 5: case 6: e=VFS_PROVIDER_IO(t->vfs,np_lock(t->vfs->network,id,f->token,at,n,op==6));
         if(e==-EBUSY || e==-EAGAIN)e=-VFS_ELOCK;break;
+    case 7: /* fx-bc-nw4: DOS 5701h/5705h/5707h through the open file */
+        e=np_handle_metadata ? VFS_PROVIDER_IO(t->vfs,np_handle_metadata(t->vfs->network,id,f->token,p)) : -FS_EOPNOTSUPP;
+        if(!e) vn_apply(&f->info,p); break;
     default: e=-FS_EINVAL; break;
     }
     vn_entry(&f->info,&d->node->entry); d->io_active=false; fs_event_wake(&t->vfs->volume_changed);
@@ -263,16 +297,24 @@ static int vn_find_first(struct vfs_table *t,const char *p,uint8_t mask,struct v
     }
     fs_contig_free(names,2*NP_PATH); return e;
 }
-static int vn_metadata(struct vfs_table *t,const char *p,int attr,const struct fat_times *times,int *handled)
+static int vn_metadata(struct vfs_table *t,const char *p,int attr,const struct fat_times *times,unsigned mask,int *handled)
 {
     *handled=0; if(!t->vfs->network) return 0;
     char *name=fs_contig_alloc(NP_PATH); if(!name) { *handled=1; return -FS_ENOMEM; }
     struct np_identity id; int e=vn_path(t,p,name,&id); if(e) *handled=1;
     if(e>0) {
+        /* fx-bc-nw4: only the fields the caller names are sent; an attribute
+         * change no longer rewrites the write time with a truncated copy. */
         struct np_info info; e=np_stat(t->vfs->network,id,name,&info);
-        if(!e && attr>=0) info.attributes=(info.attributes&16)|((unsigned)attr&39u);
-        if(!e && times && (!clock_fat_utc || !clock_fat_utc(times->write_date,times->write_time,&info.modified))) e=-FS_EINVAL;
-        if(!e) e=np_mutate(t->vfs->network,id,4,name,0,&info);
+        if(!e) e=vn_info(times,mask,attr,&info);
+        if(!e && info.set) e=np_mutate(t->vfs->network,id,4,name,0,&info);
     }
     fs_contig_free(name,NP_PATH); return e;
+}
+static int vn_handle_times(struct vfs_table *t,int h,const struct fat_times *times,unsigned mask,int *handled)
+{
+    *handled=0; if(!t->vfs->network) return 0;
+    struct np_info info={0}; int e=vn_info(times,mask,-1,&info);
+    if(e) { (void)vn_handle(t,h,4,0,0,0,0,0,handled); return *handled ? e : 0; } /* op 4: is it remote? */
+    return info.set ? vn_handle(t,h,7,&info,0,0,0,0,handled) : 0;
 }

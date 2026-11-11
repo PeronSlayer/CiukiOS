@@ -27,10 +27,18 @@ struct smb_client {
     unsigned signing_bytes;
     uint32_t signing_next, signing_reply;
     int dead, connected, ipc, printer;
+    /* fx-bc-nw4: NEGOTIATE ServerTimeZone (MS-CIFS 2.2.4.52.2), minutes
+     * from UTC with the Windows bias sign: UTC = server local + zone. Core
+     * UTIME and SMB_DATE/SMB_TIME fields are server local time. */
+    int time_zone;
     size_t length, data, bytes;
     unsigned char wire[SMB_WIRE];
 };
-struct smb_info { uint64_t size, allocated; int64_t modified; uint32_t attributes; char alias[40]; };
+/* Times are UTC seconds since 1970; 0 means unknown. fx-bc-nw4 adds the
+ * creation and last-access times NT servers report (FILETIME fields) and
+ * the creation milliseconds (FAT keeps 10 ms of creation time). */
+struct smb_info { uint64_t size, allocated; int64_t modified; uint32_t attributes; char alias[40];
+    int64_t created, accessed; uint32_t created_ms; };
 typedef int (*smb_emit)(void *, const char *, const struct smb_info *);
 int smb_parse_unc(const char *, struct smb_path *);
 /* Normalize only a relative path within a share; .. cannot escape its root. */
@@ -65,6 +73,23 @@ int smb_unlink(struct smb_client *, const char *);
 int smb_rmdir(struct smb_client *, const char *);
 int smb_rename(struct smb_client *, const char *, const char *);
 int smb_set_info(struct smb_client *, const char *, const struct smb_info *);
+/* fx-bc-nw4: set the fields named by mask (MS-CIFS 3.2.4.13). An open file
+ * (fid >= 0) uses TRANS2_SET_FILE_INFORMATION, otherwise
+ * TRANS2_SET_PATH_INFORMATION, at SMB_SET_FILE_BASIC_INFO (0x101) on a
+ * CAP_NT_SMBS server; zero FILETIMEs leave a time unchanged and attributes 0
+ * are sent as FILE_ATTRIBUTE_NORMAL (Wine SetFileAttributesW). A server
+ * without NT levels, or one refusing 0x101, gets SMB_INFO_STANDARD (level 1:
+ * SMB_DATE/SMB_TIME in its time zone, zero unchanged) and the attributes
+ * through SMB_COM_SET_INFORMATION by path, as a Windows 9x server expects.
+ * path is always required (the Windows 9x attribute command is by name). */
+#define SMB_SET_ATTRIBUTES 1u
+#define SMB_SET_CREATED 2u
+#define SMB_SET_ACCESSED 4u
+#define SMB_SET_MODIFIED 8u
+int smb_set_basic(struct smb_client *, const char *path, int fid, const struct smb_info *, unsigned mask);
+/* Exposed for the host test: UTC seconds to SMB_DATE (high) / SMB_TIME (low)
+ * in a server time zone; 0 when the local time is outside 1980-2107. */
+uint32_t smb_dos_datetime(int64_t utc, int zone_minutes);
 int smb_lock_ex(struct smb_client *, uint16_t, uint64_t, uint64_t, int exclusive, int unlock);
 int smb_lock(struct smb_client *, uint16_t, uint64_t, uint64_t, int unlock);
 /* fx-bc-nw3: TRANS2_QUERY_FS_INFORMATION (MS-CIFS 2.2.6.4). NT servers

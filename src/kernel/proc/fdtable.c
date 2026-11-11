@@ -443,7 +443,19 @@ static void share_merge(struct px_node *n, const struct fat_cursor *c, struct fa
 static int description_io_locked(struct file_description *d, void *buffer, size_t bytes, bool write,
                     bool positioned, uint64_t offset, size_t *done, bool section)
 {
-    if(d->node->network) return px_network_io_locked(d,buffer,bytes,write,positioned,offset,done);
+    if(d->node->network) {
+        /* fx-bc-nw4: a network file keeps the same local coherence as a FAT
+         * file: mapped pages of this remote file (any alias) reach the server
+         * before a read or write, and a write updates resident mapped pages.
+         * Before, network I/O bypassed both and views went stale. */
+        if(w32_file_sync) { int sync=w32_file_sync(d->node); if(sync) return sync; }
+        int e=px_network_io_locked(d,buffer,bytes,write,positioned,offset,done);
+        if(write && *done && w32_file_changed) {
+            uint64_t at=positioned ? offset : d->position-*done;
+            w32_file_changed(d->node,at,buffer,(uint32_t)*done);
+        }
+        return e;
+    }
     vfs_tag_locked(d->node->space->vfs,write ? "write" : "read");
     vfs_site_locked(d->node->space->vfs,"native");
     *done = 0;

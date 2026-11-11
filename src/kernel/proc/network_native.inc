@@ -15,6 +15,7 @@
 #pragma weak np_flush
 #pragma weak np_truncate
 #pragma weak np_mutate
+#pragma weak np_handle_metadata
 #pragma weak security_subject_get
 #pragma weak security_subject_live
 #pragma weak security_subject_credential
@@ -51,6 +52,28 @@ static int pn_path(struct px_namespace *s,struct px_node *cwd,const char *path,
     e=VFS_PROVIDER_IO(s->vfs,np_resolve(s->vfs->network,*id,display,out));
     return e;
 }
+/* fx-bc-nw4: the server's creation, access and write times in the FAT
+ * fields every frontend reads (GetFileTime, FindFirstFile, DOS 5700h/
+ * 5704h/5706h, 71A6h). Unknown times keep their previous fields. */
+static void pn_times(const struct np_info *i,struct fat_times *t)
+{
+    uint16_t date,time;
+    if(i->created>0 && clock_utc_fat(i->created,&date,&time)) {
+        t->create_date=date; t->create_time=time; t->create_tenths=(uint8_t)((i->created&1)*100+(i->created_ms%1000)/10);
+    }
+    if(i->accessed>0 && clock_utc_fat(i->accessed,&date,&time)) t->access_date=date;
+    (void)clock_utc_fat(i->modified,&t->write_date,&t->write_time);
+}
+/* After a successful change: only the fields that were set are replaced. */
+static void pn_apply(struct px_node *n,const struct np_info *info)
+{
+    struct np_info *r=&n->network->info; unsigned set=info->set ? info->set : NP_SET_ATTRIBUTES|NP_SET_MODIFIED;
+    if(set&NP_SET_ATTRIBUTES) r->attributes=info->attributes;
+    if(set&NP_SET_CREATED) { r->created=info->created; r->created_ms=info->created_ms; }
+    if(set&NP_SET_ACCESSED) r->accessed=info->accessed;
+    if(set&NP_SET_MODIFIED) r->modified=info->modified;
+    r->set=0; n->entry.attr=(uint8_t)r->attributes; pn_times(r,&n->entry.times);
+}
 static struct px_node *pn_node(struct px_namespace *s,struct np_identity id,const char *path,const char *display,const struct np_info *info)
 {
     struct px_node *node=0;
@@ -70,7 +93,7 @@ static struct px_node *pn_node(struct px_namespace *s,struct np_identity id,cons
     struct px_network_node *r=node->network; r->info=*info;
     node->kind=info->attributes&16 ? PX_DIRECTORY : PX_FILE; node->entry.attr=(uint8_t)info->attributes;
     node->entry.size=info->size>UINT32_MAX ? UINT32_MAX : (uint32_t)info->size;
-    (void)clock_utc_fat(info->modified,&node->entry.times.write_date,&node->entry.times.write_time);
+    pn_times(info,&node->entry.times);
     const char *leaf=path; for(const char *p=path;*p;p++) if(*p=='\\' || *p=='/') leaf=p+1;
     size_t len=strlen(leaf); if(len<sizeof(node->entry.name)) memcpy(node->entry.name,leaf,len+1);
     return node;
@@ -197,8 +220,26 @@ int px_network_metadata_locked(struct px_node *n,const struct np_info *info)
 {
     struct vfs *v=n->space->vfs; px_retain(n);
     int e=VFS_PROVIDER_IO(v,np_mutate(v->network,n->network->id,4,n->network->display,0,info));
-    if(!e) { n->network->info=*info; n->entry.attr=(uint8_t)info->attributes; }
+    if(!e) pn_apply(n,info);
     px_release(n); return e;
+}
+/* fx-bc-nw4: SetFileTime on an open network file goes through its handle
+ * (MS-CIFS 3.2.4.13: an open file SHOULD be set through its FID). */
+int px_network_handle_metadata_locked(struct file_description *d,const struct np_info *info)
+{
+    if(!d->network_token || !np_handle_metadata) return px_network_metadata_locked(d->node,info);
+    int e=pn_guard(d); if(e) return e; struct vfs *v=d->node->space->vfs;
+    e=VFS_PROVIDER_IO(v,np_handle_metadata(v->network,d->node->network->id,d->network_token,info));
+    if(!e) pn_apply(d->node,info);
+    pn_unguard(d); return e;
+}
+/* fx-bc-nw4: one remote file behind two nodes (Z:\x and \\server\share\x,
+ * or two users' sessions): mapped-section coherence follows the server
+ * path, as the redirector keeps one file object per remote name. */
+bool px_network_same_file(const struct px_node *a,const struct px_node *b)
+{
+    if(a==b) return true;
+    return a && b && a->network && b->network && path_equal(a->network->path,b->network->path);
 }
 struct pn_listing { unsigned skip; struct np_info info; char name[FS_NAME_BYTES]; bool found; };
 static int pn_emit(void *arg,const char *name,const struct np_info *info)
