@@ -113,3 +113,18 @@ The implementation items still open in the accessory rows (`docs/design/os-featu
 - **For all rows:** host tests that fail on the old code, reviewed frames, i686 builds, ABI rows, and an
   inventory update. No QEMU, no image builds, no commits, no helper agents. Report in
   `build/codex/fx-bc-ax8.md`.
+
+## Lane `st2` (added 2026-11-11 08:30, worktree `../CiukiOS-wt-fx-bc-st2`)
+
+Row ST-14, backup and recovery (`docs/design/os-feature-inventory.md`, `docs/design/backup-recovery-contract.md`,
+`docs/validation/fx-bc-pwst.md`). What remains:
+- the ACCOUNT, OWNER and all-profile snapshot bindings;
+- the native Setup recovery lease and journal;
+- the runtime UI and service integration: Microsoft Backup-class backup, restore and compare jobs, and the
+  Registry Checker daily backup with restore, as Windows 98 runs them;
+- Windows 95/98 QIC raw/compressed tape read and write, plus staged restore. Implement them against the
+  documented formats. If no tape transport exists on the hardware baseline, record that and keep the
+  file-based QIC image path.
+
+Host tests must fail on the old code. Review frames, compile for i686, add ABI rows, and update the inventory
+row. No QEMU, no image builds, no commits, no helper agents. Report in `build/codex/fx-bc-st2.md`.
