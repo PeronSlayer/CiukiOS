@@ -921,6 +921,10 @@ static void harness_run(void) {
     test_custom_nonclient_and_window_count();
   else if (!strcmp(mode, "metrics"))
     test_system_metrics_complete();
+  else if (!strcmp(mode, "win98-windows"))
+    test_round5_window_rules();
+  else if (!strcmp(mode, "win98-paint"))
+    test_round6_paint_rules();
   else if (!strcmp(mode, "scrollbars"))
     test_scroll_bar_rules();
   else if (!strcmp(mode, "menus"))

@@ -275,7 +275,7 @@ static inline int desk_task_visible(const struct desk_client *c)
     /* fx-owned-dialogs: the shell buttons unowned windows only (Win32, native
      * dialog windows and the shell's own message boxes owned by a program). */
     return c->window && !desk_web_client(c) && !c->owner_id && !c->owned_sub && (c->version!=DESK_V3_VERSION ||
-        ((c->v3_style&3)!=DESK_V3_TOOL && c->minimized!=2));
+        ((c->v3_style&3)!=DESK_V3_TOOL && !(c->v3_style&DESK_V3_NOTASK) && c->minimized!=2));
 }
 /* fx-acc10: a client the liveness PING covers. desk_tick sends PINGs and
  * desktop_pause_ns takes PING deadlines from exactly this set; a hidden

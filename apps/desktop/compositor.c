@@ -133,7 +133,10 @@ int desk_intersect(struct desk_box a, struct desk_box b, struct desk_box *out)
 struct desk_box desk_frame(uint32_t w, uint32_t h, int32_t x, int32_t y)
 { return (struct desk_box){x,y,(int32_t)w+DESK_BORDER*2,(int32_t)h+DESK_TITLE+DESK_BORDER}; }
 struct desk_box desk_content(const struct desk_client *c)
-{ if ((c->v3_style&3)==DESK_V3_POPUP) return c->frame;
+{ if ((c->v3_style&3)==DESK_V3_POPUP) {
+      int b=desk_popup_border(c->v3_style); /* fx-bc-w32q round 6 */
+      return (struct desk_box){c->frame.x+b,c->frame.y+b,c->frame.w-2*b,c->frame.h-2*b};
+  }
   return (struct desk_box){c->frame.x+DESK_BORDER,c->frame.y+DESK_TITLE,c->frame.w-2*DESK_BORDER,c->collapsed ? 0 : c->frame.h-DESK_TITLE-DESK_BORDER}; }
 /* The frame plus its theme's drop shadow: the area a frame change repaints. */
 struct desk_box desk_outer(const struct desk_client *c)
@@ -835,7 +838,30 @@ static void window(struct desktop *d, int i, struct desk_box clip)
     struct desk_box outer=desk_outer(c), area, f=c->frame;
     if (!desk_intersect(outer,clip,&area)) return;
     struct desk_paint p=paint_of(d,area);
-    if ((c->v3_style&3)==DESK_V3_POPUP) { client_rows(d,c,clip); return; }
+    if ((c->v3_style&3)==DESK_V3_POPUP) {
+        /* fx-bc-w32q round 6: a captionless frame, as Windows 98 USER draws
+         * it (Wine 10.0 win32u/defwnd.c draw_nc_frame: WS_BORDER a
+         * COLOR_WINDOWFRAME line; WS_DLGFRAME and WS_THICKFRAME the raised
+         * EDGE_RAISED edge, filled with the face colour inside). */
+        int b=desk_popup_border(c->v3_style);
+        if (b && desk_intersect(f,clip,&area)) {
+            struct desk_paint q=paint_of(d,area);
+            if (b==1) {
+                desk_paint_fill(&q,f.x,f.y,f.w,1,t->outline); desk_paint_fill(&q,f.x,f.y+f.h-1,f.w,1,t->outline);
+                desk_paint_fill(&q,f.x,f.y,1,f.h,t->outline); desk_paint_fill(&q,f.x+f.w-1,f.y,1,f.h,t->outline);
+            } else {
+                for (int k=2;k<b;k++) {
+                    desk_paint_fill(&q,f.x+k,f.y+k,f.w-2*k,1,t->face); desk_paint_fill(&q,f.x+k,f.y+f.h-1-k,f.w-2*k,1,t->face);
+                    desk_paint_fill(&q,f.x+k,f.y+k,1,f.h-2*k,t->face); desk_paint_fill(&q,f.x+f.w-1-k,f.y+k,1,f.h-2*k,t->face);
+                }
+                desk_paint_fill(&q,f.x,f.y,f.w-1,1,t->light); desk_paint_fill(&q,f.x,f.y,1,f.h-1,t->light);
+                desk_paint_fill(&q,f.x+1,f.y+1,f.w-3,1,t->hilite); desk_paint_fill(&q,f.x+1,f.y+1,1,f.h-3,t->hilite);
+                desk_paint_fill(&q,f.x,f.y+f.h-1,f.w,1,t->dark); desk_paint_fill(&q,f.x+f.w-1,f.y,1,f.h,t->dark);
+                desk_paint_fill(&q,f.x+1,f.y+f.h-2,f.w-2,1,t->shadow); desk_paint_fill(&q,f.x+f.w-2,f.y+1,1,f.h-2,t->shadow);
+            }
+        }
+        client_rows(d,c,clip); return;
+    }
     if (t->shadow_size) DESK_PROFILE("shadows", desk_shadow_rows(&p,f.x,f.y,f.w,f.h,t->shadow_size,t->drop_shadow));
     if (!desk_intersect(f,clip,&clip)) return;
     p=paint_of(d,clip);

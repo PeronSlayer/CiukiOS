@@ -48,6 +48,61 @@ def not_applicable(output):
     return sum(counts)
 
 
+# fx-bc-w32q round 5 (lead decision 2026-11-11): the status-bar hit tests of
+# Wine's dlls/comctl32/tests/status.c test_notify (pinned Wine 10.0, lines
+# 651-672 "not maximized and right-to-left" and 706-727 "maximized with
+# right-to-left") set WS_EX_LAYOUTRTL and expect mirrored client coordinates.
+# Mirrored layout (WS_EX_LAYOUTRTL, SetLayout) came with Windows 2000 and the
+# Windows 98 Arabic/Hebrew editions (Microsoft Learn, "Window Features":
+# "WS_EX_LAYOUTRTL ... Windows 2000"; SetLayout: minimum client Windows
+# 2000); the Windows 98 personality has none. Only the expect() assertions on
+# those lines, each at most once; any other status failure counts.
+RTL_LINES = frozenset((660, 662, 664, 666, 668, 670, 672, 715, 717, 719, 721, 723, 725, 727))
+RTL_ASSERTION = re.compile(r'^status\.c:(\d+): Test failed: Expected \d+, got \d+\r?$', re.M)
+RTL_REASON = ('mirrored right-to-left layout (WS_EX_LAYOUTRTL) is Windows 2000 and the Windows 98 '
+              'Middle East editions; the Windows 98 personality has none')
+
+
+# fx-bc-w32q round 5: the units run with WINETEST_PLATFORM=wine, so a
+# todo_wine assertion is expected to fail (a known defect of Wine's own
+# implementation) and its success counts as a failure ("Test succeeded inside
+# todo block"). Where CiukiOS's USER/GDI give the Windows-recorded answer the
+# Wine DLL above them did not get on Wine, the success is the Windows
+# behaviour. Exactly these pinned Wine 10.0 assertions, each at most once:
+# propsheet.c 1296 (IsThemeDialogTextureEnabled FALSE without comctl32 v6, as
+# Windows 98), editor.c 9228 (CreateWindow of the RichEdit50 classes fails
+# with ERROR_CANNOT_FIND_WND_CLASS, as on Windows without msftedit),
+# txtsrv.c 846 (TxGetNaturalSize width as Windows).
+TODO_SUCCEEDED = {
+    'propsheet': re.compile(r'^propsheet\.c:1296: Test succeeded inside todo block: '
+                            r'Wrong theme dialog texture status\.\r?$', re.M),
+    'editor': re.compile(r'^editor\.c:9228: Test succeeded inside todo block: got 1407\r?$', re.M),
+    'txtsrv': re.compile(r'^txtsrv\.c:846: Test succeeded inside todo block: got wrong width: '
+                         r'(\d+), expected: \1 \{\+1\}\.\r?$', re.M),
+}
+TODO_SUCCEEDED_REASON = ('a todo_wine assertion that succeeds: CiukiOS USER/GDI give the '
+                         'Windows-recorded answer')
+
+
+def todo_succeeded(unit, output):
+    """The count of the recorded todo_wine assertions that succeeded."""
+    pattern = TODO_SUCCEEDED.get(unit)
+    n = len(pattern.findall(output)) if pattern else 0
+    if n > 1:
+        raise AssertionError('todo assertion repeated: ' + unit)
+    return n
+
+
+def not_applicable_rtl(unit, output):
+    """The count of the recorded right-to-left status-bar assertions."""
+    if unit != 'status':
+        return 0
+    lines = [int(n) for n in RTL_ASSERTION.findall(output) if int(n) in RTL_LINES]
+    if len(lines) != len(set(lines)):
+        raise AssertionError('right-to-left assertion repeated: ' + repr(lines))
+    return len(lines)
+
+
 SUMMARY = re.compile(r'^\S+:(\w+): (\d+) tests executed \((\d+) marked as todo, (\d+) as flaky, '
                      r'(\d+) failures?\), (\d+) skipped\.', re.M)
 
@@ -133,6 +188,30 @@ class CommonUIConformance(unittest.TestCase):
         with self.assertRaises(AssertionError):
             not_applicable(text + text)
 
+    def test_only_the_recorded_right_to_left_status_assertions_are_excused(self):
+        text = ('status.c:662: Test failed: Expected 1, got 16\n'
+                'status.c:715: Test failed: Expected 1, got 0\n'
+                'status.c:727: Test failed: Expected 1, got 0\n')
+        self.assertEqual(not_applicable_rtl('status', text), 3)
+        self.assertEqual(not_applicable_rtl('tab', text), 0)
+        # Left-to-right hit tests (692-704) and other lines still count.
+        self.assertEqual(not_applicable_rtl('status', 'status.c:692: Test failed: Expected 1, got 0\n'), 0)
+        self.assertEqual(not_applicable_rtl('status', 'status.c:662: Test failed: wrong part\n'), 0)
+        with self.assertRaises(AssertionError):
+            not_applicable_rtl('status', text + text)
+
+    def test_only_the_recorded_todo_successes_are_excused(self):
+        self.assertEqual(todo_succeeded('editor', 'editor.c:9228: Test succeeded inside todo block: got 1407\n'), 1)
+        self.assertEqual(todo_succeeded('txtsrv', 'txtsrv.c:846: Test succeeded inside todo block: '
+                                                  'got wrong width: 69, expected: 69 {+1}.\n'), 1)
+        self.assertEqual(todo_succeeded('txtsrv', 'txtsrv.c:846: Test succeeded inside todo block: '
+                                                  'got wrong width: 69, expected: 70 {+1}.\n'), 0)
+        self.assertEqual(todo_succeeded('editor', 'editor.c:9229: Test succeeded inside todo block: got 1407\n'), 0)
+        self.assertEqual(todo_succeeded('tab', 'editor.c:9228: Test succeeded inside todo block: got 1407\n'), 0)
+        with self.assertRaises(AssertionError):
+            todo_succeeded('propsheet', 2 * 'propsheet.c:1296: Test succeeded inside todo block: '
+                                            'Wrong theme dialog texture status.\n')
+
     def test_selected_units_cover_every_requested_control(self):
         for module, units in UNITS.items():
             self.assertTrue(set(units) <= set(wu.CONFORMANCE[module]), module)
@@ -163,12 +242,17 @@ class CommonUIConformance(unittest.TestCase):
                     summary = SUMMARY.search(output)
                     self.assertIsNotNone(summary, output[-6000:])
                     name, executed, todo, flaky, failures, skipped = summary.groups()
-                    excused = not_applicable(output) if module == 'comctl32' else 0
+                    v6 = not_applicable(output) if module == 'comctl32' else 0
+                    rtl = not_applicable_rtl(unit, output) if module == 'comctl32' else 0
+                    todo = todo_succeeded(unit, output)
+                    excused = v6 + rtl + todo
+                    reasons = [r for n, r in ((v6, NOT_APPLICABLE_REASON), (rtl, RTL_REASON),
+                                              (todo, TODO_SUCCEEDED_REASON)) if n]
                     results.append({'module': module, 'unit': name, 'program_sha256': info['sha256'],
                                     'executed': int(executed), 'todo': int(todo), 'flaky': int(flaky),
                                     'failures': int(failures), 'skipped': int(skipped), 'exit': code,
                                     'not_applicable': excused,
-                                    'not_applicable_reason': NOT_APPLICABLE_REASON if excused else None})
+                                    'not_applicable_reason': '; '.join(reasons) or None})
                     self.assertEqual(name, unit)
                     self.assertGreater(int(executed), 0)
                     # The exit code is the failure count (Wine test.h); only the

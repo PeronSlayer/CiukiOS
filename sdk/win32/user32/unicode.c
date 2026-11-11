@@ -555,6 +555,8 @@ LONG W32API SetWindowLongW(HWND h, int index, LONG value) {
   struct u32_window *w = u32_window(h);
   if (w && index == GWL_WNDPROC) {
     LONG old = GetWindowLongW(h, index);
+    if (!value) /* fx-bc-w32q round 6: kept, as SetWindowLongA */
+      return old;
     BOOL wide;
     w->proc = u32_proc_decode((uintptr_t)(DWORD)value, 1, &wide);
     w->unicode = wide;

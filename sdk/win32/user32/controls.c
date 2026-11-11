@@ -156,7 +156,10 @@ static void button_paint(HWND h, HDC dc) {
   const struct u32_font_info *f = font_of(c);
   UINT align = w->style & BS_CENTER;
   if (type == BS_GROUPBOX) {
-    fill(dc, r, brush);
+    /* fx-bc-w32q round 6: a group box draws its etched frame and its label
+     * only, never its interior (Wine 10.0 dlls/user32/button.c GB_Paint):
+     * a child created after it lies below it in the z-order, and the
+     * parent paints the background under both. */
     RECT edge = r;
     edge.top += f->height / 2;
     DrawEdge(dc, &edge, EDGE_ETCHED, BF_RECT);
@@ -962,7 +965,13 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     return code;
   }
   case WM_SETTEXT: {
-    char *p = dup_text((const char *)lp, c->limit < TEXT_MAX ? c->limit : TEXT_MAX);
+    /* fx-bc-w32q round 5: the text limit binds what the user types, not
+     * WM_SETTEXT (Microsoft Learn, EM_LIMITTEXT: "does not affect ... the
+     * length of the text copied to the edit control by the WM_SETTEXT
+     * message"; Wine 10.0 dlls/user32/edit.c EDIT_WM_SetText replaces the
+     * text with honor_limit FALSE). A tree view's label editor (limit
+     * MAX_PATH - 1) takes a longer WM_SETTEXT whole. */
+    char *p = dup_text((const char *)lp, TEXT_MAX);
     if (!p)
       return 0;
     u32_free(c->text);
@@ -1386,14 +1395,46 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
 }
 
 /* ---- LISTBOX ---------------------------------------------------------- */
+/* fx-bc-w32q round 5: the list-box style of a window the list code works
+ * for. A combo box forwards its list messages (CB_GETCURSEL ->
+ * LB_GETCURSEL, CB_ADDSTRING, ...) with its own CBS_ style, whose bits
+ * mean other things as LBS_ bits (CBS_DISABLENOSCROLL 0x800 is
+ * LBS_EXTENDEDSEL, so a combo box with it answered CB_GETCURSEL with the
+ * caret, -1, after CB_SETCURSEL: Wine's ChooseFont kept no face and no
+ * script; CBS_HASSTRINGS 0x200 is LBS_MULTICOLUMN, CBS_AUTOHSCROLL 0x40 is
+ * LBS_HASSTRINGS, CBS_DROPDOWN 2 is LBS_SORT). Its list behaves as the
+ * list box Windows gives a combo box (Wine 10.0 dlls/user32/combo.c
+ * COMBO_Create: CBS_OWNERDRAWFIXED/VARIABLE kept, CBS_SORT -> LBS_SORT,
+ * CBS_HASSTRINGS -> LBS_HASSTRINGS, CBS_NOINTEGRALHEIGHT ->
+ * LBS_NOINTEGRALHEIGHT, CBS_DISABLENOSCROLL -> LBS_DISABLENOSCROLL); the
+ * combo box sends its own CBN_ notifications, so no LBS_NOTIFY. */
+#ifndef CBS_DISABLENOSCROLL
+#define CBS_DISABLENOSCROLL 0x800u
+#endif
+static DWORD combo_list_style(DWORD s) {
+  DWORD l = s & (WS_VSCROLL | CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE);
+  if (s & CBS_SORT)
+    l |= LBS_SORT;
+  if (s & CBS_HASSTRINGS)
+    l |= LBS_HASSTRINGS;
+  if (s & CBS_NOINTEGRALHEIGHT)
+    l |= LBS_NOINTEGRALHEIGHT;
+  if (s & CBS_DISABLENOSCROLL)
+    l |= LBS_DISABLENOSCROLL;
+  return l;
+}
+static DWORD list_style(const struct u32_window *w) {
+  const struct control *c = w->control;
+  return c && c->kind == COMBOBOX ? combo_list_style(w->style) : w->style;
+}
 static BOOL multi_select(struct u32_window *w) {
-  return !!(w->style & (LBS_MULTIPLESEL | LBS_EXTENDEDSEL));
+  return !!(list_style(w) & (LBS_MULTIPLESEL | LBS_EXTENDEDSEL));
 }
 static BOOL owner_drawn(struct u32_window *w) {
-  return !!(w->style & (LBS_OWNERDRAWFIXED | LBS_OWNERDRAWVARIABLE));
+  return !!(list_style(w) & (LBS_OWNERDRAWFIXED | LBS_OWNERDRAWVARIABLE));
 }
 static BOOL has_strings(struct u32_window *w) {
-  return !owner_drawn(w) || (w->style & LBS_HASSTRINGS);
+  return !owner_drawn(w) || (list_style(w) & LBS_HASSTRINGS);
 }
 static void clear_items(struct control *c) {
   for (UINT i = 0; i < c->count; i++)
@@ -1422,10 +1463,10 @@ DWORD W32API GetListBoxInfo(HWND h) {
 }
 static void list_scrollbar(HWND h, struct control *c) {
   struct u32_window *w = u32_window(h);
-  if (!w || !c->vertical_bar || (w->style & LBS_MULTICOLUMN))
+  if (!w || !c->vertical_bar || (list_style(w) & LBS_MULTICOLUMN))
     return;
   SCROLLINFO s = {sizeof(s),
-                  SIF_ALL | (w->style & LBS_DISABLENOSCROLL ? SIF_DISABLENOSCROLL
+                  SIF_ALL | (list_style(w) & LBS_DISABLENOSCROLL ? SIF_DISABLENOSCROLL
                                                             : 0),
                   0,
                   c->count ? (int)c->count - 1 : 0,
@@ -1454,8 +1495,8 @@ static void list_show(HWND h, struct control *c, int index) {
  * (combo_open), as Wine's list takes lphc->fixedOwnerDrawHeight. */
 static void measure_fixed(HWND h, struct control *c) {
   struct u32_window *w = u32_window(h);
-  if (c->kind != LISTBOX || !(w->style & LBS_OWNERDRAWFIXED) ||
-      (w->style & LBS_OWNERDRAWVARIABLE))
+  if (c->kind != LISTBOX || !(list_style(w) & LBS_OWNERDRAWFIXED) ||
+      (list_style(w) & LBS_OWNERDRAWVARIABLE))
     return;
   MEASUREITEMSTRUCT m = {2u, w->id, (UINT)-1, 0, c->item_height, 0};
   SendMessageA(w->parent ? w->parent : w->owner, WM_MEASUREITEM, w->id,
@@ -1465,7 +1506,7 @@ static void measure_fixed(HWND h, struct control *c) {
 }
 static void measure_item(HWND h, struct control *c, UINT at) {
   struct u32_window *w = u32_window(h);
-  if (!(w->style & LBS_OWNERDRAWVARIABLE))
+  if (!(list_style(w) & LBS_OWNERDRAWVARIABLE))
     return;
   MEASUREITEMSTRUCT m = {c->kind == COMBOLIST ? 3u : 2u, w->id, at, 0,
                          c->item_height, c->items[at].data};
@@ -1712,10 +1753,10 @@ static int item_at(HWND h, struct control *c, POINT p) {
 static void list_select(HWND h, struct control *c, int index, UINT keys,
                         BOOL from_mouse) {
   struct u32_window *w = u32_window(h);
-  if (index < 0 || index >= (int)c->count || (w->style & LBS_NOSEL))
+  if (index < 0 || index >= (int)c->count || (list_style(w) & LBS_NOSEL))
     return;
   BOOL shift = !!(keys & 4), ctrl = !!(keys & 8);
-  if (w->style & LBS_EXTENDEDSEL) {
+  if (list_style(w) & LBS_EXTENDEDSEL) {
     if (shift && c->anchor >= 0) {
       int a = c->anchor < index ? c->anchor : index,
           b = c->anchor > index ? c->anchor : index;
@@ -1733,7 +1774,7 @@ static void list_select(HWND h, struct control *c, int index, UINT keys,
       c->items[index].selected = 1;
       c->anchor = index;
     }
-  } else if (w->style & LBS_MULTIPLESEL) {
+  } else if (list_style(w) & LBS_MULTIPLESEL) {
     if (from_mouse)
       c->items[index].selected = !c->items[index].selected;
   } else
@@ -1782,7 +1823,7 @@ static void list_paint(HWND h, HDC dc) {
         u32_color_rect(dc, row, GetSysColor(COLOR_HIGHLIGHT));
       RECT text = row;
       text.left += 2 - c->horizontal;
-      UINT flags = 0x820u | (w->style & LBS_USETABSTOPS ? 0x40u : 0u);
+      UINT flags = 0x820u | (list_style(w) & LBS_USETABSTOPS ? 0x40u : 0u);
       u32_label(dc, text, it->text ? it->text : "", c->font,
                 selected ? GetSysColor(COLOR_HIGHLIGHTTEXT) : ink, flags);
       if (focus && i == c->caret && c->kind != COMBOLIST)
@@ -1805,7 +1846,7 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
      * CBS_SORT (combo_message). f5-10C2 fixture finding. */
     int at = list_add(h, c, m == LB_ADDSTRING ? -1 : (int)wp, lp,
                       m == LB_ADDSTRING && c->kind != COMBOBOX &&
-                          (w->style & LBS_SORT));
+                          (list_style(w) & LBS_SORT));
     if ((c = control(h))) {
       list_scrollbar(h, c);
       changed(h);
@@ -1992,7 +2033,7 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   case LB_SETITEMHEIGHT:
     if ((lp & 0xffff) == 0 || (lp & 0xffff) > 255)
       return LB_ERR;
-    if (w->style & LBS_OWNERDRAWVARIABLE) {
+    if (list_style(w) & LBS_OWNERDRAWVARIABLE) {
       if (!valid)
         return LB_ERR;
       c->items[wp].height = (UINT)(lp & 0xffff);
@@ -2005,7 +2046,7 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     changed(h);
     return 0;
   case LB_GETITEMHEIGHT:
-    return w->style & LBS_OWNERDRAWVARIABLE
+    return list_style(w) & LBS_OWNERDRAWVARIABLE
                ? (valid ? (LRESULT)c->items[wp].height : LB_ERR)
                : (LRESULT)c->item_height;
   case LB_GETITEMRECT: {
@@ -2053,7 +2094,7 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   case WM_SETFOCUS:
   case WM_KILLFOCUS:
     changed(h);
-    if (w->style & LBS_NOTIFY)
+    if (list_style(w) & LBS_NOTIFY)
       notify(h, m == WM_SETFOCUS ? LBN_SETFOCUS : LBN_KILLFOCUS);
     return 0;
   case WM_LBUTTONDOWN:
@@ -2073,7 +2114,7 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
       list_select(h, c, i, m == WM_MOUSEMOVE ? (UINT)wp & ~8u : (UINT)wp,
                   m == WM_LBUTTONDOWN);
     c = control(h);
-    if (c && (w->style & LBS_NOTIFY) && i != old && c->kind != COMBOLIST)
+    if (c && (list_style(w) & LBS_NOTIFY) && i != old && c->kind != COMBOLIST)
       notify(h, LBN_SELCHANGE);
     return 0;
   }
@@ -2084,12 +2125,12 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
       SendMessageA(c->combo, WM_USER + 0x7f00, 1, c->selection);
     return 0;
   case WM_LBUTTONDBLCLK:
-    if (w->style & LBS_NOTIFY)
+    if (list_style(w) & LBS_NOTIFY)
       notify(h, LBN_DBLCLK);
     return 0;
   case WM_KEYDOWN: {
     int i = multi_select(w) ? c->caret : c->selection, rows = list_rows(h, c);
-    if (w->style & LBS_WANTKEYBOARDINPUT) {
+    if (list_style(w) & LBS_WANTKEYBOARDINPUT) {
       LRESULT r = SendMessageA(w->parent, WM_VKEYTOITEM,
                                (wp & 0xffff) | ((WPARAM)(i < 0 ? 0 : i) << 16),
                                (LPARAM)h);
@@ -2126,7 +2167,7 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
         c->items[c->caret].selected = !c->items[c->caret].selected;
         c->anchor = c->caret;
         changed(h);
-        if (w->style & LBS_NOTIFY)
+        if (list_style(w) & LBS_NOTIFY)
           notify(h, LBN_SELCHANGE);
       }
       return 0;
@@ -2137,13 +2178,13 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
       return 0;
     UINT keys = (GetKeyState(VK_SHIFT) < 0 ? 4u : 0u) |
                 (GetKeyState(VK_CONTROL) < 0 ? 8u : 0u);
-    if (w->style & LBS_MULTIPLESEL) {
+    if (list_style(w) & LBS_MULTIPLESEL) {
       c->caret = i;
       list_show(h, c, i);
       changed(h);
     } else
       list_select(h, c, i, keys, 0);
-    if ((c = control(h)) && (w->style & LBS_NOTIFY))
+    if ((c = control(h)) && (list_style(w) & LBS_NOTIFY))
       notify(h, LBN_SELCHANGE);
     return 0;
   }
@@ -2155,7 +2196,7 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     int i = list_find(c, start, s, 0);
     if (i >= 0) {
       list_select(h, c, i, 0, 0);
-      if ((c = control(h)) && (w->style & LBS_NOTIFY))
+      if ((c = control(h)) && (list_style(w) & LBS_NOTIFY))
         notify(h, LBN_SELCHANGE);
     }
     return 0;
@@ -2303,6 +2344,7 @@ typedef struct {
   DWORD stateButton;
   HWND hwndCombo, hwndItem, hwndList;
 } u32_comboboxinfo;
+static HWND combo_list_window(HWND h);
 BOOL W32API GetComboBoxInfo(HWND h, u32_comboboxinfo *info) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
@@ -2324,7 +2366,7 @@ BOOL W32API GetComboBoxInfo(HWND h, u32_comboboxinfo *info) {
                                                   : 0;
   info->hwndCombo = h;
   info->hwndItem = c->edit;
-  info->hwndList = c->list;
+  info->hwndList = combo_type(w) == CBS_SIMPLE ? c->list : combo_list_window(h);
   return 1;
 }
 static void combo_sync_edit(HWND h) {
@@ -2344,6 +2386,47 @@ static void combo_sync_edit(HWND h) {
     SendMessageA(c->edit, EM_SETSEL, 0, -1);
 }
 static void combo_close(HWND h, BOOL accept);
+/* fx-bc-w32q round 5: the drop-down list is one ComboLBox window that lives
+ * as long as its combo box and is shown and hidden (Wine 10.0
+ * dlls/user32/combo.c COMBO_Create creates it with the combo box,
+ * CBDropDown/CBRollUp show and hide it; Microsoft Learn, COMBOBOXINFO
+ * hwndList "a handle to the drop-down list"): GetComboBoxInfo answers a
+ * valid window before the first drop, and programs (Wine's comctl32
+ * ComboBoxEx tests) send it mouse messages. It is created on the first
+ * request (GetComboBoxInfo or the first drop), so a combo box nobody asks
+ * about costs no hidden top-level window. */
+static HWND combo_list_window(HWND h) {
+  struct control *c = control(h);
+  struct u32_window *w = u32_window(h);
+  if (!c || !w || combo_type(w) == CBS_SIMPLE)
+    return 0;
+  if (c->list && IsWindow(c->list))
+    return c->list;
+  c->list = 0;
+  RECT r;
+  GetWindowRect(h, &r);
+  HWND list = CreateWindowExA(WS_EX_TOPMOST, "ComboLBox", "",
+                              WS_POPUP | (combo_list_style(w->style) &
+                                          (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE | LBS_HASSTRINGS)),
+                              r.left, r.bottom, r.right - r.left, (int)c->item_height + 2, h, 0,
+                              w->instance, 0);
+  if (!list || !(c = control(h)) || !(w = u32_window(h))) {
+    if (list)
+      DestroyWindow(list);
+    return 0;
+  }
+  struct control *lc = control(list);
+  struct u32_window *lw = u32_window(list);
+  if (!lc || !lw) {
+    DestroyWindow(list);
+    return 0;
+  }
+  lw->id = w->id;
+  lw->owner = h;
+  lc->combo = h;
+  c->list = list;
+  return list;
+}
 static void combo_drop(HWND h) {
   struct control *c = control(h);
   struct u32_window *w = u32_window(h);
@@ -2366,26 +2449,16 @@ static void combo_drop(HWND h) {
   int y = r.bottom;
   if (y + height > (int)GetSystemMetrics(1) && r.top - height >= 0)
     y = r.top - height;
-  HWND list = CreateWindowExA(WS_EX_TOPMOST, "ComboLBox", "",
-                              WS_POPUP |
-                                  (w->style & (CBS_OWNERDRAWFIXED |
-                                               CBS_OWNERDRAWVARIABLE |
-                                               CBS_HASSTRINGS))
-                                      << 0,
-                              r.left, y, width, height, h, 0, w->instance, 0);
+  HWND list = combo_list_window(h);
   if (!list || !(c = control(h)))
     return;
   struct control *lc = control(list);
-  struct u32_window *lw = u32_window(list);
-  if (!lc || !lw) {
-    DestroyWindow(list);
+  if (!lc)
     return;
-  }
-  lw->id = w->id;
-  lw->owner = h;
-  lc->combo = h;
+  clear_items(lc);
   lc->font = c->font;
   lc->item_height = c->item_height;
+  lc->top = 0;
   for (UINT i = 0; i < c->count; i++) {
     int at = list_add(list, lc, -1,
                       c->items[i].text ? (LPARAM)c->items[i].text
@@ -2394,9 +2467,11 @@ static void combo_drop(HWND h) {
     if (at >= 0)
       lc->items[at].data = c->items[i].data, lc->items[at].height = c->items[i].height;
   }
+  SetWindowPos(list, HWND_TOPMOST, r.left, y, width, height, SWP_NOACTIVATE);
+  if (!(c = control(h)) || !(lc = control(list)))
+    return;
   lc->selection = lc->caret = c->selection;
   list_show(list, lc, c->selection);
-  c->list = list;
   c->dropped = 1;
   ShowWindow(list, 8);
   SetCapture(h);
@@ -2408,12 +2483,11 @@ static void combo_close(HWND h, BOOL accept) {
     return;
   HWND list = c->list;
   int chosen = list && control(list) ? control(list)->selection : -1;
-  c->list = 0;
   c->dropped = 0;
   if (GetCapture() == h)
     ReleaseCapture();
   if (list)
-    DestroyWindow(list);
+    ShowWindow(list, 0 /* SW_HIDE */);
   if (!(c = control(h)))
     return;
   notify(h, accept ? CBN_SELENDOK : CBN_SELENDCANCEL);
@@ -2515,7 +2589,7 @@ static LRESULT combo_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     LRESULT r = list_message(h, list, wp, lp, &ignored);
     if (list == LB_RESETCONTENT || list == LB_DELETESTRING)
       combo_sync_edit(h);
-    if (c->list && (list == LB_ADDSTRING || list == LB_INSERTSTRING ||
+    if (c->dropped && (list == LB_ADDSTRING || list == LB_INSERTSTRING ||
                     list == LB_DELETESTRING || list == LB_RESETCONTENT))
       combo_close(h, 0);
     return r;
@@ -2649,6 +2723,12 @@ static LRESULT combo_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     changed(h);
     notify(h, CBN_KILLFOCUS);
     return 0;
+  /* fx-bc-w32q round 5: the combo box answers TRUE to the button messages
+   * (Wine 10.0 dlls/user32/combo.c ComboWndProc_common WM_LBUTTONDOWN and
+   * WM_LBUTTONUP "return TRUE"; Wine's comctl32 combo test checks it with
+   * no Windows 98 exception). */
+  case WM_LBUTTONUP:
+    return 1;
   case WM_LBUTTONDOWN: {
     POINT p = {(int16_t)lp, (int16_t)(lp >> 16)};
     if (c->dropped) {
@@ -2661,15 +2741,15 @@ static LRESULT combo_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
         SendMessageA(c->list, WM_LBUTTONDOWN, 1, (LPARAM)((uint16_t)s.x | ((uint32_t)(uint16_t)s.y << 16)));
         if ((c = control(h)) && c->list)
           SendMessageA(c->list, WM_LBUTTONUP, 0, (LPARAM)((uint16_t)s.x | ((uint32_t)(uint16_t)s.y << 16)));
-        return 0;
+        return 1;
       }
       combo_close(h, 0);
-      return 0;
+      return 1;
     }
     if (GetFocus() != h && GetFocus() != c->edit)
       SetFocus(h);
     if (!(c = control(h)))
-      return 0;
+      return 1;
     if (combo_type(w) == CBS_SIMPLE && p.y >= c->field_height + 2 &&
         c->item_height) {
       int i = c->top + (p.y - c->field_height - 2) / (int)c->item_height;
@@ -2679,12 +2759,12 @@ static LRESULT combo_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
         changed(h);
         notify(h, CBN_SELCHANGE);
       }
-      return 0;
+      return 1;
     }
     RECT b = combo_button(h);
     if (combo_type(w) == CBS_DROPDOWNLIST || PtInRect(&b, p))
       combo_drop(h);
-    return 0;
+    return 1;
   }
   case WM_MOUSEMOVE:
     if (c->dropped && c->list) {
@@ -2994,8 +3074,10 @@ static LRESULT control_proc_for(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT kind)
   if (!w)
     return 0;
   struct control *c = w->control;
-  if (m == WM_NCCREATE)
+  if (m == WM_NCCREATE) {
+    w->nc_title_pending = 0; /* fx-bc-w32q round 5: as DefWindowProc, the text stays */
     return create(h, kind);
+  }
   if (m == WM_NCDESTROY) {
     u32_control_cleanup(h);
     return 0;
@@ -3017,8 +3099,8 @@ static LRESULT control_proc_for(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT kind)
       if (!(c = control(h)) || !(w = u32_window(h)))
         return 0;
     }
-    if (c->kind == LISTBOX && !(w->style & LBS_NOINTEGRALHEIGHT) &&
-        !(w->style & LBS_OWNERDRAWVARIABLE) && c->item_height) {
+    if (c->kind == LISTBOX && !(list_style(w) & LBS_NOINTEGRALHEIGHT) &&
+        !(list_style(w) & LBS_OWNERDRAWVARIABLE) && c->item_height) {
       int bx, by;
       u32_frame(w->style, w->exstyle, &bx, &by);
       RECT r;
@@ -3035,6 +3117,13 @@ static LRESULT control_proc_for(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT kind)
   }
   if (m == WM_ERASEBKGND)
     return 1;
+  /* fx-bc-w32q round 5: a scroll bar control draws no text and keeps no
+   * font: WM_SETFONT is DefWindowProc's (ignored) and WM_GETFONT answers
+   * NULL (Wine 10.0 dlls/user32/scroll.c has no WM_SETFONT/WM_GETFONT;
+   * Wine's comctl32 misc test_WM_SETFONT, "ScrollBar" with the system
+   * font). */
+  if ((m == WM_SETFONT || m == WM_GETFONT) && c->kind == SCROLLBAR)
+    return 0;
   if (m == WM_SETFONT) {
     c->font = (HFONT)wp;
     font_changed(h, c);

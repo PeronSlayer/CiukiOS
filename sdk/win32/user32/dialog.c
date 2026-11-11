@@ -391,7 +391,11 @@ BOOL W32API MapDialogRect(HWND h, RECT *r) {
 }
 
 /* ---- tab order, groups and focus ----------------------------------------------
- * Controls keep template order as z order (the first control is on top). */
+ * The tab order is the z-order, top first (Microsoft Learn, "Dialog Box
+ * Programming Considerations": GetNextDlgTabItem follows the z-order; Wine
+ * 10.0 user32/dialog.c DIALOG_GetNextTabItem walks GW_HWNDNEXT). Template
+ * controls are on top in template order, since CreateWindowEx puts each new
+ * child at the bottom (fx-bc-w32q round 6). */
 static UINT children(HWND parent, HWND *out, UINT cap) {
   UINT n = 0;
   for (UINT i = 0; i < U32_WINDOWS && n < cap; i++) {
@@ -651,7 +655,6 @@ HWND u32_dialog_create_ex(HINSTANCE instance, const struct u32_template *t,
   w->dialog = d;
   if (font)
     SendMessageA(h, WM_SETFONT, (WPARAM)font, 0);
-  static UINT order = 0x7fffffffu;
   for (UINT i = 0; i < t->count && IsWindow(h); i++) {
     const struct u32_template_item *it = &t->items[i];
     /* fx-mdi: the dialog manager's controls do not send WM_PARENTNOTIFY
@@ -675,9 +678,10 @@ HWND u32_dialog_create_ex(HINSTANCE instance, const struct u32_template *t,
       DestroyWindow(h);
       return 0;
     }
-    struct u32_window *cw = u32_window(c);
-    if (cw)
-      cw->z = order--;
+    /* fx-bc-w32q round 6: each control goes to the bottom of the z-order
+     * when CreateWindowEx creates it, as every child window does, so the
+     * template order is the z-order and the tab order (first control on
+     * top). */
     if (it->text_ordinal) {
       UINT type = cs & SS_TYPEMASK;
       if (!u32_stricmp(it->klass, "STATIC") && type == SS_ICON) {

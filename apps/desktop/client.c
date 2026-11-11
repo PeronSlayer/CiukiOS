@@ -2381,7 +2381,11 @@ int desk_arrange_undo_kind(const struct desktop *d)
 int desk_arrange_undo(struct desktop *d)
 {
     if (!desk_arrange_undo_kind(d) || !arrange_prepare(d)) return 0;
-    struct desk_arrange_undo undo=d->arrange;
+    /* fx-bc-w32q round 5: the saved arrangement has a record per client slot
+     * (320, 14 KiB): its copy is not on the stack (4 KiB production frame
+     * limit). The desktop thread alone arranges windows. */
+    static struct desk_arrange_undo undo;
+    undo=d->arrange;
     arrange_forget(d);
     int n=0;
     for (unsigned k=0;k<undo.count;k++) {
@@ -4058,7 +4062,8 @@ static void v3_place(struct desktop *d, int i, const struct desk_packet *p)
     c->resizable=(c->v3_style&3)==DESK_V3_OVERLAPPED;
     v3_apply_limits(c);
     unsigned w=p->width*p->scale, h=p->height*p->scale;
-    struct desk_box frame=(c->v3_style&3)==DESK_V3_POPUP ? (struct desk_box){p->x,p->y,(int)w,(int)h} : desk_frame(w,h,p->x,p->y);
+    int pb=desk_popup_border(c->v3_style); /* fx-bc-w32q round 6: a captionless frame around the content */
+    struct desk_box frame=(c->v3_style&3)==DESK_V3_POPUP ? (struct desk_box){p->x,p->y,(int)w+2*pb,(int)h+2*pb} : desk_frame(w,h,p->x,p->y);
     /* Windows keeps the maximised state through minimising and hiding; only
      * the normal state (0) restores the window to its previous place. */
     if (c->zoomed && p->flags==0) { c->zoomed=0; frame=c->restore; }

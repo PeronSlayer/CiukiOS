@@ -564,3 +564,267 @@ Still open, by class:
 | Strict 31-unit gate | 67 counted failures (round 3: 109), no crashing unit, 13 units pass (`rebar` added). |
 | Windows | 256 top-level windows in one process (dialogs `nonclient`) and on one desktop connection (desktop `v3_test`); no surface descriptor held per window. |
 | Host suites | PASS: dialogs 33, user32 5, input 5, kernel32 22, registry 24, installer UI, file dialog, installers (9, 21, 14, 6, 18, 8, Quake III 5), GDI 23, printing 1, desktop (`test_desktop` 38 and 19 more modules), l10n 17. `test_kernel_loader` 20 of 21 (the WSH build is absent in this worktree). |
+
+## Round 5 (lead decisions 2026-11-11)
+
+Base: f53dc57eb. Goal: the strict 31-unit gate as close to green as the Windows 98 personality allows.
+Every fix copies Wine 10.0 (`build/external/wine-10.0`, the pinned archive) and the Microsoft
+documentation named below; each has a regression that fails on the old code (dialogs mode
+`win98-windows`, the updated `combo-info` mode, and `tests/host/win32/gdi32/printing_test.c`).
+
+### Defect classes fixed
+
+1. **Created size not held to the tracking size** (tab 14). Windows sends `WM_GETMINMAXINFO` to a
+   sizable or overlapped top-level window during `CreateWindowEx` and clamps the created size to the
+   answer (Wine `win32u/window.c create_window`, "send the WM_GETMINMAXINFO message and fix the size if
+   needed"). The tab tests size their control from a 100x100 captioned parent, which is 112 pixels wide
+   on Windows (SM_CXMINTRACK); USER kept 100, so the tab control needed an up-down control.
+   The size is first held to the offered tracking sizes (no message) so the desktop window and its
+   surface are created at that size and a refused CREATE still delivers no message; the window's own
+   answer follows, and a different answer is placed through the desktop. The first placement reuses
+   CreateWindowEx's answer for the desktop's track limits (Wine `handle_window_pos_changing` returns at
+   once for `SWP_NOSIZE`): the extra `WM_GETMINMAXINFO` in `ShowWindow` is gone; later placements ask
+   again, so changed track sizes still reach the desktop (G4, `user32_test.c test_zoom_limits`).
+2. **Activation message order** (monthcal 6). Wine `win32u/input.c set_active_window`: the previous
+   window's `WM_NCACTIVATE`/`WM_ACTIVATE`, the new window's `WM_QUERYNEWPALETTE`, `WM_ACTIVATEAPP`, then
+   the new window's `WM_NCACTIVATE`/`WM_ACTIVATE`; `DefWindowProc(WM_ACTIVATE)` sets the focus
+   ([WM_ACTIVATE](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-activate): "the
+   DefWindowProc function sets the keyboard focus to the window"). The recorded sequence carries the
+   Win9x note, so it holds for Windows 98.
+3. **Window properties not named by global atoms** (combo 2, updown 1: `CC32SubclassInfo`). This was
+   not an XP feature after all: comctl32's `SetWindowSubclass` stores its data with
+   `SetPropW(hwnd, MAKEINTATOM(GlobalAddAtomW(L"CC32SubclassInfo")))` and the test reads it with
+   `GetPropA(hwnd, "CC32SubclassInfo")`. A property name is a global atom
+   ([SetProp](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setpropa); Wine
+   `server/window.c` set/get/remove_property). String properties keep their name too, so a lookup by
+   the same string costs no atom request; the atom reference is released on `RemoveProp` and
+   destruction. The round-4 plan to excuse these assertions is withdrawn.
+4. **Combo box: list window and button messages** (combo 7). The `ComboLBox` window lives as long as
+   the combo box (Wine `dlls/user32/combo.c COMBO_Create`, `CBDropDown`/`CBRollUp` show and hide it);
+   USER created it on each drop and destroyed it on close, so `COMBOBOXINFO.hwndList` was NULL before
+   the first drop. It is now created on the first request (`GetComboBoxInfo` or a drop) and hidden on
+   close, so a combo box nobody asks about costs no hidden top-level window. `WM_LBUTTONDOWN`/`UP`
+   answer TRUE (Wine `ComboWndProc_common`). Two existing expectations described the old behaviour and
+   are corrected: `combo-info` (`!hwndList` before the drop) and `test_list_combo_and_scroll_bars`
+   (`!IsWindow(popup)` after the close; now the window exists, hidden).
+5. **Combo styles read as list-box styles** (fontdlg 1). A combo box forwards `CB_*` messages to the
+   list code with its own `CBS_` style; `CBS_DISABLENOSCROLL` (0x800) is `LBS_EXTENDEDSEL`, so
+   `CB_GETCURSEL` answered the caret (-1) after `CB_SETCURSEL`: ChooseFont kept no face and no script
+   and returned `DEFAULT_CHARSET` for Symbol. Likewise `CBS_HASSTRINGS` (0x200) is `LBS_MULTICOLUMN` and
+   was copied into the drop-down list's style. The list code now reads the list style Windows gives a
+   combo box (Wine `COMBO_Create`: `CBS_SORT`, `CBS_HASSTRINGS`, `CBS_NOINTEGRALHEIGHT`,
+   `CBS_DISABLENOSCROLL` mapped to their `LBS_` values).
+6. **WIN.INI printer sections and the AbortProc** (printdlg 3). Windows 95/98 keep each printer in
+   WIN.INI `[Devices]` (`name=driver,port`) and `[PrinterPorts]` (`name=driver,port,15,45`) and the
+   default in `[windows] device=` (Windows 98 Resource Kit, WIN.INI; Wine
+   `winspool.drv/info.c set_devices_and_printerports`). GDI now synchronises them from the spooler
+   configuration once per process and after every change, writing only differences and removing its
+   own stale entries; the driver is the module PrintDlg reports (`gdi32.dll`). The AbortProc moved from
+   `StartPage` to `StartDoc` (Wine `gdi32/dc.c StartDocW`) and `EndPage` (Windows 9x bands a page
+   there). `docs/validation/fx-exitq3.md` row "AbortProc is called only by StartPage" is superseded.
+7. **Pop-up owner** (treeview 3, toolbar 1). A child window cannot own a window; a pop-up created with a
+   child as its parent is owned by the child's top-level window ("Window Features", owned windows; Wine
+   `create_window`). comctl32 creates its tooltips that way: `GetParent` of the tooltip is the frame,
+   destroying the control leaves the tooltip alive, and `NM_TOOLTIPSCREATED` goes nowhere.
+8. **Edit text limit applied to `WM_SETTEXT`** (treeview 1): `EM_LIMITTEXT` binds typing only
+   ([EM_LIMITTEXT](https://learn.microsoft.com/en-us/windows/win32/controls/em-limittext); Wine
+   `EDIT_WM_SetText`).
+9. **Scroll bar control kept a font** (misc 1): no `WM_SETFONT`/`WM_GETFONT` in Wine's `scroll.c`.
+10. **Captionless tool-window pop-ups framed** (tooltips 1). `WS_EX_TOOLWINDOW` gives a small caption only
+    with `WS_CAPTION`; USER sent comctl32's tooltips (`WS_POPUP | WS_BORDER`, `WS_EX_TOOLWINDOW`) to the
+    desktop as framed tool windows, one title bar above their position (and with a title bar on the
+    real desktop). They are desktop pop-ups now; they are owned, so they stay off the taskbar.
+11. **Implicit top-level styles** (propsheet 2): a top-level window always has `WS_CLIPSIBLINGS`, an
+    overlapped one `WS_CAPTION`, and an overlapped window with a dialog or sizing frame
+    `WS_EX_WINDOWEDGE` (Wine `create_window`, "Correct the window styles"); `SetWindowLong` cannot remove
+    `WS_CLIPSIBLINGS` from a top-level window.
+12. **Window text set outside `WM_NCCREATE`** (datetime 1): the text is `DefWindowProc(WM_NCCREATE)`'s
+    work (Wine `win32u/defwnd.c`); a window procedure answering `WM_NCCREATE` itself keeps no text.
+    USER's own controls count as their `DefWindowProc`.
+13. **`WM_SETREDRAW`** (editor 1): FALSE validates and clears `WS_VISIBLE` without hiding, TRUE sets it
+    again (Wine `defwnd.c`). `WS_VISIBLE` comes back only on a window the message made invisible, so a
+    hidden top-level window is not shown behind the desktop's back; a real show or hide clears that mark.
+
+### Excused, with the recorded reason (matcher style of the activation-context excuse)
+
+- **Status-bar right-to-left hit tests** (status 4): `status.c` lines 660-672 and 715-727, the two
+  `WS_EX_LAYOUTRTL` blocks. Mirrored layout is Windows 2000 and the Windows 98 Middle East editions.
+- **todo_wine assertions that succeed** (propsheet 1296, editor 9228, txtsrv 846): the units run with
+  `WINETEST_PLATFORM=wine`, so a `todo_wine` success counts as a failure; here CiukiOS USER/GDI give the
+  Windows-recorded answer the Wine DLL did not get on Wine. Each pinned by line and message.
+
+### Not fixed, and why
+
+- **Child z-order at creation** (listview 4): Windows links a new child at the bottom of its siblings
+  (Wine `create_window`: `insert_after = WS_CHILD ? HWND_BOTTOM : HWND_TOP`), USER at the top. Reversing
+  it changes `GW_CHILD`/`GW_HWNDNEXT` order, `EnumChildWindows` order and the paint order of overlapping
+  siblings (group boxes created before their contents) in every dialog: it needs a visual check on QEMU
+  before it lands.
+- **`WM_NCPAINT` is never sent** (pager 5, listview 1): USER paints child frames itself. Windows sends
+  `WM_NCPAINT` from `BeginPaint` and `erase_now` while a frame update (`RDW_FRAME`) is pending, and the
+  parent's exposed region after a child move is the old minus the new visible region (Wine
+  `server/window.c expose_window`); USER invalidates the parent's whole old rectangle and the child whole.
+  Both are paint-model changes with visible effects; analysed, not changed this round.
+- **AVI resource playback** (animate 3): shell32 has the AVI resources (150-152); the open fails before
+  `FindResource` sets an error, in comctl32's memory `mmioOpen`/`ICOpen` path. Not reached.
+- **Pop-ups with `WS_BORDER`/`WS_DLGFRAME` and no caption** still get the desktop's captioned frame: the
+  desktop protocol has no captionless frame type and the style mask is pinned in the ABI oracle
+  (`DESK_V3_STYLES`). Open item for the lead.
+- **Unowned captionless tool-window pop-ups** would now appear on the taskbar (they are desktop pop-ups);
+  comctl32's are owned. Same protocol limit.
+
+### i686 desktop frame limit
+
+Compiled every `apps/desktop`, `apps/systools` and `apps/tasks` unit with the installed SDK's production
+flags (`-Wframe-larger-than=4096`): two functions were over 4 KiB with 320 slots, `main` (8,892 bytes:
+the channel and demo tables and the poll set) and `desk_arrange_undo` (14,160 bytes: a copy of the saved
+arrangement, one record per slot). Both tables are static now (main runs once; only the desktop thread
+arranges windows); the largest desktop frame is now `desk_run_resolve`, 3,976 bytes, unchanged code.
+
+## Round 6 (lead decisions 2026-11-11)
+
+Base: 7b901c85d (round 5). Lead decisions recorded here:
+
+- **The three pinned todo_wine successes stay excused** (propsheet 1296, editor 9228, txtsrv 846):
+  Windows gives that answer, so the success is the Windows behaviour, not a defect.
+- **The paint-model and z-order behaviour is implemented as Windows and Wine do it.** These are
+  compatibility gaps for programs, not test noise; the lead checks the visuals in QEMU afterwards.
+
+Sources: Wine 10.0 (`build/external/wine-10.0`, the pinned archive): `dlls/win32u/window.c`
+(`create_window`, `set_window_pos`, `NtUserSetParent`, `set_window_long`), `dlls/win32u/dce.c`
+(`send_ncpaint`, `send_erase`, `erase_now`, `update_now`, `NtUserBeginPaint`, `update_visible_region`),
+`dlls/win32u/message.c` (`dispatch_message`), `server/window.c` (`redraw_window`, `expose_window`,
+`set_window_pos`, `get_window_update_flags`, `find_child_to_repaint`), `dlls/user32/button.c`
+(`GB_Paint`), `dlls/comctl32/propsheet.c` (`PROPSHEET_SetCurSel`), `dlls/comctl32/animate.c`, the
+comctl32 tests `listview.c`, `pager.c`, `animate.c` and `dlls/user32/tests/win.c`
+(`test_SetWindowLong`). Microsoft Learn: [WM_NCPAINT](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-ncpaint),
+[GetDCEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdcex),
+[GetWindowDC](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowdc),
+[Window Styles](https://learn.microsoft.com/en-us/windows/win32/winmsg/window-styles),
+[Extended Window Styles](https://learn.microsoft.com/en-us/windows/win32/winmsg/extended-window-styles),
+[Animation Control](https://learn.microsoft.com/en-us/windows/win32/controls/animation-control-overview)
+("uncompressed or ... compressed using run-length (BI_RLE8) encoding"),
+[GetNextDlgTabItem](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getnextdlgtabitem).
+
+### 1. Child z-order at creation, tab order and paint order
+
+- **Defect:** USER put every new window at the top of its siblings. Windows links a new child window at
+  the **bottom** and a new top-level window at the top (Wine `create_window`: `insert_after =
+  WS_CHILD ? HWND_BOTTOM : HWND_TOP`, "yes, even if the CBT hook was called with HWND_TOP"). The dialog
+  manager hid this with its own descending counter. Listview 4540/4549 (header above the label editor)
+  failed.
+- **Fix (`windows.c`):** two stacking serials, `zserial` (raised and top-level windows) and `zbottom`
+  (new children, below every sibling); the dialog manager's counter is removed, so template order is
+  z-order because each control is created at the bottom. `SetParent` puts the window on top of its new
+  siblings (Wine `NtUserSetParent`, `HWND_TOP`). The native property sheet raises the page it shows
+  (`PROPSHEET_SetCurSel` uses `HWND_TOP`), which creation at the bottom no longer did by accident.
+- **Tab order** is the z-order from the top (`GetNextDlgTabItem` walks `GW_HWNDNEXT`); `dialog.c`
+  already sorted by z, so it now follows creation order as on Windows.
+- **Paint order (`messages.c`):** the queue picks the window to repaint as Wine's
+  `find_child_to_repaint` does: an ancestor before its descendants, otherwise the branch higher in the
+  z-order first (siblings that do not clip each other overlap as on Windows: the lower one paints last).
+  It used to follow table slots.
+- **Group boxes:** Windows' group box draws its frame and its label only (Wine `GB_Paint`); with
+  creation at the bottom the group box is above its contents in programs that create it first (in
+  dialogs it already was). The native group box filled its interior, which would now cover its contents
+  whenever it repaints alone; it draws its frame and label only, as `GB_Paint` (`controls.c`).
+
+### 2. WM_NCPAINT, its update region and the exposed area
+
+- **Defect:** USER never sent `WM_NCPAINT`; `BeginPaint` drew every child frame itself and a frame
+  repaint was forced through an internal-paint flag. Programs and comctl32 controls that draw in their
+  non-client area in `WM_NCPAINT` (pager buttons, rebar and toolbar edges) were never asked to.
+  Listview 1938 (header `WM_NCPAINT` from `BeginPaint`) failed.
+- **Fix (`paint.c`, `windows.c`, `messages.c`):** a non-client update state per window (`nc_pending`,
+  `nc_box`, Wine's `PAINT_NONCLIENT`), set by `RDW_FRAME`, by the invalidation of a parent for each child
+  it reaches (Wine `redraw_window`: children get `RDW_FRAME | RDW_ERASE`; children are now always
+  erased), by a show, move, resize, `SWP_FRAMECHANGED`, a new surface, `SetParent`, `SetWindowRgn`,
+  `WM_SETREDRAW` TRUE, and by a style change while an update is pending (`SET_WIN_STYLE`). It is sent
+  as `WM_NCPAINT` from `BeginPaint` (before `WM_ERASEBKGND`), from the erase-now path
+  (`RDW_ERASENOW`, `SetWindowPos`, `GetUpdateRect`/`GetUpdateRgn` with bErase) and from
+  `DispatchMessage` after a `WM_PAINT` that left it pending (Wine `dispatch_message`). `wParam` is the
+  update region in screen coordinates, or 1 when it is the whole window rectangle (Wine `send_ncpaint`);
+  the region is deleted after the message. `DefWindowProc(WM_NCPAINT)` draws the frame
+  (`u32_paint_frame`), so a window procedure that answers it owns its frame. `ValidateRect(NULL)` and
+  `RDW_VALIDATE | RDW_NOFRAME` clear it, so a handler that only validates gets no more `WM_PAINT`.
+- **Erase under an unpainted parent:** the erase-now path does nothing while an ancestor that does not
+  clip its children still has to paint (Wine `get_window_update_flags`, "non-client painting must be
+  delayed if one of the parents is going to be repainted and doesn't clip children"). This is what
+  pager 449/456 measured: a child moved inside the pager got `WM_ERASEBKGND` before
+  `WM_WINDOWPOSCHANGED`.
+- **Parent exposure after a child moves:** the parent repaints its old rectangle minus the new one
+  (Wine `expose_window`, old visible region minus the new one, `RDW_INVALIDATE | RDW_ERASE |
+  RDW_ALLCHILDREN`); a stacking change alone exposes only the siblings under it. It used to repaint the
+  whole old rectangle. The moved window itself still repaints whole (USER does not move its bits:
+  Wine's `SWP_NOCOPYBITS` case).
+- **Window DCs and GetDCEx:** `GetWindowDC` and `GetDCEx(DCX_WINDOW)` returned a client DC. A window DC
+  now has its origin at the window's corner and covers the window rectangle (a child's frame lies in
+  its parent's surface; a top-level window's menu bar and scroll bars are in its surface, the rest of
+  its frame is the desktop's and is clipped away); it does not clip children (Wine `NtUserGetDCEx`,
+  `DCX_USESTYLE` with `DCX_WINDOW`). The `GetDCEx` clip region is in screen coordinates and applies
+  only with `DCX_INTERSECTRGN` (0x80) or `DCX_EXCLUDERGN` (0x40); the two were swapped and the region
+  was read in client coordinates. `(HRGN)1` clips nothing.
+
+### 3. Animate control (animate 3)
+
+- **Root cause:** not the AVI path. The test (and programs) clear the procedure with
+  `SetWindowLongPtr(hwnd, GWLP_WNDPROC, 0)`; Windows refuses a NULL procedure silently, keeps the old
+  one and returns it without an error (Wine `set_window_long`: `if (proc) win->winproc = proc`; user32
+  `test_SetWindowLong` on Windows). USER installed NULL, so `ACM_OPEN` went nowhere: no
+  `ERROR_RESOURCE_NAME_NOT_FOUND` (line 139) and no playback (150, 152).
+- **Fix (`windows.c`, `unicode.c`):** `SetWindowLongA`/`W(GWL_WNDPROC, 0)` keep the procedure and return
+  it. (Windows also flips `IsWindowUnicode` to the caller's character set here; USER keeps the
+  procedure's own, which converts messages correctly; noted, not needed by any test.)
+- **AVI playback:** the production comctl32 is Wine's `animate.c`, built from the pinned source with
+  its msvfw32 path: uncompressed (`DIB `, `RLE `, handler 0) frames go to `SetDIBits` with the stream's
+  `BITMAPINFO`, which CiukiOS GDI decodes for `BI_RGB` and `BI_RLE8`/`BI_RLE4` (`gdi32/bitmap.c`
+  `dib_rle`); other handlers go through `ICOpen`/`ICDecompress` in msvfw32 and its provider codecs
+  (msrle32). shell32's AVI resources (150-152) are 16-bit uncompressed. With the procedure kept, the
+  unit opens, plays (worker thread and timer) and stops.
+
+### 4. Desktop protocol: captionless frames and tool pop-ups
+
+- **Captionless pop-ups with a frame:** every pop-up without `WS_CAPTION` (which is `WS_BORDER |
+  WS_DLGFRAME`) is a desktop `POPUP`; its frame has no caption: `WS_BORDER` a 1-pixel line,
+  `WS_DLGFRAME` or `WS_EX_DLGMODALFRAME` the 3-pixel raised dialog frame, `WS_THICKFRAME` the 4-pixel
+  sizing frame (Windows 98 `SM_CXBORDER`, `SM_CXDLGFRAME`, `SM_CXFRAME`; Wine `draw_nc_frame`). Before,
+  such a pop-up got the desktop's captioned frame. New style bits `DESK_V3_BORDER` (64),
+  `DESK_V3_DLGFRAME` (128; both = sizing frame) carry it; the desktop draws the frame around the
+  content (`desk_content`, `desk_popup_border`, compositor), and USER's client insets match
+  (`u32_popup_border`). The 4-pixel frame cannot be dragged to resize (desktop pop-ups are not
+  resizable; an open item if a program needs it).
+- **Tool pop-ups off the taskbar:** `DESK_V3_NOTASK` (256) marks a captionless `WS_EX_TOOLWINDOW`
+  pop-up; the desktop never gives it a task button, owned or not ("A tool window does not appear in the
+  taskbar").
+- **ABI in step:** `DESK_V3_STYLES` 63 -> 511; the new bits are valid only with `POPUP` and never with
+  `DESKTOP` (`protocol.c`, three parsers); oracle rows in `tests/host/abi_layout_test.c` (both pinned
+  mask asserts and one row per new bit); `v3_test.c` checks the parser, the frame geometry and the
+  taskbar rule.
+
+### Regressions (each fails on the old code)
+
+- `tests/host/win32/dialogs` mode `win98-paint` (`test_round6_paint_rules`): z-order and tab order,
+  `WM_NCPAINT` order and `wParam` (whole window, partial region, none for client-only), `RDW_FRAME`,
+  the erase rule under an unpainted parent, the 10-pixel exposed strip, window DC and `GetDCEx`
+  clip boxes, the NULL window procedure, the desktop styles and client insets of captionless pop-ups,
+  a group box that keeps what lies inside it. Verified by mutation of each fix (z-order, `WM_NCPAINT`
+  send, ancestor erase rule, exposed strip, window DC, NULL procedure, NOTASK: each mutation makes a
+  different check fail).
+- `tests/host/desktop/v3_test.c` `captionless_popups` and the parser rows (do not compile on the old
+  protocol).
+- Adapted expectations (they described the old behaviour): `winpos_test.inc` (a new sibling is at the
+  bottom; it is raised explicitly), dialogs `lists` (the topmost list paints before the combo's field,
+  so list items are counted apart), dialogs `win98-windows` (the tooltip-like pop-up's client is 48x18
+  inside its 1-pixel frame).
+
+### The strict gate after round 6
+
+**31 of 31 units pass.** 224,887 tests executed; 79 counted failures, all recorded excuses: the 72
+comctl32 v6 activation-context assertions (18 units x 4), the 4 of propsheet plus its todo success at
+1296, and the todo successes editor 9228 and txtsrv 846. The status right-to-left lines no longer fail
+and need no excuse this run (the matcher stays). Round 5: 28 of 31, 13 counted failures.
+
+### i686 frame limit
+
+`apps/desktop/{compositor,client,protocol,input}.c` compile with the installed SDK
+(`build/tools/ciuki-sdk/bin/ciuki-cc -O2 -Wframe-larger-than=4096`) without a frame warning.

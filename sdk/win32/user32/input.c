@@ -435,24 +435,32 @@ void u32_activate(struct u32_window *w, BOOL focused, BOOL active) {
       u32_foreground = 0;
   }
   u32_input_focus();
-  if (old != t->active) {
-    if (old)
-      SendMessageA(old, WM_NCACTIVATE, 0, (LPARAM)h),
-          SendMessageA(old, WM_ACTIVATE, 0, (LPARAM)h);
-    if (focused)
-      SendMessageA(h, WM_NCACTIVATE, 1, (LPARAM)old),
-          SendMessageA(h, WM_ACTIVATE, 1, (LPARAM)old);
-  }
+  /* fx-bc-w32q round 5: the activation messages in Windows order (Wine
+   * 10.0 win32u/input.c set_active_window; the Windows-recorded
+   * create_parent_window_seq of Wine's comctl32 monthcal test, Win9x
+   * included): the previous window's WM_NCACTIVATE/WM_ACTIVATE, the new
+   * window's WM_QUERYNEWPALETTE, WM_ACTIVATEAPP when the application gains
+   * or loses the foreground, then the new window's WM_NCACTIVATE and
+   * WM_ACTIVATE and last the focus. */
+  BOOL changed = old != t->active;
+  if (changed && old)
+    SendMessageA(old, WM_NCACTIVATE, 0, (LPARAM)h),
+        SendMessageA(old, WM_ACTIVATE, 0, (LPARAM)h);
+  /* WM_QUERYNEWPALETTE: the window is about to receive the keyboard focus
+   * and may realise its logical palette in the foreground. */
+  if (focused && old != h && u32_window(h))
+    SendMessageA(h, WM_QUERYNEWPALETTE, 0, 0);
   if (was_app != active)
     for (UINT i = 0; i < U32_WINDOWS; i++)
       if (u32_windows[i].handle && !u32_windows[i].parent)
         SendNotifyMessageA(u32_windows[i].handle, WM_ACTIVATEAPP, active,
                            w->tid);
+  if (changed && focused && u32_window(h))
+    SendMessageA(h, WM_NCACTIVATE, 1, (LPARAM)old),
+        SendMessageA(h, WM_ACTIVATE, 1, (LPARAM)old);
   if (focused) {
-    /* WM_QUERYNEWPALETTE: the window is about to receive the keyboard focus
-     * and may realise its logical palette in the foreground. */
-    if (old != h)
-      SendMessageA(h, WM_QUERYNEWPALETTE, 0, 0);
+    if (!u32_window(h))
+      return;
     if (!t->focus || u32_root(u32_window(t->focus)) != w)
       SetFocus(h);
   } else if (t->focus && u32_root(u32_window(t->focus)) == w) {
