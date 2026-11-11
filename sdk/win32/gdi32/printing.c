@@ -28,6 +28,8 @@ IMPORT DWORD W32API GetCurrentProcessId(void);
 IMPORT void W32API GetSystemTime(W32_PRINT_TIME *);
 IMPORT DWORD W32API GetFullPathNameA(const char *, DWORD, char *, char **);
 IMPORT DWORD W32API GetEnvironmentVariableA(const char *, char *, DWORD); /* sec-user-05 */
+IMPORT void *W32API LoadLibraryA(const char *);
+IMPORT void *W32API GetProcAddress(void *, const char *);
 #define BAD_FILE ((void *)(intptr_t)-1)
 #define HANDLES 16u
 struct printer_handle {
@@ -132,6 +134,109 @@ static int read_record(const char *path, void *out, DWORD size) {
   CloseHandle(f);
   return ok;
 }
+/* fx-bc-w32q round 5: the printer sections of WIN.INI. Windows 95/98 keep
+ * every installed printer in WIN.INI as [Devices] name=driver,port and
+ * [PrinterPorts] name=driver,port,15,45 (the transmission-retry and
+ * device-not-selected timeouts), and the default one as [windows]
+ * device=name,driver,port; 16-bit and older 32-bit programs, and Wine's
+ * COMDLG32 tests, read them with GetProfileString (Microsoft Windows 98
+ * Resource Kit, WIN.INI [windows] and [PrinterPorts]; Microsoft Learn,
+ * "Printer Information in WIN.INI"; Wine 10.0 dlls/winspool.drv/info.c
+ * set_devices_and_printerports writes the same entries for each printer
+ * it loads). The driver is the module PRINTER_INFO_2/DRIVER_INFO name the
+ * DEVNAMES of PrintDlg carry (driver_info: gdi32.dll). Synchronised from
+ * the spooler configuration once per process and after each change; an
+ * entry is written only when it differs, and entries of this driver whose
+ * printer is gone are removed. */
+#define PROFILE_DRIVER "gdi32.dll"
+/* kernel32's profile functions, found as font.c finds them. */
+static DWORD(W32API *profile_get)(const char *, const char *, const char *, char *, DWORD);
+static BOOL(W32API *profile_put)(const char *, const char *, const char *);
+static DWORD GetProfileStringA(const char *s, const char *k, const char *d, char *o, DWORD n) {
+  if (!profile_get) {
+    if (n)
+      o[0] = 0;
+    return 0;
+  }
+  return profile_get(s, k, d, o, n);
+}
+static BOOL WriteProfileStringA(const char *s, const char *k, const char *v) {
+  return profile_put ? profile_put(s, k, v) : 0;
+}
+static void profile_entry(const char *section, const char *key, const char *value) {
+  char now[CP_PATH + 96];
+  GetProfileStringA(section, key, "", now, sizeof(now));
+  if (value ? w32_stricmp(now, value) : now[0] != 0)
+    WriteProfileStringA(section, key, value);
+}
+static void profile_join(char *out, unsigned cap, const char *a, const char *b, const char *c) {
+  unsigned n = 0;
+  const char *parts[3] = {a, b, c};
+  for (unsigned k = 0; k < 3; k++) {
+    if (!parts[k])
+      continue;
+    if (k && n + 1 < cap)
+      out[n++] = ',';
+    for (const char *s = parts[k]; *s && n + 1 < cap; s++)
+      out[n++] = *s;
+  }
+  out[n] = 0;
+}
+static void profile_sync(const struct cp_config *c, int force) {
+  static int done;
+  if (!c || (done && !force))
+    return;
+  done = 1;
+  if (!profile_get || !profile_put) {
+    void *k = LoadLibraryA("kernel32.dll");
+    if (k) {
+      *(void **)&profile_get = GetProcAddress(k, "GetProfileStringA");
+      *(void **)&profile_put = GetProcAddress(k, "WriteProfileStringA");
+    }
+    if (!profile_get || !profile_put)
+      return;
+  }
+  char line[CP_PATH + 96];
+  for (unsigned i = 0; i < CP_PRINTERS; i++) {
+    const struct cp_printer *p = &c->printers[i];
+    if (!p->present || !p->name[0])
+      continue;
+    profile_join(line, sizeof(line), PROFILE_DRIVER, p->port, 0);
+    profile_entry("Devices", p->name, line);
+    profile_join(line, sizeof(line), PROFILE_DRIVER, p->port, "15,45");
+    profile_entry("PrinterPorts", p->name, line);
+  }
+  /* Entries of this driver for printers no longer configured. */
+  static const char *const sections[2] = {"Devices", "PrinterPorts"};
+  char *keys = gdi_alloc(4096);
+  for (unsigned s = 0; keys && s < 2; s++) {
+    DWORD n = GetProfileStringA(sections[s], 0, "", keys, 4096);
+    for (DWORD at = 0; at < n && keys[at];) {
+      const char *key = keys + at;
+      DWORD len = 0;
+      while (key[len])
+        len++;
+      int known = 0;
+      for (unsigned i = 0; i < CP_PRINTERS; i++)
+        if (c->printers[i].present && !w32_stricmp(c->printers[i].name, key))
+          known = 1;
+      GetProfileStringA(sections[s], key, "", line, sizeof(line));
+      unsigned d = sizeof(PROFILE_DRIVER) - 1, j = 0;
+      while (j < d && line[j] && (line[j] | 32) == (PROFILE_DRIVER[j] | 32))
+        j++;
+      if (!known && j == d && line[d] == ',')
+        WriteProfileStringA(sections[s], key, 0);
+      at += len + 1;
+    }
+  }
+  if (keys)
+    gdi_free(keys, 4096);
+  const struct cp_printer *d = &c->printers[c->default_printer];
+  if (d->present && d->name[0]) {
+    profile_join(line, sizeof(line), d->name, PROFILE_DRIVER, d->port);
+    profile_entry("windows", "device", line);
+  }
+}
 static struct cp_config *config_load(void) {
   struct cp_config *c = gdi_alloc(sizeof(*c));
   if (!c) {
@@ -170,6 +275,7 @@ static struct cp_config *config_load(void) {
       return 0;
     }
   }
+  profile_sync(c, 0);
   return c;
 }
 static int select_printer(const struct cp_config *c, const char *name) {
@@ -765,6 +871,7 @@ static BOOL save_config(struct cp_config *c) {
   if (!MoveFileA(CP_ROOT "/printers.tmp", CP_ROOT "/printers"))
     return 0;
   DeleteFileA(CP_ROOT "/printers.bak");
+  profile_sync(c, 1);
   notify_worker();return 1;
 }
 BOOL W32API SetDefaultPrinterA(const char *name) {
@@ -1376,6 +1483,12 @@ int W32API StartDocA(HDC dc, const void *info) {
     copy=*doc;
     const char *out=copy.lpszOutput ? copy.lpszOutput : printer->output;
     prompt=out && !w32_stricmp(out,"FILE:");
+    /* fx-bc-w32q round 5: the application's AbortProc is asked before the
+     * document starts (Wine 10.0 dlls/gdi32/dc.c StartDocW: a FALSE answer
+     * returns 0) and while a page is spooled (EndPage, as Windows 9x GDI
+     * does while it bands a page), never by StartPage: Wine's comdlg32
+     * printdlg test "AbortProc got called unexpectedly by StartPage". */
+    if (d->abort_proc && !d->abort_proc(dc,0)) return 0;
   }
   char filename[260]={0};
   if (prompt) {
@@ -1407,9 +1520,6 @@ int W32API StartPage(HDC dc) {
     return -1;
   }
   struct printer_dc *p = d->printer;
-  if(d->abort_proc && !d->abort_proc(dc,0)) {
-    AbortDoc(dc);fail(63);return -1;
-  }
   if (!p->document || p->page || !StartPagePrinter(p->handle)) {
     fail(1906);
     return -1;
@@ -1507,6 +1617,11 @@ int W32API EndPage(HDC dc) {
   struct printer_dc *p = d->printer;
   if (!p->page) {
     fail(1906);
+    return -1;
+  }
+  if (d->abort_proc && !d->abort_proc(dc, 0)) {
+    AbortDoc(dc);
+    fail(63);
     return -1;
   }
   struct printer_handle *h = lookup(p->handle);

@@ -52,6 +52,8 @@ void u32_restack(struct u32_window *w, HWND after) {
   u32_display_cache();
 }
 static BOOL atom_name(const char *name) { return (uintptr_t)name <= 65535; }
+static void property_release(struct u32_prop *p);
+static void minmax_offer(struct u32_window *w, MINMAXINFO *out);
 static int equal(const char *a, const char *b) {
   while (*a && *b) {
     unsigned x = (uint8_t)*a++, y = (uint8_t)*b++;
@@ -273,6 +275,21 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
   w->modal_prompt = !!(ex & U32_EX_MODAL_PROMPT);   /* review 4, finding 6: per-window, before the CREATE packet */
   ex &= ~U32_EX_MODAL_PROMPT;
   w->exstyle = ex;
+  /* fx-bc-w32q round 5: the styles Windows adds to the window (not to the
+   * CREATESTRUCT): a top-level window always clips its siblings, an
+   * overlapped one always has a caption, and an overlapped window with a
+   * dialog or sizing frame has WS_EX_WINDOWEDGE (Wine 10.0
+   * win32u/window.c create_window, "Correct the window styles"; Microsoft
+   * Learn, Window Styles: WS_OVERLAPPED "has a title bar and a border").
+   * Wine's comctl32 propsheet test reads WS_CLIPSIBLINGS back from the
+   * sheet. */
+  if ((style & (WS_CHILD | WS_POPUP)) != WS_CHILD) {
+    w->style |= WS_CLIPSIBLINGS;
+    if (!(style & WS_POPUP))
+      w->style |= WS_CAPTION;
+  }
+  if ((w->style & (WS_DLGFRAME | WS_THICKFRAME)) && !(w->style & (WS_CHILD | WS_POPUP)))
+    w->exstyle |= 0x00000100u; /* WS_EX_WINDOWEDGE */
   w->proc = c->c.lpfnWndProc;
   w->unicode = c->unicode;
   w->cls = c;
@@ -299,8 +316,21 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
   if ((style & WS_CHILD) || parent == HWND_MESSAGE ||
       (u32_window(parent) && !u32_root(u32_window(parent))))
     w->parent = parent;
-  else
-    w->owner = parent;
+  else {
+    /* fx-bc-w32q round 5: a child window cannot own a window; a pop-up or
+     * overlapped window created with a child window as its parent is owned
+     * by that child's top-level ancestor (Microsoft Learn, "Window
+     * Features", owned windows: "Only an overlapped or pop-up window can be
+     * an owner window; a child window cannot be an owner window"; Wine 10.0
+     * win32u/window.c create_window: owner = NtUserGetAncestor(parent,
+     * GA_ROOT)). comctl32 creates its tooltips with the control as the
+     * parent: GetParent/GW_OWNER of the tooltip is the dialog or frame, the
+     * control's destruction leaves the tooltip alive (DestroyWindow ends
+     * only the windows a top-level window owns), and NM_TOOLTIPSCREATED
+     * goes to the top-level window's parent (none). */
+    struct u32_window *top = u32_window(parent) ? u32_root(u32_window(parent)) : 0;
+    w->owner = top ? top->handle : parent;
+  }
   if (title)
     w32_copy(w->title, title, w32_strlen(title) + 1);
 #ifndef W32_HOST_MODEL
@@ -353,27 +383,102 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
     if (!u32_sync_window(w))
       goto fail_hooked;
   }
+  /* fx-bc-w32q round 5: the size held to the offered tracking sizes before
+   * the desktop window exists, so its surface has the created size; the
+   * window's own WM_GETMINMAXINFO answer follows (below). */
+  BOOL tracked = !(style & WS_CHILD) && ((style & WS_THICKFRAME) || !(style & WS_POPUP));
+  if (tracked) {
+    MINMAXINFO offer;
+    minmax_offer(w, &offer);
+    LONG cx = w->rect.right - w->rect.left, cy = w->rect.bottom - w->rect.top;
+    LONG fx = cx > offer.ptMaxTrackSize.x ? offer.ptMaxTrackSize.x : cx;
+    LONG fy = cy > offer.ptMaxTrackSize.y ? offer.ptMaxTrackSize.y : cy;
+    fx = fx < offer.ptMinTrackSize.x ? offer.ptMinTrackSize.x : fx;
+    fy = fy < offer.ptMinTrackSize.y ? offer.ptMinTrackSize.y : fy;
+    if ((fx != cx || fy != cy) && fx >= 0 && fy >= 0 && fx <= 2048 && fy <= 2048) {
+      w->rect.right = w->rect.left + fx;
+      w->rect.bottom = w->rect.top + fy;
+      if (!u32_sync_window(w))
+        goto fail_hooked;
+    }
+  }
   w->client = u32_client_in_parent(w); /* fx-winpos: the client area as created */
   if (!w->parent && !u32_create_wire(w))
     goto fail_hooked;
+  /* fx-bc-w32q round 5: WM_GETMINMAXINFO for a sizable or overlapped
+   * top-level window comes after the WH_CBT hook and before the window has
+   * its size, and the created size is held to the tracking sizes of the
+   * answer (Wine 10.0 win32u/window.c create_window: "send the
+   * WM_GETMINMAXINFO message and fix the size if needed", cx = max(min(cx,
+   * ptMaxTrackSize.x), ptMinTrackSize.x); Windows 9x USER CreateWindow
+   * does the same). The desktop window exists first (a refused CREATE
+   * delivers no message); a held size resizes its surface at once. A 100x100 captioned window is 112 pixels wide
+   * (SM_CXMINTRACK): Wine's comctl32 tab tests size their tab controls from
+   * that parent's client area. Top-level windows only: the Windows-recorded
+   * WmCreateMaximizedChildSeq of Wine's msg.c has no WM_GETMINMAXINFO
+   * before a sizable child's WM_NCCREATE. */
+  if (tracked) {
+    MINMAXINFO limits;
+    u32_minmax(w, &limits, 0);
+    if (u32_window(hwnd) != w)
+      goto fail_live;
+    LONG cx = w->rect.right - w->rect.left, cy = w->rect.bottom - w->rect.top;
+    LONG fx = cx > limits.ptMaxTrackSize.x ? limits.ptMaxTrackSize.x : cx;
+    LONG fy = cy > limits.ptMaxTrackSize.y ? limits.ptMaxTrackSize.y : cy;
+    fx = fx < limits.ptMinTrackSize.x ? limits.ptMinTrackSize.x : fx;
+    fy = fy < limits.ptMinTrackSize.y ? limits.ptMinTrackSize.y : fy;
+    if (fx != cx || fy != cy) {
+      if (fx < 0 || fy < 0 || fx > 2048 || fy > 2048)
+        goto fail_live;
+      w->rect.right = w->rect.left + fx;
+      w->rect.bottom = w->rect.top + fy;
+      w->client = u32_client_in_parent(w);
+      /* The desktop places the held size and its answer resizes the
+       * surface (u32_configure), as for a SetWindowPos during WM_CREATE;
+       * no message reaches the window. */
+      BOOL creating = w->creating;
+      w->creating = 0;
+      BOOL ok = u32_sync_window(w);
+      if (ok && !w->parent) {
+        w->placing++;
+        ok = u32_place(w);
+        if ((w = u32_window(hwnd)))
+          w->placing--;
+      }
+      if ((w = u32_window(hwnd)))
+        w->creating = creating;
+      if (!ok || !w)
+        goto fail_live;
+    }
+  }
   /* fx-bc-w32q: the creation messages in Windows order (Wine 10.0
    * win32u/window.c create_window; dlls/user32/tests/msg.c and the comctl32
    * header/updown sequences): WM_GETMINMAXINFO for a sizable or overlapped
    * window, then WM_NCCREATE,
    * WM_NCCALCSIZE (wParam FALSE, the window rectangle in its parent's
    * client coordinates) and WM_CREATE. */
-  if (!(style & WS_CHILD) && ((style & WS_THICKFRAME) || !(style & WS_POPUP))) {
-    /* Top-level windows only: the Windows-recorded WmCreateMaximizedChildSeq
-     * of Wine's msg.c has no WM_GETMINMAXINFO before a sizable child's
-     * WM_NCCREATE. The answer is offered as on Windows; the created size is
-     * not bounded by the track sizes here (a later SetWindowPos is). */
-    MINMAXINFO limits;
-    u32_minmax(w, &limits, 0);
-    if (!(w = u32_window(hwnd)))
-      return 0;
-  }
+  /* fx-bc-w32q round 5: the window text comes from DefWindowProc's
+   * WM_NCCREATE (Wine 10.0 win32u/defwnd.c WM_NCCREATE sets the text from
+   * CREATESTRUCT.lpszName; Microsoft Learn, WM_NCCREATE remarks); a window
+   * procedure that answers WM_NCCREATE without it keeps no text (Wine's
+   * comctl32 datetime test: "Window text is not preserved"). The desktop
+   * and the window directory got the name already; they are told the empty
+   * text then. */
+  u32_window(hwnd)->nc_title_pending = u32_window(hwnd)->title[0] != 0;
   if (!u32_invoke(hwnd, WM_NCCREATE, 0, (LPARAM)&cs) || !IsWindow(hwnd))
     goto fail_live;
+  if (u32_window(hwnd)->nc_title_pending) {
+    struct u32_window *t = u32_window(hwnd);
+    t->nc_title_pending = 0;
+    t->title[0] = 0;
+    u32_sync_window(t);
+    if (t->wire) {
+      uint8_t b[4] = {0, 0, 0, 0};
+      u32_wire(t, DESK_SET_TITLE, b, 4, -1);
+    }
+    if (!IsWindow(hwnd))
+      goto fail_live;
+  }
   {
     RECT window = u32_window(hwnd)->rect, calc = window;
     u32_invoke(hwnd, WM_NCCALCSIZE, 0, (LPARAM)&calc);
@@ -663,8 +768,7 @@ BOOL u32_destroy(struct u32_window *w, UINT mode) {
   while (w->props) {
     struct u32_prop *p = w->props;
     w->props = p->next;
-    u32_free(p->name);
-    u32_free(p);
+    property_release(p);
   }
   /* At process detach the desktop connection is closed next, which drops
    * every window of the connection in one step. Pending frame updates of a
@@ -687,8 +791,9 @@ BOOL u32_destroy(struct u32_window *w, UINT mode) {
 }
 void u32_frame(DWORD style, DWORD ex, int *bx, int *by) {
   if (!(style & WS_CHILD)) {
-    BOOL popup =
-        (style & WS_POPUP) && !(style & WS_CAPTION) && !(ex & WS_EX_TOOLWINDOW);
+    /* fx-bc-w32q round 5: the desktop's frame follows u32_style: a tool
+     * window pop-up without a caption is frameless. */
+    BOOL popup = u32_frameless_popup(style, ex);
     *bx = popup ? 0 : 3;
     *by = popup ? 0 : 24;
     return;
@@ -956,6 +1061,31 @@ RECT u32_client_in_parent(struct u32_window *w) {
 void u32_minmax(struct u32_window *w, MINMAXINFO *out, MINMAXINFO *defaults) {
   HWND h = w->handle;
   MINMAXINFO mmi;
+  minmax_offer(w, &mmi);
+  if (defaults)
+    *defaults = mmi;
+  MINMAXINFO offered = mmi;
+  u32_invoke(h, WM_GETMINMAXINFO, 0, (LPARAM)&mmi);
+  if (mmi.ptMaxTrackSize.x < mmi.ptMinTrackSize.x)
+    mmi.ptMaxTrackSize.x = mmi.ptMinTrackSize.x;
+  if (mmi.ptMaxTrackSize.y < mmi.ptMinTrackSize.y)
+    mmi.ptMaxTrackSize.y = mmi.ptMinTrackSize.y;
+  *out = mmi;
+  if ((w = u32_window(h)) && w->creating) {
+    w->mmi_known = 1;
+    w->mmi_last = mmi;
+    w->mmi_last_default = offered;
+  }
+  if (w && w->rounds) {
+    w->mmi = mmi;
+    w->mmi_default = offered;
+    w->mmi_round = 1;
+  }
+}
+/* The values WM_GETMINMAXINFO offers the window. */
+static void minmax_offer(struct u32_window *w, MINMAXINFO *out) {
+  HWND h = w->handle;
+  MINMAXINFO mmi;
   w32_fill(&mmi, 0, sizeof(mmi));
   RECT r;
   GetWindowRect(h, &r);
@@ -975,20 +1105,7 @@ void u32_minmax(struct u32_window *w, MINMAXINFO *out, MINMAXINFO *defaults) {
   else
     mmi.ptMinTrackSize = (POINT){2 * bx, 2 * by};
   mmi.ptMaxTrackSize = (POINT){GetSystemMetrics(59), GetSystemMetrics(60)};
-  if (defaults)
-    *defaults = mmi;
-  MINMAXINFO offered = mmi;
-  u32_invoke(h, WM_GETMINMAXINFO, 0, (LPARAM)&mmi);
-  if (mmi.ptMaxTrackSize.x < mmi.ptMinTrackSize.x)
-    mmi.ptMaxTrackSize.x = mmi.ptMinTrackSize.x;
-  if (mmi.ptMaxTrackSize.y < mmi.ptMinTrackSize.y)
-    mmi.ptMaxTrackSize.y = mmi.ptMinTrackSize.y;
   *out = mmi;
-  if ((w = u32_window(h)) && w->rounds) {
-    w->mmi = mmi;
-    w->mmi_default = offered;
-    w->mmi_round = 1;
-  }
 }
 /* fx-winpos: the window-position core of SetWindowPos, ShowWindow, the
  * desktop's moves and zooms and every USER-internal placement (Microsoft
@@ -1081,6 +1198,8 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
     else if (after == HWND_NOTOPMOST)
       w->exstyle &= ~WS_EX_TOPMOST;
   }
+  if (flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW))
+    w->redraw_hid = 0; /* fx-bc-w32q round 5: shown or hidden for real now */
   if (flags & SWP_SHOWWINDOW)
     w->style |= WS_VISIBLE;
   if (flags & SWP_HIDEWINDOW) {
@@ -1722,6 +1841,10 @@ LONG W32API SetWindowLongA(HWND h, int index, LONG value) {
     if (!(w = u32_window(h)))
       return 0;
     value = (LONG)change.new_style;
+    /* WS_CLIPSIBLINGS cannot be removed from a top-level window (Wine 10.0
+     * win32u/window.c set_window_long). */
+    if (index == GWL_STYLE && !w->parent)
+      value |= WS_CLIPSIBLINGS;
     if (index == GWL_STYLE) {
       w->style = value;
       u32_sync_window(w);
@@ -2190,10 +2313,44 @@ BOOL W32API ShowOwnedPopups(HWND h, BOOL show) {
       ShowWindow(u32_windows[i].handle, show ? 8 : 0);
   return 1;
 }
+/* fx-bc-w32q round 5: a window property is named by a global atom (Microsoft
+ * Learn, SetProp: "a null-terminated string or an atom that identifies a
+ * string ... a global atom created by a previous call to GlobalAddAtom";
+ * Wine 10.0 server/window.c set_property adds the global atom of a string
+ * name, get_property finds it, remove_property and destroy_properties
+ * release it). A property set with the atom answers to the atom's string
+ * and the reverse: comctl32's SetWindowSubclass stores its data under
+ * GlobalAddAtomW("CC32SubclassInfo") and programs read it with
+ * GetProp(hwnd, "CC32SubclassInfo"). A string-named property keeps its name
+ * too, so a lookup by the same string costs no atom request. */
+static ATOM property_atom(const char *n, UINT op) {
+  struct w32r_reply r;
+  return u32_directory(op, 0, 0, 0, 0, n, 0, 0, &r, 0, 0) ? (ATOM)r.key : 0;
+}
+static void property_release(struct u32_prop *p) {
+  if (p->name && p->atom >= 0xc000) {
+    struct w32r_reply r;
+    u32_directory(W32R_ATOM_DELETE, (HWND)(uintptr_t)p->atom, 0, 0, 0, "", 0, 0, &r, 0, 0);
+  }
+  u32_free(p->name);
+  u32_free(p);
+}
 static struct u32_prop **property(struct u32_window *w, const char *n) {
   struct u32_prop **p = &w->props;
-  while (*p && (atom_name(n) ? (*p)->atom != (uintptr_t)n
-                             : !(*p)->name || !equal((*p)->name, n)))
+  if (atom_name(n)) {
+    while (*p && (*p)->atom != (ATOM)(uintptr_t)n)
+      p = &(*p)->next;
+    return p;
+  }
+  BOOL nameless = 0;
+  while (*p && (!(*p)->name || !equal((*p)->name, n))) {
+    nameless |= !(*p)->name;
+    p = &(*p)->next;
+  }
+  ATOM a;
+  if (*p || !nameless || !(a = property_atom(n, W32R_ATOM_FIND)))
+    return p;
+  for (p = &w->props; *p && (*p)->atom != a;)
     p = &(*p)->next;
   return p;
 }
@@ -2221,6 +2378,7 @@ BOOL W32API SetPropA(HWND h, const char *name, HANDLE value) {
         return 0;
       }
       w32_copy(p->name, name, n + 1);
+      p->atom = property_atom(name, W32R_ATOM_ADD);
     }
     *at = p;
   }
@@ -2245,13 +2403,14 @@ HANDLE W32API RemovePropA(HWND h, const char *name) {
     return 0;
   HANDLE value = p->value;
   *at = p->next;
-  u32_free(p->name);
-  u32_free(p);
+  property_release(p);
   return value;
 }
 LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
+  if (msg == WM_NCCREATE && w)
+    w->nc_title_pending = 0; /* fx-bc-w32q round 5: the text stays (CreateWindowEx) */
   /* fx-hlrun: WH_CBT HCBT_SYSCOMMAND; a nonzero result skips the command. */
   if (msg == WM_SYSCOMMAND && u32_hooks(5, 8 /* HCBT_SYSCOMMAND */, wp, lp))
     return 0;
@@ -2354,6 +2513,16 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return u32_gdi->fill((HDC)wp, &r, w->cls->c.hbrBackground);
     }
     return 0;
+  /* fx-bc-w32q round 5: an activated window that is not minimized takes
+   * the keyboard focus here (Microsoft Learn, WM_ACTIVATE: "If the window
+   * is being activated and is not minimized, the DefWindowProc function
+   * sets the keyboard focus to the window"; Wine 10.0 win32u/defwnd.c
+   * WM_ACTIVATE). The Windows-recorded sequences show that WM_SETFOCUS
+   * from DefWindowProc (comctl32 monthcal create_parent_window_seq). */
+  case WM_ACTIVATE:
+    if ((wp & 0xffff) != 0 /* WA_INACTIVE */ && !IsIconic(h))
+      SetFocus(h);
+    return 0;
   case WM_NCACTIVATE:
     /* fx-mdi: the caption state; USER draws the captions of child windows
      * (an MDI child is active independently of its frame). TRUE lets the
@@ -2365,7 +2534,30 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     return 1;
   case WM_SETREDRAW:
+    /* fx-bc-w32q round 5: redraw off makes the window invisible without
+     * hiding it (no message, the desktop keeps its last frame) and drops
+     * what was pending; redraw on makes it visible again (Wine 10.0
+     * win32u/defwnd.c WM_SETREDRAW: set_window_style WS_VISIBLE, and
+     * RDW_ALLCHILDREN | RDW_VALIDATE first when turned off; Wine's riched20
+     * editor test "redraw is disabled by making the window invisible").
+     * WS_VISIBLE comes back only on a window this message made invisible,
+     * so a hidden top-level window is not shown behind the desktop's back.
+     * USER still repaints the window when redraw comes back on. */
     if (w) {
+      if (!wp && (w->style & WS_VISIBLE)) {
+        RedrawWindow(h, 0, 0, 0x0008 /* RDW_VALIDATE */ | 0x0080 /* RDW_ALLCHILDREN */);
+        if ((w = u32_window(h))) {
+          w->style &= ~WS_VISIBLE;
+          w->redraw_hid = 1;
+          u32_sync_window(w);
+        }
+      } else if (wp && w->redraw_hid) {
+        w->style |= WS_VISIBLE;
+        w->redraw_hid = 0;
+        u32_sync_window(w);
+      }
+      if (!(w = u32_window(h)))
+        return 0;
       w->redraw = !!wp;
       if (wp)
         InvalidateRect(h, 0, 1);

@@ -104,11 +104,26 @@ struct u32_window *u32_wire_owner(struct u32_window *w) {
     owner = u32_root(owner);
   return owner && owner->wire && owner->generation && !owner->closing ? owner : 0;
 }
+/* fx-bc-w32q round 5: WS_EX_TOOLWINDOW gives a window a small caption only
+ * when it has one (WS_CAPTION) and keeps it off the taskbar; a pop-up
+ * without WS_CAPTION has no frame or caption with or without it
+ * (Microsoft Learn, Extended Window Styles: WS_EX_TOOLWINDOW "a floating
+ * toolbar ... a title bar that is shorter than a normal title bar"; Wine
+ * 10.0 win32u/defwnd.c draws the caption only for WS_CAPTION). comctl32's
+ * tooltips are WS_POPUP | WS_BORDER with WS_EX_TOOLWINDOW: framed as tool
+ * windows, they were placed one title bar above their position. Such a
+ * window is a desktop pop-up; it is owned (its owner's top-level window),
+ * so it stays off the taskbar. Other pop-ups keep the earlier rule (one
+ * with WS_BORDER or WS_DLGFRAME gets the desktop's frame: the desktop has
+ * no captionless frame, an open item). */
+BOOL u32_frameless_popup(DWORD style, DWORD ex) {
+  return (style & WS_POPUP) && !(style & WS_CHILD) &&
+         (ex & WS_EX_TOOLWINDOW ? (style & WS_CAPTION) != WS_CAPTION : !(style & WS_CAPTION));
+}
 UINT u32_style(struct u32_window *w) {
-  return (w->exstyle & WS_EX_TOOLWINDOW ? DESK_V3_TOOL
-          : (w->style & WS_POPUP) && !(w->style & WS_CAPTION)
-              ? DESK_V3_POPUP
-              : DESK_V3_OVERLAPPED) |
+  return (u32_frameless_popup(w->style, w->exstyle) ? DESK_V3_POPUP
+          : w->exstyle & WS_EX_TOOLWINDOW            ? DESK_V3_TOOL
+                                                     : DESK_V3_OVERLAPPED) |
          (w->exstyle & WS_EX_TOPMOST ? DESK_V3_TOPMOST : 0) |
          (w->exstyle & WS_EX_CONTEXTHELP ? DESK_V3_CONTEXTHELP : 0) |
          /* a modal dialog's prompt, only with an owner the desktop knows (the protocol requires one) */
@@ -228,7 +243,17 @@ BOOL u32_resize(struct u32_window *w) {
  * size the window left at its default (fx-winpos: the window now gets the
  * Windows defaults, u32_minmax) is not sent, as a zero was before. The
  * answer the same SetWindowPos already got is reused. Sent only when they
- * changed. */
+ * changed. fx-bc-w32q round 5: so is the window's last answer (the one
+ * CreateWindow asked for, or a sizing SetWindowPos's): Windows sends
+ * WM_GETMINMAXINFO only when it sizes the window (creation, a sizing
+ * SetWindowPos through DefWindowProc, maximize, interactive sizing), never
+ * when a window is only shown or moved (Wine 10.0 win32u/window.c
+ * create_window, handle_window_pos_changing returns at once for
+ * SWP_NOSIZE; the Windows-recorded create_parent_window_seq of Wine's
+ * comctl32 monthcal test has one WM_GETMINMAXINFO, before WM_NCCREATE).
+ * CreateWindowEx's answer serves the first placement only; later
+ * placements ask again, so changed track sizes still reach the desktop
+ * (G4). */
 static BOOL u32_limits(struct u32_window *w) {
   if (w->parent || !w->wire || !w->proc)
     return 1;
@@ -236,6 +261,10 @@ static BOOL u32_limits(struct u32_window *w) {
   if (w->mmi_round) {
     mmi = w->mmi;
     defaults = w->mmi_default;
+  } else if (w->mmi_known) {
+    mmi = w->mmi_last;
+    defaults = w->mmi_last_default;
+    w->mmi_known = 0;
   } else {
     HWND h = w->handle;
     u32_minmax(w, &mmi, &defaults);

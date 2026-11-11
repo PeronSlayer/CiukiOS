@@ -135,6 +135,16 @@ struct u32_window {
   UINT placing, rounds;
   BOOL mmi_round;
   MINMAXINFO mmi, mmi_default;
+  /* fx-bc-w32q round 5: CreateWindowEx's WM_GETMINMAXINFO answer and its
+   * offered defaults, which the first placement's track limits reuse
+   * (u32_limits). */
+  BOOL mmi_known;
+  MINMAXINFO mmi_last, mmi_last_default;
+  /* fx-bc-w32q round 5: the window text is DefWindowProc's WM_NCCREATE
+   * work; set while WM_NCCREATE runs and cleared by DefWindowProc (or a
+   * USER control's creation, which is its DefWindowProc). */
+  BOOL nc_title_pending;
+  BOOL redraw_hid; /* fx-bc-w32q round 5: WM_SETREDRAW FALSE cleared WS_VISIBLE */
   struct u32_scroll_state {
     int minimum, maximum, position, track;
     UINT page, disabled;
@@ -318,6 +328,7 @@ void u32_activate(struct u32_window *, BOOL, BOOL);
 POINT u32_origin(struct u32_window *);
 void u32_frame(DWORD, DWORD, int *, int *);
 UINT u32_style(struct u32_window *);
+BOOL u32_frameless_popup(DWORD style, DWORD ex); /* fx-bc-w32q round 5 */
 struct u32_window *u32_wire_owner(struct u32_window *); /* the owner the desktop is told, or NULL */
 /* Internal creation argument (never an application style bit): the dialog
  * being created is modal. CreateWindowExA records it on the window and

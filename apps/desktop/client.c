@@ -2328,7 +2328,11 @@ int desk_arrange_undo_kind(const struct desktop *d)
 int desk_arrange_undo(struct desktop *d)
 {
     if (!desk_arrange_undo_kind(d) || !arrange_prepare(d)) return 0;
-    struct desk_arrange_undo undo=d->arrange;
+    /* fx-bc-w32q round 5: the saved arrangement has a record per client slot
+     * (320, 14 KiB): its copy is not on the stack (4 KiB production frame
+     * limit). The desktop thread alone arranges windows. */
+    static struct desk_arrange_undo undo;
+    undo=d->arrange;
     arrange_forget(d);
     int n=0;
     for (unsigned k=0;k<undo.count;k++) {

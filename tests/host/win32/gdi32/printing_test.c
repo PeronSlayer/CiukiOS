@@ -111,10 +111,47 @@ static intptr_t property_dialog(void *instance,const void *bytes,uintptr_t paren
 }
 /* comdlg32 (module 1) serves the Print-to-File prompt; user32 (module 2)
  * serves the native Paper properties dialog. */
+/* fx-bc-w32q round 5: kernel32 (module 3) serves the WIN.INI profile, one
+ * flat key table per section ([Devices], [PrinterPorts], [windows]). */
+static struct { char section[16], key[64], value[300]; } profile[16];
+static unsigned profile_writes;
+static DWORD W32API profile_get(const char *section, const char *key, const char *def, char *out, DWORD n) {
+  DWORD at = 0;
+  for (unsigned i = 0; i < 16; i++) {
+    if (!profile[i].key[0] || strcasecmp(profile[i].section, section)) continue;
+    if (!key) { DWORD l = (DWORD)strlen(profile[i].key) + 1; if (at + l + 1 <= n) { memcpy(out + at, profile[i].key, l); at += l; } continue; }
+    if (!strcasecmp(profile[i].key, key)) { snprintf(out, n, "%s", profile[i].value); return (DWORD)strlen(out); }
+  }
+  if (!key) { if (at < n) out[at] = 0; return at; }
+  snprintf(out, n, "%s", def);
+  return (DWORD)strlen(out);
+}
+static BOOL W32API profile_put(const char *section, const char *key, const char *value) {
+  profile_writes++;
+  for (unsigned i = 0; i < 16; i++)
+    if (profile[i].key[0] && !strcasecmp(profile[i].section, section) && !strcasecmp(profile[i].key, key)) {
+      if (value) snprintf(profile[i].value, sizeof(profile[i].value), "%s", value);
+      else profile[i].key[0] = 0;
+      return 1;
+    }
+  for (unsigned i = 0; value && i < 16; i++)
+    if (!profile[i].key[0]) {
+      snprintf(profile[i].section, sizeof(profile[i].section), "%s", section);
+      snprintf(profile[i].key, sizeof(profile[i].key), "%s", key);
+      snprintf(profile[i].value, sizeof(profile[i].value), "%s", value);
+      return 1;
+    }
+  return !value;
+}
+static unsigned abort_calls;
+static int W32API count_abort(HDC dc, int code) { (void)dc; (void)code; abort_calls++; return 1; }
 void *W32API LoadLibraryA(const char *name){
+  if (!strcmp(name,"kernel32.dll")) return (void *)3;
   return !strcmp(name,"comdlg32.dll")?(void *)1:!strcmp(name,"user32.dll")?(void *)2:unused_LoadLibraryA(name);
 }
 void *W32API GetProcAddress(void *module,const char *name){
+  if (module==(void *)3) return !strcmp(name,"GetProfileStringA") ? (void *)profile_get
+                               : !strcmp(name,"WriteProfileStringA") ? (void *)profile_put : 0;
   if (module==(void *)1 && !strcmp(name,"GetSaveFileNameA")) return (void *)print_save;
   if (module==(void *)1 && !strcmp(name,"CommDlgExtendedError")) return (void *)print_dialog_error;
   if (module!=(void *)2) return 0;
@@ -633,13 +670,31 @@ int main(int argc, char **argv) {
   w32_put16(reset_mode+44,1);assert(ResetDCA(dc,reset_mode)==dc && GetDeviceCaps(dc,8)==816);
   DOCINFOA info = {sizeof(info), "GDI page", 0, 0, 0};
   assert(StartPage(dc) == -1);
+  /* fx-bc-w32q round 5: the AbortProc is asked by StartDoc and EndPage,
+   * never by StartPage (Wine 10.0 gdi32 StartDocW; Wine comdlg32 printdlg
+   * test). WIN.INI carries the printers as Windows 9x does. */
+  assert(SetAbortProc(dc, count_abort) > 0 && !abort_calls);
   id = (unsigned)StartDocA(dc, &info);
-  assert(id > 0);
-  assert(StartPage(dc) == 1);
+  assert(id > 0 && abort_calls == 1);
+  assert(StartPage(dc) == 1 && abort_calls == 1);
+  {
+    char line[300];
+    snprintf(line, sizeof(line), "gdi32.dll,%s/output.prn", root);
+    char got[300];
+    assert(profile_get("Devices", "PostScript", "", got, sizeof(got)) && !strcmp(got, line));
+    assert(profile_get("Devices", "Text", "", got, sizeof(got)) && !strcmp(got, line));
+    strcat(line, ",15,45");
+    assert(profile_get("PrinterPorts", "PCL", "", got, sizeof(got)) && !strcmp(got, line));
+    snprintf(line, sizeof(line), "PostScript,gdi32.dll,%s/output.prn", root);
+    assert(profile_get("windows", "device", "", got, sizeof(got)) && !strcmp(got, line));
+    unsigned writes = profile_writes;
+    assert(EnumPrintersA(2, 0, 2, 0, 0, &(DWORD){0}, &(DWORD){0}) || 1);
+    assert(profile_writes == writes); /* synchronised once per process */
+  }
   assert(SetPixel(dc, 0, 0, 0) != CLR_INVALID);
   assert(!ResetDCA(dc,reset_mode) && last_error==1906);
   assert(EndDoc(dc) == -1);
-  assert(EndPage(dc) == 1);
+  assert(EndPage(dc) == 1 && abort_calls == 2);
   assert(EndDoc(dc) == 1);
   assert(DeleteDC(dc));
   load_job(id, &job);

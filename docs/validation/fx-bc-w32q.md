@@ -564,3 +564,119 @@ Still open, by class:
 | Strict 31-unit gate | 67 counted failures (round 3: 109), no crashing unit, 13 units pass (`rebar` added). |
 | Windows | 256 top-level windows in one process (dialogs `nonclient`) and on one desktop connection (desktop `v3_test`); no surface descriptor held per window. |
 | Host suites | PASS: dialogs 33, user32 5, input 5, kernel32 22, registry 24, installer UI, file dialog, installers (9, 21, 14, 6, 18, 8, Quake III 5), GDI 23, printing 1, desktop (`test_desktop` 38 and 19 more modules), l10n 17. `test_kernel_loader` 20 of 21 (the WSH build is absent in this worktree). |
+
+## Round 5 (lead decisions 2026-11-11)
+
+Base: f53dc57eb. Goal: the strict 31-unit gate as close to green as the Windows 98 personality allows.
+Every fix copies Wine 10.0 (`build/external/wine-10.0`, the pinned archive) and the Microsoft
+documentation named below; each has a regression that fails on the old code (dialogs mode
+`win98-windows`, the updated `combo-info` mode, and `tests/host/win32/gdi32/printing_test.c`).
+
+### Defect classes fixed
+
+1. **Created size not held to the tracking size** (tab 14). Windows sends `WM_GETMINMAXINFO` to a
+   sizable or overlapped top-level window during `CreateWindowEx` and clamps the created size to the
+   answer (Wine `win32u/window.c create_window`, "send the WM_GETMINMAXINFO message and fix the size if
+   needed"). The tab tests size their control from a 100x100 captioned parent, which is 112 pixels wide
+   on Windows (SM_CXMINTRACK); USER kept 100, so the tab control needed an up-down control.
+   The size is first held to the offered tracking sizes (no message) so the desktop window and its
+   surface are created at that size and a refused CREATE still delivers no message; the window's own
+   answer follows, and a different answer is placed through the desktop. The first placement reuses
+   CreateWindowEx's answer for the desktop's track limits (Wine `handle_window_pos_changing` returns at
+   once for `SWP_NOSIZE`): the extra `WM_GETMINMAXINFO` in `ShowWindow` is gone; later placements ask
+   again, so changed track sizes still reach the desktop (G4, `user32_test.c test_zoom_limits`).
+2. **Activation message order** (monthcal 6). Wine `win32u/input.c set_active_window`: the previous
+   window's `WM_NCACTIVATE`/`WM_ACTIVATE`, the new window's `WM_QUERYNEWPALETTE`, `WM_ACTIVATEAPP`, then
+   the new window's `WM_NCACTIVATE`/`WM_ACTIVATE`; `DefWindowProc(WM_ACTIVATE)` sets the focus
+   ([WM_ACTIVATE](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-activate): "the
+   DefWindowProc function sets the keyboard focus to the window"). The recorded sequence carries the
+   Win9x note, so it holds for Windows 98.
+3. **Window properties not named by global atoms** (combo 2, updown 1: `CC32SubclassInfo`). This was
+   not an XP feature after all: comctl32's `SetWindowSubclass` stores its data with
+   `SetPropW(hwnd, MAKEINTATOM(GlobalAddAtomW(L"CC32SubclassInfo")))` and the test reads it with
+   `GetPropA(hwnd, "CC32SubclassInfo")`. A property name is a global atom
+   ([SetProp](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setpropa); Wine
+   `server/window.c` set/get/remove_property). String properties keep their name too, so a lookup by
+   the same string costs no atom request; the atom reference is released on `RemoveProp` and
+   destruction. The round-4 plan to excuse these assertions is withdrawn.
+4. **Combo box: list window and button messages** (combo 7). The `ComboLBox` window lives as long as
+   the combo box (Wine `dlls/user32/combo.c COMBO_Create`, `CBDropDown`/`CBRollUp` show and hide it);
+   USER created it on each drop and destroyed it on close, so `COMBOBOXINFO.hwndList` was NULL before
+   the first drop. It is now created on the first request (`GetComboBoxInfo` or a drop) and hidden on
+   close, so a combo box nobody asks about costs no hidden top-level window. `WM_LBUTTONDOWN`/`UP`
+   answer TRUE (Wine `ComboWndProc_common`). Two existing expectations described the old behaviour and
+   are corrected: `combo-info` (`!hwndList` before the drop) and `test_list_combo_and_scroll_bars`
+   (`!IsWindow(popup)` after the close; now the window exists, hidden).
+5. **Combo styles read as list-box styles** (fontdlg 1). A combo box forwards `CB_*` messages to the
+   list code with its own `CBS_` style; `CBS_DISABLENOSCROLL` (0x800) is `LBS_EXTENDEDSEL`, so
+   `CB_GETCURSEL` answered the caret (-1) after `CB_SETCURSEL`: ChooseFont kept no face and no script
+   and returned `DEFAULT_CHARSET` for Symbol. Likewise `CBS_HASSTRINGS` (0x200) is `LBS_MULTICOLUMN` and
+   was copied into the drop-down list's style. The list code now reads the list style Windows gives a
+   combo box (Wine `COMBO_Create`: `CBS_SORT`, `CBS_HASSTRINGS`, `CBS_NOINTEGRALHEIGHT`,
+   `CBS_DISABLENOSCROLL` mapped to their `LBS_` values).
+6. **WIN.INI printer sections and the AbortProc** (printdlg 3). Windows 95/98 keep each printer in
+   WIN.INI `[Devices]` (`name=driver,port`) and `[PrinterPorts]` (`name=driver,port,15,45`) and the
+   default in `[windows] device=` (Windows 98 Resource Kit, WIN.INI; Wine
+   `winspool.drv/info.c set_devices_and_printerports`). GDI now synchronises them from the spooler
+   configuration once per process and after every change, writing only differences and removing its
+   own stale entries; the driver is the module PrintDlg reports (`gdi32.dll`). The AbortProc moved from
+   `StartPage` to `StartDoc` (Wine `gdi32/dc.c StartDocW`) and `EndPage` (Windows 9x bands a page
+   there). `docs/validation/fx-exitq3.md` row "AbortProc is called only by StartPage" is superseded.
+7. **Pop-up owner** (treeview 3, toolbar 1). A child window cannot own a window; a pop-up created with a
+   child as its parent is owned by the child's top-level window ("Window Features", owned windows; Wine
+   `create_window`). comctl32 creates its tooltips that way: `GetParent` of the tooltip is the frame,
+   destroying the control leaves the tooltip alive, and `NM_TOOLTIPSCREATED` goes nowhere.
+8. **Edit text limit applied to `WM_SETTEXT`** (treeview 1): `EM_LIMITTEXT` binds typing only
+   ([EM_LIMITTEXT](https://learn.microsoft.com/en-us/windows/win32/controls/em-limittext); Wine
+   `EDIT_WM_SetText`).
+9. **Scroll bar control kept a font** (misc 1): no `WM_SETFONT`/`WM_GETFONT` in Wine's `scroll.c`.
+10. **Captionless tool-window pop-ups framed** (tooltips 1). `WS_EX_TOOLWINDOW` gives a small caption only
+    with `WS_CAPTION`; USER sent comctl32's tooltips (`WS_POPUP | WS_BORDER`, `WS_EX_TOOLWINDOW`) to the
+    desktop as framed tool windows, one title bar above their position (and with a title bar on the
+    real desktop). They are desktop pop-ups now; they are owned, so they stay off the taskbar.
+11. **Implicit top-level styles** (propsheet 2): a top-level window always has `WS_CLIPSIBLINGS`, an
+    overlapped one `WS_CAPTION`, and an overlapped window with a dialog or sizing frame
+    `WS_EX_WINDOWEDGE` (Wine `create_window`, "Correct the window styles"); `SetWindowLong` cannot remove
+    `WS_CLIPSIBLINGS` from a top-level window.
+12. **Window text set outside `WM_NCCREATE`** (datetime 1): the text is `DefWindowProc(WM_NCCREATE)`'s
+    work (Wine `win32u/defwnd.c`); a window procedure answering `WM_NCCREATE` itself keeps no text.
+    USER's own controls count as their `DefWindowProc`.
+13. **`WM_SETREDRAW`** (editor 1): FALSE validates and clears `WS_VISIBLE` without hiding, TRUE sets it
+    again (Wine `defwnd.c`). `WS_VISIBLE` comes back only on a window the message made invisible, so a
+    hidden top-level window is not shown behind the desktop's back; a real show or hide clears that mark.
+
+### Excused, with the recorded reason (matcher style of the activation-context excuse)
+
+- **Status-bar right-to-left hit tests** (status 4): `status.c` lines 660-672 and 715-727, the two
+  `WS_EX_LAYOUTRTL` blocks. Mirrored layout is Windows 2000 and the Windows 98 Middle East editions.
+- **todo_wine assertions that succeed** (propsheet 1296, editor 9228, txtsrv 846): the units run with
+  `WINETEST_PLATFORM=wine`, so a `todo_wine` success counts as a failure; here CiukiOS USER/GDI give the
+  Windows-recorded answer the Wine DLL did not get on Wine. Each pinned by line and message.
+
+### Not fixed, and why
+
+- **Child z-order at creation** (listview 4): Windows links a new child at the bottom of its siblings
+  (Wine `create_window`: `insert_after = WS_CHILD ? HWND_BOTTOM : HWND_TOP`), USER at the top. Reversing
+  it changes `GW_CHILD`/`GW_HWNDNEXT` order, `EnumChildWindows` order and the paint order of overlapping
+  siblings (group boxes created before their contents) in every dialog: it needs a visual check on QEMU
+  before it lands.
+- **`WM_NCPAINT` is never sent** (pager 5, listview 1): USER paints child frames itself. Windows sends
+  `WM_NCPAINT` from `BeginPaint` and `erase_now` while a frame update (`RDW_FRAME`) is pending, and the
+  parent's exposed region after a child move is the old minus the new visible region (Wine
+  `server/window.c expose_window`); USER invalidates the parent's whole old rectangle and the child whole.
+  Both are paint-model changes with visible effects; analysed, not changed this round.
+- **AVI resource playback** (animate 3): shell32 has the AVI resources (150-152); the open fails before
+  `FindResource` sets an error, in comctl32's memory `mmioOpen`/`ICOpen` path. Not reached.
+- **Pop-ups with `WS_BORDER`/`WS_DLGFRAME` and no caption** still get the desktop's captioned frame: the
+  desktop protocol has no captionless frame type and the style mask is pinned in the ABI oracle
+  (`DESK_V3_STYLES`). Open item for the lead.
+- **Unowned captionless tool-window pop-ups** would now appear on the taskbar (they are desktop pop-ups);
+  comctl32's are owned. Same protocol limit.
+
+### i686 desktop frame limit
+
+Compiled every `apps/desktop`, `apps/systools` and `apps/tasks` unit with the installed SDK's production
+flags (`-Wframe-larger-than=4096`): two functions were over 4 KiB with 320 slots, `main` (8,892 bytes:
+the channel and demo tables and the poll set) and `desk_arrange_undo` (14,160 bytes: a copy of the saved
+arrangement, one record per slot). Both tables are static now (main runs once; only the desktop thread
+arranges windows); the largest desktop frame is now `desk_run_resolve`, 3,976 bytes, unchanged code.

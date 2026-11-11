@@ -4051,8 +4051,13 @@ int main(int argc, char **argv)
     }
 #endif
     int display = 3, input = 4, test = 0, gate = 0, cycles = 1, demo_count = 0, fullscreen_test = 0;
-    int channels[DESK_CLIENTS], channel_count = 0;
-    const char *demos[DESK_CLIENTS], *victim = NULL, *launch = NULL;
+    /* fx-bc-w32q round 5: the tables sized by the client slots (320) live
+     * outside main's frame, which stays below the 4 KiB production frame
+     * limit (-Wframe-larger-than=4096); main runs once. */
+    static int channels[DESK_CLIENTS];
+    static const char *demos[DESK_CLIENTS];
+    int channel_count = 0;
+    const char *victim = NULL, *launch = NULL;
     for (int a = 1; a < argc; a++) if (!strcmp(argv[a],"--test=crash-isolation")) test = 1;
     for (int a = 1; a < argc; a++) if (!strcmp(argv[a],"--test=vm-fullscreen")) fullscreen_test = 1;
     for (int a = 1; a < argc; a++) {
@@ -4567,7 +4572,7 @@ int main(int argc, char **argv)
             uint64_t second=1000000000ull-sleep_now%1000000000ull;
             if (second<wait) wait=second;
         }
-        struct pollfd fds[DESK_CLIENTS+7]; int fd_slot[DESK_CLIENTS+7]; unsigned nfds=0;
+        static struct pollfd fds[DESK_CLIENTS+7]; static int fd_slot[DESK_CLIENTS+7]; unsigned nfds=0;
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){d->input,POLLIN,0};
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){desktop_completion.fd[0],POLLIN,0};
         desk_clip_tick(d);

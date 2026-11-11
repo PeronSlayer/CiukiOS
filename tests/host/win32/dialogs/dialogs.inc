@@ -866,8 +866,11 @@ static void test_combo_box_info(void) {
   RECT client;
   GetClientRect(drop, &client);
   CHECK(info.hwndCombo == drop && info.hwndItem == GetDlgItem(drop, 1001));
+  /* fx-bc-w32q round 5: the drop-down list window exists before the first
+   * drop (Wine 10.0 combo.c COMBO_Create) and stays after it, hidden. */
   CHECK(info.rcButton.right <= client.right && info.rcButton.left > info.rcItem.left &&
-        info.rcItem.right <= info.rcButton.left && info.stateButton == 0 && !info.hwndList);
+        info.rcItem.right <= info.rcButton.left && info.stateButton == 0 && info.hwndList &&
+        IsWindow(info.hwndList) && !IsWindowVisible(info.hwndList));
   SendMessageA(drop, CB_SHOWDROPDOWN, 1, 0);
   CHECK(GetComboBoxInfo(drop, &info) && info.hwndList && info.stateButton == 0x0008u);
   SendMessageA(drop, CB_SHOWDROPDOWN, 0, 0);
@@ -1014,6 +1017,129 @@ static LRESULT W32API custom_frame_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
  * 10.0 win32u/sysparams.c get_system_metrics answers them; a WS_BORDER
  * rebar adds SM_CYEDGE above and below its bands (rebar.c REBAR_ForceResize;
  * the strict comctl32 gate's rebar test_resize checks the window). */
+/* fx-bc-w32q round 5: Windows window rules the strict Wine gate found
+ * missing (creation, activation, ownership, properties, controls). */
+static UINT r5_log[64], r5_count, r5_activate_depth, r5_focus_in_activate;
+static LRESULT W32API r5_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_GETMINMAXINFO || m == WM_NCACTIVATE || m == WM_ACTIVATE || m == WM_ACTIVATEAPP ||
+      m == 0x030F /* WM_QUERYNEWPALETTE */ || m == WM_SETFOCUS)
+    if (r5_count < 64)
+      r5_log[r5_count++] = m;
+  if (m == WM_SETFOCUS && r5_activate_depth)
+    r5_focus_in_activate = 1;
+  if (m == WM_ACTIVATE) {
+    r5_activate_depth++;
+    LRESULT r = DefWindowProcA(h, m, wp, lp);
+    r5_activate_depth--;
+    return r;
+  }
+  return DefWindowProcA(h, m, wp, lp);
+}
+static LRESULT W32API r5_bare_nccreate(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  return m == WM_NCCREATE ? 1 : DefWindowProcA(h, m, wp, lp);
+}
+static int r5_index(UINT m) {
+  for (UINT i = 0; i < r5_count; i++)
+    if (r5_log[i] == m)
+      return (int)i;
+  return -1;
+}
+static void test_round5_window_rules(void) {
+  WNDCLASSA c = {.lpfnWndProc = r5_proc, .lpszClassName = "R5 Window"};
+  WNDCLASSA b = {.lpfnWndProc = r5_bare_nccreate, .lpszClassName = "R5 Bare"};
+  CHECK(RegisterClassA(&c) && RegisterClassA(&b));
+  /* Created size held to the tracking size; top-level implicit styles;
+   * one WM_GETMINMAXINFO, before the window is shown. */
+  r5_count = 0;
+  HWND top = CreateWindowExA(0, "R5 Window", "r5", WS_CAPTION | WS_SYSMENU | WS_VISIBLE, 0, 0, 100, 100,
+                             0, 0, FIXTURE, 0);
+  CHECK(top);
+  RECT r;
+  CHECK(GetWindowRect(top, &r) && r.right - r.left == GetSystemMetrics(34) && r.bottom - r.top == 100);
+  CHECK(r5_index(WM_GETMINMAXINFO) == 0);
+  UINT minmax = 0;
+  for (UINT i = 0; i < r5_count; i++)
+    minmax += r5_log[i] == WM_GETMINMAXINFO;
+  CHECK(minmax == 1);
+  CHECK((GetWindowLongA(top, GWL_STYLE) & WS_CLIPSIBLINGS) && (GetWindowLongA(top, GWL_EXSTYLE) & 0x100));
+  CHECK(SetWindowLongA(top, GWL_STYLE, WS_CAPTION | WS_VISIBLE) &&
+        (GetWindowLongA(top, GWL_STYLE) & WS_CLIPSIBLINGS));
+  HWND overlapped = CreateWindowExA(0, "R5 Window", "o", 0, 0, 0, 200, 100, 0, 0, FIXTURE, 0);
+  CHECK(overlapped && (GetWindowLongA(overlapped, GWL_STYLE) & WS_CAPTION) == WS_CAPTION);
+  /* Activation: WM_QUERYNEWPALETTE, WM_ACTIVATEAPP, WM_NCACTIVATE,
+   * WM_ACTIVATE, and the focus from DefWindowProc's WM_ACTIVATE. */
+  r5_count = 0;
+  r5_focus_in_activate = 0;
+  /* The desktop's focus events (the stand-in desktop does not send them):
+   * the application loses, then regains, the foreground. */
+  u32_activate(u32_window(top), 0, 0);
+  u32_activate(u32_window(top), 1, 1);
+  int pal = -1, app = -1, nca = -1, act = -1, focus = -1;
+  for (UINT i = 0; i < r5_count; i++)
+    if (r5_log[i] == 0x030F)
+      pal = (int)i, app = nca = act = focus = -1;
+    else if (pal >= 0 && r5_log[i] == WM_ACTIVATEAPP && app < 0)
+      app = (int)i;
+    else if (pal >= 0 && r5_log[i] == WM_NCACTIVATE && nca < 0)
+      nca = (int)i;
+    else if (pal >= 0 && r5_log[i] == WM_ACTIVATE && act < 0)
+      act = (int)i;
+    else if (pal >= 0 && r5_log[i] == WM_SETFOCUS && focus < 0)
+      focus = (int)i;
+  CHECK(GetActiveWindow() == top && pal >= 0 && nca > pal && act > nca && focus > act);
+  CHECK(app < 0 || (app > pal && app < nca));
+  CHECK(r5_focus_in_activate && GetFocus() == top);
+  /* A pop-up created with a child as its parent is owned by the child's
+   * top-level window and outlives the child. */
+  HWND child = CreateWindowExA(0, "R5 Window", "", WS_CHILD | WS_VISIBLE, 0, 0, 50, 50, top, 0, FIXTURE, 0);
+  HWND popup = CreateWindowExA(0, "R5 Window", "", WS_POPUP, 0, 0, 30, 30, child, 0, FIXTURE, 0);
+  CHECK(child && popup && GetWindow(popup, 4 /* GW_OWNER */) == top && GetParent(popup) == top);
+  CHECK(DestroyWindow(child) && IsWindow(popup) && DestroyWindow(popup));
+  /* Properties are named by global atoms: string and atom name the same one. */
+  struct w32r_reply rr;
+  CHECK(SetPropA(top, "R5 Prop", (HANDLE)(uintptr_t)7));
+  CHECK(u32_directory(W32R_ATOM_FIND, 0, 0, 0, 0, "R5 Prop", 0, 0, &rr, 0, 0) && rr.key);
+  CHECK(GetPropA(top, (const char *)(uintptr_t)rr.key) == (HANDLE)(uintptr_t)7);
+  CHECK(GetPropA(top, "r5 PROP") == (HANDLE)(uintptr_t)7);
+  CHECK(u32_directory(W32R_ATOM_ADD, 0, 0, 0, 0, "R5 Atom", 0, 0, &rr, 0, 0) && rr.key);
+  CHECK(SetPropA(top, (const char *)(uintptr_t)rr.key, (HANDLE)(uintptr_t)9));
+  CHECK(GetPropA(top, "R5 Atom") == (HANDLE)(uintptr_t)9);
+  CHECK(RemovePropA(top, "R5 Atom") == (HANDLE)(uintptr_t)9 && !GetPropA(top, (const char *)(uintptr_t)rr.key));
+  CHECK(RemovePropA(top, "R5 Prop") == (HANDLE)(uintptr_t)7);
+  /* A combo box's list style: CBS_DISABLENOSCROLL is not LBS_EXTENDEDSEL;
+   * the button messages answer TRUE. */
+  HWND combo = CreateWindowExA(0, "COMBOBOX", "", WS_CHILD | WS_VISIBLE | CBS_DROPDOWN | 0x800 | CBS_HASSTRINGS,
+                               0, 0, 120, 100, top, (HANDLE)61, FIXTURE, 0);
+  CHECK(combo && SendMessageA(combo, CB_ADDSTRING, 0, (LPARAM)"a") == 0 &&
+        SendMessageA(combo, CB_ADDSTRING, 0, (LPARAM)"b") == 1);
+  CHECK(SendMessageA(combo, CB_SETCURSEL, 1, 0) == 1 && SendMessageA(combo, CB_GETCURSEL, 0, 0) == 1);
+  CHECK(SendMessageA(combo, WM_LBUTTONUP, 0, 0) == 1);
+  /* The text limit binds typing, not WM_SETTEXT. */
+  HWND edit = CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_VISIBLE, 0, 0, 80, 20, top, (HANDLE)62, FIXTURE, 0);
+  SendMessageA(edit, EM_LIMITTEXT, 5, 0);
+  CHECK(edit && SetWindowTextA(edit, "longer text") && GetWindowTextLengthA(edit) == 11);
+  /* A scroll bar keeps no font. */
+  HWND bar = CreateWindowExA(0, "SCROLLBAR", "", WS_CHILD | WS_VISIBLE, 0, 30, 80, 16, top, (HANDLE)63, FIXTURE, 0);
+  SendMessageA(bar, WM_SETFONT, (WPARAM)(uintptr_t)0x1234, 0);
+  CHECK(bar && !SendMessageA(bar, WM_GETFONT, 0, 0));
+  /* A tool-window pop-up without a caption has no frame. */
+  HWND tool = CreateWindowExA(WS_EX_TOOLWINDOW, "R5 Window", "", WS_POPUP | WS_BORDER, 10, 10, 50, 20,
+                              top, 0, FIXTURE, 0);
+  CHECK(tool && GetClientRect(tool, &r) && r.right == 50 && r.bottom == 20);
+  /* The window text is DefWindowProc's WM_NCCREATE work. */
+  HWND bare = CreateWindowExA(0, "R5 Bare", "title", WS_POPUP, 0, 0, 20, 20, 0, 0, FIXTURE, 0);
+  CHECK(bare && GetWindowTextLengthA(bare) == 0 && GetWindowTextLengthA(top) == 2);
+  /* WM_SETREDRAW FALSE makes a window invisible, TRUE visible again. */
+  HWND kid = CreateWindowExA(0, "R5 Window", "", WS_CHILD | WS_VISIBLE, 0, 60, 40, 40, top, 0, FIXTURE, 0);
+  SendMessageA(kid, WM_SETREDRAW, 0, 0);
+  CHECK(!IsWindowVisible(kid) && !(GetWindowLongA(kid, GWL_STYLE) & WS_VISIBLE));
+  SendMessageA(kid, WM_SETREDRAW, 1, 0);
+  CHECK(IsWindowVisible(kid));
+  DestroyWindow(bare);
+  DestroyWindow(tool);
+  DestroyWindow(overlapped);
+  DestroyWindow(top);
+}
 static void test_system_metrics_complete(void) {
   CHECK(GetSystemMetrics(45) == 2 && GetSystemMetrics(46) == 2);    /* SM_CXEDGE, SM_CYEDGE */
   CHECK(GetSystemMetrics(68) == 4 && GetSystemMetrics(69) == 4);    /* SM_CXDRAG, SM_CYDRAG */
@@ -1330,7 +1456,9 @@ static void test_lists(void) {
   drain(0);
   SendMessageA(combo, WM_KEYDOWN, VK_DOWN, 1);
   SendMessageA(combo, WM_KEYDOWN, VK_RETURN, 1);
-  CHECK(!SendMessageA(combo, CB_GETDROPPEDSTATE, 0, 0) && !IsWindow(popup));
+  /* fx-bc-w32q round 5: closing hides the list window, which lives as long
+   * as the combo box (Wine 10.0 combo.c CBRollUp). */
+  CHECK(!SendMessageA(combo, CB_GETDROPPEDSTATE, 0, 0) && IsWindow(popup) && !IsWindowVisible(popup));
   CHECK(SendMessageA(combo, CB_GETCURSEL, 0, 0) == 2);
   CHECK(notified(13, CBN_SELENDOK) && notified(13, CBN_SELCHANGE) &&
         notified(13, CBN_CLOSEUP));
