@@ -234,6 +234,7 @@ struct files_app {
     struct files_bin_row *bin_rows; unsigned bin_row_capacity;
     struct du_menu_item bin_items[8];
     int bin_menu, bin_scope, delete_flags, show_bin_properties, bin_op,show_folder_options;
+    int show_network_drive;   /* fx-bc-ux1 (DT-7): 1 Map, 2 Disconnect Network Drive from a desktop icon's menu */
     char **drop_paths; unsigned drop_count;   /* items dropped on the bin window, awaiting the confirmation */
     void *user;
 };

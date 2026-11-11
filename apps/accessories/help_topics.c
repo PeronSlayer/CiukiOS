@@ -414,6 +414,35 @@ N_("Clock\n"
 "To change the time, date or time zone, use Control Panel > Date\n"
 "and Time (also reached by double-clicking the clock in the\n"
 "taskbar).\n")},
+{"welcome-screen", N_("The Welcome screen"), NC_("help book", "Programs"),
+ N_("Welcome;register;registration;tour;Discover CiukiOS;Maintain Your Computer;startup"),
+N_("The Welcome screen\n"
+"\n"
+"Welcome to CiukiOS opens when CiukiOS starts, until you clear \"Show this\n"
+"screen each time CiukiOS starts\". Open it again from Programs >\n"
+"Accessories > System Tools > Welcome to CiukiOS.\n"
+"\n"
+"  Register Now      Records your name and organization; System\n"
+"                    Properties shows them. Nothing is sent.\n"
+"  Connect to the Internet   Opens Internet Properties.\n"
+"  Discover CiukiOS  A short tour of CiukiOS.\n"
+"  Maintain Your Computer    Opens the Maintenance Wizard.\n")},
+{"update", N_("CiukiOS Update"), NC_("help book", "Programs"),
+ N_("CiukiOS Update;update;updates;package;restore previous version;rollback"),
+N_("CiukiOS Update\n"
+"\n"
+"CiukiOS Update installs signed CiukiOS update packages (.cup).\n"
+"Open it from the top of the Start menu or from Settings.\n"
+"\n"
+"It lists the packages in the Updates folder of Documents; Check\n"
+"Removable Disks also looks at floppies, CDs and other drives, and\n"
+"Browse opens any package. \"Ready to install\" marks the package\n"
+"built for this computer. Install checks the signature and every\n"
+"file, then CiukiOS installs the update while restarting and\n"
+"keeps the previous version.\n"
+"\n"
+"Restore Previous Version returns to the version before the last\n"
+"update. Only administrators can install or restore updates.\n")},
 {"quickview", N_("Quick View"), NC_("help book", "Programs"),
  N_("Quick View;preview;view a file;text;pictures;programs;Open File for Editing"),
 N_("Quick View\n"

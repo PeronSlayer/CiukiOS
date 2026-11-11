@@ -1214,6 +1214,17 @@
     "status": "retained"
   },
   {
+    "icon": "dialog-information",
+    "object": "apps/desktop/catalog.h:dialog-information",
+    "previous": "dialog-information",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "document-print-preview",
     "object": "apps/desktop/catalog.h:document-print-preview",
     "previous": "document-print-preview",
@@ -1432,6 +1443,17 @@
     "icon": "printer",
     "object": "apps/desktop/catalog.h:printer",
     "previous": "printer",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "system-software-update",
+    "object": "apps/desktop/catalog.h:system-software-update",
+    "previous": "system-software-update",
     "previous_derived_sizes": [
       48
     ],
@@ -2550,6 +2572,17 @@
     "icon": "system-shutdown",
     "object": "apps/desktop/shell.c:system-shutdown",
     "previous": "system-shutdown",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "system-software-update",
+    "object": "apps/desktop/shell.c:system-software-update",
+    "previous": "system-software-update",
     "previous_derived_sizes": [
       48
     ],
@@ -4768,9 +4801,31 @@
     "status": "retained"
   },
   {
+    "icon": "system-software-update",
+    "object": "program:update",
+    "previous": "system-software-update",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
     "icon": "image-x-generic",
     "object": "program:viewer",
     "previous": "image-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
+    "icon": "dialog-information",
+    "object": "program:welcome",
+    "previous": "dialog-information",
     "previous_derived_sizes": [
       48
     ],

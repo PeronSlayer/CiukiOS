@@ -1182,7 +1182,7 @@ class AppCaseReplayTests(unittest.TestCase):
         self.assertEqual(out["PROBE"]["keys"], "0")
         self.assertEqual(out["GATE"]["keys"], "2")
         self.assertEqual(out["USB"]["read_keys"], "4")
-        self.assertEqual(out["GATE"]["motion"], "36")
+        self.assertEqual(out["GATE"]["motion"], "37")   # fx-bc-ux1: the regenerated path to Programs (38 px lower) splits into one more report
         self.assertEqual(out["GATE"]["buttons"], "12")
         reports = re.findall(r'USB mouse report dx=(-?\d+) dy=(-?\d+) buttons=(\d+)', out["text"])
         orb=json.loads((ROOT / "apps/desktop/start-orb.json").read_text())["orb_box"]

@@ -168,7 +168,7 @@ msgstr "&?"
 msgid "Name"
 msgstr "Nome"
 
-#: apps/accessories/briefcase_view.c apps/accessories/msconfig_view.c
+#: apps/accessories/briefcase_view.c apps/accessories/msconfig_view.c apps/accessories/update_view.c
 msgid "Status"
 msgstr "Stato"
 
@@ -1068,7 +1068,7 @@ msgctxt "dialog:dcc-status"
 msgid "C&hange..."
 msgstr "Ca&mbia..."
 
-#: apps/accessories/dcc_view.c apps/accessories/dialer.c apps/accessories/scandisk_view.c
+#: apps/accessories/dcc_view.c apps/accessories/dialer.c apps/accessories/scandisk_view.c apps/accessories/update_view.c apps/accessories/welcome_view.c
 msgid "Close"
 msgstr "Chiudi"
 
@@ -1606,7 +1606,7 @@ msgstr "Immagine non disponibile"
 msgid "This help link could not be opened."
 msgstr "Impossibile aprire il collegamento della Guida."
 
-#: apps/accessories/help_topics.c
+#: apps/accessories/help_topics.c apps/accessories/welcome_main.c apps/accessories/welcome_view.c
 msgid "Welcome to CiukiOS"
 msgstr "Benvenuti in CiukiOS"
 
@@ -1635,7 +1635,7 @@ msgstr "menu Avvio;finestre;barra delle applicazioni;pulsante di chiusura;barra 
 msgid "Getting started\n\n1. Click Start at the left of the taskbar, or press the Windows\n   key or Ctrl+Esc, to open the Start menu. It lists Programs,\n   Documents, Settings, Help, Run and Shut Down.\n2. Click a program to open it in a window. Each open window has a\n   button on the taskbar; click it to bring the window to the\n   front, or to minimize it again.\n3. Drag a window by its title bar. The close box in the title bar\n   closes it; programs with unsaved work ask first.\n4. Files shows the disk: CiukiOS (/), Applications (/Programs),\n   System (/system) and your folder (/Documents).\n5. Click Start, then Shut Down, before switching the computer off.\n"
 msgstr "Primi passi\n\n1. Fare clic su Avvio, a sinistra della barra delle\n   applicazioni, oppure premere il tasto Windows o\n   Ctrl+Esc per aprire il menu Avvio. Il menu elenca\n   Programmi, Documenti, Impostazioni, Guida in\n   linea, Esegui e Chiudi sessione.\n2. Fare clic su un programma per aprirlo in una\n   finestra. Ogni finestra aperta ha un pulsante\n   sulla barra delle applicazioni: fare clic su di\n   esso per portare la finestra in primo piano o per\n   ridurla di nuovo a icona.\n3. Trascinare una finestra dalla barra del titolo.\n   Il pulsante di chiusura sulla barra del titolo la\n   chiude; i programmi con modifiche non salvate\n   chiedono prima conferma.\n4. Files mostra il disco: CiukiOS (/), Applicazioni\n   (/Programs), Sistema (/system) e la cartella\n   dell'utente (/Documents).\n5. Prima di spegnere il computer fare clic su Avvio,\n   quindi su Chiudi sessione.\n"
 
-#: apps/accessories/help_topics.c
+#: apps/accessories/help_topics.c apps/accessories/welcome_view.c
 msgid "The desktop"
 msgstr "Il desktop"
 
@@ -1671,7 +1671,7 @@ msgstr "Guida;sommario;indice;trova;ricerca;F1;Cos'è questo;suggerimenti;Indiet
 msgid "Using Help\n\nOpen Help with F1 in any program (you see the topic about that\nprogram), from Start > Help, or from a program's Help menu.\n\nContents   Books hold the topics. Double-click a book, or press\n           Right and Left, to open and close it; click a topic to\n           read it.\nIndex      Type the first letters of a word; the list jumps to\n           it. Press Enter or double-click to read the topic.\nSearch     Type words and click List Topics. A topic is listed\n           when it contains every word; words match the start of\n           longer words (print finds printing). Put several words\n           in quotation marks to find them together.\nBack       Returns to the topic you read before.\n\nOther help in every program\n  Tooltips     Rest the pointer on a button; a yellow label\n               names it.\n  What's This? Press Shift+F1, or click the ? button in the title\n               bar of a dialog, then click a control to read\n               what it does.\nFile > Open shows any text file in this window, read-only.\n"
 msgstr "Uso della Guida\n\nAprire la Guida con F1 in qualsiasi programma (si vede l'argomento\nrelativo a quel programma), da Avvio > Guida in linea oppure dal\nmenu ? di un programma.\n\nSommario   I libri contengono gli argomenti. Fare\n           doppio clic su un libro, oppure premere\n           Destra e Sinistra, per aprirlo e\n           chiuderlo; fare clic su un argomento per\n           leggerlo.\nIndice     Digitare le prime lettere di una parola;\n           l'elenco si sposta su di essa. Premere\n           Invio o fare doppio clic per leggere\n           l'argomento.\nTrova      Digitare le parole e fare clic su Elenca\n           argomenti. Un argomento viene elencato se\n           le contiene tutte; le parole\n           corrispondono all'inizio di quelle più\n           lunghe (stampa trova stampante).\n           Racchiudere più parole tra virgolette per\n           cercarle insieme.\nIndietro   Torna all'argomento letto in precedenza.\n\nAltri aiuti disponibili in ogni programma\n  Suggerimenti   Posare il puntatore su un pulsante;\n                 un'etichetta gialla ne indica il\n                 nome.\n  Cos'è questo?  Premere Maiusc+F1, oppure fare clic\n                 sul pulsante ? nella barra del\n                 titolo di una finestra di dialogo,\n                 quindi fare clic su un controllo\n                 per leggerne la funzione.\nFile > Apri mostra qualsiasi file di testo in questa finestra, in\nsola lettura.\n"
 
-#: apps/accessories/help_topics.c
+#: apps/accessories/help_topics.c apps/accessories/welcome_view.c
 msgid "Files and folders"
 msgstr "File e cartelle"
 
@@ -1875,6 +1875,30 @@ msgstr "Orologio;calendario;ora;data;analogico;digitale;mese"
 #: apps/accessories/help_topics.c
 msgid "Clock\n\nClock shows an analog and a digital clock and a month calendar.\n\n  Left, Right     Move the selected day.\n  PgUp, PgDn      Show the previous or next month.\n  Home            Go back to today.\n\nTo change the time, date or time zone, use Control Panel > Date\nand Time (also reached by double-clicking the clock in the\ntaskbar).\n"
 msgstr "Orologio\n\nL'Orologio mostra un orologio analogico e uno digitale e un\ncalendario mensile.\n\n  Sinistra, Destra  Spostano il giorno selezionato.\n  Pag su, Pag giù   Mostrano il mese precedente o\n                    successivo.\n  Home              Torna a oggi.\n\nPer cambiare l'ora, la data o il fuso orario usare Pannello di\ncontrollo > Data/ora (si raggiunge anche con un doppio clic\nsull'orologio nella barra delle applicazioni).\n"
+
+#: apps/accessories/help_topics.c
+msgid "The Welcome screen"
+msgstr "La schermata di benvenuto"
+
+#: apps/accessories/help_topics.c
+msgid "Welcome;register;registration;tour;Discover CiukiOS;Maintain Your Computer;startup"
+msgstr "benvenuto;registrazione;registra;presentazione;Scopri CiukiOS;Manutenzione del computer;avvio"
+
+#: apps/accessories/help_topics.c
+msgid "The Welcome screen\n\nWelcome to CiukiOS opens when CiukiOS starts, until you clear \"Show this\nscreen each time CiukiOS starts\". Open it again from Programs >\nAccessories > System Tools > Welcome to CiukiOS.\n\n  Register Now      Records your name and organization; System\n                    Properties shows them. Nothing is sent.\n  Connect to the Internet   Opens Internet Properties.\n  Discover CiukiOS  A short tour of CiukiOS.\n  Maintain Your Computer    Opens the Maintenance Wizard.\n"
+msgstr "La schermata di benvenuto\n\nBenvenuti in CiukiOS si apre all'avvio di CiukiOS finché non si\ndeseleziona \"Visualizza questa schermata a ogni avvio di CiukiOS\".\nPer riaprirla: Programmi > Accessori > Utilità di sistema >\nBenvenuti in CiukiOS.\n\n  Registra ora      Registra il nome e la società; Proprietà -\n                    Sistema li mostra. Non viene inviato nulla.\n  Connessione a Internet    Apre Proprietà - Internet.\n  Scopri CiukiOS    Una breve presentazione di CiukiOS.\n  Manutenzione del computer Apre la Manutenzione guidata.\n"
+
+#: apps/accessories/help_topics.c apps/accessories/update_gui.c apps/accessories/update_view.c
+msgid "CiukiOS Update"
+msgstr "CiukiOS Update"
+
+#: apps/accessories/help_topics.c
+msgid "CiukiOS Update;update;updates;package;restore previous version;rollback"
+msgstr "CiukiOS Update;aggiornamento;aggiornamenti;pacchetto;ripristina versione precedente;ripristino"
+
+#: apps/accessories/help_topics.c
+msgid "CiukiOS Update\n\nCiukiOS Update installs signed CiukiOS update packages (.cup).\nOpen it from the top of the Start menu or from Settings.\n\nIt lists the packages in the Updates folder of Documents; Check\nRemovable Disks also looks at floppies, CDs and other drives, and\nBrowse opens any package. \"Ready to install\" marks the package\nbuilt for this computer. Install checks the signature and every\nfile, then CiukiOS installs the update while restarting and\nkeeps the previous version.\n\nRestore Previous Version returns to the version before the last\nupdate. Only administrators can install or restore updates.\n"
+msgstr "CiukiOS Update\n\nCiukiOS Update installa i pacchetti di aggiornamento firmati di\nCiukiOS (.cup). Si apre dall'inizio del menu Avvio o da\nImpostazioni.\n\nElenca i pacchetti della cartella Updates di Documenti; Controlla\ndischi rimovibili cerca anche su floppy, CD e altre unità, e\nSfoglia apre qualsiasi pacchetto. \"Pronto per l'installazione\"\nindica il pacchetto creato per questo computer. Installa controlla\nla firma e ogni file, poi CiukiOS installa l'aggiornamento durante\nil riavvio e conserva la versione precedente.\n\nRipristina versione precedente torna alla versione precedente\nl'ultimo aggiornamento. Solo gli amministratori possono installare\no ripristinare gli aggiornamenti.\n"
 
 #: apps/accessories/help_topics.c apps/accessories/quickview_main.c apps/accessories/quickview_view.c
 msgid "Quick View"
@@ -2388,19 +2412,19 @@ msgstr "Apri un argomento correlato"
 msgid "Select a link and press Enter or double-click to open it. Back returns to the previous topic."
 msgstr "Selezionare un collegamento e premere Invio o fare doppio clic per aprirlo. Indietro torna all'argomento precedente."
 
-#: apps/accessories/help_view.c
+#: apps/accessories/help_view.c apps/accessories/welcome_view.c
 msgid "< &Back"
 msgstr "< &Indietro"
 
-#: apps/accessories/help_view.c apps/accessories/help_wizard.c
+#: apps/accessories/help_view.c apps/accessories/help_wizard.c apps/accessories/welcome_view.c
 msgid "&Next >"
 msgstr "&Avanti >"
 
-#: apps/accessories/help_view.c
+#: apps/accessories/help_view.c apps/accessories/update_view.c
 msgid "&Yes"
 msgstr "&Sì"
 
-#: apps/accessories/help_view.c
+#: apps/accessories/help_view.c apps/accessories/update_view.c
 msgid "&No"
 msgstr "&No"
 
@@ -2622,7 +2646,7 @@ msgstr "Ulteriore assistenza\n\nIl problema persiste. Annotare l'errore esatto e
 msgid "Troubleshooter"
 msgstr "Procedura guidata"
 
-#: apps/accessories/help_wizard.c
+#: apps/accessories/help_wizard.c apps/accessories/welcome_view.c
 msgid "&Finish"
 msgstr "&Fine"
 
@@ -4047,6 +4071,196 @@ msgstr "Informazioni su ScanDisk"
 msgid "CiukiOS ScanDisk - Classic computing, one woof at a time.\nChecks FAT drives: files and folders, lost fragments, cross-linked files and, with Thorough, the disk surface.\nCode: MIT."
 msgstr "CiukiOS ScanDisk - Classic computing, one woof at a time.\nControlla le unità FAT: file e cartelle, frammenti persi, file con collegamenti incrociati e, con Completo, la superficie del disco.\nCodice: MIT."
 
+#: apps/accessories/update_centre.c
+msgid "Ready to install"
+msgstr "Pronto per l'installazione"
+
+#: apps/accessories/update_centre.c
+msgid "Installs at the next restart"
+msgstr "Installato al prossimo riavvio"
+
+#: apps/accessories/update_centre.c
+msgid "Installed"
+msgstr "Installato"
+
+#: apps/accessories/update_centre.c
+msgid "For another CiukiOS version"
+msgstr "Per un'altra versione di CiukiOS"
+
+#: apps/accessories/update_centre.c
+msgid "Needs a newer CiukiOS Update"
+msgstr "Richiede un CiukiOS Update più recente"
+
+#: apps/accessories/update_centre.c
+msgid "Not a valid update package"
+msgstr "Pacchetto di aggiornamento non valido"
+
+#: apps/accessories/update_centre.c
+#, c-format
+msgid "This computer runs CiukiOS identity %s; updates applied: %u."
+msgstr "Questo computer esegue CiukiOS con identità %s; aggiornamenti applicati: %u."
+
+#: apps/accessories/update_centre.c
+#, c-format
+msgid " The last update did not start correctly and was rolled back.%s%.80s"
+msgstr " L'ultimo aggiornamento non si è avviato correttamente ed è stato annullato.%s%.80s"
+
+#: apps/accessories/update_centre.c
+#, c-format
+msgid " Version %.40s is ready and installs when CiukiOS restarts."
+msgstr " La versione %.40s è pronta e verrà installata al riavvio di CiukiOS."
+
+#: apps/accessories/update_centre.c
+msgid " The new version waits for your confirmation; restarting without it returns to the previous version."
+msgstr " La nuova versione attende la conferma; riavviando senza confermarla si torna alla versione precedente."
+
+#: apps/accessories/update_centre.c
+msgid " The last update is running for the first time."
+msgstr " L'ultimo aggiornamento è in esecuzione per la prima volta."
+
+#: apps/accessories/update_centre.c
+msgid " The previous version can be restored."
+msgstr " È possibile ripristinare la versione precedente."
+
+#: apps/accessories/update_centre.c
+msgid "Only an administrator can install or remove CiukiOS updates. Log on as an administrator and try again."
+msgstr "Solo un amministratore può installare o rimuovere gli aggiornamenti di CiukiOS. Accedere come amministratore e riprovare."
+
+#: apps/accessories/update_centre.c
+msgid "The package is not signed by CiukiOS or one of its files is damaged. It was not installed."
+msgstr "Il pacchetto non è firmato da CiukiOS oppure uno dei suoi file è danneggiato. Non è stato installato."
+
+#: apps/accessories/update_centre.c
+msgid "The package was built for another installed version of CiukiOS."
+msgstr "Il pacchetto è stato creato per un'altra versione installata di CiukiOS."
+
+#: apps/accessories/update_centre.c
+msgid "The last update is still waiting for confirmation. Confirm it or restore the previous version first."
+msgstr "L'ultimo aggiornamento attende ancora la conferma. Confermarlo o ripristinare prima la versione precedente."
+
+#: apps/accessories/update_centre.c
+msgid "There is not enough free space on drive C: to install the update."
+msgstr "Spazio libero insufficiente nell'unità C: per installare l'aggiornamento."
+
+#: apps/accessories/update_centre.c
+msgid "The package or the previous version could not be found."
+msgstr "Impossibile trovare il pacchetto o la versione precedente."
+
+#: apps/accessories/update_centre.c
+msgid "CiukiOS Update is not available in this session."
+msgstr "CiukiOS Update non è disponibile in questa sessione."
+
+#: apps/accessories/update_centre.c
+msgid "The update could not be installed."
+msgstr "Impossibile installare l'aggiornamento."
+
+#: apps/accessories/update_view.c
+msgid "Select an update to see its details."
+msgstr "Selezionare un aggiornamento per visualizzarne i dettagli."
+
+#: apps/accessories/update_view.c
+msgid "No update packages were found. Copy a CiukiOS update package (.cup) to the Updates folder of Documents, insert the disk that holds it and click Check Removable Disks, or click Browse."
+msgstr "Nessun pacchetto di aggiornamento trovato. Copiare un pacchetto di aggiornamento di CiukiOS (.cup) nella cartella Updates di Documenti, inserire il disco che lo contiene e fare clic su Controlla dischi rimovibili, oppure fare clic su Sfoglia."
+
+#: apps/accessories/update_view.c
+#, c-format
+msgid "%.200s is not a valid CiukiOS update package."
+msgstr "%.200s non è un pacchetto di aggiornamento di CiukiOS valido."
+
+#: apps/accessories/update_view.c
+#, c-format
+msgid "Version %s, built %s: %u files (%u from patches, %u removed), %llu KB to copy. Source: %.160s. CiukiOS checks the signature and every file before installing it."
+msgstr "Versione %s, creata il %s: %u file (%u da patch, %u rimossi), %llu KB da copiare. Origine: %.160s. CiukiOS controlla la firma e ogni file prima di installarlo."
+
+#: apps/accessories/update_view.c
+msgid "The list is full. Remove packages you do not need from the Updates folder."
+msgstr "L'elenco è pieno. Rimuovere dalla cartella Updates i pacchetti non necessari."
+
+#: apps/accessories/update_view.c
+msgid "The update is ready. CiukiOS installs it while restarting and keeps the previous version. Restart now?"
+msgstr "L'aggiornamento è pronto. CiukiOS lo installa durante il riavvio e conserva la versione precedente. Riavviare ora?"
+
+#: apps/accessories/update_view.c
+msgid "CiukiOS could not restart now. Restart from Start > Shut Down to install the update."
+msgstr "Impossibile riavviare CiukiOS ora. Riavviare da Avvio > Chiudi sessione per installare l'aggiornamento."
+
+#: apps/accessories/update_view.c
+msgid "CiukiOS update packages (*.cup)"
+msgstr "Pacchetti di aggiornamento di CiukiOS (*.cup)"
+
+#: apps/accessories/update_view.c
+msgid "All files (*.*)"
+msgstr "Tutti i file (*.*)"
+
+#: apps/accessories/update_view.c
+msgid "Browse"
+msgstr "Sfoglia"
+
+#: apps/accessories/update_view.c
+msgid "The previous version of CiukiOS is restored while restarting. Restart now?"
+msgstr "La versione precedente di CiukiOS viene ripristinata durante il riavvio. Riavviare ora?"
+
+#: apps/accessories/update_view.c
+#, c-format
+msgid "Install CiukiOS version %.40s? Save your work first: the update is installed when CiukiOS restarts."
+msgstr "Installare la versione %.40s di CiukiOS? Salvare prima il lavoro: l'aggiornamento viene installato al riavvio di CiukiOS."
+
+#: apps/accessories/update_view.c
+msgid "The new version is confirmed. The previous version stays available from the Startup menu."
+msgstr "La nuova versione è confermata. La versione precedente resta disponibile dal menu di avvio."
+
+#: apps/accessories/update_view.c
+msgid "The update was cancelled. Nothing changes at the next restart."
+msgstr "L'aggiornamento è stato annullato. Al prossimo riavvio non cambia nulla."
+
+#: apps/accessories/update_view.c
+msgid "Restore the previous version of CiukiOS? The files of the last update are replaced by the saved ones."
+msgstr "Ripristinare la versione precedente di CiukiOS? I file dell'ultimo aggiornamento vengono sostituiti da quelli salvati."
+
+#: apps/accessories/update_view.c
+msgid "CiukiOS Update keeps this computer up to date with signed CiukiOS packages."
+msgstr "CiukiOS Update mantiene aggiornato il computer con i pacchetti firmati di CiukiOS."
+
+#: apps/accessories/update_view.c
+msgid "&Available updates:"
+msgstr "&Aggiornamenti disponibili:"
+
+#: apps/accessories/update_view.c
+msgid "Version"
+msgstr "Versione"
+
+#: apps/accessories/update_view.c
+msgid "Package"
+msgstr "Pacchetto"
+
+#: apps/accessories/update_view.c
+msgid "&Install..."
+msgstr "&Installa..."
+
+#: apps/accessories/update_view.c
+msgid "&Browse..."
+msgstr "&Sfoglia..."
+
+#: apps/accessories/update_view.c
+msgid "Check Removable &Disks"
+msgstr "Controlla &dischi rimovibili"
+
+#: apps/accessories/update_view.c
+msgid "Restart &Now"
+msgstr "Riavvia &ora"
+
+#: apps/accessories/update_view.c
+msgid "Con&firm"
+msgstr "Con&ferma"
+
+#: apps/accessories/update_view.c
+msgid "&Cancel Update"
+msgstr "&Annulla aggiornamento"
+
+#: apps/accessories/update_view.c
+msgid "&Restore Previous Version"
+msgstr "&Ripristina versione precedente"
+
 #: apps/accessories/viewer_main.c
 msgid "Printing"
 msgstr "Stampa in corso"
@@ -4454,3 +4668,128 @@ msgstr "Annotazione di testo"
 #: apps/accessories/viewer_view.c
 msgid "Text to place on the page (up to 127 characters)."
 msgstr "Testo da inserire nella pagina (massimo 127 caratteri)."
+
+#: apps/accessories/welcome_view.c
+msgid "&Register Now"
+msgstr "&Registra ora"
+
+#: apps/accessories/welcome_view.c
+msgid "&Connect to the Internet"
+msgstr "&Connessione a Internet"
+
+#: apps/accessories/welcome_view.c
+msgid "&Discover CiukiOS"
+msgstr "&Scopri CiukiOS"
+
+#: apps/accessories/welcome_view.c
+msgid "&Maintain Your Computer"
+msgstr "&Manutenzione del computer"
+
+#: apps/accessories/welcome_view.c
+msgid "Register your copy of CiukiOS. System Properties shows your name and organization as the registered owner. CiukiOS is free: registration stays on this computer and sends nothing."
+msgstr "Registrare la propria copia di CiukiOS. Proprietà - Sistema mostra il nome e la società come proprietario registrato. CiukiOS è gratuito: la registrazione resta su questo computer e non invia nulla."
+
+#: apps/accessories/welcome_view.c
+msgid "Connect to the World Wide Web and the Internet. Internet Properties sets up the connection: a network card with DHCP or fixed addresses, a dial-up modem or a proxy server, and the browser's home page."
+msgstr "Connettersi al World Wide Web e a Internet. Proprietà - Internet configura la connessione: una scheda di rete con DHCP o indirizzi fissi, un modem di Accesso remoto o un server proxy, e la pagina iniziale del browser."
+
+#: apps/accessories/welcome_view.c
+msgid "Take a tour. Whether or not you are new to CiukiOS, the tour shows the desktop, the Start menu, files and folders, programs and games, the Internet, and how to keep the computer healthy."
+msgstr "Una presentazione guidata. Per chi è nuovo di CiukiOS e per chi lo conosce già: mostra il desktop, il menu Avvio, file e cartelle, programmi e giochi, Internet e come mantenere il computer in buona salute."
+
+#: apps/accessories/welcome_view.c
+msgid "Improve your computer's performance. The Maintenance Wizard schedules ScanDisk, Disk Defragmenter and Disk Cleanup so that programs run faster and the hard disk stays free of errors and unneeded files."
+msgstr "Migliorare le prestazioni del computer. La Manutenzione guidata pianifica ScanDisk, Utilità di deframmentazione dischi e Pulitura disco, così i programmi sono più veloci e il disco rigido resta privo di errori e di file non necessari."
+
+#: apps/accessories/welcome_view.c
+msgid "My Computer shows the drives, the Control Panel, the printers and the dial-up connections. My Documents keeps your files, the Recycle Bin keeps deleted files until you empty it, and Network Neighborhood shows the computers of your workgroup. Right-click an icon or the desktop to see what you can do with it; Properties on the desktop changes the background, the screen saver and the appearance."
+msgstr "Risorse del computer mostra le unità, il Pannello di controllo, le stampanti e le connessioni di Accesso remoto. Documenti contiene i file personali, il Cestino conserva i file eliminati finché non viene svuotato e Risorse di rete mostra i computer del gruppo di lavoro. Fare clic con il pulsante destro del mouse su un'icona o sul desktop per vedere cosa è possibile fare; Proprietà sul desktop cambia lo sfondo, lo screen saver e l'aspetto."
+
+#: apps/accessories/welcome_view.c
+msgid "The Start menu and the taskbar"
+msgstr "Il menu Avvio e la barra delle applicazioni"
+
+#: apps/accessories/welcome_view.c
+msgid "Click Start to open Programs, Favorites, Documents, Settings, Find, Help and Run, to log off or to shut down. Each open window has a button on the taskbar: click it to switch. The Windows key opens Start; Windows+E opens the Explorer, Windows+F finds files, Windows+R runs a program, Windows+M minimizes all the windows and Windows+Break shows System Properties."
+msgstr "Fare clic su Avvio per aprire Programmi, Preferiti, Dati recenti, Impostazioni, Trova, Guida in linea ed Esegui, per disconnettersi o per chiudere la sessione. Ogni finestra aperta ha un pulsante sulla barra delle applicazioni: fare clic su di esso per passarvi. Il tasto Windows apre Avvio; Windows+E apre Gestione risorse, Windows+F trova i file, Windows+R esegue un programma, Windows+M riduce a icona tutte le finestre e Windows+Interr mostra Proprietà - Sistema."
+
+#: apps/accessories/welcome_view.c
+msgid "Files opens drives and folders; Explore shows the folder tree beside them. Drag files to copy or move them, right-click for Send To, Cut, Copy, Create Shortcut, Rename and Properties, and press F1 for Help. Deleted files go to the Recycle Bin, where Restore puts them back."
+msgstr "File apre unità e cartelle; Esplora mostra accanto l'albero delle cartelle. Trascinare i file per copiarli o spostarli, fare clic con il pulsante destro per Invia a, Taglia, Copia, Crea collegamento, Rinomina e Proprietà, e premere F1 per la Guida. I file eliminati finiscono nel Cestino, dove Ripristina li rimette al loro posto."
+
+#: apps/accessories/welcome_view.c
+msgid "Programs and games"
+msgstr "Programmi e giochi"
+
+#: apps/accessories/welcome_view.c
+msgid "Programs > Accessories holds the everyday tools: WordPad, CiukPaint, Calculator and the System Tools. DOS programs and games run in a window or in CiukiDOS mode, and Windows programs install with their own Setup. Add/Remove Programs in the Control Panel installs and removes them."
+msgstr "Programmi > Accessori contiene gli strumenti di tutti i giorni: WordPad, CiukPaint, Calcolatrice e le Utilità di sistema. I programmi e i giochi DOS vengono eseguiti in una finestra o in modalità CiukiDOS, e i programmi Windows si installano con il proprio programma di installazione. Installazione applicazioni nel Pannello di controllo li installa e li rimuove."
+
+#: apps/accessories/welcome_view.c
+msgid "The Internet and the network"
+msgstr "Internet e la rete"
+
+#: apps/accessories/welcome_view.c
+msgid "Connect to the Internet through a network card or a modem, then browse the Web with NetSurf. Network Neighborhood opens the shared folders and printers of the other computers; share your own folders from their Sharing tab."
+msgstr "Connettersi a Internet tramite una scheda di rete o un modem, quindi esplorare il Web con NetSurf. Risorse di rete apre le cartelle e le stampanti condivise degli altri computer; per condividere le proprie cartelle usare la scheda Condivisione."
+
+#: apps/accessories/welcome_view.c
+msgid "Keeping CiukiOS healthy"
+msgstr "Mantenere CiukiOS in buona salute"
+
+#: apps/accessories/welcome_view.c
+msgid "The Maintenance Wizard runs ScanDisk, Disk Defragmenter and Disk Cleanup on a schedule. CiukiOS Update, at the top of the Start menu, installs the signed CiukiOS updates and can restore the previous version. Help on the Start menu, or F1 in any program, explains every part of CiukiOS."
+msgstr "La Manutenzione guidata esegue ScanDisk, Utilità di deframmentazione dischi e Pulitura disco secondo una pianificazione. CiukiOS Update, all'inizio del menu Avvio, installa gli aggiornamenti firmati di CiukiOS e può ripristinare la versione precedente. La Guida in linea del menu Avvio, o F1 in qualsiasi programma, spiega ogni parte di CiukiOS."
+
+#: apps/accessories/welcome_view.c
+#, c-format
+msgid "%s (%u of %u)\n\n%s"
+msgstr "%s (%u di %u)\n\n%s"
+
+#: apps/accessories/welcome_view.c
+msgid "Welcome to CiukiOS. Click one of the items on the left to begin."
+msgstr "Benvenuti in CiukiOS"
+
+#: apps/accessories/welcome_view.c
+msgid "The program could not be started."
+msgstr "Impossibile avviare il programma."
+
+#: apps/accessories/welcome_view.c
+msgid "Register Now"
+msgstr "Registra ora"
+
+#: apps/accessories/welcome_view.c
+msgid "Type your name (up to 63 characters); the organization is optional."
+msgstr "Digitare il nome (fino a 63 caratteri); la società è facoltativa."
+
+#: apps/accessories/welcome_view.c
+msgid "The registration could not be saved."
+msgstr "Impossibile salvare la registrazione."
+
+#: apps/accessories/welcome_view.c
+msgid "Thank you. CiukiOS is registered to you; System Properties shows it."
+msgstr "Grazie. CiukiOS è registrato a nome dell'utente; Proprietà - Sistema lo mostra."
+
+#: apps/accessories/welcome_view.c
+msgid "The setting could not be saved."
+msgstr "Impossibile salvare l'impostazione."
+
+#: apps/accessories/welcome_view.c
+msgid "&Name:"
+msgstr "&Nome:"
+
+#: apps/accessories/welcome_view.c
+msgid "&Organization:"
+msgstr "&Società:"
+
+#: apps/accessories/welcome_view.c
+msgid "&Register"
+msgstr "&Registra"
+
+#: apps/accessories/welcome_view.c
+msgid "&Contents"
+msgstr "&Sommario"
+
+#: apps/accessories/welcome_view.c
+msgid "&Show this screen each time CiukiOS starts"
+msgstr "&Visualizza questa schermata a ogni avvio di CiukiOS"

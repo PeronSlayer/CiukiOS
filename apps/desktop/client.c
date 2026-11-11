@@ -1,3 +1,4 @@
+#include "welcome_policy.h"   /* fx-bc-ux1 */
 #include "schedsvc.h"
 #pragma weak desk_schedsvc_run
 #pragma weak desk_schedsvc_completed
@@ -983,6 +984,8 @@ static struct desk_box surface_damage(const struct desk_client *c, uint32_t x, u
 static uint64_t client_clock(struct desktop *d) { return d->time_ns ? d->time_ns() : d->now_ns; }
 static void client_frame_ready(struct desktop *d,struct desk_client *c)
 {
+    /* fx-bc-ux1 (WM-22): the erased client area gives way to the whole first frame. */
+    if (desk_client_erased(c)) desk_damage_add(&d->damage,desk_content(c),d->width,d->height);
     if (c->awaiting_frame) {
         c->damage_ns=client_clock(d);
         c->launch_frame_pending=1;
@@ -1465,6 +1468,9 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         int install=p.opcode==DESK_LAUNCH && c->program==DESK_APP_CONTROL && !strcmp(p.title,"install") && p.argument[0];
         /* G15: every program's F1 and Help menu opens CiukiOS Help (topic:<id> or no argument). */
         int help_open = p.opcode == DESK_LAUNCH && !c->taskman && !strcmp(p.title, "help") && desk_help_argument(p.argument);
+        /* fx-bc-ux1: Welcome's Internet and Maintenance buttons; CiukiOS Update's Restart Now. */
+        int welcome_launch = p.opcode == DESK_LAUNCH && !c->taskman && desk_welcome_launch(c->application, p.title, p.argument);
+        int update_restart = p.opcode == DESK_LAUNCH && !c->taskman && desk_update_restart(c->application, p.title, p.argument);
         int browser_wallpaper=netsurf_wallpaper_request(c,&p);
         int terminal = c->program == DESK_APP_TERMINAL;
         int terminal_launch = terminal && p.opcode == DESK_LAUNCH && desk_program_graphical(p.title) &&
@@ -1486,7 +1492,8 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
         }
         int32_t result = terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
-            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !sysapp_launch && !scheduled_run && !browser_wallpaper ? -EPERM :
+            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart ? -EPERM :
+            update_restart ? (d->shell && !d->sh.gate && !d->power.state ? (d->sh.want_power = 1, 0) : -EBUSY) :
             p.opcode == DESK_END_TASK ? (terminal_end && p.pid == 1 ? -EPERM : desk_task_end(d, p.window_id, p.pid)) :
             p.opcode == DESK_SWITCH_TO ? desk_task_switch(d, p.window_id) :
             shell_open ? (d->power.state ? -EBUSY : d->open_path ? d->open_path(d,p.argument) : -ENOSYS) :

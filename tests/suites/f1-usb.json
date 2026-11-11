@@ -441,7 +441,7 @@
                   "type": "rel",
                   "data": {
                     "axis": "y",
-                    "value": 34
+                    "value": 72
                   }
                 }
               ],
@@ -532,7 +532,7 @@
                   "type": "rel",
                   "data": {
                     "axis": "y",
-                    "value": 364
+                    "value": 326
                   }
                 }
               ],
@@ -1366,7 +1366,7 @@
                   "type": "rel",
                   "data": {
                     "axis": "y",
-                    "value": 34
+                    "value": 72
                   }
                 }
               ],
@@ -1457,7 +1457,7 @@
                   "type": "rel",
                   "data": {
                     "axis": "y",
-                    "value": 364
+                    "value": 326
                   }
                 }
               ],

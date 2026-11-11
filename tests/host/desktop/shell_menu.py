@@ -3,9 +3,8 @@
 System status and clock/date are at the top right; task buttons occupy the
 bottom bar. Scripted Task Manager clicks stay within their bottom buttons.
 
-The Ciuki (Start) button (fx-t31-ui C2 pill) sits at the left end of the 32 px top bar, x 3..89, y 3..29 (generated start-orb.json / start-orb.h). Its menu drops from it: 6 rows of 30 px plus one 8 px separator and 6 px of frame (194 px)
-from y 32 (the top bar's bottom edge) at x 3, so it spans y 32..226 and its first row, Programs, y 35..65
-(x 3..187). Hovering or clicking Programs opens its submenu at x 184..334 with rows of 22 px, top-aligned
+The Ciuki (Start) button (fx-t31-ui C2 pill) sits at the left end of the 32 px top bar, x 3..89, y 3..29 (generated start-orb.json / start-orb.h). Its menu drops from it: CiukiOS Update and its separator (fx-bc-ux1), then
+the rows from Programs, at x 3; Programs spans y 73..103 (x 3..187). Hovering or clicking Programs opens its submenu at x 184..334 with rows of 22 px, top-aligned
 with Programs (y 32): the known programs present in /Programs in PROGRAM_ORDER, then "Accessories" when an
 accessory is present, "Games" when dosbox is present (the bundled shareware games, owner decision
 2026-10-12), then a separator (8 px) and "Developer" when any other program is present (shell.c build(),
@@ -37,7 +36,11 @@ START_BUTTON = tuple(ORB["orb_box"])
 START_CLICK = (START_BUTTON[0]+START_BUTTON[2]//2, START_BUTTON[1]+START_BUTTON[3]//2)
 MENU_X, MENU_W = START_BUTTON[0], 184
 START_TOP = TOP_BAR
-PROGRAMS_ROW = (START_TOP + 3, START_TOP + 3 + 30)
+# fx-bc-ux1 (SM-1): "CiukiOS Update" heads the menu with its separator, as
+# Windows Update in Windows 98, whenever /Programs/update is in the image:
+# Programs follows one 30 px row and one 8 px separator lower.
+UPDATE_ROWS = 30 + 8
+PROGRAMS_ROW = (START_TOP + 3 + UPDATE_ROWS, START_TOP + 3 + UPDATE_ROWS + 30)
 PROGRAMS_CLICK_Y = (PROGRAMS_ROW[0] + PROGRAMS_ROW[1]) // 2
 SUBMENU_X = (MENU_X + MENU_W - 3, MENU_X + MENU_W - 3 + 150)
 SUB_ROW = 22

@@ -41,6 +41,7 @@
 #include "selftest_frames.h"            /* fx-selftest2: the display figures of the self-test */
 #endif
 #include "l10n.h"                       /* fx-l10n: the session UI language for children */
+#include "welcome_policy.h"               /* fx-bc-ux1: launch arguments of Welcome's buttons */
 #include <ciuki/runtime.h>
 #include <ciuki/channel.h>
 #include "clipboard.h"
@@ -710,7 +711,8 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
     /* fx-pif: the DOS Box takes its single argument too: the command a DOS
      * program's launch types (desk_w32_dos_command), so the program's own
      * profile and PIF apply, or Files' "--settings=<path>". */
-    if (graphical && (kind || takes_file || !strcmp(program->name,"dosbox") || !strcmp(program->name,"netshare")) && d->launch_arg) argv[at++]=d->launch_arg;
+    if (graphical && (kind || takes_file || !strcmp(program->name,"dosbox") || !strcmp(program->name,"netshare") ||
+                      desk_welcome_argument(program->name,d->launch_arg)) && d->launch_arg) argv[at++]=d->launch_arg;   /* fx-bc-ux1 */
     /* Run dialog: the typed arguments after the desktop's own. */
     if (d->launch_argv[0]) for (unsigned k=0; k<CIUKI_ARGV_MAX && d->launch_argv[k] && at<LAUNCH_ARGV-1; k++) argv[at++]=d->launch_argv[k];
     unsigned used=0;
@@ -2930,6 +2932,7 @@ static void shell_service(struct desktop *d)
     desktop_wait("lowres"); lowres_service(d);
     struct desk_shell *sh=&d->sh;
     if (!d->shell) return;
+    if (desk_startup_welcome_take()) desk_shell_welcome(d);   /* fx-bc-ux1 (BT-14) */
     power_cleanup_poll(d);
     if (power_cleanup_busy()) { if (d->power.state) desk_power_tick(d); return; }
     observer_repair_poll(d);
@@ -3144,6 +3147,8 @@ static void shell_service(struct desktop *d)
     desktop_wait("shell-done");
 }
 __attribute__((weak)) int desk_startup_begin(int skip) { (void)skip; return -ENOSYS; }
+__attribute__((weak)) int desk_startup_welcome_take(void) { return 0; }   /* fx-bc-ux1 */
+__attribute__((weak)) void desk_shell_welcome(struct desktop *d) { (void)d; }
 /* Optional f5-07A/f5-08 adapters. Until integrated, operations fail explicitly. */
 __attribute__((weak)) int ciuki_win32_shell_launch(const struct desk_launch_record *record)
 { (void)record; return -ENOSYS; }

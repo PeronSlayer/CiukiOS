@@ -2703,6 +2703,9 @@ static void files_service(struct du_ui *u,void *ctx)
         a->navigation_closing=0; if (a->close) a->close(a); return;
     }
     if (a->show_folder_options && !a->loading && !a->job_active && !du_dialog_id(a->ui)) { a->show_folder_options=0;folder_options(a); }
+    if (a->show_network_drive && !a->loading && !a->job_active && !du_dialog_id(a->ui)) {
+        int which=a->show_network_drive==1 ? FILES_NET_MAP : FILES_NET_DISCONNECT; a->show_network_drive=0; network_drive(a,which);
+    }
     if (a->property_request[0] && !a->loading && !a->job_active && !du_dialog_id(a->ui)) {
         files_properties_path(a,a->property_request); a->property_request[0]=0;
     }

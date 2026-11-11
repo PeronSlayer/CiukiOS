@@ -31,6 +31,7 @@
 #include <ciuki/audio.h>
 #include <ciuki/proc.h>
 #include "../../sdk/sysroot-overlay/include/ciuki/registry.h" /* fx-accuninst: Programs root */
+#include "../desktop/welcome_policy.h"   /* fx-bc-ux1: registration keys */
 #include <ciuki/devices.h>
 #include <ciuki/net.h>
 #include <ciuki/power.h>
@@ -1694,6 +1695,17 @@ static void panel_toolkit_attach(struct cp_main *m)
      * (Print and icon workers) must ring the same channel. */
     m->ui.wake = notify_completion; m->ui.wake_ctx = m;
 }
+/* fx-bc-ux1 (BT-14): the registered owner recorded by Welcome's Register
+ * Now, shown on System Properties > General as Windows 98's "Registered to". */
+static void registration_load(struct cp_host *h)
+{
+    struct reg_root *root=reg_open_root("Desktop"); if (!root) return;
+    size_t n=sizeof(h->registered_owner);
+    if (reg_get_string(root,WELCOME_REGISTRATION_KEY,WELCOME_OWNER_VALUE,h->registered_owner,&n)) h->registered_owner[0]=0;
+    n=sizeof(h->registered_organization);
+    if (reg_get_string(root,WELCOME_REGISTRATION_KEY,WELCOME_ORGANIZATION_VALUE,h->registered_organization,&n)) h->registered_organization[0]=0;
+    reg_close_root(root);
+}
 static int control_init(struct cp_main *m,int channel,int page,unsigned game,const char *set_wallpaper)
 {
     if (completion_start(m)) { return 1; }
@@ -1745,6 +1757,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     if (display) { char *end; long w = strtol(display, &end, 10); if (*end == 'x' && w >= 320 && w <= 2048) { h->screen_w = (uint32_t)w; h->screen_h = (uint32_t)strtol(end + 1, NULL, 10); } }
     struct utsname u;
     if (!uname(&u)) { snprintf(h->version, sizeof(h->version), "%s", u.version); snprintf(h->build, sizeof(h->build), "%s", u.release); snprintf(h->machine, sizeof(h->machine), "%s", u.machine); }
+    registration_load(h);   /* fx-bc-ux1 */
     static uint8_t buffer[CIUKI_PROC_LIST_MIN + CIUKI_PROCESS_MAX * sizeof(struct ciuki_proc_record)];
     if (ciuki_proc_list(buffer, sizeof(buffer)) > 0) {
         struct ciuki_proc_system sys; memcpy(&sys, buffer, sizeof(sys));

@@ -787,6 +787,16 @@ static void client_rows(struct desktop *d, struct desk_client *c, struct desk_bo
         return;
     }
     if (!c->pixels || !desk_intersect(content,old,&b) || !desk_intersect(b,clip,&b)) return;
+    /* fx-bc-ux1 (WM-22): a launched program's window shows its frame at
+     * once; until its first frame arrives the client area is erased to the
+     * window colour, as Windows 98 erases a new window's background
+     * (WM_ERASEBKGND with the class brush) before the program paints, never
+     * an uninitialised surface. The AppStarting pointer runs meanwhile. */
+    if (desk_client_erased(c)) {
+        uint32_t paper=desk_theme ? desk_theme->face : 0xc0c0c0u;
+        for (int y=b.y;y<b.y+b.h;y++) { uint32_t *dst=d->pixels+(size_t)y*d->width+b.x; for (int x=0;x<b.w;x++) dst[x]=paper; }
+        return;
+    }
     if (d->play_frame && c->play_dirty) c->play_drawn=1;
     struct desk_box region=c->gfx_box, scaled;
     region.x+=content.x; region.y+=content.y;

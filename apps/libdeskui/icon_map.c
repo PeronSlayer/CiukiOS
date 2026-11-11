@@ -71,6 +71,8 @@ const struct du_icon_map du_icon_map[] = {
     {"program:freecell", "applications-games"},        /* G27 FreeCell */
     {"program:hearts", "emblem-favorite"},             /* G27 Hearts */
     {"program:serial", "haiku-serial"},               /* G27 Serial Terminal */
+    {"program:welcome", "dialog-information"},              /* fx-bc-ux1 Welcome to CiukiOS */
+    {"program:update", "system-software-update"},     /* fx-bc-ux1 CiukiOS Update */
 
     /* Start menu */
     {"menu:*", "application-x-executable"},

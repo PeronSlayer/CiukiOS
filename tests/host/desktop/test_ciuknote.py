@@ -222,7 +222,7 @@ class CiuknoteTests(unittest.TestCase):
         submenu row; this test names the inventory, and the desktop cases must follow."""
         programs = bin_programs()
         # Disk Management belongs to the existing System Tools group, so it adds no Programs row.
-        expected = ["briefcase", "calc", "charmap", "ciukide", "ciuknote", "clipbrd", "clock", "control", "dcc", "demo", "diskmaint", "diskmgmt", "dosbox", "files", "freecell", "gfxdemo", "hearts", "hello", "help", "hwreport", "libc_smoke", "logview", "lua", "mines", "mixer", "mplayer", "msconfig", "music", "netshare", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "sectest", "serial", "solitaire", "sysinfo", "sysmon", "tasks", "tcc", "terminal", "viewer", "wordpad"]
+        expected = ["briefcase", "calc", "charmap", "ciukide", "ciuknote", "clipbrd", "clock", "control", "dcc", "demo", "diskmaint", "diskmgmt", "dosbox", "files", "freecell", "gfxdemo", "hearts", "hello", "help", "hwreport", "libc_smoke", "logview", "lua", "mines", "mixer", "mplayer", "msconfig", "music", "netshare", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "sectest", "serial", "solitaire", "sysinfo", "sysmon", "tasks", "tcc", "terminal", "update", "viewer", "welcome", "wordpad"]
         self.assertEqual(programs, expected,
                          "the image's /Programs changed: check the Programs submenu rows of the desktop cases")
         menu = load("note_shell_menu", ROOT / "tests/host/desktop/shell_menu.py")

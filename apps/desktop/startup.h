@@ -61,4 +61,11 @@ int desk_startup_begin(int skip);
  * outlive it. desk_startup_completed counts finished workers. */
 int desk_startup_begin_at(int skip, const char *folder, const char *registry);
 unsigned desk_startup_completed(void);
+/* fx-bc-ux1 (BT-14): 1 when the user's Welcome to CiukiOS setting is on
+ * (WELCOME_KEY Show, absent = on, as the Windows 98 Run value "Welcome"),
+ * 0 when it is off or the root cannot be read. */
+int desk_welcome_wanted_at(const char *registry);
+/* The worker found the setting on: 1 once, then 0. The desktop then opens
+ * Welcome with the other startup programs (Shift skips both). */
+int desk_startup_welcome_take(void);
 #endif
