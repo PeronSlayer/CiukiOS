@@ -27,6 +27,8 @@ static uint32_t screen_crc;
 void app16_lz_checks(struct w16_host *,unsigned);
 void app16_files_init(void),app16_files_done(void),app16_gdi_init(void);
 void app16_files_put(const char *,const void *,size_t);
+unsigned app16_dos_path(unsigned,const char *);
+uint8_t *app16_files_get(const char *,size_t *);
 uint32_t app16_printer_dc(void);
 uint32_t ui_kernel_tid(void);
 int ui_kernel_queue_count(uint32_t,uint32_t *);
@@ -41,10 +43,30 @@ struct app16 {
 };
 static uint32_t fnv(uint32_t h, const char *s) { while (*s) { h ^= (uint8_t)*s++; h *= 16777619u; } return h; }
 static void *alloc(uint32_t n) { return calloc(1, n); }
-static uint32_t tid(void *p) { return ((struct app16 *)p)->tid; }
+/* fx-bc-w16c round 4: a second task. The USER model has two threads in
+ * the host process (kernel_bridge.c ui_threads[0] and [1]); the first task
+ * runs on thread 0 and a WinExec'd child on thread 1. The harness is one
+ * native thread, so the child runs when the parent gives up the Win16 lock
+ * (KERNEL.Yield and every other pause of w16_host_yield): it runs to its
+ * exit there, as a SETUP.EXE bootstrapper waiting on GetModuleUsage sees
+ * it. A child that waits for its parent is not modelled (it would only
+ * spin); the deterministic order is the evidence. */
+void ui_kernel_switch(unsigned);
+unsigned ui_kernel_current(void);
+static int child_pending=-1;
+static unsigned task_count;
+static uint32_t child_exit,child_status,children;
+static uint32_t tid(void *p) { (void)p; return ui_kernel_tid(); }
 static void wait_word(void *p, volatile uint32_t *v, uint32_t expected) { (void)p; (void)v; (void)expected; }
 static void wake_word(void *p, volatile uint32_t *v) { (void)p; (void)v; }
-static void pause_cpu(void *p) { (void)p; }
+static void pause_cpu(void *p);
+static uint32_t harness_worker(void *p,struct w16_host *h,unsigned i,uint32_t *thread) {
+    (void)p;(void)h;
+    if(!task_count++){*thread=ui_kernel_tid();return 0;}
+    if(child_pending>=0 || ui_kernel_current())return 8;   /* one child at a time */
+    ui_kernel_switch(1);*thread=ui_kernel_tid();ui_kernel_switch(0);
+    child_pending=(int)i;return 0;
+}
 HANDLE W32API GlobalAlloc(DWORD,DWORD);
 void *W32API GlobalLock(HANDLE);
 BOOL W32API GlobalUnlock(HANDLE);
@@ -157,10 +179,16 @@ int W32API GetFileVersionInfoA(const char *,uint32_t,uint32_t,void *);
 unsigned W32API VerFindFileA(unsigned,const char *,const char *,const char *,char *,uint32_t *,char *,uint32_t *);
 unsigned W32API VerInstallFileA(unsigned,const char *,const char *,const char *,const char *,const char *,char *,uint32_t *);
 uint16_t W32API GlobalAddAtomA(const char *),GlobalDeleteAtom(uint16_t);
-int W32API lstrcmpiA(const char *,const char *);
+int W32API lstrcmpiA(const char *,const char *),lstrcmpA(const char *,const char *);
 intptr_t W32API PackDDElParam(unsigned,uintptr_t,uintptr_t);
 int W32API UnpackDDElParam(unsigned,intptr_t,uintptr_t *,uintptr_t *);
 int W32API FreeDDElParam(unsigned,intptr_t);
+DWORD W32API GetTempPathA(DWORD,char *),GetTempFileNameA(const char *,const char *,DWORD,char *),GetCurrentDirectoryA(DWORD,char *);
+unsigned W32API GetDriveTypeA(const char *);
+DWORD W32API GlobalGetAtomNameA(uint16_t,char *,int);
+uint16_t W32API GlobalFindAtomA(const char *);
+BOOL W32API MoveFileA(const char *,const char *);
+DWORD W32API GetCurrentProcessId(void);
 struct open_dialog {uint32_t size;HWND owner;HINSTANCE instance;const char *filter;char *custom;uint32_t max_custom,index;char *file;uint32_t max_file;char *title;uint32_t max_title;const char *directory,*caption;uint32_t flags;uint16_t offset,extension;const char *defext;intptr_t data;uintptr_t hook;const char *template_name;};
 /* A Win16 message box is a modal fixture event: the harness records its
  * text (the Win386 supervisor reports its load errors this way) and answers
@@ -196,6 +224,18 @@ static uint32_t dos(void *opaque,struct w16_task *task,struct ciuki_w32_win16_ar
     } else if(op==0x42) {
         if(!host_app_file(4,(r->ebx&65535)-5+0x6000,((r->ecx&65535)<<16)|(r->edx&65535),r->eax&255,0,&result) || result==UINT32_MAX){r->eflags|=1;r->eax=6;}
         else {r->eax=result&65535;r->edx=result>>16;}
+    } else if(op==0x39 || op==0x3a || op==0x41) {
+        /* fx-bc-w16c round 4: MKDIR, RMDIR and UNLINK on the fixture disk
+         * (DOS errors: 2 file, 3 path, 5 access, as MS-DOS 5 INT 21h). */
+        char name[129]={0};
+        if(w16_linear32(&active->selectors,(struct w16_address32){r->edx&65535,r->ds,0},1,0,&address))return 487;
+        for(unsigned i=0;i<128;i++){uint8_t *b=w16_mock_memory_ops.pointer(&a->mock,address+i,1);if(!b)return 487;name[i]=(char)*b;if(!*b)break;}
+        unsigned error=app16_dos_path(op,name);
+        if(error){r->eflags|=1;r->eax=error;}else r->eax=0;
+    } else if(op==0x36) {
+        unsigned drive=r->edx&255;
+        if(drive>3){r->eax=0xffff;}
+        else {r->eax=64;r->ebx=40000;r->ecx=512;r->edx=60000;}   /* 2 GiB volume, 1.2 GiB free */
     } else {fprintf(stderr,"fixture DOS %x\n",op);r->eflags|=1;r->eax=1;}
     return 0;
 }
@@ -216,7 +256,14 @@ static uintptr_t resolve(void *p,const char *module,const char *name) {
         EXPORT(BeginPaint),EXPORT(EndPaint),EXPORT(GetDC),EXPORT(ReleaseDC),EXPORT(DestroyWindow),
         EXPORT(TranslateMessage),EXPORT(TranslateAcceleratorA),EXPORT(CreateAcceleratorTableA),
         EXPORT(GetWindowWord),EXPORT(SetFocus),EXPORT(PostQuitMessage),EXPORT(SendMessageA),EXPORT(GetClassNameA),
-        EXPORT(GlobalAlloc),EXPORT(GlobalLock),EXPORT(GlobalUnlock),EXPORT(GlobalFree),EXPORT(GlobalSize)
+        EXPORT(GlobalAlloc),EXPORT(GlobalLock),EXPORT(GlobalUnlock),EXPORT(GlobalFree),EXPORT(GlobalSize),
+        /* fx-bc-w16c round 4: temporary files, VER builtins, DDE, clipboard. */
+        EXPORT(GetTempPathA),EXPORT(GetTempFileNameA),EXPORT(GetCurrentDirectoryA),EXPORT(GetDriveTypeA),EXPORT(CreateFileA),
+        EXPORT(CloseHandle),EXPORT(ReadFile),EXPORT(GetFileSize),EXPORT(GetLastError),EXPORT(MoveFileA),EXPORT(DeleteFileA),
+        EXPORT(GetFileAttributesA),EXPORT(GetCurrentProcessId),EXPORT(GlobalGetAtomNameA),EXPORT(OpenClipboard),EXPORT(CloseClipboard),
+        EXPORT(EmptyClipboard),EXPORT(SetClipboardData),EXPORT(GetClipboardData),EXPORT(CountClipboardFormats),EXPORT(EnumClipboardFormats),
+        EXPORT(RegisterClipboardFormatA),EXPORT(GetClipboardFormatNameA),EXPORT(IsClipboardFormatAvailable),EXPORT(GetPriorityClipboardFormat),
+        EXPORT(GetClipboardOwner),EXPORT(GlobalFindAtomA),EXPORT(lstrcmpA)
     };
     for(unsigned i=0;i<sizeof(functions)/sizeof(functions[0]);i++)if(!strcmp(name,functions[i].name))return functions[i].address;
     fprintf(stderr,"unbound fixture native %s!%s\n",module,name);return 0;
@@ -277,7 +324,18 @@ static uint8_t *library_images[8];
 static unsigned library_count;
 static uint32_t open_library(void *p,const char *module,const uint8_t **bytes,uint32_t *size,char *path,uint32_t capacity) {
     (void)p;const char *dir=getenv("CIUKI_APP16_LIBDIR");
-    if(!dir || library_count==8)return 2;
+    if(library_count==8)return 2;
+    /* Round 4: a module named with a directory is read from the fixture
+     * disk (a setup engine expanded into a temporary directory). */
+    if(strchr(module,'\\') || strchr(module,':')) {
+        size_t disk_size;uint8_t *disk=app16_files_get(module,&disk_size);
+        if(disk) {
+            library_images[library_count++]=disk;*bytes=disk;*size=(uint32_t)disk_size;
+            snprintf(path,capacity,"%s",module);for(char *c=path;*c;c++)if(*c>='a' && *c<='z')*c-=32;
+            return 0;
+        }
+    }
+    if(!dir)return 2;
     const char *base=module;for(const char *c=module;*c;c++)if(*c=='\\' || *c=='/' || *c==':')base=c+1;
     char file[512];snprintf(file,sizeof file,"%s/%s%s",dir,base,strchr(base,'.')?"":".DLL");
     for(char *c=file+strlen(dir)+1;*c;c++)if(*c>='a' && *c<='z')*c-=32;
@@ -371,6 +429,15 @@ static uint32_t call_sl(void *p,uint32_t target,uint32_t frame,uint32_t *edx,uin
     if(target==0x10002002u){uint32_t mask=ls_body();*edx=mask>>16;*ecx=0;return mask&0xffffu;}
     *ecx=0;return 0;
 }
+static void pause_cpu(void *p) {
+    (void)p;
+    if(child_pending<0 || ui_kernel_current() || !active)return;
+    unsigned child=(unsigned)child_pending;child_pending=-1;
+    ui_kernel_switch(1);
+    child_status=w16_host_execute(active,child);child_exit=active->state[child].exit_code;children++;
+    ui_kernel_switch(0);
+    printf("APP16_CHILD status=%u exit=%u\n",child_status,child_exit);
+}
 int app16_main(int,char **);
 void test_w16apps(void) {
     const char *image=getenv("CIUKI_APP16_IMAGE");assert(image);char *args[]={"app16",(char *)image,getenv("CIUKI_APP16_COMMAND")};
@@ -393,7 +460,7 @@ int app16_main(int argc, char **argv)
     x86run_init(&a->cpu, &a->mock);
     struct w16_host_ops ops = { .tid = tid, .wait = wait_word, .wake = wake_word, .pause = pause_cpu,
                                 .resolve = resolve, .probe = probe, .fault = fault, .trace = trace };
-    ops.dos = dos; ops.queue_count = queue_count;
+    ops.dos = dos; ops.queue_count = queue_count; ops.worker = harness_worker; task_count = 0; child_pending = -1; children = 0;
     ops.load32 = load32; ops.free32 = free32; ops.proc32 = proc32; ops.call32 = call32; ops.call_sl = call_sl; thunk32_uses = 0; flat32 = 0;
     uint32_t e = w16_host_init(h, &ops, a, &w16_mock_memory_ops, &a->mock, &w16_ldt_mock_ops, &a->mock,
                                &x86run_ops, &a->cpu, open_library, a);
@@ -412,6 +479,7 @@ int app16_main(int argc, char **argv)
            a->gdi_hash, a->cpu.executed);
     printf("%s", a->trace);
     printf("APP16_SCREEN %08x\n",screen_crc);
+    if(children)printf("APP16_CHILDREN %u\n",children);
     assert(!e && !a->faults);
     assert(w16_host_destroy(h, 0));
     x86run_done();

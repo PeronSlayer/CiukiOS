@@ -31,6 +31,38 @@ class UiTests(unittest.TestCase):
             *INCLUDES,*map(str,sources),'-o',str(binary)],check=True)
         subprocess.run(['nice','-n','19',str(binary)],check=True)
 
+    def test_export_ordinals_match_wine(self):
+        """fx-bc-w16c round 4: every (module, ordinal) of exports.json names
+        the function Wine 10.0's 16-bit spec files give that ordinal (GDI.61
+        was CreatePenIndirect's adapter under CreatePen's ordinal)."""
+        for base in (ROOT,ROOT.parent/'CiukiOS'):
+            wine=base/'build/external/wine-10.0/dlls'
+            if wine.exists():break
+        else:self.skipTest('Wine 10.0 source tree (build/external/wine-10.0) not present')
+        specs={'KERNEL':'krnl386.exe16','USER':'user.exe16','GDI':'gdi.exe16','SHELL':'shell.dll16','COMMDLG':'commdlg.dll16',
+               'MMSYSTEM':'mmsystem.dll16','VER':'ver.dll16','TOOLHELP':'toolhelp.dll16'}
+        names={}
+        for module,directory in specs.items():
+            for line in (wine/directory/(directory+'.spec')).read_text().splitlines():
+                match=re.match(r'\s*(\d+)\s+\S+\s+(?:-\S+\s+)*(\w+)',line)
+                if match:names[(module,int(match[1]))]=match[2].lower()
+        aliases={('USER',420):'_wsprintf'}
+        for entry in json.loads((ui.DIRECTORY/'exports.json').read_text())['entries']:
+            key=(entry['module'],entry['ordinal'])
+            self.assertIn(key,names,entry)
+            self.assertEqual(names[key],aliases.get(key,entry['name']).lower(),entry)
+
+    def test_transfers(self):
+        """fx-bc-w16c round 4: DDE/drop/clipboard/metafile ownership rules."""
+        OUT.mkdir(parents=True,exist_ok=True)
+        binary=OUT/'transfers'
+        sources=[HERE/'ui_transfer_test.c',*[ui.DIRECTORY/n for n in
+            ('dde.c','core.c','records.c','messages.c','buffers.c','transfer.c')]]
+        subprocess.run(['nice','-n','19','clang','-std=c17','-O1','-g','-DW32_HOST_MODEL',
+            '-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+            *INCLUDES,*map(str,sources),'-o',str(binary)],check=True)
+        subprocess.run(['nice','-n','19',str(binary)],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
+
     def test_multimedia(self):
         OUT.mkdir(parents=True,exist_ok=True)
         binary=OUT/'multimedia'

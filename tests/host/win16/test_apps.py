@@ -270,3 +270,72 @@ class Apps(unittest.TestCase):
         calls=re.findall(r'^([A-Z0-9]+\.\d+) ',text,re.M)
         for ordinal in (4,5,6,128,129,130,131,132,133,134,135):self.assertIn(f'KEYBOARD.{ordinal}',calls)
         disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)
+
+    def test_setup_toolkit_installer(self):
+        """fx-bc-w16c round 4: a Windows 3.x setup in the Microsoft Setup
+        Toolkit form runs to the end on the production host: the SETUP.EXE
+        bootstrapper reads SETUP.LST, makes its temporary directory on the
+        GetTempDrive drive (INT 21h 39h), expands the LZ-compressed engine
+        and VER.DLL, WinExecs the engine as a second task and waits on
+        GetModuleUsage with Yield, then removes its files (41h) and
+        directory (3Ah). The engine uses GetTempFileName, VerFindFile and
+        VerInstallFile: COMMDLG.DLL (3.10) is older than the builtin the
+        VER layer reports with the Windows 98 SE version 4.10.2222, so it
+        stays a temporary file and nothing is copied into SYSTEM."""
+        tools=app_fixtures.watcom()
+        self.assertIsNotNone(tools,'pinned Open Watcom installer required')
+        setup_media()
+        image=(OUT/'CIUKIDLL.DLL').read_bytes()
+        media=OUT/'setup-media'
+        bootstrap,app=app_fixtures.setup_media(tools,media)
+        binary=production_binary()
+        log=OUT/'setup16.log'
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=300,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(bootstrap),CIUKI_APP16_COMMAND='',
+                    CIUKI_APP16_GUEST='A:\\SETUP.EXE',CIUKI_APP16_MEDIA=str(media),
+                    CIUKI_APP16_MEDIA_FILES=';'.join(sorted(p.name for p in media.iterdir()))))
+        text=log.read_text()
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('APP16_CHILD status=0 exit=0',text,text[-3000:])
+        self.assertIn('status=0 exit=42 faults=0',text,text[-3000:])
+        calls=re.findall(r'^([A-Z0-9]+\.\d+) ',text,re.M)
+        for call in ('KERNEL.92','KERNEL.97','KERNEL.166','KERNEL.48','KERNEL.29','LZEXPAND.2','LZEXPAND.1',
+                     'VER.8','VER.9','VER.6','VER.7','VER.11'):
+            self.assertIn(call,calls)
+        disk=Path(re.search(r'APP16_FILES (.+)',text)[1])
+        try:
+            self.assertEqual((disk/'C/CIUKIAPP/APP.EXE').read_bytes(),app.read_bytes())
+            self.assertEqual((disk/'C/WINDOWS/SYSTEM/CIUKIDLL.DLL').read_bytes(),image)
+            self.assertFalse((disk/'C/WINDOWS/SYSTEM/COMMDLG.DLL').exists())
+            self.assertEqual([p.name for p in (disk/'C/WINDOWS/SYSTEM').iterdir() if p.suffix.upper()=='.TMP'],[])
+            self.assertFalse((disk/'C/~MSSTFQF.T').exists())
+            self.assertIn(b'Installed=1',(disk/'C/CIUKIAPP/CIUKIAPP.INI').read_bytes())
+            self.assertEqual((disk/'C/CIUKIAPP/SETUP.LOG').read_bytes(),b'ok\r\n')
+        finally:shutil.rmtree(disk)
+
+    def test_data_transfers(self):
+        """fx-bc-w16c round 4: DDE REQUEST/DATA, POKE, ADVISE hot link,
+        UNADVISE and TERMINATE between two windows of a Win16 task, the
+        16-bit clipboard (CF_TEXT, a registered format, CF_METAFILEPICT,
+        CF_BITMAP), GDI metafiles and WM_DROPFILES with SHELL drag-drop, on
+        the production host and USER/GDI (exit 55)."""
+        tools=app_fixtures.watcom()
+        self.assertIsNotNone(tools,'pinned Open Watcom installer required')
+        exe=app_fixtures.build_app(tools,'xfer16',('shell.lib',))
+        setup_media()
+        binary=production_binary()
+        log=OUT/'xfer16.log'
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=300,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(exe),CIUKI_APP16_COMMAND=''))
+        text=log.read_text()
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('status=0 exit=55 faults=0',text,text[-3000:])
+        calls=re.findall(r'^([A-Z0-9]+\.\d+) ',text,re.M)
+        for call in ('USER.141','USER.142','USER.139','USER.146','USER.402','GDI.123','GDI.125','GDI.126','GDI.151','GDI.61','GDI.175','GDI.176',
+                     'GDI.159','GDI.160','SHELL.11','SHELL.12','SHELL.13'):
+            self.assertIn(call,calls)
+        disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)

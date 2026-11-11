@@ -48,6 +48,12 @@ struct w16ui_callback {
 };
 struct w16ui_message;
 struct w16ui_call;
+enum { W16UI_TRANSFERS = 128, W16UI_TRANSFER_LIMIT = 4u<<20 };
+struct w16ui_transfer {
+    uintptr_t native, sender, receiver;
+    uint16_t guest, item, message;
+    uint8_t live, origin, flags, remote;
+};
 struct w16ui;
 struct w16ui_dialog_state {
     struct w16ui_dialog_state *previous;
@@ -116,7 +122,12 @@ struct w16ui_ops {
 #define W16UI_WAKE_PARAM 0x57313601u
 struct w16ui {
     struct {char name[256],menu[256];uint16_t atom,instance,menu_id;} class_menus[64];
-    struct {uintptr_t native,sender,peer;uint16_t guest;uint8_t live;} dde_execute[64];
+    /* fx-bc-w16c round 4: DDE/drop block ledger (dde.c). */
+    struct w16ui_transfer transfers[W16UI_TRANSFERS];
+    int dde_fresh,dde_ack,dde_dispatch;
+    unsigned dde_ack_status;
+    /* 16-bit clipboard blocks owned by the clipboard (transfer.c). */
+    struct {uintptr_t native;uint16_t format,guest;uint8_t live;} clipboard[32];
     struct w16ui_ops ops;
     void *opaque;
     struct w16ui_handle handles[W16UI_HANDLES];
@@ -242,7 +253,19 @@ int w16ui_menu_template(const uint8_t *,uint32_t,uint8_t *,uint32_t,uint32_t *);
 int w16ui_template_handle(struct w16ui *,struct w16ui_scope *,uint16_t,uint32_t,int,uintptr_t *);
 int w16ui_get_message(struct w16ui *, uint32_t, uint16_t, uint16_t, uint16_t, unsigned, int, void (*)(void *), int *);
 int w16ui_wsprintf(struct w16ui *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
-int w16ui_dde32(struct w16ui *,const struct w16ui_message *,struct w16ui_call *);
+int w16ui_dde32(struct w16ui *,const struct w16ui_message *,struct w16ui_call *,int);
+void w16ui_dde_posted(struct w16ui *,const struct w16ui_call *,int);
+void w16ui_dde_guest_freed(struct w16ui *,uint16_t);
+int w16ui_drop_to16(struct w16ui *,uintptr_t,uint16_t *);
+int w16ui_drop_to32(struct w16ui *,uint16_t,uintptr_t *);
+int w16ui_block_to32(struct w16ui *,uint16_t,unsigned,uintptr_t *);
+int w16ui_block_to16(struct w16ui *,uintptr_t,unsigned,uint16_t *);
+int w16ui_guest_alloc(struct w16ui *,unsigned,const void *,uint32_t,uint16_t *);
+void w16ui_native_free(struct w16ui *,uintptr_t);
+void w16ui_guest_free(struct w16ui *,uint16_t);
+uint32_t w16ui_native_size(struct w16ui *,uintptr_t);
+int w16ui_transfer_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+int w16ui_transfer_owned(const struct w16ui_export *);
 int w16ui_dde16(struct w16ui *,const struct w16ui_call *,struct w16ui_message *);
 void w16ui_dde_finish(struct w16ui *,const struct w16ui_call *);
 void w16ui_dde_shutdown(struct w16ui *);

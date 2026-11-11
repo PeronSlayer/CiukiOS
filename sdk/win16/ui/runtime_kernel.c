@@ -51,7 +51,7 @@ int w16ui_runtime_kernel(void *opaque,unsigned ordinal,const uint32_t *a,uint32_
         }return 1;
     case 15:error=w16_global_alloc(b->globals,a[0],a[1],owner,&h);*out=h;break;
     case 16:error=w16_global_realloc(b->globals,a[0],a[1],a[2],&h);*out=h;break;
-    case 17:error=w16_global_free(b->globals,a[0]);*out=error?a[0]:0;break;
+    case 17:w16ui_dde_guest_freed(c,(uint16_t)a[0]);error=w16_global_free(b->globals,a[0]);*out=error?a[0]:0;break;
     case 18:case 111:error=w16_global_lock(b->globals,a[0],out);break;
     case 19:case 112:{bool locked=false;error=w16_global_unlock(b->globals,a[0],&locked);*out=ordinal==112?!locked:locked;break;}
     case 20:*out=w16_global_size(b->globals,a[0]);break;

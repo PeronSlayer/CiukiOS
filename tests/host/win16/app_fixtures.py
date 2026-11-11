@@ -211,3 +211,98 @@ def build_win386_dll(tools16, tools386):
     run(tools386, tools386 / 'binl/wbind', 'dll32', '-q', '-d', '-n', '-s', tools386 / 'binw/w386dll.ext')
     (out / 'dll32.dll').replace(out / 'DLL32.DLL')
     return {'gen16': out / 'GEN16.EXE', 'dll16': out / 'DLL16.DLL', 'dll32': out / 'DLL32.DLL'}
+
+
+def szdd(data, name):
+    """Microsoft SZDD (COMPRESS.EXE -r) compression of data: LZSS with a
+    4096-byte ring initialised with spaces, writing from 4096-16, flag bytes
+    LSB first (1 = literal), matches of 3..18 bytes coded as offset low byte
+    then (offset high nibble << 4 | length - 3); header 'SZDD' 88 F0 27 33,
+    'A', the last character of the file name, the expanded length (Wine 10.0
+    dlls/kernel32/lzexpand.c reads this format)."""
+    out = bytearray(b'SZDD\x88\xf0\x27\x33A' + name[-1:].upper().encode() + struct.pack('<I', len(data)))
+    chains, i = {}, 0
+    while i < len(data):
+        flags, chunk, start = 0, bytearray(), len(out)
+        for bit in range(8):
+            if i >= len(data):
+                break
+            best, where = 0, 0
+            for j in reversed(chains.get(bytes(data[i:i+3]), [])[-64:]):
+                if j < i - 4000:
+                    break
+                n = 0
+                while n < 18 and i + n < len(data) and j + n < i and data[j+n] == data[i+n]:
+                    n += 1
+                if n > best:
+                    best, where = n, j
+            if best >= 3:
+                offset = (4096 - 16 + where) & 4095
+                chunk += bytes([offset & 255, ((offset >> 4) & 0xf0) | (best - 3)])
+                step = best
+            else:
+                flags |= 1 << bit
+                chunk.append(data[i])
+                step = 1
+            for k in range(i, i + step):
+                chains.setdefault(bytes(data[k:k+3]), []).append(k)
+            i += step
+        out.append(flags)
+        out += chunk
+    assert unszdd(bytes(out)) == bytes(data)
+    return bytes(out)
+
+
+def unszdd(data):
+    """Independent SZDD expansion (the format above), for the self-check."""
+    assert data[:8] == b'SZDD\x88\xf0\x27\x33' and data[8:9] == b'A'
+    size = struct.unpack_from('<I', data, 10)[0]
+    ring, pos, out, at = bytearray(b' ' * 4096), 4096 - 16, bytearray(), 14
+    while len(out) < size and at < len(data):
+        flags = data[at]; at += 1
+        for bit in range(8):
+            if len(out) >= size or at >= len(data):
+                break
+            if flags & (1 << bit):
+                byte = [data[at]]; at += 1
+            else:
+                offset = data[at] | ((data[at+1] & 0xf0) << 4); length = (data[at+1] & 15) + 3; at += 2
+                byte = []
+                for k in range(length):
+                    c = ring[(offset + k) & 4095]; byte.append(c); ring[pos] = c; pos = (pos + 1) & 4095; out.append(c)
+                continue
+            ring[pos] = byte[0]; pos = (pos + 1) & 4095; out.append(byte[0])
+    return bytes(out[:size])
+
+
+def versioned_ne(module, ms, ls, file_type=2):
+    """A resource-only NE library with a 16-bit VS_VERSION_INFO (FILEVERSION
+    ms.ls), as fixtures.synthetic builds CIUKIDLL.DLL."""
+    from scripts.win16 import fixtures
+    fixed = struct.pack('<13I', 0xfeef04bd, 0x10000, ms, ls, ms, ls, 0x3f, 0, 0x10001, file_type, 0, 0, 0)
+    version = bytearray(struct.pack('<HH', 0, 52) + b'VS_VERSION_INFO\0')
+    version += b'\0' * (-len(version) % 4); version += fixed; struct.pack_into('<H', version, 0, len(version))
+    return fixtures.synthetic({'model': {'header': {'flags': 0x8000, 'heap': 0, 'stack': 0}, 'segments': [],
+        'resident': [[module, 0]], 'resources': [{'type': 16, 'name': 1, 'hex': version.hex()}]}})
+
+
+def setup_media(tools, directory):
+    """The fx-bc-w16c round 4 installer media: SETUP.EXE (setup16, the
+    bootstrapper), SETUP.LST, the compressed engine _MSSETUP.EX_
+    (setupeng), VER.DL_, APP.EX_ (hello16) and COMMDLG.DL_, a Windows 3.1
+    style COMMDLG.DLL carrying FILEVERSION 3.10.0.103. Returns the paths of
+    the bootstrapper and the uncompressed APP.EXE."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for old in directory.iterdir():
+        old.unlink()
+    bootstrap = build_app(tools, 'setup16', ('lzexpand.lib',))
+    engine = build_app(tools, 'setupeng', ('ver.lib',))
+    app = build_app(tools, 'hello16')
+    (directory / 'SETUP.LST').write_bytes(b'[Params]\r\n    WndTitle = CiukiOS Fixture Setup\r\n'
+        b'    TmpDirName = ~MSSTFQF.T\r\n    CmdLine = _MSSETUP.EXE\r\n[Files]\r\n'
+        b'    _MSSETUP.EX_ = _MSSETUP.EXE\r\n    VER.DL_ = VER.DLL\r\n')
+    (directory / '_MSSETUP.EX_').write_bytes(szdd(engine.read_bytes(), '_MSSETUP.EXE'))
+    (directory / 'VER.DL_').write_bytes(szdd(versioned_ne('VER', 0x3000a, 0x67), 'VER.DLL'))
+    (directory / 'COMMDLG.DL_').write_bytes(szdd(versioned_ne('COMMDLG', 0x3000a, 0x67), 'COMMDLG.DLL'))
+    (directory / 'APP.EX_').write_bytes(szdd(app.read_bytes(), 'APP.EXE'))
+    return bootstrap, app
