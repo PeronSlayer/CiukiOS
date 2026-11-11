@@ -8,6 +8,11 @@
 _Static_assert(DESK_V3_DESKTOP==32u,"Web desktop style ABI");
 _Static_assert(DESK_V3_STYLES==63u,"Web desktop style mask ABI");
 _Static_assert(CIUKI_NETWORK_ENUM==5u,"WNet includes device-less resources");
+/* fx-bc-ax8 round 4: named pipe actions and states (enums are not dumped). */
+_Static_assert(CIUKI_NPIPE_CREATE==1&&CIUKI_NPIPE_OPEN==2&&CIUKI_NPIPE_LISTEN==3&&CIUKI_NPIPE_DISCONNECT==4,"npipe actions");
+_Static_assert(CIUKI_NPIPE_WAIT==5&&CIUKI_NPIPE_PEEK==6&&CIUKI_NPIPE_INFO==7&&CIUKI_NPIPE_SET_STATE==8,"npipe actions");
+_Static_assert(CIUKI_NPIPE_READ==9&&CIUKI_NPIPE_WRITE==10&&CIUKI_NPIPE_CANCEL==11,"npipe actions");
+_Static_assert(CIUKI_NPIPE_LISTENING==1&&CIUKI_NPIPE_CONNECTED==2&&CIUKI_NPIPE_CLOSING==3&&CIUKI_NPIPE_DISCONNECTED==4,"npipe states");
 
 /* fx-bc-w16ui: independent packed Windows 3.1 record oracle. */
 #include "../../sdk/win16/ui/records.h"
@@ -1015,7 +1020,7 @@ _Static_assert(__builtin_offsetof(struct du_ta_font,width)==16,"text font width 
 _Static_assert(__builtin_offsetof(struct du_ta_font,draw)==20,"text font draw callback");
 _Static_assert(sizeof(struct du_textarea)==208,"textarea with scalable font size");
 _Static_assert(__builtin_offsetof(struct du_textarea,caret_hidden)==0,"textarea existing caret offset preserved");
-_Static_assert(sizeof(struct du_window)==8840,"native window with caret size (fx-notify: notify_event and notify_serial appended; fx-owned-dialogs: owned dialog windows; round 2: dialog stack and pop-up windows)");
+_Static_assert(sizeof(struct du_window)==10100,"native window with caret size (fx-notify: notify_event and notify_serial appended; fx-owned-dialogs: owned dialog windows; round 2: dialog stack and pop-up windows; fx-bc-ax8 round 3: four tool windows appended)");
 _Static_assert(__builtin_offsetof(struct du_window,sent_text_caret)==5372,"native window caret offset");
 _Static_assert(__builtin_offsetof(struct du_window,notify_event)==5388,"fx-notify du_window.notify_event");
 _Static_assert(__builtin_offsetof(struct du_window,notify_serial)==5392,"fx-notify du_window.notify_serial");
@@ -1137,7 +1142,7 @@ _Static_assert(sizeof(du_rename_fn)==4,"G16B folder rename callback");
 #endif
 #if defined(__i386__)
 /* Extent/offsets of the integrated toolkit; the older oracle was stale. */
-_Static_assert(sizeof(struct du_window)==8840,"G11B toolkit window extent (fx-notify: 8 bytes appended; fx-owned-dialogs: owned dialog windows; round 2: dialog stack and pop-up windows)");
+_Static_assert(sizeof(struct du_window)==10100,"G11B toolkit window extent (fx-notify: 8 bytes appended; fx-owned-dialogs: owned dialog windows; round 2: dialog stack and pop-up windows; fx-bc-ax8 round 3: four tool windows appended)");
 _Static_assert(__builtin_offsetof(struct du_window,power_event)==5360,"G11B toolkit power callback");
 _Static_assert(__builtin_offsetof(struct du_window,power_serial)==5364,"G11B toolkit power serial");
 _Static_assert(__builtin_offsetof(struct du_window,power_reply_pending)==5368,"G11B toolkit power reply");
@@ -3177,6 +3182,42 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_security_args.result", __builtin_offsetof(struct ciuki_security_args, result), 48u},
     {"offsetof.ciuki_security_args.state", __builtin_offsetof(struct ciuki_security_args, state), 52u},
     {"offsetof.ciuki_security_args.reserved", __builtin_offsetof(struct ciuki_security_args, reserved), 56u},
+    /* fx-bc-ax8 round 4: call 102 named pipes, record version 1. */
+    {"constant.CIUKI_SYS_NPIPE", CIUKI_SYS_NPIPE, 102u},
+    {"constant.CIUKI_NPIPE_VERSION", CIUKI_NPIPE_VERSION, 1u},
+    {"constant.CIUKI_NPIPE_NAME_MAX", CIUKI_NPIPE_NAME_MAX, 256u},
+    {"constant.CIUKI_NPIPE_INSTANCES_MAX", CIUKI_NPIPE_INSTANCES_MAX, 255u},
+    {"constant.CIUKI_NPIPE_RING_MAX", CIUKI_NPIPE_RING_MAX, 65536u},
+    {"constant.CIUKI_NPIPE_MESSAGES_MAX", CIUKI_NPIPE_MESSAGES_MAX, 64u},
+    {"constant.CIUKI_NPIPE_INBOUND", CIUKI_NPIPE_INBOUND, 1u},
+    {"constant.CIUKI_NPIPE_OUTBOUND", CIUKI_NPIPE_OUTBOUND, 2u},
+    {"constant.CIUKI_NPIPE_MESSAGE", CIUKI_NPIPE_MESSAGE, 4u},
+    {"constant.CIUKI_NPIPE_READ_MESSAGE", CIUKI_NPIPE_READ_MESSAGE, 8u},
+    {"constant.CIUKI_NPIPE_NOWAIT", CIUKI_NPIPE_NOWAIT, 16u},
+    {"constant.CIUKI_NPIPE_FIRST", CIUKI_NPIPE_FIRST, 32u},
+    {"constant.CIUKI_NPIPE_SERVER", CIUKI_NPIPE_SERVER, 64u},
+    {"constant.CIUKI_NPIPE_CLOEXEC", CIUKI_NPIPE_CLOEXEC, 128u},
+    {"constant.CIUKI_NPIPE_MORE", CIUKI_NPIPE_MORE, 256u},
+    {"sizeof.ciuki_npipe_args", sizeof(struct ciuki_npipe_args), 72u},
+    {"alignof.ciuki_npipe_args", _Alignof(struct ciuki_npipe_args), 4u},
+    {"offsetof.ciuki_npipe_args.version", __builtin_offsetof(struct ciuki_npipe_args, version), 0u},
+    {"offsetof.ciuki_npipe_args.size", __builtin_offsetof(struct ciuki_npipe_args, size), 4u},
+    {"offsetof.ciuki_npipe_args.action", __builtin_offsetof(struct ciuki_npipe_args, action), 8u},
+    {"offsetof.ciuki_npipe_args.fd", __builtin_offsetof(struct ciuki_npipe_args, fd), 12u},
+    {"offsetof.ciuki_npipe_args.name", __builtin_offsetof(struct ciuki_npipe_args, name), 16u},
+    {"offsetof.ciuki_npipe_args.name_bytes", __builtin_offsetof(struct ciuki_npipe_args, name_bytes), 20u},
+    {"offsetof.ciuki_npipe_args.mode", __builtin_offsetof(struct ciuki_npipe_args, mode), 24u},
+    {"offsetof.ciuki_npipe_args.instances", __builtin_offsetof(struct ciuki_npipe_args, instances), 28u},
+    {"offsetof.ciuki_npipe_args.out_quota", __builtin_offsetof(struct ciuki_npipe_args, out_quota), 32u},
+    {"offsetof.ciuki_npipe_args.in_quota", __builtin_offsetof(struct ciuki_npipe_args, in_quota), 36u},
+    {"offsetof.ciuki_npipe_args.timeout", __builtin_offsetof(struct ciuki_npipe_args, timeout), 40u},
+    {"offsetof.ciuki_npipe_args.buffer", __builtin_offsetof(struct ciuki_npipe_args, buffer), 44u},
+    {"offsetof.ciuki_npipe_args.bytes", __builtin_offsetof(struct ciuki_npipe_args, bytes), 48u},
+    {"offsetof.ciuki_npipe_args.result", __builtin_offsetof(struct ciuki_npipe_args, result), 52u},
+    {"offsetof.ciuki_npipe_args.available", __builtin_offsetof(struct ciuki_npipe_args, available), 56u},
+    {"offsetof.ciuki_npipe_args.message", __builtin_offsetof(struct ciuki_npipe_args, message), 60u},
+    {"offsetof.ciuki_npipe_args.state", __builtin_offsetof(struct ciuki_npipe_args, state), 64u},
+    {"offsetof.ciuki_npipe_args.cancel", __builtin_offsetof(struct ciuki_npipe_args, cancel), 68u},
 
     {"constant.CIUKI_NET_INFO_CONFIG", CIUKI_NET_INFO_CONFIG, 0u},
     {"constant.CIUKI_NET_INFO_SOCKETS", CIUKI_NET_INFO_SOCKETS, 1u},

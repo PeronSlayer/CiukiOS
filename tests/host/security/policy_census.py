@@ -238,6 +238,9 @@ MAP = {
         'CIUKI_SYS_RECOVERY': ('per service (call99 family)', SVC),
         'CIUKI_SYS_NET_INFO': ('config/stats/routes anyone; sockets filtered by uid/session (k04)', LWIP + 'raw.inc'),
         'CIUKI_SYS_SECURITY': ('per operation (call101 family)', SVC),
+        # fx-bc-ax8 round 4: one global \\.\pipe\ namespace as in NT (no per-session
+        # pipe namespace); each end is bound to the subject that opened it.
+        'CIUKI_SYS_NPIPE': ('live process; global pipe names; own ends only', 'tests/host/proc/npipe_test.c::npipe_security'),
     },
     'call101': {
         'CIUKI_SECURITY_QUERY_SELF': (ANY, CRED + '::security_args(1)'),

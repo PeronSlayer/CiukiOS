@@ -68,6 +68,8 @@ int channel_pair(struct process *p, int32_t fds[2]);
 int channel_pipe_pair(struct process *p, int32_t fds[2]);
 bool channel_is_pipe(const struct desktop_description *);
 int channel_pipe_rw(struct process *,struct desktop_description *,uint32_t,uint32_t,bool);
+/* fx-bc-ax8 round 4: call 102, Win32 named pipes (channel_npipe.inc). */
+int npipe_syscall(struct process *p, uint32_t record);
 int channel_poll_events(struct desktop_description *d);
 bool channel_service_pending(struct process *, uint32_t service);
 bool channel_connected(const struct process *a, const struct process *b);

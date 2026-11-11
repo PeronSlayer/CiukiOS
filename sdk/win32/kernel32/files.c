@@ -25,6 +25,17 @@ static int32_t native_gate(uint32_t op, uintptr_t ebx, uintptr_t ecx, uint32_t e
   return result;
 #endif
 }
+/* fx-bc-ax8 round 4: the named pipe layer (npipe.c) shares the gate. */
+int32_t k32_native_call(uint32_t op, uintptr_t ebx, uintptr_t ecx, uint32_t edx) { return native_gate(op, ebx, ecx, edx); }
+extern int k32_npipe_name(const char *) __attribute__((weak));
+extern HANDLE k32_npipe_open(const char *, DWORD, SECURITY_ATTRIBUTES *, DWORD) __attribute__((weak));
+extern int k32_npipe_is(HANDLE) __attribute__((weak));
+extern BOOL k32_npipe_rw(HANDLE, void *, DWORD, DWORD *, OVERLAPPED *, int) __attribute__((weak));
+extern void k32_npipe_forget(int) __attribute__((weak));
+extern void k32_npipe_closing(int) __attribute__((weak));
+extern BOOL k32_npipe_flush(int) __attribute__((weak));
+extern BOOL k32_overlapped_result(OVERLAPPED *, DWORD *, BOOL) __attribute__((weak));
+static void npipe_forget(int fd) { if (k32_npipe_forget) k32_npipe_forget(fd); }
 static DWORD native_error(int32_t e) {
   return e == -32 ? 232 : e == -9 ? 6 : e == -14 ? 998 : e == -22 ? 87 : e == -28 ? 112 : e == -5 ? 1117 : 31;
 }
@@ -57,7 +68,8 @@ BOOL k32_native_duplicate(HANDLE h, HANDLE *out, BOOL inherit, DWORD options) {
   if (copy < 0) { SetLastError(native_error(copy)); return 0; }
   if ((uint32_t)copy >= W32_NATIVE_FD_MAX) { native_gate(CIUKI_SYS_CLOSE, (uint32_t)copy, 0, 0); SetLastError(4); return 0; }
   if (!native_inherit(copy, inherit)) { native_gate(CIUKI_SYS_CLOSE, (uint32_t)copy, 0, 0); return 0; }
-  if (options & 1) native_gate(CIUKI_SYS_CLOSE, (uint32_t)fd, 0, 0);
+  if (options & 1) { if (k32_npipe_closing) k32_npipe_closing(fd); native_gate(CIUKI_SYS_CLOSE, (uint32_t)fd, 0, 0); }
+  npipe_forget(copy);
   if (out) *out = native_handle(copy);
   return 1;
 }
@@ -76,6 +88,7 @@ BOOL W32API CreatePipe(HANDLE *read, HANDLE *write, SECURITY_ATTRIBUTES *sa, DWO
     native_gate(CIUKI_SYS_CLOSE, (uint32_t)fds[0], 0, 0); native_gate(CIUKI_SYS_CLOSE, (uint32_t)fds[1], 0, 0);
     SetLastError(4); return 0;
   }
+  npipe_forget(fds[0]); npipe_forget(fds[1]);
   *read = native_handle(fds[0]); *write = native_handle(fds[1]);
   return 1;
 }
@@ -109,6 +122,7 @@ static BOOL native_io(int fd, void *data, DWORD n, DWORD *done, OVERLAPPED *ov, 
 }
 BOOL k32_native_close(HANDLE h) {
   int fd = k32_native_std(h);
+  if (fd >= 0 && k32_npipe_closing) k32_npipe_closing(fd);   /* closing cancels pending pipe I/O */
   int32_t r = fd < 0 ? -9 : native_gate(CIUKI_SYS_CLOSE, (uint32_t)fd, 0, 0);
   if (r) { SetLastError(native_error(r)); return 0; }
   return 1;
@@ -127,6 +141,7 @@ HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
                           SECURITY_ATTRIBUTES *sa, DWORD disposition,
                           DWORD flags, HANDLE template) {
   (void)template;
+  if (k32_npipe_name && k32_npipe_name(name)) return k32_npipe_open(name, access, sa, flags);
   char path[778];
   if (!k32_path(name, path))
     return K32_INVALID;
@@ -174,12 +189,14 @@ static BOOL io(HANDLE h, void *data, DWORD n, DWORD *done, OVERLAPPED *ov,
   return ok;
 }
 BOOL W32API ReadFile(HANDLE h, void *p, DWORD n, DWORD *done, OVERLAPPED *ov) {
+  if(k32_native_std(h)>=0 && k32_npipe_is && k32_npipe_is(h))return k32_npipe_rw(h,p,n,done,ov,0);
   if(k32_native_std(h)>=0)return native_io(k32_native_std(h),p,n,done,ov,0);
   if(k32_console_handle && k32_console_handle(h)){if(ov){SetLastError(87);return 0;}return ReadConsoleA(h,p,n,done,0);}
   return io(h, p, n, done, ov, W32_F_READ);
 }
 BOOL W32API WriteFile(HANDLE h, const void *p, DWORD n, DWORD *done,
                       OVERLAPPED *ov) {
+  if(k32_native_std(h)>=0 && k32_npipe_is && k32_npipe_is(h))return k32_npipe_rw(h,(void *)p,n,done,ov,1);
   if(k32_native_std(h)>=0)return native_io(k32_native_std(h),(void *)p,n,done,ov,1);
   if(k32_console_handle && k32_console_handle(h)){if(ov){SetLastError(87);return 0;}return WriteConsoleA(h,p,n,done,0);}
   return io(h, (void *)p, n, done, ov, W32_F_WRITE);
@@ -187,11 +204,11 @@ BOOL W32API WriteFile(HANDLE h, const void *p, DWORD n, DWORD *done,
 BOOL W32API GetOverlappedResult(HANDLE h, OVERLAPPED *ov, DWORD *done,
                                 BOOL wait) {
   (void)h;
-  (void)wait;
   if (!ov || !done) {
     SetLastError(87);
     return 0;
   }
+  if (k32_overlapped_result) return k32_overlapped_result(ov, done, wait);
   if (ov->internal) {
     SetLastError(ov->internal == 259 ? 996
                  : (ov->internal & 0xffff0000u) == 0xc0070000u
@@ -224,6 +241,7 @@ static BOOL handle_call(HANDLE h, DWORD op) {
 }
 BOOL W32API SetEndOfFile(HANDLE h) { return handle_call(h, W32_F_TRUNCATE); }
 BOOL W32API FlushFileBuffers(HANDLE h) {
+  if(k32_native_std(h)>=0 && k32_npipe_is && k32_npipe_is(h))return k32_npipe_flush(k32_native_std(h));
   if(k32_native_std(h)>=0){if(native_type(k32_native_std(h)))return 1;SetLastError(6);return 0;}   /* pipes and devices hold no cache */
   return handle_call(h, W32_F_FLUSH);
 }

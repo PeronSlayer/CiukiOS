@@ -1099,7 +1099,7 @@ static void h13_native(void)
     /* Unknown selectors of the native dispatchers deny with no side effect:
      * numbers outside every table reach proc_syscall's default (core/syscall.c
      * routes the default case file -> desktop fd -> process). */
-    static const uint32_t unknown_nr[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 92, 93, 94, 95, 102, 103, 255, 0x7fffffffu, 0xffffffffu};
+    static const uint32_t unknown_nr[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 92, 93, 94, 95, 103, 104, 255, 0x7fffffffu, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_nr) / sizeof(*unknown_nr); i++)
         H13_REFUSED(&alice, "unknown syscall", h13_proc(&alice, unknown_nr[i], USER, 64, 0), -ENOSYS, -ENOSYS);
     /* fx-census: probes stay unassigned (15 is SERVICE_LISTEN, call 99 op 13

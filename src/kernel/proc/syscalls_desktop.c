@@ -108,6 +108,7 @@ int32_t desktop_syscall(struct trap_frame *tf)
         return err;
     }
     case CIUKI_SYS_CHANNEL_SEND: return channel_send(p, (int32_t)tf->ebx, tf->ecx, tf->edx);
+    case CIUKI_SYS_NPIPE: return npipe_syscall(p, tf->ebx);
     case CIUKI_SYS_CHANNEL_RECV: return channel_recv(p, (int32_t)tf->ebx, tf->ecx, tf->edx);
     default: return -ENOSYS;
     }

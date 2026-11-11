@@ -365,3 +365,121 @@ Findings for the next round, from the code:
   `do_close`). Two names on a VMM-owned drive, bound at VM creation to the creating process's descriptors 0 and 1,
   would read and write through the kernel pipe (`channel_pipe_rw`), with EOF as a 0-byte read and a broken pipe as
   a DOS write fault.
+
+## 8. Round 4 (2026-11-11): Win32 named pipes
+
+Scope of the lead's request: item 3 only (named pipes, then out-of-process OLE). The named pipe part is
+complete with host evidence; out-of-process OLE is handed over (end of this section).
+
+### Sources
+
+- Microsoft: [CreateNamedPipeA](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipea),
+  [ConnectNamedPipe](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-connectnamedpipe),
+  [DisconnectNamedPipe](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-disconnectnamedpipe),
+  [WaitNamedPipeA](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-waitnamedpipea),
+  [CallNamedPipeA](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-callnamedpipea),
+  [TransactNamedPipe](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-transactnamedpipe),
+  [PeekNamedPipe](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-peeknamedpipe),
+  [GetNamedPipeInfo](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-getnamedpipeinfo),
+  [GetNamedPipeHandleStateA](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getnamedpipehandlestatea),
+  [SetNamedPipeHandleState](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-setnamedpipehandlestate),
+  [Pipe Names](https://learn.microsoft.com/en-us/windows/win32/ipc/pipe-names),
+  [Named Pipe Type, Read, and Wait Modes](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-type-read-and-wait-modes),
+  [Synchronous and Asynchronous I/O](https://learn.microsoft.com/en-us/windows/win32/sync/synchronous-and-asynchronous-i-o),
+  [GetOverlappedResult](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-getoverlappedresult),
+  [CancelIo](https://learn.microsoft.com/en-us/windows/win32/fileio/cancelio),
+  [FlushFileBuffers](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-flushfilebuffers).
+- Wine 10.0 (the pinned archive, extracted at `build/external/wine-10.0`):
+  [`server/named_pipe.c`](https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/server/named_pipe.c) (states,
+  FSCTL_PIPE_LISTEN/DISCONNECT/PEEK/TRANSCEIVE, the listeners list, instance creation),
+  [`dlls/kernelbase/sync.c`](https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/dlls/kernelbase/sync.c) (the
+  named pipe functions), [`dlls/kernelbase/file.c`](https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/dlls/kernelbase/file.c)
+  (ReadFile/WriteFile with OVERLAPPED, GetOverlappedResult, CancelIo) and the expected values of
+  [`dlls/kernel32/tests/pipe.c`](https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/dlls/kernel32/tests/pipe.c).
+- Windows 95/98 had only the client side of named pipes (CreateNamedPipe returns ERROR_CALL_NOT_IMPLEMENTED
+  there). CiukiOS implements both sides with NT semantics, as Wine does, because Win32 programs written for NT and
+  Wine's own RPC transport use them. This is not an NTVDM or V86 matter: named pipes are a Win32 personality feature.
+
+### Decisions
+
+- **Kernel (call 102, `src/kernel/proc/channel_npipe.inc`).** A name registry over the channel pipes. Each server
+  instance is a channel; side 0 is the server end and side 1 the connected client, both ordinary descriptors (dup,
+  inheritance, close, read/write, fstat, poll), so CloseHandle, DuplicateHandle and STARTF_USESTDHANDLES work as for
+  CreatePipe. The record is documented in `docs/design/execution-abi.md` and has one oracle row per field.
+  - States and errors follow Wine's server: a new instance listens; a client takes the instance listening longest
+    (Wine's `listeners` list head); LISTEN on a connected instance is "connected", on a closing one "closing";
+    DISCONNECT on a listening instance is "listening", on a disconnected one "disconnected"; DISCONNECT discards the
+    buffered data and cuts the old client off (a connection generation in the client description), and the instance
+    listens again only after the next LISTEN.
+  - Closing one end leaves the other's buffered data readable; then reads report a broken pipe and writes a closing
+    pipe.
+  - Instance creation (Wine `create_named_pipe` and `test_CreateNamedPipe_instances_must_match`): the access must
+    match, `FILE_FLAG_FIRST_PIPE_INSTANCE` refuses an existing name, the first instance's maximum governs (other
+    maximum, type and sizes are accepted), a full name is "busy". The default timeout of zero is 50 ms.
+  - Message-type pipes keep boundaries per direction; a message-mode read returns at most one message and reports
+    the bytes left (STATUS_BUFFER_OVERFLOW, ERROR_MORE_DATA); a zero-length message is a message; byte-mode reads
+    cross messages; PEEK shows the first message only. Rings are 4–64 KiB per direction from the quotas; larger
+    messages stream through the ring (the writer blocks until the reader drains), a torn-down writer ends the
+    message where it stopped.
+  - PIPE_NOWAIT: LISTEN succeeds once after a disconnection (Microsoft ConnectNamedPipe remarks; Wine's server
+    returns "listening" there, the documentation is followed), then reports "listening"; reads without data report
+    ERROR_NO_DATA.
+  - Cancellation: READ, WRITE and LISTEN carry the end's cancel generation; CANCEL advances it and wakes them with
+    `-ECANCELED`.
+  - Security: one global pipe namespace (NT has one `\Device\NamedPipe`); each end is bound to its opener's subject;
+    the census row is `CIUKI_SYS_NPIPE` in `tests/host/security/policy_census.py`.
+- **Kernel32 (`sdk/win32/kernel32/npipe.c`, hooks in `files.c`).** CreateNamedPipeA/W, CreateFile on
+  `\\.\pipe\` names (either slash), ConnectNamedPipe, DisconnectNamedPipe, WaitNamedPipeA/W, CallNamedPipeA/W
+  (Wine's sequence: open, wait and retry once, message read mode, transact, close), TransactNamedPipe (message read
+  mode required, ERROR_BAD_PIPE otherwise; unread data gives ERROR_PIPE_BUSY), PeekNamedPipe (also on anonymous
+  pipes), GetNamedPipeInfo, GetNamedPipeHandleStateA/W, SetNamedPipeHandleState, CancelIo, CancelIoEx, and
+  FlushFileBuffers on a pipe end, which waits until the other end has read everything.
+  - Error mapping (Wine `RtlNtStatusToDosError` of the server statuses): missing name 2, busy 231, access 5,
+    listening 536, connected 535, closing 232 (writes, listen), broken 109 (reads, peek), disconnected 233,
+    timeout 121, cancelled 995, client end in a server call 1, bad name 123, NULL name 3.
+  - Overlapped I/O: as in kernelbase, `Internal` becomes STATUS_PENDING and the event is reset when the call starts.
+    The call is tried without blocking; if it completes, the OVERLAPPED is filled, the event set and TRUE returned. If
+    it would wait, a worker thread (the existing QueueUserWorkItem model: one thread per item) performs it blocking on
+    a duplicate of the descriptor with the end's cancel generation, writes `InternalHigh` and then `Internal` and
+    signals the event (the low bit of `hEvent` is masked). Errors found before the call is pending leave `Internal`
+    at STATUS_PENDING and the event unsignalled (Wine's pipe.c expectations, e.g. ERROR_PIPE_CONNECTED). A handle
+    opened without FILE_FLAG_OVERLAPPED completes the call before returning and still fills the OVERLAPPED.
+  - GetOverlappedResult waits on the event (or polls `Internal` when there is none), returns ERROR_IO_INCOMPLETE
+    without waiting, and ERROR_MORE_DATA with the byte count for STATUS_BUFFER_OVERFLOW. CancelIo and CloseHandle
+    advance the cancel generation, so pending requests complete with ERROR_OPERATION_ABORTED.
+- **Known limits.** ImpersonateNamedPipeClient and per-pipe security descriptors are not implemented (no NT
+  impersonation tokens in the Win32 personality); remote pipes (`\\server\pipe\name`) are not named pipes here and go
+  through the ordinary file path; GetNamedPipeHandleState reports the calling user's name for the user field.
+
+### Tests that fail on the old code
+
+- `tests/host/proc/npipe_test.c` (`tests.host.proc.test_npipe`): the production channel code on the process/desktop
+  RAM fixture through real syscalls, with LeakSanitizer and page/heap/ledger accounting. Call 102 does not exist in
+  the old code, so the test does not compile there.
+- `tests/host/win32/kernel32_npipe_test.c` (`tests.host.win32.test_npipe`): production `npipe.c` and `files.c`
+  built for i386 (`-m32`) with real threads over `npipe_gate.c`, a threaded model of the call-102 contract, with
+  ASan, UBSan and LeakSanitizer. The old kernel32 has none of these exports and its GetOverlappedResult ignores
+  `bWait`.
+- The ABI oracle gains the `ciuki_npipe_args` rows and the constants; the security census gains `CIUKI_SYS_NPIPE`
+  (an unmapped new syscall fails it). The census's unknown-syscall probe moves from 102 to 103/104.
+
+### Out-of-process OLE (not implemented in round 4)
+
+Findings in the pinned Wine 10.0 sources, for the next round:
+
+- `third_party/wine/patches/0001-in-process-rpc-only.patch` removes the whole `ncacn_np`/`ncalrpc` transport from
+  `dlls/rpcrt4/rpc_transport.c`. Restoring it needs, besides the kernel32 calls above, the NT calls it uses:
+  `NtReadFile`/`NtWriteFile` with an event and IO_STATUS_BLOCK (lines 388 and 415), `NtCancelIoFileEx` (395, 457),
+  `NtFsControlFile(FSCTL_PIPE_LISTEN)` (669), plus `ImpersonateNamedPipeClient`/`RevertToSelf` (594, 617) and
+  `GetNamedPipeClientProcessId` (897). Either CiukiOS's ntdll forwards these to the kernel32 layer (with the
+  IO_STATUS_BLOCK written like the OVERLAPPED here) or the patch is rewritten over ReadFile/WriteFile/
+  ConnectNamedPipe with OVERLAPPED and CancelIoEx.
+- `0002-disable-rpcss-activation.patch` makes combase's `start_rpcss` fail. Local-server activation in combase
+  (`dlls/combase/rpc.c`): `rpc_get_local_class_object` asks rpcss (`irpcss_get_class_object` over ncalrpc
+  `irpcss`), starts `LocalServer32` with ` -Embedding` (`create_server`, line 478) and retries; the server's
+  `CoRegisterClassObject(CLSCTX_LOCAL_SERVER)` registers through `irpcss_server_register`. So rpcss (Wine
+  `programs/rpcss`: the class table, sequence ids and the endpoint mapper) must run, started without the service
+  manager or through a CiukiOS service.
+- The rebuilt rpcrt4/combase/ole32 PEs change `config/wine-upper.json` and need the lead's H0/H1 requalification.
+- A real local-server fixture (built like `tests/host/win32/test_console.py`) can only run on the guest: the host has
+  no PE execution, so the activation evidence is a QEMU case.
