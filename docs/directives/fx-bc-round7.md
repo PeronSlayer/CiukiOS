@@ -259,3 +259,21 @@ never tracked), and its validator run found four code gaps:
 Rules: host tests that fail on the old code, no QEMU, no image builds, no commits, no helper agents. No title
 names, media or private paths in tracked files: use generic IDs as the contract requires. Report in
 `build/codex/fx-bc-q3gate.md`, with the exact QEMU commands for the lead.
+
+## Lane `net7` (added 2026-11-11 18:30, worktree `../CiukiOS-wt-fx-bc-net7`)
+
+The implementation items still open in rows NW-6, NW-9, NW-10, AX-8 and AX-14:
+- **NW-9:** the graphical mail and news client (Outlook Express 5 class: accounts, folders, compose with
+  attachments, newsgroups) over the existing POP3/SMTP/NNTP code. Also the Windows Address Book: the WAB
+  API, its binary format and import, LDAP directories and mail integration.
+- **NW-10:** VT100/ANSI terminal emulation and the Windows 98 Telnet GUI with its options (terminal
+  preferences, logging, local echo).
+- **NW-6:** LMHOSTS remote `#INCLUDE` and alternate groups (`#BEGIN_ALTERNATE`), `#PRE` boot-time caching
+  into the WINS-ordered cache, and `#DOM` (name registered for the domain).
+- **AX-8:** HyperTerminal dials through tapi32 (lineMakeCall/lineGetID) instead of its native Hayes path,
+  and `.ht` session file interchange with Windows 98 HyperTerminal.
+- **AX-14:** WSH URL shortcuts (`.url`), the no-script Settings UI, the remaining host options, and the
+  WshNetwork MPR/print services.
+- **Rules:** host tests that fail on the old code, reviewed frames, Italian and English strings, i686 builds,
+  ABI rows, and an inventory update. No QEMU, no image builds, no commits, no helper agents. Report in
+  `build/codex/fx-bc-net7.md`. If your context gets tight, stop at a clean boundary and write a handover.
