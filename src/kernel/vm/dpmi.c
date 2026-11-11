@@ -184,10 +184,10 @@ static void reset(struct dosvm *v)
     }
     memset(d, 0, sizeof(*d));
     d->stats = stats;
-    if (g_current == v->task) {
-        arch_ldt_load(0, 0);
-        arch_debug_load((const uint32_t[4]){0}, 0);
-    }
+    if (g_current == v->task) arch_ldt_load(0, 0);
+    /* fx-kfix-r7 review P2-1: the client's watchpoints are gone, Protected's
+     * return breakpoint (v->wp) is not; reload instead of clearing DR7. */
+    dpmi_reload_debug(v);
 }
 void dpmi_close(struct dosvm *v)
 {
@@ -218,6 +218,7 @@ static int activate(struct dosvm *v, bool bits32)
     d->tlb_top = DPMI_TLB_BYTES;
     d->rm_a20 = v->a20;
     if (g_current == v->task) arch_ldt_load(d->ldt, DPMI_LDT_ENTRIES);
+    dpmi_reload_debug(v);
     return 0;
 }
 
