@@ -10,6 +10,8 @@
 #include <ciuki/signal.h>
 #include <ciuki/probe.h>
 #include <ciuki/sha256.h>
+#include <ciuki/mm.h>
+#include <ciuki/cpu.h>
 
 /* Sparse, fresh FAT32 block boundary, following Microsoft's FAT specification:
  * https://www.cs.fsu.edu/~cop4610t/assignments/project3/spec/fatspec.pdf
@@ -24,7 +26,9 @@ static struct file_fault_disk {
 } fault_disk;
 static struct block_cache fault_cache;
 static struct fat_volume fault_volume;
-static struct vfs fault_vfs;
+/* Lead integration 2026-11-11 (boot-map guard): the 148 KiB disposable VFS is
+ * allocated from NORMAL memory for the probe run, not resident in image BSS. */
+static struct vfs *fault_vfs;
 static struct px_namespace fault_space;
 static struct px_node fault_node;
 
@@ -93,17 +97,22 @@ bool f2_files_post_commit_fault(void)
     fs_wr32(b, 0x0ffffff8); fs_wr32(b + 4, 0x0fffffff); fs_wr32(b + 8, 0x0fffffff);
     /* Mount scans 65,525 clusters: the cache's 1/16 workspace needs 16 pages.
      * This temporary 1 MiB cache is released before the durable shutdown. */
+    uint32_t vfs_pages = (uint32_t)((sizeof(struct vfs) + PAGE_SIZE - 1) / PAGE_SIZE);
+    uint32_t vfs_phys = pmm_alloc_contig(vfs_pages);
+    if (!vfs_phys) return false;
+    fault_vfs = (struct vfs *)P2V(vfs_phys);
+    memset(fault_vfs, 0, sizeof(*fault_vfs));
     int err = cache_init(&fault_cache, 1024 * 1024);
-    if (err) return false;
+    if (err) { for (uint32_t i = 0; i < vfs_pages; i++) pmm_free(vfs_phys + i * PAGE_SIZE); fault_vfs = 0; return false; }
     err = fat_mount(&fault_volume, &fault_cache, &fault_disk.dev, 0, fault_disk.dev.capacity, true);
-    vfs_init(&fault_vfs);
-    if (!err) err = vfs_attach(&fault_vfs, 2, &fault_volume);
-    fault_space = (struct px_namespace){ .vfs = &fault_vfs };
+    vfs_init(fault_vfs);
+    if (!err) err = vfs_attach(fault_vfs, 2, &fault_volume);
+    fault_space = (struct px_namespace){ .vfs = fault_vfs };
     memset(&fault_node, 0, sizeof(fault_node));
     fault_node.space = &fault_space; fault_node.volume = &fault_volume; fault_node.kind = PX_FILE;
-    fault_node.linked = true; fault_node.drive = 2; fault_node.generation = fault_vfs.generation[2];
+    fault_node.linked = true; fault_node.drive = 2; fault_node.generation = fault_vfs->generation[2];
     if (!err) err = fat_create(&fault_volume, 2, "fault.bin", 0, &fault_node.entry);
-    vfs_lock(&fault_vfs,vfs_drive_mask(2));
+    vfs_lock(fault_vfs,vfs_drive_mask(2));
     struct file_description d = { .node = &fault_node, .flags = O_RDWR };
     size_t done = 0;
     if (!err) err = file_io_locked(&d, "old", 3, true, false, 0, &done);
@@ -124,7 +133,9 @@ bool f2_files_post_commit_fault(void)
     rec_emit("fd-table", "DATA", "case=post-commit-fault owner=synthetic_block issued_errors=%u count=%u error=%d fsync=%d sticky=%d committed=%u quarantined=%u",
              fault_disk.failures, (unsigned)done, err, sync, again, fault_node.entry.size == 515, fault_disk.dev.quarantined);
     /* Destroy discards only this disposable device's dirty/error state. */
-    vfs_unlock(&fault_vfs); vfs_destroy(&fault_vfs); cache_destroy(&fault_cache);
+    vfs_unlock(fault_vfs); vfs_destroy(fault_vfs); cache_destroy(&fault_cache);
+    for (uint32_t i = 0; i < vfs_pages; i++) pmm_free(vfs_phys + i * PAGE_SIZE);
+    fault_vfs = 0;
     return pass;
 }
 
