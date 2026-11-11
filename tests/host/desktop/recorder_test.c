@@ -285,14 +285,35 @@ static void editing_tests(struct recorder_app *a,const char *folder,const char *
 static void round2_formats(struct recorder_app *a,const char *folder)
 {
     char source[512],path[512];snprintf(source,sizeof(source),"%s/pcm-48000-2-16.wav",folder);
-    const struct rec_wav_format formats[]={{8000,1,4,2},{44100,2,4,2},{8000,1,0,49},{48000,1,0,49}};
-    for(unsigned f=0;f<4;f++) {
+    /* fx-bc-ax9 adds CCITT A-law (6) and u-law (7), mono and stereo. */
+    const struct rec_wav_format formats[]={{8000,1,4,2},{44100,2,4,2},{8000,1,0,49},{48000,1,0,49},{8000,1,8,6},{22050,2,8,7}};
+    for(unsigned f=0;f<6;f++) {
         assert(!recorder_open(a,source));a->save_format=formats[f];
         unsigned count=(unsigned)((uint64_t)a->frames*formats[f].rate/REC_RATE);
         snprintf(path,sizeof(path),"%s/round2-%u-%u.wav",folder,formats[f].tag,formats[f].rate);
         assert(!recorder_save(a,path));assert(!recorder_open(a,path));
         assert(a->file_frames==count && a->file_format.tag==formats[f].tag);
     }
+    /* G.711 imports without fact; decoded samples reach the 48 kHz editing
+     * buffer through the repeat/drop converter, frame for frame. */
+    for(unsigned tag=6;tag<=7;tag++) {
+        snprintf(path,sizeof(path),"%s/g711-%u.wav",folder,tag);
+        assert(!recorder_open(a,path) && a->file_format.tag==tag && a->file_format.bits==8 &&
+               a->file_format.channels==2 && a->file_frames==3001 && a->save_format.tag==1);
+        snprintf(path,sizeof(path),"%s/g711-%u.oracle",folder,tag);
+        FILE *o=fopen(path,"rb");assert(o);int16_t want[2*3001];assert(fread(want,2,2*3001,o)==2*3001);fclose(o);
+        for(unsigned i=0;i<a->frames;i++){unsigned at=(unsigned)((uint64_t)i*11025/48000);
+            assert(a->pcm[2*i]==want[2*at] && a->pcm[2*i+1]==want[2*at+1]);}
+        du_render(a->ui);
+        click(a,REC_PROPERTIES);assert(strstr(a->ui->dialog.text,tag==6 ? "CCITT A-Law" : "CCITT u-Law"));du_dialog_close(a->ui);
+    }
+    snprintf(path,sizeof(path),"%s/g711-odd.wav",folder);assert(recorder_open(a,path)==-EINVAL);
+    /* The format list selects the G.711 tags. */
+    assert(!recorder_open(a,source));
+    event(a,DU_EV_SELECT,REC_BITS,5,NULL);assert(a->save_format.tag==6 && a->save_format.bits==8);
+    event(a,DU_EV_SELECT,REC_BITS,6,NULL);assert(a->save_format.tag==7 && a->save_format.bits==8);
+    assert(du_get(a->ui,REC_BITS)->count==7);
+    event(a,DU_EV_SELECT,REC_BITS,1,NULL);assert(a->save_format.tag==1 && a->save_format.bits==16);
     assert(!recorder_open(a,source));
     for(unsigned n=1919;n<=1921;n++) {
         struct rec_gsm *g=rec_gsm_begin(8000);assert(g);

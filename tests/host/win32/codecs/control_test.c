@@ -139,7 +139,7 @@ int main(void){
     key_make("Software\\Microsoft\\Windows\\CurrentVersion\\Drivers32");key_make("Software\\Microsoft\\Windows NT\\CurrentVersion\\Drivers32");
     RegSetValueExA(11,"msacm.peer",0,1,"peer.acm",9);RegSetValueExA(12,"msacm.peer",0,1,"peer.acm",9);
     RegSetValueExA(11,"vidc.TEST",0,1,"peer.dll",9);RegSetValueExA(11,"msacm.broken",0,1,"missing.dll",12);
-    struct cpc_result *r=run((struct cpc_request){.operation=CPC_LIST});assert(!r->error && r->count==10);
+    struct cpc_result *r=run((struct cpc_request){.operation=CPC_LIST});assert(!r->error && r->count==11); /* fx-bc-ax9: five stock ACM drivers */
     struct cpc_row audio=find(r,"msacm.peer"),video=find(r,"vidc.TEST"),broken=find(r,"msacm.broken");
     assert(audio.kind==CPC_AUDIO && (audio.flags&CPC_NTKEY) && (audio.flags&CPC_CONFIGURABLE) && !strcmp(audio.name,"Authored external audio codec"));
     assert(video.kind==CPC_VIDEO && (video.flags&CPC_CONFIGURABLE) && !strcmp(video.name,"Authored external video codec"));assert(broken.flags&CPC_BROKEN);
@@ -210,7 +210,7 @@ int main(void){
     const char *icm="System\\CurrentControlSet\\Control\\MediaResources\\icm\\vidc.MR98";
     RegCreateKeyExA(0x80000002u,icm,0,0,0,0x20006,0,&key,0);RegSetValueExA(key,"Driver",0,1,"peer.dll",9);
     profile_write("drivers32","vidc.INIV","peer.dll","system.ini");
-    r=run((struct cpc_request){.operation=CPC_LIST});assert(!r->error && r->count==14 && f->manager_foreign==4);
+    r=run((struct cpc_request){.operation=CPC_LIST});assert(!r->error && r->count==15 && f->manager_foreign==4);
     struct cpc_row ini=find(r,"msacm.inia"),mra=find(r,"msacm.media"),mrv=find(r,"vidc.MR98"),iniv=find(r,"vidc.INIV"),other=find(r,"msacm.other");
     assert((ini.flags>>CPC_LEGACY_SHIFT)==4 && (mra.flags>>CPC_LEGACY_SHIFT)==2 && (mrv.flags>>CPC_LEGACY_SHIFT)==3 && (other.flags>>CPC_LEGACY_SHIFT)==5);
     assert(!(ini.flags&CPC_BROKEN) && !(mra.flags&CPC_BROKEN) && !(mrv.flags&CPC_BROKEN) && !(iniv.flags&CPC_BROKEN));
@@ -237,7 +237,7 @@ int main(void){
     /* Distinct legal alias punctuation must never collide through OR32. */
     assert(profile_write("drivers32","msacm.[foo","peer.acm","system.ini"));
     assert(profile_write("drivers32","msacm.{foo","peer.acm","system.ini"));
-    r=run((struct cpc_request){.operation=CPC_LIST});assert(!r->error && r->count==14 && f->manager_foreign==6 && f->quoted_loads>=4 && f->long_loads>=2);
+    r=run((struct cpc_request){.operation=CPC_LIST});assert(!r->error && r->count==15 && f->manager_foreign==6 && f->quoted_loads>=4 && f->long_loads>=2);
     struct cpc_row quoted=find(r,"msacm.qdbl");assert(!(quoted.flags&CPC_BROKEN) && !(find(r,"msacm.qsingle").flags&CPC_BROKEN) && !(find(r,"msacm.qlong").flags&CPC_BROKEN));
     assert(present(r,"msacm.[foo") && present(r,"msacm.{foo"));
     f->fail_profile_writes=1;f->partial_profile_writes=1;assert(run(request(CPC_REMOVE,quoted))->error==5);

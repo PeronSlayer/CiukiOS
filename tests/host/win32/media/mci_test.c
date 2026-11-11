@@ -241,6 +241,28 @@ static void waveaudio(void) {
   oracle_end("msadpcm.pcm", 2, 0, 0);
   pcm_mark("msadpcm full");
   expect("close m", 0, "");
+  /* fx-bc-ax9: CCITT A-law and u-law through the stock G.711 ACM driver */
+  expect("open alaw.wav alias a", 0, "1");
+  expect("status a format tag", 0, "6");
+  expect("status a bitspersample", 0, "8");
+  expect("set a time format samples", 0, "");
+  expect("status a length", 0, "3001");
+  oracle_begin();
+  expect("play a wait", 0, "");
+  oracle_end("alaw.pcm", 2, 0, 0);
+  pcm_mark("alaw full");
+  oracle_begin();
+  expect("play a from 700 to 1900 wait", 0, "");
+  oracle_end("alaw.pcm", 2, 700, 1200);
+  pcm_mark("alaw 700-1900");
+  expect("close a", 0, "");
+  expect("open ulaw.wav alias u", 0, "1");
+  expect("status u format tag", 0, "7");
+  oracle_begin();
+  expect("play u wait", 0, "");
+  oracle_end("ulaw.pcm", 1, 0, 0);
+  pcm_mark("ulaw full");
+  expect("close u", 0, "");
   expect("open tone8.wav alias e", 0, "1");
   expect("play e wait", 0, "");
   pcm_mark("pcm8 stereo 11025");

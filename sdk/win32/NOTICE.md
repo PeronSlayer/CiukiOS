@@ -34,7 +34,9 @@ on SFZero by Steve Folta, under the MIT licence in `audio/tsf/LICENSE`.
 Upstream `tsf.h` Git blob: `a81f25d5ca2e210720d646dec2dbfaeb119acb09`.
 Local changes borrow shared S16 samples, use defined offsetof expressions
 and stream callback signatures, and steal the oldest active voice after
-release-first exhaustion. The surrounding audio facade is original code.
+release-first exhaustion. With `TSF_CIUKI_MODULATORS` (fx-bc-ax9) a channel
+also carries the SoundFont 2.01 default channel-pressure and modulation-wheel
+vibrato depth (sections 8.4.3 and 8.4.4), added to each voice's vibrato LFO. The surrounding audio facade is original code.
 The image must retain this licence as `/system/licenses/TinySoundFont.txt`.
 FluidR3 bank notices are separate; see `assets/audio/soundfonts/README.md`.
 

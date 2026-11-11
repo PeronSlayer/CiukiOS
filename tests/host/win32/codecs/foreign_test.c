@@ -173,13 +173,13 @@ static void *defer_other_thread(void *unused) {
 }
 static uintptr_t global_driver;
 static void priorities(uintptr_t local) {
-  struct enumeration e=enumerate(0);assert(e.count==6 && e.ids[0]==local);
+  struct enumeration e=enumerate(0);assert(e.count==7 && e.ids[0]==local); /* fx-bc-ax9: five stock drivers */
   assert(e.support[0]==0x40000001u);
-  e=enumerate(0x40000000u);assert(e.count==5 && e.ids[0]==49);
-  global_driver=e.ids[4];assert(global_driver!=local && global_driver>49);
+  e=enumerate(0x40000000u);assert(e.count==6 && e.ids[0]==49);
+  global_driver=e.ids[5];assert(global_driver!=local && global_driver>49);
   assert(acmDriverPriority(local,1,0)==CC_NOTSUPPORTED);
-  assert(!acmDriverPriority(local,0,2));e=enumerate(0);assert(e.count==5);
-  e=enumerate(0x80000000u);assert(e.count==6 && e.ids[0]==local && e.support[0]==0xc0000001u);
+  assert(!acmDriverPriority(local,0,2));e=enumerate(0);assert(e.count==6);
+  e=enumerate(0x80000000u);assert(e.count==7 && e.ids[0]==local && e.support[0]==0xc0000001u);
   assert(!acmDriverPriority(local,0,1));
   uintptr_t notify=0;assert(!acmDriverAddA(&notify,0,0x1234,0x4567,4));
   assert(acmDriverPriority(notify,1,0)==CC_NOTSUPPORTED);
@@ -195,7 +195,7 @@ static void priorities(uintptr_t local) {
   assert(!acmDriverPriority(0,0,0x20000) && notifications==1);
   assert(acmDriverPriority(0,0,0x20000)==CC_INVALID);
   assert(!acmDriverPriority(global_driver,UINT32_MAX,0));
-  e=enumerate(0x40000000u);assert(e.ids[4]==global_driver && notifications==2);
+  e=enumerate(0x40000000u);assert(e.ids[5]==global_driver && notifications==2);
   assert(!acmDriverRemove(notify,0));
 }
 struct job {uintptr_t driver,handle;unsigned video;};

@@ -10,8 +10,10 @@ static struct {
   unsigned streams, pending;
 } foreign_handles[32];
 static uint32_t foreign_serial;
-static const uintptr_t builtin_ids[4]={49,17,2,1};
-static uint32_t builtin_priority[4]={1,2,3,4},builtin_disabled[4];
+/* fx-bc-ax9: CCITT G.711 (6) joins the stock drivers. */
+#define BUILTIN_COUNT 5u
+static const uintptr_t builtin_ids[BUILTIN_COUNT]={49,17,2,6,1};
+static uint32_t builtin_priority[BUILTIN_COUNT]={1,2,3,4,5},builtin_disabled[BUILTIN_COUNT];
 static uintptr_t defer_owner;
 static unsigned defer_depth,notify_pending;
 static void external_scan(void);
@@ -60,9 +62,9 @@ static void external_notify(void) {
   }
 }
 /* Dense, real global priority values, including the four stock drivers. */
-static unsigned external_globals(uintptr_t ids[20],uint32_t priorities[20]) {
+static unsigned external_globals(uintptr_t ids[CC_ACM_IDS],uint32_t priorities[CC_ACM_IDS]) {
   unsigned count=0;
-  for(unsigned n=0;n<4;n++){ids[count]=builtin_ids[n];priorities[count++]=builtin_priority[n];}
+  for(unsigned n=0;n<BUILTIN_COUNT;n++){ids[count]=builtin_ids[n];priorities[count++]=builtin_priority[n];}
   for(unsigned n=0;n<16;n++)if(foreign_audio[n].token && foreign_audio[n].proc &&
       !foreign_audio[n].loading && !foreign_audio[n].local) {
     ids[count]=foreign_audio[n].token;priorities[count++]=foreign_audio[n].priority;
@@ -76,16 +78,16 @@ static unsigned external_globals(uintptr_t ids[20],uint32_t priorities[20]) {
 }
 static unsigned external_priority(uintptr_t id) {
   struct cc_external_driver *d=external_id(id);if(d)return d->local ? 0 : d->priority;
-  for(unsigned n=0;n<4;n++)if(id==builtin_ids[n])return builtin_priority[n];
+  for(unsigned n=0;n<BUILTIN_COUNT;n++)if(id==builtin_ids[n])return builtin_priority[n];
   return 0;
 }
 static int external_disabled(uintptr_t id) {
   struct cc_external_driver *d=external_id(id);if(d)return d->disabled!=0;
-  for(unsigned n=0;n<4;n++)if(id==builtin_ids[n])return builtin_disabled[n]!=0;
+  for(unsigned n=0;n<BUILTIN_COUNT;n++)if(id==builtin_ids[n])return builtin_disabled[n]!=0;
   return 1;
 }
 static void external_reorder(uintptr_t id,uint32_t priority) {
-  uintptr_t ids[20];uint32_t priorities[20];unsigned count=external_globals(ids,priorities),from=0;
+  uintptr_t ids[CC_ACM_IDS];uint32_t priorities[CC_ACM_IDS];unsigned count=external_globals(ids,priorities),from=0;
   while(from<count && ids[from]!=id)from++;
   if(from==count)return;
   unsigned to=priority>=count ? count-1 : priority-1;
@@ -95,18 +97,18 @@ static void external_reorder(uintptr_t id,uint32_t priority) {
   for(unsigned n=0;n<count;n++) {
     struct cc_external_driver *d=external_id(ids[n]);
     if(d)d->priority=n+1;
-    else for(unsigned b=0;b<4;b++)if(builtin_ids[b]==ids[n])builtin_priority[b]=n+1;
+    else for(unsigned b=0;b<BUILTIN_COUNT;b++)if(builtin_ids[b]==ids[n])builtin_priority[b]=n+1;
   }
 }
 static void external_normalize(void) {
-  uintptr_t ids[20];uint32_t priorities[20];unsigned count=external_globals(ids,priorities);
+  uintptr_t ids[CC_ACM_IDS];uint32_t priorities[CC_ACM_IDS];unsigned count=external_globals(ids,priorities);
   for(unsigned n=0;n<count;n++) {
     struct cc_external_driver *d=external_id(ids[n]);
     if(d)d->priority=n+1;
-    else for(unsigned b=0;b<4;b++)if(builtin_ids[b]==ids[n])builtin_priority[b]=n+1;
+    else for(unsigned b=0;b<BUILTIN_COUNT;b++)if(builtin_ids[b]==ids[n])builtin_priority[b]=n+1;
   }
 }
-static unsigned external_snapshot(uintptr_t ids[20],uint32_t supports[20],uint32_t flags) {
+static unsigned external_snapshot(uintptr_t ids[CC_ACM_IDS],uint32_t supports[CC_ACM_IDS],uint32_t flags) {
   unsigned count=0;
   if(!(flags&0x40000000u))for(unsigned n=0;n<16;n++) {
     struct cc_external_driver *d=&foreign_audio[n];
@@ -114,7 +116,7 @@ static unsigned external_snapshot(uintptr_t ids[20],uint32_t supports[20],uint32
       ids[count]=d->token;supports[count++]=1|0x40000000u|(d->disabled ? 0x80000000u : 0);
     }
   }
-  uintptr_t global[20];uint32_t priorities[20];unsigned globals=external_globals(global,priorities);
+  uintptr_t global[CC_ACM_IDS];uint32_t priorities[CC_ACM_IDS];unsigned globals=external_globals(global,priorities);
   for(unsigned n=0;n<globals;n++) {
     int disabled=external_disabled(global[n]);if(disabled && !(flags&0x80000000u))continue;
     ids[count]=global[n];supports[count++]=(global[n]==1 ? 2u : 1u)|(disabled ? 0x80000000u : 0);
@@ -122,7 +124,7 @@ static unsigned external_snapshot(uintptr_t ids[20],uint32_t supports[20],uint32
   return count;
 }
 static uintptr_t external_search_next(unsigned index) {
-  uintptr_t ids[20];uint32_t supports[20];external_scan();
+  uintptr_t ids[CC_ACM_IDS];uint32_t supports[CC_ACM_IDS];external_scan();
   unsigned count=external_snapshot(ids,supports,0);return index<count ? ids[index] : 0;
 }
 uintptr_t cc_acm_search_next(unsigned index) {
@@ -134,7 +136,7 @@ int cc_acm_external(uintptr_t id) {
 }
 uintptr_t cc_acm_external_next(unsigned index) {
   CC_GUARD;
-  for(unsigned n=0;n<20;n++) {
+  for(unsigned n=0;n<CC_ACM_IDS;n++) {
     uintptr_t id=external_search_next(n);if(!id)break;
     if(external_id(id) && !index--)return id;
   }
@@ -206,7 +208,7 @@ static void external_registered(const char *name,const char *path) {
     d->token=external_token(4,i,0x40000000u);d->type=CC_FOUR('a','u','d','c');
     for(unsigned n=0;n<259 && name[n];n++)d->registry_alias[n]=(uint8_t)name[n];
     if(!cc_driver_install(d,(uintptr_t)path,0,0))return;
-    uintptr_t ids[20];uint32_t priorities[20];unsigned count=external_globals(ids,priorities);
+    uintptr_t ids[CC_ACM_IDS];uint32_t priorities[CC_ACM_IDS];unsigned count=external_globals(ids,priorities);
     d->priority=count; /* Default after the installed stock drivers. */
     return;
   }
@@ -241,9 +243,9 @@ uint32_t W32API acmDriverPriority(uintptr_t id,uint32_t priority,uint32_t flags)
     return 0;
   }
   external_scan();
-  struct cc_external_driver *d=external_id(id);unsigned builtin=4;
-  for(unsigned n=0;n<4;n++)if(builtin_ids[n]==id)builtin=n;
-  if(!d && builtin==4)return 5;
+  struct cc_external_driver *d=external_id(id);unsigned builtin=BUILTIN_COUNT;
+  for(unsigned n=0;n<BUILTIN_COUNT;n++)if(builtin_ids[n]==id)builtin=n;
+  if(!d && builtin==BUILTIN_COUNT)return 5;
   if(d && d->local && priority)return CC_NOTSUPPORTED;
   uint32_t *disabled=d ? &d->disabled : &builtin_disabled[builtin];
   uint32_t before=*disabled,old=external_priority(id);

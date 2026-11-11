@@ -354,6 +354,86 @@ static void write_file(const char *folder, const char *name, const void *data, s
 }
 static int calls, last_mode; static char last_path[1100];
 static int record(void *host, const char *file, int mode) { (void)host; calls++; last_mode = mode; snprintf(last_path, sizeof(last_path), "%s", file); return 0; }
+/* Screen point of an image pixel, as the Viewer maps the canvas. */
+static void screen_point(struct viewer_app *app,int x,int y,int *sx,int *sy)
+{
+    struct du_rect r=viewer_area(app);int z=app->zoom ? app->zoom : viewer_fit_percent(&app->image,r.w,r.h);
+    int64_t dw=(int64_t)app->image.width*z/100,dh=(int64_t)app->image.height*z/100;
+    int ox=dw<r.w ? r.x+(int)(r.w-dw)/2 : r.x-(int)((int64_t)app->scroll_x*z/100),oy=dh<r.h ? r.y+(int)(r.h-dh)/2 : r.y-(int)((int64_t)app->scroll_y*z/100);
+    *sx=ox+(int)(((int64_t)x*dw+dw/2)/app->image.width);*sy=oy+(int)(((int64_t)y*dh+dh/2)/app->image.height);
+}
+static void pointer(struct du_ui *ui,struct viewer_app *app,int phase,int x,int y)
+{
+    int sx,sy;screen_point(app,x,y,&sx,&sy);
+    viewer_event(ui,&(struct du_event){.type=DU_EV_POINTER,.id=V_IMAGE,.index=phase,.key=1,.x=sx,.y=sy},app);
+}
+/* fx-bc-ax9: Wang annotations written by the independent Python fixture
+ * (tests/host/desktop/wang_fixtures.py): every kind loads, renders, moves,
+ * deletes and saves; kept blocks and the 16-bit page survive. */
+static void wang_tests(const char *scratch,const char *frames,struct viewer_app *app,struct du_ui *ui)
+{
+    char path[1024];snprintf(path,sizeof(path),"%s/tiffs/wang.tif",scratch);
+    assert(!viewer_open(app,path) && app->pages==3 && app->note_count==12);
+    static const unsigned kinds[12]={VIEWER_NOTE_LINE,VIEWER_NOTE_FREEHAND,VIEWER_NOTE_RECT,VIEWER_NOTE_FILLED,VIEWER_NOTE_HIGHLIGHT,
+        VIEWER_NOTE_TEXT,VIEWER_NOTE_STAMP,VIEWER_NOTE_NOTE,VIEWER_NOTE_FOREIGN,VIEWER_NOTE_RECT,VIEWER_NOTE_POLYGON,VIEWER_NOTE_FOREIGN};
+    for(unsigned i=0;i<12;i++)assert(app->notes[i].kind==kinds[i] && app->notes[i].page==(i==11 ? 2u : 0u));
+    struct viewer_annotation *n=app->notes;
+    assert(n[0].x==10 && n[0].y==10 && n[0].x2==40 && n[0].y2==20 && n[0].width==3 && n[0].color==0x0000ff);
+    assert(n[1].points==3 && n[1].point[2]==60 && n[1].point[3]==25 && n[1].width==2);
+    assert(n[2].x==5 && n[2].y==40 && n[2].x2==35 && n[2].y2==60 && n[2].color==0xff0000);
+    assert(n[3].color==0x000080 && n[4].color==0xffff00 && n[4].x==70 && n[4].x2==100);
+    assert(!strcmp(n[5].text,"Typed") && !strcmp(n[6].text,"APPROVED"));
+    assert(n[7].long_text && strlen(n[7].long_text)==300 && n[7].color==0xffff80 && !n[7].color2);
+    assert(n[8].wang_type==2 && n[9].hidden && n[10].points==3 && n[11].raw_page);
+    du_render(ui);at_save(frames,"viewer-wang-marks",ui);
+    /* Select Annotations: click the filled rectangle and drag it. */
+    assert(viewer_hit_annotation(app,50,45)==3 && viewer_hit_annotation(app,103,33)==-1);
+    viewer_event(ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=V_M_SELECT},app);
+    pointer(ui,app,DU_POINTER_DOWN,50,45);assert(app->selected==3);
+    pointer(ui,app,DU_POINTER_MOVE,53,47);pointer(ui,app,DU_POINTER_UP,55,48);
+    struct viewer_annotation *moved=&app->notes[11];
+    assert(app->selected==11 && moved->kind==VIEWER_NOTE_FILLED && moved->x==45 && moved->y==43 && moved->x2==65 && moved->y2==53);
+    assert(app->edited[0]);du_render(ui);at_save(frames,"viewer-wang-selected",ui);
+    /* The Annotation menu, Select Annotations checked, Delete enabled. */
+    assert(app->annotation_items[0].flags&DU_ITEM_CHECKED && !(app->annotation_items[9].flags&DU_ITEM_DISABLED));
+    du_menu_open(ui,2,0);du_render(ui);at_save(frames,"viewer-annotation-menu",ui);du_menu_close(ui);
+    /* Delete the stamp (Del), then draw a freehand line. */
+    int stamp=-1;for(unsigned i=0;i<app->note_count;i++)if(app->notes[i].kind==VIEWER_NOTE_STAMP)stamp=(int)i;
+    app->selected=stamp;viewer_event(ui,&(struct du_event){.type=DU_EV_KEY,.key=DU_KEY_DELETE},app);
+    assert(app->note_count==11 && app->selected==-1);
+    viewer_event(ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=V_M_FREEHAND},app);
+    pointer(ui,app,DU_POINTER_DOWN,20,30);pointer(ui,app,DU_POINTER_MOVE,30,34);pointer(ui,app,DU_POINTER_MOVE,40,30);pointer(ui,app,DU_POINTER_UP,50,36);
+    assert(app->note_count==12 && app->notes[11].kind==VIEWER_NOTE_FREEHAND && app->notes[11].points>=3 && !app->stroke);
+    /* The 16-bit page keeps its block; it is not edited. */
+    assert(!viewer_page(app,2));
+    struct viewer_annotation mark={.kind=VIEWER_NOTE_LINE,.x=0,.y=0,.x2=5,.y2=5,.color=0xff};
+    assert(viewer_add_annotation(app,&mark)==-ENOTSUP && viewer_undo_annotation(app)==-ENOENT);
+    assert(!viewer_page(app,0));
+    snprintf(path,sizeof(path),"%s/tiffs/wang-out.tif",scratch);assert(!viewer_save_document(app,path));
+    assert(!viewer_open(app,path) && app->pages==3 && app->note_count==12);
+    unsigned freehand=0,foreign=0,hidden=0,raw=0;
+    for(unsigned i=0;i<app->note_count;i++) {
+        freehand+=app->notes[i].kind==VIEWER_NOTE_FREEHAND;hidden+=app->notes[i].hidden && !app->notes[i].raw_page;raw+=app->notes[i].raw_page;
+        if(app->notes[i].kind==VIEWER_NOTE_FOREIGN && !app->notes[i].raw_page)
+            for(size_t at=164;at+8<=app->notes[i].wang_size;at++)foreign+=!memcmp(app->notes[i].wang+at,"OiFilNam",8);
+        if(app->notes[i].kind==VIEWER_NOTE_NOTE)assert(app->notes[i].long_text && strlen(app->notes[i].long_text)==300);
+    }
+    assert(freehand==2 && foreign==1 && hidden==1 && raw==1);
+    /* Malformed blocks are refused without leaks; truncation never overreads. */
+    {
+        const uint8_t *blob;size_t size;assert(!viewer_tiff_tag(app->document,app->document_size,0,VIEWER_WANG_TAG,&blob,&size) && size>200);
+        struct viewer_annotation *tmp=calloc(256,sizeof(*tmp));unsigned count=0;assert(tmp);
+        for(size_t cut=0;cut<size;cut+=7) {
+            int e=viewer_wang_read(blob,cut,0,tmp,256,&count);
+            if(!e)for(unsigned i=0;i<count;i++)viewer_note_release(&tmp[i]);
+        }
+        assert(viewer_wang_read(blob,size,0,tmp,3,&count)==-EFBIG && !count);
+        uint8_t *bad=malloc(size);memcpy(bad,blob,size);bad[4]=7;assert(viewer_wang_read(bad,size,0,tmp,256,&count)==-EINVAL);
+        bad[4]=0;assert(viewer_wang_read(bad,size,0,tmp,256,&count)==-ENOTSUP);free(bad);free(tmp);
+    }
+    memset(app->edited,0,sizeof(app->edited));
+    puts("Wang annotations: PASS load, kinds, select/move/delete, freehand, kept blocks, 16-bit page, round trip");
+}
 static void imaging_tests(const char *scratch,const char *frames,struct viewer_app *app,struct du_ui *ui)
 {
     const char *names[]={"raw","packbits","tiff_lzw","orientation-1","orientation-2","orientation-3","orientation-4","orientation-5","orientation-6","orientation-7","orientation-8","large-lzw","bilevel","palette","fax-group3-pattern","fax-group3-white","fax-group3-black","fax-group4-pattern","fax-group4-white","fax-group4-black","fax-tiff_ccitt-pattern","fax-tiff_ccitt-white","fax-tiff_ccitt-black","fax-mixed","fax-mixed-padded","fax-reverse","fax-strips","fax-makeup"};
@@ -374,7 +454,25 @@ static void imaging_tests(const char *scratch,const char *frames,struct viewer_a
         assert(viewer_tiff_page(data,(size_t)len,(unsigned)pages,&(struct viewer_image){0})==-EINVAL);
         free(data);
     }
-    char path[1024];snprintf(path,sizeof(path),"%s/tiffs/raw.tif",scratch);
+    /* fx-bc-ax9: tiled, predictor and JPEG variants listed by the fixture. */
+    char path[1024];snprintf(path,sizeof(path),"%s/tiffs/variants.lst",scratch);
+    FILE *list=fopen(path,"r");assert(list);char variant[128];unsigned variants=0;
+    while(fgets(variant,sizeof(variant),list)) {
+        variant[strcspn(variant,"\n")]=0;if(!variant[0])continue;
+        snprintf(path,sizeof(path),"%s/tiffs/%s.tif",scratch,variant);
+        FILE *f=fopen(path,"rb");assert(f);assert(!fseek(f,0,SEEK_END));long len=ftell(f);assert(len>8 && !fseek(f,0,SEEK_SET));
+        uint8_t *data=malloc((size_t)len);assert(data && fread(data,1,(size_t)len,f)==(size_t)len);assert(!fclose(f));
+        struct viewer_image im;int e=viewer_tiff_page(data,(size_t)len,0,&im);
+        if(e)fprintf(stderr,"TIFF %s error %d\n",variant,e);
+        assert(!e);snprintf(path,sizeof(path),"%s/tiffs/%s-0.png",scratch,variant);
+        assert(!viewer_export(&im,path,VIEWER_PNG,90));viewer_free(&im);
+        /* Truncation anywhere is refused or decodes without overreads. */
+        for(long cut=len/2;cut<len;cut+=len/7+1)if(!viewer_tiff_page(data,(size_t)cut,0,&im))viewer_free(&im);
+        free(data);variants++;
+    }
+    assert(!fclose(list) && variants>=3);
+    printf("TIFF variants decoded: %u\n",variants);
+    snprintf(path,sizeof(path),"%s/tiffs/raw.tif",scratch);
     assert(!viewer_open(app,path) && app->pages==2 && !app->page);
     uint32_t old=app->image.pixels[0];
     struct viewer_annotation mark={.kind=VIEWER_NOTE_LINE,.x=0,.y=0,.x2=10,.y2=0,.color=0xff0000};
@@ -433,8 +531,26 @@ static void imaging_tests(const char *scratch,const char *frames,struct viewer_a
     memset(app->edited,0,sizeof(app->edited));assert(viewer_close(app));
     unsigned notes=app->note_count;assert(notes==3);
     struct viewer_image original;assert(!viewer_tiff_page(app->document,app->document_size,1,&original));
-    assert(!viewer_open(app,path) && app->pages==2 && !app->note_count);
+    /* fx-bc-ax9: TIFF keeps the marks editable (tag 32932) over a clean,
+     * turned raster, as Imaging does. */
+    struct viewer_annotation before[3];memcpy(before,app->notes,sizeof(before));
+    assert(!viewer_open(app,path) && app->pages==2 && app->note_count==3);
+    assert(app->notes[0].kind==VIEWER_NOTE_LINE && app->notes[1].kind==VIEWER_NOTE_RECT && app->notes[2].kind==VIEWER_NOTE_TEXT);
+    for(unsigned i=0;i<3;i++)assert(!app->notes[i].page && !app->notes[i].rotation && app->notes[i].color==before[i].color && !app->notes[i].hidden);
+    assert(app->notes[0].x==before[0].x && app->notes[0].y==before[0].y && app->notes[0].x2==before[0].x2 && app->notes[0].y2==before[0].y2);
+    assert(app->notes[1].x==4 && app->notes[1].y==4 && app->notes[1].x2==90 && app->notes[1].y2==35);
+    assert(!strcmp(app->notes[2].text,"Reviewed") && app->notes[2].x==10 && app->notes[2].y==12);
+    {
+        snprintf(path,sizeof(path),"%s/tiffs/raw.tif",scratch);
+        FILE *f=fopen(path,"rb");assert(f);uint8_t *raw=malloc(1<<20);size_t n=fread(raw,1,1<<20,f);fclose(f);
+        struct viewer_image clean,turned;assert(!viewer_tiff_page(raw,n,0,&turned) && !viewer_rotate(&turned,1));
+        assert(!viewer_tiff_page(app->document,app->document_size,0,&clean));
+        assert(clean.width==turned.width && clean.height==turned.height && !memcmp(clean.pixels,turned.pixels,(size_t)clean.width*clean.height*4));
+        assert(memcmp(app->image.pixels,clean.pixels,(size_t)clean.width*clean.height*4));   /* the view draws the marks */
+        viewer_free(&clean);viewer_free(&turned);free(raw);
+    }
     assert(!viewer_page(app,1) && original.width==app->image.width && original.height==app->image.height && !memcmp(original.pixels,app->image.pixels,(size_t)original.width*original.height*4));viewer_free(&original);
+    wang_tests(scratch,frames,app,ui);
     puts("TIFF imaging: PASS multipage, compression, orientation, annotations, undo, page isolation, toolkit");
 }
 int main(int argc, char **argv)

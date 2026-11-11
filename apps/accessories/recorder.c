@@ -12,13 +12,23 @@ static const unsigned save_rates[]={8000,11025,16000,22050,32000,44100,48000};
 static const char *const rate_names[]={N_("8000 Hz"),N_("11025 Hz"),N_("16000 Hz"),N_("22050 Hz"),N_("32000 Hz"),N_("44100 Hz"),N_("48000 Hz")};
 static const struct du_item channel_items_en[]={{.text={N_("Mono")}},{.text={N_("Stereo")}}};
 static struct du_item channel_items[2];
-static const struct du_item bit_items_en[]={{.text={N_("8-bit PCM")}},{.text={N_("16-bit PCM")}},{.text={N_("IMA ADPCM")}},{.text={N_("MS ADPCM")}},{.text={N_("GSM 6.10")}}};
-static struct du_item bit_items[5];   /* translated copies: the combos keep the pointer */
+/* The Windows 98 ACM formats Sound Recorder offers; A-law and u-law are the
+ * CCITT G.711 codec's (fx-bc-ax9). Index order: see format_tags. */
+static const struct du_item bit_items_en[]={{.text={N_("8-bit PCM")}},{.text={N_("16-bit PCM")}},{.text={N_("IMA ADPCM")}},{.text={N_("MS ADPCM")}},{.text={N_("GSM 6.10")}},
+    {.text={N_("CCITT A-Law")}},{.text={N_("CCITT u-Law")}}};
+#define FORMAT_ITEMS 7u
+static const unsigned format_tags[FORMAT_ITEMS]={1,1,17,2,49,6,7},format_bits[FORMAT_ITEMS]={8,16,4,4,0,8,8};
+static struct du_item bit_items[FORMAT_ITEMS];   /* translated copies: the combos keep the pointer */
+static int format_index(const struct rec_wav_format *f)
+{
+    for (unsigned i=0;i<FORMAT_ITEMS;i++) if (format_tags[i]==f->tag && (f->tag!=1 || format_bits[i]==f->bits)) return (int)i;
+    return 1;
+}
 static void select_format(struct recorder_app *a)
 {
     unsigned selected=7;
     for (unsigned i=0;i<2;i++) channel_items[i].text[0]=_(channel_items_en[i].text[0]);
-    for (unsigned i=0;i<5;i++) bit_items[i].text[0]=_(bit_items_en[i].text[0]);
+    for (unsigned i=0;i<FORMAT_ITEMS;i++) bit_items[i].text[0]=_(bit_items_en[i].text[0]);
     for (unsigned i=0;i<7;i++) {
         a->rate_items[i].text[0]=_(rate_names[i]);
         if (save_rates[i]==a->save_format.rate) selected=i;
@@ -27,7 +37,7 @@ static void select_format(struct recorder_app *a)
     a->rate_items[7].text[0]=a->custom_rate;
     du_combo_set(du_get(a->ui,REC_RATE_CHOICE),a->rate_items,selected==7 ? 8 : 7,(int)selected);
     du_combo_set(du_get(a->ui,REC_CHANNELS),channel_items,2,(int)a->save_format.channels-1);
-    du_combo_set(du_get(a->ui,REC_BITS),bit_items,5,a->save_format.tag==49 ? 4 : a->save_format.tag==2 ? 3 : a->save_format.tag==17 ? 2 : a->save_format.bits==16);
+    du_combo_set(du_get(a->ui,REC_BITS),bit_items,FORMAT_ITEMS,format_index(&a->save_format));
     for (int id=REC_RATE_CHOICE;id<=REC_BITS;id++) du_invalidate(a->ui,du_get(a->ui,id)->box);
 }
 static void show(struct recorder_app *a)
@@ -231,9 +241,9 @@ void recorder_event(struct du_ui *u,const struct du_event *e,void *ctx)
         else if (e->id==REC_RATE_CHOICE && index==7 && du_get(u,REC_RATE_CHOICE)->count==8)
             a->save_format.rate=a->file_format.rate;
         if (e->id==REC_CHANNELS && index<2) a->save_format.channels=index+1;
-        if (e->id==REC_BITS && index<5) {
-            a->save_format.bits=index==4 ? 0 : index>=2 ? 4 : index ? 16 : 8;
-            a->save_format.tag=index==4 ? 49 : index==3 ? 2 : index==2 ? 17 : 1;
+        if (e->id==REC_BITS && index<FORMAT_ITEMS) {
+            a->save_format.bits=format_bits[index];
+            a->save_format.tag=format_tags[index];
             if(index==4) {
                 a->save_format.rate=8000;
                 struct du_widget *rate=du_get(u,REC_RATE_CHOICE);du_combo_set(rate,a->rate_items,rate->count,0);
@@ -316,7 +326,8 @@ void recorder_event(struct du_ui *u,const struct du_event *e,void *ctx)
             char text[512];
             if (a->path[0]) snprintf(text,sizeof(text),
                 _("File: %s\n%s, %u Hz, %s, %u-bit\n%u frames, %u.%03u seconds\nEditing: 48000 Hz, stereo, 16-bit (60 second limit)"),
-                acc_basename(a->path),a->file_format.tag==1 ? "PCM"  /* l10n-ignore */ : a->file_format.tag==17 ? _("IMA ADPCM") : a->file_format.tag==49 ? _("GSM 6.10") : _("Microsoft ADPCM"),
+                acc_basename(a->path),a->file_format.tag==1 ? "PCM"  /* l10n-ignore */ : a->file_format.tag==17 ? _("IMA ADPCM") : a->file_format.tag==49 ? _("GSM 6.10") :
+                a->file_format.tag==6 ? _("CCITT A-Law") : a->file_format.tag==7 ? _("CCITT u-Law") : _("Microsoft ADPCM"),
                 a->file_format.rate,a->file_format.channels==1 ? _("mono") : _("stereo"),
                 a->file_format.bits,a->file_frames,a->file_frames/a->file_format.rate,
                 (unsigned)((uint64_t)(a->file_frames%a->file_format.rate)*1000/a->file_format.rate));

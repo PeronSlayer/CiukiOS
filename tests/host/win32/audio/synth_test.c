@@ -43,7 +43,7 @@ static void source_control_oracle(void) {
   w32_put16(wave->data,4000);w32_put16(wave->data+2,(uint16_t)-4000);
   w32_put16(cd->data,2000);w32_put16(cd->data+2,1000);
   int32_t reference[256];int16_t result[256];
-  wa_synth_reset();phase=0;wa_synth_short(0x7f3c90);render(reference,128);
+  wa_synth_reset();wa_synth_short(0x7f3c90);render(reference,128);
   bool sounding=false;for(unsigned i=0;i<256;i++)sounding|=reference[i]!=0;assert(sounding);
   static const unsigned cases[][6]={{100,100,100,100,100,100},{0,0,100,100,100,100},
       {100,100,0,0,100,100},{100,100,100,100,0,0},{0,100,100,0,25,75},
@@ -55,7 +55,7 @@ static void source_control_oracle(void) {
     assert(!wa_register(&e,&a) && !wa_register(&e,&b));
     for(unsigned line=0;line<3;line++)for(unsigned channel=0;channel<2;channel++)
       e.line_gain[line][channel]=cases[test][line*2+channel];
-    wa_synth_reset();phase=0;wa_synth_short(0x7f3c90);
+    wa_synth_reset();wa_synth_short(0x7f3c90);
     assert(wa_render(&e,result,128)==128);
     for(unsigned i=0;i<128;i++)for(unsigned channel=0;channel<2;channel++) {
       int expected=(channel ? -4000 : 4000)*(int)cases[test][channel]/100+
@@ -132,8 +132,63 @@ int main(int argc, char **argv) {
   assert(tsf_channel_get_pitchrange(synth, 0) == 12);
   wa_synth_short(0x7f7fe0);
   assert(tsf_channel_get_pitchwheel(synth, 0) == 16383);
+  /* fx-bc-ax9: Data Increment/Decrement step the selected RPN. */
+  wa_synth_short(0x0060b0);
+  assert(tsf_channel_get_pitchrange(synth, 0) == 13);
+  wa_synth_short(0x0061b0);
+  wa_synth_short(0x0061b0);
+  assert(tsf_channel_get_pitchrange(synth, 0) == 11);
+  wa_synth_short(0x0060b0);
+  wa_synth_short(0x0264b0); /* RPN 2, coarse tuning */
+  wa_synth_short(0x0060b0);
+  assert(tsf_channel_get_tuning(synth, 0) == 1);
+  wa_synth_short(0x0061b0);
+  assert(tsf_channel_get_tuning(synth, 0) == 0);
+  wa_synth_short(0x0064b0);
+  /* Reset All Controllers follows MIDI RP-015 (FluidSynth
+   * fluid_channel_init_ctrl): pitch bend, pressure, wheel, pedals and
+   * expression reset; volume, pan and the pitch-bend range stay. */
+  wa_synth_short(0x3007b0);
+  wa_synth_short(0x200ab0);
+  wa_synth_short(0x7f40b0);
+  wa_synth_short(0x50d0);
+  wa_synth_short(0x4001b0);
+  assert(synth->channels->channels[0].vibratoCents > 56.6f &&
+         synth->channels->channels[0].vibratoCents < 56.8f); /* 50*80/127 + 50*64/127 */
   wa_synth_short(0x0079b0);
-  assert(bend[0] == 8192 && tsf_channel_get_pitchrange(synth, 0) == 2);
+  assert(bend[0] == 8192 && tsf_channel_get_pitchwheel(synth, 0) == 8192);
+  assert(tsf_channel_get_pitchrange(synth, 0) == 12);
+  assert(synth->channels->channels[0].midiVolume >> 7 == 0x30 &&
+         synth->channels->channels[0].midiPan >> 7 == 0x20 &&
+         synth->channels->channels[0].midiExpression == 16383 &&
+         !synth->channels->channels[0].sustain &&
+         synth->channels->channels[0].midiRPN == 0x3fff &&
+         !modulation[0] && !pressure[0] &&
+         synth->channels->channels[0].vibratoCents == 0.0f);
+  /* SF2.01 8.4.3/8.4.4: channel pressure and CC1 each give up to 50 cents
+   * of vibrato LFO depth on the sounding voices; polyphonic pressure has no
+   * default modulator. */
+  wa_synth_reset();
+  wa_synth_short(0x7f3c90);
+  render(a, 512);
+  wa_synth_reset();
+  wa_synth_short(0x7f3c90);
+  wa_synth_short(0x7f3ca0);
+  render(b, 512);
+  assert(!memcmp(a, b, sizeof(a)));
+  wa_synth_short(0x7fd0);
+  assert(synth->channels->channels[0].vibratoCents == 50.0f);
+  wa_synth_reset();
+  wa_synth_short(0x7f3c90);
+  wa_synth_short(0x7fd0);
+  render(b, 512);
+  assert(memcmp(a, b, sizeof(a)));
+  wa_synth_short(0x7f01b0);
+  assert(synth->channels->channels[0].vibratoCents == 100.0f);
+  /* Mode messages (124-127) turn the channel's notes off. */
+  wa_synth_short(0x007eb0);
+  assert(synth->voices[0].ampenv.segment == TSF_SEGMENT_RELEASE);
+  wa_synth_short(0x007bb0);
   uint8_t reset[] = {0xf0, 0x7e, 0x7f, 9, 1, 0xf7},
           quiet[] = {0xf0, 0x7f, 0x7f, 4, 1, 0, 0, 0xf7};
   assert(!wa_synth_long(quiet, sizeof(quiet)) && master == 0);
@@ -151,11 +206,9 @@ int main(int argc, char **argv) {
   assert(found);
   /* Exact batch invariance of the production synth state. */
   wa_synth_reset();
-  phase = 0;
   wa_synth_short(0x7f3c90);
   render(a, 512);
   wa_synth_reset();
-  phase = 0;
   wa_synth_short(0x7f3c90);
   memset(b, 0, sizeof(b));
   for (unsigned i = 0; i < 512; i++)

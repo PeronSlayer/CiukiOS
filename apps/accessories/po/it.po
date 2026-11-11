@@ -3612,6 +3612,14 @@ msgid "GSM 6.10"
 msgstr "GSM 6.10"
 
 #: apps/accessories/recorder.c
+msgid "CCITT A-Law"
+msgstr "CCITT A-Law"
+
+#: apps/accessories/recorder.c
+msgid "CCITT u-Law"
+msgstr "CCITT u-Law"
+
+#: apps/accessories/recorder.c
 msgid "  (unsaved)"
 msgstr "  (non salvato)"
 
@@ -4142,8 +4150,8 @@ msgid "&Discard"
 msgstr "&Scarta"
 
 #: apps/accessories/viewer_view.c
-msgid "Save the annotations before continuing?\nPNG, BMP and JPEG save the current page. TIFF saves every page.\nThe original document is kept."
-msgstr "Salvare le annotazioni prima di continuare?\nPNG, BMP e JPEG salvano la pagina corrente. TIFF salva tutte le pagine.\nIl documento originale viene conservato."
+msgid "Save the annotations before continuing?\nTIFF saves every page and keeps the annotations editable.\nPNG, BMP and JPEG save the current page with the annotations burned in.\nThe original document is kept."
+msgstr "Salvare le annotazioni prima di continuare?\nTIFF salva tutte le pagine e mantiene le annotazioni modificabili.\nPNG, BMP e JPEG salvano la pagina corrente con le annotazioni incorporate.\nIl documento originale viene conservato."
 
 #: apps/accessories/viewer_view.c
 msgid "The image cannot be shown."
@@ -4282,13 +4290,18 @@ msgstr "&Miniature pagine"
 
 #: apps/accessories/viewer_view.c
 msgctxt "menu:viewer-annotation"
-msgid "&Line"
-msgstr "&Linea"
+msgid "&Select Annotations"
+msgstr "&Seleziona annotazioni"
 
 #: apps/accessories/viewer_view.c
 msgctxt "menu:viewer-annotation"
-msgid "&Rectangle"
-msgstr "&Rettangolo"
+msgid "&Freehand Line"
+msgstr "Linea a &mano libera"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-annotation"
+msgid "&Line"
+msgstr "&Linea"
 
 #: apps/accessories/viewer_view.c
 msgctxt "menu:viewer-annotation"
@@ -4297,8 +4310,33 @@ msgstr "&Evidenzia"
 
 #: apps/accessories/viewer_view.c
 msgctxt "menu:viewer-annotation"
+msgid "&Rectangle"
+msgstr "&Rettangolo"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-annotation"
+msgid "Fille&d Rectangle"
+msgstr "Rettangolo &pieno"
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-annotation"
 msgid "&Text..."
 msgstr "&Testo..."
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-annotation"
+msgid "Attach-a-&Note..."
+msgstr "&Nota..."
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-annotation"
+msgid "Rubber Stam&p..."
+msgstr "Tim&bro..."
+
+#: apps/accessories/viewer_view.c
+msgctxt "menu:viewer-annotation"
+msgid "D&elete Annotation"
+msgstr "El&imina annotazione"
 
 #: apps/accessories/viewer_view.c
 msgctxt "menu:viewer-annotation"
@@ -4454,3 +4492,23 @@ msgstr "Annotazione di testo"
 #: apps/accessories/viewer_view.c
 msgid "Text to place on the page (up to 127 characters)."
 msgstr "Testo da inserire nella pagina (massimo 127 caratteri)."
+
+#: apps/accessories/viewer_view.c
+msgid "Attach-a-Note"
+msgstr "Nota"
+
+#: apps/accessories/viewer_view.c
+msgid "Text of the note (up to 127 characters)."
+msgstr "Testo della nota (fino a 127 caratteri)."
+
+#: apps/accessories/viewer_view.c
+msgid "Rubber Stamp"
+msgstr "Timbro"
+
+#: apps/accessories/viewer_view.c
+msgid "Stamp text (up to 127 characters)."
+msgstr "Testo del timbro (fino a 127 caratteri)."
+
+#: apps/accessories/viewer_view.c
+msgid "Approved"
+msgstr "Approvato"

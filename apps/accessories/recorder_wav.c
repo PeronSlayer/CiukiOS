@@ -75,8 +75,42 @@ static int write_compressed(FILE *file,const int16_t *pcm,unsigned frames,
     *file_frames=count;return 0;
 }
 
+/* fx-bc-ax9: CCITT A-law (6) and u-law (7) through the msg711 conversion,
+ * written with fmt (cbSize 0), fact and data chunks as Sound Recorder does
+ * for every non-PCM format. */
+static int write_g711(FILE *file,const int16_t *pcm,unsigned frames,
+                      const struct rec_wav_format *format,unsigned *file_frames)
+{
+    if (format->rate<8000 || format->rate>REC_RATE || (format->channels!=1 && format->channels!=2) ||
+        format->bits!=8) return -EINVAL;
+    unsigned ch=format->channels,count=(unsigned)((uint64_t)frames*format->rate/REC_RATE),bytes=count*ch;
+    uint8_t h[58]={0};
+    memcpy(h,"RIFF",4); put32(h+4,50+bytes+(bytes&1)); memcpy(h+8,"WAVEfmt ",8); put32(h+16,18);
+    h[20]=(uint8_t)format->tag; h[22]=(uint8_t)ch; put32(h+24,format->rate); put32(h+28,format->rate*ch);
+    h[32]=(uint8_t)ch; h[34]=8;
+    memcpy(h+38,"fact",4); put32(h+42,4); put32(h+46,count); memcpy(h+50,"data",4); put32(h+54,bytes);
+    if (fwrite(h,1,sizeof(h),file)!=sizeof(h)) return -EIO;
+    struct cc_wave linear={.tag=1,.channels=ch,.rate=format->rate,.average=format->rate*ch*2,.align=ch*2,.bits=16},
+        law={.tag=format->tag,.channels=ch,.rate=format->rate,.average=format->rate*ch,.align=ch,.bits=8};
+    uint64_t phase=0; unsigned input=0,done=0;
+    uint8_t raw[2048],encoded[1024];
+    while (done<count) {
+        unsigned take=count-done; if (take>sizeof(raw)/(ch*2)) take=sizeof(raw)/(ch*2);
+        uint32_t used=0,written=0;
+        if (cc_pcm_convert(&editing,&linear,&phase,(const uint8_t *)(pcm+input*2),(frames-input)*4,
+                raw,take*ch*2,&used,&written) || written!=take*ch*2) return -EIO;
+        input+=used/4;
+        if (cc_g711_convert(&linear,&law,raw,written,encoded,sizeof(encoded),&used,&written,0x20) ||
+            used!=take*ch*2 || written!=take*ch || fwrite(encoded,1,written,file)!=written) return -EIO;
+        done+=take;
+    }
+    if ((bytes&1) && fputc(0,file)==EOF) return -EIO;
+    *file_frames=count; return 0;
+}
+
 static unsigned block_frames(const struct cc_wave *f,unsigned bytes)
 {
+    if(f->tag==6 || f->tag==7)return 0; /* a partial G.711 frame is invalid, as for PCM */
     if(f->tag==49)return bytes==65 ? 320 : 0;
     unsigned header=(f->tag==17 ? 4 : 7)*f->channels;
     if (bytes<header) return 0;
@@ -90,18 +124,20 @@ static int read_adpcm(FILE *file,const struct cc_wave *src,uint32_t bytes,
 {
     unsigned samples=0;
     if (cc_wave_validate(src,&samples)) return -EINVAL;
-    uint8_t *raw=malloc(src->align), *decoded=malloc(samples*src->channels*2);
+    /* One-frame G.711 blocks are read 1024 at a time; other blocks singly. */
+    unsigned per_read=src->tag==6 || src->tag==7 ? 1024 : 1;
+    uint8_t *raw=malloc(src->align*per_read), *decoded=malloc(samples*per_read*src->channels*2);
     if (!raw || !decoded) { free(raw); free(decoded); return -ENOMEM; }
     struct cc_wave source_pcm={.tag=1,.channels=src->channels,.rate=src->rate,
         .average=src->rate*src->channels*2,.align=src->channels*2,.bits=16};
     uint64_t phase=0; unsigned done=0,out=0; int error=0;
     uint32_t state[256];cc_gsm_reset(state);
     while (!error && bytes) {
-        unsigned n=bytes<src->align ? bytes : src->align;
+        unsigned n=bytes<src->align*per_read ? bytes : src->align*per_read;
         uint32_t used=0,written=0;
         if (fread(raw,1,n,file)!=n) { error=-EIO; break; }
         int e=src->tag==49 ? cc_gsm_convert(state,src,raw,n,decoded,samples*src->channels*2,&used,&written,0x20) :
-            cc_audio(src,raw,n,decoded,samples*src->channels*2,&used,&written,0x20);
+            cc_audio(src,raw,n,decoded,samples*per_read*src->channels*2,&used,&written,0x20);
         if (e || used!=n) {
             error=-EINVAL; break;
         }
@@ -167,6 +203,8 @@ int rec_wav_read(FILE *file, int16_t **pcm, unsigned *frames,
     }
     if (!have_fmt || !have_data) return -EINVAL;
     const struct cc_wave *encoded=(const struct cc_wave *)encoded_format;
+    /* G.711 frames are fixed-size: many writers omit fact (fx-bc-ax9). */
+    if ((fmt.tag==6 || fmt.tag==7) && !have_fact && encoded->align) { fact=bytes/encoded->align; have_fact=1; }
     struct cc_wave src=wave(&fmt);
     unsigned count;
     if (fmt.tag==1) {
@@ -214,6 +252,7 @@ int rec_wav_write(FILE *file, const int16_t *pcm, unsigned frames,
 {
     if (frames>REC_FRAMES || (frames && !pcm)) return -EINVAL;
     if (format->tag==17 || format->tag==2 || format->tag==49) return write_compressed(file,pcm,frames,format,file_frames);
+    if (format->tag==6 || format->tag==7) return write_g711(file,pcm,frames,format,file_frames);
     if (!valid(format) || format->tag!=1) return -EINVAL;
     struct cc_wave dst=wave(format);
     unsigned count=(unsigned)((uint64_t)frames*format->rate/REC_RATE);

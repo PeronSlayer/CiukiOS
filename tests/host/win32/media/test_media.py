@@ -175,7 +175,8 @@ class Media(unittest.TestCase):
         stdout, trace = self.run_harness(exe, 'mci')
         self.assertIn('PASS MCI', stdout)
         golden(self, 'mci.txt', trace)
-        for name in ('ima.pcm frames=0..6060', 'ima.pcm frames=1000..2000', 'msadpcm.pcm frames=0..3000'):
+        for name in ('ima.pcm frames=0..6060', 'ima.pcm frames=1000..2000', 'msadpcm.pcm frames=0..3000',
+                     'alaw.pcm frames=0..3001', 'alaw.pcm frames=700..1900', 'ulaw.pcm frames=0..3001'):
             self.assertIn('ORACLE ' + name + ' match=1', trace)
         # Independent tempo-map oracle for "play s from 0": every MIDI message
         # fires at its tick's microsecond time, at the mixer rate.
@@ -317,14 +318,15 @@ class Media(unittest.TestCase):
         cb = TagCB(lambda d, p, u, f: seen.append((d, p.contents.tag, f)) or 1)
         lib.acmFormatTagEnumA.argtypes = [H, C.POINTER(Tag), TagCB, H, U]
         self.assertEqual(lib.acmFormatTagEnumA(0, C.byref(Tag(size=72)), cb, 0, 0), 0)
-        self.assertEqual(seen, [(49, 49, 1), (17, 17, 1), (2, 2, 1), (1, 1, 2)])
+        # fx-bc-ax9: the stock CCITT G.711 driver lists A-law (6) and u-law (7).
+        self.assertEqual(seen, [(49, 49, 1), (17, 17, 1), (2, 2, 1), (6, 6, 1), (6, 7, 1), (1, 1, 2)])
         # Every enumerated IMA/MS ADPCM standard format is decodable by the
         # stream API (query open) and describes itself consistently.
         lib.acmFormatEnumA.argtypes = [H, C.POINTER(Fmt), C.CFUNCTYPE(C.c_int, H, C.POINTER(Fmt), H, U), H, U]
         lib.acmStreamOpen.argtypes = [C.POINTER(H), H, P, P, P, H, H, U]
         lib.acmFormatSuggest.argtypes = [H, P, P, U, U]
         FmtCB = C.CFUNCTYPE(C.c_int, H, C.POINTER(Fmt), H, U)
-        for tag, count in ((49, 4), (17, 8), (2, 8), (1, 16)):
+        for tag, count in ((49, 4), (17, 8), (2, 8), (6, 8), (7, 8), (1, 16)):
             found = []
             wave = C.create_string_buffer(64)
             C.memmove(wave, tag.to_bytes(2, 'little'), 2)

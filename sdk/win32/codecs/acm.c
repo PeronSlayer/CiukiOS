@@ -72,8 +72,23 @@ static uint32_t builtin_format_suggest(uintptr_t driver, const struct cc_wave *s
     struct cc_suggest s={sizeof(s),flags,(void *)src,src->tag==1 ? 16 : 18u+src->extra,dst,bytes};
     return (uint32_t)cc_acm_external_message(driver,0x601b,(uintptr_t)&s,0);
   }
-  if (driver && driver != 1 && driver != 2 && driver != 17 && driver != 49)
+  if (driver && !cc_builtin_driver(driver))
     return 5;
+  /* fx-bc-ax9, Wine msg711.c G711_FormatSuggest: 16-bit PCM or either law
+   * to the requested law, at the source rate and channel count. */
+  if (src && dst && (flags & 0x10000) && (dst->tag == 6 || dst->tag == 7) &&
+      (src->tag == 1 || src->tag == 6 || src->tag == 7)) {
+    if (flags & ~0xf0000u || bytes < 18) return CC_INVALID;
+    if ((driver && driver != 6) || cc_wave_validate(src, &(uint32_t){0}) ||
+        (src->tag == 1 && src->bits != 16) || src->tag == dst->tag ||
+        ((flags & 0x20000) && dst->channels != src->channels) ||
+        ((flags & 0x40000) && dst->rate != src->rate) ||
+        ((flags & 0x80000) && dst->bits != 8)) return CC_NOTPOSSIBLE;
+    struct cc_wave w = {dst->tag, src->channels, src->rate, src->rate * src->channels,
+                        src->channels, 8, 0};
+    cc_copy(dst, &w, 18);
+    return 0;
+  }
   if (src && src->tag==1 && dst && (flags&0x10000) && dst->tag==49) {
     if (flags & ~0xf0000u || bytes<20) return CC_INVALID;
     if ((driver && driver!=49) || cc_wave_validate(src,&(uint32_t){0}) ||
@@ -133,7 +148,7 @@ static uint32_t builtin_format_suggest(uintptr_t driver, const struct cc_wave *s
     cc_copy(dst, &w, bytes >= 18 ? 18 : 16);
     return 0;
   }
-  if(driver && src && driver!=src->tag)return CC_NOTPOSSIBLE;
+  if(driver && src && driver!=cc_tag_driver(src->tag))return CC_NOTPOSSIBLE;
   return cc_suggest_format(src, dst, bytes, flags);
 }
 uint32_t W32API acmFormatSuggest(uintptr_t driver,const struct cc_wave *src,
@@ -141,7 +156,7 @@ uint32_t W32API acmFormatSuggest(uintptr_t driver,const struct cc_wave *src,
   CC_GUARD;
   if(!driver && src && dst && bytes>=16 && bytes<=1046) {
     uint8_t work[1046];
-    for(unsigned i=0;i<20;i++) {
+    for(unsigned i=0;i<CC_ACM_IDS;i++) {
       uintptr_t id=external_search_next(i);if(!id)break;
       cc_copy(work,dst,bytes);
       uint32_t e=builtin_format_suggest(id,src,(void *)work,bytes,flags);
@@ -164,7 +179,7 @@ uint32_t W32API acmStreamOpen(uintptr_t *out, uintptr_t driver,
   if (!src || !dst || (!out && !(flags & 1)) || filter || callback ||
       flags & ~5u)
     return CC_INVALID;
-  if(!driver)for(unsigned d=0;d<20;d++) {
+  if(!driver)for(unsigned d=0;d<CC_ACM_IDS;d++) {
     uintptr_t id=external_search_next(d);if(!id)break;
     uint32_t e=acmStreamOpen(out,id,src,dst,filter,callback,instance,flags);
     if(!e)return 0;
@@ -208,11 +223,11 @@ uint32_t W32API acmStreamOpen(uintptr_t *out, uintptr_t driver,
     if (cc_wave_validate(g,&samples) || cc_wave_validate(p,&samples) || p->tag!=1 ||
         p->bits!=16 || p->channels!=1 || p->rate!=g->rate) return CC_NOTPOSSIBLE;
   }
-  int encode = cc_ima_supported(src, dst);
-  if (driver && driver != (gsm ? 49 : encode ? dst->tag : src->tag))
+  int encode = cc_ima_supported(src, dst), g711 = cc_g711_supported(src, dst);
+  if (driver && driver != (g711 ? 6 : gsm ? 49 : encode ? dst->tag : src->tag))
     return 5;
   int convert = pcm_conversion(src, dst);
-  if (!convert && !encode && !gsm && (cc_wave_validate(src, &samples) || dst->tag != 1 ||
+  if (!convert && !encode && !gsm && !g711 && (cc_wave_validate(src, &samples) || dst->tag != 1 ||
       dst->bits != (src->tag == 1 ? src->bits : 16) ||
       dst->channels != src->channels || dst->rate != src->rate ||
       dst->align != dst->channels * (dst->bits / 8)))
@@ -234,7 +249,7 @@ uint32_t W32API acmStreamOpen(uintptr_t *out, uintptr_t driver,
       cc_gsm_reset(s->gsm_state);
       s->dst.extra = 0;
       s->phase = 0;
-      s->convert = gsm ? 3 : encode ? 2 : (uint32_t)convert;
+      s->convert = g711 ? 4 : gsm ? 3 : encode ? 2 : (uint32_t)convert;
       serial = (serial + 1) & 0xffffffu;
       if (!serial)
         serial = 1;
@@ -283,6 +298,9 @@ uint32_t W32API acmStreamSize(uintptr_t h, uint32_t bytes, uint32_t *out,
     if(!e)*out=flags ? z.src : z.dst;
     return e;
   }
+  if (s->convert == 4)
+    return cc_g711_size((const struct cc_wave *)s->format, &s->dst, bytes,
+                        flags, out);
   if (s->convert==3) {
     if (!out || flags>1) return CC_INVALID;
     unsigned unit=((const struct cc_wave *)s->format)->tag==1 ? 640 : 65;
@@ -401,6 +419,10 @@ uint32_t W32API acmStreamConvert(uintptr_t h, struct cc_acm_header *b,
     cc_copy(&completed,header->record.prefix,sizeof(header->record.prefix));
     if(completed.src_used>b->src_len || completed.dst_used>b->dst_len)return CC_ERROR;
     b->src_used=completed.src_used;b->dst_used=completed.dst_used;
+  } else if (s->convert == 4) {
+    result = cc_g711_convert((const struct cc_wave *)s->format, &s->dst, b->src,
+                             b->src_len, b->dst, b->dst_len, &b->src_used,
+                             &b->dst_used, flags);
   } else if (s->convert==3) {
     result=cc_gsm_convert(s->gsm_state,(const struct cc_wave *)s->format,
         b->src,b->src_len,b->dst,b->dst_len,&b->src_used,&b->dst_used,flags);
@@ -430,7 +452,7 @@ uint32_t W32API acmDriverOpen(uintptr_t *out, uintptr_t id, uint32_t flags) {
     return CC_INVALID;
   *out = 0;
   if(external_id(id))return external_open(out,external_id(id));
-  if (id != 1 && id != 17 && id != 2 && id != 49)
+  if (!cc_builtin_driver(id))
     return 5;
   if(external_disabled(id))return 3;
   *out = id;
@@ -445,7 +467,7 @@ uint32_t W32API acmDriverClose(uintptr_t h, uint32_t flags) {
     if(!cc_driver_close(&foreign_handles[external].instance))return 3;
     cc_zero(&foreign_handles[external],sizeof(foreign_handles[external]));return 0;
   }
-  if (h != 1 && h != 17 && h != 2 && h != 49)
+  if (!cc_builtin_driver(h))
     return 5;
   return flags ? CC_INVALID : 0;
 }
@@ -458,7 +480,7 @@ uint32_t W32API acmDriverID(uintptr_t h, uintptr_t *out, uint32_t flags) {
   struct stream *s=lookup(h);
   if(s && s->external){int h=external_handle(s->external);if(h<0)return 33;
     *out=foreign_handles[h].instance.driver->token;return 0;}
-  if (h != 1 && h != 17 && h != 2 && h != 49)
+  if (!cc_builtin_driver(h))
     return 5;
   *out = h;
   return 0;
@@ -470,7 +492,7 @@ uint32_t W32API acmDriverEnum(int(W32API *callback)(uintptr_t, uintptr_t,
   if(!callback)return CC_INVALID;
   if(flags&~0xc0000000u)return 10;
   external_scan();
-  uintptr_t ids[20];uint32_t supports[20];
+  uintptr_t ids[CC_ACM_IDS];uint32_t supports[CC_ACM_IDS];
   unsigned count=external_snapshot(ids,supports,flags);
   for(unsigned n=0;n<count;n++) {
     unsigned depth=cc_suspend();int more=callback(ids[n],user,supports[n]);cc_resume(depth);
@@ -488,6 +510,30 @@ intptr_t cc_acm_driver(uint32_t tag, uint32_t message, uintptr_t p1,
     return 1;
   if (message == 3)
     return tag;
+  /* fx-bc-ax9: the stateless CCITT G.711 driver (Wine msg711.c
+   * G711_DriverProc): open, size and convert; nothing to close or reset. */
+  if (tag == 6 && message >= 0x604c && message <= 0x6052) {
+    if (!s || s->size < sizeof(*s) || !s->src || !s->dst) return CC_INVALID;
+    if (message == 0x604c)
+      return s->filter || s->open & ~1u ? CC_INVALID
+             : cc_g711_supported(s->src, s->dst) ? 0 : CC_NOTPOSSIBLE;
+    if (message == 0x604e) {
+      struct cc_drvsize *z = (void *)p2;
+      if (!z || z->size < sizeof(*z)) return CC_INVALID;
+      return cc_g711_size(s->src, s->dst, z->flags ? z->dst : z->src, z->flags,
+                          z->flags ? &z->src : &z->dst);
+    }
+    if (message == 0x604f) {
+      struct cc_acm_header *b = (void *)p2;
+      uint32_t flags;
+      if (!b || b->size < offsetof(struct cc_acm_header, reserved) + 4)
+        return CC_INVALID;
+      cc_copy(&flags, (const uint8_t *)b + offsetof(struct cc_acm_header, reserved), 4);
+      return cc_g711_convert(s->src, s->dst, b->src, b->src_len, b->dst,
+                             b->dst_len, &b->src_used, &b->dst_used, flags);
+    }
+    return 0;
+  }
   if (tag==49 && message>=0x604c && message<=0x6052) {
     if(!s || s->size<sizeof(*s)) return CC_INVALID;
     if(message==0x604c) return acmStreamOpen(&s->driver,49,s->src,s->dst,s->filter,s->callback,s->instance,s->open);
@@ -526,6 +572,14 @@ intptr_t cc_acm_driver(uint32_t tag, uint32_t message, uintptr_t p1,
     if (!f || f->size < sizeof(*f) || !f->src ||
         f->src_size < (f->src->tag == 1 ? 16u : 18u + f->src->extra))
       return CC_INVALID;
+    if (tag == 6 && f->dst) {
+      uint32_t flags = f->flags;
+      if (!(flags & 0x10000) && f->src->tag == 1 && f->dst_size >= 18) {
+        f->dst->tag = 6; /* msg711.c: PCM suggests A-law */
+        flags |= 0x10000;
+      }
+      return acmFormatSuggest(6, f->src, f->dst, f->dst_size, flags);
+    }
     if ((tag == 17 || tag == 2 || tag==49) && f->src->tag == 1 && f->dst && f->dst_size >= (tag==2 ? 50u : 20u)) {
       if (!(f->flags & 0x10000)) f->dst->tag = (uint16_t)tag;
       return acmFormatSuggest(tag, f->src, f->dst, f->dst_size, f->flags | 0x10000);
@@ -567,7 +621,7 @@ intptr_t W32API acmDriverMessage(uintptr_t h, uint32_t message, uintptr_t p1,
                                  uintptr_t p2) {
   CC_GUARD;
   if(cc_acm_external(h))return cc_acm_external_message(h,message,p1,p2);
-  if (h != 1 && h != 17 && h != 2 && h != 49)
+  if (!cc_builtin_driver(h))
     return 5;
   return cc_acm_driver((uint32_t)h, message, p1, p2);
 }
@@ -599,14 +653,14 @@ uint32_t W32API acmMetrics(uintptr_t driver, uint32_t metric, uint32_t *out) {
     if(metric==50){*out=1046;return 0;}
     return CC_NOTSUPPORTED;
   }
-  if (driver && driver != 1 && driver != 2 && driver != 17 && driver != 49)
+  if (driver && !cc_builtin_driver(driver))
     return 5;
   switch (metric) {
   case 1:
-    *out = driver ? 1 : 4+external_count;
+    *out = driver ? 1 : BUILTIN_COUNT+external_count;
     return 0;
   case 2:
-    *out = driver ? (driver == 1 ? 0 : 1) : 3+external_count;
+    *out = driver ? (driver == 1 ? 0 : 1) : BUILTIN_COUNT-1+external_count;
     return 0;
   case 3:
     *out = driver ? (driver == 1 ? 1 : 0) : 1;
@@ -622,7 +676,7 @@ uint32_t W32API acmMetrics(uintptr_t driver, uint32_t metric, uint32_t *out) {
     *out = 0;
     return 0;
   case 50:
-    *out = driver == 1 ? 18 : 50;
+    *out = driver == 1 || driver == 6 ? 18 : 50;
     return 0;
   case 51:
     *out = 0;

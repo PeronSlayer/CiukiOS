@@ -48,6 +48,29 @@ static void clear_thumbs(struct viewer_app *a)
 { for(unsigned i=0;i<256;i++)viewer_free(&a->thumbs[i]);memset(a->thumb_state,0,sizeof(a->thumb_state)); }
 static void invalidate_thumb(struct viewer_app *a,unsigned page)
 { viewer_free(&a->thumbs[page]);a->thumb_state[page]=0; }
+static void clear_notes(struct viewer_app *a)
+{
+    for(unsigned i=0;i<a->note_count;i++)viewer_note_release(&a->notes[i]);
+    a->note_count=0;a->selected=-1;free(a->stroke);a->stroke=NULL;a->stroke_points=0;
+}
+/* fx-bc-ax9: the Wang annotations of every page (TIFF tag 32932), editable
+ * as Imaging keeps them. A block this Viewer cannot parse (the 16-bit form)
+ * is kept whole and written back unchanged. */
+static void load_notes(struct viewer_app *a)
+{
+    if(!a->document || a->pages<1)return;
+    for(unsigned page=0;page<a->pages;page++) {
+        const uint8_t *data;size_t size;unsigned count=0;
+        if(viewer_tiff_tag(a->document,a->document_size,page,VIEWER_WANG_TAG,&data,&size) || !size)continue;
+        int e=viewer_wang_read(data,size,page,a->notes+a->note_count,256-a->note_count,&count);
+        if(!e) { a->note_count+=count;continue; }
+        if(a->note_count==256)break;
+        struct viewer_annotation *raw=&a->notes[a->note_count];
+        memset(raw,0,sizeof(*raw));raw->page=page;raw->kind=VIEWER_NOTE_FOREIGN;raw->raw_page=1;raw->hidden=1;
+        raw->wang=malloc(size);if(!raw->wang)continue;
+        memcpy(raw->wang,data,size);raw->wang_size=size;a->note_count++;
+    }
+}
 
 struct du_rect viewer_area(const struct viewer_app *a)
 {
@@ -95,7 +118,12 @@ static void status(struct viewer_app *a)
     a->view_items[9].flags=a->loaded && a->page ? 0 : DU_ITEM_DISABLED;
     a->view_items[10].flags=a->loaded && a->page+1<a->pages ? 0 : DU_ITEM_DISABLED;
     a->view_items[11].flags=a->pages>1 ? (a->thumbnails ? DU_ITEM_CHECKED : 0) : DU_ITEM_DISABLED;
-    for(unsigned i=0;i<6;i++)a->annotation_items[i].flags=a->loaded && !a->loading ? 0 : DU_ITEM_DISABLED;
+    for(unsigned i=0;i<12;i++)a->annotation_items[i].flags=a->loaded && !a->loading ? 0 : DU_ITEM_DISABLED;
+    if(a->selected<0)a->annotation_items[9].flags=DU_ITEM_DISABLED;
+    for(unsigned i=0;i<9;i++) {
+        static const int tool[9]={-1,VIEWER_NOTE_FREEHAND,VIEWER_NOTE_LINE,VIEWER_NOTE_HIGHLIGHT,VIEWER_NOTE_RECT,VIEWER_NOTE_FILLED,VIEWER_NOTE_TEXT,VIEWER_NOTE_NOTE,VIEWER_NOTE_STAMP};
+        if(a->annotate==tool[i] && a->loaded)a->annotation_items[i].flags|=DU_ITEM_CHECKED;
+    }
 }
 void viewer_layout(struct viewer_app *a)
 {
@@ -150,7 +178,8 @@ void viewer_poll(struct viewer_app *a)
     viewer_free(&a->image); a->image=l->result.image;
     clear_thumbs(a);
     free(a->document);a->document=l->result.document;a->document_size=l->result.document_size;
-    a->pages=l->result.pages;a->page=0;a->note_count=0;memset(a->page_rotation,0,sizeof(a->page_rotation));
+    clear_notes(a);memcpy(a->notes,l->result.notes,sizeof(a->notes[0])*l->result.note_count);a->note_count=l->result.note_count;
+    a->pages=l->result.pages;a->page=0;memset(a->page_rotation,0,sizeof(a->page_rotation));
     memset(a->edited,0,sizeof(a->edited));
     a->loaded=l->result.loaded; a->zoom=0; a->scroll_x=a->scroll_y=0; a->rotation=0;
     strcpy(a->path,l->result.path); strcpy(a->folder,l->result.folder); strcpy(a->error,l->result.error);
@@ -188,14 +217,20 @@ int viewer_open(struct viewer_app *a, const char *path)
     else for (unsigned i = 0; i < a->count; i++) if (!strcmp(a->names[i], acc_basename(a->path))) a->index = (int)i;
     viewer_free(&a->image); a->loaded = 0; a->zoom = 0; a->scroll_x = a->scroll_y = 0; a->rotation = 0;
     clear_thumbs(a);
-    free(a->document);a->document=NULL;a->document_size=0;a->pages=a->page=a->note_count=0;memset(a->page_rotation,0,sizeof(a->page_rotation));
+    free(a->document);a->document=NULL;a->document_size=0;clear_notes(a);a->pages=a->page=0;memset(a->page_rotation,0,sizeof(a->page_rotation));
     memset(a->edited,0,sizeof(a->edited));
     if (err) {
         snprintf(a->error, sizeof(a->error), "%.80s: %s", acc_basename(path),
                  err == -EINVAL ? _("not a supported image (PNG, JPEG, BMP, GIF)") : err == -EFBIG ? _("the image is too large") :
                  err == -ENOMEM ? _("not enough memory") : err == -ENOENT ? _("the file was not found") : _("the file could not be read"));
         free(data);
-    } else { a->image = image; a->document=data;a->document_size=size;a->pages=pages;a->loaded = 1; a->error[0] = 0; du_recent_add(path); }
+    } else {
+        a->image = image; a->document=data;a->document_size=size;a->pages=pages;a->loaded = 1; a->error[0] = 0; du_recent_add(path);
+        if(!strcmp(image.format,"TIFF")) {
+            load_notes(a);
+            for(unsigned i=0;i<a->note_count;i++)if(!a->notes[i].page && !a->notes[i].hidden) { (void)viewer_page(a,0);break; }
+        }
+    }
     if (a->ui) { du_invalidate(a->ui,viewer_area(a)); status(a); }
     return err;
 }
@@ -255,40 +290,134 @@ static void zoom(struct viewer_app *a, int z)
     a->scroll_x = cx - (int)((int64_t)r.w * 50 / nz); a->scroll_y = cy - (int)((int64_t)r.h * 50 / nz);
     clamp_scroll(a); du_invalidate(a->ui,viewer_area(a)); status(a);
 }
+/* Line pixels of a mark: a width x width square per step; a highlighter
+ * keeps only the ink's channels of what is below (a transparent marker). */
+static void note_dot(struct du_canvas *c,int x,int y,unsigned width,uint32_t color,unsigned highlight)
+{
+    int half=(int)(width ? width : 1)/2;
+    struct du_rect r=du_intersection(c->clip,(struct du_rect){x-half,y-half,(int)(width ? width : 1),(int)(width ? width : 1)});
+    for(int py=r.y;py<r.y+r.h;py++)for(int px=r.x;px<r.x+r.w;px++) {
+        uint32_t *p=&c->pixels[(size_t)py*c->width+px];*p=highlight ? *p&color : color;
+    }
+}
+static void note_line(struct du_canvas *c,int x0,int y0,int x1,int y1,unsigned width,uint32_t color,unsigned highlight)
+{
+    int dx=abs(x1-x0),dy=-abs(y1-y0),sx=x0<x1 ? 1 : -1,sy=y0<y1 ? 1 : -1,err=dx+dy;
+    for(unsigned guard=0;guard<(1u<<15);guard++) {
+        note_dot(c,x0,y0,width,color,highlight);
+        if(x0==x1 && y0==y1)break;
+        int e2=2*err;if(e2>=dy) { err+=dy;x0+=sx; }if(e2<=dx) { err+=dx;y0+=sy; }
+    }
+}
+/* Even-odd scanline fill of a closed polygon (pixel centres). */
+static void note_polygon_fill(struct du_canvas *c,const int32_t *p,unsigned n,uint32_t color,unsigned highlight)
+{
+    int top=p[1],bottom=p[1];
+    for(unsigned i=1;i<n;i++) { if(p[2*i+1]<top)top=p[2*i+1];if(p[2*i+1]>bottom)bottom=p[2*i+1]; }
+    if(top<c->clip.y)top=c->clip.y;if(bottom>=c->clip.y+c->clip.h)bottom=c->clip.y+c->clip.h-1;
+    int *cross=malloc(sizeof(int)*(n+1));if(!cross)return;
+    for(int y=top;y<=bottom;y++) {
+        unsigned k=0;
+        for(unsigned i=0;i<n;i++) {
+            int x0=p[2*i],y0=p[2*i+1],x1=p[2*((i+1)%n)],y1=p[2*((i+1)%n)+1];
+            if((y0<=y && y1>y) || (y1<=y && y0>y))cross[k++]=x0+(int)((int64_t)(y-y0)*(x1-x0)/(y1-y0));
+        }
+        for(unsigned i=1;i<k;i++)for(unsigned j=i;j && cross[j-1]>cross[j];j--) { int t=cross[j];cross[j]=cross[j-1];cross[j-1]=t; }
+        for(unsigned i=0;i+1<k;i+=2) {
+            int from=cross[i]<c->clip.x ? c->clip.x : cross[i],to=cross[i+1]>=c->clip.x+c->clip.w ? c->clip.x+c->clip.w-1 : cross[i+1];
+            for(int x=from;x<=to;x++) { uint32_t *q=&c->pixels[(size_t)y*c->width+x];*q=highlight ? *q&color : color; }
+        }
+    }
+    free(cross);
+}
 static void paint_annotation(struct viewer_image *image,const struct viewer_annotation *n)
 {
     struct du_canvas c={.pixels=image->pixels,.width=image->width,.height=image->height,
         .clip={0,0,image->width,image->height}};
+    if(n->hidden || n->kind==VIEWER_NOTE_FOREIGN)return;
     int left=n->x<n->x2 ? n->x : n->x2,top=n->y<n->y2 ? n->y : n->y2;
     int w=abs(n->x2-n->x)+1,h=abs(n->y2-n->y)+1;
-    if(n->kind==VIEWER_NOTE_LINE)acc_line(&c,n->x,n->y,n->x2,n->y2,n->color);
-    else if(n->kind==VIEWER_NOTE_RECT)du_outline(&c,(struct du_rect){left,top,w,h},n->color);
-    else if(n->kind==VIEWER_NOTE_TEXT)du_text(&c,n->x,n->y,n->text,n->color);
-    else if(n->kind==VIEWER_NOTE_HIGHLIGHT) {
-        struct du_rect r=du_intersection(c.clip,(struct du_rect){left,top,w,h});
-        for(int y=r.y;y<r.y+r.h;y++)for(int x=r.x;x<r.x+r.w;x++)c.pixels[(size_t)y*c.width+x]&=n->color;
+    struct du_rect box=du_intersection(c.clip,(struct du_rect){left,top,w,h});
+    const char *text=viewer_note_text(n);
+    switch(n->kind) {
+    case VIEWER_NOTE_LINE:
+        if(n->width<2 && !n->highlight)acc_line(&c,n->x,n->y,n->x2,n->y2,n->color);
+        else note_line(&c,n->x,n->y,n->x2,n->y2,n->width,n->color,n->highlight);
+        break;
+    case VIEWER_NOTE_RECT:
+        if(n->width<2 && !n->highlight)du_outline(&c,(struct du_rect){left,top,w,h},n->color);
+        else { note_line(&c,left,top,left+w-1,top,n->width,n->color,n->highlight);note_line(&c,left+w-1,top,left+w-1,top+h-1,n->width,n->color,n->highlight);
+               note_line(&c,left+w-1,top+h-1,left,top+h-1,n->width,n->color,n->highlight);note_line(&c,left,top+h-1,left,top,n->width,n->color,n->highlight); }
+        break;
+    case VIEWER_NOTE_HIGHLIGHT: case VIEWER_NOTE_FILLED:
+        for(int y=box.y;y<box.y+box.h;y++)for(int x=box.x;x<box.x+box.w;x++) {
+            uint32_t *p=&c.pixels[(size_t)y*c.width+x];*p=n->kind==VIEWER_NOTE_HIGHLIGHT || n->highlight ? *p&n->color : n->color;
+        }
+        break;
+    case VIEWER_NOTE_FREEHAND: case VIEWER_NOTE_POLYGON:
+        for(unsigned i=0;i+1<n->points;i++)note_line(&c,n->point[2*i],n->point[2*i+1],n->point[2*i+2],n->point[2*i+3],n->width,n->color,n->highlight);
+        if(n->kind==VIEWER_NOTE_POLYGON && n->points>2)note_line(&c,n->point[2*n->points-2],n->point[2*n->points-1],n->point[0],n->point[1],n->width,n->color,n->highlight);
+        if(n->points==1)note_dot(&c,n->point[0],n->point[1],n->width,n->color,n->highlight);
+        break;
+    case VIEWER_NOTE_FILLED_POLYGON:
+        if(n->points>2)note_polygon_fill(&c,n->point,n->points,n->color,n->highlight);
+        break;
+    case VIEWER_NOTE_NOTE:
+        /* Attach-a-Note: the note colour behind its text colour. */
+        du_fill(&c,box,n->color);
+        c.clip=box;du_text_wrap(&c,(struct du_rect){left+2,top+2,w-4,h-4},text,n->color2);
+        break;
+    case VIEWER_NOTE_TEXT: case VIEWER_NOTE_STAMP:
+        /* A stamp is one line from its corner; typed text wraps in its box. */
+        if(n->kind==VIEWER_NOTE_STAMP || (n->x2==n->x && n->y2==n->y))du_text(&c,left,top,text,n->color);
+        else { c.clip=box;du_text_wrap(&c,(struct du_rect){left,top,w,h},text,n->color); }
+        break;
+    default: break;
     }
 }
-int viewer_page(struct viewer_app *a,unsigned page)
+/* The page as stored, turned to its view rotation, with or without its
+ * annotations (Imaging keeps them apart from the image data in TIFF). */
+static int render_page(const struct viewer_app *a,unsigned page,int notes,struct viewer_image *out,int *base_w,int *base_h)
 {
-    if(!a->loaded || a->loading || page>=a->pages || !a->document)return -EINVAL;
     struct viewer_image im;int e=a->pages>1 ? viewer_tiff_page(a->document,a->document_size,page,&im) : viewer_decode(a->document,a->document_size,a->path,&im);
+    if(e)return e;
+    if(base_w) { *base_w=im.width;*base_h=im.height; }
     unsigned rotation=0;
-    for(unsigned i=0;!e && i<a->note_count;i++)if(a->notes[i].page==page) {
+    for(unsigned i=0;notes && !e && i<a->note_count;i++)if(a->notes[i].page==page && !a->notes[i].hidden && a->notes[i].kind!=VIEWER_NOTE_FOREIGN) {
         e=viewer_rotate(&im,(int)a->notes[i].rotation-(int)rotation);
         rotation=a->notes[i].rotation;if(!e)paint_annotation(&im,&a->notes[i]);
     }
     if(!e)e=viewer_rotate(&im,(int)a->page_rotation[page]-(int)rotation);
     if(e) { viewer_free(&im);return e; }
+    *out=im;return 0;
+}
+int viewer_page(struct viewer_app *a,unsigned page)
+{
+    if(!a->loaded || a->loading || page>=a->pages || !a->document)return -EINVAL;
+    struct viewer_image im;int e=render_page(a,page,1,&im,NULL,NULL);
+    if(e)return e;
+    if(page!=a->page)a->selected=-1;
     viewer_free(&a->image);a->image=im;a->page=page;a->rotation=(int)a->page_rotation[page];a->scroll_x=a->scroll_y=0;
     if(a->ui) { du_invalidate(a->ui,(struct du_rect){0,0,a->ui->canvas.width,a->ui->canvas.height});status(a); }
     return 0;
 }
+static int page_locked(const struct viewer_app *a,unsigned page)
+{
+    for(unsigned i=0;i<a->note_count;i++)if(a->notes[i].page==page && a->notes[i].raw_page)return 1;
+    return 0;
+}
 int viewer_add_annotation(struct viewer_app *a,const struct viewer_annotation *note)
 {
-    if(!a->loaded || a->loading || a->note_count==256 || note->kind<VIEWER_NOTE_LINE || note->kind>VIEWER_NOTE_TEXT)return -EINVAL;
+    if(!a->loaded || a->loading || a->note_count==256 || note->kind<VIEWER_NOTE_LINE || note->kind>VIEWER_NOTE_FILLED_POLYGON)return -EINVAL;
     if(note->x<0 || note->y<0 || note->x>=a->image.width || note->y>=a->image.height || note->x2<0 || note->y2<0 || note->x2>=a->image.width || note->y2>=a->image.height || !memchr(note->text,0,sizeof(note->text)))return -EINVAL;
-    struct viewer_annotation n=*note;n.page=a->page;n.rotation=(unsigned)a->rotation;
+    int points=note->kind==VIEWER_NOTE_FREEHAND || note->kind==VIEWER_NOTE_POLYGON || note->kind==VIEWER_NOTE_FILLED_POLYGON;
+    if(points!=(note->points>0) || note->points>VIEWER_NOTE_POINTS || (note->points && !note->point) || note->raw_page || note->wang_size)return -EINVAL;
+    for(unsigned i=0;i<note->points;i++)
+        if(note->point[2*i]<0 || note->point[2*i+1]<0 || note->point[2*i]>=a->image.width || note->point[2*i+1]>=a->image.height)return -EINVAL;
+    if(note->long_text && strlen(note->long_text)>=VIEWER_NOTE_TEXT_MAX)return -EINVAL;
+    if(page_locked(a,a->page))return -ENOTSUP;
+    struct viewer_annotation n;int e=viewer_note_copy(&n,note);if(e)return e;
+    n.page=a->page;n.rotation=(unsigned)a->rotation;
     a->notes[a->note_count++]=n;paint_annotation(&a->image,&n);
     a->edited[a->page]=1;
     invalidate_thumb(a,a->page);
@@ -296,30 +425,80 @@ int viewer_add_annotation(struct viewer_app *a,const struct viewer_annotation *n
 }
 int viewer_undo_annotation(struct viewer_app *a)
 {
-    unsigned i=a->note_count;while(i && a->notes[i-1].page!=a->page)i--;
+    unsigned i=a->note_count;while(i && (a->notes[i-1].page!=a->page || a->notes[i-1].raw_page))i--;
     if(!i)return -ENOENT;
-    struct viewer_annotation saved=a->notes[i-1];
-    memmove(a->notes+i-1,a->notes+i,(a->note_count-i)*sizeof(saved));a->note_count--;
+    return viewer_delete_annotation(a,i-1);
+}
+int viewer_delete_annotation(struct viewer_app *a,unsigned index)
+{
+    if(index>=a->note_count || a->notes[index].page!=a->page || a->notes[index].raw_page)return -EINVAL;
+    struct viewer_annotation saved=a->notes[index];
+    memmove(a->notes+index,a->notes+index+1,(a->note_count-index-1)*sizeof(saved));a->note_count--;
     int e=viewer_page(a,a->page);
-    if(!e) { a->edited[a->page]=1;invalidate_thumb(a,a->page); }
-    if(e) { memmove(a->notes+i,a->notes+i-1,(a->note_count-i+1)*sizeof(saved));a->notes[i-1]=saved;a->note_count++; }
+    if(!e) { viewer_note_release(&saved);a->edited[a->page]=1;invalidate_thumb(a,a->page);a->selected=-1; }
+    else { memmove(a->notes+index+1,a->notes+index,(a->note_count-index)*sizeof(saved));a->notes[index]=saved;a->note_count++; }
     return e;
 }
-static int document_page(void *ctx,unsigned page,struct viewer_image *out)
+/* The note's frame size: the page as stored, turned by the note rotation. */
+static void note_frame(const struct viewer_app *a,const struct viewer_annotation *n,int *w,int *h)
 {
-    struct viewer_app *a=ctx;int e=viewer_page(a,page);if(e)return e;
-    *out=a->image;memset(&a->image,0,sizeof(a->image));return 0;
+    int pw=a->rotation&1 ? a->image.height : a->image.width,ph=a->rotation&1 ? a->image.width : a->image.height;
+    *w=n->rotation&1 ? ph : pw;*h=n->rotation&1 ? pw : ph;
+}
+int viewer_hit_annotation(const struct viewer_app *a,int x,int y)
+{
+    for(unsigned i=a->note_count;i--;) {
+        const struct viewer_annotation *n=&a->notes[i];
+        if(n->page!=a->page || n->hidden || n->raw_page)continue;
+        struct viewer_annotation probe=*n;probe.point=NULL;probe.points=0;
+        int32_t corner[4];int l,t,r,b;
+        viewer_note_bounds(n,&l,&t,&r,&b);
+        if(n->kind==VIEWER_NOTE_TEXT && n->x2==n->x && n->y2==n->y) { r=l+du_text_width(viewer_note_text(n));b=t+DU_ROW; }
+        int w,h;note_frame(a,n,&w,&h);
+        corner[0]=l;corner[1]=t;corner[2]=r;corner[3]=b;
+        probe.kind=VIEWER_NOTE_RECT;probe.x=corner[0];probe.y=corner[1];probe.x2=corner[2];probe.y2=corner[3];
+        viewer_note_turn(&probe,(int)a->rotation-(int)n->rotation,w,h);
+        int pad=(int)(n->width>3 ? n->width : 3);
+        if(x>=probe.x-pad && x<=probe.x2+pad && y>=probe.y-pad && y<=probe.y2+pad)return (int)i;
+    }
+    return -1;
+}
+int viewer_move_annotation(struct viewer_app *a,unsigned index,int dx,int dy)
+{
+    if(index>=a->note_count || a->notes[index].page!=a->page || a->notes[index].raw_page)return -EINVAL;
+    struct viewer_annotation *n=&a->notes[index],saved;
+    int e=viewer_note_copy(&saved,n);if(e)return e;
+    int w,h;note_frame(a,n,&w,&h);
+    viewer_note_turn(n,(int)a->rotation-(int)n->rotation,w,h);   /* edit in the view's frame */
+    viewer_note_move(n,dx,dy);
+    /* A selected mark moves on the page, as Select Annotations drags it. */
+    int l,t,r,b;viewer_note_bounds(n,&l,&t,&r,&b);
+    if(r<0 || b<0 || l>=a->image.width || t>=a->image.height) e=-ERANGE;
+    if(!e) {
+        /* Keep paint order: a turned note joins the end, as the last edit. */
+        struct viewer_annotation moved=*n;
+        memmove(a->notes+index,a->notes+index+1,(a->note_count-index-1)*sizeof(moved));a->notes[a->note_count-1]=moved;
+        e=viewer_page(a,a->page);
+        if(e) { memmove(a->notes+index+1,a->notes+index,(a->note_count-index-1)*sizeof(moved));a->notes[index]=moved; }
+        else { a->selected=(int)a->note_count-1;viewer_note_release(&saved);a->edited[a->page]=1;invalidate_thumb(a,a->page);return 0; }
+    }
+    viewer_note_release(&a->notes[index]);a->notes[index]=saved;return e;
 }
 void viewer_print_release(void *ctx)
 {
     struct viewer_app *a=ctx;
-    if(a) { free(a->document);viewer_free(&a->image);free(a); }
+    if(a) { free(a->document);viewer_free(&a->image);for(unsigned i=0;i<a->note_count;i++)viewer_note_release(&a->notes[i]);free(a); }
 }
 void *viewer_print_snapshot(const struct viewer_app *a)
 {
     if(!a->loaded || a->loading) { errno=EINVAL;return NULL; }
     struct viewer_app *copy=malloc(sizeof(*copy));if(!copy)return NULL;
     *copy=*a;copy->ui=NULL;copy->document=NULL;memset(&copy->image,0,sizeof(copy->image));
+    copy->stroke=NULL;copy->stroke_points=0;
+    /* The snapshot owns its annotations: the document may change meanwhile. */
+    for(unsigned i=0;i<a->note_count;i++)if(viewer_note_copy(&copy->notes[i],&a->notes[i])) {
+        copy->note_count=i;copy->document=NULL;viewer_print_release(copy);return NULL;
+    }
     if(a->document) {
         copy->document=malloc(a->document_size);
         if(copy->document)memcpy(copy->document,a->document,a->document_size);
@@ -375,14 +554,35 @@ int viewer_print_render(void *ctx,FILE *f,unsigned driver,const struct cp_page *
     if(driver==CP_POSTSCRIPT)fputs("%%EOF\n",f);
     return ferror(f) ? (errno=EIO,-1) : 0;
 }
+/* fx-bc-ax9: TIFF keeps the annotations editable, as Imaging does: each
+ * page's raster without marks (turned as viewed) and its marks in tag 32932,
+ * in that raster's coordinates. Other formats burn the marks in. */
+struct save_work { const struct viewer_app *a;int base_w,base_h; };
+static int save_page(void *ctx,unsigned page,struct viewer_image *out)
+{ struct save_work *w=ctx;return render_page(w->a,page,0,out,&w->base_w,&w->base_h); }
+static int save_notes(void *ctx,unsigned page,uint8_t **blob,size_t *size)
+{
+    struct save_work *w=ctx;const struct viewer_app *a=w->a;
+    struct viewer_annotation *marks=calloc(256,sizeof(*marks));if(!marks)return -ENOMEM;
+    unsigned count=0;int e=0;
+    for(unsigned i=0;!e && i<a->note_count;i++)if(a->notes[i].page==page) {
+        e=viewer_note_copy(&marks[count],&a->notes[i]);if(e)break;
+        struct viewer_annotation *n=&marks[count++];
+        if(!n->raw_page) {
+            int fw=n->rotation&1 ? w->base_h : w->base_w,fh=n->rotation&1 ? w->base_w : w->base_h;
+            viewer_note_turn(n,(int)a->page_rotation[page]-(int)n->rotation,fw,fh);
+        }
+    }
+    if(!e)e=viewer_wang_write(marks,count,page,blob,size);
+    for(unsigned i=0;i<count;i++)viewer_note_release(&marks[i]);
+    free(marks);return e;
+}
 int viewer_save_document(struct viewer_app *a,const char *path)
 {
     if(!a->loaded || a->loading)return -EINVAL;
     if(!a->document)return viewer_export(&a->image,path,VIEWER_TIFF,90);
-    struct viewer_app *work=malloc(sizeof(*work));if(!work)return -ENOMEM;
-    *work=*a;work->ui=NULL;memset(&work->image,0,sizeof(work->image));
-    int e=viewer_export_pages(path,a->pages,document_page,work);
-    viewer_free(&work->image);free(work);return e;
+    struct save_work work={a,0,0};
+    return viewer_export_pages_wang(path,a->pages,save_page,save_notes,&work);
 }
 int viewer_close(struct viewer_app *a)
 {
@@ -390,7 +590,7 @@ int viewer_close(struct viewer_app *a)
     for(unsigned i=0;i<a->pages;i++)if(a->edited[i]) {
         if(!a->ui->dialog.kind) {
             const char *choices[]={C_("dialog:viewer-changes","Save &As..."),C_("dialog:viewer-changes","&Discard"),_("Cancel")};
-            du_message(a->ui,V_D_CHANGES,_("Image Viewer"),_("Save the annotations before continuing?\nPNG, BMP and JPEG save the current page. TIFF saves every page.\nThe original document is kept."),DU_DLG_ICON_QUESTION,choices,3,0,2);
+            du_message(a->ui,V_D_CHANGES,_("Image Viewer"),_("Save the annotations before continuing?\nTIFF saves every page and keeps the annotations editable.\nPNG, BMP and JPEG save the current page with the annotations burned in.\nThe original document is kept."),DU_DLG_ICON_QUESTION,choices,3,0,2);
         }
         return 0;
     }
@@ -425,7 +625,29 @@ void viewer_paint(struct du_ui *u, void *user)
     du_fill(c, area, AREA_BG);
     struct du_rect saved=c->clip;
     c->clip = du_intersection(saved,area);
-    if (a->loaded) viewer_blit(c, area, &a->image, effective_zoom(a), a->scroll_x, a->scroll_y);
+    if (a->loaded) {
+        viewer_blit(c, area, &a->image, effective_zoom(a), a->scroll_x, a->scroll_y);
+        /* The selected mark's bounds, dotted, as Select Annotations shows it. */
+        if (a->selected >= 0 && (unsigned)a->selected < a->note_count && a->notes[a->selected].page == a->page) {
+            const struct viewer_annotation *n = &a->notes[a->selected];
+            struct viewer_annotation probe = *n; probe.point = NULL; probe.points = 0; probe.kind = VIEWER_NOTE_RECT;
+            viewer_note_bounds(n, &probe.x, &probe.y, &probe.x2, &probe.y2);
+            if ((n->kind == VIEWER_NOTE_TEXT || n->kind == VIEWER_NOTE_STAMP) && n->x2 == n->x && n->y2 == n->y) {
+                probe.x2 = probe.x + du_text_width(viewer_note_text(n)); probe.y2 = probe.y + DU_ROW;
+            }
+            int pw = a->rotation & 1 ? a->image.height : a->image.width, ph = a->rotation & 1 ? a->image.width : a->image.height;
+            viewer_note_turn(&probe, a->rotation - (int)n->rotation, n->rotation & 1 ? ph : pw, n->rotation & 1 ? pw : ph);
+            int z = effective_zoom(a);
+            int64_t dw = (int64_t)a->image.width * z / 100, dh = (int64_t)a->image.height * z / 100;
+            if (dw < 1) dw = 1;
+            if (dh < 1) dh = 1;
+            int ox = dw < area.w ? area.x + (int)(area.w - dw) / 2 : area.x - (int)((int64_t)a->scroll_x * z / 100);
+            int oy = dh < area.h ? area.y + (int)(area.h - dh) / 2 : area.y - (int)((int64_t)a->scroll_y * z / 100);
+            int x0 = ox + (int)((int64_t)probe.x * dw / a->image.width) - 2, y0 = oy + (int)((int64_t)probe.y * dh / a->image.height) - 2;
+            int x1 = ox + (int)((int64_t)(probe.x2 + 1) * dw / a->image.width) + 2, y1 = oy + (int)((int64_t)(probe.y2 + 1) * dh / a->image.height) + 2;
+            du_dotted(c, (struct du_rect){x0, y0, x1 - x0, y1 - y0});
+        }
+    }
     else {
         const char *line1 = a->error[0] ? _("The image cannot be shown.") : _("CiukiOS Image Viewer");
         const char *line2 = a->error[0] ? a->error : _("PNG, JPEG, BMP and GIF pictures");
@@ -471,7 +693,7 @@ int viewer_acquire(struct viewer_app *a)
     if(!e) {
         viewer_free(&a->image);clear_thumbs(a);free(a->document);
         a->image=image;a->document=data;a->document_size=bytes;a->loaded=1;
-        a->pages=pages;a->page=a->note_count=0;a->rotation=a->zoom=a->scroll_x=a->scroll_y=0;
+        clear_notes(a);a->pages=pages;a->page=0;a->rotation=a->zoom=a->scroll_x=a->scroll_y=0;
         memset(a->page_rotation,0,sizeof(a->page_rotation));memset(a->edited,0,sizeof(a->edited));a->edited[0]=1;
         strcpy(a->path,_("Untitled Scan"));strcpy(a->names[0],_("Untitled Scan"));
         a->error[0]=0;a->count=1;a->index=0;
@@ -492,9 +714,15 @@ static const struct du_menu_item view_template[] = {
     {NC_("menu:viewer-view", "Rotate &180 Degrees"), V_M_TURN, 0, 0, DU_ITEM_DISABLED},
     {NC_("menu:viewer-view", "Previous &Page"),V_M_PPAGE,DU_KEY_PGUP,DU_CTRL,DU_ITEM_DISABLED},{NC_("menu:viewer-view", "Next P&age"),V_M_NPAGE,DU_KEY_PGDN,DU_CTRL,DU_ITEM_DISABLED},
     {NC_("menu:viewer-view", "Page &Thumbnails"),V_M_THUMBS,0,0,DU_ITEM_DISABLED} };
+/* The Imaging annotation tools (fx-bc-ax9 adds selection, freehand lines,
+ * filled rectangles, Attach-a-Note, rubber stamps and deletion). */
 static const struct du_menu_item annotation_template[]={
-    {NC_("menu:viewer-annotation", "&Line"),V_M_LINE,0,0,0},{NC_("menu:viewer-annotation", "&Rectangle"),V_M_RECT,0,0,0},{NC_("menu:viewer-annotation", "&Highlight"),V_M_HIGHLIGHT,0,0,0},
-    {NC_("menu:viewer-annotation", "&Text..."),V_M_TEXT,0,0,0},{NC_("menu:viewer-annotation", "&Undo Annotation"),V_M_UNDO_NOTE,0x2c,DU_CTRL,0},{NC_("menu:viewer-annotation", "&Color..."),V_M_COLOR,0,0,0}};
+    {NC_("menu:viewer-annotation", "&Select Annotations"),V_M_SELECT,0,0,0},{NC_("menu:viewer-annotation", "&Freehand Line"),V_M_FREEHAND,0,0,0},
+    {NC_("menu:viewer-annotation", "&Line"),V_M_LINE,0,0,0},{NC_("menu:viewer-annotation", "&Highlight"),V_M_HIGHLIGHT,0,0,0},
+    {NC_("menu:viewer-annotation", "&Rectangle"),V_M_RECT,0,0,0},{NC_("menu:viewer-annotation", "Fille&d Rectangle"),V_M_FILLED,0,0,0},
+    {NC_("menu:viewer-annotation", "&Text..."),V_M_TEXT,0,0,0},{NC_("menu:viewer-annotation", "Attach-a-&Note..."),V_M_NOTE,0,0,0},
+    {NC_("menu:viewer-annotation", "Rubber Stam&p..."),V_M_STAMP,0,0,0},{NC_("menu:viewer-annotation", "D&elete Annotation"),V_M_DELETE_NOTE,DU_KEY_DELETE,0,0},
+    {NC_("menu:viewer-annotation", "&Undo Annotation"),V_M_UNDO_NOTE,0x2c,DU_CTRL,0},{NC_("menu:viewer-annotation", "&Color..."),V_M_COLOR,0,0,0}};
 static const struct du_menu_item help_template[] = { {NC_("menu:viewer-help", "&About Image Viewer"), V_M_ABOUT, 0, 0, 0} };
 
 int viewer_attach(struct viewer_app *a, struct du_ui *u, const struct viewer_fs *fs)
@@ -506,11 +734,12 @@ int viewer_attach(struct viewer_app *a, struct du_ui *u, const struct viewer_fs 
     memcpy(a->annotation_items,annotation_template,sizeof(annotation_template));a->ink=0xff0000;
     for (unsigned i = 0; i < 15; i++) if (a->file_items[i].label[0]) a->file_items[i].label = C_("menu:viewer-file", a->file_items[i].label);
     for (unsigned i = 0; i < 12; i++) if (a->view_items[i].label[0]) a->view_items[i].label = C_("menu:viewer-view", a->view_items[i].label);
-    for (unsigned i = 0; i < 6; i++) a->annotation_items[i].label = C_("menu:viewer-annotation", a->annotation_items[i].label);
+    for (unsigned i = 0; i < 12; i++) a->annotation_items[i].label = C_("menu:viewer-annotation", a->annotation_items[i].label);
+    a->selected=-1;
     a->help_items[0].label = C_("menu:viewer-help", a->help_items[0].label);
     a->menus[0] = (struct du_menu){C_("menu:viewer-bar", "&File"), a->file_items, 15};
     a->menus[1] = (struct du_menu){C_("menu:viewer-bar", "&View"), a->view_items, 12};
-    a->menus[2] = (struct du_menu){C_("menu:viewer-bar", "&Annotation"),a->annotation_items,6};
+    a->menus[2] = (struct du_menu){C_("menu:viewer-bar", "&Annotation"),a->annotation_items,12};
     a->menus[3] = (struct du_menu){C_("menu:viewer-bar", "&Help"), a->help_items, 1};
     u->menus = a->menus; u->menu_count = 4;
     struct du_rect zero = {0, 0, 0, 0};
@@ -534,11 +763,11 @@ int viewer_attach(struct viewer_app *a, struct du_ui *u, const struct viewer_fs 
 void viewer_detach(struct viewer_app *a) {
     if (a->loading) {
         du_job_finish(&a->loading->job); viewer_free(&a->loading->result.image);
-        free(a->loading->result.document);
+        free(a->loading->result.document);clear_notes(&a->loading->result);
         free(a->loading->result.entries); free(a->loading); a->loading=NULL;
     }
     viewer_free(&a->image); free(a->entries); a->entries = NULL;
-    clear_thumbs(a);
+    clear_thumbs(a);clear_notes(a);
     free(a->document);a->document=NULL;
 }
 
@@ -614,6 +843,14 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
             struct viewer_annotation note={.kind=VIEWER_NOTE_TEXT,.x=a->mark_x,.y=a->mark_y,.x2=a->mark_x,.y2=a->mark_y,.color=a->ink};
             strcpy(note.text,e->text);(void)viewer_add_annotation(a,&note);
         }
+        /* Attach-a-Note fills the dragged box (light yellow, black text);
+         * a rubber stamp is its text at the point. */
+        if((id==V_D_NOTE || id==V_D_STAMP) && !e->index && e->text && e->text[0] && strlen(e->text)<sizeof(a->notes[0].text)) {
+            struct viewer_annotation note={.kind=id==V_D_NOTE ? VIEWER_NOTE_NOTE : VIEWER_NOTE_STAMP,.x=a->mark_x,.y=a->mark_y,
+                .x2=id==V_D_NOTE ? a->moved_x : a->mark_x,.y2=id==V_D_NOTE ? a->moved_y : a->mark_y,
+                .color=id==V_D_NOTE ? 0xffff80 : a->ink,.color2=0};
+            strcpy(note.text,e->text);(void)viewer_add_annotation(a,&note);
+        }
         if (id == V_D_FORMAT && e->index >= 0 && e->index < 3 && a->loaded && !a->loading) {
             static const enum viewer_export_format formats[] = {VIEWER_PNG, VIEWER_JPEG, VIEWER_BMP};
             a->export_format = formats[e->index];
@@ -664,6 +901,12 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
         case V_M_NPAGE: if(a->page+1<a->pages)(void)viewer_page(a,a->page+1);break;
         case V_M_THUMBS: a->thumbnails=!a->thumbnails;viewer_layout(a);du_invalidate(u,(struct du_rect){0,0,u->canvas.width,u->canvas.height});break;
         case V_M_LINE: case V_M_RECT: case V_M_HIGHLIGHT: case V_M_TEXT:a->annotate=id-V_M_LINE+1;break;
+        case V_M_SELECT:a->annotate=-1;break;
+        case V_M_FREEHAND:a->annotate=VIEWER_NOTE_FREEHAND;break;
+        case V_M_FILLED:a->annotate=VIEWER_NOTE_FILLED;break;
+        case V_M_NOTE:a->annotate=VIEWER_NOTE_NOTE;break;
+        case V_M_STAMP:a->annotate=VIEWER_NOTE_STAMP;break;
+        case V_M_DELETE_NOTE: if(a->selected>=0)(void)viewer_delete_annotation(a,(unsigned)a->selected);break;
         case V_M_UNDO_NOTE: (void)viewer_undo_annotation(a);break;
         case V_M_COLOR:du_color_dialog(u,V_D_COLOR,a->ink,NULL,0);break;
         case V_M_SAVE_AS:
@@ -709,11 +952,39 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
         if(e->index==DU_POINTER_DOWN && (e->x<ox || e->y<oy || (int64_t)e->x>=ox+dw || (int64_t)e->y>=oy+dh))return;
         int x=(int)((int64_t)(e->x-ox)*a->image.width/dw),y=(int)((int64_t)(e->y-oy)*a->image.height/dh);
         if(x<0)x=0;if(y<0)y=0;if(x>=a->image.width)x=a->image.width-1;if(y>=a->image.height)y=a->image.height-1;
-        if(e->index==DU_POINTER_DOWN && e->key==1) { a->mark_x=x;a->mark_y=y;a->dragging=1; }
-        else if(e->index==DU_POINTER_CANCEL)a->dragging=0;
+        if(e->index==DU_POINTER_DOWN && e->key==1) {
+            a->mark_x=a->moved_x=x;a->mark_y=a->moved_y=y;a->dragging=1;
+            if(a->annotate<0) { a->selected=viewer_hit_annotation(a,x,y);du_invalidate(u,viewer_area(a)); }
+            if(a->annotate==VIEWER_NOTE_FREEHAND) {
+                free(a->stroke);a->stroke=malloc(VIEWER_NOTE_POINTS*8);a->stroke_points=0;
+                if(a->stroke) { a->stroke[0]=x;a->stroke[1]=y;a->stroke_points=1; }
+            }
+        }
+        else if(e->index==DU_POINTER_CANCEL) { a->dragging=0;free(a->stroke);a->stroke=NULL;a->stroke_points=0; }
+        else if(e->index==DU_POINTER_MOVE && a->dragging) {
+            if(a->annotate==VIEWER_NOTE_FREEHAND && a->stroke && a->stroke_points<VIEWER_NOTE_POINTS &&
+               (a->stroke[2*a->stroke_points-2]!=x || a->stroke[2*a->stroke_points-1]!=y)) {
+                a->stroke[2*a->stroke_points]=x;a->stroke[2*a->stroke_points+1]=y;a->stroke_points++;
+            }
+        }
         else if(e->index==DU_POINTER_UP && a->dragging) {
-            a->dragging=0;
-            if(a->annotate==VIEWER_NOTE_TEXT)du_input_box(u,V_D_TEXT,_("Text Annotation"),_("Text to place on the page (up to 127 characters)."),"");
+            a->dragging=0;a->moved_x=x;a->moved_y=y;
+            if(a->annotate<0) {
+                if(a->selected>=0 && (x!=a->mark_x || y!=a->mark_y))(void)viewer_move_annotation(a,(unsigned)a->selected,x-a->mark_x,y-a->mark_y);
+            } else if(a->annotate==VIEWER_NOTE_TEXT)du_input_box(u,V_D_TEXT,_("Text Annotation"),_("Text to place on the page (up to 127 characters)."),"");
+            else if(a->annotate==VIEWER_NOTE_NOTE)du_input_box(u,V_D_NOTE,_("Attach-a-Note"),_("Text of the note (up to 127 characters)."),"");
+            else if(a->annotate==VIEWER_NOTE_STAMP)du_input_box(u,V_D_STAMP,_("Rubber Stamp"),_("Stamp text (up to 127 characters)."),_("Approved"));
+            else if(a->annotate==VIEWER_NOTE_FREEHAND) {
+                if(a->stroke && a->stroke_points<VIEWER_NOTE_POINTS && (a->stroke[2*a->stroke_points-2]!=x || a->stroke[2*a->stroke_points-1]!=y)) {
+                    a->stroke[2*a->stroke_points]=x;a->stroke[2*a->stroke_points+1]=y;a->stroke_points++;
+                }
+                if(a->stroke) {
+                    struct viewer_annotation note={.kind=VIEWER_NOTE_FREEHAND,.x=a->mark_x,.y=a->mark_y,.x2=a->mark_x,.y2=a->mark_y,.color=a->ink,
+                        .width=2,.points=a->stroke_points,.point=a->stroke};
+                    (void)viewer_add_annotation(a,&note);
+                }
+                free(a->stroke);a->stroke=NULL;a->stroke_points=0;
+            }
             else { struct viewer_annotation note={.kind=(unsigned)a->annotate,.x=a->mark_x,.y=a->mark_y,.x2=x,.y2=y,.color=a->annotate==VIEWER_NOTE_HIGHLIGHT ? 0xffff00 : a->ink};(void)viewer_add_annotation(a,&note); }
         }
         break;
@@ -735,6 +1006,7 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
             a->scroll_y += e->key == DU_KEY_UP ? -pan : e->key == DU_KEY_DOWN ? pan : 0;
             clamp_scroll(a);
         } else if (e->key == DU_KEY_HOME) { a->scroll_x = a->scroll_y = 0; }
+        else if (e->key == DU_KEY_DELETE && a->selected >= 0) (void)viewer_delete_annotation(a, (unsigned)a->selected);
         else return;
         break;
     }

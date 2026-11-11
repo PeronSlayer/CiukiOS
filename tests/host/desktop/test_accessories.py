@@ -87,13 +87,135 @@ def imaging_fixtures(folder):
     fax = Image.new("1", (5301, 11), 255)
     fax.save(folder / "fax-makeup.tif", compression="group4")
     expected["fax-makeup-0.png"] = fax.convert("RGB")
+    tiff_variants(folder, first, expected)
     return expected
+
+
+def tiff_variants(folder, first, expected):
+    """fx-bc-ax9: tiled TIFF, LZW with the horizontal predictor and both JPEG
+    forms. libtiff's own tiffcp writes the tiled and new-style JPEG files;
+    old-style JPEG files wrap a libjpeg (Pillow) stream as TIFF 6.0 section
+    22 describes. Every expected page is decoded by Pillow/libtiff/libjpeg,
+    independently of the Viewer's stb_image JPEG decoder. The list of names
+    goes to variants.lst for the C harness."""
+    import shutil
+    import struct
+    from PIL import Image
+    names = []
+    tiffcp = shutil.which("tiffcp")
+    if tiffcp:
+        sources = {"rgb": first, "gray": first.convert("L"), "bilevel": first.convert("1")}
+        for kind, image in sources.items():
+            image.save(folder / f"variant-{kind}.src", "TIFF")
+        for name, kind, args in (
+                ("tiled-raw", "rgb", ["-c", "none", "-t", "-w", "16", "-l", "16"]),
+                ("tiled-packbits", "rgb", ["-c", "packbits", "-t", "-w", "32", "-l", "16"]),
+                ("tiled-lzw-predictor", "rgb", ["-c", "lzw:2", "-t", "-w", "48", "-l", "32"]),
+                ("tiled-gray-lzw-predictor", "gray", ["-c", "lzw:2", "-t", "-w", "16", "-l", "16"]),
+                ("tiled-g4", "bilevel", ["-c", "g4", "-t", "-w", "32", "-l", "32"]),
+                ("tiled-g3-2d", "bilevel", ["-c", "g3:2d", "-t", "-w", "16", "-l", "16"]),
+                ("strips-gray-lzw-predictor", "gray", ["-c", "lzw:2", "-r", "7"]),
+                ("jpeg-tiled-ycbcr", "rgb", ["-c", "jpeg:90", "-t", "-w", "32", "-l", "32"]),
+                ("jpeg-tiled-rgb", "rgb", ["-c", "jpeg:r:90", "-t", "-w", "16", "-l", "16"]),
+                ("jpeg-strips-ycbcr", "rgb", ["-c", "jpeg:90", "-r", "16"]),
+                ("jpeg-strips-gray", "gray", ["-c", "jpeg:90", "-r", "8"])):
+            subprocess.run([tiffcp, *args, str(folder / f"variant-{kind}.src"), str(folder / f"{name}.tif")],
+                           check=True, capture_output=True)
+            with Image.open(folder / f"{name}.tif") as check:
+                if name.startswith("tiled"):
+                    assert 322 in check.tag_v2, name
+                expected[f"{name}-0.png"] = check.convert("RGB")
+            names.append(name)
+    # Old-style JPEG (compression 6) from a restart-marked 4:2:0 JPEG.
+    import io
+    stream = io.BytesIO()
+    first.save(stream, "JPEG", quality=90, subsampling=2, restart_marker_rows=1)
+    jpeg = stream.getvalue()
+    with Image.open(io.BytesIO(jpeg)) as check:
+        reference = check.convert("RGB")
+    segments, at = [], 2
+    while jpeg[at + 1] != 0xDA:
+        length = struct.unpack(">H", jpeg[at + 2:at + 4])[0]
+        segments.append((jpeg[at + 1], jpeg[at + 4:at + 2 + length]))
+        at += 2 + length
+    scan_start = at + 2 + struct.unpack(">H", jpeg[at + 2:at + 4])[0]
+    scan = jpeg[scan_start:jpeg.rindex(b"\xff\xd9")]
+    width, height = first.size
+
+    def tiff(tags, blobs):
+        """Little-endian TIFF: blobs first, one IFD; tags reference blobs by
+        ('blob', index) or carry (type, values)."""
+        data = bytearray(b"II*\0\0\0\0\0")
+        where = []
+        for blob in blobs:
+            where.append(len(data))
+            data += blob + (b"\0" if len(blob) % 2 else b"")
+        entries = []
+        for tag, (kind, values) in sorted(tags.items()):
+            values = [where[v[1]] if isinstance(v, tuple) else v for v in values]
+            fmt = {3: "<H", 4: "<I"}[kind]
+            payload = b"".join(struct.pack(fmt, v) for v in values)
+            entries.append((tag, kind, len(values), payload))
+        ifd = len(data)
+        extra = ifd + 2 + 12 * len(entries) + 4
+        table, tail = bytearray(struct.pack("<H", len(entries))), bytearray()
+        for tag, kind, count, payload in entries:
+            if len(payload) <= 4:
+                table += struct.pack("<HHI", tag, kind, count) + payload.ljust(4, b"\0")
+            else:
+                table += struct.pack("<HHII", tag, kind, count, extra + len(tail))
+                tail += payload + (b"\0" if len(payload) % 2 else b"")
+        table += b"\0\0\0\0"
+        struct.pack_into("<I", data, 4, ifd)
+        return bytes(data + table + tail)
+
+    common = {256: (4, [width]), 257: (4, [height]), 258: (3, [8, 8, 8]), 259: (3, [6]),
+              262: (3, [6]), 277: (3, [3]), 530: (3, [2, 2])}
+    header = jpeg[:scan_start]
+    variants = {
+        "ojpeg-jif-whole": ({**common, 273: (4, [("blob", 0)]), 278: (4, [height]), 279: (4, [len(jpeg)]),
+                             513: (4, [("blob", 0)]), 514: (4, [len(jpeg)])}, [jpeg]),
+        "ojpeg-jif-header": ({**common, 273: (4, [("blob", 1)]), 278: (4, [height]), 279: (4, [len(scan)]),
+                              513: (4, [("blob", 0)]), 514: (4, [len(header)])}, [header, scan]),
+    }
+    # Tables from the DQT/DHT segments, one set per component; strips are
+    # the restart intervals with their RST markers removed (libtiff inserts
+    # them back when it assembles the stream).
+    quant, huff = {}, {}
+    for marker, body in segments:
+        at = 0
+        while marker == 0xDB and at < len(body):
+            quant[body[at] & 15] = body[at + 1:at + 65]
+            at += 65
+        while marker == 0xC4 and at < len(body):
+            count = sum(body[at + 1:at + 17])
+            huff[body[at] >> 4, body[at] & 15] = body[at + 1:at + 17 + count]
+            at += 17 + count
+    pieces, start = [], 0
+    for i in range(len(scan) - 1):
+        if scan[i] == 0xFF and 0xD0 <= scan[i + 1] <= 0xD7:
+            pieces.append(scan[start:i])
+            start = i + 2
+    pieces.append(scan[start:])
+    tables = [quant[0], quant[1], quant[1], huff[0, 0], huff[0, 1], huff[0, 1], huff[1, 0], huff[1, 1], huff[1, 1]]
+    blobs = tables + pieces
+    variants["ojpeg-tables-restart"] = ({**common, 512: (3, [1]), 273: (4, [("blob", 9 + i) for i in range(len(pieces))]),
+                                         278: (4, [16]), 279: (4, [len(p) for p in pieces]),
+                                         519: (4, [("blob", 0), ("blob", 1), ("blob", 2)]),
+                                         520: (4, [("blob", 3), ("blob", 4), ("blob", 5)]),
+                                         521: (4, [("blob", 6), ("blob", 7), ("blob", 8)])}, blobs)
+    assert len(pieces) == (height + 15) // 16
+    for name, (tags, blobs) in variants.items():
+        (folder / f"{name}.tif").write_bytes(tiff(tags, blobs))
+        expected[f"{name}-0.png"] = reference.copy()
+        names.append(name)
+    (folder / "variants.lst").write_text("".join(n + "\n" for n in names))
 
 
 TESTS = {
     "calc": [ACC + "calc_model.c", ACC + "calc_view.c"],
     "clock": [ACC + "clock_model.c", ACC + "clock_view.c"],
-    "viewer": [ACC + "viewer_model.c", ACC + "viewer_view.c", ACC + "viewer_stb.c", ACC + "scan.c", ACC + "wallpaper.c", "apps/desktop/settings.c", "apps/desktop/protocol.c"],
+    "viewer": [ACC + "viewer_model.c", ACC + "viewer_view.c", ACC + "viewer_wang.c", ACC + "viewer_stb.c", ACC + "scan.c", ACC + "wallpaper.c", "apps/desktop/settings.c", "apps/desktop/protocol.c"],
     "help": [ACC+n for n in ("help_topics.c","help_view.c","help_navigation.c","help_wizard.c","helpfile.c","help_hlp.c","help_chm.c","help_markup.c","help_render.c","viewer_stb.c")]
             + ["sdk/win32/lz32/mspack/chmd.c","sdk/win32/lz32/mspack/lzxd.c"],
     "logview": [ACC + "logview_model.c", ACC + "logview_view.c"],
@@ -151,8 +273,13 @@ RENDERS = {
     "viewer-rotated.xrgb": "76d4a6c78204c37d33571fe5efb83f5c655100453db36eacd7c6be125d93b607",
     "viewer-jpeg-300.xrgb": "ff70b42b23b933d5f2bcca00db88fbf23154883abdcd490a0dd1dd17b883197f",
     "viewer-wallpaper-fit.xrgb": "75c3fb4460e451545dfc89d8339cd08012b4e16ea217cd15ec49668dfd9efbdd",
-    "viewer-tiff-thumbnails.xrgb": "a9bb93a0cd3d7974e07647d8b7f6ded28c55c87d6d5ea885c22b6288e01ea045",
-    "viewer-tiff-annotation.xrgb": "7d91d22d49b4ad8eca3e40d3511b178230ee426e5285e831e7cf67cad806cd6f",
+    # fx-bc-ax9: the TIFF fixture folder holds more files (count only); the
+    # Wang marks, selection and Annotation menu frames were reviewed.
+    "viewer-tiff-thumbnails.xrgb": "e185056146b6d252f1139bef7739ffedd00616c206b91415731cce851beaf8e2",
+    "viewer-tiff-annotation.xrgb": "5dfd0292cbc8b9dd863272e03f67c34cc5ad0a267ac3755e0c96b390f8aa877b",
+    "viewer-wang-marks.xrgb": "cd34677fb4a5b166d0a43f5a93ca9a38c4ac3ec895d572932a0dd16a6f3e1887",
+    "viewer-wang-selected.xrgb": "a92d75782b7eb5af1d8c238294cc7628afbb1d165aee032019ab7273d01fc75b",
+    "viewer-annotation-menu.xrgb": "1f681d7f422aec75e134ddd96851bf52dde41c9b7fa6c93402513371de69ba4f",
     "viewer-source.xrgb": "feab3381e4ad756811d84d94a498db0fadc4598a986749c25565cd406ff87609",
 }
 
@@ -180,6 +307,8 @@ class AccessoriesTests(unittest.TestCase):
             if name == "viewer":
                 original = viewer_fixture(fixture)
                 imaging = imaging_fixtures(scratch / "tiffs")
+                wang = load("wang_fixtures", ROOT / "tests/host/desktop/wang_fixtures.py")
+                wang_page0, wang_long_note = wang.write(scratch / "tiffs")
             sources = [*TESTS[name], *TOOLKIT, f"tests/host/desktop/{name}_test.c"]
             help_flags = ["-I", str(ROOT / "sdk/win32/lz32/mspack"), "-DHAVE_INTTYPES_H=1", "-DSIZEOF_OFF_T=8"] if name == "help" else []
             if name != "keymap":
@@ -220,13 +349,23 @@ class AccessoriesTests(unittest.TestCase):
                 for name, expected in imaging.items():
                     with Image.open(scratch / "tiffs" / name) as actual:
                         self.assertEqual(actual.size, expected.size, name)
-                        self.assertEqual(actual.convert("RGB").tobytes(), expected.tobytes(), name)
+                        if "jpeg-" in name:
+                            # Different JPEG decoders (stb_image here, libjpeg
+                            # in Pillow) differ by IDCT and upsampling rounding.
+                            diff = [abs(a - b) for a, b in zip(actual.convert("RGB").tobytes(), expected.tobytes())]
+                            self.assertLess(sum(diff) / len(diff), 1.5, name)
+                            self.assertLessEqual(max(diff), 24, name)
+                        else:
+                            self.assertEqual(actual.convert("RGB").tobytes(), expected.tobytes(), name)
                 with Image.open(scratch / "tiffs" / "annotated.tif") as annotated:
                     self.assertEqual(annotated.n_frames, 2)
                     self.assertEqual(annotated.size, (97, 139))
+                    marks = wang.parse(bytes(annotated.tag_v2[32932]))
                     annotated.seek(1)
                     self.assertEqual(annotated.size, (11, 17))
                     self.assertEqual(annotated.convert("RGB").getpixel((0, 0)), (20, 80, 160))
+                    self.assertNotIn(32932, annotated.tag_v2)
+                self.check_wang(wang, marks, scratch / "tiffs", wang_page0, wang_long_note)
                 import shutil
                 if shutil.which("gs"):
                     for kind, pages in (("all", 2), ("range", 1)):
@@ -249,6 +388,45 @@ class AccessoriesTests(unittest.TestCase):
                 width, height = map(int, p.with_suffix(".size").read_text().split())
                 capture(p.stem, p.read_bytes(), width, height)
             return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(renders.glob("*.xrgb"))}
+
+    def check_wang(self, wang, marks, folder, page0, long_note):
+        """fx-bc-ax9: the Viewer's tag 32932 blocks, read by the independent
+        Python parser of the eiStream layout."""
+        from PIL import Image
+        self.assertEqual([m["type"] for m in marks], [wang.LINE, wang.HOLLOW, wang.TEXT])
+        self.assertEqual(marks[1]["bounds"], (4, 4, 91, 36))
+        self.assertEqual(marks[2]["text"], b"Reviewed")
+        self.assertEqual(marks[2]["face"], b"Arial")
+        self.assertTrue(all(m["visible"] == 1 and m["reserved4"] == 0x0FF83F and m["color1"] == 0xFF0000 for m in marks))
+        self.assertEqual(len(marks[0]["points"]), 2)
+        original = wang.parse(page0)
+        with Image.open(folder / "wang-out.tif") as saved:
+            self.assertEqual(saved.n_frames, 3)
+            out = wang.parse(bytes(saved.tag_v2[32932]))
+            saved.seek(1)
+            self.assertNotIn(32932, saved.tag_v2)
+            saved.seek(2)
+            self.assertEqual(bytes(saved.tag_v2[32932]), wang.sixteen_bit())
+        types = [m["type"] for m in out]
+        self.assertEqual(types.count(wang.STAMP), 0)
+        self.assertEqual(types.count(wang.FREEHAND), 2)
+        # Untouched marks keep their attribute record and every other block.
+        for before in original:
+            if before["type"] in (wang.STAMP,) or (before["type"] == wang.FILLED and not before["highlight"]):
+                continue
+            match = [m for m in out if m["record"] == before["record"]]
+            self.assertEqual(len(match), 1, before["type"])
+            kept = [(n, v) for n, v in before["blocks"] if n != b"OiIndex"]
+            self.assertEqual([(n, v) for n, v in match[0]["blocks"] if n != b"OiIndex"], kept, before["type"])
+        moved = [m for m in out if m["type"] == wang.FILLED and not m["highlight"]]
+        self.assertEqual(len(moved), 1)
+        self.assertEqual(moved[0]["bounds"], (45, 43, 66, 54))
+        self.assertEqual(moved[0]["record"][20:], [m for m in original if m["type"] == wang.FILLED and not m["highlight"]][0]["record"][20:])
+        note = [m for m in out if m["type"] == wang.NOTE][0]
+        self.assertEqual(note["text"], long_note)
+        self.assertEqual(sorted(int(v) for m in out for n, v in m["blocks"] if n == b"OiIndex" for v in [v.rstrip(b"\0")]),
+                         list(range(len(out))))
+        print(f"Wang annotations: independent parser read {len(marks)} + {len(out)} marks; kept records and blocks verified")
 
     def check_viewer_exports(self, scratch, fixture):
         """Pillow's PNG reader and libjpeg decode Viewer output independently
