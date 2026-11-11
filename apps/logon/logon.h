@@ -59,6 +59,10 @@ struct lgn_sys {
      * or the first start's pending account/profile import, sr_logon_blocked);
      * NULL: never. A logon waits; an unlock of a running session does not. */
     int (*recovery_blocked)(void *);
+    /* fx-bc-net7 round 3 (lead decision): the boot-time LMHOSTS #PRE
+     * preload, run by this SYSTEM service as Windows 98 loads #PRE entries
+     * at start (NBTSTAT -R semantics); 0 and *loaded, or -errno. NULL: none. */
+    int (*netbios_preload)(void *, unsigned *loaded);
 };
 
 /* Accepted LOGON endpoint (service 5), one exchange at a time. */
@@ -142,6 +146,11 @@ struct lgn {
     unsigned selftest_tries;
     uint64_t selftest_return_at;
     int listener;   /* fx-acceptwake: service-5 listening descriptor + 1 (0: none yet) */
+    /* fx-bc-net7: the #PRE preload, once per start; retried while the
+     * network is not up yet (every 5 s, at most 12 attempts). */
+    int preload_done;
+    unsigned preload_tries;
+    uint64_t preload_at;
 };
 #define LGN_BOOT_SELF_TEST 0x00800000u   /* CBI_F_SELF_TEST in this start's CIUKI_BOOT_* flags */
 

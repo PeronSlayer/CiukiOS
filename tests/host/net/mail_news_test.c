@@ -8,6 +8,8 @@
 #include "../../../apps/mail/session.h"
 #include "../../../apps/mail/wab.h"
 #include "../../../apps/mail/ldap.h"
+#include "../../../apps/mail/secure.h"
+#include <bearssl.h>
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -18,26 +20,71 @@
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <stdbool.h>
 #include <unistd.h>
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #x); abort(); } } while (0)
 static char root[512];
 
-/* ---- scripted peers ---- */
-struct peer { int fd; void (*script)(struct peer *); char log[65536]; size_t log_used; char data[65536]; size_t data_used; int option; };
+/* ---- scripted peers, optionally behind a BearSSL server (NW-9 TLS) ---- */
+struct peer { int fd; void (*script)(struct peer *); char log[65536]; size_t log_used; char data[65536]; size_t data_used; int option;
+              int implicit_tls, certificate; br_ssl_server_context *srv; unsigned char *srv_io; };
+bool ciuki_host_clock_rtc(void) { return true; }   /* the host clock stands in for a qualified RTC */
+static br_x509_certificate server_chain[2]; static br_skey_decoder_context server_key[2];
+static void peer_log(struct peer *p, const char *s)
+{ size_t k = strlen(s); if (p->log_used + k + 2 < sizeof(p->log)) { memcpy(p->log + p->log_used, s, k); p->log_used += k; p->log[p->log_used++] = '\n'; p->log[p->log_used] = 0; } }
+/* Runs the server engine on the blocking socket until it holds plaintext
+ * (in) or can take more (out); -1 when the connection is closed. */
+static int srv_until(struct peer *p, int in)
+{
+    br_ssl_engine_context *e = &p->srv->eng;
+    for (;;) {
+        unsigned st = br_ssl_engine_current_state(e); size_t n; unsigned char *b;
+        if (st & BR_SSL_CLOSED) return -1;
+        if (st & BR_SSL_SENDREC) { b = br_ssl_engine_sendrec_buf(e, &n); ssize_t w = send(p->fd, b, n, MSG_NOSIGNAL); if (w <= 0) return -1; br_ssl_engine_sendrec_ack(e, (size_t)w); continue; }
+        if (in ? (st & BR_SSL_RECVAPP) : (st & BR_SSL_SENDAPP)) return 0;
+        if (st & BR_SSL_RECVREC) { b = br_ssl_engine_recvrec_buf(e, &n); ssize_t r = recv(p->fd, b, n, 0); if (r <= 0) return -1; br_ssl_engine_recvrec_ack(e, (size_t)r); continue; }
+        return -1;
+    }
+}
+static void peer_tls(struct peer *p)
+{
+    p->srv = calloc(1, sizeof(*p->srv)); p->srv_io = malloc(BR_SSL_BUFSIZE_BIDI); CHECK(p->srv && p->srv_io);
+    int k = p->certificate;
+    br_ssl_server_init_full_ec(p->srv, &server_chain[k], 1, BR_KEYTYPE_EC, br_skey_decoder_get_ec(&server_key[k]));
+    br_ssl_engine_set_buffer(&p->srv->eng, p->srv_io, BR_SSL_BUFSIZE_BIDI, 1);
+    unsigned char seed[32]; for (unsigned i = 0; i < 32; i++) seed[i] = (unsigned char)(rand() ^ (int)i);   /* pinned BearSSL has no OS seeder */
+    br_ssl_engine_inject_entropy(&p->srv->eng, seed, sizeof(seed));
+    CHECK(br_ssl_server_reset(p->srv)); peer_log(p, "[TLS]");
+}
+static int peer_getc(struct peer *p, char *c)
+{
+    if (!p->srv) return recv(p->fd, c, 1, 0) == 1 ? 0 : -1;
+    if (srv_until(p, 1)) return -1;
+    size_t n; unsigned char *b = br_ssl_engine_recvapp_buf(&p->srv->eng, &n); *c = (char)b[0]; br_ssl_engine_recvapp_ack(&p->srv->eng, 1); return 0;
+}
 static int peer_line(struct peer *p, char *out, size_t cap)
 {
     size_t n = 0;
     for (;;) {
-        char c; ssize_t r = recv(p->fd, &c, 1, 0);
-        if (r <= 0) return -1;
+        char c; if (peer_getc(p, &c)) return -1;
         if (c == '\n') { if (n && out[n - 1] == '\r') n--; out[n] = 0;
             size_t k = strlen(out); if (p->log_used + k + 2 < sizeof(p->log)) { memcpy(p->log + p->log_used, out, k); p->log_used += k; p->log[p->log_used++] = '\n'; p->log[p->log_used] = 0; }
             return 0; }
         if (n + 1 < cap) out[n++] = c;
     }
 }
-static void peer_send(struct peer *p, const char *s) { size_t n = strlen(s); CHECK(send(p->fd, s, n, MSG_NOSIGNAL) == (ssize_t)n); }
+static void peer_write(struct peer *p, const char *s, size_t n)
+{
+    if (!p->srv) { CHECK(send(p->fd, s, n, MSG_NOSIGNAL) == (ssize_t)n); return; }
+    while (n) {
+        if (srv_until(p, 0)) return;                               /* the client gave up (refused certificate) */
+        size_t room; unsigned char *b = br_ssl_engine_sendapp_buf(&p->srv->eng, &room);
+        size_t k = n < room ? n : room; memcpy(b, s, k); br_ssl_engine_sendapp_ack(&p->srv->eng, k); s += k; n -= k;
+    }
+    br_ssl_engine_flush(&p->srv->eng, 0); (void)srv_until(p, 0);
+}
+static void peer_send(struct peer *p, const char *s) { peer_write(p, s, strlen(s)); }
 static void peer_data(struct peer *p)
 {
     char line[2048];
@@ -46,7 +93,12 @@ static void peer_data(struct peer *p)
         memcpy(p->data + p->data_used, line, k); p->data_used += k; memcpy(p->data + p->data_used, "\r\n", 2); p->data_used += 2; p->data[p->data_used] = 0;
     }
 }
-static void *peer_main(void *arg) { struct peer *p = arg; p->script(p); shutdown(p->fd, SHUT_RDWR); close(p->fd); return NULL; }
+static void *peer_main(void *arg)
+{
+    struct peer *p = arg; if (p->implicit_tls) peer_tls(p);
+    p->script(p); shutdown(p->fd, SHUT_RDWR); close(p->fd);
+    free(p->srv); free(p->srv_io); p->srv = NULL; p->srv_io = NULL; return NULL;
+}
 struct net_ctx { int fd; const char *host; unsigned port; unsigned connects; };
 static int test_connect(void *ctx, const char *host, unsigned port, int *fd)
 {
@@ -65,6 +117,14 @@ static struct mail_net start_peer(struct peer *p, struct net_ctx *ctx, const cha
     return (struct mail_net){.connect = test_connect, .ctx = ctx, .timeout_ms = 5000};
 }
 static void join_peer(void) { pthread_join(thread, NULL); }
+static struct mail_net start_tls_peer(struct peer *p, struct net_ctx *ctx, const char *host, unsigned port, void (*script)(struct peer *), int option, int implicit, int certificate)
+{
+    int sv[2]; CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, sv));
+    memset(p, 0, sizeof(*p)); p->fd = sv[1]; p->script = script; p->option = option; p->implicit_tls = implicit; p->certificate = certificate;
+    *ctx = (struct net_ctx){sv[0], host, port, 0};
+    CHECK(!pthread_create(&thread, NULL, peer_main, p));
+    return (struct mail_net){.connect = test_connect, .ctx = ctx, .timeout_ms = 5000};
+}
 
 /* ---- MIME ---- */
 static void test_mime(void)
@@ -113,6 +173,18 @@ static void test_mime(void)
     CHECK(!mime_decode(built, &parts[1], &out, &len) && len == 5 && !memcmp(out, "abc\x00\xff", 5)); free(out);
     bn = mime_strip_bcc(built, bn); CHECK(mime_header_raw(built, bn, "Bcc", v, sizeof(v)) == -ENOENT && !mime_header_raw(built, bn, "To", v, sizeof(v)));
     free(built);
+    /* Rich Text (HTML): plain and HTML alternatives, inside multipart/mixed when there are attachments. */
+    c.html = 1; c.keep_bcc = 0; c.body = "Tom & <Jerry>\n\n  two spaces\n";
+    CHECK(!mime_build(&c, &built, &bn));
+    CHECK(!mime_header_raw(built, bn, "Content-Type", v, sizeof(v)) && !strncmp(v, "multipart/mixed", 15) && strstr(built, "Content-Type: multipart/alternative;"));
+    k = mime_parts(built, bn, parts, MIME_PARTS); CHECK(k == 3 && !strcmp(parts[0].type, "text/plain") && !strcmp(parts[1].type, "text/html") && parts[2].attachment);
+    CHECK(!mime_decode(built, &parts[1], &out, NULL) && strstr(out, "<DIV>Tom &amp; &lt;Jerry&gt;</DIV>\n<DIV>&nbsp;</DIV>\n<DIV>&nbsp;&nbsp;two spaces</DIV>") && strstr(out, "charset=utf-8")); free(out);
+    CHECK(!mime_display_text(built, bn, &out) && !strcmp(out, "Tom & <Jerry>\n\n  two spaces\n")); free(out);
+    free(built);
+    c.attachment_count = 0; CHECK(!mime_build(&c, &built, &bn));
+    CHECK(!mime_header_raw(built, bn, "Content-Type", v, sizeof(v)) && !strncmp(v, "multipart/alternative", 21));
+    k = mime_parts(built, bn, parts, MIME_PARTS); CHECK(k == 2 && !strcmp(parts[0].type, "text/plain") && !strcmp(parts[1].type, "text/html"));
+    free(built); c.html = 0; c.attachment_count = 1; c.keep_bcc = 1;
     c.subject = "bad\r\nInjected: 1"; CHECK(mime_build(&c, &built, &bn) == -EINVAL);
     CHECK(!mime_quote("hello\n>older", "Ann", &out) && strstr(out, "From: Ann\n> hello\n>>older\n")); free(out);
     puts("PASS mime");
@@ -160,7 +232,8 @@ static void pop_script(struct peer *p)
 {
     char line[512]; peer_send(p, "+OK POP3 ready\r\n");
     while (!peer_line(p, line, sizeof(line))) {
-        if (!strcmp(line, "USER owner")) peer_send(p, "+OK\r\n");
+        if (!strcmp(line, "STLS")) { if (p->option == 3) { peer_send(p, "+OK Begin TLS\r\n+OK injected\r\n"); continue; } peer_send(p, "+OK Begin TLS\r\n"); peer_tls(p); }
+        else if (!strcmp(line, "USER owner")) peer_send(p, "+OK\r\n");
         else if (!strncmp(line, "PASS ", 5)) peer_send(p, strcmp(line + 5, "secret") ? "-ERR [AUTH] bad password\r\n" : "+OK logged in\r\n");
         else if (!strcmp(line, "UIDL")) peer_send(p, p->option == 1 ? "-ERR no UIDL\r\n" : "+OK\r\n1 uid-a\r\n2 uid-b\r\n.\r\n");
         else if (!strcmp(line, "LIST")) peer_send(p, "+OK\r\n1 40\r\n2 30\r\n.\r\n");
@@ -200,7 +273,8 @@ static void smtp_script(struct peer *p)
 {
     char line[512]; peer_send(p, "220 smtp ready\r\n");
     while (!peer_line(p, line, sizeof(line))) {
-        if (!strcmp(line, "EHLO ciukios")) peer_send(p, "250-smtp.test\r\n250-AUTH LOGIN PLAIN\r\n250 8BITMIME\r\n");
+        if (!strcmp(line, "EHLO ciukios")) peer_send(p, !p->srv && p->option != 2 ? "250-smtp.test\r\n250-STARTTLS\r\n250-AUTH LOGIN PLAIN\r\n250 8BITMIME\r\n" : "250-smtp.test\r\n250-AUTH LOGIN PLAIN\r\n250 8BITMIME\r\n");
+        else if (!strcmp(line, "STARTTLS")) { peer_send(p, "220 Ready to start TLS\r\n"); peer_tls(p); }
         else if (!strncmp(line, "AUTH PLAIN ", 11)) peer_send(p, strcmp(line + 11, "AG93bmVyAHNlY3JldA==") ? "535 no\r\n" : "235 ok\r\n");
         else if (!strncmp(line, "MAIL FROM:", 10) || !strncmp(line, "RCPT TO:", 8) || !strcmp(line, "RSET")) peer_send(p, "250 ok\r\n");
         else if (!strcmp(line, "DATA")) { peer_send(p, "354 go\r\n"); peer_data(p); if (p->option == 1) return; peer_send(p, "250 queued\r\n"); }
@@ -245,7 +319,8 @@ static void nntp_script(struct peer *p)
 {
     char line[512]; int authed = 0; peer_send(p, "200 news ready\r\n");
     while (!peer_line(p, line, sizeof(line))) {
-        if (!strcmp(line, "LIST")) peer_send(p, "215 groups\r\ncomp.os.misc 10 1 y\r\nalt.test 5 1 y\r\nit.comp.retrocomputing 3 1 y\r\n.\r\n");
+        if (!strcmp(line, "STARTTLS")) { peer_send(p, "382 Continue with TLS negotiation\r\n"); peer_tls(p); }
+        else if (!strcmp(line, "LIST")) peer_send(p, "215 groups\r\ncomp.os.misc 10 1 y\r\nalt.test 5 1 y\r\nit.comp.retrocomputing 3 1 y\r\n.\r\n");
         else if (!strcmp(line, "GROUP alt.test")) { if (p->option == 1 && !authed) peer_send(p, "480 auth required\r\n"); else peer_send(p, "211 3 3 5 alt.test\r\n"); }
         else if (!strcmp(line, "AUTHINFO USER reader")) peer_send(p, "381 pass\r\n");
         else if (!strcmp(line, "AUTHINFO PASS pw")) { authed = 1; peer_send(p, "281 ok\r\n"); }
@@ -431,10 +506,275 @@ static void test_ldap(void)
     puts("PASS ldap");
 }
 
+
+/* ---- TLS (NW-9): POP3S, SMTPS, NNTPS, STLS and STARTTLS over the browser's port ---- */
+static unsigned char *slurp(const char *path, size_t *n)
+{
+    FILE *f = fopen(path, "rb"); CHECK(f); unsigned char *d = malloc(65536); CHECK(d);
+    *n = fread(d, 1, 65536, f); CHECK(*n && *n < 65536); fclose(f); return d;
+}
+static unsigned char *loaded[5];
+static void load_server(int k, const char *cert, const char *key)
+{
+    size_t n; loaded[2 * k] = slurp(cert, &n); server_chain[k] = (br_x509_certificate){loaded[2 * k], n};
+    size_t kn; loaded[2 * k + 1] = slurp(key, &kn);
+    br_skey_decoder_init(&server_key[k]); br_skey_decoder_push(&server_key[k], loaded[2 * k + 1], kn);
+    CHECK(!br_skey_decoder_last_error(&server_key[k]) && br_skey_decoder_key_type(&server_key[k]) == BR_KEYTYPE_EC);
+}
+/* The fixture CA becomes a personal Trusted Root of the shared store
+ * (<sha256>.cer, as Internet Properties installs it). */
+static void trust_ca(const char *ca)
+{
+    size_t n; unsigned char *der = slurp(ca, &n), digest[32]; br_sha256_context h; br_sha256_init(&h); br_sha256_update(&h, der, n); br_sha256_out(&h, digest);
+    char dir[600], path[800]; snprintf(dir, sizeof(dir), "%s/trust", root); CHECK(!mkdir(dir, 0700));
+    int o = snprintf(path, sizeof(path), "%s/", dir); for (int i = 0; i < 32; i++) o += snprintf(path + o, sizeof(path) - (size_t)o, "%02x", digest[i]);
+    snprintf(path + o, sizeof(path) - (size_t)o, ".cer");
+    FILE *f = fopen(path, "wb"); CHECK(f && fwrite(der, 1, n, f) == n && !fclose(f)); free(der);
+    CHECK(!setenv("CIUKI_HOST_TRUST_DIR", dir, 1));
+}
+static void test_tls(void)
+{
+    CHECK(mail_security_for_port(MAIL_PROTO_POP3, 110) == MAIL_SECURITY_STARTTLS && mail_security_for_port(MAIL_PROTO_POP3, 995) == MAIL_SECURITY_SSL);
+    CHECK(mail_security_for_port(MAIL_PROTO_SMTP, 587) == MAIL_SECURITY_STARTTLS && mail_security_for_port(MAIL_PROTO_SMTP, 465) == MAIL_SECURITY_SSL);
+    CHECK(mail_default_port(MAIL_PROTO_IMAP, 1) == 993 && mail_default_port(MAIL_PROTO_NNTP, 1) == 563 && mail_default_port(MAIL_PROTO_SMTP, 0) == 25);
+    struct mail_account a = {.id = "mail1", .name = "P", .kind = MAIL_ACCOUNT_MAIL, .server = "fixture.test", .port = 995, .smtp = "fixture.test", .smtp_port = 465,
+        .user = "owner", .email = "owner@x.test", .smtp_auth = 1, .leave_on_server = 1, .security = MAIL_SECURITY_SSL, .smtp_security = MAIL_SECURITY_SSL};
+    struct peer p; struct net_ctx ctx; struct mail_result r = {0};
+    char *m; size_t n; struct mail_summary *list; unsigned count, before;
+    CHECK(!store_list(&store, "Inbox", &list, &before)); free(list);
+    /* POP3S: TLS from the first byte; new UIDLs are downloaded through it. */
+    CHECK(!store_uidl_add(&store, "tls1", "x"));
+    a.id[0] = 0; strcpy(a.id, "tls1");
+    struct mail_net net = start_tls_peer(&p, &ctx, "fixture.test", 995, pop_script, 0, 1, 0);
+    int e = pop3_receive(&net, &store, &a, "secret", &r); join_peer();
+    if (e) { fprintf(stderr, "pop3s %d %s\n", e, net.error); abort(); }
+    CHECK(r.received == 2 && !strncmp(p.log, "[TLS]\nUSER owner\nPASS secret\nUIDL\nRETR 1\n", 41));
+    CHECK(!store_list(&store, "Inbox", &list, &count) && count == before + 2); free(list);
+    /* POP3 STLS (RFC 2595) on port 110: the credentials travel after the handshake. */
+    a.port = 110; a.security = MAIL_SECURITY_STARTTLS; strcpy(a.id, "tls2"); memset(&r, 0, sizeof(r));
+    net = start_tls_peer(&p, &ctx, "fixture.test", 110, pop_script, 0, 0, 0);
+    CHECK(!pop3_receive(&net, &store, &a, "secret", &r)); join_peer();
+    CHECK(r.received == 2 && strstr(p.log, "STLS\n[TLS]\nUSER owner\nPASS secret\n"));
+    /* Clear text after the STLS reply is refused (command injection), before any credential. */
+    strcpy(a.id, "tls3"); memset(&r, 0, sizeof(r));
+    net = start_tls_peer(&p, &ctx, "fixture.test", 110, pop_script, 3, 0, 0);
+    CHECK(pop3_receive(&net, &store, &a, "secret", &r) == -EPROTO && !r.received); join_peer();
+    CHECK(!strstr(p.log, "USER") && !strstr(p.log, "PASS"));
+    /* A certificate the store does not trust: refused with the reason, no credentials sent. */
+    a.port = 995; a.security = MAIL_SECURITY_SSL; strcpy(a.id, "tls4");
+    strcpy(a.server, "untrusted.test");
+    net = start_tls_peer(&p, &ctx, "untrusted.test", 995, pop_script, 0, 1, 1);
+    CHECK(pop3_receive(&net, &store, &a, "secret", &r) == -ECONNABORTED && strstr(net.error, "not trusted")); join_peer();
+    CHECK(!strstr(p.log, "USER"));
+    /* The trusted fixture certificate presented for another server name. */
+    strcpy(a.server, "other.test");
+    net = start_tls_peer(&p, &ctx, "other.test", 995, pop_script, 0, 1, 0);
+    CHECK(pop3_receive(&net, &store, &a, "secret", &r) == -ECONNABORTED && strstr(net.error, "server name")); join_peer();
+    strcpy(a.server, "fixture.test");
+    /* A numeric server address cannot be verified against a certificate. */
+    strcpy(a.server, "192.0.2.1"); { struct net_ctx direct; int sv[2]; CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, sv)); direct = (struct net_ctx){sv[0], "192.0.2.1", 995, 0};
+        net.ctx = &direct; CHECK(pop3_receive(&net, &store, &a, "secret", &r) == -ECONNABORTED && strstr(net.error, "numeric")); close(sv[1]); }
+    strcpy(a.server, "fixture.test");
+    /* SMTPS on 465 and SMTP STARTTLS on 587 (RFC 3207: EHLO again after TLS). */
+    struct mime_compose c = {.from = "Owner <owner@x.test>", .to = "ann@x.test", .subject = "TLS", .body = "over TLS\n", .date = 1794418200, .serial = 9};
+    char f[24]; CHECK(!mime_build(&c, &m, &n) && !store_add(&store, "Outbox", m, n, 0, f)); free(m);
+    memset(&r, 0, sizeof(r)); net = start_tls_peer(&p, &ctx, "fixture.test", 465, smtp_script, 0, 1, 0);
+    CHECK(!smtp_send_outbox(&net, &store, &a, "secret", &r) && r.sent == 1); join_peer();
+    CHECK(!strncmp(p.log, "[TLS]\nEHLO ciukios\nAUTH PLAIN", 29) && strstr(p.data, "over TLS"));
+    CHECK(!mime_build(&c, &m, &n) && !store_add(&store, "Outbox", m, n, 0, f)); free(m);
+    a.smtp_port = 587; a.smtp_security = MAIL_SECURITY_STARTTLS; memset(&r, 0, sizeof(r));
+    net = start_tls_peer(&p, &ctx, "fixture.test", 587, smtp_script, 0, 0, 0);
+    CHECK(!smtp_send_outbox(&net, &store, &a, "secret", &r) && r.sent == 1); join_peer();
+    CHECK(strstr(p.log, "EHLO ciukios\nSTARTTLS\n[TLS]\nEHLO ciukios\nAUTH PLAIN"));
+    /* A server that does not offer STARTTLS is never used in clear text. */
+    CHECK(!mime_build(&c, &m, &n) && !store_add(&store, "Outbox", m, n, 0, f)); free(m);
+    memset(&r, 0, sizeof(r)); net = start_tls_peer(&p, &ctx, "fixture.test", 587, smtp_script, 2, 0, 0);
+    CHECK(smtp_send_outbox(&net, &store, &a, "secret", &r) == -EOPNOTSUPP && !r.sent && !strcmp(net.error, "STARTTLS")); join_peer();
+    CHECK(!strstr(p.log, "AUTH") && !strstr(p.log, "MAIL FROM"));
+    CHECK(!store_delete(&store, "Outbox", f));
+    /* NNTPS on 563 and NNTP STARTTLS (RFC 4642, 382). */
+    struct mail_account news = {.id = "news1", .name = "N", .kind = MAIL_ACCOUNT_NEWS, .server = "fixture.test", .port = 563, .user = "reader", .security = MAIL_SECURITY_SSL};
+    unsigned groups;
+    net = start_tls_peer(&p, &ctx, "fixture.test", 563, nntp_script, 0, 1, 0);
+    CHECK(!nntp_list_groups(&net, &store, &news, NULL, &groups) && groups == 3); join_peer();
+    news.port = 119; news.security = MAIL_SECURITY_STARTTLS;
+    net = start_tls_peer(&p, &ctx, "fixture.test", 119, nntp_script, 0, 0, 0);
+    CHECK(!nntp_list_groups(&net, &store, &news, NULL, &groups) && groups == 3); join_peer();
+    CHECK(!strncmp(p.log, "STARTTLS\n[TLS]\nLIST\n", 20));
+    /* Accounts keep the security choices (version 2), version 1 files still load. */
+    struct mail_account saved[2] = {a, news}, back[MAIL_ACCOUNTS];
+    CHECK(!store_accounts_save(&store, saved, 2) && store_accounts_load(&store, back, MAIL_ACCOUNTS) == 2);
+    CHECK(back[0].security == MAIL_SECURITY_SSL && back[0].smtp_security == MAIL_SECURITY_STARTTLS && back[0].smtp_port == 587 && !strcmp(back[0].server, "fixture.test"));
+    CHECK(back[1].security == MAIL_SECURITY_STARTTLS && !back[1].imap && back[1].kind == MAIL_ACCOUNT_NEWS);
+    saved[0].imap = 1; CHECK(!store_accounts_save(&store, saved, 1) && store_accounts_load(&store, back, MAIL_ACCOUNTS) == 1 && back[0].imap);
+    char path[700]; snprintf(path, sizeof(path), "%s/mail/accounts.cfg", root);
+    FILE *v1 = fopen(path, "w"); CHECK(v1);
+    fputs("CiukiOS Mail Accounts 1\nold1\t1\tOld\tpop.test\t110\tsmtp.test\t25\tu\tU\tu@x.test\t\t1\t0\t0\n", v1); CHECK(!fclose(v1));
+    CHECK(store_accounts_load(&store, back, MAIL_ACCOUNTS) == 1 && !back[0].security && !back[0].imap && back[0].leave_on_server && !strcmp(back[0].server, "pop.test"));
+    { struct mail_account bad = a; bad.security = 3; CHECK(!store_account_valid(&bad)); bad = news; bad.imap = 1; CHECK(!store_account_valid(&bad)); }
+    puts("PASS tls");
+}
+
+/* ---- IMAP4rev1 (RFC 3501) ---- */
+struct imap_message { unsigned long uid; unsigned flags; const char *body; int deleted; };   /* flags: 1 \Seen, 2 \Answered */
+static struct { unsigned long validity; struct imap_message inbox[8]; unsigned count; int logindisabled, starttls; } srv;
+static void imap_fetch_line(struct peer *p, unsigned seq, const struct imap_message *m, int body)
+{
+    char head[256]; const char *flags = m->flags == 3 ? "\\Seen \\Answered" : m->flags == 1 ? "\\Seen" : m->flags == 2 ? "\\Answered" : "";
+    if (!body) { snprintf(head, sizeof(head), "* %u FETCH (FLAGS (%s) UID %lu)\r\n", seq, flags, m->uid); peer_send(p, head); return; }
+    snprintf(head, sizeof(head), "* %u FETCH (UID %lu RFC822.SIZE %zu FLAGS (%s) BODY[] {%zu}\r\n", seq, m->uid, strlen(m->body), flags, strlen(m->body));
+    peer_send(p, head); peer_send(p, m->body); peer_send(p, ")\r\n");
+}
+static void imap_script(struct peer *p)
+{
+    char line[512], out[512], tag[16], *at; int selected = 0;
+    peer_send(p, "* OK IMAP4rev1 fixture ready\r\n");
+    while (!peer_line(p, line, sizeof(line))) {
+        if (!(at = strchr(line, ' ')) || (size_t)(at - line) >= sizeof(tag)) { peer_send(p, "* BAD\r\n"); continue; }
+        memcpy(tag, line, (size_t)(at - line)); tag[at - line] = 0; const char *cmd = at + 1;
+        #define DONE(text) do { snprintf(out, sizeof(out), "%s %s\r\n", tag, text); peer_send(p, out); } while (0)
+        if (!strcmp(cmd, "STARTTLS")) { DONE("OK Begin TLS negotiation now"); peer_tls(p); }
+        else if (!strcmp(cmd, "CAPABILITY")) {
+            peer_send(p, srv.logindisabled ? "* CAPABILITY IMAP4rev1 LOGINDISABLED AUTH=PLAIN\r\n" : "* CAPABILITY IMAP4rev1 STARTTLS AUTH=PLAIN\r\n"); DONE("OK");
+        } else if (!strncmp(cmd, "LOGIN ", 6)) { if (srv.logindisabled) DONE("BAD disabled"); else DONE(strcmp(cmd + 6, "\"owner\" \"se\\\"cret\"") ? "NO [AUTHENTICATIONFAILED] bad" : "OK LOGIN completed"); }
+        else if (!strcmp(cmd, "AUTHENTICATE PLAIN")) {
+            peer_send(p, "+ \r\n"); CHECK(!peer_line(p, line, sizeof(line)));
+            DONE(strcmp(line, "AG93bmVyAHNlImNyZXQ=") ? "NO bad" : "OK AUTHENTICATE completed");
+        } else if (!strcmp(cmd, "LIST \"\" \"*\"")) {
+            peer_send(p, "* LIST (\\HasChildren \\Noselect) \"/\" \"Archive\"\r\n* LIST (\\HasNoChildren) \"/\" \"Archive/Arch&AOk-\"\r\n* LIST () \"/\" inbox\r\n"); DONE("OK");
+        } else if (!strncmp(cmd, "SELECT ", 7)) {
+            selected = !strcmp(cmd + 7, "\"INBOX\"") ? 1 : 2;
+            unsigned live = 0; for (unsigned i = 0; i < srv.count; i++) live += !srv.inbox[i].deleted;
+            snprintf(out, sizeof(out), "* %u EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY %lu] UIDs valid\r\n", selected == 1 ? live : 1, selected == 1 ? srv.validity : 42ul); peer_send(p, out);
+            DONE("OK [READ-WRITE] SELECT completed");
+        } else if (!strncmp(cmd, "UID FETCH ", 10)) {
+            unsigned long lo = strtoul(cmd + 10, &at, 10), hi = 0; int star = !strncmp(at, ":*", 2), body = strstr(cmd, "BODY.PEEK[]") != NULL;
+            if (!star) hi = strtoul(at + 1, NULL, 10);
+            if (selected == 2) { static const struct imap_message other = {7, 1, "Subject: archived\r\n\r\nold\r\n", 0}; if (star || other.uid <= hi) imap_fetch_line(p, 1, &other, body); }
+            else {
+                unsigned seq = 0, sent = 0; const struct imap_message *last = NULL; unsigned last_seq = 0;
+                for (unsigned i = 0; i < srv.count; i++) {
+                    if (srv.inbox[i].deleted) continue;
+                    seq++; last = &srv.inbox[i]; last_seq = seq;
+                    if (srv.inbox[i].uid >= lo && (star || srv.inbox[i].uid <= hi)) { imap_fetch_line(p, seq, &srv.inbox[i], body); sent++; }
+                }
+                if (star && !sent && last) imap_fetch_line(p, last_seq, last, body);   /* n:* always includes the highest UID (RFC 3501 6.4.8) */
+            }
+            DONE("OK FETCH completed");
+        } else if (!strncmp(cmd, "UID STORE ", 10)) {
+            unsigned long uid = strtoul(cmd + 10, &at, 10); int add = strstr(at, "+FLAGS") != NULL;
+            unsigned bits = (strstr(at, "\\Seen") ? 1u : 0) | (strstr(at, "\\Answered") ? 2u : 0);
+            for (unsigned i = 0; i < srv.count; i++) if (srv.inbox[i].uid == uid) {
+                if (strstr(at, "\\Deleted")) srv.inbox[i].deleted = 2;      /* marked; gone at EXPUNGE */
+                else srv.inbox[i].flags = add ? srv.inbox[i].flags | bits : srv.inbox[i].flags & ~bits;
+            }
+            DONE("OK STORE completed");
+        } else if (!strcmp(cmd, "EXPUNGE")) {
+            unsigned seq = 0;
+            for (unsigned i = 0; i < srv.count; i++) { if (srv.inbox[i].deleted == 1) continue; seq++; if (srv.inbox[i].deleted == 2) { srv.inbox[i].deleted = 1; snprintf(out, sizeof(out), "* %u EXPUNGE\r\n", seq--); peer_send(p, out); } }
+            DONE("OK EXPUNGE completed");
+        } else if (!strcmp(cmd, "LOGOUT")) { peer_send(p, "* BYE logging out\r\n"); DONE("OK LOGOUT completed"); return; }
+        else DONE("BAD unknown");
+        #undef DONE
+    }
+}
+static int folder_count(const char *folder) { struct mail_summary *list; unsigned n; if (store_list(&store, folder, &list, &n)) return -1; free(list); return (int)n; }
+static void test_imap(void)
+{
+    char v[256];
+    CHECK(!store_imap_encode("Archive/Arch\xc3\xa9", v, sizeof(v)) && !strcmp(v, "Archive%2FArch\xc3\xa9") && !store_imap_decode(v, v, sizeof(v)) && !strcmp(v, "Archive/Arch\xc3\xa9"));
+    CHECK(!store_imap_encode(".hidden%", v, sizeof(v)) && !strcmp(v, "%2Ehidden%25") && store_valid_folder("IMAP/imap1/Archive%2FArch&AOk-") && !store_valid_folder("IMAP/imap1/a/b"));
+    CHECK(store_create_folder(&store, "IMAP") == -EINVAL);
+    imap_display_name("Archive/Arch&AOk-", v, sizeof(v)); CHECK(!strcmp(v, "Archive/Arch\xc3\xa9"));
+    imap_display_name("&ZeVnLIqe-&-", v, sizeof(v)); CHECK(!strcmp(v, "\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e&"));
+    struct mail_account a = {.id = "imap1", .name = "I", .kind = MAIL_ACCOUNT_MAIL, .imap = 1, .server = "imap.test", .port = 143, .smtp = "smtp.test", .smtp_port = 25,
+        .user = "owner", .email = "owner@x.test"};
+    memset(&srv, 0, sizeof(srv)); srv.validity = 1000;
+    srv.inbox[0] = (struct imap_message){3, 1, "Subject: three\r\nDate: Mon, 1 Jan 2024 00:00:00 +0000\r\n\r\nread on the server\r\n", 0};
+    srv.inbox[1] = (struct imap_message){5, 0, "Subject: five\r\nDate: Tue, 2 Jan 2024 00:00:00 +0000\r\n\r\n{12}\r\nnew ) text\r\n", 0};
+    srv.count = 2;
+    struct peer p; struct net_ctx ctx; struct mail_result r = {0};
+    struct mail_net net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    int e = imap_sync(&net, &store, &a, "se\"cret", &r); join_peer();
+    if (e) { fprintf(stderr, "imap %d %s\n%s", e, net.error, p.log); abort(); }
+    const char *inbox = "IMAP/imap1/INBOX", *arch = "IMAP/imap1/Archive%2FArch&AOk-";
+    CHECK(r.received == 3 && folder_count(inbox) == 2 && folder_count(arch) == 1);
+    CHECK(strstr(p.log, "a2 LOGIN \"owner\" \"se\\\"cret\"\na3 LIST \"\" \"*\"\na4 SELECT \"Archive/Arch&AOk-\"\n") && !strstr(p.log, "SELECT \"Archive\"\n"));
+    char names[4][128]; CHECK(store_imap_folders(&store, "imap1", names, 4) == 2 && !strcmp(names[0], "Archive%2FArch&AOk-") && !strcmp(names[1], "INBOX"));
+    struct mail_summary *list; unsigned n; CHECK(!store_list(&store, inbox, &list, &n) && n == 2);
+    char five[24] = "", three[24] = "";
+    for (unsigned i = 0; i < n; i++) { if (!strcmp(list[i].subject, "five")) strcpy(five, list[i].file); if (!strcmp(list[i].subject, "three")) strcpy(three, list[i].file); }
+    CHECK(five[0] && three[0] && store_flags(&store, inbox, three) == MAIL_FLAG_READ && !store_flags(&store, inbox, five)); free(list);
+    char *m; size_t len; CHECK(!store_read(&store, inbox, five, &m, &len) && strstr(m, "{12}\r\nnew ) text\r\n")); free(m);
+    /* Nothing new: n:* returns the newest message again, which is not stored twice. */
+    memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(!imap_sync(&net, &store, &a, "se\"cret", &r) && !r.received && folder_count(inbox) == 2); join_peer();
+    /* Local changes go up (read mark, deletion with EXPUNGE), the server's come down (\Answered), new mail arrives. */
+    CHECK(!store_set_flags(&store, inbox, five, MAIL_FLAG_READ) && !store_move(&store, inbox, three, "Deleted Items"));
+    srv.inbox[2] = (struct imap_message){9, 2, "Subject: nine\r\n\r\nreplied elsewhere\r\n", 0}; srv.count = 3;
+    memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(!imap_sync(&net, &store, &a, "se\"cret", &r) && r.received == 1); join_peer();
+    CHECK(strstr(p.log, "UID STORE 3 +FLAGS.SILENT (\\Deleted)\n") && strstr(p.log, "UID STORE 5 +FLAGS.SILENT (\\Seen)\n") && strstr(p.log, "EXPUNGE\n"));
+    CHECK(srv.inbox[0].deleted == 1 && srv.inbox[1].flags == 1 && folder_count(inbox) == 2);
+    CHECK(!store_list(&store, inbox, &list, &n) && n == 2); char nine[24] = "";
+    for (unsigned i = 0; i < n; i++) if (!strcmp(list[i].subject, "nine")) strcpy(nine, list[i].file);
+    CHECK(nine[0] && store_flags(&store, inbox, nine) == MAIL_FLAG_REPLIED); free(list);
+    /* The server marks five unread and expunges nine elsewhere: both reach the cache. */
+    srv.inbox[1].flags = 0; srv.inbox[2].deleted = 1;
+    memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(!imap_sync(&net, &store, &a, "se\"cret", &r)); join_peer();
+    CHECK(folder_count(inbox) == 1 && !store_flags(&store, inbox, five) && !strstr(p.log, "UID STORE"));
+    /* A new UIDVALIDITY voids the cache: everything is downloaded again. */
+    srv.validity = 2000; memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(!imap_sync(&net, &store, &a, "se\"cret", &r) && r.received == 1 && folder_count(inbox) == 1); join_peer();
+    /* Wrong password; LOGINDISABLED with STARTTLS then AUTHENTICATE PLAIN (RFC 4616). */
+    net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(imap_sync(&net, &store, &a, "wrong", &r) == -EPERM && strstr(net.error, "AUTHENTICATIONFAILED")); join_peer();
+    srv.logindisabled = 1; a.security = MAIL_SECURITY_STARTTLS; strcpy(a.server, "fixture.test");
+    memset(&r, 0, sizeof(r)); net = start_tls_peer(&p, &ctx, "fixture.test", 143, imap_script, 0, 0, 0);
+    e = imap_sync(&net, &store, &a, "se\"cret", &r); join_peer();
+    if (e) { fprintf(stderr, "imap starttls %d %s\n%s", e, net.error, p.log); abort(); }
+    CHECK(strstr(p.log, "a1 STARTTLS\n[TLS]\na2 CAPABILITY\na3 AUTHENTICATE PLAIN\n") && !strstr(p.log, "LOGIN"));
+    /* IMAPS on 993. */
+    a.security = MAIL_SECURITY_SSL; a.port = 993; srv.logindisabled = 0;
+    net = start_tls_peer(&p, &ctx, "fixture.test", 993, imap_script, 0, 1, 0);
+    CHECK(!imap_sync(&net, &store, &a, "se\"cret", &r)); join_peer();
+    CHECK(!strncmp(p.log, "[TLS]\na1 CAPABILITY\na2 LOGIN", 28));
+    puts("PASS imap");
+}
+
+/* ---- Address Book groups (round 3) ---- */
+static void test_groups(void)
+{
+    char dir[600]; snprintf(dir, sizeof(dir), "%s/groups-book", root); CHECK(!mkdir(dir, 0700));
+    static struct people_book book; memset(&book, 0, sizeof(book)); book.count = 2;
+    strcpy(book.contact[0].name, "Ann Devon"); strcpy(book.contact[0].email, "ann@x.test");
+    strcpy(book.contact[1].name, "Bob Rossi"); strcpy(book.contact[1].email, "bob@x.test");
+    static struct wab_group g[WAB_GROUPS]; memset(g, 0, sizeof(g));
+    CHECK(wab_groups_load(dir, g, WAB_GROUPS) == 0);
+    strcpy(g[0].name, "LAN party"); char bad[64];
+    CHECK(!wab_group_set_members(&g[0], &book, "Ann Devon; bob, carl@y.test", bad, sizeof(bad)) && g[0].count == 3);
+    CHECK(!strcmp(g[0].member[0], "Ann Devon <ann@x.test>") && !strcmp(g[0].member[1], "Bob Rossi <bob@x.test>") && !strcmp(g[0].member[2], "carl@y.test"));
+    CHECK(wab_group_set_members(&g[0], &book, "Ann, Nobody", bad, sizeof(bad)) == -ENOENT && !strcmp(bad, "Nobody") && g[0].count == 3);
+    strcpy(g[1].name, "Family"); CHECK(!wab_group_set_members(&g[1], &book, "ann@x.test", bad, sizeof(bad)));
+    CHECK(!wab_groups_save(dir, g, 2));
+    static struct wab_group back[WAB_GROUPS]; CHECK(wab_groups_load(dir, back, WAB_GROUPS) == 2 && back[0].count == 3 && !strcmp(back[1].member[0], "ann@x.test"));
+    char out[512]; CHECK(!wab_expand_groups(back, 2, "lan PARTY; dave@z.test, Family", out, sizeof(out)));
+    CHECK(!strcmp(out, "Ann Devon <ann@x.test>, Bob Rossi <bob@x.test>, carl@y.test, dave@z.test, ann@x.test"));
+    CHECK(wab_expand_groups(back, 2, "LAN party", out, 20) == -E2BIG);
+    CHECK(!wab_group_list(&back[0], out, sizeof(out)) && !strcmp(out, "Ann Devon <ann@x.test>, Bob Rossi <bob@x.test>, carl@y.test"));
+    strcpy(g[1].name, "lan party"); CHECK(wab_groups_save(dir, g, 2) == -EEXIST);
+    strcpy(g[1].name, "Bad\tname"); CHECK(wab_groups_save(dir, g, 2) == -EINVAL);
+    puts("PASS groups");
+}
+
 int main(int argc, char **argv)
 {
-    CHECK(argc == 2 && strlen(argv[1]) < 400); snprintf(root, sizeof(root), "%s", argv[1]);
-    test_mime(); test_store(); test_pop3(); test_smtp(); test_nntp(); test_wab(); test_ldap();
+    /* argv: run directory, then the f6-browser fixture CA, fixture.test leaf and key, untrusted leaf and key (DER). */
+    CHECK(argc == 7 && strlen(argv[1]) < 400); snprintf(root, sizeof(root), "%s", argv[1]);
+    load_server(0, argv[3], argv[4]); load_server(1, argv[5], argv[6]); trust_ca(argv[2]);
+    test_mime(); test_store(); test_pop3(); test_smtp(); test_nntp(); test_tls(); test_imap(); test_wab(); test_groups(); test_ldap();
+    for (int i = 0; i < 4; i++) free(loaded[i]);
     puts("PASS mail-news");
     return 0;
 }

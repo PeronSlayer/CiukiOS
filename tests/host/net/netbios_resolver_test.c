@@ -46,8 +46,22 @@ int ciuki_devctl(int fd, uint32_t op, void *record, uint32_t size)
     memcpy((void *)(((uintptr_t)record & ~(uintptr_t)0xffffffffu) | q->buffer), &a, 4); q->retcode = 0; q->length = 4; return 0;
 }
 int ciuki_net_info(unsigned op, void *record, uint32_t bytes) { (void)op; (void)record; (void)bytes; broadcasts++; errno = ENODEV; return -1; }
+/* Round 3: #INCLUDE targets in the protected location, on another drive,
+ * on a server, and a traversal out of the protected location. */
+static const char *lmhosts_text = lmhosts;
+static const char lmhosts_includes[] = "10.1.1.9 preloaded #PRE\n#INCLUDE C:\\SYSTEM\\SETTINGS\\SHARED.LMH\n#INCLUDE D:\\user.lmh\n"
+    "#INCLUDE \\\\fileserver\\public\\lmhosts\n#INCLUDE C:\\SYSTEM\\SETTINGS\\..\\..\\mnt\\d\\user.lmh\n";
+static unsigned outside_opens;
 FILE *fake_fopen(const char *path, const char *mode)
-{ CHECK(!strcmp(path, "/system/settings/LMHOSTS")); return fmemopen((void *)lmhosts, strlen(lmhosts), mode); }
+{
+    static const char shared[] = "10.1.1.20 SHAREDPRE #PRE\n", user[] = "10.6.6.6 EVIL #PRE\n", remote[] = "10.6.6.7 REMOTE #PRE\n";
+    if (!strcmp(path, "/system/settings/LMHOSTS")) return fmemopen((void *)lmhosts_text, strlen(lmhosts_text), mode);
+    if (!strcmp(path, "/SYSTEM/SETTINGS/SHARED.LMH")) return fmemopen((void *)shared, strlen(shared), mode);
+    outside_opens++;
+    if (!strcmp(path, "/mnt/d/user.lmh")) return fmemopen((void *)user, strlen(user), mode);
+    if (!strcmp(path, "//fileserver/public/lmhosts")) return fmemopen((void *)remote, strlen(remote), mode);
+    errno = ENOENT; return NULL;
+}
 #define open fake_open
 #define close fake_close
 #define fopen fake_fopen
@@ -82,6 +96,14 @@ int main(void)
     CHECK(!memcmp(preload_seen[2].name, "DC1            \x00", 16) && !memcmp(preload_seen[4].name, "WORKGRP        \x1c", 16) && preload_seen[4].group == 1);
     CHECK(preload_seen[4].address == inet_addr("10.1.1.10"));
     engine_mode = 3; CHECK(ciuki_netbios_preload(&loaded) == -1 && errno == EACCES);
+    /* Boot preload of the SYSTEM logon service: #INCLUDE only inside C:\SYSTEM\SETTINGS. */
+    engine_mode = 0; lmhosts_text = lmhosts_includes; outside_opens = 0;
+    CHECK(!ciuki_netbios_preload_protected(&loaded) && loaded == 4 && !outside_opens);
+    CHECK(!memcmp(preload_seen[2].name, "SHAREDPRE      \x00", 16) && preload_seen[3].address == inet_addr("10.1.1.20"));
+    /* NBTSTAT -R by an administrator follows every #INCLUDE, as Windows 98 does. */
+    CHECK(!ciuki_netbios_preload(&loaded) && loaded == 8 && outside_opens >= 2);
+    CHECK(!memcmp(preload_seen[4].name, "EVIL           \x00", 16) && !memcmp(preload_seen[6].name, "REMOTE         \x00", 16));
+    printf("PASS SDK #PRE boot preload: protected location only (%u records), NBTSTAT -R follows every #INCLUDE\n", 4u);
     if (failures) { fprintf(stderr, "netbios_resolver_test: %d failure(s)\n", failures); return 1; }
     printf("PASS SDK resolver H-node order: WINS/broadcast engine, LMHOSTS last, broadcast fallback (%u controls)\n", controls);
     return 0;

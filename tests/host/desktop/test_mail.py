@@ -15,7 +15,32 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[3]
 _spec = importlib.util.spec_from_file_location("games_harness", ROOT / "tests/host/desktop/test_games.py")
 GAMES = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(GAMES)
-MAIL = ["apps/mail/mime.c", "apps/mail/store.c", "apps/mail/session.c", "apps/mail/wab.c", "apps/mail/ldap.c", "apps/files/people.c"]
+MAIL = ["apps/mail/mime.c", "apps/mail/store.c", "apps/mail/conn.c", "apps/mail/secure.c", "apps/mail/session.c", "apps/mail/imap.c",
+        "apps/mail/wab.c", "apps/mail/groups.c", "apps/mail/ldap.c", "apps/files/people.c", "sdk/netsurf/port/tls.c"]
+
+
+def tls_inputs():
+    """NW-9 TLS: the browser's BearSSL port needs the pinned BearSSL and the
+    CA anchors header. Both are produced here by the browser build's own
+    functions (sdk/netsurf/build.py bearssl() and anchors()), once per
+    BearSSL/bundle/generator content, in this tree's build/host."""
+    spec = importlib.util.spec_from_file_location("mail_netsurf_recipe", ROOT / "sdk/netsurf/build.py")
+    ns = importlib.util.module_from_spec(spec); spec.loader.exec_module(ns)
+    key = hashlib.sha256()
+    for path in sorted((ROOT / "third_party/bearssl").rglob("*")):
+        if path.is_file():
+            key.update(str(path.relative_to(ROOT)).encode()); key.update(path.read_bytes())
+    for path in (ROOT / "third_party/cacert/CACERT.PEM", ROOT / "sdk/netsurf/anchors.c"):
+        key.update(path.read_bytes())
+    folder = ROOT / "build/host/mail-tls" / key.hexdigest()[:16]
+    library, anchors = folder / "prefix/lib/libbearssl.a", folder / "include/anchors.h"
+    if not (library.exists() and anchors.exists()):
+        env = ns.environment(); (folder / "temp").mkdir(parents=True, exist_ok=True); env["TMPDIR"] = str(folder / "temp")
+        ns.bearssl(folder / "bearssl", folder / "prefix", ns.shutil.which("clang"), env, ns.flags(folder))
+        (folder / "include").mkdir(exist_ok=True)
+        ns.anchors(folder, folder / "prefix", anchors.with_suffix(".tmp"), env)
+        anchors.with_suffix(".tmp").rename(anchors)
+    return ["-DCIUKI_HOST", "-I", str(ROOT), "-I", str(folder / "include"), "-I", str(ROOT / "third_party/bearssl/inc")], [str(library)]
 BASE = ["nice", "-n", "19", "clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
         "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
         "-include", str(ROOT / "tests/host/desktop/replay_base.h")]
@@ -25,9 +50,11 @@ RENDERS = {
     "mail-inbox.xrgb": "475260e3b19d88dd354710de74e05d4bf2cc815d5f104ac951c38033ce4ddc5c",
     "mail-compose.xrgb": "55ddfd97c015963b354a5aafed6c6cca6d0553d93dfe41ebbad6a07d683dcdec",
     "mail-compose-new.xrgb": "45c027b39b35a2c711bfff1780ab24a4acd43596da0ee5d8cd7ed759e953f50e",
-    "mail-addressbook.xrgb": "baebf0d301120480685087687f680261aed2728a9afa47697750fa090db9ebb6",
+    "mail-addressbook.xrgb": "401248aca740bd6515cf268e1aa11cf19fa8a6b8530db5d7e0c83e0c38332674",
+    "mail-group.xrgb": "8d2b81bed37d477bcf1dca4bab5a9ee05aa319cfe247472a3b4d469119964426",
     "mail-contact.xrgb": "c027d08483c9feb482868bf6dd4ba58e5bb83b2b68001fb7a4d68202230c4d88",
-    "mail-account.xrgb": "f7656fd7e2edafa1fd32120b3dc589958853f9b2913886638f47fd23cee168df",
+    "mail-account.xrgb": "50d03aeeee9d25594b91ed4f2600b2de926e2de814be5d5c38711ceb5e9ae311",
+    "mail-account-imap.xrgb": "6b2eca05a34e93565a684b4577a01752be438cd65ad0d0fa04d67bd2f8699be4",
     "mail-newsgroups.xrgb": "e65c30395226709b07a5eca642424f2c4e514d46442352960f6234da95e9fea2",
 }
 
@@ -40,9 +67,10 @@ class MailNewsTests(unittest.TestCase):
             (include / "ciuki").symlink_to(ROOT / "sdk/sysroot-overlay/include/ciuki", target_is_directory=True)
         binary = folder / Path(sources[0]).stem
         icons = GAMES.load("mail_icon_assets", ROOT / "tests/host/desktop/icon_assets.py")
-        subprocess.run([*BASE, *icons.defines(), "-I", str(ROOT / "apps/libdeskui"), "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "apps/accessories"),
+        tls_flags, tls_libs = tls_inputs()
+        subprocess.run([*BASE, *icons.defines(), *tls_flags, "-I", str(ROOT / "apps/libdeskui"), "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "apps/accessories"),
                         "-I", str(ROOT / "src/kernel/include"), "-I", str(include), "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
-                        *extra, *(str(ROOT / s) for s in sources), "-pthread", "-lm", "-o", str(binary)], check=True)
+                        *extra, *(str(ROOT / s) for s in sources), *tls_libs, "-pthread", "-lm", "-o", str(binary)], check=True)
         return binary
 
     def run_binary(self, binary, *args):
@@ -57,8 +85,13 @@ class MailNewsTests(unittest.TestCase):
             folder = Path(temp)
             binary = self.build(folder, ["tests/host/net/mail_news_test.c", *MAIL])
             run = folder / "run"; run.mkdir()
-            out = self.run_binary(binary, run)
-            for name in ("mime", "store", "pop3", "smtp", "nntp", "wab", "ldap", "mail-news"):
+            fixtures = ROOT / "tests/suites/fixtures/f6-browser"
+            der = []
+            for name, kind in (("ca.pem", "x509"), ("fixture.pem", "x509"), ("fixture.key", "pkey"), ("untrusted.pem", "x509"), ("untrusted.key", "pkey")):
+                target = folder / (name + ".der"); der.append(target)
+                subprocess.run(["openssl", kind, "-in", str(fixtures / name), "-outform", "DER", "-out", str(target)], check=True, capture_output=True)
+            out = self.run_binary(binary, run, *der)
+            for name in ("mime", "store", "pop3", "smtp", "nntp", "tls", "imap", "wab", "groups", "ldap", "mail-news"):
                 self.assertIn(f"PASS {name}", out)
 
     def test_window(self):

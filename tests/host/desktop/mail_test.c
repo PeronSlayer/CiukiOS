@@ -5,6 +5,7 @@
  * Address Book panel, contact and account dialogs and the Newsgroups panel.
  * SPDX-License-Identifier: MIT */
 #include "../../../apps/mail/mail.h"
+#include "../../../apps/mail/secure.h"
 #include "acc_test.h"
 #include <errno.h>
 #include <pthread.h>
@@ -150,11 +151,26 @@ int main(int argc, char **argv)
     shot("mail-contact");
     press_dialog(0); assert(!ui.dialog.kind && app.book_count == 2);
     assert(app.book->count == 2 && strstr(app.book->contact[1].extra, "notes=Met at the LAN party") && !strcmp(app.book->contact[1].phone, "06 555 1234"));
+    /* Round 3: a group of two contacts and an address; sending to its name expands it. */
+    assert(!du_get(&ui, MV_A_GROUP)->hidden);
+    ev(DU_EV_ACTIVATE, MV_A_GROUP, 0); assert(ui.dialog.id == MD_GROUP);
+    du_set_text(&ui.dialog.items[5], "LAN party"); du_set_text(&ui.dialog.items[7], "Ann, Nobody");
+    press_dialog(0); assert(ui.dialog.kind && ui.dialog.id == MD_GROUP && strstr(ui.dialog.items[8].text, "Nobody"));
+    du_set_text(&ui.dialog.items[7], "Ann, Zo\xc3\xab Example, carl@y.test");
+    shot("mail-group");
+    press_dialog(0); assert(!ui.dialog.kind && app.group_total == 1 && app.groups[0].count == 3 && app.book_count == 3 && !strcmp(app.book_items[2].text[0], "LAN party"));
+    ev(DU_EV_SELECT, MV_A_LIST, 2); ev(DU_EV_ACTIVATE, MV_A_MAIL, 0); assert(app.mode == MAIL_COMPOSE && !strcmp(du_get(&ui, MV_C_TO)->text, "LAN party"));
+    du_set_text(du_get(&ui, MV_C_SUBJECT), "Saturday"); assert(!mail_send_compose(&app, 0));
+    { struct mail_summary *out; unsigned n; char *m; size_t len; char to[600];
+      assert(!store_list(&app.store, "Outbox", &out, &n) && n == 1 && !store_read(&app.store, "Outbox", out[0].file, &m, &len)); free(out);
+      assert(!mime_header(m, len, "To", to, sizeof(to)) && strstr(to, "ann@x.test") && strstr(to, "zoe@x.test") && strstr(to, "carl@y.test")); free(m); }
+    if (app.job.started) { app.cancel = 1; wait_job(); ui.dialog.kind = 0; }
+    ev(DU_EV_ACTIVATE, MC_ADDRESS_BOOK, 0); ev(DU_EV_SELECT, MV_A_LIST, 2); ev(DU_EV_ACTIVATE, MV_A_DELETE, 0); assert(app.group_total == 0 && app.book_count == 2);
     ev(DU_EV_ACTIVATE, MV_A_CLOSE, 0); assert(app.mode == MAIL_BROWSE);
     /* Account dialog: invalid input keeps it open with a message; a news account is added. */
     ev(DU_EV_ACTIVATE, MC_ADD_NEWS, 0); assert(ui.dialog.kind);
     shot("mail-account");
-    press_dialog(0); assert(ui.dialog.kind && ui.dialog.items[17].text[0]);
+    press_dialog(0); assert(ui.dialog.kind && ui.dialog.items[18].text[0]);
     du_set_text(&ui.dialog.items[5], "Retro News"); du_set_text(&ui.dialog.items[7], "news.retro.test");
     press_dialog(0); assert(!ui.dialog.kind && app.account_count == 3 && !strcmp(app.accounts[2].id, "news2") && app.accounts[2].port == 119);
     /* Newsgroups panel: the cached list with the subscription marks. */
@@ -165,6 +181,22 @@ int main(int argc, char **argv)
     shot("mail-newsgroups");
     ev(DU_EV_ACTIVATE, MV_A_CLOSE, 0);
     assert(app.node_count == 10);
+    /* NW-9 round 3: an IMAP account with SSL. On the usual ports the box means STARTTLS, elsewhere TLS from the start;
+     * the port follows the server type. Its cached mailboxes appear under the account. */
+    ev(DU_EV_ACTIVATE, MC_ACCOUNTS, 0); assert(ui.dialog.kind && ui.dialog.items[22].count == 2);
+    du_set_text(&ui.dialog.items[5], "Ciuki IMAP"); du_set_text(&ui.dialog.items[7], "imap.test"); du_set_text(&ui.dialog.items[13], "me@x.test");
+    du_set_text(&ui.dialog.items[17], "smtp.test"); du_set_text(&ui.dialog.items[19], "465");
+    ui.dialog.items[22].value = 1; ui.dialog.items[23].value = 1; ui.dialog.items[24].value = 1;
+    shot("mail-account-imap");
+    press_dialog(0); assert(!ui.dialog.kind && app.account_count == 4);
+    { const struct mail_account *m = &app.accounts[3];
+      assert(m->imap && m->port == 143 && m->security == MAIL_SECURITY_STARTTLS && m->smtp_port == 465 && m->smtp_security == MAIL_SECURITY_SSL); }
+    { char dir[600], file[24] = ""; assert(!store_ensure_folder(&app.store, "IMAP/mail2/INBOX", dir, sizeof(dir)));
+      assert(!store_add(&app.store, "IMAP/mail2/INBOX", "Subject: cached\r\n\r\nx\r\n", 22, 0, file)); }
+    ev(DU_EV_ACTIVATE, MC_FORMAT_HTML, 0); assert(app.compose_html && (app.message_items[8].flags & DU_ITEM_CHECKED) && !(app.message_items[9].flags & DU_ITEM_CHECKED));
+    ev(DU_EV_ACTIVATE, MC_FORMAT_PLAIN, 0); assert(!app.compose_html && (app.message_items[9].flags & DU_ITEM_CHECKED));
+    ev(DU_EV_ACTIVATE, MC_REFRESH, 0);
+    { unsigned k = find_node("IMAP/mail2/INBOX"); assert(k < app.node_count && app.nodes[k - 1].kind == NODE_IMAP && !strcmp(app.nodes[k].label, "Inbox (1)")); }
     for (unsigned i = 0; i < thread_count; i++) pthread_join(threads[i], NULL);
     mail_detach(&app);
     puts("PASS mail window");

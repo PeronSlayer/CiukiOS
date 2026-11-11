@@ -2,7 +2,7 @@
  * Mail and News local store (NW-9): the per-user folder tree of Outlook
  * Express (Inbox, Outbox, Sent Items, Deleted Items, Drafts and user
  * folders), one RFC 5322 message per file, read/flag state, the accounts
- * (mail: POP3 + SMTP; news: NNTP), POP3 UIDLs already downloaded and the
+ * (mail: POP3 or IMAP + SMTP; news: NNTP), POP3 UIDLs already downloaded and the
  * newsgroup lists, subscriptions and article caches. Passwords are never
  * stored: they are asked once per session. */
 #ifndef CIUKI_MAIL_STORE_H
@@ -24,6 +24,9 @@ struct mail_account {
     char smtp[128]; unsigned smtp_port;
     char user[96], display[96], email[160], reply_to[160];
     int leave_on_server, smtp_auth, news_auth;
+    /* accounts.cfg version 2: MAIL_SECURITY_* of the incoming (POP3, IMAP or
+     * NNTP) and the outgoing server, and IMAP instead of POP3 for mail. */
+    int security, smtp_security, imap;
 };
 struct mail_summary {
     char file[24], from[128], subject[192], date[40];
@@ -33,7 +36,13 @@ struct mail_summary {
 struct mail_store { char root[256]; };
 int store_open(struct mail_store *, const char *root);           /* creates root and the standard folders */
 int store_folder_dir(const struct mail_store *, const char *folder, char *out, size_t capacity);
-int store_valid_folder(const char *folder);                      /* one path component, or "News/<id>/<group>" */
+int store_valid_folder(const char *folder);                      /* one path component, "News/<id>/<group>" or "IMAP/<id>/<mailbox>" */
+/* IMAP mailbox names as one reversible folder component (%XX for '/', '\\',
+ * '%', controls and a leading dot), and the cached mailboxes of an account. */
+int store_imap_encode(const char *mailbox, char *out, size_t capacity);
+int store_imap_decode(const char *name, char *out, size_t capacity);
+int store_imap_folders(const struct mail_store *, const char *account, char names[][128], unsigned capacity);
+int store_ensure_folder(const struct mail_store *, const char *folder, char *out, size_t capacity);   /* creates it; its directory in out */
 int store_create_folder(const struct mail_store *, const char *name);
 int store_delete_folder(const struct mail_store *, const char *name);   /* user folders only; must be empty */
 int store_folders(const struct mail_store *, char names[][MAIL_FOLDER_NAME], unsigned capacity);   /* user folders, sorted */

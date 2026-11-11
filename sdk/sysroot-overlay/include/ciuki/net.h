@@ -19,6 +19,9 @@ int ciuki_netbios_resolve(const char *, unsigned, uint32_t *);
  * preloads the LMHOSTS #PRE entries (CIUKI_NETBIOS_PRELOAD); 0 and *loaded,
  * or -1 with errno (EACCES: administrators only; E2BIG: too many #PRE lines). */
 int ciuki_netbios_preload(unsigned *loaded);
+/* The boot-time preload of the SYSTEM logon service: the same purge and
+ * preload, but #INCLUDE is followed only inside C:\SYSTEM\SETTINGS. */
+int ciuki_netbios_preload_protected(unsigned *loaded);
 /* HOSTS then PTR DNS, no numeric fallback. */
 int ciuki_hosts_reverse4(uint32_t, char *, size_t);
 int ciuki_reverse4(uint32_t, char *, size_t);

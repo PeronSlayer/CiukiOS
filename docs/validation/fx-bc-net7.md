@@ -5,6 +5,108 @@ AX-14). Implemented on 2026-11-11 (time read with `date -Is` before writing)
 in `../CiukiOS-wt-fx-bc-net7`. Host evidence only; guest checks are listed at
 the end and belong to the lead.
 
+## Round 3 (2026-11-11, NW-9 TLS/IMAP/groups/HTML, NW-6 boot preload, TAPI test)
+
+Round 3 continued from HEAD `abb609de3`. Host evidence only; the guest
+checks are listed in `build/codex/fx-bc-net7.md`.
+
+### Sources (round 3)
+
+- Implicit TLS and STARTTLS: RFC 8314 (ports 993, 995, 465 and the
+  preference for implicit TLS), RFC 2595 (POP3 `STLS`, IMAP `STARTTLS`;
+  section 3.1: "the client MUST discard cached information about the
+  capabilities"), RFC 3207 (SMTP `STARTTLS` advertised in the EHLO reply,
+  `220`, EHLO again after the handshake), RFC 4642 (NNTP `STARTTLS`, `382`,
+  NNTPS 563), the command-injection class of CVE-2011-0411 (plaintext
+  pipelined after the STARTTLS reply).
+- Outlook Express behaviour: per-server "This server requires a secure
+  connection (SSL)" boxes on the Advanced tab, with the ports set to 995 /
+  465 / 993 when they are ticked
+  (<https://support.tigertech.net/outlook-express-ssl>,
+  <https://www.ibm.com/docs/SSL3L9/user/t_configuring_IMAP_POP_for_Outlook_Express.html>).
+- IMAP4rev1: RFC 3501 (2.3.1.1 UIDVALIDITY, 5.1 INBOX, 5.1.3 modified
+  UTF-7 mailbox names, 6.2.1 STARTTLS, 6.2.3 LOGIN and LOGINDISABLED,
+  6.3.1 SELECT, 6.4.3 EXPUNGE, 6.4.6 STORE `.SILENT`, 6.4.8 UID and the
+  `n:*` range that always includes the highest UID, 7.4.2 FETCH items,
+  4.3 literals), RFC 4616 (SASL PLAIN for AUTHENTICATE).
+- MIME alternatives: RFC 2046 section 5.1.4 (multipart/alternative, plainest
+  part first); Outlook Express 5 composes HTML as one `<DIV>` per line.
+- Address Book groups: Windows 98 Resource Kit `wrkc22_4.htm` (using the
+  Address Book) and the WAB distribution list (`MAPI_DISTLIST`) already read
+  by round 1.
+- WAB COM API (not implemented, see the handover): mingw-w64
+  `wabapi.h` (public domain) gives the IWABObject vtable order (IUnknown,
+  GetLastError, AllocateBuffer, AllocateMore, FreeBuffer, Backup, Import,
+  Find, VCardDisplay, LDAPUrl, VCardCreate, VCardRetrieve, GetMe, SetMe), the
+  `WAB_PARAM` layout and the `WABOpen`/`WABOpenEx` prototypes
+  (<https://github.com/mingw-w64/mingw-w64/blob/master/mingw-w64-headers/include/wabapi.h>);
+  Wine 10.0 has no wab32 and no WAB headers.
+- NetBIOS: Windows 98 Resource Kit appendix F (`#PRE` entries are loaded at
+  startup and by `NBTSTAT -R`).
+
+### Decisions and implementation (round 3)
+
+- **One TLS engine and one trust store.** Mail and News links the browser's
+  port `sdk/netsurf/port/tls.c` unchanged; the certificate store is the one
+  the browser uses (pinned CA anchors generated from
+  `third_party/cacert/CACERT.PEM` by the browser build's own `anchors()`,
+  the personal Trusted Roots and intermediates of Internet Properties, the
+  per-host client certificates). The desktop build compiles the pinned
+  BearSSL and the anchors header through `sdk/netsurf/build.py`'s
+  `bearssl()` and `anchors()` (`apps/desktop/build_desktop.py mail_tls()`);
+  the host tests do the same in `build/host/mail-tls/<hash>`. TLS 1.2 with
+  the port's ECDHE suites; the port's rules stay (qualified RTC date, kernel
+  entropy, no numeric hosts).
+- **Transport seam** (`apps/mail/conn.{c,h}`, `secure.{c,h}`): the line
+  transport moved out of `session.c`; a connection is plain or TLS; the
+  waits keep the per-reply deadline and the cancel flag. Mail and News
+  messages for each TLS verdict (not the browser's HTTPS texts).
+- **Security setting per server** (`accounts.cfg` version 2: incoming
+  security, outgoing security, IMAP flag; version 1 files load as plain
+  POP3): the dialog has Outlook Express's box per server ("Secure connection
+  (SSL)"). On the protocol's usual plain port (110, 143, 25, 587, 119) the
+  box means STARTTLS, on any other port TLS from the first byte; a server
+  that does not accept the upgrade is never used in clear (`-EOPNOTSUPP`).
+  Plaintext the server sends after its upgrade reply is refused before any
+  credential (`-EPROTO`).
+- **IMAP4rev1** (`apps/mail/imap.c`): account type POP3/IMAP in the dialog;
+  mailboxes from `LIST "" "*"` (`\Noselect` skipped, INBOX always) are
+  cached as `IMAP/<account>/<mailbox>` (`%XX` escapes for `/`, `\`, `%`,
+  controls and a leading dot) with `imap.state` (UIDVALIDITY, last UID, UID
+  to file and server flags). A synchronization sends local changes first
+  (read/replied as `\Seen`/`\Answered` with `STORE .SILENT`, deleted or
+  moved-away messages as `\Deleted` then `EXPUNGE`, as Outlook Express with
+  "purge deleted messages" on), then applies the server's flags and
+  expunges, then `UID FETCH last+1:* (UID FLAGS BODY.PEEK[])`. A new
+  UIDVALIDITY discards the cache. LOGIN with quoted strings, AUTHENTICATE
+  PLAIN when the server has LOGINDISABLED or the credentials are not
+  quotable. Mailbox names are shown decoded from modified UTF-7. Not done:
+  APPEND of sent items, creating/renaming server folders.
+- **HTML composition**: Message > Rich Text (HTML) / Plain Text (radio
+  items); HTML mail is multipart/alternative (plain first, then an HTML
+  copy with escaped text, one `<DIV>` per line, `&nbsp;` for runs of
+  spaces), inside multipart/mixed when there are attachments. News articles
+  stay plain text.
+- **Address Book groups** (`apps/mail/groups.c`, `<book>/groups.tsv`):
+  New Group on the Address Book panel, groups listed after the contacts
+  ("Group, N members"); members typed as names or addresses are resolved
+  against the book when saved (an unknown name is refused and named);
+  Properties, Delete and Send Mail work on a group; the composer replaces a
+  group name in To/Cc/Bcc by its members before resolving.
+- **NW-6 boot preload (lead decision, recorded)**: the boot-time `#PRE`
+  preload is wired into the SYSTEM logon service, running as SYSTEM, the
+  administrator/SYSTEM-only model of Windows 98's `NBTSTAT -R`. It runs
+  once per start of the service, retried every 5 s while the network is
+  down (at most 12 attempts), and logs `[logon] LMHOSTS #PRE preload: N
+  names`. It reads LMHOSTS from the protected system location only:
+  `ciuki_netbios_preload_protected()` follows an `#INCLUDE` only when it
+  names a file inside `C:\SYSTEM\SETTINGS` (no other drive, no UNC path, no
+  `..`). `NBTSTAT -R` run by an administrator keeps following every
+  `#INCLUDE` as Windows 98 does.
+- **test_tapi**: the dialer row expectation now matches the localized
+  launcher row `{"dialer", N_("Phone Dialer"), ...}` (fx-l10n `6eae8dff6`
+  is right: Start menu labels are translated) and checks the Italian entry.
+
 ## Round 2 (2026-11-11, AX-14, AX-8, NW-6, Help topics)
 
 Round 2 continued the lane after round 1 was committed (HEAD `b6a472f15`).

@@ -21,6 +21,8 @@ void *mail_connector_ctx;
 #define TREE_W 168
 #define LIST_H 150
 static const struct du_rect ZERO = {0, 0, 0, 0};
+static int groups_mode;
+static void load_groups(struct mail_app *a);
 static int canvas_w(struct mail_app *a) { return a->ui->canvas.width; }
 static int canvas_h(struct mail_app *a) { return a->ui->canvas.height; }
 static void status(struct mail_app *a, const char *text) { struct du_widget *w = du_get(a->ui, MV_STATUS); if (w) { du_set_text(w, text); du_invalidate(a->ui, w->box); } }
@@ -36,7 +38,8 @@ static const char *error_text(struct mail_app *a, int e, char *out, size_t cap)
     const char *what = e == -EPERM ? _("The server rejected your user name or password.") :
         e == -ECONNREFUSED ? _("The server refused the connection. Check the server name and port in the account properties.") :
         e == -ETIMEDOUT ? _("The server did not answer in time.") : e == -EHOSTUNREACH ? _("The server name could not be found.") :
-        e == -EOPNOTSUPP ? _("The server does not offer the authentication this account requires.") :
+        e == -EOPNOTSUPP ? _("The server does not offer the authentication or the secure connection this account requires.") :
+        e == -ECONNABORTED ? _("A secure connection (SSL) to the server could not be established.") :
         e == -EDESTADDRREQ ? _("The message has no recipients.") : e == -EINPROGRESS ? _("The connection was lost after the article was sent. It may have been posted; check the newsgroup before posting it again.") :
         e == -ECANCELED ? _("The operation was cancelled.") : ciuki_strerror(-e);
     snprintf(out, cap, a->job_message[0] ? "%s\n\n%s" : "%s", what, a->job_message);
@@ -69,6 +72,20 @@ static void rebuild_tree(struct mail_app *a)
     for (int i = 0; i < n; i++) add_node(a, NODE_FOLDER, -1, names[i], names[i], 1);
     free(names);
     char (*groups)[128] = calloc(64, 128);
+    for (unsigned k = 0; groups && k < a->account_count; k++) {      /* IMAP accounts: the server's mailboxes, cached */
+        if (a->accounts[k].kind != MAIL_ACCOUNT_MAIL || !a->accounts[k].imap) continue;
+        add_node(a, NODE_IMAP, (int)k, "", a->accounts[k].name, 0);
+        int g = a->store_ready ? store_imap_folders(&a->store, a->accounts[k].id, groups, 64) : 0;
+        for (int i = 0; i < g; i++) {
+            char folder[200], mailbox[128], shown[128]; snprintf(folder, sizeof(folder), "IMAP/%s/%s", a->accounts[k].id, groups[i]);   /* l10n-ignore: on-disk names */
+            if (store_imap_decode(groups[i], mailbox, sizeof(mailbox))) continue;
+            imap_display_name(mailbox, shown, sizeof(shown));
+            const char *leaf = !strcmp(mailbox, "INBOX") ? _("Inbox") : shown;   /* l10n-ignore: RFC 3501 mailbox name */
+            int unread = a->store_ready ? store_unread(&a->store, folder) : 0;
+            if (unread > 0) snprintf(label, sizeof(label), "%s (%d)", leaf, unread); else snprintf(label, sizeof(label), "%s", leaf);
+            add_node(a, NODE_FOLDER, (int)k, folder, label, 1);
+        }
+    }
     for (unsigned k = 0; groups && k < a->account_count; k++) {
         if (a->accounts[k].kind != MAIL_ACCOUNT_NEWS) continue;
         char root[40]; snprintf(root, sizeof(root), "News/%s", a->accounts[k].id);
@@ -193,6 +210,7 @@ static void layout(struct mail_app *a)
     du_get(u, MV_A_TITLE)->box = (struct du_rect){8, MENU_H + 4, W - 16, 20};
     for (int i = 0; i < 8; i++) du_get(u, MV_A_NEW + i)->box = (struct du_rect){4 + (i % 5) * 126, MENU_H + 26 + (i / 5) * 28, 122, 26};
     du_get(u, MV_A_ADD)->box = (struct du_rect){4 + 4 * 126, MENU_H + 26 + 28, 122, 26};
+    du_get(u, MV_A_GROUP)->box = (struct du_rect){4 + 3 * 126, MENU_H + 26 + 28, 122, 26};
     du_get(u, MV_A_LIST)->box = (struct du_rect){4, MENU_H + 86, W - 8, H - MENU_H - 86 - 22};
     du_get(u, MV_STATUS)->box = (struct du_rect){0, H - 20, W, 20};
 }
@@ -202,6 +220,7 @@ static void set_mode(struct mail_app *a, enum mail_mode mode)
     set_hidden(a, MV_TREE, MV_ATTACHED, mode != MAIL_BROWSE); set_hidden(a, MV_B_NEW, MV_TOOLBAR, mode != MAIL_BROWSE);
     set_hidden(a, MV_C_FROM, MV_C_BCC, mode != MAIL_COMPOSE);
     set_hidden(a, MV_A_LIST, MV_A_TITLE, mode != MAIL_BOOK);
+    du_get(a->ui, MV_A_GROUP)->hidden = mode != MAIL_BOOK || groups_mode || a->showing_results;
     if (mode == MAIL_COMPOSE) {
         set_hidden(a, MV_C_CC_LABEL, MV_C_CC, a->compose_news); set_hidden(a, MV_C_BCC_LABEL, MV_C_BCC, a->compose_news);
         du_set_text(du_get(a->ui, MV_C_TO_LABEL), a->compose_news ? _("Newsgroups:") : _("To:"));
@@ -297,6 +316,16 @@ int mail_send_compose(struct mail_app *a, int draft)
 {
     if (a->compose_account < 0) { info(a, a->compose_news ? _("Add a news account first (Tools > Add News Account).") : _("Add a mail account first (Tools > Add Mail Account)."), DU_DLG_ICON_WARNING); return -ENOENT; }
     if (a->book) (void)people_load(a->book_dir, a->book);
+    if (!a->compose_news && !draft) {                                /* group names become their members first */
+        load_groups(a);
+        char *expanded = a->group_total ? malloc(DU_TEXT_MAX) : NULL;
+        for (int i = 0; expanded && i < 3; i++) {
+            struct du_widget *w = du_get(a->ui, recipient_fields[i]);
+            if (wab_expand_groups(a->groups, a->group_total, w->text, expanded, DU_TEXT_MAX)) { free(expanded); info(a, _("The group has too many members for one recipient field."), DU_DLG_ICON_WARNING); return -E2BIG; }
+            du_set_text(w, expanded);
+        }
+        free(expanded);
+    }
     if (!a->compose_news && !draft) {
         int e = 0; for (int i = 0; i < 3; i++) if (resolve_field(a, recipient_fields[i]) == -ENOENT) e = -ENOENT;
         if (e) { info(a, _("Some names could not be matched to an e-mail address in the Address Book. Type full addresses (name@example.com)."), DU_DLG_ICON_WARNING); return e; }
@@ -313,7 +342,8 @@ int mail_send_compose(struct mail_app *a, int draft)
     struct mime_compose c = {.from = from, .to = a->compose_news ? NULL : du_get(a->ui, MV_C_TO)->text, .cc = a->compose_news ? NULL : du_get(a->ui, MV_C_CC)->text,
         .bcc = a->compose_news ? NULL : du_get(a->ui, MV_C_BCC)->text, .subject = du_get(a->ui, MV_C_SUBJECT)->text, .body = a->body.text,
         .newsgroups = a->compose_news ? du_get(a->ui, MV_C_TO)->text : NULL, .in_reply_to = a->reply_id, .references = a->references,
-        .attachments = att, .attachment_count = a->attachment_count, .date = time(NULL), .host = host ? host + 1 : "ciukios", .serial = ++a->serial, .keep_bcc = 1};
+        .attachments = att, .attachment_count = a->attachment_count, .date = time(NULL), .host = host ? host + 1 : "ciukios", .serial = ++a->serial, .keep_bcc = 1,
+        .html = a->compose_html && !a->compose_news};                 /* news articles stay plain text, as Outlook Express posts them */
     char *m; size_t n; int e = mime_build(&c, &m, &n);
     if (e) { char text[300]; info(a, error_text(a, e, text, sizeof(text)), DU_DLG_ICON_ERROR); return e; }
     if (a->compose_news && !draft) {
@@ -344,7 +374,7 @@ static void job_work(void *arg)
             const struct mail_account *acc = &a->accounts[k]; slot_password(a, (int)k, &password);
             if (acc->kind == MAIL_ACCOUNT_MAIL) {
                 e = smtp_send_outbox(&net, &a->store, acc, password, &a->job_result);
-                if (!e) e = pop3_receive(&net, &a->store, acc, password, &a->job_result);
+                if (!e) e = acc->imap ? imap_sync(&net, &a->store, acc, password, &a->job_result) : pop3_receive(&net, &a->store, acc, password, &a->job_result);
             } else if (acc->kind == MAIL_ACCOUNT_NEWS) {
                 char (*groups)[128] = calloc(64, 128); int g = groups ? store_subscribed(&a->store, acc->id, groups, 64) : -ENOMEM;
                 for (int i = 0; i < g && !e; i++) e = nntp_headers(&net, &a->store, acc, password, groups[i], 300, &a->job_result);
@@ -472,24 +502,39 @@ void mail_open_account_dialog(struct mail_app *a, int kind)
     snprintf(port, sizeof(port), "%u", kind == 3 ? dir.port : acc->port); snprintf(smtp_port, sizeof(smtp_port), "%u", acc->smtp_port);
     const char *title = kind == MAIL_ACCOUNT_MAIL ? _("Mail Account Properties") : kind == MAIL_ACCOUNT_NEWS ? _("News Account Properties") : _("Directory Service Properties");
     du_form_dialog(a->ui, MD_ACCOUNT, title, _("Type the information your Internet service provider or administrator gave you."), 470, kind == MAIL_ACCOUNT_MAIL ? 400 : 330, ok_cancel, 2, 1);
+    static struct du_item incoming[2]; incoming[0] = (struct du_item){.text = {"POP3"}}; incoming[1] = (struct du_item){.text = {"IMAP"}};   /* l10n-ignore: protocol names */
     a->ui->dialog.accept_ctx = a;
     int y = 44;
     row(a, 4, y, _("&Account name:"), kind == 3 ? dir.name : acc->name, 410); y += 28;
-    row(a, 6, y, kind == MAIL_ACCOUNT_MAIL ? _("&Incoming mail (POP3):") : kind == MAIL_ACCOUNT_NEWS ? _("&News server (NNTP):") : _("&Directory server (LDAP):"), kind == 3 ? dir.server : acc->server, 411); y += 28;
-    row(a, 8, y, _("&Port:"), port, 412); y += 28;
+    row(a, 6, y, kind == MAIL_ACCOUNT_MAIL ? _("&Incoming mail server:") : kind == MAIL_ACCOUNT_NEWS ? _("&News server (NNTP):") : _("&Directory server (LDAP):"), kind == 3 ? dir.server : acc->server, 411);
+    if (kind == MAIL_ACCOUNT_MAIL) {                                 /* "My incoming mail server is a POP3/IMAP server" */
+        a->ui->dialog.items[7].box.w = 164;
+        struct du_widget *w = du_property_control(a->ui, 22, DU_COMBO, 420, (struct du_rect){360, y, 80, 24}, "");
+        w->items = incoming; w->count = 2; w->value = acc->imap ? 1 : 0;
+    }
+    y += 28;
+    row(a, 8, y, _("&Port:"), port, 412);
+    if (kind != 3) {                                                 /* "This server requires a secure connection (SSL)" */
+        a->ui->dialog.items[9].box.w = 70;
+        du_property_control(a->ui, kind == MAIL_ACCOUNT_MAIL ? 23 : 17, DU_CHECKBOX, 421, (struct du_rect){270, y + 1, 176, 22}, _("Secure connection (&SSL)"))->value = acc->security != MAIL_SECURITY_NONE;
+    }
+    y += 28;
     row(a, 10, y, kind == 3 ? _("Search &base:") : _("&Display name:"), kind == 3 ? dir.base : acc->display, 413); y += 28;
     row(a, 12, y, _("&E-mail address:"), kind == 3 ? "" : acc->email, 414); if (kind == 3) { a->ui->dialog.items[12].hidden = a->ui->dialog.items[13].hidden = 1; } y += 28;
     row(a, 14, y, _("Account &user name:"), kind == 3 ? dir.user : acc->user, 415); y += 28;
     unsigned slot = 16;
     if (kind == MAIL_ACCOUNT_MAIL) {
         row(a, 16, y, _("&Outgoing mail (SMTP):"), acc->smtp, 416); y += 28;
-        row(a, 18, y, _("SMTP p&ort:"), smtp_port, 417); y += 30;
+        row(a, 18, y, _("SMTP p&ort:"), smtp_port, 417);
+        a->ui->dialog.items[19].box.w = 70;
+        du_property_control(a->ui, 24, DU_CHECKBOX, 422, (struct du_rect){270, y + 1, 176, 22}, _("Secure c&onnection (SSL)"))->value = acc->smtp_security != MAIL_SECURITY_NONE;
+        y += 30;
         du_property_control(a->ui, 20, DU_CHECKBOX, 418, (struct du_rect){16, y, 430, 22}, _("&Leave a copy of messages on server"))->value = acc->leave_on_server; y += 24;
         du_property_control(a->ui, 21, DU_CHECKBOX, 419, (struct du_rect){16, y, 430, 22}, _("My server &requires authentication"))->value = acc->smtp_auth;
-        slot = 22;
+        slot = 25;
     } else if (kind == MAIL_ACCOUNT_NEWS) {
         du_property_control(a->ui, 16, DU_CHECKBOX, 419, (struct du_rect){16, y + 2, 430, 22}, _("This server &requires me to log on"))->value = acc->news_auth;
-        slot = 17;
+        slot = 18;
     }
     du_property_control(a->ui, slot, DU_LABEL, 0, (struct du_rect){16, (kind == MAIL_ACCOUNT_MAIL ? 400 : 330) - 100, 430, 20}, "");
     a->ui->dialog.focus = 5;
@@ -511,14 +556,26 @@ int mail_account_from_dialog(struct mail_app *a, struct mail_account *acc)
     if (editing_kind == MAIL_ACCOUNT_MAIL) {
         FIELD(acc->smtp, 17); acc->smtp_port = (unsigned)strtoul(d->items[19].text, NULL, 10);
         acc->leave_on_server = d->items[20].value; acc->smtp_auth = d->items[21].value;
-    } else acc->news_auth = d->items[16].value;
+        acc->imap = d->items[22].value == 1;
+        /* The usual port of the other protocol follows the server type. */
+        if (acc->imap && acc->port == mail_default_port(MAIL_PROTO_POP3, 0)) acc->port = mail_default_port(MAIL_PROTO_IMAP, 0);
+        if (acc->imap && acc->port == mail_default_port(MAIL_PROTO_POP3, 1)) acc->port = mail_default_port(MAIL_PROTO_IMAP, 1);
+        if (!acc->imap && acc->port == mail_default_port(MAIL_PROTO_IMAP, 0)) acc->port = mail_default_port(MAIL_PROTO_POP3, 0);
+        if (!acc->imap && acc->port == mail_default_port(MAIL_PROTO_IMAP, 1)) acc->port = mail_default_port(MAIL_PROTO_POP3, 1);
+        /* SSL on the protocol's usual port upgrades with STARTTLS, any other port is TLS from the start. */
+        acc->security = d->items[23].value ? mail_security_for_port(acc->imap ? MAIL_PROTO_IMAP : MAIL_PROTO_POP3, acc->port) : MAIL_SECURITY_NONE;
+        acc->smtp_security = d->items[24].value ? mail_security_for_port(MAIL_PROTO_SMTP, acc->smtp_port) : MAIL_SECURITY_NONE;
+    } else {
+        acc->news_auth = d->items[16].value;
+        acc->security = d->items[17].value ? mail_security_for_port(MAIL_PROTO_NNTP, acc->port) : MAIL_SECURITY_NONE;
+    }
     #undef FIELD
     return store_account_valid(acc) ? 0 : -EINVAL;
 }
 static int account_accept(struct du_ui *ui, int button, void *ctx)
 {
     struct mail_app *a = ctx; if (button == 1) return 0;
-    struct du_dialog *d = &ui->dialog; unsigned last = editing_kind == MAIL_ACCOUNT_MAIL ? 22 : editing_kind == MAIL_ACCOUNT_NEWS ? 17 : 16;
+    struct du_dialog *d = &ui->dialog; unsigned last = editing_kind == MAIL_ACCOUNT_MAIL ? 25 : editing_kind == MAIL_ACCOUNT_NEWS ? 18 : 16;
     if (editing_kind == 3) {
         struct ldap_directory dir = {0};
         if (strlen(d->items[5].text) >= sizeof(dir.name) || strlen(d->items[7].text) >= sizeof(dir.server) || strlen(d->items[11].text) >= sizeof(dir.base) || strlen(d->items[15].text) >= sizeof(dir.user)) return 1;
@@ -621,8 +678,13 @@ static void find_dialog(struct mail_app *a)
 }
 
 /* ---- Address Book and Newsgroups (one list panel) ---- */
-static int groups_mode;
 static char (*group_names)[128]; static unsigned group_count;
+static void load_groups(struct mail_app *a)
+{
+    if (!a->groups) a->groups = calloc(WAB_GROUPS, sizeof(*a->groups));
+    int n = a->groups ? wab_groups_load(a->book_dir, a->groups, WAB_GROUPS) : 0;
+    a->group_total = n > 0 ? (unsigned)n : 0;
+}
 void mail_show_book(struct mail_app *a)
 {
     struct du_widget *list = du_get(a->ui, MV_A_LIST); a->book_count = 0;
@@ -662,9 +724,59 @@ void mail_show_book(struct mail_app *a)
             a->book_items[a->book_count] = (struct du_item){.text = {p->name, p->email, p->phone, a->book_phone[a->book_count]}};
             a->book_count++;
         }
+        if (!a->showing_results) {                                   /* groups follow the contacts, as in the Windows Address Book */
+            load_groups(a);
+            for (unsigned i = 0; i < a->group_total && a->book_count < PEOPLE_CONTACTS; i++) {
+                snprintf(a->book_phone[a->book_count], sizeof(a->book_phone[0]), P_("Group, %u member", "Group, %u members", a->groups[i].count), a->groups[i].count);
+                a->book_items[a->book_count] = (struct du_item){.text = {a->groups[i].name, a->book_phone[a->book_count], "", ""}};
+                a->book_count++;
+            }
+        }
     }
     list->items = a->book_items; list->count = a->book_count; list->active = 0; list->scroll = 0; a->book_selected = a->book_count ? 0 : -1;
     set_mode(a, MAIL_BOOK);
+}
+static int group_accept(struct du_ui *ui, int button, void *ctx)
+{
+    struct mail_app *a = ctx; if (button == 1) return 0;
+    struct du_dialog *d = &ui->dialog;
+    load_groups(a); if (!a->groups) return 1;
+    unsigned at = a->editing_group >= 0 ? (unsigned)a->editing_group : a->group_total;
+    if (at >= WAB_GROUPS) { du_set_text(&d->items[8], _("No more groups can be added.")); return 1; }
+    struct wab_group *g = calloc(1, sizeof(*g)); if (!g) return 1;
+    const char *name = d->items[5].text; char bad[128];
+    int e = !name[0] || strlen(name) >= sizeof(g->name) || strpbrk(name, ",;\t") ? -EINVAL : 0;
+    for (unsigned i = 0; !e && i < a->group_total; i++) if (i != at && !strcasecmp(a->groups[i].name, name)) e = -EEXIST;
+    if (e) du_set_text(&d->items[8], e == -EEXIST ? _("Another group already has this name.") : _("Type a group name without commas or semicolons."));
+    if (!e) { strcpy(g->name, name); e = wab_group_set_members(g, a->book, d->items[7].text, bad, sizeof(bad)); }
+    if (e == -ENOENT) { char text[300]; snprintf(text, sizeof(text), _("\"%s\" is not in the Address Book."), bad); du_set_text(&d->items[8], text); }
+    else if (e == -E2BIG) du_set_text(&d->items[8], _("A group can have at most 64 members."));
+    if (!e) {
+        int existed = at < a->group_total;                           /* g keeps the previous group to restore on failure */
+        struct wab_group *slot = &a->groups[at]; { struct wab_group *t = malloc(sizeof(*t)); if (!t) { free(g); return 1; } *t = *slot; *slot = *g; *g = *t; free(t); }
+        if (wab_groups_save(a->book_dir, a->groups, existed ? a->group_total : a->group_total + 1)) {
+            if (existed) *slot = *g;
+            du_set_text(&d->items[8], _("The group could not be saved.")); e = -EIO;
+        } else if (!existed) a->group_total++;
+    }
+    free(g);
+    if (!e) mail_show_book(a);
+    return e ? 1 : 0;
+}
+static void group_dialog(struct mail_app *a, int index)
+{
+    buttons_init(); load_groups(a); a->editing_group = index;
+    if (a->book) (void)people_load(a->book_dir, a->book);
+    du_form_dialog(a->ui, MD_GROUP, index >= 0 ? _("Group Properties") : _("New Group"),
+                   _("Name the group and list its members, separated by commas."), 470, 220, ok_cancel, 2, 1);
+    a->ui->dialog.accept = group_accept; a->ui->dialog.accept_ctx = a;
+    du_property_control(a->ui, 4, DU_LABEL, 0, (struct du_rect){16, 67, 110, 20}, _("&Group name:"));
+    du_property_control(a->ui, 5, DU_EDIT, 440, (struct du_rect){130, 64, 310, 24}, index >= 0 ? a->groups[index].name : "");
+    char *members = calloc(1, DU_TEXT_MAX); if (members && index >= 0) (void)wab_group_list(&a->groups[index], members, DU_TEXT_MAX);
+    du_property_control(a->ui, 6, DU_LABEL, 0, (struct du_rect){16, 99, 110, 20}, _("&Members:"));
+    du_property_control(a->ui, 7, DU_EDIT, 441, (struct du_rect){130, 96, 310, 24}, members ? members : ""); free(members);
+    du_property_control(a->ui, 8, DU_LABEL, 0, (struct du_rect){16, 130, 430, 20}, "");
+    a->ui->dialog.focus = 5;
 }
 static void import_export_dialog(struct mail_app *a, int export)
 {
@@ -690,7 +802,19 @@ static __attribute__((noinline)) void book_command(struct mail_app *a, int id)
         } else if (id == MV_A_CLOSE) { set_mode(a, MAIL_BROWSE); load_list(a); }
         return;
     }
+    int contacts = a->book && !a->showing_results ? (int)a->book->count : 0, group = !a->showing_results && sel >= contacts && sel - contacts < (int)a->group_total ? sel - contacts : -1;
+    if (group >= 0 && (id == MV_A_PROPERTIES || id == MV_A_DELETE || id == MV_A_MAIL)) {
+        if (id == MV_A_PROPERTIES) group_dialog(a, group);
+        else if (id == MV_A_MAIL) { mail_compose(a, 0); du_set_text(du_get(a->ui, MV_C_TO), a->groups[group].name); }
+        else {
+            memmove(&a->groups[group], &a->groups[group + 1], (a->group_total - (unsigned)group - 1) * sizeof(*a->groups));
+            if (wab_groups_save(a->book_dir, a->groups, a->group_total - 1)) info(a, _("The group could not be deleted."), DU_DLG_ICON_WARNING);
+            mail_show_book(a);
+        }
+        return;
+    }
     switch (id) {
+    case MV_A_GROUP: group_dialog(a, -1); break;
     case MV_A_NEW: contact_dialog(a, NULL); break;
     case MV_A_PROPERTIES: if (!a->showing_results && a->book && sel >= 0 && (unsigned)sel < a->book->count) contact_dialog(a, &a->book->contact[sel]); break;
     case MV_A_DELETE: if (!a->showing_results && a->book && sel >= 0 && (unsigned)sel < a->book->count) { if (people_change(a->book_dir, &a->book->contact[sel], NULL)) info(a, _("The contact could not be deleted."), DU_DLG_ICON_WARNING); mail_show_book(a); } break;
@@ -774,11 +898,12 @@ static const struct du_menu_item tools_template[7] = {
     {NC_("menu:mail-tools", "&Newsgroups..."), MC_NEWSGROUPS, 'W', DU_CTRL, 0}, {NC_("menu:mail-tools", "Add &Mail Account..."), MC_ACCOUNTS, 0, 0, 0},
     {NC_("menu:mail-tools", "Add N&ews Account..."), MC_ADD_NEWS, 0, 0, 0}, {NC_("menu:mail-tools", "Add &Directory Service..."), MC_DIRECTORIES, 0, 0, 0},
     {NC_("menu:mail-tools", "Account &Properties..."), MC_ACCOUNT_PROPERTIES, 0, 0, 0}};
-static const struct du_menu_item message_template[7] = {
+static const struct du_menu_item message_template[10] = {
     {NC_("menu:mail-message", "&New Message"), MC_NEW_MAIL, 0, 0, 0}, {NC_("menu:mail-message", "&Reply to Sender"), MC_REPLY, 'R', DU_CTRL, 0},
     {NC_("menu:mail-message", "Reply to &All"), MC_REPLY_ALL, 'R', DU_CTRL | DU_SHIFT, 0}, {NC_("menu:mail-message", "Reply to &Group"), MC_REPLY_GROUP, 'G', DU_CTRL, 0},
     {NC_("menu:mail-message", "&Forward"), MC_FORWARD, 'F', DU_CTRL, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
-    {NC_("menu:mail-message", "Add &Sender to Address Book"), MC_ADD_SENDER, 0, 0, 0}};
+    {NC_("menu:mail-message", "Add &Sender to Address Book"), MC_ADD_SENDER, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
+    {NC_("menu:mail-message", "Rich Text (&HTML)"), MC_FORMAT_HTML, 0, 0, DU_ITEM_RADIO}, {NC_("menu:mail-message", "Plain &Text"), MC_FORMAT_PLAIN, 0, 0, DU_ITEM_RADIO | DU_ITEM_CHECKED}};
 static const struct du_menu_item help_template[1] = {{NC_("menu:mail-help", "&About Mail and News"), MC_ABOUT, 0, 0, 0}};
 static void sync_menus(struct mail_app *a)
 {
@@ -794,6 +919,8 @@ static void sync_menus(struct mail_app *a)
     for (int i = 1; i <= 4; i++) a->message_items[i].flags = message ? 0 : DU_ITEM_DISABLED;
     a->message_items[3].flags = message && news ? 0 : DU_ITEM_DISABLED;
     a->message_items[6].flags = message ? 0 : DU_ITEM_DISABLED;
+    a->message_items[8].flags = DU_ITEM_RADIO | (a->compose_html ? DU_ITEM_CHECKED : 0);
+    a->message_items[9].flags = DU_ITEM_RADIO | (a->compose_html ? 0 : DU_ITEM_CHECKED);
     a->tools_items[2].flags = first_account(a, MAIL_ACCOUNT_NEWS) >= 0 ? 0 : DU_ITEM_DISABLED;
     a->tools_items[6].flags = a->account_count ? 0 : DU_ITEM_DISABLED;
     du_get(a->ui, MV_B_REPLY)->disabled = du_get(a->ui, MV_B_REPLY_ALL)->disabled = du_get(a->ui, MV_B_FORWARD)->disabled = !message;
@@ -840,14 +967,15 @@ static __attribute__((noinline)) void command(struct mail_app *a, int id)
     case MC_FIND_PEOPLE: groups_mode = 0; a->showing_results = 0; mail_show_book(a); find_dialog(a); break;
     case MC_DIRECTORIES: open_account(a, -1, 3); break;
     case MC_ACCOUNT_PROPERTIES: {
-        int k = a->nodes[a->current].kind == NODE_NEWS || a->nodes[a->current].kind == NODE_GROUP ? a->nodes[a->current].account : first_account(a, MAIL_ACCOUNT_MAIL);
+        int k = a->nodes[a->current].account >= 0 ? a->nodes[a->current].account : first_account(a, MAIL_ACCOUNT_MAIL);
         if (k < 0) k = 0;
         if ((unsigned)k < a->account_count) open_account(a, k, a->accounts[k].kind);
         break; }
     case MC_ADD_SENDER: add_sender(a); break;
+    case MC_FORMAT_HTML: case MC_FORMAT_PLAIN: a->compose_html = id == MC_FORMAT_HTML; sync_menus(a); break;
     case MC_REFRESH: rebuild_tree(a); load_list(a); break;
     case MC_CANCEL_JOB: a->cancel = 1; break;
-    case MC_ABOUT: info(a, _("CiukiOS Mail and News - Classic computing, one woof at a time.\nPOP3 and SMTP mail, NNTP newsgroups, the Windows Address Book\nand LDAP directory services. Code: MIT."), DU_DLG_ICON_INFO); break;
+    case MC_ABOUT: info(a, _("CiukiOS Mail and News - Classic computing, one woof at a time.\nPOP3, IMAP and SMTP mail with SSL, NNTP newsgroups, the Windows Address Book\nand LDAP directory services. Code: MIT."), DU_DLG_ICON_INFO); break;
     case MV_C_SEND: mail_send_compose(a, 0); break;
     case MV_C_DRAFT: mail_send_compose(a, 1); break;
     case MV_C_CANCEL: set_mode(a, MAIL_BROWSE); load_list(a); break;
@@ -859,7 +987,7 @@ static __attribute__((noinline)) void command(struct mail_app *a, int id)
         struct du_file_options o = {.flags = DU_FILE_FILE_MUST_EXIST, .title = _("Insert Attachment"), .folder = a->documents, .name = "", .lister = du_posix_lister};
         if (du_file_open(a->ui, MD_ATTACH, &o)) info(a, _("The folder could not be listed."), DU_DLG_ICON_WARNING);
         break; }
-    default: if (id >= MV_A_NEW && id <= MV_A_ADD) book_command(a, id); break;
+    default: if ((id >= MV_A_NEW && id <= MV_A_ADD) || id == MV_A_GROUP) book_command(a, id); break;
     }
 }
 static __attribute__((noinline)) void dialog_result(struct mail_app *a, const struct du_event *e)
@@ -869,7 +997,7 @@ static __attribute__((noinline)) void dialog_result(struct mail_app *a, const st
     if (e->index != 0) return;
     char text[300];
     switch (e->id) {
-    case MD_CONTACT: mail_show_book(a); break;
+    case MD_CONTACT: case MD_GROUP: mail_show_book(a); break;
     case MD_ACCOUNT: rebuild_tree(a); break;
     case MD_FOLDER: if (e->text) { int r = store_create_folder(&a->store, e->text); if (r) info(a, _("The folder could not be created. Use a name without / or \\."), DU_DLG_ICON_WARNING); rebuild_tree(a); } break;
     case MD_SAVE_ATTACH: if (e->text) save_attachments(a, e->text); break;
@@ -936,10 +1064,10 @@ void mail_attach(struct mail_app *a, struct du_ui *u)
     memcpy(a->view_items, view_template, sizeof(view_template)); memcpy(a->tools_items, tools_template, sizeof(tools_template));
     memcpy(a->message_items, message_template, sizeof(message_template)); memcpy(a->help_items, help_template, sizeof(help_template));
     translate(a->file_items, 9, "menu:mail-file"); translate(a->edit_items, 5, "menu:mail-edit"); translate(a->view_items, 3, "menu:mail-view");
-    translate(a->tools_items, 7, "menu:mail-tools"); translate(a->message_items, 7, "menu:mail-message"); translate(a->help_items, 1, "menu:mail-help");
+    translate(a->tools_items, 7, "menu:mail-tools"); translate(a->message_items, 10, "menu:mail-message"); translate(a->help_items, 1, "menu:mail-help");
     a->menus[0] = (struct du_menu){C_("menu:mail-bar", "&File"), a->file_items, 9}; a->menus[1] = (struct du_menu){C_("menu:mail-bar", "&Edit"), a->edit_items, 5};
     a->menus[2] = (struct du_menu){C_("menu:mail-bar", "&View"), a->view_items, 3}; a->menus[3] = (struct du_menu){C_("menu:mail-bar", "&Tools"), a->tools_items, 7};
-    a->menus[4] = (struct du_menu){C_("menu:mail-bar", "&Message"), a->message_items, 7}; a->menus[5] = (struct du_menu){C_("menu:mail-bar", "&Help"), a->help_items, 1};
+    a->menus[4] = (struct du_menu){C_("menu:mail-bar", "&Message"), a->message_items, 10}; a->menus[5] = (struct du_menu){C_("menu:mail-bar", "&Help"), a->help_items, 1};
     u->menus = a->menus; u->menu_count = 6;
     du_add(u, DU_TOOLBAR, MV_TOOLBAR, ZERO, "");
     static const char *const tools[7] = {N_("New Mail"), N_("Reply"), N_("Reply All"), N_("Forward"), N_("Delete"), N_("Send/Recv"), N_("Addresses")};
@@ -963,6 +1091,7 @@ void mail_attach(struct mail_app *a, struct du_ui *u)
     w = du_add(u, DU_LISTVIEW, MV_A_LIST, ZERO, ""); w->view = DU_DETAILS; w->inactive_selection = 1;
     for (int i = 0; i < 8; i++) du_add(u, DU_BUTTON, MV_A_NEW + i, ZERO, "");
     du_add(u, DU_BUTTON, MV_A_ADD, ZERO, ""); du_add(u, DU_LABEL, MV_A_TITLE, ZERO, "");
+    du_add(u, DU_BUTTON, MV_A_GROUP, ZERO, _("New &Group..."));
     du_add(u, DU_STATUS, MV_STATUS, ZERO, "");
     layout(a); rebuild_tree(a); set_mode(a, MAIL_BROWSE); load_list(a);
     if (!a->store_ready) status(a, _("A signed-in user profile is required for mail and news."));
@@ -972,7 +1101,7 @@ void mail_detach(struct mail_app *a)
 {
     if (a->job.started) { a->cancel = 1; cp_job_finish(&a->job); }
     memset(a->passwords, 0, sizeof(a->passwords));
-    free(a->list); free(a->list_items); free(a->received); free(a->message); free(a->book_items); free(a->book); free(a->book_phone); free(a->results); free(a->job_article);
+    free(a->list); free(a->list_items); free(a->received); free(a->message); free(a->book_items); free(a->book); free(a->book_phone); free(a->results); free(a->groups); free(a->job_article);
     free(group_names); group_names = NULL; group_count = 0;
     du_ta_free(&a->preview); du_ta_free(&a->body);
 }
