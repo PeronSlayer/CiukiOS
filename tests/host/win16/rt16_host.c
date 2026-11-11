@@ -133,6 +133,17 @@ uint32_t h_stub(struct host *h, const char *module, uint16_t ordinal, uint32_t *
     }
     return 126;
 }
+/* fx-bc-w16c: the Windows 3.x/9x undefined-dynalink policy and its stubs. */
+void h_set_dynalink(struct host *h, uint32_t on) { h->ldr.dynalink = on ? W16_LDR_UNDEFINED_DYNALINK : 0; }
+uint32_t h_undefined_imports(struct host *h) { return h->ldr.undefined_imports; }
+/* Undefined stub for (binding, ordinal): its far pointer, or 0 when absent. */
+uint32_t h_undefined_stub(struct host *h, uint16_t binding, uint16_t ordinal)
+{
+    for (uint32_t i = W16_STUB_FIRST_API; i < h->stubs.count; i++)
+        if (!h->stubs.entries[i].export_entry && h->stubs.entries[i].module_index == binding && h->stubs.entries[i].ordinal == ordinal)
+            return w16_far(h->stubs.selector, (uint16_t)(i * W16_STUB_BYTES));
+    return 0;
+}
 uint32_t h_entry(struct host *h, uint32_t slot, uint16_t ordinal, uint32_t *far) { return w16_ldr_entry(&h->ldr, slot, ordinal, far); }
 uint32_t h_proc(struct host *h, uint32_t slot, const char *name, uint32_t *far) { return w16_ldr_proc(&h->ldr, slot, name, far); }
 uint32_t h_regs(struct host *h, uint32_t slot, uint32_t kind, uint16_t instance, uint16_t prev, uint16_t psp, struct w16_regs *r)

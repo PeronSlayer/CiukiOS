@@ -5,8 +5,15 @@
 #include "host.h"
 static uint32_t kernel(struct w16_host *,unsigned,const struct w16_export *);
 static uint32_t winmem(struct w16_host *,unsigned,const struct w16_export *);
+static uint32_t drivers(struct w16_host *,unsigned,const struct w16_export *);
 #define K(o,n,c,b,r) {"KERNEL",n,o,W16_EXPORT_STUB,c,b,r,0,0,(void *)kernel}
 #define M(n,b) {"WINMEM32",n,0,W16_EXPORT_STUB,W16_CC_PASCAL,b,W16_RET_WORD,0,0,(void *)winmem}
+/* fx-bc-w16c: SOUND.DRV and KEYBOARD.DRV, the system driver modules every
+ * Windows 3.x/9x session has loaded (Wine 10.0 sound.drv16.spec and
+ * keyboard.drv16.spec give ordinals and argument words). Watcom's Win386
+ * supervisor imports both; without the modules its load fails. */
+#define SND(o,n,b,r) {"SOUND",n,o,W16_EXPORT_STUB,W16_CC_PASCAL,b,r,0,0,(void *)drivers}
+#define KBD(o,n,b,r) {"KEYBOARD",n,o,W16_EXPORT_STUB,W16_CC_PASCAL,b,r,0,0,(void *)drivers}
 const struct w16_export w16_host_kernel_exports[]={
     K(4,"LocalInit",W16_CC_PASCAL,6,W16_RET_WORD),
     K(29,"Yield",W16_CC_PASCAL,0,W16_RET_WORD),
@@ -49,7 +56,17 @@ const struct w16_export w16_host_kernel_exports[]={
     {"LZEXPAND","LZDone",9,W16_EXPORT_STUB,W16_CC_PASCAL,0,W16_RET_WORD,0,0,(void *)kernel},
     {"LZEXPAND","GetExpandedName",10,W16_EXPORT_STUB,W16_CC_PASCAL,8,W16_RET_WORD,0,0,(void *)kernel},
     M("GetWinMem32Version",0),M("Global32Alloc",14),M("Global32Realloc",8),M("Global32Free",4),
-    M("Global16PointerAlloc",16),M("Global16PointerFree",8),M("Global32CodeAlias",8),M("Global32CodeAliasFree",6)
+    M("Global16PointerAlloc",16),M("Global16PointerFree",8),M("Global32CodeAlias",8),M("Global32CodeAliasFree",6),
+    SND(1,"OpenSound",0,W16_RET_WORD),SND(2,"CloseSound",0,W16_RET_VOID),SND(3,"SetVoiceQueueSize",4,W16_RET_WORD),
+    SND(4,"SetVoiceNote",8,W16_RET_WORD),SND(5,"SetVoiceAccent",10,W16_RET_WORD),SND(6,"SetVoiceEnvelope",6,W16_RET_WORD),
+    SND(7,"SetSoundNoise",4,W16_RET_WORD),SND(8,"SetVoiceSound",8,W16_RET_WORD),SND(9,"StartSound",0,W16_RET_WORD),
+    SND(10,"StopSound",0,W16_RET_WORD),SND(11,"WaitSoundState",2,W16_RET_WORD),SND(12,"SyncAllVoices",0,W16_RET_WORD),
+    SND(13,"CountVoiceNotes",2,W16_RET_WORD),SND(14,"GetThresholdEvent",0,W16_RET_LONG),SND(15,"GetThresholdStatus",0,W16_RET_WORD),
+    SND(16,"SetVoiceThreshold",4,W16_RET_WORD),SND(17,"DoBeep",0,W16_RET_WORD),
+    KBD(4,"ToAscii",14,W16_RET_WORD),KBD(5,"AnsiToOem",8,W16_RET_WORD),KBD(6,"OemToAnsi",8,W16_RET_WORD),
+    KBD(128,"OemKeyScan",2,W16_RET_LONG),KBD(129,"VkKeyScan",2,W16_RET_WORD),KBD(130,"GetKeyboardType",2,W16_RET_WORD),
+    KBD(131,"MapVirtualKey",4,W16_RET_WORD),KBD(132,"GetKBCodePage",0,W16_RET_WORD),KBD(133,"GetKeyNameText",10,W16_RET_WORD),
+    KBD(134,"AnsiToOemBuff",10,W16_RET_WORD),KBD(135,"OemToAnsiBuff",10,W16_RET_WORD)
 };
 const uint32_t w16_host_kernel_count=sizeof(w16_host_kernel_exports)/sizeof(w16_host_kernel_exports[0]);
 static void view(struct w16_task *t,const struct ciuki_w32_win16_args *f) {
@@ -325,6 +342,78 @@ static uint32_t winmem(struct w16_host *h,unsigned i,const struct w16_export *en
     if((error=return16(h,f,entry->arg_bytes)))return error;
     f->eax=(f->eax&0xffff0000u)|(result&65535u);return 0;
 }
+/* SOUND: the Windows 3.1 SDK voice-queue API. Windows 95/98 keep the
+ * module for compatibility but no driver owns the voice device, so
+ * OpenSound reports S_SERDVNA (-1, device not available) as the SDK
+ * documents for a busy/absent device; the queue calls then succeed as
+ * no-ops (Wine 10.0 sound.c has the same values) and DoBeep beeps.
+ * KEYBOARD: the documented API ordinals call the native USER/KERNEL
+ * equivalents on bounded host copies; Inquire/Enable/Disable/SetSpeed are
+ * USER's private driver interface and stay undefined dynalinks. */
+static uint32_t drivers(struct w16_host *h,unsigned i,const struct w16_export *e) {
+    struct ciuki_w32_win16_args *f=&h->state[i].frame;
+    uint32_t value=0,error=0,a[5]={0},offset=e->arg_bytes;
+    static const uint8_t widths[][5]={[4]={2,2,4,4,2},[5]={4,4},[6]={4,4},[133]={4,4,2},[134]={4,4,2},[135]={4,4,2},
+        [128]={2},[129]={2},[130]={2},[131]={2,2}};
+    int sound=e->module[0]=='S';
+    if(!sound)for(unsigned n=0;n<5 && widths[e->ordinal][n];n++) {
+        offset-=widths[e->ordinal][n];if((error=args(h,f,offset,&a[n],widths[e->ordinal][n])))return error;
+    }
+    uintptr_t native=0;
+#define NATIVE(m,n) (native=h->ops.resolve(h->cookie,m,n))
+    if(sound) {
+        if(e->ordinal==1)value=0xffffu;
+        else if(e->ordinal==17 && NATIVE("user32.dll","MessageBeep"))((int (W32API *)(unsigned))native)(0xffffffffu);
+    } else switch(e->ordinal) {
+    case 4: {
+        uint8_t keys[256];uint16_t result=0;
+        if((error=memory(h,a[2]>>16,a[2]&65535,keys,256,0)))return error;
+        if(!NATIVE("user32.dll","ToAscii"))return 127;
+        value=(uint16_t)((int (W32API *)(unsigned,unsigned,const uint8_t *,uint16_t *,unsigned))native)(a[0],a[1],keys,&result,a[4]);
+        if((int16_t)value>0 && (error=memory(h,a[3]>>16,a[3]&65535,&result,(int16_t)value>1?2:1,1)))return error;
+        break;
+    }
+    case 5:case 6:case 134:case 135: {
+        /* Strings convert up to their NUL; the Buff forms convert nLength
+         * bytes, 0 meaning 64 KiB (Windows 3.1 SDK). Converted in bounded
+         * chunks, each copied in and out through the selector checks. */
+        int ansi=e->ordinal==5 || e->ordinal==134;
+        if(!NATIVE("user32.dll",ansi?"CharToOemBuffA":"OemToCharBuffA"))return 127;
+        uint32_t total=e->ordinal<128?65536u:(a[2]&65535)?a[2]&65535:65536u,done=0;
+        while(done<total) {
+            char text[512];uint32_t count=total-done<sizeof(text)?total-done:sizeof(text),end=count;
+            if(e->ordinal<128) {
+                for(end=0;end<count;end++) {
+                    if((error=memory(h,a[0]>>16,(a[0]&65535)+done+end,text+end,1,0)))return error;
+                    if(!text[end]){end++;break;}
+                }
+            } else if((error=memory(h,a[0]>>16,(a[0]&65535)+done,text,count,0)))return error;
+            ((int (W32API *)(const char *,char *,unsigned))native)(text,text,end);
+            if((error=memory(h,a[1]>>16,(a[1]&65535)+done,text,end,1)))return error;
+            done+=end;if(end<count || (e->ordinal<128 && !text[end-1]))break;
+        }
+        value=e->ordinal<128?0xffffu:1;break;
+    }
+    case 128:if(NATIVE("user32.dll","OemKeyScan"))value=((uint32_t (W32API *)(unsigned))native)(a[0]&255);else value=0xffffffffu;break;
+    case 129:value=NATIVE("user32.dll","VkKeyScanA")?(uint16_t)((int16_t (W32API *)(char))native)((char)a[0]):0xffffu;break;
+    case 130:value=NATIVE("user32.dll","GetKeyboardType")?(uint16_t)((int (W32API *)(int))native)((int16_t)a[0]):0;break;
+    case 131:value=NATIVE("user32.dll","MapVirtualKeyA")?(uint16_t)((unsigned (W32API *)(unsigned,unsigned))native)(a[0],a[1]):0;break;
+    case 132:value=NATIVE("kernel32.dll","GetOEMCP")?(uint16_t)((unsigned (W32API *)(void))native)():437;break;
+    case 133: {
+        char name[256];unsigned size=a[2]>sizeof(name)?sizeof(name):a[2];
+        if(!size || !NATIVE("user32.dll","GetKeyNameTextA"))break;
+        value=(uint16_t)((int (W32API *)(int32_t,char *,int))native)((int32_t)a[0],name,(int)size);
+        if(value>=size)value=size-1;name[value]=0;
+        if((error=memory(h,a[1]>>16,a[1]&65535,name,value+1,1)))return error;break;
+    }
+    default:return 127;
+    }
+#undef NATIVE
+    if((error=return16(h,f,e->arg_bytes)))return error;
+    if(e->returns!=W16_RET_VOID)f->eax=(f->eax&0xffff0000u)|(value&0xffffu);
+    if(e->returns==W16_RET_LONG)f->edx=(f->edx&0xffff0000u)|(value>>16);
+    view(&h->tasks[i],f);return 0;
+}
 static uint32_t load(struct w16_host *h,unsigned i,uint32_t name,uint32_t parameters,int execute,int dos_exec,uint16_t show,uint32_t *result) {
     char command[512],path[W16_MODULE_PATH],resolved[W16_MODULE_PATH],tail[128]={0};
     uint32_t error=guest_string(h,name,command,sizeof(command));if(error)return error;
@@ -532,6 +621,41 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
 }
 static void low(uint32_t *r,uint16_t value){*r=(*r&0xffff0000u)|value;}
 static uint32_t pair(uint32_t high,uint32_t lo){return ((high&65535u)<<16)|(lo&65535u);}
+/* fx-bc-w16c: DPMI 0.9 lets a client build a descriptor in steps (0000h
+ * allocates base 0/limit 0, then 0007h/0008h/0009h set base, limit and
+ * rights in any order; Watcom's Win386 supervisor presets a selector cache
+ * with rights and a 64 KiB limit before giving each entry a base). An
+ * intermediate descriptor may lie outside this process's window, which the
+ * kernel's SET rule refuses. Windows 9x accepts it; here the parameters are
+ * kept and the LDT entry stays not present (a load is a named #NP fault)
+ * until the descriptor is valid. Heap-owned selectors keep the strict
+ * path: their descriptors belong to the global heap. */
+static uint32_t dpmi_descriptor(struct w16_host *h,uint16_t sel,unsigned function,uint32_t value,uint16_t rights) {
+    uint32_t index=sel>>3,low,high,error;
+    if(!(sel&4) || index>=W16_LDT_CAPACITY)return 6;
+    const struct w16_selector *entry=w16_sel_entry(&h->selectors,sel);
+    if(!entry || entry->kind==W16_SEL_ALIAS || entry->alias_of || w16_global_block_of(&h->globals,sel))return 87;
+    if(h->deferred[index].used){low=h->deferred[index].low;high=h->deferred[index].high;}
+    else if((error=w16_sel_descriptor(&h->selectors,sel,&low,&high)))return error;
+    if(function==7) {
+        low=(low&0xffffu)|(value<<16);high=(high&0x00ffff00u)|(value&0xff000000u)|((value>>16)&0xffu);
+    } else if(function==8) {
+        uint32_t raw=value,g=0;
+        if(value>0xfffffu){if((value&0xfffu)!=0xfffu)return 87;raw=value>>12;g=1;}
+        low=(low&0xffff0000u)|(raw&0xffffu);high=(high&~0x008f0000u)|(raw&0xf0000u)|(g<<23);
+    } else {
+        /* 0009h: type/S/DPL/P from CL, AVL/D-B/G from CH bits 4-7; DPL 3 forced by the caller's rights check. */
+        if(!(rights&0x10u) || ((rights>>5)&3u)!=3u || (rights&0x2000u))return 87;
+        high=(high&~0x00f0ff00u)|((uint32_t)(rights&0xffu)<<8)|((uint32_t)(rights>>12)<<20);
+    }
+    error=w16_sel_descriptor_set(&h->selectors,sel,low,high);
+    if(!error){h->deferred[index].used=0;return 0;}
+    if(error!=87 || !w16_desc_present(high))return error;
+    /* Keep the client's view; the entry itself is a not-present placeholder. */
+    if((error=w16_sel_descriptor_set(&h->selectors,sel,low,high&~0x8000u)))return error;
+    h->deferred[index].low=low;h->deferred[index].high=high;h->deferred[index].used=1;
+    return 0;
+}
 /* P3: DPMI 0.9 over this host's LDT and reservations. A 32-bit helper is
  * still part of the same client; it does not create a second DPMI VM. */
 static void dpmi(struct w16_host *h,unsigned i) {
@@ -539,8 +663,23 @@ static void dpmi(struct w16_host *h,unsigned i) {
     uint16_t function=(uint16_t)f->eax,sel=0,rights=0;uint32_t error=0,value=0;
     f->eflags&=~1u;
     switch(function) {
-    case 0:error=w16_sel_alloc_array(&h->selectors,(uint16_t)f->ecx,t->handle,&sel);low(&f->eax,sel);break;
-    case 1:error=w16_sel_free(&h->selectors,(uint16_t)f->ebx);break;
+    case 0:
+        error=w16_sel_alloc_array(&h->selectors,(uint16_t)f->ecx,t->handle,&sel);low(&f->eax,sel);
+        for(unsigned n=0;!error && n<(uint16_t)f->ecx;n++)h->deferred[((sel>>3)+n)%W16_LDT_CAPACITY].used=0;break;
+    case 1:
+        error=w16_sel_free(&h->selectors,(uint16_t)f->ebx);
+        if(!error) {
+            /* A data segment register holding the freed selector becomes null
+             * (DPMI 1.0 note to 0001h; Wine 10.0 int31.c does the same for
+             * Windows clients), so the next RUN entry stays loadable. */
+            uint16_t freed=(uint16_t)f->ebx&~3u;
+            if((f->ds&~3u)==freed)f->ds=0;
+            if((f->es&~3u)==freed)f->es=0;
+            if((f->fs&~3u)==freed)f->fs=0;
+            if((f->gs&~3u)==freed)f->gs=0;
+            h->deferred[((uint16_t)f->ebx>>3)%W16_LDT_CAPACITY].used=0;
+        }
+        break;
     case 2:
         switch((uint16_t)f->ebx) {
         case 0:sel=h->bios_ivt;break;case 0x40:sel=h->bios_bda;break;case 0xf000:sel=h->bios_rom;break;
@@ -550,10 +689,30 @@ static void dpmi(struct w16_host *h,unsigned i) {
         low(&f->eax,sel);break;
     case 3:low(&f->eax,8);break;
     case 4:case 5:break;
-    case 6:error=w16_sel_get_base(&h->selectors,(uint16_t)f->ebx,&value);low(&f->ecx,(uint16_t)(value>>16));low(&f->edx,(uint16_t)value);break;
-    case 7:error=w16_sel_set_base(&h->selectors,(uint16_t)f->ebx,pair(f->ecx,f->edx));break;
-    case 8:error=w16_sel_set_limit(&h->selectors,(uint16_t)f->ebx,pair(f->ecx,f->edx));break;
-    case 9:error=w16_sel_access_rights(&h->selectors,(uint16_t)f->ebx,1,(uint16_t)f->ecx,&rights);break;
+    case 6:
+        if(h->deferred[((uint16_t)f->ebx>>3)%W16_LDT_CAPACITY].used && (f->ebx&4)) {
+            uint32_t lo=h->deferred[((uint16_t)f->ebx>>3)%W16_LDT_CAPACITY].low,hi=h->deferred[((uint16_t)f->ebx>>3)%W16_LDT_CAPACITY].high;
+            value=w16_desc_base(lo,hi);
+        } else error=w16_sel_get_base(&h->selectors,(uint16_t)f->ebx,&value);low(&f->ecx,(uint16_t)(value>>16));low(&f->edx,(uint16_t)value);break;
+    case 7:
+        error=h->deferred[((uint16_t)f->ebx>>3)%W16_LDT_CAPACITY].used?87:w16_sel_set_base(&h->selectors,(uint16_t)f->ebx,pair(f->ecx,f->edx));
+        if(error==87)error=dpmi_descriptor(h,(uint16_t)f->ebx,7,pair(f->ecx,f->edx),0);break;
+    case 8: {
+        /* fx-bc-w16c: Windows 9x accepts a 4 GiB limit that wraps past the
+         * base. This process's LDT is bounded to its application window, so
+         * a larger page-granular request ends at the window instead: the
+         * no-wraparound case Win386 already handles for NT and OS/2 hosts
+         * (OW 1.9 windpmi.c, WrapAround/__DPMIAlloc). */
+        uint32_t limit=pair(f->ecx,f->edx),base=0;
+        if(limit>=0xfffffu && (limit&0xfffu)==0xfffu && !w16_sel_get_base(&h->selectors,(uint16_t)f->ebx,&base) &&
+           base>=CIUKI_W32_LOW && base<CIUKI_W32_APP_LIMIT && limit>CIUKI_W32_APP_LIMIT-base-1u)
+            limit=((CIUKI_W32_APP_LIMIT-base)&~0xfffu)-1u;
+        error=h->deferred[((uint16_t)f->ebx>>3)%W16_LDT_CAPACITY].used?87:w16_sel_set_limit(&h->selectors,(uint16_t)f->ebx,limit);
+        if(error==87)error=dpmi_descriptor(h,(uint16_t)f->ebx,8,limit,0);break;
+    }
+    case 9:
+        error=h->deferred[((uint16_t)f->ebx>>3)%W16_LDT_CAPACITY].used?87:w16_sel_access_rights(&h->selectors,(uint16_t)f->ebx,1,(uint16_t)f->ecx,&rights);
+        if(error==87)error=dpmi_descriptor(h,(uint16_t)f->ebx,9,0,(uint16_t)f->ecx);break;
     case 10:error=w16_sel_alias(&h->selectors,(uint16_t)f->ebx,false,&sel);low(&f->eax,sel);break;
     case 11: {
         uint32_t descriptor[2];error=w16_sel_descriptor(&h->selectors,(uint16_t)f->ebx,descriptor,descriptor+1);
@@ -672,10 +831,19 @@ uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
         if(stub==0){*done=1;return 0;}
         if(stub<0)return fail(h,i,"win16-unknown-stub",127);
         const struct w16_export *e=h->stubs.entries[stub].export_entry;
-        if(!e || e->kind!=W16_EXPORT_STUB)return fail(h,i,"win16-refused-export",127);
+        if(!e) {
+            /* Windows: "Call to Undefined Dynalink", a fatal error of the
+             * caller. The trace names the import the loader could not bind. */
+            uint16_t binding=h->stubs.entries[stub].module_index;
+            const char *module=(binding&0x8000u) && (binding&0x3fffu)<h->builtin_count?h->builtins[binding&0x3fffu].name:
+                (binding&0x3fffu) && (binding&0x3fffu)<=W16_MODULES_MAX?h->loader.modules[(binding&0x3fffu)-1].name:"?";
+            if(h->ops.trace)h->ops.trace(h->cookie,module,h->stubs.entries[stub].ordinal,"(undefined dynalink)");
+            return fail(h,i,"win16-undefined-dynalink",127);
+        }
+        if(e->kind!=W16_EXPORT_STUB)return fail(h,i,"win16-refused-export",127);
         if(h->ops.trace)h->ops.trace(h->cookie,e->module,e->ordinal,e->name);
-        if(e->implementation==(void *)kernel || e->implementation==(void *)winmem) {
-            uint32_t error=e->implementation==(void *)kernel?kernel(h,i,e):winmem(h,i,e);
+        if(e->implementation==(void *)kernel || e->implementation==(void *)winmem || e->implementation==(void *)drivers) {
+            uint32_t error=e->implementation==(void *)kernel?kernel(h,i,e):e->implementation==(void *)winmem?winmem(h,i,e):drivers(h,i,e);
             return error?(h->dying?error:fail(h,i,"win16-kernel-service",error)):0;
         }
         uint32_t sp=stack_offset(h,f),result=0,arguments=0;uint16_t alias=0;
@@ -760,6 +928,12 @@ interrupt:
     if(vector==0x2f && (f->eax&65535)==0x1600)f->eax=(f->eax&0xffff0000u)|W16_VERSION_INT2F_1600;
     else if(vector==0x2f && (f->eax&65535)==0x160a){low(&f->eax,0);low(&f->ebx,(uint16_t)((W16_VERSION_INT2F_1600<<8)|(W16_VERSION_INT2F_1600>>8)));low(&f->ecx,3);}
     else if(vector==0x2f && (f->eax&65535)==0x1680){w16_host_yield(h,0);low(&f->eax,0);}
+    /* fx-bc-w16c: every other multiplex function reaches the end of the
+     * INT 2Fh chain with no owner. DOS's default handler returns with the
+     * registers unchanged, so an installation check (AL=00h/AX unchanged)
+     * reads "not installed": Win386 probes WDEBUG.386 with AX=FA00h this
+     * way (OW 1.9 bld/watcom/h/wdebug.h, CheckWin386Debug). */
+    else if(vector==0x2f){}
     else if(vector==0x21 && ((f->eax>>8)&255)==0x30)f->eax=(f->eax&0xffff0000u)|0x0a07u;
     else if(vector==0x21 && h->ops.dos) {
         uint32_t error=h->ops.dos(h->cookie,t,f);
@@ -785,6 +959,7 @@ static uint32_t drive(struct w16_host *h,unsigned i,int callback) {
         uint16_t event_pins[6]={0};
         unsigned pinned=0;uint32_t error=0;
         for(;pinned<6;pinned++)if(selectors[pinned] && (error=w16_sel_pin(&h->selectors,selectors[pinned])))break;
+        if(error)error=fail(h,i,"win16-stale-frame-selector",error); /* named, never a silent status */
         if(!error) {
             t->flags|=W16_TASK_IN_RUN;error=h->run->run(h->run_cookie,&s->frame);t->flags&=~W16_TASK_IN_RUN;
             if(error)error=fail(h,i,"win16-run-refused",error);

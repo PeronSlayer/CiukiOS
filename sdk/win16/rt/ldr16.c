@@ -140,11 +140,20 @@ static int resolve(void *arg, const struct ne_image *n, uint16_t module, uint16_
         const struct w16_builtin *bi = &c->l->builtins[b & ~BIND_BUILTIN];
         const struct w16_export *x = w16_exports_find(bi->exports, bi->count, ordinal,
                                                       (const char *)n->bytes + name.offset, name.length);
-        if (!x || w16_stubs_bind(c->l->stubs, (uint16_t)(b & ~BIND_BUILTIN), x, &far)) return resolve_fail(c, n, module, ordinal, name);
+        if (!x && (c->l->dynalink & W16_LDR_UNDEFINED_DYNALINK)) {
+            if (w16_stubs_bind_undefined(c->l->stubs, b, ordinal, &far)) return resolve_fail(c, n, module, ordinal, name);
+            c->l->undefined_imports++;
+        } else if (!x || w16_stubs_bind(c->l->stubs, (uint16_t)(b & ~BIND_BUILTIN), x, &far))
+            return resolve_fail(c, n, module, ordinal, name);
     } else {
         const struct w16_module *t = &c->l->modules[BIND_SLOT(b)];
         uint16_t o = ordinal ? ordinal : ordinal_of(t, n->bytes + name.offset, name.length);
-        if (!o || entry_far(t, o, &far)) return resolve_fail(c, n, module, ordinal, name);
+        /* An invalid ordinal stays a load refusal; a name nothing exports is
+         * Windows' undefined dynalink (KB Q94952 distinguishes the two). */
+        if (!o && !ordinal && (c->l->dynalink & W16_LDR_UNDEFINED_DYNALINK)) {
+            if (w16_stubs_bind_undefined(c->l->stubs, b, 0, &far)) return resolve_fail(c, n, module, ordinal, name);
+            c->l->undefined_imports++;
+        } else if (!o || entry_far(t, o, &far)) return resolve_fail(c, n, module, ordinal, name);
     }
     out->selector = (uint16_t)(far >> 16); out->offset = far & 0xffffu;
     return 0;

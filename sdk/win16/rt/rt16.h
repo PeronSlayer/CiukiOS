@@ -258,6 +258,8 @@ struct w16_stub_table {
 uint32_t w16_stubs_init(struct w16_stub_table *t, struct w16_global_heap *heap);
 void w16_stubs_destroy(struct w16_stub_table *t);
 uint32_t w16_stubs_bind(struct w16_stub_table *t, uint16_t module_index, const struct w16_export *e, uint32_t *farptr);
+/* An import nothing exports: a stub whose call is the named undefined-dynalink fault. */
+uint32_t w16_stubs_bind_undefined(struct w16_stub_table *t, uint16_t module_index, uint16_t ordinal, uint32_t *farptr);
 /* An INT F0h #GP event at CS:IP: the stub index, or -1 when CS:IP is no stub. */
 int32_t w16_stubs_lookup(const struct w16_stub_table *t, uint16_t cs, uint16_t ip);
 uint32_t w16_stubs_return_address(const struct w16_stub_table *t);
@@ -283,6 +285,10 @@ void w16_thunks_destroy(struct w16_thunk_segment *s);
 #define W16_MODULE_PATH 128u
 #define W16_LDR_ALLOW_SELFLOAD 0x01u
 #define W16_LDR_ALLOW_USE32 0x02u
+/* Loader-wide (struct w16_loader.dynalink): bind unresolved imports to
+ * undefined-dynalink stubs as Windows 3.x/9x do, instead of refusing the
+ * load. The production host sets it; the census/parser default refuses. */
+#define W16_LDR_UNDEFINED_DYNALINK 0x04u
 enum w16_module_state { W16_MOD_FREE = 0, W16_MOD_LOADING, W16_MOD_READY, W16_MOD_SELFLOAD };
 enum w16_segment_state { W16_SEG_ABSENT = 0, W16_SEG_LOADED, W16_SEG_DISCARDED };
 struct w16_builtin { const char *name; const struct w16_export *exports; uint32_t count; };
@@ -325,6 +331,8 @@ struct w16_loader {
      * own per-module state. Not called by a failed load's rollback. */
     void (*retire)(void *cookie, uint32_t slot);
     void *retire_cookie;
+    uint32_t dynalink;                          /* appended (fx-bc-w16c): W16_LDR_UNDEFINED_DYNALINK or 0 */
+    uint32_t undefined_imports;                 /* appended: imports bound to undefined-dynalink stubs */
 };
 uint32_t w16_ldr_init(struct w16_loader *l, struct w16_global_heap *heap, struct w16_stub_table *stubs,
                       const struct w16_builtin *builtins, uint32_t builtin_count, w16_open_fn open, void *cookie);

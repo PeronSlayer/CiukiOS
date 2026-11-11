@@ -113,6 +113,13 @@ void app16_files_init(void) {
     put_file("/WINDOWS/SPOOL/printers",&config,sizeof(config));
     CreateDirectoryA("C:\\WINDOWS\\Start Menu\\Programs",0);host_app_shell_init(root);
 }
+/* Places a fixture image on the guest disk, so that a program reading its
+ * own module file (the Win386 supervisor reads the bound 32-bit image after
+ * its NE header) finds it at its guest path. */
+void app16_files_put(const char *guest,const void *bytes,size_t size) {
+    char name[1024];path(name,guest);parents(name);
+    FILE *f=fopen(name,"wb");assert(f);assert(fwrite(bytes,1,size,f)==size);assert(!fclose(f));
+}
 void app16_files_done(void) {
     for(unsigned i=0;i<128;i++)if(files[i]){fclose(files[i]);files[i]=0;}
     /* The Python owner removes this bounded temporary directory after assertions. */

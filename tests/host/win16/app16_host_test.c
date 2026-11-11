@@ -25,6 +25,7 @@ static unsigned script_step;
 static uint32_t screen_crc;
 void app16_lz_checks(struct w16_host *,unsigned);
 void app16_files_init(void),app16_files_done(void),app16_gdi_init(void);
+void app16_files_put(const char *,const void *,size_t);
 uint32_t app16_printer_dc(void);
 uint32_t ui_kernel_tid(void);
 int ui_kernel_queue_count(uint32_t,uint32_t *);
@@ -92,6 +93,13 @@ static void trace(void *p, const char *module, unsigned ordinal, const char *nam
             else if(script_step==1){UpdateWindow(primary);capture();PostMessageA(primary,WM_CLOSE,0,0);}
             script_step++;
         } else if(strstr(image,"write") && script_step++==1){capture();PostMessageA(primary,WM_CLOSE,0,0);}
+        else if(strstr(image,"generic")) {
+            /* Open Watcom's Win386 sample: MENU_CMDSTR (2) shows the command
+             * string from the 32-bit window procedure, then the window closes. */
+            if(!script_step)PostMessageA(primary,WM_COMMAND,2,0);
+            else if(script_step==1){UpdateWindow(primary);capture();PostMessageA(primary,WM_CLOSE,0,0);}
+            script_step++;
+        }
     }
     if(!strcmp(module,"USER") && ordinal==53)capture();
     char key[32], line[96];
@@ -140,6 +148,17 @@ intptr_t W32API PackDDElParam(unsigned,uintptr_t,uintptr_t);
 int W32API UnpackDDElParam(unsigned,intptr_t,uintptr_t *,uintptr_t *);
 int W32API FreeDDElParam(unsigned,intptr_t);
 struct open_dialog {uint32_t size;HWND owner;HINSTANCE instance;const char *filter;char *custom;uint32_t max_custom,index;char *file;uint32_t max_file;char *title;uint32_t max_title;const char *directory,*caption;uint32_t flags;uint16_t offset,extension;const char *defext;intptr_t data;uintptr_t hook;const char *template_name;};
+/* A Win16 message box is a modal fixture event: the harness records its
+ * text (the Win386 supervisor reports its load errors this way) and answers
+ * IDOK, the only button such boxes have. */
+/* kernel32's single-byte code-page answers (sdk/win32/kernel32/text.c,
+ * which this USER fixture cannot link beside its own text seam). */
+HICON W32API CreateIconFromResourceEx(const uint8_t *,DWORD,BOOL,DWORD,int,int,UINT);
+static BOOL W32API IsDBCSLeadByte(uint8_t ch){(void)ch;return 0;}
+static DWORD W32API GetOEMCP(void){return 437;}
+static int W32API message_box(HWND owner,const char *text,const char *caption,unsigned style) {
+    (void)owner;(void)style;printf("APP16_MESSAGEBOX %s: %s\n",caption?caption:"",text?text:"");return 1;
+}
 static int W32API save_dialog(struct open_dialog *d) {assert(d->max_file>13);strcpy(d->file,"C:\\CIUKI.TXT");return 1;}
 struct print_dialog {uint32_t size;HWND owner;HANDLE mode,names;HDC dc;uint32_t flags;uint16_t from,to,min,max,copies;HINSTANCE instance;intptr_t data;uintptr_t hook,setup;const char *print_name,*setup_name;HANDLE print_template,setup_template;};
 static int W32API print_dialog(struct print_dialog *d) {d->dc=(HDC)(uintptr_t)app16_printer_dc();assert(d->dc);return 1;}
@@ -172,7 +191,7 @@ static uintptr_t resolve(void *p,const char *module,const char *name) {
     if(!strcmp(name,"lstrlenA"))return (uintptr_t)w32_strlen;
     if(!strcmp(module,"gdi32.dll"))return (uintptr_t)host_gdi_proc(name);
     static const struct {const char *name;uintptr_t address;} functions[]={
-        {"GetSaveFileNameA",(uintptr_t)save_dialog},{"PrintDlgA",(uintptr_t)print_dialog},
+        {"GetSaveFileNameA",(uintptr_t)save_dialog},{"MessageBoxA",(uintptr_t)message_box},EXPORT(IsDBCSLeadByte),EXPORT(GetOEMCP),EXPORT(MessageBeep),EXPORT(CreateIconFromResourceEx),EXPORT(DestroyIcon),EXPORT(SetWindowLongA),EXPORT(GetWindowLongA),{"PrintDlgA",(uintptr_t)print_dialog},
         EXPORT(GetWindowsDirectoryA),EXPORT(GetSystemDirectoryA),EXPORT(GetTickCount),
         EXPORT(GetProfileIntA),EXPORT(WriteProfileStringA),EXPORT(WritePrivateProfileStringA),
         EXPORT(GetFileVersionInfoSizeA),EXPORT(GetFileVersionInfoA),EXPORT(VerFindFileA),EXPORT(VerInstallFileA),EXPORT(GlobalAddAtomA),EXPORT(GlobalDeleteAtom),EXPORT(lstrcmpiA),EXPORT(PackDDElParam),EXPORT(UnpackDDElParam),EXPORT(FreeDDElParam),
@@ -215,7 +234,11 @@ int app16_main(int argc, char **argv)
     unsigned task = 0;
     active=h;
     if (!e) {h->ui.ops.callback=callback;h->ui.ops.callback_typed=callback_typed;h->ui.ops.revoke=revoke_callback;}
-    if (!e) e = w16_host_task(h, image, (uint32_t)n, argv[1], argv[2], "PATH=C:\\WINDOWS\0\0", 1, &task);
+    /* CIUKI_APP16_GUEST names the module's guest path (C:\\...): the image
+     * is placed there and the task gets that module file name. */
+    const char *guest=getenv("CIUKI_APP16_GUEST");
+    if (guest) app16_files_put(guest, image, n);
+    if (!e) e = w16_host_task(h, image, (uint32_t)n, guest ? guest : argv[1], argv[2], "PATH=C:\\WINDOWS\0\0", 1, &task);
     if (!e) app16_lz_checks(h,task);
     if (!e) e = w16_host_execute(h, task);
     printf("app16 %s: status=%u exit=%u faults=%u calls=%u trace=%08x gdi=%u/%08x instructions=%llu\n",

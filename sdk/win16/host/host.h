@@ -76,6 +76,11 @@ struct w16_host {
     struct {uint32_t base,bytes,token;} linear[W16_GLOBAL_BLOCKS_MAX];
     uint32_t linear_sequence;
     struct w16_winmem winmem;
+    /* fx-bc-w16c: DPMI 0007h/0008h/0009h parameters a client set while the
+     * descriptor they form is outside this process's window (base 0, an
+     * unset limit): kept here, the LDT entry not present, until a later
+     * call makes the descriptor valid. */
+    struct {uint32_t low,high;uint8_t used;} deferred[W16_LDT_CAPACITY];
 };
 uint32_t w16_host_init(struct w16_host *, const struct w16_host_ops *, void *,
     const struct w16_memory_ops *, void *, const struct w16_ldt_ops *, void *,

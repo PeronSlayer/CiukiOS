@@ -33,6 +33,8 @@ static inline bool w16_desc_system(uint32_t high) { return !((high >> 12) & 1u);
 static inline unsigned w16_desc_dpl(uint32_t high) { return (high >> 13) & 3u; }
 static inline bool w16_desc_big(uint32_t high) { return (high >> 22) & 1u; }
 static inline bool w16_desc_long(uint32_t high) { return (high >> 21) & 1u; }
+static inline bool w16_desc_granular(uint32_t high) { return (high >> 23) & 1u; }
+#define W16_DESC_PAGE 4096u
 static inline bool w16_desc_code(uint32_t high) { return (w16_desc_type(high) & 8u) != 0; }
 static inline bool w16_desc_conforming(uint32_t high) { return (w16_desc_type(high) & 0xcu) == 0xcu; }
 static inline bool w16_desc_expand_down(uint32_t high) { return (w16_desc_type(high) & 0xcu) == 4u; }
@@ -87,7 +89,17 @@ static inline uint32_t w16_desc_check(uint32_t low, uint32_t high, uint32_t wind
     if (!w16_desc_extent(low, high, &start, &bytes)) return W16_DESC_ERROR_INVALID;
     if (start < window_low || start > window_high - 1u || bytes > window_high - start)
         return W16_DESC_ERROR_INVALID;
-    if (mapped && !mapped(cookie, start, bytes, w16_desc_writable_data(high)))
+    /* fx-bc-w16c: the page at the base must be mapped; the rest of the
+     * extent need not be. Windows 3.x/9x DPMI never checks a limit against
+     * the backing memory: Watcom's Win386 supervisor presets 64 KiB alias
+     * selectors over the tail of its block and maps its whole heap through
+     * one flat 4 GiB selector (OW 1.9 bld/win386/c/windpmi.c,
+     * InitSelectorCache/InitFlatAddrSpace), and Windows gives each tile of a
+     * huge block the remaining size (Wine selector.c). Paging protects every
+     * page; an access to an unmapped page ends RUN with a #PF event. The
+     * window rule above still bounds the extent to the application space. */
+    uint32_t first = W16_DESC_PAGE - (start & (W16_DESC_PAGE - 1u));
+    if (mapped && !mapped(cookie, start, bytes < first ? bytes : first, w16_desc_writable_data(high)))
         return W16_DESC_ERROR_INVALID;
     return 0;
 }

@@ -85,3 +85,52 @@ def build_all(tools):
     return {name: build_app(tools, name, f.get('libs', ()), f.get('rc')) for name, f in spec.items()}
 
 
+
+
+def watcom386():
+    """Open Watcom 1.9 Win386 pieces (wcc386, wlink, wbind, wrc, the 32-bit
+    Windows libraries, the win386.ext supervisor and the Generic sample),
+    extracted once from the pinned installer into build/tools/ow19-win386.
+    Returns None when the installer is absent."""
+    tools = ROOT / 'build/tools/ow19-win386'
+    if (tools / 'binl/wbind').exists() and (tools / 'binw/win386.ext').exists() and \
+       (tools / 'samples/win/generic/generic.c').exists():
+        return tools
+    for base in (ROOT, ROOT.parent / 'CiukiOS'):
+        installer = base / 'build/downloads/openwatcom/open-watcom-c-linux-1.9'
+        if installer.exists():
+            break
+    else:
+        return None
+    tools.mkdir(parents=True, exist_ok=True)
+    subprocess.run(['nice', '-n', '19', 'unzip', '-q', '-o', str(installer), 'binl/wcc386', 'binl/wlink', 'binl/wbind',
+                    'binl/wrc', 'binl/*.lnk', 'h/*', 'lib386/win/*', 'binw/win386.ext', 'samples/win/generic/*',
+                    '-x', 'h/os2/*', 'h/nt/*', 'h/os21x/*'], cwd=tools, check=True, timeout=300)
+    for tool in (tools / 'binl').iterdir():
+        tool.chmod(0o755)
+    return tools
+
+
+def build_win386(tools):
+    """Builds the Win386 fixtures as Windows 98 runs them: a 32-bit REX image
+    bound by wbind to the win386.ext supervisor (an NE program). `w386demo`
+    is authored here; `generic` is Open Watcom's own Win386 sample
+    (samples/win/generic, built with its makefile's options)."""
+    out = OUT / 'win386'
+    out.mkdir(parents=True, exist_ok=True)
+    environment = dict(env(), WATCOM=str(tools), INCLUDE=f"{tools / 'h'}:{tools / 'h/win'}",
+                       PATH=f"{tools / 'binl'}:{os.environ['PATH']}")
+    generic = tools / 'samples/win/generic'
+    def run(*command):
+        subprocess.run(['nice', '-n', '19', *map(str, command)], cwd=out, env=environment, check=True, timeout=120)
+    run(tools / 'binl/wcc386', '-q', '-zW', '-bt=windows', f'-i={APPS}', APPS / 'w386demo.c', '-fo=w386demo.obj')
+    run(tools / 'binl/wlink', 'op', 'q', 'system', 'win386', 'file', 'w386demo.obj', 'name', 'w386demo.rex')
+    run(tools / 'binl/wbind', 'w386demo', '-q', '-n', '-s', tools / 'binw/win386.ext')
+    run(tools / 'binl/wcc386', '-q', '-zW', '-bt=windows', f'-i={generic}', generic / 'generic.c', '-fo=generic.obj')
+    run(tools / 'binl/wlink', 'op', 'q', 'system', 'win386', 'option', 'mindata=100K', 'option', 'maxdata=100K',
+        'option', 'stack=8k', 'file', 'generic.obj', 'name', 'generic.rex')
+    for name in ('generic.rc', 'generic.ico', 'generic.h'):
+        shutil.copyfile(generic / name, out / name)
+    run(tools / 'binl/wbind', 'generic', '-q', '-s', tools / 'binw/win386.ext', '-R', '-q', '-bt=windows', '-30',
+        f"-i={tools / 'h/win'}", 'generic.rc')
+    return {'w386demo': out / 'w386demo.exe', 'generic': out / 'generic.exe'}

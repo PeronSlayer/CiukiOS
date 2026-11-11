@@ -94,7 +94,7 @@ static int queue_count(void *p,uint16_t task,uint32_t *count) {
 }
 extern const struct w16_export w16_host_kernel_exports[];
 extern const uint32_t w16_host_kernel_count;
-static const char *const modules[]={"KERNEL","USER","GDI","SHELL","COMMDLG","MMSYSTEM","VER","TOOLHELP","WINMEM32","LZEXPAND"};
+static const char *const modules[]={"KERNEL","USER","GDI","SHELL","COMMDLG","MMSYSTEM","VER","TOOLHELP","WINMEM32","LZEXPAND","SOUND","KEYBOARD"};
 static int equal(const char *a,const char *b){while(*a && *a==*b){a++;b++;}return !*a && !*b;}
 static uint32_t bios(struct w16_host *h) {
     uint32_t error=w16_global_alloc_ex(&h->globals,0,0x500,0,W16_GBLOCK_READONLY,&h->bios_ivt);
@@ -160,6 +160,7 @@ uint32_t w16_host_init(struct w16_host *h,const struct w16_host_ops *ops,void *c
     if((e=builtins(h)))goto failed;
     if((e=w16_ldr_init(&h->loader,&h->globals,&h->stubs,h->builtins,h->builtin_count,open,open_cookie)))goto failed;
     h->loader.retire=w16_host_retire_module;h->loader.retire_cookie=h;
+    h->loader.dynalink=W16_LDR_UNDEFINED_DYNALINK; /* Windows 3.x/9x import binding (fx-bc-w16c) */
     struct w16ui_ops uiops={.resolve=resolve,.yield=yield,.wake16=wake,.escaping=escaping,.poll=poll_events};
     w16ui_init(&h->ui,&uiops,&h->binding,0);
     h->ui.group_handles=1; /* Windows 9x USER/GDI identities span cooperative tasks. */

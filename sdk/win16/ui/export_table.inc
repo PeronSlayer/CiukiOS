@@ -433,3 +433,4 @@
 {"GDI","EndDoc","D",378,2,'s',"gdi32.dll"},
 {"GDI","StartPage","D",379,2,'s',"gdi32.dll"},
 {"GDI","EndPage","D",380,2,'s',"gdi32.dll"},
+{"KERNEL","IsDBCSLeadByte","w",207,2,'b',"kernel32.dll"},

@@ -2459,3 +2459,27 @@ host; wave 2 (`int`) remains. Sources and decisions are recorded in
   the W32_WAIT site calls the hooks only when the wait may block.
 - **G08.** The global heap commits page-granular blocks and keeps a budget
   of 0 (unlimited) until the lead's measurement.
+
+## fx-bc-w16c amendments — 2026-11-11
+
+Sources and evidence: [fx-bc-w16c validation](../validation/fx-bc-w16c.md).
+These amend the text above for the production host:
+
+- **§5.1/F8, missing imports.** With the loader policy
+  `W16_LDR_UNDEFINED_DYNALINK` (set by the production host), an import of a
+  builtin entry the table lacks, or a name a loaded NE DLL does not export,
+  binds to an undefined-dynalink stub, as Windows 3.x/9x bind it to the
+  "Call to Undefined Dynalink" handler. A call is the named fault
+  `win16-undefined-dynalink`. An invalid NE DLL ordinal still refuses the
+  load; the census/parser default still refuses every missing import. No
+  dummy address is written.
+- **P1 SET rule.** The window rule is unchanged. Only the page holding the
+  first valid byte must be mapped with the requested access; the rest of the
+  extent may be unmapped (Windows DPMI never checks a limit against backing
+  memory). Faults on unmapped pages end RUN as #PF events.
+- **P3 DPMI.** 0008h clamps a page-granular limit that passes the window to
+  the window end (no wrap-around; Win386's NT/OS2 path). 0007h/0008h/0009h
+  keep parameters that form an invalid descriptor with the entry not present
+  until it becomes valid. 0001h zeroes DS/ES/FS/GS holding the freed selector.
+  Unowned INT 2Fh functions return with registers unchanged.
+- **Builtins.** SOUND and KEYBOARD join the builtin modules.

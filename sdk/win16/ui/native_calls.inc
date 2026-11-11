@@ -1003,3 +1003,7 @@ case 433: {
     typedef int (W32API *function)(uint32_t);
     value = (uintptr_t)((function)address)((uint32_t)args[0]);
     break; }
+case 434: {
+    typedef int (W32API *function)(unsigned);
+    value = (uintptr_t)((function)address)((unsigned)args[0]);
+    break; }

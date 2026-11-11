@@ -532,6 +532,42 @@ class LoaderTests(unittest.TestCase):
         finally:
             small.close()
 
+    def test_undefined_dynalink_policy(self):
+        """fx-bc-w16c: Windows binds an import nothing exports to the "Call to
+        Undefined Dynalink" handler and loads the module (The Old New Thing,
+        2006-07-17; KB Q96336); an invalid ordinal of a loaded NE DLL stays a
+        load error (KB Q94952). The census default keeps the refusal."""
+        missing = dict(APP, segments=[dict(APP['segments'][0], relocs=[
+            {'type': 3, 'flags': 1, 'source': 0, 'target1': 1, 'target2': 999},
+            {'type': 3, 'flags': 1, 'source': 4, 'target1': 1, 'target2': 999}]), APP['segments'][1]])
+        image = fixtures.synthetic(spec(missing))
+        self.assertEqual(self.host.load(image)[:3:2], (127, 'import-unresolved'))
+        self.assertBaseline()
+        self.host.call('h_set_dynalink', 1)
+        r, slot, rule, _ = self.host.load(image)
+        self.assertEqual((r, rule), (0, 'ok'))
+        kernel = 0x8000 | 0
+        stub = self.host.call('h_undefined_stub', kernel, 999)
+        self.assertNotEqual(stub, 0)
+        # Both fixups of the same import share one stub, patched as a far pointer.
+        raw = self.host.segment(slot, 1)[3]
+        self.assertEqual(struct.unpack_from('<I', raw, 0)[0], stub)
+        self.assertEqual(struct.unpack_from('<I', raw, 4)[0], stub)
+        self.assertEqual(self.host.call('h_undefined_imports'), 2)
+        self.assertEqual(self.host.call('h_release', slot), 0)
+        # A name the loaded NE DLL does not export binds; an invalid ordinal still refuses.
+        self.host.add('CIUKIDLL', fixtures.synthetic(spec(DLL)))
+        named = dict(USES_DLL, import_names=['nothere'], segments=[dict(USES_DLL['segments'][0], relocs=[
+            {'type': 3, 'flags': 2, 'source': 4, 'target1': 1, 'name': 'nothere'}]), USES_DLL['segments'][1]])
+        r, slot, rule, _ = self.host.load(fixtures.synthetic(spec(named)))
+        self.assertEqual((r, rule), (0, 'ok'))
+        self.assertEqual(self.host.call('h_release', slot), 0)
+        bad = dict(USES_DLL, segments=[dict(USES_DLL['segments'][0], relocs=[
+            {'type': 3, 'flags': 1, 'source': 0, 'target1': 1, 'target2': 9}]), USES_DLL['segments'][1]])
+        r, _, rule, err = self.host.load(fixtures.synthetic(spec(bad)))
+        self.assertEqual((r, rule, err.module, err.ordinal), (127, 'import-unresolved', b'CIUKIDLL', 9))
+        self.host.call('h_set_dynalink', 0)
+
     def test_cyclic_dll_imports(self):
         a = {'header': {'flags': 0x8001, 'autodata': 2, 'heap': 0, 'stack': 0, 'cs': 0, 'ip': 0, 'ss': 0, 'sp': 0},
              'modules': ['DLLB'], 'resident': [['DLLA', 0], ['A1', 1]],
