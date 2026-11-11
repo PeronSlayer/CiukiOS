@@ -42,6 +42,21 @@ def wav_pcm(rate=22050, channels=1, bits=16, frames=11025):
     return chunk(b'RIFF', b'WAVE' + chunk(b'fmt ', fmt) + chunk(b'LIST', b'INFOjunk') + chunk(b'data', bytes(data)))
 
 
+g711_decode = codec.g711_decode
+
+
+def wav_g711(tag, channels, rate, frames, short_fmt=False):
+    """A-law (6) or u-law (7) WAVE: 8-bit codes, one byte per channel."""
+    data = bytes((i * 89 + c * 151 + (i >> 5)) & 255 for i in range(frames) for c in range(channels))
+    fmt = struct.pack('<HHIIHH', tag, channels, rate, rate * channels, channels, 8)
+    if not short_fmt:
+        fmt += struct.pack('<H', 0)
+    pcm = struct.pack('<%dh' % len(data), *(g711_decode(tag, b) for b in data))
+    riff = chunk(b'RIFF', b'WAVE' + chunk(b'fmt ', fmt) + chunk(b'fact', struct.pack('<I', frames)) +
+                 chunk(b'data', data))
+    return riff, pcm
+
+
 def wav_adpcm(tag, channels, rate, alignment, blocks):
     wave, block, ref = codec.audio(tag, channels, rate, alignment)
     data = b''
@@ -197,6 +212,10 @@ def write_all(folder):
     ms, ms_pcm = wav_adpcm(2, 2, 22050, 512, 6)
     (folder / 'msadpcm.wav').write_bytes(ms)
     (folder / 'msadpcm.pcm').write_bytes(ms_pcm)
+    for name, tag, channels, short in (('alaw', 6, 2, False), ('ulaw', 7, 1, True)):
+        riff, pcm = wav_g711(tag, channels, 22050, 3001, short)
+        (folder / (name + '.wav')).write_bytes(riff)
+        (folder / (name + '.pcm')).write_bytes(pcm)
     (folder / 'song.mid').write_bytes(midi_song())
     # Two directory spellings of one identity, as with a FAT LFN/8.3 pair.
     # A separate byte-identical file prevents content/name based ownership.

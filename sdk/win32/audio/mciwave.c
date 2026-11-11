@@ -166,6 +166,23 @@ static uint32_t parse(struct wave *w, uint32_t size) {
                                 (uint16_t)(w->channels * 2),
                                 16,
                                 0};
+  } else if (w->tag != 1) {
+    /* fx-bc-ax9: any other format the ACM decodes (CCITT G.711, installed
+     * codecs) streams in blocks of align*rate/average frames when that is a
+     * whole number, as MCIWAVE positions by nAvgBytesPerSec. */
+    uint32_t average = w32_u32(w->format + 8);
+    uint64_t frames = average ? (uint64_t)w->align * w->rate / average : 0;
+    if (frames && frames <= 65535 && frames * average == (uint64_t)w->align * w->rate) {
+      w->spb = (uint32_t)frames;
+      uint64_t total = (uint64_t)(w->data_bytes / w->align) * w->spb;
+      if (fact && fact < total)
+        total = fact;
+      w->total = total > 0x7fffffffu ? 0x7fffffffu : (uint32_t)total;
+      w->pcm = (struct wa_format){1, (uint16_t)w->channels, w->rate,
+                                  w->rate * w->channels * 2,
+                                  (uint16_t)(w->channels * 2), 16, 0};
+    } else
+      w->spb = 0;
   } else
     w->spb = 0; /* opened, but play reports an unsuitable format */
   return 0;
@@ -271,20 +288,31 @@ static uint32_t fill(struct mci_device *d, struct wave *w, unsigned i) {
     frames = n;
     w->read_at += n;
   } else {
-    /* Whole blocks; the first block after a seek skips its lead-in. */
+    /* Runs of whole blocks, one read and one conversion each (fx-bc-ax9:
+     * one-frame G.711 blocks would otherwise cost a read per frame); the
+     * first block after a seek skips its lead-in. */
     uint32_t out_align = w->channels * 2;
     while (frames + w->spb <= cap && w->read_at < w->to) {
-      uint32_t block = w->read_at / w->spb;
-      uint64_t offset = (uint64_t)block * w->align;
-      if (offset + w->align > w->data_bytes)
+      uint32_t block = w->read_at / w->spb, first = w->read_at % w->spb;
+      uint32_t stored = w->data_bytes / w->align;
+      uint32_t blocks = (cap - frames) / w->spb;
+      uint64_t needed = ((uint64_t)(w->to - w->read_at) + first + w->spb - 1) / w->spb;
+      if (block >= stored)
         break;
+      if (blocks > stored - block)
+        blocks = stored - block;
+      if (blocks > needed)
+        blocks = (uint32_t)needed;
+      if (blocks > w->packed_cap)
+        blocks = w->packed_cap;
+      uint64_t offset = (uint64_t)block * w->align;
       if (!read_at(w->file, w->data_offset + (uint32_t)offset, w->packed,
-                   w->align))
+                   blocks * w->align))
         return MCIERR_FILE_READ;
       struct acm_header a = {0};
       a.size = sizeof(a);
       a.src = w->packed;
-      a.src_len = w->align;
+      a.src_len = blocks * w->align;
       a.dst = w->buffer[i] + frames * out_align;
       a.dst_len = (cap - frames) * out_align;
       if (acm()->prepare(w->stream, &a, 0))
@@ -293,7 +321,7 @@ static uint32_t fill(struct mci_device *d, struct wave *w, unsigned i) {
       acm()->unprepare(w->stream, &a, 0);
       if (r)
         return MCIERR_INVALID_FILE;
-      uint32_t got = a.dst_used / out_align, first = w->read_at % w->spb;
+      uint32_t got = a.dst_used / out_align;
       if (got <= first)
         return MCIERR_INVALID_FILE;
       uint32_t keep = got - first;
@@ -343,7 +371,9 @@ static uint32_t start(struct mci_device *d, struct wave *w, uint32_t from,
     w->buffer[i] = d->host->alloc(bytes);
     w32_fill(&w->header[i], 0, sizeof(w->header[i]));
   }
-  w->packed = w->tag == 1 ? 0 : d->host->alloc(w->align);
+  w->packed_cap = w->buffer_frames / w->spb;
+  w->packed = w->tag == 1 || (uint64_t)w->packed_cap * w->align > (8u << 20)
+                  ? 0 : d->host->alloc(w->packed_cap * w->align);
   for (unsigned i = 0; i < WAVE_BUFFERS; i++)
     if (!w->buffer[i] || (w->tag != 1 && !w->packed)) {
       release_output(d, w);

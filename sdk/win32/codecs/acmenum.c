@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later
  * msacm32 discovery (f5-12B): acmDriverDetails, acmFormatTagDetails/Enum,
- * acmFormatDetails/Enum for the three installed drivers (PCM converter 1,
- * Microsoft ADPCM 2, IMA ADPCM 17; the driver ids equal their tags).
+ * acmFormatDetails/Enum for the stock drivers (PCM converter 1,
+ * Microsoft ADPCM 2, IMA ADPCM 17, GSM 6.10 49; the driver ids equal their
+ * tags) and, since fx-bc-ax9, CCITT G.711 6 with A-law 6 and u-law 7.
  * Structures: Platform SDK ACMDRIVERDETAILS, ACMFORMATTAGDETAILS,
  * ACMFORMATDETAILS. Standard formats: 8, 11.025, 22.05 and 44.1 kHz, mono
  * and stereo; PCM at 8 and 16 bits; ADPCM blocks of 256 bytes per channel
@@ -47,7 +48,7 @@ static const uint32_t rates[4] = {8000, 11025, 22050, 44100};
 static const int16_t coefficients[7][2] = {{256, 0},   {512, -256}, {0, 0},
                                            {192, 64},  {240, 0},    {460, -208},
                                            {392, -232}};
-static int valid_driver(uintptr_t h) { return h == 1 || h == 2 || h == 17 || h == 49; }
+static int valid_driver(uintptr_t h) { return cc_builtin_driver(h); }
 static void put_text(char *out, uint32_t chars, const char *s, int wide) {
   uint32_t i = 0;
   for (; s[i] && i + 1 < chars; i++)
@@ -99,23 +100,28 @@ static uint32_t details(uintptr_t h, struct driver_details *d, uint32_t flags,
   uint32_t head[11] = {size,
                        CC_FOUR('a', 'u', 'd', 'c'),
                        0,
-                       1u | (h == 1 ? 38u : h == 2 ? 33u : 34u) << 16,
+                       /* wMid MM_MICROSOFT; wPid MM_MSFT_ACM_* (mmreg.h) */
+                       1u | (h == 1 ? 38u : h == 2 ? 33u : h == 6 ? 37u
+                             : h == 49 ? 36u : 34u) << 16,
                        0x03320000u,
                        0x04000000u,
                        h == 1 ? 2u : 1u,
-                       h == 1 ? 1u : 2u,
+                       h == 1 ? 1u : h == 6 ? 3u : 2u,
                        0,
                        0,
                        0};
   cc_copy(record, head, 40);
   const char *texts[5] = {
-      h == 1 ? "MS-PCM" : h == 2 ? "MS-ADPCM" : h==49 ? "GSM 6.10" : "IMA ADPCM",
+      h == 1 ? "MS-PCM" : h == 2 ? "MS-ADPCM" : h==49 ? "GSM 6.10"
+      : h == 6 ? "CCITT G.711" : "IMA ADPCM",
       h == 1   ? "CiukiOS PCM converter"
       : h == 2 ? "CiukiOS Microsoft ADPCM codec"
+      : h == 6 ? "CiukiOS CCITT G.711 A-Law and u-Law codec"
                : h==49 ? "CiukiOS GSM 6.10 codec" : "CiukiOS IMA ADPCM codec",
       "Copyright 2026 CiukiOS contributors", "LGPL-2.1-or-later",
       h == 1 ? "Converts PCM sample size, channels and rate."
       : h == 17 ? "Encodes PCM to IMA ADPCM and decodes to PCM16."
+      : h == 6 ? "Converts PCM16 to and from A-law and u-law, and between them."
                 : "Encodes and decodes PCM16."};
   uint32_t at = 40;
   for (unsigned i = 0; i < 5; i++) {
@@ -136,16 +142,27 @@ uint32_t W32API acmDriverDetailsW(uintptr_t h, struct driver_details *d,
 }
 
 /* Format tags per driver: the PCM converter has PCM; each codec has PCM
- * and its own tag. */
-static uint32_t tags_of(uintptr_t h, uint32_t out[2]) {
+ * and its own tag; G.711 has PCM, A-law and u-law (msg711.c). */
+static uint32_t tags_of(uintptr_t h, uint32_t out[3]) {
   out[0] = 1;
   if (h == 1)
     return 1;
+  if (h == 6) {
+    out[1] = 6;
+    out[2] = 7;
+    return 3;
+  }
   out[1] = (uint32_t)h;
   return 2;
 }
+static uint32_t tag_index(uintptr_t h, uint32_t tag) {
+  uint32_t list[3], n = tags_of(h, list), i = 0;
+  while (i + 1 < n && list[i] != tag)
+    i++;
+  return i;
+}
 static uint32_t format_size(uint32_t tag) {
-  return tag == 2 ? 50 : tag == 17 || tag==49 ? 20 : 16;
+  return tag == 2 ? 50 : tag == 17 || tag==49 ? 20 : tag == 6 || tag == 7 ? 18 : 16;
 }
 static uint32_t standard_count(uint32_t tag) { return tag == 1 ? 16 : tag==49 ? 4 : 8; }
 static void fill_tag(uintptr_t h, uint32_t index, uint32_t tag,
@@ -156,7 +173,8 @@ static void fill_tag(uintptr_t h, uint32_t index, uint32_t tag,
   t->support = h == 1 ? 2 : 1; /* CONVERTER / CODEC */
   t->standard = standard_count(tag);
   put_text(t->name, 48,
-           tag == 1 ? "PCM" : tag == 2 ? "Microsoft ADPCM" : tag==49 ? "GSM 6.10" : "IMA ADPCM",
+           tag == 1 ? "PCM" : tag == 2 ? "Microsoft ADPCM" : tag==49 ? "GSM 6.10"
+           : tag == 6 ? "CCITT A-Law" : tag == 7 ? "CCITT u-Law" : "IMA ADPCM",
            wide);
 }
 static uint32_t tag_details(uintptr_t h, struct tag_details *t,
@@ -172,7 +190,7 @@ static uint32_t tag_details(uintptr_t h, struct tag_details *t,
       else t->name[i]=work.name[i*2];
     return 0;
   }
-  uint32_t full = wide ? 120 : 72, list[2], n;
+  uint32_t full = wide ? 120 : 72, list[3], n;
   if (h && !valid_driver(h))
     return 5;
   if (!t || t->size < full)
@@ -190,8 +208,8 @@ static uint32_t tag_details(uintptr_t h, struct tag_details *t,
   } else if (query == 1 || query == 2) { /* FORMATTAG / LARGESTSIZE */
     uint32_t want = t->tag, best = 0;
     uintptr_t owner = 0;
-    static const uintptr_t drivers[4] = {49, 17, 2, 1};
-    for (unsigned d = 0; d < 4; d++) {
+    static const uintptr_t drivers[5] = {49, 17, 2, 6, 1};
+    for (unsigned d = 0; d < 5; d++) {
       if (h && drivers[d] != h)
         continue;
       n = tags_of(drivers[d], list);
@@ -207,8 +225,7 @@ static uint32_t tag_details(uintptr_t h, struct tag_details *t,
     }
     if (!owner)
       return CC_NOTPOSSIBLE;
-    n = tags_of(owner, list);
-    fill_tag(owner, best == list[0] ? 0 : 1, best, t, wide);
+    fill_tag(owner, tag_index(owner, best), best, t, wide);
   } else
     return 10;
   t->size = full;
@@ -233,11 +250,11 @@ static uint32_t tag_enum(uintptr_t h, struct tag_details *t, tag_callback fn,
     }
     return 0;
   }
-  uint32_t full = wide ? 120 : 72, list[2];
+  uint32_t full = wide ? 120 : 72, list[3];
   if (h && !valid_driver(h))return 5;
   if (!t || t->size < full || !fn)return CC_INVALID;
   if (flags)return 10;
-  for(unsigned d=0;d<(h ? 1u : 20u);d++) {
+  for(unsigned d=0;d<(h ? 1u : CC_ACM_IDS);d++) {
     uintptr_t id=h ? h : cc_acm_search_next(d);if(!id)break;
     if(cc_acm_external(id)) {
       for(unsigned i=0;i<256;i++) {
@@ -286,6 +303,16 @@ static uint32_t standard(uint32_t tag, uint32_t index, uint8_t out[50]) {
   if(tag==49) {
     w.channels=1;w.rate=rate;w.align=65;w.average=rate*65/320;w.extra=2;
     cc_zero(out,50);cc_copy(out,&w,18);out[18]=64;out[19]=1;return 20;
+  }
+  if (tag == 6 || tag == 7) { /* msg711.c ALaw_Formats/ULaw_Formats */
+    w.channels = index & 4 ? 2 : 1;
+    w.rate = rate;
+    w.align = w.channels;
+    w.bits = 8;
+    w.average = rate * w.channels;
+    cc_zero(out, 50);
+    cc_copy(out, &w, 18);
+    return 18;
   }
   uint32_t ch = index & 4 ? 2 : 1, step = rate / 11025 ? rate / 11025 : 1;
   uint32_t align = 256 * ch * step;
@@ -352,7 +379,7 @@ static uint32_t format_details(uintptr_t h, struct format_details *f,
       else f->name[i]=work.name[i*2];
     return 0;
   }
-  uint32_t full = wide ? 280 : 152, list[2];
+  uint32_t full = wide ? 280 : 152, list[3];
   if (h && !valid_driver(h))
     return 5;
   if (!f || f->size < full || !f->format || f->format_size < 16)
@@ -378,7 +405,7 @@ static uint32_t format_details(uintptr_t h, struct format_details *f,
       return CC_INVALID;
     if (cc_wave_validate(f->format, &samples))
       return CC_NOTPOSSIBLE;
-    if (h && f->format->tag != 1 && f->format->tag != h)
+    if (h && f->format->tag != 1 && cc_tag_driver(f->format->tag) != h)
       return CC_NOTPOSSIBLE;
     f->tag = f->format->tag;
   } else
@@ -402,11 +429,12 @@ struct all_formats {
   format_callback callback;
   uintptr_t user;
   int stopped;
+  uintptr_t pcm_owner; /* the stock driver whose PCM entries are listed */
 };
 static int W32API all_format_callback(uintptr_t id,struct format_details *f,
                                       uintptr_t user,uint32_t support) {
   struct all_formats *all=(void *)user;
-  if(valid_driver(id) && id!=1 && f->tag==1)return 1;
+  if(valid_driver(id) && id!=all->pcm_owner && f->tag==1)return 1;
   int more=all->callback(id,f,all->user,support);
   if(!more)all->stopped=1;
   return more;
@@ -414,8 +442,8 @@ static int W32API all_format_callback(uintptr_t id,struct format_details *f,
 static uint32_t format_enum(uintptr_t h, struct format_details *f,
                             format_callback fn, uintptr_t user,
                             uint32_t flags, int wide) {
-  static const uintptr_t drivers[4] = {49, 17, 2, 1};
-  uint32_t list[2];
+  static const uintptr_t drivers[5] = {49, 17, 2, 6, 1};
+  uint32_t list[3];
   if (h && !valid_driver(h) && !cc_acm_external(h))
     return 5;
   if (!f || f->size < (wide ? 280u : 152u) || !f->format ||
@@ -430,8 +458,11 @@ static uint32_t format_enum(uintptr_t h, struct format_details *f,
     if(f->format_size>sizeof(original))return CC_INVALID;
     cc_copy(original,f->format,f->format_size);
     uint32_t tag=f->tag,index=f->index;
-    struct all_formats all={fn,user,0};
-    for(unsigned n=0;n<20;n++) {
+    /* PCM destinations of a CONVERT/SUGGEST from a compressed source come
+     * from the driver that decodes it (fx-bc-ax9): its id must open. */
+    uint32_t from=(flags&0x300000) ? f->format->tag : 1;
+    struct all_formats all={fn,user,0,from==1 ? 1 : cc_tag_driver(from)};
+    for(unsigned n=0;n<CC_ACM_IDS;n++) {
       uintptr_t id=cc_acm_search_next(n);if(!id)break;
       cc_copy(f->format,original,f->format_size);f->tag=tag;f->index=index;
       uint32_t e=format_enum(id,f,all_format_callback,(uintptr_t)&all,flags,wide);
@@ -481,7 +512,7 @@ static uint32_t format_enum(uintptr_t h, struct format_details *f,
   }
   if (flags & 0x400000)
     return 0;
-  for (unsigned d = 0; d < 4; d++) {
+  for (unsigned d = 0; d < 5; d++) {
     if (h && drivers[d] != h)
       continue;
     uint32_t n = tags_of(drivers[d], list);
@@ -501,7 +532,14 @@ static uint32_t format_enum(uintptr_t h, struct format_details *f,
             ((flags & 0x40000) && s->rate != in.rate) ||
             ((flags & 0x80000) && s->bits != in.bits))
           continue;
-        if (source_tag) {
+        if (source_tag && drivers[d] == 6) {
+          /* fx-bc-ax9: msg711.c conversions keep rate and channels. */
+          if (!cc_g711_supported(&in, s))
+            continue;
+        } else if (source_tag && source_tag != 1 &&
+                   cc_tag_driver(source_tag) != drivers[d]) {
+          continue; /* only the decoding driver converts a compressed source */
+        } else if (source_tag) {
           /* ADPCM decodes at its own rate/channel count to PCM16. IMA
            * encoding accepts PCM at the source rate/channel count. */
           if(source_tag==1 && tag==1 && drivers[d]!=1)continue;

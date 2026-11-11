@@ -473,9 +473,120 @@ class Codecs(unittest.TestCase):
             fmt=C.string_at(p.contents.format,50);seen.append((driver,struct.unpack_from('<H',fmt)[0],fmt));return 1
         cb=cbtype(collect);f=Fmt(152,0,0,0,C.addressof(dest),64)
         self.assertEqual(self.lib.acmFormatEnumA(0,C.byref(f),cb,0,0x100000),0)
-        self.assertEqual({tag for _,tag,_ in seen},{1,2,17,49})
+        # fx-bc-ax9: the stock CCITT G.711 driver adds A-law (6) and u-law (7).
+        self.assertEqual({tag for _,tag,_ in seen},{1,2,6,7,17,49})
         for driver,tag,data in seen:
             self.assertEqual(self.lib.acmStreamOpen(None,driver,src,buffer(data),None,0,0,1),0)
+        # Every PCM destination listed for a compressed source belongs to the
+        # driver that decodes it, so its driver id opens the conversion.
+        for source in (struct.pack('<HHIIHHH',6,2,22050,44100,2,8,0),struct.pack('<HHIIHHH',7,1,8000,8000,1,8,0)):
+            seen.clear();C.memmove(dest,buffer(source),len(source))
+            f=Fmt(152,0,0,0,C.addressof(dest),64)
+            self.assertEqual(self.lib.acmFormatEnumA(0,C.byref(f),cb,0,0x100000),0)
+            self.assertEqual(sorted((d,t) for d,t,_ in seen),[(6,1),(6,13-struct.unpack_from('<H',source)[0])])
+            for driver,tag,data in seen:
+                self.assertEqual(self.lib.acmStreamOpen(None,driver,buffer(source),buffer(data),None,0,0,1),0)
+
+    def test_g711_alaw_ulaw_independent_ffmpeg_tables_streams_and_discovery(self):
+        """fx-bc-ax9: msg711.acm conversions, checked against FFmpeg's
+        independent pcm_alaw/pcm_mulaw coders over every PCM value and code."""
+        import shutil
+        lib=self.lib
+        ffmpeg=shutil.which('ffmpeg')
+        def ff(args,data):
+            return subprocess.run([ffmpeg,'-v','error',*args,'-'],input=data,capture_output=True,check=True).stdout
+        def run(h,data,capacity,flags=0x30):
+            source=buffer(data);out=C.create_string_buffer(max(capacity,1))
+            b=Header(size=C.sizeof(Header),src=C.addressof(source),src_len=len(data),dst=C.addressof(out),dst_len=capacity)
+            self.assertEqual(lib.acmStreamPrepareHeader(h,C.byref(b),0),0)
+            try:self.assertEqual(lib.acmStreamConvert(h,C.byref(b),flags),0)
+            finally:self.assertEqual(lib.acmStreamUnprepareHeader(h,C.byref(b),0),0)
+            return b.src_used,out.raw[:b.dst_used]
+        pcm=struct.pack('<65536h',*range(-32768,32768))
+        codes=bytes(range(256))
+        # Independent encoder oracle (fixtures.g711_encode, ITU-T G.191 STL).
+        stl={6:lambda x:F.g711_encode(6,x),7:lambda x:F.g711_encode(7,x)}
+        decoded={}
+        for tag,name in ((6,'alaw'),(7,'mulaw')):
+            for channels in (1,2):
+                for rate in (8000,11025,22050,44100):
+                    src=buffer(struct.pack('<HHIIHHH',1,channels,rate,rate*channels*2,channels*2,16,0))
+                    dst=C.create_string_buffer(18);struct.pack_into('<H',dst,0,tag)
+                    self.assertEqual(lib.acmFormatSuggest(0,src,dst,18,0x10000),0)
+                    self.assertEqual(struct.unpack('<HHIIHHH',dst.raw),(tag,channels,rate,rate*channels,channels,8,0))
+                    for wrong,flag in ((struct.pack('<H',3-channels),0x20000),(struct.pack('<H',16),0x80000)):
+                        at=2 if flag==0x20000 else 14
+                        bad=bytearray(dst.raw);bad[at:at+2]=wrong
+                        self.assertEqual(lib.acmFormatSuggest(0,src,buffer(bytes(bad)),18,0x10000|flag),512)
+            src=buffer(struct.pack('<HHIIHHH',1,1,8000,16000,2,16,0))
+            dst=buffer(struct.pack('<HHIIHHH',tag,1,8000,8000,1,8,0))
+            h=H();self.assertEqual(lib.acmStreamOpen(C.byref(h),0,src,dst,None,0,0,0),0)
+            try:
+                used,out=run(h,pcm,65536)
+                self.assertEqual(used,len(pcm))
+                self.assertEqual(out,bytes(map(stl[tag],range(-32768,32768))),name)
+                size=U()
+                self.assertEqual(lib.acmStreamSize(h,1001,C.byref(size),0),0);self.assertEqual(size.value,500)
+                self.assertEqual(lib.acmStreamSize(h,500,C.byref(size),1),0);self.assertEqual(size.value,1000)
+                self.assertEqual(lib.acmStreamSize(h,1,C.byref(size),0),512)
+                # A partial PCM frame stays unconsumed.
+                self.assertEqual(run(h,pcm[:5],8),(4,out[:2]))
+            finally:self.assertEqual(lib.acmStreamClose(h,0),0)
+            h=H();self.assertEqual(lib.acmStreamOpen(C.byref(h),6,dst,src,None,0,0,0),0)
+            try:
+                used,out=run(h,codes,512)
+                self.assertEqual(used,256)
+                if ffmpeg:self.assertEqual(out,ff(['-f',name,'-ar','8000','-ac','1','-i','-','-f','s16le'],codes),name)
+                decoded[tag]=struct.unpack('<256h',out)
+                self.assertEqual(list(decoded[tag]),[F.g711_decode(tag,c) for c in codes])
+            finally:self.assertEqual(lib.acmStreamClose(h,0),0)
+            # The decoder path that MCI and Sound Recorder use (acmFormatSuggest to PCM16).
+            self.audio(dst.raw,codes,out)
+        # A-law <-> u-law: G.711's direct tables keep the decoded level.
+        for tag,other in ((6,7),(7,6)):
+            a=buffer(struct.pack('<HHIIHHH',tag,2,8000,16000,2,8,0));b=buffer(struct.pack('<HHIIHHH',other,2,8000,16000,2,8,0))
+            h=H();self.assertEqual(lib.acmStreamOpen(C.byref(h),0,a,b,None,0,0,0),0)
+            try:
+                used,out=run(h,codes+b'\x55',257)
+                self.assertEqual((used,len(out)),(256,256))
+                worst=max(abs(decoded[other][o]-decoded[tag][c]) for c,o in zip(codes,out))
+                self.assertLessEqual(worst,max(abs(decoded[tag][c]) for c in codes)//16)
+                # G.711's transcoding tables keep the sign and the level order.
+                pairs=sorted((decoded[tag][c],decoded[other][o]) for c,o in zip(codes,out))
+                self.assertEqual([q for _,q in pairs],sorted(q for _,q in pairs))
+                self.assertTrue(all((p<0)==(q<0) or not p for p,q in pairs))
+            finally:self.assertEqual(lib.acmStreamClose(h,0),0)
+        # Unsupported pairs: 8-bit PCM, rate or channel changes, the same law.
+        for s_,d_ in ((struct.pack('<HHIIHHH',1,1,8000,8000,1,8,0),struct.pack('<HHIIHHH',6,1,8000,8000,1,8,0)),
+                      (struct.pack('<HHIIHHH',1,1,8000,16000,2,16,0),struct.pack('<HHIIHHH',6,1,11025,11025,1,8,0)),
+                      (struct.pack('<HHIIHHH',1,1,8000,16000,2,16,0),struct.pack('<HHIIHHH',7,2,8000,16000,2,8,0)),
+                      (struct.pack('<HHIIHHH',6,1,8000,8000,1,8,0),struct.pack('<HHIIHHH',6,1,8000,8000,1,8,0)),
+                      (struct.pack('<HHIIHHH',7,1,8000,8000,2,8,0),struct.pack('<HHIIHHH',1,1,8000,16000,2,16,0))):
+            self.assertNotEqual(lib.acmStreamOpen(None,0,buffer(s_),buffer(d_),None,0,0,1),0)
+        # Discovery: msacm32 lists the driver with its three tags and names.
+        class Details(C.Structure):
+            _fields_=[('size',U),('type',U),('comp',U),('mid',C.c_uint16),('pid',C.c_uint16),('acm',U),('version',U),('support',U),('tags',U),('filters',U),('icon',U),('text',C.c_char*880)]  # i386 record layout, as acmenum.c writes it
+        class Tag(C.Structure):
+            _fields_=[('size',U),('index',U),('tag',U),('format_size',U),('support',U),('standard',U),('name',C.c_char*48)]
+        lib.acmDriverDetailsA.argtypes=[H,C.POINTER(Details),U];lib.acmDriverDetailsA.restype=U
+        lib.acmFormatTagDetailsA.argtypes=[H,C.POINTER(Tag),U];lib.acmFormatTagDetailsA.restype=U
+        lib.acmMetrics.argtypes=[H,U,C.POINTER(U)];lib.acmMetrics.restype=U
+        lib.acmDriverOpen.argtypes=[C.POINTER(H),H,U];lib.acmDriverOpen.restype=U
+        d=Details(size=C.sizeof(Details));self.assertEqual(lib.acmDriverDetailsA(6,C.byref(d),0),0)
+        self.assertEqual((d.mid,d.pid,d.tags,d.support),(1,37,3,1))
+        self.assertEqual(d.text[:32].split(b'\0')[0],b'CCITT G.711')
+        # MM_MSFT_ACM_GSM610 is 0x24 (mmreg.h), not the IMA product id.
+        d=Details(size=C.sizeof(Details));self.assertEqual(lib.acmDriverDetailsA(49,C.byref(d),0),0)
+        self.assertEqual(d.pid,36)
+        names=[]
+        for index in range(3):
+            t=Tag(size=C.sizeof(Tag),index=index);self.assertEqual(lib.acmFormatTagDetailsA(6,C.byref(t),0),0)
+            names.append((t.tag,t.format_size,t.standard,t.name))
+        self.assertEqual(names,[(1,16,16,b'PCM'),(6,18,8,b'CCITT A-Law'),(7,18,8,b'CCITT u-Law')])
+        t=Tag(size=C.sizeof(Tag),tag=7);self.assertEqual(lib.acmFormatTagDetailsA(0,C.byref(t),1),0)
+        self.assertEqual((t.index,t.tag,t.name),(2,7,b'CCITT u-Law'))
+        out=U();self.assertEqual(lib.acmMetrics(0,1,C.byref(out)),0);self.assertGreaterEqual(out.value,5)
+        handle=H();self.assertEqual(lib.acmDriverOpen(C.byref(handle),6,0),0);self.assertEqual(handle.value,6)
 
     def test_ms_encoding_independent_decode_partial_blocks(self):
         for ch in (1,2):
@@ -867,7 +978,7 @@ unsigned trace_calls(void){return calls;}
         def collect(driver,user,flags):
             seen.append((driver,flags));return 1
         self.assertEqual(lib.acmDriverEnum(callback(collect),H(0),U(0)),0)
-        self.assertEqual(seen,[(49,1),(17,1),(2,1),(1,2)])
+        self.assertEqual(seen,[(49,1),(17,1),(2,1),(6,1),(1,2)])  # fx-bc-ax9: CCITT G.711
         for driver,_ in seen:
             opened=H();self.assertEqual(lib.acmDriverOpen(C.byref(opened),H(driver),U(0)),0)
             self.assertEqual(opened.value,driver);self.assertEqual(lib.acmDriverClose(H(driver),U(0)),0)

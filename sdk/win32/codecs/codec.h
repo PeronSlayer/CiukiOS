@@ -119,6 +119,24 @@ uint32_t cc_ima_encode(const struct cc_wave *, const struct cc_wave *,
                       uint32_t *, uint32_t *, uint32_t);
 uint32_t cc_ima_size(const struct cc_wave *, const struct cc_wave *,
                     uint32_t, uint32_t, uint32_t *);
+/* CCITT G.711 (WAVE_FORMAT_ALAW 6, WAVE_FORMAT_MULAW 7), fx-bc-ax9: PCM16
+ * <-> A-law/u-law and A-law <-> u-law at the same rate and channel count. */
+int cc_g711_supported(const struct cc_wave *, const struct cc_wave *);
+uint32_t cc_g711_convert(const struct cc_wave *, const struct cc_wave *,
+                         const uint8_t *, uint32_t, uint8_t *, uint32_t,
+                         uint32_t *, uint32_t *, uint32_t);
+uint32_t cc_g711_size(const struct cc_wave *, const struct cc_wave *,
+                      uint32_t, uint32_t, uint32_t *);
+/* Every driver id one enumeration can hold: 16 installable + 5 stock. */
+#define CC_ACM_IDS 21u
+/* The stock drivers of msacm32. The driver id is its own tag, except the
+ * CCITT G.711 driver (6), which owns both A-law (6) and u-law (7). */
+static inline int cc_builtin_driver(uintptr_t h) {
+  return h == 1 || h == 2 || h == 6 || h == 17 || h == 49;
+}
+static inline uintptr_t cc_tag_driver(uint32_t tag) {
+  return tag == 7 ? 6 : tag;
+}
 /* A caller-owned, aligned, bounded GSM history, no global codec state. */
 void cc_gsm_reset(uint32_t [256]);
 uint32_t cc_gsm_convert(uint32_t [256], const struct cc_wave *,

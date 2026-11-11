@@ -46,7 +46,7 @@ ACCESSORIES = {
                 "../wordpad/ole.c", "../wordpad/msword.c", "../wordpad/write.c", "../wordpad/export.c", "../wordpad/image.c",
                 "../wordpad/fonts.c", "../wordpad/objects.c", "../wordpad/links.c", "com_bridge.c", "../ciuknote/doc.c", "../ciuknote/vfs.c"],
     "paint": ["../paint/main.c", "../paint/paint.c", "../paint/io.c", "../paint/stb.c", "../paint/xform.c", "wallpaper.c", "../desktop/settings.c"],
-    "viewer": ["viewer_main.c", "viewer_view.c", "viewer_model.c", "viewer_stb.c", "scan.c", "com_bridge.c", "wallpaper.c", "../desktop/settings.c"],
+    "viewer": ["viewer_main.c", "viewer_view.c", "viewer_model.c", "viewer_wang.c", "viewer_stb.c", "scan.c", "com_bridge.c", "wallpaper.c", "../desktop/settings.c"],
     # G27 games (apps/games): engine, window and main; the card drawing is shared.
     "mines": ["../games/mines_main.c", "../games/mines_view.c", "../games/mines_model.c", "../games/cards.c"],
     "solitaire": ["../games/solitaire_main.c", "../games/solitaire_view.c", "../games/solitaire_model.c", "../games/cards.c"],

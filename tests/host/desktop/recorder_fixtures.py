@@ -143,6 +143,18 @@ def generate(folder):
     blocks = 60 * 8000 // count + 1
     (folder / 'oversize-adpcm.wav').write_bytes(compressed(payload=block*blocks, fact=count*blocks))
 
+    # fx-bc-ax9: CCITT G.711 imports. Other writers often omit fact; a
+    # partial stereo frame is as invalid as for PCM.
+    from tests.host.win32.codecs import fixtures as codec
+    codes = bytes((i * 37 + 11) & 255 for i in range(2 * 3001))
+    for tag in (6, 7):
+        header = struct.pack("<HHIIHHH", tag, 2, 11025, 22050, 2, 8, 0)
+        (folder / f"g711-{tag}.wav").write_bytes(riff(chunk(b"fmt ", header), chunk(b"data", codes)))
+        decoded = struct.pack(f"<{len(codes)}h", *(codec.g711_decode(tag, c) for c in codes))
+        (folder / f"g711-{tag}.oracle").write_bytes(decoded)
+    (folder / "g711-odd.wav").write_bytes(riff(chunk(b"fmt ", struct.pack("<HHIIHHH", 6, 2, 11025, 22050, 2, 8, 0)),
+                                               chunk(b"data", codes[:-1])))
+
 
 def _decode(path):
     # Independent RIFF-size/padding check, followed by the stdlib decoder.
@@ -220,6 +232,24 @@ def verify_exports(folder):
             actual = (folder / (name + '.decoded')).read_bytes()
             assert actual == struct.pack('<'+'h'*len(expected),*expected)
     assert len((folder / 'compress-empty.wav').read_bytes()) == 60
+
+    # fx-bc-ax9: G.711 Save As, byte-exact against the independent encoder
+    # applied to the existing repeat/drop and stereo-to-mono conversion.
+    from tests.host.win32.codecs import fixtures as codec
+    for tag, rate, channels in ((6, 8000, 1), (7, 22050, 2)):
+        raw = (folder / f"round2-{tag}-{rate}.wav").read_bytes()
+        count = 48003 * rate // 48000
+        assert raw[20:38] == struct.pack("<HHIIHHH", tag, channels, rate, rate * channels, channels, 8, 0)
+        assert raw[38:50] == b"fact\4\0\0\0" + struct.pack("<I", count)
+        assert raw[50:54] == b"data" and struct.unpack_from("<I", raw, 54)[0] == count * channels
+        source = []
+        for i in range(count):
+            pair = [sample(i * 48000 // rate, ch, 16) for ch in (0, 1)]
+            if channels == 1:
+                v = sum(pair)
+                pair = [v // 2 if v >= 0 else -((-v) // 2)]
+            source.extend(pair)
+        assert raw[58:58 + count * channels] == bytes(codec.g711_encode(tag, v) for v in source), tag
 
     # Round 2 compressed formats go through the actual RIFF demuxer in FFmpeg.
     for file in folder.glob('round2-*.wav'):

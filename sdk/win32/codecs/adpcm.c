@@ -7,6 +7,7 @@
  */
 #include "codec.h"
 #include "ima_step.h"
+#include "g711.inc"
 static const int adapt[16] = {230, 230, 230, 230, 307, 409, 512, 614,
                               768, 614, 512, 409, 307, 230, 230, 230};
 uint32_t cc_wave_validate(const struct cc_wave *f, uint32_t *samples) {
@@ -14,6 +15,10 @@ uint32_t cc_wave_validate(const struct cc_wave *f, uint32_t *samples) {
   if (f && samples && f->tag == 1 && (f->channels == 1 || f->channels == 2) &&
       f->rate && f->rate <= 192000 && (f->bits == 8 || f->bits == 16) &&
       f->align == f->channels * (f->bits / 8)) {
+    *samples = 1;
+    return 0;
+  }
+  if (f && samples && g711_format(f)) { /* fx-bc-ax9: one frame per block */
     *samples = 1;
     return 0;
   }
@@ -83,6 +88,11 @@ uint32_t cc_stream_size(const struct cc_wave *s, uint32_t bytes, uint32_t flags,
   if (s->tag == 1) {
     *out = bytes - bytes % s->align;
     return 0;
+  }
+  if (g711_law(s->tag)) { /* decoding to PCM16: two bytes per G.711 byte */
+    struct cc_wave pcm = {1, s->channels, s->rate, s->rate * s->channels * 2u,
+                          (uint16_t)(s->channels * 2), 16, 0};
+    return cc_g711_size(s, &pcm, bytes, flags, out);
   }
   unit = samples * s->channels * 2;
   if (flags == 0) {
@@ -199,6 +209,11 @@ uint32_t cc_audio(const struct cc_wave *f, const uint8_t *src, uint32_t len,
     return CC_INVALID;
   if (cc_wave_validate(f, &samples))
     return CC_NOTPOSSIBLE;
+  if (g711_law(f->tag)) {
+    struct cc_wave pcm = {1, f->channels, f->rate, f->rate * f->channels * 2u,
+                          (uint16_t)(f->channels * 2), 16, 0};
+    return cc_g711_convert(f, &pcm, src, len, dst, cap, used, written, flags);
+  }
   if (f->tag == 1) {
     uint32_t bytes = len < cap ? len : cap;
     bytes -= bytes % f->align;

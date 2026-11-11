@@ -127,3 +127,38 @@ def avi(frames,compression=1,bits=8):
     headers=chunk(b'LIST',b'hdrl'+chunk(b'LIST',b'strl'+chunk(b'strh',stream)+chunk(b'strf',fmt)))
     movi=chunk(b'LIST',b'movi'+b''.join(chunk(b'00dc',f) for f in frames))
     return chunk(b'RIFF',b'AVI '+headers+movi)
+
+
+def g711_encode(tag, x):
+    """fx-bc-ax9 oracle, written from ITU-T G.191 STL alaw_compress and
+    ulaw_compress. A-law is the STL algorithm. For negative u-law input
+    Sun/Wine's g711.c (msg711.c) takes the magnitude as ceil(-x/4) where the
+    STL takes floor((-x-1)/4); the oracle follows msg711."""
+    if tag == 6:
+        ix = (~x) >> 4 if x < 0 else x >> 4
+        if ix > 15:
+            e = 1
+            while ix > 31:
+                ix >>= 1
+                e += 1
+            ix = ix - 16 + (e << 4)
+        return (ix | (0x80 if x >= 0 else 0)) ^ 0x55
+    a = min(((-x + 3) >> 2 if x < 0 else x >> 2) + 33, 0x1fff)
+    seg = a.bit_length() - 5
+    return ((8 - seg) << 4 | (15 - ((a >> seg) & 15))) | (0x80 if x >= 0 else 0)
+
+
+def g711_decode(tag, code):
+    """ITU-T G.711 expansion from the recommendation's segment and
+    quantization layout, independent of msg711.c's tables."""
+    if tag == 6:
+        a = code ^ 0x55
+        t = (a & 0x0f) << 4
+        seg = (a & 0x70) >> 4
+        t += 8 if seg == 0 else 0x108
+        if seg > 1:
+            t <<= seg - 1
+        return t if a & 0x80 else -t
+    u = ~code & 0xff
+    t = (((u & 0x0f) << 3) + 0x84) << ((u & 0x70) >> 4)
+    return 0x84 - t if u & 0x80 else t - 0x84

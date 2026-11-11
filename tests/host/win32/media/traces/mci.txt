@@ -233,6 +233,36 @@ ORACLE msadpcm.pcm frames=0..3000 match=1
 PCM msadpcm full frames=3410 digest=80ad1419
 > close m
 = 0 ''
+> open alaw.wav alias a
+= 0 '1'
+> status a format tag
+= 0 '6'
+> status a bitspersample
+= 0 '8'
+> set a time format samples
+= 0 ''
+> status a length
+= 0 '3001'
+> play a wait
+= 0 ''
+ORACLE alaw.pcm frames=0..3001 match=1
+PCM alaw full frames=3410 digest=59a63785
+> play a from 700 to 1900 wait
+= 0 ''
+ORACLE alaw.pcm frames=700..1900 match=1
+PCM alaw 700-1900 frames=1650 digest=8933342d
+> close a
+= 0 ''
+> open ulaw.wav alias u
+= 0 '1'
+> status u format tag
+= 0 '7'
+> play u wait
+= 0 ''
+ORACLE ulaw.pcm frames=0..3001 match=1
+PCM ulaw full frames=3410 digest=198c143d
+> close u
+= 0 ''
 > open tone8.wav alias e
 = 0 '1'
 > play e wait
@@ -273,21 +303,21 @@ PCM pcm8 stereo 11025 frames=7040 digest=4aaf04c5
 > play s from 0 notify
 = 0 ''
 ... 1700 ms
-MIDI frame=40992 sysex=6 first=f0 last=f7
-MIDI frame=40992 msg=0005c0
-MIDI frame=40992 msg=6407b0
-MIDI frame=40992 msg=300ab0
-MIDI frame=40992 msg=403c90
-MIDI frame=52017 msg=003c90
-MIDI frame=52017 msg=5000e0
-MIDI frame=63042 msg=504090
-MIDI frame=68554 msg=004080
-MIDI frame=68554 msg=7f40b0
-MIDI frame=71310 msg=604390
-MIDI frame=74067 msg=004390
-MIDI frame=74542 reset
-MIDI frame=74542 reset
-NOTIFY t=3370 hwnd=1234 successful id=1
+MIDI frame=49462 sysex=6 first=f0 last=f7
+MIDI frame=49462 msg=0005c0
+MIDI frame=49462 msg=6407b0
+MIDI frame=49462 msg=300ab0
+MIDI frame=49462 msg=403c90
+MIDI frame=60487 msg=003c90
+MIDI frame=60487 msg=5000e0
+MIDI frame=71512 msg=504090
+MIDI frame=77024 msg=004080
+MIDI frame=77024 msg=7f40b0
+MIDI frame=79780 msg=604390
+MIDI frame=82537 msg=004390
+MIDI frame=83012 reset
+MIDI frame=83012 reset
+NOTIFY t=3755 hwnd=1234 successful id=1
 > status s mode
 = 0 'stopped'
 > status s position
@@ -296,46 +326,46 @@ NOTIFY t=3370 hwnd=1234 successful id=1
 > play s from 1100 notify
 = 0 ''
 ... 100 ms
-MIDI frame=78392 msg=6407b0
-MIDI frame=78392 msg=300ab0
-MIDI frame=78392 msg=0005c0
-MIDI frame=78392 msg=5000e0
+MIDI frame=86862 msg=6407b0
+MIDI frame=86862 msg=300ab0
+MIDI frame=86862 msg=0005c0
+MIDI frame=86862 msg=5000e0
 > status s tempo
 = 0 '240'
 > pause s
-MIDI frame=80592 reset
+MIDI frame=89062 reset
 = 0 ''
 > status s mode
 = 0 'paused'
 > status s position
 = 0 '1181'
 ... 100 ms
-MIDI frame=80702 reset
+MIDI frame=89172 reset
 > resume s
 = 0 ''
 ... 100 ms
-MIDI frame=82792 msg=6407b0
-MIDI frame=82792 msg=300ab0
-MIDI frame=82792 msg=0005c0
-MIDI frame=82792 msg=5000e0
-MIDI frame=84301 msg=004080
-MIDI frame=84301 msg=7f40b0
+MIDI frame=91262 msg=6407b0
+MIDI frame=91262 msg=300ab0
+MIDI frame=91262 msg=0005c0
+MIDI frame=91262 msg=5000e0
+MIDI frame=92771 msg=004080
+MIDI frame=92771 msg=7f40b0
 > stop s
-MIDI frame=84992 reset
-NOTIFY t=3845 hwnd=1234 aborted id=1
+MIDI frame=93462 reset
+NOTIFY t=4230 hwnd=1234 aborted id=1
 = 0 ''
 ... 20 ms
-MIDI frame=85102 reset
+MIDI frame=93572 reset
 > play s from 0 to 600 wait
-MIDI frame=85432 sysex=6 first=f0 last=f7
-MIDI frame=85432 msg=0005c0
-MIDI frame=85432 msg=6407b0
-MIDI frame=85432 msg=300ab0
-MIDI frame=85432 msg=403c90
-MIDI frame=96457 msg=003c90
-MIDI frame=96457 msg=5000e0
-MIDI frame=99072 reset
-MIDI frame=99072 reset
+MIDI frame=93902 sysex=6 first=f0 last=f7
+MIDI frame=93902 msg=0005c0
+MIDI frame=93902 msg=6407b0
+MIDI frame=93902 msg=300ab0
+MIDI frame=93902 msg=403c90
+MIDI frame=104927 msg=003c90
+MIDI frame=104927 msg=5000e0
+MIDI frame=107542 reset
+MIDI frame=107542 reset
 = 0 ''
 > status s position
 = 0 '600'
@@ -360,11 +390,11 @@ MIDI frame=99072 reset
 > set t time format song pointer
 = 336 ''
 > play t wait
-MIDI frame=99072 msg=0010c1
-MIDI frame=99072 msg=403091
-MIDI frame=110097 msg=003081
-MIDI frame=121622 reset
-MIDI frame=121622 reset
+MIDI frame=107542 msg=0010c1
+MIDI frame=107542 msg=403091
+MIDI frame=118567 msg=003081
+MIDI frame=130092 reset
+MIDI frame=130092 reset
 = 0 ''
 > close t
 = 0 ''
@@ -411,30 +441,30 @@ MIDI frame=121622 reset
 > play x2 notify
 = 0 ''
 ... 30 ms
-MIDI frame=125802 sysex=6 first=f0 last=f7
-MIDI frame=125802 msg=0005c0
-MIDI frame=125802 msg=6407b0
-MIDI frame=125802 msg=300ab0
-MIDI frame=125802 msg=403c90
+MIDI frame=134272 sysex=6 first=f0 last=f7
+MIDI frame=134272 msg=0005c0
+MIDI frame=134272 msg=6407b0
+MIDI frame=134272 msg=300ab0
+MIDI frame=134272 msg=403c90
 > stop all
-NOTIFY t=5730 hwnd=1234 aborted id=1
-MIDI frame=126462 reset
-NOTIFY t=5730 hwnd=1234 aborted id=2
+NOTIFY t=6115 hwnd=1234 aborted id=1
+MIDI frame=134932 reset
+NOTIFY t=6115 hwnd=1234 aborted id=2
 = 0 ''
 > play x1 from 0 notify
 = 0 ''
 > status all mode
 = 279 ''
 > close all
-NOTIFY t=5730 hwnd=1234 aborted id=1
-MIDI frame=126572 reset
+NOTIFY t=6115 hwnd=1234 aborted id=1
+MIDI frame=135042 reset
 = 0 ''
 > sysinfo all quantity open
 = 0 '0'
 == command interface
-NOTIFY t=5735 hwnd=99 successful id=1
+NOTIFY t=6120 hwnd=99 successful id=1
 CMD open r=0 id=1
 CMD status mode r=0 value=525
 ... 150 ms
-NOTIFY t=5855 hwnd=55 successful id=1
+NOTIFY t=6240 hwnd=55 successful id=1
 LIVE allocations=0
