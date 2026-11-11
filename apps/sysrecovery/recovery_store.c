@@ -142,6 +142,7 @@ static int small_file(const char *path, void *p, size_t cap, size_t *n)
     close(fd);
     return e;
 }
+static int staged_digest(const char *path, uint64_t bytes, uint8_t digest[32]);
 static int remove_file(const char *path)
 { return unlink(path) && errno != ENOENT ? -errno : 0; }
 
@@ -257,7 +258,70 @@ int sr_logon_blocked(const char *root)
 {
     uint8_t r[96];
     int e = lease_read(root, r);
-    return e == -ENOENT ? 0 : 1;        /* a damaged lease also keeps logon closed */
+    if (e != -ENOENT) return 1;         /* a damaged lease also keeps logon closed */
+    char path[SR_PATH]; struct stat st;
+    if (join(path, sizeof(path), root, SR_BOOT_PENDING)) return 1;
+    return stat(path, &st) ? (errno == ENOENT ? 0 : 1) : 1;   /* the first start has not finished it */
+}
+/* ---- the part of System Recovery the first normal start finishes ------
+ * Setup cannot reach the kernel OWNER of an installation it does not run, so
+ * (as ScanReg restores the registry at the next start) it leaves the verified
+ * ACCOUNT, OWNER and FILES streams in /System/Recovery and this sealed
+ * marker; the account service imports them before any logon. */
+int sr_boot_pending_write(const char *root, const struct sr_manifest *m)
+{
+    uint8_t b[32 + SR_MANIFEST_BYTES + 32]; char path[SR_PATH];
+    memset(b, 0, sizeof(b)); memcpy(b, "CIUKIRBP", 8); put32(b + 8, 1); put32(b + 12, sizeof(b));
+    int e = sr_manifest_encode(m, b + 32);
+    if (!e) { put64(b + 16, m->identity.transaction); sha256(b, 32 + SR_MANIFEST_BYTES, b + 32 + SR_MANIFEST_BYTES); }
+    if (!e) e = join(path, sizeof(path), root, SR_BOOT_PENDING);
+    return e ? e : durable_file(path, b, sizeof(b));
+}
+int sr_boot_pending_read(const char *root, struct sr_manifest *m)
+{
+    uint8_t b[32 + SR_MANIFEST_BYTES + 33]; char path[SR_PATH]; size_t n = 0;
+    int e = join(path, sizeof(path), root, SR_BOOT_PENDING);
+    if (!e) e = small_file(path, b, sizeof(b), &n);
+    if (e == -ENOENT) return 0;
+    if (e) return e;
+    uint8_t sum[32]; sha256(b, 32 + SR_MANIFEST_BYTES, sum);
+    if (n != 32 + SR_MANIFEST_BYTES + 32 || memcmp(b, "CIUKIRBP", 8) || get32(b + 8) != 1 ||
+        !same(sum, b + 32 + SR_MANIFEST_BYTES, 32)) return -EILSEQ;
+    e = sr_manifest_decode(m, b + 32);
+    if (!e && m->identity.transaction != get64(b + 16)) e = -EILSEQ;
+    return e ? e : 1;
+}
+int sr_boot_pending_clear(const char *root)
+{
+    char path[SR_PATH];
+    int e = join(path, sizeof(path), root, SR_BOOT_PENDING);
+    if (!e) e = remove_file(path);
+    if (!e) e = sync_dir(path);
+    return e;
+}
+/* A verified copy of one stream at a fixed name below /System/Recovery:
+ * the staged file is moved (same volume); an existing file of the right
+ * size and digest is kept (a retried application). */
+int sr_install_stream(const char *root, const char *staged, const char *name, const struct sr_stream *stream)
+{
+    char target[SR_PATH], rel[96];
+    snprintf(rel, sizeof(rel), "/System/Recovery/%s", name);
+    int e = join(target, sizeof(target), root, rel);
+    if (e) return e;
+    uint8_t digest[32];
+    if (!staged_digest(target, stream->bytes, digest) && same(digest, stream->digest, 32)) return 0;
+    e = staged_digest(staged, stream->bytes, digest);
+    if (!e && !same(digest, stream->digest, 32)) e = -EILSEQ;
+    if (!e) { remove_file(target); if (rename(staged, target)) e = -errno; }
+    if (!e) e = sync_dir(target);
+    return e;
+}
+/* The digest check of an installed stream (the first start's import). */
+int sr_stream_check(const char *path, const struct sr_stream *stream)
+{
+    uint8_t digest[32];
+    int e = staged_digest(path, stream->bytes, digest);
+    return e ? e : same(digest, stream->digest, 32) ? 0 : -EILSEQ;
 }
 static int platform_check(struct sr_setup *s, uintptr_t auth)
 {
@@ -456,8 +520,13 @@ static int setup_apply(void *ctx, uintptr_t lease, unsigned part, const struct s
     if (!stat(done, &st)) return 0;           /* completed before a restart: not repeated */
     e = path_of(s, path, "/System/Recovery/g%016llx/part%u.stg", part);
     uint8_t actual[32];
-    if (!e) e = staged_digest(path, m->stream[part].bytes, actual);
-    if (!e && !same(actual, m->stream[part].digest, 32)) e = -EILSEQ;
+    /* A participant may move the verified staging into place (same volume);
+     * after a cut between that move and the marker it verifies its own
+     * installed copy, so a missing staging file is passed on. */
+    int present = e ? e : stat(path, &st) ? -errno : 0;
+    if (!e && present && present != -ENOENT) e = present;
+    if (!e && !present) e = staged_digest(path, m->stream[part].bytes, actual);
+    if (!e && !present && !same(actual, m->stream[part].digest, 32)) e = -EILSEQ;
     if (!e) e = fault(s, "apply");
     if (!e) e = s->participant.apply(s->participant.ctx, part, path, m);
     if (!e) { uint8_t mark[8]; memcpy(mark, "CIUKIRPD", 8); e = durable_file(done, mark, sizeof(mark)); }

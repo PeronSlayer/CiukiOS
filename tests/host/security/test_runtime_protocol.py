@@ -13,7 +13,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/security/runtime-protocol'
 ACCOUNT = ('crypto', 'codec', 'owner', 'bootstrap', 'protocol', 'store', 'service', 'migration',
-           'persist', 'results', 'auth', 'enrollment', 'manifest', 'checkpoint', 'logon')
+           'persist', 'results', 'auth', 'enrollment', 'manifest', 'checkpoint', 'logon', 'recovery')
 
 
 class RuntimeProtocolTests(unittest.TestCase):

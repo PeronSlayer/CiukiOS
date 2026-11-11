@@ -26,6 +26,8 @@ class SysRecoveryTests(unittest.TestCase):
                             str(ROOT / "tests/host/sysrecovery_test.c"),
                             *map(str, sorted((ROOT / "apps/sysrecovery").glob("*.c"))),
                             str(ROOT / "apps/accessories/msconfig_model.c"), "-I", str(ROOT / "apps/desktop"),
+                            # fx-bc-st2: recovery_files.c drives the archive engine
+                            str(ROOT / "apps/files/backup.c"), str(ROOT / "apps/files/model.c"),
                             *map(str, sorted((ROOT / "sdk/libreg").glob("*.c"))),
                             str(ROOT / "src/kernel/lib/sha256.c"), "-o", str(binary)], check=True, env=env)
             result = subprocess.run([str(binary), str(fixture)], capture_output=True, text=True, env=env)

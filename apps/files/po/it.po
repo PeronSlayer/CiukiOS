@@ -1883,6 +1883,10 @@ msgid "Co&mpare original and backup files after backing up"
 msgstr "Confronta i file originali con quelli di &backup al termine"
 
 #: apps/files/disk_ui.inc
+msgid "Also save a S&ystem Recovery set (administrators, Full only)"
+msgstr "Salva anche un set di Ripristino del s&istema (amministratori, solo Completo)"
+
+#: apps/files/disk_ui.inc
 msgid "Use .qic for Windows 95/98 interchange, .cbk for Ciuki archives.\nSelect files and restore options on the other tabs."
 msgstr "Usare .qic per lo scambio con Windows 95/98, .cbk per gli archivi Ciuki.\nSelezionare i file e le opzioni di ripristino nelle altre schede."
 
@@ -2192,6 +2196,10 @@ msgstr "\nIl confronto ha trovato %u differenze."
 #: apps/files/disk_ui.inc
 msgid "\nCompare found no differences."
 msgstr "\nIl confronto non ha trovato differenze."
+
+#: apps/files/disk_ui.inc
+msgid "\nThe System Recovery set was saved in \\CIUKIREC on the archive's drive."
+msgstr "\nIl set di Ripristino del sistema è stato salvato in \\CIUKIREC nell'unità dell'archivio."
 
 #: apps/files/disk_ui.inc
 msgid "Disk copied and verified successfully."

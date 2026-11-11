@@ -4,6 +4,8 @@
 #include "../../../apps/hwreport/textframe.h"
 #include "../../../apps/accounts/accounts.h"
 #include "../../../apps/accounts/production.h"
+#include "../../../apps/sysrecovery/recovery_set.h"   /* fx-bc-st2 */
+#include "../../../apps/sysrecovery/recovery.h"
 #include <ciuki/sha256.h>
 #include <ciuki/intl.h>
 #include <sys/stat.h>
@@ -92,6 +94,13 @@ static char letter(void *c){(void)c;return 'E';}
 static int entropy(void *c,void *out,size_t n){(void)c;f.entropy_calls++;if(f.entropy_fail)return -EAGAIN;for(size_t i=0;i<n;i++)((uint8_t *)out)[i]=(uint8_t)(f.entropy_calls*31u+i*7u+1u);return 0;}
 static struct acct_posix_io repair_posix;
 static int repair_io(void *c,char l,struct acct_io *out){(void)c;if(!f.repair_root[0]||l!=f.repair_letter)return -ENOENT;return acct_io_posix(&repair_posix,f.repair_root,out);}
+/* fx-bc-st2: drive paths of the System Recovery scenario below <folder>/<letter>. */
+static int native_path(void *c,const char *dos,char *out,size_t cap){
+    (void)c;if(strlen(dos)<3||dos[1]!=':')return -EINVAL;
+    int n=snprintf(out,cap,"%s/%c/",folder,dos[0]);
+    for(const char *p=dos+3;*p&&n>0&&(size_t)n<cap-1;p++)out[n++]=*p=='\\'?'/':*p;
+    if(n<0||(size_t)n>=cap)return -ENAMETOOLONG;out[n]=0;return 0;
+}
 static void frame(const char *name){
     st_render(&a);char path[1024];snprintf(path,sizeof(path),"%s/%s.frame",folder,name);
     FILE *fp=fopen(path,"wb");assert(fp);assert(fwrite(pixels,4,ST_W*ST_H,fp)==ST_W*ST_H);assert(!fclose(fp));
@@ -148,7 +157,7 @@ static void fixture(void){
     setup_fake.entered=entered;
 }
 static void init(void){
-    struct st_host h={.ctx=&f,.monotonic=mono,.realtime=rtc,.input=input,.idle=idle,.present=present,.devices=dev,.memory=mem,.display=display,.framebuffer=fb,.disks=disks,.volumes=volumes,.cd=cd,.catalogue=sizes,.release=release,.read_file=read_file,.write_file=write_file,.make_dir=make_dir,.list_dir=list,.report_app=f.no_report_hook?NULL:report_app,.record=record,.eject=eject,.media_present=media,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=letter,.portrait=portrait,.entropy=entropy,.repair_io=repair_io};
+    struct st_host h={.ctx=&f,.monotonic=mono,.realtime=rtc,.input=input,.idle=idle,.present=present,.devices=dev,.memory=mem,.display=display,.framebuffer=fb,.disks=disks,.volumes=volumes,.cd=cd,.catalogue=sizes,.release=release,.read_file=read_file,.write_file=write_file,.make_dir=make_dir,.list_dir=list,.report_app=f.no_report_hook?NULL:report_app,.record=record,.eject=eject,.media_present=media,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=letter,.portrait=portrait,.entropy=entropy,.repair_io=repair_io,.native_path=native_path};
     du_init(&ui,pixels,ST_W,ST_H);ui.focused_window=1;assert(!st_init(&a,&ui,&h));
 }
 static void no_writes(void){assert(!setup_fake.execute_calls&&!setup_fake.mutations&&!f.writes);}
@@ -613,4 +622,87 @@ static void repair(void){
     tap(DU_KEY_ESC);assert(a.page==ST_PAGE_RESCUE);no_writes();st_free(&a);
     puts("PASS confirmed account repair: identified installation, backup warning, confirmation, decline/mismatch write nothing, local intent only, pending change refused, secrets wiped and never logged");
 }
-int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);parser();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();memory_failures();unattended();account_page();repair();native_tests(portrait);link_tests();return 0;}
+/* fx-bc-st2: System Recovery from the rescue console, through the real
+ * offline transaction, set file and Registry Checker engine. */
+static void tree_put(const char *path,const void *p,size_t n){
+    char dir[1024];snprintf(dir,sizeof(dir),"%s",path);
+    for(char *q=dir+1;*q;q++)if(*q=='/'){*q=0;mkdir(dir,0700);*q='/';}
+    FILE *fp=fopen(path,"wb");assert(fp);assert(fwrite(p,1,n,fp)==n);assert(!fclose(fp));
+}
+static uint8_t *rv_stream[SR_PARTS];static size_t rv_bytes[SR_PARTS];
+static struct sr_manifest rv_manifest;
+static int rv_valid(void *c,const struct sr_identity *id){(void)c;return id->transaction==rv_manifest.identity.transaction?0:-EAGAIN;}
+static int rv_read(void *c,unsigned part,uint64_t at,void *out,unsigned n){(void)c;memcpy(out,rv_stream[part]+at,n);return 0;}
+static int rv_fail_step;static const char *rv_fail;
+static int rv_fault(void *c,const char *step){(void)c;if(rv_fail&&!strcmp(step,rv_fail)&&!rv_fail_step++)return -EIO;return 0;}
+static void recovery_set(const char *path){
+    char src[1024];snprintf(src,sizeof(src),"%s/rv-source/system/settings/desktop.cfg",folder);tree_put(src,"wallpaper=Ciuki\n",16);
+    snprintf(src,sizeof(src),"%s/rv-source/system/BOOT.CFG",folder);tree_put(src,"safe=0\n",7);
+    snprintf(src,sizeof(src),"%s/rv-source",folder);
+    assert(!rc_snapshot(src,"System Recovery",1792713600,true,&rv_stream[SR_REGISTRY],&rv_bytes[SR_REGISTRY]));
+    static const unsigned sizes[SR_PARTS]={0,864,288,5000};
+    for(unsigned i=1;i<SR_PARTS;i++){rv_bytes[i]=sizes[i];rv_stream[i]=malloc(sizes[i]);assert(rv_stream[i]);for(unsigned j=0;j<sizes[i];j++)rv_stream[i][j]=(uint8_t)(j*3+i);}
+    memset(&rv_manifest,0,sizeof(rv_manifest));
+    rv_manifest.identity=(struct sr_identity){0x1234abcd5678ull,(uint64_t)2048<<32|0x1234abcdu,7,3,{11,22,33}};
+    for(unsigned i=0;i<SR_PARTS;i++){rv_manifest.stream[i].bytes=rv_bytes[i];rv_manifest.stream[i].generation=i==1?7:i==2?3:9;sha256(rv_stream[i],rv_bytes[i],rv_manifest.stream[i].digest);}
+    char dir[1024];snprintf(dir,sizeof(dir),"%s",path);*strrchr(dir,'/')=0;tree_put(path,"x",1);
+    struct sr_source source={NULL,rv_valid,rv_read};assert(!sr_set_write(path,&rv_manifest,&source));
+}
+static void recovery_scenario(void){
+    char set[1024],store[1024],root[1024],probe[1100],said[320];struct stat sb;
+    snprintf(set,sizeof(set),"%s/F/CIUKIREC/SYSTEM.CRS",folder);recovery_set(set);
+    snprintf(root,sizeof(root),"%s/E",folder);snprintf(store,sizeof(store),"%s/E/System/Security",folder);
+    snprintf(probe,sizeof(probe),"%s/E/system/settings/x",folder);tree_put(probe,"",0);
+    snprintf(probe,sizeof(probe),"%s/x",store);tree_put(probe,"",0);remove(probe);
+    provisioned_store(store);
+    uint8_t sid[64]={0};memcpy(sid,"CIUKISID",8);sid[8]=11;sid[12]=22;sid[16]=33;
+    uint64_t volume=(uint64_t)2048<<32|0x1234abcdu;for(unsigned i=0;i<8;i++)sid[24+i]=(uint8_t)(volume>>(8*i));
+    sha256(sid,32,sid+32);snprintf(probe,sizeof(probe),"%s/machine.sid",store);tree_put(probe,sid,64);
+    fixture();snprintf(f.repair_root,sizeof(f.repair_root),"%s",store);f.repair_letter='E';
+    f.volumes_n=3;f.volumes[2]=(struct st_volume){.letter='E',.usb=0,.writable=1};strcpy(f.volumes[2].fs,"FAT32");init();
+    a.recovery.fault=rv_fault;
+    st_action(&a,ST_ID_RESCUE);assert(a.page==ST_PAGE_RESCUE);frame("rescue-recovery-link");
+    focus(ST_ID_RECOVERY);tap(DU_KEY_ENTER);
+    assert(a.page==ST_PAGE_RECOVERY&&a.recovery.set_count==1&&a.recovery.sets[0].letter=='F'&&a.recovery.target_count==1);
+    assert(a.recovery.targets[0]=='E'&&a.recovery.volumes[0]==volume&&!a.recovery.pending&&!du_get(&ui,ST_ID_RECOVERY_RUN)->disabled);
+    frame("recovery");
+    /* Decline writes nothing. */
+    st_action(&a,ST_ID_RECOVERY_RUN);assert(ui.dialog.kind&&ui.dialog.id==ST_DLG_RECOVERY&&strstr(ui.dialog.text,"drive E:")&&strstr(ui.dialog.text,"drive F:"));
+    frame("recovery-confirm");tap(DU_KEY_ESC);
+    snprintf(probe,sizeof(probe),"%s/System/Recovery",root);assert(stat(probe,&sb)&&!sr_logon_blocked(root));
+    /* A cut after the decision: the next time the page opens it finishes. */
+    rv_fail="apply";rv_fail_step=0;
+    st_action(&a,ST_ID_RECOVERY_RUN);tap(DU_KEY_LEFT);tap(DU_KEY_ENTER);
+    st_recovery_status(&a,said,sizeof(said));assert(a.recovery.state==3&&sr_logon_blocked(root)&&strstr(said,"finishes it"));frame("recovery-interrupted");
+    st_action(&a,ST_ID_CLOSE);st_action(&a,ST_ID_RECOVERY);
+    assert(a.page==ST_PAGE_RECOVERY&&a.recovery.pending==1&&du_get(&ui,ST_ID_RECOVERY_SET)->disabled);frame("recovery-pending");
+    st_action(&a,ST_ID_RECOVERY_RUN);assert(ui.dialog.kind&&strstr(ui.dialog.text,"interrupted"));tap(DU_KEY_LEFT);tap(DU_KEY_ENTER);
+    assert(a.recovery.state==1&&a.recovery.job.resumed==1&&strstr(f.records,"action=system_recovery letter=E result=1"));
+    frame("recovery-done");
+    /* Restored: the CRB is the next start's ScanReg restore, the account,
+     * owner and profile streams wait for the account service, logon closed. */
+    char pending[16];assert(rc_pending(root,pending)==1);
+    static const char *const names[]={"PENDING","ACCOUNT.STM","OWNER.STM","FILES.CBK","RESTORED"};
+    for(unsigned i=0;i<5;i++){snprintf(probe,sizeof(probe),"%s/System/Recovery/%s",root,names[i]);assert(!stat(probe,&sb));}
+    snprintf(probe,sizeof(probe),"%s/System/Recovery/LEASE",root);assert(stat(probe,&sb));
+    struct sr_manifest m;assert(sr_boot_pending_read(root,&m)==1&&m.identity.transaction==rv_manifest.identity.transaction);
+    assert(sr_logon_blocked(root));
+    snprintf(probe,sizeof(probe),"%s/System/Recovery/ACCOUNT.STM",root);assert(!sr_stream_check(probe,&rv_manifest.stream[SR_ACCOUNTS]));
+    st_free(&a);
+    /* A damaged set is refused before anything is written. */
+    assert(!sr_boot_pending_clear(root));
+    FILE *fp=fopen(set,"r+b");assert(fp);assert(!fseek(fp,SR_MANIFEST_BYTES+100,SEEK_SET));int c=fgetc(fp);assert(!fseek(fp,SR_MANIFEST_BYTES+100,SEEK_SET));fputc(c^1,fp);fclose(fp);
+    fixture();snprintf(f.repair_root,sizeof(f.repair_root),"%s",store);f.repair_letter='E';
+    f.volumes_n=3;f.volumes[2]=(struct st_volume){.letter='E',.usb=0,.writable=1};strcpy(f.volumes[2].fs,"FAT32");init();
+    st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_RECOVERY);assert(a.recovery.set_count==1);
+    st_action(&a,ST_ID_RECOVERY_RUN);tap(DU_KEY_LEFT);tap(DU_KEY_ENTER);
+    st_recovery_status(&a,said,sizeof(said));assert(a.recovery.state==3&&strstr(said,"damaged")&&!sr_logon_blocked(root));frame("recovery-damaged");
+    st_language_choose(&a,"it");st_page_build(&a);frame("recovery-it");st_language_choose(&a,"en");
+    st_free(&a);
+    /* No set and no installation: nothing is enabled. */
+    fixture();init();st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_RECOVERY);
+    assert(a.page==ST_PAGE_RECOVERY&&du_get(&ui,ST_ID_RECOVERY_RUN)->disabled);tap(DU_KEY_ESC);assert(a.page==ST_PAGE_RESCUE);no_writes();st_free(&a);
+    for(unsigned i=0;i<SR_PARTS;i++)free(rv_stream[i]);
+    puts("PASS System Recovery (Setup): set and installation found, confirmation, decline writes nothing, cut after the decision finished on reopen, ScanReg next-start restore and pending first-start import, damaged set refused, logon closed while pending");
+}
+int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);parser();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();memory_failures();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}

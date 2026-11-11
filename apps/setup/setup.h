@@ -18,6 +18,7 @@
 #include <ciuki/tzdata.h>
 #include <stdint.h>
 #include "../../sdk/private/provision.h"
+#include "../sysrecovery/recovery_set.h"   /* fx-bc-st2: System Recovery */
 struct acct_io; /* apps/accounts/adapter.h: protected store I/O of the repair target */
 
 #define ST_W 640                       /* design size; larger modes centre it */
@@ -43,6 +44,7 @@ enum st_page {
     ST_PAGE_STATUS,    /* unattended stop: the status id */
     ST_PAGE_RESCUE, ST_PAGE_TEXT,
     ST_PAGE_REPAIR,    /* sec-user-02: confirmed lost-password repair from Rescue */
+    ST_PAGE_RECOVERY,  /* fx-bc-st2: System Recovery from Rescue */
     ST_PAGES
 };
 /* Kernel-evaluable refusals of plan §3.2 (screen 12). */
@@ -108,6 +110,20 @@ struct st_host {
     int (*entropy)(void *, void *, size_t);
     int (*repair_io)(void *, char letter, struct acct_io *out);
     int (*power_query)(void *);                                         /* QUERY bits or -errno */
+    /* fx-bc-st2: the native path of a drive path (System Recovery reads the
+     * recovery set and writes the identified installation through it). */
+    int (*native_path)(void *, const char *dos, char *out, size_t cap);
+};
+/* fx-bc-st2: System Recovery (recovery.c; engine apps/sysrecovery/recovery_offline.c). */
+struct st_recovery_set { char letter; char path[SR_PATH]; struct sr_manifest manifest; uint64_t bytes; int64_t modified; };
+struct st_recovery {
+    struct st_recovery_set sets[4];
+    unsigned set_count, target_count;
+    int set_choice, target_choice, state, pending;     /* state: 0 ready, 1 done, 2 aborted, 3 failed */
+    char targets[4]; uint64_t volumes[4];
+    int error;                                          /* the last run's result */
+    void *fault_ctx; int (*fault)(void *, const char *);
+    struct sr_offline_job job;
 };
 
 /* sec-user-02 accounts (user-security-contract.md 3.6, 5.1-5.3). Secrets
@@ -195,6 +211,7 @@ struct st_app {
     struct st_accounts acct;
     struct st_repair repair; int repair_state, repair_choice, repair_volumes;
     char repair_letters[8]; char repair_status[200];
+    struct st_recovery recovery;            /* fx-bc-st2 */
 };
 
 /* app.c */
@@ -221,8 +238,11 @@ enum {
     ST_ID_SECRET = 70,                     /* + field index (sec-user-02 masked password fields) */
     ST_ID_REPAIR = 76, ST_ID_REPAIR_RUN, ST_ID_REPAIR_VOLUME = 80, /* + volume index */
     ST_ID_LANG_EN = 90, ST_ID_LANG_IT,     /* fx-l10n: the Welcome page language choice */
+    ST_ID_RECOVERY = 92, ST_ID_RECOVERY_RUN, /* fx-bc-st2: System Recovery */
+    ST_ID_RECOVERY_SET = 110,              /* + set index (4) */
+    ST_ID_RECOVERY_TARGET = 114,           /* + installation index (4) */
     ST_DLG_EXIT = 100, ST_DLG_HELP, ST_DLG_ERROR, ST_DLG_CANCEL, ST_DLG_MESSAGE, ST_DLG_PREPARE, ST_DLG_SHUTDOWN,
-    ST_DLG_POWER, ST_DLG_REPAIR
+    ST_DLG_POWER, ST_DLG_REPAIR, ST_DLG_RECOVERY
 };
 /* app.c actions shared with pages.c */
 void st_action(struct st_app *, int id);
@@ -297,6 +317,11 @@ int st_repair_inspect(const struct acct_io *, struct st_repair *);
 int st_repair_execute(const struct acct_io *, const char *password, int (*entropy)(void *, void *, size_t), void *ctx,
                       struct st_repair *);
 void st_accounts_clear(struct st_app *);      /* wipe secrets and the seed */
+/* recovery.c (fx-bc-st2) */
+void st_recovery_open(struct st_app *);
+void st_recovery_confirm(struct st_app *);
+void st_recovery_run(struct st_app *);
+void st_recovery_status(const struct st_app *, char *out, size_t cap);
 /* inf.c helpers used by the flow */
 int st_answers_load(struct st_app *);       /* 1 found and valid, 0 none, -1 stop (status set) */
 int st_licences_load(struct st_app *);

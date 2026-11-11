@@ -136,6 +136,13 @@ int rc_pending(const char *root, char name[16]);
  * ScanReg backup (an identical one is reused) and requests its restore at
  * the next start. Local engine only (Setup offline); *name: its backup. */
 int rc_import(const char *root, const char *crb, char name[16]);
+/* fx-bc-st2: ask the SYSTEM registry broker for a System Recovery set on a
+ * drive (2..25 = C..Z): it writes <drive>:\CIUKIREC\SYSTEM.CRS itself.
+ * status: state 0 idle, 1 running, 2 done, 3 failed; administrators only.
+ * Local engines (host, Setup) return -EOPNOTSUPP. */
+struct rc_recovery { unsigned state, drive, files; int error; uint64_t bytes, transaction; };
+int rc_recovery_capture(unsigned drive);
+int rc_recovery_status(struct rc_recovery *);
 int rc_apply_pending(const char *root, char applied[16]);
 void rc_wire_put(const struct rc_backup *, uint8_t out[RC_WIRE]);
 void rc_wire_get(struct rc_backup *, const uint8_t in[RC_WIRE]);

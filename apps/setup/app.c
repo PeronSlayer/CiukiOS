@@ -23,7 +23,7 @@
 
 static const char *const page_names[ST_PAGES] = {
     "welcome", "licence", "hardware", "disk", "components", "user", "account", "network", "summary", "copy", "restart",
-    "stop", "failed", "status", "rescue", "text", "repair"
+    "stop", "failed", "status", "rescue", "text", "repair", "recovery"
 };
 const char *st_page_name(enum st_page p) { return (unsigned)p < ST_PAGES ? page_names[p] : "unknown"; }
 
@@ -930,8 +930,10 @@ void st_action(struct st_app *a, int id)
     case ST_ID_CLOSE:
         if (a->page == ST_PAGE_TEXT) st_goto(a, a->back_page);
         else if (a->page == ST_PAGE_RESCUE) st_goto(a, a->rescue_return);
-        else if (a->page == ST_PAGE_REPAIR) st_goto(a, ST_PAGE_RESCUE);
+        else if (a->page == ST_PAGE_REPAIR || a->page == ST_PAGE_RECOVERY) st_goto(a, ST_PAGE_RESCUE);
         break;
+    case ST_ID_RECOVERY: st_recovery_open(a); break;          /* fx-bc-st2 */
+    case ST_ID_RECOVERY_RUN: st_recovery_confirm(a); break;
     case ST_ID_REPAIR: repair_open(a); break;
     case ST_ID_REPAIR_RUN: repair_confirm(a); break;
     case ST_ID_DEFAULTS: st_components_defaults(a); break;
@@ -960,6 +962,10 @@ static void dialog_result(struct st_app *a, int id, int index)
         if (index == 0) repair_run(a);
         else { st_secret_wipe(a->acct.secret, sizeof(a->acct.secret)); st_record(a, "[rescue] action=account_repair result=declined"); st_page_build(a); }
         break;
+    case ST_DLG_RECOVERY:   /* fx-bc-st2 */
+        if (index == 0) st_recovery_run(a);
+        else { st_record(a, "[rescue] action=system_recovery result=declined"); st_page_build(a); }
+        break;
     case ST_DLG_PREPARE:
         if (index == 0 && (a->failed_class == SETUP_ERR_SOURCE_READ || a->failed_class == SETUP_ERR_MEDIA_REMOVED)) prepare(a);
         else if (a->failed_class == SETUP_ERR_DEST_FULL) st_goto(a, ST_PAGE_COMPONENTS);
@@ -983,7 +989,7 @@ static void escape(struct st_app *a)
     case ST_PAGE_LICENCE: case ST_PAGE_HARDWARE: case ST_PAGE_DISK: case ST_PAGE_COMPONENTS:
     case ST_PAGE_USER: case ST_PAGE_ACCOUNT: case ST_PAGE_NETWORK: case ST_PAGE_SUMMARY: back(a); break;
     case ST_PAGE_COPY: st_action(a, ST_ID_CANCEL); break;
-    case ST_PAGE_RESCUE: case ST_PAGE_TEXT: case ST_PAGE_REPAIR: st_action(a, ST_ID_CLOSE); break;
+    case ST_PAGE_RESCUE: case ST_PAGE_TEXT: case ST_PAGE_REPAIR: case ST_PAGE_RECOVERY: st_action(a, ST_ID_CLOSE); break;
     default: break;
     }
 }

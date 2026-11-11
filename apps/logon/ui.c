@@ -86,6 +86,7 @@ static const char *message_text(uint32_t m)
     case LGN_MSG_ADMIN_ENDED: return _("An administrator logged off the previous user. Their unsaved work was lost.");
     case LGN_MSG_NOT_ADMIN: return _("Only an administrator can log off another user's session.");
     case LGN_MSG_ENROLLED: return _("The user accounts were converted. Log on with your new password.");
+    case LGN_MSG_RECOVERY: return _("System Recovery is restoring the accounts and the profiles. Wait a moment, then log on.");   /* fx-bc-st2 */
     default: return NULL;
     }
 }

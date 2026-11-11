@@ -18,6 +18,9 @@ static int current(struct rb_broker *,struct rb_link *,struct rb_identity *);
 extern int rb_checker_exchange(struct rb_checker *,const struct rb_identity *,unsigned,const uint8_t *,size_t,
                                uint8_t *,size_t,size_t *) __attribute__((weak));
 extern int rb_checker_snapshot(struct rb_checker *,const struct rb_identity *,uint8_t **,size_t *) __attribute__((weak));
+/* fx-bc-st2 (recovery.c; weak: broker fixtures without System Recovery). */
+extern int rb_recovery_exchange(struct rb_recovery *,const struct rb_identity *,unsigned,const uint8_t *,size_t,
+                                uint8_t *,size_t,size_t *) __attribute__((weak));
 static void snapshot_drop(struct rb_link *l)
 {
     if(l->snapshot){memset(l->snapshot,0,l->snapshot_bytes);free(l->snapshot);}
@@ -333,6 +336,11 @@ int rb_exchange(struct rb_broker *b,unsigned slot,unsigned op,const void *p,size
         if(!e)e=b->checker&&rb_checker_exchange?rb_checker_exchange(b->checker,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
     }else if(!e&&op>=RB_SNAPSHOT_BEGIN&&op<=RB_SNAPSHOT_END) {
         e=snapshot_exchange(b,l,&c,op,p,n,out,cap,used);
+    }else if(!e&&(op==RB_RECOVERY_CAPTURE||op==RB_RECOVERY_STATUS)) {
+        /* fx-bc-st2: the capture copies committed hive files: commit the
+         * lazily held hives first, in this live request's scope. */
+        if(op==RB_RECOVERY_CAPTURE&&b->win32&&wr_flush(b->win32))e=-EIO;
+        if(!e)e=b->recovery&&rb_recovery_exchange?rb_recovery_exchange(b->recovery,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
     }else if(!e&&l->snapshot)e=-EBUSY;
     else if(!e)e=op>=RB_WIN32?win32_stream(b,l,&c,op,p,n,out,cap,used):native(b,l,&c,op,p,n,out,cap,used);
     if(e){*used=0;if(e==-ESRCH||e==-EACCES){snapshot_drop(l);discard(l);free(l->reply);l->reply=NULL;l->reply_bytes=0;}}

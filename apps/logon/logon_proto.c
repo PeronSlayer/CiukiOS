@@ -69,9 +69,9 @@ int lgn_ui_command_decode(struct lgn_ui_command *c, const void *v, size_t n)
 }
 int lgn_state_encode(const struct lgn_state *s, void *v, size_t n)
 {
-    /* sec-user-04: mode ENROLL, messages 8..10, flag OVERRIDE. */
+    /* sec-user-04: mode ENROLL, messages 8..10, flag OVERRIDE; fx-bc-st2: message 11. */
     if (!s || !v || n!=LGN_UI_STATE_BYTES || s->mode<LGN_MODE_STARTING || s->mode>LGN_MODE_ENROLL ||
-        s->message>LGN_MSG_ENROLLED || s->error>0 || (s->flags&~(255u|LGN_STATE_REFUSED_MASK)) || !padded(s->owner_name,32)) return -EINVAL;
+        s->message>LGN_MSG_RECOVERY || s->error>0 || (s->flags&~(255u|LGN_STATE_REFUSED_MASK)) || !padded(s->owner_name,32)) return -EINVAL;
     uint8_t *p=v; memset(p,0,n);
     wr32(p,1); wr32(p+4,LGN_UI_STATE_BYTES); wr32(p+8,s->mode); wr32(p+12,s->flags); wr32(p+16,s->session);
     wr32(p+20,s->console); wr32(p+24,s->owner_uid); wr32(p+28,s->message); wr32(p+32,(uint32_t)s->error);

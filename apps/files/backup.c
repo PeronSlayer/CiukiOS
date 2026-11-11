@@ -1,5 +1,8 @@
 /* CiukiOS backup stream v1 and Windows 95/98 QIC interchange.
  * SPDX-License-Identifier: MIT */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L   /* fx-bc-st2: localtime_r for Report.txt */
+#endif
 #include "backup.h"
 #include <errno.h>
 #include <stdlib.h>
@@ -249,8 +252,31 @@ int bk_create(const struct fm_vfs *fs,const char *archive,const char *const *sou
     }
     return e;
 }
+/* fx-bc-st2: the uid map of System Recovery (bk_restore_mapped). */
+static int mapped(const char *path,const struct bk_map *maps,unsigned count,char out[FM_PATH])
+{
+    for(unsigned i=0;i<count;i++) {
+        size_t n=strlen(maps[i].from);
+        if(!n || strncmp(path,maps[i].from,n) || (path[n] && path[n]!='/'))continue;
+        int k=snprintf(out,FM_PATH,"%s%s",maps[i].to,path+n);
+        return k<0 || k>=FM_PATH ? -ENAMETOOLONG : 0;
+    }
+    snprintf(out,FM_PATH,"%s",path); return 0;
+}
+static int restore(const struct fm_vfs *fs,const char *archive,const char *root,enum bk_replace policy,
+                   const struct bk_map *maps,unsigned count,const struct bk_callbacks *cb,struct bk_result *result);
 int bk_restore(const struct fm_vfs *fs,const char *archive,const char *root,enum bk_replace policy,
                const struct bk_callbacks *cb,struct bk_result *result)
+{ return restore(fs,archive,root,policy,NULL,0,cb,result); }
+int bk_restore_mapped(const struct fm_vfs *fs,const char *archive,const char *root,enum bk_replace policy,
+                      const struct bk_map *maps,unsigned count,const struct bk_callbacks *cb,struct bk_result *result)
+{
+    if(count && !maps)return -EINVAL;
+    for(unsigned i=0;i<count;i++)if(!safe_path(maps[i].from) || !safe_path(maps[i].to))return -EINVAL;
+    return restore(fs,archive,root,policy,maps,count,cb,result);
+}
+static int restore(const struct fm_vfs *fs,const char *archive,const char *root,enum bk_replace policy,
+                   const struct bk_map *maps,unsigned count,const struct bk_callbacks *cb,struct bk_result *result)
 {
     if((root && !safe_path(root)) || policy>BK_ASK)return -EINVAL;
     struct bk_work w; int e=init(&w,fs,cb,result); if(e)return e;
@@ -273,10 +299,12 @@ int bk_restore(const struct fm_vfs *fs,const char *archive,const char *root,enum
         if(!e)e=fs->sync(fs->ctx,staged);
         if(staged>=0){int r=fs->close(fs->ctx,staged);if(!e)e=r;}
         destroy(&w);
-        if(!e)e=bk_restore(fs,temp,root,policy,cb,result);
+        if(!e)e=restore(fs,temp,root,policy,maps,count,cb,result);
         if(staged>=0)fs->unlink(fs->ctx,temp);
         return e;
     }
+    char *moved=malloc(FM_PATH); /* fx-bc-st2: heap, the 4 KiB native frame limit */
+    if(!moved){destroy(&w);return -ENOMEM;}
     e=load(&w,archive,&w.set); /* no destination changes until complete verification */
     int fd=e ? -1 : open_read(&w,archive); if(!e && fd<0)e=fd;
     uint8_t h[BK_HEADER]; if(!e)e=io(&w,fd,h,sizeof(h),0);
@@ -286,7 +314,8 @@ int bk_restore(const struct fm_vfs *fs,const char *archive,const char *root,enum
         e=io(&w,fd,r,sizeof(r),0); if(!e && memcmp(expected,r,sizeof(r)))e=-EIO;
         char name[FM_PATH]; if(!e)e=io(&w,fd,name,(unsigned)strlen(b->path),0);
         if(!e && memcmp(name,b->path,strlen(b->path)))e=-EIO;
-        char target[FM_PATH]; int n=snprintf(target,sizeof(target),"%s%s",root ? root : "",b->path);
+        if(!e)e=mapped(b->path,maps,count,moved);
+        char target[FM_PATH]; int n=snprintf(target,sizeof(target),"%s%s",root ? root : "",moved);
         if(!e && (n<0 || n>=FM_PATH || !safe_path(target) || fm_same_path(target,archive)))e=-EINVAL;
         if(!e)e=parents(&w,target,1);
         struct fm_meta m; int exists=e ? e : fs->stat_path(fs->ctx,target,&m), skip=0;
@@ -319,6 +348,7 @@ int bk_restore(const struct fm_vfs *fs,const char *archive,const char *root,enum
         if(!e)progress(&w,target);
     }
     if(fd>=0) { int close=fs->close(fs->ctx,fd); if(!e)e=close; }
+    free(moved);
     destroy(&w); return e;
 }
 

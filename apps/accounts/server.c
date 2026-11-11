@@ -113,6 +113,22 @@ int acct_server_init(struct acct_server *s, const struct acct_store *tables, int
     s->host_test=host_test;
     return acct_kernel_adapter_init(&s->kernel,&s->tables.kernel);
 }
+/* fx-bc-st2: System Recovery's first-start import (recovery_boot.c, linked
+ * into the image; weak so harnesses without it keep their link lists). The
+ * logon gate stays closed while it is pending, so a failure is only logged. */
+extern int acct_recovery_boot(struct acct_service *, const char *, struct acct_recovery_report *) __attribute__((weak));
+static void recovery_boot(struct acct_server *s)
+{
+    if (!acct_recovery_boot) return;
+    struct acct_recovery_report r;
+    int e = acct_recovery_boot(&s->service, "", &r);
+    if (!e) return;
+    char line[160];
+    snprintf(line, sizeof(line), "[accounts] system recovery import transaction=%016llx accounts=%u moved=%u files=%d generation=%llu result=%d%s",
+             (unsigned long long)r.transaction, r.imported, r.moved, r.files, (unsigned long long)r.generation, e,
+             r.abandoned ? " abandoned" : "");
+    acct_sys_log(line);
+}
 int acct_server_open(struct acct_server *s, uint64_t now)
 {
     if (s->opened) return 1;
@@ -154,6 +170,7 @@ int acct_server_open(struct acct_server *s, uint64_t now)
         s->opened=1; s->last_open_error=0;
         note(s->service.available ? "open; account database available" : "open; no published database",0);
         if (s->service.available) migrate_dos_saves(s); /* sec-own */
+        if (s->service.available) recovery_boot(s);     /* fx-bc-st2 */
         return 1;
     }
     firstboot_refused(s,e);

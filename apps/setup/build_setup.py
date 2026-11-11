@@ -20,11 +20,15 @@ SOURCES = tuple(f"apps/setup/{name}.c" for name in
                     "apps/desktop/settings.c", "apps/desktop/sounds.c",
                     # sec-user-02: account seed/state/store codecs shared with the ACCOUNT service
                     "apps/accounts/crypto.c", "apps/accounts/codec.c", "apps/accounts/bootstrap.c", "apps/accounts/persist.c",
-                    "apps/accounts/storage_posix.c", "src/kernel/lib/sha256.c")
+                    "apps/accounts/storage_posix.c", "src/kernel/lib/sha256.c",
+                    # fx-bc-st2: System Recovery (offline transaction, set file, Registry Checker import)
+                    "apps/setup/recovery.c", "apps/sysrecovery/recovery_offline.c", "apps/sysrecovery/recovery_set.c", "apps/sysrecovery/recovery_store.c",
+                    "apps/sysrecovery/regcheck.c")
 HEADERS = ("apps/setup/setup.h", "apps/setup/setup_info.h", "apps/setup/native.h", "apps/setup/report_link.h", "apps/hwreport/textframe.h",
            "sdk/libsetup/include/setup_txn.h", "sdk/libsetup/include/setup_inf.h",
            "sdk/private/provision.h", "apps/accounts/accounts.h", "apps/accounts/adapter.h", "apps/accounts/wire.h",
-           "apps/accounts/production.h", "src/kernel/include/ciuki/sha256.h")
+           "apps/accounts/production.h", "src/kernel/include/ciuki/sha256.h",
+           "apps/sysrecovery/recovery_set.h", "apps/sysrecovery/recovery.h", "sdk/private/registry_protocol.h")  # fx-bc-st2
 LIBRARIES = (ROOT / "build/apps/desktop/libdeskui.a", SDK / "sysroot/lib/libsetup.a", SDK / "sysroot/lib/libdisk.a", SDK / "sysroot/lib/libreg.a")
 CFLAGS = ["-O2", "-Wall", "-Wextra", "-Werror"]
 

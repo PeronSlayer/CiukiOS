@@ -1,7 +1,7 @@
 # ST-14 Backup and System Recovery service boundary
 
 This implements the interface work requested by the owner in the pwst P2
-round. It does **not** close ST-14. The production bindings listed below
+round; fx-bc-st2 (round 1 and 2 below) binds and wires it and closes ST-14 on the host. The production bindings listed below
 must be implemented and reviewed before System Recovery can be advertised.
 
 The Windows 98 behavior is Resource Kit chapter 27, wrkc27_2.htm:
@@ -169,17 +169,44 @@ and host-tested:
 - Tape: no transport on the hardware baseline; no tape device is fabricated
   and the file-based QIC path remains the interchange.
 
-The following remain required, with no passing runtime claim:
+## fx-bc-st2 round 2: runtime wiring (2026-11-11)
 
-- The kernel-routed REGISTRY-role link from the registry broker to the account
-  service and the broker request that starts a capture; the broker FILES
-  provider (archive of every profile root).
-- The Setup recovery entry/wizard that drives `sr_setup_*`, the ACCOUNT/OWNER
-  participant (`acct_recovery_import`) and the FILES participant with the uid
-  map, plus the logon gate's `sr_logon_blocked` check.
-- A native sequential-media transport, if a tape device is ever added to the
-  baseline.
-- Lead integration/acceptance and physical-media checks.
+- **Capture request and link.** An administrator's Backup (Full, "Also save a
+  System Recovery set") sends RB_RECOVERY_CAPTURE (43) to the SYSTEM registry
+  broker with a drive letter only; RB_RECOVERY_STATUS (44) reports progress.
+  The broker runs the capture on a worker thread and reaches the account
+  service over the kernel-routed ACCOUNTS endpoint with its REGISTRY role:
+  ACCOUNTS ops 10 FREEZE, 11 READ (256-byte pages), 12 HELD, 13 THAW, REGISTRY
+  role uid 0 only (account service and kernel `security_subject_check`), the
+  barrier token bound to the capture, idle barriers expire after 120 s, a
+  service close wipes the copies. The broker writes
+  `<drive>:\CIUKIREC\SYSTEM.CRS` itself; no path comes from the request and
+  the ACCOUNT verifiers never enter a user process.
+- **FILES provider.** The OWNER stream names every profile root; the broker
+  archives each existing root with the archive engine (`recovery_files.c`,
+  POSIX volume adapter), pinging HELD from the engine's progress.
+- **Setup wizard.** Rescue console > "Restore an installation from a System
+  Recovery set": choose the set and an identified installation (its
+  machine.sid volume), confirm, run `sr_offline_restore`. An interrupted run
+  is finished or aborted the next time the page opens. Setup cannot reach the
+  kernel OWNER of an installation it does not run, so, as ScanReg restores the
+  registry at the next start, it installs REGISTRY as the next start's
+  ScanReg restore and leaves ACCOUNT, OWNER and FILES with the sealed PENDING
+  marker in `\System\Recovery`.
+- **First start.** The account service (`recovery_boot.c`, at open, before
+  any logon) checks every stream against the marker, imports ACCOUNT/OWNER
+  through the batch transaction (UIDMAP written first: never imported twice),
+  restores the profiles with the uid map, then removes the streams and the
+  marker. A transient failure stays pending (retried at the next start);
+  damaged streams are abandoned before any commit (the installation keeps its
+  accounts), so a bad set can never keep logon closed for good.
+- **Logon gate.** LOGON refuses a new logon (EBUSY, message 11 "System
+  Recovery is restoring...") and withholds the automatic logon while
+  `sr_logon_blocked("")` reports the lease or the PENDING marker.
+- **Tape.** No transport on the hardware baseline; file-based QIC images remain.
+
+Remaining for the lead: QEMU/hardware evidence of the runtime paths (see the
+lane report); physical tape is out of the baseline.
 
 The lead must cross-review this private interface contract against
 user-security-contract.md and cd-setup-plan.md before freezing public

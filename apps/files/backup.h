@@ -10,6 +10,11 @@ enum bk_replace { BK_NEVER, BK_OLDER, BK_ALWAYS, BK_ASK };
  * was successfully backed up" (Microsoft Backup 98): a create runs bk_compare
  * on the finished archive; differences are counted, not an error. */
 #define BK_COMPARE_AFTER 2u
+/* fx-bc-st2: after a Full backup, ask the SYSTEM registry broker for a
+ * System Recovery set (registry, accounts, owners, every profile) on the
+ * archive's drive, \CIUKIREC\SYSTEM.CRS (Microsoft Backup's Back up Windows
+ * Registry / Full System Backup, the input of Setup's System Recovery). */
+#define BK_SYSTEM_RECOVERY 4u
 struct bk_callbacks {
     void *ctx;
     int (*cancel)(void *);
@@ -27,6 +32,12 @@ int bk_verify(const struct fm_vfs *, const char *, const struct bk_callbacks *, 
  * path below root. Verify the entire archive before creating any output. */
 int bk_restore(const struct fm_vfs *, const char *, const char *root, enum bk_replace,
                const struct bk_callbacks *, struct bk_result *);
+/* fx-bc-st2: System Recovery restores profiles whose root changed (the
+ * account import's uid map): a path equal to `from` or below it is restored
+ * at `to` instead, then placed below root as usual. */
+struct bk_map { char from[FM_PATH], to[FM_PATH]; };
+int bk_restore_mapped(const struct fm_vfs *, const char *, const char *root, enum bk_replace,
+                      const struct bk_map *, unsigned count, const struct bk_callbacks *, struct bk_result *);
 /* fx-bc-st2: Microsoft Backup's Compare job. The whole archive is verified
  * first; then every folder and file is compared with the disk (original
  * location, or the complete original path below root). result->files counts

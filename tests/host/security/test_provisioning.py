@@ -21,7 +21,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 SERVICE = ("crypto", "codec", "owner", "bootstrap", "protocol", "store", "service", "migration",
-           "persist", "results", "auth", "enrollment", "manifest", "checkpoint", "logon", "firstboot")
+           "persist", "results", "auth", "enrollment", "manifest", "checkpoint", "logon", "recovery", "firstboot")
 
 
 def load(name, path):

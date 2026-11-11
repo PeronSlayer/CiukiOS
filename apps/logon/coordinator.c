@@ -394,6 +394,9 @@ static int link_waiting(struct lgn *g, uint32_t link, uint64_t attempt)
     return link<LGN_LINKS && g->links[link].occupied && !g->links[link].retiring && g->links[link].pending &&
            g->links[link].attempt==attempt;
 }
+/* fx-bc-st2 */
+static int recovery_closed(struct lgn *g)
+{ return g->sys->recovery_blocked && g->sys->recovery_blocked(g->sys->ctx) != 0; }
 static void reply_progress(struct lgn *g, uint32_t link, uint32_t disposition, int status, uint32_t retry)
 {
     struct lgn_progress p={disposition,status,retry}; uint8_t body[LGN_PROGRESS_BYTES];
@@ -548,6 +551,8 @@ static void begin_auth(struct lgn *g, unsigned i)
                 action==3 ? g->mode==LGN_MODE_LOCKED && g->session.phase==LGN_ACTIVE && !g->enter_reason :
                 action==4 ? g->mode==LGN_MODE_ENROLL && g->enrolling && !g->session.phase : 0;
     if (!allowed) { (void)lgn_reply(g,i,action==4 ? -EOPNOTSUPP : -EBUSY,NULL,0); return; }
+    /* fx-bc-st2: no new logon until System Recovery has finished the accounts. */
+    if (action==2 && recovery_closed(g)) { set_message(g,LGN_MSG_RECOVERY,0); (void)lgn_reply(g,i,-EBUSY,NULL,0); return; }
     int e=gate_refresh(g);
     struct acct_subject ui;
     if (!e) e=lgn_retain(g,i,&ui);
@@ -973,6 +978,11 @@ static void advance(struct lgn *g)
             g->autologon_done=1; g->correlation.autologon_used=1; /* consumed: never later in this boot */
             lgn_note(g,"[logon] automatic logon not applicable safe=%d",g->safe);
             set_screen(g,LGN_MODE_WELCOME);
+        } else if (g->accounts_ready && g->own_generation && !g->autologon_done && g->boot_valid && recovery_closed(g)) {
+            /* fx-bc-st2: the restored accounts are not imported yet: no automatic logon this boot. */
+            g->autologon_done=1; g->correlation.autologon_used=1;
+            lgn_note(g,"[logon] automatic logon withheld: system recovery pending");
+            set_message(g,LGN_MSG_RECOVERY,0); set_screen(g,LGN_MODE_WELCOME);
         } else if (g->accounts_ready && g->own_generation && !g->autologon_done && g->boot_valid) autologon(g);
         else if (g->accounts_ready && g->autologon_done && (g->mode==LGN_MODE_STARTING || g->mode==LGN_MODE_UNAVAILABLE)) {
             /* An automatic logon in flight keeps the waiting screen. */

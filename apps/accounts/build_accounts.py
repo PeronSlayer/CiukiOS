@@ -19,9 +19,13 @@ SERVICE_SOURCES = ('crypto.c', 'codec.c', 'owner.c', 'bootstrap.c', 'protocol.c'
                    'persist.c', 'results.c', 'auth.c', 'enrollment.c', 'manifest.c', 'checkpoint.c', 'logon.c', 'recovery.c',
                    'firstboot.c')  # sec-user-02 first-boot adapter
 PRODUCTION_SOURCES = ('kernel_adapter.c', 'server.c', 'kernel_sys_ciuki.c', 'storage_posix.c', 'main.c',
+                      'recovery_boot.c',  # fx-bc-st2
                       'firstboot_posix.c',
                       'owner_kernel.c', 'tree_posix.c')  # sec-own: kernel OWNER adapter replaces owner_interim.c
-SHARED_SOURCES = ('apps/desktop/users.c', 'src/kernel/lib/sha256.c', 'sdk/private/accounts_link.c')
+SHARED_SOURCES = ('apps/desktop/users.c', 'src/kernel/lib/sha256.c', 'sdk/private/accounts_link.c',
+                  # fx-bc-st2: System Recovery's first-start import (recovery_boot.c)
+                  'apps/sysrecovery/recovery_set.c', 'apps/sysrecovery/recovery_store.c',
+                  'apps/sysrecovery/recovery_files.c', 'apps/files/backup.c', 'apps/files/model.c')
 CFLAGS = ['-O2', '-Wall', '-Wextra', '-Werror']
 
 
@@ -41,6 +45,9 @@ def inputs():
     paths += [ROOT / 'sdk/private/accounts_link.c', ROOT / 'sdk/private/accounts_link.h', ROOT / 'apps/desktop/users.c',
               ROOT / 'apps/desktop/users.h', ROOT / 'src/kernel/lib/sha256.c', ROOT / 'src/kernel/include/ciuki/abi.h',
               ROOT / 'src/kernel/include/ciuki/sha256.h', SDK / 'manifest.json']
+    paths += [ROOT / s for s in SHARED_SOURCES[3:]]  # fx-bc-st2
+    paths += [ROOT / p for p in ('apps/sysrecovery/recovery_set.h', 'apps/sysrecovery/recovery_files.h', 'apps/files/backup.h',
+                                 'apps/files/backup_qic.inc', 'apps/files/qic_codec.h', 'apps/files/model.h', 'apps/desktop/profile.h')]
     return {str(p.relative_to(ROOT)): digest(p) for p in sorted(set(paths))}
 
 

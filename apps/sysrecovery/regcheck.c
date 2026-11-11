@@ -875,3 +875,38 @@ int rc_status(const char *root, struct rc_status *s)
     if (!e && rc_pending(root, s->pending) < 0) s->pending[0] = 0;
     return e;
 }
+
+/* ---- fx-bc-st2: System Recovery capture requests (the broker's job,
+ * apps/registry/recovery.c; wire ops RB_RECOVERY_*). Administrators only. */
+int rc_recovery_capture(unsigned drive)
+{
+    if (drive < 2 || drive > 25) return -EINVAL;
+#if RC_REMOTE
+    uint8_t in[32], out[64]; size_t got = 0;
+    memset(in, 0, sizeof(in)); wr32(in, 1); wr32(in + 4, drive);
+    struct reg_remote broker = { .fd = -1 };
+    int e = reg_registry_rpc(&broker, RB_RECOVERY_CAPTURE, in, sizeof(in), out, sizeof(out), &got) ? -(errno ? errno : EIO) : 0;
+    reg_remote_close(&broker);
+    if (!e && (got < 32 || rd32(out) != 1)) e = -EIO;
+    return e;
+#else
+    return -EOPNOTSUPP;
+#endif
+}
+int rc_recovery_status(struct rc_recovery *s)
+{
+    if (!s) return -EINVAL;
+    memset(s, 0, sizeof(*s));
+#if RC_REMOTE
+    uint8_t reply[64]; size_t got = 0;
+    int e = ask(RB_RECOVERY_STATUS, NULL, 0, reply, sizeof(reply), &got);
+    if (!e && got != sizeof(reply)) e = -EIO;
+    if (e) return e;
+    s->state = rd32(reply + 4); s->error = (int32_t)rd32(reply + 8); s->drive = rd32(reply + 12);
+    s->files = rd32(reply + 16);
+    memcpy(&s->bytes, reply + 24, 8); memcpy(&s->transaction, reply + 32, 8);
+    return 0;
+#else
+    return -EOPNOTSUPP;
+#endif
+}

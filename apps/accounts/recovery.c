@@ -99,9 +99,8 @@ static int quiet(struct acct_service *s)
     e = s->store.io.read(s->store.io.ctx, "accounts.local", probe, 1, &n);
     return e == -ENOENT ? 0 : e ? e : -EAGAIN;
 }
-int acct_recovery_freeze(struct acct_service *s, const struct acct_subject *broker, struct acct_recovery_capture *c)
+static int freeze_locked(struct acct_service *s, const struct acct_subject *broker, struct acct_recovery_capture *c)
 {
-    if (!s || !broker || !c) return -EINVAL;
     memset(c, 0, sizeof(*c));
     /* Only the retained SYSTEM registry broker (the recovery capture host). */
     if (broker->uid || broker->role != ACCT_ROLE_REGISTRY || !broker->retained) return -EPERM;
@@ -109,7 +108,6 @@ int acct_recovery_freeze(struct acct_service *s, const struct acct_subject *brok
     if (k->peer_alive(k->ctx, broker) != 1) return -ESRCH;
     if (!s->leased || !s->available || s->faulted) return -EIO;
     if (s->recovery_barrier) return -EBUSY;
-    if (!try_lock(&s->worker_lock)) return -EBUSY;
     int e = quiet(s);
     uint64_t before = 0, after = 0;
     if (!e) e = s->store.owner.generation(s->store.owner.ctx, &before);
@@ -132,9 +130,18 @@ int acct_recovery_freeze(struct acct_service *s, const struct acct_subject *brok
         c->barrier = token; c->account_generation = s->db.generation; c->owner_generation = before;
         c->volume = s->store.volume; memcpy(c->sid, s->db.sid, sizeof(c->sid));
         s->recovery_barrier = token;
+        s->recovery_touched = k->monotonic_ms(k->ctx);
     }
-    unlock(&s->worker_lock);
     if (e) acct_recovery_release(s, c);
+    return e;
+}
+int acct_recovery_freeze(struct acct_service *s, const struct acct_subject *broker, struct acct_recovery_capture *c)
+{
+    if (!s || !broker || !c) return -EINVAL;
+    memset(c, 0, sizeof(*c));
+    if (!try_lock(&s->worker_lock)) return -EBUSY;
+    int e = freeze_locked(s, broker, c);
+    unlock(&s->worker_lock);
     return e;
 }
 int acct_recovery_held(const struct acct_service *s, const struct acct_recovery_capture *c)
@@ -142,18 +149,76 @@ int acct_recovery_held(const struct acct_service *s, const struct acct_recovery_
     return s && c && c->barrier && s->recovery_barrier == c->barrier &&
            s->db.generation == c->account_generation ? 0 : -EAGAIN;
 }
-int acct_recovery_thaw(struct acct_service *s, struct acct_recovery_capture *c)
+static int thaw_locked(struct acct_service *s, struct acct_recovery_capture *c)
 {
-    if (!s || !c || !c->barrier) return -EINVAL;
     if (s->recovery_barrier != c->barrier) return -EAGAIN;
-    if (!try_lock(&s->worker_lock)) return -EBUSY;     /* retained; caller retries thaw */
     uint64_t g = 0;
     int e = s->store.owner.generation(s->store.owner.ctx, &g);
     if (!e && (g != c->owner_generation || s->db.generation != c->account_generation)) e = -EAGAIN;
     /* A failed generation read keeps the barrier for an explicit retry; a
      * proved change releases it: the capture is incoherent and is retried. */
     if (e != -EIO || s->faulted) s->recovery_barrier = 0;
+    return e;
+}
+int acct_recovery_thaw(struct acct_service *s, struct acct_recovery_capture *c)
+{
+    if (!s || !c || !c->barrier) return -EINVAL;
+    if (s->recovery_barrier != c->barrier) return -EAGAIN;
+    if (!try_lock(&s->worker_lock)) return -EBUSY;     /* retained; caller retries thaw */
+    int e = thaw_locked(s, c);
     unlock(&s->worker_lock);
+    return e;
+}
+/* A broker that froze the accounts and then died (or stopped asking) must
+ * not block account management forever: the idle barrier expires. */
+int acct_recovery_expire(struct acct_service *s)
+{
+    if (!s->recovery_barrier) return 1;
+    uint64_t now = s->store.kernel.monotonic_ms(s->store.kernel.ctx);
+    if (now - s->recovery_touched < ACCT_RECOVERY_IDLE_MS) return 0;
+    if (s->recovery.barrier == s->recovery_barrier) acct_recovery_release(s, &s->recovery);
+    s->recovery_barrier = 0;
+    return 1;
+}
+/* ACCOUNTS ops 10..13 (worker context, acct_work holds the worker lock).
+ * FREEZE reply (64 bytes): version 1, account bytes @4, owner bytes @8,
+ * barrier token @16, account G @24, owner G @32, volume @40, SID[3] @48.
+ * READ (part 1 ACCOUNT, 2 OWNER, offset, length <= 256): the bytes.
+ * HELD and THAW: status only; THAW wipes the copies whatever its result. */
+int acct_recovery_execute(struct acct_service *s, struct acct_job *job, struct acct_response *out)
+{
+    const struct acct_subject *b = &job->subject;
+    const struct acct_request *q = &job->request;
+    if (b->uid || b->role != ACCT_ROLE_REGISTRY || q->service != ACCT_ENDPOINT_ACCOUNTS) return -EPERM;
+    struct acct_kernel *k = &s->store.kernel;
+    if (q->operation == ACCT_RECOVERY_FREEZE) {
+        acct_recovery_expire(s);
+        if (s->recovery_barrier) return -EBUSY;
+        acct_recovery_release(s, &s->recovery);
+        int e = freeze_locked(s, b, &s->recovery);
+        if (e) return e;
+        struct acct_recovery_capture *c = &s->recovery;
+        uint8_t *p = out->body; memset(p, 0, 64);
+        w32(p, 1); w32(p + 4, (uint32_t)c->account_bytes); w32(p + 8, (uint32_t)c->owner_bytes);
+        w64(p + 16, c->barrier); w64(p + 24, c->account_generation); w64(p + 32, c->owner_generation);
+        w64(p + 40, c->volume); for (unsigned i = 0; i < 3; ++i) w32(p + 48 + 4 * i, c->sid[i]);
+        out->body_bytes = 64; out->generation = s->db.generation;
+        return 0;
+    }
+    struct acct_recovery_capture *c = &s->recovery;
+    if (!c->barrier || q->client_operation_id != c->barrier) return -EAGAIN;
+    s->recovery_touched = k->monotonic_ms(k->ctx);
+    out->generation = s->db.generation;
+    if (q->operation == ACCT_RECOVERY_READ) {
+        const uint8_t *from = q->flags == 1 ? c->account : c->owner;
+        size_t total = q->flags == 1 ? c->account_bytes : c->owner_bytes;
+        if (!from || q->uid > total || q->groups > total - q->uid || q->groups > sizeof(out->body)) return -EINVAL;
+        memcpy(out->body, from + q->uid, q->groups); out->body_bytes = q->groups;
+        return 0;
+    }
+    if (q->operation == ACCT_RECOVERY_HELD) return acct_recovery_held(s, c);
+    int e = thaw_locked(s, c);
+    if (!s->recovery_barrier) acct_recovery_release(s, c);
     return e;
 }
 
