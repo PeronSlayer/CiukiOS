@@ -48,6 +48,22 @@ enum { L_LIST = 470, L_SOURCE, L_AUTO, L_MANUAL, L_UPDATE, L_OPEN, L_CHANGE, L_B
 #define WP_LINKS_MAX 32
 /* Popup commands: the font, size and colour menus. */
 enum { P_FONT = 1000, P_SIZE = 1100, P_COLOR = 1200 };
+/* fx-bc-ax8: floating control bars. W_TBFLOAT and W_FBFLOAT are the ids of a
+ * floating bar's tool window notifications (libdeskui du_tool_open);
+ * band_edge WP_BAND_FLOAT means the bar floats. */
+enum { W_TBFLOAT = 160, W_FBFLOAT };
+#define WP_BAND_FLOAT 4
+/* The host shows a floating bar's widget tree in a tool window (MFC
+ * CMiniDockFrameWnd): open (band 0 the toolbar, 1 the format bar; the
+ * window's top left at x, y of the main window's client area; 0 or
+ * -errno), close, and place (where the user moved it). NULL: the bars only
+ * dock. */
+struct wp_float_host {
+    int (*open)(void *ctx, unsigned band, struct du_ui *tool, int width, int height, int x, int y, const char *title);
+    void (*close)(void *ctx, unsigned band);
+    int (*place)(void *ctx, unsigned band, int *x, int *y);
+    void *ctx;
+};
 
 enum wp_after { WP_AFTER_NONE, WP_AFTER_NEW, WP_AFTER_OPEN, WP_AFTER_EXIT, WP_AFTER_DROP };
 /* WP_FMT_WORD and WP_FMT_WRITE: a .doc or .wri document that was imported; it is saved as Rich Text Format. */
@@ -103,8 +119,15 @@ struct wp_app {
     /* view */
     struct wp_layout lay; unsigned dirty_para; int top, left, want_x, want_valid;
     int show_toolbar, show_format, show_ruler, show_status;
-    int band_edge[2]; /* top, bottom, left, right */
+    int band_edge[2]; /* top, bottom, left, right, WP_BAND_FLOAT */
     int band_drag, band_original;
+    /* fx-bc-ax8: floating bars: the host, each bar's own widget tree and
+     * window, its floating place (main client coordinates), the edge it
+     * docks to again, the grab point and the press of a grip drag. */
+    const struct wp_float_host *floats;
+    struct du_ui *float_ui[2];
+    int float_open[2], float_x[2], float_y[2], float_set[2], dock_edge[2];
+    int band_grab_x, band_grab_y, band_down_x, band_down_y, grip_band; uint64_t grip_ns;
     int wrap[WP_FORMATS], units;                    /* word wrap per document type, measurement units */
     int caret_on, doc_w, doc_h, hs_visible;
     struct { int kind, index, pos, active; struct wp_pattr orig; } rdrag;  /* ruler drag: marker, tab index, position in twips, the paragraph at its start */

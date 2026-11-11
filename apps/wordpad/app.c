@@ -222,6 +222,7 @@ static void format_state(struct wp_app *a)
     if (s && !s_busy && strcmp(s->text, a->size_label)) { du_set_text(s, a->size_label); du_invalidate(a->ui, s->box); }
 }
 
+static void float_sync(struct wp_app *a, unsigned band);
 void wp_refresh(struct wp_app *a)
 {
     format_state(a);
@@ -251,6 +252,7 @@ void wp_refresh(struct wp_app *a)
         if (w && w->disabled != tool[i].disabled) { w->disabled = (uint8_t)tool[i].disabled; du_invalidate(a->ui, w->box); }
     }
     du_invalidate(a->ui, (struct du_rect){0, a->doc_box.y - RULER_H - FORMATBAR_H, a->ui->canvas.width, FORMATBAR_H});
+    for (unsigned band = 0; band < 2; band++) float_sync(a, band);   /* fx-bc-ax8: the floating bars follow */
 }
 
 /* ---- editing core -------------------------------------------------------------------- */
@@ -950,6 +952,7 @@ static void draw_style_letter(struct du_canvas *c, const struct du_widget *w, un
     if (which == 2) du_fill(c, (struct du_rect){x, y + DU_GLYPH_H + 1, tw, 1}, ink);
 }
 
+static void paint_toggles(struct wp_app *a, struct du_ui *u);
 static void paint_hook(struct du_ui *u, void *user)
 {
     struct wp_app *a = user;
@@ -963,12 +966,19 @@ static void paint_hook(struct du_ui *u, void *user)
         else {du_fill(c,(struct du_rect){r.x,r.y+2,r.w,1},DU_SHADOW);du_fill(c,(struct du_rect){r.x,r.y+3,r.w,1},DU_LIGHT);}
     }
     /* Pressed look of the toggled format buttons. */
-    if (a->preview || !a->show_format) return;
+    if (a->preview || !a->show_format || a->band_edge[1] == WP_BAND_FLOAT) return;
+    paint_toggles(a, u);
+}
+/* The pressed look of B, I, U, the alignments and Bullets, on the format bar
+ * of view u (the main window, or the floating format bar's tool window). */
+static void paint_toggles(struct wp_app *a, struct du_ui *u)
+{
+    struct du_canvas *c = &u->canvas;
     struct du_rect keep_clip = c->clip;
     struct { int id, on; } tog[] = {{M_BOLD, a->cmix.bold == 1}, {M_ITALIC, a->cmix.italic == 1}, {M_UNDERLINE, a->cmix.underline == 1},
         {M_LEFT, a->pmix.align == WP_LEFT}, {M_CENTER, a->pmix.align == WP_CENTER}, {M_RIGHT, a->pmix.align == WP_RIGHT}, {M_BULLET, a->pmix.bullet == 1}};
     for (unsigned i = 0; i < sizeof(tog) / sizeof(*tog); i++) {
-        struct du_widget *w = W(a, tog[i].id);
+        struct du_widget *w = du_get(u, tog[i].id);
         if (!w || w->hidden) continue;
         c->clip = keep_clip;
         int letter = i < 3, down = w->pressed && w->hot && !w->disabled;
@@ -992,12 +1002,20 @@ static const struct { int id; const char *icon; } toolbar_buttons[] = {
     {M_COPY, "action:copy"}, {M_PASTE, "action:paste"}, {M_UNDO, "action:undo"}, {W_SEP4, NULL}, {M_DATETIME, "program:clock"}};
 static const uint32_t *icon(const char *object, unsigned size) { return du_icon_argb(du_icon_name(object), size); }
 
+static const struct { int id, width; } fbar[] = {{W_FONTBTN, 150}, {W_SIZEBTN, 52}, {W_COLORBTN, 24}, {W_SEP1 + 10, 0}, {M_BOLD, 26},
+    {M_ITALIC, 26}, {M_UNDERLINE, 26}, {W_SEP1 + 11, 0}, {M_LEFT, 26}, {M_CENTER, 26}, {M_RIGHT, 26}, {M_BULLET, 26}};
 static const int band_ids[2][16]={
     {M_NEW,M_OPEN,M_SAVE,W_SEP1,M_PRINT,M_PREVIEW,W_SEP2,M_FIND,W_SEP3,M_CUT,M_COPY,M_PASTE,M_UNDO,W_SEP4,M_DATETIME,0},
     {W_FONTBTN,W_SIZEBTN,W_COLORBTN,W_SEP1+10,M_BOLD,M_ITALIC,M_UNDERLINE,W_SEP1+11,M_LEFT,M_CENTER,M_RIGHT,M_BULLET,0}};
 static void band_layout(struct wp_app *a,unsigned index,int *left,int *right,int *top,int *bottom)
 {
     struct du_widget *band=W(a,index?W_FORMATBAR:W_TOOLBAR),*grip=W(a,index?W_FBGRIP:W_TBGRIP);
+    /* fx-bc-ax8: a floating bar lives in its own tool window. */
+    if(a->band_edge[index]==WP_BAND_FLOAT) {
+        band->hidden=grip->hidden=1;
+        for(unsigned k=0;band_ids[index][k];k++){struct du_widget *child=W(a,band_ids[index][k]);if(child)child->hidden=1;}
+        return;
+    }
     grip->hidden=band->hidden;if(band->hidden)return;
     struct du_rect prior=band->box,target;int edge=a->band_edge[index],height=prior.h;
     if(edge==0||edge==1) {
@@ -1027,6 +1045,7 @@ static void band_layout(struct wp_app *a,unsigned index,int *left,int *right,int
     band->box=target;
 }
 static void preview_fit(struct wp_app *a);
+static void float_windows(struct wp_app *a);
 void wp_layout_ui(struct wp_app *a)
 {
     struct du_ui *u = a->ui;
@@ -1047,8 +1066,6 @@ void wp_layout_ui(struct wp_app *a)
     struct du_widget *fb = W(a, W_FORMATBAR);
     int show_fb = a->show_format && !preview;
     fb->hidden = !show_fb; fb->box = (struct du_rect){0, y, w, FORMATBAR_H};
-    static const struct { int id, width; } fbar[] = {{W_FONTBTN, 150}, {W_SIZEBTN, 52}, {W_COLORBTN, 24}, {W_SEP1 + 10, 0}, {M_BOLD, 26},
-        {M_ITALIC, 26}, {M_UNDERLINE, 26}, {W_SEP1 + 11, 0}, {M_LEFT, 26}, {M_CENTER, 26}, {M_RIGHT, 26}, {M_BULLET, 26}};
     x = 6;
     for (unsigned i = 0; i < sizeof(fbar) / sizeof(*fbar); i++) {
         struct du_widget *b = W(a, fbar[i].id);
@@ -1062,6 +1079,7 @@ void wp_layout_ui(struct wp_app *a)
     y=MENUBAR_H+1;
     band_layout(a,0,&band_left,&band_right,&y,&band_bottom);
     band_layout(a,1,&band_left,&band_right,&y,&band_bottom);
+    float_windows(a);
     a->ruler_box = (struct du_rect){band_left, y, band_right-band_left, a->show_ruler && !preview ? RULER_H : 0};
     struct du_widget *rl = W(a, W_RULER);
     rl->box = a->ruler_box; rl->hidden = !a->show_ruler || preview;
@@ -1810,10 +1828,17 @@ static const char *wp_settings_path(char *out, size_t cap)
 }
 static void settings_save(struct wp_app *a)
 {
-    char buf[320];
+    char buf[480];
     int n = snprintf(buf, sizeof(buf), "units=%d\n%s=%d\n%s=%d\n%s=%d\n%s=%d\ntoolbar=%d\nformatbar=%d\nruler=%d\nstatusbar=%d\ntoolbar_edge=%d\nformatbar_edge=%d\n", a->units,
                      wrap_keys[0], a->wrap[0], wrap_keys[1], a->wrap[1], wrap_keys[2], a->wrap[2], wrap_keys[3], a->wrap[3],
                      a->show_toolbar, a->show_format, a->show_ruler, a->show_status,a->band_edge[0],a->band_edge[1]);
+    /* fx-bc-ax8: the floating place and the docking edge of each bar (MFC SaveBarState: floating point and dock bar). */
+    for (unsigned i = 0; n > 0 && (size_t)n < sizeof(buf) && i < 2; i++) {
+        const char *key = i ? "formatbar" : "toolbar";
+        if (a->float_set[i]) n += snprintf(buf + n, sizeof(buf) - (size_t)n, "%s_x=%d\n%s_y=%d\n", key, a->float_x[i], key, a->float_y[i]);
+        if (a->band_edge[i] == WP_BAND_FLOAT && (size_t)n < sizeof(buf)) n += snprintf(buf + n, sizeof(buf) - (size_t)n, "%s_dock=%d\n", key, a->dock_edge[i]);
+    }
+    if (n < 0 || (size_t)n >= sizeof(buf)) return;
     char path[320];
     if (n > 0) (void)a->fs->save(a->fs->ctx, wp_settings_path(path, sizeof(path)), buf, (size_t)n);
 }
@@ -1834,8 +1859,13 @@ static void settings_load(struct wp_app *a)
             *eq = 0;
             int v = atoi(eq + 1);
             if (!strcmp(line, "units")) { if (v >= 0 && v < WP_UNITS) a->units = v; }
-            else if (!strcmp(line,"toolbar_edge") && v>=0 && v<=3)a->band_edge[0]=v;
-            else if (!strcmp(line,"formatbar_edge") && v>=0 && v<=3)a->band_edge[1]=v;
+            else if (!strcmp(line,"toolbar_edge") && v>=0 && v<=WP_BAND_FLOAT)a->band_edge[0]=v;
+            /* WordPad's format bar docks only at the top or the bottom (mainfrm.cpp: CBRS_ALIGN_TOP|CBRS_ALIGN_BOTTOM). */
+            else if (!strcmp(line,"formatbar_edge") && v>=0 && v<=WP_BAND_FLOAT)a->band_edge[1]=v==2||v==3?0:v;
+            else if (!strcmp(line,"toolbar_dock") && v>=0 && v<=3)a->dock_edge[0]=v;
+            else if (!strcmp(line,"formatbar_dock") && (v==0||v==1))a->dock_edge[1]=v;
+            else if ((!strcmp(line,"toolbar_x")||!strcmp(line,"formatbar_x")) && v>=-4096 && v<=4096) { unsigned i=line[0]=='f'; a->float_x[i]=v; a->float_set[i]|=1; }
+            else if ((!strcmp(line,"toolbar_y")||!strcmp(line,"formatbar_y")) && v>=-4096 && v<=4096) { unsigned i=line[0]=='f'; a->float_y[i]=v; a->float_set[i]|=2; }
             else if (!strcmp(line, "toolbar")) a->show_toolbar = v != 0;
             else if (!strcmp(line, "formatbar")) a->show_format = v != 0;
             else if (!strcmp(line, "ruler")) a->show_ruler = v != 0;
@@ -1843,6 +1873,10 @@ static void settings_load(struct wp_app *a)
             else for (unsigned i = 0; i < WP_FORMATS; i++) if (!strcmp(line, wrap_keys[i]) && v >= 0 && v <= WP_WRAP_RULER) a->wrap[i] = v;
         }
         line = nl ? nl + 1 : NULL;
+    }
+    for (unsigned i = 0; i < 2; i++) {   /* a floating bar needs its whole place */
+        a->float_set[i] = a->float_set[i] == 3;
+        if (a->band_edge[i] == WP_BAND_FLOAT && !a->float_set[i]) a->band_edge[i] = a->dock_edge[i];
     }
     if (adopted) settings_save(a);   /* the adopted values become the user's own copy */
 }
@@ -2067,13 +2101,15 @@ static void popup_sizes(struct wp_app *a)
 }
 static void popup_colors(struct wp_app *a)
 {
-    struct du_widget *b = W(a, W_COLORBTN);
+    struct du_ui *view = a->ui; struct du_widget *b = W(a, W_COLORBTN);
+    /* fx-bc-ax8: under the floating format bar's Color button, in its tool window. */
+    if (a->band_edge[1] == WP_BAND_FLOAT && a->float_open[1] && a->float_ui[1]) { view = a->float_ui[1]; b = du_get(view, W_COLORBTN); }
     for (unsigned i = 0; i < a->doc.ncolors; i++) {
         if (i < sizeof(color_names) / sizeof(*color_names)) snprintf(a->color_names[i], sizeof(a->color_names[i]), "%s", _(color_names[i]));
         else snprintf(a->color_names[i], sizeof(a->color_names[i]), "#%06X", (unsigned)a->doc.colors[i]);
         a->list_popup[i] = (struct du_menu_item){a->color_names[i], P_COLOR + (int)i, 0, 0, a->cmix.color == (int)i ? DU_ITEM_CHECKED : 0};
     }
-    du_popup(a->ui, a->list_popup, a->doc.ncolors, b->box.x, b->box.y + b->box.h, W_COLORBTN);
+    du_popup(view, a->list_popup, a->doc.ncolors, b->box.x, b->box.y + b->box.h, W_COLORBTN);
 }
 
 /* ---- commands ----------------------------------------------------------------------------------------------------- */
@@ -2820,6 +2856,220 @@ static void format_combo_commit(struct wp_app *a, int id)
     w->text[0] = 0;   /* refreshed from the selection by format_state */
 }
 
+/* ---- fx-bc-ax8: floating control bars ------------------------------------------------------------------------------------
+ * Windows 98 WordPad (the MFC WORDPAD sample, mainfrm.cpp): the toolbar docks at any edge (CBRS_ALIGN_ANY), the format bar
+ * only at the top or the bottom (CBRS_ALIGN_TOP|CBRS_ALIGN_BOTTOM), and both float in a mini-frame when dropped away from a
+ * dockable edge; the ruler never floats (no EnableDocking). A floating bar is a tool window owned by WordPad's window with its
+ * own copy of the bar's controls (same ids); a double-click on its caption docks it again (CDockContext::ToggleDocking), its
+ * Close button hides it (View menu unchecked), dragging it onto an edge docks it there. Docking edge and floating place are
+ * kept for the next session. */
+static int band_allows(unsigned band, int edge) { return edge >= 0 && edge <= 3 && (band == 0 || edge <= 1); }
+static void float_size(unsigned band, int *width, int *height)
+{
+    int x = 2, h = band ? FORMATBAR_H : TOOLBAR_H;
+    if (!band) for (unsigned i = 0; i < sizeof(toolbar_buttons) / sizeof(*toolbar_buttons); i++) x += toolbar_buttons[i].icon ? 29 : 8;
+    else for (unsigned i = 0; i < sizeof(fbar) / sizeof(*fbar); i++) x += fbar[i].width + 3;
+    *width = x + 2; *height = h;
+}
+/* The bar's controls in its own widget tree: a copy of the main window's (hidden there while it floats), laid out in a row. */
+static void float_layout(struct wp_app *a, unsigned band)
+{
+    struct du_ui *t = a->float_ui[band]; int x = 2, h = band ? FORMATBAR_H : TOOLBAR_H;
+    if (!band) for (unsigned i = 0; i < sizeof(toolbar_buttons) / sizeof(*toolbar_buttons); i++) {
+        struct du_widget *b = du_get(t, toolbar_buttons[i].id); if (!b) continue;
+        if (!toolbar_buttons[i].icon) { b->box = (struct du_rect){x + 3, 4, 2, h - 8}; x += 8; }
+        else { b->box = (struct du_rect){x, 2, 28, h - 4}; x += 29; }
+    }
+    else for (unsigned i = 0; i < sizeof(fbar) / sizeof(*fbar); i++) {
+        struct du_widget *b = du_get(t, fbar[i].id); if (!b) continue;
+        b->box = (struct du_rect){x, 2, fbar[i].width, h - 4}; x += fbar[i].width + 3;
+    }
+}
+/* The main window's state of the bar's controls (text, enabled, lists, value) goes to the floating copy. */
+static void float_sync(struct wp_app *a, unsigned band)
+{
+    struct du_ui *t = a->float_ui[band];
+    if (!t) return;
+    for (unsigned k = 0; band_ids[band][k]; k++) {
+        struct du_widget *src = W(a, band_ids[band][k]), *dst = du_get(t, band_ids[band][k]);
+        if (!src || !dst) continue;
+        int typing = dst->editable && t->focus >= 0 && (unsigned)t->focus < t->count && &t->widgets[t->focus] == dst;
+        int changed = dst->disabled != src->disabled || dst->items != src->items || dst->count != src->count || dst->value != src->value ||
+                      dst->icon != src->icon || (!typing && strcmp(dst->text, src->text));
+        dst->disabled = src->disabled; dst->items = src->items; dst->count = src->count; dst->value = src->value;
+        dst->icon = src->icon; dst->icon_size = src->icon_size; dst->hidden = 0;
+        if (!typing && strcmp(dst->text, src->text)) du_set_text(dst, src->text);
+        if (changed) du_invalidate(t, dst->box);
+    }
+    if (band) du_invalidate(t, (struct du_rect){0, 0, t->canvas.width, t->canvas.height});   /* the B/I/U and alignment states */
+}
+/* The keyboard leaves the floating box after Enter or a pick (WordPad hands it back to the document). */
+static void float_unfocus(struct du_ui *u)
+{ if (u->focus >= 0 && (unsigned)u->focus < u->count) { du_invalidate(u, u->widgets[u->focus].box); u->focus = -1; } }
+static void float_paint(struct du_ui *u, void *user)
+{ struct wp_app *a = user; if (u == a->float_ui[1]) paint_toggles(a, u); }
+/* Input of a floating bar: the commands are WordPad's, run in its main window's view. */
+static void float_event(struct du_ui *u, const struct du_event *e, void *user)
+{
+    struct wp_app *a = user;
+    switch (e->type) {
+    case DU_EV_COMMIT: {   /* Enter in the floating font or size box */
+        struct du_widget *src = du_get(u, e->id), *dst = W(a, e->id);
+        if (src && dst) du_set_text(dst, src->text);
+        float_unfocus(u);
+        break;
+    }
+    case DU_EV_SELECT: float_unfocus(u); break;
+    case DU_EV_ACTIVATE: break;
+    default: return;
+    }
+    wp_event(a->ui, e, a);
+}
+static void float_free(struct wp_app *a, unsigned band)
+{
+    if (a->float_open[band] && a->floats && a->floats->close) a->floats->close(a->floats->ctx, band);
+    a->float_open[band] = 0;
+    free(a->float_ui[band]); a->float_ui[band] = NULL;
+}
+static int float_build(struct wp_app *a, unsigned band)
+{
+    if (a->float_ui[band]) return 0;
+    struct du_ui *t = calloc(1, sizeof(*t));
+    if (!t) return -ENOMEM;
+    du_init(t, NULL, 0, 0);
+    t->event = float_event; t->paint = float_paint; t->user = a; t->help_topic = a->ui->help_topic;
+    for (unsigned k = 0; band_ids[band][k]; k++) {
+        struct du_widget *src = W(a, band_ids[band][k]), *dst = src ? du_add(t, src->kind, src->id, src->box, src->text) : NULL;
+        if (!src) continue;
+        if (!dst) { free(t); return -ENOMEM; }
+        *dst = *src; dst->hidden = 0; dst->hot = dst->pressed = 0; dst->drag = 0;
+    }
+    a->float_ui[band] = t;
+    float_layout(a, band);
+    float_sync(a, band);
+    return 0;
+}
+/* Each floating bar that is shown has its window; a hidden one (View menu, Print Preview) has none. */
+static void float_windows(struct wp_app *a)
+{
+    for (unsigned band = 0; band < 2; band++) {
+        if (a->band_edge[band] != WP_BAND_FLOAT) { if (a->float_ui[band]) float_free(a, band); continue; }
+        if (!a->floats || !a->floats->open) { a->band_edge[band] = a->dock_edge[band]; continue; }   /* no tool windows: docked */
+        int want = (band ? a->show_format : a->show_toolbar) && !a->preview;
+        if (!want) { if (a->float_open[band] && a->floats->close) a->floats->close(a->floats->ctx, band); a->float_open[band] = 0; continue; }
+        if (a->float_open[band] || float_build(a, band)) continue;
+        int width, height; float_size(band, &width, &height);
+        const char *title = band ? C_("caption:wordpad-bar", "Format Bar") : C_("caption:wordpad-bar", "Toolbar");
+        if (a->floats->open(a->floats->ctx, band, a->float_ui[band], width, height, a->float_x[band], a->float_y[band], title)) {
+            float_free(a, band); a->band_edge[band] = a->dock_edge[band];   /* no window: the bar docks again */
+            wp_layout_ui(a);
+            return;
+        }
+        a->float_open[band] = 1;
+    }
+}
+static void band_relayout(struct wp_app *a)
+{
+    wp_layout_ui(a); wp_refresh(a);
+    du_invalidate(a->ui, (struct du_rect){0, 0, a->ui->canvas.width, a->ui->canvas.height});
+    settings_save(a);
+}
+static void band_float(struct wp_app *a, unsigned band, int x, int y)
+{
+    if (a->band_edge[band] != WP_BAND_FLOAT) a->dock_edge[band] = a->band_edge[band];
+    a->float_x[band] = x; a->float_y[band] = y; a->float_set[band] = 1;
+    if (a->band_edge[band] == WP_BAND_FLOAT) { float_free(a, band); }   /* a new place: a new window */
+    a->band_edge[band] = WP_BAND_FLOAT;
+    band_relayout(a);
+}
+static void band_dock(struct wp_app *a, unsigned band, int edge)
+{
+    float_free(a, band);
+    a->band_edge[band] = band_allows(band, edge) ? edge : 0;
+    band_relayout(a);
+}
+/* The edge of the main window a floating bar was moved onto (MFC docks a bar dragged over a dock bar), or -1. */
+static int float_dock_edge(struct wp_app *a, unsigned band, int x, int y)
+{
+    int width, height; float_size(band, &width, &height);
+    int cw = a->ui->canvas.width, ch = a->ui->canvas.height, bottom = ch - (a->show_status ? STATUS_H : 0);
+    if (x + width / 2 < 0 || x + width / 2 > cw || y + height / 2 < 0 || y > bottom) return -1;
+    if (y <= MENUBAR_H + 8) return 0;
+    if (y + height >= bottom - 8 && y < bottom) return 1;
+    if (!band && x <= 8 && x + width > 0) return 2;
+    if (!band && x + width >= cw - 8 && x < cw) return 3;
+    return -1;
+}
+/* The tool window's notifications (deskui.h du_tool_open). */
+static void float_notify(struct wp_app *a, const struct du_event *e)
+{
+    unsigned band = e->id == W_FBFLOAT;
+    if (a->band_edge[band] != WP_BAND_FLOAT) return;
+    if (e->type == DU_EV_CHANGE) {
+        int x, y;
+        if (!a->floats || !a->floats->place || a->floats->place(a->floats->ctx, band, &x, &y)) return;
+        a->float_x[band] = x; a->float_y[band] = y; a->float_set[band] = 1;
+        int edge = float_dock_edge(a, band, x, y);
+        if (edge >= 0) band_dock(a, band, edge);
+        else settings_save(a);
+        return;
+    }
+    switch (e->index) {
+    case 0:   /* Close: the bar is hidden (ShowControlBar FALSE), and floats again when shown */
+        if (band) a->show_format = 0; else a->show_toolbar = 0;
+        band_relayout(a);
+        break;
+    case 1:   /* the window was refused or lost: docked again */
+        a->float_open[band] = 0;
+        band_dock(a, band, a->dock_edge[band]);
+        break;
+    default:  /* caption double-click: docked at its last edge */
+        band_dock(a, band, a->dock_edge[band]);
+        break;
+    }
+}
+/* A grip press, drag and release: dropped on a dockable edge it docks there, elsewhere it floats where it was dropped (with
+ * tool windows); a double-click floats a docked bar at its last floating place. A press that did not move changes nothing. */
+static void grip_pointer(struct wp_app *a, const struct du_event *e)
+{
+    struct du_ui *u = a->ui; int band = e->id == W_FBGRIP;
+    struct du_widget *bar = W(a, band ? W_FORMATBAR : W_TOOLBAR);
+    if (e->index == DU_POINTER_DOWN && e->key == 1) {
+        uint64_t limit = (uint64_t)(u->input_double_ms ? u->input_double_ms : 500) * 1000000ull;
+        if (a->grip_band == band + 1 && a->grip_ns && u->now >= a->grip_ns && u->now - a->grip_ns <= limit && a->floats && a->floats->open) {
+            a->grip_band = 0; a->grip_ns = 0; a->band_drag = 0;
+            int x = a->float_set[band] ? a->float_x[band] : bar->box.x + 40, y = a->float_set[band] ? a->float_y[band] : bar->box.y + 40;
+            band_float(a, (unsigned)band, x, y);
+            return;
+        }
+        a->grip_band = band + 1; a->grip_ns = u->now;
+        a->band_drag = band + 1; a->band_original = a->band_edge[band];
+        a->band_grab_x = e->x - bar->box.x; a->band_grab_y = e->y - bar->box.y; a->band_down_x = e->x; a->band_down_y = e->y;
+        return;
+    }
+    if (a->band_drag != band + 1) return;
+    if (e->index == DU_POINTER_CANCEL) { a->band_edge[band] = a->band_original; a->band_drag = 0; }
+    else if (e->index == DU_POINTER_UP && e->key == 1) {
+        a->band_drag = 0;
+        if (abs(e->x - a->band_down_x) <= 4 && abs(e->y - a->band_down_y) <= 4) return;   /* a click (SM_CXDRAG): not a move */
+        a->grip_ns = 0;
+        int edge = -1;
+        if (e->y <= MENUBAR_H + 24) edge = 0;
+        else if (e->y >= u->canvas.height - (a->show_status ? STATUS_H : 0) - 24) edge = 1;
+        else if (e->x <= 24) edge = 2; else if (e->x >= u->canvas.width - 24) edge = 3;
+        if (band_allows((unsigned)band, edge)) a->band_edge[band] = edge;
+        else if (a->floats && a->floats->open) {
+            /* The pointer keeps its place in the bar, inside the floating bar's narrower window (CDockContext's drag frame). */
+            int width, height; float_size((unsigned)band, &width, &height);
+            int gx = a->band_grab_x < width - 8 ? a->band_grab_x : width - 8, gy = a->band_grab_y < height ? a->band_grab_y : height - 1;
+            band_float(a, (unsigned)band, e->x - gx, e->y - gy);
+            return;
+        }
+        settings_save(a);
+    }
+    if (!a->band_drag) { wp_layout_ui(a); wp_refresh(a); du_invalidate(u, (struct du_rect){0, 0, u->canvas.width, u->canvas.height}); }
+}
+
 void wp_event(struct du_ui *u, const struct du_event *e, void *ctx)
 {
     struct wp_app *a = ctx; int id = e->id;
@@ -2827,29 +3077,14 @@ void wp_event(struct du_ui *u, const struct du_event *e, void *ctx)
         if((e->type==DU_EV_KEY&&e->key==DU_KEY_ESC)||(e->type==DU_EV_DIALOG&&id==D_INSERTOBJ&&e->index))a->object_cancel=1;
         return;
     }
+    if ((id == W_TBFLOAT || id == W_FBFLOAT) && (e->type == DU_EV_ACTIVATE || e->type == DU_EV_CHANGE)) { float_notify(a, e); return; }
     switch (e->type) {
     case DU_EV_CHANGE:
         if (id == W_SCROLL) { a->top = W(a, W_SCROLL)->value; invalidate_doc(a); }
         else if (id == W_HSCROLL) { a->left = W(a, W_HSCROLL)->value; invalidate_doc(a); }
         return;
     case DU_EV_POINTER:
-        if(id==W_TBGRIP||id==W_FBGRIP) {
-            int band=id==W_FBGRIP;
-            if(e->index==DU_POINTER_DOWN&&e->key==1){a->band_drag=band+1;a->band_original=a->band_edge[band];}
-            else if(a->band_drag==band+1) {
-                if(e->index==DU_POINTER_CANCEL){a->band_edge[band]=a->band_original;a->band_drag=0;}
-                else if(e->index==DU_POINTER_UP&&e->key==1) {
-                    int edge=-1;
-                    if(e->y<=MENUBAR_H+24)edge=0;
-                    else if(e->y>=u->canvas.height-(a->show_status?STATUS_H:0)-24)edge=1;
-                    else if(e->x<=24)edge=2;else if(e->x>=u->canvas.width-24)edge=3;
-                    if(edge>=0)a->band_edge[band]=edge;
-                    a->band_drag=0;settings_save(a);
-                }
-                if(!a->band_drag){wp_layout_ui(a);wp_refresh(a);du_invalidate(u,(struct du_rect){0,0,u->canvas.width,u->canvas.height});}
-            }
-            return;
-        }
+        if(id==W_TBGRIP||id==W_FBGRIP) { grip_pointer(a, e); return; }
         if (id == W_DOC) handle_pointer(a, e);
         else if (id == W_RULER) handle_ruler_pointer(a, e);
         return;
@@ -2956,7 +3191,7 @@ int wp_attach(struct wp_app *a, struct du_ui *u)
     for (unsigned i = 0; i < 6; i++) du_add(u, DU_BUTTON, pv[i].id, zero, pv[i].label);
     for(unsigned i=0;i<2;i++) {
         struct du_widget *grip=du_add(u,DU_CANVAS,i?W_FBGRIP:W_TBGRIP,zero,"");
-        if(!grip)return -ENOMEM;du_set_tip(grip,_("Drag to dock the bar at a window edge"));
+        if(!grip)return -ENOMEM;du_set_tip(grip,_("Drag to dock the bar at a window edge, or away from the edges to float it"));
     }
     struct du_widget *doc = du_add(u, DU_CANVAS, W_DOC, zero, "");
     if (!doc) return -ENOMEM;
@@ -2982,6 +3217,7 @@ int wp_attach(struct wp_app *a, struct du_ui *u)
 }
 void wp_detach(struct wp_app *a)
 {
+    for (unsigned band = 0; band < 2; band++) float_free(a, band);
     if (a->ui) a->ui->text_caret=NULL;
     wp_free(&a->doc); undo_forget(a); wp_free(&a->clip); free(a->clip_plain); a->clip_plain = NULL;
     wp_layout_free(&a->lay); wp_layout_free(&a->plo); wp_pages_free(&a->pages);

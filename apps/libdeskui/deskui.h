@@ -904,6 +904,32 @@ int du_clipboard_path(const char *); /* optional host/provider path, NULL restor
 
 /* Desktop window glue: handshake, surface, back buffer, damage, events. */
 struct ciuki_notify_event;
+/* fx-bc-ax8: persistent tool windows (docs/validation/fx-bc-ax8.md section 7).
+ * A floating control bar is a WS_EX_TOOLWINDOW mini-frame owned by its frame
+ * (MFC CMiniDockFrameWnd): small caption, Close only, its own controls, and
+ * it stays open while the program runs. du_tool_open shows `tool` (a widget
+ * tree the program built with du_init(tool, NULL, 0, 0) and du_add, with its
+ * own event callback) in such a window, owned by the main window, with a
+ * client area of width x height and the window's top left (its frame) at
+ * (x, y) of the main window's client area (kept inside the work area by the
+ * desktop; DialogBox and FloatControlBar coordinates). Its
+ * combo lists and tooltips are pop-up windows owned by it. The main ui
+ * gets these events with id = `id`:
+ *   DU_EV_ACTIVATE index 0: the user clicked its Close button (the program
+ *     hides the bar and calls du_tool_close);
+ *   DU_EV_ACTIVATE index 1: the desktop refused or closed the window (the
+ *     slot is free again; the program docks the bar);
+ *   DU_EV_ACTIVATE index 2: its caption was double-clicked (MFC docks the
+ *     bar again);
+ *   DU_EV_CHANGE: the user moved it; du_tool_place gives the new place.
+ * Returns 0 or -1 with errno (EAGAIN: the queue is full, try again). */
+#define DU_TOOLS 4
+struct du_window;
+int du_tool_open(struct du_window *, unsigned slot, struct du_ui *tool, int width, int height, int x, int y,
+                 const char *title, int id);
+void du_tool_close(struct du_window *, unsigned slot);
+int du_tool_state(const struct du_window *, unsigned slot);   /* 0 none, 1 opening, 2 shown */
+int du_tool_place(const struct du_window *, unsigned slot, int *x, int *y);
 #define DU_TX_MAX 16   /* the main window and its owned windows share it (a full ring retries next turn) */
 struct du_window {
     struct du_completion *completion;
@@ -973,6 +999,11 @@ struct du_window {
          * the window that owns it (0 the main window). */
         struct du_popup_box popup;
         unsigned owner;
+        /* fx-bc-ax8: a tool window's own widget tree and the id of its
+         * notifications to the main window; a pop-up's view (NULL: the main
+         * window's ui and its dialog). */
+        struct du_ui *tool, *popup_ui;
+        int tool_id;
     } owned;
     /* fx-owned-dialogs-2: the windows of the dialogs below the current one
      * (owned[k] of du_ui.dialog_stack[k]), the pop-up windows, the numbers
@@ -981,6 +1012,8 @@ struct du_window {
     struct du_owned owned_popups[DU_POPUPS];
     uint64_t owned_closing;
     unsigned owned_next;
+    /* fx-bc-ax8: persistent tool windows (du_tool_open). */
+    struct du_owned owned_tools[DU_TOOLS];
 };
 enum { DU_SESSION_VETO = 0, DU_SESSION_AGREE = 1, DU_SESSION_ASKING = 2 };
 /* fx-notify: desktop notifications (docs/design/notifications.md), the

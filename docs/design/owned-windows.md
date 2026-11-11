@@ -176,6 +176,20 @@ active caption and the keyboard, and a press outside them ends them (the menu lo
   with the public `du_dialog_place()`, so they are laid out correctly in their own windows (round 1
   drew them offset in the owned window); inside a window the box is the same as before.
 
+## fx-bc-ax8: persistent tool windows (floating control bars)
+
+Windows 98 programs float their control bars in `WS_EX_TOOLWINDOW` mini-frames owned by the frame (MFC
+`CMiniDockFrameWnd`). Sources and decisions: `docs/validation/fx-bc-ax8.md` section 7.
+
+- **Protocol.** `DESK_OWNED_WINDOW` accepts style `DESK_V3_TOOL` (not with modal, "?", pop-up or no-activate bits).
+  The window has the small caption with Close only and no taskbar button. Its CONFIGURE has the 28-byte form (the
+  frame's place in the owner's client area), sent again when the user ends moving it. A caption double-click sends
+  `DESK_OWNED_CAPTION` (109, empty, desktop to client) instead of maximising.
+- **Toolkit.** `du_tool_open(window, slot, tool_ui, width, height, x, y, title, id)` shows a program-built widget tree
+  in such a window; up to `DU_TOOLS` (4) per window. Its combo lists and tooltips are owned pop-ups of the tool
+  window. The main ui receives `DU_EV_ACTIVATE` with `id` (index 0 Close, 1 window refused or lost, 2 caption
+  double-click) and `DU_EV_CHANGE` after a move (`du_tool_place`). `du_tool_close` closes it without a notification.
+
 ## Limits
 
 - Setup keeps its full-screen design (no desktop).

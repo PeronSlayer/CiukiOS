@@ -1076,6 +1076,8 @@ int desk_modal_target(const struct desktop *, int index);
 int desk_owned_slot(const struct desktop *, int anchor, unsigned n);
 struct desk_box desk_owned_place(const struct desktop *, int index);
 void desk_owned_show(struct desktop *, int index, int show);
+void desk_owned_moved(struct desktop *, int index);   /* fx-bc-ax8: tool window moved: CONFIGURE with its place */
+void desk_owned_caption(struct desktop *, int index); /* fx-bc-ax8: tool window caption double-click */
 /* Windows 98: a click on a window disabled by its modal dialog beeps and
  * flashes the dialog's caption (WM_SETCURSOR HTERROR, FlashWindow). */
 void desk_modal_alert(struct desktop *, int modal);

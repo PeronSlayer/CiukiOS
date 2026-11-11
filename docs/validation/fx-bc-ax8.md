@@ -281,3 +281,87 @@
   endpoint mapper, so the activation path remains open.
 - **Windows binary hive interchange.** Recorded for inventory row XF-5 (CREG SYSTEM.DAT/USER.DAT
   through RegLoadKey/RegSaveKey/RegReplaceKey, REGEDIT4 text).
+
+## 7. Round 3 (2026-11-11, lead request of 10:33)
+
+### AX-2: floating Toolbar and Format Bar
+
+**Sources.**
+
+- Microsoft's MFC WORDPAD sample, `mainfrm.cpp`
+  ([VCSamples](https://github.com/microsoft/VCSamples/blob/master/VC2010Samples/MFC/ole/wordpad/mainfrm.cpp)),
+  the WordPad of Windows 95/98:
+  - `m_wndToolBar.EnableDocking(CBRS_ALIGN_ANY)`: the toolbar docks at any edge;
+  - `m_wndFormatBar.EnableDocking(CBRS_ALIGN_TOP|CBRS_ALIGN_BOTTOM)`: the format bar docks only at the top or the
+    bottom;
+  - `m_wndRulerBar.Create(this, WS_CHILD|WS_VISIBLE|CBRS_TOP|CBRS_HIDE_INPLACE, ID_VIEW_RULER)` with no
+    `EnableDocking`: **the ruler never floats** and never moves; it is not made floatable;
+  - the dock state is kept per document type (`GetDockState`/`SetDockState`).
+- [Docking and Floating Toolbars](https://learn.microsoft.com/en-us/cpp/mfc/docking-and-floating-toolbars): a dockable
+  bar "can be detached, or floated, in its own mini-frame window"; the framework floats a bar "when a user drags a
+  toolbar off its docked location and drops it in a location where docking is not enabled";
+  [CControlBar::EnableDocking](https://learn.microsoft.com/en-us/cpp/mfc/reference/ccontrolbar-class#enabledocking).
+- [Extended window styles](https://learn.microsoft.com/en-us/windows/win32/winmsg/extended-window-styles),
+  `WS_EX_TOOLWINDOW`: a window "intended to be used as a floating toolbar", with a shorter title bar, no taskbar
+  button. [WM_NCLBUTTONDBLCLK](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-nclbuttondblclk): the
+  caption double-click reaches the window; MFC's mini-frame (`CMiniDockFrameWnd`, MFC source `winmini.cpp`/`dockcont.cpp`
+  `CDockContext::ToggleDocking`) docks the bar again on it, and a double-click on a docked bar floats it.
+
+**Decisions.**
+
+- **Desktop.** An owned window (`DESK_OWNED_WINDOW`) may now have style `DESK_V3_TOOL`, never with modal, "?" or
+  pop-up bits. It has the small caption with Close only and no taskbar button (existing compositor rules). Its
+  CONFIGURE has the 28-byte form with the frame's place in the owner's client area, and the desktop sends a committed
+  CONFIGURE again when the user ends moving it (`desk_owned_moved` from `desk_geometry_end`). A caption double-click
+  on it is not a maximise: the desktop sends the new empty `DESK_OWNED_CAPTION` (109, server to client, owned byte
+  set).
+- **Toolkit.** `du_tool_open/close/state/place` (deskui.h) keep up to four persistent tool windows per window, each
+  with the program's own `struct du_ui`. The glue routes the window's input, focus and paint to that tree, and its
+  combo lists and tooltips become owned pop-up windows of the tool window (`popups_sync_view`, the pop-up's
+  `popup_ui`). The main ui hears Close (`DU_EV_ACTIVATE` index 0), a refused or lost window (1), a caption
+  double-click (2) and a move (`DU_EV_CHANGE`).
+- **WordPad.** `band_edge` 4 means floating.
+  - A grip drag that ends away from a dockable edge floats the bar where it was dropped. The pointer keeps its
+    offset, clamped to the floating bar's width. For the Format Bar the left and right edges count as "away".
+  - A press that does not move (SM_CXDRAG, 4 pixels) changes nothing; a double-click on a docked grip floats the bar
+    at its last floating place.
+  - The floating bar is a copy of the bar's controls (same ids) in its own widget tree. Commands, Enter in the font
+    and size boxes, and the Color list (opened in the tool window) run WordPad's own handlers; `wp_refresh` copies
+    text, enabled state, lists and value back to the copy. B/I/U and alignment states paint there too.
+  - Caption double-click, a lost window, or a move onto an edge (the drop zones of `float_dock_edge`) dock the bar
+    again. Close hides it (View menu unchecked), and showing it again floats it at its place. Print Preview hides
+    floating bars as it hides docked ones.
+  - Settings: `toolbar_edge`/`formatbar_edge` 0-4, `*_x`/`*_y` (floating place), `*_dock` (edge to dock again).
+    An older `formatbar_edge` of 2 or 3 loads as the top; a floating bar without its whole place loads docked.
+  - Known differences: the keyboard focus is not handed back to the main window after a pick in a floating bar (the
+    desktop protocol has no client-requested activation), and a floating bar keeps a single row (MFC's
+    `CBRS_SIZE_DYNAMIC` reshaping is not implemented).
+
+**Tests that fail on the old code.**
+
+- `tests/host/desktop/owned_dialogs_test.c` `test_tool_window` (production desktop and libdeskui in one process):
+  own controls, the combo list owned by the tool window and outside it, keyboard pick, a caption drag reported as a
+  new place, a caption double-click that never maximises, Close as a request, `du_tool_close`, and the protocol forms.
+  The old code has no `du_tool_*`, refuses `DESK_V3_TOOL` owned windows and maximises on a caption double-click.
+- `tests/host/desktop/wordpad_test.c` `test_floating_bars` (fake host) and the changed `test_toolbar_docking`
+  (format bar dropped on the right edge stays docked; the old code docked it there).
+- Reviewed frames: `wp-docked-bars` (re-pinned: format bar at the bottom), `wp-floating-bars` (new), and the
+  desktop's `tool-window-list`/`tool-window-moved` captures.
+
+### AX-17: DOS programs in pipelines (not implemented in round 3)
+
+Findings for the next round, from the code:
+
+- **Launch path.** `dosbox` starts a program by typing its command into CiukiDOS's COMMAND.COM
+  (`CIUKI_DOSVM_LAUNCH` arms it, `startup.executable/arguments/directory`), and the shell's return to its prompt is
+  visible as `CIUKI_DOSVM_SHELL_READY` in STATUS. An exit-when-done mode can type `PROG args <IN >OUT`, wait for
+  SHELL_READY after the command, then close the VM.
+- **Exit status.** No interface carries the DOS program's return code (INT 21h 4Dh) out of the VM. The VMM sees the
+  child's INT 21h 4Ch; a STATUS field (new ABI row, one field per line) is needed for ERRORLEVEL.
+- **Desktop.** `DESK_LAUNCH` (v2) carries a title and one argument and no descriptors; its replies are
+  `DESK_TASK_RESULT`. A new form must carry three descriptors and a command line, start `/bin/dosbox` with them as
+  0-2, and report the exit status later (a second TASK_RESULT with the status).
+- **VMM.** `dfv2_ifs` (`src/kernel/vm/dos_unified_ifs.c`) owns the SFT slots of VMM drives (`do_open`, `do_rw`,
+  `do_close`). Two names on a VMM-owned drive, bound at VM creation to the creating process's descriptors 0 and 1,
+  would read and write through the kernel pipe (`channel_pipe_rw`), with EOF as a 0-byte read and a broken pipe as
+  a DOS write fault.

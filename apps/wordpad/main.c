@@ -25,6 +25,7 @@ struct pad_main {
     struct wp_app app; struct du_ui ui; struct du_window window; struct cp_ui printing;
     struct du_job opening; const char *path; char *raw; size_t length; int open_error; char resolved[CN_PATH]; uint64_t open_revision;
     uint64_t links_at; /* next automatic-link check (monotonic seconds; the caret timer wakes the loop) */
+    struct wp_float_host floats;   /* fx-bc-ax8 */
 };
 
 /* A toolkit tx entry disappears only after channel_send succeeds. Until
@@ -164,6 +165,15 @@ static int link_stamp(void *ctx,const char *source,int64_t *mtime)
 }
 
 /* The file named on the command line is read by a worker, so a large document never stalls the window. */
+/* fx-bc-ax8: the floating toolbar and format bar are tool windows owned by WordPad's window (libdeskui du_tool_*). */
+static int float_open(void *ctx, unsigned band, struct du_ui *tool, int width, int height, int x, int y, const char *title)
+{
+    struct pad_main *m = ctx;
+    return du_tool_open(&m->window, band, tool, width, height, x, y, title, band ? W_FBFLOAT : W_TBFLOAT) ? -errno : 0;
+}
+static void float_close(void *ctx, unsigned band) { du_tool_close(&((struct pad_main *)ctx)->window, band); }
+static int float_place(void *ctx, unsigned band, int *x, int *y)
+{ return du_tool_place(&((struct pad_main *)ctx)->window, band, x, y) ? -errno : 0; }
 static void load_argument(void *arg)
 {
     struct pad_main *m = arg;
@@ -233,6 +243,7 @@ int main(int argc, char **argv)
     a->fs = cn_native_fs(); a->draw = wp_fonts(); a->images = &image_ops; a->format_time = strftime; a->print = host_print;
     a->now = host_now; a->quit = host_quit; a->declined = host_declined;
     a->recent = host_recent; a->host = m;a->object_from_file=object_from_file;a->object_operation=object_operation;a->object_catalog=object_catalog;a->link_stamp=link_stamp;
+    m->floats = (struct wp_float_host){float_open, float_close, float_place, m}; a->floats = &m->floats;
     const char *tz = getenv("LANG");
     a->a4 = !tz || strncmp(tz, "en_US", 5) != 0;   /* A4 unless the region says US: the desktop passes the Regional Settings region as LANG (G24) */
     if (wp_attach(a, &m->ui)) { fprintf(stderr, "WordPad: out of memory\n"); wp_detach(a); du_window_destroy(&m->window); free(m); return 1; }
