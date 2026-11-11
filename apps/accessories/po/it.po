@@ -76,7 +76,7 @@ msgctxt "dialog:briefcase-conflict"
 msgid "Use &Copy"
 msgstr "Usa &copia"
 
-#: apps/accessories/briefcase_view.c apps/accessories/dcc_view.c apps/accessories/dialer.c apps/accessories/help_view.c apps/accessories/msconfig_view.c apps/accessories/recorder.c apps/accessories/viewer_view.c
+#: apps/accessories/briefcase_view.c apps/accessories/dcc_view.c apps/accessories/dialer.c apps/accessories/dunsrv_view.c apps/accessories/help_view.c apps/accessories/msconfig_view.c apps/accessories/recorder.c apps/accessories/viewer_view.c
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -853,6 +853,10 @@ msgstr "Informazioni su Orologio"
 msgid "CiukiOS Clock and Calendar - Classic computing, one woof at a time.\nIt shows the local time of the system time zone (Date/Time Properties).\nCode: MIT."
 msgstr "CiukiOS Orologio e calendario - Classic computing, one woof at a time.\nMostra l'ora locale del fuso orario del sistema (Proprietà - Data/ora).\nCodice: MIT."
 
+#: apps/accessories/dcc_main.c apps/accessories/dunsrv_view.c
+msgid "Dial-Up Server"
+msgstr "Server di Accesso remoto"
+
 #: apps/accessories/dcc_main.c apps/accessories/dcc_view.c
 msgid "Direct Cable Connection"
 msgstr "Connessione diretta via cavo"
@@ -898,7 +902,7 @@ msgstr "L'altro computer non ha risposto. Controllare il cavo e verificare che l
 msgid "COM%u is in use by another program or connection. Close it and try again."
 msgstr "COM%u è in uso da un altro programma o da un'altra connessione. Chiudere il programma o la connessione e riprovare."
 
-#: apps/accessories/dcc_model.c
+#: apps/accessories/dcc_model.c apps/accessories/dunsrv_model.c
 #, c-format
 msgid "This computer has no COM%u port."
 msgstr "Questo computer non dispone della porta COM%u."
@@ -1326,6 +1330,186 @@ msgstr "&Componi"
 #: apps/accessories/dialer.c
 msgid "Speed dial"
 msgstr "Selezione rapida"
+
+#: apps/accessories/dunsrv_model.c
+msgid "Default"
+msgstr "Predefinito"
+
+#: apps/accessories/dunsrv_model.c
+msgid "PPP: Internet, Windows NT Server, Windows 98"
+msgstr "PPP: Internet, Windows NT Server, Windows 98"
+
+#: apps/accessories/dunsrv_model.c
+msgid "Windows for Workgroups and Windows NT 3.1"
+msgstr "Windows per Workgroup e Windows NT 3.1"
+
+#: apps/accessories/dunsrv_model.c
+msgid "Idle"
+msgstr "Inattivo"
+
+#: apps/accessories/dunsrv_model.c
+msgid "Monitoring"
+msgstr "In ascolto"
+
+#: apps/accessories/dunsrv_model.c
+msgid "Answering: verifying the caller's password..."
+msgstr "Risposta in corso: verifica della password del chiamante..."
+
+#: apps/accessories/dunsrv_model.c
+#, c-format
+msgid "Connected: caller %u.%u.%u.%u"
+msgstr "Connesso: chiamante %u.%u.%u.%u"
+
+#: apps/accessories/dunsrv_model.c
+msgid "Only an administrator can allow callers to dial in to this computer."
+msgstr "Solo un amministratore può consentire ai chiamanti di connettersi a questo computer."
+
+#: apps/accessories/dunsrv_model.c
+#, c-format
+msgid "COM%u is in use by another connection. Disconnect it first."
+msgstr "COM%u è utilizzata da un'altra connessione. Disconnetterla prima."
+
+#: apps/accessories/dunsrv_model.c
+#, c-format
+msgid "The modem on COM%u does not respond. Check that it is connected and turned on."
+msgstr "Il modem su COM%u non risponde. Verificare che sia collegato e acceso."
+
+#: apps/accessories/dunsrv_model.c
+msgid "Windows for Workgroups and Windows NT 3.1 callers use the NetBEUI RAS protocol, which CiukiOS does not provide. Choose a PPP server type."
+msgstr "I chiamanti Windows per Workgroup e Windows NT 3.1 usano il protocollo NetBEUI RAS, non disponibile in CiukiOS. Scegliere un tipo di server PPP."
+
+#: apps/accessories/dunsrv_model.c
+#, c-format
+msgid "The Dial-Up Server could not start (error %d)."
+msgstr "Impossibile avviare il server di Accesso remoto (errore %d)."
+
+#: apps/accessories/dunsrv_view.c
+msgid "Restarting the server with the new settings..."
+msgstr "Riavvio del server con le nuove impostazioni..."
+
+#: apps/accessories/dunsrv_view.c
+msgid "Password protection: set for this session."
+msgstr "Protezione con password: impostata per questa sessione."
+
+#: apps/accessories/dunsrv_view.c
+msgid "Password protection: type the password with Change Password."
+msgstr "Protezione con password: digitare la password con Cambia password."
+
+#: apps/accessories/dunsrv_view.c
+msgid "Password protection: none."
+msgstr "Protezione con password: nessuna."
+
+#: apps/accessories/dunsrv_view.c
+msgid "Click Change Password and type the password callers must use. Passwords are not saved."
+msgstr "Scegliere Cambia password e digitare la password che i chiamanti devono usare. Le password non vengono salvate."
+
+#: apps/accessories/dunsrv_view.c
+msgid "Another Dial-Up Networking connection is using the modem port. Disconnect it first."
+msgstr "Un'altra connessione di Accesso remoto sta utilizzando la porta del modem. Disconnetterla prima."
+
+#: apps/accessories/dunsrv_view.c
+msgid "The passwords do not match. Type them again."
+msgstr "Le password non corrispondono. Digitarle di nuovo."
+
+#: apps/accessories/dunsrv_view.c
+msgid "Use letters, digits and punctuation only."
+msgstr "Usare solo lettere, cifre e segni di punteggiatura."
+
+#: apps/accessories/dunsrv_view.c
+msgid "Dial-Up Networking Password"
+msgstr "Password di Accesso remoto"
+
+#: apps/accessories/dunsrv_view.c
+msgid "Type the password callers must use (empty: none)."
+msgstr "Digitare la password per i chiamanti (vuota: nessuna)."
+
+#: apps/accessories/dunsrv_view.c
+msgid "&New password:"
+msgstr "&Nuova password:"
+
+#: apps/accessories/dunsrv_view.c
+msgid "&Confirm new password:"
+msgstr "&Conferma nuova password:"
+
+#: apps/accessories/dunsrv_view.c
+msgid "This type needs NetBEUI RAS, which CiukiOS does not provide."
+msgstr "Questo tipo richiede NetBEUI RAS, non disponibile in CiukiOS."
+
+#: apps/accessories/dunsrv_view.c
+msgid "Server Types"
+msgstr "Tipi di server"
+
+#: apps/accessories/dunsrv_view.c
+msgid "Type of Dial-Up Server:"
+msgstr "Tipo di server di Accesso remoto:"
+
+#: apps/accessories/dunsrv_view.c
+msgid "Advanced options:"
+msgstr "Opzioni avanzate:"
+
+#: apps/accessories/dunsrv_view.c
+msgid "Enable software &compression"
+msgstr "Attiva &compressione software"
+
+#: apps/accessories/dunsrv_view.c
+msgid "Require &encrypted password"
+msgstr "Richiedi password &crittografata"
+
+#: apps/accessories/dunsrv_view.c
+msgid "Default answers with PPP, the protocol of every supported caller."
+msgstr "Predefinito risponde con PPP, il protocollo di tutti i chiamanti supportati."
+
+#: apps/accessories/dunsrv_view.c
+msgid "Modem on COM1"
+msgstr "Modem su COM1"
+
+#: apps/accessories/dunsrv_view.c
+msgid "Modem on COM2"
+msgstr "Modem su COM2"
+
+#: apps/accessories/dunsrv_view.c
+msgid "Modem on COM3"
+msgstr "Modem su COM3"
+
+#: apps/accessories/dunsrv_view.c
+msgid "Modem on COM4"
+msgstr "Modem su COM4"
+
+#: apps/accessories/dunsrv_view.c
+msgid "&Modem:"
+msgstr "&Modem:"
+
+#: apps/accessories/dunsrv_view.c
+msgid "&No caller access"
+msgstr "&Nessun accesso ai chiamanti"
+
+#: apps/accessories/dunsrv_view.c
+msgid "&Allow caller access"
+msgstr "&Consenti accesso ai chiamanti"
+
+#: apps/accessories/dunsrv_view.c
+msgid "Change &Password..."
+msgstr "Cambia &password..."
+
+#: apps/accessories/dunsrv_view.c
+msgid "Co&mment:"
+msgstr "Co&mmento:"
+
+#: apps/accessories/dunsrv_view.c
+msgid "Status:"
+msgstr "Stato:"
+
+#: apps/accessories/dunsrv_view.c
+msgid "&Disconnect User"
+msgstr "&Disconnetti utente"
+
+#: apps/accessories/dunsrv_view.c
+msgid "Server &Type..."
+msgstr "&Tipo di server..."
+
+#: apps/accessories/dunsrv_view.c
+msgid "&Apply"
+msgstr "&Applica"
 
 #: apps/accessories/help_hlp.c
 msgid "HLP bitmap"

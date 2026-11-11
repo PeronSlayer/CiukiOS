@@ -262,7 +262,8 @@ int32_t net_socket_call(struct trap_frame *tf)
              * accepts incoming connections (unauthenticated without a host
              * password): administrators only, as for other network changes
              * (Windows XP also requires one to create incoming connections). */
-            if(tf->ebx==CIUKI_DUN_CONNECT && (r.flags&CIUKI_DUN_CABLE_HOST) && !security_device_admin(p)) {
+            /* fx-bc-nw5: the Dial-Up Server accepts incoming calls too. */
+            if(tf->ebx==CIUKI_DUN_CONNECT && (r.flags&(CIUKI_DUN_CABLE_HOST|CIUKI_DUN_ANSWER)) && !security_device_admin(p)) {
                 volatile uint8_t *secret=(void *)&r;for(unsigned i=0;i<sizeof(r);i++)secret[i]=0;return -EPERM;
             }
             struct user_operation output={.process=p};

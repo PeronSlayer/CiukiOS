@@ -5,6 +5,9 @@
  * cable with the Windows "CLIENT"/"CLIENTSERVER" exchange, the host being the
  * PPP server that assigns the guest's address. The tunnel slot (CIUKI_DUN_VPN)
  * is pptp.c. Research: docs/validation/fx-bc-cp.md, fx-net-scope.md.
+ * Dial-Up Server (fx-bc-nw5, CIUKI_DUN_ANSWER): the modem answers incoming
+ * calls and the slot is the PPP server for one caller at a time, back to
+ * monitoring after each call; docs/validation/fx-bc-nw5.md.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "dialup.h"
 #include "pptp.h"
@@ -18,6 +21,8 @@
 #include "netif/ppp/pppos.h"
 #define TX_BYTES 8192u
 #define CABLE (CIUKI_DUN_CABLE_GUEST|CIUKI_DUN_CABLE_HOST)
+/* Roles that run the PPP server and assign the peer's address. */
+#define SERVER (CIUKI_DUN_CABLE_HOST|CIUKI_DUN_ANSWER)
 /* Direct Cable Connection point-to-point addresses (169.254.0.0/16, the
  * Windows automatic private range used for directly cabled computers). */
 #define CABLE_HOST_ADDRESS PP_HTONL(0xa9fe3701u)
@@ -42,7 +47,7 @@ static struct {
     uint8_t tx[TX_BYTES];
     uint8_t early[64];
     unsigned head,used,early_used;
-    bool ready,active,cancel,terminal,route,dns_active;
+    bool ready,active,cancel,terminal,route,dns_active,drop_caller;
     uint64_t activity;
 } dun;
 static void erase(void *v,unsigned n) {volatile uint8_t *p=v;while(n--)*p++=0;}
@@ -84,7 +89,7 @@ static void status_changed(ppp_pcb *pcb,int error,void *context)
         if(dun.status.address && ciuki_sockets_address_lost)ciuki_sockets_address_lost(dun.status.address);
         sys_prot_t f=sys_arch_protect();
         /* A guest hanging up ends a host session normally (OFFLINE). */
-        bool normal=error==PPPERR_USER || ((dun.status.flags&CIUKI_DUN_CABLE_HOST) && error==PPPERR_CONNECT);
+        bool normal=error==PPPERR_USER || ((dun.status.flags&SERVER) && error==PPPERR_CONNECT);
         if(!normal)dun.status.error=error==PPPERR_AUTHFAIL ? -EACCES : -ENETDOWN;
         dun.status.address=dun.status.peer=0;dun.status.dns[0]=dun.status.dns[1]=0;
         dun.terminal=true;sys_arch_unprotect(f);
@@ -104,10 +109,15 @@ static void configure(void *unused)
     (void)unused;
     ciuki_ppp_seed(dun.entropy,sizeof(dun.entropy));erase(dun.entropy,sizeof(dun.entropy));
     dun.ip_output=dun.interface.output;dun.interface.output=observed_ip_output;
-    if(dun.status.flags&CIUKI_DUN_CABLE_HOST) {
-        /* DCC host: PPP server. Any guest user name; the optional host
-         * password is the CHAP/MS-CHAP secret (patch 0011). */
-        ppp_set_auth(dun.pcb,PPPAUTHTYPE_CHAP|PPPAUTHTYPE_MSCHAP|PPPAUTHTYPE_MSCHAP_V2,"",dun.status.password);
+    if(dun.status.flags&SERVER) {
+        /* DCC host and Dial-Up Server: PPP server. Any guest user name; the
+         * optional host password is the CHAP/MS-CHAP secret (patch 0011).
+         * The Dial-Up Server also accepts PAP unless "Require encrypted
+         * password" is set (Windows 98 Server Types dialog); the DCC host
+         * never offers plaintext. */
+        u8_t types=PPPAUTHTYPE_CHAP|PPPAUTHTYPE_MSCHAP|PPPAUTHTYPE_MSCHAP_V2;
+        if((dun.status.flags&CIUKI_DUN_ANSWER) && !(dun.status.flags&CIUKI_DUN_ENCRYPTED_PASSWORD))types|=PPPAUTHTYPE_PAP;
+        ppp_set_auth(dun.pcb,types,"",dun.status.password);
         ppp_set_auth_required(dun.pcb,dun.status.password[0] ? 1 : 0);
         ip4_addr_t ours,his;ip4_addr_set_u32(&ours,CABLE_HOST_ADDRESS);ip4_addr_set_u32(&his,CABLE_GUEST_ADDRESS);
         ppp_set_ipcp_ouraddr(dun.pcb,&ours);ppp_set_ipcp_hisaddr(dun.pcb,&his);
@@ -194,17 +204,41 @@ static int cable_host(void)
     }
     return -ECANCELED;
 }
+/* Dial-Up Server: Unimodem's answer sequence for a data call. The modem is
+ * left in manual answer (S0=0) and the server answers a RING with ATA, as
+ * Windows does for a TAPI line opened for incoming calls (Hayes AT command
+ * set: E0 V1, S0, RING result, A, CONNECT). A modem that does not answer
+ * the initialisation is a configuration error, not a failed call. */
+static int answer(void)
+{
+    if(command("ATE0V1\r",false) || command("ATS0=0\r",false))return live() ? -ENODEV : -ECANCELED;
+    char line[96];unsigned at=0;
+    while(live() && !__atomic_load_n(&dun.drop_caller,__ATOMIC_ACQUIRE)) {
+        uint8_t byte;int n=com_transfer(dun.status.port,dun.lease,&byte,1,false);
+        if(n<0 && n!=-EAGAIN)return n;
+        if(n<=0) {cu_sleep(20);continue;}
+        if(byte=='\r' || byte=='\n') {
+            line[at]=0;at=0;
+            if(!strcmp(line,"RING"))return command("ATA\r",true);
+        } else if(at<sizeof(line)-1)line[at++]=(char)byte;
+        else at=0;
+    }
+    return live() ? -EAGAIN : -ECANCELED;
+}
 static int start(void)
 {
     int e=entropy_get(dun.entropy,sizeof(dun.entropy));if(e)return e;
-    e=com_lease_open(dun.status.port,CIUKI_COM_OWNER_NATIVE,0x505050u,&dun.lease,NULL);if(e)return e;
-    struct ciuki_com_line line={.version=1,.size=sizeof(line),.baud=dun.status.baud,.data_bits=8,.stop_bits=1,.rx_trigger=1};
-    e=com_control(dun.status.port,dun.lease,COM_SET_LINE,&line,sizeof(line),true);
+    if(!dun.lease) {
+        e=com_lease_open(dun.status.port,CIUKI_COM_OWNER_NATIVE,0x505050u,&dun.lease,NULL);if(e)return e;
+        struct ciuki_com_line line={.version=1,.size=sizeof(line),.baud=dun.status.baud,.data_bits=8,.stop_bits=1,.rx_trigger=1};
+        e=com_control(dun.status.port,dun.lease,COM_SET_LINE,&line,sizeof(line),true);
+    }
     struct ciuki_com_modem modem={.version=1,.size=sizeof(modem),.outputs=CIUKI_COM_DTR|CIUKI_COM_RTS|CIUKI_COM_RTS_CTS};
     if(!e)e=com_control(dun.status.port,dun.lease,COM_SET_MODEM,&modem,sizeof(modem),true);
     dun.early_used=0;
     if(!e && (dun.status.flags&CIUKI_DUN_CABLE_GUEST))e=cable_guest();
     else if(!e && (dun.status.flags&CIUKI_DUN_CABLE_HOST))e=cable_host();
+    else if(!e && (dun.status.flags&CIUKI_DUN_ANSWER))e=answer();
     else if(!e && !(dun.status.flags&CIUKI_DUN_DIRECT)) {
         e=command("ATE0V1\r",false);
         char dial[72];unsigned at=0;memcpy(dial,"ATDT",4);at=4;
@@ -216,7 +250,7 @@ static int start(void)
     if(!dun.pcb)return -ENOMEM;
     e=tcpip_callback_wait(configure,NULL);if(e)return -ENOMEM;
     sys_prot_t f=sys_arch_protect();dun.status.state=CIUKI_DUN_NEGOTIATING;sys_arch_unprotect(f);
-    if(dun.status.flags&CIUKI_DUN_CABLE_HOST) {
+    if(dun.status.flags&SERVER) {
         if(pppapi_listen(dun.pcb)!=ERR_OK)return -EIO;
         if(dun.early_used && pppos_input_tcpip(dun.pcb,dun.early,(int)dun.early_used)!=ERR_OK)return -ENOBUFS;
         dun.early_used=0;return 0;
@@ -230,11 +264,15 @@ static void run(void *unused)
         sys_arch_sem_wait(&dun.wake,0);
         sys_prot_t f=sys_arch_protect();bool active=dun.active;sys_arch_unprotect(f);
         if(!active)continue;
-        int error=start();uint64_t end=cu_now()+45000;
+        int error;bool again;
+        do {
+        __atomic_store_n(&dun.drop_caller,false,__ATOMIC_RELEASE);
+        error=start();uint64_t end=cu_now()+45000;
         while(!error && live()) {
             f=sys_arch_protect();bool terminal=dun.terminal;unsigned n=dun.used;
             unsigned head=dun.head;uint32_t state=dun.status.state;uint64_t activity=dun.activity;sys_arch_unprotect(f);
             if(terminal)break;
+            if(__atomic_load_n(&dun.drop_caller,__ATOMIC_ACQUIRE))break; /* Disconnect User */
             if(state!=CIUKI_DUN_CONNECTED && cu_now()>end) {error=-ETIMEDOUT;break;}
             if(state==CIUKI_DUN_CONNECTED && dun.status.idle_seconds && cu_now()-activity>1000ull*dun.status.idle_seconds)break;
             if(n) {
@@ -270,6 +308,22 @@ static void run(void *unused)
             }
             dun.pcb=NULL;
         }
+        /* Dial-Up Server: a call that ended (caller hang-up, lost carrier,
+         * refused password, failed negotiation, Disconnect User) is not the
+         * end of the server: hang up and monitor the line again. */
+        again=(dun.status.flags&CIUKI_DUN_ANSWER) && live() && error!=-ENODEV && error!=-ENOMEM && error!=-ENOBUFS &&
+              (error==0 || error==-EIO || error==-ENETDOWN || error==-ETIMEDOUT || error==-EAGAIN || error==-EBUSY || error==-EACCES);
+        if(again) {
+            struct ciuki_com_modem m={.version=1,.size=sizeof(m)};
+            (void)com_control(dun.status.port,dun.lease,COM_SET_MODEM,&m,sizeof(m),true); /* DTR drop: AT&D2 hang-up */
+            cu_sleep(1000);
+            uint8_t drain[64];while(com_transfer(dun.status.port,dun.lease,drain,sizeof(drain),false)>0) {}
+            sys_prot_t f2=sys_arch_protect();
+            dun.status.state=CIUKI_DUN_DIALING;dun.status.error=0;dun.status.address=dun.status.peer=0;
+            dun.status.received=dun.status.transmitted=0;dun.head=dun.used=0;dun.terminal=false;
+            sys_arch_unprotect(f2);
+        }
+        } while(again);
         if(dun.lease) {
             struct ciuki_com_modem m={.version=1,.size=sizeof(m)};
             (void)com_control(dun.status.port,dun.lease,COM_SET_MODEM,&m,sizeof(m),true);
@@ -277,6 +331,8 @@ static void run(void *unused)
         }
         /* Release the credential only after the worker and core stop using it. */
         sys_mutex_lock(&dun.control);
+        /* No caller access: stopping the Dial-Up Server is a normal end. */
+        if(error==-ECANCELED && (dun.status.flags&CIUKI_DUN_ANSWER) && __atomic_load_n(&dun.cancel,__ATOMIC_ACQUIRE))error=0;
         if(error)dun.status.error=error;
         dun.status.state=dun.status.error ? CIUKI_DUN_FAILED : CIUKI_DUN_OFFLINE;
         dun.status.address=dun.status.peer=0;dun.status.dns[0]=dun.status.dns[1]=0;
@@ -311,12 +367,13 @@ int net_dialup_control(unsigned op,struct ciuki_dialup *r,struct security_subjec
     else if(op!=CIUKI_DUN_GET && r->generation!=dun.status.generation)e=-EAGAIN;
     else if(op==CIUKI_DUN_CONNECT) {
         if(dun.active)e=-EBUSY;
-        else if(r->port>=CIUKI_COM_MAX || !r->baud || r->baud>115200 || r->flags&~(15u|CABLE) || r->idle_seconds>86400 ||
+        else if(r->port>=CIUKI_COM_MAX || !r->baud || r->baud>115200 || r->flags&~(15u|CABLE|CIUKI_DUN_ANSWER) || r->idle_seconds>86400 ||
             (r->flags&CABLE)==CABLE || ((r->flags&CABLE) && (r->flags&(CIUKI_DUN_DIRECT|CIUKI_DUN_DEFAULT_ROUTE|CIUKI_DUN_ENCRYPT_DATA))) ||
+            ((r->flags&CIUKI_DUN_ANSWER) && (r->flags&(CABLE|CIUKI_DUN_DIRECT|CIUKI_DUN_DEFAULT_ROUTE|CIUKI_DUN_ENCRYPT_DATA))) ||
             !memchr(r->phone,0,sizeof(r->phone)) || !memchr(r->user,0,sizeof(r->user)) || !memchr(r->password,0,sizeof(r->password)))e=-EINVAL;
         else {
             for(const char *p=r->phone;*p;p++)if(!strchr("0123456789*#,+WwTtPp()- ",*p))e=-EINVAL;
-            if(!(r->flags&(CIUKI_DUN_DIRECT|CABLE)) && !r->phone[0])e=-EINVAL;
+            if(!(r->flags&(CIUKI_DUN_DIRECT|CABLE|CIUKI_DUN_ANSWER)) && !r->phone[0])e=-EINVAL;
             if(!e)e=security_subject_get(subject);
             if(!e) {
                 if(!dun.worker)dun.worker=sys_thread_new("dialup",run,NULL,32768,0);
@@ -331,6 +388,10 @@ int net_dialup_control(unsigned op,struct ciuki_dialup *r,struct security_subjec
                 }
             }
         }
+    } else if(op==CIUKI_DUN_DISCONNECT && (r->flags&CIUKI_DUN_CALLER)) {
+        /* Disconnect User: only a connected Dial-Up Server call ends. */
+        if(!dun.active || !(dun.status.flags&CIUKI_DUN_ANSWER))e=-EINVAL;
+        else {__atomic_store_n(&dun.drop_caller,true,__ATOMIC_RELEASE);sys_sem_signal(&dun.wake);}
     } else if(op==CIUKI_DUN_DISCONNECT) {__atomic_store_n(&dun.cancel,true,__ATOMIC_RELEASE);sys_sem_signal(&dun.wake);}
     if(!e) {sys_prot_t f=sys_arch_protect();
         if(!dun.active && (dun.owner_uid!=c->uid || dun.owner_session!=c->session_id))

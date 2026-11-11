@@ -61,7 +61,7 @@ msgstr "Impostazioni di Controllo puntatore"
 msgid "Settings for Magnifier"
 msgstr "Impostazioni di Lente di ingrandimento"
 
-#: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/driver_pack_ui.c apps/control/fonts.c apps/control/hardware.inc apps/control/regional.inc apps/control/setup_ui.inc apps/control/users.inc
+#: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/driver_pack_ui.c apps/control/fonts.c apps/control/hardware.inc apps/control/internet.inc apps/control/regional.inc apps/control/setup_ui.inc apps/control/users.inc
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -501,7 +501,7 @@ msgstr "L'immagine è stata modificata."
 msgid "The account was turned on or off."
 msgstr "L'account è stato attivato o disattivato."
 
-#: apps/control/accounts.inc apps/control/app.c apps/control/fonts.c apps/control/hardware.inc apps/control/setup_ui.inc
+#: apps/control/accounts.inc apps/control/app.c apps/control/fonts.c apps/control/game_properties.inc apps/control/hardware.inc apps/control/setup_ui.inc
 msgid "You must be an administrator to change this setting."
 msgstr "Per modificare questa impostazione è necessario essere amministratori."
 
@@ -807,7 +807,7 @@ msgstr "Installazione applicazioni"
 msgid "Game controllers"
 msgstr "Periferiche di gioco"
 
-#: apps/control/app.c apps/control/multimedia.inc
+#: apps/control/app.c apps/control/internet.inc apps/control/multimedia.inc
 msgid "Multimedia"
 msgstr "Multimedia"
 
@@ -5450,6 +5450,178 @@ msgid "Driver name:"
 msgstr "Nome del driver:"
 
 #: apps/control/internet.inc
+msgid "Changes are pending. Choose Apply to save."
+msgstr "Modifiche in sospeso. Scegliere Applica per salvarle."
+
+#: apps/control/internet.inc
+msgid "Enter colors as #rrggbb, for example #0000ff."
+msgstr "Immettere i colori nel formato #rrggbb, ad esempio #0000ff."
+
+#: apps/control/internet.inc
+msgid "Colors"
+msgstr "Colori"
+
+#: apps/control/internet.inc
+msgid "Colors used for pages that do not specify their own."
+msgstr "Colori usati per le pagine che non specificano i propri."
+
+#: apps/control/internet.inc
+msgid "Use &Windows colors"
+msgstr "Usa colori di &Windows"
+
+#: apps/control/internet.inc
+msgid "Use &hover color"
+msgstr "Usa colore di &selezione"
+
+#: apps/control/internet.inc
+msgid "&Text:"
+msgstr "&Testo:"
+
+#: apps/control/internet.inc
+msgid "&Background:"
+msgstr "S&fondo:"
+
+#: apps/control/internet.inc
+msgid "&Visited links:"
+msgstr "Collegamenti &visitati:"
+
+#: apps/control/internet.inc
+msgid "&Unvisited links:"
+msgstr "Collegamenti &non visitati:"
+
+#: apps/control/internet.inc
+msgid "Hover:"
+msgstr "Selezione:"
+
+#: apps/control/internet.inc
+msgid "Sans-serif"
+msgstr "Sans serif"
+
+#: apps/control/internet.inc
+msgid "Serif"
+msgstr "Serif"
+
+#: apps/control/internet.inc
+msgid "Smallest"
+msgstr "Molto piccolo"
+
+#: apps/control/internet.inc
+msgid "Smaller"
+msgstr "Piccolo"
+
+#: apps/control/internet.inc
+msgid "Medium"
+msgstr "Medio"
+
+#: apps/control/internet.inc
+msgid "Larger"
+msgstr "Grande"
+
+#: apps/control/internet.inc
+msgid "Largest"
+msgstr "Molto grande"
+
+#: apps/control/internet.inc
+msgid "Fonts"
+msgstr "Tipi di carattere"
+
+#: apps/control/internet.inc
+msgid "Fonts used for pages that do not specify their own."
+msgstr "Tipi di carattere usati per le pagine che non specificano i propri."
+
+#: apps/control/internet.inc
+msgid "&Web page font:"
+msgstr "Carattere pagina &Web:"
+
+#: apps/control/internet.inc
+msgid "Text &size:"
+msgstr "Dimensioni &testo:"
+
+#: apps/control/internet.inc
+msgid "The language list is too long."
+msgstr "L'elenco delle lingue è troppo lungo."
+
+#: apps/control/internet.inc
+msgid "Use language tags such as it-IT, en-US or fr, separated by commas."
+msgstr "Usare codici di lingua come it-IT, en-US o fr, separati da virgole."
+
+#: apps/control/internet.inc
+msgid "Language Preference"
+msgstr "Preferenze lingua"
+
+#: apps/control/internet.inc
+msgid "Some Web sites offer content in several languages. List the languages you prefer, most preferred first."
+msgstr "Alcuni siti Web offrono contenuti in più lingue. Elencare le lingue preferite, a partire dalla preferita."
+
+#: apps/control/internet.inc
+msgid "&Languages (for example it-IT, en-US):"
+msgstr "&Lingue (ad esempio it-IT, en-US):"
+
+#: apps/control/internet.inc
+msgid "The style sheet path is too long."
+msgstr "Il percorso del foglio di stile è troppo lungo."
+
+#: apps/control/internet.inc
+msgid "Type the style sheet's full path, for example /Documents/my.css."
+msgstr "Digitare il percorso completo del foglio di stile, ad esempio /Documents/my.css."
+
+#: apps/control/internet.inc
+msgid "Accessibility"
+msgstr "Accesso facilitato"
+
+#: apps/control/internet.inc
+msgid "Formatting"
+msgstr "Formattazione"
+
+#: apps/control/internet.inc
+msgid "Ignore &colors specified on Web pages"
+msgstr "Ignora i &colori specificati nelle pagine Web"
+
+#: apps/control/internet.inc
+msgid "Ignore &font styles specified on Web pages"
+msgstr "Ignora gli stili dei &caratteri specificati nelle pagine Web"
+
+#: apps/control/internet.inc
+msgid "Ignore font si&zes specified on Web pages"
+msgstr "Ignora le &dimensioni dei caratteri specificate nelle pagine Web"
+
+#: apps/control/internet.inc
+msgid "Format documents using my &style sheet"
+msgstr "Formatta i documenti con il mio &foglio di stile"
+
+#: apps/control/internet.inc
+msgid "Check the Secure proxy address, its port and the exceptions."
+msgstr "Controllare l'indirizzo del proxy Protetto, la porta e le eccezioni."
+
+#: apps/control/internet.inc
+msgid "Proxy Settings"
+msgstr "Impostazioni proxy"
+
+#: apps/control/internet.inc
+msgid "Servers: HTTP uses the proxy on the General page."
+msgstr "Server: HTTP usa il proxy della scheda Generale."
+
+#: apps/control/internet.inc
+msgid "&Use the same proxy server for all protocols"
+msgstr "&Usa lo stesso server proxy per tutti i protocolli"
+
+#: apps/control/internet.inc
+msgid "&Secure:"
+msgstr "&Protetto:"
+
+#: apps/control/internet.inc
+msgid "Do not use proxy server for addresses beginning with:"
+msgstr "Non usare il server proxy per gli indirizzi che iniziano con:"
+
+#: apps/control/internet.inc
+msgid "Use semicolons ( ; ) to separate entries; * matches any text."
+msgstr "Separare le voci con punti e virgola ( ; ); * corrisponde a qualsiasi testo."
+
+#: apps/control/internet.inc
+msgid "<local> bypasses the proxy for names without a dot."
+msgstr "<local> esclude dal proxy i nomi senza punto."
+
+#: apps/control/internet.inc
 msgid "Security changes are pending. Choose Apply to save."
 msgstr "Modifiche di protezione in sospeso. Scegliere Applica per salvarle."
 
@@ -5482,12 +5654,48 @@ msgid "Enable an action for each zone. Restricted sites take precedence."
 msgstr "Attivare un'azione per ciascuna area. I siti con restrizioni hanno la precedenza."
 
 #: apps/control/internet.inc
-msgid "Cookies      Submit forms      Downloads"
-msgstr "Cookie       Invio moduli      Download"
+msgid "Cookies"
+msgstr "Cookie"
+
+#: apps/control/internet.inc
+msgid "Submit forms"
+msgstr "Invio moduli"
+
+#: apps/control/internet.inc
+msgid "Downloads"
+msgstr "Download"
+
+#: apps/control/internet.inc
+msgid "Logon"
+msgstr "Accesso"
 
 #: apps/control/internet.inc
 msgid "Allow"
 msgstr "Consenti"
+
+#: apps/control/internet.inc
+msgid "Prompt"
+msgstr "Chiedi"
+
+#: apps/control/internet.inc
+msgid "High"
+msgstr "Alta"
+
+#: apps/control/internet.inc
+msgid "Medium-low"
+msgstr "Medio-bassa"
+
+#: apps/control/internet.inc
+msgid "Low"
+msgstr "Bassa"
+
+#: apps/control/internet.inc
+msgid "Reset zone:"
+msgstr "Reimposta area:"
+
+#: apps/control/internet.inc
+msgid "&Reset"
+msgstr "&Reimposta"
 
 #: apps/control/internet.inc
 msgid "Enter exact approved host names separated by semicolons."
@@ -5557,9 +5765,21 @@ msgstr "Programmi"
 msgid "Content"
 msgstr "Contenuto"
 
+#: apps/control/internet.inc apps/control/power.inc
+msgid "Advanced"
+msgstr "Avanzate"
+
 #: apps/control/internet.inc
 msgid "Home page (http, https, file or about)"
 msgstr "Pagina iniziale (http, https, file o about)"
+
+#: apps/control/internet.inc
+msgid "Use &Default"
+msgstr "Pagina &predefinita"
+
+#: apps/control/internet.inc
+msgid "Use &Blank"
+msgstr "Pagina &vuota"
 
 #: apps/control/internet.inc
 msgid "Proxy host (blank connects directly), port"
@@ -5568,6 +5788,22 @@ msgstr "Host proxy (vuoto per la connessione diretta), porta"
 #: apps/control/internet.inc
 msgid "Memory cache (0 to 16 MiB)"
 msgstr "Cache in memoria (da 0 a 16 MiB)"
+
+#: apps/control/internet.inc
+msgid "C&olors..."
+msgstr "C&olori..."
+
+#: apps/control/internet.inc
+msgid "Fo&nts..."
+msgstr "&Caratteri..."
+
+#: apps/control/internet.inc
+msgid "&Languages..."
+msgstr "&Lingue..."
+
+#: apps/control/internet.inc
+msgid "Acc&essibility..."
+msgstr "Accesso &facilitato..."
 
 #: apps/control/internet.inc
 msgid "Default search page (http or https)"
@@ -5634,6 +5870,10 @@ msgid "Dial-Up Networking..."
 msgstr "Accesso remoto..."
 
 #: apps/control/internet.inc
+msgid "LAN &Settings..."
+msgstr "Impostazioni &LAN..."
+
+#: apps/control/internet.inc
 msgid "Web browser: NetSurf"
 msgstr "Browser Web: NetSurf"
 
@@ -5678,12 +5918,56 @@ msgid "Custom rating services (.rat)..."
 msgstr "Servizi di classificazione personalizzati (.rat)..."
 
 #: apps/control/internet.inc
+msgid "Show &pictures"
+msgstr "Mostra &immagini"
+
+#: apps/control/internet.inc
+msgid "Play &animations"
+msgstr "Riproduci &animazioni"
+
+#: apps/control/internet.inc
+msgid "Browsing"
+msgstr "Esplorazione"
+
+#: apps/control/internet.inc
+msgid "&Underline links:"
+msgstr "&Sottolinea collegamenti:"
+
+#: apps/control/internet.inc
+msgid "Always"
+msgstr "Sempre"
+
+#: apps/control/internet.inc
+msgid "Never"
+msgstr "Mai"
+
+#: apps/control/internet.inc
+msgid "Hover"
+msgstr "Al passaggio del mouse"
+
+#: apps/control/internet.inc
+msgid "Search from the Address &bar"
+msgstr "Cerca dalla &barra degli indirizzi"
+
+#: apps/control/internet.inc
+msgid "Printing"
+msgstr "Stampa"
+
+#: apps/control/internet.inc
+msgid "Print background colors and &images"
+msgstr "Stampa colori e &immagini di sfondo"
+
+#: apps/control/internet.inc
 msgid "Saved settings apply to new browser windows."
 msgstr "Le impostazioni salvate si applicano alle nuove finestre del browser."
 
 #: apps/control/internet.inc
 msgid "Enter valid Internet settings before changing pages."
 msgstr "Immettere impostazioni Internet valide prima di cambiare pagina."
+
+#: apps/control/internet.inc
+msgid "Enter valid Internet settings first."
+msgstr "Immettere prima impostazioni Internet valide."
 
 #: apps/control/internet.inc
 msgid "History could not be cleared."
@@ -6591,10 +6875,6 @@ msgstr "Allarmi"
 #: apps/control/power.inc
 msgid "Power Meter"
 msgstr "Misuratore alimentazione"
-
-#: apps/control/power.inc
-msgid "Advanced"
-msgstr "Avanzate"
 
 #: apps/control/power.inc
 msgctxt "power tab"

@@ -386,6 +386,9 @@ static void refusal_tests(void)
     memcpy(user+8192,&cable,sizeof(cable));
     security_fixture_identity(&client,1001,1,false,0);
     CHECK(call(CIUKI_SYS_NETCTL,CIUKI_DUN_CONNECT,8192,sizeof(cable),0)==-EPERM);
+    /* fx-bc-nw5: the Dial-Up Server answers incoming calls: administrators only. */
+    cable.flags=CIUKI_DUN_ANSWER;memcpy(user+8192,&cable,sizeof(cable));
+    CHECK(call(CIUKI_SYS_NETCTL,CIUKI_DUN_CONNECT,8192,sizeof(cable),0)==-EPERM);
     cable.flags=CIUKI_DUN_CABLE_GUEST;memcpy(user+8192,&cable,sizeof(cable));
     CHECK(call(CIUKI_SYS_NETCTL,CIUKI_DUN_CONNECT,8192,sizeof(cable),0)==-ENODEV);
     cable.flags=CIUKI_DUN_CABLE_HOST;memcpy(user+8192,&cable,sizeof(cable));
@@ -393,6 +396,8 @@ static void refusal_tests(void)
     security_fixture_identity(&client,1000,1,true,0);
     CHECK(call(CIUKI_SYS_NETCTL,CIUKI_NETCTL_SET,0,0,0)==-EINVAL); /* administrator reaches the bounds */
     CHECK(call(CIUKI_SYS_NETCTL,CIUKI_DUN_CONNECT,8192,sizeof(cable),0)==-ENODEV); /* administrator may host */
+    cable.flags=CIUKI_DUN_ANSWER;memcpy(user+8192,&cable,sizeof(cable));
+    CHECK(call(CIUKI_SYS_NETCTL,CIUKI_DUN_CONNECT,8192,sizeof(cable),0)==-ENODEV); /* and answer calls */
     struct ciuki_pollfd entries[3]={{-1,POLLIN,7},{127,POLLIN,7},{127,POLLOUT,7}};
     CHECK(net_poll(&client,entries,3,0,NULL)==2 && !entries[0].revents && entries[1].revents==POLLNVAL);
     entries[0].events=0x200;CHECK(net_poll(&client,entries,1,0,NULL)==-EINVAL);

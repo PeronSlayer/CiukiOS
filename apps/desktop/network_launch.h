@@ -25,6 +25,8 @@ static inline int desk_files_network_launch(const char *program,const char *argu
     }
     if (!strcmp(program,"netshare")) return !strncmp(argument,"folder:",7) &&
         (argument[7]=='/' && !argument[8] ? 1 : desk_network_local_path(argument+7));
+    /* fx-bc-nw5: Connections > Dial-Up Server opens the server window. */
+    if (!strcmp(program,"dcc")) return !strcmp(argument,"--dial-up-server");
     if (!strcmp(program,"serial")) {
         size_t n=strlen(argument);
         return n>8 && !strcmp(argument+n-8,".cserial") && desk_network_local_path(argument);

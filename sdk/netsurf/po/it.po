@@ -46,6 +46,14 @@ msgid "Unable to prepare the new window."
 msgstr "Impossibile preparare la nuova finestra."
 
 #: sdk/netsurf/port/chrome.c
+msgid "The named browser window could not be reached."
+msgstr "Impossibile raggiungere la finestra del browser indicata."
+
+#: sdk/netsurf/port/chrome.c
+msgid "The page opened in another browser window."
+msgstr "La pagina è stata aperta in un'altra finestra del browser."
+
+#: sdk/netsurf/port/chrome.c
 msgid "Pop-up blocked. Choose Allow pop-up to open it."
 msgstr "Popup bloccato. Scegliere Consenti popup per aprirlo."
 
@@ -328,13 +336,17 @@ msgstr "Schema di reindirizzamento HTTP non supportato."
 msgid "HTTPS redirect to an insecure connection was refused."
 msgstr "Il reindirizzamento da HTTPS a una connessione non protetta è stato rifiutato."
 
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Your security settings for this zone do not allow logging on to this site (Anonymous logon)."
+msgstr "Le impostazioni di protezione di quest'area non consentono l'accesso a questo sito (accesso anonimo)."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "The server requires a logon method that is not supported (only Basic, Digest and NTLM are)."
+msgstr "Il server richiede un metodo di accesso non supportato (sono supportati solo Basic, Digest e NTLM)."
+
 #: sdk/netsurf/port/fetch_ciuki.c sdk/netsurf/port/net.c
 msgid "Proxy authentication required. Enter credentials and retry."
 msgstr "Il proxy richiede l'autenticazione. Immettere le credenziali e riprovare."
-
-#: sdk/netsurf/port/fetch_ciuki.c
-msgid "Origin authentication is unsupported."
-msgstr "L'autenticazione richiesta dal sito non è supportata."
 
 #: sdk/netsurf/port/fetch_ciuki.c
 msgid "The server returned an unsuccessful HTTP status."
@@ -592,6 +604,10 @@ msgstr "Connessione di rete non riuscita."
 #: sdk/netsurf/port/net.c
 msgid "Monotonic system clock is unavailable."
 msgstr "L'orologio monotono del sistema non è disponibile."
+
+#: sdk/netsurf/port/net.c
+msgid "The server closed the connection during NTLM authentication."
+msgstr "Il server ha chiuso la connessione durante l'autenticazione NTLM."
 
 #: sdk/netsurf/port/net.c
 msgid "Invalid proxy CONNECT request."

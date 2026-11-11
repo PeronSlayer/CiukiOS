@@ -21,6 +21,8 @@ struct fbtk_bitmap;
 #include "budget.h"
 #include "printing.h"
 #include "print_layout.h"
+/* Harnesses without chrome.c print backgrounds, the earlier behaviour. */
+__attribute__((weak)) bool ciuki_print_backgrounds(void) { return true; }
 
 static unsigned paper(unsigned w,unsigned h)
 { return w==612 && h==792?2:w==612 && h==1008?3:w==595 && h==842?26:0; }
@@ -102,7 +104,9 @@ int ciuki_print_render(void *context,FILE *f,unsigned driver,const struct cp_pag
     if(driver==CP_POSTSCRIPT)fprintf(f,"%%!PS-Adobe-3.0\n<< /PageSize [%u %u] >> setpagedevice\n",w,h);
     else fputs("\033E",f);
     struct rect clip={0,0,(int)pw,(int)ph};
-    struct redraw_context ctx={.interactive=false,.background_images=true,.plot=&fb_plotters};
+    /* fx-bc-nw5: Advanced > Printing > Print background colors and images
+     * (chrome.c; netsurf/desktop/print.c uses remove_backgrounds the same way). */
+    struct redraw_context ctx={.interactive=false,.background_images=ciuki_print_backgrounds(),.plot=&fb_plotters};
     unsigned number=0;
     for(int offset=0;offset<total;) {
         number++;

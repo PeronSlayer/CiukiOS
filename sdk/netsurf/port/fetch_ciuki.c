@@ -30,6 +30,8 @@ struct ciuki_fetch {
     const char *error;
     fetch_msg_type terminal;
     size_t delivered; /* decoded body bytes handed to the core (f6-18 observer) */
+    char realm[256];  /* fx-bc-nw5: FETCH_AUTH protection space */
+    bool logon;       /* the security zone lets this site ask for a logon */
 };
 /* Host harnesses link the fetcher without chrome.c: silent defaults. */
 __attribute__((weak)) void ciuki_test_fetch_observe(const char *url,unsigned status,size_t bytes,int tls_error,const char *error)
@@ -148,7 +150,18 @@ static bool http_event(void *context,enum ciuki_http_event e,const void *bytes,s
             if(f->error){ciuki_net_failure(f->job,f->error);f->error=f->job->error;}
             return false;
         }
-        if(p->status==401 || p->status==407){ciuki_net_failure(f->job,p->status==407?_("Proxy authentication required. Enter credentials and retry."):_("Origin authentication is unsupported."));f->error=f->job->error;return false;}
+        if(p->status==401) {
+            /* fx-bc-nw5: the job already answered with the stored
+             * credentials (net.c); a final 401 asks the core to prompt, as
+             * the upstream curl fetcher does (FETCH_AUTH with the realm). */
+            const char *refused=!f->logon?_("Your security settings for this zone do not allow logging on to this site (Anonymous logon)."):
+                !ciuki_net_auth_supported(f->job)?_("The server requires a logon method that is not supported (only Basic, Digest and NTLM are)."):NULL;
+            if(refused) { ciuki_net_failure(f->job,refused);f->error=f->job->error;return false; }
+            const char *realm=ciuki_net_auth_realm(f->job);
+            snprintf(f->realm,sizeof(f->realm),"%s",realm?realm:f->job->host);
+            f->terminal=FETCH_AUTH;return false;
+        }
+        if(p->status==407){ciuki_net_failure(f->job,_("Proxy authentication required. Enter credentials and retry."));f->error=f->job->error;return false;}
         if(f->only_2xx && (p->status<200 || p->status>299)){ciuki_net_failure(f->job,_("The server returned an unsuccessful HTTP status."));f->error=f->job->error;return false;}
         if(f->advisor.enabled && !f->advisor.html && !ciuki_advisor_finish(&f->advisor,nsurl_access(f->url))) {
             ciuki_net_failure(f->job,_("Content Advisor refused this unrated resource."));f->error=f->job->error;return false;
@@ -221,9 +234,21 @@ static void *setup(struct fetch *parent,nsurl *url,bool only_2xx,bool downgrade,
         }
         fresh_headers[used]=NULL;r.headers=fresh_headers;
     }
-    if(nsoption_bool(http_proxy) && !(options->bypass_local && internet_zone(options,host?lwc_string_data(host):"")==1)) {
+    const char *proxy_target=host?lwc_string_data(host):"";
+    if(nsoption_bool(http_proxy) && !(options->bypass_local && internet_zone(options,proxy_target)==1) &&
+       !internet_proxy_exception(options,proxy_target)) {
         r.proxy_host=nsoption_charp(http_proxy_host);r.proxy_port=nsoption_int(http_proxy_port);
-        if(!ciuki_proxy_basic(proxy_auth,sizeof(proxy_auth),options->proxy_user,options->proxy_password))r.proxy_auth=proxy_auth;
+        /* fx-bc-nw5: LAN Settings > Advanced. Without "Use the same proxy
+         * server for all protocols", HTTPS uses the Secure entry, and a
+         * blank Secure entry connects directly (IE 5 behaviour). The stored
+         * credentials belong to the main proxy only (Proxy.cfg). */
+        if(r.tls && !options->same_proxy) {
+            if(!options->secure_proxy[0])r.proxy_host=NULL;
+            else { r.proxy_host=options->secure_proxy;r.proxy_port=options->secure_port?options->secure_port:options->port; }
+        }
+        if(r.proxy_host && !strcmp(r.proxy_host,options->proxy) && r.proxy_port==options->port &&
+           !ciuki_proxy_basic(proxy_auth,sizeof(proxy_auth),options->proxy_user,options->proxy_password))r.proxy_auth=proxy_auth;
+        if(!r.proxy_host)r.proxy_port=0;
     }
     r.port=r.tls?443:80;r.host=host?lwc_string_data(host):"";
     if(port){
@@ -240,6 +265,13 @@ static void *setup(struct fetch *parent,nsurl *url,bool only_2xx,bool downgrade,
     if(nsurl_has_component(url,NSURL_CREDENTIALS))f->error=_("HTTP URL credentials are unsupported.");
     else if(strlen(nsurl_access(url))>CIUKI_HTTP_URL)f->error=_("HTTP URL exceeds 4 KiB.");
     else if(nsurl_get(url,NSURL_PATH|NSURL_QUERY,&target,&length)!=NSERROR_OK)f->error=_("Unable to allocate HTTP request URL.");
+    /* fx-bc-nw5: stored origin credentials for this URL's protection space
+     * (urldb, filled by the core's about:query/auth form), unless the
+     * zone's User Authentication setting is Anonymous logon. */
+    f->logon=internet_logon_allowed(options,r.host);
+    if(!f->error && f->logon)r.auth=urldb_get_auth_details(url,NULL);
+    char languages[200];
+    if(!internet_accept_language(options,languages,sizeof(languages)))r.accept_language=languages;
     {
         if(!f->error && internet_allowed(options,r.host,INTERNET_COOKIE))cookie=urldb_get_cookie(url,true);
         r.cookie=cookie;r.target=target?target:"/";
@@ -299,6 +331,7 @@ static void poll_fetch(lwc_string *scheme)
         if(f->error || (f->job && f->job->error)){
             msg.type=FETCH_ERROR;msg.data.error=f->error?f->error:f->job->error;
         } else if(msg.type==FETCH_REDIRECT)msg.data.redirect=f->job->http->location;
+        else if(msg.type==FETCH_AUTH)msg.data.auth.realm=f->realm;
         fetch_remove_from_queues(f->parent);
         if(!f->aborted){observe(f);notify(f,&msg);}
         fetch_free(f->parent);

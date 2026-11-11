@@ -18,6 +18,7 @@
 #include "utils/nsoption.h"
 #include "utils/file.h"
 #include "netsurf/browser_window.h"
+#include "netsurf/plot_style.h"
 #include "netsurf/download.h"
 #include "desktop/download.h"
 #include "download_store.h"
@@ -60,6 +61,7 @@ void ciuki_font_prefetch(void); /* font.c (fx-15) */
 #include "logline.h"
 #include "pointer.h"
 #include "navigation.h"
+#include "window_names.h"
 #include "l10n.h"
 
 enum { BACK=1,FORWARD,RELOAD,STOP,BOOKMARK,URL,STATUS,HOME,WALLPAPER,NEW_WINDOW=10,OPEN=20,FILE_PICKER,NOTICE,SAVE_DOWNLOAD,DOWNLOAD_PROGRESS,SAVED_DOWNLOAD,PICTURE_WALLPAPER };
@@ -212,10 +214,43 @@ static struct browser_window *browser(void) { return window_list?window_list->bw
 static nserror count_bookmark(void *context,nsurl *url,const char *title)
 { (void)context;(void)url;(void)title;bookmarks++;return bookmarks>500?NSERROR_BAD_SIZE:NSERROR_OK; }
 size_t fetch_ciuki_describe(const nsurl *,char *,size_t);
+/* fx-bc-nw5: Advanced > Search from the Address bar. As IE 5, words that
+ * are not an address ("go"/"find"/"?" prefixes, or text with spaces and no
+ * scheme or dot) are sent to the default search page of Internet Options
+ * with a q= query, the parameter of the search services it offers. */
+static bool search_terms(const char *text,const char **terms)
+{
+    static const char *const prefixes[]={"? ","go ","find "};
+    for(unsigned i=0;i<3;i++)if(!strncasecmp(text,prefixes[i],strlen(prefixes[i]))) { *terms=text+strlen(prefixes[i]);return **terms!=0; }
+    /* Anything that starts with a URL scheme ("data:", "about:", "http://"...)
+     * is an address, spaces or not. */
+    const char *p=text;
+    if((*p>='a' && *p<='z') || (*p>='A' && *p<='Z')) {
+        while((*p>='a' && *p<='z') || (*p>='A' && *p<='Z') || (*p>='0' && *p<='9') || *p=='+' || *p=='-' || *p=='.')p++;
+        if(*p==':')return false;
+    }
+    const char *space=strchr(text,' ');
+    if(space && (!strchr(text,'.') || strchr(text,'.')>space)) { *terms=text;return true; }
+    return false;
+}
+static nsurl *search_url(const char *terms)
+{
+    const char *base=browser_internet.search;char *query=malloc(strlen(base)+3*strlen(terms)+4);if(!query)return NULL;
+    size_t at=(size_t)sprintf(query,"%s%cq=",base,strchr(base,'?')?'&':'?');
+    for(const unsigned char *p=(const void *)terms;*p;p++) {
+        if((*p>='a'&&*p<='z')||(*p>='A'&&*p<='Z')||(*p>='0'&&*p<='9')||strchr("-_.~",*p))query[at++]=(char)*p;
+        else if(*p==' ')query[at++]='+';
+        else at+=(size_t)sprintf(query+at,"%%%02X",*p);
+    }
+    query[at]=0;nsurl *url=NULL;
+    if(nsurl_create(query,&url)!=NSERROR_OK)url=NULL;
+    free(query);return url;
+}
 static void navigate(const char *text)
 {
-    nsurl *url=NULL;
-    nserror err=nsurl_create(text,&url);
+    nsurl *url=NULL;const char *terms=NULL;
+    nserror err=browser_internet.address_search && !browser_internet.policy_error && search_terms(text,&terms)?
+        ((url=search_url(terms))?NSERROR_OK:NSERROR_BAD_URL):nsurl_create(text,&url);
     if(!err && browser())err=browser_window_navigate(browser(),url,NULL,BW_NAVIGATE_HISTORY,NULL,NULL,NULL);
     if(err) {
         /* No address text (privacy, as the input records); the nserror tells
@@ -265,16 +300,105 @@ static bool launch_navigation(struct ciuki_navigation *n)
     if(!ok) { ciuki_navigation_remove(profile_path,window_token);window_token[0]=0; }
     return ok;
 }
-bool ciuki_chrome_target(struct nsurl *url,struct nsurl *ref,const char *post,const struct fetch_multipart_data *multi)
+/* fx-bc-nw5: cross-process window names (window_names.h). This window's
+ * registry entry, and a link/form target name that browser_window.c did
+ * not find among this process's frames. */
+static struct ciuki_window_entry own_window;
+static bool window_registered;
+static char pending_target[CIUKI_WINDOW_NAME];
+void ciuki_chrome_pending_target(const char *name)
+{ snprintf(pending_target,sizeof(pending_target),"%s",name && ciuki_window_name_valid(name)?name:""); }
+static void window_register(void)
+{
+    if(!profile_ready)return;
+    if(!own_window.handle[0] && ciuki_window_handle(own_window.handle))return;
+    window_registered=!ciuki_window_register(profile_path,&own_window);
+}
+/* Targets the named window of another process when one exists (HTML's
+ * rules for choosing a navigable search every top-level window), else
+ * launches a new window carrying the name. Popup blocking applies only to
+ * new windows. 2: handled by another window (handle set), 0: blocked or
+ * failed, 1 is never returned here. */
+static int target_named(struct nsurl *url,struct nsurl *ref,const char *post,const struct fetch_multipart_data *multi,
+                        const char *name,bool script,char handle[CIUKI_WINDOW_HANDLE])
 {
     struct ciuki_navigation n;
-    if(!ciuki_navigation_copy(&n,url,ref,post,multi))return false;
+    if(!ciuki_navigation_copy(&n,url,ref,post,multi))return 0;
+    bool named=name && *name && name[0]!='_' && ciuki_window_name_valid(name);
+    struct ciuki_window_entry e;
+    if(named && profile_ready && !ciuki_window_find(profile_path,name,NULL,&e)) {
+        char token[32];
+        int error=ciuki_navigation_write(profile_path,&n,token);
+        if(!error && (error=ciuki_window_send(profile_path,e.pid,"navigate",token)))ciuki_navigation_remove(profile_path,token);
+        ciuki_navigation_free(&n);
+        if(error) { ciuki_chrome_status(_("The named browser window could not be reached."));return 0; }
+        (void)ciuki_window_send(profile_path,e.pid,"focus","");
+        if(handle)strcpy(handle,e.handle);
+        ciuki_chrome_status(_("The page opened in another browser window."));return 2;
+    }
+    if(named)snprintf(n.name,sizeof(n.name),"%s",name);
+    if(ciuki_window_handle(n.handle)) { ciuki_navigation_free(&n);return 0; }
+    n.script=script;
+    if(handle)strcpy(handle,n.handle);
     if(!user_activation) {
         ciuki_navigation_free(&blocked_window);blocked_window=n;
         if(active) { du_get(&ui,POPUP_ALLOW)->hidden=0;layout();ui.dirty=1; }
-        ciuki_chrome_status(_("Pop-up blocked. Choose Allow pop-up to open it."));return true;
+        ciuki_chrome_status(_("Pop-up blocked. Choose Allow pop-up to open it."));return 0;
     }
-    bool ok=launch_navigation(&n);ciuki_navigation_free(&n);return ok;
+    bool ok=launch_navigation(&n);ciuki_navigation_free(&n);return ok?2:0;
+}
+bool ciuki_chrome_target(struct nsurl *url,struct nsurl *ref,const char *post,const struct fetch_multipart_data *multi)
+{
+    char name[CIUKI_WINDOW_NAME];strcpy(name,pending_target);pending_target[0]=0;
+    int r=target_named(url,ref,post,multi,name,false,NULL);
+    /* A blocked new window is retained for Allow pop-up: still handled. */
+    return r==2 || (r==0 && blocked_window.url && !user_activation);
+}
+int ciuki_chrome_script_open_named(struct nsurl *base,const char *relative,const char *name,char handle[CIUKI_WINDOW_HANDLE])
+{
+    if(!name)name="_blank";
+    bool empty=!relative || !*relative;
+    struct browser_window *bw=browser();
+    const char *own=NULL;if(bw)browser_window_get_name(bw,&own);
+    if(!strcasecmp(name,"_self") || !strcasecmp(name,"_top") || !strcasecmp(name,"_parent") || (*name && own && !strcmp(name,own))) {
+        nsurl *url=NULL;
+        if(!empty && bw && nsurl_join(base,relative,&url)==NSERROR_OK) { browser_window_navigate(bw,url,base,BW_NAVIGATE_HISTORY,NULL,NULL,NULL);nsurl_unref(url); }
+        return 1;
+    }
+    if(!strcasecmp(name,"_blank"))name="";
+    struct ciuki_window_entry e;
+    /* window.open("", name) of an existing window returns it unchanged. */
+    if(*name && empty && profile_ready && !ciuki_window_find(profile_path,name,NULL,&e)) { strcpy(handle,e.handle);return 2; }
+    nsurl *url=NULL;
+    if(nsurl_join(base,empty?"about:blank":relative,&url)!=NSERROR_OK)return 0;
+    int r=target_named(url,base,NULL,NULL,name,true,handle);nsurl_unref(url);return r;
+}
+bool ciuki_chrome_window_closed(const char *handle)
+{ struct ciuki_window_entry e;return !profile_ready || !ciuki_window_handle_valid(handle) || ciuki_window_find(profile_path,NULL,handle,&e); }
+bool ciuki_chrome_window_name(const char *handle,char out[CIUKI_WINDOW_NAME])
+{
+    struct ciuki_window_entry e;out[0]=0;
+    if(!profile_ready || !ciuki_window_handle_valid(handle) || ciuki_window_find(profile_path,NULL,handle,&e))return false;
+    strcpy(out,e.name);return true;
+}
+bool ciuki_chrome_window_command(const char *handle,const char *kind)
+{
+    struct ciuki_window_entry e;
+    if(!profile_ready || !ciuki_window_handle_valid(handle) || ciuki_window_find(profile_path,NULL,handle,&e))return false;
+    /* HTML: only a window that a script opened may be closed by script. */
+    if(!strcmp(kind,"close") && !e.script)return false;
+    return !ciuki_window_send(profile_path,e.pid,kind,"");
+}
+bool ciuki_chrome_window_navigate(const char *handle,struct nsurl *base,const char *relative)
+{
+    struct ciuki_window_entry e;nsurl *url=NULL;
+    if(!profile_ready || !ciuki_window_handle_valid(handle) || ciuki_window_find(profile_path,NULL,handle,&e) ||
+       nsurl_join(base,relative && *relative?relative:"about:blank",&url)!=NSERROR_OK)return false;
+    struct ciuki_navigation n;bool ok=ciuki_navigation_copy(&n,url,base,NULL,NULL);nsurl_unref(url);
+    if(!ok)return false;
+    char token[32];ok=!ciuki_navigation_write(profile_path,&n,token);ciuki_navigation_free(&n);
+    if(ok && ciuki_window_send(profile_path,e.pid,"navigate",token)) { ciuki_navigation_remove(profile_path,token);ok=false; }
+    return ok;
 }
 bool ciuki_chrome_script_open(struct nsurl *base,const char *relative)
 {
@@ -288,6 +412,12 @@ int ciuki_chrome_handoff(struct browser_window *bw,struct nsurl *url)
     if(strncmp(address,prefix,strlen(prefix)))return -1;
     struct ciuki_navigation n;
     if(ciuki_navigation_read(profile_path,address+strlen(prefix),&n))return NSERROR_BAD_PARAMETER;
+    /* fx-bc-nw5: a new window adopts the name and handle its opener chose. */
+    if(n.handle[0]) {
+        strcpy(own_window.handle,n.handle);strcpy(own_window.name,n.name);own_window.script=n.script;
+        if(n.name[0])browser_window_set_name(bw,n.name);
+        window_register();
+    }
     /* A record cannot redirect into another handoff and consume unrelated data. */
     nserror result=strncmp(nsurl_access(n.url),prefix,strlen(prefix))?
         browser_window_navigate(bw,n.url,n.referrer,BW_NAVIGATE_HISTORY,n.post,n.multipart,NULL):NSERROR_BAD_PARAMETER;
@@ -665,6 +795,32 @@ static void profile_tick(void *unused)
     if(!profile_ready)return;
     profile_poll();
     (void)framebuffer_schedule(1000,profile_tick,NULL);
+}
+/* fx-bc-nw5: commands from other window processes and window.name changes. */
+static void window_poll(void)
+{
+    struct browser_window *bw=browser();if(!bw || !profile_ready)return;
+    char kind[16],argument[32];
+    for(unsigned i=0;i<8 && ciuki_window_receive(profile_path,kind,argument)==1;i++) {
+        if(!strcmp(kind,"navigate")) {
+            char address[64];nsurl *url=NULL;snprintf(address,sizeof(address),"about:ciuki-window/%s",argument);
+            if(nsurl_create(address,&url)==NSERROR_OK) { (void)ciuki_chrome_handoff(bw,url);nsurl_unref(url); }
+        } else if(!strcmp(kind,"close") && own_window.script) {
+            if(surface)ciuki_browser_mark_closed(surface,"script-close",0);
+        } else if(!strcmp(kind,"focus") && surface && surface->ready)
+            (void)du3_window_order(&surface->connection,surface->window,surface->generation,DESK_V3_ORDER_Z,DESK_V3_ORDER_TOP,0,0,0);
+    }
+    const char *name=NULL;browser_window_get_name(bw,&name);if(!name)name="";
+    if((strcmp(name,own_window.name) || !window_registered) && ciuki_window_name_valid(name)) {
+        snprintf(own_window.name,sizeof(own_window.name),"%s",name);window_register();
+    }
+}
+static void window_tick(void *unused)
+{
+    (void)unused;
+    if(!profile_ready)return;
+    window_poll();
+    (void)framebuffer_schedule(250,window_tick,NULL);
 }
 void ciuki_chrome_render(void)
 {
@@ -1064,6 +1220,62 @@ static void downloads_finish(void)
     }
 }
 struct gui_download_table ciuki_download_table={.create=download_create,.data=download_data,.error=download_error,.done=download_done};
+/* fx-bc-nw5: General > Colors, Fonts and Accessibility, Advanced > Underline
+ * links, as NetSurf's user style sheet (resource:user.css, CSS user origin:
+ * normal rules yield to the page, !important ones win, CSS 2.1 6.4.1). IE 5
+ * applies the same choices. Served as a data: URL, no profile file. */
+#define USER_CSS_FILE_LIMIT (32u*1024u)
+size_t ciuki_chrome_user_css_text(const struct cp_internet_options *o,char *out,size_t cap)
+{
+    size_t at=0;int n;
+#define CSS(...) do { n=snprintf(out+at,cap>at?cap-at:0,__VA_ARGS__);if(n<0 || (size_t)n>=cap-at)return 0;at+=(size_t)n; } while(0)
+    unsigned text=o->windows_colors?0x000000:o->text_color,back=o->windows_colors?0xffffff:o->background_color;
+    CSS("a:link{color:#%06x}a:visited{color:#%06x}",o->link_color,o->visited_color);
+    if(o->use_hover)CSS("a:link:hover,a:visited:hover{color:#%06x}",o->hover_color);
+    if(!o->windows_colors)CSS("html{color:#%06x;background-color:#%06x}",text,back);
+    if(o->underline_links==INTERNET_UNDERLINE_NEVER)CSS("a:link,a:visited{text-decoration:none}");
+    else if(o->underline_links==INTERNET_UNDERLINE_HOVER)CSS("a:link,a:visited{text-decoration:none}a:link:hover,a:visited:hover{text-decoration:underline}");
+    else CSS("a:link,a:visited{text-decoration:underline}");
+    if(o->ignore_colors) {
+        CSS("*{color:#%06x !important;background-color:transparent !important;border-color:#%06x !important}html{background-color:#%06x !important}",text,text,back); /* l10n-ignore: CSS */
+        CSS("a:link{color:#%06x !important}a:visited{color:#%06x !important}",o->link_color,o->visited_color); /* l10n-ignore: CSS */
+        if(o->use_hover)CSS("a:link:hover,a:visited:hover{color:#%06x !important}",o->hover_color); /* l10n-ignore: CSS */
+    }
+    if(o->ignore_font_styles)CSS("*{font-family:%s !important}pre,code,kbd,samp,tt,textarea{font-family:monospace !important}",o->font_family?"serif":"sans-serif"); /* l10n-ignore: CSS */
+    if(o->ignore_font_sizes)CSS("html{font-size:medium !important}*{font-size:inherit !important}"); /* l10n-ignore: CSS */
+#undef CSS
+    if(o->user_css[0]) {
+        /* "Format documents using my style sheet": the user's own file. */
+        FILE *f=fopen(o->user_css,"rb");
+        if(f) {
+            size_t room=cap-at-1;if(room>USER_CSS_FILE_LIMIT+1)room=USER_CSS_FILE_LIMIT+1;
+            if(room>1) {
+                out[at]='\n';size_t got=fread(out+at+1,1,room-1,f);
+                /* A file larger than the limit is not applied in part. */
+                if(!ferror(f) && fgetc(f)==EOF)at+=1+got;
+            }
+            fclose(f);
+        }
+    }
+    out[at]=0;return at;
+}
+nsurl *ciuki_chrome_user_css(void)
+{
+    size_t cap=USER_CSS_FILE_LIMIT+4096;char *css=malloc(cap),*url=NULL;nsurl *result=NULL;
+    size_t n=css?ciuki_chrome_user_css_text(&browser_internet,css,cap):0;
+    if(css && (url=malloc(32+4*((n+2)/3)+1))) {
+        static const char d[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        size_t at=(size_t)sprintf(url,"data:text/css;base64,");
+        for(size_t i=0;i<n;i+=3) {
+            unsigned a=(unsigned char)css[i],b=i+1<n?(unsigned char)css[i+1]:0,c=i+2<n?(unsigned char)css[i+2]:0;
+            url[at++]=d[a>>2];url[at++]=d[((a&3)<<4)|(b>>4)];url[at++]=i+1<n?d[((b&15)<<2)|(c>>6)]:'=';url[at++]=i+2<n?d[c&63]:'=';
+        }
+        url[at]=0;
+        if(nsurl_create(url,&result)!=NSERROR_OK)result=NULL;
+    }
+    free(url);free(css);return result;
+}
+bool ciuki_print_backgrounds(void) { return browser_internet.policy_error || browser_internet.print_backgrounds; }
 void ciuki_chrome_defaults(void)
 {
     struct cp_internet_options *internet=malloc(sizeof(*internet));
@@ -1076,6 +1288,14 @@ void ciuki_chrome_defaults(void)
         nsoption_set_bool(http_proxy,internet->proxy[0]!=0);
         nsoption_set_charp(http_proxy_host,internet->proxy[0]?strdup(internet->proxy):NULL);
         nsoption_set_int(http_proxy_port,internet->port);
+        /* fx-bc-nw5: Advanced > Multimedia and Printing, General > Fonts. */
+        nsoption_set_bool(foreground_images,internet->show_pictures!=0);
+        nsoption_set_bool(background_images,internet->show_pictures!=0);
+        nsoption_set_bool(animate_images,internet->play_animations!=0);
+        nsoption_set_bool(remove_backgrounds,!internet->print_backgrounds);
+        static const int sizes[]={96,112,128,160,192}; /* decipoints: Smallest .. Largest */
+        nsoption_set_int(font_size,sizes[internet->font_size<5?internet->font_size:2]);
+        nsoption_set_int(font_default,internet->font_family?PLOT_FONT_FAMILY_SERIF:PLOT_FONT_FAMILY_SANS_SERIF);
     } else {browser_internet.policy_error=1;nsoption_set_int(memory_cache_size,2*1024*1024);}
     free(internet);
     /* On again since 2026-10-25: the fault of the first remote page with a
@@ -1170,12 +1390,16 @@ int ciuki_chrome_start(void)
         hotlist_fini();hotlist_ready=false;return -1;
     }
     if(hotlist_ready)(void)framebuffer_schedule(1000,profile_tick,NULL);
+    window_register();(void)framebuffer_schedule(250,window_tick,NULL);
     return hotlist_ready?0:-1;
 }
 void ciuki_chrome_finish(void)
 {
     wallpaper_menu_end();wallpaper_release();
     (void)framebuffer_schedule(-1,profile_tick,NULL);
+    (void)framebuffer_schedule(-1,window_tick,NULL);
+    if(window_registered)ciuki_window_unregister(profile_path);
+    window_registered=false;
     ciuki_navigation_free(&blocked_window);
     cp_ui_destroy(&printing);
     downloads_finish();

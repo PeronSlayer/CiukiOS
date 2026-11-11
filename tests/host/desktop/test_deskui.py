@@ -378,8 +378,8 @@ class DeskuiTests(unittest.TestCase):
             lambda folder: folder, frames=True, cflags=("-pthread",))
         self.assertIn("PASS Files network objects", stdout)
         self.assertEqual(digests, {
-            "dialup-connected.xrgb": "72ef235b30f5ee951e40676a5648d517b42e7bef03a0161d432398870ce1fcdd",
-            "dialup-folder.xrgb": "4fead959887a764b1bea2ee458ca9f3d60912778ab2c78ac003ce2116ab21a17",
+            "dialup-connected.xrgb": "b5d79cf4ed370ac8bc7ba2c1fc2cac86f00cdf9ebfebbab6e00f1509847a1914",
+            "dialup-folder.xrgb": "fad08e33f52591e9e729761d62d8114a7ff1e9db5336f02b90178ba68d3f462b",
             "dialup-properties.xrgb": "cd560076e59c0f4701a0cd74e7d256054a6a806d45c38bc692e3d99961c512da",
             "dialup-server-types.xrgb": "a5d79820a84182c8d36f42f40abfec2528cdd5cb54e9ca09550618a1b476e4f0",
             "dialup-tcpip.xrgb": "a8c335c2f62ccb688c47116438d6b7d3b44f8d8d4f479868445b58f2dfede4e0",

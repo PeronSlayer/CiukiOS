@@ -105,7 +105,8 @@ class BrowserUserTools(unittest.TestCase):
             '-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all',
             '-include',str(ROOT/'sdk/netsurf/port/host_network.h'),'-I'+str(ROOT),
             '-I'+str(self.base/'native-headers'),'-I'+str(self.base/'prefix/include'),'-I'+str(source),'-I'+str(source/'include'),
-            str(ROOT/'tests/host/netsurf/proxy_test.c'),str(ROOT/'sdk/netsurf/port/http.c'),str(self.base/'prefix/lib/libz.a'),
+            # fx-bc-nw5: net.c's origin authentication hashes come from BearSSL.
+            str(ROOT/'tests/host/netsurf/proxy_test.c'),str(ROOT/'sdk/netsurf/port/http.c'),str(self.base/'prefix/lib/libz.a'),str(self.base/'prefix/lib/libbearssl.a'),
             '-Wl,--gc-sections,--wrap=socket,--wrap=connect,--wrap=fcntl,--wrap=send,--wrap=recv','-o',str(binary)],check=True)
         result=subprocess.run([binary],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
         print(result.stdout,end='')

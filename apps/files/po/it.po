@@ -774,6 +774,11 @@ msgid "The network connection could not be changed:"
 msgstr "Impossibile modificare la connessione di rete:"
 
 #: apps/files/app.c
+#, c-format
+msgid "Enter the network password for %s."
+msgstr "Immettere la password di rete per %s."
+
+#: apps/files/app.c
 msgid "Enter the password to reconnect this network drive."
 msgstr "Digitare la password per riconnettere questa unità di rete."
 
@@ -2881,6 +2886,10 @@ msgid "&Disconnect"
 msgstr "&Disconnetti"
 
 #: apps/files/network_objects.inc
+msgid "Dial-Up &Server..."
+msgstr "&Server di Accesso remoto..."
+
+#: apps/files/network_objects.inc
 msgid "Closing this folder keeps the connection active."
 msgstr "La chiusura di questa cartella mantiene attiva la connessione."
 
@@ -2917,6 +2926,11 @@ msgstr "Impossibile avviare la connessione: %s"
 #: apps/files/network_objects.inc
 msgid "Stopping the search..."
 msgstr "Interruzione della ricerca in corso..."
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "The Dial-Up Server could not be opened: %s"
+msgstr "Impossibile aprire il server di Accesso remoto: %s"
 
 #: apps/files/network_objects.inc
 msgid "Enter up to 63 characters."
@@ -3010,6 +3024,14 @@ msgid "Domain:"
 msgstr "Dominio:"
 
 #: apps/files/network_ui.inc
+msgid "Resource:"
+msgstr "Risorsa:"
+
+#: apps/files/network_ui.inc
+msgid "You must supply a password to make this connection."
+msgstr "Per effettuare questa connessione è necessario specificare una password."
+
+#: apps/files/network_ui.inc
 msgid "Example: \\\\computer\\share"
 msgstr "Esempio: \\\\computer\\condivisione"
 
@@ -3027,6 +3049,10 @@ msgid "Cannot start the network request: %s"
 msgstr "Impossibile avviare la richiesta di rete: %s"
 
 #: apps/files/network_ui.inc
+msgid "Enter Network Password"
+msgstr "Immissione password di rete"
+
+#: apps/files/network_ui.inc
 msgid "Reconnect Network Drive"
 msgstr "Riconnetti unità di rete"
 
@@ -3037,6 +3063,10 @@ msgstr "Digitare la password della condivisione o dell'account. Non viene salvat
 #: apps/files/network_ui.inc
 msgid "Password"
 msgstr "Password"
+
+#: apps/files/network_ui.inc
+msgid "&Save this password in your password list"
+msgstr "&Salva questa password nell'elenco password"
 
 #: apps/files/network_ui.inc
 msgid "&Reconnect next time"
@@ -3854,24 +3884,3 @@ msgstr "Conferma sostituzione file"
 #, c-format
 msgid "'%.60s' was copied to %.80s, but the original on %c: could not be deleted:\n%s\n\nBoth copies are kept."
 msgstr "'%.60s' è stato copiato in %.80s, ma non è stato possibile eliminare l'originale su %c::\n%s\n\nLe due copie sono state conservate."
-
-#: apps/files/network_ui.inc
-msgid "Resource:"
-msgstr "Risorsa:"
-
-#: apps/files/network_ui.inc
-msgid "You must supply a password to make this connection."
-msgstr "Per effettuare questa connessione è necessario specificare una password."
-
-#: apps/files/network_ui.inc
-msgid "Enter Network Password"
-msgstr "Immissione password di rete"
-
-#: apps/files/network_ui.inc
-msgid "&Save this password in your password list"
-msgstr "&Salva questa password nell'elenco password"
-
-#: apps/files/app.c
-#, c-format
-msgid "Enter the network password for %s."
-msgstr "Immettere la password di rete per %s."

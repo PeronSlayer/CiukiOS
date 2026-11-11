@@ -9,6 +9,10 @@ struct ciuki_navigation {
     struct nsurl *url, *referrer;
     char *post;
     struct fetch_multipart_data *multipart;
+    /* fx-bc-nw5: the new window's name and registry handle (window_names.h),
+     * and whether window.open() created it (script-closable). */
+    char name[128],handle[17];
+    bool script;
 };
 bool ciuki_navigation_copy(struct ciuki_navigation *, struct nsurl *, struct nsurl *,
                            const char *, const struct fetch_multipart_data *);
@@ -20,4 +24,14 @@ int ciuki_chrome_handoff(struct browser_window *, struct nsurl *);
 bool ciuki_chrome_target(struct nsurl *, struct nsurl *, const char *, const struct fetch_multipart_data *);
 void ciuki_chrome_activation(bool);
 bool ciuki_chrome_script_open(struct nsurl *, const char *);
+/* fx-bc-nw5: window.open(url, name). 0: no window (blocked or failed);
+ * 1: this window was the target; 2: another window process, handle set. */
+int ciuki_chrome_script_open_named(struct nsurl *, const char *, const char *, char [17]);
+/* A link or form target name not found in this process (browser_window.c). */
+void ciuki_chrome_pending_target(const char *);
+/* The cross-process WindowProxy subset (window_proxy.c calls these). */
+bool ciuki_chrome_window_closed(const char *handle);
+bool ciuki_chrome_window_name(const char *handle, char out[128]);
+bool ciuki_chrome_window_command(const char *handle, const char *kind);
+bool ciuki_chrome_window_navigate(const char *handle, struct nsurl *base, const char *url);
 #endif

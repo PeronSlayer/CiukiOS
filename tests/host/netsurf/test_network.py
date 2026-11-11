@@ -319,6 +319,28 @@ class NetworkTests(unittest.TestCase):
         for mode in ("tls-hello-request","tls-before-first-send"):
             with self.subTest(mode=mode):self.engine(mode)
 
+    def test_origin_authentication(self):
+        """fx-bc-nw5: Basic, Digest (stale nonce, POST body kept) and NTLM on
+        one keep-alive connection answered inside the job; wrong or missing
+        credentials end with the 401 and its realm for the core's prompt."""
+        for mode,path in (("auth-basic","/auth-basic"),("auth-wrong","/auth-basic"),("auth-digest","/auth-digest"),
+                          ("auth-digest-post","/auth-digest"),("auth-ntlm","/auth-ntlm"),("auth-ntlm-close","/auth-ntlm-close"),
+                          ("auth-none","/auth-ntlm"),("auth-language","/auth-language")):
+            with self.subTest(mode=mode):self.assertIn("PASS "+mode,self.engine(mode,path).stdout)
+
+    def test_browser_origin_authentication_prompt(self):
+        """fx-bc-nw5: a final 401 reaches NetSurf's core as FETCH_AUTH and the
+        browser shows its about:query/auth logon form with the realm (the
+        old fetcher showed 'Origin authentication is unsupported')."""
+        def inspect(result):
+            page=result.stdout.split("fixture_page_begin\n",1)[1].split("\nfixture_page_end",1)[0] if "fixture_page_begin" in result.stdout else ""
+            self.assertIn("Ciuki intranet",page,result.stdout[-3000:])
+            self.assertIn('name="username"',page)
+            self.assertIn('name="password"',page)
+            self.assertNotIn("unsupported",page)
+        for path,realm in (("/auth-basic","Ciuki intranet"),):
+            with self.subTest(path=path):self.browser(path,inspect=inspect)
+
     def test_admitted_transport_retry_and_no_replay(self):
         for mode in ("stale-retry","post-no-replay","tls-stale-retry","tls-post-no-replay"):
             with self.subTest(mode=mode):self.engine(mode)

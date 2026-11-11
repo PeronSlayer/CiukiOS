@@ -3,6 +3,10 @@
 #include "net.h"
 #include "dns.h"
 #include "proxy.h"
+/* fx-bc-nw5: the authentication values are part of this unit, so every
+ * build and host harness that compiles or includes net.c has them. */
+#include "httpauth.c"
+int getentropy(void *,size_t);
 #include <limits.h>
 #include "logline.h"
 #include "l10n.h"
@@ -113,9 +117,116 @@ void ciuki_net_failure(struct ciuki_job *j,const char *message)
         stages[j->stage],(int)sizeof(j->error_text)-48,reason);
     j->error=j->error_text;ciuki_net_record(j,CIUKI_FETCH_ERROR);
 }
+/* fx-bc-nw5: origin authentication. Like curl with CURLAUTH_ANY (the
+ * upstream NetSurf fetcher), a job holding credentials for its URL first
+ * asks without them; a 401 is answered here with the preferred offered
+ * scheme on the same keep-alive connection, which NTLM requires (MS-NTHT
+ * 3.1.5: the NEGOTIATE/CHALLENGE/AUTHENTICATE legs share one connection).
+ * Only the final response reaches NetSurf. A final 401 makes the fetcher
+ * report FETCH_AUTH with the realm, and the core prompts (llcache.c). */
+enum { AUTH_NONE,AUTH_BASIC_SENT,AUTH_DIGEST_SENT,AUTH_NTLM_NEGOTIATE_SENT,AUTH_NTLM_AUTHENTICATE_SENT };
+struct ciuki_auth_state {
+    struct ciuki_auth_challenge offered;
+    char realm[CIUKI_AUTH_FIELD];
+    char header[CIUKI_AUTH_HEADER];
+    unsigned stage,rounds,nc;
+    bool parsed,stale_retry;
+    char *base;size_t base_bytes;
+};
+static void auth_wipe(void *p,size_t n) { volatile unsigned char *v=p;while(n--)*v++=0; }
+static struct ciuki_auth_state *auth_state(struct ciuki_job *j)
+{ if(!j->auth)j->auth=calloc(1,sizeof(*j->auth));return j->auth; }
+static void auth_free(struct ciuki_job *j)
+{
+    if(j->auth) { free(j->auth->base);auth_wipe(j->auth,sizeof(*j->auth));free(j->auth);j->auth=NULL; }
+    if(j->auth_userpass) { auth_wipe(j->auth_userpass,strlen(j->auth_userpass));free(j->auth_userpass);j->auth_userpass=NULL; }
+}
+const char *ciuki_net_auth_realm(const struct ciuki_job *j)
+{
+    if(j->auth && j->auth->offered.scheme==CIUKI_AUTH_NTLM)return j->host;
+    return j->auth && j->auth->offered.has_realm?j->auth->offered.realm:NULL;
+}
+bool ciuki_net_auth_supported(const struct ciuki_job *j) { return j->auth && j->auth->offered.scheme!=CIUKI_AUTH_NONE; }
+/* The request line of the request as first sent: method and request-target
+ * (an absolute URI through a plain HTTP proxy), as RFC 7616 3.4.6 hashes it. */
+static bool request_line(const struct ciuki_auth_state *a,char *method,size_t mcap,char *target,size_t tcap)
+{
+    const char *line=a->base,*end=memchr(line,'\n',a->base_bytes),*space=memchr(line,' ',a->base_bytes);
+    if(!end || !space || space>end || end-line<11)return false;
+    const char *version=end-10; /* " HTTP/1.1\r" */
+    if(memcmp(version," HTTP/1.1\r",10) || version<=space)return false;
+    size_t mn=(size_t)(space-line),tn=(size_t)(version-space-1);
+    if(mn>=mcap || tn>=tcap)return false;
+    memcpy(method,line,mn);method[mn]=0;memcpy(target,space+1,tn);target[tn]=0;return true;
+}
+static bool auth_plan(struct ciuki_job *j)
+{
+    struct ciuki_auth_state *a=j->auth;const struct ciuki_auth_challenge *c=&a->offered;
+    if(!j->auth_userpass || !c->scheme || a->rounds>=4)return false;
+    /* The request-target can be 4 KiB: kept off the 4 KiB stack frames. */
+    char user[256],password[256],method[16],*target=malloc(CIUKI_HTTP_URL+1);bool ok=false;
+    if(!target || ciuki_auth_split(j->auth_userpass,user,sizeof(user),password,sizeof(password)))goto done;
+    if(!a->base) {
+        if(!(a->base=malloc(j->request_bytes)))goto done;
+        memcpy(a->base,j->request,j->request_bytes);a->base_bytes=j->request_bytes;
+    }
+    if(!request_line(a,method,sizeof(method),target,CIUKI_HTTP_URL+1))goto done;
+    if(c->scheme==CIUKI_AUTH_DIGEST) {
+        /* A second Digest 401 means wrong credentials, unless the nonce
+         * was only stale (RFC 7616 3.3): then answer once more. */
+        if(a->stage==AUTH_DIGEST_SENT && (!c->stale || a->stale_retry))goto done;
+        if(a->stage==AUTH_DIGEST_SENT)a->stale_retry=true;
+        unsigned char random[16];char cnonce[33];
+        if(getentropy(random,sizeof(random)))goto done;
+        for(unsigned i=0;i<16;i++)snprintf(cnonce+2*i,3,"%02x",random[i]);
+        ok=!ciuki_auth_digest(a->header,sizeof(a->header),c,user,password,method,target,cnonce,++a->nc);
+        a->stage=AUTH_DIGEST_SENT;
+    } else if(c->scheme==CIUKI_AUTH_NTLM) {
+        if(!c->token_bytes && a->stage==AUTH_NONE) { ok=!ciuki_auth_ntlm_negotiate(a->header,sizeof(a->header));a->stage=AUTH_NTLM_NEGOTIATE_SENT; }
+        else if(c->token_bytes && a->stage==AUTH_NTLM_NEGOTIATE_SENT) {
+            /* IE 5's logon form: "DOMAIN\user"; otherwise no domain. */
+            char *slash=strchr(user,'\\');const char *domain="",*name=user;
+            if(slash) { *slash=0;domain=user;name=slash+1; }
+            /* The computer name as the print spooler reads it; an empty
+             * Workstation field is valid (MS-NLMP 2.2.1.3). */
+            char workstation[64]="";const char *machine=getenv("COMPUTERNAME");
+            if(machine && strlen(machine)<sizeof(workstation))strcpy(workstation,machine);
+            for(char *w=workstation;*w;w++)if((unsigned char)*w<33 || (unsigned char)*w>126) { workstation[0]=0;break; }
+            unsigned char client[8];if(getentropy(client,sizeof(client)))goto done;
+            ok=!ciuki_auth_ntlm_authenticate(a->header,sizeof(a->header),c,name,domain,password,workstation,client,ciuki_auth_filetime((uint64_t)time(NULL)));
+            a->stage=AUTH_NTLM_AUTHENTICATE_SENT;
+        }
+    } else if(c->scheme==CIUKI_AUTH_BASIC && a->stage!=AUTH_BASIC_SENT) {
+        ok=!ciuki_auth_basic(a->header,sizeof(a->header),user,password);a->stage=AUTH_BASIC_SENT;
+    }
+done:
+    auth_wipe(user,sizeof(user));auth_wipe(password,sizeof(password));free(target);
+    if(ok)a->rounds++;
+    return ok;
+}
 static bool job_event(void *context,enum ciuki_http_event event,const void *data,size_t bytes)
 {
     struct ciuki_job *j=context;
+    if(j->http->status==401 && event==CIUKI_HTTP_HEADER && bytes>17 && !strncasecmp(data,"WWW-Authenticate:",17)) {
+        struct ciuki_auth_state *a=auth_state(j);
+        if(a) {
+            if(!a->parsed) { memset(&a->offered,0,sizeof(a->offered));a->parsed=true; }
+            const char *v=(const char *)data+17;size_t n=bytes-17;
+            while(n && (*v==' '||*v=='\t')) { v++;n--; }
+            while(n && (v[n-1]=='\r'||v[n-1]=='\n'||v[n-1]==' '||v[n-1]=='\t'))n--;
+            (void)ciuki_auth_parse(v,n,&a->offered);
+        }
+    }
+    /* Hold a 401 that may be answered here: only cookies reach the core. */
+    if(j->http->status==401 && event==CIUKI_HTTP_HEADER && j->auth_userpass && (!j->auth || j->auth->rounds<4))
+        return bytes<=11 || strncasecmp(data,"Set-Cookie:",11) || j->callback(j->context,event,data,bytes);
+    if(j->http->status==401 && event==CIUKI_HTTP_HEAD) {
+        struct ciuki_auth_state *a=auth_state(j);
+        if(a && !a->parsed)memset(&a->offered,0,sizeof(a->offered)); /* no challenge in this 401 */
+        if(a)a->parsed=false;
+        if(a && auth_plan(j)) { j->auth_retry=true;ciuki_net_record(j,CIUKI_FETCH_RESPONSE);return true; }
+    }
+    if(j->auth_retry)return true; /* the answered 401's body */
     if(event==CIUKI_HTTP_HEAD && j->proxy_port && j->http->status==407)j->proxy_auth_required=true;
     if(event==CIUKI_HTTP_HEAD || event==CIUKI_HTTP_HEADER)ciuki_net_record(j,CIUKI_FETCH_RESPONSE);
     return j->callback(j->context,event,data,bytes);
@@ -180,6 +291,15 @@ static bool request(struct ciuki_job *j,const struct ciuki_request *r)
         if(!append(j,"Proxy-Authorization: ",21) || !append(j,j->proxy_auth,strlen(j->proxy_auth)) || !append(j,"\r\n",2))return false;
     }
     unsigned fields=4;
+    if(r->accept_language && *r->accept_language) {
+        /* Internet Options > Languages (IE 5 sends the ordered list with
+         * q-values; netsurf/content/fetchers/curl.c sends accept_language). */
+        size_t bytes=strlen(r->accept_language);if(bytes>160)return false;
+        for(size_t i=0;i<bytes;i++) { unsigned c=(unsigned char)r->accept_language[i];
+            if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c==','||c==';'||c=='='||c=='.'||c=='*'||c==' '))return false; }
+        if(!append(j,"Accept-Language: ",17) || !append(j,r->accept_language,bytes) || !append(j,"\r\n",2))return false;
+        fields++;
+    }
     if(r->cookie && *r->cookie){if(!append(j,"Cookie: ",8)||!append(j,r->cookie,strlen(r->cookie))||!append(j,"\r\n",2))return false;fields++;}
     if(r->headers)for(unsigned i=0;r->headers[i];i++){
         size_t len=strnlen(r->headers[i],CIUKI_HTTP_LINE+1);
@@ -223,12 +343,14 @@ struct ciuki_job *ciuki_net_job(const struct ciuki_request *r,ciuki_http_callbac
         unsigned c=(unsigned char)path[i];j->path_prefix[i]=(c>32 && c<127)?(char)c:'_';
     }
     if(!request(j,r)){j->error=_("Unsupported or oversized HTTP request (URL, headers, credentials, or form).");return j;}
+    if(r->auth && *r->auth && !(j->auth_userpass=strdup(r->auth))){ciuki_net_job_free(j);return NULL;}
     size_t fields=0,bytes=0;
     if(r->headers)while(r->headers[fields])bytes+=strlen(r->headers[fields++])+1;
     bytes+=(fields+1)*sizeof(char *)+strlen(r->target)+1;
     if(r->post)bytes+=(r->post_bytes?r->post_bytes:strlen(r->post))+1;
     if(r->post_type)bytes+=strlen(r->post_type)+1;
     if(r->cookie)bytes+=strlen(r->cookie)+1;
+    if(r->accept_language)bytes+=strlen(r->accept_language)+1;
     if(bytes>CIUKI_NET_PENDING_BUDGET-pending_bytes || !(j->snapshot=malloc(bytes))){ciuki_net_job_free(j);return NULL;}
     j->pending_charge+=bytes;pending_bytes+=bytes;j->pending=*r;j->pending.host=j->host;j->pending.proxy_host=j->proxy_host;j->pending.proxy_auth=j->proxy_auth;
     const char **headers=j->snapshot;char *out=(char *)(headers+fields+1);
@@ -239,10 +361,11 @@ struct ciuki_job *ciuki_net_job(const struct ciuki_request *r,ciuki_http_callbac
         j->pending.post=out;memcpy(out,r->post,n);out[n]=0;out+=n+1;
     }
     j->pending.post_type=copy_text(&out,r->post_type);j->pending.cookie=copy_text(&out,r->cookie);
+    j->pending.accept_language=copy_text(&out,r->accept_language);j->pending.auth=NULL;
     return j;
 }
 void ciuki_net_job_free(struct ciuki_job *j)
-{ if(j){release_pending(j);if(j->http)ciuki_http_destroy(j->http);free(j->http);free(j->request);free(j);} }
+{ if(j){release_pending(j);auth_free(j);if(j->http)ciuki_http_destroy(j->http);free(j->http);free(j->request);free(j);} }
 static bool admit(struct ciuki_job *j)
 {
     size_t bytes=j->request_bytes;
@@ -516,9 +639,40 @@ static struct ciuki_connection *unwanted_idle(struct ciuki_net *n)
     }
     return NULL;
 }
+/* Sends the request again with the planned Authorization field: on the
+ * same connection when the 401 left it reusable, else on a new one (never
+ * for the NTLM AUTHENTICATE leg, which is valid only on its connection). */
+static bool auth_restart(struct ciuki_net *n,struct ciuki_connection *c)
+{
+    struct ciuki_job *j=c->job;struct ciuki_auth_state *a=j->auth;
+    bool reusable=ciuki_http_reusable(j->http) && j->sent==j->request_bytes;
+    j->auth_retry=false;
+    if(!reusable && a->stage==AUTH_NTLM_AUTHENTICATE_SENT) {
+        j->error=_("The server closed the connection during NTLM authentication.");return false;
+    }
+    const char *eol=memchr(a->base,'\n',a->base_bytes);
+    size_t line=(size_t)(eol-a->base)+1,field=strlen(a->header);
+    size_t total=a->base_bytes+15+field+2;
+    char *next=malloc(total);if(!next) { j->error=_("Unable to allocate HTTP request buffers.");return false; }
+    memcpy(next,a->base,line);memcpy(next+line,"Authorization: ",15);memcpy(next+line+15,a->header,field);
+    memcpy(next+line+15+field,"\r\n",2);memcpy(next+line+17+field,a->base+line,a->base_bytes-line);
+    auth_wipe(a->header,sizeof(a->header));
+    if(j->request) { auth_wipe(j->request,j->request_bytes);free(j->request); }
+    j->request=next;j->request_bytes=total;j->sent=0;j->transmitted=false;
+    bool head=j->http->head;size_t limit=j->http->body_limit;
+    ciuki_http_destroy(j->http);ciuki_http_init(j->http,head,job_event,j);j->http->body_limit=limit;
+    c->response_ms=0;j->started_ms=now_ms();
+    if(reusable) { j->pooled=true;c->state=TRANSFER;return true; }
+    j->pooled=false;
+    if(c->fd>=0)close(c->fd);
+    c->fd=-1;ciuki_tls_free(c->tls);c->tls=NULL;
+    if(j->secure) { c->tls=ciuki_tls_create(j->host,n->anchors,n->anchor_count,&j->tls_error);if(!c->tls) { tls_failure(j);return false; } }
+    return resolve(n,c);
+}
 static void finish(struct ciuki_net *n,struct ciuki_connection *c)
 {
     struct ciuki_job *j=c->job;
+    if(j->auth_retry && !j->error && !j->cancelled && auth_restart(n,c))return;
     if(j->error)ciuki_net_failure(j,j->error);
     ciuki_net_record(j,CIUKI_FETCH_DONE);
     bool keep=!j->cancelled && !j->error && j->sent==j->request_bytes && ciuki_http_reusable(j->http);
