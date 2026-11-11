@@ -30,6 +30,7 @@ static int result_handle(struct w16ui *c, unsigned kind, uintptr_t native, uintp
 int w16ui_special(struct w16ui *c, const struct w16ui_export *e, const uint32_t *a,
                   struct w16ui_scope *scope, uintptr_t *result) {
     uintptr_t hwnd, instance;
+    if(w16ui_transfer_owned(e))return w16ui_transfer_export(c,e,a,scope,result);
     if(e->module[0]=='K')return w16ui_kernel_export(c,e,a,scope,result);
     if(e->module[0]=='S')return w16ui_shell_export(c,e,a,scope,result);
     if(e->module[0]=='M')return w16ui_multimedia_export(c,e,a,scope,result);

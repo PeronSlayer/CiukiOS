@@ -63,6 +63,7 @@ int w16ui_send(struct w16ui *c, const struct w16ui_message *m, WNDPROC procedure
             return 1;
         }
         value = PostMessageA(a->hwnd,a->message,a->wparam,a->lparam);
+        w16ui_dde_posted(c,a,value!=0);
     }
     else if (procedure) value = CallWindowProcA(procedure,a->hwnd,a->message,a->wparam,a->lparam);
     else value = SendMessageA(a->hwnd,a->message,a->wparam,a->lparam);
@@ -77,7 +78,9 @@ int w16ui_dispatch(struct w16ui *c,const struct w16_msg *m,uint32_t *result) {
         if(!w16ui_handle32(c,W16UI_WINDOW,m->hwnd,&hwnd))return 0;
         target=(uint32_t)GetWindowLongA((HWND)hwnd,-4);
     }
-    if(!w16ui_begin(c,&scope,&input,target,0))return 0;
+    /* A dispatched DDE message was posted: its ACK lParam is packed. */
+    c->dde_dispatch=1;int begun=w16ui_begin(c,&scope,&input,target,0);c->dde_dispatch=0;
+    if(!begun)return 0;
     struct w16ui_call *a=&scope.call;
     MSG native={a->hwnd,a->message,a->wparam,a->lparam,m->time,{m->point.x,m->point.y}};
     intptr_t value=DispatchMessageA(&native);

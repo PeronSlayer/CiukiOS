@@ -197,7 +197,7 @@ int w16ui_gdi_export(struct w16ui *c,const struct w16ui_export *e,const uint32_t
         LOAD("CreateBrushIndirect",uint32_t,(const void *));
         return object(c,call(&n),out);
     }
-    case 61: {
+    case 62: {   /* CreatePenIndirect (GDI.62; fx-bc-w16c round 4 moved it from 61, CreatePen) */
         struct w16_logpen g;
         if(!w16ui_read(c,a[0],&g,sizeof(g)))return 0;
         struct {uint32_t style;POINT width;uint32_t color;} n={g.style,{g.width_x,g.width_y},g.color};

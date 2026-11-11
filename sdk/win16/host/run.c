@@ -1348,12 +1348,17 @@ static uint32_t drive(struct w16_host *h,unsigned i,int callback) {
          * names one. The CPU keeps such a register's cached descriptor until
          * it is reloaded; this host reloads every register at each RUN entry,
          * so the register becomes null, as DPMI 0001h nulls the registers of
-         * the current frame. CS and SS stay checked (named fault). */
+         * the current frame. CS and SS stay checked (named fault).
+         * fx-bc-w16c round 4, same class: a selector freed while a frame
+         * still pinned it (GlobalFree of the block the caller's ES points
+         * at, inside a window procedure: sel16.c defers the release and
+         * hides the descriptor) is freed for this rule too. */
         uint16_t *data_registers[4]={&s->frame.ds,&s->frame.es,&s->frame.fs,&s->frame.gs};
         for(unsigned n=0;n<4;n++) {
             uint16_t sel=*data_registers[n];
             if((sel&7u)==7u && W16_SEL_INDEX(sel)<h->selectors.capacity &&
-               h->selectors.entries[W16_SEL_INDEX(sel)].kind==W16_SEL_FREE)*data_registers[n]=0;
+               (h->selectors.entries[W16_SEL_INDEX(sel)].kind==W16_SEL_FREE ||
+                (h->selectors.entries[W16_SEL_INDEX(sel)].flags&W16_SELF_DEFERRED_FREE)))*data_registers[n]=0;
         }
         uint16_t selectors[6]={s->frame.cs,s->frame.ss,s->frame.ds,s->frame.es,s->frame.fs,s->frame.gs};
         uint16_t event_pins[6]={0};

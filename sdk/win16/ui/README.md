@@ -142,3 +142,13 @@ and document/page calls. The host supplies all ten LZEXPAND exports and the
 shared-DOS file APIs. The four authored compiler fixtures execute through
 the production host with reviewed, pinned client surfaces. DDE EXECUTE/ACK
 ownership is covered; broader DDE and original-media acceptance remain open.
+
+fx-bc-w16c round 4: `dde.c` keeps one transfer ledger for DDE ADVISE, DATA,
+POKE, EXECUTE and WM_DROPFILES blocks (original and copy, identity both
+ways; the bridge frees the block the DDE rules give to nobody, see the file
+header and the contract's round 4 amendment). `transfer.c` holds the 16-bit
+clipboard (USER.137-149, 193, 248, 402), SHELL drag-drop (11-13) and GDI
+metafile adapters (123-127, 151, 159, 160, 175, 176, 196, 410). `version.c`
+answers VER queries for the builtin system modules with the Windows 98 SE
+version while SYSTEM has no file of that name; `kernel.c` adds
+GetTempDrive/GetTempFileName.

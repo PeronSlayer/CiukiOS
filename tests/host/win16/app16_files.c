@@ -74,6 +74,34 @@ DWORD W32API GetFileAttributesA(const char *name) {char p[1024];path(p,name);str
 DWORD W32API GetModuleFileNameA(HANDLE h,char *out,DWORD cap){(void)h;const char *name="C:\\CIUKI\\INSTALL16.EXE";if(cap<=strlen(name))return 0;strcpy(out,name);return (DWORD)strlen(name);}
 unsigned W32API GetWindowsDirectoryA(char *out,unsigned cap){if(cap<11)return 11;strcpy(out,"C:\\WINDOWS");return 10;}
 unsigned W32API GetSystemDirectoryA(char *out,unsigned cap){if(cap<18)return 18;strcpy(out,"C:\\WINDOWS\\SYSTEM");return 17;}
+/* fx-bc-w16c round 4: the temporary-file services of KERNEL32 over the
+ * fixture disk (production files.c semantics: TMP/TEMP else
+ * C:\WINDOWS\TEMP\; GetTempFileNameA PREuuuu.TMP, unique 0 creates). */
+DWORD W32API GetTempPathA(DWORD cap,char *out){const char *t="C:\\WINDOWS\\TEMP\\";DWORD n=(DWORD)strlen(t);if(cap<=n)return n+1;strcpy(out,t);return n;}
+DWORD W32API GetCurrentDirectoryA(DWORD cap,char *out){if(cap<4)return 4;strcpy(out,"C:\\");return 3;}
+unsigned W32API GetDriveTypeA(const char *root){if(!root)return 3;unsigned d=(unsigned char)root[0]&~32u;return d=='C'?3:d=='A'?2:1;}
+DWORD W32API GetTempFileNameA(const char *dir,const char *prefix,DWORD unique,char *out) {
+    if(!dir || !prefix || !out){SetLastError(87);return 0;}
+    char base[260];size_t n=strlen(dir);if(n>246){SetLastError(206);return 0;}
+    memcpy(base,dir,n);if(n && base[n-1]!='\\')base[n++]='\\';
+    for(unsigned i=0;i<3 && prefix[i];i++)base[n++]=prefix[i];
+    DWORD start=unique?unique&65535:1;
+    for(DWORD tries=0;tries<65535;tries++) {
+        DWORD number=((start+tries-1)%65535)+1;
+        snprintf(base+n,sizeof(base)-n,"%04X.TMP",(unsigned)number);
+        if(unique){strcpy(out,base);return number;}
+        char p[1024];path(p,base);parents(p);FILE *f=fopen(p,"wx");
+        if(f){fclose(f);strcpy(out,base);return number;}
+        if(errno!=EEXIST){SetLastError(3);return 0;}
+    }
+    SetLastError(80);return 0;
+}
+unsigned app16_dos_path(unsigned op,const char *name) {
+    char p[1024];path(p,name);struct stat st;
+    if(op==0x39){if(!stat(p,&st))return 5;return mkdir(p,0700)?3:0;}
+    if(op==0x3a){if(stat(p,&st) || !S_ISDIR(st.st_mode))return 3;return rmdir(p)?5:0;}
+    if(stat(p,&st))return 2;if(S_ISDIR(st.st_mode))return 5;return unlink(p)?5:0;
+}
 void *k32_alloc(DWORD bytes){return HeapAlloc(GetProcessHeap(),0,bytes);}
 void k32_free(void *p,DWORD bytes){(void)bytes;HeapFree(GetProcessHeap(),0,p);}
 int k32_profile_begin(void){return 1;}
@@ -88,9 +116,26 @@ static uint16_t atom(unsigned op,const char *name,uint16_t id) {
     struct w32r_reply reply;memcpy(&reply,out,sizeof(reply));free(out);
     return !e && !reply.error?(uint16_t)reply.key:0;
 }
+DWORD W32API GlobalGetAtomNameA(uint16_t id,char *out,int cap) {
+    if(!id || cap<=0)return 0;
+    if(id<0xc000){char text[8];int n=snprintf(text,sizeof(text),"#%u",id);if(n>=cap)n=cap-1;memcpy(out,text,(size_t)n);out[n]=0;return (DWORD)n;}
+    char packet[sizeof(struct w32r_request)+2]={0};struct w32r_request *r=(void *)packet;
+    *r=(struct w32r_request){.version=1,.op=W32R_ATOM_NAME,.path_bytes=1,.name_bytes=1,.key=id};
+    uint8_t *reply_bytes=calloc(1,W32R_MAX);assert(reply_bytes);DWORD used=0;
+    DWORD e=w32_server_exchange(packet,sizeof(*r)+2,reply_bytes,W32R_MAX,&used);
+    struct w32r_reply reply;memcpy(&reply,reply_bytes,sizeof(reply));DWORD n=0;
+    if(!e && !reply.error && reply.data_bytes && used>=sizeof(reply)+reply.data_bytes) {
+        const char *name=(const char *)reply_bytes+sizeof(reply);n=(DWORD)strnlen(name,reply.data_bytes);
+        if(n>=(DWORD)cap)n=(DWORD)cap-1;   /* truncated as Windows does */
+        memcpy(out,name,n);out[n]=0;
+    }
+    free(reply_bytes);return n;
+}
+uint16_t W32API GlobalFindAtomA(const char *name){if((uintptr_t)name<=65535)return (uint16_t)(uintptr_t)name;return atom(W32R_ATOM_FIND,name,0);}
 uint16_t W32API GlobalAddAtomA(const char *name){if((uintptr_t)name<=65535)return (uint16_t)(uintptr_t)name;return atom(W32R_ATOM_ADD,name,0);}
 uint16_t W32API GlobalDeleteAtom(uint16_t id){atom(W32R_ATOM_DELETE,0,id);return 0;}
 int W32API lstrcmpiA(const char *a,const char *b){return w32_stricmp(a,b);}
+int W32API lstrcmpA(const char *a,const char *b){return strcmp(a,b);}   /* fixture strings are ASCII */
 /* Test transport for version.dll; handles and file bytes use the same seam. */
 #include "../../../sdk/win32/services/files.h"
 int w32v_open(const void *name,int wide,struct w32v_file *f){assert(!wide);HANDLE h=CreateFileA(name,0x80000000,3,0,3,0,0);if(h==K32_INVALID)return 0;f->handle=(uintptr_t)h;f->size=GetFileSize(h,0);return 1;}
@@ -107,11 +152,23 @@ void app16_files_init(void) {
     put_file("A:\\NOTEPAD.EX_",szdd,sizeof(szdd));const char *dll=getenv("CIUKI_APP16_DLL");assert(dll);FILE *input=fopen(dll,"rb");assert(input);
     uint8_t compressed[65536];size_t dll_bytes=fread(compressed,1,sizeof(compressed),input);assert(feof(input));fclose(input);
     put_file("A:\\CIUKIDLL.DL_",compressed,dll_bytes);
+    /* fx-bc-w16c round 4: CIUKI_APP16_MEDIA names a directory whose files
+     * are the setup media in A:\ (SETUP.LST and LZ-compressed files). */
+    const char *media=getenv("CIUKI_APP16_MEDIA"),*list=getenv("CIUKI_APP16_MEDIA_FILES");
+    if(media && list) {
+        char names[1024];snprintf(names,sizeof names,"%s",list);
+        for(char *name=strtok(names,";");name;name=strtok(0,";")) {
+            char from[1024],guest[300];snprintf(from,sizeof from,"%s/%s",media,name);snprintf(guest,sizeof guest,"A:\\%s",name);
+            FILE *f=fopen(from,"rb");assert(f);static uint8_t bytes[1<<20];size_t n=fread(bytes,1,sizeof bytes,f);assert(feof(f));fclose(f);
+            put_file(guest,bytes,n);
+        }
+    }
     struct cp_config config={.magic=CP_CONFIG_MAGIC,.version=1};struct cp_printer *p=&config.printers[0];
     p->present=1;p->driver=CP_POSTSCRIPT;strcpy(p->name,"Fixture printer");strcpy(p->port,"C:\\PRINT.PS");
     p->page=(struct cp_page){.width=612,.height=792,.left=18,.top=18,.right=18,.bottom=18,.copies=1};
     put_file("/WINDOWS/SPOOL/printers",&config,sizeof(config));
-    CreateDirectoryA("C:\\WINDOWS\\Start Menu\\Programs",0);host_app_shell_init(root);
+    CreateDirectoryA("C:\\WINDOWS\\Start Menu\\Programs",0);CreateDirectoryA("C:\\WINDOWS\\TEMP",0);
+    CreateDirectoryA("C:\\WINDOWS\\SYSTEM",0);host_app_shell_init(root);
 }
 /* Places a fixture image on the guest disk, so that a program reading its
  * own module file (the Win386 supervisor reads the bound 32-bit image after
@@ -119,6 +176,13 @@ void app16_files_init(void) {
 void app16_files_put(const char *guest,const void *bytes,size_t size) {
     char name[1024];path(name,guest);parents(name);
     FILE *f=fopen(name,"wb");assert(f);assert(fwrite(bytes,1,size,f)==size);assert(!fclose(f));
+}
+/* A file of the fixture disk, for the loader (WinExec of an expanded
+ * engine). Returns a malloc'd copy or NULL. */
+uint8_t *app16_files_get(const char *guest,size_t *size) {
+    char name[1024];path(name,guest);FILE *f=fopen(name,"rb");if(!f)return 0;
+    uint8_t *image=malloc(1<<20);size_t n=image?fread(image,1,1<<20,f):0;fclose(f);
+    if(!n){free(image);return 0;}*size=n;return image;
 }
 void app16_files_done(void) {
     for(unsigned i=0;i<128;i++)if(files[i]){fclose(files[i]);files[i]=0;}

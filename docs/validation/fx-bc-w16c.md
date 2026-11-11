@@ -495,3 +495,181 @@ next round:
   `win16-dde-data-protocol-unimplemented` for DATA, POKE, ADVISE, REQUEST,
   UNADVISE); 16-bit clipboard handle transfer, HDROP and GDI metafiles have
   no adapters yet (fx-bc-w16ui "Still unclosed").
+
+## Round 4 (2026-11-11; base `d132109d2`)
+
+### Lead decision recorded
+
+**VER answers for builtin 16-bit system modules.** VER reports the
+Windows 98 Second Edition file version for the 16-bit system modules this
+host provides as builtins and Windows 98 installs as files in SYSTEM; no
+version stub file is placed on the image. A Windows 3.1 setup then sees the
+installed module as newer and keeps it, as on Windows 98.
+
+- Version source: Microsoft KB 206071, "General information about Windows 98
+  and Windows 98 Second Edition hotfixes"
+  (<https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/206/071.HTM>):
+  Windows 98 is 4.10.1998, Windows 98 Second Edition 4.10.2222, and "the
+  files that are included with the indicated release ... have the indicated
+  version stamp". No Microsoft per-file list for the 16-bit DLLs was found
+  (the Resource Kit's Appendix B,
+  <https://learn.microsoft.com/en-us/previous-versions/cc768163(v=technet.10)>,
+  lists no versions), so every module carries 4.10.2222
+  (FILEVERSION 4.10.0.2222, dwFileVersionMS 0004000Ah, LS 000008AEh).
+- Modules answered: KRNL386.EXE, USER.EXE, GDI.EXE, SHELL.DLL, COMMDLG.DLL,
+  MMSYSTEM.DLL, VER.DLL, TOOLHELP.DLL, LZEXPAND.DLL (VFT_DLL), SOUND.DRV
+  (VFT_DRV, VFT2_DRV_SOUND) and KEYBOARD.DRV (VFT_DRV, VFT2_DRV_KEYBOARD),
+  the builtins of `sdk/win16/host/tasks.c`. DDEML is not answered: the host
+  has no DDEML builtin, so a setup must still install DDEML.DLL (answering
+  it would leave the program without the module). WINMEM32 is a builtin but
+  not a Windows 98 SYSTEM file and is not answered.
+- Behaviour (`sdk/win16/ui/version.c`), only while SYSTEM has no file of that
+  name: GetFileVersionInfoSize/GetFileVersionInfo return a 72-byte 16-bit
+  VS_VERSION_INFO; VerFindFile reports SYSTEM as szCurDir and sets
+  VFF_CURNEDEST when the destination differs; VerInstallFile into SYSTEM
+  follows Wine 10.0 `dlls/version/version.c` VerInstallFileA: the source is
+  expanded (LZ) to a `VERxxxx.TMP` in the destination, its version is read
+  (NE version resource, else the PE VS_FIXEDFILEINFO), an older source
+  returns VIF_TEMPFILE | VIF_MISMATCH | VIF_SRCOLD with the temporary name,
+  a newer one is renamed into place. With VIFF_FORCEINSTALL the native
+  VerInstallFileA installs the file as Windows 98 would.
+
+### Windows 3.x installer path
+
+- **KERNEL.92 GetTempDrive, KERNEL.97 GetTempFileName** (`sdk/win16/ui/kernel.c`):
+  Wine 10.0 `dlls/krnl386.exe16/file.c` and `krnl386.exe16.spec`: AL =
+  upper-case drive letter of GetTempPath, AH = ':', DX = 1; drive 0 is the
+  current drive, TF_FORCEDRIVE (80h) with a valid drive uses its root, else
+  the temporary path; unique 0 creates the file. Windows 3.1 behaviour from
+  Microsoft's "Tip 70: Creating Temporary Files"
+  (<https://techshelps.github.io/MSDN/TECHART/html/msdn_msdn70.htm>): TEMP
+  drive or first hard disk, TF_FORCEDRIVE, a 144-character buffer. Name:
+  `~` plus the first three prefix characters and four hex digits, the 8.3
+  form Windows 3.x programs left (`~WRF0003.TMP`); Wine truncates the prefix
+  to two characters because it reuses the Win32 three-character rule after
+  its `~` (recorded departure from Wine).
+- **Harness DOS backend** (`tests/host/win16/app16_host_test.c`,
+  `app16_files.c`): INT 21h 39h, 3Ah, 41h on the fixture disk with MS-DOS
+  error codes (2 file, 3 path, 5 access) and 36h free space (512-byte
+  sectors, 64 per cluster, 60000 clusters, 40000 free; FFFFh for an invalid
+  drive).
+- **Second task in the fixture harness.** The USER model of
+  `tests/host/win32/user32/kernel_bridge.c` has two threads in the host
+  process; the first task runs on thread 0, a WinExec'd child on thread 1
+  (`ops.worker`). The harness is one native thread: the child runs to its
+  exit when the parent gives up the Win16 lock in `w16_host_yield` (the
+  `pause` op), which is the order a SETUP.EXE bootstrapper that polls
+  GetModuleUsage with Yield observes. A child that waits for its parent is
+  not modelled; the production host has real worker threads (`main.c`).
+  A module named with a directory is loaded from the fixture disk (an engine
+  expanded into the temporary directory).
+- **Freely redistributable LZ-compressed SETUP fixture.** No Microsoft media
+  is pinned locally; the fixture is authored for CiukiOS in the Microsoft
+  Setup Toolkit form (MIT): `tests/host/win16/apps/setup16.c` (bootstrapper:
+  SETUP.LST `[Params]` TmpDirName/CmdLine and `[Files]`, temporary
+  directory on the GetTempDrive drive, LZOpenFile/LZCopy, WinExec, wait on
+  GetModuleUsage with Yield, then remove files and directory) and
+  `setupeng.c` (engine: GetTempFileName, VerFindFile/VerInstallFile for a
+  private EXE, the Windows 3.1-style COMMDLG.DLL 3.10.0.103 and a new shared
+  DLL, VER query of SYSTEM\COMMDLG.DLL, WritePrivateProfileString, a log).
+  The media files are SZDD-compressed by `app_fixtures.szdd`, a real LZSS
+  coder of the COMPRESS.EXE format (ring of 4096 bytes starting at 4096-16
+  filled with spaces, flag bytes LSB first, 3..18-byte matches) checked by
+  an independent expander before use and read by the production LZEXPAND
+  (`sdk/win32/lz32`, libmspack szddd.c).
+
+### DDE, clipboard, drop and metafile ownership
+
+Sources: Wine 10.0 `dlls/user.exe16/message.c` (WINPROC_CallProc16To32A and
+32To16 DDE cases, convert_handle_16_to_32/32_to_16), `dlls/user.exe16/user.c`
+(SetClipboardData16, GetClipboardData16), `dlls/shell.dll16/shell.c`
+(DROPFILESTRUCT16, DragQueryFile16, DragQueryPoint16, DragFinish16),
+`dlls/gdi.exe16/metafile.c` (create_metafile16/32, PlayMetaFile16,
+EnumMetaFile16, PlayMetaFileRecord16, GetMetaFileBits16, SetMetaFileBits16,
+IsValidMetaFile16) and the 16-bit spec files for the ordinals; Microsoft
+WM_DDE_DATA, WM_DDE_POKE, WM_DDE_ADVISE, WM_DDE_EXECUTE and WM_DDE_ACK
+remarks (who frees hData/hOptions/hCommands), SetClipboardData remarks (the
+system owns the data), PackDDElParam (a posted ACK, DATA, POKE, ADVISE is
+packed; the INITIATE answer is not).
+
+Decisions (contract amendment "fx-bc-w16c round 4 amendments"):
+- `sdk/win16/ui/dde.c` replaces the EXECUTE-only ledger with one transfer
+  ledger for ADVISE, DATA, POKE, EXECUTE and WM_DROPFILES. Wine leaks the
+  copies ("FIXME don't know how to free allocated memory"); here the bridge
+  frees exactly the block that the Microsoft rules give to nobody (rules in
+  the file header and the amendment).
+- Native handles are flat addresses above 64 KiB; atoms and 16-bit handles
+  are words. A word ACK value is an atom when GlobalGetAtomName knows it,
+  else a 16-bit handle when the guest heap knows it (Wine prefers the handle
+  when both; this host prefers the atom, because a valid atom value can also
+  be a live selector in a large LDT).
+- Clipboard (`sdk/win16/ui/transfer.c`): USER.137-149, 193, 248, 402;
+  CF_ENHMETAFILE refused by name (Wine: FIXME, no Win16 form).
+- SHELL.11-13 work on the guest block; DragQueryPoint returns nonzero for a
+  client-area drop (Windows 3.1 SDK semantics; Wine returns
+  fInNonClientArea).
+- GDI.123-127, 151, 159, 160, 175, 176, 196, 410: a 16-bit metafile is a
+  global block; GetMetaFile reads the file itself (gdi32 has no GetMetaFileA).
+- USER.270 GlobalFindAtom, 271 GlobalGetAtomName and 430 lstrcmp were
+  missing (the transfer fixture's imports).
+
+### Defects found and fixed (whole classes)
+
+1. **Export ordinals.** GDI.61 named `CreatePenIndirect` and ran the LOGPEN
+   adapter: GDI.61 is CreatePen, 62 CreatePenIndirect (Wine 10.0
+   gdi.exe16.spec). A program calling CreatePen read its style/width as a
+   far pointer (`win16-buffer-read`). Fixed, and the class is closed by
+   `test_ui.UiTests.test_export_ordinals_match_wine`, which compares every
+   exports.json (module, ordinal) with the Wine spec name (no other
+   mismatch: USER.420 is Wine's `_wsprintf`).
+2. **Deferred selector release in suspended frames.** GlobalFree of a block
+   whose selector is pinned by the caller's frame (a window procedure that
+   frees the hData it locked, ES still naming it) defers the release and
+   hides the descriptor (`sel16.c`); the round 3 RUN-entry rule nulled only
+   W16_SEL_FREE entries, so the next RUN was refused
+   (`win16-run-refused`, ES not present). Entries flagged
+   W16_SELF_DEFERRED_FREE are freed selectors for that rule now.
+3. **Sign-extended lParam in the 64-bit model.** A REQUEST/UNADVISE/
+   INITIATE lParam above 7FFFFFFFh came back sign-extended from the user32
+   model and the old range check returned failure without a reason; the
+   words are taken as 32 bits.
+
+### Tests (round 4)
+
+- `tests.host.win16.test_apps.Apps.test_setup_toolkit_installer` (new):
+  bootstrap exit 42, engine (second task) exit 0, files on the fixture disk
+  checked (expanded APP.EXE, CIUKIDLL.DLL in SYSTEM, no COMMDLG.DLL and no
+  `.TMP` in SYSTEM, temporary directory removed, INI and log). On the old
+  code the imports KERNEL.92/97 fail to bind; with the VER decision disabled
+  (checked) the engine exits 107 (COMMDLG.DLL not found in SYSTEM).
+- `tests.host.win16.test_apps.Apps.test_data_transfers` (new, `xfer16.c`,
+  exit 55): DDE REQUEST/DATA, POKE with fRelease, ADVISE plus hot-link DATA,
+  UNADVISE, TERMINATE; clipboard CF_TEXT (identity), registered format,
+  CF_METAFILEPICT played, CF_BITMAP, enumeration and priority; metafile
+  record/trade/copy/play, EnumMetaFile with PlayMetaFileRecord and a pen in
+  the handle table; WM_DROPFILES with DragQueryFile/DragQueryPoint/
+  DragFinish. On the old code it fails (no USER/GDI/SHELL exports; then the
+  deferred-selector and GDI.61 defects, each checked).
+- `tests.host.win16.test_ui.UiTests.test_transfers` (new,
+  `ui_transfer_test.c`, leak detection on): fourteen DDE ownership
+  scenarios against native and guest heap models with every block counted
+  (positive/negative ACK, fRelease without fAckReq, failed post, native
+  DATA/ADVISE/EXECUTE to 16-bit, 16-bit EXECUTE to native, same-host round
+  trip, POKE without fRelease, TERMINATE cleanup, GlobalFree hook, REQUEST/
+  UNADVISE/INITIATE-ACK words, shutdown), DROPFILES <-> DROPFILESTRUCT16
+  byte layouts (ANSI and wide), SHELL drag-drop, clipboard formats with
+  METAFILEPICT/METAFILEPICT16 layouts, metafile adapters. Cannot build on
+  the old code.
+- `tests.host.win16.test_ui.UiTests.test_export_ordinals_match_wine` (new):
+  fails on the old exports.json (GDI.61).
+
+### Remaining and not host-provable
+
+- Original Microsoft Setup Toolkit media (Win32s 1.30c, Video for Windows
+  1.1e runtime) are not pinned; the authored fixture reproduces their flow.
+- The harness's second task runs to completion inside the parent's yield;
+  real two-thread interleaving (the child waiting on the parent, DDE between
+  two tasks of one group) is production-only (`main.c` workers) and needs
+  the lead's QEMU run.
+- 16-bit DDEML (the DDEML.DLL API) is not a builtin; programs that import it
+  load DDEML.DLL from their media (the VER decision leaves it installable).

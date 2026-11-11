@@ -2551,3 +2551,61 @@ section "Round 3".
 - **Win386 DLLs.** A Watcom Win386 DLL (`w386dll.ext` supervisor) is an
   ordinary NE DLL to the loader; its supervisor reads its own module file,
   which therefore must be readable at the path GetModuleFileName returns.
+
+## fx-bc-w16c round 4 amendments — 2026-11-11
+
+Lead decision of 2026-11-11 and implementation decisions; sources and
+evidence in the [fx-bc-w16c validation](../validation/fx-bc-w16c.md),
+section "Round 4".
+
+- **VER answers for builtin system modules (lead decision).** The 16-bit
+  system modules this host provides as builtins and Windows 98 installs as
+  files in SYSTEM (KRNL386.EXE, USER.EXE, GDI.EXE, SHELL.DLL, COMMDLG.DLL,
+  MMSYSTEM.DLL, VER.DLL, TOOLHELP.DLL, LZEXPAND.DLL, SOUND.DRV,
+  KEYBOARD.DRV) carry the Windows 98 Second Edition file version 4.10.2222
+  (Microsoft KB 206071). No stub file is put on the image. While SYSTEM has
+  no file of that name, VER.GetFileVersionInfo(Size) report a 16-bit
+  VS_VERSION_INFO with that version, VerFindFile reports SYSTEM as the
+  current directory, and VerInstallFile compares the source with it as
+  Wine's VerInstallFileA compares two files: an older source stays a
+  temporary file in the destination (VIF_TEMPFILE | VIF_MISMATCH |
+  VIF_SRCOLD), a newer or equal one is installed. DDEML, OLECLI/OLESVR and
+  WINMEM32 are not answered (no builtin of those names exists in Windows 98's
+  form, or the module is absent): their files must still be installed.
+- **Temporary files.** KERNEL.92 GetTempDrive and KERNEL.97 GetTempFileName
+  follow Wine 10.0 (`krnl386.exe16/file.c`) except the name: `~` and the
+  first three prefix characters (an 8.3 name `~PREuuuu.TMP`, as Windows 3.x
+  programs created them); Wine passes `~`+prefix to the Win32 call, which
+  keeps only three characters.
+- **Class 8 ownership (P5).** DDE ADVISE, DATA, POKE and EXECUTE blocks and
+  WM_DROPFILES blocks cross the 16/32 boundary as copies recorded in a
+  ledger pairing each original with its copy (`sdk/win16/ui/dde.c`):
+  identity is kept both ways (a block returning to its own world is the
+  original again), and the bridge frees the block the DDE rules give to no
+  one: on a positive ACK that transfers ownership (ADVISE, or DATA/POKE with
+  fRelease) the original; on a negative ACK or a positive one without
+  fRelease the copy; on an EXECUTE ACK the copy; for DATA with fRelease and
+  no fAckReq the original once posted to another process or consumed by a
+  16-bit window; on a failed post the copy; on KERNEL.GlobalFree of a 16-bit
+  original its copy; on a TERMINATE consumed by a 16-bit window the guest
+  copies its partner left; at teardown every native copy. A posted ACK (also
+  when its receiver dispatches it) is packed with PackDDElParam; an ACK sent
+  in answer to INITIATE stays two atoms.
+- **Clipboard.** USER.137-149, 193, 248 and 402 exist. SetClipboardData and
+  GetClipboardData convert as Wine 10.0 `user.exe16/user.c`: GDI formats
+  through the handle map, private formats by value, CF_METAFILEPICT through
+  METAFILEPICT16 and its metafile bits, everything else as a copied block;
+  CF_ENHMETAFILE is refused by name. The 16-bit block given to
+  SetClipboardData belongs to the clipboard ledger: GetClipboardData returns
+  it again while the native data is unchanged, and it is freed when the
+  format is replaced or EmptyClipboard runs.
+- **Drag-drop and metafiles.** SHELL.11-13 work on the DROPFILESTRUCT16
+  block; DragQueryPoint returns nonzero for a drop in the client area
+  (Windows 3.1 SDK; Wine returns fInNonClientArea). A 16-bit HMETAFILE is a
+  global block holding the metafile (GDI.123-127, 151, 159, 160, 175, 176,
+  196, 410); native metafile objects live for one call only. GetMetaFile
+  reads the disk file itself (gdi32 has no GetMetaFileA).
+- **Freed selectors in suspended frames, deferred release.** A selector
+  freed while a frame pins it (GlobalFree of the block the caller's ES
+  points at, inside a window procedure) is a freed selector for the round 3
+  RUN-entry rule too: the data register becomes null.

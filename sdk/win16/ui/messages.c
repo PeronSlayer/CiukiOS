@@ -227,7 +227,7 @@ static int prepare(struct w16ui *c, struct w16ui_scope *s, uintptr_t procedure, 
         return w16ui_fail(c,W16UI_UNSUPPORTED,"win16-message-unclassified-or-not-delivered");
     if (post && (kind == W16UI_POINTER || kind == W16UI_RETAINED || kind == W16UI_CALLBACK))
         return w16ui_fail(c,W16UI_SYNC_ONLY,"win16-post-synchronous-message");
-    if (kind == W16UI_TRANSFER) return w16ui_dde32(c,&s->original,a);
+    if (kind == W16UI_TRANSFER) return w16ui_dde32(c,&s->original,a,post);
     switch (m) {
     case 0x6: case 0x111: case 0x2e: case 0x2f:
         h = low(lp); if (!mapped(c,W16UI_WINDOW,&h)) return 0;
