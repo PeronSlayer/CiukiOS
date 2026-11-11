@@ -206,3 +206,33 @@ Rows AX-6 (Imaging) and AX-9 (Sound Recorder, Media Player, CD Player, Volume Co
   - Sources: Wine msadp32, imaadp32 and msgsm32 with libgsm.
 - **Rules:** host tests that fail on the old code, reviewed frames, i686 builds, ABI rows, and an inventory
   update. No QEMU, no image builds, no commits, no helper agents. Report in `build/codex/fx-bc-ax9.md`.
+
+## Lanes `ux1` and `acc1` (added 2026-11-11 17:40): the remaining open rows outside the first beta areas
+
+The owner's 2026-11-10 request is a complete and working build, so these rows enter round 7. The scope
+exclusions recorded in the inventory stay as they are: Active Desktop DT-10, system policies SS-6, multiple
+monitors WM-19, and OS uninstall BT-15.
+
+- **`ux1`** (worktree `../CiukiOS-wt-fx-bc-ux1`): the shell rows.
+  - **SM-1, SM-5, SM-6:** the Start menu top level and Settings items, Find ▸ Computer, On the Internet and
+    People. Windows Update opens the CiukiOS update centre.
+  - **KB-12:** every Windows-key shortcut.
+  - **DT-1, DT-7:** the system desktop icons and the full icon context menu.
+  - **WM-22:** a fast window frame with the AppStarting cursor in between.
+  - **BT-14:** the first-run Welcome (registration, tour, maintenance; CiukiOS naming).
+  - **BT-9:** create a startup disk from Add/Remove Programs.
+  - **SY-14:** Windows Update maps to the CiukiOS update packages.
+- **`acc1`** (worktree `../CiukiOS-wt-fx-bc-acc1`): accessibility, input and system tools.
+  - **AC-3, AC-4, AC-6, AC-7:** SoundSentry/ShowSounds, High Contrast with its hotkey, SerialKeys, the
+    Accessibility Wizard, Magnifier, large and inverted pointers.
+  - **IN-3:** keyboard layout switching with Left Alt+Shift or Ctrl+Shift and the tray indicator.
+  - **IN-8:** touchpad tapping and scrolling.
+  - **FT-6:** font fallback.
+  - **HP-5:** WinHelp `.hlp` and HTML Help `.chm` for Windows programs.
+  - **SY-9:** System File Checker, Signature Verification, Version Conflict Manager.
+  - **SY-13:** the disk tools rows.
+  - **TM-3:** RTC in local time and time synchronisation.
+- **For both lanes:** follow each row's remaining text. Write host tests that fail on the old code, review
+  frames, use Italian and English strings, build for i686, add ABI rows, and update the inventory. No QEMU,
+  no image builds, no commits, no helper agents. Report in `build/codex/fx-bc-<lane>.md`. If your context
+  gets tight, stop at a clean boundary and write a handover.
