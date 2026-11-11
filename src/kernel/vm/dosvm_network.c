@@ -8,6 +8,7 @@
 #include "dosvm_ne2000.h"
 #include "dosvm_ipx.h"
 #include "dos_file_hook.h"
+#include "dos_unified.h"
 #include <ciuki/dosvm_network_abi.h>
 /* Standalone DOS fixtures omit native sockets; the production hub is linked. */
 extern void net_ipx_port_start(struct net_bridge_port *) __attribute__((weak));
@@ -63,7 +64,7 @@ static uint64_t interval_ticks(uint64_t ms)
     return (ms / 65536000u) * 1193182u + (ms % 65536000u) * 1193182u / 65536000u;
 }
 _Static_assert(sizeof(networks) <= 256u * 1024u, "DOS network state exceeds ledger bucket");
-_Static_assert(DOSVM_IPX_ENTRY >= DOS_HOOK_END, "IPX ROM overlaps DOS hook ROM");
+_Static_assert(DOSVM_IPX_ENTRY >= DFV2_END, "IPX ROM overlaps the DFV2 gates/descriptor (F000:1C00-1C3F)");
 _Static_assert(DOSVM_IPX_RETURN + 3 <= 0x2000, "IPX ROM exceeds F1 page");
 static struct dosvm_network *network(const struct dosvm *v)
 {

@@ -14,10 +14,10 @@
  *   1C40 PUSHF / CALL FAR [CS:1C48] / RETF post-routine trampoline
  *   1C48 dword: post routine far pointer
  *   1C50 INT FEh / HLT                     post return */
-#define DOSVM_NETBIOS_POLL 0x1c30u
-#define DOSVM_NETBIOS_POST 0x1c40u
-#define DOSVM_NETBIOS_POST_SLOT 0x1c48u
-#define DOSVM_NETBIOS_RETURN 0x1c50u
+#define DOSVM_NETBIOS_POLL 0x1c70u
+#define DOSVM_NETBIOS_POST 0x1c80u
+#define DOSVM_NETBIOS_POST_SLOT 0x1c88u
+#define DOSVM_NETBIOS_RETURN 0x1c90u
 #define DOSVM_NETBIOS_NCB 64u
 
 struct dosvm_netbios_slot {

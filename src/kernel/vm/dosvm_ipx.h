@@ -6,8 +6,10 @@
 #define DOSVM_IPX_SOCKETS 32u
 #define DOSVM_IPX_ECBS 64u /* aggregate per VM; hence also <=64 per socket */
 #define DOSVM_IPX_FRAGMENTS 16u
-#define DOSVM_IPX_ENTRY 0x1c00u
-#define DOSVM_IPX_RETURN 0x1c04u
+/* Lead integration 2026-11-11: after the DFV2 gates/descriptor (F000:1C00-1C3F);
+ * 1C00 overwrote the unified DOS file driver gate when a VM attached IPX. */
+#define DOSVM_IPX_ENTRY 0x1c60u
+#define DOSVM_IPX_RETURN 0x1c64u
 enum dosvm_ipx_completion {
     DOSVM_IPX_SUCCESS = 0, DOSVM_IPX_CANCELLED = 0xfc,
     DOSVM_IPX_MALFORMED = 0xfd, DOSVM_IPX_UNDELIVERABLE = 0xfe,

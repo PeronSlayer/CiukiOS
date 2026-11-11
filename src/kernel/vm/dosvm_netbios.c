@@ -147,6 +147,7 @@ void dosvm_netbios_destroy(struct dosvm_netbios *n)
 #include "../fs/fs_port.h"
 #include "../net/netbios_runtime.h"
 #include <ciuki/kheap_limits.h>
+#include "dosvm_ipx.h"
 
 struct netbios_vm {
     struct dosvm_netbios nb;
@@ -194,7 +195,9 @@ void dosvm_netbios_rom_init(struct dosvm *v)
     memset(rom + (DOSVM_NETBIOS_POST_SLOT & 4095), 0, 4);
     memcpy(rom + (DOSVM_NETBIOS_RETURN & 4095), done, sizeof(done));
 }
-_Static_assert(DOSVM_NETBIOS_POLL >= 0x1c08u && DOSVM_NETBIOS_RETURN + 3 <= 0x2000u, "NetBIOS ROM outside the F1 page");
+/* Lead integration 2026-11-11: 1C30 lay inside the DFV2 descriptor (1C10-1C3F)
+ * and broke every DOS file read; keep the F1-page reservations disjoint. */
+_Static_assert(DOSVM_NETBIOS_POLL >= DOSVM_IPX_RETURN + 3 && DOSVM_NETBIOS_RETURN + 3 <= 0x2000u, "NetBIOS ROM overlaps IPX/DFV2 or leaves the F1 page");
 static void set_al(struct v86_frame *f, uint8_t al) { f->tf.eax = (f->tf.eax & ~0xffu) | al; }
 int dosvm_netbios_interrupt(struct dosvm *v, struct v86_frame *f, unsigned service)
 {
