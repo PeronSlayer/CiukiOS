@@ -1662,7 +1662,23 @@ names in cancel. Results: retcode, lsn, num, callname.
 
 private: H-node name to IPv4 list
 
+fx-bc-net7 (NW-6): LMHOSTS #PRE entries preloaded into the engine's shared
+remote name cache, as Windows VNBT does at start and NBTSTAT -R repeats
+("purge and preload of the NBT Remote Cache Name Table"). buffer holds
+length / sizeof(struct ciuki_netbios_preload) records (at most
+CIUKI_NETBIOS_PRELOAD_MAX); the dynamic entries and the previous preload
+are purged first, preloaded names never expire, num returns the count
+loaded. Administrators and SYSTEM only (-EACCES otherwise).
+
 ```c
+#define CIUKI_NETBIOS_PRELOAD 0x7du
+#define CIUKI_NETBIOS_PRELOAD_MAX 32u
+struct ciuki_netbios_preload {
+    uint8_t name[16];
+    uint32_t address;
+    uint32_t group;
+};
+
 #define CIUKI_NETBIOS_SESSION_PORT 139u
 #define CIUKI_NETBIOS_RETARGET_PORT 7139u
 struct ciuki_netbios_ncb {
@@ -10536,6 +10552,21 @@ is the NetBIOS service byte.
 
 ```c
 int ciuki_netbios_resolve(const char *, unsigned, uint32_t *);
+```
+
+fx-bc-net7 (NW-6): NBTSTAT -R. Purges the kernel's remote name cache and
+preloads the LMHOSTS #PRE entries (CIUKI_NETBIOS_PRELOAD); 0 and *loaded,
+or -1 with errno (EACCES: administrators only; E2BIG: too many #PRE lines).
+
+```c
+int ciuki_netbios_preload(unsigned *loaded);
+```
+
+The boot-time preload of the SYSTEM logon service: the same purge and
+preload, but #INCLUDE is followed only inside C:\SYSTEM\SETTINGS.
+
+```c
+int ciuki_netbios_preload_protected(unsigned *loaded);
 ```
 
 HOSTS then PTR DNS, no numeric fallback.
