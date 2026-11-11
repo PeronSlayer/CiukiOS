@@ -223,7 +223,42 @@ int main(int argc,char **argv)
     assert(ui.dialog.items[14].hidden);ui.dialog.items[3].active=1;ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_SELECT},&app);
     assert(!ui.dialog.items[14].hidden && ui.dialog.items[4].hidden);same_as_full("Sharing page");dump(argv[1],"g6-sharing");
     ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=ui.dialog.items[14].id},&app);assert(sharing_calls==1);cancel();
+    /* fx-bc-net7 (AX-14): a script's Properties has a Script page; OK/Apply
+     * writes script.wsh beside it ([ScriptFile] Path=, [Options]) only when a
+     * value changed, refuses seconds outside 1..32767 and keeps foreign lines. */
+    fake_file("/Documents/hello.vbs",14,1);
+    sheet("/Documents/hello.vbs"); assert(app.property_have_script && app.property_script_logo==1 && !app.property_script_timeout);
+    assert(ui.dialog.items[3].count==2 && !strcmp(ui.dialog.items[3].items[1].text[0],"Script"));
+    assert(!ui.dialog.items[4].hidden && ui.dialog.items[8].hidden && ui.dialog.items[12].hidden);
+    ui.dialog.items[3].active=1; ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_SELECT},&app);
+    assert(ui.dialog.items[4].hidden && !ui.dialog.items[8].hidden && ui.dialog.items[8].kind==DU_CHECKBOX && !ui.dialog.items[8].value);
+    assert(ui.dialog.items[10].kind==DU_EDIT && ui.dialog.items[10].disabled && !strcmp(ui.dialog.items[10].text,"10"));
+    assert(ui.dialog.items[11].value==1 && strstr(ui.dialog.items[11].text,"command console") && !ui.dialog.items[12].hidden);
+    same_as_full("Script page"); dump(argv[1],"g6-script");
+    apply(); assert(fake_lookup("/Documents/hello.wsh")<0);
+    ui.dialog.items[8].value=1; ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_CHANGE,.id=440},&app);
+    assert(!ui.dialog.items[10].disabled && !ui.dialog.items[2].disabled);
+    du_set_text(&ui.dialog.items[10],"0"); apply(); assert(strstr(ui.dialog.text,"Enter a number of seconds from 1 to 32767."));
+    assert(fake_lookup("/Documents/hello.wsh")<0);
+    du_set_text(&ui.dialog.items[10],"45"); ui.dialog.items[11].value=0; apply();
+    int wsh=fake_lookup("/Documents/hello.wsh"); assert(wsh>=0);
+    static const char expected[]="[ScriptFile]\r\nPath=C:\\Documents\\hello.vbs\r\n[Options]\r\nTimeout=45\r\nDisplayLogo=0\r\nBatchMode=0\r\n";
+    assert(fake_nodes[wsh].meta.size==sizeof(expected)-1 && !memcmp(fake_nodes[wsh].data,expected,sizeof(expected)-1));
+    cancel();
+    /* A foreign section and BatchMode survive; Reset to Default restores no limit and the logo. */
+    static const char edited[]="[ScriptFile]\r\nPath=C:\\Documents\\hello.vbs\r\n[Options]\r\nTimeout=45\r\nDisplayLogo=0\r\nBatchMode=1\r\n[Custom]\r\nx=1\r\n";
+    memcpy(fake_nodes[wsh].data,edited,sizeof(edited)-1); fake_nodes[wsh].meta.size=sizeof(edited)-1;
+    sheet("/Documents/hello.vbs"); assert(app.property_script_timeout==45 && !app.property_script_logo);
+    ui.dialog.items[3].active=1; ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_SELECT},&app);
+    assert(ui.dialog.items[8].value==1 && !strcmp(ui.dialog.items[10].text,"45") && !ui.dialog.items[11].value);
+    ui.dialog.changed(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=444},&app);
+    assert(!ui.dialog.items[8].value && ui.dialog.items[11].value==1 && ui.dialog.items[10].disabled); apply();
+    wsh=fake_lookup("/Documents/hello.wsh"); assert(wsh>=0);
+    static const char reset[]="[ScriptFile]\r\nPath=C:\\Documents\\hello.vbs\r\n[Options]\r\nTimeout=0\r\nDisplayLogo=1\r\nBatchMode=1\r\n[Custom]\r\nx=1\r\n";
+    assert(fake_nodes[wsh].meta.size==sizeof(reset)-1 && !memcmp(fake_nodes[wsh].data,reset,sizeof(reset)-1));
+    strcpy(fake_readonly,"/Documents"); ui.dialog.items[8].value=1; du_set_text(&ui.dialog.items[10],"5"); apply();
+    assert(strstr(ui.dialog.text,"Cannot apply changes:") && app.property_script_timeout==0); fake_readonly[0]=0; cancel();
     files_destroy(&app); du_dialog_close(&ui); fake_assert_clean();
-    puts("PASS G6 Properties: file/folder/drive, allocation, alias/dates, Cancel/Apply/OK, error retry, read-only, labels, Tools, Ctrl+Tab, hidden/system and raw totals");
+    puts("PASS G6 Properties: file/folder/drive, allocation, alias/dates, Cancel/Apply/OK, error retry, read-only, labels, Tools, Ctrl+Tab, hidden/system and raw totals; script Script page and .wsh");
     return 0;
 }

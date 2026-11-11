@@ -324,6 +324,29 @@ uint32_t tc_standard_speed(unsigned i) { return i < tc_standard_count() ? standa
  * without error-control/compression settings (RK ch. 21, "Standard Modem
  * Type": advanced settings are unavailable), default DTE rates and the
  * Unimodem default connection preferences. */
+/* The Standard Modem Types command set (MDMGEN.INF). only_missing fills
+ * just the commands an incomplete class key lacks (fx-bc-net7: no second
+ * struct tc_modem on the stack, which exceeded the native 4 KiB frame). */
+static void standard_commands(struct tc_modem *m, int only_missing)
+{
+    if (!only_missing || !m->inits) {
+        tc_copy(m->init[0], TC_COMMAND, "AT<cr>");
+        tc_copy(m->init[1], TC_COMMAND, "AT &F E0 V1 &D2 &C1 S0=0<cr>");
+        m->inits = 2;
+    }
+    if (!only_missing) tc_copy(m->reset, TC_COMMAND, "AT&F<cr>");
+    if (!only_missing || !m->hangup[0]) tc_copy(m->hangup, TC_COMMAND, "ATH<cr>");
+    if (!only_missing || !m->answer[0]) tc_copy(m->answer, TC_COMMAND, "ATA<cr>");
+    if (!only_missing || !m->monitor[0]) tc_copy(m->monitor, TC_COMMAND, "ATS0=0<cr>");
+    static const struct { unsigned at; const char *v; } d[] = {
+        {TC_SET_PREFIX, "AT"}, {TC_SET_TERMINATOR, "<cr>"}, {TC_SET_DIAL_PREFIX, "D"}, {TC_SET_TONE, "T"},
+        {TC_SET_PULSE, "P"}, {TC_SET_BLIND_OFF, "X4"}, {TC_SET_BLIND_ON, "X3"}, {TC_SET_VOL_LOW, "L0"},
+        {TC_SET_VOL_MED, "L2"}, {TC_SET_VOL_HIGH, "L3"}, {TC_SET_MODE_OFF, "M0"}, {TC_SET_MODE_DIAL, "M1"},
+        {TC_SET_MODE_ON, "M2"}, {TC_SET_MODE_SETUP, "M3"}, {TC_SET_FLOW_OFF, "&K0"}, {TC_SET_FLOW_HARD, "&K3"},
+        {TC_SET_FLOW_SOFT, "&K4"}, {TC_SET_MOD_CCITT, "B0"}, {TC_SET_MOD_BELL, "B1"}, {TC_SET_CALL_SETUP, "S7=<#>"}};
+    for (unsigned i = 0; i < sizeof(d) / sizeof(d[0]); i++)
+        if (!only_missing || !m->settings[d[i].at][0]) tc_copy(m->settings[d[i].at], TC_SHORT, d[i].v);
+}
 void tc_modem_standard(struct tc_modem *m, uint32_t dce)
 {
     char key[8]; tc_copy(key, sizeof(key), m->key);
@@ -345,20 +368,7 @@ void tc_modem_standard(struct tc_modem *m, uint32_t dce)
     m->dial_caps = 0x00000180u; m->max_call_setup = 255; m->max_inactivity = 255;
     m->volume_caps = 0x7; m->mode_caps = 0xf;
     m->option_caps = TC_MDM_FLOWCONTROL_HARD | TC_MDM_FLOWCONTROL_SOFT | TC_MDM_TONE_DIAL | TC_MDM_BLIND_DIAL | TC_MDM_CCITT_OVERRIDE;
-    tc_copy(m->init[0], TC_COMMAND, "AT<cr>");
-    tc_copy(m->init[1], TC_COMMAND, "AT &F E0 V1 &D2 &C1 S0=0<cr>");
-    m->inits = 2;
-    tc_copy(m->reset, TC_COMMAND, "AT&F<cr>");
-    tc_copy(m->hangup, TC_COMMAND, "ATH<cr>");
-    tc_copy(m->answer, TC_COMMAND, "ATA<cr>");
-    tc_copy(m->monitor, TC_COMMAND, "ATS0=0<cr>");
-    static const struct { unsigned at; const char *v; } d[] = {
-        {TC_SET_PREFIX, "AT"}, {TC_SET_TERMINATOR, "<cr>"}, {TC_SET_DIAL_PREFIX, "D"}, {TC_SET_TONE, "T"},
-        {TC_SET_PULSE, "P"}, {TC_SET_BLIND_OFF, "X4"}, {TC_SET_BLIND_ON, "X3"}, {TC_SET_VOL_LOW, "L0"},
-        {TC_SET_VOL_MED, "L2"}, {TC_SET_VOL_HIGH, "L3"}, {TC_SET_MODE_OFF, "M0"}, {TC_SET_MODE_DIAL, "M1"},
-        {TC_SET_MODE_ON, "M2"}, {TC_SET_MODE_SETUP, "M3"}, {TC_SET_FLOW_OFF, "&K0"}, {TC_SET_FLOW_HARD, "&K3"},
-        {TC_SET_FLOW_SOFT, "&K4"}, {TC_SET_MOD_CCITT, "B0"}, {TC_SET_MOD_BELL, "B1"}, {TC_SET_CALL_SETUP, "S7=<#>"}};
-    for (unsigned i = 0; i < sizeof(d) / sizeof(d[0]); i++) tc_copy(m->settings[d[i].at], TC_SHORT, d[i].v);
+    standard_commands(m, 0);
 }
 static int port_valid(const char *p)
 {
@@ -437,14 +447,7 @@ int tc_modem_load(const struct tc_registry *r, const char *key, struct tc_modem 
     if (!m->inits || !m->settings[TC_SET_PREFIX][0]) {
         /* An incomplete key (for example created by hand) gets the
          * standard Hayes command set instead of failing every call. */
-        struct tc_modem standard; tc_copy(standard.key, sizeof(standard.key), m->key);
-        tc_copy(standard.port, sizeof(standard.port), m->port);
-        tc_modem_standard(&standard, m->max_dce ? m->max_dce : 56000);
-        if (!m->inits) { tc_move(m->init, standard.init, sizeof(m->init)); m->inits = standard.inits; }
-        for (unsigned i = 0; i < TC_SETTINGS; i++) if (!m->settings[i][0]) tc_copy(m->settings[i], TC_SHORT, standard.settings[i]);
-        if (!m->hangup[0]) tc_copy(m->hangup, TC_COMMAND, standard.hangup);
-        if (!m->answer[0]) tc_copy(m->answer, TC_COMMAND, standard.answer);
-        if (!m->monitor[0]) tc_copy(m->monitor, TC_COMMAND, standard.monitor);
+        standard_commands(m, 1);
     }
     if (!m->hangup[0]) tc_copy(m->hangup, TC_COMMAND, "ATH<cr>");
     if (!m->answer[0]) tc_copy(m->answer, TC_COMMAND, "ATA<cr>");
@@ -465,7 +468,12 @@ int tc_modem_list(const struct tc_registry *r, struct tc_modem *out, unsigned ca
         const char *a = out[j - 1].key, *b = out[j].key; int swap = 0;
         for (unsigned k = 0; k < 4; k++) if (a[k] != b[k]) { swap = a[k] > b[k]; break; }
         if (!swap) break;
-        struct tc_modem t; tc_move(&t, &out[j], sizeof(t)); tc_move(&out[j], &out[j - 1], sizeof(t)); tc_move(&out[j - 1], &t, sizeof(t));
+        /* Swap in slices: a whole struct tc_modem exceeds the native 4 KiB frame. */
+        uint8_t *x = (uint8_t *)&out[j], *y = (uint8_t *)&out[j - 1], slice[256];
+        for (unsigned at = 0; at < sizeof(*out); at += sizeof(slice)) {
+            unsigned n = sizeof(*out) - at < sizeof(slice) ? (unsigned)(sizeof(*out) - at) : (unsigned)sizeof(slice);
+            tc_move(slice, x + at, n); tc_move(x + at, y + at, n); tc_move(y + at, slice, n);
+        }
     }
     return (int)n;
 }

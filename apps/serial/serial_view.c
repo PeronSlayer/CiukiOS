@@ -24,8 +24,8 @@ static void status(struct serial_app *a)
 static void sync_menu(struct serial_app *a)
 {
     const struct serial_term *t = &a->term; int busy = t->xm_active || t->text != NULL || (t->call && t->call!=SERIAL_CALL_ONLINE);
-    a->call_items[0].flags = t->connected ? DU_ITEM_DISABLED : 0;
-    a->call_items[1].flags = t->connected ? 0 : DU_ITEM_DISABLED;
+    a->call_items[0].flags = t->connected || t->call ? DU_ITEM_DISABLED : 0;
+    a->call_items[1].flags = t->connected || t->call ? 0 : DU_ITEM_DISABLED;   /* Disconnect also cancels a call being set up */
     a->call_items[2].flags = t->call ? DU_ITEM_DISABLED : 0;
     a->call_items[5].flags = a->call_items[6].flags = t->call || busy ? DU_ITEM_DISABLED : 0;
     for (int i = 0; i < 3; i++) a->transfer_items[i].flags = t->connected && !busy ? 0 : DU_ITEM_DISABLED;
@@ -227,7 +227,7 @@ void serial_event(struct du_ui *u, const struct du_event *e, void *user)
         case SV_SAVE_AS: file_dialog(a, SV_D_SAVE, 1, _("Save Connection As"), "connection.cserial"); break;
         case SV_FLOW: report(a, serial_set_modem(t, t->outputs ^ SERIAL_RTS_CTS)); break;
         case SV_CONNECT: report(a, t->phone[0] ? serial_dial(t,t->phone) : serial_connect(t)); break;
-        case SV_DIAL: du_input_box(u,SV_D_PHONE,_("Dial Modem"),_("Phone number (up to 32 characters).\nDigits, + * # comma (pause) and W (wait for dial tone)."),t->phone); break;
+        case SV_DIAL: du_input_box(u,SV_D_PHONE,_("Dial Modem"),_("Phone number: digits, * # comma (pause) and W (wait for dial tone),\nor +country (area) number to use the Dialing Properties."),t->phone); break;
         case SV_ANSWER: report(a,serial_answer(t)); break;
         case SV_DISCONNECT: serial_disconnect(t); break;
         case SV_PROPERTIES: properties(a); break;

@@ -15,6 +15,10 @@ int ciuki_net_status(struct ciuki_net_state *);
 /* H-node: WINS, broadcast (kernel NetBIOS engine), then LMHOSTS; suffix
  * is the NetBIOS service byte. */
 int ciuki_netbios_resolve(const char *, unsigned, uint32_t *);
+/* fx-bc-net7 (NW-6): NBTSTAT -R. Purges the kernel's remote name cache and
+ * preloads the LMHOSTS #PRE entries (CIUKI_NETBIOS_PRELOAD); 0 and *loaded,
+ * or -1 with errno (EACCES: administrators only; E2BIG: too many #PRE lines). */
+int ciuki_netbios_preload(unsigned *loaded);
 /* HOSTS then PTR DNS, no numeric fallback. */
 int ciuki_hosts_reverse4(uint32_t, char *, size_t);
 int ciuki_reverse4(uint32_t, char *, size_t);

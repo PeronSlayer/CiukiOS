@@ -214,6 +214,8 @@ struct files_app {
     int property_have_sharing;
     unsigned property_dos_usage;
     int property_have_dos;
+    /* fx-bc-net7: a script's Script page (Timeout, DisplayLogo in script.wsh). */
+    int property_have_script, property_script_logo; long property_script_timeout;
     int (*volume_label)(unsigned, char out[33]);
     struct ciuki_file_info property_info;
     int property_attributes[4];

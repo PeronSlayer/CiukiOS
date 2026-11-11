@@ -564,6 +564,58 @@ static void test_node_types(void)
     nb_client_close(a, ca); nb_client_close(d, cd); run(100);
 }
 
+/* fx-bc-net7 (NW-6): NBTSTAT -R / VNBT start: LMHOSTS #PRE entries become
+ * permanent entries of the shared cache, answered without any query. */
+static void preload_record(struct nb_preload *p, const char *name, const char *address, uint32_t group)
+{ memset(p, 0, sizeof(*p)); memset(p->name, ' ', 15); memcpy(p->name, name, strlen(name)); p->name[15] = 0x20; p->address = ip(address); p->group = group; }
+static uint8_t preload(struct nb_engine *e, struct nb_client *c, const struct nb_preload *list, unsigned bytes, unsigned *loaded)
+{
+    struct req *q = req(c, NB_PRELOAD, 0, 0); memcpy(q->data, list, bytes); q->r.length = bytes;
+    uint8_t r = submit(e, q); CHECK(q->completed); if (loaded) *loaded = q->r.out_num; free(q); return r;
+}
+static void test_preload(void)
+{
+    struct nb_engine *a = &nodes[0].engine, *d = &nodes[3].engine;
+    struct nb_client *ca = nb_client_open(a), *cd = nb_client_open(d);
+    configure_node(3, 8, true);
+    CHECK(addname(a, ca, "LIVEPRE", false, 0) == NB_GOODRET);
+    struct nb_preload list[NB_PRELOAD_MAX + 1]; unsigned loaded = 0;
+    preload_record(&list[0], "PRENAME", "10.0.0.50", 0);
+    preload_record(&list[1], "LIVEPRE", "10.0.0.60", 0);   /* a #PRE line wins over the network's answer */
+    preload_record(&list[2], "PRENAME", "10.0.0.51", 0);   /* a repeated name keeps its first line */
+    preload_record(&list[3], "TEAM", "10.0.0.52", 1);
+    CHECK(preload(d, cd, list, 4 * sizeof(list[0]), &loaded) == NB_GOODRET && loaded == 3);
+    unsigned sent = nodes[3].udp_out, requests = wins_requests;
+    struct req *q = resolve_name(d, cd, "PRENAME", 1000);
+    uint32_t want = ip("10.0.0.50");
+    CHECK(q->completed && q->r.retcode == NB_GOODRET && !memcmp(q->data, &want, 4)); free(q);
+    want = ip("10.0.0.60"); q = resolve_name(d, cd, "LIVEPRE", 1000);
+    CHECK(q->completed && q->r.retcode == NB_GOODRET && !memcmp(q->data, &want, 4) && q->r.out_num == 0); free(q);
+    q = resolve_name(d, cd, "TEAM", 1000); CHECK(q->completed && q->r.retcode == NB_GOODRET && q->r.out_num == 1); free(q);
+    CHECK(nodes[3].udp_out == sent && wins_requests == requests);   /* no query at all */
+    /* Preloaded entries never expire. */
+    expire_cache(); want = ip("10.0.0.50"); q = resolve_name(d, cd, "PRENAME", 1000);
+    CHECK(q->completed && q->r.retcode == NB_GOODRET && !memcmp(q->data, &want, 4) && nodes[3].udp_out == sent); free(q);
+    /* Malformed lists change nothing. */
+    CHECK(preload(d, cd, list, 3, 0) == NB_BUFLEN);
+    for (unsigned i = 0; i <= NB_PRELOAD_MAX; i++) { char name[16]; snprintf(name, sizeof(name), "MANY%u", i); preload_record(&list[i], name, "10.0.1.1", 0); }
+    CHECK(preload(d, cd, list, (NB_PRELOAD_MAX + 1) * sizeof(list[0]), 0) == NB_BUFLEN);
+    preload_record(&list[0], "ZERO", "0.0.0.0", 0); CHECK(preload(d, cd, list, sizeof(list[0]), 0) == NB_ILLNN);
+    preload_record(&list[0], "*", "10.0.0.5", 0); CHECK(preload(d, cd, list, sizeof(list[0]), 0) == NB_ILLNN);
+    q = resolve_name(d, cd, "PRENAME", 1000); CHECK(q->completed && q->r.retcode == NB_GOODRET); free(q);
+    /* The full table holds while answers keep arriving; an empty preload purges it. */
+    for (unsigned i = 0; i < NB_PRELOAD_MAX; i++) { char name[16]; snprintf(name, sizeof(name), "KEEP%u", i); preload_record(&list[i], name, "10.0.2.1", 0); }
+    CHECK(preload(d, cd, list, NB_PRELOAD_MAX * sizeof(list[0]), &loaded) == NB_GOODRET && loaded == NB_PRELOAD_MAX);
+    for (unsigned i = 0; i < 20; i++) { char name[16]; snprintf(name, sizeof(name), "DYN%u", i);
+        wins_only(name, "10.0.3.1"); q = resolve_name(d, cd, name, 8000); CHECK(q->r.retcode == NB_GOODRET); free(q); }
+    sent = nodes[3].udp_out; q = resolve_name(d, cd, "KEEP0", 1000); CHECK(q->r.retcode == NB_GOODRET && nodes[3].udp_out == sent); free(q);
+    q = resolve_name(d, cd, "KEEP15", 1000); CHECK(q->r.retcode == NB_GOODRET && nodes[3].udp_out == sent); free(q);
+    CHECK(preload(d, cd, list, 0, &loaded) == NB_GOODRET && !loaded);
+    sent = nodes[3].udp_out; q = resolve_name(d, cd, "KEEP0", 8000); CHECK(q->r.retcode != NB_GOODRET && nodes[3].udp_out > sent); free(q);
+    configure_node(3, 0, true);
+    nb_client_close(a, ca); nb_client_close(d, cd); run(100);
+}
+
 int main(void)
 {
     broadcast_ip = ip("10.0.0.255");
@@ -580,8 +632,9 @@ int main(void)
     test_wins_and_retarget();
     test_send_timeout();
     test_node_types();
+    test_preload();
     for (unsigned i = 0; i < CONNS; i++) if (conns[i].used) conn_free(&conns[i]);
     if (failures) { fprintf(stderr, "netbios_test: %d failure(s)\n", failures); return 1; }
-    puts("PASS netbios engine: names, defence, WINS H-node, sessions, retarget, datagrams, status, cancel, reset, time-outs, b/p/m/h node types");
+    puts("PASS netbios engine: names, defence, WINS H-node, sessions, retarget, datagrams, status, cancel, reset, time-outs, b/p/m/h node types, #PRE preload");
     return 0;
 }

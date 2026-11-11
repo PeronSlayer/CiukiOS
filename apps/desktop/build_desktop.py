@@ -54,7 +54,10 @@ ACCESSORIES = {
     # G27 Serial Terminal (HyperTerminal equivalent) on the native COM ports.
     # fx-net-scope: Direct Cable Connection (Accessories, Communications in Windows 98).
     "dcc": ["dcc_main.c", "dcc_view.c", "dcc_model.c", "dunsrv_view.c", "dunsrv_model.c"],  # fx-bc-nw5: + Dial-Up Server window
-    "serial": ["../serial/serial_main.c", "../serial/serial_view.c", "../serial/serial_model.c", "../serial/serial_profile.c", "../serial/screen.c", "../serial/xmodem.c", "../serial/transfer.c"],
+    "serial": ["../serial/serial_main.c", "../serial/serial_view.c", "../serial/serial_model.c", "../serial/serial_profile.c", "../serial/screen.c", "../serial/xmodem.c", "../serial/transfer.c",
+               # fx-bc-net7 (AX-8): TAPI line calls over the shared telephony core and the registry RPC
+               "../serial/serial_tapi.c", "../serial/serial_registry.c", "../files/registry_transport.c",
+               "../../sdk/win32/tapi32/core_modem.c", "../../sdk/win32/tapi32/core_store.c", "../../sdk/win32/tapi32/core_text.c", "../../sdk/win32/tapi32/core_translate.c"],
     "hearts": ["../games/hearts_main.c", "../games/hearts_view.c", "../games/hearts_model.c", "../games/cards.c"],
     # fx-bc-net7 (NW-9): Mail and News with the Windows Address Book shared with Find People.
     "mail": ["../mail/mail_main.c", "../mail/mail_view.c", "../mail/mime.c", "../mail/store.c", "../mail/session.c", "../mail/wab.c", "../mail/ldap.c", "../files/people.c"],

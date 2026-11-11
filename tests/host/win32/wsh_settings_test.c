@@ -1,0 +1,264 @@
+/* fx-bc-net7 (AX-14): production WSH .url/.wsh files, host switches, //H,
+ * usage and the Settings dialog template, with deterministic Win32 fakes.
+ * Built with -fshort-wchar (WCHAR literals are UTF-16). MIT */
+#include <stdint.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <assert.h>
+#include <stdio.h>
+#include <stdarg.h>
+typedef uint16_t WCHAR;typedef int32_t LONG,HRESULT;typedef uint32_t DWORD,UINT;typedef int BOOL;typedef uint16_t WORD,LANGID;
+typedef void *HKEY,*HANDLE;typedef uint8_t BYTE;typedef short VARIANT_BOOL;typedef intptr_t INT_PTR;
+#define CIUKI_WSH_OPTIONS_HOST
+#define CIUKI_WSH_SETTINGS_HOST
+#define CSCRIPT_BUILD
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof(*(a)))
+#define TRUE 1
+#define FALSE 0
+#define VARIANT_TRUE -1
+#define VARIANT_FALSE 0
+#define S_OK 0
+#define E_INVALIDARG ((HRESULT)0x80070057)
+#define HKEY_CURRENT_USER ((HKEY)1)
+#define HKEY_CLASSES_ROOT ((HKEY)3)
+#define KEY_QUERY_VALUE 1
+#define KEY_SET_VALUE 2
+#define REG_SZ 1
+#define REG_DWORD 4
+#define MAX_PATH 260
+#define CP_ACP 0
+#define GENERIC_READ 0x80000000u
+#define FILE_SHARE_READ 1
+#define OPEN_EXISTING 3
+#define FILE_ATTRIBUTE_NORMAL 0x80
+#define INVALID_HANDLE_VALUE ((HANDLE)(intptr_t)-1)
+#define INVALID_FILE_ATTRIBUTES 0xffffffffu
+#define STD_OUTPUT_HANDLE ((DWORD)-11)
+#define STD_ERROR_HANDLE ((DWORD)-12)
+#define LOWORD(l) ((WORD)((DWORD)(l) & 0xffff))
+#define HIWORD(l) ((WORD)((DWORD)(l) >> 16))
+#define DS_MODALFRAME 0x80L
+#define DS_SETFONT 0x40L
+#define DS_CENTER 0x800L
+#define WS_POPUP 0x80000000L
+#define WS_CAPTION 0x00C00000L
+#define WS_SYSMENU 0x00080000L
+#define WS_CHILD 0x40000000L
+#define WS_VISIBLE 0x10000000L
+#define WS_TABSTOP 0x00010000L
+#define WS_BORDER 0x00800000L
+#define BS_PUSHBUTTON 0
+#define BS_DEFPUSHBUTTON 1
+#define BS_AUTOCHECKBOX 3
+#define SS_LEFT 0
+#define ES_LEFT 0
+#define ES_NUMBER 0x2000
+#define IDOK 1
+#define IDCANCEL 2
+static VARIANT_BOOL wshInteractive=VARIANT_TRUE;
+static WCHAR scriptFullName[MAX_PATH];
+static LANGID language=0x409;
+static LANGID GetUserDefaultUILanguage(void){return language;}
+static size_t wcslen(const WCHAR *s){size_t n=0;while(s[n])n++;return n;}
+static int wcsicmp(const WCHAR *a,const WCHAR *b){for(;;a++,b++){unsigned x=*a,y=*b;if(x>='A'&&x<='Z')x+=32;if(y>='A'&&y<='Z')y+=32;if(x!=y||!x)return (int)x-(int)y;}}
+static WCHAR *wcscpy(WCHAR *d,const WCHAR *s){WCHAR *r=d;while((*d++=*s++)){}return r;}
+static WCHAR *wcsrchr(const WCHAR *s,WCHAR c){const WCHAR *r=NULL;for(;*s;s++)if(*s==c)r=s;return (WCHAR *)r;}
+static LONG InterlockedExchange(LONG *p,LONG v){LONG old=*p;*p=v;return old;}
+/* Minimal swprintf: %ls %ld %%. */
+static int swprintf(WCHAR *out,size_t cap,const WCHAR *format,...)
+{
+    va_list a;va_start(a,format);size_t n=0;
+    for(;*format;format++){
+        if(*format!='%'){if(n+1<cap)out[n++]=*format;continue;}
+        format++;
+        if(*format=='l'&&format[1]=='s'){format++;const WCHAR *s=va_arg(a,const WCHAR *);while(*s&&n+1<cap)out[n++]=*s++;}
+        else if(*format=='l'&&format[1]=='d'){format++;char t[24];snprintf(t,sizeof(t),"%ld",va_arg(a,long));for(char *p=t;*p&&n+1<cap;p++)out[n++]=(WCHAR)*p;}
+        else if(n+1<cap)out[n++]='%';
+    }
+    out[n]=0;va_end(a);return (int)n;
+}
+/* ASCII-only code page fakes. */
+static int WideCharToMultiByte(UINT cp,DWORD f,const WCHAR *in,int n,char *out,int cap,const char *d,BOOL *u)
+{(void)cp;(void)f;(void)d;(void)u;assert(n==-1);int len=(int)wcslen(in)+1;if(!cap)return len;assert(cap>=len);for(int i=0;i<len;i++)out[i]=(char)in[i];return len;}
+static int MultiByteToWideChar(UINT cp,DWORD f,const char *in,int n,WCHAR *out,int cap)
+{(void)cp;(void)f;assert(n==-1);int len=(int)strlen(in)+1;if(len>cap)return 0;for(int i=0;i<len;i++)out[i]=(uint8_t)in[i];return len;}
+static char console[4096];static size_t console_used;static int console_error;
+static HANDLE GetStdHandle(DWORD which){return (HANDLE)(uintptr_t)which;}
+static BOOL WriteFile(HANDLE h,const void *data,DWORD n,DWORD *wrote,void *o)
+{(void)o;console_error=h==(HANDLE)(uintptr_t)STD_ERROR_HANDLE;assert(console_used+n<sizeof(console));memcpy(console+console_used,data,n);console_used+=n;console[console_used]=0;*wrote=n;return TRUE;}
+/* Registry: HKCU WSH settings (wsh_options.inc) and HKCR verbs (//H). */
+static WCHAR verbs[3][128];static char verb_keys[3][64];static unsigned verb_count,reg_fail;
+static LONG RegOpenKeyExW(HKEY root,const WCHAR *name,DWORD z,DWORD access,HKEY *key){(void)root;(void)name;(void)z;(void)access;*key=NULL;return 2;}
+static LONG RegQueryValueExW(HKEY key,const WCHAR *name,void *z,DWORD *type,BYTE *data,DWORD *bytes){(void)key;(void)name;(void)z;(void)type;(void)data;(void)bytes;return 2;}
+static LONG RegCreateKeyExW(HKEY root,const WCHAR *name,DWORD z,WCHAR *cls,DWORD opt,DWORD access,void *sec,HKEY *key,DWORD *disp)
+{
+    (void)z;(void)cls;(void)opt;(void)sec;(void)disp;assert(access==KEY_SET_VALUE);
+    if(root!=HKEY_CLASSES_ROOT){*key=(HKEY)2;return 0;}
+    if(reg_fail)return 5;
+    assert(verb_count<3);size_t i=0;for(;name[i];i++)verb_keys[verb_count][i]=(char)name[i];verb_keys[verb_count][i]=0;
+    *key=(HKEY)(uintptr_t)(16+verb_count);return 0;
+}
+static LONG RegSetValueExW(HKEY key,const WCHAR *name,DWORD z,DWORD type,const BYTE *data,DWORD bytes)
+{
+    (void)z;if((uintptr_t)key<16)return 0;
+    assert(!name&&type==REG_SZ&&bytes%2==0&&bytes<=sizeof(verbs[0]));memcpy(verbs[verb_count++],data,bytes);return 0;
+}
+static LONG RegCloseKey(HKEY key){(void)key;return 0;}
+/* Files: one in-memory directory. */
+struct file { const char *name; const char *text; };
+static struct file files[4];
+static int same_name(const WCHAR *a,const char *b){while(*a&&*b&&*a==(uint8_t)*b)a++,b++;return !*a&&!*b;}
+static const struct file *find(const WCHAR *name){for(unsigned i=0;i<4;i++)if(files[i].name&&same_name(name,files[i].name))return &files[i];return NULL;}
+static HANDLE CreateFileW(const WCHAR *name,DWORD a,DWORD s,void *sec,DWORD how,DWORD attr,HANDLE t)
+{(void)a;(void)s;(void)sec;(void)how;(void)attr;(void)t;const struct file *f=find(name);return f?(HANDLE)f:INVALID_HANDLE_VALUE;}
+static BOOL ReadFile(HANDLE h,void *out,DWORD cap,DWORD *got,void *o)
+{(void)o;const struct file *f=h;size_t n=strlen(f->text);if(n>cap)n=cap;memcpy(out,f->text,n);*got=(DWORD)n;return TRUE;}
+static BOOL CloseHandle(HANDLE h){(void)h;return TRUE;}
+static DWORD GetFileAttributesW(const WCHAR *name){return find(name)?FILE_ATTRIBUTE_NORMAL:INVALID_FILE_ATTRIBUTES;}
+/* Resolves "." and ".." components of a C:\ path. */
+static DWORD GetFullPathNameW(const WCHAR *in,DWORD cap,WCHAR *out,WCHAR **part)
+{
+    WCHAR t[MAX_PATH];size_t n=0;
+    for(size_t i=0;in[i];){
+        if(in[i]=='\\'&&in[i+1]=='.'&&in[i+2]=='.'&&(in[i+3]=='\\'||!in[i+3])){while(n&&t[n-1]!='\\')n--;if(n)n--;i+=3;continue;}
+        if(in[i]=='\\'&&in[i+1]=='.'&&(in[i+2]=='\\'||!in[i+2])){i+=2;continue;}
+        t[n++]=in[i++];
+    }
+    t[n]=0;if(n+1>cap)return (DWORD)n+1;wcscpy(out,t);if(part)*part=wcsrchr(out,'\\')+1;return (DWORD)n;
+}
+#include "../../../sdk/win32/wsh_options.inc"
+#include "../../../sdk/win32/wsh_settings.inc"
+
+static void set_name(const char *s){size_t i=0;for(;s[i];i++)scriptFullName[i]=(WCHAR)s[i];scriptFullName[i]=0;}
+static int wide_is(const WCHAR *w,const char *s){return same_name(w,s);}
+static void reset_options(void)
+{ciuki_timeout=0;ciuki_logo=TRUE;ciuki_explicit=0;wshInteractive=VARIANT_TRUE;ciuki_default_host=0;ciuki_usage=ciuki_debug=FALSE;}
+
+static void ini(void)
+{
+    char out[512],tmp[512];
+    /* .url: new file, replacement, other sections kept, insertion order. */
+    size_t n=ciuki_ini_set("",0,"InternetShortcut","URL","http://www.example.com/",out,sizeof(out));
+    out[n]=0;assert(!strcmp(out,"[InternetShortcut]\r\nURL=http://www.example.com/\r\n"));
+    const char *ie="[DEFAULT]\r\nBASEURL=http://a/\r\n[InternetShortcut]\r\nURL=http://a/\r\nIconIndex=1\r\n";
+    n=ciuki_ini_set(ie,strlen(ie),"InternetShortcut","url","http://b/",out,sizeof(out));out[n]=0;
+    assert(!strcmp(out,"[DEFAULT]\r\nBASEURL=http://a/\r\n[InternetShortcut]\r\nURL=http://b/\r\nIconIndex=1\r\n"));
+    char value[64];
+    assert(ciuki_ini_get(ie,strlen(ie),"internetshortcut","URL",value,sizeof(value))==1&&!strcmp(value,"http://a/"));
+    assert(ciuki_ini_get(ie,strlen(ie),"DEFAULT","URL",value,sizeof(value))==0);
+    assert(ciuki_ini_get(ie,strlen(ie),"InternetShortcut","URL",value,5)==-1);
+    /* A key added to an existing section ends that section, before the gap. */
+    const char *two="[InternetShortcut]\nIconIndex=1\n\n[Other]\nURL=x\n";
+    n=ciuki_ini_set(two,strlen(two),"InternetShortcut","URL","http://c/",out,sizeof(out));out[n]=0;
+    assert(!strcmp(out,"[InternetShortcut]\nIconIndex=1\nURL=http://c/\r\n\n[Other]\nURL=x\n"));
+    /* Section at the end without a final line break. */
+    n=ciuki_ini_set("[InternetShortcut]",18,"InternetShortcut","URL","u",out,sizeof(out));out[n]=0;
+    assert(!strcmp(out,"[InternetShortcut]\r\nURL=u\r\n"));
+    /* New section after text without a final line break. */
+    n=ciuki_ini_set("[A]\r\nk=v",8,"InternetShortcut","URL","u",out,sizeof(out));out[n]=0;
+    assert(!strcmp(out,"[A]\r\nk=v\r\n[InternetShortcut]\r\nURL=u\r\n"));
+    /* Structure-changing values and full buffers are refused. */
+    assert(!ciuki_ini_set("",0,"InternetShortcut","URL","http://a/\r\n[X]",out,sizeof(out)));
+    assert(!ciuki_ini_set("",0,"InternetShortcut","U=RL","x",out,sizeof(out)));
+    assert(!ciuki_ini_set("",0,"InternetShortcut","URL","x",out,10));
+    /* .wsh: the documented sample, round trip, malformed options. */
+    const char *sample="[ScriptFile]\r\nPath=C:\\WINNT\\Samples\\WSH\\showprop.vbs\r\n[Options]\r\nTimeout=0\r\nDisplayLogo=1\r\nBatchMode=0\r\n";
+    struct ciuki_wsh_settings s;
+    assert(!ciuki_wsh_parse(sample,strlen(sample),&s)&&!strcmp(s.path,"C:\\WINNT\\Samples\\WSH\\showprop.vbs"));
+    assert(s.has_timeout&&!s.timeout&&s.has_logo&&s.logo&&s.has_batch&&!s.batch);
+    s.timeout=30;s.logo=0;s.batch=1;
+    n=ciuki_wsh_format(sample,strlen(sample),&s,out,tmp,sizeof(out));out[n]=0;
+    assert(!strcmp(out,"[ScriptFile]\r\nPath=C:\\WINNT\\Samples\\WSH\\showprop.vbs\r\n[Options]\r\nTimeout=30\r\nDisplayLogo=0\r\nBatchMode=1\r\n"));
+    n=ciuki_wsh_format("",0,&s,out,tmp,sizeof(out));out[n]=0;assert(!strcmp(out,
+        "[ScriptFile]\r\nPath=C:\\WINNT\\Samples\\WSH\\showprop.vbs\r\n[Options]\r\nTimeout=30\r\nDisplayLogo=0\r\nBatchMode=1\r\n"));
+    s.timeout=32768;assert(!ciuki_wsh_format("",0,&s,out,tmp,sizeof(out)));
+    const char *bad="[Options]\r\nTimeout=5\r\n";assert(ciuki_wsh_parse(bad,strlen(bad),&s)==-1);
+    const char *odd="[ScriptFile]\nPath = a.js \n[Options]\nTimeout=99999\nDisplayLogo=yes\n";
+    assert(!ciuki_wsh_parse(odd,strlen(odd),&s)&&!strcmp(s.path,"a.js")&&!s.has_timeout&&!s.has_logo&&!s.has_batch);
+    assert(ciuki_wsh_companion("/Docs/hello.vbs",value,sizeof(value))&&!strcmp(value,"/Docs/hello.wsh"));
+    assert(ciuki_wsh_companion("C:\\A.B\\run.JS",value,sizeof(value))&&!strcmp(value,"C:\\A.B\\run.wsh"));
+    assert(!ciuki_wsh_companion("C:\\A.B\\noext",value,sizeof(value))&&!ciuki_wsh_companion("x.vbs",value,5));
+    puts("PASS WSH .url/.wsh files: InternetShortcut URL kept with other sections, documented .wsh sample, bounds");
+}
+static void switches(void)
+{
+    reset_options();
+    assert(ciuki_option(L"//H:CScript")&&ciuki_default_host==2&&ciuki_option(L"//h:wscript")&&ciuki_default_host==1);
+    assert(ciuki_option(L"//?")&&ciuki_usage&&ciuki_option(L"//D")&&ciuki_option(L"//X")&&ciuki_debug);
+    assert(!ciuki_option(L"//H:other")&&!ciuki_option(L"//Job:x"));
+    assert(!ciuki_explicit&&ciuki_option(L"//T:5")&&ciuki_option(L"//B")&&ciuki_explicit==(CIUKI_SET_TIMEOUT|CIUKI_SET_INTERACTIVE));
+    /* //H writes the Open verb of VBSFile, JSFile and WSHFile. */
+    verb_count=0;console_used=0;
+    assert(ciuki_host_register(2)&&verb_count==3);
+    assert(!strcmp(verb_keys[0],"VBSFile\\shell\\Open\\command")&&!strcmp(verb_keys[2],"WSHFile\\shell\\Open\\command"));
+    for(unsigned i=0;i<3;i++)assert(wide_is(verbs[i],"\"C:\\WINDOWS\\COMMAND\\CSCRIPT.EXE\" \"%1\" %*"));
+    assert(strstr(console,"The default script host is now set to \"cscript.exe\".")&&!console_error);
+    verb_count=0;console_used=0;language=0x410;
+    assert(ciuki_host_register(1)&&wide_is(verbs[1],"\"C:\\WINDOWS\\WSCRIPT.EXE\" \"%1\" %*"));
+    assert(strstr(console,"\"wscript.exe\""));
+    reg_fail=1;verb_count=0;console_used=0;assert(!ciuki_host_register(2)&&console_error&&strstr(console,"errore 5"));reg_fail=0;
+    /* Usage: every switch the parser accepts, in both languages. */
+    language=0x409;console_used=0;ciuki_usage_show();
+    static const char *const listed[]={"//B","//D","//E:engine","//H:CScript","//H:WScript","//I","//Logo","//Nologo","//S","//T:nn","//X","//?"};
+    assert(strstr(console,"Usage: CScript scriptname.extension"));
+    for(unsigned i=0;i<ARRAY_SIZE(listed);i++)assert(strstr(console,listed[i]));
+    language=0x410;console_used=0;assert(!ciuki_no_script()&&strstr(console,"Uso: CScript"));language=0x409;
+    puts("PASS WSH host switches: //H re-registers the default host, //? usage, //D //X accepted, explicit switches tracked");
+}
+static void wsh_files(void)
+{
+    WCHAR *filename=NULL,*part;
+    files[0]=(struct file){"C:\\Scripts\\hello.wsh","[ScriptFile]\r\nPath=..\\Lib\\hello.vbs\r\n[Options]\r\nTimeout=7\r\nDisplayLogo=0\r\nBatchMode=1\r\n"};
+    files[1]=(struct file){"C:\\Lib\\hello.vbs","WScript.Echo 1"};
+    files[2]=(struct file){"C:\\Scripts\\loop.wsh","[ScriptFile]\r\nPath=hello.wsh\r\n"};
+    files[3]=(struct file){"C:\\Scripts\\empty.wsh","[Options]\r\nTimeout=1\r\n"};
+    reset_options();set_name("C:\\Scripts\\hello.wsh");part=scriptFullName+11;
+    assert(ciuki_wsh_redirect(&filename,&part)&&filename==scriptFullName&&wide_is(scriptFullName,"C:\\Lib\\hello.vbs"));
+    assert(wide_is(part,"hello.vbs")&&ciuki_timeout==7&&!ciuki_logo&&wshInteractive==VARIANT_FALSE);
+    /* Command-line switches win over the file. */
+    reset_options();assert(ciuki_option(L"//T:3")&&ciuki_option(L"//logo")&&ciuki_option(L"//I"));
+    set_name("C:\\Scripts\\hello.wsh");part=scriptFullName+11;
+    assert(ciuki_wsh_redirect(&filename,&part)&&ciuki_timeout==3&&ciuki_logo&&wshInteractive==VARIANT_TRUE);
+    /* A .wsh naming a .wsh, no Path, or a missing script is refused. */
+    reset_options();console_used=0;set_name("C:\\Scripts\\loop.wsh");part=scriptFullName+11;
+    assert(!ciuki_wsh_redirect(&filename,&part)&&console_error&&strstr(console,"hello.wsh"));
+    set_name("C:\\Scripts\\empty.wsh");part=scriptFullName+11;console_used=0;
+    assert(!ciuki_wsh_redirect(&filename,&part)&&strstr(console,"[ScriptFile] Path="));
+    set_name("C:\\Scripts\\absent.wsh");part=scriptFullName+11;assert(!ciuki_wsh_redirect(&filename,&part));
+    puts("PASS WSH .wsh files: relative Path, Timeout/DisplayLogo/BatchMode applied unless given on the command line, refusals");
+}
+static void dialog(void)
+{
+    LONG timeout;BOOL logo;
+    assert(ciuki_settings_values(TRUE,L"25",FALSE,&timeout,&logo)&&timeout==25&&!logo);
+    assert(ciuki_settings_values(FALSE,L"abc",TRUE,&timeout,&logo)&&timeout==0&&logo);
+    assert(!ciuki_settings_values(TRUE,L"0",TRUE,&timeout,&logo)&&!ciuki_settings_values(TRUE,L"32768",TRUE,&timeout,&logo)&&
+           !ciuki_settings_values(TRUE,L"",TRUE,&timeout,&logo));
+    for(int italian=0;italian<2;italian++){
+        struct ciuki_dialog_item items[6];WORD buffer[1024];
+        unsigned count=ciuki_settings_items(items,italian);
+        size_t n=ciuki_dialog_template(buffer,ARRAY_SIZE(buffer),italian?L"Impostazioni di Windows Script Host":L"Windows Script Host Settings",items,count,252,92);
+        assert(n&&buffer[4]==6&&(buffer[0]|((DWORD)buffer[1]<<16))==(DWORD)(DS_MODALFRAME|DS_SETFONT|DS_CENTER|WS_POPUP|WS_CAPTION|WS_SYSMENU));
+        /* Walk the template as USER does: header, title, font, DWORD-aligned items. */
+        size_t at=11;while(buffer[at++]){}assert(buffer[at++]==8);while(buffer[at++]){}
+        WORD ids[6];
+        for(unsigned i=0;i<6;i++){
+            if(at&1)at++;
+            DWORD style=buffer[at]|((DWORD)buffer[at+1]<<16);assert(style&WS_CHILD&&style&WS_VISIBLE);
+            ids[i]=buffer[at+8];assert(buffer[at+9]==0xffff&&buffer[at+10]>=0x80&&buffer[at+10]<=0x82);
+            at+=11;while(buffer[at++]){}assert(!buffer[at++]);
+            /* Every control fits in the dialog. */
+            assert((short)buffer[at-1]==0);
+        }
+        assert(at==n&&ids[0]==CIUKI_ID_STOP&&ids[2]==CIUKI_ID_SECONDS&&ids[3]==CIUKI_ID_LOGO&&ids[4]==IDOK&&ids[5]==IDCANCEL);
+        for(unsigned i=0;i<6;i++)assert(items[i].x+items[i].cx<=252&&items[i].y+items[i].cy<=92);
+        assert(!ciuki_dialog_template(buffer,40,L"Windows Script Host Settings",items,count,252,92));
+    }
+    puts("PASS WSH Settings dialog: seconds 1..32767 only while Stop is checked, in-memory DLGTEMPLATE walk in English and Italian");
+}
+int main(void)
+{
+    ini();switches();wsh_files();dialog();
+    return 0;
+}

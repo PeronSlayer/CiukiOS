@@ -4,6 +4,7 @@
 static const struct { const char *key, *name, *value; } wsh_defaults[] = {
     {".js", "", "JSFile"},
     {".vbs", "", "VBSFile"},
+    {".wsh", "", "WSHFile"},
     {"CLSID", "", NULL},
     {"CLSID\\{08FED191-BE19-11D3-A28B-00104BD35090}", "", "WshExec"},
     {"CLSID\\{08FED191-BE19-11D3-A28B-00104BD35090}\\InprocServer32", "", "C:\\WINDOWS\\SYSTEM\\wshom.ocx"},
@@ -497,4 +498,9 @@ static const struct { const char *key, *name, *value; } wsh_defaults[] = {
     {"WScript.Shell.1\\CLSID", "", "{72C24DD5-D70A-438B-8A42-98424B88AFB8}"},
     {"WScript.Shell\\CLSID", "", "{72C24DD5-D70A-438B-8A42-98424B88AFB8}"},
     {"WScript.Shell\\CurVer", "", "WScript.Shell.1"},
+    {"WSHFile", "", "Windows Script Host Settings File"},
+    {"WSHFile\\shell", "", "Open"},
+    {"WSHFile\\shell\\Edit\\command", "", "\"/Programs/ciuknote\" \"%1\""},
+    {"WSHFile\\shell\\Open2\\command", "", "\"C:\\WINDOWS\\COMMAND\\CSCRIPT.EXE\" \"%1\" %*"},
+    {"WSHFile\\shell\\Open\\command", "", "\"C:\\WINDOWS\\WSCRIPT.EXE\" \"%1\" %*"},
 };

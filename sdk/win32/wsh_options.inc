@@ -3,6 +3,14 @@
 static LONG ciuki_timeout;
 static BOOL ciuki_logo=TRUE,ciuki_save_options;
 static WCHAR ciuki_engine[128];
+/* fx-bc-net7: switches given on the command line win over a .wsh file's
+ * [Options]; //H:host re-registers the default host, //? shows the usage,
+ * //D and //X are accepted (no script debugger is registered, so scripts
+ * run normally, as on a machine without one). */
+enum { CIUKI_SET_TIMEOUT=1, CIUKI_SET_LOGO=2, CIUKI_SET_INTERACTIVE=4 };
+static unsigned ciuki_explicit;
+static int ciuki_default_host; /* 0 unchanged, 1 WScript, 2 CScript */
+static BOOL ciuki_usage,ciuki_debug;
 #ifndef CIUKI_WSH_OPTIONS_HOST
 static HANDLE ciuki_watch_stop;
 static DWORD ciuki_watch_start;
@@ -50,13 +58,17 @@ static BOOL ciuki_options_save(void)
 static BOOL ciuki_option(const WCHAR *prop)
 {
     while(*prop==L'/'||*prop==L'-')prop++;
-    if(!wcsicmp(prop,L"i"))wshInteractive=VARIANT_TRUE;
-    else if(!wcsicmp(prop,L"b"))wshInteractive=VARIANT_FALSE;
-    else if(!wcsicmp(prop,L"logo"))ciuki_logo=TRUE;
-    else if(!wcsicmp(prop,L"nologo"))ciuki_logo=FALSE;
+    if(!wcsicmp(prop,L"i"))wshInteractive=VARIANT_TRUE,ciuki_explicit|=CIUKI_SET_INTERACTIVE;
+    else if(!wcsicmp(prop,L"b"))wshInteractive=VARIANT_FALSE,ciuki_explicit|=CIUKI_SET_INTERACTIVE;
+    else if(!wcsicmp(prop,L"logo"))ciuki_logo=TRUE,ciuki_explicit|=CIUKI_SET_LOGO;
+    else if(!wcsicmp(prop,L"nologo"))ciuki_logo=FALSE,ciuki_explicit|=CIUKI_SET_LOGO;
     else if(!wcsicmp(prop,L"s"))ciuki_save_options=TRUE;
+    else if(!wcsicmp(prop,L"?"))ciuki_usage=TRUE;
+    else if(!wcsicmp(prop,L"d")||!wcsicmp(prop,L"x"))ciuki_debug=TRUE;
+    else if(!wcsicmp(prop,L"h:wscript"))ciuki_default_host=1;
+    else if(!wcsicmp(prop,L"h:cscript"))ciuki_default_host=2;
     else if((prop[0]==L't'||prop[0]==L'T')&&prop[1]==L':') {
-        LONG value;if(!ciuki_number(prop+2,&value))return FALSE;ciuki_timeout_set(value);
+        LONG value;if(!ciuki_number(prop+2,&value))return FALSE;ciuki_timeout_set(value);ciuki_explicit|=CIUKI_SET_TIMEOUT;
     } else if((prop[0]==L'e'||prop[0]==L'E')&&prop[1]==L':'&&prop[2]) {
         size_t n=wcslen(prop+2);if(n>=ARRAY_SIZE(ciuki_engine))return FALSE;
         memcpy(ciuki_engine,prop+2,(n+1)*sizeof(WCHAR));

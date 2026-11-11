@@ -2,6 +2,7 @@
  * Win98 permits these components to be absent. Preserve the provider's error;
  * never report a successful mapping or an empty list for a missing provider. */
 #include "winnetwk.h"
+#include "winspool.h"
 extern HRESULT ciuki_wsh_collection(BSTR *,ULONG,IWshCollection **);
 static int ciuki_optional(VARIANT *v)
 { return !v || V_VT(v)==VT_EMPTY || (V_VT(v)==VT_ERROR && V_ERROR(v)==DISP_E_PARAMNOTFOUND); }
@@ -79,4 +80,40 @@ static HRESULT ciuki_printer(BSTR name,const char *method)
     BOOL (WINAPI *call)(LPCWSTR)=m?(void*)GetProcAddress(m,method):NULL;
     HRESULT hr=call?(call(name)?S_OK:HRESULT_FROM_WIN32(GetLastError())):HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
     if(m)FreeLibrary(m);return hr;
+}
+/* fx-bc-net7: AddWindowsPrinterConnection in its Windows 9x/Me form
+ * (printer path, driver name[, port]): "the printer driver must already be
+ * installed" and the method "uses the printer driver name for the printer
+ * name" (https://learn.microsoft.com/en-us/previous-versions/zsdh7hkb(v=vs.85),
+ * KB 297454: errors 0x80070705 unknown driver, 0x8007070A printer exists).
+ * The printer is added with the network path as its port, as a Windows 98
+ * network printer; AddPrinterConnection is the NT-only API this replaces.
+ * A spooler without AddPrinterW/EnumPrinterDriversW reports ERROR_NOT_SUPPORTED. */
+static HRESULT ciuki_windows_printer(BSTR path,BSTR driver,BSTR port)
+{
+    if(!path||!*path)return E_INVALIDARG;
+    if(!driver||!*driver)return HRESULT_FROM_WIN32(ERROR_UNKNOWN_PRINTER_DRIVER);
+    HRESULT hr=S_OK;
+    HMODULE m=LoadLibraryW(L"winspool.drv");
+    BOOL (WINAPI *drivers)(LPWSTR,LPWSTR,DWORD,BYTE *,DWORD,DWORD *,DWORD *)=m?(void*)GetProcAddress(m,"EnumPrinterDriversW"):NULL;
+    HANDLE (WINAPI *add)(LPWSTR,DWORD,BYTE *)=m?(void*)GetProcAddress(m,"AddPrinterW"):NULL;
+    BOOL (WINAPI *close)(HANDLE)=m?(void*)GetProcAddress(m,"ClosePrinter"):NULL;
+    if(!drivers||!add||!close)hr=HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    DWORD bytes=0,count=0;BYTE *list=NULL;
+    if(SUCCEEDED(hr)&&!drivers(NULL,NULL,1,NULL,0,&bytes,&count)&&GetLastError()!=ERROR_INSUFFICIENT_BUFFER)hr=HRESULT_FROM_WIN32(GetLastError());
+    if(SUCCEEDED(hr)&&bytes&&!(list=malloc(bytes)))hr=E_OUTOFMEMORY;
+    if(SUCCEEDED(hr)&&bytes&&!drivers(NULL,NULL,1,list,bytes,&bytes,&count))hr=HRESULT_FROM_WIN32(GetLastError());
+    if(SUCCEEDED(hr)) {
+        BOOL known=FALSE;const DRIVER_INFO_1W *info=(const DRIVER_INFO_1W *)list;
+        for(DWORD i=0;list&&i<count&&!known;i++)known=info[i].pName&&!wcsicmp(info[i].pName,driver);
+        if(!known)hr=HRESULT_FROM_WIN32(ERROR_UNKNOWN_PRINTER_DRIVER);
+    }
+    if(SUCCEEDED(hr)) {
+        PRINTER_INFO_2W p={0};p.pPrinterName=driver;p.pDriverName=driver;p.pPortName=path;
+        p.pPrintProcessor=(LPWSTR)L"WinPrint";p.pDatatype=(LPWSTR)L"RAW";
+        (void)port;   /* the optional port of the 9x form: the printer's own port is its network path */
+        HANDLE h=add(NULL,2,(BYTE *)&p);
+        if(!h)hr=HRESULT_FROM_WIN32(GetLastError());else close(h);
+    }
+    free(list);if(m)FreeLibrary(m);return hr;
 }

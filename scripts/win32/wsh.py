@@ -171,6 +171,12 @@ HRESULT ciuki_wsh_collection(BSTR *items,ULONG count,IWshCollection **out)
         }
         SysFreeString(text); size=used;
     }''', stub=False)
+    # fx-bc-net7: a ".url" path is a WshUrlShortcut (sdk/win32/wsh_url.inc).
+    after = after.replace('#include "ciuki_automation.inc"\n', '#include "ciuki_automation.inc"\n#include "ciuki_url.inc"\n')
+    after = replace_function(after, 'WshShell3_CreateShortcut', '''(void)iface;
+    if(!Shortcut)return E_POINTER;
+    if(ciuki_url_path(PathLink))return ciuki_url_shortcut_create(PathLink,Shortcut);
+    return WshShortcut_Create(PathLink,Shortcut);''', stub=False)
     # CreateShortcut opens an existing .lnk as Windows 98 does.
     after = after.replace('init_classinfo(&IID_IWshShortcut,',
         '''if(GetFileAttributesW(path)!=INVALID_FILE_ATTRIBUTES) {
@@ -185,10 +191,14 @@ HRESULT ciuki_wsh_collection(BSTR *items,ULONG count,IWshCollection **out)
     shutil.copyfile(helper, path.with_name('ciuki_automation.inc'))
     collections = ROOT / 'sdk/win32/wsh_collections.inc'
     shutil.copyfile(collections, path.with_name('ciuki_collections.inc'))
+    url = ROOT / 'sdk/win32/wsh_url.inc'
+    shutil.copyfile(url, path.with_name('ciuki_url.inc'))
+    shutil.copyfile(ROOT / 'sdk/win32/wsh_ini.h', path.with_name('ciuki_wsh_ini.h'))
     return {'before': hashlib.sha256(before.encode()).hexdigest(),
             'after': hashlib.sha256(after.encode()).hexdigest(),
             'helper_sha256': upper_dlls.sha(helper), 'collections_sha256': upper_dlls.sha(collections),
-            'functions': sorted([*bodies, 'WshShell3_ExpandEnvironmentStrings'])}
+            'url_sha256': upper_dlls.sha(url), 'ini_sha256': upper_dlls.sha(ROOT / 'sdk/win32/wsh_ini.h'),
+            'functions': sorted([*bodies, 'WshShell3_ExpandEnvironmentStrings', 'WshShell3_CreateShortcut'])}
 
 
 def adapt_jscript(source):
@@ -292,7 +302,8 @@ def adapt_network(source):
         'WshNetwork2_RemovePrinterConnection': '(void)iface;return ciuki_unmap(name,force,update_profile);',
         'WshNetwork2_EnumPrinterConnections': '(void)iface;return ciuki_connections(RESOURCETYPE_PRINT,ret);',
         'WshNetwork2_SetDefaultPrinter': '(void)iface;return ciuki_printer(name,"SetDefaultPrinterW");',
-        'WshNetwork2_AddWindowsPrinterConnection': '(void)iface;(void)driver_name;(void)port;return ciuki_printer(printer_name,"AddPrinterConnectionW");',
+        # fx-bc-net7: the Windows 9x/Me form (driver name required, printer named after it).
+        'WshNetwork2_AddWindowsPrinterConnection': '(void)iface;return ciuki_windows_printer(printer_name,driver_name,port);',
     }
     for name,body in bodies.items():after=replace_function(after,name,body)
     path.write_text(after)
@@ -414,11 +425,24 @@ def adapt_host(source):
     changed=changed[:tail]+changed[tail:].replace('return 0;','return ciuki_script_failed ? 1 : 0;',1)
     options=ROOT/'sdk/win32/wsh_options.inc'
     shutil.copyfile(options,main.with_name('ciuki_options.inc'))
-    changed=changed.replace('static BOOL set_host_properties', '#include "ciuki_options.inc"\n\nstatic BOOL set_host_properties')
+    changed=changed.replace('static BOOL set_host_properties', '#include "ciuki_options.inc"\n#include "ciuki_settings.inc"\n\nstatic BOOL set_host_properties')
+    settings=ROOT/'sdk/win32/wsh_settings.inc'
+    shutil.copyfile(settings,main.with_name('ciuki_settings.inc'))
+    shutil.copyfile(ROOT/'sdk/win32/wsh_ini.h',main.with_name('ciuki_wsh_ini.h'))
     changed=replace_function(changed,'set_host_properties','return ciuki_option(prop);',stub=False,prefix='static BOOL ')
     changed=changed.replace('argv = CommandLineToArgvW', 'ciuki_options_load();\n    argv = CommandLineToArgvW')
+    # fx-bc-net7: //?, //H, the Settings dialog (wscript) or usage (cscript)
+    # without a script, and .wsh settings files (sdk/win32/wsh_settings.inc).
     changed=changed.replace('    if(!filename) {',
-        '    if(ciuki_save_options && !ciuki_options_save())return 1;\n    if(!filename && ciuki_save_options)return 0;\n    if(!filename) {')
+        '    if(ciuki_usage){ciuki_usage_show();return 0;}\n'
+        '    if(ciuki_save_options && !ciuki_options_save())return 1;\n'
+        '    if(ciuki_default_host && !ciuki_host_register(ciuki_default_host))return 1;\n'
+        '    if(!filename && (ciuki_save_options || ciuki_default_host))return 0;\n'
+        '    if(!filename)return ciuki_no_script();\n    if(!filename) {')
+    marker="    ext = wcsrchr(filepart, '.');\n"
+    if changed.count(marker)!=1:raise ValueError('unexpected wscript extension lookup')
+    changed=changed.replace(marker,marker+"    if(ext && !wcsicmp(ext, L\".wsh\")) {\n"
+        "        if(!ciuki_wsh_redirect(&filename, &filepart))return 1;\n        ext = wcsrchr(filepart, '.');\n    }\n")
     changed=changed.replace('if(!ext || !get_engine_clsid(ext, &clsid)) {',
         'if(ciuki_engine[0] ? FAILED(CLSIDFromProgID(ciuki_engine,&clsid)) : (!ext || !get_engine_clsid(ext, &clsid))) {')
     changed=changed.replace('        run_script(filename, script, parser);',
@@ -430,8 +454,10 @@ def adapt_host(source):
     return {'before':hashlib.sha256(before.encode()).hexdigest(),'after':hashlib.sha256(after.encode()).hexdigest(),
             'main_before':hashlib.sha256(original.encode()).hexdigest(),'main_after':hashlib.sha256(changed.encode()).hexdigest(),
             'events_sha256':upper_dlls.sha(events),'options_sha256':upper_dlls.sha(options),
+            'settings_sha256':upper_dlls.sha(settings),
             'changes':['GetObject activation/binding','connection point events','script error status',
-                       'native absolute script paths','FSO standard streams','multibyte output allocation']}
+                       'native absolute script paths','FSO standard streams','multibyte output allocation',
+                       'Settings dialog without a script, //H, //?, //D, //X and .wsh settings files']}
 
 
 def run(command, cwd, log):
@@ -607,7 +633,7 @@ def cache_key(archive, folders):
                'sdk/win32/reconcile.c','sdk/win32/ole_object_ops.inc','sdk/win32/ole_object_edit.inc',
                'sdk/win32/ole_object.c','sdk/win32/wsh_options.inc',
                'sdk/win32/twain_scan.c','sdk/win32/twain_pixels.inc','sdk/win32/twain_discovery.inc',
-               'sdk/win32/wsh_events.inc',
+               'sdk/win32/wsh_events.inc','sdk/win32/wsh_url.inc','sdk/win32/wsh_settings.inc','sdk/win32/wsh_ini.h',
                'apps/w32srv/wsh_defaults.inc','config/wine-pin.json')
     return {'inputs': {name:upper_dlls.sha(ROOT/name) for name in helpers},
             'archive':upper_dlls.sha(archive),

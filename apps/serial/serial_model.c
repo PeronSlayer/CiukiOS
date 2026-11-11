@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Serial Terminal model: connection, keyboard, capture, text and XMODEM transfers. */
 #include "serial.h"
+#include "serial_tapi.h"
 #include "l10n.h"
 #if !defined(__linux__) && !defined(__APPLE__)
 #include <unistd.h>
@@ -72,10 +73,15 @@ int serial_connect(struct serial_term *t)
 }
 void serial_disconnect(struct serial_term *t)
 {
+    if (t->call==SERIAL_CALL_TAPI) {      /* lineDrop while the call is set up */
+        serial_tapi_drop(t->tapi); t->call=SERIAL_CALL_NONE;
+        snprintf(t->message,sizeof(t->message),"%s",_("Call cancelled"));
+        return;
+    }
     if (!t->connected) return;
     if (t->call!=SERIAL_CALL_NONE && t->ops.modem && t->ops.modem(t->ops.ctx,t->outputs & ~SERIAL_DTR))
         snprintf(t->message,sizeof(t->message),_("The modem did not accept the DTR hang-up"));
-    t->call=SERIAL_CALL_NONE; t->call_ms=t->response_length=0; t->carrier_seen=0;
+    t->call=SERIAL_CALL_NONE; t->carrier_seen=0;
     if (t->xm_active) {      /* a transfer cannot outlive the connection */
         serial_xmodem_cancel(t); xmodem_cancel(&t->xm);
         if (t->xm_file) { fclose(t->xm_file); t->xm_file = NULL; }
@@ -131,68 +137,63 @@ size_t serial_send(struct serial_term *t, const uint8_t *bytes, size_t length)
  * guidance. Never accept CR, semicolon, ampersand or arbitrary AT commands. */
 int serial_phone_valid(const char *s)
 {
-    if (!s || !*s || strlen(s)>32) return 0;
+    if (!s || !*s || strlen(s)>40) return 0;
     int digit=0;
     for (;*s;s++) {
         if (*s>='0' && *s<='9') digit=1;
-        else if (!strchr("+*#,Ww",*s)) return 0;
+        /* net7: TAPI canonical addresses, "+39 (02) 1234567", are formatted with spaces, parentheses and dashes. */
+        else if (!strchr("+*#,Ww ()-",*s)) return 0;
     }
     return digit;
 }
-static int call_begin(struct serial_term *t,int answering)
+/* fx-bc-net7 (AX-8): calls go through TAPI (lineOpen, lineMakeCall or
+ * lineAnswer, lineGetID comm/datamodem) instead of Hayes strings of our own:
+ * the modem's INF commands, the Dialing Properties and the response table
+ * come from Control Panel > Modems and Telephony. */
+static int call_begin(struct serial_term *t,int answering,const char *phone)
 {
-    if (!t->ops.modem) return -ENOSYS;
+    if (!t->tapi) { snprintf(t->message,sizeof(t->message),"%s",_("No modem is installed. Add one in Control Panel > Modems.")); return -ENODEV; }
     if (t->call || t->xm_active || t->text || t->tx_count) return -EBUSY;
-    int e=serial_connect(t); if (e) return e;
-    e=serial_set_modem(t,t->outputs|SERIAL_DTR);
-    if (e) { serial_disconnect(t); return e; }
-    static const uint8_t init[]="ATQ0V1E0&D2&C1S0=0\r";   /* l10n-ignore */
-    queue_bytes(t,init,sizeof(init)-1);
-    t->call=SERIAL_CALL_INIT; t->answering=answering; t->call_ms=t->response_length=0; t->carrier_seen=0;
-    snprintf(t->message,sizeof(t->message),_("Initializing modem")); return 0;
+    serial_disconnect(t);                 /* a direct session ends; TAPI opens the modem's port */
+    int e=serial_tapi_open(t->tapi,t->tapi->device);
+    if (!e) e=answering ? serial_tapi_answer(t->tapi,t) : serial_tapi_make_call(t->tapi,t,phone);
+    if (e) {
+        snprintf(t->message,sizeof(t->message),"%s",e==-EINVAL ? _("The number cannot be dialled with the current dialing properties") : _("The modem could not be opened"));
+        return e;
+    }
+    t->call=SERIAL_CALL_TAPI; t->answering=answering; t->carrier_seen=0;
+    if (answering) snprintf(t->message,sizeof(t->message),"%s",_("Waiting for a call"));
+    else snprintf(t->message,sizeof(t->message),_("Dialling %.80s"),t->tapi->displayable);
+    return 0;
 }
 int serial_dial(struct serial_term *t,const char *phone)
 {
     if (!serial_phone_valid(phone)) return -EINVAL;
     char number[64]; strcpy(number,phone);
-    int e=call_begin(t,0); if (!e) strcpy(t->phone,number);
+    int e=call_begin(t,0,number); if (!e) strcpy(t->phone,number);
     return e;
 }
-int serial_answer(struct serial_term *t) { return call_begin(t,1); }
+int serial_answer(struct serial_term *t) { return call_begin(t,1,NULL); }
 static void call_fail(struct serial_term *t,const char *why)
 {
     serial_disconnect(t); snprintf(t->message,sizeof(t->message),"%s",why);
 }
-static void call_line(struct serial_term *t)
+/* LINE_CALLSTATE: CONNECTED hands the port over (lineGetID comm/datamodem),
+ * DISCONNECTED reports the reason. */
+static void call_complete(struct serial_term *t,int result)
 {
-    t->response[t->response_length]=0;
-    const char *s=t->response;
-    if (t->call==SERIAL_CALL_INIT && !strcmp(s,"OK")) {
-        char command[40]; int n=t->answering ? snprintf(command,sizeof(command),"ATA\r") : snprintf(command,sizeof(command),"ATDT%s\r",t->phone);
-        if (n<0 || (size_t)n>=sizeof(command) || queue_bytes(t,(const uint8_t *)command,(size_t)n)!=(size_t)n) { call_fail(t,_("The modem command queue is full")); return; }
-        t->call=SERIAL_CALL_DIAL; t->call_ms=0;
-        snprintf(t->message,sizeof(t->message),"%s",t->answering ? _("Answering call") : _("Dialling"));
-    } else if (t->call==SERIAL_CALL_DIAL && !strncmp(s,"CONNECT",7) && (!s[7] || s[7]==' ')) {
-        t->call=SERIAL_CALL_ONLINE; t->call_ms=0;
-        snprintf(t->message,sizeof(t->message),_("Modem %s"),s);
-    } else if (!strcmp(s,"BUSY") || !strcmp(s,"NO CARRIER") || !strcmp(s,"NO DIALTONE") ||
-               !strcmp(s,"NO DIAL TONE") || !strcmp(s,"NO ANSWER") || !strcmp(s,"ERROR")) {
-        char why[96]; snprintf(why,sizeof(why),_("Modem: %s"),s); call_fail(t,why);
+    if (result==TC_CALL_OK) {
+        t->connected=1; t->call=SERIAL_CALL_ONLINE; t->tx_head=t->tx_count=0;
+        snprintf(t->message,sizeof(t->message),_("Connected %.40s"),t->tapi->connect.text);
+        return;
     }
-    t->response_length=0;
-}
-static size_t call_input(struct serial_term *t,const uint8_t *p,size_t n)
-{
-    size_t i=0;
-    while (i<n && t->connected && t->call!=SERIAL_CALL_ONLINE) {
-        uint8_t ch=p[i++];
-        if (ch=='\r' || ch=='\n') { if (t->response_length) call_line(t); }
-        else if (ch>=32 && ch<127) {
-            if (t->response_length==sizeof(t->response)-1) { call_fail(t,_("The modem response is too long")); break; }
-            t->response[t->response_length++]=(char)ch;
-        }
-    }
-    return i;
+    t->call=SERIAL_CALL_NONE;
+    const char *why=result==TC_CALL_BUSY ? _("The line is busy") : result==TC_CALL_NOANSWER ? _("There was no answer") :
+        result==TC_CALL_NODIALTONE ? _("There is no dial tone") : result==TC_CALL_NOCARRIER ? _("The modem could not connect (NO CARRIER)") :
+        result==TC_CALL_ERROR ? _("The modem reported an error") : result==TC_CALL_TIMEOUT ? _("The modem did not respond") :
+        result==TC_CALL_CANCELLED ? _("Call cancelled") : result==TC_CALL_BADADDRESS ? _("The number cannot be dialled with the current dialing properties") :
+        _("The modem port could not be used");
+    snprintf(t->message,sizeof(t->message),"%s",why);
 }
 size_t serial_key(struct serial_term *t, unsigned key, unsigned ch, unsigned modifiers)
 {
@@ -468,12 +469,12 @@ static void deliver(struct serial_term *t, const uint8_t *data, size_t length)
 }
 void serial_pump(struct serial_term *t, unsigned elapsed_ms)
 {
-    if (!t->connected) return;
-    if (t->call==SERIAL_CALL_INIT || t->call==SERIAL_CALL_DIAL) {
-        unsigned limit=t->call==SERIAL_CALL_INIT ? 5000u : 60000u;
-        if (elapsed_ms>=limit-t->call_ms) { call_fail(t,_("Modem call timed out")); return; }
-        t->call_ms+=elapsed_ms;
+    if (t->call==SERIAL_CALL_TAPI) {      /* the TAPI worker owns the port until the call state settles */
+        int result;
+        if (serial_tapi_finished(t->tapi,&result)) call_complete(t,result);
+        return;
     }
+    if (!t->connected) return;
     if (t->ops.status && t->ops.status(t->ops.ctx, &t->status)) {
         snprintf(t->message, sizeof(t->message), _("The port status is unavailable"));
         if (t->outputs & SERIAL_RTS_CTS) {
@@ -509,10 +510,6 @@ void serial_pump(struct serial_term *t, unsigned elapsed_ms)
                 if (!took) break;
                 used += took;
             }
-        } else if (t->call==SERIAL_CALL_INIT || t->call==SERIAL_CALL_DIAL) {
-            size_t used=call_input(t,buffer,(size_t)n);
-            if (!t->connected) return;
-            if (used<(size_t)n && t->call==SERIAL_CALL_ONLINE) deliver(t,buffer+used,(size_t)n-used);
         } else automatic_input(t, buffer, (size_t)n);
         if (n < (int)sizeof(buffer)) break;
     }
@@ -548,8 +545,14 @@ void serial_clear(struct serial_term *t) { screen_clear(&t->screen); t->scroll_b
 void serial_status_line(const struct serial_term *t, char *out, size_t size)
 {
     char fmt[8]; serial_format_text(&t->line, fmt, sizeof(fmt));
+    if (t->call==SERIAL_CALL_TAPI) {
+        unsigned stage=serial_tapi_stage(t->tapi);
+        snprintf(out, size, "%s   COM%u %u %s   %s", t->answering ? _("Waiting for a call") : stage<=TC_STAGE_INIT ? _("Initializing") : _("Calling"),
+                 t->port, t->line.baud, fmt, t->message);
+        return;
+    }
     if (!t->connected) { snprintf(out, size, _("Disconnected   COM%u %u %s%s%s"), t->port, t->line.baud, fmt, t->message[0] ? "   " : "", t->message); return; }
-    const char *state=t->call==SERIAL_CALL_INIT ? _("Initializing") : t->call==SERIAL_CALL_DIAL ? _("Calling") : _("Connected");
+    const char *state=_("Connected");
     snprintf(out, size, "%s   COM%u %u %s   %s %s %s %s   RX %llu  TX %llu%s%s%s", state,t->port, t->line.baud, fmt, /* l10n-ignore: modem status line: technical signal names */
              t->outputs & SERIAL_DTR ? "DTR" : "dtr", t->outputs & SERIAL_RTS ? "RTS" : "rts", t->status.modem & 0x10 ? "CTS" : "cts", t->status.modem & 0x20 ? "DSR" : "dsr",
              (unsigned long long)t->received, (unsigned long long)t->transmitted, t->capture ? "   CAPTURE" : "",

@@ -432,16 +432,19 @@ N_("Quick View\n"
 "Programs are shown as a summary of their header. Very large text\n"
 "files are shown in part, with a notice in the status bar.\n")},
 {"serial", N_("Serial Terminal"), NC_("help book", "Programs"),
- N_("serial;COM;modem;dial;answer;phone;transfer;XMODEM;YMODEM;ZMODEM;Kermit"),
+ N_("serial;COM;modem;dial;answer;phone;TAPI;dialing properties;transfer;XMODEM;YMODEM;ZMODEM;Kermit"),
 N_("Serial Terminal\n\n"
 "Use Call > Properties to choose a COM port, speed and framing.\n"
-"Connect opens a direct serial session. Call > Dial sends a phone\n"
-"number to a Hayes-compatible modem on that port; Answer Call\n"
-"answers an incoming call. Disconnect drops DTR to hang up.\n\n"
-"Phone numbers accept digits, +, *, #, comma for a pause and W\n"
-"to wait for a dial tone. Initialization times out after five\n"
-"seconds; a call after sixty. Busy, no carrier and other failures\n"
-"appear in the status bar.\n\n"
+"Connect opens a direct serial session. Call > Dial places a modem\n"
+"call through TAPI with the first modem of Control Panel > Modems:\n"
+"its own initialization, dial and answer commands are used, and a\n"
+"number written as +country (area) number follows the Dialing\n"
+"Properties of Control Panel > Telephony (outside line, area code\n"
+"and long-distance rules). Answer Call waits for the modem to ring\n"
+"and answers. Disconnect hangs up, or cancels a call being set up.\n\n"
+"Phone numbers accept digits, spaces, parentheses, +, *, #, comma\n"
+"for a pause and W to wait for a dial tone. Busy, no dial tone, no\n"
+"answer and other results appear in the status bar.\n\n"
 "File > Save As keeps the connection in a .cserial file. Open\n"
 "or double-click that file to reconnect; a saved phone number\n"
 "dials the modem. File > New restores a direct COM connection.\n"
@@ -449,7 +452,8 @@ N_("Serial Terminal\n\n"
 "Kermit can send several selected files or receive into a folder.\n"
 "Existing receive files are kept. View also has flow control and\n"
 "Automatic ZMODEM Receive, with a saved destination folder.\n"
-"The native connection format is not a HyperTerminal .ht file.\n")},
+"HyperTerminal .ht session files use an undocumented format and\n"
+"are not opened; create the connection again and save it.\n")},
 
 {"briefcase", N_("Briefcase"), NC_("help book", "Programs"),
  N_("Briefcase;synchronize;portable;conflict;original;split"),
@@ -575,6 +579,48 @@ N_("Terminal\n"
 "path, Up and Down recall the history, PgUp and PgDn scroll.\n"
 "Ctrl+C copies the selection or interrupts a command; Ctrl+V\n"
 "pastes. Right-click for Copy, Clear and Help.\n")},
+{"mail", N_("Mail and News"), NC_("help book", "Programs"),
+ N_("mail;e-mail;news;newsgroups;POP3;SMTP;NNTP;address book;contacts;vCard;LDAP;attachments"),
+N_("Mail and News\n\n"
+"Start > Programs > Mail and News reads and sends e-mail and\n"
+"newsgroup articles. Tools > Accounts adds a mail account (POP3\n"
+"server for incoming mail, SMTP server for outgoing mail) or a news\n"
+"account (NNTP server). Passwords are asked once per session and\n"
+"are never saved.\n\n"
+"Send and Receive sends the Outbox and downloads new mail into the\n"
+"Inbox. With Leave a copy on server, messages stay on the server\n"
+"and are not downloaded twice. A message whose sending could not be\n"
+"confirmed stays in the Outbox marked uncertain and is not sent\n"
+"again until you decide.\n\n"
+"New Message opens the compose view: To, Cc, Bcc, Subject, the text\n"
+"and Attach for files. Check Names completes names and nicknames\n"
+"from the Address Book. Reply, Reply All, Forward and Save\n"
+"Attachments work on the selected message; Save Draft keeps\n"
+"unfinished messages in Drafts.\n\n"
+"For newsgroups, select the news account and Reset List, subscribe\n"
+"to groups, then open a group to download its headers. Bodies are\n"
+"fetched when you open an article; New Post writes to the group.\n\n"
+"The Address Book (also Find People) imports Windows Address Book\n"
+".wab files, vCard, LDIF and CSV, exports CSV, vCard and LDIF, and\n"
+"searches LDAP directory services added with Tools > Add Directory\n"
+"Service.\n")},
+
+{"telnet", N_("Telnet"), NC_("help book", "Programs"),
+ N_("telnet;remote;host;VT100;VT52;ANSI;terminal;logging"),
+N_("Telnet\n\n"
+"Start > Programs > Accessories > Communications > Telnet connects to\n"
+"a remote computer. Connect > Remote System asks for the Host Name,\n"
+"the Port (telnet or a number) and the terminal type (vt100, ansi or\n"
+"vt52); the four most recent hosts are listed on the Connect menu.\n"
+"You can also type telnet host in Run or in the Terminal.\n\n"
+"Terminal > Preferences sets Local Echo, Blinking or Block Cursor,\n"
+"VT100 Arrows (cursor keys as typed instead of application mode),\n"
+"the emulation and the scroll-back Buffer Size. PgUp and PgDn or the\n"
+"mouse wheel scroll back. Terminal > Start Logging writes the session\n"
+"text to a file; Stop Logging closes it.\n\n"
+"Edit > Copy copies the visible screen and Edit > Paste types the\n"
+"clipboard text. Connect > Disconnect ends the session.\n")},
+
 {"gfxdemo", N_("Graphics Demo"), NC_("help book", "Programs"),
  N_("Graphics Demo;graphics;benchmark;acceleration;display;test"),
 N_("Graphics Demo\n"
