@@ -71,6 +71,8 @@ const struct du_icon_map du_icon_map[] = {
     {"program:freecell", "applications-games"},        /* G27 FreeCell */
     {"program:hearts", "emblem-favorite"},             /* G27 Hearts */
     {"program:serial", "haiku-serial"},               /* G27 Serial Terminal */
+    {"program:mail", "internet-mail"},                /* fx-bc-net7 Mail and News */
+    {"program:telnet", "applications-internet"},      /* fx-bc-net7 Telnet */
 
     /* Start menu */
     {"menu:*", "application-x-executable"},

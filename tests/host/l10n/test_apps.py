@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent / "apps"
 # The lane's directories (docs/directives/fx-l10n.md lane 4); hwreport belongs to the control lane.
 DOMAINS = ("files", "ciuknote", "wordpad", "paint", "accessories", "mplayer", "music", "games", "terminal", "ciukide",
-           "update", "dosbox", "serial", "gfxdemo", "demo", "sshshell")
+           "update", "dosbox", "serial", "gfxdemo", "demo", "sshshell", "mail")
 
 
 def load(name, path):

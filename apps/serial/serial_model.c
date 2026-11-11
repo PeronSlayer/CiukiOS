@@ -204,8 +204,12 @@ size_t serial_key(struct serial_term *t, unsigned key, unsigned ch, unsigned mod
     else if (key == DU_KEY_TAB) out[n++] = 0x09;
     else if (key == DU_KEY_ESC) out[n++] = 0x1b;
     else if (key == DU_KEY_DELETE) out[n++] = 0x7f;
-    else if (key == DU_KEY_UP || key == DU_KEY_DOWN || key == DU_KEY_RIGHT || key == DU_KEY_LEFT) {
-        out[n++] = 0x1b; out[n++] = '['; out[n++] = key == DU_KEY_UP ? 'A' : key == DU_KEY_DOWN ? 'B' : key == DU_KEY_RIGHT ? 'C' : 'D';
+    else if (key == DU_KEY_UP || key == DU_KEY_DOWN || key == DU_KEY_RIGHT || key == DU_KEY_LEFT || (key >= DU_KEY_F1 && key <= DU_KEY_F1 + 3)) {
+        /* net7: arrows and PF1-PF4 follow the emulation and the host's cursor-key mode (VT100 DECCKM, VT52). */
+        int k = key == DU_KEY_UP ? SCREEN_KEY_UP : key == DU_KEY_DOWN ? SCREEN_KEY_DOWN : key == DU_KEY_RIGHT ? SCREEN_KEY_RIGHT : key == DU_KEY_LEFT ? SCREEN_KEY_LEFT : SCREEN_KEY_PF1 + (int)(key - DU_KEY_F1);
+        char seq[8]; size_t len = screen_key(&t->screen, k, seq);
+        if (!len) { if (k >= SCREEN_KEY_PF1) return 0; seq[0] = 0x1b; seq[1] = '['; seq[2] = "ABCD"[k - 1]; len = 3; }   /* TTY keeps the ANSI arrows */
+        return serial_send(t, (const uint8_t *)seq, len);
     } else if (key == DU_KEY_HOME) { out[n++] = 0x1b; out[n++] = '['; out[n++] = 'H'; }
     else if (modifiers & DU_CTRL) {
         int letter = -1;
@@ -455,6 +459,8 @@ static void deliver(struct serial_term *t, const uint8_t *data, size_t length)
         if (t->receive_lf && data[i] == '\r' && (i + 1 == length || data[i + 1] != '\n')) shown[n++] = '\n';
         if (n + 2 > sizeof(shown) || i + 1 == length) { screen_feed(&t->screen, shown, n); n = 0; }
     }
+    /* net7: VT100 device attributes and status reports answer the host, as a terminal does. */
+    if (t->screen.reply_length) { (void)serial_send(t, t->screen.reply, t->screen.reply_length); t->screen.reply_length = 0; }
     if (t->capture) {
         for (size_t i = 0; i < length; i++) if (data[i] == '\t' || data[i] == '\n' || data[i] == '\r' || (data[i] >= 32 && data[i] != 0x7f)) fputc(data[i], t->capture);
         fflush(t->capture);

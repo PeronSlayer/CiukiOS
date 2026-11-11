@@ -221,7 +221,7 @@ class IconStoreTests(unittest.TestCase):
         catalog = (ROOT / "apps/desktop/catalog.h").read_text()
         programs = re.findall(r'\{"(\w+)", (?:N_\()?"[^"]+"\)?, "([a-z-]+)", "(?:programs|accessories|communications|developer|system-tools|games)", (?:NULL|"[^"]*")\}', shell)
         accessories = re.findall(r'\{"(\w+)", "[^"]+", "([a-z-]+)", [01], "[^"]*"\}', catalog)
-        self.assertEqual(len(set(programs)), 44)  # integration Programs, G27/G30 tools, Disk Management, Briefcase, Phone Dialer (fx-tapi) and Direct Cable Connection (fx-net-scope)
+        self.assertEqual(len(set(programs)), 46)  # fx-bc-net7 Mail and News and Telnet; integration Programs, G27/G30 tools, Disk Management, Briefcase, Phone Dialer (fx-tapi) and Direct Cable Connection (fx-net-scope)
         self.assertEqual(len(accessories), 33)  # integration accessories, G27/G30 tools, Media Player, Quick View, Disk Management, Briefcase, Network Neighborhood and Direct Cable Connection
         for name, tango in programs + accessories:
             self.assertEqual(tango, table[f"program:{name}"], name)

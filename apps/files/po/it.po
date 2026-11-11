@@ -3401,8 +3401,8 @@ msgid "Enter a name and single-line contact details."
 msgstr "Digitare un nome e i dettagli del contatto su una sola riga."
 
 #: apps/files/people.c
-msgid "The address book is full (128 contacts)."
-msgstr "La Rubrica è piena (128 contatti)."
+msgid "The address book is full (1024 contacts)."
+msgstr "La Rubrica è piena (1024 contatti)."
 
 #: apps/files/people.c
 msgid "Contact could not be saved. Your stored contacts have been kept."

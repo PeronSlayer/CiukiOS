@@ -1819,6 +1819,17 @@
     "status": "retained"
   },
   {
+    "icon": "applications-internet",
+    "object": "apps/desktop/shell.c:applications-internet",
+    "previous": "applications-internet",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
     "icon": "applications-other",
     "object": "apps/desktop/shell.c:applications-other",
     "previous": "applications-other",
@@ -2297,6 +2308,17 @@
     "icon": "input-mouse",
     "object": "apps/desktop/shell.c:input-mouse",
     "previous": "input-mouse",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "internet-mail",
+    "object": "apps/desktop/shell.c:internet-mail",
+    "previous": "internet-mail",
     "previous_derived_sizes": [
       48
     ],
@@ -4504,6 +4526,17 @@
     "status": "retained"
   },
   {
+    "icon": "internet-mail",
+    "object": "program:mail",
+    "previous": "internet-mail",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
     "icon": "haiku-mines",
     "object": "program:mines",
     "previous": "face-smile",
@@ -4749,6 +4782,17 @@
     "icon": "text-x-script",
     "object": "program:tcc",
     "previous": "text-x-script",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
+    "icon": "applications-internet",
+    "object": "program:telnet",
+    "previous": "applications-internet",
     "previous_derived_sizes": [
       48
     ],

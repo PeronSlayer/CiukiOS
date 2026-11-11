@@ -4,18 +4,29 @@
 #include "people.h"
 #include "l10n.h"
 
-#define PEOPLE_HEADER "CiukiOS Address Book 1\n"  /* l10n-ignore */
-#define PEOPLE_BYTES (sizeof(PEOPLE_HEADER) + PEOPLE_CONTACTS * 320)
+#define PEOPLE_HEADER "CiukiOS Address Book 2\n"  /* l10n-ignore */
+#define PEOPLE_HEADER_V1 "CiukiOS Address Book 1\n"  /* l10n-ignore */
+#define PEOPLE_BYTES (sizeof(PEOPLE_HEADER) + PEOPLE_CONTACTS * (324 + PEOPLE_EXTRA))
 static int contact_field(const char *s,size_t capacity,int required)
 {
     if(!memchr(s,0,capacity) || (required && !*s))return 0;
     for(const unsigned char *p=(const void *)s;*p;p++)if(*p<32 || *p==127)return 0;
     return 1;
 }
+/* The WAB fields: "key=value" pairs separated by single tabs, no other controls. */
+static int contact_extra(const char *s)
+{
+    if(!memchr(s,0,PEOPLE_EXTRA))return 0;
+    for(const unsigned char *p=(const void *)s;*p;p++) {
+        if(*p=='\t') { if(p==(const void *)s || !p[1] || p[1]=='\t')return 0;continue; }
+        if(*p<32 || *p==127)return 0;
+    }
+    return 1;
+}
 static int contact_valid(const struct people_contact *c)
-{ return contact_field(c->name,sizeof(c->name),1) && contact_field(c->email,sizeof(c->email),0) && contact_field(c->phone,sizeof(c->phone),0); }
+{ return contact_field(c->name,sizeof(c->name),1) && contact_field(c->email,sizeof(c->email),0) && contact_field(c->phone,sizeof(c->phone),0) && contact_extra(c->extra); }
 static int contact_equal(const struct people_contact *a,const struct people_contact *b)
-{ return !strcmp(a->name,b->name) && !strcmp(a->email,b->email) && !strcmp(a->phone,b->phone); }
+{ return !strcmp(a->name,b->name) && !strcmp(a->email,b->email) && !strcmp(a->phone,b->phone) && !strcmp(a->extra,b->extra); }
 static int people_path(char *out,size_t capacity,const char *directory,const char *leaf)
 {
     int n=directory && *directory ? snprintf(out,capacity,"%s/%s",directory,leaf) : -1;
@@ -31,17 +42,21 @@ int people_load(const char *directory,struct people_book *book)
     size_t n=fread(data,1,PEOPLE_BYTES,f);int error=ferror(f)?EIO:0;
     if(n==PEOPLE_BYTES)error=EFBIG;
     if(fclose(f) && !error)error=errno;
-    if(!error && (n<sizeof(PEOPLE_HEADER)-1 || memchr(data,0,n) || memcmp(data,PEOPLE_HEADER,sizeof(PEOPLE_HEADER)-1)))error=EINVAL;
+    int version=0;
+    if(!error && n>=sizeof(PEOPLE_HEADER)-1 && !memchr(data,0,n))
+        version=!memcmp(data,PEOPLE_HEADER,sizeof(PEOPLE_HEADER)-1)?2:!memcmp(data,PEOPLE_HEADER_V1,sizeof(PEOPLE_HEADER_V1)-1)?1:0;
+    if(!error && !version)error=EINVAL;
     data[n]=0;
     for(char *p=data+sizeof(PEOPLE_HEADER)-1;!error && p<data+n;) {
         char *end=strchr(p,'\n');
         if(!end || book->count==PEOPLE_CONTACTS) { error=end?EFBIG:EINVAL;break; }
-        *end=0;char *email=strchr(p,'\t'),*phone=email?strchr(email+1,'\t'):NULL;
+        *end=0;char *email=strchr(p,'\t'),*phone=email?strchr(email+1,'\t'):NULL,*extra=NULL;
         if(!email || !phone) { error=EINVAL;break; }
         *email++=0;*phone++=0;
+        if(version==2 && (extra=strchr(phone,'\t'))) { *extra++=0;if(!*extra) { error=EINVAL;break; } }
         struct people_contact *c=&book->contact[book->count];
-        if(strlen(p)>=sizeof(c->name) || strlen(email)>=sizeof(c->email) || strlen(phone)>=sizeof(c->phone)) { error=EINVAL;break; }
-        strcpy(c->name,p);strcpy(c->email,email);strcpy(c->phone,phone);
+        if(strlen(p)>=sizeof(c->name) || strlen(email)>=sizeof(c->email) || strlen(phone)>=sizeof(c->phone) || (extra && strlen(extra)>=sizeof(c->extra))) { error=EINVAL;break; }
+        strcpy(c->name,p);strcpy(c->email,email);strcpy(c->phone,phone);strcpy(c->extra,extra?extra:"");
         if(!contact_valid(c)) { error=EINVAL;break; }
         book->count++;p=end+1;
     }
@@ -64,8 +79,8 @@ static int people_save(const char *directory,const struct people_book *book)
     int fd=mkstemp(temporary);if(fd<0)return -1;
     int error=people_write(fd,PEOPLE_HEADER,sizeof(PEOPLE_HEADER)-1)?errno:0;
     for(unsigned i=0;!error && i<book->count;i++) {
-        const struct people_contact *c=&book->contact[i];char line[324];
-        int n=snprintf(line,sizeof(line),"%s\t%s\t%s\n",c->name,c->email,c->phone);
+        const struct people_contact *c=&book->contact[i];char line[324+PEOPLE_EXTRA];
+        int n=snprintf(line,sizeof(line),c->extra[0]?"%s\t%s\t%s\t%s\n":"%s\t%s\t%s\n",c->name,c->email,c->phone,c->extra);
         if(n<0 || (size_t)n>=sizeof(line))error=EFBIG;
         else if(people_write(fd,line,(size_t)n))error=errno;
     }
@@ -93,6 +108,26 @@ int people_change(const char *directory,const struct people_contact *before,cons
         else { memmove(book->contact+at,book->contact+at+1,(book->count-at-1)*sizeof(book->contact[0]));book->count--; }
         if(people_save(directory,book))error=errno;
     }
+    internet_profile_unlock(&lock);free(book);
+    if(error) { errno=error;return -1; }return 0;
+}
+int people_add_many(const char *directory,const struct people_contact *list,unsigned count,unsigned *added,unsigned *skipped)
+{
+    *added=*skipped=0;
+    if(!directory || !*directory) { errno=EINVAL;return -1; }
+    struct people_book *book=malloc(sizeof(*book));if(!book)return -1;
+    struct internet_profile_lock lock;
+    if(internet_profile_lock(directory,&lock)) { free(book);return -1; }
+    int error=people_load(directory,book)?errno:0;
+    for(unsigned i=0;!error && i<count;i++) {
+        int duplicate=!contact_valid(&list[i]);
+        for(unsigned j=0;!duplicate && j<book->count;j++)
+            duplicate=!strcmp(book->contact[j].name,list[i].name) && !strcmp(book->contact[j].email,list[i].email);
+        if(duplicate || book->count==PEOPLE_CONTACTS) { ++*skipped;continue; }
+        book->contact[book->count++]=list[i];++*added;
+    }
+    if(!error && *added && people_save(directory,book))error=errno;
+    if(error)*added=0;
     internet_profile_unlock(&lock);free(book);
     if(error) { errno=error;return -1; }return 0;
 }
@@ -160,9 +195,10 @@ static void people_event(struct du_ui *ui,const struct du_event *e,void *ctx)
     if(e->id==PEOPLE_SAVE && (strlen(name)>=sizeof(c.name) || strlen(email)>=sizeof(c.email) || strlen(phone)>=sizeof(c.phone))) {
         people_status(a,_("Contact is too long (name 95, e-mail 159, phone 63 bytes)."));return;
     }
-    if(e->id==PEOPLE_SAVE) { strcpy(c.name,name);strcpy(c.email,email);strcpy(c.phone,phone); }
+    if(e->id==PEOPLE_SAVE) { if(a->selected)c=a->original; /* keep the WAB fields of an edited contact */
+        strcpy(c.name,name);strcpy(c.email,email);strcpy(c.phone,phone); }
     if(people_change(a->directory,a->selected?&a->original:NULL,e->id==PEOPLE_SAVE?&c:NULL)) {
-        people_status(a,errno==EAGAIN?_("Contact changed in another window. Click Find Now and select it again."):errno==EINVAL?_("Enter a name and single-line contact details."):errno==ENOSPC?_("The address book is full (128 contacts)."):_("Contact could not be saved. Your stored contacts have been kept."));return;
+        people_status(a,errno==EAGAIN?_("Contact changed in another window. Click Find Now and select it again."):errno==EINVAL?_("Enter a name and single-line contact details."):errno==ENOSPC?_("The address book is full (1024 contacts)."):_("Contact could not be saved. Your stored contacts have been kept."));return;
     }
     people_reload(a);
     du_focus(ui,PEOPLE_FILTER);

@@ -56,6 +56,10 @@ ACCESSORIES = {
     "dcc": ["dcc_main.c", "dcc_view.c", "dcc_model.c", "dunsrv_view.c", "dunsrv_model.c"],  # fx-bc-nw5: + Dial-Up Server window
     "serial": ["../serial/serial_main.c", "../serial/serial_view.c", "../serial/serial_model.c", "../serial/serial_profile.c", "../serial/screen.c", "../serial/xmodem.c", "../serial/transfer.c"],
     "hearts": ["../games/hearts_main.c", "../games/hearts_view.c", "../games/hearts_model.c", "../games/cards.c"],
+    # fx-bc-net7 (NW-9): Mail and News with the Windows Address Book shared with Find People.
+    "mail": ["../mail/mail_main.c", "../mail/mail_view.c", "../mail/mime.c", "../mail/store.c", "../mail/session.c", "../mail/wab.c", "../mail/ldap.c", "../files/people.c"],
+    # fx-bc-net7 (NW-10): Telnet on the VT100/VT52 screen of the Serial Terminal.
+    "telnet": ["../serial/telnet_main.c", "../serial/telnet_view.c", "../serial/telnet_model.c", "../serial/screen.c"],
 }
 # G30 system tools (apps/systools): Start > Programs > Accessories > System Tools.
 SYSTOOLS = ("diskmgmt", "resmeter", "schedtask", "sysinfo", "sysmon")
@@ -82,7 +86,7 @@ def inputs():
     files = [p for directory in (ROOT / "apps/desktop", ROOT / "apps/demo", ROOT / "apps/gfxdemo", ROOT / "apps/dosbox", ROOT / "apps/libdeskui",
                                  ROOT / "apps/files", ROOT / "apps/netshare", ROOT / "apps/tasks", ROOT / "apps/ciuknote", ROOT / "apps/control",
                                  ROOT / "apps/ciukide", ROOT / "apps/wordpad", ROOT / "apps/regedit", ROOT / "apps/hwreport", ROOT / "apps/systools", ROOT / "apps/accessories", ROOT / "apps/paint",
-                                 ROOT / "apps/music", ROOT / "apps/mplayer", ROOT / "apps/terminal", ROOT / "apps/printers", ROOT / "apps/libprint", ROOT / "apps/games", ROOT / "apps/serial", ROOT / "apps/sysrecovery", ROOT / "apps/logon", ROOT / "apps/update", ROOT / "third_party/minimp3", ROOT / "third_party/stb", ROOT / "assets/fonts/native")
+                                 ROOT / "apps/music", ROOT / "apps/mplayer", ROOT / "apps/terminal", ROOT / "apps/printers", ROOT / "apps/libprint", ROOT / "apps/games", ROOT / "apps/serial", ROOT / "apps/mail", ROOT / "apps/sysrecovery", ROOT / "apps/logon", ROOT / "apps/update", ROOT / "third_party/minimp3", ROOT / "third_party/stb", ROOT / "assets/fonts/native")
              for p in directory.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
     files.extend(ROOT / name for name in ("scripts/build_sounds.py", "assets/sounds/LICENSE.txt",
                  "assets/sounds/CREDITS.TXT", "assets/sounds/kenney-interface/UPSTREAM.json",

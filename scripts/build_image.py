@@ -362,6 +362,7 @@ def desktop_payloads():
                "/Programs/briefcase": DESKTOP / "briefcase", "/Programs/clipbrd": DESKTOP / "clipbrd", "/Programs/dcc": DESKTOP / "dcc", "/Programs/calc": DESKTOP / "calc", "/Programs/charmap": DESKTOP / "charmap", "/Programs/clock": DESKTOP / "clock",
                "/Programs/wordpad": DESKTOP / "wordpad", "/Programs/help": DESKTOP / "help", "/Programs/logview": DESKTOP / "logview", "/Programs/quickview": DESKTOP / "quickview", "/Programs/mixer": DESKTOP / "mixer", "/Programs/recorder": DESKTOP / "recorder", "/Programs/viewer": DESKTOP / "viewer",
                "/Programs/mines": DESKTOP / "mines", "/Programs/solitaire": DESKTOP / "solitaire", "/Programs/freecell": DESKTOP / "freecell", "/Programs/hearts": DESKTOP / "hearts", "/Programs/serial": DESKTOP / "serial",
+               "/Programs/mail": DESKTOP / "mail", "/Programs/telnet": DESKTOP / "telnet",   # fx-bc-net7: Mail and News, Telnet
                "/Programs/terminal": DESKTOP / "terminal",
                "/Programs/diskmaint": DESKTOP / "diskmaint",
                "/Programs/scandisk": DESKTOP / "scandisk", "/Programs/msconfig": DESKTOP / "msconfig",

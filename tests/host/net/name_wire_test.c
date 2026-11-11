@@ -8,9 +8,45 @@ struct input { const char *text;size_t at; };
 static int next(void *arg) { struct input *i=arg;return i->text[i->at]?(unsigned char)i->text[i->at++]:-1; }
 static int lm(const char *text,const char *name,unsigned suffix,uint32_t *ip)
 { struct input i={text,0};return cu_lmhosts_lookup(next,&i,name,suffix,ip); }
+/* fx-bc-net7 (NW-6): #INCLUDE, alternate blocks, #PRE and #DOM over in-memory files. */
+static const char *const files[][2]={
+    {"\\\\pdc\\share\\lmhosts","192.0.2.40 remote1\n"},
+    {"\\\\bdc\\share\\lmhosts","192.0.2.41 remote2\n"},
+    {"C:\\WINDOWS\\LMHOSTS.LAN","192.0.2.42 local3 #PRE\n#INCLUDE C:\\WINDOWS\\LMHOSTS.LAN\n"},
+};
+static unsigned opens,closes;
+static void *open_file(void *ctx,const char *path)
+{
+    (void)ctx;
+    for(unsigned i=0;i<sizeof(files)/sizeof(*files);i++)if(!strcmp(files[i][0],path)) { struct input *in=malloc(sizeof(*in));assert(in);*in=(struct input){files[i][1],0};opens++;return in; }
+    return NULL;
+}
+static void close_file(void *ctx,void *file) { (void)ctx;free(file);closes++; }
+static int scan(const char *text,const char *name,unsigned suffix,uint32_t *ip,unsigned flags)
+{ struct input i={text,0};struct cu_lmhosts_io io={next,open_file,close_file,NULL};return cu_lmhosts_scan(&io,&i,name,suffix,ip,flags,0); }
+static void lmhosts_keywords(void)
+{
+    uint32_t ip=0;
+    const char *main_file="192.0.2.1 pdc #PRE #DOM:CIUKI\r\n192.0.2.2 plain\r\n"
+        "#BEGIN_ALTERNATE\r\n#INCLUDE \\\\missing\\share\\lmhosts\r\n#INCLUDE \\\\pdc\\share\\lmhosts\r\n#INCLUDE \\\\bdc\\share\\lmhosts\r\n#END_ALTERNATE\r\n"
+        "#INCLUDE C:\\WINDOWS\\LMHOSTS.LAN\r\n";
+    assert(scan(main_file,"remote1",0x20,&ip,0) && ip==0x280200c0);                 /* the first readable alternate */
+    assert(!scan(main_file,"remote2",0x20,&ip,0));                                    /* the other alternates are not read */
+    assert(scan(main_file,"local3",0x20,&ip,0) && ip==0x2a0200c0);                   /* a plain #INCLUDE */
+    assert(scan(main_file,"CIUKI",0x1c,&ip,0) && ip==0x010200c0 && !scan(main_file,"CIUKI",0x20,&ip,0));   /* #DOM registers DOMAIN<1C> */
+    /* #PRE: only marked entries answer the cache pass, also through includes; the self-include stops at the depth limit. */
+    assert(scan(main_file,"pdc",0x20,&ip,CU_LMHOSTS_PRE_ONLY) && ip==0x010200c0);
+    assert(!scan(main_file,"plain",0x20,&ip,CU_LMHOSTS_PRE_ONLY) && scan(main_file,"plain",0x20,&ip,0));
+    assert(scan(main_file,"local3",0x20,&ip,CU_LMHOSTS_PRE_ONLY));
+    assert(!scan(main_file,"nobody",0x20,&ip,0) && opens==closes && opens>0);
+    assert(scan("#begin_alternate\n#include \\\\bdc\\share\\lmhosts\n#end_alternate\n","remote2",0x20,&ip,0) && ip==0x290200c0);   /* keywords ignore case */
+    assert(!scan("#INCLUDEX \\\\pdc\\share\\lmhosts\n","remote1",0x20,&ip,0));
+    puts("PASS lmhosts keywords");
+}
 int main(void)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
+    lmhosts_keywords();
     uint32_t ip=0;
     assert(lm("#comment\r\n192.0.2.3 server #PRE #DOM:LAN\r\n","SERVER",0x20,&ip) && ip==0x030200c0);
     assert(lm("192.0.2.9 \"Office PC\"\n","office pc",0x20,&ip) && ip==0x090200c0);

@@ -1,0 +1,978 @@
+/* SPDX-License-Identifier: MIT
+ * Mail and News window (NW-9). Layout and commands follow Outlook Express 5
+ * of Windows 98 Second Edition / Internet Explorer 5: folder list on the
+ * left (Local Folders, then each news account with its subscribed groups),
+ * message list and preview pane on the right, the New Message window
+ * (here the compose view of the same window), Tools > Send and Receive,
+ * Accounts, Newsgroups and Address Book. Network work runs on a worker. */
+#include "mail.h"
+#include "l10n.h"
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+
+int (*mail_connector)(void *ctx, const char *host, unsigned port, int *fd);
+void *mail_connector_ctx;
+#define MENU_H 24   /* the menu bar is drawn over the top of the client area */
+#define TOOL_H (MENU_H + 30)
+#define TREE_W 168
+#define LIST_H 150
+static const struct du_rect ZERO = {0, 0, 0, 0};
+static int canvas_w(struct mail_app *a) { return a->ui->canvas.width; }
+static int canvas_h(struct mail_app *a) { return a->ui->canvas.height; }
+static void status(struct mail_app *a, const char *text) { struct du_widget *w = du_get(a->ui, MV_STATUS); if (w) { du_set_text(w, text); du_invalidate(a->ui, w->box); } }
+static void info(struct mail_app *a, const char *text, int icon) { du_message(a->ui, MD_INFO, _("Mail and News"), text, icon, NULL, 0, 0, 0); }
+static const char *folder_label(const char *folder)
+{
+    static const char *const names[MAIL_STANDARD] = {N_("Inbox"), N_("Outbox"), N_("Sent Items"), N_("Deleted Items"), N_("Drafts")};
+    for (unsigned i = 0; i < MAIL_STANDARD; i++) if (!strcmp(folder, mail_standard_folders[i])) return _(names[i]);
+    return folder;
+}
+static const char *error_text(struct mail_app *a, int e, char *out, size_t cap)
+{
+    const char *what = e == -EPERM ? _("The server rejected your user name or password.") :
+        e == -ECONNREFUSED ? _("The server refused the connection. Check the server name and port in the account properties.") :
+        e == -ETIMEDOUT ? _("The server did not answer in time.") : e == -EHOSTUNREACH ? _("The server name could not be found.") :
+        e == -EOPNOTSUPP ? _("The server does not offer the authentication this account requires.") :
+        e == -EDESTADDRREQ ? _("The message has no recipients.") : e == -EINPROGRESS ? _("The connection was lost after the article was sent. It may have been posted; check the newsgroup before posting it again.") :
+        e == -ECANCELED ? _("The operation was cancelled.") : ciuki_strerror(-e);
+    snprintf(out, cap, a->job_message[0] ? "%s\n\n%s" : "%s", what, a->job_message);
+    return out;
+}
+
+/* ---- folder tree ---- */
+static void add_node(struct mail_app *a, int kind, int account, const char *folder, const char *label, int depth)
+{
+    if (a->node_count >= MAIL_NODES) return;
+    struct mail_node *n = &a->nodes[a->node_count]; n->kind = kind; n->account = account;
+    snprintf(n->folder, sizeof(n->folder), "%s", folder); snprintf(n->label, sizeof(n->label), "%s", label);
+    a->tree_items[a->node_count] = (struct du_item){.text = {n->label}, .depth = (uint8_t)depth, .children = depth == 0, .expanded = depth == 0};
+    a->node_count++;
+}
+static void rebuild_tree(struct mail_app *a)
+{
+    char keep[200] = ""; if (a->current >= 0 && (unsigned)a->current < a->node_count) strcpy(keep, a->nodes[a->current].folder);
+    a->node_count = 0;
+    add_node(a, NODE_LOCAL, -1, "", _("Local Folders"), 0);
+    char label[160];
+    for (unsigned i = 0; i < MAIL_STANDARD; i++) {
+        int unread = a->store_ready && i != MAIL_OUTBOX && i != MAIL_SENT ? store_unread(&a->store, mail_standard_folders[i]) : 0;
+        if (unread > 0) snprintf(label, sizeof(label), "%s (%d)", folder_label(mail_standard_folders[i]), unread);
+        else snprintf(label, sizeof(label), "%s", folder_label(mail_standard_folders[i]));
+        add_node(a, NODE_FOLDER, -1, mail_standard_folders[i], label, 1);
+    }
+    char (*names)[MAIL_FOLDER_NAME] = calloc(32, MAIL_FOLDER_NAME);
+    int n = names && a->store_ready ? store_folders(&a->store, names, 32) : 0;
+    for (int i = 0; i < n; i++) add_node(a, NODE_FOLDER, -1, names[i], names[i], 1);
+    free(names);
+    char (*groups)[128] = calloc(64, 128);
+    for (unsigned k = 0; groups && k < a->account_count; k++) {
+        if (a->accounts[k].kind != MAIL_ACCOUNT_NEWS) continue;
+        char root[40]; snprintf(root, sizeof(root), "News/%s", a->accounts[k].id);
+        add_node(a, NODE_NEWS, (int)k, root, a->accounts[k].name, 0);
+        int g = a->store_ready ? store_subscribed(&a->store, a->accounts[k].id, groups, 64) : 0;
+        for (int i = 0; i < g; i++) { char folder[200]; snprintf(folder, sizeof(folder), "%s/%s", root, groups[i]); add_node(a, NODE_GROUP, (int)k, folder, groups[i], 1); }
+    }
+    free(groups);
+    a->current = 1;
+    for (unsigned i = 0; i < a->node_count; i++) if (keep[0] && !strcmp(a->nodes[i].folder, keep)) a->current = (int)i;
+    for (unsigned i = 0; i < a->node_count; i++) a->tree_items[i].selected = (int)i == a->current;
+    struct du_widget *t = du_get(a->ui, MV_TREE); t->items = a->tree_items; t->count = a->node_count; t->active = (unsigned)a->current;
+    du_invalidate(a->ui, t->box);
+}
+static const char *current_folder(struct mail_app *a)
+{
+    const struct mail_node *n = &a->nodes[a->current];
+    return n->kind == NODE_FOLDER || n->kind == NODE_GROUP ? n->folder : NULL;
+}
+static void clear_preview(struct mail_app *a)
+{
+    free(a->message); a->message = NULL; a->message_length = 0; a->part_count = 0; a->selected = -1;
+    a->preview.readonly = 0; du_ta_set_text(&a->preview, "", 0); a->preview.readonly = 1;
+    du_set_text(du_get(a->ui, MV_FROM), ""); du_set_text(du_get(a->ui, MV_SUBJECT), ""); du_set_text(du_get(a->ui, MV_ATTACHED), "");
+}
+static void format_received(time_t when, char *out, size_t cap)
+{
+    if (!when) { snprintf(out, cap, "-"); return; }
+    struct tm tm; localtime_r(&when, &tm); strftime(out, cap, "%d/%m/%Y %H:%M", &tm);
+}
+static void load_list(struct mail_app *a)
+{
+    free(a->list); a->list = NULL; a->list_count = 0; clear_preview(a);
+    const char *folder = current_folder(a); struct du_widget *w = du_get(a->ui, MV_LIST);
+    if (folder && a->store_ready && store_list(&a->store, folder, &a->list, &a->list_count)) { a->list = NULL; a->list_count = 0; }
+    int outgoing = folder && (!strcmp(folder, "Outbox") || !strcmp(folder, "Sent Items") || !strcmp(folder, "Drafts"));
+    w->columns[1].title = outgoing ? _("To") : _("From");
+    for (unsigned i = 0; i < a->list_count; i++) {
+        struct mail_summary *m = &a->list[i];
+        if (outgoing && a->store_ready) {          /* sent mail shows the recipients */
+            char *data; size_t n; if (!store_read(&a->store, folder, m->file, &data, &n)) { char to[256]; if (!mime_header(data, n, "To", to, sizeof(to)) || to[0]) mime_display_name(to, m->from, sizeof(m->from)); free(data); }
+        }
+        format_received(m->when, a->received[i], sizeof(a->received[i]));
+        /* Tango 0.8.90 icons mark unread messages and attachments, as Outlook Express's envelope and paper-clip glyphs do. */
+        a->list_items[i] = (struct du_item){.text = {"", m->from, m->subject[0] ? m->subject : _("(no subject)"), a->received[i]},
+            .icon16 = !(m->flags & MAIL_FLAG_READ) ? du_icon_argb("mail-message-new", 16) : m->attachments ? du_icon_argb("mail-attachment", 16) : NULL};
+    }
+    w->items = a->list_items; w->count = a->list_count; w->active = 0; w->scroll = 0;
+    char text[160]; snprintf(text, sizeof(text), P_("%u message", "%u messages", a->list_count), a->list_count);
+    status(a, text); du_invalidate(a->ui, w->box);
+}
+void mail_select_node(struct mail_app *a, int index)
+{
+    if (index < 0 || (unsigned)index >= a->node_count) return;
+    a->current = index;
+    for (unsigned i = 0; i < a->node_count; i++) a->tree_items[i].selected = (int)i == index;
+    load_list(a);
+    const struct mail_node *n = &a->nodes[index];
+    if (n->kind == NODE_GROUP && !a->list_count && !a->job.started) { snprintf(a->pending_group, sizeof(a->pending_group), "%s", strrchr(n->folder, '/') + 1); a->job_account = n->account; mail_start_job(a, JOB_HEADERS); }
+    du_invalidate(a->ui, (struct du_rect){0, 0, canvas_w(a), canvas_h(a)});
+}
+static __attribute__((noinline)) void show_message(struct mail_app *a, int index)
+{
+    const char *folder = current_folder(a); if (!folder || index < 0 || (unsigned)index >= a->list_count) return;
+    struct mail_summary *m = &a->list[index];
+    if ((m->flags & MAIL_FLAG_PARTIAL) && !a->job.started) {          /* a news article whose body is not downloaded yet */
+        const struct mail_node *n = &a->nodes[a->current];
+        snprintf(a->pending_group, sizeof(a->pending_group), "%s", strrchr(n->folder, '/') + 1); a->pending_number = m->number; a->job_account = n->account;
+        a->selected = index; mail_start_job(a, JOB_ARTICLE); return;
+    }
+    clear_preview(a); a->selected = index;
+    if (store_read(&a->store, folder, m->file, &a->message, &a->message_length)) { a->message = NULL; return; }
+    char *text = NULL; int e = mime_display_text(a->message, a->message_length, &text);
+    a->preview.readonly = 0; du_ta_set_text(&a->preview, e ? "" : text, e ? 0 : strlen(text)); a->preview.readonly = 1; a->preview.top = 0; free(text);
+    char from[200], to[200], subject[200], line[256];
+    if (mime_header(a->message, a->message_length, "From", from, sizeof(from)) < 0 && !from[0]) from[0] = 0;
+    if (mime_header(a->message, a->message_length, "To", to, sizeof(to)) == -ENOENT && mime_header(a->message, a->message_length, "Newsgroups", to, sizeof(to)) == -ENOENT) to[0] = 0;
+    if (mime_header(a->message, a->message_length, "Subject", subject, sizeof(subject)) == -ENOENT) subject[0] = 0;
+    snprintf(line, sizeof(line), _("From: %s   To: %s"), from, to); du_set_text(du_get(a->ui, MV_FROM), line);
+    snprintf(line, sizeof(line), _("Subject: %s"), subject); du_set_text(du_get(a->ui, MV_SUBJECT), line);
+    a->part_count = mime_parts(a->message, a->message_length, a->parts, MIME_PARTS);
+    size_t o = 0; line[0] = 0;
+    for (int i = 0; i < a->part_count; i++) if (a->parts[i].attachment) {
+        int k = snprintf(line + o, sizeof(line) - o, "%s%s", o ? ", " : _("Attachments: "), a->parts[i].name[0] ? a->parts[i].name : _("(unnamed)"));
+        if (k < 0 || (size_t)k >= sizeof(line) - o) break; o += (size_t)k;
+    }
+    du_set_text(du_get(a->ui, MV_ATTACHED), line);
+    if (!(m->flags & MAIL_FLAG_READ)) {
+        m->flags |= MAIL_FLAG_READ; (void)store_set_flags(&a->store, folder, m->file, m->flags);
+        a->list_items[index].icon16 = m->attachments ? du_icon_argb("mail-attachment", 16) : NULL; rebuild_tree(a);
+    }
+    du_invalidate(a->ui, (struct du_rect){TREE_W, 0, canvas_w(a) - TREE_W, canvas_h(a)});
+}
+
+/* ---- modes and layout ---- */
+static void set_hidden(struct mail_app *a, int lo, int hi, int hidden)
+{ for (int id = lo; id <= hi; id++) { struct du_widget *w = du_get(a->ui, id); if (w) w->hidden = (uint8_t)hidden; } }
+static void layout(struct mail_app *a)
+{
+    int W = canvas_w(a), H = canvas_h(a); struct du_ui *u = a->ui;
+    for (int i = 0; i < 7; i++) du_get(u, MV_B_NEW + i)->box = (struct du_rect){4 + i * 88, MENU_H + 2, 84, 26};
+    du_get(u, MV_TOOLBAR)->box = (struct du_rect){0, MENU_H, W, 30};
+    du_get(u, MV_TREE)->box = (struct du_rect){0, TOOL_H + 2, TREE_W, H - TOOL_H - 24};
+    du_get(u, MV_LIST)->box = (struct du_rect){TREE_W + 2, TOOL_H + 2, W - TREE_W - 2, LIST_H};
+    int y = TOOL_H + LIST_H + 6;
+    du_get(u, MV_FROM)->box = (struct du_rect){TREE_W + 6, y, W - TREE_W - 8, 18};
+    du_get(u, MV_SUBJECT)->box = (struct du_rect){TREE_W + 6, y + 18, W - TREE_W - 8, 18};
+    du_get(u, MV_ATTACHED)->box = (struct du_rect){TREE_W + 6, y + 36, W - TREE_W - 8, 18};
+    du_get(u, MV_PREVIEW)->box = (struct du_rect){TREE_W + 2, y + 56, W - TREE_W - 2, H - y - 56 - 22};
+    du_ta_fit(&a->preview, du_get(u, MV_PREVIEW)->box);
+    static const int buttons[] = {MV_C_SEND, MV_C_DRAFT, MV_C_ATTACH, MV_C_CHECK, MV_C_CANCEL};
+    for (int i = 0; i < 5; i++) du_get(u, buttons[i])->box = (struct du_rect){4 + i * 104, MENU_H + 2, 100, 26};
+    du_get(u, MV_C_FROM)->box = (struct du_rect){8, MENU_H + 34, W - 16, 18};
+    static const int rows[][2] = {{MV_C_TO_LABEL, MV_C_TO}, {MV_C_CC_LABEL, MV_C_CC}, {MV_C_BCC_LABEL, MV_C_BCC}, {MV_C_SUBJECT_LABEL, MV_C_SUBJECT}};
+    for (int i = 0; i < 4; i++) {
+        du_get(u, rows[i][0])->box = (struct du_rect){8, MENU_H + 58 + i * 28, 76, 20};
+        du_get(u, rows[i][1])->box = (struct du_rect){88, MENU_H + 56 + i * 28, W - 96, 24};
+    }
+    du_get(u, MV_C_ATTACHED)->box = (struct du_rect){8, MENU_H + 170, W - 16, 18};
+    du_get(u, MV_C_BODY)->box = (struct du_rect){4, MENU_H + 192, W - 8, H - MENU_H - 192 - 22};
+    du_ta_fit(&a->body, du_get(u, MV_C_BODY)->box);
+    du_get(u, MV_A_TITLE)->box = (struct du_rect){8, MENU_H + 4, W - 16, 20};
+    for (int i = 0; i < 8; i++) du_get(u, MV_A_NEW + i)->box = (struct du_rect){4 + (i % 5) * 126, MENU_H + 26 + (i / 5) * 28, 122, 26};
+    du_get(u, MV_A_ADD)->box = (struct du_rect){4 + 4 * 126, MENU_H + 26 + 28, 122, 26};
+    du_get(u, MV_A_LIST)->box = (struct du_rect){4, MENU_H + 86, W - 8, H - MENU_H - 86 - 22};
+    du_get(u, MV_STATUS)->box = (struct du_rect){0, H - 20, W, 20};
+}
+static void set_mode(struct mail_app *a, enum mail_mode mode)
+{
+    a->mode = mode;
+    set_hidden(a, MV_TREE, MV_ATTACHED, mode != MAIL_BROWSE); set_hidden(a, MV_B_NEW, MV_TOOLBAR, mode != MAIL_BROWSE);
+    set_hidden(a, MV_C_FROM, MV_C_BCC, mode != MAIL_COMPOSE);
+    set_hidden(a, MV_A_LIST, MV_A_TITLE, mode != MAIL_BOOK);
+    if (mode == MAIL_COMPOSE) {
+        set_hidden(a, MV_C_CC_LABEL, MV_C_CC, a->compose_news); set_hidden(a, MV_C_BCC_LABEL, MV_C_BCC, a->compose_news);
+        du_set_text(du_get(a->ui, MV_C_TO_LABEL), a->compose_news ? _("Newsgroups:") : _("To:"));
+    }
+    if (mode == MAIL_BOOK) {
+        for (int id = MV_A_NEW; id <= MV_A_ADD; id++) { struct du_widget *w = du_get(a->ui, id); w->hidden = !w->text[0]; }
+        du_get(a->ui, MV_A_ADD)->hidden |= !a->showing_results;
+    }
+    du_focus(a->ui, mode == MAIL_COMPOSE ? MV_C_TO : mode == MAIL_BOOK ? MV_A_LIST : MV_LIST);
+    du_invalidate(a->ui, (struct du_rect){0, 0, canvas_w(a), canvas_h(a)});
+}
+
+/* ---- compose ---- */
+static int first_account(struct mail_app *a, int kind)
+{ for (unsigned i = 0; i < a->account_count; i++) if (a->accounts[i].kind == kind) return (int)i; return -1; }
+static void attached_label(struct mail_app *a)
+{
+    char line[512]; size_t o = 0; line[0] = 0;
+    for (unsigned i = 0; i < a->attachment_count; i++) {
+        const char *name = strrchr(a->attachments[i], '/'); name = name ? name + 1 : a->attachments[i];
+        int k = snprintf(line + o, sizeof(line) - o, "%s%s", o ? ", " : _("Attach: "), name); if (k < 0 || (size_t)k >= sizeof(line) - o) break; o += (size_t)k;
+    }
+    du_set_text(du_get(a->ui, MV_C_ATTACHED), line);
+}
+static void from_label(struct mail_app *a)
+{
+    char line[300]; int k = a->compose_account;
+    if (k >= 0) snprintf(line, sizeof(line), _("From: %s <%s> (%s)"), a->accounts[k].display, a->accounts[k].email, a->accounts[k].name);
+    else snprintf(line, sizeof(line), "%s", _("From: no account. Use Tools > Add Mail Account first."));
+    du_set_text(du_get(a->ui, MV_C_FROM), line);
+}
+void mail_compose(struct mail_app *a, int kind)
+{
+    a->compose_news = kind == 4 || kind == 5;
+    a->compose_account = a->compose_news ? (a->nodes[a->current].kind == NODE_GROUP ? a->nodes[a->current].account : first_account(a, MAIL_ACCOUNT_NEWS)) : first_account(a, MAIL_ACCOUNT_MAIL);
+    a->attachment_count = 0; a->reply_id[0] = a->references[0] = a->compose_draft[0] = 0;
+    for (int id = MV_C_TO; id <= MV_C_BCC; id++) { struct du_widget *w = du_get(a->ui, id); if (w->kind == DU_EDIT) du_set_text(w, ""); }
+    a->body.readonly = 0; du_ta_set_text(&a->body, "", 0);
+    if (kind == 5 || (kind == 4 && !a->message)) { if (a->nodes[a->current].kind == NODE_GROUP) du_set_text(du_get(a->ui, MV_C_TO), strrchr(a->nodes[a->current].folder, '/') + 1); }
+    if (kind >= 1 && kind <= 4 && a->message) {
+        struct { char from[512], to[512], cc[512], subject[512], id[512], refs[512], reply_to[512], line[600], all[1100], addresses[16][160], out[1000], groups[256]; } *k = calloc(1, sizeof(*k));
+        if (!k) return;
+        char *from = k->from, *to = k->to, *cc = k->cc, *subject = k->subject, *id = k->id, *refs = k->refs, *reply_to = k->reply_to;
+        const char *m = a->message; size_t n = a->message_length;
+        if (mime_header(m, n, "Reply-To", reply_to, 512) || !reply_to[0]) mime_header(m, n, "From", reply_to, 512);
+        mime_header(m, n, "From", from, 512); mime_header(m, n, "To", to, 512); mime_header(m, n, "Cc", cc, 512); mime_header(m, n, "Subject", subject, 512);
+        mime_header_raw(m, n, "Message-ID", id, 512); mime_header_raw(m, n, "References", refs, 512);
+        char *line = k->line;
+        if (kind == 3) { mime_reply_subject(subject, "Fw: ", line, sizeof(k->line)); }
+        else {
+            mime_reply_subject(subject, "Re: ", line, sizeof(k->line));
+            if (kind == 4) { if (!mime_header_raw(m, n, "Newsgroups", k->groups, sizeof(k->groups))) du_set_text(du_get(a->ui, MV_C_TO), k->groups); }
+            else du_set_text(du_get(a->ui, MV_C_TO), reply_to);
+            if (kind == 2) {                                  /* Reply All: the other recipients, without this account */
+                snprintf(k->all, sizeof(k->all), "%s%s%s", to, to[0] && cc[0] ? ", " : "", cc);
+                int count = mime_addresses(k->all, k->addresses, 16); size_t o = 0; char *out = k->out; out[0] = 0;
+                for (int i = 0; i < count; i++) {
+                    if (a->compose_account >= 0 && !strcasecmp(k->addresses[i], a->accounts[a->compose_account].email)) continue;
+                    int w = snprintf(out + o, sizeof(k->out) - o, "%s%s", o ? ", " : "", k->addresses[i]); if (w < 0 || (size_t)w >= sizeof(k->out) - o) break; o += (size_t)w;
+                }
+                du_set_text(du_get(a->ui, MV_C_CC), out);
+            }
+            snprintf(a->reply_id, sizeof(a->reply_id), "%.255s", id);
+            snprintf(a->references, sizeof(a->references), "%s%s%s", refs, refs[0] && id[0] ? " " : "", id);
+        }
+        du_set_text(du_get(a->ui, MV_C_SUBJECT), line);
+        char *text = NULL, *quoted = NULL;
+        if (!mime_display_text(m, n, &text) && !mime_quote(text, from, &quoted)) { a->body.readonly = 0; du_ta_set_text(&a->body, quoted, strlen(quoted)); a->body.cursor = a->body.anchor = 0; }
+        free(text); free(quoted); free(k);
+    }
+    from_label(a); attached_label(a); set_mode(a, MAIL_COMPOSE);
+}
+static __attribute__((noinline)) void open_draft(struct mail_app *a, int index)
+{
+    if (index < 0 || (unsigned)index >= a->list_count) return;
+    char *m; size_t n; if (store_read(&a->store, "Drafts", a->list[index].file, &m, &n)) return;
+    mail_compose(a, 0);
+    char value[1040]; static const struct { const char *name; int id; } fields[] = {{"To", MV_C_TO}, {"Cc", MV_C_CC}, {"Bcc", MV_C_BCC}, {"Subject", MV_C_SUBJECT}};
+    for (unsigned i = 0; i < 4; i++) if (mime_header(m, n, fields[i].name, value, sizeof(value)) != -ENOENT) du_set_text(du_get(a->ui, fields[i].id), value);
+    char *text = NULL; if (!mime_display_text(m, n, &text)) du_ta_set_text(&a->body, text, strlen(text));
+    free(text); free(m);
+    snprintf(a->compose_draft, sizeof(a->compose_draft), "%s", a->list[index].file);
+}
+static const int recipient_fields[3] = {MV_C_TO, MV_C_CC, MV_C_BCC};
+static int resolve_field(struct mail_app *a, int id)
+{
+    struct du_widget *w = du_get(a->ui, id); if (!w->text[0]) return 0;
+    char out[DU_TEXT_MAX]; int e = wab_resolve(a->book, w->text, out, sizeof(out));
+    if (e != -E2BIG) du_set_text(w, out);
+    return e;
+}
+int mail_send_compose(struct mail_app *a, int draft)
+{
+    if (a->compose_account < 0) { info(a, a->compose_news ? _("Add a news account first (Tools > Add News Account).") : _("Add a mail account first (Tools > Add Mail Account)."), DU_DLG_ICON_WARNING); return -ENOENT; }
+    if (a->book) (void)people_load(a->book_dir, a->book);
+    if (!a->compose_news && !draft) {
+        int e = 0; for (int i = 0; i < 3; i++) if (resolve_field(a, recipient_fields[i]) == -ENOENT) e = -ENOENT;
+        if (e) { info(a, _("Some names could not be matched to an e-mail address in the Address Book. Type full addresses (name@example.com)."), DU_DLG_ICON_WARNING); return e; }
+        if (!du_get(a->ui, MV_C_TO)->text[0] && !du_get(a->ui, MV_C_CC)->text[0] && !du_get(a->ui, MV_C_BCC)->text[0]) { info(a, _("The message must have at least one recipient."), DU_DLG_ICON_WARNING); return -EDESTADDRREQ; }
+    }
+    if (a->compose_news && !draft && !du_get(a->ui, MV_C_TO)->text[0]) { info(a, _("Type the newsgroup to post to."), DU_DLG_ICON_WARNING); return -EDESTADDRREQ; }
+    const struct mail_account *acc = &a->accounts[a->compose_account];
+    char from[300]; const char *display = acc->display[0] ? acc->display : acc->name;
+    const char *email = acc->email[0] ? acc->email : first_account(a, MAIL_ACCOUNT_MAIL) >= 0 ? a->accounts[first_account(a, MAIL_ACCOUNT_MAIL)].email : "";
+    snprintf(from, sizeof(from), "%s <%s>", display, email);
+    struct mime_attachment att[MAIL_ATTACHMENTS];
+    for (unsigned i = 0; i < a->attachment_count; i++) att[i] = (struct mime_attachment){a->attachments[i], NULL};
+    const char *host = strchr(email, '@');
+    struct mime_compose c = {.from = from, .to = a->compose_news ? NULL : du_get(a->ui, MV_C_TO)->text, .cc = a->compose_news ? NULL : du_get(a->ui, MV_C_CC)->text,
+        .bcc = a->compose_news ? NULL : du_get(a->ui, MV_C_BCC)->text, .subject = du_get(a->ui, MV_C_SUBJECT)->text, .body = a->body.text,
+        .newsgroups = a->compose_news ? du_get(a->ui, MV_C_TO)->text : NULL, .in_reply_to = a->reply_id, .references = a->references,
+        .attachments = att, .attachment_count = a->attachment_count, .date = time(NULL), .host = host ? host + 1 : "ciukios", .serial = ++a->serial, .keep_bcc = 1};
+    char *m; size_t n; int e = mime_build(&c, &m, &n);
+    if (e) { char text[300]; info(a, error_text(a, e, text, sizeof(text)), DU_DLG_ICON_ERROR); return e; }
+    if (a->compose_news && !draft) {
+        free(a->job_article); a->job_article = m; a->job_article_length = n; a->job_account = a->compose_account;
+        mail_start_job(a, JOB_POST); set_mode(a, MAIL_BROWSE); return 0;
+    }
+    char file[24]; e = store_add(&a->store, draft ? "Drafts" : "Outbox", m, n, draft ? MAIL_FLAG_READ : 0, file); free(m);
+    if (e) { char text[300]; info(a, error_text(a, e, text, sizeof(text)), DU_DLG_ICON_ERROR); return e; }
+    if (a->compose_draft[0]) (void)store_delete(&a->store, "Drafts", a->compose_draft);
+    a->compose_draft[0] = 0;
+    set_mode(a, MAIL_BROWSE); rebuild_tree(a); load_list(a);
+    if (!draft) mail_start_job(a, JOB_SEND_RECEIVE);
+    return 0;
+}
+
+/* ---- the worker ---- */
+static void job_progress(void *ctx, unsigned done, unsigned total) { struct mail_app *a = ctx; a->job_done = done; a->job_total = total; }
+static int slot_password(struct mail_app *a, int slot, const char **out)
+{ *out = a->have_password[slot] ? a->passwords[slot] : NULL; return 0; }
+static void job_work(void *arg)
+{
+    struct mail_app *a = arg; const char *password;
+    struct mail_net net = {.connect = mail_connector, .ctx = mail_connector_ctx, .cancel = &a->cancel, .progress = job_progress, .progress_ctx = a};
+    int e = 0; memset(&a->job_result, 0, sizeof(a->job_result));
+    switch (a->job_kind) {
+    case JOB_SEND_RECEIVE:
+        for (unsigned k = 0; k < a->account_count && !e; k++) {
+            const struct mail_account *acc = &a->accounts[k]; slot_password(a, (int)k, &password);
+            if (acc->kind == MAIL_ACCOUNT_MAIL) {
+                e = smtp_send_outbox(&net, &a->store, acc, password, &a->job_result);
+                if (!e) e = pop3_receive(&net, &a->store, acc, password, &a->job_result);
+            } else if (acc->kind == MAIL_ACCOUNT_NEWS) {
+                char (*groups)[128] = calloc(64, 128); int g = groups ? store_subscribed(&a->store, acc->id, groups, 64) : -ENOMEM;
+                for (int i = 0; i < g && !e; i++) e = nntp_headers(&net, &a->store, acc, password, groups[i], 300, &a->job_result);
+                if (g < 0) e = g; free(groups);
+            }
+        }
+        break;
+    case JOB_GROUPS: slot_password(a, a->job_account, &password); e = nntp_list_groups(&net, &a->store, &a->accounts[a->job_account], password, &a->job_found); break;
+    case JOB_HEADERS: slot_password(a, a->job_account, &password); e = nntp_headers(&net, &a->store, &a->accounts[a->job_account], password, a->job_group, 300, &a->job_result); break;
+    case JOB_ARTICLE: slot_password(a, a->job_account, &password); e = nntp_article(&net, &a->store, &a->accounts[a->job_account], password, a->job_group, a->job_number); break;
+    case JOB_POST: slot_password(a, a->job_account, &password); e = nntp_post(&net, &a->accounts[a->job_account], password, a->job_article, a->job_article_length); break;
+    case JOB_LDAP: {
+        int slot = MAIL_ACCOUNTS + a->job_account; slot_password(a, slot, &password);
+        unsigned cap = a->directories[a->job_account].max_results ? a->directories[a->job_account].max_results : 100;
+        free(a->results); a->results = calloc(cap, sizeof(*a->results)); a->result_count = 0;
+        e = a->results ? ldap_search(&net, &a->directories[a->job_account], password, a->job_query, a->results, cap, &a->job_found) : -ENOMEM;
+        break;
+    }
+    default: break;
+    }
+    snprintf(a->job_message, sizeof(a->job_message), "%s", net.error);
+    a->job_error = e;
+}
+/* Which password slot a job needs, or -1. */
+static int job_slot(struct mail_app *a, enum mail_job kind)
+{
+    if (kind == JOB_LDAP) return a->directories[a->job_account].user[0] ? MAIL_ACCOUNTS + a->job_account : -1;
+    if (kind == JOB_SEND_RECEIVE) {
+        for (unsigned k = 0; k < a->account_count; k++) {
+            const struct mail_account *acc = &a->accounts[k];
+            if ((acc->kind == MAIL_ACCOUNT_MAIL || acc->news_auth) && !a->have_password[k]) return (int)k;
+        }
+        return -1;
+    }
+    return a->accounts[a->job_account].news_auth && !a->have_password[a->job_account] ? a->job_account : -1;
+}
+static void password_dialog(struct mail_app *a, int slot);
+void mail_start_job(struct mail_app *a, enum mail_job kind)
+{
+    if (a->job.started) { status(a, _("Another transfer is still running.")); return; }
+    if (!mail_connector) { info(a, _("The network is not available."), DU_DLG_ICON_WARNING); return; }
+    if (kind != JOB_LDAP && !a->account_count) { info(a, _("Add a mail or news account first (Tools menu)."), DU_DLG_ICON_INFO); return; }
+    int slot = job_slot(a, kind);
+    if (slot >= 0 && !a->have_password[slot]) { a->pending_job = kind; password_dialog(a, slot); return; }
+    if (kind == JOB_HEADERS || kind == JOB_ARTICLE) { snprintf(a->job_group, sizeof(a->job_group), "%s", a->pending_group); a->job_number = a->pending_number; }
+    a->job_kind = kind; a->cancel = 0; a->job_done = a->job_total = 0; a->job_message[0] = 0;
+    int e = cp_job_start(&a->job, job_work, a, NULL, NULL);
+    if (e) { char text[300]; info(a, error_text(a, e, text, sizeof(text)), DU_DLG_ICON_ERROR); return; }
+    status(a, kind == JOB_SEND_RECEIVE ? _("Sending and receiving...") : kind == JOB_LDAP ? _("Searching the directory service...") :
+              kind == JOB_POST ? _("Posting the article...") : _("Downloading from the news server..."));
+}
+static void job_finished(struct mail_app *a)
+{
+    cp_job_finish(&a->job);
+    enum mail_job kind = a->job_kind; int e = a->job_error; a->job_kind = JOB_NONE;
+    char text[400];
+    if (kind == JOB_POST) { free(a->job_article); a->job_article = NULL; }
+    if (e == -EPERM) {                                          /* a wrong password is forgotten so the next attempt asks again */
+        int slot = kind == JOB_LDAP ? MAIL_ACCOUNTS + a->job_account : kind == JOB_SEND_RECEIVE ? -1 : a->job_account;
+        if (slot < 0) memset(a->have_password, 0, MAIL_ACCOUNTS); else a->have_password[slot] = 0;
+    }
+    if (e) { info(a, error_text(a, e, text, sizeof(text)), e == -ECANCELED ? DU_DLG_ICON_INFO : DU_DLG_ICON_ERROR); status(a, _("Ready")); }
+    if (kind == JOB_SEND_RECEIVE || kind == JOB_HEADERS) {
+        rebuild_tree(a); load_list(a);
+        snprintf(text, sizeof(text), _("%u sent, %u received, %u news headers."), a->job_result.sent, a->job_result.received, a->job_result.articles);
+        if (!e) status(a, text);
+        if (a->job_result.uncertain) info(a, _("A message in the Outbox may already have been delivered: the connection was lost before the server confirmed it. It will not be sent again automatically; delete it or move it to Drafts and send it again."), DU_DLG_ICON_WARNING);
+    } else if (kind == JOB_ARTICLE) {
+        int keep = a->selected; load_list(a);
+        for (unsigned i = 0; i < a->list_count; i++) if (a->list[i].number == a->job_number) keep = (int)i;
+        if (!e) { struct du_widget *w = du_get(a->ui, MV_LIST); w->active = (unsigned)keep; show_message(a, keep); }
+    } else if (kind == JOB_GROUPS) {
+        snprintf(text, sizeof(text), P_("%u newsgroup downloaded.", "%u newsgroups downloaded.", a->job_found), a->job_found);
+        if (!e) status(a, text);
+        mail_show_book(a);
+    } else if (kind == JOB_LDAP) {
+        a->result_count = e ? 0 : a->job_found; a->showing_results = 1; mail_show_book(a);
+        snprintf(text, sizeof(text), P_("%u entry found.", "%u entries found.", a->result_count), a->result_count); status(a, text);
+    } else if (kind == JOB_POST && !e) status(a, _("Article posted."));
+}
+void mail_tick(struct mail_app *a)
+{
+    if (a->job.started && cp_job_ready(&a->job)) job_finished(a);
+    else if (a->job.started && a->job_total) {
+        char text[128]; snprintf(text, sizeof(text), _("Working: %u of %u..."), a->job_done, a->job_total); status(a, text);
+    }
+}
+
+/* ---- dialogs ---- */
+static const char *ok_cancel[2];
+static void buttons_init(void) { ok_cancel[0] = "OK"; ok_cancel[1] = _("Cancel"); }
+static void row(struct mail_app *a, unsigned slot, int y, const char *label, const char *value, int id)
+{
+    du_property_control(a->ui, slot, DU_LABEL, 0, (struct du_rect){16, y + 3, 170, 20}, label);
+    du_property_control(a->ui, slot + 1, DU_EDIT, id, (struct du_rect){190, y, 250, 24}, value);
+}
+static int password_accept(struct du_ui *ui, int button, void *ctx)
+{
+    struct mail_app *a = ctx; if (button == 1) { a->pending_job = JOB_NONE; return 0; }
+    const char *p = ui->dialog.items[5].text; if (strlen(p) >= sizeof(a->passwords[0])) return 1;
+    snprintf(a->passwords[a->password_for], sizeof(a->passwords[0]), "%s", p); a->have_password[a->password_for] = 1;
+    return 0;
+}
+static void password_dialog(struct mail_app *a, int slot)
+{
+    buttons_init(); a->password_for = slot;
+    const char *name = slot < MAIL_ACCOUNTS ? a->accounts[slot].name : a->directories[slot - MAIL_ACCOUNTS].name;
+    const char *user = slot < MAIL_ACCOUNTS ? a->accounts[slot].user : a->directories[slot - MAIL_ACCOUNTS].user;
+    char text[300]; snprintf(text, sizeof(text), _("Type the password for %s on %s."), user, name);
+    du_form_dialog(a->ui, MD_PASSWORD, _("Logon"), text, 460, 150, ok_cancel, 2, 1);
+    a->ui->dialog.accept = password_accept; a->ui->dialog.accept_ctx = a;
+    du_property_control(a->ui, 4, DU_LABEL, 0, (struct du_rect){16, 58, 170, 20}, _("&Password:"));
+    du_property_control(a->ui, 5, DU_EDIT, 401, (struct du_rect){190, 54, 250, 24}, "")->secret = 1;
+    a->ui->dialog.focus = 5;
+}
+static int editing_account = -1, editing_kind;
+void mail_open_account_dialog(struct mail_app *a, int kind)
+{
+    buttons_init(); editing_kind = kind;
+    struct mail_account blank = {.kind = kind, .port = kind == MAIL_ACCOUNT_NEWS ? 119 : kind == 3 ? 389 : 110, .smtp_port = 25};
+    struct ldap_directory dir = {.port = 389, .timeout_s = 60, .max_results = 100};
+    const struct mail_account *acc = editing_account >= 0 && kind != 3 ? &a->accounts[editing_account] : &blank;
+    if (editing_account >= 0 && kind == 3) dir = a->directories[editing_account];
+    char port[16], smtp_port[16];
+    snprintf(port, sizeof(port), "%u", kind == 3 ? dir.port : acc->port); snprintf(smtp_port, sizeof(smtp_port), "%u", acc->smtp_port);
+    const char *title = kind == MAIL_ACCOUNT_MAIL ? _("Mail Account Properties") : kind == MAIL_ACCOUNT_NEWS ? _("News Account Properties") : _("Directory Service Properties");
+    du_form_dialog(a->ui, MD_ACCOUNT, title, _("Type the information your Internet service provider or administrator gave you."), 470, kind == MAIL_ACCOUNT_MAIL ? 400 : 330, ok_cancel, 2, 1);
+    a->ui->dialog.accept_ctx = a;
+    int y = 44;
+    row(a, 4, y, _("&Account name:"), kind == 3 ? dir.name : acc->name, 410); y += 28;
+    row(a, 6, y, kind == MAIL_ACCOUNT_MAIL ? _("&Incoming mail (POP3):") : kind == MAIL_ACCOUNT_NEWS ? _("&News server (NNTP):") : _("&Directory server (LDAP):"), kind == 3 ? dir.server : acc->server, 411); y += 28;
+    row(a, 8, y, _("&Port:"), port, 412); y += 28;
+    row(a, 10, y, kind == 3 ? _("Search &base:") : _("&Display name:"), kind == 3 ? dir.base : acc->display, 413); y += 28;
+    row(a, 12, y, _("&E-mail address:"), kind == 3 ? "" : acc->email, 414); if (kind == 3) { a->ui->dialog.items[12].hidden = a->ui->dialog.items[13].hidden = 1; } y += 28;
+    row(a, 14, y, _("Account &user name:"), kind == 3 ? dir.user : acc->user, 415); y += 28;
+    unsigned slot = 16;
+    if (kind == MAIL_ACCOUNT_MAIL) {
+        row(a, 16, y, _("&Outgoing mail (SMTP):"), acc->smtp, 416); y += 28;
+        row(a, 18, y, _("SMTP p&ort:"), smtp_port, 417); y += 30;
+        du_property_control(a->ui, 20, DU_CHECKBOX, 418, (struct du_rect){16, y, 430, 22}, _("&Leave a copy of messages on server"))->value = acc->leave_on_server; y += 24;
+        du_property_control(a->ui, 21, DU_CHECKBOX, 419, (struct du_rect){16, y, 430, 22}, _("My server &requires authentication"))->value = acc->smtp_auth;
+        slot = 22;
+    } else if (kind == MAIL_ACCOUNT_NEWS) {
+        du_property_control(a->ui, 16, DU_CHECKBOX, 419, (struct du_rect){16, y + 2, 430, 22}, _("This server &requires me to log on"))->value = acc->news_auth;
+        slot = 17;
+    }
+    du_property_control(a->ui, slot, DU_LABEL, 0, (struct du_rect){16, (kind == MAIL_ACCOUNT_MAIL ? 400 : 330) - 100, 430, 20}, "");
+    a->ui->dialog.focus = 5;
+}
+/* Reads the account dialog into acc; -EINVAL with the message in the dialog's last label. */
+int mail_account_from_dialog(struct mail_app *a, struct mail_account *acc)
+{
+    struct du_dialog *d = &a->ui->dialog; memset(acc, 0, sizeof(*acc));
+    acc->kind = editing_kind;
+    if (editing_account >= 0) snprintf(acc->id, sizeof(acc->id), "%s", a->accounts[editing_account].id);
+    else for (unsigned n = 1; n < 1000 && !acc->id[0]; n++) {
+        char id[16]; snprintf(id, sizeof(id), "%s%u", editing_kind == MAIL_ACCOUNT_NEWS ? "news" : "mail", n); int used = 0;   /* l10n-ignore */
+        for (unsigned k = 0; k < a->account_count; k++) used |= !strcmp(a->accounts[k].id, id);
+        if (!used) strcpy(acc->id, id);
+    }
+    #define FIELD(dst, slot) do { if (strlen(d->items[slot].text) >= sizeof(dst)) return -EINVAL; strcpy(dst, d->items[slot].text); } while (0)
+    FIELD(acc->name, 5); FIELD(acc->server, 7); FIELD(acc->display, 11); FIELD(acc->email, 13); FIELD(acc->user, 15);
+    acc->port = (unsigned)strtoul(d->items[9].text, NULL, 10);
+    if (editing_kind == MAIL_ACCOUNT_MAIL) {
+        FIELD(acc->smtp, 17); acc->smtp_port = (unsigned)strtoul(d->items[19].text, NULL, 10);
+        acc->leave_on_server = d->items[20].value; acc->smtp_auth = d->items[21].value;
+    } else acc->news_auth = d->items[16].value;
+    #undef FIELD
+    return store_account_valid(acc) ? 0 : -EINVAL;
+}
+static int account_accept(struct du_ui *ui, int button, void *ctx)
+{
+    struct mail_app *a = ctx; if (button == 1) return 0;
+    struct du_dialog *d = &ui->dialog; unsigned last = editing_kind == MAIL_ACCOUNT_MAIL ? 22 : editing_kind == MAIL_ACCOUNT_NEWS ? 17 : 16;
+    if (editing_kind == 3) {
+        struct ldap_directory dir = {0};
+        if (strlen(d->items[5].text) >= sizeof(dir.name) || strlen(d->items[7].text) >= sizeof(dir.server) || strlen(d->items[11].text) >= sizeof(dir.base) || strlen(d->items[15].text) >= sizeof(dir.user)) return 1;
+        strcpy(dir.name, d->items[5].text); strcpy(dir.server, d->items[7].text); strcpy(dir.base, d->items[11].text); strcpy(dir.user, d->items[15].text);
+        dir.port = (unsigned)strtoul(d->items[9].text, NULL, 10); dir.timeout_s = 60; dir.max_results = 100;
+        if (!ldap_directory_valid(&dir) || !dir.port) { du_set_text(&d->items[last], _("Type a name, a server name without spaces and a port.")); return 1; }
+        unsigned at = editing_account >= 0 ? (unsigned)editing_account : a->directory_count;
+        if (at >= LDAP_DIRECTORIES) { du_set_text(&d->items[last], _("No more directory services can be added.")); return 1; }
+        struct ldap_directory saved = a->directories[at]; a->directories[at] = dir;
+        if (ldap_directories_save(a->book_dir, a->directories, at == a->directory_count ? a->directory_count + 1 : a->directory_count)) {
+            a->directories[at] = saved; du_set_text(&d->items[last], _("The directory service could not be saved.")); return 1; }
+        if (at == a->directory_count) a->directory_count++;
+        a->have_password[MAIL_ACCOUNTS + at] = 0; return 0;
+    }
+    struct mail_account acc;
+    if (mail_account_from_dialog(a, &acc)) {
+        du_set_text(&d->items[last], editing_kind == MAIL_ACCOUNT_MAIL ? _("Fill in the account name, both servers, the ports and an e-mail address.") : _("Fill in the account name, the server and the port."));
+        return 1;
+    }
+    unsigned at = editing_account >= 0 ? (unsigned)editing_account : a->account_count;
+    if (at >= MAIL_ACCOUNTS) { du_set_text(&d->items[last], _("No more accounts can be added.")); return 1; }
+    struct mail_account saved = a->accounts[at]; a->accounts[at] = acc;
+    if (store_accounts_save(&a->store, a->accounts, at == a->account_count ? a->account_count + 1 : a->account_count)) {
+        a->accounts[at] = saved; du_set_text(&d->items[last], _("The account could not be saved.")); return 1; }
+    if (at == a->account_count) a->account_count++;
+    a->have_password[at] = 0; memset(a->passwords[at], 0, sizeof(a->passwords[at]));
+    rebuild_tree(a); return 0;
+}
+static void open_account(struct mail_app *a, int index, int kind)
+{
+    if (a->job.started) { status(a, _("Wait for the transfer to finish.")); return; }
+    editing_account = index; mail_open_account_dialog(a, kind);
+    a->ui->dialog.accept = account_accept;
+}
+static int contact_accept(struct du_ui *ui, int button, void *ctx)
+{
+    struct mail_app *a = ctx; if (button == 1) return 0;
+    struct du_dialog *d = &ui->dialog;
+    struct { struct wab_contact w; struct people_contact p; } *k = malloc(sizeof(*k)); if (!k) return 1;
+    struct wab_contact *w = &k->w; struct people_contact *p = &k->p;
+    wab_from_people(&a->editing, w);
+    static const int fields[] = {-1, -2, WAB_FIRST, WAB_LAST, WAB_NICKNAME, WAB_EMAILS, WAB_COMPANY, WAB_TITLE, WAB_BUSINESS_PHONE, WAB_HOME_PHONE, WAB_MOBILE, WAB_NOTES};
+    for (unsigned i = 0; i < 12; i++) {
+        const char *v = d->items[5 + 2 * i].text;
+        if (fields[i] == -1) snprintf(w->display, sizeof(w->display), "%s", v);
+        else if (fields[i] == -2) snprintf(w->email, sizeof(w->email), "%s", v);
+        else snprintf(w->field[fields[i]], WAB_VALUE, "%s", v);
+    }
+    int keep = 0;
+    if (wab_to_people(w, p)) { du_set_text(&d->items[28], _("Type a name. The contact must fit the Address Book (1 KB of extra details).")); keep = 1; }
+    else if (people_change(a->book_dir, a->editing_existing ? &a->editing : NULL, p)) {
+        du_set_text(&d->items[28], errno == EAGAIN ? _("The contact was changed in another window. Close this dialog and open it again.") : _("The contact could not be saved.")); keep = 1; }
+    free(k); return keep;
+}
+static void contact_dialog(struct mail_app *a, const struct people_contact *existing)
+{
+    buttons_init(); a->editing_existing = existing != NULL;
+    if (existing) a->editing = *existing; else memset(&a->editing, 0, sizeof(a->editing));
+    struct wab_contact *w = calloc(1, sizeof(*w)); if (!w) return;
+    wab_from_people(&a->editing, w);
+    du_form_dialog(a->ui, MD_CONTACT, existing ? _("Contact Properties") : _("New Contact"), _("Name, e-mail addresses, telephones and notes:"), 470, 440, ok_cancel, 2, 1);
+    a->ui->dialog.accept = contact_accept; a->ui->dialog.accept_ctx = a;
+    const char *labels[12] = {_("&Display name:"), _("&E-mail:"), _("&First name:"), _("&Last name:"), _("&Nickname:"), _("Other e-mail (;):"),
+        _("&Company:"), _("Job &title:"), _("&Business phone:"), _("&Home phone:"), _("&Mobile:"), _("N&otes:")};
+    const char *values[12] = {w->display, w->email, w->field[WAB_FIRST], w->field[WAB_LAST], w->field[WAB_NICKNAME], w->field[WAB_EMAILS],
+        w->field[WAB_COMPANY], w->field[WAB_TITLE], w->field[WAB_BUSINESS_PHONE], w->field[WAB_HOME_PHONE], w->field[WAB_MOBILE], w->field[WAB_NOTES]};
+    for (unsigned i = 0; i < 12; i++) row(a, 4 + 2 * i, 36 + (int)i * 27, labels[i], values[i], 420 + (int)i);
+    du_property_control(a->ui, 28, DU_LABEL, 0, (struct du_rect){16, 362, 430, 20}, "");
+    a->ui->dialog.focus = 5; free(w);
+}
+static int find_accept(struct du_ui *ui, int button, void *ctx)
+{
+    struct mail_app *a = ctx; if (button == 1) return 0;
+    const char *q = ui->dialog.items[7].text;
+    if (!q[0] || strlen(q) >= sizeof(a->job_query)) return 1;
+    int where = ui->dialog.items[5].value;
+    snprintf(a->job_query, sizeof(a->job_query), "%s", q);
+    if (where <= 0) {                                          /* the local Address Book */
+        free(a->results); a->results = calloc(PEOPLE_CONTACTS, sizeof(*a->results)); a->result_count = 0;
+        unsigned *hits = calloc(PEOPLE_CONTACTS, sizeof(*hits));
+        if (a->results && hits && a->book) { unsigned n = people_search(a->book, q, hits); for (unsigned i = 0; i < n; i++) wab_from_people(&a->book->contact[hits[i]], &a->results[a->result_count++]); }
+        free(hits); a->showing_results = 1; return 0;
+    }
+    a->job_account = where - 1; a->pending_job = JOB_LDAP; return 0;
+}
+static struct du_item find_places[LDAP_DIRECTORIES + 1];
+static void find_dialog(struct mail_app *a)
+{
+    buttons_init(); static const char *buttons[2]; buttons[0] = _("Find Now"); buttons[1] = _("Cancel");
+    du_form_dialog(a->ui, MD_FIND, _("Find People"), _("Search the Address Book or a directory service by name or e-mail."), 460, 190, buttons, 2, 1);
+    a->ui->dialog.accept = find_accept; a->ui->dialog.accept_ctx = a;
+    find_places[0] = (struct du_item){.text = {_("Address Book")}};
+    for (unsigned i = 0; i < a->directory_count; i++) find_places[i + 1] = (struct du_item){.text = {a->directories[i].name}};
+    du_property_control(a->ui, 4, DU_LABEL, 0, (struct du_rect){16, 52, 100, 20}, _("&Look in:"));
+    struct du_widget *w = du_property_control(a->ui, 5, DU_COMBO, 430, (struct du_rect){120, 48, 320, 24}, "");
+    w->items = find_places; w->count = a->directory_count + 1; w->value = 0;
+    du_property_control(a->ui, 6, DU_LABEL, 0, (struct du_rect){16, 88, 100, 20}, _("&Name:"));
+    du_property_control(a->ui, 7, DU_EDIT, 431, (struct du_rect){120, 84, 320, 24}, "");
+    a->ui->dialog.focus = 7;
+}
+
+/* ---- Address Book and Newsgroups (one list panel) ---- */
+static int groups_mode;
+static char (*group_names)[128]; static unsigned group_count;
+void mail_show_book(struct mail_app *a)
+{
+    struct du_widget *list = du_get(a->ui, MV_A_LIST); a->book_count = 0;
+    static const char *const book_labels[9] = {N_("&New Contact..."), N_("&Properties..."), N_("&Delete"), N_("&Find People..."), N_("&Import..."), N_("E&xport..."), N_("&Send Mail"), N_("&Close"), N_("&Add to Address Book")};
+    static const char *const group_labels[9] = {N_("&Subscribe"), N_("&Unsubscribe"), N_("&Reset List"), N_("&Go to"), "", "", "", N_("&Close"), ""};
+    for (int i = 0; i < 9; i++) {
+        struct du_widget *b = du_get(a->ui, i == 8 ? MV_A_ADD : MV_A_NEW + i);
+        const char *label = groups_mode ? group_labels[i] : book_labels[i];
+        du_set_text(b, label[0] ? _(label) : ""); b->hidden = !label[0] || (i == 8 && !a->showing_results);
+    }
+    if (groups_mode) {
+        const struct mail_account *acc = &a->accounts[a->job_account];
+        char title[200]; snprintf(title, sizeof(title), _("Newsgroups on %s (subscribed groups are marked)"), acc->name); du_set_text(du_get(a->ui, MV_A_TITLE), title);
+        if (!group_names) group_names = calloc(PEOPLE_CONTACTS, 128);
+        int n = group_names ? nntp_cached_groups(&a->store, acc->id, "", group_names, PEOPLE_CONTACTS) : 0;
+        group_count = n > 0 ? (unsigned)n : 0;
+        char (*subscribed)[128] = calloc(64, 128); int s = subscribed ? store_subscribed(&a->store, acc->id, subscribed, 64) : 0;
+        list->column_count = 2; list->columns[0] = (struct du_column){_("Newsgroup"), 420, 0}; list->columns[1] = (struct du_column){_("Subscribed"), 120, 0};
+        for (unsigned i = 0; i < group_count; i++) {
+            int on = 0; for (int k = 0; k < s; k++) on |= !strcmp(subscribed[k], group_names[i]);
+            a->book_items[i] = (struct du_item){.text = {group_names[i], on ? _("Yes") : ""}};
+        }
+        free(subscribed); a->book_count = group_count;
+        if (!group_count) status(a, _("No newsgroup list yet. Click Reset List to download it."));
+    } else {
+        du_set_text(du_get(a->ui, MV_A_TITLE), a->showing_results ? _("Find People results") : _("Address Book"));
+        list->column_count = 4; list->columns[0] = (struct du_column){_("Name"), 170, 0}; list->columns[1] = (struct du_column){_("E-mail Address"), 200, 0};
+        list->columns[2] = (struct du_column){_("Business Phone"), 120, 0}; list->columns[3] = (struct du_column){_("Home Phone"), 120, 0};
+        if (a->book && !a->showing_results && people_load(a->book_dir, a->book)) a->book->count = 0;
+        static struct wab_contact scratch;
+        if (a->showing_results) for (unsigned i = 0; i < a->result_count && i < PEOPLE_CONTACTS; i++) {
+            const struct wab_contact *w = &a->results[i];
+            a->book_items[a->book_count++] = (struct du_item){.text = {w->display, w->email, w->field[WAB_BUSINESS_PHONE], w->field[WAB_HOME_PHONE]}};
+        } else for (unsigned i = 0; a->book && i < a->book->count; i++) {
+            const struct people_contact *p = &a->book->contact[i]; wab_from_people(p, &scratch);
+            snprintf(a->book_phone[a->book_count], sizeof(a->book_phone[0]), "%s", scratch.field[WAB_HOME_PHONE]);
+            a->book_items[a->book_count] = (struct du_item){.text = {p->name, p->email, p->phone, a->book_phone[a->book_count]}};
+            a->book_count++;
+        }
+    }
+    list->items = a->book_items; list->count = a->book_count; list->active = 0; list->scroll = 0; a->book_selected = a->book_count ? 0 : -1;
+    set_mode(a, MAIL_BOOK);
+}
+static void import_export_dialog(struct mail_app *a, int export)
+{
+    static const struct du_file_filter filters[] = {{N_("Address Book files (*.wab;*.vcf;*.ldif;*.csv)"), "*.wab;*.vcf;*.ldif;*.ldi;*.csv"}, {N_("All Files (*.*)"), "*.*"}};
+    static struct du_file_filter shown[2]; for (int i = 0; i < 2; i++) shown[i] = (struct du_file_filter){_(filters[i].label), filters[i].pattern};
+    static const struct du_file_filter export_filters[] = {{"Text File (Comma Separated Values) (*.csv)", "*.csv"}, {"Business Card (vCard) (*.vcf)", "*.vcf"}, {"LDIF (*.ldif)", "*.ldif"}};   /* l10n-ignore: format names */
+    struct du_file_options o = {.flags = export ? DU_FILE_SAVE | DU_FILE_OVERWRITE_PROMPT : DU_FILE_FILE_MUST_EXIST, .title = export ? _("Export Address Book") : _("Import Address Book"),
+        .folder = a->documents, .name = export ? "address-book.csv" : "", .filters = export ? export_filters : shown, .filter_count = export ? 3 : 2, .lister = du_posix_lister};   /* l10n-ignore */
+    if (du_file_open(a->ui, export ? MD_EXPORT : MD_IMPORT, &o)) info(a, _("The folder could not be listed."), DU_DLG_ICON_WARNING);
+}
+static __attribute__((noinline)) void book_command(struct mail_app *a, int id)
+{
+    int sel = a->book_selected;
+    if (groups_mode) {
+        const struct mail_account *acc = &a->accounts[a->job_account];
+        if ((id == MV_A_NEW || id == MV_A_PROPERTIES) && sel >= 0 && (unsigned)sel < group_count) {
+            (void)store_subscribe(&a->store, acc->id, group_names[sel], id == MV_A_NEW); rebuild_tree(a); mail_show_book(a);
+            du_get(a->ui, MV_A_LIST)->active = (unsigned)sel; a->book_selected = sel;
+        } else if (id == MV_A_DELETE) mail_start_job(a, JOB_GROUPS);
+        else if (id == MV_A_FIND && sel >= 0 && (unsigned)sel < group_count) {
+            (void)store_subscribe(&a->store, acc->id, group_names[sel], 1); rebuild_tree(a);
+            for (unsigned i = 0; i < a->node_count; i++) if (a->nodes[i].kind == NODE_GROUP && !strcmp(strrchr(a->nodes[i].folder, '/') + 1, group_names[sel])) { set_mode(a, MAIL_BROWSE); mail_select_node(a, (int)i); return; }
+        } else if (id == MV_A_CLOSE) { set_mode(a, MAIL_BROWSE); load_list(a); }
+        return;
+    }
+    switch (id) {
+    case MV_A_NEW: contact_dialog(a, NULL); break;
+    case MV_A_PROPERTIES: if (!a->showing_results && a->book && sel >= 0 && (unsigned)sel < a->book->count) contact_dialog(a, &a->book->contact[sel]); break;
+    case MV_A_DELETE: if (!a->showing_results && a->book && sel >= 0 && (unsigned)sel < a->book->count) { if (people_change(a->book_dir, &a->book->contact[sel], NULL)) info(a, _("The contact could not be deleted."), DU_DLG_ICON_WARNING); mail_show_book(a); } break;
+    case MV_A_FIND: find_dialog(a); break;
+    case MV_A_IMPORT: import_export_dialog(a, 0); break;
+    case MV_A_EXPORT: import_export_dialog(a, 1); break;
+    case MV_A_MAIL: {
+        const char *address = a->showing_results ? (sel >= 0 && (unsigned)sel < a->result_count ? a->results[sel].email : NULL) : (a->book && sel >= 0 && (unsigned)sel < a->book->count ? a->book->contact[sel].email : NULL);
+        const char *name = a->showing_results ? (address ? a->results[sel].display : "") : (address ? a->book->contact[sel].name : "");
+        if (!address || !address[0]) { info(a, _("Select a contact with an e-mail address."), DU_DLG_ICON_INFO); break; }
+        mail_compose(a, 0); char to[300]; snprintf(to, sizeof(to), "%s <%s>", name, address); du_set_text(du_get(a->ui, MV_C_TO), to); break;
+    }
+    case MV_A_ADD: if (a->showing_results && sel >= 0 && (unsigned)sel < a->result_count) {
+        struct people_contact p; unsigned added = 0, skipped = 0;
+        if (wab_to_people(&a->results[sel], &p) || people_add_many(a->book_dir, &p, 1, &added, &skipped)) info(a, _("The contact could not be added."), DU_DLG_ICON_WARNING);
+        else status(a, added ? _("Added to the Address Book.") : _("The Address Book already has this contact."));
+        break; }
+    case MV_A_CLOSE:
+        if (a->showing_results) { a->showing_results = 0; mail_show_book(a); }
+        else { set_mode(a, MAIL_BROWSE); load_list(a); }
+        break;
+    default: break;
+    }
+}
+static __attribute__((noinline)) void add_sender(struct mail_app *a)
+{
+    if (!a->message) return;
+    char from[300]; if (mime_header(a->message, a->message_length, "From", from, sizeof(from))) return;
+    char addresses[1][160];
+    if (mime_addresses(from, addresses, 1) != 1) return;
+    struct { struct wab_contact w; struct people_contact p; } *k = calloc(1, sizeof(*k)); if (!k) return;
+    mime_display_name(from, k->w.display, sizeof(k->w.display)); snprintf(k->w.email, sizeof(k->w.email), "%s", addresses[0]);
+    unsigned added = 0, skipped = 0;
+    if (wab_to_people(&k->w, &k->p) || people_add_many(a->book_dir, &k->p, 1, &added, &skipped)) info(a, _("The sender could not be added to the Address Book."), DU_DLG_ICON_WARNING);
+    else status(a, added ? _("Sender added to the Address Book.") : _("The Address Book already has this sender."));
+    free(k);
+}
+static __attribute__((noinline)) void save_attachments(struct mail_app *a, const char *folder)
+{
+    unsigned saved = 0; int e = 0;
+    for (int i = 0; i < a->part_count && !e; i++) {
+        if (!a->parts[i].attachment) continue;
+        const char *name = a->parts[i].name[0] ? a->parts[i].name : "attachment.bin";   /* l10n-ignore */
+        if (strchr(name, '/') || !strcmp(name, "..") || name[0] == '.') name = "attachment.bin";   /* l10n-ignore */
+        char path[700]; snprintf(path, sizeof(path), "%s/%s", folder, name);
+        char *data; size_t n; if ((e = mime_decode(a->message, &a->parts[i], &data, &n))) break;
+        FILE *f = fopen(path, "wx"); if (!f) e = -errno;
+        else { if (fwrite(data, 1, n, f) != n) e = -EIO; if (fclose(f) && !e) e = -errno; if (e) remove(path); else saved++; }
+        free(data);
+    }
+    char text[300];
+    if (e) info(a, error_text(a, e, text, sizeof(text)), DU_DLG_ICON_ERROR);
+    else { snprintf(text, sizeof(text), P_("%u attachment saved.", "%u attachments saved.", saved), saved); status(a, text); }
+}
+static __attribute__((noinline)) void delete_selected(struct mail_app *a)
+{
+    const char *folder = current_folder(a); if (!folder || a->selected < 0 || (unsigned)a->selected >= a->list_count) return;
+    if (!strncmp(folder, "News/", 5)) return;                       /* articles stay on the server */
+    int e = !strcmp(folder, "Deleted Items") ? store_delete(&a->store, folder, a->list[a->selected].file) : store_move(&a->store, folder, a->list[a->selected].file, "Deleted Items");
+    if (e) { char text[300]; info(a, error_text(a, e, text, sizeof(text)), DU_DLG_ICON_WARNING); }
+    rebuild_tree(a); load_list(a);
+}
+
+/* ---- menus ---- */
+static void translate(struct du_menu_item *items, unsigned n, const char *context)
+{ for (unsigned i = 0; i < n; i++) if (items[i].label && items[i].label[0]) items[i].label = C_(context, items[i].label); }
+static const struct du_menu_item file_template[9] = {
+    {NC_("menu:mail-file", "&New Message"), MC_NEW_MAIL, 'N', DU_CTRL, 0}, {NC_("menu:mail-file", "New &Post"), MC_NEW_POST, 0, 0, 0},
+    {NC_("menu:mail-file", "New &Folder..."), MC_NEW_FOLDER, 0, 0, 0}, {NC_("menu:mail-file", "&Delete Folder"), MC_DELETE_FOLDER, 0, 0, 0},
+    {NC_("menu:mail-file", "Save &Attachments..."), MC_SAVE_ATTACH, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
+    {NC_("menu:mail-file", "&Import Address Book..."), MC_IMPORT, 0, 0, 0}, {NC_("menu:mail-file", "E&xport Address Book..."), MC_EXPORT, 0, 0, 0},
+    {NC_("menu:mail-file", "E&xit"), MC_EXIT, DU_KEY_F4, DU_ALT, 0}};
+static const struct du_menu_item edit_template[5] = {
+    {NC_("menu:mail-edit", "&Delete"), MC_DELETE, 0, 0, 0}, {NC_("menu:mail-edit", "Mark as &Read"), MC_MARK_READ, 'Q', DU_CTRL, 0},
+    {NC_("menu:mail-edit", "Mark as &Unread"), MC_MARK_UNREAD, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
+    {NC_("menu:mail-edit", "Empty 'Deleted Items' Folder"), MC_EMPTY_DELETED, 0, 0, 0}};
+static const struct du_menu_item view_template[3] = {
+    {NC_("menu:mail-view", "&Refresh"), MC_REFRESH, DU_KEY_F5, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:mail-view", "&Stop"), MC_CANCEL_JOB, 0, 0, 0}};
+static const struct du_menu_item tools_template[7] = {
+    {NC_("menu:mail-tools", "Send and Re&ceive"), MC_SEND_RECEIVE, 'M', DU_CTRL, 0}, {NC_("menu:mail-tools", "Address &Book..."), MC_ADDRESS_BOOK, 'B', DU_CTRL, 0},
+    {NC_("menu:mail-tools", "&Newsgroups..."), MC_NEWSGROUPS, 'W', DU_CTRL, 0}, {NC_("menu:mail-tools", "Add &Mail Account..."), MC_ACCOUNTS, 0, 0, 0},
+    {NC_("menu:mail-tools", "Add N&ews Account..."), MC_ADD_NEWS, 0, 0, 0}, {NC_("menu:mail-tools", "Add &Directory Service..."), MC_DIRECTORIES, 0, 0, 0},
+    {NC_("menu:mail-tools", "Account &Properties..."), MC_ACCOUNT_PROPERTIES, 0, 0, 0}};
+static const struct du_menu_item message_template[7] = {
+    {NC_("menu:mail-message", "&New Message"), MC_NEW_MAIL, 0, 0, 0}, {NC_("menu:mail-message", "&Reply to Sender"), MC_REPLY, 'R', DU_CTRL, 0},
+    {NC_("menu:mail-message", "Reply to &All"), MC_REPLY_ALL, 'R', DU_CTRL | DU_SHIFT, 0}, {NC_("menu:mail-message", "Reply to &Group"), MC_REPLY_GROUP, 'G', DU_CTRL, 0},
+    {NC_("menu:mail-message", "&Forward"), MC_FORWARD, 'F', DU_CTRL, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
+    {NC_("menu:mail-message", "Add &Sender to Address Book"), MC_ADD_SENDER, 0, 0, 0}};
+static const struct du_menu_item help_template[1] = {{NC_("menu:mail-help", "&About Mail and News"), MC_ABOUT, 0, 0, 0}};
+static void sync_menus(struct mail_app *a)
+{
+    const char *folder = current_folder(a); int message = a->message != NULL, news = folder && !strncmp(folder, "News/", 5);
+    int user_folder = folder && a->nodes[a->current].kind == NODE_FOLDER && a->current > MAIL_STANDARD;
+    a->file_items[1].flags = first_account(a, MAIL_ACCOUNT_NEWS) >= 0 ? 0 : DU_ITEM_DISABLED;
+    a->file_items[3].flags = user_folder ? 0 : DU_ITEM_DISABLED;
+    int attached = 0; for (int i = 0; i < a->part_count; i++) attached |= a->parts[i].attachment;
+    a->file_items[4].flags = attached ? 0 : DU_ITEM_DISABLED;
+    a->edit_items[0].flags = message && !news ? 0 : DU_ITEM_DISABLED;
+    a->edit_items[1].flags = a->edit_items[2].flags = message ? 0 : DU_ITEM_DISABLED;
+    a->view_items[2].flags = a->job.started ? 0 : DU_ITEM_DISABLED;
+    for (int i = 1; i <= 4; i++) a->message_items[i].flags = message ? 0 : DU_ITEM_DISABLED;
+    a->message_items[3].flags = message && news ? 0 : DU_ITEM_DISABLED;
+    a->message_items[6].flags = message ? 0 : DU_ITEM_DISABLED;
+    a->tools_items[2].flags = first_account(a, MAIL_ACCOUNT_NEWS) >= 0 ? 0 : DU_ITEM_DISABLED;
+    a->tools_items[6].flags = a->account_count ? 0 : DU_ITEM_DISABLED;
+    du_get(a->ui, MV_B_REPLY)->disabled = du_get(a->ui, MV_B_REPLY_ALL)->disabled = du_get(a->ui, MV_B_FORWARD)->disabled = !message;
+    du_get(a->ui, MV_B_DELETE)->disabled = !message || news;
+}
+static __attribute__((noinline)) void command(struct mail_app *a, int id)
+{
+    const char *folder = current_folder(a);
+    switch (id) {
+    case MC_NEW_MAIL: case MV_B_NEW: mail_compose(a, 0); break;
+    case MC_NEW_POST: mail_compose(a, 5); break;
+    case MC_REPLY: case MV_B_REPLY: if (a->message) mail_compose(a, 1); break;
+    case MC_REPLY_ALL: case MV_B_REPLY_ALL: if (a->message) mail_compose(a, 2); break;
+    case MC_FORWARD: case MV_B_FORWARD: if (a->message) mail_compose(a, 3); break;
+    case MC_REPLY_GROUP: if (a->message) mail_compose(a, 4); break;
+    case MC_DELETE: case MV_B_DELETE: delete_selected(a); break;
+    case MC_MARK_READ: case MC_MARK_UNREAD:
+        if (folder && a->selected >= 0 && (unsigned)a->selected < a->list_count) {
+            struct mail_summary *m = &a->list[a->selected]; m->flags = id == MC_MARK_READ ? m->flags | MAIL_FLAG_READ : m->flags & ~(unsigned)MAIL_FLAG_READ;
+            (void)store_set_flags(&a->store, folder, m->file, m->flags); int keep = a->selected; rebuild_tree(a); load_list(a); show_message(a, keep);
+            if (id == MC_MARK_UNREAD) { m = &a->list[keep]; m->flags &= ~(unsigned)MAIL_FLAG_READ; (void)store_set_flags(&a->store, folder, m->file, m->flags); rebuild_tree(a); load_list(a); }
+        }
+        break;
+    case MC_EMPTY_DELETED: (void)store_empty_deleted(&a->store); rebuild_tree(a); load_list(a); break;
+    case MC_NEW_FOLDER: du_input_box(a->ui, MD_FOLDER, _("Create Folder"), _("Folder name:"), ""); break;
+    case MC_DELETE_FOLDER: if (folder) { int e = store_delete_folder(&a->store, folder); if (e) info(a, _("Only an empty folder you created can be deleted."), DU_DLG_ICON_WARNING); else { a->current = 1; rebuild_tree(a); load_list(a); } } break;
+    case MC_SAVE_ATTACH: {
+        struct du_folder_options o = {.title = _("Save Attachments"), .prompt = _("Choose the folder for the attachments. Existing files are kept."), .initial = a->documents, .lister = du_posix_lister};
+        if (du_folder_dialog(a->ui, MD_SAVE_ATTACH, &o)) info(a, _("The folder could not be listed."), DU_DLG_ICON_WARNING);
+        break; }
+    case MC_IMPORT: import_export_dialog(a, 0); break;
+    case MC_EXPORT: import_export_dialog(a, 1); break;
+    case MC_EXIT: if (a->quit) a->quit(a->host); break;
+    case MC_SEND_RECEIVE: case MV_B_SEND_RECEIVE: mail_start_job(a, JOB_SEND_RECEIVE); break;
+    case MC_ADDRESS_BOOK: case MV_B_ADDRESSES: groups_mode = 0; a->showing_results = 0; mail_show_book(a); break;
+    case MC_NEWSGROUPS: {
+        int k = a->nodes[a->current].kind == NODE_NEWS || a->nodes[a->current].kind == NODE_GROUP ? a->nodes[a->current].account : first_account(a, MAIL_ACCOUNT_NEWS);
+        if (k < 0) { info(a, _("Add a news account first (Tools > Add News Account)."), DU_DLG_ICON_INFO); break; }
+        a->job_account = k; groups_mode = 1; mail_show_book(a);
+        if (!group_count && !a->job.started) mail_start_job(a, JOB_GROUPS);
+        break; }
+    case MC_ACCOUNTS: open_account(a, -1, MAIL_ACCOUNT_MAIL); break;
+    case MC_ADD_NEWS: open_account(a, -1, MAIL_ACCOUNT_NEWS); break;
+    case MC_FIND_PEOPLE: groups_mode = 0; a->showing_results = 0; mail_show_book(a); find_dialog(a); break;
+    case MC_DIRECTORIES: open_account(a, -1, 3); break;
+    case MC_ACCOUNT_PROPERTIES: {
+        int k = a->nodes[a->current].kind == NODE_NEWS || a->nodes[a->current].kind == NODE_GROUP ? a->nodes[a->current].account : first_account(a, MAIL_ACCOUNT_MAIL);
+        if (k < 0) k = 0;
+        if ((unsigned)k < a->account_count) open_account(a, k, a->accounts[k].kind);
+        break; }
+    case MC_ADD_SENDER: add_sender(a); break;
+    case MC_REFRESH: rebuild_tree(a); load_list(a); break;
+    case MC_CANCEL_JOB: a->cancel = 1; break;
+    case MC_ABOUT: info(a, _("CiukiOS Mail and News - Classic computing, one woof at a time.\nPOP3 and SMTP mail, NNTP newsgroups, the Windows Address Book\nand LDAP directory services. Code: MIT."), DU_DLG_ICON_INFO); break;
+    case MV_C_SEND: mail_send_compose(a, 0); break;
+    case MV_C_DRAFT: mail_send_compose(a, 1); break;
+    case MV_C_CANCEL: set_mode(a, MAIL_BROWSE); load_list(a); break;
+    case MV_C_CHECK: if (a->book) (void)people_load(a->book_dir, a->book);
+        for (int i = 0; i < 3 && !a->compose_news; i++) if (resolve_field(a, recipient_fields[i]) == -ENOENT) status(a, _("Some names are not in the Address Book."));
+        du_invalidate(a->ui, (struct du_rect){0, 0, canvas_w(a), 200}); break;
+    case MV_C_ATTACH: {
+        if (a->attachment_count >= MAIL_ATTACHMENTS) { info(a, _("A message can carry at most 16 attachments."), DU_DLG_ICON_INFO); break; }
+        struct du_file_options o = {.flags = DU_FILE_FILE_MUST_EXIST, .title = _("Insert Attachment"), .folder = a->documents, .name = "", .lister = du_posix_lister};
+        if (du_file_open(a->ui, MD_ATTACH, &o)) info(a, _("The folder could not be listed."), DU_DLG_ICON_WARNING);
+        break; }
+    default: if (id >= MV_A_NEW && id <= MV_A_ADD) book_command(a, id); break;
+    }
+}
+static __attribute__((noinline)) void dialog_result(struct mail_app *a, const struct du_event *e)
+{
+    if (e->id == MD_PASSWORD) { if (e->index == 0 && a->pending_job) { int k = a->pending_job; a->pending_job = JOB_NONE; mail_start_job(a, (enum mail_job)k); } return; }
+    if (e->id == MD_FIND) { if (e->index == 0) { if (a->pending_job == JOB_LDAP) { a->pending_job = JOB_NONE; mail_start_job(a, JOB_LDAP); } else mail_show_book(a); } return; }
+    if (e->index != 0) return;
+    char text[300];
+    switch (e->id) {
+    case MD_CONTACT: mail_show_book(a); break;
+    case MD_ACCOUNT: rebuild_tree(a); break;
+    case MD_FOLDER: if (e->text) { int r = store_create_folder(&a->store, e->text); if (r) info(a, _("The folder could not be created. Use a name without / or \\."), DU_DLG_ICON_WARNING); rebuild_tree(a); } break;
+    case MD_SAVE_ATTACH: if (e->text) save_attachments(a, e->text); break;
+    case MD_ATTACH: if (e->text && strlen(e->text) < sizeof(a->attachments[0]) && a->attachment_count < MAIL_ATTACHMENTS) { strcpy(a->attachments[a->attachment_count++], e->text); attached_label(a); } break;
+    case MD_IMPORT: if (e->text) {
+        unsigned skipped = 0; int r = wab_import_file(a->book_dir, e->text, &skipped);
+        if (r < 0) info(a, r == -EINVAL ? _("The file is not a Windows Address Book (.wab), vCard, LDIF or comma-separated file.") : error_text(a, r, text, sizeof(text)), DU_DLG_ICON_WARNING);
+        else { snprintf(text, sizeof(text), _("%d contacts imported, %u skipped (already present or not contacts)."), r, skipped); info(a, text, DU_DLG_ICON_INFO); }
+        if (a->mode == MAIL_BOOK && !groups_mode) mail_show_book(a);
+        break; }
+    case MD_EXPORT: if (e->text) {
+        const char *dot = strrchr(e->text, '.'); int format = dot && !strcasecmp(dot, ".vcf") ? 1 : dot && (!strcasecmp(dot, ".ldif") || !strcasecmp(dot, ".ldi")) ? 2 : 0;
+        (void)remove(e->text);                                   /* the dialog already asked before replacing */
+        int r = wab_export_file(a->book_dir, e->text, format);
+        if (r) info(a, error_text(a, r, text, sizeof(text)), DU_DLG_ICON_WARNING); else status(a, _("Address Book exported."));
+        break; }
+    default: break;
+    }
+}
+void mail_event(struct du_ui *u, const struct du_event *e, void *user)
+{
+    struct mail_app *a = user;
+    switch (e->type) {
+    case DU_EV_TICK: if (e->id == MD_TIMER) mail_tick(a); break;
+    case DU_EV_SELECT:
+        if (e->id == MV_TREE && e->index >= 0) mail_select_node(a, e->index);
+        else if (e->id == MV_LIST && e->index >= 0 && !(e->key & DU_SELECT_PENDING)) show_message(a, e->index);
+        else if (e->id == MV_A_LIST) a->book_selected = e->index;
+        break;
+    case DU_EV_OPEN:
+        if (e->id == MV_LIST && current_folder(a) && !strcmp(current_folder(a), "Drafts")) open_draft(a, e->index);
+        else if (e->id == MV_A_LIST) { a->book_selected = e->index; book_command(a, groups_mode ? MV_A_FIND : a->showing_results ? MV_A_ADD : MV_A_PROPERTIES); }
+        break;
+    case DU_EV_KEY:
+        if (e->key == DU_KEY_DELETE && a->mode == MAIL_BROWSE && u->focus >= 0 && u->widgets[u->focus].id == MV_LIST) delete_selected(a);
+        break;
+    case DU_EV_ACTIVATE: command(a, e->id); break;
+    case DU_EV_DIALOG: dialog_result(a, e); break;
+    default: break;
+    }
+    if (a->mode == MAIL_BROWSE) sync_menus(a);
+    u->dirty = 1;
+}
+int mail_open(struct mail_app *a, const char *root, const char *book_dir)
+{
+    a->current = 1; a->selected = -1; a->book_selected = -1; a->compose_account = -1;
+    a->list_items = calloc(MAIL_LIST_MAX, sizeof(*a->list_items)); a->received = calloc(MAIL_LIST_MAX, sizeof(*a->received));
+    a->book_items = calloc(PEOPLE_CONTACTS, sizeof(*a->book_items)); a->book = calloc(1, sizeof(*a->book)); a->book_phone = calloc(PEOPLE_CONTACTS, sizeof(*a->book_phone));
+    if (!a->list_items || !a->received || !a->book_items || !a->book || !a->book_phone) return -ENOMEM;
+    if (du_ta_init(&a->preview, MAIL_BODY_MAX) || du_ta_init(&a->body, MAIL_BODY_MAX)) return -ENOMEM;
+    a->preview.readonly = 1; du_ta_set_wrap(&a->preview, 1); du_ta_set_wrap(&a->body, 1);
+    if (book_dir && strlen(book_dir) < sizeof(a->book_dir)) { strcpy(a->book_dir, book_dir); (void)people_load(a->book_dir, a->book);
+        int d = ldap_directories_load(a->book_dir, a->directories, LDAP_DIRECTORIES); a->directory_count = d > 0 ? (unsigned)d : 0; }
+    if (!root) return -ENOENT;
+    int e = store_open(&a->store, root); if (e) return e;
+    a->store_ready = 1;
+    int n = store_accounts_load(&a->store, a->accounts, MAIL_ACCOUNTS); a->account_count = n > 0 ? (unsigned)n : 0;
+    return n < 0 ? n : 0;
+}
+void mail_attach(struct mail_app *a, struct du_ui *u)
+{
+    a->ui = u; u->event = mail_event; u->user = a;
+    memcpy(a->file_items, file_template, sizeof(file_template)); memcpy(a->edit_items, edit_template, sizeof(edit_template));
+    memcpy(a->view_items, view_template, sizeof(view_template)); memcpy(a->tools_items, tools_template, sizeof(tools_template));
+    memcpy(a->message_items, message_template, sizeof(message_template)); memcpy(a->help_items, help_template, sizeof(help_template));
+    translate(a->file_items, 9, "menu:mail-file"); translate(a->edit_items, 5, "menu:mail-edit"); translate(a->view_items, 3, "menu:mail-view");
+    translate(a->tools_items, 7, "menu:mail-tools"); translate(a->message_items, 7, "menu:mail-message"); translate(a->help_items, 1, "menu:mail-help");
+    a->menus[0] = (struct du_menu){C_("menu:mail-bar", "&File"), a->file_items, 9}; a->menus[1] = (struct du_menu){C_("menu:mail-bar", "&Edit"), a->edit_items, 5};
+    a->menus[2] = (struct du_menu){C_("menu:mail-bar", "&View"), a->view_items, 3}; a->menus[3] = (struct du_menu){C_("menu:mail-bar", "&Tools"), a->tools_items, 7};
+    a->menus[4] = (struct du_menu){C_("menu:mail-bar", "&Message"), a->message_items, 7}; a->menus[5] = (struct du_menu){C_("menu:mail-bar", "&Help"), a->help_items, 1};
+    u->menus = a->menus; u->menu_count = 6;
+    du_add(u, DU_TOOLBAR, MV_TOOLBAR, ZERO, "");
+    static const char *const tools[7] = {N_("New Mail"), N_("Reply"), N_("Reply All"), N_("Forward"), N_("Delete"), N_("Send/Recv"), N_("Addresses")};
+    for (int i = 0; i < 7; i++) du_add(u, DU_BUTTON, MV_B_NEW + i, ZERO, _(tools[i]));
+    struct du_widget *w = du_add(u, DU_TREE, MV_TREE, ZERO, ""); w->inactive_selection = 1;
+    w = du_add(u, DU_LISTVIEW, MV_LIST, ZERO, ""); w->view = DU_DETAILS; w->column_count = 4; w->inactive_selection = 1;
+    w->columns[0] = (struct du_column){"", 30, 0}; w->columns[1] = (struct du_column){_("From"), 140, 0};
+    w->columns[2] = (struct du_column){_("Subject"), 170, 0}; w->columns[3] = (struct du_column){_("Received"), 120, 0};
+    du_add(u, DU_LABEL, MV_FROM, ZERO, ""); du_add(u, DU_LABEL, MV_SUBJECT, ZERO, ""); du_add(u, DU_LABEL, MV_ATTACHED, ZERO, "");
+    w = du_add(u, DU_TEXTAREA, MV_PREVIEW, ZERO, ""); w->data = &a->preview;
+    du_add(u, DU_LABEL, MV_C_FROM, ZERO, "");
+    du_add(u, DU_LABEL, MV_C_TO_LABEL, ZERO, _("To:")); du_add(u, DU_EDIT, MV_C_TO, ZERO, "");
+    du_add(u, DU_LABEL, MV_C_CC_LABEL, ZERO, _("Cc:")); du_add(u, DU_EDIT, MV_C_CC, ZERO, "");
+    du_add(u, DU_LABEL, MV_C_SUBJECT_LABEL, ZERO, _("Subject:")); du_add(u, DU_EDIT, MV_C_SUBJECT, ZERO, "");
+    du_add(u, DU_LABEL, MV_C_ATTACHED, ZERO, "");
+    w = du_add(u, DU_TEXTAREA, MV_C_BODY, ZERO, ""); w->data = &a->body;
+    du_add(u, DU_BUTTON, MV_C_SEND, ZERO, _("&Send")); du_add(u, DU_BUTTON, MV_C_DRAFT, ZERO, _("Save &Draft"));
+    du_add(u, DU_BUTTON, MV_C_CANCEL, ZERO, _("Cancel")); du_add(u, DU_BUTTON, MV_C_ATTACH, ZERO, _("&Attach..."));
+    du_add(u, DU_BUTTON, MV_C_CHECK, ZERO, _("Check &Names"));
+    du_add(u, DU_LABEL, MV_C_BCC_LABEL, ZERO, _("Bcc:")); du_add(u, DU_EDIT, MV_C_BCC, ZERO, "");
+    w = du_add(u, DU_LISTVIEW, MV_A_LIST, ZERO, ""); w->view = DU_DETAILS; w->inactive_selection = 1;
+    for (int i = 0; i < 8; i++) du_add(u, DU_BUTTON, MV_A_NEW + i, ZERO, "");
+    du_add(u, DU_BUTTON, MV_A_ADD, ZERO, ""); du_add(u, DU_LABEL, MV_A_TITLE, ZERO, "");
+    du_add(u, DU_STATUS, MV_STATUS, ZERO, "");
+    layout(a); rebuild_tree(a); set_mode(a, MAIL_BROWSE); load_list(a);
+    if (!a->store_ready) status(a, _("A signed-in user profile is required for mail and news."));
+    sync_menus(a); u->dirty = 1;
+}
+void mail_detach(struct mail_app *a)
+{
+    if (a->job.started) { a->cancel = 1; cp_job_finish(&a->job); }
+    memset(a->passwords, 0, sizeof(a->passwords));
+    free(a->list); free(a->list_items); free(a->received); free(a->message); free(a->book_items); free(a->book); free(a->book_phone); free(a->results); free(a->job_article);
+    free(group_names); group_names = NULL; group_count = 0;
+    du_ta_free(&a->preview); du_ta_free(&a->body);
+}

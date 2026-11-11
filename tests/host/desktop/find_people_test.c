@@ -12,8 +12,8 @@
 #include <sys/wait.h>
 
 static struct people_book book;
-static struct people_contact ann={"Ann Devon","ann@example.test","+1 555 0101"};
-static struct people_contact bob={"Bob Brown","bob@example.test","555 0102"};
+static struct people_contact ann={"Ann Devon","ann@example.test","+1 555 0101",""};
+static struct people_contact bob={"Bob Brown","bob@example.test","555 0102",""};
 static int rename_failure;
 int __real_rename(const char *,const char *);
 int __wrap_rename(const char *from,const char *to)
@@ -38,7 +38,7 @@ static void store(const char *directory)
     assert(!people_change(directory,&ann,&edited));
     assert(people_change(directory,&ann,NULL)<0 && errno==EAGAIN);
     /* A stale window's independent add preserves all existing records. */
-    struct people_contact third={"Zoë Example","",""};assert(!people_change(directory,NULL,&third));
+    struct people_contact third={"Zoë Example","","",""};assert(!people_change(directory,NULL,&third));
     assert(!people_load(directory,&book) && book.count==3 && !strcmp(book.contact[0].phone,edited.phone));
     assert(people_search(&book,"Zoë",hits)==1 && hits[0]==2);
     assert(!people_change(directory,&bob,NULL));assert(!people_change(directory,&third,NULL));
@@ -59,12 +59,22 @@ static void store(const char *directory)
         assert(people_change(directory,NULL,&ann)<0 && errno==EINVAL); /* never replace corruption */
         assert(!stat(path,&st) && st.st_size==(off_t)strlen(bad[i]));
     }
+    /* net7 (NW-9): version 1 files still load; version 2 carries the Windows Address Book fields, kept across edits. */
+    write_file(path,"CiukiOS Address Book 1\nAnn\ta\tb\n",sizeof("CiukiOS Address Book 1\nAnn\ta\tb\n")-1);
+    assert(!people_load(directory,&book) && book.count==1 && !book.contact[0].extra[0] && !strcmp(book.contact[0].phone,"b"));
+    write_file(path,"CiukiOS Address Book 2\nAnn\ta\tb\tfirst=Ann\tnotes=two\\nlines\n",sizeof("CiukiOS Address Book 2\nAnn\ta\tb\tfirst=Ann\tnotes=two\\nlines\n")-1);
+    assert(!people_load(directory,&book) && book.count==1 && !strcmp(book.contact[0].extra,"first=Ann\tnotes=two\\nlines"));
+    assert(!people_change(directory,NULL,&bob) && !people_load(directory,&book) && book.count==2 && !strcmp(book.contact[0].extra,"first=Ann\tnotes=two\\nlines"));
+    { struct people_contact more[3]={bob,ann,ann}; unsigned added,skipped; strcpy(more[2].email,"other@example.test");
+      assert(!people_add_many(directory,more,3,&added,&skipped) && added==2 && skipped==1 && !people_load(directory,&book) && book.count==4); }
+    const char *bad2[]={"CiukiOS Address Book 2\nAnn\ta\tb\t\n","CiukiOS Address Book 2\nAnn\ta\tb\tx=1\t\ty=2\n","CiukiOS Address Book 2\nAnn\ta\tb\tx=\x01\n"};
+    for(unsigned i=0;i<sizeof(bad2)/sizeof(*bad2);i++) { write_file(path,bad2[i],strlen(bad2[i])); assert(people_load(directory,&book)<0 && errno==EINVAL); }
     const char nul[]="CiukiOS Address Book 1\nAnn\ta\tb\n\0hidden";
     write_file(path,nul,sizeof(nul)-1);assert(people_load(directory,&book)<0 && errno==EINVAL);
     assert(!unlink(path));
     /* Bounds, including maximum-sized valid fields and full book. */
     struct people_contact maximum;
-    memset(&maximum,'x',sizeof(maximum));maximum.name[95]=maximum.email[159]=maximum.phone[63]=0;
+    memset(&maximum,'x',sizeof(maximum));maximum.name[95]=maximum.email[159]=maximum.phone[63]=maximum.extra[PEOPLE_EXTRA-1]=0;
     assert(!people_change(directory,NULL,&maximum));
     for(unsigned i=1;i<PEOPLE_CONTACTS;i++) {
         struct people_contact c={0};snprintf(c.name,sizeof(c.name),"Person %u",i);

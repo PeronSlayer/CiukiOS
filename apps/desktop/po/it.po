@@ -1739,7 +1739,7 @@ msgstr "Controllo del Registro di sistema"
 msgid "Registry Checker restored the registry from the backup %s."
 msgstr "Controllo del Registro di sistema ha ripristinato il Registro dalla copia di backup %s."
 
-#: apps/desktop/run_ui.inc
+#: apps/desktop/run_ui.inc apps/desktop/shell.c
 msgid "Browse"
 msgstr "Sfoglia"
 
@@ -1896,6 +1896,10 @@ msgstr "Mano chiusa"
 #: apps/desktop/settings.c
 msgid "Help select"
 msgstr "Selezione Guida"
+
+#: apps/desktop/shell.c
+msgid "Mail and News"
+msgstr "Posta e notizie"
 
 #: apps/desktop/shell.c
 msgid "Phone Dialer"

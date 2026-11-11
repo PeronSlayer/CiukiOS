@@ -1,0 +1,35 @@
+/* SPDX-License-Identifier: MIT
+ * Mail and News protocol sessions (NW-9), run on the program's worker
+ * thread: POP3 retrieval into Inbox with UIDL de-duplication and "leave a
+ * copy on server" (RFC 1939, RFC 2449 capabilities), SMTP submission of the
+ * Outbox with AUTH LOGIN/PLAIN (RFC 5321, RFC 4954, RFC 4616), NNTP group
+ * lists, overview headers, articles and posting (RFC 3977, RFC 2980 XOVER,
+ * RFC 4643 AUTHINFO). Every read and write has a deadline and the cancel
+ * flag is checked between blocking waits. */
+#ifndef CIUKI_MAIL_SESSION_H
+#define CIUKI_MAIL_SESSION_H
+#include "store.h"
+struct mail_net {
+    /* Opens a TCP connection; 0 and *fd, or -errno. Runs on the worker. */
+    int (*connect)(void *ctx, const char *host, unsigned port, int *fd);
+    void *ctx;
+    volatile int *cancel;
+    unsigned timeout_ms;                                   /* per reply; 0 = 30 s */
+    void (*progress)(void *ctx, unsigned done, unsigned total);
+    void *progress_ctx;
+    char error[160];                                       /* the server's last refusal line */
+};
+struct mail_result { unsigned received, sent, skipped, uncertain, articles; };
+int pop3_receive(struct mail_net *, const struct mail_store *, const struct mail_account *, const char *password, struct mail_result *);
+/* Sends every Outbox message (skipping MAIL_FLAG_UNCERTAIN ones) and moves it
+ * to Sent Items. A message whose final reply was lost stays in the Outbox
+ * flagged uncertain and is never transmitted again automatically. */
+int smtp_send_outbox(struct mail_net *, const struct mail_store *, const struct mail_account *, const char *password, struct mail_result *);
+int nntp_list_groups(struct mail_net *, const struct mail_store *, const struct mail_account *, const char *password, unsigned *count);
+/* Downloads the overview of at most `limit` newest articles not yet cached. */
+int nntp_headers(struct mail_net *, const struct mail_store *, const struct mail_account *, const char *password, const char *group, unsigned limit, struct mail_result *);
+int nntp_article(struct mail_net *, const struct mail_store *, const struct mail_account *, const char *password, const char *group, unsigned long number);
+int nntp_post(struct mail_net *, const struct mail_account *, const char *password, const char *article, size_t length);
+/* Reads the cached group list (names matching filter, case-insensitive substring). */
+int nntp_cached_groups(const struct mail_store *, const char *account, const char *filter, char (*names)[128], unsigned capacity);
+#endif

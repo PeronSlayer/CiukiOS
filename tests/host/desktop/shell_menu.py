@@ -26,8 +26,8 @@ from pathlib import Path
 import sys
 
 # The tables of shell.c (programs[], category "programs", "accessories", "games", "system-tools") in menu order.
-PROGRAM_ORDER = ["ciuknote", "files", "netsurf", "tasks", "dosbox", "demo", "lua", "printers", "control", "music", "viewer", "paint", "terminal"]
-ACCESSORIES = ["calc", "gfxdemo", "charmap", "wordpad", "briefcase", "clock", "help", "mixer", "serial", "dcc", "regedit", "viewer"]
+PROGRAM_ORDER = ["ciuknote", "files", "netsurf", "tasks", "dosbox", "demo", "lua", "printers", "control", "music", "viewer", "paint", "terminal", "mail"]
+ACCESSORIES = ["calc", "gfxdemo", "charmap", "wordpad", "briefcase", "clock", "help", "mixer", "serial", "dcc", "telnet", "regedit", "viewer"]
 GAMES = ["mines", "solitaire", "freecell", "hearts"]
 SYSTEM_TOOLS = ["hwreport", "scandisk", "msconfig", "logview", "clipbrd", "resmeter", "schedtask", "diskmgmt", "sysinfo", "sysmon"]
 SCREEN_W, SCREEN_H = 1024, 768

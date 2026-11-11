@@ -29,6 +29,7 @@
     "update": {"sources": ["apps/update"], "catalog": "apps/update/po", "area": "apps"},
     "dosbox": {"sources": ["apps/dosbox"], "catalog": "apps/dosbox/po", "area": "apps"},
     "serial": {"sources": ["apps/serial"], "catalog": "apps/serial/po", "area": "apps"},
+    "mail": {"sources": ["apps/mail"], "catalog": "apps/mail/po", "area": "apps"},
     "gfxdemo": {"sources": ["apps/gfxdemo"], "catalog": "apps/gfxdemo/po", "area": "apps"},
     "demo": {"sources": ["apps/demo"], "catalog": "apps/demo/po", "area": "apps"},
     "sshshell": {"sources": ["apps/sshd/shell"], "catalog": "apps/sshd/shell/po", "area": "apps"},
