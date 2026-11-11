@@ -313,8 +313,12 @@ static void position_page(struct property_sheet *s, struct property_page *p) {
   BOOL header = s->wizard97 && !(p->p.a.dwFlags & PSP_HIDEHEADER);
   int top = s->wizard ? (header ? 72 : 8) : 34;
   int left = s->wizard97 && !header && s->watermark ? 164 : 10;
-  SetWindowPos(p->hwnd, 0, left, top, s->width - left - 10,
-               s->page_height - top, SWP_NOZORDER | SWP_NOACTIVATE);
+  /* fx-bc-w32q round 6: the page shown goes on top of the sheet's
+   * children (tab control, buttons), as comctl32 does (Wine 10.0
+   * dlls/comctl32/propsheet.c PROPSHEET_SetCurSel: SetWindowPos HWND_TOP);
+   * a new child is created at the bottom, so it is raised here. */
+  SetWindowPos(p->hwnd, HWND_TOP, left, top, s->width - left - 10,
+               s->page_height - top, SWP_NOACTIVATE);
   SetWindowTextA(s->header, header ? p->header : "");
   SetWindowTextA(s->subtitle, header ? p->subtitle : "");
   ShowWindow(s->header, header ? SW_SHOW : SW_HIDE);

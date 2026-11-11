@@ -156,7 +156,10 @@ static void button_paint(HWND h, HDC dc) {
   const struct u32_font_info *f = font_of(c);
   UINT align = w->style & BS_CENTER;
   if (type == BS_GROUPBOX) {
-    fill(dc, r, brush);
+    /* fx-bc-w32q round 6: a group box draws its etched frame and its label
+     * only, never its interior (Wine 10.0 dlls/user32/button.c GB_Paint):
+     * a child created after it lies below it in the z-order, and the
+     * parent paints the background under both. */
     RECT edge = r;
     edge.top += f->height / 2;
     DrawEdge(dc, &edge, EDGE_ETCHED, BF_RECT);

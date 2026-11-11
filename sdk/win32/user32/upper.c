@@ -115,7 +115,7 @@ int W32API SetWindowRgn(HWND h, HANDLE region, BOOL redraw) {
     g->delete_object(U32_PTR(w->rgn));
   w->rgn = region;
   if (redraw && (w->style & WS_VISIBLE))
-    InvalidateRect(h, 0, 1);
+    u32_invalidate_frame(h); /* fx-bc-w32q round 6: the frame changes shape too */
   return 1;
 }
 int W32API GetWindowRgn(HWND h, HANDLE out) {

@@ -41,7 +41,26 @@
 #define DESK_V3_MODAL 8u
 #define DESK_V3_CONTEXTHELP 16u   /* G15 WS_EX_CONTEXTHELP: the "?" caption button (it replaces minimise and zoom) */
 #define DESK_V3_DESKTOP 32u /* frameless Web component, beneath icons; POPUP only */
-#define DESK_V3_STYLES 63u
+/* fx-bc-w32q round 6 (Windows 98 frames without a caption; Microsoft Learn,
+ * Window Styles; SM_CXBORDER 1, SM_CXDLGFRAME 3, SM_CXFRAME 4): a POPUP's
+ * frame drawn by the desktop around its content, no caption. BORDER alone
+ * is the 1-pixel WS_BORDER line, DLGFRAME alone the 3-pixel raised
+ * WS_DLGFRAME edge, both together the 4-pixel WS_THICKFRAME edge (not
+ * draggable). NOTASK: WS_EX_TOOLWINDOW without a caption, never on the
+ * taskbar ("A tool window does not appear in the taskbar"). POPUP only, not
+ * with DESKTOP. */
+#define DESK_V3_BORDER 64u
+#define DESK_V3_DLGFRAME 128u
+#define DESK_V3_NOTASK 256u
+#define DESK_V3_POPUP_BITS (DESK_V3_BORDER|DESK_V3_DLGFRAME|DESK_V3_NOTASK)
+#define DESK_V3_STYLES 511u
+/* The width of a POPUP's captionless frame on each side. */
+static inline int desk_popup_border(uint32_t style)
+{
+    if ((style&3u)!=DESK_V3_POPUP) return 0;
+    unsigned f=style&(DESK_V3_BORDER|DESK_V3_DLGFRAME);
+    return f==(DESK_V3_BORDER|DESK_V3_DLGFRAME) ? 4 : f==DESK_V3_DLGFRAME ? 3 : f ? 1 : 0;
+}
 /* CREATE_WINDOW: legacy payload = 36 + title bytes, initially shown.
  * Extended payload = legacy payload followed by u32 version, u32 state.
  * State uses PLACE values: 0 shown, 1 minimized, 2 hidden, 3 maximized.

@@ -1,7 +1,15 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
 #include <w32/controls.h>
-static UINT zserial;
+/* fx-bc-w32q round 6: stacking serials. Higher is nearer the top. A
+ * window raised (or a top-level window created) takes the next ZSERIAL; a
+ * new child window takes the next ZBOTTOM, below every sibling: Windows
+ * links a new child window at the bottom of its siblings and a new
+ * top-level window at the top (Wine 10.0 win32u/window.c create_window,
+ * "insert_after = WS_CHILD ? HWND_BOTTOM : HWND_TOP", "yes, even if the CBT
+ * hook was called with HWND_TOP"). Both start mid-range, so neither wraps
+ * before 2^30 creations. */
+static UINT zserial = 0x40000000u, zbottom = 0x40000000u;
 static UINT min_maximize(HWND h, int cmd, RECT *rect);
 void u32_restack(struct u32_window *w, HWND after) {
   struct u32_window *a = U32_ORDER_SENTINEL(after) ? 0 : u32_window(after),
@@ -311,7 +319,7 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
   }
   w->redraw = 1;
   w->creating = 1;
-  w->z = ++zserial;
+  w->z = (style & WS_CHILD) ? --zbottom : ++zserial;
   w->rect = (RECT){x, y, x + width, y + height};
   if ((style & WS_CHILD) || parent == HWND_MESSAGE ||
       (u32_window(parent) && !u32_root(u32_window(parent))))
@@ -793,9 +801,9 @@ void u32_frame(DWORD style, DWORD ex, int *bx, int *by) {
   if (!(style & WS_CHILD)) {
     /* fx-bc-w32q round 5: the desktop's frame follows u32_style: a tool
      * window pop-up without a caption is frameless. */
-    BOOL popup = u32_frameless_popup(style, ex);
-    *bx = popup ? 0 : 3;
-    *by = popup ? 0 : 24;
+    int popup = u32_popup_border(style, ex); /* round 6: its captionless frame */
+    *bx = popup >= 0 ? popup : 3;
+    *by = popup >= 0 ? popup : 24;
     return;
   }
   int border = style & (WS_BORDER | WS_DLGFRAME | WS_THICKFRAME) ? 1 : 0;
@@ -1279,8 +1287,8 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
       else if (flags & SWP_FRAMECHANGED)
         u32_child_shown(w);
     } else if (!w->parent && (w->style & WS_VISIBLE) &&
-               (!(flags & SWP_NOCLIENTSIZE) || (flags & SWP_STATECHANGED)))
-      InvalidateRect(h, 0, 1);
+               (!(flags & SWP_NOCLIENTSIZE) || (flags & (SWP_STATECHANGED | SWP_FRAMECHANGED))))
+      u32_invalidate_frame(h); /* fx-bc-w32q round 6: menu bar and scroll bars too */
   }
   /* fx-mdi: a child window SetWindowPos activates gets WM_CHILDACTIVATE;
    * a top-level one is activated (not while minimized: the desktop would
@@ -1696,7 +1704,7 @@ void u32_configure(struct u32_window *w, const struct desk_packet *p) {
   BOOL resized = before.right - before.left != w->rect.right - w->rect.left ||
                  before.bottom - before.top != w->rect.bottom - w->rect.top;
   if (!IsIconic(h) && (resized || (old & WS_MINIMIZE) || (!shown && IsWindowVisible(h))))
-    InvalidateRect(h, 0, 1);
+    u32_invalidate_frame(h); /* fx-bc-w32q round 6: menu bar and scroll bars too */
 }
 /* f7 (Quake III imports it): CloseWindow minimizes, never destroys.
  * Windows: "Minimizes (but does not destroy) the specified window"; a child
@@ -1752,6 +1760,9 @@ HWND W32API SetParent(HWND h, HWND parent) {
     w->closing = 0;
   }
   w->parent = parent;
+  /* fx-bc-w32q round 6: on top of its new siblings (Wine 10.0 win32u
+   * NtUserSetParent: set_window_pos with HWND_TOP). */
+  w->z = ++zserial;
   if (parent == HWND_MESSAGE) w->owner = 0;
   if (!parent && !was_top && !u32_create_wire(w)) {
     w->parent = old;
@@ -1759,7 +1770,7 @@ HWND W32API SetParent(HWND h, HWND parent) {
   }
   w->client = u32_client_in_parent(w); /* fx-winpos: the new parent's coordinates */
   u32_sync_window(w);
-  InvalidateRect(h, 0, 1);
+  u32_invalidate_frame(h); /* fx-bc-w32q round 6: with its frame */
   return old;
 }
 LONG W32API GetWindowLongA(HWND h, int index) {
@@ -1805,6 +1816,14 @@ LONG W32API SetWindowLongA(HWND h, int index, LONG value) {
   LONG old = GetWindowLongA(h, index);
   switch (index) {
   case GWL_WNDPROC: {
+    /* fx-bc-w32q round 6: a NULL window procedure is refused silently: the
+     * window keeps its procedure and the old one is returned without an
+     * error (Wine 10.0 win32u/window.c set_window_long, "if (proc)
+     * win->winproc = proc"; user32 win.c test_SetWindowLong on Windows).
+     * comctl32's animate test clears it this way and still drives the
+     * control. */
+    if (!value)
+      break;
     BOOL wide;
     w->proc = u32_proc_decode((uintptr_t)(DWORD)value, 0, &wide);
     w->unicode = wide;
@@ -1857,6 +1876,11 @@ LONG W32API SetWindowLongA(HWND h, int index, LONG value) {
     }
     if (!w->parent)
       u32_place(w);
+    /* fx-bc-w32q round 6: a new style makes the frame part of a pending
+     * update (Wine 10.0 server/window.c set_window_info SET_WIN_STYLE:
+     * PAINT_NONCLIENT, effective with an update region). */
+    if ((w = u32_window(h)) && w->update.n && (DWORD)old != (DWORD)value)
+      u32_nc_invalidate(w, 0);
     change.old_style = (DWORD)old;
     change.new_style = (DWORD)value;
     SendMessageA(h, 0x007D /* WM_STYLECHANGED */, (WPARAM)index, (LPARAM)&change);
@@ -2503,6 +2527,14 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       EndPaint(h, &ps);
     return 0;
   }
+  case 0x0085: /* WM_NCPAINT */
+    /* fx-bc-w32q round 6: the frame USER draws (child borders, edges and
+     * captions; menu bars and scroll bars), only on WM_NCPAINT, so a
+     * window procedure that answers it itself owns its frame, as on
+     * Windows (Wine 10.0 win32u/defwnd.c WM_NCPAINT: nc_paint). */
+    if (w && IsWindowVisible(h) && !IsIconic(h))
+      u32_paint_frame(h);
+    return 0;
   case 0x0088: /* WM_SYNCPAINT: erase what is pending now (Wine 10.0 defwnd.c) */
     RedrawWindow(h, 0, 0, 0x200 /* RDW_ERASENOW */ | 4 /* RDW_ERASE */ | 0x80 /* RDW_ALLCHILDREN */);
     return 0;
@@ -2560,7 +2592,7 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
       w->redraw = !!wp;
       if (wp)
-        InvalidateRect(h, 0, 1);
+        u32_invalidate_frame(h); /* fx-bc-w32q round 6: what changed meanwhile, frame too */
       u32_mark();
     }
     return 0;

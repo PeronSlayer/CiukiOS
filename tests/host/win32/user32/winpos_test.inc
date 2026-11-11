@@ -164,7 +164,11 @@ static void winpos_child(HWND parent) {
   /* the stacking: a sibling above, then the child on top */
   HWND sibling = CreateWindowExA(0, "winpos", 0, WS_CHILD | WS_VISIBLE, 200, 10, 50, 50, parent,
                                  (HANDLE)2, 0, 0);
-  CHECK(sibling && GetWindow(parent, 5 /* GW_CHILD */) == sibling);
+  /* fx-bc-w32q round 6: a new child window goes to the bottom (Wine 10.0
+   * create_window: HWND_BOTTOM for WS_CHILD); raised, it is above. */
+  CHECK(sibling && GetWindow(parent, 5 /* GW_CHILD */) == c && GetWindow(c, 2 /* GW_HWNDNEXT */) == sibling);
+  CHECK(SetWindowPos(sibling, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) &&
+        GetWindow(parent, 5) == sibling);
   at = wp_logged;
   CHECK(SetWindowPos(c, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
   WP_EXPECT(c, at, WM_WINDOWPOSCHANGING, WM_WINDOWPOSCHANGED);

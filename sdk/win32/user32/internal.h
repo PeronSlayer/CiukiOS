@@ -145,6 +145,12 @@ struct u32_window {
    * USER control's creation, which is its DefWindowProc). */
   BOOL nc_title_pending;
   BOOL redraw_hid; /* fx-bc-w32q round 5: WM_SETREDRAW FALSE cleared WS_VISIBLE */
+  /* fx-bc-w32q round 6: the non-client part of the update region (Wine 10.0
+   * server/window.c PAINT_NONCLIENT): WM_NCPAINT is due from BeginPaint,
+   * the erase-now path or DispatchMessage. NC_BOX bounds what is invalid
+   * outside the client update region, in window coordinates. */
+  BOOL nc_pending;
+  RECT nc_box;
   struct u32_scroll_state {
     int minimum, maximum, position, track;
     UINT page, disabled;
@@ -328,7 +334,8 @@ void u32_activate(struct u32_window *, BOOL, BOOL);
 POINT u32_origin(struct u32_window *);
 void u32_frame(DWORD, DWORD, int *, int *);
 UINT u32_style(struct u32_window *);
-BOOL u32_frameless_popup(DWORD style, DWORD ex); /* fx-bc-w32q round 5 */
+BOOL u32_frameless_popup(DWORD style, DWORD ex); /* fx-bc-w32q round 5: a captionless pop-up */
+int u32_popup_border(DWORD style, DWORD ex);     /* fx-bc-w32q round 6: its frame width, or -1 */
 struct u32_window *u32_wire_owner(struct u32_window *); /* the owner the desktop is told, or NULL */
 /* Internal creation argument (never an application style bit): the dialog
  * being created is modal. CreateWindowExA records it on the window and
@@ -373,6 +380,11 @@ void u32_invalidate_children(struct u32_window *, RECT, BOOL);
 #define U32_ERASE_DELAYED 2u
 void u32_erase_window(HWND);
 void u32_erase_now(HWND, UINT rdw_flags);
+/* fx-bc-w32q round 6: WM_NCPAINT (paint.c). */
+void u32_nc_invalidate(struct u32_window *, const RECT *window_box);
+void u32_invalidate_frame(HWND);
+void u32_send_ncpaint(HWND);
+BOOL u32_needs_paint(const struct u32_window *);
 HANDLE W32API LoadMenuA(HINSTANCE, const char *);
 /* f5-20B Unicode layer (unicode.c), Microsoft Layer for Unicode model: the
  * ANSI core stays authoritative and Unicode callers are converted through

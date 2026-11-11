@@ -325,13 +325,37 @@ static BOOL filter(HWND h, UINT m, HWND wanted, UINT lo, UINT hi) {
                            : h == wanted || IsChild(wanted, h))) &&
           ((!lo && !hi) || (m >= lo && m <= hi)));
 }
+/* fx-bc-w32q round 6: which of two windows waiting for WM_PAINT Windows
+ * paints first: an ancestor before its descendants, otherwise the one on
+ * the branch higher in the stacking order (Wine 10.0 server/window.c
+ * find_child_to_repaint walks the children top to bottom). Siblings that do
+ * not clip each other overlap as on Windows: the lower one paints last. */
+static BOOL paints_first(struct u32_window *a, struct u32_window *b) {
+  struct u32_window *ca[24], *cb[24];
+  UINT na = 0, nb = 0;
+  for (struct u32_window *p = a; p && na < 24; p = u32_window(p->parent))
+    ca[na++] = p;
+  for (struct u32_window *p = b; p && nb < 24; p = u32_window(p->parent))
+    cb[nb++] = p;
+  while (na && nb && ca[na - 1] == cb[nb - 1])
+    na--, nb--;
+  if (!na)
+    return 1;
+  if (!nb)
+    return 0;
+  struct u32_window *x = ca[na - 1], *y = cb[nb - 1];
+  BOOL tx = !!(x->exstyle & WS_EX_TOPMOST), ty = !!(y->exstyle & WS_EX_TOPMOST);
+  if (!x->parent && !y->parent && tx != ty)
+    return tx;
+  return x->z > y->z;
+}
 void u32_mark(void) {
   UINT bits = 0;
   DWORD tid = u32_tid(), now = u32_ticks();
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
     if (w->handle && w->tid == tid && w->redraw &&
-        (w->update.n || w->internal_paint) && !IsIconic(w->handle) &&
+        u32_needs_paint(w) && !IsIconic(w->handle) &&
         u32_paintable(w))
       bits |= QS_PAINT;
   }
@@ -349,7 +373,7 @@ void u32_mark(void) {
   for (UINT i=0;i<U32_WINDOWS;i++) {
     struct u32_window *w=&u32_windows[i];
     if (!w->handle || w->tid==tid || !w->redraw ||
-        (!w->update.n && !w->internal_paint) || IsIconic(w->handle) || !u32_paintable(w)) continue;
+        !u32_needs_paint(w) || IsIconic(w->handle) || !u32_paintable(w)) continue;
     UINT j=0;while(j<count && marked[j]!=w->tid)j++;
     if(j<count)continue;
     marked[count++]=w->tid;
@@ -406,22 +430,27 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
   if (mask & QS_SENDMESSAGE)
     while (u32_sent()) {
     }
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
+  struct u32_window *paint = 0;
+  for (UINT i = 0; (mask & QS_PAINT) && i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
-    if ((mask & QS_PAINT) && w->handle && w->tid == t->id && w->redraw &&
-        (w->update.n || w->internal_paint) && !IsIconic(w->handle) &&
+    if (w->handle && w->tid == t->id && w->redraw &&
+        u32_needs_paint(w) && !IsIconic(w->handle) &&
         u32_paintable(w) && filter(w->handle, WM_PAINT, h, lo, hi)) {
       /* Parents paint before their children (f5-10C classic painting). */
       for (struct u32_window *p = u32_window(w->parent); p;
            p = u32_window(p->parent))
-        if (p->tid == t->id && p->redraw && (p->update.n || p->internal_paint) &&
+        if (p->tid == t->id && p->redraw && u32_needs_paint(p) &&
             filter(p->handle, WM_PAINT, h, lo, hi))
           w = p;
-      *out = (MSG){w->handle, WM_PAINT, 0, 0, u32_ticks(), u32_pointer};
-      if (!w->update.n && (flags & 1))
-        w->internal_paint = 0;
-      goto found;
+      if (!paint || paints_first(w, paint))
+        paint = w;
     }
+  }
+  if (paint) {
+    *out = (MSG){paint->handle, WM_PAINT, 0, 0, u32_ticks(), u32_pointer};
+    if (!paint->update.n && !paint->nc_pending && (flags & 1))
+      paint->internal_paint = 0;
+    goto found;
   }
   for (UINT i = 0; i < U32_TIMERS; i++) {
     struct u32_timer *timer = &u32_timers[i];
@@ -529,6 +558,13 @@ LRESULT W32API DispatchMessageA(const MSG *m) {
   if (!m->hwnd || m->message == WM_QUIT)
     return 0;
   LRESULT r = u32_invoke(m->hwnd, m->message, m->wParam, m->lParam);
+  /* fx-bc-w32q round 6: a WM_PAINT handler that did not call BeginPaint
+   * leaves the frame and the erase pending: DispatchMessage sends
+   * WM_NCPAINT and WM_ERASEBKGND now (Wine 10.0 win32u/message.c
+   * dispatch_message: NtUserGetUpdateRgn(hwnd, rgn, TRUE)), so the frame
+   * is not left unpainted and WM_PAINT does not repeat for it alone. */
+  if (m->message == WM_PAINT && u32_window(m->hwnd))
+    u32_erase_window(m->hwnd);
   if (m->message == WM_CLOSE ||
       (m->message == WM_SYSCOMMAND && (m->wParam & 0xfff0u) == SC_CLOSE)) {
     /* G3: the desktop's close was handled and the window lives on (the

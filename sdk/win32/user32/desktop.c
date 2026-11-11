@@ -113,17 +113,42 @@ struct u32_window *u32_wire_owner(struct u32_window *w) {
  * tooltips are WS_POPUP | WS_BORDER with WS_EX_TOOLWINDOW: framed as tool
  * windows, they were placed one title bar above their position. Such a
  * window is a desktop pop-up; it is owned (its owner's top-level window),
- * so it stays off the taskbar. Other pop-ups keep the earlier rule (one
- * with WS_BORDER or WS_DLGFRAME gets the desktop's frame: the desktop has
- * no captionless frame, an open item). */
+ * so it stays off the taskbar. Round 6 closes the open item of the other
+ * captionless pop-ups (WS_BORDER, WS_DLGFRAME): see u32_popup_border. */
 BOOL u32_frameless_popup(DWORD style, DWORD ex) {
-  return (style & WS_POPUP) && !(style & WS_CHILD) &&
-         (ex & WS_EX_TOOLWINDOW ? (style & WS_CAPTION) != WS_CAPTION : !(style & WS_CAPTION));
+  return u32_popup_border(style, ex) >= 0;
+}
+/* fx-bc-w32q round 6 (lead decision 2026-11-11): every pop-up without a
+ * caption is a desktop POPUP; its frame, if any, has no caption: WS_BORDER
+ * a 1-pixel line, WS_DLGFRAME (or WS_EX_DLGMODALFRAME) the 3-pixel dialog
+ * frame, WS_THICKFRAME the 4-pixel sizing frame (Windows 98 SM_CXBORDER,
+ * SM_CXDLGFRAME, SM_CXFRAME; Microsoft Learn, Window Styles: a title bar
+ * needs WS_CAPTION, which is WS_BORDER | WS_DLGFRAME; Wine 10.0
+ * win32u/defwnd.c draw_nc_frame). The desktop draws it (DESK_V3_BORDER,
+ * DESK_V3_DLGFRAME). -1: not a captionless pop-up. Before, a pop-up with
+ * WS_BORDER or WS_DLGFRAME got the desktop's captioned frame. */
+int u32_popup_border(DWORD style, DWORD ex) {
+  if (!(style & WS_POPUP) || (style & WS_CHILD) || (style & WS_CAPTION) == WS_CAPTION)
+    return -1;
+  if (style & WS_THICKFRAME)
+    return 4;
+  if ((style & WS_DLGFRAME) || (ex & WS_EX_DLGMODALFRAME))
+    return 3;
+  return style & WS_BORDER ? 1 : 0;
 }
 UINT u32_style(struct u32_window *w) {
-  return (u32_frameless_popup(w->style, w->exstyle) ? DESK_V3_POPUP
-          : w->exstyle & WS_EX_TOOLWINDOW            ? DESK_V3_TOOL
-                                                     : DESK_V3_OVERLAPPED) |
+  int border = u32_popup_border(w->style, w->exstyle);
+  return (border >= 0 ? DESK_V3_POPUP |
+                            (border == 4   ? DESK_V3_BORDER | DESK_V3_DLGFRAME
+                             : border == 3 ? DESK_V3_DLGFRAME
+                             : border == 1 ? DESK_V3_BORDER
+                                           : 0) |
+                            /* fx-bc-w32q round 6: a tool window never shows
+                             * on the taskbar, owned or not (Microsoft Learn,
+                             * Extended Window Styles, WS_EX_TOOLWINDOW). */
+                            (w->exstyle & WS_EX_TOOLWINDOW ? DESK_V3_NOTASK : 0)
+          : w->exstyle & WS_EX_TOOLWINDOW ? DESK_V3_TOOL
+                                          : DESK_V3_OVERLAPPED) |
          (w->exstyle & WS_EX_TOPMOST ? DESK_V3_TOPMOST : 0) |
          (w->exstyle & WS_EX_CONTEXTHELP ? DESK_V3_CONTEXTHELP : 0) |
          /* a modal dialog's prompt, only with an owner the desktop knows (the protocol requires one) */
@@ -234,7 +259,7 @@ BOOL u32_resize(struct u32_window *w) {
   u32_backend.drop_surface(&w->surface);
   w->surface = replacement;
   w->damage.n = 0;
-  InvalidateRect(w->handle, 0, 1);
+  u32_invalidate_frame(w->handle); /* fx-bc-w32q round 6: the menu bar is in the surface too */
   return 1;
 }
 /* WM_GETMINMAXINFO: the window procedure may change the smallest and

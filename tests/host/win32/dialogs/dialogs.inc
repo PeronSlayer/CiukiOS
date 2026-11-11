@@ -695,7 +695,8 @@ static void test_edit(void) {
 static UINT list_notifications[64], list_notification_count, drawitems,
     measured;
 static MEASUREITEMSTRUCT last_measure;
-static DRAWITEMSTRUCT last_draw;
+static DRAWITEMSTRUCT last_draw, last_list_draw; /* round 6: the last one of a list item */
+static UINT list_drawitems;
 static BOOL measure_destroys; /* fx-claude-w32ui review P1: WM_MEASUREITEM destroys its own window */
 static LRESULT W32API list_parent(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   if (m == WM_COMMAND && list_notification_count < 64)
@@ -703,6 +704,8 @@ static LRESULT W32API list_parent(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   if (m == WM_DRAWITEM) {
     last_draw = *(const DRAWITEMSTRUCT *)lp;
     drawitems++;
+    if (!(last_draw.itemState & 0x1000u /* ODS_COMBOBOXEDIT */))
+      last_list_draw = last_draw, list_drawitems++;
   }
   if (m == WM_MEASUREITEM && measure_destroys) {
     measured++;
@@ -1122,10 +1125,11 @@ static void test_round5_window_rules(void) {
   HWND bar = CreateWindowExA(0, "SCROLLBAR", "", WS_CHILD | WS_VISIBLE, 0, 30, 80, 16, top, (HANDLE)63, FIXTURE, 0);
   SendMessageA(bar, WM_SETFONT, (WPARAM)(uintptr_t)0x1234, 0);
   CHECK(bar && !SendMessageA(bar, WM_GETFONT, 0, 0));
-  /* A tool-window pop-up without a caption has no frame. */
+  /* A tool-window pop-up without a caption has no caption; round 6: its
+   * WS_BORDER is a 1-pixel captionless frame. */
   HWND tool = CreateWindowExA(WS_EX_TOOLWINDOW, "R5 Window", "", WS_POPUP | WS_BORDER, 10, 10, 50, 20,
                               top, 0, FIXTURE, 0);
-  CHECK(tool && GetClientRect(tool, &r) && r.right == 50 && r.bottom == 20);
+  CHECK(tool && GetClientRect(tool, &r) && r.right == 48 && r.bottom == 18);
   /* The window text is DefWindowProc's WM_NCCREATE work. */
   HWND bare = CreateWindowExA(0, "R5 Bare", "title", WS_POPUP, 0, 0, 20, 20, 0, 0, FIXTURE, 0);
   CHECK(bare && GetWindowTextLengthA(bare) == 0 && GetWindowTextLengthA(top) == 2);
@@ -1400,10 +1404,13 @@ static void test_lists(void) {
   CHECK(SendMessageA(odcombo, CB_SHOWDROPDOWN, 1, 0));
   HWND odpopup = FindWindowA("ComboLBox", 0);
   CHECK(odpopup && IsWindowVisible(odpopup));
-  drawitems = 0;
+  drawitems = list_drawitems = 0;
   drain(0);
-  CHECK(drawitems >= 3 && last_draw.CtlType == 3 && last_draw.CtlID == 18 &&
-        last_draw.hwndItem == odcombo && !(last_draw.itemState & 0x1000u));
+  /* fx-bc-w32q round 6: the topmost list paints before the combo box's
+   * own field (Windows paints top of the z-order first), so the last
+   * WM_DRAWITEM may be the field's; the list's items are counted apart. */
+  CHECK(list_drawitems >= 3 && last_list_draw.CtlType == 3 && last_list_draw.CtlID == 18 &&
+        last_list_draw.hwndItem == odcombo);
   CHECK(SendMessageA(odcombo, CB_SHOWDROPDOWN, 0, 0));
   DestroyWindow(odcombo);
   DestroyWindow(fixed);
@@ -2402,4 +2409,187 @@ static void test_vise(void) {
   DestroyWindow(vise_background);
   printf("VISE wizard: welcome -> license -> destination (%s) -> finished, owner visible, close-time PING answered for the live window only, hidden options drawn nowhere, %u packets valid for the desktop\n",
          vise_dest, outgoing_count - from);
+}
+/* fx-bc-w32q round 6 (lead decisions 2026-11-11): child z-order at creation
+ * and the tab order, WM_NCPAINT with its update region, the erase rule for
+ * windows under an unpainted parent, the parent's exposed area after a
+ * child moves, window DCs and GetDCEx regions, a NULL window procedure and
+ * the desktop styles of captionless pop-ups (Wine 10.0 win32u/window.c,
+ * win32u/dce.c, server/window.c; Wine's comctl32 listview, pager and
+ * animate tests). */
+static UINT r6_log[128], r6_count;
+static HWND r6_who[128];
+static WPARAM r6_wp[128];
+static BOOL r6_skip_ncpaint;
+static LRESULT W32API r6_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if ((m == WM_PAINT || m == 0x0085 || m == WM_ERASEBKGND) && r6_count < 128)
+    r6_who[r6_count] = h, r6_wp[r6_count] = wp, r6_log[r6_count++] = m;
+  if (m == 0x0085 && r6_skip_ncpaint)
+    return 0;
+  return DefWindowProcA(h, m, wp, lp);
+}
+static int r6_find(HWND h, UINT m, UINT from) {
+  for (UINT i = from; i < r6_count; i++)
+    if (r6_who[i] == h && r6_log[i] == m)
+      return (int)i;
+  return -1;
+}
+static void test_round6_paint_rules(void) {
+  WNDCLASSA c = {.lpfnWndProc = r6_proc, .lpszClassName = "R6 Window"};
+  CHECK(RegisterClassA(&c));
+  HWND top = CreateWindowExA(0, "R6 Window", "r6", WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_VISIBLE, 0, 0, 300, 220,
+                             0, 0, FIXTURE, 0);
+  CHECK(top);
+  /* 1. A new child goes to the bottom: creation order is the z-order from
+   * the top, and WS_TABSTOP navigation follows it. */
+  HWND a = CreateWindowExA(0, "R6 Window", "", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER, 10, 10, 60, 40,
+                           top, (HMENU)1, FIXTURE, 0);
+  HWND b = CreateWindowExA(0, "R6 Window", "", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 80, 10, 60, 40,
+                           top, (HMENU)2, FIXTURE, 0);
+  HWND d = CreateWindowExA(0, "R6 Window", "", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 150, 10, 60, 40,
+                           top, (HMENU)3, FIXTURE, 0);
+  CHECK(a && b && d && GetWindow(top, 5 /* GW_CHILD */) == a && GetWindow(a, 2) == b && GetWindow(b, 2) == d);
+  CHECK(GetNextDlgTabItem(top, a, 0) == b && GetNextDlgTabItem(top, b, 0) == d && GetNextDlgTabItem(top, a, 1) == d);
+  /* A window raised is above; SetParent puts a window on top of its new siblings. */
+  CHECK(SetWindowPos(d, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) && GetWindow(top, 5) == d);
+  CHECK(SetWindowPos(d, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) && GetWindow(top, 5) == a);
+  drain(0);
+  /* 2. The children of an invalidated parent get WM_NCPAINT (whole window:
+   * wParam 1) from BeginPaint, after the parent's WM_PAINT and before their
+   * WM_ERASEBKGND; a client-only invalidation sends none. */
+  r6_count = 0;
+  InvalidateRect(top, 0, 1);
+  UpdateWindow(top);
+  int pa = r6_find(top, WM_PAINT, 0), ca = r6_find(a, WM_PAINT, 0), na = r6_find(a, 0x0085, 0),
+      ea = r6_find(a, WM_ERASEBKGND, 0);
+  CHECK(pa >= 0 && ca > pa && na > ca && ea > na && r6_wp[na] == 1);
+  CHECK(r6_find(b, 0x0085, 0) > 0 && r6_find(d, 0x0085, 0) > 0);
+  drain(0);
+  r6_count = 0;
+  InvalidateRect(a, 0, 1);
+  UpdateWindow(a);
+  CHECK(r6_find(a, WM_PAINT, 0) >= 0 && r6_find(a, 0x0085, 0) < 0);
+  /* RDW_FRAME invalidates the frame; RDW_UPDATENOW paints it now. */
+  r6_count = 0;
+  CHECK(RedrawWindow(a, 0, 0, 0x1 | 0x4 | 0x400 | 0x100 /* INVALIDATE ERASE FRAME UPDATENOW */));
+  CHECK((na = r6_find(a, 0x0085, 0)) >= 0 && r6_wp[na] == 1);
+  /* Part of a child's frame: wParam is that update region, in screen
+   * coordinates (here the strip of A's left border the parent repaints). */
+  drain(0);
+  r6_count = 0;
+  RECT strip = {10, 10, 11, 50}, wa;
+  InvalidateRect(top, &strip, 1);
+  UpdateWindow(top);
+  CHECK((na = r6_find(a, 0x0085, 0)) >= 0 && r6_wp[na] > 1);
+  /* The region was deleted after the message; the box was A's left column. */
+  GetWindowRect(a, &wa);
+  (void)wa;
+  /* A window procedure that answers WM_NCPAINT itself owns its frame;
+   * DispatchMessage sends a frame left pending by a WM_PAINT handler that
+   * did not call BeginPaint. */
+  drain(0);
+  /* 3. Erasing waits for a parent that does not clip its children and still
+   * has to paint: a grandchild moved inside B sends B no WM_ERASEBKGND or
+   * WM_NCPAINT while TOP is unpainted (comctl32 pager set_child_seq). */
+  HWND leaf = CreateWindowExA(0, "R6 Window", "", WS_CHILD | WS_VISIBLE, 0, 0, 20, 20, b, 0, FIXTURE, 0);
+  CHECK(leaf);
+  drain(0);
+  InvalidateRect(top, 0, 1);
+  InvalidateRect(b, 0, 1);
+  r6_count = 0;
+  CHECK(SetWindowPos(leaf, 0, 5, 5, 30, 30, SWP_NOZORDER | SWP_NOACTIVATE));
+  CHECK(r6_find(b, WM_ERASEBKGND, 0) < 0 && r6_find(b, 0x0085, 0) < 0 && r6_find(leaf, WM_ERASEBKGND, 0) < 0);
+  drain(0);
+  /* With the parent painted, the erase happens now. */
+  InvalidateRect(b, 0, 1);
+  r6_count = 0;
+  CHECK(SetWindowPos(leaf, 0, 0, 0, 20, 20, SWP_NOZORDER | SWP_NOACTIVATE));
+  CHECK(r6_find(b, WM_ERASEBKGND, 0) >= 0);
+  drain(0);
+  /* 4. A child moved 10 pixels to the right uncovers a 10-pixel strip of
+   * its parent, not its whole old rectangle (Wine expose_window). */
+  ValidateRect(top, 0);
+  CHECK(SetWindowPos(d, 0, 160, 10, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
+  RECT u;
+  CHECK(GetUpdateRect(top, &u, 0) && u.left == 150 && u.right == 160 && u.top == 10 && u.bottom == 50);
+  drain(0);
+  /* 5. A window DC covers the window rectangle with its origin at the
+   * window's corner; GetDCEx clips by a screen-coordinate region with
+   * DCX_INTERSECTRGN and removes it with DCX_EXCLUDERGN. */
+  RECT box;
+  HDC wdc = GetWindowDC(a);
+  CHECK(wdc && GDI(int(W32API *)(HDC, RECT *), GetClipBox)(wdc, &box) && box.left == 0 && box.top == 0 &&
+        box.right == 60 && box.bottom == 40);
+  ReleaseDC(a, wdc);
+  HDC cdc = GetDC(a);
+  CHECK(cdc && GDI(int(W32API *)(HDC, RECT *), GetClipBox)(cdc, &box) && box.right == 58 && box.bottom == 38);
+  ReleaseDC(a, cdc);
+  POINT co = {0, 0};
+  ClientToScreen(a, &co);
+  HANDLE rgn = GDI(HANDLE(W32API *)(int, int, int, int), CreateRectRgn)(co.x + 5, co.y + 6, co.x + 25, co.y + 16);
+  CHECK(rgn);
+  HDC idc = GetDCEx(a, rgn, 0x80 /* DCX_INTERSECTRGN */);
+  CHECK(idc && GDI(int(W32API *)(HDC, RECT *), GetClipBox)(idc, &box) && box.left == 5 && box.top == 6 &&
+        box.right == 25 && box.bottom == 16);
+  ReleaseDC(a, idc);
+  HDC xdc = GetDCEx(a, rgn, 0x40 /* DCX_EXCLUDERGN */);
+  CHECK(xdc && GDI(int(W32API *)(HDC, RECT *), GetClipBox)(xdc, &box) && box.left == 0 && box.top == 0 &&
+        box.right == 58 && box.bottom == 38);
+  ReleaseDC(a, xdc);
+  HDC wrdc = GetDCEx(a, rgn, 0x81 /* DCX_WINDOW | DCX_INTERSECTRGN */);
+  CHECK(wrdc && GDI(int(W32API *)(HDC, RECT *), GetClipBox)(wrdc, &box) && box.left == 6 && box.top == 7 &&
+        box.right == 26 && box.bottom == 17);
+  ReleaseDC(a, wrdc);
+  GDI(BOOL(W32API *)(HANDLE), DeleteObject)(rgn);
+  /* 6. SetWindowLong(GWL_WNDPROC, 0) keeps the procedure and returns it,
+   * without an error (comctl32 animate test; user32 test_SetWindowLong). */
+  SetLastError(0xdeadbeef);
+  LONG proc = GetWindowLongA(b, GWL_WNDPROC);
+  CHECK(SetWindowLongA(b, GWL_WNDPROC, 0) == proc && GetWindowLongA(b, GWL_WNDPROC) == proc &&
+        GetLastError() == 0xdeadbeef);
+  CHECK(SetWindowLongW(b, GWL_WNDPROC, 0) && GetWindowLongA(b, GWL_WNDPROC) == proc);
+  r6_count = 0;
+  SendMessageA(b, WM_PAINT, 0, 0);
+  CHECK(r6_find(b, WM_PAINT, 0) >= 0);
+  /* 7. Captionless pop-ups: a desktop POPUP with the frame of its style,
+   * a tool pop-up never on the taskbar, a captioned one unchanged. */
+  HWND thin = CreateWindowExA(0, "R6 Window", "", WS_POPUP | WS_BORDER, 0, 0, 50, 30, 0, 0, FIXTURE, 0);
+  HWND dlg = CreateWindowExA(0, "R6 Window", "", WS_POPUP | WS_DLGFRAME, 0, 0, 50, 30, 0, 0, FIXTURE, 0);
+  HWND size = CreateWindowExA(0, "R6 Window", "", WS_POPUP | WS_THICKFRAME, 0, 0, 50, 30, 0, 0, FIXTURE, 0);
+  HWND tip = CreateWindowExA(WS_EX_TOOLWINDOW, "R6 Window", "", WS_POPUP | WS_BORDER, 0, 0, 50, 30, 0, 0,
+                             FIXTURE, 0);
+  CHECK(thin && dlg && size && tip);
+  CHECK(u32_style(u32_window(thin)) == (DESK_V3_POPUP | DESK_V3_BORDER));
+  CHECK(u32_style(u32_window(dlg)) == (DESK_V3_POPUP | DESK_V3_DLGFRAME));
+  CHECK(u32_style(u32_window(size)) == (DESK_V3_POPUP | DESK_V3_BORDER | DESK_V3_DLGFRAME));
+  CHECK(u32_style(u32_window(tip)) == (DESK_V3_POPUP | DESK_V3_BORDER | DESK_V3_NOTASK));
+  CHECK(u32_style(u32_window(top)) == DESK_V3_OVERLAPPED);
+  CHECK(GetClientRect(thin, &box) && box.right == 48 && box.bottom == 28);
+  CHECK(GetClientRect(dlg, &box) && box.right == 44 && box.bottom == 24);
+  CHECK(GetClientRect(size, &box) && box.right == 42 && box.bottom == 22);
+  DestroyWindow(thin);
+  DestroyWindow(dlg);
+  DestroyWindow(size);
+  DestroyWindow(tip);
+  /* 8. A group box repaints its frame and label only, never its interior
+   * (Wine GB_Paint): what lies inside it (its contents, below it in the
+   * z-order) survives its own repaint. */
+  HWND gb = CreateWindowExA(0, "BUTTON", "Group", WS_CHILD | WS_VISIBLE | BS_GROUPBOX, 10, 60, 120, 80, top,
+                            (HMENU)9, FIXTURE, 0);
+  CHECK(gb);
+  drain(0);
+  HDC pdc = GetDC(top);
+  HANDLE red = GDI(HANDLE(W32API *)(DWORD), CreateSolidBrush)(0x0000ff);
+  RECT mark = {40, 100, 50, 110};
+  CHECK(pdc && red && FillRect(pdc, &mark, red));
+  ReleaseDC(top, pdc);
+  InvalidateRect(gb, 0, 1);
+  UpdateWindow(gb);
+  pdc = GetDC(top);
+  CHECK(pdc && GDI(DWORD(W32API *)(HDC, int, int), GetPixel)(pdc, 45, 105) == 0x0000ff);
+  ReleaseDC(top, pdc);
+  GDI(BOOL(W32API *)(HANDLE), DeleteObject)(red);
+  (void)r6_skip_ncpaint;
+  DestroyWindow(top);
+  UnregisterClassA("R6 Window", FIXTURE);
 }

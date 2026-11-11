@@ -117,6 +117,11 @@ static void protocol(void)
     desk_put32(m.data+16,DESK_V3_DESKTOP);assert(!desk_parse(&m,1,&s,&p));
     desk_put32(m.data+16,DESK_V3_POPUP|DESK_V3_DESKTOP|DESK_V3_TOPMOST);assert(!desk_parse(&m,1,&s,&p));
     desk_put32(m.data+16,DESK_V3_STYLES+1); assert(!desk_parse(&m,1,&s,&p));   /* hidden-at-create is the versioned state tail, not a style bit */
+    /* fx-bc-w32q round 6: captionless frames and NOTASK belong to POPUP only, never with DESKTOP. */
+    desk_put32(m.data+16,DESK_V3_POPUP|DESK_V3_BORDER|DESK_V3_DLGFRAME|DESK_V3_NOTASK); check_packet(&m,1,&s);
+    desk_put32(m.data+16,DESK_V3_OVERLAPPED|DESK_V3_BORDER); assert(!desk_parse(&m,1,&s,&p));
+    desk_put32(m.data+16,DESK_V3_TOOL|DESK_V3_NOTASK); assert(!desk_parse(&m,1,&s,&p));
+    desk_put32(m.data+16,DESK_V3_POPUP|DESK_V3_DESKTOP|DESK_V3_DLGFRAME); assert(!desk_parse(&m,1,&s,&p));
     msg(&m,DESK_V3_PLACE,28,1,1); desk_put32(m.data+24,32); desk_put32(m.data+28,32); desk_put32(m.data+32,1); desk_put32(m.data+40,DESK_V3_CONTEXTHELP|DESK_V3_TOPMOST);
     assert(desk_parse(&m,1,&s,&p) && p.style==(DESK_V3_CONTEXTHELP|DESK_V3_TOPMOST));
     desk_v3_message(&m,DESK_V3_HELP,0,0,1,1); assert(desk_parse(&m,0,&s,&p) && p.opcode==DESK_V3_HELP && !desk_parse(&m,1,&s,&p));
@@ -461,6 +466,35 @@ static void production_lease_replay(void)
     puts("PASS production desktop/presenter replay: tuple, synchronous hotkey/modal/release/death/DOS hook, regrant, first-frame timeout, refusal/rollback, repaint after revoke, restore <= 2 s");
 }
 #endif
+/* fx-bc-w32q round 6: a captionless pop-up's frame (1, 3 or 4 pixels) is
+ * drawn by the desktop around its content, and a tool pop-up (NOTASK) stays
+ * off the taskbar even unowned (Windows 98 WS_BORDER/WS_DLGFRAME/
+ * WS_THICKFRAME without WS_CAPTION; WS_EX_TOOLWINDOW). */
+static void captionless_popups(void)
+{
+    setup(); int root=peer(10,42);
+    static const unsigned styles[4]={DESK_V3_BORDER,DESK_V3_DLGFRAME,DESK_V3_BORDER|DESK_V3_DLGFRAME,0};
+    static const int widths[4]={1,3,4,0};
+    int idx[4];
+    for (int k=0;k<4;k++) {
+        idx[k]=create(root,20+k,1+(unsigned)k,1,DESK_V3_POPUP|styles[k],0);
+        const struct desk_client *c=&d.clients[idx[k]];
+        struct desk_box f=c->frame, b=desk_content(c); int w=widths[k];
+        assert(b.x==f.x+w && b.y==f.y+w && b.w==200 && b.h==100 && f.w==200+2*w && f.h==100+2*w);
+        assert(!memcmp(&f,&(struct desk_box){desk_outer(c).x,desk_outer(c).y,desk_outer(c).w,desk_outer(c).h},sizeof(f)));
+        assert(desk_task_visible(c));
+    }
+    int tool=create(root,24,5,1,DESK_V3_POPUP|DESK_V3_BORDER|DESK_V3_NOTASK,0);
+    assert(!desk_task_visible(&d.clients[tool]) && !desk_minimizable(&d,tool));
+    flush();
+    /* The thin frame is drawn: the outline colour on the frame's left edge. */
+    uint32_t *screen=d.pixels, *drawn=calloc(800*600,4); assert(drawn);
+    d.pixels=drawn; desk_composite(&d,(struct desk_box){0,0,800,600}); d.pixels=screen;
+    struct desk_box f=d.clients[idx[0]].frame;
+    assert(drawn[(size_t)(f.y+f.h/2)*800+(size_t)f.x]==desk_theme->outline);
+    free(drawn);
+    cleanup(); puts("PASS captionless pop-up frames (1/3/4 px) and tool pop-ups off the taskbar");
+}
 static void ownership(void)
 {
     setup(); int root=peer(10,42), a=create(root,20,1,1,0,0), b=create(root,21,2,1,DESK_V3_POPUP,0);
@@ -1298,6 +1332,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
+    many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

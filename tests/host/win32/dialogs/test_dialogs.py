@@ -335,6 +335,13 @@ class DialogTests(unittest.TestCase):
         # tool pop-ups, text from WM_NCCREATE, WM_SETREDRAW visibility.
         self.execute('win98-windows')
 
+    def test_windows_98_paint_model_z_order_and_captionless_popups(self):
+        # fx-bc-w32q round 6: child z-order at creation and tab order,
+        # WM_NCPAINT and its region, erase under an unpainted parent, the
+        # parent's exposed strip after a child move, window DCs and GetDCEx
+        # regions, NULL window procedure, captionless pop-up desktop styles.
+        self.execute('win98-paint')
+
     def test_window_scroll_bars_fit_and_change_only_on_new_values(self):
         # fx-bc-w32q round 3: Wine set_scroll_info / handle_nc_calc_size rules.
         self.execute('scrollbars')
