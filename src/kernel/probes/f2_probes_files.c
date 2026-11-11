@@ -97,10 +97,17 @@ bool f2_files_post_commit_fault(void)
     fs_wr32(b, 0x0ffffff8); fs_wr32(b + 4, 0x0fffffff); fs_wr32(b + 8, 0x0fffffff);
     /* Mount scans 65,525 clusters: the cache's 1/16 workspace needs 16 pages.
      * This temporary 1 MiB cache is released before the durable shutdown. */
+#ifdef FS_HOST
+    /* Host harnesses (FS_HOST) have no direct physical map behind P2V. */
+    static struct vfs host_vfs;
+    uint32_t vfs_pages = 0, vfs_phys = 0; (void)vfs_phys;
+    fault_vfs = &host_vfs;
+#else
     uint32_t vfs_pages = (uint32_t)((sizeof(struct vfs) + PAGE_SIZE - 1) / PAGE_SIZE);
     uint32_t vfs_phys = pmm_alloc_contig(vfs_pages);
     if (!vfs_phys) return false;
     fault_vfs = (struct vfs *)P2V(vfs_phys);
+#endif
     memset(fault_vfs, 0, sizeof(*fault_vfs));
     int err = cache_init(&fault_cache, 1024 * 1024);
     if (err) { for (uint32_t i = 0; i < vfs_pages; i++) pmm_free(vfs_phys + i * PAGE_SIZE); fault_vfs = 0; return false; }
