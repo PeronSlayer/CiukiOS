@@ -97,6 +97,40 @@ int dos_titles_base_first(struct dos_titles_disk *t,const char *name,uint32_t *f
     if (!e) *first=entry.first;
     e=finish(t,e,false); t->save=save; return e;
 }
+int dos_titles_read(struct dos_titles_disk *t,const char *path,void *out,uint32_t cap,uint32_t *bytes)
+{
+    if (!t || !path || !out || !bytes) return -FS_EINVAL;
+    *bytes=0;
+    if ((path[0]!='C' && path[0]!='c') || path[1]!=':' || path[2]!='\\' || !path[3]) return -FS_EINVAL;
+    /* The whole path is checked before the volume is touched. */
+    char part[8][13]; unsigned depth=0; const char *s=path+3;
+    while (*s) {
+        size_t n=0;
+        while (s[n] && s[n]!='\\') {
+            if (n>=12) return -FS_EINVAL;
+            char c=s[n]; part[depth][n]=(char)(c>='a' && c<='z' ? c-32 : c); n++;
+        }
+        part[depth][n]=0;
+        if (!n || !dos_title_name_valid(part[depth])) return -FS_EINVAL;
+        s+=n; depth++;
+        if (*s=='\\') { s++; if (!*s || depth==8) return -FS_EINVAL; }
+    }
+    struct fat_entry entry={0};
+    int e=mount(t,false);
+    uint32_t folder=t->fat.root;
+    for (unsigned i=0;!e && i<depth;i++) {
+        e=fat_lookup(&t->fat,folder,part[i],&entry);
+        if (!e && i+1<depth && !(entry.attr&FAT_ATTR_DIR)) e=-FS_ENOTDIR;
+        folder=entry.first;
+    }
+    if (!e && (entry.attr&FAT_ATTR_DIR)) e=-FS_EISDIR;
+    if (!e && entry.size>cap) e=-FS_EFBIG;
+    size_t done=0;
+    if (!e && entry.size) e=fat_read(&t->fat,&entry,0,out,entry.size,&done);
+    if (!e && done!=entry.size) e=-FS_EIO;
+    if (!e) *bytes=(uint32_t)done;
+    return finish(t,e,false);
+}
 int dos_titles_apply(struct dos_titles_disk *t,const struct dos_title_gone *gone,unsigned count,unsigned *removed)
 {
     if (!t || !removed || (count && !gone)) return -FS_EINVAL;

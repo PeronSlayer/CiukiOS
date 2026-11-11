@@ -12,10 +12,16 @@ FRAMES = {  # Reviewed through the real toolkit before pinning.
     "program-hidden": "3610a624a1fe599eaff0d2fd03f518cbc1e59e7ed2d81c086bf2ad51bcb24ea8",
     "program-visible": "274ef53bbf5e6ef543ef5445159a133a2096253c0ffed5805d9c78c2661ddde2",
     "misc": "4e7fc5d10aaa8f1b39cbc227a443cacef56af7967be58923859fd43ab9d37224",
-    "memory": "3b4f68c0b5165764af7435e09ee5c2e06dc656627cfdf4da5cdef41ac1e0adb1",
+    "memory": "207aad273b23c9d849df4d1ad696f9afdee24f73366111341beb6e642878992c",
     "screen": "264465c3568ec8ae8052d7607a6f65724ec7f034eb460e143fbf2f824350e644",
     "ports": "5726d35c37c239695b113e6c8869cf06f25b5d5b38fbffc2232ff125aa628eac",
-    "advanced": "0e642dbeafeb5ffca62654fb985584febf289f627c75c37bdd9b22f25852ab1e",
+    "advanced": "3192a7e9ca2f5388afd23971f31f2ee815cd1af0a1207938480f015610a7e3d8",
+    # fx-bc-dos2, reviewed as PNGs: Memory Protected, Advanced with CiukiDOS
+    # mode, the Configuration dialog and the launch-time suggestion.
+    "memory-protected": "6865730c10e13e8aa408115095e5351fa18660b9d900bd7d560e1a84a9ba1a5f",
+    "advanced-ciukidos": "8c935558d11cbb66305908706f27838ae319b2d418ca598d51063c001e7a85ed",
+    "configuration": "5402ba9362889ef5f911836d484db275148ae42d1fc78de530d822a6107ec2f2",
+    "suggest": "5fd5a41113b04349a7f1e09dc43d6c743658ca7175b0f2cf8d04b8485482e49c",
 }
 
 
@@ -61,11 +67,12 @@ class DosboxUiTests(unittest.TestCase):
         flags = runpy.run_path(str(ROOT / "scripts/build_kernel.py"))["CFLAGS"]
         for unit in ("vm/dosvm", "vm/dosvm_bios", "vm/dosvm_client", "vm/dosvm_lpt", "vm/dosvm_print",
                      "vm/dosvm_game_ports", "vm/dosvm_uart", "vm/dpmi_dispatch", "vm/dpmi_switch", "vm/dosvm_sb16",
-                     "audio/midi", "audio/vm_source", "vm/dosvm_xms", "vm/dosvm_vga", "vm/dosvm_vga_vbe", "fs/sysvc_jobs", "fs/security_policy"):
+                     "audio/midi", "audio/vm_source", "vm/dosvm_xms", "vm/dosvm_vga", "vm/dosvm_vga_vbe", "fs/sysvc_jobs", "fs/security_policy",
+                     "vm/dos_unified", "vm/dos_unified_ifs", "vm/dos_file_vm", "vm/dos_titles", "vm/dosvm_titles"):
             subprocess.run(["clang", *flags, "-I", ROOT / "src/kernel/include", "-c",
                             ROOT / "src/kernel" / (unit + ".c"),
                             "-o", out / (unit.replace("/", "_") + ".o")], check=True)
-        print("PASS fx-bc DOS kernel i686: 17 integration units, canonical integer/frame flags")
+        print("PASS fx-bc DOS kernel i686: 22 integration units, canonical integer/frame flags")
 
 
 if __name__ == "__main__":

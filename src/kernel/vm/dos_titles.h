@@ -46,6 +46,11 @@ int dos_titles_remove(struct dos_titles_disk *, const char *name, uint32_t *kib)
 /* Removes each still-untouched bundled title directory, committing once
  * when anything was removed; *removed counts them. */
 int dos_titles_apply(struct dos_titles_disk *, const struct dos_title_gone *, unsigned count, unsigned *removed);
+/* fx-bc-dos2: one file of the view, by absolute 8.3 DOS path ("C:\DIR\F.EXT",
+ * case-insensitive, at most 8 components). Read-only: the journal is never
+ * written. -FS_ENOENT absent, -FS_EFBIG larger than cap, -FS_EISDIR a
+ * directory, -FS_EINVAL a malformed path. */
+int dos_titles_read(struct dos_titles_disk *, const char *path, void *out, uint32_t cap, uint32_t *bytes);
 /* The first cluster of C:\<name> in the base alone (no journal). */
 int dos_titles_base_first(struct dos_titles_disk *, const char *name, uint32_t *first);
 #endif

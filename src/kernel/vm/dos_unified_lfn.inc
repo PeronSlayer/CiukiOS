@@ -380,7 +380,7 @@ static int lfn_find_data(struct dfv2_ifs *s,struct dfv2_call *k) {
     if (s->lfn.entry.lfn_count || !path_equal(s->lfn.entry.name,short_name(&s->lfn.entry))) {
         e=lfn_oem(short_name(&s->lfn.entry),b+0x130,14,&flags,2); if (e<0) return e;
     }
-    if (!gwr(s,at(k->es,k->di),b,318)) return IFS_BAD_POINTER;
+    if (!ugwr(s,at(k->es,k->di),b,318)) return IFS_BAD_POINTER;
     k->cx=(uint16_t)flags; s->stats.finds++; return 0;
 }
 static int lfn_find(struct dfv2_ifs *s,struct dfv2_call *k,bool first) {
@@ -492,7 +492,7 @@ static int lfn_subst(struct dfv2_ifs *s,struct dfv2_call *k) {
         s->lfn.path[0][0]=(char)('A'+s->view[g].drive);
         if ((e=lfn_resolve(s,g,s->lfn.path[0],false))) return e;
         e=lfn_oem(s->lfn.resolved,s->lfn.raw,261,0,0); if (e<0) return e;
-        return gwr(s,at(k->ds,k->dx),s->lfn.raw,(unsigned)e+1) ? 0 : IFS_BAD_POINTER;
+        return ugwr(s,at(k->ds,k->dx),s->lfn.raw,(unsigned)e+1) ? 0 : IFS_BAD_POINTER;
     }
     if ((s->owned&(1u<<target)) || (u16(c+0x43)&0xf000)) return -FS_EACCES;
     unsigned g; int e=lfn_path(s,at(k->ds,k->dx),s->lfn.path[0],&g);
@@ -514,7 +514,7 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
         if ((k->bx&255)==1) {
             e=lfn_filetime(k->dx,k->cx,k->bx>>8,&ft); if (e) return e;
             w32(b,(uint32_t)ft); w32(b+4,(uint32_t)(ft>>32));
-            return gwr(s,at(k->es,k->di),b,8) ? 0 : IFS_BAD_POINTER;
+            return ugwr(s,at(k->es,k->di),b,8) ? 0 : IFS_BAD_POINTER;
         }
         if (k->bx&255) return -FS_EINVAL;
         if (!grd(s,at(k->ds,k->si),b,8)) return IFS_BAD_POINTER;
@@ -540,7 +540,7 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
             else { int cp=output==1 ? path_cp437(unicode[i]) : lfn_ansi(unicode[i]); b[n++]=(uint8_t)(cp<0 ? '_' : cp); }
         }
         n+=output==2 ? 2 : 1;
-        return gwr(s,at(k->es,k->di),b,n) ? 0 : IFS_BAD_POINTER;
+        return ugwr(s,at(k->es,k->di),b,n) ? 0 : IFS_BAD_POINTER;
     }
     if (sub==0xa1) {
         uint16_t psp=lfn_psp(s);
@@ -561,7 +561,7 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
         uint64_t serial=ro ? ro->volume_identity : 0;
         w32(b+0x1c,v ? v->volume_serial : (uint32_t)serial^(uint32_t)(serial>>32)); w32(b+0x24,s->lfn.entry.size); w32(b+0x28,1);
         w32(b+0x2c,(uint32_t)(s->lfn.entry.identity>>32)); w32(b+0x30,(uint32_t)s->lfn.entry.identity);
-        return gwr(s,at(k->ds,k->dx),b,52) ? 0 : IFS_BAD_POINTER;
+        return ugwr(s,at(k->ds,k->dx),b,52) ? 0 : IFS_BAD_POINTER;
     }
     if (sub==0xaa) return lfn_subst(s,k);
     if (sub==0x47) {
@@ -576,7 +576,7 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
         if ((e=lfn_resolve(s,g,name,false))) return e;
         if ((e=lfn_virtual(s,g,false))) return e;
         e=lfn_oem(s->lfn.resolved+3,s->lfn.raw,261,0,0); if (e<0) return e;
-        return gwr(s,at(k->ds,k->si),s->lfn.raw,(unsigned)e+1) ? 0 : IFS_BAD_POINTER;
+        return ugwr(s,at(k->ds,k->si),s->lfn.raw,(unsigned)e+1) ? 0 : IFS_BAD_POINTER;
     }
     if (sub!=0x39 && sub!=0x3a && sub!=0x3b && sub!=0x41 && sub!=0x43 && sub!=0x56 && sub!=0x60 && sub!=0x6c && sub!=0xa0)
         return IFS_DOS(0x7100);
@@ -591,7 +591,7 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
             ro && ro->ops && !strncmp(ro->ops->name,"ntfs",5) ? "NTFS" : "CDFS";
         unsigned n=(unsigned)strlen(fs)+1;
         if (k->cx<n) return IFS_DOS(24);
-        if (!gwr(s,at(k->es,k->di),fs,n)) return IFS_BAD_POINTER;
+        if (!ugwr(s,at(k->es,k->di),fs,n)) return IFS_BAD_POINTER;
         k->ax=0; k->bx=0x4006; k->cx=255; k->dx=260; return 0;
     }
     if (sub==0x60) {
@@ -613,7 +613,7 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
             s->lfn.resolved[0]=(char)('A'+s->lfn.logical);
         } else if ((k->cx&0x8000) && (e=lfn_virtual(s,g,form!=2))) return e;
         e=lfn_oem(s->lfn.resolved,s->lfn.raw,form==1 ? 67 : 261,0,0); if (e<0) return e;
-        return gwr(s,at(k->es,k->di),s->lfn.raw,(unsigned)e+1) ? 0 : IFS_BAD_POINTER;
+        return ugwr(s,at(k->es,k->di),s->lfn.raw,(unsigned)e+1) ? 0 : IFS_BAD_POINTER;
     }
     if (sub==0x3b) {
         if(g==26)return IFS_BAD_PARENT; /* DOS has no UNC current drive/CDS. */

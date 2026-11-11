@@ -399,6 +399,54 @@ msgstr "EXIT termina la sessione in modalità CiukiDOS: digitarlo al prompt per 
 msgid "Windows is not started from CiukiDOS mode: type EXIT to return to CiukiOS."
 msgstr "Windows non viene avviato dalla modalità CiukiDOS: digitare EXIT per tornare a CiukiOS."
 
+#: apps/dosbox/dosmode_wizard.h
+msgid "Expanded memory (EMS)"
+msgstr "Memoria espansa (EMS)"
+
+#: apps/dosbox/dosmode_wizard.h
+msgid "Loads this computer's XMS and EMS memory managers for programs that need expanded memory."
+msgstr "Carica i gestori di memoria XMS ed EMS di questo computer per i programmi che richiedono memoria espansa."
+
+#: apps/dosbox/dosmode_wizard.h
+msgid "Mouse"
+msgstr "Mouse"
+
+#: apps/dosbox/dosmode_wizard.h
+msgid "Loads this computer's real-mode mouse driver."
+msgstr "Carica il driver del mouse in modalità reale di questo computer."
+
+#: apps/dosbox/dosmode_wizard.h
+msgid "CD-ROM drive"
+msgstr "Unità CD-ROM"
+
+#: apps/dosbox/dosmode_wizard.h
+msgid "Loads this computer's CD-ROM driver and its MSCDEX-compatible extension."
+msgstr "Carica il driver CD-ROM di questo computer e la relativa estensione compatibile con MSCDEX."
+
+#: apps/dosbox/dosmode_wizard.h
+msgid "Disk cache"
+msgstr "Cache del disco"
+
+#: apps/dosbox/dosmode_wizard.h
+msgid "Loads this computer's real-mode disk cache."
+msgstr "Carica la cache del disco in modalità reale di questo computer."
+
+#: apps/dosbox/dosmode_wizard.h
+msgid "Command-line editing (DOSKEY)"
+msgstr "Modifica della riga di comando (DOSKEY)"
+
+#: apps/dosbox/dosmode_wizard.h
+msgid "Recalls and edits earlier commands at the CiukiDOS prompt."
+msgstr "Richiama e modifica i comandi precedenti al prompt di CiukiDOS."
+
+#: apps/dosbox/dosmode_wizard.h
+msgid "Sound card"
+msgstr "Scheda audio"
+
+#: apps/dosbox/dosmode_wizard.h
+msgid "Uses the sound card settings and drivers of this computer's own configuration."
+msgstr "Usa le impostazioni e i driver della scheda audio della configurazione di questo computer."
+
 #: apps/dosbox/loading.h
 msgid "The game stopped updating the full screen. It is still running in this window."
 msgstr "Il gioco ha smesso di aggiornare lo schermo intero. È ancora in esecuzione in questa finestra."
@@ -657,6 +705,10 @@ msgid "Uses HMA"
 msgstr "Usa HMA"
 
 #: apps/dosbox/window.h
+msgid "Protected"
+msgstr "Protetta"
+
+#: apps/dosbox/window.h
 msgid "Usage"
 msgstr "Utilizzo"
 
@@ -795,6 +847,14 @@ msgid "CiukiDOS mode settings are saved with OK or Apply."
 msgstr "Le impostazioni della modalità CiukiDOS vengono salvate con OK o Applica."
 
 #: apps/dosbox/window.h
+msgid "These options do not fit CONFIG.SYS and AUTOEXEC.BAT for CiukiDOS mode."
+msgstr "Queste opzioni non rientrano in CONFIG.SYS e AUTOEXEC.BAT per la modalità CiukiDOS."
+
+#: apps/dosbox/window.h
+msgid "Review the CiukiDOS mode settings, then press OK and Apply."
+msgstr "Controllare le impostazioni della modalità CiukiDOS, quindi scegliere OK e Applica."
+
+#: apps/dosbox/window.h
 msgid "Background: keeps running"
 msgstr "Sfondo: continua l'esecuzione"
 
@@ -807,8 +867,33 @@ msgid "Mark text (active)"
 msgstr "Contrassegna testo (attivo)"
 
 #: apps/dosbox/window.h
+msgid "Select CiukiDOS Configuration Options"
+msgstr "Opzioni di configurazione di CiukiDOS"
+
+#: apps/dosbox/window.h
+msgid "Options for CONFIG.SYS and AUTOEXEC.BAT of this program:"
+msgstr "Opzioni per CONFIG.SYS e AUTOEXEC.BAT di questo programma:"
+
+#: apps/dosbox/window.h
+#, c-format
+msgid "%s (not installed on this computer)"
+msgstr "%s (non installato in questo computer)"
+
+#: apps/dosbox/window.h
+msgid "The selected options add this computer's own driver lines; the program runs after them."
+msgstr "Le opzioni selezionate aggiungono le righe dei driver di questo computer; il programma viene eseguito dopo di esse."
+
+#: apps/dosbox/window.h
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/dosbox/window.h
 msgid "Advanced Program Settings"
 msgstr "Impostazioni avanzate del programma"
+
+#: apps/dosbox/window.h
+msgid "Suggest CiukiDOS mode as necessary"
+msgstr "Suggerisci la modalità CiukiDOS se necessario"
 
 #: apps/dosbox/window.h
 msgid "CiukiDOS mode"
@@ -839,12 +924,28 @@ msgid "AUTOEXEC.BAT for CiukiDOS mode:"
 msgstr "AUTOEXEC.BAT per la modalità CiukiDOS:"
 
 #: apps/dosbox/window.h
+msgid "Configuration..."
+msgstr "Configurazione..."
+
+#: apps/dosbox/window.h
 msgid "Compatibility: disable CPU virtual interrupts"
 msgstr "Compatibilità: disattiva gli interrupt virtuali della CPU"
 
 #: apps/dosbox/window.h
-msgid "Cancel"
-msgstr "Annulla"
+msgid "This program is known to run best in CiukiDOS mode, which restarts the computer into CiukiDOS with its own CONFIG.SYS and AUTOEXEC.BAT. Set up CiukiDOS mode for it now?"
+msgstr "Questo programma funziona meglio in modalità CiukiDOS, che riavvia il computer in CiukiDOS con CONFIG.SYS e AUTOEXEC.BAT propri. Impostare ora la modalità CiukiDOS per il programma?"
+
+#: apps/dosbox/window.h
+msgid "Set up CiukiDOS mode"
+msgstr "Imposta la modalità CiukiDOS"
+
+#: apps/dosbox/window.h
+msgid "Run in a window"
+msgstr "Esegui in una finestra"
+
+#: apps/dosbox/window.h
+msgid "Don't suggest again"
+msgstr "Non suggerire più"
 
 #: apps/dosbox/window.h
 msgid "DOS Program Properties"
@@ -863,8 +964,8 @@ msgid "VGA raster keeps the program's own glyphs. TrueType redraws text screens 
 msgstr "Il raster VGA mantiene i caratteri del programma. TrueType ridisegna le schermate di testo con Liberation Mono; la grafica resta raster."
 
 #: apps/dosbox/window.h
-msgid "Auto shares the window's memory pool; a number caps it, None leaves no EMS or XMS. Applies at the next launch."
-msgstr "Auto condivide il pool di memoria della finestra; un numero lo limita, Nessuna non lascia né EMS né XMS. Si applica al prossimo avvio."
+msgid "Auto shares the window's memory pool; a number caps it, None leaves no EMS or XMS. Protected guards the DOS system area. Applies at the next launch."
+msgstr "Auto condivide il pool di memoria della finestra; un numero lo limita, Nessuna non lascia né EMS né XMS. Protetta difende l'area di sistema di DOS. Si applica al prossimo avvio."
 
 #: apps/dosbox/window.h
 msgid "For graphics: text in a window, graphics full screen. Exclusive pauses in the background. Alt+Enter switches and is kept."

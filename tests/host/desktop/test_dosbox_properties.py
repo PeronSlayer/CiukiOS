@@ -64,6 +64,10 @@ class DOSPropertiesTests(unittest.TestCase):
             for line in ("PASS fx-dosmode settings", "PASS fx-dosmode mapping", "PASS fx-dosmode Advanced Program Settings",
                          "PASS fx-dosmode merged profile"):
                 self.assertIn(line, result.stdout)
+            # fx-bc-dos2: Protected, PIF sections, private PATH, Configuration options, suggestion.
+            for line in ("PASS fx-bc-dos2 profile", "PASS fx-bc-dos2 PIF sections", "PASS fx-bc-dos2 Apps.inf",
+                         "PASS fx-bc-dos2 private PATH", "PASS fx-bc-dos2 Configuration options", "PASS fx-bc-dos2 sheet"):
+                self.assertIn(line, result.stdout)
 
     def test_dos_mode_session_matches_the_guest_configuration(self):
         """fx-dosmode: dosmode.h's fixed session values are the guest's CONFIG.SYS (scripts/unified_dos.py)."""

@@ -2688,6 +2688,7 @@ static int game_create(const struct dosvm_config *config, struct dosvm **out, st
     v->no_hma=config && config->no_hma;
     v->slow_video=config && config->slow_video;
     v->retain_video=config && config->retain_video;
+    v->protect=config && config->protect;
     if (config) {
         v->disable_file_bridge=config->disable_file_bridge || config->kernel!=0;
         v->game=config->game; v->kernel=config->kernel;

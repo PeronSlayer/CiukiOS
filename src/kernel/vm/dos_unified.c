@@ -193,6 +193,115 @@ static bool replaceable(const struct dos_unified *d,const struct dfv2_process *p
     return (p->kind==0x26 || p->kind==0x55) && p->psp!=d->owning && p->psp!=d->selected;
 }
 
+/* ---- fx-bc-dos2: Protected (PIF fGlobalProtect) ----------------------
+ * Windows 98 protects "the MS-DOS system area" from errant applications
+ * (Resource Kit ch. 25, Improved memory protection) and adds INT 21h
+ * parameter checks (Introducing Microsoft Windows 95, Memory Protection).
+ * Here: the system ranges are the bound kernel text and data and the
+ * CIUKIDF driver extent; an application-selected buffer that the VMM would
+ * write on its behalf may not touch them (user_write), and the structures
+ * the final bind validated are re-checked at every process event. Kernel
+ * text is not hashed: K2043 keeps variables in its code segments (io.asm
+ * _ReqPktPtr, console.asm uScanCode) and intr.asm patches its own INT
+ * instruction, so byte-identity of text is not a DOS invariant. */
+static bool device_name(const uint8_t *h,const char *name);
+void dos_unified_protect(struct dos_unified *d,bool enabled) {
+    d->protect.enabled=enabled; d->protect.armed=false; d->protect.violated=false; d->protect.violation=0;
+}
+static void protect_arm(struct dos_unified *d) {
+    struct dfv2_protect *p=&d->protect; const struct dfv2_layout *l=&d->layout;
+    if (!p->enabled) return;
+    p->count=0;
+    p->range[p->count++]=(struct dfv2_protect_range){lin(at(l->text_seg,0)),lin(at(l->text_seg,0))+l->text_bytes,DFV2_PROTECT_TEXT};
+    p->range[p->count++]=(struct dfv2_protect_range){lin(at(l->data_seg,0)),lin(at(l->data_seg,0))+l->data_bytes,DFV2_PROTECT_DATA};
+    p->range[p->count++]=(struct dfv2_protect_range){lin(at(l->driver_seg,0)),lin(at(l->driver_seg,0))+l->driver_bytes,DFV2_PROTECT_DRIVER};
+    p->armed=rd(d,at(l->driver_seg,0),p->driver_header,sizeof(p->driver_header));
+    for (unsigned i=0;p->armed && i<l->blocks;i++) p->armed=rd(d,l->block[i],p->sft_header[i],6);
+}
+bool dos_unified_user_write(struct dos_unified *d,uint32_t linear,uint32_t bytes) {
+    struct dfv2_protect *p=&d->protect;
+    if (!p->enabled || !p->armed || !d->bound || !bytes) return true;
+    for (unsigned i=0;i<p->count;i++)
+        if (linear<p->range[i].end && p->range[i].first<linear+bytes) { p->refused++; return false; }
+    return true;
+}
+static const char *protect_damage(struct dos_unified *d) {
+    struct dfv2_protect *p=&d->protect; const struct dfv2_layout *l=&d->layout;
+    uint8_t b[258];
+    if (!rd(d,l->lol,b,0x22) || !same(fp(b+4),l->sft_head) || !same(fp(b+0x16),l->cds) || b[0x21]!=l->cds_count)
+        return "List of Lists";
+    for (unsigned i=0;i<l->blocks;i++)
+        if (!rd(d,l->block[i],b,6) || memcmp(b,p->sft_header[i],6)) return "SFT block header";
+    static const unsigned sizes[DFV2_NLS_TABLES]={41,130,130,24,258,4};
+    const uint8_t *nls[DFV2_NLS_TABLES]={l->country,l->upcase,l->fupcase,l->terminator,l->collate,l->dbcs};
+    for (unsigned i=0;i<DFV2_NLS_TABLES;i++)
+        if (!rd(d,l->nls[i],b,sizes[i]) || memcmp(b,nls[i],sizes[i])) return "NLS table";
+    if (!rd(d,at(l->driver_seg,0),b,18) || memcmp(b,p->driver_header,18)) return "CIUKIDF device header";
+    struct dos_file_far dev=l->nul; unsigned found=0,mine=0,n=0;
+    for (;n<64 && dev.off!=0xffff;n++) {
+        if (!prd(d,dev,b,18)) return "device chain";
+        if (u16(b+4)&0x8000) {
+            if (device_name(b,"CON     ") && (u16(b+4)&3)==3) found|=1;
+            if (device_name(b,"AUX     ")) found|=2;
+            if (device_name(b,"PRN     ")) found|=4;
+            if (device_name(b,"CLOCK$  ") && (u16(b+4)&8)) found|=8;
+            if (device_name(b,"CIUKIDF$")) mine+=same(dev,at(l->driver_seg,0)) ? 1 : 100;
+        }
+        dev=fp(b);
+    }
+    return dev.off==0xffff && found==15 && mine==1 ? 0 : "device chain";
+}
+/* RBIL INT 21h outputs (Ralf Brown's Interrupt List, INT 21h table): FCB
+ * functions update the FCB at DS:DX (37 bytes), 1Ah names the DTA DOS
+ * later fills (128), 29h fills the FCB at ES:DI, 38h the 34-byte country
+ * record (DX<>FFFFh), 3Fh/44h-02h/04h CX bytes at DS:DX, 47h the 64-byte directory at
+ * DS:SI, 60h the 128-byte truename at ES:DI, 65h CX bytes at ES:DI (01h-07h)
+ * or DS:DX (21h/A1h capitalize in place), and the
+ * LFN 7147h (260), 714Eh/4Fh (318 at ES:DI), 7160h (261), 71A0h (CX at
+ * ES:DI) and 71A6h (52 at DS:DX) records. */
+bool dos_unified_int21_output(const struct dos_file_frame *f,uint32_t *linear,uint32_t *bytes) {
+    unsigned ah=f->ax>>8,al=f->ax&255; uint16_t seg=f->ds,off=f->dx; uint32_t n=0;
+    switch (ah) {
+    case 0x0f: case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: case 0x17:
+    case 0x21: case 0x22: case 0x23: case 0x24: case 0x27: case 0x28: n=37; break;
+    case 0x1a: n=128; break;
+    case 0x29: seg=f->es; off=f->di; n=37; break;
+    case 0x38: if (f->dx!=0xffff) n=34; break;
+    case 0x3f: n=f->cx; break;
+    case 0x44: if (al==2 || al==4) n=f->cx; break;
+    case 0x47: off=f->si; n=64; break;
+    case 0x60: seg=f->es; off=f->di; n=128; break;
+    case 0x65: if (al>=1 && al<=7) { seg=f->es; off=f->di; n=f->cx; } else if (al==0x21 || al==0xa1) n=f->cx; break;
+    case 0x71:
+        if (al==0x47) { off=f->si; n=260; }
+        else if (al==0x4e || al==0x4f) { seg=f->es; off=f->di; n=318; }
+        else if (al==0x60) { seg=f->es; off=f->di; n=261; }
+        else if (al==0xa0) { seg=f->es; off=f->di; n=f->cx; }
+        else if (al==0xa6) n=52;
+        break;
+    default: break;
+    }
+    if (!n) return false;
+    *linear=((uint32_t)seg<<4)+off; *bytes=n; return true;
+}
+/* Provenance of an INT 21h: a call whose return address lies in a system
+ * range (the kernel's own code or the CIUKIDF driver) is SYSTEM and is not
+ * validated; every other caller is an application (USER). */
+bool dos_unified_user_call(struct dos_unified *d,const struct dos_file_frame *f) {
+    const struct dfv2_protect *p=&d->protect; uint32_t linear,bytes,caller=((uint32_t)f->cs<<4)+f->ip;
+    if (!p->enabled || !p->armed || !d->bound || !dos_unified_int21_output(f,&linear,&bytes)) return true;
+    for (unsigned i=0;i<p->count;i++) if (caller>=p->range[i].first && caller<p->range[i].end) return true;
+    return dos_unified_user_write(d,linear,bytes);
+}
+bool dos_unified_protect_check(struct dos_unified *d) {
+    struct dfv2_protect *p=&d->protect;
+    if (!p->enabled || !p->armed || !d->bound) return true;
+    if (p->violated) return false;
+    const char *damage=protect_damage(d);
+    if (damage) { p->violated=true; p->violation=damage; d->why="protected system area damaged"; return false; }
+    p->verified++; return true;
+}
+
 /* Events 1-7 (event 8 belongs to the monitor). Every check precedes the
  * backend reservation; nothing after the reservation can fail. */
 static int lifecycle(struct dos_unified *d,unsigned event,uint16_t psp,uint16_t parent,uint16_t kind) {
@@ -201,6 +310,9 @@ static int lifecycle(struct dos_unified *d,unsigned event,uint16_t psp,uint16_t 
     REQUIRE(!kind || (event==1 && (kind==0x26 || kind==0x55)),"creation kind",E_PARAM);
     REQUIRE(event==1 ? kind!=0 : 1,"PSP_CREATE without kind",E_PARAM);
     REQUIRE(current(d,&live),"SDA PSP field",E_PARAM);
+    /* fx-bc-dos2: a damaged system area refuses the event; the adapter
+     * stops the VM before DOS acts on the damaged structures. */
+    if (d->protect.enabled && !dos_unified_protect_check(d)) return E_GENERAL;
     switch (event) {
     case 1: case 3:
         REQUIRE(event==3 ? arena(d,psp,parent) : read_psp(d,&d->layout,psp,&j),"new PSP",E_PARAM);
@@ -389,6 +501,7 @@ static int final_bind(struct dos_unified *d,struct dfv2_call *k) {
     d->layout=l; memset(d->process,0,sizeof(d->process));
     d->process[0]=(struct dfv2_process){.used=true,.kind=0,.psp=l.root,.parent=l.root};
     d->selected=d->owning=l.root; d->bound=true; d->staged=0;
+    protect_arm(d);
     commit(d,DFV2_EVENT_BIND,l.root); d->stats.binds++;
     return 0;
 }

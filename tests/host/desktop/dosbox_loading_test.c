@@ -261,6 +261,8 @@ int ciuki_channel_recv(int fd, struct ciuki_message *m, uint32_t flags)
 int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
 {
     assert(c->version == 1 && c->size == sizeof(*c));
+    /* fx-bc-dos2: PIF lookup along the private AUTOEXEC PATH; no private C: here. */
+    if (op == CIUKI_DOSVM_PRIVATE_FILE) { assert(!c->id && !c->generation); errno = ENOENT; return -1; }
     if (op == CIUKI_DOSVM_IMAGE_QUERY) {
         assert(!c->id && !c->generation && !c->state && !c->changed && !c->launch.game);
         c->state = CIUKI_DOSVM_IMAGE_UNCHECKED;

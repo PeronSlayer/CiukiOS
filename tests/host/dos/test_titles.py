@@ -78,6 +78,10 @@ class TitlesTests(unittest.TestCase):
         tool('mmd', '-i', base_part, '::/WOLF3D')
         tool('mcopy', '-i', base_part, payload, '::/WOLF3D/WOLF3D.EXE')
         tool('mcopy', '-i', base_part, payload, '::/COMMAND.COM')
+        # fx-bc-dos2: the session's startup batch, as the base ships it.
+        auto = d / 'fdauto.bat'
+        auto.write_bytes(b'@echo off\r\nSET PATH=C:\\SYSTEM;C:\\D48;C:\\\r\n')
+        tool('mcopy', '-i', base_part, auto, '::/FDAUTO.BAT')
         # The user's DOS Box state: two installed titles, a folder without a
         # program and an unrelated file.
         user_part = d / 'user.part'
@@ -87,6 +91,16 @@ class TitlesTests(unittest.TestCase):
         for target in ('GAME/CIUKTEST/CIUKTEST.COM', 'GAME/CIUKTEST/DATA/TEST.DAT', 'GAME/SECOND/RUN.BAT',
                        'GAME/KEEP/NOTE.TXT', 'WORK/LETTER.TXT'):
             tool('mcopy', '-i', user_part, payload, '::/' + target)
+        # fx-bc-dos2: the user edited the startup batch and keeps a PIF on PATH.
+        cls.user_auto = b'@echo off\r\nSET PATH=C:\\SYSTEM;C:\\D48;C:\\\r\nPATH %PATH%;C:\\UTILS\r\n'
+        user_auto = d / 'user-fdauto.bat'
+        user_auto.write_bytes(cls.user_auto)
+        tool('mcopy', '-o', '-i', user_part, user_auto, '::/FDAUTO.BAT')
+        tool('mmd', '-i', user_part, '::/UTILS')
+        cls.pif = bytes(range(256)) * 4
+        pif = d / 'tool.pif'
+        pif.write_bytes(cls.pif)
+        tool('mcopy', '-i', user_part, pif, '::/UTILS/TOOL.PIF')
         cls.base, cls.user = d / 'base.img', d / 'user.img'
         for part, image in ((base_part, cls.base), (user_part, cls.user)):
             sectors = part.stat().st_size // 512
@@ -127,6 +141,26 @@ class TitlesTests(unittest.TestCase):
         import io
         files = FatVolume(io.BytesIO(bytes(image)), PART_LBA * 512).walk()
         return files, fsck.returncode, fsck.stdout + fsck.stderr
+
+    def test_private_file_reads_the_merged_view(self):
+        """fx-bc-dos2 PRIVATE_FILE: the journal's file over the base's, read only."""
+        def read(journal, path, *extra, expect=0):
+            out = self.run_driver(journal, 'read', path, *extra, expect=expect)
+            match = re.search(r'read error=(-?\d+) bytes=(\d+) sha=([0-9a-f]*)', out)
+            self.assertIsNotNone(match, out)
+            return int(match.group(1)), bytes.fromhex(match.group(3))
+        before = self.journal.read_bytes()
+        self.assertEqual(read(self.journal, 'C:\\FDAUTO.BAT'), (0, self.user_auto))
+        self.assertEqual(read(self.journal, 'c:\\utils\\tool.pif'), (0, self.pif))
+        self.assertEqual(read('-', 'C:\\FDAUTO.BAT'), (0, b'@echo off\r\nSET PATH=C:\\SYSTEM;C:\\D48;C:\\\r\n'))
+        self.assertEqual(read('-', 'C:\\UTILS\\TOOL.PIF', expect=1)[0], -2)       # ENOENT in the base alone
+        self.assertEqual(read(self.journal, 'C:\\UTILS', expect=1)[0], -21)          # EISDIR
+        self.assertEqual(read(self.journal, 'C:\\UTILS\\TOOL.PIF', '512', expect=1)[0], -27)   # EFBIG
+        for bad in ('D:\\FDAUTO.BAT', 'C:\\', 'C:FDAUTO.BAT', 'C:\\UTILS\\\\TOOL.PIF', 'C:\\TOOLONGNAME.PIF',
+                    'C:\\UTILS\\TOOL.PIF\\', 'C:\\A\\B\\C\\D\\E\\F\\G\\H\\I'):
+            self.assertEqual(read(self.journal, bad, expect=1)[0], -22, bad)
+        self.assertEqual(read(self.journal, 'C:\\WORK\\LETTER.TXT\\X', expect=1)[0], -20)   # ENOTDIR
+        self.assertEqual(self.journal.read_bytes(), before)                             # never written
 
     def test_list_names_titles_with_programs_only(self):
         out = self.run_driver(self.journal, 'list')

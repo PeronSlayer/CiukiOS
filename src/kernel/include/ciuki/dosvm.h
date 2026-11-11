@@ -51,6 +51,7 @@ struct dosvm_config {
     uint16_t country; /* fx-l10n: 0/1 United States, 39 Italy (CIUKI_DOSVM_BOOT_ITALIAN) */
     bool no_hma;
     bool slow_video, retain_video;
+    bool protect; /* fx-bc-dos2: PIF Protected (CIUKI_DOSVM_BOOT_PROTECT, dos_unified.h) */
     void (*record_observer)(struct dosvm *,const char *,unsigned,void *);
     void *record_arg; /* selected controller only, lifetime through destroy */
     uint32_t port_routes; /* explicit per-program routes, applied after catalogue defaults */

@@ -281,6 +281,7 @@ static int unified_create(struct dosvm *v) {
     dfv2_ifs_init(&r->ifs,&r->unified,&ops,&host,v->info.key.id,v->info.key.generation);
     dfv2_ifs_backend(&r->ifs,&backend);
     dos_unified_init(&r->unified,v->info.key.generation,&ops,&backend);
+    dos_unified_protect(&r->unified,v->protect); /* fx-bc-dos2: PIF Protected */
     r->unified.rm_stack_first=DPMI_RSTACK_SEG<<4;
     r->unified.rm_stack_end=(DPMI_RSTACK_SEG<<4)+DPMI_RSTACK_BYTES;
     /* LOADHIGH/DOS=UMB: processes may live in the UMB arena (dosvm_umb.c). */
@@ -312,6 +313,35 @@ static int unified_release(struct dosvm *v) {
     v->info.resident-=v->unified_bytes; v->unified=0; v->unified_phys=v->unified_bytes=0;
     return 0;
 }
+/* fx-bc-dos2 Protected: a damaged DOS system area is a contained fault.
+ * Windows 98 "notifies the user and ends the MS-DOS-based application"
+ * (Resource Kit ch. 25); the VM stops with DOSVM_FAULT, so its uncommitted
+ * C: changes are discarded (dosvm.c teardown), and one record names the
+ * structure. */
+static bool dosvm_file_protect_stop(struct dosvm *v) {
+    if (!v->unified || !v->unified->protect.violated) return false;
+    if (!v->protect_logged) {
+        v->protect_logged=true;
+        klog("[dosvm] protected_violation vm=%u generation=%u structure=%s verified=%u refused=%u",
+             v->info.key.id,v->info.key.generation,v->unified->protect.violation ? v->unified->protect.violation : "-",
+             v->unified->protect.verified,v->unified->protect.refused);
+    }
+    dosvm_stop(v->info.key,DOSVM_FAULT);
+    return true;
+}
+/* fx-bc-dos2 Protected: INT 21h parameter validation before the kernel runs
+ * (Windows 95/98 adds it on top of global protection): an output buffer the
+ * application selected may not overlap the DOS system area. CF=1, AX=5. */
+static bool dosvm_file_protect_refuse(struct dosvm *v,struct v86_frame *f) {
+    if (!v->unified || !v->unified->protect.enabled) return false;
+    struct dos_file_frame r=unpack(f);
+    if (dos_unified_user_call(v->unified,&r)) return false;
+    if (!v->protect_logged && v->unified->protect.refused<=8)
+        klog("[dosvm] protected_refused vm=%u ax=%04x ds=%04x dx=%04x es=%04x di=%04x count=%u",
+             v->info.key.id,r.ax,r.ds,r.dx,r.es,r.di,v->unified->protect.refused);
+    if ((r.ax>>8)!=0x1a) { r.ax=5; r.flags|=1; pack(f,&r); }
+    return true;
+}
 static int unified_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector) {
     struct dos_file_frame r=unpack(f);
     if (vector==0x2f) {
@@ -335,6 +365,7 @@ static int unified_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector)
     enum dfv2_outcome outcome=dos_unified_gate(v->unified,&r);
     if (outcome==DFV2_RESUME && runtime->ifs.stats.owned!=owned)
         dosvm_fullscreen_io_progress(v);
+    if (dosvm_file_protect_stop(v)) return 0;
     if (v->unified->bind_refusal && !v->unified_logged) {
         /* One line per VM: the final bind is one-shot (DOS=LOW is required).
          * f3-57 Amendment 1: a refused activation stops the VM here, at the
@@ -376,6 +407,7 @@ static int unified_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector)
     return 0;
 }
 int dosvm_file_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector,unsigned origin) {
+    if (vector==0x21 && v->kernel==2 && origin==0 && dosvm_file_protect_refuse(v,f)) return 0;
     if (vector==0x21 && v->unified) {
         struct unified_runtime *u=(struct unified_runtime *)v->unified;
         if (u->ifs.active) {
@@ -543,6 +575,9 @@ bool dosvm_file_fast21(struct dosvm *v,struct dosvm_fast21 *q) {
     struct unified_runtime *r=(struct unified_runtime *)v->unified; uint32_t i21;
     if (!r || v->kernel!=2 || v->file_fast_off || !r->ifs.active || file_stopped(v) ||
         dosvm_read(v,0x21*4,&i21,4) || !dosvm_file_kernel_int21(v,i21)) return false;
+    /* fx-bc-dos2: a protected destination declines here; the INT 21h check
+     * in dosvm_file_interrupt then refuses the call. */
+    if (q->ah==0x3f && !dos_unified_user_write(&r->unified,q->buffer,q->count)) return false;
     struct dfv2_fast f={.ah=q->ah,.al=q->al,.handle=q->handle,.buffer=q->buffer,.count=q->count,.offset=q->offset};
     if (!dfv2_ifs_handle_fast(&r->ifs,&f)) return false;
     q->result=f.result;
