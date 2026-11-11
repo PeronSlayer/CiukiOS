@@ -384,6 +384,26 @@ static void dialogs(void) {
     CHECK(got && equal(got, "Later") && renders == 1);
     if (got) GlobalUnlock(pasted);
     CHECK(CloseClipboard());
+    /* fx-bc-w32q round 4: another program pastes a promised format. The
+     * desktop sends this owner WM_RENDERFORMAT while the other program's
+     * GetClipboardData waits (apps/desktop/clipboard.c clip_tick_locked). */
+    CHECK(OpenClipboard(render) && EmptyClipboard());
+    SetClipboardData(CF_TEXT, NULL);
+    CHECK(CloseClipboard());
+    char line[] = "\"C:\\TEST\\ui-contract.exe\" /paste";
+    STARTUPINFOA startup = {0}; startup.cb = sizeof(startup);
+    PROCESS_INFORMATION child = {0};
+    CHECK(CreateProcessA("C:\\TEST\\ui-contract.exe", line, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &child));
+    DWORD waited = WAIT_TIMEOUT, code = ~0u;
+    for (unsigned spins = 0; child.hProcess && waited == WAIT_TIMEOUT && spins < 3000; spins++) {
+        pump(NULL);
+        waited = WaitForSingleObject(child.hProcess, 10);
+    }
+    CHECK(waited == WAIT_OBJECT_0 && GetExitCodeProcess(child.hProcess, &code) && code == 0x5e);
+    if (code != 0x5e) { emit("UIFIX paste child waited="); number(waited); emit(" code="); number(code); emit("\r\n"); }
+    CHECK(renders == 2);
+    if (child.hProcess) CloseHandle(child.hProcess);
+    if (child.hThread) CloseHandle(child.hThread);
     DestroyWindow(render);
     result(before);
 }
@@ -473,7 +493,24 @@ _Static_assert(sizeof(PROPSHEETPAGEA_V2) == 48, "Win98 property-page V2");
 _Static_assert(sizeof(EDITSTREAM) == 12, "Win98 EDITSTREAM");
 
 static const BYTE icon_and[32 * 4], icon_xor[32 * 4];
+/* fx-bc-w32q round 4: the other program of the cross-process paste: its
+ * exit code says what GetClipboardData(CF_TEXT) returned. */
+static void paste_child(void) {
+    DWORD code = 1;
+    if (OpenClipboard(NULL)) {
+        HANDLE pasted = GetClipboardData(CF_TEXT);
+        const char *got = pasted ? GlobalLock(pasted) : NULL;
+        code = got && equal(got, "Later") ? 0x5e : pasted ? 3 : 4;   /* H1 keeps 8 bits of an exit code */
+        if (got) GlobalUnlock(pasted);
+        CloseClipboard();
+    } else code = 5;
+    ExitProcess(code);
+}
 void WINAPI entry(void) {
+    const char *command = GetCommandLineA();
+    for (const char *c = command; c && *c; c++)
+        if (c[0] == '/' && c[1] == 'p' && c[2] == 'a' && c[3] == 's' && c[4] == 't' && c[5] == 'e' && !c[6])
+            paste_child();
     part = "startup";
     /* fx-bc-w32q: USER icons before any window or DC (USER's GDI bridge was
      * resolved only by DC calls, so CreateIcon failed with error 120). */

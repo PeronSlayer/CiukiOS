@@ -891,7 +891,8 @@ static void harness_run(void) {
   CHECK(wr_init(&server, &io, 0));
   struct u32_backend backend = {ui_kernel_call, w32r_gate,     w32r_exchange,
                                 ui_kernel_tid,  ui_kernel_pid, ui_kernel_ticks,
-                                surface,        drop,          ui_kernel_pause};
+                                surface,        drop,          ui_kernel_pause,
+                                release_descriptor};
   u32_set_backend(&backend);
   u32_screen_w = 640;
   u32_screen_h = 480;
@@ -918,6 +919,8 @@ static void harness_run(void) {
     test_win98_input_and_events();
   else if (!strcmp(mode, "nonclient"))
     test_custom_nonclient_and_window_count();
+  else if (!strcmp(mode, "metrics"))
+    test_system_metrics_complete();
   else if (!strcmp(mode, "scrollbars"))
     test_scroll_bar_rules();
   else if (!strcmp(mode, "menus"))

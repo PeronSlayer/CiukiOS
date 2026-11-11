@@ -40,9 +40,15 @@ static void drop_surface(struct u32_surface *s) {
   if (s->pixels) {
     w32r_gate(CIUKI_SYS_MUNMAP, U32_PTR(s->pixels),
               (s->pitch * s->height + 4095) & ~4095u, 0);
-    w32r_gate(CIUKI_SYS_CLOSE, s->fd, 0, 0);
+    if (s->fd >= 0)
+      w32r_gate(CIUKI_SYS_CLOSE, s->fd, 0, 0);
   }
   w32_fill(s, 0, sizeof(*s));
+  s->fd = -1;
+}
+static void release_descriptor(struct u32_surface *s) {
+  if (s->fd >= 0)
+    w32r_gate(CIUKI_SYS_CLOSE, s->fd, 0, 0);
   s->fd = -1;
 }
 static DWORD current_tid(void) { return GetCurrentThreadId(); }
@@ -50,7 +56,8 @@ static DWORD current_pid(void) { return GetCurrentProcessId(); }
 static DWORD ticks(void) { return GetTickCount(); }
 struct u32_backend u32_backend = {w32_ciuki_call, w32r_gate,    w32r_exchange,
                                   current_tid,    current_pid,  ticks,
-                                  surface,        drop_surface, pause_ms};
+                                  surface,        drop_surface, pause_ms,
+                                  release_descriptor};
 void u32_set_backend(const struct u32_backend *b) {
   if (b)
     u32_backend = *b;

@@ -23,7 +23,11 @@ HANDLE u32_clip_handle_unpack(UINT,const uint8_t *,DWORD);
 HANDLE u32_clip_handle_synth(UINT,UINT,const uint8_t *,DWORD);
 void u32_clip_abandon(DWORD);
 void u32_clip_render_all(HWND, BOOL);
-#define U32_WINDOWS 128
+/* fx-bc-w32q round 4: windows per process, top-level and child. Windows 98
+ * keeps window structures in USER's 32-bit heap and programs keep hundreds
+ * of top-level windows; 512 holds the desktop's 256-window minimum with as
+ * many children. Each entry is about 3 KiB (1.5 MiB per process). */
+#define U32_WINDOWS 512
 #define U32_MESSAGE ((HWND)(intptr_t)-3) /* HWND_MESSAGE, no desktop surface */
 #define U32_CLASSES 64
 #define U32_THREADS 64
@@ -188,6 +192,11 @@ struct u32_backend {
   BOOL (*surface)(UINT, UINT, struct u32_surface *);
   void (*drop_surface)(struct u32_surface *);
   void (*pause)(DWORD);
+  /* fx-bc-w32q round 4 (optional): close the surface's descriptor and keep
+   * its mapping, once the desktop holds the surface (CREATE, RESIZE). A
+   * mapping keeps its own reference (kernel surface.c), so a process's
+   * windows do not hold one descriptor each (CIUKI_OPEN_MAX is 128). */
+  void (*release_descriptor)(struct u32_surface *);
 };
 extern struct u32_backend u32_backend;
 extern struct u32_window u32_windows[U32_WINDOWS];

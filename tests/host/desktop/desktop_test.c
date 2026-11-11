@@ -423,7 +423,7 @@ static void test_resize(void)
     struct ciuki_message m;request(&m,DESK_HELLO,4);m.data[0]=2;m.data[2]=1;desk_receive(&d,i,&m);
     fake_surface(11,320,240,0x112233);resize_create(&m,11);desk_receive(&d,i,&m);flush_all();
     struct desk_client *c=&d.clients[i];struct desk_box f=c->frame;
-    assert(c->resizable && fake_live()==3);
+    assert(c->resizable && fake_live()==2);   /* fx-bc-w32q round 4: the channel and the surface's mapping (its descriptor is closed) */
     c->awaiting_frame=1; /* A resize acknowledgement may be the first rendered frame. */
     int x[8]={f.x-6,f.x+f.w+6,f.x+100,f.x+100,f.x-6,f.x+f.w+6,f.x-6,f.x+f.w+6};
     int y[8]={f.y+100,f.y+100,f.y-6,f.y+f.h+6,f.y-6,f.y-6,f.y+f.h+6,f.y+f.h+6};
@@ -433,13 +433,13 @@ static void test_resize(void)
     pointer(f.x+f.w+2,f.y+f.h+2);event(CIUKI_INPUT_BUTTON,1,1,0);
     assert(d.drag==i && d.resize_edges==10 && !d.routed_buttons);
     pointer(d.mouse_x+83,d.mouse_y+51);event(CIUKI_INPUT_BUTTON,1,0,0);
-    assert(d.drag==-1 && c->frame.w==406 && c->frame.h==315 && c->info.width==320 && c->surface==11);
+    assert(d.drag==-1 && c->frame.w==406 && c->frame.h==315 && c->info.width==320 && c->surface<0 && !fake_fd_free(11));
     assert(c->resize_serial==1);
     assert(c->awaiting_frame); /* CREATE/CONFIGURE do not release scripted input. */
     flush_all();fake_surface(12,400,288,0x445566);
     request(&m,DESK_DAMAGE,24);m.data[0]=2;m.data[2]=1;m.fd_count=1;m.fds[0]=12;
     desk_put32(m.data+12,400);desk_put32(m.data+16,288);desk_put32(m.data+20,1);desk_receive(&d,i,&m);
-    assert(!c->awaiting_frame && c->launch_frame_pending && c->surface==12 && c->info.width==400 && c->applied_serial==1 && fake_live()==3);flush_all();
+    assert(!c->awaiting_frame && c->launch_frame_pending && c->surface<0 && !fake_fd_free(12) && fake_fd_free(11) && c->info.width==400 && c->applied_serial==1 && fake_live()==2);flush_all();
     struct desk_box user=c->frame;desk_zoom(&d,i);
     assert(c->zoomed && !c->collapsed && c->frame.x==0 && c->frame.y==32 && c->frame.w<=800 && c->frame.h<=536);
     desk_collapse(&d,i);assert(c->collapsed);desk_collapse(&d,i);assert(!c->collapsed);
@@ -457,7 +457,7 @@ static void test_resize(void)
     fake_surface(13,592,472,0x778899);
     request(&m,DESK_DAMAGE,24);m.data[0]=2;m.data[2]=1;m.fd_count=1;m.fds[0]=13;
     desk_put32(m.data+12,592);desk_put32(m.data+16,472);desk_put32(m.data+20,serial);
-    desk_receive(&d,i,&m);assert(c->commit_pending && fake_live()==3);
+    desk_receive(&d,i,&m);assert(c->commit_pending && fake_live()==2);   /* fx-bc-w32q round 4: channel + mapping */
     desk_resize(&d,i,desk_frame(584,464,20,52));
     desk_collapse(&d,i); /* pending CONFIGURE must retain the full unshaded size */
     fake_block=0;flush_all();flush_all();
@@ -712,7 +712,7 @@ static void test_lifecycle(void)
     i=client(12,13,8,8,0); unsigned held=fake_live();
     desk_client_invalid(&d,i);
     assert(!d.clients[i].window && d.clients[i].channel<0 && !d.clients[i].channel_invalid && d.clients[survivor].window);
-    assert(fake_live()==held-2 && fake_live()==baseline+1);   /* surface and its map went, channel 12 stayed */
+    assert(fake_live()==held-1 && fake_live()==baseline+1);   /* its map went (fx-bc-w32q round 4: the surface descriptor was closed once mapped), channel 12 stayed */
     fake_ops.close(12); assert(fake_live()==baseline);
     desk_client_invalid(&d,i);                                 /* an empty slot is ignored */
     request(&m,DESK_CLOSE,4); desk_receive(&d,survivor,&m); assert(!d.clients[survivor].window);
@@ -1101,11 +1101,17 @@ static void test_menu(void)
     struct desk_box menu=desk_menu_box(&d);
     /* The Start menu (shell.c) drops from the top bar; on a 240-line screen it moves up to end on the taskbar. */
     assert(menu.y>=0 && menu.y+menu.h==208 && menu.x==DESK_START_X && menu.x+menu.w<=320);
+    /* fx-bc-w32q round 4: tasks beyond one taskbar page (minimum button
+     * width) have no button; the shown ones stay inside the bar. */
+    int shown=0;
+    for (int i=0;i<DESK_CLIENTS;i++) d.clients[i].window=1;
     for (int i=0;i<DESK_CLIENTS;i++) {
-        d.clients[i].window=1;
         struct desk_box task=desk_task_button(&d,i);
-        assert(task.x>=DESK_TASK_X && task.x+task.w<=(int)d.width-DESK_TASK_X && task.w>0);
+        if (!task.w) continue;
+        shown++;
+        assert(task.x>=DESK_TASK_X && task.x+task.w<=(int)d.width-DESK_TASK_X && task.w>=24);
     }
+    assert(shown>0 && shown<DESK_CLIENTS);
     for (int i=0;i<DESK_CLIENTS;i++) d.clients[i].window=0;
     cleanup();
     puts("PASS menu parser: bounded names, ELF filter, self/duplicate rejection, stable sort/cap, taskbar/menu layout");

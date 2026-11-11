@@ -46,7 +46,7 @@ def inputs():
     paths += [ROOT/'apps/sysrecovery/recovery_set.h',ROOT/'apps/sysrecovery/recovery_files.h',ROOT/'apps/files/backup.h',
               ROOT/'apps/files/backup_qic.inc',ROOT/'apps/files/qic_codec.h',ROOT/'apps/files/model.h',
               ROOT/'apps/desktop/profile.h']  # fx-bc-st2
-    paths += [ROOT/'apps/w32srv/registry.h',ROOT/'apps/w32srv/wsh_defaults.inc',ROOT/'apps/w32srv/ole_defaults.inc',ROOT/'apps/accounts/kernel_sys.h',
+    paths += [ROOT/'apps/w32srv/registry.h',ROOT/'apps/w32srv/wsh_defaults.inc',ROOT/'apps/w32srv/ole_defaults.inc',ROOT/'apps/w32srv/shell_defaults.inc',ROOT/'apps/accounts/kernel_sys.h',
               ROOT/'sdk/private/registry_protocol.h',ROOT/'sdk/libreg/transport.h',
               ROOT/'src/kernel/include/ciuki/abi.h',SDK/'manifest.json']
     return {str(p.relative_to(ROOT)): digest(p) for p in sorted(set(paths))}

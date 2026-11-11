@@ -375,6 +375,22 @@ struct desk_box desk_task_button(const struct desktop *d, int index)
     int columns=((int)count+rows-1)/rows;
     int available=(vertical ? b.h : b.w)-offset-DESK_TASK_X;
     if (available<=0) return (struct desk_box){0};
+    /* fx-bc-w32q round 4: with hundreds of windows the buttons keep a
+     * minimum size, as Windows 98's taskbar does, and the buttons that do
+     * not fit are on further pages; the page shown holds the active task
+     * (Windows 98 scrolls the task band to it). */
+    int min_extent=vertical ? 12 : 24;
+    int fit=available/min_extent; if (fit<1) fit=1;
+    if (columns>fit) {
+        int page_tasks=fit*rows, active=-1;
+        if (d->focus>=0 && d->focus<DESK_CLIENTS && desk_task_visible(&d->clients[d->focus])) {
+            active=0; for (int i=0;i<d->focus;i++) active+=desk_task_visible(&d->clients[i]);
+        }
+        int page=active>=0 ? active/page_tasks : 0;
+        if ((int)position/page_tasks!=page) return (struct desk_box){0,0,0,0};
+        position-=(unsigned)(page*page_tasks);
+        columns=fit;
+    }
     int w=vertical ? (b.w-6)/rows : available/columns;
     int h=vertical ? available/columns : (b.h-6)/rows;
     if (!vertical && w>160) w=160;
@@ -2629,17 +2645,18 @@ static int present_box_raw(struct desktop *d, struct desk_box b)
  * from bytes or count that duration as additional compositor work. */
 static int present_box(struct desktop *d, struct desk_box b)
 {
-    uint64_t mask=0;   /* one bit per client slot (DESK_CLIENTS <= 64) */
+    /* One bit per client slot (fx-bc-w32q round 4: more than 64 slots). */
+    uint64_t mask[(DESK_CLIENTS+63)/64]={0}; int any=0;
     for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];struct desk_box cut;
         if (c->gfx_timing && c->gfx_pending && !c->gfx_reply_pending &&
-            !c->minimized && !c->collapsed && desk_intersect(b,desk_content(c),&cut)) mask|=1ull<<i;
+            !c->minimized && !c->collapsed && desk_intersect(b,desk_content(c),&cut)) { mask[i/64]|=1ull<<(i%64); any=1; }
     }
-    uint64_t begin=mask ? time_now(d) : 0;
+    uint64_t begin=any ? time_now(d) : 0;
     int result=present_box_raw(d,b);
-    if (mask) {
+    if (any) {
         uint64_t elapsed=time_now(d)-begin;
-        for (int i=0;i<DESK_CLIENTS;i++) if (mask&(1ull<<i)) d->clients[i].gfx_stats.copy_ns+=elapsed;
+        for (int i=0;i<DESK_CLIENTS;i++) if (mask[i/64]&(1ull<<(i%64))) d->clients[i].gfx_stats.copy_ns+=elapsed;
     }
     return result;
 }

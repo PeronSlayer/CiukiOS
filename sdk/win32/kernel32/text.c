@@ -1,4 +1,5 @@
-/* Single-byte CP437/850/1252 conversion, with checked output publication.
+/* Single-byte CP437/850/1252 conversion; a short buffer is filled before the
+ * error, as Windows does (fx-bc-w32q round 4).
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "codepages.inc"
 #include <w32/kernel32.h>
@@ -11,7 +12,7 @@ static const WCHAR *page(DWORD cp) {
 DWORD W32API GetACP(void) { return 1252; }
 DWORD W32API GetOEMCP(void) { return 437; }
 BOOL W32API IsValidCodePage(DWORD cp) {
-  return cp == 437 || cp == 850 || cp == 1252 || cp == 65001;
+  return cp == 437 || cp == 850 || cp == 1252 || cp == 65001 || cp == 65000;
 }
 BOOL W32API IsDBCSLeadByte(uint8_t ch) {
   (void)ch;
@@ -33,12 +34,13 @@ BOOL W32API IsDBCSLeadByteEx(DWORD cp, uint8_t ch) {
   return 0;
 }
 BOOL W32API GetCPInfo(DWORD cp, void *out) {
-  if ((!page(cp) && cp != 65001) || !out) {
+  if ((!page(cp) && cp != 65001 && cp != 65000) || !out) {
     SetLastError(87);
     return 0;
   }
   uint8_t data[20] = {0};
-  w32_put32(data, cp == 65001 ? 4 : 1); /* UTF-8 MaxCharSize (Wine GetCPInfo) */
+  /* MaxCharSize: UTF-8 4, UTF-7 5 (Wine 10.0 kernelbase/locale.c utf8_cpinfo, utf7_cpinfo). */
+  w32_put32(data, cp == 65001 ? 4 : cp == 65000 ? 5 : 1);
   data[4] = '?';
   w32_copy(out, data, 20);
   return 1;
@@ -163,10 +165,157 @@ static int wide_to_utf8(const WCHAR *src, int n, char *out, int cap, BOOL *bad, 
   }
   return len;
 }
+/* fx-bc-w32q round 4: CP_UTF7 (65000, RFC 2152), which Windows 98 converts
+ * in MultiByteToWideChar/WideCharToMultiByte (Microsoft Learn,
+ * MultiByteToWideChar: CP_UTF7; flags must be 0). Copied from Wine 10.0
+ * dlls/kernelbase/locale.c mbstowcs_utf7 and wcstombs_utf7, including the
+ * Windows quirks Wine records: a base64 run always ends with '-', an
+ * unfinished byte pair is dropped at '-' or a non-base64 character but kept
+ * before a byte above 0x7f, no padded sextet without room for the '-', and
+ * a default character or "used" pointer is error 87. Returns -1 on a short
+ * buffer (error 122). */
+static int utf7_to_wide(const char *src, int srclen, WCHAR *dst, int dstlen) {
+  static const signed char decode[128] = {
+      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 62, -1, -1, -1, 63,
+      52, 53, 54, 55, 56, 57, 58, 59, 60, 61, -1, -1, -1, -1, -1, -1,
+      -1, 0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14,
+      15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, -1, -1, -1, -1, -1,
+      -1, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+      41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, -1, -1, -1, -1, -1};
+  const char *end = src + srclen;
+  int offset = 0, pos = 0;
+  DWORD pair = 0;
+#define UTF7_OUT(ch)                                                           \
+  do {                                                                         \
+    if (dstlen > 0) {                                                          \
+      if (pos >= dstlen)                                                       \
+        return -1;                                                             \
+      dst[pos] = (WCHAR)(ch);                                                  \
+    }                                                                          \
+    pos++;                                                                     \
+  } while (0)
+  while (src < end) {
+    if (*src == '+') {
+      src++;
+      if (src >= end)
+        break;
+      if (*src == '-') { /* a plus sign escaped as +- */
+        UTF7_OUT('+');
+        src++;
+        continue;
+      }
+      do {
+        signed char sextet = *src;
+        if (sextet == '-') { /* ends the run; an unfinished pair is dropped */
+          src++;
+          offset = 0;
+          break;
+        }
+        if (sextet < 0) /* a byte above 0x7f: the pair is kept (as Windows) */
+          break;
+        sextet = decode[(int)sextet];
+        if (sextet == -1) { /* not base64: the run ends, the pair is dropped */
+          offset = 0;
+          break;
+        }
+        pair = (pair << 6) | (DWORD)sextet;
+        offset += 6;
+        if (offset >= 16) {
+          UTF7_OUT(pair >> (offset - 16));
+          offset -= 16;
+        }
+        src++;
+      } while (src < end);
+    } else {
+      UTF7_OUT((unsigned char)*src);
+      src++;
+    }
+  }
+  return pos;
+#undef UTF7_OUT
+}
+static int wide_to_utf7(const WCHAR *src, int srclen, char *dst, int dstlen) {
+  static const char direct[123] = {
+      1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, /* 0x00 */
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, /* 0x10 */
+      1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, /* 0x20 */
+      1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, /* 0x30 */
+      0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, /* 0x40 */
+      1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, /* 0x50 */
+      0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, /* 0x60 */
+      1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 /* 0x70 */};
+  static const char base64[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+#define UTF7_DIRECT(ch) ((ch) <= 0x7a && direct[(ch)])
+#define UTF7_OUT(ch)                                                           \
+  do {                                                                         \
+    if (dstlen > 0) {                                                          \
+      if (pos >= dstlen)                                                       \
+        return -1;                                                             \
+      dst[pos] = (char)(ch);                                                   \
+    }                                                                          \
+    pos++;                                                                     \
+  } while (0)
+  const WCHAR *end = src + srclen;
+  int pos = 0;
+  while (src < end) {
+    if (*src == '+') {
+      UTF7_OUT('+');
+      UTF7_OUT('-');
+      src++;
+    } else if (UTF7_DIRECT(*src)) {
+      UTF7_OUT(*src);
+      src++;
+    } else {
+      unsigned int offset = 0, pair = 0;
+      UTF7_OUT('+');
+      while (src < end && !UTF7_DIRECT(*src)) {
+        pair = (pair << 16) | *src;
+        offset += 16;
+        while (offset >= 6) {
+          offset -= 6;
+          UTF7_OUT(base64[(pair >> offset) & 0x3f]);
+        }
+        src++;
+      }
+      if (offset) {
+        /* No padded sextet without room for the '-' as well (Windows). */
+        if (dstlen > 0 && pos + 1 >= dstlen)
+          return -1;
+        pair <<= (6 - offset);
+        UTF7_OUT(base64[pair & 0x3f]);
+      }
+      UTF7_OUT('-'); /* Windows always ends the base64 run explicitly */
+    }
+  }
+  return pos;
+#undef UTF7_OUT
+#undef UTF7_DIRECT
+}
 int W32API MultiByteToWideChar(DWORD cp, DWORD flags, const char *src, int n,
                                WCHAR *out, int cap) {
+  if (cp == 65000) {
+    if (!src || !n || cap < 0 || (!out && cap)) {
+      SetLastError(87);
+      return 0;
+    }
+    if (flags) {
+      SetLastError(1004);
+      return 0;
+    }
+    if (n < 0)
+      n = (int)w32_strlen(src) + 1;
+    int len = utf7_to_wide(src, n, out, cap);
+    if (len < 0) {
+      SetLastError(122);
+      return 0;
+    }
+    return len;
+  }
   if (cp == 65001) {
-    if (!src || !n || n < -1 || cap < 0 || (!out && cap)) {
+    if (!src || !n || cap < 0 || (!out && cap)) {
       SetLastError(87);
       return 0;
     }
@@ -174,7 +323,7 @@ int W32API MultiByteToWideChar(DWORD cp, DWORD flags, const char *src, int n,
       SetLastError(1004);
       return 0;
     }
-    if (n == -1)
+    if (n < 0)
       n = (int)w32_strlen(src) + 1;
     BOOL bad, overflow;
     int len = utf8_to_wide(src, n, cap ? out : 0, cap, &bad, &overflow);
@@ -189,7 +338,7 @@ int W32API MultiByteToWideChar(DWORD cp, DWORD flags, const char *src, int n,
     return len;
   }
   const WCHAR *table = page(cp);
-  if (!table || !src || !n || n < -1 || cap < 0 || (!out && cap)) {
+  if (!table || !src || !n || cap < 0 || (!out && cap)) {
     SetLastError(87);
     return 0;
   }
@@ -206,25 +355,54 @@ int W32API MultiByteToWideChar(DWORD cp, DWORD flags, const char *src, int n,
     SetLastError(1004);
     return 0;
   }
-  if (n == -1)
+  if (n < 0)
     n = (int)w32_strlen(src) + 1;
   if (!cap)
     return n;
+  /* fx-bc-w32q round 4: a short buffer is filled up to its size before the
+   * error, as Windows does (Wine 10.0 kernelbase/locale.c mbstowcs_sbcs and
+   * wcstombs_sbcs: "buffer too small: fill it up to dstlen and return
+   * error"); Wine's pager forwards truncated notification text so. */
+  int result = n;
   if (cap < n) {
-    SetLastError(122);
-    return 0;
+    n = cap;
+    result = 0;
   }
   for (int i = 0; i < n; i++) {
     uint8_t c = (uint8_t)src[i];
     out[i] = c < 128 ? c : table[c - 128];
   }
-  return n;
+  if (!result)
+    SetLastError(122);
+  return result;
 }
 int W32API WideCharToMultiByte(DWORD cp, DWORD flags, const WCHAR *src, int n,
                                char *out, int cap, const char *def,
                                BOOL *used) {
+  if (cp == 65000) {
+    if (!src || !n || cap < 0 || (!out && cap) || def || used) {
+      SetLastError(87);
+      return 0;
+    }
+    if (flags) {
+      SetLastError(1004);
+      return 0;
+    }
+    if (n < 0) {
+      n = 0;
+      while (src[n])
+        n++;
+      n++;
+    }
+    int len = wide_to_utf7(src, n, out, cap);
+    if (len < 0) {
+      SetLastError(122);
+      return 0;
+    }
+    return len;
+  }
   if (cp == 65001) {
-    if (!src || !n || n < -1 || cap < 0 || (!out && cap)) {
+    if (!src || !n || cap < 0 || (!out && cap)) {
       SetLastError(87);
       return 0;
     }
@@ -234,7 +412,7 @@ int W32API WideCharToMultiByte(DWORD cp, DWORD flags, const WCHAR *src, int n,
     }
     if (used)
       *used = 0;
-    if (n == -1) {
+    if (n < 0) {
       n = 0;
       while (src[n])
         n++;
@@ -256,7 +434,7 @@ int W32API WideCharToMultiByte(DWORD cp, DWORD flags, const WCHAR *src, int n,
     return len;
   }
   const WCHAR *table = page(cp);
-  if (!table || !src || !n || n < -1 || cap < 0 || (!out && cap)) {
+  if (!table || !src || !n || cap < 0 || (!out && cap)) {
     SetLastError(87);
     return 0;
   }
@@ -264,15 +442,16 @@ int W32API WideCharToMultiByte(DWORD cp, DWORD flags, const WCHAR *src, int n,
     SetLastError(1004);
     return 0;
   }
-  if (n == -1) {
+  if (n < 0) {
     n = 0;
     while (src[n])
       n++;
     n++;
   }
+  int result = n; /* a short buffer is filled first (Wine wcstombs_sbcs) */
   if (cap && cap < n) {
-    SetLastError(122);
-    return 0;
+    n = cap;
+    result = 0;
   }
   BOOL replace = 0;
   for (int i = 0; i < n; i++) {
@@ -292,7 +471,9 @@ int W32API WideCharToMultiByte(DWORD cp, DWORD flags, const WCHAR *src, int n,
   }
   if (used)
     *used = replace;
-  return n;
+  if (!result)
+    SetLastError(122);
+  return result;
 }
 int k32_path(const char *src, char out[778]) {
   if (!src) {

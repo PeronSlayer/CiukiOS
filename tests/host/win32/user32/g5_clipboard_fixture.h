@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT. Transport adapter, clipboard policy is production. */
 #include "../../../../apps/libdeskui/clipstore.h"
 static struct clip_store fixture_clip_store;
-static int clip_temp[64];
+static int clip_temp[HARNESS_SURFACES];
 static struct desk_clip_wire delayed_get;
 static uint32_t delayed_client;
 static void *display_output; static unsigned display_bytes;
@@ -11,7 +11,7 @@ static void fixture_clip_reply(struct desk_clip_wire *r, void *data)
     if (!r->result && r->op==DESK_CLIP_GET && r->bytes) {
         uint32_t w,h; desk_clip_dims(r->bytes,&w,&h); struct u32_surface s;
         CHECK(surface(w,h,&s)); memcpy(s.pixels,data,r->bytes); fd=s.fd;
-        for (unsigned i=0;i<64;i++) if (surfaces[i].fd==fd) clip_temp[i]=1;
+        for (unsigned i=0;i<HARNESS_SURFACES;i++) if (surfaces[i].fd==fd) clip_temp[i]=1;
     }
     CHECK(in_tail-in_head<256);
     CHECK(!desk_clip_message(&incoming[in_tail++%256],3,0,r,fd));
@@ -21,7 +21,7 @@ static void fixture_clipboard(struct ciuki_message *sent)
     if (!fixture_clip_store.locale) clip_init(&fixture_clip_store);
     struct desk_packet p; CHECK(desk_parse(sent,1,NULL,&p));
     void *data=NULL,*out=NULL;
-    if (sent->fd_count) for (unsigned i=0;i<64;i++) if (surfaces[i].fd==sent->fds[0]) data=surfaces[i].s.pixels;
+    if (sent->fd_count) for (unsigned i=0;i<HARNESS_SURFACES;i++) if (surfaces[i].fd==sent->fds[0]) data=surfaces[i].s.pixels;
     struct desk_clip_wire r;
     if (p.clip.op==DESK_CLIP_DISPLAY_REPLY) {
         free(display_output); display_output=malloc(p.clip.bytes); CHECK(display_output);

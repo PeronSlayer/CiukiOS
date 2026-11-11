@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L   /* clock_gettime under -std=c17 */
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -19,16 +22,39 @@
  * adapter delivers it (USER sends WM_RENDERFORMAT), keeps the GET pending
  * and repeats it after the owner's RENDERED put. A repeat that still finds
  * the same format promised (the owner did not render it) gets the EAGAIN
- * reply, the H1 form of the desktop's render deadline. Another process's
- * promise also gets the EAGAIN reply: H1 has no cross-process render. */
+ * reply, the H1 form of the desktop's render deadline.
+ *
+ * fx-bc-w32q round 4: another process's promise is rendered too, as the
+ * desktop does it across programs (clip_tick_locked: the owner gets the
+ * RENDER event, the waiting GET is repeated until the format is there or
+ * DESK_CLIP_RENDER_NS passes, then -ETIMEDOUT). The service marks the
+ * owner's render and answers the requester 997 (pending, no reply); the
+ * owner's adapter collects the RENDER event with a poll (an empty request:
+ * u32 length 0), and the requester's adapter repeats its GET. */
 #include "../../../../apps/libdeskui/clipstore.h"
+/* The guest ABI header names CLOCKS_PER_SEC too; the host's wins here. */
+#undef CLOCKS_PER_SEC
+#include <time.h>
 static struct clip_store h1_clip; static int h1_clip_ready;
 static uint32_t render_serial, render_format, render_pid;
+static uint32_t remote_owner, remote_format;   /* a RENDER the owner process has not collected yet */
+static uint32_t asked_pid, asked_serial, asked_format;   /* the waiting GET it was raised for (desktop: get_render) */
+static uint64_t asked_ns;   /* when that GET first waited: DESK_CLIP_RENDER_NS later it times out */
+static uint64_t clip_now_ns(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000000000ull+(uint64_t)t.tv_nsec;}
 uint32_t installer_service_clip(void *ctx,uint32_t pid,const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used){
     (void)ctx;*used=0;
     if(!h1_clip_ready){clip_init(&h1_clip);h1_clip_ready=1;}
     const uint8_t *b=in;uint32_t length;
     if(n<4)return 87;memcpy(&length,b,4);
+    if(!length && n==4){   /* poll: this process's pending RENDER event */
+        if(!remote_owner || remote_owner!=pid || h1_clip.owner!=pid)return 0;
+        struct desk_clip_wire ev={.kind=DESK_CLIP_RENDER,.format=remote_format,.token=h1_clip.token,.sequence=h1_clip.sequence};
+        struct ciuki_message event;
+        if(desk_clip_message(&event,DESK_V3_VERSION,0,&ev,-1)||4+event.length>cap)return 87;
+        remote_owner=remote_format=0;
+        memcpy(out,&event.length,4);memcpy((uint8_t *)out+4,event.data,event.length);
+        *used=4+event.length;return 11;
+    }
     struct ciuki_message m;memset(&m,0,sizeof(m));
     if(length<16 || length>sizeof(m.data) || n<4+length)return 87;
     m.length=length;memcpy(m.data,b+4,length);
@@ -50,6 +76,17 @@ uint32_t installer_service_clip(void *ctx,uint32_t pid,const void *in,uint32_t n
         memcpy(out,&event.length,4);memcpy((uint8_t *)out+4,event.data,event.length);
         *used=4+event.length;free(copy);return 11;
     }
+    if(e==-EAGAIN && p.clip.op==DESK_CLIP_GET && h1_clip.owner && h1_clip.owner!=pid){
+        /* Once per waiting GET and format, as the desktop's get_render. */
+        if(asked_pid!=pid || asked_serial!=p.clip.serial){asked_ns=clip_now_ns();asked_format=0;}
+        if(asked_pid!=pid || asked_serial!=p.clip.serial || asked_format!=r.format){
+            asked_pid=pid;asked_serial=p.clip.serial;asked_format=r.format;
+            remote_owner=h1_clip.owner;remote_format=r.format;
+        }
+        if(clip_now_ns()-asked_ns<DESK_CLIP_RENDER_NS){free(copy);return 997;}   /* the requester repeats its GET */
+        e=-ETIMEDOUT;asked_pid=asked_serial=asked_format=0;   /* the owner never rendered it */
+    }
+    if(p.clip.op==DESK_CLIP_GET && asked_pid==pid && asked_serial==p.clip.serial)asked_pid=asked_serial=asked_format=0;
     if(p.clip.op==DESK_CLIP_GET && render_pid==pid && render_serial==p.clip.serial)render_pid=render_serial=render_format=0;
     if(e){r.result=e;r.bytes=0;}
     r.serial=p.clip.serial;r.op=p.clip.op;r.kind=DESK_CLIP_REPLY;

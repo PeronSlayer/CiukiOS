@@ -509,14 +509,14 @@ static struct {
     void *(*control)(void *);
     void *control_arg;
     unsigned sequence, ui_retry;
-    uint64_t ui_prepared;   /* one bit per jobs[] slot: DESK_CLIENTS <= 64 (fx-bc-w32q) */
+    uint64_t ui_prepared;   /* one bit per jobs[] slot (DESK_LAUNCH_JOBS <= 64) */
     /* Input-thread only: slots handed out and not yet returned to FREE by
      * launch_service. Only the input thread moves a slot out of or back to
      * FREE, so admission needs no mailbox lock (fx-t26 review). */
     uint64_t ui_owned;
     void (*wake)(void *);
     void *wake_ctx;
-    struct launch_job jobs[DESK_CLIENTS];
+    struct launch_job jobs[DESK_LAUNCH_JOBS];
     /* Input-thread only: exits reaped while a spawn was still unbound. */
     uint32_t exited[LAUNCH_EXITS]; int exited_status[LAUNCH_EXITS];
     unsigned exited_next;
@@ -611,7 +611,7 @@ static void *launcher_run(void *unused)
             continue;
         }
         struct launch_job *job=NULL;
-        for (unsigned i=0;i<DESK_CLIENTS;i++) {
+        for (unsigned i=0;i<DESK_LAUNCH_JOBS;i++) {
             struct launch_job *j=&launcher.jobs[i];
             if (j->state==LAUNCH_QUEUED && (!job || (int)(j->sequence-job->sequence)<0)) job=j;
         }
@@ -793,7 +793,7 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
         job=NULL;
         /* A contended launcher mailbox is not a full queue: admission reads
          * only the input thread's own slot ownership. */
-        for (unsigned i=0;i<DESK_CLIENTS && !job;i++)
+        for (unsigned i=0;i<DESK_LAUNCH_JOBS && !job;i++)
             if (!(launcher.ui_owned&(1ull<<i))) job=&launcher.jobs[i];
         if (!job) return launch_failed(program,EAGAIN,"launch-queue");
     }
@@ -828,7 +828,7 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
         launcher.ui_prepared|=1ull<<(unsigned)(job-launcher.jobs);
         launcher.ui_owned|=1ull<<(unsigned)(job-launcher.jobs);
         if (!du_mailbox_trylock(&launcher.lock,&d->mailbox_retry)) {
-            for (unsigned i=0;i<DESK_CLIENTS;i++) if (launcher.ui_prepared&(1ull<<i)) {
+            for (unsigned i=0;i<DESK_LAUNCH_JOBS;i++) if (launcher.ui_prepared&(1ull<<i)) {
                 launcher.jobs[i].state=LAUNCH_QUEUED;
             }
             launcher.ui_prepared=0;
@@ -946,13 +946,13 @@ static unsigned launch_service(struct desktop *d)
     for (;;) {
         if (du_mailbox_trylock(&launcher.lock,&d->mailbox_retry)) break;
         if (launcher.ui_prepared) {
-            for (unsigned i=0;i<DESK_CLIENTS;i++) if (launcher.ui_prepared&(1ull<<i)) {
+            for (unsigned i=0;i<DESK_LAUNCH_JOBS;i++) if (launcher.ui_prepared&(1ull<<i)) {
                 launcher.jobs[i].state=LAUNCH_QUEUED;
             }
             launcher.ui_prepared=0; pthread_cond_signal(&launcher.changed);
         }
         struct launch_job *next=NULL;
-        for (unsigned i=0;i<DESK_CLIENTS;i++) {
+        for (unsigned i=0;i<DESK_LAUNCH_JOBS;i++) {
             struct launch_job *j=&launcher.jobs[i];
             if (j->state==LAUNCH_DONE && (!next || (int)(j->sequence-next->sequence)<0)) next=j;
         }

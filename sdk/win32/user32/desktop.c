@@ -129,6 +129,13 @@ static POINT u32_frame_origin(struct u32_window *w) {
   p.y -= by;
   return p;
 }
+/* fx-bc-w32q round 4: the desktop answered the CREATE or RESIZE that
+ * carried the surface, so it holds its own reference; USER keeps only the
+ * mapping (u32_wire waits for that answer, so the message has left). */
+static void u32_surface_shared(struct u32_surface *s) {
+  if (u32_backend.release_descriptor)
+    u32_backend.release_descriptor(s);
+}
 BOOL u32_create_wire(struct u32_window *w) {
   if (!u32_connect())
     return 0;
@@ -180,6 +187,7 @@ BOOL u32_create_wire(struct u32_window *w) {
     w->wire = 0;
     return 0;
   }
+  u32_surface_shared(&w->surface);
   uint8_t identity[8];desk_put32(identity,U32_PTR(w->handle));desk_put32(identity+4,w->tid);
   if(!u32_wire(w,DESK_V3_WIN32_HWND,identity,8,-1))return 0;
   if (w->exstyle&0x10u) {
@@ -207,6 +215,7 @@ BOOL u32_resize(struct u32_window *w) {
     u32_backend.drop_surface(&replacement);
     return 0;
   }
+  u32_surface_shared(&replacement);
   u32_backend.drop_surface(&w->surface);
   w->surface = replacement;
   w->damage.n = 0;

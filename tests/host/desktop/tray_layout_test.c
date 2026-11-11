@@ -37,10 +37,17 @@ static void geometry(const char *text, int media)
     if (!media) assert(!desk_shell_tray_icon_box(&d, SH_TRAY_MEDIA).w);
     desk_composite(&d, (struct desk_box){0, 0, d.width, d.height});
     assert(clock_x == t.x + t.w - 6 - cw + (cw-du_text_width(text))/2 && clock_y == t.y);
+    /* fx-bc-w32q round 4: more tasks than fit keep a minimum button width;
+     * the page with the active task is shown, the others have no button. */
+    int shown = 0, tasks = 0;
     for (int i = 0; i < DESK_CLIENTS; i++) {
         struct desk_box b = desk_task_button(&d, i);
-        assert(b.w > 0 && b.x + b.w <= (int)d.width-DESK_TASK_X && b.y >= (int)d.height-DESK_BAR);
+        tasks += desk_task_visible(&d.clients[i]);
+        if (!b.w) continue;
+        shown++;
+        assert(b.w >= 24 && b.x + b.w <= (int)d.width-DESK_TASK_X && b.y >= (int)d.height-DESK_BAR);
     }
+    assert(!tasks || shown > 0);
 }
 static void icon(enum sh_tray_icon which, const char *name, int disabled)
 {

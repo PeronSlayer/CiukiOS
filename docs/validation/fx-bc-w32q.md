@@ -407,3 +407,160 @@ and that a shown bar stays shown.
 | riched20 `editor` | 10,681 tests, 4 failures (was SIGSEGV). |
 | riched20 `richole` | 181,430 tests, 0 failures (was an access violation after Copy failed). |
 | Host suites | PASS: dialogs 32, user32 + kernel32 27, registry 23, installers + GDI/printing 105 (8 skipped), installer UI and file dialog gates, desktop 76 (4 skipped). |
+
+## Round 4 (lead decisions 2026-11-11)
+
+### Top-level window limit: descriptors bound programs, not windows
+
+Windows 98 keeps window structures in USER's 32-bit heap; programs routinely keep hundreds of
+top-level windows. Round 3 stopped at 48 desktop slots because, in the worst case, every window held
+two descriptors in the desktop (its connection's channel and its surface) and the desktop has
+`CIUKI_OPEN_MAX` 128. Raising `CIUKI_OPEN_MAX` is a kernel ABI change for every process (the fixed
+descriptor vector is one page, `src/kernel/proc/fd_storage.h`, and a dozen kernel scans and stack
+arrays are sized by it), so the descriptors per window were removed instead, with no ABI change:
+
+- **The desktop closes a window's surface descriptor once it has mapped it.** A mapping holds its own
+  reference to the surface (`src/kernel/proc/surface.c`: "descriptions and mappings own separate
+  refs"; `surface_map` passes `surface_mapping_retain/release` to `ua_map_shared`), as a POSIX mapping
+  survives `close`. Only a DOS window keeps its descriptor: the compositor presents that surface
+  directly (`compositor.c direct_present`). All of a program's windows already share its one channel
+  (V3 child slots and v2 owned windows). `apps/desktop/client.c adopt_surface`, used by CREATE, V3
+  CREATE, V3 RESIZE and the v2 replacement surface.
+- **USER does the same in each program.** A Win32 process also has 128 descriptors and kept one per
+  top-level window. After the desktop answered the CREATE or RESIZE that carried the surface
+  (`u32_wire` waits for that answer), USER closes the descriptor and keeps the mapping
+  (`u32_backend.release_descriptor`, `sdk/win32/user32/desktop.c u32_surface_shared`).
+- **Admission counts descriptors.** `desk_client_descriptors` counts the channels and kept DOS
+  surfaces; a new connection needs room for two (its channel and a possible DOS surface) within
+  `DESK_CLIENT_DESCRIPTORS` (96, the round-3 budget: 32 of 128 stay for the desktop's own devices,
+  logs, mixer and launch pipes), less two kept for the Task Manager the desktop launches on
+  Ctrl+Alt+Del. A refusal is recorded like a full table (`client table full kind=descriptors`).
+- **Slots: 320** (`DESK_CLIENT_SLOTS`): 256 top-level windows of one program plus the connections of
+  60 more, with the four system slots. A program's windows are 1 to 320 in its own id space. USER's
+  per-process table (`U32_WINDOWS`, top-level and child windows) is 512.
+- **Per-slot memory.** A slot no longer embeds a transmit ring (64 messages, 18 KiB), four cursor
+  bitmaps (16 KiB) and the window icons (5 KiB). The rings are a pool of `DESK_CLIENT_DESCRIPTORS`
+  inside the desktop structure (a connection holds at least one descriptor, so the pool serves every
+  connection; window slots queue on their connection's ring), taken at the first queued message and
+  returned with the slot: the desktop still allocates nothing after its first frame
+  (`test_memory_footprint`, which caught a first version that allocated the ring). Cursor bitmaps
+  and icons are allocated when a window first sends one, as the cursor images and the v3 overflow
+  already were. Measured with the desktop headers for i686 (`-m32`):
+
+  | | Round 3 (48 slots) | Round 4 (320 slots) |
+  | --- | ---: | ---: |
+  | `struct desk_client` | 43,892 bytes | 5,060 bytes (1,280 of them the per-id generations) |
+  | `struct desktop` | 2,465,896 bytes (2.35 MiB) | 3,837,064 bytes (3.66 MiB), of which the ring pool is 1.69 MiB |
+  | added when used | | 16 KiB per window with a cursor bitmap, 5 KiB per window icon |
+
+  The structure is the desktop's static data (BSS). 256 windows of one program use 1.3 MiB of slots
+  (256 x 5,060 bytes), plus their cursor bitmaps and icons if they send any.
+
+  USER's window record is 3,116 bytes: 512 entries are 1.5 MiB per Win32 process (128 were
+  0.39 MiB).
+- **Fixes this exposed:** the launcher's job table (`DESK_LAUNCH_JOBS` 64) is separate from the
+  slots, so its 64-bit masks hold; the compositor's per-slot timing mask is an array of words; with
+  more task buttons than fit, the buttons keep a minimum size (24 pixels wide, 12 high on a vertical
+  bar) and the taskbar shows the page that holds the active task, as Windows 98's task band scrolls
+  to it (its scroll arrows are not drawn: a known gap); before, hundreds of buttons shrank to zero
+  width.
+- **H1 follows the kernel model.** `h1_game.c` frees a surface only when no descriptor, no mapping
+  and no desktop window names it, so the early close is exercised on H1 too.
+- **Regressions:** desktop `v3_test.c many_windows` (256 top-level windows on one channel, no surface
+  descriptor held per window, idle slots without buffers, a replacement surface, connections refused
+  at the descriptor bound while Task Manager still connects); dialogs mode `nonclient` (256 top-level
+  windows in one process, each descriptor released, a resize releases its replacement's). The
+  full-table T23 test (`hang_close_test.h`) now fills connections to the descriptor bound and the
+  remaining program slots with one program's windows.
+
+### H1: cross-process delayed clipboard rendering
+
+The image's desktop renders a promised format for any program: the owner gets the RENDER event, the
+reader's GET waits and is repeated until the format is there or `DESK_CLIP_RENDER_NS` (2 s) passes,
+then `-ETIMEDOUT` (`apps/desktop/clipboard.c clip_tick_locked`). H1 now does the same across
+processes: the clipboard service marks the owner's render once per waiting GET and format (the
+desktop's `get_render`) and answers the reader 997 (pending); the owner's adapter collects its RENDER
+events with a poll (an empty request) from its receive path, and the reader's adapter repeats its
+GET. Children of a program that has the desktop now run with the desktop too (`host_services.py`:
+`game-exec` children), as every program on the image's desktop does. Regression: the H1 UI fixture
+starts a second process that pastes the owner's promised text (`ui_contract.c paste_child`); the
+owner renders it (WM_RENDERFORMAT) while it waits for the child.
+
+### SHELL32 registration
+
+`scripts/win32/wsh_registration.py render_shell` translates the pinned `shell32.dll` WINE_REGISTRY
+resources into `apps/w32srv/shell_defaults.inc` (237 rows): the Shell type library and automation
+interfaces, the shell classes with InprocServer32 (Shell.Application, the drag-and-drop helper,
+AutoComplete, the shell folders, ...), and the HKLM Explorer namespace (My Documents and the Recycle
+Bin on the desktop, Control Panel under My Computer). The parser takes HKLM blocks for this table;
+keys are HKLM paths. Wine's Unix file system root (`{9D20AAE8-...}`, `shfldr_unixfs.c`) is a Wine-only
+desktop item, so its namespace row is left out (the class itself stays registered). It installs once
+per hive as `Software\CiukiOS\Components\Shell`; values a hive already has are kept (the earlier
+hand-written Shortcut row stays `shell32.dll`). Before, only the Shortcut class was registered, so
+CoCreateInstance of the other shell classes reported REGDB_E_CLASSNOTREG. Regressions: registry
+`lifecycle` mode `shell_component`, `test_shell_registration_table_matches_the_pinned_dll`.
+
+### CP_UTF7
+
+Windows 98 converts code page 65000 (RFC 2152) in `MultiByteToWideChar`/`WideCharToMultiByte`
+(Microsoft Learn, MultiByteToWideChar: CP_UTF7, flags must be 0). Copied from Wine 10.0
+`dlls/kernelbase/locale.c` `mbstowcs_utf7` and `wcstombs_utf7` (tables compared byte for byte with
+the source), with the Windows behaviour Wine records: a base64 run always ends with `-`, an unfinished
+byte pair is dropped at `-` or a non-base64 character and kept before a byte above 0x7f, no padded
+sextet without room for the `-`, and a default character or `used` pointer is error 87.
+`IsValidCodePage(65000)` and `GetCPInfo(65000)` (MaxCharSize 5, Wine `utf7_cpinfo`) answer.
+A negative length other than -1 is a null-terminated string, as in Wine's `MultiByteToWideChar`
+(`if (srclen < 0) srclen = strlen(src) + 1`) and its test with `srclen = -2`; this applies to every
+code page. Regression: `tests/host/win32/kernel32_runtime.c`, vectors from Wine
+`dlls/kernel32/tests/codepage.c` `test_utf7_encoding`/`test_utf7_decoding`.
+
+### System metrics (rebar geometry)
+
+Wine's rebar test expected a `CCS_TOP | WS_BORDER` rebar 4 pixels taller than its client area: Wine
+comctl32 `rebar.c REBAR_ForceResize` adds `2 * GetSystemMetrics(SM_CYEDGE)`, and USER returned 0 for
+SM_CYEDGE. The class is "Windows 98 system metrics USER did not answer". Compared with Wine 10.0
+`dlls/win32u/sysparams.c get_system_metrics`, USER now answers SM_CYEDGE 2, SM_CYSMSIZE
+(SM_CYSMCAPTION - 1), SM_ARRANGE (ARW_HIDE, or SPI_SETMINIMIZEDMETRICS), SM_NETWORK 3,
+SM_CLEANBOOT 0 (it returned 4), SM_CXDRAG/SM_CYDRAG 4 (SM_CYDRAG returned 0, so USER's own drag
+detection, `upper.c`, started a drag on any vertical move), SM_CXMENUCHECK/SM_CYMENUCHECK 13, the
+virtual screen (76-79) and SM_SAMEDISPLAYFORMAT 1. Regression: dialogs mode `metrics`.
+
+### Short conversion buffers (pager notifications)
+
+Fourteen of the pager unit's failures were one class: Wine's pager converts a child's ANSI
+notification text into the parent's 64-character Unicode buffer with `MultiByteToWideChar`, and the
+test expects the first 64 characters of a longer text. Windows fills a short buffer before failing
+with ERROR_INSUFFICIENT_BUFFER (Wine 10.0 `kernelbase/locale.c mbstowcs_sbcs`/`wcstombs_sbcs`:
+"buffer too small: fill it up to dstlen and return error"); kernel32's single-byte paths failed
+without writing. Both directions now fill first, as the UTF-8 and UTF-7 paths already did.
+Regression: `kernel32_runtime.c` (1252 in both directions). Changed expectation: the existing
+`kernel32_runtime.c` check that a short 1252 buffer stays unwritten (the file's former "checked
+output publication" rule) now expects the Windows/Wine fill.
+
+### The strict gate after round 4
+
+Same command as round 3 (`tests.host.win32.wine.test_w32a_controls`, core rebuilt with
+`scripts/win32/builtins.py`, log `build/codex/w32q-r4b-test_w32a_controls.log`):
+**67 counted failures** (round 3: 109), no crashing unit, **13 units pass** (round 3's twelve and
+`rebar`, 1,353 tests). Counted per unit: animate 3, combo 9, datetime 1, listview 5, misc 1,
+monthcal 6, pager 5 (was 19), propsheet 3, status 4, tab 14, toolbar 1 (was 3), tooltips 1 (was 4),
+treeview 5, updown 2, fontdlg 1, printdlg 3, editor 2 (was 4), txtsrv 1.
+
+Still open, by class:
+- **Which window has an erase pending** (tab 14, pager 5): message-sequence differences, not the
+  erase order (round 3 kept Wine's order).
+- **Status bar right-to-left hit-testing** (status 4): `WS_EX_LAYOUTRTL` mirroring, which Windows 98
+  does not have (Windows 2000 and the Middle East editions); not implemented.
+- **XP comctl32 v6 subclass property** (combo 2, updown 1: `CC32SubclassInfo`): comctl32 v6 under an
+  activation context, outside the Windows 98 reference, as the excused `v6util.h` assertions.
+- **AVI resource playback** (animate 2): `Animate_Open` of an AVI resource fails.
+- Details: listview 5, treeview 5, monthcal 6, datetime 1, misc 1 (scroll-bar font), toolbar 1,
+  tooltips 1, propsheet 3, fontdlg 1 (Symbol charset), printdlg 3, editor 2, txtsrv 1.
+
+## Round 4 results
+
+| Check | Result |
+| --- | --- |
+| Strict 31-unit gate | 67 counted failures (round 3: 109), no crashing unit, 13 units pass (`rebar` added). |
+| Windows | 256 top-level windows in one process (dialogs `nonclient`) and on one desktop connection (desktop `v3_test`); no surface descriptor held per window. |
+| Host suites | PASS: dialogs 33, user32 5, input 5, kernel32 22, registry 24, installer UI, file dialog, installers (9, 21, 14, 6, 18, 8, Quake III 5), GDI 23, printing 1, desktop (`test_desktop` 38 and 19 more modules), l10n 17. `test_kernel_loader` 20 of 21 (the WSH build is absent in this worktree). |

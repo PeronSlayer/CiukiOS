@@ -14,8 +14,19 @@ struct ciuki_pointer_track;   /* fx-t31-ui: kernel ABI record (ciuki/abi.h) */
 #include "../libdeskui/mailbox.h"
 #include <stddef.h>
 #define DESK_CLIENTS ((int)DESK_CLIENT_SLOTS)
-/* Per-slot bit masks (launcher jobs, compositor timing) are 64-bit. */
-_Static_assert(DESK_CLIENT_SLOTS <= 64, "client-slot bit masks are uint64_t");
+/* fx-bc-w32q round 4: launches in flight have their own table (one bit per
+ * job in the launcher's 64-bit masks), independent of the window slots. */
+#define DESK_LAUNCH_JOBS 64u
+/* fx-bc-w32q round 4: the client table holds at most this many descriptors
+ * (connection channels, and the surfaces of DOS windows, which the desktop
+ * presents directly). Every other window surface is closed once mapped: the
+ * mapping keeps its own reference (src/kernel/proc/surface.c), as POSIX
+ * mmap does after close. CIUKI_OPEN_MAX (128) minus these 96 leaves 32
+ * descriptors for the desktop's own devices, logs, mixer and launch pipes.
+ * The last DESK_TASKMAN_DESCRIPTORS stay for the Task Manager connection
+ * the desktop launches on Ctrl+Alt+Del. */
+#define DESK_CLIENT_DESCRIPTORS 96
+#define DESK_TASKMAN_DESCRIPTORS 2
 /* T23 trial c42f556e (docs/validation/t23-win32-hang-shutdown-2026-10-25.md):
  * program connections and program windows never take the last
  * DESK_SYSTEM_SLOTS client slots, so the desktop's own system dialogs ("This
@@ -149,11 +160,15 @@ struct desk_client {
     unsigned v3_cursor, v3_cursor_valid;
     uint32_t v3_lease_w, v3_lease_h, v3_lease_bpp, v3_lease_wanted, v3_lease_mode;
     struct desk_pointer_image *v3_cursor_image[4];
-    uint32_t v3_cursor_pixels[4][1024];
+    /* fx-bc-w32q round 4: the per-slot buffers below are allocated when a
+     * window first uses them (cursor bitmaps, window icons, as the cursor
+     * images and the v3 overflow already were) and freed with the slot. */
+    uint32_t (*v3_cursor_pixels)[1024];   /* [4][1024] once a cursor bitmap arrived */
     uint8_t v3_hot_x[4], v3_hot_y[4];
     /* fx-exeicons DESK_V3_WINDOW_ICON: the window's own icon (straight
-     * ARGB); mask bit 0 16 px, bit 1 32 px, bit 2 the 16 px one is derived. */
-    uint32_t v3_icon16[256], v3_icon32[1024];
+     * ARGB); mask bit 0 16 px, bit 1 32 px, bit 2 the 16 px one is derived.
+     * One allocation: v3_icon32 follows the 256 words of v3_icon16. */
+    uint32_t *v3_icon16, *v3_icon32;
     unsigned v3_icon_mask;
     uint32_t owner_id;           /* shell modal owner, stable across slot reuse */
     /* fx-owned-dialogs: owned_sub is the v2 owned window number (protocol.h
@@ -243,7 +258,10 @@ struct desk_client {
     char title[DESK_TITLE_MAX + 1];
     char application[64];        /* launch-bound program identity, never supplied by a client */
     char image[64];              /* fx-notify: the launched module's file name (Win32 EXE), set by the desktop */
-    struct ciuki_message tx[DESK_TX_MAX];
+    /* Transmit ring of a connection slot (DESK_TX_MAX messages), taken
+     * from the desktop's tx_pool at its first queued message; window slots
+     * of a V3 or owned window queue on their connection's ring. */
+    struct ciuki_message *tx;
     unsigned tx_head, tx_count;
 };
 static inline int desk_web_client(const struct desk_client *c)
@@ -656,6 +674,13 @@ struct desktop {
     struct desk_frame_stats frame_stats, stats;
     struct desk_frame_stats sample; uint64_t sample_ns, sample_begin_ns;
     struct desk_client clients[DESK_CLIENTS];
+    /* fx-bc-w32q round 4: the connections' transmit rings. A connection
+     * holds at least one of the table's DESK_CLIENT_DESCRIPTORS, so this
+     * pool serves every connection; window slots queue on their
+     * connection's ring. A ring is taken at the first queued message and
+     * returned with the slot, never allocated after the first frame. */
+    struct ciuki_message tx_pool[DESK_CLIENT_DESCRIPTORS][DESK_TX_MAX];
+    uint8_t tx_pool_used[DESK_CLIENT_DESCRIPTORS];
     int shell, menu_open, menu_focus, about, action, shell_test, shell_stage;
     uint32_t shell_pid, shell_keys;
     /* f2-31/f2-32 app scenarios (app_test is DESK_APP_FILES or DESK_APP_NOTE):
@@ -963,6 +988,7 @@ int desk_web_icon_hit(const struct desktop *, int x, int y);
  * is not responding" at once (as a second End Task does). */
 void desk_user_close(struct desktop *, int index);
 int desk_free_slots(const struct desktop *);   /* client slots held by no client and no built-in window */
+int desk_client_descriptors(const struct desktop *);   /* descriptors the client table holds (DESK_CLIENT_DESCRIPTORS) */
 int desk_slot_available(const struct desktop *, int tier);   /* DESK_SLOT_*: a slot may be taken at this tier */
 int desk_slot_occupancy(const struct desktop *, int tier);   /* slots held at this tier */
 /* A connection admitted at DESK_SLOT_TASKMAN (the desktop's own launch of Task Manager) or DESK_SLOT_PROGRAM. */
