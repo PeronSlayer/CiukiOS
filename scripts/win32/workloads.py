@@ -82,7 +82,13 @@ def validate(manifest):
             if local:
                 require(source['url'] is None and isinstance(source['path_pattern'], str), 'owner-local never fetched')
                 p = PurePosixPath(source['path_pattern'])
-                require(not p.is_absolute() and '..' not in p.parts and p.parts[:3] == ('legacy','local','win32'), 'unsafe owner-local pattern')
+                # fx-bc-q3gate: a private sustained-play record keeps its tree
+                # beside its plan, legacy/local/win32-play/<record>/.
+                require(not p.is_absolute() and '..' not in p.parts and
+                        p.parts[:3] in (('legacy','local','win32'), ('legacy','local','win32-play')), 'unsafe owner-local pattern')
+                require(p.parts[:3] != ('legacy','local','win32-play') or
+                        (len(p.parts) == 5 and p.parts[3] == ident and p.parts[4] == '*' and re.fullmatch('play-[0-9]{2}', ident)
+                         and probe == 'win32-play'), 'private play tree is legacy/local/win32-play/<play-NN>/* of the win32-play probe')
             else:
                 require(source['path_pattern'] is None, 'download row has local pattern')
                 require(https(source['item_url']) and https(source['metadata_url']), 'provenance URLs required')

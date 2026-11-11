@@ -112,6 +112,79 @@ these records from the production completion/consumption paths described
 below. The kernel continues to emit bounded demand diagnostics through the
 production loader and generated codec fallbacks.
 
+## Image providers, reviewed classification and private captures (fx-bc-q3gate)
+
+**Provider set.** The resolver uses the builtin set the image installs. When
+reused Wine PEs are qualified, the image builder's `win32_payloads` publishes
+`build/apps/win32/staged/builtin-store.json`: staged entries (`wine_reused`
+or `wine_wsh`) come from `staged/`, every other builtin from the base folder,
+and census W21 placeholders replaced by a reused PE (ole32, comctl32,
+comdlg32, shell32) are absent. `acceptance_census.Resolver` therefore resolves
+a base folder through its staged store (and a `staged` folder with a fallback
+to its parent), verifies every hash, records each provider's kind
+(`ciukios`, `wine-reused`, `census-placeholder`, `absent-stub`, `unpinned`) and
+the store digest. The play verdict compares that digest with
+`build/f0/build-manifest.json` `win32.manifest_sha256` when the manifest
+describes the evaluated image: a different store fails
+(`provider_store_image_mismatch`); another image or no manifest is reported
+as `unverified`.
+
+**Reviewed classification.** `tests/win32/export-classification.json` lists
+exports that are implemented in the image but lie outside the generated
+coverage tables (which classify only the research import union). Each entry
+names its directive and evidence and is verified when loaded: a CiukiOS export
+needs a definition (not a declaration) in the named tracked source; the
+OpenGL 1.1 table must be the generated `w32_gl_dispatch` dispatcher of every
+`abi.json` entry; a reused Wine export needs a qualified DLL in
+`config/wine-upper.json` and a non-stub, non-forwarded row in the pinned Wine
+10.0 spec; ordinal imports bind only at the ordinal of the pinned spec
+(`wsock32.spec`). An entry applies only to a provider of the same kind, so a
+census placeholder of the same name stays unresolved; a different generated
+classification of the same export is a conflict, not an override. Absent
+exports (layer-plane and context-copy WGL names, outline fonts) are not listed:
+their failed runtime lookups are `unsupported` unless the private record gives
+an optional disposition with a reason. `win32_play.resolver_for` adds this
+file to every plan.
+
+**Intro path not applicable.** A record may declare
+`"not_applicable": [{"path": "intro", "reason": "..."}]` when the title
+decodes its intro inside its own renderer (no VCM/AVI/MCI system decode). The
+path must then be absent from `paths`; an excused path does not cover the
+plan's category union, and an observed intro failure still fails. Every
+declared path keeps the rule that a missing observation is `not_run`.
+
+**Private capture case.** `tests/suites/f5-play.json` holds the generic
+`f5:win32-play` case of workload `play-11`, an owner-local row whose mastered
+tree is `legacy/local/win32-play/play-11/installed/` (its CIUKI-ID payload
+identity must equal the record's `payload_sha256`). The tracked case is
+`"private": true`: it names no script, screens, checkpoints, edition or
+launch path. The private record supplies them in a `capture` block
+(`script` under `legacy/local/win32-play/`, `screens`, `checkpoints`,
+`progress`, `edition`) together with its `observer`; tolerance reference
+frames also live in the private directory. Until both blocks exist the case
+is blocked as `play_gate_pending` before any fixture or QEMU. After a run,
+
+```bash
+nice -n 19 python3 -B scripts/test/win32_play.py export --record play-11 \
+  --result build/test-runs/f5-play/<run>/result.json
+```
+
+copies the run's serial capture (checked against its recorded SHA-256) and an
+identity JSON (run, probe, image, payload, scene, host checks) to
+`legacy/local/win32-play/play-11-serial.log` and `play-11-identity.json`,
+refusing another record, probe, scene, payload or a changed image. The
+acceptance case then re-evaluates them on the same image.
+
+Sources: Microsoft
+[GetProcAddress](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-getprocaddress)
+(ordinal imports), the pinned Wine 10.0 specs in
+`tests/host/win32/wine_specs/` and
+[ole32 compobj.c](https://github.com/wine-mirror/wine/blob/b073859675060c9211fcbccfd90e4e87520dc2c2/dlls/ole32/compobj.c)
+(`CoInitialize` delegates to `CoInitializeEx`). The reference workload's
+published engine source, which shows its unchecked GL lookups and its in-engine intro
+decode, is cited in the private plan record, not here, to keep titles out of
+tracked files. Decisions: `docs/validation/fx-bc-q3gate.md`.
+
 ## Guest measurement and control
 
 The selected controller starts a test desktop and its ordinary Win32 services.
@@ -342,7 +415,12 @@ systemd-run --user --scope -p MemoryMax=1500M -p MemorySwapMax=0 -- \
   python3 scripts/test/run.py lan-t23 --profile qemu-t23
 systemd-run --user --scope -p MemoryMax=1500M -p MemorySwapMax=0 -- \
   python3 scripts/test/run.py acc-t23 --case acc-quake3 --profile qemu-t23
+systemd-run --user --scope -p MemoryMax=1500M -p MemorySwapMax=0 -- \
+  python3 scripts/test/run.py f5-play --case win32-play-11-qemu-t23 --profile qemu-t23
 ```
+
+The `f5-play` capture runs before `acc-t23 --case acc-quake3`, followed by the
+`win32_play.py export` step above, on the same image.
 
 Check available host memory first. No command above was run by the implementer.
 Until the lead supplies qualified private records and real observer evidence,

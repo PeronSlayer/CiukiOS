@@ -18,6 +18,14 @@ from scripts.win32 import acceptance_census as ac, census
 from evidence import EvidenceError
 
 PATHS = {'2d', '3d', 'network', 'audio', 'input', 'intro', 'exit'}
+# fx-bc-q3gate: a path a record may declare not applicable, with a reason.
+# Only the intro/media path qualifies: a title that decodes its intro inside
+# its own renderer (no VCM/AVI/MCI decode) exercises no system media path.
+NOT_APPLICABLE = {'intro'}
+RECORD_FIELDS = {'id', 'probe', 'scene', 'paths', 'binaries', 'requirements', 'exit_codes', 'providers',
+                 'coverage', 'hardware_policy', 'payload_sha256'}
+OPTIONAL_FIELDS = {'observer', 'not_applicable', 'capture'}
+BUILD_MANIFEST = 'build/f0/build-manifest.json'
 PRIVATE = 'legacy/local/win32-play'
 TOKEN = r'[A-Za-z0-9_.@?$:#-]+'
 DIGEST = r'[0-9a-f]{64}'
@@ -49,19 +57,23 @@ def validate(data):
     require(isinstance(rows, list) and 1 <= len(rows) <= 64, '1..64 private records required')
     seen, paths = set(), set()
     for r in rows:
-        require(isinstance(r, dict) and set(r) - {'observer'} == {'id', 'probe', 'scene', 'paths', 'binaries',
-                'requirements', 'exit_codes', 'providers', 'coverage', 'hardware_policy', 'payload_sha256'}, 'play record fields')
+        require(isinstance(r, dict) and set(r) - OPTIONAL_FIELDS == RECORD_FIELDS, 'play record fields')
         require(isinstance(r['id'], str) and re.fullmatch(r'play-[0-9]{2}', r['id']) and
                 r['id'] not in seen, 'unique generic play-NN id required')
         seen.add(r['id'])
         require(isinstance(r['probe'], str) and re.fullmatch(r'win32-[a-z0-9-]+', r['probe']), 'play probe')
         require(isinstance(r['scene'], str) and re.fullmatch(r'[a-z0-9-]+', r['scene']), 'play scene')
         require(isinstance(r['payload_sha256'], str) and re.fullmatch(DIGEST, r['payload_sha256']), 'play payload identity')
+        excused = not_applicable(r)
         require(isinstance(r['paths'], list) and all(isinstance(p, str) for p in r['paths']) and
                 len(r['paths']) == len(set(r['paths'])) and
-                set(r['paths']) <= PATHS and {'audio', 'input', 'intro', 'exit'} <= set(r['paths']) and
+                set(r['paths']) <= PATHS and {'audio', 'input', 'intro', 'exit'} - set(excused) <= set(r['paths']) and
+                not set(excused) & set(r['paths']) and
                 bool({'2d', '3d'} & set(r['paths'])), 'play path categories')
+        # Only observed paths cover the plan; an excused path covers nothing.
         paths.update(r['paths'])
+        if 'capture' in r:
+            validate_capture(r['capture'])
         if 'observer' in r:
             validate_observer(r['observer'])
         require(isinstance(r['exit_codes'], list) and r['exit_codes'] and
@@ -96,6 +108,39 @@ def validate(data):
     require(paths == PATHS, 'plan must cover 2D/3D/network/audio/input/intro/natural exit')
     return data
 
+
+
+def not_applicable(record):
+    """{path: reason} of the record's explicit not-applicable declarations.
+
+    A declared path still needs its own observation (missing is not_run); a
+    path is excused only by a reasoned per-record entry, never by default.
+    """
+    rows = record.get('not_applicable', [])
+    require(isinstance(rows, list) and len(rows) <= len(NOT_APPLICABLE), 'not-applicable list')
+    result = {}
+    for row in rows:
+        require(isinstance(row, dict) and set(row) == {'path', 'reason'} and row['path'] in NOT_APPLICABLE and
+                row['path'] not in result and isinstance(row['reason'], str) and len(row['reason'].strip()) >= 16,
+                'reasoned not-applicable path')
+        result[row['path']] = row['reason']
+    return result
+
+
+CAPTURE_FIELDS = {'script', 'screens', 'checkpoints', 'progress', 'edition'}
+
+
+def validate_capture(value):
+    """Shape of the private capture block: the title-specific input script,
+    screen checks, checkpoints and progress of the generic `f5:win32-play`
+    case. win32_runner validates the merged case completely."""
+    require(isinstance(value, dict) and {'script', 'screens', 'checkpoints'} <= set(value) <= CAPTURE_FIELDS,
+            'capture fields')
+    require(isinstance(value['script'], str) and Path(value['script']).parts[:3] == tuple(PRIVATE.split('/')) and
+            value['script'].endswith('.json'), 'private capture script')
+    require(isinstance(value['screens'], dict) and isinstance(value['checkpoints'], list), 'capture screens/checkpoints')
+    require(value.get('edition') is None or isinstance(value['edition'], str), 'capture edition')
+    return value
 
 
 # Private run-disk parameters for the guest observer. No title/media knowledge.
@@ -154,7 +199,10 @@ def resolver_for(record, root=ROOT):
     providers = [local_file(p, root) for p in record['providers']]
     coverage = [local_file(p, root) for p in record['coverage']]
     require(all(p.is_dir() for p in providers) and all(p.is_file() for p in coverage), 'provider evidence absent')
-    return ac.Resolver(providers, coverage)
+    # The tracked reviewed classification joins every plan: each entry is
+    # verified against its source when loaded and binds to its provider kind.
+    classification = Path(root) / ac.CLASSIFICATION
+    return ac.Resolver(providers, coverage, [classification] if classification.is_file() else [], root)
 
 
 def static_demand(record, resolver, root=ROOT):
@@ -170,6 +218,21 @@ def static_demand(record, resolver, root=ROOT):
                                'dll': imported['dll'].lower(), 'symbol': symbol,
                                **resolver.resolve(imported['dll'], symbol)})
     return result
+
+
+def provider_binding(resolver, image_sha256, root=ROOT):
+    """Whether the resolved builtin store is the one the identified image
+    carries (build-manifest `win32.manifest_sha256`, the store the image
+    builder installs). Another image or no build manifest stays unverified."""
+    stores = sorted({s['sha256'] for s in resolver.stores})
+    try:
+        manifest = json.loads((Path(root) / BUILD_MANIFEST).read_text())
+    except (OSError, ValueError):
+        return {'status': 'unverified', 'reason': 'build manifest absent', 'stores': stores}
+    if not isinstance(manifest, dict) or manifest.get('image_sha256') != image_sha256:
+        return {'status': 'unverified', 'reason': 'build manifest describes another image', 'stores': stores}
+    expected = (manifest.get('win32') or {}).get('manifest_sha256')
+    return {'status': 'match' if expected in stores else 'mismatch', 'image_store_sha256': expected, 'stores': stores}
 
 
 def lan_fixture(host, image_sha256, root=ROOT):
@@ -299,6 +362,14 @@ def evaluate(record, parser, host, resolver, root=ROOT, *, hardware=False, focus
             parser.payload_sha256 == record['payload_sha256'], 'play record identity mismatch')
     coverage = demand(record, parser, resolver, root)
     missing, failures = list(coverage['missing']), list(coverage['failures'])
+    binding = provider_binding(resolver, parser.image_sha256, root)
+    if binding['status'] == 'mismatch':
+        failures.append('provider_store_image_mismatch')
+    excused = not_applicable(record)
+    for kind in excused:
+        # An excused path is not required; an observed failure still counts.
+        if any(r.get('case') == 'path' and r['kind'] == kind and r['status'] == 'FAIL' for r in parser.records):
+            failures.append('path_' + kind)
     network = lan_fixture(host, parser.image_sha256, root) if 'network' in record['paths'] else None
     # Require observed path completion independently of the demand census.
     for kind in record['paths']:
@@ -331,7 +402,8 @@ def evaluate(record, parser, host, resolver, root=ROOT, *, hardware=False, focus
         outcome = 'pass'
     return {'record': record['id'], 'image_sha256': parser.image_sha256,
             'payload_sha256': parser.payload_sha256, 'outcome': outcome,
-            'base': base, 'demand': coverage, 'network': network, 'failures': sorted(set(failures)),
+            'base': base, 'demand': coverage, 'network': network, 'provider_binding': binding,
+            'not_applicable': excused, 'failures': sorted(set(failures)),
             'missing': sorted(set(missing)), 'measurements': [r for r in parser.records if r.get('case') in
                 ('fps', 'audio', 'commit', 'cpu', 'input', 'path', 'shim', 'frames')]}
 
@@ -362,7 +434,57 @@ def verify_capture(spec, image_sha256, root=ROOT, *, hardware=False):
     return result
 
 
+def export_capture(result_path, spec, root=ROOT):
+    """Copy one `f5:win32-play` run's original serial capture and identity
+    into the private play directory, where the acceptance case re-evaluates
+    them. Refuses a run of another record, probe, scene or payload."""
+    require(isinstance(spec, dict) and set(spec) == {'manifest', 'record', 'serial', 'identity'}, 'play capture reference')
+    record = load({k: spec[k] for k in ('manifest', 'record')}, root)
+    result_path = Path(result_path)
+    result = json.loads(result_path.read_text())
+    win32 = result.get('win32') or {}
+    require(result.get('probe') == record['probe'] == 'win32-play' and
+            result.get('selector') == 'f5:win32-play run=' + str(result.get('run_id')), 'capture run is not the generic play probe')
+    require(win32.get('tier') == 'titles' and win32.get('workload') == record['id'] and win32.get('scene') == record['scene'],
+            'capture run is not this play record')
+    require(win32.get('payload_sha256') == record['payload_sha256'], 'capture payload differs from the private plan')
+    image = result.get('image') or {}
+    require(re.fullmatch(DIGEST, str(image.get('sha256'))) and image.get('sha256_after') == image['sha256'] and
+            win32.get('image_sha256') == image['sha256'], 'capture image identity')
+    require(isinstance(win32.get('host_checks'), dict), 'capture host checks absent')
+    serial = result_path.parent / 'serial.log'
+    raw = serial.read_bytes()
+    artifact = (result.get('artifacts') or {}).get('serial.log') or {}
+    require(artifact.get('sha256') == hashlib.sha256(raw).hexdigest(), 'serial capture differs from the run record')
+    identity = {'run': result['run_id'], 'probe': record['probe'], 'image_sha256': image['sha256'],
+                'payload_sha256': record['payload_sha256'], 'scene': record['scene'], 'host_checks': win32['host_checks'],
+                'source': {'suite': result.get('suite'), 'case': result.get('case'), 'outcome': result.get('outcome'),
+                           'serial_sha256': artifact['sha256']}}
+    serial_out = local_file(spec['serial'], root, PRIVATE)
+    identity_out = local_file(spec['identity'], root, PRIVATE)
+    serial_out.parent.mkdir(parents=True, exist_ok=True)
+    serial_out.write_bytes(raw)
+    identity_out.write_text(json.dumps(identity, indent=2, sort_keys=True) + '\n')
+    return identity
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ['export']:
+        ep = argparse.ArgumentParser(prog='win32_play.py export', description=export_capture.__doc__)
+        ep.add_argument('--manifest', default=PRIVATE + '/workloads.json')
+        ep.add_argument('--record', required=True)
+        ep.add_argument('--result', type=Path, required=True, help='result.json of the f5:win32-play run')
+        args = ep.parse_args(argv[1:])
+        spec = {'manifest': args.manifest, 'record': args.record,
+                'serial': PRIVATE + '/' + args.record + '-serial.log', 'identity': PRIVATE + '/' + args.record + '-identity.json'}
+        try:
+            identity = export_capture(args.result, spec)
+        except (ValueError, OSError, KeyError) as error:
+            print('play capture: ' + str(error), file=sys.stderr)
+            return 2
+        print('exported: %s run=%s image=%s' % (args.record, identity['run'], identity['image_sha256']))
+        return 0
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--manifest', required=True)
     ap.add_argument('--record', required=True)

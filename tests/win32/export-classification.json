@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "scope": "fx-bc-q3gate: reviewed exports of the image builtins that the generated coverage tables leave unclassified. Each entry is verified when loaded (scripts/win32/acceptance_census.py load_classification) against its tracked definition, or, for a qualified reused Wine PE, against the pinned Wine 10.0 spec; it applies only to a provider PE of the same kind, never to a census placeholder. Review notes: docs/validation/fx-bc-q3gate.md.",
+  "entries": [
+    {
+      "dll": "ntdll.dll",
+      "provider": "ciukios",
+      "resolution": "implemented",
+      "directive": "f5-05B",
+      "symbols": ["RtlInitializeCriticalSection", "RtlEnterCriticalSection", "RtlLeaveCriticalSection",
+                  "RtlDeleteCriticalSection", "RaiseException", "SetUnhandledExceptionFilter",
+                  "UnhandledExceptionFilter", "RtlUnwind"],
+      "sources": ["sdk/win32/ntdll/critical.c", "sdk/win32/ntdll/exception.c", "sdk/win32/ntdll/context.S"],
+      "evidence": "Targets of the KERNEL32 forwarders (scripts/win32/kernel32.py FORWARDS): critical sections over the thread-id service, RaiseException builds the record and calls RtlRaiseException, the process top-level filter is stored and consulted by UnhandledExceptionFilter, RtlUnwind is the assembly unwinder of context.S."
+    },
+    {
+      "dll": "kernel32.dll",
+      "provider": "ciukios",
+      "resolution": "implemented",
+      "directive": "f5-06",
+      "symbols": ["GetSystemTimeAsFileTime", "EnumSystemLocalesA"],
+      "sources": ["sdk/win32/kernel32/time.c", "sdk/win32/kernel32/locale.c"],
+      "evidence": "GetSystemTimeAsFileTime reads the W32_S_TIME system service; EnumSystemLocalesA enumerates the installed locales 00000409 and 00000410 with the documented flag checks. Both are compiled exports of the KERNEL32 facade, outside the research import union of kernel32-coverage.json."
+    },
+    {
+      "dll": "user32.dll",
+      "provider": "ciukios",
+      "resolution": "implemented",
+      "directive": "f5-10A",
+      "symbols": ["CloseWindow"],
+      "sources": ["sdk/win32/user32/windows.c"],
+      "evidence": "CloseWindow minimizes a top-level window (SW_MINIMIZE) and returns FALSE for a child window, as documented by Microsoft and implemented by Wine."
+    },
+    {
+      "dll": "gdi32.dll",
+      "provider": "ciukios",
+      "resolution": "implemented",
+      "directive": "f7-07",
+      "symbols": ["ChoosePixelFormat", "DescribePixelFormat", "GetPixelFormat", "SetPixelFormat", "SwapBuffers",
+                  "GetDeviceGammaRamp", "SetDeviceGammaRamp"],
+      "sources": ["sdk/win32/gdi32/pixelformat.c"],
+      "evidence": "The system OpenGL pixel-format namespace and SwapBuffers dispatch into the GL owner (opengl32 w32_gl_swap); device gamma ramps exist for a full-screen display lease and otherwise fail with ERROR_NOT_SUPPORTED, the documented result on display devices without a hardware ramp."
+    },
+    {
+      "dll": "wsock32.dll",
+      "provider": "ciukios",
+      "resolution": "implemented",
+      "directive": "f6-10",
+      "symbols": ["bind", "closesocket", "connect", "htons", "inet_addr", "ioctlsocket", "ntohl", "recv", "recvfrom",
+                  "send", "sendto", "setsockopt", "socket", "gethostbyname", "gethostname", "WSAGetLastError",
+                  "WSAStartup", "WSACleanup"],
+      "sources": ["sdk/win32/offline/wsock.c"],
+      "ordinal_spec": "tests/host/win32/wine_specs/dlls/wsock32/wsock32.spec",
+      "evidence": "The Winsock 1.1 facade over the native socket ABI (lwIP); programs import these by ordinal, so each name is applied only at the ordinal of the pinned Wine 10.0 wsock32.spec."
+    },
+    {
+      "dll": "opengl32.dll",
+      "provider": "ciukios",
+      "resolution": "implemented",
+      "directive": "f7-07",
+      "symbols": ["wglChoosePixelFormat", "wglCreateContext", "wglDeleteContext", "wglDescribePixelFormat",
+                  "wglGetCurrentContext", "wglGetCurrentDC", "wglGetPixelFormat", "wglGetProcAddress",
+                  "wglMakeCurrent", "wglSetPixelFormat", "wglShareLists", "wglSwapBuffers", "wglUseFontBitmapsA"],
+      "sources": ["sdk/win32/opengl32/context.c", "sdk/win32/opengl32/wgl_formats.c"],
+      "evidence": "WGL context, current-context, extension lookup, list sharing and font-bitmap entry points of the CiukiOS opengl32; the pixel-format names delegate to the GDI namespace. Layer-plane, context-copy and outline-font entry points are not exported and stay unresolved."
+    },
+    {
+      "dll": "opengl32.dll",
+      "provider": "ciukios",
+      "resolution": "implemented",
+      "directive": "f7-07",
+      "symbols_from": {"abi": "sdk/win32/opengl32/abi.json", "dispatch": "sdk/win32/opengl32/api.c", "count": 336},
+      "evidence": "The 336 OpenGL 1.1 entry points of opengl32.dll, each a generated stdcall dispatcher into the CiukiOS GL engine (w32_gl_dispatch), which applies OpenGL error semantics to unsupported state. Rendering itself is proven by the observed 3D path, never by this classification."
+    },
+    {
+      "dll": "ole32.dll",
+      "provider": "wine-reused",
+      "resolution": "implemented",
+      "directive": "f5-20D",
+      "symbols": ["CoInitialize"],
+      "wine_spec": "tests/host/win32/wine_specs/dlls/ole32/ole32.spec",
+      "evidence": "Wine 10.0 ole32 implements CoInitialize (dlls/ole32/compobj.c, CoInitializeEx with COINIT_APARTMENTTHREADED); CoCreateInstance and CoUninitialize are PE forwarders to combase and resolve there."
+    },
+    {
+      "dll": "combase.dll",
+      "provider": "wine-reused",
+      "resolution": "implemented",
+      "directive": "f5-20D",
+      "symbols": ["CoInitializeEx", "CoUninitialize", "CoCreateInstance"],
+      "wine_spec": "tests/host/win32/wine_specs/dlls/combase/combase.spec",
+      "evidence": "Wine 10.0 combase implements the apartment and activation core (dlls/combase/combase.c) that the ole32 forwarders reach."
+    }
+  ]
+}
