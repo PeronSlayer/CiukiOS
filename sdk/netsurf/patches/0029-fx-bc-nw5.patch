@@ -1,0 +1,87 @@
+fx-bc-nw5: named cross-process window targets, window.open WindowProxy, the Internet Options user style sheet, and libdom event dispatch that invoked target listeners twice.
+--- a/libdom/src/core/node.c
++++ b/libdom/src/core/node.c
+@@ -2457,8 +2457,14 @@
+ 	ntargets_allocated = 0;
+ 	ntargets = 0;
+ 
+-	/* Add interested event listeners to array */
+-	for (; target != NULL; target = target->parent) {
++	/* Add interested event listeners to array.
++	 * CIUKI fx-bc-nw5: the capture and bubble paths are the target's
++	 * ancestors only (DOM Standard "dispatch": the target itself is
++	 * invoked once, in the AT_TARGET phase below). Including the target
++	 * here ran its non-capture listeners again while bubbling and its
++	 * capture listeners again while capturing: every onclick handler of
++	 * the clicked element ran twice. */
++	for (target = target->parent; target != NULL; target = target->parent) {
+ 		struct listener_entry *le = target->eti.listeners;
+ 		bool target_has_listener = false;
+ 
+--- a/netsurf/content/handlers/javascript/duktape/Window.bnd
++++ b/netsurf/content/handlers/javascript/duktape/Window.bnd
+@@ -497,11 +497,20 @@
+ 
+ method Window::open()
+ %{
+-    extern bool ciuki_chrome_script_open(struct nsurl *, const char *);
+-    const char *address = duk_get_top(ctx) ? duk_safe_to_string(ctx, 0) : "about:blank";
+-    (void)ciuki_chrome_script_open(priv->htmlc->base_url, address);
+-    /* Native process windows cannot expose an in-process WindowProxy. */
+-    duk_push_null(ctx);
++    /* fx-bc-nw5: window.open(url, target). Another browser window is another
++     * process: the result is a cross-process WindowProxy (window_proxy.c), or
++     * this window for _self/_top/_parent or its own name, or null when the
++     * pop-up was blocked. An empty or omitted URL opens about:blank. */
++    extern int ciuki_chrome_script_open_named(struct nsurl *, const char *, const char *, char [17]);
++    extern void ciuki_window_proxy_push(duk_context *, const char *, struct nsurl *);
++    duk_idx_t argc = duk_get_top(ctx);
++    const char *address = argc > 0 && !duk_is_undefined(ctx, 0) ? duk_safe_to_string(ctx, 0) : "";
++    const char *target = argc > 1 && !duk_is_undefined(ctx, 1) ? duk_safe_to_string(ctx, 1) : "_blank";
++    char handle[17] = "";
++    int result = ciuki_chrome_script_open_named(priv->htmlc->base_url, address, target, handle);
++    if (result == 1) duk_push_this(ctx);
++    else if (result == 2) ciuki_window_proxy_push(ctx, handle, priv->htmlc->base_url);
++    else duk_push_null(ctx);
+     return 1;
+ %}
+ 
+--- a/netsurf/desktop/browser_window.c
++++ b/netsurf/desktop/browser_window.c
+@@ -4496,6 +4496,17 @@
+ 	/* we require a new window using the target name */
+ 	if (!nsoption_bool(target_blank))
+ 		return bw;
++#ifdef CIUKI_NETSURF
++	/* fx-bc-nw5: every top-level window is a process of its own. The
++	 * frontend looks the name up among them, then opens a new named
++	 * window if none has it (ciuki_chrome_target). */
++	{
++		extern void ciuki_chrome_pending_target(const char *);
++		ciuki_chrome_pending_target(target[0] != '_' ? target : NULL);
++		bw->ciuki_external_target = true;
++		return bw;
++	}
++#endif
+ 
+ 	error = browser_window_create(BW_CREATE_CLONE | BW_CREATE_HISTORY,
+ 				      NULL,
+--- a/netsurf/frontends/framebuffer/fetch.c
++++ b/netsurf/frontends/framebuffer/fetch.c
+@@ -53,6 +53,16 @@
+ 
+ 	if (strcmp(path, "favicon.ico") == 0)
+ 		path = "favicon.png";
++#ifdef CIUKI_NETSURF
++	/* fx-bc-nw5: Internet Options colours, fonts, accessibility and link
++	 * underlining as the user style sheet (chrome.c, a data: URL). */
++	if (strcmp(path, "user.css") == 0) {
++		extern nsurl *ciuki_chrome_user_css(void);
++		url = ciuki_chrome_user_css();
++		if (url != NULL)
++			return url;
++	}
++#endif
+ 
+ 	netsurf_path_to_nsurl(filepath_sfind(respaths, buf, path), &url);
+ 

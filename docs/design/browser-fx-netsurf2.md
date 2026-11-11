@@ -64,6 +64,9 @@ unlinks the record before navigation and retains URL, referrer and POST data.
 The original window remains on its document. Launch failure removes staging.
 Window.open returns null: a native process window has no in-process WindowProxy;
 named-window reuse and cross-window scripting are outside this directive.
+(Superseded by fx-bc-nw5: named targets reach other window processes through
+a profile window registry and `window.open` returns a cross-process proxy;
+see [fx-bc-nw5](../validation/fx-bc-nw5.md).)
 
 Bookmark transactions reload the latest hotlist before adding an entry;
 upstream automatic hotlist saves remain disabled by a null save path. History

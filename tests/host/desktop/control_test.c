@@ -808,6 +808,81 @@ static void internet_page(void)
     assert(internet_allowed(&internet_saved,"workstation",INTERNET_FORM));
     cp_detach(&a);puts("PASS G26 Internet Properties: page/catalog, home/proxy/cache Apply, invalid values preserve saved settings");
 }
+/* fx-bc-nw5: the remaining IE 5 Internet Options: Use Default/Blank, Colors,
+ * Fonts, Languages, Accessibility, Security Reset levels and Logon, LAN
+ * Settings (Secure proxy, Exceptions), the Advanced tab, their storage and
+ * the helpers the browser applies. */
+static void internet_nw5_page(const char *renders)
+{
+    /* Helpers first: Accept-Language, exceptions, zone levels, logon. */
+    struct cp_internet_options o;internet_defaults(&o);char header[200];
+    assert(internet_accept_language(&o,header,sizeof(header))==-1);
+    strcpy(o.languages,"it-IT,en-US");assert(!internet_accept_language(&o,header,sizeof(header)) && !strcmp(header,"it-IT,en-US;q=0.5"));
+    strcpy(o.languages,"it,en-us,de");assert(!internet_accept_language(&o,header,sizeof(header)) && !strcmp(header,"it,en-us;q=0.7,de;q=0.3"));
+    strcpy(o.languages,"it IT");assert(!internet_valid(&o));strcpy(o.languages,"");
+    strcpy(o.proxy_exceptions,"*.intranet.example;192.168.*;<local>");
+    assert(internet_proxy_exception(&o,"wiki.intranet.example") && internet_proxy_exception(&o,"192.168.1.5") && internet_proxy_exception(&o,"printer"));
+    assert(!internet_proxy_exception(&o,"intranet.example.com") && !internet_proxy_exception(&o,"www.example.com"));
+    strcpy(o.proxy_exceptions,"bad|entry");assert(!internet_valid(&o));o.proxy_exceptions[0]=0;
+    internet_zone_level(&o,0,INTERNET_LEVEL_HIGH);assert(!o.scripts[0] && !o.cookies[0] && !o.downloads[0] && o.forms[0] && o.logon[0]);
+    internet_zone_level(&o,0,INTERNET_LEVEL_MEDIUM);assert(o.scripts[0] && o.cookies[0] && o.downloads[0]);
+    o.logon[0]=0;assert(!internet_logon_allowed(&o,"www.example.com") && internet_logon_allowed(&o,"intranet"));
+    o.text_color=0x1000000;assert(!internet_valid(&o));
+    /* The applet. */
+    attach(CP_INTERNET);a.host.internet_load=internet_read;a.host.internet_save=internet_write;cp_open(&a,CP_INTERNET);
+    unsigned saves_before=internet_saves;
+    assert(du_get(&u,1727) && du_get(&u,1728) && du_get(&u,1729) && du_get(&u,1732) && du_get(&u,1726));
+    at_click_widget(&u,1728);assert(!strcmp(du_get(&u,1700)->text,"about:blank"));
+    at_click_widget(&u,1727);assert(!strcmp(du_get(&u,1700)->text,"about:welcome"));
+    du_render(&u);at_save(renders,"internet-general",&u);
+    /* Colors: invalid text keeps the dialog open; OK keeps the values pending. */
+    at_click_widget(&u,1729);assert(u.dialog.id==1810);
+    u.dialog.items[4].value=0;du_set_text(&u.dialog.items[6],"blue");
+    assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1 && strstr(u.dialog.items[16].text,"#rrggbb"));
+    du_set_text(&u.dialog.items[6],"#202020");u.dialog.items[5].value=1;du_set_text(&u.dialog.items[10],"#ff8000");
+    du_render(&u);at_save(renders,"internet-colors",&u);
+    assert(!u.dialog.accept(&u,0,u.dialog.accept_ctx));du_dialog_close(&u);
+    assert(!a.internet.windows_colors && a.internet.text_color==0x202020 && a.internet.use_hover && a.internet.hover_color==0xff8000);
+    at_click_widget(&u,1730);assert(u.dialog.id==1811);u.dialog.items[5].value=1;u.dialog.items[7].value=3;
+    assert(!u.dialog.accept(&u,0,u.dialog.accept_ctx));du_dialog_close(&u);assert(a.internet.font_family==1 && a.internet.font_size==3);
+    at_click_widget(&u,1731);assert(u.dialog.id==1812);du_set_text(&u.dialog.items[5],"it_IT");
+    assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1);du_set_text(&u.dialog.items[5],"it-IT, en-US");
+    du_render(&u);at_save(renders,"internet-languages",&u);
+    assert(!u.dialog.accept(&u,0,u.dialog.accept_ctx));du_dialog_close(&u);assert(!strcmp(a.internet.languages,"it-IT,en-US"));
+    at_click_widget(&u,1732);assert(u.dialog.id==1813);u.dialog.items[4].value=1;u.dialog.items[7].value=1;
+    assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1);du_set_text(&u.dialog.items[8],"/Documents/my.css");
+    du_render(&u);at_save(renders,"internet-accessibility",&u);
+    assert(!u.dialog.accept(&u,0,u.dialog.accept_ctx));du_dialog_close(&u);
+    assert(a.internet.ignore_colors && !strcmp(a.internet.user_css,"/Documents/my.css"));
+    at_click_widget(&u,1704);assert(internet_saves==saves_before+1 && internet_saved.font_size==3 && !strcmp(internet_saved.languages,"it-IT,en-US") && internet_saved.ignore_colors);
+    /* Security: Reset a zone to High, and Anonymous logon for the Internet. */
+    at_click_widget(&u,1722);at_click_widget(&u,1750);assert(u.dialog.sheet);
+    u.dialog.items[26].value=3;u.dialog.items[27].value=0;
+    struct du_event reset={.type=DU_EV_ACTIVATE,.id=1820};u.dialog.changed(&u,&reset,u.dialog.sheet_ctx);
+    assert(!u.dialog.items[4+3*3].value && !u.dialog.items[6+3*3].value && u.dialog.items[21+3].value);
+    u.dialog.items[21].value=0;
+    du_render(&u);at_save(renders,"internet-security-level",&u);
+    assert(!u.dialog.accept(&u,0,u.dialog.accept_ctx));du_dialog_close(&u);
+    assert(!a.internet.scripts[3] && !du_get(&u,1712)->value && !a.internet.logon[0]);
+    at_click_widget(&u,1704);assert(!internet_saved.scripts[3] && !internet_saved.cookies[3] && !internet_saved.logon[0] && internet_saved.logon[1]);
+    /* Connections > LAN Settings. */
+    at_click_widget(&u,1723);at_click_widget(&u,1733);assert(u.dialog.id==1814);
+    u.dialog.items[4].value=0;du_set_text(&u.dialog.items[5],"secure.example");du_set_text(&u.dialog.items[6],"99999");
+    assert(u.dialog.accept(&u,0,u.dialog.accept_ctx)==1);du_set_text(&u.dialog.items[6],"8443");
+    du_set_text(&u.dialog.items[7],"*.intranet.example;<local>");
+    du_render(&u);at_save(renders,"internet-lan",&u);
+    assert(!u.dialog.accept(&u,0,u.dialog.accept_ctx));du_dialog_close(&u);
+    at_click_widget(&u,1704);assert(!internet_saved.same_proxy && !strcmp(internet_saved.secure_proxy,"secure.example") && internet_saved.secure_port==8443);
+    assert(!strcmp(internet_saved.proxy_exceptions,"*.intranet.example;<local>"));
+    /* Advanced tab. */
+    at_click_widget(&u,1726);assert(a.internet_tab==9 && du_get(&u,1734));
+    du_get(&u,1734)->value=0;du_get(&u,1736)->value=1;du_get(&u,1738)->value=2;
+    du_render(&u);at_save(renders,"internet-advanced",&u);
+    at_click_widget(&u,1704);assert(!internet_saved.show_pictures && internet_saved.print_backgrounds && internet_saved.underline_links==INTERNET_UNDERLINE_HOVER);
+    at_click_widget(&u,1720);assert(a.internet_tab==0);
+    cp_detach(&a);
+    puts("PASS fx-bc-nw5 Internet Options: Use Default/Blank, Colors, Fonts, Languages, Accessibility, Security Reset and Logon, LAN Settings, Advanced, storage, Accept-Language, exceptions");
+}
 static void failed_snapshot_reads(void)
 {
     static struct ciuki_settings prior,parsed;
@@ -979,6 +1054,7 @@ static void notifications_page(void)
 int main(int argc, char **argv)
 {
     if(argc==2 && !strcmp(argv[1],"--internet-only")) { setvbuf(stdout,NULL,_IONBF,0);internet_page();return 0; }
+    if(argc>=2 && !strcmp(argv[1],"--internet-nw5")) { setvbuf(stdout,NULL,_IONBF,0);internet_nw5_page(argc==3?argv[2]:NULL);return 0; }
     multimedia_codecs();
     users_controls();
     accounts_controls();   /* sec-user-04 */

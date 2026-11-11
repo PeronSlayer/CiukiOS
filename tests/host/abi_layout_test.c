@@ -3930,6 +3930,8 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DUN_VPN", CIUKI_DUN_VPN, 16u},
     {"constant.CIUKI_DUN_CABLE_GUEST", CIUKI_DUN_CABLE_GUEST, 32u},
     {"constant.CIUKI_DUN_CABLE_HOST", CIUKI_DUN_CABLE_HOST, 64u},
+    {"constant.CIUKI_DUN_ANSWER", CIUKI_DUN_ANSWER, 128u},
+    {"constant.CIUKI_DUN_CALLER", CIUKI_DUN_CALLER, 256u},
     {"sizeof.ciuki_dialup", sizeof(struct ciuki_dialup), 380u},
     {"alignof.ciuki_dialup", _Alignof(struct ciuki_dialup), 4u},
     {"offsetof.ciuki_dialup.version", __builtin_offsetof(struct ciuki_dialup, version), 0u},

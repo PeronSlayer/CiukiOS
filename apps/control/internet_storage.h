@@ -15,7 +15,7 @@ static __attribute__((unused,noinline)) int internet_load_file(const char *path,
     struct cp_internet_options *parsed=calloc(1,sizeof(*parsed));if(!parsed) { fclose(f);return -1; }internet_defaults(parsed);
     char line[1024];unsigned count=0;int bad=0;
     while(fgets(line,sizeof(line),f)) {
-        size_t n=strlen(line);if(++count>64 || !n || (line[n-1]!='\n' && !feof(f))) { bad=1;break; }
+        size_t n=strlen(line);if(++count>128 || !n || (line[n-1]!='\n' && !feof(f))) { bad=1;break; }
         while(n && (line[n-1]=='\n' || line[n-1]=='\r'))line[--n]=0;
         if(!n || line[0]=='#')continue;
         char *value=strchr(line,'=');if(!value) { bad=1;break; }*value++=0;
@@ -42,6 +42,37 @@ static __attribute__((unused,noinline)) int internet_load_file(const char *path,
         else if(!strcmp(line,"ratings")) {
             if(strlen(value)!=4) { bad=1;break; }
             for(unsigned i=0;i<4;i++)if(value[i]<'0' || value[i]>'4')bad=1;else parsed->ratings[i]=(unsigned)(value[i]-'0');
+        }
+        /* fx-bc-nw5: the remaining IE 5 options. Older files lack them and
+         * keep internet_defaults(); unknown keys stay an error. */
+        else if(!strcmp(line,"languages") || !strcmp(line,"user_css") || !strcmp(line,"secure_proxy") || !strcmp(line,"proxy_exceptions")) {
+            char *dest=!strcmp(line,"languages")?parsed->languages:!strcmp(line,"user_css")?parsed->user_css:!strcmp(line,"secure_proxy")?parsed->secure_proxy:parsed->proxy_exceptions;
+            size_t cap=!strcmp(line,"languages")?sizeof(parsed->languages):!strcmp(line,"user_css")?sizeof(parsed->user_css):!strcmp(line,"secure_proxy")?sizeof(parsed->secure_proxy):sizeof(parsed->proxy_exceptions);
+            if(strlen(value)>=cap) { bad=1;break; }strcpy(dest,value);
+        }
+        else if(!strcmp(line,"logon")) {
+            if(strlen(value)!=4) { bad=1;break; }
+            for(unsigned i=0;i<4;i++)if(value[i]!='0' && value[i]!='1')bad=1;else parsed->logon[i]=(unsigned)(value[i]-'0');
+        }
+        else if(!strcmp(line,"text_color") || !strcmp(line,"background_color") || !strcmp(line,"link_color") || !strcmp(line,"visited_color") || !strcmp(line,"hover_color")) {
+            char *end;unsigned long rgb=strtoul(value,&end,16);
+            if(strlen(value)!=6 || *end || rgb>0xffffff) { bad=1;break; }
+            unsigned *dest=!strcmp(line,"text_color")?&parsed->text_color:!strcmp(line,"background_color")?&parsed->background_color:
+                           !strcmp(line,"link_color")?&parsed->link_color:!strcmp(line,"visited_color")?&parsed->visited_color:&parsed->hover_color;
+            *dest=(unsigned)rgb;
+        }
+        else if(!strcmp(line,"windows_colors") || !strcmp(line,"use_hover") || !strcmp(line,"ignore_colors") || !strcmp(line,"ignore_font_styles") ||
+                !strcmp(line,"ignore_font_sizes") || !strcmp(line,"font_family") || !strcmp(line,"font_size") || !strcmp(line,"secure_port") ||
+                !strcmp(line,"same_proxy") || !strcmp(line,"show_pictures") || !strcmp(line,"play_animations") || !strcmp(line,"print_backgrounds") ||
+                !strcmp(line,"underline_links") || !strcmp(line,"address_search")) {
+            static const char *const keys[]={"windows_colors","use_hover","ignore_colors","ignore_font_styles","ignore_font_sizes","font_family","font_size",
+                "secure_port","same_proxy","show_pictures","play_animations","print_backgrounds","underline_links","address_search"};
+            unsigned *fields[]={&parsed->windows_colors,&parsed->use_hover,&parsed->ignore_colors,&parsed->ignore_font_styles,&parsed->ignore_font_sizes,
+                &parsed->font_family,&parsed->font_size,&parsed->secure_port,&parsed->same_proxy,&parsed->show_pictures,&parsed->play_animations,
+                &parsed->print_backgrounds,&parsed->underline_links,&parsed->address_search};
+            char *end;unsigned long number=strtoul(value,&end,10);
+            if(!*value || *end || number>65535) { bad=1;break; }
+            for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++)if(!strcmp(line,keys[i]))*fields[i]=(unsigned)number;
         }
         else if(!strcmp(line,"port") || !strcmp(line,"cache_mb") || !strcmp(line,"history_days") || !strcmp(line,"bypass_local") || !strcmp(line,"advisor") || !strcmp(line,"unrated")) {
             char *end;unsigned long number=strtoul(value,&end,10);
@@ -71,6 +102,15 @@ static inline int internet_save_file(const char *path,const struct cp_internet_o
         added=snprintf(data+n,16384-(size_t)n,"rating_path%u=%s\nrating_settings%u=%s\n",i,o->rating_paths[i],i,o->rating_settings[i]);
         if(added<0 || (size_t)added>=16384-(size_t)n) { free(data);errno=EFBIG;return -1; }n+=added;
     }
+    added=snprintf(data+n,16384-(size_t)n,"languages=%s\nlogon=%u%u%u%u\nwindows_colors=%u\ntext_color=%06x\nbackground_color=%06x\nlink_color=%06x\n"
+        "visited_color=%06x\nhover_color=%06x\nuse_hover=%u\nignore_colors=%u\nignore_font_styles=%u\nignore_font_sizes=%u\nuser_css=%s\n"
+        "font_family=%u\nfont_size=%u\nsecure_proxy=%s\nsecure_port=%u\nsame_proxy=%u\nproxy_exceptions=%s\nshow_pictures=%u\n"
+        "play_animations=%u\nprint_backgrounds=%u\nunderline_links=%u\naddress_search=%u\n",
+        o->languages,o->logon[0],o->logon[1],o->logon[2],o->logon[3],o->windows_colors,o->text_color,o->background_color,o->link_color,
+        o->visited_color,o->hover_color,o->use_hover,o->ignore_colors,o->ignore_font_styles,o->ignore_font_sizes,o->user_css,
+        o->font_family,o->font_size,o->secure_proxy,o->secure_port,o->same_proxy,o->proxy_exceptions,o->show_pictures,
+        o->play_animations,o->print_backgrounds,o->underline_links,o->address_search);
+    if(added<0 || (size_t)added>=16384-(size_t)n) { free(data);errno=EFBIG;return -1; }n+=added;
     int fd=mkstemp(temporary);if(fd<0) { free(data);return -1; }
     int error=0;size_t used=0;
     while(used<(size_t)n) { ssize_t wrote=write(fd,data+used,(size_t)n-used);if(wrote<0 && errno==EINTR)continue;if(wrote<=0) { error=wrote<0?errno:EIO;break; }used+=(size_t)wrote; }

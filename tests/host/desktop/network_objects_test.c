@@ -291,7 +291,11 @@ static void connection_tests(const char *frames,const char *directory)
     assert(!fn_name_valid("../oops") && !fn_name_valid("NUL.") && !fn_phone_valid("555\rATH") && !fn_baud_valid(99999));
     memset(&app,0,sizeof(app));du_init(&ui,pixels,600,430);app.launch=launch;fn_attach(&app,&ui,1,directory);wait_job();assert(!app.count);
     click(FN_NEW);du_set_text(du_get(&ui,FN_NAME),"Modem");du_set_text(du_get(&ui,FN_PHONE),"5551234");du_set_text(du_get(&ui,FN_PORT),"3");frame(frames,"dialup-properties");click(FN_SAVE);wait_job();assert(app.count==1 && !app.editing);
-    frame(frames,"dialup-folder");click(FN_OPEN);assert(app.editing && app.config_page==1);
+    frame(frames,"dialup-folder");
+    /* fx-bc-nw5: Connections > Dial-Up Server opens the server window. */
+    click(FN_SERVER);assert(!strcmp(launched_program,"dcc") && !strcmp(launched_path,"--dial-up-server") && desk_files_network_launch(launched_program,launched_path));
+    assert(!desk_files_network_launch("dcc","--other") && !desk_files_network_launch("dcc",""));
+    click(FN_OPEN);assert(app.editing && app.config_page==1);
     du_set_text(du_get(&ui,FN_USER),"tester");du_set_text(du_get(&ui,FN_DOMAIN),"OFFICE");
     struct du_event key={.type=DU_EV_KEY,.id=FN_PASSWORD};for(const char *ch="secret";*ch;ch++) { key.ch=(unsigned char)*ch;fn_event(&ui,&key,&app); }
     assert(!strcmp(app.desired.password,"secret") && !du_get(&ui,FN_PASSWORD)->text[0]);frame(frames,"dialup-server-types");

@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""fx-bc-nw5: Dial-Up Server, two processes with the production serial
+Dial-Up slot over a virtual telephone line (tests/host/lwip/dunserver_test.c).
+Run sequentially with nice -n 19."""
+# SPDX-License-Identifier: MIT
+from pathlib import Path
+import os, runpy, subprocess
+ROOT = Path(__file__).resolve().parents[3]
+r = runpy.run_path(str(ROOT / 'src/kernel/net/lwip/build.py'))
+source = r['source']()
+out = ROOT / 'build/host/dunserver'
+out.mkdir(parents=True, exist_ok=True)
+flags = ['clang', '-std=c17', '-D_DEFAULT_SOURCE', '-DLWIP_HOST', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+         '-Wno-unused-parameter', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-pthread',
+         *r['includes'](source), '-I' + str(ROOT / 'src/kernel/include'),
+         '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include')]
+port = ROOT / 'src/kernel/net/lwip'
+files = [source / 'src' / n for n in r['SOURCES']] + [port / 'sys_arch.c', port / 'dialup.c', port / 'pptp.c', port / 'ppp_libc.c']
+objects = []
+for i, p in enumerate(files + [ROOT / 'tests/host/lwip/dcc_cable.c', ROOT / 'tests/host/lwip/dunserver_test.c']):
+    obj = out / f'{i}.o'
+    extra = ['-ffunction-sections', '-fdata-sections'] + ([] if p in files else ['-D_POSIX_C_SOURCE=200809L'])
+    subprocess.run([*flags, *extra, '-c', str(p), '-o', str(obj)], check=True)
+    objects.append(obj)
+subprocess.run([*flags, *map(str, objects), '-Wl,--gc-sections', '-lcrypto', '-o', str(out / 'test')], check=True)
+for scenario in ('good', 'encrypted', 'refused'):
+    subprocess.run([out / 'test', scenario], check=True, timeout=180, env=os.environ)

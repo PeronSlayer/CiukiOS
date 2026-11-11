@@ -44,10 +44,18 @@ void ciuki_netsurf_log_record(const char *line) { printf("netsurf_log: %s",line)
 int __real_getentropy(void *,size_t);
 int __wrap_getentropy(void *p,size_t n)
 { if(!strcmp(mode,"entropy")){errno=ENOSYS;return -1;}return __real_getentropy(p,n); }
+static unsigned challenge_headers,final_headers,cookie_headers,head_events;
 static bool callback(void *ctx,enum ciuki_http_event e,const void *data,size_t n)
 {
     (void)ctx;(void)data;
-    if(e==CIUKI_HTTP_HEADER){headers++;if(cancel)return false;}
+    if(e==CIUKI_HTTP_HEADER){
+        headers++;
+        if(n>12 && !strncmp(data,"X-Challenge:",12))challenge_headers++;
+        if(n>8 && !strncmp(data,"X-Final:",8))final_headers++;
+        if(n>11 && !strncmp(data,"Set-Cookie:",11))cookie_headers++;
+        if(cancel)return false;
+    }
+    if(e==CIUKI_HTTP_HEAD)head_events++;
     if(e==CIUKI_HTTP_DATA){if(received<sizeof(payload)){size_t take=sizeof(payload)-received;if(take>n)take=n;memcpy(payload+received,data,take);}received+=n;data_events++;}
     return true;
 }
@@ -153,9 +161,47 @@ int main(int argc,char **argv)
     bool secure=!strcmp(mode,"valid")||!strcmp(mode,"expired")||!strcmp(mode,"future")||!strcmp(mode,"wrong")||!strcmp(mode,"self")||!strcmp(mode,"tls10")||!strcmp(mode,"dated")||!strcmp(mode,"entropy")||!strcmp(mode,"numeric")||!strcmp(mode,"fallback-clock")||!strncmp(mode,"tls-",4)||!strcmp(mode,"intermediate")||!strcmp(mode,"missing-intermediate")||!strcmp(mode,"malformed-chain")||!strcmp(mode,"cert-depth")||!strcmp(mode,"cert-buffer");
     struct ciuki_request request={.host=!strcmp(mode,"numeric")?"127.0.0.1":!strcmp(mode,"offline")?"192.0.2.1":"fixture.example",.target=argv[3],.port=(unsigned)atoi(argv[2]),.tls=secure};
     if(!strcmp(mode,"loopback-offline"))request.host="localhost";
-    if(!strcmp(mode,"post"))request.post="dog=Ciuki&step=M2";
+    if(!strcmp(mode,"post") || !strcmp(mode,"auth-digest-post"))request.post="dog=Ciuki&step=M2";
+    /* fx-bc-nw5: origin credentials as NetSurf's urldb returns them. */
+    if(!strcmp(mode,"auth-basic"))request.auth="Aladdin:open sesame";
+    if(!strcmp(mode,"auth-wrong"))request.auth="Aladdin:wrong";
+    if(!strncmp(mode,"auth-digest",11))request.auth="Mufasa:Circle of Life";
+    if(!strncmp(mode,"auth-ntlm",9))request.auth="Domain\\User:Password";
+    if(!strcmp(mode,"auth-language"))request.accept_language="it-IT,en-US;q=0.5";
     cancel=!strcmp(mode,"callback-cancel");
-    struct ciuki_job *job=ciuki_net_job(&request,callback,NULL);assert(job);drive(net,job);
+    struct ciuki_job *job=ciuki_net_job(&request,callback,NULL);assert(job);
+    if(!strncmp(mode,"auth-",5))job->context=job;
+    drive(net,job);
+    if(!strncmp(mode,"auth-",5)){
+        extern unsigned fixture_digest_posts(void);
+        const char *realm=ciuki_net_auth_realm(job);
+        printf("auth mode=%s status=%u requests=%u connections=%u challenge_headers=%u final=%u cookies=%u heads=%u realm=%s error=%s\n",
+            mode,job->http?job->http->status:0,fixture_requests(),fixture_connections(),challenge_headers,final_headers,cookie_headers,head_events,
+            realm?realm:"-",job->error?job->error:"-");
+        if(!strcmp(mode,"auth-basic"))
+            assert(!job->error && job->http->status==200 && received==5 && fixture_requests()==2 && fixture_connections()==1 &&
+                   !challenge_headers && final_headers==1 && cookie_headers==1 && head_events==1);
+        else if(!strcmp(mode,"auth-wrong"))
+            assert(!job->error && job->http->status==401 && fixture_requests()==2 && head_events==1 && ciuki_net_auth_supported(job) &&
+                   !strcmp(realm,"Ciuki intranet"));
+        else if(!strcmp(mode,"auth-digest") || !strcmp(mode,"auth-digest-post"))
+            /* 401 (n1), stale 401 (n2), success: three requests on one connection. */
+            assert(!job->error && job->http->status==200 && received==5 && fixture_requests()==3 && fixture_connections()==1 &&
+                   !challenge_headers && head_events==1 && (strcmp(mode,"auth-digest-post") || fixture_digest_posts()==1));
+        else if(!strcmp(mode,"auth-ntlm"))
+            /* NEGOTIATE and AUTHENTICATE on the connection that got the CHALLENGE. */
+            assert(!job->error && job->http->status==200 && received==5 && fixture_requests()==3 && fixture_connections()==1 &&
+                   !challenge_headers && head_events==1);
+        else if(!strcmp(mode,"auth-ntlm-close"))
+            assert(job->error && strstr(job->error,"NTLM") && fixture_requests()==2);
+        else if(!strcmp(mode,"auth-language"))
+            assert(!job->error && job->http->status==200 && received==5);
+        else if(!strcmp(mode,"auth-none"))
+            assert(!job->error && job->http->status==401 && fixture_requests()==1 && challenge_headers==1 && ciuki_net_auth_supported(job) &&
+                   !strcmp(realm,"fixture.example"));
+        ciuki_net_job_free(job);ciuki_net_destroy(net);usleep(20000);fixture_end();
+        printf("PASS %s\n",mode);return 0;
+    }
     if(!strcmp(mode,"web-http")||!strcmp(mode,"tls-web")||strstr(mode,"response-progress")){
         if(job->error)fprintf(stderr,"unexpected: %s\n",job->error);
         assert(!job->error && job->http->done && received==32768 && payload[0]=='C');

@@ -326,6 +326,7 @@ struct cp_app {
     int regional_saving, regional_accept;
     struct cp_internet_options internet;
     int internet_loaded,internet_tab;
+    unsigned policy_scripts[4];   /* fx-bc-nw5: Security Settings Reset, active scripting per zone */
     struct pics_service *rating_service;
     struct pics_policy rating_policy;
     unsigned rating_slot,rating_category,rating_value;

@@ -75,7 +75,7 @@ static unsigned local_addresses(struct link *out)
     /* The serial slot only (never the tunnel slot): a connected DCC session. */
     struct ciuki_dialup d={.version=CIUKI_DUN_VERSION,.size=sizeof(d)};
     if (n<INTERFACES && !ciuki_dialup_control(CIUKI_DUN_GET,&d) && !(d.flags&CIUKI_DUN_VPN) &&
-        cable_link(d.state==CIUKI_DUN_CONNECTED && (d.flags&(CIUKI_DUN_CABLE_HOST|CIUKI_DUN_CABLE_GUEST)),d.address,d.peer,&out[n])) n++;
+        cable_link(d.state==CIUKI_DUN_CONNECTED && (d.flags&(CIUKI_DUN_CABLE_HOST|CIUKI_DUN_CABLE_GUEST|CIUKI_DUN_ANSWER)),d.address,d.peer,&out[n])) n++;
     return n;
 #else
     out[0]=(struct link){.address=inet_addr("127.0.0.1"),.mask=inet_addr("255.0.0.0"),.broadcast=inet_addr("127.255.255.255")};return 1;

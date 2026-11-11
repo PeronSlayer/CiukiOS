@@ -32,6 +32,9 @@ unsigned ciuki_tls_certificates(struct ciuki_tls *t,const unsigned char **d,cons
 void ciuki_net_failure(struct ciuki_job *j,const char *s) { j->error=s;j->finished=1; }
 void ciuki_net_record(struct ciuki_job *j,enum ciuki_fetch_stage s) { (void)j;(void)s; }
 void ciuki_net_poll(struct ciuki_net *n) { (void)n; }
+/* fx-bc-nw5: origin authentication accessors of net.c (unused by these pages). */
+bool ciuki_net_auth_supported(const struct ciuki_job *j) { (void)j;return false; }
+const char *ciuki_net_auth_realm(const struct ciuki_job *j) { (void)j;return NULL; }
 void ciuki_chrome_proxy_prompt(const char *h,unsigned p) { (void)h;(void)p;assert(0); }
 const struct cp_internet_options *ciuki_chrome_internet(void) { return &options; }
 const char *nsurl_access(const nsurl *u) { (void)u;return url; }

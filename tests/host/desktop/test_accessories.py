@@ -107,6 +107,8 @@ TESTS = {
     "keymap": [],
     # fx-net-scope: Direct Cable Connection; node status is checked against the production netshare responder.
     "dcc": [ACC + "dcc_model.c", ACC + "dcc_view.c", "apps/netshare/browser.c", "apps/netshare/config.c", "apps/netshare/secrets.c", "apps/netshare/auth.c"],
+    # fx-bc-nw5: the Dial-Up Server window over a model of the kernel answer slot.
+    "dunsrv": [ACC + "dunsrv_model.c", ACC + "dunsrv_view.c"],
 }
 # Renders of the current libdeskui look (f2-31 toolkit plus the paint hook), from
 # fixed data in the *_test.c programs. The toolkit restyle (wt/ui-look) changes
@@ -135,6 +137,11 @@ RENDERS = {
     "dcc-parallel.xrgb": "PIN-FROM-FIRST-RUN",
     "dcc-guest-connected.xrgb": "PIN-FROM-FIRST-RUN",
     "dcc-host-waiting.xrgb": "PIN-FROM-FIRST-RUN",
+    "dunsrv-idle.xrgb": "PIN-FROM-FIRST-RUN",
+    "dunsrv-password.xrgb": "PIN-FROM-FIRST-RUN",
+    "dunsrv-server-type.xrgb": "PIN-FROM-FIRST-RUN",
+    "dunsrv-connected.xrgb": "PIN-FROM-FIRST-RUN",
+    "dunsrv-admin.xrgb": "PIN-FROM-FIRST-RUN",
     "mixer-default.xrgb": "6ba728654f04da22a56ee6e47e359f187b0e8bce42b5db9b1e3b76c8bcdba843",
     "mixer-muted.xrgb": "63ebffa34e274405a359a7b03ebd46c41f319498c78ee888eba61b32518717b5",
     "recorder-recording.xrgb": "24e42234e9e69c4663a791363e3df821688202c61c16dee85a0d69c5b8ee2cbe",
@@ -314,6 +321,7 @@ class AccessoriesTests(unittest.TestCase):
     def test_charmap(self): self.check_renders(self.run_native("charmap"))
     def test_keymap_and_recent(self): self.run_native("keymap")
     def test_dcc(self): self.check_renders(self.run_native("dcc"))
+    def test_dunsrv(self): self.check_renders(self.run_native("dunsrv"))   # fx-bc-nw5: Dial-Up Server
 
     def test_renders_are_deterministic(self):
         self.assertEqual(self.run_native("calc"), self.run_native("calc"))

@@ -66,6 +66,51 @@ class BrowserGaps(unittest.TestCase):
         self.assertNotIn('QWxhZGRpbjpvcGVuIHNlc2FtZQ', result.stderr)
         print(result.stdout, end='')
 
+    def test_named_windows_across_processes(self):
+        """fx-bc-nw5: target names and window.open(url, name) reach a browser
+        window of another process through the profile's window registry; the
+        returned WindowProxy acts on it (old code: a new window every time
+        and window.open returned null)."""
+        source = BASE / 'source/netsurf'
+        objects = [p for p in sorted((source / 'build/Linux-framebuffer').glob('*.o'))
+                   if p.name != 'frontends_framebuffer_ciuki_chrome.o']
+        binary = OUT / 'browser-named-windows'
+        subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-D_DEFAULT_SOURCE', '-DCIUKI_HOST',
+            '-DCIUKI_NETSURF', '-Dnsframebuffer', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+            '-I' + str(ROOT), '-I' + str(BASE / 'native-headers'), '-I' + str(BASE / 'prefix/include'),
+            '-I' + str(source), '-I' + str(source / 'include'), '-I' + str(source / 'frontends'),
+            '-I' + str(source / 'content/handlers'), '-I' + str(source / 'frontends/framebuffer/ciuki'),
+            '-include', str(ROOT / 'sdk/netsurf/port/host_network.h'),
+            str(ROOT / 'tests/host/netsurf/nw5_windows_test.c'), *map(str, objects),
+            '-L' + str(BASE / 'prefix/lib'), '-Wl,--start-group',
+            *[str(p) for p in sorted((BASE / 'prefix/lib').glob('*.a')) if p.name != 'libnsfb.a'],
+            '-Wl,--end-group', '-Wl,--whole-archive', '-lnsfb', '-Wl,--no-whole-archive', '-ldeskui', '-lm', '-pthread',
+            '-Wl,--wrap=main,--wrap=nsfb_event,--wrap=du3_request', '-o', str(binary)], check=True)
+        page = OUT / 'named-windows.html'
+        button = '<button id="{0}" type="button" style="display:block;width:200px;height:24px">{0}</button>'
+        page.write_text('<!doctype html><title>Named windows</title>'
+            '<form method="post" action="https://target.example/form"><input name="dog" value="Ciuki"></form>'
+            + ''.join(button.format(n) for n in ('use_reports', 'peek_reports', 'check_closed', 'open_script', 'rename', 'counter')) +
+            '<script>var keep=null;'
+            'function use_reports(){var w=window.open("https://target.example/x","reports");'
+            'var s=(w&&!w.closed)?"proxy":"null";s+=" "+w.name;w.location="https://target.example/y";w.focus();w.close();'
+            'keep=w;window.name=s+(w.closed?" closed":" open");}'
+            'function peek_reports(){var w=window.open("","reports");window.name="peek "+w.name;}'
+            'function check_closed(){window.name="closed "+keep.closed;}'
+            'function open_script(){var t=window.open("/tool.html","tool");window.name=t?"script window":"null";}'
+            'function rename(){window.name="renamed";}'
+            'var clicks=0;function counter(){clicks++;window.name="clicks "+clicks;}'
+            'var ids=["use_reports","peek_reports","check_closed","open_script","rename","counter"];'
+            'for(var i=0;i<ids.length;i++)document.getElementById(ids[i].replace("_","-")).onclick=window[ids[i]];</script>')
+        html = page.read_text().replace('id="use_reports"', 'id="use-reports"').replace('id="peek_reports"', 'id="peek-reports"')
+        html = html.replace('id="check_closed"', 'id="check-closed"').replace('id="open_script"', 'id="open-script"')
+        page.write_text(html)
+        with tempfile.TemporaryDirectory(dir=OUT) as profile:
+            result = self.browser(page.as_uri(), '--ciuki-profile=' + profile, binary=binary)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS fx-bc-nw5 named windows', result.stdout)
+        print(result.stdout, end='')
+
     def test_print_media_full_document(self):
         page = OUT / 'long-print.html'
         (OUT / 'print-only.css').write_text('.sheet{border-left:8px solid #00ff00}')

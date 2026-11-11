@@ -21,7 +21,9 @@ enum { FN_QUERY=2100,FN_SEARCH,FN_STOP,FN_LIST,FN_OPEN,FN_NEW,FN_EDIT,FN_DELETE,
        FN_NAME,FN_PHONE,FN_PORT,FN_BAUD,FN_SAVE,FN_BACK,FN_STATUS,FN_CONFIRM,
        FN_CONFIG_TABS,FN_USER,FN_DOMAIN,FN_PASSWORD,FN_REMEMBER,FN_AUTH,FN_FLOW,FN_IP,FN_DNS1,FN_DNS2,FN_PEER_DNS,FN_GATEWAY,FN_VJ,FN_DISCONNECT,FN_CONNECT_SAVE,
        /* fx-net-scope: Microsoft VPN Adapter device and data encryption. */
-       FN_VPN,FN_ENCRYPT };
+       FN_VPN,FN_ENCRYPT,
+       /* fx-bc-nw5: Connections > Dial-Up Server. */
+       FN_SERVER };
 /* COM port 0 selects the Microsoft VPN Adapter (PPTP, the kernel tunnel
  * slot): the telephone number is the server's host name or IP address. */
 #define FN_VPN_PORT 0u
@@ -486,8 +488,10 @@ static void fn_build(struct fn_objects *a)
         fn_add(a,DU_BUTTON,FN_EDIT,198,282,120,26,_("&Properties..."))->disabled=!a->count || busy;
         fn_add(a,DU_BUTTON,FN_DELETE,330,282,120,26,_("&Delete"))->disabled=!a->count || busy;
         fn_add(a,DU_BUTTON,FN_OPEN,462,282,122,26,_("&Connect"))->disabled=!a->count || busy;
-        fn_add(a,DU_BUTTON,FN_DISCONNECT,16,330,170,26,_("&Disconnect"))->disabled=!busy;
-        fn_add(a,DU_LABEL,2197,198,328,386,42,busy?_("Closing this folder keeps the connection active."):_("PPP connections use the native TCP/IP network."));
+        fn_add(a,DU_BUTTON,FN_DISCONNECT,16,322,170,26,_("&Disconnect"))->disabled=!busy;
+        /* Windows 98: Connections > Dial-Up Server (the dcc program's window). */
+        fn_add(a,DU_BUTTON,FN_SERVER,198,322,170,26,_("Dial-Up &Server..."))->disabled=!a->launch;
+        fn_add(a,DU_LABEL,2197,16,354,568,20,busy?_("Closing this folder keeps the connection active."):_("PPP connections use the native TCP/IP network."));
     }
     char shown[sizeof(a->status)];snprintf(shown,sizeof(shown),"%s",a->status);
     size_t length=strlen(shown);
@@ -573,6 +577,11 @@ static void fn_event(struct du_ui *u,const struct du_event *e,void *v)
     if(e->id==FN_CONFIG_TABS && e->type==DU_EV_SELECT && a->editing) { if(fn_capture(a) && e->index>=0 && e->index<3) { a->config_page=e->index;fn_build(a); }return; }
     if (e->type!=DU_EV_ACTIVATE && e->type!=DU_EV_OPEN) return;
     if(e->id==FN_DISCONNECT) { if(a->call)__atomic_store_n(&a->call->stop,1,__ATOMIC_RELEASE);return; }
+    if(e->id==FN_SERVER && a->dialup) {
+        int r=a->launch?a->launch(a->host,"dcc","--dial-up-server"):-ENOSYS;
+        if(r) { snprintf(a->status,sizeof(a->status),_("The Dial-Up Server could not be opened: %s"),ciuki_strerror(r<0?-r:r));du_set_text(du_get(u,FN_STATUS),a->status); }
+        return;
+    }
     if (e->id==FN_SEARCH) {
         const char *s=du_get(u,FN_QUERY)->text;size_t n=strlen(s);
         if (n>=sizeof(a->query)) { du_set_text(du_get(u,FN_STATUS),_("Enter up to 63 characters."));return; }

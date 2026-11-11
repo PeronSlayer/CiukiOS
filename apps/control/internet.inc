@@ -1,6 +1,13 @@
 /* Internet Properties: General, History, Security, Connections and Programs. */
 enum { I_HOME=1700,I_PROXY,I_PORT,I_CACHE,I_APPLY,I_DAYS,I_CLEAR,I_TRUSTED,I_RESTRICTED,
-       I_SCRIPT0,I_SCRIPT1,I_SCRIPT2,I_SCRIPT3,I_USER,I_PASSWORD,I_BYPASS,I_DEFAULT,I_PROGRAMS,I_SEARCH,I_POLICY=1750,I_BLOCKED,I_ADVISOR,I_TAB0=1720 };
+       I_SCRIPT0,I_SCRIPT1,I_SCRIPT2,I_SCRIPT3,I_USER,I_PASSWORD,I_BYPASS,I_DEFAULT,I_PROGRAMS,I_SEARCH,I_POLICY=1750,I_BLOCKED,I_ADVISOR,I_TAB0=1720,
+       /* fx-bc-nw5: the remaining IE 5 Internet Options. I_TAB0+6 is the
+        * Advanced tab (internet_tab 9: 6..8 are the certificate, Dial-Up
+        * and rating sub-pages). */
+       I_USE_DEFAULT=1727,I_USE_BLANK,I_COLORS,I_FONTS,I_LANGUAGES,I_ACCESSIBILITY,I_LAN,
+       I_PICTURES,I_ANIMATIONS,I_PRINT_BACK,I_ADDRESS_SEARCH,I_UNDERLINE,
+       I_D_COLORS=1810,I_D_FONTS,I_D_LANGUAGES,I_D_ACCESSIBILITY,I_D_LAN,I_D_RESET=1820,I_D_RESET_ZONE,I_D_RESET_LEVEL };
+#define INTERNET_ADVANCED_TAB 9
 static int internet_capture(struct cp_app *a)
 {
     struct cp_internet_options *o=&a->internet;char *end;
@@ -29,8 +36,160 @@ static int internet_capture(struct cp_app *a)
         const char *s=du_get(a->ui,I_BLOCKED)->text;
         if(strlen(s)>=sizeof(o->blocked))return -1;
         strcpy(o->blocked,s);
+    } else if(a->internet_tab==INTERNET_ADVANCED_TAB) {
+        o->show_pictures=!!du_get(a->ui,I_PICTURES)->value;o->play_animations=!!du_get(a->ui,I_ANIMATIONS)->value;
+        o->print_backgrounds=!!du_get(a->ui,I_PRINT_BACK)->value;o->address_search=!!du_get(a->ui,I_ADDRESS_SEARCH)->value;
+        unsigned underline=du_get(a->ui,I_UNDERLINE)->value<0?3u:(unsigned)du_get(a->ui,I_UNDERLINE)->value;if(underline>2)return -1;o->underline_links=underline;
     }
     return internet_valid(o)?0:-1;
+}
+/* fx-bc-nw5: "#rrggbb" for the Colors dialog. */
+static int internet_color_parse(const char *s,unsigned *out)
+{
+    if(s[0]!='#' || strlen(s)!=7)return -1;
+    unsigned v=0;
+    for(unsigned i=1;i<7;i++) {
+        unsigned c=(unsigned char)s[i],d=c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:c>='A'&&c<='F'?c-'A'+10:16;
+        if(d>15)return -1;v=v<<4|d;
+    }
+    *out=v;return 0;
+}
+static void internet_pending(struct cp_app *a) { text(a,C_STATUS,_("Changes are pending. Choose Apply to save.")); }
+/* General > Colors (IE 5): Windows colors or text/background colors, link
+ * colors and the hover color, here as #rrggbb values. */
+static int internet_colors_accept(struct du_ui *ui,int button,void *ctx)
+{
+    if(button==1)return 0;
+    struct cp_app *a=ctx;struct cp_internet_options *o=&a->internet;unsigned v[5];
+    for(unsigned i=0;i<5;i++)if(internet_color_parse(ui->dialog.items[6+i].text,&v[i])) {
+        du_set_text(&ui->dialog.items[16],_("Enter colors as #rrggbb, for example #0000ff."));return 1;
+    }
+    o->windows_colors=!!ui->dialog.items[4].value;o->use_hover=!!ui->dialog.items[5].value;
+    o->text_color=v[0];o->background_color=v[1];o->visited_color=v[2];o->link_color=v[3];o->hover_color=v[4];
+    internet_pending(a);return 0;
+}
+static void internet_colors_open(struct cp_app *a)
+{
+    static const char *buttons[2];buttons[0]="OK";buttons[1]=_("Cancel");
+    du_form_dialog(a->ui,I_D_COLORS,_("Colors"),_("Colors used for pages that do not specify their own."),420,330,buttons,2,1);
+    a->ui->dialog.accept=internet_colors_accept;a->ui->dialog.accept_ctx=a;
+    const struct cp_internet_options *o=&a->internet;
+    du_property_control(a->ui,4,DU_CHECKBOX,1840,(struct du_rect){16,40,380,22},_("Use &Windows colors"))->value=(int)o->windows_colors;
+    du_property_control(a->ui,5,DU_CHECKBOX,1841,(struct du_rect){16,194,380,22},_("Use &hover color"))->value=(int)o->use_hover;
+    const char *labels[]={_("&Text:"),_("&Background:"),_("&Visited links:"),_("&Unvisited links:"),_("Hover:")};
+    unsigned values[]={o->text_color,o->background_color,o->visited_color,o->link_color,o->hover_color};
+    static const int ys[]={70,98,136,164,222};
+    for(unsigned i=0;i<5;i++) {
+        char hex[8];snprintf(hex,sizeof(hex),"#%06x",values[i]);
+        du_property_control(a->ui,11+i,DU_LABEL,1842+(int)i,(struct du_rect){36,ys[i]+2,150,20},labels[i]);
+        du_property_control(a->ui,6+i,DU_EDIT,1847+(int)i,(struct du_rect){190,ys[i],110,22},hex);
+    }
+    du_property_control(a->ui,16,DU_LABEL,1852,(struct du_rect){16,252,388,20},"");
+}
+/* General > Fonts: the proportional font and the text size step. */
+static struct du_item internet_family_items[2],internet_size_items[5],internet_underline_items[3],internet_zone_items[4],internet_level_items[4];
+static int internet_fonts_accept(struct du_ui *ui,int button,void *ctx)
+{
+    if(button==1)return 0;
+    struct cp_app *a=ctx;unsigned family=(unsigned)ui->dialog.items[5].value,size=(unsigned)ui->dialog.items[7].value;
+    if(family>1 || size>4)return 1;
+    a->internet.font_family=family;a->internet.font_size=size;internet_pending(a);return 0;
+}
+static void internet_fonts_open(struct cp_app *a)
+{
+    static const char *buttons[2];buttons[0]="OK";buttons[1]=_("Cancel");
+    internet_family_items[0]=(struct du_item){.text={_("Sans-serif")}};internet_family_items[1]=(struct du_item){.text={_("Serif")}};
+    const char *sizes[]={_("Smallest"),_("Smaller"),_("Medium"),_("Larger"),_("Largest")};
+    for(unsigned i=0;i<5;i++)internet_size_items[i]=(struct du_item){.text={sizes[i]}};
+    du_form_dialog(a->ui,I_D_FONTS,_("Fonts"),_("Fonts used for pages that do not specify their own."),400,210,buttons,2,1);
+    a->ui->dialog.accept=internet_fonts_accept;a->ui->dialog.accept_ctx=a;
+    du_property_control(a->ui,4,DU_LABEL,1853,(struct du_rect){16,46,150,20},_("&Web page font:"));
+    struct du_widget *w=du_property_control(a->ui,5,DU_COMBO,1854,(struct du_rect){170,42,210,24},"");
+    w->items=internet_family_items;w->count=2;w->value=(int)a->internet.font_family<2?a->internet.font_family:0;
+    du_property_control(a->ui,6,DU_LABEL,1855,(struct du_rect){16,82,150,20},_("Text &size:"));
+    w=du_property_control(a->ui,7,DU_COMBO,1856,(struct du_rect){170,78,210,24},"");
+    w->items=internet_size_items;w->count=5;w->value=(int)a->internet.font_size<5?a->internet.font_size:2;
+}
+/* General > Languages: the ordered Accept-Language list. */
+static int internet_languages_accept(struct du_ui *ui,int button,void *ctx)
+{
+    if(button==1)return 0;
+    struct cp_app *a=ctx;const char *list=ui->dialog.items[5].text;
+    char clean[sizeof(a->internet.languages)];size_t n=0;
+    for(const char *p=list;*p;p++)if(*p!=' ') { if(n+1>=sizeof(clean)) { n=sizeof(clean);break; }clean[n++]=*p; }
+    if(n>=sizeof(clean)) { du_set_text(&ui->dialog.items[6],_("The language list is too long."));return 1; }
+    clean[n]=0;
+    if(!internet_language_valid(clean)) { du_set_text(&ui->dialog.items[6],_("Use language tags such as it-IT, en-US or fr, separated by commas."));return 1; }
+    strcpy(a->internet.languages,clean);internet_pending(a);return 0;
+}
+static void internet_languages_open(struct cp_app *a)
+{
+    static const char *buttons[2];buttons[0]="OK";buttons[1]=_("Cancel");
+    du_form_dialog(a->ui,I_D_LANGUAGES,_("Language Preference"),
+        _("Some Web sites offer content in several languages. List the languages you prefer, most preferred first."),460,220,buttons,2,1);
+    a->ui->dialog.accept=internet_languages_accept;a->ui->dialog.accept_ctx=a;
+    du_property_control(a->ui,4,DU_LABEL,1857,(struct du_rect){16,62,428,20},_("&Languages (for example it-IT, en-US):"));
+    du_property_control(a->ui,5,DU_EDIT,1858,(struct du_rect){16,86,428,24},a->internet.languages);
+    du_property_control(a->ui,6,DU_LABEL,1859,(struct du_rect){16,118,428,20},"");
+}
+/* General > Accessibility. */
+static int internet_accessibility_accept(struct du_ui *ui,int button,void *ctx)
+{
+    if(button==1)return 0;
+    /* The options record is ~7 KiB: never a stack copy (4 KiB frames). */
+    struct cp_app *a=ctx;struct cp_internet_options *next=malloc(sizeof(*next));if(!next)return 1;*next=a->internet;
+    next->ignore_colors=!!ui->dialog.items[4].value;next->ignore_font_styles=!!ui->dialog.items[5].value;next->ignore_font_sizes=!!ui->dialog.items[6].value;
+    const char *path=ui->dialog.items[7].value?ui->dialog.items[8].text:"";
+    if(strlen(path)>=sizeof(next->user_css)) { free(next);du_set_text(&ui->dialog.items[9],_("The style sheet path is too long."));return 1; }
+    strcpy(next->user_css,path);
+    if((ui->dialog.items[7].value && !path[0]) || !internet_valid(next)) {
+        free(next);du_set_text(&ui->dialog.items[9],_("Type the style sheet's full path, for example /Documents/my.css."));return 1;
+    }
+    a->internet=*next;free(next);internet_pending(a);return 0;
+}
+static void internet_accessibility_open(struct cp_app *a)
+{
+    static const char *buttons[2];buttons[0]="OK";buttons[1]=_("Cancel");
+    du_form_dialog(a->ui,I_D_ACCESSIBILITY,_("Accessibility"),_("Formatting"),460,300,buttons,2,1);
+    a->ui->dialog.accept=internet_accessibility_accept;a->ui->dialog.accept_ctx=a;
+    const struct cp_internet_options *o=&a->internet;
+    du_property_control(a->ui,4,DU_CHECKBOX,1860,(struct du_rect){16,40,428,22},_("Ignore &colors specified on Web pages"))->value=(int)o->ignore_colors;
+    du_property_control(a->ui,5,DU_CHECKBOX,1861,(struct du_rect){16,66,428,22},_("Ignore &font styles specified on Web pages"))->value=(int)o->ignore_font_styles;
+    du_property_control(a->ui,6,DU_CHECKBOX,1862,(struct du_rect){16,92,428,22},_("Ignore font si&zes specified on Web pages"))->value=(int)o->ignore_font_sizes;
+    du_property_control(a->ui,7,DU_CHECKBOX,1863,(struct du_rect){16,128,428,22},_("Format documents using my &style sheet"))->value=o->user_css[0]!=0;
+    du_property_control(a->ui,8,DU_EDIT,1864,(struct du_rect){36,156,408,24},o->user_css);
+    du_property_control(a->ui,9,DU_LABEL,1865,(struct du_rect){16,190,428,20},"");
+}
+/* Connections > LAN Settings > Advanced: proxy per protocol and Exceptions. */
+static int internet_lan_accept(struct du_ui *ui,int button,void *ctx)
+{
+    if(button==1)return 0;
+    struct cp_app *a=ctx;struct cp_internet_options *next=malloc(sizeof(*next));char *end=NULL;if(!next)return 1;*next=a->internet;
+    next->same_proxy=!!ui->dialog.items[4].value;
+    const char *host=ui->dialog.items[5].text,*port=ui->dialog.items[6].text,*exceptions=ui->dialog.items[7].text;
+    if(strlen(host)>=sizeof(next->secure_proxy) || strlen(exceptions)>=sizeof(next->proxy_exceptions)) { free(next);return 1; }
+    strcpy(next->secure_proxy,host);strcpy(next->proxy_exceptions,exceptions);
+    unsigned long n=*port?strtoul(port,&end,10):0;
+    if((*port && (*end || !n || n>65535)) || !internet_valid(next)) {
+        free(next);du_set_text(&ui->dialog.items[11],_("Check the Secure proxy address, its port and the exceptions."));return 1;
+    }
+    next->secure_port=(unsigned)n;a->internet=*next;free(next);internet_pending(a);return 0;
+}
+static void internet_lan_open(struct cp_app *a)
+{
+    static const char *buttons[2];buttons[0]="OK";buttons[1]=_("Cancel");
+    du_form_dialog(a->ui,I_D_LAN,_("Proxy Settings"),_("Servers: HTTP uses the proxy on the General page."),480,320,buttons,2,1);
+    a->ui->dialog.accept=internet_lan_accept;a->ui->dialog.accept_ctx=a;
+    const struct cp_internet_options *o=&a->internet;char port[16]="";if(o->secure_port)snprintf(port,sizeof(port),"%u",o->secure_port);
+    du_property_control(a->ui,4,DU_CHECKBOX,1866,(struct du_rect){16,40,448,22},_("&Use the same proxy server for all protocols"))->value=(int)o->same_proxy;
+    du_property_control(a->ui,8,DU_LABEL,1867,(struct du_rect){16,76,90,20},_("&Secure:"));
+    du_property_control(a->ui,5,DU_EDIT,1868,(struct du_rect){110,72,250,24},o->secure_proxy);
+    du_property_control(a->ui,6,DU_EDIT,1869,(struct du_rect){370,72,94,24},port);
+    du_property_control(a->ui,9,DU_LABEL,1870,(struct du_rect){16,112,448,20},_("Do not use proxy server for addresses beginning with:"));
+    du_property_control(a->ui,7,DU_EDIT,1871,(struct du_rect){16,136,448,24},o->proxy_exceptions);
+    du_property_control(a->ui,10,DU_LABEL,1872,(struct du_rect){16,166,448,20},_("Use semicolons ( ; ) to separate entries; * matches any text."));
+    du_property_control(a->ui,12,DU_LABEL,1874,(struct du_rect){16,188,448,20},_("<local> bypasses the proxy for names without a dot."));
+    du_property_control(a->ui,11,DU_LABEL,1873,(struct du_rect){16,216,448,20},"");
 }
 static int internet_policy_accept(struct du_ui *ui,int button,void *ctx)
 {
@@ -40,27 +199,58 @@ static int internet_policy_accept(struct du_ui *ui,int button,void *ctx)
         a->internet.cookies[zone]=!!ui->dialog.items[4+zone*3].value;
         a->internet.forms[zone]=!!ui->dialog.items[5+zone*3].value;
         a->internet.downloads[zone]=!!ui->dialog.items[6+zone*3].value;
+        a->internet.logon[zone]=!!ui->dialog.items[21+zone].value;
+        a->internet.scripts[zone]=a->policy_scripts[zone];
     }
+    build(a); /* the page's active scripting boxes follow a Reset */
     text(a,C_STATUS,_("Security changes are pending. Choose Apply to save."));
     return 0;
+}
+/* fx-bc-nw5: Reset to the zone's level (IE 5 Security: High, Medium,
+ * Medium-low, Low; RK chapter 20 table 20.1). */
+static void internet_policy_changed(struct du_ui *ui,const struct du_event *e,void *ctx)
+{
+    struct cp_app *a=ctx;
+    if(e->type!=DU_EV_ACTIVATE || e->id!=I_D_RESET)return;
+    unsigned zone=(unsigned)ui->dialog.items[26].value,level=(unsigned)ui->dialog.items[27].value;if(zone>3 || level>3)return;
+    /* internet_zone_level() on a heap copy: the record never goes on the stack. */
+    struct cp_internet_options *preset=malloc(sizeof(*preset));if(!preset)return;
+    *preset=a->internet;internet_zone_level(preset,zone,level);
+    ui->dialog.items[4+zone*3].value=(int)preset->cookies[zone];ui->dialog.items[5+zone*3].value=(int)preset->forms[zone];
+    ui->dialog.items[6+zone*3].value=(int)preset->downloads[zone];ui->dialog.items[21+zone].value=(int)preset->logon[zone];
+    a->policy_scripts[zone]=preset->scripts[zone];free(preset);
+    ui->dirty=1;
 }
 static void internet_policy_open(struct cp_app *a)
 {
     static struct du_item pages[1];   /* the sheet keeps the pointer */
     pages[0].text[0]=_("Custom Level");
     const char *const zones[]={_("Internet"),_("Local intranet"),_("Trusted sites"),_("Restricted sites")};
-    du_property_sheet(a->ui,I_POLICY,_("Security Settings"),516,300,pages,1);
+    du_property_sheet(a->ui,I_POLICY,_("Security Settings"),560,340,pages,1);
     a->ui->dialog.accept=internet_policy_accept;a->ui->dialog.accept_ctx=a;
+    a->ui->dialog.changed=internet_policy_changed;a->ui->dialog.sheet_ctx=a;
+    for(unsigned zone=0;zone<4;zone++)a->policy_scripts[zone]=a->internet.scripts[zone];
     snprintf(a->ui->dialog.text,sizeof(a->ui->dialog.text),"%s",_("Enable an action for each zone. Restricted sites take precedence."));
-    du_property_control(a->ui,16,DU_LABEL,1760,(struct du_rect){170,70,320,18},_("Cookies      Submit forms      Downloads"));
+    static const char *const columns[]={N_("Cookies"),N_("Submit forms"),N_("Downloads"),N_("Logon")};
+    for(unsigned c=0;c<4;c++)du_property_control(a->ui,c?31+c:16,DU_LABEL,c?1764+(int)c:1760,(struct du_rect){164+(int)c*94,70,90,18},_(columns[c]));
     for(unsigned zone=0;zone<4;zone++) {
-        du_property_control(a->ui,17+zone,DU_LABEL,1761+(int)zone,(struct du_rect){20,96+(int)zone*28,144,22},zones[zone]);
+        du_property_control(a->ui,17+zone,DU_LABEL,1761+(int)zone,(struct du_rect){20,96+(int)zone*28,140,22},zones[zone]);
         for(unsigned action=0;action<3;action++) {
             struct du_widget *w=du_property_control(a->ui,4+zone*3+action,DU_CHECKBOX,1770+(int)zone*3+(int)action,
-                (struct du_rect){174+(int)action*106,96+(int)zone*28,100,22},_("Allow"));
+                (struct du_rect){164+(int)action*94,96+(int)zone*28,90,22},_("Allow"));
             if(w)w->value=(int)(action==0?a->internet.cookies[zone]:action==1?a->internet.forms[zone]:a->internet.downloads[zone]);
         }
+        /* User Authentication > Logon: prompt, or Anonymous logon. */
+        du_property_control(a->ui,21+zone,DU_CHECKBOX,1782+(int)zone,(struct du_rect){164+3*94,96+(int)zone*28,90,22},_("Prompt"))->value=(int)a->internet.logon[zone];
     }
+    const char *levels[]={_("High"),_("Medium"),_("Medium-low"),_("Low")};
+    for(unsigned i=0;i<4;i++) { internet_zone_items[i]=(struct du_item){.text={zones[i]}};internet_level_items[i]=(struct du_item){.text={levels[i]}}; }
+    du_property_control(a->ui,25,DU_LABEL,1786,(struct du_rect){20,222,120,20},_("Reset zone:"));
+    struct du_widget *w=du_property_control(a->ui,26,DU_COMBO,I_D_RESET_ZONE,(struct du_rect){140,218,160,24},"");
+    w->items=internet_zone_items;w->count=4;w->value=0;
+    w=du_property_control(a->ui,27,DU_COMBO,I_D_RESET_LEVEL,(struct du_rect){308,218,120,24},"");
+    w->items=internet_level_items;w->count=4;w->value=1;
+    du_property_control(a->ui,31,DU_BUTTON,I_D_RESET,(struct du_rect){436,218,96,24},_("&Reset"));
 }
 static int internet_advisor_accept(struct du_ui *ui,int button,void *ctx)
 {
@@ -101,17 +291,32 @@ static void internet_build(struct cp_app *a)
     if(a->internet_tab==8) {ratings_build(a);return;}
     if(a->internet_tab==7) {dun_build(a);return;}
     char number[16];
-    const char *const pages[]={_("General"),_("History"),_("Security"),_("Connections"),_("Programs"),_("Content")};
-    for(unsigned i=0;i<6;i++)add(a,DU_BUTTON,I_TAB0+(int)i,24+(int)i*85,40,82,24,pages[i])->value=(int)i==a->internet_tab;
+    const char *const pages[]={_("General"),_("History"),_("Security"),_("Connections"),_("Programs"),_("Content"),_("Advanced")};
+    /* Seven IE 5 tabs across the 508-pixel page, each as wide as its label
+     * needs; the spare width is shared out, a shortfall taken evenly. */
+    int widths[7],total=0;
+    for(unsigned i=0;i<7;i++) { widths[i]=du_text_width(pages[i])+12;total+=widths[i]; }
+    int spare=508-total-6*2;
+    for(unsigned i=0,x=24;i<7;i++) {
+        int w=i<6?widths[i]+spare/7:532-(int)x; /* the last tab ends at the page edge */
+        add(a,DU_BUTTON,I_TAB0+(int)i,(int)x,40,w,24,pages[i])->value=(int)i==(a->internet_tab==INTERNET_ADVANCED_TAB?6:a->internet_tab);
+        x+=(unsigned)w+2;
+    }
     switch(a->internet_tab) {
     case 0:
         add(a,DU_LABEL,1740,24,78,508,18,_("Home page (http, https, file or about)"));
-        add(a,DU_EDIT,I_HOME,24,98,508,24,a->internet.home);
+        add(a,DU_EDIT,I_HOME,24,98,300,24,a->internet.home);
+        add(a,DU_BUTTON,I_USE_DEFAULT,332,98,98,24,_("Use &Default"));
+        add(a,DU_BUTTON,I_USE_BLANK,436,98,96,24,_("Use &Blank"));
         add(a,DU_LABEL,1741,24,136,508,18,_("Proxy host (blank connects directly), port"));
         add(a,DU_EDIT,I_PROXY,24,158,380,24,a->internet.proxy);
         snprintf(number,sizeof(number),"%u",a->internet.port);add(a,DU_EDIT,I_PORT,416,158,116,24,number);
         add(a,DU_LABEL,1742,24,196,508,18,_("Memory cache (0 to 16 MiB)"));
         snprintf(number,sizeof(number),"%u",a->internet.cache_mb);add(a,DU_EDIT,I_CACHE,24,218,116,24,number);
+        add(a,DU_BUTTON,I_COLORS,150,218,92,24,_("C&olors..."));
+        add(a,DU_BUTTON,I_FONTS,246,218,88,24,_("Fo&nts..."));
+        add(a,DU_BUTTON,I_LANGUAGES,338,218,96,24,_("&Languages..."));
+        add(a,DU_BUTTON,I_ACCESSIBILITY,438,218,94,24,_("Acc&essibility..."));
         add(a,DU_LABEL,1743,24,250,508,18,_("Default search page (http or https)"));
         add(a,DU_EDIT,I_SEARCH,24,272,508,24,a->internet.search);
         break;
@@ -139,6 +344,7 @@ static void internet_build(struct cp_app *a)
         add(a,DU_EDIT,I_PASSWORD,24,198,508,24,a->internet.proxy_password[0]?"********":"");
         add(a,DU_CHECKBOX,I_BYPASS,24,238,508,22,_("Bypass proxy for local intranet addresses"))->value=(int)a->internet.bypass_local;
         add(a,DU_BUTTON,CP_DUN_OPEN,24,270,220,24,_("Dial-Up Networking..."))->disabled=!a->host.dun_begin;
+        add(a,DU_BUTTON,I_LAN,256,270,220,24,_("LAN &Settings..."));
         break;
     case 4:
         add(a,DU_LABEL,1740,24,100,508,18,_("Web browser: NetSurf"));
@@ -158,6 +364,21 @@ static void internet_build(struct cp_app *a)
     case 6:
         certificates_build(a);return;
         break;
+    case INTERNET_ADVANCED_TAB: {
+        /* IE 5 Advanced: Multimedia, Browsing, Printing and Search. */
+        add(a,DU_LABEL,1740,24,78,508,18,_("Multimedia"));
+        add(a,DU_CHECKBOX,I_PICTURES,40,98,492,22,_("Show &pictures"))->value=(int)a->internet.show_pictures;
+        add(a,DU_CHECKBOX,I_ANIMATIONS,40,122,492,22,_("Play &animations"))->value=(int)a->internet.play_animations;
+        add(a,DU_LABEL,1741,24,152,508,18,_("Browsing"));
+        add(a,DU_LABEL,1742,40,176,160,20,_("&Underline links:"));
+        internet_underline_items[0]=(struct du_item){.text={_("Always")}};internet_underline_items[1]=(struct du_item){.text={_("Never")}};
+        internet_underline_items[2]=(struct du_item){.text={_("Hover")}};
+        struct du_widget *w=add(a,DU_COMBO,I_UNDERLINE,204,172,160,24,"");w->items=internet_underline_items;w->count=3;w->value=(int)(a->internet.underline_links<3?a->internet.underline_links:0);
+        add(a,DU_CHECKBOX,I_ADDRESS_SEARCH,40,202,492,22,_("Search from the Address &bar"))->value=(int)a->internet.address_search;
+        add(a,DU_LABEL,1743,24,232,508,18,_("Printing"));
+        add(a,DU_CHECKBOX,I_PRINT_BACK,40,252,492,22,_("Print background colors and &images"))->value=(int)a->internet.print_backgrounds;
+        break;
+    }
     }
     add(a,DU_LABEL,1749,24,306,508,18,_("Saved settings apply to new browser windows."));
     add(a,DU_BUTTON,I_APPLY,24,330,128,26,_("Apply"));
@@ -165,9 +386,19 @@ static void internet_build(struct cp_app *a)
 static int internet_event(struct cp_app *a,const struct du_event *e)
 {
     if(a->page!=CP_INTERNET || e->type!=DU_EV_ACTIVATE)return 0;
-    if(e->id>=I_TAB0 && e->id<I_TAB0+6) {
+    if(e->id>=I_TAB0 && e->id<I_TAB0+7) {
         if(internet_capture(a))text(a,C_STATUS,_("Enter valid Internet settings before changing pages."));
-        else { a->internet_tab=e->id-I_TAB0;build(a); }
+        else { a->internet_tab=e->id-I_TAB0==6?INTERNET_ADVANCED_TAB:e->id-I_TAB0;build(a); }
+        return 1;
+    }
+    if(e->id==I_USE_DEFAULT || e->id==I_USE_BLANK) {
+        du_set_text(du_get(a->ui,I_HOME),e->id==I_USE_DEFAULT?"about:welcome":"about:blank");a->ui->dirty=1;return 1;
+    }
+    if(e->id==I_COLORS || e->id==I_FONTS || e->id==I_LANGUAGES || e->id==I_ACCESSIBILITY || e->id==I_LAN) {
+        if(internet_capture(a)) { text(a,C_STATUS,_("Enter valid Internet settings first."));return 1; }
+        if(e->id==I_COLORS)internet_colors_open(a);else if(e->id==I_FONTS)internet_fonts_open(a);
+        else if(e->id==I_LANGUAGES)internet_languages_open(a);else if(e->id==I_ACCESSIBILITY)internet_accessibility_open(a);
+        else internet_lan_open(a);
         return 1;
     }
     if(e->id==I_POLICY) { if(!internet_capture(a))internet_policy_open(a);return 1; }

@@ -68,8 +68,10 @@ int ciuki_navigation_write(const char *profile,const struct ciuki_navigation *n,
     int fd=mkstemp(path);if(fd<0)return -1;
     FILE *f=fdopen(fd,"wb");if(!f) { close(fd);unlink(path);return -1; }
     size_t used=0;
-    int error=put(f,"CiukiWindow1",&used) || put(f,nsurl_access(n->url),&used) ||
-        put(f,n->referrer?nsurl_access(n->referrer):NULL,&used) || put(f,n->post,&used);
+    /* fx-bc-nw5: version 2 adds the window name, handle and script flag. */
+    int error=put(f,"CiukiWindow2",&used) || put(f,nsurl_access(n->url),&used) ||
+        put(f,n->referrer?nsurl_access(n->referrer):NULL,&used) || put(f,n->post,&used) ||
+        put(f,n->name,&used) || put(f,n->handle,&used) || put(f,n->script?"1":"0",&used);
     unsigned count=0;
     for(const struct fetch_multipart_data *m=n->multipart;m && !error;m=m->next) {
         if(++count>128) { error=1;break; }
@@ -109,10 +111,18 @@ int ciuki_navigation_read(const char *profile,const char *token,struct ciuki_nav
     /* Consume before dispatch; even an invalid record can never replay POST. */
     if(unlink(path)) { close(fd);return -1; }
     FILE *f=fdopen(fd,"rb");if(!f) { close(fd);return -1; }
-    size_t used=0;char *magic=NULL,*url=NULL,*ref=NULL,*kind=NULL;
-    int error=get(f,&magic,&used) || !magic || strcmp(magic,"CiukiWindow1") ||
+    size_t used=0;char *magic=NULL,*url=NULL,*ref=NULL,*kind=NULL,*name=NULL,*handle=NULL,*script=NULL;
+    int error=get(f,&magic,&used) || !magic || (strcmp(magic,"CiukiWindow1") && strcmp(magic,"CiukiWindow2")) ||
         get(f,&url,&used) || !url || strlen(url)>4096 || nsurl_create(url,&n->url)!=NSERROR_OK ||
         get(f,&ref,&used) || (ref && nsurl_create(ref,&n->referrer)!=NSERROR_OK) || get(f,&n->post,&used);
+    if(!error && !strcmp(magic,"CiukiWindow2")) {
+        error=get(f,&name,&used) || get(f,&handle,&used) || get(f,&script,&used) || !script ||
+            (name && strlen(name)>=sizeof(n->name)) || (handle && *handle && strlen(handle)!=16) || (strcmp(script,"0") && strcmp(script,"1"));
+        if(!error) { if(name)strcpy(n->name,name);if(handle)strcpy(n->handle,handle);n->script=script[0]=='1'; }
+        for(const char *h=n->handle;!error && *h;h++)if(!((*h>='0'&&*h<='9')||(*h>='a'&&*h<='f')))error=1;
+        for(const unsigned char *c=(const void *)n->name;!error && *c;c++)if(*c<32 || *c==127)error=1;
+    }
+    free(name);free(handle);free(script);
     struct fetch_multipart_data **tail=&n->multipart;unsigned count=0;
     while(!error) {
         if(get(f,&kind,&used)) { error=1;break; }

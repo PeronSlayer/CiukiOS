@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: MIT
- * /Programs/dcc: Direct Cable Connection (desktop client, protocol v2).
- * Usage: dcc [--channel-fd=N] [--test=dcc] */
+ * /Programs/dcc: Direct Cable Connection (desktop client, protocol v2), and
+ * the Dial-Up Server window that the Dial-Up Networking folder opens.
+ * Usage: dcc [--channel-fd=N] [--test=dcc] [--dial-up-server] */
 #include "dcc.h"
+#include "dunsrv.h"
 #include "l10n.h"
 #include "../desktop/protocol.h"
 #include "../netshare/share.h"
@@ -48,10 +50,11 @@ static int sharing(void *ctx)
     else { result = fread(c, 1, sizeof(*c), f) == sizeof(*c) && c->magic == 0x31534e43 && c->version == 2 ? (c->files || c->printers) : -1; fclose(f); }
     memset(c, 0, sizeof(*c)); free(c); return result;
 }
+static const char *settings_file = "DCC.CFG";
 static int settings_path(char *out, size_t cap)
 {
     const char *home = getenv("HOME"); if (!home || !*home) return -ENOENT;
-    int n = snprintf(out, cap, "%s/DCC.CFG", home); return n < 0 || (size_t)n >= cap ? -ENAMETOOLONG : 0;
+    int n = snprintf(out, cap, "%s/%s", home, settings_file); return n < 0 || (size_t)n >= cap ? -ENAMETOOLONG : 0;
 }
 static int load(void *ctx, char *out, size_t cap)
 {
@@ -77,10 +80,39 @@ static void on_event(struct du_ui *u, const struct du_event *e, void *user)
     struct dcc_main *x = user; dcc_event(u, e, &x->app);
     if (e->type == DU_EV_ACTIVATE && e->id == DCC_CLOSE) du_window_close(&x->window);
 }
+/* fx-bc-nw5: the Dial-Up Server window. The kernel keeps answering calls
+ * after it closes; passwords are kept only while it is open. */
+struct dunsrv_main { struct du_window window; struct du_ui ui; struct dunsrv_app app; };
+static void dunsrv_on_event(struct du_ui *u, const struct du_event *e, void *user)
+{
+    struct dunsrv_main *x = user; dunsrv_event(u, e, &x->app);
+    if (x->app.closing) du_window_close(&x->window);
+}
+static int dunsrv_run(int channel, int test)
+{
+    struct dunsrv_main *x = calloc(1, sizeof(*x)); if (!x) return 1;
+    static struct dunsrv_backend backend;
+    settings_file = "DUNSRV.CFG";
+    backend = (struct dunsrv_backend){ call, load, save, x };
+    if (du_window_open(&x->window, &x->ui, channel, DUNSRV_W, DUNSRV_H, _("Dial-Up Server"))) {
+        fprintf(stderr, "dcc: desktop connection failed: %s\n", strerror(errno)); free(x); return 1;
+    }
+    du_help_topic(&x->ui, "network");
+    dunsrv_attach(&x->app, &x->ui, &backend);
+    x->ui.event = dunsrv_on_event; x->ui.user = x;
+    if (test) du_window_move(&x->window, 24, 48);
+    int r = du_run(&x->window, NULL, NULL);
+    du_window_destroy(&x->window); memset(x, 0, sizeof(*x)); free(x);
+    return r < 0 ? 1 : 0;
+}
 int main(int argc, char **argv)
 {
     int channel, test; const char *path;
+    /* The Dial-Up Networking folder's Dial-Up Server command. */
+    int server = 0;
+    for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--dial-up-server")) { server = 1; for (int k = i; k < argc - 1; k++) argv[k] = argv[k + 1]; argc--; break; }
     if (acc_args(argc, argv, "dcc", &channel, &test, &path) || path) return 2;
+    if (server) return dunsrv_run(channel, test);
     struct dcc_main *x = calloc(1, sizeof(*x)); if (!x) return 1;
     x->udp = -1;
     static struct dcc_backend backend;

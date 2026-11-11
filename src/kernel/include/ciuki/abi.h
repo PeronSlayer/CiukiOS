@@ -1486,6 +1486,18 @@ _Static_assert(sizeof(struct ciuki_net_state) == 96, "network state ABI");
 #define CIUKI_DUN_VPN 16u
 #define CIUKI_DUN_CABLE_GUEST 32u
 #define CIUKI_DUN_CABLE_HOST 64u
+/* fx-bc-nw5: Dial-Up Server on the serial slot (Windows 98 Dial-Up
+ * Networking > Connections > Dial-Up Server, "Allow caller access"). The
+ * kernel initialises the modem for manual answer, answers a RING with ATA,
+ * runs the PPP server (169.254.55.1, the caller gets 169.254.55.2) with the
+ * optional share-level password (any caller user name; ENCRYPTED_PASSWORD
+ * refuses PAP, "Require encrypted password"), and after each call hangs up
+ * (DTR drop) and monitors the line again until DISCONNECT. While no caller
+ * is connected the state stays DIALING ("Monitoring"). Administrators only.
+ * DISCONNECT with CIUKI_DUN_CALLER ends the current call only ("Disconnect
+ * User") and keeps the server answering. */
+#define CIUKI_DUN_ANSWER 128u
+#define CIUKI_DUN_CALLER 256u
 struct ciuki_dialup {
     uint32_t version;
     uint32_t size;
