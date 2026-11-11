@@ -361,6 +361,7 @@ static const struct program_info programs[] = {
     {"viewer", N_("Image Viewer"), "image-x-generic", "programs", NULL},
     {"paint", "CiukPaint", "applications-graphics", "programs", NULL},
     {"terminal", N_("Terminal"), "utilities-terminal", "programs", NULL},
+    {"mail", N_("Mail and News"), "internet-mail", "programs", NULL},   /* fx-bc-net7 NW-9: Outlook Express's place beside the browser */
     {"cdplayer", N_("CD Player"), "media-optical", "accessories", "C:\\WINDOWS\\CDPLAYER.EXE"},
     {"calc", N_("Calculator"), "accessories-calculator", "accessories", NULL},
     {"gfxdemo", N_("Graphics Demo"), "video-display", "accessories", NULL},
@@ -374,6 +375,7 @@ static const struct program_info programs[] = {
     {"dialer", N_("Phone Dialer"), "x-office-address-book", "communications", "C:\\WINDOWS\\DIALER.EXE"},
     {"serial", N_("Serial Terminal"), "haiku-serial", "communications", NULL},
     {"dcc", N_("Direct Cable Connection"), "network-wired", "communications", NULL},
+    {"telnet", "Telnet", "applications-internet", "communications", NULL},   /* fx-bc-net7 NW-10 */ /* l10n-ignore */
     {"mines", N_("Minesweeper"), "haiku-mines", "games", NULL},
     {"solitaire", N_("Solitaire"), "applications-games", "games", NULL},
     {"freecell", "FreeCell", "applications-games", "games", NULL},

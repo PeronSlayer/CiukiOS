@@ -49,17 +49,18 @@ void serial_paint(struct du_ui *u, void *user)
     const struct screen *s = &a->term.screen; int back = a->term.scroll_back;
     for (int y = 0; y < SCREEN_ROWS; y++) {
         int source = y - back;                    /* negative: scrolled-off lines above the live screen */
-        char text[SCREEN_COLS + 1]; const struct screen_cell *cells = NULL;
-        if (source >= 0) cells = s->cells[source];
-        else if (!screen_history_text(s, (unsigned)(-source - 1), text)) continue;
+        const struct screen_cell *cells = source >= 0 ? s->cells[source] : screen_history_row(s, (unsigned)(-source - 1));
+        if (!cells) continue;
         for (int x = 0; x < SCREEN_COLS; x++) {
-            uint8_t ch = cells ? cells[x].ch : (uint8_t)text[x], attr = cells ? cells[x].attr : 0;
-            if (!cells && !text[x]) break;
-            if (ch == ' ' && !(attr & SCREEN_REVERSE)) continue;
-            uint32_t ink = attr & SCREEN_BOLD ? 0xffffffu : 0xc0c0c0u, paper = 0;
-            if (attr & SCREEN_REVERSE) { uint32_t t = ink; ink = paper; paper = t; du_fill(&c, (struct du_rect){box.x + x * CELL_W, box.y + y * CELL_H, CELL_W, CELL_H}, paper); }
+            uint8_t ch = cells[x].ch, attr = cells[x].attr;
+            uint32_t ink, paper;
+            screen_cell_colors(&cells[x], attr & SCREEN_BOLD ? 0xffffffu : 0xc0c0c0u, 0, &ink, &paper);
+            if (ch == ' ' && !paper && !(attr & SCREEN_UNDERLINE)) continue;
+            struct du_rect cell = {box.x + x * CELL_W, box.y + y * CELL_H, CELL_W, CELL_H};
+            if (paper) du_fill(&c, cell, paper);
             char letter[2] = {(char)ch, 0};
-            if (ch != ' ') du_text_font(&c, DESK_FONT_MONO, box.x + x * CELL_W, box.y + y * CELL_H + 2, letter, ink);
+            if (ch != ' ') du_text_font(&c, DESK_FONT_MONO, cell.x, cell.y + 2, letter, ink);
+            if (attr & SCREEN_UNDERLINE) du_fill(&c, (struct du_rect){cell.x, cell.y + CELL_H - 2, CELL_W, 1}, ink);
         }
     }
     if (!back && a->term.connected && (u->now / 500000000ull) % 2 == 0)   /* a blinking block cursor */

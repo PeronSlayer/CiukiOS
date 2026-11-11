@@ -46,6 +46,52 @@ static void expect_row(int row, const char *want)
     char got[SCREEN_COLS + 1]; screen_row_text(&S, row, got);
     if (strcmp(got, want)) { fprintf(stderr, "screen row %d: [%s], want [%s]\n", row, got, want); abort(); }
 }
+/* net7 (NW-10, AX-8): the DEC VT100 control functions, ANSI colours and VT52 mode (VT100 User Guide chapter 3). */
+static void vt100_tests(void)
+{
+    /* Scrolling region: LF at the bottom margin scrolls only the region; lines outside stay; no history from a partial region. */
+    screen_init(&S, 1);
+    feed("top\x1b[24;1Hbottom\x1b[5;10r"); assert(S.row == 0 && S.col == 0 && S.top == 4 && S.bottom == 9);
+    feed("\x1b[10;1Hr10\nnew"); expect_row(0, "top"); expect_row(23, "bottom"); expect_row(8, "r10"); expect_row(9, "   new"); assert(!S.history_count);
+    feed("\x1b[5;1H\x1bMrev"); expect_row(4, "rev"); expect_row(9, "r10");                                    /* reverse index at the top margin */
+    /* Origin mode addresses inside the region; CPR reports region-relative positions. */
+    feed("\x1b[?6h\x1b[2;3Ho\x1b[6n"); assert(S.row == 5 && S.col == 3 && S.reply_length == 6 && !memcmp(S.reply, "\x1b[2;4R", 6)); S.reply_length = 0;
+    feed("\x1b[?6l\x1b[r\x1b[5n"); assert(S.top == 0 && S.bottom == 23 && !memcmp(S.reply, "\x1b[0n", 4)); S.reply_length = 0;
+    /* Insert/delete lines and characters, erase characters, insert mode. */
+    screen_init(&S, 1); feed("1\r\n2\r\n3\r\n4\x1b[2;1H\x1b[L"); expect_row(1, ""); expect_row(2, "2"); expect_row(4, "4");
+    feed("\x1b[2M"); expect_row(1, "3"); expect_row(2, "4"); expect_row(3, "");
+    screen_init(&S, 1); feed("abcdef\x1b[1;3H\x1b[2@"); expect_row(0, "ab  cdef"); feed("\x1b[3P"); expect_row(0, "abdef");
+    feed("\x1b[1;2H\x1b[2X"); expect_row(0, "a  ef"); feed("\x1b[4h\x1b[1;2HZ\x1b[4l"); expect_row(0, "aZ  ef");
+    /* Save/restore cursor keeps attributes; SGR colours; ED/EL keep the background colour. */
+    screen_init(&S, 1); feed("\x1b[1;31mR\x1b" "7\x1b[0;42mG\x1b" "8x");
+    assert(S.cells[0][0].color == 0xf1 && (S.cells[0][0].attr & SCREEN_BOLD) && S.cells[0][1].ch == 'x' && S.cells[0][1].color == 0xf1);
+    feed("\x1b[44m\x1b[2K"); assert(S.cells[0][5].color == 0x4f);
+    { uint32_t ink, paper; struct screen_cell c = {'x', SCREEN_BOLD, 0x41}; screen_cell_colors(&c, 0xc0c0c0, 0, &ink, &paper); assert(ink == 0xff5555 && paper == 0x0000aa); }
+    /* Tab stops: HTS sets, TBC clears one or all. */
+    screen_init(&S, 1); feed("\x1b[3g\x1b[1;5H\x1bH\r\tA"); assert(S.cells[0][4].ch == 'A'); feed("\x1b[1;5H\x1b[g\r\tB"); assert(S.cells[0][79].ch == 'B');
+    /* Auto-wrap off: the last column is overwritten. */
+    screen_init(&S, 1); feed("\x1b[?7l\x1b[1;79Habcd"); assert(S.row == 0 && S.cells[0][79].ch == 'd' && S.cells[0][78].ch == 'a');
+    /* G0/G1 with DEC special graphics, SO/SI. */
+    screen_init(&S, 1); feed("\x1b(0lqk\x1b(Bq\x1b)0\x0ex\x0fx"); expect_row(0, "+-+q|x");
+    /* DECALN, RIS, keypad modes, DECID. */
+    screen_init(&S, 1); feed("\x1b#8"); expect_row(23, "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE");
+    feed("\x1b=\x1b[?1h"); assert(S.keypad && S.cursor_keys); feed("\x1b" "c"); assert(!S.keypad && !S.cursor_keys); expect_row(23, "");
+    /* Keys: cursor keys follow DECCKM, PF keys use SS3, VT52 uses ESC letter. */
+    char key[8]; screen_init(&S, 1);
+    assert(screen_key(&S, SCREEN_KEY_UP, key) == 3 && !memcmp(key, "\x1b[A", 3));
+    feed("\x1b[?1h"); assert(screen_key(&S, SCREEN_KEY_LEFT, key) == 3 && !memcmp(key, "\x1bOD", 3));
+    assert(screen_key(&S, SCREEN_KEY_PF1, key) == 3 && !memcmp(key, "\x1bOP", 3));
+    /* VT52 mode: entered with DECANM reset, direct cursor address, identify, back to ANSI with ESC <. */
+    feed("\x1b[?2l"); assert(S.ansi == SCREEN_VT52); assert(screen_key(&S, SCREEN_KEY_DOWN, key) == 2 && !memcmp(key, "\x1b" "B", 2));
+    feed("\x1bY%(v\x1bZ\x1bH\x1bJ"); assert(!S.row && !S.col && S.cells[5][8].ch == ' ' && !memcmp(S.reply, "\x1b/Z", 3)); S.reply_length = 0;
+    feed("\x1bY\"(v"); assert(S.cells[2][8].ch == 'v');
+    feed("\x1b<"); assert(S.ansi == SCREEN_VT100);
+    screen_init(&S, 0); assert(!screen_key(&S, SCREEN_KEY_UP, key));
+    /* FF: LF in VT100 mode (Telnet), clears in ANSI-BBS and TTY use. */
+    screen_init(&S, 1); S.form_feed_line = 1; feed("a\fb"); expect_row(0, "a"); expect_row(1, " b");
+    /* Telnet's buffer size bounds the history. */
+    screen_init(&S, 1); S.history_limit = 25; for (int i = 0; i < 100; i++) feed("y\r\n"); assert(S.history_count == 25);
+}
 static void screen_tests(void)
 {
     screen_init(&S, 1);
@@ -76,7 +122,9 @@ static void screen_tests(void)
     screen_init(&S, 1); feed("\x1b[1"); feed(";3Hx"); assert(S.cells[0][2].ch == 'x');                      /* a sequence split across reads */
     screen_init(&S, 1); feed("\x1b[99;99Hx"); assert(S.cells[SCREEN_ROWS - 1][SCREEN_COLS - 1].ch == 'x');   /* clamped */
     screen_init(&S, 1); feed("\x1b[Axy\x1b[Dz"); assert(S.row == 0);
-    screen_init(&S, 1); feed("ab\x1b[\nc"); assert(S.cells[1][2].ch == 'c');                                 /* a broken sequence is dropped */
+    /* net7: a C0 control inside a sequence is executed and the sequence continues (VT100 User Guide 3.3; vt100.net DEC parser):
+     * the LF moves down and "c" ends the CSI as Device Attributes, answered through reply. */
+    screen_init(&S, 1); feed("ab\x1b[\nc"); assert(S.row == 1 && S.cells[1][2].ch == ' ' && S.reply_length == 7 && !memcmp(S.reply, "\x1b[?1;0c", 7));
     screen_init(&S, 1); feed("a\x1b" "Zb"); expect_row(0, "ab");                                            /* unknown ESC is ignored */
     screen_init(&S, 1); feed("junk"); feed("\x1b" "c"); expect_row(0, "");
     screen_init(&S, 1); feed("a\ab\ac"); assert(S.bells == 2);
@@ -84,6 +132,7 @@ static void screen_tests(void)
     screen_init(&S, 1); feed("a\x80z\xe8"); { char t2[SCREEN_COLS + 1]; screen_row_text(&S, 0, t2); assert(!strcmp(t2, "a?z\xe8")); }   /* C1 shown as ?, Latin-1 kept */
     /* Plain TTY: escape sequences are not interpreted (the escape byte is dropped, the rest is text). */
     screen_init(&S, 0); feed("\x1b[1mA"); expect_row(0, "[1mA");
+    vt100_tests();
 }
 
 /* ---- XMODEM ---- */
@@ -214,9 +263,10 @@ static void model_tests(const char *scratch)
     assert(serial_key(t, 0x1e, 'a', 0) == 1 && serial_key(t, DU_KEY_ENTER, 0, 0) == 1 && serial_key(t, DU_KEY_BACKSPACE, 0, 0) == 1 && serial_key(t, DU_KEY_TAB, 0, 0) == 1);
     assert(serial_key(t, DU_KEY_ESC, 0, 0) == 1 && serial_key(t, DU_KEY_DELETE, 0, 0) == 1 && serial_key(t, DU_KEY_UP, 0, 0) == 3 && serial_key(t, DU_KEY_LEFT, 0, 0) == 3 && serial_key(t, DU_KEY_HOME, 0, 0) == 3);
     assert(serial_key(t, 0x2e, 0, DU_CTRL) == 1 && serial_key(t, 0x10, 0, DU_CTRL) == 1 && serial_key(t, 0x2c, 0, DU_CTRL) == 1 && serial_key(t, 0x1e, 0, DU_CTRL) == 1);
-    assert(serial_key(t, 0x02, 0, DU_CTRL) == 0 && serial_key(t, DU_KEY_F1, 0, 0) == 0 && serial_key(t, 0, 0xe8, 0) == 1 && serial_key(t, 0, 0x100, 0) == 0);
+    assert(serial_key(t, 0x02, 0, DU_CTRL) == 0 && serial_key(t, DU_KEY_F1, 0, 0) == 3 && serial_key(t, 0, 0xe8, 0) == 1 && serial_key(t, 0, 0x100, 0) == 0);
     serial_pump(t, 20);
-    static const uint8_t wanted[] = {'a', '\r', 8, 9, 0x1b, 0x7f, 0x1b, '[', 'A', 0x1b, '[', 'D', 0x1b, '[', 'H', 3, 17, 26, 1, 0xe8};
+    /* net7: F1 is the VT100 PF1 key (ESC O P), as the emulation's keypad sends it. */
+    static const uint8_t wanted[] = {'a', '\r', 8, 9, 0x1b, 0x7f, 0x1b, '[', 'A', 0x1b, '[', 'D', 0x1b, '[', 'H', 3, 17, 26, 1, 0x1b, 'O', 'P', 0xe8};
     assert(f.tx_len == sizeof(wanted) && !memcmp(f.tx, wanted, sizeof(wanted)) && t->transmitted == sizeof(wanted));
     t->send_lf = 1; f.tx_len = 0; serial_key(t, DU_KEY_ENTER, 0, 0); serial_pump(t, 20); assert(f.tx_len == 2 && f.tx[0] == '\r' && f.tx[1] == '\n'); t->send_lf = 0;
     /* Local echo goes to the screen; without it nothing does. */

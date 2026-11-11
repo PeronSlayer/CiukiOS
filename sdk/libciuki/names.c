@@ -77,18 +77,40 @@ static int broadcast_resolve(const unsigned char *query,size_t size,uint32_t *ad
     }
     return 1;
 }
+/* fx-bc-net7 (NW-6): #INCLUDE targets. A UNC \\server\share\file is opened as
+ * //server/share/file through the network redirector; C:\path is the system
+ * drive's /path and another drive letter its /mnt/<letter> mount. */
+static void *lmhosts_open(void *ctx,const char *dos)
+{
+    (void)ctx;char path[300];size_t n=0;
+    if(dos[0] && dos[1]==':' && ((dos[0]|32)>='a' && (dos[0]|32)<='z')) {
+        if((dos[0]|32)!='c') { memcpy(path,"/mnt/",5);path[5]=(char)(dos[0]|32);n=6; }
+        dos+=2;
+    }
+    for(;*dos && !cu_name_space((unsigned char)*dos) && n+1<sizeof(path);dos++)path[n++]=*dos=='\\'?'/':*dos;
+    if(*dos && !cu_name_space((unsigned char)*dos))return NULL;
+    path[n]=0;return n?fopen(path,"r"):NULL;
+}
+static void lmhosts_close(void *ctx,void *file) { (void)ctx;fclose(file); }
+static int lmhosts_resolve(const char *name,unsigned suffix,uint32_t *address,unsigned flags)
+{
+    FILE *f=fopen("/system/settings/LMHOSTS","r");if(!f)return 0;
+    struct cu_lmhosts_io io={next_byte,lmhosts_open,lmhosts_close,NULL};
+    int found=cu_lmhosts_scan(&io,f,name,suffix,address,flags,0);fclose(f);return found;
+}
 int ciuki_netbios_resolve(const char *name,unsigned suffix,uint32_t *address)
 {
     if(!name || !address || suffix>255) { errno=EINVAL;return -1; }
     unsigned char query[50];size_t size=cu_nbns_query(query,transaction(),name,suffix);
     if(!size) { errno=EINVAL;return -1; }
+    /* #PRE entries are in the name cache from startup: they answer before WINS and broadcast. */
+    if(lmhosts_resolve(name,suffix,address,CU_LMHOSTS_PRE_ONLY))return 0;
     int r=engine_resolve(name,suffix,address);
     if(!r)return 0;
     if(r<0 && errno==EINTR)return -1;
     /* Without the kernel engine (an older kernel), broadcast directly. */
     if(r<0) { r=broadcast_resolve(query,size,address);if(!r)return 0;if(errno==EINTR)return -1; }
-    FILE *f=fopen("/system/settings/LMHOSTS","r");
-    if(f) { int found=cu_lmhosts_lookup(next_byte,f,name,suffix,address);fclose(f);if(found)return 0; }
+    if(lmhosts_resolve(name,suffix,address,0))return 0;
     errno=EHOSTUNREACH;return -1;
 }
 int ciuki_hosts_reverse4(uint32_t address,char *hostname,size_t cap)
