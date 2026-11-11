@@ -18,6 +18,7 @@ static int fullscreen_release(const struct dosvm *v,struct dosvm_key key) { (voi
 static void pool_unpin(struct dosvm *v) { (void)v; assert(0); }
 void dosvm_uart_close(struct dosvm *v) { (void)v; }
 int dosvm_network_detach(struct dosvm *v) { (void)v; return 0; }
+void dosvm_netbios_detach(struct dosvm *) __attribute__((weak)); /* fx-bc-nw3: optional in the kernel (dosvm.c #pragma weak) */
 void dosvm_audio_close(struct dosvm *v) { (void)v; }
 int dosvm_floppy_close(struct dosvm *v) { (void)v; return 0; }
 void dosvm_perf_dump(struct dosvm *v) { (void)v; }
