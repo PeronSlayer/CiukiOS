@@ -408,6 +408,10 @@ MAP['devctl'] = {
     'NET_GET_COUNTERS': (ANY + ' (net fd, copied interface counters)', 'tests/host/net/net_test.c::NET_GET_COUNTERS'),
     'NET_PROVIDER_CONTROL': ('own logon session (network identity of the caller; other sessions ENOENT)',
                              'tests/host/net/network_profile_test.c::network_mapping_control(&vfs,other,&q)==-ENOENT'),
+    # fx-bc-nw3: one NCB for the caller's own NetBIOS environment (its /dev/net description);
+    # another environment's commands cannot be cancelled or read.
+    'NET_NETBIOS': (ANY + ' (net fd; own NetBIOS environment, copied buffers)',
+                    'tests/host/net/netbios_test.c::submit(a, foreign) == NB_CANOCCR'),
     'NET_PROVIDER_ADMIN': ('GET live subject; SET ' + ADMIN + '; PASSWORD the caller\'s own network identity',
                            'tests/host/net/network_policy_test.c::network_admin_control(&v,&user,&q)==-EPERM'),
     **{n: ('own-session port owner (COM fd, generation)', 'tests/host/com_test.c::' + n) for n in (

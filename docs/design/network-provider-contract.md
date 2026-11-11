@@ -254,3 +254,26 @@ port protection.
 Protocol and failure evidence: `tests/host/net/control_admin_run.py` and
 `tests/host/lwip/run.py`; the CP pages use completion workers and masked
 secret canvases. Independent Windows 98/Samba acceptance remains a lead run.
+
+## fx-bc nw3: volume data, password list, NetBIOS
+
+`np_ops.volume` is appended after `lock` (positional layout preserved; NULL
+answers `-EOPNOTSUPP`). `np_volume` resolves a UNC or mapped path to its
+connection like `np_stat`; the SMB provider asks the server with
+TRANS2_QUERY_FS_INFORMATION. `W32_F_DISK` and the unified DOS redirector
+(AH=36h, 110Ch) consume it; `vfs_network_space` is the frontend entry.
+
+The router keeps each session's password list (`np_cached`, at most 32
+entries, keyed by resource and type). `np_host.save_cache` (appended) writes
+the account's list atomically; the runtime stores it under the SYSTEM-only
+`/System/Security` tree and unlocks it when the logon session is restored.
+`NP_SAVE_PASSWORD` on a map keeps an accepted share password; `ready()` uses
+the list only when no password and no same-server session credential exists.
+Logoff wipes the session's entries from memory. The control operations are
+`CIUKI_NETWORK_CACHE_SET/GET/REMOVE/ENUM`; GET never returns the
+redirector's own share entries (type 6).
+
+The NetBIOS NCB engine is separate from this router (`net/netbios.c`,
+`net/netbios_runtime.c`); the sharing server's port 139 retargets called names
+other than its own to the engine's port 7139. See
+`docs/validation/fx-bc-nw3.md`.

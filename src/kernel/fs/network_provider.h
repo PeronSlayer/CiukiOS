@@ -13,6 +13,22 @@
  * tree uses the printer service and its root is one print-file object.
  * Same value as the public CIUKI_NETWORK_PRINT flag. */
 #define NP_PRINT 8u
+/* fx-bc-nw3: after a successful connection, keep its password in the
+ * user's password list (Windows 98 "Save this password in your password
+ * list"). Same value as CIUKI_NETWORK_SAVE_PASSWORD. */
+#define NP_SAVE_PASSWORD 16u
+/* Windows 9x password cache (MPR WNetCachePassword family; the .PWL file):
+ * entries keyed by resource name and type byte. The redirector keeps share
+ * passwords under NP_CACHE_NETWORK with the account. Loaded when the
+ * session is restored at logon, wiped from memory at logoff. */
+#define NP_CACHE 32u
+#define NP_CACHE_NETWORK 6u
+#define NP_CACHE_ANY 256u
+struct np_cached {
+    uint32_t uid, session;
+    unsigned type;
+    char resource[260], user[128], domain[128], password[128];
+};
 #define NP_OPEN_SHARE_VALID 0x10000000u
 #define NP_OPEN_SHARE_SHIFT 24u
 #define NP_OPEN_DELETE_ON_CLOSE 0x20000000u
@@ -24,6 +40,13 @@ struct np_mapping {
 };
 struct np_info { uint64_t size, allocated; int64_t modified; uint32_t attributes; char alias[40]; };
 typedef int (*np_emit)(void *,const char *,const struct np_info *);
+/* fx-bc-nw3: the remote volume behind a connection (GetDiskFreeSpace(Ex),
+ * GetVolumeInformation, INT 21h AH=36h/7303h). Sizes in bytes. */
+struct np_volume {
+    uint64_t total, free_bytes, available;
+    uint32_t sector_bytes, cluster_bytes, serial, max_component, flags;
+    char label[64], filesystem[16];
+};
 /* Callbacks run with the router serialized, WITHOUT the VFS namespace lock.
  * connect returns an owned context; failure must release all partial state.
  * disconnect always releases the context, including after a wire failure.
@@ -42,6 +65,8 @@ struct np_ops {
     int (*truncate)(void *,uint32_t,uint64_t);
     int (*mutate)(void *,unsigned,const char *,const char *,const struct np_info *);
     int (*lock)(void *,uint32_t,uint64_t,uint64_t,bool exclusive,bool unlock);
+    /* Appended (positional layout preserved); NULL: -EOPNOTSUPP. */
+    int (*volume)(void *,struct np_volume *);
 };
 /* Atomic replacement of the complete remembered mapping set for this user.
  * No passwords are passed to storage. Failure leaves published maps intact.
@@ -50,6 +75,9 @@ struct np_host {
     void *ctx;
     uint32_t (*occupied)(void *);
     int (*save)(void *,struct np_identity,const struct np_mapping *,unsigned);
+    /* Atomic replacement of the user's password list (may be NULL: the
+     * list then lives for the session only). */
+    int (*save_cache)(void *,struct np_identity,const struct np_cached *,unsigned);
 };
 struct np_connection;
 struct np_handle;
@@ -65,6 +93,7 @@ struct np_router {
     uint32_t installed,bindings,configuration_generation,wins_mode,wins[2];
     char scope[64];
     int (*password_callbacks[NP_PROVIDERS])(void *,const char *,const char *,const char *,const char *);
+    struct np_cached *cache[NP_CACHE];
 
 };
 void np_init(struct np_router *,struct np_host);
@@ -83,10 +112,20 @@ int np_reconnect(struct np_router *,struct np_identity,unsigned letter,const cha
 int np_query(struct np_router *,struct np_identity,unsigned index,struct np_mapping *,bool *connected);
 int np_query_resource(struct np_router *,struct np_identity,unsigned index,struct np_mapping *,bool *connected);
 void np_logoff(struct np_router *,struct np_identity);
+/* Password list: unlock replaces this session's entries with the stored
+ * list (logon); set/forget persist through save_cache; get refuses the
+ * redirector's own entries (NP_CACHE_NETWORK); query never returns them. */
+int np_cache_unlock(struct np_router *,struct np_identity,const struct np_cached *,unsigned);
+int np_cache_set(struct np_router *,struct np_identity,const char *resource,unsigned type,const char *user,const char *domain,const char *password);
+int np_cache_get(struct np_router *,struct np_identity,const char *resource,unsigned type,char password[128]);
+int np_cache_forget(struct np_router *,struct np_identity,const char *resource,unsigned type);
+int np_cache_query(struct np_router *,struct np_identity,unsigned index,unsigned type,struct np_cached *);
 /* 1 means a network path, 0 a local path, negative means a network-path error.
  * Accepts UNC, X:\\path and /mnt/x/path. A bare mapped drive means its root. */
 int np_resolve(struct np_router *,struct np_identity,const char *,char out[NP_PATH]);
 int np_stat(struct np_router *,struct np_identity,const char *,struct np_info *);
+/* Volume of the share that holds a UNC or mapped path. */
+int np_volume(struct np_router *,struct np_identity,const char *,struct np_volume *);
 int np_search_start(struct np_router *,struct np_identity,const char *,uint32_t *);
 int np_search_list(struct np_router *,struct np_identity,uint32_t,const char *,np_emit,void *);
 int np_list(struct np_router *,struct np_identity,const char *,np_emit,void *);

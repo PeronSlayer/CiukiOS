@@ -36,6 +36,23 @@ int main(void)
     assert(write(pair[1],request,72)==72);while (!c->pending) assert(!receive(c,config,b));assert(c->session_ready && c->output[0]==0x82 && c->pending==4);
     assert(!transmit(c));uint8_t positive[4];assert(read(pair[1],positive,4)==4 && positive[0]==0x82);
     uint8_t bad[4]={0,1,255,255};assert(write(pair[1],bad,4)==4);assert(receive(c,config,b)==-1);
+    /* fx-bc-nw3: another called name (an NCB program's) is retargeted to the
+     * kernel NetBIOS engine's port on the accepting address (RFC 1002
+     * 4.3.5), and the connection ends after the answer. */
+    {
+        int other[2];assert(!socketpair(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK,0,other));
+        struct client *r=calloc(1,sizeof(*r));assert(r);r->fd=other[0];r->netbios=1;r->local=htonl(0x0a000001u);ns_session_init(&r->session,challenge);
+        uint8_t call[72]={0x81,0,0,68};ns_nb_name(call+4,"GAMEHOST",0);ns_nb_name(call+38,"PLAYER",0);
+        assert(write(other[1],call,72)==72);while (!r->pending) assert(!receive(r,config,b));
+        assert(!r->session_ready && r->pending==10 && r->output[0]==0x84 && r->output[3]==6);
+        assert(!memcmp(r->output+4,&r->local,4) && r->output[8]==(7139>>8) && r->output[9]==(7139&255));
+        assert(transmit(r)==-1);uint8_t answer[10];assert(read(other[1],answer,10)==10 && answer[0]==0x84);
+        uint8_t reply[10];int good=1;
+        assert(ns_session_reply(config,"GAMEHOST       \0",0,reply,&good)==5 && !good && reply[0]==0x83 && reply[4]==0x82);
+        char server[16];memset(server,' ',15);memcpy(server,config->computer,strlen(config->computer));server[15]=0x20;
+        assert(ns_session_reply(config,server,htonl(0x0a000001u),reply,&good)==4 && good && reply[0]==0x82);
+        disconnect(r);close(other[1]);free(r);
+    }
     /* fx-net-scope review MEDIUM 2: only a connected cable session in
      * 169.254.55.0/30 becomes a sharing link; an ISP dial-up or VPN address
      * never does, and nothing is served with no link at all. */

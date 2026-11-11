@@ -15,7 +15,7 @@
 /* Select the SDK device API; the kernel driver header shares its filename. */
 #define CIUKI_NET_H 1
 #include "../../../sdk/sysroot-overlay/include/ciuki/net.h"
-static unsigned opened,closed,called,mode,busy,offline,exists;
+static unsigned opened,closed,called,mode,busy,offline,exists,unc_live,unc_maps;
 static int fake_open(const char *name,int flags)
 { assert(!strcmp(name,"/dev/net") && flags==O_RDONLY);opened++;return 71; }
 static int fake_close(int fd) { assert(fd==71);closed++;return 0; }
@@ -27,6 +27,15 @@ static int fake_control(int fd,uint32_t op,void *record,uint32_t size)
         if(q->index) { errno=ENOENT;return -1; }
         q->letter='Z';q->connected=!offline;q->flags=CIUKI_NETWORK_REMEMBER;
         strcpy(q->target,"\\\\server\\share");strcpy(q->user,"User");strcpy(q->domain,"Domain");return 0;
+    }
+    /* fx-bc-nw3: device-less connections and the unmapped-UNC prompt. */
+    if(q->operation==CIUKI_NETWORK_ENUM) {
+        if(q->index || !unc_live) { errno=ENOENT;return -1; }
+        q->letter=0;q->connected=1;strcpy(q->target,"\\\\Server\\Locked");return 0;
+    }
+    if(q->operation==CIUKI_NETWORK_MAP && !q->letter) {
+        assert(!strcmp(q->target,"\\\\server\\locked") && !strcmp(q->password,"Secret") && !strcmp(q->user,"Guest"));
+        assert(q->flags==CIUKI_NETWORK_SAVE_PASSWORD);unc_maps++;return 0;
     }
     assert(q->letter=='Z' && q->flags==CIUKI_NETWORK_REMEMBER);
     if(q->operation==CIUKI_NETWORK_MAP) {
@@ -61,6 +70,19 @@ int main(void)
     q.reconnect=0;exists=1;strcpy(q.password,"Secret");assert(!fm_network_action(&q)&&mode==3);exists=0;
     q.query=1;strcpy(q.unc,"/mnt/z/folder");offline=0;assert(fm_network_action(&q)==-EACCES);q.query=0;
     q.disconnect=1;busy=1;assert(fm_network_action(&q)==-EBUSY && mode==2);busy=0;assert(!fm_network_action(&q));
+    /* An unmapped \\server\share that refuses access: prompt for its password
+     * with "Save this password in your password list", then map it without a
+     * drive letter and resume the original folder. */
+    struct files_network_request u={.query=1,.unc="//server/locked/sub/dir"};
+    assert(!fm_network_action(&u) && u.device_less && u.remember && !u.drive[0] && !u.reconnect);
+    assert(!strcmp(u.unc,"\\\\server\\locked") && !strcmp(u.retry,"//server/locked/sub/dir"));
+    u.query=0;strcpy(u.user,"Guest");strcpy(u.password,"Secret");
+    assert(!fm_network_action(&u) && unc_maps==1 && !u.password[0]);
+    struct files_network_request backslash={.query=1,.unc="\\\\server\\locked"};
+    assert(!fm_network_action(&backslash) && backslash.device_less);
+    unc_live=1;struct files_network_request acl={.query=1,.unc="//server/locked/private"};
+    assert(fm_network_action(&acl)==-EACCES); /* connected share: an ACL refusal, no prompt */
+    struct files_network_request bad={.query=1,.unc="//server"};assert(fm_network_action(&bad)==-ENOENT);
     int handled=1;assert(!net_stat(q.unc,0,&handled) && !handled);handled=1;
     assert(!net_list(q.unc,0,0,&handled) && !handled);handled=1;
     assert(!net_mutate(q.unc,0,0,&handled) && !handled);handled=1;

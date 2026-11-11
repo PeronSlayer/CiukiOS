@@ -23,6 +23,11 @@
 #pragma weak pmm_zone_free
 #pragma weak dosvm_game_program_checked
 #include "dosvm_network.h"
+#include "dosvm_netbios.h"
+/* VM host fixtures link no NetBIOS runtime. */
+#pragma weak dosvm_netbios_interrupt
+#pragma weak dosvm_netbios_dispatch
+#pragma weak dosvm_netbios_detach
 
 extern void v86_enter(const struct v86_frame *, uint32_t *);
 extern void v86_leave(uint32_t) __attribute__((noreturn));
@@ -1740,6 +1745,7 @@ int dosvm_deliver_irq(struct dosvm *v, struct v86_frame *f)
     uint32_t flags = irq_save();
     dosvm_kbd_settle(v); /* fx-dosvm-beta1: the next 8042 byte after IRQ 1's handler */
     e = dosvm_network_dispatch(v, f);
+    if (!e && dosvm_netbios_dispatch) e = dosvm_netbios_dispatch(v, f); /* fx-bc-nw3: NCB post routines */
     if (!e) e = dosvm_mouse_dispatch(v, f);
     if (!v->dpmi.active && !e) {
     DOSVM_EXIT_PROBE(14); /* kbd settle, network/mouse dispatch */
@@ -2196,6 +2202,10 @@ static int interrupt_dispatch(void *arg, struct v86_frame *f, uint8_t vector)
             return 0;
         }
     }
+    /* fx-bc-nw3: INT 5Ch wait-command poll loop and NCB post return. */
+    if (vector == 0xFE && dosvm_netbios_interrupt && f->tf.cs == 0xF000 &&
+        (f->tf.eip == DOSVM_NETBIOS_POLL + 3 || f->tf.eip == DOSVM_NETBIOS_RETURN + 2))
+        return dosvm_netbios_interrupt(v, f, 0xFE);
     if (dosvm_file_interrupt && (vector==0x21 || vector==0x2f || vector==0xfe)) {
         int file=dosvm_file_interrupt(v,f,vector,0); /* DOS_FILE_V86 */
         if (file!=-ENOSYS) return file;
@@ -2259,6 +2269,8 @@ static int interrupt_dispatch(void *arg, struct v86_frame *f, uint8_t vector)
     else service = (uint8_t)(f->tf.eip >> 4);
     /* Simulated interrupts and PM reflection arrive through the IVT's
      * synthetic INT FEh; leave their original IRET frame intact. */
+    /* fx-bc-nw3: NetBIOS (INT 5Ch) for every VM, as Windows 98 VNETBIOS. */
+    if (service == 0x5c && dosvm_netbios_interrupt) return dosvm_netbios_interrupt(v, f, 0x5c);
     if (service == 0x2f || service == 0x7a) {
         int network = dosvm_network_interrupt(v, f, service);
         if (network != -ENOSYS) return network;
@@ -2469,6 +2481,7 @@ int dosvm_destroy(struct dosvm_key key, bool forced)
     int printer_cleanup=dosvm_game_ports_close ? dosvm_game_ports_close(v) : 0;
     int network_error = dosvm_network_detach(v);
     if (network_error) { destroying[slot] = false; return network_error; }
+    if (dosvm_netbios_detach) dosvm_netbios_detach(v); /* fx-bc-nw3: cancel NCBs, release names and sessions */
     if (dosvm_cdaudio_close) dosvm_cdaudio_close(v); /* fx-10: stop its CD stream */
     int file_cleanup=0;
     v->save_discarding=v->save_discarding || forced || v->info.reason!=DOSVM_EXIT;

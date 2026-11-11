@@ -92,6 +92,16 @@ static int mutate(void *ctx,unsigned op,const char *a,const char *b,const struct
 }
 static int lock_range(void *ctx,uint32_t fid,uint64_t off,uint64_t n,bool exclusive,bool unlock)
 { struct np_smb_connection *c=ctx; begin(c); if(c->client.printer) return -EOPNOTSUPP; return smb_lock_ex(&c->client,(uint16_t)fid,off,n,exclusive,unlock); }
+static int volume(void *ctx,struct np_volume *out)
+{
+    struct np_smb_connection *c=ctx; begin(c);
+    struct smb_volume v; int e=smb_volume(&c->client,&v);
+    if(e) return e;
+    *out=(struct np_volume){.total=v.total,.free_bytes=v.free_bytes,.available=v.available,.sector_bytes=v.sector_bytes,
+        .cluster_bytes=v.cluster_bytes,.serial=v.serial,.max_component=v.max_component,.flags=v.flags};
+    memcpy(out->label,v.label,sizeof(out->label)); memcpy(out->filesystem,v.filesystem,sizeof(out->filesystem));
+    return 0;
+}
 static int change_password(void *ctx,const char *server,const char *user,const char *old,const char *replacement)
 {
     struct np_smb_transport *t=ctx;struct np_mapping *m=fs_contig_alloc(sizeof(*m));
@@ -105,7 +115,7 @@ static int change_password(void *ctx,const char *server,const char *user,const c
     fs_contig_free(m,sizeof(*m));return e;
 }
 static const struct np_ops smb_ops={"Microsoft Windows Network",accepts,connect,disconnect,stat,list,open_file,
-    close_file,io,flush,truncate_file,mutate,lock_range};
+    close_file,io,flush,truncate_file,mutate,lock_range,volume};
 int np_smb_register(struct np_router *r,struct np_smb_transport *t)
 {
     if(!t || !t->open || !t->close) return -EINVAL;

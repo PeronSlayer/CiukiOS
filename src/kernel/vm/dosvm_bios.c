@@ -20,6 +20,8 @@ static bool vm_local(const struct dosvm *v, int64_t *local)
     return true;
 }
 #pragma weak dosvm_lpt_init
+void dosvm_netbios_rom_init(struct dosvm *);
+#pragma weak dosvm_netbios_rom_init
 #pragma weak dosvm_lpt_bios
 
 static void low(uint32_t *reg, uint16_t value) { *reg = (*reg & 0xFFFF0000u) | value; }
@@ -528,6 +530,7 @@ int dosvm_bios_init(struct dosvm *v)
     callback_rom[0] = 0xCD; callback_rom[1] = 0xFD; callback_rom[2] = 0xF4;
     if (dosvm_lpt_init) { int e=dosvm_lpt_init(v); if (e) return e; }
     if (dosvm_file_rom_init) dosvm_file_rom_init(v);
+    if (dosvm_netbios_rom_init) dosvm_netbios_rom_init(v); /* fx-bc-nw3: INT 5Ch poll/post ROM */
     return 0;
 }
 

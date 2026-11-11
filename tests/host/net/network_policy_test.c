@@ -34,7 +34,7 @@ int px_rename_locked(struct px_namespace *s,struct px_node *r,const char *a,cons
 unsigned net_stack_wins(uint32_t *wins,char *scope) {wins[0]=1;wins[1]=2;strcpy(scope,"DHCP");return 2;}
 int main(void)
 {
-    struct np_router router;struct backend backend={0};np_init(&router,(struct np_host){&backend,occupied,save_provider});
+    struct np_router router;struct backend backend={0};np_init(&router,(struct np_host){&backend,occupied,save_provider,0});
     struct vfs v={.network=&router};system_vfs=&v;
     struct security_subject user={.credential={.uid=1000,.session_id=5},.live=true};
     struct security_subject system={.credential={.uid=CIUKI_UID_SYSTEM},.live=true};

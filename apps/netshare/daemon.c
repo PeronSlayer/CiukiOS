@@ -19,7 +19,7 @@
 #include <unistd.h>
 #define CLIENTS 4
 struct client {
-    int fd,netbios,session_ready,waiting;
+    int fd,netbios,session_ready,waiting,closing;
     uint32_t local;
     struct ns_session session;
     uint8_t input[NS_PACKET+4],output[NS_PACKET+4];
@@ -118,9 +118,9 @@ static int receive(struct client *c,const struct ns_config *config,struct ns_bro
     if (c->input[0]==0x81 && c->netbios && !c->session_ready) {
         char called[17],calling[17];
         if (bytes!=68 || ns_nb_decode(c->input+4,68,called) || ns_nb_decode(c->input+38,34,calling)) return -1;
-        unsigned suffix=(unsigned char)called[15];called[15]=0;for (int i=14;i>=0 && called[i]==' ';i--) called[i]=0;
-        int good=suffix==0x20 && (ns_equal(called,config->computer) || ns_equal(called,"*SMBSERVER"));
-        memset(c->output,0,5);c->output[0]=(uint8_t)(good ? 0x82 : 0x83);c->output[3]=(uint8_t)!good;c->output[4]=0x82;c->pending=good ? 4 : 5;c->session_ready=good;
+        /* fx-bc-nw3: names other than the server's are retargeted to the
+         * kernel NetBIOS engine (NCB LISTEN), then this connection ends. */
+        int good=0;c->pending=ns_session_reply(config,called,c->local,c->output,&good);c->session_ready=good;c->closing=!good;
     } else if (c->input[0]==0 && (!c->netbios || c->session_ready)) {
         return dispatch_record(c,config,b);
     } else return -1;
@@ -130,7 +130,7 @@ static int transmit(struct client *c)
 {
     ssize_t n=send(c->fd,c->output+c->sent,c->pending-c->sent,MSG_NOSIGNAL);
     if (n<0) return errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR ? 0 : -1;
-    if (!n) return -1;c->sent+=(size_t)n;c->touched=now_ms();if (c->sent==c->pending) c->sent=c->pending=0;return 0;
+    if (!n) return -1;c->sent+=(size_t)n;c->touched=now_ms();if (c->sent==c->pending) { c->sent=c->pending=0;if (c->closing) return -1; }return 0;
 }
 /* fx-netshare-io: the published view is replaced atomically (sibling file
  * and rename) so a reader never sees a partial list, but it is not fsynced:

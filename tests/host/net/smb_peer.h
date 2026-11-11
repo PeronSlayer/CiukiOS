@@ -20,6 +20,7 @@ struct peer {
     unsigned rap_status,rap_changes,rap_bad_offset;
     unsigned applied_writes;unsigned char written[5];
     unsigned long_names;
+    unsigned fs_refuse_nt,fs_queries[0x106];
     int saw_password;
     void (*verify)(struct peer *,const unsigned char *,size_t);
     void (*seal)(struct peer *,unsigned char *,size_t);
@@ -93,7 +94,19 @@ static void reply(struct peer *s)
         assert(po==68&&po+pn<=s->sent-4);if(dn)assert(!(dof%4)&&dof+dn<=s->sent-4);
         unsigned par=0,bytes=0;
         unsigned char *payload=p+at;
-        if(sub==5) { assert(le16(q+po)==0x107);bytes=100;w32(payload+48,5);w32(payload+32,s->directory?16:0x20); }
+        int refused=0;
+        if(sub==3) {
+            /* fx-bc-nw3: TRANS2_QUERY_FS_INFORMATION, MS-CIFS 2.2.8.2. */
+            unsigned level=le16(q+po);assert(pn==2&&!dn&&level<0x106);s->fs_queries[level]++;
+            if(level>=0x100 && s->fs_refuse_nt) refused=1;
+            else if(level==0x103) { bytes=24;w32(payload,1000);w32(payload+8,250);w32(payload+16,8);w32(payload+20,512); }
+            else if(level==0x102) { bytes=26;w32(payload+8,0x1234abcdu);w32(payload+12,8);memcpy(payload+18,"D\0a\0t\0a\0",8); }
+            else if(level==0x105) { bytes=20;w32(payload,3);w32(payload+4,255);w32(payload+8,8);memcpy(payload+12,"N\0T\0F\0S\0",8); }
+            else if(level==1) { bytes=18;w32(payload+4,4);w32(payload+8,2000);w32(payload+12,500);w16(payload+16,512); }
+            else if(level==2) { bytes=13;w32(payload,0x55aa);payload[4]=4;memcpy(payload+5,"D\0O\0S\0\x31\0",8); }
+            else refused=1;
+        }
+        else if(sub==5) { assert(le16(q+po)==0x107);bytes=100;w32(payload+48,5);w32(payload+32,s->directory?16:0x20); }
         else if(sub==8) { assert(pn==6&&le16(q+po+2)==0x104&&dn==8);par=2; }
         else if(sub==6) { assert(le16(q+po)==0x101&&dn==40);par=2; }
         else if(sub==1||sub==2) {
@@ -111,6 +124,7 @@ static void reply(struct peer *s)
         if(!bytes)bytes=par;
         w16(p+33,par);w16(p+35,bytes-par);w16(p+39,par);w16(p+41,(unsigned)at);w16(p+45,bytes-par);w16(p+47,(unsigned)at+par);data=bytes;
         if(s->corrupt==5)w16(p+49,65535);
+        if(refused) { w32(p+5,0xc0000003u);p[32]=0;at=35;data=0; } /* STATUS_INVALID_INFO_CLASS */
     }
     if(s->error) { w32(p+5,s->error);p[32]=0;at=35;data=0; }
     w16(p+at-2,(unsigned)data);

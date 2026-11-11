@@ -109,6 +109,23 @@ int main(void)
     memset(&server,0,sizeof(server));server.security=2;server.caps=4|16;
     assert(!smb_session_random(&client,(struct smb_io){&server,send_bytes,recv_bytes},&path,"User","Password","Domain",failed_nonce,&server));
     assert(client.connected&&server.saw_password);assert(!smb_disconnect(&client));
+    /* fx-bc-nw3: volume space. NT server: SMB_QUERY_FS_SIZE/VOLUME/ATTRIBUTE. */
+    struct smb_volume vol;
+    connect_peer(3);
+    assert(!smb_volume(&client,&vol));
+    assert(vol.total==1000ull*8*512 && vol.free_bytes==250ull*8*512 && vol.available==vol.free_bytes);
+    assert(vol.cluster_bytes==4096 && vol.sector_bytes==512 && vol.serial==0x1234abcdu && !strcmp(vol.label,"Data"));
+    assert(!strcmp(vol.filesystem,"NTFS") && vol.max_component==255 && vol.flags==3 && !server.fs_queries[1]);
+    /* NT levels refused: the LANMAN2.0 levels a Windows 9x server answers. */
+    connect_peer(3);server.fs_refuse_nt=1;
+    assert(!smb_volume(&client,&vol) && server.fs_queries[0x103]==1 && server.fs_queries[1]==1 && server.fs_queries[2]==1);
+    assert(vol.total==2000ull*4*512 && vol.free_bytes==500ull*4*512 && vol.serial==0x55aa && !strcmp(vol.label,"DOS1") && !strcmp(vol.filesystem,"FAT"));
+    /* No CAP_NT_SMBS: only level 1 and 2 are asked. */
+    memset(&server,0,sizeof(server));server.security=3;server.caps=4|8;
+    assert(!smb_session(&client,(struct smb_io){&server,send_bytes,recv_bytes},&path,"User","Password","Domain"));
+    assert(!smb_volume(&client,&vol) && !server.fs_queries[0x103] && server.fs_queries[1]==1 && vol.cluster_bytes==2048);
+    /* A refused allocation level is an error, not invented space. */
+    server.fs_refuse_nt=0;memset(server.fs_queries,0,sizeof(server.fs_queries));
     fflush(stdout);
     puts("PASS SMB1: LM/NTLMv1/v2 vectors, fresh-nonce authentication, UNC confinement, handshake, file I/O/mutations/locks, fragmented transactions, paged enumeration, short transport/I/O, errors and poisoned streams");fflush(stdout);
 }

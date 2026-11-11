@@ -549,6 +549,7 @@ static int attempt_ipx(struct request *r)
         cu_yield();
     }
 }
+void net_nbt_session_yield(void) __attribute__((weak));
 static int attempt(struct request *r)
 {
     struct socket_object *s = r->socket; struct netconn *c = s->conn;
@@ -570,6 +571,10 @@ static int attempt(struct request *r)
         return 0;
     case OP_BIND:
         r->result = 0;
+        /* fx-bc-nw3: the kernel NetBIOS engine listens on TCP 139 only
+         * while no socket wants it; the sharing server then retargets
+         * other called names to the engine (RFC 1002 4.3.5). */
+        if (s->type == SOCK_STREAM && port == 139 && net_nbt_session_yield) net_nbt_session_yield();
         e = tcpip_callback_wait(local_address_core, r);
         if (e) return error_number(e);
         if (r->result) return r->result;

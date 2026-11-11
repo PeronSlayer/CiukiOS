@@ -65,4 +65,18 @@ DWORD W32API WNetRestoreConnectionW(HWND,const WCHAR *);
 DWORD W32API WNetCloseEnum(HANDLE);
 DWORD W32API WNetConnectionDialog(HWND,DWORD);
 DWORD W32API WNetDisconnectDialog(HWND,DWORD);
+/* Windows 9x password cache (winnetwk.h; Wine dlls/mpr/pwcache.c). */
+typedef struct {
+    unsigned short cbEntry;
+    unsigned short cbResource;
+    unsigned short cbPassword;
+    unsigned char iEntry;
+    unsigned char nType;
+    unsigned char abResource[1];
+} PASSWORD_CACHE_ENTRY;
+typedef BOOL (W32API *ENUMPASSWORDPROC)(PASSWORD_CACHE_ENTRY *,DWORD);
+DWORD W32API WNetCachePassword(char *,unsigned short,char *,unsigned short,unsigned char,unsigned short);
+DWORD W32API WNetGetCachedPassword(char *,unsigned short,char *,unsigned short *,unsigned char);
+DWORD W32API WNetRemoveCachedPassword(char *,unsigned short,unsigned char);
+DWORD W32API WNetEnumCachedPasswords(char *,unsigned short,unsigned char,ENUMPASSWORDPROC,DWORD);
 #endif

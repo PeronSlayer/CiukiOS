@@ -3854,3 +3854,24 @@ msgstr "Conferma sostituzione file"
 #, c-format
 msgid "'%.60s' was copied to %.80s, but the original on %c: could not be deleted:\n%s\n\nBoth copies are kept."
 msgstr "'%.60s' è stato copiato in %.80s, ma non è stato possibile eliminare l'originale su %c::\n%s\n\nLe due copie sono state conservate."
+
+#: apps/files/network_ui.inc
+msgid "Resource:"
+msgstr "Risorsa:"
+
+#: apps/files/network_ui.inc
+msgid "You must supply a password to make this connection."
+msgstr "Per effettuare questa connessione è necessario specificare una password."
+
+#: apps/files/network_ui.inc
+msgid "Enter Network Password"
+msgstr "Immissione password di rete"
+
+#: apps/files/network_ui.inc
+msgid "&Save this password in your password list"
+msgstr "&Salva questa password nell'elenco password"
+
+#: apps/files/app.c
+#, c-format
+msgid "Enter the network password for %s."
+msgstr "Immettere la password di rete per %s."

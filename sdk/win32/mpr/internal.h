@@ -7,6 +7,7 @@ void *mpr_alloc(DWORD);
 void mpr_free(void *);
 void mpr_erase(void *,DWORD);
 DWORD mpr_control(struct ciuki_network_mapping *);
+DWORD mpr_cache_get(struct ciuki_network_mapping *); /* keeps the password field */
 DWORD mpr_dialog(HWND,BOOL,const NETRESOURCEA *,DWORD);
 DWORD mpr_restore_dialog(HWND,const NETRESOURCEA *,DWORD,const char *);
 int mpr_to_utf8(const char *,char *,DWORD);

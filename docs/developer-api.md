@@ -1450,6 +1450,49 @@ struct ciuki_net_counters {
 };
 ```
 
+fx-bc-nw3: one NetBIOS NCB (IBM NetBIOS 3.0 / nb30.h) on LANA 0, run by
+the kernel's NetBIOS-over-TCP engine (RFC 1001/1002) as Windows 98
+VNETBIOS over VNBT. The control blocks until the command completes;
+netapi32 runs ASYNCH commands on a worker thread. The calling description
+is the NetBIOS environment: its names, sessions and outstanding commands
+end when it closes. buffer/length are the NCB buffer (receive commands
+return the byte count in length); a chain send's second buffer is
+buffer2/length2. tag is the caller's NCB address, the identity NCBCANCEL
+names in cancel. Results: retcode, lsn, num, callname.
+
+```c
+#define NET_NETBIOS 0x4306u
+#define CIUKI_NETBIOS_VERSION 1u
+#define CIUKI_NETBIOS_RESOLVE 0x7eu
+```
+
+private: H-node name to IPv4 list
+
+```c
+#define CIUKI_NETBIOS_SESSION_PORT 139u
+#define CIUKI_NETBIOS_RETARGET_PORT 7139u
+struct ciuki_netbios_ncb {
+    uint32_t version;
+    uint32_t size;
+    uint32_t buffer;
+    uint32_t length;
+    uint32_t buffer2;
+    uint32_t length2;
+    uint32_t tag;
+    uint32_t cancel;
+    uint8_t command;
+    uint8_t retcode;
+    uint8_t lsn;
+    uint8_t num;
+    uint8_t lana;
+    uint8_t rto;
+    uint8_t sto;
+    uint8_t reserved;
+    uint8_t callname[16];
+    uint8_t name[16];
+};
+```
+
 Native MPR management: GET/SET bindings and provider password callbacks.
 GET/SET is machine policy, password is a session operation. All strings
 are bounded copied records. Old/new password fields are always erased.
@@ -1489,6 +1532,26 @@ uint32_t wins[2];
 #define CIUKI_NETWORK_ENUM 5u
 #define CIUKI_NETWORK_BROWSE 6u
 #define CIUKI_NETWORK_PRINT 8u
+```
+
+fx-bc-nw3 Windows 98 password list (.PWL behaviour). MAP with
+SAVE_PASSWORD keeps an accepted share password for the user; later
+connections without a password use it. CACHE_* manage the list like MPR
+WNetCachePassword/WNetGetCachedPassword/WNetRemoveCachedPassword/
+WNetEnumCachedPasswords: target = resource, index = type byte (CACHE_ENUM:
+the entry index, letter = type filter or 256 for any, reply type in
+index). Type 6 entries are the redirector's: GET refuses them and ENUM
+returns them without password. REMOVE with an empty target and type 256
+clears the whole list. The list is unlocked at logon, wiped at logoff.
+
+```c
+#define CIUKI_NETWORK_SAVE_PASSWORD 16u
+#define CIUKI_NETWORK_CACHE_SET 9u
+#define CIUKI_NETWORK_CACHE_GET 10u
+#define CIUKI_NETWORK_CACHE_REMOVE 11u
+#define CIUKI_NETWORK_CACHE_ENUM 12u
+#define CIUKI_NETWORK_CACHE_SHARE 6u
+#define CIUKI_NETWORK_CACHE_ANY 256u
 #define CIUKI_NETWORK_REMEMBER 1u
 #define CIUKI_NETWORK_FORCE 4u
 ```
@@ -10083,7 +10146,8 @@ int ciuki_net_status(struct ciuki_net_state *);
 DNS v2: start fills a process-owned token; poll returns status 4 while pending.
 Cancel invalidates that token immediately; late upstream results are discarded.
 
-LMHOSTS then local-subnet NBNS; suffix is the NetBIOS service byte.
+H-node: WINS, broadcast (kernel NetBIOS engine), then LMHOSTS; suffix
+is the NetBIOS service byte.
 
 ```c
 int ciuki_netbios_resolve(const char *, unsigned, uint32_t *);

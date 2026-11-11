@@ -127,6 +127,14 @@ int ns_dispatch(const struct ns_config *, struct ns_browser *, struct ns_session
                 const uint8_t *, size_t, uint8_t *, size_t);
 size_t ns_nb_name(uint8_t [34], const char *, unsigned);
 int ns_nb_decode(const uint8_t *, size_t, char [17]);
+/* RFC 1002 4.3 session answer for a decoded called name (16 bytes, suffix
+ * last). The server's <20> name or *SMBSERVER: positive (4 bytes, *good).
+ * Any other name: SESSION RETARGET (4.3.5) to the kernel NetBIOS engine's
+ * port on the accepting address, where NCB programs listen (10 bytes); a
+ * negative 0x82 answer (5 bytes) when no address is known. */
+/* = CIUKI_NETBIOS_RETARGET_PORT (abi.h), the engine's session listener. */
+#define NS_RETARGET_PORT 7139u
+size_t ns_session_reply(const struct ns_config *, const char called[16], uint32_t local, uint8_t out[10], int *good);
 size_t ns_nb_register(const struct ns_config *, uint32_t, unsigned, uint16_t, uint8_t [80]);
 int ns_nb_reply(const struct ns_config *, uint32_t, int, const uint8_t *, size_t, uint8_t *, size_t);
 int ns_announcement(struct ns_browser *, const struct ns_config *, const uint8_t *, size_t, uint32_t, uint64_t);

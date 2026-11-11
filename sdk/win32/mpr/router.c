@@ -27,6 +27,14 @@ DWORD mpr_control(struct ciuki_network_mapping *q)
     if(fd>=0)(void)mpr_syscall(CIUKI_SYS_CLOSE,(unsigned)fd,0,0,0);
     mpr_erase(q->password,sizeof(q->password));return error(e);
 }
+/* Password-list reads keep the returned password for the caller. */
+DWORD mpr_cache_get(struct ciuki_network_mapping *q)
+{
+    int fd=mpr_syscall(CIUKI_SYS_OPEN,(uintptr_t)"/dev/net",0,0,0);
+    int e=fd<0?fd:mpr_syscall(CIUKI_SYS_DEVCTL,(unsigned)fd,NET_PROVIDER_CONTROL,(uintptr_t)q,sizeof(*q));
+    if(fd>=0)(void)mpr_syscall(CIUKI_SYS_CLOSE,(unsigned)fd,0,0,0);
+    return error(e);
+}
 #else
 DWORD mpr_test_error(int e) { return error(e); }
 #endif
@@ -79,6 +87,7 @@ static BOOL equal(const char *a,const char *b)
 }
 static DWORD query(unsigned index,struct ciuki_network_mapping *q)
 { w32_fill(q,0,sizeof(*q));q->operation=CIUKI_NETWORK_ENUM;q->index=index;return mpr_control(q); }
+static DWORD interactive(HWND,const NETRESOURCEA *,const char *,const char *,DWORD);
 static DWORD add(const NETRESOURCEA *r,const char *password,const char *user,DWORD flags)
 {
     if(!r||!r->lpRemoteName)return 487;
@@ -88,7 +97,7 @@ static DWORD add(const NETRESOURCEA *r,const char *password,const char *user,DWO
     if(r->dwType==RESOURCETYPE_PRINT&&((r->lpLocalName&&*r->lpLocalName)||(flags&CONNECT_REDIRECT)))return 1200;
     if(r->lpProvider&&*r->lpProvider&&!equal(r->lpProvider,provider))return 1204;
     if(flags&~(CONNECT_UPDATE_PROFILE|CONNECT_TEMPORARY|CONNECT_INTERACTIVE|CONNECT_PROMPT|CONNECT_REDIRECT|CONNECT_CURRENT_MEDIA))return 1004;
-    if(flags&CONNECT_INTERACTIVE)return mpr_dialog(0,0,r,flags);
+    if(flags&CONNECT_INTERACTIVE)return interactive(0,r,password,user,flags);
     struct ciuki_network_mapping *q=mpr_alloc(sizeof(*q));if(!q)return 8;
     unsigned drive=letter(r->lpLocalName);DWORD e=0;
     if(r->lpLocalName&&*r->lpLocalName&&!drive)e=1200;
@@ -157,14 +166,28 @@ DWORD W32API WNetAddConnectionA(const char *r,const char *p,const char *l)
 { NETRESOURCEA n={.dwType=1,.lpLocalName=(char *)l,.lpRemoteName=(char *)r};return add(&n,p,0,1); }
 DWORD W32API WNetAddConnectionW(const WCHAR *r,const WCHAR *p,const WCHAR *l)
 { NETRESOURCEW n={.dwType=1,.lpLocalName=(WCHAR *)l,.lpRemoteName=(WCHAR *)r};return WNetAddConnection2W(&n,p,0,1); }
+/* fx-bc-nw3: CONNECT_INTERACTIVE "may interact with the user for
+ * authentication": connect with the given or saved credentials first and
+ * prompt only when the server refuses them; CONNECT_PROMPT always offers
+ * the dialog (Microsoft WNetAddConnection3 documentation). */
+static DWORD interactive(HWND h,const NETRESOURCEA *r,const char *p,const char *u,DWORD f)
+{
+    if(f&CONNECT_PROMPT)return mpr_dialog(h,0,r,f);
+    DWORD e=add(r,p,u,f&~(DWORD)CONNECT_INTERACTIVE);
+    return e==5||e==86?mpr_dialog(h,0,r,f):e;
+}
 DWORD W32API WNetAddConnection3A(HWND h,const NETRESOURCEA *r,const char *p,const char *u,DWORD f)
-{ return f&CONNECT_INTERACTIVE?mpr_dialog(h,0,r,f):add(r,p,u,f); }
+{ return f&CONNECT_INTERACTIVE?interactive(h,r,p,u,f):add(r,p,u,f); }
 DWORD W32API WNetAddConnection3W(HWND h,const NETRESOURCEW *r,const WCHAR *p,const WCHAR *u,DWORD f)
 {
     if(!(f&CONNECT_INTERACTIVE))return WNetAddConnection2W(r,p,u,f);
     if(!r)return 487;
-    char *strings=mpr_alloc(4160);if(!strings)return 8;NETRESOURCEA a;
-    DWORD e=convert_resource(r,&a,strings)?mpr_dialog(h,0,&a,f):87;mpr_free(strings);return e;
+    char *strings=mpr_alloc(6*1040);if(!strings)return 8;NETRESOURCEA a;BOOL used=0;
+    DWORD e=convert_resource(r,&a,strings)?0:87;
+    if(!e&&((p&&!WideCharToMultiByte(1252,0,p,-1,strings+4160,1040,0,&used))||used))e=87;
+    if(!e&&((u&&!WideCharToMultiByte(1252,0,u,-1,strings+5200,1040,0,&used))||used))e=87;
+    if(!e)e=interactive(h,&a,p?strings+4160:0,u?strings+5200:0,f);
+    mpr_erase(strings,6*1040);mpr_free(strings);return e;
 }
 DWORD W32API WNetCancelConnection2A(const char *name,DWORD flags,BOOL force)
 {
@@ -348,4 +371,72 @@ DWORD W32API WNetRestoreConnectionW(HWND parent,const WCHAR *device)
     char local[4];BOOL used=0;
     if(device&&(!WideCharToMultiByte(1252,0,device,-1,local,sizeof(local),0,&used)||used))return 1200;
     return WNetRestoreConnectionA(parent,device?local:0);
+}
+
+/* ---- fx-bc-nw3: Windows 9x password cache over the kernel password list.
+ * Resources are counted byte strings (Wine pwcache.c); the kernel keys them
+ * by NUL-terminated name, so an embedded NUL is refused. WN_* codes:
+ * 0 success, 5 access denied, 87 bad value, 8 out of memory, 1223 cancel
+ * (no entry, as Wine reports). */
+static DWORD cache_control(unsigned operation,const char *resource,unsigned short n,unsigned type,struct ciuki_network_mapping *q)
+{
+    w32_fill(q,0,sizeof(*q));
+    if(!resource||n>=260)return 87;
+    for(unsigned short i=0;i<n;i++) { if(!resource[i])return 87;q->target[i]=resource[i]; }
+    q->operation=operation;q->index=type;
+    return 0;
+}
+DWORD W32API WNetCachePassword(char *resource,unsigned short cb,char *password,unsigned short cbp,unsigned char type,unsigned short x)
+{
+    (void)x;struct ciuki_network_mapping *q=mpr_alloc(sizeof(*q));if(!q)return 8;
+    DWORD e=cache_control(CIUKI_NETWORK_CACHE_SET,resource,cb,type,q);
+    if(!e&&(!password||cbp>=sizeof(q->password)))e=87;
+    if(!e) { for(unsigned short i=0;i<cbp;i++)q->password[i]=password[i];e=mpr_control(q); }
+    mpr_erase(q,sizeof(*q));mpr_free(q);return e;
+}
+DWORD W32API WNetGetCachedPassword(char *resource,unsigned short cb,char *password,unsigned short *cbp,unsigned char type)
+{
+    if(!password||!cbp)return 87;
+    for(unsigned short i=0;i<*cbp;i++)password[i]=0;
+    struct ciuki_network_mapping *q=mpr_alloc(sizeof(*q));if(!q)return 8;
+    DWORD e=cache_control(CIUKI_NETWORK_CACHE_GET,resource,cb,type,q);
+    if(!e) {
+        /* mpr_control erases the password field; read it through the device. */
+        q->version=CIUKI_NETWORK_VERSION;q->size=sizeof(*q);
+        e=mpr_cache_get(q);
+        if(e==2250)e=1223;
+        if(!e) { unsigned short n=0;while(n<sizeof(q->password)&&q->password[n])n++;
+            if(n>*cbp)e=234;else for(unsigned short i=0;i<n;i++)password[i]=q->password[i];*cbp=n; }
+    }
+    mpr_erase(q,sizeof(*q));mpr_free(q);return e;
+}
+DWORD W32API WNetRemoveCachedPassword(char *resource,unsigned short cb,unsigned char type)
+{
+    struct ciuki_network_mapping *q=mpr_alloc(sizeof(*q));if(!q)return 8;
+    DWORD e=cache_control(CIUKI_NETWORK_CACHE_REMOVE,resource,cb,type,q);
+    if(!e)e=mpr_control(q);if(e==2250)e=1223;
+    mpr_free(q);return e;
+}
+DWORD W32API WNetEnumCachedPasswords(char *prefix,unsigned short cb,unsigned char type,ENUMPASSWORDPROC callback,DWORD param)
+{
+    if(!callback||(cb&&!prefix))return 87;
+    struct ciuki_network_mapping *q=mpr_alloc(sizeof(*q));if(!q)return 8;
+    PASSWORD_CACHE_ENTRY *entry=mpr_alloc(sizeof(*entry)+260+128);if(!entry) { mpr_free(q);return 8; }
+    DWORD e=0;
+    for(unsigned i=0;!e;i++) {
+        w32_fill(q,0,sizeof(*q));q->operation=CIUKI_NETWORK_CACHE_ENUM;q->index=i;q->letter=type;
+        q->version=CIUKI_NETWORK_VERSION;q->size=sizeof(*q);
+        DWORD r=mpr_cache_get(q);if(r==2250)break;if(r) { e=r;break; }
+        unsigned short n=0,p=0;while(n<259&&q->target[n])n++;while(p<127&&q->password[p])p++;
+        if(n<cb)continue;
+        int match=1;for(unsigned short j=0;j<cb;j++)if(q->target[j]!=prefix[j])match=0;
+        if(!match)continue;
+        entry->cbEntry=(unsigned short)(sizeof(*entry)-1+n+p);entry->cbResource=n;entry->cbPassword=p;
+        entry->iEntry=(unsigned char)i;entry->nType=(unsigned char)q->index;
+        w32_copy(entry->abResource,q->target,n);w32_copy(entry->abResource+n,q->password,p);
+        BOOL more=callback(entry,param);
+        mpr_erase(entry->abResource,n+p);
+        if(!more)break;
+    }
+    mpr_erase(q,sizeof(*q));mpr_free(q);mpr_free(entry);return e;
 }

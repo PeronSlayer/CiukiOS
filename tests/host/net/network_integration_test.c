@@ -67,6 +67,12 @@ static void test_unified_redirector(struct vfs_table *t)
     k=(struct dfv2_call){.ax=0x5f02,.bx=1,.ds=0x1000,.es=0x1100};unified_call(&b,DFV2_ROLE_DIRECT,&k);
     CHECK(!strcmp((char *)dos_guest+0x10000,"Y:")&&k.cx==0x5678&&k.bx==4);
     k=(struct dfv2_call){.ax=0x4409,.bx=25};unified_call(&b,DFV2_ROLE_DIRECT,&k);CHECK(k.dx&0x1000);
+    /* fx-bc-nw3: INT 21h AH=36h on the redirected drive asks the server:
+     * 4 KiB clusters = 8 sectors, 25600 total, 12800 available. */
+    k=(struct dfv2_call){.ax=0x3600,.dx=25};unified_call(&b,DFV2_ROLE_DIRECT,&k);
+    CHECK(k.ax==8&&k.cx==512&&k.dx==25600&&k.bx==12800);
+    fs_wr16(dos_guest+0x80000,0);k=(struct dfv2_call){.ax=0x110c,.es=0x9000,.di=24*88};unified_call(&b,DFV2_ROLE_LOCAL,&k);
+    CHECK((k.ax&255)==8&&k.bx==25600&&k.dx==12800&&k.cx==512); /* redirector 110Ch: 7303h/36h in the kernel */
     memcpy(dos_guest+0x80000+DFV2_SDA_FN1,"Y:\\file",8);
     fs_wr16(dos_guest+0x84000,1);fs_wr16(dos_guest+0x84000+0x31,0x2000);
     k=(struct dfv2_call){.ax=0x1116,.arg=0x40,.es=0x8400};unified_call(&b,DFV2_ROLE_LOCAL,&k);CHECK(s->file[0].used);
@@ -183,8 +189,16 @@ static int remote_mutate(void *p,unsigned op,const char *a,const char *b,const s
 { (void)p;(void)a;(void)b;(void)i;CHECK(op<5);unlocked();remote_mutations++;return 0; }
 static int remote_lock(void *p,uint32_t fid,uint64_t a,uint64_t n,bool exclusive,bool unlock)
 { (void)p;(void)a;(void)n;CHECK(fid);unlocked();remote_locks++;remote_exclusive=exclusive;remote_unlock=unlock;return remote_lock_error; }
+/* fx-bc-nw3: the share's volume (TRANS2_QUERY_FS_INFORMATION in SMB). */
+static bool share_volume_supported=true;
+static int share_volume(void *p,struct np_volume *v)
+{
+    (void)p;unlocked();if(!share_volume_supported)return -EOPNOTSUPP;
+    *v=(struct np_volume){.total=100u<<20,.free_bytes=60u<<20,.available=50u<<20,.sector_bytes=512,.cluster_bytes=4096,.serial=0xc1u,.max_component=255};
+    memcpy(v->label,"Data",5);memcpy(v->filesystem,"NTFS",5);return 0;
+}
 static const struct np_ops remote_ops={"test",remote_accepts,remote_connect,remote_disconnect,remote_stat,remote_list,
-    remote_open,remote_close,remote_io,remote_flush,remote_truncate,remote_mutate,remote_lock};
+    remote_open,remote_close,remote_io,remote_flush,remote_truncate,remote_mutate,remote_lock,share_volume};
 int main(int argc,char **argv)
 {
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);controller.state=T_RUNNING;g_current=&controller;proc_init();vfs_init(&vfs);
@@ -309,10 +323,14 @@ int main(int argc,char **argv)
             CHECK(!np_cancel_name(vfs.network,who,"\\\\server\\laser",0));
         } else if(!strcmp(argv[1],"drives")) {
             struct ciuki_w32_disk_info disk;
-            CHECK(disk_request("Z:\\",&disk)==50);CHECK(disk.type==4&&(disk.drives&(1u<<25)));
+            /* fx-bc-nw3: GetDiskFreeSpace(Ex)/GetVolumeInformation ask the server. */
+            CHECK(!disk_request("Z:\\",&disk));CHECK(disk.type==4&&(disk.drives&(1u<<25)));
+            CHECK(disk.total_low==100u<<20&&!disk.total_high&&disk.free_low==50u<<20&&disk.cluster_bytes==4096&&disk.sector_bytes==512);
+            CHECK(!strcmp(disk.filesystem,"NTFS")&&!strcmp(disk.label,"Data")&&disk.serial==0xc1u&&disk.max_component==255);
+            share_volume_supported=false;CHECK(disk_request("Z:\\",&disk)==50&&disk.type==4);share_volume_supported=true;
             CHECK(!np_drive_mask(vfs.network,(struct np_identity){1001,6}));
             CHECK(!np_drive_mask(vfs.network,(struct np_identity){1000,0}));
-            CHECK(disk_request("\\\\server\\share\\",&disk)==50&&disk.type==4);
+            CHECK(!disk_request("\\\\server\\share\\",&disk)&&disk.type==4&&disk.free_low==50u<<20);
             CHECK(!np_disconnect(vfs.network,who,'Z',0));
             CHECK(disk_request("Z:\\",&disk)==15&&!(disk.drives&(1u<<25)));
         } else CHECK(0);

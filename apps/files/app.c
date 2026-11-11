@@ -951,7 +951,7 @@ static void bars_menu_flags(struct files_app *a)
 static void network_drive(struct files_app *a,int which)
 {
     if (a->network_action && which!=FILES_NET_FIND_COMPUTER) {   /* fx-bc-nw1 SMB redirector dialogs */
-        a->network.reconnect=0;a->network.query=0;a->network.retry[0]=0;network_dialog(a,which==FILES_NET_DISCONNECT);return;
+        a->network.reconnect=0;a->network.query=0;a->network.retry[0]=0;a->network.device_less=0;network_dialog(a,which==FILES_NET_DISCONNECT);return;
     }
     if (!a->network_command) return;   /* disabled without a network client */
     int r=a->network_command(a,which);
@@ -1850,7 +1850,8 @@ static void scan_poll(struct files_app *a)
     if(s->network_prompt) {
         a->loading=0;a->network=b->network;a->network.query=0;network_secret_clear(a->network.password,sizeof(a->network.password));
         files_update(a);scan_free(s);network_dialog(a,0);
-        snprintf(a->ui->dialog.text,sizeof(a->ui->dialog.text),_("Enter the password to reconnect this network drive."));return;
+        if(a->network.device_less) snprintf(a->ui->dialog.text,sizeof(a->ui->dialog.text),_("Enter the network password for %s."),a->network.unc);
+        else snprintf(a->ui->dialog.text,sizeof(a->ui->dialog.text),_("Enter the password to reconnect this network drive."));return;
     }
     if (s->kind==SCAN_COMPLETE) {
         struct du_widget *edit=W(a,W_ADDRESS);
@@ -3172,8 +3173,8 @@ static void command(struct files_app *a, int id)
                    id == C_NEW_FOLDER || id == C_NEW_TEXT || id == C_MUSIC || id == C_QUICKVIEW || id == C_SAFE_REMOVE)) return;
     if (!in_bin && (id == C_RESTORE || id == C_EMPTY_BIN || id == C_BIN_PROPS)) return;
     switch (id) {
-    case C_NETWORK_MAP:a->network.reconnect=0;a->network.query=0;a->network.retry[0]=0;network_dialog(a,0);break;
-    case C_NETWORK_DISCONNECT:a->network.reconnect=0;a->network.query=0;a->network.retry[0]=0;network_dialog(a,1);break;
+    case C_NETWORK_MAP:a->network.reconnect=0;a->network.query=0;a->network.retry[0]=0;a->network.device_less=0;network_dialog(a,0);break;
+    case C_NETWORK_DISCONNECT:a->network.reconnect=0;a->network.query=0;a->network.retry[0]=0;a->network.device_less=0;network_dialog(a,1);break;
     case C_ARRANGE: arrange_popup(a); break;
     case C_AUTO_ARRANGE:
         if (W(a,W_LIST)->view==DU_ICONS && !a->loading) {

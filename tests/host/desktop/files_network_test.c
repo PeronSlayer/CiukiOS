@@ -17,21 +17,32 @@ static struct du_ui ui;
 static uint32_t pixels[760*520],masked[760*520];
 static pthread_t ui_thread;
 static unsigned actions,lookups;
-static int unlocked;
+static int unlocked,unlocked_unc;
 static int filtered_stat(void *ctx,const char *path,struct fm_meta *m)
 {
     if(!strncmp(path,"/mnt/y",6)&&!unlocked)return -EACCES;
+    if(!strncmp(path,"//server/locked",15)&&!unlocked_unc)return -EACCES;
     return fake_vfs.stat_path(ctx,path,m);
 }
 static int action(struct files_network_request *q)
 {
     assert(!pthread_equal(pthread_self(),ui_thread));
+    if(q->query && !strncmp(q->unc,"//",2)) {
+        /* fx-bc-nw3: fm_network_action's unmapped-UNC answer. */
+        assert(!strcmp(q->unc,"//server/locked/dir"));lookups++;strcpy(q->retry,q->unc);
+        strcpy(q->unc,"\\\\server\\locked");q->drive[0]=0;q->remember=1;q->device_less=1;return 0;
+    }
     if(q->query) {
         assert(!strcmp(q->unc,"/mnt/y/folder"));lookups++;strcpy(q->retry,q->unc);
         strcpy(q->drive,"Y:");strcpy(q->unc,"\\\\server\\share");strcpy(q->user,"User");
         q->remember=1;q->reconnect=1;return 0;
     }
     actions++;
+    if(q->device_less) {
+        assert(!q->drive[0]&&!strcmp(q->unc,"\\\\server\\locked")&&!strcmp(q->retry,"//server/locked/dir")&&q->remember);
+        if(strcmp(q->password,"secret"))return -EACCES;
+        unlocked_unc=1;return 0;
+    }
     if(q->reconnect) {
         assert(!strcmp(q->drive,"Y:")&&!strcmp(q->retry,"/mnt/y/folder"));
         if(strcmp(q->password,"secret"))return -EACCES;
@@ -92,6 +103,16 @@ int main(int argc,char **argv)
     frame(argv[1],"network-password-rejected");
     du_set_text(&ui.dialog.items[7],"secret");ui.dialog.focus=0;key(DU_KEY_ENTER);
     assert(actions==4&&unlocked&&!strcmp(app.model.path,"/mnt/y/folder")&&!app.network.password[0]);
+    /* fx-bc-nw3: an unmapped share asks "Enter Network Password" with "Save
+     * this password in your password list", then opens the original folder. */
+    fake_create("//server/locked",FM_DIR);fake_create("//server/locked/dir",FM_DIR);
+    assert(!files_navigate(&app,"//server/locked/dir"));files_test_wait(&app);
+    assert(lookups==2&&du_dialog_id(&ui)==752&&app.network.device_less&&!app.network.password[0]);
+    assert(ui.dialog.items[4].disabled&&ui.dialog.items[5].disabled&&!ui.dialog.items[6].disabled&&!ui.dialog.items[9].disabled&&ui.dialog.items[9].value&&ui.dialog.focus==7);
+    du_set_text(&ui.dialog.items[7],"secret");
+    frame(argv[1],"network-unc-password");
+    ui.dialog.focus=0;key(DU_KEY_ENTER);
+    assert(actions==5&&unlocked_unc&&!strcmp(app.model.path,"//server/locked/dir")&&!app.network.password[0]);
     files_destroy(&app);du_release(&ui);fake_assert_clean();
-    puts("PASS network UI: UNC confinement, real toolkit Map/Disconnect, worker-only provider calls, masked password, busy refusal, remembered-drive prompt/rejected password and resume of the original folder");
+    puts("PASS network UI: UNC confinement, real toolkit Map/Disconnect, worker-only provider calls, masked password, busy refusal, remembered-drive prompt/rejected password and resume of the original folder; unmapped-UNC password prompt with the password-list option");
 }

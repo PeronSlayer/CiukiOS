@@ -67,6 +67,17 @@ int smb_rename(struct smb_client *, const char *, const char *);
 int smb_set_info(struct smb_client *, const char *, const struct smb_info *);
 int smb_lock_ex(struct smb_client *, uint16_t, uint64_t, uint64_t, int exclusive, int unlock);
 int smb_lock(struct smb_client *, uint16_t, uint64_t, uint64_t, int unlock);
+/* fx-bc-nw3: TRANS2_QUERY_FS_INFORMATION (MS-CIFS 2.2.6.4). NT servers
+ * (CAP_NT_SMBS): SMB_QUERY_FS_SIZE_INFO, _VOLUME_INFO and _ATTRIBUTE_INFO;
+ * otherwise, and when an NT level is refused, the LANMAN2.0
+ * SMB_INFO_ALLOCATION and SMB_INFO_VOLUME levels a Windows 9x server
+ * answers. Sizes are bytes; available is what the caller may use. */
+struct smb_volume {
+    uint64_t total, free_bytes, available;
+    uint32_t sector_bytes, cluster_bytes, serial, max_component, flags;
+    char label[64], filesystem[16];
+};
+int smb_volume(struct smb_client *, struct smb_volume *);
 /* Exposed only to the private known-answer host test. */
 int smb_password_responses(const char *, const uint8_t [8], uint8_t [24], uint8_t [24]);
 int smb_ntlmv2(const char *,const char *,const char *,const uint8_t [8],const uint8_t [8],uint64_t,

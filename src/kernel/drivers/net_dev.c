@@ -8,6 +8,8 @@
 #include "../fs/network_runtime.h"
 #pragma weak network_mapping_user
 #pragma weak network_admin_user
+#include "../net/netbios_runtime.h"
+#pragma weak netbios_user
 #pragma weak setup_mode
 #pragma weak net_count
 #pragma weak net_get
@@ -42,6 +44,8 @@ int net_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, uin
     if (!d || d->node->kind != PX_NET) return -ENOTTY;
     if(op==NET_PROVIDER_ADMIN)
         return network_admin_user ? network_admin_user(p,d->node->space->vfs,address,bytes) : -ENODEV;
+    if(op==NET_NETBIOS)
+        return netbios_user ? netbios_user(p,d,address,bytes) : -ENODEV;
     if(op==NET_PROVIDER_CONTROL)
         return network_mapping_user ? network_mapping_user(p,d->node->space->vfs,address,bytes) : -ENODEV;
     if(op==NET_GET_COUNTERS) {

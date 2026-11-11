@@ -126,6 +126,11 @@ def build(out=None):
     from scripts.win32 import tapi32 as telephony
     tapi_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
     store['dlls']=[d for d in store['dlls'] if d['name']!='tapi32.dll']+[telephony.build(out,tapi_base,flags)]
+    # fx-bc-nw3: netapi32 Netbios() over the kernel NetBIOS engine; appended
+    # last so that no earlier builtin base moves.
+    from scripts.win32 import netapi32
+    netapi_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
+    store['dlls']=[d for d in store['dlls'] if d['name']!='netapi32.dll']+[netapi32.build(out,netapi_base,flags)]
     store['dlls'].insert(0,record)
     store['msvcrt_policy']='msvcrt.dll: Wine 10.0 PE selected by measurement (config/wine-upper.json, f5-14B); not staged until qualified'
     manifest=out/'builtin-store.json';manifest.write_text(json.dumps(store,sort_keys=True,indent=2)+'\n')

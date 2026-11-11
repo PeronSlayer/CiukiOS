@@ -8,6 +8,7 @@
 #pragma weak np_stat
 #pragma weak np_print_request
 #pragma weak np_drive_mask
+#pragma weak np_volume
 #include <ciuki/kernel.h>
 #include <ciuki/w32_core.h>
 #include <ciuki/w32_objects.h>
@@ -88,6 +89,36 @@ static uint32_t dos_error(int e) {
   default:
     return 87;
   }
+}
+/* fx-bc-nw3: GetDiskFreeSpace(Ex) and GetVolumeInformation on a mapped
+ * drive or a UNC root ask the server (TRANS2_QUERY_FS_INFORMATION through
+ * the provider). A provider without volume data keeps the DRIVE_REMOTE
+ * record and answers ERROR_NOT_SUPPORTED for space, as before. */
+static uint32_t remote_volume(struct vfs *v, struct np_identity id, const char *path,
+                              struct ciuki_w32_disk_info *info) {
+  info->type = 4;
+  memcpy(info->filesystem, "CIFS", 5);
+  struct np_volume vol;
+  int e = VFS_PROVIDER_IO(v, np_volume(v->network, id, path, &vol));
+  if (e == -EOPNOTSUPP)
+    return 50;
+  if (e)
+    return dos_error(e);
+  info->serial = vol.serial;
+  info->sector_bytes = vol.sector_bytes ? vol.sector_bytes : 512;
+  info->cluster_bytes = vol.cluster_bytes ? vol.cluster_bytes : info->sector_bytes;
+  info->max_component = vol.max_component ? vol.max_component : 255;
+  vol.label[sizeof(vol.label) - 1] = 0;
+  vol.filesystem[sizeof(vol.filesystem) - 1] = 0;
+  memcpy(info->label, vol.label, sizeof(info->label) < sizeof(vol.label) ? sizeof(info->label) : sizeof(vol.label));
+  info->label[sizeof(info->label) - 1] = 0;
+  if (vol.filesystem[0])
+    memcpy(info->filesystem, vol.filesystem, sizeof(info->filesystem));
+  info->free_low = (uint32_t)vol.available;
+  info->free_high = (uint32_t)(vol.available >> 32);
+  info->total_low = (uint32_t)vol.total;
+  info->total_high = (uint32_t)(vol.total >> 32);
+  return 0;
 }
 static int copy_path(uint32_t va, char out[FS_PATH_BYTES]) {
   if (!va)
@@ -449,11 +480,12 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       int e=VFS_PROVIDER_IO(v,np_stat(v->network,identity,full,&remote_info));
       if(e)error=dos_error(e);
       else if(!(remote_info.attributes&16))error=3;
-      else { info.type=4;memcpy(info.filesystem,"CIFS",5);error=50; }
+      else error=remote_volume(v,identity,full,&info);
     } else if (d >= 26 || !(info.drives & (1u << d)))
       error = 15;
     else if(remote&(1u<<d)) {
-      info.type=4;memcpy(info.filesystem,"CIFS",5);error=50;
+      char root[4]={(char)('A'+d),':','\\',0};
+      error=remote_volume(v,identity,root,&info);
     } else if (!v->volumes[d] && !v->ro_volumes[d]) {
       /* Empty drive: GetDriveType still answers from the copied record;
        * volume and space queries fail with ERROR_NOT_READY. */
