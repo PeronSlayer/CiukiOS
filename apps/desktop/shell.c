@@ -390,6 +390,10 @@ static const struct program_info programs[] = {
     {"diskmgmt", N_("Disk Management"), "drive-harddisk", "system-tools", NULL},
     {"sysinfo", N_("System Information"), "haiku-system-info", "system-tools", NULL},
     {"sysmon", N_("System Monitor"), "haiku-system-monitor", "system-tools", NULL},
+    /* fx-bc-ux1: Welcome (BT-14, System Tools as Windows 98's "Welcome To
+     * Windows") and the update centre (SY-14, Start and Settings only). */
+    {"welcome", N_("Welcome to CiukiOS"), "dialog-information", "system-tools", NULL},
+    {"update", N_("CiukiOS Update"), "system-software-update", "hidden", NULL},
     {"regedit", N_("Registry Editor"), "haiku-registry", "accessories", NULL},
     {"viewer", N_("Image Viewer"), "image-x-generic", "accessories", NULL},
     {"hello", "Hello", "face-wink", "developer", NULL}, /* l10n-ignore */
@@ -688,6 +692,12 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
     case SH_MENU_START:
         custom_folder_items(d,m,SH_ROOT_START);
         if (m->count) separator(m);
+        /* fx-bc-ux1 (SM-1): Windows Update heads the Windows 98 Start menu
+         * (Resource Kit wrkc27_2.htm "Click Start, and then click Windows Update"). */
+        if (program_index(d,"update")>=0) {
+            item_text(m,C_("menu:start","CiukiOS Update"),"system-software-update",SH_ACT_LAUNCH,program_index(d,"update"),0);
+            separator(m);
+        }
         item_text(m, C_("menu:start","&Programs"), "applications-other", SH_ACT_SUBMENU, SH_MENU_PROGRAMS, 0);
         item_text(m,C_("menu:start","F&avorites"),"folder",SH_ACT_SUBMENU,SH_MENU_FOLDER_BASE+SH_ROOT_FAVORITES,0);
         item_text(m, C_("menu:start","&Documents"), "document-open", SH_ACT_SUBMENU, SH_MENU_DOCUMENTS, 0);
@@ -853,6 +863,9 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         separator(m);
         item_text(m,C_("menu:settings","Tas&kbar && Start Menu"),"preferences-system-windows",SH_ACT_CONTROL,CP_TASKBAR+1,off);
         item_text(m,C_("menu:settings","Folder Options"),"folder",SH_ACT_FOLDER_OPTIONS,0,program_index(d,"files")<0 ? SH_ITEM_DISABLED : 0);
+        /* fx-bc-ux1 (SM-5): "Click Start, point to Settings, and then click Windows Update." */
+        if (program_index(d,"update")>=0)
+            item_text(m,C_("menu:settings","CiukiOS &Update..."),"system-software-update",SH_ACT_LAUNCH,program_index(d,"update"),0);
         item_text(m, C_("menu:settings","&Task Manager"), "utilities-system-monitor", SH_ACT_TASKMAN, 0, program_index(d, "tasks") < 0 ? SH_ITEM_DISABLED : 0);
         break;
     }
@@ -908,10 +921,22 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         break;
     case SH_MENU_ICON:
         item_text(m, C_("menu:icon","&Open"), NULL, SH_ACT_ICON_OPEN, d->sh.menu_owner, SH_ITEM_DEFAULT);
-        if (d->sh.menu_owner==0 || d->sh.menu_owner==1)
-            item(m,_("Explore"),"folder",SH_ACT_ICON_OPEN,d->sh.menu_owner,0);
+        /* fx-bc-ux1 (DT-7): the Windows 98 system-icon menus. My Computer:
+         * Open, Explore, Find..., Map/Disconnect Network Drive; Network
+         * Neighborhood: Open, Explore, Find Computer..., the same drive
+         * commands; Recycle Bin: Open, Explore, Empty Recycle Bin. Explore
+         * is the two-pane Files window. */
+        if (d->sh.menu_owner>=0 && d->sh.menu_owner<=2)
+            item(m,_("Explore"),"folder",SH_ACT_ICON_EXPLORE,d->sh.menu_owner,program_index(d,"files")<0 ? SH_ITEM_DISABLED : 0);
         if (network_icon(d,d->sh.menu_owner))
             item(m,_("Explore"),"network-workgroup",SH_ACT_ICON_OPEN,d->sh.menu_owner,0);
+        if (d->sh.menu_owner==0 || network_icon(d,d->sh.menu_owner)) {
+            unsigned off=program_index(d,"files")<0 ? SH_ITEM_DISABLED : 0;
+            item(m,d->sh.menu_owner==0 ? _("Find...") : _("Find Computer..."),"system-search",SH_ACT_ICON_FIND,d->sh.menu_owner==0 ? 0 : 1,off);
+            separator(m);
+            item(m,_("Map Network Drive..."),NULL,SH_ACT_NET_DRIVE,0,off);
+            item(m,_("Disconnect Network Drive..."),NULL,SH_ACT_NET_DRIVE,1,off);
+        }
         if (d->sh.menu_owner == 2) {   /* G2: the Recycle Bin */
             item(m, _("Empty Recycle Bin"), "user-trash", SH_ACT_EMPTY_RECYCLE, 0, d->sh.folder && d->sh.folder->bin_full ? 0 : SH_ITEM_DISABLED);
             item_text(m,C_("icon rename","Rena&me"),NULL,SH_ACT_RENAME,2,SH_ITEM_DISABLED);
@@ -1253,6 +1278,18 @@ static void launch_named(struct desktop *d, const char *name, const char *argume
         desk_shell_message(d, _("Programs"), text, 1);
     }
 }
+/* fx-bc-ux1: Files with an option and a folder (launch_named passes one argument). */
+static void shell_files_args(struct desktop *d, const char *option, const char *path)
+{
+    int r=desk_task_launch_args(d,"files",(const char *const[]){option,path},2);
+    if (r<0) {
+        char text[160];
+        snprintf(text,sizeof(text),r==-ENOENT ? _("CiukiOS cannot find '%s' in /Programs.") : _("'%s' could not be started (error %d)."),"files",-r);
+        desk_shell_message(d,_("Programs"),text,1);
+    }
+}
+/* Windows Explorer: the two-pane Files window (Folders bar shown) on path. */
+static void shell_explore(struct desktop *d, const char *path) { desk_menu_close(d); shell_files_args(d,"--explore",path); }
 /* Programs > Games: a DOS Box window titled after the game, typing its command.
  * f3-61: kernel, when given (the vm-game probe only), is the DOS Box's own
  * unified-only runtime assertion; no configuration is written. */
@@ -1547,6 +1584,11 @@ static void act(struct desktop *d, const struct sh_item *it)
         if (icon_is_entry(d, d->sh.menu_owner)) launch_named(d,"quickview",d->sh.icons[d->sh.menu_owner].argument);
         break;
     case SH_ACT_ICON_OPEN: icon_open(d, it->arg); break;
+    case SH_ACT_ICON_EXPLORE:
+        if (it->arg>=0 && it->arg<=2 && it->arg<d->sh.icon_count) shell_explore(d,d->sh.icons[it->arg].argument);
+        break;
+    case SH_ACT_ICON_FIND: desk_shell_find(d, it->arg); break;
+    case SH_ACT_NET_DRIVE: shell_files_args(d,it->arg ? "--disconnect-drive" : "--map-drive","Computer"); break; /* l10n-ignore: the Files argument */
     case SH_ACT_ICON_PROPERTIES:
         if (it->arg==0 && d->sh.icon_count>0 && !strcmp(d->sh.icons[0].argument,"Computer")) { launch_named(d,"control","--panel=system"); break; }   /* My Computer */
         if (network_icon(d,it->arg)) { launch_named(d,"control","--panel=network"); break; }
@@ -6385,6 +6427,10 @@ static int swallowed(struct desktop *d, int code, int release)
         if (d->sh.chord[k] == code + 1) { if (release) d->sh.chord[k] = 0; return 1; }
     return 0;
 }
+void desk_shell_welcome(struct desktop *d)
+{
+    if (program_index(d,"welcome")>=0) launch_named(d,"welcome",NULL);
+}
 void desk_shell_find(struct desktop *d, int computer)
 {
     desk_menu_close(d);
@@ -6404,7 +6450,7 @@ static int logo_chord(struct desktop *d, int code)
     switch (code) {
     case 0x20: (void)desk_show_desktop(d); break;                                  /* D */
     case 0x32: if (shift) (void)desk_arrange_undo(d); else (void)desk_minimize_all(d); break;   /* M */
-    case 0x12: launch_named(d, "files", "Computer"); break; /* l10n-ignore */                      /* E: Computer, the Explorer of Windows 98 */
+    case 0x12: shell_explore(d, "Computer"); break; /* l10n-ignore */           /* E: Windows Explorer (two panes) on My Computer */
     case 0x21: desk_shell_find(d, ctrl); break;                                   /* F, Ctrl+F */
     case 0x13: desk_internal_open(d, DESK_INTERNAL_RUN); break;                   /* R */
     case DU_KEY_TAB: {                                                            /* Tab: cycle the taskbar buttons */

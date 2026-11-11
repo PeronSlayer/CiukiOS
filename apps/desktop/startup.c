@@ -2,6 +2,7 @@
 #include "startup.h"
 #include "win32_adapter.h"
 #include "profile.h"
+#include "welcome_policy.h"
 #include <ciuki/registry.h>
 #include <dirent.h>
 #include <errno.h>
@@ -130,7 +131,15 @@ static int startup_launch(const struct desk_launch_record *record)
 /* The snapshot's locations; constant strings that outlive the worker. */
 struct startup_paths { const char *folder, *registry; };
 static struct startup_paths startup_paths={DESK_STARTUP_FOLDER,REG_DIRECTORY};
-static unsigned startup_completed;
+static unsigned startup_completed, startup_welcome;
+int desk_welcome_wanted_at(const char *registry)
+{
+    struct reg_root *root=reg_open_root_at("Desktop",registry); if (!root) return 0;
+    int show=1;
+    if (reg_get_bool(root,WELCOME_KEY,WELCOME_SHOW_VALUE,&show) && errno!=ENOENT) show=0;
+    reg_close_root(root); return !!show;
+}
+int desk_startup_welcome_take(void) { return (int)__atomic_exchange_n(&startup_welcome,0u,__ATOMIC_ACQ_REL); }
 unsigned desk_startup_completed(void) { return __atomic_load_n(&startup_completed,__ATOMIC_ACQUIRE); }
 static void *startup_thread(void *arg)
 {
@@ -146,6 +155,7 @@ static void *startup_thread(void *arg)
         fprintf(stderr,"startup: snapshot ready entries=%d\n",n);
         (void)desk_startup_execute(entries,(unsigned)n,0,ciuki_win32_startup_consume,startup_launch);
     }
+    if (desk_welcome_wanted_at(paths->registry)) __atomic_store_n(&startup_welcome,1u,__ATOMIC_RELEASE);   /* fx-bc-ux1 */
     else fprintf(stderr,"startup: snapshot failed: %d\n",-n);
     free(entries); __atomic_add_fetch(&startup_completed,1,__ATOMIC_RELEASE); return NULL;
 }

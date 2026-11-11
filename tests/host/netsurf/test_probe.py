@@ -58,6 +58,30 @@ class ProbeTests(unittest.TestCase):
                 client.command.assert_any_call('quit')
                 self.assertFalse((run/'disk.qcow2').exists())
 
+    def test_start_route_follows_the_shell_menu(self):
+        """fx-bc-ux1 round 2: the Start menu opens on its first row, CiukiOS Update, so Right no
+        longer opened Programs; Programs opens by its access key P and the NetSurf click follows
+        the Programs submenu model (tests/host/desktop/shell_menu.py)."""
+        spec = importlib.util.spec_from_file_location('probe_shell_menu', ROOT / 'tests/host/desktop/shell_menu.py')
+        menu = importlib.util.module_from_spec(spec); spec.loader.exec_module(menu)
+        # sdk/netsurf/build.py installs /Programs/netsurf (image_programs reads only literal paths).
+        programs = sorted({*menu.image_programs(ROOT), 'netsurf'})
+        self.assertIn('update', programs)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            probe.main(['--dry-run'])
+        plan = json.loads(output.getvalue())
+        self.assertEqual(plan['route'][:3], ['meta_l', 'p', 'menu-click'])
+        x, y = plan['menu']
+        self.assertTrue(menu.SUBMENU_X[0] <= x < menu.SUBMENU_X[1])
+        self.assertLess(abs(y - menu.submenu_row_y(programs, 'netsurf')), menu.SUB_ROW // 2)
+        source = (ROOT / 'scripts/test/netsurf_probe.py').read_text()
+        self.assertIn("tap(client, ('meta_l',));time.sleep(.5)\n                tap(client, ('p',))", source)
+        # control_display_probe: access keys and first letters only, no Down counts or pointer moves.
+        spec = importlib.util.spec_from_file_location('probe_control_display', ROOT / 'scripts/test/control_display_probe.py')
+        display = importlib.util.module_from_spec(spec); spec.loader.exec_module(display)
+        self.assertEqual([keys for _, keys, _ in display.ROUTE], [['meta_l'], ['s'], ['a'], ['right'], ['ret']])
+
     def test_boot_markers(self):
         self.assertTrue(probe.desktop_started(b'[supervisor] bootstrap: trusted logon pid=7\n'))
         for line in (b'',b'[supervisor] trusted logon unavailable: -2\n',

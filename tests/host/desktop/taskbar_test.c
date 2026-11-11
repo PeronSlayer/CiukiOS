@@ -57,6 +57,10 @@ static int fake_launch(struct desktop *dd,const struct desk_program *p)
     snprintf(last_launch_args[launch_count%2],CFG_PATH_MAX,"%s",dd->launch_arg ? dd->launch_arg : "");
     snprintf(launched,sizeof(launched),"%s",p->name);
     snprintf(launched_arg,sizeof(launched_arg),"%s",dd->launch_arg ? dd->launch_arg : "");
+    /* fx-bc-ux1: desk_task_launch_args (Explore, Map Network Drive): the arguments joined by spaces. */
+    for (unsigned k=0;!dd->launch_arg && k<CIUKI_ARGV_MAX && dd->launch_argv[k];k++) {
+        size_t n=strlen(launched_arg); snprintf(launched_arg+n,sizeof(launched_arg)-n,"%s%s",k ? " " : "",dd->launch_argv[k]);
+    }
     return (int)(100+ ++launch_count);
 }
 static int next_channel=10;
@@ -384,7 +388,7 @@ static void windows_keys(void)
     win(KEY_M); assert(d.clients[a].minimized);   /* nothing more to minimise */
     key(DU_KEY_LSHIFT,1); win(KEY_M); key(DU_KEY_LSHIFT,0); assert(!d.clients[a].minimized && !d.clients[b].minimized && d.focus==b);
     /* Win+E: Computer */
-    win(0x12); assert(!strcmp(launched,"files") && !strcmp(launched_arg,"Computer"));
+    win(0x12); assert(!strcmp(launched,"files") && !strcmp(launched_arg,"--explore Computer"));   /* fx-bc-ux1: the two-pane Explorer */
     /* Win+R */
     win(0x13); assert(d.focus>=0 && d.clients[d.focus].internal==DESK_INTERNAL_RUN); desk_request_close(&d,d.focus);
     /* G4's chord reaches G7 Files Find; Find Computer stays separate. */
@@ -765,8 +769,68 @@ static void topmost_bands(void)
     clean();v3_root=-1;
     puts("PASS fx-topmost: native/Win32/taskbar activation bands, menus, properties, auto hide, minimize/restore, Close Program and malformed requests");
 }
+/* fx-bc-ux1: SM-1/SM-5 CiukiOS Update in Start and Settings, DT-7 system-icon menus. */
+static int menu_find(const struct sh_menu *m,const char *label)
+{ for (int k=0;k<m->count;k++) if (!strcmp(m->items[k].label,label)) return k; return -1; }
+static void pick(const char *label)
+{
+    int k=menu_find(&d.sh.menus[d.sh.levels-1],label); assert(k>=0);
+    d.sh.menus[d.sh.levels-1].hot=k; tap(DU_KEY_ENTER);
+}
+static void ux1_shell(void)
+{
+    setup();
+    desk_menu_open(&d,SH_MENU_START,0,0); assert(d.sh.levels && menu_find(&d.sh.menus[0],"CiukiOS Update")<0); desk_menu_close(&d);
+    desk_menu_open(&d,SH_MENU_SETTINGS,0,0); assert(menu_find(&d.sh.menus[0],"CiukiOS Update...")<0); desk_menu_close(&d);
+    snprintf(d.programs[5].name,sizeof(d.programs[5].name),"update"); snprintf(d.programs[5].path,sizeof(d.programs[5].path),"/Programs/update");
+    d.program_count=6;
+    /* Windows Update heads the Start menu, above Programs, with its separator. */
+    desk_menu_open(&d,SH_MENU_START,0,0);
+    const struct sh_menu *m=&d.sh.menus[0]; int k=menu_find(m,"CiukiOS Update");
+    assert(k==0 && (m->items[1].flags&SH_ITEM_SEPARATOR) && !strcmp(m->items[2].label,"Programs"));
+    d.action=-1; pick("CiukiOS Update"); assert(d.action==5);
+    desk_menu_close(&d);
+    desk_menu_open(&d,SH_MENU_SETTINGS,0,0); m=&d.sh.menus[0];
+    k=menu_find(m,"CiukiOS Update..."); assert(k>menu_find(m,"Folder Options") && menu_find(m,"Folder Options")>=0);
+    d.action=-1; pick("CiukiOS Update..."); assert(d.action==5);
+    desk_menu_close(&d);
+    /* My Computer: Open, Explore, Find..., Map/Disconnect Network Drive. */
+    assert(d.sh.icon_count>=3);
+    d.sh.menu_owner=0; desk_menu_open(&d,SH_MENU_ICON,10,10); m=&d.sh.menus[0];
+    assert(menu_find(m,"Open")==0 && menu_find(m,"Explore")==1 && menu_find(m,"Find...")==2 && menu_find(m,"Map Network Drive...")>2 &&
+           menu_find(m,"Disconnect Network Drive...")>menu_find(m,"Map Network Drive..."));
+    pick("Explore"); assert(!strcmp(launched,"files") && !strcmp(launched_arg,"--explore Computer"));
+    d.sh.menu_owner=0; desk_menu_open(&d,SH_MENU_ICON,10,10); pick("Map Network Drive...");
+    assert(!strcmp(launched,"files") && !strcmp(launched_arg,"--map-drive Computer"));
+    d.sh.menu_owner=0; desk_menu_open(&d,SH_MENU_ICON,10,10); pick("Disconnect Network Drive...");
+    assert(!strcmp(launched_arg,"--disconnect-drive Computer"));
+    d.sh.menu_owner=0; desk_menu_open(&d,SH_MENU_ICON,10,10); pick("Find...");
+    assert(!strcmp(launched,"files") && !strcmp(launched_arg,"find:"));
+    /* Recycle Bin: Open, Explore, Empty Recycle Bin; no drive commands. */
+    d.sh.menu_owner=2; desk_menu_open(&d,SH_MENU_ICON,10,10); m=&d.sh.menus[0];
+    assert(menu_find(m,"Explore")==1 && menu_find(m,"Map Network Drive...")<0 && menu_find(m,"Empty Recycle Bin")>1);
+    pick("Explore"); assert(!strcmp(launched,"files") && !strncmp(launched_arg,"--explore ",10));
+    desk_menu_close(&d);
+    /* WM-22: a launched window shows its frame at once with the client area
+     * erased to the window colour until its first frame, then the frame. */
+    int a=window_new(50,"ciuknote"); d.clients[a].awaiting_frame=1; desk_focus(&d,a);
+    struct desk_box content=desk_content(&d.clients[a]);
+    int cx=content.x+content.w/2, cy=content.y+content.h/2;
+    assert(!desk_redraw(&d)); assert(d.pixels[(size_t)cy*W+cx]==desk_theme->face);
+    frame_matches("erased new window");
+    struct ciuki_message dm; desk_message(&dm,DESK_DAMAGE,24); dm.data[0]=2; dm.data[2]=1; dm.sender_pid=50;
+    desk_put32(dm.data+4,0); desk_put32(dm.data+8,0); desk_put32(dm.data+12,8); desk_put32(dm.data+16,8);
+    desk_receive(&d,a,&dm); assert(d.clients[a].window && d.clients[a].pixels && !d.clients[a].awaiting_frame);
+    assert(!desk_redraw(&d));
+    const uint32_t *src=(const uint32_t *)d.clients[a].pixels;
+    assert((d.pixels[(size_t)cy*W+cx]&0xffffffu)==(src[(size_t)(cy-content.y)*320+(cx-content.x)]&0xffffffu));
+    frame_matches("first frame replaces the erased client area");
+    clean();
+    puts("PASS fx-bc-ux1 shell: CiukiOS Update in Start and Settings, Windows+E Explorer, My Computer and Recycle Bin menus");
+}
 int main(void)
 {
+    ux1_shell();
     topmost_bands();
     g20_all();
     cascade(); tile(); exclusions(); minimize_all(); taskbar_menu(); mnemonics(); windows_keys(); start_menu_activation(); taskbar_focus();

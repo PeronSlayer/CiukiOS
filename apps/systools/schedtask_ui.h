@@ -86,6 +86,9 @@ void stui_init(struct stui *, struct du_ui *, const struct stui_host *);
 void stui_event(struct du_ui *, const struct du_event *, void *);
 /* Opens the properties of the task `name` (folder mode). */
 void stui_open_props(struct stui *, const char *name);
+/* fx-bc-ux1 (BT-14): opens the Maintenance Wizard, as Welcome's Maintain
+ * Your Computer ("schedtask --maintenance"). */
+void stui_open_maintenance(struct stui *);
 /* The result of the DESK_LAUNCH request `request` (> 0 process id, < 0 -errno). */
 void stui_launch_result(struct stui *, int request, int result);
 /* Re-reads the task file and the clock and refreshes the list. */

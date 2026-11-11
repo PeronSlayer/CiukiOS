@@ -805,6 +805,7 @@ static void maint_start(struct stui *s)
     s->maint.choice = (struct mw_choice){ .express = 1, .slot = MW_NIGHT, .tools = 0 };
     build_maint(s);
 }
+void stui_open_maintenance(struct stui *s) { maint_start(s); }
 static void maint_collect(struct stui *s)
 {
     struct stui_maint *m = &s->maint;

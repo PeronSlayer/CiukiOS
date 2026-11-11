@@ -1072,6 +1072,9 @@ class AppCaseReplayTests(unittest.TestCase):
                 data = event["data"]
                 if event["type"] == "key": lines.append(f"K {QCODES[data['key']['data']]} {int(data['down'])}")
                 elif event["type"] == "rel": lines.append(f"R {0 if data['axis'] == 'x' else 1} {data['value']}")
+                # usb-wheel-uhci: the harness has no wheel model; its pulses (before the
+                # Start path) keep only their batch pause here.
+                elif event["type"] == "btn" and data["button"].startswith("wheel-"): continue
                 elif event["type"] == "btn": lines.append(f"M {('left', 'right', 'middle').index(data['button']) + 1} {int(data['down'])}")
                 else: self.fail(event)
         script = Path(self.temp.name) / f"{case_id}.script"
@@ -1158,7 +1161,9 @@ class AppCaseReplayTests(unittest.TestCase):
         centre=(orb[0]+orb[2]//2,orb[1]+orb[3]//2)
         models = {"usb-10ms": ["--usb-poll-ms", "10", "--start-delay-ms", "800"],
                   "usb-late-start": ["--usb-poll-ms", "10", *REPLAY_MODELS["late-start"]]}
-        for case_id in ("usb-input-uhci", "usb-input-ohci"):
+        # fx-bc-ux1 round 2: usb-wheel-uhci follows the same Start path (it kept
+        # the pre-Update Programs row and opened CiukiOS Update instead).
+        for case_id in ("usb-input-uhci", "usb-input-ohci", "usb-wheel-uhci"):
             for model, out in self.check(case_id, "shell", 0, TASKS_WINDOW_S, models):
                 self.assertIn("HISTORY windows=100 cascade=101 focus=0", out["text"], model)
                 self.assertEqual(out["DESKTOP"]["shell_stage"], "6", model)
@@ -1184,7 +1189,7 @@ class AppCaseReplayTests(unittest.TestCase):
         self.assertEqual(out["PROBE"]["keys"], "0")
         self.assertEqual(out["GATE"]["keys"], "2")
         self.assertEqual(out["USB"]["read_keys"], "4")
-        self.assertEqual(out["GATE"]["motion"], "36")
+        self.assertEqual(out["GATE"]["motion"], "37")   # fx-bc-ux1: the regenerated path to Programs (38 px lower) splits into one more report
         self.assertEqual(out["GATE"]["buttons"], "12")
         reports = re.findall(r'USB mouse report dx=(-?\d+) dy=(-?\d+) buttons=(\d+)', out["text"])
         orb=json.loads((ROOT / "apps/desktop/start-orb.json").read_text())["orb_box"]

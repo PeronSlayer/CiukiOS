@@ -1150,6 +1150,14 @@ msgstr "Connessione diretta via cavo"
 msgid "Web browser"
 msgstr "Browser Web"
 
+#: apps/desktop/l10n_shared.inc apps/desktop/logon.inc apps/desktop/shell.c
+msgid "Welcome to CiukiOS"
+msgstr "Benvenuti in CiukiOS"
+
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c apps/desktop/shell_notify.h apps/desktop/update_notice.h
+msgid "CiukiOS Update"
+msgstr "Aggiornamento di CiukiOS"
+
 #: apps/desktop/l10n_shared.inc
 msgid "Active title bar"
 msgstr "Barra del titolo attiva"
@@ -1563,10 +1571,6 @@ msgid "Unlock CiukiOS"
 msgstr "Sblocca CiukiOS"
 
 #: apps/desktop/logon.inc
-msgid "Welcome to CiukiOS"
-msgstr "Benvenuti in CiukiOS"
-
-#: apps/desktop/logon.inc
 msgid "User name (Up/Down selects a user):"
 msgstr "Nome utente (Su/Giù per scegliere un utente):"
 
@@ -1939,6 +1943,11 @@ msgstr "Rinomina"
 
 #: apps/desktop/shell.c
 msgctxt "menu:start"
+msgid "CiukiOS Update"
+msgstr "CiukiOS Update"
+
+#: apps/desktop/shell.c
+msgctxt "menu:start"
 msgid "&Programs"
 msgstr "&Programmi"
 
@@ -2098,6 +2107,11 @@ msgstr "Opzioni cartella"
 
 #: apps/desktop/shell.c
 msgctxt "menu:settings"
+msgid "CiukiOS &Update..."
+msgstr "CiukiOS &Update..."
+
+#: apps/desktop/shell.c
+msgctxt "menu:settings"
 msgid "&Task Manager"
 msgstr "&Gestione attività"
 
@@ -2213,6 +2227,22 @@ msgstr "&Apri"
 #: apps/desktop/shell.c
 msgid "Explore"
 msgstr "Esplora"
+
+#: apps/desktop/shell.c
+msgid "Find..."
+msgstr "Trova..."
+
+#: apps/desktop/shell.c
+msgid "Find Computer..."
+msgstr "Trova computer..."
+
+#: apps/desktop/shell.c
+msgid "Map Network Drive..."
+msgstr "Connetti unità di rete..."
+
+#: apps/desktop/shell.c
+msgid "Disconnect Network Drive..."
+msgstr "Disconnetti unità di rete..."
 
 #: apps/desktop/shell.c
 msgid "Empty Recycle Bin"
@@ -3341,10 +3371,6 @@ msgstr "Cancella tutto"
 #: apps/desktop/shell_notify.h
 msgid "Resource Monitor"
 msgstr "Monitor risorse"
-
-#: apps/desktop/shell_notify.h apps/desktop/update_notice.h
-msgid "CiukiOS Update"
-msgstr "Aggiornamento di CiukiOS"
 
 #: apps/desktop/shell_notify.h
 msgid "Device Manager"

@@ -113,25 +113,29 @@ class TasksTests(unittest.TestCase):
             sys.path.remove(str(ROOT / "scripts/test"))
 
     def test_menu_clicks_follow_the_image_inventory(self):
-        """Every scripted desktop case reaches its program through the Ciuki button, Programs and the
-        program's row of the Programs submenu (tests/host/desktop/shell_menu.py), with the image's /Programs."""
+        """Every scripted case, in every suite, whose pointer clicks the Ciuki button reaches its program through
+        Programs and the program's row of the Programs submenu (tests/host/desktop/shell_menu.py), with the
+        image's /Programs. fx-bc-ux1 round 2: the CiukiOS Update row moved Programs 38 px down; the cases outside
+        shell_menu.TARGETS (usb-wheel-uhci, files-usb-transfer-qemu-t23) kept the old path and clicked
+        CiukiOS Update instead of Programs."""
         programs = sorted(set(re.findall(r'"/Programs/([A-Za-z0-9_.-]+)"', (ROOT / "scripts/build_image.py").read_text())) - {"desktop"})
         menu = load("tasks_shell_menu", ROOT / "tests/host/desktop/shell_menu.py")
-        suite = json.loads((ROOT / "tests/suites/f2-desktop.json").read_text())
-        targets = {"desktop-shell-qemu-t23": "demo", "desktop-shell-qemu-e500": "demo", "files-qemu-t23": "files",
-                   "ciuknote-qemu-t23": "ciuknote", "tasks-qemu-t23": "tasks"}
-        for case in suite["cases"]:
-            if case["id"] not in targets:
-                continue
-            x, y, clicks = 512, 384, []   # 1024x768; the cursor starts at the centre
-            for batch in case["actions"][0]["batches"]:
-                for event in batch["events"]:
-                    if event["type"] == "rel":
-                        if event["data"]["axis"] == "x": x = min(max(x + event["data"]["value"], 0), 1023)
-                        else: y = min(max(y + event["data"]["value"], 0), 767)
-                    elif event["type"] == "btn" and event["data"]["down"]: clicks.append((x, y))
-            menu.check_launch(self, clicks, programs, targets[case["id"]], case["id"])
-        self.assertEqual(set(targets) - {c["id"] for c in suite["cases"]}, set())
+        cases = menu.start_menu_cases(ROOT)
+        self.assertTrue(cases)
+        for (suite, case_id), clicks in cases.items():
+            with self.subTest(suite=suite, case=case_id):
+                self.assertIn(case_id, menu.TARGETS, "a Start-menu case the regenerator does not know")
+                self.assertIn(suite, menu.SUITES)
+                menu.check_launch(self, clicks, programs, menu.TARGETS[case_id], case_id)
+        self.assertEqual(set(menu.TARGETS) - {c for _, c in cases}, set())
+        # Every scripted launch path is already what --regenerate writes.
+        changed = []
+        for name in menu.SUITES:
+            for case in json.loads((ROOT / name).read_text())["cases"]:
+                if case["id"] in menu.TARGETS:
+                    menu.launch_path(case, programs, changed)
+                    if case["id"] in menu.ANCHORS: menu.anchor(case, changed)
+        self.assertEqual(changed, [])
 
     def test_image_inventory(self):
         build = load("tasks_build", ROOT / "apps/desktop/build_desktop.py")

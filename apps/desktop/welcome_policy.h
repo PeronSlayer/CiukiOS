@@ -1,0 +1,40 @@
+/* SPDX-License-Identifier: MIT -- desktop-private, no SDK ABI.
+ * fx-bc-ux1: the shared rules of Welcome to CiukiOS (BT-14) and CiukiOS
+ * Update (SY-14) between the desktop and the two programs.
+ *  - The user's "Show this screen each time CiukiOS starts" setting and the
+ *    registration live in the per-user Desktop registry root (registry
+ *    contract: Desktop binds to the profile), the place of Windows 98's Run
+ *    value "Welcome" (Resource Kit wrkappd_3.htm [Registry.Welcome]).
+ *  - The desktop admits a DESK_LAUNCH from these programs only for the
+ *    fixed requests below (client.c), as it does for every other client. */
+#ifndef CIUKI_DESK_WELCOME_POLICY_H
+#define CIUKI_DESK_WELCOME_POLICY_H
+#include <string.h>
+#define WELCOME_FIELD 64
+#define WELCOME_KEY "Desktop\\Welcome"               /* l10n-ignore: registry key */
+#define WELCOME_SHOW_VALUE "Show"                    /* l10n-ignore: bool, absent = shown */
+#define WELCOME_REGISTRATION_KEY "Desktop\\Registration"   /* l10n-ignore: registry key */
+#define WELCOME_OWNER_VALUE "Owner"                  /* l10n-ignore */
+#define WELCOME_ORGANIZATION_VALUE "Organization"    /* l10n-ignore */
+/* Welcome's buttons: Connect to the Internet (Internet Properties) and
+ * Maintain Your Computer (the Maintenance Wizard). Help topics already reach
+ * every client through desk_help_argument. */
+static inline int desk_welcome_launch(const char *application, const char *title, const char *argument)
+{
+    if (!application || strcmp(application, "welcome") || !title || !argument) return 0;
+    return (!strcmp(title, "control") && !strcmp(argument, "--panel=internet")) ||
+           (!strcmp(title, "schedtask") && !strcmp(argument, "--maintenance"));
+}
+/* CiukiOS Update's Restart Now: the desktop's orderly restart (programs are
+ * asked first), the same path as the update notification's Restart now. */
+static inline int desk_update_restart(const char *application, const char *title, const char *argument)
+{
+    return application && title && argument && !strcmp(application, "update") && !strcmp(title, "restart") && !argument[0];
+}
+/* launch_prepare forwards the argument to a program the desktop does not
+ * otherwise give one: only these fixed options. */
+static inline int desk_welcome_argument(const char *program, const char *argument)
+{
+    return program && argument && !strcmp(program, "schedtask") && !strcmp(argument, "--maintenance");
+}
+#endif

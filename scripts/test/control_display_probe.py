@@ -3,9 +3,11 @@
 
 Boots the canonical image (no icount, -S then QMP cont), waits for the desktop (serial
 "spawning /Programs/desktop" plus 12 s), then drives the keyboard route
-  Logo key -> Settings -> Control Panel list -> Appearance -> Display -> Enter
-(shell.c menu_key: Down from no selection picks the first item, Right opens a submenu with its first
-item selected, the separator is skipped), screendumps once per second for 12 s after Enter, and keeps the
+  Logo key, S (Settings), A (Appearance), Right, Enter (Display, its first applet)
+through access keys and first letters only (shell.c menu_letter: an access key opens its submenu with the
+first item selected; in a menu without a matching access key a letter selects the next item starting with
+it), so no row position is assumed. fx-bc-ux1 round 2: the Start menu now opens on CiukiOS Update (its
+first row), so the earlier Down/Down/Right and pointer coordinates no longer reached Settings. Screendumps once per second for 12 s after Enter, and keeps the
 serial. Applet records: "[control] display open ms=.. decode=.. render=.. first_frame=.. ping_answered=.."
 and "[control] display turn_gap_ms=..". Run one QEMU at a time under the capped scope, e.g.
   systemd-run --user --scope -p MemoryMax=1500M -p MemorySwapMax=0 -- python3 scripts/test/control_display_probe.py
@@ -20,9 +22,9 @@ import qmp  # noqa: E402
 # (label, qcode list pressed together then released, pause after in seconds)
 ROUTE = [
     ('start', ['meta_l'], 1.5),
-    ('down1', ['down'], .4), ('settings', ['down'], .4),
-    ('open-settings', ['right'], 3.0),
-    ('display', 'mouse', 0),  # double-click the Display item (list at ~265,141 from the pointer's centre 512,395)
+    ('settings', ['s'], .6), ('appearance', ['a'], .4),
+    ('open-appearance', ['right'], .8),
+    ('display', ['ret'], 0),
 ]
 
 
@@ -79,15 +81,6 @@ def main():
         spawned = time.monotonic() - t0
         time.sleep(args.desktop_wait); shot('desktop')
         for label, keys, pause in ROUTE:
-            if keys == 'mouse':
-                # Settings submenu is open: hover Appearance (255,135), then click Display (412,136).
-                q.input_events([{'type': 'rel', 'data': {'axis': 'x', 'value': -257}}, {'type': 'rel', 'data': {'axis': 'y', 'value': -260}}])
-                time.sleep(.8); shot('hover-appearance')
-                q.input_events([{'type': 'rel', 'data': {'axis': 'x', 'value': 157}}, {'type': 'rel', 'data': {'axis': 'y', 'value': 1}}])
-                time.sleep(.4)
-                q.input_events([{'type': 'btn', 'data': {'down': True, 'button': 'left'}}]); time.sleep(.06)
-                q.input_events([{'type': 'btn', 'data': {'down': False, 'button': 'left'}}])
-                time.sleep(pause); continue
             q.input_events([key(k, True) for k in keys]); time.sleep(.08); q.input_events([key(k, False) for k in keys])
             if label in ('start', 'open-appearance'): time.sleep(.5); shot(label)
             time.sleep(pause)

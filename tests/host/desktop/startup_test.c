@@ -1,5 +1,7 @@
 /* G21 production model, real registry RPC and durable sidecar. SPDX-License-Identifier: MIT */
 #include "startup.h"
+#include "welcome_policy.h"
+#include <ciuki/registry.h>
 #include "win32_adapter.h"
 #include "../../../apps/w32srv/registry.h"
 #include <assert.h>
@@ -178,6 +180,9 @@ int main(int argc,char **argv)
         for (unsigned w=0;w<3000 && desk_startup_completed()==completed;w++) { struct timespec t={0,1000000}; nanosleep(&t,NULL); }
         assert(desk_startup_completed()==completed+1);
         assert(__atomic_load_n(&launches,__ATOMIC_ACQUIRE)>before);   /* the startup programs ran */
+        /* fx-bc-ux1 (BT-14): the worker found Welcome's setting absent, which
+         * means shown (the Windows 98 Run value "Welcome"); the desktop takes it once. */
+        assert(desk_startup_welcome_take()==1 && !desk_startup_welcome_take());
         /* Bounded: the last refusal and any other error are reported. */
         struct desk_startup_gate full={.retries=DESK_STARTUP_RETRIES};
         assert(desk_startup_refused(&full,-EAGAIN,now)==-EAGAIN);
@@ -185,6 +190,21 @@ int main(int argc,char **argv)
         assert(desk_startup_refused(&other,-EIO,now)==-EIO && !other.retries);
         assert(!desk_startup_refused(&other,0,now));
     }
+    /* fx-bc-ux1: "Show this screen each time CiukiOS starts" cleared and set again. */
+    {
+        assert(desk_welcome_wanted_at(registry)==1);
+        struct reg_root *root=reg_open_root_at("Desktop",registry); assert(root);
+        assert(!reg_set_bool(root,WELCOME_KEY,WELCOME_SHOW_VALUE,0)); reg_close_root(root);
+        assert(desk_welcome_wanted_at(registry)==0);
+        unsigned completed=desk_startup_completed();
+        assert(!desk_startup_begin_at(0,folder,registry));
+        for (unsigned w=0;w<3000 && desk_startup_completed()==completed;w++) { struct timespec t={0,1000000}; nanosleep(&t,NULL); }
+        assert(!desk_startup_welcome_take());
+        root=reg_open_root_at("Desktop",registry); assert(root);
+        assert(!reg_set_bool(root,WELCOME_KEY,WELCOME_SHOW_VALUE,1)); reg_close_root(root);
+        assert(desk_welcome_wanted_at(registry)==1);
+    }
     free(entries); wr_destroy(&server);
+    puts("PASS fx-bc-ux1 startup: Welcome follows the user's Show setting (absent = shown) and is taken once");
     puts("PASS G21 startup: sources, persistence, Shift, once, malformed, failure, bounds, All Users and personal StartUp; fx-desk-threads: refused startup worker retries and the programs start"); return 0;
 }

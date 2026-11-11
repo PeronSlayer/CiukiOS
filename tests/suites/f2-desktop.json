@@ -2781,7 +2781,7 @@
                   "type": "rel",
                   "data": {
                     "axis": "y",
-                    "value": 34
+                    "value": 72
                   }
                 }
               ],
@@ -2872,7 +2872,7 @@
                   "type": "rel",
                   "data": {
                     "axis": "y",
-                    "value": 364
+                    "value": 326
                   }
                 }
               ],
@@ -3689,7 +3689,7 @@
                   "type": "rel",
                   "data": {
                     "axis": "y",
-                    "value": 34
+                    "value": 72
                   }
                 }
               ],
@@ -3780,7 +3780,7 @@
                   "type": "rel",
                   "data": {
                     "axis": "y",
-                    "value": 364
+                    "value": 326
                   }
                 }
               ],
@@ -4600,7 +4600,7 @@
                   "type": "rel",
                   "data": {
                     "axis": "y",
-                    "value": 34
+                    "value": 72
                   }
                 }
               ],
@@ -4691,7 +4691,7 @@
                   "type": "rel",
                   "data": {
                     "axis": "y",
-                    "value": 486
+                    "value": 448
                   }
                 }
               ],
@@ -6750,7 +6750,7 @@
                   "type": "rel",
                   "data": {
                     "axis": "y",
-                    "value": 34
+                    "value": 72
                   }
                 }
               ],
@@ -6841,7 +6841,7 @@
                   "type": "rel",
                   "data": {
                     "axis": "y",
-                    "value": 576
+                    "value": 538
                   }
                 }
               ],
@@ -7822,7 +7822,7 @@
                   "type": "rel",
                   "data": {
                     "axis": "y",
-                    "value": 34
+                    "value": 72
                   }
                 }
               ],
@@ -7913,7 +7913,7 @@
                   "type": "rel",
                   "data": {
                     "axis": "y",
-                    "value": 424
+                    "value": 386
                   }
                 }
               ],
@@ -10726,12 +10726,12 @@
           {"events": [{"type": "key", "data": {"down": true, "key": {"type": "qcode", "data": "f11"}}}, {"type": "key", "data": {"down": false, "key": {"type": "qcode", "data": "f11"}}}], "pause_ms": 100},
           {"events": [{"type": "rel", "data": {"axis": "x", "value": -381}}, {"type": "rel", "data": {"axis": "y", "value": -381}}], "pause_ms": 20},
           {"events": [{"type": "rel", "data": {"axis": "x", "value": -381}}, {"type": "rel", "data": {"axis": "y", "value": -381}}], "pause_ms": 20},
-          {"events": [{"type": "rel", "data": {"axis": "x", "value": 25}}, {"type": "rel", "data": {"axis": "y", "value": 19}}, {"type": "btn", "data": {"down": true, "button": "left"}}], "pause_ms": 20},
+          {"events": [{"type": "rel", "data": {"axis": "x", "value": 46}}, {"type": "rel", "data": {"axis": "y", "value": 16}}, {"type": "btn", "data": {"down": true, "button": "left"}}], "pause_ms": 20},
           {"events": [{"type": "btn", "data": {"down": false, "button": "left"}}], "pause_ms": 20},
-          {"events": [{"type": "rel", "data": {"axis": "y", "value": 31}}], "pause_ms": 20},
+          {"events": [{"type": "rel", "data": {"axis": "y", "value": 72}}], "pause_ms": 20},
           {"events": [{"type": "btn", "data": {"down": true, "button": "left"}}], "pause_ms": 20},
           {"events": [{"type": "btn", "data": {"down": false, "button": "left"}}], "pause_ms": 20},
-          {"events": [{"type": "rel", "data": {"axis": "x", "value": 215}}], "pause_ms": 20},
+          {"events": [{"type": "rel", "data": {"axis": "x", "value": 194}}], "pause_ms": 20},
           {"events": [{"type": "rel", "data": {"axis": "y", "value": 18}}], "pause_ms": 20},
           {"events": [{"type": "btn", "data": {"down": true, "button": "left"}}], "pause_ms": 20},
           {"events": [{"type": "btn", "data": {"down": false, "button": "left"}}], "pause_ms": 100},
@@ -11127,7 +11127,7 @@
           {"events": [], "pause_ms": 100},
           {"events": [], "pause_ms": 100},
           {"events": [], "pause_ms": 100},
-          {"events": [{"type": "rel", "data": {"axis": "x", "value": -200}}, {"type": "rel", "data": {"axis": "y", "value": 486}}], "pause_ms": 20},
+          {"events": [{"type": "rel", "data": {"axis": "x", "value": -200}}, {"type": "rel", "data": {"axis": "y", "value": 448}}], "pause_ms": 20},
           {"events": [{"type": "rel", "data": {"axis": "x", "value": 0}}], "pause_ms": 100},
           {"events": [{"type": "rel", "data": {"axis": "x", "value": 0}}], "pause_ms": 100},
           {"events": [{"type": "rel", "data": {"axis": "x", "value": 0}}], "pause_ms": 100},

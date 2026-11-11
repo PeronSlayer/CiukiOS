@@ -234,6 +234,9 @@ TESTS = {
     # fx-bc-acc1 SY-9: System Configuration's Signature Verification and Version Conflicts pages over a drive fixture.
     "msconfig": [ACC + "msconfig_model.c", ACC + "msconfig_view.c", "apps/sysrecovery/sigverif.c", "apps/sysrecovery/vcm.c",
                  "apps/sysrecovery/sfc.c", "apps/sysrecovery/bootcfg.c", "src/kernel/lib/sha256.c"],
+    # fx-bc-ux1: the CiukiOS Update centre (SY-14) and Welcome to CiukiOS (BT-14).
+    "update": [ACC + "update_centre.c", ACC + "update_view.c"],
+    "welcome": [ACC + "welcome_view.c"],
 }
 # Renders of the current libdeskui look (f2-31 toolkit plus the paint hook), from
 # fixed data in the *_test.c programs. The toolkit restyle (wt/ui-look) changes
@@ -269,6 +272,13 @@ RENDERS = {
     "dunsrv-admin.xrgb": "PIN-FROM-FIRST-RUN",
     "msconfig-sigverif.xrgb": "PIN-FROM-FIRST-RUN",
     "msconfig-vcm.xrgb": "PIN-FROM-FIRST-RUN",
+    "update-empty.xrgb": "PIN-FROM-FIRST-RUN",
+    "update-ready.xrgb": "PIN-FROM-FIRST-RUN",
+    "update-admin.xrgb": "PIN-FROM-FIRST-RUN",
+    "update-staged.xrgb": "PIN-FROM-FIRST-RUN",
+    "welcome-home.xrgb": "PIN-FROM-FIRST-RUN",
+    "welcome-register.xrgb": "PIN-FROM-FIRST-RUN",
+    "welcome-tour.xrgb": "PIN-FROM-FIRST-RUN",
     "mixer-default.xrgb": "6ba728654f04da22a56ee6e47e359f187b0e8bce42b5db9b1e3b76c8bcdba843",
     "mixer-muted.xrgb": "63ebffa34e274405a359a7b03ebd46c41f319498c78ee888eba61b32518717b5",
     "recorder-recording.xrgb": "24e42234e9e69c4663a791363e3df821688202c61c16dee85a0d69c5b8ee2cbe",
@@ -510,6 +520,8 @@ class AccessoriesTests(unittest.TestCase):
     def test_dcc(self): self.check_renders(self.run_native("dcc"))
     def test_dunsrv(self): self.check_renders(self.run_native("dunsrv"))   # fx-bc-nw5: Dial-Up Server
     def test_msconfig(self): self.check_renders(self.run_native("msconfig"))   # fx-bc-acc1: Signature Verification, VCM
+    def test_update(self): self.check_renders(self.run_native("update"))     # fx-bc-ux1: CiukiOS Update
+    def test_welcome(self): self.check_renders(self.run_native("welcome"))   # fx-bc-ux1: Welcome to CiukiOS
 
     def test_renders_are_deterministic(self):
         self.assertEqual(self.run_native("calc"), self.run_native("calc"))
@@ -521,7 +533,7 @@ class AccessoriesTests(unittest.TestCase):
         entries = re.findall(r'\{"([a-z]+)", "([^"]+)", "([a-z-]+)", ([01]),', catalog)
         names = [e[0] for e in entries]
         # Catalogue order selects defaults: Viewer precedes its Paint alternative.
-        self.assertEqual(sorted(names), ["briefcase", "calc", "charmap", "clipbrd", "clock", "dcc", "diskmgmt", "freecell", "gfxdemo", "hearts", "help", "hwreport", "logview", "mines", "mixer", "mplayer", "msconfig", "music", "netshare", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "serial", "solitaire", "sysinfo", "sysmon", "viewer", "wordpad"])
+        self.assertEqual(sorted(names), ["briefcase", "calc", "charmap", "clipbrd", "clock", "dcc", "diskmgmt", "freecell", "gfxdemo", "hearts", "help", "hwreport", "logview", "mines", "mixer", "mplayer", "msconfig", "music", "netshare", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "serial", "solitaire", "sysinfo", "sysmon", "update", "viewer", "welcome", "wordpad"])
         build = load("acc_build", ROOT / "apps/desktop/build_desktop.py")
         self.assertEqual(set(build.ACCESSORIES) | set(build.SYSTOOLS) | {"regedit", "gfxdemo", "hwreport", "printers", "netshare"}, set(names))
         self.assertIn("regedit", build.PROGRAMS)

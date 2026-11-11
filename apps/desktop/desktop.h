@@ -1076,6 +1076,11 @@ int desk_shell_click(struct desktop *);
 void desk_route_key(struct desktop *, int code, int value);
 void desk_shell_draw(struct desktop *, struct desk_box);
 void desk_damage_add(struct desk_damage *, struct desk_box, uint32_t, uint32_t);
+/* fx-bc-ux1 (WM-22): a desktop-launched native window before its first
+ * DAMAGE: the compositor erases its client area instead of showing the
+ * surface (kernel-fed Win32 windows keep their own feedback). */
+static inline int desk_client_erased(const struct desk_client *c)
+{ return c->window && c->awaiting_frame && !c->launch_feedback_remote && !c->internal; }
 int desk_client_damage(struct desktop *, int, struct desk_box);
 void desk_stack_damage(struct desktop *);
 void desk_scene_reconcile(struct desktop *); /* fx-15: before every frame decision and in desk_redraw */

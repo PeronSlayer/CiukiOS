@@ -415,7 +415,7 @@ static int find_people(int channel)
 int main(int argc, char **argv)
 {
     (void)setlocale(LC_ALL, ""); /* G24: opt into the user's regional formats. */
-    int channel = 3, test = 0, bin_properties = 0, find = 0, people=0, computer=0, dialup=0, shell_action=0, folder_options=0, cleanup_drive=-1, presentation=0;
+    int channel = 3, test = 0, bin_properties = 0, find = 0, people=0, computer=0, dialup=0, shell_action=0, folder_options=0, cleanup_drive=-1, presentation=0, network_drive=0;
     int disk_tool=FM_TOOL_NONE, disk_tool_drive=-1;
     const char *shell_path=NULL,*open_document=NULL,*select_target=NULL; char shell_parent[FM_PATH];
     char **shell_paths=NULL; unsigned shell_count=0;
@@ -438,6 +438,8 @@ int main(int argc, char **argv)
             presentation=files_presentation_argument(argv[i]);
         }
         else if (!strcmp(argv[i],"--folder-options")) folder_options=1;
+        else if (!strcmp(argv[i],"--map-drive")) network_drive=1;          /* fx-bc-ux1: My Computer / Network Neighborhood menus */
+        else if (!strcmp(argv[i],"--disconnect-drive")) network_drive=2;
         else if (!strncmp(argv[i],"--select=",9)) {
             select_target=argv[i]+9;
             if (select_target[0]!='/' || fm_parent(shell_parent,select_target)) return 2;
@@ -510,6 +512,7 @@ int main(int argc, char **argv)
     m->window.close_request = close_request; m->window.message = on_message; m->window.user = a;
     a->show_bin_properties = bin_properties; a->find_initial = find;
     a->show_folder_options=folder_options;
+    a->show_network_drive=network_drive;
     if (files_setup(a, &m->ui, fm_native_vfs(), path)) { du_window_destroy(&m->window); free(m); return 1; }
     /* fx-exeicons: own icons are extracted off the UI thread (a CD spinning
      * up never stalls the window); scripted gate runs extract in line. */

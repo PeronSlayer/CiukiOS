@@ -104,7 +104,9 @@ static void on_message(struct du_window *w, const struct desk_packet *p, void *c
 }
 int main(int argc, char **argv)
 {
-    int channel; const char *path; int test;
+    int channel; const char *path; int test, maintenance = 0;
+    /* fx-bc-ux1: Welcome's Maintain Your Computer opens the Maintenance Wizard. */
+    if (argc > 1 && !strcmp(argv[argc - 1], "--maintenance")) { maintenance = 1; argc--; }
     if (acc_args(argc, argv, "schedtask", &channel, &test, &path) || path) return 2;
     struct app *a = calloc(1, sizeof(*a));
     if (!a) return 1;
@@ -116,6 +118,7 @@ int main(int argc, char **argv)
                                   .programs = programs, .launch = launch, .exit = quit };
     a->window.message = on_message; a->window.user = a;
     stui_init(&a->stui, &a->ui, &a->host);
+    if (maintenance) stui_open_maintenance(&a->stui);
     if (test) du_window_move(&a->window, 24, 40);
     int r = du_run(&a->window, NULL, NULL);
     du_window_destroy(&a->window); free(a);

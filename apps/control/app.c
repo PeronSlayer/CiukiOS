@@ -31,6 +31,7 @@ enum {
 enum { C_REPEAT_DELAY=1500, C_REPEAT_SPEED, C_BLINK, C_SWAP, C_TRAILS,
        C_WHEEL, C_POINTER, C_LAYOUT_SWITCH, C_DOUBLE_TEST, C_TOUCHPAD_TAP=1520, C_TOUCHPAD_SCROLL };
 enum { C_POINTER_SCHEMES=4300, C_POINTER_ROLES, C_POINTER_BROWSE, C_POINTER_SAVE, C_POINTER_DELETE, C_POINTER_NAME, C_POINTER_FILE, C_POINTER_DEFAULT };
+enum { C_REGISTERED=6290 };   /* fx-bc-ux1: three labels */
 enum { C_KEY_CHOICE=1540, C_KEY_ADD, C_KEY_REMOVE, C_KEY_PROPERTIES, C_KEY_DEFAULT, C_KEY_INDICATOR, C_KEY_HARDWARE };
 static const char *const page_names[CP_PAGES] = {"display", "mouse", "keyboard", "sounds", "datetime", "system", "devices", "drivers", "network", "power", "adapter", "fonts", "autoplay", "programs", "joystick", "multimedia", "users", "passwords", "regional", "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications"};
 static const char *const page_labels[CP_PAGES] = {N_("Display Properties"), N_("Mouse"), N_("Keyboard"), N_("Sounds and Audio"), N_("Date and Time"), N_("System"), N_("System"), N_("System"), N_("Network"), N_("Power"), N_("Display Properties"), N_("Display Properties"), N_("Storage and removable devices"), N_("Add/Remove Programs"), N_("Game controllers"), N_("Multimedia"), N_("User Accounts"), N_("User Accounts"), N_("Regional Settings"), N_("Internet Properties"), N_("Add New Hardware"), N_("Accessibility Options"), N_("Taskbar & Start Menu"), N_("Modems Properties"), N_("Dialing Properties"), N_("Notifications")};
@@ -2298,6 +2299,11 @@ static void system_pages(struct cp_app *a)
         } else if (a->system_tab == 0) {
             snprintf(line, sizeof(line), _("Version %s"), a->host.version[0] ? a->host.version : "unknown"); add(a, DU_LABEL, C_SYS0, 140, 74, 336, 14, line);
             snprintf(line, sizeof(line), _("Build %s"), a->host.build[0] ? a->host.build : "unknown"); add(a, DU_LABEL, C_SYS1, 140, 92, 336, 14, line);
+            if (a->host.registered_owner[0]) {   /* fx-bc-ux1: Windows 98's "Registered to:" */
+                add(a, DU_LABEL, C_REGISTERED, 140, 112, 336, 14, _("Registered to:"));
+                add(a, DU_LABEL, C_REGISTERED + 1, 156, 128, 320, 14, a->host.registered_owner);
+                if (a->host.registered_organization[0]) add(a, DU_LABEL, C_REGISTERED + 2, 156, 144, 320, 14, a->host.registered_organization);
+            }
             add(a, DU_LABEL, C_SYS4, 24, 160, 452, 14, "Classic computing, one woof at a time."); /* l10n-ignore: the project tagline stays English */
             snprintf(line, sizeof(line), _("CPU: %s"), a->devices_ok ? a->devices.cpu_brand[0] ? a->devices.cpu_brand : a->devices.cpu_vendor : a->host.machine);
             add(a, DU_LABEL, C_CPU, 24, 190, 452, 14, line);

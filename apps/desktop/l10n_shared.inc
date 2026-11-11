@@ -20,6 +20,7 @@ static const char *const desk_l10n_shared[] __attribute__((unused)) = {
     N_("Clipboard Viewer"), N_("Briefcase"), N_("Calculator"), N_("Character Map"), N_("Clock"), N_("CiukiOS Help"), N_("Control Panel"),
     N_("Volume Control"), N_("Sound Recorder"), N_("Media Player"), N_("Music Player"), N_("Image Viewer"),
     N_("Minesweeper"), N_("Solitaire"), N_("Serial Terminal"), N_("Direct Cable Connection"), N_("Web browser"),
+    N_("Welcome to CiukiOS"), N_("CiukiOS Update"),   /* fx-bc-ux1 */
     /* Appearance items (appearance.h) */
     N_("Desktop"), N_("Active title bar"), N_("Inactive title bar"), N_("Menu"), N_("Message box"), N_("Icon"),
     N_("Icon spacing (horizontal)"), N_("Icon spacing (vertical)"), N_("Scrollbar"), N_("Selected items"),

@@ -121,7 +121,10 @@ enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_AC
                  SH_ACT_ICON_SORT /* G19: By Name/Type/Size/Date */, SH_ACT_ICON_AUTO, SH_ACT_ICONS_SHOW,
                  SH_ACT_QUICKVIEW /* FM-32: Quick View of a desktop file */,
                  SH_ACT_FIND_INTERNET, SH_ACT_FIND_PEOPLE, SH_ACT_FIND_COMPUTER, SH_ACT_DISK_TOOL,
-                 SH_ACT_NOTIFY /* fx-notify: 0 mute the sender, 1 Notifications settings */ };
+                 SH_ACT_NOTIFY /* fx-notify: 0 mute the sender, 1 Notifications settings */,
+                 /* fx-bc-ux1 (DT-7): a system icon's Explore (two-pane Files), Find and Map/Disconnect Network Drive (arg 0/1). */
+                 SH_ACT_ICON_EXPLORE, SH_ACT_ICON_FIND, SH_ACT_NET_DRIVE, SH_ACT_ACTIONS_END };
+_Static_assert(SH_ACT_ACTIONS_END <= 256, "sh_item.action is a byte");
 #define SH_ITEM_SEPARATOR 1u
 #define SH_ITEM_DISABLED 2u
 #define SH_ITEM_DEFAULT 4u
@@ -453,6 +456,7 @@ void desk_shell_media_labels(struct desktop *, const struct ciuki_media_volume v
 void desk_menu_open(struct desktop *, int kind, int32_t x, int32_t y);
 void desk_menu_close(struct desktop *);
 void desk_menu_dismiss(struct desktop *);   /* fx-t31-ui: close every shell menu, keep the new focus */
+void desk_shell_welcome(struct desktop *);   /* fx-bc-ux1: Welcome to CiukiOS at session start (BT-14) */
 void desk_shell_find(struct desktop *, int computer);   /* G7 Files Find; computer selects the separate network-search placeholder. */
 void desk_shell_taskbar_leave(struct desktop *);        /* the taskbar loses the keyboard focus (a window took it) */
 int desk_shell_caption_icon(struct desktop *, int client, uint64_t stamp, int menu_was_open);   /* click on the caption icon: window menu, second click closes */
