@@ -255,6 +255,12 @@ class Kernel32Files(unittest.TestCase):
         self._host('kernel32-core-upper',['tests/host/win32/kernel32_core_upper.c',k32+'core.c',k32+'wide.c',k32+'text.c'],
             'PASS kernel32 core f5-20A named semaphore event mapping records',extra=('-pthread',))
 
+    def test_fx_bc_w16c_thunk_connect32(self):
+        """fx-bc-w16c round 2: ThunkConnect32 reaches the process's Win16
+        runtime through the registered provider (contract D02 amendment)."""
+        self._host('kernel32-thunk',['tests/host/win32/kernel32_thunk_test.c','sdk/win32/kernel32/thunk.c'],
+            'PASS kernel32 ThunkConnect32 provider, magic and no-runtime refusal')
+
     def test_fx_cdclose_thread_exit_outside_loader_lock(self):
         """fx-cdclose: USER/OpenGL thread state is released by ExitThread before
         DLL_THREAD_DETACH, never under the loader lock (CD Player Close deadlock)."""

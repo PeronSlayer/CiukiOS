@@ -154,3 +154,164 @@ class, not the single call site.
 - The pre-existing `test_production_apps` trace-hash pins (`notepad16`,
   `write16`, `install16`) differ on the base commit already (exit codes,
   GDI subsequences and screen CRCs still match); they are not changed here.
+
+## Round 2 (2026-11-11, from 16:07; base `57f6be604`)
+
+### Lead decisions recorded (owner away)
+
+1. **Descriptor SET rule.** The round-1 rule (SET needs only the page with
+   the first valid byte mapped; paging protects the rest) is accepted by the
+   lead: it matches DPMI uncommitted pages.
+2. **Where the paired 32-bit DLL loads (contract D02).** The 32-bit DLL of a
+   generic or flat thunk loads into the Win16 host process
+   (`win16host.exe`), as Windows 9x loads flat-thunk 32-bit DLLs in the
+   context its Win16 tasks share. Generic thunks, flat thunks (both thunk
+   compiler directions, ThunkConnect16/32) and Win32s Universal Thunks where
+   Windows 98 supports them are in scope. Recorded as the contract amendment
+   "fx-bc-w16c round 2 amendments".
+3. **Trace-hash pins.** Repin only if the drift is a correct behaviour
+   change; otherwise fix the regression (result below).
+
+### Trace-hash pins: drift explained and repinned
+
+The notepad16/write16/install16 `trace_fnv1a` pins of
+`tests/host/win16/apps/fixtures.json` were last green at `4a93716a6`
+(fx-bc-w16ui) and still green at `9bba5c2eb` and at `a4fceeeac`, the first
+parent of merge `179476a09` (wt/fx-bc-w32q). Each commit was exported with
+`git archive` and the unchanged `test_production_apps` was run on it. The
+call traces differ from the pins only in `USER.107 DefWindowProc` calls; exit
+codes, GDI subsequences, GDI hashes and screen CRCs are unchanged. Two
+fx-bc-w32q commits caused the drift:
+
+- `7973e2472`: a multiline EDIT control no longer sends EN_UPDATE/EN_CHANGE
+  for WM_SETTEXT. Microsoft's EN_CHANGE remarks: the notification "is not
+  sent when the ES_MULTILINE style is used and the text is sent through
+  WM_SETTEXT"; Wine 10.0 `edit.c` matches. notepad16's
+  `SetWindowText(edit, …)` on its `ES_MULTILINE` child therefore no longer
+  reaches the parent's window procedure twice (two DefWindowProc calls fewer).
+- `ace54bde7`: CreateWindow now sends WM_GETMINMAXINFO and WM_NCCALCSIZE
+  around WM_NCCREATE/WM_CREATE for an overlapped or sizable top-level window
+  (Microsoft CreateWindow documentation; Wine 10.0 `win32u/window.c`
+  `create_window` and `dlls/user32/tests/msg.c`). Each fixture's main window
+  procedure passes the two new messages to DefWindowProc (two calls more in
+  all three fixtures).
+
+Both are correct Windows behaviour, so the pins are updated to the traces of
+the current code: notepad16 `69a0feac`, write16 `e171e71e`, install16
+`72ca1650`. hello16 is unchanged.
+
+### Generic thunks (Windows 95, KERNEL.513-518)
+
+Sources: Windows 95/NT 4.0 SDK `wownt16.h` (prototypes and
+`CPEX_DEST_STDCALL`/`CPEX_DEST_CDECL`), Wine 10.0 `krnl386.exe16/thunk.c`
+(`LoadLibraryEx32W16`, `GetProcAddress32W16`, `FreeLibrary32W16`,
+`GetVDMPointer32W16`, `CallProc32W16`, `CallProcEx32W16`) and
+`krnl386.exe16.spec` (ordinals). Decisions:
+
+- `LoadLibraryEx32W`, `FreeLibrary32W` and `GetProcAddress32W` (name, or
+  ordinal when the high word is 0) call the host's `LoadLibraryExA`,
+  `FreeLibrary` and `GetProcAddress` in `win16host.exe`. A NULL name returns 0.
+- `CallProc32W(p1..pn, lpProc32, fAddressConvert, cParams)` is Pascal: the
+  host pops 12+4n bytes; mask bit k converts the k-th parameter counted from
+  the last (bit 0 = pn); the target is stdcall.
+  `_CallProcEx32W(cParams, fAddressConvert, lpProc32, p1..pn)` is cdecl
+  (the caller pops); bit k converts p(k+1); bit 31 of cParams selects a
+  cdecl target. At most 32 parameters; a larger count is the named fault
+  `win16-thunk-arguments`.
+- Pointer conversion is the selector base plus offset: guest selectors map
+  this process's own linear addresses, so the result is the flat pointer
+  Windows' MapSL returns. A NULL or invalid 16:16 pointer converts to NULL,
+  as GetVDMPointer32W reports an invalid address. GetVDMPointer32W real mode
+  (fMode 0) maps the segments this host maps for DPMI 0002h (0000h, 0040h,
+  F000h); others give NULL.
+- The native call (`main.c` `call32`) pushes the arguments right to left and
+  restores ESP from a callee-saved register, so stdcall and cdecl targets
+  both return to a balanced stack. While the 32-bit code blocks, the host
+  releases its task token through the existing USER wait hooks, as Windows
+  releases the Win16Mutex around the call (Wine `ReleaseThunkLock`).
+
+### Flat thunks, 16->32 (SL)
+
+Sources: Wine 10.0 `krnl386.exe16/thunk.c` (`ThunkConnect16`,
+`ThunkConnect32`, `C16ThkSL`, `C16ThkSL01`, `_loadthunk`, data layouts
+`ThunkDataSL16`/`ThunkDataSL32`), `tools/winebuild/relay.c`
+(`CallFrom16Thunk`: "EBX … such that EBX+22 points to the first argument …
+EBP … point[s] to the return address … The called function returns with CX
+set to the number of bytes to be popped"), `ne_segment.c`
+(`NE_CallDllEntryPoint`), [Q154093](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/154/093.HTM)
+and Pietrek, [DDJ 1996 "Thunking in Windows 95"](https://jacobfilipp.com/DrDobbs/articles/DDJ/1996/9614/9614c/9614c.htm)
+(QT_Thunk only). Decisions:
+
+- **DllEntryPoint.** KERNEL now calls the exported `DllEntryPoint` of a 16-bit
+  DLL whose expected Windows version is 4.0 or later, after LibMain with
+  DLL_PROCESS_ATTACH and before WEP with DLL_PROCESS_DETACH, with Wine's
+  argument frame (dwReason, hInst, wDS, wHeapSize, 0, 0). The result is
+  ignored, as in Wine and Windows 9x.
+- **ThunkConnect16 (KERNEL.651).** For `SL01` data it records the connection
+  (16-bit data, module names), writes `fpData` (here the linear address of
+  the 16-bit record; no separate ThunkDataSL is needed because the host
+  handles every call) and loads the 32-bit DLL at once when `flags2` bit 31
+  asks for preloading. `LS01` returns 1 (Wine: nothing to do). Detach frees
+  the 32-bit DLL the connection loaded.
+- **ThunkConnect32 (KERNEL32).** New `sdk/win32/kernel32/thunk.c`. It checks
+  the magic and forwards to the provider that `win16host.exe` registers at
+  start (`CiukiSetWin16ThunkProvider`); a process without a Win16 runtime
+  fails the connection (ERROR_CALL_NOT_IMPLEMENTED), so the DLL's DllMain
+  fails as on a system without the 16-bit side. The host finds the 16-bit
+  module and its exported thunk data by name, checks magic and checksum
+  (Wine `_loadthunk`), requires ThunkConnect16 to have run (`fpData`),
+  writes `ThunkDataSL32.data` and registers the target table at the thunk
+  data name plus `offsetTargetTable`, exactly as Wine computes it.
+- **C16ThkSL01/C16ThkSL (KERNEL.631/630).** The thunk entry jumps here with
+  CX = target × 4, EAX = its stub and EDX = the 16-bit thunk data (631), or
+  EDX = a flat target table (630). The first call loads the 32-bit DLL when
+  no ThunkConnect32 has registered targets; with no connection the call
+  returns `apiDatabase[n].errorReturnValue` and pops its `nrArgBytes` plus
+  the return address (Wine's error path). This host never patches the stub
+  (Windows does): every call takes the same checked path, which gives the
+  same result. The 32-bit body runs natively (`main.c` `w16_call_sl`, i686
+  assembly) with EBX = the flat 16-bit frame (EBX+18 the caller's return
+  address, EBX+16 the caller's BP, EBX+22 the first argument) and EBP = the
+  return-address slot on the 32-bit stack; EAX/EDX return to the caller and
+  CL bytes are popped (CH cleared as Wine does).
+- **K32Thk1632Prolog/Epilog** are exported and preserve every register: on
+  Windows 95 they release and reacquire the Win16Mutex around the 32-bit
+  body; this host releases its token in its wait hooks instead.
+
+### KEYBOARD fixture
+
+`kbd16.c` calls all eleven KEYBOARD API ordinals by GetProcAddress:
+AnsiToOem/OemToAnsi (é ↔ 82h, result -1 as the Windows 3.1 SDK returns),
+the Buff forms with a length that stops early, VkKeyScan, MapVirtualKey,
+OemKeyScan (scan code 1Eh for A), GetKeyboardType (4), GetKBCodePage,
+ToAscii and GetKeyNameText.
+
+### Tests (round 2)
+
+- `test_apps.Apps.test_generic_thunks` (new; exit 255 = every check): fails
+  on the base runtime (exit 1: KERNEL has no generic thunk entries).
+- `test_apps.Apps.test_flat_thunks` (new; exit 15 connected, exit 1 with no
+  ThunkConnect32): fails on the base runtime (`win16-undefined-dynalink`
+  for C16ThkSL01; DllEntryPoint was never called).
+- `test_apps.Apps.test_keyboard_driver_api` (new; exit 77): coverage of the
+  round-1 KEYBOARD module, which fails before round 1 (no KEYBOARD module).
+- `test_kernel32.Kernel32Files.test_fx_bc_w16c_thunk_connect32` (new).
+- `test_apps.Apps.test_production_apps`: green again with the repinned traces.
+
+### Not done in round 2 (handover)
+
+- **32->16 flat thunks (LS01).** Needs the KERNEL32 register entry points
+  `QT_Thunk`, `FT_Prolog`, `FT_Thunk`, `FT_Exit0..56`, `SMapLS*`/`SUnMapLS*`,
+  `MapLS`/`MapSL`/`UnMapLS`, `MapSLFix`/`UnMapSLFixArray` and
+  `Common32ThkLS`/`OT_32ThkLSF` (Wine `thunk.c` shows each contract), with a
+  provider call that runs the 16-bit target as a nested RUN of the calling
+  task (the host's callback path). `ThunkConnect32` with `LS01` returns 0
+  until then.
+- **Universal Thunks** (`UTRegister`/`UTUnRegister`, Wine `utthunk.c`). On
+  Windows 98 a Win32 process registers a 16-bit DLL; under the D02
+  amendment this works only inside the Win16 host process. An ordinary
+  Win32 process would need the Win16 runtime in its own address space or an
+  RPC design: a decision for the lead.
+- Win386 DLLs (`w386dll.ext`), the original Windows 3.x SETUP.EXE path with
+  redistributable LZ media, and the remaining DDE/clipboard/drop/metafile
+  ownership schemas: not started in this round.

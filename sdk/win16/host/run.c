@@ -6,6 +6,8 @@
 static uint32_t kernel(struct w16_host *,unsigned,const struct w16_export *);
 static uint32_t winmem(struct w16_host *,unsigned,const struct w16_export *);
 static uint32_t drivers(struct w16_host *,unsigned,const struct w16_export *);
+static void low(uint32_t *r,uint16_t value){*r=(*r&0xffff0000u)|value;}
+static uint32_t thunks(struct w16_host *,unsigned,const struct w16_export *);
 #define K(o,n,c,b,r) {"KERNEL",n,o,W16_EXPORT_STUB,c,b,r,0,0,(void *)kernel}
 #define M(n,b) {"WINMEM32",n,0,W16_EXPORT_STUB,W16_CC_PASCAL,b,W16_RET_WORD,0,0,(void *)winmem}
 /* fx-bc-w16c: SOUND.DRV and KEYBOARD.DRV, the system driver modules every
@@ -43,6 +45,20 @@ const struct w16_export w16_host_kernel_exports[]={
     K(150,"DirectedYield",W16_CC_PASCAL,2,W16_RET_WORD),
     K(166,"WinExec",W16_CC_PASCAL,6,W16_RET_WORD),
     K(199,"SetHandleCount",W16_CC_PASCAL,2,W16_RET_WORD),
+    /* fx-bc-w16c round 2: Windows 95 generic thunks (KERNEL.513-518, the
+     * ordinals of Windows 95/98 and NT WOW; Wine 10.0 krnl386.exe16.spec).
+     * CallProc32W pops its variable frame itself; _CallProcEx32W is cdecl. */
+    {"KERNEL","LoadLibraryEx32W",513,W16_EXPORT_STUB,W16_CC_PASCAL,12,W16_RET_LONG,0,0,(void *)thunks},
+    {"KERNEL","FreeLibrary32W",514,W16_EXPORT_STUB,W16_CC_PASCAL,4,W16_RET_LONG,0,0,(void *)thunks},
+    {"KERNEL","GetProcAddress32W",515,W16_EXPORT_STUB,W16_CC_PASCAL,8,W16_RET_LONG,0,0,(void *)thunks},
+    {"KERNEL","GetVDMPointer32W",516,W16_EXPORT_STUB,W16_CC_PASCAL,6,W16_RET_LONG,0,0,(void *)thunks},
+    {"KERNEL","CallProc32W",517,W16_EXPORT_STUB,W16_CC_PASCAL,12,W16_RET_LONG,0,0,(void *)thunks},
+    {"KERNEL","_CallProcEx32W",518,W16_EXPORT_STUB,W16_CC_CDECL,12,W16_RET_LONG,0,0,(void *)thunks},
+    /* Flat thunks, 16->32 (SL) direction of the thunk compiler's 16-bit side
+     * (Wine 10.0 krnl386.exe16.spec: 630/631 register, 651 Pascal). */
+    {"KERNEL","C16ThkSL",630,W16_EXPORT_STUB,W16_CC_REGISTER,0,W16_RET_LONG,0,0,(void *)thunks},
+    {"KERNEL","C16ThkSL01",631,W16_EXPORT_STUB,W16_CC_REGISTER,0,W16_RET_LONG,0,0,(void *)thunks},
+    {"KERNEL","ThunkConnect16",651,W16_EXPORT_STUB,W16_CC_PASCAL,24,W16_RET_WORD,0,0,(void *)thunks},
     {"USER","InitApp",5,W16_EXPORT_STUB,W16_CC_PASCAL,2,W16_RET_WORD,0,0,(void *)kernel},
     {"USER","UserYield",332,W16_EXPORT_STUB,W16_CC_PASCAL,0,W16_RET_VOID,0,0,(void *)kernel},
     {"LZEXPAND","LZCopy",1,W16_EXPORT_STUB,W16_CC_PASCAL,4,W16_RET_LONG,0,0,(void *)kernel},
@@ -183,6 +199,32 @@ static uint32_t module_call(struct w16_host *h,unsigned i,unsigned slot,int wep,
     h->tasks[i].depth--;if(!s->escaped)s->frame=saved;view(&h->tasks[i],&s->frame);unpin_frame(h,pins);
     return error;
 }
+/* fx-bc-w16c round 2: Windows 95 KERNEL calls the exported DllEntryPoint of
+ * a 16-bit DLL whose expected Windows version is 4.0 or later, after LibMain
+ * with DLL_PROCESS_ATTACH (1) and before WEP with DLL_PROCESS_DETACH (0):
+ *   BOOL FAR PASCAL DllEntryPoint(DWORD dwReason, WORD hInst, WORD wDS,
+ *                                 WORD wHeapSize, DWORD dwReserved1, WORD wReserved2)
+ * (Windows 95 SDK thunk documentation, KB Q154093; Wine 10.0
+ * ne_segment.c NE_CallDllEntryPoint, which also ignores the result).
+ * Flat-thunk DLLs call ThunkConnect16 from it. */
+static uint32_t dll_entry(struct w16_host *h,unsigned i,unsigned slot,uint32_t reason) {
+    struct w16_module *m=&h->loader.modules[slot];uint32_t entry;
+    if(!m->library || m->image->expected_version<0x400 ||
+       w16_ldr_proc(&h->loader,slot,"DllEntryPoint",&entry))return 0;
+    uint16_t instance=m->dgroup?m->instance[0]:m->handle,ds=m->dgroup?W16_GLOBAL_SELECTOR_OF(m->instance[0]):0;
+    struct w16_host_state *s=&h->state[i];struct ciuki_w32_win16_args saved=s->frame;
+    uint16_t pins[6];uint32_t error=pin_frame(h,&saved,pins);if(error)return error;
+    unsigned depth=h->tasks[i].depth++;
+    if(depth==W16_CALLBACK_DEPTH){h->tasks[i].depth--;unpin_frame(h,pins);return 8;}
+    s->escaped=0;s->boundary[depth].ss=saved.ss;s->boundary[depth].sp=stack_offset(h,&saved);
+    s->frame.cs=(uint16_t)(entry>>16);s->frame.eip=(uint16_t)entry;s->frame.ds=s->frame.es=ds;s->frame.fs=s->frame.gs=0;
+    const uint32_t values[]={reason,instance,ds,m->image->heap,0,0,h->stubs.selector,0};
+    const uint8_t sizes[]={4,2,2,2,4,2,2,2};
+    for(unsigned n=0;!error && n<sizeof(sizes);n++)error=push(h,&s->frame,values[n],sizes[n]);
+    if(!error)error=drive(h,i,1);
+    h->tasks[i].depth--;if(!s->escaped)s->frame=saved;view(&h->tasks[i],&s->frame);unpin_frame(h,pins);
+    return error;
+}
 static uint32_t initialize_module(struct w16_host *h,unsigned task,unsigned slot) {
     if(h->initialized[slot])return 0;h->initialized[slot]=1;
     struct w16_module *m=&h->loader.modules[slot];
@@ -191,7 +233,9 @@ static uint32_t initialize_module(struct w16_host *h,unsigned task,unsigned slot
         if(dep>=W16_MODULES_MAX)return 11;
         uint32_t error=initialize_module(h,task,dep);if(error){h->initialized[slot]=0;return error;}
     }
-    uint32_t error=module_call(h,task,slot,0,0);h->initialized[slot]=error?0:2;
+    uint32_t error=module_call(h,task,slot,0,0);
+    if(!error)error=dll_entry(h,task,slot,1);
+    h->initialized[slot]=error?0:2;
     if(!error && m->library) {
         for(unsigned n=0;n<h->init_count;n++)if(h->init_order[n]==slot) {
             for(unsigned j=n+1;j<h->init_count;j++)h->init_order[j-1]=h->init_order[j];h->init_count--;break;
@@ -220,7 +264,8 @@ uint32_t w16_host_release_module(struct w16_host *h,unsigned task,unsigned slot)
     if(!m->state || !m->usage || h->initialized[slot]==3)return 0;
     if(m->usage>1){w16_ldr_release(&h->loader,slot);return 0;}
     uint8_t initialized=h->initialized[slot];h->initialized[slot]=3;
-    uint32_t error=initialized==2?module_call(h,task,slot,1,W16_WEP_FREE_DLL):0;
+    uint32_t error=initialized==2?dll_entry(h,task,slot,0):0;
+    if(!error && initialized==2)error=module_call(h,task,slot,1,W16_WEP_FREE_DLL);
     if(error){h->initialized[slot]=initialized;return error;}
     /* A WEP may acquire a fresh reference. The current release then only
      * drops its own reference and leaves the module initialized. */
@@ -412,6 +457,192 @@ static uint32_t drivers(struct w16_host *h,unsigned i,const struct w16_export *e
     if((error=return16(h,f,e->arg_bytes)))return error;
     if(e->returns!=W16_RET_VOID)f->eax=(f->eax&0xffff0000u)|(value&0xffffu);
     if(e->returns==W16_RET_LONG)f->edx=(f->edx&0xffff0000u)|(value>>16);
+    view(&h->tasks[i],f);return 0;
+}
+/* fx-bc-w16c round 2: Windows 95 generic thunks. The paired 32-bit DLL
+ * loads into this host process (contract D02 amendment), as Windows 9x
+ * loads it into the context its Win16 tasks share, and runs as native flat
+ * code: guest selectors map this process's own linear addresses, so a
+ * converted 16:16 pointer is the selector base plus offset, exactly the
+ * pointer Windows' MapSL gives. Sources: Windows 95 SDK/NT 4.0 SDK
+ * wownt16.h (LoadLibraryEx32W, GetProcAddress32W, FreeLibrary32W,
+ * GetVDMPointer32W, CallProc32W, _CallProcEx32W, CPEX_DEST_*) and Wine 10.0 krnl386.exe16/thunk.c (argument order, mask
+ * bits and stack cleanup):
+ * - CallProc32W(p1..pn, lpProc32, fAddressConvert, cParams) is Pascal: the
+ *   callee pops 12+4n bytes; mask bit k converts the k-th parameter
+ *   counted from the last one (bit 0 = pn); the target is stdcall.
+ * - _CallProcEx32W(cParams, fAddressConvert, lpProc32, p1..pn) is cdecl
+ *   (caller pops); mask bit k converts p(k+1); bit 31 of cParams
+ *   (CPEX_DEST_CDECL) makes the target cdecl.
+ * At most 32 parameters (the documented limit); a larger count is the
+ * named fault win16-thunk-arguments. A NULL or invalid 16:16 pointer
+ * converts to NULL, as GetVDMPointer32W reports an invalid address. */
+#define W16_CPEX_DEST_CDECL 0x80000000u
+static uint32_t flat_pointer(struct w16_host *h,uint32_t segptr) {
+    uint32_t linear=0;
+    if(!(segptr>>16) || w16_linear32(&h->selectors,(struct w16_address32){segptr&65535u,(uint16_t)(segptr>>16),0},1,false,&linear))
+        return 0;
+    return linear;
+}
+/* Flat thunks (Windows 95 thunk compiler). The 16-bit DLL holds a
+ * ThunkDataSL16 ("SL01", checksum, ..., fpData at 10h, spData at 14h,
+ * flags2 at 20h, apiDatabase at 28h) and calls ThunkConnect16 from its
+ * DllEntryPoint; the 32-bit DLL's DllMain calls KERNEL32 ThunkConnect32
+ * with its ThunkDataSL32 (same magic and checksum, data at 0Ch,
+ * offsetTargetTable at 20h, relative to the thunk-data name it passes).
+ * A thunk entry sets CX = target number * 4, EAX = its stub (nonzero) and
+ * EDX = the ThunkDataSL16 and jumps to C16ThkSL01; the first call loads
+ * the 32-bit DLL when no ThunkConnect32 has registered targets, and a
+ * missing connection returns apiDatabase[n].errorReturnValue after popping
+ * nrArgBytes. Layouts and behaviour: Wine 10.0 krnl386.exe16/thunk.c
+ * (ThunkConnect16/32, C16ThkSL, C16ThkSL01) and winebuild relay.c
+ * (CallFrom16Thunk register contract). This host never patches the stub:
+ * every call takes the same checked path. */
+static uint32_t w16_get32(const uint8_t *p){return (uint32_t)w16_get16(p)|(uint32_t)w16_get16(p+2)<<16;}
+static void w16_put32(uint8_t *p,uint32_t v){w16_put16(p,(uint16_t)v);w16_put16(p+2,(uint16_t)(v>>16));}
+static int flat_find(struct w16_host *h,uint32_t sl16) {
+    for(unsigned n=0;n<W16_FLAT_THUNKS;n++)if(h->flat[n].used && h->flat[n].sl16==sl16)return (int)n;
+    return -1;
+}
+static uint8_t *flat_bytes(struct w16_host *h,uint32_t linear,uint32_t bytes) {
+    return linear && h->ops.probe(h->cookie,linear,bytes,0)?h->memory->pointer(h->memory_cookie,linear,bytes):0;
+}
+static void module_base(const char *path,char *out,unsigned capacity) {
+    const char *base=path;for(const char *p=path;*p;p++)if(*p=='/' || *p=='\\' || *p==':')base=p+1;
+    unsigned n=0;while(base[n] && base[n]!='.' && n+1<capacity){out[n]=(char)w16_upper(base[n]);n++;}out[n]=0;
+}
+uint32_t w16_host_thunk_connect32(struct w16_host *h,uint32_t td32,uint32_t name,const char *module16,const char *module32,
+                                  uint32_t module,uint32_t reason) {
+    (void)module32;(void)module;
+    uint8_t *data=td32 && h->ops.probe(h->cookie,td32,0x24,1)?h->memory->pointer(h->memory_cookie,td32,0x24):0;char text[W16_EXPORT_NAME_MAX],base[W16_MODULE_NAME];
+    if(!data || !name || !module16)return 0;
+    if(data[0]=='L')return 0; /* 32->16 (LS01) needs KERNEL32 QT_Thunk/FT_Prolog: not provided yet */
+    if(data[0]!='S' || data[1]!='L' || data[2]!='0' || data[3]!='1')return 0;
+    uint8_t *at=flat_bytes(h,name,1);unsigned n=0;
+    while(at && n+1<sizeof(text) && (at=flat_bytes(h,name+n,1)) && *at){text[n++]=(char)*at;}
+    if(!at || *at)return 0;text[n]=0;
+    module_base(module16,base,sizeof(base));
+    uint32_t slot,segptr;
+    if(w16_ldr_find(&h->loader,base,&slot) || w16_ldr_proc(&h->loader,slot,text,&segptr))return 0;
+    uint32_t sl16=flat_pointer(h,segptr);uint8_t *data16=flat_bytes(h,sl16,0x2c);
+    if(!data16 || w16_get32(data16)!=w16_get32(data) || w16_get32(data16+4)!=w16_get32(data+4))return 0;
+    int c=flat_find(h,sl16);
+    if(c<0 || !w16_get32(data16+0x10))return 0; /* ThunkConnect16 was not called */
+    if(reason==1) {
+        w16_put32(data+0x0c,w16_get32(data16+0x10));
+        h->flat[c].targets=name+w16_get32(data+0x20);
+    } else if(reason==0)h->flat[c].targets=0;
+    return 1;
+}
+static uint32_t flat_call(struct w16_host *h,unsigned i,const struct w16_export *e) {
+    struct ciuki_w32_win16_args *f=&h->state[i].frame;
+    uint32_t target=0,number=((uint16_t)f->ecx)/4,error;
+    if(e->ordinal==630) {
+        uint8_t *slot=flat_bytes(h,f->edx+(uint16_t)f->ecx,4);if(slot)target=w16_get32(slot);
+    } else {
+        uint32_t sl16=f->eax?flat_pointer(h,f->edx):f->edx;int c=flat_find(h,sl16);
+        if(c<0)return fail(h,i,"win16-thunk-not-connected",1462);
+        if(!h->flat[c].targets && !h->flat[c].loading && h->ops.load32 && !h->flat[c].module32) {
+            h->flat[c].loading=1;h->flat[c].module32=h->ops.load32(h->cookie,h->flat[c].dll32,0,0);h->flat[c].loading=0;
+            if(h->dying)return 6;
+        }
+        if(h->flat[c].targets) {
+            uint8_t *slot=flat_bytes(h,h->flat[c].targets+4*number,4);if(slot)target=w16_get32(slot);
+        } else {
+            /* No ThunkConnect32: the API database's error value and size. */
+            uint8_t *data16=flat_bytes(h,sl16,0x2c);uint8_t *api=data16?flat_bytes(h,flat_pointer(h,w16_get32(data16+0x28))+8*number,8):0;
+            if(!api)return fail(h,i,"win16-thunk-not-connected",1462);
+            uint32_t value=w16_get32(api+4);
+            if((error=return16(h,f,w16_get32(api)&0xffffu)))return error;
+            low(&f->eax,(uint16_t)value);low(&f->edx,(uint16_t)(value>>16));view(&h->tasks[i],f);return 0;
+        }
+    }
+    if(!target || !h->ops.call_sl)return fail(h,i,"win16-thunk-target",127);
+    uint32_t sp=stack_offset(h,f),frame;uint16_t bp=(uint16_t)f->ebp;
+    if(sp<18 || w16_linear32(&h->selectors,(struct w16_address32){sp-18,f->ss,0},22,true,&frame))
+        return fail(h,i,"win16-thunk-stack",487);
+    if((error=memory(h,f->ss,sp-2,&bp,2,1)))return error;
+    uint32_t edx=0,ecx=0,eax=h->ops.call_sl(h->cookie,target,frame,&edx,&ecx);
+    if(h->dying)return 6;
+    if((error=return16(h,f,ecx&255u)))return error;
+    f->eax=eax;f->edx=edx;f->ecx=ecx&0xffff00ffu;view(&h->tasks[i],f);return 0;
+}
+static uint32_t thunks(struct w16_host *h,unsigned i,const struct w16_export *e) {
+    struct ciuki_w32_win16_args *f=&h->state[i].frame;
+    uint32_t a[3]={0},value=0,error=0,pop=e->arg_bytes;
+    if(e->ordinal==630 || e->ordinal==631)return flat_call(h,i,e);
+    if(e->ordinal!=651 && (error=args(h,f,0,a,e->arg_bytes)))return error;
+    switch(e->ordinal) {
+    case 651: { /* ThunkConnect16(module16, module32, hInst16, dwReason, TD, thunkfun32, cs) */
+        uint32_t td,reason,names[2];uint8_t data[0x24];char dll16[W16_MODULE_PATH],dll32[128];
+        if((error=args(h,f,6,&td,4)) || (error=args(h,f,10,&reason,4)) || (error=args(h,f,16,names,8)))return error;
+        if(!(td>>16) || (error=memory(h,(uint16_t)(td>>16),td&65535u,data,sizeof(data),0)))return error?error:87;
+        if(data[0]=='L' && data[1]=='S' && data[2]=='0' && data[3]=='1'){value=1;break;}
+        if(data[0]!='S' || data[1]!='L' || data[2]!='0' || data[3]!='1')break;
+        if((error=guest_string(h,names[1],dll16,sizeof(dll16))) || (error=guest_string(h,names[0],dll32,sizeof(dll32))))return error;
+        uint32_t sl16=flat_pointer(h,td);int c=flat_find(h,sl16);
+        if(reason==1) {
+            if(c<0)for(unsigned n=0;n<W16_FLAT_THUNKS;n++)if(!h->flat[n].used){c=(int)n;break;}
+            if(c<0)break;
+            if(!h->flat[c].used){w16_zero(&h->flat[c],sizeof(h->flat[c]));h->flat[c].used=1;h->flat[c].sl16=sl16;}
+            module_base(dll16,h->flat[c].dll16,sizeof(h->flat[c].dll16));w16_copy(h->flat[c].dll32,dll32,sizeof(dll32));
+            /* fpData: this host's ThunkDataSL is the 16-bit record itself. */
+            uint32_t words[2]={sl16,0};
+            if((error=memory(h,(uint16_t)(td>>16),(td&65535u)+0x10,words,8,1)))return error;
+            if((w16_get32(data+0x20)&0x80000000u) && h->ops.load32 && !h->flat[c].module32) {
+                h->flat[c].loading=1;h->flat[c].module32=h->ops.load32(h->cookie,h->flat[c].dll32,0,0);h->flat[c].loading=0;
+                if(h->dying)return 6;
+            }
+        } else if(reason==0 && c>=0) {
+            if(h->flat[c].module32 && h->ops.free32)h->ops.free32(h->cookie,h->flat[c].module32);
+            w16_zero(&h->flat[c],sizeof(h->flat[c]));
+        }
+        value=1;break;
+    }
+    case 513: { /* LoadLibraryEx32W(lpszLibFile, hFile, dwFlags) */
+        char path[W16_MODULE_PATH];uint32_t name=a[2];
+        if(!name)break;
+        if((error=guest_string(h,name,path,sizeof(path))))return error;
+        value=h->ops.load32?h->ops.load32(h->cookie,path,a[1],a[0]):0;
+        break;
+    }
+    case 514:value=h->ops.free32?h->ops.free32(h->cookie,a[0]):0;break;
+    case 515: { /* GetProcAddress32W(hModule, lpszProc): a name or an ordinal */
+        char name[256];uint32_t proc=a[0];
+        if(!a[1] || !h->ops.proc32)break;
+        if(proc>>16) {
+            if((error=guest_string(h,proc,name,sizeof(name))))return error;
+            value=h->ops.proc32(h->cookie,a[1],name,0);
+        } else value=h->ops.proc32(h->cookie,a[1],0,proc);
+        break;
+    }
+    case 516: { /* GetVDMPointer32W(vp, fMode): 1 protected mode, 0 real mode */
+        uint16_t mode=(uint16_t)a[0];uint32_t vp=(a[0]>>16)|(a[1]<<16);
+        if(mode)value=flat_pointer(h,vp);
+        else {
+            /* Real-mode segments this host maps, as DPMI 0002h does. */
+            uint16_t segment=(uint16_t)(vp>>16),sel=segment==0?h->bios_ivt:segment==0x40?h->bios_bda:segment==0xf000?h->bios_rom:0;
+            uint32_t base;if(sel && !w16_sel_get_base(&h->selectors,sel,&base))value=base+(vp&65535u);
+        }
+        break;
+    }
+    case 517:case 518: {
+        uint32_t ex=e->ordinal==518,count=ex?a[0]&~W16_CPEX_DEST_CDECL:a[0],mask=a[1],proc=a[2],params[32];
+        if(count>32)return fail(h,i,"win16-thunk-arguments",87);
+        for(uint32_t k=0;k<count;k++) {
+            uint32_t value32;if((error=args(h,f,12+4*k,&value32,4)))return error;
+            if(mask&(1u<<k))value32=flat_pointer(h,value32);
+            params[ex?k:count-1-k]=value32;
+        }
+        if(!ex)pop=12+4*count;
+        if(proc && h->ops.call32)value=h->ops.call32(h->cookie,proc,params,count,ex && (a[0]&W16_CPEX_DEST_CDECL));
+        if(h->dying)return 6;
+        break;
+    }
+    default:return 127;
+    }
+    if((error=return16(h,f,e->convention==W16_CC_CDECL?0:pop)))return error;
+    f->eax=(f->eax&0xffff0000u)|(value&0xffffu);f->edx=(f->edx&0xffff0000u)|(value>>16);
     view(&h->tasks[i],f);return 0;
 }
 static uint32_t load(struct w16_host *h,unsigned i,uint32_t name,uint32_t parameters,int execute,int dos_exec,uint16_t show,uint32_t *result) {
@@ -619,7 +850,6 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
     if(e->returns==W16_RET_LONG)f->edx=(f->edx&0xffff0000u)|(value>>16);
     view(t,f);return 0;
 }
-static void low(uint32_t *r,uint16_t value){*r=(*r&0xffff0000u)|value;}
 static uint32_t pair(uint32_t high,uint32_t lo){return ((high&65535u)<<16)|(lo&65535u);}
 /* fx-bc-w16c: DPMI 0.9 lets a client build a descriptor in steps (0000h
  * allocates base 0/limit 0, then 0007h/0008h/0009h set base, limit and
@@ -842,8 +1072,10 @@ uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
         }
         if(e->kind!=W16_EXPORT_STUB)return fail(h,i,"win16-refused-export",127);
         if(h->ops.trace)h->ops.trace(h->cookie,e->module,e->ordinal,e->name);
-        if(e->implementation==(void *)kernel || e->implementation==(void *)winmem || e->implementation==(void *)drivers) {
-            uint32_t error=e->implementation==(void *)kernel?kernel(h,i,e):e->implementation==(void *)winmem?winmem(h,i,e):drivers(h,i,e);
+        if(e->implementation==(void *)kernel || e->implementation==(void *)winmem || e->implementation==(void *)drivers ||
+           e->implementation==(void *)thunks) {
+            uint32_t error=e->implementation==(void *)kernel?kernel(h,i,e):e->implementation==(void *)winmem?winmem(h,i,e):
+                e->implementation==(void *)thunks?thunks(h,i,e):drivers(h,i,e);
             return error?(h->dying?error:fail(h,i,"win16-kernel-service",error)):0;
         }
         uint32_t sp=stack_offset(h,f),result=0,arguments=0;uint16_t alias=0;
@@ -1039,7 +1271,8 @@ uint32_t w16_host_execute(struct w16_host *h,unsigned i) {
     if(!error && last)while(h->init_count) {
         unsigned j=h->init_order[--h->init_count];
         if(h->initialized[j]!=2 || !h->loader.modules[j].state)continue;
-        error=module_call(h,i,j,1,W16_WEP_SYSTEM_EXIT);if(error)break;h->initialized[j]=0;
+        error=dll_entry(h,i,j,0);
+        if(!error)error=module_call(h,i,j,1,W16_WEP_SYSTEM_EXIT);if(error)break;h->initialized[j]=0;
     }
     if(!error) {
         retire_callbacks(h,h->tasks[i].handle,0);

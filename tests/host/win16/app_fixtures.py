@@ -134,3 +134,36 @@ def build_win386(tools):
     run(tools / 'binl/wbind', 'generic', '-q', '-s', tools / 'binw/win386.ext', '-R', '-q', '-bt=windows', '-30',
         f"-i={tools / 'h/win'}", 'generic.rc')
     return {'w386demo': out / 'w386demo.exe', 'generic': out / 'generic.exe'}
+
+
+def build_thunk_dll(tools):
+    """fx-bc-w16c round 2: assembles apps/thkdll16.asm with the pinned wasm
+    and links it as a Windows 3.x NE DLL without a C runtime; the expected
+    Windows version (NE offset 3Eh) is 4.0, so KERNEL calls DllEntryPoint."""
+    wasm = tools / 'binl/wasm'
+    if not wasm.exists():
+        for base in (ROOT, ROOT.parent / 'CiukiOS'):
+            installer = base / 'build/downloads/openwatcom/open-watcom-c-linux-1.9'
+            if installer.exists():
+                subprocess.run(['nice', '-n', '19', 'unzip', '-q', '-o', str(installer), 'binl/wasm'], cwd=tools,
+                               check=True, timeout=300)
+                break
+        wasm.chmod(0o755)
+    out = OUT / 'apps'
+    out.mkdir(parents=True, exist_ok=True)
+    environment = dict(env(), WATCOM=str(tools), PATH=f"{tools / 'binl'}:{os.environ['PATH']}")
+    obj, dll = out / 'thkdll16.obj', out / 'THKDLL16.DLL'
+    subprocess.run(['nice', '-n', '19', str(wasm), '-q', f'-fo={obj}', str(APPS / 'thkdll16.asm')], cwd=out,
+                   env=environment, check=True, timeout=120)
+    directives = out / 'thkdll16.lnk'
+    directives.write_text('format windows dll\nname ' + str(dll) + '\nfile ' + str(obj) + '\n'
+                          'option quiet\noption caseexact\n'
+                          'export DllEntryPoint, ThkAdd, ThkNeg, ThkConnected, THK_THUNKDATA16\n'
+                          'import ThunkConnect16 KERNEL.651\nimport C16ThkSL01 KERNEL.631\n')
+    subprocess.run(['nice', '-n', '19', str(tools / 'binl/wlink'), f'@{directives}'], cwd=out, env=environment,
+                   check=True, timeout=120)
+    image = bytearray(dll.read_bytes())
+    ne = struct.unpack_from('<I', image, 0x3c)[0]
+    struct.pack_into('<H', image, ne + 0x3e, 0x0400)
+    dll.write_bytes(bytes(image))
+    return dll

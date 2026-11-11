@@ -59,7 +59,7 @@
     "notepad16.h": "12966700828a029549d1ecfc81c535e4d3eaefe102e6c45b20fc2c1a9840253e",
     "notepad16.rc": "1f9675de29f337d8c4238eb3c2f47cf81572e57994039530e111bfae4d5f864d"
    },
-   "trace_fnv1a": "0ed6022c",
+   "trace_fnv1a": "69a0feac",
    "gdi_fnv1a": "cbaaac65"
   },
   "write16": {
@@ -113,7 +113,7 @@
    "source_sha256": {
     "write16.c": "2f0c4dfcd32a9e8d5e74c52ca12f51e5d63e968fded870c84b0dc62b90edf329"
    },
-   "trace_fnv1a": "dd0019fe",
+   "trace_fnv1a": "e171e71e",
    "gdi_fnv1a": "2a8de92b"
   },
   "install16": {
@@ -155,7 +155,7 @@
    "source_sha256": {
     "install16.c": "30ce2127998d18b84141830245c50342b344a7fdc6e87cd0b672016245749d04"
    },
-   "trace_fnv1a": "d5224df0",
+   "trace_fnv1a": "72ca1650",
    "gdi_fnv1a": "43fd7b60"
   }
  },

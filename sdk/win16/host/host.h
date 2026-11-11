@@ -6,6 +6,7 @@
 #include "../ui/runtime_binding.h"
 #include "winmem.h"
 #define W16_HOST_EXPORTS 1024u
+#define W16_FLAT_THUNKS 8u
 struct w16_host;
 struct w16_host_ops {
     uint32_t (*tid)(void *);
@@ -25,6 +26,21 @@ struct w16_host_ops {
     void (*ack_nudge)(void *);
     /* Join the prior native worker before its task slot is overwritten. */
     void (*reap)(void *,unsigned);
+    /* fx-bc-w16c round 2, contract D02 amendment: the paired 32-bit DLL of a
+     * generic or flat thunk loads into this host process (LoadLibraryExA,
+     * GetProcAddress by name or ordinal, FreeLibrary) and runs as native
+     * flat code. call32 pushes count DWORDs (args[0] leftmost) and calls a
+     * stdcall target, or a cdecl one when its last argument is nonzero.
+     * Null operations fail the request (0) as a host without 32-bit DLLs. */
+    uint32_t (*load32)(void *,const char *,uint32_t,uint32_t);
+    uint32_t (*free32)(void *,uint32_t);
+    uint32_t (*proc32)(void *,uint32_t,const char *,uint32_t);
+    uint32_t (*call32)(void *,uint32_t,const uint32_t *,unsigned,int);
+    /* Flat thunk 16->32 (C16ThkSL01/C16ThkSL): calls the 32-bit thunk body
+     * with EBX = the flat 16-bit frame (EBX+22 = first argument, EBX+18 =
+     * the caller's return address) and EBP = the 32-bit return address
+     * slot; returns EAX and gives EDX and ECX (CL = argument bytes to pop). */
+    uint32_t (*call_sl)(void *,uint32_t,uint32_t,uint32_t *,uint32_t *);
 };
 struct w16_host_state {
     struct ciuki_w32_win16_args frame;
@@ -81,6 +97,9 @@ struct w16_host {
      * unset limit): kept here, the LDT entry not present, until a later
      * call makes the descriptor valid. */
     struct {uint32_t low,high;uint8_t used;} deferred[W16_LDT_CAPACITY];
+    /* fx-bc-w16c round 2: flat-thunk connections (ThunkConnect16 SL01 data
+     * of a 16-bit DLL, the paired 32-bit DLL and its target table). */
+    struct {uint32_t sl16,targets,module32;char dll16[W16_MODULE_NAME],dll32[128];uint8_t used,loading;} flat[W16_FLAT_THUNKS];
 };
 uint32_t w16_host_init(struct w16_host *, const struct w16_host_ops *, void *,
     const struct w16_memory_ops *, void *, const struct w16_ldt_ops *, void *,
@@ -101,6 +120,9 @@ int w16_host_callback(void *, struct w16_task *, const struct w16_callback_frame
 uint32_t w16_host_call32(struct w16_host *, unsigned, struct w16_address32,
                         const uint32_t *, unsigned, uint32_t *);
 uint32_t w16_host_event(struct w16_host *, unsigned, int *);
+/* KERNEL32 ThunkConnect32 of a paired 32-bit DLL loaded in this process
+ * (linear addresses of its ThunkData32 and of its thunk-data name). */
+uint32_t w16_host_thunk_connect32(struct w16_host *, uint32_t, uint32_t, const char *, const char *, uint32_t, uint32_t);
 uint32_t w16_host_release_module(struct w16_host *,unsigned,unsigned);
 uint32_t w16_host_lz(struct w16_host *,unsigned,unsigned,const uint32_t *);
 void w16_host_lz_close_task(struct w16_host *,unsigned);

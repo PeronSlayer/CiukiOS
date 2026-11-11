@@ -134,3 +134,100 @@ class Apps(unittest.TestCase):
                         for call in ('USER.57','USER.41','USER.136','USER.135','USER.1','USER.6'):self.assertIn(call,calls)
                         self.assertIn('APP16_MESSAGEBOX Program Information: Command string was "woof386"',text)
                 finally:shutil.rmtree(disk)
+
+    def test_generic_thunks(self):
+        """fx-bc-w16c round 2: Windows 95 generic thunks (KERNEL.513-518). A
+        Win16 program finds them with GetProcAddress (by name and ordinal),
+        loads a 32-bit DLL into the host process, calls stdcall and cdecl
+        targets with Pascal/cdecl frames and pointer-conversion masks, and
+        frees it; the host model of THUNK32.DLL records what the 32-bit side
+        received (the production host calls the PE DLL natively)."""
+        tools=app_fixtures.watcom()
+        self.assertIsNotNone(tools,'pinned Open Watcom installer required')
+        exe=app_fixtures.build_app(tools,'thunk16')
+        setup_media()
+        binary=production_binary()
+        log=OUT/'thunk16.log'
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=120,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(exe),CIUKI_APP16_COMMAND=''))
+        text=log.read_text()
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('status=0 exit=255 faults=0',text)
+        calls=re.findall(r'^([A-Z0-9]+\.\d+) ',text,re.M)
+        for call in ('KERNEL.513','KERNEL.514','KERNEL.515','KERNEL.516','KERNEL.517','KERNEL.518'):self.assertIn(call,calls)
+        thunk=re.findall(r'^APP16_THUNK32 (.+)$',text,re.M)
+        self.assertEqual(thunk[:2],['load NOSUCH32.DLL 0 0','load THUNK32.DLL 0 0'])
+        self.assertIn('call 10001000 3 stdcall 1 2 3',thunk)
+        self.assertIn('call 10001002 3 cdecl 4 5 6',thunk)
+        upper=[t for t in thunk if t.startswith('call 10001001 2 stdcall ')]
+        self.assertEqual(len(upper),1);self.assertTrue(upper[0].endswith(' 4'))
+        self.assertIn('call 10001003 1 stdcall 0',thunk)
+        self.assertEqual(thunk[-1],'free 0')
+        disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)
+
+    def test_flat_thunks(self):
+        """fx-bc-w16c round 2: Windows 95 flat thunks, 16->32. A 16-bit DLL in
+        the thunk compiler's form (expected version 4.0, DllEntryPoint ->
+        ThunkConnect16, entries jumping to C16ThkSL01) is loaded by a Win16
+        program; the first thunk call loads the paired 32-bit DLL, whose
+        ThunkConnect32 registers the target table, and each call reaches the
+        32-bit body with EBX on the 16-bit frame and returns DX:AX, popping
+        the CL bytes the body reports."""
+        tools=app_fixtures.watcom()
+        self.assertIsNotNone(tools,'pinned Open Watcom installer required')
+        dll=app_fixtures.build_thunk_dll(tools)
+        exe=app_fixtures.build_app(tools,'thkapp16')
+        setup_media()
+        binary=production_binary()
+        log=OUT/'thkapp16.log'
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=120,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(exe),CIUKI_APP16_COMMAND='',
+                    CIUKI_APP16_LIBDIR=str(dll.parent)))
+        text=log.read_text()
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('status=0 exit=15 faults=0',text)
+        calls=re.findall(r'^([A-Z0-9]+\.\d+) ',text,re.M)
+        self.assertEqual(calls.count('KERNEL.651'),2)  # attach and detach
+        self.assertEqual(calls.count('KERNEL.631'),3)
+        thunk=re.findall(r'^APP16_THUNK32 (.+)$',text,re.M)
+        self.assertEqual(thunk,['load THUNK32.DLL 0 0','connect 1 data=set','sl ThkAdd 5 10000 return=far',
+            'sl ThkNeg 7','sl ThkAdd 65535 1 return=far','free 0'])
+        disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)
+        # Without ThunkConnect32 each call returns the API database's error
+        # value and pops its argument bytes (the program continues, exit 1).
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=120,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(exe),CIUKI_APP16_COMMAND='',
+                    CIUKI_APP16_LIBDIR=str(dll.parent),CIUKI_APP16_NOCONNECT='1'))
+        text=log.read_text()
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('status=0 exit=1 faults=0',text)
+        self.assertEqual(re.findall(r'^APP16_THUNK32 (.+)$',text,re.M),['load THUNK32.DLL 0 0','free 0'])
+        disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)
+
+    def test_keyboard_driver_api(self):
+        """fx-bc-w16c round 2: the KEYBOARD.DRV API ordinals (ToAscii, the
+        ANSI/OEM conversions and their Buff forms, OemKeyScan, VkKeyScan,
+        GetKeyboardType, MapVirtualKey, GetKBCodePage, GetKeyNameText) called
+        by a Win16 program on the production host and USER."""
+        tools=app_fixtures.watcom()
+        self.assertIsNotNone(tools,'pinned Open Watcom installer required')
+        exe=app_fixtures.build_app(tools,'kbd16')
+        setup_media()
+        binary=production_binary()
+        log=OUT/'kbd16.log'
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=120,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(exe),CIUKI_APP16_COMMAND=''))
+        text=log.read_text()
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('status=0 exit=77 faults=0',text)
+        calls=re.findall(r'^([A-Z0-9]+\.\d+) ',text,re.M)
+        for ordinal in (4,5,6,128,129,130,131,132,133,134,135):self.assertIn(f'KEYBOARD.{ordinal}',calls)
+        disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)

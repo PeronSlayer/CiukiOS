@@ -53,3 +53,10 @@ and local-heap retirement, repeated task/instance cleanup, scoped explicit
 DLL uses and media/MMIO drain. Native worker handles are reaped before their
 task slots are overwritten. Fixed and variadic argument windows cover the
 complete span crossing 64 KiB. Regressions are in `test_review1436.py`.
+
+fx-bc-w16c round 2: generic thunks (KERNEL.513-518) and 16->32 flat thunks
+(DllEntryPoint, ThunkConnect16, C16ThkSL01/C16ThkSL, KERNEL32
+ThunkConnect32 through the provider `main.c` registers) load the paired
+32-bit DLL into this process and call it natively (`call32`, `w16_call_sl`,
+i686 only). Fixtures: `test_apps.py` `test_generic_thunks`,
+`test_flat_thunks`; see `docs/validation/fx-bc-w16c.md`.

@@ -2483,3 +2483,33 @@ These amend the text above for the production host:
   until it becomes valid. 0001h zeroes DS/ES/FS/GS holding the freed selector.
   Unowned INT 2Fh functions return with registers unchanged.
 - **Builtins.** SOUND and KEYBOARD join the builtin modules.
+
+## fx-bc-w16c round 2 amendments — 2026-11-11
+
+Lead decisions of 2026-11-11 (owner away); sources and evidence in the
+[fx-bc-w16c validation](../validation/fx-bc-w16c.md), section "Round 2".
+
+- **D02, where the paired 32-bit DLL loads.** The 32-bit DLL of a generic
+  or flat thunk loads into the Win16 host process (`win16host.exe`), as
+  Windows 9x loads flat-thunk 32-bit DLLs in the context its Win16 tasks
+  share, and runs there as native flat code. Guest selectors map the host
+  process's own linear addresses, so a converted 16:16 pointer is the
+  selector base plus offset. KERNEL32 `ThunkConnect32` reaches the Win16
+  runtime through a provider that the host registers
+  (`CiukiSetWin16ThunkProvider`); a process without a Win16 runtime fails
+  the connection. Universal Thunks registered by an ordinary Win32 process
+  need the Win16 runtime in that process or an RPC design and remain a lead
+  decision.
+- **§8 thunk connectors.** Generic thunks (KERNEL.513-518) and the 16->32
+  flat thunk connector (KERNEL.630/631/651, KERNEL32 `ThunkConnect32`,
+  `K32Thk1632Prolog/Epilog`) are implemented with the signatures and frames
+  of the validation record; none is a successful no-op and no flat address
+  supplied by an NE module is called except a target registered by the
+  paired DLL's own `ThunkConnect32` or a `GetProcAddress32W` result. The
+  32->16 direction (`LS01`, `QT_Thunk`, `FT_*`) is not yet provided:
+  `ThunkConnect32` refuses `LS01`.
+- **§5 DllEntryPoint.** KERNEL calls the exported `DllEntryPoint` of a 16-bit
+  DLL with expected Windows version 4.0 or later after LibMain
+  (DLL_PROCESS_ATTACH) and before WEP (DLL_PROCESS_DETACH).
+- **P1 SET rule** of the round-1 amendment is accepted (DPMI uncommitted
+  pages).

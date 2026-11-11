@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include "../../../sdk/win16/host/host.h"
 #include "x86run.h"
 #include "../../../sdk/win32/user32/internal.h"
@@ -50,6 +51,8 @@ BOOL W32API GlobalUnlock(HANDLE);
 HANDLE W32API GlobalFree(HANDLE);
 DWORD W32API GlobalSize(HANDLE);
 extern void *host_gdi_proc(const char *);
+BOOL W32API CharToOemBuffA(const char *,char *,DWORD);
+BOOL W32API OemToCharBuffA(const char *,char *,DWORD);
 static uintptr_t resolve(void *,const char *,const char *);
 static int probe(void *p, uint32_t address, uint32_t bytes, int write)
 {
@@ -191,7 +194,8 @@ static uintptr_t resolve(void *p,const char *module,const char *name) {
     if(!strcmp(name,"lstrlenA"))return (uintptr_t)w32_strlen;
     if(!strcmp(module,"gdi32.dll"))return (uintptr_t)host_gdi_proc(name);
     static const struct {const char *name;uintptr_t address;} functions[]={
-        {"GetSaveFileNameA",(uintptr_t)save_dialog},{"MessageBoxA",(uintptr_t)message_box},EXPORT(IsDBCSLeadByte),EXPORT(GetOEMCP),EXPORT(MessageBeep),EXPORT(CreateIconFromResourceEx),EXPORT(DestroyIcon),EXPORT(SetWindowLongA),EXPORT(GetWindowLongA),{"PrintDlgA",(uintptr_t)print_dialog},
+        {"GetSaveFileNameA",(uintptr_t)save_dialog},{"MessageBoxA",(uintptr_t)message_box},EXPORT(IsDBCSLeadByte),EXPORT(GetOEMCP),EXPORT(CharToOemBuffA),EXPORT(OemToCharBuffA),EXPORT(OemKeyScan),EXPORT(VkKeyScanA),
+        EXPORT(GetKeyboardType),EXPORT(MapVirtualKeyA),EXPORT(GetKeyNameTextA),EXPORT(ToAscii),EXPORT(MessageBeep),EXPORT(CreateIconFromResourceEx),EXPORT(DestroyIcon),EXPORT(SetWindowLongA),EXPORT(GetWindowLongA),{"PrintDlgA",(uintptr_t)print_dialog},
         EXPORT(GetWindowsDirectoryA),EXPORT(GetSystemDirectoryA),EXPORT(GetTickCount),
         EXPORT(GetProfileIntA),EXPORT(WriteProfileStringA),EXPORT(WritePrivateProfileStringA),
         EXPORT(GetFileVersionInfoSizeA),EXPORT(GetFileVersionInfoA),EXPORT(VerFindFileA),EXPORT(VerInstallFileA),EXPORT(GlobalAddAtomA),EXPORT(GlobalDeleteAtom),EXPORT(lstrcmpiA),EXPORT(PackDDElParam),EXPORT(UnpackDDElParam),EXPORT(FreeDDElParam),
@@ -205,6 +209,103 @@ static uintptr_t resolve(void *p,const char *module,const char *name) {
     };
     for(unsigned i=0;i<sizeof(functions)/sizeof(functions[0]);i++)if(!strcmp(name,functions[i].name))return functions[i].address;
     fprintf(stderr,"unbound fixture native %s!%s\n",module,name);return 0;
+}
+/* fx-bc-w16c round 2: the paired 32-bit DLL of the generic-thunk fixture
+ * (thunk16.c). Production loads a PE DLL into the host process and calls
+ * it natively (main.c); this model stands for THUNK32.DLL: each call is
+ * printed with its argument count, convention and arguments, and pointers
+ * are the flat (linear) addresses GetVDMPointer32W/CallProc32W convert. */
+static uint32_t thunk32_uses;
+static uint32_t flat_connect(void);
+static uint32_t flat32;
+static uint32_t load32(void *p,const char *path,uint32_t file,uint32_t flags) {
+    (void)p;size_t n=strlen(path);
+    printf("APP16_THUNK32 load %s %u %u\n",path,file,flags);
+    if(n<11 || strcasecmp(path+n-11,"THUNK32.DLL"))return 0;
+    thunk32_uses++;
+    if(thunk32_uses==1 && getenv("CIUKI_APP16_LIBDIR") && !getenv("CIUKI_APP16_NOCONNECT"))flat_connect();
+    return 0x10000000u;
+}
+static uint32_t free32(void *p,uint32_t module) {
+    (void)p;if(module!=0x10000000u || !thunk32_uses)return 0;
+    thunk32_uses--;printf("APP16_THUNK32 free %u\n",thunk32_uses);
+    if(!thunk32_uses && flat32){active->memory->release(active->memory_cookie,flat32,4096);flat32=0;}
+    return 1;
+}
+static uint32_t proc32(void *p,uint32_t module,const char *name,uint32_t ordinal) {
+    (void)p;static const char *const names[]={"Add3","Upper","SumCdecl","Echo"};
+    if(module!=0x10000000u || !thunk32_uses)return 0;
+    for(unsigned n=0;n<4;n++)if(name?!strcmp(name,names[n]):ordinal==n+1)return 0x10001000u+n;
+    return 0;
+}
+static uint32_t call32(void *p,uint32_t proc,const uint32_t *arguments,unsigned count,int cdecl_target) {
+    (void)p;printf("APP16_THUNK32 call %x %u %s",proc,count,cdecl_target?"cdecl":"stdcall");
+    for(unsigned n=0;n<count;n++)printf(" %x",arguments[n]);
+    printf("\n");
+    switch(proc) {
+    case 0x10001000u:return count==3 && !cdecl_target?arguments[0]*100+arguments[1]*10+arguments[2]:0xdeadu;
+    case 0x10001001u: {
+        if(count!=2 || cdecl_target || !arguments[0])return 0xdeadu;
+        uint8_t *text=active->memory->pointer(active->memory_cookie,arguments[0],arguments[1]);
+        if(!text)return 0xdeadu;
+        for(uint32_t n=0;n<arguments[1];n++)if(text[n]>='a' && text[n]<='z')text[n]-=32;
+        return arguments[1];
+    }
+    case 0x10001002u: {
+        if(!cdecl_target)return 0xdeadu;uint32_t sum=0;
+        for(unsigned n=0;n<count;n++)sum+=arguments[n];return sum;
+    }
+    case 0x10001003u:return count==1?arguments[0]:0xdeadu;
+    }
+    return 0xdeadu;
+}
+/* fx-bc-w16c round 2: DLL files of a fixture run come from
+ * CIUKI_APP16_LIBDIR (module name, ".DLL" appended without an extension);
+ * each image stays live until the run ends, as the loader requires. */
+static uint8_t *library_images[8];
+static unsigned library_count;
+static uint32_t open_library(void *p,const char *module,const uint8_t **bytes,uint32_t *size,char *path,uint32_t capacity) {
+    (void)p;const char *dir=getenv("CIUKI_APP16_LIBDIR");
+    if(!dir || library_count==8)return 2;
+    const char *base=module;for(const char *c=module;*c;c++)if(*c=='\\' || *c=='/' || *c==':')base=c+1;
+    char file[512];snprintf(file,sizeof file,"%s/%s%s",dir,base,strchr(base,'.')?"":".DLL");
+    for(char *c=file+strlen(dir)+1;*c;c++)if(*c>='a' && *c<='z')*c-=32;
+    FILE *f=fopen(file,"rb");if(!f)return 2;
+    uint8_t *image=malloc(1<<20);size_t n=image?fread(image,1,1<<20,f):0;fclose(f);
+    if(!n){free(image);return 2;}
+    library_images[library_count++]=image;*bytes=image;*size=(uint32_t)n;
+    snprintf(path,capacity,"C:\\WINDOWS\\SYSTEM\\%s%s",base,strchr(base,'.')?"":".DLL");
+    for(char *c=path;*c;c++)if(*c>='a' && *c<='z')*c-=32;
+    return 0;
+}
+/* The 32-bit half of the flat-thunk fixture (thkdll16.asm): THUNK32.DLL's
+ * DllMain calls KERNEL32 ThunkConnect32 with its ThunkDataSL32 (SL01, the
+ * same checksum, offsetTargetTable at 20h relative to the thunk-data name),
+ * placed in this process's memory; the target bodies read the 16-bit frame
+ * through EBX (EBX+22 = first argument) and return DX:AX and CL. */
+static uint32_t flat_connect(void) {
+    if(!active->memory->commit || active->memory->commit(active->memory_cookie,4096,&flat32))return 0;
+    uint8_t *data=active->memory->pointer(active->memory_cookie,flat32,4096);
+    memset(data,0,4096);memcpy(data,"SL01",4);data[4]=0xcd;data[5]=0xab;data[6]=0x34;data[7]=0x12;
+    memcpy(data+0x100,"THK_THUNKDATA16",16); /* the 16-bit thunk data name */
+    uint32_t table=0x200-0x100;memcpy(data+0x20,&table,4);
+    uint32_t targets[2]={0x10002000u,0x10002001u};memcpy(data+0x200,targets,8);
+    uint32_t r=w16_host_thunk_connect32(active,flat32,flat32+0x100,"THKDLL16.DLL","THUNK32.DLL",0x10000000u,1);
+    uint32_t back;memcpy(&back,data+0x0c,4);
+    printf("APP16_THUNK32 connect %u data=%s\n",r,back?"set":"none");
+    return r;
+}
+static uint32_t call_sl(void *p,uint32_t target,uint32_t frame,uint32_t *edx,uint32_t *ecx) {
+    (void)p;uint8_t *f=active->memory->pointer(active->memory_cookie,frame,32);
+    if(!f){*ecx=0;return 0;}
+    uint16_t bp,ip,cs,a;uint32_t b;memcpy(&bp,f+16,2);memcpy(&ip,f+18,2);memcpy(&cs,f+20,2);
+    if(target==0x10002000u) {
+        memcpy(&b,f+22,4);memcpy(&a,f+26,2);uint32_t r=a+b;
+        printf("APP16_THUNK32 sl ThkAdd %u %x return=%s\n",a,b,cs?"far":"none");
+        *edx=r>>16;*ecx=6;return r&0xffffu;
+    }
+    if(target==0x10002001u){memcpy(&a,f+22,2);printf("APP16_THUNK32 sl ThkNeg %u\n",a);*edx=0;*ecx=2;return (uint16_t)-a;}
+    *ecx=0;return 0;
 }
 int app16_main(int,char **);
 void test_w16apps(void) {
@@ -229,8 +330,9 @@ int app16_main(int argc, char **argv)
     struct w16_host_ops ops = { .tid = tid, .wait = wait_word, .wake = wake_word, .pause = pause_cpu,
                                 .resolve = resolve, .probe = probe, .fault = fault, .trace = trace };
     ops.dos = dos; ops.queue_count = queue_count;
+    ops.load32 = load32; ops.free32 = free32; ops.proc32 = proc32; ops.call32 = call32; ops.call_sl = call_sl; thunk32_uses = 0; flat32 = 0;
     uint32_t e = w16_host_init(h, &ops, a, &w16_mock_memory_ops, &a->mock, &w16_ldt_mock_ops, &a->mock,
-                               &x86run_ops, &a->cpu, 0, 0);
+                               &x86run_ops, &a->cpu, open_library, a);
     unsigned task = 0;
     active=h;
     if (!e) {h->ui.ops.callback=callback;h->ui.ops.callback_typed=callback_typed;h->ui.ops.revoke=revoke_callback;}
@@ -251,5 +353,6 @@ int app16_main(int argc, char **argv)
     x86run_done();
     free(h); free(space); free(a);
     app16_files_done();
+    while(library_count)free(library_images[--library_count]);
     return 0;
 }
