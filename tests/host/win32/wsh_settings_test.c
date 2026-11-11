@@ -88,7 +88,7 @@ static HANDLE GetStdHandle(DWORD which){return (HANDLE)(uintptr_t)which;}
 static BOOL WriteFile(HANDLE h,const void *data,DWORD n,DWORD *wrote,void *o)
 {(void)o;console_error=h==(HANDLE)(uintptr_t)STD_ERROR_HANDLE;assert(console_used+n<sizeof(console));memcpy(console+console_used,data,n);console_used+=n;console[console_used]=0;*wrote=n;return TRUE;}
 /* Registry: HKCU WSH settings (wsh_options.inc) and HKCR verbs (//H). */
-static WCHAR verbs[3][128];static char verb_keys[3][64];static unsigned verb_count,reg_fail;
+static WCHAR verbs[4][128];static char verb_keys[4][64];static unsigned verb_count,reg_fail;
 static LONG RegOpenKeyExW(HKEY root,const WCHAR *name,DWORD z,DWORD access,HKEY *key){(void)root;(void)name;(void)z;(void)access;*key=NULL;return 2;}
 static LONG RegQueryValueExW(HKEY key,const WCHAR *name,void *z,DWORD *type,BYTE *data,DWORD *bytes){(void)key;(void)name;(void)z;(void)type;(void)data;(void)bytes;return 2;}
 static LONG RegCreateKeyExW(HKEY root,const WCHAR *name,DWORD z,WCHAR *cls,DWORD opt,DWORD access,void *sec,HKEY *key,DWORD *disp)
@@ -96,7 +96,7 @@ static LONG RegCreateKeyExW(HKEY root,const WCHAR *name,DWORD z,WCHAR *cls,DWORD
     (void)z;(void)cls;(void)opt;(void)sec;(void)disp;assert(access==KEY_SET_VALUE);
     if(root!=HKEY_CLASSES_ROOT){*key=(HKEY)2;return 0;}
     if(reg_fail)return 5;
-    assert(verb_count<3);size_t i=0;for(;name[i];i++)verb_keys[verb_count][i]=(char)name[i];verb_keys[verb_count][i]=0;
+    assert(verb_count<4);size_t i=0;for(;name[i];i++)verb_keys[verb_count][i]=(char)name[i];verb_keys[verb_count][i]=0;
     *key=(HKEY)(uintptr_t)(16+verb_count);return 0;
 }
 static LONG RegSetValueExW(HKEY key,const WCHAR *name,DWORD z,DWORD type,const BYTE *data,DWORD bytes)
@@ -129,6 +129,8 @@ static DWORD GetFullPathNameW(const WCHAR *in,DWORD cap,WCHAR *out,WCHAR **part)
 }
 #include "../../../sdk/win32/wsh_options.inc"
 #include "../../../sdk/win32/wsh_settings.inc"
+#define CIUKI_WSH_WSF_HOST
+#include "../../../sdk/win32/wsh_wsf.inc"
 
 static void set_name(const char *s){size_t i=0;for(;s[i];i++)scriptFullName[i]=(WCHAR)s[i];scriptFullName[i]=0;}
 static int wide_is(const WCHAR *w,const char *s){return same_name(w,s);}
@@ -186,13 +188,17 @@ static void switches(void)
     reset_options();
     assert(ciuki_option(L"//H:CScript")&&ciuki_default_host==2&&ciuki_option(L"//h:wscript")&&ciuki_default_host==1);
     assert(ciuki_option(L"//?")&&ciuki_usage&&ciuki_option(L"//D")&&ciuki_option(L"//X")&&ciuki_debug);
-    assert(!ciuki_option(L"//H:other")&&!ciuki_option(L"//Job:x"));
+    assert(!ciuki_option(L"//H:other"));
+    /* round 4: //Job:id selects a .wsf job; cscript //U (this build is CSCRIPT_BUILD) */
+    assert(ciuki_option(L"//Job:second")&&wide_is(ciuki_job,"second")&&!ciuki_option(L"//Job:"));
+    assert(!ciuki_unicode_output&&ciuki_option(L"//U")&&ciuki_unicode_output);
     assert(!ciuki_explicit&&ciuki_option(L"//T:5")&&ciuki_option(L"//B")&&ciuki_explicit==(CIUKI_SET_TIMEOUT|CIUKI_SET_INTERACTIVE));
-    /* //H writes the Open verb of VBSFile, JSFile and WSHFile. */
+    /* //H writes the Open verb of VBSFile, JSFile, WSHFile and WSFFile. */
     verb_count=0;console_used=0;
-    assert(ciuki_host_register(2)&&verb_count==3);
+    assert(ciuki_host_register(2)&&verb_count==4);
     assert(!strcmp(verb_keys[0],"VBSFile\\shell\\Open\\command")&&!strcmp(verb_keys[2],"WSHFile\\shell\\Open\\command"));
-    for(unsigned i=0;i<3;i++)assert(wide_is(verbs[i],"\"C:\\WINDOWS\\COMMAND\\CSCRIPT.EXE\" \"%1\" %*"));
+    assert(!strcmp(verb_keys[3],"WSFFile\\shell\\Open\\command"));
+    for(unsigned i=0;i<4;i++)assert(wide_is(verbs[i],"\"C:\\WINDOWS\\COMMAND\\CSCRIPT.EXE\" \"%1\" %*"));
     assert(strstr(console,"The default script host is now set to \"cscript.exe\".")&&!console_error);
     verb_count=0;console_used=0;language=0x410;
     assert(ciuki_host_register(1)&&wide_is(verbs[1],"\"C:\\WINDOWS\\WSCRIPT.EXE\" \"%1\" %*"));
@@ -257,8 +263,63 @@ static void dialog(void)
     }
     puts("PASS WSH Settings dialog: seconds 1..32767 only while Stop is checked, in-memory DLGTEMPLATE walk in English and Italian");
 }
+/* round 4: Windows Script Files: package, jobs, script blocks (inline,
+ * CDATA, src), objects, resources, references and their line numbers. */
+static void wsf_files(void)
+{
+    static const WCHAR text[]=
+        L"<?xml version=\"1.0\"?>\r\n"
+        L"<package>\r\n"
+        L"<!-- a comment with <job id=\"fake\"> inside -->\r\n"
+        L"<job id=\"first\">\r\n"
+        L"  <?job error=\"true\"?>\r\n"
+        L"  <object id=\"fso\" progid=\"Scripting.FileSystemObject\"/>\r\n"
+        L"  <reference object=\"Scripting.FileSystemObject\"/>\r\n"
+        L"  <resource id=\"greeting\">Ciao, Ciuki!</resource>\r\n"
+        L"  <script language=\"VBScript\" src=\"lib.vbs\"/>\r\n"
+        L"  <script language=\"JScript\">\r\n"
+        L"  <![CDATA[\r\n"
+        L"if (1 < 2) WScript.Echo(getResource(\"greeting\"));\r\n"
+        L"  ]]>\r\n"
+        L"  </script>\r\n"
+        L"</job>\r\n"
+        L"<job id='Second'>\r\n"
+        L"  <script language=\"VBScript\">\r\n"
+        L"WScript.Echo \"two\"\r\n"
+        L"  </script>\r\n"
+        L"</job>\r\n"
+        L"</package>\r\n";
+    struct ciuki_wsf *w=calloc(1,sizeof(*w));
+    assert(w&&!ciuki_wsf_parse(text,w)&&w->jobs==2&&w->items==6);
+    assert(wide_is(w->job[0].id,"first")&&wide_is(w->job[1].id,"Second"));
+    assert(w->item[0].kind==CIUKI_WSF_OBJECT&&wide_is(w->item[0].id,"fso")&&wide_is(w->item[0].progid,"Scripting.FileSystemObject"));
+    assert(w->item[1].kind==CIUKI_WSF_REFERENCE&&wide_is(w->item[1].progid,"Scripting.FileSystemObject"));
+    assert(w->item[2].kind==CIUKI_WSF_RESOURCE&&w->item[2].length==12&&!memcmp(w->item[2].text,L"Ciao, Ciuki!",24));
+    assert(w->item[3].kind==CIUKI_WSF_SCRIPT&&wide_is(w->item[3].src,"lib.vbs")&&!w->item[3].text);
+    assert(w->item[4].kind==CIUKI_WSF_SCRIPT&&wide_is(w->item[4].language,"JScript")&&w->item[4].line==11);
+    assert(w->item[4].text[0]=='\r'&&!memcmp(w->item[4].text+2,L"if (1 < 2)",20)&&w->item[4].text[w->item[4].length-3]=='\n');   /* the CDATA body, "<" kept */
+    assert(w->item[5].job==1&&w->item[5].line==17&&wide_is(w->item[5].language,"VBScript"));
+    /* //Job:id (case-insensitive), the first job by default, unknown jobs refused */
+    assert(ciuki_wsf_job_find(w,NULL)==0&&ciuki_wsf_job_find(w,L"second")==1&&ciuki_wsf_job_find(w,L"third")==-1);
+    assert(wide_is(ciuki_wsf_engine_progid(L"JavaScript"),"JScript")&&wide_is(ciuki_wsf_engine_progid(L"vbs"),"VBScript"));
+    /* a single job without a package; a script block outside any job, an unterminated block */
+    static const WCHAR single[]=L"<job><script language=\"VBScript\">x = 1</script></job>";
+    assert(!ciuki_wsf_parse(single,w)&&w->jobs==1&&w->items==1&&w->item[0].length==5);
+    assert(ciuki_wsf_parse(L"\r\n<script>x</script>",w)==2);
+    assert(ciuki_wsf_parse(L"<job>\r\n\r\n<script>never closed",w)==3);
+    assert(ciuki_wsf_parse(L"plain text",w)==1);
+    /* type library constants in each language */
+    WCHAR line[64];
+    assert(ciuki_wsf_constant_text(FALSE,L"ForReading",L"1",FALSE,line,64)&&wide_is(line,"var ForReading = 1;\r\n"));
+    assert(ciuki_wsf_constant_text(TRUE,L"Name",L"say \"hi\"",TRUE,line,64)&&wide_is(line,"Const Name = \"say \"\"hi\"\"\"\r\n"));
+    assert(ciuki_wsf_constant_text(FALSE,L"Path",L"a\\b",TRUE,line,64)&&wide_is(line,"var Path = \"a\\\\b\";\r\n"));
+    assert(!ciuki_wsf_constant_text(FALSE,L"Long",L"123456789",FALSE,line,8));
+    free(w);
+    puts("PASS Windows Script Files: package, jobs, //Job selection, script blocks, objects, resources, references");
+}
+
 int main(void)
 {
-    ini();switches();wsh_files();dialog();
+    ini();switches();wsh_files();dialog();wsf_files();
     return 0;
 }

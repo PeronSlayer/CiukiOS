@@ -988,3 +988,22 @@ msgstr "Il server non supporta TLS 1.2 con una cifratura offerta da questo compu
 #: apps/mail/secure.c
 msgid "The secure connection was closed by the server."
 msgstr "La connessione protetta è stata chiusa dal server."
+
+msgctxt "menu:mail-file"
+msgid "Rena&me Folder..."
+msgstr "&Rinomina cartella..."
+
+msgid "Folder name on the IMAP server:"
+msgstr "Nome della cartella sul server IMAP:"
+
+msgid "Rename Folder"
+msgstr "Rinomina cartella"
+
+msgid "New name:"
+msgstr "Nuovo nome:"
+
+msgid "Updating the folders on the IMAP server..."
+msgstr "Aggiornamento delle cartelle sul server IMAP..."
+
+msgid "The folder was changed on the IMAP server."
+msgstr "La cartella è stata modificata sul server IMAP."

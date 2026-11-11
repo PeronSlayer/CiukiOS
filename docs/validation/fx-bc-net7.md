@@ -5,6 +5,148 @@ AX-14). Implemented on 2026-11-11 (time read with `date -Is` before writing)
 in `../CiukiOS-wt-fx-bc-net7`. Host evidence only; guest checks are listed at
 the end and belong to the lead.
 
+## Round 4 (2026-11-11, NW-9 wab32.dll and IMAP folders, AX-14 .wsf and network printing, Help)
+
+Round 4 continued from HEAD `e69f62ca4`. Host evidence only; the guest
+checks are listed in `build/codex/fx-bc-net7.md`.
+
+### Sources (round 4)
+
+- WAB COM API: mingw-w64 `wabapi.h` (IWABObject order, `WAB_PARAM`,
+  `WABOpen`/`WABOpenEx`, `WAB_DLL_PATH_KEY`), `wabiab.h` (IAddrBook order,
+  WAB_RESOLVE_* flags), `wabdefs.h` (IMAPIProp, IMAPIContainer,
+  IABContainer, IDistList, IMAPITable orders; SPropValue, SRow, ADRLIST,
+  SRestriction layouts; PT_*, MAPI_*, AB_*, CREATE_*, TBL_*, RES_*,
+  FL_* constants), `wabcode.h`, `wabtags.h` (PR_DEF_CREATE_*,
+  PR_CONTACT_*), `wabutil.h` (IPropData, IPROP_*), all placed in the
+  Public Domain (<https://github.com/mingw-w64/mingw-w64/tree/master/mingw-w64-headers/include>);
+  mingw-w64 `wab32.def` for the export set (WABOpen, WABCreateIProp,
+  WABOpenEx, DllRegisterServer, DllUnregisterServer); Wine 10.0
+  `include/mapidefs.h`, `mapitags.h`, `mapicode.h`, `mapiguid.h`
+  (IID values, cross-check of every constant). Wine has no wab32.
+- MAPI behaviour: Microsoft Learn MAPI reference (IABContainer::CreateEntry:
+  duplicate checks happen at SaveChanges, which returns MAPI_E_COLLISION;
+  AB_MODIFIABLE; IMAPIProp::GetProps/SetProps; IMAPITable methods;
+  MAPIAllocateBuffer/AllocateMore/FreeBuffer).
+- One-off entry identifiers: [MS-OXCDATA] 2.2.5.1
+  (<https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxcdata/b32d23af-85f6-4e92-8387-53a1950ae7ba>).
+- `HKLM\Software\Microsoft\WAB\DLLPath` default
+  `%CommonProgramFiles%\System\wab32.dll` (Mozilla bug 464704,
+  <https://bugzilla.mozilla.org/show_bug.cgi?id=464704>).
+- Windows Script Files: Windows Script Host 5.6 documentation ("Using
+  Windows Script Files (.wsf)", the `<package>`, `<job>`, `<script>`,
+  `<object>`, `<reference>`, `<resource>` elements, getResource, "Running
+  Your Scripts" for `//Job:xxxx` and cscript `//U`); Wine 10.0
+  `programs/wscript/main.c` and `host.c` (the pinned host), `dlls/jscript`
+  and `dlls/vbscript` (AddTypeLib returns E_NOTIMPL, so `<reference>`
+  constants are declared by the host).
+- Network printing: Microsoft Learn AddPrinter (level 2, required fields,
+  ERROR_PRINTER_ALREADY_EXISTS 1802, ERROR_UNKNOWN_PRINTER_DRIVER 1797,
+  ERROR_UNKNOWN_PRINTPROCESSOR 1798), EnumPrinterDrivers, WNetAddConnection2
+  (lpLocalName redirects a local device such as LPT1),
+  WshNetwork.AddWindowsPrinterConnection (Windows 9x form with the
+  optional port, KB 297454).
+- IMAP: RFC 3501 6.3.3 CREATE, 6.3.4 DELETE (INBOX cannot be deleted),
+  6.3.5 RENAME, 6.3.11 APPEND with a synchronizing literal, 5.1.3 modified
+  UTF-7; RFC 6154 `\Sent`; Outlook Express keeps "Sent Items" on the server.
+
+### Decisions and implementation (round 4)
+
+- **wab32.dll** (`sdk/win32/wab32/`, `sdk/win32/include/w32/wab.h`,
+  `scripts/win32/wab32.py`): a freestanding PE built like tapi32 and
+  appended last in `scripts/win32/builtins.py` (no earlier base moves);
+  imports only kernel32 and advapi32. The store is the user's Address
+  Book (`<AppData>\CiukiOS\Address Book`, AppData resolved as
+  `shell/folders.c` does): `contacts.tsv` version 2 and `groups.tsv`,
+  parsed and written with the native rules (field keys, `\n`/`\\` escapes,
+  1 KB of details, 1024 contacts, 64 groups of 64 members). Writers take
+  the native `.profile-lock` directory (a private directory with
+  `owner-<pid>-...` renamed into place; a dead owner's lock is reclaimed);
+  files are replaced through `-w32.tmp`/`-w32.bak` because Windows 98
+  MoveFileEx cannot replace.
+- Entry identifiers: a 36-byte CiukiOS entry id (provider UID
+  `CiukiOSWAB-EID01`, kind, FNV-1a of name and address, ordinal among
+  equal keys), so an id follows its contact while the name and address
+  stay; one-offs use the [MS-OXCDATA] format (ANSI or Unicode).
+- Objects: IWABObject (GetLastError, the three buffer methods; Backup,
+  Import, Find, VCardDisplay, LDAPUrl, VCardCreate/Retrieve, GetMe/SetMe
+  return MAPI_E_NO_SUPPORT), IAddrBook, the single Address Book container
+  (also the root, `OpenEntry(0, NULL)`), IMailUser, IDistList and IPropData
+  share one property bag (strings kept in UTF-16, returned as PT_STRING8
+  or, with MAPI_UNICODE or PT_UNICODE tags, as PT_UNICODE); computed
+  properties (entry id, record key, object/display type, search key) are
+  refused with MAPI_E_COMPUTED in the problem array. The dialogs (Address,
+  Details, NewEntry, RecipOptions) are not provided.
+- `WAB_PARAM.szFileName` opens a separate store `<file>.ciukiwab` beside
+  the named file, so a program's private book never writes into the
+  user's; reading an existing binary `.wab` that way is a remaining item.
+- Registry: `HKLM\Software\Microsoft\WAB\DLLPath` =
+  `C:\Program Files\Common Files\System\wab32.dll` (component "WAB"
+  version 1); the loader binds the builtin by base name.
+- **.wsf** (`sdk/win32/wsh_wsf.inc`, adapters in `scripts/win32/wsh.py`):
+  a tolerant XML reader (comments, processing instructions, CDATA, raw
+  bodies up to the closing tag); one engine per language, started before
+  its first block so blocks run in document order; every engine sees the
+  other engines' globals (named items with SCRIPTITEM_GLOBALMEMBERS),
+  the `<object>` ids, and `getResource`; `<reference>` constants are
+  declared in each engine from the type library (`var`/`Const`) because
+  Wine's engines return E_NOTIMPL from AddTypeLib. `//Job:id` selects the
+  job (case-insensitive), unknown jobs are reported. `.wsf` is registered as
+  WSFFile (WSH table version 3 reaches older hives once), and `//H`
+  rewrites its Open verb too.
+- **//U** (cscript only): redirected Echo output is written as UTF-16LE;
+  the console path is unchanged.
+- **Spooler** (`sdk/win32/gdi32/printing.c`, forwarded by winspool):
+  EnumPrinterDriversA/W list the one installed driver, "CiukiOS native"
+  (what GetPrinterDriver and PRINTER_INFO_2 report); AddPrinterA/W add a
+  native-spooler printer (text driver, default page or the DEVMODE's)
+  under the configuration lock and return a printer handle.
+  CiukiCapturePrinterPortA/CiukiPrinterPortCaptureA (gdi32) write and read
+  the Capture Printer Port record of the caller's queue (`struct
+  cp_capture`, the same record as the Printers folder and the DOS VM print
+  capture); a network path without a printer gets one named after the
+  path.
+- **MPR** (`sdk/win32/mpr/router.c`): WNetAddConnection2 of a print
+  resource with LPT1-LPT3 connects to the share and captures the port;
+  WNetCancelConnection2("LPT1"), WNetGetConnection("LPT1") and the
+  connected/remembered enumerations see the capture. WshNetwork
+  AddPrinterConnection and AddWindowsPrinterConnection's optional port use
+  it.
+- **IMAP** (`apps/mail/imap.c`, `session.c`, `mail_view.c`): a message
+  sent by an IMAP account is flagged MAIL_FLAG_UPLOAD in Sent Items and
+  appended `(\Seen)` at the next synchronization (oldest first; the flag
+  is cleared only after the server's OK, so a failure retries); the Sent
+  mailbox is the `\Sent` one, else "Sent Items", "Sent", "Sent Messages"
+  or "Sent Mail", else "Sent Items" is created. File > New Folder, Rename
+  Folder and Delete Folder act on the server for IMAP nodes (INBOX
+  excluded), with names in modified UTF-7; a rename moves the local cache
+  folder and a delete removes it, then Send/Receive refreshes the tree.
+- **Help**: the "Mail and News" topic describes Secure connection (SSL),
+  IMAP accounts and server folders, Rich Text (HTML), groups and wab32.dll,
+  in English and Italian, using the Italian UI labels.
+
+- **Builtin store layout**: the offline `wsock32.dll` outgrew its 64 KiB
+  census slot (SizeOfImage 0x11000 after this lane's LMHOSTS/NetBIOS work in
+  rounds 1-2) and overlapped kernel32, so `scripts/win32/builtins.py`
+  refused the store. An authored image that overlaps another builtin after
+  its in-place build is now rebuilt after every other builtin; images that
+  fit keep their bases (no earlier base moves).
+
+- **Test limits that followed the new rows**: the kernel-loader store test
+  pins 56 builtins (wab32 added); the registry's sampled torn-write case
+  reloads a hive that every seeded component lengthens and measured 175-234 s
+  under ASan here, so its timeout is 600 s (the exhaustive mode keeps 3600 s).
+
+### Host evidence (round 4)
+
+See `build/codex/fx-bc-net7.md` (round 4). Every new check fails on the
+starting code: `wab32.dll`, `w32/wab.h`, `wsh_wsf.inc`, `ciuki_job`,
+`ciuki_unicode_output`, `AddPrinterA/W`, `EnumPrinterDriversA/W`,
+`CiukiCapturePrinterPortA`, `imap_folder`, `imap_encode_name`,
+`MAIL_FLAG_UPLOAD`, `MC_RENAME_FOLDER` do not exist there; the old MPR
+returned 1200 for LPT1, the old `ciuki_option` refused `//Job:x`, and the
+old registry had no `.wsf` or WAB rows.
+
 ## Round 3 (2026-11-11, NW-9 TLS/IMAP/groups/HTML, NW-6 boot preload, TAPI test)
 
 Round 3 continued from HEAD `abb609de3`. Host evidence only; the guest

@@ -45,7 +45,15 @@ static void ciuki_report(const WCHAR *text, BOOL error)
     free(bytes);
 }
 
-/* The switches this host implements (wsh_options.inc), in both languages. */
+/* The switches this host implements (wsh_options.inc), in both languages;
+ * //U is a cscript switch (WSH 5.6 "Running Your Scripts"). */
+#ifdef CSCRIPT_BUILD
+#define CIUKI_USAGE_U_EN L" //U         Use Unicode for redirected I/O from the console\r\n"
+#define CIUKI_USAGE_U_IT L" //U         Usa Unicode per l'I/O reindirizzato dalla console\r\n"
+#else
+#define CIUKI_USAGE_U_EN
+#define CIUKI_USAGE_U_IT
+#endif
 static const WCHAR *ciuki_usage_text(BOOL italian)
 {
     if (italian) return
@@ -57,10 +65,12 @@ static const WCHAR *ciuki_usage_text(BOOL italian)
         L" //H:CScript Imposta CScript.exe come host di script predefinito\r\n"
         L" //H:WScript Imposta WScript.exe come host di script predefinito (predefinito)\r\n"
         L" //I         Modalit\x00e0 interattiva (predefinita, opposta a //B)\r\n"
+        L" //Job:xxxx  Esegue un processo WSF\r\n"
         L" //Logo      Visualizza il logo (predefinito)\r\n"
         L" //Nologo    Non visualizza il logo all'esecuzione\r\n"
         L" //S         Salva le opzioni correnti della riga di comando per l'utente\r\n"
         L" //T:nn      Timeout in secondi: tempo massimo di esecuzione dello script\r\n"
+        CIUKI_USAGE_U_IT
         L" //X         Esegue lo script nel debugger (nessun debugger installato)\r\n"
         L" //?         Visualizza questo messaggio";
     return
@@ -72,10 +82,12 @@ static const WCHAR *ciuki_usage_text(BOOL italian)
         L" //H:CScript Changes the default script host to CScript.exe\r\n"
         L" //H:WScript Changes the default script host to WScript.exe (default)\r\n"
         L" //I         Interactive mode (default, opposite of //B)\r\n"
+        L" //Job:xxxx  Execute a WSF job\r\n"
         L" //Logo      Display logo (default)\r\n"
         L" //Nologo    Prevent logo display: No banner will be shown at execution time\r\n"
         L" //S         Save current command line options for this user\r\n"
         L" //T:nn      Time out in seconds: Maximum time a script is permitted to run\r\n"
+        CIUKI_USAGE_U_EN
         L" //X         Execute script in debugger (no debugger is installed)\r\n"
         L" //?         Display this message";
 }
@@ -83,7 +95,7 @@ static void ciuki_usage_show(void) { ciuki_report(ciuki_usage_text(ciuki_italian
 
 /* //H: the Open verb of every script file type of the WSH component. The
  * command strings equal the component's registration (wsh_defaults.inc). */
-static const WCHAR *const ciuki_script_types[] = {L"VBSFile", L"JSFile", L"WSHFile"};
+static const WCHAR *const ciuki_script_types[] = {L"VBSFile", L"JSFile", L"WSHFile", L"WSFFile"};
 static const WCHAR ciuki_wscript_open[] = L"\"C:\\WINDOWS\\WSCRIPT.EXE\" \"%1\" %*";
 static const WCHAR ciuki_cscript_open[] = L"\"C:\\WINDOWS\\COMMAND\\CSCRIPT.EXE\" \"%1\" %*";
 static BOOL ciuki_host_register(int host)

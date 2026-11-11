@@ -319,6 +319,18 @@ def adapt_host(source):
     before=path.read_text()
     after=before.replace('buf = malloc(len);','buf = malloc(lena);')
     after=after.replace('#include <wine/debug.h>','#include <wine/debug.h>\n#include "ciuki_events.inc"')
+    # fx-bc-net7 round 4: cscript //U writes redirected output as Unicode
+    # (UTF-16LE), as WSH 5.6 documents the switch; the console keeps
+    # WriteConsoleW. ciuki_unicode_output is set by ciuki_options.inc.
+    marker='static void print_string(const WCHAR *string)'
+    if after.count(marker)!=1:raise ValueError('unexpected pinned print_string')
+    after=after.replace(marker,'extern BOOL ciuki_unicode_output;\n'+marker)
+    old_tail='    lena = WideCharToMultiByte(GetOEMCP(), 0, string, len, NULL, 0, NULL, NULL);'
+    if after.count(old_tail)!=1:raise ValueError('unexpected pinned print_string body')
+    after=after.replace(old_tail,'    if(ciuki_unicode_output) {\n'
+        '        WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), string, len * sizeof(WCHAR), &count, FALSE);\n'
+        '        WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), L"\\r\\n", 2 * sizeof(WCHAR), &count, FALSE);\n'
+        '        return;\n    }\n'+old_tail)
     after=replace_function(after,'Host_CreateObject','''(void)iface;
     if(!out_Dispatch)return E_POINTER;*out_Dispatch=NULL;
     GUID guid;HRESULT hr=CLSIDFromProgID(ProgID,&guid);
@@ -442,7 +454,28 @@ def adapt_host(source):
     marker="    ext = wcsrchr(filepart, '.');\n"
     if changed.count(marker)!=1:raise ValueError('unexpected wscript extension lookup')
     changed=changed.replace(marker,marker+"    if(ext && !wcsicmp(ext, L\".wsh\")) {\n"
-        "        if(!ciuki_wsh_redirect(&filename, &filepart))return 1;\n        ext = wcsrchr(filepart, '.');\n    }\n")
+        "        if(!ciuki_wsh_redirect(&filename, &filepart))return 1;\n        ext = wcsrchr(filepart, '.');\n    }\n"
+        # fx-bc-net7 round 4: Windows Script Files run their job (sdk/win32/wsh_wsf.inc)
+        "    if(ext && !wcsicmp(ext, L\".wsf\")) {\n"
+        "        CoInitialize(NULL);\n        int ciuki_result = ciuki_wsf_main(filename);\n        CoUninitialize();\n        return ciuki_result;\n    }\n")
+    wsf=ROOT/'sdk/win32/wsh_wsf.inc'
+    shutil.copyfile(wsf,main.with_name('ciuki_wsf.inc'))
+    changed=changed.replace('#include "ciuki_settings.inc"\n','#include "ciuki_settings.inc"\n#include "ciuki_wsf.inc"\n',1)
+    at=changed.index('static HRESULT WINAPI ActiveScriptSite_GetItemInfo(')
+    changed=changed[:at]+'static HRESULT ciuki_wsf_item_info(LPCOLESTR,DWORD,IUnknown**,ITypeInfo**);\n'+changed[at:]
+    changed=replace_function(changed,'ActiveScriptSite_GetItemInfo','''    HRESULT ciuki_hr=ciuki_wsf_item_info(pstrName,dwReturnMask,ppunkItem,ppti);
+    if(ciuki_hr!=TYPE_E_ELEMENTNOTFOUND)return ciuki_hr;
+    if(lstrcmpW(pstrName, L"WSH") && lstrcmpW(pstrName, L"WScript"))
+        return E_FAIL;
+    if(dwReturnMask & SCRIPTINFO_ITYPEINFO) {
+        ITypeInfo_AddRef(host_ti);
+        *ppti = host_ti;
+    }
+    if(dwReturnMask & SCRIPTINFO_IUNKNOWN) {
+        IHost_AddRef(&host_obj);
+        *ppunkItem = (IUnknown*)&host_obj;
+    }
+    return S_OK;''',stub=False)
     changed=changed.replace('if(!ext || !get_engine_clsid(ext, &clsid)) {',
         'if(ciuki_engine[0] ? FAILED(CLSIDFromProgID(ciuki_engine,&clsid)) : (!ext || !get_engine_clsid(ext, &clsid))) {')
     changed=changed.replace('        run_script(filename, script, parser);',
@@ -454,10 +487,11 @@ def adapt_host(source):
     return {'before':hashlib.sha256(before.encode()).hexdigest(),'after':hashlib.sha256(after.encode()).hexdigest(),
             'main_before':hashlib.sha256(original.encode()).hexdigest(),'main_after':hashlib.sha256(changed.encode()).hexdigest(),
             'events_sha256':upper_dlls.sha(events),'options_sha256':upper_dlls.sha(options),
-            'settings_sha256':upper_dlls.sha(settings),
+            'settings_sha256':upper_dlls.sha(settings),'wsf_sha256':upper_dlls.sha(wsf),
             'changes':['GetObject activation/binding','connection point events','script error status',
                        'native absolute script paths','FSO standard streams','multibyte output allocation',
-                       'Settings dialog without a script, //H, //?, //D, //X and .wsh settings files']}
+                       'Settings dialog without a script, //H, //?, //D, //X and .wsh settings files',
+                       'Windows Script Files (.wsf) with //Job, cscript //U']}
 
 
 def run(command, cwd, log):
@@ -633,7 +667,7 @@ def cache_key(archive, folders):
                'sdk/win32/reconcile.c','sdk/win32/ole_object_ops.inc','sdk/win32/ole_object_edit.inc',
                'sdk/win32/ole_object.c','sdk/win32/wsh_options.inc',
                'sdk/win32/twain_scan.c','sdk/win32/twain_pixels.inc','sdk/win32/twain_discovery.inc',
-               'sdk/win32/wsh_events.inc','sdk/win32/wsh_url.inc','sdk/win32/wsh_settings.inc','sdk/win32/wsh_ini.h',
+               'sdk/win32/wsh_events.inc','sdk/win32/wsh_url.inc','sdk/win32/wsh_settings.inc','sdk/win32/wsh_ini.h','sdk/win32/wsh_wsf.inc',
                'apps/w32srv/wsh_defaults.inc','config/wine-pin.json')
     return {'inputs': {name:upper_dlls.sha(ROOT/name) for name in helpers},
             'archive':upper_dlls.sha(archive),

@@ -107,7 +107,7 @@ int main(int argc, char **argv)
     ev(DU_EV_SELECT, MV_LIST, 0);
     assert(app.message && strstr(app.preview.text, "photos from the lake") && strstr(du_get(&ui, MV_ATTACHED)->text, "lake.png"));
     assert(strstr(app.nodes[1].label, "(1)") && (app.list[0].flags & MAIL_FLAG_READ));
-    assert(!(app.file_items[4].flags & DU_ITEM_DISABLED));
+    assert(!(app.file_items[5].flags & DU_ITEM_DISABLED));   /* Save Attachments (round 4 added Rename Folder before it) */
     shot("mail-inbox");
     /* Save Attachments writes the decoded bytes and never replaces an existing file. */
     mail_event(&ui, &(struct du_event){.type = DU_EV_DIALOG, .id = MD_SAVE_ATTACH, .index = 0, .text = scratch}, &app);
@@ -197,6 +197,19 @@ int main(int argc, char **argv)
     ev(DU_EV_ACTIVATE, MC_FORMAT_PLAIN, 0); assert(!app.compose_html && (app.message_items[9].flags & DU_ITEM_CHECKED));
     ev(DU_EV_ACTIVATE, MC_REFRESH, 0);
     { unsigned k = find_node("IMAP/mail2/INBOX"); assert(k < app.node_count && app.nodes[k - 1].kind == NODE_IMAP && !strcmp(app.nodes[k].label, "Inbox (1)")); }
+    /* round 4: server folders of an IMAP account. INBOX cannot be renamed or
+     * deleted; another mailbox can; New Folder on an IMAP node asks for a
+     * server folder name. */
+    { char dir[600]; assert(!store_ensure_folder(&app.store, "IMAP/mail2/Arch&AOk-", dir, sizeof(dir))); }
+    ev(DU_EV_ACTIVATE, MC_REFRESH, 0);
+    { unsigned k = find_node("IMAP/mail2/INBOX"); ev(DU_EV_SELECT, MV_TREE, (int)k);
+      assert((app.file_items[3].flags & DU_ITEM_DISABLED) && (app.file_items[4].flags & DU_ITEM_DISABLED));
+      ev(DU_EV_ACTIVATE, MC_NEW_FOLDER, 0); assert(ui.dialog.kind && ui.dialog.id == MD_IMAP_FOLDER); ui.dialog.kind = 0;
+      k = find_node("IMAP/mail2/Arch&AOk-"); assert(!strcmp(app.nodes[k].label, "Arch\xc3\xa9")); ev(DU_EV_SELECT, MV_TREE, (int)k);
+      assert(!(app.file_items[3].flags & DU_ITEM_DISABLED) && !(app.file_items[4].flags & DU_ITEM_DISABLED));
+      ev(DU_EV_ACTIVATE, MC_RENAME_FOLDER, 0); assert(ui.dialog.kind && ui.dialog.id == MD_IMAP_RENAME && !strcmp(app.job_imap_name, "Arch\xc3\xa9"));
+      shot("mail-imap-rename"); ui.dialog.kind = 0;
+      k = find_node("Inbox"); ev(DU_EV_SELECT, MV_TREE, (int)k); assert(app.file_items[3].flags & DU_ITEM_DISABLED); }
     for (unsigned i = 0; i < thread_count; i++) pthread_join(threads[i], NULL);
     mail_detach(&app);
     puts("PASS mail window");

@@ -34,7 +34,8 @@ class WSHTests(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stdout+result.stderr);print(result.stdout,end='')
 
     def test_url_and_settings_files(self):
-        """fx-bc-net7 (AX-14): .url/.wsh files, //H, //?, Settings dialog."""
+        """fx-bc-net7 (AX-14): .url/.wsh files, //H, //?, Settings dialog;
+        round 4: .wsf files, //Job, cscript //U."""
         out=ROOT/'build/host/win32/wsh';inc=out/'inc';inc.mkdir(parents=True,exist_ok=True)
         import shutil
         shutil.copyfile(ROOT/'sdk/win32/wsh_ini.h',inc/'ciuki_wsh_ini.h')
@@ -45,7 +46,7 @@ class WSHTests(unittest.TestCase):
         result=subprocess.run([binary],capture_output=True,text=True,timeout=30,
                               env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr);print(result.stdout,end='')
-        self.assertEqual(result.stdout.count('PASS'),4)
+        self.assertEqual(result.stdout.count('PASS'),5)
 
     def test_adapters_apply_to_pinned_sources(self):
         """The production adapters patch the pinned Wine 10.0 sources.
@@ -75,10 +76,15 @@ class WSHTests(unittest.TestCase):
         self.assertTrue((out/'dlls/wshom.ocx/ciuki_url.inc').is_file())
         main=(out/'programs/wscript/main.c').read_text()
         for marker in ('#include "ciuki_settings.inc"','if(!filename)return ciuki_no_script();',
+                       '#include "ciuki_wsf.inc"','int ciuki_result = ciuki_wsf_main(filename);',
+                       'if(ciuki_hr!=TYPE_E_ELEMENTNOTFOUND)return ciuki_hr;',
                        'if(!ciuki_wsh_redirect(&filename, &filepart))return 1;','ciuki_host_register(ciuki_default_host)'):
             self.assertIn(marker,main)
         self.assertLess(main.index('if(ciuki_usage)'),main.index('if(!filename)return ciuki_no_script();'))
-        self.assertIn('.wsh settings files',host['changes'][-1])
+        self.assertIn('.wsh settings files',host['changes'][-2])
+        self.assertIn('.wsf',host['changes'][-1])
+        self.assertIn('if(ciuki_unicode_output) {',(out/'programs/wscript/host.c').read_text())
+        self.assertTrue((out/'programs/wscript/ciuki_wsf.inc').is_file())
         headers=Path('/usr/include/wine/windows')
         if not (shutil.which('widl') and shutil.which('clang') and (headers/'windows.h').is_file()):
             return

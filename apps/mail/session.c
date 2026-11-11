@@ -190,6 +190,8 @@ int smtp_send_outbox(struct mail_net *net, const struct mail_store *s, const str
         if (uncertain) { (void)store_set_flags(s, outbox, list[i].file, list[i].flags | MAIL_FLAG_UNCERTAIN); r->uncertain++; break; }
         if (e) break;
         r->sent++;
+        /* round 4: an IMAP account also keeps the copy on the server (imap.c upload_sent). */
+        if (a->imap && (e = store_set_flags(s, outbox, list[i].file, list[i].flags | MAIL_FLAG_UPLOAD))) break;
         if ((e = store_move(s, outbox, list[i].file, mail_standard_folders[MAIL_SENT]))) break;
     }
     if (!e) { mail_progress(net, pending, pending); e = mail_sendf(c, "QUIT"); if (!e) e = smtp_expect(c, 221); }

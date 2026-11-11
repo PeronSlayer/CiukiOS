@@ -100,6 +100,24 @@ static void rebuild_tree(struct mail_app *a)
     struct du_widget *t = du_get(a->ui, MV_TREE); t->items = a->tree_items; t->count = a->node_count; t->active = (unsigned)a->current;
     du_invalidate(a->ui, t->box);
 }
+/* round 4: the IMAP account of the selected node (an IMAP account or one of
+ * its mailboxes), and the selected mailbox's server name in UTF-8. */
+static int imap_target(struct mail_app *a, char *mailbox, size_t capacity)
+{
+    const struct mail_node *n = &a->nodes[a->current];
+    if (mailbox && capacity) mailbox[0] = 0;
+    if (n->kind == NODE_IMAP) return n->account >= 0 && (unsigned)n->account < a->account_count && a->accounts[n->account].imap ? n->account : -1;
+    if (n->kind != NODE_FOLDER || strncmp(n->folder, "IMAP/", 5)) return -1;
+    const char *id = n->folder + 5, *slash = strchr(id, '/');
+    if (!slash) return -1;
+    for (unsigned k = 0; k < a->account_count; k++) {
+        if (!a->accounts[k].imap || strlen(a->accounts[k].id) != (size_t)(slash - id) || strncmp(a->accounts[k].id, id, (size_t)(slash - id))) continue;
+        char raw[128];
+        if (mailbox && (store_imap_decode(slash + 1, raw, sizeof(raw)) == 0)) imap_display_name(raw, mailbox, capacity);
+        return (int)k;
+    }
+    return -1;
+}
 static const char *current_folder(struct mail_app *a)
 {
     const struct mail_node *n = &a->nodes[a->current];
@@ -386,6 +404,8 @@ static void job_work(void *arg)
     case JOB_HEADERS: slot_password(a, a->job_account, &password); e = nntp_headers(&net, &a->store, &a->accounts[a->job_account], password, a->job_group, 300, &a->job_result); break;
     case JOB_ARTICLE: slot_password(a, a->job_account, &password); e = nntp_article(&net, &a->store, &a->accounts[a->job_account], password, a->job_group, a->job_number); break;
     case JOB_POST: slot_password(a, a->job_account, &password); e = nntp_post(&net, &a->accounts[a->job_account], password, a->job_article, a->job_article_length); break;
+    case JOB_IMAP_FOLDER: slot_password(a, a->job_account, &password);
+        e = imap_folder(&net, &a->store, &a->accounts[a->job_account], password, (enum imap_folder_op)a->job_imap_op, a->job_imap_name, a->job_imap_new); break;
     case JOB_LDAP: {
         int slot = MAIL_ACCOUNTS + a->job_account; slot_password(a, slot, &password);
         unsigned cap = a->directories[a->job_account].max_results ? a->directories[a->job_account].max_results : 100;
@@ -409,6 +429,7 @@ static int job_slot(struct mail_app *a, enum mail_job kind)
         }
         return -1;
     }
+    if (kind == JOB_IMAP_FOLDER) return a->have_password[a->job_account] ? -1 : a->job_account;
     return a->accounts[a->job_account].news_auth && !a->have_password[a->job_account] ? a->job_account : -1;
 }
 static void password_dialog(struct mail_app *a, int slot);
@@ -424,7 +445,8 @@ void mail_start_job(struct mail_app *a, enum mail_job kind)
     int e = cp_job_start(&a->job, job_work, a, NULL, NULL);
     if (e) { char text[300]; info(a, error_text(a, e, text, sizeof(text)), DU_DLG_ICON_ERROR); return; }
     status(a, kind == JOB_SEND_RECEIVE ? _("Sending and receiving...") : kind == JOB_LDAP ? _("Searching the directory service...") :
-              kind == JOB_POST ? _("Posting the article...") : _("Downloading from the news server..."));
+              kind == JOB_POST ? _("Posting the article...") : kind == JOB_IMAP_FOLDER ? _("Updating the folders on the IMAP server...") :
+              _("Downloading from the news server..."));
 }
 static void job_finished(struct mail_app *a)
 {
@@ -454,6 +476,9 @@ static void job_finished(struct mail_app *a)
         a->result_count = e ? 0 : a->job_found; a->showing_results = 1; mail_show_book(a);
         snprintf(text, sizeof(text), P_("%u entry found.", "%u entries found.", a->result_count), a->result_count); status(a, text);
     } else if (kind == JOB_POST && !e) status(a, _("Article posted."));
+    else if (kind == JOB_IMAP_FOLDER) {                          /* the tree shows the server's folders after the next Send/Receive */
+        if (!e) { status(a, _("The folder was changed on the IMAP server.")); a->current = 0; rebuild_tree(a); load_list(a); mail_start_job(a, JOB_SEND_RECEIVE); }
+    }
 }
 void mail_tick(struct mail_app *a)
 {
@@ -881,9 +906,10 @@ static __attribute__((noinline)) void delete_selected(struct mail_app *a)
 /* ---- menus ---- */
 static void translate(struct du_menu_item *items, unsigned n, const char *context)
 { for (unsigned i = 0; i < n; i++) if (items[i].label && items[i].label[0]) items[i].label = C_(context, items[i].label); }
-static const struct du_menu_item file_template[9] = {
+static const struct du_menu_item file_template[10] = {
     {NC_("menu:mail-file", "&New Message"), MC_NEW_MAIL, 'N', DU_CTRL, 0}, {NC_("menu:mail-file", "New &Post"), MC_NEW_POST, 0, 0, 0},
-    {NC_("menu:mail-file", "New &Folder..."), MC_NEW_FOLDER, 0, 0, 0}, {NC_("menu:mail-file", "&Delete Folder"), MC_DELETE_FOLDER, 0, 0, 0},
+    {NC_("menu:mail-file", "New &Folder..."), MC_NEW_FOLDER, 0, 0, 0}, {NC_("menu:mail-file", "Rena&me Folder..."), MC_RENAME_FOLDER, 0, 0, 0},
+    {NC_("menu:mail-file", "&Delete Folder"), MC_DELETE_FOLDER, 0, 0, 0},
     {NC_("menu:mail-file", "Save &Attachments..."), MC_SAVE_ATTACH, 0, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:mail-file", "&Import Address Book..."), MC_IMPORT, 0, 0, 0}, {NC_("menu:mail-file", "E&xport Address Book..."), MC_EXPORT, 0, 0, 0},
     {NC_("menu:mail-file", "E&xit"), MC_EXIT, DU_KEY_F4, DU_ALT, 0}};
@@ -908,11 +934,14 @@ static const struct du_menu_item help_template[1] = {{NC_("menu:mail-help", "&Ab
 static void sync_menus(struct mail_app *a)
 {
     const char *folder = current_folder(a); int message = a->message != NULL, news = folder && !strncmp(folder, "News/", 5);
-    int user_folder = folder && a->nodes[a->current].kind == NODE_FOLDER && a->current > MAIL_STANDARD;
+    int user_folder = folder && a->nodes[a->current].kind == NODE_FOLDER && a->current > MAIL_STANDARD && strncmp(folder, "IMAP/", 5);   /* l10n-ignore: store prefix */
     a->file_items[1].flags = first_account(a, MAIL_ACCOUNT_NEWS) >= 0 ? 0 : DU_ITEM_DISABLED;
-    a->file_items[3].flags = user_folder ? 0 : DU_ITEM_DISABLED;
+    /* round 4: IMAP mailboxes (not INBOX) are renamed and deleted on the server */
+    int imap_box = folder && !strncmp(folder, "IMAP/", 5) && !strstr(folder, "/INBOX");
+    a->file_items[3].flags = imap_box ? 0 : DU_ITEM_DISABLED;
+    a->file_items[4].flags = user_folder || imap_box ? 0 : DU_ITEM_DISABLED;
     int attached = 0; for (int i = 0; i < a->part_count; i++) attached |= a->parts[i].attachment;
-    a->file_items[4].flags = attached ? 0 : DU_ITEM_DISABLED;
+    a->file_items[5].flags = attached ? 0 : DU_ITEM_DISABLED;
     a->edit_items[0].flags = message && !news ? 0 : DU_ITEM_DISABLED;
     a->edit_items[1].flags = a->edit_items[2].flags = message ? 0 : DU_ITEM_DISABLED;
     a->view_items[2].flags = a->job.started ? 0 : DU_ITEM_DISABLED;
@@ -945,8 +974,18 @@ static __attribute__((noinline)) void command(struct mail_app *a, int id)
         }
         break;
     case MC_EMPTY_DELETED: (void)store_empty_deleted(&a->store); rebuild_tree(a); load_list(a); break;
-    case MC_NEW_FOLDER: du_input_box(a->ui, MD_FOLDER, _("Create Folder"), _("Folder name:"), ""); break;
-    case MC_DELETE_FOLDER: if (folder) { int e = store_delete_folder(&a->store, folder); if (e) info(a, _("Only an empty folder you created can be deleted."), DU_DLG_ICON_WARNING); else { a->current = 1; rebuild_tree(a); load_list(a); } } break;
+    case MC_NEW_FOLDER:
+        if ((a->job_account = imap_target(a, NULL, 0)) >= 0) du_input_box(a->ui, MD_IMAP_FOLDER, _("Create Folder"), _("Folder name on the IMAP server:"), "");
+        else du_input_box(a->ui, MD_FOLDER, _("Create Folder"), _("Folder name:"), "");
+        break;
+    case MC_RENAME_FOLDER: {
+        char name[128]; int k = imap_target(a, name, sizeof(name));
+        if (k >= 0 && name[0]) { a->job_account = k; snprintf(a->job_imap_name, sizeof(a->job_imap_name), "%s", name); du_input_box(a->ui, MD_IMAP_RENAME, _("Rename Folder"), _("New name:"), name); }
+        break; }
+    case MC_DELETE_FOLDER: if (folder && !strncmp(folder, "IMAP/", 5)) {
+            char name[128]; int k = imap_target(a, name, sizeof(name));
+            if (k >= 0 && name[0]) { a->job_account = k; a->job_imap_op = IMAP_DELETE; snprintf(a->job_imap_name, sizeof(a->job_imap_name), "%s", name); mail_start_job(a, JOB_IMAP_FOLDER); }
+        } else if (folder) { int e = store_delete_folder(&a->store, folder); if (e) info(a, _("Only an empty folder you created can be deleted."), DU_DLG_ICON_WARNING); else { a->current = 1; rebuild_tree(a); load_list(a); } } break;
     case MC_SAVE_ATTACH: {
         struct du_folder_options o = {.title = _("Save Attachments"), .prompt = _("Choose the folder for the attachments. Existing files are kept."), .initial = a->documents, .lister = du_posix_lister};
         if (du_folder_dialog(a->ui, MD_SAVE_ATTACH, &o)) info(a, _("The folder could not be listed."), DU_DLG_ICON_WARNING);
@@ -999,6 +1038,14 @@ static __attribute__((noinline)) void dialog_result(struct mail_app *a, const st
     switch (e->id) {
     case MD_CONTACT: case MD_GROUP: mail_show_book(a); break;
     case MD_ACCOUNT: rebuild_tree(a); break;
+    case MD_IMAP_FOLDER: case MD_IMAP_RENAME:
+        if (e->text && e->text[0] && strlen(e->text) < sizeof(a->job_imap_new)) {
+            a->job_imap_op = e->id == MD_IMAP_FOLDER ? IMAP_CREATE : IMAP_RENAME;
+            if (e->id == MD_IMAP_FOLDER) snprintf(a->job_imap_name, sizeof(a->job_imap_name), "%s", e->text);
+            else snprintf(a->job_imap_new, sizeof(a->job_imap_new), "%s", e->text);
+            mail_start_job(a, JOB_IMAP_FOLDER);
+        }
+        break;
     case MD_FOLDER: if (e->text) { int r = store_create_folder(&a->store, e->text); if (r) info(a, _("The folder could not be created. Use a name without / or \\."), DU_DLG_ICON_WARNING); rebuild_tree(a); } break;
     case MD_SAVE_ATTACH: if (e->text) save_attachments(a, e->text); break;
     case MD_ATTACH: if (e->text && strlen(e->text) < sizeof(a->attachments[0]) && a->attachment_count < MAIL_ATTACHMENTS) { strcpy(a->attachments[a->attachment_count++], e->text); attached_label(a); } break;
@@ -1063,9 +1110,9 @@ void mail_attach(struct mail_app *a, struct du_ui *u)
     memcpy(a->file_items, file_template, sizeof(file_template)); memcpy(a->edit_items, edit_template, sizeof(edit_template));
     memcpy(a->view_items, view_template, sizeof(view_template)); memcpy(a->tools_items, tools_template, sizeof(tools_template));
     memcpy(a->message_items, message_template, sizeof(message_template)); memcpy(a->help_items, help_template, sizeof(help_template));
-    translate(a->file_items, 9, "menu:mail-file"); translate(a->edit_items, 5, "menu:mail-edit"); translate(a->view_items, 3, "menu:mail-view");
+    translate(a->file_items, 10, "menu:mail-file"); translate(a->edit_items, 5, "menu:mail-edit"); translate(a->view_items, 3, "menu:mail-view");
     translate(a->tools_items, 7, "menu:mail-tools"); translate(a->message_items, 10, "menu:mail-message"); translate(a->help_items, 1, "menu:mail-help");
-    a->menus[0] = (struct du_menu){C_("menu:mail-bar", "&File"), a->file_items, 9}; a->menus[1] = (struct du_menu){C_("menu:mail-bar", "&Edit"), a->edit_items, 5};
+    a->menus[0] = (struct du_menu){C_("menu:mail-bar", "&File"), a->file_items, 10}; a->menus[1] = (struct du_menu){C_("menu:mail-bar", "&Edit"), a->edit_items, 5};
     a->menus[2] = (struct du_menu){C_("menu:mail-bar", "&View"), a->view_items, 3}; a->menus[3] = (struct du_menu){C_("menu:mail-bar", "&Tools"), a->tools_items, 7};
     a->menus[4] = (struct du_menu){C_("menu:mail-bar", "&Message"), a->message_items, 10}; a->menus[5] = (struct du_menu){C_("menu:mail-bar", "&Help"), a->help_items, 1};
     u->menus = a->menus; u->menu_count = 6;

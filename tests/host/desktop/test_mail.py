@@ -45,6 +45,7 @@ BASE = ["nice", "-n", "19", "clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra"
         "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
         "-include", str(ROOT / "tests/host/desktop/replay_base.h")]
 RENDERS = {
+    "mail-imap-rename.xrgb": "77b5df89f82d8f3885f119a888d4a4230d3df8752ebb238f73c7b3f541e5a6ee",   # round 4: reviewed (Rename Folder on an IMAP mailbox)
     "mail-empty.xrgb": "17c977eaafdd274f4828be48da1c2d7d22a0f1463dddcce2cbd0f3995fff55a3",
     "mail-password.xrgb": "3a595adec9c4e59f2e78ddad4a9a7eb4d8768871707c635c72bf004f0500ffed",
     "mail-inbox.xrgb": "475260e3b19d88dd354710de74e05d4bf2cc815d5f104ac951c38033ce4ddc5c",

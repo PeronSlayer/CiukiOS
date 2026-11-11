@@ -417,6 +417,63 @@ static void win32_port_changes(struct cp_config *config){
   store_config(config);
   puts("PASS SetPrinterA/W levels 2/5 preserve old partial routes while subsequent jobs use the new port");
 }
+/* fx-bc-net7 round 4: EnumPrinterDrivers, AddPrinter and Capture Printer
+ * Port (Windows 98 network printing from Win32 programs). */
+BOOL W32API CiukiCapturePrinterPortA(const char *,const char *);
+BOOL W32API CiukiPrinterPortCaptureA(const char *,char *,DWORD);
+static void win32_network_printing(struct cp_config *config){
+  store_config(config);
+  DWORD needed=0,returned=7;
+  assert(!EnumPrinterDriversA(0,0,2,0,0,&needed,&returned) && last_error==122 && !returned && needed>sizeof(DRIVER_INFO_2A));
+  void *buf=malloc(needed);
+  assert(EnumPrinterDriversA(0,"Windows 4.0",2,buf,needed,&needed,&returned) && returned==1);
+  assert(!strcmp(((DRIVER_INFO_2A *)buf)->pName,"CiukiOS native") && !strcmp(((DRIVER_INFO_2A *)buf)->pEnvironment,"Windows 4.0"));
+  free(buf);
+  WCHAR wide_env[]={'a','l','l',0};
+  assert(!EnumPrinterDriversW(0,wide_env,1,0,0,&needed,&returned) && last_error==122);
+  buf=malloc(needed);assert(EnumPrinterDriversW(0,wide_env,1,buf,needed,&needed,&returned) && returned==1);
+  assert(((DRIVER_INFO_1W *)buf)->pName[0]=='C' && ((DRIVER_INFO_1W *)buf)->pName[8]=='n');free(buf);
+  assert(!EnumPrinterDriversA("\\\\server",0,1,0,0,&needed,&returned) && last_error==1801);
+  assert(!EnumPrinterDriversA(0,"Windows NT x86",1,0,0,&needed,&returned) && last_error==1805);
+  /* AddPrinter: level 2, the installed driver, WinPrint; a printer handle back */
+  PRINTER_INFO_2A info={0};info.pPrinterName="Office Laser";info.pPortName="\\\\server\\laser";
+  info.pDriverName="CiukiOS native";info.pPrintProcessor="WinPrint";info.pDatatype="RAW";
+  assert(!AddPrinterA(0,1,&info) && last_error==124);
+  assert(!AddPrinterA("\\\\server",2,&info) && last_error==1801);
+  info.pDriverName="HP LaserJet 4";assert(!AddPrinterA(0,2,&info) && last_error==1797);
+  info.pDriverName="CiukiOS native";info.pPrintProcessor="LPR";assert(!AddPrinterA(0,2,&info) && last_error==1798);
+  info.pPrintProcessor="WinPrint";info.pPortName="relative/port";assert(!AddPrinterA(0,2,&info) && last_error==87);
+  info.pPortName="\\\\server\\laser";
+  void *h=AddPrinterA(0,2,&info);assert(h);
+  PRINTER_INFO_2A *got=0;assert(!GetPrinterA(h,2,0,0,&needed) && last_error==122);
+  got=malloc(needed);assert(GetPrinterA(h,2,got,needed,&needed) && !strcmp(got->pPrinterName,"Office Laser") && !strcmp(got->pPortName,"\\\\server\\laser"));
+  free(got);assert(ClosePrinter(h));
+  assert(!AddPrinterA(0,2,&info) && last_error==1802);
+  struct cp_config saved;assert(!cp_config_load(root,&saved));
+  unsigned laser=CP_PRINTERS;for(unsigned i=0;i<CP_PRINTERS;i++)if(saved.printers[i].present && !strcmp(saved.printers[i].name,"Office Laser"))laser=i;
+  assert(laser==3 && saved.printers[laser].driver==CP_TEXT && cp_page_valid(&saved.printers[laser].page));
+  WCHAR wname[]={'W','i','d','e',0},wport[]={'\\','\\','s','r','v','\\','p','s',0},wdriver[]={'C','i','u','k','i','O','S',' ','n','a','t','i','v','e',0},wproc[]={'W','i','n','P','r','i','n','t',0};
+  PRINTER_INFO_2W winfo={0};winfo.pPrinterName=wname;winfo.pPortName=wport;winfo.pDriverName=wdriver;winfo.pPrintProcessor=wproc;
+  h=AddPrinterW(0,2,&winfo);assert(h && ClosePrinter(h));
+  /* Capture Printer Port: LPT2 to an installed network printer, LPT3 to a path without one (a printer is added) */
+  assert(CiukiCapturePrinterPortA("LPT2:","\\\\SERVER\\LASER"));
+  unsigned captured;assert(!cp_capture_get(root,1,&captured) && captured==laser);
+  assert(!cp_capture_get(root,0,&captured) && captured==CP_PRINTERS);
+  assert(CiukiCapturePrinterPortA("lpt3","\\\\server\\colour"));
+  assert(!cp_config_load(root,&saved) && !cp_capture_get(root,2,&captured) && captured<CP_PRINTERS);
+  assert(!strcmp(saved.printers[captured].port,"\\\\server\\colour") && !strcmp(saved.printers[captured].name,"//server/colour"));
+  char remote[CP_PATH];assert(CiukiPrinterPortCaptureA("LPT2",remote,sizeof(remote)) && !strcmp(remote,"\\\\server\\laser"));
+  assert(!CiukiPrinterPortCaptureA("LPT1",remote,sizeof(remote)) && last_error==2250);
+  assert(!CiukiCapturePrinterPortA("LPT4","\\\\server\\laser") && last_error==1200);
+  assert(!CiukiCapturePrinterPortA("LPT1","/dev/lpt0") && last_error==67);
+  assert(CiukiCapturePrinterPortA("LPT2",0) && !cp_capture_get(root,1,&captured) && captured==CP_PRINTERS);
+  /* eight printers at most */
+  for(unsigned i=0;;i++){char name[16];snprintf(name,sizeof(name),"Extra %u",i);info.pPrinterName=name;h=AddPrinterA(0,2,&info);if(!h)break;ClosePrinter(h);}
+  assert(last_error==8);
+  char path[1100];snprintf(path,sizeof(path),"%s/capture",root);unlink(path);
+  store_config(config);
+  puts("PASS EnumPrinterDrivers, AddPrinterA/W (errors 124/1801/1797/1798/1802/8) and Capture Printer Port records for LPT1-LPT3");
+}
 int main(int argc, char **argv) {
   setbuf(stdout, 0);
   assert(argc == 2 || argc == 3);
@@ -735,6 +792,7 @@ int main(int argc, char **argv) {
   puts("PASS tiled Legal EMF page replays within existing player limits");
   paper_replay_matrix(&c);
   win32_port_changes(&c);
+  win32_network_printing(&c);
   dc = CreateDCA("WINSPOOL", "PostScript", 0, 0);
   assert(dc);
   assert(StartDocA(dc, &info) > 0);
