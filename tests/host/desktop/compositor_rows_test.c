@@ -28,7 +28,7 @@ static void background(unsigned seed)
 
 static void frames(void)
 {
-    struct desktop d={.width=RW,.height=RH};
+    static struct desktop d; memset(&d,0,sizeof(d)); d.width=RW; d.height=RH; /* static: 48 client slots make struct desktop ~2 MiB (fx-bc-w32q) */
     render_cache_prepare(&d); assert(d.render_cache);
     static const char *const themes[]={"Platinum","Ciuki Blue"};
     for (unsigned t=0; t<2; t++) {
@@ -142,7 +142,7 @@ static int uploads, fail_present;
  * copied destination covers exactly the damaged pixels, each once. */
 static void dirty_rows(void)
 {
-    struct desktop d={.width=RW,.height=RH};
+    static struct desktop d; memset(&d,0,sizeof(d)); d.width=RW; d.height=RH; /* static: 48 client slots make struct desktop ~2 MiB (fx-bc-w32q) */
     struct desk_box dirty[DESK_DAMAGE_MAX]; struct desk_damage list={0};
     for (unsigned i=0;i<DESK_DAMAGE_MAX;i++) {
         dirty[i]=(struct desk_box){(int)i*6,5+(int)i%3,3,20};
@@ -186,7 +186,7 @@ static int accelerator(int display, const struct ciuki_accel_request *q)
 { (void)display; (void)q; return 0; }
 static void presentation(void)
 {
-    struct desktop d={.width=RW,.height=RH,.pixels=a,.ops={.present=upload}};
+    static struct desktop d; memset(&d,0,sizeof(d)); d.width=RW; d.height=RH; d.pixels=a; d.ops.present=upload; /* static: 48 client slots make struct desktop ~2 MiB (fx-bc-w32q) */
     struct desk_box full={0,0,RW,RH};
     for (unsigned caps=0;caps<4;caps++) for (int active=0;active<2;active++) {
         background(731); a[17]^=1;
@@ -214,7 +214,7 @@ static int timing_present(int display, int output, const struct ciuki_rect *r)
 static void pacing_latency(void)
 {
     struct desk_ops ops={.present=timing_present};
-    struct desktop d; desk_init(&d,&ops,64,48);
+    static struct desktop d; memset(&d,0,sizeof(d)); desk_init(&d,&ops,64,48); /* static: 48 client slots make struct desktop ~2 MiB (fx-bc-w32q) */
     d.pixels=calloc(64*48,4); assert(d.pixels); d.time_ns=clock_read;
     clock_ns=1000000000ull; d.now_ns=clock_ns;
     present_cost=5000000; timing_failure=0;
@@ -290,7 +290,7 @@ int main(void)
 {
     opaque_client_updates();
     frames(); shadows(); text(); visibility(); dirty_rows(); presentation(); pacing_latency();
-    struct desktop d={.width=RW,.height=RH};
+    static struct desktop d; memset(&d,0,sizeof(d)); d.width=RW; d.height=RH; /* static: 48 client slots make struct desktop ~2 MiB (fx-bc-w32q) */
     background(37);
     struct desk_paint p={a,RW,RH,0,0,RW,RH}, q=p; q.pixels=b;
     struct desk_box f={0,0,150,120};

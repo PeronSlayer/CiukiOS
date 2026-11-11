@@ -916,6 +916,10 @@ static void harness_run(void) {
     test_combo_box_info();
   else if (!strcmp(mode, "win98-input"))
     test_win98_input_and_events();
+  else if (!strcmp(mode, "nonclient"))
+    test_custom_nonclient_and_window_count();
+  else if (!strcmp(mode, "scrollbars"))
+    test_scroll_bar_rules();
   else if (!strcmp(mode, "menus"))
     test_menus();
   else if (!strcmp(mode, "msgbox"))

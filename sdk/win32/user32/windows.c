@@ -276,6 +276,12 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
   w->proc = c->c.lpfnWndProc;
   w->unicode = c->unicode;
   w->cls = c;
+  /* fx-bc-w32q round 3: a window scroll bar's range starts at 0..100
+   * (Microsoft Learn, GetScrollRange: "the default range for a standard
+   * scroll bar is 0 through 100"; Wine 10.0 win32u/scroll.c
+   * get_scroll_info_ptr defaults, and DefWindowProc WM_NCCREATE sets them
+   * for WS_HSCROLL/WS_VSCROLL windows). */
+  w->scroll[SB_HORZ].maximum = w->scroll[SB_VERT].maximum = 100;
   w->instance = instance;
   w->id = style & WS_CHILD ? U32_PTR(menu) : 0;
   if (!(style & WS_CHILD)) {
@@ -369,10 +375,12 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
   if (!u32_invoke(hwnd, WM_NCCREATE, 0, (LPARAM)&cs) || !IsWindow(hwnd))
     goto fail_live;
   {
-    RECT calc = u32_window(hwnd)->rect;
+    RECT window = u32_window(hwnd)->rect, calc = window;
     u32_invoke(hwnd, WM_NCCALCSIZE, 0, (LPARAM)&calc);
     if (!IsWindow(hwnd))
       goto fail_live;
+    u32_nc_result(u32_window(hwnd), &window, &calc);
+    u32_window(hwnd)->client = u32_client_in_parent(u32_window(hwnd));
   }
   if (u32_invoke(hwnd, WM_CREATE, 0, (LPARAM)&cs) == -1 || !IsWindow(hwnd))
     goto fail_live;
@@ -697,6 +705,44 @@ void u32_frame(DWORD style, DWORD ex, int *bx, int *by) {
   *bx = border;
   *by = border + ((style & WS_CAPTION) == WS_CAPTION ? U32_CHILD_CAPTION : 0);
 }
+/* The client area's insets from the window rectangle: the style's frame,
+ * menu and scroll bars, or what a child's WM_NCCALCSIZE answered. */
+void u32_client_insets(struct u32_window *w, RECT *inset) {
+  if (w->nc_custom && w->parent) {
+    *inset = w->nc_inset;
+    return;
+  }
+  int bx, by, top, right, bottom;
+  u32_frame(w->style, w->exstyle, &bx, &by);
+  u32_nonclient(w, &top, &right, &bottom);
+  *inset = (RECT){bx, by + top, bx + right, bx + bottom};
+}
+/* fx-bc-w32q round 3: a child window's WM_NCCALCSIZE answer decides its
+ * client area, as on Windows (Microsoft "WM_NCCALCSIZE"; Wine 10.0
+ * win32u/window.c calc_ncsize/set_window_pos keep the returned client
+ * rectangle). WINDOW and CLIENT are in the parent's client coordinates. The
+ * answer is kept until the next WM_NCCALCSIZE (a SetWindowPos that sizes
+ * the window or has SWP_FRAMECHANGED): a style change alone does not move
+ * the client area (Microsoft Learn, SetWindowLong: frame changes need
+ * SetWindowPos with SWP_FRAMECHANGED; Wine comctl32 updown drops WS_BORDER
+ * in WM_CREATE and keeps the bordered client rectangle). Top-level frames
+ * belong to the desktop and keep the style's geometry. */
+void u32_nc_result(struct u32_window *w, const RECT *window, const RECT *client) {
+  if (!w || !w->parent)
+    return;
+  LONG width = window->right - window->left, height = window->bottom - window->top;
+  RECT got = {client->left - window->left, client->top - window->top,
+              window->right - client->right, window->bottom - client->bottom};
+  /* insets wider than the window leave an empty client */
+  if (got.left < 0) got.left = 0;
+  if (got.top < 0) got.top = 0;
+  if (got.right < 0) got.right = 0;
+  if (got.bottom < 0) got.bottom = 0;
+  if (got.left + got.right > width) got.right = width > got.left ? width - got.left : 0;
+  if (got.top + got.bottom > height) got.bottom = height > got.top ? height - got.top : 0;
+  w->nc_custom = 1;
+  w->nc_inset = got;
+}
 BOOL W32API GetClientRect(HWND h, RECT *r) {
   U32_GUARD;
   if (h == U32_DESKTOP && r)
@@ -704,21 +750,19 @@ BOOL W32API GetClientRect(HWND h, RECT *r) {
   struct u32_window *w = u32_window(h);
   if (!w || !r)
     return u32_fail(1400);
-  int bx, by, top, right, bottom;
-  u32_frame(w->style, w->exstyle, &bx, &by);
-  u32_nonclient(w, &top, &right, &bottom);
-  int width = w->rect.right - w->rect.left - 2 * bx - right,
-      height = w->rect.bottom - w->rect.top - by - bx - top - bottom;
+  RECT inset;
+  u32_client_insets(w, &inset);
+  int width = w->rect.right - w->rect.left - inset.left - inset.right,
+      height = w->rect.bottom - w->rect.top - inset.top - inset.bottom;
   return SetRect(r, 0, 0, width > 0 ? width : 0, height > 0 ? height : 0);
 }
 POINT u32_origin(struct u32_window *w) {
   POINT p = {0, 0};
   for (UINT i = 0; w && i < U32_WINDOWS; i++) {
-    int bx, by, top, right, bottom;
-    u32_frame(w->style, w->exstyle, &bx, &by);
-    u32_nonclient(w, &top, &right, &bottom);
-    p.x += w->rect.left + bx;
-    p.y += w->rect.top + by + top;
+    RECT inset;
+    u32_client_insets(w, &inset);
+    p.x += w->rect.left + inset.left;
+    p.y += w->rect.top + inset.top;
     w = u32_window(w->parent);
   }
   return p;
@@ -1026,6 +1070,7 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
     u32_invoke(h, WM_NCCALCSIZE, 1, (LPARAM)&nc);
     if (!(w = u32_window(h)))
       return u32_fail(1400);
+    u32_nc_result(w, &rect, &nc.rgrc[0]);
   }
   DWORD old_style = w->style, old_exstyle = w->exstyle;
   UINT old_z = w->z, above = sibling_rank(w);
@@ -2280,7 +2325,7 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     int bx, by, top, right, bottom;
     u32_frame(w->style, w->exstyle, &bx, &by);
-    u32_nonclient(w, &top, &right, &bottom);
+    u32_nonclient_size(w, r->right - r->left, r->bottom - r->top, &top, &right, &bottom);
     r->left += bx;
     r->top += by + top;
     r->right -= bx + right;

@@ -71,12 +71,12 @@ static int es_v3_window(uint32_t pid, const char *title)
     int root=0;
     while (root<DESK_CLIENTS && (d->clients[root].channel>=0 || d->clients[root].internal)) root++;
     assert(root<DESK_CLIENTS);
-    fake_channel(40+root); assert(desk_add_client(d,40+root)==root);
+    fake_channel(FAKE_SLOT_CHANNEL(root)); assert(desk_add_client(d,FAKE_SLOT_CHANNEL(root))==root);
     struct ciuki_message m; desk_v3_message(&m,DESK_HELLO,0,0,0,0); m.sender_pid=pid;
     assert(!desk_v3_receive(d,root,&m));
-    fake_surface(60+root,160,80,0x335577u);
+    fake_surface(FAKE_SLOT_SURFACE(root),160,80,0x335577u);
     unsigned n=(unsigned)strlen(title);
-    desk_v3_message(&m,DESK_CREATE_WINDOW,36+n,++es_v3_token,1,1); m.sender_pid=pid; m.fd_count=1; m.fds[0]=60+root;
+    desk_v3_message(&m,DESK_CREATE_WINDOW,36+n,++es_v3_token,1,1); m.sender_pid=pid; m.fd_count=1; m.fds[0]=FAKE_SLOT_SURFACE(root);
     desk_put32(m.data+16,DESK_V3_OVERLAPPED); desk_put32(m.data+20,0); desk_put32(m.data+24,0);
     desk_put32(m.data+28,40); desk_put32(m.data+32,40); desk_put32(m.data+36,160); desk_put32(m.data+40,80);
     desk_put32(m.data+44,1); desk_put32(m.data+48,n); memcpy(m.data+52,title,n);

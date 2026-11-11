@@ -32,10 +32,11 @@ IMPORTS = {
                'RegisterWindowMessageA', 'GetParent', 'SetWindowLongA', 'GetWindowLongA',
                'IsDlgButtonChecked', 'GetDlgItem', 'SendDlgItemMessageA', 'PeekMessageA',
                'IsDialogMessageA', 'TranslateMessage', 'DispatchMessageA', 'CreateIcon',
-               'DestroyIcon'),
+               'DestroyIcon', 'OpenClipboard', 'EmptyClipboard', 'SetClipboardData', 'GetClipboardData',
+               'CloseClipboard'),
     'kernel32': ('GetLastError', 'GetModuleHandleA', 'WriteFile', 'GetStdHandle',
                  'GlobalLock', 'GlobalUnlock', 'GlobalSize', 'GlobalFree',
-                 'LoadLibraryA', 'FreeLibrary', 'ExitProcess'),
+                 'LoadLibraryA', 'FreeLibrary', 'ExitProcess', 'GlobalAlloc'),
 }
 
 

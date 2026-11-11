@@ -5,8 +5,8 @@
 #include "../libdeskui/deskui.h"
 #include <errno.h>
 #include <string.h>
-/* The desktop's client table size (DESK_CLIENTS in apps/desktop/desktop.h, which clients do not include). */
-#define SYSREQ_CLIENTS 16u
+/* The desktop's client table size (DESK_CLIENT_SLOTS, apps/desktop/protocol.h). */
+#define SYSREQ_CLIENTS DESK_CLIENT_SLOTS
 /* DESK_LAUNCH by catalogue name without argument. Returns the serial (>0) or -errno. */
 static inline int sysreq_launch(struct du_window *w, uint32_t *serial, const char *program)
 {

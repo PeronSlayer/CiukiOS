@@ -7,7 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #define TM_PROCESSES (CIUKI_PROCESS_MAX + 1)   /* records plus System Idle Process */
-#define TM_WINDOWS 16
+#include "../desktop/protocol.h"
+#define TM_WINDOWS DESK_CLIENT_SLOTS   /* the desktop's window list (fx-bc-w32q round 3) */
 #define TM_HISTORY 60
 #define TM_LIST_BYTES (CIUKI_PROC_LIST_MIN + CIUKI_PROCESS_MAX * sizeof(struct ciuki_proc_record))
 enum tm_column { TM_NAME, TM_PID, TM_PPID, TM_THREADS, TM_MEMORY, TM_CPU, TM_COLUMNS };

@@ -264,6 +264,20 @@ static UINT_PTR CALLBACK cancel_hook(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_INITDIALOG) PostMessageA(h, WM_COMMAND, IDCANCEL, 0);
     return 0;
 }
+static unsigned renders;
+static LRESULT CALLBACK render_owner(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_RENDERFORMAT && w == CF_TEXT) {
+        /* The block is larger than the string and its tail is not zero:
+         * the text ends at its terminator, as Windows readers take it. */
+        HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, 8);
+        char *p = g ? GlobalLock(g) : NULL;
+        if (p) { memcpy(p, "Later\0xx", 8); GlobalUnlock(g); }
+        renders++;
+        if (g) SetClipboardData(CF_TEXT, g);
+        return 0;
+    }
+    return DefWindowProcA(h, m, w, l);
+}
 static void dialogs(void) {
     unsigned before = errors;
     part = "common-dialogs";
@@ -343,6 +357,34 @@ static void dialogs(void) {
         SendMessageA(box, WM_COMMAND, IDCANCEL, 0); pump(NULL); CHECK(findflags & FR_DIALOGTERM);
     }
     CHECK(equal(search, "license") && equal(replacement, "agreement"));
+    /* fx-bc-w32q round 3: the desktop clipboard (Edit > Copy in a setup page):
+     * the owner window's text round-trips through the desktop's store. */
+    CHECK(OpenClipboard(owner) && EmptyClipboard());
+    HGLOBAL text = GlobalAlloc(GMEM_MOVEABLE, 16);
+    char *copy = text ? GlobalLock(text) : NULL;
+    if (copy) { memcpy(copy, "C:\\Games", 9); GlobalUnlock(text); }
+    CHECK(text && SetClipboardData(CF_TEXT, text) && CloseClipboard());
+    CHECK(OpenClipboard(owner));
+    HANDLE pasted = GetClipboardData(CF_TEXT);
+    const char *got = pasted ? GlobalLock(pasted) : NULL;
+    CHECK(got && equal(got, "C:\\Games"));
+    if (got) GlobalUnlock(pasted);
+    CHECK(CloseClipboard());
+    /* Delayed rendering (OLE's clipboard, rich edit Copy): a promised format
+     * is rendered by its owner's WM_RENDERFORMAT when it is first read. */
+    WNDCLASSA rc = {0};
+    rc.lpfnWndProc = render_owner; rc.hInstance = GetModuleHandleA(NULL); rc.lpszClassName = "Ciuki Render Owner";
+    HWND render = RegisterClassA(&rc) ? CreateWindowExA(0, rc.lpszClassName, "", WS_POPUP, 0, 0, 10, 10,
+                                                        NULL, NULL, rc.hInstance, NULL) : NULL;
+    CHECK(render && OpenClipboard(render) && EmptyClipboard());
+    SetClipboardData(CF_TEXT, NULL);
+    CHECK(CloseClipboard() && OpenClipboard(render));
+    pasted = GetClipboardData(CF_TEXT);
+    got = pasted ? GlobalLock(pasted) : NULL;
+    CHECK(got && equal(got, "Later") && renders == 1);
+    if (got) GlobalUnlock(pasted);
+    CHECK(CloseClipboard());
+    DestroyWindow(render);
     result(before);
 }
 

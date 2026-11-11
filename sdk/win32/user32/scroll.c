@@ -58,17 +58,32 @@ int W32API SetScrollInfo(HWND h, int bar, const SCROLLINFO *s, BOOL draw) {
       bar < 0 || bar > SB_CTL)
     return u32_fail(87);
   state_t *v = bar_state(w, bar);
+  /* fx-bc-w32q round 3: a window bar is shown or hidden only when the call
+   * changed the page, position or range, and a page-only change never shows
+   * one (Wine 10.0 dlls/win32u/scroll.c set_scroll_info, SA_SSI_REFRESH /
+   * SA_SSI_HIDE / SA_SSI_SHOW). Before, every SIF_RANGE or SIF_PAGE call
+   * re-applied the bar's visibility, so a program that keeps its own idea
+   * of the bars (riched20 ME_UpdateScrollBar, TxSetScrollPos) and the call
+   * that only refreshed the values toggled the bar against each other:
+   * every toggle is a frame change, WM_WINDOWPOSCHANGED, another update,
+   * until the stack overflowed (Wine riched20 editor test_EM_SETRECT). */
+  BOOL changed = 0;
   if (s->fMask & SIF_RANGE) {
     if (s->nMax < s->nMin)
       return u32_fail(87);
+    changed |= v->minimum != s->nMin || v->maximum != s->nMax;
     v->minimum = s->nMin;
     v->maximum = s->nMax;
   }
   int64_t span = (int64_t)v->maximum - v->minimum + 1;
-  if (s->fMask & SIF_PAGE)
+  if (s->fMask & SIF_PAGE) {
+    changed |= v->page != s->nPage;
     v->page = (int64_t)s->nPage > span ? (UINT)span : s->nPage;
-  if (s->fMask & SIF_POS)
+  }
+  if (s->fMask & SIF_POS) {
+    changed |= v->position != s->nPos;
     v->position = s->nPos;
+  }
   int64_t top = (int64_t)v->maximum - (v->page ? v->page - 1 : 0);
   if (top < v->minimum)
     top = v->minimum;
@@ -76,18 +91,28 @@ int W32API SetScrollInfo(HWND h, int bar, const SCROLLINFO *s, BOOL draw) {
     v->position = v->minimum;
   if (v->position > top)
     v->position = (int)top;
-  if (bar != SB_CTL && (s->fMask & (SIF_RANGE | SIF_PAGE))) {
+  if (bar != SB_CTL && (s->fMask & SIF_ALL) &&
+      (s->fMask & (SIF_RANGE | SIF_PAGE | SIF_DISABLENOSCROLL))) {
     BOOL needed = v->maximum > v->minimum &&
                   (!v->page || (int64_t)v->page <= span - 1);
-    if (s->fMask & SIF_DISABLENOSCROLL) {
-      v->disabled = needed ? 0 : ESB_DISABLE_BOTH;
-      bar_style(w, bar == SB_VERT ? WS_VSCROLL : WS_HSCROLL, 1);
-    } else
-      bar_style(w, bar == SB_VERT ? WS_VSCROLL : WS_HSCROLL, needed);
-    w = u32_window(h);
-    if (!w)
-      return 0;
-    v = bar_state(w, bar);
+    int show = -1;
+    if (!needed) {
+      if (s->fMask & SIF_DISABLENOSCROLL)
+        v->disabled = ESB_DISABLE_BOTH;
+      else if (changed)
+        show = 0;
+    } else if (s->fMask != SIF_PAGE) {
+      v->disabled = 0;
+      if (changed)
+        show = 1;
+    }
+    if (show >= 0) {
+      bar_style(w, bar == SB_VERT ? WS_VSCROLL : WS_HSCROLL, show);
+      w = u32_window(h);
+      if (!w)
+        return 0;
+      v = bar_state(w, bar);
+    }
   }
   if (draw && bar_visible(w, bar))
     redraw(w, bar);

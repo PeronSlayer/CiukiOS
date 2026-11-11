@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "wsh_defaults.inc"
+#include "ole_defaults.inc"
 static struct wr_key *ensure(struct wr_server *s,unsigned root,const char *path)
 {
     /* Persisted deletion of a default key/value is an application change.
@@ -43,21 +44,29 @@ static int component_string(struct wr_server *s,struct wr_key *key,const char *n
     for(size_t i=0;i<bytes;i++){data[2*i]=(uint8_t)text[i];data[2*i+1]=0;}
     return !wr_put(s,key,name,1,data,(uint32_t)bytes*2);
 }
-static int wsh_install(struct wr_server *s)
-{
-    static const char marker[]="Software\\CiukiOS\\Components\\WSH";
-    struct wr_key *installed=wr_walk(s,0,marker);
-    if(installed)for(struct wr_value *v=installed->values;v;v=v->next)
-        if(wr_equal(v->name,"Installed")&&v->type==4&&v->bytes==4&&v->data[0]==1&&!v->data[1]&&!v->data[2]&&!v->data[3])return 1;
-    for(unsigned i=0;i<sizeof(wsh_defaults)/sizeof(*wsh_defaults);i++) {
-        char path[512];int n=snprintf(path,sizeof(path),"Software\\Classes\\%s",wsh_defaults[i].key);
-        if(n<0||(size_t)n>=sizeof(path))return 0;
-        struct wr_key *key=component_key(s,path);
-        if(!key||(wsh_defaults[i].value&&!component_string(s,key,wsh_defaults[i].name,wsh_defaults[i].value)))return 0;
-    }
-    installed=component_key(s,marker);const uint8_t version[4]={1,0,0,0};
-    return installed&&!wr_put(s,installed,"Installed",4,version,sizeof(version));
+/* A component's generated HKCR table, written once under its marker. */
+#define COMPONENT_INSTALL(function, marker_path, table) \
+static int function(struct wr_server *s) \
+{ \
+    static const char marker[]=marker_path; \
+    struct wr_key *installed=wr_walk(s,0,marker); \
+    if(installed)for(struct wr_value *v=installed->values;v;v=v->next) \
+        if(wr_equal(v->name,"Installed")&&v->type==4&&v->bytes==4&&v->data[0]==1&&!v->data[1]&&!v->data[2]&&!v->data[3])return 1; \
+    for(unsigned i=0;i<sizeof(table)/sizeof(*table);i++) { \
+        char path[512];int n=snprintf(path,sizeof(path),"Software\\Classes\\%s",table[i].key); \
+        if(n<0||(size_t)n>=sizeof(path))return 0; \
+        struct wr_key *key=component_key(s,path); \
+        if(!key||(table[i].value&&!component_string(s,key,table[i].name,table[i].value)))return 0; \
+    } \
+    installed=component_key(s,marker);const uint8_t version[4]={1,0,0,0}; \
+    return installed&&!wr_put(s,installed,"Installed",4,version,sizeof(version)); \
 }
+COMPONENT_INSTALL(wsh_install,"Software\\CiukiOS\\Components\\WSH",wsh_defaults)
+/* fx-bc-w32q round 3: the OLE system registration (ole32 proxy/stub
+ * interfaces, OLE automation, the Text Object Model), generated from the
+ * DLLs' own WINE_REGISTRY resources by scripts/win32/wsh_registration.py
+ * render_ole; Windows 98 Setup writes the same keys. */
+COMPONENT_INSTALL(ole_install,"Software\\CiukiOS\\Components\\OLE",ole_defaults)
 static int directplay(struct wr_server *s)
 {
     static const struct {
@@ -163,18 +172,11 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
         {"CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32","dinput8.dll"},
         {"CLSID\\{D1EB6D20-8923-11D0-9D97-00A0C90A43CB}\\InprocServer32","dplayx.dll"},
         {"CLSID\\{2FE8F810-B2A5-11D0-A787-0000F803ABFC}\\InprocServer32","dplayx.dll"},
-        {"CLSID\\{00021401-0000-0000-C000-000000000046}\\InprocServer32","shell32.dll"},
-        /* fx-bc-w32q: the Text Object Model type library embedded in
-         * RICHED20 (Wine 10.0 dlls/riched20/riched_tom.idl, library "tom",
-         * version 1.0), so ITextDocument's IDispatch can load its type
-         * information (LoadRegTypeLib reads TypeLib\{LIBID}\1.0\0\win32). */
-        {"TypeLib\\{8CC497C9-A1DF-11CE-8098-00AA0047BE5D}\\1.0","tom"},
-        {"TypeLib\\{8CC497C9-A1DF-11CE-8098-00AA0047BE5D}\\1.0\\0\\win32","riched20.dll"},
-        {"TypeLib\\{8CC497C9-A1DF-11CE-8098-00AA0047BE5D}\\1.0\\FLAGS","0"}};
+        {"CLSID\\{00021401-0000-0000-C000-000000000046}\\InprocServer32","shell32.dll"}};
     for(unsigned i=0;i<sizeof(classes)/sizeof(*classes);i++){
         char path[512];snprintf(path,sizeof(path),"Software\\Classes\\%s",classes[i][0]);if(!string(s,ensure(s,0,path),"",classes[i][1],0))return 0;
     }
-    if(!wsh_install(s))return 0;
+    if(!wsh_install(s)||!ole_install(s))return 0;
     static const char *const input_classes[]={
         "Software\\Classes\\CLSID\\{25E609E0-B259-11CF-BFC7-444553540000}\\InprocServer32",
         "Software\\Classes\\CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32"};

@@ -84,9 +84,9 @@ def parse(text, module):
     return rows
 
 
-def rows(folder):
+def merged(folder, dlls):
     merged = {}
-    for dll in DLLS:
+    for dll in dlls:
         scripts = list(resources(census.PE((Path(folder)/dll).read_bytes())))
         if not scripts: raise ValueError('missing registration: ' + dll)
         for script in scripts:
@@ -94,6 +94,11 @@ def rows(folder):
                 identity = (key.casefold(), name.casefold())
                 if value is not None or identity not in merged:
                     merged[identity] = (key, name, value)
+    return merged
+
+
+def rows(folder):
+    merged_rows = merged(folder, DLLS)
     # Both shell and command line hosts use the same engine registration.
     for ext, cls, engine in (('.js', 'JSFile', 'JScript'), ('.vbs', 'VBSFile', 'VBScript')):
         for key, value in ((ext, cls), (cls+'\\ScriptEngine', engine),
@@ -101,8 +106,8 @@ def rows(folder):
             (cls+'\\shell\\Open\\command', '"C:\\WINDOWS\\WSCRIPT.EXE" "%1" %*'),
             (cls+'\\shell\\Open2\\command', '"C:\\WINDOWS\\COMMAND\\CSCRIPT.EXE" "%1" %*'),
             (cls+'\\shell\\Edit\\command', '"/Programs/ciuknote" "%1"')):
-            merged[(key.casefold(), '')] = (key, '', value)
-    return sorted(merged.values(), key=lambda v: (v[0].casefold(), v[1].casefold()))
+            merged_rows[(key.casefold(), '')] = (key, '', value)
+    return sorted(merged_rows.values(), key=lambda v: (v[0].casefold(), v[1].casefold()))
 
 
 def render(folder):
@@ -116,3 +121,34 @@ def render(folder):
         lines.append('    {' + fields + '},')
     lines.append('};')
     return '\n'.join(lines) + '\n'
+
+
+# fx-bc-w32q round 3: the OLE system DLLs' own registration (what Windows
+# Setup writes for OLE32, OLEAUT32 and RICHED20 and what their
+# DllRegisterServer writes on Wine): the standard-marshalling proxy/stub
+# classes (PSFactoryBuffer, PSOAInterface), every Interface\{IID} with its
+# ProxyStubClsid32, the OLE automation and Text Object Model type
+# libraries. Without them CoMarshalInterface cannot marshal IDataObject, so
+# OleSetClipboard failed and rich edit Copy returned E_NOINTERFACE.
+OLE_DLLS = ('ole32.dll', 'oleaut32.dll', 'riched20.dll')
+
+
+def ole_rows(folder):
+    return sorted(merged(folder, OLE_DLLS).values(), key=lambda v: (v[0].casefold(), v[1].casefold()))
+
+
+def render_ole(folder):
+    lines = ['/* Generated from Wine 10.0 embedded WINE_REGISTRY resources of ' + ', '.join(OLE_DLLS) + '.',
+             ' * LGPL-2.1-or-later; notices in third_party/wine. Do not edit.',
+             ' * scripts.win32.wsh_registration.render_ole reproduces this table. */',
+             'static const struct { const char *key, *name, *value; } ole_defaults[] = {']
+    for key, name, value in ole_rows(folder):
+        fields = ', '.join('NULL' if v is None else json.dumps(v) for v in (key, name, value))
+        lines.append('    {' + fields + '},')
+    lines.append('};')
+    return '\n'.join(lines) + '\n'
+
+
+if __name__ == '__main__':
+    import sys
+    sys.stdout.write(render_ole(sys.argv[1] if len(sys.argv) > 1 else 'build/win32/upper/pe'))

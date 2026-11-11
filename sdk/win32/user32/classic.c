@@ -803,7 +803,17 @@ void u32_caret_destroyed(HWND h) {
 }
 
 /* ---- personality-owned non-client bands --------------------------------- */
-void u32_nonclient(struct u32_window *w, int *top, int *right, int *bottom) {
+/* The menu bar and window scroll bars of a WIDTH x HEIGHT window. A scroll
+ * bar takes room only when it fits in what the frame and menu leave: the
+ * vertical one when that width is at least SM_CXVSCROLL, the horizontal one
+ * when that height exceeds SM_CYHSCROLL (Wine 10.0 dlls/win32u/defwnd.c
+ * handle_nc_calc_size). fx-bc-w32q round 3: before, a window narrower than
+ * its vertical bar still lost the bar's width, so showing or hiding the bar
+ * reported a client-size change that did not exist (no SWP_NOCLIENTSIZE),
+ * and riched20 answered every such WM_WINDOWPOSCHANGED with another
+ * scroll-bar update. */
+void u32_nonclient_size(struct u32_window *w, LONG width, LONG height, int *top, int *right,
+                        int *bottom) {
   *top = *right = *bottom = 0;
   if (!w)
     return;
@@ -812,10 +822,21 @@ void u32_nonclient(struct u32_window *w, int *top, int *right, int *bottom) {
   /* A combo box's scroll styles belong to its list, not to the field. */
   if (!u32_stricmp(w->cls->name, "COMBOBOX"))
     return;
-  if (w->style & WS_VSCROLL)
+  int bx, by;
+  u32_frame(w->style, w->exstyle, &bx, &by);
+  LONG inner_width = width - 2 * bx, inner_height = height - by - bx - *top;
+  if ((w->style & WS_VSCROLL) && inner_width >= GetSystemMetrics(2))
     *right = GetSystemMetrics(2);
-  if (w->style & WS_HSCROLL)
+  if ((w->style & WS_HSCROLL) && inner_height > GetSystemMetrics(3))
     *bottom = GetSystemMetrics(3);
+}
+void u32_nonclient(struct u32_window *w, int *top, int *right, int *bottom) {
+  if (!w) {
+    *top = *right = *bottom = 0;
+    return;
+  }
+  u32_nonclient_size(w, w->rect.right - w->rect.left, w->rect.bottom - w->rect.top, top, right,
+                     bottom);
 }
 POINT u32_surface_origin(struct u32_window *root) {
   POINT p = u32_origin(root);

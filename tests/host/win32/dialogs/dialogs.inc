@@ -999,6 +999,120 @@ static void test_win98_input_and_events(void) {
   DestroyWindow(parent);
   CHECK(win_event_count == 0);
 }
+/* fx-bc-w32q round 3: a child's WM_NCCALCSIZE decides its client area
+ * (Microsoft "WM_NCCALCSIZE"; Wine win32u calc_ncsize), and a process can
+ * have more than 16 top-level windows (DESK_CLIENT_SLOTS). */
+static LRESULT W32API custom_frame_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_NCCALCSIZE) {
+    RECT *r = wp ? &((NCCALCSIZE_PARAMS *)lp)->rgrc[0] : (RECT *)lp;
+    r->left += 3; r->top += 7; r->right -= 5; r->bottom -= 2;
+    return 0;
+  }
+  return DefWindowProcA(h, m, wp, lp);
+}
+static void test_custom_nonclient_and_window_count(void) {
+  WNDCLASSA c = {.lpfnWndProc = DefWindowProcA, .lpszClassName = "NC Parent",
+                 .hbrBackground = (HBRUSH)(uintptr_t)(COLOR_BTNFACE + 1)};
+  WNDCLASSA f = {.lpfnWndProc = custom_frame_proc, .lpszClassName = "Custom Frame"};
+  CHECK(RegisterClassA(&c) && RegisterClassA(&f));
+  HWND parent = CreateWindowExA(0, "NC Parent", "NC", WS_CAPTION | WS_VISIBLE, 20, 40, 400, 300, 0, 0, FIXTURE, 0);
+  HWND child = CreateWindowExA(0, "Custom Frame", "", WS_CHILD | WS_VISIBLE, 10, 20, 100, 50, parent, 0, FIXTURE, 0);
+  CHECK(parent && child);
+  RECT client, window;
+  CHECK(GetClientRect(child, &client) && client.right == 92 && client.bottom == 41);
+  POINT origin = {0, 0};
+  CHECK(ClientToScreen(child, &origin) && GetWindowRect(child, &window) &&
+        origin.x == window.left + 3 && origin.y == window.top + 7);
+  /* A resize asks again (wParam TRUE) and keeps the custom insets. */
+  CHECK(SetWindowPos(child, 0, 0, 0, 120, 60, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
+  CHECK(GetClientRect(child, &client) && client.right == 112 && client.bottom == 51);
+  CHECK(SendMessageA(child, WM_NCHITTEST, 0, (LPARAM)((uint16_t)(window.left + 1) | ((uint32_t)(uint16_t)(window.top + 1) << 16))) != HTCLIENT);
+  CHECK(SendMessageA(child, WM_NCHITTEST, 0, (LPARAM)((uint16_t)(origin.x + 2) | ((uint32_t)(uint16_t)(origin.y + 2) << 16))) == HTCLIENT);
+  DestroyWindow(parent);
+  HWND tops[40];
+  UINT made = 0;
+  for (; made < 40; made++)
+    if (!(tops[made] = CreateWindowExA(0, "NC Parent", "top", WS_POPUP, 0, 0, 20, 20, 0, 0, FIXTURE, 0)))
+      break;
+  CHECK(made == 40);
+  for (UINT i = 0; i < made; i++)
+    DestroyWindow(tops[i]);
+}
+/* fx-bc-w32q round 3: window scroll bars as Wine 10.0 (dlls/win32u/scroll.c
+ * set_scroll_info, dlls/win32u/defwnd.c handle_nc_calc_size). A scroll bar
+ * takes client room only when it fits; SetScrollInfo shows or hides a bar
+ * only when the call changed its values, and a page-only change never shows
+ * one. A riched20 window 0 pixels wide recursed until its stack overflowed
+ * on the old rules (Wine riched20 editor test, MoveWindow to 0 x 30). */
+static UINT scroll_size_changes, scroll_noclient;
+static LRESULT W32API scroll_frame_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_WINDOWPOSCHANGED) {
+    scroll_size_changes++;
+    if (((WINDOWPOS *)lp)->flags & 0x0800u /* SWP_NOCLIENTSIZE */)
+      scroll_noclient++;
+  }
+  return DefWindowProcA(h, m, wp, lp);
+}
+static void test_scroll_bar_rules(void) {
+  WNDCLASSA c = {.lpfnWndProc = scroll_frame_proc, .lpszClassName = "Scroll Rules"};
+  CHECK(RegisterClassA(&c));
+  int cx = GetSystemMetrics(2 /* SM_CXVSCROLL */), cy = GetSystemMetrics(3 /* SM_CYHSCROLL */);
+  /* 1. Narrower than the vertical bar: only the horizontal bar takes room. */
+  HWND narrow = CreateWindowExA(0, "Scroll Rules", "", WS_POPUP | WS_VSCROLL | WS_HSCROLL, 0, 0,
+                                cx - 6, 30, 0, 0, FIXTURE, 0);
+  CHECK(narrow);
+  RECT r;
+  CHECK(GetClientRect(narrow, &r) && r.right == cx - 6 && r.bottom == 30 - cy);
+  /* Hiding the vertical bar there changes no client size: SWP_NOCLIENTSIZE. */
+  scroll_size_changes = scroll_noclient = 0;
+  CHECK(ShowScrollBar(narrow, SB_VERT, 0));
+  CHECK(scroll_size_changes == 1 && scroll_noclient == 1);
+  CHECK(!(GetWindowLongA(narrow, GWL_STYLE) & WS_VSCROLL));
+  /* Too short for the horizontal bar (height not above SM_CYHSCROLL). */
+  CHECK(MoveWindow(narrow, 0, 0, 100, cy, 0));
+  CHECK(GetClientRect(narrow, &r) && r.right == 100 && r.bottom == cy);
+  DestroyWindow(narrow);
+  /* 2. SetScrollInfo with unchanged values keeps what ShowScrollBar chose. */
+  HWND w = CreateWindowExA(0, "Scroll Rules", "", WS_POPUP, 0, 0, 200, 120, 0, 0, FIXTURE, 0);
+  CHECK(w);
+  /* A standard scroll bar's default range is 0 through 100 (GetScrollRange). */
+  int low = -1, high = -1;
+  CHECK(GetScrollRange(w, SB_HORZ, &low, &high) && low == 0 && high == 100);
+  SCROLLINFO si = {.cbSize = sizeof(si), .fMask = SIF_RANGE | SIF_PAGE, .nMin = 0, .nMax = 99, .nPage = 10};
+  SetScrollInfo(w, SB_VERT, &si, 0);
+  CHECK(GetWindowLongA(w, GWL_STYLE) & WS_VSCROLL);
+  CHECK(ShowScrollBar(w, SB_VERT, 0) && !(GetWindowLongA(w, GWL_STYLE) & WS_VSCROLL));
+  scroll_size_changes = 0;
+  SetScrollInfo(w, SB_VERT, &si, 0);
+  CHECK(!(GetWindowLongA(w, GWL_STYLE) & WS_VSCROLL) && !scroll_size_changes);
+  /* A page-only change never shows the bar. */
+  si.fMask = SIF_PAGE;
+  si.nPage = 20;
+  SetScrollInfo(w, SB_VERT, &si, 0);
+  CHECK(!(GetWindowLongA(w, GWL_STYLE) & WS_VSCROLL));
+  /* A changed range does. */
+  si.fMask = SIF_RANGE;
+  si.nMax = 199;
+  SetScrollInfo(w, SB_VERT, &si, 0);
+  CHECK(GetWindowLongA(w, GWL_STYLE) & WS_VSCROLL);
+  /* Unchanged values do not hide a bar the program showed (a page larger
+   * than the range is stored clamped, so it would count as a change). */
+  si.fMask = SIF_RANGE | SIF_PAGE;
+  si.nMax = 5;
+  si.nPage = 6;
+  SetScrollInfo(w, SB_VERT, &si, 0);
+  CHECK(!(GetWindowLongA(w, GWL_STYLE) & WS_VSCROLL));
+  CHECK(ShowScrollBar(w, SB_VERT, 1) && (GetWindowLongA(w, GWL_STYLE) & WS_VSCROLL));
+  SetScrollInfo(w, SB_VERT, &si, 0);
+  CHECK(GetWindowLongA(w, GWL_STYLE) & WS_VSCROLL);
+  /* SIF_DISABLENOSCROLL disables instead of hiding and never shows. */
+  CHECK(ShowScrollBar(w, SB_HORZ, 0));
+  si.fMask = SIF_RANGE | SIF_PAGE | SIF_DISABLENOSCROLL;
+  si.nMax = 3;
+  SetScrollInfo(w, SB_HORZ, &si, 0);
+  CHECK(!(GetWindowLongA(w, GWL_STYLE) & WS_HSCROLL));
+  DestroyWindow(w);
+}
 static void test_lists(void) {
   WNDCLASSA c = {.lpfnWndProc = list_parent,
                  .hbrBackground = (HBRUSH)(uintptr_t)(COLOR_BTNFACE + 1),
@@ -1238,6 +1352,12 @@ static void test_lists(void) {
   SetScrollInfo(parent, SB_VERT, &window, 1);
   CHECK(!(GetWindowLongA(parent, GWL_STYLE) & WS_VSCROLL));
   window.fMask |= SIF_DISABLENOSCROLL;
+  SetScrollInfo(parent, SB_VERT, &window, 1);
+  /* fx-bc-w32q round 3: SIF_DISABLENOSCROLL disables an unneeded bar and
+   * never shows a hidden one (Wine 10.0 win32u/scroll.c set_scroll_info;
+   * ReactOS ntuser/scrollbar.c co_IntSetScrollInfo); a shown bar stays. */
+  CHECK(!(GetWindowLongA(parent, GWL_STYLE) & WS_VSCROLL));
+  CHECK(ShowScrollBar(parent, SB_VERT, 1));
   SetScrollInfo(parent, SB_VERT, &window, 1);
   CHECK(GetWindowLongA(parent, GWL_STYLE) & WS_VSCROLL);
   CHECK(EnableScrollBar(parent, SB_VERT, ESB_DISABLE_BOTH));

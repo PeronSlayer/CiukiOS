@@ -186,6 +186,19 @@ HANDLE W32API SetClipboardData(UINT f, HANDLE block) {
   } else {
     n = GlobalSize(block);
     p = GlobalLock(block);
+    /* fx-bc-w32q round 3: a text block is the string up to its terminator;
+     * GlobalAlloc rounds sizes up and leaves the tail undefined, and Windows
+     * readers stop at the NUL. Only the string goes to the store, which
+     * requires the terminator to be the last character. */
+    if (p && (f == CF_TEXT || f == CF_OEMTEXT)) {
+      DWORD k = 0;
+      while (k < n && ((const uint8_t *)p)[k]) k++;
+      if (k < n) n = k + 1;
+    } else if (p && f == CF_UNICODETEXT) {
+      DWORD k = 0;
+      while (k + 1 < n && (((const uint8_t *)p)[k] || ((const uint8_t *)p)[k + 1])) k += 2;
+      if (k + 1 < n) n = k + 2;
+    }
     if (!p || !n || n > DESK_CLIP_ITEM_MAX) {
       if (p)
         GlobalUnlock(block);

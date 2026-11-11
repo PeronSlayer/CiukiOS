@@ -80,13 +80,13 @@ static int shutdown_client(uint32_t pid, const char *name, int owned, int versio
     int i=0;
     while (i<DESK_CLIENTS && d->clients[i].channel>=0) i++;
     assert(i<DESK_CLIENTS);
-    fake_channel(40+i); assert(desk_add_client(d,40+i)==i);
+    fake_channel(FAKE_SLOT_CHANNEL(i)); assert(desk_add_client(d,FAKE_SLOT_CHANNEL(i))==i);
     struct ciuki_message m;
     desk_message(&m,DESK_HELLO,4); m.data[0]=(uint8_t)version; m.sender_pid=pid; desk_receive(d,i,&m);
-    fake_surface(60+i,160,80,0xabcdef);
+    fake_surface(FAKE_SLOT_SURFACE(i),160,80,0xabcdef);
     unsigned n=(unsigned)strlen(name);
     desk_message(&m,DESK_CREATE_WINDOW,16+n); m.data[0]=(uint8_t)version; m.sender_pid=pid;
-    m.fd_count=1; m.fds[0]=60+i;
+    m.fd_count=1; m.fds[0]=FAKE_SLOT_SURFACE(i);
     desk_put32(m.data+4,160); desk_put32(m.data+8,80); desk_put32(m.data+12,n); memcpy(m.data+16,name,n);
     desk_receive(d,i,&m); assert(d->clients[i].window);
     if (owned) d->children[i].pid=pid;
@@ -185,7 +185,7 @@ static void test_shutdown_sequence(void)
     for (int i=0; i<3; i++) { assert(d->clients[i].closing); desk_flush(d,i); }
     unsigned closes=0;
     for (unsigned i=before; i<fake_sent; i++) if (fake_messages[i].data[1]==DESK_CLOSE_REQUEST || fake_messages[i].data[1]==DESK_CLOSED) {
-        assert(fake_destinations[i]==40+(int)closes);
+        assert(fake_destinations[i]==FAKE_SLOT_CHANNEL((int)closes));
         assert(fake_messages[i].data[1]==(closes==1 ? DESK_CLOSED : DESK_CLOSE_REQUEST));
         closes++;
     }

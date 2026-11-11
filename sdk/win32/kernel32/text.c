@@ -11,7 +11,7 @@ static const WCHAR *page(DWORD cp) {
 DWORD W32API GetACP(void) { return 1252; }
 DWORD W32API GetOEMCP(void) { return 437; }
 BOOL W32API IsValidCodePage(DWORD cp) {
-  return cp == 437 || cp == 850 || cp == 1252;
+  return cp == 437 || cp == 850 || cp == 1252 || cp == 65001;
 }
 BOOL W32API IsDBCSLeadByte(uint8_t ch) {
   (void)ch;
@@ -33,18 +33,161 @@ BOOL W32API IsDBCSLeadByteEx(DWORD cp, uint8_t ch) {
   return 0;
 }
 BOOL W32API GetCPInfo(DWORD cp, void *out) {
-  if (!page(cp) || !out) {
+  if ((!page(cp) && cp != 65001) || !out) {
     SetLastError(87);
     return 0;
   }
   uint8_t data[20] = {0};
-  w32_put32(data, 1);
+  w32_put32(data, cp == 65001 ? 4 : 1); /* UTF-8 MaxCharSize (Wine GetCPInfo) */
   data[4] = '?';
   w32_copy(out, data, 20);
   return 1;
 }
+/* fx-bc-w32q round 3: CP_UTF8 (65001), which Windows 98 converts in
+ * MultiByteToWideChar/WideCharToMultiByte (Microsoft Learn,
+ * MultiByteToWideChar, CP_UTF8). Copied from Wine 10.0
+ * dlls/ntdll/locale_private.h (decode_utf8_char, utf8_mbstowcs,
+ * utf8_wcstombs, get_utf16) and dlls/kernelbase/locale.c (mbstowcs_utf8,
+ * wcstombs_utf8): invalid input becomes U+FFFD, or error 1113 with
+ * MB_ERR_INVALID_CHARS / WC_ERR_INVALID_CHARS; a short buffer is error 122. */
+static unsigned int utf8_decode(unsigned char ch, const char **str, const char *strend) {
+  static const char utf8_length[128] = {
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1, 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+      2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2, 3,3,3,3,3,0,0,0,0,0,0,0,0,0,0,0};
+  static const unsigned char utf8_mask[4] = {0x7f, 0x1f, 0x0f, 0x07};
+  unsigned int len = (unsigned int)utf8_length[ch - 0x80];
+  unsigned int res = ch & utf8_mask[len];
+  const char *end = *str + len;
+  if (end > strend) {
+    *str = end;
+    return ~0u;
+  }
+  switch (len) {
+  case 3:
+    if ((ch = (unsigned char)(end[-3] ^ 0x80)) >= 0x40) break;
+    res = (res << 6) | ch;
+    (*str)++;
+    if (res < 0x10) break;
+    /* fall through */
+  case 2:
+    if ((ch = (unsigned char)(end[-2] ^ 0x80)) >= 0x40) break;
+    res = (res << 6) | ch;
+    if (res >= 0x110000 >> 6) break;
+    (*str)++;
+    if (res < 0x20) break;
+    if (res >= 0xd800 >> 6 && res <= 0xdfff >> 6) break;
+    /* fall through */
+  case 1:
+    if ((ch = (unsigned char)(end[-1] ^ 0x80)) >= 0x40) break;
+    res = (res << 6) | ch;
+    (*str)++;
+    if (res < 0x80) break;
+    return res;
+  }
+  return ~0u;
+}
+/* Returns the UTF-16 length; *bad when a sequence was invalid, *overflow
+ * when OUT (CAP characters, none when !out) was too small. */
+static int utf8_to_wide(const char *src, int n, WCHAR *out, int cap, BOOL *bad, BOOL *overflow) {
+  const char *end = src + n;
+  int len = 0;
+  *bad = *overflow = 0;
+  while (src < end) {
+    unsigned char ch = (unsigned char)*src++;
+    unsigned int res = ch < 0x80 ? ch : utf8_decode(ch, &src, end);
+    WCHAR unit[2];
+    int units = 1;
+    if (res <= 0xffff)
+      unit[0] = (WCHAR)res;
+    else if (res <= 0x10ffff) {
+      res -= 0x10000;
+      unit[0] = (WCHAR)(0xd800 | (res >> 10));
+      unit[1] = (WCHAR)(0xdc00 | (res & 0x3ff));
+      units = 2;
+    } else {
+      unit[0] = 0xfffd;
+      *bad = 1;
+    }
+    for (int i = 0; i < units; i++) {
+      if (out) {
+        if (len >= cap) {
+          *overflow = 1;
+          return len;
+        }
+        out[len] = unit[i];
+      }
+      len++;
+    }
+  }
+  return len;
+}
+static int wide_to_utf8(const WCHAR *src, int n, char *out, int cap, BOOL *bad, BOOL *overflow) {
+  int len = 0;
+  *bad = *overflow = 0;
+  for (int i = 0; i < n; i++) {
+    unsigned int val = src[i];
+    if (val >= 0xd800 && val <= 0xdbff) {
+      if (i + 1 < n && src[i + 1] >= 0xdc00 && src[i + 1] <= 0xdfff) {
+        val = 0x10000 + ((val & 0x3ff) << 10) + (src[i + 1] & 0x3ff);
+        i++;
+      } else {
+        val = 0xfffd;
+        *bad = 1;
+      }
+    } else if (val >= 0xdc00 && val <= 0xdfff) {
+      val = 0xfffd;
+      *bad = 1;
+    }
+    char b[4];
+    int k = val < 0x80 ? 1 : val < 0x800 ? 2 : val < 0x10000 ? 3 : 4;
+    if (k == 1)
+      b[0] = (char)val;
+    else {
+      for (int j = k - 1; j > 0; j--) {
+        b[j] = (char)(0x80 | (val & 0x3f));
+        val >>= 6;
+      }
+      b[0] = (char)((k == 2 ? 0xc0 : k == 3 ? 0xe0 : 0xf0) | val);
+    }
+    if (out) {
+      if (len + k > cap) {
+        *overflow = 1;
+        return len;
+      }
+      for (int j = 0; j < k; j++)
+        out[len + j] = b[j];
+    }
+    len += k;
+  }
+  return len;
+}
 int W32API MultiByteToWideChar(DWORD cp, DWORD flags, const char *src, int n,
                                WCHAR *out, int cap) {
+  if (cp == 65001) {
+    if (!src || !n || n < -1 || cap < 0 || (!out && cap)) {
+      SetLastError(87);
+      return 0;
+    }
+    if (flags & ~(1u | 2u | 4u | 8u)) {
+      SetLastError(1004);
+      return 0;
+    }
+    if (n == -1)
+      n = (int)w32_strlen(src) + 1;
+    BOOL bad, overflow;
+    int len = utf8_to_wide(src, n, cap ? out : 0, cap, &bad, &overflow);
+    if (overflow) { /* Wine: STATUS_BUFFER_TOO_SMALL wins */
+      SetLastError(122);
+      return 0;
+    }
+    if (bad && (flags & 8u)) { /* MB_ERR_INVALID_CHARS */
+      SetLastError(1113);
+      return 0;
+    }
+    return len;
+  }
   const WCHAR *table = page(cp);
   if (!table || !src || !n || n < -1 || cap < 0 || (!out && cap)) {
     SetLastError(87);
@@ -80,6 +223,38 @@ int W32API MultiByteToWideChar(DWORD cp, DWORD flags, const char *src, int n,
 int W32API WideCharToMultiByte(DWORD cp, DWORD flags, const WCHAR *src, int n,
                                char *out, int cap, const char *def,
                                BOOL *used) {
+  if (cp == 65001) {
+    if (!src || !n || n < -1 || cap < 0 || (!out && cap)) {
+      SetLastError(87);
+      return 0;
+    }
+    if (flags & ~(0x10u | 0x20u | 0x40u | 0x80u | 0x200u | 0x400u)) {
+      SetLastError(1004);
+      return 0;
+    }
+    if (used)
+      *used = 0;
+    if (n == -1) {
+      n = 0;
+      while (src[n])
+        n++;
+      n++;
+    }
+    BOOL bad, overflow;
+    int len = wide_to_utf8(src, n, cap ? out : 0, cap, &bad, &overflow);
+    if (overflow) {
+      SetLastError(122);
+      return 0;
+    }
+    if (bad && (flags & 0x80u)) { /* WC_ERR_INVALID_CHARS */
+      SetLastError(1113);
+      return 0;
+    }
+    if (bad && used)
+      *used = 1;
+    (void)def;
+    return len;
+  }
   const WCHAR *table = page(cp);
   if (!table || !src || !n || n < -1 || cap < 0 || (!out && cap)) {
     SetLastError(87);

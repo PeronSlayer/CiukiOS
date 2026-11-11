@@ -247,3 +247,163 @@ Remaining classes, in order of size:
    16-window desktop limit (`editor`), and fonts absent from the H1 set (`fontdlg` Symbol).
 4. Smaller items: tooltip text lengths, listview header z-order, monthcal/updown sequences, animate
    AVI resource loading, printdlg default driver name and AbortProc in StartPage.
+
+## Round 3 (lead decisions 2026-11-11 07:08)
+
+### Top-level window limit (DESK_CLIENTS)
+
+The desktop's table of connections and windows is system-wide and was 16 entries; a program that kept
+more than about 12 windows open failed `CreateWindowEx`. Windows 98 has no such small limit: its
+top-level windows are bounded by the 64 KiB USER heaps (hundreds of windows). Measured with the
+desktop's own headers (`sizeof(struct desk_client)`, `sizeof(struct desktop)`): 43.8 KiB per slot;
+the desktop structure is 1.06 MiB at 16 slots, 3.19 MiB at 64 and 6.07 MiB at 128 (about 44.4 KiB per
+slot including the other per-slot arrays). Memory is not the binding constraint. The descriptor table
+is: the desktop process has `CIUKI_OPEN_MAX` 128 descriptors, and in the worst case every window
+belongs to its own process and holds a channel and a surface descriptor. **48 slots** use at most 96
+descriptors and leave 32 for the desktop's own devices, logs, mixer and launch channels; a larger value
+would let ordinary use exhaust the desktop's descriptors, which only a kernel ABI change
+(`CIUKI_OPEN_MAX`) could lift. The value lives in one place, `DESK_CLIENT_SLOTS` in
+`apps/desktop/protocol.h`, used by the desktop (`DESK_CLIENTS`), the window-list stream
+(`DESK_WINDOW_INFO` count), Task Manager (`TM_WINDOWS`), the system tools (`SYSREQ_CLIENTS`) and USER's
+desktop window ids (`u32_create_wire`, previously a 16-bit mask). No ABI-layout record changes: the
+protocol fields are 32-bit and the count is a value, not a layout.
+
+### The H1 clipboard
+
+H1 programs now reach the image's clipboard model: the adapter forwards each V3 `CLIPBOARD` message
+(and the bytes of its surface) to the native service, where `tests/host/win32/installers/clip_service.c`
+runs `apps/libdeskui/clipstore.c` (the store behind `apps/desktop/clipboard.c`) and returns the
+desktop's `CLIPBOARD_EVENT` reply, with GET data in a new surface. One store per service, shared by
+every process of the run. Delayed rendering (an owner rendering on request) is answered with its
+EAGAIN result: H1 has no owner-render round trip. Regression: the H1 UI fixture copies and pastes the
+owner window's text (`OpenClipboard`/`SetClipboardData`/`GetClipboardData`).
+
+### Symbol
+
+Windows 98 ships Symbol. The image already stages Wine's `symbol.ttf` (LGPL-2.1-or-later with its
+notices, `assets/fonts/fallback/`) into `/System/fonts`, and GDI maps SYMBOL_CHARSET to it
+(`sdk/win32/gdi32/font.c` reads the Symbol cmap). The H1 font set staged only the Liberation faces;
+`host_services.py` now stages both folders, as the image does. `fontdlg` goes from 7 failures to 1
+(the font dialog's script combo returns DEFAULT_CHARSET for Symbol).
+
+### WM_NCCALCSIZE
+
+A child window's `WM_NCCALCSIZE` answer (at creation, wParam FALSE, and from `SetWindowPos`, wParam
+TRUE) now decides its client area: USER keeps the answered insets until the next `WM_NCCALCSIZE`, and
+`GetClientRect`, client origins (painting, `ClientToScreen`) and hit-testing follow them
+(Microsoft "WM_NCCALCSIZE"; Wine 10.0 win32u `calc_ncsize`). A style change alone does not move the
+client area, as on Windows, where frame changes take `SetWindowPos(SWP_FRAMECHANGED)`: Wine comctl32's
+up-down control drops `WS_BORDER` in `WM_CREATE` and its client rectangle keeps the border (Wine
+`updown.c` test_updown_create, "Expected zero height"); USER's own frame changes (scroll bars) go
+through `SWP_FRAMECHANGED`. Top-level windows keep the style geometry: their frame, caption and
+surface belong to the desktop process (a custom top-level frame needs the desktop to draw no frame;
+not done here). Regression: dialogs mode `nonclient` (custom insets at creation and after a resize,
+hit-testing, and 40 top-level windows in one process).
+
+### SetWindowPos erase order
+
+Not changed, with the reason. Wine 10.0 `win32u/window.c set_window_pos` (written against the
+Windows-recorded sequences in `dlls/user32/tests/msg.c`) sends `WM_ERASEBKGND` through `erase_now`
+**before** `WM_WINDOWPOSCHANGED`: to the parent of a moved or hidden child, and to a newly shown
+window; CiukiOS USER does the same. Deferring it to `BeginPaint` would differ from both. The remaining
+pager/tab/header sequence differences come from which window has an erase pending (a pager with
+`SWP_FRAMECHANGED` is invalidated with erase), not from the order; they remain open.
+
+### Window scroll bars (riched20 editor stack overflow)
+
+The editor unit died with SIGSEGV in `test_EM_SETRECT` (`MoveWindow(hwnd, 0, 0, 0, 30, FALSE)` on a
+`WS_POPUP|WS_HSCROLL|WS_VSCROLL` rich edit). A core dump showed 114,000 frames of
+`ShowScrollBar -> SetWindowPos -> WM_WINDOWPOSCHANGED -> riched20 -> ShowScrollBar`, the bars
+toggling vertical on, horizontal on, vertical off. Two USER rules differed from Wine 10.0, and both
+are now copied from it:
+
+- `dlls/win32u/defwnd.c handle_nc_calc_size`: a scroll bar takes room only when it fits in what the
+  frame and menu leave (vertical: width at least `SM_CXVSCROLL`; horizontal: height above
+  `SM_CYHSCROLL`). USER deducted it always, so toggling the vertical bar of a 0-pixel-wide window
+  reported a client-size change that did not exist (no `SWP_NOCLIENTSIZE`), and riched20, which
+  ignores `WM_WINDOWPOSCHANGED` only with that flag, updated its bars again
+  (`sdk/win32/user32/classic.c u32_nonclient_size`, used by `DefWindowProc(WM_NCCALCSIZE)`, client
+  rectangles, hit-testing and bar painting).
+- `dlls/win32u/scroll.c set_scroll_info`: `SetScrollInfo` shows or hides a window bar only when the
+  call changed the page, position or range (`SA_SSI_REFRESH`), never shows one on a page-only call,
+  and with `SIF_DISABLENOSCROLL` disables instead of hiding without showing a hidden bar. USER
+  re-applied visibility on every `SIF_RANGE`/`SIF_PAGE` call, undoing the program's own
+  `ShowScrollBar`.
+- A standard scroll bar's range starts at 0..100 (Microsoft Learn, GetScrollRange; Wine
+  `get_scroll_info_ptr` defaults).
+
+Regression: dialogs mode `scrollbars` (fails on the old `u32_nonclient` at the fit check and on the
+old `SetScrollInfo` at the unchanged-values check). Result: the editor unit runs to its summary
+(10,681 tests, 19 failures; it crashed before).
+
+### OLE system registration (richole Copy E_NOINTERFACE)
+
+`ITextRange::Copy` returned `E_NOINTERFACE`: Wine's `OleSetClipboard` marshals the data object
+(`dlls/ole32/clipboard.c set_src_dataobject`, `CoMarshalInterface(..., IID_IDataObject, ...,
+MSHCTX_LOCAL, ...)`), and standard marshalling needs `HKCR\Interface\{IID}\ProxyStubClsid32`. The
+default registry had no OLE proxy/stub registration at all: Windows 98 Setup writes it, and on Wine
+`ole32`/`oleaut32` `DllRegisterServer` write it from their embedded `WINE_REGISTRY` resources. The
+class is "the OLE system DLLs' own registration is missing", so the fix generates all of it:
+`scripts/win32/wsh_registration.py render_ole` translates the `WINE_REGISTRY` resources of the
+pinned `ole32.dll`, `oleaut32.dll` and `riched20.dll` (the closed grammar the WSH table already uses)
+into `apps/w32srv/ole_defaults.inc` (473 rows: `PSFactoryBuffer`, `PSDispatch`/`PSOAInterface`,
+every proxied interface, the OLE Automation and TOM type libraries), installed once per hive as the
+`Software\CiukiOS\Components\OLE` component, like WSH. The round-2 hand-written TOM rows are replaced
+by the generated ones. Not included: `shell32.dll` (its script also writes HKLM, outside the closed
+grammar) and the DLLs whose resource directory the parser rejects (advpack, combase, coml2, shcore);
+none of them is needed by Windows 98 programs' marshalling. Regressions: registry `lifecycle` mode
+`ole_component` (IDataObject, PSFactoryBuffer server, IDispatch, TOM rows) and
+`test_ole_registration_table_matches_the_pinned_dlls` (the table regenerates exactly).
+
+### Delayed clipboard rendering on H1, and text blocks
+
+After the registration, `OleSetClipboard` promised its formats (`SetClipboardData(cf, NULL)`) and the
+read returned nothing. The image's desktop answers a GET of a promised format with a RENDER event to
+the owner and repeats the GET after the owner's `RENDERED` put (`apps/desktop/clipboard.c`). The H1
+service now does the same for an owner in the calling process (`clip_service.c` answers 11 with the
+RENDER event; `h1_game.c` delivers it, keeps the GET pending and repeats it after the put); a repeat
+that still finds the format promised gets the EAGAIN reply (the H1 form of the render deadline).
+That exposed a USER defect: `SetClipboardData` sent the whole `GlobalSize` of a text block, and the
+store requires the terminator to be the last character, so a block larger than its string with a
+non-zero tail (GlobalAlloc rounds up and leaves the tail undefined) failed with error 87. Text
+formats are now sent up to their terminator, as Windows readers take them
+(`sdk/win32/user32/clipboard.c`). Regression: the H1 UI fixture's delayed-render owner renders
+`"Later\0xx"` into an 8-byte block. Result: `richole` 181,430 tests, 0 failures (it crashed before).
+
+### Desktop host tests at 48 slots
+
+The desktop test fake had 128 descriptors and its full-table helpers numbered channels `40+i` and
+surfaces `60+i` (footprint: `20+i`, `60+i`), which collide once a table has more than 20 slots. The
+fake now has 256 descriptors and gives slot `i` the channel `FAKE_SLOT_CHANNEL(i)` (128+i) and the
+surface `FAKE_SLOT_SURFACE(i)` (192+i), checked against the 64-slot ceiling
+(`tests/host/desktop/fake.h`). Desktop structures in the compositor-rows test are static (1.6 MiB
+each at 48 slots), and the compositor's present mask and the launcher's prepared/owned masks are
+64-bit (a 32-bit shift by a slot index above 31 was undefined).
+
+### CP_UTF8
+
+`EM_SETTEXTEX`/`EM_STREAMIN` with a UTF-8 BOM returned 0: kernel32 refused code page 65001.
+Windows 98 converts `CP_UTF8` in `MultiByteToWideChar`/`WideCharToMultiByte` (Microsoft Learn,
+MultiByteToWideChar). The conversion is copied from Wine 10.0 (`dlls/ntdll/locale_private.h`
+`decode_utf8_char`, `utf8_mbstowcs`, `utf8_wcstombs`; `dlls/kernelbase/locale.c` `mbstowcs_utf8`,
+`wcstombs_utf8`): U+FFFD for invalid input, error 1113 with `MB_ERR_INVALID_CHARS` /
+`WC_ERR_INVALID_CHARS`, surrogate pairs, error 122 for a short buffer; `IsValidCodePage(65001)` and
+`GetCPInfo(65001)` (MaxCharSize 4) answer as Wine. CP_UTF7 is not added. Regression:
+`tests/host/win32/kernel32_runtime.c` (BOM, 2/3/4-byte sequences, invalid byte, buffer checks).
+
+### Changed expectation in an existing test
+
+`test_list_combo_and_scroll_bars` expected `SetScrollInfo(SIF_DISABLENOSCROLL)` with an unneeded
+range to show a hidden window bar. Wine 10.0 `set_scroll_info` and ReactOS
+`win32ss/user/ntuser/scrollbar.c co_IntSetScrollInfo` both only disable the bar
+(`new_flags = ESB_DISABLE_BOTH`) and show nothing; the test now checks that a hidden bar stays hidden
+and that a shown bar stays shown.
+
+## Round 3 results
+
+| Check | Result |
+| --- | --- |
+| Strict 31-unit gate (`test_w32a_controls`) | 109 counted failures, no crashing unit (round 2: 113 and 2 crashing units, `editor`, `richole`). 12 units pass: button, edit, header, imagelist, ipaddress, listbox, progress, static, trackbar, finddlg, filedlg, richole. Counted: animate 3, combo 9, datetime 1, listview 5, misc 1, monthcal 6, pager 19, propsheet 3, rebar 21, status 4, tab 14, toolbar 3, tooltips 4, treeview 5, updown 2, fontdlg 1, printdlg 3, editor 4, txtsrv 1. |
+| riched20 `editor` | 10,681 tests, 4 failures (was SIGSEGV). |
+| riched20 `richole` | 181,430 tests, 0 failures (was an access violation after Copy failed). |
+| Host suites | PASS: dialogs 32, user32 + kernel32 27, registry 23, installers + GDI/printing 105 (8 skipped), installer UI and file dialog gates, desktop 76 (4 skipped). |

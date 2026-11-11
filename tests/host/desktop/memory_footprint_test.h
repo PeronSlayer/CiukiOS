@@ -65,7 +65,7 @@ static void footprint_frame(struct desktop *d)
 }
 static void footprint_client(struct desktop *d,int slot,unsigned w,unsigned h)
 {
-    int channel=20+slot, surface=60+slot;
+    int channel=FAKE_SLOT_CHANNEL(slot), surface=FAKE_SLOT_SURFACE(slot);
     fake_channel(channel); assert(desk_add_client(d,channel)==slot);
     struct ciuki_message m;
     desk_message(&m,DESK_HELLO,4); v2(d,slot,200+slot,&m);

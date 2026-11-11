@@ -52,6 +52,12 @@ struct u32_prop {
   ATOM atom;
 };
 struct u32_window {
+  /* fx-bc-w32q round 3: the client area a child window's last
+   * WM_NCCALCSIZE answered, as insets from its window rectangle (kept until
+   * the next one, as Windows keeps the client rectangle). Zero nc_custom
+   * (before the first answer, and top-level windows): the style decides. */
+  BOOL nc_custom;
+  RECT nc_inset;
   HWND handle, parent, owner;
   HANDLE imm_context;
   BOOL imm_assigned; /* explicit NULL association disables the default */
@@ -333,6 +339,9 @@ void u32_help_end(void);               /* Esc, or after a click */
 void u32_help_click(HWND, POINT);      /* a click in that mode: WM_HELP for the control */
 LRESULT u32_help_send(HWND target, HWND item, int control, POINT screen);
 void u32_nonclient(struct u32_window *, int *, int *, int *);
+void u32_nonclient_size(struct u32_window *, LONG, LONG, int *, int *, int *);
+void u32_client_insets(struct u32_window *, RECT *);
+void u32_nc_result(struct u32_window *, const RECT *window, const RECT *client);
 POINT u32_surface_origin(struct u32_window *);
 void u32_surface_size(struct u32_window *, UINT *, UINT *);
 void u32_paint_frame(HWND);

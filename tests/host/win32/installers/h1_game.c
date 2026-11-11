@@ -1131,12 +1131,103 @@ static void lease_event(uint32_t id, uint32_t generation, uint32_t state, uint32
     for (unsigned i = 0; i < 18; i++)
         put32(m->data + 16 + i * 4, words[i]);
 }
+/* fx-bc-w32q round 3: the desktop clipboard. The request goes to the
+ * native service's store (the image desktop's clipstore.c); the reply, and
+ * for a GET the data in a new surface, comes back as the desktop's
+ * CLIPBOARD_EVENT, as apps/desktop/clipboard.c sends it. */
+#define CLIP_LIMIT (1024u * 1024u - 512u)
+static uint8_t clip_request_bytes[1024u * 1024u], clip_reply_bytes[1024u * 1024u];
+/* A GET waiting for the owner's WM_RENDERFORMAT answer (clip_service.c). */
+static uint8_t clip_pending_bytes[4 + sizeof(((struct ciuki_message *)0)->data)];
+static uint32_t clip_pending_length;
+static int32_t clip_exchange(uint32_t n);
+static int32_t clipboard(const struct ciuki_message *m) {
+    uint32_t n = 4 + m->length, bytes = 0;
+    if (m->length < DESK_V3_HEADER + 28)
+        return -22;
+    put32(clip_request_bytes, m->length);
+    w32_copy(clip_request_bytes + 4, m->data, m->length);
+    if (m->fd_count == 1) {
+        uint32_t k = (uint32_t)m->fds[0] - SURFACE_FD;
+        bytes = get32(m->data + DESK_V3_HEADER + 16);
+        if (k >= SURFACES || !surfaces[k].used || bytes > surfaces[k].bytes || bytes > CLIP_LIMIT - n)
+            return -22;
+        w32_copy(clip_request_bytes + n, surfaces[k].pixels, bytes);
+        n += bytes;
+    }
+    int rendered = get32(m->data + DESK_V3_HEADER + 4) == DESK_CLIP_PUT &&
+                    (get32(m->data + DESK_V3_HEADER + 12) & DESK_CLIP_RENDERED);
+    if (get32(m->data + DESK_V3_HEADER + 4) == DESK_CLIP_GET && !m->fd_count) {
+        clip_pending_length = n;
+        w32_copy(clip_pending_bytes, clip_request_bytes, n);
+    }
+    int32_t e = clip_exchange(n);
+    if (e || !rendered || !clip_pending_length)
+        return e;
+    /* The owner answered WM_RENDERFORMAT: repeat the waiting GET. */
+    w32_copy(clip_request_bytes, clip_pending_bytes, clip_pending_length);
+    return clip_exchange(clip_pending_length);
+}
+static int32_t clip_exchange(uint32_t n) {
+    uint32_t used = 0;
+    int32_t e = h1_installer_clip(clip_request_bytes, n, clip_reply_bytes, sizeof(clip_reply_bytes), &used);
+    if (e == -11 && used >= 4) {
+        /* The service's RENDER event for this process's owner window; the
+         * GET stays pending until the owner's RENDERED put. */
+        uint32_t length = get32(clip_reply_bytes);
+        if (length < DESK_V3_HEADER || length > sizeof(inbox[0].data) || used < 4 + length || in_tail - in_head >= INBOX)
+            return -5;
+        struct ciuki_message *r = &inbox[in_tail++ % INBOX];
+        w32_fill(r, 0, sizeof(*r));
+        r->length = length;
+        w32_copy(r->data, clip_reply_bytes + 4, length);
+        return 0;
+    }
+    if (get32(clip_request_bytes + 4 + DESK_V3_HEADER + 4) == DESK_CLIP_GET)
+        clip_pending_length = 0;
+    if (e || used < 4) {
+        host_print("GAME clipboard service error="); host_number((uint32_t)-e); host_print("\n");
+        return -5;
+    }
+    uint32_t length = get32(clip_reply_bytes);
+    if (length < DESK_V3_HEADER || length > sizeof(inbox[0].data) || used < 4 + length || in_tail - in_head >= INBOX)
+        return -5;
+    uint32_t extra = used - 4 - length;
+    int fd = -1;
+    if (extra) {
+        uint32_t pixels = (extra + 3) / 4, w = pixels < 2048 ? pixels : 2048, h = (pixels + w - 1) / w;
+        for (unsigned i = 0; i < SURFACES && fd < 0; i++)
+            if (!surfaces[i].used) {
+                uint32_t size = (w * 4 * h + 4095u) & ~4095u;
+                uint8_t *p = host.services.alloc(&host, size);
+                if (!p)
+                    return -12;
+                w32_fill(p, 0, size);
+                w32_copy(p, clip_reply_bytes + 4 + length, extra);
+                surfaces[i] = (typeof(surfaces[i])){p, w, h, w * 4, size, 1};
+                fd = SURFACE_FD + (int)i;
+            }
+        if (fd < 0)
+            return -24;
+    }
+    struct ciuki_message *r = &inbox[in_tail++ % INBOX];
+    w32_fill(r, 0, sizeof(*r));
+    r->length = length;
+    w32_copy(r->data, clip_reply_bytes + 4, length);
+    if (fd >= 0) {
+        r->fds[0] = fd;
+        r->fd_count = 1;
+    }
+    return 0;
+}
 static int32_t desktop_send(const struct ciuki_message *m) {
     if (m->length < 2 || m->length > sizeof(m->data))
         return -22;
     unsigned op = m->data[1];
     if (m->data[0] != DESK_V3_VERSION || m->length < DESK_V3_HEADER)
         return 0; /* HELLO and other legacy-form messages need no answer */
+    if (op == DESK_V3_CLIPBOARD)
+        return clipboard(m);
     uint32_t token = get32(m->data + 4), id = get32(m->data + 8), generation = get32(m->data + 12);
     requests++;
     /* Window activity: a blinking caret's DAMAGE and the input-settings

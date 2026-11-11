@@ -25,14 +25,14 @@ static int hc_client_tier(uint32_t pid, const char *name, int tier)
     int i=0;
     while (i<DESK_CLIENTS && (d->clients[i].channel>=0 || d->clients[i].internal)) i++;
     if (i==DESK_CLIENTS) return -1;
-    fake_channel(40+i);
-    if (desk_add_client_tier(d,40+i,tier)<0) { fake_ops.close(40+i); return -1; }
+    fake_channel(FAKE_SLOT_CHANNEL(i));
+    if (desk_add_client_tier(d,FAKE_SLOT_CHANNEL(i),tier)<0) { fake_ops.close(FAKE_SLOT_CHANNEL(i)); return -1; }
     struct ciuki_message m;
     desk_message(&m,DESK_HELLO,4); m.data[0]=2; m.sender_pid=pid; desk_receive(d,i,&m);
-    fake_surface(60+i,160,80,0xabcdef);
+    fake_surface(FAKE_SLOT_SURFACE(i),160,80,0xabcdef);
     unsigned n=(unsigned)strlen(name);
     desk_message(&m,DESK_CREATE_WINDOW,16+n); m.data[0]=2; m.sender_pid=pid;
-    m.fd_count=1; m.fds[0]=60+i;
+    m.fd_count=1; m.fds[0]=FAKE_SLOT_SURFACE(i);
     desk_put32(m.data+4,160); desk_put32(m.data+8,80); desk_put32(m.data+12,n); memcpy(m.data+16,name,n);
     desk_receive(d,i,&m); assert(d->clients[i].window);
     desk_flush(d,i);
