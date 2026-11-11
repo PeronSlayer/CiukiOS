@@ -1699,12 +1699,18 @@ static void panel_toolkit_attach(struct cp_main *m)
  * Now, shown on System Properties > General as Windows 98's "Registered to". */
 static void registration_load(struct cp_host *h)
 {
+#ifndef __i386__
+    /* Host harnesses never read a registry (see unregister_game): main.c is
+     * linked into them without libreg. */
+    (void)h;
+#else
     struct reg_root *root=reg_open_root("Desktop"); if (!root) return;
     size_t n=sizeof(h->registered_owner);
     if (reg_get_string(root,WELCOME_REGISTRATION_KEY,WELCOME_OWNER_VALUE,h->registered_owner,&n)) h->registered_owner[0]=0;
     n=sizeof(h->registered_organization);
     if (reg_get_string(root,WELCOME_REGISTRATION_KEY,WELCOME_ORGANIZATION_VALUE,h->registered_organization,&n)) h->registered_organization[0]=0;
     reg_close_root(root);
+#endif
 }
 static int control_init(struct cp_main *m,int channel,int page,unsigned game,const char *set_wallpaper)
 {

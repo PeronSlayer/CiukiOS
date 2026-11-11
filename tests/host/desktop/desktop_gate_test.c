@@ -218,12 +218,18 @@ ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[
 }
 ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],const struct ciuki_spawn_fd *mapping,uint32_t count,uint32_t flags)
 {
-    if (!strcmp(path,"/System/printspool")) {
-        assert(!strcmp(argv[0],path) && !argv[1] && env && !strcmp(env[0],"PATH=/Programs"));
-        /* 56688e45e: the session's profile home and private temporaries follow PATH. */
-        for (unsigned i=1;env[i];i++) assert(!strncmp(env[i],"HOME=",5) || !strncmp(env[i],"TMPDIR=",7) || !strncmp(env[i],"TEMP=",5) || !strncmp(env[i],"TMP=",4));
-        assert(!mapping && !count && !flags);
-        errno=ENOENT; return -1; /* Printing is qualified by its own host fixture. */
+    int spool=!strcmp(path,"/System/printspool"), share=!strcmp(path,"/Programs/netshare");
+    if (spool || share) {
+        /* The session services: the print spooler and (nw2) peer sharing. */
+        assert(!strcmp(argv[0],path) && (spool ? !argv[1] : !strcmp(argv[1],"--serve") && !argv[2]));
+        assert(env && !strcmp(env[0],"PATH=/Programs") && !strncmp(env[1],"CIUKI_NOTIFY_FD=",16));
+        /* 56688e45e: the session's profile home and private temporaries follow. */
+        for (unsigned i=2;env[i];i++) assert(!strncmp(env[i],"HOME=",5) || !strncmp(env[i],"TMPDIR=",7) || !strncmp(env[i],"TEMP=",5) || !strncmp(env[i],"TMP=",4));
+        /* fx-notify (a596c3971): the spooler's one-way notification channel is its fd 3. */
+        if (spool && count) assert(count==1 && mapping && mapping[0].target==3 && !strcmp(env[1],"CIUKI_NOTIFY_FD=3"));
+        else assert(!mapping && !count);
+        assert(!flags);
+        errno=ENOENT; return -1; /* Printing and sharing are qualified by their own host fixtures. */
     }
     assert(!strcmp(path,"/Programs/demo") && !strcmp(argv[0],"demo") && !strcmp(argv[1],"--channel-fd=3") &&
         (normal_spawn ? !argv[3] : !strcmp(argv[3],"--test=crash-isolation")) && !argv[4]);
@@ -553,21 +559,27 @@ static void idle_policy_test(void)
     assert(desk_ping_tracked(c) && desktop_pause_ns(d,now,0,UINT64_MAX)==1000000ull);
     c->minimized=0; c->window=0; c->version=0;
     c->channel=-1;
-    d->shell=1; d->sh.notification.active=1; d->sh.notification.started=now-6000000ull; d->sh.notification.expires=now+1000000000ull;
-    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==2000000ull); d->sh.notification.active=0;
+    /* fx-notify: the notification centre (nc_deadline) owns the panels; the
+     * legacy d->sh.notification mirror schedules nothing. A panel 6 ms into
+     * its slide-in asks for the next 8 ms animation frame. */
+    d->shell=1;
+    { struct nc_note *n=&d->sh.notify.visible[0]; memset(n,0,sizeof(*n));
+      n->id=1; n->shown=n->counted=now-6000000ull; n->remaining=1000000000ull; d->sh.notify.visible_count=1; }
+    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==8000000ull); d->sh.notify.visible_count=0;
     d->sh.hover_target=1; d->sh.hover_since=now-599000000ull;
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==1000000ull); d->sh.hover_since=0;
     d->children[0].pid=42; d->children[0].close_ns=now+7000000ull;
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==7000000ull);
     /* Suspended shell work cannot keep a static shutdown panel polling. */
     d->power.state=DESK_POWER_BUSY; d->children[0].close_ns=now-1;
-    d->sh.notification.active=1; d->sh.notification.expires=now-1;
+    { struct nc_note *n=&d->sh.notify.visible[0]; memset(n,0,sizeof(*n));   /* an expired panel */
+      n->id=1; n->shown=n->counted=now-2000000000ull; n->remaining=1000000000ull; d->sh.notify.visible_count=1; }
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
     d->power.state=DESK_POWER_CLOSING; d->power.close_deadline=now+3000000ull;
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==3000000ull);
     d->power.state=DESK_POWER_RETRY; d->power.next_try=now+2000000ull;
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==2000000ull);
-    d->sh.gate=1; assert(desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX);
+    d->sh.gate=1; assert(desktop_pause_ns(d,now,0,UINT64_MAX)==UINT64_MAX); d->sh.notify.visible_count=0;
     /* Native poll returns when input arrives, independent of an idle timeout.
      * Presentation remains bounded by the next frame slot. */
     d->shell=0; d->now_ns=now;
@@ -688,6 +700,9 @@ static void links_policy_test(void)
     for (unsigned r=0;r<4;r++) links_roots[r]=roots[r];
     struct links_worker *w=calloc(1,sizeof(*w)); assert(w);
     assert(!pthread_mutex_init(&w->mutex,NULL) && !pthread_cond_init(&w->changed,NULL));
+    /* The worker belongs to a desktop, as links_start sets it (fx-deskstall
+     * round 4 reads the open folder through it during a scan). */
+    struct desktop *d=calloc(1,sizeof(*d)); assert(d); w->desktop=d;
     unsigned queries=game_queries;
     links_scan_once(w,1);
     assert(w->count==3 && !strcmp(w->published[0].launch.label,"Alpha") && w->published[0].desktop==1);
@@ -701,7 +716,6 @@ static void links_policy_test(void)
     snprintf(path,sizeof(path),"%s/Alpha.lnk",roots[1]); link_write(path,"Alpha 2","C:\\ALPHA.EXE",1700000100);
     links_scan_once(w,0); assert(w->reads==4 && !strcmp(w->published[0].launch.label,"Alpha 2"));
     /* Request policy: 2 s snapshots never rescan by themselves before 10 s. */
-    struct desktop *d=calloc(1,sizeof(*d)); assert(d);
     w->scanned_ns=1000000000ull;
     links_request(w,d,w->scanned_ns+DESK_LINKS_RESCAN_NS-1); assert(!w->scan_requested);
     links_request(w,d,w->scanned_ns+DESK_LINKS_RESCAN_NS); assert(w->scan_requested && !w->games_requested);

@@ -56,8 +56,9 @@ class ControlJobsTests(unittest.TestCase):
                             "-Wl,--gc-sections", "-pthread", "-lm", "-o", str(binary)], check=True)
             # Keep leak detection and all caller sanitizer settings unchanged.
             try:
+                # cwd: the harness browses assets/cursors relative to the checkout.
                 result = subprocess.run([binary, ROOT / "assets/fonts/liberation"], capture_output=True, text=True,
-                                        timeout=30, env={**os.environ, "TMPDIR":tmp})
+                                        timeout=30, env={**os.environ, "TMPDIR":tmp}, cwd=ROOT)
             except subprocess.TimeoutExpired as error:
                 self.fail(f"Control Panel timed out: {error.stdout!r} {error.stderr!r}")
             print(result.stdout, end="", flush=True)

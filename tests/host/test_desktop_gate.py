@@ -167,7 +167,9 @@ void klog(const char *f,...) {(void)f;}
             a=self.write_screen('after.ppm',width,height,after)
             observed=runner.observe_desktop_screen(b,a)
             self.assertEqual(observed['ppm_sha256'],hashlib.sha256(a.read_bytes()).hexdigest())
-            self.assertGreater(observed['portrait_pixels_checked'],100);self.assertEqual(observed['portrait_region'][2:],[24,24])
+            # The portrait size comes from the generated orb geometry (fx-t31 C2 pill: 18 px; it was 24 px).
+            size=runner.desktop_orb_geometry()['portrait']['size']
+            self.assertGreater(observed['portrait_pixels_checked'],100);self.assertEqual(observed['portrait_region'][2:],[size,size])
             self.assertTrue(runner.desktop_mark_visible(b));self.assertTrue(runner.desktop_mark_visible(a))
             self.assertGreaterEqual(observed['cursor_changed_pixels'],16)
             with self.assertRaisesRegex(EvidenceError,'cursor'):runner.observe_desktop_screen(b,b)
@@ -236,7 +238,7 @@ void klog(const char *f,...) {(void)f;}
             '-I',str(ROOT/'src/kernel/include'),str(ROOT/'tests/host/desktop/desktop_gate_test.c'),
             *(str(ROOT/'apps/desktop'/n) for n in ('client.c','protocol.c','input.c','compositor.c','theme.c')),
             *(str(ROOT/'apps/libdeskui'/n) for n in ('icons.c','icon_map.c','iconx.c','fileicon.c','draw.c','widgets.c','list.c','menu.c','dialog.c', 'controls.c', 'commdlg.c','textarea.c','clipboard.c','clipstore.c','clipfile.c')),  # desktop.c's shell icons
-            *(str(ROOT/'apps/desktop'/n) for n in ('shell.c','autoplay.c','autoplay_content.c','sounds.c','settings.c','settings_io.c','wallpaper.c','wallpaper_io.c','image.c','keymap.c','folder.c','users.c','users_io.c','power_policy.c','clipboard.c','../files/model.c','../files/transfer.c','../files/vfs.c')),  # desktop shell
+            *(str(ROOT/'apps/desktop'/n) for n in ('shell.c','autoplay.c','autoplay_content.c','sounds.c','settings.c','settings_io.c','wallpaper.c','wallpaper_io.c','image.c','keymap.c','folder.c','users.c','users_io.c','power_policy.c','clipboard.c','../files/model.c','../files/transfer.c','../files/vfs.c','../files/smb_client.c')),  # desktop shell
             *bridge,
             '-o',str(binary)],check=True,env=env)
         spec=importlib.util.spec_from_file_location('first_frame_portrait',ROOT/'apps/desktop/convert_portrait.py')
@@ -278,6 +280,7 @@ void klog(const char *f,...) {(void)f;}
         print('\n'.join(line for line in result.stdout.splitlines() if line.startswith('PASS F2-95 ')))
         portrait=converter.convert(ROOT/'assets/brand/ciuki-logo.png')
         source=self.folder/'portrait.xrgb';source.write_bytes(portrait)
+        _,cells=runner.desktop_portrait_model()
         for shifted in (False,True):
             layout_env=dict(env)
             layout_env.pop('CIUKI_DESKTOP_HOST_SHIFTED',None)
@@ -292,17 +295,13 @@ void klog(const char *f,...) {(void)f;}
                     pixels=target.read_bytes();self.assertEqual(len(pixels),320*320*4)
                     checked=0
                     # The released orb: exact shared portrait cells, before any input.
-                    x0,y0,size,_=runner.desktop_portrait_region()
-                    for y in range(size):
-                        for x in range(size):
-                            block=[portrait[(yy*256+xx)*4:(yy*256+xx)*4+3]
-                                   for yy in range(y*256//size,(y+1)*256//size)
-                                   for xx in range(x*256//size,(x+1)*256//size)]
-                            if any(b==bytes((0x64,0x55,0x37)) for b in block):continue
-                            expected=bytes(sum(b[k] for b in block)//len(block) for k in range(3))
-                            off=((y0+y)*320+x0+x)*4
-                            self.assertEqual(pixels[off:off+3],expected,(mode,x,y))
-                            checked+=1
+                    # The runner's evidence model (fx-t31-ui C2 pill: only cells wholly
+                    # inside the medallion's circular mask are exact; the edge blends).
+                    x0,y0,_,_=runner.desktop_portrait_region()
+                    for x,y,rgb in cells:
+                        off=((y0+y)*320+x0+x)*4
+                        self.assertEqual(pixels[off:off+3],rgb[::-1],(mode,x,y))   # XRGB little-endian: B G R
+                        checked+=1
                     self.assertGreater(checked,100)
         result=subprocess.run([str(binary)],capture_output=True,text=True,env=env,timeout=10)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
@@ -360,7 +359,7 @@ void klog(const char *f,...) {(void)f;}
         subprocess.run([*common,str(ROOT/'tests/host/desktop/desktop_gate_test.c'),
                         *(str(ROOT/'apps/desktop'/n) for n in ('client.c','protocol.c','input.c','compositor.c','theme.c')),
                         *(str(ROOT/'apps/libdeskui'/n) for n in ('icons.c','icon_map.c','iconx.c','fileicon.c','draw.c','widgets.c','list.c','menu.c','dialog.c', 'controls.c', 'commdlg.c','textarea.c','clipboard.c','clipstore.c','clipfile.c')),
-                        *(str(ROOT/'apps/desktop'/n) for n in ('shell.c','autoplay.c','autoplay_content.c','sounds.c','settings.c','settings_io.c','wallpaper.c','wallpaper_io.c','image.c','keymap.c','folder.c','users.c','users_io.c','power_policy.c','clipboard.c','../files/model.c','../files/transfer.c','../files/vfs.c')),
+                        *(str(ROOT/'apps/desktop'/n) for n in ('shell.c','autoplay.c','autoplay_content.c','sounds.c','settings.c','settings_io.c','wallpaper.c','wallpaper_io.c','image.c','keymap.c','folder.c','users.c','users_io.c','power_policy.c','clipboard.c','../files/model.c','../files/transfer.c','../files/vfs.c','../files/smb_client.c')),
                         '-fsanitize=address,undefined','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
                         *self.kernel_spawn_bridge(env),
                         '-o',str(desktop)],check=True,env=env)

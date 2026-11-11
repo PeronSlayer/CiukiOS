@@ -141,8 +141,13 @@ def main(argv=None):
     ap.add_argument('--desktop-wait', type=float, default=12)
     ap.add_argument('--browser-wait', type=float, default=15)
     ap.add_argument('--boot-timeout', type=float, default=240)
+    # The NetSurf row of the Programs submenu (tests/host/desktop/shell_menu.py
+    # submenu_row_y; tests/host/netsurf/test_probe.py keeps them equal). Programs
+    # opens by its access key P: since fx-bc-ux1 the Start menu opens on
+    # CiukiOS Update, so Right no longer opened Programs, and the submenu is
+    # 38 px lower (it was y 90).
     ap.add_argument('--menu-x', type=int, default=215)
-    ap.add_argument('--menu-y', type=int, default=90)
+    ap.add_argument('--menu-y', type=int, default=128)
     ap.add_argument('--bar-x', type=int, default=430)
     ap.add_argument('--bar-y', type=int, default=112)
     ap.add_argument('--dry-run', action='store_true')
@@ -156,8 +161,8 @@ def main(argv=None):
     if not 1 <= args.seconds <= 60:
         ap.error('--seconds must be between 1 and 60')
     if args.dry_run:
-        print(json.dumps({'nic': args.nic, 'url': args.url, 'route': ['meta_l', 'right', 'menu-click',
-                         'address-click', 'ctrl-a', 'type-url', 'ret'], 'typing': typing,
+        print(json.dumps({'nic': args.nic, 'url': args.url, 'route': ['meta_l', 'p', 'menu-click',
+                         'address-click', 'ctrl-a', 'type-url', 'ret'], 'menu': [args.menu_x, args.menu_y], 'typing': typing,
                          'screenshots': args.seconds, 'action_steps': len(actions)}, indent=2))
         return
     run = args.run.resolve()
@@ -202,7 +207,7 @@ def main(argv=None):
                     time.sleep(.25)
                 time.sleep(args.desktop_wait)
                 tap(client, ('meta_l',));time.sleep(.5)
-                tap(client, ('right',));time.sleep(1)
+                tap(client, ('p',));time.sleep(1)
                 click(client, args.menu_x, args.menu_y)
                 time.sleep(args.browser_wait)
                 click(client, args.bar_x, args.bar_y)

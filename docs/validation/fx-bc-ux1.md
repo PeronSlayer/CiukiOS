@@ -115,3 +115,81 @@ Host evidence only: no QEMU, image build or hardware run belongs to this record.
 
 Frames reviewed through the real toolkit (`CIUKI_FONT_REVIEW`): `update-empty`, `update-ready`,
 `update-admin`, `update-staged`, `welcome-home`, `welcome-register`, `welcome-tour`.
+
+## Round 2 (2026-11-11): every Start-menu path, desktop host suites
+
+### Sources
+
+- Windows 98 Resource Kit, Appendix G (`wrkappg_1.htm`), the keyboard table: "CTRL+ESC: Access Start
+  button in taskbar"; an underlined letter chooses the corresponding command. Scripted keyboard paths
+  therefore reach Start-menu entries by access key, never by counting rows.
+- `apps/desktop/shell.c`: `toggle_start` opens the keyboard Start menu with its first row selected
+  (`hot = 0`), now CiukiOS Update; `menu_letter` runs a unique access key (a submenu opens with its first
+  row selected) and, in a menu without a matching access key, moves to the next item starting with
+  the letter. The Programs submenu box is top-aligned with Programs (`SH_MENU_PROGRAMS`).
+- `apps/desktop/notify_center.h` (`nc_deadline`, fx-notify a596c3971): a panel inside its 150 ms
+  slide-in asks for a frame every 8 ms; the legacy `d->sh.notification` mirror schedules nothing.
+- `scripts/test/run.py` `desktop_portrait_model`: the evidence model of the C2 Start pill (fx-t31-ui,
+  18 px portrait, exact cells only inside the medallion's circular mask).
+
+### Decisions
+
+10. **Every Start-menu pointer path, in every suite.** `shell_menu.start_menu_cases()` lists every case
+    of `tests/suites/*.json` whose pointer clicks the Ciuki button. Besides the seven round-1 targets it
+    found two more: `usb-wheel-uhci` (`f1-usb.json`, launches the demo) and
+    `files-usb-transfer-qemu-t23` (`f2-desktop.json`, launches Files). Both still clicked the old
+    Programs row (y 50), which is now CiukiOS Update: the host replay of the old wheel path launches
+    `update` (`PROC name=update`) and stops at shell stage 1. Both are now regenerator targets
+    (`TARGETS`, and Files' first click as an anchor) and their paths were rewritten by `--regenerate`
+    (Start centred at x 46, Programs at y 88, the program row as in `usb-input-uhci` and
+    `files-qemu-t23`; every pointer position after the launch is unchanged).
+11. **The regenerator keeps each suite's layout.** It rewrites only the changed relative-move values
+    in the suite text (`rewrite_values`), so the compact batches of `files-usb-transfer-qemu-t23` stay
+    as written instead of a 7000-line reformat; it counts only left-button presses as clicks (wheel
+    pulses are no clicks); it also rewrites untracked scratch suites `tests/suites/zz-*.json` when
+    present. No `zz-ui.json` exists in this worktree or in the main checkout (removed in 0aa9757ac;
+    scratch suites stay untracked), so there was nothing to regenerate: a lead copy is rewritten by
+    `python3 tests/host/desktop/shell_menu.py --regenerate`.
+12. **Keyboard paths.** No acceptance, security, LAN, DOS-calibration or DOS-game step counts rows
+    after Ctrl+Esc or the Windows key: all use access keys (P, G, U, L, S), which CiukiOS Update (no
+    access key) does not take. The two QEMU probes that did count were fixed:
+    `scripts/test/netsurf_probe.py` opened Programs with Right (now P: Right on CiukiOS Update does
+    nothing) and clicked y 90 (now 128, the NetSurf row of the moved submenu);
+    `scripts/test/control_display_probe.py` used Down, Down, Right and pointer coordinates (already
+    stale since Favorites) and now uses Windows key, S, A, Right, Enter (Settings > Appearance >
+    Display).
+13. **Control Panel on host harnesses.** Round 1's `registration_load` (System > General "Registered
+    to:") called libreg unconditionally; host harnesses link `apps/control/main.c` without libreg, so
+    `test_control_jobs` no longer linked. It is now `__i386__`-only, as `unregister_game` already was.
+14. **Desktop gate.** `tests/host/test_desktop_gate.py` had not linked since the SMB client (nw1:
+    `apps/files/vfs.c` calls `smb_*`); with `apps/files/smb_client.c` linked, five stale expectations
+    appeared and were brought to the current contracts: the portrait size comes from
+    `start-orb.json` (18 px since fx-t31, was 24), the first-frame portrait check uses the runner's
+    evidence model (edge cells blend with the pill), the notification pause uses the notification
+    centre (8 ms slide-in frame), the links worker has its desktop as `links_start` gives it, and the
+    session services are the print spooler (with its fx-notify channel on fd 3) and peer sharing.
+15. **Other harness defects.** `dosbox_properties_test.c` used a positional `struct dosbox_startup`
+    initializer that fx-bc-dospipe's new `pipe` field broke (designated now);
+    `test_control_jobs.py` ran its binary from the caller's directory although the harness browses
+    `assets/cursors` relative to the checkout (`cwd=ROOT`).
+
+16. **Frame limit (not changed here).** `test_dosbox_ui`, `test_fx_bc_w32b` and `test_pwst` (run with
+    a worktree SDK from `scripts/build_sdk.sh`) stop at the 4 KiB production frame limit in desktop
+    `main` (7612 bytes) and `desk_arrange_undo` (14160 bytes). Both frames are identical on this
+    branch's base (a9ecc655b) and are fixed on the integration branch by fx-bc-w32q round 5
+    (7b901c85d: the slot-sized tables static), which this branch does not carry; repeating the hunks
+    here would only conflict with fx-bc-acc1's SerialKeys poll slot. With those hunks applied
+    temporarily the three suites pass (3, 5 and 6 tests).
+
+### Host evidence (round 2)
+
+- `test_tasks.TasksTests.test_menu_clicks_follow_the_image_inventory`: every Start case of every suite
+  is a regenerator target, lands on Programs and on its program's row, and is already what
+  `--regenerate` writes. On the round-1 suites it fails for `usb-wheel-uhci` and
+  `files-usb-transfer-qemu-t23`.
+- `test_desktop.AppCaseReplayTests.test_usb_shell_case_replay` replays `usb-wheel-uhci` through the
+  production desktop (USB models): demo launched, stage 6, keys 4. The round-1 path replayed the same
+  way launches `update` and ends at stage 1 (`RESULT success=0`).
+- `tests/host/netsurf/test_probe.py` `test_start_route_follows_the_shell_menu`: the probe route is
+  Windows key, P, click, and the click lies in the NetSurf row of the model; the Display probe route
+  uses only access keys.

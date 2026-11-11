@@ -263,7 +263,7 @@ static void launch_tests(void)
     assert(ends==4); /* drive, CD, batch, executable */
     assert(dosbox_profile_keys(&p,keys,4)<0);
     free(keys);
-    startup=(struct dosbox_startup){"D:\\PROGRA~7\\LONGAP~9.EXE","/keep \"two words\"","E:\\DATA"};
+    startup=(struct dosbox_startup){.executable="D:\\PROGRA~7\\LONGAP~9.EXE",.arguments="/keep \"two words\"",.directory="E:\\DATA",.pipe=0};
     strcpy(p.command,"C:\\OTHER.EXE /saved");strcpy(p.directory,"C:\\OTHER");p.batch[0]=0;
     unsigned prefix=99;
     n=dosbox_startup_profile_keys(&startup,&p,autorun,DOSBOX_PROFILE_KEYS,&prefix);assert(n>0 && !prefix);
