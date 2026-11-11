@@ -212,6 +212,8 @@ struct info256 {
   BITMAPINFOHEADER h;
   RGBQUAD colors[256];
 };
+/* Exported by GDI32 (upper.c); not declared by the Ciuki SDK header. */
+HPALETTE W32API CreateHalftonePalette(HDC);
 static void bitmaps(void) {
   uint32_t pixels[40 * 30] = {0};
   struct w32_dib surface = test_dib(pixels, 40, 30, 32, 0, 1);
@@ -267,6 +269,58 @@ static void bitmaps(void) {
                      DIB_RGB_COLORS) == 2);
     assert(!memcmp(back, stored, sizeof(stored)));
     assert(DeleteObject(section));
+  }
+  {
+    /* fx-bc-w32q: ppvBits may be NULL (Windows incl. Win98/ME, Wine 10.0
+     * NtGdiCreateDIBSection); Wine COMCTL32 image lists create their
+     * 4/8/16/24/32-bit images this way. The bits stay reachable through
+     * GetObject and GetDIBits works on the section. */
+    BITMAPINFOHEADER nobits = {40, 6, 3, 1, 24, BI_RGB, 0, 0, 0, 0, 0};
+    HBITMAP section =
+        CreateDIBSection(dc, (BITMAPINFO *)&nobits, DIB_RGB_COLORS, 0, 0, 0);
+    assert(section);
+    DIBSECTION described;
+    assert(GetObjectA(section, sizeof(described), &described) ==
+           sizeof(described));
+    assert(described.dsBm.bmBits && described.dsBm.bmWidth == 6 &&
+           described.dsBmih.biBitCount == 24);
+    BITMAPINFOHEADER query = {40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    assert(GetDIBits(dc, section, 0, 0, 0, (BITMAPINFO *)&query,
+                     DIB_RGB_COLORS) == 3);
+    assert(query.biBitCount == 24 && query.biWidth == 6);
+    assert(DeleteObject(section));
+    /* Colour tables (Wine 10.0 NtGdiGetDIBitsInternal): the depth query
+     * reports biClrUsed 0; a DIB section read at its own depth gives its
+     * table; a DDB or another depth gives the default table of the
+     * requested depth: 8 bits = CreateHalftonePalette, 4 bits = the 16 VGA
+     * colours (Wine COMCTL32 image lists build their tables this way). */
+    struct info256 table = {.h = {40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
+    HBITMAP mono = CreateBitmap(1, 1, 1, 1, 0);
+    assert(GetDIBits(dc, mono, 0, 0, 0, (BITMAPINFO *)&table, DIB_RGB_COLORS) == 1);
+    assert(table.h.biBitCount == 1 && table.h.biClrUsed == 0);
+    table.h.biBitCount = 8;
+    assert(GetDIBits(dc, mono, 0, 0, 0, (BITMAPINFO *)&table, DIB_RGB_COLORS) == 1);
+    PALETTEENTRY halftone[256];
+    HPALETTE ht = CreateHalftonePalette(dc);
+    assert(ht && GetPaletteEntries(ht, 0, 256, halftone) == 256);
+    assert(table.h.biClrUsed == 256);
+    for (unsigned i = 0; i < 256; i++)
+      assert(table.colors[i].rgbRed == halftone[i].peRed &&
+             table.colors[i].rgbGreen == halftone[i].peGreen &&
+             table.colors[i].rgbBlue == halftone[i].peBlue);
+    assert(DeleteObject(ht));
+    table.h.biBitCount = 4;
+    table.h.biClrUsed = 0;
+    assert(GetDIBits(dc, bitmap, 0, 0, 0, (BITMAPINFO *)&table, DIB_RGB_COLORS) == 5);
+    assert(table.h.biClrUsed == 16 && table.colors[4].rgbBlue == 0x80 &&
+           table.colors[4].rgbRed == 0 && table.colors[8].rgbRed == 0xc0 &&
+           table.colors[15].rgbGreen == 0xff);
+    table.h.biBitCount = 8;
+    table.h.biClrUsed = 0;
+    assert(GetDIBits(dc, bitmap, 0, 0, 0, (BITMAPINFO *)&table, DIB_RGB_COLORS) == 5);
+    assert(table.colors[3].rgbRed == 9 && table.colors[3].rgbGreen == 8 &&
+           table.colors[3].rgbBlue == 7 && table.colors[200].rgbBlue == 200);
+    assert(DeleteObject(mono));
   }
   assert(CreateBitmap(0, 0, 1, 32, 0));
   assert(CreateBitmap(4, 3, 1, 1, 0));

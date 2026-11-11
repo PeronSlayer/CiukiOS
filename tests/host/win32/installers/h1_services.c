@@ -398,3 +398,8 @@ int h1_installer_init(const char *fd){
     original_protect=host.services.protect;original_unmap=host.services.unmap;
     host.services.protect=tracked_protect;host.services.unmap=tracked_unmap;return 1;
 }
+/* fx-bc-w32q round 3: one desktop clipboard request, answered by the native
+ * service's clipboard store (service_bridge.c installer_service_clip). */
+int32_t h1_installer_clip(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used){
+    return rpc(5,in,n,out,cap,used);
+}

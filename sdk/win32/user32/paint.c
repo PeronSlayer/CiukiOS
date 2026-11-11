@@ -118,6 +118,7 @@ BOOL W32API ValidateRect(HWND h, const RECT *rect) {
 }
 BOOL W32API InvalidateRgn(HWND h, HRGN region, BOOL erase) {
   U32_GUARD;
+  u32_gdi_ensure(); /* fx-bc-w32q: app GDI handles before any DC */
   if (!region)
     return InvalidateRect(h, 0, erase);
   if (!u32_gdi || !u32_gdi->region_rects)
@@ -132,6 +133,7 @@ BOOL W32API InvalidateRgn(HWND h, HRGN region, BOOL erase) {
 }
 BOOL W32API ValidateRgn(HWND h, HRGN region) {
   U32_GUARD;
+  u32_gdi_ensure(); /* fx-bc-w32q: app GDI handles before any DC */
   if (!region)
     return ValidateRect(h, 0);
   if (!u32_gdi || !u32_gdi->region_rects)
@@ -164,6 +166,7 @@ BOOL W32API GetUpdateRect(HWND h, RECT *rect, BOOL erase) {
 }
 int W32API GetUpdateRgn(HWND h, HRGN region, BOOL erase) {
   U32_GUARD;
+  u32_gdi_ensure(); /* fx-bc-w32q: app GDI handles before any DC */
   struct u32_window *w = u32_window(h);
   if (!w)
     return u32_fail(1400);
@@ -290,6 +293,7 @@ HDC W32API GetWindowDC(HWND h) {
 }
 HDC W32API GetDCEx(HWND h, HRGN region, DWORD flags) {
   U32_GUARD;
+  u32_gdi_ensure(); /* fx-bc-w32q: app GDI handles before any DC */
   if (!region)
     return acquire(h, !!(flags & 1), 0);
   if (!u32_gdi || !u32_gdi->region_rects) {
@@ -759,6 +763,7 @@ int W32API ScrollWindowEx(HWND h, int dx, int dy, const RECT *scroll,
                           const RECT *clip, HRGN region, RECT *update,
                           UINT flags) {
   U32_GUARD;
+  u32_gdi_ensure(); /* fx-bc-w32q: app GDI handles before any DC */
   struct u32_window *w = u32_window(h), *root = u32_root(w);
   if (!w || !root || !root->surface.pixels)
     return u32_fail(1400);
@@ -850,6 +855,7 @@ int W32API ScrollWindowEx(HWND h, int dx, int dy, const RECT *scroll,
 BOOL W32API ScrollDC(HDC dc, int dx, int dy, const RECT *scroll,
                      const RECT *clip, HRGN region, RECT *update) {
   U32_GUARD;
+  u32_gdi_ensure(); /* fx-bc-w32q: app GDI handles before any DC */
   const struct u32_graphics *g = u32_graphics();
   if (!dc || !g || !g->clip_box || !g->bitblt)
     return u32_fail(6);

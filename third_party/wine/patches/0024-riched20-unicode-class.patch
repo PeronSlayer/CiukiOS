@@ -1,0 +1,69 @@
+CiukiOS Wine 10.0: RichEdit20W is a Unicode window class on CiukiOS.
+
+This patch is free software; you can redistribute it and/or modify it under
+the terms of the GNU Lesser General Public License as published by the Free
+Software Foundation; either version 2.1 of the License, or (at your option)
+any later version. It is distributed WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+See Wine's COPYING.LIB for the full LGPL-2.1-or-later license.
+
+fx-bc-w32q (lead decision 2026-11-11): under a Windows 9x GetVersion, Wine
+registers RichEdit20W/RichEdit50W with RegisterClassA, so the window is ANSI
+and the W procedure read ANSI WM_SETTEXT text as UTF-16 (garbage text, then a
+crash in the upstream editor unit). Windows 9x USER has no native
+RegisterClassW (the Microsoft Layer for Unicode supplies it); CiukiOS USER
+implements Unicode classes in that model, so register the classes as Unicode
+on every version and let USER translate ANSI callers, as Windows NT does.
+
+--- a/dlls/riched20/txthost.c
++++ b/dlls/riched20/txthost.c
+@@ -1515,13 +1515,9 @@
+ 
+ static LRESULT WINAPI RichEditWndProcW( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
+ {
+-    BOOL unicode = TRUE;
+-
+-    /* Under Win9x RichEdit20W returns ANSI strings, see the tests. */
+-    if (msg == WM_GETTEXT && (GetVersion() & 0x80000000))
+-        unicode = FALSE;
+-
+-    return RichEditWndProc_common( hwnd, msg, wparam, lparam, unicode );
++    /* CiukiOS: RichEdit20W is a Unicode class (see register_classes), so
++     * USER delivers Unicode text to it, WM_GETTEXT included. */
++    return RichEditWndProc_common( hwnd, msg, wparam, lparam, TRUE );
+ }
+ 
+ static LRESULT WINAPI RichEditWndProcA( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
+@@ -1626,21 +1622,17 @@
+     wcW.hbrBackground = GetStockObject( NULL_BRUSH );
+     wcW.lpszMenuName = NULL;
+ 
+-    if (!(GetVersion() & 0x80000000))
+-    {
+-        wcW.lpszClassName = RICHEDIT_CLASS20W;
+-        if (!RegisterClassW( &wcW )) return FALSE;
+-        wcW.lpszClassName = MSFTEDIT_CLASS;
+-        if (!RegisterClassW( &wcW )) return FALSE;
+-    }
+-    else
+-    {
+-        /* WNDCLASSA/W have the same layout */
+-        wcW.lpszClassName = (LPCWSTR)"RichEdit20W";
+-        if (!RegisterClassA( (WNDCLASSA *)&wcW )) return FALSE;
+-        wcW.lpszClassName = (LPCWSTR)"RichEdit50W";
+-        if (!RegisterClassA( (WNDCLASSA *)&wcW )) return FALSE;
+-    }
++    /* CiukiOS: the Unicode classes are registered with RegisterClassW also
++     * under the Windows 9x GetVersion. CiukiOS USER implements Unicode window
++     * classes and message translation (the Microsoft Layer for Unicode
++     * model), so a RichEdit20W window is Unicode (IsWindowUnicode) and ANSI
++     * callers' text is converted by USER, as on Windows NT. The Win9x branch
++     * registered the "W" class as ANSI and then read ANSI WM_SETTEXT text as
++     * UTF-16. */
++    wcW.lpszClassName = RICHEDIT_CLASS20W;
++    if (!RegisterClassW( &wcW )) return FALSE;
++    wcW.lpszClassName = MSFTEDIT_CLASS;
++    if (!RegisterClassW( &wcW )) return FALSE;
+ 
+     wcA.style = CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW | CS_GLOBALCLASS;
+     wcA.lpfnWndProc = RichEditWndProcA;

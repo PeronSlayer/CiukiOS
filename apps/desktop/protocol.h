@@ -9,6 +9,17 @@
 #include <ciuki/abi.h>
 #include <stdint.h>
 #include <ciuki/present.h>
+/* fx-bc-w32q round 3 (lead decision 2026-11-11): the desktop's system-wide
+ * table of connections and windows (DESK_CLIENTS in desktop.h). It was 16;
+ * Windows 98 has no such small limit (top-level windows are bounded by the
+ * 64 KiB USER heaps). The bound here is the desktop process's descriptor
+ * table (CIUKI_OPEN_MAX 128): in the worst case every window belongs to its
+ * own process and holds a channel and a surface descriptor, so 48 slots use
+ * at most 96 descriptors and leave 32 for the desktop's own devices, logs,
+ * mixer and launch channels. Each slot costs about 44 KiB of desktop memory
+ * (struct desk_client; 48 slots: 2.1 MiB). The window-list stream (count),
+ * Task Manager and the system tools use the same constant. */
+#define DESK_CLIENT_SLOTS 48u
 #define DESK_VERSION 1u
 #define DESK_SHELL_VERSION 2u
 #define DESK_RESIZE_MINOR 1u       /* v2.1: header byte 2; v1/v2.0 remain unchanged */

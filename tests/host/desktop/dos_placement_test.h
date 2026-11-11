@@ -4,16 +4,16 @@ static int dp_create(const struct ciuki_desktop_placement *p)
 {
     struct desktop *d=&shutdown_desktop;int i=0;
     while(i<DESK_CLIENTS && d->clients[i].channel>=0)i++;
-    assert(i<DESK_CLIENTS);fake_channel(40+i);assert(desk_add_client(d,40+i)==i);
+    assert(i<DESK_CLIENTS);fake_channel(FAKE_SLOT_CHANNEL(i));assert(desk_add_client(d,FAKE_SLOT_CHANNEL(i))==i);
     struct ciuki_message m;desk_message(&m,DESK_HELLO,4);m.data[0]=2;m.data[2]=DESK_PLACEMENT_MINOR;m.sender_pid=700+(unsigned)i;
     desk_receive(d,i,&m);d->clients[i].dosbox=1;
-    fake_surface(60+i,160,80,0xabcdef);
+    fake_surface(FAKE_SLOT_SURFACE(i),160,80,0xabcdef);
     desk_message(&m,DESK_CREATE_WINDOW,16+3+28+(p ? 24 : 0));m.data[0]=2;m.data[2]=DESK_PLACEMENT_MINOR;m.sender_pid=700+(unsigned)i;
     desk_put32(m.data+4,160);desk_put32(m.data+8,80);desk_put32(m.data+12,3);memcpy(m.data+16,"DOS",3);
     if(p){unsigned n=16+3+28;desk_put32(m.data+n,CIUKI_DESKTOP_PLACEMENT_VERSION);
         desk_put32(m.data+n+4,(uint32_t)p->x);desk_put32(m.data+n+8,(uint32_t)p->y);
         desk_put32(m.data+n+12,(uint32_t)p->normal_x);desk_put32(m.data+n+16,(uint32_t)p->normal_y);desk_put32(m.data+n+20,p->show);}
-    m.fd_count=1;m.fds[0]=60+i;desk_receive(d,i,&m);assert(d->clients[i].window);return i;
+    m.fd_count=1;m.fds[0]=FAKE_SLOT_SURFACE(i);desk_receive(d,i,&m);assert(d->clients[i].window);return i;
 }
 static struct ciuki_desktop_placement dp_state(int i)
 {

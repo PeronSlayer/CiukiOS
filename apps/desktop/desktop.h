@@ -13,7 +13,9 @@ struct ciuki_pointer_track;   /* fx-t31-ui: kernel ABI record (ciuki/abi.h) */
 #include "access.h"
 #include "../libdeskui/mailbox.h"
 #include <stddef.h>
-#define DESK_CLIENTS 16
+#define DESK_CLIENTS ((int)DESK_CLIENT_SLOTS)
+/* Per-slot bit masks (launcher jobs, compositor timing) are 64-bit. */
+_Static_assert(DESK_CLIENT_SLOTS <= 64, "client-slot bit masks are uint64_t");
 /* T23 trial c42f556e (docs/validation/t23-win32-hang-shutdown-2026-10-25.md):
  * program connections and program windows never take the last
  * DESK_SYSTEM_SLOTS client slots, so the desktop's own system dialogs ("This

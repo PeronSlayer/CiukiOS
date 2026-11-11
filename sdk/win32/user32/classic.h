@@ -85,6 +85,8 @@ HDC u32_band_dc(struct u32_window *, RECT, struct u32_window **);
 void u32_band_release(struct u32_window *, HDC);
 /* Non-client bands owned by the personality (menu bar, scroll bars). */
 void u32_nonclient(struct u32_window *, int *top, int *right, int *bottom);
+void u32_nonclient_size(struct u32_window *, LONG width, LONG height, int *top, int *right,
+                        int *bottom);
 POINT u32_surface_origin(struct u32_window *);
 void u32_surface_size(struct u32_window *, UINT *, UINT *);
 void u32_paint_frame(HWND);

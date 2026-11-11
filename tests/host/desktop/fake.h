@@ -2,6 +2,14 @@
 #ifndef DESKTOP_FAKE_H
 #define DESKTOP_FAKE_H
 #include "desktop.h"
+/* Fake descriptors. Scenarios name low descriptors (below 128) directly; a
+ * scenario that fills the whole client table (DESK_CLIENTS, up to 64 slots)
+ * gives slot i the channel FAKE_SLOT_CHANNEL(i) and the window surface
+ * FAKE_SLOT_SURFACE(i), so neither range overlaps the other or a fixed one. */
+#define FAKE_FDS 256
+#define FAKE_SLOT_CHANNEL(i) (128+(i))
+#define FAKE_SLOT_SURFACE(i) (192+(i))
+_Static_assert(DESK_CLIENTS<=64,"fake slot descriptor ranges hold 64 slots");
 extern const struct desk_ops fake_ops;
 extern unsigned fake_closed, fake_unmapped, fake_sent, fake_presents;
 extern int fake_block, fake_fail_map, fake_fail_present;

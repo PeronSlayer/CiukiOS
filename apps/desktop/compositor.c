@@ -2629,17 +2629,17 @@ static int present_box_raw(struct desktop *d, struct desk_box b)
  * from bytes or count that duration as additional compositor work. */
 static int present_box(struct desktop *d, struct desk_box b)
 {
-    unsigned mask=0;
+    uint64_t mask=0;   /* one bit per client slot (DESK_CLIENTS <= 64) */
     for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];struct desk_box cut;
         if (c->gfx_timing && c->gfx_pending && !c->gfx_reply_pending &&
-            !c->minimized && !c->collapsed && desk_intersect(b,desk_content(c),&cut)) mask|=1u<<i;
+            !c->minimized && !c->collapsed && desk_intersect(b,desk_content(c),&cut)) mask|=1ull<<i;
     }
     uint64_t begin=mask ? time_now(d) : 0;
     int result=present_box_raw(d,b);
     if (mask) {
         uint64_t elapsed=time_now(d)-begin;
-        for (int i=0;i<DESK_CLIENTS;i++) if (mask&(1u<<i)) d->clients[i].gfx_stats.copy_ns+=elapsed;
+        for (int i=0;i<DESK_CLIENTS;i++) if (mask&(1ull<<i)) d->clients[i].gfx_stats.copy_ns+=elapsed;
     }
     return result;
 }

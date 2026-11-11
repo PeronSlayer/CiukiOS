@@ -230,34 +230,42 @@ DWORD W32API GetLayout(HDC h) {
   return gdi_dc(h) ? 0 : GDI_ERROR;
 }
 /* The halftone palette: the 20 static colours, the 6x6x6 colour cube and
- * 20 more grey levels. */
-HPALETTE W32API CreateHalftonePalette(HDC h) {
-  GDI_GUARD;
-  (void)h;
+ * 20 more grey levels, as 0x00RRGGBB. GetDIBits uses the same table as the
+ * default colour table of an 8-bit DIB (Wine 10.0 win32u palette.c builds
+ * both from one table; comctl32 image-list tests compare the two). */
+void gdi_halftone_colors(DWORD *out) {
   static const uint8_t statics[20][3] = {
       {0, 0, 0},       {128, 0, 0},     {0, 128, 0},     {128, 128, 0},
       {0, 0, 128},     {128, 0, 128},   {0, 128, 128},   {192, 192, 192},
       {192, 220, 192}, {166, 202, 240}, {255, 251, 240}, {160, 160, 164},
       {128, 128, 128}, {255, 0, 0},     {0, 255, 0},     {255, 255, 0},
       {0, 0, 255},     {255, 0, 255},   {0, 255, 255},   {255, 255, 255}};
+  unsigned n = 0;
+#define HALFTONE_ENTRY(r, g, b) (out[n++] = ((DWORD)(r) << 16) | ((DWORD)(g) << 8) | (DWORD)(b))
+  for (unsigned i = 0; i < 10; i++)
+    HALFTONE_ENTRY(statics[i][0], statics[i][1], statics[i][2]);
+  for (unsigned r = 0; r < 6; r++)
+    for (unsigned g = 0; g < 6; g++)
+      for (unsigned b = 0; b < 6; b++)
+        HALFTONE_ENTRY(r * 51, g * 51, b * 51);
+  for (unsigned i = 0; i < 20; i++)
+    HALFTONE_ENTRY(8 + i * 12, 8 + i * 12, 8 + i * 12);
+  for (unsigned i = 10; i < 20; i++)
+    HALFTONE_ENTRY(statics[i][0], statics[i][1], statics[i][2]);
+#undef HALFTONE_ENTRY
+}
+HPALETTE W32API CreateHalftonePalette(HDC h) {
+  GDI_GUARD;
+  (void)h;
   struct {
     uint16_t version, count;
     PALETTEENTRY entries[256];
   } p = {0x300, 256, {{0, 0, 0, 0}}};
-  unsigned n = 0;
-  for (unsigned i = 0; i < 10; i++)
-    p.entries[n++] = (PALETTEENTRY){statics[i][0], statics[i][1], statics[i][2], 0};
-  for (unsigned r = 0; r < 6; r++)
-    for (unsigned g = 0; g < 6; g++)
-      for (unsigned b = 0; b < 6; b++)
-        p.entries[n++] = (PALETTEENTRY){(uint8_t)(r * 51), (uint8_t)(g * 51),
-                                        (uint8_t)(b * 51), 0};
-  for (unsigned i = 0; i < 20; i++) {
-    uint8_t v = (uint8_t)(8 + i * 12);
-    p.entries[n++] = (PALETTEENTRY){v, v, v, 0};
-  }
-  for (unsigned i = 10; i < 20; i++)
-    p.entries[n++] = (PALETTEENTRY){statics[i][0], statics[i][1], statics[i][2], 0};
+  DWORD colors[256];
+  gdi_halftone_colors(colors);
+  for (unsigned i = 0; i < 256; i++)
+    p.entries[i] = (PALETTEENTRY){(uint8_t)(colors[i] >> 16), (uint8_t)(colors[i] >> 8),
+                                  (uint8_t)colors[i], 0};
   return CreatePalette((const LOGPALETTE *)&p);
 }
 /* ICM colour spaces: the LOGCOLORSPACE record is validated and kept; no

@@ -47,8 +47,40 @@ class FixtureDriver:
             for path in (self.service.root / drive).rglob('*'):
                 key = path.relative_to(self.service.root).as_posix()
                 if path.is_symlink(): raise AssertionError('unexpected fixture symlink')
-                files[key] = 'directory' if path.is_dir() else hashlib.sha256(path.read_bytes()).hexdigest()
+                if path.is_dir():
+                    files[key] = 'directory'
+                else:
+                    raw = path.read_bytes()
+                    if key.lower().endswith('.lnk'):
+                        raw = self.link_record(raw)
+                    files[key] = hashlib.sha256(raw).hexdigest()
         return {'files': files, 'registry': self.registry.snapshot()}
+
+    def link_record(self, raw):
+        """A CiukiOS shortcut without its run-dependent link-tracking block.
+
+        Since fx-bc-w32b, IShellLink::Save writes CIUKLNK4 with a 32-byte
+        identity of the target (file index, size, write time, volume serial
+        and kind: sdk/win32/shell/link_search.h link_information), as Windows
+        98 shortcuts carry link-tracking data. The write time and index
+        change on every run, so the identity is checked here against the
+        target as it was saved (a later replacement keeps the saved identity
+        until the shortcut is resolved) and the record is compared as its
+        CIUKLNK3 bytes
+        (show, icon index, hot key and the five counted strings)."""
+        if len(raw) < 72 or raw[:8] != b'CIUKLNK4':
+            return raw
+        sizes = struct.unpack_from('<5I', raw, 16)
+        if 72 + sum(sizes) != len(raw):
+            raise AssertionError('link bounds')
+        size, kind = struct.unpack_from('<Q', raw, 48)[0], struct.unpack_from('<I', raw, 68)[0]
+        start = 72 + sizes[0]
+        target = raw[start:start + sizes[1]].decode()
+        if kind not in (1, 2):
+            raise AssertionError('link identity kind')
+        if kind == 1 and not size and target.lower().endswith('.exe'):
+            raise AssertionError('link identity size')
+        return b'CIUKLNK3' + raw[8:40] + raw[72:]
 
     def compare(self, state, baseline=None):
         baseline = baseline or self.baseline
@@ -103,7 +135,7 @@ class FixtureDriver:
             if len(raw) != identity['size'] or hashlib.sha256(raw).hexdigest() != identity['sha256']:
                 raise AssertionError(f'executable identity: {name}')
         for name, target in self.expected['install']['links'].items():
-            raw = self.paths.path(name).read_bytes()
+            raw = self.link_record(self.paths.path(name).read_bytes())
             if len(raw) < 40 or raw[:8] != b'CIUKLNK3': raise AssertionError('link header')
             sizes = struct.unpack_from('<5I', raw, 16)
             if 40 + sum(sizes) != len(raw): raise AssertionError('link bounds')

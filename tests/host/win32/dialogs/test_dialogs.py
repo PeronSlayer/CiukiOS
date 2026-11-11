@@ -307,6 +307,26 @@ class DialogTests(unittest.TestCase):
     def test_list_combo_and_scroll_bars(self):
         self.execute('lists')
 
+    def test_programmatic_text_sends_no_user_edit_notifications(self):
+        # fx-bc-w32q: Wine COMDLG32 ChooseFont recursed without bound.
+        self.execute('edit-notify')
+
+    def test_get_combo_box_info_parts_and_states(self):
+        # fx-bc-w32q: Windows 98 USER GetComboBoxInfo (Wine ComboBoxEx uses it).
+        self.execute('combo-info')
+
+    def test_synthesized_input_win_events_and_menu_bar_info(self):
+        # fx-bc-w32q round 2: keybd_event, SendInput, WinEvents, GetMenuBarInfo.
+        self.execute('win98-input')
+
+    def test_custom_nonclient_area_and_more_than_16_top_level_windows(self):
+        # fx-bc-w32q round 3: WM_NCCALCSIZE results and DESK_CLIENT_SLOTS.
+        self.execute('nonclient')
+
+    def test_window_scroll_bars_fit_and_change_only_on_new_values(self):
+        # fx-bc-w32q round 3: Wine set_scroll_info / handle_nc_calc_size rules.
+        self.execute('scrollbars')
+
     def test_menus_accelerators_and_system_menu(self):
         self.execute('menus')
 

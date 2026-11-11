@@ -222,6 +222,25 @@ int w32_kernel32_runtime(void) {
   out[0] = 0x2603;
   CHECK(WideCharToMultiByte(437, 0, out, 1, ansi, 5, 0, &used) == 1 &&
         ansi[0] == '?' && used);
+  /* fx-bc-w32q round 3: CP_UTF8 (Wine 10.0 utf8_mbstowcs/utf8_wcstombs):
+   * BOM, two- and three-byte sequences, a surrogate pair, U+FFFD for an
+   * invalid byte unless MB_ERR_INVALID_CHARS, and the buffer checks. */
+  WCHAR wide[8] = {0};
+  CHECK(MultiByteToWideChar(65001, 0, "\xef\xbb\xbf" "A\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80", 13, wide, 8) == 6 &&
+        wide[0] == 0xfeff && wide[1] == 'A' && wide[2] == 0xe9 && wide[3] == 0x20ac &&
+        wide[4] == 0xd83d && wide[5] == 0xde00);
+  CHECK(MultiByteToWideChar(65001, 0, "\xc3\xa9", -1, 0, 0) == 2);
+  CHECK(MultiByteToWideChar(65001, 0, "a\xff" "b", 3, wide, 8) == 3 && wide[1] == 0xfffd);
+  CHECK(!MultiByteToWideChar(65001, 8, "a\xff" "b", 3, wide, 8) && GetLastError() == 1113);
+  CHECK(!MultiByteToWideChar(65001, 0, "abc", 3, wide, 2) && GetLastError() == 122);
+  char utf8[16] = {0};
+  WCHAR text[] = {'A', 0xe9, 0x20ac, 0xd83d, 0xde00, 0};
+  static const char encoded[] = "A\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80";
+  CHECK(WideCharToMultiByte(65001, 0, text, -1, utf8, 16, 0, 0) == 11);
+  for (unsigned i = 0; i < 11; i++)
+    CHECK(utf8[i] == encoded[i]);
+  CHECK(WideCharToMultiByte(65001, 0, text, 5, 0, 0, 0, 0) == 10);
+  CHECK(!WideCharToMultiByte(65001, 0, text, 5, utf8, 4, 0, 0) && GetLastError() == 122);
   SYSTEMTIME date = {.year = 2000,
                      .month = 2,
                      .day = 29,

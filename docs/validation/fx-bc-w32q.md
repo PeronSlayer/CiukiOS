@@ -1,0 +1,409 @@
+# fx-bc-unsandboxed lane w32q: i386/PE checks the Codex sandbox could not run
+
+Written 2026-11-11 (local `date -Is`). Directive: `docs/directives/fx-bc-unsandboxed.md`, lane `w32q`
+(rows CD-3, CD-8, CD-9, W32-3, W32-5, MM-8). Earlier evidence: `docs/validation/fx-bc-w32a.md`,
+`docs/validation/fx-bc-mm.md`.
+
+## What was blocked and how it ran here
+
+The Codex sandbox killed the i386 H1 adapter with SIGSYS before any PE started. On the host the
+adapter starts normally (`sandbox-check` passes); every H1 gate below ran for real, under `nice -n 19`,
+without QEMU. Two preparation steps were needed and are not sandbox-related:
+
+- the provisioned `build/win32/upper/pe` cache held an older upper build (21 of 22 PE hashes differed
+  from `config/wine-upper.json`), so every H1 gate skipped with "reused PEs do not match the qualified
+  f5-20D record". `wine_upper.py cached-build --keep-intermediates` rebuilt the pinned Wine 10.0 DLLs
+  and reproduced all 22 recorded hashes;
+- `wine_upper.py conformance-build build/win32/upper` built the upstream test programs (comctl32,
+  comdlg32, riched20, ole32, shell32) for the strict 31-unit gate.
+
+## Defects found by the PE runs, and the fixes
+
+Each fix follows the Windows 98 contract as documented by Microsoft and implemented by Wine 10.0
+(the pinned archive's sources were read for each one). Each has a regression that fails on the old code.
+
+1. **Unbounded recursion in combo boxes with an edit field** (Wine COMDLG32 `ChooseFont` overflowed the
+   8 MiB stack). The parent's `CBN_EDITCHANGE` handler did what Wine `fontdlg.c CFn_WMCommand` does:
+   `CB_SETCURSEL` on an exact match. USER's combo synchronised its edit with `WM_SETTEXT`, the edit
+   answered with `EN_CHANGE`, the combo turned it into `CBN_EDITCHANGE`, and so on. Windows reports
+   `EN_CHANGE`/`CBN_EDITCHANGE` for user actions only:
+   [EN_CHANGE](https://learn.microsoft.com/en-us/windows/win32/controls/en-change) ("not sent when the
+   ES_MULTILINE style is used and the text is sent through WM_SETTEXT"),
+   [CBN_EDITCHANGE](https://learn.microsoft.com/en-us/windows/win32/controls/cbn-editchange); Wine
+   10.0 `dlls/user32/edit.c` and `dlls/comctl32/edit.c` `EDIT_WM_SetText` (no notification for a
+   multiline edit or the edit of a combo box) and `dlls/comctl32/combo.c` `CBUpdateEdit`
+   (`CBF_NOEDITNOTIFY`). Fix (`sdk/win32/user32/controls.c`): the edit of a combo box and multiline
+   edits do not notify on `WM_SETTEXT`; the combo suppresses `CBN_EDITCHANGE`/`CBN_EDITUPDATE` while it
+   sets its own edit text (`combo_sync_edit`, forwarded `WM_SETTEXT`). Typing still notifies once per
+   character. Regression: dialogs mode `edit-notify`.
+2. **USER icons and region calls failed before the first DC** (`CreateIcon` returned NULL with
+   error 120, so image lists stayed empty: 2,000 imagelist failures). USER resolves its GDI bridge
+   lazily and only DC calls did it. The whole class of entry points that take application GDI handles
+   now resolves it first: `CreateIconIndirect` (and `CreateIcon` through it), `InvalidateRgn`,
+   `ValidateRgn`, `GetUpdateRgn`, `GetDCEx`, `GetWindowRgn`, `ScrollWindowEx`, `ScrollDC`.
+   Regression: the H1 fixture creates an icon before any window or DC.
+3. **`CreateDIBSection` refused a NULL `ppvBits`.** Windows (including 98/ME for a 40-byte header,
+   Wine `dlls/gdi32/tests/bitmap.c test_bitmapinfoheadersize`) and Wine `win32u/dib.c
+   NtGdiCreateDIBSection` accept it; Wine COMCTL32 `ImageList_CreateImage` creates every 4/8/16/24/32-bit
+   image list this way, so those lists had no bitmap. Regression: gdi32 `bitmaps` and the H1 fixture
+   (all seven image-list depths).
+4. **`GetDIBits` colour tables.** The depth query (`biBitCount` 0) now reports `biClrUsed` 0 (Wine
+   `fill_query_info`); a request at a depth of 8 bits or less gets the source DIB section's table when
+   the depths match, otherwise the default table of the requested depth: black/white, the 16 VGA
+   colours, or the halftone table that `CreateHalftonePalette` returns (Wine `NtGdiGetDIBitsInternal`,
+   `fill_default_color_table`; the comctl32 imagelist unit compares both). The halftone table moved to
+   one shared function (`gdi_halftone_colors`). Regression: gdi32 `bitmaps`.
+5. **`GetComboBoxInfo` was missing from USER** (a Windows 98 export, WINVER 0x0500; Microsoft
+   "GetComboBoxInfo"/"COMBOBOXINFO"; Wine `dlls/user32/combo.c COMBO_GetComboBoxInfo`). Wine COMCTL32
+   ComboBoxEx and accessibility clients use it. Regression: dialogs mode `combo-info`.
+6. **USER refused 32-bit `BITMAPV4HEADER` bitfield bitmaps** in `LoadBitmap`/`LoadImage`: the masks of
+   a V2-V5 header are inside the header, but USER added a 12-byte mask table after it and rejected the
+   resource (error 13). COMCTL32's standard toolbar strips are such resources, so `TB_ADDBITMAP`/
+   `TB_LOADIMAGES` with `HINST_COMMCTRL` failed. USER now uses the shared DIB parser
+   (`apps/libdeskui/dibparse.h`). Regression: the H1 fixture adds `IDB_STD_SMALL_COLOR` and checks 15
+   images.
+7. **Window sizes and positions out of range were refused** (error 87). Windows clamps: a negative
+   width/height becomes 0 and positions are clamped (Wine `win32u/window.c create_window`,
+   `calc_winpos`); Wine COMCTL32 builds the fields of a zero-size IP address control with negative
+   widths, and Windows 98 programs park minimized windows at -32000. USER keeps its 2048-pixel surface
+   and +-8192 position bounds as clamps. The earlier authored USER test that expected the refusal now
+   asserts the clamp. One bound stays a refusal: a size above 2048 set by a WH_CBT hook in
+   `HCBT_CREATEWND` still ends the creation after the hook saw the window (the fx-hlrun MFC path that
+   the USER replay exercises); a negative hook size becomes 0.
+8. **Shortcut format drift in the installer gates.** Since fx-bc-w32b, `IShellLink::Save` writes
+   `CIUKLNK4` (a 32-byte link-tracking identity: index, size, write time, serial, kind). The kernel
+   installer probe (`src/kernel/probes/installer_probe.inc`, also the in-image `w32-installer-nsis`
+   observer) still accepted only `CIUKLNK3`, so the NSIS install/restart predicates failed; the flow
+   driver pinned run-dependent link bytes. The probe now accepts both layouts (kind 1-3) and the driver
+   compares a tracked link without its identity block. Regression: `test_flow_fixtures` (21 tests; the
+   four-predicate case failed on the old probe).
+9. **Missing Windows 98 USER exports** that the upstream programs (and ordinary Windows 98 programs)
+   import: `SetWindowsHookA`/`UnhookWindowsHook` (Wine `hook.c`), `RealGetWindowClassA/W`,
+   `GetListBoxInfo` (items per column, Wine `LB_GETLISTBOXINFO`) and `DdeCmpStringHandles` (Wine
+   `dde_misc.c`). Still absent and recorded: `keybd_event`, `SendInput`, `GetMenuBarInfo`,
+   `SetWinEventHook`/`UnhookWinEvent` (input injection and accessibility events need design work).
+   Regression: dialogs mode `combo-info`.
+10. **A fixture defect.** The authored UI fixture set `TVIF_PARAM` in `TVM_SETITEM` with a zeroed lParam
+   and then expected the original lParam back; Windows applies every masked member, so the fixture now
+   sets only the state.
+
+## Results
+
+See `build/codex/fx-bc-w32q.md` for commands, logs and timings.
+
+| Gate | Before (this host, same build) | After |
+| --- | --- | --- |
+| Authored full-provider UI fixture (H1, production DLLs) | crash: stack overflow in ChooseFont; tree-view check failed | PASS: three cases, 169 checks, 0 errors |
+| Authored file-dialog cases (18) + upstream comdlg32 `filedlg` | not run (sandbox) | PASS: 18 cases; 282 upstream tests, 0 failures |
+| Strict 31-unit upstream UI gate | 3,149 failures, three units crashed | 407 failures, three units crashed; `finddlg`, `filedlg` pass |
+| Installer/uninstall flow fixtures | 12 failures once unblocked | PASS: 21 tests |
+| MM-8 Wine assertions as an i386 PE | skipped (SIGSYS) | PASS |
+
+### What remains in the strict 31-unit gate, and why
+
+The gate requires zero failures in every unit; it does not pass yet. Per unit (failures/tests):
+animate 6/16, button 4/4, combo 13/140, datetime 7/657, edit 4/4, header 7/887, imagelist 4/4977,
+ipaddress 29/33, listbox 4/4, listview 40/4668, misc 5/476, monthcal 18/1860, pager 19/2804,
+progress 4/127, propsheet crash, rebar 45/1353, static 4/4, status 4/1329, tab 5/4266,
+toolbar 116/2051, tooltips 8/521, trackbar 4/580, treeview 41/2618, updown 5/568, finddlg 0/43,
+fontdlg 7/13, printdlg 3/57, filedlg 0/282, editor crash, richole crash, txtsrv 1/215.
+The remaining failures fall in these classes:
+
+- **Comctl32 version 6 activation contexts (4 failures in each of 18 comctl32 units, 72 in all).** `v6util.h`
+  creates a manifest and calls `CreateActCtxA`/`ActivateActCtx`/`FindActCtxSectionStringA`; these are
+  Windows XP side-by-side APIs that Windows 98 does not have. Units `button`, `edit`, `listbox` and
+  `static` run nothing else. Passing them means implementing SxS activation contexts and comctl32 v6
+  behaviour, which is outside the Windows 98 reference: a lead/owner decision.
+- **The Windows 9x identity of CiukiOS.** Wine RICHED20 registers `RichEdit20W` with `RegisterClassA`
+  when `GetVersion` reports Windows 9x (`txthost.c register_classes`), so ANSI `WM_SETTEXT` reaches the
+  Unicode window procedure; the upstream `editor` unit expects NT behaviour and fails in its Unicode
+  passes, then crashes. Likewise `richole` needs the TOM type library registered.
+- **Uxtheme placeholder.** `propsheet` crashes calling `IsThemeActive` through `GetProcAddress` after
+  `LoadLibrary("uxtheme.dll")` succeeds: the W21 stub DLL exports only what the Wine DLLs delay-import.
+  An XP-aware program does the same. Adding `IsThemeActive`/`IsAppThemed`/`IsThemeDialogTextureEnabled`
+  (FALSE, classic look) breaks the invariant that stub exports equal recorded Wine import decisions
+  (`test_absent_dll_stubs_cover_every_decided_entry`): a lead decision.
+- **Layout and metric differences** (toolbar/rebar/pager/tab rectangles, font dialog sizes with fonts
+  absent from the H1 font set). Under the driver method (owner decision 2026-11-10) exact-geometry
+  comparisons are diagnostics; they were not changed here.
+
+## What still needs commercial media, QEMU or hardware
+
+- Original InstallShield, Wise and IExpress installers: no such media is in the repository; the
+  Half-Life InstallShield 5 cases skip with "original Half-Life CD is not mounted".
+- The Quake III demo VISE installer (`test_quake3 test_install_to_the_end`, pinned media in
+  `third_party/games/q3a-demo-installer/`) times out after 600 s on H1: the first wizard page
+  (552x333) appears at 3.8 s, then the log shows only unimplemented W32 service requests and the
+  harness never presses Enter. The unmodified build (HEAD sources rebuilt) stops at the same page with
+  the same frame checksum, so this is pre-existing and was not diagnosed in this lane.
+- `test_audio.Audio.test_real_pe_com_activation` (now unblocked) exits 69: the DSOUND COM probe's
+  `Initialize` step (`src/probes/win32_audio/dsound_com.h` line 69) fails on H1. The unmodified build
+  fails identically; it belongs to the MM audio rows, not to this lane's changes.
+- Guest evidence on one integrated image: f5-core `w32-dialogs-qemu-t23`, `w32-upper-dlls-qemu-t23`,
+  `w32-installer-nsis-qemu-t23` (its probe changed here), `w32-media-qemu-t23`, acc-t23 and the T23
+  self-test.
+
+## Round 2 (lead decisions 2026-11-11)
+
+Date checked with `date -Is` (2026-11-11). Sources are cited per item; the pinned Wine 10.0 archive
+was read for every behaviour copied.
+
+### Quake III demo installer (acc-quake3 dependency)
+
+Root cause: not the product. Since fx-hiddencreate the V3 `CREATE_WINDOW` message carries a versioned
+state record after the title (`apps/desktop/protocol.h`), but the H1 harness
+(`tests/host/win32/installers/h1_game.c`) still decided "titled" from the message length. Every VISE
+wizard page therefore looked titled, and `+set ciuki_installer_untitled 1` never pressed Enter. The
+harness now reads the title-length word and prints a title only when it has one; the test accepts both
+create sizes. `test_quake3 test_install_to_the_end` passes again (install 37 s, first folder to Finished
+page 2,380 ms, 2,601 w32srv requests, three Start-menu folders, the shortcut keeps quake3.exe's icon).
+The guest desktop (`apps/desktop/input.c`) already reads the title itself, so acc-quake3 on QEMU is not
+affected by this harness defect.
+
+### Activation contexts in the strict gate
+
+`tests/host/win32/wine/test_w32a_controls.py` now excuses exactly the four `load_v6_module` assertions
+of Wine's `v6util.h` (lines 105, 110, 114, 121) per comctl32 unit, with the recorded reason
+"comctl32 v6 activation contexts (CreateActCtx) are a Windows XP API; Windows 98 has none"
+([CreateActCtxA](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createactctxa):
+minimum client Windows XP). A unit may contain each at most once; any other failure still fails the
+gate, and the exit code must equal the excused count. A unit test covers the matcher.
+
+### RICHED20
+
+- **Unicode class.** Wine registers `RichEdit20W`/`RichEdit50W` with `RegisterClassA` under a Windows 9x
+  `GetVersion` (`dlls/riched20/txthost.c register_classes`), so ANSI `WM_SETTEXT` text reached the W
+  procedure as if it were UTF-16. On real Windows 98 USER has no native `RegisterClassW` (the Microsoft
+  Layer for Unicode supplies it); CiukiOS USER implements Unicode classes in that model, so the recorded
+  patch `third_party/wine/patches/0024-riched20-unicode-class.patch` registers the W classes with
+  `RegisterClassW` on every version and drops the 9x ANSI `WM_GETTEXT` branch. Two identical builds
+  changed only `riched20.dll`; the record was updated, the H0/H1 load evidence rerun
+  (`test_wine_upper`, all 22 DLLs) and `record-evidence` re-qualified riched20.dll.
+- **TOM type library.** `apps/w32srv/defaults.c` registers
+  `TypeLib\{8CC497C9-A1DF-11CE-8098-00AA0047BE5D}\1.0\0\win32 = riched20.dll` (library "tom" of
+  `riched_tom.idl`, embedded in RICHED20).
+- **Data-file loads.** OLEAUT32 opens type-library DLLs with
+  `DONT_RESOLVE_DLL_REFERENCES | LOAD_LIBRARY_AS_DATAFILE`; the loader rejected the extra bit with
+  error 87. `LoadLibraryEx` now lets the data-file flag take precedence (Wine kernelbase/loader.c
+  handles the data-file case first). `richole` now runs to its clipboard tests.
+- **Remaining:** `editor` still crashes after 298 failures (was 631). Two environment limits drive most
+  of them: the H1 host has no desktop clipboard service (`OpenClipboard` times out with 1460), and the
+  CiukiOS desktop allows 16 top-level windows in all (`DESK_CLIENTS`, `u32_create_wire`), while the
+  upstream unit leaks windows and later creations fail. `richole` stops at the same clipboard limit.
+
+### uxtheme application probes
+
+`scripts/win32/upper_dlls.py APPLICATION_PROBES` adds `IsThemeActive`, `IsAppThemed`,
+`IsThemeDialogTextureEnabled` (FALSE, last error kept) and `GetThemeAppProperties` (0) to the uxtheme
+W21 stub: Windows 98 has no visual styles. The record gains one decision row per name (audit `fx-bc`,
+rule `absent-dll-application-probe`, action `w21-stub-dll`); `validate` requires exactly those rows and
+`test_absent_dll_stubs_cover_every_decided_entry` stays true. `propsheet` no longer crashes: 754 tests,
+3 failures besides the activation-context four.
+
+### Windows 98 USER exports and behaviour
+
+- `keybd_event`, `mouse_event`, `SendInput` (`sdk/win32/user32/inject.c`): the events enter the desktop
+  input path (`u32_input`), so programs get the usual `WM_KEY*`/`WM_CHAR`/`WM_MOUSE*` sequence; Unicode
+  packets are keyless text. Delivery is to the calling process's windows.
+- `SetWinEventHook`, `UnhookWinEvent`, `IsWinEventHookInstalled`, `NotifyWinEvent`
+  (`sdk/win32/user32/winevent.c`), and the events USER raises: OBJECT_CREATE (after `WM_CREATE`),
+  DESTROY, SHOW, HIDE, LOCATIONCHANGE, NAMECHANGE, FOCUS, SYSTEM_FOREGROUND, MENUSTART/END and
+  MENUPOPUPSTART/END. Hooks run on the raising thread (no cross-process delivery).
+- `GetMenuBarInfo` for `OBJID_MENU` (bar and items) and `OBJID_CLIENT` of an open popup.
+- Creation messages in Windows order: `WM_GETMINMAXINFO` for top-level sizable/overlapped windows,
+  `WM_NCCREATE`, `WM_NCCALCSIZE`, `WM_CREATE` (Wine `create_window`, msg.c `WmCreateOverlappedSeq`,
+  `WmCreateVisibleChildSeq`); the created size is not yet bounded by the track sizes.
+- `WM_STYLECHANGING`/`WM_STYLECHANGED` with STYLESTRUCT from `SetWindowLong(GWL_STYLE/GWL_EXSTYLE)`.
+- `GetParent` returns the owner only for `WS_POPUP` windows (`GWL_HWNDPARENT` still returns the owner).
+- `DefWindowProc(WM_NOTIFYFORMAT)` answers NFR_UNICODE/NFR_ANSI by the window's kind.
+- A common-control class used before COMCTL32 is loaded loads it once (Wine user32 `is_comctl32_class`).
+
+Regressions: dialogs mode `win98-input` (typing through `keybd_event` and `SendInput`, WinEvents,
+`GetMenuBarInfo`), the USER winpos replay (creation sequences now include `WM_NCCALCSIZE`), and the
+`test_w32a_controls` matcher test.
+
+### The strict gate after round 2
+
+Per unit (failures/tests, the four excused activation-context assertions included): animate 3/16,
+button 4/4, combo 13/140, datetime 5/657, edit 4/4, header 4/887, imagelist 4/4977, ipaddress 4/48,
+listbox 4/4, listview 9/4705, misc 5/476, monthcal 10/1860, pager 19/2804, progress 4/127,
+propsheet 7/754, rebar 21/1353, static 4/4, status 4/1329, tab 14/5234, toolbar 7/2057,
+tooltips 8/521, trackbar 4/580, treeview 9/2873, updown 4/568, finddlg 0/43, fontdlg 7/13,
+printdlg 3/57, filedlg 0/282, txtsrv 1/215; `editor` and `richole` crash. 185 failures, 72 of them
+excused, 113 counted (round 1: 407 and three crashes; start: 3,149). With the excusal, 11 of
+the 31 units pass the strict gate (button, edit, header, imagelist, ipaddress, listbox, progress,
+static, trackbar, finddlg, filedlg); every other PE gate (`test_installer_ui`, `test_filedlg`, the full
+`test_wine_upper` with H0/H1 load evidence for all 22 DLLs) passes, as do the dialogs, USER, GDI,
+registry, installer (81 tests, Quake III install included) and kernel-core suites.
+
+Remaining classes, in order of size:
+1. **USER ignores the result of `WM_NCCALCSIZE`.** The client area always follows the window style, so
+   controls that change their non-client area (rebar and toolbar dividers, custom frames) report
+   different client rectangles (rebar 21, part of toolbar, status). Honouring it touches USER's
+   surface, painting and hit-testing model; not done in this round.
+2. **Synchronous erase in `SetWindowPos`.** USER erases (WM_ERASEBKGND) before `WM_WINDOWPOSCHANGED`;
+   Windows defers it (pager/tab/header message sequences).
+3. **H1 environment:** no desktop clipboard service (`editor`, `richole`, combo paste), the
+   16-window desktop limit (`editor`), and fonts absent from the H1 set (`fontdlg` Symbol).
+4. Smaller items: tooltip text lengths, listview header z-order, monthcal/updown sequences, animate
+   AVI resource loading, printdlg default driver name and AbortProc in StartPage.
+
+## Round 3 (lead decisions 2026-11-11 07:08)
+
+### Top-level window limit (DESK_CLIENTS)
+
+The desktop's table of connections and windows is system-wide and was 16 entries; a program that kept
+more than about 12 windows open failed `CreateWindowEx`. Windows 98 has no such small limit: its
+top-level windows are bounded by the 64 KiB USER heaps (hundreds of windows). Measured with the
+desktop's own headers (`sizeof(struct desk_client)`, `sizeof(struct desktop)`): 43.8 KiB per slot;
+the desktop structure is 1.06 MiB at 16 slots, 3.19 MiB at 64 and 6.07 MiB at 128 (about 44.4 KiB per
+slot including the other per-slot arrays). Memory is not the binding constraint. The descriptor table
+is: the desktop process has `CIUKI_OPEN_MAX` 128 descriptors, and in the worst case every window
+belongs to its own process and holds a channel and a surface descriptor. **48 slots** use at most 96
+descriptors and leave 32 for the desktop's own devices, logs, mixer and launch channels; a larger value
+would let ordinary use exhaust the desktop's descriptors, which only a kernel ABI change
+(`CIUKI_OPEN_MAX`) could lift. The value lives in one place, `DESK_CLIENT_SLOTS` in
+`apps/desktop/protocol.h`, used by the desktop (`DESK_CLIENTS`), the window-list stream
+(`DESK_WINDOW_INFO` count), Task Manager (`TM_WINDOWS`), the system tools (`SYSREQ_CLIENTS`) and USER's
+desktop window ids (`u32_create_wire`, previously a 16-bit mask). No ABI-layout record changes: the
+protocol fields are 32-bit and the count is a value, not a layout.
+
+### The H1 clipboard
+
+H1 programs now reach the image's clipboard model: the adapter forwards each V3 `CLIPBOARD` message
+(and the bytes of its surface) to the native service, where `tests/host/win32/installers/clip_service.c`
+runs `apps/libdeskui/clipstore.c` (the store behind `apps/desktop/clipboard.c`) and returns the
+desktop's `CLIPBOARD_EVENT` reply, with GET data in a new surface. One store per service, shared by
+every process of the run. Delayed rendering (an owner rendering on request) is answered with its
+EAGAIN result: H1 has no owner-render round trip. Regression: the H1 UI fixture copies and pastes the
+owner window's text (`OpenClipboard`/`SetClipboardData`/`GetClipboardData`).
+
+### Symbol
+
+Windows 98 ships Symbol. The image already stages Wine's `symbol.ttf` (LGPL-2.1-or-later with its
+notices, `assets/fonts/fallback/`) into `/System/fonts`, and GDI maps SYMBOL_CHARSET to it
+(`sdk/win32/gdi32/font.c` reads the Symbol cmap). The H1 font set staged only the Liberation faces;
+`host_services.py` now stages both folders, as the image does. `fontdlg` goes from 7 failures to 1
+(the font dialog's script combo returns DEFAULT_CHARSET for Symbol).
+
+### WM_NCCALCSIZE
+
+A child window's `WM_NCCALCSIZE` answer (at creation, wParam FALSE, and from `SetWindowPos`, wParam
+TRUE) now decides its client area: USER keeps the answered insets until the next `WM_NCCALCSIZE`, and
+`GetClientRect`, client origins (painting, `ClientToScreen`) and hit-testing follow them
+(Microsoft "WM_NCCALCSIZE"; Wine 10.0 win32u `calc_ncsize`). A style change alone does not move the
+client area, as on Windows, where frame changes take `SetWindowPos(SWP_FRAMECHANGED)`: Wine comctl32's
+up-down control drops `WS_BORDER` in `WM_CREATE` and its client rectangle keeps the border (Wine
+`updown.c` test_updown_create, "Expected zero height"); USER's own frame changes (scroll bars) go
+through `SWP_FRAMECHANGED`. Top-level windows keep the style geometry: their frame, caption and
+surface belong to the desktop process (a custom top-level frame needs the desktop to draw no frame;
+not done here). Regression: dialogs mode `nonclient` (custom insets at creation and after a resize,
+hit-testing, and 40 top-level windows in one process).
+
+### SetWindowPos erase order
+
+Not changed, with the reason. Wine 10.0 `win32u/window.c set_window_pos` (written against the
+Windows-recorded sequences in `dlls/user32/tests/msg.c`) sends `WM_ERASEBKGND` through `erase_now`
+**before** `WM_WINDOWPOSCHANGED`: to the parent of a moved or hidden child, and to a newly shown
+window; CiukiOS USER does the same. Deferring it to `BeginPaint` would differ from both. The remaining
+pager/tab/header sequence differences come from which window has an erase pending (a pager with
+`SWP_FRAMECHANGED` is invalidated with erase), not from the order; they remain open.
+
+### Window scroll bars (riched20 editor stack overflow)
+
+The editor unit died with SIGSEGV in `test_EM_SETRECT` (`MoveWindow(hwnd, 0, 0, 0, 30, FALSE)` on a
+`WS_POPUP|WS_HSCROLL|WS_VSCROLL` rich edit). A core dump showed 114,000 frames of
+`ShowScrollBar -> SetWindowPos -> WM_WINDOWPOSCHANGED -> riched20 -> ShowScrollBar`, the bars
+toggling vertical on, horizontal on, vertical off. Two USER rules differed from Wine 10.0, and both
+are now copied from it:
+
+- `dlls/win32u/defwnd.c handle_nc_calc_size`: a scroll bar takes room only when it fits in what the
+  frame and menu leave (vertical: width at least `SM_CXVSCROLL`; horizontal: height above
+  `SM_CYHSCROLL`). USER deducted it always, so toggling the vertical bar of a 0-pixel-wide window
+  reported a client-size change that did not exist (no `SWP_NOCLIENTSIZE`), and riched20, which
+  ignores `WM_WINDOWPOSCHANGED` only with that flag, updated its bars again
+  (`sdk/win32/user32/classic.c u32_nonclient_size`, used by `DefWindowProc(WM_NCCALCSIZE)`, client
+  rectangles, hit-testing and bar painting).
+- `dlls/win32u/scroll.c set_scroll_info`: `SetScrollInfo` shows or hides a window bar only when the
+  call changed the page, position or range (`SA_SSI_REFRESH`), never shows one on a page-only call,
+  and with `SIF_DISABLENOSCROLL` disables instead of hiding without showing a hidden bar. USER
+  re-applied visibility on every `SIF_RANGE`/`SIF_PAGE` call, undoing the program's own
+  `ShowScrollBar`.
+- A standard scroll bar's range starts at 0..100 (Microsoft Learn, GetScrollRange; Wine
+  `get_scroll_info_ptr` defaults).
+
+Regression: dialogs mode `scrollbars` (fails on the old `u32_nonclient` at the fit check and on the
+old `SetScrollInfo` at the unchanged-values check). Result: the editor unit runs to its summary
+(10,681 tests, 19 failures; it crashed before).
+
+### OLE system registration (richole Copy E_NOINTERFACE)
+
+`ITextRange::Copy` returned `E_NOINTERFACE`: Wine's `OleSetClipboard` marshals the data object
+(`dlls/ole32/clipboard.c set_src_dataobject`, `CoMarshalInterface(..., IID_IDataObject, ...,
+MSHCTX_LOCAL, ...)`), and standard marshalling needs `HKCR\Interface\{IID}\ProxyStubClsid32`. The
+default registry had no OLE proxy/stub registration at all: Windows 98 Setup writes it, and on Wine
+`ole32`/`oleaut32` `DllRegisterServer` write it from their embedded `WINE_REGISTRY` resources. The
+class is "the OLE system DLLs' own registration is missing", so the fix generates all of it:
+`scripts/win32/wsh_registration.py render_ole` translates the `WINE_REGISTRY` resources of the
+pinned `ole32.dll`, `oleaut32.dll` and `riched20.dll` (the closed grammar the WSH table already uses)
+into `apps/w32srv/ole_defaults.inc` (473 rows: `PSFactoryBuffer`, `PSDispatch`/`PSOAInterface`,
+every proxied interface, the OLE Automation and TOM type libraries), installed once per hive as the
+`Software\CiukiOS\Components\OLE` component, like WSH. The round-2 hand-written TOM rows are replaced
+by the generated ones. Not included: `shell32.dll` (its script also writes HKLM, outside the closed
+grammar) and the DLLs whose resource directory the parser rejects (advpack, combase, coml2, shcore);
+none of them is needed by Windows 98 programs' marshalling. Regressions: registry `lifecycle` mode
+`ole_component` (IDataObject, PSFactoryBuffer server, IDispatch, TOM rows) and
+`test_ole_registration_table_matches_the_pinned_dlls` (the table regenerates exactly).
+
+### Delayed clipboard rendering on H1, and text blocks
+
+After the registration, `OleSetClipboard` promised its formats (`SetClipboardData(cf, NULL)`) and the
+read returned nothing. The image's desktop answers a GET of a promised format with a RENDER event to
+the owner and repeats the GET after the owner's `RENDERED` put (`apps/desktop/clipboard.c`). The H1
+service now does the same for an owner in the calling process (`clip_service.c` answers 11 with the
+RENDER event; `h1_game.c` delivers it, keeps the GET pending and repeats it after the put); a repeat
+that still finds the format promised gets the EAGAIN reply (the H1 form of the render deadline).
+That exposed a USER defect: `SetClipboardData` sent the whole `GlobalSize` of a text block, and the
+store requires the terminator to be the last character, so a block larger than its string with a
+non-zero tail (GlobalAlloc rounds up and leaves the tail undefined) failed with error 87. Text
+formats are now sent up to their terminator, as Windows readers take them
+(`sdk/win32/user32/clipboard.c`). Regression: the H1 UI fixture's delayed-render owner renders
+`"Later\0xx"` into an 8-byte block. Result: `richole` 181,430 tests, 0 failures (it crashed before).
+
+### Desktop host tests at 48 slots
+
+The desktop test fake had 128 descriptors and its full-table helpers numbered channels `40+i` and
+surfaces `60+i` (footprint: `20+i`, `60+i`), which collide once a table has more than 20 slots. The
+fake now has 256 descriptors and gives slot `i` the channel `FAKE_SLOT_CHANNEL(i)` (128+i) and the
+surface `FAKE_SLOT_SURFACE(i)` (192+i), checked against the 64-slot ceiling
+(`tests/host/desktop/fake.h`). Desktop structures in the compositor-rows test are static (1.6 MiB
+each at 48 slots), and the compositor's present mask and the launcher's prepared/owned masks are
+64-bit (a 32-bit shift by a slot index above 31 was undefined).
+
+### CP_UTF8
+
+`EM_SETTEXTEX`/`EM_STREAMIN` with a UTF-8 BOM returned 0: kernel32 refused code page 65001.
+Windows 98 converts `CP_UTF8` in `MultiByteToWideChar`/`WideCharToMultiByte` (Microsoft Learn,
+MultiByteToWideChar). The conversion is copied from Wine 10.0 (`dlls/ntdll/locale_private.h`
+`decode_utf8_char`, `utf8_mbstowcs`, `utf8_wcstombs`; `dlls/kernelbase/locale.c` `mbstowcs_utf8`,
+`wcstombs_utf8`): U+FFFD for invalid input, error 1113 with `MB_ERR_INVALID_CHARS` /
+`WC_ERR_INVALID_CHARS`, surrogate pairs, error 122 for a short buffer; `IsValidCodePage(65001)` and
+`GetCPInfo(65001)` (MaxCharSize 4) answer as Wine. CP_UTF7 is not added. Regression:
+`tests/host/win32/kernel32_runtime.c` (BOM, 2/3/4-byte sequences, invalid byte, buffer checks).
+
+### Changed expectation in an existing test
+
+`test_list_combo_and_scroll_bars` expected `SetScrollInfo(SIF_DISABLENOSCROLL)` with an unneeded
+range to show a hidden window bar. Wine 10.0 `set_scroll_info` and ReactOS
+`win32ss/user/ntuser/scrollbar.c co_IntSetScrollInfo` both only disable the bar
+(`new_flags = ESB_DISABLE_BOTH`) and show nothing; the test now checks that a hidden bar stays hidden
+and that a shown bar stays shown.
+
+## Round 3 results
+
+| Check | Result |
+| --- | --- |
+| Strict 31-unit gate (`test_w32a_controls`) | 109 counted failures, no crashing unit (round 2: 113 and 2 crashing units, `editor`, `richole`). 12 units pass: button, edit, header, imagelist, ipaddress, listbox, progress, static, trackbar, finddlg, filedlg, richole. Counted: animate 3, combo 9, datetime 1, listview 5, misc 1, monthcal 6, pager 19, propsheet 3, rebar 21, status 4, tab 14, toolbar 3, tooltips 4, treeview 5, updown 2, fontdlg 1, printdlg 3, editor 4, txtsrv 1. |
+| riched20 `editor` | 10,681 tests, 4 failures (was SIGSEGV). |
+| riched20 `richole` | 181,430 tests, 0 failures (was an access violation after Copy failed). |
+| Host suites | PASS: dialogs 32, user32 + kernel32 27, registry 23, installers + GDI/printing 105 (8 skipped), installer UI and file dialog gates, desktop 76 (4 skipped). |

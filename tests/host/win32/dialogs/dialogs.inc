@@ -727,6 +727,392 @@ static BOOL notified(UINT id, UINT code) {
       return 1;
   return 0;
 }
+/* fx-bc-w32q: CBN_EDITCHANGE/CBN_EDITUPDATE and EN_CHANGE report user
+ * actions. Programmatic text (WM_SETTEXT on a multiline edit or on a
+ * combo's edit, the combo's own CB_SETCURSEL synchronisation) notifies
+ * nothing: Microsoft EN_CHANGE/CBN_EDITCHANGE remarks; Wine 10.0
+ * edit.c EDIT_WM_SetText, combo.c CBUpdateEdit/CBF_NOEDITNOTIFY. The
+ * parent reacts as Wine COMDLG32's ChooseFont does (CFn_WMCommand): an
+ * exact match typed in the edit selects the list entry with CB_SETCURSEL.
+ * Before the fix this reentered CBN_EDITCHANGE without bound (an 8 MiB
+ * stack overflow in the Font dialog); the guard bounds the old failure. */
+static UINT combo_edit_changes, combo_edit_updates, combo_edit_depth,
+    combo_edit_max_depth;
+static LRESULT W32API combo_edit_parent(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_COMMAND && (wp & 0xffff) == 41 && (wp >> 16) == 6)
+    combo_edit_updates++;
+  if (m == WM_COMMAND && (wp & 0xffff) == 41 && (wp >> 16) == CBN_EDITCHANGE) {
+    combo_edit_changes++;
+    if (++combo_edit_depth > combo_edit_max_depth)
+      combo_edit_max_depth = combo_edit_depth;
+    if (combo_edit_depth < 8) {
+      char typed[64], item[64];
+      GetWindowTextA((HWND)lp, typed, sizeof(typed));
+      LRESULT at = SendMessageA((HWND)lp, CB_FINDSTRING, (WPARAM)-1, (LPARAM)typed);
+      if (at != CB_ERR) {
+        SendMessageA((HWND)lp, CB_GETLBTEXT, (WPARAM)at, (LPARAM)item);
+        if (!strcmp(item, typed)) {
+          SendMessageA((HWND)lp, CB_SETCURSEL, (WPARAM)at, 0);
+          SendMessageA((HWND)lp, CB_SETEDITSEL, 0, -1);
+        }
+      }
+    }
+    combo_edit_depth--;
+    return 0;
+  }
+  if (m == WM_COMMAND && (wp & 0xffff) == 42 && (wp >> 16) == EN_CHANGE)
+    edit_changes++;
+  return DefWindowProcA(h, m, wp, lp);
+}
+static void test_programmatic_edit_notifications(void) {
+  WNDCLASSA c = {.lpfnWndProc = combo_edit_parent,
+                 .hbrBackground = (HBRUSH)(uintptr_t)(COLOR_BTNFACE + 1),
+                 .lpszClassName = "Combo Edit Parent"};
+  CHECK(RegisterClassA(&c));
+  HWND parent = CreateWindowExA(0, "Combo Edit Parent", "Font", WS_CAPTION | WS_VISIBLE,
+                                20, 40, 400, 300, 0, 0, FIXTURE, 0);
+  CHECK(parent);
+  for (int pass = 0; pass < 2; pass++) {
+    DWORD style = pass ? CBS_SIMPLE : CBS_DROPDOWN;
+    HWND combo = CreateWindowExA(0, "COMBOBOX", "", WS_CHILD | WS_VISIBLE | style,
+                                 8, 8, 160, 120, parent, (HANDLE)41, FIXTURE, 0);
+    CHECK(combo && GetDlgItem(combo, 1001));
+    SendMessageA(combo, CB_ADDSTRING, 0, (LPARAM)"Arial");
+    SendMessageA(combo, CB_ADDSTRING, 0, (LPARAM)"Courier");
+    combo_edit_changes = combo_edit_updates = combo_edit_max_depth = 0;
+    CHECK(SendMessageA(combo, CB_SETCURSEL, 1, 0) == 1);
+    CHECK(SendMessageA(combo, CB_SELECTSTRING, (WPARAM)-1, (LPARAM)"Ari") == 0);
+    CHECK(SetWindowTextA(combo, "Courier"));
+    CHECK(SetWindowTextA(GetDlgItem(combo, 1001), "Arial"));
+    SendMessageA(combo, CB_RESETCONTENT, 0, 0);
+    CHECK(combo_edit_changes == 0 && combo_edit_updates == 0);
+    SendMessageA(combo, CB_ADDSTRING, 0, (LPARAM)"Arial");
+    SendMessageA(combo, CB_ADDSTRING, 0, (LPARAM)"Courier");
+    SetWindowTextA(combo, "");
+    /* Typing is a user action: one notification per character, including
+     * the final one whose exact match makes the parent select the item. */
+    HWND edit = GetDlgItem(combo, 1001);
+    SetFocus(edit);
+    type(edit, "Arial");
+    char text[64];
+    GetWindowTextA(combo, text, sizeof(text));
+    CHECK(combo_edit_changes == 5 && combo_edit_updates == 5);
+    CHECK(combo_edit_max_depth == 1);
+    CHECK(SendMessageA(combo, CB_GETCURSEL, 0, 0) == 0 && !strcmp(text, "Arial"));
+    DestroyWindow(combo);
+  }
+  /* WM_SETTEXT: single-line edits notify; multiline edits do not. */
+  HWND single = CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                8, 140, 160, 21, parent, (HANDLE)42, FIXTURE, 0);
+  edit_changes = 0;
+  CHECK(SetWindowTextA(single, "one line") && edit_changes == 1);
+  DestroyWindow(single);
+  HWND multi = CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_VISIBLE | ES_MULTILINE,
+                               8, 170, 160, 60, parent, (HANDLE)42, FIXTURE, 0);
+  edit_changes = 0;
+  CHECK(SetWindowTextA(multi, "first\r\nsecond") && edit_changes == 0);
+  SetFocus(multi);
+  type(multi, "x");
+  CHECK(edit_changes == 1);
+  DestroyWindow(multi);
+  DestroyWindow(parent);
+}
+/* fx-bc-w32q: GetComboBoxInfo (Windows 98 USER; Wine 10.0 user32
+ * combo.c COMBO_GetComboBoxInfo), which Wine COMCTL32 ComboBoxEx uses to
+ * reach its combo box parts. */
+typedef struct {
+  DWORD cbSize;
+  RECT rcItem, rcButton;
+  DWORD stateButton;
+  HWND hwndCombo, hwndItem, hwndList;
+} test_comboboxinfo;
+BOOL W32API GetComboBoxInfo(HWND, test_comboboxinfo *);
+DWORD W32API GetListBoxInfo(HWND);
+UINT W32API RealGetWindowClassA(HWND, char *, UINT);
+HANDLE W32API SetWindowsHookA(int, HOOKPROC);
+BOOL W32API UnhookWindowsHook(int, HOOKPROC);
+int W32API DdeCmpStringHandles(uintptr_t, uintptr_t);
+/* DdeInitializeA, DdeCreateStringHandleA and DdeUninitialize are declared
+ * by the production USER replay this harness includes (user32_test.c). */
+static void *W32API cmp_dde_callback(UINT a, UINT b, void *c, uintptr_t d, uintptr_t e,
+                                     void *f, uintptr_t g, uintptr_t h) {
+  (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h;
+  return 0;
+}
+static unsigned old_hook_creates;
+static LRESULT W32API old_cbt_hook(int code, WPARAM wp, LPARAM lp) {
+  (void)wp; (void)lp;
+  if (code == 3 /* HCBT_CREATEWND */)
+    old_hook_creates++;
+  return 0;
+}
+static void test_combo_box_info(void) {
+  WNDCLASSA c = {.lpfnWndProc = DefWindowProcA,
+                 .hbrBackground = (HBRUSH)(uintptr_t)(COLOR_BTNFACE + 1),
+                 .lpszClassName = "Combo Info Parent"};
+  CHECK(RegisterClassA(&c));
+  HWND parent = CreateWindowExA(0, "Combo Info Parent", "Info", WS_CAPTION | WS_VISIBLE,
+                                20, 40, 400, 300, 0, 0, FIXTURE, 0);
+  HWND drop = CreateWindowExA(0, "COMBOBOX", "", WS_CHILD | WS_VISIBLE | CBS_DROPDOWN,
+                              8, 8, 160, 120, parent, (HANDLE)51, FIXTURE, 0);
+  HWND simple = CreateWindowExA(0, "COMBOBOX", "", WS_CHILD | WS_VISIBLE | CBS_SIMPLE,
+                                180, 8, 160, 120, parent, (HANDLE)52, FIXTURE, 0);
+  HWND list = CreateWindowExA(0, "COMBOBOX", "", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST,
+                              8, 150, 160, 120, parent, (HANDLE)53, FIXTURE, 0);
+  CHECK(parent && drop && simple && list);
+  SendMessageA(drop, CB_ADDSTRING, 0, (LPARAM)"one");
+  test_comboboxinfo info = {.cbSize = sizeof(info)};
+  CHECK(GetComboBoxInfo(drop, &info));
+  RECT client;
+  GetClientRect(drop, &client);
+  CHECK(info.hwndCombo == drop && info.hwndItem == GetDlgItem(drop, 1001));
+  CHECK(info.rcButton.right <= client.right && info.rcButton.left > info.rcItem.left &&
+        info.rcItem.right <= info.rcButton.left && info.stateButton == 0 && !info.hwndList);
+  SendMessageA(drop, CB_SHOWDROPDOWN, 1, 0);
+  CHECK(GetComboBoxInfo(drop, &info) && info.hwndList && info.stateButton == 0x0008u);
+  SendMessageA(drop, CB_SHOWDROPDOWN, 0, 0);
+  CHECK(GetComboBoxInfo(simple, &info) && info.stateButton == 0x8000u &&
+        info.hwndItem && IsRectEmpty(&info.rcButton));
+  CHECK(GetComboBoxInfo(list, &info) && !info.hwndItem && info.hwndCombo == list);
+  info.cbSize = 0;
+  SetLastError(0);
+  CHECK(!GetComboBoxInfo(list, &info) && GetLastError() == 87);
+  info.cbSize = sizeof(info);
+  CHECK(!GetComboBoxInfo(parent, &info));
+  /* The other Windows 98 USER exports the upstream conformance programs
+   * import: GetListBoxInfo, RealGetWindowClassA, the Windows 3.x hook calls
+   * and DdeCmpStringHandles. */
+  HWND box = CreateWindowExA(0, "LISTBOX", "", WS_CHILD | WS_VISIBLE, 180, 150, 120, 100,
+                             parent, (HANDLE)54, FIXTURE, 0);
+  CHECK(box);
+  int item = (int)SendMessageA(box, LB_GETITEMHEIGHT, 0, 0);
+  RECT inside;
+  GetClientRect(box, &inside);
+  CHECK(item > 0 && GetListBoxInfo(box) == (DWORD)(inside.bottom / item) && !GetListBoxInfo(parent));
+  char name[32];
+  CHECK(RealGetWindowClassA(drop, name, sizeof(name)) == 8 && !strcmp(name, "ComboBox"));
+  HANDLE hook = SetWindowsHookA(5 /* WH_CBT */, old_cbt_hook);
+  CHECK(hook != NULL);
+  HWND hooked = CreateWindowExA(0, "BUTTON", "hooked", WS_CHILD, 0, 0, 10, 10, parent, 0, FIXTURE, 0);
+  CHECK(hooked && old_hook_creates == 1);
+  CHECK(UnhookWindowsHook(5, old_cbt_hook) && !UnhookWindowsHook(5, old_cbt_hook));
+  DestroyWindow(hooked);
+  hooked = CreateWindowExA(0, "BUTTON", "unhooked", WS_CHILD, 0, 0, 10, 10, parent, 0, FIXTURE, 0);
+  CHECK(hooked && old_hook_creates == 1);
+  DWORD dde = 0;
+  CHECK(DdeInitializeA(&dde, cmp_dde_callback, 0x10 /* APPCMD_CLIENTONLY */, 0) == 0);
+  uintptr_t alpha = DdeCreateStringHandleA(dde, "Alpha", 0), beta = DdeCreateStringHandleA(dde, "beta", 0);
+  CHECK(alpha && beta && DdeCmpStringHandles(alpha, beta) == -1 &&
+        DdeCmpStringHandles(beta, alpha) == 1 && DdeCmpStringHandles(alpha, alpha) == 0 &&
+        DdeCmpStringHandles(0, alpha) == -1 && DdeCmpStringHandles(alpha, 0) == 1);
+  CHECK(DdeUninitialize(dde));
+  DestroyWindow(parent);
+}
+/* fx-bc-w32q round 2: Windows 98 synthesized input (keybd_event,
+ * SendInput), WinEvents (SetWinEventHook/UnhookWinEvent and the events USER
+ * raises) and GetMenuBarInfo. */
+void W32API keybd_event(uint8_t, uint8_t, DWORD, uintptr_t);
+UINT W32API SendInput(UINT, const void *, int);
+typedef void(W32API *test_wineventproc)(HANDLE, DWORD, HWND, LONG, LONG, DWORD, DWORD);
+HANDLE W32API SetWinEventHook(DWORD, DWORD, HINSTANCE, test_wineventproc, DWORD, DWORD, DWORD);
+BOOL W32API UnhookWinEvent(HANDLE);
+typedef struct { DWORD cbSize; RECT rcBar; HMENU hMenu; HWND hwndMenu; DWORD flags; } test_menubarinfo;
+BOOL W32API GetMenuBarInfo(HWND, LONG, LONG, test_menubarinfo *);
+static DWORD win_events[64], win_event_count;
+static HWND win_event_window[64];
+static void W32API record_win_event(HANDLE hook, DWORD event, HWND h, LONG object, LONG child,
+                                    DWORD thread, DWORD time) {
+  (void)hook; (void)object; (void)child; (void)thread; (void)time;
+  if (win_event_count < 64) {
+    win_event_window[win_event_count] = h;
+    win_events[win_event_count++] = event;
+  }
+}
+static BOOL saw_win_event(DWORD event, HWND h) {
+  for (DWORD i = 0; i < win_event_count; i++)
+    if (win_events[i] == event && win_event_window[i] == h)
+      return 1;
+  return 0;
+}
+static void drain_input(void) {
+  MSG msg;
+  while (PeekMessageA(&msg, 0, 0, 0, PM_REMOVE)) {
+    TranslateMessage(&msg);
+    DispatchMessageA(&msg);
+  }
+}
+static void test_win98_input_and_events(void) {
+  WNDCLASSA c = {.lpfnWndProc = DefWindowProcA,
+                 .hbrBackground = (HBRUSH)(uintptr_t)(COLOR_BTNFACE + 1),
+                 .lpszClassName = "Input Parent"};
+  CHECK(RegisterClassA(&c));
+  HANDLE hook = SetWinEventHook(1, 0x7fffffff, 0, record_win_event, 0, 0, 0);
+  CHECK(hook != NULL);
+  CHECK(!SetWinEventHook(10, 5, 0, record_win_event, 0, 0, 0) && GetLastError() == 1426);
+  HWND parent = CreateWindowExA(0, "Input Parent", "Input", WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                                20, 40, 400, 300, 0, 0, FIXTURE, 0);
+  CHECK(parent && saw_win_event(0x8000, parent));
+  HWND edit = CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_VISIBLE, 8, 8, 200, 22, parent,
+                              (HANDLE)61, FIXTURE, 0);
+  CHECK(edit && saw_win_event(0x8000, edit));
+  SetActiveWindow(parent);
+  SetFocus(edit);
+  CHECK(saw_win_event(0x8005, edit));
+  drain_input();
+  /* keybd_event: 'C' down/up (VK and scan code); SendInput: 'I' and a
+   * KEYEVENTF_UNICODE character. */
+  keybd_event('C', 0, 0, 0);
+  keybd_event('C', 0, 2 /* KEYUP */, 0);
+  uint8_t inputs[3 * 28] = {0};
+  w32_put32(inputs, 1); inputs[4] = 'I';
+  w32_put32(inputs + 28, 1); inputs[32] = 'I'; w32_put32(inputs + 36, 2);
+  w32_put32(inputs + 56, 1); w32_put16(inputs + 62, '!'); w32_put32(inputs + 64, 4 /* UNICODE */);
+  CHECK(SendInput(3, inputs, 28) == 3);
+  CHECK(SendInput(1, inputs, 24) == 0 && GetLastError() == 87);
+  drain_input();
+  char text[32];
+  GetWindowTextA(edit, text, sizeof(text));
+  CHECK(!strcmp(text, "ci!"));
+  win_event_count = 0;
+  CHECK(SetWindowTextA(parent, "Renamed") && saw_win_event(0x800C, parent));
+  CHECK(SetWindowPos(parent, 0, 30, 50, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) &&
+        saw_win_event(0x800B, parent));
+  /* GetMenuBarInfo on a menu bar. */
+  HMENU bar = CreateMenu();
+  CHECK(bar && AppendMenuA(bar, MF_STRING, 1, "&File") && AppendMenuA(bar, MF_STRING, 2, "&Edit"));
+  CHECK(SetMenu(parent, bar));
+  test_menubarinfo info = {.cbSize = sizeof(info)};
+  CHECK(GetMenuBarInfo(parent, -3, 0, &info) && info.hMenu == bar && !info.hwndMenu &&
+        info.rcBar.right > info.rcBar.left && info.rcBar.bottom > info.rcBar.top && !info.flags);
+  RECT whole = info.rcBar;
+  CHECK(GetMenuBarInfo(parent, -3, 2, &info) && info.rcBar.left >= whole.left &&
+        info.rcBar.right <= whole.right && info.rcBar.top >= whole.top);
+  CHECK(!GetMenuBarInfo(parent, -3, 3, &info) && GetLastError() == 87);
+  info.cbSize = 0;
+  CHECK(!GetMenuBarInfo(parent, -3, 0, &info) && GetLastError() == 87);
+  info.cbSize = sizeof(info);
+  CHECK(!GetMenuBarInfo(edit, -3, 0, &info));
+  win_event_count = 0;
+  CHECK(DestroyWindow(edit) && saw_win_event(0x8001, edit));
+  CHECK(UnhookWinEvent(hook) && !UnhookWinEvent(hook));
+  win_event_count = 0;
+  DestroyWindow(parent);
+  CHECK(win_event_count == 0);
+}
+/* fx-bc-w32q round 3: a child's WM_NCCALCSIZE decides its client area
+ * (Microsoft "WM_NCCALCSIZE"; Wine win32u calc_ncsize), and a process can
+ * have more than 16 top-level windows (DESK_CLIENT_SLOTS). */
+static LRESULT W32API custom_frame_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_NCCALCSIZE) {
+    RECT *r = wp ? &((NCCALCSIZE_PARAMS *)lp)->rgrc[0] : (RECT *)lp;
+    r->left += 3; r->top += 7; r->right -= 5; r->bottom -= 2;
+    return 0;
+  }
+  return DefWindowProcA(h, m, wp, lp);
+}
+static void test_custom_nonclient_and_window_count(void) {
+  WNDCLASSA c = {.lpfnWndProc = DefWindowProcA, .lpszClassName = "NC Parent",
+                 .hbrBackground = (HBRUSH)(uintptr_t)(COLOR_BTNFACE + 1)};
+  WNDCLASSA f = {.lpfnWndProc = custom_frame_proc, .lpszClassName = "Custom Frame"};
+  CHECK(RegisterClassA(&c) && RegisterClassA(&f));
+  HWND parent = CreateWindowExA(0, "NC Parent", "NC", WS_CAPTION | WS_VISIBLE, 20, 40, 400, 300, 0, 0, FIXTURE, 0);
+  HWND child = CreateWindowExA(0, "Custom Frame", "", WS_CHILD | WS_VISIBLE, 10, 20, 100, 50, parent, 0, FIXTURE, 0);
+  CHECK(parent && child);
+  RECT client, window;
+  CHECK(GetClientRect(child, &client) && client.right == 92 && client.bottom == 41);
+  POINT origin = {0, 0};
+  CHECK(ClientToScreen(child, &origin) && GetWindowRect(child, &window) &&
+        origin.x == window.left + 3 && origin.y == window.top + 7);
+  /* A resize asks again (wParam TRUE) and keeps the custom insets. */
+  CHECK(SetWindowPos(child, 0, 0, 0, 120, 60, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
+  CHECK(GetClientRect(child, &client) && client.right == 112 && client.bottom == 51);
+  CHECK(SendMessageA(child, WM_NCHITTEST, 0, (LPARAM)((uint16_t)(window.left + 1) | ((uint32_t)(uint16_t)(window.top + 1) << 16))) != HTCLIENT);
+  CHECK(SendMessageA(child, WM_NCHITTEST, 0, (LPARAM)((uint16_t)(origin.x + 2) | ((uint32_t)(uint16_t)(origin.y + 2) << 16))) == HTCLIENT);
+  DestroyWindow(parent);
+  HWND tops[40];
+  UINT made = 0;
+  for (; made < 40; made++)
+    if (!(tops[made] = CreateWindowExA(0, "NC Parent", "top", WS_POPUP, 0, 0, 20, 20, 0, 0, FIXTURE, 0)))
+      break;
+  CHECK(made == 40);
+  for (UINT i = 0; i < made; i++)
+    DestroyWindow(tops[i]);
+}
+/* fx-bc-w32q round 3: window scroll bars as Wine 10.0 (dlls/win32u/scroll.c
+ * set_scroll_info, dlls/win32u/defwnd.c handle_nc_calc_size). A scroll bar
+ * takes client room only when it fits; SetScrollInfo shows or hides a bar
+ * only when the call changed its values, and a page-only change never shows
+ * one. A riched20 window 0 pixels wide recursed until its stack overflowed
+ * on the old rules (Wine riched20 editor test, MoveWindow to 0 x 30). */
+static UINT scroll_size_changes, scroll_noclient;
+static LRESULT W32API scroll_frame_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_WINDOWPOSCHANGED) {
+    scroll_size_changes++;
+    if (((WINDOWPOS *)lp)->flags & 0x0800u /* SWP_NOCLIENTSIZE */)
+      scroll_noclient++;
+  }
+  return DefWindowProcA(h, m, wp, lp);
+}
+static void test_scroll_bar_rules(void) {
+  WNDCLASSA c = {.lpfnWndProc = scroll_frame_proc, .lpszClassName = "Scroll Rules"};
+  CHECK(RegisterClassA(&c));
+  int cx = GetSystemMetrics(2 /* SM_CXVSCROLL */), cy = GetSystemMetrics(3 /* SM_CYHSCROLL */);
+  /* 1. Narrower than the vertical bar: only the horizontal bar takes room. */
+  HWND narrow = CreateWindowExA(0, "Scroll Rules", "", WS_POPUP | WS_VSCROLL | WS_HSCROLL, 0, 0,
+                                cx - 6, 30, 0, 0, FIXTURE, 0);
+  CHECK(narrow);
+  RECT r;
+  CHECK(GetClientRect(narrow, &r) && r.right == cx - 6 && r.bottom == 30 - cy);
+  /* Hiding the vertical bar there changes no client size: SWP_NOCLIENTSIZE. */
+  scroll_size_changes = scroll_noclient = 0;
+  CHECK(ShowScrollBar(narrow, SB_VERT, 0));
+  CHECK(scroll_size_changes == 1 && scroll_noclient == 1);
+  CHECK(!(GetWindowLongA(narrow, GWL_STYLE) & WS_VSCROLL));
+  /* Too short for the horizontal bar (height not above SM_CYHSCROLL). */
+  CHECK(MoveWindow(narrow, 0, 0, 100, cy, 0));
+  CHECK(GetClientRect(narrow, &r) && r.right == 100 && r.bottom == cy);
+  DestroyWindow(narrow);
+  /* 2. SetScrollInfo with unchanged values keeps what ShowScrollBar chose. */
+  HWND w = CreateWindowExA(0, "Scroll Rules", "", WS_POPUP, 0, 0, 200, 120, 0, 0, FIXTURE, 0);
+  CHECK(w);
+  /* A standard scroll bar's default range is 0 through 100 (GetScrollRange). */
+  int low = -1, high = -1;
+  CHECK(GetScrollRange(w, SB_HORZ, &low, &high) && low == 0 && high == 100);
+  SCROLLINFO si = {.cbSize = sizeof(si), .fMask = SIF_RANGE | SIF_PAGE, .nMin = 0, .nMax = 99, .nPage = 10};
+  SetScrollInfo(w, SB_VERT, &si, 0);
+  CHECK(GetWindowLongA(w, GWL_STYLE) & WS_VSCROLL);
+  CHECK(ShowScrollBar(w, SB_VERT, 0) && !(GetWindowLongA(w, GWL_STYLE) & WS_VSCROLL));
+  scroll_size_changes = 0;
+  SetScrollInfo(w, SB_VERT, &si, 0);
+  CHECK(!(GetWindowLongA(w, GWL_STYLE) & WS_VSCROLL) && !scroll_size_changes);
+  /* A page-only change never shows the bar. */
+  si.fMask = SIF_PAGE;
+  si.nPage = 20;
+  SetScrollInfo(w, SB_VERT, &si, 0);
+  CHECK(!(GetWindowLongA(w, GWL_STYLE) & WS_VSCROLL));
+  /* A changed range does. */
+  si.fMask = SIF_RANGE;
+  si.nMax = 199;
+  SetScrollInfo(w, SB_VERT, &si, 0);
+  CHECK(GetWindowLongA(w, GWL_STYLE) & WS_VSCROLL);
+  /* Unchanged values do not hide a bar the program showed (a page larger
+   * than the range is stored clamped, so it would count as a change). */
+  si.fMask = SIF_RANGE | SIF_PAGE;
+  si.nMax = 5;
+  si.nPage = 6;
+  SetScrollInfo(w, SB_VERT, &si, 0);
+  CHECK(!(GetWindowLongA(w, GWL_STYLE) & WS_VSCROLL));
+  CHECK(ShowScrollBar(w, SB_VERT, 1) && (GetWindowLongA(w, GWL_STYLE) & WS_VSCROLL));
+  SetScrollInfo(w, SB_VERT, &si, 0);
+  CHECK(GetWindowLongA(w, GWL_STYLE) & WS_VSCROLL);
+  /* SIF_DISABLENOSCROLL disables instead of hiding and never shows. */
+  CHECK(ShowScrollBar(w, SB_HORZ, 0));
+  si.fMask = SIF_RANGE | SIF_PAGE | SIF_DISABLENOSCROLL;
+  si.nMax = 3;
+  SetScrollInfo(w, SB_HORZ, &si, 0);
+  CHECK(!(GetWindowLongA(w, GWL_STYLE) & WS_HSCROLL));
+  DestroyWindow(w);
+}
 static void test_lists(void) {
   WNDCLASSA c = {.lpfnWndProc = list_parent,
                  .hbrBackground = (HBRUSH)(uintptr_t)(COLOR_BTNFACE + 1),
@@ -966,6 +1352,12 @@ static void test_lists(void) {
   SetScrollInfo(parent, SB_VERT, &window, 1);
   CHECK(!(GetWindowLongA(parent, GWL_STYLE) & WS_VSCROLL));
   window.fMask |= SIF_DISABLENOSCROLL;
+  SetScrollInfo(parent, SB_VERT, &window, 1);
+  /* fx-bc-w32q round 3: SIF_DISABLENOSCROLL disables an unneeded bar and
+   * never shows a hidden one (Wine 10.0 win32u/scroll.c set_scroll_info;
+   * ReactOS ntuser/scrollbar.c co_IntSetScrollInfo); a shown bar stays. */
+  CHECK(!(GetWindowLongA(parent, GWL_STYLE) & WS_VSCROLL));
+  CHECK(ShowScrollBar(parent, SB_VERT, 1));
   SetScrollInfo(parent, SB_VERT, &window, 1);
   CHECK(GetWindowLongA(parent, GWL_STYLE) & WS_VSCROLL);
   CHECK(EnableScrollBar(parent, SB_VERT, ESB_DISABLE_BOTH));

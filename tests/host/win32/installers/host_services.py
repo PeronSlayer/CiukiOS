@@ -36,6 +36,7 @@ OBJECT, WAIT = 0x100, 0x101
 
 # fx-hlrun: the Liberation faces gdi32 loads as its system fonts.
 FONTS = ROOT / 'assets/fonts/liberation'
+FALLBACK_FONTS = ROOT / 'assets/fonts/fallback'
 
 
 def build_bridge(out, fonts=False):
@@ -46,7 +47,8 @@ def build_bridge(out, fonts=False):
     out.mkdir(parents=True, exist_ok=True)
     sources = [ROOT / 'apps/w32srv' / (n + '.c') for n in
                ('registry', 'storage', 'directory', 'defaults', 'posix_io', 'progman', 'restart', 'shell_fs')]
-    sources += [ROOT / 'apps/desktop/installer_registry.c', ROOT / 'apps/desktop/protocol.c', HERE / 'service_bridge.c']
+    sources += [ROOT / 'apps/desktop/installer_registry.c', ROOT / 'apps/desktop/protocol.c', HERE / 'service_bridge.c',
+                ROOT / 'apps/libdeskui/clipstore.c', HERE / 'clip_service.c']   # fx-bc-w32q: the desktop clipboard store
     flags = ['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
              '-I' + str(ROOT / 'sdk/win32/include'), '-I' + str(ROOT / 'src/kernel/include')]
     extra, link = [], []
@@ -86,6 +88,8 @@ class Registry:
             'probe_publish': (C.c_uint32, [C.c_void_p, C.c_uint32]),
             'snapshot': (C.c_uint32, [C.c_void_p, C.c_void_p, C.c_uint32]),
             'fault': (None, [C.c_void_p, C.c_uint32]),
+            'clip': (C.c_uint32, [C.c_void_p, C.c_uint32, C.c_void_p, C.c_uint32,
+                                 C.c_void_p, C.c_uint32, C.POINTER(C.c_uint32)]),
         }
         for name, (result, args) in signatures.items():
             function = getattr(self.lib, 'installer_service_' + name)
@@ -96,6 +100,15 @@ class Registry:
         self.ctx = self._create(os.fsencode(root))
         if not self.ctx:
             raise RuntimeError('w32srv fixture initialization failed')
+
+    def clip(self, pid, raw, cap):
+        """fx-bc-w32q: one desktop clipboard request (service_bridge.c installer_service_clip)."""
+        if not 0 <= cap <= LIMIT or len(raw) > LIMIT:
+            return 87, b''
+        with self.lock:
+            out, used = C.create_string_buffer(max(cap, 1)), C.c_uint32()
+            error = self._clip(self.ctx, pid, raw, len(raw), out, cap, C.byref(used))
+            return error, out.raw[:used.value]
 
     def exchange(self, pid, raw, cap):
         if not 0 <= cap <= LIMIT or len(raw) > LIMIT:
@@ -263,11 +276,17 @@ class Services:
             # in C:\WINDOWS\FONTS for gdi32 (a library built with
             # build_bridge(fonts=True) rasterises them from FONTS).
             (self.root / 'C/WINDOWS/FONTS').mkdir(parents=True, exist_ok=True)
-            for face in FONTS.glob('*.ttf'):
-                target = self.root / 'C/WINDOWS/FONTS' / face.name
-                if not target.is_file():
-                    shutil.copyfile(face, target)
-            os.environ['CIUKI_H1_FONTS'] = str(FONTS)
+            # fx-bc-w32q round 3: the image's /System/fonts holds the Liberation
+            # faces and the pinned fallback faces (Wine's Symbol, the Wingdings
+            # replacement, DejaVu Sans; the image script stages both folders);
+            # H1 stages the same set.
+            system = self.root / 'System/fonts'
+            system.mkdir(parents=True, exist_ok=True)
+            for face in [*FONTS.glob('*.ttf'), *FALLBACK_FONTS.glob('*.ttf')]:
+                for target in (self.root / 'C/WINDOWS/FONTS' / face.name, system / face.name):
+                    if not target.is_file():
+                        shutil.copyfile(face, target)
+            os.environ['CIUKI_H1_FONTS'] = str(system)
         self.registry = Registry(library, self.root)
         self.sessions, self.children, self.failures, self.trace = [], [], [], []
         self.named = {}
@@ -730,6 +749,9 @@ class Session:
             return -22, b''
         if kind == 2:
             return self.service.registry.exchange(self.pid, raw, cap)
+        if kind == 5:  # fx-bc-w32q: desktop clipboard (h1_game.c DESK_V3_CLIPBOARD)
+            error, out = self.service.registry.clip(self.pid, raw, cap)
+            return (0 if not error else -int(error)), out
         if kind == 3:  # startup cwd, copied before any PE executes
             return 0, self.cwd.encode() + b'\0'
         if kind == 4:

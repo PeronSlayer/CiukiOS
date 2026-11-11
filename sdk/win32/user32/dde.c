@@ -174,6 +174,20 @@ BOOL W32API DdeFreeStringHandle(DWORD id, uintptr_t h) {
   strings[h - 0xc000u].refs--;
   return 1;
 }
+/* DdeCmpStringHandles (Microsoft; Wine 10.0 dlls/user32/dde_misc.c): a
+ * case-insensitive comparison of the two strings, -1/0/1; a zero handle
+ * sorts first. Windows 98 USER exports it. */
+int W32API DdeCmpStringHandles(uintptr_t a, uintptr_t b) {
+  U32_GUARD;
+  if (a == b)
+    return 0;
+  if (!a || !valid_string(a))
+    return -1;
+  if (!b || !valid_string(b))
+    return 1;
+  int r = u32_stricmp(strings[a - 0xc000u].text, strings[b - 0xc000u].text);
+  return r < 0 ? -1 : r > 0;
+}
 DWORD W32API DdeQueryStringA(DWORD id, uintptr_t h, char *out, DWORD cap,
                              int page) {
   U32_GUARD;

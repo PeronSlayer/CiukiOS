@@ -36,6 +36,7 @@ static int equal(const char *a, const char *b) {
 }
 static unsigned errors, checks, notices, findmsg, findflags, hooks;
 static HWND owner;
+static HICON icon;
 static const char *part;
 static void emit(const char *s) {
     DWORD done;
@@ -130,10 +131,13 @@ static void controls(void) {
     unsigned notify_before = notices;
     CHECK(SendMessageA(h, TVM_SELECTITEM, TVGN_CARET, (LPARAM)leaf));
     CHECK(notices > notify_before);
-    TVITEMA item = {0}; item.mask = TVIF_PARAM | TVIF_STATE; item.hItem = leaf;
+    /* Set only the state: TVIF_PARAM here would store this record's zero
+     * lParam (TVM_SETITEM applies every masked member). */
+    TVITEMA item = {0}; item.mask = TVIF_STATE; item.hItem = leaf;
     item.stateMask = TVIS_STATEIMAGEMASK; item.state = INDEXTOSTATEIMAGEMASK(2);
     CHECK(SendMessageA(h, TVM_SETITEMA, 0, (LPARAM)&item));
-    item.lParam = 0; CHECK(SendMessageA(h, TVM_GETITEMA, 0, (LPARAM)&item));
+    item.mask = TVIF_PARAM | TVIF_STATE; item.lParam = 0;
+    CHECK(SendMessageA(h, TVM_GETITEMA, 0, (LPARAM)&item));
     CHECK(item.lParam == 43 && (item.state & TVIS_STATEIMAGEMASK) == INDEXTOSTATEIMAGEMASK(2));
     DestroyWindow(h);
     h = control(WC_LISTVIEWA, LVS_REPORT | LVS_SINGLESEL, 17);
@@ -189,6 +193,12 @@ static void controls(void) {
     CHECK(SendMessageA(h, TB_ADDBUTTONSA, 1, (LPARAM)&button));
     CHECK(SendMessageA(h, TB_BUTTONCOUNT, 0, 0) == 1);
     CHECK(SendMessageA(h, TB_ENABLEBUTTON, 501, FALSE)); CHECK(!SendMessageA(h, TB_ISBUTTONENABLED, 501, 0));
+    /* fx-bc-w32q: the standard toolbar images are COMCTL32's own 32-bit
+     * BITMAPV4HEADER bitfield resources, loaded through USER LoadImage. */
+    TBADDBITMAP standard = {HINST_COMMCTRL, IDB_STD_SMALL_COLOR};
+    CHECK(SendMessageA(h, TB_ADDBITMAP, 0, (LPARAM)&standard) == 0);
+    HIMAGELIST strip = (HIMAGELIST)SendMessageA(h, TB_GETIMAGELIST, 0, 0);
+    CHECK(strip != NULL && ImageList_GetImageCount(strip) == 15);
     DestroyWindow(h);
     h = control(WC_HEADERA, HDS_BUTTONS, 26);
     HDITEMA header = {0}; header.mask = HDI_TEXT | HDI_WIDTH; header.pszText = "Size"; header.cxy = 80;
@@ -228,6 +238,19 @@ static void controls(void) {
     HIMAGELIST images = ImageList_Create(16, 16, ILC_COLOR32 | ILC_MASK, 1, 1);
     CHECK(images != NULL && ImageList_SetImageCount(images, 3));
     CHECK(ImageList_GetImageCount(images) == 3 && ImageList_Destroy(images));
+    /* fx-bc-w32q: every DIB depth an image list creates (CreateDIBSection
+     * with a NULL bits pointer, as Wine COMCTL32 does), filled from an icon. */
+    static const UINT depths[] = {ILC_COLOR, ILC_COLOR4, ILC_COLOR8, ILC_COLOR16,
+                                  ILC_COLOR24, ILC_COLOR32, ILC_COLORDDB};
+    for (unsigned i = 0; i < sizeof(depths) / sizeof(depths[0]); i++) {
+        images = ImageList_Create(32, 32, depths[i] | ILC_MASK, 0, 3);
+        CHECK(images != NULL);
+        if (!images) continue;
+        CHECK(ImageList_ReplaceIcon(images, -1, icon) == 0);
+        IMAGEINFO info = {0};
+        CHECK(ImageList_GetImageInfo(images, 0, &info) && info.hbmImage && info.hbmMask);
+        CHECK(ImageList_Destroy(images));
+    }
     result(before);
 }
 
@@ -240,6 +263,20 @@ static UINT_PTR CALLBACK cancel_hook(HWND h, UINT m, WPARAM w, LPARAM l) {
     (void)w; (void)l;
     if (m == WM_INITDIALOG) PostMessageA(h, WM_COMMAND, IDCANCEL, 0);
     return 0;
+}
+static unsigned renders;
+static LRESULT CALLBACK render_owner(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_RENDERFORMAT && w == CF_TEXT) {
+        /* The block is larger than the string and its tail is not zero:
+         * the text ends at its terminator, as Windows readers take it. */
+        HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, 8);
+        char *p = g ? GlobalLock(g) : NULL;
+        if (p) { memcpy(p, "Later\0xx", 8); GlobalUnlock(g); }
+        renders++;
+        if (g) SetClipboardData(CF_TEXT, g);
+        return 0;
+    }
+    return DefWindowProcA(h, m, w, l);
 }
 static void dialogs(void) {
     unsigned before = errors;
@@ -320,6 +357,34 @@ static void dialogs(void) {
         SendMessageA(box, WM_COMMAND, IDCANCEL, 0); pump(NULL); CHECK(findflags & FR_DIALOGTERM);
     }
     CHECK(equal(search, "license") && equal(replacement, "agreement"));
+    /* fx-bc-w32q round 3: the desktop clipboard (Edit > Copy in a setup page):
+     * the owner window's text round-trips through the desktop's store. */
+    CHECK(OpenClipboard(owner) && EmptyClipboard());
+    HGLOBAL text = GlobalAlloc(GMEM_MOVEABLE, 16);
+    char *copy = text ? GlobalLock(text) : NULL;
+    if (copy) { memcpy(copy, "C:\\Games", 9); GlobalUnlock(text); }
+    CHECK(text && SetClipboardData(CF_TEXT, text) && CloseClipboard());
+    CHECK(OpenClipboard(owner));
+    HANDLE pasted = GetClipboardData(CF_TEXT);
+    const char *got = pasted ? GlobalLock(pasted) : NULL;
+    CHECK(got && equal(got, "C:\\Games"));
+    if (got) GlobalUnlock(pasted);
+    CHECK(CloseClipboard());
+    /* Delayed rendering (OLE's clipboard, rich edit Copy): a promised format
+     * is rendered by its owner's WM_RENDERFORMAT when it is first read. */
+    WNDCLASSA rc = {0};
+    rc.lpfnWndProc = render_owner; rc.hInstance = GetModuleHandleA(NULL); rc.lpszClassName = "Ciuki Render Owner";
+    HWND render = RegisterClassA(&rc) ? CreateWindowExA(0, rc.lpszClassName, "", WS_POPUP, 0, 0, 10, 10,
+                                                        NULL, NULL, rc.hInstance, NULL) : NULL;
+    CHECK(render && OpenClipboard(render) && EmptyClipboard());
+    SetClipboardData(CF_TEXT, NULL);
+    CHECK(CloseClipboard() && OpenClipboard(render));
+    pasted = GetClipboardData(CF_TEXT);
+    got = pasted ? GlobalLock(pasted) : NULL;
+    CHECK(got && equal(got, "Later") && renders == 1);
+    if (got) GlobalUnlock(pasted);
+    CHECK(CloseClipboard());
+    DestroyWindow(render);
     result(before);
 }
 
@@ -407,8 +472,13 @@ _Static_assert(sizeof(FINDREPLACEA) == 40, "Win98 FINDREPLACE");
 _Static_assert(sizeof(PROPSHEETPAGEA_V2) == 48, "Win98 property-page V2");
 _Static_assert(sizeof(EDITSTREAM) == 12, "Win98 EDITSTREAM");
 
+static const BYTE icon_and[32 * 4], icon_xor[32 * 4];
 void WINAPI entry(void) {
     part = "startup";
+    /* fx-bc-w32q: USER icons before any window or DC (USER's GDI bridge was
+     * resolved only by DC calls, so CreateIcon failed with error 120). */
+    icon = CreateIcon(GetModuleHandleA(NULL), 32, 32, 1, 1, icon_and, icon_xor);
+    CHECK(icon != NULL);
     WNDCLASSA klass = {0}; klass.lpfnWndProc = parent; klass.lpszClassName = "CiukiUIContract";
     klass.hInstance = GetModuleHandleA(NULL);
     CHECK(RegisterClassA(&klass));
@@ -416,6 +486,7 @@ void WINAPI entry(void) {
         WS_OVERLAPPEDWINDOW | WS_VISIBLE, 10, 10, 640, 480, NULL, NULL, klass.hInstance, NULL);
     CHECK(owner != NULL);
     if (owner) { controls(); dialogs(); wizard(); DestroyWindow(owner); pump(NULL); }
+    CHECK(!icon || DestroyIcon(icon));
     emit("UIFIX done checks="); number(checks); emit(" errors="); number(errors); emit("\r\n");
     ExitProcess(errors ? 1 : 0);
 }

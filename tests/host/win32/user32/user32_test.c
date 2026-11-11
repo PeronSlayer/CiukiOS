@@ -1677,9 +1677,26 @@ static void test_help_requests(void)
 }
 #endif
 static void test_extras(void) {
-  CHECK(!SetWindowPos(windows[0], 0, 0x7fffffff, 0, 0, 0,
-                      SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) &&
-        GetLastError() == 87);
+  /* fx-bc-w32q: out-of-range positions and sizes are clamped, not refused,
+   * as Windows does (Wine 10.0 win32u/window.c calc_winpos/create_window);
+   * USER keeps its +-8192 position and 2048-pixel surface bounds. */
+  RECT before_extreme;
+  CHECK(GetWindowRect(windows[0], &before_extreme));
+  CHECK(SetWindowPos(windows[0], 0, 0x7fffffff, -32000, 0, 0,
+                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
+  RECT extreme;
+  CHECK(GetWindowRect(windows[0], &extreme) && extreme.left == 8192 && extreme.top == -8192);
+  CHECK(SetWindowPos(windows[0], 0, before_extreme.left, before_extreme.top, 0, 0,
+                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
+  HWND negative = CreateWindowExA(0, "USER fixture", "negative", WS_CHILD, 4, 4, -8, -3,
+                                  windows[0], 0, 0, 0);
+  RECT empty;
+  CHECK(negative && GetWindowRect(negative, &empty) && empty.right == empty.left &&
+        empty.bottom == empty.top);
+  CHECK(SetWindowPos(negative, 0, 0, 0, -5, 3000, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) &&
+        GetWindowRect(negative, &empty) && empty.right == empty.left &&
+        empty.bottom - empty.top == 2048);
+  CHECK(DestroyWindow(negative));
   HWND outside = CreateWindowExA(0, "USER fixture", "outside", WS_CHILD, 300,
                                  300, 20, 20, windows[0], 0, 0, 0);
   CHECK(outside);

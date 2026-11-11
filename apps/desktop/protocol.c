@@ -1036,7 +1036,7 @@ int desk_parse(const struct ciuki_message *m, int client,
         p->pid = desk_get32(m->data + 20);
         p->flags = desk_get32(m->data + 24);
         unsigned t = desk_get32(m->data + 28);
-        if (p->count > 16 || t > DESK_TITLE_MAX || m->length != 32 + t ||
+        if (p->count > DESK_CLIENT_SLOTS || t > DESK_TITLE_MAX || m->length != 32 + t ||
             (p->flags & ~DESK_WINDOW_FLAGS)) return 0;
         if (!p->count ? p->index || p->window_id || p->pid || p->flags || t :
             p->index >= p->count || !p->window_id) return 0;

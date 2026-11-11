@@ -120,6 +120,7 @@ int W32API SetWindowRgn(HWND h, HANDLE region, BOOL redraw) {
 }
 int W32API GetWindowRgn(HWND h, HANDLE out) {
   U32_GUARD;
+  u32_gdi_ensure(); /* fx-bc-w32q: app GDI handles before any DC */
   struct u32_window *w = u32_window(h);
   if (!w || !w->rgn || !out || !u32_gdi || !u32_gdi->region_rects ||
       !u32_gdi->region_set)
@@ -368,11 +369,7 @@ BOOL W32API SetProcessDpiAwarenessInternal(int awareness) {
   (void)awareness;
   return dpi_w21("SetProcessDpiAwarenessInternal");
 }
-/* No WinEvent hooks exist (SetWinEventHook is not provided), so there is
- * nobody to notify. */
-void W32API NotifyWinEvent(DWORD event, HWND h, LONG object, LONG child) {
-  (void)event, (void)h, (void)object, (void)child;
-}
+/* NotifyWinEvent, SetWinEventHook and UnhookWinEvent: winevent.c. */
 
 /* ---- mouse ---------------------------------------------------------------- */
 BOOL W32API DragDetect(HWND h, POINT start) {

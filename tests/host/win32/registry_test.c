@@ -284,6 +284,26 @@ static void component_upgrade(void)
     CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".vbs","",0,NULL,0,0));CHECK(get(&s,r.key,"")==2);
     wr_destroy(&s);clear(&d);puts("PASS WSH component upgrade: old hive registration, preserved override and durable deletion");
 }
+/* fx-bc-w32q round 3: the OLE system registration is in every new hive, as
+ * Windows 98 Setup writes it: IDataObject marshals through OLE32's
+ * PSFactoryBuffer (OleSetClipboard), IDispatch through OLEAUT32's
+ * PSDispatch, and the Text Object Model type library is registered. */
+static void ole_component(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    static const char *const rows[][2]={
+        {"Interface\\{0000010E-0000-0000-C000-000000000046}\\ProxyStubClsid32","{00000320-0000-0000-C000-000000000046}"},
+        {"CLSID\\{00000320-0000-0000-C000-000000000046}\\InprocServer32","C:\\WINDOWS\\SYSTEM\\ole32.dll"},
+        {"Interface\\{00020400-0000-0000-C000-000000000046}\\ProxyStubClsid32","{00020420-0000-0000-C000-000000000046}"},
+        {"TypeLib\\{8CC497C9-A1DF-11CE-8098-00AA0047BE5D}\\1.0","tom"}};
+    for(unsigned i=0;i<sizeof(rows)/sizeof(*rows);i++) {
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,rows[i][0],"",0,NULL,0,0));
+        CHECK(!get(&s,r.key,"")&&r.type==1&&r.data_bytes==2*(strlen(rows[i][1])+1));
+        for(size_t b=0;b<strlen(rows[i][1]);b++)CHECK(result[40+b*2]==(uint8_t)rows[i][1][b]&&!result[41+b*2]);
+    }
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\OLE");CHECK(marker);
+    wr_destroy(&s);clear(&d);puts("PASS OLE component: proxy/stub interfaces, automation marshaller and TOM type library");
+}
 static void default_deletions(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);
@@ -1119,7 +1139,7 @@ int main(int argc,char **argv)
 {
     CHECK(argc>=2);
     if(!strcmp(argv[1],"users"))user_profiles();else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
-    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
+    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
     else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

@@ -132,12 +132,15 @@ static POINT u32_frame_origin(struct u32_window *w) {
 BOOL u32_create_wire(struct u32_window *w) {
   if (!u32_connect())
     return 0;
-  uint32_t used = 0;
+  /* fx-bc-w32q round 3: one desktop window id per top-level window, 1 to
+   * DESK_CLIENT_SLOTS (the desktop's system-wide table, protocol.h). */
+  uint8_t used[DESK_CLIENT_SLOTS + 1];
+  w32_fill(used, 0, sizeof(used));
   for (UINT i = 0; i < U32_WINDOWS; i++)
-    if (u32_windows[i].handle && u32_windows[i].wire)
-      used |= 1u << (u32_windows[i].wire - 1);
-  for (UINT i = 1; i <= 16; i++)
-    if (!(used & (1u << (i - 1)))) {
+    if (u32_windows[i].handle && u32_windows[i].wire && u32_windows[i].wire <= DESK_CLIENT_SLOTS)
+      used[u32_windows[i].wire] = 1;
+  for (UINT i = 1; i <= DESK_CLIENT_SLOTS; i++)
+    if (!used[i]) {
       w->wire = i;
       break;
     }

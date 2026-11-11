@@ -437,6 +437,7 @@ HICON W32API LoadIconA(HINSTANCE i, const char *name) {
 }
 HICON W32API CreateIconIndirect(const ICONINFO *info) {
   U32_GUARD;
+  u32_gdi_ensure(); /* fx-bc-w32q: app GDI handles before any DC */
   if (!info || !u32_gdi || !u32_gdi->bitmap) {
     u32_fail(120);
     return 0;

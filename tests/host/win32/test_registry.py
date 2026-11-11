@@ -88,6 +88,15 @@ class RegistryTests(unittest.TestCase):
     def test_all_types_names_and_hive_limits(self):self.execute('limits')
     def test_every_torn_write_byte_and_fsync_stage(self):self.execute('faults')
     def test_restart_timer_writer_exit_and_identity_lifetime(self):self.execute('lifecycle')
+    def test_ole_registration_table_matches_the_pinned_dlls(self):
+        # fx-bc-w32q round 3: apps/w32srv/ole_defaults.inc is the OLE32,
+        # OLEAUT32 and RICHED20 WINE_REGISTRY resources, regenerated exactly.
+        sys.path.insert(0, str(ROOT))
+        from scripts.win32 import wsh_registration as registration
+        pe = Path(os.environ.get('CIUKI_UPPER_PE_DIR', ROOT/'build/win32/upper/pe'))
+        if not all((pe/name).is_file() for name in registration.OLE_DLLS):
+            self.skipTest('Wine upper DLLs not built')
+        self.assertEqual(registration.render_ole(pe), (ROOT/'apps/w32srv/ole_defaults.inc').read_text())
     def test_two_process_writers(self):self.execute('concurrent')
     def test_fx_q3resp_atom_process_crash(self):
         with tempfile.TemporaryDirectory(dir=self.out) as path:
