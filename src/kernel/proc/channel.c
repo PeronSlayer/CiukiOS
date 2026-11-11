@@ -402,6 +402,62 @@ int channel_pipe_rw(struct process *p,struct desktop_description *d,uint32_t add
     }
 }
 
+/* fx-bc-dospipe: a pipe transfer by kernel code acting for the pipe's
+ * holder (the DOS VM's standard handles, dos_file_vm.c). Same buffer and
+ * end-of-pipe rules as channel_pipe_rw, with a kernel buffer and no signal:
+ * the wait is cut into 20 ms slices so that stop(arg) (the VM stopping) is
+ * seen. Returns the bytes moved (at most bytes; a write may be partial), 0 at
+ * the end of input or for a write without a reader (no SIGPIPE), -EINTR when
+ * stopped, -EACCES when revoked, -EBADF for anything but the right end of an
+ * anonymous pipe. */
+/* fx-bc-dospipe: d is the read (write=false) or write end of an anonymous
+ * pipe that p may use, the check channel_pipe_rw makes per transfer. */
+bool channel_pipe_end(const struct desktop_description *d,bool write,const struct process *p)
+{
+    if(!channel_is_pipe(d)||d->u.endpoint.channel->npipe||d->u.endpoint.side!=(unsigned)write)return false;
+    const struct channel *c=d->u.endpoint.channel;
+    return !c->revoked[d->u.endpoint.side]&&security_process_live(p)&&security_subject_matches(c->subjects[d->u.endpoint.side],p);
+}
+struct pipe_kernel_wait { struct channel *c; unsigned side; bool write; bool (*stop)(void *); void *arg; };
+static bool pipe_kernel_ready(void *ctx)
+{
+    struct pipe_kernel_wait *w=ctx;struct channel *c=w->c;
+    return c->revoked[0]||c->revoked[1]||!c->open[w->side^1]||(w->stop&&w->stop(w->arg))||
+        (w->write ? c->pipe_bytes<4096 : c->pipe_bytes!=0);
+}
+int channel_pipe_kernel_rw(struct desktop_description *d,void *buffer,uint32_t bytes,bool write,bool (*stop)(void *),void *arg)
+{
+    if(!channel_is_pipe(d)||d->u.endpoint.channel->npipe||d->u.endpoint.side!=(unsigned)write)return -EBADF;
+    if(!bytes)return 0;
+    struct channel *c=d->u.endpoint.channel;unsigned side=d->u.endpoint.side;
+    struct pipe_kernel_wait wait={c,side,write,stop,arg};
+    for(;;) {
+        if(c->revoked[side])return -EACCES;
+        if(stop&&stop(arg))return -EINTR;
+        if(write&&(!c->open[0]||c->revoked[0]))return 0;
+        unsigned available=write?4096-c->pipe_bytes:c->pipe_bytes;
+        if(available) {
+            unsigned n=bytes<available?bytes:available;
+            unsigned at=write?(c->pipe_head+c->pipe_bytes)%4096:c->pipe_head;
+            unsigned first=n<4096-at?n:4096-at;
+            if(write) {
+                memcpy(c->pipe_buffer+at,buffer,first);
+                if(first<n)memcpy(c->pipe_buffer,(const uint8_t *)buffer+first,n-first);
+                c->pipe_bytes+=n;
+            } else {
+                memcpy(buffer,c->pipe_buffer+at,first);
+                if(first<n)memcpy((uint8_t *)buffer+first,c->pipe_buffer,n-first);
+                c->pipe_head=(c->pipe_head+n)%4096;c->pipe_bytes-=n;
+            }
+            channel_wake(c,0);channel_wake(c,1);
+            if(net_fd_changed)net_fd_changed(0,0);
+            return (int)n;
+        }
+        if(!write&&(!c->open[1]||c->revoked[1]))return 0;
+        (void)kwait_wait_until(&c->changed[side],pipe_kernel_ready,&wait,deadline_after_ms(20));
+    }
+}
+
 int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags)
 {
     struct desktop_description *d = desktop_fd(p, fd);

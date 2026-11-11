@@ -42,6 +42,15 @@ msgid "Text copied to the clipboard."
 msgstr "Testo copiato negli Appunti."
 
 #: apps/dosbox/dosbox.c
+#, c-format
+msgid "CiukiDOS: %s\n"
+msgstr "CiukiDOS: %s\n"
+
+#: apps/dosbox/dosbox.c
+msgid "Bad command or file name"
+msgstr "Comando o nome file non valido"
+
+#: apps/dosbox/dosbox.c
 msgid "The DOS working directory could not be entered. Launch cancelled."
 msgstr "Impossibile accedere alla cartella di lavoro DOS. Avvio annullato."
 

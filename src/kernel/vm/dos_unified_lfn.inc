@@ -582,6 +582,11 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
     }
     if (sub!=0x39 && sub!=0x3a && sub!=0x3b && sub!=0x41 && sub!=0x43 && sub!=0x56 && sub!=0x60 && sub!=0x6c && sub!=0xa0)
         return IFS_DOS(0x7100);
+    /* fx-bc-dospipe: the bound standard-handle names have no long-name
+     * object: 7160h does not resolve them (FreeCOM's getshortfilename keeps
+     * the name) and the others refuse them, so FreeCOM's lfn_creat falls back
+     * to INT 21h/3Ch and its open to 3Dh, the redirector opens (pipe_open). */
+    if (stdio_name(s,at(k->ds,sub==0x60 || sub==0x6c ? k->si : k->dx))) return IFS_DOS(sub==0x60 ? 3 : 5);
     e=lfn_path(s,at(k->ds,sub==0x60 || sub==0x6c ? k->si : k->dx),name,&g); if (e) return e;
     struct vfs_table *t=use(s,s->view[g].table,lfn_psp(s));
     if (sub==0x6c) return lfn_open(s,k,name,g);

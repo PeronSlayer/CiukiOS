@@ -7426,7 +7426,18 @@ process event; a damaged system area stops the VM (contained fault).
 
 ```c
 #define CIUKI_DOSVM_BOOT_PROTECT 16u
-#define CIUKI_DOSVM_BOOT_FLAGS 31u
+```
+
+fx-bc-dospipe (AX-17): the creator's descriptor 0 (read end of a pipe) and
+descriptor 1 (write end of a pipe) become the VM's redirector names
+C:\CIUKI$\IN and C:\CIUKI$\OUT, which COMMAND.COM opens as the standard
+input and output of a typed command ("PROG <C:\CIUKI$\IN >C:\CIUKI$\OUT"),
+as Windows 98 IFSMgr backs a DOS handle with a ring-0 pipe handle. CREATE
+returns EBADF when either descriptor is not such a pipe end.
+
+```c
+#define CIUKI_DOSVM_BOOT_STDIO 32u
+#define CIUKI_DOSVM_BOOT_FLAGS 63u
 struct ciuki_dosvm_boot {
     uint32_t environment_bytes;
 ```
@@ -7564,7 +7575,13 @@ STATUS.changed: the guest display is in a graphics mode (VBE, BIOS or programmed
 
 STATUS.changed: the last full-screen entry or return was the user's Alt+Enter
 
+fx-bc-dospipe: STATUS exit_status. With PROGRAM_RETURNED, VALID | the
+word INT 21h/4Dh returns for the armed program (AL exit code, AH 0 normal,
+1 Ctrl+C, 2 critical error, 3 TSR), read from the DOS kernel's SDA+14h
+when its EXEC completes; zero while no value is known.
+
 ```c
+#define CIUKI_DOSVM_EXIT_VALID 0x80000000u
 #define CIUKI_DOSVM_BOOTING 0u
 #define CIUKI_DOSVM_RUNNING 1u
 #define CIUKI_DOSVM_STOPPED 2u
@@ -7723,6 +7740,12 @@ struct { uint32_t timeout_ms, frame_ms, events, reserved[7]; } wait;
 ```
 
 WAIT_PRESENT
+
+```c
+uint32_t exit_status;
+```
+
+72: STATUS output, CIUKI_DOSVM_EXIT_VALID | INT 21h/4Dh AX
 
 ```c
 };
@@ -9349,8 +9372,45 @@ on HTCAPTION; a floating control bar docks again, CDockContext::
 ToggleDocking). Tool windows are never maximised by it.
 
 ```c
-DESK_OWNED_CAPTION = 109
+DESK_OWNED_CAPTION = 109,
+```
+
+fx-bc-dospipe (AX-17): a DOS program in a native command line, as
+Windows 98 COMMAND.COM runs one with the redirected standard handles of
+its command line. Version 2, all u32 after the 4-byte header.
+DOS_PIPE (the desktop-launched Terminal to desktop, three descriptors:
+  the program's standard input (a pipe's read end), standard output and
+  standard error (write ends)): serial (nonzero), flags (0), program
+  bytes (1..DESK_ARG_MAX), argument bytes (0..DESK_DOS_PIPE_ARGS),
+  directory bytes (0..DESK_DOS_PIPE_DIRECTORY), then the native absolute
+  path of the .EXE or .COM, the DOS argument text (printable ASCII, no
+  redirection or command separators) and the native working directory
+  (empty: the program's folder). The desktop starts the DOS Box in its
+  pipe mode with input and output as descriptors 0 and 1 and the error
+  stream as descriptor 5, and answers TASK_RESULT(serial, DOS_PIPE, pid
+  or -errno); after a pid it answers once more, when that DOS Box ends:
+  TASK_RESULT(serial, DOS_PIPE_EXIT, status), the program's INT 21h/4Dh
+  word (AL exit code, AH 0 normal, 1 Ctrl+C, 2 critical error, 3 TSR)
+  or -errno when it did not run (-ENOENT, -ENOEXEC, -EINTR, -EIO).
+DOS_PIPE_EXIT (that DOS Box to desktop, 8 bytes, no fds): s32 status,
+  the same value; sent once, before the DOS Box closes.
+
+```c
+DESK_DOS_PIPE = 110, DESK_DOS_PIPE_EXIT = 111
 };
+#define DESK_DOS_PIPE_ARGS 125u
+```
+
+the DOS command tail (PSP:80h) holds 126 bytes with its CR
+
+```c
+#define DESK_DOS_PIPE_DIRECTORY 96u
+#define DESK_DOS_PIPE_FD 5
+```
+
+the DOS Box's descriptor for the requester's standard error
+
+```c
 #define DESK_OWNED_MAX 32u
 #define DESK_OWNED_NOACTIVATE 64u
 #define DESK_OWNED_STYLES (DESK_V3_POPUP|DESK_V3_TOOL|DESK_V3_MODAL|DESK_V3_CONTEXTHELP|DESK_OWNED_NOACTIVATE)
@@ -9687,7 +9747,10 @@ v2.2 DOS_MODE tail: original per-program identity
 char startup_directory[97];
 ```
 
-optional physical DOS_MODE Start in
+optional physical DOS_MODE Start in; DOS_PIPE: native working directory
+
+fx-bc-dospipe DOS_PIPE reuses argument (native program path), tooltip
+(DOS argument text) and startup_directory; result carries DOS_PIPE_EXIT.
 
 ```c
 struct ciuki_desktop_placement placement;

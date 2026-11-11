@@ -6,6 +6,7 @@
 #include <signal.h>
 #include <fcntl.h>
 #include "terminal.h"
+#include "../desktop/protocol.h"   /* fx-bc-dospipe: DOS_PIPE limits */
 #include <ciuki/spawn.h>
 #include <ciuki/proc.h>
 #include "../../sdk/sysroot-overlay/include/ciuki/registry.h"
@@ -86,6 +87,20 @@ int term_windows_command_line(const char *program,int n,char *const *a,char *out
     out[at]=0;return 0;
 }
 
+/* fx-bc-dospipe: the DOS argument text of a command line (COMMAND.COM's
+ * tail, at most 125 characters; the pipe's own redirections follow it). */
+static int dos_argument_text(int n,char **a,char *out,size_t cap)
+{
+    size_t at=0;out[0]=0;
+    for (int i=1;i<n;i++) {
+        size_t k=strlen(a[i]);
+        if (strpbrk(a[i],"<>|&%\x22") || strpbrk(a[i],"\r\n"))return -EINVAL;
+        if (at+(at ? 1 : 0)+k>DESK_DOS_PIPE_ARGS || at+(at ? 1 : 0)+k>=cap)return -E2BIG;
+        if (at)out[at++]=' ';
+        memcpy(out+at,a[i],k+1);at+=k;
+    }
+    return 0;
+}
 int term_run_command(struct terminal *t,int n,char **a)
 {
     if (n<1 || n>=TERM_ARGS) return -EINVAL;
@@ -98,9 +113,16 @@ int term_run_command(struct terminal *t,int n,char **a)
         if (len<0 || (size_t)len>=sizeof(path)) return -ENAMETOOLONG;
     } else if ((e=term_path(t,a[0],path))) return e;
     enum term_image kind=image_kind(t,path);
-    if (kind==TERM_IMAGE_DOS) {
+    int dos=kind==TERM_IMAGE_DOS;
+    char dos_arguments[DESK_DOS_PIPE_ARGS+1];
+    if (dos && (!t->host.dos_run || !t->host.dos_poll)) {
         term_write(t,_("This is a DOS program. Start it from a CiukiDOS window: its standard input and output cannot be connected to this command line.\n"));
         return -ENOEXEC;
+    }
+    if (dos && (e=dos_argument_text(n,a,dos_arguments,sizeof(dos_arguments)))) {
+        term_write(t,e==-E2BIG ? _("The DOS command line is too long (at most 125 characters).\n") :
+                   _("A DOS command line cannot contain < > | & % or quotation marks.\n"));
+        return e;
     }
     char *args[TERM_ARGS],*command=NULL;
     if (kind==TERM_IMAGE_PE) {
@@ -135,9 +157,18 @@ int term_run_command(struct terminal *t,int n,char **a)
     /* A Win32 program learns of a reader that went away from WriteFile
      * (ERROR_NO_DATA), never from a signal: it inherits SIGPIPE ignored. */
     void (*old_pipe)(int)=kind==TERM_IMAGE_PE ? signal(SIGPIPE,SIG_IGN) : SIG_ERR;
-    int pid=ciuki_spawn(path,args,env,maps,3,CIUKI_SPAWN_NEW_GROUP);
-    if (pid<0) { e=-errno; if (old_pipe!=SIG_ERR) signal(SIGPIPE,old_pipe); goto done; }
-    close(input[0]);input[0]=-1;close(output[1]);output[1]=-1;
+    /* fx-bc-dospipe: a DOS program runs in the desktop's DOS Box (DOS_PIPE);
+     * the desktop holds our ends only once the request has started. */
+    int pid=-1,token=0,started=0,dos_status=0;uint32_t dos_pid=0;
+    if (dos) {
+        const int fds[3]={input[0],output[1],output[1]};
+        token=t->host.dos_run(t->host.ctx,fds,path,dos_arguments,t->cwd[0]=='/' ? t->cwd : "");
+        if (token<=0) { e=token<0 ? token : -EIO; goto done; }
+    } else {
+        pid=ciuki_spawn(path,args,env,maps,3,CIUKI_SPAWN_NEW_GROUP);
+        if (pid<0) { e=-errno; if (old_pipe!=SIG_ERR) signal(SIGPIPE,old_pipe); goto done; }
+        close(input[0]);input[0]=-1;close(output[1]);output[1]=-1;
+    }
     size_t sent=0; int exited=0,eof=0,status=0,killed=0;
     if (kind!=TERM_IMAGE_PE) old_pipe=signal(SIGPIPE,SIG_IGN);
     int old_busy=t->busy;t->busy=1;
@@ -145,8 +176,10 @@ int term_run_command(struct terminal *t,int n,char **a)
     while (!exited || !eof) {
         int progress=0;
         if (t->host.pump) t->host.pump(t->host.ctx);
-        if ((t->interrupted || t->quit || e) && !killed && !exited) {
-            if (ciuki_proc_terminate(pid,SIGKILL,-1)<0 && errno!=ESRCH && !e) e=-errno;
+        if ((t->interrupted || t->quit || e) && !killed && !exited && (!dos || started)) {
+            /* The DOS Box is the desktop's child: End Task through the desktop. */
+            if (dos) { if (t->host.kill && dos_pid) (void)t->host.kill(t->host.ctx,dos_pid); }
+            else if (ciuki_proc_terminate(pid,SIGKILL,-1)<0 && errno!=ESRCH && !e) e=-errno;
             killed=1;
         }
         if (input[1]>=0) {
@@ -176,7 +209,12 @@ int term_run_command(struct terminal *t,int n,char **a)
         if (got>0) { buffer[got]=0;term_write(t,buffer); }
         else if (!got) eof=1;
         else if (errno!=EAGAIN && errno!=EINTR) { eof=1;if(!e)e=-errno; }
-        if (!exited) {
+        if (!exited && dos) {
+            int r=t->host.dos_poll(t->host.ctx,token,&started,&dos_pid,&dos_status);
+            if (started && input[0]>=0) { close(input[0]);input[0]=-1;close(output[1]);output[1]=-1; }
+            if (r) { exited=1;if(r<0 && !e)e=r; }
+            if (exited && input[0]>=0) { close(input[0]);input[0]=-1;close(output[1]);output[1]=-1; }
+        } else if (!exited) {
             int r=waitpid(pid,&status,WNOHANG);
             if (r==pid) exited=1;
             else if (r<0 && errno!=EINTR) { exited=1;if(!e)e=-errno; }
@@ -188,6 +226,8 @@ int term_run_command(struct terminal *t,int n,char **a)
     }
     if (interactive) term_foreground_end(t); else t->busy=old_busy;
     if (old_pipe!=SIG_ERR)signal(SIGPIPE,old_pipe);
+    /* A DOS program's ERRORLEVEL is AL of its INT 21h/4Dh word. */
+    if (!e && dos) e=killed ? -EINTR : dos_status<0 ? dos_status : dos_status&255;
     if (!e) e=killed ? -EINTR : (status & 0x7f) ? 128+(status & 0x7f) : (status>>8)&255;
     /* Positive child exit status is a shell result, not a native errno. */
     if (e>0) { t->errorlevel=e;term_printf(t,_("Process exited with code %d.\n"),e); }

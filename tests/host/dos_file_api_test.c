@@ -849,6 +849,133 @@ static void unified_buffer_tests(struct dfv2_backend *back) {
     puts("fx-d2adv IFS buffers: PASS linear reads/writes, multiple chunks, short read, EOF, invalid ranges");
 }
 #include "dos_file_lfn_test.inc"
+/* fx-bc-dospipe (AX-17): COMMAND.COM's "PROG <C:\CIUKI$\IN >C:\CIUKI$\OUT"
+ * opens the VM owner's pipe ends through the redirector. The fake pipe hands
+ * out at most 700 bytes per read and accepts at most 1000 per write, as a
+ * 4 KiB kernel pipe does while its peer drains it. */
+static struct { uint8_t in[12000],out[12000]; size_t in_length,in_at,out_length; bool reader_gone; unsigned calls,cancelled; } pipe_fake;
+static int fake_stdio_rw(void *arg,unsigned which,void *buffer,uint32_t n,bool write,bool (*stop)(void *),void *stop_arg) {
+    CHECK(arg==&pipe_fake && n && n<=4096); pipe_fake.calls++;
+    if (stop(stop_arg)) { pipe_fake.cancelled++; return -VFS_ECANCELLED; }
+    if (write) {
+        CHECK(which==DFV2_STDIO_OUT);
+        if (pipe_fake.reader_gone) return 0;
+        size_t take=n<1000 ? n : 1000; if (take>sizeof(pipe_fake.out)-pipe_fake.out_length) take=sizeof(pipe_fake.out)-pipe_fake.out_length;
+        memcpy(pipe_fake.out+pipe_fake.out_length,buffer,take); pipe_fake.out_length+=take; return (int)take;
+    }
+    CHECK(which==DFV2_STDIO_IN);
+    size_t take=pipe_fake.in_length-pipe_fake.in_at; if (take>n) take=n; if (take>700) take=700;
+    memcpy(buffer,pipe_fake.in+pipe_fake.in_at,take); pipe_fake.in_at+=take; return (int)take;
+}
+static struct dfv2_call pipe_call(uint16_t ax,uint16_t cx) { return (struct dfv2_call){.ax=ax,.es=0x9500,.cx=cx}; }
+static void unified_pipe_tests(struct dfv2_backend *back,struct dfv2_ifs *ifs) {
+    uint8_t *sft=guest+0x95000,*dta=guest+0x92000+DFV2_SDA_DTA,*fn1=guest+0x92000+DFV2_SDA_FN1;
+    struct dfv2_critical crit={0}; struct dfv2_call k; memset(&pipe_fake,0,sizeof(pipe_fake));
+    uint64_t bytes_before=ifs->stats.pipe_bytes;
+    /* Unbound (a VM created without CIUKI_DOSVM_BOOT_STDIO): an ordinary,
+     * missing path; nothing reaches the pipe. */
+    ifs->stdio=(struct dfv2_ifs_stdio){fake_stdio_rw,&pipe_fake,0};
+    strcpy((char *)fn1,"C:\\CIUKI$\\IN"); memset(sft,0,59); fs_wr16(sft,1); fs_wr16(sft+0x31,0x2000);
+    k=pipe_call(0x1116,0); k.arg=0;
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==3 && !pipe_fake.calls);
+    ifs->stdio.bound=(1u<<DFV2_STDIO_IN)|(1u<<DFV2_STDIO_OUT);
+    /* IN: read-only open; a read fills the whole count across 700-byte
+     * deliveries (COMMAND.COM's temporary-file semantics), then a short read
+     * and a zero read mark the end of the input. */
+    for (unsigned i=0;i<9000;i++) pipe_fake.in[i]=(uint8_t)(i*13u+7u);
+    pipe_fake.in_length=9000;
+    k=pipe_call(0x1116,0); k.arg=0x40; strcpy((char *)fn1,"C:\\CIUKI$\\IN");
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !crit.raise);
+    CHECK(ifs->file[0].used && ifs->file[0].pipe==DFV2_STDIO_IN+1 && ifs->file[0].handle<0 && !ifs->file[0].table);
+    CHECK(fs_rd16(sft+5)==(0x8000u|0x0040u|2u) && !memcmp(sft+0x20,"IN         ",11) && fs_rd32(sft+0x11)==0);
+    CHECK(fs_rd32(sft+0x1b)==ifs->file[0].nonce && ifs->stats.pipe_opens==1);
+    fs_wr16(dta,0x0100); fs_wr16(dta+2,0x6000); memset(guest+0x60100,0xcc,9100);
+    k=pipe_call(0x1108,8192);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==8192);
+    CHECK(!memcmp(guest+0x60100,pipe_fake.in,8192) && fs_rd32(sft+0x15)==8192 && pipe_fake.calls>=12);
+    k=pipe_call(0x1108,4096); fs_wr16(dta,0x2100);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==808);
+    CHECK(!memcmp(guest+0x62100,pipe_fake.in+8192,808) && guest[0x62100+808]==0xcc);
+    k=pipe_call(0x1108,16);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !k.cx);
+    /* No write through IN, no lock, no handle times; seek from the end is
+     * the offset (length 0). A stop while waiting moves nothing. */
+    k=pipe_call(0x1109,4);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==5 && !crit.raise);
+    uint8_t lock[8]={0}; memcpy(guest+0x60000,lock,8);
+    k=pipe_call(0x110a,1); k.ds=0x6000; k.dx=0; k.bx=0;
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==1);
+    k=pipe_call(0x1121,0x0001); k.dx=0x2345;
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.dx==1 && k.ax==0x2345);
+    pipe_fake.in_length=pipe_fake.in_at+64; cancel_request=true; memset(guest+0x60100,0xcc,64); fs_wr16(dta,0x0100);
+    unsigned position=fs_rd32(sft+0x15);
+    k=pipe_call(0x1108,64);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && pipe_fake.cancelled==1);
+    CHECK(guest[0x60100]==0xcc && fs_rd32(sft+0x15)==position);
+    cancel_request=false;
+    /* COMMAND.COM duplicates handle 0 before a redirection: the first close
+     * only drops the count, the last frees the slot (the pipe end stays). */
+    fs_wr16(sft,2); k=pipe_call(0x1106,0);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && fs_rd16(sft)==1 && ifs->file[0].used);
+    k=pipe_call(0x1106,0);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !fs_rd16(sft) && !ifs->file[0].used);
+    CHECK(!dfv2_ifs_held(ifs));
+    /* IN refuses write access and creation; OUT refuses a read-only open. */
+    k=pipe_call(0x1116,0); k.arg=0x41; fs_wr16(sft,1);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==5 && !ifs->file[0].used);
+    k=pipe_call(0x1117,0); k.arg=0;
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==5 && !ifs->file[0].used);
+    strcpy((char *)fn1,"C:\\CIUKI$\\OUT"); k=pipe_call(0x1116,0); k.arg=0x40;
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==5 && !ifs->file[0].used);
+    /* OUT: FreeCOM's ">" creates (3Ch); writes go out whole across partial
+     * 1000-byte acceptances; a reader that went away is a short write. */
+    fs_wr16(sft+2,2); k=pipe_call(0x1117,0); k.arg=0;
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+    CHECK(ifs->file[0].pipe==DFV2_STDIO_OUT+1 && !memcmp(sft+0x20,"OUT        ",11));
+    for (unsigned i=0;i<5000;i++) guest[0x64000+i]=(uint8_t)(i*31u+3u);
+    fs_wr16(dta,0x4000); k=pipe_call(0x1109,5000);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==5000);
+    CHECK(pipe_fake.out_length==5000 && !memcmp(pipe_fake.out,guest+0x64000,5000) && !(fs_rd16(sft+5)&0x0040u));
+    k=pipe_call(0x1108,16);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !k.cx);
+    pipe_fake.reader_gone=true; k=pipe_call(0x1109,100);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !k.cx && pipe_fake.out_length==5000);
+    pipe_fake.reader_gone=false;
+    k=pipe_call(0x1107,0);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && ifs->file[0].used);
+    k=pipe_call(0x1106,0);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !ifs->file[0].used);
+    /* Extended open (6Ch through 112Eh): IN only opens; OUT replace reports
+     * "replaced". Lower case and other owned drives name the same pipe. */
+    uint8_t *ext=guest+0x92000+DFV2_SDA_EXT_ACTION;
+    strcpy((char *)fn1,"C:\\CIUKI$\\IN"); fs_wr16(ext,0x12); fs_wr16(ext+2,0); fs_wr16(ext+4,0); fs_wr16(sft,1);
+    k=pipe_call(0x112e,0);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==5);
+    strcpy((char *)fn1,"D:\\ciuki$\\out"); fs_wr16(ext+4,1);
+    k=pipe_call(0x112e,0);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==3);
+    CHECK(ifs->file[0].guest==3 && ifs->file[0].pipe==DFV2_STDIO_OUT+1);
+    k=pipe_call(0x1106,0);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !dfv2_ifs_held(ifs));
+    /* FreeCOM's LFN helpers: 716Ch (lfn_creat's create-or-truncate) and
+     * 7160h (getshortfilename) refuse the names, so FreeCOM falls back to
+     * 3Ch/3Dh with the name as typed; no native file appears. */
+    strcpy((char *)guest+0x98000,"c:\\ciuki$\\out");
+    k=lfn_call(back,0x716c,1,0,0x12,0);
+    CHECK((k.flags&1) && k.ax==5 && !ifs->file[0].used);
+    k=lfn_call(back,0x7160,0,0x8001,0,0);
+    CHECK((k.flags&1) && k.ax==3);
+    struct fat_entry none; CHECK(vfs_stat(&table,"C:/CIUKI$",&none)==-FS_ENOENT);
+    /* Only the bound end is a pipe; an unowned drive is never one. */
+    ifs->stdio.bound=1u<<DFV2_STDIO_IN; strcpy((char *)fn1,"C:\\CIUKI$\\OUT"); fs_wr16(sft,1);
+    k=pipe_call(0x1117,0); k.arg=0;
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==3);
+    strcpy((char *)fn1,"F:\\CIUKI$\\IN"); k=pipe_call(0x1116,0); k.arg=0x40;
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_CHAIN && k.ax==0x1116 && !ifs->file[0].used);
+    ifs->stdio=(struct dfv2_ifs_stdio){0}; fs_wr16(sft,0);
+    CHECK(ifs->stats.pipe_reads>=2 && ifs->stats.pipe_writes>=2 && ifs->stats.pipe_bytes-bytes_before==8192+808+5000);
+    puts("fx-bc-dospipe IFS: PASS C:\\CIUKI$\\IN/OUT pipe-bound SFTs: full-count reads, end of input, partial writes, broken reader, dup/close counts, access rules, extended open, cancellation, unbound names");
+}
 static void unified_drive_tests(void) {
     setup();
     struct dos_unified u={0}; struct dfv2_ifs ifs; struct dfv2_backend back;
@@ -873,6 +1000,7 @@ static void unified_drive_tests(void) {
     back.commit(back.arg,DFV2_EVENT_BIND,0x2000); u.staged=0;
     CHECK(ifs.active && ifs.owned==12);
     unified_buffer_tests(&back);
+    unified_pipe_tests(&back,&ifs);
     unified_lfn_tests(&back,&u);
     CHECK(fs_rd16(guest+0x94000)==0 && fs_rd16(guest+0x94002)==0x9700);
     CHECK(!memcmp(floppy,guest+0x97000,0x19) && !memcmp(floppy+0x1d,guest+0x9701d,61-0x1d));

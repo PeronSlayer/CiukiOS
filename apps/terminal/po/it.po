@@ -445,6 +445,15 @@ msgid "This is a DOS program. Start it from a CiukiDOS window: its standard inpu
 msgstr "Questo è un programma DOS. Avviarlo da una finestra CiukiDOS: il suo input e output standard non possono essere collegati a questa riga di comando.\n"
 
 #: apps/terminal/native_commands.c
+msgid "The DOS command line is too long (at most 125 characters).\n"
+msgstr "La riga di comando DOS è troppo lunga (al massimo 125 caratteri).\n"
+
+#: apps/terminal/native_commands.c
+#, c-format
+msgid "A DOS command line cannot contain < > | & % or quotation marks.\n"
+msgstr "Una riga di comando DOS non può contenere < > | & % o virgolette.\n"
+
+#: apps/terminal/native_commands.c
 #, c-format
 msgid "Process exited with code %d.\n"
 msgstr "Il processo è terminato con codice %d.\n"

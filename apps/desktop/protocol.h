@@ -405,8 +405,31 @@ enum desk_opcode {
      * caption of owned tool window n was double-clicked (WM_NCLBUTTONDBLCLK
      * on HTCAPTION; a floating control bar docks again, CDockContext::
      * ToggleDocking). Tool windows are never maximised by it. */
-    DESK_OWNED_CAPTION = 109
+    DESK_OWNED_CAPTION = 109,
+    /* fx-bc-dospipe (AX-17): a DOS program in a native command line, as
+     * Windows 98 COMMAND.COM runs one with the redirected standard handles of
+     * its command line. Version 2, all u32 after the 4-byte header.
+     * DOS_PIPE (the desktop-launched Terminal to desktop, three descriptors:
+     *   the program's standard input (a pipe's read end), standard output and
+     *   standard error (write ends)): serial (nonzero), flags (0), program
+     *   bytes (1..DESK_ARG_MAX), argument bytes (0..DESK_DOS_PIPE_ARGS),
+     *   directory bytes (0..DESK_DOS_PIPE_DIRECTORY), then the native absolute
+     *   path of the .EXE or .COM, the DOS argument text (printable ASCII, no
+     *   redirection or command separators) and the native working directory
+     *   (empty: the program's folder). The desktop starts the DOS Box in its
+     *   pipe mode with input and output as descriptors 0 and 1 and the error
+     *   stream as descriptor 5, and answers TASK_RESULT(serial, DOS_PIPE, pid
+     *   or -errno); after a pid it answers once more, when that DOS Box ends:
+     *   TASK_RESULT(serial, DOS_PIPE_EXIT, status), the program's INT 21h/4Dh
+     *   word (AL exit code, AH 0 normal, 1 Ctrl+C, 2 critical error, 3 TSR)
+     *   or -errno when it did not run (-ENOENT, -ENOEXEC, -EINTR, -EIO).
+     * DOS_PIPE_EXIT (that DOS Box to desktop, 8 bytes, no fds): s32 status,
+     *   the same value; sent once, before the DOS Box closes. */
+    DESK_DOS_PIPE = 110, DESK_DOS_PIPE_EXIT = 111
 };
+#define DESK_DOS_PIPE_ARGS 125u      /* the DOS command tail (PSP:80h) holds 126 bytes with its CR */
+#define DESK_DOS_PIPE_DIRECTORY 96u
+#define DESK_DOS_PIPE_FD 5           /* the DOS Box's descriptor for the requester's standard error */
 #define DESK_OWNED_MAX 32u
 #define DESK_OWNED_NOACTIVATE 64u
 #define DESK_OWNED_STYLES (DESK_V3_POPUP|DESK_V3_TOOL|DESK_V3_MODAL|DESK_V3_CONTEXTHELP|DESK_OWNED_NOACTIVATE)
@@ -560,7 +583,9 @@ struct desk_packet {
     int clipboard_fd; /* v3 GET reply only; receiver closes it */
     struct ciuki_touchpad_settings touchpad;
     char profile_key[97]; /* v2.2 DOS_MODE tail: original per-program identity */
-    char startup_directory[97]; /* optional physical DOS_MODE Start in */
+    char startup_directory[97]; /* optional physical DOS_MODE Start in; DOS_PIPE: native working directory */
+    /* fx-bc-dospipe DOS_PIPE reuses argument (native program path), tooltip
+     * (DOS argument text) and startup_directory; result carries DOS_PIPE_EXIT. */
     struct ciuki_desktop_placement placement;
     uint32_t placement_version;
     uint32_t owned; /* fx-owned-dialogs: v2 header byte 3, the owned window (0 the main window) */

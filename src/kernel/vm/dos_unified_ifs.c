@@ -143,6 +143,24 @@ static int path_error(struct vfs_table *t,char *native,int e) {
     return r==-FS_ENOENT || r==-FS_ENOTDIR ? IFS_BAD_PARENT : e;
 }
 
+/* fx-bc-dospipe: a bound standard-handle name ("X:\\CIUKI$\\IN" or
+ * "X:\\CIUKI$\\OUT" on an owned drive X:, any case) in b: DFV2_STDIO_*+1, or 0. */
+static unsigned stdio_match(const struct dfv2_ifs *s,const uint8_t *b,size_t cap) {
+    if (!s->stdio.bound || !s->stdio.rw || cap<16) return 0;
+    uint8_t up[16];
+    for (unsigned i=0;i<sizeof(up);i++) up[i]=b[i]>='a' && b[i]<='z' ? (uint8_t)(b[i]-32) : b[i];
+    if (up[1]!=':' || up[0]<'A' || up[0]>'Z' || !(s->owned&(1u<<(up[0]-'A')))) return 0;
+    static const char *const names[2]={DFV2_STDIO_NAME_IN,DFV2_STDIO_NAME_OUT};
+    for (unsigned w=0;w<2;w++) {
+        size_t n=strlen(names[w]);
+        if ((s->stdio.bound&(1u<<w)) && !memcmp(up+2,names[w],n) && !up[2+n]) return w+1;
+    }
+    return 0;
+}
+static unsigned stdio_name(struct dfv2_ifs *s,struct dos_file_far p) {
+    uint8_t b[16]; return s->stdio.bound && grd(s,p,b,sizeof(b)) ? stdio_match(s,b,sizeof(b)) : 0;
+}
+
 /* ---- SFT slots ----------------------------------------------------- */
 static int slot(struct dfv2_ifs *s,uint16_t seg,uint16_t off) {
     const struct dfv2_layout *l=layout(s); uint32_t want=((uint32_t)seg<<4)+off;
@@ -154,16 +172,21 @@ static bool sft_read(struct dfv2_ifs *s,unsigned i,struct sft *f) { return grd(s
 static bool sft_write(struct dfv2_ifs *s,unsigned i,const struct sft *f) { return gwr(s,layout(s)->slot[i],f->b,59); }
 /* The open file named by ES:DI. IFS_CHAIN when it is not an owned remote
  * SFT; a forged/stale owned SFT is error 6 and never reaches native state. */
-static int file_of(struct dfv2_ifs *s,const struct dfv2_call *k,struct sft *f,struct dfv2_ifs_file **x,unsigned *index) {
+static int file_lookup(struct dfv2_ifs *s,const struct dfv2_call *k,struct sft *f,struct dfv2_ifs_file **x,unsigned *index,bool pipes) {
     int i=slot(s,k->es,k->di); if (i<0) return IFS_CHAIN;
     if (!sft_read(s,(unsigned)i,f)) return IFS_BAD_POINTER;
     uint16_t flags=u16(f->b+5); unsigned g=flags&0x3f;
     if (!(flags&SFT_FSHARED) || (flags&0x80) || g>=27 || !(s->owned&(1u<<g))) return IFS_CHAIN;
     struct dfv2_ifs_file *r=&s->file[i];
     if (!r->used || r->guest!=g || u32(f->b+0x1b)!=r->nonce) { s->stats.forged++; return -FS_EBADF; }
+    /* fx-bc-dospipe: a pipe-bound SFT has no VFS handle; only close, read,
+     * write and seek-from-end serve it (invalid function elsewhere). */
+    if (r->pipe) { if (!pipes) return IFS_DOS(1); *x=r; *index=(unsigned)i; return 0; }
     if (!s->view[g].network && r->generation!=r->table->vfs->generation[s->view[g].drive]) return -FS_EAGAIN;
     use(s,r->table,u16(f->b+0x31)); *x=r; *index=(unsigned)i; return 0;
 }
+static int file_of(struct dfv2_ifs *s,const struct dfv2_call *k,struct sft *f,struct dfv2_ifs_file **x,unsigned *index)
+{ return file_lookup(s,k,f,x,index,false); }
 /* sec-k05: the gate of the view an owned record belongs to (NULL: C:). */
 static const struct dos_host_gate *gate_of(struct dfv2_ifs *s,unsigned g) { return g<26 ? s->view[g].gate : 0; }
 static int gate_denied(struct dfv2_ifs *s,int e) { if (e==-FS_EACCES) s->stats.denied++; return e; }
@@ -174,12 +197,50 @@ static void file_unbind(struct dfv2_ifs *s,struct dfv2_ifs_file *r) {
 }
 static void release_file(struct dfv2_ifs *s,struct dfv2_ifs_file *r) {
     if (!r->used) return;
+    if (r->pipe) { r->used=false; r->pipe=0; s->stats.closes++; return; }   /* the VM keeps the pipe end */
     (void)vfs_close(r->table,r->handle); file_unbind(s,r); r->used=false; s->stats.closes++;
 }
 
 /* ---- operations ---------------------------------------------------- */
+/* fx-bc-dospipe: open (1116h), create (1117h) or extended open (112Eh) of a
+ * bound standard-handle name. IN is read-only and never created or
+ * truncated; OUT takes write or read/write access, and a create or truncate
+ * keeps the pipe (a pipe has no length). The SFT is an owned redirector SFT
+ * with length 0 whose transfers go to the owner's pipe end. */
+static int pipe_open(struct dfv2_ifs *s,struct dfv2_call *k,unsigned pipe) {
+    unsigned sub=k->ax&255,g=0,status=1;
+    uint8_t name[2]; if (!grd(s,sda(s,DFV2_SDA_FN1),name,2)) return IFS_BAD_POINTER;
+    g=(unsigned)((name[0]>='a' ? name[0]-32 : name[0])-'A');
+    int i=slot(s,k->es,k->di); if (i<0) return IFS_BAD_POINTER;
+    struct sft f; if (!sft_read(s,(unsigned)i,&f)) return IFS_BAD_POINTER;
+    unsigned mode=u16(f.b+2); bool create=sub==0x17;
+    if (sub==0x16) mode=(mode&~0xffu)|(k->arg&0xff);
+    else if (sub==0x2e) {
+        uint8_t x[6]; if (!grd(s,sda(s,DFV2_SDA_EXT_ACTION),x,6)) return IFS_BAD_POINTER;
+        unsigned action=u16(x); mode=u16(x+4);
+        if (action&0xff00 || (action&15)>2 || (action>>4)>1) return -FS_EINVAL;
+        if (!(action&15)) { if (!(action&0x10)) return -FS_ENOENT; status=2; create=true; }
+        else if ((action&15)==2) { status=3; create=true; }
+    }
+    if ((mode&3)>2 || ((mode>>4)&7)>4) return IFS_BAD_MODE;
+    bool in=pipe==DFV2_STDIO_IN+1;
+    if (in ? (create || (mode&3)==1) : (mode&3)==0) return -FS_EACCES;
+    struct dfv2_ifs_file *r=&s->file[i];
+    if (r->used) { release_file(s,r); s->stats.reclaimed++; }
+    *r=(struct dfv2_ifs_file){.used=true,.guest=(uint8_t)g,.handle=-1,.nonce=++s->nonce,.pipe=(uint8_t)pipe};
+    f.b[4]=0; w16(f.b+5,SFT_FSHARED|SFT_FCLEAN|g);
+    w32(f.b+7,0); w16(f.b+0x0b,0); w16(f.b+0x0d,0); w16(f.b+0x0f,0);
+    w32(f.b+0x11,0); w32(f.b+0x15,0); w16(f.b+0x19,0); w32(f.b+0x1b,r->nonce); f.b[0x1f]=0;
+    memcpy(f.b+0x20,in ? "IN         " : "OUT        ",11);
+    if (sub==0x16 || sub==0x2e) w16(f.b+2,(u16(f.b+2)&0xff00)|(mode&0xff));
+    if (!sft_write(s,(unsigned)i,&f)) { release_file(s,r); return IFS_BAD_POINTER; }
+    if (sub==0x2e) k->cx=(uint16_t)status;
+    s->stats.opens++; s->stats.pipe_opens++; return 0;
+}
 static int do_open(struct dfv2_ifs *s,struct dfv2_call *k) {
     unsigned sub=k->ax&255,g; char native[FS_PATH_BYTES];
+    unsigned pipe=stdio_name(s,sda(s,DFV2_SDA_FN1));
+    if (pipe) return pipe_open(s,k,pipe);
     int e=path(s,DFV2_SDA_FN1,native,&g); if (e) return e;
     int i=slot(s,k->es,k->di); if (i<0) return IFS_BAD_POINTER;
     struct sft f; if (!sft_read(s,(unsigned)i,&f)) return IFS_BAD_POINTER;
@@ -238,7 +299,13 @@ static int apply_times(struct dfv2_ifs *s,struct dfv2_ifs_file *r,const struct s
     return e;
 }
 static int do_close(struct dfv2_ifs *s,struct dfv2_call *k,bool commit_only) {
-    struct sft f; struct dfv2_ifs_file *r=0; unsigned i; int e0=file_of(s,k,&f,&r,&i); if (e0) return e0;
+    struct sft f; struct dfv2_ifs_file *r=0; unsigned i; int e0=file_lookup(s,k,&f,&r,&i,true); if (e0) return e0;
+    if (r->pipe) {   /* fx-bc-dospipe: nothing to commit; the last close frees the slot */
+        if (commit_only) return 0;
+        unsigned count=u16(f.b);
+        if (count>1) { w16(f.b,count-1); return sft_write(s,i,&f) ? 0 : IFS_BAD_POINTER; }
+        release_file(s,r); w16(f.b,0); return sft_write(s,i,&f) ? 0 : IFS_BAD_POINTER;
+    }
     /* Timestamp publication and final retirement may themselves flush FAT.
      * Keep the whole close in one storage request, including those barriers. */
     struct dos_storage_scope scope; dos_storage_table_enter(&scope,r->table,&s->request);
@@ -352,8 +419,46 @@ static int rw_transfer(struct dfv2_ifs *s,struct sft *fp,struct dfv2_ifs_file *r
     if (writing) { s->stats.writes++; s->stats.written_bytes+=total; } else { s->stats.reads++; s->stats.read_bytes+=total; }
     *fp=f; *moved=(uint32_t)total; return 0;
 }
+/* fx-bc-dospipe: a transfer on a pipe-bound SFT. A read fills the whole
+ * count unless the input ends, the semantics of the temporary file through
+ * which Windows 98 COMMAND.COM pipes: DOS programs take a short read for the
+ * end of the file. A write whose reader has gone is a short write (CF clear,
+ * the disk-full convention DOS programs already handle). Cancellation (VM
+ * stop, binding retired) without progress is an error and moves nothing. */
+static int pipe_transfer(struct dfv2_ifs *s,struct sft *f,struct dfv2_ifs_file *r,unsigned i,
+                         uint32_t buffer,uint32_t want,bool writing,uint32_t *moved) {
+    unsigned which=r->pipe-1u;
+    if (writing!=(which==DFV2_STDIO_OUT)) {
+        if (writing) return -FS_EACCES;
+        *moved=0; return 0;              /* read/write OUT: nothing to read */
+    }
+    if (want && !s->ops.check(s->ops.arg,buffer,want,!writing)) return IFS_BAD_POINTER;
+    uint32_t total=0; int e=0;
+    while (total<want) {
+        uint32_t n=want-total; if (n>sizeof(s->io)) n=sizeof(s->io);
+        if (writing) s->ops.read(s->ops.arg,buffer+total,s->io,n);
+        int got=s->stdio.rw(s->stdio.arg,which,s->io,n,writing,cancelled,s);
+        if (got<0 || (uint32_t)got>n) { e=got<0 ? got : -FS_EIO; break; }
+        if (!writing && got && cancelled(s)) { e=-VFS_ECANCELLED; break; }
+        if (!writing && got) s->ops.write(s->ops.arg,buffer+total,s->io,(size_t)got);
+        total+=(uint32_t)got;
+        if (!got) break;                 /* end of input, or no reader */
+    }
+    if (e && !total) return e;
+    w32(f->b+0x15,u32(f->b+0x15)+total);
+    if (writing) w16(f->b+5,u16(f->b+5)&~SFT_FCLEAN);
+    if (!sft_write(s,i,f)) return IFS_BAD_POINTER;
+    if (writing) s->stats.pipe_writes++; else s->stats.pipe_reads++;
+    s->stats.pipe_bytes+=total; *moved=total; return 0;
+}
 static int do_rw(struct dfv2_ifs *s,struct dfv2_call *k,bool writing) {
-    struct sft f; struct dfv2_ifs_file *r=0; unsigned i; int e0=file_of(s,k,&f,&r,&i); if (e0) return e0;
+    struct sft f; struct dfv2_ifs_file *r=0; unsigned i; int e0=file_lookup(s,k,&f,&r,&i,true); if (e0) return e0;
+    if (r->pipe) {
+        uint8_t d[4]; if (!grd(s,sda(s,DFV2_SDA_DTA),d,4)) return IFS_BAD_POINTER;
+        uint32_t moved=0; int e=pipe_transfer(s,&f,r,i,lin(at(u16(d+2),u16(d))),k->cx,writing,&moved);
+        if (!e) k->cx=(uint16_t)moved;
+        return e;
+    }
     int e=rw_allowed(s,r,writing); if (e) return e;
     uint8_t d[4]; if (!grd(s,sda(s,DFV2_SDA_DTA),d,4)) return IFS_BAD_POINTER;
     uint32_t moved=0;
@@ -449,7 +554,8 @@ static int do_lock(struct dfv2_ifs *s,struct dfv2_call *k) {
     return vfs_lock_range(r->table,r->handle,u32(p),u32(p+4),(k->bx&255)==1);
 }
 static int do_seek_end(struct dfv2_ifs *s,struct dfv2_call *k) {
-    struct sft f; struct dfv2_ifs_file *r=0; unsigned i; int e0=file_of(s,k,&f,&r,&i); if (e0) return e0;
+    struct sft f; struct dfv2_ifs_file *r=0; unsigned i; int e0=file_lookup(s,k,&f,&r,&i,true); if (e0) return e0;
+    if (r->pipe) { k->ax=k->dx; k->dx=k->cx; return 0; }   /* fx-bc-dospipe: length 0, DX:AX = CX:DX */
     struct fat_entry ent; uint64_t pos; int e=vfs_handle_stat(r->table,r->handle,&ent,&pos); if (e) return e;
     uint32_t next=ent.size+(uint32_t)(((uint32_t)k->cx<<16)|k->dx);
     w32(f.b+0x11,ent.size); if (!sft_write(s,i,&f)) return IFS_BAD_POINTER;

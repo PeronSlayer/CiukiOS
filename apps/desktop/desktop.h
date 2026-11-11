@@ -314,7 +314,13 @@ struct desk_launch_request {
     char argument[DESK_ARG_MAX + 1];
     char run_command[DESK_RUN_MAX]; /* internal async Run completion, never on the wire */
 };
-struct desk_child { uint32_t pid; uint64_t close_ns; int term_sent, close_deferred, pending; };
+struct desk_child { uint32_t pid; uint64_t close_ns; int term_sent, close_deferred, pending;
+    /* fx-bc-dospipe: a DOS Box started by DOS_PIPE owes its requester (slot,
+     * channel and PID matched again) TASK_RESULT(serial, DOS_PIPE_EXIT) when
+     * it ends: the status it reported, else -EIO. */
+    int pipe, pipe_client, pipe_channel, pipe_reported;
+    uint32_t pipe_requester, pipe_serial;
+    int32_t pipe_status; };
 #define DESK_POWER_CLOSE_NS 3000000000ull
 #define DESK_POWER_RETRY_NS 250000000ull
 #define DESK_POWER_BUSY_NS 5000000000ull
@@ -690,6 +696,10 @@ struct desktop {
     int safe_mode, terminal_shell;
     uint32_t app_pid;
     const char *launch_cwd;     /* snapshotted into the individual spawn job */
+    /* fx-bc-dospipe: the next launch's descriptors 0, 1 and DESK_DOS_PIPE_FD
+     * (DOS_PIPE's attachments). The launch takes them into its job, which
+     * closes them after the spawn; launch_pipe_on clears when taken. */
+    int launch_pipe[3], launch_pipe_on;
     const char *launch_arg;      /* single argument for the next launch (LAUNCH from Files) */
     int (*launch)(struct desktop *, const struct desk_program *);
     uint64_t launch_click_ns;
@@ -1044,6 +1054,11 @@ void desk_launch_origin(struct desktop *, unsigned origin, const char *label);
 int desk_autoplay_present_blocked(const struct desktop *, const struct desk_client *);
 void desk_background(struct desktop *, int index);
 void desk_launch_completed(struct desktop *, const struct desk_launch_request *, const char *name, int result);
+/* fx-bc-dospipe: the DOS Box of a DOS_PIPE request started as pid in
+ * children[child]; and the native-path launch of that DOS Box in pipe mode
+ * (win32_launch.c: DOS aliases, drive mapping; -errno). */
+void desk_dos_pipe_started(struct desktop *, int child, const struct desk_launch_request *, uint32_t pid);
+int desk_dos_pipe_launch(struct desktop *, const char *program, const char *arguments, const char *directory) __attribute__((weak));
 /* Launch with several arguments after the desktop's own (Programs > Games: /Programs/dosbox). */
 int desk_task_launch_args(struct desktop *, const char *name, const char *const *args, unsigned count);
 /* Programs > Games entry index; kernel NULL keeps the game's saved setting. */

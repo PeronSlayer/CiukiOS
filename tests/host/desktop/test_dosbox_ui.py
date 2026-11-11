@@ -68,11 +68,12 @@ class DosboxUiTests(unittest.TestCase):
         for unit in ("vm/dosvm", "vm/dosvm_bios", "vm/dosvm_client", "vm/dosvm_lpt", "vm/dosvm_print",
                      "vm/dosvm_game_ports", "vm/dosvm_uart", "vm/dpmi_dispatch", "vm/dpmi_switch", "vm/dosvm_sb16",
                      "audio/midi", "audio/vm_source", "vm/dosvm_xms", "vm/dosvm_vga", "vm/dosvm_vga_vbe", "fs/sysvc_jobs", "fs/security_policy",
-                     "vm/dos_unified", "vm/dos_unified_ifs", "vm/dos_file_vm", "vm/dos_titles", "vm/dosvm_titles"):
+                     "vm/dos_unified", "vm/dos_unified_ifs", "vm/dos_file_vm", "vm/dos_titles", "vm/dosvm_titles",
+                     "proc/channel"):   # fx-bc-dospipe: channel_pipe_kernel_rw/channel_pipe_end
             subprocess.run(["clang", *flags, "-I", ROOT / "src/kernel/include", "-c",
                             ROOT / "src/kernel" / (unit + ".c"),
                             "-o", out / (unit.replace("/", "_") + ".o")], check=True)
-        print("PASS fx-bc DOS kernel i686: 22 integration units, canonical integer/frame flags")
+        print("PASS fx-bc DOS kernel i686: 23 integration units, canonical integer/frame flags")
 
 
 if __name__ == "__main__":

@@ -305,6 +305,7 @@ struct dosvm_wp {
     uint32_t opens, closes, system_faults, violations;
     uint32_t last_code, last_store;      /* the latest system write fault: CS:IP and CR2, linear */
 };
+struct desktop_description;
 struct dosvm {
     struct dosvm_info info;
     struct aspace as;
@@ -377,6 +378,12 @@ struct dosvm {
      * (LIFO; an overflow is never treated as an idle shell). */
     bool launch_returned, exec_overflow;
     uint64_t launch_returned_tick;
+    /* fx-bc-dospipe: the DOS kernel's return code (SDA+14h, the INT 21h/4Dh
+     * word) when the armed EXEC completed; valid only with launch_returned. */
+    uint16_t launch_exit; bool launch_exit_valid;
+    /* fx-bc-dospipe: CREATE with CIUKI_DOSVM_BOOT_STDIO: the owner's pipe ends
+     * (0 standard input, 1 standard output), retained until VM teardown. */
+    struct desktop_description *stdio[2];
     uint8_t exec_pending;
     struct { uint16_t cs, ss, sp; uint32_t ip, seq; } exec_frame[4]; /* seq: observed-frame order */
     struct dos_file *files; /* published only after f3-50's checked BIND */
@@ -1095,4 +1102,8 @@ int dosvm_game_ports_apply(struct dosvm *);
 int dosvm_game_ports_close(struct dosvm *);
 int dosvm_game_printer_bios(struct dosvm *, unsigned, uint8_t);
 int dosvm_file_session(struct dosvm *,char *,unsigned,uint32_t *) __attribute__((weak));
+/* fx-bc-dospipe: the bound unified kernel's return code (SDA+14h). */
+int dosvm_file_return_code(struct dosvm *,uint16_t *) __attribute__((weak));
+/* fx-bc-dospipe: drop the owner's retained pipe ends (dosvm_client.c). */
+void dosvm_stdio_release(struct dosvm *) __attribute__((weak));
 #endif

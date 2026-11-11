@@ -260,6 +260,69 @@ static void win32_bridge(void)
     app.env_count=0;assert(descriptors()==before);fake_assert_clean();
     puts("terminal win32 bridge: PASS PE detection, CommandLineToArgvW quoting, CIUKI_STD_HANDLES, pipes and redirection, DOS refusal");
 }
+/* fx-bc-dospipe (AX-17): a DOS program in a native command line runs in the
+ * desktop's DOS Box (DOS_PIPE). The fake desktop starts the fixture child
+ * with the three descriptors as its 0, 1 and 2 and reports its end as the
+ * program's INT 21h/4Dh word (AL exit code, AH termination type). */
+static char dos_program[512],dos_arguments[256],dos_directory[512];
+static unsigned dos_runs,dos_kills,dos_al,dos_ah;static int dos_child=-1,dos_token,dos_refuse;
+static int fake_dos_run(void *ctx,const int fds[3],const char *program,const char *arguments,const char *directory)
+{
+    (void)ctx;if(dos_refuse)return dos_refuse;
+    snprintf(dos_program,sizeof(dos_program),"%s",program);snprintf(dos_arguments,sizeof(dos_arguments),"%s",arguments);
+    snprintf(dos_directory,sizeof(dos_directory),"%s",directory);dos_runs++;
+    assert(fds[1]==fds[2] && !(fcntl(fds[0],F_GETFL)&O_NONBLOCK));
+    int pid=fork();
+    if(!pid) {
+        for(int i=0;i<3;i++)assert(dup2(fds[i],i)>=0);
+        for(int fd=3;fd<256;fd++)close(fd);
+        execl(fixture_self,fixture_self,"--fixture",(char *)NULL);_exit(127);
+    }
+    assert(pid>0);dos_child=pid;return ++dos_token;
+}
+static int fake_dos_poll(void *ctx,int token,int *started,uint32_t *pid,int *status)
+{
+    (void)ctx;assert(token==dos_token && dos_child>0);*started=1;*pid=(uint32_t)dos_child;
+    int st;int r=waitpid(dos_child,&st,WNOHANG);
+    if(r!=dos_child)return 0;
+    dos_child=-1;*status=WIFEXITED(st) ? (int)((dos_ah<<8)|(WEXITSTATUS(st) ? WEXITSTATUS(st) : dos_al)) : -EINTR;
+    return 1;
+}
+static int fake_end_task(void *ctx,uint32_t pid) { (void)ctx;dos_kills++;return kill((pid_t)pid,SIGKILL) ? -errno : 0; }
+static void dos_bridge(void)
+{
+    unsigned before=descriptors();action=NO_KEYS;
+    app.host.dos_run=fake_dos_run;app.host.dos_poll=fake_dos_poll;app.host.kill=fake_end_task;
+    /* old.exe is MZ without PE: before this lane, "-ENOEXEC, start it from a
+     * CiukiDOS window"; now its stdin and stdout are the pipeline's. */
+    clear();assert(!term_execute(&app,"ECHO pipe | old.exe /a b"));
+    assert(dos_runs==1 && !strcmp(dos_program,"/Documents/old.exe") && !strcmp(dos_arguments,"/a b"));
+    assert(!strcmp(dos_directory,app.cwd) && !strcmp(output,"prompt>echo:pipe\nEOF\n") && descriptors()==before && pe_spawns==3);
+    /* ERRORLEVEL is AL of the 4Dh word; a .COM without a header is DOS too. */
+    dos_al=7;dos_ah=0;app.in_data="";app.in_length=0;app.in_finite=1;
+    char *com[]={"/Documents/plain.com"};clear();
+    assert(checked_run(1,com)==7 && app.errorlevel==7 && strstr(output,"EOF") && dos_runs==2);
+    dos_al=0x2a;dos_ah=1;   /* Ctrl+C termination: still AL */
+    clear();assert(checked_run(1,com)==0x2a);dos_al=dos_ah=0;
+    /* Redirection into a file through the same pipes. */
+    clear();assert(!term_execute(&app,"ECHO first | old.exe > dosout.txt") && fake_lookup("/Documents/dosout.txt")>=0 && dos_runs==4);
+    app.in_data=NULL;app.in_finite=0;
+    /* COMMAND.COM syntax stays the DOS Box's: no redirection, separators or
+     * variables inside the argument text; the tail is at most 125 bytes. */
+    char *bad[]={"/Documents/old.exe","50%"};clear();
+    assert(term_run_command(&app,2,bad)==-EINVAL && strstr(output,"cannot contain") && dos_runs==4);
+    static char longer[140];memset(longer,'x',sizeof(longer)-1);char *big[]={"/Documents/old.exe",longer};clear();
+    assert(term_run_command(&app,2,big)==-E2BIG && dos_runs==4 && descriptors()==before);
+    /* The desktop refused (first reply negative): nothing runs or leaks. */
+    dos_refuse=-ENOEXEC;clear();assert(checked_run(1,com)==-ENOEXEC && dos_runs==4);dos_refuse=0;
+    /* Ctrl+C ends the DOS Box through the desktop (End Task of its PID). */
+    char *wait[]={"/Documents/old.exe"};clear();interrupt_at=5;
+    assert(checked_run(1,wait)==-EINTR && dos_kills==1);app.interrupted=0;interrupt_at=0;
+    app.host.dos_run=NULL;app.host.dos_poll=NULL;app.host.kill=NULL;
+    clear();assert(term_execute(&app,"old.exe")==-ENOEXEC && strstr(output,"CiukiDOS window"));
+    assert(descriptors()==before);fake_assert_clean();
+    puts("terminal dos bridge: PASS DOS_PIPE request (program, argument text, directory), pipes and redirection, ERRORLEVEL from AL, argument rules, refusal, Ctrl+C End Task, no hooks");
+}
 static void formats(void)
 {
     app.host.format=format;char *args[]={"FORMAT","A:","/Q","/V:TEST","YES"};
@@ -293,7 +356,7 @@ int main(int argc,char **argv)
     fake_reset();assert(fake_create("/Documents",FM_DIR)>=0);
     struct term_host host={.fs=fake_vfs,.pump=pump,.run=term_run_command};
     du_init(&ui,pixels,TERM_WIDTH,TERM_HEIGHT);assert(!term_attach(&app,&ui,&host));
-    fixture_self=argv[2];run();interactive(argv[2]);win32_bridge();formats();registry(argv[1]);
+    fixture_self=argv[2];run();interactive(argv[2]);win32_bridge();dos_bridge();formats();registry(argv[1]);
     app.capture=NULL;term_detach(&app);fake_assert_clean();du_release(&ui);
     puts("terminal-native: PASS (child streams, exit code, environment, cancellation, format confirmation/generation, registry CRUD/import/export)");
 }

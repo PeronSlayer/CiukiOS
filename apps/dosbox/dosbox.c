@@ -13,6 +13,7 @@
 #include "autorun.h"
 #include "l10n.h"
 #include "startup.h"
+#include "pipe.h"
 #include <strings.h>
 #include <ciuki/dosvm.h>
 #include <ciuki/channel.h>
@@ -38,6 +39,10 @@
 
 static struct dosbox_window window;
 static int dos_channel=-1;   /* fx-pif: the desktop channel, for DOS_POLICY */
+/* fx-bc-dospipe: pipe mode (--pipe, desktop DOS_PIPE): the status that ends
+ * it (INT 21h/4Dh word or -errno) and its report to the desktop. */
+static int pipe_mode;
+static int32_t pipe_status=-EINTR;   /* closed before the command ended */
 /* fx-pif: Run as this launch applies it (the profile's Run takes effect at
  * the next launch). Minimised waits for the typed program: the VM takes
  * typed keys only with the window's focus, so the window minimises once the
@@ -85,6 +90,18 @@ static int send_policy(int fd, const struct dosbox_profile *p)
     desk_put32(m.data + 4, (p->screen_saver ? DESK_DOS_SAVER : 0u) | (p->mouse_exclusive ? DESK_DOS_EXCLUSIVE : 0u));
     desk_put32(m.data + 8, p->windows_keys); desk_put32(m.data + 12, p->hotkey); desk_put32(m.data + 16, policy_run);
     return send_packet(fd, &m);
+}
+static void pipe_report(int channel)
+{
+    if (!pipe_mode) return;
+    struct ciuki_message m; desk_message(&m,DESK_DOS_PIPE_EXIT,8); desk_put32(m.data+4,(uint32_t)pipe_status);
+    (void)send_packet(channel,&m);
+    if (pipe_status<0) {   /* the requester's standard error: why the program did not run */
+        char text[160];
+        int n=snprintf(text,sizeof(text),_("CiukiDOS: %s\n"),pipe_status==-ENOENT ? _("Bad command or file name") : ciuki_strerror(-pipe_status));
+        if (n>0) (void)!write(DESK_DOS_PIPE_FD,text,(size_t)n<sizeof(text) ? (size_t)n : sizeof(text)-1);
+    }
+    fprintf(stderr,"dosbox: pipe ended status=%d\n",(int)pipe_status);
 }
 /* G3 end of session: SESSION_ANSWER (serial 0 AGREE registers the window). */
 static int session_answer(int channel, uint32_t serial, uint32_t answer)
@@ -512,6 +529,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--pause-background")) pause_background = 1;
         else if (!strcmp(argv[i], "--properties")) properties_requested=1;
         else if (!strcmp(argv[i], "--dos-mode")) dos_mode_session=1;
+        else if (!strcmp(argv[i], "--pipe")) pipe_mode=1;
         else if (!strncmp(argv[i], "--settings=", 11)) settings_path=argv[i]+11;
         else if (!strcmp(argv[i],"--executable") && i+1<argc) startup.executable=argv[++i];
         else if (!strcmp(argv[i],"--arguments") && i+1<argc) startup.arguments=argv[++i];
@@ -534,6 +552,11 @@ int main(int argc, char **argv)
         if(strlen(startup.executable)>DOSBOX_COMMAND_MAX)return 2;
         strcpy(typed,startup.executable);typed_length=strlen(typed);
     }
+    /* fx-bc-dospipe: a pipe names its program explicitly and never becomes
+     * a properties sheet or a CiukiDOS mode session. */
+    if(pipe_mode && (!startup.executable || properties_requested || settings_path || dos_mode_session ||
+                     physical_executable || physical_directory))return 2;
+    startup.pipe=pipe_mode;
     if(startup_profile) {
         char key[97];
         if(!startup.executable || dosbox_path_key(startup_profile,strlen(startup_profile),key) || strcmp(key,startup_profile))return 2;
@@ -570,6 +593,7 @@ int main(int argc, char **argv)
         if (window.profile.command[0] || !typed_length) { snprintf(typed,sizeof(typed),"%s",window.profile.command); typed_length=strlen(typed); }
         else snprintf(window.profile.command,sizeof(window.profile.command),"%s",typed);
     }
+    if (pipe_mode) window.profile.dosmode.enabled=0;   /* fx-bc-dospipe: always a window */
     /* fx-dosmode: Program > Advanced is part of the loaded DFP4 profile. */
     if(startup.executable && (window.profile.dosmode.enabled || dos_mode_session)) {
         /* These aliases came from native FAT metadata before V86 mapping.
@@ -592,7 +616,7 @@ int main(int argc, char **argv)
     /* fx-bc-dos2: Suggest CiukiDOS mode as necessary (Apps.inf "dos"). */
     {
         uint32_t realmode=0;
-        if (!properties_requested && typed_length && dosbox_suggest_dosmode(&window.profile,&realmode)>0) {
+        if (!properties_requested && !pipe_mode && typed_length && dosbox_suggest_dosmode(&window.profile,&realmode)>0) {
             db_offer_open(&window,realmode);
             fprintf(stderr,"dosbox: ciukidos mode suggested key=%s options=%x\n",window.profile.key,realmode);
         }
@@ -703,6 +727,7 @@ int main(int argc, char **argv)
     unsigned dos_country=1,dos_code_page=437;
     ciuki_intl_dos_country(&dos_country,&dos_code_page);
     if (dos_country==39) c.boot.flags|=CIUKI_DOSVM_BOOT_ITALIAN;
+    if (pipe_mode) c.boot.flags|=CIUKI_DOSVM_BOOT_STDIO;   /* fx-bc-dospipe: descriptors 0 and 1 */
     dosvm_launch_network_set(&c,network);
     /* fx-pif: the program's PIF memory limits (0 Auto, None, KB). */
     c.limits.conventional_kb=window.profile.conventional; c.limits.ems_kb=window.profile.ems;
@@ -767,6 +792,7 @@ int main(int argc, char **argv)
         struct ciuki_dosvm_command image;
         command(&image, 0, 0);
         failure = _("Unable to start");
+        if (pipe_mode) pipe_status = -(error ? error : EIO);
         snprintf(detail, sizeof(detail), "%s", error==EBUSY ? _("A COM or LPT port is in use. Check Game properties.") : ciuki_strerror(error));
         if (error == EIO && !ciuki_dosvm(CIUKI_DOSVM_IMAGE_QUERY, &image) && image.state == CIUKI_DOSVM_IMAGE_MISMATCH)
             snprintf(detail, sizeof(detail), _("The DOS system files are damaged (checksum mismatch)."));
@@ -995,6 +1021,12 @@ int main(int argc, char **argv)
             if ((c.changed&CIUKI_DOSVM_FULLSCREEN_HOTKEY) && !dos_mode_session) remember_usage(id,generation,fullscreen,"alt-enter");
             else if (!fullscreen) fs_auto.next_at=now_ms()+DOSBOX_AUTO_RETURN_MS;
             fullscreen_seen=fullscreen;
+        }
+        /* fx-bc-dospipe: the command ended (or never ran): close at once. */
+        if (pipe_mode && dosbox_pipe_outcome(autorun_launch_sent,c.state,c.changed,c.exit_status,c.reason,&pipe_status)) {
+            fprintf(stderr,"dosbox: pipe command ended vm=%u generation=%u exit=0x%x changed=0x%x\n",
+                    id,generation,(unsigned)c.exit_status,(unsigned)c.changed);
+            break;
         }
         if (autorun_launch_sent && (c.changed&CIUKI_DOSVM_PROGRAM_RETURNED) && (c.changed&CIUKI_DOSVM_SHELL_READY)) {
             if (!returned_seen) {
@@ -1231,6 +1263,7 @@ panel:
             panel_sent=1;
             if (failure) failure_painted = 1;
         }
+        if (failure && pipe_mode) goto done;   /* fx-bc-dospipe: nobody reads this window; the status says why */
         if (failure) {
             struct pollfd fd={channel,POLLIN,0};
             int r=poll(&fd,1,-1);
@@ -1244,6 +1277,8 @@ done:
     dos_clip_destroy();
     command(&c, id, generation);
     if (id && ciuki_dosvm(CIUKI_DOSVM_CLOSE, &c) && (window.profile.warn || errno!=EBUSY)) result = 1;
+    pipe_report(channel);
+    if (pipe_mode) result = pipe_status>=0 ? (pipe_status&255) : 255;
     desk_message(&m, DESK_CLOSE, 4); send_packet(channel, &m);
     close(vm_surface); close(surface); close(channel);
     return result;
@@ -1251,6 +1286,7 @@ abandon:
     /* Closed while CREATE runs: leave now. Process exit ends the worker's
      * call; the kernel sees the owner stopping, cancels the creation (EINTR)
      * and releases the VM it may have created (owner-gone). */
+    if (pipe_mode) { pipe_status=-EINTR; pipe_report(channel); }
     desk_message(&m, DESK_CLOSE, 4); send_packet(channel, &m);
     close(surface); close(channel);
     return result;

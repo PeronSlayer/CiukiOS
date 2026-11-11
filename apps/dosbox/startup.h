@@ -4,7 +4,9 @@
 #ifndef CIUKI_DOSBOX_STARTUP_H
 #define CIUKI_DOSBOX_STARTUP_H
 #include "program.h"
-struct dosbox_startup { const char *executable,*arguments,*directory; };
+#include "pipe.h"
+/* pipe (fx-bc-dospipe): the command line ends with DOSBOX_PIPE_REDIRECT. */
+struct dosbox_startup { const char *executable,*arguments,*directory; int pipe; };
 static inline int dosbox_startup_keys(const struct dosbox_startup *s,struct dosbox_key *keys,unsigned capacity)
 {
     if(!s->executable || !s->arguments || !s->directory || strlen(s->arguments)>125 ||
@@ -13,12 +15,13 @@ static inline int dosbox_startup_keys(const struct dosbox_startup *s,struct dosb
        strpbrk(s->arguments,"\r\n;&|><%"))return -1;
     if(strlen(s->directory)<3 || s->directory[1]!=':' || s->directory[2]!='\\' ||
        strlen(s->executable)<3 || s->executable[1]!=':' || s->executable[2]!='\\')return -1;
-    if(strlen(s->executable)+!!*s->arguments+strlen(s->arguments)>254)return -1;
+    if(strlen(s->executable)+!!*s->arguments+strlen(s->arguments)+(s->pipe ? strlen(DOSBOX_PIPE_REDIRECT) : 0)>
+       (s->pipe ? DOSBOX_PIPE_LINE_MAX : 254u))return -1;
     char line[392],drive[3]={s->directory[0],':',0};
     unsigned at=0;int n=dosbox_profile_line(drive,keys,at,capacity);if(n<0)return -1;at=(unsigned)n;
     snprintf(line,sizeof(line),"CD %s",s->directory);   /* l10n-ignore */
     n=dosbox_profile_line(line,keys,at,capacity);if(n<0)return -1;at=(unsigned)n;
-    snprintf(line,sizeof(line),"%s%s%s",s->executable,*s->arguments?" ":"",s->arguments);
+    snprintf(line,sizeof(line),"%s%s%s%s",s->executable,*s->arguments?" ":"",s->arguments,s->pipe ? DOSBOX_PIPE_REDIRECT : "");
     /* An executable path is not part of DOS's 126-byte argument tail. */
     for(const char *p=line;;p++) {
         int shift=0;unsigned code=*p ? dosbox_key_for(*p,&shift) : CIUKI_KEY_ENTER;

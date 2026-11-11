@@ -4133,7 +4133,14 @@ struct ciuki_dosvm_limits {
  * text, the CIUKIDF driver) and re-checks the DOS system structures at every
  * process event; a damaged system area stops the VM (contained fault). */
 #define CIUKI_DOSVM_BOOT_PROTECT 16u
-#define CIUKI_DOSVM_BOOT_FLAGS 31u
+/* fx-bc-dospipe (AX-17): the creator's descriptor 0 (read end of a pipe) and
+ * descriptor 1 (write end of a pipe) become the VM's redirector names
+ * C:\CIUKI$\IN and C:\CIUKI$\OUT, which COMMAND.COM opens as the standard
+ * input and output of a typed command ("PROG <C:\CIUKI$\IN >C:\CIUKI$\OUT"),
+ * as Windows 98 IFSMgr backs a DOS handle with a ring-0 pipe handle. CREATE
+ * returns EBADF when either descriptor is not such a pipe end. */
+#define CIUKI_DOSVM_BOOT_STDIO 32u
+#define CIUKI_DOSVM_BOOT_FLAGS 63u
 struct ciuki_dosvm_boot {
     uint32_t environment_bytes; /* 0 Auto; otherwise MIN..MAX, a multiple of 16 */
     uint32_t flags; /* CIUKI_DOSVM_BOOT_FLAGS mask; all other bits must be zero */
@@ -4186,6 +4193,11 @@ struct ciuki_dosvm_boot {
 #define CIUKI_DOSVM_PROGRAM_RETURNED 128u /* armed EXEC returned to its shell */
 #define CIUKI_DOSVM_GRAPHICS 256u /* STATUS.changed: the guest display is in a graphics mode (VBE, BIOS or programmed VGA) */
 #define CIUKI_DOSVM_FULLSCREEN_HOTKEY 512u /* STATUS.changed: the last full-screen entry or return was the user's Alt+Enter */
+/* fx-bc-dospipe: STATUS exit_status. With PROGRAM_RETURNED, VALID | the
+ * word INT 21h/4Dh returns for the armed program (AL exit code, AH 0 normal,
+ * 1 Ctrl+C, 2 critical error, 3 TSR), read from the DOS kernel's SDA+14h
+ * when its EXEC completes; zero while no value is known. */
+#define CIUKI_DOSVM_EXIT_VALID 0x80000000u
 #define CIUKI_DOSVM_BOOTING 0u
 #define CIUKI_DOSVM_RUNNING 1u
 #define CIUKI_DOSVM_STOPPED 2u
@@ -4236,6 +4248,7 @@ struct ciuki_dosvm_command {
         struct { uint32_t kernel, game, memory, reserved[7]; } launch; /* CREATE input */
         struct { uint32_t bands[2], redraw, flags, reserved[6]; } presentation; /* bands output; redraw input 0/1 */
         struct { uint32_t timeout_ms, frame_ms, events, reserved[7]; } wait; /* WAIT_PRESENT */
+        uint32_t exit_status; /* 72: STATUS output, CIUKI_DOSVM_EXIT_VALID | INT 21h/4Dh AX */
        };
        union {
         struct ciuki_rect damage; /* 112 */

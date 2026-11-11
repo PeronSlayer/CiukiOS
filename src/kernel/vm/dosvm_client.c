@@ -221,6 +221,36 @@ static bool event_valid(const struct ciuki_input_event *e)
     default: return false;
     }
 }
+/* fx-bc-dospipe: CIUKI_DOSVM_BOOT_STDIO. The owner's descriptor 0 must be
+ * the read end and descriptor 1 the write end of an anonymous pipe it may
+ * use; the VM retains both descriptions until teardown (dosvm_stdio_release),
+ * so a later close or dup2 in the owner does not change them. */
+#pragma weak channel_pipe_end /* VM harnesses without the channel layer refuse STDIO */
+static int stdio_check(struct process *p)
+{
+    if (!channel_pipe_end) return -EOPNOTSUPP;
+    for (unsigned i=0;i<2;i++) {
+        struct desktop_description *d=desktop_fd(p,(int32_t)i);
+        if (!d || !channel_pipe_end(d,i==1,p)) return -EBADF;
+    }
+    return 0;
+}
+static int stdio_bind(struct dosvm *v,struct process *p)
+{
+    int e=stdio_check(p); if (e) return e;
+    for (unsigned i=0;i<2;i++) {
+        struct desktop_description *d=desktop_fd(p,(int32_t)i);
+        d->object.retain(&d->object); v->stdio[i]=d;
+    }
+    return 0;
+}
+void dosvm_stdio_release(struct dosvm *v)
+{
+    for (unsigned i=0;i<2;i++) if (v->stdio[i]) {
+        struct desktop_description *d=v->stdio[i]; v->stdio[i]=0;
+        d->object.release(&d->object);
+    }
+}
 static uint32_t public_state(const struct dosvm *v)
 {
     if (v->info.state >= DOSVM_STOPPING) return CIUKI_DOSVM_STOPPED;
@@ -237,6 +267,11 @@ static uint32_t status_flags(const struct dosvm *v)
            (v->launch_returned && !v->exec_pending && !v->exec_overflow ? CIUKI_DOSVM_PROGRAM_RETURNED : 0) |
            (v->fullscreen_hotkey ? CIUKI_DOSVM_FULLSCREEN_HOTKEY : 0) |
            (dosvm_shell_idle(v) && v->idle.sleeping && !v->key_count && !v->kbd.count ? CIUKI_DOSVM_SHELL_READY : 0);
+}
+/* fx-bc-dospipe: STATUS exit_status, the armed program's INT 21h/4Dh word. */
+static uint32_t status_exit(const struct dosvm *v, uint32_t changed)
+{
+    return (changed & CIUKI_DOSVM_PROGRAM_RETURNED) && v->launch_exit_valid ? CIUKI_DOSVM_EXIT_VALID | v->launch_exit : 0;
 }
 static uint32_t wait_phase(void)
 { return (uint32_t)((g_ticks / DOSVM_BLINK_TICKS) & 1) | (uint32_t)((g_ticks / DOSVM_CURSOR_TICKS) & 1) << 1; }
@@ -608,6 +643,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         if (g->width != CIUKI_DOSVM_WIDTH || g->height != CIUKI_DOSVM_HEIGHT ||
             g->format != CIUKI_SURFACE_XRGB8888 || g->stride != CIUKI_DOSVM_WIDTH * 4) { e = -EINVAL; goto out; }
         if (owns_vm(p->pid)) { e = -EBUSY; goto out; }
+        if ((c.boot.flags&CIUKI_DOSVM_BOOT_STDIO) && (e = stdio_check(p))) goto out;
         /* f3-21: Alt+Enter only queues a request; the display worker polls
          * it. Without a prior mode switch nothing else would (QEMU case
          * vm-fullscreen-qemu-t23 was refused only at cleanup, -EPERM). */
@@ -669,6 +705,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         /* fx-10: MSCDEX drive and virtual disc (never fatal: no disc is a record). */
         if (p->state == PROC_LIVE && dosvm_cdaudio_open) (void)dosvm_cdaudio_open(v);
         if (p->state != PROC_LIVE) e = -EINTR;
+        else if ((c.boot.flags&CIUKI_DOSVM_BOOT_STDIO) && (e = stdio_bind(v,p))) {}
         else if (!(e = dosvm_network_launch(v,dosvm_launch_network(&c)))) e = dosvm_boot(v);
         /* Focus belongs to the native endpoint. Its +2 promotion is never
          * copied into the VM's permanent base; WAIT carries transient boosts. */
@@ -712,6 +749,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
                 if (pte & 0x40) { dosvm_launch_video(v); break; }
             }
             c.changed = status_flags(v);
+            c.exit_status = status_exit(v, c.changed);
             if (v->fullscreen_error && c.state!=CIUKI_DOSVM_STOPPED) c.reason=(uint32_t)-v->fullscreen_error;
             if (v->launch_failed && c.state != CIUKI_DOSVM_STOPPED) c.reason = v->launch_error;
             if (v->launch_failed || c.state == CIUKI_DOSVM_STOPPED)
@@ -792,6 +830,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
             else if (!v->info.dos_ready) e = -EAGAIN;
             else {
                 v->launch_armed = true;
+                v->launch_exit_valid = false;
                 v->video_presented = false;
                 dosvm_startup_report(v, true);
             }

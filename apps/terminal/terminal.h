@@ -49,6 +49,15 @@ struct term_host {
     int (*label_get)(void *, unsigned drive, char out[33]);
     int (*label_set)(void *, unsigned drive, const char *label);
     int (*space)(void *, unsigned drive, uint64_t *total, uint64_t *free_bytes);
+    /* fx-bc-dospipe (AX-17), optional: a DOS program (.EXE/.COM) runs in the
+     * desktop's DOS Box with fds[0..2] as its standard input, output and
+     * error (desktop DOS_PIPE). dos_run returns a request token (> 0) or
+     * -errno; the caller keeps fds open until the request has started.
+     * dos_poll returns 0 while the request runs, 1 when it has ended
+     * (*status: the INT 21h/4Dh word, or -errno), < 0 for a lost request;
+     * *started and *pid tell whether (and which) DOS Box runs it. */
+    int (*dos_run)(void *, const int fds[3], const char *program, const char *arguments, const char *directory);
+    int (*dos_poll)(void *, int token, int *started, uint32_t *pid, int *status);
 };
 struct terminal {
     struct term_host host;

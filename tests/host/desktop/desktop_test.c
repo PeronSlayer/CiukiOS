@@ -1349,6 +1349,93 @@ static void test_terminal(void)
     desk_receive(&d,i,&m); assert(terminal_result(i)==0 && d.power.state==DESK_POWER_CLOSING && d.power.action==CIUKI_POWER_REBOOT);
     d.power.state=0; cleanup(); puts("PASS Terminal: menu, launch authorization, protected PIDs, mixer, protocol, desktop power path");
 }
+/* fx-bc-dospipe (AX-17): the Terminal's DOS_PIPE. The fake launcher stands
+ * for win32_launch.c + launch_program: it consumes the three descriptors
+ * (the launch job closes them after its spawn), binds child slot 3 and
+ * records the pipe request (desk_dos_pipe_started). */
+static int dospipe_launches, dospipe_fail; static char dospipe_seen[3][200];
+int desk_dos_pipe_launch(struct desktop *desktop,const char *program,const char *arguments,const char *directory)
+{
+    assert(desktop==&d && desktop->launch_pipe_on && desktop->launch_request.opcode==DESK_DOS_PIPE);
+    snprintf(dospipe_seen[0],200,"%s",program); snprintf(dospipe_seen[1],200,"%s",arguments); snprintf(dospipe_seen[2],200,"%s",directory);
+    dospipe_launches++;
+    for (unsigned k=0;k<3;k++) desktop->ops.close(desktop->launch_pipe[k]);
+    desktop->launch_pipe_on=0;
+    if (dospipe_fail) return dospipe_fail;
+    desktop->children[3].pid=4321; desk_dos_pipe_started(desktop,3,&desktop->launch_request,4321);
+    return 4321;
+}
+static void dospipe_message(struct ciuki_message *m,uint32_t serial,const char *program,const char *arguments,const char *directory)
+{
+    unsigned a=(unsigned)strlen(program),b=(unsigned)strlen(arguments),c=(unsigned)strlen(directory);
+    request(m,DESK_DOS_PIPE,24+a+b+c); m->data[0]=DESK_SHELL_VERSION; desk_put32(m->data+4,serial);
+    desk_put32(m->data+12,a); desk_put32(m->data+16,b); desk_put32(m->data+20,c);
+    memcpy(m->data+24,program,a); memcpy(m->data+24+a,arguments,b); memcpy(m->data+24+a+b,directory,c);
+    for (unsigned k=0;k<3;k++) { fake_channel(60+(int)k); m->fds[k]=60+(int)k; }
+    m->fd_count=3;
+}
+/* The TASK_RESULTs queued for the client since start: request and result. */
+static unsigned dospipe_results(int client_index,uint32_t requests[4],int32_t results[4],uint32_t serials[4])
+{
+    unsigned start=fake_sent,n=0; desk_flush(&d,client_index);
+    for (unsigned k=start;k<fake_sent && n<4;k++) if (fake_messages[k].data[1]==DESK_TASK_RESULT) {
+        serials[n]=desk_get32(fake_messages[k].data+4); requests[n]=desk_get32(fake_messages[k].data+8);
+        results[n++]=(int32_t)desk_get32(fake_messages[k].data+12);
+    }
+    return n;
+}
+static void test_dos_pipe(void)
+{
+    setup(640,480); int t=client(5,12,64,48,0x123456); int dos=client(6,13,64,48,0x654321);
+    d.clients[t].version=d.clients[dos].version=DESK_SHELL_VERSION; desk_flush(&d,t); desk_flush(&d,dos);
+    struct ciuki_message m; struct desk_packet packet; uint32_t requests[4],serials[4]; int32_t results[4];
+    /* Wire form: three descriptors, absolute native names, a DOS tail without
+     * redirection or separators. */
+    dospipe_message(&m,7,"/Documents/OLD.EXE","/a b","/Documents");
+    assert(desk_parse(&m,1,NULL,&packet) && packet.opcode==DESK_DOS_PIPE && packet.serial==7);
+    assert(!strcmp(packet.argument,"/Documents/OLD.EXE") && !strcmp(packet.tooltip,"/a b") && !strcmp(packet.startup_directory,"/Documents"));
+    struct ciuki_message bad=m; bad.fd_count=2; bad.fds[2]=0; assert(!desk_parse(&bad,1,NULL,&packet));
+    bad=m; assert(!desk_parse(&bad,0,NULL,&packet));                 /* client to desktop only */
+    bad=m; desk_put32(bad.data+4,0); assert(!desk_parse(&bad,1,NULL,&packet));
+    bad=m; bad.data[24+18]='>'; assert(!desk_parse(&bad,1,NULL,&packet));
+    bad=m; bad.data[24]='D'; assert(!desk_parse(&bad,1,NULL,&packet)); /* native absolute names only */
+    bad=m; desk_put32(bad.data+16,DESK_DOS_PIPE_ARGS+1); assert(!desk_parse(&bad,1,NULL,&packet));
+    for (unsigned k=0;k<3;k++) d.ops.close(60+(int)k);
+    /* Only the desktop-launched Terminal may ask; the descriptors are closed. */
+    dospipe_message(&m,8,"/Documents/OLD.EXE","","");
+    desk_receive(&d,t,&m); assert(terminal_result(t)==-EPERM && !dospipe_launches);
+    d.clients[t].program=DESK_APP_TERMINAL; d.clients[t].pid=42;
+    dospipe_message(&m,9,"/Documents/OLD.EXE","/a b","/Documents");
+    desk_receive(&d,t,&m);
+    assert(dospipe_results(t,requests,results,serials)==1 && requests[0]==DESK_DOS_PIPE && results[0]==4321 && serials[0]==9);
+    assert(dospipe_launches==1 && !strcmp(dospipe_seen[1],"/a b") && !d.launch_pipe_on && d.children[3].pipe);
+    /* Only the DOS Box started by the request reports, and only once. */
+    struct ciuki_message exitm; request(&exitm,DESK_DOS_PIPE_EXIT,8); exitm.data[0]=DESK_SHELL_VERSION; desk_put32(exitm.data+4,0x0107);
+    assert(desk_parse(&exitm,1,NULL,&packet) && packet.result==0x0107);
+    bad=exitm; desk_put32(bad.data+4,0x10000); assert(!desk_parse(&bad,1,NULL,&packet));
+    desk_receive(&d,t,&exitm); assert(!d.children[3].pipe_reported);    /* the Terminal is no DOS Box */
+    d.clients[dos].dosbox=1; d.clients[dos].pid=4321; exitm.sender_pid=4321;
+    desk_receive(&d,dos,&exitm); assert(d.children[3].pipe_reported && d.children[3].pipe_status==0x0107);
+    desk_put32(exitm.data+4,3); desk_receive(&d,dos,&exitm); assert(d.children[3].pipe_status==0x0107);
+    /* The second reply comes when that process ends, to the requester only. */
+    desk_child_exited(&d,4321,0);
+    assert(dospipe_results(t,requests,results,serials)==1 && requests[0]==DESK_DOS_PIPE_EXIT && results[0]==0x0107 && serials[0]==9);
+    assert(!d.children[3].pid && !d.children[3].pipe);
+    /* A DOS Box killed before it reported (End Task): -EINTR; a failed launch
+     * gets its one reply only. */
+    dospipe_message(&m,10,"/Documents/OLD.EXE","","");
+    desk_receive(&d,t,&m); assert(terminal_result(t)==4321);
+    desk_child_exited(&d,4321,9);
+    assert(dospipe_results(t,requests,results,serials)==1 && requests[0]==DESK_DOS_PIPE_EXIT && results[0]==-EINTR && serials[0]==10);
+    dospipe_fail=-ENOEXEC; dospipe_message(&m,11,"/Documents/OLD.EXE","","");
+    desk_receive(&d,t,&m); assert(terminal_result(t)==-ENOEXEC && !d.children[3].pid); dospipe_fail=0;
+    /* A requester that went away gets nothing; the record is still retired. */
+    dospipe_message(&m,12,"/Documents/OLD.EXE","","");
+    desk_receive(&d,t,&m); assert(terminal_result(t)==4321);
+    d.clients[t].pid=99; desk_child_exited(&d,4321,0);
+    assert(!dospipe_results(t,requests,results,serials) && !d.children[3].pipe);
+    cleanup(); puts("PASS DOS_PIPE: wire form, Terminal-only authority, descriptors handed to the launch, DOS Box exit report, second TASK_RESULT at process end, kill/failure/requester-gone");
+}
 static void test_volume_steps(void)
 {
     setup(640,480);desk_shell_enable(&d);d.sh.mixer_state=2;d.sh.volume_open=1;d.sh.volume=50;
@@ -1886,7 +1973,7 @@ int main(void)
     test_protocol(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
     test_resize(); test_resize_title_buttons(); test_input(); test_console_typing(); test_lifecycle(); test_ping_receive_budget();
     test_compositor(); test_icon_full_label(); test_shell(); test_media_shell(); test_graphics_menu();
-    test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_wordpad_media_launch(); test_sharing_launch(); test_terminal();
+    test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_wordpad_media_launch(); test_sharing_launch(); test_terminal(); test_dos_pipe();
     test_volume_steps(); test_hid_consumer(); test_dos_fullscreen_menu(); test_dos_fullscreen_restore_frame();
     test_game_data_properties();
     test_power_status();

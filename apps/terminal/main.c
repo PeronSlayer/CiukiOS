@@ -19,6 +19,8 @@ struct native_terminal {
     uint32_t serial;
     struct { uint32_t serial, opcode; } pending[16];
     uint64_t next_pump;
+    /* fx-bc-dospipe: the one DOS_PIPE request (0 none, 1 sent, 2 running, 3 ended). */
+    struct { uint32_t serial, pid; int state, status; } dos;
 };
 static int device(const char *path,uint32_t op,void *record,unsigned bytes)
 {
@@ -66,6 +68,31 @@ static int launch(void *ctx,const char *name,const char *path)
     struct ciuki_message m; desk_message(&m,DESK_LAUNCH,12+n+(a ? 4+a : 0)); desk_put32(m.data+8,n); memcpy(m.data+12,name,n);
     if(a) { desk_put32(m.data+12+n,a); memcpy(m.data+16+n,path,a); } return send(ctx,&m);
 }
+/* fx-bc-dospipe (AX-17): DOS_PIPE with the three descriptors; the desktop
+ * answers DOS_PIPE (pid or -errno), then DOS_PIPE_EXIT (status). */
+static int dos_run(void *ctx,const int fds[3],const char *program,const char *arguments,const char *directory)
+{
+    struct native_terminal *x=ctx; size_t a=strlen(program),b=strlen(arguments),c=strlen(directory);
+    if(x->dos.state)return -EBUSY;
+    if(!a || a>DESK_ARG_MAX || b>DESK_DOS_PIPE_ARGS || c>DESK_DOS_PIPE_DIRECTORY || 24+a+b+c>256)return -ENAMETOOLONG;
+    struct ciuki_message m; desk_message(&m,DESK_DOS_PIPE,(unsigned)(24+a+b+c));
+    desk_put32(m.data+12,(uint32_t)a); desk_put32(m.data+16,(uint32_t)b); desk_put32(m.data+20,(uint32_t)c);
+    memcpy(m.data+24,program,a); memcpy(m.data+24+a,arguments,b); memcpy(m.data+24+a+b,directory,c);
+    m.fd_count=3; for(unsigned i=0;i<3;i++)m.fds[i]=fds[i];
+    int e=send(x,&m); if(e)return e;
+    x->dos.serial=x->serial; x->dos.pid=0; x->dos.state=1; x->dos.status=0;
+    du_window_turn(&x->window,du_now());   /* flush now: the caller closes its ends once started */
+    return (int)x->dos.serial;
+}
+static int dos_poll(void *ctx,int token,int *started,uint32_t *pid,int *status)
+{
+    struct native_terminal *x=ctx;
+    if(!x->dos.state || (int)x->dos.serial!=token)return -ESRCH;
+    *started=x->dos.state==2 || (x->dos.state==3 && x->dos.pid); *pid=x->dos.pid;
+    if(x->dos.state==3) { *status=x->dos.status; x->dos.state=0; return 1; }
+    if(x->app.quit) { x->dos.state=0; return -EPIPE; }   /* the window is gone; the desktop ends the DOS Box */
+    return 0;
+}
 static int kill(void *ctx,uint32_t pid)
 { struct ciuki_message m; desk_message(&m,DESK_END_TASK,16); desk_put32(m.data+12,pid); return send(ctx,&m); }
 static int power(void *ctx,unsigned action)
@@ -105,6 +132,14 @@ static void message(struct du_window *w,const struct desk_packet *p,void *ctx)
 {
     (void)w; struct native_terminal *x=ctx;
     if(p->opcode!=DESK_TASK_RESULT)return;
+    if(x->dos.state && p->serial==x->dos.serial && (p->request==DESK_DOS_PIPE || p->request==DESK_DOS_PIPE_EXIT)) {
+        if(p->request==DESK_DOS_PIPE) {
+            for(unsigned i=0;i<16;i++)if(x->pending[i].serial==p->serial && x->pending[i].opcode==DESK_DOS_PIPE)x->pending[i].serial=0;
+            if(p->result>0) { x->dos.pid=(uint32_t)p->result; x->dos.state=2; }
+            else { x->dos.status=p->result ? p->result : -EIO; x->dos.state=3; }
+        } else if(x->dos.state==2) { x->dos.status=p->result; x->dos.state=3; }
+        return;
+    }
     for(unsigned i=0;i<16;i++)if(x->pending[i].serial==p->serial && x->pending[i].opcode==p->request) {
         x->pending[i].serial=0;
         char *capture=x->app.capture; x->app.capture=NULL; /* desktop replies are independent grid output */
@@ -125,7 +160,8 @@ int main(int argc,char **argv)
     du_help_topic(&x->ui, "terminal"); /* G15 */
     struct term_host h={.fs=*fm_native_vfs(),.ctx=x,.net=net,.network_command=term_network_command,.mixer=mixer,.volume=volume,.processes=processes,.display=display,
         .run=term_run_command,.registry=term_registry_command,.format=format,.launch=launch,.kill=kill,.power=power,.cwd=cwd,.now=now,.pump=pump,.quit=quit,
-        .attributes=attributes,.label_get=label_get,.label_set=label_set,.space=space,.disktool=disktool};
+        .attributes=attributes,.label_get=label_get,.label_set=label_set,.space=space,.disktool=disktool,
+        .dos_run=dos_run,.dos_poll=dos_poll};
     if(term_attach(&x->app,&x->ui,&h)) { du_window_destroy(&x->window); free(x); return 1; }
     x->window.user=x; x->window.message=message; x->window.close_request=close_request;
     x->window.query_end_session=query_end_session;

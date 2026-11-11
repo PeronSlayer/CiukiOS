@@ -2023,6 +2023,10 @@ bool dosvm_trap(struct trap_frame *tf)
                 v->exec_frame[top].ip == v->launch_ip && v->exec_frame[top].ss == v->launch_ss &&
                 v->exec_frame[top].sp == v->launch_sp) {
                 v->launch_returned = true; v->launch_returned_tick = g_ticks;
+                /* fx-bc-dospipe: the child's INT 21h/4Ch (or 00h/31h, INT 20h,
+                 * Ctrl+C) stored its word in the kernel's SDA+14h; the shell's
+                 * INT 21h/4Dh has not read (and cleared) it yet at this IRET. */
+                v->launch_exit_valid = dosvm_file_return_code && !dosvm_file_return_code(v, &v->launch_exit);
                 dosvm_present_notify(v);
             }
         }
@@ -2241,7 +2245,7 @@ static int interrupt_dispatch(void *arg, struct v86_frame *f, uint8_t vector)
             v->exec_frame[v->exec_pending].seq = ++v->observed_seq; /* fx-claude-vme: retire order */
             v->exec_pending++;
         } else v->exec_overflow = true;
-        v->launch_returned = false;
+        v->launch_returned = false; v->launch_exit_valid = false;
     }
     /* XMS 3.0 installation check and control-function address (2Fh/4300h,
      * 4310h) in front of the guest's INT 2Fh chain, as HIMEM.SYS hooks INT 2Fh
@@ -2507,6 +2511,7 @@ int dosvm_destroy(struct dosvm_key key, bool forced)
         file_cleanup=v->info.cleanup_error;
     }
     dosvm_perf_dump(v);
+    if (dosvm_stdio_release) dosvm_stdio_release(v); /* fx-bc-dospipe: no IFS transfer is left */
     v->info.data_loss = printer_cleanup || (v->info.dirty && (forced || v->info.reason != DOSVM_EXIT));
     int floppy_error=dosvm_floppy_close(v);
     if (floppy_error) { destroying[slot]=false; return floppy_error; }

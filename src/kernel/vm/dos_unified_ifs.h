@@ -28,7 +28,24 @@
 struct dfv2_ifs_view { struct vfs_table *table; uint8_t drive; bool readonly; uint32_t generation;
     const struct dos_host_gate *gate; bool network; };
 struct dfv2_ifs_file { bool used,dirty,unbuffered; uint8_t guest; int handle; uint32_t nonce,generation; struct vfs_table *table;
-    void *object; /* gated view: the authorized object, rechecked per transfer */ };
+    void *object; /* gated view: the authorized object, rechecked per transfer */
+    uint8_t pipe; /* fx-bc-dospipe: 0 a native file; DFV2_STDIO_IN+1 or DFV2_STDIO_OUT+1, no VFS handle */ };
+/* fx-bc-dospipe (AX-17): the VM owner's standard input and output, bound at
+ * CREATE (CIUKI_DOSVM_BOOT_STDIO) to two reserved names on an owned drive,
+ * which COMMAND.COM opens for "PROG <C:\CIUKI$\IN >C:\CIUKI$\OUT". Windows 98
+ * IFSMgr likewise backs a DOS SFT with a ring-0 handle of the parent's pipe.
+ * rw moves at most n bytes through the kernel buffer: the count (0 at the end
+ * of input or when the reader has gone), or a negative errno; it returns
+ * -VFS_ECANCELLED when stop(stop_arg) becomes true while it waits. */
+#define DFV2_STDIO_IN 0u
+#define DFV2_STDIO_OUT 1u
+#define DFV2_STDIO_NAME_IN "\\CIUKI$\\IN"
+#define DFV2_STDIO_NAME_OUT "\\CIUKI$\\OUT"
+struct dfv2_ifs_stdio {
+    int (*rw)(void *arg,unsigned which,void *buffer,uint32_t n,bool write,bool (*stop)(void *),void *stop_arg);
+    void *arg;
+    uint8_t bound; /* bit DFV2_STDIO_IN / DFV2_STDIO_OUT */
+};
 struct dfv2_ifs_search { bool used,lfn; uint8_t guest,required; uint16_t psp,handle; uint32_t stamp,nonce; struct vfs_table *table; struct vfs_find find;
     void *directory; /* gated view: the held, authorized directory whose entries are filtered */ };
 struct dfv2_ifs_stats {
@@ -39,6 +56,7 @@ struct dfv2_ifs_stats {
     uint64_t read_bytes,written_bytes;
     uint32_t fast_reads,fast_seeks,fast_declined; /* fx-t34-dos: INT 21h 3Fh/42h answered by the monitor */
     uint64_t fast_bytes;
+    uint32_t pipe_opens,pipe_reads,pipe_writes; uint64_t pipe_bytes; /* fx-bc-dospipe */
 };
 /* f3-61c: the first owned requests that ended in a DOS error, for evidence
  * records: original function (11xxh or direct call, including 71xxh), DOS
@@ -62,6 +80,7 @@ struct dfv2_ifs {
     struct dos_file_ops ops;
     struct dfv2_ifs_host host;
     int (*write_ready)(void *); /* journal capacity wait, before any VFS lock */
+    struct dfv2_ifs_stdio stdio;  /* fx-bc-dospipe: set by the host before activation */
     uint32_t (*write_progress)(void *,uint64_t *); /* journal commits completed (ifs-slow evidence) */
     uint32_t vm,generation,stamp,nonce;
     /* 26 is the UNC pseudo-view. It consumes no CDS or drive letter. */
