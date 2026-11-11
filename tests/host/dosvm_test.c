@@ -214,6 +214,7 @@ static char key_records[DOSVM_KBD_EXPOSURES][256], pm_flags_record[256];
 static char pvi_serial[DOSVM_PVI_REFUSALS + 1][256];
 static unsigned pvi_serial_count;
 static unsigned key_records_count, pm_flags_records;
+static char protect_log[256]; static unsigned protect_logs;   /* fx-bc-dos3 */
 void klog_periodic(const char *fmt, ...)
 {
     if (!strncmp(fmt, "[dos-output]", 12)) {
@@ -324,6 +325,11 @@ void klog(const char *fmt, ...)
     }
     if (strncmp(fmt, "[dosvm]", 7)) return;
     CHECK(cpu_flags & V86_IF);
+    if (!strncmp(fmt, "[dosvm] protected_violation", 27)) {
+        va_list pa; va_start(pa, fmt);
+        int pn = vsnprintf(protect_log, sizeof(protect_log), fmt, pa); va_end(pa);
+        CHECK(pn > 0 && pn < (int)sizeof(protect_log)); protect_logs++;
+    }
     va_list ap; va_start(ap, fmt);
     int n = vsnprintf(last_dosvm_log, sizeof(last_dosvm_log), fmt, ap);
     va_end(ap);
@@ -1437,11 +1443,13 @@ static void test_t23dosperf(void) {}
 #include "dosvm_dospm_test.inc"
 #include "dosvm_dpmichain_test.inc"
 #include "dosvm_ems_test.inc"     /* fx-wc2-ems: INT 67h in one exit, windowed remap, storm bound */
+#include "dosvm_protect_test.inc" /* fx-bc-dos3: page-level PIF Protected */
 int main(void)
 {
     ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
     memset(ram, 0, HOST_PAGES * PAGE_SIZE);
     init_slot_storage();
+    if (getenv("CIUKI_VM_PROTECT")) { test_protect(); printf("fx-bc-dos3 checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_EMS")) { test_ems_wc2(); printf("fx-wc2-ems checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMICHAIN")) { test_dpmichain(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_ACC19")) { test_livekey(); test_acc19_idle_keyboard(); test_acc19_vga(); free(ram); fflush(stdout); return 0; }
@@ -1677,6 +1685,7 @@ int main(void)
     test_startup_boot();
     test_dos_properties();
     test_pif_limits();
+    test_protect();    /* fx-bc-dos3 */
     test_pool_paging(); /* f3-46: last, it attaches the production pager */
     free(ram);
     printf("dosvm host tests: PASS (%u checks, max record %u bytes)\n",checks,max_record);

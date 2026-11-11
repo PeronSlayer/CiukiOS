@@ -329,6 +329,42 @@ static bool dosvm_file_protect_stop(struct dosvm *v) {
     dosvm_stop(v->info.key,DOSVM_FAULT);
     return true;
 }
+/* fx-bc-dos3 Protected: after the final bind, write-protect the pages of
+ * the recorded system ranges in the VM's page tables (dosvm_protect.inc)
+ * with the kernel image and DOS "SD" arena blocks as the code allowed to
+ * write them. One attempt per VM; a refusal leaves the dos2 checks. */
+static void unified_protect_pages(struct dosvm *v) {
+    struct dos_unified *u=v->unified;
+    if (v->wp_tried || !u || !u->bound || !u->protect.enabled || !u->protect.armed) return;
+    /* After the kernel's initialisation: its INIT code runs relocated in
+     * free memory after the final bind and fills DGROUP until it EXECs the
+     * shell; DOS ready (the boot's DOSREADY record) is past that. */
+    if (!v->info.dos_ready) return;
+    v->wp_tried=true;
+    static const char *const names[]={"kernel text","kernel data","CIUKIDF device"};
+    struct dosvm_wp_map m={0}; struct dfv2_span spans[DOSVM_WP_SPANS];
+    for (unsigned i=0;i<u->protect.count && i<DOSVM_WP_RANGES;i++) {
+        const struct dfv2_protect_range *r=&u->protect.range[i];
+        m.range[m.ranges]=(struct dosvm_wp_span){r->first,r->end};
+        m.text[m.ranges]=r->kind==DFV2_PROTECT_TEXT;
+        if (r->kind==DFV2_PROTECT_DATA) m.stack=(struct dosvm_wp_span){r->first,r->end};
+        m.name[m.ranges++]=r->kind<3 ? names[r->kind] : "DOS system area";
+    }
+    m.systems=dos_unified_system_spans(u,spans,DOSVM_WP_SPANS);
+    for (unsigned i=0;i<m.systems;i++) m.system[i]=(struct dosvm_wp_span){spans[i].first,spans[i].end};
+    int e=dosvm_protect_arm(v,&m);
+    if (e) {
+        /* The layout the walk saw: the first MCB (LoL-2) and the ranges. */
+        uint16_t first=0; uint32_t lol=((uint32_t)u->layout.lol.seg<<4)+u->layout.lol.off;
+        if (lol>=2) (void)dosvm_read(v,lol-2,&first,2);
+        klog("[dosvm] protected_pages refused vm=%u generation=%u error=%d spans=%u first_mcb=%04x "
+             "text=%05x-%05x data=%05x-%05x driver=%05x-%05x",v->info.key.id,v->info.key.generation,e,m.systems,first,
+             m.range[0].first,m.range[0].end,m.range[1].first,m.range[1].end,m.range[2].first,m.range[2].end);
+    }
+    else klog("[dosvm] protected_pages vm=%u generation=%u pages=%u data=%u spans=%u kernel=%05x-%05x",
+              v->info.key.id,v->info.key.generation,v->wp.pages,v->wp.data_pages,m.systems,
+              m.system[0].first,m.system[0].end);
+}
 /* fx-bc-dos2 Protected: INT 21h parameter validation before the kernel runs
  * (Windows 95/98 adds it on top of global protection): an output buffer the
  * application selected may not overlap the DOS system area. CF=1, AX=5. */
@@ -366,6 +402,7 @@ static int unified_interrupt(struct dosvm *v,struct v86_frame *f,uint8_t vector)
     if (outcome==DFV2_RESUME && runtime->ifs.stats.owned!=owned)
         dosvm_fullscreen_io_progress(v);
     if (dosvm_file_protect_stop(v)) return 0;
+    unified_protect_pages(v); /* fx-bc-dos3 */
     if (v->unified->bind_refusal && !v->unified_logged) {
         /* One line per VM: the final bind is one-shot (DOS=LOW is required).
          * f3-57 Amendment 1: a refused activation stops the VM here, at the

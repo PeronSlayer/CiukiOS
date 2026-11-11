@@ -215,6 +215,10 @@ void klog(const char *fmt, ...)
         va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); putchar('\n');
         return;
     }
+    if (!strncmp(fmt, "[dosvm] protected", 17)) { /* fx-bc-dos3: Protected records always print */
+        va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); putchar('\n');
+        return;
+    }
     if (getenv("GUEST_FILE_FAILURE_TRACE") && (!strncmp(fmt,"[dosvm] dos-fail ",17) || !strncmp(fmt,"[dosvm] ifs-fail ",17))) {
         va_list ap; va_start(ap,fmt); vprintf(fmt,ap); va_end(ap); putchar('\n');
     }
@@ -1083,10 +1087,29 @@ static bool aperture_access(uint32_t lin, void *b, unsigned n, bool write)
     return true;
 }
 static bool aperture(uint32_t lin, unsigned n) { return lin < 0xC0000 && lin + n > 0xA0000; }
+/* fx-bc-dos3: a guest store to a Protected page obeys its R/W bit as the
+ * CPU does (SDM Vol. 3A 4.6: CPL 3 write, R/W=0, a #PF with P|W|U and CR2
+ * the first byte of the refused page); dosvm_write is the VMM's own store. */
+static bool protect_fault_present;
+static uint32_t protect_fault_cr2;
+static bool protect_denied(uint32_t lin, unsigned n)
+{
+    if (!gv->wp.armed || !n) return false;
+    for (uint32_t at = lin & ~0xFFFu; at < lin + n; at += PAGE_SIZE) {
+        if (!dosvm_protect_covers(gv, at)) continue;
+        uint32_t *pte = aperture_pte(at);
+        if (pte && (*pte & PTE_P) && !(*pte & PTE_W)) {
+            protect_fault_present = true; protect_fault_cr2 = at > lin ? at : lin;
+            gcpu_fault_restartable();
+            return true;
+        }
+    }
+    return false;
+}
 static bool g_read(uint32_t lin, void *b, unsigned n)
 { return aperture(lin, n) ? aperture_access(lin, b, n, false) : !dosvm_read(gv, lin, b, n); }
 static bool g_write(uint32_t lin, const void *b, unsigned n)
-{ return aperture(lin, n) ? aperture_access(lin, (void *)b, n, true) : !dosvm_write(gv, lin, b, n); }
+{ return aperture(lin, n) ? aperture_access(lin, (void *)b, n, true) : !protect_denied(lin, n) && !dosvm_write(gv, lin, b, n); }
 static void g_descriptor(uint16_t sel, bool write, uint32_t d[2])
 {
     (void)write;
@@ -1675,6 +1698,8 @@ static int run(uint64_t budget, bool (*done)(void))
             i21_observe(&ev);
             if (ev.vector == 14 && aperture(ev.cr2, 1) && aperture_fault_present) ev.err |= 1;
             aperture_fault_present = false;
+            if (ev.vector == 14 && protect_fault_present) { ev.err |= 1; ev.cr2 = protect_fault_cr2; }
+            protect_fault_present = false;
             deliver(ev.vector, ev.err, ev.cr2);
             dpmi_trace_after();
             t23_settle();
@@ -2311,6 +2336,8 @@ int main(int argc, char **argv)
      * (CREATE limits, as /Programs/dosbox passes a program's Memory page). */
     const char *conventional=getenv("GUEST_CONVENTIONAL_KB");
     if (conventional) config.conventional_kb=(uint32_t)strtoul(conventional,NULL,10);
+    /* fx-bc-dos3: GUEST_PROTECT=1, the PIF Memory "Protected" setting. */
+    config.protect = getenv("GUEST_PROTECT") != 0;
     CHECK(dosvm_create(&config, &gv) == 0);
     printf("return tracker: %s (production VM creation)\n", gv->return_tracker_tf ? "tf" : "breakpoint");
     /* GUEST_NO_X87=1: a machine without a coprocessor. The BIOS equipment
@@ -2359,7 +2386,7 @@ int main(int argc, char **argv)
     int r = run(400000000ull, booted);
     printf("boot: %s after %llu instructions, %llu traps, %llu ms\n", r > 0 ? "prompt" : "FAILED",
            (unsigned long long)instructions, (unsigned long long)traps, (unsigned long long)g_ticks);
-    if (r <= 0) { screen(); return 1; }
+    if (r <= 0) { fault_dump(); screen(); return 1; } /* fx-bc-dos3: name a boot-time stop */
     if (guest_kernel) {
         unified_report("boot"); screen();
         printf("H61 SHELL exec_pending=%u overflow=%u shell_idle=%u\n",gv->exec_pending,gv->exec_overflow,dosvm_shell_idle(gv));
@@ -2596,6 +2623,10 @@ int main(int argc, char **argv)
            gv->perf.return_armed, gv->perf.return_hits, gv->perf.return_expired,
            gv->perf.return_fallbacks, gv->perf.return_reacquired, gv->perf.return_segmented);
     if (uart_baud) printf("UART timing: baud=%u records=%u ms=%llu\n", uart_baud, uart_records, (unsigned long long)uart_ms);
+    if (gv->wp.armed || gv->protect)       /* fx-bc-dos3: GUEST_PROTECT=1 evidence */
+        printf("H61 PROTECT armed=%u pages=%u data=%u spans=%u opens=%u closes=%u system_faults=%u violations=%u last=%05x>%05x\n",
+               gv->wp.armed, gv->wp.pages, gv->wp.data_pages, gv->wp.map.systems, gv->wp.opens, gv->wp.closes,
+               gv->wp.system_faults, gv->wp.violations, gv->wp.last_code, gv->wp.last_store);
     printf("guest runner: %s (%llu instructions, %llu traps, %u unexpected)\n", failures || unexpected ? "FAIL" : "PASS",
            (unsigned long long)instructions, (unsigned long long)traps, unexpected);
 #ifdef CIUKI_DOSVM_FILE_CPU

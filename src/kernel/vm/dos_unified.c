@@ -302,6 +302,63 @@ bool dos_unified_protect_check(struct dos_unified *d) {
     p->verified++; return true;
 }
 
+/* fx-bc-dos3: the code allowed to write the page-protected system ranges
+ * (dosvm_protect.inc). The kernel image runs from its load segment 0060h
+ * (FreeDOS kernel.asm LOADSEG, PSP group then LGROUP, DGROUP, TGROUP) to the
+ * first MCB (LoL-2, config.c base_seg = first_mcb after DynLast()); FreeDOS
+ * KernelAllocPara turns the first block of the low and of the UMB arena
+ * into a DOS-owned (0008h) "SD" block whose 'D' sub-blocks hold DEVICE= and
+ * DEVICEHIGH drivers (CIUKIDF.SYS, CIUKIEMM.SYS) beside FILES, BUFFERS,
+ * STACKS and the CDS. With DOS=LOW, configDone (config.c) moves the
+ * resident text (HMA_TEXT, CurrentKernelSegment) into an allocmem block it
+ * names "SC" with owner 0008h: a conventional "SC" block is kernel code too
+ * (the 9FFFh UMB link block, also "SC", covers video memory and ROM and is
+ * left out). Walk both chains once, after the final bind (the low chain to
+ * its 'Z', then the UMB chain from LoL+66h, whose 9FFFh head is 'Z' while
+ * the UMBs are unlinked). Adjacent spans merge; at most max. Every bound
+ * range (data, text, CIUKIDF) must lie inside the spans, or the answer is 0. */
+static unsigned span_add(struct dfv2_span *out,unsigned n,unsigned max,uint32_t first,uint32_t end) {
+    if (n && out[n-1].end==first) { out[n-1].end=end; return n; }
+    if (n<max) out[n++]=(struct dfv2_span){first,end};
+    return n;
+}
+static unsigned arena_spans(struct dos_unified *d,uint16_t seg,bool head,struct dfv2_span *out,unsigned n,unsigned max,
+                            uint16_t *last) {
+    uint8_t h[16];
+    for (unsigned guard=0;guard<4096;guard++) {
+        if (!prd(d,at(seg,0),h,16) || (h[0]!='M' && h[0]!='Z')) break;
+        *last=seg;
+        uint16_t owner=u16(h+1),size=u16(h+3); uint32_t next=(uint32_t)seg+1u+size;
+        if (owner==8 && h[8]=='S' && (h[9]=='D' || (h[9]=='C' && next<=0xa000u)))
+            n=span_add(out,n,max,(uint32_t)seg<<4,next<<4);
+        if ((h[0]=='Z' && !(head && !guard)) || next>=0x10000u) break;
+        seg=(uint16_t)next;
+    }
+    return n;
+}
+unsigned dos_unified_system_spans(struct dos_unified *d,struct dfv2_span *out,unsigned max) {
+    const struct dfv2_layout *l=&d->layout; uint8_t w[2],root[2]; unsigned n=0;
+    if (!d->bound || !max || l->lol.off<2 || !rd(d,at(l->lol.seg,(uint16_t)(l->lol.off-2)),w,2)) return 0;
+    uint16_t first=u16(w);
+    if (first<=0x60 || first>=0xa000) return 0;
+    n=span_add(out,n,max,0x600,(uint32_t)first<<4);
+    uint16_t last=first;
+    n=arena_spans(d,first,false,out,n,max,&last);
+    /* Linked UMBs were walked through 9FFFh already. */
+    if (rd(d,plus(l->lol,0x66),root,2) && u16(root)!=0xffff && u16(root)>last)
+        n=arena_spans(d,u16(root),true,out,n,max,&last);
+    const struct { uint32_t first,end; } bound[3]={
+        {lin(at(l->data_seg,0)),lin(at(l->data_seg,0))+l->data_bytes},
+        {lin(at(l->text_seg,0)),lin(at(l->text_seg,0))+l->text_bytes},
+        {lin(at(l->driver_seg,0)),lin(at(l->driver_seg,0))+l->driver_bytes}};
+    for (unsigned i=0;i<3;i++) {
+        bool inside=false;
+        for (unsigned j=0;j<n && !inside;j++) inside=bound[i].first>=out[j].first && bound[i].end<=out[j].end;
+        if (!inside) return 0;
+    }
+    return n;
+}
+
 /* Events 1-7 (event 8 belongs to the monitor). Every check precedes the
  * backend reservation; nothing after the reservation can fail. */
 static int lifecycle(struct dos_unified *d,unsigned event,uint16_t psp,uint16_t parent,uint16_t kind) {

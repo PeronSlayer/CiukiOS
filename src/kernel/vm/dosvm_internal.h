@@ -276,6 +276,35 @@ struct dosvm_irq_delivery {
     uint32_t hist[4];
     uint32_t over_2ms;
 };
+/* fx-bc-dos3: page-level PIF "Protected" (dosvm_protect.inc). The pages
+ * that lie wholly inside the DOS system ranges the DFV2 final bind records
+ * (kernel data, kernel text, CIUKIDF) are read-only for ring-3 guest code
+ * while application code runs. system[] is the code allowed to write them
+ * (the kernel image below the first MCB and the DOS-owned "SD" arena
+ * blocks, where FreeDOS loads DEVICE= drivers); a write fault from there
+ * opens the pages, a write fault from anywhere else is a violation. */
+#define DOSVM_WP_SPANS 8u
+#define DOSVM_WP_RANGES 3u
+enum dosvm_wp_class { DOSVM_WP_APP, DOSVM_WP_SYSTEM, DOSVM_WP_NEUTRAL };
+enum dosvm_wp_state { DOSVM_WP_CLOSED, DOSVM_WP_DATA, DOSVM_WP_ALL };
+struct dosvm_wp_span { uint32_t first, end; };
+struct dosvm_wp_map {
+    struct dosvm_wp_span system[DOSVM_WP_SPANS];
+    struct dosvm_wp_span range[DOSVM_WP_RANGES];
+    struct dosvm_wp_span stack;          /* the kernel's stack segment (DGROUP): code on it is system */
+    bool text[DOSVM_WP_RANGES];          /* text ranges stay closed until a system write */
+    const char *name[DOSVM_WP_RANGES];   /* static structure names for the record */
+    unsigned systems, ranges;
+};
+struct dosvm_wp {
+    bool armed;
+    uint8_t state;                       /* enum dosvm_wp_state */
+    uint32_t page[8], data[8];           /* protected low pages; the subset opened on DOS entry */
+    unsigned pages, data_pages;
+    struct dosvm_wp_map map;
+    uint32_t opens, closes, system_faults, violations;
+    uint32_t last_code, last_store;      /* the latest system write fault: CS:IP and CR2, linear */
+};
 struct dosvm {
     struct dosvm_info info;
     struct aspace as;
@@ -391,6 +420,8 @@ struct dosvm {
     bool slow_video, retain_video;
     bool protect;                       /* fx-bc-dos2: PIF Protected, armed at the DFV2 final bind */
     bool protect_logged;                /* one violation record per VM */
+    struct dosvm_wp wp;                 /* fx-bc-dos3: page-level Protected, armed after the bind */
+    bool wp_tried;                      /* fx-bc-dos3: one arming attempt per VM */
     bool file_fast_off;                 /* fx-t34-dos: host A/B replay of the kernel-only route; never set by the kernel */
     bool clock_inline;                  /* fx-t34-dos: the tick interrupted this worker; its exit runs the clock turn */
     bool clock_inline_off;              /* fx-t34-dos: host A/B replay of the vm-clock-only route; never set by the kernel */
@@ -1027,6 +1058,10 @@ static inline uint32_t dosvm_low_flags(unsigned page)
     if ((page >= 0xC0 && page < 0xC9) || (page >= 0xF0 && page < 0x100)) return PTE_U;
     return PTE_U | PTE_W;
 }
+/* fx-bc-dos3 (dosvm_protect.inc): install the page-level Protected map
+ * once, after the DFV2 final bind; every protected page starts read-only.
+ * 0, or -EINVAL for a map without a protected page or system span. */
+int dosvm_protect_arm(struct dosvm *, const struct dosvm_wp_map *);
 /* Shared DPMI helpers (one translation unit in the host harness). */
 static inline unsigned dpmi_width(const struct dosvm *v) { return v->dpmi.bits32 ? 4 : 2; }
 static inline uint8_t dpmi_id(const struct dosvm *v) { return (uint8_t)v->dpmi.clients; }

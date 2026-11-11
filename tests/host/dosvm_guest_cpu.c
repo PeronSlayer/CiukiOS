@@ -21,6 +21,8 @@ static const struct gcpu_ops *ops;
 static bool fetch(uint32_t lin, uint8_t *b);
 static struct gcpu_event *event;
 static bool fault_pending;
+static bool fault_restart_all;     /* fx-bc-dos3 */
+void gcpu_fault_restartable(void) { fault_restart_all = true; }
 /* GUEST_TCG=1 models two QEMU TCG traits seen on qemu-t23 (2026-10-12):
  * data accesses are not checked against segment limits (translate.c adds
  * the base only) and CPUID leaf 40000000h reports "TCGTCGTCGTCG". */
@@ -450,7 +452,7 @@ int gcpu_run(struct gcpu_state *s, unsigned max, struct gcpu_event *ev)
 {
     memset(ev, 0, sizeof(*ev));
     event = ev;
-    fault_pending = false;
+    fault_pending = false; fault_restart_all = false;
     emu->x86.R_CR0 = s->pm ? 0x80000011u : 0x10u;
     emu->x86.R_GDT_BASE = GDT_FAKE; emu->x86.R_GDT_LIMIT = 0x47;
     emu->x86.R_LDT_BASE = LDT_FAKE; emu->x86.R_LDT_LIMIT = s->ldt_limit;
@@ -512,7 +514,7 @@ int gcpu_run(struct gcpu_state *s, unsigned max, struct gcpu_event *ev)
              * popped for RETF/IRET/POP sreg or loaded LDS's register when
              * the selector faults (Borland RTM's RETF into a not-present
              * JAZZ.EXE segment, then retried with ESP 4 bytes too high). */
-            if (event->vector >= 11 && event->vector <= 13) {
+            if ((event->vector >= 11 && event->vector <= 13) || fault_restart_all) {
                 emu->x86.gen = saved_gen; emu->x86.spc = saved_spc;
                 memcpy(emu->x86.seg, saved_seg, sizeof(saved_seg));
             }
