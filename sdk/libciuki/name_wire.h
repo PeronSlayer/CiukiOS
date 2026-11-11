@@ -117,7 +117,10 @@ static inline int cu_lmhosts_entry(const char *line, const char *name, unsigned 
     if (!cu_name_ip(&p, &ip)) return 0;
     *address = ip; return 1;
 }
-static inline int cu_lmhosts_scan(const struct cu_lmhosts_io *io, void *file, const char *name, unsigned suffix, uint32_t *address, unsigned flags, unsigned depth)
+/* Every entry line of an LMHOSTS file and its #INCLUDE files, in order,
+ * with the keyword lines applied; stops when line() returns non-zero and
+ * returns that value. */
+static inline int cu_lmhosts_walk(const struct cu_lmhosts_io *io, void *file, unsigned depth, int (*line_cb)(void *, const char *), void *ctx)
 {
     char line[1024]; unsigned at = 0; int longline = 0, alternate = 0, alternate_done = 0;
     for (unsigned total = 0; total <= 65536; total++) {
@@ -131,21 +134,67 @@ static inline int cu_lmhosts_scan(const struct cu_lmhosts_io *io, void *file, co
                     else if (cu_lmhosts_keyword(p + 1, "END_ALTERNATE")) alternate = 0;
                     else if (cu_lmhosts_keyword(p + 1, "INCLUDE") && io->open && depth < CU_LMHOSTS_DEPTH && !(alternate && alternate_done)) {
                         const char *path = p + 8; while (cu_name_space((unsigned char)*path)) path++;
-                        void *child = *path ? io->open(io->ctx, path) : 0;
+                        void *child = *path ? (io->open)(io->ctx, path) : 0;   /* parenthesized: hosts may define open() as a macro */
                         if (child) {
                             if (alternate) alternate_done = 1;
-                            int found = cu_lmhosts_scan(io, child, name, suffix, address, flags, depth + 1);
-                            io->close(io->ctx, child);
-                            if (found) return 1;
+                            int found = cu_lmhosts_walk(io, child, depth + 1, line_cb, ctx);
+                            (io->close)(io->ctx, child);
+                            if (found) return found;
                         }
                     }
-                } else if (cu_lmhosts_entry(line, name, suffix, address, flags)) return 1;
+                } else if (*p) { int r = line_cb(ctx, line); if (r) return r; }
             }
             if (c < 0) return 0;
             at = 0; longline = 0;
         } else if (at + 1 < sizeof(line)) line[at++] = (char)c; else longline = 1;
     }
     return 0;
+}
+struct cu_lmhosts_query { const char *name; unsigned suffix; uint32_t *address; unsigned flags; };
+static inline int cu_lmhosts_match(void *ctx, const char *line)
+{ struct cu_lmhosts_query *q = ctx; return cu_lmhosts_entry(line, q->name, q->suffix, q->address, q->flags); }
+static inline int cu_lmhosts_scan(const struct cu_lmhosts_io *io, void *file, const char *name, unsigned suffix, uint32_t *address, unsigned flags, unsigned depth)
+{
+    struct cu_lmhosts_query q = {name, suffix, address, flags};
+    return cu_lmhosts_walk(io, file, depth, cu_lmhosts_match, &q);
+}
+/* fx-bc-net7 (NW-6): the cache records of one #PRE line, as VNBT preloads
+ * them: a name given with its 16th character ("\0xnn" in quotes) once, any
+ * other name as workstation <00> and server <20> (upper-cased, space padded);
+ * #DOM:<domain> adds the group <domain><1C>. Returns the record count (0..3). */
+static inline unsigned cu_lmhosts_pre_records(const char *line, unsigned char names[3][16], uint32_t *address, int group[3])
+{
+    int pre; char domain[16]; cu_lmhosts_tags(line, &pre, domain);
+    if (!pre) return 0;
+    uint32_t ip; const char *p = line; while (cu_name_space((unsigned char)*p)) p++;
+    if (!cu_name_ip(&p, &ip)) return 0;
+    while (cu_name_space((unsigned char)*p)) p++;
+    unsigned char decoded[16]; unsigned count = 0; int quote = *p == '"'; if (quote) p++;
+    while (*p && (quote ? *p != '"' : !cu_name_space((unsigned char)*p) && *p != '#')) {
+        unsigned value = (unsigned char)*p++;
+        if (quote && value == '\\' && p[0] == '0' && p[1] == 'x') {
+            if (!p[2] || !p[3]) return 0;
+            int a = cu_name_hex((unsigned char)p[2]), b = cu_name_hex((unsigned char)p[3]); if (a < 0 || b < 0) return 0;
+            value = (unsigned)(a * 16 + b); p += 4;
+        } else if (!quote && value >= 'a' && value <= 'z') value -= 32;
+        if (count == 16) return 0; decoded[count++] = (unsigned char)value;
+    }
+    if (!count || (quote && *p != '"')) return 0;
+    unsigned n = 0;
+    if (count == 16) { for (unsigned i = 0; i < 16; i++) names[0][i] = decoded[i]; group[n++] = 0; }
+    else {
+        static const unsigned char kinds[2] = {0x00, 0x20};
+        for (unsigned k = 0; k < 2; k++, n++) {
+            for (unsigned i = 0; i < 15; i++) names[n][i] = i < count ? decoded[i] : ' ';
+            names[n][15] = kinds[k]; group[n] = 0;
+        }
+    }
+    if (domain[0]) {
+        for (unsigned i = 0; i < 15; i++) { unsigned char c = i < 15 && domain[i] ? (unsigned char)domain[i] : ' '; if (c >= 'a' && c <= 'z') c -= 32; names[n][i] = c; if (!domain[i]) { for (unsigned j = i; j < 15; j++) names[n][j] = ' '; break; } }
+        names[n][15] = 0x1c; group[n++] = 1;
+    }
+    *address = ip;
+    return n;
 }
 static inline int cu_lmhosts_lookup(int (*next)(void *),void *ctx,const char *name,unsigned suffix,uint32_t *address)
 {

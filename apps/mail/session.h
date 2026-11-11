@@ -30,6 +30,11 @@ int nntp_list_groups(struct mail_net *, const struct mail_store *, const struct 
 int nntp_headers(struct mail_net *, const struct mail_store *, const struct mail_account *, const char *password, const char *group, unsigned limit, struct mail_result *);
 int nntp_article(struct mail_net *, const struct mail_store *, const struct mail_account *, const char *password, const char *group, unsigned long number);
 int nntp_post(struct mail_net *, const struct mail_account *, const char *password, const char *article, size_t length);
+/* IMAP4rev1 (imap.c): synchronizes every selectable mailbox of the account
+ * with its local cache folder "IMAP/<id>/<mailbox>" (store_imap_encode). */
+int imap_sync(struct mail_net *, const struct mail_store *, const struct mail_account *, const char *password, struct mail_result *);
+/* A cached mailbox name (modified UTF-7) as UTF-8 for the folder list. */
+void imap_display_name(const char *mailbox, char *out, size_t capacity);
 /* Reads the cached group list (names matching filter, case-insensitive substring). */
 int nntp_cached_groups(const struct mail_store *, const char *account, const char *filter, char (*names)[128], unsigned capacity);
 #endif

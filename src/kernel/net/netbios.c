@@ -217,11 +217,13 @@ static void name_release(struct nb_engine *e, struct nb_name *n)
 }
 static void cache_put(struct nb_engine *e, const uint8_t name[NB_NAME], bool group, const uint32_t *a, unsigned count)
 {
-    struct nb_cache *slot = &e->cache[0];
+    struct nb_cache *slot = 0;
     for (unsigned i = 0; i < NB_CACHE; i++) {
-        if (same(e->cache[i].name, name) && e->cache[i].expires) { slot = &e->cache[i]; break; }
-        if (e->cache[i].expires < slot->expires) slot = &e->cache[i];
+        struct nb_cache *c = &e->cache[i];
+        if (same(c->name, name) && c->expires) { if (c->preloaded) return; slot = c; break; }   /* #PRE wins over answers */
+        if (!c->preloaded && (!slot || c->expires < slot->expires)) slot = c;
     }
+    if (!slot) return;
     memcpy(slot->name, name, NB_NAME); slot->group = group;
     slot->count = count > 8 ? 8 : count; memcpy(slot->addresses, a, slot->count * 4);
     slot->expires = now(e) + CACHE_MS;
@@ -235,7 +237,34 @@ static struct nb_cache *cache_get(struct nb_engine *e, const uint8_t name[NB_NAM
 }
 static void cache_drop(struct nb_engine *e, const uint8_t name[NB_NAME])
 {
-    for (unsigned i = 0; i < NB_CACHE; i++) if (same(e->cache[i].name, name)) e->cache[i].expires = 0;
+    for (unsigned i = 0; i < NB_CACHE; i++) if (same(e->cache[i].name, name) && !e->cache[i].preloaded) e->cache[i].expires = 0;
+}
+/* fx-bc-net7 (NW-6): NBTSTAT -R, "purge and preload of the NBT Remote Cache
+ * Name Table": every cached answer and the previous preload go, then the
+ * LMHOSTS #PRE records (struct nb_preload) become permanent. A
+ * repeated name keeps its first line, as LMHOSTS lookups do. */
+static void do_preload(struct nb_engine *e, struct nb_request *r)
+{
+    const unsigned record = sizeof(struct nb_preload);
+    if (r->length % record || r->length / record > NB_PRELOAD_MAX) { finish(e, r, NB_BUFLEN); return; }
+    unsigned count = r->length / record;
+    for (unsigned k = 0; k < count; k++) {
+        struct nb_preload p; memcpy(&p, r->buffer + k * record, record);
+        if (!p.address || p.address == 0xffffffffu || p.group > 1 || wildcard(p.name) || !p.name[0]) { finish(e, r, NB_ILLNN); return; }
+    }
+    memset(e->cache, 0, sizeof(e->cache));
+    unsigned loaded = 0;
+    for (unsigned k = 0; k < count; k++) {
+        struct nb_preload p; memcpy(&p, r->buffer + k * record, record);
+        bool seen = false;
+        for (unsigned i = 0; i < loaded; i++) if (same(e->cache[i].name, p.name)) seen = true;
+        if (seen) continue;
+        struct nb_cache *c = &e->cache[loaded++];
+        memcpy(c->name, p.name, NB_NAME); c->group = p.group != 0; c->addresses[0] = p.address; c->count = 1;
+        c->expires = UINT64_MAX; c->preloaded = true;
+    }
+    r->out_num = (uint8_t)loaded;
+    finish(e, r, NB_GOODRET);
 }
 
 /* ---- name queries (in the node type's order) ----------------------------- */
@@ -1351,6 +1380,7 @@ bool nb_submit(struct nb_engine *e, struct nb_request *r)
     case NB_RESOLVE:
         if (r->length < 4) { finish(e, r, NB_BUFLEN); break; }
         resolve(e, r, r->callname, false, 0); break;
+    case NB_PRELOAD: do_preload(e, r); break;
     case NB_CANCEL: finish(e, r, cancel(e, r)); break;
     case NB_UNLINK: finish(e, r, NB_GOODRET); break;
     default: finish(e, r, NB_ILLCMD); break;

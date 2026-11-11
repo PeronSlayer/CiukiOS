@@ -38,6 +38,10 @@ msgid "COM%u could not be set up"
 msgstr "Impossibile configurare COM%u"
 
 #: apps/serial/serial_model.c
+msgid "Call cancelled"
+msgstr "Chiamata annullata"
+
+#: apps/serial/serial_model.c
 msgid "The modem did not accept the DTR hang-up"
 msgstr "Il modem non ha accettato la disconnessione tramite DTR"
 
@@ -46,34 +50,58 @@ msgid "Transfer cancelled: the port was closed"
 msgstr "Trasferimento annullato: la porta è stata chiusa"
 
 #: apps/serial/serial_model.c
-msgid "Initializing modem"
-msgstr "Inizializzazione del modem"
+msgid "No modem is installed. Add one in Control Panel > Modems."
+msgstr "Nessun modem installato. Aggiungerne uno in Pannello di controllo > Modem."
 
 #: apps/serial/serial_model.c
-msgid "The modem command queue is full"
-msgstr "La coda dei comandi del modem è piena"
+msgid "The number cannot be dialled with the current dialing properties"
+msgstr "Impossibile comporre il numero con le proprietà di composizione correnti"
 
 #: apps/serial/serial_model.c
-msgid "Answering call"
-msgstr "Risposta alla chiamata"
+msgid "The modem could not be opened"
+msgstr "Impossibile aprire il modem"
 
 #: apps/serial/serial_model.c
-msgid "Dialling"
-msgstr "Composizione numero"
-
-#: apps/serial/serial_model.c
-#, c-format
-msgid "Modem %s"
-msgstr "Modem: %s"
+msgid "Waiting for a call"
+msgstr "In attesa di chiamata"
 
 #: apps/serial/serial_model.c
 #, c-format
-msgid "Modem: %s"
-msgstr "Modem: %s"
+msgid "Dialling %.80s"
+msgstr "Composizione di %.80s"
 
 #: apps/serial/serial_model.c
-msgid "The modem response is too long"
-msgstr "La risposta del modem è troppo lunga"
+#, c-format
+msgid "Connected %.40s"
+msgstr "Connesso %.40s"
+
+#: apps/serial/serial_model.c
+msgid "The line is busy"
+msgstr "La linea è occupata"
+
+#: apps/serial/serial_model.c
+msgid "There was no answer"
+msgstr "Nessuna risposta"
+
+#: apps/serial/serial_model.c
+msgid "There is no dial tone"
+msgstr "Manca il segnale di linea"
+
+#: apps/serial/serial_model.c
+msgid "The modem could not connect (NO CARRIER)"
+msgstr "Il modem non è riuscito a connettersi (NO CARRIER)"
+
+#: apps/serial/serial_model.c
+msgid "The modem reported an error"
+msgstr "Il modem ha segnalato un errore"
+
+#: apps/serial/serial_model.c
+msgid "The modem did not respond"
+msgstr "Il modem non risponde"
+
+#: apps/serial/serial_model.c
+msgid "The modem port could not be used"
+msgstr "Impossibile usare la porta del modem"
 
 #: apps/serial/serial_model.c
 #, c-format
@@ -136,10 +164,6 @@ msgid "The port reported a write error"
 msgstr "La porta ha segnalato un errore di scrittura"
 
 #: apps/serial/serial_model.c
-msgid "Modem call timed out"
-msgstr "Tempo scaduto per la chiamata del modem"
-
-#: apps/serial/serial_model.c
 msgid "The port status is unavailable"
 msgstr "Lo stato della porta non è disponibile"
 
@@ -162,17 +186,17 @@ msgid "Receiving %u bytes"
 msgstr "Ricezione di %u byte in corso"
 
 #: apps/serial/serial_model.c
-#, c-format
-msgid "Disconnected   COM%u %u %s%s%s"
-msgstr "Disconnesso   COM%u %u %s%s%s"
-
-#: apps/serial/serial_model.c
 msgid "Initializing"
 msgstr "Inizializzazione"
 
 #: apps/serial/serial_model.c
 msgid "Calling"
 msgstr "Chiamata in corso"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Disconnected   COM%u %u %s%s%s"
+msgstr "Disconnesso   COM%u %u %s%s%s"
 
 #: apps/serial/serial_model.c
 msgid "Connected"
@@ -396,8 +420,8 @@ msgid "Dial Modem"
 msgstr "Componi numero con il modem"
 
 #: apps/serial/serial_view.c
-msgid "Phone number (up to 32 characters).\nDigits, + * # comma (pause) and W (wait for dial tone)."
-msgstr "Numero di telefono (fino a 32 caratteri).\nCifre, + * # virgola (pausa) e W (attesa del segnale di linea)."
+msgid "Phone number: digits, * # comma (pause) and W (wait for dial tone),\nor +country (area) number to use the Dialing Properties."
+msgstr "Numero di telefono: cifre, * # virgola (pausa) e W (attesa del segnale di linea),\noppure +paese (prefisso) numero per usare le proprietà di composizione."
 
 #: apps/serial/serial_view.c
 msgid "Send Text File"

@@ -161,8 +161,14 @@ static uint32_t fw_resumes;
 static int l_resumes(void *ctx, uint32_t *count) { (void)ctx; *count = fw_resumes; return 0; }
 static int recovery_pending;   /* fx-bc-st2: System Recovery's lease or first-start import */
 static int l_recovery_blocked(void *ctx) { (void)ctx; return recovery_pending; }
+/* fx-bc-net7 round 3: the boot-time LMHOSTS #PRE preload (lead decision:
+ * the SYSTEM logon service runs it). The first attempts find no network. */
+static unsigned preload_calls, preload_down;
+static int l_netbios_preload(void *ctx, unsigned *loaded)
+{ (void)ctx; preload_calls++; if (preload_down) { preload_down--; return -ENETDOWN; } *loaded = 3; return 0; }
 static const struct lgn_sys logon_sys = { &logon_bind, b_security, b_send, b_recv, b_close, l_wait, b_now,
-                                          l_boot_flags, l_power, l_pids, l_log, l_resumes, l_power_query, l_recovery_blocked };
+                                          l_boot_flags, l_power, l_pids, l_log, l_resumes, l_power_query, l_recovery_blocked,
+                                          l_netbios_preload };
 static struct lgn logon;
 static struct process *logon_p, *ui_p, *account_p;
 
@@ -611,6 +617,18 @@ static void scenario_ready(void)
         CHECK(!b_close(&wb, out.endpoint_fd) && !b_close(&desk_bind, client));
     }
     puts("H10 ready boot: autologon of password-less CiukiUser through AUTOLOGON, SESSION_CREATE, w32srv then desktop launch, initial activation; uid 1000, groups 544+545, profile u000003e8 PASS");
+    /* The #PRE preload ran at start; a network still down is retried after 5 s, then never again. */
+    CHECK(preload_calls >= 1 && logon.preload_done);
+    {
+        unsigned before = preload_calls;
+        logon.preload_done = 0; logon.preload_tries = 0; logon.preload_at = 0; preload_down = 1;
+        lgn_step(&logon, 0); CHECK(preload_calls == before + 1 && !logon.preload_done && logon.preload_at == g_ticks + 5000);
+        lgn_step(&logon, 0); CHECK(preload_calls == before + 1);
+        g_ticks += 5000; lgn_step(&logon, 0); CHECK(preload_calls == before + 2 && logon.preload_done);
+        g_ticks += 60000; lgn_step(&logon, 0); CHECK(preload_calls == before + 2);
+        CHECK(logon_p->subject && security_subject_credential(logon_p->subject)->uid == CIUKI_UID_SYSTEM);   /* it runs as SYSTEM */
+    }
+    puts("fx-bc-net7 boot #PRE preload: once at start by the SYSTEM logon service, retried while the network is down PASS");
 
     /* Lock of a password-less owner: guidance, never a false lock. */
     struct lgn_progress p;

@@ -838,7 +838,7 @@ msgstr "Il Cestino è già vuoto."
 msgid "Cannot restore the selected items:"
 msgstr "Impossibile ripristinare gli elementi selezionati:"
 
-#: apps/files/app.c apps/files/network_objects.inc
+#: apps/files/app.c apps/files/network_objects.inc apps/files/script_page.inc
 msgid "General"
 msgstr "Generale"
 
@@ -3506,6 +3506,34 @@ msgstr "non può essere ripristinato perché la posizione originale non è nota.
 #: apps/files/recycle.inc
 msgid "was not deleted."
 msgstr "non è stato eliminato."
+
+#: apps/files/script_page.inc
+msgid "Script"
+msgstr "Script"
+
+#: apps/files/script_page.inc
+msgctxt "dialog:files-prop-script"
+msgid "&Stop script after specified number of seconds:"
+msgstr "&Interrompi lo script dopo il numero di secondi specificato:"
+
+#: apps/files/script_page.inc
+msgctxt "dialog:files-prop-script"
+msgid "Seconds:"
+msgstr "Secondi:"
+
+#: apps/files/script_page.inc
+msgctxt "dialog:files-prop-script"
+msgid "&Display logo when script executed in command console"
+msgstr "&Visualizza il logo quando lo script viene eseguito nella console dei comandi"
+
+#: apps/files/script_page.inc
+msgctxt "dialog:files-prop-script"
+msgid "&Reset to Default"
+msgstr "&Ripristina predefiniti"
+
+#: apps/files/script_page.inc
+msgid "Enter a number of seconds from 1 to 32767."
+msgstr "Immettere un numero di secondi compreso tra 1 e 32767."
 
 #: apps/files/search_ui.inc
 msgid "Find - Check dates (YYYY-MM-DD) and size (KiB)"

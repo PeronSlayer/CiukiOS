@@ -235,7 +235,7 @@ static int number(const char *s,unsigned long max,unsigned long *v)
 static int system_cmd(struct terminal *t,int n,char **a)
 {
     const char *c=a[0]; int r;
-    if(equal(c,"PING") || equal(c,"TRACERT") || equal(c,"IPCONFIG") || equal(c,"NETSTAT") || equal(c,"FTP") || equal(c,"TELNET") || equal(c,"POP3") || equal(c,"SMTP") || equal(c,"NEWS"))
+    if(equal(c,"PING") || equal(c,"TRACERT") || equal(c,"IPCONFIG") || equal(c,"NETSTAT") || equal(c,"NBTSTAT") || equal(c,"FTP") || equal(c,"TELNET") || equal(c,"POP3") || equal(c,"SMTP") || equal(c,"NEWS"))
         return t->host.network_command ? t->host.network_command(t,n,a) : -ENOSYS;
     if(equal(c,"NET")) {
         if(n!=1)return t->host.network_command?t->host.network_command(t,n,a):-ENOSYS;
@@ -304,7 +304,7 @@ N_("DIR/ls [path]          CD/cd [path|Computer]\n"
 "TYPE/cat files         CLS/clear          ECHO text\n"
 "VER  HELP  EXIT        START program [file]\n"
 "PING host             TRACERT host\n"
-"IPCONFIG [/all|/release|/renew]  NETSTAT [-s]\n"
+"IPCONFIG [/all|/release|/renew]  NETSTAT [-s]  NBTSTAT -R\n"
 "FTP host [port]       TELNET host [port]\n"
 "POP3 host [port]      SMTP host [port]      NEWS host [port]\n"
 "NET                   AUDIO [volume 0..100|mute|unmute]\n"

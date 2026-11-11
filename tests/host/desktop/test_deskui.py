@@ -109,6 +109,7 @@ G6_FRAMES = {'g6-attributes.xrgb': '4f07c65d2dff5d3e85159c7207de300012aef8186ebf
  'g6-drive.xrgb': 'fd6038f296d7cc89ef1dce34d62c9747faa56379f81b38cc929bf08481bd71bd',
  'g6-file.xrgb': '7d1c03586ef90acf2ca0c0f056a388907d39a4a1703813ba44cde5b778d343b2',
  'g6-folder.xrgb': '4c897e1932d65cbe22e90c6e04bde00ae49d64a9360c30665ea4c219f06b395f',
+ 'g6-script.xrgb': '65073ded0caf03a0969b33d4fbf9afbcc250ef187d44b9ea1a6c3dd9fa8a9f17',  # fx-bc-net7 Script page, reviewed
  'g6-sharing.xrgb': 'd995847b9cef09a9e6eab19d73d42cdc71104b719eda3913d547f386b4fb7e18',
  'g6-tools.xrgb': '5193d960b686082cc57a3ca6b67757ee02b86caa4d13c5d40651c06b9222a07d',
  'g6-version.xrgb': '82146c0b1ca724a52541fd14e611824c4c2ed55006bc74a618908c3d87d0dd54'}

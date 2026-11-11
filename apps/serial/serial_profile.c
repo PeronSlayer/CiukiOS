@@ -76,12 +76,13 @@ int serial_profile_load(struct serial_term *t, const char *path)
         &p->outputs, &p->local_echo, &p->send_lf, &p->receive_lf, &p->ansi, &used);
     if (fields==11 && version==2 && used>0 && (size_t)used<n) {
         int tail=0;
-        if (sscanf(data+used,"phone=%32[0-9+*#,Ww]\n%n",p->phone,&tail)!=1 || tail<=0) fields=0;
+        /* net7: canonical addresses ("+39 (02) 1234") keep their formatting. */
+        if (sscanf(data+used,"phone=%40[0-9+*#,Ww ()-]\n%n",p->phone,&tail)!=1 || tail<=0) fields=0;
         else used+=tail;
     }
     if (fields==11 && version==3 && used>0 && (size_t)used<n) {
         const char *line=data+used,*endline=strchr(line,'\n');
-        if (!endline || strncmp(line,"phone=",6) || endline-line<6 || endline-line>38)fields=0;
+        if (!endline || strncmp(line,"phone=",6) || endline-line<6 || endline-line>46)fields=0;
         else {
             size_t phone=(size_t)(endline-line)-6;memcpy(p->phone,line+6,phone);p->phone[phone]=0;
             used=(int)(endline-data)+1;int tail=0;

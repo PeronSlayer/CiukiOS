@@ -1373,6 +1373,21 @@ struct ciuki_net_counters {
 #define NET_NETBIOS 0x4306u
 #define CIUKI_NETBIOS_VERSION 1u
 #define CIUKI_NETBIOS_RESOLVE 0x7eu /* private: H-node name to IPv4 list */
+/* fx-bc-net7 (NW-6): LMHOSTS #PRE entries preloaded into the engine's shared
+ * remote name cache, as Windows VNBT does at start and NBTSTAT -R repeats
+ * ("purge and preload of the NBT Remote Cache Name Table"). buffer holds
+ * length / sizeof(struct ciuki_netbios_preload) records (at most
+ * CIUKI_NETBIOS_PRELOAD_MAX); the dynamic entries and the previous preload
+ * are purged first, preloaded names never expire, num returns the count
+ * loaded. Administrators and SYSTEM only (-EACCES otherwise). */
+#define CIUKI_NETBIOS_PRELOAD 0x7du
+#define CIUKI_NETBIOS_PRELOAD_MAX 32u
+struct ciuki_netbios_preload {
+    uint8_t name[16];
+    uint32_t address;
+    uint32_t group;
+};
+_Static_assert(sizeof(struct ciuki_netbios_preload) == 24, "NetBIOS preload record ABI");
 #define CIUKI_NETBIOS_SESSION_PORT 139u
 #define CIUKI_NETBIOS_RETARGET_PORT 7139u
 struct ciuki_netbios_ncb {

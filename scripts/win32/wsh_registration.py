@@ -110,7 +110,20 @@ def rows(folder):
             (cls+'\\shell\\Open2\\command', '"C:\\WINDOWS\\COMMAND\\CSCRIPT.EXE" "%1" %*'),
             (cls+'\\shell\\Edit\\command', '"/Programs/ciuknote" "%1"')):
             merged_rows[(key.casefold(), '')] = (key, '', value)
+    for key, value in WSH_FILE_ROWS:
+        merged_rows[(key.casefold(), '')] = (key, '', value)
     return sorted(merged_rows.values(), key=lambda v: (v[0].casefold(), v[1].casefold()))
+
+
+# fx-bc-net7: .wsh script settings files run the script they name with their
+# options; both hosts open them (Microsoft, "Setting and Customizing Script
+# Properties (.wsh)"). //H:host rewrites the Open verbs of VBSFile, JSFile and
+# WSHFile (sdk/win32/wsh_settings.inc).
+WSH_FILE_ROWS = (('.wsh', 'WSHFile'), ('WSHFile', 'Windows Script Host Settings File'),
+                 ('WSHFile\\shell', 'Open'),
+                 ('WSHFile\\shell\\Open\\command', '"C:\\WINDOWS\\WSCRIPT.EXE" "%1" %*'),
+                 ('WSHFile\\shell\\Open2\\command', '"C:\\WINDOWS\\COMMAND\\CSCRIPT.EXE" "%1" %*'),
+                 ('WSHFile\\shell\\Edit\\command', '"/Programs/ciuknote" "%1"'))
 
 
 def render(folder):

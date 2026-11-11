@@ -12,6 +12,7 @@
 #include "store.h"
 #include "mime.h"
 #include "session.h"
+#include "secure.h"
 #include "wab.h"
 #include "ldap.h"
 #define MAIL_W 640
@@ -20,7 +21,7 @@
 #define MAIL_ATTACHMENTS 16
 #define MAIL_BODY_MAX (256u * 1024u)
 enum mail_mode { MAIL_BROWSE, MAIL_COMPOSE, MAIL_BOOK };
-enum mail_node_kind { NODE_LOCAL, NODE_FOLDER, NODE_NEWS, NODE_GROUP };
+enum mail_node_kind { NODE_LOCAL, NODE_FOLDER, NODE_NEWS, NODE_GROUP, NODE_IMAP };   /* NODE_IMAP: an IMAP account; its mailboxes are NODE_FOLDER */
 struct mail_node { int kind, account; char folder[200], label[160]; };
 enum mail_job { JOB_NONE, JOB_SEND_RECEIVE, JOB_GROUPS, JOB_HEADERS, JOB_ARTICLE, JOB_POST, JOB_LDAP };
 struct mail_app {
@@ -31,6 +32,7 @@ struct mail_app {
     struct ldap_directory directories[LDAP_DIRECTORIES]; unsigned directory_count;
     char passwords[MAIL_ACCOUNTS + LDAP_DIRECTORIES][128]; uint8_t have_password[MAIL_ACCOUNTS + LDAP_DIRECTORIES];
     enum mail_mode mode;
+    int compose_html;                                            /* Message > Rich Text (HTML) for new mail */
     /* folder tree */
     struct mail_node nodes[MAIL_NODES]; struct du_item tree_items[MAIL_NODES]; unsigned node_count; int current;
     uint8_t collapsed[MAIL_NODES];
@@ -47,6 +49,7 @@ struct mail_app {
     struct people_book *book; struct wab_contact *results; unsigned result_count; int showing_results;
     struct du_item *book_items; char (*book_phone)[64]; unsigned book_count; int book_selected;
     struct people_contact editing; int editing_existing;
+    struct wab_group *groups; unsigned group_total; int editing_group;     /* Address Book groups (groups.tsv); -1 a new group */
     /* worker */
     struct cp_job job; enum mail_job job_kind; volatile int cancel; int job_error, job_account;
     struct mail_result job_result; unsigned job_done, job_total; char job_group[128]; unsigned long job_number;
@@ -57,7 +60,7 @@ struct mail_app {
     void (*quit)(void *host); void *host;
     const char *documents;
     struct du_menu menus[6];
-    struct du_menu_item file_items[9], edit_items[5], view_items[3], tools_items[7], message_items[7], help_items[1];
+    struct du_menu_item file_items[9], edit_items[5], view_items[3], tools_items[7], message_items[10], help_items[1];
     char selected_files[4096]; struct du_file_result selection;
     unsigned serial;
 };
@@ -66,15 +69,16 @@ enum {
     MV_B_NEW = 20, MV_B_REPLY, MV_B_REPLY_ALL, MV_B_FORWARD, MV_B_DELETE, MV_B_SEND_RECEIVE, MV_B_ADDRESSES, MV_TOOLBAR,
     MV_C_FROM = 40, MV_C_TO_LABEL, MV_C_TO, MV_C_CC_LABEL, MV_C_CC, MV_C_SUBJECT_LABEL, MV_C_SUBJECT, MV_C_ATTACHED, MV_C_BODY,
     MV_C_SEND, MV_C_DRAFT, MV_C_CANCEL, MV_C_ATTACH, MV_C_CHECK, MV_C_BCC_LABEL, MV_C_BCC,
-    MV_A_LIST = 70, MV_A_NEW, MV_A_PROPERTIES, MV_A_DELETE, MV_A_FIND, MV_A_IMPORT, MV_A_EXPORT, MV_A_MAIL, MV_A_CLOSE, MV_A_ADD, MV_A_TITLE,
+    MV_A_LIST = 70, MV_A_NEW, MV_A_PROPERTIES, MV_A_DELETE, MV_A_FIND, MV_A_IMPORT, MV_A_EXPORT, MV_A_MAIL, MV_A_CLOSE, MV_A_ADD, MV_A_TITLE, MV_A_GROUP,
     /* menu commands */
     MC_NEW_MAIL = 100, MC_NEW_POST, MC_NEW_FOLDER, MC_DELETE_FOLDER, MC_SAVE_ATTACH, MC_IMPORT, MC_EXPORT, MC_EXIT,
     MC_DELETE, MC_MARK_READ, MC_MARK_UNREAD, MC_EMPTY_DELETED, MC_SELECT_ALL,
     MC_SEND_RECEIVE, MC_ADDRESS_BOOK, MC_NEWSGROUPS, MC_ACCOUNTS, MC_FIND_PEOPLE, MC_DIRECTORIES,
     MC_REPLY, MC_REPLY_ALL, MC_FORWARD, MC_REPLY_GROUP, MC_ADD_SENDER, MC_ABOUT, MC_REFRESH, MC_CANCEL_JOB, MC_ADD_NEWS, MC_ACCOUNT_PROPERTIES,
+    MC_FORMAT_HTML, MC_FORMAT_PLAIN,
     /* dialogs */
     MD_INFO = 200, MD_PASSWORD, MD_ACCOUNT, MD_IMPORT, MD_EXPORT, MD_ATTACH, MD_SAVE_ATTACH, MD_GROUPS, MD_FOLDER, MD_CONTACT,
-    MD_FIND, MD_DIRECTORY, MD_DELETE_FOLDER, MD_TIMER = 1 };
+    MD_FIND, MD_DIRECTORY, MD_DELETE_FOLDER, MD_GROUP, MD_TIMER = 1 };
 int mail_open(struct mail_app *, const char *mail_root, const char *book_dir);   /* before mail_attach */
 void mail_attach(struct mail_app *, struct du_ui *);
 void mail_detach(struct mail_app *);

@@ -47,6 +47,11 @@
 /* Private: resolve a NetBIOS name (H-node order) to IPv4 addresses for the
  * SDK resolver. Never reaches a guest NCB. */
 #define NB_RESOLVE 0x7e
+#define NB_PRELOAD 0x7d   /* CIUKI_NETBIOS_PRELOAD (fx-bc-net7) */
+#define NB_PRELOAD_MAX 32u
+/* The engine's view of struct ciuki_netbios_preload (same layout; the
+ * runtime asserts it): the engine builds without the ABI header. */
+struct nb_preload { uint8_t name[16]; uint32_t address; uint32_t group; };
 #define NB_ASYNCH 0x80
 
 /* Return codes (nb30.h NRC_*). */
@@ -88,7 +93,7 @@
 #define NB_SESSIONS 64u
 #define NB_INCOMING 8u
 #define NB_QUERIES 16u
-#define NB_CACHE 32u
+#define NB_CACHE 64u   /* fx-bc-net7: room for CIUKI_NETBIOS_PRELOAD_MAX permanent #PRE entries beside the answers */
 #define NB_WINS 12u
 #define NB_MAX_DATAGRAM 512u
 #define NB_MAX_MESSAGE 131071u /* RFC 1002 4.3.1: 17-bit length */
@@ -247,6 +252,7 @@ struct nb_cache {
     uint32_t addresses[8];
     unsigned count;
     uint64_t expires;
+    bool preloaded;   /* an LMHOSTS #PRE entry: never expires, evicted or replaced */
 };
 
 struct nb_engine {

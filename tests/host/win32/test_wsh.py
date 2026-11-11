@@ -33,6 +33,70 @@ class WSHTests(unittest.TestCase):
                                   env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
             self.assertEqual(result.returncode,0,result.stdout+result.stderr);print(result.stdout,end='')
 
+    def test_url_and_settings_files(self):
+        """fx-bc-net7 (AX-14): .url/.wsh files, //H, //?, Settings dialog."""
+        out=ROOT/'build/host/win32/wsh';inc=out/'inc';inc.mkdir(parents=True,exist_ok=True)
+        import shutil
+        shutil.copyfile(ROOT/'sdk/win32/wsh_ini.h',inc/'ciuki_wsh_ini.h')
+        binary=out/'wsh_settings'
+        subprocess.run(['clang','-std=c17','-fshort-wchar','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function',
+                        '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I',str(inc),
+                        str(ROOT/'tests/host/win32/wsh_settings_test.c'),'-o',str(binary)],check=True)
+        result=subprocess.run([binary],capture_output=True,text=True,timeout=30,
+                              env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr);print(result.stdout,end='')
+        self.assertEqual(result.stdout.count('PASS'),4)
+
+    def test_adapters_apply_to_pinned_sources(self):
+        """The production adapters patch the pinned Wine 10.0 sources.
+
+        Applies adapt_automation/network/host to the archive's wshom.ocx and
+        wscript sources; with widl and Wine's headers on the host the
+        patched units (wscript and cscript) are also compiled for i386 Windows.
+        """
+        import sys,tarfile,shutil
+        sys.path.insert(0,str(ROOT))
+        from scripts.win32 import wsh, wine_upper
+        if not Path(wine_upper.ARCHIVE).is_file():self.skipTest('pinned Wine archive not downloaded')
+        out=ROOT/'build/host/win32/wsh/adapt'
+        if out.exists():shutil.rmtree(out)
+        out.mkdir(parents=True)
+        with tarfile.open(wine_upper.ARCHIVE) as archive:
+            members=[m for m in archive.getmembers() if m.isfile() and
+                     m.name.startswith(('wine-10.0/dlls/wshom.ocx/','wine-10.0/programs/wscript/')) and '/tests/' not in m.name]
+            for m in members:
+                target=out/m.name.split('/',1)[1];target.parent.mkdir(parents=True,exist_ok=True)
+                target.write_bytes(archive.extractfile(m).read())
+        record=wsh.adapt_automation(out)
+        self.assertIn('WshShell3_CreateShortcut',record['functions'])
+        wsh.adapt_network(out);host=wsh.adapt_host(out)
+        shell=(out/'dlls/wshom.ocx/shell.c').read_text()
+        self.assertIn('if(ciuki_url_path(PathLink))return ciuki_url_shortcut_create(PathLink,Shortcut);',shell)
+        self.assertTrue((out/'dlls/wshom.ocx/ciuki_url.inc').is_file())
+        main=(out/'programs/wscript/main.c').read_text()
+        for marker in ('#include "ciuki_settings.inc"','if(!filename)return ciuki_no_script();',
+                       'if(!ciuki_wsh_redirect(&filename, &filepart))return 1;','ciuki_host_register(ciuki_default_host)'):
+            self.assertIn(marker,main)
+        self.assertLess(main.index('if(ciuki_usage)'),main.index('if(!filename)return ciuki_no_script();'))
+        self.assertIn('.wsh settings files',host['changes'][-1])
+        headers=Path('/usr/include/wine/windows')
+        if not (shutil.which('widl') and shutil.which('clang') and (headers/'windows.h').is_file()):
+            return
+        (out/'inc').mkdir();(out/'inc/wine').symlink_to('/usr/include/wine')
+        for folder,idl in (('dlls/wshom.ocx','wshom.idl'),('programs/wscript','ihost.idl')):
+            subprocess.run(['widl','-I',str(headers),'-h','-o',idl.replace('.idl','.h'),idl],cwd=out/folder,check=True)
+        resource=subprocess.run(['clang','-print-resource-dir'],capture_output=True,text=True,check=True).stdout.strip()
+        for unit,defines in (('dlls/wshom.ocx/shell.c',[]),('dlls/wshom.ocx/network.c',[]),
+                             ('programs/wscript/main.c',[]),('programs/wscript/main.c',['-DCSCRIPT_BUILD']),
+                             ('programs/wscript/host.c',[])):
+            path=out/unit
+            result=subprocess.run(['clang','--target=i686-pc-windows-gnu','-fsyntax-only','-fshort-wchar','-D__WINESRC__',
+                                   '-DWINE_UNICODE_NATIVE','-nostdinc','-I',str(path.parent),'-I','/usr/include/wine/msvcrt',
+                                   '-I',str(headers),'-I',str(out/'inc'),'-isystem',resource+'/include',
+                                   '-Wall','-Wno-unknown-pragmas',*defines,str(path)],capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,unit+' '+' '.join(defines)+'\n'+result.stderr)
+            self.assertNotIn('ciuki_',result.stderr,unit)
+
     def test_twain_worker(self):
         from PIL import Image
         out=ROOT/'build/host/win32/wsh';out.mkdir(parents=True,exist_ok=True)
@@ -199,6 +263,15 @@ class WSHTests(unittest.TestCase):
                     self.assertIn(f'CIUKI WSH {marker} PASS {answer}',result.stdout)
                     self.assertEqual((folder/('wsh-'+ext+'-output.txt')).read_bytes(),
                                      f'Ciuki WSH {"JScript" if ext=="js" else "VBScript"}: {answer}\r\n'.encode())
+                    # fx-bc-net7: a .wsh settings file runs the script it names
+                    # (relative Path) with its own options.
+                    settings=folder/('fixture-'+ext+'.wsh')
+                    settings.write_bytes(('[ScriptFile]\r\nPath=Z:'+str(script).replace('/','\\')+
+                                          '\r\n[Options]\r\nTimeout=0\r\nDisplayLogo=0\r\nBatchMode=1\r\n').encode())
+                    (folder/('wsh-'+ext+'-output.txt')).unlink()
+                    result=run(['wine',cscript,'Z:'+str(settings).replace('/','\\'),'Z:'+str(folder).replace('/','\\')])
+                    self.assertIn(f'CIUKI WSH {marker} PASS {answer}',result.stdout)
+                    self.assertNotIn('CiukiOS Windows Script Host',result.stdout)
                     script=script.with_name('wsh_timeout.'+ext)
                     for setting,args in (('//T:0',[]),('//T:1',['cli'])):
                         result=run(['wine',cscript,'//nologo',setting,

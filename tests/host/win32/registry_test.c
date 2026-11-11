@@ -282,7 +282,16 @@ static void component_upgrade(void)
     CHECK(!get(&s,key,"")&&result[40]=='V');
     CHECK(!rpc(&s,10,W32R_DELETE_VALUE,key,"","",0,NULL,0,0));CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
     CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".vbs","",0,NULL,0,0));CHECK(get(&s,r.key,"")==2);
-    wr_destroy(&s);clear(&d);puts("PASS WSH component upgrade: old hive registration, preserved override and durable deletion");
+    /* fx-bc-net7: a hive installed with table version 1 gains the .wsh
+     * settings-file rows of version 2 at the next start. */
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".wsh","",0,NULL,0,0));CHECK(!get(&s,r.key,"")&&result[40]=='W'&&result[42]=='S');
+    marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\WSH");CHECK(marker);
+    static const uint8_t version1[4]={1,0,0,0};CHECK(!wr_put(&s,marker,"Installed",4,version1,4));
+    struct wr_key *wsh=wr_walk(&s,0,"Software\\Classes\\.wsh");CHECK(wsh&&!wr_remove_value(&s,wsh,""));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".wsh","",0,NULL,0,0));CHECK(!get(&s,r.key,"")&&result[40]=='W');
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,"WSHFile\\shell\\Open\\command","",0,NULL,0,0));CHECK(!get(&s,r.key,"")&&result[40]=='"');
+    wr_destroy(&s);clear(&d);puts("PASS WSH component upgrade: old hive registration, preserved override, durable deletion and version 2 .wsh rows");
 }
 /* fx-bc-w32q round 3: the OLE system registration is in every new hive, as
  * Windows 98 Setup writes it: IDataObject marshals through OLE32's

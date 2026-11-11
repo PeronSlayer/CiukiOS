@@ -5,6 +5,7 @@
 #include <sys/socket.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -98,6 +99,48 @@ static int lmhosts_resolve(const char *name,unsigned suffix,uint32_t *address,un
     struct cu_lmhosts_io io={next_byte,lmhosts_open,lmhosts_close,NULL};
     int found=cu_lmhosts_scan(&io,f,name,suffix,address,flags,0);fclose(f);return found;
 }
+struct preload_list { struct ciuki_netbios_preload record[CIUKI_NETBIOS_PRELOAD_MAX]; unsigned count; int overflow; };
+static int preload_line(void *ctx,const char *line)
+{
+    struct preload_list *l=ctx;unsigned char names[3][16];int group[3];uint32_t address;
+    unsigned n=cu_lmhosts_pre_records(line,names,&address,group);
+    for(unsigned i=0;i<n;i++) {
+        if(l->count==CIUKI_NETBIOS_PRELOAD_MAX) { l->overflow=1;return 1; }
+        struct ciuki_netbios_preload *r=&l->record[l->count++];
+        memcpy(r->name,names[i],16);r->address=address;r->group=(uint32_t)group[i];
+    }
+    return 0;
+}
+/* Lead decision (round 3): the boot-time preload runs as SYSTEM and reads
+ * LMHOSTS from the protected system location only, so an #INCLUDE is
+ * followed only when it names a file in that location (C:\SYSTEM\SETTINGS),
+ * never another drive or a UNC path that an ordinary user could write. */
+static void *lmhosts_open_protected(void *ctx,const char *dos)
+{
+    char path[300];size_t n=0;
+    if(dos[0] && dos[1]==':') { if((dos[0]|32)!='c')return NULL;dos+=2; }
+    for(;*dos && !cu_name_space((unsigned char)*dos) && n+1<sizeof(path);dos++)path[n++]=*dos=='\\'?'/':*dos;
+    path[n]=0;
+    if(strncasecmp(path,"/system/settings/",17) || !path[17] || strstr(path,"/..") || strstr(path,"//"))return NULL;
+    return lmhosts_open(ctx,path);
+}
+static int preload_from(unsigned *loaded,void *(*opener)(void *,const char *))
+{
+    struct preload_list list={0},*l=&list;   /* 776 bytes: on the stack, beside the control record */
+    FILE *f=fopen("/system/settings/LMHOSTS","r");
+    if(f) { struct cu_lmhosts_io io={next_byte,opener,lmhosts_close,NULL};cu_lmhosts_walk(&io,f,0,preload_line,l);fclose(f); }
+    if(l->overflow) { errno=E2BIG;return -1; }
+    int fd=open("/dev/net",O_RDONLY|O_CLOEXEC);if(fd<0)return -1;
+    struct ciuki_netbios_ncb q={.version=CIUKI_NETBIOS_VERSION,.size=sizeof(q),.buffer=(uint32_t)(uintptr_t)l->record,
+                                .length=l->count*(uint32_t)sizeof(l->record[0]),.command=CIUKI_NETBIOS_PRELOAD};
+    int r=ciuki_devctl(fd,NET_NETBIOS,&q,sizeof(q)),saved=errno;close(fd);
+    if(r<0) { errno=saved;return -1; }
+    if(q.retcode) { errno=EINVAL;return -1; }
+    if(loaded)*loaded=q.num;
+    return 0;
+}
+int ciuki_netbios_preload(unsigned *loaded) { return preload_from(loaded,lmhosts_open); }
+int ciuki_netbios_preload_protected(unsigned *loaded) { return preload_from(loaded,lmhosts_open_protected); }
 int ciuki_netbios_resolve(const char *name,unsigned suffix,uint32_t *address)
 {
     if(!name || !address || suffix>255) { errno=EINVAL;return -1; }

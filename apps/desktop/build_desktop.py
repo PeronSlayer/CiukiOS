@@ -54,10 +54,15 @@ ACCESSORIES = {
     # G27 Serial Terminal (HyperTerminal equivalent) on the native COM ports.
     # fx-net-scope: Direct Cable Connection (Accessories, Communications in Windows 98).
     "dcc": ["dcc_main.c", "dcc_view.c", "dcc_model.c", "dunsrv_view.c", "dunsrv_model.c"],  # fx-bc-nw5: + Dial-Up Server window
-    "serial": ["../serial/serial_main.c", "../serial/serial_view.c", "../serial/serial_model.c", "../serial/serial_profile.c", "../serial/screen.c", "../serial/xmodem.c", "../serial/transfer.c"],
+    "serial": ["../serial/serial_main.c", "../serial/serial_view.c", "../serial/serial_model.c", "../serial/serial_profile.c", "../serial/screen.c", "../serial/xmodem.c", "../serial/transfer.c",
+               # fx-bc-net7 (AX-8): TAPI line calls over the shared telephony core and the registry RPC
+               "../serial/serial_tapi.c", "../serial/serial_registry.c", "../files/registry_transport.c",
+               "../../sdk/win32/tapi32/core_modem.c", "../../sdk/win32/tapi32/core_store.c", "../../sdk/win32/tapi32/core_text.c", "../../sdk/win32/tapi32/core_translate.c"],
     "hearts": ["../games/hearts_main.c", "../games/hearts_view.c", "../games/hearts_model.c", "../games/cards.c"],
     # fx-bc-net7 (NW-9): Mail and News with the Windows Address Book shared with Find People.
-    "mail": ["../mail/mail_main.c", "../mail/mail_view.c", "../mail/mime.c", "../mail/store.c", "../mail/session.c", "../mail/wab.c", "../mail/ldap.c", "../files/people.c"],
+    # Round 3: SSL/STARTTLS through the browser's BearSSL port (tls.c, same trust store) and IMAP4rev1; mail_tls() adds BearSSL and the anchors.
+    "mail": ["../mail/mail_main.c", "../mail/mail_view.c", "../mail/mime.c", "../mail/store.c", "../mail/conn.c", "../mail/secure.c", "../mail/session.c", "../mail/imap.c",
+             "../mail/wab.c", "../mail/groups.c", "../mail/ldap.c", "../files/people.c", "../../sdk/netsurf/port/tls.c"],
     # fx-bc-net7 (NW-10): Telnet on the VT100/VT52 screen of the Serial Terminal.
     "telnet": ["../serial/telnet_main.c", "../serial/telnet_view.c", "../serial/telnet_model.c", "../serial/screen.c"],
     # fx-bc-ux1: Welcome to CiukiOS (BT-14) and the CiukiOS Update centre (SY-14).
@@ -97,6 +102,10 @@ def inputs():
     files.extend(ROOT / name for name in ("src/kernel/ndis/package.c", "src/kernel/ndis/package.h",
                  "src/kernel/lib/sha256.c", "src/kernel/include/ciuki/sha256.h"))
     files.extend(ROOT / n for n in ("sdk/netsurf/port/trust_store.h", "sdk/netsurf/port/client_identity.h", "apps/control/certificate_sources.py"))
+    # NW-9 Mail and News TLS: the browser's port, the whole pinned BearSSL, the CA bundle and its generator.
+    files.extend(ROOT / n for n in ("sdk/netsurf/port/tls.c", "sdk/netsurf/port/tls.h", "sdk/netsurf/port/l10n.h", "sdk/netsurf/anchors.c",
+                                    "sdk/netsurf/build.py", "third_party/cacert/CACERT.PEM"))
+    files.extend(p for p in (ROOT / "third_party/bearssl").rglob("*") if p.is_file())
     files.extend(ROOT / n for n in runpy.run_path(str(ROOT / "apps/control/certificate_sources.py"))["CRYPTO"])
     files.extend((ROOT / "third_party/bearssl/inc").glob("*.h"))
     files.extend(ROOT / "third_party/bearssl" / name for name in ("LICENSE.txt", "src/config.h", "src/inner.h",
@@ -167,6 +176,22 @@ def validate_payloads():
         if inspect(OUT / name) != m["elf"][name]:
             raise ValueError(f"desktop ELF evidence: {name}")
     return m
+
+
+def mail_tls(folder):
+    """NW-9: Mail and News links the browser's TLS port. BearSSL (pinned
+    portable C, no OS seeder) and the CA anchors header come from the browser
+    build's own functions (sdk/netsurf/build.py), so both programs trust the
+    same pinned bundle (third_party/cacert/CACERT.PEM)."""
+    import shutil
+    ns = module("desktop_netsurf_recipe", ROOT / "sdk/netsurf/build.py")
+    env = ns.environment(); (folder / "temp").mkdir(parents=True, exist_ok=True); env["TMPDIR"] = str(folder / "temp")
+    host, target, include = folder / "host-prefix", folder / "prefix", folder / "include"
+    ns.bearssl(folder / "host-bearssl", host, shutil.which("clang"), env, ns.flags(folder))
+    ns.bearssl(folder / "bearssl", target, SDK / "bin/ciuki-cc", env, ns.flags(folder))
+    include.mkdir(exist_ok=True)
+    ns.anchors(folder, host, include / "anchors.h", env)
+    return ["-I", str(include), "-I", str(ROOT / "third_party/bearssl/inc")], [str(target / "lib/libbearssl.a")]
 
 
 def portrait_record(c):
@@ -280,6 +305,7 @@ def build():
     sources["control"] += ["../control/printing.c"]
     for name in ("ciuknote", "paint", "viewer", "wordpad", "control"):
         sources[name] += ["../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c"]
+    mail_flags, mail_libs = mail_tls(temp / "mail-tls")
     for name, files in sources.items():
         commands[name] = [str(SDK / "bin/ciuki-cc"), *CFLAGS, *(["-DDP_NATIVE_VFS"] if name == "control" else []), "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "sdk/win32/include"),
                           # G14 sfc.c and G32 users.c include the kernel's ciuki/sha256.h; the SDK headers win.
@@ -287,7 +313,8 @@ def build():
                           *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name=="control" else []),
                           *(["-I",str(ROOT / "sdk/win32/lz32/mspack"),"-DHAVE_INTTYPES_H=1","-DSIZEOF_OFF_T=8"] if name=="help" else []),
                           *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name=="netshare" else []),
-                          *(str(ROOT / "apps/desktop" / p) for p in files),
+                          *(mail_flags if name == "mail" else []),
+                          *(str(ROOT / "apps/desktop" / p) for p in files), *(mail_libs if name == "mail" else []),
                           *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "regedit", "gfxdemo", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, *ACCESSORIES) else []),
                           *( ["-I", str(ROOT / "build/apps/lua/lua-5.4.8/src"), str(ROOT / "build/apps/lua/liblua.a")] if name == "terminal" else []),
                           *( ["-ldisk"] if name in ("terminal", "diskmgmt") else []), *( ["-lm"] if name in ACCESSORIES else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "msconfig", "sectest", "ciuknote", "files", "welcome") else []), "-o", str(OUT / name)]

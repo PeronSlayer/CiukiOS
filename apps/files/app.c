@@ -2215,6 +2215,7 @@ static const unsigned property_usages[4] = {3, 1, 2, 0};
 static const char property_screen_text[] = N_("How this MS-DOS program uses the screen in its DOS window.\n"
     "Alt+Enter switches between full screen and a window;\nthe DOS window remembers the last choice for this program.");
 static struct du_item option_pages[] = {{.text={N_("View")}}};
+#include "script_page.inc"
 static const uint32_t property_bits[] = {CIUKI_ATTR_READONLY, CIUKI_ATTR_HIDDEN, CIUKI_ATTR_ARCHIVE, CIUKI_ATTR_SYSTEM};
 /* Runs on the transfer worker before its recursive count. The completion
  * mailbox publishes these snapshots before the UI builds the sheet. */
@@ -2232,7 +2233,7 @@ static int property_prepare(void *ctx)
     a->property_have_info=have; a->property_common=common; a->property_either=either;
     a->property_drive=j->count==1 && fm_drive_root(path) ? (!strcmp(path,"/") ? 2 : fold_drive(path[5])) : -1;
     a->property_have_space=0; a->property_have_version=0; a->property_label[0]=0;
-    a->property_have_dos=0; a->property_dos_usage=0;
+    a->property_have_dos=0; a->property_dos_usage=0; a->property_have_script=0;
     if (a->property_drive>=0) {
         a->property_have_space=a->media_space && !a->media_space((unsigned)a->property_drive,&a->property_space);
         if (a->volume_label || a->media_label) {
@@ -2245,6 +2246,7 @@ static int property_prepare(void *ctx)
         unsigned usage=0;
         if (a->dos_usage && !a->dos_usage(path,&usage) && usage<=3) { a->property_have_dos=1; a->property_dos_usage=usage; }
         else if (a->version_info) a->property_have_version=!a->version_info(path,a->property_version,sizeof(a->property_version));
+        if (!a->property_have_dos && !a->property_have_version) script_prepare(a,path);
     }
     return 0;
 }
@@ -2257,11 +2259,13 @@ static void property_page(struct files_app *a)
     int sharing=a->property_have_sharing && d->items[3].active==(a->property_drive>=0 ? 2u : 1u);
     int screen=a->property_drive<0 && a->property_have_dos && d->items[3].active==1;
     int version=a->property_have_version && a->property_drive<0 && !a->property_have_dos && d->items[3].active==1;
+    int script=a->property_have_script && a->property_drive<0 && d->items[3].active==1;
     /* G14: Check Now lives on a drive sheet's Tools page only; every other control hides there.
      * fx-dosfull: the Usage group lives on a DOS program's Screen page only. */
     for (unsigned i=4;i<d->count;i++) {
         int usage=a->property_have_dos && d->items[i].id>=PROPERTY_USAGE && d->items[i].id<=PROPERTY_DOS_SETTINGS;
-        d->items[i].hidden=(uint8_t)(d->items[i].id==PROPERTY_SHARING ? !sharing : usage ? !screen : a->property_drive>=0 && d->items[i].id==PROPERTY_CHECK_NOW ? !tools : tools || version || screen || sharing);
+        int script_control=a->property_have_script && d->items[i].id>=PROPERTY_SCRIPT && d->items[i].id<=PROPERTY_SCRIPT_LAST;
+        d->items[i].hidden=(uint8_t)(d->items[i].id==PROPERTY_SHARING ? !sharing : usage ? !screen : script_control ? !script : a->property_drive>=0 && d->items[i].id==PROPERTY_CHECK_NOW ? !tools : tools || version || screen || sharing || script);
     }
     if (a->property_drive>=0) {
         struct du_widget *button=du_property_control(a->ui,9,DU_BUTTON,C_DEFRAG,(struct du_rect){24,252,190,25},C_("dialog:files-prop-drive", "&Defragment Now..."));
@@ -2271,7 +2275,7 @@ static void property_page(struct files_app *a)
     snprintf(d->text,sizeof(d->text),"%s",sharing ? _("File and Printer Sharing for Microsoft Networks\n\nChoose Sharing... to share this drive or folder, set its\nshare name, comment, access type and passwords, or stop sharing.\n\nA share name ending in $ is hidden from browse lists.") : tools ?
         (a->backup_call ? _("Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\nBackup\n\n\nDefragmentation\nUse Defragment Now below.") : _("Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\nBackup\nBackup Now: Backup is not installed.\n\nDefragmentation\nUse Defragment Now below.")) : version ? a->property_version :
         screen ? _(property_screen_text) :
-        a->property_drive>=0 ? "" : a->property_text);
+        a->property_drive>=0 || script ? "" : a->property_text);
 }
 static void property_changed(struct du_ui *u,const struct du_event *e,void *ctx)
 {
@@ -2299,6 +2303,8 @@ static void property_changed(struct du_ui *u,const struct du_event *e,void *ctx)
         return;
     }
     if (e->type==DU_EV_SELECT && !a->property_options) property_page(a);
+    if (a->property_have_script && !a->property_options && (e->type==DU_EV_CHANGE || e->type==DU_EV_ACTIVATE) &&
+        e->id>=PROPERTY_SCRIPT && e->id<=PROPERTY_SCRIPT_LAST) script_changed(u,e);
     if (e->type==DU_EV_ACTIVATE && e->id==PROPERTY_CHECK_NOW && a->property_drive>=0) {
         /* Windows 98: Check Now starts ScanDisk for the drive. */
         char root[8]; if (a->property_drive==2) snprintf(root,sizeof(root),"/"); else snprintf(root,sizeof(root),"/mnt/%c",'a'+a->property_drive);
@@ -2463,10 +2469,16 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
                     if (!error) a->property_dos_usage=usage;
                 }
             }
+            if (!error && a->property_have_script) {
+                int r=script_accept(a,u);
+                if (r==1) return 1;   /* the seconds are out of range: message shown, sheet stays */
+                error=r;
+            }
         }
         if (error) {
             int screen=a->property_have_dos && u->dialog.items[3].active==1;
-            snprintf(u->dialog.text,sizeof(u->dialog.text),_("%.850s\nCannot apply changes: %s"),screen ? _(property_screen_text) : a->property_text,ciuki_strerror(-error));
+            snprintf(u->dialog.text,sizeof(u->dialog.text),_("%.850s\nCannot apply changes: %s"),screen ? _(property_screen_text) :
+                     a->property_have_script && u->dialog.items[3].active==1 ? "" : a->property_text,ciuki_strerror(-error));
             return 1;
         }
         scan_submit(a,SCAN_REFRESH,NULL,0);
@@ -2507,9 +2519,10 @@ static void properties_dialog(struct files_app *a)
      * with an absolute path, as the fx-bc-fm Sharing page offered. */
     a->property_have_sharing=a->sharing && j->count==1 && j->sources && j->sources[0][0]=='/' &&
         (a->property_drive>=0 || e.meta.type==FM_DIR);
-    du_property_sheet(a->ui,D_PROPERTIES,title,520,362,dos ? screen_pages : version ? version_pages :
+    int script=a->property_have_script;
+    du_property_sheet(a->ui,D_PROPERTIES,title,520,362,dos ? screen_pages : version ? version_pages : script ? script_pages :
                       a->property_have_sharing ? (a->property_drive>=0 ? drive_sharing_pages : sharing_pages) : property_pages,
-                      a->property_have_sharing ? (a->property_drive>=0 ? 3 : 2) : a->property_drive>=0 || version || dos ? 2 : 1);
+                      a->property_have_sharing ? (a->property_drive>=0 ? 3 : 2) : a->property_drive>=0 || version || dos || script ? 2 : 1);
     struct du_dialog *d=&a->ui->dialog;
     d->accept=property_accept; d->accept_ctx=a; d->changed=property_changed; d->paint=property_paint; d->sheet_ctx=a;
     d->items[2].disabled=1;
@@ -2558,6 +2571,7 @@ static void properties_dialog(struct files_app *a)
                                                     (struct du_rect){24,252,300,25},C_("dialog:files-prop-dos", "&Program, Memory and Misc settings..."));
             w->disabled=!a->dos_settings;
         }
+        if (script) script_controls(a);
     }
     property_page(a);
 }
@@ -3994,7 +4008,7 @@ int files_setup(struct files_app *a, struct du_ui *u, const struct fm_vfs *fs, c
         pages_translated = 1;
         yes_no[0] = _(yes_no[0]); yes_no[1] = _(yes_no[1]);
         translate_pages(property_pages, 2); translate_pages(sharing_pages, 2); translate_pages(drive_sharing_pages, 3);
-        translate_pages(version_pages, 2); translate_pages(screen_pages, 2); translate_pages(option_pages, 1);
+        translate_pages(version_pages, 2); translate_pages(screen_pages, 2); translate_pages(script_pages, 2); translate_pages(option_pages, 1);
     }
     copy_menu(a->file_items, file_template, sizeof(file_template)/sizeof(*file_template), "menu:files-file"); copy_menu(a->bin_items, bin_template, BIN_ITEMS, "menu:files-bin"); copy_menu(a->edit_items, edit_template, sizeof(edit_template)/sizeof(*edit_template), "menu:files-edit");
     copy_menu(a->view_items, view_template, sizeof(view_template)/sizeof(*view_template), "menu:files-view"); copy_menu(a->go_items, go_template, 14, "menu:files-go"); copy_menu(a->help_items, help_template, 3, "menu:files-help");

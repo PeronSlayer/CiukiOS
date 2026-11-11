@@ -51,4 +51,21 @@ int wab_export_file(const char *directory, const char *path, int format);   /* 0
 int wab_complete(const struct people_book *, const char *prefix, char (*out)[256], unsigned capacity);
 /* Resolves a typed recipient list against the book ("Ann" -> "Ann Devon <ann@x>"). */
 int wab_resolve(const struct people_book *, const char *typed, char *out, size_t capacity);
+
+/* Groups (distribution lists) of the Address Book (round 3, groups.c):
+ * <book>/groups.tsv, "CiukiOS Address Book Groups 1", one group per line:
+ * the name, then each member as "Name <address>" (or a bare address),
+ * tab-separated. Members are resolved when the group is saved, so a group
+ * keeps working when a contact is renamed. */
+#define WAB_GROUPS 64
+#define WAB_GROUP_MEMBERS 64
+struct wab_group { char name[96]; unsigned count; char member[WAB_GROUP_MEMBERS][256]; };
+int wab_groups_load(const char *directory, struct wab_group *, unsigned capacity);   /* count, 0 without a file */
+int wab_groups_save(const char *directory, const struct wab_group *, unsigned count);
+/* Sets the members from a typed list resolved against the book; -ENOENT names an unknown entry in *bad. */
+int wab_group_set_members(struct wab_group *, const struct people_book *, const char *typed, char *bad, size_t bad_capacity);
+/* The members as one comma-separated list (for the group dialog and the composer). */
+int wab_group_list(const struct wab_group *, char *out, size_t capacity);
+/* Replaces each group name of a typed recipient list by its members. */
+int wab_expand_groups(const struct wab_group *, unsigned count, const char *typed, char *out, size_t capacity);
 #endif

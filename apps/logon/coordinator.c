@@ -932,10 +932,18 @@ int lgn_init(struct lgn *g, const struct lgn_sys *sys)
     (void)firmware_resumed(g); g->resume_until=0;   /* sec-k08: the baseline count */
     return 0;
 }
+static void preload_lmhosts(struct lgn *g, uint64_t now)
+{
+    unsigned loaded=0; int e=g->sys->netbios_preload(g->sys->ctx,&loaded);
+    if (!e) { g->preload_done=1; lgn_note(g,"[logon] LMHOSTS #PRE preload: %u names",loaded); return; }
+    if ((e==-ENETDOWN || e==-EAGAIN || e==-ENODEV || e==-ENXIO) && ++g->preload_tries<12) { g->preload_at=now+5000; return; }
+    g->preload_done=1; lgn_note(g,"[logon] LMHOSTS #PRE preload failed: %d",e);
+}
 static void advance(struct lgn *g)
 {
     uint64_t now=now_of(g);
     struct lgn_session *s=&g->session;
+    if (!g->preload_done && g->sys->netbios_preload && now>=g->preload_at) preload_lmhosts(g,now);
     /* sec-user-06: during a self-test boot (fx-selftest) the kernel's check
      * security.lock_latency enters the secure attention as the physical
      * Ctrl+Alt+Del does; LOGON leaves its security menu by itself once, so

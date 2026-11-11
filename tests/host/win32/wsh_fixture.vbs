@@ -54,6 +54,11 @@ shortcut.Hotkey = "ALT+CTRL+F12"
 shortcut.Save
 Set shortcut = shell.CreateShortcut(shortcut.FullName)
 Check shortcut.Description = "Ciuki WSH fixture" And shortcut.Hotkey = "ALT+CTRL+F12", "shortcut persistence"
+Set url = shell.CreateShortcut(fs.BuildPath(WScript.Arguments(0), "wsh-vbs-site.url"))
+url.TargetPath = "http://www.example.com/"
+url.Save
+Set url = shell.CreateShortcut(url.FullName)
+Check url.TargetPath = "http://www.example.com/", "URL shortcut persistence"
 key = "HKCU\Software\CiukiOS\WSHFixtureVBS\"
 shell.RegWrite key & "Answer", 126, "REG_DWORD"
 Check shell.RegRead(key & "Answer") = 126, "registry Automation"

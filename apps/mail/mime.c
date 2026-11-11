@@ -421,11 +421,11 @@ static void text_header(struct buf *b, const char *name, const char *value)
 }
 static int safe_header(const char *s) { return !s || !strpbrk(s, "\r\n"); }
 /* Body as CRLF lines; quoted-printable UTF-8 when not plain short ASCII lines. */
-static void body_part(struct buf *b, const char *text)
+static void body_part_type(struct buf *b, const char *text, const char *type)
 {
     int qp = !ascii(text); size_t column = 0;
     for (const char *p = text; *p && !qp; p++) { if (*p == '\n') column = 0; else if (++column > 998) qp = 1; }
-    puts_(b, "Content-Type: text/plain;\r\n\tcharset=\"");   /* l10n-ignore: protocol or interchange text */
+    puts_(b, "Content-Type: "); puts_(b, type); puts_(b, ";\r\n\tcharset=\"");   /* l10n-ignore: protocol or interchange text */
     puts_(b, qp ? "utf-8" : "us-ascii");
     puts_(b, "\"\r\nContent-Transfer-Encoding: ");
     puts_(b, qp ? "quoted-printable" : "7bit");
@@ -444,6 +444,45 @@ static void body_part(struct buf *b, const char *text)
         put(b, esc, n); column += n;
     }
     if (!line_start) put(b, "\r\n", 2);
+}
+static void body_part(struct buf *b, const char *text) { body_part_type(b, text, "text/plain"); }   /* l10n-ignore: protocol or interchange text */
+/* The HTML copy of a plain body, in the form Outlook Express 5 sends: one
+ * DIV per line, an empty line as &nbsp;, markup characters escaped. */
+static char *html_of(const char *text)
+{
+    struct buf h = {0};
+    puts_(&h, "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.0 Transitional//EN\">\n<HTML><HEAD>\n"   /* l10n-ignore: protocol or interchange text */
+              "<META http-equiv=Content-Type content=\"text/html; charset=utf-8\">\n</HEAD>\n<BODY>\n");   /* l10n-ignore: protocol or interchange text */
+    for (const char *p = text; *p;) {
+        const char *e = strchr(p, '\n'); size_t n = e ? (size_t)(e - p) : strlen(p);
+        if (n && p[n - 1] == '\r') n--;
+        puts_(&h, "<DIV>");
+        if (!n) puts_(&h, "&nbsp;");
+        for (size_t i = 0; i < n; i++) {
+            char c = p[i];
+            if (c == '&') puts_(&h, "&amp;"); else if (c == '<') puts_(&h, "&lt;"); else if (c == '>') puts_(&h, "&gt;"); else if (c == '"') puts_(&h, "&quot;");
+            else if (c == ' ' && (i == 0 || p[i - 1] == ' ')) puts_(&h, "&nbsp;");   /* runs of spaces survive the HTML rendering */
+            else put(&h, &c, 1);
+        }
+        puts_(&h, "</DIV>\n");
+        if (!e) break;
+        p = e + 1;
+    }
+    puts_(&h, "</BODY></HTML>\n");
+    if (h.error) { free(h.data); return NULL; }
+    return h.data;
+}
+/* text/plain and text/html alternatives (RFC 2046 5.1.4), plain first. */
+static int alternative_part(struct buf *b, const char *text, const struct mime_compose *c, int nested)
+{
+    char boundary[64], *html = html_of(text); if (!html) return -ENOMEM;
+    snprintf(boundary, sizeof(boundary), "----=_NextPart_%03d_%04X_%08lX.%08X", nested, c->serial & 0xffffu, (unsigned long)c->date, 0x01c0ffeeu ^ c->serial);
+    puts_(b, "Content-Type: multipart/alternative;\r\n\tboundary=\""); puts_(b, boundary); puts_(b, "\"\r\n\r\n");   /* l10n-ignore: protocol or interchange text */
+    if (!nested) puts_(b, "This is a multi-part message in MIME format.\r\n\r\n");   /* l10n-ignore: protocol or interchange text */
+    puts_(b, "--"); puts_(b, boundary); puts_(b, "\r\n"); body_part(b, text);
+    puts_(b, "\r\n--"); puts_(b, boundary); puts_(b, "\r\n"); body_part_type(b, html, "text/html");   /* l10n-ignore: protocol or interchange text */
+    puts_(b, "\r\n--"); puts_(b, boundary); puts_(b, "--\r\n");
+    free(html); return 0;
 }
 static const char *content_type_for(const char *name)
 {
@@ -502,10 +541,11 @@ int mime_build(const struct mime_compose *c, char **out, size_t *length)
         snprintf(boundary, sizeof(boundary), "----=_NextPart_000_%04X_%08lX.%08X", c->serial & 0xffffu, (unsigned long)when, 0x01c0ffeeu ^ c->serial);
         puts_(&b, "Content-Type: multipart/mixed;\r\n\tboundary=\""); puts_(&b, boundary);   /* l10n-ignore: protocol or interchange text */
         puts_(&b, "\"\r\n\r\nThis is a multi-part message in MIME format.\r\n\r\n--"); puts_(&b, boundary); puts_(&b, "\r\n");   /* l10n-ignore: protocol or interchange text */
-        body_part(&b, c->body ? c->body : "");
+        if (c->html) e = alternative_part(&b, c->body ? c->body : "", c, 1); else body_part(&b, c->body ? c->body : "");
         for (unsigned i = 0; !e && i < c->attachment_count; i++) e = attachment(&b, boundary, &c->attachments[i]);
         puts_(&b, "\r\n--"); puts_(&b, boundary); puts_(&b, "--\r\n");
-    } else body_part(&b, c->body ? c->body : "");
+    } else if (c->html) e = alternative_part(&b, c->body ? c->body : "", c, 0);
+    else body_part(&b, c->body ? c->body : "");
     if (!e) e = b.error;
     if (e) { free(b.data); return e; }
     *out = b.data; *length = b.used; return 0;

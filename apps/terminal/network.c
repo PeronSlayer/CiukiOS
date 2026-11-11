@@ -265,6 +265,19 @@ static int net_time(struct terminal *t,int argc,char **argv)
     term_write(t,_("The command completed successfully.\n"));
     return 0;
 }
+/* fx-bc-net7 (NW-6): NBTSTAT -R purges the NetBIOS remote name cache and
+ * preloads the LMHOSTS #PRE entries (Windows 98 NBTSTAT, RK appendix F). */
+static int nbtstat(struct terminal *t,int argc,char **argv)
+{
+    if(argc!=2 || strcmp(argv[1],"-R")) {
+        term_printf(t,"%s",_("Usage: NBTSTAT -R   Purges and reloads the remote cache name table (LMHOSTS #PRE entries)."));
+        return argc==1 ? 0 : -EINVAL;
+    }
+    unsigned loaded=0;
+    if(ciuki_netbios_preload(&loaded))return errno==EACCES ? -EACCES : -errno;
+    term_printf(t,"%s",_("Successful purge and preload of the NBT Remote Cache Name Table."));
+    return 0;
+}
 int term_network_command(struct terminal *t,int argc,char **argv)
 {
     if(!strcasecmp(argv[0],"FTP") || !strcasecmp(argv[0],"TELNET") || !strcasecmp(argv[0],"POP3") || !strcasecmp(argv[0],"SMTP") || !strcasecmp(argv[0],"NEWS"))
@@ -272,6 +285,7 @@ int term_network_command(struct terminal *t,int argc,char **argv)
     if(!strcasecmp(argv[0],"NET"))return argc>1 && !strcasecmp(argv[1],"TIME") ? net_time(t,argc,argv) : net_use(t,argc,argv);
     if(!strcasecmp(argv[0],"IPCONFIG"))return config(t,argc,argv,0);
     if(!strcasecmp(argv[0],"NETSTAT"))return netstat(t,argc,argv);
+    if(!strcasecmp(argv[0],"NBTSTAT"))return nbtstat(t,argc,argv);
     int trace=!strcasecmp(argv[0],"TRACERT");
     const char *name=NULL;unsigned count=4,wait=1000,hops=30;
     for(int i=1;i<argc;i++) {

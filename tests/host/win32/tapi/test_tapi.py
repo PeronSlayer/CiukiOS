@@ -118,7 +118,11 @@ class TelephonyTests(unittest.TestCase):
         main = (ROOT / 'apps/control/main.c').read_text()
         self.assertIn('ciuki_spawn("/System/Win32/telephon.exe"', main)
         shell = (ROOT / 'apps/desktop/shell.c').read_text()
-        self.assertIn('{"dialer", "Phone Dialer", "x-office-address-book", "communications", "C:\\\\WINDOWS\\\\DIALER.EXE"}', shell)
+        # fx-l10n (6eae8dff6) marks Start menu labels for translation; the
+        # launcher name, icon, folder and path stay as Windows 98 has them.
+        self.assertIn('{"dialer", N_("Phone Dialer"), "x-office-address-book", "communications", "C:\\\\WINDOWS\\\\DIALER.EXE"}', shell)
+        it = (ROOT / 'apps/desktop/po/it.po').read_text()
+        self.assertRegex(it, r'msgid "Phone Dialer"\nmsgstr "[^"]+"')
         self.assertIn('SH_MENU_COMMUNICATIONS', shell)
         notice = (ROOT / 'sdk/win32/NOTICE.md').read_text()
         self.assertIn('include/tapi.h', notice)

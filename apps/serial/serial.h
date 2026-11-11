@@ -17,7 +17,9 @@
 #define SERIAL_PORTS 8
 enum serial_parity { SERIAL_NONE, SERIAL_ODD, SERIAL_EVEN, SERIAL_MARK, SERIAL_SPACE };
 enum { SERIAL_DTR = 1, SERIAL_RTS = 2, SERIAL_RTS_CTS = 8 };
-enum serial_call { SERIAL_CALL_NONE, SERIAL_CALL_INIT, SERIAL_CALL_DIAL, SERIAL_CALL_ONLINE };
+/* fx-bc-net7: TAPI owns the port while a call is set up (serial_tapi.h). */
+enum serial_call { SERIAL_CALL_NONE, SERIAL_CALL_TAPI, SERIAL_CALL_ONLINE };
+struct serial_tapi;
 struct serial_line { unsigned baud; int data_bits, parity, stop_bits; };
 struct serial_status { unsigned modem, rx_queued, tx_queued, errors; };   /* modem: MSR bits (CTS 0x10, DSR 0x20, RI 0x40, DCD 0x80) */
 /* The port seam: the native COM calls in the guest, a loopback or a scripted UART in host tests. */
@@ -48,9 +50,10 @@ struct serial_term {
     int auto_zmodem; uint8_t zdetect[7];unsigned zdetect_used;
     unsigned xm_linger_ms;                               /* a finished receiver keeps answering repeated EOTs for a few seconds */
     char message[128];                                   /* the last result or error, for the status bar */
-    char phone[64], response[96]; unsigned response_length, call_ms;
+    char phone[64];
     enum serial_call call;
     int answering, carrier_seen;
+    struct serial_tapi *tapi;                            /* the TAPI line devices; NULL: no modem installed */
 };
 void serial_init(struct serial_term *, const struct serial_ops *);
 void serial_close_files(struct serial_term *);          /* before the program ends */

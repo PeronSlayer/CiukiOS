@@ -19,6 +19,7 @@
 #include <ciuki/files.h>
 #include <ciuki/signal.h>
 #include <ciuki/process.h>
+#include <ciuki/security.h>
 #include <ciuki/uaddr.h>
 #include <ciuki/kheap_limits.h>
 #include "../fs/fs_port.h"
@@ -389,9 +390,22 @@ static bool data_out(unsigned command)
 static bool data_in(unsigned command)
 {
     switch (command) {
-    case NB_SEND: case NB_SENDNA: case NB_CHAINSEND: case NB_CHAINSENDNA: case NB_DGSEND: case NB_DGSENDBC: return true;
+    case NB_SEND: case NB_SENDNA: case NB_CHAINSEND: case NB_CHAINSENDNA: case NB_DGSEND: case NB_DGSENDBC: case NB_PRELOAD: return true;
     default: return false;
     }
+}
+_Static_assert(sizeof(struct nb_preload) == sizeof(struct ciuki_netbios_preload) && NB_PRELOAD == CIUKI_NETBIOS_PRELOAD &&
+               NB_PRELOAD_MAX == CIUKI_NETBIOS_PRELOAD_MAX &&
+               __builtin_offsetof(struct nb_preload, address) == __builtin_offsetof(struct ciuki_netbios_preload, address) &&
+               __builtin_offsetof(struct nb_preload, group) == __builtin_offsetof(struct ciuki_netbios_preload, group),
+               "engine and ABI preload records");
+static bool administrator(const struct process *p)
+{
+    const struct ciuki_credential *c = p && p->subject ? security_subject_credential(p->subject) : NULL;
+    if (!c) return false;
+    if (c->uid == CIUKI_UID_SYSTEM) return true;
+    for (unsigned i = 0; i < c->group_count && i < 8; i++) if (c->groups[i] == CIUKI_GID_ADMINISTRATORS) return true;
+    return false;
 }
 int netbios_user(struct process *p, struct file_description *d, uint32_t address, uint32_t bytes)
 {
@@ -403,6 +417,8 @@ int netbios_user(struct process *p, struct file_description *d, uint32_t address
     bool chain = command == NB_CHAINSEND || command == NB_CHAINSENDNA;
     if (!chain) q.length2 = 0;
     if (q.length > 0xffffu || q.length2 > 0xffffu) return -EINVAL;
+    /* fx-bc-net7: the shared name cache is machine state (#PRE preload). */
+    if (command == NB_PRELOAD && !administrator(p)) return -EACCES;
     uint32_t capacity = q.length + q.length2;
     e = netbios_start(); if (e) return e;
     struct work *w = kzalloc(sizeof(*w)); if (!w) return -ENOMEM;

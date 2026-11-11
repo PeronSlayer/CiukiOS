@@ -8,6 +8,7 @@
 #include <ciuki/proc.h>
 #include <ciuki/power.h>
 #include <ciuki/recovery.h>
+#include <ciuki/net.h>   /* fx-bc-net7: ciuki_netbios_preload_protected */
 #include <errno.h>
 
 static int boot_flags(void *ctx, uint32_t *flags)
@@ -58,5 +59,7 @@ static int resumes(void *ctx, uint32_t *count)
 
 /* fx-bc-st2: System Recovery's lease or pending first-start import. */
 static int recovery_blocked(void *ctx) { (void)ctx; return sr_logon_blocked(""); }
+/* fx-bc-net7 round 3: LMHOSTS #PRE at start, from the protected location only. */
+static int netbios_preload(void *ctx, unsigned *loaded) { (void)ctx; return ciuki_netbios_preload_protected(loaded) ? -errno : 0; }
 const struct lgn_sys lgn_sys_ciuki={NULL,lgn_ciuki_security,lgn_ciuki_send,lgn_ciuki_recv,lgn_ciuki_close,lgn_ciuki_wait,
-                                    lgn_ciuki_now,boot_flags,power,pids,log_line,resumes,power_query,recovery_blocked};
+                                    lgn_ciuki_now,boot_flags,power,pids,log_line,resumes,power_query,recovery_blocked,netbios_preload};

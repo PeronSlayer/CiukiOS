@@ -52,6 +52,16 @@ shortcut.Save();
 shortcut = shell.CreateShortcut(shortcutPath);
 check(shortcut.Description == "Ciuki WSH fixture" && shortcut.Arguments == "//nologo" && shortcut.Hotkey == "ALT+CTRL+F12", "shortcut persistence");
 check(shortcut.TargetPath.length > 0 && shortcut.FullName.length > 0, "shortcut target and full name");
+// fx-bc-net7: a ".url" path is a WshUrlShortcut that keeps its own URL.
+var urlPath = fs.BuildPath(WScript.Arguments(0), "wsh-js-site.url");
+var url = shell.CreateShortcut(urlPath);
+check(url.TargetPath == "" && url.FullName == urlPath, "new URL shortcut");
+url.TargetPath = "http://www.example.com/ciuki?a=1&b=2";
+url.Save();
+url = shell.CreateShortcut(urlPath);
+check(url.TargetPath == "http://www.example.com/ciuki?a=1&b=2", "URL shortcut persistence");
+var urlText = fs.OpenTextFile(urlPath, 1).ReadAll();
+check(urlText.indexOf("[InternetShortcut]") == 0 && urlText.indexOf("URL=http://www.example.com/ciuki?a=1&b=2") > 0, "InternetShortcut file");
 var network = WScript.CreateObject("WScript.Network");
 check(network.ComputerName.length > 0 && network.ComputerName.indexOf("\0") == -1, "computer identity BSTR");
 var key = "HKCU\\Software\\CiukiOS\\WSHFixtureJS\\";

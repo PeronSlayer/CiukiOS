@@ -114,7 +114,7 @@ class LogonServiceTests(unittest.TestCase):
         self.run_scenario('attention-restore', ('H10 SAS restore:',))
 
     def test_ready_image(self):
-        self.run_scenario('ready', ('H10 ready boot:', 'H10 ready session:', 'H10 Welcome:', 'H10 logon-screen power:'))
+        self.run_scenario('ready', ('H10 ready boot:', 'fx-bc-net7 boot #PRE preload:', 'H10 ready session:', 'H10 Welcome:', 'H10 logon-screen power:'))
 
     def test_power_terminal_progress(self):
         for progress in ('stopped', 'uncertain', 'both', 'query-failed'):

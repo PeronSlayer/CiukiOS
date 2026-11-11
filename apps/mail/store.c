@@ -18,7 +18,8 @@
 #include <unistd.h>
 
 const char *const mail_standard_folders[MAIL_STANDARD] = {"Inbox", "Outbox", "Sent Items", "Deleted Items", "Drafts"}; /* l10n-ignore: on-disk names */
-#define ACCOUNTS_HEADER "CiukiOS Mail Accounts 1\n"   /* l10n-ignore */
+#define ACCOUNTS_HEADER "CiukiOS Mail Accounts 2\n"   /* l10n-ignore; version 2 adds security and IMAP */
+#define ACCOUNTS_HEADER_V1 "CiukiOS Mail Accounts 1\n"   /* l10n-ignore */
 
 static int name_ok(const char *s, size_t max, int group)
 {
@@ -30,13 +31,47 @@ static int name_ok(const char *s, size_t max, int group)
     }
     return 1;
 }
+static int cmp_names(const void *a, const void *b) { return strcasecmp(a, b); }
+static int reserved(const char *name) { return !strcmp(name, "News") || !strcmp(name, "IMAP"); }   /* l10n-ignore: on-disk names */
 int store_valid_folder(const char *f)
 {
-    if (strncmp(f, "News/", 5)) return name_ok(f, MAIL_FOLDER_NAME, 0);
+    int imap = !strncmp(f, "IMAP/", 5);                          /* IMAP/<account>/<mailbox, store_imap_encode> */
+    if (strncmp(f, "News/", 5) && !imap) return name_ok(f, MAIL_FOLDER_NAME, 0) && !reserved(f);
     const char *a = f + 5, *slash = strchr(a, '/');
     if (!slash || (size_t)(slash - a) >= 16) return 0;
     char id[16]; memcpy(id, a, (size_t)(slash - a)); id[slash - a] = 0;
-    return name_ok(id, 16, 1) && name_ok(slash + 1, 128, 1);
+    return name_ok(id, 16, 1) && name_ok(slash + 1, 128, !imap);
+}
+int store_imap_encode(const char *mailbox, char *out, size_t cap)
+{
+    size_t o = 0;
+    for (const unsigned char *p = (const void *)mailbox; *p; p++) {
+        int escape = *p < 32 || *p == 127 || *p == '/' || *p == '\\' || *p == '%' || *p == '\t' || (p == (const void *)mailbox && *p == '.');
+        if (o + (escape ? 3 : 1) >= cap) return -ENAMETOOLONG;
+        if (escape) o += (size_t)snprintf(out + o, cap - o, "%%%02X", *p); else out[o++] = (char)*p;
+    }
+    if (!o) return -EINVAL;
+    out[o] = 0; return 0;
+}
+int store_imap_decode(const char *name, char *out, size_t cap)
+{
+    size_t o = 0;
+    for (const char *p = name; *p; p++) {
+        if (o + 1 >= cap) return -ENAMETOOLONG;
+        unsigned v;
+        if (*p == '%') { if (sscanf(p + 1, "%2x", &v) != 1 || !p[1] || !p[2]) return -EINVAL; out[o++] = (char)v; p += 2; }
+        else out[o++] = *p;
+    }
+    out[o] = 0; return 0;
+}
+int store_imap_folders(const struct mail_store *s, const char *account, char names[][128], unsigned cap)
+{
+    char dir[512]; if (!name_ok(account, 16, 1)) return -EINVAL;
+    if (snprintf(dir, sizeof(dir), "%s/IMAP/%s", s->root, account) >= (int)sizeof(dir)) return -ENAMETOOLONG;   /* l10n-ignore: on-disk names */
+    DIR *d = opendir(dir); if (!d) return errno == ENOENT ? 0 : -errno;
+    unsigned n = 0; struct dirent *e;
+    while ((e = readdir(d)) && n < cap) if (name_ok(e->d_name, 128, 0)) strcpy(names[n++], e->d_name);
+    closedir(d); qsort(names, n, 128, cmp_names); return (int)n;
 }
 static int join(char *out, size_t cap, const char *a, const char *b, const char *c)
 {
@@ -65,10 +100,12 @@ int store_open(struct mail_store *s, const char *root)
 }
 int store_folder_dir(const struct mail_store *s, const char *folder, char *out, size_t cap)
 { return store_valid_folder(folder) ? join(out, cap, s->root, folder, NULL) : -EINVAL; }
+int store_ensure_folder(const struct mail_store *s, const char *folder, char *out, size_t cap)
+{ int e = store_folder_dir(s, folder, out, cap); return e ? e : mkdirs(out); }
 static int standard(const char *f) { for (unsigned i = 0; i < MAIL_STANDARD; i++) if (!strcmp(f, mail_standard_folders[i])) return 1; return 0; }
 int store_create_folder(const struct mail_store *s, const char *name)
 {
-    char d[512]; if (!name_ok(name, MAIL_FOLDER_NAME, 0) || !strcmp(name, "News")) return -EINVAL;
+    char d[512]; if (!name_ok(name, MAIL_FOLDER_NAME, 0) || reserved(name)) return -EINVAL;
     int e = store_folder_dir(s, name, d, sizeof(d)); if (e) return e;
     return mkdir(d, 0700) ? -errno : 0;
 }
@@ -79,13 +116,12 @@ int store_delete_folder(const struct mail_store *s, const char *name)
     if (!join(f, sizeof(f), d, "flags.txt", NULL)) (void)unlink(f);
     return rmdir(d) ? -errno : 0;
 }
-static int cmp_names(const void *a, const void *b) { return strcasecmp(a, b); }
 int store_folders(const struct mail_store *s, char names[][MAIL_FOLDER_NAME], unsigned cap)
 {
     DIR *d = opendir(s->root); if (!d) return -errno;
     unsigned n = 0; struct dirent *e;
     while ((e = readdir(d)) && n < cap) {
-        if (!name_ok(e->d_name, MAIL_FOLDER_NAME, 0) || standard(e->d_name) || !strcmp(e->d_name, "News")) continue;
+        if (!name_ok(e->d_name, MAIL_FOLDER_NAME, 0) || standard(e->d_name) || reserved(e->d_name)) continue;
         char p[512]; struct stat st;
         if (join(p, sizeof(p), s->root, e->d_name, NULL) || stat(p, &st) || !S_ISDIR(st.st_mode)) continue;
         strcpy(names[n++], e->d_name);
@@ -279,6 +315,7 @@ int store_account_valid(const struct mail_account *a)
         !field_ok(a->smtp, sizeof(a->smtp)) || !field_ok(a->user, sizeof(a->user)) || !field_ok(a->display, sizeof(a->display)) ||
         !field_ok(a->email, sizeof(a->email)) || !field_ok(a->reply_to, sizeof(a->reply_to))) return 0;
     if (strpbrk(a->server, " /\\") || strpbrk(a->smtp, " /\\")) return 0;
+    if ((unsigned)a->security > 2 || (unsigned)a->smtp_security > 2 || (a->imap && a->kind != MAIL_ACCOUNT_MAIL)) return 0;
     if (a->kind == MAIL_ACCOUNT_MAIL) return a->smtp[0] && strchr(a->email, '@') && a->port && a->port < 65536 && a->smtp_port && a->smtp_port < 65536;
     return a->kind == MAIL_ACCOUNT_NEWS && a->port && a->port < 65536;
 }
@@ -286,13 +323,15 @@ int store_accounts_load(const struct mail_store *s, struct mail_account *out, un
 {
     char path[600], *data; int e = join(path, sizeof(path), s->root, "accounts.cfg", NULL); if (e) return e;
     e = read_file(path, &data, NULL, 64 * 1024); if (e == -ENOENT) return 0; if (e) return e;
-    if (strncmp(data, ACCOUNTS_HEADER, sizeof(ACCOUNTS_HEADER) - 1)) { free(data); return -EINVAL; }
+    unsigned fields = 17;                                        /* version 1 files are read unchanged: no security, POP3 */
+    if (!strncmp(data, ACCOUNTS_HEADER_V1, sizeof(ACCOUNTS_HEADER_V1) - 1)) fields = 14;
+    else if (strncmp(data, ACCOUNTS_HEADER, sizeof(ACCOUNTS_HEADER) - 1)) { free(data); return -EINVAL; }
     unsigned n = 0;
     for (char *p = data + sizeof(ACCOUNTS_HEADER) - 1; *p && !e;) {
         char *end = strchr(p, '\n'); if (!end) { e = -EINVAL; break; } *end = 0;
-        char *f[15]; unsigned k = 0; f[k++] = p;
-        for (char *t = p; *t && k < 15; t++) if (*t == '\t') { *t = 0; f[k++] = t + 1; }
-        if (k != 14 || n >= cap) { e = k != 14 ? -EINVAL : -EFBIG; break; }
+        char *f[18]; unsigned k = 0; f[k++] = p;
+        for (char *t = p; *t && k < 18; t++) if (*t == '\t') { *t = 0; f[k++] = t + 1; }
+        if (k != fields || n >= cap) { e = k != fields ? -EINVAL : -EFBIG; break; }
         struct mail_account *a = &out[n]; memset(a, 0, sizeof(*a));
         const char *values[] = {f[0], f[2], f[3], f[5], f[7], f[8], f[9], f[10]};
         char *dest[] = {a->id, a->name, a->server, a->smtp, a->user, a->display, a->email, a->reply_to};
@@ -300,6 +339,7 @@ int store_accounts_load(const struct mail_store *s, struct mail_account *out, un
         for (unsigned i = 0; i < 8; i++) { if (strlen(values[i]) >= caps[i]) e = -EINVAL; else strcpy(dest[i], values[i]); }
         a->kind = atoi(f[1]); a->port = (unsigned)strtoul(f[4], NULL, 10); a->smtp_port = (unsigned)strtoul(f[6], NULL, 10);
         a->leave_on_server = atoi(f[11]) != 0; a->smtp_auth = atoi(f[12]) != 0; a->news_auth = atoi(f[13]) != 0;
+        if (fields == 17) { a->security = atoi(f[14]); a->smtp_security = atoi(f[15]); a->imap = atoi(f[16]) != 0; }
         if (!e && !store_account_valid(a)) e = -EINVAL;
         if (!e) n++;
         p = end + 1;
@@ -314,8 +354,9 @@ int store_accounts_save(const struct mail_store *s, const struct mail_account *a
     for (unsigned i = 0; i < count && !e; i++) {
         if (!store_account_valid(&a[i])) { e = -EINVAL; break; }
         for (unsigned j = 0; j < i; j++) if (!strcmp(a[i].id, a[j].id)) e = -EEXIST;
-        o += (size_t)snprintf(out + o, cap - o, "%s\t%d\t%s\t%s\t%u\t%s\t%u\t%s\t%s\t%s\t%s\t%d\t%d\t%d\n", a[i].id, a[i].kind, a[i].name, a[i].server, a[i].port,
-                              a[i].smtp, a[i].smtp_port, a[i].user, a[i].display, a[i].email, a[i].reply_to, a[i].leave_on_server, a[i].smtp_auth, a[i].news_auth);
+        o += (size_t)snprintf(out + o, cap - o, "%s\t%d\t%s\t%s\t%u\t%s\t%u\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\n", a[i].id, a[i].kind, a[i].name, a[i].server, a[i].port,
+                              a[i].smtp, a[i].smtp_port, a[i].user, a[i].display, a[i].email, a[i].reply_to, a[i].leave_on_server, a[i].smtp_auth, a[i].news_auth,
+                              a[i].security, a[i].smtp_security, a[i].imap);
     }
     if (!e) e = replace_file(path, out, o);
     free(out); return e;

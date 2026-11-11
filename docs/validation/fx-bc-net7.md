@@ -5,6 +5,233 @@ AX-14). Implemented on 2026-11-11 (time read with `date -Is` before writing)
 in `../CiukiOS-wt-fx-bc-net7`. Host evidence only; guest checks are listed at
 the end and belong to the lead.
 
+## Round 3 (2026-11-11, NW-9 TLS/IMAP/groups/HTML, NW-6 boot preload, TAPI test)
+
+Round 3 continued from HEAD `abb609de3`. Host evidence only; the guest
+checks are listed in `build/codex/fx-bc-net7.md`.
+
+### Sources (round 3)
+
+- Implicit TLS and STARTTLS: RFC 8314 (ports 993, 995, 465 and the
+  preference for implicit TLS), RFC 2595 (POP3 `STLS`, IMAP `STARTTLS`;
+  section 3.1: "the client MUST discard cached information about the
+  capabilities"), RFC 3207 (SMTP `STARTTLS` advertised in the EHLO reply,
+  `220`, EHLO again after the handshake), RFC 4642 (NNTP `STARTTLS`, `382`,
+  NNTPS 563), the command-injection class of CVE-2011-0411 (plaintext
+  pipelined after the STARTTLS reply).
+- Outlook Express behaviour: per-server "This server requires a secure
+  connection (SSL)" boxes on the Advanced tab, with the ports set to 995 /
+  465 / 993 when they are ticked
+  (<https://support.tigertech.net/outlook-express-ssl>,
+  <https://www.ibm.com/docs/SSL3L9/user/t_configuring_IMAP_POP_for_Outlook_Express.html>).
+- IMAP4rev1: RFC 3501 (2.3.1.1 UIDVALIDITY, 5.1 INBOX, 5.1.3 modified
+  UTF-7 mailbox names, 6.2.1 STARTTLS, 6.2.3 LOGIN and LOGINDISABLED,
+  6.3.1 SELECT, 6.4.3 EXPUNGE, 6.4.6 STORE `.SILENT`, 6.4.8 UID and the
+  `n:*` range that always includes the highest UID, 7.4.2 FETCH items,
+  4.3 literals), RFC 4616 (SASL PLAIN for AUTHENTICATE).
+- MIME alternatives: RFC 2046 section 5.1.4 (multipart/alternative, plainest
+  part first); Outlook Express 5 composes HTML as one `<DIV>` per line.
+- Address Book groups: Windows 98 Resource Kit `wrkc22_4.htm` (using the
+  Address Book) and the WAB distribution list (`MAPI_DISTLIST`) already read
+  by round 1.
+- WAB COM API (not implemented, see the handover): mingw-w64
+  `wabapi.h` (public domain) gives the IWABObject vtable order (IUnknown,
+  GetLastError, AllocateBuffer, AllocateMore, FreeBuffer, Backup, Import,
+  Find, VCardDisplay, LDAPUrl, VCardCreate, VCardRetrieve, GetMe, SetMe), the
+  `WAB_PARAM` layout and the `WABOpen`/`WABOpenEx` prototypes
+  (<https://github.com/mingw-w64/mingw-w64/blob/master/mingw-w64-headers/include/wabapi.h>);
+  Wine 10.0 has no wab32 and no WAB headers.
+- NetBIOS: Windows 98 Resource Kit appendix F (`#PRE` entries are loaded at
+  startup and by `NBTSTAT -R`).
+
+### Decisions and implementation (round 3)
+
+- **One TLS engine and one trust store.** Mail and News links the browser's
+  port `sdk/netsurf/port/tls.c` unchanged; the certificate store is the one
+  the browser uses (pinned CA anchors generated from
+  `third_party/cacert/CACERT.PEM` by the browser build's own `anchors()`,
+  the personal Trusted Roots and intermediates of Internet Properties, the
+  per-host client certificates). The desktop build compiles the pinned
+  BearSSL and the anchors header through `sdk/netsurf/build.py`'s
+  `bearssl()` and `anchors()` (`apps/desktop/build_desktop.py mail_tls()`);
+  the host tests do the same in `build/host/mail-tls/<hash>`. TLS 1.2 with
+  the port's ECDHE suites; the port's rules stay (qualified RTC date, kernel
+  entropy, no numeric hosts).
+- **Transport seam** (`apps/mail/conn.{c,h}`, `secure.{c,h}`): the line
+  transport moved out of `session.c`; a connection is plain or TLS; the
+  waits keep the per-reply deadline and the cancel flag. Mail and News
+  messages for each TLS verdict (not the browser's HTTPS texts).
+- **Security setting per server** (`accounts.cfg` version 2: incoming
+  security, outgoing security, IMAP flag; version 1 files load as plain
+  POP3): the dialog has Outlook Express's box per server ("Secure connection
+  (SSL)"). On the protocol's usual plain port (110, 143, 25, 587, 119) the
+  box means STARTTLS, on any other port TLS from the first byte; a server
+  that does not accept the upgrade is never used in clear (`-EOPNOTSUPP`).
+  Plaintext the server sends after its upgrade reply is refused before any
+  credential (`-EPROTO`).
+- **IMAP4rev1** (`apps/mail/imap.c`): account type POP3/IMAP in the dialog;
+  mailboxes from `LIST "" "*"` (`\Noselect` skipped, INBOX always) are
+  cached as `IMAP/<account>/<mailbox>` (`%XX` escapes for `/`, `\`, `%`,
+  controls and a leading dot) with `imap.state` (UIDVALIDITY, last UID, UID
+  to file and server flags). A synchronization sends local changes first
+  (read/replied as `\Seen`/`\Answered` with `STORE .SILENT`, deleted or
+  moved-away messages as `\Deleted` then `EXPUNGE`, as Outlook Express with
+  "purge deleted messages" on), then applies the server's flags and
+  expunges, then `UID FETCH last+1:* (UID FLAGS BODY.PEEK[])`. A new
+  UIDVALIDITY discards the cache. LOGIN with quoted strings, AUTHENTICATE
+  PLAIN when the server has LOGINDISABLED or the credentials are not
+  quotable. Mailbox names are shown decoded from modified UTF-7. Not done:
+  APPEND of sent items, creating/renaming server folders.
+- **HTML composition**: Message > Rich Text (HTML) / Plain Text (radio
+  items); HTML mail is multipart/alternative (plain first, then an HTML
+  copy with escaped text, one `<DIV>` per line, `&nbsp;` for runs of
+  spaces), inside multipart/mixed when there are attachments. News articles
+  stay plain text.
+- **Address Book groups** (`apps/mail/groups.c`, `<book>/groups.tsv`):
+  New Group on the Address Book panel, groups listed after the contacts
+  ("Group, N members"); members typed as names or addresses are resolved
+  against the book when saved (an unknown name is refused and named);
+  Properties, Delete and Send Mail work on a group; the composer replaces a
+  group name in To/Cc/Bcc by its members before resolving.
+- **NW-6 boot preload (lead decision, recorded)**: the boot-time `#PRE`
+  preload is wired into the SYSTEM logon service, running as SYSTEM, the
+  administrator/SYSTEM-only model of Windows 98's `NBTSTAT -R`. It runs
+  once per start of the service, retried every 5 s while the network is
+  down (at most 12 attempts), and logs `[logon] LMHOSTS #PRE preload: N
+  names`. It reads LMHOSTS from the protected system location only:
+  `ciuki_netbios_preload_protected()` follows an `#INCLUDE` only when it
+  names a file inside `C:\SYSTEM\SETTINGS` (no other drive, no UNC path, no
+  `..`). `NBTSTAT -R` run by an administrator keeps following every
+  `#INCLUDE` as Windows 98 does.
+- **test_tapi**: the dialer row expectation now matches the localized
+  launcher row `{"dialer", N_("Phone Dialer"), ...}` (fx-l10n `6eae8dff6`
+  is right: Start menu labels are translated) and checks the Italian entry.
+
+## Round 2 (2026-11-11, AX-14, AX-8, NW-6, Help topics)
+
+Round 2 continued the lane after round 1 was committed (HEAD `b6a472f15`).
+Host evidence only; guest checks are listed in the report.
+
+### Sources (round 2)
+
+- WSH: Microsoft `CreateShortcut` ("returns either a WshShortcut object or a
+  WshURLShortcut object ... stored in memory until you save it to disk with
+  the Save method",
+  <https://learn.microsoft.com/en-us/previous-versions/xsy6k3ys(v=vs.80)>),
+  WshUrlShortcut (<https://learn.microsoft.com/en-us/previous-versions/265a4017(v=vs.80)>),
+  the wscript command reference (parameters, and "If you don't specify a
+  script or any script arguments, wscript.exe displays the Windows Script
+  Host Settings dialog box",
+  <https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/wscript>),
+  the 1998 IIS 4.0 WSH reference and overview (cscript options of WSH 1.0,
+  "Running cscript with no parameters" shows the usage, the .wsh file is
+  "created in the same directory as the original script" when the Script tab
+  of the script's Properties changes, `[ScriptFile] Path=`, `[Options]
+  Timeout= DisplayLogo= BatchMode=`;
+  <https://discmaster.textfiles.com/file/23478/CHIP_2_98.iso/software/pelne/optionp/iis4_06.cab/iiwshrnc.htm>,
+  <https://discmaster.textfiles.com/file/23478/CHIP_2_98.iso/software/pelne/optionp/iis4_06.cab/iiwshovr.htm>),
+  "Setting and Customizing Script Properties (.wsh)"
+  (<https://learn.microsoft.com/en-us/previous-versions/windows/internet-explorer/ie-developer/windows-scripting/h8fe3wt9(v=vs.84)>),
+  AddWindowsPrinterConnection (Windows 9x/Me form with the driver name,
+  <https://learn.microsoft.com/en-us/previous-versions/zsdh7hkb(v=vs.85)>)
+  and KB 297454 (the printer is named after the driver; errors 0x80070705 and
+  0x8007070A, <https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/297/454.HTM>).
+  Pinned Wine 10.0 `dlls/wshom.ocx/{shell.c,network.c,wshom.idl}` and
+  `programs/wscript/main.c` (read from `build/downloads/wine-10.0.tar.xz`):
+  Wine has no IWshURLShortcut and ignores `//nologo`, `//H`, `//S`, `//T`.
+- TAPI/HyperTerminal: the TAPI 2.1 call sequence already implemented by
+  `sdk/win32/tapi32` (fx-tapi, `docs/validation/fx-tapi.md`): lineInitializeEx,
+  lineOpen, lineTranslateAddress, lineMakeCall/lineAnswer, LINE_CALLSTATE,
+  lineGetID("comm/datamodem"), lineDrop. HyperTerminal `.ht`: only file
+  databases (<https://fileinfo.com/extension/ht>,
+  <https://filext.com/file-extension/HT>), a forum note that the format must
+  be reverse-engineered, and KB Q131227 (connectoid sizes,
+  <https://techshelps.github.io/MSDN/KB/Source/win95x/q131227.htm>); no
+  published layout.
+- NetBIOS: Windows 98 Resource Kit appendix F (`wrkappf.htm`, LMHOSTS `#PRE`
+  entries are loaded into the name cache at start and with `NBTSTAT -R`),
+  RFC 1001/1002, the kernel engine `src/kernel/net/netbios.c` (fx-bc-nw3).
+
+### Decisions and implementation (round 2)
+
+- **WshUrlShortcut** (`sdk/win32/wsh_url.inc`, patched into `shell.c` by
+  `scripts/win32/wsh.py`): a path ending in `.url` (any case) gives an object
+  with FullName (read-only), TargetPath, Load and Save; an existing file is
+  loaded, as for `.lnk`. Save writes `[InternetShortcut] URL=` with the
+  WritePrivateProfileString placement and keeps every other line
+  (`sdk/win32/wsh_ini.h`). No IID for IWshURLShortcut could be verified, so
+  none is invented: the object is a late-bound IDispatch without type
+  information (what VBScript and JScript use). The URL never becomes a
+  ShellLink target.
+- **Host options** (`sdk/win32/wsh_options.inc`, `wsh_settings.inc`):
+  `//H:CScript|WScript` writes the Open command of VBSFile, JSFile and
+  WSHFile (the same strings the WSH component registers) and prints "The
+  default script host is now set to ..."; `//?` prints the usage (only the
+  switches the host implements, English and Italian); `//D` and `//X` are
+  accepted and have no effect because no script debugger is registered;
+  `//Job` and `//U` stay unsupported (no .wsf host). Switches given on the
+  command line win over a `.wsh` file.
+- **Settings without a script**: wscript.exe shows the Windows Script Host
+  Settings dialog (an in-memory DLGTEMPLATE: "Stop script after specified
+  number of seconds", Seconds 1..32767, "Display logo when script executed in
+  command console", OK/Cancel) and stores Timeout and DisplayLogo per user as
+  //S does; cscript.exe without parameters shows the usage. The text says
+  "command console", never "MS-DOS".
+- **.wsh files**: `wscript file.wsh` and `cscript file.wsh` run the script of
+  `[ScriptFile] Path=` (relative to the .wsh) with Timeout, DisplayLogo and
+  BatchMode; a .wsh naming a .wsh, no Path or a missing script are refused
+  with a message. `.wsh` is registered as WSHFile (Open WScript, Open2
+  CScript, Edit CiukNote); the WSH component table becomes version 2 so an
+  existing hive gains the rows once (`apps/w32srv/defaults.c`).
+- **Script page** (`apps/files/script_page.inc`): Files > Properties of a
+  `.vbs` or `.js` file has General and Script; OK/Apply writes `script.wsh`
+  beside it atomically (temporary file, sync, rename) only when a value
+  changed, keeps foreign lines and the file's BatchMode, refuses seconds
+  outside 1..32767; Reset to Default restores no limit and the logo. Path is
+  the script's Windows spelling (`C:\...`, `X:\...` for `/mnt/x`).
+- **WshNetwork printers**: AddWindowsPrinterConnection takes the Windows
+  9x/Me form: the driver must be installed (else 0x80070705), the printer is
+  added with the driver name as its name and the network path as its port
+  (AddPrinterW level 2). CiukiOS's winspool has neither AddPrinterW nor
+  EnumPrinterDriversW and MPR refuses an LPT capture (1200), so these calls
+  return their provider errors; adding them belongs to the spooler/MPR lanes.
+- **AX-8 TAPI calls** (`apps/serial/serial_tapi.{c,h}`,
+  `serial_registry.{c,h}`): the Serial Terminal enumerates the Unimodem
+  modems as line devices, translates the number with the user's Dialing
+  Properties, and a worker thread runs the modem's INF conversation
+  (`tc_modem_dial`, or `tc_modem_monitor` then `tc_modem_answer` after RING)
+  on the port; on CONNECTED the port is handed to the terminal (lineGetID
+  comm/datamodem), on failure the reason is shown (busy, no dial tone, no
+  answer, no carrier, error, timeout). Disconnect cancels a call being set
+  up (lineDrop). A native program cannot load tapi32.dll, so the same
+  freestanding core is linked; its registry callbacks use the w32srv RPC
+  (`apps/files/registry_transport.c`), REG_SZ converted between UTF-16LE and
+  UTF-8. The previous native Hayes strings (`ATQ0V1E0&D2&C1S0=0`, `ATDT`) are
+  removed. Without a modem, Dial says to add one in Control Panel > Modems.
+  The phone field accepts canonical numbers (spaces, parentheses, dashes).
+  `core_store.c` no longer puts a second `struct tc_modem` on the stack (the
+  native build's 4 KiB frame limit).
+- **.ht decision**: no verifiable public description of the HyperTerminal
+  session format exists, so `.ht` files are neither read nor written; the
+  CiukiOS session files remain `.cserial` (versioned text), and Help says so.
+- **NW-6 #PRE preload** (`CIUKI_NETBIOS_PRELOAD`, `struct
+  ciuki_netbios_preload`, ABI rows in `tests/host/abi_layout_test.c`): the
+  engine purges its remote cache and the previous preload, then stores each
+  record as a permanent entry (never expires, never evicted, never replaced
+  by a network answer); a repeated name keeps its first line. A #PRE line
+  without a 16th character gives `<00>` and `<20>`, a quoted 16-character
+  name one record, `#DOM:<domain>` the group `<domain><1C>`. The cache grows
+  to 64 entries for 32 preloaded records. Only administrators and SYSTEM may
+  preload (the cache is machine state). `ciuki_netbios_preload()` (SDK) reads
+  LMHOSTS with its `#INCLUDE`/alternate blocks and Terminal `NBTSTAT -R`
+  prints "Successful purge and preload of the NBT Remote Cache Name Table.".
+  The boot-time call is left to the SYSTEM logon service (security review).
+- **Round-1 fix**: `name_wire.h` now calls the LMHOSTS include callbacks as
+  `(io->open)(...)`/`(io->close)(...)`; hosts that define `open`/`close` as
+  function-like macros (the desktop replay harness) no longer rewrite them.
+- **Help**: new topics "Mail and News" (`mail`) and "Telnet" (`telnet`), the
+  Serial Terminal topic describes TAPI dialling; English and Italian.
+
 ## Sources consulted
 
 Windows 98 behaviour:

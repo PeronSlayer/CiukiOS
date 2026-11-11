@@ -4,6 +4,9 @@
 #include "serial.h"
 #include "l10n.h"
 #include <ciuki/com.h>
+#include "serial_tapi.h"
+#include "serial_registry.h"
+uint32_t files_registry_exchange(const void *, uint32_t, void *, uint32_t, uint32_t *);   /* apps/files/registry_transport.c */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -69,6 +72,10 @@ int main(int argc, char **argv)
         fprintf(stderr, "serial: desktop connection failed: %s\n", strerror(errno)); free(m); return 1;
     }
     serial_init(&m->app.term, serial_native_ops());
+    /* fx-bc-net7: modem calls go through TAPI's line devices (serial_tapi.h). */
+    static struct serial_tapi tapi; static struct serial_registry registry;
+    struct tc_registry reg; serial_registry_bind(&registry, files_registry_exchange, &reg);
+    if (!serial_tapi_initialize(&tapi, &reg)) m->app.term.tapi = &tapi;
     m->app.quit = quit; m->app.host = m;
     serial_attach(&m->app, &m->ui);
     du_help_topic(&m->ui,"serial");

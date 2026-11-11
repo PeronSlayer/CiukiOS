@@ -54,8 +54,12 @@ msgid "The server name could not be found."
 msgstr "Impossibile trovare il nome del server."
 
 #: apps/mail/mail_view.c
-msgid "The server does not offer the authentication this account requires."
-msgstr "Il server non offre l'autenticazione richiesta da questo account."
+msgid "The server does not offer the authentication or the secure connection this account requires."
+msgstr "Il server non offre l'autenticazione o la connessione protetta richiesta da questo account."
+
+#: apps/mail/mail_view.c
+msgid "A secure connection (SSL) to the server could not be established."
+msgstr "Impossibile stabilire una connessione protetta (SSL) con il server."
 
 #: apps/mail/mail_view.c
 msgid "The message has no recipients."
@@ -138,6 +142,10 @@ msgstr "Aggiungere prima un account per le notizie (Strumenti > Aggiungi account
 #: apps/mail/mail_view.c
 msgid "Add a mail account first (Tools > Add Mail Account)."
 msgstr "Aggiungere prima un account di posta (Strumenti > Aggiungi account di posta)."
+
+#: apps/mail/mail_view.c
+msgid "The group has too many members for one recipient field."
+msgstr "Il gruppo ha troppi membri per un campo destinatari."
 
 #: apps/mail/mail_view.c
 msgid "Some names could not be matched to an e-mail address in the Address Book. Type full addresses (name@example.com)."
@@ -253,8 +261,8 @@ msgid "&Account name:"
 msgstr "Nome &account:"
 
 #: apps/mail/mail_view.c
-msgid "&Incoming mail (POP3):"
-msgstr "Posta in &arrivo (POP3):"
+msgid "&Incoming mail server:"
+msgstr "Server posta in &arrivo:"
 
 #: apps/mail/mail_view.c
 msgid "&News server (NNTP):"
@@ -267,6 +275,10 @@ msgstr "Server &directory (LDAP):"
 #: apps/mail/mail_view.c
 msgid "&Port:"
 msgstr "&Porta:"
+
+#: apps/mail/mail_view.c
+msgid "Secure connection (&SSL)"
+msgstr "Connessione protetta (&SSL)"
 
 #: apps/mail/mail_view.c
 msgid "Search &base:"
@@ -291,6 +303,10 @@ msgstr "Posta in &uscita (SMTP):"
 #: apps/mail/mail_view.c
 msgid "SMTP p&ort:"
 msgstr "P&orta SMTP:"
+
+#: apps/mail/mail_view.c
+msgid "Secure c&onnection (SSL)"
+msgstr "C&onnessione protetta (SSL)"
 
 #: apps/mail/mail_view.c
 msgid "&Leave a copy of messages on server"
@@ -522,6 +538,58 @@ msgid "Home Phone"
 msgstr "Telefono abitazione"
 
 #: apps/mail/mail_view.c
+#, c-format
+msgid "Group, %u member"
+msgid_plural "Group, %u members"
+msgstr[0] "Gruppo, %u membro"
+msgstr[1] "Gruppo, %u membri"
+
+#: apps/mail/mail_view.c
+msgid "No more groups can be added."
+msgstr "Impossibile aggiungere altri gruppi."
+
+#: apps/mail/mail_view.c
+msgid "Another group already has this name."
+msgstr "Esiste già un gruppo con questo nome."
+
+#: apps/mail/mail_view.c
+msgid "Type a group name without commas or semicolons."
+msgstr "Digitare un nome di gruppo senza virgole o punti e virgola."
+
+#: apps/mail/mail_view.c
+#, c-format
+msgid "\"%s\" is not in the Address Book."
+msgstr "\"%s\" non è nella Rubrica."
+
+#: apps/mail/mail_view.c
+msgid "A group can have at most 64 members."
+msgstr "Un gruppo può avere al massimo 64 membri."
+
+#: apps/mail/mail_view.c
+msgid "The group could not be saved."
+msgstr "Impossibile salvare il gruppo."
+
+#: apps/mail/mail_view.c
+msgid "Group Properties"
+msgstr "Proprietà gruppo"
+
+#: apps/mail/mail_view.c
+msgid "New Group"
+msgstr "Nuovo gruppo"
+
+#: apps/mail/mail_view.c
+msgid "Name the group and list its members, separated by commas."
+msgstr "Assegnare un nome al gruppo ed elencarne i membri, separati da virgole."
+
+#: apps/mail/mail_view.c
+msgid "&Group name:"
+msgstr "Nome del &gruppo:"
+
+#: apps/mail/mail_view.c
+msgid "&Members:"
+msgstr "&Membri:"
+
+#: apps/mail/mail_view.c
 msgid "Address Book files (*.wab;*.vcf;*.ldif;*.csv)"
 msgstr "File della Rubrica (*.wab;*.vcf;*.ldif;*.csv)"
 
@@ -540,6 +608,10 @@ msgstr "Importa Rubrica"
 #: apps/mail/mail_view.c
 msgid "The folder could not be listed."
 msgstr "Impossibile elencare il contenuto della cartella."
+
+#: apps/mail/mail_view.c
+msgid "The group could not be deleted."
+msgstr "Impossibile eliminare il gruppo."
 
 #: apps/mail/mail_view.c
 msgid "The contact could not be deleted."
@@ -716,6 +788,16 @@ msgid "Add &Sender to Address Book"
 msgstr "Aggiungi &mittente alla Rubrica"
 
 #: apps/mail/mail_view.c
+msgctxt "menu:mail-message"
+msgid "Rich Text (&HTML)"
+msgstr "Testo RTF (&HTML)"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-message"
+msgid "Plain &Text"
+msgstr "Testo norm&ale"
+
+#: apps/mail/mail_view.c
 msgctxt "menu:mail-help"
 msgid "&About Mail and News"
 msgstr "&Informazioni su Posta e notizie"
@@ -741,8 +823,8 @@ msgid "Choose the folder for the attachments. Existing files are kept."
 msgstr "Scegliere la cartella per gli allegati. I file esistenti vengono mantenuti."
 
 #: apps/mail/mail_view.c
-msgid "CiukiOS Mail and News - Classic computing, one woof at a time.\nPOP3 and SMTP mail, NNTP newsgroups, the Windows Address Book\nand LDAP directory services. Code: MIT."
-msgstr "CiukiOS Posta e notizie - Classic computing, one woof at a time.\nPosta POP3 e SMTP, gruppi di discussione NNTP, la Rubrica di Windows\ne i servizi di directory LDAP. Codice: MIT."
+msgid "CiukiOS Mail and News - Classic computing, one woof at a time.\nPOP3, IMAP and SMTP mail with SSL, NNTP newsgroups, the Windows Address Book\nand LDAP directory services. Code: MIT."
+msgstr "CiukiOS Posta e news - Classic computing, one woof at a time.\nPosta POP3, IMAP e SMTP con SSL, newsgroup NNTP, la Rubrica di Windows\ne i servizi di directory LDAP. Codice: MIT."
 
 #: apps/mail/mail_view.c
 msgid "Some names are not in the Address Book."
@@ -868,5 +950,41 @@ msgid "Bcc:"
 msgstr "Ccn:"
 
 #: apps/mail/mail_view.c
+msgid "New &Group..."
+msgstr "Nuovo &gruppo..."
+
+#: apps/mail/mail_view.c
 msgid "A signed-in user profile is required for mail and news."
 msgstr "Per la posta e le notizie è necessario un profilo utente connesso."
+
+#: apps/mail/secure.c
+msgid "There is not enough memory for a secure connection."
+msgstr "Memoria insufficiente per una connessione protetta."
+
+#: apps/mail/secure.c
+msgid "Secure connections need a correct system date and time (2026 or later). Set the clock in Control Panel > Date/Time."
+msgstr "Le connessioni protette richiedono data e ora di sistema corrette (2026 o successive). Impostare l'orologio in Pannello di controllo > Data/Ora."
+
+#: apps/mail/secure.c
+msgid "Secure connections are not available yet: the system has no random data. Try again in a minute."
+msgstr "Le connessioni protette non sono ancora disponibili: il sistema non dispone di dati casuali. Riprovare tra un minuto."
+
+#: apps/mail/secure.c
+msgid "The server's certificate is not issued for this server name. Secure connections need the server's name, not its numeric address."
+msgstr "Il certificato del server non è rilasciato per questo nome di server. Le connessioni protette richiedono il nome del server, non il suo indirizzo numerico."
+
+#: apps/mail/secure.c
+msgid "The server's certificate is not trusted. Install its root certificate in Internet Properties > Content > Certificates."
+msgstr "Il certificato del server non è attendibile. Installarne il certificato radice in Proprietà Internet > Contenuto > Certificati."
+
+#: apps/mail/secure.c
+msgid "The server's certificate has expired or is not yet valid."
+msgstr "Il certificato del server è scaduto o non è ancora valido."
+
+#: apps/mail/secure.c
+msgid "The server does not support TLS 1.2 with a cipher this computer offers."
+msgstr "Il server non supporta TLS 1.2 con una cifratura offerta da questo computer."
+
+#: apps/mail/secure.c
+msgid "The secure connection was closed by the server."
+msgstr "La connessione protetta è stata chiusa dal server."

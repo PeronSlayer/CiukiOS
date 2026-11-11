@@ -51,6 +51,7 @@ struct mime_compose {
     time_t date; const char *host;                         /* Message-ID right side */
     unsigned serial;                                       /* uniqueness for Message-ID and boundary */
     int keep_bcc;                                          /* drafts and Outbox keep Bcc; transmitted copies never */
+    int html;                                              /* Rich Text (HTML): multipart/alternative with an HTML copy of body */
 };
 /* A complete CRLF message, at most MIME_MESSAGE_MAX bytes. *out malloc'd. */
 int mime_build(const struct mime_compose *, char **out, size_t *length);

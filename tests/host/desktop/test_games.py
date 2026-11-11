@@ -29,7 +29,10 @@ GAMES = "apps/games/"
 TESTS = {
     "mines": [GAMES + "mines_model.c", GAMES + "mines_view.c", GAMES + "cards.c"],
     "freecell": [GAMES + "freecell_model.c", GAMES + "freecell_view.c", GAMES + "cards.c"],
-    "serial": ["apps/serial/screen.c", "apps/serial/xmodem.c", "apps/serial/transfer.c", "apps/serial/serial_model.c", "apps/serial/serial_profile.c", "apps/serial/serial_view.c"],
+    "serial": ["apps/serial/screen.c", "apps/serial/xmodem.c", "apps/serial/transfer.c", "apps/serial/serial_model.c", "apps/serial/serial_profile.c", "apps/serial/serial_view.c",
+               # fx-bc-net7 (AX-8): TAPI line calls, the registry RPC adapter, the simulated modem and hives
+               "apps/serial/serial_tapi.c", "apps/serial/serial_registry.c", "sdk/win32/tapi32/core_modem.c", "sdk/win32/tapi32/core_store.c",
+               "sdk/win32/tapi32/core_text.c", "sdk/win32/tapi32/core_translate.c", "tests/host/win32/tapi/memreg.c", "tests/host/win32/tapi/modem_fixture.c"],
     "hearts": [GAMES + "hearts_model.c", GAMES + "hearts_view.c", GAMES + "cards.c"],
     "solitaire": [GAMES + "solitaire_model.c", GAMES + "solitaire_view.c", GAMES + "cards.c"],
 }
@@ -48,8 +51,8 @@ RENDERS = {
     "serial-scrollback.xrgb": "PIN-FROM-FIRST-RUN",
     "serial-properties.xrgb": "PIN-FROM-FIRST-RUN",
     "serial-transfer.xrgb": "PIN-FROM-FIRST-RUN",
-    "serial-modem-dialling.xrgb": "01d603b2ec946872a43f4d3bca32b299c334e983bc5e06d4c2757c00bdd6fc71",
-    "serial-modem-phone.xrgb": "4703235f34d605d3f44f70bcf837abaa8e138d8b896722f14d5693c059613a8f",
+    "serial-modem-dialling.xrgb": "66451de4a6d18e326c2b61c3d08f6d9c545c41527759e81a7922eebfda69cb0b",  # fx-bc-net7: TAPI Initializing, reviewed
+    "serial-modem-phone.xrgb": "914ff9d4395b7e10525abc732cc704052ae4451e103d8f0a4e3dd1c4098d6226",  # fx-bc-net7: canonical numbers, reviewed
     "hearts-pass.xrgb": "PIN-FROM-FIRST-RUN",
     "hearts-marked.xrgb": "PIN-FROM-FIRST-RUN",
     "hearts-playing.xrgb": "PIN-FROM-FIRST-RUN",

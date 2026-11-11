@@ -1,6 +1,12 @@
 /* Serial Terminal host tests (G27, AX-8): screen, XMODEM, the connection model and the window.
  * SPDX-License-Identifier: MIT */
 #include "serial.h"
+#include "serial_tapi.h"
+#include "serial_registry.h"
+#include "../win32/tapi/memreg.h"
+#include "../win32/tapi/modem_fixture.h"
+#include "../../../sdk/win32/include/w32/server.h"
+#include <time.h>
 #include "acc_test.h"
 #include <errno.h>
 #include <sys/stat.h>
@@ -624,58 +630,132 @@ static void keyboard_bell_tests(const char *scratch)
     ui.sound = test_sound; serial_tick(&app, 20); assert(sound_calls == 2);
     serial_disconnect(&app.term); serial_close_files(&app.term);
 }
+/* fx-bc-net7 (AX-8): calls go through TAPI's line devices against the
+ * simulated V.250 modem of the telephony tests (thread-safe; the TAPI worker
+ * owns the port until the call state settles). */
+static struct fake_modem *fmodem; static unsigned fm_outputs, fm_closes;
+static int fmo_open(void *c,unsigned n) { (void)c; assert(n==2); return 0; }
+static void fmo_close(void *c) { (void)c; fm_closes++; }
+static int fmo_configure(void *c,const struct serial_line *l) { (void)c; (void)l; return 0; }
+static int fmo_read(void *c,uint8_t *b,size_t n) { (void)c; return (int)fm_read(fmodem,b,n,0); }
+static int fmo_write(void *c,const uint8_t *b,size_t n) { (void)c; fm_write(fmodem,b,n); return (int)n; }
+static int fmo_modem(void *c,unsigned o) { (void)c; fm_outputs=o; fm_dtr(fmodem,!!(o & SERIAL_DTR)); return 0; }
+static int fmo_status(void *c,struct serial_status *s) { (void)c; memset(s,0,sizeof(*s)); s->modem=0x30|(fm_online(fmodem) ? 0x80u : 0u); return 0; }
+/* The w32srv registry RPC over the same in-memory hives (serial_registry.c). */
+static struct memreg *rpc_reg; static char rpc_paths[64][160]; static int rpc_roots[64]; static unsigned rpc_calls;
+static uint32_t rpc_exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
+{
+    const struct w32r_request *q=in; const char *path=(const char *)(q+1), *name=path+q->path_bytes;
+    const uint8_t *data=(const uint8_t *)name+q->name_bytes; rpc_calls++;
+    assert(n==sizeof(*q)+q->path_bytes+q->name_bytes+q->data_bytes && q->version==W32R_VERSION);
+    struct w32r_reply *r=out; uint8_t *bytes=(uint8_t *)(r+1); memset(r,0,sizeof(*r)); r->version=W32R_VERSION;
+    unsigned names=0; uint32_t size=0;
+    if (q->op==W32R_OPEN || q->op==W32R_CREATE) {
+        int root=q->key==W32R_HKCU ? TC_HKCU : TC_HKLM; assert(q->key==W32R_HKCU || q->key==W32R_HKLM);
+        if (q->op==W32R_OPEN && !memreg_key_exists(rpc_reg,root,path)) r->error=2;
+        else { unsigned h=1; while (rpc_paths[h][0]) h++; assert(h<64); snprintf(rpc_paths[h],160,"%s",path); rpc_roots[h]=root; r->key=h;
+               if (q->op==W32R_CREATE) memreg_create_key(rpc_reg,root,path); }
+    } else if (q->op==W32R_CLOSE) { assert(q->key<64 && rpc_paths[q->key][0]); rpc_paths[q->key][0]=0; }
+    else {
+        assert(q->key<64 && rpc_paths[q->key][0]); const char *key=rpc_paths[q->key]; int root=rpc_roots[q->key];
+        uint8_t value[2048]; uint32_t type=0; size=sizeof(value); char text[256];
+        if (q->op==W32R_QUERY) { if (memreg_get(rpc_reg,root,key,name,&type,value,&size)) r->error=2; }
+        else if (q->op==W32R_ENUM_KEY) { if (memreg_enum_keys(rpc_reg,root,key,q->index,text,sizeof(text))) r->error=259;
+                                         else { names=(unsigned)strlen(text)+1; memcpy(bytes,text,names); r->name_bytes=names-1; } size=0; }
+        else if (q->op==W32R_ENUM_VALUE) { if (memreg_enum_values(rpc_reg,root,key,q->index,text,sizeof(text),&type,value,&size)) r->error=259;
+                                           else { names=(unsigned)strlen(text)+1; memcpy(bytes,text,names); r->name_bytes=names-1; } }
+        else if (q->op==W32R_SET) {   /* REG_SZ arrives as UTF-16LE: the hive keeps the core's bytes */
+            char narrow[1024]; uint32_t k=0; const uint8_t *w=data;
+            if (q->type==TC_REG_SZ) { for (uint32_t i=0;i+1<q->data_bytes && (w[i]|w[i+1]);i+=2) narrow[k++]=(char)w[i]; narrow[k++]=0; }
+            assert(!memreg_set(rpc_reg,root,key,name,q->type,q->type==TC_REG_SZ ? (const void *)narrow : (const void *)data,q->type==TC_REG_SZ ? k : q->data_bytes)); size=0;
+        } else abort();
+        if (!r->error && size && (q->op==W32R_QUERY || q->op==W32R_ENUM_VALUE)) {
+            r->type=type;
+            if (type==TC_REG_SZ) { uint32_t k=0; for (uint32_t i=0;i<size && value[i];i++) { bytes[names+k++]=value[i]; bytes[names+k++]=0; }
+                                   bytes[names+k++]=0; bytes[names+k++]=0; size=k; }
+            else memcpy(bytes+names,value,size);
+            r->data_bytes=size;
+        } else if (r->error) { size=0; names=0; r->name_bytes=0; }
+    }
+    *used=(uint32_t)(sizeof(*r)+names+r->data_bytes); assert(*used<=cap);
+    return 0;
+}
+static void wait_call(struct serial_term *t)
+{ for (unsigned i=0;i<4000 && t->call==SERIAL_CALL_TAPI;i++) { serial_pump(t,5); struct timespec p={0,2000000}; nanosleep(&p,NULL); } assert(t->call!=SERIAL_CALL_TAPI); }
 static void modem_tests(const char *root,const char *frames)
 {
-    static struct fake f; static struct serial_app app; static struct du_ui u;
-    memset(&f,0,sizeof(f)); memset(&app,0,sizeof(app));
-    struct serial_ops ops=ops_for(&f); serial_init(&app.term,&ops);
+    static struct serial_app app; static struct du_ui u; static struct serial_tapi tapi, remote;
+    memset(&app,0,sizeof(app)); fmodem=fm_new();
+    struct serial_ops ops={fmo_open,fmo_close,fmo_configure,fmo_read,fmo_write,fmo_modem,fmo_status,NULL}; serial_init(&app.term,&ops);
     struct serial_term *t=&app.term;
     assert(!serial_phone_valid("12\rATH0") && !serial_phone_valid("12;ATZ") && !serial_phone_valid("W"));
+    /* No modem installed: HyperTerminal needs a TAPI line device. */
+    assert(serial_dial(t,"5551234")==-ENODEV && !t->call && strstr(t->message,"No modem is installed"));
+    rpc_reg=memreg_new(); struct tc_registry reg; memreg_bind(rpc_reg,&reg);
+    assert(serial_tapi_initialize(&tapi,&reg)==-ENODEV);
+    struct tc_modem *m=calloc(1,sizeof(*m)); assert(m); strcpy(m->port,"COM2"); assert(!tc_modem_new_key(&reg,m->key));
+    tc_modem_standard(m,56000); assert(!tc_modem_save(&reg,m)); free(m);
+    assert(!serial_tapi_initialize(&tapi,&reg) && tapi.count==1 && !strcmp(serial_tapi_device_name(&tapi,0),"Standard 56000 bps Modem"));
+    /* The same line device and translation through the w32srv registry RPC. */
+    static struct serial_registry rpc; struct tc_registry wire; serial_registry_bind(&rpc,rpc_exchange,&wire);
+    assert(!serial_tapi_initialize(&remote,&wire) && remote.count==1 && !strcmp(remote.modem[0].name,tapi.modem[0].name) &&
+           remote.modem[0].responses==tapi.modem[0].responses && !strcmp(remote.modem[0].init[1],tapi.modem[0].init[1]) && rpc_calls>8);
+    char dial_a[TC_ADDRESS],shown_a[TC_ADDRESS],dial_b[TC_ADDRESS],shown_b[TC_ADDRESS];
+    assert(!serial_tapi_translate(&tapi,"+1 (425) 8828080",dial_a,sizeof(dial_a),shown_a,sizeof(shown_a)));
+    assert(!serial_tapi_translate(&remote,"+1 (425) 8828080",dial_b,sizeof(dial_b),shown_b,sizeof(shown_b)) && !strcmp(dial_a,dial_b));
+    assert(strstr(dial_a,"14258828080") || strstr(dial_a,"4258828080"));
+    for (unsigned h=0;h<64;h++) assert(!rpc_paths[h][0]);   /* every opened key was closed */
+    t->tapi=&tapi;
     assert(serial_dial(t,"12\rATH0")==-EINVAL && !t->connected);
-    assert(!serial_dial(t,"+3902,123W4")); assert(t->call==SERIAL_CALL_INIT && t->connected);
-    assert(serial_dial(t,"123")==-EBUSY);
-    assert(!serial_send(t,(const uint8_t *)"injected",8));
-    assert(serial_xmodem_receive(t,"unused.bin",1)==-EBUSY);
-    assert(serial_transfer_start(t,"unused.bin",1,0)==-EBUSY);
-    assert(serial_send_text_file(t,"unused.bin")==-EBUSY);
-    f.accept_limit=1; serial_pump(t,20);
-    assert(f.tx_len==strlen("ATQ0V1E0&D2&C1S0=0\r") && !memcmp(f.tx,"ATQ0V1E0&D2&C1S0=0\r",f.tx_len));
-    push(&f,"ATQ0V1E0&D2&C1S0=0\r\nO"); serial_pump(t,20); assert(t->call==SERIAL_CALL_INIT);
-    push(&f,"K\r\n"); serial_pump(t,20); assert(t->call==SERIAL_CALL_DIAL);
-    assert(f.tx_len>=17 && !memcmp(f.tx+f.tx_len-strlen("ATDT+3902,123W4\r"),"ATDT+3902,123W4\r",strlen("ATDT+3902,123W4\r")));
+    /* A modem that never answers: Initializing, then Disconnect cancels (lineDrop). */
+    fm_mute(fmodem,1);
+    { int e=serial_dial(t,"5551234"); if (e) fprintf(stderr,"dial %d: %s\n",e,t->message); assert(!e); }
+    assert(t->call==SERIAL_CALL_TAPI && !t->connected && t->port==2);
+    assert(serial_dial(t,"123")==-EBUSY && !serial_send(t,(const uint8_t *)"injected",8));
+    assert(serial_xmodem_receive(t,"unused.bin",1)<0 && serial_transfer_start(t,"unused.bin",1,0)<0 && serial_send_text_file(t,"unused.bin")<0);
+    for (unsigned i=0;i<2000 && serial_tapi_stage(&tapi)<TC_STAGE_INIT;i++) { struct timespec p={0,1000000}; nanosleep(&p,NULL); }
     uint32_t *px=calloc(SERIAL_W*SERIAL_H,4); assert(px);
     du_init(&u,px,SERIAL_W,SERIAL_H); serial_attach(&app,&u);
     serial_tick(&app,20); du_render(&u); at_save(frames,"serial-modem-dialling",&u);
-    push(&f,"CONNECT 57600\r\nHello"); serial_tick(&app,20); assert(t->call==SERIAL_CALL_ONLINE);
-    assert(serial_send(t,(const uint8_t *)"data",4)==4); serial_pump(t,20);
-    f.modem_inputs=0x80; serial_pump(t,20); assert(t->carrier_seen);
-    f.modem_inputs=0; serial_pump(t,20); assert(!t->connected && !t->call && !(f.outputs & SERIAL_DTR) && strstr(t->message,"NO CARRIER"));
-    /* Busy and no-answer responses are terminal; direct data must not be
-     * interpreted as modem result lines once online. */
-    assert(!serial_dial(t,"5551234")); serial_pump(t,0); push(&f,"OK\r\n"); serial_pump(t,0);
-    push(&f,"BUSY\r\n"); serial_pump(t,0); assert(!t->connected && strstr(t->message,"BUSY"));
-    assert(!serial_answer(t)); serial_pump(t,0); push(&f,"OK\r\n"); serial_pump(t,0);
-    assert(f.tx_len>=4 && !memcmp(f.tx+f.tx_len-4,"ATA\r",4));
-    push(&f,"CONNECT\r\nNO CARRIER\r\n"); serial_pump(t,0); assert(t->connected && t->call==SERIAL_CALL_ONLINE);
-    serial_disconnect(t); assert(!(f.outputs & SERIAL_DTR));
-    assert(!serial_dial(t,"123")); serial_pump(t,5000); assert(!t->connected && strstr(t->message,"timed out"));
-    assert(!serial_dial(t,"123")); serial_pump(t,0); push(&f,"OK\r\n"); serial_pump(t,0);
-    serial_pump(t,60000); assert(!t->connected && strstr(t->message,"timed out"));
-    assert(!serial_dial(t,"123")); serial_pump(t,0); char longline[100]; memset(longline,'X',sizeof(longline)); longline[sizeof(longline)-1]=0; push(&f,longline); serial_pump(t,0);
-    assert(!t->connected && strstr(t->message,"too long"));
+    assert(strstr(du_get(&u,SV_STATUS)->text,"Initializing") && strstr(du_get(&u,SV_STATUS)->text,"Dialling"));
+    assert(!(app.call_items[1].flags & DU_ITEM_DISABLED) && (app.call_items[0].flags & DU_ITEM_DISABLED));
+    unsigned closes=fm_closes; serial_disconnect(t);
+    assert(!t->call && !t->connected && fm_closes==closes+1 && !(fm_outputs & SERIAL_DTR) && strstr(t->message,"cancelled"));
+    fm_mute(fmodem,0);
+    /* Connected: the modem's INF Init and Settings, the dial string, then the port is the terminal's. */
+    fm_outcome(fmodem,FM_OUTCOME_CONNECT,"CONNECT 28800/ARQ/V34/LAPM/V42BIS");
+    assert(!serial_dial(t,"5551234")); wait_call(t);
+    assert(t->connected && t->call==SERIAL_CALL_ONLINE && strstr(t->message,"CONNECT 28800") && fm_online(fmodem));
+    assert(fm_saw(fmodem,"AT &F E0 V1 &D2 &C1 S0=0") && strstr(fm_last_dial(fmodem),"5551234") && t->line.baud==57600);
+    assert(serial_send(t,(const uint8_t *)"data",4)==4); serial_pump(t,20); assert(t->carrier_seen);
+    fm_remote_hangup(fmodem); serial_pump(t,20);
+    assert(!t->connected && !t->call && !(fm_outputs & SERIAL_DTR) && strstr(t->message,"NO CARRIER"));
+    /* Failures leave the port closed and report the call state. */
+    fm_outcome(fmodem,FM_OUTCOME_BUSY,NULL); assert(!serial_dial(t,"5551234")); wait_call(t);
+    assert(!t->connected && strstr(t->message,"busy") && !(fm_outputs & SERIAL_DTR));
+    fm_outcome(fmodem,FM_OUTCOME_NODIALTONE,NULL); assert(!serial_dial(t,"5551234")); wait_call(t);
+    assert(!t->connected && strstr(t->message,"dial tone"));
+    /* Answer: lineAnswer after the modem reports RING. */
+    fm_outcome(fmodem,FM_OUTCOME_CONNECT,"CONNECT 33600");
+    assert(!serial_answer(t) && t->call==SERIAL_CALL_TAPI && t->answering);
+    for (unsigned i=0;i<2000 && !fm_saw(fmodem,"ATS0=0");i++) { struct timespec p={0,1000000}; nanosleep(&p,NULL); }
+    fm_ring(fmodem); wait_call(t);
+    assert(t->connected && t->call==SERIAL_CALL_ONLINE && fm_saw(fmodem,"ATA") && strstr(t->message,"CONNECT 33600"));
+    unsigned drops=fm_dtr_drops(fmodem); serial_disconnect(t); assert(!(fm_outputs & SERIAL_DTR) && fm_dtr_drops(fmodem)==drops+1);
     char path[512]; snprintf(path,sizeof(path),"%s/modem.cserial",root);
-    assert(!serial_dial(t,"+39123,4")); serial_disconnect(t); assert(!serial_profile_save(t,path));
+    fm_mute(fmodem,1);
+    assert(!serial_dial(t,"+39 (02) 123,4")); serial_disconnect(t); assert(!serial_profile_save(t,path));
     uint8_t profile[256]; size_t profile_n=read_file(path,profile,sizeof(profile)-1); assert(profile_n<sizeof(profile)-1); profile[profile_n]=0;
     assert(!memcmp(profile,"CiukiOS Serial 2\n",17));
     char *number=strstr((char *)profile,"phone="); assert(number); number[6]=';';
-    write_file(path,profile,profile_n); assert(serial_profile_load(t,path)==-EINVAL && !strcmp(t->phone,"+39123,4"));
+    write_file(path,profile,profile_n); assert(serial_profile_load(t,path)==-EINVAL && !strcmp(t->phone,"+39 (02) 123,4"));
     number[6]='+'; write_file(path,profile,profile_n);
-    t->phone[0]=0; assert(!serial_profile_load(t,path) && !strcmp(t->phone,"+39123,4"));
-    assert(!serial_profile_open(t,path) && t->call==SERIAL_CALL_INIT); serial_disconnect(t);
+    t->phone[0]=0; assert(!serial_profile_load(t,path) && !strcmp(t->phone,"+39 (02) 123,4"));
+    assert(!serial_profile_open(t,path) && t->call==SERIAL_CALL_TAPI); serial_disconnect(t); fm_mute(fmodem,0);
     serial_event(&u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=SV_DIAL},&app); assert(u.dialog.id==SV_D_PHONE);
     du_render(&u); at_save(frames,"serial-modem-phone",&u); du_dialog_close(&u);
-    serial_close_files(t); free(px);
-    puts("serial modem: PASS command/fragmentation, injection rejection, DTR/carrier, busy/timeout, answer, profile and toolkit");
+    serial_close_files(t); free(px); fm_free(fmodem); memreg_free(rpc_reg);
+    puts("serial modem: PASS TAPI line devices (lineOpen/lineMakeCall/lineAnswer/lineDrop), registry RPC, injection rejection, DTR/carrier, busy/no dial tone, answer, profile and toolkit");
 }
 
 static void native_batch(const char *root)

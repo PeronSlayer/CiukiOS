@@ -68,7 +68,8 @@ static int function(struct wr_server *s) \
 }
 #define COMPONENT_INSTALL(function, marker_path, table, table_version) \
     COMPONENT_INSTALL_AT(function, marker_path, table, "Software\\Classes\\", table_version)
-COMPONENT_INSTALL(wsh_install,"Software\\CiukiOS\\Components\\WSH",wsh_defaults,1)
+/* Version 2 (fx-bc-net7): adds the .wsh/WSHFile settings-file rows. */
+COMPONENT_INSTALL(wsh_install,"Software\\CiukiOS\\Components\\WSH",wsh_defaults,2)
 /* fx-bc-w32q round 3: the OLE system registration (ole32 proxy/stub
  * interfaces, OLE automation, the Text Object Model), generated from the
  * DLLs' own WINE_REGISTRY resources by scripts/win32/wsh_registration.py
