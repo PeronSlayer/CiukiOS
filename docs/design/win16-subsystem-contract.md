@@ -2513,3 +2513,41 @@ Lead decisions of 2026-11-11 (owner away); sources and evidence in the
   (DLL_PROCESS_ATTACH) and before WEP (DLL_PROCESS_DETACH).
 - **P1 SET rule** of the round-1 amendment is accepted (DPMI uncommitted
   pages).
+
+## fx-bc-w16c round 3 amendments — 2026-11-11
+
+Lead decision of 2026-11-11 and implementation decisions; sources and
+evidence in the [fx-bc-w16c validation](../validation/fx-bc-w16c.md),
+section "Round 3".
+
+- **Universal Thunks.** `UTRegister`/`UTUnRegister` behave as on Windows NT
+  for every Win32 process: CiukiOS Win32 processes do not share the Win16
+  address space, so `UTRegister` returns FALSE with
+  ERROR_CALL_NOT_IMPLEMENTED and `UTUnRegister` does nothing. Inside
+  `win16host.exe` they are not provided either: a working connector needs a
+  native code stub per registration and a 16-bit callable 16->32 callback,
+  which the flat-thunk machinery does not give cheaply. Revisit only if a
+  real program needs them.
+- **§8 thunk connectors, 32->16.** KERNEL32 `ThunkConnect32` accepts `LS01`
+  (it writes Wine's QT_Thunk/FT_Prolog relay stubs into ThunkDataLS32 after
+  the host stores the flat target table); `QT_Thunk`, `FT_Prolog`,
+  `FT_Thunk`, `FT_Exit0..56`, `SMapLS`, `SUnMapLS`, their `_IP_EBP_8..40`
+  forms, `MapLS`, `UnMapLS`, `MapSL`, `MapSLFix` and `UnMapSLFixArray` are
+  KERNEL32 exports. The 16-bit target runs as a nested call of the task whose
+  thread holds the Win16 lock (`w16_host_call16`); other threads, and
+  processes without a Win16 runtime, are refused without a call. The
+  provider is the record `struct ciuki_win16_thunk_provider`
+  (`w32/win16_thunk.h`, layout pinned by the kernel32 thunk test), which
+  replaces round 2's single connect pointer.
+- **Nested-call stack balance.** A nested call may return with up to the
+  argument bytes it was given still on the 16-bit stack (a cdecl 32->16
+  target): the boundary carries that slack; every other nested call keeps
+  the exact balance check.
+- **Freed selectors in suspended frames.** At RUN entry a data segment
+  register (DS, ES, FS, GS) that names a freed LDT selector becomes null,
+  extending the DPMI 0001h rule to frames suspended across a nested call
+  (a Win386 DLL's WEP frees its flat selectors while the caller's GS still
+  names one). CS and SS keep the named fault `win16-stale-frame-selector`.
+- **Win386 DLLs.** A Watcom Win386 DLL (`w386dll.ext` supervisor) is an
+  ordinary NE DLL to the loader; its supervisor reads its own module file,
+  which therefore must be readable at the path GetModuleFileName returns.

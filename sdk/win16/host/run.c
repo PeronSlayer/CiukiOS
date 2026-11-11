@@ -511,21 +511,56 @@ static void module_base(const char *path,char *out,unsigned capacity) {
     const char *base=path;for(const char *p=path;*p;p++)if(*p=='/' || *p=='\\' || *p==':')base=p+1;
     unsigned n=0;while(base[n] && base[n]!='.' && n+1<capacity){out[n]=(char)w16_upper(base[n]);n++;}out[n]=0;
 }
+/* fx-bc-w16c round 3: the task whose thread holds the Win16 lock (the
+ * host token) is the one native 32-bit code runs on behalf of: a thunk body
+ * called from that task, as Windows 9x runs a flat thunk on the caller's
+ * thread under the Win16Mutex. Other threads have no Win16 context. */
+static int current_task(struct w16_host *h) {
+    uint32_t tid=h->ops.tid(h->cookie);struct w16_task *t=h->binding.current;
+    if(!tid || __atomic_load_n(&h->token,__ATOMIC_ACQUIRE)!=tid || !t)return -1;
+    unsigned i=(unsigned)(t-h->tasks);
+    return i<W16_TASKS_MAX && (t->flags&W16_TASK_LIVE) && h->state[i].tid==tid?(int)i:-1;
+}
+static uint32_t load_command(struct w16_host *,unsigned,char *,uint32_t,int,int,uint16_t,uint32_t *);
+/* KERNEL32 ThunkConnect32 (Wine 10.0 krnl386.exe16/thunk.c, _loadthunk):
+ * the 16-bit DLL's exported thunk data must carry the same magic and
+ * checksum. SL01 (16->32): ThunkConnect16 must have run; the target table
+ * is at the thunk-data name plus offsetTargetTable. LS01 (32->16): the
+ * 16-bit DLL is loaded for the calling task when it is not loaded yet (Wine
+ * LoadLibrary16), and ThunkDataLS32.targetTable (08h) receives the flat
+ * address of ThunkDataLS16.targetTable (MapSL), the table of 16:16 targets
+ * KERNEL32's QT_Thunk/FT_Prolog stubs index. */
 uint32_t w16_host_thunk_connect32(struct w16_host *h,uint32_t td32,uint32_t name,const char *module16,const char *module32,
                                   uint32_t module,uint32_t reason) {
     (void)module32;(void)module;
     uint8_t *data=td32 && h->ops.probe(h->cookie,td32,0x24,1)?h->memory->pointer(h->memory_cookie,td32,0x24):0;char text[W16_EXPORT_NAME_MAX],base[W16_MODULE_NAME];
     if(!data || !name || !module16)return 0;
-    if(data[0]=='L')return 0; /* 32->16 (LS01) needs KERNEL32 QT_Thunk/FT_Prolog: not provided yet */
-    if(data[0]!='S' || data[1]!='L' || data[2]!='0' || data[3]!='1')return 0;
+    int ls=data[0]=='L' && data[1]=='S';
+    if(!ls && (data[0]!='S' || data[1]!='L'))return 0;
+    if(data[2]!='0' || data[3]!='1')return 0;
     uint8_t *at=flat_bytes(h,name,1);unsigned n=0;
     while(at && n+1<sizeof(text) && (at=flat_bytes(h,name+n,1)) && *at){text[n++]=(char)*at;}
     if(!at || *at)return 0;text[n]=0;
     module_base(module16,base,sizeof(base));
     uint32_t slot,segptr;
+    if(ls && reason==1 && w16_ldr_find(&h->loader,base,&slot)) {
+        int task=current_task(h);char command[512];unsigned k=0;uint32_t handle=0;
+        if(task<0)return 0;
+        while(module16[k] && k+1<sizeof(command)){command[k]=module16[k];k++;}
+        if(module16[k])return 0;command[k]=0;
+        if(load_command(h,(unsigned)task,command,0,0,0,1,&handle) || handle<32 || h->dying)return 0;
+    }
     if(w16_ldr_find(&h->loader,base,&slot) || w16_ldr_proc(&h->loader,slot,text,&segptr))return 0;
-    uint32_t sl16=flat_pointer(h,segptr);uint8_t *data16=flat_bytes(h,sl16,0x2c);
+    uint32_t sl16=flat_pointer(h,segptr);uint8_t *data16=flat_bytes(h,sl16,ls?0x10:0x2c);
     if(!data16 || w16_get32(data16)!=w16_get32(data) || w16_get32(data16+4)!=w16_get32(data+4))return 0;
+    if(ls) {
+        if(reason==1) {
+            uint32_t table=flat_pointer(h,w16_get32(data16+8));
+            if(!table)return 0;
+            w16_put32(data+8,table);
+        }
+        return 1;
+    }
     int c=flat_find(h,sl16);
     if(c<0 || !w16_get32(data16+0x10))return 0; /* ThunkConnect16 was not called */
     if(reason==1) {
@@ -645,9 +680,128 @@ static uint32_t thunks(struct w16_host *h,unsigned i,const struct w16_export *e)
     f->eax=(f->eax&0xffff0000u)|(value&0xffffu);f->edx=(f->edx&0xffff0000u)|(value>>16);
     view(&h->tasks[i],f);return 0;
 }
+/* fx-bc-w16c round 3: 32->16 flat thunks. KERNEL32 QT_Thunk and FT_Thunk
+ * (Wine 10.0 krnl386.exe16/thunk.c; Pietrek, DDJ 1996 "Thunking in
+ * Windows 95") run the 16-bit target as a nested call of the task whose
+ * thread holds the Win16 lock: the argument block of the 32-bit stack is
+ * copied to the task's 16-bit stack, a far return to the host's return stub
+ * is pushed, EAX..EDI are loaded and the target runs until it returns.
+ * DS/ES/FS/GS keep the task's selectors (the 32-bit flat selectors are not
+ * Win16 selectors; exported 16-bit functions load their own DS) and BP keeps
+ * the task's value. EAX, ECX and EDX come back; popped is the number of
+ * argument bytes the target removed (RETF n of a Pascal function, 0 for
+ * cdecl), which QT_Thunk and FT_Thunk add to the 32-bit ESP.
+ * FT_Thunk's map: bit n marks the DWORD at offset 2n of the block, a flat
+ * pointer into the block (a structure the thunk code copied there), passed
+ * as SS:offset of its copy on the 16-bit stack. Word granularity follows
+ * Wine's description ("the DWORD starting at ESP+4 + 2*i") and the 16-bit
+ * frame, whose far pointers sit at word offsets. After the call the block
+ * is copied back from the 16-bit stack with the converted slots restored,
+ * so the thunk code reads what the 16-bit target wrote into the structures
+ * (Wine copies back its pre-call copy; its comment says "Copy modified
+ * buffers back"). A pointer outside the block is the named fault
+ * win16-thunk-pointer: Windows dereferences it with SS and the result would
+ * be garbage. */
+uint32_t w16_host_call16(struct w16_host *h,struct w16_call16 *c) {
+    int task=current_task(h);
+    if(!c)return 87;
+    c->popped=0;
+    if(task<0)return 5;
+    if(h->dying)return 6;
+    unsigned i=(unsigned)task;struct w16_task *t=&h->tasks[i];struct w16_host_state *s=&h->state[i];
+    uint32_t bytes=c->bytes&~1u,error=0,originals[32]={0};
+    if(bytes>W16_CALL16_BYTES || (bytes && !c->args))return 87;
+    if(t->depth==W16_CALLBACK_DEPTH)return 8;
+    uint8_t block[W16_CALL16_BYTES];
+    if(bytes) {
+        uint8_t *source=h->ops.probe(h->cookie,c->args,bytes,c->copy_back!=0)?h->memory->pointer(h->memory_cookie,c->args,bytes):0;
+        if(!source)return 487;
+        w16_copy(block,source,bytes);
+    }
+    uint16_t selector=(uint16_t)(c->target>>16),offset=(uint16_t)c->target;
+    if(!selector || !w16_frame_code_ok(selector,offset,lookup,&h->selectors))return fail(h,i,"win16-thunk-target",87);
+    uint32_t base=stack_offset(h,&s->frame);
+    if(base<bytes+4)return fail(h,i,"win16-thunk-stack",487);
+    uint32_t start=base-bytes;
+    for(unsigned n=0;n<32;n++)if(c->map&(1u<<n)) {
+        if(2*n+4>bytes)return fail(h,i,"win16-thunk-pointer",87);
+        uint32_t pointer=w16_get32(block+2*n);originals[n]=pointer;
+        if(!pointer)continue;
+        if(pointer<c->args || pointer-c->args>=bytes)return fail(h,i,"win16-thunk-pointer",87);
+        w16_put32(block+2*n,((uint32_t)s->frame.ss<<16)|((start+(pointer-c->args))&0xffffu));
+    }
+    struct ciuki_w32_win16_args saved=s->frame;
+    uint16_t pins[6];if((error=pin_frame(h,&saved,pins)))return error;
+    s->escaped=0;unsigned depth=t->depth++;
+    s->boundary[depth].ss=s->frame.ss;s->boundary[depth].sp=base;s->boundary[depth].slack=(uint16_t)bytes;
+    if(bytes && !(error=memory(h,s->frame.ss,start,block,bytes,1)))set_sp(h,&s->frame,start);
+    if(!error)error=push(h,&s->frame,h->stubs.selector,2);
+    if(!error)error=push(h,&s->frame,0,2);
+    if(!error) {
+        s->frame.cs=selector;s->frame.eip=offset;
+        s->frame.eax=c->eax;s->frame.ebx=c->ebx;s->frame.ecx=c->ecx;s->frame.edx=c->edx;s->frame.esi=c->esi;s->frame.edi=c->edi;
+        error=drive(h,i,1);
+    }
+    if(!error && !s->escaped) {
+        c->popped=stack_offset(h,&s->frame)-start;
+        c->eax=s->frame.eax;c->ecx=s->frame.ecx;c->edx=s->frame.edx;
+        if(c->copy_back && bytes && !(error=memory(h,saved.ss,start,block,bytes,0))) {
+            for(unsigned n=0;n<32;n++)if(c->map&(1u<<n))w16_put32(block+2*n,originals[n]);
+            uint8_t *target=h->ops.probe(h->cookie,c->args,bytes,1)?h->memory->pointer(h->memory_cookie,c->args,bytes):0;
+            if(target)w16_copy(target,block,bytes);else error=487;
+        }
+    }
+    int escaped=s->escaped;
+    t->depth--;s->boundary[depth].slack=0;if(!escaped)s->frame=saved;view(t,&s->frame);unpin_frame(h,pins);
+    return error?error:escaped?1460u:0;
+}
+/* MapLS/UnMapLS/MapSL (KERNEL32 and KERNEL.357-359; Wine 10.0
+ * krnl386.exe16/selector.c). MapLS gives a 16:16 alias of a flat pointer:
+ * a pointer below 64 KiB is returned as is (Wine: !HIWORD gives LOWORD);
+ * otherwise one 64 KiB writable data selector per base, reference counted
+ * and kept for reuse. Wine aligns the base to 32 KiB; this host bases it on
+ * the pointer's page, because the descriptor SET rule needs the base page
+ * mapped (round-1 amendment), so the alias still reaches at least
+ * 60 KiB past the pointer. The limit is clipped to the selector window.
+ * MapLS needs the Win16 lock (the caller is a task's thread); 0 otherwise. */
+uint32_t w16_host_map_ls(struct w16_host *h,uint32_t linear) {
+    if(!(linear>>16))return linear&0xffffu;
+    if(current_task(h)<0 || h->dying)return 0;
+    uint32_t base=linear&~(W16_PAGE-1u);int spare=-1;
+    for(unsigned n=0;n<W16_MAPLS_MAX;n++) {
+        if(h->maps[n].selector && h->maps[n].base==base) {
+            if(h->maps[n].count==0xffffu)return 0;
+            h->maps[n].count++;return ((uint32_t)h->maps[n].selector<<16)|(linear-base);
+        }
+        if(!h->maps[n].count && (spare<0 || (!h->maps[spare].selector && h->maps[n].selector)))spare=(int)n;
+    }
+    if(spare<0 || base<h->selectors.window_low || base>=h->selectors.window_high || !h->ops.probe(h->cookie,base,1,0))return 0;
+    uint32_t bytes=h->selectors.window_high-base;if(bytes>W16_TILE)bytes=W16_TILE;
+    uint16_t selector;
+    if(w16_sel_alloc(&h->selectors,base,bytes,false,true,0,&selector))return 0;
+    if(h->maps[spare].selector)w16_sel_free(&h->selectors,h->maps[spare].selector);
+    h->maps[spare].base=base;h->maps[spare].selector=selector;h->maps[spare].count=1;
+    return ((uint32_t)selector<<16)|(linear-base);
+}
+void w16_host_unmap_ls(struct w16_host *h,uint32_t segptr) {
+    uint16_t selector=(uint16_t)(segptr>>16);
+    if(!selector || current_task(h)<0)return;
+    for(unsigned n=0;n<W16_MAPLS_MAX;n++)if(h->maps[n].selector==selector){if(h->maps[n].count)h->maps[n].count--;return;}
+}
+/* MapSL: the selector base plus the offset (Wine), NULL for an invalid
+ * selector; a selector of 0 gives the offset itself, as Wine's base 0. */
+uint32_t w16_host_map_sl(struct w16_host *h,uint32_t segptr) {
+    return segptr>>16?flat_pointer(h,segptr):segptr;
+}
+static uint32_t load_command(struct w16_host *h,unsigned i,char *command,uint32_t parameters,int execute,int dos_exec,uint16_t show,uint32_t *result);
 static uint32_t load(struct w16_host *h,unsigned i,uint32_t name,uint32_t parameters,int execute,int dos_exec,uint16_t show,uint32_t *result) {
-    char command[512],path[W16_MODULE_PATH],resolved[W16_MODULE_PATH],tail[128]={0};
+    char command[512];
     uint32_t error=guest_string(h,name,command,sizeof(command));if(error)return error;
+    return load_command(h,i,command,parameters,execute,dos_exec,show,result);
+}
+/* The command buffer holds 512 bytes; it is reused for a PE command line. */
+static uint32_t load_command(struct w16_host *h,unsigned i,char *command,uint32_t parameters,int execute,int dos_exec,uint16_t show,uint32_t *result) {
+    char path[W16_MODULE_PATH],resolved[W16_MODULE_PATH],tail[128]={0};uint32_t error;
     unsigned n=0,start=command[0]=='"',at=start;
     while(command[at] && (start?command[at]!='"':command[at]!=' ' && command[at]!='\t')) {
         if(n+1==sizeof(path))return 87;path[n++]=command[at++];
@@ -1187,6 +1341,20 @@ static uint32_t drive(struct w16_host *h,unsigned i,int callback) {
             uint32_t tick=clock?((uint32_t (W32API *)(void))clock)()/55u:0;
             for(unsigned n=0;n<4;n++)bios[0x46c+n]=(uint8_t)(tick>>(8*n));
         }
+        /* fx-bc-w16c round 3: a data segment register of a suspended frame
+         * (saved across a nested call: callback, DLL entry/WEP, thunk) may
+         * hold a selector freed meanwhile, e.g. a Win386 DLL supervisor's
+         * flat selectors released by its WEP while the caller's GS still
+         * names one. The CPU keeps such a register's cached descriptor until
+         * it is reloaded; this host reloads every register at each RUN entry,
+         * so the register becomes null, as DPMI 0001h nulls the registers of
+         * the current frame. CS and SS stay checked (named fault). */
+        uint16_t *data_registers[4]={&s->frame.ds,&s->frame.es,&s->frame.fs,&s->frame.gs};
+        for(unsigned n=0;n<4;n++) {
+            uint16_t sel=*data_registers[n];
+            if((sel&7u)==7u && W16_SEL_INDEX(sel)<h->selectors.capacity &&
+               h->selectors.entries[W16_SEL_INDEX(sel)].kind==W16_SEL_FREE)*data_registers[n]=0;
+        }
         uint16_t selectors[6]={s->frame.cs,s->frame.ss,s->frame.ds,s->frame.es,s->frame.fs,s->frame.gs};
         uint16_t event_pins[6]={0};
         unsigned pinned=0;uint32_t error=0;
@@ -1202,7 +1370,8 @@ static uint32_t drive(struct w16_host *h,unsigned i,int callback) {
                     if(escapes_current(h,i)) {
                         s->escaped=1;done=1;
                     }
-                    if(done && !s->escaped && (s->frame.ss!=s->boundary[depth].ss || sp!=s->boundary[depth].sp))
+                    if(done && !s->escaped && (s->frame.ss!=s->boundary[depth].ss || sp>s->boundary[depth].sp ||
+                                               sp+s->boundary[depth].slack<s->boundary[depth].sp))
                         error=fail(h,i,W16_REFUSAL_STACK_IMBALANCE,87);
                 }
                 if(done && !error)error=UINT32_MAX;

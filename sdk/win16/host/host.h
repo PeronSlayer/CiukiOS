@@ -7,6 +7,8 @@
 #include "winmem.h"
 #define W16_HOST_EXPORTS 1024u
 #define W16_FLAT_THUNKS 8u
+#define W16_MAPLS_MAX 64u
+#define W16_CALL16_BYTES 128u
 struct w16_host;
 struct w16_host_ops {
     uint32_t (*tid)(void *);
@@ -54,7 +56,9 @@ struct w16_host_state {
     uint8_t ready, running, waiting, exiting;
     uint8_t escaped;
     uint16_t library_uses[W16_MODULES_MAX];
-    struct {uint16_t ss; uint32_t sp;} boundary[W16_CALLBACK_DEPTH];
+    /* slack: bytes below sp the nested call may leave on return (a 32->16
+     * flat-thunk callee pops only the arguments it declares, Wine QT_Thunk). */
+    struct {uint16_t ss, slack; uint32_t sp;} boundary[W16_CALLBACK_DEPTH];
 };
 struct w16_host {
     struct w16_host_ops ops;
@@ -100,7 +104,28 @@ struct w16_host {
     /* fx-bc-w16c round 2: flat-thunk connections (ThunkConnect16 SL01 data
      * of a 16-bit DLL, the paired 32-bit DLL and its target table). */
     struct {uint32_t sl16,targets,module32;char dll16[W16_MODULE_NAME],dll32[128];uint8_t used,loading;} flat[W16_FLAT_THUNKS];
+    /* fx-bc-w16c round 3: MapLS aliases (Wine selector.c: one 64 KiB data
+     * selector per base, reference counted, kept for reuse until the host
+     * ends). */
+    struct {uint32_t base;uint16_t selector,count;} maps[W16_MAPLS_MAX];
 };
+/* fx-bc-w16c round 3: a 32->16 flat-thunk call (KERNEL32 QT_Thunk and
+ * FT_Thunk, Wine 10.0 krnl386.exe16/thunk.c). args is the linear address of
+ * the argument block on the 32-bit stack (bytes long, at most
+ * W16_CALL16_BYTES); bit n of map marks the DWORD at args+2n as a flat
+ * pointer into the block (FT_Thunk), passed as a 16:16 pointer to its copy
+ * on the 16-bit stack. eax..edi are loaded for the callee; eax, ecx, edx
+ * and popped (argument bytes the callee removed) come back. copy_back
+ * returns the block from the 16-bit stack after the call (FT_Thunk). */
+struct w16_call16 {
+    uint32_t target, args, bytes, map;
+    uint32_t eax, ebx, ecx, edx, esi, edi;
+    uint32_t popped, copy_back;
+};
+uint32_t w16_host_call16(struct w16_host *, struct w16_call16 *);
+uint32_t w16_host_map_ls(struct w16_host *, uint32_t);
+void w16_host_unmap_ls(struct w16_host *, uint32_t);
+uint32_t w16_host_map_sl(struct w16_host *, uint32_t);
 uint32_t w16_host_init(struct w16_host *, const struct w16_host_ops *, void *,
     const struct w16_memory_ops *, void *, const struct w16_ldt_ops *, void *,
     const struct w16_run_ops *, void *, w16_open_fn, void *);

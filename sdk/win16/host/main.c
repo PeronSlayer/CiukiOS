@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include "host.h"
 #include <w32/shell.h>
+#include <w32/win16_thunk.h>
 #include <w32/user_surface.h>
 #include <ciuki/w32_transport.h>
 #include <ciuki/w32_diagnostics.h>
@@ -156,13 +157,24 @@ static uint32_t call_sl(void *p,uint32_t target,uint32_t frame,uint32_t *edx,uin
     (void)p;uint32_t registers[2];uint32_t eax=w16_call_sl(target,frame,registers);
     *edx=registers[0];*ecx=registers[1];return eax;
 }
-/* KERNEL32 ThunkConnect32 reaches the Win16 runtime of this process through
- * the provider it registers (kernel32 thunk.c); other Win32 processes have
- * no Win16 runtime in their address space and fail the connection. */
+/* KERNEL32 ThunkConnect32, QT_Thunk/FT_Thunk and MapLS/UnMapLS/MapSL reach
+ * the Win16 runtime of this process through the provider table it
+ * registers (w32/win16_thunk.h); other Win32 processes have no Win16
+ * runtime in their address space and fail those calls. */
 static UINT W32API connect32(void *data,const char *name,const char *module16,const char *module32,HANDLE module,DWORD reason) {
     return active?w16_host_thunk_connect32(&active->host,(uint32_t)(uintptr_t)data,(uint32_t)(uintptr_t)name,module16,module32,
         (uint32_t)(uintptr_t)module,reason):0;
 }
+static uint32_t W32API call16(struct ciuki_win16_call *c) {
+    if(!active || !c)return 87;
+    struct w16_call16 call={c->target,c->args,c->bytes,c->map,c->eax,c->ebx,c->ecx,c->edx,c->esi,c->edi,0,c->copy_back};
+    uint32_t error=w16_host_call16(&active->host,&call);
+    c->eax=call.eax;c->ecx=call.ecx;c->edx=call.edx;c->popped=call.popped;return error;
+}
+static uint32_t W32API map_ls(uint32_t linear){return active?w16_host_map_ls(&active->host,linear):0;}
+static void W32API unmap_ls(uint32_t segptr){if(active)w16_host_unmap_ls(&active->host,segptr);}
+static uint32_t W32API map_sl(uint32_t segptr){return active?w16_host_map_sl(&active->host,segptr):0;}
+static const struct ciuki_win16_thunk_provider thunk_provider={sizeof(thunk_provider),connect32,call16,map_ls,unmap_ls,map_sl};
 static int same(const char *a,const char *b){while(*a && w16_upper(*a)==w16_upper(*b)){a++;b++;}return !*a && !*b;}
 DWORD W32API SearchPathA(const char *,const char *,const char *,DWORD,char *,char **);
 DWORD W32API GetSystemDirectoryA(char *,DWORD);
@@ -344,7 +356,7 @@ void W32API entry(void) {
     if(error){fault(n,0,"win16-host-authority-or-initialization");ExitProcess(error);}
     active=n;
     uintptr_t provider=resolve(n,"kernel32.dll","CiukiSetWin16ThunkProvider");
-    if(provider)((void (W32API *)(void *))provider)((void *)connect32);
+    if(provider)((void (W32API *)(const struct ciuki_win16_thunk_provider *))provider)(&thunk_provider);
     uintptr_t hook=resolve(n,"user32.dll","CiukiUserSetWaitHooks");
     if(!hook || !w16ui_bind_controls(&n->host.ui))ExitProcess(127);
     ((void (W32API *)(const struct u32_wait_hooks *))hook)(&hooks);

@@ -60,3 +60,11 @@ ThunkConnect32 through the provider `main.c` registers) load the paired
 32-bit DLL into this process and call it natively (`call32`, `w16_call_sl`,
 i686 only). Fixtures: `test_apps.py` `test_generic_thunks`,
 `test_flat_thunks`; see `docs/validation/fx-bc-w16c.md`.
+
+fx-bc-w16c round 3: 32->16 flat thunks. `w16_host_call16` runs a 16-bit
+target as a nested call of the task holding the Win16 lock (KERNEL32
+QT_Thunk/FT_Thunk through the provider table of `w32/win16_thunk.h`);
+`w16_host_map_ls`/`unmap_ls`/`map_sl` serve MapLS/UnMapLS/MapSL;
+ThunkConnect32 accepts LS01. Watcom Win386 DLLs (w386dll.ext) load and run;
+data segment registers of suspended frames that name a freed selector become
+null at RUN entry. Fixtures: `test_flat_thunks` (LS part), `test_win386_dll`.

@@ -135,6 +135,43 @@ class Apps(unittest.TestCase):
                         self.assertIn('APP16_MESSAGEBOX Program Information: Command string was "woof386"',text)
                 finally:shutil.rmtree(disk)
 
+    def test_win386_dll(self):
+        """fx-bc-w16c round 3: a Watcom Win386 DLL (Open Watcom 1.9's
+        samples/dll: DLL32.DLL bound to the w386dll.ext supervisor) loaded by
+        the sample's 16-bit GEN16.EXE on the production host. The
+        supervisor's LibMain reads its own module file and runs the 32-bit
+        WinMain (DefineDLLEntry), Win386LibEntry dispatches Lib1..Lib3 by the
+        index in the last argument (WORD/DWORD/far pointer conversions), the
+        supervisor's WEP runs the 32-bit WEP and frees its flat selectors,
+        and the caller continues past FreeLibrary although its suspended GS
+        named one of them."""
+        tools16,tools386=app_fixtures.watcom(),app_fixtures.watcom386()
+        self.assertIsNotNone(tools16,'pinned Open Watcom installer required')
+        self.assertIsNotNone(tools386,'pinned Open Watcom installer required')
+        files=app_fixtures.build_win386_dll(tools16,tools386)
+        setup_media()
+        binary=production_binary()
+        log=OUT/'gen16.log'
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=300,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(files['gen16']),CIUKI_APP16_COMMAND='',
+                    CIUKI_APP16_LIBDIR=str(files['gen16'].parent)))
+        text=log.read_text()
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('status=0 exit=0 faults=0',text)
+        self.assertNotIn('undefined dynalink',text)
+        boxes=[b for b in re.findall(r'^APP16_MESSAGEBOX (.+)$',text,re.M) if not b.startswith(('DLL16: DLL16 Started','DLL32: DLL32 Started'))]
+        self.assertEqual(boxes,['DLL16: Lib1: a=1, b=11110000, c=1100, d=10, e=22222222','Gen16: RC = 33333333',
+            'DLL16: Lib2: a=1, b=11110000, c=1100, d=10, e=22222222','Gen16: RC (cdecl) = 33333333',
+            'DLL32: Lib1: w1=666, w2=77777111, w3=6969','Gen16: RC1 = 77777777',
+            'DLL32: Lib2: w1=12345678, w2=8888','Gen16: RC2 = 12345679',
+            'DLL32: Lib3: string ==>A Test String<==','DLL32: Lib3: a=1, b=2, c=3','DLL32: Lib3: d1=abcddcba, d2=12344321',
+            'Gen16: RC3 = be021fdb',boxes[-1]])
+        self.assertRegex(boxes[-1],r'^Gen16: RC WEP = [0-9a-f]*0001$')  # WEP returns AX=1
+        self.assertIn('APP16_MESSAGEBOX DLL32: DLL32 Started, SS=',text)
+        disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)
+
     def test_generic_thunks(self):
         """fx-bc-w16c round 2: Windows 95 generic thunks (KERNEL.513-518). A
         Win16 program finds them with GetProcAddress (by name and ordinal),
@@ -168,7 +205,7 @@ class Apps(unittest.TestCase):
         disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)
 
     def test_flat_thunks(self):
-        """fx-bc-w16c round 2: Windows 95 flat thunks, 16->32. A 16-bit DLL in
+        """fx-bc-w16c rounds 2 and 3: Windows 95 flat thunks, 16->32 and 32->16. A 16-bit DLL in
         the thunk compiler's form (expected version 4.0, DllEntryPoint ->
         ThunkConnect16, entries jumping to C16ThkSL01) is loaded by a Win16
         program; the first thunk call loads the paired 32-bit DLL, whose
@@ -189,13 +226,15 @@ class Apps(unittest.TestCase):
                     CIUKI_APP16_LIBDIR=str(dll.parent)))
         text=log.read_text()
         self.assertEqual(r.returncode,0,text[-5000:])
-        self.assertIn('status=0 exit=15 faults=0',text)
+        self.assertIn('status=0 exit=31 faults=0',text)
         calls=re.findall(r'^([A-Z0-9]+\.\d+) ',text,re.M)
-        self.assertEqual(calls.count('KERNEL.651'),2)  # attach and detach
-        self.assertEqual(calls.count('KERNEL.631'),3)
+        self.assertEqual(calls.count('KERNEL.651'),4)  # SL01 and LS01, attach and detach
+        self.assertEqual(calls.count('KERNEL.631'),4)
         thunk=re.findall(r'^APP16_THUNK32 (.+)$',text,re.M)
+        # Round 3: ThkLs's 32-bit body connects LS01 and calls the five
+        # 16-bit targets back (QT, MapLS, FT structure, cdecl, registers).
         self.assertEqual(thunk,['load THUNK32.DLL 0 0','connect 1 data=set','sl ThkAdd 5 10000 return=far',
-            'sl ThkNeg 7','sl ThkAdd 65535 1 return=far','free 0'])
+            'sl ThkNeg 7','sl ThkAdd 65535 1 return=far','ls connect 1 table=set mask=ff','free 0'])
         disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)
         # Without ThunkConnect32 each call returns the API database's error
         # value and pops its argument bytes (the program continues, exit 1).

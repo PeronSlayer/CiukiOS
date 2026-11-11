@@ -315,3 +315,183 @@ ToAscii and GetKeyNameText.
 - Win386 DLLs (`w386dll.ext`), the original Windows 3.x SETUP.EXE path with
   redistributable LZ media, and the remaining DDE/clipboard/drop/metafile
   ownership schemas: not started in this round.
+
+## Round 3 (2026-11-11, from 16:30; base `12f1e1f29`)
+
+### Lead decision recorded
+
+**Universal Thunks** (`UTRegister`/`UTUnRegister`) behave as on Windows NT
+for ordinary Win32 processes: CiukiOS Win32 processes do not share the Win16
+address space, so `UTRegister` returns FALSE with ERROR_CALL_NOT_IMPLEMENTED
+(120, the error Microsoft documents for functions a platform does not
+implement) and `UTUnRegister` does nothing. Inside `win16host.exe` they would
+work only if the flat-thunk machinery made that cheap; it does not: Wine's
+`utthunk.c` needs a native code stub per registration (`UTGlue32`) and a
+16-bit callable entry that reaches the 32-bit callback (`UTGlue16`), neither
+of which the QT/FT path provides. They are therefore refused there too, to be
+revisited only if a real program needs them. Contract amendment "fx-bc-w16c
+round 3 amendments".
+
+### 32->16 flat thunks (LS)
+
+Sources: Wine 10.0 `dlls/krnl386.exe16/thunk.c` (`ThunkConnect32` LS01
+branch, `_write_qtthunk`, `_write_ftprolog`, `__regs_QT_Thunk`,
+`__regs_FT_Prolog`, `__regs_FT_Thunk`, `FT_Exit0..56`, data layouts
+`ThunkDataLS16`/`ThunkDataLS32`), Wine 10.0 `dlls/krnl386.exe16/selector.c`
+(`MapLS`, `UnMapLS`, `MapSL`, `MapSLFix`, `UnMapSLFixArray`, `SMapLS`,
+`SUnMapLS`, `SMapLS_IP_EBP_n`, `SUnMapLS_IP_EBP_n`), Wine 10.0
+`dlls/kernel32/kernel32.spec` (the export set), Pietrek,
+[DDJ 1996 "Thunking in Windows 95"](https://jacobfilipp.com/DrDobbs/articles/DDJ/1996/9614/9614c/9614c.htm)
+and [Q154093](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/154/093.HTM).
+Decisions:
+
+- **ThunkConnect32 LS01.** The host checks the 16-bit thunk data (magic,
+  checksum, Wine `_loadthunk`), loads the 16-bit DLL for the calling task
+  when it is not loaded (Wine `LoadLibrary16`), and stores
+  `ThunkDataLS32.targetTable` (08h) = MapSL of `ThunkDataLS16.targetTable`.
+  KERNEL32 then writes the relay stubs at `offsetQTThunk` (1Ch) and
+  `offsetFTProlog` (20h) byte for byte as Wine (`xor ecx,ecx; mov cl,[ebp-4];
+  mov edx,[4*ecx+table]; mov eax,QT_Thunk; jmp eax` and `movzx edx,cl;
+  mov edx,[4*edx+table]; push FT_Prolog; ret`). Detach writes nothing.
+- **QT_Thunk** (EDX = 16:16 target): the argument block is the EBP-ESP range
+  at most 64 bytes (Wine copies the whole range because programs do not
+  always reserve the 64-byte scratch area). **FT_Thunk**: target at EBP-52,
+  conversion map at EBP-20, block EBP-ESP-64 bytes (at most 128). Both
+  return EAX, ECX, EDX from the 16-bit target, keep EBX, ESI, EDI, EBP, and
+  remove from the 32-bit stack the bytes the target popped (RETF n).
+  **FT_Prolog** builds Wine's frame (saved EBX/ESI/EDI/ECX at EBP-4..-16, map
+  0 at EBP-20, EAX at EBP-48, EDX at EBP-52, ESP = EBP-64); **FT_ExitN**
+  moves EBX to EAX, restores EBX/ESI/EDI, `leave`, `ret N`.
+- **The 16-bit call** (`w16_host_call16`) runs on the task whose thread holds
+  the Win16 lock (the thread a 16->32 thunk body runs on); a thread without
+  it (or a process without the runtime) is refused without a call, as the
+  32-bit side cannot enter Win16 there. The block is copied to the task's
+  16-bit stack, a far return to the host stub is pushed, EAX..EDI are
+  loaded; DS/ES/FS/GS and BP keep the task's values (the flat 32-bit
+  selectors are not Win16 selectors; exported 16-bit functions load their own
+  DS). The boundary allows the target to leave its arguments on the stack
+  (cdecl), so the balance check accepts `sp` in `[base-bytes, base]` for
+  this call only.
+- **FT pointer conversion.** Bit n of the map selects the DWORD at word
+  offset 2n of the block (Wine's description "the DWORD starting at
+  ESP+4 + 2*i" and the word-packed 16-bit frame; Wine's code indexes
+  DWORDs, which cannot address a far pointer after a WORD argument). The
+  pointer must point into the block (a structure the thunk code copied
+  there) and becomes SS:offset of its copy; NULL stays NULL; anything else is
+  the named fault `win16-thunk-pointer`. After the call the block is copied
+  back from the 16-bit stack with the converted slots restored, so the thunk
+  code reads what the target wrote into the structures. Wine copies back its
+  own pre-call copy (contrary to its comment "Copy modified buffers back");
+  CiukiOS follows the comment.
+- **MapLS/UnMapLS/MapSL.** As Wine: a pointer below 64 KiB maps to itself;
+  otherwise one 64 KiB writable data selector per base, reference counted and
+  kept for reuse. Wine aligns the base to 32 KiB; CiukiOS bases it on the
+  pointer's page because the descriptor SET rule needs the base page mapped
+  (round 1), and clips the limit to the selector window, so at least 60 KiB
+  past the pointer stay reachable. MapLS needs the Win16 lock. MapSL is the
+  selector base plus offset (NULL for an invalid selector); MapSLFix is MapSL
+  (selectors of this host never move while referenced); UnMapSLFixArray
+  keeps EAX and pops 8 bytes. The SMapLS forms are Wine's assembly.
+- **Provider record.** Round 2's single connect pointer becomes
+  `struct ciuki_win16_thunk_provider` (`sdk/win32/include/w32/win16_thunk.h`:
+  size, connect, call16, map_ls, unmap_ls, map_sl), registered by
+  `win16host.exe`; ABI rows in `tests/host/win32/kernel32_thunk_test.c`.
+
+### Win386 DLLs (w386dll.ext)
+
+Source: Open Watcom 1.9 `samples/dll` (dll32.c, gen16.c, dll16.c, makefile)
+from the pinned installer, supervisor source `bld/win386/asm/windll.asm`
+(LibEntry, WEP, `DLL&num` entries) and `bld/win386/c/libmain.c`, and the
+32-bit runtime `bld/clib/startup/a/cstrtw32.asm` (`__WEP`), all from the
+pinned `open_watcom_1.9.0-src.tar.bz2`. The sample runs unchanged except one
+line: OW 1.9's `_win386.h` prototypes `WEP` while `#define int short` and an
+empty `__far` are active (a near short function), so the sample's
+`int FAR PASCAL WEP( int )` no longer compiles; the runtime's `__WEP` calls
+WEP as a far function (`push eax; push cs; call WEP`), so the builder renames
+the header prototype and defines `short FAR PASCAL WEP( short )`.
+
+Defects found by running it:
+
+1. **The supervisor reads its own module file.** `LibMain` →
+   `Init32BitTask` opens the path GetModuleFileName returns and reads the
+   bound REX image. The host fixture's DLL search returned the bytes only;
+   the module file is now also on the fixture disk at that path (a harness
+   defect, not a host one: the image's Win16 DLLs are files).
+2. **A freed selector in a suspended frame (class).** The supervisor's WEP
+   (called by FreeLibrary) frees its flat selectors with DPMI 0001h while
+   the caller's GS, saved across the nested WEP call, still names one; at
+   the next RUN entry the host refused it (`win16-stale-frame-selector`).
+   On the CPU the register keeps its cached descriptor until it is
+   reloaded; this host reloads every register at each RUN entry, so a data
+   segment register (DS/ES/FS/GS) naming a freed LDT selector now becomes
+   null there, extending the round-1 DPMI 0001h rule to every suspended
+   frame (callbacks, DLL entry/WEP, thunks). CS and SS keep the named fault.
+
+### Tests (round 3)
+
+- `tests.host.win32.test_kernel32.Kernel32Files.test_fx_bc_w16c_i386_flat_thunk_entries`
+  (new): the kernel32 thunk test built with `clang -m32` (Linux i386,
+  ASan/UBSan, leak detection on) runs QT_Thunk, FT_Prolog + FT_Thunk +
+  FT_Exit12, SMapLS/SUnMapLS, the `_IP_EBP_n` forms and UnMapSLFixArray as
+  real i386 code against a provider model, and checks the LS01 relay stubs
+  point at QT_Thunk/FT_Prolog. Cannot build on the old code (no
+  `win16_thunk.h`, no entry points).
+- `test_kernel32.Kernel32Files.test_fx_bc_w16c_thunk_connect32` (extended):
+  LS01 stubs, MapLS/MapSL without and with a runtime, UTRegister refusal,
+  provider ABI rows.
+- `tests.host.win16.test_apps.Apps.test_flat_thunks` (extended, exit 31):
+  `thkdll16.asm` gains `THK_THUNKDATA16LS` (LS01) and five 16-bit targets;
+  the 32-bit body of the new SL target `ThkLs` connects LS01 and calls them
+  back through `w16_host_call16`: Pascal DWORD result and pop count, a MapLS
+  alias written by `rep stosb` with reference counting, an FT structure
+  pointer with copy-back, a cdecl target (popped 0), registers in and out,
+  and the refusals (oversized block, unloadable 16-bit DLL). Fails on the
+  old code (no `w16_host_call16`; LS01 refused).
+- `tests.host.win16.test_apps.Apps.test_win386_dll` (new): Open Watcom's
+  DLL sample on the production host, every MessageBox result checked
+  (RC1 77777777, RC2 12345679, RC3 be021fdb, WEP 1). On the old host code it
+  fails with `win16-stale-frame-selector` after FreeLibrary (checked by
+  disabling the new frame rule).
+
+### Not done in round 3 (handover)
+
+Stopped at a clean item boundary (items 1 and 2 complete) to keep context for
+the verification; items 3 and 4 are not started in code. Findings for the
+next round:
+
+- **Original Windows 3.x installer path.** The Microsoft Setup Toolkit form
+  is a small `SETUP.EXE` bootstrapper that reads `SETUP.LST` (`[Params]`
+  WndTitle/TmpDirName/CmdLine, `[Files]` `src_ = dst` pairs), creates a
+  temporary directory on the temp drive, expands the listed files with LZ
+  (including `VER.DL_` for the setup engine's own use), runs the engine with
+  WinExec and waits for it (GetModuleUsage polling with Yield), then deletes
+  the files and the directory. What is missing on this host:
+  1. KERNEL.92 `GetTempDrive` (Wine 10.0 `krnl386.exe16/file.c`: AL = drive
+     letter of GetTempPath, AH = ':', DX = 1) and KERNEL.97
+     `GetTempFileName` (drive 0 = current drive, TF_FORCEDRIVE 80h, prefix
+     gets a leading '~', then GetTempFileNameA) are not exported.
+  2. The host fixture harness has no second task: `ops.worker` is NULL and
+     `wait`/`wake` are no-ops, so a WinExec'd child never runs and a
+     bootstrapper's wait loop cannot be tested. A harness worker (one thread
+     per task with its own USER-model thread id, futex-style wait/wake on the
+     host token) is needed first.
+  3. The harness DOS backend implements only 3Ch/3Dh/3Eh/3Fh/40h/42h; a
+     bootstrapper needs 39h/3Ah/41h (and 36h free space).
+  4. **VER.DLL and the other redistributable system modules.** Windows 98
+     has `SYSTEM\VER.DLL` (and COMMDLG, LZEXPAND, TOOLHELP, DDEML, SHELL)
+     as files with 4.x versions, so VerFindFile/VerInstallFile of a 3.1
+     copy answer VIF_SRCOLD; CiukiOS provides these modules as builtins with
+     no file, so a setup sees "not installed" and copies the old file into
+     SYSTEM. Loading is unaffected (builtins win by module name), but
+     GetFileVersionInfo on the file then reports 3.1. The fix needs the
+     Windows 98 file versions of each builtin module from a primary source
+     (not invented) and a decision on whether the image carries
+     version-resource stubs or VER answers for builtins.
+  Freely redistributable original media were not found locally; the
+  candidates (Win32s 1.30c, Video for Windows 1.1e runtime, both MS Setup
+  Toolkit installers) need a pinned download and hash before use.
+- **DDE, clipboard, drop and metafile ownership schemas.** `sdk/win16/ui/dde.c`
+  converts only INITIATE/ACK/TERMINATE/EXECUTE (named refusal
+  `win16-dde-data-protocol-unimplemented` for DATA, POKE, ADVISE, REQUEST,
+  UNADVISE); 16-bit clipboard handle transfer, HDROP and GDI metafiles have
+  no adapters yet (fx-bc-w16ui "Still unclosed").
