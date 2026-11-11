@@ -1188,6 +1188,86 @@
         "installer.engine"
       ],
       "probe": "win32-tomb-raider4-demo"
+    },
+    {
+      "id": "play-11",
+      "title": "Private sustained-play workload play-11",
+      "version": null,
+      "year": null,
+      "publisher": null,
+      "corpus": "owner-local-retail",
+      "gate": "owner-local",
+      "source": {
+        "item_url": null,
+        "metadata_url": null,
+        "url": null,
+        "file": null,
+        "size": null,
+        "sha1": null,
+        "sha256": null,
+        "path_pattern": "legacy/local/win32-play/play-11/*",
+        "digest_basis": "fx-bc-q3gate: the lead's reference-installed tree of the private plan record play-11; its payload identity (CIUKI-ID.TXT) must equal the record's payload_sha256. Title, media and edition stay in the private plan."
+      },
+      "licence": {
+        "class": "owner-local",
+        "distribution_verified": false,
+        "text_path": null,
+        "text_sha256": null,
+        "note": "Owner-local private workload; never redistributed, never in the image, the repository or a release."
+      },
+      "installer": {
+        "engine": null,
+        "entry_point": null,
+        "arguments": null,
+        "parameters_source": null,
+        "method": "interactive-defaults",
+        "operator_script": "tests/win32/operators/play-11.json"
+      },
+      "installed_files": {
+        "status": "unknown",
+        "entries": [],
+        "reason": "The titles tier plays the mastered reference-installed tree; the installer path is the acceptance case's."
+      },
+      "disc": {
+        "requirement": "none",
+        "status": "provisional",
+        "note": "No disc at play time."
+      },
+      "scene": {
+        "id": "default-play",
+        "description": "Private scene of play record play-11 (generic win32-play observer).",
+        "launch": "Command launch of the private observer image path",
+        "executable": null,
+        "arguments": null,
+        "play_seconds": 180,
+        "start_deadline_seconds": 120,
+        "case_timeout_seconds": 600,
+        "focus_round_trips": 0,
+        "screen_checks": [],
+        "measure": [
+          "game_fps_average",
+          "game_fps_median",
+          "game_fps_p05",
+          "frame_time_p95_ms",
+          "audio_underruns",
+          "non_silent_pcm_frames",
+          "input_latency_ms",
+          "input_latency_game_frames",
+          "peak_commit_bytes",
+          "shims",
+          "game_progress",
+          "resource_ledgers"
+        ],
+        "qualification": "private: script, screens, checkpoints, edition and observer come from the play record (QEMU reference run)"
+      },
+      "unknowns": [
+        "source.file",
+        "source.size",
+        "source.sha1",
+        "source.sha256",
+        "installed_files.entries"
+      ],
+      "probe": "win32-play"
     }
   ]
 }

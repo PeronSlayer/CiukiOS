@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -265,6 +266,158 @@ class PlayTests(unittest.TestCase):
         result['image']['sha256'] = 'e'*64; path.write_text(json.dumps(result))
         with self.assertRaisesRegex(ValueError, 'LAN image mismatch'):
             play.evaluate(self.record, parser, host, self.resolver(), self.root)
+
+    # --- fx-bc-q3gate -------------------------------------------------------
+    def intro_excused(self):
+        self.record['paths'] = sorted(play.PATHS - {'intro'})
+        self.record['not_applicable'] = [{'path': 'intro', 'reason': 'Intro cinematics are decoded inside the title renderer.'}]
+
+    def without_intro(self, rows):
+        rows[:] = [r for r in rows if not (r.get('case') == 'path' and r['kind'] == 'intro')]
+
+    def test_intro_not_applicable_is_explicit_reasoned_and_per_record(self):
+        parser = self.parser(mutate=self.without_intro)
+        self.assertEqual(self.verdict(parser)['outcome'], 'not_run')   # a declared path stays missing
+        self.intro_excused()
+        other = copy.deepcopy(self.record); other.update(id='play-02', not_applicable=[])
+        other['paths'] = sorted(play.PATHS)
+        play.validate({'schema_version': 1, 'records': [self.record, other]})
+        result = self.verdict(parser)
+        self.assertEqual(result['outcome'], 'pass', result)
+        self.assertEqual(set(result['not_applicable']), {'intro'})
+        # An observed intro failure still fails an excused path.
+        def failed_intro(rows):
+            for r in rows:
+                if r.get('case') == 'path' and r['kind'] == 'intro':
+                    r['status'] = 'FAIL'
+        self.assertEqual(self.verdict(self.parser(mutate=failed_intro))['outcome'], 'fail')
+        for change in (lambda r: r.pop('not_applicable'),                                 # undeclared absence
+                       lambda r: r['paths'].append('intro'),                              # both declared and excused
+                       lambda r: r['not_applicable'][0].update(reason='n/a'),             # unreasoned
+                       lambda r: r['not_applicable'][0].update(path='audio'),             # only the intro path
+                       lambda r: r['not_applicable'].append(dict(r['not_applicable'][0]))):
+            bad = copy.deepcopy(self.record); change(bad)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                play.validate({'schema_version': 1, 'records': [bad, other]})
+        # Excused paths never cover the plan's category union.
+        with self.assertRaisesRegex(ValueError, 'must cover'):
+            play.validate({'schema_version': 1, 'records': [self.record]})
+        self.assertNotIn('intro=', play.observer_parameters({**self.record, 'observer': self.observer()}))
+        self.assertEqual(int(next(l for l in play.observer_parameters({**self.record, 'observer': self.observer()}).split('\r\n')
+                                  if l.startswith('paths='))[6:]) & (1 << play.PATH_ORDER.index('intro')), 0)
+
+    def observer(self):
+        return {'exe': 'D:\\GAME\\GAME.EXE', 'renderer': 'gl', 'play_ms': 180000, 'progress_address': 0x00401000,
+                'progress_start': 1, 'checkpoint': 'scene-start', 'inputs': [{'id': 1, 'message': 0x100, 'key': 13}]}
+
+    def test_provider_store_must_be_the_one_the_identified_image_carries(self):
+        store = self.providers / 'builtin-store.json'
+        store.write_text(json.dumps({'dlls': [{'name': 'provider.dll', 'path': 'provider.dll',
+            'sha256': hashlib.sha256((self.providers / 'provider.dll').read_bytes()).hexdigest()}]}))
+        self.assertEqual(self.verdict()['provider_binding']['status'], 'unverified')
+        manifest = self.root / play.BUILD_MANIFEST; manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({'image_sha256': IMAGE, 'win32': {'manifest_sha256': 'e' * 64}}))
+        result = self.verdict()
+        self.assertEqual(result['outcome'], 'fail')
+        self.assertIn('provider_store_image_mismatch', result['failures'])
+        manifest.write_text(json.dumps({'image_sha256': IMAGE, 'win32': {'manifest_sha256': hashlib.sha256(store.read_bytes()).hexdigest()}}))
+        result = self.verdict()
+        self.assertEqual((result['outcome'], result['provider_binding']['status']), ('pass', 'match'))
+        manifest.write_text(json.dumps({'image_sha256': 'c' * 64, 'win32': {'manifest_sha256': 'e' * 64}}))
+        self.assertEqual(self.verdict()['provider_binding']['status'], 'unverified')
+
+    def run_result(self, payload=PAYLOAD):
+        self.record['probe'] = 'win32-play'; self.record['id'] = 'play-11'
+        folder = self.root / play.PRIVATE; folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'workloads.json').write_text(json.dumps({'schema_version': 1, 'records': [self.record]}))
+        parser = self.parser()
+        serial = b''.join(wire(r, i, 'win32-play') for i, r in enumerate(parser.records, 1))
+        for kind, rows in parser.kernel.items():
+            for row in rows:
+                serial += ('[win32] ' + kind + ' ' + ' '.join(k+'='+v for k,v in row.items() if k != 'kind') + '\n').encode()
+        run = self.root / 'build/test-runs/f5-play/1234abcd'; run.mkdir(parents=True)
+        (run / 'serial.log').write_bytes(serial)
+        result = {'run_id': '1234abcd', 'suite': 'f5-play', 'case': 'win32-play-11-qemu-t23', 'probe': 'win32-play',
+                  'selector': 'f5:win32-play run=1234abcd', 'outcome': 'pass',
+                  'image': {'sha256': IMAGE, 'sha256_after': IMAGE},
+                  'artifacts': {'serial.log': {'sha256': hashlib.sha256(serial).hexdigest(), 'size': len(serial)}},
+                  'win32': {'tier': 'titles', 'workload': 'play-11', 'scene': 'default-play', 'image_sha256': IMAGE,
+                            'payload_sha256': payload, 'host_checks': HOST}}
+        (run / 'result.json').write_text(json.dumps(result))
+        return run / 'result.json', result
+
+    def test_capture_export_feeds_the_acceptance_replay_and_refuses_other_runs(self):
+        path, result = self.run_result()
+        spec = {'manifest': play.PRIVATE + '/workloads.json', 'record': 'play-11',
+                'serial': play.PRIVATE + '/play-11-serial.log', 'identity': play.PRIVATE + '/play-11-identity.json'}
+        identity = play.export_capture(path, spec, self.root)
+        self.assertEqual((identity['run'], identity['probe'], identity['payload_sha256']), ('1234abcd', 'win32-play', PAYLOAD))
+        self.assertEqual(play.verify_capture(spec, IMAGE, self.root)['outcome'], 'pass')
+        for change in (lambda r: r['win32'].update(payload_sha256='f' * 64),
+                       lambda r: r['win32'].update(workload='play-12'),
+                       lambda r: r.update(probe='win32-sc', selector='f5:win32-sc run=1234abcd'),
+                       lambda r: r['image'].update(sha256_after='c' * 64),
+                       lambda r: r['artifacts']['serial.log'].update(sha256='0' * 64)):
+            bad = copy.deepcopy(result); change(bad); path.write_text(json.dumps(bad))
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                play.export_capture(path, spec, self.root)
+
+    def test_generic_play_case_names_no_title_and_merges_the_private_capture(self):
+        import win32_runner as wr, win32_fixtures
+        case = json.loads((ROOT / 'tests/suites/f5-play.json').read_text())['cases'][0]
+        self.assertEqual(wr.validate_case(case), 'titles')
+        tracked = json.dumps(case) + json.dumps(next(r for r in json.loads((ROOT / 'tests/win32/workloads.json').read_text())['workloads']
+                                                   if r['id'] == 'play-11'))
+        # No title of the workload manifest, no executable name, no lead path.
+        for row in json.loads((ROOT / 'tests/win32/workloads.json').read_text())['workloads']:
+            if row['id'] != 'play-11':
+                self.assertNotRegex(tracked.lower(), r'\b' + re.escape(row['title'].lower().split()[0].rstrip(':')) + r'\b')
+        self.assertNotRegex(tracked.lower(), r'\.exe|lead-scratch')
+        for key, value in (('script', 'tests/win32/scripts/x.json'), ('screens', {}), ('edition', 'x')):
+            bad = copy.deepcopy(case); bad['win32'][key] = value
+            with self.assertRaises(wr.res.Refusal): wr.validate_case(bad)
+        bad = copy.deepcopy(case); bad['win32']['launch']['path'] = 'D:\\GAME.EXE'
+        with self.assertRaises(wr.res.Refusal): wr.validate_case(bad)
+        # Without the private plan (or its capture/observer) nothing runs.
+        with self.assertRaises(wr.Blocked) as caught: wr.precheck(case, self.root)
+        self.assertEqual([b['kind'] for b in caught.exception.blockers], ['play_gate_pending'])
+        # Mirror the tracked manifests into the authored root, then supply a
+        # private capture block: the merged case is fully validated.
+        for name in ('tests/win32/workloads.json',):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_bytes((ROOT / name).read_bytes())
+        source = json.loads((ROOT / 'tests/win32/scripts/diablo-shareware-title.json').read_text())
+        script = {**source, 'workload': 'play-11', 'status': 'reference-qualified'}
+        folder = self.root / play.PRIVATE; folder.mkdir(parents=True)
+        (folder / 'play-11-script.json').write_text(json.dumps(script))
+        title = json.loads((ROOT / 'tests/suites/f5-titles.json').read_text())['cases'][0]['win32']
+        screens = {k: {**v, 'sha256': 'a' * 64} for k, v in title['screens'].items() if k != 'focus-desktop'}
+        checkpoints = [c for c in title['checkpoints'] if c['screen'] in screens]
+        script['segments'] = [seg for seg in script['segments'] if seg['name'] != 'focus']
+        (folder / 'play-11-script.json').write_text(json.dumps(script))
+        self.record.update(id='play-11', probe='win32-play', observer=self.observer(),
+                           capture={'script': play.PRIVATE + '/play-11-script.json', 'screens': screens,
+                                    'checkpoints': checkpoints, 'progress': title['progress'], 'edition': 'private'})
+        other = copy.deepcopy(self.record); other['id'] = 'play-03'; del other['capture']
+        (folder / 'workloads.json').write_text(json.dumps({'schema_version': 1, 'records': [self.record, other]}))
+        merged = wr.private_case(case, self.root)
+        self.assertEqual(merged['win32']['launch']['path'], self.observer()['exe'])
+        self.assertEqual(wr.validate_case(merged, self.root), 'titles')
+        self.assertEqual(wr.load_script(merged, self.root)[0], folder / 'play-11-script.json')
+        # A tracked script path is refused for a private capture.
+        moved = copy.deepcopy(merged); moved['win32']['script'] = 'tests/win32/scripts/diablo-shareware-title.json'
+        with self.assertRaises(wr.res.Refusal): wr.load_script(moved, self.root)
+        # The mastered tree lives beside the private plan.
+        row = win32_fixtures.workload_row('play-11', self.root)
+        self.assertEqual(win32_fixtures.source_directory(row, case['fixtures'][0], self.root), folder / 'play-11' / 'installed')
+        # With every private field present the generic case has no blocker.
+        selector = self.root / 'src/kernel/probes/selector.c'; selector.parent.mkdir(parents=True)
+        selector.write_bytes((ROOT / 'src/kernel/probes/selector.c').read_bytes())
+        wr.precheck(case, self.root)
+        del self.record['observer']
+        (folder / 'workloads.json').write_text(json.dumps({'schema_version': 1, 'records': [self.record, other]}))
+        with self.assertRaises(wr.Blocked) as caught: wr.precheck(case, self.root)
+        self.assertEqual([b['kind'] for b in caught.exception.blockers], ['play_gate_pending'])
 
     def test_codec_inventory_classifies_clean_failures_and_constants(self):
         self.assertEqual(list(ac.coverage_rows({'dlls': [{'name': 'msvfw32.dll', 'coverage': {

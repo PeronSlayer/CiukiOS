@@ -1,0 +1,195 @@
+{
+ "schema_version": 1,
+ "image": "full",
+ "host_tests": true,
+ "cases": [
+  {
+   "id": "win32-play-11-qemu-t23",
+   "kind": "win32-title",
+   "probe": "win32-play",
+   "profile": "qemu-t23",
+   "selector": "f5:win32-play run={run_id}",
+   "timeout": 600,
+   "integration_pending": "fx-bc-q3gate: the private play-11 record supplies the observer (exe, progress address and start, checkpoint, inputs) and the capture block (input script, screens, checkpoints, progress, edition) from the lead's QEMU reference run; the mastered tree is legacy/local/win32-play/play-11/installed. After a run, scripts/test/win32_play.py export writes play-11-serial.log and play-11-identity.json for the acc-t23 item 2 acceptance case on the same image.",
+   "fixtures": [
+    {
+     "generator": "win32-workload",
+     "workload": "play-11",
+     "media": "fat32",
+     "source": "installed",
+     "redistribution": "local-only"
+    }
+   ],
+   "win32": {
+    "workload": "play-11",
+    "scene": "default-play",
+    "private": true,
+    "launch": {
+     "kind": "command",
+     "path": null,
+     "entry": null
+    },
+    "focus": false,
+    "exit_codes": [
+     0
+    ],
+    "play_gate": {
+     "manifest": "legacy/local/win32-play/workloads.json",
+     "record": "play-11"
+    }
+   },
+   "expected": {
+    "terminal": "END",
+    "predicates": [
+     {
+      "where": {
+       "event": "DATA",
+       "case": "identity"
+      },
+      "fields": {
+       "scene": "default-play"
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "launch",
+       "segment": "start"
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "process",
+       "segment": "start",
+       "op": "start"
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "loader",
+       "segment": "start"
+      },
+      "fields": {
+       "status": "PASS"
+      },
+      "exact_count": 4
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "mode",
+       "segment": "play"
+      },
+      "fields": {
+       "width": {
+        "ge": 1
+       },
+       "height": {
+        "ge": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "frames",
+       "segment": "play"
+      },
+      "fields": {
+       "game_frames": {
+        "ge": 1
+       },
+       "presents": {
+        "ge": 1
+       }
+      },
+      "relations": [
+       {
+        "left": "presents",
+        "op": "ge",
+        "right": "game_frames"
+       }
+      ],
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "fps",
+       "segment": "play"
+      },
+      "fields": {
+       "samples": {
+        "ge": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "audio",
+       "segment": "play"
+      },
+      "fields": {
+       "qualified": {
+        "eq": 1
+       },
+       "non_silent_frames": {
+        "ge": 1
+       }
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "progress",
+       "segment": "play"
+      },
+      "count": 2
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "input",
+       "segment": "play"
+      },
+      "count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "commit",
+       "segment": "play"
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "process",
+       "segment": "exit",
+       "op": "exit"
+      },
+      "exact_count": 1
+     },
+     {
+      "where": {
+       "event": "DATA",
+       "case": "audio_open",
+       "segment": "play"
+      },
+      "count": 1
+     }
+    ]
+   }
+  }
+ ]
+}
