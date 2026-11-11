@@ -709,6 +709,194 @@ CHANNEL_PAIR ecx: a one-way byte pipe; zero retains message channels.
 
 ```c
 #define CIUKI_CHANNEL_PIPE 1u
+```
+
+fx-bc-ax8 round 4: named pipes (\\.\pipe\NAME) over channel pipes,
+call 102 (docs/design/execution-abi.md "Named pipes"). Version 1, 72
+bytes; `name` is the UTF-8 name after the \\.\pipe\ prefix, compared
+without ASCII case. The server end is side 0 of a channel, a client end
+side 1; both are ordinary descriptors (dup, inherit, close, read, write,
+poll). Errors are -errno; the Win32 mapping is kernel32's.
+
+```c
+#define CIUKI_NPIPE_VERSION 1u
+#define CIUKI_NPIPE_NAME_MAX 256u
+#define CIUKI_NPIPE_INSTANCES_MAX 255u
+```
+
+PIPE_UNLIMITED_INSTANCES
+
+```c
+#define CIUKI_NPIPE_RING_MAX 65536u
+```
+
+per direction; larger messages stream
+
+```c
+#define CIUKI_NPIPE_MESSAGES_MAX 64u
+```
+
+queued messages per direction
+
+```c
+enum ciuki_npipe_action {
+    CIUKI_NPIPE_CREATE = 1,
+```
+
+server instance: name, mode, instances, quotas, timeout -> fd
+
+```c
+CIUKI_NPIPE_OPEN = 2,
+```
+
+client end: name, mode (access bits) -> fd
+
+```c
+CIUKI_NPIPE_LISTEN = 3,
+```
+
+ConnectNamedPipe on fd
+
+```c
+CIUKI_NPIPE_DISCONNECT = 4,
+    CIUKI_NPIPE_WAIT = 5,
+```
+
+WaitNamedPipe: name, timeout (0 default, ~0 forever)
+
+```c
+CIUKI_NPIPE_PEEK = 6,
+```
+
+buffer/bytes -> result, available, message
+
+```c
+CIUKI_NPIPE_INFO = 7,
+```
+
+-> mode, instances (maximum), quotas, timeout, state, result (current instances), cancel
+
+```c
+CIUKI_NPIPE_SET_STATE = 8,
+```
+
+mode: READ_MESSAGE and NOWAIT of this end
+
+```c
+CIUKI_NPIPE_READ = 9,
+```
+
+buffer/bytes -> result, message (left in this message)
+
+```c
+CIUKI_NPIPE_WRITE = 10,
+```
+
+buffer/bytes -> result
+
+```c
+CIUKI_NPIPE_CANCEL = 11
+```
+
+aborts blocked calls on this end -> cancel
+
+```c
+};
+#define CIUKI_NPIPE_INBOUND 0x1u
+```
+
+data flows client to server
+
+```c
+#define CIUKI_NPIPE_OUTBOUND 0x2u
+```
+
+data flows server to client
+
+```c
+#define CIUKI_NPIPE_MESSAGE 0x4u
+```
+
+message-type pipe
+
+```c
+#define CIUKI_NPIPE_READ_MESSAGE 0x8u
+```
+
+this end reads whole messages
+
+```c
+#define CIUKI_NPIPE_NOWAIT 0x10u
+```
+
+this end (SET_STATE) or this call never blocks
+
+```c
+#define CIUKI_NPIPE_FIRST 0x20u
+```
+
+CREATE: fail if the name exists
+
+```c
+#define CIUKI_NPIPE_SERVER 0x40u
+```
+
+INFO: the server end
+
+```c
+#define CIUKI_NPIPE_CLOEXEC 0x80u
+```
+
+CREATE/OPEN: the descriptor is not inherited
+
+```c
+enum ciuki_npipe_state {
+    CIUKI_NPIPE_LISTENING = 1,
+    CIUKI_NPIPE_CONNECTED = 2,
+    CIUKI_NPIPE_CLOSING = 3,
+```
+
+the other end closed; buffered data stays readable
+
+```c
+CIUKI_NPIPE_DISCONNECTED = 4
+```
+
+DisconnectNamedPipe, or a client end after it
+
+```c
+};
+#define CIUKI_NPIPE_MORE 0x100u
+```
+
+state flag: READ/PEEK stopped inside a message
+
+```c
+struct ciuki_npipe_args {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    int32_t fd;
+    uint32_t name;
+    uint32_t name_bytes;
+    uint32_t mode;
+    uint32_t instances;
+    uint32_t out_quota;
+    uint32_t in_quota;
+    uint32_t timeout;
+    uint32_t buffer;
+    uint32_t bytes;
+    uint32_t result;
+    uint32_t available;
+    uint32_t message;
+    uint32_t state;
+    uint32_t cancel;
+```
+
+READ/WRITE/LISTEN: nonzero = generation to abort on; out: current
+
+```c
+};
 #define CIUKI_INPUT_QUEUE_MAX 256
 #define CIUKI_INPUT_READ_MAX 64
 #define CIUKI_ARGV_MAX 256
@@ -1029,6 +1217,12 @@ CIUKI_SYS_TIME = 97,
     CIUKI_SYS_RECOVERY = 99,
     CIUKI_SYS_NET_INFO = 100,
     CIUKI_SYS_SECURITY = 101,
+```
+
+fx-bc-ax8 round 4: Win32 named pipes; ebx = struct ciuki_npipe_args *.
+
+```c
+CIUKI_SYS_NPIPE = 102,
 };
 ```
 
