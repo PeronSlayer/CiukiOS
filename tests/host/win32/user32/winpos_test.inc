@@ -128,8 +128,9 @@ static void winpos_child(HWND parent) {
   HWND c = CreateWindowExA(0, "winpos", 0, WS_CHILD | WS_VISIBLE, 10, 10, 100, 80, parent,
                            (HANDLE)1, 0, 0);
   CHECK(c);
-  /* WmCreateVisibleChildSeq: WM_SIZE, WM_MOVE, then the show */
-  WP_EXPECT(c, 0, WM_SIZE, WM_MOVE, WM_SHOWWINDOW, WM_WINDOWPOSCHANGING, WM_WINDOWPOSCHANGED);
+  /* WmCreateVisibleChildSeq (Wine 10.0 dlls/user32/tests/msg.c): WM_NCCALCSIZE
+   * after WM_NCCREATE (fx-bc-w32q), WM_SIZE, WM_MOVE, then the show */
+  WP_EXPECT(c, 0, WM_NCCALCSIZE, WM_SIZE, WM_MOVE, WM_SHOWWINDOW, WM_WINDOWPOSCHANGING, WM_WINDOWPOSCHANGED);
   struct wp_entry *e = wp_find(c, WM_WINDOWPOSCHANGED, 0, 0);
   CHECK(e && (e->pos.flags & (SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE | SWP_NOCLIENTSIZE | SWP_NOCLIENTMOVE)) ==
                  (SWP_SHOWWINDOW | SWP_NOSIZE | SWP_NOMOVE | SWP_NOCLIENTSIZE | SWP_NOCLIENTMOVE));
@@ -390,7 +391,7 @@ static void winpos_states(HWND parent) {
   c = CreateWindowExA(0, "winpos", "zoomed", WS_CHILD | WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZE, 20, 30,
                       160, 120, parent, (HANDLE)6, 0, 0);
   CHECK(c && IsZoomed(c));
-  WP_EXPECT(c, at, WM_SIZE, WM_MOVE, WM_GETMINMAXINFO, WM_WINDOWPOSCHANGING, WM_GETMINMAXINFO,
+  WP_EXPECT(c, at, WM_NCCALCSIZE, WM_SIZE, WM_MOVE, WM_GETMINMAXINFO, WM_WINDOWPOSCHANGING, WM_GETMINMAXINFO,
             WM_NCCALCSIZE, WM_WINDOWPOSCHANGED, WM_MOVE, WM_SIZE);
   CHECK(wp_find(c, WM_SIZE, at, 0)->wp == SIZE_RESTORED && wp_find(c, WM_SIZE, at, 1)->wp == SIZE_MAXIMIZED);
   CHECK(DestroyWindow(c));

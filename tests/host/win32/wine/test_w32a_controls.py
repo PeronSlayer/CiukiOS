@@ -23,6 +23,31 @@ UNITS = {
     'comdlg32': ('finddlg', 'fontdlg', 'printdlg', 'filedlg'),
     'riched20': ('editor', 'richole', 'txtsrv'),
 }
+# fx-bc-w32q (lead decision 2026-11-11): the comctl32 v6 loader in Wine's
+# dlls/comctl32/tests/v6util.h needs side-by-side activation contexts
+# (CreateActCtxA, ActivateActCtx, FindActCtxSectionStringA), a Windows XP API
+# that Windows 98 does not have (Microsoft "CreateActCtxA": minimum client
+# Windows XP). Exactly these four assertions of load_v6_module are not
+# applicable to the Windows 98 personality; every other failure counts. A unit
+# reports at most one of each.
+NOT_APPLICABLE = (
+    re.compile(r'^v6util\.h:105: Test failed: Expected context handle\r?$', re.M),
+    re.compile(r'^v6util\.h:110: Test failed: Failed to activate context, error 120\.\r?$', re.M),
+    re.compile(r'^v6util\.h:114: Test failed: A problem during context activation occurred\.\r?$', re.M),
+    re.compile(r'^v6util\.h:121: Test failed: failed to find comctl32\.dll in active context, 120\r?$', re.M),
+)
+NOT_APPLICABLE_REASON = ('comctl32 v6 activation contexts (CreateActCtx) are a Windows XP API; '
+                         'Windows 98 has none')
+
+
+def not_applicable(output):
+    """The count of the recorded Windows XP-only assertions in a unit's output."""
+    counts = [len(pattern.findall(output)) for pattern in NOT_APPLICABLE]
+    if any(n > 1 for n in counts):
+        raise AssertionError('activation-context assertion repeated: ' + repr(counts))
+    return sum(counts)
+
+
 SUMMARY = re.compile(r'^\S+:(\w+): (\d+) tests executed \((\d+) marked as todo, (\d+) as flaky, '
                      r'(\d+) failures?\), (\d+) skipped\.', re.M)
 
@@ -97,6 +122,17 @@ class CommonUIConformance(unittest.TestCase):
         self.assertEqual(wu.closure(entry,rows,[]),'closed: implemented core export -> gdi32.dll!'+name)
         self.assertIn('core typed W21 failure',wu.closure(entry,rows,[entry]))
 
+    def test_only_the_recorded_activation_context_assertions_are_excused(self):
+        text = ('v6util.h:105: Test failed: Expected context handle\n'
+                'v6util.h:110: Test failed: Failed to activate context, error 120.\n'
+                'v6util.h:114: Test failed: A problem during context activation occurred.\n'
+                'v6util.h:121: Test failed: failed to find comctl32.dll in active context, 120\n')
+        self.assertEqual(not_applicable(text), 4)
+        self.assertEqual(not_applicable(text + 'button.c:12: Test failed: Expected context handle\n'), 4)
+        self.assertEqual(not_applicable('v6util.h:110: Test failed: Failed to activate context, error 5.\n'), 0)
+        with self.assertRaises(AssertionError):
+            not_applicable(text + text)
+
     def test_selected_units_cover_every_requested_control(self):
         for module, units in UNITS.items():
             self.assertTrue(set(units) <= set(wu.CONFORMANCE[module]), module)
@@ -127,13 +163,18 @@ class CommonUIConformance(unittest.TestCase):
                     summary = SUMMARY.search(output)
                     self.assertIsNotNone(summary, output[-6000:])
                     name, executed, todo, flaky, failures, skipped = summary.groups()
+                    excused = not_applicable(output) if module == 'comctl32' else 0
                     results.append({'module': module, 'unit': name, 'program_sha256': info['sha256'],
                                     'executed': int(executed), 'todo': int(todo), 'flaky': int(flaky),
-                                    'failures': int(failures), 'skipped': int(skipped), 'exit': code})
+                                    'failures': int(failures), 'skipped': int(skipped), 'exit': code,
+                                    'not_applicable': excused,
+                                    'not_applicable_reason': NOT_APPLICABLE_REASON if excused else None})
                     self.assertEqual(name, unit)
                     self.assertGreater(int(executed), 0)
-                    self.assertEqual(int(failures), 0, output[-6000:])
-                    self.assertEqual(code, 0, output[-6000:])
+                    # The exit code is the failure count (Wine test.h); only the
+                    # recorded XP-only assertions are excused.
+                    self.assertEqual(int(failures) - excused, 0, output[-6000:])
+                    self.assertEqual(code, excused, output[-6000:])
                     self.assertNotIn('unhandled exception', output)
         (fd.OUT / 'fx-bc-controls.json').write_text(json.dumps(results, indent=2) + '\n')
         self.assertEqual(len(results), sum(map(len, UNITS.values())))

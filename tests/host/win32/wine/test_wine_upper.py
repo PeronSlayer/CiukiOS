@@ -41,7 +41,10 @@ class RecordTests(unittest.TestCase):
         self.assertNotIn('kernelbase.dll', owners)
         self.assertNotIn('win32u.dll', owners)
         audits = {d['audit'] for d in RECORD['decisions']}
-        self.assertEqual(audits, {'f5-14b', 'f5-20b', 'f5-20c'})
+        self.assertEqual(audits, {'f5-14b', 'f5-20b', 'f5-20c', 'fx-bc'})
+        # fx-bc-w32q: the application-probe rows are exactly the listed names.
+        self.assertEqual({(d['owner'], d['name']) for d in RECORD['decisions'] if d['audit'] == 'fx-bc'},
+                         {(o, n) for o, names in upper_dlls.APPLICATION_PROBES.items() for n in names})
         for entry in RECORD['decisions']:
             if entry['audit'] == 'f5-14b':
                 self.assertTrue(entry['f5_20c'].startswith('closed: '), entry)

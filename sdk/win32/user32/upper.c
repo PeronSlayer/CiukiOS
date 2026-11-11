@@ -369,11 +369,7 @@ BOOL W32API SetProcessDpiAwarenessInternal(int awareness) {
   (void)awareness;
   return dpi_w21("SetProcessDpiAwarenessInternal");
 }
-/* No WinEvent hooks exist (SetWinEventHook is not provided), so there is
- * nobody to notify. */
-void W32API NotifyWinEvent(DWORD event, HWND h, LONG object, LONG child) {
-  (void)event, (void)h, (void)object, (void)child;
-}
+/* NotifyWinEvent, SetWinEventHook and UnhookWinEvent: winevent.c. */
 
 /* ---- mouse ---------------------------------------------------------------- */
 BOOL W32API DragDetect(HWND h, POINT start) {

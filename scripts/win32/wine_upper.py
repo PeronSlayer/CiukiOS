@@ -52,7 +52,9 @@ PATCHES = ('0001-in-process-rpc-only.patch', '0002-disable-rpcss-activation.patc
            '0013-directplay-enumeration.patch', '0014-directplay-ipx.patch', '0015-directplay-lobby-lifetime.patch', '0016-wininet-no-tls.patch',
            '0017-comdlg32-mru-multiselect.patch', '0018-directplay-lobby-messages.patch',
            # fx-t31-ddraw: the Windows 3.1-style Directories list as Windows draws it.
-           '0023-comdlg32-fd31-folder-tree.patch')
+           '0023-comdlg32-fd31-folder-tree.patch',
+           # fx-bc-w32q: RichEdit20W/RichEdit50W are Unicode classes under the 9x version.
+           '0024-riched20-unicode-class.patch')
 CFLAGS = '-O2 -g0 -march=pentiumpro -mno-sse -mno-sse2 -mno-mmx -fno-ident'
 LDFLAGS = '--no-default-config -Wl,-timestamp:0'
 # Fixed CiukiOS builtin-region bases, packed in MODULES order with 64 KiB
@@ -357,6 +359,10 @@ RULES = {
                           'DLL returns the documented failure per function (stub signatures), '
                           'so delay binding succeeds and the caller sees failure (no theme, '
                           'codec, trust provider or network).',
+    'absent-dll-application-probe': 'Export of an absent-DLL W21 stub that no reused DLL imports '
+                                    'but programs look up after LoadLibrary succeeds; it answers '
+                                    'as Windows without visual styles (FALSE/0, last error kept) '
+                                    '(fx-bc-w32q lead decision; upper_dlls.APPLICATION_PROBES).',
     'absent-forwarder-dll': 'Export forwarder into a DLL absent from CiukiOS; forwarders bind '
                             'lazily, so the DLL loads and a binder of this export gets the W21 '
                             'missing-export diagnostic.',
@@ -380,7 +386,7 @@ ACTIONS = {'not-reused': 'not-reused', 'wine-private': 'wine-patch-remove',
            'core-security-structures': 'core-implement', 'core-uniscribe': 'core-implement',
            'w21-actctx': 'core-w21-stub', 'w21-wow64': 'core-w21-stub',
            'w21-thread-description': 'core-w21-stub', 'ciukios-stub-dll': 'core-w21-stub',
-           'absent-delayed-dll': 'w21-stub-dll',
+           'absent-delayed-dll': 'w21-stub-dll', 'absent-dll-application-probe': 'w21-stub-dll',
            'kernelbase-retarget': 'wine-retarget', 'kernelbase-to-shlwapi': 'wine-retarget',
            'kernelbase-shlwapi-compile-in': 'wine-compile-in',
            'kernelbase-internal': 'wine-compile-in',
@@ -864,6 +870,16 @@ def baseline_of(old):
             'dlls': {n: r['sha256'] for n, r in sorted(old['dlls'].items())}}
 
 
+def probe_rows():
+    """fx-bc-w32q: decision rows of the absent-DLL stub exports that programs,
+    not reused DLLs, look up (upper_dlls.APPLICATION_PROBES); audit fx-bc."""
+    return [{'importer': None, 'kind': 'application', 'linked': dll, 'symbol': name, 'provider': dll,
+             'name': name, 'owner': dll, 'retarget': None, 'rule': 'absent-dll-application-probe',
+             'action': 'w21-stub-dll', 'audit': 'fx-bc',
+             'fx_bc': 'no visual styles on Windows 98: ' + failure}
+            for dll, names in sorted(upper_dlls.APPLICATION_PROBES.items()) for name, failure in sorted(names.items())]
+
+
 def assemble_decisions(old_decisions, rows, current):
     """The record's decision rows: the frozen f5-14B rows with their closure
     in this build, the f5-20B outside-table rows, the re-audit's residual and
@@ -876,7 +892,7 @@ def assemble_decisions(old_decisions, rows, current):
               'owner': e['provider'], 'retarget': None, 'rule': 'core-census-w21',
               'action': ACTIONS['core-census-w21'], 'audit': 'f5-20c', 'f5_20c': e['status']}
              for e in current['w21_bound'] if (e['importer'], e['provider'], e['name']) not in decided]
-    return history + outside_rows(rows) + residual + bound + implemented_rows(rows)
+    return history + outside_rows(rows) + residual + bound + implemented_rows(rows) + probe_rows()
 
 
 def record(output, sdk, runs):
@@ -1221,6 +1237,7 @@ def refresh_audit(output=CACHE, core=CORE_DIR, log=print):
     data['decisions'] = assemble_decisions(data['decisions'], rows, current)
     data['imports'], data['w21_bound'] = current['imports'], current['w21_bound']
     data['core_pe_sha256'] = current['core_pe_sha256']
+    data['rules'] = RULES
     validate(data)
     dump(RECORD, data)
     write_document(data)
@@ -1277,7 +1294,7 @@ def validate(data, patches=ROOT / 'third_party/wine/patches'):
         seen.add(key)
         if entry['rule'] not in RULES or ACTIONS[entry['rule']] != entry['action']:
             raise ValueError('unknown decision rule/action: ' + repr(key))
-        if entry['audit'] not in ('f5-14b', 'f5-20b', 'f5-20c'):
+        if entry['audit'] not in ('f5-14b', 'f5-20b', 'f5-20c', 'fx-bc'):
             raise ValueError('decision without a known audit: ' + repr(key))
     by_audit = lambda name: [e for e in data['decisions'] if e['audit'] == name]
     # f5-14B: one decision per missing entry of the frozen baseline audit.
@@ -1291,6 +1308,9 @@ def validate(data, patches=ROOT / 'third_party/wine/patches'):
     for entry in by_audit('f5-14b'):
         if not str(entry.get('f5_20c', '')).startswith('closed: '):
             raise ValueError('f5-14B decision not closed: ' + repr((entry['importer'], entry['symbol'])))
+    # fx-bc application probes: exactly the listed stub exports.
+    if [e for e in data['decisions'] if e['audit'] == 'fx-bc'] != probe_rows():
+        raise ValueError('fx-bc application-probe decisions differ from upper_dlls.APPLICATION_PROBES')
     # f5-20B outside-table exports: every listed name has a row, nothing else.
     outside = {(e['owner'], e['name']) for e in by_audit('f5-20b')}
     if outside != {(o, n) for o, names in F5_20B_OUTSIDE.items() for n in names}:

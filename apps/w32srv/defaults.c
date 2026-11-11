@@ -163,7 +163,14 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
         {"CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32","dinput8.dll"},
         {"CLSID\\{D1EB6D20-8923-11D0-9D97-00A0C90A43CB}\\InprocServer32","dplayx.dll"},
         {"CLSID\\{2FE8F810-B2A5-11D0-A787-0000F803ABFC}\\InprocServer32","dplayx.dll"},
-        {"CLSID\\{00021401-0000-0000-C000-000000000046}\\InprocServer32","shell32.dll"}};
+        {"CLSID\\{00021401-0000-0000-C000-000000000046}\\InprocServer32","shell32.dll"},
+        /* fx-bc-w32q: the Text Object Model type library embedded in
+         * RICHED20 (Wine 10.0 dlls/riched20/riched_tom.idl, library "tom",
+         * version 1.0), so ITextDocument's IDispatch can load its type
+         * information (LoadRegTypeLib reads TypeLib\{LIBID}\1.0\0\win32). */
+        {"TypeLib\\{8CC497C9-A1DF-11CE-8098-00AA0047BE5D}\\1.0","tom"},
+        {"TypeLib\\{8CC497C9-A1DF-11CE-8098-00AA0047BE5D}\\1.0\\0\\win32","riched20.dll"},
+        {"TypeLib\\{8CC497C9-A1DF-11CE-8098-00AA0047BE5D}\\1.0\\FLAGS","0"}};
     for(unsigned i=0;i<sizeof(classes)/sizeof(*classes);i++){
         char path[512];snprintf(path,sizeof(path),"Software\\Classes\\%s",classes[i][0]);if(!string(s,ensure(s,0,path),"",classes[i][1],0))return 0;
     }

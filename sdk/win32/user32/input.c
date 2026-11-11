@@ -329,6 +329,8 @@ HWND W32API SetFocus(HWND h) {
     SendMessageA(old, WM_KILLFOCUS, (WPARAM)h, 0);
   if (t->focus == h && h)
     SendMessageA(h, WM_SETFOCUS, (WPARAM)old, 0);
+  if (h && t->focus == h)
+    u32_winevent(0x8005 /* EVENT_OBJECT_FOCUS */, h, -4 /* OBJID_CLIENT */);
   u32_caret_sync();
   return old;
 }
@@ -422,7 +424,10 @@ void u32_activate(struct u32_window *w, BOOL focused, BOOL active) {
   }
   if (focused) {
     t->active = h;
-    u32_foreground = h;
+    if (u32_foreground != h) {
+      u32_foreground = h;
+      u32_winevent(3 /* EVENT_SYSTEM_FOREGROUND */, h, 0);
+    }
   } else {
     if (t->active == h)
       t->active = 0;

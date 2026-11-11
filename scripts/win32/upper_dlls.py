@@ -320,6 +320,22 @@ ABSENT_DELAYED = {
                      'CryptCATAdminReleaseCatalogContext': 'FALSE',
                      'CryptCATAdminReleaseContext': 'FALSE'},
 }
+# fx-bc-w32q (lead decision 2026-11-11): exports of an absent DLL that no
+# reused Wine DLL imports but that programs look up with GetProcAddress once
+# LoadLibrary of the stub succeeds (Wine's comctl32 propsheet test, and
+# XP-aware programs, call IsThemeActive through the returned pointer without
+# a NULL check). Windows 98 has no visual styles, so each answers as the
+# classic look does: no theme active, the application not themed, no dialog
+# texture, no theme application properties (Microsoft "IsThemeActive",
+# "IsAppThemed", "IsThemeDialogTextureEnabled", "GetThemeAppProperties";
+# Wine 10.0 dlls/uxtheme/system.c with themes off). The record carries one
+# decision row per name (audit fx-bc, rule absent-dll-application-probe).
+APPLICATION_PROBES = {
+    'uxtheme.dll': {'IsThemeActive': 'FALSE keep', 'IsAppThemed': 'FALSE keep',
+                    'IsThemeDialogTextureEnabled': 'FALSE keep', 'GetThemeAppProperties': 'NULL keep'},
+}
+for _dll, _names in APPLICATION_PROBES.items():
+    ABSENT_DELAYED[_dll].update(_names)
 # Upstream names of ordinal-only exports (pinned Wine spec snapshots).
 STUB_ORDINAL_NAMES = {('shdocvw.dll', 218): 'IEParseDisplayNameWithBCW'}
 STUB_GENERATOR = Path(__file__).resolve()

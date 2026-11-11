@@ -6,6 +6,14 @@ HANDLE W32API k32_load_w(const WCHAR *name, HANDLE file, DWORD flags) {
     SetLastError(87);
     return 0;
   }
+  /* A data-file load takes precedence over DONT_RESOLVE_DLL_REFERENCES (1):
+   * the file is mapped for its resources and nothing is resolved or run
+   * either way (Wine 10.0 kernelbase/loader.c LoadLibraryExW handles the
+   * data-file case first). OLEAUT32 LoadTypeLib opens type-library DLLs with
+   * DONT_RESOLVE_DLL_REFERENCES | LOAD_LIBRARY_AS_DATAFILE (Wine typelib.c
+   * TLB_PEFile_Open); the loader rejected the extra bit with error 87. */
+  if (flags & 2)
+    flags &= ~1u;
   UNICODE_STRING u;
   RtlInitUnicodeString(&u, name);
   void *p = 0;

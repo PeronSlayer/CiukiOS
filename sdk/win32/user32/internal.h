@@ -208,6 +208,8 @@ BOOL u32_fail(DWORD);
 DWORD u32_tid(void);
 DWORD u32_pid(void);
 DWORD u32_ticks(void);
+/* fx-bc-w32q: raise a WinEvent USER generates (winevent.c). */
+void u32_winevent(DWORD event, HWND h, LONG object);
 DWORD u32_progman_rpc_wait(UINT,DWORD,const char *,const char *,struct w32r_reply *,void *,DWORD,DWORD,const char *);
 
 struct u32_thread *u32_thread(void);

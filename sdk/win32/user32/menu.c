@@ -1123,6 +1123,8 @@ static void close_from(UINT at) {
   while (T.depth > at) {
     struct level *l = &T.levels[T.depth - 1];
     if (l->window && IsWindow(l->window))
+      u32_winevent(7 /* EVENT_SYSTEM_MENUPOPUPEND */, l->window, -4 /* OBJID_CLIENT */);
+    if (l->window && IsWindow(l->window))
       DestroyWindow(l->window);
     if (!(T.flags & TPM_NONOTIFY) && T.owner && l->window)
       SendMessageA(T.owner, WM_UNINITMENUPOPUP, (WPARAM)l->menu,
@@ -1183,6 +1185,7 @@ static BOOL open_popup(HMENU hm, POINT p, RECT exclude, BOOL horizontal_parent,
     T.levels[T.depth - 2].open = 1;
   ShowWindow(window, 8);
   UpdateWindow(window);
+  u32_winevent(6 /* EVENT_SYSTEM_MENUPOPUPSTART */, window, -4 /* OBJID_CLIENT */);
   return 1;
 }
 static RECT screen_item(UINT at, int index) {
@@ -1482,6 +1485,7 @@ static UINT run(void) {
   BOOL popup_loop = !T.bar;
   if (T.owner && !(T.flags & TPM_NONOTIFY)) {
     SendMessageA(T.owner, WM_ENTERMENULOOP, !T.bar, 0);
+    u32_winevent(4 /* EVENT_SYSTEM_MENUSTART */, T.owner, T.bar ? -3 /* OBJID_MENU */ : -4);
     SendMessageA(T.owner, WM_INITMENU, (WPARAM)T.levels[0].menu, 0);
   }
   if (T.owner && !T.done && IsWindow(T.owner))
@@ -1567,6 +1571,8 @@ static UINT run(void) {
   }
   if (loop_owner && notify && IsWindow(loop_owner))
     SendMessageA(loop_owner, WM_EXITMENULOOP, popup_loop, 0);
+  if (loop_owner && IsWindow(loop_owner))
+    u32_winevent(5 /* EVENT_SYSTEM_MENUEND */, loop_owner, popup_loop ? -4 : -3);
   return result;
 }
 static BOOL begin(HWND owner, UINT flags) {
@@ -2114,4 +2120,79 @@ BOOL u32_menu_item_rect(HWND h, HMENU hm, UINT item, RECT *out) {
 BOOL W32API GetMenuItemRect(HWND h, HMENU hm, UINT item, RECT *out) {
   U32_GUARD;
   return u32_menu_item_rect(h, hm, item, out);
+}
+
+/* GetMenuBarInfo (Windows 98 USER with Active Accessibility; Microsoft
+ * "GetMenuBarInfo", "MENUBARINFO"; Wine 10.0 dlls/win32u/menu.c
+ * NtUserGetMenuBarInfo): OBJID_MENU describes a window's menu bar (item 0)
+ * or one bar item (1-based), OBJID_CLIENT an open popup menu window; screen
+ * coordinates; fBarFocused while the bar or popup is being tracked,
+ * fFocused when the given item is the selected one. */
+typedef struct {
+  DWORD cbSize;
+  RECT rcBar;
+  HMENU hMenu;
+  HWND hwndMenu;
+  DWORD flags; /* fBarFocused:1, fFocused:1 */
+} u32_menubarinfo;
+BOOL W32API GetMenuBarInfo(HWND h, LONG object, LONG item, u32_menubarinfo *info) {
+  U32_GUARD;
+  struct u32_window *w = u32_window(h);
+  if (!w)
+    return u32_fail(1400);
+  if (!info || info->cbSize != sizeof(*info) || item < 0)
+    return u32_fail(87);
+  if (object == -3 /* OBJID_MENU */) {
+    struct menu *m = menu(w->menu);
+    if (!m || (w->style & WS_CHILD) || !u32_menu_height(w))
+      return u32_fail(1401);
+    if ((UINT)item > m->count)
+      return u32_fail(87);
+    RECT bar = {0, 0, 0, 0};
+    if (item) {
+      if (!u32_menu_item_rect(h, w->menu, (UINT)item - 1, &bar))
+        return 0;
+    } else {
+      POINT o = u32_surface_origin(w);
+      for (UINT i = 0; i < m->count; i++) {
+        RECT r = m->items[i].rect;
+        if (!i)
+          bar = r;
+        else
+          UnionRect(&bar, &bar, &r);
+      }
+      OffsetRect(&bar, o.x, o.y);
+      RECT client;
+      POINT corner = {0, 0};
+      if (GetClientRect(h, &client) && ClientToScreen(h, &corner) && corner.x + client.right > bar.right)
+        bar.right = corner.x + client.right;
+    }
+    BOOL focused = T.active && T.bar && T.owner == h;
+    int selected = focused && T.depth ? T.levels[0].selected : -1;
+    info->rcBar = bar;
+    info->hMenu = w->menu;
+    info->hwndMenu = 0;
+    info->flags = (focused ? 1u : 0) | (item && selected == item - 1 ? 2u : 0);
+    return 1;
+  }
+  if (object == -4 /* OBJID_CLIENT */) {
+    for (UINT at = 0; T.active && at < T.depth; at++)
+      if (T.levels[at].window == h) {
+        struct menu *m = menu(T.levels[at].menu);
+        if (!m || (UINT)item > m->count)
+          return u32_fail(87);
+        RECT r;
+        if (item)
+          r = screen_item(at, item - 1);
+        else if (!GetWindowRect(h, &r))
+          return 0;
+        info->rcBar = r;
+        info->hMenu = T.levels[at].menu;
+        info->hwndMenu = h;
+        info->flags = 1u | (item && T.levels[at].selected == item - 1 ? 2u : 0);
+        return 1;
+      }
+    return u32_fail(1401);
+  }
+  return u32_fail(87);
 }

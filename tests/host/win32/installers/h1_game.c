@@ -1183,10 +1183,13 @@ static int32_t desktop_send(const struct ciuki_message *m) {
         if (op == DESK_CREATE_WINDOW && m->length > DESK_V3_HEADER + 36) {
             if (get32(m->data + DESK_V3_HEADER) & DESK_V3_MODAL)
                 host_print(" modal=1");
-            char title[80]; unsigned n = m->length - DESK_V3_HEADER - 36;
+            /* The title's own length (payload word 32), not the rest of the
+             * message, which may carry the versioned create state. */
+            char title[80]; unsigned n = get32(m->data + DESK_V3_HEADER + 32);
+            if (n > m->length - DESK_V3_HEADER - 36) n = m->length - DESK_V3_HEADER - 36;
             if (n > 79) n = 79;
             w32_copy(title, m->data + DESK_V3_HEADER + 36, n); title[n] = 0;
-            host_print(" title="); host_print(title);
+            if (n) { host_print(" title="); host_print(title); }
         }
         if (installer_idle_ms) { host_print(" ms="); host_number(now_ms() - start_ms); }
         host_print("\n");
@@ -1196,7 +1199,13 @@ static int32_t desktop_send(const struct ciuki_message *m) {
         for (unsigned i = 0; i < 64; i++)
             if (!windows[i].id || (windows[i].id == id && windows[i].generation != generation)) {
                 windows[i].id = id; windows[i].generation = generation; windows[i].fd = (uint32_t)m->fds[0];
-                windows[i].titled = m->length > DESK_V3_HEADER + 36;
+                /* The title length is the payload's word at 32 (apps/desktop/
+                 * protocol.h): since fx-hiddencreate the versioned create
+                 * message appends a state record, so the message length alone
+                 * no longer tells an untitled VISE wizard page from a titled
+                 * window (fx-bc-w32q: acc-quake3's installer never advanced). */
+                windows[i].titled = m->length >= DESK_V3_HEADER + 36 &&
+                                    get32(m->data + DESK_V3_HEADER + 32) != 0;
                 windows[i].gdi_frames = 0;
                 break;
             }

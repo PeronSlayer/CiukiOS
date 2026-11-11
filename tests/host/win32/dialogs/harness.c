@@ -914,6 +914,8 @@ static void harness_run(void) {
     test_programmatic_edit_notifications();
   else if (!strcmp(mode, "combo-info"))
     test_combo_box_info();
+  else if (!strcmp(mode, "win98-input"))
+    test_win98_input_and_events();
   else if (!strcmp(mode, "menus"))
     test_menus();
   else if (!strcmp(mode, "msgbox"))

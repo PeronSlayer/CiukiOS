@@ -118,12 +118,35 @@ ATOM W32API RegisterClassA(const WNDCLASSA *c) {
 }
 /* f5-20B: the predefined control classes register lazily on lookup too,
  * so superclassing (GetClassInfo("EDIT")) works before any CreateWindow. */
+/* fx-bc-w32q: a common-control class used before COMCTL32 is loaded loads
+ * it once and is looked up again (Wine 10.0 dlls/user32/class.c
+ * is_comctl32_class and get_class_info; COMCTL32 registers its classes in
+ * DllMain). Programs that create a list view or tree view without calling
+ * InitCommonControls work as on Windows XP and Wine. */
+extern HANDLE W32API GetModuleHandleA(const char *);
+extern HANDLE W32API LoadLibraryA(const char *);
+static BOOL comctl32_class(const char *n) {
+  static const char *const names[] = {
+      "ComboBoxEx32", "msctls_hotkey32", "msctls_progress32", "msctls_statusbar32",
+      "msctls_trackbar32", "msctls_updown32", "NativeFontCtl", "ReBarWindow32",
+      "SysAnimate32", "SysDateTimePick32", "SysHeader32", "SysIPAddress32", "SysLink",
+      "SysListView32", "SysMonthCal32", "SysPager", "SysTabControl32", "SysTreeView32",
+      "ToolbarWindow32", "tooltips_class32"};
+  if (!n || atom_name(n))
+    return 0;
+  for (UINT i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+    if (equal(names[i], n))
+      return 1;
+  return 0;
+}
 static struct u32_class *known_class(const char *n, HINSTANCE i) {
   struct u32_class *c = u32_class(n, i);
   if (!c) {
     u32_controls_register();
     c = u32_class(n, i);
   }
+  if (!c && comctl32_class(n) && !GetModuleHandleA("comctl32.dll") && LoadLibraryA("comctl32.dll"))
+    c = u32_class(n, i);
   return c;
 }
 BOOL W32API GetClassInfoExA(HINSTANCE i, const char *n, WNDCLASSEXA *out) {
@@ -189,11 +212,7 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
       !u32_mdi_prepare(&mdi, parent, &style, &x, &y, &width, &height, &menu,
                        &param, klass, title, instance))
     return 0;
-  struct u32_class *c = u32_class(klass, instance);
-  if (!c) {
-    u32_controls_register();
-    c = u32_class(klass, instance);
-  }
+  struct u32_class *c = known_class(klass, instance);
   if (!c) {
     u32_fail(1407);
     return 0;
@@ -331,10 +350,37 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
   w->client = u32_client_in_parent(w); /* fx-winpos: the client area as created */
   if (!w->parent && !u32_create_wire(w))
     goto fail_hooked;
+  /* fx-bc-w32q: the creation messages in Windows order (Wine 10.0
+   * win32u/window.c create_window; dlls/user32/tests/msg.c and the comctl32
+   * header/updown sequences): WM_GETMINMAXINFO for a sizable or overlapped
+   * window, then WM_NCCREATE,
+   * WM_NCCALCSIZE (wParam FALSE, the window rectangle in its parent's
+   * client coordinates) and WM_CREATE. */
+  if (!(style & WS_CHILD) && ((style & WS_THICKFRAME) || !(style & WS_POPUP))) {
+    /* Top-level windows only: the Windows-recorded WmCreateMaximizedChildSeq
+     * of Wine's msg.c has no WM_GETMINMAXINFO before a sizable child's
+     * WM_NCCREATE. The answer is offered as on Windows; the created size is
+     * not bounded by the track sizes here (a later SetWindowPos is). */
+    MINMAXINFO limits;
+    u32_minmax(w, &limits, 0);
+    if (!(w = u32_window(hwnd)))
+      return 0;
+  }
   if (!u32_invoke(hwnd, WM_NCCREATE, 0, (LPARAM)&cs) || !IsWindow(hwnd))
     goto fail_live;
+  {
+    RECT calc = u32_window(hwnd)->rect;
+    u32_invoke(hwnd, WM_NCCALCSIZE, 0, (LPARAM)&calc);
+    if (!IsWindow(hwnd))
+      goto fail_live;
+  }
   if (u32_invoke(hwnd, WM_CREATE, 0, (LPARAM)&cs) == -1 || !IsWindow(hwnd))
     goto fail_live;
+  /* EVENT_OBJECT_CREATE right after WM_CREATE (Wine msg.c WmCreate*Seq). */
+  u32_winevent(0x8000 /* EVENT_OBJECT_CREATE */, hwnd, 0);
+  if (!IsWindow(hwnd))
+    goto fail_live;
+  w = u32_window(hwnd);
   w->creating = 0;
   /* fx-mdi: child and popup windows get WM_SIZE and WM_MOVE right after
    * WM_CREATE; an overlapped window gets them when it is first shown (Wine
@@ -590,6 +636,7 @@ BOOL u32_destroy(struct u32_window *w, UINT mode) {
     u32_foreground = 0;
   u32_input_focus();
   u32_clip_render_all(h,callbacks);
+  u32_winevent(0x8001 /* EVENT_OBJECT_DESTROY */, h, 0);
   if (callbacks) u32_invoke(h, WM_DESTROY, 0, 0);
   /* Children last: after WM_DESTROY nothing can cancel the destruction, so
    * an unreachable child thread's window is released (never leaked). */
@@ -1100,6 +1147,14 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
                        w->rect.bottom - w->rect.top, flags};
     u32_invoke(h, WM_WINDOWPOSCHANGED, 0, (LPARAM)pos);
   }
+  /* WinEvents after the change, as Windows raises them (Wine win32u
+   * set_window_pos/show_window: SHOW/HIDE, then LOCATIONCHANGE). */
+  if (flags & SWP_SHOWWINDOW)
+    u32_winevent(0x8002 /* EVENT_OBJECT_SHOW */, h, 0);
+  if (flags & SWP_HIDEWINDOW)
+    u32_winevent(0x8003 /* EVENT_OBJECT_HIDE */, h, 0);
+  if ((flags & (SWP_NOMOVE | SWP_NOSIZE)) != (SWP_NOMOVE | SWP_NOSIZE) && IsWindow(h))
+    u32_winevent(0x800B /* EVENT_OBJECT_LOCATIONCHANGE */, h, 0);
   return 1;
 }
 /* fx-winpos review, finding 3: the WM_GETMINMAXINFO answer kept for the
@@ -1495,8 +1550,11 @@ BOOL W32API CloseWindow(HWND h) {
 HWND W32API GetParent(HWND h) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
+  /* Microsoft "GetParent"; Wine 10.0 win32u NtUserGetParent: a child's
+   * parent, a WS_POPUP window's owner, and NULL for an overlapped window
+   * even when it has an owner (fx-bc-w32q). */
   if (w)
-    return w->parent ? w->parent : w->owner;
+    return w->parent ? w->parent : (w->style & WS_POPUP) ? w->owner : 0;
   struct w32r_window v;
   return u32_directory_window(h, &v, 0) ? (HWND)(uintptr_t)v.parent : 0;
 }
@@ -1552,8 +1610,8 @@ LONG W32API GetWindowLongA(HWND h, int index) {
     return (LONG)u32_proc_handle(w->proc, w->unicode, 0);
   case GWL_HINSTANCE:
     return (LONG)(intptr_t)w->instance;
-  case GWL_HWNDPARENT:
-    return (LONG)(intptr_t)GetParent(h);
+  case GWL_HWNDPARENT: /* the parent, or a top-level window's owner (Wine win32u get_window_long) */
+    return (LONG)(intptr_t)(w->parent ? w->parent : w->owner);
   case GWL_ID:
     return w->id;
   case GWL_STYLE:
@@ -1609,20 +1667,35 @@ LONG W32API SetWindowLongA(HWND h, int index, LONG value) {
     w->id = value;
     break;
   case GWL_STYLE:
-    w->style = value;
-    u32_sync_window(w);
-    if (!w->parent)
-      u32_place(w);
-    break;
-  case GWL_EXSTYLE:
-    if (!w->parent && ((w->exstyle^(DWORD)value)&0x10u)) {
-      uint8_t b[4]; desk_put32(b,!!((DWORD)value&0x10u));
-      if (!u32_wire(w,DESK_ACCEPT_FILES,b,4,-1)) return 0;
+  case GWL_EXSTYLE: {
+    /* fx-bc-w32q: WM_STYLECHANGING (the window may adjust styleNew) and
+     * WM_STYLECHANGED with STYLESTRUCT, as Windows 95/98 and Wine 10.0
+     * win32u/window.c set_window_long send them; Wine COMCTL32 controls
+     * re-layout from WM_STYLECHANGED (toolbar TBSTYLE_WRAPABLE). */
+    struct { DWORD old_style, new_style; } change = {(DWORD)old, (DWORD)value};
+    SendMessageA(h, 0x007C /* WM_STYLECHANGING */, (WPARAM)index, (LPARAM)&change);
+    if (!(w = u32_window(h)))
+      return 0;
+    value = (LONG)change.new_style;
+    if (index == GWL_STYLE) {
+      w->style = value;
+      u32_sync_window(w);
+    } else {
+      if (!w->parent && ((w->exstyle^(DWORD)value)&0x10u)) {
+        uint8_t b[4]; desk_put32(b,!!((DWORD)value&0x10u));
+        if (!u32_wire(w,DESK_ACCEPT_FILES,b,4,-1)) return 0;
+      }
+      w->exstyle = value;
     }
-    w->exstyle = value;
     if (!w->parent)
       u32_place(w);
+    change.old_style = (DWORD)old;
+    change.new_style = (DWORD)value;
+    SendMessageA(h, 0x007D /* WM_STYLECHANGED */, (WPARAM)index, (LPARAM)&change);
+    if (!IsWindow(h))
+      return 0;
     break;
+  }
   case GWL_USERDATA:
     w->userdata = value;
     break;
@@ -2285,6 +2358,9 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (w->parent && (w->style & WS_CAPTION) == WS_CAPTION && IsWindowVisible(h))
       u32_paint_frame(h); /* fx-mdi: a child's caption shows its title */
+    u32_winevent(0x800C /* EVENT_OBJECT_NAMECHANGE */, h, 0);
+    if (!(w = u32_window(h)))
+      return 1;
     if (w->wire) {
       uint8_t b[68];
       UINT n = u32_utf8((char *)b + 4, 64, w->title);
@@ -2293,6 +2369,10 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     return 1;
   }
+  case 0x0055: /* WM_NOTIFYFORMAT: Windows 95/98 and Wine 10.0 win32u/defwnd.c
+                * answer NFR_UNICODE (2) for a Unicode window, NFR_ANSI (1)
+                * otherwise; common controls convert WM_NOTIFY text by it. */
+    return IsWindowUnicode(h) ? 2 : 1;
   case WM_SETCURSOR:
     if (u32_help_mode()) {
       SetCursor((HCURSOR)(uintptr_t)32651u);   /* G15: What's This? keeps the help arrow over every window */

@@ -908,6 +908,97 @@ static void test_combo_box_info(void) {
   CHECK(DdeUninitialize(dde));
   DestroyWindow(parent);
 }
+/* fx-bc-w32q round 2: Windows 98 synthesized input (keybd_event,
+ * SendInput), WinEvents (SetWinEventHook/UnhookWinEvent and the events USER
+ * raises) and GetMenuBarInfo. */
+void W32API keybd_event(uint8_t, uint8_t, DWORD, uintptr_t);
+UINT W32API SendInput(UINT, const void *, int);
+typedef void(W32API *test_wineventproc)(HANDLE, DWORD, HWND, LONG, LONG, DWORD, DWORD);
+HANDLE W32API SetWinEventHook(DWORD, DWORD, HINSTANCE, test_wineventproc, DWORD, DWORD, DWORD);
+BOOL W32API UnhookWinEvent(HANDLE);
+typedef struct { DWORD cbSize; RECT rcBar; HMENU hMenu; HWND hwndMenu; DWORD flags; } test_menubarinfo;
+BOOL W32API GetMenuBarInfo(HWND, LONG, LONG, test_menubarinfo *);
+static DWORD win_events[64], win_event_count;
+static HWND win_event_window[64];
+static void W32API record_win_event(HANDLE hook, DWORD event, HWND h, LONG object, LONG child,
+                                    DWORD thread, DWORD time) {
+  (void)hook; (void)object; (void)child; (void)thread; (void)time;
+  if (win_event_count < 64) {
+    win_event_window[win_event_count] = h;
+    win_events[win_event_count++] = event;
+  }
+}
+static BOOL saw_win_event(DWORD event, HWND h) {
+  for (DWORD i = 0; i < win_event_count; i++)
+    if (win_events[i] == event && win_event_window[i] == h)
+      return 1;
+  return 0;
+}
+static void drain_input(void) {
+  MSG msg;
+  while (PeekMessageA(&msg, 0, 0, 0, PM_REMOVE)) {
+    TranslateMessage(&msg);
+    DispatchMessageA(&msg);
+  }
+}
+static void test_win98_input_and_events(void) {
+  WNDCLASSA c = {.lpfnWndProc = DefWindowProcA,
+                 .hbrBackground = (HBRUSH)(uintptr_t)(COLOR_BTNFACE + 1),
+                 .lpszClassName = "Input Parent"};
+  CHECK(RegisterClassA(&c));
+  HANDLE hook = SetWinEventHook(1, 0x7fffffff, 0, record_win_event, 0, 0, 0);
+  CHECK(hook != NULL);
+  CHECK(!SetWinEventHook(10, 5, 0, record_win_event, 0, 0, 0) && GetLastError() == 1426);
+  HWND parent = CreateWindowExA(0, "Input Parent", "Input", WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                                20, 40, 400, 300, 0, 0, FIXTURE, 0);
+  CHECK(parent && saw_win_event(0x8000, parent));
+  HWND edit = CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_VISIBLE, 8, 8, 200, 22, parent,
+                              (HANDLE)61, FIXTURE, 0);
+  CHECK(edit && saw_win_event(0x8000, edit));
+  SetActiveWindow(parent);
+  SetFocus(edit);
+  CHECK(saw_win_event(0x8005, edit));
+  drain_input();
+  /* keybd_event: 'C' down/up (VK and scan code); SendInput: 'I' and a
+   * KEYEVENTF_UNICODE character. */
+  keybd_event('C', 0, 0, 0);
+  keybd_event('C', 0, 2 /* KEYUP */, 0);
+  uint8_t inputs[3 * 28] = {0};
+  w32_put32(inputs, 1); inputs[4] = 'I';
+  w32_put32(inputs + 28, 1); inputs[32] = 'I'; w32_put32(inputs + 36, 2);
+  w32_put32(inputs + 56, 1); w32_put16(inputs + 62, '!'); w32_put32(inputs + 64, 4 /* UNICODE */);
+  CHECK(SendInput(3, inputs, 28) == 3);
+  CHECK(SendInput(1, inputs, 24) == 0 && GetLastError() == 87);
+  drain_input();
+  char text[32];
+  GetWindowTextA(edit, text, sizeof(text));
+  CHECK(!strcmp(text, "ci!"));
+  win_event_count = 0;
+  CHECK(SetWindowTextA(parent, "Renamed") && saw_win_event(0x800C, parent));
+  CHECK(SetWindowPos(parent, 0, 30, 50, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) &&
+        saw_win_event(0x800B, parent));
+  /* GetMenuBarInfo on a menu bar. */
+  HMENU bar = CreateMenu();
+  CHECK(bar && AppendMenuA(bar, MF_STRING, 1, "&File") && AppendMenuA(bar, MF_STRING, 2, "&Edit"));
+  CHECK(SetMenu(parent, bar));
+  test_menubarinfo info = {.cbSize = sizeof(info)};
+  CHECK(GetMenuBarInfo(parent, -3, 0, &info) && info.hMenu == bar && !info.hwndMenu &&
+        info.rcBar.right > info.rcBar.left && info.rcBar.bottom > info.rcBar.top && !info.flags);
+  RECT whole = info.rcBar;
+  CHECK(GetMenuBarInfo(parent, -3, 2, &info) && info.rcBar.left >= whole.left &&
+        info.rcBar.right <= whole.right && info.rcBar.top >= whole.top);
+  CHECK(!GetMenuBarInfo(parent, -3, 3, &info) && GetLastError() == 87);
+  info.cbSize = 0;
+  CHECK(!GetMenuBarInfo(parent, -3, 0, &info) && GetLastError() == 87);
+  info.cbSize = sizeof(info);
+  CHECK(!GetMenuBarInfo(edit, -3, 0, &info));
+  win_event_count = 0;
+  CHECK(DestroyWindow(edit) && saw_win_event(0x8001, edit));
+  CHECK(UnhookWinEvent(hook) && !UnhookWinEvent(hook));
+  win_event_count = 0;
+  DestroyWindow(parent);
+  CHECK(win_event_count == 0);
+}
 static void test_lists(void) {
   WNDCLASSA c = {.lpfnWndProc = list_parent,
                  .hbrBackground = (HBRUSH)(uintptr_t)(COLOR_BTNFACE + 1),

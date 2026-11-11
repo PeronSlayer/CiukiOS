@@ -315,6 +315,10 @@ class DialogTests(unittest.TestCase):
         # fx-bc-w32q: Windows 98 USER GetComboBoxInfo (Wine ComboBoxEx uses it).
         self.execute('combo-info')
 
+    def test_synthesized_input_win_events_and_menu_bar_info(self):
+        # fx-bc-w32q round 2: keybd_event, SendInput, WinEvents, GetMenuBarInfo.
+        self.execute('win98-input')
+
     def test_menus_accelerators_and_system_menu(self):
         self.execute('menus')
 
