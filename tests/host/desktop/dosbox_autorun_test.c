@@ -66,7 +66,7 @@ static void typed(const char *command, const char *expect)
 int main(void)
 {
     struct dosbox_key explicit_keys[(DOSBOX_KEYS_MAX*4u)];char explicit_text[512];
-    struct dosbox_startup startup={"D:\\PROGRA~7\\LONGAP~9.EXE","/keep \"two words\" \"\"","E:\\WORKIN~3"};
+    struct dosbox_startup startup={"D:\\PROGRA~7\\LONGAP~9.EXE","/keep \"two words\" \"\"","E:\\WORKIN~3",0};
     int events=dosbox_startup_keys(&startup,explicit_keys,(DOSBOX_KEYS_MAX*4u));assert(events>0);
     replay(explicit_keys,events,explicit_text,sizeof(explicit_text));
     assert(!strcmp(explicit_text,"E:\nCD E:\\WORKIN~3\nD:\\PROGRA~7\\LONGAP~9.EXE /keep \"two words\" \"\"\n"));
@@ -84,6 +84,35 @@ int main(void)
     char tail[127];memset(tail,'x',125);tail[125]=0;startup.arguments=tail;
     assert(dosbox_startup_keys(&startup,explicit_keys,(DOSBOX_KEYS_MAX*4u))>0);
     startup.arguments="bad|host command";assert(dosbox_startup_keys(&startup,explicit_keys,(DOSBOX_KEYS_MAX*4u))<0);
+    /* fx-bc-dospipe (AX-17): a pipe types COMMAND.COM's own redirections to
+     * the VM's pipe-bound names after the tail; FreeCOM's 256-byte line bound
+     * holds. Before this lane the DOS Box had no pipe mode. */
+    struct dosbox_startup piped={"D:\\DOCUME~1\\OLD.EXE","/a b","D:\\DOCUME~1",1};
+    events=dosbox_startup_keys(&piped,explicit_keys,(DOSBOX_KEYS_MAX*4u));assert(events>0);
+    replay(explicit_keys,events,explicit_text,sizeof(explicit_text));
+    assert(!strcmp(explicit_text,"D:\nCD D:\\DOCUME~1\nD:\\DOCUME~1\\OLD.EXE /a b <C:\\CIUKI$\\IN >C:\\CIUKI$\\OUT\n"));
+    piped.arguments="";events=dosbox_startup_keys(&piped,explicit_keys,(DOSBOX_KEYS_MAX*4u));assert(events>0);
+    replay(explicit_keys,events,explicit_text,sizeof(explicit_text));
+    assert(!strcmp(explicit_text,"D:\nCD D:\\DOCUME~1\nD:\\DOCUME~1\\OLD.EXE <C:\\CIUKI$\\IN >C:\\CIUKI$\\OUT\n"));
+    static char long_name[260];memset(long_name,'A',sizeof(long_name)-1);memcpy(long_name,"D:\\",3);
+    long_name[254-(sizeof(DOSBOX_PIPE_REDIRECT)-1)]=0;piped.executable=long_name;
+    assert(dosbox_startup_keys(&piped,explicit_keys,(DOSBOX_KEYS_MAX*4u))>0);
+    long_name[254-(sizeof(DOSBOX_PIPE_REDIRECT)-1)]='A';long_name[255-(sizeof(DOSBOX_PIPE_REDIRECT)-1)]=0;
+    assert(dosbox_startup_keys(&piped,explicit_keys,(DOSBOX_KEYS_MAX*4u))<0);
+    piped.pipe=0;assert(dosbox_startup_keys(&piped,explicit_keys,(DOSBOX_KEYS_MAX*4u))>0);
+    /* The end of the piped command, from STATUS. */
+    int32_t status=0;
+    assert(!dosbox_pipe_outcome(0,CIUKI_DOSVM_RUNNING,CIUKI_DOSVM_SHELL_READY,0,0,&status));        /* typing */
+    assert(!dosbox_pipe_outcome(1,CIUKI_DOSVM_RUNNING,0,0,0,&status));                              /* running */
+    assert(dosbox_pipe_outcome(1,CIUKI_DOSVM_RUNNING,CIUKI_DOSVM_SHELL_READY|CIUKI_DOSVM_PROGRAM_RETURNED,
+                               CIUKI_DOSVM_EXIT_VALID|0x0107,0,&status) && status==0x0107);
+    assert(dosbox_pipe_outcome(1,CIUKI_DOSVM_RUNNING,CIUKI_DOSVM_SHELL_READY|CIUKI_DOSVM_PROGRAM_RETURNED,0,0,&status) && status==-EIO);
+    assert(!dosbox_pipe_outcome(1,CIUKI_DOSVM_RUNNING,CIUKI_DOSVM_PROGRAM_RETURNED,CIUKI_DOSVM_EXIT_VALID,0,&status)); /* not yet at the prompt */
+    assert(dosbox_pipe_outcome(1,CIUKI_DOSVM_RUNNING,CIUKI_DOSVM_SHELL_READY,0,0,&status) && status==-ENOENT);  /* never ran */
+    assert(dosbox_pipe_outcome(1,CIUKI_DOSVM_RUNNING,CIUKI_DOSVM_LAUNCH_FAILED,0,11,&status) && status==-ENOEXEC);
+    assert(dosbox_pipe_outcome(1,CIUKI_DOSVM_RUNNING,CIUKI_DOSVM_LAUNCH_FAILED,0,2,&status) && status==-ENOENT);
+    assert(dosbox_pipe_outcome(0,CIUKI_DOSVM_STOPPED,0,0,0,&status) && status==-EIO);
+    puts("PASS fx-bc-dospipe DOS Box pipe mode: redirected command line, line bound, STATUS outcome (exit word, never ran, EXEC failure, stop)");
 
     for (int c=32;c<=126;c++) {
         int shift=0; unsigned code=dosbox_key_for((char)c,&shift);

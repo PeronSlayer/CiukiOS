@@ -68,6 +68,9 @@ int channel_pair(struct process *p, int32_t fds[2]);
 int channel_pipe_pair(struct process *p, int32_t fds[2]);
 bool channel_is_pipe(const struct desktop_description *);
 int channel_pipe_rw(struct process *,struct desktop_description *,uint32_t,uint32_t,bool);
+/* fx-bc-dospipe: kernel-buffer transfer for a holder of the pipe end (DOS VM standard handles). */
+int channel_pipe_kernel_rw(struct desktop_description *,void *,uint32_t,bool,bool (*)(void *),void *);
+bool channel_pipe_end(const struct desktop_description *,bool write,const struct process *);
 /* fx-bc-ax8 round 4: call 102, Win32 named pipes (channel_npipe.inc). */
 int npipe_syscall(struct process *p, uint32_t record);
 int channel_poll_events(struct desktop_description *d);

@@ -166,6 +166,27 @@ int desk_w32_dos_prepare(const struct desk_launch_record *r,struct desk_dos_star
     if(strpbrk(r->arguments,"\r\n;&|><%"))return -EINVAL;
     strcpy(out->arguments,r->arguments);return 0;
 }
+/* fx-bc-dospipe (AX-17): DOS_PIPE's DOS Box. The Terminal names the program
+ * and its working directory natively; they get the same FAT aliases and
+ * DFV2 drive mapping as a shortcut or a Files launch (desk_w32_dos_prepare,
+ * physical paths unused: a pipe never restarts in CiukiDOS mode), and the
+ * DOS Box takes them in its pipe mode. Input thread only (static records). */
+struct desktop;
+int desk_task_launch_args(struct desktop *,const char *,const char *const *,unsigned) __attribute__((weak));
+int desk_dos_pipe_launch(struct desktop *d,const char *program,const char *arguments,const char *directory)
+{
+    static struct desk_launch_record record;static struct desk_dos_startup startup;
+    if(!desk_task_launch_args)return -ENOSYS;
+    if(!program || !arguments || !directory || strlen(program)>=sizeof(record.target) ||
+       strlen(arguments)>=sizeof(record.arguments) || strlen(directory)>=sizeof(record.directory))return -ENAMETOOLONG;
+    memset(&record,0,sizeof(record));record.show=1;
+    snprintf(record.label,sizeof(record.label),"DOS");
+    strcpy(record.target,program);strcpy(record.arguments,arguments);strcpy(record.directory,directory);
+    int e=desk_w32_dos_prepare(&record,&startup);if(e)return e;
+    const char *args[]={"--pipe","--executable",startup.executable,"--arguments",startup.arguments,
+        "--directory",startup.directory,"--profile-key",startup.profile};
+    return desk_task_launch_args(d,"dosbox",args,9);
+}
 /* Compatibility formatter; new callers retain all three startup fields. */
 int desk_w32_dos_command(const struct desk_launch_record *r,char *out,size_t cap)
 {

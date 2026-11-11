@@ -633,7 +633,7 @@ int desk_parse(const struct ciuki_message *m, int client,
     if (p->opcode==DESK_CLIPBOARD || p->opcode==DESK_CLIPBOARD_EVENT)
         return m->data[0]==DESK_SHELL_VERSION && client==(p->opcode==DESK_CLIPBOARD) &&
                clip_parse(m->data+4,m->length-4,client,m->fd_count,&p->clip);
-    unsigned fds = client && p->opcode == DESK_CREATE_WINDOW ? 1u : 0u;
+    unsigned fds = client && p->opcode == DESK_CREATE_WINDOW ? 1u : client && p->opcode == DESK_DOS_PIPE ? 3u : 0u;
     if (client && resize && p->opcode == DESK_DAMAGE && m->length == 24 && desk_get32(m->data + 20)) fds = 1;
     if (client && resize && p->opcode==DESK_GFX_FRAME && (m->length==68 || m->length==84) && desk_get32(m->data+64)) fds=1;
     if (m->fd_count != fds) return 0;
@@ -1121,6 +1121,28 @@ int desk_parse(const struct ciuki_message *m, int client,
         }
         n = m->length; break;
     }
+    case DESK_DOS_PIPE: {
+        /* fx-bc-dospipe: three descriptors (fd count checked above). */
+        if (!client || m->data[0] != DESK_SHELL_VERSION || m->length < 24) return 0;
+        p->serial = desk_get32(m->data + 4); p->flags = desk_get32(m->data + 8);
+        unsigned a = desk_get32(m->data + 12), b = desk_get32(m->data + 16), c = desk_get32(m->data + 20);
+        if (!p->serial || p->flags || !a || a > DESK_ARG_MAX || b > DESK_DOS_PIPE_ARGS || c > DESK_DOS_PIPE_DIRECTORY ||
+            m->length != 24 + a + b + c) return 0;
+        const uint8_t *t = m->data + 24;
+        for (unsigned i = 0; i < a + b + c; i++) if (t[i] < 32 || t[i] > 126) return 0;
+        for (unsigned i = 0; i < b; i++) {   /* no redirection or separators (no libc: also built freestanding) */
+            uint8_t ch = t[a+i];
+            if (ch == '<' || ch == '>' || ch == '|' || ch == '&' || ch == '%' || ch == '"') return 0;
+        }
+        if (t[0] != '/' || (c && t[a+b] != '/')) return 0;
+        memcpy(p->argument, t, a); memcpy(p->tooltip, t + a, b); memcpy(p->startup_directory, t + a + b, c);
+        n = m->length; break;
+    }
+    case DESK_DOS_PIPE_EXIT:
+        if (!client || m->data[0] != DESK_SHELL_VERSION || m->length != 8) return 0;
+        p->result = (int32_t)desk_get32(m->data + 4);
+        if (p->result < -4095 || p->result > 0xffff) return 0;
+        n = 8; break;
     case DESK_TERMINAL_POWER:
         if (!client || m->data[0] != DESK_SHELL_VERSION || m->length != 12) return 0;
         p->serial = desk_get32(m->data + 4); p->flags = desk_get32(m->data + 8);
@@ -1134,7 +1156,8 @@ int desk_parse(const struct ciuki_message *m, int client,
         if ((p->request != DESK_WINDOWS_QUERY && p->request != DESK_END_TASK &&
              p->request != DESK_SWITCH_TO && p->request != DESK_LAUNCH && p->request != DESK_SETTINGS && p->request != DESK_MIXER_SET &&
              p->request != DESK_SYSTEM_QUERY && p->request != DESK_TERMINAL_POWER && p->request != DESK_DOS_MODE &&
-             p->request != DESK_GFX_QUERY && p->request != DESK_GFX_BENCH) ||
+             p->request != DESK_GFX_QUERY && p->request != DESK_GFX_BENCH &&
+             p->request != DESK_DOS_PIPE && p->request != DESK_DOS_PIPE_EXIT) ||
             p->result < -4095) return 0;
         n = 16;
         break;

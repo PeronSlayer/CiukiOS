@@ -10,6 +10,7 @@
 /* Proposed reservation, pending the lead: F000:1C00-1C3F of the protected
  * F1 page, after v1 (1800-1B53) and clear of BIOS/DPMI/mouse regions. */
 #define DFV2_ROM_SEG 0xf000u
+#define DFV2_SDA_RETURN_CODE 0x14u /* fx-bc-dospipe: K2043 _return_code, the INT 21h/4Dh word */
 #define DFV2_DIRECT 0x1c00u
 #define DFV2_LOCAL 0x1c04u
 #define DFV2_EVENT 0x1c08u

@@ -228,6 +228,16 @@ static void unified_unmount(void *arg,struct dfv2_ifs *s) {
     if (r->native_ready) { vfs_table_destroy(&r->native); r->native_ready=false; }
     dosvm_disk_view_leave(v,view);
 }
+/* fx-bc-dospipe: the IFS's standard-handle transfers through the owner's
+ * retained pipe ends (dfv2_ifs_stdio, channel_pipe_kernel_rw). */
+int channel_pipe_kernel_rw(struct desktop_description *,void *,uint32_t,bool,bool (*)(void *),void *); /* <ciuki/desktop.h> */
+#pragma weak channel_pipe_kernel_rw
+static int unified_stdio_rw(void *arg,unsigned which,void *buffer,uint32_t n,bool write,bool (*stop)(void *),void *stop_arg) {
+    struct dosvm *v=arg;
+    if (which>1 || !v->stdio[which] || !channel_pipe_kernel_rw) return -FS_EBADF;
+    int e=channel_pipe_kernel_rw(v->stdio[which],buffer,n,write,stop,stop_arg);
+    return e>=0 ? e : e==-EINTR ? -VFS_ECANCELLED : e==-EACCES ? -FS_EACCES : e==-EBADF ? -FS_EBADF : -FS_EIO;
+}
 static int unified_write_ready(void *arg) { return dosvm_disk_write_ready(arg); }
 static uint32_t unified_write_progress(void *arg,uint64_t *completed) { return dosvm_disk_write_progress(arg,completed); }
 static int unified_mount_view(void *arg,struct dfv2_ifs *s) {
@@ -235,6 +245,7 @@ static int unified_mount_view(void *arg,struct dfv2_ifs *s) {
     struct storage *storage=storage_get();
     s->write_ready=unified_write_ready;
     s->write_progress=unified_write_progress;
+    s->stdio=(struct dfv2_ifs_stdio){unified_stdio_rw,v,(uint8_t)((v->stdio[0] ? 1u<<DFV2_STDIO_IN : 0)|(v->stdio[1] ? 1u<<DFV2_STDIO_OUT : 0))};
     v->save_progress_clock=file_wall;
     if (!storage || !storage->ready || v->file_volume) return -FS_EIO;
     dosvm_disk_provider_init(v,&r->provider);

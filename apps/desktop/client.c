@@ -1465,6 +1465,39 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         desk_queue(d, i, &reply);
         break;
     }
+    case DESK_DOS_PIPE: {
+        /* fx-bc-dospipe (AX-17): the Terminal runs a DOS program with its
+         * pipes as standard handles. The three attachments pass to the
+         * launch (d->launch_pipe), whose job closes them after the spawn. */
+        int result=-EPERM;
+        d->launch_deferred=0;
+        if (c->program==DESK_APP_TERMINAL && !c->taskman && desk_dos_pipe_launch) {
+            desk_launch_origin(d,DESK_LAUNCH_CLIENT,NULL);
+            struct desk_launch_request *r=&d->launch_request;
+            r->client=i; r->channel=c->channel; r->pid=c->pid; r->serial=p.serial; r->opcode=DESK_DOS_PIPE;
+            for (unsigned k=0;k<3;k++) d->launch_pipe[k]=m->fds[k];
+            d->launch_pipe_on=1;
+            result=desk_dos_pipe_launch(d,p.argument,p.tooltip,p.startup_directory);
+            if (d->launch_pipe_on) { for (unsigned k=0;k<3;k++) d->ops.close(d->launch_pipe[k]); d->launch_pipe_on=0; }
+        } else {
+            if (c->program==DESK_APP_TERMINAL && !c->taskman) result=-ENOSYS;
+            close_attachments(d,m,-1);
+        }
+        int deferred=!result && d->launch_deferred;
+        memset(&d->launch_request,0,sizeof(d->launch_request)); d->launch_deferred=0;
+        if (deferred) break;
+        desk_message(&reply,DESK_TASK_RESULT,16); desk_put32(reply.data+4,p.serial);
+        desk_put32(reply.data+8,DESK_DOS_PIPE); desk_put32(reply.data+12,(uint32_t)result);
+        desk_queue(d,i,&reply);
+        break;
+    }
+    case DESK_DOS_PIPE_EXIT:
+        /* fx-bc-dospipe: only the DOS Box a DOS_PIPE started reports, once. */
+        for (int j=0;j<DESK_CLIENTS;j++)
+            if (c->dosbox && c->pid && d->children[j].pid==c->pid && d->children[j].pipe && !d->children[j].pipe_reported) {
+                d->children[j].pipe_reported=1; d->children[j].pipe_status=p.result;
+            }
+        break;
     case DESK_TERMINAL_POWER: {
         int result = c->program != DESK_APP_TERMINAL || !d->shell || d->sh.gate ? -EPERM : desk_session_busy(d) ? -EBUSY : 0;
         desk_message(&reply, DESK_TASK_RESULT, 16); desk_put32(reply.data + 4, p.serial);
@@ -2490,8 +2523,38 @@ void desk_client_invalid(struct desktop *d, int i)
     c->channel_invalid=1;
     desk_drop_client(d,i);
 }
+/* fx-bc-dospipe: the second TASK_RESULT of a DOS_PIPE request, to the same
+ * requester only (slot, channel and PID), as desk_launch_completed does. */
+static void dos_pipe_reply(struct desktop *d,int client,int channel,uint32_t requester,uint32_t serial,int32_t status)
+{
+    if (client<0 || client>=DESK_CLIENTS) return;
+    struct desk_client *c=&d->clients[client];
+    if (c->channel<0 || c->channel!=channel || c->pid!=requester) return;
+    struct ciuki_message reply; desk_message(&reply,DESK_TASK_RESULT,16);
+    desk_put32(reply.data+4,serial); desk_put32(reply.data+8,DESK_DOS_PIPE_EXIT); desk_put32(reply.data+12,(uint32_t)status);
+    desk_queue(d,client,&reply);
+}
+void desk_dos_pipe_started(struct desktop *d,int child,const struct desk_launch_request *r,uint32_t pid)
+{
+    if (r->opcode!=DESK_DOS_PIPE) return;
+    if (child<0 || child>=DESK_CLIENTS || !pid || d->children[child].pid!=pid) {
+        dos_pipe_reply(d,r->client,r->channel,r->pid,r->serial,-ECHILD);   /* ended before it was bound */
+        return;
+    }
+    struct desk_child *k=&d->children[child];
+    k->pipe=1; k->pipe_client=r->client; k->pipe_channel=r->channel; k->pipe_requester=r->pid;
+    k->pipe_serial=r->serial; k->pipe_reported=0; k->pipe_status=-EIO;
+}
 void desk_child_exited(struct desktop *d, uint32_t pid, int status)
 {
+    for (int i=0; i<DESK_CLIENTS; i++) {
+        struct desk_child *k=&d->children[i];
+        if (!pid || k->pid!=pid || !k->pipe) continue;
+        /* A DOS Box ended by a signal (End Task, a crash) reported nothing. */
+        dos_pipe_reply(d,k->pipe_client,k->pipe_channel,k->pipe_requester,k->pipe_serial,
+                       k->pipe_reported ? k->pipe_status : (status&0x7f) ? -EINTR : -EIO);
+        k->pipe=0;
+    }
     if (desk_schedsvc_exited) desk_schedsvc_exited(d, pid, status);
     if (pid && d->end_task.kind && d->end_task.pid==pid && !d->end_task.session) desk_end_task_choice(d,-1);
     for (unsigned i=0; i<d->power.count; i++)

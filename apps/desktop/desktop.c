@@ -492,8 +492,9 @@ struct launch_job {
     char *cwd;
     char *argv[LAUNCH_ARGV], *env[16]; /* sec-user-05: +USERPROFILE/TEMP/TMP */
     char strings[LAUNCH_STRINGS], display[40], keymap[24], tz[8 + CIUKI_TIME_RULE_MAX], language[20], messages[24];
-    struct ciuki_spawn_fd mapping[2];
+    struct ciuki_spawn_fd mapping[5];
     uint32_t mappings;
+    int pipe_fds[3], pipe_on; /* fx-bc-dospipe: DOS_PIPE's descriptors, closed after the spawn */
     int (*mark)(uint32_t, ciuki_pid_t, uint64_t);
     struct desk_launch_request request;
     ciuki_pid_t pid;
@@ -745,7 +746,24 @@ static int launch_prepare(struct desktop *d, const struct desk_program *program,
     job->mappings=tasks && d->authority_fd>=0 ? 2 : 1;
     job->mapping[1]=(struct ciuki_spawn_fd){d->authority_fd,4};
     job->request=d->launch_request;
+    if (d->launch_pipe_on) {
+        /* fx-bc-dospipe: the DOS program's standard input and output become
+         * the DOS Box's 0 and 1 (the VM binds them at CREATE); the error
+         * stream is its DESK_DOS_PIPE_FD. The job owns them from here. */
+        static const int32_t targets[3]={0,1,DESK_DOS_PIPE_FD};
+        for (unsigned k=0;k<3;k++) {
+            job->mapping[job->mappings++]=(struct ciuki_spawn_fd){d->launch_pipe[k],targets[k]};
+            job->pipe_fds[k]=d->launch_pipe[k];
+        }
+        job->pipe_on=1; d->launch_pipe_on=0;
+    }
     return 0;
+}
+static void launch_pipe_close(struct launch_job *job)
+{
+    if (!job->pipe_on) return;
+    for (unsigned k=0;k<3;k++) close(job->pipe_fds[k]);
+    job->pipe_on=0;
 }
 static void launch_bind(struct desktop *d, int index, const struct desk_program *program, uint64_t click_ns)
 {
@@ -801,7 +819,7 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
     int error=launch_prepare(d,program,job);
     if (error) return launch_failed(program,error,"arguments");
     int pair[2];
-    if (ciuki_channel_pair(pair)) return launch_failed(program,errno,"channel-pair");
+    if (ciuki_channel_pair(pair)) { error=errno; launch_pipe_close(job); return launch_failed(program,error,"channel-pair"); }
     job->mapping[0]=(struct ciuki_spawn_fd){pair[1],3};
     job->click_ns=click_ns; job->mark=d->launch_mark;
     int index=-1;
@@ -844,6 +862,7 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
     }
     error=errno;
     close(pair[1]);
+    launch_pipe_close(job);
     if (pid<0) {
         if (index>=0) desk_drop_client(d,index); else close(pair[0]);
         return launch_failed(program,error,operation);
@@ -853,6 +872,7 @@ static int launch_program(struct desktop *d, const struct desk_program *program)
     d->clients[index].pid=(uint32_t)pid;
     launch_bind(d,index,program,click_ns);
     d->children[child].pid=(uint32_t)pid;
+    desk_dos_pipe_started(d,child,&d->launch_request,(uint32_t)pid);
     return pid;
 }
 /* One line per worker launch, also in quiet boots (the trial had none):
@@ -962,6 +982,7 @@ static unsigned launch_service(struct desktop *d)
         count++;
         launch_timing_record(job);
         close(job->child_fd);
+        launch_pipe_close(job);
         d->children[job->child].pending=0;
         struct desk_client *c=job->client>=0 ? &d->clients[job->client] : NULL;
         int live=c && c->channel==job->channel && c->spawn_pending;
@@ -979,6 +1000,7 @@ static unsigned launch_service(struct desktop *d)
         }
         if (!gone) d->children[job->child].pid=pid;
         desk_launch_completed(d,&job->request,job->program.name,(int)pid);
+        desk_dos_pipe_started(d,job->child,&job->request,pid);
         if (gone) desk_schedsvc_exited(d,pid,exit_status);
         if (gone && live) desk_drop_client(d,job->client);
     }

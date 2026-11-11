@@ -19,3 +19,15 @@ int dosvm_file_session(struct dosvm *v,char *out,unsigned capacity,uint32_t *pag
     if (len>=capacity) return -ENOSPC;
     memcpy(out,path,len+1);return 0;
 }
+/* fx-bc-dospipe: the word INT 21h/4Dh would return (K2043 kernel.asm
+ * _return_code at SDA+14h, set by inthndlr.c case 0x4c for every
+ * termination path; RBIL INT 21h/AX=5D06h table 01687). Read only. */
+int dosvm_file_return_code(struct dosvm *v,uint16_t *out)
+{
+    if (!v->unified || !v->unified->bound || v->unified->dead) return -EAGAIN;
+    const struct dfv2_layout *l=&v->unified->layout;
+    if (l->sda_bytes<DFV2_SDA_RETURN_CODE+2) return -EIO;
+    uint8_t b[2];
+    if (dosvm_read(v,((uint32_t)l->sda.seg<<4)+(uint16_t)(l->sda.off+DFV2_SDA_RETURN_CODE),b,2)) return -EFAULT;
+    *out=(uint16_t)(b[0]|b[1]<<8);return 0;
+}
