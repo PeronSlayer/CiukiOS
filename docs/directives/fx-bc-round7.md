@@ -153,3 +153,18 @@ Both lanes take over items that ax8 designed but did not build (`build/codex/fx-
   an inventory update. No QEMU, no image builds, no commits, no helper agents. Report in
   `build/codex/fx-bc-<lane>.md`. If your context gets tight, stop at a clean boundary and write a
   handover.
+
+## Lane `nw6` (added 2026-11-11 12:50, worktree `../CiukiOS-wt-fx-bc-nw6`)
+
+Rows NW-3 (Network applet) and NW-7 (Winsock). Their remaining text:
+- **NW-3:**
+  - client and provider bindings in the Network applet: Client for Microsoft Networks, the protocol and
+    adapter bindings, and the Primary Network Logon, as the Windows 98 Network control panel shows them;
+  - resolver-side DHCP/WINS integration: the WINS server from DHCP option 44 and the node type from
+    option 46. With the node type, the order follows the Resource Kit (m-node when DHCP supplies WINS
+    without a node type, as the nw3 report noted).
+- **NW-7:** Winsock out-of-band data (MSG_OOB, SO_OOBINLINE, SIOCATMARK) and the remaining providers
+  (WSAEnumProtocols entries for the protocols present, WSCEnumProtocols where Windows 98 has it), copied
+  from Wine ws2_32 and the Winsock 2 specification.
+- **Rules:** host tests that fail on the old code, reviewed frames, i686 builds, ABI rows, and an inventory
+  update. No QEMU, no image builds, no commits, no helper agents. Report in `build/codex/fx-bc-nw6.md`.
