@@ -9,11 +9,11 @@
 #include "../net/netbios.h"
 
 #define DOSVM_NETBIOS_SLOTS 32u
-/* F000 ROM page F1 (after the IPX entry at 1C00h):
- *   1C30 STI / INT FEh / JNZ 1C30 / IRET   wait-command poll loop
- *   1C40 PUSHF / CALL FAR [CS:1C48] / RETF post-routine trampoline
- *   1C48 dword: post routine far pointer
- *   1C50 INT FEh / HLT                     post return */
+/* F000 ROM page F1 (after DFV2 1C00-1C3F and the IPX entry 1C60-1C66):
+ *   1C70 STI / INT FEh / JNZ 1C70 / IRET   wait-command poll loop
+ *   1C80 PUSHF / CALL FAR [CS:1C88] / RETF post-routine trampoline
+ *   1C88 dword: post routine far pointer
+ *   1C90 INT FEh / HLT                     post return */
 #define DOSVM_NETBIOS_POLL 0x1c70u
 #define DOSVM_NETBIOS_POST 0x1c80u
 #define DOSVM_NETBIOS_POST_SLOT 0x1c88u

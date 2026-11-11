@@ -188,7 +188,13 @@ void dosvm_netbios_rom_init(struct dosvm *v)
 {
     uint8_t *rom = P2V(v->frames[0xf1]);
     static const uint8_t poll[] = {0xfb, 0xcd, 0xfe, 0x75, 0xfb, 0xcf};          /* STI; INT FE; JNZ -5; IRET */
-    static const uint8_t post[] = {0x9c, 0x2e, 0xff, 0x1e, 0x48, 0x1c, 0xcb};    /* PUSHF; CALL FAR [CS:1C48]; RETF */
+    /* PUSHF; CALL FAR [CS:DOSVM_NETBIOS_POST_SLOT]; RETF. The operand is the
+     * slot address itself (lead review 2026-11-11: a4fceeeac moved the slot
+     * from 1C48 to 1C88 and the hard-coded operand still read 1C48). */
+    static const uint8_t post[] = {0x9c, 0x2e, 0xff, 0x1e, DOSVM_NETBIOS_POST_SLOT & 0xffu,
+                                   (DOSVM_NETBIOS_POST_SLOT >> 8) & 0xffu, 0xcb};
+    _Static_assert(DOSVM_NETBIOS_POST_SLOT >= DOSVM_NETBIOS_POST + 7 && DOSVM_NETBIOS_POST_SLOT + 4 <= DOSVM_NETBIOS_RETURN,
+                   "NetBIOS post slot overlaps the trampoline or the return stub");
     static const uint8_t done[] = {0xcd, 0xfe, 0xf4};                            /* INT FE; HLT */
     memcpy(rom + (DOSVM_NETBIOS_POLL & 4095), poll, sizeof(poll));
     memcpy(rom + (DOSVM_NETBIOS_POST & 4095), post, sizeof(post));
