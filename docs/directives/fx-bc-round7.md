@@ -188,3 +188,21 @@ lane. Remaining work:
 - **Rules:** host tests that fail on the old code, leak detection on, i686 builds, ABI rows, and an
   inventory update. No QEMU, no image builds, no commits, no helper agents. Report in
   `build/codex/fx-bc-w16c.md`. If your context gets tight, stop at a clean boundary and write a handover.
+
+## Lane `ax9` (added 2026-11-11 15:30, worktree `../CiukiOS-wt-fx-bc-ax9`)
+
+Rows AX-6 (Imaging) and AX-9 (Sound Recorder, Media Player, CD Player, Volume Control):
+- **AX-6:**
+  - editable Wang/Kodak Imaging annotations (the Wang annotation TIFF tag 32932 format: lines, freehand,
+    highlighter, filled and hollow rectangles, text, attach-a-note, stamps), saved and reloaded as Windows 98
+    Imaging does;
+  - the remaining TIFF variants: CCITT G3/G4 fax, LZW with a predictor, PackBits, JPEG-in-TIFF, multi-page
+    and tiled.
+  - Sources: the Wang annotation specification as libtiff and LibreOffice document it, and the TIFF 6.0
+    specification.
+- **AX-9:** the audio codec coverage that Windows 98 ACM provides to Sound Recorder and Media Player: MS
+  ADPCM, IMA ADPCM, GSM 6.10, CCITT A-law and µ-law, and PCM conversion. Also General MIDI playback
+  coverage through the existing synthesizer.
+  - Sources: Wine msadp32, imaadp32 and msgsm32 with libgsm.
+- **Rules:** host tests that fail on the old code, reviewed frames, i686 builds, ABI rows, and an inventory
+  update. No QEMU, no image builds, no commits, no helper agents. Report in `build/codex/fx-bc-ax9.md`.
