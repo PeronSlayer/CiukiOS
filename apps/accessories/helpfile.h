@@ -35,7 +35,9 @@ struct hf_page {
     struct hf_run *runs; unsigned run_count;
     struct hf_image *images; unsigned image_count;
 };
-struct hf_keyword { char name[128]; unsigned page; };
+/* table: the WinHelp keyword footnote letter (|xWBTREE/|xWDATA; 'K' is the Index, 'A' the ALink table, other
+ * letters are HELP_MULTIKEY tables). CHM index keywords use 'K'. */
+struct hf_keyword { char name[128]; unsigned page; char table; };
 struct hf_context { uint32_t id, address; };
 struct hf_toc { char title[128]; int page; unsigned depth; };
 struct hf_document {
@@ -58,6 +60,7 @@ int hf_open_file(struct hf_document **, const char *);
 void hf_close(struct hf_document *);
 int hf_add_page(struct hf_document *, const char *, const char *);
 int hf_add_keyword(struct hf_document *, const char *, unsigned);
+int hf_add_table_keyword(struct hf_document *, char table, const char *, unsigned);
 int hf_page_text(struct hf_document *, unsigned, const void *, size_t);
 int hf_page_load(struct hf_document *, unsigned);
 int hf_page_images(struct hf_document *, unsigned);
@@ -67,6 +70,10 @@ int hf_find(struct hf_document *, const char *);
 int hf_context(struct hf_document *, uint32_t);
 int hf_hash(struct hf_document *, uint32_t);
 int hf_keyword(struct hf_document *, const char *, int prefix);
+/* WinHelp keyword lookup (HELP_KEY, HELP_PARTIALKEY, HELP_MULTIKEY, KLink/ALink): `names` holds keywords
+ * separated by semicolons. Returns the first matching page or -ENOENT; *topics (optional) receives the
+ * number of distinct pages found, capped at 2, so 2 means "more than one topic: show the Index". */
+int hf_table_keyword(struct hf_document *, char table, const char *names, int prefix, unsigned *topics);
 int hf_macro(struct hf_document *, const char *, unsigned current);
 uint32_t hf_context_hash(const char *);
 int hf_markup(struct hf_page *, const char *, size_t, int sitemap, struct hf_document *);

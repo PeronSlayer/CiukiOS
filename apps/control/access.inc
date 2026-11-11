@@ -27,7 +27,9 @@ enum {
     C_AC_WIZ_START, C_AC_WZ_BACK, C_AC_WZ_NEXT, C_AC_WZ_CANCEL, C_AC_WZ_TEXT0, C_AC_WZ_TEXT1, C_AC_WZ_TEXT2,
     C_AC_WZ_FONT, C_AC_WZ_MAG, C_AC_WZ_VISION, C_AC_WZ_HEARING, C_AC_WZ_MOBILITY, C_AC_WZ_ADMIN,
     C_AC_WZ_COLOR0, C_AC_WZ_COLOR4 = C_AC_WZ_COLOR0 + 4, C_AC_WZ_POINTER0, C_AC_WZ_POINTER3 = C_AC_WZ_POINTER0 + 3,
-    C_AC_WZ_YES0, C_AC_WZ_LAST_YES = C_AC_WZ_YES0 + 2 * 6 - 1, C_AC_WZ_TIMEOUT, C_AC_WZ_TIMEOUT_V, C_AC_WZ_SUMMARY
+    C_AC_WZ_YES0, C_AC_WZ_LAST_YES = C_AC_WZ_YES0 + 2 * 6 - 1, C_AC_WZ_TIMEOUT, C_AC_WZ_TIMEOUT_V, C_AC_WZ_SUMMARY,
+    /* fx-bc-acc1 AC-7 round 2: wizard settings files (.acw) */
+    C_AC_WZ_SAVE, C_AC_ACW_SAVE_FILE, C_AC_ACW_CONFIRM
 };
 enum { AC_KEYBOARD, AC_SOUND, AC_DISPLAY, AC_MOUSE, AC_GENERAL, AC_TABS };
 enum { AC_V_MAIN, AC_V_STICKY, AC_V_FILTER, AC_V_TOGGLE, AC_V_SENTRY, AC_V_CONTRAST, AC_V_MOUSE, AC_V_MAGNIFIER, AC_V_SERIAL,
@@ -144,6 +146,55 @@ static void ac_wiz_font_apply(struct cp_app *a)
     if (a->cfg.appearance.dpi == dpi) return;
     a->cfg.appearance.dpi = dpi; a->ac_wiz_dpi_set = dpi; ac_save(a);
 }
+/* fx-bc-acc1 AC-7: "save your settings to a disk that can be used on another computer" (Windows 98 Resource Kit,
+ * appendix H, "Configuring Accessibility Features with the Accessibility Wizard"); opening the file applies the
+ * settings after OK (Microsoft KB 256956). The file format is CiukiOS's own (settings.h acw_format). */
+static void ac_status(struct cp_app *a, const char *s) { snprintf(a->status, sizeof(a->status), "%s", s); text(a, C_STATUS, a->status); }
+static int ac_acw_save(struct cp_app *a, const char *chosen)
+{
+    char path[CFG_PATH_MAX + 8]; size_t n = strlen(chosen);
+    if (!n || n >= CFG_PATH_MAX) return -ENAMETOOLONG;
+    snprintf(path, sizeof(path), "%s%s", chosen, n > 4 && !strcasecmp(chosen + n - 4, ".acw") ? "" : ".acw");
+    struct acw_settings w = { .access = a->cfg.access, .dpi = a->cfg.appearance.dpi ? a->cfg.appearance.dpi : 96, .mouse_swap = a->cfg.mouse_swap };
+    if (w.dpi != 120 && w.dpi != 144) w.dpi = 96;
+    static char body[ACW_FILE_MAX]; size_t length = acw_format(&w, body, sizeof(body));   /* UI thread only */
+    if (!length) return -EFBIG;
+    FILE *f = fopen(path, "wb"); if (!f) return -errno;
+    int e = fwrite(body, 1, length, f) == length ? 0 : -EIO;
+    if (fclose(f) && !e) e = -EIO;
+    return e;
+}
+static int ac_acw_read(const char *path, struct acw_settings *w)
+{
+    FILE *f = fopen(path, "rb"); if (!f) return -errno;
+    static char body[ACW_FILE_MAX + 1]; size_t length = fread(body, 1, sizeof(body), f);   /* UI thread only */
+    int e = ferror(f) ? -EIO : 0; fclose(f);
+    return e ? e : acw_parse(w, body, length);
+}
+static void ac_acw_open(struct cp_app *a, const char *path)
+{
+    a->ac_import = (struct acw_settings){ .access = a->cfg.access, .dpi = a->cfg.appearance.dpi ? a->cfg.appearance.dpi : 96, .mouse_swap = a->cfg.mouse_swap };
+    int e = ac_acw_read(path, &a->ac_import);
+    build(a);
+    static char body[CFG_PATH_MAX + 160];
+    const char *name = strrchr(path, '/'); name = name ? name + 1 : path;
+    if (e) {
+        snprintf(body, sizeof(body), _("%s is not an Accessibility Wizard settings file, or it is damaged."), name);
+        du_message(a->ui, D_INFO, _("Accessibility Wizard"), body, DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
+        return;
+    }
+    static const char *buttons[2]; buttons[0] = _("OK"); buttons[1] = _("Cancel");
+    snprintf(body, sizeof(body), _("Apply the accessibility settings saved in %s?"), name);
+    du_message(a->ui, C_AC_ACW_CONFIRM, _("Accessibility Wizard"), body, DU_DLG_ICON_QUESTION, buttons, 2, 0, 1);
+}
+static void ac_acw_apply(struct cp_app *a)
+{
+    a->cfg.access = a->ac_import.access;
+    if (a->cfg.appearance.dpi != a->ac_import.dpi) { a->cfg.appearance.dpi = a->ac_import.dpi; a->ac_wiz_dpi_set = a->ac_import.dpi; }
+    if ((a->cfg.mouse_swap ? 1 : 0) != a->ac_import.mouse_swap) { a->ac_wiz_swap = a->ac_import.mouse_swap; a->ac_wiz_swap_set = 1; a->cfg.mouse_swap = a->ac_import.mouse_swap; }
+    ac_save(a); build(a);
+    ac_status(a, _("The accessibility settings from the file are in effect."));
+}
 static int ac_wiz_event(struct cp_app *a, const struct du_event *e)
 {
     struct access_settings *s = &a->cfg.access;
@@ -166,6 +217,13 @@ static int ac_wiz_event(struct cp_app *a, const struct du_event *e)
     case C_AC_WZ_ADMIN: if (change) ac_flag(&a->ac_wiz_options, WZ_ADMIN_OPT, on); return 1;
     case C_AC_WZ_TIMEOUT:
         if (e->type == DU_EV_CHANGE && e->index >= 0 && e->index < 6) { s->timeout_ms = (uint32_t)(e->index + 1) * 300000u; ac_save(a); ac_sync(a); }
+        return 1;
+    case C_AC_WZ_SAVE:
+        if (act) du_file_dialog(a->ui, C_AC_ACW_SAVE_FILE, 1, _("Save Accessibility Settings"), "C:\\Documents", "Accessibility.acw", NULL, NULL);
+        return 1;
+    case C_AC_ACW_SAVE_FILE:
+        if (e->type == DU_EV_DIALOG && !e->index && e->text && e->text[0])
+            ac_status(a, ac_acw_save(a, e->text) ? _("The settings file could not be saved.") : _("The accessibility settings were saved."));
         return 1;
     default: break;
     }
@@ -390,6 +448,8 @@ static void ac_build_wizard(struct cp_app *a)
         add(a, DU_LABEL, 2150, 48, 110, 160, 14, _("Idle time:"));
         { struct du_widget *w = ac_slider(a, C_AC_WZ_TIMEOUT, 180, 110, 220, 6, s->timeout_ms / 300000u ? s->timeout_ms / 300000u - 1 : 0); w->disabled = !(s->timeout & ACC_ATF_ON); }
         add(a, DU_LABEL, C_AC_WZ_TIMEOUT_V, 410, 110, 110, 17, "");
+        ac_note(a, C_AC_NOTE3, 28, 160, 500, _("To use these settings on another computer, save them to a file and open the file there."));
+        fit(add(a, DU_BUTTON, C_AC_WZ_SAVE, 48, 204, 150, 24, _("&Save Settings...")));
         break;
     default: { /* WZ_FINISH */
         static char summary[256];
@@ -613,6 +673,7 @@ static void ac_flag(uint32_t *word, unsigned bit, int on) { if (on) *word |= bit
 static int ac_event(struct cp_app *a, const struct du_event *e)
 {
     if (a->page != CP_ACCESS) return 0;
+    if (e->id == C_AC_ACW_CONFIRM) { if (e->type == DU_EV_DIALOG && !e->index) ac_acw_apply(a); return 1; }
     if (a->ac_view == AC_V_WIZARD && ac_wiz_event(a, e)) return 1;
     struct access_settings *s = &a->cfg.access;
     struct du_ui *u = a->ui;

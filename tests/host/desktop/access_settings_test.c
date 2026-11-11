@@ -3,6 +3,7 @@
 #include "settings.h"
 #include "theme.h"
 #include <assert.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -169,9 +170,46 @@ static void themes(void)
     assert(n && !desk_settings_theme(text, n, name, sizeof(name)) && !strcmp(name, "High Contrast #2"));
 }
 
+/* fx-bc-acc1 AC-7: the Accessibility Wizard settings file round trips, and anything else is refused whole. */
+static void wizard_files(void)
+{
+    struct ciuki_settings s; cfg_defaults(&s);
+    struct acw_settings w = { .access = s.access, .dpi = 120, .mouse_swap = 1 };
+    w.access.sticky |= ACC_ON; w.access.mouse |= ACC_ON; w.access.contrast |= ACC_ON; w.access.show_sounds = 1;
+    snprintf(w.access.scheme, sizeof(w.access.scheme), "%s", "High Contrast White (large)");
+    w.access.serial = ACC_AVAILABLE | ACC_ON; w.access.serial_port = 2; w.access.serial_baud = 9600;
+    char text[ACW_FILE_MAX]; size_t n = acw_format(&w, text, sizeof(text));
+    assert(n && !strncmp(text, ACW_HEADER "\nversion=1\n", strlen(ACW_HEADER) + 11) && strstr(text, "\ntext_dpi=120\nmouse_swap=1\n"));
+    struct acw_settings back = { .access = s.access, .dpi = 96 };
+    assert(!acw_parse(&back, text, n));
+    assert(!memcmp(&back.access, &w.access, sizeof(w.access)) && back.dpi == 120 && back.mouse_swap == 1);
+    /* CRLF line ends (a file edited on another system) read the same. */
+    char crlf[ACW_FILE_MAX * 2]; size_t m = 0;
+    for (size_t i = 0; i < n; i++) { if (text[i] == '\n') crlf[m++] = '\r'; crlf[m++] = text[i]; }
+    struct acw_settings again = { .access = s.access, .dpi = 96 };
+    assert(!acw_parse(&again, crlf, m) && !memcmp(&again, &back, sizeof(again)));
+    /* All or nothing: the output is untouched when any line is wrong. */
+    static const char *const bad[] = {
+        "version=1\naccess_sticky=1\n",                                   /* no header */
+        ACW_HEADER "\naccess_sticky=1\n",                                 /* no version */
+        ACW_HEADER "\nversion=2\n",                                       /* unknown version */
+        ACW_HEADER "\nversion=1\ntext_dpi=100\n",                         /* not a wizard text size */
+        ACW_HEADER "\nversion=1\naccess_mouse=1,5,1000,1\n",              /* speed below the Win32 range */
+        ACW_HEADER "\nversion=1\nwallpaper=/x.bmp\n",                     /* not an accessibility setting */
+        ACW_HEADER "\nversion=1\naccess_contrast=1,No Such Scheme\n",     /* unknown scheme */
+    };
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+        struct acw_settings keep = back;
+        assert(acw_parse(&keep, bad[i], strlen(bad[i])) == -EINVAL && !memcmp(&keep, &back, sizeof(keep)));
+    }
+    char big[ACW_FILE_MAX + 2]; memset(big, '#', sizeof(big));
+    assert(acw_parse(&back, big, sizeof(big)) == -EFBIG);
+    assert(acw_format(&w, text, 64) == 0);   /* a short buffer writes nothing usable */
+}
 int main(void)
 {
     defaults_and_round_trip();
+    wizard_files();
     rejected_values();
     shared_palette_tables();
     themes();

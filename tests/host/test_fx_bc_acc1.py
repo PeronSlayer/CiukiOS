@@ -66,7 +66,10 @@ class AccessToolsTests(unittest.TestCase):
         sources = ["apps/desktop/serialkeys.c", "apps/desktop/serialkeys_desktop.c", "apps/desktop/settings.c",
                    "apps/desktop/desktop.c", "apps/desktop/client.c", "apps/desktop/shell.c", "apps/desktop/access_desktop.c",
                    "apps/control/app.c", "apps/accessories/msconfig_view.c", "apps/sysrecovery/sigverif.c",
-                   "apps/sysrecovery/vcm.c", "apps/terminal/network.c", "apps/terminal/nettime.c"]
+                   "apps/sysrecovery/vcm.c", "apps/terminal/network.c", "apps/terminal/nettime.c",
+                   # round 2: WinHelp/HTML Help requests and keyword tables, .acw files, Internet Options rows
+                   "apps/accessories/helpfile.c", "apps/accessories/help_hlp.c", "apps/accessories/help_navigation.c",
+                   "apps/accessories/help_view.c"]
         sys.path.insert(0, str(ROOT))
         from scripts.win32.gdi32 import FLAGS as WIN32
         with self.scratch() as temp:
@@ -82,11 +85,20 @@ class AccessToolsTests(unittest.TestCase):
                     over[(source, function)] = int(size)
             touched = {"main", "desk_serialkeys_fd", "desk_serialkeys_service", "sk_byte", "sk_tick", "cfg_input_set", "cfg_input_field",
                        "cfg_parse", "cfg_format", "cp_open", "cp_event", "msconfig_attach", "msconfig_event", "sv_scan", "sv_log",
-                       "vcm_record", "vcm_restore", "vcm_list", "term_network_command", "net_time", "input_setting", "desk_shell_activate"}
+                       "vcm_record", "vcm_restore", "vcm_list", "term_network_command", "net_time", "input_setting", "desk_shell_activate",
+                       "hf_table_keyword", "keyword_pages", "hf_hlp_open", "hf_macro", "select_request", "request_stays",
+                       "keyword_request", "help_request_current", "help_request_ui", "index_show", "index_fill", "acw_format",
+                       "acw_parse", "access_lines", "ac_acw_save", "ac_acw_read", "ac_acw_open", "ac_acw_apply",
+                       "ac_wiz_event", "internet_button_row", "cp_accwiz_file"}
             for (source, function), size in over.items():
                 if function in touched:
                     self.assertTrue(source == "apps/desktop/desktop.c" and function == "main" and size <= 7644, (source, function, size))
-            for source in ("sdk/win32/user32/system.c", "sdk/win32/user32/unicode.c", "sdk/win32/version/install.c"):
+            # round 2: main's poll tables are static, as on the integration branch (no stack arrays in main)
+            # round 2: main's poll tables are static, as on the integration branch (no stack arrays added to main):
+            # 4492 bytes remain from older locals, down from 7644.
+            self.assertLessEqual(over.get(("apps/desktop/desktop.c", "main"), 0), 4492)
+            for source in ("sdk/win32/user32/system.c", "sdk/win32/user32/unicode.c", "sdk/win32/version/install.c",
+                           "sdk/win32/user32/help.c"):
                 subprocess.run(["clang", *WIN32, "-Wframe-larger-than=4096", "-I" + str(ROOT / "sdk/win32/include"),
                                 "-I" + str(ROOT / "src/kernel/include"), "-c", str(ROOT / source),
                                 "-o", str(Path(temp) / (source.replace("/", "_") + ".obj"))], check=True)

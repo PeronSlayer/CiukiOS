@@ -1423,7 +1423,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         /* The Task Manager holds every request. Files, which the desktop itself launched, may only
          * LAUNCH /Programs/ciuknote with one absolute path argument (opening a text file). */
         int files_open = p.opcode == DESK_LAUNCH && c->program == DESK_APP_FILES && !c->taskman &&
-                         (!strcmp(p.title, "ciuknote") || desk_catalog_takes_file(p.title)) && p.argument[0] == '/';
+                         (!strcmp(p.title, "ciuknote") || desk_catalog_takes_file(p.title) || desk_document_takes_file(p.title, p.argument)) && p.argument[0] == '/';
         /* Computer's existing system windows need the desktop channel. */
         int files_system=p.opcode==DESK_LAUNCH && c->program==DESK_APP_FILES && !c->taskman &&
             ((!strcmp(p.title,"control") && !strcmp(p.argument,"--panel=home")) ||
@@ -1452,7 +1452,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         /* FM-32: Quick View's Open File for Editing starts the file's registered program
          * (CiukNote or a file-taking catalog program) with one absolute path, as Files does. */
         int quickview_edit = p.opcode == DESK_LAUNCH && c->program == DESK_APP_QUICKVIEW && !c->taskman &&
-                             (!strcmp(p.title, "ciuknote") || desk_catalog_takes_file(p.title)) && p.argument[0] == '/';
+                             (!strcmp(p.title, "ciuknote") || desk_catalog_takes_file(p.title) || desk_document_takes_file(p.title, p.argument)) && p.argument[0] == '/';
         int ide_run = p.opcode == DESK_LAUNCH && c->program == DESK_APP_IDE && !c->taskman &&
                       !strcmp(p.title,"ciukide-run");
         int ide_guide = p.opcode == DESK_LAUNCH && c->program == DESK_APP_IDE && !c->taskman &&

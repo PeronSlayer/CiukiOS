@@ -421,7 +421,7 @@ class FontTests(unittest.TestCase):
     def test_installed_inventory_hashes_and_alias_contract(self):
         image = module("font_image_inventory", ROOT / "scripts/build_image.py")
         sources, metadata = image.font_payloads(); record = json.loads((FONTS / "UPSTREAM.json").read_text())
-        self.assertEqual(len(sources), 34); self.assertEqual(len(record["files"]), 12)
+        self.assertEqual(len(sources), 39); self.assertEqual(len(record["files"]), 12)   # fx-bc-acc1 FT-6: +5 Webdings files
         for family in ("Sans", "Serif", "Mono"):
             for style in ("Regular", "Bold", "Italic", "BoldItalic"):
                 filename = f"Liberation{family}-{style}.ttf"
@@ -431,12 +431,13 @@ class FontTests(unittest.TestCase):
         for name, expected in extra["files"].items():
             self.assertEqual(hashlib.sha256(sources["/System/fonts/" + name].read_bytes()).hexdigest(), expected)
         self.assertEqual({name for name in extra["files"] if name.endswith(".ttf")},
-                         {"DejaVuSans.ttf", "symbol.ttf", "wingding.ttf"})
+                         {"DejaVuSans.ttf", "symbol.ttf", "wingding.ttf", "webdings.ttf"})   # fx-bc-acc1 FT-6
         self.assertIn("Lesser General Public License", (fallback / "WINE-COPYING.LIB").read_text())
         self.assertIn("permission", (fallback / "DEJAVU-LICENSE").read_text().lower())
         self.assertIn("SIL OPEN FONT LICENSE", (fallback / "NOTO-SYMBOLS-OFL.txt").read_text())
         for name in ("NotoSansSymbols.source", "NotoSansSymbols2.source", "wingdings-map.tsv",
-                     "wingdings-metrics.json", "build_wingdings.py", "NOTO-SYMBOLS-AUTHORS.txt"):
+                     "wingdings-metrics.json", "build_wingdings.py", "NOTO-SYMBOLS-AUTHORS.txt",
+                     "NotoSansMath.source", "NOTO-MATH-OFL.txt", "webdings-map.tsv", "build_webdings.py"):
             self.assertIn("/System/fonts/" + name, sources)
         self.assertLess(sum(p.stat().st_size for name, p in sources.items() if name.endswith(".ttf")), 8 * 1024 * 1024)
         self.assertEqual(metadata["bytes"], sum(p.stat().st_size for p in sources.values()))
@@ -452,7 +453,7 @@ class FontTests(unittest.TestCase):
     def test_control_panel_through_desktop_harness(self):
         toolkit = module("fonts_test_toolkit", ROOT / "tests/host/desktop/test_deskui.py")
         icons = module("fonts_test_icons", ROOT / "tests/host/desktop/icon_assets.py")
-        sources = ["tests/host/desktop/fonts_control_test.c", "apps/control/app.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c",
+        sources = ["tests/host/desktop/fonts_control_test.c", "apps/control/app.c", "src/kernel/lib/sha256.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c",
                    "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c", "apps/desktop/protocol.c", "apps/desktop/settings.c",
                    "apps/desktop/sounds.c", "apps/desktop/wallpaper.c", "apps/desktop/image.c", *toolkit.TOOLKIT]
         binary = self.folder / "fonts-control"
@@ -481,7 +482,7 @@ class FontTests(unittest.TestCase):
     def test_fonts_install_and_remove(self):
         toolkit = module("install_toolkit", ROOT / "tests/host/desktop/test_deskui.py")
         icons = module("install_icons", ROOT / "tests/host/desktop/icon_assets.py")
-        sources = ["tests/host/desktop/fonts_install_test.c", "apps/control/fonts_service.c",
+        sources = ["tests/host/desktop/fonts_install_test.c", "apps/control/fonts_service.c", "src/kernel/lib/sha256.c",
                    "apps/control/app.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c",
                    "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c",
                    "apps/control/fonts.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c",

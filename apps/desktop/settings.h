@@ -150,6 +150,15 @@ void cfg_defaults(struct ciuki_settings *);
 int cfg_parse(struct ciuki_settings *, const char *text, size_t length);
 /* Writes the complete file; returns its length, or 0 if it does not fit. */
 size_t cfg_format(const struct ciuki_settings *, char *out, size_t size);
+/* fx-bc-acc1 AC-7: Accessibility Wizard settings file (.acw) for another computer. The Windows format is not
+ * published; CiukiOS writes a text file with a header line, version=1, the access_* lines of desktop.cfg,
+ * the wizard's text size and the mouse buttons (docs/validation/fx-bc-acc1.md). Parsing is all or nothing:
+ * any unknown key, invalid value, missing header or version leaves the output untouched. */
+#define ACW_HEADER "[CiukiOS Accessibility Wizard]"
+#define ACW_FILE_MAX 4096u
+struct acw_settings { struct access_settings access; uint16_t dpi; int mouse_swap; };
+size_t acw_format(const struct acw_settings *, char *out, size_t size);
+int acw_parse(struct acw_settings *, const char *text, size_t length);   /* 0, or -EINVAL / -EFBIG */
 void cfg_recent_add(struct ciuki_settings *, const char *path);
 int cfg_icon_position(const struct ciuki_settings *, const char *, int *, int *);
 int cfg_icon_move(struct ciuki_settings *, const char *, int, int);

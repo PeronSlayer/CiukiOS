@@ -1659,19 +1659,53 @@ static void test_help_requests(void)
     struct desk_packet p; struct desk_help_request r;
     CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&p) && p.opcode==DESK_LAUNCH && desk_help_decode(p.argument,&r));
     CHECK(r.format==1 && r.command==1 && r.context==42 && !strcmp(r.path,"/Help/guide.hlp"));
+    /* fx-bc-acc1 HP-5: the winuser.h command numbers (Wine include/winuser.rh). HELP_WM_HELP is 0xc;
+     * 0xd is HELP_SETPOPUP_POS, whose dwData is a position, never a control map. */
     DWORD controls[]={ (DWORD)GetDlgCtrlID(child),42,0,0 };
-    CHECK(WinHelpA(child,"guide.hlp",0xd,(uintptr_t)controls));
+    CHECK(WinHelpA(child,"guide.hlp",0xc,(uintptr_t)controls));
     CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&p) && desk_help_decode(p.argument,&r) && r.command==8 && r.context==42);
+    before=outgoing_count;
+    CHECK(WinHelpA(child,"guide.hlp",0xd,0x00200010u) && outgoing_count==before);
     controls[1]=UINT32_MAX;
     CHECK(!WinHelpA(child,"guide.hlp",0xc,(uintptr_t)controls) && GetLastError()==2);
+    CHECK(!WinHelpA(child,"guide.hlp",0xa,(uintptr_t)controls) && GetLastError()==2);
+    controls[1]=43;
+    PostMessageA(child,WM_KEYDOWN,VK_DOWN,0); PostMessageA(child,WM_KEYDOWN,VK_RETURN,0);
+    CHECK(WinHelpA(child,"guide.hlp",0xa,(uintptr_t)controls));   /* HELP_CONTEXTMENU: "What's This?" chosen */
+    CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&p) && desk_help_decode(p.argument,&r) && r.command==8 && r.context==43);
     const WCHAR widefile[]={'D',':','\\','G','u','i','d','e','.','h','l','p',0};
     const WCHAR widekey[]={'O','v','e','r','v','i','e','w',0};
-    CHECK(WinHelpW(windows[0],widefile,3,(uintptr_t)widekey));
+    CHECK(WinHelpW(windows[0],widefile,0x101,(uintptr_t)widekey));   /* HELP_KEY */
     CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&p) && desk_help_decode(p.argument,&r));
-    CHECK(!strcmp(r.path,"/mnt/D/Guide.hlp") && !strcmp(r.query,"Overview"));
+    CHECK(r.command==0x101 && !strcmp(r.path,"/mnt/D/Guide.hlp") && !strcmp(r.query,"Overview"));
     CHECK(!WinHelpA(windows[0],"missing.hlp",1,42) && GetLastError()==2);
     CHECK(!WinHelpA(windows[0],"guide.hlp",0xffff,0) && GetLastError()==120);
-    CHECK(!WinHelpA(windows[0],"guide.hlp",3,0) && GetLastError()==87);
+    CHECK(!WinHelpA(windows[0],"guide.hlp",0x101,0) && GetLastError()==87);
+    /* HELP_CONTENTS/HELP_INDEX ignore dwData ("set to 0") and show the contents topic. */
+    CHECK(WinHelpA(windows[0],"guide.hlp",3,0));
+    CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&p) && desk_help_decode(p.argument,&r) && r.command==3 && !r.query[0]);
+    /* HELP_SETCONTENTS chooses that topic for the file; nothing is shown until HELP_CONTENTS. */
+    before=outgoing_count;
+    CHECK(WinHelpA(windows[0],"guide.hlp",5,77) && outgoing_count==before);
+    CHECK(WinHelpA(windows[0],"guide.hlp",3,0));
+    CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&p) && desk_help_decode(p.argument,&r) && r.command==1 && r.context==77);
+    CHECK(WinHelpA(windows[0],"guide.hlp",0xb,0));   /* HELP_FINDER */
+    CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&p) && desk_help_decode(p.argument,&r) && r.command==0xb);
+    CHECK(WinHelpA(windows[0],"guide.hlp",0x8000|1,42));   /* HELP_TCARD | HELP_CONTEXT */
+    CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&p) && desk_help_decode(p.argument,&r) && r.command==1 && r.context==42);
+    CHECK(WinHelpA(windows[0],"guide.hlp",4,0));   /* HELP_HELPONHELP: the built-in "Using Help" topic */
+    CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&p) && p.opcode==DESK_LAUNCH && !strcmp(p.argument,"topic:help"));
+    struct { DWORD size; char table; char phrase[8]; } multikey={14,'V',"Volume"};
+    CHECK(WinHelpA(windows[0],"guide.hlp",0x201,(uintptr_t)&multikey));   /* HELP_MULTIKEY */
+    CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&p) && desk_help_decode(p.argument,&r) && r.command==0x201 && !strcmp(r.query,"VVolume"));
+    struct { DWORD size; WCHAR table; WCHAR phrase[4]; } multiwide={14,'V',{'R','u','n',0}};
+    CHECK(WinHelpW(windows[0],widefile,0x201,(uintptr_t)&multiwide));
+    CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&p) && desk_help_decode(p.argument,&r) && !strcmp(r.query,"VRun"));
+    multikey.table='1';
+    CHECK(!WinHelpA(windows[0],"guide.hlp",0x201,(uintptr_t)&multikey) && GetLastError()==87);
+    int wininfo[7]={(int)sizeof(wininfo),0,0,512,512,1,0};
+    CHECK(WinHelpA(windows[0],"guide.hlp",0x203,(uintptr_t)wininfo));   /* HELP_SETWINPOS */
+    CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&p) && desk_help_decode(p.argument,&r) && r.command==0x203);
     CHECK(WinHelpA(windows[0],0,2,0));
     HWND proxy=CiukiHtmlHelpA(windows[0],"guide.chm::/first.htm",0,0);
     CHECK(proxy && IsWindow(proxy));
@@ -1680,6 +1714,25 @@ static void test_help_requests(void)
     CHECK(CiukiHtmlHelpA(windows[0],"guide.chm",15,42)==proxy);
     const WCHAR widechm[]={'g','u','i','d','e','.','c','h','m',0};
     CHECK(CiukiHtmlHelpW(windows[0],widechm,2,(uintptr_t)widekey)==proxy);
+    /* fx-bc-acc1 HP-5: HH_KEYWORD_LOOKUP / HH_ALINK_LOOKUP (HH_AKLINK), HH_SAFE_DISPLAY_TOPIC, HH_GET_WIN_HANDLE,
+     * HH_INITIALIZE and HH_PRETRANSLATEMESSAGE as htmlhelp.h defines them. */
+    struct { int cbStruct, fReserved; const char *keywords,*url,*message,*title,*window; int index_on_fail; } link=
+        {(int)sizeof(link),0,"Overview;Setup",0,0,0,0,1};
+    CHECK(CiukiHtmlHelpA(windows[0],"guide.chm",0xd,(uintptr_t)&link)==proxy);
+    CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&p) && desk_help_decode(p.argument,&r) && r.format==2 && r.command==0xd &&
+          !strcmp(r.query,"Overview;Setup"));
+    struct { int cbStruct, fReserved; const WCHAR *keywords,*url,*message,*title,*window; int index_on_fail; } wlink=
+        {(int)sizeof(wlink),0,widekey,0,0,0,0,1};
+    CHECK(CiukiHtmlHelpW(windows[0],widechm,0x13,(uintptr_t)&wlink)==proxy);
+    CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&p) && desk_help_decode(p.argument,&r) && r.command==0x13 && !strcmp(r.query,"Overview"));
+    link.cbStruct=4;
+    CHECK(!CiukiHtmlHelpA(windows[0],"guide.chm",0xd,(uintptr_t)&link) && GetLastError()==87);
+    CHECK(CiukiHtmlHelpA(windows[0],"guide.chm",0x20,(uintptr_t)"/second.htm")==proxy);
+    CHECK(desk_parse(&outgoing[outgoing_count-1],1,0,&p) && desk_help_decode(p.argument,&r) && r.command==0 && !strcmp(r.query,"/second.htm"));
+    CHECK(CiukiHtmlHelpA(0,0,6,(uintptr_t)"main")==proxy);
+    DWORD cookie=0; before=outgoing_count;
+    CHECK(!CiukiHtmlHelpA(0,0,0x1c,(uintptr_t)&cookie) && cookie && !CiukiHtmlHelpA(0,0,0xfd,0) && outgoing_count==before);
+    CHECK(!CiukiHtmlHelpA(0,0,0x1d,cookie));
     CHECK(!CiukiHtmlHelpA(windows[0],0,18,0) && !IsWindow(proxy));
     CHECK(UnregisterClassA("CiukiHtmlHelpProxy",0));
     host_help=0;

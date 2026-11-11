@@ -4595,7 +4595,7 @@ int main(int argc, char **argv)
             uint64_t second=1000000000ull-sleep_now%1000000000ull;
             if (second<wait) wait=second;
         }
-        struct pollfd fds[DESK_CLIENTS+8]; int fd_slot[DESK_CLIENTS+8]; unsigned nfds=0;
+        static struct pollfd fds[DESK_CLIENTS+8]; static int fd_slot[DESK_CLIENTS+8]; unsigned nfds=0;   /* static as on the integration branch: no stack arrays in main */
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){d->input,POLLIN,0};
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){desktop_completion.fd[0],POLLIN,0};
         desk_clip_tick(d);

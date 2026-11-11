@@ -32,6 +32,12 @@ DWORD W32API GetLastError(void) { return last_error; }
 struct u32_window *u32_window(HWND h) { (void)h; return 0; }
 struct u32_window *u32_root(struct u32_window *w) { return w; }
 int W32API GetDlgCtrlID(HWND h) { (void)h; return 0; }
+/* fx-bc-acc1: HELP_CONTEXTMENU's menu; the authored PE requests HELP_CONTEXT only. */
+HMENU W32API CreatePopupMenu(void) { return 0; }
+BOOL W32API AppendMenuA(HMENU m,UINT f,uintptr_t id,const char *t) { (void)m; (void)f; (void)id; (void)t; return 0; }
+BOOL W32API GetCursorPos(POINT *p) { (void)p; return 0; }
+BOOL W32API TrackPopupMenu(HMENU m,UINT f,int x,int y,int r,HWND h,const RECT *rc) { (void)m; (void)f; (void)x; (void)y; (void)r; (void)h; (void)rc; return 0; }
+BOOL W32API DestroyMenu(HMENU m) { (void)m; return 0; }
 UINT u32_utf8(char *out,UINT capacity,const char *in)
 {
     UINT n=w32_strlen(in); if (n>=capacity) return 0;

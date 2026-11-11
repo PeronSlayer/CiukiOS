@@ -981,6 +981,7 @@ const char *desk_program_label(const char *name);
 const char *desk_program_description(const char *name);   /* catalog.h application record, or NULL */
 const char *desk_app_program(int kind);          /* "files" / "ciuknote" */
 int desk_program_kind(const char *name);
+int desk_document_takes_file(const char *name, const char *path);   /* fx-bc-acc1: catalog.h desk_document_types (.acw -> control) */
 int desk_catalog_takes_file(const char *name);   /* catalog.h accessories that open a file argument */         /* 1 Files, 2 CiukNote, else 0 */
 void desk_shell_enable(struct desktop *);
 void desk_minimize(struct desktop *, int index);

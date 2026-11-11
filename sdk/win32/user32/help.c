@@ -50,27 +50,101 @@ static BOOL dispatch(HWND h,unsigned format,const char *file,UINT command,DWORD 
     uint8_t payload[165]; UINT n=w32_strlen(argument); desk_put32(payload,n); w32_copy(payload+4,argument,n);
     return u32_wire(w,DESK_LAUNCH,payload,n+4,-1);
 }
+/* fx-bc-acc1 HP-5: HELP_SETCONTENTS chooses the topic a later HELP_CONTENTS shows for that file (Microsoft
+ * WinHelpA: "Specifies the Contents topic"; Wine winhlp32 MACRO_SetContents). Kept per process, as the
+ * request comes from the program that owns the help file. */
+static struct { char path[161]; DWORD context; } contents_topics[8];
+static BOOL same_path(const char *a,const char *b) { while (*a && *a==*b) { a++; b++; } return *a==*b; }
+static void contents_set(const char *path,DWORD context)
+{
+    UINT slot=0;
+    for (UINT i=0;i<8;i++) { if (same_path(contents_topics[i].path,path)) { slot=i; break; } if (!contents_topics[i].path[0]) slot=i; }
+    UINT n=w32_strlen(path); w32_copy(contents_topics[slot].path,path,n+1); contents_topics[slot].context=context;
+}
+static BOOL contents_get(const char *path,DWORD *context)
+{
+    for (UINT i=0;i<8;i++) if (contents_topics[i].path[0] && same_path(contents_topics[i].path,path)) { *context=contents_topics[i].context; return 1; }
+    return 0;
+}
+/* HELP_CONTEXTMENU / HELP_WM_HELP: the {control id, context id} pairs; -1 means "no help for this control". */
+static BOOL control_context(HWND h,const DWORD *map,DWORD *context)
+{
+    if (!map) return u32_fail(87);
+    int control=GetDlgCtrlID(h);
+    for (UINT i=0;i<256;i++,map+=2) {
+        if (!map[0] && !map[1]) break;
+        if (map[0]==(DWORD)control) { if (map[1]==UINT32_MAX) break; *context=map[1]; return 1; }
+    }
+    return u32_fail(2);
+}
+static BOOL help_on_help(HWND h)
+{
+    /* HELP_HELPONHELP shows how to use Help: the built-in "Using Help" topic replaces Winhlp32.hlp. */
+    struct u32_window *w=caller(h);
+    if (h && !w) return u32_fail(1400);
+    if (w && !w->wire) w=0;
+    const char argument[]="topic:help"; uint8_t payload[4+sizeof(argument)];
+    desk_put32(payload,sizeof(argument)-1); w32_copy(payload+4,argument,sizeof(argument)-1);
+    return u32_wire(w,DESK_LAUNCH,payload,4+sizeof(argument)-1,-1);
+}
 BOOL W32API WinHelpA(HWND h,const char *file,UINT command,uintptr_t data)
 {
     U32_GUARD;
-    const char *query=""; DWORD context=(DWORD)data;
+    const char *query=""; DWORD context=0; char multikey[161];
+    /* HELP_TCARD only marks a training-card instance; the command is in the low bits. */
+    if (command&DESK_WH_TCARD) command&=~(UINT)DESK_WH_TCARD;
     switch (command) {
-    case 2: case 4: case 9: case 0xb: context=0; break;
-    case 1: case 8: break;
-    case 3: case 0x105: case 0x102:
-        if (!data) return u32_fail(87);
-        query=(const char *)data; context=0; break;
-    case 0xc: case 0xd: {
-        if (!data) return u32_fail(87);
-        const DWORD *map=(const DWORD *)data; int control=GetDlgCtrlID(h); BOOL found=0;
-        for (UINT i=0;i<256;i++,map+=2) {
-            if (!map[0] && !map[1]) break;
-            if (map[0]==(DWORD)control) { context=map[1]; found=1; break; }
-        }
-        if (!found || context==UINT32_MAX) return u32_fail(2);
-        command=8; break;
+    case DESK_WH_CONTEXT: case DESK_WH_CONTEXTPOPUP: context=(DWORD)data; break;
+    case DESK_WH_QUIT: case DESK_WH_FORCEFILE: case DESK_WH_FINDER: break;          /* dwData ignored */
+    case DESK_WH_CONTENTS: {                                                        /* also HELP_INDEX; dwData ignored */
+        char path[161];
+        if (!native_path(file,path)) return 0;
+        if (contents_get(path,&context)) command=DESK_WH_CONTEXT;
+        break;
     }
-    default: return u32_fail(120);
+    case DESK_WH_SETCONTENTS: {                                                     /* also HELP_SETINDEX */
+        char path[161];
+        if (!native_path(file,path)) return 0;
+        contents_set(path,(DWORD)data); return 1;
+    }
+    case DESK_WH_HELPONHELP: return help_on_help(h);
+    case DESK_WH_KEY: case DESK_WH_PARTIALKEY: case DESK_WH_COMMAND:
+        if (!data) return u32_fail(87);
+        query=(const char *)data; break;
+    case DESK_WH_MULTIKEY: {
+        /* MULTIKEYHELP: DWORD mkSize, CHAR mkKeylist, CHAR szKeyphrase[] (Microsoft; Wine winhelp.c sizes it by mkSize). */
+        const uint8_t *m=(const uint8_t *)data;
+        if (!m) return u32_fail(87);
+        DWORD size=(DWORD)m[0]|(DWORD)m[1]<<8|(DWORD)m[2]<<16|(DWORD)m[3]<<24;
+        char table=(char)m[4];
+        if (size<6 || !((table>='A' && table<='Z') || (table>='a' && table<='z'))) return u32_fail(87);
+        UINT n=0; multikey[n++]=table;
+        for (DWORD i=5;i<size && m[i];i++) { if (n+1>=sizeof(multikey)) return u32_fail(206); multikey[n++]=(char)m[i]; }
+        multikey[n]=0; if (n==1) return u32_fail(87);
+        query=multikey; break;
+    }
+    case DESK_WH_SETWINPOS: {
+        /* HELPWININFO: int wStructSize, x, y, dx, dy, wMax, CHAR rgchMember[2]. The desktop places and
+         * restores the Help window; the request brings it forward without changing the topic. */
+        const int *info=(const int *)data;
+        if (!info || info[0]<(int)(6*sizeof(int))) return u32_fail(87);
+        break;
+    }
+    case DESK_WH_CONTEXTMENU: case DESK_WH_WM_HELP: {
+        if (!control_context(h,(const DWORD *)data,&context)) return 0;
+        if (command==DESK_WH_CONTEXTMENU) {
+            /* "Displays the Help menu for the selected window, then ... the topic in a pop-up window." */
+            HMENU menu=CreatePopupMenu(); if (!menu) return 0;
+            AppendMenuA(menu,MF_STRING,1,"&What's This?");
+            POINT at; GetCursorPos(&at);
+            UINT chosen=(UINT)TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTBUTTON,at.x,at.y,0,h,0);
+            DestroyMenu(menu);
+            if (chosen!=1) return 1;   /* the menu was dismissed: nothing to show, not an error */
+        }
+        command=DESK_WH_CONTEXTPOPUP; break;
+    }
+    case DESK_WH_SETPOPUP_POS: return 1;   /* accepted; the pop-up opens over the Help page (help-everywhere.md) */
+    default: return u32_fail(120);   /* HELP_TCARD_DATA / HELP_TCARD_OTHER_CALLER: no training cards */
     }
     return dispatch(h,1,file,command,context,query);
 }
@@ -79,12 +153,22 @@ BOOL W32API WinHelpW(HWND h,const WCHAR *file,UINT command,uintptr_t data)
     U32_GUARD;
     char *name=u32_narrow(file),*query=0;
     if (file && !name) return 0;
-    uintptr_t value=data;
-    if (command==3 || command==0x105 || command==0x102) {
+    uintptr_t value=data; UINT plain=command&~(UINT)DESK_WH_TCARD;
+    uint8_t *multikey=0;
+    if (plain==DESK_WH_KEY || plain==DESK_WH_PARTIALKEY || plain==DESK_WH_COMMAND) {
         query=u32_narrow((const WCHAR *)data); if (data && !query) { u32_text_free(name); return 0; }
         value=(uintptr_t)query;
+    } else if (plain==DESK_WH_MULTIKEY && data) {
+        /* MULTIKEYHELPW: DWORD mkSize, WCHAR mkKeylist, WCHAR szKeyphrase[]; converted to the ANSI layout. */
+        const WCHAR *w=(const WCHAR *)((const uint8_t *)data+4);
+        query=u32_narrow(w+1); if (!query) { u32_text_free(name); return 0; }
+        UINT n=w32_strlen(query); multikey=(uint8_t *)u32_alloc(n+6);
+        if (!multikey) { u32_text_free(name); u32_text_free(query); return u32_fail(8); }
+        DWORD size=n+6; multikey[0]=(uint8_t)size; multikey[1]=(uint8_t)(size>>8); multikey[2]=multikey[3]=0;
+        multikey[4]=w[0]<128 ? (uint8_t)w[0] : 0; w32_copy(multikey+5,query,n+1);
+        value=(uintptr_t)multikey;
     }
-    BOOL ok=WinHelpA(h,name,command,value); u32_text_free(name); u32_text_free(query); return ok;
+    BOOL ok=WinHelpA(h,name,command,value); u32_text_free(name); u32_text_free(query); u32_text_free((char *)multikey); return ok;
 }
 static LRESULT W32API proxy_proc(HWND h,UINT message,WPARAM wp,LPARAM lp)
 {
@@ -99,13 +183,37 @@ HWND W32API CiukiHtmlHelpA(HWND h,const char *file,UINT command,uintptr_t data)
 {
     U32_GUARD;
     const char *query=""; DWORD context=0;
-    if (command==0) {
+    /* fx-bc-acc1 HP-5: the commands of Microsoft htmlhelp.h (Wine include/htmlhelp.h, dlls/hhctrl.ocx/hhctrl.c). */
+    switch (command) {
+    case DESK_HH_PRETRANSLATEMESSAGE: return 0;               /* called for every message: "not handled" */
+    case DESK_HH_INITIALIZE:                                  /* dwData receives a cookie for HH_UNINITIALIZE */
+        if (data) *(DWORD *)data=1;
+        return 0;
+    case DESK_HH_UNINITIALIZE: return 0;
+    case DESK_HH_GET_WIN_HANDLE: return html_proxy && IsWindow(html_proxy) ? html_proxy : 0;
+    case DESK_HH_GET_LAST_ERROR: {                            /* HH_LAST_ERROR: cbStruct, hr, description */
+        struct { int cbStruct; int32_t hr; const WCHAR *description; } *e=(void *)data;
+        if (!e || e->cbStruct<(int)sizeof(*e)) { u32_fail(87); return 0; }
+        e->hr=0; e->description=0; return 0;
+    }
+    case DESK_HH_DISPLAY_TOPIC: case DESK_HH_SAFE_DISPLAY_TOPIC:
+        command=DESK_HH_DISPLAY_TOPIC;
         query=(const char *)data;
         if (!query && file) for (const char *s=file;*s;s++) if (s[0]==':' && s[1]==':') { query=s+2; break; }
         if (!query) query="";
-    } else if (command==2) query=data ? (const char *)data : "";
-    else if (command==15) context=(DWORD)data;
-    else if (command!=1 && command!=3 && command!=18) { u32_fail(120); return 0; }
+        break;
+    case DESK_HH_DISPLAY_INDEX: query=data ? (const char *)data : ""; break;
+    case DESK_HH_HELP_CONTEXT: context=(DWORD)data; break;
+    case DESK_HH_KEYWORD_LOOKUP: case DESK_HH_ALINK_LOOKUP: {
+        /* HH_AKLINK: cbStruct, fReserved, pszKeywords, pszUrl, pszMsgText, pszMsgTitle, pszWindow, fIndexOnFail.
+         * One topic opens; none or several show the Index with the keyword. */
+        struct { int cbStruct, fReserved; const char *keywords,*url,*message,*title,*window; int index_on_fail; } *link=(void *)data;
+        if (!link || link->cbStruct<(int)sizeof(*link) || !link->keywords || !link->keywords[0]) { u32_fail(87); return 0; }
+        query=link->keywords; break;
+    }
+    case DESK_HH_DISPLAY_TOC: case DESK_HH_DISPLAY_SEARCH: case DESK_HH_CLOSE_ALL: break;
+    default: u32_fail(120); return 0;   /* window types, text pop-ups, information types: not provided */
+    }
     if (!dispatch(h,2,file,command,context,query)) return 0;
     if (command==18) { if (html_proxy) DestroyWindow(html_proxy); html_proxy=0; return 0; }
     if (html_proxy && IsWindow(html_proxy)) return html_proxy;
@@ -120,8 +228,17 @@ HWND W32API CiukiHtmlHelpW(HWND h,const WCHAR *file,UINT command,uintptr_t data)
     U32_GUARD;
     char *name=u32_narrow(file),*query=0; uintptr_t value=data;
     if (file && !name) return 0;
-    if ((command==0 || command==2) && data) {
+    if ((command==DESK_HH_DISPLAY_TOPIC || command==DESK_HH_SAFE_DISPLAY_TOPIC || command==DESK_HH_DISPLAY_INDEX) && data) {
         query=u32_narrow((const WCHAR *)data); if (!query) { u32_text_free(name); return 0; } value=(uintptr_t)query;
+    }
+    struct { int cbStruct, fReserved; const void *keywords,*url,*message,*title,*window; int index_on_fail; } link;
+    if ((command==DESK_HH_KEYWORD_LOOKUP || command==DESK_HH_ALINK_LOOKUP) && data) {
+        w32_copy(&link,(const void *)data,sizeof(link) <= (UINT)((const int *)data)[0] ? sizeof(link) : sizeof(int));
+        if (link.cbStruct>=(int)sizeof(link) && link.keywords) {
+            query=u32_narrow((const WCHAR *)link.keywords); if (!query) { u32_text_free(name); return 0; }
+            link.keywords=query;
+        }
+        value=(uintptr_t)&link;
     }
     HWND result=CiukiHtmlHelpA(h,name,command,value); u32_text_free(name); u32_text_free(query); return result;
 }

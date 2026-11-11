@@ -232,3 +232,39 @@ failed or superseded requests keep it. This follows Microsoft's general
 for moving blocking file work off the UI thread. That guidance documents newer
 Windows; it is engineering support for the existing CiukiOS job design, not
 evidence of a Windows 98 internal implementation. No new public ABI is needed.
+
+## fx-bc-acc1 round 2: the WinHelp and HTML Help command tables (2026-11-11)
+
+Sources: Microsoft [WinHelpA](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-winhelpa)
+(command semantics and dwData), the numbers in Wine 10.0 `include/winuser.rh` and `include/htmlhelp.h`,
+Wine `dlls/user32/winhelp.c` (dwData sizing: strings for HELP_KEY/PARTIALKEY/COMMAND, `mkSize` for
+HELP_MULTIKEY, `wStructSize` for HELP_SETWINPOS), Wine `programs/winhlp32/winhelp.c` (HELP_CONTENTS,
+HELP_SETCONTENTS, HELP_FINDER handling), Microsoft [MULTIKEYHELPA](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-multikeyhelpa),
+helpdeco `helpfile.txt` ([Debian 2.1.3](https://sources.debian.org/src/helpdeco/2.1.3-3/helpfile.txt), `|xWBTREE`/`|xWDATA`
+keyword tables per footnote letter) and Wine `dlls/hhctrl.ocx/hhctrl.c` (HtmlHelp command dispatch).
+
+Defect corrected: user32 and the viewer treated command 3 (HELP_CONTENTS/HELP_INDEX, dwData ignored) as a
+keyword search and refused dwData 0 with ERROR_INVALID_PARAMETER; HELP_KEY (0x101) was refused; 0xd
+(HELP_SETPOPUP_POS, a position) was read as a control map, and 0xa (HELP_CONTEXTMENU) was missing. The whole
+table now follows winuser.h:
+
+- user32 resolves HELP_SETCONTENTS (per-process contents topic per file, used by later HELP_CONTENTS),
+  HELP_HELPONHELP (the built-in "Using Help" topic), HELP_CONTEXTMENU (a "What's This?" menu, then the
+  control's pop-up), HELP_WM_HELP (control map), HELP_SETPOPUP_POS (accepted) and the HELP_TCARD bit;
+  HELP_TCARD_DATA/OTHER_CALLER fail with ERROR_CALL_NOT_IMPLEMENTED (no training cards).
+- The viewer receives CONTEXT, CONTENTS, CONTEXTPOPUP, FORCEFILE, FINDER, KEY, PARTIALKEY, COMMAND,
+  MULTIKEY (table letter + keyword) and SETWINPOS. Keyword strings are semicolon lists; exactly one topic
+  opens it, none or several keep the page and show the Index with the keyword typed; HELP_PARTIALKEY ""
+  shows the Index. HELP_FINDER selects the Contents tab; HELP_FORCEFILE on the open file and
+  HELP_SETWINPOS do not navigate.
+- HLP keyword tables: every `|xWBTREE`/`|xWDATA` pair is read with its letter; the Index lists only K
+  keywords; the ALink/AL macro searches the A table, KLink/KL the K table.
+- HtmlHelp: HH_KEYWORD_LOOKUP and HH_ALINK_LOOKUP (HH_AKLINK, keyword list, Index on failure),
+  HH_SAFE_DISPLAY_TOPIC, HH_GET_WIN_HANDLE (the proxy), HH_INITIALIZE (cookie)/HH_UNINITIALIZE,
+  HH_PRETRANSLATEMESSAGE (returns 0, not handled), HH_GET_LAST_ERROR (S_OK). Window types, text pop-ups
+  (HH_DISPLAY_TEXT_POPUP), HH_TP_HELP_* and information types fail with ERROR_CALL_NOT_IMPLEMENTED.
+- `.hlp` and `.chm` files open in Help from Files and the desktop (catalog association), as Winhlp32 and
+  HH.EXE do.
+
+Limits kept: pop-up position (HELP_SETPOPUP_POS) is not applied, HELP_SETWINPOS does not size the window,
+and a `fIndexOnFail` of FALSE still shows the Index. No new wire opcode or public ABI record.

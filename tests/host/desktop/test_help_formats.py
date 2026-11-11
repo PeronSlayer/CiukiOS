@@ -99,7 +99,7 @@ class HelpFormatTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='help-formats-',dir=parent) as tmp:
             out=Path(tmp); (out/'home').mkdir()
             for name,data in {'phrases.hlp':fixtures.hlp(), 'phrases40.hlp':fixtures.hlp(phrases40=True),
-                              'compressed.hlp':fixtures.hlp(topic_compressed=True), 'stored.chm':fixtures.chm(),
+                              'compressed.hlp':fixtures.hlp(topic_compressed=True), 'keys.hlp':fixtures.hlp(keywords=True), 'stored.chm':fixtures.chm(),
                               'lzx.chm':fixtures.chm(compressed=True), 'rich.hlp':fixtures.hlp(rich=True),
                               'rich.chm':fixtures.chm(compressed=True,rich=True),
                               'pressure.chm':fixtures.chm(pressure=True),

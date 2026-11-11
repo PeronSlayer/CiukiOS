@@ -105,9 +105,39 @@ msgstr "Impostazioni di SerialKey"
 msgid "Accessibility Wizard"
 msgstr "Accesso facilitato guidato"
 
+#: apps/control/access.inc
+#, c-format
+msgid "%s is not an Accessibility Wizard settings file, or it is damaged."
+msgstr "%s non è un file di impostazioni dell'Accesso facilitato guidato oppure è danneggiato."
+
+#: apps/control/access.inc
+msgid "OK"
+msgstr "OK"
+
 #: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/driver_pack_ui.c apps/control/fonts.c apps/control/hardware.inc apps/control/internet.inc apps/control/regional.inc apps/control/setup_ui.inc apps/control/users.inc
 msgid "Cancel"
 msgstr "Annulla"
+
+#: apps/control/access.inc
+#, c-format
+msgid "Apply the accessibility settings saved in %s?"
+msgstr "Applicare le impostazioni di accesso facilitato salvate in %s?"
+
+#: apps/control/access.inc
+msgid "The accessibility settings from the file are in effect."
+msgstr "Le impostazioni di accesso facilitato del file sono attive."
+
+#: apps/control/access.inc
+msgid "Save Accessibility Settings"
+msgstr "Salva impostazioni di accesso facilitato"
+
+#: apps/control/access.inc
+msgid "The settings file could not be saved."
+msgstr "Impossibile salvare il file delle impostazioni."
+
+#: apps/control/access.inc
+msgid "The accessibility settings were saved."
+msgstr "Le impostazioni di accesso facilitato sono state salvate."
 
 #: apps/control/access.inc
 msgid "&Give warning message when turning a setting on"
@@ -380,6 +410,14 @@ msgstr "Disattivare le opzioni di accesso facilitato quando il computer è inatt
 #: apps/control/access.inc
 msgid "Idle time:"
 msgstr "Tempo di inattività:"
+
+#: apps/control/access.inc
+msgid "To use these settings on another computer, save them to a file and open the file there."
+msgstr "Per usare queste impostazioni su un altro computer, salvarle in un file e aprire il file su quel computer."
+
+#: apps/control/access.inc
+msgid "&Save Settings..."
+msgstr "&Salva impostazioni..."
 
 #: apps/control/access.inc
 #, c-format

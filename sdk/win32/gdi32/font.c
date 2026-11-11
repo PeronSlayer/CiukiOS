@@ -126,7 +126,7 @@ static const char *const system_files[] = {
     "LiberationSerif-Italic.ttf",    "LiberationSerif-BoldItalic.ttf",
     "LiberationMono-Regular.ttf",    "LiberationMono-Bold.ttf",
     "LiberationMono-Italic.ttf",     "LiberationMono-BoldItalic.ttf",
-    "DejaVuSans.ttf", "symbol.ttf", "wingding.ttf"};
+    "DejaVuSans.ttf", "symbol.ttf", "wingding.ttf", "webdings.ttf"};   /* fx-bc-acc1 FT-6 */
 static const uint16_t cp1252[32] = {
     0x20ac, 0x81,   0x201a, 0x192,  0x201e, 0x2026, 0x2020, 0x2021,
     0x2c6,  0x2030, 0x160,  0x2039, 0x152,  0x8d,   0x17d,  0x8f,

@@ -37,7 +37,7 @@ def tree(entries, kind=b'z4', multi=False):
 def lz_literals(data):
     return b''.join(b'\0'+data[i:i+8] for i in range(0,len(data),8))
 
-def hlp(phrases40=False, topic_compressed=False, rich=False, image_packing=0):
+def hlp(phrases40=False, topic_compressed=False, rich=False, image_packing=0, keywords=False):
     phrase=b'An authored phrase for the Help parser. '
     text=b'\0'+phrase*4+b'\0\0'
     if phrases40:
@@ -78,6 +78,15 @@ def hlp(phrases40=False, topic_compressed=False, rich=False, image_packing=0):
            '|CTXOMAP':u16(2)+u32(41)+u32(0)+u32(42)+u32(len(text)),
            '|KWBTREE':tree([b'Overview\0'+u16(1)+u32(0),b'Second\0'+u16(1)+u32(4)]),
            '|KWDATA':u32(0)+u32(len(text)),**dictionaries}
+    if keywords:
+        # fx-bc-acc1 HP-5: a K keyword on both topics (HELP_KEY shows the Index), an ALink (A) table and a
+        # MULTIKEY table V, as |xWBTREE/|xWDATA (helpdeco helpfile.txt).
+        files['|KWBTREE']=tree([b'Both\0'+u16(2)+u32(8),b'Overview\0'+u16(1)+u32(0),b'Second\0'+u16(1)+u32(4)])
+        files['|KWDATA']=u32(0)+u32(len(text))+u32(0)+u32(len(text))
+        files['|AWBTREE']=tree([b'Anchor\0'+u16(1)+u32(0)])
+        files['|AWDATA']=u32(len(text))
+        files['|VWBTREE']=tree([b'Volume\0'+u16(1)+u32(0)])
+        files['|VWDATA']=u32(len(text))
     if rich:
         desc=lambda flags,size,rgb: bytes([flags,size,3])+u16(0)+bytes(rgb)+bytes([255,255,255])
         files['|FONT']=u16(1)+u16(3)+u16(8)+u16(40)+b'Helv\0'.ljust(32,b'\0')+desc(0,24,(32,32,32))+desc(1,42,(32,32,32))+desc(7,24,(200,20,30))

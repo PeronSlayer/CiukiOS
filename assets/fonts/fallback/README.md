@@ -36,7 +36,7 @@ mapping, plus space: **222 supported bytes**. The complete expected oracle in
 `tests/host/font/wingdings-expected.tsv` was independently reviewed against
 that primary table. Codes 00–1F, 7F and FF explicitly remain missing; FF is
 the unmapped proprietary Windows logo. There is no arbitrary substitution,
-and no Wingdings 2/3 or Webdings coverage claim. Microsoft's
+and no Wingdings 2/3 coverage claim (Webdings: next section). Microsoft's
 [family description](https://learn.microsoft.com/en-us/typography/font-list/wingdings)
 describes the target document/control repertoire; its proprietary outlines
 are not used.
@@ -84,3 +84,26 @@ The source audit also rebuilds the shipped font twice and compares exact bytes.
 The fallback tests pin the legacy OS/2 values directly and through GDI outline
 metrics, and render a strikeout run with a 1 px bar 5 px above the baseline
 at a 20 px em.
+
+## Semantic Webdings replacement (fx-bc-acc1 FT-6)
+
+`webdings.ttf` (family Webdings, PostScript name CiukiWebSymbols) is built by
+`build_webdings.py` with FontTools 4.68.0 from the same Noto Sans Symbols 2 and
+Noto Sans Symbols inputs plus `NotoSansMath.source`, the unchanged unhinted
+`NotoSansMath-Regular.ttf` 3.000 from the
+[notofonts/math release](https://github.com/notofonts/math/releases/tag/NotoSansMath-v3.000)
+(SIL OFL 1.1, `NOTO-MATH-OFL.txt`); Math supplies only U+2296 and U+29B8.
+`webdings-map.tsv` holds the 222 Webdings identities of the normative annex
+mapping in [Unicode N4384](https://www.unicode.org/L2/L2012/12368-n4384.pdf)
+(Webdings indexes 0033..0255, byte = index), plus space: **223 supported
+bytes**; 00-1F and 7F stay missing. `tests/host/font/webdings-expected.tsv` was
+extracted independently from the N4384 section 6 detailed tables; the two
+agree on every byte. Line, decoration and embedding metrics are those of the
+Wingdings replacement, the cmap is the Windows symbol cmap (3,0) at F000 +
+byte, so GDI reports SYMBOL_CHARSET and maps bytes and F0xx alike. Outlines are
+semantic Unicode pictograms, not Microsoft's artwork.
+
+```sh
+python3 assets/fonts/fallback/build_webdings.py --output /tmp/webdings-rebuilt.ttf
+cmp assets/fonts/fallback/webdings.ttf /tmp/webdings-rebuilt.ttf
+```

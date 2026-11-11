@@ -301,14 +301,16 @@ int main(int argc, char **argv) {
   assert(second_gm.gmCellIncX == missing_gm.gmCellIncX);
   free(first_ink); free(second_ink);
   SelectObject(dc, original); DeleteObject(first); DeleteObject(second); DeleteObject(direct);
-  for (unsigned which = 0; which < 2; which++) {
-    HFONT sym = font(which ? "Wingdings" : "Symbol", -20, 400, 0, SYMBOL_CHARSET); SelectObject(dc, sym);
+  /* which 2: fx-bc-acc1 FT-6, the OFL Webdings replacement (N4384 annex mapping, symbol charset). */
+  for (unsigned which = 0; which < 3; which++) {
+    HFONT sym = font(which == 2 ? "Webdings" : which ? "Wingdings" : "Symbol", -20, 400, 0, SYMBOL_CHARSET); SelectObject(dc, sym);
     assert(GetTextCharset(dc) == SYMBOL_CHARSET);
+    if (which == 2) { char face[LF_FACESIZE]; assert(GetTextFaceA(dc, sizeof(face), face) && !strcmp(face, "Webdings")); }
     unsigned supported = 0;
     for (unsigned c = 0; c <= 0xff; c++) {
       WCHAR pair[2] = {(WCHAR)c, (WCHAR)(0xf000 + c)}; uint16_t mapped[2];
       assert(GetGlyphIndicesW(dc, pair, 2, mapped, 1) == 2 && mapped[0] == mapped[1]);
-      int expected = which ? !!wingdings_unicode[c] :
+      int expected = which == 2 ? !!webdings_unicode[c] : which ? !!wingdings_unicode[c] :
           ((c >= 0x20 && c <= 0x7e) || (c >= 0xa1 && c <= 0xfe));
       assert((mapped[0] != 0xffff) == expected);
       supported += expected;
@@ -318,7 +320,7 @@ int main(int argc, char **argv) {
         assert(GetGlyphIndicesW(dc, pair, 2, mapped, 0) == 2 && !mapped[0] && !mapped[1]);
       }
     }
-    assert(supported == (which ? 222u : 189u));
+    assert(supported == (which == 2 ? 223u : which ? 222u : 189u));
     WCHAR absent = 0x3b1;
     assert(GetGlyphIndicesW(dc, &absent, 1, &index, 1) == 1 && index == 0xffff);
     WCHAR codes[] = {which ? 0x6c : 0x41, which ? 0xf06c : 0xf041}; uint16_t ids[2];

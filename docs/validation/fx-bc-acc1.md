@@ -5,6 +5,67 @@
 - **Written:** 2026-11-11 (date checked before writing). Worktree `wt/fx-bc-acc1`, base `wt/beta-img34it` at `a9ecc655b`.
 - **Evidence class:** host only (no QEMU, no image). Runtime and hardware checks for the lead are at the end.
 
+## Round 2 (2026-11-11): HP-5, AC-7 files, FT-6 Webdings, AC-4 qualification, Internet Options fit
+
+### Sources
+
+| Topic | Source | Used for |
+| --- | --- | --- |
+| WinHelp commands | Microsoft [WinHelpA](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-winhelpa); numbers from Wine 10.0 `include/winuser.rh`; Wine `dlls/user32/winhelp.c` (dwData sizing) and `programs/winhlp32/winhelp.c` (HELP_CONTENTS/SETCONTENTS/FINDER) | Command semantics: HELP_CONTENTS ignores dwData, HELP_KEY 0x101 exact/Index, HELP_PARTIALKEY "" shows the Index, HELP_WM_HELP 0xc, HELP_SETPOPUP_POS 0xd, HELP_CONTEXTMENU 0xa, HELP_TCARD bit |
+| Keyword tables | Microsoft [MULTIKEYHELPA](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-multikeyhelpa); helpdeco [helpfile.txt](https://sources.debian.org/src/helpdeco/2.1.3-3/helpfile.txt) (`|xWBTREE`/`|xWDATA`; MULTIKEY footnote letters) | HELP_MULTIKEY tables, A-keywords for ALink |
+| HTML Help | Wine 10.0 `include/htmlhelp.h`, `dlls/hhctrl.ocx/hhctrl.c` | HH_* numbers, HH_AKLINK, HH_LAST_ERROR, HH_PRETRANSLATEMESSAGE "not handled" |
+| `.acw` files | Resource Kit `wrkapph_4.htm` (save settings to a disk for another computer); Microsoft KB 256956 ([archive](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/256/956.HTM)): double-click applies, then OK | Save on the administrative page, confirmation before applying |
+| Webdings mapping | [Unicode N4384](https://www.unicode.org/L2/L2012/12368-n4384.pdf), normative annex mapping and section 6 tables | 222 identities; two independent extractions agree |
+| Webdings outlines | Noto Sans Symbols 2 2.008, Noto Sans Symbols 2.003 (already retained), [Noto Sans Math 3.000](https://github.com/notofonts/math/releases/tag/NotoSansMath-v3.000), SIL OFL 1.1 | All 222 identities present; Math supplies U+2296, U+29B8 |
+| High Contrast data | Windows 2000 Resource Kit registry reference: [Colors element-name](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc957412(v=technet.10)), [Current](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-2000-server/cc978599(v=technet.10)); Wine 10.0 `dlls/win32u/sysparams.c` | Checked for published scheme values (none, see decision 15) |
+| Internet Options | `tests/host/l10n/layout_audit.h` (button need = label + 8) | Italian fit rule |
+
+### Decisions
+
+11. **WinHelp is one command table** shared by user32 and the viewer (`DESK_WH_*`, `DESK_HH_*` in
+    `apps/desktop/help_request.h`). The defect was the whole number mapping, not one command: 3 was a keyword
+    search refusing dwData 0, 0x101 was refused, 0xd was read as a control map, 0xa was missing. user32 resolves
+    SETCONTENTS (per process, per file), HELPONHELP (`topic:help`), CONTEXTMENU (TrackPopupMenu "What's This?",
+    dismissal returns TRUE), WM_HELP, SETPOPUP_POS (accepted, not applied) and the TCARD bit; TCARD_DATA and
+    TCARD_OTHER_CALLER fail with ERROR_CALL_NOT_IMPLEMENTED. Keyword lists are semicolon separated; exactly one
+    topic opens it; none or several leave the page and show the Index with the first keyword (Microsoft's
+    "Topics Found" list is the Index list here). Every `|xWBTREE` table is read with its letter; the Index shows
+    only K; ALink searches A. HtmlHelp adds HH_KEYWORD_LOOKUP/ALINK_LOOKUP, SAFE_DISPLAY_TOPIC, GET_WIN_HANDLE,
+    INITIALIZE/UNINITIALIZE, PRETRANSLATEMESSAGE, GET_LAST_ERROR; `fIndexOnFail` FALSE still shows the Index.
+    `.hlp`/`.chm` open in Help through the catalogue (Files and desktop).
+12. **`.acw` is a CiukiOS text format**: header `[CiukiOS Accessibility Wizard]`, `version=1`, the access_* lines of
+    desktop.cfg (same validators), `text_dpi` (96/120/144) and `mouse_swap`. Parsing is all or nothing. Windows'
+    binary `.acw` is unpublished, so Windows-written files are refused with a message, never half-applied. Opening
+    a `.acw` (catalogue document type → `control <path>`) shows Accessibility Options and applies on OK, merging
+    only what changed (`ac_merge`). Control Panel is not a launcher-catalogue accessory: the association lives in
+    a separate `desk_document_types` table and the desktop allows Files to launch `control` only with such a path.
+13. **Webdings** follows the Wingdings recipe (FT-6): semantic OFL outlines, symbol cmap, Wingdings line metrics,
+    reproducible build; GDI lists `webdings.ttf` among the system faces, so `CreateFont("Webdings",
+    SYMBOL_CHARSET)` realises it with GetTextFace "Webdings" and SYMBOL_CHARSET.
+14. **Internet Options rows** keep their English boxes and grow to the translated label; the edit field on the
+    left gives up the width. English frames are unchanged (the control lane's English goldens pass).
+15. **AC-4 qualification.** The sources named in the directive were checked: the Windows 2000 registry reference
+    documents `Control Panel\Colors` entries only generically (no per-element values) and `Current` as unused;
+    Wine 10.0 has no High Contrast scheme table (`SPI_GETHIGHCONTRAST` reports the feature unavailable,
+    `SPI_SETHIGHCONTRAST` is a FIXME). No published primary source gives the Windows 98 binary scheme records, so
+    the ReactOS `hivedef.inf` records (fx-hicontrast-r2) stay the colour source. The row is closed as done (host)
+    with equality to an installed Windows 98 registry recorded as a qualification limit.
+16. **Desktop main**: its poll tables are static, as on the integration branch; round 2 adds no stack array to
+    `main()` (frame 4492 bytes, down from 7644).
+17. **version.dll facade**: round 1's VerInstallFile VCM copy imports GetWindowsDirectoryA, CreateDirectoryA,
+    GetSystemTimeAsFileTime and WriteFile; `scripts/win32/facades.py` did not declare them, so the PE facade did
+    not link (`test_real_pe_census_and_unicode_exports`). They are now declared with their stdcall arities.
+
+### Host evidence (round 2)
+
+See `build/codex/fx-bc-acc1.md`, round 2 table. Old-code failures: user32 HELP_CONTENTS with dwData 0 returned
+ERROR_INVALID_PARAMETER, HELP_KEY returned ERROR_CALL_NOT_IMPLEMENTED, 0xd read a position as a pointer; the
+viewer opened no topic for 0x101 and searched keywords for 3; no A/V tables; `acw_*`, `cp_accwiz_file`,
+`desk_document_program`, `webdings.ttf` and the GDI "Webdings" face did not exist; the Italian Internet Options
+buttons failed `test_control_lane`.
+
+## Round 1
+
 ## Sources
 
 | Topic | Source | Used for |

@@ -6,7 +6,10 @@
 #include "control.h"
 #include "acc_test.h"
 #include "../../../apps/desktop/theme.h"
+#include "../../../apps/desktop/catalog.h"
 #include <errno.h>
+#include <stdlib.h>
+void du_emit(struct du_ui *, struct du_event);
 
 static char saved[CFG_TEXT_MAX]; static size_t saved_n; static unsigned saves, applies;
 static int load(void *c, char *t, size_t s, size_t *n) { (void)c; if (!saved_n || saved_n > s) { errno=saved_n ? EFBIG : ENOENT; return -1; } memcpy(t, saved, saved_n); *n = saved_n; return 0; }
@@ -55,7 +58,8 @@ enum { TABS = 2000, OK, CANCEL, STICKY_ON, STICKY_SET, FILTER_ON, FILTER_SET, TO
        G_LEVEL, G_LEVEL_V, G_MOUSE, G_FOCUS, G_TEXT, G_INVERT, G_TOP, G_BOTTOM, G_SIZE, G_SIZE_V, G_ON, DOS0, DOS2, DOS3,
        SERIAL_SET, SK_PORT, SK_BAUD, G_CONTRAST,
        WIZ_START, WZ_BACK, WZ_NEXT, WZ_CANCEL, WZ_TEXT0, WZ_TEXT1, WZ_TEXT2, WZ_FONT, WZ_MAG, WZ_VISION, WZ_HEARING, WZ_MOBILITY, WZ_ADMIN,
-       WZ_COLOR0, WZ_POINTER0 = WZ_COLOR0 + 5, WZ_YES0 = WZ_POINTER0 + 4, WZ_TIMEOUT = WZ_YES0 + 12, WZ_TIMEOUT_V, WZ_SUMMARY };
+       WZ_COLOR0, WZ_POINTER0 = WZ_COLOR0 + 5, WZ_YES0 = WZ_POINTER0 + 4, WZ_TIMEOUT = WZ_YES0 + 12, WZ_TIMEOUT_V, WZ_SUMMARY,
+       WZ_SAVE, ACW_SAVE_FILE, ACW_CONFIRM };
 static const char *page_title(void) { return widget(TABS)->items[0].text[0]; }
 
 static void main_tabs(void)
@@ -273,6 +277,43 @@ int main(int argc, char **argv)
     assert(!strcmp(page_title(), "Accessibility Wizard: Text Size"));
     click(WZ_CANCEL); assert(widget(TABS)->count == 5);
     { struct ciuki_settings s = file(); s.access = keep; put(&s); cp_tick(&app); }
+    /* fx-bc-acc1 AC-7: "I want to set administrative options" leads to Save Settings; the file written there,
+     * opened later (Files, Run), asks before it applies the settings, the text size and the mouse buttons. */
+    char acw[512], acw_named[520];
+    snprintf(acw, sizeof(acw), "%s/acc1-settings", getenv("TMPDIR") ? getenv("TMPDIR") : "."); snprintf(acw_named, sizeof(acw_named), "%s.acw", acw);
+    { struct ciuki_settings s = file(); access_defaults(&s.access); s.access.timeout &= ~ACC_ATF_ON; put(&s); cp_tick(&app); }
+    cp_open(&app, CP_ACCESS); assert(widget(TABS)->count == 5);
+    click(WIZ_START); click(WZ_TEXT2); click(WZ_NEXT); click(WZ_FONT); click(WZ_NEXT); click(WZ_ADMIN); click(WZ_NEXT);
+    assert(!strcmp(page_title(), "Accessibility Wizard: Automatic Time-out") && has(WZ_SAVE));
+    click(WZ_YES0 + 10); click(WZ_SAVE);
+    assert(ui.dialog.kind);   /* Save As */
+    du_dialog_close(&ui);
+    du_emit(&ui, (struct du_event){.type = DU_EV_DIALOG, .id = ACW_SAVE_FILE, .index = 0, .text = acw});
+    render("access-wizard-save");
+    { FILE *saved_file = fopen(acw_named, "rb"); assert(saved_file); char body[ACW_FILE_MAX + 1]; size_t n = fread(body, 1, ACW_FILE_MAX, saved_file); fclose(saved_file);
+      body[n] = 0; assert(!strncmp(body, ACW_HEADER, strlen(ACW_HEADER)) && strstr(body, "text_dpi=144") && strstr(body, "\naccess_timeout=") && (strstr(body, "\naccess_timeout=")[16] & 1)); }
+    click(WZ_CANCEL);
+    { struct ciuki_settings s = file(); assert(s.appearance.dpi == 96 && !(s.access.timeout & ACC_ATF_ON)); }
+    /* Opening the file: Accessibility Options, then OK applies it. */
+    /* Files and the desktop open .acw with Control Panel (catalog.h document types), and only those files. */
+    assert(!strcmp(desk_catalog_file("/Documents/Me.ACW")->name, "control") && desk_document_program("control", "/Documents/Me.acw"));
+    assert(!desk_document_program("control", "/Documents/Me.txt") && !desk_document_program("control", "Me.acw") && !desk_catalog_find("control"));
+    assert(cp_accwiz_file("relative.acw") < 0 && cp_accwiz_file("/x/notes.txt") < 0 && cp_accwiz_file(acw_named) == CP_ACCESS);
+    cp_open(&app, CP_ACCESS);
+    assert(ui.dialog.kind && ui.dialog.id == ACW_CONFIRM);
+    render("access-acw-confirm");
+    { struct ciuki_settings s = file(); assert(s.appearance.dpi == 96); }   /* nothing changes before OK */
+    du_dialog_close(&ui); du_emit(&ui, (struct du_event){.type = DU_EV_DIALOG, .id = ACW_CONFIRM, .index = 0});
+    { struct ciuki_settings s = file(); assert(s.appearance.dpi == 144 && (s.access.timeout & ACC_ATF_ON)); }
+    /* A damaged file is refused with a message and changes nothing. */
+    { FILE *bad = fopen(acw_named, "wb"); assert(bad); fputs(ACW_HEADER "\nversion=1\nwallpaper=/x.bmp\n", bad); fclose(bad); }
+    { struct ciuki_settings s = file(); s.appearance.dpi = 96; access_defaults(&s.access); s.access.timeout &= ~ACC_ATF_ON; put(&s); cp_tick(&app); }
+    assert(cp_accwiz_file(acw_named) == CP_ACCESS); cp_open(&app, CP_ACCESS);
+    assert(ui.dialog.kind && ui.dialog.id != ACW_CONFIRM); du_dialog_close(&ui);
+    { struct ciuki_settings s = file(); assert(s.appearance.dpi == 96 && !(s.access.timeout & ACC_ATF_ON)); }
+    remove(acw_named);
+    { struct ciuki_settings s = file(); s.access = keep; put(&s); cp_tick(&app); }
+    cp_open(&app, CP_ACCESS);
     tab(4);
 
     /* What the desktop changed meanwhile (a hot key) survives a save of an unrelated setting. */

@@ -879,6 +879,7 @@ const char *desk_program_label(const char *name)
 /* The application record's description ("Web browser"), or NULL. */
 const char *desk_program_description(const char *name)
 { const struct desk_application_entry *a=desk_application_find(name); return a ? a->description : NULL; }
+int desk_document_takes_file(const char *name, const char *path) { return desk_document_program(name, path); }
 int desk_catalog_takes_file(const char *name)
 { const struct desk_catalog_entry *e=desk_catalog_find(name); return e && e->takes_file; }
 const char *desk_app_program(int kind) { return kind==DESK_APP_NOTE ? "ciuknote" : "files"; }

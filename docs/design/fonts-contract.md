@@ -605,7 +605,8 @@ excluding 1127). Add space for 222 supported byte codes. The checked-in
 the host coverage oracle is separately checked in under `tests/host/font/`.
 Controls 00–1F, 7F and FF stay missing. FF is a proprietary Windows logo with
 no semantic Unicode mapping, so neither another logo nor an arbitrary symbol
-is an acceptable replacement. This does not add Wingdings 2/3 or Webdings.
+is an acceptable replacement. This does not add Wingdings 2/3. fx-bc-acc1 (FT-6) adds the OFL Webdings
+replacement on the same terms (`assets/fonts/fallback/README.md`).
 
 Build `wingding.ttf` entirely from Noto Sans Symbols 2 version 2.008 and
 Noto Sans Symbols version 2.003, under

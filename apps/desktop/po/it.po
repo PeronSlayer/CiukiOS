@@ -481,7 +481,7 @@ msgstr "Gestione attività"
 msgid "Terminal"
 msgstr "Terminale"
 
-#: apps/desktop/compositor.c apps/desktop/shell.c
+#: apps/desktop/compositor.c apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Control Panel"
 msgstr "Pannello di controllo"
 
