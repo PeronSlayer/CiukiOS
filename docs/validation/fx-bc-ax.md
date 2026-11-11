@@ -886,3 +886,9 @@ visually reviewed again; the latest toolkit pins pass. No native layout changed
 in the corrections. No QEMU, systemd scope, image build, Git mutation or
 development-diary edit was performed. The earlier lane-wide code and runtime
 gaps remain as listed in the implementer report and inventory.
+
+## fx-bc-unsandboxed lane axq (2026-11-11)
+
+The checks this lane could not run in the Codex sandbox (LeakSanitizer under ptrace, Wine
+sockets, Watcom `wmake`) ran on the host. Results, the defects they exposed and their fixes
+are in [fx-bc-axq.md](fx-bc-axq.md). Every leak-enabled AX gate passes; the real WSH engine run found three defects (JScript assignment to a call result, the ExpandEnvironmentStrings BSTR length, error reports without location), now fixed.

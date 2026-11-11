@@ -5,6 +5,15 @@ import struct
 import wave
 import shutil
 import subprocess
+import sys
+from pathlib import Path
+
+# The repository root is not on sys.path when a test script runs directly
+# (python3 tests/host/desktop/test_accessories.py); the ADPCM oracle lives
+# in the tests.host.win32.codecs package.
+_ROOT = str(Path(__file__).resolve().parents[3])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
 
 RATES = (8000, 11025, 22050, 44100, 48000)
 

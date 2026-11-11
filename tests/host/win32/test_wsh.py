@@ -30,7 +30,7 @@ class WSHTests(unittest.TestCase):
                             '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                             str(ROOT/('tests/host/win32/'+name+'_test.c')),'-o',str(binary)],check=True)
             result=subprocess.run([binary],capture_output=True,text=True,timeout=30,
-                                  env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+                                  env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
             self.assertEqual(result.returncode,0,result.stdout+result.stderr);print(result.stdout,end='')
 
     def test_twain_worker(self):
@@ -42,7 +42,7 @@ class WSHTests(unittest.TestCase):
                         str(ROOT/'tests/host/win32/twain_scan_test.c'),'-o',str(binary)],check=True)
         with tempfile.TemporaryDirectory(dir=out) as tmp:
             result=subprocess.run([binary,tmp],capture_output=True,text=True,timeout=30,
-                                  env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+                                  env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
             self.assertEqual(result.returncode,0,result.stdout+result.stderr);print(result.stdout,end='')
             with Image.open(Path(tmp)/'pages.tif') as image:
                 self.assertEqual(image.n_frames,2)
@@ -57,7 +57,7 @@ class WSHTests(unittest.TestCase):
                         '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                         str(ROOT/'tests/host/win32/reconcile_test.c'),'-o',str(binary)],check=True)
         result=subprocess.run([binary],capture_output=True,text=True,timeout=30,
-                              env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+                              env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr);print(result.stdout,end='')
 
     def test_collections(self):
@@ -67,7 +67,7 @@ class WSHTests(unittest.TestCase):
                         '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                         str(ROOT/'tests/host/win32/wsh_collections_test.c'),'-o',str(binary)],check=True)
         result=subprocess.run([binary],capture_output=True,text=True,timeout=30,
-                              env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+                              env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr);print(result.stdout,end='')
 
     def test_registration_resources_and_parser(self):
@@ -114,10 +114,47 @@ class WSHTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'overlap'):
                 wsh.stage(out,overlap,candidate)
 
+    WINE_BUILTIN_SIGNATURE = b'Wine builtin DLL'
+    REFERENCE_MODULES = ('jscript.dll', 'vbscript.dll', 'scrrun.dll', 'wshom.ocx', 'cscript.exe', 'wscript.exe')
+
+    @classmethod
+    def reference_copy(cls, raw):
+        """Copy of a candidate PE that Wine loads as a native module.
+
+        winebuild stamps every Wine module with "Wine builtin DLL" at DOS-header
+        offset 0x40. Wine's loader (dlls/ntdll/unix/loader.c load_builtin)
+        refuses such an image under a native-only load order and replaces it
+        with its own module under a builtin order, so the candidate itself
+        could never run. Only those 32 DOS-stub bytes are cleared; the PE
+        headers (e_lfanew at 0x3C) and every section are unchanged.
+        """
+        data = bytearray(raw)
+        if data[:2] != b'MZ' or data[0x40:0x40 + len(cls.WINE_BUILTIN_SIGNATURE)] != cls.WINE_BUILTIN_SIGNATURE:
+            raise ValueError('candidate PE lacks the Wine builtin marker')
+        if int.from_bytes(data[0x3c:0x40], 'little') < 0x60:
+            raise ValueError('candidate PE header overlaps the marker')
+        data[0x40:0x60] = bytes(32)
+        return bytes(data)
+
+    def test_reference_copy_changes_only_the_builtin_marker(self):
+        pe=Path(os.environ.get('CIUKI_WSH_PE_DIR',ROOT/'build/win32/wsh/pe')).resolve()
+        if not (pe/'cscript.exe').is_file():
+            self.skipTest('build the pinned WSH candidates and set CIUKI_WSH_PE_DIR')
+        for name in self.REFERENCE_MODULES:
+            raw=(pe/name).read_bytes();copy=self.reference_copy(raw)
+            self.assertEqual(len(copy),len(raw))
+            self.assertEqual([i for i,(a,b) in enumerate(zip(raw,copy)) if a!=b and not 0x40<=i<0x60],[],name)
+            self.assertNotIn(self.WINE_BUILTIN_SIGNATURE,copy[:0x100])
+        with self.assertRaisesRegex(ValueError,'marker'):
+            self.reference_copy(b'MZ'+bytes(0x100))
+
     def test_real_engine_scripts_on_reference_host(self):
         """Runs candidate Wine hosts/engines, never substitutes script patterns.
 
         Reference-host evidence only; CiukiOS execution remains a separate gate.
+        The candidates are installed in the prefix's 32-bit system directory,
+        as Windows 98 WSH setup installs them in C:\\WINDOWS\\SYSTEM, and
+        registered there; imports between them then resolve to the candidates.
         """
         pe=Path(os.environ.get('CIUKI_WSH_PE_DIR',ROOT/'build/win32/wsh/pe')).resolve()
         if not (pe/'cscript.exe').is_file():
@@ -127,7 +164,7 @@ class WSHTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='reference-',dir=out) as temp:
             folder=Path(temp).resolve()
             env=dict(os.environ,WINEPREFIX=str(folder/'prefix'),WINEDEBUG='-all',
-                     WINEDLLOVERRIDES='winemenubuilder.exe=d;jscript,vbscript,scrrun,wshom.ocx=n')
+                     WINEDLLOVERRIDES='winemenubuilder.exe=d;'+','.join(self.REFERENCE_MODULES)+'=n')
             def run(command, expected_exit=0, timeout=45):
                 started=time.monotonic()
                 try:
@@ -145,11 +182,18 @@ class WSHTests(unittest.TestCase):
                 self.assertEqual(result.returncode,expected_exit,result.stdout+result.stderr)
                 return result
             try:
+                run(['wine','wineboot','--init'],timeout=180)
+                windows=folder/'prefix/drive_c/windows'
+                system=windows/'syswow64' if (windows/'syswow64').is_dir() else windows/'system32'
+                win_system='C:\\windows\\'+system.name
+                for name in self.REFERENCE_MODULES:
+                    (system/name).write_bytes(self.reference_copy((pe/name).read_bytes()))
                 for dll in ('jscript.dll','vbscript.dll','scrrun.dll','wshom.ocx'):
-                    run(['wine','regsvr32','/s',str(pe/dll)])
+                    run(['wine','regsvr32','/s',win_system+'\\'+dll])
+                cscript=win_system+'\\cscript.exe'
                 for ext,marker,answer in (('js','JS',42),('vbs','VBS',126)):
                     script=ROOT/'tests/host/win32'/('wsh_fixture.'+ext)
-                    result=run(['wine',str(pe/'cscript.exe'),'//nologo',
+                    result=run(['wine',cscript,'//nologo',
                                 'Z:'+str(script).replace('/','\\'),
                                 'Z:'+str(folder).replace('/','\\')])
                     self.assertIn(f'CIUKI WSH {marker} PASS {answer}',result.stdout)
@@ -157,12 +201,21 @@ class WSHTests(unittest.TestCase):
                                      f'Ciuki WSH {"JScript" if ext=="js" else "VBScript"}: {answer}\r\n'.encode())
                     script=script.with_name('wsh_timeout.'+ext)
                     for setting,args in (('//T:0',[]),('//T:1',['cli'])):
-                        result=run(['wine',str(pe/'cscript.exe'),'//nologo',setting,
+                        result=run(['wine',cscript,'//nologo',setting,
                                     'Z:'+str(script).replace('/','\\'),*args],
                                    expected_exit=1,timeout=12)
                         self.assertIn(f'CIUKI WSH {marker} TIMEOUT ARMED',result.stdout)
                         self.assertIn('script execution time exceeded',result.stderr)
                         self.assertGreaterEqual(ledger[-1]['elapsed'],0.8)
+                # Errors name the script, line and character, the text and the
+                # code, also when the engine supplies no description (Count is a
+                # method, so a JScript property get is DISP_E_MEMBERNOTFOUND).
+                for ext,expected in (('js',('wsh_error.js(3, ','0x80020003')),
+                                     ('vbs',('wsh_error.vbs(2, ','woof failure'))):
+                    script=ROOT/'tests/host/win32'/('wsh_error.'+ext)
+                    result=run(['wine',cscript,'//nologo','Z:'+str(script).replace('/','\\')],expected_exit=1)
+                    self.assertNotIn('ERROR',result.stdout)
+                    for text in expected:self.assertIn(text,result.stderr)
             finally:
                 subprocess.run(['wineserver','-k'],env=env,capture_output=True,timeout=10)
 
@@ -173,7 +226,7 @@ class WSHTests(unittest.TestCase):
                         '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                         str(ROOT/'tests/host/win32/wsh_automation_test.c'),'-o',str(binary)],check=True)
         result=subprocess.run([binary],capture_output=True,text=True,timeout=30,
-                              env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+                              env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS WSH Automation:',result.stdout);print(result.stdout,end='')
 
@@ -190,7 +243,7 @@ class WSHTests(unittest.TestCase):
                         '-I'+str(ROOT/'sdk/win32/include'), '-I'+str(ROOT/'src/kernel/include'),
                         *[str(ROOT / s) for s in sources], '-o', str(binary)], check=True)
         result = subprocess.run([binary], capture_output=True, text=True, timeout=30,
-                                env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
+                                env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS WSH facade dependencies', result.stdout)
         print(result.stdout, end='')

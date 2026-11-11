@@ -94,7 +94,7 @@ class WordpadTests(unittest.TestCase):
         return binary
 
     def run_binary(self, folder, binary, *args, **extra):
-        env = dict(os.environ, TMPDIR=str(folder), ASAN_OPTIONS="detect_leaks=0", **extra)
+        env = dict(os.environ, TMPDIR=str(folder), ASAN_OPTIONS="detect_leaks=1", **extra)
         result = subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=900)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
