@@ -212,12 +212,17 @@ static void test_memory_footprint(const char *directory)
     desk_folder_destroy(&d);
     network_available=0;
     footprint_begin("all_slots_resize_recover");
-    /* T23 c42f556e: programs fill every slot but the DESK_SYSTEM_SLOTS kept for the system dialogs. */
-    for (int i=1;i<DESK_CLIENTS-DESK_SYSTEM_SLOTS;i++) footprint_client(&d,i,240,160);
-    for (int i=1;i<DESK_CLIENTS-DESK_SYSTEM_SLOTS;i++) desk_drop_client(&d,i);
+    /* T23 c42f556e: programs fill every slot but the DESK_SYSTEM_SLOTS kept
+     * for the system dialogs; fx-bc-w32q round 4: one-window programs stop
+     * first at the client table's descriptors (less the Task Manager's). */
+    const int full=DESK_CLIENTS-DESK_SYSTEM_SLOTS<DESK_CLIENT_DESCRIPTORS-DESK_TASKMAN_DESCRIPTORS-1 ?
+        DESK_CLIENTS-DESK_SYSTEM_SLOTS : DESK_CLIENT_DESCRIPTORS-DESK_TASKMAN_DESCRIPTORS-1;
+    for (int i=1;i<full;i++) footprint_client(&d,i,240,160);
+    fake_channel(FAKE_SLOT_CHANNEL(full)); assert(desk_add_client(&d,FAKE_SLOT_CHANNEL(full))<0); fake_ops.close(FAKE_SLOT_CHANNEL(full));
+    for (int i=1;i<full;i++) desk_drop_client(&d,i);
     footprint_frame(&d);
-    for (int i=1;i<DESK_CLIENTS-DESK_SYSTEM_SLOTS;i++) footprint_client(&d,i,640,480);
-    for (int i=1;i<DESK_CLIENTS-DESK_SYSTEM_SLOTS;i++) desk_drop_client(&d,i);
+    for (int i=1;i<full;i++) footprint_client(&d,i,640,480);
+    for (int i=1;i<full;i++) desk_drop_client(&d,i);
     footprint_frame(&d);
     footprint_compare_painter(&d);
     footprint_client(&d,1,1018,741); footprint_compare_painter(&d); /* exact pool bounds */

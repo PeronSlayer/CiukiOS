@@ -319,9 +319,14 @@ class DialogTests(unittest.TestCase):
         # fx-bc-w32q round 2: keybd_event, SendInput, WinEvents, GetMenuBarInfo.
         self.execute('win98-input')
 
-    def test_custom_nonclient_area_and_more_than_16_top_level_windows(self):
-        # fx-bc-w32q round 3: WM_NCCALCSIZE results and DESK_CLIENT_SLOTS.
+    def test_custom_nonclient_area_and_256_top_level_windows(self):
+        # fx-bc-w32q round 3: WM_NCCALCSIZE results and DESK_CLIENT_SLOTS;
+        # round 4: 256 top-level windows, no descriptor held per window.
         self.execute('nonclient')
+
+    def test_windows_98_system_metrics_wine_lacked_here(self):
+        # fx-bc-w32q round 4: SM_CYEDGE, SM_CYDRAG, SM_CLEANBOOT, SM_CXMENUCHECK, virtual screen.
+        self.execute('metrics')
 
     def test_window_scroll_bars_fit_and_change_only_on_new_values(self):
         # fx-bc-w32q round 3: Wine set_scroll_info / handle_nc_calc_size rules.

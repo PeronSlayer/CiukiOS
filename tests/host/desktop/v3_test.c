@@ -193,6 +193,51 @@ static void web_admission(void)
 }
 static void flush(void)
 { for (int i=0;i<DESK_CLIENTS;i++) desk_flush(&d,i); }
+/* fx-bc-w32q round 4: at least 256 top-level windows (Windows 98 keeps
+ * hundreds). The desktop closes each window surface's descriptor once it is
+ * mapped (the mapping holds the surface), so one program's windows cost its
+ * one channel; the client table's descriptors bound programs, not windows,
+ * and a program refused for descriptors leaves the Task Manager's reserve.
+ * Idle slots allocate no transmit ring, cursor or icon buffers. */
+static void many_windows(void)
+{
+    setup(); int root=peer(FAKE_SLOT_CHANNEL(0),42);
+    assert(DESK_CLIENT_SLOTS>=257+DESK_SYSTEM_SLOTS);
+    int slots[256];
+    for (unsigned k=0;k<256;k++) {
+        slots[k]=create_size(root,FAKE_SLOT_SURFACE(k),k+1,1,DESK_V3_POPUP,0,16,16);
+        assert(d.clients[slots[k]].window && d.clients[slots[k]].surface<0 && d.clients[slots[k]].pixels);
+        assert(!d.clients[slots[k]].tx && !d.clients[slots[k]].v3_cursor_pixels && !d.clients[slots[k]].v3_icon16);
+    }
+    assert(desk_client_descriptors(&d)==1);
+    for (unsigned k=0;k<256;k++) assert(!fake_fd_free(FAKE_SLOT_SURFACE(k)));   /* still mapped */
+    /* A resize replaces the surface the same way. */
+    struct desk_client *c=&d.clients[slots[0]]; struct desk_box b=desk_content(c);
+    c->resize_serial=7; fake_surface(FAKE_SLOT_SURFACE(300),(unsigned)b.w,(unsigned)b.h,0);
+    struct ciuki_message m; msg(&m,DESK_V3_RESIZE,12,c->v3_id,c->v3_generation); m.fds[0]=FAKE_SLOT_SURFACE(300); m.fd_count=1;
+    desk_put32(m.data+16,(unsigned)b.w); desk_put32(m.data+20,(unsigned)b.h); desk_put32(m.data+24,7);
+    assert(!desk_v3_receive(&d,root,&m) && c->surface<0 && fake_fd_free(FAKE_SLOT_SURFACE(0)));
+    flush();
+    assert(d.clients[root].tx && desk_client_descriptors(&d)==1);
+    cleanup();
+    /* Connections are bounded by descriptors: DESK_CLIENT_DESCRIPTORS less
+     * the Task Manager's reserve, two per admission (a DOS window keeps its
+     * surface). Task Manager still connects. */
+    setup(); (void)peer(FAKE_SLOT_CHANNEL(0),42);
+    unsigned extra=0; int last=-1;
+    for (unsigned k=1;k<DESK_CLIENTS-1 && desk_free_slots(&d)>DESK_SYSTEM_SLOTS;k++) {
+        fake_channel(FAKE_SLOT_CHANNEL(k));
+        last=desk_add_client(&d,FAKE_SLOT_CHANNEL(k));
+        if (last<0) { fake_ops.close(FAKE_SLOT_CHANNEL(k)); break; }
+        extra++;
+    }
+    assert(last<0 && 1+extra==DESK_CLIENT_DESCRIPTORS-DESK_TASKMAN_DESCRIPTORS-1);
+    fake_channel(FAKE_SLOT_CHANNEL(DESK_CLIENTS-1));
+    assert(desk_add_client_tier(&d,FAKE_SLOT_CHANNEL(DESK_CLIENTS-1),DESK_SLOT_TASKMAN)>=0);
+    assert(desk_client_descriptors(&d)<=DESK_CLIENT_DESCRIPTORS);
+    cleanup();
+    puts("PASS 256 top-level windows on one channel: no surface descriptor per window, programs bounded by descriptors");
+}
 static void appearance_snapshots(void)
 {
     setup();int root=peer(10,42);struct ciuki_message m;struct desk_packet p;
@@ -419,7 +464,8 @@ static void production_lease_replay(void)
 static void ownership(void)
 {
     setup(); int root=peer(10,42), a=create(root,20,1,1,0,0), b=create(root,21,2,1,DESK_V3_POPUP,0);
-    flush(); assert(d.clients[a].channel==d.clients[b].channel && fake_closed==0);
+    /* fx-bc-w32q round 4: the two surface descriptors are closed once mapped; the channel stays. */
+    flush(); assert(d.clients[a].channel==d.clients[b].channel && fake_closed==2 && !fake_fd_free(20) && !fake_fd_free(21));
     struct ciuki_message m; msg(&m,DESK_CLOSE,0,1,1); assert(!desk_v3_receive(&d,root,&m)); flush();
     assert(!d.clients[a].window && d.clients[b].window && d.clients[root].channel==10);
     fake_surface(22,200,100,0); msg(&m,DESK_CREATE_WINDOW,40,1,1); m.fd_count=1; m.fds[0]=22;
@@ -947,7 +993,7 @@ static void resize_and_cursor(void)
     desk_theme_changed(&d); d.now_ns+=DESK_FRAME_NS; assert(desk_redraw(&d)>=0); assert(!memcmp(partial,d.pixels,800*600*4)); free(partial);
     fake_surface(21,240,120,0x22aa33); msg(&m,DESK_V3_RESIZE,12,1,1); m.fd_count=1; m.fds[0]=21;
     desk_put32(m.data+16,240); desk_put32(m.data+20,120); desk_put32(m.data+24,d.clients[a].resize_serial);
-    assert(!desk_v3_receive(&d,root,&m)); assert(d.clients[a].surface==21 && d.clients[a].info.width==240); flush();
+    assert(!desk_v3_receive(&d,root,&m)); assert(d.clients[a].surface<0 && !fake_fd_free(21) && d.clients[a].info.width==240); flush();   /* fx-bc-w32q round 4: mapped, descriptor closed */
     fake_surface(22,240,120,0); m.fds[0]=22; assert(desk_v3_receive(&d,root,&m)==-ENOENT); flush();
     fake_surface(23,32,32,0xffef5720); msg(&m,DESK_V3_CURSOR_BITMAP,12,1,1); m.fd_count=1; m.fds[0]=23;
     desk_put32(m.data+16,1); desk_put32(m.data+20,4); desk_put32(m.data+24,7); assert(!desk_v3_receive(&d,root,&m));
@@ -1252,6 +1298,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
+    many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

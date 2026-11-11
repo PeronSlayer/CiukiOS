@@ -386,13 +386,15 @@ DWORD w32r_exchange(const void *r, DWORD n, void *out, DWORD cap, DWORD *used) {
   *used = total;
   return error;
 }
+/* fx-bc-w32q round 4: enough for 256 top-level windows and their replacements. */
+#define HARNESS_SURFACES 640
 static struct {
   int fd;
   struct u32_surface s;
-} surfaces[64];
+} surfaces[HARNESS_SURFACES];
 static int next_fd = 100;
 static BOOL surface(UINT w, UINT h, struct u32_surface *s) {
-  for (UINT i = 0; i < 64; i++)
+  for (UINT i = 0; i < HARNESS_SURFACES; i++)
     if (!surfaces[i].fd) {
       void *p = HeapAlloc((HANDLE)1, 8, w * h * 4);
       if (!p)
@@ -404,14 +406,22 @@ static BOOL surface(UINT w, UINT h, struct u32_surface *s) {
     }
   return 0;
 }
+UINT released_descriptors; /* external: only some harness modes read it */
 static void drop(struct u32_surface *s) {
   if (s->pixels) {
-    for (UINT i = 0; i < 64; i++)
-      if (surfaces[i].fd == s->fd)
+    /* By mapping: USER may already have released the descriptor. */
+    for (UINT i = 0; i < HARNESS_SURFACES; i++)
+      if (surfaces[i].fd && surfaces[i].s.pixels == s->pixels)
         surfaces[i].fd = 0;
     HeapFree((HANDLE)1, 0, s->pixels);
   }
   memset(s, 0, sizeof(*s));
+  s->fd = -1;
+}
+/* fx-bc-w32q round 4: the desktop holds the surface; USER keeps the mapping. */
+static void release_descriptor(struct u32_surface *s) {
+  if (s->fd >= 0)
+    released_descriptors++;
   s->fd = -1;
 }
 #ifndef U32_TEST_EXTERNAL_MODULES
@@ -426,7 +436,7 @@ static int g18_snapshot(const char *text) {
   CHECK(0);return -1;
 }
 static void g18_snapshot_length(int fd,DWORD length) {
-  for(unsigned k=0;k<64;k++)if(surfaces[k].fd==fd) {
+  for(unsigned k=0;k<HARNESS_SURFACES;k++)if(surfaces[k].fd==fd) {
     w32_put32(surfaces[k].s.pixels,length);return;
   }
   CHECK(0);
@@ -475,7 +485,7 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
   (void)c;
 #ifndef U32_TEST_EXTERNAL_MODULES
   for(unsigned k=0;k<8;k++)if(g18_snapshot_fds[k])
-    for(unsigned j=0;j<64;j++)if(surfaces[j].fd==g18_snapshot_fds[k]) {
+    for(unsigned j=0;j<HARNESS_SURFACES;j++)if(surfaces[j].fd==g18_snapshot_fds[k]) {
       struct u32_surface *s=&surfaces[j].s;
       if(a==(DWORD)s->fd && call==CIUKI_SYS_SURFACE_MAP) {
         CHECK(b==1 && !c);g18_snapshot_maps++;return U32_PTR(s->pixels);
@@ -554,7 +564,7 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     return 1;
   }
   if (call == CIUKI_SYS_SURFACE_INFO) {
-    for (UINT i = 0; i < 64; i++)
+    for (UINT i = 0; i < HARNESS_SURFACES; i++)
       if (surfaces[i].fd == (int)a) {
         struct u32_surface *s = &surfaces[i].s;
         *(struct ciuki_surface_info *)(uintptr_t)b =
@@ -569,7 +579,7 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     return (DWORD)-9;
   }
   if (call == CIUKI_SYS_SURFACE_MAP) {
-    for (UINT i=0;i<64;i++) if (surfaces[i].fd==(int)a) return U32_PTR(surfaces[i].s.pixels);
+    for (UINT i=0;i<HARNESS_SURFACES;i++) if (surfaces[i].fd==(int)a) return U32_PTR(surfaces[i].s.pixels);
     return (DWORD)-9;
   }
   if (call == CIUKI_SYS_MUNMAP) return 0;
@@ -613,7 +623,7 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     return 0;
   }
   if (call == CIUKI_SYS_CLOSE) {
-    for (UINT i=0;i<64;i++) if (surfaces[i].fd==(int)a && clip_temp[i]) { clip_temp[i]=0; drop(&surfaces[i].s); }
+    for (UINT i=0;i<HARNESS_SURFACES;i++) if (surfaces[i].fd==(int)a && clip_temp[i]) { clip_temp[i]=0; drop(&surfaces[i].s); }
     return 0;
   }
   if (call == CIUKI_SYS_SLEEP_MS) {
@@ -4636,7 +4646,8 @@ static void run(void) {
   server.session_notify=ui_kernel_session_notify;
   struct u32_backend backend = {ui_kernel_call, w32r_gate,     w32r_exchange,
                                 ui_kernel_tid,  ui_kernel_pid, ui_kernel_ticks,
-                                surface,        drop,          ui_kernel_pause};
+                                surface,        drop,          ui_kernel_pause,
+                                release_descriptor};
   u32_set_backend(&backend);
   extern void test_w16apps(void) __attribute__((weak));
   if(test_w16apps) {

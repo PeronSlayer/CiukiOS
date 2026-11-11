@@ -39,7 +39,7 @@ def inputs():
     paths = [p for p in (ROOT / 'apps/registry').iterdir() if p.is_file() and p.suffix in ('.c','.h','.py')]
     paths += [ROOT/p for p in SHARED_SOURCES]
     paths += [ROOT/'apps/sysrecovery/recovery.h']  # sec-sysvc2
-    paths += [ROOT/'apps/w32srv/registry.h',ROOT/'apps/w32srv/wsh_defaults.inc',ROOT/'apps/w32srv/ole_defaults.inc',ROOT/'apps/accounts/kernel_sys.h',
+    paths += [ROOT/'apps/w32srv/registry.h',ROOT/'apps/w32srv/wsh_defaults.inc',ROOT/'apps/w32srv/ole_defaults.inc',ROOT/'apps/w32srv/shell_defaults.inc',ROOT/'apps/accounts/kernel_sys.h',
               ROOT/'sdk/private/registry_protocol.h',ROOT/'sdk/libreg/transport.h',
               ROOT/'src/kernel/include/ciuki/abi.h',SDK/'manifest.json']
     return {str(p.relative_to(ROOT)): digest(p) for p in sorted(set(paths))}

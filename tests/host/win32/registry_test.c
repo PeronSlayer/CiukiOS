@@ -304,6 +304,29 @@ static void ole_component(void)
     struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\OLE");CHECK(marker);
     wr_destroy(&s);clear(&d);puts("PASS OLE component: proxy/stub interfaces, automation marshaller and TOM type library");
 }
+/* fx-bc-w32q round 4: SHELL32's registration (HKCR classes and the HKLM
+ * Explorer namespace), as Windows 98 Setup writes it; Wine's Unix root
+ * desktop item is not in the namespace. */
+static void shell_component(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    static const struct { uint32_t root; const char *key, *value; } rows[]={
+        {W32R_HKCR,"CLSID\\{13709620-C279-11CE-A49E-444553540000}\\InprocServer32","C:\\WINDOWS\\SYSTEM\\shell32.dll"},
+        {W32R_HKCR,"CLSID\\{4657278A-411B-11D2-839A-00C04FD918D0}\\InprocServer32","C:\\WINDOWS\\SYSTEM\\shell32.dll"},
+        {W32R_HKCR,"CLSID\\{00021401-0000-0000-C000-000000000046}\\InprocServer32","shell32.dll"}, /* the earlier hand-written row stays */
+        {W32R_HKCR,"CLSID\\{13709620-C279-11CE-A49E-444553540000}\\ProgId","Shell.Application.1"},
+        {W32R_HKCR,"TypeLib\\{50A7E9B0-70EF-11D1-B75A-00A0C90564FE}\\1.0","Shell32"},
+        {W32R_HKLM,"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MyComputer\\Namespace\\{21EC2020-3AEA-1069-A2DD-08002B30309D}","Control Panel"}};
+    for(unsigned i=0;i<sizeof(rows)/sizeof(*rows);i++) {
+        CHECK(!rpc(&s,10,W32R_OPEN,rows[i].root,rows[i].key,"",0,NULL,0,0));
+        CHECK(!get(&s,r.key,"")&&r.type==1&&r.data_bytes==2*(strlen(rows[i].value)+1));
+        for(size_t b=0;b<strlen(rows[i].value);b++)CHECK(result[40+b*2]==(uint8_t)rows[i].value[b]&&!result[41+b*2]);
+    }
+    CHECK(!wr_walk(&s,0,"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\Namespace\\{9D20AAE8-0625-44B0-9CA7-71889C2254D9}"));
+    CHECK(wr_walk(&s,0,"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\Namespace\\{645FF040-5081-101B-9F08-00AA002F954E}"));
+    CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\Shell"));
+    wr_destroy(&s);clear(&d);puts("PASS Shell component: shell classes, type library and Explorer namespace");
+}
 static void default_deletions(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);
@@ -1139,7 +1162,7 @@ int main(int argc,char **argv)
 {
     CHECK(argc>=2);
     if(!strcmp(argv[1],"users"))user_profiles();else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
-    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
+    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
     else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

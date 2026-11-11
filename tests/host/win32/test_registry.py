@@ -97,6 +97,15 @@ class RegistryTests(unittest.TestCase):
         if not all((pe/name).is_file() for name in registration.OLE_DLLS):
             self.skipTest('Wine upper DLLs not built')
         self.assertEqual(registration.render_ole(pe), (ROOT/'apps/w32srv/ole_defaults.inc').read_text())
+    def test_shell_registration_table_matches_the_pinned_dll(self):
+        # fx-bc-w32q round 4: apps/w32srv/shell_defaults.inc is SHELL32's
+        # WINE_REGISTRY resources (HKCR and HKLM), regenerated exactly.
+        sys.path.insert(0, str(ROOT))
+        from scripts.win32 import wsh_registration as registration
+        pe = Path(os.environ.get('CIUKI_UPPER_PE_DIR', ROOT/'build/win32/upper/pe'))
+        if not all((pe/name).is_file() for name in registration.SHELL_DLLS):
+            self.skipTest('Wine upper DLLs not built')
+        self.assertEqual(registration.render_shell(pe), (ROOT/'apps/w32srv/shell_defaults.inc').read_text())
     def test_two_process_writers(self):self.execute('concurrent')
     def test_fx_q3resp_atom_process_crash(self):
         with tempfile.TemporaryDirectory(dir=self.out) as path:

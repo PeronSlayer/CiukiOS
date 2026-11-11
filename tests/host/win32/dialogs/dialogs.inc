@@ -1010,6 +1010,20 @@ static LRESULT W32API custom_frame_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   }
   return DefWindowProcA(h, m, wp, lp);
 }
+/* fx-bc-w32q round 4: the Windows 98 system metrics USER lacked, as Wine
+ * 10.0 win32u/sysparams.c get_system_metrics answers them; a WS_BORDER
+ * rebar adds SM_CYEDGE above and below its bands (rebar.c REBAR_ForceResize;
+ * the strict comctl32 gate's rebar test_resize checks the window). */
+static void test_system_metrics_complete(void) {
+  CHECK(GetSystemMetrics(45) == 2 && GetSystemMetrics(46) == 2);    /* SM_CXEDGE, SM_CYEDGE */
+  CHECK(GetSystemMetrics(68) == 4 && GetSystemMetrics(69) == 4);    /* SM_CXDRAG, SM_CYDRAG */
+  CHECK(GetSystemMetrics(67) == 0 && GetSystemMetrics(63) == 3);    /* SM_CLEANBOOT, SM_NETWORK */
+  CHECK(GetSystemMetrics(71) == 13 && GetSystemMetrics(72) == 13);  /* SM_CXMENUCHECK, SM_CYMENUCHECK */
+  CHECK(GetSystemMetrics(53) == GetSystemMetrics(51) - 1);          /* SM_CYSMSIZE */
+  CHECK(GetSystemMetrics(56) == 8);                                 /* SM_ARRANGE: ARW_HIDE */
+  CHECK(GetSystemMetrics(78) == GetSystemMetrics(0) && GetSystemMetrics(79) == GetSystemMetrics(1) &&
+        !GetSystemMetrics(76) && !GetSystemMetrics(77) && GetSystemMetrics(81) == 1);
+}
 static void test_custom_nonclient_and_window_count(void) {
   WNDCLASSA c = {.lpfnWndProc = DefWindowProcA, .lpszClassName = "NC Parent",
                  .hbrBackground = (HBRUSH)(uintptr_t)(COLOR_BTNFACE + 1)};
@@ -1029,12 +1043,29 @@ static void test_custom_nonclient_and_window_count(void) {
   CHECK(SendMessageA(child, WM_NCHITTEST, 0, (LPARAM)((uint16_t)(window.left + 1) | ((uint32_t)(uint16_t)(window.top + 1) << 16))) != HTCLIENT);
   CHECK(SendMessageA(child, WM_NCHITTEST, 0, (LPARAM)((uint16_t)(origin.x + 2) | ((uint32_t)(uint16_t)(origin.y + 2) << 16))) == HTCLIENT);
   DestroyWindow(parent);
-  HWND tops[40];
-  UINT made = 0;
-  for (; made < 40; made++)
+  /* fx-bc-w32q round 4: at least 256 top-level windows in one process
+   * (Windows 98 keeps hundreds). Once the desktop answered CREATE, USER
+   * keeps only the surface's mapping: no descriptor per window, so the
+   * process's 128 descriptors do not bound its windows. A resize hands the
+   * replacement surface over the same way. */
+  static HWND tops[256];
+  UINT made = 0, released = released_descriptors;
+  for (; made < 256; made++)
     if (!(tops[made] = CreateWindowExA(0, "NC Parent", "top", WS_POPUP, 0, 0, 20, 20, 0, 0, FIXTURE, 0)))
       break;
-  CHECK(made == 40);
+  CHECK(made == 256);
+  CHECK(released_descriptors - released == 256);
+  for (UINT i = 0; i < made; i++)
+    CHECK(u32_window(tops[i])->surface.fd == -1 && u32_window(tops[i])->surface.pixels);
+  /* The size the desktop configured (here set directly): a new surface. */
+  released = released_descriptors;
+  struct u32_window *grown = u32_window(tops[0]);
+  grown->rect.right = grown->rect.left + 64;
+  grown->rect.bottom = grown->rect.top + 48;
+  if (!grown->serial)
+    grown->serial = 1; /* the desktop's configure serial that asks for the size */
+  CHECK(u32_resize(grown));
+  CHECK(grown->surface.fd == -1 && grown->surface.width == 64 && released_descriptors - released == 1);
   for (UINT i = 0; i < made; i++)
     DestroyWindow(tops[i]);
 }

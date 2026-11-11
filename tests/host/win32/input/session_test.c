@@ -742,7 +742,8 @@ static void input_run(void) {
   CHECK(wr_init(&server, &io, 0));
   struct u32_backend backend = {ui_kernel_call, w32r_gate,     w32r_exchange,
                                 ui_kernel_tid,  ui_kernel_pid, ui_kernel_ticks,
-                                surface,        drop,          ui_kernel_pause};
+                                surface,        drop,          ui_kernel_pause,
+                                release_descriptor};
   u32_set_backend(&backend);
   u32_set_gdi(&test_gdi);
   WNDCLASSA cls = {.lpfnWndProc = layout_procedure, .lpszClassName = "input fixture"};

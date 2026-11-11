@@ -168,9 +168,29 @@ static void slot_refused(struct desktop *d, const char *kind, uint32_t pid)
         fprintf(stderr,"[desktop] client table full kind=%s pid=%u free=%d reserved=%d refused=%u\n",
                 kind,pid,desk_free_slots(d),DESK_SYSTEM_SLOTS,n);
 }
+/* fx-bc-w32q round 4: a connection holds its channel; a DOS window also
+ * keeps its surface (direct presentation). Window slots of a connection
+ * share its channel and hold no descriptor of their own. */
+int desk_client_descriptors(const struct desktop *d)
+{
+    int n=0;
+    for (unsigned i=0; i<DESK_CLIENTS; i++) {
+        const struct desk_client *c=&d->clients[i];
+        n+=c->channel>=0 && !c->v3_peer && !c->channel_invalid;
+        n+=c->surface>=0;
+    }
+    return n;
+}
 int desk_add_client_tier(struct desktop *d, int fd, int tier)
 {
     for (unsigned i = 0; i < DESK_CLIENTS; i++) if (d->clients[i].channel == fd) return -1;
+    /* A connection may later keep a DOS window's surface: two descriptors.
+     * The Task Manager the desktop launches keeps the last ones. */
+    int limit=DESK_CLIENT_DESCRIPTORS-(tier==DESK_SLOT_TASKMAN ? 0 : DESK_TASKMAN_DESCRIPTORS);
+    if (desk_client_descriptors(d)+2>limit) {
+        slot_refused(d,tier==DESK_SLOT_TASKMAN ? "taskman-descriptors" : "descriptors",0);
+        return -1;
+    }
     /* Task Manager takes a program slot while one is free; its own slot
      * stays for the pressure point. */
     int taken=desk_slot_available(d,DESK_SLOT_PROGRAM) ? DESK_SLOT_PROGRAM : tier==DESK_SLOT_TASKMAN && desk_slot_available(d,DESK_SLOT_TASKMAN) ? DESK_SLOT_TASKMAN : -1;
@@ -215,6 +235,7 @@ static int process_being_closed(const struct desktop *d, uint32_t pid)
     for (int k=0; k<DESK_CLIENTS; k++) if (d->clients[k].window && d->clients[k].pid==pid && d->clients[k].closing) return 1;
     return 0;
 }
+static void tx_release(struct desktop *, struct desk_client *);
 void desk_drop_client(struct desktop *d, int i)
 {
     struct desk_client *c = &d->clients[i];
@@ -267,7 +288,7 @@ void desk_drop_client(struct desktop *d, int i)
         if (d->pointer_animation==c->v3_cursor_image[k]) { d->pointer_animation=NULL; d->pointer_next=0; }
         free(c->v3_cursor_image[k]);
     }
-    free(c->v3_over);
+    free(c->v3_over); tx_release(d,c); free(c->v3_cursor_pixels); free(c->v3_icon16);
     if (c->channel >= 0 && !c->v3_peer && !c->channel_invalid) d->ops.close(c->channel);
     if (d->about == i) d->about = -1;
     if (c->internal) desk_internal_closed(d, i);
@@ -315,6 +336,21 @@ static void unresponsive_record(struct desktop *d, const struct desk_client *c, 
  * keep their order. A full ring never drops the window: the message waits in an ordered overflow,
  * the windows are marked busy ("not responding" path) and delivery resumes when the client drains.
  * Only a client that read nothing for DESK_V3_SILENT_NS with ring and overflow both full is dropped. */
+/* fx-bc-w32q round 4: a connection takes a transmit ring from the
+ * desktop's pool at its first queued message (desktop.h tx_pool), without
+ * an allocation after the first frame. None left reads as a full ring. */
+static int tx_ready(struct desktop *d, struct desk_client *p)
+{
+    for (unsigned k=0; !p->tx && k<DESK_CLIENT_DESCRIPTORS; k++)
+        if (!d->tx_pool_used[k]) { d->tx_pool_used[k]=1; p->tx=d->tx_pool[k]; }
+    return p->tx!=NULL;
+}
+static void tx_release(struct desktop *d, struct desk_client *p)
+{
+    uintptr_t at=(uintptr_t)p->tx-(uintptr_t)d->tx_pool;
+    if (p->tx && at<sizeof(d->tx_pool)) d->tx_pool_used[at/sizeof(d->tx_pool[0])]=0;
+    p->tx=NULL;
+}
 static int v3_is_motion(const struct ciuki_message *m)
 {
     return m->data[0]==DESK_V3_VERSION && m->data[1]==DESK_MOTION && m->length==56 &&
@@ -375,7 +411,7 @@ static void v3_hold(struct desktop *d, int pi, const struct ciuki_message *wire)
 static void v3_refill(struct desktop *d, int pi)
 {
     struct desk_client *p=&d->clients[pi];
-    while (p->v3_over_count && p->tx_count<DESK_TX_MAX) {
+    while (p->v3_over_count && p->tx_count<DESK_TX_MAX && tx_ready(d,p)) {
         p->tx[(p->tx_head+p->tx_count++)%DESK_TX_MAX]=p->v3_over[p->v3_over_head];
         p->v3_over_head=(p->v3_over_head+1)%DESK_V3_OVER_MAX; p->v3_over_count--;
     }
@@ -391,7 +427,7 @@ static void owned_queue(struct desktop *d, int i, const struct ciuki_message *m)
     unsigned op=m->data[1];
     int committed=op==DESK_CONFIGURE && c->minor && desk_get32(m->data+16);
     if (a->channel<0) { queued_attachments_close(d,m); return; }
-    if (a->tx_count==DESK_TX_MAX || a->v3_over_count) {
+    if (a->tx_count==DESK_TX_MAX || a->v3_over_count || !tx_ready(d,a)) {
         if (op==DESK_CONFIGURE) { if (committed) c->commit_pending=1; else c->configure_pending=1; }
         else if (op==DESK_FOCUS) c->focus_pending=1;
         else if (op==DESK_CLOSE_REQUEST || op==DESK_CLOSED) c->close_pending=1;
@@ -427,7 +463,7 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
         }
         struct desk_client *peer=c->v3_peer ? &d->clients[c->v3_peer-1] : c;
         int pi=(int)(peer-d->clients);
-        if (peer->tx_count==DESK_TX_MAX || peer->v3_over_count) { v3_hold(d,pi,&wire); return; }
+        if (peer->tx_count==DESK_TX_MAX || peer->v3_over_count || !tx_ready(d,peer)) { v3_hold(d,pi,&wire); return; }
         if (!peer->tx_count) peer->v3_progress_ns=d->now_ns;
         peer->tx[(peer->tx_head+peer->tx_count++)%DESK_TX_MAX]=wire;
         return;
@@ -473,7 +509,7 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
             }
         }
     }
-    if (c->tx_count == DESK_TX_MAX) {
+    if (c->tx_count == DESK_TX_MAX || !tx_ready(d,c)) {
         /* A full client FIFO means this peer is behind. Keep the newest
          * absolute pointer position in a trailing motion run; while there is
          * room, every motion remains a distinct FIFO message. */
@@ -901,6 +937,22 @@ static void close_attachments(struct desktop *d, const struct ciuki_message *m, 
     for (unsigned k = 0; k < m->fd_count && k < 4; k++)
         if (m->fds[k] >= 0 && m->fds[k] != keep) d->ops.close(m->fds[k]);
 }
+/* fx-bc-w32q round 4: the desktop reads a window's surface through its
+ * mapping, which holds its own reference to the surface (kernel surface.c:
+ * "descriptions and mappings own separate refs"), so the descriptor is
+ * closed once mapped. Only a DOS window keeps it: the compositor presents
+ * that surface directly (compositor.c direct_present). The client table
+ * then holds about one descriptor per program, not two per window. */
+static int adopt_surface(struct desktop *d, const struct desk_client *c, int fd)
+{
+    if (c->dosbox) return fd;
+    d->ops.close(fd);
+    return -1;
+}
+static void release_surface(struct desktop *d, int fd)
+{
+    if (fd>=0) d->ops.close(fd);
+}
 static int replace_client_surface(struct desktop *d,int i,const struct ciuki_message *m,
     const struct ciuki_surface_info *info,uint32_t serial)
 {
@@ -908,8 +960,8 @@ static int replace_client_surface(struct desktop *d,int i,const struct ciuki_mes
     void *pixels=d->ops.map(m->fds[0],PROT_READ);
     if (!pixels || pixels==MAP_FAILED) { close_attachments(d,m,-1);desk_drop_client(d,i);return -1; }
     desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
-    d->ops.unmap((void *)c->pixels,c->info.allocation_bytes);d->ops.close(c->surface);
-    c->pixels=pixels;c->surface=m->fds[0];c->info=*info;c->applied_serial=serial;
+    d->ops.unmap((void *)c->pixels,c->info.allocation_bytes);release_surface(d,c->surface);
+    c->pixels=pixels;c->surface=adopt_surface(d,c,m->fds[0]);c->info=*info;c->applied_serial=serial;
     c->gfx_box=(struct desk_box){0};c->gfx_width=c->gfx_height=0;
     configure(d,i,1);return 0;
 }
@@ -1124,7 +1176,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         if (pixels == MAP_FAILED || !pixels) {
             close_attachments(d, m, -1); desk_drop_client(d, i); return;
         }
-        c->surface = m->fds[0]; c->info = s; c->pixels = pixels; c->window = 1;
+        c->surface = adopt_surface(d, c, m->fds[0]); c->info = s; c->pixels = pixels; c->window = 1;
         if (!desk_noactivate(c)) desk_sound(d,SOUND_WINDOW_OPEN);   /* a menu or list has its own sounds */
         c->resizable = (p.flags & DESK_RESIZABLE) != 0;
         c->min_width = p.min_width; c->min_height = p.min_height;
@@ -4131,6 +4183,11 @@ static int window_icon(struct desktop *d, int i, const struct desk_packet *p, co
     struct desk_client *c=&d->clients[i];
     if (!p->index) c->v3_icon_mask=0;
     else {
+        if (!c->v3_icon16) {
+            c->v3_icon16=calloc(256+1024,sizeof(uint32_t));
+            if (!c->v3_icon16) return -ENOMEM;
+            c->v3_icon32=c->v3_icon16+256;
+        }
         const uint8_t *pixels=d->ops.map(fd,PROT_READ);
         if (!pixels || pixels==MAP_FAILED) return -ENOMEM;
         uint32_t *dst=p->index==16 ? c->v3_icon16 : c->v3_icon32;
@@ -4294,7 +4351,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                 else {
                     i=slot; struct desk_client *c=&d->clients[i]; memset(c,0,sizeof(*c));
                     c->slot_tier=tier;
-                    c->channel=anchor->channel; c->surface=m->fds[0]; c->pixels=pixels; c->info=info;
+                    c->channel=anchor->channel; c->surface=adopt_surface(d,c,m->fds[0]); c->pixels=pixels; c->info=info;
                     c->hello=1; c->version=DESK_V3_VERSION; c->window=1; c->pid=anchor->pid;
                     c->launch_origin=anchor->launch_origin;
                     c->v3_peer=(unsigned)peer+1; c->v3_id=id; c->v3_generation=generation; c->v3_scale=p.scale;
@@ -4445,8 +4502,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             if (!pixels || pixels==MAP_FAILED) error=-ENOMEM;
             else {
                 const void *old=c->pixels; unsigned bytes=c->info.allocation_bytes; int oldfd=c->surface;
-                c->pixels=pixels; c->info=info; c->surface=m->fds[0]; c->applied_serial=p.serial;
-                v3_reply(d,peer,&p,0); d->ops.unmap((void *)old,bytes); d->ops.close(oldfd);
+                c->pixels=pixels; c->info=info; c->surface=adopt_surface(d,c,m->fds[0]); c->applied_serial=p.serial;
+                v3_reply(d,peer,&p,0); d->ops.unmap((void *)old,bytes); release_surface(d,oldfd);
                 desk_damage_add(&d->damage,b,d->width,d->height); return 0;
             }
         }
@@ -4482,7 +4539,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         break;
     }
     case DESK_V3_CURSOR_BITMAP: {
-        void *pixels=d->ops.map(m->fds[0],PROT_READ);
+        if (!c->v3_cursor_pixels) c->v3_cursor_pixels=calloc(4,sizeof(*c->v3_cursor_pixels));
+        void *pixels=c->v3_cursor_pixels ? d->ops.map(m->fds[0],PROT_READ) : NULL;
         if (!pixels || pixels==MAP_FAILED) error=-ENOMEM;
         else {
             if (d->pointer_animation==c->v3_cursor_image[p.index-1]) { d->pointer_animation=NULL; d->pointer_next=0; }

@@ -76,6 +76,13 @@ int w32_kernel32_fixed_alloc(void) {
   puts("PASS kernel32 fixed VirtualAlloc exact rounding collision=487 invalid=87 zero RW release");
   return 0;
 }
+/* fx-bc-w32q round 4: byte comparison without the C library (PE builds). */
+static int same7(const char *a, const char *b, unsigned n) {
+  for (unsigned i = 0; i < n; i++)
+    if (a[i] != b[i])
+      return 0;
+  return 1;
+}
 int w32_kernel32_runtime(void) {
   static RTL_CRITICAL_SECTION cs;
   RtlInitializeCriticalSection(&cs);
@@ -211,8 +218,12 @@ int w32_kernel32_runtime(void) {
     CHECK(TlsFree(i));
   WCHAR out[5] = {0xaaaa, 0xaaaa, 0xaaaa, 0xaaaa, 0xaaaa};
   CHECK(MultiByteToWideChar(1252, 0, "\x80\xe9", -1, 0, 0) == 3);
+  /* fx-bc-w32q round 4: a short buffer is filled up to its size before the
+   * error, as Windows and Wine 10.0 mbstowcs_sbcs (this checked the old
+   * no-write behaviour). */
   CHECK(!MultiByteToWideChar(1252, 0, "\x80\xe9", -1, out, 2) &&
-        GetLastError() == 122 && out[0] == 0xaaaa);
+        GetLastError() == 122 && out[0] == 0x20ac && out[1] == 0xe9 && out[2] == 0xaaaa);
+  out[0] = out[1] = 0xaaaa;
   CHECK(MultiByteToWideChar(1252, 0, "\x80\xe9", -1, out, 5) == 3 &&
         out[0] == 0x20ac && out[1] == 0xe9 && out[2] == 0 && out[3] == 0xaaaa);
   char ansi[5] = {1, 2, 3, 4, 5};
@@ -241,6 +252,52 @@ int w32_kernel32_runtime(void) {
     CHECK(utf8[i] == encoded[i]);
   CHECK(WideCharToMultiByte(65001, 0, text, 5, 0, 0, 0, 0) == 10);
   CHECK(!WideCharToMultiByte(65001, 0, text, 5, utf8, 4, 0, 0) && GetLastError() == 122);
+  /* fx-bc-w32q round 4: CP_UTF7 (Wine 10.0 kernelbase mbstowcs_utf7 and
+   * wcstombs_utf7); vectors from Wine dlls/kernel32/tests/codepage.c
+   * test_utf7_encoding and test_utf7_decoding. */
+  {
+    extern BOOL W32API IsValidCodePage(DWORD);
+    extern BOOL W32API GetCPInfo(DWORD, void *);
+    uint8_t info7[20] = {0};
+    CHECK(IsValidCodePage(65000) && GetCPInfo(65000, info7) && info7[0] == 5);
+  }
+  WCHAR hanzi[] = {0x4F60, 0x597D, 0x5417, 0};
+  char seven[16];
+  for (unsigned i = 0; i < sizeof(seven); i++)
+    seven[i] = 0x55;
+  CHECK(WideCharToMultiByte(65000, 0, hanzi, -1, seven, 15, 0, 0) == 11 && same7(seven, "+T2BZfVQX-", 11));
+  CHECK(WideCharToMultiByte(65000, 0, hanzi, -2, seven, 15, 0, 0) == 11);
+  CHECK(WideCharToMultiByte(65000, 0, hanzi, -1, 0, 0, 0, 0) == 11);
+  CHECK(!WideCharToMultiByte(65000, 0, hanzi, -1, seven, 10, 0, 0) && GetLastError() == 122);
+  CHECK(WideCharToMultiByte(65000, 0, hanzi, 2, seven, 15, 0, 0) == 8 && same7(seven, "+T2BZfQ-", 8));
+  WCHAR one[] = {0x4F60, 0};
+  CHECK(!WideCharToMultiByte(65000, 0, one, -1, seven, 4, 0, 0) && GetLastError() == 122 && same7(seven, "+T2", 3));
+  WCHAR plus[] = {'+', 'a', 0};
+  CHECK(WideCharToMultiByte(65000, 0, plus, -1, seven, 15, 0, 0) == 4 && same7(seven, "+-a", 4));
+  BOOL used7 = 0;
+  CHECK(!WideCharToMultiByte(65000, 0, plus, -1, seven, 15, "?", 0) && GetLastError() == 87);
+  CHECK(!WideCharToMultiByte(65000, 0, plus, -1, seven, 15, 0, &used7) && GetLastError() == 87);
+  CHECK(!WideCharToMultiByte(65000, 1, plus, -1, seven, 15, 0, 0) && GetLastError() == 1004);
+  WCHAR back[16];
+  CHECK(MultiByteToWideChar(65000, 0, "+T2BZfQ-", -1, back, 15) == 3 && back[0] == 0x4F60 && back[1] == 0x597D && !back[2]);
+  CHECK(MultiByteToWideChar(65000, 0, "+T2BZfQ-", -2, back, 15) == 3);
+  CHECK(MultiByteToWideChar(65000, 0, "+T2BZfQ-", -1, 0, 0) == 3);
+  CHECK(!MultiByteToWideChar(65000, 0, "+T2BZfQ-", -1, back, 2) && GetLastError() == 122);
+  CHECK(MultiByteToWideChar(65000, 0, "+T-+T-+T-hello", -1, back, 15) == 6 && back[0] == 'h');
+  CHECK(MultiByteToWideChar(65000, 0, "+T2B-+T2B-+T2B-hello", -1, back, 15) == 9 &&
+        back[2] == 0x4F60 && back[3] == 'h');
+  CHECK(MultiByteToWideChar(65000, 0, "+T2BZ-\x82\xFE", -1, back, 15) == 4 && back[1] == 0x82 && back[2] == 0xFE);
+  CHECK(MultiByteToWideChar(65000, 0, "+T2BZfQ-", 4, back, 15) == 1 && back[0] == 0x4F60);
+  CHECK(MultiByteToWideChar(65000, 0, "a+-b", 4, back, 15) == 3 && back[1] == '+');
+  /* A short buffer is filled before the error (Wine mbstowcs_sbcs/wcstombs_sbcs). */
+  WCHAR four[4] = {0};
+  CHECK(!MultiByteToWideChar(1252, 0, "abcdef", -1, four, 4) && GetLastError() == 122 &&
+        four[0] == 'a' && four[3] == 'd');
+  char three[3] = {0};
+  WCHAR wide6[] = {'x', 'y', 'z', 'w', 0};
+  CHECK(!WideCharToMultiByte(1252, 0, wide6, -1, three, 3, 0, 0) && GetLastError() == 122 &&
+        three[0] == 'x' && three[2] == 'z');
+  CHECK(!MultiByteToWideChar(65000, 1, "a", 1, back, 15) && GetLastError() == 1004);
   SYSTEMTIME date = {.year = 2000,
                      .month = 2,
                      .day = 29,

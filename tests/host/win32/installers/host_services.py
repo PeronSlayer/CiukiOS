@@ -306,9 +306,11 @@ class Services:
             self.sessions.append(result)
             return result
 
-    def start(self, image, command, cwd='C:\\WINDOWS\\TEMP', flags=0):
+    def start(self, image, command, cwd='C:\\WINDOWS\\TEMP', flags=0, desktop=False):
         Session(self, 0, cwd).path(image).stat()  # fail before allocating child handles
-        return self.start_adapter(['installer-exec', image, command], image, cwd, flags)
+        # fx-bc-w32q round 4: a child of a program that has the desktop has
+        # it too (game-exec), as every program on the image's desktop does.
+        return self.start_adapter(['game-exec' if desktop else 'installer-exec', image, command], image, cwd, flags)
 
     def start_adapter(self, arguments, label, cwd='C:\\WINDOWS\\TEMP', flags=0):
         if self.program is None:
@@ -333,6 +335,7 @@ class Services:
         with self.lock:
             session.pid = process.pid
             session.image = label  # the parent image directory of its own spawns
+            session.desktop = arguments[0] == 'game-exec'  # its children get the desktop too
             session.startup = getattr(getattr(self, 'spawning', None), 'startup', None)
         worker = threading.Thread(target=session.serve, args=(parent,), daemon=True)
         result = Child(process, worker, log, session)
@@ -478,6 +481,7 @@ class Session:
         self.service, self.pid, self.cwd = service, pid, cwd
         self.handles, self.next_handle = {}, 0x100
         self.terminating = False
+        self.desktop = False
         self.last_operation = 'none'
         self.last_reply = 'none'
         self.pending_header, self.pending_payload = bytearray(), bytearray()
@@ -788,7 +792,8 @@ class Session:
                 if spawning is not None:
                     spawning.startup = (a[16] & 0xffff, (a[16] >> 16) & 0x7fff) if a[16] & 0x80000000 else None
                 try:
-                    child = self.service.start(self.search(image), command, cwd or self.cwd, a[10])
+                    child = self.service.start(self.search(image), command, cwd or self.cwd, a[10],
+                                               desktop=self.desktop)
                 finally:
                     if spawning is not None:
                         spawning.startup = None

@@ -41,7 +41,9 @@ def resources(pe):
     yield from walk(0, ())
 
 
-def parse(text, module):
+def parse(text, module, roots=('HKCR',)):
+    """Rows (key, value name, value) of the HKCR blocks; with more ROOTS,
+    rows (root, key, value name, value) of each allowed root block."""
     tokens = re.findall(r"'(?:[^']|'')*'|[{}=]|[^\s{}=]+", text)
     at, rows = 0, []
     def take():
@@ -73,15 +75,16 @@ def parse(text, module):
                 # SystemRoot is deliberately resolved to the Windows 98 directory.
                 if value is None or '%SystemRoot%' not in value: raise ValueError('unresolved registration substitution')
                 value = value.replace('%SystemRoot%', 'C:\\WINDOWS')
-            rows.append((key, value_name or '', value))
+            rows.append((root, key, value_name or '', value))
             if at < len(tokens) and tokens[at] == '{':
                 take(); block(key)
                 if take() != '}': raise ValueError('registration braces')
     while at < len(tokens):
-        if take() != 'HKCR' or take() != '{': raise ValueError('unexpected registry root')
+        root = take()
+        if root not in roots or take() != '{': raise ValueError('unexpected registry root')
         block('')
         if take() != '}': raise ValueError('registration braces')
-    return rows
+    return [r[1:] for r in rows] if roots == ('HKCR',) else rows
 
 
 def merged(folder, dlls):
@@ -149,6 +152,46 @@ def render_ole(folder):
     return '\n'.join(lines) + '\n'
 
 
+# fx-bc-w32q round 4: shell32's own registration (what Windows 98 Setup
+# writes for SHELL32 and what Wine's DllRegisterServer writes): the Shell
+# type library and automation interfaces, the shell's classes (Shortcut,
+# Shell.Application, My Computer, the Recycle Bin, ...) with their
+# InprocServer32, and the HKLM Explorer namespace. Rows are HKLM-relative
+# paths (HKCR is HKLM\Software\Classes). Wine's Unix file system root
+# ({9D20AAE8-...}, shfldr_unixfs.c) is a Wine-only desktop item that
+# Windows 98 does not have; its namespace row is left out.
+SHELL_DLLS = ('shell32.dll',)
+SHELL_EXCLUDED = ('software\\microsoft\\windows\\currentversion\\explorer\\desktop\\namespace\\{9d20aae8-0625-44b0-9ca7-71889c2254d9}',)
+
+
+def shell_rows(folder):
+    merged_rows = {}
+    for dll in SHELL_DLLS:
+        scripts = list(resources(census.PE((Path(folder)/dll).read_bytes())))
+        if not scripts: raise ValueError('missing registration: ' + dll)
+        for script in scripts:
+            for root, key, name, value in parse(script, dll, ('HKCR', 'HKLM')):
+                path = ('Software\\Classes\\' + key) if root == 'HKCR' else key
+                if path.casefold() in SHELL_EXCLUDED: continue
+                identity = (path.casefold(), name.casefold())
+                if value is not None or identity not in merged_rows:
+                    merged_rows[identity] = (path, name, value)
+    return sorted(merged_rows.values(), key=lambda v: (v[0].casefold(), v[1].casefold()))
+
+
+def render_shell(folder):
+    lines = ['/* Generated from Wine 10.0 embedded WINE_REGISTRY resources of ' + ', '.join(SHELL_DLLS) + '.',
+             ' * LGPL-2.1-or-later; notices in third_party/wine. Do not edit. Keys are HKLM paths.',
+             ' * scripts.win32.wsh_registration.render_shell reproduces this table. */',
+             'static const struct { const char *key, *name, *value; } shell_defaults[] = {']
+    for key, name, value in shell_rows(folder):
+        fields = ', '.join('NULL' if v is None else json.dumps(v) for v in (key, name, value))
+        lines.append('    {' + fields + '},')
+    lines.append('};')
+    return '\n'.join(lines) + '\n'
+
+
 if __name__ == '__main__':
     import sys
-    sys.stdout.write(render_ole(sys.argv[1] if len(sys.argv) > 1 else 'build/win32/upper/pe'))
+    table = sys.argv[2] if len(sys.argv) > 2 else 'ole'
+    sys.stdout.write((render_shell if table == 'shell' else render_ole)(sys.argv[1] if len(sys.argv) > 1 else 'build/win32/upper/pe'))

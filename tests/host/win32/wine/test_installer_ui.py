@@ -36,7 +36,9 @@ IMPORTS = {
                'CloseClipboard'),
     'kernel32': ('GetLastError', 'GetModuleHandleA', 'WriteFile', 'GetStdHandle',
                  'GlobalLock', 'GlobalUnlock', 'GlobalSize', 'GlobalFree',
-                 'LoadLibraryA', 'FreeLibrary', 'ExitProcess', 'GlobalAlloc'),
+                 'LoadLibraryA', 'FreeLibrary', 'ExitProcess', 'GlobalAlloc',
+                 'GetCommandLineA', 'CreateProcessA', 'WaitForSingleObject', 'GetExitCodeProcess',
+                 'CloseHandle'),
 }
 
 

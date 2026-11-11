@@ -237,6 +237,8 @@ int main(int argc,char **argv)
     /* 7. A client bitmap pointer (v3) needs software; while the hide is busy
      * the hardware cursor stays alone, then the client pointer is drawn. */
     unsigned slot=DESK_CLIENTS-1;
+    if (!d.clients[slot].v3_cursor_pixels) d.clients[slot].v3_cursor_pixels=calloc(4,sizeof(*d.clients[slot].v3_cursor_pixels));
+    assert(d.clients[slot].v3_cursor_pixels);
     for (unsigned y=0;y<32;y++) for (unsigned x=0;x<32;x++)
         d.clients[slot].v3_cursor_pixels[0][y*32+x]=x<14 && y<14 ? (x+y<4 ? 0x80ff00ffu : 0xffff00ffu) : 0;
     d.clients[slot].v3_hot_x[0]=3; d.clients[slot].v3_hot_y[0]=3;

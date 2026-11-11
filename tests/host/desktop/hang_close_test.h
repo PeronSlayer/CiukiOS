@@ -39,6 +39,23 @@ static int hc_client_tier(uint32_t pid, const char *name, int tier)
     return i;
 }
 static int hc_client(uint32_t pid, const char *name) { return hc_client_tier(pid,name,DESK_SLOT_PROGRAM); }
+/* fx-bc-w32q round 4: one more top-level v3 window on the connection of
+ * window OWNER (its surface descriptor is the free slot's), or -ENOSPC. */
+static int hc_v3_more(int owner)
+{
+    struct desktop *d=&shutdown_desktop; struct desk_client *o=&d->clients[owner];
+    int root=(int)o->v3_peer-1, at=0;
+    while (at<DESK_CLIENTS && (d->clients[at].channel>=0 || d->clients[at].internal)) at++;
+    if (at==DESK_CLIENTS) return -ENOSPC;
+    unsigned id=1; for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].v3_peer==o->v3_peer && d->clients[k].v3_id>=id) id=d->clients[k].v3_id+1;
+    fake_surface(FAKE_SLOT_SURFACE(at),160,80,0x775533u);
+    struct ciuki_message m; desk_v3_message(&m,DESK_CREATE_WINDOW,40,++es_v3_token,id,1); m.sender_pid=o->pid;
+    m.fd_count=1; m.fds[0]=FAKE_SLOT_SURFACE(at);
+    desk_put32(m.data+16,DESK_V3_OVERLAPPED); desk_put32(m.data+28,60); desk_put32(m.data+32,60);
+    desk_put32(m.data+36,160); desk_put32(m.data+40,80); desk_put32(m.data+44,1); desk_put32(m.data+48,4); memcpy(m.data+52,"Page",4);
+    int e=desk_v3_receive(d,root,&m);
+    return e ? e : at;
+}
 static void hc_key(int code, int value)
 { struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; desk_input(&shutdown_desktop,&e); }
 static void hc_alt_f4(void) { hc_key(0x38,1); hc_key(0x3e,1); hc_key(0x3e,0); hc_key(0x38,0); }
@@ -140,21 +157,29 @@ static void test_t23_hang_close(void)
      * connection are refused. Before, sixteen windows filled the table and
      * both dialogs failed silently; then Task Manager was refused. */
     es_setup(); d->terminate=hc_terminate; hc_terms=0;
-    int slots[DESK_CLIENTS]; unsigned programs=0;
+    /* fx-bc-w32q round 4: connections stop first, at the client table's
+     * descriptors (DESK_CLIENT_DESCRIPTORS less the Task Manager's); one
+     * program's windows then fill the remaining program slots. */
+    int many=es_v3_window(499,"Quake III Arena Demo setup");
+    int slots[DESK_CLIENTS]; unsigned programs=0, windows=0;
     for (unsigned k=0;k<DESK_CLIENTS;k++) {
         char name[32]; snprintf(name,sizeof(name),"Quake III Arena Demo %u",k);
         int i=hc_client(500+k,name);
         if (i<0) break;
         slots[programs++]=i;
     }
-    assert(programs==DESK_CLIENTS-DESK_SYSTEM_SLOTS && desk_free_slots(d)==DESK_SYSTEM_SLOTS && d->slots_refused==1);
-    assert(hc_client(600,"One too many")<0 && d->slots_refused==2);
+    assert(d->slots_refused==1 && desk_client_descriptors(d)==1+(int)programs &&
+           desk_client_descriptors(d)+2>DESK_CLIENT_DESCRIPTORS-DESK_TASKMAN_DESCRIPTORS);
+    while (hc_v3_more(many)>=0) windows++;
+    assert(2+programs+windows==DESK_CLIENTS-DESK_SYSTEM_SLOTS && windows>0);
+    assert(desk_free_slots(d)==DESK_SYSTEM_SLOTS && d->slots_refused==2);
+    assert(hc_client(600,"One too many")<0 && d->slots_refused==3);
     assert(desk_internal_open(d,DESK_INTERNAL_ABOUT)<0);           /* an ordinary built-in never takes a reserve */
     desk_shell_message(d,"Programs","A program did not start.",1);
     assert(d->sh.message_text[0] && desk_free_slots(d)==DESK_SYSTEM_SLOTS);   /* nor does a message box outside a session */
     int tasks=hc_client_tier(700,"Task Manager",DESK_SLOT_TASKMAN);
     assert(tasks>=0 && d->clients[tasks].slot_tier==DESK_SLOT_TASKMAN && desk_free_slots(d)==DESK_SYSTEM_SLOTS-1);
-    assert(hc_client_tier(701,"Another",DESK_SLOT_TASKMAN)<0 && d->slots_refused==3);
+    assert(hc_client_tier(701,"Another",DESK_SLOT_TASKMAN)<0 && d->slots_refused==4);
     desk_request_close(d,slots[3]);
     assert(desk_task_end(d,d->clients[slots[3]].window_id,503)==0);   /* already closing: the dialog at once */
     assert(d->end_task.kind==DESK_HANG_NOT_RESPONDING && d->end_task.window>=0 && d->end_task.pid==503);
@@ -380,7 +405,9 @@ static void test_t23_hang_close(void)
      * and the installer took it as Next. */
     es_setup(); d->terminate=hc_terminate; hc_terms=0;
     int editor=es_v3_window(51,"CiukWrite"), other=es_v3_window(52,"Other");
-    while (desk_free_slots(d)>DESK_SYSTEM_SLOTS) assert(hc_client(600+(uint32_t)desk_free_slots(d),"Filler")>=0);
+    /* fx-bc-w32q round 4: the other program's windows fill the program slots
+     * (one-window programs stop first, at the client table's descriptors). */
+    while (desk_free_slots(d)>DESK_SYSTEM_SLOTS) assert(hc_v3_more(other)>=0);
     assert(desk_free_slots(d)==DESK_SYSTEM_SLOTS);
     assert(es_v3_owned(other,1,DESK_V3_OVERLAPPED|DESK_V3_MODAL,"Prompt of an idle program")==-ENOSPC);
     desk_request_close(d,editor);
@@ -425,7 +452,8 @@ static void test_t23_hang_close(void)
     for (int order_case=0; order_case<2; order_case++) {
         es_setup(); d->terminate=hc_terminate; hc_terms=0;
         int ed=es_v3_window(81,"CiukWrite");
-        while (desk_slot_available(d,DESK_SLOT_PROGRAM)) assert(hc_client(800+(uint32_t)desk_free_slots(d),"Filler")>=0);
+        int fill=es_v3_window(82,"Filler");   /* fx-bc-w32q round 4: one program's windows fill the quota */
+        while (desk_slot_available(d,DESK_SLOT_PROGRAM)) assert(hc_v3_more(fill)>=0);
         assert(desk_free_slots(d)==DESK_SYSTEM_SLOTS);
         desk_request_close(d,ed);
         int tm=-1,pr=-1,et=-1,sd=-1;

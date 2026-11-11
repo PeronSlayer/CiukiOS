@@ -260,7 +260,12 @@ int W32API GetSystemMetrics(int n) {
     return 0;
   case 43:
     return 3;
+  /* fx-bc-w32q round 4: SM_CXEDGE and SM_CYEDGE are SM_CXBORDER + 1 (Wine
+   * 10.0 win32u/sysparams.c get_system_metrics); SM_CYEDGE returned 0, so
+   * a WS_BORDER rebar sized its window without its edges (Wine comctl32
+   * rebar.c REBAR_ForceResize, NCCalcSize). */
   case 45:
+  case 46:
     return 2;
   /* fx-mdi: minimized child windows (SM_CXMINSPACING, SM_CYMINSPACING,
    * SM_CXMINIMIZED, SM_CYMINIMIZED) are caption bars of 160 x 24 pixels
@@ -281,15 +286,42 @@ int W32API GetSystemMetrics(int n) {
   case 51:
   case 52:
     return 18;
+  case 53: /* SM_CYSMSIZE: iSmCaptionHeight, SM_CYSMCAPTION less one (Wine) */
+    return 17;
+  case 56: /* SM_ARRANGE: MINIMIZEDMETRICS.iArrange, ARW_HIDE by default (Wine MinArrange) */
+    return u32_spi_metric(n, 8);
+  /* fx-bc-w32q round 4, Wine 10.0 get_system_metrics: SM_NETWORK 3 (the
+   * network is present), SM_CLEANBOOT 0 (a normal boot; it returned 4),
+   * SM_CXDRAG and SM_CYDRAG 4 (SM_CYDRAG returned 0, so DragDetect and
+   * list views started a drag on any vertical move), SM_CXMENUCHECK and
+   * SM_CYMENUCHECK 13 (the check mark of the 8-point MS Sans Serif menu
+   * font: ((tmHeight + tmExternalLeading + 1) / 2) * 2 - 1), the virtual
+   * screen (one monitor at the origin) and SM_SAMEDISPLAYFORMAT 1. */
   case 63:
+    return 3;
   case 64:
-    return 0;
+  case 65:
+  case 66:
   case 67:
+    return 0;
   case 68:
-    return 4;
   case 69:
+    return 4;
+  case 71:
+  case 72:
+    return 13;
+  case 73:
+  case 74:
+  case 76:
+  case 77:
     return 0;
   case 75:
+    return 1;
+  case 78:
+    return u32_screen_w;
+  case 79:
+    return u32_screen_h;
+  case 81:
     return 1;
   case 70: /* SM_SHOWSOUNDS */
     return u32_spi_metric(n, 0);
@@ -379,6 +411,8 @@ int u32_spi_metric(int n, int fallback) {
     return (int)spi.icon_y;
   case 70: /* SM_SHOWSOUNDS */
     return (int)spi.show_sounds;
+  case 56: /* SM_ARRANGE: SPI_SETMINIMIZEDMETRICS iArrange */
+    return spi.minimized_set ? (int)w32_u32(spi.minimized + 16) : fallback;
   default:
     return fallback;
   }

@@ -804,6 +804,8 @@ static void row_feedback_precedence(unsigned m)
     int v=wm_v3_window(DESK_V3_OVERLAPPED,-1,160,70,240,160); assert(v>=0);
     c=&d.clients[v]; b=desk_content(c);
     c->cursor=DESK_CURSOR_ARROW; c->v3_cursor=1; c->v3_cursor_valid=1;
+    if (!c->v3_cursor_pixels) c->v3_cursor_pixels=calloc(4,sizeof(*c->v3_cursor_pixels));
+    assert(c->v3_cursor_pixels);
     for (unsigned k=0;k<1024;k++) c->v3_cursor_pixels[0][k]=0xff804020u;
     feedback_at(b.x+20,b.y+20,DESK_CURSOR_ARROW);
     assert(d.v3_cursor_id==1 && !d.v3_cursor_hidden); step("custom visible cursor wins");

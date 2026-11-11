@@ -72,7 +72,7 @@ static void test_mailbox_review(void)
     d.mailbox_retry=0; (void)launch_service(&d);
     REVIEW_CHECK(!launcher.ui_prepared && launcher_inflight());
     unsigned queued=0;
-    for (unsigned i=0;i<DESK_CLIENTS;i++) queued+=launcher.jobs[i].state==LAUNCH_QUEUED;
+    for (unsigned i=0;i<DESK_LAUNCH_JOBS;i++) queued+=launcher.jobs[i].state==LAUNCH_QUEUED;
     REVIEW_CHECK(queued==1);
     puts("PASS fx-t26 review: launch admitted while the launcher mailbox is held; published at the next service");
     /* 2. Power-call contention retries (EAGAIN); it is not an in-flight call. */

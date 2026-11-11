@@ -25,7 +25,8 @@ static void roundtrip(void)
     /* fx-owned-dialogs-2: an open menu has its own pop-up window and surface. */
     unsigned n=1;
     for (unsigned k=0;k<DU_POPUPS;k++) n+=window.owned_popups[k].state>0;
-    assert(!window.replacement && !window.request_serial && rt_surfaces()==n && rt_mappings()==2*n && rt_handles()==2*n);
+    /* fx-bc-w32q round 4: the desktop closes each surface's descriptor once it has mapped it. */
+    assert(!window.replacement && !window.request_serial && rt_surfaces()==n && rt_mappings()==2*n && rt_handles()==n);
 }
 int main(int argc,char **argv)
 {

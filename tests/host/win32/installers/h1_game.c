@@ -39,15 +39,21 @@
 
 #define DESKTOP_FD 900
 #define SURFACE_FD 1000
-#define SURFACES 64
+/* fx-bc-w32q round 4: as many surfaces and windows as the desktop's window
+ * table (apps/desktop/protocol.h DESK_CLIENT_SLOTS) with replacements. */
+#define SURFACES 1024
+#define H1_WINDOWS 512
 #define QUEUE 2048
 #define INBOX 512
 
 static int32_t (*kernel_call)(void *, uint32_t);
 static int enabled;
-static struct { uint8_t *pixels; uint32_t width, height, pitch, bytes; int used; } surfaces[SURFACES];
-static struct { uint32_t id, generation, fd, gdi_frames; int titled; } windows[64];
+/* A surface lives while a descriptor, a mapping or a desktop window names it
+ * (kernel surface.c: descriptions and mappings own separate references). */
+static struct { uint8_t *pixels; uint32_t width, height, pitch, bytes; int used, open, mapped; } surfaces[SURFACES];
+static struct { uint32_t id, generation, fd, gdi_frames; int titled; } windows[H1_WINDOWS];
 static uint32_t launches;
+static void surface_release(uint32_t fd);
 static struct ciuki_message inbox[INBOX];
 static uint32_t in_head, in_tail, focus_id, focus_generation;
 static uint32_t lease_token = 0x40, lease_generation = 0x80, lease_serial, lease_w, lease_h, lease_bpp;
@@ -703,14 +709,14 @@ static void installer_tick(void) {
     if (in_head != in_tail)
         return; /* the program has not read the previous key yet */
     if (installer_untitled)
-        for (unsigned i = 0; i < 64; i++)
+        for (unsigned i = 0; i < H1_WINDOWS; i++)
             if (windows[i].id == focus_id && windows[i].generation == focus_generation && windows[i].titled)
                 return; /* a progress window or a message box: never its default button */
     if (installer_presses >= installer_max || !installer_present_ms ||
         t - installer_present_ms < installer_idle_ms || t - installer_key_ms < installer_idle_ms)
         return;
     installer_presses++; installer_key_ms = t; installer_up_pending = 1;
-    for (unsigned i = 0; i < 64; i++)
+    for (unsigned i = 0; i < H1_WINDOWS; i++)
         if (windows[i].id == focus_id && windows[i].generation == focus_generation) {
             uint32_t k = windows[i].fd - SURFACE_FD;
             if (k < SURFACES && surfaces[k].used)
@@ -1028,7 +1034,7 @@ static void click_tick(void) {
     uint32_t t = now_ms();
     if (t - last_activity < 3000)
         return;
-    for (unsigned i = 0; i < 64; i++) {
+    for (unsigned i = 0; i < H1_WINDOWS; i++) {
         if (windows[i].id != focus_id || windows[i].generation != focus_generation)
             continue;
         uint32_t k = windows[i].fd - SURFACE_FD;
@@ -1050,7 +1056,7 @@ static void default_key(void) {
     if (t - last_activity < defaults_idle)
         return;
     int open = 0;
-    for (unsigned i = 0; i < 64; i++)
+    for (unsigned i = 0; i < H1_WINDOWS; i++)
         open |= windows[i].id == focus_id && windows[i].generation == focus_generation;
     if (!open)
         return;
@@ -1063,7 +1069,7 @@ static void default_key(void) {
     host_print(" generation="); host_number(focus_generation); host_print("\n");
     /* fx-hlrun: with "gdiframes=1", every open window as it stood before
      * the press (q3-frames/eNNWW: press NN, window slot WW). */
-    for (unsigned i = 0; gdi_frame_files && i < 64; i++)
+    for (unsigned i = 0; gdi_frame_files && i < H1_WINDOWS; i++)
         if (windows[i].id) {
             uint32_t k = windows[i].fd - SURFACE_FD;
             if (k < SURFACES && surfaces[k].used)
@@ -1140,6 +1146,12 @@ static uint8_t clip_request_bytes[1024u * 1024u], clip_reply_bytes[1024u * 1024u
 /* A GET waiting for the owner's WM_RENDERFORMAT answer (clip_service.c). */
 static uint8_t clip_pending_bytes[4 + sizeof(((struct ciuki_message *)0)->data)];
 static uint32_t clip_pending_length;
+/* fx-bc-w32q round 4: cross-process delayed rendering. clip_waiting: the
+ * pending GET waits for another process's WM_RENDERFORMAT (service answer
+ * 997) and is repeated from the receive path; clip_put_seen: this process
+ * put data or promises, so it polls the service for its RENDER events. */
+static int clip_waiting, clip_put_seen;
+static uint32_t clip_last_ms;
 static int32_t clip_exchange(uint32_t n);
 static int32_t clipboard(const struct ciuki_message *m) {
     uint32_t n = 4 + m->length, bytes = 0;
@@ -1155,6 +1167,8 @@ static int32_t clipboard(const struct ciuki_message *m) {
         w32_copy(clip_request_bytes + n, surfaces[k].pixels, bytes);
         n += bytes;
     }
+    if (get32(m->data + DESK_V3_HEADER + 4) == DESK_CLIP_PUT)
+        clip_put_seen = 1;
     int rendered = get32(m->data + DESK_V3_HEADER + 4) == DESK_CLIP_PUT &&
                     (get32(m->data + DESK_V3_HEADER + 12) & DESK_CLIP_RENDERED);
     if (get32(m->data + DESK_V3_HEADER + 4) == DESK_CLIP_GET && !m->fd_count) {
@@ -1183,8 +1197,12 @@ static int32_t clip_exchange(uint32_t n) {
         w32_copy(r->data, clip_reply_bytes + 4, length);
         return 0;
     }
+    if (e == -997) {   /* another process renders it: repeat from clip_tick */
+        clip_waiting = 1;
+        return 0;
+    }
     if (get32(clip_request_bytes + 4 + DESK_V3_HEADER + 4) == DESK_CLIP_GET)
-        clip_pending_length = 0;
+        clip_pending_length = 0, clip_waiting = 0;
     if (e || used < 4) {
         host_print("GAME clipboard service error="); host_number((uint32_t)-e); host_print("\n");
         return -5;
@@ -1204,7 +1222,7 @@ static int32_t clip_exchange(uint32_t n) {
                     return -12;
                 w32_fill(p, 0, size);
                 w32_copy(p, clip_reply_bytes + 4 + length, extra);
-                surfaces[i] = (typeof(surfaces[i])){p, w, h, w * 4, size, 1};
+                surfaces[i] = (typeof(surfaces[i])){p, w, h, w * 4, size, 1, 1, 0};
                 fd = SURFACE_FD + (int)i;
             }
         if (fd < 0)
@@ -1219,6 +1237,46 @@ static int32_t clip_exchange(uint32_t n) {
         r->fd_count = 1;
     }
     return 0;
+}
+/* fx-bc-w32q round 4: free a surface no descriptor, mapping or window names. */
+static void surface_release(uint32_t fd)
+{
+    uint32_t k = fd - SURFACE_FD;
+    if (k >= SURFACES || !surfaces[k].used || surfaces[k].open || surfaces[k].mapped)
+        return;
+    for (unsigned i = 0; i < H1_WINDOWS; i++)
+        if (windows[i].id && windows[i].fd == fd)
+            return;
+    host.services.free(&host, surfaces[k].pixels, surfaces[k].bytes);
+    surfaces[k].used = 0;
+}
+/* fx-bc-w32q round 4: with nothing to read, repeat a GET that waits for
+ * another process's rendering, and collect this process's RENDER events
+ * (at most every 5 ms; the service times the GET out after
+ * DESK_CLIP_RENDER_NS, as the desktop does). */
+static void clip_tick(void) {
+    uint32_t t = now_ms();
+    if ((!clip_waiting && !clip_put_seen) || (uint32_t)(t - clip_last_ms) < 5)
+        return;
+    clip_last_ms = t;
+    if (clip_put_seen) {
+        uint32_t used = 0;
+        put32(clip_request_bytes, 0);
+        int32_t e = h1_installer_clip(clip_request_bytes, 4, clip_reply_bytes, sizeof(clip_reply_bytes), &used);
+        uint32_t length = used >= 4 ? get32(clip_reply_bytes) : 0;
+        if (e == -11 && length >= DESK_V3_HEADER && length <= sizeof(inbox[0].data) && used >= 4 + length &&
+            in_tail - in_head < INBOX) {
+            struct ciuki_message *r = &inbox[in_tail++ % INBOX];
+            w32_fill(r, 0, sizeof(*r));
+            r->length = length;
+            w32_copy(r->data, clip_reply_bytes + 4, length);
+        }
+    }
+    if (clip_waiting && clip_pending_length) {
+        clip_waiting = 0;
+        w32_copy(clip_request_bytes, clip_pending_bytes, clip_pending_length);
+        (void)clip_exchange(clip_pending_length);
+    }
 }
 static int32_t desktop_send(const struct ciuki_message *m) {
     if (m->length < 2 || m->length > sizeof(m->data))
@@ -1287,9 +1345,11 @@ static int32_t desktop_send(const struct ciuki_message *m) {
     }
     int32_t result = 0;
     if (op == DESK_CREATE_WINDOW && m->fd_count == 1) {
-        for (unsigned i = 0; i < 64; i++)
+        for (unsigned i = 0; i < H1_WINDOWS; i++)
             if (!windows[i].id || (windows[i].id == id && windows[i].generation != generation)) {
+                uint32_t old = windows[i].id ? windows[i].fd : 0;
                 windows[i].id = id; windows[i].generation = generation; windows[i].fd = (uint32_t)m->fds[0];
+                if (old) surface_release(old);
                 /* The title length is the payload's word at 32 (apps/desktop/
                  * protocol.h): since fx-hiddencreate the versioned create
                  * message appends a state record, so the message length alone
@@ -1336,13 +1396,18 @@ static int32_t desktop_send(const struct ciuki_message *m) {
         }
     }
     if (op == DESK_V3_RESIZE && m->fd_count == 1)
-        for (unsigned i = 0; i < 64; i++)
-            if (windows[i].id == id && windows[i].generation == generation)
+        for (unsigned i = 0; i < H1_WINDOWS; i++)
+            if (windows[i].id == id && windows[i].generation == generation) {
+                uint32_t old = windows[i].fd;
                 windows[i].fd = (uint32_t)m->fds[0];
+                surface_release(old);
+            }
     if (op == DESK_CLOSE) {
-        for (unsigned i = 0; i < 64; i++)
-            if (windows[i].id == id && windows[i].generation == generation)
+        for (unsigned i = 0; i < H1_WINDOWS; i++)
+            if (windows[i].id == id && windows[i].generation == generation) {
                 windows[i].id = 0;
+                surface_release(windows[i].fd);
+            }
         if (installer_idle_ms && focus_id == id && focus_generation == generation)
             focus_id = focus_generation = 0; /* the next window created takes the focus */
     }
@@ -1363,7 +1428,7 @@ static int32_t desktop_send(const struct ciuki_message *m) {
         presents++;
         installer_present_ms = now_ms();
         int shown = 0;
-        for (unsigned i = 0; i < 64 && op == DESK_V3_PRESENT; i++)
+        for (unsigned i = 0; i < H1_WINDOWS && op == DESK_V3_PRESENT; i++)
             if (windows[i].id == id && windows[i].generation == generation) {
                 uint32_t k = windows[i].fd - SURFACE_FD;
                 if (k < SURFACES && surfaces[k].used) {
@@ -1375,7 +1440,7 @@ static int32_t desktop_send(const struct ciuki_message *m) {
          * DAMAGE, not PRESENT. Their frames get their own counter and kind,
          * so lease/GL frame numbering and the summary stay unchanged. No
          * pixels are written: only the surface checksum is recorded. */
-        for (unsigned i = 0; i < 64 && op == DESK_DAMAGE; i++)
+        for (unsigned i = 0; i < H1_WINDOWS && op == DESK_DAMAGE; i++)
             if (windows[i].id == id && windows[i].generation == generation) {
                 uint32_t k = windows[i].fd - SURFACE_FD;
                 if (k >= SURFACES || !surfaces[k].used)
@@ -1958,7 +2023,7 @@ int h1_game_gate(uint32_t call, uint32_t a, uint32_t b, uint32_t c, int32_t *out
                 uint32_t bytes = (a * 4 * b + 4095u) & ~4095u;
                 uint8_t *p = host.services.alloc(&host, bytes);
                 if (!p) { *out = -12; return 1; }
-                surfaces[i] = (typeof(surfaces[i])){p, a, b, a * 4, bytes, 1};
+                surfaces[i] = (typeof(surfaces[i])){p, a, b, a * 4, bytes, 1, 1, 0};
                 *out = SURFACE_FD + (int32_t)i;
                 return 1;
             }
@@ -1967,8 +2032,8 @@ int h1_game_gate(uint32_t call, uint32_t a, uint32_t b, uint32_t c, int32_t *out
     case CIUKI_SYS_SURFACE_INFO:
     case CIUKI_SYS_SURFACE_MAP: {
         uint32_t k = a - SURFACE_FD;
-        if (k >= SURFACES || !surfaces[k].used) { *out = -9; return 1; }
-        if (call == CIUKI_SYS_SURFACE_MAP) { *out = (int32_t)(uintptr_t)surfaces[k].pixels; return 1; }
+        if (k >= SURFACES || !surfaces[k].used || !surfaces[k].open) { *out = -9; return 1; }
+        if (call == CIUKI_SYS_SURFACE_MAP) { surfaces[k].mapped++; *out = (int32_t)(uintptr_t)surfaces[k].pixels; return 1; }
         *(struct ciuki_surface_info *)(uintptr_t)b = (struct ciuki_surface_info){
             sizeof(struct ciuki_surface_info), surfaces[k].width, surfaces[k].height, surfaces[k].pitch,
             CIUKI_SURFACE_XRGB8888, surfaces[k].bytes};
@@ -1977,16 +2042,22 @@ int h1_game_gate(uint32_t call, uint32_t a, uint32_t b, uint32_t c, int32_t *out
     }
     case CIUKI_SYS_MUNMAP:
         for (unsigned i = 0; i < SURFACES; i++)
-            if (surfaces[i].used && (uint32_t)(uintptr_t)surfaces[i].pixels == a) { *out = 0; return 1; }
+            if (surfaces[i].used && (uint32_t)(uintptr_t)surfaces[i].pixels == a) {
+                if (surfaces[i].mapped) surfaces[i].mapped--;
+                surface_release(SURFACE_FD + i);
+                *out = 0;
+                return 1;
+            }
         return 0;
     case CIUKI_SYS_CLOSE: {
         uint32_t k = a - SURFACE_FD;
         if (a == DESKTOP_FD) { *out = 0; return 1; }
-        if (k < SURFACES && surfaces[k].used) {
-            /* A window still names it until DESK_CLOSE; keep the pixels. */
-            int named = 0;
-            for (unsigned i = 0; i < 64; i++) named |= windows[i].id && windows[i].fd == a;
-            if (!named) { host.services.free(&host, surfaces[k].pixels, surfaces[k].bytes); surfaces[k].used = 0; }
+        if (k < SURFACES && surfaces[k].used && surfaces[k].open) {
+            /* fx-bc-w32q round 4: USER closes a window's descriptor once
+             * the desktop holds the surface; the mapping and the window
+             * keep the pixels (surface_release). */
+            surfaces[k].open = 0;
+            surface_release(a);
             *out = 0;
             return 1;
         }
@@ -1999,6 +2070,7 @@ int h1_game_gate(uint32_t call, uint32_t a, uint32_t b, uint32_t c, int32_t *out
     case CIUKI_SYS_CHANNEL_RECV:
         if (a != DESKTOP_FD) return 0;
         if (in_head == in_tail) installer_tick();
+        if (in_head == in_tail) clip_tick();
         if (in_head == in_tail && click_w)
             click_tick();
         if (in_head == in_tail && defaults_max)
@@ -2020,7 +2092,7 @@ void h1_game_report(void) {
         return;
     /* fx-hlrun: with "gdiframes=1", the final pixels of every open window
      * (q3-frames/wNNNNN.ppm by wire window id; local only). */
-    for (unsigned i = 0; gdi_frame_files && i < 64; i++)
+    for (unsigned i = 0; gdi_frame_files && i < H1_WINDOWS; i++)
         if (windows[i].id) {
             uint32_t k = windows[i].fd - SURFACE_FD;
             if (k < SURFACES && surfaces[k].used)
