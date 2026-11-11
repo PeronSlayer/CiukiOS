@@ -733,7 +733,7 @@ AUTOEXEC PATH lookup are absent. Sources and decisions:
   before the kernel runs; calls issued from kernel or driver code are SYSTEM.
   The structures the bind validated are re-checked at every process event; a
   damaged one stops the VM (`DOSVM_FAULT`, `[dosvm] protected_violation`).
-  Page-granular write trapping stays a V86 monitor item.
+  Page-granular write trapping: see the fx-bc-dos3 section below.
 - **Suggest and Configuration.** A program Apps.inf marks `dos`, not already
   in CiukiDOS mode, gets the suggestion before its command is typed; Set up
   opens the Advanced settings prefilled for review. Configuration... offers
@@ -748,3 +748,39 @@ AUTOEXEC PATH lookup are absent. Sources and decisions:
   a VM; `dospath.h` evaluates C:\FDAUTO.BAT (PATH, SET, %VAR%, CALL, GOTO,
   IF EXIST) and the PIF lookup follows that PATH (guest C: private, D: the
   native root) after the program folder and \Windows\PIF.
+
+## DOS-3 Protected pages in the V86 monitor (fx-bc round 7, dos3)
+
+Sources and decisions: [fx-bc-dos3](../validation/fx-bc-dos3.md). This
+completes Protected; the dos2 INT 21h checks and structural re-checks stay.
+
+- **Pages.** At the first DFV2 gate call after DOS ready (the kernel's
+  relocated INIT code has finished) the DFV2 adapter arms
+  `dosvm_protect_arm` (`src/kernel/vm/dosvm_protect.inc`): every 4 KiB page
+  wholly inside the kernel data, resident kernel text or CIUKIDF range
+  (conventional memory, never page 0) loses its R/W bit for ring-3 guest
+  code; the A20-off alias at 100000h-10FFEFh follows its low page.
+- **Writers.** System code may write them: the kernel image from 0060:0000 to
+  the first MCB, the DOS-owned "SD" arena blocks (DEVICE=/DEVICEHIGH
+  drivers) and the conventional DOS-owned "SC" block that holds the DOS=LOW
+  resident text, read once from the arena (`dos_unified_system_spans`).
+  Code running on the kernel's stack (SS:SP inside DGROUP: a TSR the kernel
+  calls, an IRQ handler that interrupted DOS) is system as well. Firmware
+  and VMM stubs (F0000h-FFFFFh, C0000h-C8FFFh, below 0600h) keep the current
+  state. The VMM's own stores (`dosvm_write`, DMA, the DFV2 IFS) are never
+  refused.
+- **States.** CLOSED while application code runs; DATA (kernel data and
+  CIUKIDF writable) when a V86 return lands in system code at a DOS vector's
+  IVT target (INT 20h-2Fh) or on the kernel's stack (a DOS call resuming);
+  ALL after a write fault from system code. Any return to application code
+  (V86 outside the system spans, or protected mode) closes the pages; while
+  they are open the VM runs without VME, so the kernel's IRET traps.
+- **Violation.** A write fault on a protected page from application code
+  (V86 or a DPMI client) stops the VM with `DOSVM_FAULT` and the dos2
+  record `[dosvm] protected_violation ... structure=<kernel data|kernel
+  text|CIUKIDF device> ... source=page linear=... pm=... cs=... eip=...`.
+- **Records.** `[dosvm] protected_pages vm=... pages=... data=... spans=...
+  kernel=...` at arming (or `protected_pages refused`), and
+  `[dosvm] protected_pages_stats ... opens=... closes=... system_faults=...
+  violations=...` before the VM's stop record.
+

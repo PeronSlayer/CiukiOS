@@ -811,10 +811,64 @@ static void protection(void) {
     printf("H56 protected: %s system ranges at the final bind, USER writes and INT 21h outputs refused, "
            "SYSTEM callers accepted, structural damage detected per class and the next event refused\n",verdict());
 }
+/* fx-bc-dos3: the code allowed to write the page-protected ranges, walked
+ * once after the final bind: the kernel image from 0060:0000 to the first
+ * MCB (LoL-2), the DOS-owned "SD" blocks of the low arena (merged when
+ * adjacent) and, while the UMBs are unlinked, of the UMB chain from LoL+66h
+ * (whose 9FFFh head is 'Z'). Other owners and DOS "SC" blocks are not code
+ * the kernel runs. */
+static void mcb(uint16_t seg,char type,uint16_t owner,uint16_t size,const char *name) {
+    uint32_t m=LIN(seg,0); memset(guest+m,0,16); guest[m]=(uint8_t)type; w16(m+1,owner); w16(m+3,size);
+    memcpy(guest+m+8,name,strlen(name));
+}
+static void system_spans(void) {
+    struct dfv2_span s[8];
+    fresh(); CHECK(do_register()==DFV2_RESUME && dos_unified_system_spans(&U,s,8)==0);   /* not bound */
+    CHECK(do_final()==DFV2_RESUME && U.bound);
+    uint32_t lol=LIN(data_seg,0x26);
+    w16(lol-2,0x0050); CHECK(dos_unified_system_spans(&U,s,8)==0);                     /* below the kernel */
+    w16(lol-2,0x0f00); w16(lol+0x66,0xffff);
+    mcb(0x0f00,'M',8,0x1180,"SD");          /* drivers: CIUKIDF at 2000h lies inside */
+    mcb(0x2081,'M',0x2082,0x100,"COMMAND");
+    mcb(0x2182,'M',0x2183,0x10,"TSR");
+    mcb(0x2193,'Z',0,0x100,"");
+    unsigned n=dos_unified_system_spans(&U,s,8);
+    CHECK(n==1 && s[0].first==0x600 && s[0].end==LIN(0x2081,0));
+    /* DOS=LOW: configDone moves the resident text into an owner-0008h "SC"
+     * block above the first MCB (the real K2043 layout: first MCB 02A3h,
+     * text 05EBh). Owned by a program instead, the text is outside every
+     * span and the answer is 0. */
+    w16(lol-2,0x0300);
+    mcb(0x0300,'M',8,0x1fe,"SD");
+    mcb(0x04ff,'M',8,0xa00,"SC");
+    mcb(0x0f00,'M',8,0x1180,"SD");
+    n=dos_unified_system_spans(&U,s,8);
+    CHECK(n==1 && s[0].first==0x600 && s[0].end==LIN(0x2081,0));
+    mcb(0x04ff,'M',0x1234,0xa00,"SC");
+    CHECK(dos_unified_system_spans(&U,s,8)==0);
+    mcb(0x04ff,'M',8,0xa00,"SC");
+    /* Unlinked UMBs: the chain from LoL+66h past its 'Z' head. */
+    dos_unified_upper(&U,0xc9000,0xe0000);
+    w16(lol+0x66,0x9fff);
+    mcb(0x9fff,'Z',8,0xc900-0x9fff-1,"SC");
+    mcb(0xc900,'M',8,0x80,"SD");
+    mcb(0xc981,'M',0xc982,0x40,"SHARE");
+    mcb(0xc9c2,'Z',0,0x200,"");
+    n=dos_unified_system_spans(&U,s,8);
+    CHECK(n==2 && s[1].first==0xc9000 && s[1].end==LIN(0xc981,0));
+    /* Linked: the low walk reaches the UMBs through 9FFFh, once. */
+    mcb(0x2193,'M',0,0x9fff-0x2193-1,"");
+    guest[LIN(0x9fff,0)]='M';
+    n=dos_unified_system_spans(&U,s,8);
+    CHECK(n==2 && s[1].first==0xc9000 && s[1].end==LIN(0xc981,0));
+    CHECK(dos_unified_system_spans(&U,s,1)==1);                                         /* bounded by max */
+    printf("H56 protected pages: %s system code spans (kernel image to the first MCB, DOS SD blocks, "
+           "the DOS=LOW text SC block, unlinked and linked UMB chains, unowned text refused)\n",verdict());
+}
 int main(void) {
     guest=calloc(1,MEM); snap_guest=calloc(1,MEM);
     if (!guest || !snap_guest) return 2;
-    rom_and_discovery(); negotiation(); layout_refusals(); dpb_bank_placement(); device_headers(); frames(); translated_frames(); lifetime(); upper_memory(); caller_frames(); direct_critical(); protection();
+    rom_and_discovery(); negotiation(); layout_refusals(); dpb_bank_placement(); device_headers(); frames(); translated_frames(); lifetime(); upper_memory(); caller_frames(); direct_critical(); protection(); system_spans();
     free(guest); free(snap_guest);
     printf("H56 native: %u checks, %u failures\n",checks,failures);
     fflush(stdout);

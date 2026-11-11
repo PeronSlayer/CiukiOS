@@ -39,6 +39,10 @@ a privileged control register, whereas every supported hardware profile has
 an x87. The runner implements control/status detection only and stops at
 the pinned client's first FLDZ (D9 EE), before reading DUKE3D.CFG. This
 exact frontier qualifies extender startup only, never graphics or audio.
+- fx-bc-dos3: GUEST_PROTECT=1 runs every case with the PIF Memory
+  "Protected" setting (page-level protection of the DOS system pages) and
+  requires the pages armed and no violation; each case prints its
+  open/close and system-fault counts.
 Host replay, not QEMU or hardware evidence. SPDX-License-Identifier: GPL-2.0-only
 """
 import importlib.util
@@ -89,6 +93,17 @@ def run(cpu, image, name, args, *, no_x87=True, **extra):
         result = subprocess.run([str(cpu), str(image), *args], cwd=ROOT, env=env, stdout=stream,
                                 stderr=subprocess.STDOUT, text=True, timeout=1800)
     log = path.read_text()
+    if os.environ.get("GUEST_PROTECT"):
+        # fx-bc-dos3: the PIF Memory "Protected" replay. The pages arm after
+        # the final bind; the normal paths take no system write fault and no
+        # application store reaches the protected pages.
+        stats = re.search(r"^H61 PROTECT armed=(\d+) pages=(\d+) data=(\d+) spans=(\d+) opens=(\d+) closes=(\d+) "
+                          r"system_faults=(\d+) violations=(\d+) last=\S+$", log, re.M)
+        print(f"DOSX {name} protected: {stats.group(0)[12:] if stats else 'no H61 PROTECT record'}", flush=True)
+        check(stats is not None and stats.group(1) == "1" and int(stats.group(2)) > 0,
+              f"{name}: Protected pages armed after the final bind")
+        check(stats is not None and stats.group(8) == "0" and "protected_violation" not in log,
+              f"{name}: no protected_violation on the normal path")
     return result.returncode, log
 
 

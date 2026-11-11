@@ -146,6 +146,13 @@ void dos_unified_rom(uint8_t *page_f1,uint32_t generation);
 void dos_unified_protect(struct dos_unified *,bool enabled);
 bool dos_unified_user_write(struct dos_unified *,uint32_t linear,uint32_t bytes);
 bool dos_unified_protect_check(struct dos_unified *);
+/* fx-bc-dos3: the linear spans whose code may write the protected pages
+ * (the kernel image below the first MCB and the DOS-owned "SD" arena
+ * blocks, conventional and UMB), read once after the final bind; the
+ * count written to out[0..max), 0 when not bound or the layout is not the
+ * kernel-low one the bind validated. */
+struct dfv2_span { uint32_t first,end; };
+unsigned dos_unified_system_spans(struct dos_unified *,struct dfv2_span *out,unsigned max);
 /* The output buffer an INT 21h call (its entry registers) asks DOS to fill,
  * as linear [*linear, *linear+*bytes); false when the call has none. The
  * buffer is application-selected (USER provenance) unless the INT 21h was

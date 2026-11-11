@@ -231,6 +231,9 @@ static bool observe_active(struct dosvm *v, const struct v86_frame *f)
 }
 static void vme_return(struct dosvm *v, struct v86_frame *f)
 {
+    /* fx-bc-dos3: every guest return (fast, lean, ordinary tail, worker)
+     * passes here, after IRQ delivery chose the resume point. */
+    dosvm_protect_boundary(v, f);
     v->monitor.vme = g_cpu_vme && v->vme_allowed;
     v->pvi_live = false;
     bool pending = dosvm_pic_pending(&v->monitor) >= 0 ||
@@ -268,11 +271,12 @@ static void vme_return(struct dosvm *v, struct v86_frame *f)
     /* No guest-selected physical IOPL or NT, even after native POPF.
      * Firmware workers and native processes always install VME=0. A
      * single-stepped instruction, attached network upcalls (no exported
-     * VIP predicate for upcall readiness) and an observed frame keep the
-     * software route. */
+     * VIP predicate for upcall readiness), an observed frame and open
+     * Protected pages (fx-bc-dos3: the kernel's IRET back to the
+     * application must trap and close them) keep the software route. */
     bool enabled = g_cpu_vme && v->vme_allowed && (f->tf.eflags & V86_VM) &&
         !(v->monitor.vflags & 0x4000u) && !(f->tf.eflags & V86_TF) && !v->network_attached &&
-        !observe_active(v, f);
+        v->wp.state == DOSVM_WP_CLOSED && !observe_active(v, f);
     /* Native STI retires with physical IF already set: Intel's one
      * instruction interrupt delay applies to a physical IF transition only
      * (STI, Vol. 2B). A request arriving in that window is delivered at

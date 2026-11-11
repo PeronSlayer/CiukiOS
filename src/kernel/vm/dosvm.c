@@ -107,6 +107,7 @@ static bool dosvm_in_irq(const struct dosvm *v)
 #include "dosvm_perf.inc"
 #include "dosvm_irq.inc"
 static bool lean_fetch(struct dosvm *, const struct v86_frame *, const struct dpmi_seg *, unsigned, uint8_t *);
+#include "dosvm_protect.inc" /* fx-bc-dos3: page-level Protected (before vme_return) */
 #include "dosvm_vme.inc"
 #include "dosvm_io_burst.inc"
 #include "dosvm_clipboard.inc"
@@ -1154,7 +1155,9 @@ bool dosvm_range(const struct dosvm *v, uint32_t linear, unsigned bytes, bool wr
         /* f3-46: a committed pool page or a mapped EMS-window alias is
          * valid whether or not it is resident now; a present translation
          * keeps its own permission check. */
-        if (!(linear >= 0xA0000 && linear < 0xC0000) && !as_range_ok(&v->as, linear, n, write) &&
+        /* fx-bc-dos3: a store into a Protected page is the VMM's own write. */
+        if (!(linear >= 0xA0000 && linear < 0xC0000) &&
+            !as_range_ok(&v->as, linear, n, write && !dosvm_protect_covers(v, linear)) &&
             !(dosvm_pool_candidate(&v->memory.pool, linear) && dosvm_pool_range(v, linear, 0) &&
               !as_lookup(&v->as, linear, 0))) return false;
         linear += n; bytes -= n;
@@ -1292,8 +1295,9 @@ int dosvm_set_a20(struct dosvm *v, bool enabled)
 {
     if (!v->as.pd_phys) return -EFAULT;
     for (unsigned i = 0; i < 16; i++) {
+        /* fx-bc-dos3: the wrapped alias of a Protected page keeps its state. */
         int e = as_map(&v->as, 0x100000 + i * PAGE_SIZE,
-                       v->frames[enabled ? 256 + i : i], PTE_U | PTE_W);
+                       v->frames[enabled ? 256 + i : i], enabled ? PTE_U | PTE_W : dosvm_protect_alias_flags(v, i));
         if (e) return e; /* table already exists: no allocation here */
     }
     v->a20 = enabled;
@@ -1887,7 +1891,11 @@ bool dosvm_trap(struct trap_frame *tf)
     DOSVM_EXIT_PROBE(3); /* pre-dispatch checks */
     int e = pool_fault == -ENOENT ? 0 : pool_fault ? -EFAULT : 0;
     if (lean) e = lean_error;           /* retired above: only the tail runs */
-    if (!lean && pool_fault == -ENOENT && v->info.state != DOSVM_STOPPING) {
+    /* fx-bc-dos3: a write to a Protected page, before the DPMI client's
+     * exception handlers and the V86 fault paths see it. */
+    bool wp_fault = !lean && pool_fault == -ENOENT && tf->vector == 14 && v->info.state != DOSVM_STOPPING &&
+        dosvm_protect_fault(v, f, cr2, tf->err, pm) != -ENOENT;
+    if (!lean && !wp_fault && pool_fault == -ENOENT && v->info.state != DOSVM_STOPPING) {
         if (pm) {
             bool eligible = idle_safe(v);
             unsigned depth = v->dpmi.depth;
@@ -2350,6 +2358,7 @@ static void worker(void *arg)
     write_cr3(vmm_kernel_pd());
     tss_set_kernel_stack((uint32_t)v->task->kstack + KSTACK_SIZE);
     dosvm_trace_flush(v); /* retain compat evidence if stopped during a guest IRQ */
+    dosvm_protect_report(v); /* fx-bc-dos3 */
     klog("[dosvm] lifecycle stage=stop vm=%u generation=%u reason=%u vector=%u eip=%08x",
          v->info.key.id,v->info.key.generation,v->info.reason,v->info.fault_vector,v->info.fault_eip);
     uint8_t code[8] = {0};
