@@ -205,6 +205,10 @@ static const char *const pause_names[PAUSE_REASONS]={"idle","input","frame","ani
 /* G25 accessibility glue (access_desktop.c): the filters' timers (SlowKeys, hot-key holds, MouseKeys, time-out). */
 extern void desk_access_tick(struct desktop *) __attribute__((weak));
 extern uint64_t desk_access_wake(const struct desktop *, uint64_t) __attribute__((weak));
+/* fx-bc-acc1 AC-6: SerialKeys owns its COM port while enabled (serialkeys_desktop.c). */
+extern int desk_serialkeys_fd(struct desktop *) __attribute__((weak));
+extern void desk_serialkeys_service(struct desktop *) __attribute__((weak));
+extern uint64_t desk_serialkeys_wake(const struct desktop *, uint64_t) __attribute__((weak));
 extern uint64_t desk_clip_wake(const struct desktop *, uint64_t) __attribute__((weak));
 extern void desk_access_settings_changed(struct desktop *) __attribute__((weak));
 static unsigned pause_reason;
@@ -280,6 +284,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         if (notify) loop_deadline(now,notify,&wait);
         reason=PAUSE_ACCESS;
         if (desk_access_wake) { uint64_t access=desk_access_wake(d,now); if (access) loop_deadline(now,access,&wait); }
+        if (desk_serialkeys_wake) { uint64_t serial=desk_serialkeys_wake(d,now); if (serial) loop_deadline(now,serial,&wait); }
         reason=PAUSE_HOVER;
         if (!d->sh.tooltip && d->sh.hover_since && d->sh.hover_target && !d->sh.notify_history_open &&
             !d->sh.levels && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open)
@@ -4594,7 +4599,7 @@ int main(int argc, char **argv)
             uint64_t second=1000000000ull-sleep_now%1000000000ull;
             if (second<wait) wait=second;
         }
-        static struct pollfd fds[DESK_CLIENTS+7]; static int fd_slot[DESK_CLIENTS+7]; unsigned nfds=0;
+        static struct pollfd fds[DESK_CLIENTS+8]; static int fd_slot[DESK_CLIENTS+8]; unsigned nfds=0;   /* +1: the SerialKeys port (fx-bc-acc1) */
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){d->input,POLLIN,0};
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){desktop_completion.fd[0],POLLIN,0};
         desk_clip_tick(d);
@@ -4616,6 +4621,8 @@ int main(int argc, char **argv)
         if (watch>=0) fds[nfds++]=(struct pollfd){watch,POLLIN,0};
         int spool_at=-1;   /* fx-notify: the print spooler's notifications */
         if (d->spool_channel_open) { spool_at=(int)nfds; fds[nfds++]=(struct pollfd){d->spool_channel,POLLIN,0}; }
+        watch=gate || !desk_serialkeys_fd ? -1 : desk_serialkeys_fd(d);   /* fx-bc-acc1 SerialKeys */
+        if (watch>=0) fds[nfds++]=(struct pollfd){watch,POLLIN,0};
         int ready=poll(fds,nfds,du_wait_ms(sleep_now,wait==UINT64_MAX ? UINT64_MAX : sleep_now+wait));
         if (ready<0) {
             int saved=errno;
@@ -4647,6 +4654,7 @@ int main(int argc, char **argv)
                 if (!m.fd_count && desk_parse(&m,1,NULL,&p) && p.opcode==DESK_NOTIFY) desk_shell_notify_service(d,&p);
             }
         }
+        if (!gate && desk_serialkeys_service) desk_serialkeys_service(d);   /* fx-bc-acc1: received GIDEI bytes */
         /* A client whose channel is no longer open is dropped (q3crash
          * 2026-10-25: the kernel closed the desktop's end when the Win32
          * installer exited, and the desktop left with status 1). Only the

@@ -39,7 +39,7 @@ ACCESSORIES = {
     "mplayer": ["../mplayer/main.c", "../mplayer/model.c", "../mplayer/runtime.c"],
     "music": ["../music/main.c", "../music/view.c", "../music/player.c", "../music/runtime.c", "../music/decoder.c", "../music/playlist.c", "../music/vorbis.c"],
     "scandisk": ["scandisk_main.c", "scandisk_view.c", "../sysrecovery/scanreport.c"],
-    "msconfig": ["msconfig_main.c", "msconfig_view.c", "msconfig_model.c", "../sysrecovery/regcheck.c", "../sysrecovery/sfc.c", "../sysrecovery/bootcfg.c", "../../src/kernel/lib/sha256.c"],
+    "msconfig": ["msconfig_main.c", "msconfig_view.c", "msconfig_model.c", "../sysrecovery/regcheck.c", "../sysrecovery/sfc.c", "../sysrecovery/bootcfg.c", "../sysrecovery/sigverif.c", "../sysrecovery/vcm.c", "../../src/kernel/lib/sha256.c"],
     # G28: WordPad (RTF editor); links libfont for the Liberation faces and shares CiukNote's file helpers.
     # G28b adds the Word and Write importers, the picture codec (stb) and the shared printing code.
     "wordpad": ["../wordpad/main.c", "../wordpad/app.c", "../wordpad/rich.c", "../wordpad/rtf.c", "../wordpad/layout.c",
@@ -62,7 +62,7 @@ SYSTOOLS = ("diskmgmt", "resmeter", "schedtask", "sysinfo", "sysmon")
 # sec-user-06: the runtime security probe of the acceptance and security suites (console only, no toolkit).
 PROGRAMS = ("desktop", "shell-launch", "demo", "gfxdemo", "dosbox", "files", "diskmaint", "tasks", "ciuknote", "ciukide", "control", "terminal", "regedit", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, "sectest", "ciuki-update", *ACCESSORIES)
 # Desktop shell (shell.c and friends): shell, startup, users, files, scheduler and resource meter.
-SHELL = ["access.c", "access_desktop.c", "users.c", "users_io.c", "../../src/kernel/lib/sha256.c", "startup.c", "firstboot.c", "firstboot_native.c", "firstboot_games.c", "sounds.c", "sound_storage.c", "master_storage.c", "sound_runtime.c", "shell.c", "autoplay.c", "autoplay_content.c", "autoplay_registry.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "wallpaper_io.c", "image.c", "keymap.c", "folder.c", "schedsvc.c", "resources.c", "../systools/sched.c", "../systools/service.c", "../systools/resmeter.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c"]
+SHELL = ["access.c", "access_desktop.c", "serialkeys.c", "serialkeys_desktop.c", "users.c", "users_io.c", "../../src/kernel/lib/sha256.c", "startup.c", "firstboot.c", "firstboot_native.c", "firstboot_games.c", "sounds.c", "sound_storage.c", "master_storage.c", "sound_runtime.c", "shell.c", "autoplay.c", "autoplay_content.c", "autoplay_registry.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "wallpaper_io.c", "image.c", "keymap.c", "folder.c", "schedsvc.c", "resources.c", "../systools/sched.c", "../systools/service.c", "../systools/resmeter.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c"]
 
 OUTPUTS = {*PROGRAMS, "libdeskui.a", "ciuki-portrait.xrgb", *ICON_FILES}
 
@@ -233,7 +233,7 @@ def build():
     sources["ciuknote"] = ["../ciuknote/main.c", "../ciuknote/app.c", "../ciuknote/doc.c", "../ciuknote/vfs.c"]
     sources["ciukide"] = ["../ciukide/main.c", "../ciukide/app.c", "../ciukide/model.c", "../ciukide/job.c", "../ciukide/process.c",
                           "../ciuknote/doc.c", "../ciuknote/vfs.c"]
-    sources["terminal"] = ["../terminal/main.c", "../terminal/app.c", "../terminal/commands.c", "../terminal/script.c", "../terminal/native_commands.c", "../terminal/format.c", "../terminal/network.c", "../terminal/internet.c", "../terminal/disktools.c", "../files/backup.c", "../terminal/lua.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c", "../tasks/model.c", "../terminal/recovery.c", "../sysrecovery/regcheck.c", "../sysrecovery/sfc.c", "../sysrecovery/scanreport.c", "../../src/kernel/lib/sha256.c"]
+    sources["terminal"] = ["../terminal/main.c", "../terminal/app.c", "../terminal/commands.c", "../terminal/script.c", "../terminal/native_commands.c", "../terminal/format.c", "../terminal/network.c", "../terminal/nettime.c", "../terminal/internet.c", "../terminal/disktools.c", "../files/backup.c", "../terminal/lua.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c", "../tasks/model.c", "../terminal/recovery.c", "../sysrecovery/regcheck.c", "../sysrecovery/sfc.c", "../sysrecovery/scanreport.c", "../../src/kernel/lib/sha256.c"]
     sources["hwreport"] = ["../hwreport/main.c", "../hwreport/native.c", "../hwreport/report.c", "../hwreport/archive.c", "../hwreport/textlink.c", "../accessories/acc.c"]
 
     systools = ["../systools/sysinfo.c", "../systools/resmeter.c", "../systools/monitor.c", "../systools/devctl.c", "../systools/sched.c", "../systools/profiles.c",

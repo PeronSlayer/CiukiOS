@@ -9,6 +9,42 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
+#: apps/control/access.inc
+msgid "Accessibility Wizard: Text Size"
+msgstr "Accesso facilitato guidato: dimensioni del testo"
+
+#: apps/control/access.inc
+msgid "Accessibility Wizard: Display Settings"
+msgstr "Accesso facilitato guidato: impostazioni dello schermo"
+
+#: apps/control/access.inc
+msgid "Accessibility Wizard: Set Wizard Options"
+msgstr "Accesso facilitato guidato: opzioni della procedura"
+
+#: apps/control/access.inc
+msgid "Accessibility Wizard: Display Color Settings"
+msgstr "Accesso facilitato guidato: colori dello schermo"
+
+#: apps/control/access.inc
+msgid "Accessibility Wizard: SoundSentry and ShowSounds"
+msgstr "Accesso facilitato guidato: Segnali visivi e Mostra suoni"
+
+#: apps/control/access.inc
+msgid "Accessibility Wizard: Keyboard"
+msgstr "Accesso facilitato guidato: tastiera"
+
+#: apps/control/access.inc
+msgid "Accessibility Wizard: Mouse"
+msgstr "Accesso facilitato guidato: mouse"
+
+#: apps/control/access.inc
+msgid "Accessibility Wizard: Automatic Time-out"
+msgstr "Accesso facilitato guidato: disattivazione automatica"
+
+#: apps/control/access.inc
+msgid "Accessibility Wizard: Finished"
+msgstr "Accesso facilitato guidato: completato"
+
 #: apps/control/access.inc apps/control/app.c
 msgid "Keyboard"
 msgstr "Tastiera"
@@ -61,9 +97,47 @@ msgstr "Impostazioni di Controllo puntatore"
 msgid "Settings for Magnifier"
 msgstr "Impostazioni di Lente di ingrandimento"
 
+#: apps/control/access.inc
+msgid "Settings for SerialKeys"
+msgstr "Impostazioni di SerialKey"
+
+#: apps/control/access.inc
+msgid "Accessibility Wizard"
+msgstr "Accesso facilitato guidato"
+
+#: apps/control/access.inc
+#, c-format
+msgid "%s is not an Accessibility Wizard settings file, or it is damaged."
+msgstr "%s non è un file di impostazioni dell'Accesso facilitato guidato oppure è danneggiato."
+
+#: apps/control/access.inc
+msgid "OK"
+msgstr "OK"
+
 #: apps/control/access.inc apps/control/accounts.inc apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/driver_pack_ui.c apps/control/fonts.c apps/control/hardware.inc apps/control/internet.inc apps/control/regional.inc apps/control/setup_ui.inc apps/control/users.inc
 msgid "Cancel"
 msgstr "Annulla"
+
+#: apps/control/access.inc
+#, c-format
+msgid "Apply the accessibility settings saved in %s?"
+msgstr "Applicare le impostazioni di accesso facilitato salvate in %s?"
+
+#: apps/control/access.inc
+msgid "The accessibility settings from the file are in effect."
+msgstr "Le impostazioni di accesso facilitato del file sono attive."
+
+#: apps/control/access.inc
+msgid "Save Accessibility Settings"
+msgstr "Salva impostazioni di accesso facilitato"
+
+#: apps/control/access.inc
+msgid "The settings file could not be saved."
+msgstr "Impossibile salvare il file delle impostazioni."
+
+#: apps/control/access.inc
+msgid "The accessibility settings were saved."
+msgstr "Le impostazioni di accesso facilitato sono state salvate."
 
 #: apps/control/access.inc
 msgid "&Give warning message when turning a setting on"
@@ -218,12 +292,149 @@ msgid "SerialKey devices"
 msgstr "Dispositivi SerialKey"
 
 #: apps/control/access.inc
-msgid "Support SerialKey devices"
-msgstr "Supporta dispositivi SerialKey"
+msgid "Support &SerialKey devices"
+msgstr "Supporta dispositivi &SerialKey"
 
 #: apps/control/access.inc
-msgid "SerialKeys (alternative input devices on a serial port) is not available in CiukiOS."
-msgstr "SerialKey (dispositivi di input alternativi su porta seriale) non è disponibile in CiukiOS."
+msgid "SerialKey devices allow alternative access to keyboard and mouse features."
+msgstr "I dispositivi SerialKey consentono un accesso alternativo alle funzioni della tastiera e del mouse."
+
+#: apps/control/access.inc
+msgid "Accessibility &Wizard..."
+msgstr "Accesso facilitato &guidato..."
+
+#: apps/control/access.inc apps/control/hardware.inc apps/control/power.inc
+msgid "Yes"
+msgstr "Sì"
+
+#: apps/control/access.inc apps/control/hardware.inc apps/control/power.inc
+msgid "No"
+msgstr "No"
+
+#: apps/control/access.inc
+msgid "This wizard helps you configure CiukiOS for your vision, hearing and mobility needs. Click the smallest text you can read:"
+msgstr "Questa procedura consente di configurare CiukiOS in base alle esigenze di vista, udito e mobilità. Fare clic sul testo più piccolo che si riesce a leggere:"
+
+#: apps/control/access.inc
+msgid "Usual text size (96 dpi)"
+msgstr "Dimensioni normali del testo (96 dpi)"
+
+#: apps/control/access.inc
+msgid "Large text (120 dpi)"
+msgstr "Testo grande (120 dpi)"
+
+#: apps/control/access.inc
+msgid "Extra large text (144 dpi)"
+msgstr "Testo molto grande (144 dpi)"
+
+#: apps/control/access.inc
+msgid "Choose the display settings that make the screen easier to read:"
+msgstr "Scegliere le impostazioni che rendono lo schermo più leggibile:"
+
+#: apps/control/access.inc
+msgid "&Change the font size to the text size you chose"
+msgstr "&Cambia le dimensioni dei caratteri in quelle scelte"
+
+#: apps/control/access.inc
+msgid "Select the statements that apply to you:"
+msgstr "Selezionare le affermazioni che si applicano al proprio caso:"
+
+#: apps/control/access.inc
+msgid "I am blind or have difficulty &seeing things on screen"
+msgstr "Sono non vedente o ho difficoltà a &vedere gli elementi sullo schermo"
+
+#: apps/control/access.inc
+msgid "I am deaf or have difficulty &hearing sounds from the computer"
+msgstr "Sono non udente o ho difficoltà a &sentire i suoni del computer"
+
+#: apps/control/access.inc
+msgid "I have difficulty using the &keyboard or mouse"
+msgstr "Ho difficoltà a usare la &tastiera o il mouse"
+
+#: apps/control/access.inc
+msgid "I want to set &administrative options"
+msgstr "Desidero impostare le opzioni &amministrative"
+
+#: apps/control/access.inc
+msgid "Choose a colour scheme:"
+msgstr "Scegliere una combinazione di colori:"
+
+#: apps/control/access.inc
+msgid "Default colour scheme"
+msgstr "Combinazione di colori predefinita"
+
+#: apps/control/access.inc
+msgid "Choose a mouse pointer:"
+msgstr "Scegliere un puntatore del mouse:"
+
+#: apps/control/access.inc
+msgid "Do you want visual warnings when the computer makes a sound (SoundSentry)?"
+msgstr "Visualizzare un avviso quando il computer emette un suono (Segnali visivi)?"
+
+#: apps/control/access.inc
+msgid "Do you want programs to show captions for the speech and sounds they make (ShowSounds)?"
+msgstr "Fare in modo che i programmi mostrino didascalie per il parlato e i suoni (Mostra suoni)?"
+
+#: apps/control/access.inc
+msgid "Do you want to press Shift, Ctrl or Alt one key at a time (StickyKeys)?"
+msgstr "Premere MAIUSC, CTRL o ALT un tasto alla volta (Tasti permanenti)?"
+
+#: apps/control/access.inc
+msgid "Do you want to ignore quickly repeated keystrokes (BounceKeys)?"
+msgstr "Ignorare le battiture ripetute rapidamente (BounceKeys)?"
+
+#: apps/control/access.inc
+msgid "Do you want to hear a tone when pressing Caps Lock, Num Lock or Scroll Lock (ToggleKeys)?"
+msgstr "Emettere un segnale alla pressione di BLOC MAIUSC, BLOC NUM o BLOC SCORR (Segnali acustici)?"
+
+#: apps/control/access.inc
+msgid "Do you want to move the pointer with the numeric keypad (MouseKeys)?"
+msgstr "Spostare il puntatore con il tastierino numerico (Controllo puntatore)?"
+
+#: apps/control/access.inc
+msgid "Which hand do you use for the mouse?"
+msgstr "Quale mano si usa per il mouse?"
+
+#: apps/control/access.inc
+msgid "Right-handed"
+msgstr "Destrimani"
+
+#: apps/control/access.inc
+msgid "Left-handed"
+msgstr "Mancini"
+
+#: apps/control/access.inc
+msgid "Do you want to turn off the accessibility features when the computer is idle?"
+msgstr "Disattivare le opzioni di accesso facilitato quando il computer è inattivo?"
+
+#: apps/control/access.inc
+msgid "Idle time:"
+msgstr "Tempo di inattività:"
+
+#: apps/control/access.inc
+msgid "To use these settings on another computer, save them to a file and open the file there."
+msgstr "Per usare queste impostazioni su un altro computer, salvarle in un file e aprire il file su quel computer."
+
+#: apps/control/access.inc
+msgid "&Save Settings..."
+msgstr "&Salva impostazioni..."
+
+#: apps/control/access.inc
+#, c-format
+msgid "You have finished the Accessibility Wizard. Text size: %u dpi. Click Finish to keep the settings, or Cancel to restore the previous ones."
+msgstr "La procedura Accesso facilitato guidato è completata. Dimensioni del testo: %u dpi. Fare clic su Fine per mantenere le impostazioni o su Annulla per ripristinare quelle precedenti."
+
+#: apps/control/access.inc
+msgid "< &Back"
+msgstr "< &Indietro"
+
+#: apps/control/access.inc apps/control/hardware.inc
+msgid "Finish"
+msgstr "Fine"
+
+#: apps/control/access.inc
+msgid "&Next >"
+msgstr "&Avanti >"
 
 #: apps/control/access.inc
 msgid "&Use shortcut (Press the Shift key five times to turn StickyKeys on or off)"
@@ -418,6 +629,10 @@ msgid "&Invert colours"
 msgstr "&Inverti colori"
 
 #: apps/control/access.inc
+msgid "Use &High Contrast scheme"
+msgstr "Usa combinazione a contrasto &elevato"
+
+#: apps/control/access.inc
 msgid "Dock at the &top"
 msgstr "Ancora in &alto"
 
@@ -428,6 +643,22 @@ msgstr "Ancora in &basso"
 #: apps/control/access.inc
 msgid "Win+Up and Win+Down change the level, Win+Page Up inverts, Win+Page Down toggles mouse tracking."
 msgstr "WIN+SU e WIN+GIÙ cambiano il livello, WIN+PGSU inverte i colori, WIN+PGGIÙ attiva o disattiva il rilevamento del mouse."
+
+#: apps/control/access.inc
+msgid "Choose the serial port and the baud rate of your SerialKey device:"
+msgstr "Scegliere la porta seriale e la velocità in baud del dispositivo SerialKey:"
+
+#: apps/control/access.inc
+msgid "Serial &port:"
+msgstr "&Porta seriale:"
+
+#: apps/control/access.inc
+msgid "&Baud rate:"
+msgstr "&Velocità in baud:"
+
+#: apps/control/access.inc
+msgid "The device sends GIDEI commands. While SerialKeys is on, the port is not available to other programs; three NUL characters reset the device link to 300 baud."
+msgstr "Il dispositivo invia comandi GIDEI. Mentre SerialKey è attivo la porta non è disponibile per altri programmi; tre caratteri NUL riportano il collegamento a 300 baud."
 
 #: apps/control/access.inc
 #, c-format
@@ -4924,14 +5155,6 @@ msgstr "Aggiorna driver"
 msgid "No driver list is available for this device. Driver name:"
 msgstr "Nessun elenco di driver disponibile per la periferica. Nome del driver:"
 
-#: apps/control/hardware.inc apps/control/power.inc
-msgid "Yes"
-msgstr "Sì"
-
-#: apps/control/hardware.inc apps/control/power.inc
-msgid "No"
-msgstr "No"
-
 #: apps/control/hardware.inc
 msgid "Confirm Device Disable"
 msgstr "Conferma disattivazione periferica"
@@ -5066,10 +5289,6 @@ msgstr "Driver: %s (%s)"
 #: apps/control/hardware.inc
 msgid "To record the driver, click Finish. You must restart the computer for it to take effect."
 msgstr "Per registrare il driver, fare clic su Fine. Per renderlo effettivo è necessario riavviare il computer."
-
-#: apps/control/hardware.inc
-msgid "Finish"
-msgstr "Fine"
 
 #: apps/control/hardware.inc
 msgid "Restart the computer for the change to take effect."

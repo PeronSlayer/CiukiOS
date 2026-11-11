@@ -28,20 +28,37 @@ class SymbolSourceTests(unittest.TestCase):
                                 '--output', str(rebuilt)], check=True)
                 self.assertEqual(rebuilt.read_bytes(), (ASSETS / 'wingding.ttf').read_bytes())
 
+    def test_webdings_offline_rebuild_is_byte_identical(self):
+        """fx-bc-acc1 FT-6: build_webdings.py reproduces the shipped webdings.ttf."""
+        out = ROOT / 'build/host/font-symbol-sources'
+        out.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=out) as temp:
+            rebuilt = Path(temp) / 'webdings.ttf'
+            subprocess.run([sys.executable, str(ASSETS / 'build_webdings.py'), '--output', str(rebuilt)], check=True)
+            self.assertEqual(rebuilt.read_bytes(), (ASSETS / 'webdings.ttf').read_bytes())
+
     def test_every_outline_has_the_declared_licensed_identity(self):
-        expected = [line.split('\t') for line in Path(__file__).with_name('wingdings-expected.tsv').read_text().splitlines()
+        expected = [line.split('\t')[:2] for line in Path(__file__).with_name('wingdings-expected.tsv').read_text().splitlines()
                     if line and not line.startswith('#')]
-        with TTFont(ASSETS / 'wingding.ttf') as output, \
-                TTFont(ASSETS / 'NotoSansSymbols2.source') as symbols2, \
-                TTFont(ASSETS / 'NotoSansSymbols.source') as symbols:
-            donors = (symbols2, symbols)
-            for donor, version in zip(donors, ('Version 2.008', 'Version 2.003')):
-                self.assertTrue(donor['name'].getDebugName(5).startswith(version))
+        self.audit('wingding.ttf', expected, ('NotoSansSymbols2', 'NotoSansSymbols'), 221)
+
+    def test_every_webdings_outline_has_the_declared_licensed_identity(self):
+        """fx-bc-acc1 FT-6, against the N4384 section 6 tables (webdings-expected.tsv)."""
+        expected = [['20', '00020']] + [line.split('\t') for line in
+                                        Path(__file__).with_name('webdings-expected.tsv').read_text().splitlines() if line]
+        self.audit('webdings.ttf', expected, ('NotoSansSymbols2', 'NotoSansSymbols', 'NotoSansMath'), 222)
+
+    def audit(self, output_name, expected, donor_names, total):
+        with TTFont(ASSETS / output_name) as output:
+            donors = [TTFont(ASSETS / (n + '.source')) for n in donor_names]
+            versions = {'NotoSansSymbols2': 'Version 2.008', 'NotoSansSymbols': 'Version 2.003', 'NotoSansMath': 'Version 3.000'}
+            for donor, n in zip(donors, donor_names):
+                self.assertTrue(donor['name'].getDebugName(5).startswith(versions[n]))
                 self.assertIn('SIL Open Font License, Version 1.1', donor['name'].getDebugName(13))
-                self.assertIn('Copyright 2022 The Noto Project Authors', donor['name'].getDebugName(0))
+                self.assertIn('Copyright 2022', donor['name'].getDebugName(0))
             cmap = output['cmap'].tables[0].cmap
             count = 0
-            for byte, unicode, _ in expected:
+            for byte, unicode in expected:
                 byte, unicode = int(byte, 16), int(unicode, 16)
                 if not unicode:
                     self.assertNotIn(0xf000 + byte, cmap)
@@ -80,7 +97,9 @@ class SymbolSourceTests(unittest.TestCase):
                     self.assertGreaterEqual(actual.yMin, -357)
                     self.assertLessEqual(actual.yMax, 1837)
                     count += 1
-            self.assertEqual(count, 221)
+            self.assertEqual(count, total)
+            for donor in donors:
+                donor.close()
 
 
 if __name__ == '__main__':

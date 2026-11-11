@@ -4,6 +4,8 @@
 #include "icon_labels.h"
 #include "theme.h"
 #include "wallpaper.h"
+#include "serialkeys.h"
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include "l10n.h"   /* fx-l10n */
@@ -140,7 +142,8 @@ static void extra_add(struct ciuki_settings *s, const char *line)
  * access_toggle=<flags>, access_mouse=<flags>,<max>,<time>,<ctrl>,
  * access_sentry=<flags>,<effect>, access_contrast=<flags>,<scheme>,
  * access_timeout=<flags>,<ms>, access_general=<showsounds>,<status>,<pointer>,
- * access_magnifier=<on>,<level>,<follow>,<invert>,<dock>,<percent>.
+ * access_magnifier=<on>,<level>,<follow>,<invert>,<dock>,<percent>,
+ * access_serial=<flags>,<port 1..4>,<baud> (fx-bc-acc1 SerialKeys).
  * Flags are hexadecimal Win32 values (access.h); the others decimal. */
 static int hex_field(const char **p, uint32_t mask, uint32_t *out)
 {
@@ -204,6 +207,11 @@ static int access_assign(struct access_settings *a, const char *key, const char 
             !dec_field(&v, ACC_MAG_PERCENT_MIN, ACC_MAG_PERCENT_MAX, &n[5]) || *v) return 0;
         a->mag_on = n[0]; a->mag_level = n[1]; a->mag_follow = n[2]; a->mag_invert = n[3]; a->mag_dock = n[4]; a->mag_percent = n[5];
         return 1;
+    }
+    if (!strcmp(key, "access_serial")) {
+        if (!hex_field(&v, 0x7u, &n[0]) || !comma(&v) || !dec_field(&v, 1, 4, &n[1]) || !comma(&v) ||
+            !dec_field(&v, 300, 19200, &n[2]) || *v || !sk_baud_valid(n[2])) return 0;
+        a->serial = n[0] | ACC_AVAILABLE; a->serial_port = n[1]; a->serial_baud = n[2]; return 1;
     }
     return -1;
 }
@@ -423,6 +431,20 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
     return -1;
 }
 
+/* The access_* lines after access_contrast (cfg_format writes that one near the top); also the .acw body. */
+static int access_lines(const struct access_settings *a, char *out, size_t size)
+{
+    return snprintf(out, size,
+        "access_sticky=%x\naccess_filter=%x,%u,%u,%u,%u\naccess_toggle=%x\naccess_mouse=%x,%u,%u,%u\naccess_sentry=%x,%u\naccess_sentry_dos=%u\n"
+        "access_timeout=%x,%u\naccess_general=%u,%u,%u\naccess_magnifier=%u,%u,%u,%u,%u,%u\naccess_serial=%x,%u,%u\n",
+        (unsigned)(a->sticky & 0x1ffu), (unsigned)(a->filter & 0x107fu), (unsigned)a->filter_wait, (unsigned)a->filter_delay,
+        (unsigned)a->filter_repeat, (unsigned)a->filter_bounce, (unsigned)(a->toggle & 0x3fu), (unsigned)(a->mouse & 0xffu),
+        (unsigned)a->mouse_max, (unsigned)a->mouse_time, (unsigned)a->mouse_ctrl, (unsigned)(a->sentry & 7u),
+        (unsigned)a->sentry_effect, (unsigned)a->sentry_dos, (unsigned)(a->timeout & 3u), (unsigned)(a->timeout_ms / 1000u), (unsigned)!!a->show_sounds,
+        (unsigned)!!a->status, (unsigned)a->pointer, (unsigned)!!a->mag_on, (unsigned)a->mag_level, (unsigned)a->mag_follow,
+        (unsigned)!!a->mag_invert, (unsigned)a->mag_dock, (unsigned)a->mag_percent,
+        (unsigned)(a->serial & 7u), (unsigned)a->serial_port, (unsigned)a->serial_baud);
+}
 int cfg_parse(struct ciuki_settings *s, const char *text, size_t length)
 {
     int rejected = 0, recent_reset = 0, default_seen = 0, keyboard_seen = 0;
@@ -531,16 +553,7 @@ size_t cfg_format(const struct ciuki_settings *s, char *out, size_t size)
         }
         n=snprintf(out+used,size-used,"\n"); if (n<0 || (size_t)n>=size-used) return 0; used+=(size_t)n;
     }
-    const struct access_settings *a = &s->access;
-    n = snprintf(out + used, size - used,
-        "access_sticky=%x\naccess_filter=%x,%u,%u,%u,%u\naccess_toggle=%x\naccess_mouse=%x,%u,%u,%u\naccess_sentry=%x,%u\naccess_sentry_dos=%u\n"
-        "access_timeout=%x,%u\naccess_general=%u,%u,%u\naccess_magnifier=%u,%u,%u,%u,%u,%u\n",
-        (unsigned)(a->sticky & 0x1ffu), (unsigned)(a->filter & 0x107fu), (unsigned)a->filter_wait, (unsigned)a->filter_delay,
-        (unsigned)a->filter_repeat, (unsigned)a->filter_bounce, (unsigned)(a->toggle & 0x3fu), (unsigned)(a->mouse & 0xffu),
-        (unsigned)a->mouse_max, (unsigned)a->mouse_time, (unsigned)a->mouse_ctrl, (unsigned)(a->sentry & 7u),
-        (unsigned)a->sentry_effect, (unsigned)a->sentry_dos, (unsigned)(a->timeout & 3u), (unsigned)(a->timeout_ms / 1000u), (unsigned)!!a->show_sounds,
-        (unsigned)!!a->status, (unsigned)a->pointer, (unsigned)!!a->mag_on, (unsigned)a->mag_level, (unsigned)a->mag_follow,
-        (unsigned)!!a->mag_invert, (unsigned)a->mag_dock, (unsigned)a->mag_percent);
+    n = access_lines(&s->access, out + used, size - used);
     if (n <= 0 || (size_t)n >= size - used) return 0;
     used += (size_t)n;
     n=snprintf(out+used,size-used,"taskbar_top=%d\ntaskbar_autohide=%d\nstart_small=%d\ntaskbar_edge=%d\ntaskbar_size=%d\n"
@@ -820,14 +833,22 @@ int *cfg_input_field(struct ciuki_settings *s, unsigned key)
     case 7:return &s->wheel_lines; case 8:return &s->pointer_scheme; case 9:return &s->mouse_spi_speed;
     case 10:return &s->double_click_ms; case 11:return &s->layout_switch;
     case 12:return &s->keyboard_mask; case 13:return &s->keyboard_default;
-    case 14:return &s->language_indicator; default:return NULL;
+    case 14:return &s->language_indicator;
+    /* fx-bc-acc1: the accessibility SPI records (protocol.h DESK_INPUT_SHOW_SOUNDS..SERIAL_BAUD) */
+    case 15:return (int *)&s->access.show_sounds; case 16:return (int *)&s->access.sentry;
+    case 17:return (int *)&s->access.sentry_effect; case 18:return (int *)&s->access.sentry_dos;
+    case 19:return (int *)&s->access.serial; case 20:return (int *)&s->access.serial_port;
+    case 21:return (int *)&s->access.serial_baud; default:return NULL;
     }
 }
 int cfg_input_set(struct ciuki_settings *s, unsigned key, unsigned value)
 {
-    static const unsigned maximum[]={0,CFG_KEYS_COUNT-1,3,31,1200,1,7,101,CFG_POINTER_BUILTINS-1,20,5000,2,CIUKI_LAYOUT_ALL,CFG_KEYS_COUNT-1,1};
+    static const unsigned maximum[]={0,CFG_KEYS_COUNT-1,3,31,1200,1,7,101,CFG_POINTER_BUILTINS-1,20,5000,2,CIUKI_LAYOUT_ALL,CFG_KEYS_COUNT-1,1,
+        1,7,ACC_SS_MAX,3,7,4,19200};
     int *p=cfg_input_field(s,key);
     if (!p || value>maximum[key] || (key==9 && !value)) return -1;
+    if ((key==18 && value==1) || (key==20 && !value) || (key==21 && !sk_baud_valid(value))) return -1;
+    if (key==16 || key==19) value|=ACC_AVAILABLE;   /* SSF_AVAILABLE, SERKF_AVAILABLE: read-only, always set */
     if ((key==1 || key==13) && !(s->keyboard_mask&(1u<<value))) return -1;
     if (key==12 && (!value || !(value&(1u<<s->keyboard)) || !(value&(1u<<s->keyboard_default)))) return -1;
     *p=(int)value;return 0;
@@ -1003,4 +1024,48 @@ int cfg_pointer_delete(struct ciuki_settings *s,unsigned slot)
     if (slot>=CFG_POINTER_USERS || !s->pointer_saved[slot].name[0]) return -1;
     if (!strcmp(s->pointer_name,s->pointer_saved[slot].name)) s->pointer_name[0]=0;
     memset(&s->pointer_saved[slot],0,sizeof(s->pointer_saved[slot])); return 0;
+}
+
+/* ---- fx-bc-acc1 AC-7: Accessibility Wizard settings files (.acw) ---- */
+size_t acw_format(const struct acw_settings *w, char *out, size_t size)
+{
+    const struct access_settings *a = &w->access;
+    int n = snprintf(out, size, ACW_HEADER "\nversion=1\naccess_contrast=%x,%s\n", (unsigned)(a->contrast & 0x7fu), a->scheme);
+    if (n <= 0 || (size_t)n >= size) return 0;
+    size_t used = (size_t)n;
+    n = access_lines(a, out + used, size - used);
+    if (n <= 0 || (size_t)n >= size - used) return 0;
+    used += (size_t)n;
+    n = snprintf(out + used, size - used, "text_dpi=%u\nmouse_swap=%d\n", (unsigned)w->dpi, w->mouse_swap ? 1 : 0);
+    if (n <= 0 || (size_t)n >= size - used) return 0;
+    return used + (size_t)n;
+}
+int acw_parse(struct acw_settings *w, const char *text, size_t length)
+{
+    if (!text || length > ACW_FILE_MAX) return -EFBIG;
+    struct acw_settings next = *w; int header = 0, version = 0;
+    size_t at = 0;
+    while (at < length) {
+        char line[512]; size_t start = at;
+        while (at < length && text[at] != '\n') at++;
+        size_t end = at; if (at < length) at++;
+        if (end > start && text[end - 1] == '\r') end--;
+        if (end - start >= sizeof(line)) return -EINVAL;
+        memcpy(line, text + start, end - start); line[end - start] = 0;
+        if (memchr(line, 0, end - start)) return -EINVAL;
+        if (!line[0] || line[0] == '#' || line[0] == ';') continue;
+        if (!header) { if (strcmp(line, ACW_HEADER)) return -EINVAL; header = 1; continue; }
+        char *eq = strchr(line, '='); if (!eq || eq == line) return -EINVAL;
+        *eq = 0; const char *key = line, *v = eq + 1;
+        uint32_t n;
+        if (!strcmp(key, "version")) { if (strcmp(v, "1")) return -EINVAL; version = 1; }
+        else if (!strcmp(key, "text_dpi")) {
+            if (!dec_field(&v, 96, 144, &n) || *v || (n != 96 && n != 120 && n != 144)) return -EINVAL;
+            next.dpi = (uint16_t)n;
+        } else if (!strcmp(key, "mouse_swap")) { if (!dec_field(&v, 0, 1, &n) || *v) return -EINVAL; next.mouse_swap = (int)n; }
+        else if (access_key_known(key)) { if (access_assign(&next.access, key, v) != 1) return -EINVAL; }
+        else return -EINVAL;
+    }
+    if (!header || !version) return -EINVAL;
+    *w = next; return 0;
 }

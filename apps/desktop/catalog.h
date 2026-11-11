@@ -29,7 +29,8 @@ static const struct desk_catalog_entry desk_catalog[] = {
     {"calc", "Calculator", "accessories-calculator", 0, ""},
     {"charmap", "Character Map", "accessories-character-map", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {"clock", "Clock", "haiku-clock", 0, ""},   /* Haiku clock; Settings > Date & Time keeps the Tango calendar */
-    {"help", "CiukiOS Help", "help-browser", 1, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    /* fx-bc-acc1 HP-5: WinHelp (.hlp) and HTML Help (.chm) files open in Help, as Winhlp32 and HH.EXE do. */
+    {"help", "CiukiOS Help", "help-browser", 1, "hlp|chm"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {"mixer", "Volume Control", "audio-volume-high", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {"recorder", "Sound Recorder", "audio-input-microphone", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {"mplayer", "Media Player", "video-x-generic", 1, "mid|rmi|avi"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
@@ -114,9 +115,24 @@ static inline int desk_catalog_supports(const struct desk_catalog_entry *entry, 
     }
     return 0;
 }
+/* fx-bc-acc1 AC-7: document types opened by system programs that are not launcher-catalogue accessories.
+ * Accessibility Wizard settings files open in Accessibility Options, which asks before applying them
+ * (Windows: accwiz.exe opens .acw; Microsoft KB 256956). */
+static const struct desk_catalog_entry desk_document_types[] = {
+    {.name = "control", .label = "Control Panel", .tango = "preferences-system", .takes_file = 1, .extensions = "acw"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+};
 static inline const struct desk_catalog_entry *desk_catalog_file(const char *path)
 {
     for (unsigned i=0;i<DESK_CATALOG_COUNT;i++) if (desk_catalog_supports(&desk_catalog[i],path)) return &desk_catalog[i];
+    for (unsigned i=0;i<sizeof(desk_document_types)/sizeof(*desk_document_types);i++)
+        if (desk_catalog_supports(&desk_document_types[i],path)) return &desk_document_types[i];
+    return 0;
+}
+/* 1 when `name` is the system program that opens the document `path` (desk_document_types). */
+static inline int desk_document_program(const char *name, const char *path)
+{
+    for (unsigned i=0;i<sizeof(desk_document_types)/sizeof(*desk_document_types);i++)
+        if (!strcmp(desk_document_types[i].name,name) && path[0]=='/' && desk_catalog_supports(&desk_document_types[i],path)) return 1;
     return 0;
 }
 #endif

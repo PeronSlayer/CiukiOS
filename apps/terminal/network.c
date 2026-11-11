@@ -16,6 +16,9 @@
 #include <strings.h>
 #include <fcntl.h>
 #include "network_use.inc"
+#include "nettime.h"
+#include <ciuki/timezone.h>
+#include <time.h>
 extern int term_internet_command(struct terminal *,int,char **);
 static const char *service_port(unsigned port,unsigned protocol,char numeric[8])
 {
@@ -202,11 +205,71 @@ static int probe(struct terminal *t,int fd,const struct sockaddr_in *target,unsi
     }
     term_write(t,"*");return 0;
 }
+/* fx-bc-acc1 TM-3: NET TIME \\computer [/SET] [/YES] (Windows 98 NET.EXE; nettime.c has the protocol). The
+ * computer is a host name or an address; the SMB server's clock is read from its negotiate response on TCP 445.
+ * /SET without /YES only asks, as this terminal has no confirmation prompt: repeat the command with /YES. */
+static int net_time(struct terminal *t,int argc,char **argv)
+{
+    const char *server=0;int set=0,yes=0;
+    for(int i=2;i<argc;i++) {
+        if(!strcasecmp(argv[i],"/SET"))set=1;
+        else if(!strcasecmp(argv[i],"/YES") || !strcasecmp(argv[i],"/Y"))yes=1;
+        else if(argv[i][0]=='\\' && argv[i][1]=='\\' && argv[i][2] && !server)server=argv[i]+2;
+        else return -EINVAL;
+    }
+    if(!server) { term_write(t,_("Type NET TIME \\\\computer [/SET] [/YES]; CiukiOS reads the time of an SMB server.\n"));return -EINVAL; }
+    struct ciuki_resolve_query query;
+    if(ciuki_resolve4_begin(server,&query))return -errno;
+    while(query.status==4) {
+        if(t->host.pump)t->host.pump(t->host.ctx);
+        if(t->interrupted || t->quit) { query.action=CIUKI_RESOLVE_CANCEL;(void)ciuki_resolve4_query(&query);return -EINTR; }
+        query.action=CIUKI_RESOLVE_POLL;
+        if(ciuki_resolve4_query(&query))return -errno;
+        if(query.status==4) { struct timespec delay={.tv_nsec=10000000};nanosleep(&delay,NULL); }
+    }
+    if(query.status) { term_printf(t,_("Could not locate a time-server: %s was not found.\n"),server);return -EHOSTUNREACH; }
+    struct sockaddr_in to={.sin_family=AF_INET,.sin_port=htons(445),.sin_addr={.s_addr=query.address}};
+    int fd=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,0);if(fd<0)return -errno;
+    uint8_t buffer[512];size_t have=0,want=0;int e=0;
+    uint64_t end=milliseconds()+5000;
+    if(connect(fd,(const void *)&to,sizeof(to)) && errno!=EINPROGRESS)e=-errno;
+    size_t length=nettime_request(buffer,sizeof(buffer)),sent=0;
+    while(!e) {
+        if(milliseconds()>end) { e=-ETIMEDOUT;break; }
+        if(t->host.pump)t->host.pump(t->host.ctx);
+        if(t->interrupted || t->quit) { e=-EINTR;break; }
+        struct pollfd pf={fd,(short)(sent<length?POLLOUT:POLLIN),0};
+        int r=poll(&pf,1,10);if(r<0) { if(errno==EINTR)continue;e=-errno;break; }
+        if(!r)continue;
+        if(pf.revents&(POLLERR|POLLHUP) && !(pf.revents&POLLIN)) { e=-ECONNREFUSED;break; }
+        if(sent<length) { ssize_t n=send(fd,buffer+sent,length-sent,0);if(n<0) { if(errno==EAGAIN)continue;e=-errno;break; }sent+=(size_t)n;if(sent==length)have=0;continue; }
+        ssize_t n=recv(fd,buffer+have,sizeof(buffer)-have,0);
+        if(n<0) { if(errno==EAGAIN || errno==EINTR)continue;e=-errno;break; }
+        if(!n) { e=-ECONNRESET;break; }
+        have+=(size_t)n;want=nettime_frame_length(buffer,have);
+        if(want && (want>sizeof(buffer) || have>=want))break;
+    }
+    close(fd);
+    struct nettime tm={0};
+    if(!e && (!want || want>sizeof(buffer) || nettime_parse(buffer,want,&tm)))e=-EPROTO;
+    if(e) { term_printf(t,_("Could not read the time of \\\\%s: %s.\n"),server,ciuki_strerror(-e));return e; }
+    time_t when=(time_t)tm.utc_seconds;struct tm local;char text[64]="?";
+    if(localtime_r(&when,&local))strftime(text,sizeof(text),"%x %X",&local);
+    term_printf(t,_("Current time at \\\\%s is %s\n"),server,text);
+    if(!set)return 0;
+    if(!yes) { term_printf(t,_("Do you want to set the local computer's time to match the time at \\\\%s? Repeat the command with /YES to set it.\n"),server);return 0; }
+    struct ciuki_time_zone q;memset(&q,0,sizeof(q));q.utc_seconds=tm.utc_seconds;q.milliseconds=tm.milliseconds;
+    if(ciuki_time_zone(&q,CIUKI_TIME_SET_UTC)) {
+        e=-errno;term_printf(t,errno==EPERM?_("Only administrators can set the computer's clock.\n"):_("The clock could not be set: %s.\n"),ciuki_strerror(-e));return e;
+    }
+    term_write(t,_("The command completed successfully.\n"));
+    return 0;
+}
 int term_network_command(struct terminal *t,int argc,char **argv)
 {
     if(!strcasecmp(argv[0],"FTP") || !strcasecmp(argv[0],"TELNET") || !strcasecmp(argv[0],"POP3") || !strcasecmp(argv[0],"SMTP") || !strcasecmp(argv[0],"NEWS"))
         return term_internet_command(t,argc,argv);
-    if(!strcasecmp(argv[0],"NET"))return net_use(t,argc,argv);
+    if(!strcasecmp(argv[0],"NET"))return argc>1 && !strcasecmp(argv[1],"TIME") ? net_time(t,argc,argv) : net_use(t,argc,argv);
     if(!strcasecmp(argv[0],"IPCONFIG"))return config(t,argc,argv,0);
     if(!strcasecmp(argv[0],"NETSTAT"))return netstat(t,argc,argv);
     int trace=!strcasecmp(argv[0],"TRACERT");

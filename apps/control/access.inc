@@ -20,13 +20,51 @@ enum {
     C_AC_SCHEMES,
     C_AC_M_NUM0, C_AC_M_NUM1, C_AC_M_MOD, C_AC_M_SPEED, C_AC_M_SPEED_V, C_AC_M_TIME, C_AC_M_TIME_V, C_AC_M_CTRL, C_AC_M_CTRL_V,
     C_AC_G_LEVEL, C_AC_G_LEVEL_V, C_AC_G_MOUSE, C_AC_G_FOCUS, C_AC_G_TEXT, C_AC_G_INVERT, C_AC_G_TOP, C_AC_G_BOTTOM,
-    C_AC_G_SIZE, C_AC_G_SIZE_V, C_AC_G_ON, C_AC_DOS0, C_AC_DOS2, C_AC_DOS3
+    C_AC_G_SIZE, C_AC_G_SIZE_V, C_AC_G_ON, C_AC_DOS0, C_AC_DOS2, C_AC_DOS3,
+    /* fx-bc-acc1: SerialKeys settings (AC-6) and the Magnifier's High Contrast switch (AC-7) */
+    C_AC_SERIAL_SET, C_AC_SK_PORT, C_AC_SK_BAUD, C_AC_G_CONTRAST,
+    /* fx-bc-acc1 AC-7: the Accessibility Wizard (pages of radio pairs: control id + 2 * choice) */
+    C_AC_WIZ_START, C_AC_WZ_BACK, C_AC_WZ_NEXT, C_AC_WZ_CANCEL, C_AC_WZ_TEXT0, C_AC_WZ_TEXT1, C_AC_WZ_TEXT2,
+    C_AC_WZ_FONT, C_AC_WZ_MAG, C_AC_WZ_VISION, C_AC_WZ_HEARING, C_AC_WZ_MOBILITY, C_AC_WZ_ADMIN,
+    C_AC_WZ_COLOR0, C_AC_WZ_COLOR4 = C_AC_WZ_COLOR0 + 4, C_AC_WZ_POINTER0, C_AC_WZ_POINTER3 = C_AC_WZ_POINTER0 + 3,
+    C_AC_WZ_YES0, C_AC_WZ_LAST_YES = C_AC_WZ_YES0 + 2 * 6 - 1, C_AC_WZ_TIMEOUT, C_AC_WZ_TIMEOUT_V, C_AC_WZ_SUMMARY,
+    /* fx-bc-acc1 AC-7 round 2: wizard settings files (.acw) */
+    C_AC_WZ_SAVE, C_AC_ACW_SAVE_FILE, C_AC_ACW_CONFIRM
 };
 enum { AC_KEYBOARD, AC_SOUND, AC_DISPLAY, AC_MOUSE, AC_GENERAL, AC_TABS };
-enum { AC_V_MAIN, AC_V_STICKY, AC_V_FILTER, AC_V_TOGGLE, AC_V_SENTRY, AC_V_CONTRAST, AC_V_MOUSE, AC_V_MAGNIFIER };
+enum { AC_V_MAIN, AC_V_STICKY, AC_V_FILTER, AC_V_TOGGLE, AC_V_SENTRY, AC_V_CONTRAST, AC_V_MOUSE, AC_V_MAGNIFIER, AC_V_SERIAL,
+       AC_V_WIZARD, AC_V_COUNT };
+/* fx-bc-acc1 AC-7, the Accessibility Wizard. Windows 98 Resource Kit appendix H ("Configuring Accessibility Features
+ * with the Accessibility Wizard", "Features Available Through Control Panel"): one place that presents the features
+ * with examples; vision, hearing and mobility pages follow the options the user chooses. */
+enum { WZ_TEXT, WZ_DISPLAY, WZ_OPTIONS, WZ_COLOR, WZ_SOUND, WZ_KEYS, WZ_MOUSE, WZ_ADMIN, WZ_FINISH, WZ_PAGES };
+#define WZ_VISION 1u
+#define WZ_HEARING 2u
+#define WZ_MOBILITY 4u
+#define WZ_ADMIN_OPT 8u
+static const char *const wz_titles[WZ_PAGES] = {N_("Accessibility Wizard: Text Size"), N_("Accessibility Wizard: Display Settings"),
+    N_("Accessibility Wizard: Set Wizard Options"), N_("Accessibility Wizard: Display Color Settings"),
+    N_("Accessibility Wizard: SoundSentry and ShowSounds"), N_("Accessibility Wizard: Keyboard"), N_("Accessibility Wizard: Mouse"),
+    N_("Accessibility Wizard: Automatic Time-out"), N_("Accessibility Wizard: Finished")};
+static const uint16_t wz_dpi[3] = {96, 120, 144};
+/* The page that follows (or precedes) `page` for the chosen options; pure, so the order is tested alone. */
+static int ac_wiz_step(int page, unsigned options, int direction)
+{
+    for (int next = page + direction; next >= 0 && next < WZ_PAGES; next += direction) {
+        if (next == WZ_COLOR && !(options & WZ_VISION)) continue;
+        if (next == WZ_SOUND && !(options & WZ_HEARING)) continue;
+        if ((next == WZ_KEYS || next == WZ_MOUSE) && !(options & WZ_MOBILITY)) continue;
+        if (next == WZ_ADMIN && !(options & WZ_ADMIN_OPT)) continue;
+        return next;
+    }
+    return page;
+}
+/* acc_high_contrast_names index of base scheme 0..3 (Black, White, #1, #2) at text size 0..2. */
+static unsigned ac_wiz_scheme(unsigned base, unsigned size) { return size ? 4u + 2u * base + (size - 1u) : base; }
 static const char *const ac_tab_names[AC_TABS] = {N_("Keyboard"), N_("Sound"), N_("Display"), N_("Mouse"), N_("General")};
 static const char *const ac_view_names[] = {N_("Accessibility Options"), N_("Settings for StickyKeys"), N_("Settings for FilterKeys"),
-    N_("Settings for ToggleKeys"), N_("Settings for SoundSentry"), N_("Settings for High Contrast"), N_("Settings for MouseKeys"), N_("Settings for Magnifier")};
+    N_("Settings for ToggleKeys"), N_("Settings for SoundSentry"), N_("Settings for High Contrast"), N_("Settings for MouseKeys"), N_("Settings for Magnifier"),
+    N_("Settings for SerialKeys"), N_("Accessibility Wizard")};
 /* The slider steps: the slowest and the fastest the Windows 98 dialogs offer, in milliseconds. */
 static const unsigned ac_wait_ms[] = {300, 500, 700, 1000, 1400, 1700, 2000};
 static const unsigned ac_bounce_ms[] = {500, 700, 1000, 1400, 1700, 2000};
@@ -64,6 +102,9 @@ static void ac_seconds(struct cp_app *a, int id, unsigned ms)
     text(a, id, s);
 }
 
+static void ac_save(struct cp_app *a);
+static void ac_sync(struct cp_app *a);
+static void ac_flag(uint32_t *word, unsigned bit, int on);
 /* ---- merge and save ---- */
 /* Only what this panel changed is written: the desktop may have switched a feature with a hot key meanwhile. */
 static void ac_merge(struct cp_app *a, struct ciuki_settings *now)
@@ -78,6 +119,151 @@ static void ac_merge(struct cp_app *a, struct ciuki_settings *now)
     if(strcmp(a->cfg.access.scheme,a->access_loaded.scheme))
         snprintf(now->access.scheme,sizeof(now->access.scheme),"%s",a->cfg.access.scheme);
     a->cfg.access = now->access; a->access_loaded = now->access;
+    /* The wizard also sets the text size (Display > Appearance DPI, G23) and the mouse buttons (Mouse > Buttons). */
+    if (a->ac_wiz_dpi_set) { now->appearance.dpi = a->ac_wiz_dpi_set; now->appearance_set = 1; a->ac_wiz_dpi_set = 0; }
+    if (a->ac_wiz_swap_set) { now->mouse_swap = a->ac_wiz_swap; a->ac_wiz_swap_set = 0; }
+}
+static void ac_wiz_open(struct cp_app *a)
+{
+    a->ac_backup = a->cfg.access; a->ac_view = AC_V_WIZARD; a->ac_wiz_page = WZ_TEXT;
+    a->ac_wiz_dpi_before = a->cfg.appearance.dpi ? a->cfg.appearance.dpi : 96;
+    a->ac_wiz_text = a->ac_wiz_dpi_before >= 144 ? 2 : a->ac_wiz_dpi_before >= 120 ? 1 : 0;
+    a->ac_wiz_font = 0; a->ac_wiz_options = 0; a->ac_wiz_swap = a->cfg.mouse_swap ? 1 : 0; a->ac_wiz_swap_before = a->ac_wiz_swap;
+    build(a);
+}
+/* Cancel: the access record, the text size and the mouse buttons go back to what the wizard found. */
+static void ac_wiz_cancel(struct cp_app *a)
+{
+    a->cfg.access = a->ac_backup;
+    if (a->ac_wiz_font) { a->ac_wiz_dpi_set = a->ac_wiz_dpi_before; a->cfg.appearance.dpi = a->ac_wiz_dpi_before; }
+    if (a->ac_wiz_swap != a->ac_wiz_swap_before) { a->ac_wiz_swap = a->ac_wiz_swap_before; a->ac_wiz_swap_set = 1; a->cfg.mouse_swap = a->ac_wiz_swap; }
+    ac_save(a);
+    a->ac_view = AC_V_MAIN; build(a);
+}
+static void ac_wiz_font_apply(struct cp_app *a)
+{
+    uint16_t dpi = a->ac_wiz_font ? wz_dpi[a->ac_wiz_text] : a->ac_wiz_dpi_before;
+    if (a->cfg.appearance.dpi == dpi) return;
+    a->cfg.appearance.dpi = dpi; a->ac_wiz_dpi_set = dpi; ac_save(a);
+}
+/* fx-bc-acc1 AC-7: "save your settings to a disk that can be used on another computer" (Windows 98 Resource Kit,
+ * appendix H, "Configuring Accessibility Features with the Accessibility Wizard"); opening the file applies the
+ * settings after OK (Microsoft KB 256956). The file format is CiukiOS's own (settings.h acw_format). */
+static void ac_status(struct cp_app *a, const char *s) { snprintf(a->status, sizeof(a->status), "%s", s); text(a, C_STATUS, a->status); }
+static int ac_acw_save(struct cp_app *a, const char *chosen)
+{
+    char path[CFG_PATH_MAX + 8]; size_t n = strlen(chosen);
+    if (!n || n >= CFG_PATH_MAX) return -ENAMETOOLONG;
+    snprintf(path, sizeof(path), "%s%s", chosen, n > 4 && !strcasecmp(chosen + n - 4, ".acw") ? "" : ".acw");
+    struct acw_settings w = { .access = a->cfg.access, .dpi = a->cfg.appearance.dpi ? a->cfg.appearance.dpi : 96, .mouse_swap = a->cfg.mouse_swap };
+    if (w.dpi != 120 && w.dpi != 144) w.dpi = 96;
+    static char body[ACW_FILE_MAX]; size_t length = acw_format(&w, body, sizeof(body));   /* UI thread only */
+    if (!length) return -EFBIG;
+    FILE *f = fopen(path, "wb"); if (!f) return -errno;
+    int e = fwrite(body, 1, length, f) == length ? 0 : -EIO;
+    if (fclose(f) && !e) e = -EIO;
+    return e;
+}
+static int ac_acw_read(const char *path, struct acw_settings *w)
+{
+    FILE *f = fopen(path, "rb"); if (!f) return -errno;
+    static char body[ACW_FILE_MAX + 1]; size_t length = fread(body, 1, sizeof(body), f);   /* UI thread only */
+    int e = ferror(f) ? -EIO : 0; fclose(f);
+    return e ? e : acw_parse(w, body, length);
+}
+static void ac_acw_open(struct cp_app *a, const char *path)
+{
+    a->ac_import = (struct acw_settings){ .access = a->cfg.access, .dpi = a->cfg.appearance.dpi ? a->cfg.appearance.dpi : 96, .mouse_swap = a->cfg.mouse_swap };
+    int e = ac_acw_read(path, &a->ac_import);
+    build(a);
+    static char body[CFG_PATH_MAX + 160];
+    const char *name = strrchr(path, '/'); name = name ? name + 1 : path;
+    if (e) {
+        snprintf(body, sizeof(body), _("%s is not an Accessibility Wizard settings file, or it is damaged."), name);
+        du_message(a->ui, D_INFO, _("Accessibility Wizard"), body, DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
+        return;
+    }
+    static const char *buttons[2]; buttons[0] = _("OK"); buttons[1] = _("Cancel");
+    snprintf(body, sizeof(body), _("Apply the accessibility settings saved in %s?"), name);
+    du_message(a->ui, C_AC_ACW_CONFIRM, _("Accessibility Wizard"), body, DU_DLG_ICON_QUESTION, buttons, 2, 0, 1);
+}
+static void ac_acw_apply(struct cp_app *a)
+{
+    a->cfg.access = a->ac_import.access;
+    if (a->cfg.appearance.dpi != a->ac_import.dpi) { a->cfg.appearance.dpi = a->ac_import.dpi; a->ac_wiz_dpi_set = a->ac_import.dpi; }
+    if ((a->cfg.mouse_swap ? 1 : 0) != a->ac_import.mouse_swap) { a->ac_wiz_swap = a->ac_import.mouse_swap; a->ac_wiz_swap_set = 1; a->cfg.mouse_swap = a->ac_import.mouse_swap; }
+    ac_save(a); build(a);
+    ac_status(a, _("The accessibility settings from the file are in effect."));
+}
+static int ac_wiz_event(struct cp_app *a, const struct du_event *e)
+{
+    struct access_settings *s = &a->cfg.access;
+    int act = e->type == DU_EV_ACTIVATE, pick = e->type == DU_EV_CHANGE && e->index;
+    int on = du_get(a->ui, e->id) ? du_get(a->ui, e->id)->value != 0 : 0, change = e->type == DU_EV_CHANGE || act;
+    switch (e->id) {
+    case C_AC_WZ_NEXT:
+        if (!act) return 1;
+        if (a->ac_wiz_page == WZ_FINISH) { a->ac_view = AC_V_MAIN; build(a); return 1; }
+        a->ac_wiz_page = ac_wiz_step(a->ac_wiz_page, a->ac_wiz_options, 1); build(a); return 1;
+    case C_AC_WZ_BACK: if (act) { a->ac_wiz_page = ac_wiz_step(a->ac_wiz_page, a->ac_wiz_options, -1); build(a); } return 1;
+    case C_AC_WZ_CANCEL: if (act) ac_wiz_cancel(a); return 1;
+    case C_AC_WZ_TEXT0: case C_AC_WZ_TEXT1: case C_AC_WZ_TEXT2:
+        if (pick) { a->ac_wiz_text = e->id - C_AC_WZ_TEXT0; if (a->ac_wiz_font) ac_wiz_font_apply(a); } return 1;
+    case C_AC_WZ_FONT: if (change) { a->ac_wiz_font = on; ac_wiz_font_apply(a); } return 1;
+    case C_AC_WZ_MAG: if (change) { s->mag_on = on; ac_save(a); } return 1;
+    case C_AC_WZ_VISION: if (change) ac_flag(&a->ac_wiz_options, WZ_VISION, on); return 1;
+    case C_AC_WZ_HEARING: if (change) ac_flag(&a->ac_wiz_options, WZ_HEARING, on); return 1;
+    case C_AC_WZ_MOBILITY: if (change) ac_flag(&a->ac_wiz_options, WZ_MOBILITY, on); return 1;
+    case C_AC_WZ_ADMIN: if (change) ac_flag(&a->ac_wiz_options, WZ_ADMIN_OPT, on); return 1;
+    case C_AC_WZ_TIMEOUT:
+        if (e->type == DU_EV_CHANGE && e->index >= 0 && e->index < 6) { s->timeout_ms = (uint32_t)(e->index + 1) * 300000u; ac_save(a); ac_sync(a); }
+        return 1;
+    case C_AC_WZ_SAVE:
+        if (act) du_file_dialog(a->ui, C_AC_ACW_SAVE_FILE, 1, _("Save Accessibility Settings"), "C:\\Documents", "Accessibility.acw", NULL, NULL);
+        return 1;
+    case C_AC_ACW_SAVE_FILE:
+        if (e->type == DU_EV_DIALOG && !e->index && e->text && e->text[0])
+            ac_status(a, ac_acw_save(a, e->text) ? _("The settings file could not be saved.") : _("The accessibility settings were saved."));
+        return 1;
+    default: break;
+    }
+    if (e->id >= C_AC_WZ_COLOR0 && e->id <= C_AC_WZ_COLOR4) {
+        if (pick) {
+            if (e->id == C_AC_WZ_COLOR0) s->contrast &= ~ACC_ON;
+            else {
+                s->contrast |= ACC_ON;
+                snprintf(s->scheme, sizeof(s->scheme), "%s", acc_high_contrast_names[ac_wiz_scheme((unsigned)(e->id - C_AC_WZ_COLOR0 - 1), (unsigned)a->ac_wiz_text)]);
+            }
+            ac_save(a);
+        }
+        return 1;
+    }
+    if (e->id >= C_AC_WZ_POINTER0 && e->id <= C_AC_WZ_POINTER3) { if (pick) { s->pointer = (uint32_t)(e->id - C_AC_WZ_POINTER0); ac_save(a); } return 1; }
+    if (e->id >= C_AC_WZ_YES0 && e->id <= C_AC_WZ_LAST_YES) {
+        if (!pick) return 1;
+        int row = (e->id - C_AC_WZ_YES0) / 2, yes = !((e->id - C_AC_WZ_YES0) & 1);
+        switch (row) {
+        case 0: if (a->ac_wiz_page == WZ_SOUND) {
+                    ac_flag(&s->sentry, ACC_ON, yes);
+                    if (yes && !s->sentry_effect) s->sentry_effect = ACC_SS_WINDOW;   /* the wizard's choice: flash the active window */
+                } else ac_flag(&s->sticky, ACC_ON, yes);
+                break;
+        case 1: if (a->ac_wiz_page == WZ_SOUND) s->show_sounds = (uint32_t)yes;
+                else {   /* BounceKeys: FilterKeys on with a bounce time, the other three times zero (FILTERKEYS) */
+                    ac_flag(&s->filter, ACC_ON, yes);
+                    if (yes) { if (!s->filter_bounce) s->filter_bounce = 500; s->filter_wait = s->filter_delay = s->filter_repeat = 0; }
+                }
+                break;
+        case 2: ac_flag(&s->toggle, ACC_ON, yes); break;
+        case 3: ac_flag(&s->mouse, ACC_ON, yes); break;
+        case 4: a->ac_wiz_swap = !yes; a->ac_wiz_swap_set = 1; a->cfg.mouse_swap = a->ac_wiz_swap; break;   /* Right-handed (0) / Left-handed (1) */
+        case 5: ac_flag(&s->timeout, ACC_ATF_ON, yes); { struct du_widget *w = du_get(a->ui, C_AC_WZ_TIMEOUT); if (w) w->disabled = !yes; } break;
+        default: return 1;
+        }
+        ac_save(a);
+        return 1;
+    }
+    return 0;
 }
 static void ac_save(struct cp_app *a) { changed(a); }
 static void ac_refresh_from_file(struct cp_app *a)
@@ -189,14 +375,99 @@ static void ac_build_main(struct cp_app *a)
         add(a, DU_GROUP, 2101, 20, 148, 516, 84, _("Notification"));
         ac_check(a, C_AC_FEEDBACK, 32, 168, 500, _("Give warning when turning a feature off by the time-out"), s->timeout, ACC_ATF_FEEDBACK);
         ac_check(a, C_AC_STATUS_ON, 32, 192, 500, _("Show &status indicator on screen"), s->status ? ACC_ON : 0, ACC_ON);
-        add(a, DU_GROUP, 2102, 20, 240, 516, 76, _("SerialKey devices"));
-        w = ac_check(a, C_AC_SERIAL, 32, 260, 500, _("Support SerialKey devices"), 0, 0); w->disabled = 1;
-        ac_note(a, C_AC_NOTE1, 32, 284, 490, _("SerialKeys (alternative input devices on a serial port) is not available in CiukiOS."));
+        add(a, DU_GROUP, 2102, 20, 240, 516, 88, _("SerialKey devices"));
+        ac_check(a, C_AC_SERIAL, 32, 260, 380, _("Support &SerialKey devices"), s->serial, ACC_ON);
+        ac_note(a, C_AC_NOTE1, 32, 284, 390, _("SerialKey devices allow alternative access to keyboard and mouse features."));
+        fit(add(a, DU_BUTTON, C_AC_SERIAL_SET, 436, 266, 88, 24, _("Se&ttings...")));
+        fit(add(a, DU_BUTTON, C_AC_WIZ_START, 20, 336, 200, 24, _("Accessibility &Wizard...")));
         break;
     }
 }
+static void ac_wiz_radio(struct cp_app *a, int id, int x, int y, int w, const char *label, int group, int value)
+{ struct du_widget *r = add(a, DU_RADIO, id, x, y, w, 22, label); r->total = group; r->value = value; }
+/* A Yes/No question: two radios C_AC_WZ_YES0 + 2 * row (+1 for No). */
+static void ac_wiz_question(struct cp_app *a, unsigned row, int y, const char *question, int yes)
+{
+    ac_note(a, C_AC_NOTE0 + (int)row % 5, 28, y, 500, question);
+    ac_wiz_radio(a, C_AC_WZ_YES0 + 2 * (int)row, 48, y + 18, 120, _("Yes"), 10 + (int)row, yes);
+    ac_wiz_radio(a, C_AC_WZ_YES0 + 2 * (int)row + 1, 180, y + 18, 120, _("No"), 10 + (int)row, !yes);
+}
+static void ac_build_wizard(struct cp_app *a)
+{
+    const struct access_settings *s = &a->cfg.access;
+    switch (a->ac_wiz_page) {
+    case WZ_TEXT:
+        ac_note(a, C_AC_NOTE0, 28, 50, 500, _("This wizard helps you configure CiukiOS for your vision, hearing and mobility needs. "
+                "Click the smallest text you can read:"));
+        ac_wiz_radio(a, C_AC_WZ_TEXT0, 40, 96, 480, _("Usual text size (96 dpi)"), 1, a->ac_wiz_text == 0);
+        ac_wiz_radio(a, C_AC_WZ_TEXT1, 40, 124, 480, _("Large text (120 dpi)"), 1, a->ac_wiz_text == 1);
+        ac_wiz_radio(a, C_AC_WZ_TEXT2, 40, 152, 480, _("Extra large text (144 dpi)"), 1, a->ac_wiz_text == 2);
+        break;
+    case WZ_DISPLAY:
+        ac_note(a, C_AC_NOTE0, 28, 50, 500, _("Choose the display settings that make the screen easier to read:"));
+        ac_check(a, C_AC_WZ_FONT, 40, 82, 480, _("&Change the font size to the text size you chose"), a->ac_wiz_font ? 1 : 0, 1);
+        ac_check(a, C_AC_WZ_MAG, 40, 108, 480, _("Use &Magnifier"), s->mag_on ? 1 : 0, 1);
+        break;
+    case WZ_OPTIONS:
+        ac_note(a, C_AC_NOTE0, 28, 50, 500, _("Select the statements that apply to you:"));
+        ac_check(a, C_AC_WZ_VISION, 40, 80, 480, _("I am blind or have difficulty &seeing things on screen"), a->ac_wiz_options, WZ_VISION);
+        ac_check(a, C_AC_WZ_HEARING, 40, 106, 480, _("I am deaf or have difficulty &hearing sounds from the computer"), a->ac_wiz_options, WZ_HEARING);
+        ac_check(a, C_AC_WZ_MOBILITY, 40, 132, 480, _("I have difficulty using the &keyboard or mouse"), a->ac_wiz_options, WZ_MOBILITY);
+        ac_check(a, C_AC_WZ_ADMIN, 40, 158, 480, _("I want to set &administrative options"), a->ac_wiz_options, WZ_ADMIN_OPT);
+        break;
+    case WZ_COLOR: {
+        int on = (s->contrast & ACC_ON) != 0;
+        ac_note(a, C_AC_NOTE0, 28, 46, 500, _("Choose a colour scheme:"));
+        ac_wiz_radio(a, C_AC_WZ_COLOR0, 40, 64, 480, _("Default colour scheme"), 2, !on);
+        for (unsigned k = 0; k < 4; k++) {
+            const char *name = acc_high_contrast_names[ac_wiz_scheme(k, (unsigned)a->ac_wiz_text)];
+            ac_wiz_radio(a, C_AC_WZ_COLOR0 + 1 + (int)k, 40, 88 + 24 * (int)k, 480, _(name), 2, on && !strcmp(s->scheme, name));
+        }
+        add(a, DU_LABEL, C_AC_NOTE1, 28, 192, 500, 16, _("Choose a mouse pointer:"));
+        for (unsigned k = 0; k < ACC_POINTERS; k++)
+            ac_wiz_radio(a, C_AC_WZ_POINTER0 + (int)k, 40 + 250 * (int)(k % 2), 212 + 24 * (int)(k / 2), 240, _(acc_pointer_names[k]), 3, s->pointer == k);
+        break;
+    }
+    case WZ_SOUND:
+        ac_wiz_question(a, 0, 50, _("Do you want visual warnings when the computer makes a sound (SoundSentry)?"), (s->sentry & ACC_ON) != 0);
+        ac_wiz_question(a, 1, 110, _("Do you want programs to show captions for the speech and sounds they make (ShowSounds)?"), s->show_sounds != 0);
+        break;
+    case WZ_KEYS:
+        ac_wiz_question(a, 0, 46, _("Do you want to press Shift, Ctrl or Alt one key at a time (StickyKeys)?"), (s->sticky & ACC_ON) != 0);
+        ac_wiz_question(a, 1, 98, _("Do you want to ignore quickly repeated keystrokes (BounceKeys)?"), (s->filter & ACC_ON) && s->filter_bounce);
+        ac_wiz_question(a, 2, 150, _("Do you want to hear a tone when pressing Caps Lock, Num Lock or Scroll Lock (ToggleKeys)?"), (s->toggle & ACC_ON) != 0);
+        break;
+    case WZ_MOUSE:
+        ac_wiz_question(a, 3, 46, _("Do you want to move the pointer with the numeric keypad (MouseKeys)?"), (s->mouse & ACC_ON) != 0);
+        ac_note(a, C_AC_NOTE2, 28, 104, 500, _("Which hand do you use for the mouse?"));
+        ac_wiz_radio(a, C_AC_WZ_YES0 + 8, 48, 122, 160, _("Right-handed"), 14, !a->ac_wiz_swap);
+        ac_wiz_radio(a, C_AC_WZ_YES0 + 9, 220, 122, 160, _("Left-handed"), 14, a->ac_wiz_swap == 1);
+        break;
+    case WZ_ADMIN:
+        ac_wiz_question(a, 5, 46, _("Do you want to turn off the accessibility features when the computer is idle?"), (s->timeout & ACC_ATF_ON) != 0);
+        add(a, DU_LABEL, 2150, 48, 110, 160, 14, _("Idle time:"));
+        { struct du_widget *w = ac_slider(a, C_AC_WZ_TIMEOUT, 180, 110, 220, 6, s->timeout_ms / 300000u ? s->timeout_ms / 300000u - 1 : 0); w->disabled = !(s->timeout & ACC_ATF_ON); }
+        add(a, DU_LABEL, C_AC_WZ_TIMEOUT_V, 410, 110, 110, 17, "");
+        ac_note(a, C_AC_NOTE3, 28, 160, 500, _("To use these settings on another computer, save them to a file and open the file there."));
+        fit(add(a, DU_BUTTON, C_AC_WZ_SAVE, 48, 204, 150, 24, _("&Save Settings...")));
+        break;
+    default: { /* WZ_FINISH */
+        static char summary[256];
+        snprintf(summary, sizeof(summary), _("You have finished the Accessibility Wizard. Text size: %u dpi. Click Finish to keep the settings, "
+                 "or Cancel to restore the previous ones."), a->ac_wiz_font ? (unsigned)wz_dpi[a->ac_wiz_text] : (unsigned)a->ac_wiz_dpi_before);
+        ac_note(a, C_AC_WZ_SUMMARY, 28, 50, 500, summary);
+        break;
+    }
+    }
+    if (a->ac_wiz_page) fit(add(a, DU_BUTTON, C_AC_WZ_BACK, CP_WIDTH - 290, CP_HEIGHT - 110, 84, 24, _("< &Back")));
+    struct du_widget *next = add(a, DU_BUTTON, C_AC_WZ_NEXT, CP_WIDTH - 196, CP_HEIGHT - 110, 84, 24,
+                                 a->ac_wiz_page == WZ_FINISH ? _("Finish") : _("&Next >"));
+    next->def = 1;
+    add(a, DU_BUTTON, C_AC_WZ_CANCEL, CP_WIDTH - 104, CP_HEIGHT - 110, 84, 24, _("Cancel"));
+}
 static void ac_build_sub(struct cp_app *a)
 {
+    if (a->ac_view == AC_V_WIZARD) { ac_build_wizard(a); return; }
     const struct access_settings *s = &a->cfg.access;
     struct du_widget *w;
     switch (a->ac_view) {
@@ -293,11 +564,34 @@ static void ac_build_sub(struct cp_app *a)
         ac_check(a, C_AC_G_MOUSE, 48, 156, 210, _("Follow &mouse cursor"), s->mag_follow, ACC_MAG_MOUSE);
         ac_check(a, C_AC_G_FOCUS, 48, 180, 210, _("Follow &keyboard focus"), s->mag_follow, ACC_MAG_FOCUS);
         ac_check(a, C_AC_G_TEXT, 48, 204, 210, _("Follow &text editing"), s->mag_follow, ACC_MAG_TEXT);
-        ac_check(a, C_AC_G_INVERT, 28, 232, 400, _("&Invert colours"), s->mag_invert ? ACC_ON : 0, ACC_ON);
+        ac_check(a, C_AC_G_INVERT, 28, 232, 230, _("&Invert colours"), s->mag_invert ? ACC_ON : 0, ACC_ON);
+        /* Windows 98 Magnifier, Colors: "Use High Contrast scheme" switches the system-wide High Contrast flag. */
+        ac_check(a, C_AC_G_CONTRAST, 28, 256, 230, _("Use &High Contrast scheme"), s->contrast, ACC_ON);
         w = add(a, DU_RADIO, C_AC_G_TOP, 270, 156, 240, 22, _("Dock at the &top")); w->total = 4; w->value = s->mag_dock == ACC_DOCK_TOP;
         w = add(a, DU_RADIO, C_AC_G_BOTTOM, 270, 180, 240, 22, _("Dock at the &bottom")); w->total = 4; w->value = s->mag_dock == ACC_DOCK_BOTTOM;
         ac_note(a, C_AC_NOTE1, 270, 204, 250, _("Win+Up and Win+Down change the level, Win+Page Up inverts, Win+Page Down toggles mouse tracking."));
         break;
+    case AC_V_SERIAL: {
+        /* Windows 98 Settings for SerialKeys: the serial port and the baud rate of the communications aid. */
+        add(a, DU_LABEL, C_AC_NOTE0, 28, 50, 500, 16, _("Choose the serial port and the baud rate of your SerialKey device:"));
+        add(a, DU_LABEL, 2140, 28, 84, 120, 16, _("Serial &port:"));
+        for (unsigned k = 0; k < SK_PORT_MAX; k++) {
+            snprintf(a->ac_port_text[k], sizeof(a->ac_port_text[k]), "COM%u", k + 1);
+            a->ac_ports[k] = (struct du_item){.text = {a->ac_port_text[k]}};
+        }
+        w = add(a, DU_COMBO, C_AC_SK_PORT, 160, 80, 140, 24, ""); du_combo_set(w, a->ac_ports, SK_PORT_MAX, (int)s->serial_port - 1);
+        add(a, DU_LABEL, 2141, 28, 118, 120, 16, _("&Baud rate:"));
+        int baud = 0;
+        for (unsigned k = 0; k < SK_BAUD_RATES; k++) {
+            snprintf(a->ac_baud_text[k], sizeof(a->ac_baud_text[k]), "%u", (unsigned)sk_baud_rates[k]);
+            a->ac_bauds[k] = (struct du_item){.text = {a->ac_baud_text[k]}};
+            if (sk_baud_rates[k] == s->serial_baud) baud = (int)k;
+        }
+        w = add(a, DU_COMBO, C_AC_SK_BAUD, 160, 114, 140, 24, ""); du_combo_set(w, a->ac_bauds, SK_BAUD_RATES, baud);
+        ac_note(a, C_AC_NOTE1, 28, 156, 500, _("The device sends GIDEI commands. While SerialKeys is on, the port is not available to other programs; "
+                "three NUL characters reset the device link to 300 baud."));
+        break;
+    }
     default: break;
     }
     ac_ok_cancel(a);
@@ -327,6 +621,9 @@ static void ac_sync(struct cp_app *a)
     } else if (a->ac_view == AC_V_MAGNIFIER) {
         snprintf(t, sizeof(t), "%ux", s->mag_level); text(a, C_AC_G_LEVEL_V, t);
         snprintf(t, sizeof(t), _("%u%% of the screen"), s->mag_percent); text(a, C_AC_G_SIZE_V, t);
+    } else if (a->ac_view == AC_V_WIZARD && a->ac_wiz_page == WZ_ADMIN) {
+        unsigned minutes = s->timeout_ms / 60000u;
+        snprintf(t, sizeof(t), P_("%u minutes", "%u minutes", minutes), minutes); text(a, C_AC_WZ_TIMEOUT_V, t);
     } else if (a->ac_view == AC_V_MAIN && a->ac_tab == AC_GENERAL) {
         unsigned minutes = s->timeout_ms / 60000u;
         snprintf(t, sizeof(t), P_("%u minutes", "%u minutes", minutes), minutes); text(a, C_AC_TIMEOUT_V, t);
@@ -344,7 +641,7 @@ static void ac_build(struct cp_app *a)
         w->id = C_AC_TABS; w->items = a->ac_tabs; w->count = AC_TABS; w->active = (unsigned)a->ac_tab;
         ac_build_main(a);
     } else {
-        a->ac_tabs[0].text[0] = _(ac_view_names[a->ac_view]);
+        a->ac_tabs[0].text[0] = a->ac_view == AC_V_WIZARD ? _(wz_titles[a->ac_wiz_page]) : _(ac_view_names[a->ac_view]);
         w->id = C_AC_TABS; w->items = a->ac_tabs; w->count = 1; w->active = 0;
         ac_build_sub(a);
     }
@@ -366,6 +663,7 @@ static uint32_t *ac_flags(struct cp_app *a)
     case AC_V_TOGGLE: return &s->toggle;
     case AC_V_CONTRAST: return &s->contrast;
     case AC_V_MOUSE: return &s->mouse;
+    case AC_V_SERIAL: return &s->serial;
     default: return NULL;
     }
 }
@@ -375,6 +673,8 @@ static void ac_flag(uint32_t *word, unsigned bit, int on) { if (on) *word |= bit
 static int ac_event(struct cp_app *a, const struct du_event *e)
 {
     if (a->page != CP_ACCESS) return 0;
+    if (e->id == C_AC_ACW_CONFIRM) { if (e->type == DU_EV_DIALOG && !e->index) ac_acw_apply(a); return 1; }
+    if (a->ac_view == AC_V_WIZARD && ac_wiz_event(a, e)) return 1;
     struct access_settings *s = &a->cfg.access;
     struct du_ui *u = a->ui;
     int change = e->type == DU_EV_CHANGE || e->type == DU_EV_ACTIVATE;
@@ -422,6 +722,16 @@ static int ac_event(struct cp_app *a, const struct du_event *e)
         return 1;
     case C_AC_FEEDBACK: if (change) { ac_flag(&s->timeout, ACC_ATF_FEEDBACK, on); ac_save(a); } return 1;
     case C_AC_STATUS_ON: if (change) { s->status = on; ac_save(a); } return 1;
+    case C_AC_SERIAL: if (change) { ac_flag(&s->serial, ACC_ON, on); ac_save(a); } return 1;
+    case C_AC_SERIAL_SET: if (e->type == DU_EV_ACTIVATE) ac_goto(a, AC_V_SERIAL); return 1;
+    case C_AC_WIZ_START: if (e->type == DU_EV_ACTIVATE) ac_wiz_open(a); return 1;
+    case C_AC_SK_PORT:
+        if (e->type == DU_EV_SELECT && e->index >= 0 && (unsigned)e->index < SK_PORT_MAX) { s->serial_port = (uint32_t)e->index + 1; ac_save(a); }
+        return 1;
+    case C_AC_SK_BAUD:
+        if (e->type == DU_EV_SELECT && e->index >= 0 && (unsigned)e->index < SK_BAUD_RATES) { s->serial_baud = sk_baud_rates[e->index]; ac_save(a); }
+        return 1;
+    case C_AC_G_CONTRAST: if (change) { ac_flag(&s->contrast, ACC_ON, on); ac_save(a); } return 1;
     /* sub-views: the shared check boxes */
     case C_AC_HOTKEY: if (change && flags) { ac_flag(flags, ACC_HOTKEY, on); ac_save(a); } return 1;
     case C_AC_CONFIRM: if (change && flags) { ac_flag(flags, ACC_CONFIRM, on); ac_save(a); } return 1;

@@ -22,7 +22,7 @@ int main(int argc, char **argv)
     msconfig_attach(&m->app, &m->ui);
     if (test) du_window_move(&m->window, 24, 48);
     int r = du_run(&m->window, NULL, NULL);
-    sfc_free(&m->app.sfc); free(m->app.sfc_items); free(m->app.sfc_text);
+    msconfig_free(&m->app);
     du_window_destroy(&m->window); free(m);
     return r < 0 ? 1 : 0;
 }

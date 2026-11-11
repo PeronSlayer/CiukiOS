@@ -350,11 +350,12 @@ void help_tab(struct help_app *a, int tab)
 static void index_fill(struct help_app *a)
 {
     if (a->topic==-2 && a->document) {
-        a->index_count=a->document->keyword_count;
-        if (a->index_count>HELP_INDEX_MAX) a->index_count=HELP_INDEX_MAX;
-        for (unsigned i=0;i<a->index_count;i++) {
+        a->index_count=0;
+        for (unsigned i=0;i<a->document->keyword_count && a->index_count<HELP_INDEX_MAX;i++) {
             struct hf_keyword *k=&a->document->keywords[i];
-            snprintf(a->index[i].keyword,sizeof(a->index[i].keyword),"%.47s",k->name); a->index[i].topic=k->page;
+            if (k->table!='K') continue;   /* the Index lists K keywords; A and MULTIKEY tables serve links and requests */
+            struct help_index_entry *e=&a->index[a->index_count++];
+            snprintf(e->keyword,sizeof(e->keyword),"%.47s",k->name); e->topic=k->page;
         }
         for (unsigned i=1;i<a->index_count;i++) {
             struct help_index_entry key=a->index[i]; unsigned j=i;

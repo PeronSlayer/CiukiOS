@@ -468,7 +468,7 @@ static int context_entry(struct span *s,void *ctx)
     if (s->n<8 || d->hash_count==HF_KEYWORDS) return -EINVAL;
     d->hashes[d->hash_count++]=(struct hf_context){hf_u32(s->p),hf_u32(s->p+4)}; s->p+=8; s->n-=8; return 0;
 }
-struct keyword_tree { struct hf_document *d; struct span data; };
+struct keyword_tree { struct hf_document *d; struct span data; char table; };
 static int keyword_entry(struct span *s,void *ctx)
 {
     struct keyword_tree *k=ctx; const uint8_t *zero=memchr(s->p,0,s->n); if (!zero) return -EINVAL;
@@ -477,7 +477,7 @@ static int keyword_entry(struct span *s,void *ctx)
     if (!hf_range(k->data.n,at,4u*count)) return -EINVAL;
     for (unsigned i=0;i<count;i++) {
         int p=address_page(k->d,hf_u32(k->data.p+at+i*4)); if (p<0) return -EINVAL;
-        int e=hf_add_keyword(k->d,(const char *)s->p,(unsigned)p); if (e) return e;
+        int e=hf_add_table_keyword(k->d,k->table,(const char *)s->p,(unsigned)p); if (e) return e;
     }
     s->p+=len+6; s->n-=len+6; return 0;
 }
@@ -515,9 +515,14 @@ int hf_hlp_open(struct hf_document *d)
         d->contexts=calloc(count+1,sizeof(*d->contexts)); if (!d->contexts) return -ENOMEM;
         for (unsigned i=0;i<count;i++) d->contexts[d->context_count++]=(struct hf_context){hf_u32(s.p+2+i*8),hf_u32(s.p+6+i*8)};
     } else if (e!=-ENOENT) return e;
-    e=subfile(&h,"|KWBTREE",&s);
-    if (!e) { struct keyword_tree k={.d=d}; e=subfile(&h,"|KWDATA",&k.data); if (!e) e=tree(s,keyword_entry,&k); if (e) return e; }
-    else if (e!=-ENOENT) return e;
+    /* fx-bc-acc1 HP-5: every keyword table, |xWBTREE with |xWDATA for footnote letter x (helpdeco helpfile.txt;
+     * the .hpj MULTIKEY option): K is the Index, A the ALink table, the others serve HELP_MULTIKEY. */
+    for (const char *letter="KAaBbCcDdEeFfGgHhIiJjkLlMmNnOoPpQqRrSsTtUuVvWwXxYyZz";*letter;letter++) {
+        char btree[]="|xWBTREE",data[]="|xWDATA"; btree[1]=data[1]=*letter;
+        e=subfile(&h,btree,&s);
+        if (!e) { struct keyword_tree k={.d=d,.table=*letter}; e=subfile(&h,data,&k.data); if (!e) e=tree(s,keyword_entry,&k); if (e) return e; }
+        else if (e!=-ENOENT) return e;
+    }
     for (unsigned i=0;i<d->count;i++) if (!d->pages[i].text) { e=hf_page_text(d,i,d->pages[i].title,strlen(d->pages[i].title)); if (e) return e; }
     for (unsigned i=0;i<d->count;i++) if (d->pages[i].link_count) {
         struct hf_link *links=realloc(d->pages[i].links,d->pages[i].link_count*sizeof(*links));

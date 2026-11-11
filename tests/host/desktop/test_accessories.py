@@ -231,6 +231,9 @@ TESTS = {
     "dcc": [ACC + "dcc_model.c", ACC + "dcc_view.c", "apps/netshare/browser.c", "apps/netshare/config.c", "apps/netshare/secrets.c", "apps/netshare/auth.c"],
     # fx-bc-nw5: the Dial-Up Server window over a model of the kernel answer slot.
     "dunsrv": [ACC + "dunsrv_model.c", ACC + "dunsrv_view.c"],
+    # fx-bc-acc1 SY-9: System Configuration's Signature Verification and Version Conflicts pages over a drive fixture.
+    "msconfig": [ACC + "msconfig_model.c", ACC + "msconfig_view.c", "apps/sysrecovery/sigverif.c", "apps/sysrecovery/vcm.c",
+                 "apps/sysrecovery/sfc.c", "apps/sysrecovery/bootcfg.c", "src/kernel/lib/sha256.c"],
 }
 # Renders of the current libdeskui look (f2-31 toolkit plus the paint hook), from
 # fixed data in the *_test.c programs. The toolkit restyle (wt/ui-look) changes
@@ -264,6 +267,8 @@ RENDERS = {
     "dunsrv-server-type.xrgb": "PIN-FROM-FIRST-RUN",
     "dunsrv-connected.xrgb": "PIN-FROM-FIRST-RUN",
     "dunsrv-admin.xrgb": "PIN-FROM-FIRST-RUN",
+    "msconfig-sigverif.xrgb": "PIN-FROM-FIRST-RUN",
+    "msconfig-vcm.xrgb": "PIN-FROM-FIRST-RUN",
     "mixer-default.xrgb": "6ba728654f04da22a56ee6e47e359f187b0e8bce42b5db9b1e3b76c8bcdba843",
     "mixer-muted.xrgb": "63ebffa34e274405a359a7b03ebd46c41f319498c78ee888eba61b32518717b5",
     "recorder-recording.xrgb": "24e42234e9e69c4663a791363e3df821688202c61c16dee85a0d69c5b8ee2cbe",
@@ -318,6 +323,10 @@ class AccessoriesTests(unittest.TestCase):
             if name == "recorder":
                 extra += ["-DW32_HOST_MODEL", "-I", str(ROOT / "sdk/win32/include")]
                 tail += [f"-Wl,--wrap={symbol}" for symbol in ("fwrite", "fflush", "fsync", "fclose", "rename")]
+            if name == "msconfig":     # <ciuki/recovery.h> of the native SDK; the kernel recovery calls are stubbed
+                (folder / "include").mkdir()
+                (folder / "include/ciuki").symlink_to(ROOT / "sdk/sysroot-overlay/include/ciuki", target_is_directory=True)
+                extra = [*extra, "-Wno-macro-redefined", "-idirafter", str(folder / "include")]
             if name == "charmap":      # real TrueType faces: the host FreeType build and the sdk/libfont backend
                 ft = load("acc_freetype", ROOT / "sdk/freetype/build.py")
                 (folder / "include").mkdir()
@@ -500,6 +509,7 @@ class AccessoriesTests(unittest.TestCase):
     def test_keymap_and_recent(self): self.run_native("keymap")
     def test_dcc(self): self.check_renders(self.run_native("dcc"))
     def test_dunsrv(self): self.check_renders(self.run_native("dunsrv"))   # fx-bc-nw5: Dial-Up Server
+    def test_msconfig(self): self.check_renders(self.run_native("msconfig"))   # fx-bc-acc1: Signature Verification, VCM
 
     def test_renders_are_deterministic(self):
         self.assertEqual(self.run_native("calc"), self.run_native("calc"))

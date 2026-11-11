@@ -790,6 +790,8 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         if (desk_access_magnifier_set) {   /* G25: Accessories > Accessibility > Magnifier, one entry here */
             if (m->count) separator(m);
             item(m, desk_access_magnifier_on(d) ? _("Magnifier (on)") : _("Magnifier"), "preferences-desktop-accessibility", SH_ACT_MAGNIFIER, 0, 0);
+            if (program_index(d, "control") >= 0)   /* fx-bc-acc1 AC-7 */
+                item(m, _("Accessibility Wizard"), "preferences-desktop-accessibility", SH_ACT_ACCWIZ, 0, 0);
         }
         break;
     }
@@ -1617,6 +1619,7 @@ static void act(struct desktop *d, const struct sh_item *it)
     case SH_ACT_MAGNIFIER:
         if (desk_access_magnifier_set) desk_access_magnifier_set(d, !desk_access_magnifier_on(d));
         break;
+    case SH_ACT_ACCWIZ: launch_named(d, "control", "--panel=accwiz"); break;
     case SH_ACT_CLEAR_RECENT: custom_request(d,SH_EDIT_CLEAR,NULL,NULL,NULL); break;
     default: break;
     }

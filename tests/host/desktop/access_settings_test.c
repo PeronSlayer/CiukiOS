@@ -3,6 +3,7 @@
 #include "settings.h"
 #include "theme.h"
 #include <assert.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -23,6 +24,8 @@ static void defaults_and_round_trip(void)
 {
     struct ciuki_settings s; cfg_defaults(&s);
     assert(s.access.sticky == 0x1fe && s.access.filter == 0x7e && s.access.mouse_max == 80 && s.access.mag_level == 2 && !s.access.pointer);
+    /* fx-bc-acc1 AC-6: SerialKeys available, off, COM1 at the GIDEI 300 baud. */
+    assert(s.access.serial == ACC_AVAILABLE && s.access.serial_port == 1 && s.access.serial_baud == 300);
     char text[CFG_TEXT_MAX]; size_t n = cfg_format(&s, text, sizeof(text)); assert(n);
     /* The theme and the high-contrast line stay together at the top of the file (clients read its first 4 KiB). */
     const char *theme = strstr(text, "\ntheme="), *contrast_line = strstr(text, "\naccess_contrast="), *wall = strstr(text, "\nwallpaper=");
@@ -37,10 +40,12 @@ static void defaults_and_round_trip(void)
     s.access.contrast = 0x7f; strcpy(s.access.scheme, "High Contrast #2"); s.access.timeout = 3; s.access.timeout_ms = 1800000;
     s.access.show_sounds = 1; s.access.status = 0; s.access.pointer = ACC_POINTER_LARGE_INVERTED;
     s.access.mag_on = 1; s.access.mag_level = 9; s.access.mag_follow = 7; s.access.mag_invert = 1; s.access.mag_dock = ACC_DOCK_BOTTOM; s.access.mag_percent = 50;
+    s.access.serial = 7; s.access.serial_port = 3; s.access.serial_baud = 9600;
     n = cfg_format(&s, text, sizeof(text)); assert(n);
     cfg_defaults(&t); assert(!cfg_parse(&t, text, n));
     assert(!memcmp(&s.access, &t.access, sizeof(s.access)));
     assert(strstr(text, "access_filter=107f,2000,300,1400,700\n") && strstr(text, "access_mouse=ff,360,5000,20\n"));
+    assert(strstr(text, "access_serial=7,3,9600\n"));
     assert(strstr(text, "access_magnifier=1,9,7,1,1,50\n") && strstr(text, "access_timeout=3,1800\n") && strstr(text, "access_general=1,0,3\n"));
     assert(!strcmp(cfg_effective_theme(&t), "High Contrast #2"));
     t.access.contrast &= ~ACC_ON;
@@ -56,7 +61,8 @@ static void rejected_values(void)
         "access_sentry_dos=1\n", "access_sentry_dos=4\n", "access_sentry_dos=\n", "access_sentry=2,4\n", "access_sentry=2\n", "access_contrast=7e,Nope\n", "access_contrast=7e\n",
         "access_timeout=3,59\n", "access_timeout=3,3601\n", "access_general=2,1,0\n", "access_general=0,0,4\n",
         "access_magnifier=1,0,7,0,0,25\n", "access_magnifier=1,10,7,0,0,25\n", "access_magnifier=1,2,8,0,0,25\n",
-        "access_magnifier=1,2,7,0,2,25\n", "access_magnifier=1,2,7,0,0,9\n", "access_magnifier=1,2,7,0,0,51\n",
+        "access_magnifier=1,2,7,0,2,25\n", "access_serial=1,5,300\n", "access_serial=1,0,300\n", "access_serial=1,1,301\n",
+        "access_serial=1,1,38400\n", "access_serial=1,1\n", "access_serial=,1,300\n", "access_magnifier=1,2,7,0,0,9\n", "access_magnifier=1,2,7,0,0,51\n",
     };
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         struct ciuki_settings s, ref; cfg_defaults(&s); cfg_defaults(&ref);
@@ -164,9 +170,46 @@ static void themes(void)
     assert(n && !desk_settings_theme(text, n, name, sizeof(name)) && !strcmp(name, "High Contrast #2"));
 }
 
+/* fx-bc-acc1 AC-7: the Accessibility Wizard settings file round trips, and anything else is refused whole. */
+static void wizard_files(void)
+{
+    struct ciuki_settings s; cfg_defaults(&s);
+    struct acw_settings w = { .access = s.access, .dpi = 120, .mouse_swap = 1 };
+    w.access.sticky |= ACC_ON; w.access.mouse |= ACC_ON; w.access.contrast |= ACC_ON; w.access.show_sounds = 1;
+    snprintf(w.access.scheme, sizeof(w.access.scheme), "%s", "High Contrast White (large)");
+    w.access.serial = ACC_AVAILABLE | ACC_ON; w.access.serial_port = 2; w.access.serial_baud = 9600;
+    char text[ACW_FILE_MAX]; size_t n = acw_format(&w, text, sizeof(text));
+    assert(n && !strncmp(text, ACW_HEADER "\nversion=1\n", strlen(ACW_HEADER) + 11) && strstr(text, "\ntext_dpi=120\nmouse_swap=1\n"));
+    struct acw_settings back = { .access = s.access, .dpi = 96 };
+    assert(!acw_parse(&back, text, n));
+    assert(!memcmp(&back.access, &w.access, sizeof(w.access)) && back.dpi == 120 && back.mouse_swap == 1);
+    /* CRLF line ends (a file edited on another system) read the same. */
+    char crlf[ACW_FILE_MAX * 2]; size_t m = 0;
+    for (size_t i = 0; i < n; i++) { if (text[i] == '\n') crlf[m++] = '\r'; crlf[m++] = text[i]; }
+    struct acw_settings again = { .access = s.access, .dpi = 96 };
+    assert(!acw_parse(&again, crlf, m) && !memcmp(&again, &back, sizeof(again)));
+    /* All or nothing: the output is untouched when any line is wrong. */
+    static const char *const bad[] = {
+        "version=1\naccess_sticky=1\n",                                   /* no header */
+        ACW_HEADER "\naccess_sticky=1\n",                                 /* no version */
+        ACW_HEADER "\nversion=2\n",                                       /* unknown version */
+        ACW_HEADER "\nversion=1\ntext_dpi=100\n",                         /* not a wizard text size */
+        ACW_HEADER "\nversion=1\naccess_mouse=1,5,1000,1\n",              /* speed below the Win32 range */
+        ACW_HEADER "\nversion=1\nwallpaper=/x.bmp\n",                     /* not an accessibility setting */
+        ACW_HEADER "\nversion=1\naccess_contrast=1,No Such Scheme\n",     /* unknown scheme */
+    };
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+        struct acw_settings keep = back;
+        assert(acw_parse(&keep, bad[i], strlen(bad[i])) == -EINVAL && !memcmp(&keep, &back, sizeof(keep)));
+    }
+    char big[ACW_FILE_MAX + 2]; memset(big, '#', sizeof(big));
+    assert(acw_parse(&back, big, sizeof(big)) == -EFBIG);
+    assert(acw_format(&w, text, 64) == 0);   /* a short buffer writes nothing usable */
+}
 int main(void)
 {
     defaults_and_round_trip();
+    wizard_files();
     rejected_values();
     shared_palette_tables();
     themes();

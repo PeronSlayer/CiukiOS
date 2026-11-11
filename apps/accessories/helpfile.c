@@ -56,13 +56,14 @@ int hf_add_page(struct hf_document *d,const char *name,const char *title)
     snprintf(d->pages[i].title,sizeof(d->pages[i].title),"%s",title);
     return (int)i;
 }
-int hf_add_keyword(struct hf_document *d,const char *name,unsigned page)
+int hf_add_table_keyword(struct hf_document *d,char table,const char *name,unsigned page)
 {
     if (page>=d->count) return -EINVAL;
     if (d->keyword_count==HF_KEYWORDS) return -EFBIG;
     struct hf_keyword *k=&d->keywords[d->keyword_count++];
-    snprintf(k->name,sizeof(k->name),"%s",name); k->page=page; return 0;
+    snprintf(k->name,sizeof(k->name),"%s",name); k->page=page; k->table=table; return 0;
 }
+int hf_add_keyword(struct hf_document *d,const char *name,unsigned page) { return hf_add_table_keyword(d,'K',name,page); }
 int hf_page_text(struct hf_document *d,unsigned page,const void *text,size_t n)
 {
     if (page>=d->count) return -EINVAL;
@@ -135,13 +136,36 @@ uint32_t hf_context_hash(const char *s)
         if (v) hash=hash*43+v; }
     return hash;
 }
-int hf_keyword(struct hf_document *d,const char *name,int prefix)
+/* One keyword of a list: exact matches first, then (prefix) keywords that begin with it. */
+static void keyword_pages(struct hf_document *d,char table,const char *name,size_t n,int prefix,int *first,unsigned *topics)
 {
-    if (!name || !*name) return -ENOENT;
-    for (unsigned i=0;i<d->keyword_count;i++) if (!strcasecmp(d->keywords[i].name,name)) return (int)d->keywords[i].page;
-    if (prefix) for (unsigned i=0;i<d->keyword_count;i++) if (!strncasecmp(d->keywords[i].name,name,strlen(name))) return (int)d->keywords[i].page;
-    return -ENOENT;
+    for (int pass=0;pass<1+!!prefix;pass++) {
+        int found=0;
+        for (unsigned i=0;i<d->keyword_count;i++) {
+            const struct hf_keyword *k=&d->keywords[i];
+            if (k->table!=table || strncasecmp(k->name,name,n) || (!pass && k->name[n])) continue;
+            found=1;
+            if (*first<0) { *first=(int)k->page; *topics=1; }
+            else if (k->page!=(unsigned)*first) *topics=2;
+        }
+        if (found) return;
+    }
 }
+int hf_table_keyword(struct hf_document *d,char table,const char *names,int prefix,unsigned *topics)
+{
+    int first=-1; unsigned count=0;
+    if (topics) *topics=0;
+    if (!names) return -ENOENT;
+    for (const char *s=names;*s;) {
+        while (*s==' ' || *s==';') s++;
+        size_t n=strcspn(s,";"); while (n && s[n-1]==' ') n--;
+        if (n && n<128) keyword_pages(d,table,s,n,prefix,&first,&count);
+        s+=strcspn(s,";");
+    }
+    if (topics) *topics=count;
+    return first>=0 ? first : -ENOENT;
+}
+int hf_keyword(struct hf_document *d,const char *name,int prefix) { return hf_table_keyword(d,'K',name,prefix,NULL); }
 /* Navigation macros used by compiled help. Parsing never executes code. Each
  * complete call is validated; a refused call leaves the caller's page alone. */
 int hf_macro(struct hf_document *d,const char *macro,unsigned current)
@@ -200,8 +224,8 @@ int hf_macro(struct hf_document *d,const char *macro,unsigned current)
             char *end; unsigned long hash=strtoul(args[1],&end,0); if (*end || hash>UINT32_MAX) return -EINVAL;
             result=hf_hash(d,(uint32_t)hash);
         } else if (!strcasecmp(name,"KLink") || !strcasecmp(name,"KL") || !strcasecmp(name,"ALink") || !strcasecmp(name,"AL")) {
-            if (!argc) return -EINVAL;
-            result=hf_keyword(d,args[0],0);
+            if (!argc) return -EINVAL;   /* fx-bc-acc1: ALink searches the A-keyword table, KLink the K table */
+            result=hf_table_keyword(d,(name[0]|32)=='a' ? 'A' : 'K',args[0],0,NULL);
         } else return -ENOSYS;
         if (result<0) return result;
         while (*s==' ') s++;

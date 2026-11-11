@@ -2997,6 +2997,14 @@ msgid "Tools"
 msgstr "Strumenti"
 
 #: apps/accessories/msconfig_view.c
+msgid "Signature Verification"
+msgstr "Verifica firma"
+
+#: apps/accessories/msconfig_view.c
+msgid "Version Conflicts"
+msgstr "Conflitti di versione"
+
+#: apps/accessories/msconfig_view.c
 msgid "Driver class"
 msgstr "Classe driver"
 
@@ -3019,6 +3027,14 @@ msgstr "Commento"
 #: apps/accessories/msconfig_view.c
 msgid "File"
 msgstr "File"
+
+#: apps/accessories/msconfig_view.c
+msgid "Backed-up version"
+msgstr "Versione salvata"
+
+#: apps/accessories/msconfig_view.c
+msgid "Current version"
+msgstr "Versione attuale"
 
 #: apps/accessories/msconfig_view.c
 msgid "Accelerated display driver"
@@ -3101,6 +3117,47 @@ msgstr "Eliminato"
 #: apps/accessories/msconfig_view.c
 msgid "Changed"
 msgstr "Modificato"
+
+#: apps/accessories/msconfig_view.c
+msgid "Modified after signing"
+msgstr "Modificato dopo la firma"
+
+#: apps/accessories/msconfig_view.c
+msgid "Not signed"
+msgstr "Non firmato"
+
+#: apps/accessories/msconfig_view.c
+msgid "Type a folder that starts with / to look for other files."
+msgstr "Digitare una cartella che inizia con / per cercare altri file."
+
+#: apps/accessories/msconfig_view.c
+#, c-format
+msgid "Signature Verification could not complete: %s."
+msgstr "Impossibile completare la verifica della firma: %s."
+
+#: apps/accessories/msconfig_view.c
+#, c-format
+msgid "%u files scanned. The system catalogue does not match the signed update: no file is trusted."
+msgstr "%u file analizzati. Il catalogo di sistema non corrisponde all'aggiornamento firmato: nessun file è attendibile."
+
+#: apps/accessories/msconfig_view.c
+#, c-format
+msgid "%u files scanned: %u signed, %u not signed."
+msgstr "%u file analizzati: %u firmati, %u non firmati."
+
+#: apps/accessories/msconfig_view.c
+msgid "Only administrators can restore system files."
+msgstr "Solo gli amministratori possono ripristinare i file di sistema."
+
+#: apps/accessories/msconfig_view.c
+#, c-format
+msgid "The file could not be restored: %s."
+msgstr "Impossibile ripristinare il file: %s."
+
+#: apps/accessories/msconfig_view.c
+#, c-format
+msgid "%s was restored; the version it replaced is kept in C:\\WINDOWS\\VCM."
+msgstr "%s è stato ripristinato; la versione sostituita è conservata in C:\\WINDOWS\\VCM."
 
 #: apps/accessories/msconfig_view.c
 msgctxt "menu:msconfig-file"
@@ -3211,6 +3268,66 @@ msgid "&Restore..."
 msgstr "&Ripristina..."
 
 #: apps/accessories/msconfig_view.c
+msgid "Signature Verification checks that files are listed in the signed CiukiOS system catalogue"
+msgstr "Verifica firma controlla che i file siano elencati nel catalogo di sistema firmato di CiukiOS"
+
+#: apps/accessories/msconfig_view.c
+msgid "and were not changed after signing."
+msgstr "e che non siano stati modificati dopo la firma."
+
+#: apps/accessories/msconfig_view.c
+msgid "Notify me if any &system files are not signed"
+msgstr "Avvisa se alcuni file di &sistema non sono firmati"
+
+#: apps/accessories/msconfig_view.c
+msgid "Look for &other files that are not digitally signed"
+msgstr "Cerca &altri file privi di firma digitale"
+
+#: apps/accessories/msconfig_view.c
+msgid "Look in &folder:"
+msgstr "Cerca nella &cartella:"
+
+#: apps/accessories/msconfig_view.c
+msgid "File &type:"
+msgstr "&Tipo di file:"
+
+#: apps/accessories/msconfig_view.c
+msgid "&Include subfolders"
+msgstr "&Includi sottocartelle"
+
+#: apps/accessories/msconfig_view.c
+msgid "Save the results to a &log file (SIGVERIF.TXT)"
+msgstr "Salva i risultati in un file di &registro (SIGVERIF.TXT)"
+
+#: apps/accessories/msconfig_view.c
+msgid "&Append to the existing log"
+msgstr "A&ggiungi al registro esistente"
+
+#: apps/accessories/msconfig_view.c
+msgid "&Start"
+msgstr "&Avvia"
+
+#: apps/accessories/msconfig_view.c
+msgid "Click Start to check the signatures."
+msgstr "Fare clic su Avvia per controllare le firme."
+
+#: apps/accessories/msconfig_view.c
+msgid "When a program installs an older version of a file over a newer one, the newer file is kept"
+msgstr "Quando un programma installa una versione precedente di un file sopra una più recente, quella recente"
+
+#: apps/accessories/msconfig_view.c
+msgid "in C:\\WINDOWS\\VCM. Select it and click Restore Selected File to use it again."
+msgstr "viene conservata in C:\\WINDOWS\\VCM. Selezionarla e fare clic su Ripristina file selezionato."
+
+#: apps/accessories/msconfig_view.c
+msgid "No version conflict has been recorded."
+msgstr "Nessun conflitto di versione registrato."
+
+#: apps/accessories/msconfig_view.c
+msgid "&Restore Selected File"
+msgstr "&Ripristina file selezionato"
+
+#: apps/accessories/msconfig_view.c
 msgctxt "dialog:msconfig-buttons"
 msgid "&Apply"
 msgstr "&Applica"
@@ -3307,11 +3424,6 @@ msgstr "CiukiOS Configurazione di sistema - Classic computing, one woof at a tim
 #: apps/accessories/msconfig_view.c
 msgid "That file is not the original CiukiOS file."
 msgstr "Questo file non è il file CiukiOS originale."
-
-#: apps/accessories/msconfig_view.c
-#, c-format
-msgid "The file could not be restored: %s."
-msgstr "Impossibile ripristinare il file: %s."
 
 #: apps/accessories/msconfig_view.c
 msgid "The file was restored; the previous one is in C:\\SYSTEM\\HELPDESK\\SFC."

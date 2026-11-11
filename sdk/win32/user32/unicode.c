@@ -838,6 +838,23 @@ BOOL W32API SystemParametersInfoW(UINT action, UINT param, void *value,
     BOOL ok=SystemParametersInfoA(action,sizeof(ansi),&ansi,flags);
     u32_text_free(name); return ok;
   }
+  case 62: case 63: { /* fx-bc-acc1: SERIALKEYSW, two string pointers */
+    struct sk_record { UINT cb; DWORD flags; void *active, *port; UINT baud, state, reserved; };
+    if(!value || param!=sizeof(struct sk_record) || w32_u32(value)!=sizeof(struct sk_record)) return u32_fail(87);
+    struct sk_record *wide=value, ansi=*wide;
+    ansi.cb=sizeof(ansi);
+    if(action==62) {
+      static WCHAR port[8];
+      if(!SystemParametersInfoA(action,sizeof(ansi),&ansi,flags)) return 0;
+      if(ansi.active) u32_to_wide(port,8,ansi.active,-1);
+      *wide=ansi; wide->active=ansi.active ? port : 0; return 1;
+    }
+    char *active=wide->active ? u32_narrow(wide->active) : 0;
+    if(wide->active && !active) return 0;
+    ansi.active=active;
+    BOOL ok=SystemParametersInfoA(action,sizeof(ansi),&ansi,flags);
+    u32_text_free(active); return ok;
+  }
   case 31: /* SPI_GETICONTITLELOGFONT */
     if (!w)
       return u32_fail(87);

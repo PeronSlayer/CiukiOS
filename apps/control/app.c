@@ -68,10 +68,19 @@ static const uint32_t swatches[6] = {0x375564u, 0x2f6f6bu, 0x3a3f6bu, 0x6b4f3au,
 #define CP_POSITIONS 5
 static const int mode_order[CP_POSITIONS] = {CFG_WALL_CENTER, CFG_WALL_TILE, CFG_WALL_STRETCH, CFG_WALL_FIT, CFG_WALL_FILL};
 static int power_meter_requested;   /* G11: "--panel=power-meter" opens the Power Meter tab */
+static int accwiz_requested;        /* fx-bc-acc1: "--panel=accwiz" opens the Accessibility Wizard */
+static char acw_requested[CFG_PATH_MAX];   /* fx-bc-acc1 AC-7: a .acw settings file to apply */
+int cp_accwiz_file(const char *path)
+{
+    size_t n = path ? strlen(path) : 0;
+    if (n < 5 || n >= sizeof(acw_requested) || path[0] != '/' || strcasecmp(path + n - 4, ".acw")) return -1;
+    memcpy(acw_requested, path, n + 1); return CP_ACCESS;
+}
 int cp_page_index(const char *name)
 {
     if (name && !strcmp(name, "storage")) return CP_AUTOPLAY;
     if (name && !strcmp(name, "power-meter")) { power_meter_requested = 1; return CP_POWER; }
+    if (name && !strcmp(name, "accwiz")) { accwiz_requested = 1; return CP_ACCESS; }   /* fx-bc-acc1: Start > Accessibility Wizard */
     for (int i = 0; i < CP_PAGES; i++) if (name && !strcmp(name, page_names[i])) return i;
     return CP_HOME;
 }
@@ -2447,7 +2456,7 @@ static int build_tab(const struct cp_app *a)
     case CP_INTERNET: return a->internet_tab;
     case CP_POWER: return a->pw_tab;
     case CP_DATETIME: return a->dt_tab;
-    case CP_ACCESS: return a->ac_tab * (AC_V_MAGNIFIER + 1) + a->ac_view;
+    case CP_ACCESS: return a->ac_view == AC_V_WIZARD ? 1000 + a->ac_wiz_page : a->ac_tab * AC_V_COUNT + a->ac_view;
     default: return 0;
     }
 }
@@ -2982,6 +2991,8 @@ void cp_open(struct cp_app *a, int page)
     a->status[0] = 0;
     a->dm_updating = 0;
     if (a->page == CP_ACCESS) { load(a,&a->cfg); a->access_loaded=a->cfg.access; a->ac_view=AC_V_MAIN; }
+    if (a->page == CP_ACCESS && accwiz_requested) { accwiz_requested=0; ac_wiz_open(a); return; }
+    if (a->page == CP_ACCESS && acw_requested[0]) { char path[CFG_PATH_MAX]; memcpy(path,acw_requested,sizeof(path)); acw_requested[0]=0; ac_acw_open(a,path); return; }
     if (a->page == CP_DRIVERS) { a->detail_list = C_DRIVERS; a->detail_index = 0; }
     if (a->page == CP_DEVICES || a->page == CP_DRIVERS || a->page == CP_SYSTEM || a->page == CP_AUTOPLAY) refresh(a);
     if (a->page == CP_POWER) pw_open(a);

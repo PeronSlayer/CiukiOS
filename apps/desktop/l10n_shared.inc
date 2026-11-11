@@ -17,7 +17,7 @@ static const char *const desk_l10n_shared[] __attribute__((unused)) = {
     N_("Graphics Demo"), N_("Hardware Report"), N_("System Configuration"), N_("Printers"),
     N_("Network Neighborhood and Sharing"), N_("Resource Meter"), N_("Scheduled Tasks"), N_("System Information"),
     N_("Disk Management"), N_("System Monitor"), N_("Registry Editor"), N_("Log Viewer"), N_("Quick View"),
-    N_("Clipboard Viewer"), N_("Briefcase"), N_("Calculator"), N_("Character Map"), N_("Clock"), N_("CiukiOS Help"),
+    N_("Clipboard Viewer"), N_("Briefcase"), N_("Calculator"), N_("Character Map"), N_("Clock"), N_("CiukiOS Help"), N_("Control Panel"),
     N_("Volume Control"), N_("Sound Recorder"), N_("Media Player"), N_("Music Player"), N_("Image Viewer"),
     N_("Minesweeper"), N_("Solitaire"), N_("Serial Terminal"), N_("Direct Cable Connection"), N_("Web browser"),
     /* Appearance items (appearance.h) */

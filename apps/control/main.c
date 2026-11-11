@@ -1818,7 +1818,8 @@ int main(int argc, char **argv)
             char *end;unsigned long n=strtoul(argv[i]+7,&end,10);
             if (!argv[i][7] || *end || !n || n>DESK_GAME_COUNT) return 2;
             game=(unsigned)n;page=CP_JOYSTICK;
-        } else return 2;
+        } else if (argv[i][0] == '/' && cp_accwiz_file(argv[i]) == CP_ACCESS) page = CP_ACCESS;   /* fx-bc-acc1: a .acw file */
+        else return 2;
     }
     if (page==CP_MODEMS || page==CP_TELEPHONY) {
         /* Start > Settings > Modems/Telephony opens only the sheet */

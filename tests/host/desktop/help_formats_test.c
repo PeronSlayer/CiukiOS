@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "../../../apps/accessories/help.h"
 #include "../../../apps/desktop/help_request.h"
+#include "../../../apps/desktop/catalog.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -338,6 +339,69 @@ static void search_regression(const char *path)
     free(before); help_detach(a); free(pixels); free(u); free(a);
     puts("PASS storage-pressure Search preserves displayed raster and every topic match");
 }
+/* fx-bc-acc1 HP-5: the WinHelp and HTML Help request commands as winuser.h and htmlhelp.h number them. */
+static void winhelp_commands(const char *folder)
+{
+    char keys[512],chm[512],argument[161];
+    snprintf(keys,sizeof(keys),"%s/keys.hlp",folder); snprintf(chm,sizeof(chm),"%s/stored.chm",folder);
+    struct hf_document *d=NULL; assert(!hf_open_file(&d,keys));
+    int first=hf_table_keyword(d,'K',"Overview",0,NULL),second=hf_context(d,42); unsigned topics=0;
+    assert(first>=0 && second>=0 && first!=second);
+    assert(hf_table_keyword(d,'K',"Both",0,&topics)>=0 && topics==2);                /* several topics */
+    assert(hf_table_keyword(d,'K',"missing; Second",0,&topics)==second && topics==1); /* a semicolon list */
+    assert(hf_table_keyword(d,'A',"Anchor",0,&topics)==second && topics==1);
+    assert(hf_table_keyword(d,'K',"Anchor",0,NULL)==-ENOENT);                       /* tables stay apart */
+    assert(hf_table_keyword(d,'V',"Volume",0,NULL)==second);
+    assert(hf_macro(d,"ALink(\"Anchor\")",(unsigned)first)==second);
+    assert(hf_macro(d,"KLink(\"Anchor\")",(unsigned)first)==-ENOENT);
+    hf_close(d);
+    /* Opening a .hlp or .chm file starts Help (Winhlp32 / HH.EXE association). */
+    assert(!strcmp(desk_catalog_file("/Windows/Help/Guide.HLP")->name,"help") && !strcmp(desk_catalog_file("/x/guide.chm")->name,"help"));
+    struct help_app *a=calloc(1,sizeof(*a)); struct du_ui *u=calloc(1,sizeof(*u));
+    uint32_t *pixels=calloc(HELP_W*HELP_H,4); assert(a && u && pixels);
+    du_init(u,pixels,HELP_W,HELP_H); assert(!help_attach(a,u)); a->reopen_back=headless_back;
+    /* HELP_CONTENTS (3) ignores dwData and opens the contents topic, never a keyword search. */
+    assert(desk_help_encode(argument,1,DESK_WH_CONTENTS,0,keys,"")); assert(!help_open_argument(a,argument));
+    assert(a->topic==-2 && a->external_page==a->document->home); frame(u);
+    /* HELP_KEY (0x101): one topic opens it. */
+    assert(desk_help_encode(argument,1,DESK_WH_KEY,0,keys,"Second")); assert(!help_request_current(a,argument));
+    assert(a->external_page==(unsigned)second);
+    /* Several topics: the page stays and the Index shows the keyword. */
+    help_tab(a,HELP_TAB_CONTENTS);
+    assert(desk_help_encode(argument,1,DESK_WH_KEY,0,keys,"Both")); assert(!help_request_current(a,argument));
+    assert(a->external_page==(unsigned)second && du_get(u,H_TABS)->active==HELP_TAB_INDEX && !strcmp(du_get(u,H_INDEX_EDIT)->text,"Both"));
+    frame(u);
+    /* The Index lists only K keywords. */
+    for (unsigned i=0;i<a->index_count;i++) assert(strcmp(a->index[i].keyword,"Anchor") && strcmp(a->index[i].keyword,"Volume"));
+    /* HELP_PARTIALKEY "" shows the Index; a prefix with one topic opens it. */
+    help_tab(a,HELP_TAB_CONTENTS);
+    assert(desk_help_encode(argument,1,DESK_WH_PARTIALKEY,0,keys,"")); assert(!help_request_current(a,argument));
+    assert(du_get(u,H_TABS)->active==HELP_TAB_INDEX);
+    assert(desk_help_encode(argument,1,DESK_WH_PARTIALKEY,0,keys,"Over")); assert(!help_request_current(a,argument));
+    assert(a->external_page==(unsigned)first);
+    /* HELP_MULTIKEY: the table letter, then the keyword. */
+    assert(desk_help_encode(argument,1,DESK_WH_MULTIKEY,0,keys,"VVolume")); assert(!help_request_current(a,argument));
+    assert(a->external_page==(unsigned)second);
+    /* HELP_FINDER: Help Topics (Contents tab), same page; HELP_FORCEFILE and HELP_SETWINPOS keep the page. */
+    help_tab(a,HELP_TAB_INDEX);
+    assert(desk_help_encode(argument,1,DESK_WH_FINDER,0,keys,"")); assert(!help_request_current(a,argument));
+    assert(du_get(u,H_TABS)->active==HELP_TAB_CONTENTS && a->external_page==(unsigned)second);
+    assert(desk_help_encode(argument,1,DESK_WH_FORCEFILE,0,keys,"")); assert(!help_request_current(a,argument) && a->external_page==(unsigned)second);
+    assert(desk_help_encode(argument,1,DESK_WH_SETWINPOS,0,keys,"")); assert(!help_request_current(a,argument) && a->external_page==(unsigned)second);
+    frame(u);
+    /* HTML Help: HH_KEYWORD_LOOKUP opens the single topic of an HHK keyword; HH_ALINK_LOOKUP without an A table
+     * shows the Index. */
+    assert(!help_open_argument(a,chm) && a->document->format==2);
+    int chm_first=hf_keyword(a->document,"Overview",0),chm_second=hf_keyword(a->document,"Second",0);
+    assert(chm_first>=0 && chm_second>=0);
+    assert(desk_help_encode(argument,2,DESK_HH_KEYWORD_LOOKUP,0,chm,"Second")); assert(!help_request_current(a,argument));
+    assert(a->external_page==(unsigned)chm_second);
+    help_tab(a,HELP_TAB_CONTENTS);
+    assert(desk_help_encode(argument,2,DESK_HH_ALINK_LOOKUP,0,chm,"Overview")); assert(!help_request_current(a,argument));
+    assert(a->external_page==(unsigned)chm_second && du_get(u,H_TABS)->active==HELP_TAB_INDEX); frame(u);
+    help_detach(a); free(pixels); free(u); free(a);
+    puts("PASS fx-bc-acc1 WinHelp HELP_CONTENTS/KEY/PARTIALKEY/MULTIKEY/FINDER/FORCEFILE/SETWINPOS, ALink table, HtmlHelp keyword/ALink lookup");
+}
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -361,7 +425,7 @@ int main(int argc,char **argv)
         printf("PASS owner-local help format=%u topics=%u keywords=%u contexts=%u loaded=%u links=%u\n",d->format,d->count,d->keyword_count,d->context_count,loaded,links);
         hf_close(d); fflush(stdout); return 0;
     }
-    assert(argc==2); request_codec(); rich_pages(argv[1]);
+    assert(argc==2); request_codec(); rich_pages(argv[1]); winhelp_commands(argv[1]);
     const char *names[]={"phrases.hlp","phrases40.hlp","compressed.hlp","stored.chm","lzx.chm"};
     char path[512];
     for (unsigned i=0;i<5;i++) { snprintf(path,sizeof(path),"%s/%s",argv[1],names[i]); check_document(path,i<3 ? 1 : 2); }

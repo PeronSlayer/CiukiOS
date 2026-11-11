@@ -21,6 +21,7 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #include "../libdeskui/deskui.h"
 #include "../libdeskui/textarea.h"
 #include "../desktop/settings.h"
+#include "../desktop/serialkeys.h"   /* fx-bc-acc1 AC-6 */
 #include "../desktop/customize.h"
 #include "../desktop/shell_link.h"
 #include "../desktop/startup.h"
@@ -543,6 +544,11 @@ struct cp_app {
     struct access_settings access_loaded, ac_backup;
     int ac_tab, ac_view;
     struct du_item ac_tabs[5], ac_items[HC_COUNT];
+    struct du_item ac_ports[4], ac_bauds[7]; char ac_port_text[4][8], ac_baud_text[7][8];   /* fx-bc-acc1 SerialKeys */
+    /* fx-bc-acc1 AC-7: Accessibility Wizard state (access.inc) */
+    int ac_wiz_page, ac_wiz_text, ac_wiz_font, ac_wiz_swap, ac_wiz_swap_before, ac_wiz_swap_set;
+    uint32_t ac_wiz_options; uint16_t ac_wiz_dpi_before, ac_wiz_dpi_set;
+    struct acw_settings ac_import;   /* fx-bc-acc1 AC-7: the .acw file waiting for OK */
 };
 void cp_game_open(struct cp_app *, unsigned);
 void cp_joystick_result(struct cp_app *, const struct ciuki_joystick_control *, int);
@@ -552,6 +558,8 @@ int cp_attach(struct cp_app *, struct du_ui *, int page);
 int cp_wallpaper_set(struct cp_app *, const char *path);
 void cp_detach(struct cp_app *);
 int cp_page_index(const char *name);
+/* fx-bc-acc1 AC-7: opening a .acw file (Files, Run) shows Accessibility Options and asks to apply it. */
+int cp_accwiz_file(const char *path);
 void cp_tick(struct cp_app *);
 /* fx-uaccounts: adopt finished worker results (accounts/users, network,
  * game properties); cheap when nothing finished. The native loop calls it

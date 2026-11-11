@@ -8,6 +8,22 @@ enum { I_HOME=1700,I_PROXY,I_PORT,I_CACHE,I_APPLY,I_DAYS,I_CLEAR,I_TRUSTED,I_RES
        I_PICTURES,I_ANIMATIONS,I_PRINT_BACK,I_ADDRESS_SEARCH,I_UNDERLINE,
        I_D_COLORS=1810,I_D_FONTS,I_D_LANGUAGES,I_D_ACCESSIBILITY,I_D_LAN,I_D_RESET=1820,I_D_RESET_ZONE,I_D_RESET_LEVEL };
 #define INTERNET_ADVANCED_TAB 9
+/* fx-bc-acc1: a row of buttons right-aligned at the page edge (x 532). Each keeps its English width unless
+ * the translated label needs more (the layout_audit.h margin, as fit()); gaps[i] is the space left of
+ * button i. With add_buttons 0 it only returns the x where the row starts, so the edit field on its left
+ * can be added first (focus order unchanged) and take the remaining width. */
+struct internet_row_button { int id,width; const char *label; };
+static int internet_button_row(struct cp_app *a,int y,const struct internet_row_button *b,int n,const int *gaps,int add_buttons)
+{
+    int x=532,xs[8],ws[8];
+    if(n>8)n=8;
+    for(int i=n-1;i>=0;i--) {
+        ws[i]=du_label_width(_(b[i].label))+8; if(ws[i]<b[i].width)ws[i]=b[i].width;
+        x-=ws[i];xs[i]=x;x-=gaps[i];
+    }
+    for(int i=0;add_buttons && i<n;i++)add(a,DU_BUTTON,b[i].id,xs[i],y,ws[i],24,_(b[i].label));   /* focus order left to right */
+    return x;
+}
 static int internet_capture(struct cp_app *a)
 {
     struct cp_internet_options *o=&a->internet;char *end;
@@ -305,18 +321,25 @@ static void internet_build(struct cp_app *a)
     switch(a->internet_tab) {
     case 0:
         add(a,DU_LABEL,1740,24,78,508,18,_("Home page (http, https, file or about)"));
-        add(a,DU_EDIT,I_HOME,24,98,300,24,a->internet.home);
-        add(a,DU_BUTTON,I_USE_DEFAULT,332,98,98,24,_("Use &Default"));
-        add(a,DU_BUTTON,I_USE_BLANK,436,98,96,24,_("Use &Blank"));
+        {   /* fx-bc-acc1: the buttons keep their English boxes and grow to a longer translation; the
+             * edit field gives up the width (Italian "Pagina predefinita" needs 111 pixels) */
+            static const struct internet_row_button home[]={{I_USE_DEFAULT,98,N_("Use &Default")},{I_USE_BLANK,96,N_("Use &Blank")}};
+            static const int gaps[]={8,6};
+            add(a,DU_EDIT,I_HOME,24,98,internet_button_row(a,98,home,2,gaps,0)-24,24,a->internet.home);
+            internet_button_row(a,98,home,2,gaps,1);
+        }
         add(a,DU_LABEL,1741,24,136,508,18,_("Proxy host (blank connects directly), port"));
         add(a,DU_EDIT,I_PROXY,24,158,380,24,a->internet.proxy);
         snprintf(number,sizeof(number),"%u",a->internet.port);add(a,DU_EDIT,I_PORT,416,158,116,24,number);
         add(a,DU_LABEL,1742,24,196,508,18,_("Memory cache (0 to 16 MiB)"));
-        snprintf(number,sizeof(number),"%u",a->internet.cache_mb);add(a,DU_EDIT,I_CACHE,24,218,116,24,number);
-        add(a,DU_BUTTON,I_COLORS,150,218,92,24,_("C&olors..."));
-        add(a,DU_BUTTON,I_FONTS,246,218,88,24,_("Fo&nts..."));
-        add(a,DU_BUTTON,I_LANGUAGES,338,218,96,24,_("&Languages..."));
-        add(a,DU_BUTTON,I_ACCESSIBILITY,438,218,94,24,_("Acc&essibility..."));
+        {   /* the same rule for the four appearance buttons ("Accesso facilitato..." needs 117 pixels) */
+            static const struct internet_row_button looks[]={{I_COLORS,92,N_("C&olors...")},{I_FONTS,88,N_("Fo&nts...")},
+                {I_LANGUAGES,96,N_("&Languages...")},{I_ACCESSIBILITY,94,N_("Acc&essibility...")}};
+            static const int gaps[]={10,4,4,4};
+            snprintf(number,sizeof(number),"%u",a->internet.cache_mb);
+            add(a,DU_EDIT,I_CACHE,24,218,internet_button_row(a,218,looks,4,gaps,0)-24,24,number);
+            internet_button_row(a,218,looks,4,gaps,1);
+        }
         add(a,DU_LABEL,1743,24,250,508,18,_("Default search page (http or https)"));
         add(a,DU_EDIT,I_SEARCH,24,272,508,24,a->internet.search);
         break;

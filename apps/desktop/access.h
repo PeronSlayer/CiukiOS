@@ -87,6 +87,8 @@ struct access_settings {
     uint32_t pointer;             /* ACC_POINTER_* */
     char scheme[ACC_SCHEME_MAX];  /* the high-contrast theme name */
     uint32_t mag_on, mag_level, mag_follow, mag_invert, mag_dock, mag_percent;
+    /* fx-bc-acc1 AC-6: SerialKeys (SERIALKEYS.dwFlags, the COM port 1..4 and the baud rate; serialkeys.h). */
+    uint32_t serial, serial_port, serial_baud;
 };
 /* Header-only: settings.c (also linked into Setup) needs them without the engine. */
 static inline int access_scheme_valid(const char *name)
@@ -112,6 +114,7 @@ static inline void access_defaults(struct access_settings *s)
     s->timeout_ms = 300000; s->status = 1;
     for (unsigned i = 0; acc_high_contrast_names[0][i] && i + 1 < ACC_SCHEME_MAX; i++) s->scheme[i] = acc_high_contrast_names[0][i];
     s->mag_level = 2; s->mag_follow = ACC_MAG_MOUSE | ACC_MAG_FOCUS; s->mag_percent = 25;
+    s->serial = ACC_AVAILABLE; s->serial_port = 1; s->serial_baud = 300;   /* GIDEI: interfaces start at 300 baud */
 }
 
 /* ---- tones ---------------------------------------------------------------

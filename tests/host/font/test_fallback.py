@@ -41,6 +41,39 @@ def expected_symbols():
     return [(int(cp, 16), int(advance)) for _, cp, advance in rows]
 
 
+def expected_webdings():
+    """fx-bc-acc1 FT-6: N4384 section 6 detailed tables (independent of the annex list behind webdings-map.tsv)."""
+    rows = dict(line.split('\t') for line in Path(__file__).with_name('webdings-expected.tsv').read_text().splitlines() if line)
+    result = {int(byte, 16): int(cp, 16) for byte, cp in rows.items()}
+    assert sorted(result) == [c for c in range(0x21, 0x100) if c != 0x7f]
+    result[0x20] = 0x20
+    return result
+
+
+def symbol_cmap(data):
+    cmap = table(data, b'cmap')
+    assert struct.unpack_from('>HH', cmap) == (0, 1)
+    platform, encoding, offset = struct.unpack_from('>HHI', cmap, 4)
+    assert (platform, encoding) == (3, 0)
+    sub = cmap[offset:]
+    assert struct.unpack_from('>H', sub)[0] == 4
+    n = struct.unpack_from('>H', sub, 6)[0] // 2
+    actual = {}
+    for i in range(n):
+        end = struct.unpack_from('>H', sub, 14 + 2 * i)[0]
+        start = struct.unpack_from('>H', sub, 16 + 2 * n + 2 * i)[0]
+        delta = struct.unpack_from('>h', sub, 16 + 4 * n + 2 * i)[0]
+        roff_at = 16 + 6 * n + 2 * i
+        roff = struct.unpack_from('>H', sub, roff_at)[0]
+        for cp in range(start, min(end, 0xfffe) + 1):
+            glyph = struct.unpack_from('>H', sub, roff_at + roff + 2 * (cp - start))[0] if roff else cp
+            if not roff or glyph:
+                glyph = (glyph + delta) & 0xffff
+            if glyph:
+                actual[cp] = glyph
+    return actual
+
+
 def table(data, name):
     for i in range(struct.unpack_from('>H', data, 4)[0]):
         tag, _, offset, size = struct.unpack_from('>4sIII', data, 12 + i * 16)
@@ -204,17 +237,53 @@ class FallbackTests(unittest.TestCase):
         for i in range(struct.unpack_from('>H', name, 2)[0]):
             self.assertEqual(struct.unpack_from('>HH', name, 6 + i * 12), (3, 0))
 
+    def test_webdings_semantics_symbol_cmap_and_provenance(self):
+        """fx-bc-acc1 FT-6: the OFL Webdings replacement: N4384 identities, symbol cmap, names, licences."""
+        expected = expected_webdings()
+        declared = {int(byte, 16): int(cp, 16)
+                    for byte, cp, _ in (line.split('\t') for line in (SYMBOLS / 'webdings-map.tsv').read_text().splitlines()
+                                       if line and not line.startswith('#'))}
+        self.assertEqual(declared, expected)
+        self.assertEqual(len(declared), 223)
+        record = json.loads((SYMBOLS / 'UPSTREAM.json').read_text())
+        for name in ('webdings.ttf', 'webdings-map.tsv', 'build_webdings.py', 'NotoSansMath.source', 'NOTO-MATH-OFL.txt'):
+            self.assertEqual(hashlib.sha256((SYMBOLS / name).read_bytes()).hexdigest(), record['files'][name], name)
+        self.assertIn('SIL OPEN FONT LICENSE', (SYMBOLS / 'NOTO-MATH-OFL.txt').read_text())
+        data = (SYMBOLS / 'webdings.ttf').read_bytes()
+        actual = symbol_cmap(data)
+        self.assertEqual(set(actual), {0xf000 + c for c in declared})
+        self.assertEqual(len(set(actual.values())), 223)
+        self.assertEqual(struct.unpack_from('>H', table(data, b'maxp'), 4)[0], 224)
+        self.assertEqual(struct.unpack_from('>H', table(data, b'head'), 18)[0], 2048)
+        os2 = table(data, b'OS/2')
+        self.assertEqual(os2[32], 5)
+        self.assertEqual(struct.unpack_from('>I', os2, 78)[0], 0x80000000)   # symbol code page
+        self.assertEqual(struct.unpack_from('>H', os2, 8)[0], 0)              # installable embedding
+        name = table(data, b'name')
+        count, strings = struct.unpack_from('>HH', name, 2)
+        family = None
+        for i in range(count):
+            platform, encoding, _, name_id, length, offset = struct.unpack_from('>6H', name, 6 + i * 12)
+            self.assertEqual((platform, encoding), (3, 0))
+            if name_id == 1:
+                family = name[strings + offset:strings + offset + length].decode('utf-16-be')
+        self.assertEqual(family, 'Webdings')
+        # Every identity appears in an OFL input: no outline is ever substituted (build_webdings.py raises).
+
     def test_production_native_gdi_symbols_rasters_order_and_cleanup(self):
         out = ROOT / 'build/host/font-fallback'
         out.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=out) as temp:
             folder = Path(temp)
             expected = expected_symbols()
+            webdings = expected_webdings()
             (folder / 'symbols_expected.h').write_text(
                 'static const unsigned wingdings_unicode[256] = {'
                 + ','.join(str(cp) for cp, _ in expected) + '};\n'
                 + 'static const int wingdings_advance[256] = {'
-                + ','.join(str(advance) for _, advance in expected) + '};\n')
+                + ','.join(str(advance) for _, advance in expected) + '};\n'
+                + 'static const unsigned webdings_unicode[256] = {'
+                + ','.join(str(webdings.get(c, 0)) for c in range(256)) + '};\n')
             for name in ('system', 'installed', 'external'):
                 (folder / name).mkdir()
             for source in (ROOT / 'assets/fonts/liberation').glob('*.ttf'):

@@ -7,23 +7,53 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+/* fx-bc-acc1 HP-5: a keyword request (HELP_KEY, HELP_PARTIALKEY, HELP_MULTIKEY, HH_KEYWORD_LOOKUP,
+ * HH_ALINK_LOOKUP). One topic opens; none or several leave the page and show the Index with the keyword
+ * (WinHelpA: "If there is more than one match, displays the Index"; HELP_PARTIALKEY "" shows the Index). */
+static int keyword_request(struct hf_document *d,const struct desk_help_request *r,unsigned *topics)
+{
+    const char *names=r->query; char table='K'; int prefix=0;
+    if (d->format==1 && r->command==DESK_WH_MULTIKEY) { if (!names[0]) return -EINVAL; table=names[0]; names++; }
+    else if (d->format==1) prefix=r->command==DESK_WH_PARTIALKEY;
+    else if (r->command==DESK_HH_ALINK_LOOKUP) table='A';
+    return hf_table_keyword(d,table,names,prefix,topics);
+}
+static int keyword_command(const struct desk_help_request *r)
+{
+    return r->format==1 ? r->command==DESK_WH_KEY || r->command==DESK_WH_PARTIALKEY || r->command==DESK_WH_MULTIKEY :
+        r->command==DESK_HH_KEYWORD_LOOKUP || r->command==DESK_HH_ALINK_LOOKUP;
+}
+/* Commands that select no topic of an open document: Help Topics, HELP_FORCEFILE on the file already shown,
+ * HELP_SETWINPOS, and a keyword without a single topic. */
+static int request_stays(struct hf_document *d,const struct desk_help_request *r)
+{
+    if (r->format!=d->format) return 0;
+    if (keyword_command(r)) { unsigned topics; return keyword_request(d,r,&topics)<0 || topics!=1; }
+    return r->format==1 && (r->command==DESK_WH_FINDER || r->command==DESK_WH_FORCEFILE || r->command==DESK_WH_SETWINPOS);
+}
 static int select_request(struct hf_document *d,const struct desk_help_request *r)
 {
     if (!r) return (int)d->home;
     if (r->format!=d->format) return -EINVAL;
+    if (keyword_command(r)) {
+        if (d->format==1 && r->command==DESK_WH_MULTIKEY && !r->query[0]) return -EINVAL;
+        unsigned topics; int page=keyword_request(d,r,&topics);
+        return page>=0 && topics==1 ? page : (int)d->home;   /* the Index follows (help_request_ui) */
+    }
     if (d->format==1) {
         switch (r->command) {
-        case 1: case 8: return hf_context(d,r->context);
-        case 3: case 0x105: return hf_keyword(d,r->query,r->command==0x105);
-        case 0x102: return hf_macro(d,r->query,d->home);
-        case 0xb: case 4: case 9: return (int)d->home;
+        case DESK_WH_CONTEXT: case DESK_WH_CONTEXTPOPUP: return hf_context(d,r->context);
+        case DESK_WH_COMMAND: return hf_macro(d,r->query,d->home);
+        /* HELP_CONTENTS/HELP_INDEX: the |SYSTEM contents topic; dwData is ignored. */
+        case DESK_WH_CONTENTS: case DESK_WH_FINDER: case DESK_WH_HELPONHELP: case DESK_WH_FORCEFILE: case DESK_WH_SETWINPOS:
+            return (int)d->home;
         default: return -ENOSYS;
         }
     }
     switch (r->command) {
-    case 0: return r->query[0] ? hf_find(d,r->query) : (int)d->home;
-    case 1: case 2: case 3: return (int)d->home;
-    case 0xf: return hf_context(d,r->context);
+    case DESK_HH_DISPLAY_TOPIC: return r->query[0] ? hf_find(d,r->query) : (int)d->home;
+    case DESK_HH_DISPLAY_TOC: case DESK_HH_DISPLAY_INDEX: case DESK_HH_DISPLAY_SEARCH: return (int)d->home;
+    case DESK_HH_HELP_CONTEXT: return hf_context(d,r->context);
     default: return -ENOSYS;
     }
 }
@@ -93,23 +123,39 @@ int help_request_current(struct help_app *a,const char *argument)
     if (r.format==1 && r.command==0x102) {
         char macro[168]; snprintf(macro,sizeof(macro),"macro:%s",r.query); return help_follow(a,macro);
     }
+    if (request_stays(a->document,&r)) { help_request_ui(a,argument); return 0; }
     int selected=select_request(a->document,&r); if (selected<0) return selected;
     int fragment_error=request_fragment(a->document,(unsigned)selected,&r); if (fragment_error) return fragment_error;
     if (popup_request(argument)) return help_popup(a,a->document,(unsigned)selected,0);
     int e=help_document_show(a,(unsigned)selected); if (!e) help_request_ui(a,argument); return e;
 }
+static void index_show(struct help_app *a,const char *keyword)
+{
+    help_tab(a,1);
+    char first[128]; size_t n=strcspn(keyword,";"); if (n>=sizeof(first)) n=sizeof(first)-1;
+    memcpy(first,keyword,n); first[n]=0;
+    du_set_text(du_get(a->ui,H_INDEX_EDIT),first);
+    struct du_event e={.type=DU_EV_CHANGE,.id=H_INDEX_EDIT}; help_event(a->ui,&e,a);
+    du_invalidate_widget(a->ui,H_INDEX_EDIT);
+}
 void help_request_ui(struct help_app *a,const char *argument)
 {
     struct desk_help_request r;
-    if (!desk_help_decode(argument,&r) || r.format!=2) return;
-    if (r.command>=1 && r.command<=3) {
+    if (!desk_help_decode(argument,&r)) return;
+    if (a->document && r.format==a->document->format && keyword_command(&r)) {
+        /* None or several topics: the Index tab with the keyword typed (fx-bc-acc1 HP-5). */
+        unsigned topics; int page=keyword_request(a->document,&r,&topics);
+        if (page<0 || topics!=1) index_show(a,r.format==1 && r.command==DESK_WH_MULTIKEY && r.query[0] ? r.query+1 : r.query);
+        return;
+    }
+    if (r.format==1) {
+        if (r.command==DESK_WH_FINDER) help_tab(a,0);   /* HELP_FINDER: the Help Topics (Contents) tab */
+        return;
+    }
+    if (r.command>=DESK_HH_DISPLAY_TOC && r.command<=DESK_HH_DISPLAY_SEARCH) {
         help_tab(a,(int)r.command-1);
-        if (r.command==2 && r.query[0]) {
-            du_set_text(du_get(a->ui,H_INDEX_EDIT),r.query);
-            struct du_event e={.type=DU_EV_CHANGE,.id=H_INDEX_EDIT}; help_event(a->ui,&e,a);
-            du_invalidate_widget(a->ui,H_INDEX_EDIT);
-        }
-    } else if (r.command==0 && r.query[0]) {
+        if (r.command==DESK_HH_DISPLAY_INDEX && r.query[0]) index_show(a,r.query);
+    } else if (r.command==DESK_HH_DISPLAY_TOPIC && r.query[0]) {
         const char *fragment=strchr(r.query,'#'); if (fragment) (void)help_follow(a,fragment);
     }
 }
