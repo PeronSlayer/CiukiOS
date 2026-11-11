@@ -1669,6 +1669,22 @@ password is optional (password field), no default route or DNS change.
 #define CIUKI_DUN_VPN 16u
 #define CIUKI_DUN_CABLE_GUEST 32u
 #define CIUKI_DUN_CABLE_HOST 64u
+```
+
+fx-bc-nw5: Dial-Up Server on the serial slot (Windows 98 Dial-Up
+Networking > Connections > Dial-Up Server, "Allow caller access"). The
+kernel initialises the modem for manual answer, answers a RING with ATA,
+runs the PPP server (169.254.55.1, the caller gets 169.254.55.2) with the
+optional share-level password (any caller user name; ENCRYPTED_PASSWORD
+refuses PAP, "Require encrypted password"), and after each call hangs up
+(DTR drop) and monitors the line again until DISCONNECT. While no caller
+is connected the state stays DIALING ("Monitoring"). Administrators only.
+DISCONNECT with CIUKI_DUN_CALLER ends the current call only ("Disconnect
+User") and keeps the server answering.
+
+```c
+#define CIUKI_DUN_ANSWER 128u
+#define CIUKI_DUN_CALLER 256u
 struct ciuki_dialup {
     uint32_t version;
     uint32_t size;
@@ -8516,6 +8532,21 @@ Byte encoding, independent of C alignment/padding. SDK: ciuki/desktop.h.
 #include <ciuki/abi.h>
 #include <stdint.h>
 #include <ciuki/present.h>
+```
+
+fx-bc-w32q round 3 (lead decision 2026-11-11): the desktop's system-wide
+table of connections and windows (DESK_CLIENTS in desktop.h). It was 16;
+Windows 98 has no such small limit (top-level windows are bounded by the
+64 KiB USER heaps). The bound here is the desktop process's descriptor
+table (CIUKI_OPEN_MAX 128): in the worst case every window belongs to its
+own process and holds a channel and a surface descriptor, so 48 slots use
+at most 96 descriptors and leave 32 for the desktop's own devices, logs,
+mixer and launch channels. Each slot costs about 44 KiB of desktop memory
+(struct desk_client; 48 slots: 2.1 MiB). The window-list stream (count),
+Task Manager and the system tools use the same constant.
+
+```c
+#define DESK_CLIENT_SLOTS 48u
 #define DESK_VERSION 1u
 #define DESK_SHELL_VERSION 2u
 #define DESK_RESIZE_MINOR 1u
@@ -9105,13 +9136,30 @@ fx-owned-dialogs-2: the owner may be another owned window (a dialog of
   the pointer; TrackPopupMenuEx's exclusion rule); it is then clamped
   to the work area. Its CONFIGURE has 28 bytes: the v2.1 fields plus
   the signed x, y the desktop chose, in the owner's client coordinates.
+fx-bc-ax8: style DESK_V3_TOOL (alone, or with DESK_V3_TOPMOST inherited
+  from the owner) makes a persistent tool window: the WS_EX_TOOLWINDOW
+  mini-frame of a floating control bar (MFC CMiniDockFrameWnd), small
+  caption with Close only, never maximised. With x, y it opens there
+  (the place where the bar was dropped, or its saved place). Its
+  CONFIGURE has the 28-byte form too, and the desktop sends a committed
+  CONFIGURE again when the user ends moving it, so that the program
+  knows (and saves) where it is.
 
 ```c
-DESK_OWNED_WINDOW = 108
+DESK_OWNED_WINDOW = 108,
+```
+
+fx-bc-ax8 OWNED_CAPTION (desktop to client, byte 3 = n, empty): the
+caption of owned tool window n was double-clicked (WM_NCLBUTTONDBLCLK
+on HTCAPTION; a floating control bar docks again, CDockContext::
+ToggleDocking). Tool windows are never maximised by it.
+
+```c
+DESK_OWNED_CAPTION = 109
 };
 #define DESK_OWNED_MAX 32u
 #define DESK_OWNED_NOACTIVATE 64u
-#define DESK_OWNED_STYLES (DESK_V3_POPUP|DESK_V3_MODAL|DESK_V3_CONTEXTHELP|DESK_OWNED_NOACTIVATE)
+#define DESK_OWNED_STYLES (DESK_V3_POPUP|DESK_V3_TOOL|DESK_V3_MODAL|DESK_V3_CONTEXTHELP|DESK_OWNED_NOACTIVATE)
 #define DESK_NOTIFY_HEAD 1u
 #define DESK_NOTIFY_SUMMARY 2u
 #define DESK_NOTIFY_BODY 3u
@@ -12742,6 +12790,41 @@ Desktop window glue: handshake, surface, back buffer, damage, events.
 
 ```c
 struct ciuki_notify_event;
+```
+
+fx-bc-ax8: persistent tool windows (docs/validation/fx-bc-ax8.md section 7).
+A floating control bar is a WS_EX_TOOLWINDOW mini-frame owned by its frame
+(MFC CMiniDockFrameWnd): small caption, Close only, its own controls, and
+it stays open while the program runs. du_tool_open shows `tool` (a widget
+tree the program built with du_init(tool, NULL, 0, 0) and du_add, with its
+own event callback) in such a window, owned by the main window, with a
+client area of width x height and the window's top left (its frame) at
+(x, y) of the main window's client area (kept inside the work area by the
+desktop; DialogBox and FloatControlBar coordinates). Its
+combo lists and tooltips are pop-up windows owned by it. The main ui
+gets these events with id = `id`:
+  DU_EV_ACTIVATE index 0: the user clicked its Close button (the program
+    hides the bar and calls du_tool_close);
+  DU_EV_ACTIVATE index 1: the desktop refused or closed the window (the
+    slot is free again; the program docks the bar);
+  DU_EV_ACTIVATE index 2: its caption was double-clicked (MFC docks the
+    bar again);
+  DU_EV_CHANGE: the user moved it; du_tool_place gives the new place.
+Returns 0 or -1 with errno (EAGAIN: the queue is full, try again).
+
+```c
+#define DU_TOOLS 4
+struct du_window;
+int du_tool_open(struct du_window *, unsigned slot, struct du_ui *tool, int width, int height, int x, int y,
+                 const char *title, int id);
+void du_tool_close(struct du_window *, unsigned slot);
+int du_tool_state(const struct du_window *, unsigned slot);
+```
+
+0 none, 1 opening, 2 shown
+
+```c
+int du_tool_place(const struct du_window *, unsigned slot, int *x, int *y);
 #define DU_TX_MAX 16
 ```
 
@@ -12876,6 +12959,15 @@ the window that owns it (0 the main window).
 ```c
 struct du_popup_box popup;
         unsigned owner;
+```
+
+fx-bc-ax8: a tool window's own widget tree and the id of its
+notifications to the main window; a pop-up's view (NULL: the main
+window's ui and its dialog).
+
+```c
+struct du_ui *tool, *popup_ui;
+        int tool_id;
     } owned;
 ```
 
@@ -12888,6 +12980,12 @@ struct du_owned owned_levels[DU_DIALOG_DEPTH];
     struct du_owned owned_popups[DU_POPUPS];
     uint64_t owned_closing;
     unsigned owned_next;
+```
+
+fx-bc-ax8: persistent tool windows (du_tool_open).
+
+```c
+struct du_owned owned_tools[DU_TOOLS];
 };
 enum { DU_SESSION_VETO = 0, DU_SESSION_AGREE = 1, DU_SESSION_ASKING = 2 };
 ```
