@@ -434,7 +434,9 @@ int netbios_user(struct process *p, struct file_description *d, uint32_t address
         w->owner = d;
         w->r = (struct nb_request){.command = (uint8_t)command, .lana = q.lana, .lsn = q.lsn, .num = q.num, .rto = q.rto, .sto = q.sto,
                                    .buffer = buffer, .length = capacity, .tag = q.tag, .cancel = q.cancel,
-                                   .complete = completed, .context = w};
+                                   .complete = completed, .context = w,
+                                   /* NB_PRELOAD passed the administrator check above. */
+                                   .privileged = command == NB_RESOLVE || command == NB_PRELOAD};
         memcpy(w->r.callname, q.callname, 16); memcpy(w->r.name, q.name, 16);
         if (tcpip_callback_wait(submit_core, w) != ERR_OK) e = -EIO;
         else e = w->error;

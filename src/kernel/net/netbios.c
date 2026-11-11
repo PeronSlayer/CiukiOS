@@ -1337,6 +1337,10 @@ bool nb_submit(struct nb_engine *e, struct nb_request *r)
     memcpy(r->out_callname, r->callname, NB_NAME);
     r->kind = K_NONE; r->step = 0; r->retargets = 0; r->object = 0; r->sent = 0; r->next = r->prev = 0; r->due = 0;
     unsigned command = r->command & 0x7f; r->command = (uint8_t)command;
+    /* fx-kfix-r7 (review P1-1): an unprivileged request (a DOS VM's NCB) may
+     * not purge the machine-wide name cache or use the resolver service;
+     * like any command code IBM NetBIOS does not define, it is NB_ILLCMD. */
+    if ((command == NB_RESOLVE || command == NB_PRELOAD) && !r->privileged) { finish(e, r, NB_ILLCMD); return true; }
     if (command == NB_ENUM) {
         if (r->length < NB_LANA_ENUM) { finish(e, r, NB_BUFLEN); return true; }
         memset(r->buffer, 0, NB_LANA_ENUM); r->buffer[0] = 1; r->buffer[1] = 0; r->out_length = NB_LANA_ENUM;

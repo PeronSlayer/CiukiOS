@@ -22,6 +22,11 @@ static void vme_bitmap(struct dosvm *v)
         0x27, 0x28, 0x2F, 0x31, 0x67, 0x7A, 0xFC, 0xFD, 0xFE
     };
     for (unsigned i = 0; i < ARRAY_SIZE(vectors); i++) vme_intercept(v, vectors[i]);
+    /* fx-kfix-r7 (review P2-1): with Protected armed every DOS vector traps,
+     * so each DOS entry from application code is seen and its return point
+     * recorded (INT 25h/26h return with RETF; dosvm_protect.inc).
+     * dosvm_protect_arm invalidates this map once. */
+    if (v->wp.armed) for (unsigned vector = 0x20; vector <= 0x2F; vector++) vme_intercept(v, vector);
     /* ICW2 is guest programmable: never borrow another VM's PIC vectors. */
     for (unsigned chip = 0; chip < 2; chip++)
         for (unsigned irq = 0; irq < 8; irq++)

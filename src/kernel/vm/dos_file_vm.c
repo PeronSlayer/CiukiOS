@@ -292,6 +292,7 @@ static int unified_create(struct dosvm *v) {
     dfv2_ifs_init(&r->ifs,&r->unified,&ops,&host,v->info.key.id,v->info.key.generation);
     dfv2_ifs_backend(&r->ifs,&backend);
     dos_unified_init(&r->unified,v->info.key.generation,&ops,&backend);
+    r->unified.a20_off=!v->a20; /* fx-kfix-r7: kept by dosvm_set_a20 */
     dos_unified_protect(&r->unified,v->protect); /* fx-bc-dos2: PIF Protected */
     r->unified.rm_stack_first=DPMI_RSTACK_SEG<<4;
     r->unified.rm_stack_end=(DPMI_RSTACK_SEG<<4)+DPMI_RSTACK_BYTES;
@@ -623,8 +624,10 @@ bool dosvm_file_fast21(struct dosvm *v,struct dosvm_fast21 *q) {
     struct unified_runtime *r=(struct unified_runtime *)v->unified; uint32_t i21;
     if (!r || v->kernel!=2 || v->file_fast_off || !r->ifs.active || file_stopped(v) ||
         dosvm_read(v,0x21*4,&i21,4) || !dosvm_file_kernel_int21(v,i21)) return false;
-    /* fx-bc-dos2: a protected destination declines here; the INT 21h check
-     * in dosvm_file_interrupt then refuses the call. */
+    /* fx-bc-dos2: a protected destination declines here. A V86 caller's
+     * INT 21h check (dosvm_file_interrupt) then refuses the call; a DPMI
+     * client's 3Fh never gets here with one, its buffer was refused by the
+     * translation's output check (dpmi_dos.c xl_range, fx-kfix-r7 P2-3). */
     if (q->ah==0x3f && !dos_unified_user_write(&r->unified,q->buffer,q->count)) return false;
     struct dfv2_fast f={.ah=q->ah,.al=q->al,.handle=q->handle,.buffer=q->buffer,.count=q->count,.offset=q->offset};
     if (!dfv2_ifs_handle_fast(&r->ifs,&f)) return false;

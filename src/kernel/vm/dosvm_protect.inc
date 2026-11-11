@@ -32,6 +32,16 @@
  *   HMA_TEXT). Every return to application code closes the pages; while
  *   they are open the VM runs without VME so the kernel's IRET back to the
  *   application traps and closes them exactly there.
+ * - fx-kfix-r7 (review P2-1): a return that is not an IRET does not trap
+ *   (K2043 entry.asm ends INT 25h/26h with RETF, MS-DOS's contract that
+ *   leaves the flags on the stack; int2f.asm ends AH=11h with RETF 2). At
+ *   every DOS entry from application code the caller's return CS:IP (the
+ *   frame the INT pushed) is recorded; while the pages are open the newest
+ *   one is an instruction breakpoint (Intel SDM Vol. 3B 18.2.4, 18.3.1.1:
+ *   a fault before the instruction executes, at the linear address CS*16+IP
+ *   in V86), so the application's first instruction after any kind of
+ *   return closes them. While armed, the DOS vectors 20h-2Fh trap under
+ *   VME too, so that every DOS entry is seen.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "dos_unified.h"
 
@@ -85,6 +95,17 @@ static void wp_set(struct dosvm *v, unsigned page, bool writable)
         if (read_cr3() == v->as.pd_phys) invlpg(at * PAGE_SIZE);
     }
 }
+/* fx-kfix-r7: the newest pending return is a breakpoint while the pages
+ * are open (dpmi_reload_debug places it beside the client's watchpoints). */
+static void wp_debug(struct dosvm *v)
+{
+    struct dosvm_wp *w = &v->wp;
+    uint32_t want = w->state != DOSVM_WP_CLOSED && w->returns ? w->ret[w->returns - 1] : 0;
+    if (want == w->bp_linear) return;
+    w->bp_linear = want;
+    dpmi_reload_debug(v);
+    if (want && !w->bp_dr7) w->return_unarmed++;    /* every debug slot is the client's */
+}
 static void wp_apply(struct dosvm *v, enum dosvm_wp_state state)
 {
     struct dosvm_wp *w = &v->wp;
@@ -96,6 +117,7 @@ static void wp_apply(struct dosvm *v, enum dosvm_wp_state state)
             unsigned page = word * 32u + (unsigned)__builtin_ctz(bits);
             wp_set(v, page, wp_writable(w, page));
         }
+    wp_debug(v);
 }
 /* Linear address of a V86 frame's CS:IP, wrapped like the CPU with A20 off. */
 static inline uint32_t wp_code(const struct dosvm *v, const struct v86_frame *f)
@@ -148,6 +170,36 @@ static bool wp_dos_entry(const struct dosvm *v, const struct v86_frame *f)
     }
     return false;
 }
+/* fx-kfix-r7: the unwrapped linear address of a V86 CS:IP, the address an
+ * instruction breakpoint compares (paging maps the A20-off alias). */
+static inline uint32_t wp_linear(uint16_t cs, uint16_t ip) { return ((uint32_t)cs << 4) + ip; }
+/* A DOS entry from application code: the INT's frame is at SS:SP (IP, CS,
+ * FLAGS). Its return point is recorded when it is application code; a
+ * PM reflection or DPMI 0300h returns to the host's F000h stub, which
+ * traps anyway. The oldest record goes when the list is full. */
+static void wp_return_record(struct dosvm *v, const struct v86_frame *f)
+{
+    struct dosvm_wp *w = &v->wp;
+    uint32_t ss = ((uint32_t)f->tf.user_ss & 0xFFFFu) << 4;
+    uint16_t sp = (uint16_t)f->tf.user_esp, ip, cs;
+    if (dosvm_read(v, ss + sp, &ip, 2) || dosvm_read(v, ss + (uint16_t)(sp + 2u), &cs, 2)) return;
+    uint32_t at = wp_linear(cs, ip), low = at >= 0x100000u && !v->a20 ? at & 0xFFFFFu : at;
+    if (wp_class(v, low) != DOSVM_WP_APP) return;
+    if (w->returns == DOSVM_WP_RETURNS) {
+        memmove(w->ret, w->ret + 1, (DOSVM_WP_RETURNS - 1) * sizeof(w->ret[0]));
+        w->returns--; w->return_dropped++;
+    }
+    w->ret[w->returns++] = at;
+}
+/* The application resumed at linear `at`: the newest DOS call returning
+ * there is complete, and so is every later one (a termination or an abort
+ * that never returned to its caller). */
+static void wp_returned(struct dosvm *v, uint32_t at)
+{
+    struct dosvm_wp *w = &v->wp;
+    for (unsigned i = w->returns; i-- > 0;)
+        if (w->ret[i] == at) { w->returns = (uint8_t)i; return; }
+}
 /* Every return to the guest (vme_return): close the pages for application
  * code; open the data pages for system code at a DOS entry, or resuming a
  * DOS call in progress (on the kernel's stack: the kernel interrupted by an
@@ -163,10 +215,82 @@ static inline void dosvm_protect_boundary(struct dosvm *v, const struct v86_fram
     }
     enum dosvm_wp_class c = wp_frame_class(v, f);
     if (c == DOSVM_WP_APP) {
+        if (w->returns) wp_returned(v, wp_linear((uint16_t)f->tf.cs, (uint16_t)f->tf.eip));
         if (w->state != DOSVM_WP_CLOSED) wp_apply(v, DOSVM_WP_CLOSED);
-    } else if (c == DOSVM_WP_SYSTEM && w->state == DOSVM_WP_CLOSED && w->data_pages &&
-               (wp_kernel_stack(v, f) || wp_dos_entry(v, f)))
+    } else if (c == DOSVM_WP_SYSTEM && w->state == DOSVM_WP_CLOSED && w->data_pages) {
+        bool entry = wp_dos_entry(v, f);
+        if (!entry && !wp_kernel_stack(v, f)) return;
+        if (entry) wp_return_record(v, f);
         wp_apply(v, DOSVM_WP_DATA);
+    }
+}
+/* fx-kfix-r7 (review P2-1): the #DB of the return breakpoint (V86, a fault
+ * before the application's instruction). The call is complete and the
+ * application runs from here: close now, before any IRQ the tail delivers;
+ * RF lets the instruction execute if a stale breakpoint were left. */
+static bool dosvm_protect_debug(struct dosvm *v, struct v86_frame *f, uint32_t dr6)
+{
+    struct dosvm_wp *w = &v->wp;
+    if (!w->armed || !w->bp_dr7 || w->bp_slot >= 4 || !(dr6 & (1u << w->bp_slot))) return false;
+    w->return_hits++;
+    f->tf.eflags |= 1u << 16;
+    wp_returned(v, wp_linear((uint16_t)f->tf.cs, (uint16_t)f->tf.eip));
+    if (w->state != DOSVM_WP_CLOSED) wp_apply(v, DOSVM_WP_CLOSED);
+    else wp_debug(v);
+    return true;
+}
+/* fx-kfix-r7 (review P2-3): who asked the VMM for this buffer. The frame
+ * is the service's trapped frame: code at CS:IP, or for a firmware or VMM
+ * stub (the F000h entry an IVT vector names) the caller its INT or far
+ * CALL left at SS:SP; anything on the kernel's stack runs for DOS. A DPMI
+ * client is always an application (decision 2 of fx-bc-dos3). */
+static enum dosvm_wp_class wp_caller_class(struct dosvm *v, const struct v86_frame *f, bool pm)
+{
+    if (pm || !(f->tf.eflags & V86_VM)) return DOSVM_WP_APP;
+    if (wp_kernel_stack(v, f)) return DOSVM_WP_SYSTEM;
+    enum dosvm_wp_class c = wp_class(v, wp_code(v, f));
+    if (c != DOSVM_WP_NEUTRAL) return c;
+    uint32_t ss = ((uint32_t)f->tf.user_ss & 0xFFFFu) << 4;
+    uint16_t sp = (uint16_t)f->tf.user_esp, ip, cs;
+    if (dosvm_read(v, ss + sp, &ip, 2) || dosvm_read(v, ss + (uint16_t)(sp + 2u), &cs, 2)) return DOSVM_WP_APP;
+    uint32_t at = wp_linear(cs, ip);
+    return wp_class(v, at >= 0x100000u && !v->a20 ? at & 0xFFFFFu : at);
+}
+/* The DOS system area as the bind recorded it (the same text, data and
+ * CIUKIDF ranges dos2's INT 21h checks use), reached directly or, with A20
+ * off, through the 100000h-10FFFFh alias of the first 64 KiB. */
+static bool wp_range_hit(const struct dosvm_wp_map *m, uint64_t first, uint64_t end)
+{
+    for (unsigned i = 0; i < m->ranges; i++) if (first < m->range[i].end && m->range[i].first < end) return true;
+    return false;
+}
+static bool wp_system_range(const struct dosvm *v, uint32_t linear, uint32_t bytes)
+{
+    uint64_t first = linear, end = (uint64_t)linear + bytes;
+    if (wp_range_hit(&v->wp.map, first, end)) return true;
+    if (v->a20 || first >= 0x110000u || end <= 0x100000u) return false;
+    uint64_t a = first < 0x100000u ? 0x100000u : first, b = end < 0x110000u ? end : 0x110000u;
+    return wp_range_hit(&v->wp.map, a - 0x100000u, b - 0x100000u);
+}
+static bool wp_refuse(struct dosvm *v, const char *source, uint32_t linear, uint32_t bytes)
+{
+    if (v->wp.refused++ < 8 && !v->protect_logged)
+        klog("[dosvm] protected_refused vm=%u source=%s linear=%05x bytes=%u pm=%u cs=%04x eip=%08x", v->info.key.id,
+             source, linear, bytes, v->frame_pm ? 1u : 0u, (unsigned)v->frame.tf.cs & 0xFFFFu, v->frame.tf.eip);
+    return false;
+}
+bool dosvm_client_buffer(struct dosvm *v, uint32_t linear, uint32_t bytes)
+{
+    /* Before the pages are armed the DOS boot (INIT code, the bind) runs
+     * alone; the dos2 INT 21h checks already apply then. */
+    if (!v->wp.armed || !bytes || !wp_system_range(v, linear, bytes)) return true;
+    return wp_refuse(v, "client", linear, bytes);
+}
+bool dosvm_user_buffer(struct dosvm *v, uint32_t linear, uint32_t bytes)
+{
+    if (!v->wp.armed || !bytes || !wp_system_range(v, linear, bytes)) return true;
+    if (wp_caller_class(v, &v->frame, v->frame_pm) != DOSVM_WP_APP) return true;
+    return wp_refuse(v, "service", linear, bytes);
 }
 int dosvm_protect_arm(struct dosvm *v, const struct dosvm_wp_map *m)
 {
@@ -194,8 +318,9 @@ int dosvm_protect_arm(struct dosvm *v, const struct dosvm_wp_map *m)
     /* Close from a fully writable state, then start the counters at zero.
      * Armed from a trap of system code (the DFV2 gate in CIUKIDF), the pages
      * stay open until the next return to the application closes them. */
-    next.armed = true; next.state = DOSVM_WP_ALL;
+    next.armed = true; next.state = DOSVM_WP_ALL; next.bp_slot = 4;
     *w = next;
+    v->vme_map_valid = false;   /* fx-kfix-r7: the DOS vectors trap from now on (vme_bitmap) */
     if (v->frame_pm || wp_frame_class(v, &v->frame) == DOSVM_WP_APP) wp_apply(v, DOSVM_WP_CLOSED);
     w->opens = w->closes = 0;
     return 0;
@@ -241,6 +366,7 @@ static void dosvm_protect_report(struct dosvm *v)
     const struct dosvm_wp *w = &v->wp;
     if (!w->armed) return;
     klog("[dosvm] protected_pages_stats vm=%u generation=%u pages=%u opens=%u closes=%u system_faults=%u violations=%u "
-         "last=%05x>%05x", v->info.key.id, v->info.key.generation, w->pages, w->opens, w->closes, w->system_faults,
-         w->violations, w->last_code, w->last_store);
+         "last=%05x>%05x return_hits=%u return_unarmed=%u return_dropped=%u refused=%u", v->info.key.id,
+         v->info.key.generation, w->pages, w->opens, w->closes, w->system_faults, w->violations, w->last_code,
+         w->last_store, w->return_hits, w->return_unarmed, w->return_dropped, w->refused);
 }

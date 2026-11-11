@@ -199,7 +199,8 @@ int dosvm_mouse_bios(struct dosvm *v, struct v86_frame *f)
         memset(&state,0,sizeof(state)); /* also clear the private buffer's tail padding */
         state.magic=0x53554F4D; state.version=1;
         uint32_t at=(f->es<<4)+(uint16_t)f->tf.edx;
-        if (f->es>0xFFFF || !dosvm_range(v,at,sizeof(state),fn==0x16)) return 0;
+        if (f->es>0xFFFF || !dosvm_range(v,at,sizeof(state),fn==0x16) ||
+            (fn==0x16 && !dosvm_user_buffer(v,at,sizeof(state)))) return 0;
         if (fn==0x16) {
             memcpy(state.settings,m,MOUSE_SETTINGS_BYTES);
             (void)dosvm_write(v,at,&state,sizeof(state));

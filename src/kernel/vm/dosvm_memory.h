@@ -144,7 +144,21 @@ static inline void vm_w32(uint8_t *p, uint32_t x) { vm_w16(p,x); vm_w16(p+2,x>>1
 static inline void vm_low(uint32_t *p, uint16_t x) { *p=(*p&0xFFFF0000u)|x; }
 static inline uint32_t vm_far(uint32_t x) { return (x>>16)*16+(uint16_t)x; }
 static inline uint32_t vm_ptr(uint32_t seg, uint32_t off) { return (seg&0xFFFFu)*16+(off&0xFFFFu); }
-/* Structures must not cross the caller's 64 KiB segment limit. */
+/* fx-kfix-r7 (review P2-3): Protected for a buffer a VMM service writes on
+ * its caller's behalf (NCB/ECB, BIOS and driver output buffers, EMS/XMS
+ * moves, DPMI translation outputs; dosvm_protect.inc). True unless the
+ * caller (the current frame) is application code and [linear,
+ * linear+bytes) reaches the DOS system area; the VMM's own stores (stack
+ * frames, SDA/SFT) never ask. */
+bool dosvm_user_buffer(struct dosvm *, uint32_t linear, uint32_t bytes);
+/* The same range check for a structure a DPMI client owns (its 0300h and
+ * real-mode callback register structures), whoever runs when it is written. */
+bool dosvm_client_buffer(struct dosvm *, uint32_t linear, uint32_t bytes);
+/* Structures must not cross the caller's 64 KiB segment limit. An output
+ * structure is the caller's buffer (dosvm_user_buffer). */
 static inline bool vm_buffer(struct dosvm *v, uint32_t seg, uint32_t off, unsigned n, bool wr)
-{ return seg<=0xFFFF && n<=0x10000u-(uint16_t)off && dosvm_range(v,vm_ptr(seg,off),n,wr); }
+{
+    return seg<=0xFFFF && n<=0x10000u-(uint16_t)off && dosvm_range(v,vm_ptr(seg,off),n,wr) &&
+        (!wr || dosvm_user_buffer(v,vm_ptr(seg,off),n));
+}
 #endif

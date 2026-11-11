@@ -107,13 +107,18 @@ static struct npipe_name *npipe_lookup(const char *name, unsigned length)
         if (n->length == length && !memcmp(n->name, name, length)) return n;
     return 0;
 }
+/* A name lives while it has server instances (NT: the pipe FCB goes with
+ * its last instance). fx-kfix-r7 (review P2-6): it leaves the namespace at
+ * a count of 0 even while WaitNamedPipe callers still hold it; they see
+ * the name gone (-ENOENT) and free it. A later CreateNamedPipe starts a
+ * fresh name: its own mode, maximum, quotas, timeout and FIRST rule. */
 static void npipe_name_put(struct npipe_name *n)
 {
-    if (n->count || n->waiting) return;
+    if (n->count) return;
     struct npipe_name **at = &npipe_names;
     while (*at && *at != n) at = &(*at)->next;
     if (*at) *at = n->next;
-    kfree(n);
+    if (!n->waiting) kfree(n);
 }
 static void npipe_changed(struct npipe *np)
 {
@@ -296,17 +301,23 @@ static int npipe_open(struct process *p, struct ciuki_npipe_args *a)
     return 0;
 }
 
-struct npipe_op { struct channel_operation op; struct npipe_ring *ring; bool streaming; };
+/* generation: the connection the operation began on (fx-kfix-r7, review
+ * P2-5). DisconnectNamedPipe and a new connection change it; the operation
+ * then ends, as NT completes the pending I/O of a disconnected instance
+ * with STATUS_PIPE_DISCONNECTED (Wine server/named_pipe.c). */
+struct npipe_op { struct channel_operation op; struct npipe_ring *ring; bool streaming; uint32_t generation; };
 static void npipe_cleanup(void *arg)
 {
     struct npipe_op *o = arg;
+    struct npipe *np = o->op.endpoint->u.endpoint.channel->npipe;
     /* A writer torn down inside a streamed message ends that message where
-     * it stopped, so the reader is not left waiting for its remainder. */
-    if (o->streaming && o->ring->writing) {
+     * it stopped, so the reader is not left waiting for its remainder. Not
+     * after a disconnection: the ring then belongs to the next connection. */
+    if (o->streaming && o->ring->writing && np && np->generation == o->generation) {
         struct npipe_ring *r = o->ring;
         if (r->msg_count) r->msg[(r->msg_head + r->msg_count - 1) % CIUKI_NPIPE_MESSAGES_MAX] -= r->msg_open;
         r->msg_open = 0; r->writing = false;
-        npipe_changed(o->op.endpoint->u.endpoint.channel->npipe);
+        npipe_changed(np);
     }
     channel_cleanup(&o->op);
 }
@@ -315,6 +326,8 @@ static struct npipe_op *npipe_begin(struct process *p, struct desktop_descriptio
     struct npipe_op *o = kzalloc(sizeof(*o));
     if (!o) return 0;
     o->op.endpoint = d; o->op.process = p;
+    struct npipe *np = d->u.endpoint.channel->npipe;
+    o->generation = np ? np->generation : 0;
     d->object.retain(&d->object);
     struct proc_thread *t = proc_thread_for(g_current);
     if (t) { t->operation = &o->op; t->cleanup = npipe_cleanup; }
@@ -349,6 +362,7 @@ static bool npipe_ready(void *ctx)
     if (channel_interrupted(w->o->op.process) || (w->cancel && np->cancel[w->side] != w->cancel)) return true;
     unsigned state = npipe_end_state(np, d);
     if (w->kind == NPIPE_WAIT_LISTEN) return state != CIUKI_NPIPE_LISTENING;
+    if (np->generation != w->generation) return true;   /* the connection ended */
     if (state != CIUKI_NPIPE_CONNECTED) return true;
     struct npipe_ring *r = &np->ring[w->kind == NPIPE_WAIT_READ ? w->side : w->side ^ 1];
     if (w->kind == NPIPE_WAIT_READ) {
@@ -380,14 +394,24 @@ static int npipe_read(struct process *p, struct desktop_description *d, struct c
     struct npipe_ring *r = &np->ring[side];
     bool message = np->mode & CIUKI_NPIPE_MESSAGE;
     unsigned cap = npipe_capacity(r);
-    struct npipe_wait w = { o, np, side, a->bytes < cap ? a->bytes : cap, a->cancel, 0, NPIPE_WAIT_READ };
+    struct npipe_wait w = { o, np, side, a->bytes < cap ? a->bytes : cap, a->cancel, o->generation, NPIPE_WAIT_READ };
     if (!w.want && !message) return npipe_end(o, 0);
+    /* fx-kfix-r7 (review P1-2): ua_pin can block (paging, a protection
+     * transaction). Pin the whole window a read can take (at most one ring)
+     * before looking at the ring, as channel_pipe_rw does: every check below
+     * and the copy then run with no yield in between. */
+    if (w.want) {
+        int e = ua_pin(p->memory, &o->op.pin, a->buffer, w.want, true);
+        if (e) return npipe_end(o, e);
+        o->op.pinned = true;
+    }
     for (;;) {
         if (channel_interrupted(p)) return npipe_end(o, -EINTR);
         if (a->cancel && np->cancel[side] != a->cancel) return npipe_end(o, -ECANCELED);
         unsigned state = npipe_end_state(np, d);
         if (state == CIUKI_NPIPE_LISTENING || state == CIUKI_NPIPE_DISCONNECTED)
             return npipe_end(o, npipe_state_error(state, false));
+        if (np->generation != o->generation) return npipe_end(o, -ENOTCONN);   /* review P2-5 */
         bool more, mread = np->end_mode[side] & CIUKI_NPIPE_READ_MESSAGE;
         /* Zero-length messages: consumed by a message read, skipped by a byte read. */
         while (message && r->msg_count && !r->msg[r->msg_head] &&
@@ -402,9 +426,7 @@ static int npipe_read(struct process *p, struct desktop_description *d, struct c
         }
         unsigned n = npipe_read_ready(r, message, mread, w.want, &more);
         if (n) {
-            int e = ua_pin(p->memory, &o->op.pin, a->buffer, n, true);
-            o->op.pinned = !e;
-            if (!e) e = npipe_copy(r, r->head, a->buffer, n, false);
+            int e = npipe_copy(r, r->head, a->buffer, n, false);
             if (e) return npipe_end(o, e);
             r->head = (r->head + n) % cap; r->bytes -= n;
             unsigned left = 0;
@@ -445,30 +467,40 @@ static int npipe_write(struct process *p, struct desktop_description *d, struct 
     o->ring = r;
     unsigned cap = npipe_capacity(r);
     /* Messages and writes that fit are published whole (atomic); larger ones stream. */
-    struct npipe_wait w = { o, np, side, a->bytes < cap ? a->bytes : cap, a->cancel, 0, NPIPE_WAIT_WRITE };
+    struct npipe_wait w = { o, np, side, a->bytes < cap ? a->bytes : cap, a->cancel, o->generation, NPIPE_WAIT_WRITE };
     uint32_t done = 0;
     for (;;) {
+        /* fx-kfix-r7 (review P1-2): the next chunk's source stays pinned
+         * across the checks and the copy. ua_pin can block, so after a new
+         * pin everything is checked again from the top: another writer, a
+         * reader, a DisconnectNamedPipe or a new connection may have run. */
+        uint32_t chunk = a->bytes - done < cap ? a->bytes - done : cap;
+        uint32_t from = a->buffer + done;
+        if (chunk && (!o->op.pinned || o->op.pin.base != from || o->op.pin.end - o->op.pin.base < chunk)) {
+            if (o->op.pinned) { ua_unpin(p->memory, &o->op.pin); o->op.pinned = false; }
+            int e = ua_pin(p->memory, &o->op.pin, from, chunk, false);
+            if (e) { a->result = done; return npipe_end(o, done ? 0 : e); }
+            o->op.pinned = true;
+        }
         if (channel_interrupted(p) || (a->cancel && np->cancel[side] != a->cancel)) {
             int e = channel_interrupted(p) ? -EINTR : -ECANCELED;
             if (done) { a->result = done; e = 0; }
             return npipe_end(o, e);   /* npipe_cleanup ends a streamed message */
         }
         unsigned state = npipe_end_state(np, d);
-        if (state != CIUKI_NPIPE_CONNECTED) {
+        if (state != CIUKI_NPIPE_CONNECTED || np->generation != o->generation) {
+            /* Review P2-5: never into the next connection's ring. */
             if (done) { a->result = done; return npipe_end(o, 0); }
-            return npipe_end(o, npipe_state_error(state, true));
+            return npipe_end(o, state != CIUKI_NPIPE_CONNECTED ? npipe_state_error(state, true) : -ENOTCONN);
         }
         bool owner = o->streaming;
-        unsigned space = cap - r->bytes, n = a->bytes - done < cap ? a->bytes - done : cap;
+        unsigned space = cap - r->bytes, n = chunk;
         bool can = owner ? space != 0
                          : !r->writing && r->msg_count < (message ? CIUKI_NPIPE_MESSAGES_MAX : UINT32_MAX) && space >= w.want;
         if (can) {
             if (n > space) n = space;
-            int e = n ? ua_pin(p->memory, &o->op.pin, a->buffer + done, n, false) : 0;
-            o->op.pinned = n && !e;
-            if (!e && n) e = npipe_copy(r, r->head + r->bytes, a->buffer + done, n, true);
-            if (o->op.pinned) { ua_unpin(p->memory, &o->op.pin); o->op.pinned = false; }
-            if (e) return npipe_end(o, done ? 0 : e);
+            int e = n ? npipe_copy(r, r->head + r->bytes, from, n, true) : 0;
+            if (e) { a->result = done; return npipe_end(o, done ? 0 : e); }
             if (message && !owner) {
                 r->msg[(r->msg_head + r->msg_count) % CIUKI_NPIPE_MESSAGES_MAX] = a->bytes;
                 r->msg_count++; r->msg_open = a->bytes; r->writing = true; o->streaming = true;
@@ -568,52 +600,70 @@ static int npipe_wait(struct process *p, struct ciuki_npipe_args *a)
     return e;
 }
 
+/* fx-kfix-r7 (review P1-3): PeekNamedPipe keeps its description (and so
+ * the pipe and its rings) retained across the blocking pin, as read and
+ * write do (npipe_begin), and looks at the pipe only after the pin: a
+ * CloseHandle on another thread, a reader or a disconnection may run
+ * while ua_pin waits. */
 static int npipe_peek(struct process *p, struct desktop_description *d, struct ciuki_npipe_args *a)
 {
     struct npipe *np = npipe_of(d);
-    unsigned side = d->u.endpoint.side, state = npipe_end_state(np, d);
+    unsigned side = d->u.endpoint.side;
     if (!npipe_live(p, d->u.endpoint.channel, side)) return -EACCES;
-    if (state == CIUKI_NPIPE_LISTENING || state == CIUKI_NPIPE_DISCONNECTED)
-        return npipe_state_error(state, false);
+    struct npipe_op *o = npipe_begin(p, d);
+    if (!o) return -ENOMEM;
     struct npipe_ring *r = &np->ring[side];
+    unsigned window = a->bytes < npipe_capacity(r) ? a->bytes : npipe_capacity(r);
+    if (window) {
+        int e = ua_pin(p->memory, &o->op.pin, a->buffer, window, true);
+        if (e) return npipe_end(o, e);
+        o->op.pinned = true;
+    }
+    if (!npipe_live(p, d->u.endpoint.channel, side)) return npipe_end(o, -EACCES);
+    unsigned state = npipe_end_state(np, d);
+    if (state == CIUKI_NPIPE_LISTENING || state == CIUKI_NPIPE_DISCONNECTED)
+        return npipe_end(o, npipe_state_error(state, false));
     bool message = np->mode & CIUKI_NPIPE_MESSAGE;
-    if (state == CIUKI_NPIPE_CLOSING && !r->bytes && !r->msg_count) return -EPIPE;
+    if (state == CIUKI_NPIPE_CLOSING && !r->bytes && !r->msg_count) return npipe_end(o, -EPIPE);
     /* NT FSCTL_PIPE_PEEK: a message pipe shows the first message only. */
     uint32_t head = message && r->msg_count ? r->msg[r->msg_head] : r->bytes;
     if (head > r->bytes) head = r->bytes;
-    unsigned n = a->bytes < head ? a->bytes : head;
+    unsigned n = window < head ? window : head;
     if (n) {
-        struct ua_pin pin;
-        int e = ua_pin(p->memory, &pin, a->buffer, n, true);
-        if (!e) { e = npipe_copy(r, r->head, a->buffer, n, false); ua_unpin(p->memory, &pin); }
-        if (e) return e;
+        int e = npipe_copy(r, r->head, a->buffer, n, false);
+        if (e) return npipe_end(o, e);
     }
     a->result = n; a->available = r->bytes;
     a->message = message && r->msg_count ? r->msg[r->msg_head] - n : 0;
     if (a->message) a->state |= CIUKI_NPIPE_MORE;
-    return 0;
+    return npipe_end(o, 0);
 }
-/* PeekNamedPipe on an anonymous pipe (CreatePipe): bytes only. */
+/* PeekNamedPipe on an anonymous pipe (CreatePipe): bytes only. The same
+ * retention and order as npipe_peek (fx-kfix-r7, review P1-3). */
 static int npipe_peek_anonymous(struct process *p, struct desktop_description *d, struct ciuki_npipe_args *a)
 {
     struct channel *c = d->u.endpoint.channel;
     if (d->u.endpoint.side) return -EBADF;
     if (!security_process_live(p) || !security_subject_matches(c->subjects[0], p)) return -EACCES;
-    if (!c->pipe_bytes && (!c->open[1] || c->revoked[1])) return -EPIPE;
-    unsigned n = a->bytes < c->pipe_bytes ? a->bytes : c->pipe_bytes;
+    struct npipe_op *o = npipe_begin(p, d);
+    if (!o) return -ENOMEM;
+    unsigned window = a->bytes < 4096u ? a->bytes : 4096u;
+    if (window) {
+        int e = ua_pin(p->memory, &o->op.pin, a->buffer, window, true);
+        if (e) return npipe_end(o, e);
+        o->op.pinned = true;
+    }
+    if (!security_process_live(p) || !security_subject_matches(c->subjects[0], p)) return npipe_end(o, -EACCES);
+    if (!c->pipe_bytes && (!c->open[1] || c->revoked[1])) return npipe_end(o, -EPIPE);
+    unsigned n = window < c->pipe_bytes ? window : c->pipe_bytes;
     if (n) {
-        struct ua_pin pin;
-        int e = ua_pin(p->memory, &pin, a->buffer, n, true);
         unsigned first = n < 4096 - c->pipe_head ? n : 4096 - c->pipe_head;
-        if (!e) {
-            e = copy_to_user(a->buffer, c->pipe_buffer + c->pipe_head, first);
-            if (!e && first < n) e = copy_to_user(a->buffer + first, c->pipe_buffer, n - first);
-            ua_unpin(p->memory, &pin);
-        }
-        if (e) return e;
+        int e = copy_to_user(a->buffer, c->pipe_buffer + c->pipe_head, first);
+        if (!e && first < n) e = copy_to_user(a->buffer + first, c->pipe_buffer, n - first);
+        if (e) return npipe_end(o, e);
     }
     a->result = n; a->available = c->pipe_bytes; a->message = 0;
-    return 0;
+    return npipe_end(o, 0);
 }
 
 static int npipe_info(struct desktop_description *d, struct ciuki_npipe_args *a)

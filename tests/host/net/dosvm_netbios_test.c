@@ -28,8 +28,24 @@ static int vm_open(void *arg, struct nb_client **out) { (void)arg; *out = nb_cli
 static void vm_close(void *arg, struct nb_client *c) { (void)arg; nb_client_close(&engine, c); }
 static int vm_submit(void *arg, struct nb_request *r) { (void)arg; nb_submit(&engine, r); return 0; }
 static void *vm_alloc(void *arg, size_t n) { (void)arg; return calloc(1, n); }
+static unsigned wakes[2];
+static void vm_wake(void *arg) { wakes[arg == memory[1]]++; }
 static void vm_release(void *arg, void *p, size_t n) { (void)arg; (void)n; free(p); }
 
+/* A kernel-side request (the /dev/net path) straight to the engine. */
+struct engine_box { struct nb_request r; int done; };
+static void engine_done(struct nb_request *r) { ((struct engine_box *)r->context)->done = 1; }
+static uint8_t engine_call(struct nb_client *c, unsigned command, const uint8_t *callname, void *data, unsigned length,
+                           bool privileged)
+{
+    struct engine_box b; memset(&b, 0, sizeof(b));
+    b.r.command = (uint8_t)command; b.r.client = c; b.r.buffer = data; b.r.length = length;
+    b.r.privileged = privileged; b.r.complete = engine_done; b.r.context = &b;
+    if (callname) memcpy(b.r.callname, callname, NB_NAME);
+    nb_submit(&engine, &b.r);
+    CHECK(b.done);
+    return b.done ? b.r.retcode : 0xff;
+}
 static struct dosvm_netbios vm[2];
 /* NCBs at 1000:0000 + 0x40*k, buffers at 2000:0000 + 0x1000*k. */
 static uint8_t *ncb(int v, int k) { return memory[v] + 0x10000 + 0x40 * k; }
@@ -53,12 +69,37 @@ int main(void)
     struct nb_config config = {.up = false, .mac = {2, 0, 0, 0, 0x5c, 1}};
     nb_configure(&engine, &config);
     for (int i = 0; i < 2; i++) {
-        const struct dosvm_netbios_ops vops = {memory[i], vm_read, vm_write, vm_resident, vm_open, vm_close, vm_submit, vm_alloc, vm_release};
+        const struct dosvm_netbios_ops vops = {memory[i], vm_read, vm_write, vm_resident, vm_open, vm_close, vm_submit, vm_alloc,
+                                               vm_release, vm_wake};
         dosvm_netbios_init(&vm[i], &vops);
     }
     /* Presence check: an invalid command answers 03h in AL and the NCB. */
     prepare(0, 0, 0x7f, 0, 0, 0);
     CHECK(call(0, 0, 0) == NB_ILLCMD && ncb(0, 0)[1] == NB_ILLCMD && ncb(0, 0)[0x31] == NB_ILLCMD);
+    /* fx-kfix-r7 (review P1-1): the kernel's private commands are not DOS
+     * commands. A guest NCB 7Dh (NB_PRELOAD, length 0) used to reach the
+     * engine and purge the machine-wide name cache, #PRE entries included;
+     * 7Eh (NB_RESOLVE) was the SDK resolver's. Both answer 03h, the engine
+     * never sees them, and the preloaded name still resolves. */
+    struct nb_client *kernel_client = nb_client_open(&engine);
+    CHECK(kernel_client);
+    struct nb_preload pre = {.address = 0x0901000au};
+    memset(pre.name, ' ', 15); memcpy(pre.name, "PRELOADED", 9); pre.name[15] = 0x20;
+    CHECK(engine_call(kernel_client, NB_PRELOAD, 0, &pre, sizeof(pre), true) == NB_GOODRET);
+    uint32_t found[4] = {0};
+    CHECK(engine_call(kernel_client, NB_RESOLVE, pre.name, found, sizeof(found), false) == NB_ILLCMD);
+    CHECK(engine_call(kernel_client, NB_PRELOAD, 0, 0, 0, false) == NB_ILLCMD);   /* engine-side refusal */
+    for (unsigned private_command = 0x7d; private_command <= 0x7e; private_command++) {
+        unsigned before = wakes[0];
+        prepare(0, 0, private_command, 0, "PRELOADED", 0);
+        CHECK(call(0, 0, 0) == NB_ILLCMD && ncb(0, 0)[1] == NB_ILLCMD && ncb(0, 0)[0x31] == NB_ILLCMD);
+        prepare(0, 0, private_command | NB_ASYNCH, 0, "PRELOADED", 0);
+        CHECK(call(0, 0, 0) == NB_ILLCMD && ncb(0, 0)[0x31] == NB_ILLCMD);
+        CHECK(wakes[0] == before);                                       /* never submitted */
+    }
+    memset(found, 0, sizeof(found));
+    CHECK(engine_call(kernel_client, NB_RESOLVE, pre.name, found, sizeof(found), true) == NB_GOODRET && found[0] == pre.address);
+    nb_client_close(&engine, kernel_client);
     /* IBM RESET: NCB_LSN = sessions. */
     prepare(0, 0, NB_RESET, 0, 0, 0); ncb(0, 0)[2] = 6;
     CHECK(call(0, 0, 0) == NB_GOODRET);
@@ -90,8 +131,13 @@ int main(void)
     CHECK(call(0, 3, &wait) == NB_PENDING && wait);
     uint8_t al = 0xee;
     CHECK(dosvm_netbios_poll(&vm[0], &al) == 0);
+    /* fx-kfix-r7 (review P2-4): the waiting VM is woken by the completion
+     * (the glue then leaves its HLT-like block) instead of spinning. */
+    unsigned woken = wakes[0];
+    CHECK(dosvm_netbios_poll(&vm[0], &al) == 0 && wakes[0] == woken);
     prepare(1, 4, NB_SEND | NB_ASYNCH, 0, 0, 5); ncb(1, 4)[2] = lsn_guest; memcpy(data(1, 4), "frag!", 5);
     CHECK(call(1, 4, 0) == NB_GOODRET);
+    CHECK(wakes[0] > woken);
     CHECK(dosvm_netbios_poll(&vm[0], &al) == 1 && al == NB_GOODRET);
     CHECK(ncb(0, 3)[8] == 5 && !memcmp(data(0, 3), "frag!", 5) && ncb(0, 3)[0x31] == NB_GOODRET);
     CHECK(dosvm_netbios_complete(&vm[1], &post) == 0 && ncb(1, 4)[0x31] == NB_GOODRET); /* no post: polled */
@@ -139,6 +185,6 @@ int main(void)
     CHECK(call(0, 11, 0) == NB_SABORT);
     dosvm_netbios_destroy(&vm[0]);
     if (failures) { fprintf(stderr, "dosvm_netbios_test: %d failure(s)\n", failures); return 1; }
-    puts("PASS DOS INT 5Ch: presence, RESET, names, wait/no-wait, post routine, poll loop, CHAINSEND, cancel, datagrams, ASTAT, teardown");
+    puts("PASS DOS INT 5Ch: presence, private commands refused, completion wake, RESET, names, wait/no-wait, post routine, poll loop, CHAINSEND, cancel, datagrams, ASTAT, teardown");
     return 0;
 }

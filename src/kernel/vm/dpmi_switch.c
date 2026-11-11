@@ -235,7 +235,13 @@ static void struct_write(struct dosvm *v, uint8_t *s, const struct v86_frame *f,
 
 /* Guest callbacks may edit/free/reallocate their descriptors and mappings.
  * Cache only a successful segment translation, with no borrowed RAM address. */
+static bool real_ptr_checked(struct dosvm *v, uint16_t sel, uint32_t off, uint32_t *linear);
+/* fx-kfix-r7 (review P2-3): the 0300h-0302h register structure is the
+ * client's: the host writes the results there, never into the DOS system
+ * area under Protected (dosvm_client_buffer). */
 static bool real_ptr(struct dosvm *v, uint16_t sel, uint32_t off, uint32_t *linear)
+{ return real_ptr_checked(v, sel, off, linear) && dosvm_client_buffer(v, *linear, 0x32); }
+static bool real_ptr_checked(struct dosvm *v, uint16_t sel, uint32_t off, uint32_t *linear)
 {
     struct dpmi *d = &v->dpmi;
     unsigned i = sel >> 3;
@@ -494,6 +500,7 @@ int dpmi_callback_enter(struct dosvm *v, struct v86_frame *f, unsigned index)
     uint32_t lin;
     uint8_t s[0x32];
     if (!dpmi_ptr(v, cb->struct_sel, cb->struct_off, sizeof(s), true, &lin)) { d->stats.stale++; return -EFAULT; }
+    if (!dosvm_client_buffer(v, lin, sizeof(s))) return -EFAULT;   /* fx-kfix-r7: the client's structure */
     struct v86_frame rm = *f;
     rm.tf.eip = (uint16_t)(f->tf.eip - 2);   /* CS:IP = the callback address itself */
     struct_write(v, s, &rm, true);

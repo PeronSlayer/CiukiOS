@@ -138,7 +138,18 @@ void dpmi_reload_debug(struct dosvm *v)
     }
     if (dr7) dr7 |= 1u << 8;            /* LE: exact data breakpoints */
     d->dr7 = dr7;
-    if (g_current == v->task) arch_debug_load(address, dr7);
+    /* fx-kfix-r7 (review P2-1): Protected's return breakpoint (V86, only
+     * while the DOS pages are open) in a slot no client watchpoint or return
+     * checkpoint holds. It stays out of d->dr7, which gates the DPMI fast
+     * paths and the client's DR6 view (dpmi_debug_status). */
+    v->wp.bp_slot = DPMI_WATCH; v->wp.bp_dr7 = 0;
+    if (v->wp.bp_linear)
+        for (unsigned i = 0; i < DPMI_WATCH; i++) if (!d->watch[i].used && i != d->return_slot) {
+            v->wp.bp_slot = (uint8_t)i; v->wp.bp_dr7 = 1u << (i * 2);   /* local, execute, length 1 */
+            d->watch[i].addr = address[i] = v->wp.bp_linear;
+            break;
+        }
+    if (g_current == v->task) arch_debug_load(address, dr7 | v->wp.bp_dr7);
     irq_restore(flags);
 }
 

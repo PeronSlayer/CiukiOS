@@ -128,6 +128,9 @@ struct dos_unified {
     uint32_t rm_stack_first,rm_stack_end;
     uint16_t selected,owning;
     bool registered,bound,dead,pending;
+    /* fx-kfix-r7 (review P2-2): the VM's A20 gate is off, so linear
+     * 100000h-10FFFFh wraps onto 0-FFFFh (kept by dosvm_set_a20). */
+    bool a20_off;
     uint64_t token,tokens;
     struct dfv2_call suspended;
     struct dfv2_critical critical;
@@ -145,6 +148,8 @@ void dos_unified_rom(uint8_t *page_f1,uint32_t generation);
  * true when Protected is off or before the bind. protect_check: verify the
  * system structures now; false (and protect.violated) when one is damaged. */
 void dos_unified_protect(struct dos_unified *,bool enabled);
+/* The raw linear range as the caller computed it (segment*16+offset, or a
+ * protected-mode linear address); its A20-off alias is checked too. */
 bool dos_unified_user_write(struct dos_unified *,uint32_t linear,uint32_t bytes);
 bool dos_unified_protect_check(struct dos_unified *);
 /* fx-bc-dos3: the linear spans whose code may write the protected pages

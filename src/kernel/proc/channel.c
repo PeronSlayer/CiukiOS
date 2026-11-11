@@ -576,9 +576,15 @@ int channel_recv(struct process *p, int32_t fd, uint32_t message, uint32_t flags
     /* The syscall contract has no ENOMEM result for receive. A small
      * operation lives on the retained kernel stack, without allocation. */
     struct ua_pin pin;
-    int err = ua_pin(p->memory, &pin, message, sizeof(struct ciuki_message), true);
-    if (err) return err;
+    /* fx-kfix-r7 (the class of review P1-3): ua_pin can block; another
+     * thread's close must not free the borrowed description meanwhile, so
+     * it is retained first and the endpoint is checked again after. */
     d->object.retain(&d->object);
+    int err = ua_pin(p->memory, &pin, message, sizeof(struct ciuki_message), true);
+    if (err) { d->object.release(&d->object); return err; }
+    if (!security_process_live(p) || !security_subject_matches(d->u.endpoint.channel->subjects[d->u.endpoint.side], p)) {
+        ua_unpin(p->memory, &pin); d->object.release(&d->object); return -EACCES;
+    }
     struct channel_receive_operation op = { .endpoint = d, .process = p, .pin = &pin };
     /* See stack cleanup below: a killed thread's stack remains until the
      * process collector invokes cleanup, before cancelling user pins. */

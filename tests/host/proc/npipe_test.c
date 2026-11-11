@@ -326,6 +326,166 @@ static void npipe_waits(void)
     puts("PASS npipe waits: overlapped attempt generation, interruption, cancellation, allocation failures");
 }
 
+/* fx-kfix-r7 (review P1-2, P1-3, P2-5, P2-6): races at the blocking points.
+ * ua_pin can wait (here: a protection transaction of another task, a
+ * mutation pin over the buffer, uaddr.c wait_metadata); the hook runs as
+ * another thread while it waits, then the call goes on. The old code
+ * checked the ring before that pin and copied after it, and peeked through
+ * a description it did not retain. */
+static struct ua_pin race_pin;
+static struct process *race_owner;
+static void (*race_action)(void);
+static int32_t race_fd, race_fd2;
+static int race_result;
+static void race_hook(void)
+{
+    on_schedule = 0;
+    struct ua_pin **at = &race_owner->memory->pins;
+    while (*at && *at != &race_pin) at = &(*at)->next;
+    if (*at) *at = race_pin.next;
+    race_action();
+}
+/* The next pin of [base, base+bytes) in p waits once, running action. */
+static void race_arm(struct process *p, uint32_t base, uint32_t bytes, void (*action)(void))
+{
+    race_pin = (struct ua_pin){ .base = base, .end = base + bytes, .prepared_end = base & ~4095u, .mutation = true,
+                                .task = &controller, .next = p->memory->pins };
+    p->memory->pins = &race_pin; race_owner = p; race_action = action; on_schedule = race_hook;
+}
+static void race_disconnect(void) { CHECK(!fd_call(server, CIUKI_NPIPE_DISCONNECT, race_fd, 0, 0)); }
+static void race_reader(void)
+{
+    struct ciuki_npipe_args a; CHECK(!xfer(server, race_fd, false, 0, 4, &a) && a.result == 4);
+    char got[4]; CHECK(!ua_read(server->memory, got, DATA, 4) && !memcmp(got, "abcd", 4));
+}
+static void race_drain_one(void)
+{
+    on_schedule = 0;
+    struct ciuki_npipe_args a; CHECK(!xfer(server, race_fd, false, 0, 1, &a) && a.result == 1);
+    char got = 0; CHECK(!ua_read(server->memory, &got, DATA, 1) && got == 'x');
+}
+static void race_writer(void)
+{
+    struct ciuki_npipe_args a; CHECK(!xfer(client, race_fd2, true, "x", 1, &a) && a.result == 1);
+    on_schedule = race_drain_one;      /* the outer write must wait for room */
+}
+static void race_close_both(void)
+{
+    CHECK(!desktop_close(client, race_fd2)); CHECK(!desktop_close(server, race_fd));
+}
+static int32_t anon_fds[2];
+static void race_close_anon(void)
+{
+    CHECK(!desktop_close(server, anon_fds[1])); CHECK(!desktop_close(server, anon_fds[0]));
+}
+static void race_reconnect(void)
+{
+    on_schedule = 0;
+    CHECK(!fd_call(server, CIUKI_NPIPE_DISCONNECT, race_fd, 0, 0));
+    CHECK(fd_call(server, CIUKI_NPIPE_LISTEN, race_fd, CIUKI_NPIPE_NOWAIT, 0) == -EAGAIN);
+    CHECK(!open_pipe(client, "race6", CIUKI_NPIPE_INBOUND | CIUKI_NPIPE_OUTBOUND, &race_fd2));
+}
+static void race_recreate(void)
+{
+    on_schedule = 0;
+    CHECK(!desktop_close(client, race_fd2)); CHECK(!desktop_close(server, race_fd));
+    race_result = create(server, "STALE", CIUKI_NPIPE_INBOUND | CIUKI_NPIPE_FIRST, 2, 0, 0, &race_fd);
+}
+static void npipe_races(void)
+{
+    const uint32_t duplex = CIUKI_NPIPE_INBOUND | CIUKI_NPIPE_OUTBOUND;
+    unsigned heap = heap_blocks, pages = pages_used;
+    struct ciuki_npipe_args a, info, pk;
+    char got[16] = {0};
+    /* P1-2 read: a DisconnectNamedPipe while the reader's buffer pins. The
+     * old reader then copied the discarded bytes and left bytes = -10. */
+    CHECK(!create(server, "race1", duplex, 1, 4096, 4096, &race_fd) && !open_pipe(client, "race1", duplex, &race_fd2));
+    put(client, race_fd2, "0123456789");
+    race_arm(server, DATA, 10, race_disconnect);
+    CHECK(xfer(server, race_fd, false, 0, 10, &a) == -ENOTCONN && !on_schedule);
+    CHECK(!fd_call(server, CIUKI_NPIPE_INFO, race_fd, 0, &info) && info.available == 0 && info.state == CIUKI_NPIPE_DISCONNECTED);
+    CHECK(!desktop_close(client, race_fd2) && !desktop_close(server, race_fd));
+    /* P1-2 read: another reader (a second thread on the same handle) takes
+     * four bytes meanwhile; this read gets the six that are left. */
+    CHECK(!create(server, "race2", duplex, 1, 4096, 4096, &race_fd) && !open_pipe(client, "race2", duplex, &race_fd2));
+    put(client, race_fd2, "abcdefghij");
+    race_arm(server, DATA, 10, race_reader);
+    CHECK(!xfer(server, race_fd, false, 0, 10, &a) && a.result == 6);
+    CHECK(!ua_read(server->memory, got, DATA, 6) && !memcmp(got, "efghij", 6));
+    CHECK(!fd_call(server, CIUKI_NPIPE_INFO, race_fd, 0, &info) && info.available == 0);
+    CHECK(!desktop_close(client, race_fd2) && !desktop_close(server, race_fd));
+    /* P1-2 write: a full-ring write whose source pins while another writer
+     * adds one byte: it must wait for room, not write 4097 bytes into 4096. */
+    CHECK(!create(server, "race3", duplex, 1, 4096, 4096, &race_fd) && !open_pipe(client, "race3", duplex, &race_fd2));
+    static uint8_t pattern[4096]; for (unsigned i = 0; i < sizeof(pattern); i++) pattern[i] = (uint8_t)(i * 13 + 1);
+    CHECK(!ua_write(client->memory, BIG, pattern, sizeof(pattern)));
+    race_arm(client, BIG, sizeof(pattern), race_writer);
+    struct ciuki_npipe_args w = { .action = CIUKI_NPIPE_WRITE, .fd = race_fd2, .buffer = BIG, .bytes = sizeof(pattern) };
+    CHECK(!npc(client, &w) && w.result == sizeof(pattern) && !on_schedule);
+    on_schedule = 0;
+    CHECK(!fd_call(server, CIUKI_NPIPE_INFO, race_fd, 0, &info) && info.available == sizeof(pattern));
+    struct ciuki_npipe_args r = { .action = CIUKI_NPIPE_READ, .fd = race_fd, .buffer = BIG, .bytes = sizeof(pattern) };
+    CHECK(!npc(server, &r) && r.result == sizeof(pattern));
+    static uint8_t back[4096]; CHECK(!ua_read(server->memory, back, BIG, sizeof(back)) && !memcmp(back, pattern, sizeof(back)));
+    CHECK(!desktop_close(client, race_fd2) && !desktop_close(server, race_fd));
+    /* P1-3: the last handles close while PeekNamedPipe's buffer pins. The
+     * old peek read the freed pipe (AddressSanitizer: heap-use-after-free). */
+    CHECK(!create(server, "race4", duplex, 1, 4096, 4096, &race_fd) && !open_pipe(client, "race4", duplex, &race_fd2));
+    put(client, race_fd2, "peek");
+    race_arm(server, DATA, 4, race_close_both);
+    pk = (struct ciuki_npipe_args){ .action = CIUKI_NPIPE_PEEK, .fd = race_fd, .buffer = DATA, .bytes = 4 };
+    CHECK(!npc(server, &pk) && pk.result == 4 && pk.available == 4);
+    CHECK(!desktop_objects.channels && !server_thread->operation && !server_thread->cleanup);
+    /* P1-3, anonymous pipe: both ends close while the peek pins. */
+    int32_t fds[2]; CHECK(!channel_pipe_pair(server, fds));
+    CHECK(!ua_write(server->memory, DATA, "anon", 4));
+    struct trap_frame f = { .eax = CIUKI_SYS_WRITE, .ebx = (uint32_t)fds[1], .ecx = DATA, .edx = 4 };
+    desktop_select(server_thread); CHECK(desktop_fd_syscall(&f) && f.eax == 4);
+    race_arm(server, DATA + 64, 4, race_close_anon); anon_fds[0] = fds[0]; anon_fds[1] = fds[1];
+    pk = (struct ciuki_npipe_args){ .action = CIUKI_NPIPE_PEEK, .fd = fds[0], .buffer = DATA + 64, .bytes = 4 };
+    CHECK(!npc(server, &pk) && pk.result == 4 && pk.available == 4 && !on_schedule);
+    CHECK(!ua_read(server->memory, got, DATA + 64, 4) && !memcmp(got, "anon", 4));
+    CHECK(!desktop_objects.channels && !server_thread->operation && !server_thread->cleanup);
+    /* The same class in channel_recv: its message buffer pinned before it
+     * retained the borrowed description (heap-use-after-free on close). */
+    int32_t ch[2]; CHECK(!channel_pair(server, ch));
+    anon_fds[0] = ch[0]; anon_fds[1] = ch[1];
+    race_arm(server, DATA, sizeof(struct ciuki_message), race_close_anon);
+    desktop_select(server_thread);
+    CHECK(channel_recv(server, ch[0], DATA, DONTWAIT) <= 0 && !on_schedule);
+    CHECK(!desktop_objects.channels && !server_thread->operation && !server_thread->cleanup);
+    /* P2-5: the instance is disconnected and connected again while a
+     * server write streams a 6000-byte message into a 4096-byte ring. The
+     * old writer went on into the new connection's ring. */
+    CHECK(!create(server, "race6", duplex | CIUKI_NPIPE_MESSAGE, 1, 4096, 4096, &race_fd));
+    int32_t first; CHECK(!open_pipe(client, "race6", duplex, &first));
+    static uint8_t message[6000]; memset(message, 'm', sizeof(message));
+    on_schedule = race_reconnect;
+    CHECK(!xfer(server, race_fd, true, message, sizeof(message), &a) && a.result == 4096 && !on_schedule);
+    CHECK(!fd_call(client, CIUKI_NPIPE_INFO, race_fd2, 0, &info) && info.available == 0);
+    CHECK(!fd_call(client, CIUKI_NPIPE_SET_STATE, race_fd2, CIUKI_NPIPE_NOWAIT, 0));
+    CHECK(xfer(client, race_fd2, false, 0, 100, 0) == -EAGAIN);       /* nothing of the old message */
+    put(server, race_fd, "new"); expect_read(client, race_fd2, 100, "new", false);
+    CHECK(xfer(client, first, false, 0, 10, 0) == -ENOTCONN);
+    CHECK(!desktop_close(client, first) && !desktop_close(client, race_fd2) && !desktop_close(server, race_fd));
+    /* P2-6: a name kept only by a WaitNamedPipe caller is gone: a new
+     * CreateNamedPipe with FILE_FLAG_FIRST_PIPE_INSTANCE starts it again
+     * with its own settings; the waiter learns the old name went away. */
+    CHECK(!create(server, "stale", duplex | CIUKI_NPIPE_MESSAGE, 1, 100, 100, &race_fd));
+    CHECK(!open_pipe(client, "stale", duplex, &race_fd2));
+    struct ciuki_npipe_args wait = named(client, CIUKI_NPIPE_WAIT, "stale"); wait.timeout = UINT32_MAX;
+    on_schedule = race_recreate; race_result = 1;
+    CHECK(npc(client, &wait) == -ENOENT && !on_schedule);
+    CHECK(race_result == 0);
+    CHECK(!fd_call(server, CIUKI_NPIPE_INFO, race_fd, 0, &info));
+    CHECK(info.instances == 2 && info.timeout == 50 && info.out_quota == 0 && (info.mode & duplex) == CIUKI_NPIPE_INBOUND &&
+          !(info.mode & CIUKI_NPIPE_MESSAGE));
+    CHECK(!desktop_close(server, race_fd));
+    CHECK(!desktop_objects.channels && heap_blocks == heap && pages_used == pages);
+    puts("PASS npipe races: read/write re-checked after a blocking pin, peek and channel receive retain their pipe, "
+         "a disconnection ends pending I/O, a name kept by waiters starts afresh");
+}
+
 int main(void)
 {
     ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram); controller.state = T_RUNNING; g_current = &controller; proc_init();
@@ -342,7 +502,8 @@ int main(void)
     npipe_registry(); desktop_select(server_thread);
     npipe_messages(); desktop_select(server_thread);
     npipe_security(); desktop_select(server_thread);
-    npipe_waits();
+    npipe_waits(); desktop_select(server_thread);
+    npipe_races();
     CHECK(heap_blocks == heap && pages_used == pages);
     desktop_clean(client); desktop_clean(server);
     CHECK(!pages_used && !g_user_mappings && heap_blocks == 1); free(ram);

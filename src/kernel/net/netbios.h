@@ -45,7 +45,7 @@
 #define NB_FINDNAME 0x78
 #define NB_TRACE 0x79
 /* Private: resolve a NetBIOS name (H-node order) to IPv4 addresses for the
- * SDK resolver. Never reaches a guest NCB. */
+ * SDK resolver. Never reaches a guest NCB (nb_request.privileged). */
 #define NB_RESOLVE 0x7e
 #define NB_PRELOAD 0x7d   /* CIUKI_NETBIOS_PRELOAD (fx-bc-net7) */
 #define NB_PRELOAD_MAX 32u
@@ -134,6 +134,11 @@ struct nb_request {
     struct nb_client *client;
     nb_complete complete;
     void *context;
+    /* fx-kfix-r7 (review P1-1): the private commands (NB_RESOLVE,
+     * NB_PRELOAD) are kernel services for the SDK resolver and NBTSTAT; only
+     * the /dev/net path sets this, after its own access check. A guest NCB
+     * (DOS INT 5Ch) never does: those commands answer NB_ILLCMD. */
+    bool privileged;
     /* output */
     uint8_t retcode, out_lsn, out_num;
     uint8_t out_callname[NB_NAME];

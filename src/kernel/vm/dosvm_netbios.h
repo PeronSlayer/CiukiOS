@@ -20,8 +20,10 @@
 #define DOSVM_NETBIOS_RETURN 0x1c90u
 #define DOSVM_NETBIOS_NCB 64u
 
+struct dosvm_netbios;
 struct dosvm_netbios_slot {
     struct nb_request r;
+    struct dosvm_netbios *owner;   /* completion -> ops.wake */
     uint8_t *data;
     uint32_t capacity, ncb, buffer, order;
     uint16_t ncb_seg, ncb_off, post_cs, post_ip;
@@ -40,6 +42,11 @@ struct dosvm_netbios_ops {
     int (*submit)(void *, struct nb_request *);
     void *(*alloc)(void *, size_t);
     void (*release)(void *, void *, size_t);
+    /* fx-kfix-r7 (review P2-4): a command finished (any thread, after its
+     * done flag is published). The VM leaves its idle wait: the wait-NCB
+     * poll loop blocks like HLT instead of spinning, and a post routine is
+     * entered at the next exit. Optional. */
+    void (*wake)(void *);
 };
 struct dosvm_netbios_post { uint16_t es, bx, cs, ip; uint8_t al; };
 struct dosvm_netbios {
@@ -53,7 +60,8 @@ void dosvm_netbios_init(struct dosvm_netbios *, const struct dosvm_netbios_ops *
 /* INT 5Ch with ES:BX -> NCB. Returns the immediate AL. *wait is set when a
  * wait command is still running: the caller enters the poll loop. */
 uint8_t dosvm_netbios_call(struct dosvm_netbios *, uint16_t es, uint16_t bx, bool *wait);
-/* Poll loop: 1 and *al when the wait command finished (NCB written). */
+/* Poll loop: 1 and *al when the wait command finished (NCB written); 0
+ * while it runs (the glue then blocks until ops.wake or an IRQ). */
 int dosvm_netbios_poll(struct dosvm_netbios *, uint8_t *al);
 /* Writes back every finished no-wait NCB; returns 1 with the oldest one
  * whose post routine must now be called. */

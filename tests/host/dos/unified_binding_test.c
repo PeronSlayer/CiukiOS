@@ -756,6 +756,17 @@ static void protection(void) {
     CHECK(!dos_unified_user_write(&U,LIN(DRV,0x6ff),1) && !dos_unified_user_write(&U,LIN(DATA,0)-8,9));
     CHECK(dos_unified_user_write(&U,LIN(DATA,0)-8,8) && dos_unified_user_write(&U,LIN(DRV,0x700),64));
     CHECK(dos_unified_user_write(&U,LIN(0x3000,0),0x1000) && U.protect.refused==4);
+    /* fx-kfix-r7 (review P2-2): FFFF:1330 is linear 101320h. With A20 on it
+     * is the HMA; with A20 off the CPU wraps it to 1320h, the SDA, so the
+     * VMM may not write it for an application. A range crossing 1 MiB is
+     * checked on both sides of the wrap. */
+    CHECK(!U.a20_off && dos_unified_user_write(&U,LIN(0xffff,0x1330),2));
+    U.a20_off=true;
+    CHECK(!dos_unified_user_write(&U,LIN(0xffff,0x1330),2) && !dos_unified_user_write(&U,LIN(0xf000,0xfff8),0x1010));
+    CHECK(dos_unified_user_write(&U,LIN(0xffff,0x0010),0x0ff0) && dos_unified_user_write(&U,LIN(0xf000,0xfff8),8));
+    struct dos_file_frame wrapped={.ax=0x3f00,.bx=5,.cx=0x10,.dx=0x1330,.ds=0xffff,.cs=0x3000,.ip=0x100};
+    CHECK(!dos_unified_user_call(&U,&wrapped));
+    U.a20_off=false; CHECK(dos_unified_user_call(&U,&wrapped) && U.protect.refused==7);
     /* INT 21h outputs: refused into the system area, accepted elsewhere. */
     CHECK(!dos_unified_user_call(&U,&f)); f.ds=0x3000; CHECK(dos_unified_user_call(&U,&f));
     f.ds=DATA; f.dx=0x1a00; f.cx=0x200; CHECK(!dos_unified_user_call(&U,&f));     /* crosses the data end */

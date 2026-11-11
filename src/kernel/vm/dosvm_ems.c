@@ -166,7 +166,7 @@ static uint8_t ems_move(struct dosvm *v,struct v86_frame *f,bool exchange)
             if (addr[i]>0x100000 || n>0x100000-addr[i]) return 0xA2;
             if (ems_frame_overlap(v,addr[i],n)) return 0x94;
         }
-        if (!dosvm_range(v,addr[i],n,i || exchange)) return 0xA2;
+        if (!dosvm_range(v,addr[i],n,i || exchange) || ((i || exchange) && !dosvm_user_buffer(v,addr[i],n))) return 0xA2;
     }
     bool overlap=ems_overlap(addr[0],addr[1],n);
     if (exchange && overlap) return 0x97;

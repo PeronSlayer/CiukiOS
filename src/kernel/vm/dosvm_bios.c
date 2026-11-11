@@ -102,7 +102,7 @@ static int disk_bios(struct dosvm *v, struct v86_frame *f)
         uint32_t address = segptr(f->ds, offset);
         uint8_t length[2];
         if (dosvm_read(v, address, length, 2) || u16(length) < 26 || offset > 0x10000u - 26 ||
-            !dosvm_range(v, address, 26, true)) return disk_result(v, f, 1);
+            !dosvm_range(v, address, 26, true) || !dosvm_user_buffer(v, address, 26)) return disk_result(v, f, 1);
         memset(packet, 0, sizeof(packet));
         w16(packet, 26); w16(packet + 2, fixture ? 6 : 2);
         w32(packet + 4, (sectors + 1007) / 1008);
@@ -132,7 +132,7 @@ static int disk_bios(struct dosvm *v, struct v86_frame *f)
         lba = u32(packet + 8);
         uint16_t offset = u16(packet + 4);
         buffer = segptr(u16(packet + 6), offset);
-        if (amount * 512u > 0x10000u - offset || !dosvm_range(v, dap, 16, true))
+        if (amount * 512u > 0x10000u - offset || !dosvm_range(v, dap, 16, true) || !dosvm_user_buffer(v, dap, 16))
             return disk_result(v, f, 9);
         break;
     }
@@ -142,7 +142,8 @@ static int disk_bios(struct dosvm *v, struct v86_frame *f)
     /* Complete preflight before any sector is read/written or any DAP changed. */
     if (!amount || amount > 127 || lba >= sectors || amount > sectors - lba)
         return disk_result(v, f, 4);
-    if (!verify && !dosvm_range(v, buffer, amount * 512u, !write))
+    if (!verify && (!dosvm_range(v, buffer, amount * 512u, !write) ||
+                    (!write && !dosvm_user_buffer(v, buffer, amount * 512u))))
         return disk_result(v, f, 9);
     unsigned completed = 0;
     int error = 0;
