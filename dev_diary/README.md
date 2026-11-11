@@ -210,3 +210,4 @@ Documenti di design, validazione, fonti esterne.
 | [Pacchetto 10 definitivo: 3D, riavvii, finestre di dialogo, logon, impostazioni per utente, OPL3, EMS, aggiornamenti delta](2026-11-10-03-pacchetto-10-definitivo.md) | 10 novembre 2026 | prova hardware, integrazione, verifica, decisione |
 | [Immagine pulita di prova con volume di sistema da 1 GiB e scrittura di C: prima dei servizi d'avvio](2026-11-10-04-immagine-pulita-1gb.md) | 10 novembre 2026 | decisione, correzione, verifica |
 | [Duke3D: timer virtuale a tempo reale e modalità Screen Buffered; Quake III in hardware sul Savage](2026-11-10-05-duke3d-timer-quake3-savage.md) | 10 novembre 2026 | prova hardware, correzione, decisione |
+| [Integrazione del round 7 di fx-bc, revisioni incrociate e regressione dei download](2026-11-12-01-integrazione-round7-revisioni.md) | 12 novembre 2026 | integrazione, revisione, decisione |
