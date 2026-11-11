@@ -3162,3 +3162,37 @@ syscall, public Win32 export or record field is introduced. GUI timers still
 synthesize WM_TIMER only after higher-priority messages; the timeout is the
 nearest requested timer deadline instead of a fixed polling slice. Kernel
 waitable timers also bound kernel sleep by their next actual deadline.
+
+## fx-bc-ax8 round 4 — Win32 named pipes, call 102 (2026-11-11)
+
+Additive native call **102**, `CIUKI_SYS_NPIPE`, the next free number after
+call 101. `ebx` points to `struct ciuki_npipe_args` (version 1, 72 bytes,
+eighteen `uint32_t`/`int32_t` fields, each with its own oracle row in
+`tests/host/abi_layout_test.c`). The return value is 0 or `-errno`; the
+record is copied back on failure too, so a refused nonblocking call reports
+the end's cancel generation. No existing record, call or field changes.
+
+- **Names.** `name`/`name_bytes` hold the UTF-8 name after `\\.\pipe\`
+  (1–256 bytes, no NUL), compared without ASCII case. One global namespace,
+  as NT's `\Device\NamedPipe`. A name lives while it has server instances.
+- **Ends.** A server instance is side 0 of a channel and the connected client
+  side 1. Both are ordinary descriptors: `dup`, inheritance (`CLOEXEC` bit at
+  creation, `fcntl` afterwards), `close`, `read`/`write` (the end's read mode;
+  end of file after a closed peer), `fstat` (FIFO) and `poll`.
+- **Actions.** CREATE (mode, instances 1–255, quotas, default timeout; same
+  access for every instance, the first instance's maximum, the type per
+  instance as in Wine's tests; `FIRST` refuses an existing name), OPEN (access bits as the client's data directions), LISTEN,
+  DISCONNECT, WAIT (0 = the pipe's default, `~0` = forever), PEEK (also on an
+  anonymous pipe's read end), INFO, SET_STATE (`READ_MESSAGE`, `NOWAIT`),
+  READ, WRITE, CANCEL.
+- **States.** LISTENING (a new instance, or after LISTEN on a disconnected
+  one), CONNECTED, CLOSING (the other end closed; buffered data stays
+  readable), DISCONNECTED (after DISCONNECT; buffered data is discarded and
+  the old client end never reaches a later connection).
+- **Messages.** Message-type pipes keep boundaries in each direction (64
+  queued messages); a message read stops inside a message with state flag
+  `MORE` and `message` = bytes left; byte reads cross messages. Rings are
+  4 KiB–64 KiB per direction from the quotas; larger messages stream.
+- **Cancellation.** READ, WRITE and LISTEN given a nonzero `cancel`
+  generation return `-ECANCELED` once CANCEL advanced the end's generation.
+  Kernel32 uses this for CancelIo and CloseHandle of overlapped requests.
