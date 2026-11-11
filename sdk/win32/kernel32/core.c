@@ -123,7 +123,10 @@ static int object(struct ciuki_w32_object_args *a) {
 }
 extern int k32_console_handle(HANDLE) __attribute__((weak));
 extern BOOL k32_console_close(HANDLE) __attribute__((weak));
+extern int k32_native_std(HANDLE) __attribute__((weak));
+extern BOOL k32_native_close(HANDLE) __attribute__((weak));
 BOOL W32API CloseHandle(HANDLE h) {
+  if(k32_native_std && k32_native_std(h)>=0)return k32_native_close(h);
   if(k32_console_handle && k32_console_handle(h))return k32_console_close(h);
   struct ciuki_w32_object_args a = {.action = W32_OBJ_CLOSE,
                                     .handle = K32_PTR(h)};

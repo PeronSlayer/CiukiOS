@@ -4,6 +4,7 @@
 #include <w32/shims.h>
 #include <ciuki/abi.h>
 #include <ciuki/w32_core.h>
+#include <w32/console.h>
 int w32_ciuki_store(struct w32_loader *l, struct w32_file *snapshot) {
     const struct w32_services *s = l->services;
     if (!s->open(s->opaque, "C:\\System\\Win32\\BUILTIN.BIN", snapshot))
@@ -128,6 +129,25 @@ static const char *environment_profile(const char *environment, int *native) {
     return 0;
 }
 /* --- end sec-user-05 --- */
+/* fx-bc-ax8: the CIUKI_STD_HANDLES=<1..7> mask of a native launch, 0 when
+ * absent or malformed. The variable is the parent's statement about its own
+ * spawn: it is not passed on in the Win32 environment block. */
+unsigned w32_native_std_mask;
+unsigned w32_native_std_handles(const char *environment)
+{
+    static const char key[]=W32_NATIVE_STD_ENV;
+    for(const char *q=environment;q&&*q;q+=w32_strlen(q)+1){
+        unsigned i=0;while(i<sizeof(key)-1 && q[i]==key[i])i++;
+        if(i==sizeof(key)-1)return q[i]>='1'&&q[i]<='7'&&!q[i+1] ? (unsigned)(q[i]-'0') : 0;
+    }
+    return 0;
+}
+static int environment_private(const char *entry)
+{
+    static const char key[]=W32_NATIVE_STD_ENV;
+    unsigned i=0;while(i<sizeof(key)-1 && entry[i]==key[i])i++;
+    return i==sizeof(key)-1;
+}
 NTSTATUS w32_ciuki_start(struct w32_loader *l, struct w32_peb *peb, const char *exe,
                          const char *command, const char *directory, const char *environment,
                          struct w32_module **main) {
@@ -154,7 +174,17 @@ NTSTATUS w32_ciuki_start(struct w32_loader *l, struct w32_peb *peb, const char *
     /* Initial native-to-PE shell launch has no Win32 STARTUPINFO record.
      * Never inherit this private fallback over an explicit CreateProcess
      * startup (including an explicit startup without USESHOWWINDOW). */
+    w32_native_std_mask=0;
     if(!boot || boot->version!=3){
+        /* fx-bc-ax8: the native parent mapped descriptors 0-2 (Terminal
+         * pipes or redirections). They become the standard handles, as
+         * STARTF_USESTDHANDLES handles do; an explicit startup wins. */
+        unsigned mask=w32_native_std_handles(environment);
+        if(mask){
+            void **handles[3]={&p->StandardInput,&p->StandardOutput,&p->StandardError};
+            for(unsigned fd=0;fd<3;fd++)if(mask&(1u<<fd))*handles[fd]=(void *)(uintptr_t)W32_NATIVE_STD_HANDLE(fd);
+            p->WindowFlags|=0x100;w32_native_std_mask=mask;
+        }
         for(const char *q=environment;*q;q+=w32_strlen(q)+1){
             static const char key[]="CIUKI_SHELL_SHOW=";
             unsigned i=0;while(i<sizeof(key)-1 && q[i] && q[i]==key[i])i++;
@@ -173,7 +203,8 @@ NTSTATUS w32_ciuki_start(struct w32_loader *l, struct w32_peb *peb, const char *
     const char *profile = environment_profile(environment, &native);
     ULONG total = 0;
     for (const char *q = environment; *q; q += w32_strlen(q) + 1)
-        total += environment_emit(0, q);
+        if (!environment_private(q))
+            total += environment_emit(0, q);
     for (unsigned d = 0; d < sizeof(default_environment) / sizeof(*default_environment); d++)
         if (!environment_has(environment, default_environment[d]))
             total += profile ? (d ? 5u : 4u) + (native ? 2u : 0u) + w32_strlen(profile) + sizeof(profile_temp)
@@ -184,7 +215,8 @@ NTSTATUS w32_ciuki_start(struct w32_loader *l, struct w32_peb *peb, const char *
         return STATUS_NO_MEMORY;
     ULONG at = 0;
     for (const char *q = environment; *q; q += w32_strlen(q) + 1)
-        at += environment_emit(p->Environment + at, q);
+        if (!environment_private(q))
+            at += environment_emit(p->Environment + at, q);
     for (unsigned d = 0; d < sizeof(default_environment) / sizeof(*default_environment); d++) {
         if (environment_has(environment, default_environment[d]))
             continue;
@@ -295,7 +327,12 @@ W32_NORETURN void W32API CiukiProcessStart(struct w32_peb *peb) {
         if(w32_ldr_load(&process_loader,"kernel32.dll",0,&kernel)){
             void *attach=w32_ldr_proc(&process_loader,kernel,"AttachConsole",0,0xffffffffu);
             int attached=attach?((int(W32API *)(ULONG))attach)(0):0;
-            if(!attached && main->pe.subsystem==3){
+            /* fx-bc-ax8: with all three standard handles on the native
+             * command line, a console program runs inside that command
+             * line, as COMMAND.COM keeps it in its own window, instead of
+             * a separate console window (console APIs then fail with
+             * ERROR_INVALID_HANDLE, as for a detached process). */
+            if(!attached && main->pe.subsystem==3 && w32_native_std_mask!=7){
                 void *allocate=w32_ldr_proc(&process_loader,kernel,"AllocConsole",0,0xffffffffu);
                 if(!allocate || !((int(W32API *)(void))allocate)()){
                     w32_report_refusal(W32_REFUSE_SERVER,"console",1062);w32_terminate(STATUS_DLL_INIT_FAILED);

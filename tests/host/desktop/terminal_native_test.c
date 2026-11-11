@@ -30,6 +30,7 @@ int main(int argc,char **argv)
 #include <ciuki/devices.h>
 #include <assert.h>
 #include <strings.h>
+#include <signal.h>
 static struct terminal app;
 static struct du_ui ui;
 static uint32_t pixels[TERM_WIDTH*TERM_HEIGHT],resized[800*600];
@@ -53,10 +54,23 @@ ssize_t __wrap_write(int fd,const void *data,size_t bytes)
     return result;
 }
 int ciuki_devices(struct ciuki_devices_info *p) { (void)p;errno=ENOSYS;return -1; }
+static const char *fixture_self;
+static char pe_command[4096];static unsigned pe_spawns,native_bridge_env;
 ciuki_pid_t ciuki_spawn(const char *path,char *const args[],char *const env[],const struct ciuki_spawn_fd *maps,uint32_t count,uint32_t flags)
 {
     assert(flags==CIUKI_SPAWN_NEW_GROUP && count==3);
     if(spawn_error) { errno=spawn_error;return -1; }
+    unsigned bridge=0;for(unsigned i=0;env[i];i++)if(!strncmp(env[i],"CIUKI_STD_HANDLES=",18)) { bridge++;assert(!strcmp(env[i],"CIUKI_STD_HANDLES=7")); }
+    static char fixture_flag[]="--fixture";static char *fixture_args[3];
+    if(strlen(path)>4 && !strcasecmp(path+strlen(path)-4,".exe")) {
+        /* The PE spawn convention: one complete Windows command line, and the
+         * standard descriptors announced to the personality. */
+        assert(args[0] && !strcmp(args[0],path) && args[1] && !args[2] && bridge==1);
+        snprintf(pe_command,sizeof(pe_command),"%s",args[1]);pe_spawns++;
+        struct sigaction pipe_action;assert(!sigaction(SIGPIPE,NULL,&pipe_action) && pipe_action.sa_handler==SIG_IGN);   /* inherited: WriteFile reports ERROR_NO_DATA */
+        path=fixture_self;fixture_args[0]=(char *)fixture_self;fixture_args[1]=fixture_flag;fixture_args[2]=NULL;args=fixture_args;
+    } else native_bridge_env+=bridge;
+    for(unsigned i=0;i<count;i++)assert(maps[i].target==(int)i);
     struct stat info,other;assert(!fstat(maps[0].source,&info));input_writer=-1;
     for(int fd=3;fd<256;fd++)if(fd!=maps[0].source && !fstat(fd,&other) &&
         info.st_dev==other.st_dev && info.st_ino==other.st_ino)input_writer=fd;
@@ -210,6 +224,42 @@ static void interactive(const char *self)
     app.capture=NULL;
     puts("terminal interactive: PASS keyboard lines, EOF, Ctrl+C, close, early exit/EPIPE, short writes/EAGAIN/EINTR, bounded queue, idle turns, resize/focus, finite stdin and descriptor/reap cleanup");
 }
+
+/* fx-bc-ax8: a Win32 console program inside a native command line. */
+static int pe_image(const char *path,int pe)
+{
+    int index=fake_file(path,128,0);assert(index>=0);unsigned char *d=fake_nodes[index].data;
+    memset(d,0,128);d[0]='M';d[1]='Z';
+    if(pe) { d[60]=64;memcpy(d+64,"PE\0\0",4); }
+    return index;
+}
+static void win32_bridge(void)
+{
+    char line[512];
+    char *quoted[]={"tool","two words","q\"x","tr\\","","end\\\\\"x"};
+    assert(!term_windows_command_line("/Documents/tool.exe",6,quoted,line,sizeof(line)));
+    assert(!strcmp(line,"\"C:\\Documents\\tool.exe\" \"two words\" \"q\\\"x\" tr\\ \"\" \"end\\\\\\\\\\\"x\""));
+    assert(!term_windows_command_line("/mnt/d/Games/run.exe",1,quoted,line,sizeof(line)) && !strcmp(line,"\"D:\\Games\\run.exe\""));
+    assert(term_windows_command_line("/Documents/tool.exe",2,quoted,line,12)==-E2BIG);
+    pe_image("/Documents/tool.exe",1);pe_image("/Documents/upper.EXE",1);pe_image("/Documents/old.exe",0);
+    assert(fake_file("/Documents/plain.com",16,1)>=0);
+    unsigned before=descriptors();action=NO_KEYS;
+    char env[]="CIUKI_STD_HANDLES=1";app.env[0]=env;app.env_count=1;   /* never forwarded as typed */
+    clear();assert(!term_execute(&app,"ECHO pipe | tool.exe \"two words\""));
+    assert(pe_spawns==1 && !strcmp(pe_command,"\"C:\\Documents\\tool.exe\" \"two words\""));
+    assert(!strcmp(output,"prompt>echo:pipe\nEOF\n") && descriptors()==before);
+    clear();assert(!term_execute(&app,"ECHO first | upper > out.txt"));
+    assert(pe_spawns==2 && !strcmp(pe_command,"\"C:\\Documents\\upper.EXE\"") && fake_lookup("/Documents/out.txt")>=0);
+    clear();assert(!term_execute(&app,"RUN /Documents/tool.exe < out.txt"));
+    assert(pe_spawns==3 && !strcmp(output,"prompt>echo:prompt>echo:first\necho:EOF\nEOF\n"));
+    clear();assert(term_execute(&app,"old.exe")==-ENOEXEC && strstr(output,"CiukiDOS window") && pe_spawns==3);
+    clear();assert(term_execute(&app,"plain.com")==-ENOEXEC && pe_spawns==3);
+    clear();assert(term_execute(&app,"missing.exe")==-ENOSYS && pe_spawns==3);
+    char *shell[]={"/bin/sh","-c","printf '[%s]' \"$CIUKI_STD_HANDLES\""};clear();
+    assert(!checked_run(3,shell) && !strcmp(output,"[]") && !native_bridge_env);
+    app.env_count=0;assert(descriptors()==before);fake_assert_clean();
+    puts("terminal win32 bridge: PASS PE detection, CommandLineToArgvW quoting, CIUKI_STD_HANDLES, pipes and redirection, DOS refusal");
+}
 static void formats(void)
 {
     app.host.format=format;char *args[]={"FORMAT","A:","/Q","/V:TEST","YES"};
@@ -243,7 +293,7 @@ int main(int argc,char **argv)
     fake_reset();assert(fake_create("/Documents",FM_DIR)>=0);
     struct term_host host={.fs=fake_vfs,.pump=pump,.run=term_run_command};
     du_init(&ui,pixels,TERM_WIDTH,TERM_HEIGHT);assert(!term_attach(&app,&ui,&host));
-    run();interactive(argv[2]);formats();registry(argv[1]);
+    fixture_self=argv[2];run();interactive(argv[2]);win32_bridge();formats();registry(argv[1]);
     app.capture=NULL;term_detach(&app);fake_assert_clean();du_release(&ui);
     puts("terminal-native: PASS (child streams, exit code, environment, cancellation, format confirmation/generation, registry CRUD/import/export)");
 }

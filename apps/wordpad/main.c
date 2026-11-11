@@ -24,6 +24,7 @@ struct pad_main {
     struct media_stage *media_stages;uint32_t media_serial;
     struct wp_app app; struct du_ui ui; struct du_window window; struct cp_ui printing;
     struct du_job opening; const char *path; char *raw; size_t length; int open_error; char resolved[CN_PATH]; uint64_t open_revision;
+    uint64_t links_at; /* next automatic-link check (monotonic seconds; the caret timer wakes the loop) */
 };
 
 /* A toolkit tx entry disappears only after channel_send succeeds. Until
@@ -148,6 +149,19 @@ static int object_operation(void *ctx,enum wp_object_op op,const char *input,con
 }
 static int object_catalog(void *ctx,struct wp_object_class *classes,unsigned cap)
 {return object_worker(ctx,"list",NULL,NULL,NULL,classes,cap);}
+/* A link source names a Windows path (the moniker's display path): drive C:
+ * is the native root, other drives are /mnt/<letter>, as the COM bridge maps them. */
+static int link_stamp(void *ctx,const char *source,int64_t *mtime)
+{
+    (void)ctx;char native[1024];
+    if(!source||!((source[0]>='A'&&source[0]<='Z')||(source[0]>='a'&&source[0]<='z'))||source[1]!=':'||source[2]!='\\')return -EINVAL;
+    char drive=(char)(source[0]|0x20);
+    int n=drive=='c'?snprintf(native,sizeof(native),"/%s",source+3):snprintf(native,sizeof(native),"/mnt/%c/%s",drive,source+3);
+    if(n<0||(size_t)n>=sizeof(native))return -ENAMETOOLONG;
+    for(char *p=native;*p;p++)if(*p=='\\')*p='/';
+    struct stat st;if(stat(native,&st))return -errno;
+    *mtime=(int64_t)st.st_mtime;return 0;
+}
 
 /* The file named on the command line is read by a worker, so a large document never stalls the window. */
 static void load_argument(void *arg)
@@ -162,6 +176,11 @@ static void idle(void *arg)
 {
     struct pad_main *m = arg;
     media_stages_cleanup(m,0);
+    struct timespec now;
+    if (!clock_gettime(CLOCK_MONOTONIC,&now) && (uint64_t)now.tv_sec>=m->links_at) {
+        m->links_at=(uint64_t)now.tv_sec+2;   /* automatic links: OLEUPDATE_ALWAYS */
+        (void)wp_links_poll(&m->app);
+    }
     cp_ui_poll(&m->printing, &m->ui);
     if (du_job_ready(&m->opening)) {
         du_job_finish(&m->opening);
@@ -213,7 +232,7 @@ int main(int argc, char **argv)
     a->activate_media=host_activate_media;
     a->fs = cn_native_fs(); a->draw = wp_fonts(); a->images = &image_ops; a->format_time = strftime; a->print = host_print;
     a->now = host_now; a->quit = host_quit; a->declined = host_declined;
-    a->recent = host_recent; a->host = m;a->object_from_file=object_from_file;a->object_operation=object_operation;a->object_catalog=object_catalog;
+    a->recent = host_recent; a->host = m;a->object_from_file=object_from_file;a->object_operation=object_operation;a->object_catalog=object_catalog;a->link_stamp=link_stamp;
     const char *tz = getenv("LANG");
     a->a4 = !tz || strncmp(tz, "en_US", 5) != 0;   /* A4 unless the region says US: the desktop passes the Regional Settings region as LANG (G24) */
     if (wp_attach(a, &m->ui)) { fprintf(stderr, "WordPad: out of memory\n"); wp_detach(a); du_window_destroy(&m->window); free(m); return 1; }

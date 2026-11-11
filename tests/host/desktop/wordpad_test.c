@@ -1116,6 +1116,84 @@ static void test_print(void)
     reset(); app.print = NULL; cmd(M_PRINT); assert(dialog_is(D_INFO) && strstr(ui.dialog.text, "not available")); ENTER;
 }
 
+/* fx-bc-ax8: Edit > Links (OleUIEditLinks) and automatic link updates (OLEUPDATE_ALWAYS). */
+static uint8_t link_fixture[8192]; static size_t link_fixture_len;
+static int64_t link_mtime; static int link_stamp_error, link_calls; static enum wp_object_op link_op;
+static void read_fixture(const char *name, uint8_t *out, size_t cap, size_t *n)
+{
+    const char *folder = getenv("WORDPAD_FIXTURES"); assert(folder);
+    char path[1024]; snprintf(path, sizeof(path), "%s/%s", folder, name);
+    FILE *f = fopen(path, "rb"); assert(f); *n = fread(out, 1, cap, f); assert(!ferror(f) && *n < cap); fclose(f);
+}
+static int fake_link_stamp(void *ctx, const char *source, int64_t *mtime)
+{ (void)ctx; assert(!strcmp(source, "C:\\Docs\\chart.bmp")); if (link_stamp_error) return link_stamp_error; *mtime = link_mtime; return 0; }
+static int fake_link_operation(void *ctx, enum wp_object_op op, const char *input, const struct wp_pic *old, struct wp_pic **out)
+{
+    (void)ctx; assert(app.object_busy); link_calls++; link_op = op;
+    if (op == WP_OBJECT_LINK) assert(input && !strcmp(input, "/Documents/chart.bmp") && !old);
+    else assert(!input && old && old->objlen);
+    if (object_failure == 1) return -EIO;
+    struct mf_fixture emf = mf_emf();
+    return wp_object_result_kind(link_fixture, link_fixture_len, emf.b, emf.n, old ? old->objkind : WP_OBJ_LINK, out);
+}
+static void dialog_click(unsigned slot) { struct du_rect r = ui.dialog.items[slot].box; click(r.x + r.w / 2, r.y + r.h / 2); }
+static void test_links(void)
+{
+    static uint8_t other[8192]; size_t n; struct wp_link_info info;
+    read_fixture("link-ole2.bin", link_fixture, sizeof(link_fixture), &link_fixture_len);
+    assert(!wp_link_info(link_fixture, link_fixture_len, &info) && !strcmp(info.source, "C:\\Docs\\chart.bmp"));
+    assert(info.ole2 && info.update == WP_OLEUPDATE_ALWAYS && wp_filetime_unix(info.remote_update) == 1000);
+    read_fixture("link-unicode.bin", other, sizeof(other), &n);
+    assert(!wp_link_info(other, n, &info) && !strcmp(info.source, "C:\\Docs\\caf\xc3\xa9 \xe2\x82\xac.bmp"));
+    read_fixture("link-composite.bin", other, sizeof(other), &n);
+    assert(!wp_link_info(other, n, &info) && !strcmp(info.source, "D:\\Sheets\\budget.xls"));
+    read_fixture("link-ole1.bin", other, sizeof(other), &n);
+    assert(!wp_link_info(other, n, &info) && !strcmp(info.source, "C:\\Docs\\old.bmp") && !strcmp(info.item, "1") && !info.ole2 && info.update == WP_OLEUPDATE_ONCALL);
+    read_fixture("embedded-ole2.bin", other, sizeof(other), &n); assert(wp_link_info(other, n, &info) == -ENOENT);
+    read_fixture("link-truncated.bin", other, sizeof(other), &n); assert(wp_link_info(other, n, &info) == -EINVAL);
+    for (size_t cut = 0; cut < 64; cut++) (void)wp_link_info(link_fixture, cut, &info);   /* every short prefix is bounded */
+
+    reset(); app.object_operation = fake_link_operation; app.link_stamp = fake_link_stamp; link_calls = 0; object_failure = 0;
+    wp_refresh(&app); assert(app.edit_items[14].id == M_LINKS && (app.edit_items[14].flags & DU_ITEM_DISABLED));
+    cmd(M_LINKS); assert(!ui.dialog.kind);
+    add_file("/Documents/chart.bmp", "BM", 2);
+    cmd(M_INSERTOBJ); ui.dialog.items[4].value = 0; ui.dialog.items[6].value = 1;
+    du_set_text(&ui.dialog.items[7], "/Documents/chart.bmp"); ui.dialog.items[8].value = 1; answer(0);
+    assert(link_op == WP_OBJECT_LINK && wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_LINK);
+    type("ab"); wp_refresh(&app); assert(!(app.edit_items[14].flags & DU_ITEM_DISABLED));
+    cmd(M_LINKS); assert(dialog_is(D_LINKS) && ui.dialog.items[4].count == 1);
+    assert(strstr(ui.dialog.items[5].text, "C:\\Docs\\chart.bmp") && ui.dialog.items[7].value && !ui.dialog.items[6].value);
+    assert(!strcmp(app.link_text[0][0], "chart.bmp") && !strcmp(app.link_text[0][2], "Manual"));
+    du_invalidate(&ui, (struct du_rect){0, 0, NW, NH}); settle(); screen("links");
+    /* Automatic is an undoable change of the container's update option (\objautlink). */
+    unsigned level = app.nundo; dialog_click(6);
+    assert(wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_AUTLINK && app.nundo == level + 1 && !strcmp(app.link_text[0][2], "Automatic"));
+    assert(sel_is(5, 5));   /* the user's caret after "ab" is kept */
+    dialog_click(8); assert(link_op == WP_OBJECT_UPDATE && wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_AUTLINK);
+    answer(0); assert(!ui.dialog.kind);
+    char *rtf; size_t rn; assert(!wp_rtf_write(&app.doc, &rtf, &rn) && strstr(rtf, "\\objautlink")); free(rtf);
+    /* Automatic updates: a source newer than RemoteUpdateTime, then each change. */
+    int calls = link_calls; select_range(1, 2);
+    link_mtime = 999; assert(wp_links_poll(&app) == 0 && link_calls == calls);
+    link_mtime = 2000; assert(wp_links_poll(&app) == 1 && link_calls == calls + 1 && link_op == WP_OBJECT_UPDATE && sel_is(1, 2));
+    assert(wp_links_poll(&app) == 0 && link_calls == calls + 1);
+    link_mtime = 2001; assert(wp_links_poll(&app) == 1 && link_calls == calls + 2);
+    link_stamp_error = -ENOENT; link_mtime = 3000; assert(wp_links_poll(&app) == 0); link_stamp_error = 0;
+    object_failure = 1; assert(wp_links_poll(&app) == 0 && link_calls == calls + 3);
+    assert(wp_links_poll(&app) == 0 && link_calls == calls + 3);   /* a failed update is not retried until the source changes */
+    object_failure = 0; app.note[0] = 0;
+    cmd(M_LINKS); link_mtime = 4000; assert(wp_links_poll(&app) == 0 && link_calls == calls + 3);
+    dialog_click(7); assert(wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_LINK); answer(0);
+    assert(wp_links_poll(&app) == 0 && link_calls == calls + 3);   /* Manual links wait for Update Now */
+    /* Change Source keeps the update option; Break Link leaves a static picture (undoable). */
+    cmd(M_LINKS); dialog_click(10); assert(dialog_is(D_LINKSRC));
+    type("/Documents/chart.bmp"); ENTER; assert(dialog_is(D_LINKS) && link_op == WP_OBJECT_LINK && wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_LINK);
+    dialog_click(11); struct wp_pic *p = wp_pic_at(&app.doc, 0);
+    assert(p && !p->objlen && p->objkind == WP_OBJ_NONE && p->len && ui.dialog.items[4].count == 0 && ui.dialog.items[8].disabled);
+    answer(0); wp_refresh(&app); assert(app.edit_items[14].flags & DU_ITEM_DISABLED);
+    CTRL(0x2c); assert(wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_LINK);
+}
+
 static void load_fixture(const char *name, const char *as)
 {
     const char *folder = getenv("WORDPAD_FIXTURES"); assert(folder);
@@ -1195,7 +1273,7 @@ int main(int argc, char **argv)
     test_paragraph_formatting(); test_font_dialog(); test_clipboard(); test_find_replace(); test_files(); test_large_files();
     test_changes_prompts(); test_dialogs_insert_page_menu(); test_preview(); test_ruler_and_layout_ui();
     test_undo_levels(); test_justify_ui(); test_options_units_wrap(); test_ruler_drag(); test_pictures(); test_rich_clipboard(); test_media_embedding(); test_print();
-    test_open_word_write(); test_locale_help_tips();test_object_bridge();test_registered_objects();test_toolbar_docking();
+    test_open_word_write(); test_locale_help_tips();test_object_bridge();test_registered_objects();test_links();test_toolbar_docking();
     wp_detach(&app);
     puts("PASS wordpad");
     return 0;

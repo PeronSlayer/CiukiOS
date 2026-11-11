@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <poll.h>
+#include <stdlib.h>
 static void layout(struct du_ui *u,void *ctx)
 {
     (void)ctx;
@@ -15,7 +17,8 @@ static void error(struct bc_app *a,int e)
 {
     if (!e) return;
     const char *s=e==-EAGAIN ? _("The files or Briefcase changed during the update. Refresh or open the Briefcase again before retrying.") :
-                  e==-EBUSY ? _("This Briefcase is in use, or its lock owner cannot be verified. Retry after the other update finishes.") : ciuki_strerror(-e);
+                  e==-EBUSY ? _("This Briefcase is in use, or its lock owner cannot be verified. Retry after the other update finishes.") :
+                  e==-ENOTSUP ? _("This Briefcase was created by Send To in Files and keeps its own list of files. Update it from Files with File > Briefcase Update Status.") : ciuki_strerror(-e);
     du_message(a->ui,BC_D_INFO,_("Briefcase"),s,DU_DLG_ICON_ERROR,NULL,0,0,0);
 }
 static void refresh(struct bc_app *a)
@@ -51,6 +54,7 @@ int bc_app_open(struct bc_app *a,const char *folder,int create)
     bc_close(&a->model); a->model=next;
     a->model.checkpoint=app_checkpoint;a->model.checkpoint_ctx=a;
     a->model.reconcile=a->reconcile;a->model.reconcile_ctx=a->host;
+    a->model.notify=a->notify;a->model.propagate=a->propagate;
     int busy=a->busy;a->busy=1;refresh(a);a->busy=busy;return 0;
 }
 static void update(struct bc_app *a,unsigned i)
@@ -64,9 +68,22 @@ static void update(struct bc_app *a,unsigned i)
     } else error(a,e);
     refresh(a);
 }
+/* Add, then report a failed INotifyReplica (the copy itself was added). */
+static int add(struct bc_app *a,const char *path)
+{
+    int e=bc_add(&a->model,path);
+    if (e) { error(a,e); return e; }
+    if (a->model.notify_error && a->model.notify_error!=-ECANCELED) {
+        char text[DU_TEXT_MAX];
+        snprintf(text,sizeof(text),_("%.*s was added, but its application could not be told that it is now a Briefcase replica (%s)."),
+                 200,fm_basename(path),ciuki_strerror(-a->model.notify_error));
+        du_message(a->ui,BC_D_INFO,_("Briefcase"),text,DU_DLG_ICON_WARNING,NULL,0,0,0);
+    }
+    return 0;
+}
 int bc_attach(struct bc_app *a,struct du_ui *u,const struct fm_vfs *fs)
 {
-    a->ui=u; a->fs=fs; u->event=bc_event; u->user=a; u->layout=layout;
+    a->ui=u; a->fs=fs; u->event=bc_event; u->user=a; u->layout=layout; a->dock_fd=-1;
     const struct du_menu_item file[]={
         {C_("menu:briefcase-file", "&New Briefcase..."),BC_NEW,0,0,0},{C_("menu:briefcase-file", "&Open Briefcase..."),BC_OPEN,0x18,DU_CTRL,0},
         {C_("menu:briefcase-file", "&Add File..."),BC_ADD,0,0,0},{C_("menu:briefcase-file", "Add &Folder..."),BC_ADD_FOLDER,0,0,0},{"",0,0,0,DU_ITEM_SEPARATOR},{C_("menu:briefcase-file", "E&xit"),BC_EXIT,0,0,0}};
@@ -90,14 +107,14 @@ static void handle_event(struct du_ui *u,const struct du_event *ev,void *ctx)
     unsigned i=du_get(u,BC_LIST)->active;
     if (ev->type==DU_EV_DIALOG) {
         if (ev->id==BC_D_FOLDER && !ev->index && ev->text && *ev->text) error(a,bc_app_open(a,ev->text,a->create));
-        else if ((ev->id==BC_D_ADD || ev->id==BC_D_ADD_FOLDER) && !ev->index && ev->text && *ev->text) { error(a,bc_add(&a->model,ev->text)); refresh(a); }
+        else if ((ev->id==BC_D_ADD || ev->id==BC_D_ADD_FOLDER) && !ev->index && ev->text && *ev->text) { add(a,ev->text); refresh(a); }
         else if (ev->id==BC_D_CONFLICT && ev->index>=0 && ev->index<2 && a->pending<a->model.count) {
             error(a,bc_update(&a->model,a->pending,ev->index ? BC_USE_COPY : BC_USE_ORIGINAL)); refresh(a);
         } else if (ev->id==BC_D_SPLIT && !ev->index && a->pending<a->model.count) { error(a,bc_split(&a->model,a->pending)); refresh(a); }
         return;
     }
     if (ev->type==DU_EV_DROPFILES && a->model.entries && !u->dialog.kind) {
-        char p[FM_PATH]; for (unsigned n=0;n<BC_FILES && du_drop_file(n,p,sizeof(p))>0;n++) { int e=bc_add(&a->model,p); if (e) { error(a,e); break; } }
+        char p[FM_PATH]; for (unsigned n=0;n<BC_FILES && du_drop_file(n,p,sizeof(p))>0;n++) if (add(a,p)) break;
         refresh(a); return;
     }
     int id=ev->type==DU_EV_OPEN && ev->id==BC_LIST ? BC_UPDATE : ev->id;
@@ -141,21 +158,67 @@ void bc_event(struct du_ui *u,const struct du_event *ev,void *ctx)
     int key_wait=u->key_wait;u->key_wait=1;
     a->busy=1;a->cancel=0;handle_event(u,ev,ctx);a->busy=0;u->key_wait=key_wait;
 }
+/* WM_DEVICECHANGE: consume the observer's event at once, so the wait does
+ * not spin while a dialog or an update defers the model work. */
+static void dock_consume(struct bc_app *a)
+{
+    if (a->dock_fd<0) return;
+    struct pollfd p={a->dock_fd,POLLIN,0};
+    if (poll(&p,1,0)<=0) return;
+    int e=p.revents&(POLLERR|POLLHUP|POLLNVAL) ? -EIO : a->dock_ack ? a->dock_ack(a->host,a->dock_fd) : 0;
+    if (e) {
+        /* A broken observer leaves the wait list; reconnect polling remains. */
+        for (unsigned i=0;i<a->ui->wait_count && i<4;i++) if (a->ui->wait_fds[i]==a->dock_fd) a->ui->wait_fds[i]=-1;
+        a->dock_fd=-1; return;
+    }
+    if (p.revents&POLLIN) a->dock_pending=1;
+}
+/* Shell change notification of an Add from another process (Files Send To,
+ * a second Briefcase window): reload the catalogue and keep the selection. */
+static int reload(struct bc_app *a)
+{
+    int changed=bc_catalog_changed(&a->model);
+    if (changed!=1) return changed;
+    char folder[FM_PATH],selected[FM_NAME]=""; strcpy(folder,a->model.folder);
+    unsigned active=du_get(a->ui,BC_LIST)->active;
+    if (active<a->model.count) strcpy(selected,a->model.entries[active].name);
+    int e=bc_app_open(a,folder,0); if (e) return e;
+    a->reloaded++;
+    for (unsigned i=0;i<a->model.count;i++) if (!strcmp(a->model.entries[i].name,selected)) du_get(a->ui,BC_LIST)->active=i;
+    return 0;
+}
 void bc_poll(struct bc_app *a)
 {
+    dock_consume(a);
     if (a->busy || !a->model.entries || a->ui->dialog.kind) return;
     struct timespec ts; if (clock_gettime(CLOCK_MONOTONIC,&ts)) return;
     uint64_t now=(uint64_t)ts.tv_sec*1000+(unsigned long)ts.tv_nsec/1000000;
-    if (now<a->poll_at) return;
+    if (!a->dock_pending && now<a->poll_at) return;
+    int docking=a->dock_pending; a->dock_pending=0;
     a->poll_at=now+2000;a->busy=1;a->cancel=0;
     int key_wait=a->ui->key_wait;a->ui->key_wait=1;
-    unsigned char absent[BC_FILES];
-    for (unsigned i=0;i<a->model.count;i++) absent[i]=a->model.entries[i].status==BC_ORIGINAL_MISSING || a->model.entries[i].status==BC_UNAVAILABLE;
+    /* Absent originals are remembered by name across a catalogue reload. */
+    unsigned char absent[BC_FILES]={0};
+    char (*missing)[FM_NAME]=a->model.count ? malloc(a->model.count*sizeof(*missing)) : NULL;
+    unsigned gone=0;
+    for (unsigned i=0;missing && i<a->model.count;i++)
+        if (a->model.entries[i].status==BC_ORIGINAL_MISSING || a->model.entries[i].status==BC_UNAVAILABLE) strcpy(missing[gone++],a->model.entries[i].name);
+    int e=a->model.count && !missing ? -ENOMEM : reload(a);
+    if (e<0) { free(missing);a->busy=0;a->ui->key_wait=key_wait;error(a,e);return; }
+    for (unsigned i=0;i<a->model.count;i++) for (unsigned k=0;k<gone;k++) if (!strcmp(missing[k],a->model.entries[i].name)) absent[i]=1;
+    free(missing);
     if (bc_refresh(&a->model)) { a->busy=0;a->ui->key_wait=key_wait;return; }
+    if (docking) a->docked++;
+    /* RK-mobile: docking updates the files automatically. The event of an
+     * undock refreshes every status (an undocked original is unavailable,
+     * never a deletion); the event of a dock updates each replica whose
+     * original has just arrived, in its changed direction. Conflicts, and
+     * replicas whose originals stayed attached, wait for the user. */
     for (unsigned i=0;i<a->model.count;i++) if (absent[i]) {
         enum bc_status s=a->model.entries[i].status;
         if (s==BC_CURRENT || s==BC_FROM_ORIGINAL || s==BC_TO_ORIGINAL || s==BC_COPY_MISSING) {
-            int e=bc_update(&a->model,i,BC_AUTOMATIC); if (e) { error(a,e); break; }
+            e=bc_update(&a->model,i,BC_AUTOMATIC); if (e) { error(a,e); break; }
+            if (docking && s!=BC_CURRENT) a->dock_updates++;
         }
     }
     refresh(a);a->busy=0;a->ui->key_wait=key_wait;

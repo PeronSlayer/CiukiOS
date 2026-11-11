@@ -14,7 +14,11 @@ struct bc_stamp { uint64_t size; uint8_t hash[32]; };
 struct bc_member { char path[FM_PATH]; struct bc_stamp stamp; unsigned type; };
 struct bc_entry {
     char name[FM_NAME], original[FM_PATH];
-    struct bc_stamp base;
+    /* Per-replica baselines (catalogue v2). A registered NotifyReplica or
+     * SingleChangeHook reconciler may leave the two replicas intentionally
+     * different (Jet: Design Master and replica); each side is then compared
+     * with its own last synchronised state. Older catalogues load copy=base. */
+    struct bc_stamp base, copy_base;
     enum bc_status status;
     int error;
     struct bc_member *members;
@@ -33,6 +37,18 @@ struct briefcase {
      * -ENOSYS means no registered reconciler; all other errors are retained. */
     int (*reconcile)(void *, const char *, const char *, const char *, const char *);
     void *reconcile_ctx;
+    /* INotifyReplica::YouAreAReplica on Add (Roles\NotifyReplica): document,
+     * private replica snapshot, the other replica's live path, and an output
+     * path (NULL: notify only, never persist). 0 = notified and the object
+     * saved new state to output; 1 = notified, nothing to save; -ENOSYS = no
+     * NotifyReplica role. Add never fails because of a notification. */
+    int (*notify)(void *, const char *, const char *, const char *, const char *);
+    /* RECONCILEF_ONLYYOUWERECHANGED (reconciler class has SingleChangeHook):
+     * document, private snapshot of the changed replica, private snapshot of
+     * the unchanged one. 0 = REC_S_IDIDTHEUPDATES, the unchanged snapshot now
+     * holds its new content; -ENOSYS = no hook / S_FALSE / S_OK: bit copy. */
+    int (*propagate)(void *, const char *, const char *, const char *);
+    int notify_error; /* last failed notification on Add, 0 when none */
 };
 /* All operations return 0/-errno. A VFS must reject links in stat_path.
  * Mutation locks the catalogue and refuses a stale in-memory view. Existing
@@ -43,6 +59,9 @@ int bc_add(struct briefcase *, const char *original);
 int bc_refresh(struct briefcase *);
 int bc_update(struct briefcase *, unsigned index, enum bc_choice);
 int bc_split(struct briefcase *, unsigned index); /* retain the copy, forget its relationship */
+/* 1 when another process changed the catalogue (Send To, a second window):
+ * the shell change notification of an Add. 0 unchanged, -errno unreadable. */
+int bc_catalog_changed(struct briefcase *);
 const char *bc_status_name(enum bc_status);
 
 #define BC_W 700
@@ -64,10 +83,19 @@ struct bc_app {
     void (*pump)(void *);
     int busy,cancel;
     int (*reconcile)(void *, const char *, const char *, const char *, const char *);
+    int (*notify)(void *, const char *, const char *, const char *, const char *);
+    int (*propagate)(void *, const char *, const char *, const char *);
+    /* Docking (WM_DEVICECHANGE / DBT_CONFIGCHANGED): a readable observer
+     * descriptor (the host passes /dev/media and lists it in ui->wait_fds so
+     * the loop wakes). dock_ack consumes the event; 0 = acknowledged. */
+    int dock_fd;
+    int (*dock_ack)(void *, int);
+    unsigned docked, dock_updates; /* events handled, files updated by them */
+    int dock_pending, reloaded;    /* consumed event awaiting the model; external Adds seen */
 };
 int bc_attach(struct bc_app *, struct du_ui *, const struct fm_vfs *);
 int bc_app_open(struct bc_app *, const char *, int create);
 void bc_event(struct du_ui *, const struct du_event *, void *);
 void bc_detach(struct bc_app *);
-void bc_poll(struct bc_app *); /* reconnecting originals: update, retain conflicts */
+void bc_poll(struct bc_app *); /* docking events, reconnecting originals, external Adds */
 #endif

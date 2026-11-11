@@ -83,6 +83,9 @@ struct terminal {
     void *batch; unsigned batch_depth;       /* the running batch file frame, NULL at the prompt */
 };
 int term_run_command(struct terminal *, int, char **);
+/* fx-bc-ax8: the Windows command line of a PE started from a native path
+ * (quoted as CommandLineToArgvW parses it). 0, -E2BIG or -EINVAL. */
+int term_windows_command_line(const char *program, int n, char *const *argv, char *out, size_t cap);
 int term_registry_command(struct terminal *, int, char **);
 int term_registry_at(struct terminal *, int, char **, const char *directory);
 int term_format_command(struct terminal *, int, char **);

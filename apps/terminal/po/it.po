@@ -441,6 +441,10 @@ msgid "Working directory: %s\n"
 msgstr "Cartella di lavoro: %s\n"
 
 #: apps/terminal/native_commands.c
+msgid "This is a DOS program. Start it from a CiukiDOS window: its standard input and output cannot be connected to this command line.\n"
+msgstr "Questo è un programma DOS. Avviarlo da una finestra CiukiDOS: il suo input e output standard non possono essere collegati a questa riga di comando.\n"
+
+#: apps/terminal/native_commands.c
 #, c-format
 msgid "Process exited with code %d.\n"
 msgstr "Il processo è terminato con codice %d.\n"

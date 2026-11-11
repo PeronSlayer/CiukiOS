@@ -9,6 +9,7 @@
 #include "rich.h"
 #include "layout.h"
 #include "objects.h"
+#include "links.h"
 #include "../ciuknote/doc.h"
 #include "../libdeskui/deskui.h"
 #include "../libprint/print.h"
@@ -36,12 +37,15 @@ enum { M_NEW = 1, M_OPEN, M_SAVE, M_SAVEAS, M_PRINT, M_PREVIEW, M_PAGESETUP, M_E
        M_FONT, M_BULLET, M_PARAGRAPH, M_TABS, M_BOLD, M_ITALIC, M_UNDERLINE, M_STRIKE, M_LEFT, M_CENTER, M_RIGHT,
        M_HELP, M_ABOUT, M_COLORMENU, M_FONTMENU, M_SIZEMENU,
        M_PV_NEXT, M_PV_PREV, M_PV_ZOOMIN, M_PV_ZOOMOUT, M_PV_CLOSE,
-       M_INSERTOBJ, M_INSERTPIC, M_OPTIONS, M_JUSTIFY, M_PV_PRINT, M_CONTEXTHELP, M_OBJECT_EDIT, M_OBJECT_UPDATE };
+       M_INSERTOBJ, M_INSERTPIC, M_OPTIONS, M_JUSTIFY, M_PV_PRINT, M_CONTEXTHELP, M_OBJECT_EDIT, M_OBJECT_UPDATE, M_LINKS };
 enum { W_DOC = 100, W_SCROLL, W_STATUS, W_TOOLBAR, W_FORMATBAR, W_FLABEL, W_FIND, W_FNEXT, W_FDIR, W_FCASE, W_FCLOSE,
        W_RLABEL, W_REPL, W_RONE, W_RALL, W_FONTBTN, W_SIZEBTN, W_COLORBTN, W_SEP1, W_SEP2, W_SEP3, W_SEP4,
        W_PVBAR, W_RULER, W_HSCROLL, W_TBGRIP, W_FBGRIP };
 enum { D_CHANGES = 200, D_REPLACE, D_INFO, D_FONT, D_PARAGRAPH, D_TABS, D_PAGESETUP, D_DATETIME, D_OPEN, D_SAVE,
-       D_TEXTWARN, D_NOTICE, D_INSERTOBJ, D_PICFILE, D_OPTIONS, D_SAVEIMPORT };
+       D_TEXTWARN, D_NOTICE, D_INSERTOBJ, D_PICFILE, D_OPTIONS, D_SAVEIMPORT, D_LINKS, D_LINKSRC };
+/* Links dialog controls (OleUIEditLinks: Update Now, Open Source, Change Source, Break Link, Automatic/Manual). */
+enum { L_LIST = 470, L_SOURCE, L_AUTO, L_MANUAL, L_UPDATE, L_OPEN, L_CHANGE, L_BREAK };
+#define WP_LINKS_MAX 32
 /* Popup commands: the font, size and colour menus. */
 enum { P_FONT = 1000, P_SIZE = 1100, P_COLOR = 1200 };
 
@@ -73,6 +77,14 @@ struct wp_app {
     int (*object_from_file)(void *, const char *, struct wp_pic **);
     int (*object_operation)(void *, enum wp_object_op, const char *, const struct wp_pic *, struct wp_pic **);
     int (*object_catalog)(void *, struct wp_object_class *, unsigned);
+    /* Automatic links (OLEUPDATE_ALWAYS): the source's modification time in
+     * seconds; 0 when it cannot be read. NULL: no automatic updates. */
+    int (*link_stamp)(void *, const char *source, int64_t *mtime);
+    struct { const struct wp_pic *pic; int64_t stamp; } link_seen[WP_LINKS_MAX];
+    unsigned link_seen_count, link_count, link_active, link_updates;
+    size_t link_pos[WP_LINKS_MAX];
+    struct du_item link_items[WP_LINKS_MAX];
+    char link_text[WP_LINKS_MAX][3][96], link_source_text[160];
     struct wp_object_class object_classes[31];
     unsigned object_class_count;
     int object_busy, object_cancel;
@@ -119,7 +131,7 @@ struct wp_app {
     struct du_item sheet_page;
     /* menus */
     struct du_menu menus[6];
-    struct du_menu_item file_items[9], edit_items[15], view_items[6], insert_items[3], format_items[5], help_items[4];
+    struct du_menu_item file_items[9], edit_items[16], view_items[6], insert_items[3], format_items[5], help_items[4];
     struct du_menu_item popup[8], list_popup[WP_COLORS + 1];
 };
 
@@ -139,4 +151,8 @@ int wp_print_prepare(void *app, const struct cp_page *page, unsigned driver, str
 /* Test hooks. */
 size_t wp_cursor(const struct wp_app *);
 int wp_activate_media(struct wp_app *,size_t);
+/* Automatic link updates: refreshes every automatic link whose source changed
+ * (newer than the object's RemoteUpdateTime, or than the last observation).
+ * The host calls it from its idle loop; returns the number updated. */
+int wp_links_poll(struct wp_app *);
 #endif

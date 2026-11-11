@@ -87,7 +87,9 @@ enum fm_briefcase_state { FM_BC_CURRENT, FM_BC_UPDATE_COPY, FM_BC_UPDATE_ORIGINA
     FM_BC_CONFLICT, FM_BC_ORPHAN, FM_BC_COPY_MISSING, FM_BC_BOTH_MISSING, FM_BC_UNAVAILABLE };
 enum fm_briefcase_action { FM_BC_UPDATE, FM_BC_KEEP_ORIGINAL, FM_BC_KEEP_COPY, FM_BC_SPLIT };
 struct fm_briefcase_record { char source[FM_PATH], member[FM_PATH]; uint64_t baseline; unsigned directory; };
-struct fm_briefcase { char root[FM_PATH]; struct fm_briefcase_record *records; unsigned count; };
+/* shared: the folder holds the Briefcase application's catalogue (fx-bc-ax8);
+ * every operation then goes through that one model (apps/accessories/briefcase.c). */
+struct fm_briefcase { char root[FM_PATH]; struct fm_briefcase_record *records; unsigned count; int shared; };
 void fm_briefcase_free(struct fm_briefcase *);
 int fm_briefcase_open(const struct fm_vfs *, const char *, int, struct fm_briefcase *);
 int fm_briefcase_add(const struct fm_vfs *, const char *, char *const *, unsigned, const struct fm_send_callbacks *);

@@ -58,6 +58,10 @@ msgid "This Briefcase is in use, or its lock owner cannot be verified. Retry aft
 msgstr "Questa Valigetta è in uso oppure non è possibile verificare chi ne detiene il blocco. Riprovare al termine dell'altro aggiornamento."
 
 #: apps/accessories/briefcase_view.c
+msgid "This Briefcase was created by Send To in Files and keeps its own list of files. Update it from Files with File > Briefcase Update Status."
+msgstr "Questa Valigetta è stata creata con Invia a in File e tiene un proprio elenco di file. Aggiornala da File con File > Stato aggiornamento Valigetta."
+
+#: apps/accessories/briefcase_view.c
 #, c-format
 msgid "%u file(s) - %.*s"
 msgstr "%u file - %.*s"
@@ -88,6 +92,11 @@ msgstr "Entrambe le copie di %.*s sono state modificate.\nScegliere la versione 
 #: apps/accessories/briefcase_view.c
 msgid "Resolve Conflict"
 msgstr "Risolvi conflitto"
+
+#: apps/accessories/briefcase_view.c
+#, c-format
+msgid "%.*s was added, but its application could not be told that it is now a Briefcase replica (%s)."
+msgstr "%.*s è stato aggiunto, ma non è stato possibile comunicare alla sua applicazione che ora è una replica della Valigetta (%s)."
 
 #: apps/accessories/briefcase_view.c
 msgctxt "menu:briefcase-file"

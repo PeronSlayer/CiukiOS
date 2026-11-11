@@ -211,7 +211,7 @@ static int catalog_read(struct briefcase *b,int check)
 {
     char p[FM_PATH]; int e=path_of(b,BC_CATALOG,p); if (e) return e;
     struct fm_meta m; e=b->fs->stat_path(b->fs->ctx,p,&m); if (e) return e;
-    if (m.type!=FM_FILE || m.size<48 || m.size>BC_BYTES) return -EINVAL;
+    if (m.type!=FM_FILE || m.size<8 || m.size>BC_BYTES) return -EINVAL;
     uint8_t *raw=malloc((size_t)m.size); if (!raw) return -ENOMEM;
     int fd=b->fs->open(b->fs->ctx,p,0);
     if (fd<0) { free(raw); return fd; }
@@ -219,6 +219,9 @@ static int catalog_read(struct briefcase *b,int check)
     uint8_t extra; if (!e) { int n=b->fs->read(b->fs->ctx,fd,&extra,1); if (n) e=n<0 ? n : -EINVAL; }
     int end=b->fs->close(b->fs->ctx,fd); if (!e) e=end;
     uint8_t digest[32]; struct sha256_ctx h;
+    /* An earlier Send To catalogue (Files provider, apps/files/sendto.inc). */
+    if (!e && !memcmp(raw,"CIUKBC01",8)) e=-ENOTSUP;
+    else if (!e && m.size<48) e=-EINVAL;
     if (!e) {
         sha256_init(&h); sha256_update(&h,raw,(size_t)m.size-32); sha256_final(&h,digest);
         if (memcmp(digest,raw+m.size-32,32)) e=-EINVAL;
@@ -226,12 +229,12 @@ static int catalog_read(struct briefcase *b,int check)
     if (!e && check) e=memcmp(digest,b->catalog_hash,32) ? -EAGAIN : 0;
     if (!e && !check) {
         unsigned count=get32(raw+8),version=get32(raw+12); size_t at=16;
-        if (memcmp(raw,"CIUKIBC1",8) || count>BC_FILES || version>1) e=-EINVAL;
+        if (memcmp(raw,"CIUKIBC1",8) || count>BC_FILES || version>2) e=-EINVAL;
         for (unsigned i=0;!e && i<count;i++) {
             if (m.size-32-at<48) { e=-EINVAL; break; }
             unsigned nn=get32(raw+at),pn=get32(raw+at+4); struct bc_entry *r=&b->entries[i];
             r->base.size=get32(raw+at+8)|(uint64_t)get32(raw+at+12)<<32;
-            memcpy(r->base.hash,raw+at+16,32); at+=48;
+            memcpy(r->base.hash,raw+at+16,32); r->copy_base=r->base; at+=48;
             if (!nn || nn>=FM_NAME || !pn || pn>=FM_PATH || m.size-32-at<(uint64_t)nn+pn || memchr(raw+at,0,nn+pn)) { e=-EINVAL; break; }
             memcpy(r->name,raw+at,nn); r->name[nn]=0; at+=nn;
             memcpy(r->original,raw+at,pn); r->original[pn]=0; at+=pn;
@@ -255,8 +258,18 @@ static int catalog_read(struct briefcase *b,int check)
                 if (!member_path(v->path) || (v->type!=FM_DIR && v->type!=FM_FILE) || (j && strcmp(r->members[j-1].path,v->path)>=0)) e=-EINVAL;
             }
         }
+        /* v2: each replica's own synchronised state (NotifyReplica/SingleChangeHook). */
+        if (!e && version>=2) for (unsigned i=0;!e && i<count;i++) {
+            if (m.size-32-at<40) { e=-EINVAL;break; }
+            struct bc_entry *r=&b->entries[i];
+            r->copy_base.size=get32(raw+at)|(uint64_t)get32(raw+at+4)<<32;
+            memcpy(r->copy_base.hash,raw+at+8,32);at+=40;
+            if (r->tree && (r->copy_base.size!=r->base.size || memcmp(r->copy_base.hash,r->base.hash,32))) e=-EINVAL;
+        }
         if (!e && at!=m.size-32) e=-EINVAL;
         if (!e) { b->count=count; memcpy(b->catalog_hash,digest,32); }
+        /* A rejected catalogue leaves no partially loaded member arrays. */
+        if (e) for (unsigned i=0;i<count && i<BC_FILES;i++) { free(b->entries[i].members);b->entries[i].members=NULL;b->entries[i].member_count=0; }
     }
     free(raw); return e;
 }
@@ -266,10 +279,11 @@ static int catalog_save(struct briefcase *b)
     for (unsigned i=0;i<b->count;i++) {
         const struct bc_entry *r=&b->entries[i];bytes+=56+strlen(r->name)+strlen(r->original);
         for (unsigned j=0;j<r->member_count;j++) bytes+=48+strlen(r->members[j].path);
+        bytes+=40;
         if (bytes>BC_BYTES) return -E2BIG;
     }
     uint8_t *raw=calloc(1,bytes); if (!raw) return -ENOMEM;
-    memcpy(raw,"CIUKIBC1",8); put32(raw+8,b->count);put32(raw+12,1); size_t at=16;
+    memcpy(raw,"CIUKIBC1",8); put32(raw+8,b->count);put32(raw+12,2); size_t at=16;
     for (unsigned i=0;i<b->count;i++) {
         const struct bc_entry *r=&b->entries[i]; unsigned nn=(unsigned)strlen(r->name),pn=(unsigned)strlen(r->original);
         put32(raw+at,nn); put32(raw+at+4,pn); put32(raw+at+8,(uint32_t)r->base.size); put32(raw+at+12,(uint32_t)(r->base.size>>32));
@@ -283,6 +297,11 @@ static int catalog_save(struct briefcase *b)
             put32(raw+at,length);put32(raw+at+4,v->type);put32(raw+at+8,(uint32_t)v->stamp.size);put32(raw+at+12,(uint32_t)(v->stamp.size>>32));
             memcpy(raw+at+16,v->stamp.hash,32);at+=48;memcpy(raw+at,v->path,length);at+=length;
         }
+    }
+    for (unsigned i=0;i<b->count;i++) {
+        const struct bc_entry *r=&b->entries[i];
+        put32(raw+at,(uint32_t)r->copy_base.size);put32(raw+at+4,(uint32_t)(r->copy_base.size>>32));
+        memcpy(raw+at+8,r->copy_base.hash,32);at+=40;
     }
     uint8_t digest[32]; sha256(raw,at,digest); memcpy(raw+at,digest,32); at+=32;
     char target[FM_PATH],stage[FM_PATH]; int e=path_of(b,BC_CATALOG,target),fd=-1;
@@ -407,8 +426,9 @@ static int pair(struct briefcase *b,unsigned i,struct bc_stamp *o,struct bc_stam
     else if (oe || (ce && ce!=-ENOENT)) { r->status=BC_UNAVAILABLE; r->error=oe ? oe : ce; }
     else if (ce==-ENOENT) r->status=BC_COPY_MISSING;
     else if (same(o,c)) r->status=BC_CURRENT;
+    else if (same(o,&r->base) && same(c,&r->copy_base)) r->status=BC_CURRENT; /* replicas that differ by design */
     else if (same(o,&r->base)) r->status=BC_TO_ORIGINAL;
-    else if (same(c,&r->base)) r->status=BC_FROM_ORIGINAL;
+    else if (same(c,&r->copy_base)) r->status=BC_FROM_ORIGINAL;
     else r->status=BC_CONFLICT;
     return 0;
 }
@@ -533,6 +553,90 @@ static __attribute__((noinline)) int reconcile_file(struct briefcase *b,const ch
     int cleanup=remove_tree(f,work,0);if(!e && cleanup)e=cleanup;
     free(paths);return e;
 }
+/* Private work directory beside target holding extension-preserving
+ * snapshots: BindToObject on a file moniker resolves the class by extension. */
+static int hook_open(struct briefcase *b,const char *target,const char *document,char (*paths)[FM_PATH],
+                     const char *const *names,unsigned n)
+{
+    const struct fm_vfs *f=b->fs;char *work=paths[0];
+    int fd=temp(f,target,"bc-hook-",work);if(fd<0)return fd;
+    int e=f->close(f->ctx,fd);if(!e)e=f->unlink(f->ctx,work);
+    if(!e)e=f->mkdir?f->mkdir(f->ctx,work):-ENOSYS;
+    if(e)return e;
+    const char *ext=strrchr(fm_basename(document),'.');if(!ext)ext="";
+    for(unsigned i=0;!e && i<n;i++) {
+        char name[FM_NAME];int k=snprintf(name,sizeof(name),"%s%s",names[i],ext);
+        if(k<0||(size_t)k>=sizeof(name))e=-ENAMETOOLONG;
+        if(!e)e=fm_join(paths[i+1],work,name);
+    }
+    if(e)(void)remove_tree(f,work,0);
+    return e;
+}
+/* SingleChangeHook (IReconcilableObject::Reconcile, RECONCILEF_ONLYYOUWERECHANGED
+ * | RECONCILEF_YOUMAYDOTHEUPDATES). The reconciler updates a private snapshot
+ * of the unchanged replica; it is published only if both live replicas still
+ * match the observation that selected the direction. -ENOSYS: bit copy. */
+static __attribute__((noinline)) int propagate_file(struct briefcase *b,const char *document,const char *changed,
+    const char *unchanged,const struct bc_stamp *cs,const struct bc_stamp *us,struct bc_stamp *result)
+{
+    if(!b->propagate)return -ENOSYS;
+    char (*paths)[FM_PATH]=malloc(3*sizeof(*paths));if(!paths)return -ENOMEM;
+    static const char *const names[]={"changed","unchanged"};
+    int e=hook_open(b,unchanged,document,paths,names,2);
+    if(e){free(paths);return e;}
+    e=copy_file(b,changed,paths[1],cs,NULL,0);
+    if(!e)e=copy_file(b,unchanged,paths[2],us,NULL,0);
+    if(!e)e=b->propagate(b->reconcile_ctx,document,paths[1],paths[2]);
+    if(!e)e=checkpoint(b);
+    struct bc_stamp now;
+    if(!e)e=stamp(b,paths[2],result);
+    if(!e){e=stamp(b,changed,&now);if(!e&&!same(&now,cs))e=-EAGAIN;}
+    if(!e)e=copy_file(b,paths[2],unchanged,result,us,1);
+    int cleanup=remove_tree(b->fs,paths[0],0);if(!e && cleanup)e=cleanup;
+    free(paths);return e;
+}
+/* INotifyReplica::YouAreAReplica for one replica. Persisted object state is
+ * written to a private output and published against the observed replica.
+ * Returns 0 (state saved, *result updated), 1 (nothing saved) or -errno. */
+static __attribute__((noinline)) int notify_file(struct briefcase *b,const char *document,const char *replica,
+    const char *other,const struct bc_stamp *rs,struct bc_stamp *result)
+{
+    *result=*rs;
+    if(!b->notify)return -ENOSYS;
+    char (*paths)[FM_PATH]=malloc(3*sizeof(*paths));if(!paths)return -ENOMEM;
+    static const char *const names[]={"replica","result"};
+    int e=hook_open(b,replica,document,paths,names,2);
+    if(e){free(paths);return e;}
+    e=copy_file(b,replica,paths[1],rs,NULL,0);
+    int saved=0;
+    if(!e) { e=b->notify(b->reconcile_ctx,document,paths[1],other,paths[2]);if(e==1)e=0;else if(!e)saved=1; }
+    if(!e)e=checkpoint(b);
+    if(!e && saved)e=stamp(b,paths[2],result);
+    if(!e && saved)e=copy_file(b,paths[2],replica,result,rs,1);
+    int cleanup=remove_tree(b->fs,paths[0],0);if(!e && cleanup)e=cleanup;
+    free(paths);
+    if(e)*result=*rs;
+    return e ? e : saved ? 0 : 1;
+}
+/* Folder members share one baseline per member: notify without persistence. */
+static int notify_members(struct briefcase *b,const struct bc_entry *r,const char *copy)
+{
+    int first=0;
+    for(unsigned i=0;i<r->member_count;i++) {
+        if(r->members[i].type!=FM_FILE)continue;
+        char *paths=malloc(2*FM_PATH);if(!paths)return -ENOMEM;
+        int e=relative_join(paths,r->original,r->members[i].path);
+        if(!e)e=relative_join(paths+FM_PATH,copy,r->members[i].path);
+        if(!e)e=b->notify(b->reconcile_ctx,paths,paths+FM_PATH,paths,NULL);
+        if(e==1)e=0;
+        if(!e)e=b->notify(b->reconcile_ctx,paths,paths,paths+FM_PATH,NULL);
+        free(paths);
+        if(e==1 || e==-ENOSYS)e=0;
+        if(e==-ECANCELED)return e;
+        if(e && !first)first=e;
+    }
+    return first;
+}
 static __attribute__((noinline)) int merge_directory(struct briefcase *b,struct bc_entry *r,const char *copy,
                            const struct bc_stamp *original_stamp,const struct bc_stamp *copy_stamp,enum bc_choice choice)
 {
@@ -595,10 +699,10 @@ member_done:
     if (!e)e=copy_file(b,stage,r->original,&final,original_stamp,1);
     if (!e)e=copy_file(b,stage,copy,&final,copy_stamp,1);
     if (!e) {
-        struct bc_member *old=r->members;unsigned oldn=r->member_count;struct bc_stamp oldstamp=r->base;
-        r->members=merged;r->member_count=mn;r->base=final;
+        struct bc_member *old=r->members;unsigned oldn=r->member_count;struct bc_stamp oldstamp=r->base,oldcopy=r->copy_base;
+        r->members=merged;r->member_count=mn;r->base=r->copy_base=final;
         e=catalog_save(b);
-        if(e) { r->members=old;r->member_count=oldn;r->base=oldstamp; }
+        if(e) { r->members=old;r->member_count=oldn;r->base=oldstamp;r->copy_base=oldcopy; }
         else { free(old);merged=NULL;r->status=BC_CURRENT; }
     }
     if(fd>=0)(void)remove_tree(f,stage,0);
@@ -619,6 +723,17 @@ int bc_add(struct briefcase *b,const char *original)
     if (!e) e=b->fs->stat_path(b->fs->ctx,original,&meta);
     if (!e && meta.type==FM_DIR) { r->tree=1;e=snapshot(b,original,&r->members,&r->member_count); }
     if (!e) e=copy_file(b,original,target,&r->base,NULL,0);
+    r->copy_base=r->base; b->notify_error=0;
+    /* INotifyReplica (Roles\NotifyReplica): each replica learns of the other.
+     * A replica may save converted state (Jet keeps the Design Master at the
+     * source and a replica in the Briefcase); each side keeps its baseline. */
+    if (!e && b->notify && !r->tree) {
+        struct bc_stamp next; int n=notify_file(b,original,original,target,&r->base,&next);
+        if (!n) r->base=next; else if (n<0 && n!=-ENOSYS) b->notify_error=n;
+        if (n!=-ECANCELED) { n=notify_file(b,original,target,original,&r->copy_base,&next);
+            if (!n) r->copy_base=next; else if (n<0 && n!=-ENOSYS && !b->notify_error) b->notify_error=n; }
+        if (n==-ECANCELED) e=n;
+    } else if (!e && b->notify) { int n=notify_members(b,r,target); if (n==-ECANCELED) e=n; else b->notify_error=n; }
     if (!e) { b->count++; e=catalog_save(b); if (e) b->count--; }
     if (e) { free(r->members);memset(r,0,sizeof(*r)); }
     (void)b->fs->unlink(b->fs->ctx,l); return e;
@@ -629,22 +744,32 @@ int bc_update(struct briefcase *b,unsigned i,enum bc_choice choice)
     char l[FM_PATH]; int e=lock(b,l); if (e) return e;
     struct bc_stamp o={0},c={0}; e=pair(b,i,&o,&c); struct bc_entry *r=&b->entries[i];
     char copy[FM_PATH]; if (!e) e=path_of(b,r->name,copy);
-    struct fm_meta original_meta,copy_meta;int directories=0;
-    if(!e && !b->fs->stat_path(b->fs->ctx,r->original,&original_meta) && !b->fs->stat_path(b->fs->ctx,copy,&copy_meta))
+    struct fm_meta original_meta,copy_meta;int directories=0,files=0;
+    if(!e && !b->fs->stat_path(b->fs->ctx,r->original,&original_meta) && !b->fs->stat_path(b->fs->ctx,copy,&copy_meta)) {
         directories=original_meta.type==FM_DIR && copy_meta.type==FM_DIR;
+        files=original_meta.type==FM_FILE && copy_meta.type==FM_FILE;
+    }
     if (!e && r->tree && directories) {
         e=merge_directory(b,r,copy,&o,&c,choice);
         (void)b->fs->unlink(b->fs->ctx,l);return e;
     }
     int was_tree=r->tree;
-    int from=0;
+    int from=0,hooked=0;
+    struct bc_stamp next_original=o,next_copy=c;
     if(!e && r->status==BC_CONFLICT && choice==BC_AUTOMATIC && !directories && b->reconcile) {
         e=reconcile_file(b,r->original,copy,copy,&o,&c);
         if(e==-ENOSYS)e=-EEXIST;
         if(!e)e=stamp(b,copy,&o);
-        if(!e){c=o;r->status=BC_CURRENT;}
+        if(!e){c=o;next_original=next_copy=o;r->status=BC_CURRENT;}
     }
-    if (!e) switch (r->status) {
+    if(!e && files && b->propagate && (r->status==BC_FROM_ORIGINAL || r->status==BC_TO_ORIGINAL)) {
+        int to_copy=r->status==BC_FROM_ORIGINAL;struct bc_stamp updated;
+        int h=propagate_file(b,r->original,to_copy ? r->original : copy,to_copy ? copy : r->original,
+                             to_copy ? &o : &c,to_copy ? &c : &o,&updated);
+        if(!h) { hooked=1; if(to_copy) next_copy=updated; else next_original=updated; }
+        else if(h!=-ENOSYS) e=h;
+    }
+    if (!e && !hooked) switch (r->status) {
     case BC_CURRENT: break;
     case BC_FROM_ORIGINAL: from=1; break;
     case BC_TO_ORIGINAL: from=2; break;
@@ -655,14 +780,17 @@ int bc_update(struct briefcase *b,unsigned i,enum bc_choice choice)
     }
     if (!e && from) e=copy_file(b,from==1 ? r->original : copy,from==1 ? copy : r->original,from==1 ? &o : &c,
                               from==1 ? &c : &o,r->status!=BC_COPY_MISSING);
+    if (!e && from) next_original=next_copy=from==2 ? c : o;
     if (!e) {
-        struct bc_stamp old=r->base; r->base=from==2 ? c : o;
+        struct bc_stamp old=r->base,oldcopy=r->copy_base; r->base=next_original; r->copy_base=next_copy;
         struct bc_member *oldmembers=r->members,*members=NULL;unsigned oldcount=r->member_count,count=0;
         struct fm_meta meta;e=b->fs->stat_path(b->fs->ctx,copy,&meta);
         int next_tree=!e && meta.type==FM_DIR;
         if (!e && next_tree)e=snapshot(b,copy,&members,&count);
-        if (!e) { r->tree=next_tree;r->members=members;r->member_count=count;e=catalog_save(b); }
-        if (e) { r->base=old;r->members=oldmembers;r->member_count=oldcount;free(members); }
+        if (!e) { r->tree=next_tree;r->members=members;r->member_count=count; }
+        if (!e && next_tree) r->copy_base=r->base;
+        if (!e) e=catalog_save(b);
+        if (e) { r->base=old;r->copy_base=oldcopy;r->members=oldmembers;r->member_count=oldcount;free(members); }
         else { free(oldmembers);r->status=BC_CURRENT; }
     }
     if(e)r->tree=was_tree;
@@ -678,6 +806,12 @@ int bc_split(struct briefcase *b,unsigned i)
     if (e) { memmove(b->entries+i+1,b->entries+i,(b->count-i)*sizeof(saved)); b->entries[i]=saved; b->count++; }
     else { free(saved.members);memset(&b->entries[b->count],0,sizeof(saved)); }
     (void)b->fs->unlink(b->fs->ctx,l); return e;
+}
+int bc_catalog_changed(struct briefcase *b)
+{
+    if (!b->entries) return -EINVAL;
+    int e=catalog_read(b,1);
+    return e==-EAGAIN ? 1 : e;
 }
 const char *bc_status_name(enum bc_status status)
 {

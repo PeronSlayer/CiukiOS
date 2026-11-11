@@ -8,7 +8,7 @@ ROOT=Path(__file__).resolve().parents[3]
 class ConsoleTests(unittest.TestCase):
     def replay(self,sanitizers):
         out=ROOT/'build/host/win32/console';out.mkdir(parents=True,exist_ok=True)
-        sources=['tests/host/win32/console_test.c','tests/host/win32/fixtures/interactive_console.c',
+        sources=['tests/host/win32/console_test.c','tests/host/win32/native_std_gate.c','tests/host/win32/fixtures/interactive_console.c',
                  'sdk/win32/kernel32/console.c','sdk/win32/kernel32/process.c','sdk/win32/kernel32/files.c','sdk/win32/kernel32/text.c',
                  'sdk/win32/services/bytes.c']
         sources += ['apps/w32srv/'+n+'.c' for n in ('registry','storage','directory','defaults','posix_io')]

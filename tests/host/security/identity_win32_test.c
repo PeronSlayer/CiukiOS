@@ -7,6 +7,8 @@
 #include <w32/ldr.h>
 #include <w32/shims.h>
 #include <w32/shell.h>
+#include <w32/console.h>
+#include <w32/store.h>
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -180,12 +182,38 @@ BOOL W32API CheckTokenMembership(HANDLE token, const void *sid, BOOL *member)
 }
 BOOL W32API IsUserAnAdmin(void);
 
+/* fx-bc-ax8: a native launch's CIUKI_STD_HANDLES becomes the standard
+ * handles (STARTF_USESTDHANDLES) and never reaches the Win32 environment. */
+static void native_std_case(const char *native, unsigned mask)
+{
+    struct w32_loader l; struct w32_module *main;
+    memset(&peb, 0, sizeof(peb)); w32_ldr_init(&l, &services, &peb);
+    w32_native_std_mask = 99;
+    CHECK(!w32_ciuki_start(&l, &peb, "C:\\X.EXE", "x", "C:\\", native, &main));
+    struct w32_process_parameters *p = peb.ProcessParameters;
+    CHECK(w32_native_std_mask == mask && w32_native_std_handles(native) == mask);
+    CHECK(!!(p->WindowFlags & 0x100) == !!mask);
+    void *expect[3];
+    for (unsigned fd = 0; fd < 3; fd++) expect[fd] = mask & (1u << fd) ? (void *)(uintptr_t)W32_NATIVE_STD_HANDLE(fd) : NULL;
+    CHECK(p->StandardInput == expect[0] && p->StandardOutput == expect[1] && p->StandardError == expect[2]);
+    const WCHAR *e = p->Environment; char block[512]; size_t at = 0;
+    for (size_t i = 0; (e[i] || e[i + 1]) && at + 1 < sizeof(block); i++) block[at++] = e[i] ? (char)e[i] : '|';
+    block[at] = 0;
+    CHECK(!strstr(block, "CIUKI_STD_HANDLES") && strstr(block, "PATH=C:\\TOOLS"));
+    peb.ProcessParameters = NULL; meta_release_all();
+}
+
 int main(void)
 {
     teb.ProcessEnvironmentBlock = &peb;
     w32_model_teb = &teb;
     char block[1024];
     /* 1. Profile-less process (SYSTEM tools, interim bootstrap): IO.SYS defaults. */
+    native_std_case("CIUKI_STD_HANDLES=7\0PATH=C:\\TOOLS\0\0", 7);
+    native_std_case("PATH=C:\\TOOLS\0CIUKI_STD_HANDLES=2\0\0", 2);
+    native_std_case("CIUKI_STD_HANDLES=9\0PATH=C:\\TOOLS\0\0", 0);
+    native_std_case("CIUKI_STD_HANDLES=17\0PATH=C:\\TOOLS\0\0", 0);
+    native_std_case("PATH=C:\\TOOLS\0\0", 0);
     startup("PATH=C:\\TOOLS\0\0", 0, block);
     CHECK(!strcmp(block, "PATH=C:\\TOOLS|TMP=C:\\WINDOWS\\TEMP|TEMP=C:\\WINDOWS\\TEMP"));
     /* 2. A LOGON-launched session: the kernel's native profile values are

@@ -520,6 +520,59 @@ static void sharing_security_tests(void) {
   puts("PASS console parent child sharing GUI allocation session ACL last exit "
        "window close");
 }
+/* fx-bc-ax8: the production native standard-stream routing of files.c over
+ * real host descriptors (native_std_gate.c maps descriptors 0-2 of the PE). */
+extern int ns_fds[3];
+extern unsigned ns_calls, ns_short_writes;
+void ns_ignore_sigpipe(void);
+int ns_pipe(int fds[2]);
+int ns_file(const char *path);
+long ns_read(int fd, void *p, unsigned n);
+long ns_write(int fd, const void *p, unsigned n);
+int ns_close(int fd);
+int ns_rewind(int fd);
+extern int k32_native_std(HANDLE);
+extern BOOL k32_native_close(HANDLE);
+DWORD W32API GetFileType(HANDLE);
+BOOL W32API FlushFileBuffers(HANDLE);
+static void native_standard_streams(const char *scratch) {
+  ns_ignore_sigpipe();   /* the Terminal starts a PE with SIGPIPE ignored */
+  int in[2], out[2]; assert(!ns_pipe(in) && !ns_pipe(out));
+  ns_fds[0] = in[0]; ns_fds[1] = out[1];
+  char path[512]; snprintf(path, sizeof(path), "%s/native-error.txt", scratch);
+  ns_fds[2] = ns_file(path); assert(ns_fds[2] >= 0);
+  struct w32_process_parameters saved = parameters[0];
+  parameters[0].StandardInput = (HANDLE)(uintptr_t)W32_NATIVE_STD_HANDLE(0);
+  parameters[0].StandardOutput = (HANDLE)(uintptr_t)W32_NATIVE_STD_HANDLE(1);
+  parameters[0].StandardError = (HANDLE)(uintptr_t)W32_NATIVE_STD_HANDLE(2);
+  HANDLE hin = GetStdHandle(STD_INPUT_HANDLE), hout = GetStdHandle(STD_OUTPUT_HANDLE), herr = GetStdHandle(STD_ERROR_HANDLE);
+  assert(k32_native_std(hin) == 0 && k32_native_std(hout) == 1 && k32_native_std(herr) == 2);
+  assert(k32_native_std((HANDLE)(uintptr_t)(W32_NATIVE_STD_BASE + 2)) < 0 && k32_native_std((HANDLE)(uintptr_t)W32_NATIVE_STD_HANDLE(3)) < 0);
+  assert(GetFileType(hin) == 3 && GetFileType(hout) == 3 && GetFileType(herr) == 1);
+  DWORD done = 99; char buffer[64];
+  ns_short_writes = 1;
+  assert(WriteFile(hout, "hello pipe", 10, &done, NULL) && done == 10); ns_short_writes = 0;
+  assert(ns_read(out[0], buffer, sizeof(buffer)) == 10 && !memcmp(buffer, "hello pipe", 10));
+  assert(ns_write(in[1], "line\n", 5) == 5);
+  assert(ReadFile(hin, buffer, sizeof(buffer), &done, NULL) && done == 5 && !memcmp(buffer, "line\n", 5));
+  ns_close(in[1]);
+  SetLastError(0); assert(!ReadFile(hin, buffer, sizeof(buffer), &done, NULL) && !done && GetLastError() == 109);   /* ERROR_BROKEN_PIPE */
+  assert(WriteFile(herr, "err", 3, &done, NULL) && done == 3 && FlushFileBuffers(herr));
+  assert(!ns_rewind(ns_fds[2]));
+  assert(ReadFile(herr, buffer, sizeof(buffer), &done, NULL) && done == 3 && !memcmp(buffer, "err", 3));
+  assert(ReadFile(herr, buffer, sizeof(buffer), &done, NULL) && !done);   /* a file at its end: success, 0 bytes */
+  OVERLAPPED ov = {0}; SetLastError(0);
+  assert(!ReadFile(hin, buffer, 1, &done, &ov) && GetLastError() == 87);
+  ns_close(out[0]); SetLastError(0);
+  assert(!WriteFile(hout, "x", 1, &done, NULL) && GetLastError() == 232);   /* ERROR_NO_DATA: the reader went away */
+  assert(k32_native_close(hout) && ns_fds[1] < 0);
+  SetLastError(0); assert(!WriteFile(hout, "x", 1, &done, NULL) && GetLastError() == 6);
+  SetLastError(0); assert(!GetFileType(hout) && GetLastError() == 6);
+  assert(k32_native_close(hin) && k32_native_close(herr) && ns_calls);
+  parameters[0] = saved;
+  puts("PASS native standard streams: pipes, files, partial writes, EOF/broken pipe, no reader, close");
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   assert(argc == 2);
@@ -530,6 +583,7 @@ int main(int argc, char **argv) {
   server.console_parent = parent;
   server.session_notify = notify;
   select_process(0);
+  native_standard_streams(argv[1]);
   fail_thread = 1;
   assert(!AllocConsole() && GetLastError() == 8 &&
          !parameters[0].ConsoleHandle && !GetStdHandle(STD_OUTPUT_HANDLE));

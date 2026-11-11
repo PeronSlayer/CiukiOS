@@ -61,7 +61,8 @@ static const struct du_menu_item edit_template[] = {
     {NC_("menu:wordpad-edit", "Cu&t"), M_CUT, K_X, DU_CTRL, 0}, {NC_("menu:wordpad-edit", "&Copy"), M_COPY, K_C, DU_CTRL, 0}, {NC_("menu:wordpad-edit", "&Paste"), M_PASTE, K_V, DU_CTRL, 0},
     {NC_("menu:wordpad-edit", "C&lear"), M_CLEAR, DU_KEY_DELETE, 0, 0}, {NC_("menu:wordpad-edit", "Select &All"), M_SELALL, K_A, DU_CTRL, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:wordpad-edit", "&Find..."), M_FIND, K_F, DU_CTRL, 0}, {NC_("menu:wordpad-edit", "Find &Next"), M_FINDNEXT, K_F3, 0, 0}, {NC_("menu:wordpad-edit", "R&eplace..."), M_REPLACE, K_H, DU_CTRL, 0},
-    {NC_("menu:wordpad-edit", "&Edit Object"), M_OBJECT_EDIT, 0, 0, 0}, {NC_("menu:wordpad-edit", "&Update Link"), M_OBJECT_UPDATE, 0, 0, 0}};
+    {NC_("menu:wordpad-edit", "&Edit Object"), M_OBJECT_EDIT, 0, 0, 0}, {NC_("menu:wordpad-edit", "&Update Link"), M_OBJECT_UPDATE, 0, 0, 0},
+    {NC_("menu:wordpad-edit", "Lin&ks..."), M_LINKS, 0, 0, 0}};
 static const struct du_menu_item view_template[] = {
     {NC_("menu:wordpad-view", "&Toolbar"), M_TOOLBAR, 0, 0, 0}, {NC_("menu:wordpad-view", "&Format Bar"), M_FORMATBAR, 0, 0, 0}, {NC_("menu:wordpad-view", "&Ruler"), M_RULER, 0, 0, 0}, {NC_("menu:wordpad-view", "&Status Bar"), M_STATUS, 0, 0, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:wordpad-view", "&Options..."), M_OPTIONS, 0, 0, 0}};
@@ -72,7 +73,8 @@ static const struct du_menu_item format_template[] = {
 static const struct du_menu_item help_template[] = {
     {NC_("menu:wordpad-help", "&Help Topics"), M_HELP, DU_KEY_F1, 0, 0}, {NC_("menu:wordpad-help", "&What's This?"), M_CONTEXTHELP, DU_KEY_F1, DU_SHIFT, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:wordpad-help", "&About WordPad"), M_ABOUT, 0, 0, 0}};
 /* Positions inside the menus (wp_refresh updates their flags). */
-enum { E_UNDO = 0, E_REDO, E_CUT = 3, E_COPY, E_PASTE, E_CLEAR };
+enum { E_UNDO = 0, E_REDO, E_CUT = 3, E_COPY, E_PASTE, E_CLEAR, E_LINKS = 14 };
+static unsigned links_scan(struct wp_app *);
 
 /* ---- helpers --------------------------------------------------------------- */
 
@@ -237,6 +239,7 @@ void wp_refresh(struct wp_app *a)
     set_flag(&a->edit_items[E_CUT], DU_ITEM_DISABLED, !sel);
     set_flag(&a->edit_items[E_COPY], DU_ITEM_DISABLED, !sel);
     set_flag(&a->edit_items[E_CLEAR], DU_ITEM_DISABLED, !sel);
+    set_flag(&a->edit_items[E_LINKS], DU_ITEM_DISABLED, !links_scan(a));
     set_flag(&a->view_items[0], DU_ITEM_CHECKED, a->show_toolbar);
     set_flag(&a->view_items[1], DU_ITEM_CHECKED, a->show_format);
     set_flag(&a->view_items[2], DU_ITEM_CHECKED, a->show_ruler);
@@ -2108,6 +2111,190 @@ static void picture_dialog(struct wp_app *a)
     int r = du_file_dialog(a->ui, D_PICFILE, 0, _("Insert Picture"), folder, "", lister, a);
     if (r) { strcpy(a->filter, TEXT_FILTER); failure(a, _("The folder could not be opened:"), folder, r); }
 }
+
+/* ---- links (Edit > Links; OleUIEditLinks / IOleUILinkContainer) --------------------------------------------- */
+
+/* Positions of the linked objects, in document order (a_links_max at most). */
+static unsigned links_scan(struct wp_app *a)
+{
+    size_t at = 0; unsigned n = 0;
+    for (unsigned i = 0; i < a->doc.nruns && n < WP_LINKS_MAX; i++) {
+        const struct wp_run *r = &a->doc.runs[i];
+        if (r->a.pic) for (size_t k = 0; k + WP_PIC_MARK_LEN <= r->len && n < WP_LINKS_MAX; k += WP_PIC_MARK_LEN) {
+            const struct wp_pic *p = wp_pic_at(&a->doc, at + k);
+            if (p && p->objlen && (p->objkind == WP_OBJ_LINK || p->objkind == WP_OBJ_AUTLINK)) a->link_pos[n++] = at + k;
+        }
+        at += r->len;
+    }
+    a->link_count = n; return n;
+}
+/* A copy that can differ in its link state; Break Link keeps only the picture (MFC FreezeLink). */
+static struct wp_pic *pic_clone(const struct wp_pic *p, int keep_object, unsigned kind)
+{
+    struct wp_pic *n = wp_pic_new(p->kind, p->data, p->len);
+    if (!n) return NULL;
+    n->scalex = p->scalex; n->scaley = p->scaley; n->meta_mode = p->meta_mode; n->meta_x = p->meta_x; n->meta_y = p->meta_y;
+    n->goalw = p->goalw; n->goalh = p->goalh;
+    if (keep_object) {
+        n->objdata = malloc(p->objlen);
+        if (!n->objdata) { wp_pic_unref(n); return NULL; }
+        memcpy(n->objdata, p->objdata, p->objlen); n->objlen = p->objlen; n->objkind = (uint8_t)kind; memcpy(n->cls, p->cls, sizeof(n->cls));
+    }
+    return n;
+}
+/* Replaces the object at `at` (an undoable edit), keeping the user's selection. */
+static int link_replace(struct wp_app *a, size_t at, struct wp_pic *p)
+{
+    size_t cursor = a->cursor, anchor = a->anchor;
+    a->anchor = at; a->cursor = at + WP_PIC_MARK_LEN;
+    int e = insert_picture(a, p);
+    a->cursor = cursor; a->anchor = anchor;
+    return e;
+}
+static void link_seen_set(struct wp_app *a, const struct wp_pic *p, int64_t stamp)
+{
+    for (unsigned i = 0; i < a->link_seen_count; i++) if (a->link_seen[i].pic == p) { a->link_seen[i].stamp = stamp; return; }
+    if (a->link_seen_count < WP_LINKS_MAX) { a->link_seen[a->link_seen_count].pic = p; a->link_seen[a->link_seen_count++].stamp = stamp; }
+}
+/* IOleUILinkContainer::UpdateLink through the provider's Update, at one position. */
+static int link_update(struct wp_app *a, size_t at)
+{
+    struct wp_pic *old = wp_pic_at(&a->doc, at);
+    if (!old || !a->object_operation) return -EINVAL;
+    size_t cursor = a->cursor, anchor = a->anchor;
+    a->anchor = at; a->cursor = at + WP_PIC_MARK_LEN;
+    object_modify(a, WP_OBJECT_UPDATE);
+    a->cursor = cursor; a->anchor = anchor;
+    return wp_pic_at(&a->doc, at) != old ? 0 : -EIO;
+}
+static void links_fill(struct wp_app *a)
+{
+    links_scan(a);
+    for (unsigned i = 0; i < a->link_count; i++) {
+        const struct wp_pic *p = wp_pic_at(&a->doc, a->link_pos[i]);
+        struct wp_link_info info;
+        if (wp_link_info(p->objdata, p->objlen, &info)) snprintf(info.source, sizeof(info.source), "%s", _("(unknown source)"));
+        const char *base = strrchr(info.source, '\\');
+        snprintf(a->link_text[i][0], sizeof(a->link_text[i][0]), "%s%s%s", base ? base + 1 : info.source, info.item[0] ? "!" : "", info.item);
+        snprintf(a->link_text[i][1], sizeof(a->link_text[i][1]), "%s", p->cls);
+        snprintf(a->link_text[i][2], sizeof(a->link_text[i][2]), "%s", p->objkind == WP_OBJ_AUTLINK ? _("Automatic") : _("Manual"));
+        a->link_items[i] = (struct du_item){.text = {a->link_text[i][0], a->link_text[i][1], a->link_text[i][2]}};
+    }
+    if (a->ui->dialog.kind && a->ui->dialog.id == D_LINKS) {
+        struct du_dialog *d = &a->ui->dialog;
+        struct du_widget *list = &d->items[4];
+        list->count = (int)a->link_count;
+        if (a->link_active >= a->link_count) a->link_active = a->link_count ? a->link_count - 1 : 0;
+        for (unsigned i = 0; i < a->link_count; i++) a->link_items[i].selected = i == a->link_active;
+        list->active = (int)a->link_active;
+        const struct wp_pic *p = a->link_count ? wp_pic_at(&a->doc, a->link_pos[a->link_active]) : NULL;
+        struct wp_link_info info; int known = p && !wp_link_info(p->objdata, p->objlen, &info);
+        snprintf(a->link_source_text, sizeof(a->link_source_text), "%s %s", _("Source:"), known ? info.source : "");
+        du_set_text(&d->items[5], a->link_source_text);
+        d->items[6].value = p && p->objkind == WP_OBJ_AUTLINK; d->items[7].value = p && p->objkind == WP_OBJ_LINK;
+        for (unsigned k = 6; k <= 11; k++) d->items[k].disabled = !p;
+        d->items[8].disabled = d->items[9].disabled = d->items[10].disabled = !p || !a->object_operation;
+        du_invalidate(a->ui, d->box);
+    }
+}
+static void links_changed(struct du_ui *u, const struct du_event *e, void *ctx)
+{
+    struct wp_app *a = ctx;
+    if ((e->type == DU_EV_SELECT || e->type == DU_EV_OPEN) && e->id == L_LIST) {
+        int i = u->dialog.items[4].active;
+        if (i >= 0 && (unsigned)i < a->link_count) a->link_active = (unsigned)i;
+        links_fill(a); return;
+    }
+    if (e->type != DU_EV_ACTIVATE && e->type != DU_EV_CHANGE) return;
+    if (a->link_active >= a->link_count) return;
+    size_t at = a->link_pos[a->link_active];
+    struct wp_pic *p = wp_pic_at(&a->doc, at);
+    if (!p) return;
+    if (e->id == L_AUTO || e->id == L_MANUAL) {
+        unsigned kind = e->id == L_AUTO ? WP_OBJ_AUTLINK : WP_OBJ_LINK;
+        if (p->objkind != kind) { struct wp_pic *n = pic_clone(p, 1, kind); if (!n) memory_note(a, -ENOMEM); else link_replace(a, at, n); }
+    } else if (e->id == L_UPDATE) (void)link_update(a, at);
+    else if (e->id == L_OPEN) {
+        size_t cursor = a->cursor, anchor = a->anchor; a->anchor = at; a->cursor = at + WP_PIC_MARK_LEN;
+        object_modify(a, WP_OBJECT_EDIT); a->cursor = cursor; a->anchor = anchor;
+    } else if (e->id == L_BREAK) {
+        struct wp_pic *n = pic_clone(p, 0, WP_OBJ_NONE);
+        if (!n) memory_note(a, -ENOMEM); else link_replace(a, at, n);
+    } else if (e->id == L_CHANGE) {
+        static char folder[CN_PATH];
+        snprintf(folder, sizeof(folder), "%s", a->dir[0] ? a->dir : "/");
+        int r = du_file_dialog(a->ui, D_LINKSRC, 0, _("Change Source"), folder, "", lister, a);
+        if (r) failure(a, _("The folder could not be opened:"), folder, r);
+        return;
+    } else return;
+    links_fill(a);
+}
+/* The source chosen in Change Source: a new link to it, keeping the update option. */
+static void link_change_source(struct wp_app *a, const char *path)
+{
+    if (a->link_active >= a->link_count || !a->object_operation) return;
+    size_t at = a->link_pos[a->link_active];
+    struct wp_pic *old = wp_pic_at(&a->doc, at), *result = NULL;
+    if (!old) return;
+    a->object_busy = 1; a->object_cancel = 0; int key_wait = a->ui->key_wait; a->ui->key_wait = 1;
+    int e = a->object_operation(a->host, WP_OBJECT_LINK, path, NULL, &result);
+    a->ui->key_wait = key_wait; a->object_busy = 0;
+    if (!e && result && !a->object_cancel) {
+        struct wp_pic *n = result->objkind == old->objkind ? result : pic_clone(result, 1, old->objkind);
+        if (n != result) wp_pic_unref(result);
+        if (n) link_replace(a, at, n); else memory_note(a, -ENOMEM);
+    } else { if (result) wp_pic_unref(result); if (!a->object_cancel) memory_note(a, e ? e : -EIO); }
+    links_fill(a);
+}
+static void links_dialog(struct wp_app *a)
+{
+    if (!links_scan(a)) return;
+    const char *close[] = {_("Close")};
+    du_form_dialog(a->ui, D_LINKS, _("Links"), "", 520, 270, close, 1, 0);
+    struct du_dialog *d = &a->ui->dialog; d->changed = links_changed; d->sheet_ctx = a;
+    struct du_widget *list = du_property_control(a->ui, 4, DU_LISTVIEW, L_LIST, (struct du_rect){12, 12, 360, 140}, "");
+    list->view = DU_DETAILS; list->items = a->link_items; list->column_count = 3; list->inactive_selection = 1; list->selection_active = 1;
+    list->columns[0] = (struct du_column){_("Links"), 160, 0}; list->columns[1] = (struct du_column){_("Type"), 110, 0};
+    list->columns[2] = (struct du_column){_("Update"), 86, 0};
+    du_property_control(a->ui, 5, DU_LABEL, L_SOURCE, (struct du_rect){12, 158, 360, 20}, "");
+    struct du_widget *automatic = du_property_control(a->ui, 6, DU_RADIO, L_AUTO, (struct du_rect){12, 184, 120, 22}, _("&Automatic"));
+    struct du_widget *manual = du_property_control(a->ui, 7, DU_RADIO, L_MANUAL, (struct du_rect){140, 184, 120, 22}, _("&Manual"));
+    automatic->total = manual->total = L_AUTO;
+    du_property_control(a->ui, 8, DU_BUTTON, L_UPDATE, (struct du_rect){384, 12, 120, 24}, _("&Update Now"));
+    du_property_control(a->ui, 9, DU_BUTTON, L_OPEN, (struct du_rect){384, 42, 120, 24}, _("&Open Source"));
+    du_property_control(a->ui, 10, DU_BUTTON, L_CHANGE, (struct du_rect){384, 72, 120, 24}, _("&Change Source..."));
+    du_property_control(a->ui, 11, DU_BUTTON, L_BREAK, (struct du_rect){384, 102, 120, 24}, _("&Break Link"));
+    a->link_active = 0; d->focus = 4;
+    links_fill(a);
+}
+int wp_links_poll(struct wp_app *a)
+{
+    if (!a->link_stamp || !a->object_operation || a->object_busy || a->ui->dialog.kind || a->preview) return 0;
+    links_scan(a);
+    /* Forget observations of objects no longer in the document. */
+    for (unsigned i = 0; i < a->link_seen_count;) {
+        int live = 0;
+        for (unsigned k = 0; k < a->link_count && !live; k++) live = wp_pic_at(&a->doc, a->link_pos[k]) == a->link_seen[i].pic;
+        if (live) i++; else a->link_seen[i] = a->link_seen[--a->link_seen_count];
+    }
+    int updated = 0;
+    for (unsigned k = 0; k < a->link_count; k++) {
+        size_t at = a->link_pos[k];
+        const struct wp_pic *p = wp_pic_at(&a->doc, at);
+        if (!p || p->objkind != WP_OBJ_AUTLINK) continue;
+        struct wp_link_info info; int64_t stamp = 0;
+        if (wp_link_info(p->objdata, p->objlen, &info) || a->link_stamp(a->host, info.source, &stamp) || !stamp) continue;
+        int known = 0; int64_t seen = 0;
+        for (unsigned i = 0; i < a->link_seen_count; i++) if (a->link_seen[i].pic == p) { known = 1; seen = a->link_seen[i].stamp; }
+        /* First observation: the object's RemoteUpdateTime ([MS-OLEDS] 2.3.3) is
+         * when its cached presentation was taken from the source. */
+        int stale = known ? stamp != seen : info.remote_update && stamp > wp_filetime_unix(info.remote_update);
+        if (stale && !link_update(a, at)) { updated++; a->link_updates++; link_seen_set(a, wp_pic_at(&a->doc, at), stamp); }
+        else link_seen_set(a, p, stamp);
+        if (a->ui->dialog.kind) break;   /* an error note was shown: the next poll continues */
+    }
+    return updated;
+}
 static void command(struct wp_app *a, int id)
 {
     if (a->preview) {
@@ -2136,6 +2323,7 @@ static void command(struct wp_app *a, int id)
     case M_INSERTOBJ: object_dialog(a); break;
     case M_OBJECT_EDIT: object_modify(a,WP_OBJECT_EDIT);break;
     case M_OBJECT_UPDATE: object_modify(a,WP_OBJECT_UPDATE);break;
+    case M_LINKS: links_dialog(a);break;
     case M_OPTIONS: options_dialog(a); break;
     case M_JUSTIFY: set_align(a, WP_JUSTIFY); break;
     case M_CONTEXTHELP: du_context_help(a->ui, 1); break;
@@ -2222,6 +2410,9 @@ static void dialog_result(struct wp_app *a, int id, int index, const char *text)
     case D_OPEN: case D_SAVE:
         if (index == 0) file_chosen(a, id == D_SAVE, text);
         else { strcpy(a->filter, TEXT_FILTER); abandon(a); }
+        break;
+    case D_LINKSRC:
+        if (index == 0 && text && *text) link_change_source(a, text);
         break;
     case D_PICFILE:
         strcpy(a->filter, TEXT_FILTER);
