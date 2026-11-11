@@ -112,3 +112,14 @@ that receive with the exact payload and one event signal, reclaiming the job.
 The PE probe includes duplicated self-handle recv/DNS termination and restart.
 
 The authored PE builds explicitly with `nice -n 19 python3 -B tests/win32/lan/build.py --winsock`. The lead runs `nice -n 19 python3 -B scripts/test/run.py winsock-beta --case winsock-beta` after integration and its canonical build. This is one ordinary `qemu-t23` boot, using the runner's private overlay, restricted network and standard memory/swap scope caps. Source and PE hashes are checked before staging; no test rebuilds the image. The probe checks real name/ordinal forwarding, catalogue traffic, option values, thread churn, a real window-message pump and cleanup/restart under four blocked calls. Ethernet link-loss and physical LAN soak remain qualification work for the lead.
+
+## Out-of-band data and the full catalogue (fx-bc-nw6)
+
+TCP urgent data now runs end to end (BSD urgent pointer, lwIP patch 0012):
+MSG_OOB send/receive/peek, SO_OOBINLINE, SIOCATMARK, `exceptfds` and FD_OOB,
+as Microsoft's "Protocol-Independent Out-of-Band Data" describes. TCP/IP
+advertises XP1_EXPEDITED_DATA; a PFL_HIDDEN raw ICMP entry is listed only by
+the new `WSCEnumProtocols`. The NetBIOS fallback after DNS asks the kernel
+engine (cache, WINS and broadcast in the node type's order) before LMHOSTS.
+Sources and decisions: `docs/validation/fx-bc-nw6.md`. The real-stack case
+`fx-beta-winsock` adds the OOB scenario; wsock32.dll stays in its 64 KiB slot.

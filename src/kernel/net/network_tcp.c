@@ -125,7 +125,9 @@ static void select_binding(void *arg)
 }
 static int netbios_name(const char *name,ip_addr_t *ip)
 {
-    uint8_t query[128];uint32_t wins[12]={0};char scope[64]={0};unsigned servers=network_name_policy(wins,scope);
+    uint8_t query[128];uint32_t wins[12]={0},targets[13];char scope[64]={0};unsigned node=1,servers=network_name_policy_node(wins,scope,&node);
+    /* fx-bc-nw6: WINS and broadcast in the node type's order. */
+    unsigned steps=network_name_order(node,wins,servers,0xffffffffu,targets);
     uint16_t id=(uint16_t)(cu_now()^(uintptr_t)name);
     unsigned query_bytes=network_name_query(query,id,name,scope);if(!query_bytes)return -EINVAL;
     struct netconn *conn=netconn_new(NETCONN_UDP); if(!conn) return -ENOMEM;
@@ -138,9 +140,9 @@ static int netbios_name(const char *name,ip_addr_t *ip)
     netconn_set_nonblocking(conn,1);
     ip_addr_t broadcast; ip_addr_set_ip4_u32(&broadcast,0xffffffffu);
     uint8_t *reply=fs_contig_alloc(1536); if(!reply && !e) e=-ENOMEM;
-    for(unsigned attempt=0;!e && attempt<3*(servers+1);attempt++) {
-        unsigned which=attempt/3;ip_addr_t target=broadcast;
-        if(which<servers) {ip_addr_set_ip4_u32(&target,wins[which]);query[3]&=(uint8_t)~0x10u;}else query[3]|=0x10u;
+    for(unsigned attempt=0;!e && attempt<3*steps;attempt++) {
+        unsigned which=attempt/3;ip_addr_t target=broadcast;bool flood=targets[which]==0xffffffffu;
+        if(!flood) {ip_addr_set_ip4_u32(&target,targets[which]);query[3]&=(uint8_t)~0x10u;}else query[3]|=0x10u;
         struct binding_request binding={.mask=network_binding_mask(),.address=target};
         e=error(tcpip_callback_wait(select_binding,&binding));if(!e && binding.mask!=3 && !binding.index)e=-ENETDOWN;
         if(!e && binding.index)e=error(netconn_bind_if(conn,(u8_t)binding.index));if(e)break;
@@ -155,7 +157,7 @@ static int netbios_name(const char *name,ip_addr_t *ip)
             if(r==ERR_WOULDBLOCK) { task_sleep_ms(1); continue; }
             if(r) { e=error(r); break; }
             unsigned bytes=netbuf_len(response); uint32_t address=0;
-            bool valid=netbuf_fromport(response)==137 && bytes<=1536 && (which==servers || ip_addr_cmp(netbuf_fromaddr(response),&target));
+            bool valid=netbuf_fromport(response)==137 && bytes<=1536 && (flood || ip_addr_cmp(netbuf_fromaddr(response),&target));
             if(valid) { netbuf_copy(response,reply,(uint16_t)bytes);
                 valid=cu_name_answer(reply,bytes,query,query_bytes,&address,0,0)!=0; }
             netbuf_delete(response);

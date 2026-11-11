@@ -41,7 +41,7 @@ struct object { int used,type,family,references,flags,ready; struct ciuki_socket
 static struct object objects[32];
 static struct object *descriptors[128];
 static int failure_op=-1,failure_error;
-static unsigned native_calls,created,closed,dns_queries,hosts_opens,sends;
+static unsigned native_calls,created,closed,dns_queries,hosts_opens,sends,netbios_opens;
 static struct ciuki_w32_apc_args queued_apc;
 static unsigned completion_calls;
 static void W32API completion_(DWORD error,DWORD bytes_,OVERLAPPED *ov,DWORD flags_)
@@ -94,6 +94,14 @@ int32_t ws_native_model(uint32_t op,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_
     if(op==CIUKI_SYS_SLEEP_MS) { model_millis+=a;return 0; }
     struct object *object=lookup(a);
     if(op==CIUKI_SYS_SOCKET) { CHECK(a==AF_INET || a==AF_IPX); int fd=create((int)b&0xf); if(fd>=0)descriptors[fd]->flags=b&SOCK_NONBLOCK?O_NONBLOCK:0; if(fd>=0) { descriptors[fd]->family=(int)a; descriptors[fd]->address.family=(uint16_t)a; } created++; last_native_fd=fd; return fd; }
+    /* fx-bc-nw6: the kernel NetBIOS engine answers WINSHOST<20> only. */
+    if(op==CIUKI_SYS_OPEN && !strcmp((const char *)a,"/dev/net")) { netbios_opens++; return create(0x200); }
+    if(op==CIUKI_SYS_DEVCTL) {
+        struct ciuki_netbios_ncb *q=(void *)c; CHECK(object && object->type==0x200 && b==NET_NETBIOS && d==sizeof(*q));
+        CHECK(q->version==CIUKI_NETBIOS_VERSION && q->command==CIUKI_NETBIOS_RESOLVE && q->callname[15]==0x20 && q->length==32);
+        if(memcmp(q->callname,"WINSHOST       ",15)) { q->retcode=0x14; q->length=0; return 0; }
+        uint32_t ip=0x0900000a; memcpy(field_pointer(q->buffer,c),&ip,4); q->retcode=0; q->length=4; return 0;
+    }
     if(op==CIUKI_SYS_OPEN) { if(!strcmp((const char *)a,"/system/settings/LMHOSTS"))return -ENOENT;CHECK(!strcmp((const char *)a,"/system/settings/HOSTS")); CHECK(b==(O_RDONLY|O_CLOEXEC)); hosts_opens++; return create(0x100); }
     if(op==CIUKI_SYS_CLOSE) { if(!object)return -EBADF; descriptors[a]=0; closed++; if(!--object->references)object->used=0; return 0; }
     if(op==CIUKI_SYS_FCNTL) { if(!object)return -EBADF; if(b==F_DUPFD_CLOEXEC)return descriptor(object); if(b==F_GETFL)return object->flags; if(b==F_SETFL) { object->flags=(int)c; return 0; } return -EINVAL; }
@@ -188,6 +196,11 @@ int main(void) {
     struct ws_network_events events;CHECK(!WSAEnumNetworkEvents(notify,(HANDLE)2,&events) && events.events==1 && !signaled);
     async_step();CHECK(!signaled);CHECK(recv(notify,bytes,2,0)==2);async_step();CHECK(signaled);
     CHECK(!WSAEventSelect(notify,0,0));
+    /* fx-bc-nw6: FD_OOB from POLLPRI, re-enabled by recv(MSG_OOB). */
+    CHECK(!WSAAsyncSelect(notify,(HWND)1,0x402,4));descriptors[notify_fd]->ready=POLLPRI;old_posts=posted;
+    async_step();CHECK(posted==old_posts+1 && posted_l==4);async_step();CHECK(posted==old_posts+1);
+    CHECK(recv(notify,bytes,1,1)==1);async_step();CHECK(posted==old_posts+2 && posted_l==4);
+    CHECK(!WSAAsyncSelect(notify,(HWND)1,0x402,0));descriptors[notify_fd]->ready=POLLIN|POLLOUT;
     CHECK(!closesocket(notify));
     char dns_buffer[1024];memset(dns_buffer,0x5a,sizeof(dns_buffer));old_posts=posted;
     uintptr_t task=WSAAsyncGetHostByName((HWND)1,0x402,"remote.example",dns_buffer,sizeof(dns_buffer));CHECK(task);
@@ -224,6 +237,9 @@ int main(void) {
     host=gethostbyname("127.1");CHECK(host&&*(uint32_t *)host->addresses[0]==0x0100007f&&dns_queries==queries_before);
     host=gethostbyname("remote.example");CHECK(host&&*(uint32_t *)host->addresses[0]==0x04030201&&dns_queries==queries_before+1);
     CHECK(!gethostbyname("absent.example")&&WSAGetLastError()==11001);
+    /* After DNS, NetBIOS through the engine (cache, WINS/broadcast by node type). */
+    unsigned nb_before=netbios_opens;host=gethostbyname("winshost");
+    CHECK(host&&*(uint32_t *)host->addresses[0]==0x0900000a&&netbios_opens==nb_before+1);
     struct ws_addrinfo *info=0; CHECK(getaddrinfo("127.0.0.1","80",0,&info)==0&&info&&info->family==AF_INET&&((struct ciuki_sockaddr_in *)info->address)->port==htons(80));freeaddrinfo(info);
     const WCHAR wide_host[]={'1','2','7','.','0','.','0','.','1',0},wide_service[]={'8','0',0};
     CHECK(!GetAddrInfoW(wide_host,wide_service,0,&info) && info && info->family==AF_INET);

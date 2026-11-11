@@ -70,6 +70,8 @@
     "0008-ppp-freestanding.patch": "50ea8720a4204cb50458996f7dace6734202fe3ee17dc6a34cd01d138186d80a",
     "0009-dhcp-netbios-options.patch": "3e142a4c0a360a4b018309204aece9f4722152aaab8f429d3065ac0010904edc",
     "0010-ppp-entropy-seed.patch": "c4a323e70e99d6d04581cd5c819075c4eb0e051382ef74736856e8fddbaaecae",
-    "0011-ppp-server-any-user.patch": "f60f63d655d72b71b5e50b244e44fe8a3c78d048c4d34b331d613c2fc9099725"
+    "0011-ppp-server-any-user.patch": "f60f63d655d72b71b5e50b244e44fe8a3c78d048c4d34b331d613c2fc9099725",
+    "0012-tcp-urgent-data.patch": "3f53d559123d4a845495ffa9a3ce9c305888c92d589dad73243d4f4c11f40202",
+    "0013-dhcp-netbios-node-type.patch": "2272f60571f858ecbe7e89793cf057ce66a8c42fcbb5cb8e8a3dfa19d7171cf5"
   }
 }

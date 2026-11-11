@@ -1,0 +1,11 @@
+--- a/src/core/ipv4/dhcp.c
++++ b/src/core/ipv4/dhcp.c
+@@ -207,7 +207,7 @@
+ static u8_t  dhcp_rx_options_given[DHCP_OPTION_IDX_MAX];
+ 
+ static u8_t dhcp_discover_request_options[] = {
+-  44, 47, /* RFC 2132: NetBIOS name servers and scope */
++  44, 46, 47, /* RFC 2132: NetBIOS name servers, node type and scope */
+   DHCP_OPTION_SUBNET_MASK,
+   DHCP_OPTION_ROUTER,
+   DHCP_OPTION_BROADCAST

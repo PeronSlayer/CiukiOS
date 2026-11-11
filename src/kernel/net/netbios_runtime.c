@@ -215,8 +215,9 @@ static void configure_core(void)
          * still work; adapter status reports the first NIC's address. */
         NETIF_FOREACH(n) if (n->name[0] == 'e' && n->name[1] == 'n') { memcpy(c.mac, n->hwaddr, 6); break; }
     }
-    uint32_t wins[NB_WINS] = {0}; char scope[64] = {0};
-    c.wins_count = network_name_policy(wins, scope);
+    uint32_t wins[NB_WINS] = {0}; char scope[64] = {0}; unsigned node = 0;
+    c.wins_count = network_name_policy_node(wins, scope, &node);
+    c.node = (uint8_t)node;
     if (c.wins_count > NB_WINS) c.wins_count = NB_WINS;
     memcpy(c.wins, wins, sizeof(wins)); memcpy(c.scope, scope, sizeof(scope)); c.scope[63] = 0;
     nb_configure(engine, &c);

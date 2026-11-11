@@ -43,11 +43,12 @@ static int exchange(const unsigned char *query,size_t size,const struct sockaddr
 done:
     close(fd);if(error) { errno=error;return -1; }return 0;
 }
-/* fx-bc-nw3: Windows 98 H-node order (Resource Kit chapter 17, NetBIOS name
- * resolution): WINS, then broadcast, then LMHOSTS. The kernel NetBIOS engine
- * owns the WINS servers (DHCP option 44 or explicit), the scope and the name
- * cache, and answers for local names (CIUKI_NETBIOS_RESOLVE). 0 resolved,
- * 1 not found there, -1 when the control is unavailable. */
+/* fx-bc-nw3/nw6: Windows 98 NetBIOS name resolution: the kernel engine asks
+ * WINS and broadcast in the node type's order (b/p/m/h: DHCP option 46, or
+ * the Resource Kit defaults), then LMHOSTS is read here. The engine owns the
+ * WINS servers (DHCP option 44 or explicit), the scope and the name cache,
+ * and answers for local names (CIUKI_NETBIOS_RESOLVE). 0 resolved, 1 not
+ * found there, -1 when the control is unavailable. */
 static int engine_resolve(const char *name,unsigned suffix,uint32_t *address)
 {
     int fd=open("/dev/net",O_RDONLY|O_CLOEXEC);if(fd<0)return -1;

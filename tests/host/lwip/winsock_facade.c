@@ -251,6 +251,25 @@ int ws_test_catalog(void)
     if(WSASocketA(2,2,17,0,0,2)!=WS_INVALID)return 12;
     return 0;
 }
+/* fx-bc-nw6: WSCEnumProtocols lists the whole catalogue (hidden raw ICMP
+ * included) in W records; WSAEnumProtocols keeps it hidden. */
+int ws_test_wsc(void)
+{
+    struct ws_protocol_w w[6];ULONG bytes=0;int error=0;
+    if(WSCEnumProtocols(0,0,&bytes,&error)!=-1 || error!=10055 || bytes!=sizeof(w))return 1;
+    error=0;if(WSCEnumProtocols(0,w,0,&error)!=-1 || error!=10014)return 2;
+    if(WSCEnumProtocols(0,w,&bytes,&error)!=6 || bytes!=sizeof(w))return 3;
+    if(w[0].info.type!=SOCK_STREAM || !(w[0].info.service1&0x40) || w[0].info.provider_flags!=8)return 4;
+    if(w[5].info.type!=SOCK_RAW || w[5].info.protocol!=IPPROTO_ICMP || w[5].info.provider_flags!=4)return 5;
+    struct ws_protocol_w visible[6];bytes=sizeof(visible);
+    if(WSAEnumProtocolsW(0,visible,&bytes)!=5 || bytes!=5*sizeof(*visible))return 6;
+    for(unsigned i=0;i<5;i++)if(visible[i].info.type==SOCK_RAW || memcmp(&visible[i],&w[i],sizeof(*w)))return 7;
+    int filter[]={IPPROTO_ICMP,0};bytes=sizeof(w);
+    if(WSCEnumProtocols(filter,w,&bytes,&error)!=1 || w[0].info.type!=SOCK_RAW)return 8;
+    bytes=sizeof(visible);if(WSAEnumProtocolsW(filter,visible,&bytes) || bytes)return 9;
+    uintptr_t h=WSASocketW(-1,-1,-1,&w[0],0,0);if(h==WS_INVALID || closesocket(h))return 10;
+    return 0;
+}
 uintptr_t ws_test_catalog_socket(unsigned index)
 {
     struct ws_protocol_a records[5];ULONG bytes=sizeof(records);

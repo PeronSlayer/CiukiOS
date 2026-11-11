@@ -1420,6 +1420,29 @@ struct ciuki_network_admin {
     uint32_t wins[2];
     char scope[64];
 };
+/* fx-bc-nw6, Windows 98 Network > Configuration: version 2 (size of
+ * ciuki_network_admin2) adds File and printer sharing bindings (bit i:
+ * sharing over TCP/IP on adapter i), the Primary Network Logon, the Client
+ * for Microsoft Networks logon options and domain (1-15 NetBIOS characters,
+ * used as the account domain of connections naming a user but no domain
+ * while LOGON_DOMAIN is set), and reports the NetBIOS node type in use
+ * (1 b, 2 p, 4 m, 8 h). LOGON_RESTORE verifies every remembered connection
+ * at logon; without it Quick logon connects on first use. Version 1
+ * records keep the version 2 fields unchanged. */
+#define CIUKI_NETWORK_ADMIN_VERSION2 2u
+#define CIUKI_NETWORK_LOGON_WINDOWS 0u
+#define CIUKI_NETWORK_LOGON_CLIENT 1u
+#define CIUKI_NETWORK_LOGON_DOMAIN 1u
+#define CIUKI_NETWORK_LOGON_RESTORE 2u
+struct ciuki_network_admin2 {
+    struct ciuki_network_admin head;
+    uint32_t sharing_bindings;
+    uint32_t primary_logon;
+    uint32_t logon_flags;
+    char logon_domain[16];
+    uint32_t node_type;
+};
+_Static_assert(sizeof(struct ciuki_network_admin2) == 548, "network admin v2 ABI");
 #define CIUKI_NETWORK_VERSION 1u
 #define CIUKI_NETWORK_MAP 1u
 #define CIUKI_NETWORK_DISCONNECT 2u
@@ -5193,6 +5216,10 @@ _Static_assert(sizeof(struct ciuki_w32_shared) == 24, "ciuki_w32_shared frozen s
 #define SHUT_RDWR 2
 #define MSG_TRUNC 32
 #define CIUKI_SOCKET_IO_V2 2u
+/* fx-bc-nw6: TCP urgent data (BSD urgent pointer). SO_OOB_PENDING reads 1
+ * while unread out-of-band data waits outside the stream; always 0 with
+ * SO_OOBINLINE (Winsock SIOCATMARK is its inverse). */
+#define MSG_OOB 1
 #define MSG_PEEK 2
 #define MSG_DONTWAIT 64
 #define MSG_NOSIGNAL 16384
@@ -5208,9 +5235,12 @@ _Static_assert(sizeof(struct ciuki_w32_shared) == 24, "ciuki_w32_shared frozen s
 #define SO_SNDTIMEO 21
 #define SO_RX_BYTES 22
 #define SO_TX_BYTES 23
+#define SO_OOBINLINE 10
+#define SO_OOB_PENDING 24
 #define SO_LINGER 13
 #define TCP_NODELAY 1
 #define POLLIN 1
+#define POLLPRI 2
 #define POLLOUT 4
 #define POLLERR 8
 #define POLLHUP 16

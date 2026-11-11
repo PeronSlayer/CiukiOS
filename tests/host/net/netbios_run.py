@@ -11,7 +11,8 @@ OUT = ROOT / 'build/host/netbios'
 OUT.mkdir(parents=True, exist_ok=True)
 FLAGS = ['-std=c17', '-D_POSIX_C_SOURCE=200809L', '-D_DEFAULT_SOURCE', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
          '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-pthread']
-ENV = dict(os.environ, ASAN_OPTIONS='detect_leaks=0')
+# fx-bc-nw6: LeakSanitizer on; every fixture is leak-free.
+ENV = dict(os.environ, ASAN_OPTIONS='detect_leaks=1')
 ONLY = sys.argv[1:]
 
 

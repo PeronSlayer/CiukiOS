@@ -32,6 +32,15 @@ struct socket_object {
     uint32_t origin_pid;
     uint32_t security_uid, security_session;
     bool pending, used, closing, control, connecting, connected, listening, eof, failed, network_down;
+    /* fx-bc-nw6: TCP urgent data, BSD urgent pointer (lwIP patch 0012).
+     * Offsets count stream bytes from the first data byte; rx_seq is the
+     * next byte the application reads. urg_mark is the byte after the
+     * urgent byte. Without SO_OOBINLINE the urgent byte leaves the stream
+     * (oob_holes are skipped by normal reads) and waits in oob_byte. */
+    uint32_t rx_seq, urg_mark, oob_holes[8];
+    unsigned oob_hole_count;
+    uint8_t oob_byte;
+    bool urg_valid, urg_arrived, urg_taken, oob_have, oob_inline;
 };
 static bool socket_subject(const struct process *p,const struct socket_object *s)
 {
@@ -97,6 +106,8 @@ struct request {
     uint64_t deadline;
     int cancelled;
     bool committed;
+    uint32_t urgent_up;   /* OP_SEND MSG_OOB: previous send mark */
+    uint8_t urgent_flags;
     uint8_t buffer[CIUKI_SOCKET_IO_MAX];
 };
 static struct request requests[REQUESTS];
@@ -339,6 +350,119 @@ static void free_rx(struct socket_object *s)
     if (s->udp_rx) netbuf_delete(s->udp_rx);
     s->tcp_rx = NULL; s->udp_rx = NULL; s->rx_offset = 0;
 }
+/* fx-bc-nw6: TCP urgent data. Caller holds sys_arch_protect. */
+static void urgent_note(struct socket_object *s, const struct tcp_pcb *pcb)
+{
+    if (!(pcb->urg_flags & TCP_URG_RCV)) return;
+    uint32_t mark = pcb->rcv_up - pcb->rcv_irs - 1, arrived = pcb->rcv_nxt - pcb->rcv_irs - 1;
+    if ((int32_t)(mark - s->rx_seq) <= 0) return; /* already read past it */
+    if (!s->urg_valid || mark != s->urg_mark) {
+        /* A newer mark replaces a queued OOB byte (BSD, Winsock "OOB data
+         * in TCP"); the older urgent byte never returns to the stream. */
+        if (s->urg_valid && !s->urg_taken && !s->oob_inline && s->oob_hole_count < 8 &&
+            (int32_t)(s->urg_mark - 1 - s->rx_seq) >= 0) s->oob_holes[s->oob_hole_count++] = s->urg_mark - 1;
+        s->urg_mark = mark; s->urg_valid = true; s->urg_taken = false;
+    }
+    s->urg_arrived = (int32_t)(arrived - mark) >= 0;
+}
+void ciuki_tcp_urgent(struct tcp_pcb *pcb)
+{
+    struct netconn *c = pcb->callback_arg; if (!c) return;
+    sys_prot_t f = sys_arch_protect();
+    for (unsigned i = 0; i < CIUKI_SOCKET_MAX; i++)
+        if (sockets[i].used && sockets[i].conn == c && sockets[i].type == SOCK_STREAM) { urgent_note(&sockets[i], pcb); break; }
+    sys_arch_unprotect(f);
+    cu_changed();
+}
+/* An accepted connection may have announced urgent data before its socket
+ * object existed. */
+static void urgent_refresh_core(void *arg)
+{
+    struct socket_object *s = arg; struct tcp_pcb *pcb = s->conn ? s->conn->pcb.tcp : NULL;
+    if (!pcb) return;
+    sys_prot_t f = sys_arch_protect(); urgent_note(s, pcb); sys_arch_unprotect(f);
+}
+/* Unread OOB data that select's exceptfds, POLLPRI and SIOCATMARK report.
+ * With SO_OOBINLINE urgent data is stream data: none waits out of band. */
+static bool urgent_pending(const struct socket_object *s)
+{
+    if (s->oob_inline) return false;
+    return s->oob_have || (s->urg_valid && s->urg_arrived && !s->urg_taken);
+}
+/* Distance from pos to the next byte a normal read must stop at; kind 0
+ * none, 1 hole to skip, 2 inline urgent byte, 3 urgent byte to extract. */
+static unsigned urgent_stop(const struct socket_object *s, uint32_t pos, uint32_t *distance)
+{
+    unsigned kind = 0; uint32_t best = 0;
+    for (unsigned i = 0; i < s->oob_hole_count; i++) {
+        uint32_t d = s->oob_holes[i] - pos;
+        if ((int32_t)d >= 0 && (!kind || d < best)) { kind = 1; best = d; }
+    }
+    if (s->urg_valid && !s->urg_taken) {
+        uint32_t d = s->urg_mark - 1 - pos;
+        if ((int32_t)d >= 0 && (!kind || d < best)) { kind = s->oob_inline ? 2 : 3; best = d; }
+    }
+    *distance = best; return kind;
+}
+static void urgent_hole_drop(struct socket_object *s, uint32_t pos)
+{
+    for (unsigned i = 0; i < s->oob_hole_count; i++)
+        if (s->oob_holes[i] == pos) { s->oob_holes[i] = s->oob_holes[--s->oob_hole_count]; return; }
+}
+static void urgent_send_core(void *arg)
+{
+    struct request *r = arg; struct tcp_pcb *pcb = r->socket->conn ? r->socket->conn->pcb.tcp : NULL;
+    if (!pcb || r->socket->listening) { r->result = -ENOTCONN; return; }
+    if (r->which == 0) {
+        r->urgent_up = pcb->snd_up; r->urgent_flags = pcb->urg_flags;
+        pcb->snd_up = pcb->snd_lbb + r->bytes; pcb->urg_flags |= TCP_URG_SND;
+    } else if (r->which == 1) pcb->snd_up = pcb->snd_lbb; /* after the last byte written */
+    else { pcb->snd_up = r->urgent_up; pcb->urg_flags = r->urgent_flags; }
+    r->result = 0;
+}
+/* recv(MSG_OOB) without SO_OOBINLINE: the queued byte, else the urgent byte
+ * taken from the receive queue (queued pbufs move into tcp_rx). */
+static int receive_oob(struct socket_object *s, struct request *r)
+{
+    bool peek = (r->flags & MSG_PEEK) != 0;
+    if (!r->bytes) return 0;
+    sys_prot_t f = sys_arch_protect();
+    if (s->oob_inline) { sys_arch_unprotect(f); return -EINVAL; }
+    if (s->oob_have) {
+        r->buffer[0] = s->oob_byte; if (!peek) s->oob_have = false;
+        sys_arch_unprotect(f); return 1;
+    }
+    bool want = s->urg_valid && !s->urg_taken, arrived = s->urg_arrived;
+    uint32_t target = s->urg_mark - 1, distance = target - s->rx_seq;
+    sys_arch_unprotect(f);
+    if (!want || (int32_t)distance < 0) return -EINVAL;
+    if (!arrived) return -EAGAIN;
+    for (;;) {
+        unsigned have = s->tcp_rx ? s->tcp_rx->tot_len - s->rx_offset : 0;
+        if (distance < have) break;
+        struct pbuf *p = NULL;
+        err_t e = netconn_recv_tcp_pbuf_flags(s->conn, &p, NETCONN_DONTBLOCK | NETCONN_NOAUTORCVD | NETCONN_NOFIN);
+        if (e || !p) return e && e != ERR_WOULDBLOCK ? error_number(e) : -EAGAIN;
+        if (!s->tcp_rx) { s->tcp_rx = p; s->rx_offset = 0; continue; }
+        if (s->rx_offset) { s->tcp_rx = pbuf_free_header(s->tcp_rx, (u16_t)s->rx_offset); s->rx_offset = 0; }
+        if (!s->tcp_rx) { s->tcp_rx = p; continue; }
+        if ((unsigned)s->tcp_rx->tot_len + p->tot_len > 0xffffu) { pbuf_free(p); return -ENOBUFS; }
+        pbuf_cat(s->tcp_rx, p);
+    }
+    uint8_t byte = 0;
+    if (pbuf_copy_partial(s->tcp_rx, &byte, 1, (u16_t)(s->rx_offset + distance)) != 1) return -EAGAIN;
+    f = sys_arch_protect();
+    int result = 1;
+    if (!s->urg_valid || s->urg_taken || s->urg_mark - 1 != target) result = -EAGAIN; /* replaced meanwhile */
+    else if (s->oob_hole_count == 8) result = -ENOBUFS;
+    else {
+        s->oob_holes[s->oob_hole_count++] = target; s->urg_taken = true;
+        s->oob_byte = byte; s->oob_have = peek;
+    }
+    sys_arch_unprotect(f);
+    if (result == 1) r->buffer[0] = byte;
+    return result;
+}
 /* Core PCB options must be changed on tcpip_thread, even though the sequential
  * adapter itself has a single owner. No raw PCB access by a native caller. */
 static void option_core(void *arg)
@@ -403,6 +527,20 @@ static int option(struct request *r)
         r->result=0;err_t e=tcpip_callback_wait(option_core,r);
         r->length=4;return e?error_number(e):r->result;
     }
+    if (r->level == SOL_SOCKET && (r->option == SO_OOBINLINE || r->option == SO_OOB_PENDING)) {
+        /* fx-bc-nw6: only TCP urgent data has a position in the stream. */
+        if (s->type != SOCK_STREAM || s->listening) return -ENOPROTOOPT;
+        if (r->which && r->option == SO_OOB_PENDING) return -ENOPROTOOPT;
+        if (r->which) {
+            if (r->length != 4) return -EINVAL;
+            memcpy(&value, r->buffer, 4); if (value != 0 && value != 1) return -EINVAL;
+        } else if (r->length < 4) return -EINVAL;
+        sys_prot_t f = sys_arch_protect();
+        if (r->which) s->oob_inline = value != 0;
+        value = r->option == SO_OOBINLINE ? s->oob_inline : urgent_pending(s);
+        sys_arch_unprotect(f);
+        memcpy(r->buffer, &value, 4); r->length = 4; return 0;
+    }
     if (r->level == SOL_SOCKET && r->option == SO_RX_BYTES) {
         if(r->which)return -ENOPROTOOPT;
         unsigned available=0;
@@ -411,6 +549,11 @@ static int option(struct request *r)
             available=s->conn->recv_avail>0?(unsigned)s->conn->recv_avail:0;
             sys_arch_unprotect(f);
             if(s->tcp_rx)available+=s->tcp_rx->tot_len-s->rx_offset;
+            /* FIONREAD never counts an urgent byte taken out of the stream. */
+            f=sys_arch_protect();
+            unsigned out=s->oob_inline ? 0 : s->oob_hole_count+(s->urg_valid && s->urg_arrived && !s->urg_taken);
+            sys_arch_unprotect(f);
+            available=available>out?available-out:0;
         } else {
             if(!s->udp_rx) {
                 err_t e=netconn_recv_udp_raw_netbuf_flags(s->conn,&s->udp_rx,NETCONN_DONTBLOCK);
@@ -637,6 +780,7 @@ static int attempt(struct request *r)
             if (netconn_getaddr(child->conn, &peer, &peer_port, 1) == ERR_OK)
                 address_out(&child->local, &peer, peer_port);
             child->route_address = child->local.address;
+            (void)tcpip_callback_wait(urgent_refresh_core, child);
             /* ERROR/SEND notifications can precede installation of conn. */
             f = sys_arch_protect();
             if (child->conn->pending_err) {
@@ -654,7 +798,12 @@ static int attempt(struct request *r)
             if (r->has_address) return -EISCONN;
             if (!r->bytes) return 0;
             size_t done = 0;
+            bool urgent = (r->flags & MSG_OOB) != 0;
+            /* fx-bc-nw6: BSD send(MSG_OOB): the urgent pointer names the byte
+             * after the last one written; set before output may start. */
+            if (urgent) { r->which = 0; r->result = 0; e = tcpip_callback_wait(urgent_send_core, r); if (e) return error_number(e); if (r->result) return r->result; }
             e = netconn_write_partly(c, r->buffer, r->bytes, NETCONN_COPY | NETCONN_DONTBLOCK, &done);
+            if (urgent) { r->which = done ? 1 : 2; (void)tcpip_callback_wait(urgent_send_core, r); }
             return done ? (int)done : error_number(e);
         } else {
             if (!r->has_address && !s->connected) return -EDESTADDRREQ;
@@ -676,10 +825,12 @@ static int attempt(struct request *r)
                 address_out(&r->address, &peer, peer_port);
             TEST_HOOK(5);
             if ((cancelled = commit(r))) return cancelled;
-            unsigned received=0;
+            if (r->flags & MSG_OOB) return receive_oob(s, r);
+            bool peek = (r->flags & MSG_PEEK) != 0;
+            unsigned received=0, consumed=0;
             int receive_error=0;
-            do {
-                if (!s->tcp_rx && !s->eof) {
+            for (;;) {
+                if (!s->tcp_rx && !s->eof && !(peek && consumed)) {
                     e = netconn_recv_tcp_pbuf_flags(c, &s->tcp_rx, NETCONN_DONTBLOCK | NETCONN_NOAUTORCVD | NETCONN_NOFIN);
                     if (e == ERR_WOULDBLOCK && netconn_is_flag_set(c, NETCONN_FIN_RX_PENDING)) {
                         s->eof = true; s->shut |= 1; cu_changed();
@@ -688,20 +839,56 @@ static int attempt(struct request *r)
                     if (!s->tcp_rx) s->eof = true;
                     s->rx_offset = 0;
                 }
-                if (s->eof && !s->tcp_rx) break;
-                unsigned left = s->tcp_rx->tot_len - s->rx_offset;
+                if (!s->tcp_rx) break;
+                unsigned at = s->rx_offset + (peek ? consumed : 0);
+                if (at >= s->tcp_rx->tot_len) { if (!received) receive_error = -EAGAIN; break; }
+                unsigned left = s->tcp_rx->tot_len - at;
                 unsigned room=r->bytes-received;
                 unsigned n = room < left ? room : left;
-                pbuf_copy_partial(s->tcp_rx, (uint8_t *)r->buffer+received, (u16_t)n, (u16_t)s->rx_offset);
-                received+=n;
-                if (!(r->flags & MSG_PEEK)) {
-                    s->rx_offset += n;
+                /* fx-bc-nw6: one read never spans the urgent mark. */
+                uint32_t pos = s->rx_seq + (peek ? consumed : 0), distance = 0;
+                sys_prot_t f = sys_arch_protect();
+                unsigned kind = urgent_stop(s, pos, &distance);
+                uint8_t byte = 0;
+                if (kind && !distance && kind != 2 && !received) {
+                    (void)pbuf_copy_partial(s->tcp_rx, &byte, 1, (u16_t)at);
+                    if (kind == 3) {
+                        s->urg_taken = true; s->oob_byte = byte; s->oob_have = true;
+                        if (s->oob_hole_count < 8) s->oob_holes[s->oob_hole_count++] = pos;
+                    }
+                    if (!peek) urgent_hole_drop(s, pos);
+                }
+                sys_arch_unprotect(f);
+                if (kind && !distance) {
+                    if (received) break;
+                    if (kind != 2) {
+                        /* Without SO_OOBINLINE the urgent byte is not stream data. */
+                        consumed++;
+                        if (!peek) {
+                            s->rx_offset++; s->rx_seq++;
+                            if (s->rx_offset == s->tcp_rx->tot_len) { pbuf_free(s->tcp_rx); s->tcp_rx = NULL; s->rx_offset = 0; }
+                        }
+                        continue;
+                    }
+                    n = 1; /* SO_OOBINLINE: the urgent byte is a read of its own */
+                } else if (kind && distance < n) n = distance;
+                pbuf_copy_partial(s->tcp_rx, (uint8_t *)r->buffer+received, (u16_t)n, (u16_t)at);
+                received+=n; consumed+=n;
+                if (!peek) {
+                    s->rx_offset += n; s->rx_seq += n;
                     if (s->rx_offset == s->tcp_rx->tot_len) { pbuf_free(s->tcp_rx); s->tcp_rx = NULL; s->rx_offset = 0; }
                 }
+                if (kind == 2 && !distance) break;
                 /* Drain only already queued chains; never wait to fill a read.
                  * PEEK keeps the retained chain and never advances receive credit. */
-            } while(received<r->bytes && !(r->flags & MSG_PEEK));
-            if(received && !(r->flags & MSG_PEEK)) (void)netconn_tcp_recvd(c,received);
+                if (received>=r->bytes || peek || (kind && distance == n)) break;
+            }
+            if (!peek) {
+                sys_prot_t f = sys_arch_protect();
+                if (s->urg_valid && (int32_t)(s->rx_seq - s->urg_mark) >= 0) { s->urg_valid = false; s->urg_arrived = false; }
+                sys_arch_unprotect(f);
+                if (consumed) (void)netconn_tcp_recvd(c,consumed);
+            }
             return received ? (int)received : receive_error;
         } else {
             if ((cancelled = commit(r))) return cancelled;
@@ -984,9 +1171,11 @@ int net_socket_accept(struct process *p, int fd, struct ciuki_sockaddr_in *a, co
 static int socket_io(struct process *p, int fd, void *buffer, unsigned bytes, unsigned flags,
                   struct ciuki_sockaddr_in *a, bool send, const struct net_socket_ref *ref, unsigned *output_flags)
 {
-    if (bytes > CIUKI_SOCKET_IO_MAX || flags & ~(MSG_DONTWAIT | (send ? MSG_NOSIGNAL : MSG_PEEK))) return -EINVAL;
+    if (bytes > CIUKI_SOCKET_IO_MAX || flags & ~(MSG_DONTWAIT | MSG_OOB | (send ? MSG_NOSIGNAL : MSG_PEEK))) return -EINVAL;
     int e; struct request *r = for_fd(p, fd, &e, ref); if (!r) return e;
     struct socket_object *s = r->socket;
+    /* fx-bc-nw6: out-of-band data is TCP urgent data only. */
+    if ((flags & MSG_OOB) && (s->type != SOCK_STREAM || s->family == AF_IPX)) { request_free(r); return -EOPNOTSUPP; }
     if (send && s->type != SOCK_STREAM && bytes > CIUKI_UDP_MAX) { request_free(r); return -EMSGSIZE; }
     if (send && s->type == SOCK_RAW && a && a->port) { request_free(r); return -EINVAL; }
     r->operation = send ? OP_SEND : OP_RECV; r->bytes = bytes; r->flags = flags;
@@ -1078,6 +1267,9 @@ static int readiness(struct process *p, int fd, struct proc_object *o)
         if (!s->connecting && !s->listening && (s->send_events || s->failed || (s->shut & 2))) events |= POLLOUT;
         if (s->error) events |= POLLERR;
         if (s->closing || s->failed || ((s->shut & 3) == 3)) events |= POLLHUP;
+        sys_prot_t f = sys_arch_protect();
+        if (s->type == SOCK_STREAM && urgent_pending(s)) events |= POLLPRI;
+        sys_arch_unprotect(f);
         return events;
     }
     struct file_description *file = file_fd(p, fd);
@@ -1118,7 +1310,7 @@ int net_poll_capture(struct process *p, const struct ciuki_pollfd *fds, unsigned
 {
     if (count > CIUKI_OPEN_MAX) return -EINVAL;
     for (unsigned i = 0; i < count; i++)
-        if ((unsigned)(uint16_t)fds[i].events & ~(POLLIN | POLLOUT | POLLERR | POLLHUP | POLLNVAL)) return -EINVAL;
+        if ((unsigned)(uint16_t)fds[i].events & ~(POLLIN | POLLPRI | POLLOUT | POLLERR | POLLHUP | POLLNVAL)) return -EINVAL;
     /* Every caller already owns a kernel stack. A blocked shell wait must
      * not consume a scarce shared socket buffer or global capture slot. */
     memset(op, 0, sizeof(*op));
