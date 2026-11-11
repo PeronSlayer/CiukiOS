@@ -23,6 +23,8 @@ static void defaults_and_round_trip(void)
 {
     struct ciuki_settings s; cfg_defaults(&s);
     assert(s.access.sticky == 0x1fe && s.access.filter == 0x7e && s.access.mouse_max == 80 && s.access.mag_level == 2 && !s.access.pointer);
+    /* fx-bc-acc1 AC-6: SerialKeys available, off, COM1 at the GIDEI 300 baud. */
+    assert(s.access.serial == ACC_AVAILABLE && s.access.serial_port == 1 && s.access.serial_baud == 300);
     char text[CFG_TEXT_MAX]; size_t n = cfg_format(&s, text, sizeof(text)); assert(n);
     /* The theme and the high-contrast line stay together at the top of the file (clients read its first 4 KiB). */
     const char *theme = strstr(text, "\ntheme="), *contrast_line = strstr(text, "\naccess_contrast="), *wall = strstr(text, "\nwallpaper=");
@@ -37,10 +39,12 @@ static void defaults_and_round_trip(void)
     s.access.contrast = 0x7f; strcpy(s.access.scheme, "High Contrast #2"); s.access.timeout = 3; s.access.timeout_ms = 1800000;
     s.access.show_sounds = 1; s.access.status = 0; s.access.pointer = ACC_POINTER_LARGE_INVERTED;
     s.access.mag_on = 1; s.access.mag_level = 9; s.access.mag_follow = 7; s.access.mag_invert = 1; s.access.mag_dock = ACC_DOCK_BOTTOM; s.access.mag_percent = 50;
+    s.access.serial = 7; s.access.serial_port = 3; s.access.serial_baud = 9600;
     n = cfg_format(&s, text, sizeof(text)); assert(n);
     cfg_defaults(&t); assert(!cfg_parse(&t, text, n));
     assert(!memcmp(&s.access, &t.access, sizeof(s.access)));
     assert(strstr(text, "access_filter=107f,2000,300,1400,700\n") && strstr(text, "access_mouse=ff,360,5000,20\n"));
+    assert(strstr(text, "access_serial=7,3,9600\n"));
     assert(strstr(text, "access_magnifier=1,9,7,1,1,50\n") && strstr(text, "access_timeout=3,1800\n") && strstr(text, "access_general=1,0,3\n"));
     assert(!strcmp(cfg_effective_theme(&t), "High Contrast #2"));
     t.access.contrast &= ~ACC_ON;
@@ -56,7 +60,8 @@ static void rejected_values(void)
         "access_sentry_dos=1\n", "access_sentry_dos=4\n", "access_sentry_dos=\n", "access_sentry=2,4\n", "access_sentry=2\n", "access_contrast=7e,Nope\n", "access_contrast=7e\n",
         "access_timeout=3,59\n", "access_timeout=3,3601\n", "access_general=2,1,0\n", "access_general=0,0,4\n",
         "access_magnifier=1,0,7,0,0,25\n", "access_magnifier=1,10,7,0,0,25\n", "access_magnifier=1,2,8,0,0,25\n",
-        "access_magnifier=1,2,7,0,2,25\n", "access_magnifier=1,2,7,0,0,9\n", "access_magnifier=1,2,7,0,0,51\n",
+        "access_magnifier=1,2,7,0,2,25\n", "access_serial=1,5,300\n", "access_serial=1,0,300\n", "access_serial=1,1,301\n",
+        "access_serial=1,1,38400\n", "access_serial=1,1\n", "access_serial=,1,300\n", "access_magnifier=1,2,7,0,0,9\n", "access_magnifier=1,2,7,0,0,51\n",
     };
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         struct ciuki_settings s, ref; cfg_defaults(&s); cfg_defaults(&ref);

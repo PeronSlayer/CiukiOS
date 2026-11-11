@@ -73,7 +73,7 @@ class AccessTests(unittest.TestCase):
             frames.mkdir()
             out = self.run_binary([str(binary), icons.portrait(), str(frames)], env)
             self.assertIn("PASS accessibility options", out)
-            self.assertEqual(len(list(frames.glob("access-*.xrgb"))), 9)
+            self.assertEqual(len(list(frames.glob("access-*.xrgb"))), 15)
             keep = os.environ.get("CIUKI_ACCESS_FRAMES")   # review copies, never committed
             if keep:
                 image = load("access_png", ROOT / "tests/host/desktop/test_desktop.py")

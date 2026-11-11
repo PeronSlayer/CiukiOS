@@ -100,3 +100,15 @@ their standard meridians. This is a geographic selector rather than a map
 of legal zone boundaries. Selection remains a pending edit until Apply;
 the existing authority, UTC/local conversion and DST rules are preserved.
 Host regression and frame evidence: `docs/validation/fx-bc-cp.md`.
+
+## fx-bc-acc1: NET TIME (TM-3)
+
+Windows 98 synchronises clocks with `NET TIME \\computer [/SET] [/YES]`; the Resource Kit's NETTIME tool
+(`third_party/mswin98rskt/NETADMIN/NETTIME.EXE`, "a time-zone independent command-line tool for synchronizing the
+time across servers") runs `net time ... /set /y` and then corrects the zone. The CiukiOS Terminal's `NET TIME`
+reads the server clock from its SMB negotiate response, as Samba's `net time` does (`source3/utils/net_time.c`,
+`cli_servertime`): [MS-CIFS] 2.2.4.52.2 gives SystemTime as a UTC FILETIME, so no zone correction is needed and the
+result is independent of both machines' zones (`apps/terminal/nettime.c`, TCP 445 direct hosting, [MS-SMB] 2.1).
+`/SET /YES` sets the UTC clock with `CIUKI_TIME_SET_UTC` (administrators); the RTC keeps local time as above. The
+terminal has no confirmation prompt, so `/SET` without `/YES` asks the user to repeat the command with `/YES`.
+CiukiOS's own SMB server does not yet answer the RAP `NetRemoteTOD` call Windows 98 clients send.

@@ -1739,7 +1739,7 @@ msgstr "Controllo del Registro di sistema"
 msgid "Registry Checker restored the registry from the backup %s."
 msgstr "Controllo del Registro di sistema ha ripristinato il Registro dalla copia di backup %s."
 
-#: apps/desktop/run_ui.inc
+#: apps/desktop/run_ui.inc apps/desktop/shell.c
 msgid "Browse"
 msgstr "Sfoglia"
 
@@ -2049,6 +2049,10 @@ msgstr "Lente di ingrandimento (attiva)"
 #: apps/desktop/shell.c
 msgid "Magnifier"
 msgstr "Lente di ingrandimento"
+
+#: apps/desktop/shell.c
+msgid "Accessibility Wizard"
+msgstr "Accesso facilitato guidato"
 
 #: apps/desktop/shell.c
 msgid "Classic Games"

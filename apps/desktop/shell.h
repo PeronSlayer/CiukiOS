@@ -115,6 +115,7 @@ enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_AC
                  SH_ACT_HELP /* G15: Start > Help */,
                  SH_ACT_POWER_SCHEME /* G11: arg is the scheme */, SH_ACT_POWER_METER,
                  SH_ACT_MAGNIFIER /* G25: Accessories > Magnifier: toggles the Magnifier */,
+                 SH_ACT_ACCWIZ /* fx-bc-acc1: Accessories > Accessibility Wizard */,
                  SH_ACT_FOLDER_OPTIONS, SH_ACT_SHELL_ITEM, SH_ACT_TOOLBAR, SH_ACT_ADDRESS, SH_ACT_NEW_TOOLBAR,
                  SH_ACT_START_OPEN, SH_ACT_START_DELETE, SH_ACT_START_RENAME, SH_ACT_START_EXPLORE, SH_ACT_TOOLBAR_EXPLORE, SH_ACT_FOLDER_EXPLORE, SH_ACT_START_PROPERTIES,
                  SH_ACT_ICON_SORT /* G19: By Name/Type/Size/Date */, SH_ACT_ICON_AUTO, SH_ACT_ICONS_SHOW,

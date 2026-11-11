@@ -9,7 +9,7 @@
 #include "acc.h"
 #include "../sysrecovery/recovery.h"
 #include <ciuki/abi.h>
-#define MC_W 480
+#define MC_W 600   /* fx-bc-acc1: six tabs */
 #define MC_H 410
 #define MC_CLASSES 7
 enum { MC_NORMAL, MC_DIAGNOSTIC, MC_SELECTIVE };
@@ -30,8 +30,11 @@ enum { MC_TABS = 1, MC_OK, MC_CANCEL, MC_APPLY,
        MC_D_LABEL, MC_D_LIST, MC_D_ENABLE,
        MC_T_REG_GROUP, MC_T_REG_LIST, MC_T_REG_BACKUP, MC_T_REG_LABEL, MC_T_SFC_GROUP, MC_T_SFC_LIST,
        MC_T_SFC_SCAN, MC_T_SFC_UPDATE, MC_T_SFC_RESTORE,
-       MC_STATUS, MC_DLG_RESTART, MC_DLG_SOURCE, MC_DLG_INFO, MC_M_ABOUT, MC_M_EXIT };
-#define MC_PAGES 4
+       MC_STATUS, MC_DLG_RESTART, MC_DLG_SOURCE, MC_DLG_INFO, MC_M_ABOUT, MC_M_EXIT,
+       /* fx-bc-acc1 SY-9: Signature Verification and Version Conflict Manager pages */
+       MC_S_LABEL, MC_S_SYSTEM, MC_S_OTHER, MC_S_FOLDER_LABEL, MC_S_FOLDER, MC_S_PATTERN_LABEL, MC_S_PATTERN, MC_S_SUBFOLDERS,
+       MC_S_LOG, MC_S_APPEND, MC_S_START, MC_S_LIST, MC_V_LABEL, MC_V_LIST, MC_V_RESTORE, MC_S_LABEL2, MC_V_LABEL2 };
+#define MC_PAGES 6
 struct msconfig_app {
     struct du_ui *ui;
     struct ciuki_recovery_status status; int have_status;
@@ -42,10 +45,15 @@ struct msconfig_app {
     struct rc_backup backups[RC_MAX_BACKUPS + 4]; int backup_count;
     struct du_item backup_items[RC_MAX_BACKUPS + 4]; char backup_text[RC_MAX_BACKUPS + 4][3][40];
     struct sfc_result sfc; struct du_item *sfc_items; char (*sfc_text)[2][160];
+    /* fx-bc-acc1 SY-9 */
+    const char *root;               /* drive prefix ("" on CiukiOS, a fixture folder in tests) */
+    struct sv_options sv_options; struct sv_result sv; struct du_item *sv_items; char (*sv_text)[2][200];
+    struct vcm_entry *vcm; unsigned vcm_count; struct du_item *vcm_items; char (*vcm_text)[4][200];
     struct du_menu_item file_items[1], help_items[1]; struct du_menu menus[2];
     char message[DU_DIALOG_TEXT];
     void (*quit)(void *); void *host;
 };
 void msconfig_attach(struct msconfig_app *, struct du_ui *);
 void msconfig_event(struct du_ui *, const struct du_event *, void *);
+void msconfig_free(struct msconfig_app *);
 #endif

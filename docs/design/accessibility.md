@@ -269,13 +269,68 @@ used meanwhile is not undone; it re-reads the file once a second and shows the d
 
 `SystemParametersInfo` gets and sets STICKYKEYS, FILTERKEYS, TOGGLEKEYS, MOUSEKEYS, SOUNDSENTRY, HIGHCONTRAST and
 ACCESSTIMEOUT with the Microsoft validation (cbSize and uiParam, the BounceKeys exclusion, 20 s, MouseKeys ranges, no
-custom SoundSentry effect, reserved fields), and `GetSystemMetrics(SM_SHOWSOUNDS)` follows `SPI_SETSHOWSOUNDS`. Like every
-other accessibility SPI value they remain per process, except HIGHCONTRAST:
+custom SoundSentry effect, reserved fields), and `GetSystemMetrics(SM_SHOWSOUNDS)` follows `SPI_SETSHOWSOUNDS`.
+fx-bc-acc1 makes SHOWSOUNDS, SOUNDSENTRY and SERIALKEYS system-wide (below); the other accessibility SPI values remain
+per process, except HIGHCONTRAST:
 fx-hicontrast supplies the desktop flag/name and colours, with colour/setting
 notifications through the desktop channel. ANSI and Unicode GET return a
 system-owned scheme-name pointer, as the structure has no buffer-length field.
 The legacy HIGHCONTRAST SET is still process-local; the next desktop snapshot
-supersedes it. SerialKeys (SPI 62/63) is not provided.
+supersedes it.
+
+### fx-bc-acc1: system-wide ShowSounds, SoundSentry and SerialKeys (AC-3, AC-6)
+
+Windows 98 keeps one value of each SystemParametersInfo setting for every program; `SPIF_UPDATEINIFILE` also
+stores it. CiukiOS carries these three records as desktop input keys 15..21 (`DESK_INPUT_SHOW_SOUNDS`,
+`DESK_INPUT_SENTRY`, `DESK_INPUT_SENTRY_EFFECT`, `DESK_INPUT_SENTRY_DOS`, `DESK_INPUT_SERIAL`, `DESK_INPUT_SERIAL_PORT`,
+`DESK_INPUT_SERIAL_BAUD`; `DESK_INPUT_VALUES` is 21). A SET reaches the desktop through `DESK_INPUT_SETTINGS`, which
+updates `desktop.cfg` when flag 1 (`SPIF_UPDATEINIFILE`) is given and otherwise keeps it volatile; every Win32
+process receives the snapshot, so `GetSystemMetrics(SM_SHOWSOUNDS)` and the GETs agree across programs and with the
+Accessibility Options applet. SOUNDSENTRY maps `iWindowsEffect` to the window effect, `iFSTextEffect` (None, Border,
+Display; `SSTF_CHARS` is refused) and `iFSGrafEffect` (Display) to the full-screen DOS effect; Microsoft documents
+`lpszWindowsEffectDLL` and `iWindowsEffectOrdinal` as reserved, so a custom effect (`SSWF_CUSTOM`) is refused with
+`ERROR_INVALID_PARAMETER`: Windows 98 offers no custom effect either. SERIALKEYS returns a system-owned
+`lpszActivePort` ("COMn" while on), `lpszPort` NULL (reserved), the rate, and `iPortState` 2; SET accepts
+`COM1`..`COM4`, the GIDEI rates, and refuses a non-NULL `lpszPort`. SERIALKEYSW converts the port name.
+
+ShowSounds remains a request to programs (Microsoft, "Supporting ShowSounds"): a program captions its own sounds.
+The desktop captions its alerts and identifies the source of program sounds; it cannot transcribe arbitrary audio.
+
+### fx-bc-acc1: SerialKeys (AC-6)
+
+Resource Kit appendix H ("Replacing the Mouse or Keyboard with Other Devices"): a communications aid sends coded
+command strings through a serial port; they are treated as normal keyboard and mouse input. The protocol is Trace
+R&D Center's GIDEI Draft 2.0 (1994, https://park.org/Guests/Trace/pavilion/gideido1.htm) as Microsoft KB 260739
+("SerialKeys Advanced Usage and Troubleshooting") describes it for Windows 95/98.
+
+- `apps/desktop/serialkeys.c` is the pure receiver: character mode types the key of each printable byte on the
+  101-key US keyboard SerialKeys emulates (Shift added for shifted characters; CR LF is one Enter); `<esc>name.` is an
+  implied press; the command form `<esc>,cmd,arg,...` (lower-cased, spaces ignored) has `combine` (up to five keys,
+  released in reverse), `hold` (until the next key), `lock` and `rel`, the mouse commands `click`, `dblclick`
+  (`but1`..`but5`, `left`, `right`), `moulock`, `mourel`, `move` (relative pixels), `goto` (absolute or an anchor),
+  `anchor`/`mouanchor` (named a..z, or KB 260739's toggle), `mougo` (eight directions, speed 1..10 = 20 px/s per step,
+  a CiukiOS unit) and `moustop`, `moureset`, and `baudrate` (300..19200). A new `<esc>` restarts a sequence; an unknown
+  name or command beeps (KB: short beep) and the interface returns to character mode. A NUL is a status check
+  answered with XON; three NULs reset to 300 baud and release everything.
+- `serialkeys_desktop.c` owns `/dev/comN` (DTR, RTS and RTS/CTS handshaking, 8N1) while "Support SerialKey devices"
+  is on; its descriptor is in the desktop poll set. Keys go through the whole input path (the other filters apply),
+  pointer events are exact pixels (`DESK_ACCESS_SOURCE`). Like Windows NT, the port is busy for other programs.
+- Settings: `access_serial=<flags>,<port 1..4>,<baud>` (default available, off, COM1, 300 baud). The General tab
+  has the check box and "Settings for SerialKeys" (port and baud rate).
+
+### fx-bc-acc1: the Accessibility Wizard and the Magnifier's High Contrast switch (AC-7)
+
+The Resource Kit presents the Wizard as one place that shows the features with examples and adjusts them for vision,
+hearing and mobility needs. The applet hosts it (General tab, "Accessibility Wizard...", and Start > Programs >
+Accessories > Accessibility Wizard, `control --panel=accwiz`). Pages: Text Size (96, 120, 144 dpi), Display Settings
+(change the font size to that DPI, the G23 Appearance DPI; Magnifier), Set Wizard Options (vision, hearing,
+mobility, administrative), then only the chosen groups: Display Color Settings (default or a High Contrast scheme at
+the chosen size, pointer scheme), SoundSentry/ShowSounds, Keyboard (StickyKeys, BounceKeys, ToggleKeys), Mouse
+(MouseKeys, right/left-handed buttons), Automatic Time-out, and Finished. Each choice applies at once; Cancel restores
+the accessibility record, the DPI and the mouse buttons the wizard found. Saving the settings to a `.acw` file for
+another computer is not provided (the format is undocumented).
+
+The Magnifier settings page has Windows 98's "Use High Contrast scheme" (Colors) switching the global flag.
 
 ### Screen-changing events (fx-15 window model)
 
@@ -299,6 +354,8 @@ Rows 31 to 34 of `docs/design/desktop-rendering-architecture.md`; every one is t
 
 ## Not done (listed in the report)
 
-Accessibility Wizard; scalable interface elements (large fonts, DPI: G23); SerialKeys; extra-large pointers; animated pointers; Win32 SPI persistence and a Win32 view of the other accessibility settings (High Contrast is bridged by fx-hicontrast);
+Saving Wizard settings to `.acw` files; extra-large pointers; animated pointers; a system-wide Win32 view of
+STICKYKEYS, FILTERKEYS, TOGGLEKEYS, MOUSEKEYS and ACCESSTIMEOUT (ShowSounds, SoundSentry and SerialKeys are
+system-wide since fx-bc-acc1, High Contrast since fx-hicontrast);
 filtering of full-screen DOS sessions; free-floating status indicator window; per-user settings; QEMU and T23
 evidence (not run, by the rules of this task).

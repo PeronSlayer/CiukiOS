@@ -3,6 +3,7 @@
 #include "internal.h"
 #include "../../../apps/desktop/sounds.h"
 #include "../../../apps/desktop/high_contrast.h"
+#include "../../../apps/desktop/serialkeys.h"
 static DWORD contrast_flags=0x7e;
 static unsigned contrast_scheme;
 static BOOL contrast_live;
@@ -355,7 +356,7 @@ static struct {
 } spi = {.mouse = {6, 10, 1}, .mouse_speed = 10, .icon_x = 75, .icon_y = 75,
          .title_wrap = 1, .click_w = 4, .click_h = 4, .beep = 1,
          .min_animate = 1};
-static UINT input_values[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1};
+static UINT input_values[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300};
 void u32_input_snapshot(const uint32_t *values)
 {
   UINT old_layouts[U32_WINDOWS];
@@ -409,8 +410,8 @@ int u32_spi_metric(int n, int fallback) {
     return (int)spi.icon_x;
   case 39:
     return (int)spi.icon_y;
-  case 70: /* SM_SHOWSOUNDS */
-    return (int)spi.show_sounds;
+  case 70: /* SM_SHOWSOUNDS: fx-bc-acc1, the desktop's system-wide flag */
+    return (int)!!input_values[DESK_INPUT_SHOW_SOUNDS-1];
   case 56: /* SM_ARRANGE: SPI_SETMINIMIZEDMETRICS iArrange */
     return spi.minimized_set ? (int)w32_u32(spi.minimized + 16) : fallback;
   default:
@@ -423,7 +424,7 @@ int u32_spi_metric(int n, int fallback) {
  * the defaults are those of the desktop's settings (apps/desktop/access.h access_defaults): the flag words are the
  * Win32 values, so a bridge to the desktop is a field copy. The latched and locked bits of STICKYKEYS and the
  * button and mode bits of MOUSEKEYS are state, ignored on SET and zero on GET (the desktop owns the keys).
- * SerialKeys (SPI 62, 63) is not provided. docs/design/accessibility.md. */
+ * fx-bc-acc1: SOUNDSENTRY, SHOWSOUNDS and SERIALKEYS are system-wide (acc_global). docs/design/accessibility.md. */
 static struct {
   DWORD sticky, filter, wait, delay, repeat, bounce, toggle, mouse, mouse_max,
       mouse_time, mouse_ctrl, sentry, sentry_window, sentry_ms,
@@ -481,14 +482,20 @@ static BOOL acc_get(UINT action, UINT param, void *out) {
     w32_put32(o + 20, 0);
     w32_put32(o + 24, 0);
     return 1;
-  case 64: /* SPI_GETSOUNDSENTRY */
+  case 64: { /* SPI_GETSOUNDSENTRY: fx-bc-acc1, the desktop's system-wide record */
     if (!acc_size(out, param, 48))
       return 0;
+    UINT dos = u32_input_value(DESK_INPUT_SENTRY_DOS);
     w32_fill(o + 4, 0, 44);
-    w32_put32(o + 4, (acc.sentry | ACC_AVAILABLE) & 0x7u);
-    w32_put32(o + 32, acc.sentry_window);
+    w32_put32(o + 4, (u32_input_value(DESK_INPUT_SENTRY) | ACC_AVAILABLE) & 0x7u);
+    w32_put32(o + 8, dos);                       /* iFSTextEffect: SSTF_NONE, SSTF_BORDER or SSTF_DISPLAY */
+    w32_put32(o + 12, acc.sentry_ms);
+    w32_put32(o + 20, dos ? 3u : 0u);            /* iFSGrafEffect: graphics flash the display (SSGF_DISPLAY) */
+    w32_put32(o + 24, acc.sentry_ms);
+    w32_put32(o + 32, u32_input_value(DESK_INPUT_SENTRY_EFFECT));
     w32_put32(o + 36, acc.sentry_ms);
     return 1;
+  }
   case 66: { /* SPI_GETHIGHCONTRAST fills a system-owned name pointer (no caller buffer size exists). */
     if (!acc_size(out, param, sizeof(struct acc_contrast)))
       return 0;
@@ -543,18 +550,8 @@ static BOOL acc_set(UINT action, UINT param, const void *in) {
     acc.mouse_max = max; acc.mouse_time = time; acc.mouse_ctrl = ctrl;
     return 1;
   }
-  case 65: { /* SPI_SETSOUNDSENTRY: cbSize, dwFlags and iWindowsEffect; no custom effect DLLs */
-    if (!acc_size(in, param, 48))
-      return 0;
-    DWORD effect = w32_u32(i + 32);
-    if (effect > 3)
-      return u32_fail(87);
-    acc.sentry = w32_u32(i + 4) & 0x7u;
-    acc.sentry_window = effect;
-    if (w32_u32(i + 36))
-      acc.sentry_ms = w32_u32(i + 36);
-    return 1;
-  }
+  case 65: /* SPI_SETSOUNDSENTRY: system-wide since fx-bc-acc1 (sentry_set below) */
+    return -1;
   case 67: { /* SPI_SETHIGHCONTRAST */
     if (!acc_size(in, param, sizeof(struct acc_contrast)))
       return 0;
@@ -684,8 +681,6 @@ static BOOL spi_get(UINT action, UINT param, void *out) {
     *(RECT *)out =
         spi.work_set ? spi.work : (RECT){0, 32, u32_screen_w, u32_screen_h};
     return 1;
-  case 56: /* SPI_GETSHOWSOUNDS */
-    return put_bool(out, spi.show_sounds);
   case 68: /* SPI_GETKEYBOARDPREF */
     return put_bool(out, spi.keyboard_pref);
   case 72: /* SPI_GETANIMATION */
@@ -784,9 +779,6 @@ static BOOL spi_set(UINT action, UINT param, void *in) {
     spi.work_set = 1;
     return 1;
   }
-  case 57: /* SPI_SETSHOWSOUNDS: uiParam */
-    spi.show_sounds = !!param;
-    return 1;
   case 69: /* SPI_SETKEYBOARDPREF: uiParam */
     spi.keyboard_pref = !!param;
     return 1;
@@ -831,6 +823,66 @@ static BOOL saver_spi(UINT action, UINT param, void *out, UINT flags) {
         SendNotifyMessageA(u32_windows[i].handle,0x1a,action,0);
   return 1;
 }
+/* fx-bc-acc1 (AC-3, AC-6): ShowSounds, SoundSentry and SerialKeys are the desktop's system-wide settings,
+ * as in Windows 98: every program sees one value, SPIF_UPDATEINIFILE (1) also writes it to desktop.cfg and the
+ * Accessibility Options applet shows it. They travel as DESK_INPUT_SETTINGS keys 15..21 (protocol.h). */
+struct acc_serial { UINT cb; DWORD flags; char *active; char *port; UINT baud, state, active_reserved; };
+static BOOL acc_global(UINT action, UINT param, void *out, UINT flags)
+{
+  const uint8_t *i = out;
+  switch (action) {
+  case 56: /* SPI_GETSHOWSOUNDS */
+    return put_bool(out, !!u32_input_value(DESK_INPUT_SHOW_SOUNDS));
+  case 57: /* SPI_SETSHOWSOUNDS: uiParam */
+    return u32_input_setting(DESK_INPUT_SHOW_SOUNDS, !!param, flags);
+  case 65: { /* SPI_SETSOUNDSENTRY: SOUNDSENTRY remarks; the effect DLL and ordinal are reserved (no custom effects) */
+    if (!acc_size(out, param, 48))
+      return 0;
+    DWORD effect = w32_u32(i + 32), text = w32_u32(i + 8), graphics = w32_u32(i + 20);
+    if (effect > 3 || text > 3 || text == 1 || (graphics && graphics != 3) || w32_u32(i + 40) || w32_u32(i + 44))
+      return u32_fail(87);
+    if (w32_u32(i + 36))
+      acc.sentry_ms = w32_u32(i + 36);
+    return u32_input_setting(DESK_INPUT_SENTRY, (w32_u32(i + 4) & 0x7u) | ACC_AVAILABLE, flags) &&
+           u32_input_setting(DESK_INPUT_SENTRY_EFFECT, effect, flags) &&
+           u32_input_setting(DESK_INPUT_SENTRY_DOS, text ? text : graphics, flags);
+  }
+  case 62: { /* SPI_GETSERIALKEYS: the active port is a system-owned name, as HIGHCONTRAST's scheme */
+    static char port[8];
+    if (!acc_size(out, param, sizeof(struct acc_serial)))
+      return 0;
+    struct acc_serial *sk = out;
+    UINT state = u32_input_value(DESK_INPUT_SERIAL), number = u32_input_value(DESK_INPUT_SERIAL_PORT);
+    w32_copy(port, "COM1", 5); port[3] = (char)('0' + (number >= 1 && number <= 4 ? number : 1));
+    sk->flags = (state | ACC_AVAILABLE) & 0x7u;
+    sk->active = (state & 1) ? port : 0; sk->port = 0;
+    sk->baud = u32_input_value(DESK_INPUT_SERIAL_BAUD);
+    sk->state = (state & 1) ? 2 : 0;   /* iPortState 2: all input on the port is SerialKeys commands */
+    sk->active_reserved = 0;
+    return 1;
+  }
+  case 63: { /* SPI_SETSERIALKEYS: lpszActivePort "COM1".."COM4" (NULL keeps the port), CBR_* rates */
+    if (!acc_size(out, param, sizeof(struct acc_serial)))
+      return 0;
+    const struct acc_serial *sk = out;
+    UINT number = u32_input_value(DESK_INPUT_SERIAL_PORT), baud = sk->baud ? sk->baud : u32_input_value(DESK_INPUT_SERIAL_BAUD);
+    if (sk->active) {
+      const char *s = sk->active;
+      if ((s[0] | 32) != 'c' || (s[1] | 32) != 'o' || (s[2] | 32) != 'm' || s[3] < '1' || s[3] > '4' || s[4])
+        return u32_fail(87);
+      number = (UINT)(s[3] - '0');
+    }
+    if (sk->port || sk->state > 2 || !sk_baud_valid(baud))
+      return u32_fail(87);
+    UINT on = (sk->flags & 1) && sk->state != 0 ? 1u : 0u;
+    return u32_input_setting(DESK_INPUT_SERIAL_PORT, number, flags) &&
+           u32_input_setting(DESK_INPUT_SERIAL_BAUD, baud, flags) &&
+           u32_input_setting(DESK_INPUT_SERIAL, ((sk->flags & 0x4u) | on) | ACC_AVAILABLE, flags);
+  }
+  default:
+    return -1;
+  }
+}
 BOOL W32API SystemParametersInfoA(UINT action, UINT param, void *out,
                                   UINT flags) {
   U32_GUARD;
@@ -855,6 +907,13 @@ BOOL W32API SystemParametersInfoA(UINT action, UINT param, void *out,
     if(key==DESK_INPUT_DOUBLE_CLICK)value=value ? (value>5000 ? 5000 : value) : 500;
     BOOL result=u32_input_setting(key,value,flags);
     return result;
+  }
+  if (action==56 || action==57 || action==62 || action==63 || action==65) {
+    BOOL global=acc_global(action,param,out,flags);
+    if(global==1 && (flags&2) && action!=56 && action!=62)
+      for(UINT i=0;i<U32_WINDOWS;i++)
+        if(u32_windows[i].handle && !u32_windows[i].parent) SendNotifyMessageA(u32_windows[i].handle,0x1a,action,0);
+    return global;
   }
   u32_settings();
   if(appearance_set && (action==38 || action==74 || action==0x1002)) {

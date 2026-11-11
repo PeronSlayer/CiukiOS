@@ -974,7 +974,7 @@ _Static_assert(__builtin_offsetof(struct desk_packet,appearance_serial)==((__bui
 _Static_assert(sizeof(((struct desk_packet *)0)->appearance_serial)==4u,"fx-q3resp appearance serial width");
 _Static_assert(__builtin_offsetof(struct desk_packet,appearance_part)==__builtin_offsetof(struct desk_packet,appearance_serial)+4u,"fx-q3resp appearance part offset");
 _Static_assert(sizeof(((struct desk_packet *)0)->appearance_part)==4u,"fx-q3resp appearance part width");
-_Static_assert(16u+DESK_INPUT_VALUES*4u+16u+DESK_APPEARANCE_PART_BYTES==176u && CIUKI_MESSAGE_PAYLOAD_MAX==256u,"fx-q3resp snapshot fits channel");
+_Static_assert(16u+DESK_INPUT_VALUES*4u+16u+DESK_APPEARANCE_PART_BYTES==204u && CIUKI_MESSAGE_PAYLOAD_MAX==256u,"fx-bc-acc1 snapshot (21 values) fits channel");
 #include "../../apps/desktop/settings_catalog.h"
 _Static_assert(DESK_CLIP_DISPLAY==11 && DESK_CLIP_DISPLAY_REPLY==12 && DESK_CLIP_DISPLAY_EVENT==5,"G5b owner-display wire IDs");
 #include "../../apps/libdeskui/deskui.h"
@@ -1306,13 +1306,21 @@ _Static_assert(CP_ADDHW==20 && CP_ACCESS==21 && CP_TASKBAR==22,
 _Static_assert(CP_MODEMS==23 && CP_TELEPHONY==24 && CP_PAGES==26,"fx-tapi Modems and Telephony pages appended after Taskbar");
 _Static_assert(CP_NOTIFICATIONS==25,"fx-notify Notifications page appended after Telephony");
 
-_Static_assert(DESK_INPUT_SETTINGS==83 && DESK_INPUT_STATE==84 && DESK_INPUT_VALUES==14,"G12 input protocol");
+_Static_assert(DESK_INPUT_SETTINGS==83 && DESK_INPUT_STATE==84,"G12 input protocol");
+_Static_assert(DESK_INPUT_VALUES==21,"fx-bc-acc1 input values");
 _Static_assert(DESK_INPUT_LAYOUT==1 && DESK_INPUT_DELAY==2 && DESK_INPUT_SPEED==3 &&
     DESK_INPUT_BLINK==4 && DESK_INPUT_SWAP==5 && DESK_INPUT_TRAILS==6 &&
     DESK_INPUT_WHEEL==7 && DESK_INPUT_SCHEME==8 && DESK_INPUT_MOUSE_SPEED==9 &&
     DESK_INPUT_DOUBLE_CLICK==10 && DESK_INPUT_TOGGLE==11,"G12 setting keys");
-_Static_assert(sizeof(((struct desk_packet *)0)->input_settings)==56,"G12 snapshot payload");
+_Static_assert(sizeof(((struct desk_packet *)0)->input_settings)==84,"fx-bc-acc1 snapshot payload");
 _Static_assert(DESK_INPUT_INSTALLED==12 && DESK_INPUT_DEFAULT_LAYOUT==13 && DESK_INPUT_INDICATOR==14,"fx-layouts setting keys");
+_Static_assert(DESK_INPUT_SHOW_SOUNDS==15,"fx-bc-acc1 ShowSounds key");
+_Static_assert(DESK_INPUT_SENTRY==16,"fx-bc-acc1 SoundSentry flags key");
+_Static_assert(DESK_INPUT_SENTRY_EFFECT==17,"fx-bc-acc1 SoundSentry window effect key");
+_Static_assert(DESK_INPUT_SENTRY_DOS==18,"fx-bc-acc1 SoundSentry full-screen effect key");
+_Static_assert(DESK_INPUT_SERIAL==19,"fx-bc-acc1 SerialKeys flags key");
+_Static_assert(DESK_INPUT_SERIAL_PORT==20,"fx-bc-acc1 SerialKeys port key");
+_Static_assert(DESK_INPUT_SERIAL_BAUD==21,"fx-bc-acc1 SerialKeys baud key");
 #include "../../apps/desktop/settings.h"
 _Static_assert(CFG_KEYS_US==0,"fx-layouts US ID");
 _Static_assert(CFG_KEYS_IT==1,"fx-layouts IT ID");

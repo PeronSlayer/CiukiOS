@@ -554,6 +554,43 @@ msgid "%s  %llu ms (destination unreachable)"
 msgstr "%s  %llu ms (destinazione non raggiungibile)"
 
 #: apps/terminal/network.c
+msgid "Type NET TIME \\\\computer [/SET] [/YES]; CiukiOS reads the time of an SMB server.\n"
+msgstr "Digitare NET TIME \\\\computer [/SET] [/YES]; CiukiOS legge l'ora di un server SMB.\n"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "Could not locate a time-server: %s was not found.\n"
+msgstr "Impossibile trovare un server di riferimento orario: %s non è stato trovato.\n"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "Could not read the time of \\\\%s: %s.\n"
+msgstr "Impossibile leggere l'ora di \\\\%s: %s.\n"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "Current time at \\\\%s is %s\n"
+msgstr "L'ora corrente su \\\\%s è %s\n"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "Do you want to set the local computer's time to match the time at \\\\%s? Repeat the command with /YES to set it.\n"
+msgstr "Impostare l'ora del computer locale in modo che corrisponda a quella di \\\\%s? Ripetere il comando con /YES per impostarla.\n"
+
+#: apps/terminal/network.c
+msgid "Only administrators can set the computer's clock.\n"
+msgstr "Solo gli amministratori possono impostare l'orologio del computer.\n"
+
+#: apps/terminal/network.c
+#, c-format
+msgid "The clock could not be set: %s.\n"
+msgstr "Impossibile impostare l'orologio: %s.\n"
+
+#: apps/terminal/network.c
+msgid "The command completed successfully.\n"
+msgstr "Esecuzione comando riuscita.\n"
+
+#: apps/terminal/network.c
 #, c-format
 msgid "Cannot resolve %s: DNS lookup failed.\n"
 msgstr "Impossibile risolvere %s: ricerca DNS non riuscita.\n"

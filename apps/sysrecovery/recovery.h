@@ -172,6 +172,49 @@ int sfc_restore(const char *root, const char *path, const char *source_root);
 /* Append one line per problem (or "no changes") to SFC_LOG. */
 int sfc_log(const char *root, const struct sfc_result *, int64_t now);
 
+/* ---- Signature Verification Tool (Sigverif.exe; sigverif.c) -------------
+ * fx-bc-acc1 SY-9. Windows 98 Resource Kit, "Windows 98 System Tools": the tool determines whether a file has
+ * been granted a digital signature and whether it was modified after being granted one. The CiukiOS catalogue is
+ * SFC.LST: SEALED (only SYSTEM writes it), produced by the image builder and replaced only by signed update
+ * packages, whose ECDSA-signed manifest names its SHA-256 (APPLIED.TXT identity=). SFC.DAT records a user's
+ * "update verification information": it is not a signature. */
+#define SV_UPDATE_APPLIED "/System/Update/APPLIED.TXT"
+#define SV_LOG "/WINDOWS/SIGVERIF.TXT"
+enum sv_status { SV_SIGNED, SV_MODIFIED, SV_UNSIGNED };
+struct sv_file { char path[200]; enum sv_status status; uint64_t size; int64_t modified; };
+struct sv_options {
+    int system;                     /* 1: the system files (executable types under /System and /Programs) */
+    char folder[160], pattern[32];  /* otherwise: this folder and a pattern such as "*.*" or "*.dll" */
+    int subfolders;
+};
+struct sv_result {
+    unsigned scanned, signed_files, unsigned_files;
+    int catalog;                    /* 1 catalogue verified against the signed update, 0 image baseline, -1 mismatch */
+    unsigned count; struct sv_file *files;   /* the files that are not signed (unsigned or modified) */
+};
+int sv_scan(const char *root, const struct sv_options *, struct sv_result *out);
+void sv_free(struct sv_result *);
+/* SIGVERIF.TXT: append or overwrite, a header and one row per scanned problem. */
+int sv_log(const char *root, const char *log, const struct sv_options *, const struct sv_result *, int append, int64_t now);
+/* "*.dll" style pattern, case-insensitive. */
+int sv_match(const char *pattern, const char *name);
+
+/* ---- Version Conflict Manager (Vcmui.exe; vcm.c) --------------------------
+ * fx-bc-acc1 SY-9. Windows 98 Resource Kit ("Version Conflicts", "Windows 98 System Tools"): Setup installs its
+ * files over newer ones without a dialog and keeps each newer file in %WinDir%\VCM; Version Conflict Manager lists
+ * them and restores the selected ones. In CiukiOS the installer path is VerInstallFile with VIFF_FORCEINSTALL over a
+ * newer version (sdk/win32/version/install.c), which keeps the newer file here. */
+#define VCM_DIR "/WINDOWS/VCM"
+#define VCM_INDEX "/WINDOWS/VCM/VCM.LST"
+struct vcm_entry { char target[200], backup[64], backed_version[32], current_version[32]; int64_t date; };
+/* The index, newest last; *count entries are allocated (free). */
+int vcm_list(const char *root, struct vcm_entry **out, unsigned *count);
+/* Puts the backed-up file back and keeps the replaced one in its place, swapping the versions (the same entry
+ * restores again). */
+int vcm_restore(const char *root, unsigned index);
+/* Records a newer file before an installer replaces it (the native side of the Win32 hook). */
+int vcm_record(const char *root, const char *target, const char *backed_version, const char *current_version, int64_t now);
+
 /* ---- BOOT.CFG Advanced options (bootcfg.c) -------------------------------- */
 #define BOOTCFG_MAX 127u            /* the loader's limit */
 struct bootcfg_options { int menu, autoscan, serial; };   /* autoscan 0, 1 (message) or 2 */

@@ -11,6 +11,7 @@ struct ciuki_pointer_track;   /* fx-t31-ui: kernel ABI record (ciuki/abi.h) */
 #include "shell_link.h"
 #include "startup.h"
 #include "access.h"
+#include "serialkeys.h"
 #include "../libdeskui/mailbox.h"
 #include <stddef.h>
 #define DESK_CLIENTS ((int)DESK_CLIENT_SLOTS)
@@ -512,6 +513,11 @@ struct desk_access {
     int mag_mx, mag_my, mag_hw; unsigned mag_shape, mag_level, mag_invert;
     uint64_t mouse_stamp, focus_stamp, tracking_serial; int track_mx,track_my; int focus_cx, focus_cy; uint32_t focus_window;
     int mag_side;
+    /* fx-bc-acc1 AC-6: SerialKeys (serialkeys_desktop.c); sk_fd is valid once sk_ready. */
+    struct serialkeys sk;
+    int sk_ready, sk_fd, sk_logged;
+    uint32_t sk_port, sk_baud, sk_setting_baud;
+    uint64_t sk_retry_ns;
 };
 /* DOS-9: close the session, commit physical-DOS startup and a loader
  * one-shot, then use the ordinary flush/unmount/quiesce/reboot path.

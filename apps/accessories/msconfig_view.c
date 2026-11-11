@@ -11,17 +11,24 @@
 #include <string.h>
 #include <time.h>
 
-static const char *const tab_labels[MC_PAGES] = { N_("General"), N_("Advanced"), N_("Automatic Skip Driver"), N_("Tools") };
+static const char *const tab_labels[MC_PAGES] = { N_("General"), N_("Advanced"), N_("Automatic Skip Driver"), N_("Tools"),
+    N_("Signature Verification"), N_("Version Conflicts") };
 static const int page_widgets[MC_PAGES][16] = {
     { MC_G_LABEL, MC_G_NORMAL, MC_G_DIAGNOSTIC, MC_G_SELECTIVE, MC_G_CLASS0, MC_G_CLASS0 + 1, MC_G_CLASS0 + 2,
       MC_G_CLASS0 + 3, MC_G_CLASS0 + 4, MC_G_CLASS0 + 5, MC_G_CLASS0 + 6, 0 },
     { MC_A_MENU, MC_A_NOSCAN, MC_A_QUIETSCAN, MC_A_SERIAL, MC_A_LABEL, 0 },
     { MC_D_LABEL, MC_D_LIST, MC_D_ENABLE, 0 },
     { MC_T_REG_GROUP, MC_T_REG_LIST, MC_T_REG_BACKUP, MC_T_REG_LABEL, MC_T_SFC_GROUP, MC_T_SFC_LIST,
-      MC_T_SFC_SCAN, MC_T_SFC_UPDATE, MC_T_SFC_RESTORE, 0 } };
+      MC_T_SFC_SCAN, MC_T_SFC_UPDATE, MC_T_SFC_RESTORE, 0 },
+    { MC_S_LABEL, MC_S_SYSTEM, MC_S_OTHER, MC_S_FOLDER_LABEL, MC_S_FOLDER, MC_S_PATTERN_LABEL, MC_S_PATTERN, MC_S_SUBFOLDERS,
+      MC_S_LOG, MC_S_APPEND, MC_S_START, MC_S_LIST, MC_S_LABEL2, 0 },
+    { MC_V_LABEL, MC_V_LIST, MC_V_RESTORE, MC_V_LABEL2, 0 } };
 static const struct du_column asd_columns[] = { { N_("Driver class"), 250, 0 }, { N_("Failed starts"), 90, 1 }, { N_("Status"), 100, 0 } };
 static const struct du_column backup_columns[] = { { N_("Backup"), 90, 0 }, { N_("Date"), 130, 0 }, { N_("Status"), 80, 0 }, { N_("Comment"), 136, 0 } };
 static const struct du_column sfc_columns[] = { { N_("File"), 340, 0 }, { N_("Status"), 96, 0 } };
+static const struct du_column sv_columns[] = { { N_("File"), 380, 0 }, { N_("Status"), 176, 0 } };
+static const struct du_column vcm_columns[] = { { N_("File"), 214, 0 }, { N_("Backed-up version"), 128, 0 },
+                                                { N_("Current version"), 112, 0 }, { N_("Date"), 102, 0 } };
 
 static struct du_widget *add(struct du_ui *u, enum du_kind k, int id, int x, int y, int w, int h, const char *text)
 { return du_add(u, k, id, (struct du_rect){x, y, w, h}, text); }
@@ -124,6 +131,87 @@ static void sfc_show(struct msconfig_app *a)
     du_invalidate_widget(a->ui, MC_T_SFC_LIST);
     a->ui->dirty = 1;
 }
+/* ---- fx-bc-acc1 SY-9: Signature Verification and Version Conflict Manager ---- */
+static const char *mc_root(const struct msconfig_app *a) { return a->root ? a->root : ""; }
+static void sv_options_show(struct msconfig_app *a)
+{
+    struct du_ui *u = a->ui; int other = !a->sv_options.system;
+    du_get(u, MC_S_SYSTEM)->value = !other; du_get(u, MC_S_OTHER)->value = other;
+    du_get(u, MC_S_FOLDER)->disabled = du_get(u, MC_S_PATTERN)->disabled = du_get(u, MC_S_SUBFOLDERS)->disabled = !other;
+    du_get(u, MC_S_APPEND)->disabled = !du_get(u, MC_S_LOG)->value;
+    u->dirty = 1;
+}
+static void sv_show(struct msconfig_app *a)
+{
+    free(a->sv_items); free(a->sv_text); a->sv_items = NULL; a->sv_text = NULL;
+    struct du_widget *w = du_get(a->ui, MC_S_LIST);
+    w->count = 0; w->items = NULL;
+    if (a->sv.count && (a->sv_items = calloc(a->sv.count, sizeof(*a->sv_items))) && (a->sv_text = calloc(a->sv.count, sizeof(*a->sv_text)))) {
+        for (unsigned i = 0; i < a->sv.count; i++) {
+            snprintf(a->sv_text[i][0], 200, "%s", a->sv.files[i].path);
+            snprintf(a->sv_text[i][1], 200, "%s", a->sv.files[i].status == SV_MODIFIED ? _("Modified after signing") : _("Not signed"));
+            a->sv_items[i].text[0] = a->sv_text[i][0]; a->sv_items[i].text[1] = a->sv_text[i][1];
+        }
+        w->items = a->sv_items; w->count = a->sv.count;
+    }
+    du_invalidate_widget(a->ui, MC_S_LIST);
+}
+static void sv_start(struct msconfig_app *a)
+{
+    struct du_ui *u = a->ui;
+    snprintf(a->sv_options.folder, sizeof(a->sv_options.folder), "%s", du_get(u, MC_S_FOLDER)->text);
+    snprintf(a->sv_options.pattern, sizeof(a->sv_options.pattern), "%s", du_get(u, MC_S_PATTERN)->text);
+    a->sv_options.subfolders = du_get(u, MC_S_SUBFOLDERS)->value;
+    sv_free(&a->sv);
+    int e = sv_scan(mc_root(a), &a->sv_options, &a->sv);
+    if (!e && du_get(u, MC_S_LOG)->value) e = sv_log(mc_root(a), NULL, &a->sv_options, &a->sv, du_get(u, MC_S_APPEND)->value, (int64_t)time(NULL));
+    sv_show(a);
+    if (e == -EINVAL) snprintf(a->message, sizeof(a->message), _("Type a folder that starts with / to look for other files."));
+    else if (e) snprintf(a->message, sizeof(a->message), _("Signature Verification could not complete: %s."), ciuki_strerror(-e));
+    else if (a->sv.catalog < 0) snprintf(a->message, sizeof(a->message), _("%u files scanned. The system catalogue does not match the signed update: no file is trusted."), a->sv.scanned);
+    else snprintf(a->message, sizeof(a->message), _("%u files scanned: %u signed, %u not signed."), a->sv.scanned, a->sv.signed_files, a->sv.unsigned_files);
+    status(a, a->message);
+}
+static void vcm_show(struct msconfig_app *a)
+{
+    free(a->vcm); free(a->vcm_items); free(a->vcm_text); a->vcm = NULL; a->vcm_items = NULL; a->vcm_text = NULL; a->vcm_count = 0;
+    struct du_widget *w = du_get(a->ui, MC_V_LIST);
+    w->count = 0; w->items = NULL;
+    if (vcm_list(mc_root(a), &a->vcm, &a->vcm_count)) a->vcm_count = 0;
+    if (a->vcm_count && (a->vcm_items = calloc(a->vcm_count, sizeof(*a->vcm_items))) && (a->vcm_text = calloc(a->vcm_count, sizeof(*a->vcm_text)))) {
+        for (unsigned i = 0; i < a->vcm_count; i++) {
+            const struct vcm_entry *v = &a->vcm[i];
+            time_t t = (time_t)v->date; struct tm tm;
+            snprintf(a->vcm_text[i][0], 200, "%s", v->target);
+            snprintf(a->vcm_text[i][1], 200, "%s", v->backed_version);
+            snprintf(a->vcm_text[i][2], 200, "%s", v->current_version);
+            if (localtime_r(&t, &tm)) strftime(a->vcm_text[i][3], 200, "%Y-%m-%d", &tm); else snprintf(a->vcm_text[i][3], 200, "?");
+            for (unsigned k = 0; k < 4; k++) a->vcm_items[i].text[k] = a->vcm_text[i][k];
+        }
+        w->items = a->vcm_items; w->count = a->vcm_count;
+    }
+    du_get(a->ui, MC_V_RESTORE)->disabled = !a->vcm_count;
+    du_invalidate_widget(a->ui, MC_V_LIST);
+}
+static void vcm_restore_selected(struct msconfig_app *a)
+{
+    unsigned i = du_get(a->ui, MC_V_LIST)->active;
+    if (i >= a->vcm_count) return;
+    char name[200]; snprintf(name, sizeof(name), "%s", a->vcm[i].target);
+    int e = vcm_restore(mc_root(a), i);
+    if (e == -EACCES || e == -EPERM) snprintf(a->message, sizeof(a->message), _("Only administrators can restore system files."));
+    else if (e) snprintf(a->message, sizeof(a->message), _("The file could not be restored: %s."), ciuki_strerror(-e));
+    else snprintf(a->message, sizeof(a->message), _("%s was restored; the version it replaced is kept in C:\\WINDOWS\\VCM."), name);
+    vcm_show(a);
+    status(a, a->message);
+}
+void msconfig_free(struct msconfig_app *a)
+{
+    sfc_free(&a->sfc); free(a->sfc_items); free(a->sfc_text);
+    sv_free(&a->sv); free(a->sv_items); free(a->sv_text);
+    free(a->vcm); free(a->vcm_items); free(a->vcm_text);
+    a->sfc_items = NULL; a->sfc_text = NULL; a->sv_items = NULL; a->sv_text = NULL; a->vcm = NULL; a->vcm_items = NULL; a->vcm_text = NULL;
+}
 static void page(struct msconfig_app *a, int p)
 {
     if (p < 0 || p >= MC_PAGES) p = 0;
@@ -131,6 +219,8 @@ static void page(struct msconfig_app *a, int p)
     for (int k = 0; k < MC_PAGES; k++)
         for (unsigned i = 0; page_widgets[k][i]; i++) du_get(a->ui, page_widgets[k][i])->hidden = k != p;
     du_get(a->ui, MC_TABS)->active = (unsigned)p;
+    if (p == 4) sv_options_show(a);
+    if (p == 5) vcm_show(a);
     a->ui->dirty = 1;
 }
 
@@ -175,10 +265,32 @@ void msconfig_attach(struct msconfig_app *a, struct du_ui *u)
     add(u, DU_BUTTON, MC_T_SFC_SCAN, 20, 322, 96, 23, C_("dialog:msconfig-tools", "Scan &Files"));
     add(u, DU_BUTTON, MC_T_SFC_UPDATE, 258, 322, 96, 23, C_("dialog:msconfig-tools", "&Update"))->disabled = 1;
     add(u, DU_BUTTON, MC_T_SFC_RESTORE, 364, 322, 96, 23, C_("dialog:msconfig-tools", "&Restore..."))->disabled = 1;
+    /* Signature Verification (Sigverif.exe and its Advanced dialog) */
+    add(u, DU_LABEL, MC_S_LABEL, 16, 48, MC_W - 32, 16, _("Signature Verification checks that files are listed in the signed CiukiOS system catalogue"));
+    add(u, DU_LABEL, MC_S_LABEL2, 16, 64, MC_W - 32, 16, _("and were not changed after signing."));
+    w = add(u, DU_RADIO, MC_S_SYSTEM, 20, 84, 560, 18, _("Notify me if any &system files are not signed")); w->total = 5; w->value = 1;
+    w = add(u, DU_RADIO, MC_S_OTHER, 20, 106, 560, 18, _("Look for &other files that are not digitally signed")); w->total = 5;
+    add(u, DU_LABEL, MC_S_FOLDER_LABEL, 40, 132, 90, 16, _("Look in &folder:"));
+    add(u, DU_EDIT, MC_S_FOLDER, 136, 128, 240, 22, "/Documents");
+    add(u, DU_LABEL, MC_S_PATTERN_LABEL, 386, 132, 70, 16, _("File &type:"));
+    add(u, DU_EDIT, MC_S_PATTERN, 460, 128, 120, 22, "*.*");
+    add(u, DU_CHECKBOX, MC_S_SUBFOLDERS, 40, 154, 300, 18, _("&Include subfolders"));
+    w = add(u, DU_CHECKBOX, MC_S_LOG, 20, 178, 330, 18, _("Save the results to a &log file (SIGVERIF.TXT)")); w->value = 1;
+    add(u, DU_CHECKBOX, MC_S_APPEND, 360, 178, 220, 18, _("&Append to the existing log"));
+    add(u, DU_BUTTON, MC_S_START, MC_W - 104, 202, 84, 23, _("&Start"));
+    w = add(u, DU_LISTVIEW, MC_S_LIST, 16, 230, MC_W - 32, 122, _("Click Start to check the signatures."));
+    w->view = DU_DETAILS; w->column_count = 2; memcpy(w->columns, sv_columns, sizeof(sv_columns)); for (unsigned i = 0; i < 2; i++) w->columns[i].title = _(sv_columns[i].title);
+    a->sv_options.system = 1;
+    /* Version Conflict Manager (Vcmui.exe) */
+    add(u, DU_LABEL, MC_V_LABEL, 16, 52, MC_W - 32, 16, _("When a program installs an older version of a file over a newer one, the newer file is kept"));
+    add(u, DU_LABEL, MC_V_LABEL2, 16, 70, MC_W - 32, 16, _("in C:\\WINDOWS\\VCM. Select it and click Restore Selected File to use it again."));
+    w = add(u, DU_LISTVIEW, MC_V_LIST, 16, 98, MC_W - 32, 220, _("No version conflict has been recorded."));
+    w->view = DU_DETAILS; w->column_count = 4; memcpy(w->columns, vcm_columns, sizeof(vcm_columns)); for (unsigned i = 0; i < 4; i++) w->columns[i].title = _(vcm_columns[i].title);
+    add(u, DU_BUTTON, MC_V_RESTORE, MC_W - 176, 326, 160, 23, _("&Restore Selected File"))->disabled = 1;
     /* Sheet buttons */
-    add(u, DU_BUTTON, MC_OK, 230, 366, 78, 23, "OK")->def = 1;
-    add(u, DU_BUTTON, MC_CANCEL, 314, 366, 78, 23, _("Cancel"));
-    add(u, DU_BUTTON, MC_APPLY, 398, 366, 78, 23, C_("dialog:msconfig-buttons", "&Apply"));
+    add(u, DU_BUTTON, MC_OK, MC_W - 250, 366, 78, 23, "OK")->def = 1;
+    add(u, DU_BUTTON, MC_CANCEL, MC_W - 166, 366, 78, 23, _("Cancel"));
+    add(u, DU_BUTTON, MC_APPLY, MC_W - 82, 366, 78, 23, C_("dialog:msconfig-buttons", "&Apply"));
     add(u, DU_STATUS, MC_STATUS, 0, MC_H - 20, MC_W, 20, "");
     asd_refresh(a);
     char cfg[BOOTCFG_MAX + 1]; size_t n = 0;
@@ -269,7 +381,10 @@ void msconfig_event(struct du_ui *u, const struct du_event *e, void *user)
         if (e->id == MC_TABS) page(a, e->index);
         else if (e->id == MC_T_SFC_LIST && e->index>=0) sfc_selection(a,(unsigned)e->index);
         break;
-    case DU_EV_CHANGE: changed(a, e->id, e->index); break;
+    case DU_EV_CHANGE:
+        if (e->id == MC_S_SYSTEM || e->id == MC_S_OTHER) { if (e->index) { a->sv_options.system = e->id == MC_S_SYSTEM; sv_options_show(a); } break; }
+        if (e->id == MC_S_LOG) { sv_options_show(a); break; }
+        changed(a, e->id, e->index); break;
     case DU_EV_ACTIVATE:
         if (e->id == MC_OK) {
             if (!a->dirty) { if (a->quit) a->quit(a->host); }
@@ -277,6 +392,8 @@ void msconfig_event(struct du_ui *u, const struct du_event *e, void *user)
         }
         else if (e->id == MC_CANCEL || e->id == MC_M_EXIT) { if (a->quit) a->quit(a->host); }
         else if (e->id == MC_APPLY) { if (a->dirty) apply(a); }
+        else if (e->id == MC_S_START) sv_start(a);
+        else if (e->id == MC_V_RESTORE) vcm_restore_selected(a);
         else if (e->id == MC_D_ENABLE) {
             unsigned c = du_get(u, MC_D_LIST)->active;
             if (c < MC_CLASSES && a->have_status && ((a->status.skipped >> c) & 1)) {
