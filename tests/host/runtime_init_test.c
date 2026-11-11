@@ -243,6 +243,10 @@ struct storage_volume *storage_volume(struct storage *s, unsigned drive)
 int storage_enable_write(struct storage *s, unsigned drive)
 { write_enables++; s->volumes[drive].fat.readonly = false; return 0; }
 uint32_t rec_premature_records(void) { return 0; }
+/* img35: storage_init settles a large system volume's census before the boot
+ * services; this harness mounts no FAT, so the settle is a recorded no-op. */
+static void storage_system_volume_settle(struct storage *s, struct storage_volume *v)
+{ (void)s; (void)v; }
 /* fx-diskmgmt2 moved the boot log and pagefile starts behind one storage
  * service entry; this harness covers storage_init's ordering, not them. */
 void storage_boot_services_start(struct storage *s, bool disk_log, bool paging)
