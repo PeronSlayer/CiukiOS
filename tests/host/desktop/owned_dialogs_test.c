@@ -794,6 +794,93 @@ static void test_in_window_stack(void)
     puts("PASS in-window stack: parent drawn below its child and restored with its state, replacement unchanged, menus clamped in the window");
 }
 
+/* fx-bc-ax8: a persistent tool window, the floating control bar of an MFC
+ * frame (CMiniDockFrameWnd, WS_EX_TOOLWINDOW owned by the frame): its own
+ * controls and input, a combo list owned by it, a saved place after a move,
+ * a caption double-click that never maximises it, and Close as a request. */
+static struct du_ui tool_ui; static struct du_event tool_events[32]; static unsigned tool_event_count;
+static void tool_spy(struct du_ui *u, const struct du_event *e, void *user)
+{ (void)u; (void)user; if (tool_event_count < 32) tool_events[tool_event_count++] = *e; }
+static const struct du_event *tool_event(enum du_event_type type, int id)
+{
+    for (unsigned k = tool_event_count; k > 0; k--) if (tool_events[k - 1].type == type && tool_events[k - 1].id == id) return &tool_events[k - 1];
+    return NULL;
+}
+static const struct du_event *main_event(enum du_event_type type, int id, unsigned since)
+{
+    for (unsigned k = event_count; k > since; k--) if (events[k - 1].type == type && events[k - 1].id == id) return &events[k - 1];
+    return NULL;
+}
+static void test_tool_window(const char *dir)
+{
+    static const struct du_item fonts[] = {{.text = {"Arial"}}, {.text = {"Courier New"}}, {.text = {"Times New Roman"}}};
+    struct desk_client *owner = &d->clients[anchor];
+    desk_move(d, anchor, 120, DESK_BAR + 40); pump();
+    du_init(&tool_ui, NULL, 0, 0); tool_ui.event = tool_spy; tool_event_count = 0;
+    assert(du_add(&tool_ui, DU_TOOLBUTTON, 41, (struct du_rect){4, 3, 24, 22}, "B"));
+    struct du_widget *combo = du_add(&tool_ui, DU_COMBO, 42, (struct du_rect){32, 3, 140, 22}, "");
+    assert(combo); du_combo_set(combo, fonts, 3, 0);
+    unsigned before = event_count;
+    assert(!du_tool_open(&win, 0, &tool_ui, 180, 28, 40, 300, "Format Bar", 7001));
+    pump();
+    assert(du_tool_state(&win, 0) == 2);
+    int i = owned(win.owned_tools[0].n); assert(i >= 0);
+    struct desk_client *t = &d->clients[i];
+    struct desk_box oc = desk_content(owner), tc = desk_content(t);
+    assert((t->v3_style & 3) == DESK_V3_TOOL && t->owner_id == owner->window_id && !desk_task_visible(t));
+    assert(t->frame.x == oc.x + 40 && t->frame.y == oc.y + 300 && tc.w == 180 && tc.h == 28);
+    assert(desk_close_box(t).w > 0 && !desk_min_box(t).w && t->order > owner->order);
+    /* Its own controls: a button press reaches the tool's handler, not the main window's. */
+    click(tc.x + 16, tc.y + 14);
+    assert(tool_event(DU_EV_ACTIVATE, 41) && !main_event(DU_EV_ACTIVATE, 41, before) && d->focus == i);
+    /* The combo list is a pop-up window owned by the tool window, outside it. */
+    click(tc.x + 32 + 140 - 8, tc.y + 14);
+    int p = popup_slot(0); assert(p >= 0 && popup_count() == 1);
+    assert(d->clients[p].owner_id == t->window_id && d->clients[p].frame.y >= tc.y + 22 && d->clients[p].frame.y + d->clients[p].frame.h > t->frame.y + t->frame.h && d->focus == i);
+    capture(dir, "tool-window-list");
+    key(DU_KEY_DOWN); key(DU_KEY_ENTER);
+    const struct du_event *e = tool_event(DU_EV_SELECT, 42);
+    assert(e && e->index == 1 && popup_count() == 0);
+    /* Moving it by its caption: the program learns the new place. */
+    int cx = t->frame.x + t->frame.w / 2 - 20, cy = t->frame.y + 6;
+    point(cx, cy);
+    struct ciuki_input_event press = {.type = CIUKI_INPUT_BUTTON, .code = CIUKI_BUTTON_LEFT, .value = 1, .monotonic_ns = now};
+    desk_input(d, &press); pump();
+    point(cx + 100, cy + 50);
+    press.value = 0; press.monotonic_ns = now; desk_input(d, &press); pump();
+    int x = 0, y = 0;
+    assert(main_event(DU_EV_CHANGE, 7001, before) && !du_tool_place(&win, 0, &x, &y));
+    tc = desk_content(t);
+    assert(x == 140 && y == 350 && t->frame.x == oc.x + 140 && t->frame.y == oc.y + 350);
+    capture(dir, "tool-window-moved");
+    /* A caption double-click is the program's (MFC docks the bar); a tool window is never maximised. */
+    struct desk_box frame = t->frame;
+    unsigned mark = event_count;
+    click(t->frame.x + t->frame.w / 2 - 20, t->frame.y + 6); click(t->frame.x + t->frame.w / 2 - 20, t->frame.y + 6);
+    e = main_event(DU_EV_ACTIVATE, 7001, mark);
+    assert(e && e->index == 2 && !t->zoomed && t->frame.w == frame.w && t->frame.h == frame.h);
+    /* Close asks the program; the window stays until it closes it. */
+    struct desk_box close = desk_close_box(t);
+    mark = event_count;
+    click(close.x + close.w / 2, close.y + close.h / 2);
+    e = main_event(DU_EV_ACTIVATE, 7001, mark);
+    assert(e && e->index == 0 && owned(win.owned_tools[0].n) == i);
+    unsigned n = win.owned_tools[0].n;
+    du_tool_close(&win, 0); pump();
+    assert(owned(n) < 0 && du_tool_state(&win, 0) == 0 && !win.owned_tools[0].tool);
+    /* The protocol: a tool window is never modal or a pop-up. */
+    struct ciuki_message m; struct desk_packet q;
+    desk_message(&m, DESK_OWNED_WINDOW, 12); m.data[0] = DESK_SHELL_VERSION; m.data[2] = DESK_RESIZE_MINOR; m.data[3] = 7;
+    desk_put32(m.data + 4, 0); desk_put32(m.data + 8, DESK_V3_TOOL); assert(desk_parse(&m, 1, NULL, &q) && q.style == DESK_V3_TOOL);
+    desk_put32(m.data + 8, DESK_V3_TOOL | DESK_V3_MODAL); assert(!desk_parse(&m, 1, NULL, &q));
+    desk_put32(m.data + 8, DESK_V3_TOOL | DESK_V3_POPUP); assert(!desk_parse(&m, 1, NULL, &q));
+    desk_put32(m.data + 8, DESK_V3_TOOL | DESK_OWNED_NOACTIVATE); assert(!desk_parse(&m, 1, NULL, &q));
+    desk_message(&m, DESK_OWNED_CAPTION, 4); m.data[0] = DESK_SHELL_VERSION; m.data[2] = DESK_RESIZE_MINOR; m.data[3] = 7;
+    assert(desk_parse(&m, 0, NULL, &q) && q.opcode == DESK_OWNED_CAPTION && !desk_parse(&m, 1, NULL, &q));
+    m.data[3] = 0; assert(!desk_parse(&m, 0, NULL, &q));
+    puts("PASS tool window: own controls, owned combo list, saved place, caption double-click, Close request");
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2 || argc == 3);
@@ -835,6 +922,7 @@ int main(int argc, char **argv)
     test_tooltips(dir);
     test_in_window_stack();
     test_protocol_forms();
+    test_tool_window(dir);
     test_nested_and_owner_close();
     cp_detach(&app);
     win.channel = -1;   /* the desktop side already went */

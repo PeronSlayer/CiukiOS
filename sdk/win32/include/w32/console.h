@@ -67,4 +67,14 @@ typedef struct {
 #define CTRL_C_EVENT 0u
 #define CTRL_BREAK_EVENT 1u
 #define CTRL_CLOSE_EVENT 2u
+/* fx-bc-ax8: a PE started by a native program that mapped its descriptors
+ * 0-2 (environment CIUKI_STD_HANDLES=<mask>, bit n = descriptor n) gets these
+ * private standard handles; kernel32 reads and writes the descriptors with
+ * the native calls. Personality-private values, never kernel object handles. */
+#define W32_NATIVE_STD_BASE 0x7fffefe0u
+#define W32_NATIVE_STD_HANDLE(fd) (W32_NATIVE_STD_BASE + 4u * (uint32_t)(fd))
+/* Round 2: any native descriptor below 128 (CIUKI_OPEN_MAX), so anonymous
+ * pipes (CreatePipe over the kernel byte pipes) use the same handle space. */
+#define W32_NATIVE_FD_MAX 128u
+#define W32_NATIVE_STD_ENV "CIUKI_STD_HANDLES="
 #endif

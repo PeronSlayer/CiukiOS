@@ -123,17 +123,29 @@ static int object(struct ciuki_w32_object_args *a) {
 }
 extern int k32_console_handle(HANDLE) __attribute__((weak));
 extern BOOL k32_console_close(HANDLE) __attribute__((weak));
+extern int k32_native_std(HANDLE) __attribute__((weak));
+extern BOOL k32_native_close(HANDLE) __attribute__((weak));
 BOOL W32API CloseHandle(HANDLE h) {
+  if(k32_native_std && k32_native_std(h)>=0)return k32_native_close(h);
   if(k32_console_handle && k32_console_handle(h))return k32_console_close(h);
   struct ciuki_w32_object_args a = {.action = W32_OBJ_CLOSE,
                                     .handle = K32_PTR(h)};
   return object(&a);
 }
+extern int k32_native_inheritable(HANDLE) __attribute__((weak));
+extern BOOL k32_native_set_inherit(HANDLE, BOOL) __attribute__((weak));
+extern BOOL k32_native_duplicate(HANDLE, HANDLE *, BOOL, DWORD) __attribute__((weak));
+static int current_process(HANDLE p) { return (uintptr_t)p == (uintptr_t)-1; }   /* GetCurrentProcess() */
 BOOL W32API DuplicateHandle(HANDLE src, HANDLE h, HANDLE dst, HANDLE *out,
                             DWORD access, BOOL inherit, DWORD options) {
   if (!out && !(options & 1)) {
     SetLastError(87);
     return 0;
+  }
+  if (k32_native_std && k32_native_std(h) >= 0) {
+    /* A native descriptor belongs to this process only. */
+    if (!current_process(src) || !current_process(dst)) { SetLastError(50); return 0; }
+    return k32_native_duplicate(h, out, inherit, options);
   }
   struct ciuki_w32_object_args a = {.action = W32_OBJ_DUPLICATE,
                                     .handle = K32_PTR(h),
@@ -235,6 +247,12 @@ BOOL W32API GetHandleInformation(HANDLE h, DWORD *out) {
     SetLastError(87);
     return 0;
   }
+  if (k32_native_std && k32_native_std(h) >= 0) {
+    int r = k32_native_inheritable(h);
+    if (r < 0) { SetLastError(6); return 0; }
+    *out = (DWORD)r;   /* HANDLE_FLAG_INHERIT */
+    return 1;
+  }
   struct ciuki_w32_object_args a = {.action = W32_OBJ_QUERY,
                                     .handle = K32_PTR(h)};
   if (!object(&a))
@@ -251,6 +269,8 @@ BOOL W32API SetHandleInformation(HANDLE h, DWORD mask, DWORD flags) {
     DWORD out;
     return GetHandleInformation(h, &out);
   }
+  if (k32_native_std && k32_native_std(h) >= 0)
+    return k32_native_set_inherit(h, flags & 1);
   struct ciuki_w32_object_args a = {
       .action = W32_OBJ_SET_INHERIT, .handle = K32_PTR(h), .value = flags & 1};
   return object(&a);

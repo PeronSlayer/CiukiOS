@@ -5,6 +5,114 @@ extern BOOL W32API WriteConsoleA(HANDLE,const void *,DWORD,DWORD *,void *) __att
 extern BOOL W32API GetConsoleMode(HANDLE,DWORD *) __attribute__((weak));
 extern int k32_console_handle(HANDLE) __attribute__((weak));
 extern int k32_from_utf8(const char *, char *, DWORD);
+/* fx-bc-ax8 (AX-17): native standard streams (w32/console.h). Windows
+ * semantics on top of the native descriptor: ReadFile at the end of a pipe
+ * fails with ERROR_BROKEN_PIPE, WriteFile to a pipe without a reader fails
+ * with ERROR_NO_DATA, a file at its end reads 0 bytes successfully. */
+/* ebx, ecx, edx of the native call: a descriptor or a pointer first. */
+#ifdef W32_HOST_MODEL
+extern int32_t k32_native_host_gate(uint32_t, uintptr_t, uintptr_t, uint32_t) __attribute__((weak));
+#endif
+static int32_t native_gate(uint32_t op, uintptr_t ebx, uintptr_t ecx, uint32_t edx) {
+#ifdef W32_HOST_MODEL
+  return k32_native_host_gate ? k32_native_host_gate(op, ebx, ecx, edx) : -38;
+#else
+  int32_t result;
+  __asm__ volatile("pushl %%ebp; xorl %%ebp,%%ebp; int $0x80; popl %%ebp"
+                   : "=a"(result)
+                   : "a"(op), "b"(ebx), "c"(ecx), "d"(edx), "S"(0), "D"(0)
+                   : "memory", "cc");
+  return result;
+#endif
+}
+static DWORD native_error(int32_t e) {
+  return e == -32 ? 232 : e == -9 ? 6 : e == -14 ? 998 : e == -22 ? 87 : e == -28 ? 112 : e == -5 ? 1117 : 31;
+}
+int k32_native_std(HANDLE h) {
+  uint32_t v = (uint32_t)(uintptr_t)h;
+  return v >= W32_NATIVE_STD_BASE && v < W32_NATIVE_STD_HANDLE(W32_NATIVE_FD_MAX) && !(v & 3) ? (int)((v - W32_NATIVE_STD_BASE) / 4) : -1;
+}
+static HANDLE native_handle(int32_t fd) { return (HANDLE)(uintptr_t)W32_NATIVE_STD_HANDLE(fd); }
+/* HANDLE_FLAG_INHERIT is the descriptor's FD_CLOEXEC, inverted. */
+static BOOL native_inherit(int fd, BOOL inherit) {
+  int32_t r = native_gate(CIUKI_SYS_FCNTL, (uint32_t)fd, F_SETFD, inherit ? 0 : FD_CLOEXEC);
+  if (r) { SetLastError(native_error(r)); return 0; }
+  return 1;
+}
+int k32_native_inheritable(HANDLE h) {
+  int fd = k32_native_std(h);
+  int32_t r = fd < 0 ? -9 : native_gate(CIUKI_SYS_FCNTL, (uint32_t)fd, F_GETFD, 0);
+  return r < 0 ? r : !(r & FD_CLOEXEC);
+}
+BOOL k32_native_set_inherit(HANDLE h, BOOL inherit) {
+  int fd = k32_native_std(h);
+  if (fd < 0) { SetLastError(6); return 0; }
+  return native_inherit(fd, inherit);
+}
+/* DuplicateHandle within this process: a new descriptor of the same pipe or
+ * file (dup), with its own inheritance; DUPLICATE_CLOSE_SOURCE closes h. */
+BOOL k32_native_duplicate(HANDLE h, HANDLE *out, BOOL inherit, DWORD options) {
+  int fd = k32_native_std(h);
+  int32_t copy = fd < 0 ? -9 : native_gate(CIUKI_SYS_DUP, (uint32_t)fd, 0, 0);
+  if (copy < 0) { SetLastError(native_error(copy)); return 0; }
+  if ((uint32_t)copy >= W32_NATIVE_FD_MAX) { native_gate(CIUKI_SYS_CLOSE, (uint32_t)copy, 0, 0); SetLastError(4); return 0; }
+  if (!native_inherit(copy, inherit)) { native_gate(CIUKI_SYS_CLOSE, (uint32_t)copy, 0, 0); return 0; }
+  if (options & 1) native_gate(CIUKI_SYS_CLOSE, (uint32_t)fd, 0, 0);
+  if (out) *out = native_handle(copy);
+  return 1;
+}
+/* CreatePipe: an anonymous pipe over the kernel byte pipe (one direction,
+ * 4096-byte ring; the size is a hint, as Windows treats it). Handles are
+ * inheritable when the security attributes say so. */
+BOOL W32API CreatePipe(HANDLE *read, HANDLE *write, SECURITY_ATTRIBUTES *sa, DWORD size) {
+  (void)size;
+  if (!read || !write) { SetLastError(87); return 0; }
+  int32_t fds[2] = {-1, -1};
+  int32_t r = native_gate(CIUKI_SYS_CHANNEL_PAIR, (uintptr_t)fds, CIUKI_CHANNEL_PIPE, 0);
+  if (r) { SetLastError(r == -24 ? 4 : native_error(r)); return 0; }
+  BOOL inherit = sa && sa->inherit;
+  if ((uint32_t)fds[0] >= W32_NATIVE_FD_MAX || (uint32_t)fds[1] >= W32_NATIVE_FD_MAX ||
+      !native_inherit(fds[0], inherit) || !native_inherit(fds[1], inherit)) {
+    native_gate(CIUKI_SYS_CLOSE, (uint32_t)fds[0], 0, 0); native_gate(CIUKI_SYS_CLOSE, (uint32_t)fds[1], 0, 0);
+    SetLastError(4); return 0;
+  }
+  *read = native_handle(fds[0]); *write = native_handle(fds[1]);
+  return 1;
+}
+/* 0 failure, else FILE_TYPE_DISK/CHAR/PIPE from the descriptor's mode. */
+static DWORD native_type(int fd) {
+  struct ciuki_stat st;
+  if (native_gate(CIUKI_SYS_FSTAT, (uint32_t)fd, (uintptr_t)&st, 0)) return 0;
+  uint32_t kind = st.st_mode & 0170000u;
+  return kind == 0010000u ? 3 : kind == 0020000u ? 2 : 1;
+}
+static BOOL native_io(int fd, void *data, DWORD n, DWORD *done, OVERLAPPED *ov, int write) {
+  if (done) *done = 0;
+  if (ov || !done || (!data && n)) { SetLastError(87); return 0; }
+  if (!n) return 1;
+  DWORD total = 0;
+  for (;;) {
+    int32_t r = native_gate(write ? CIUKI_SYS_WRITE : CIUKI_SYS_READ, (uint32_t)fd,
+                           (uintptr_t)((uint8_t *)data + total), n - total);
+    if (r == -4) continue;                                       /* EINTR */
+    if (r < 0) { if (total) break; SetLastError(native_error(r)); return 0; }
+    if (!r) {
+      if (write && !total) { SetLastError(1117); return 0; }
+      if (!write && native_type(fd) == 3) { SetLastError(109); return 0; }   /* ERROR_BROKEN_PIPE */
+      break;
+    }
+    total += (DWORD)r;
+    if (!write || total == n) break;                             /* a read returns what is available */
+  }
+  *done = total;
+  return 1;
+}
+BOOL k32_native_close(HANDLE h) {
+  int fd = k32_native_std(h);
+  int32_t r = fd < 0 ? -9 : native_gate(CIUKI_SYS_CLOSE, (uint32_t)fd, 0, 0);
+  if (r) { SetLastError(native_error(r)); return 0; }
+  return 1;
+}
 int k32_file(struct ciuki_w32_file_args *a) {
   a->header = K32_HEADER(W32_FILE, *a);
   if (!k32_status(w32_ciuki_call(a, sizeof(*a))))
@@ -66,11 +174,13 @@ static BOOL io(HANDLE h, void *data, DWORD n, DWORD *done, OVERLAPPED *ov,
   return ok;
 }
 BOOL W32API ReadFile(HANDLE h, void *p, DWORD n, DWORD *done, OVERLAPPED *ov) {
+  if(k32_native_std(h)>=0)return native_io(k32_native_std(h),p,n,done,ov,0);
   if(k32_console_handle && k32_console_handle(h)){if(ov){SetLastError(87);return 0;}return ReadConsoleA(h,p,n,done,0);}
   return io(h, p, n, done, ov, W32_F_READ);
 }
 BOOL W32API WriteFile(HANDLE h, const void *p, DWORD n, DWORD *done,
                       OVERLAPPED *ov) {
+  if(k32_native_std(h)>=0)return native_io(k32_native_std(h),(void *)p,n,done,ov,1);
   if(k32_console_handle && k32_console_handle(h)){if(ov){SetLastError(87);return 0;}return WriteConsoleA(h,p,n,done,0);}
   return io(h, (void *)p, n, done, ov, W32_F_WRITE);
 }
@@ -113,7 +223,10 @@ static BOOL handle_call(HANDLE h, DWORD op) {
   return k32_file(&a);
 }
 BOOL W32API SetEndOfFile(HANDLE h) { return handle_call(h, W32_F_TRUNCATE); }
-BOOL W32API FlushFileBuffers(HANDLE h) { return handle_call(h, W32_F_FLUSH); }
+BOOL W32API FlushFileBuffers(HANDLE h) {
+  if(k32_native_std(h)>=0){if(native_type(k32_native_std(h)))return 1;SetLastError(6);return 0;}   /* pipes and devices hold no cache */
+  return handle_call(h, W32_F_FLUSH);
+}
 static BOOL range_lock(HANDLE h, DWORD flags, DWORD low, DWORD high,
                        DWORD bytes, DWORD upper, DWORD action) {
   struct ciuki_w32_file_args a = {.action=action,.handle=K32_PTR(h),
@@ -172,6 +285,7 @@ DWORD W32API GetFileSize(HANDLE h, DWORD *high) {
   return f.size_low;
 }
 DWORD W32API GetFileType(HANDLE h) {
+  if(k32_native_std(h)>=0){DWORD t=native_type(k32_native_std(h));if(!t)SetLastError(6);return t;}
   if(k32_console_handle && k32_console_handle(h)){DWORD mode;return GetConsoleMode(h,&mode)?2:0;}
   struct ciuki_w32_file_info f;
   return stat_file(h, 0, &f) ? 1 : 0;

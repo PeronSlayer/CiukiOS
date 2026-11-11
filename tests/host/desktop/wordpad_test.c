@@ -118,6 +118,25 @@ static time_t host_now(void *p) { (void)p; return clock_seconds; }
 static void host_quit(void *p) { (void)p; quit_count++; }
 static void host_declined(void *p) { (void)p; declined_count++; }
 
+/* fx-bc-ax8: a fake tool window host for the floating bars (the real one, libdeskui du_tool_*, runs end to end against the
+ * production desktop in owned_dialogs_test.c). */
+static struct { int open, opens, closes, x, y, w, h; struct du_ui *tool; char title[48]; } fhost[2];
+static int fhost_fail;
+static uint32_t float_pixels[2][720 * 40];
+static int fh_open(void *c, unsigned band, struct du_ui *tool, int w, int h, int x, int y, const char *title)
+{
+    (void)c; assert(band < 2 && w > 0 && w <= 720 && h > 0 && h <= 40 && tool && !fhost[band].open);
+    if (fhost_fail) return -ENOMEM;
+    fhost[band].open = 1; fhost[band].opens++; fhost[band].x = x; fhost[band].y = y; fhost[band].w = w; fhost[band].h = h; fhost[band].tool = tool;
+    snprintf(fhost[band].title, sizeof(fhost[band].title), "%s", title);
+    memset(float_pixels[band], 0, sizeof(float_pixels[band]));
+    tool->canvas = (struct du_canvas){float_pixels[band], w, h, {0, 0, w, h}}; tool->dirty = 1;
+    return 0;
+}
+static void fh_close(void *c, unsigned band) { (void)c; assert(fhost[band].open); fhost[band].open = 0; fhost[band].closes++; fhost[band].tool = NULL; }
+static int fh_place(void *c, unsigned band, int *x, int *y) { (void)c; if (!fhost[band].open) return -ENOENT; *x = fhost[band].x; *y = fhost[band].y; return 0; }
+static const struct wp_float_host fake_floats = {fh_open, fh_close, fh_place, NULL};
+static const struct wp_float_host *test_floats;
 static void reset(void)
 {
     if (app.ui) wp_detach(&app);
@@ -127,6 +146,7 @@ static void reset(void)
     app.fs = &fake_fs; app.draw = &fake_draw; app.now = host_now; app.quit = host_quit; app.declined = host_declined; app.a4 = 1;
     app.images = &fake_images; app.print = host_print; printed = 0; help_seen[0] = 0;
     ui.help_open = fake_help; du_help_topic(&ui, "wordpad");
+    test_floats = NULL; memset(fhost, 0, sizeof(fhost)); fhost_fail = 0;
     assert(!wp_attach(&app, &ui));
 }
 /* A new session on the same file system: the settings are read again. */
@@ -135,6 +155,7 @@ static void reattach(void)
     wp_detach(&app); memset(&app, 0, sizeof(app)); memset(canvas, 0, sizeof(canvas));
     du_init(&ui, canvas, NW, NH);
     app.fs = &fake_fs; app.draw = &fake_draw; app.now = host_now; app.quit = host_quit; app.declined = host_declined; app.a4 = 1; app.images = &fake_images;
+    app.floats = test_floats;
     assert(!wp_attach(&app, &ui));
 }
 static void ev(int type, int code, int value, int value2)
@@ -784,17 +805,132 @@ static void test_toolbar_docking(void)
     assert(app.band_edge[0]==1&&W(W_TOOLBAR)->box.y==NH-20-30&&app.doc_box.y==69);
     grip=W(W_TBGRIP)->box;drag(grip.x+2,grip.y+2,2,150);
     assert(app.band_edge[0]==2&&app.doc_box.x==30&&app.doc_box.w==NW-30-16);
+    /* fx-bc-ax8: WordPad's format bar docks only at the top or the bottom (mainfrm.cpp CBRS_ALIGN_TOP|CBRS_ALIGN_BOTTOM):
+     * without tool windows a drop on the right edge leaves it where it was. */
     grip=W(W_FBGRIP)->box;drag(grip.x+2,grip.y+2,NW-2,150);
-    assert(app.band_edge[1]==3&&app.doc_box.w==NW-30-156-16);
+    assert(app.band_edge[1]==0&&app.doc_box.w==NW-30-16);
+    grip=W(W_FBGRIP)->box;drag(grip.x+2,grip.y+2,200,NH-24);
+    assert(app.band_edge[1]==1&&app.doc_box.w==NW-30-16);
     assert(app.nundo==levels&&has_text("Document survives moving both bars."));screen("docked-bars");
-    reattach();assert(app.band_edge[0]==2&&app.band_edge[1]==3&&app.doc_box.x==30);
+    reattach();assert(app.band_edge[0]==2&&app.band_edge[1]==1&&app.doc_box.x==30);
     cmd(M_TOOLBAR);assert(app.doc_box.x==0&&W(W_TBGRIP)->hidden);
     cmd(M_TOOLBAR);assert(app.doc_box.x==30&&!W(W_TBGRIP)->hidden);
     cmd(M_PREVIEW);assert(W(W_TBGRIP)->hidden&&W(W_FBGRIP)->hidden&&app.doc_box.x==0);cmd(M_PV_CLOSE);
     grip=W(W_TBGRIP)->box;drag(grip.x+2,grip.y+2,200,22);
     assert(app.band_edge[0]==0&&app.doc_box.x==0);
     struct du_event e={.type=DU_EV_POINTER,.id=W_FBGRIP,.index=DU_POINTER_DOWN,.key=1};wp_event(&ui,&e,&app);
-    e.index=DU_POINTER_CANCEL;wp_event(&ui,&e,&app);assert(app.band_edge[1]==3&&!app.band_drag);
+    e.index=DU_POINTER_CANCEL;wp_event(&ui,&e,&app);assert(app.band_edge[1]==1&&!app.band_drag);
+}
+/* Input to a floating bar's own widget tree (its tool window). */
+static void tool_ev(struct du_ui *t, int type, int code, int value, int value2)
+{
+    struct ciuki_input_event e = {.type = (uint32_t)type, .code = code, .value = value, .value2 = value2, .monotonic_ns = mono_ns};
+    du_input(t, &e); if (t->dirty) du_render(t);
+}
+static void tool_click(struct du_ui *t, int id)
+{
+    struct du_rect r = du_get(t, id)->box;
+    tool_ev(t, CIUKI_INPUT_MOTION, 0, r.x + r.w / 2, r.y + r.h / 2);
+    tool_ev(t, CIUKI_INPUT_BUTTON, 1, 1, 0); tool_ev(t, CIUKI_INPUT_BUTTON, 1, 0, 0); settle();
+}
+/* WordPad's window with its floating bars drawn where their windows are (a plain frame stands for the desktop's small
+ * caption, reviewed in owned_dialogs_test.c's tool-window frames). */
+static void floating_screen(const char *name)
+{
+    settle();
+    static uint32_t composed[NW * NH];
+    memcpy(composed, canvas, sizeof(composed));
+    for (unsigned band = 0; band < 2; band++) {
+        if (!fhost[band].open) continue;
+        struct du_ui *t = fhost[band].tool; t->dirty = 1; du_render(t);
+        int fx = fhost[band].x, fy = fhost[band].y, cap = 16, w = fhost[band].w + 2, h = fhost[band].h + cap + 1;
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            int sx = fx + x, sy = fy + y;
+            if (sx < 0 || sy < 0 || sx >= NW || sy >= NH) continue;
+            uint32_t v = x == 0 || y == 0 || x == w - 1 || y == h - 1 ? 0x404040u : y < cap ? 0x0a246au :
+                         float_pixels[band][(size_t)(y - cap) * (size_t)fhost[band].w + (size_t)(x - 1)];
+            composed[(size_t)sy * NW + (size_t)sx] = v;
+        }
+    }
+    if (!dump_prefix) return;
+    char path[1040]; snprintf(path, sizeof(path), "%s-%s.xrgb", dump_prefix, name);
+    FILE *f = fopen(path, "wb"); assert(f); assert(fwrite(composed, 4, NW * NH, f) == (size_t)NW * NH); fclose(f);
+}
+static void test_floating_bars(void)
+{
+    reset(); test_floats = &fake_floats; app.floats = test_floats;
+    type("Floating bars keep the document.");
+    unsigned levels = app.nundo; int top = app.doc_box.y;
+    /* The format bar dropped on the right edge, where it cannot dock, floats where it was dropped. */
+    struct du_rect bar = W(W_FORMATBAR)->box, grip = W(W_FBGRIP)->box;
+    drag(grip.x + 2, grip.y + 2, NW - 60, 150);
+    assert(app.band_edge[1] == WP_BAND_FLOAT && app.dock_edge[1] == 0 && fhost[1].open && fhost[1].opens == 1 && !strcmp(fhost[1].title, "Format Bar"));
+    int grab = grip.x + 2 - bar.x < fhost[1].w - 8 ? grip.x + 2 - bar.x : fhost[1].w - 8;
+    assert(fhost[1].x == NW - 60 - grab && fhost[1].y == 150 - (grip.y + 2 - bar.y) && fhost[1].h == 28);
+    assert(!widget_visible(W_FORMATBAR) && !widget_visible(W_FONTBTN) && !widget_visible(W_FBGRIP) && app.doc_box.y == top - 28);
+    struct du_ui *t = fhost[1].tool;
+    assert(t == app.float_ui[1] && du_get(t, W_FONTBTN) && du_get(t, W_SIZEBTN) && du_get(t, M_BOLD) && du_get(t, M_BULLET) && !du_get(t, W_DOC) && !du_get(t, M_NEW));
+    assert(du_get(t, W_FONTBTN)->editable && du_get(t, W_FONTBTN)->count == W(W_FONTBTN)->count && !strcmp(du_get(t, W_FONTBTN)->text, W(W_FONTBTN)->text));
+    /* Its controls are WordPad's: a real click on Bold, Enter in the size box, the Color list in its own window. */
+    select_range(0, 8);
+    tool_click(t, M_BOLD); assert(app.cmix.bold == 1 && app.nundo == levels + 1);
+    struct du_widget *size = du_get(t, W_SIZEBTN);
+    du_set_text(size, "18"); du_post(t, DU_EV_COMMIT, W_SIZEBTN, 0); settle();
+    assert(app.cmix.size == 36 && !strcmp(du_get(t, W_SIZEBTN)->text, "18") && t->focus < 0);
+    du_post(t, DU_EV_ACTIVATE, W_COLORBTN, 0); assert(t->popup && !ui.popup);
+    du_post(t, DU_EV_ACTIVATE, P_COLOR + 1, 0); du_menu_close(t); settle();
+    assert(app.cmix.color == 1);
+    select_range(20, 20); assert(app.cmix.bold != 1);
+    /* The toolbar dropped in the middle floats too; its buttons follow WordPad's state (Cut and Copy without a selection). */
+    bar = W(W_TOOLBAR)->box; grip = W(W_TBGRIP)->box;
+    drag(grip.x + 2, grip.y + 2, 300, 200);
+    assert(app.band_edge[0] == WP_BAND_FLOAT && fhost[0].open && !strcmp(fhost[0].title, "Toolbar") && fhost[0].h == 30);
+    grab = grip.x + 2 - bar.x < fhost[0].w - 8 ? grip.x + 2 - bar.x : fhost[0].w - 8;
+    assert(fhost[0].x == 300 - grab && fhost[0].y == 200 - (grip.y + 2 - bar.y) && app.doc_box.y == top - 28 - 30);
+    assert(du_get(fhost[0].tool, M_CUT)->disabled && !du_get(fhost[0].tool, M_PASTE)->disabled);
+    select_range(0, 4); assert(!du_get(fhost[0].tool, M_CUT)->disabled);
+    tool_click(fhost[0].tool, M_CUT); assert(has_text("ting bars keep the document.") && !has_text("Floating"));
+    tool_click(fhost[0].tool, M_UNDO); assert(has_text("Floating bars keep the document."));
+    /* Moved: the place is kept; a new session floats both bars there again. */
+    fhost[1].x = 200; fhost[1].y = 260; du_post(&ui, DU_EV_CHANGE, W_FBFLOAT, 0);
+    assert(app.float_x[1] == 200 && app.float_y[1] == 260 && app.band_edge[1] == WP_BAND_FLOAT);
+    const char *cfg = find(WP_SETTINGS)->data;
+    assert(strstr(cfg, "formatbar_edge=4") && strstr(cfg, "formatbar_x=200\nformatbar_y=260") && strstr(cfg, "formatbar_dock=0") && strstr(cfg, "toolbar_edge=4"));
+    floating_screen("floating-bars");
+    reattach();
+    assert(app.band_edge[0] == WP_BAND_FLOAT && app.band_edge[1] == WP_BAND_FLOAT && fhost[1].open && fhost[1].x == 200 && fhost[1].y == 260 && fhost[0].open);
+    assert(app.doc_box.y == top - 28 - 30 && !widget_visible(W_TOOLBAR) && !widget_visible(M_NEW));
+    /* Close hides the bar (View menu unchecked); shown again it floats at its place. Print Preview hides both. */
+    du_post(&ui, DU_EV_ACTIVATE, W_FBFLOAT, 0);
+    assert(!app.show_format && !fhost[1].open && app.band_edge[1] == WP_BAND_FLOAT && strstr(find(WP_SETTINGS)->data, "formatbar=0"));
+    cmd(M_FORMATBAR); assert(app.show_format && fhost[1].open && fhost[1].x == 200 && fhost[1].y == 260);
+    cmd(M_PREVIEW); assert(!fhost[0].open && !fhost[1].open);
+    cmd(M_PV_CLOSE); assert(fhost[0].open && fhost[1].open);
+    /* A caption double-click docks the bar at its last edge (CDockContext::ToggleDocking). */
+    du_post(&ui, DU_EV_ACTIVATE, W_FBFLOAT, 2);
+    assert(app.band_edge[1] == 0 && !fhost[1].open && !app.float_ui[1] && widget_visible(W_FONTBTN) && app.doc_box.y == top - 30);
+    /* A floating toolbar moved onto the bottom edge docks there. */
+    fhost[0].x = 120; fhost[0].y = NH - 20 - 30; du_post(&ui, DU_EV_CHANGE, W_TBFLOAT, 0);
+    assert(app.band_edge[0] == 1 && !fhost[0].open && widget_visible(W_TOOLBAR) && W(W_TOOLBAR)->box.y == NH - 20 - 30);
+    /* A click on a grip without moving changes nothing; a double-click floats the bar at its last place. */
+    grip = W(W_FBGRIP)->box; mono_ns += 2000000000ull; ui.now = mono_ns;
+    click(grip.x + 2, grip.y + 2); assert(app.band_edge[1] == 0 && !fhost[1].open);
+    mono_ns += 100000000ull; ui.now = mono_ns;
+    mouse(grip.x + 2, grip.y + 2); ev(CIUKI_INPUT_BUTTON, 1, 1, 0); ev(CIUKI_INPUT_BUTTON, 1, 0, 0); settle();
+    assert(app.band_edge[1] == WP_BAND_FLOAT && fhost[1].open && fhost[1].x == 200 && fhost[1].y == 260);
+    /* A lost window (the desktop refused or closed it) docks the bar. */
+    fhost[1].open = 0; du_post(&ui, DU_EV_ACTIVATE, W_FBFLOAT, 1);
+    assert(app.band_edge[1] == 0 && !app.float_ui[1] && widget_visible(W_FONTBTN));
+    /* A host that cannot open the window: the bar stays docked. */
+    fhost_fail = 1; grip = W(W_FBGRIP)->box; drag(grip.x + 2, grip.y + 2, 300, 220);
+    assert(app.band_edge[1] == 0 && !app.float_ui[1] && widget_visible(W_FONTBTN)); fhost_fail = 0;
+    /* Earlier settings: a format bar at a side edge goes to the top; a floating bar without its place docks. */
+    const char old[] = "toolbar_edge=4\nformatbar_edge=3\ntoolbar_dock=2\n";
+    add_file(WP_SETTINGS, old, sizeof(old) - 1);
+    reattach(); assert(app.band_edge[0] == 2 && app.band_edge[1] == 0 && !fhost[0].open);
+    /* Without tool windows a bar only docks. */
+    test_floats = NULL; reattach();
+    grip = W(W_FBGRIP)->box; drag(grip.x + 2, grip.y + 2, 300, 220); assert(app.band_edge[1] == 0 && !app.float_ui[1]);
 }
 static void test_ruler_drag(void)
 {
@@ -1116,6 +1252,84 @@ static void test_print(void)
     reset(); app.print = NULL; cmd(M_PRINT); assert(dialog_is(D_INFO) && strstr(ui.dialog.text, "not available")); ENTER;
 }
 
+/* fx-bc-ax8: Edit > Links (OleUIEditLinks) and automatic link updates (OLEUPDATE_ALWAYS). */
+static uint8_t link_fixture[8192]; static size_t link_fixture_len;
+static int64_t link_mtime; static int link_stamp_error, link_calls; static enum wp_object_op link_op;
+static void read_fixture(const char *name, uint8_t *out, size_t cap, size_t *n)
+{
+    const char *folder = getenv("WORDPAD_FIXTURES"); assert(folder);
+    char path[1024]; snprintf(path, sizeof(path), "%s/%s", folder, name);
+    FILE *f = fopen(path, "rb"); assert(f); *n = fread(out, 1, cap, f); assert(!ferror(f) && *n < cap); fclose(f);
+}
+static int fake_link_stamp(void *ctx, const char *source, int64_t *mtime)
+{ (void)ctx; assert(!strcmp(source, "C:\\Docs\\chart.bmp")); if (link_stamp_error) return link_stamp_error; *mtime = link_mtime; return 0; }
+static int fake_link_operation(void *ctx, enum wp_object_op op, const char *input, const struct wp_pic *old, struct wp_pic **out)
+{
+    (void)ctx; assert(app.object_busy); link_calls++; link_op = op;
+    if (op == WP_OBJECT_LINK) assert(input && !strcmp(input, "/Documents/chart.bmp") && !old);
+    else assert(!input && old && old->objlen);
+    if (object_failure == 1) return -EIO;
+    struct mf_fixture emf = mf_emf();
+    return wp_object_result_kind(link_fixture, link_fixture_len, emf.b, emf.n, old ? old->objkind : WP_OBJ_LINK, out);
+}
+static void dialog_click(unsigned slot) { struct du_rect r = ui.dialog.items[slot].box; click(r.x + r.w / 2, r.y + r.h / 2); }
+static void test_links(void)
+{
+    static uint8_t other[8192]; size_t n; struct wp_link_info info;
+    read_fixture("link-ole2.bin", link_fixture, sizeof(link_fixture), &link_fixture_len);
+    assert(!wp_link_info(link_fixture, link_fixture_len, &info) && !strcmp(info.source, "C:\\Docs\\chart.bmp"));
+    assert(info.ole2 && info.update == WP_OLEUPDATE_ALWAYS && wp_filetime_unix(info.remote_update) == 1000);
+    read_fixture("link-unicode.bin", other, sizeof(other), &n);
+    assert(!wp_link_info(other, n, &info) && !strcmp(info.source, "C:\\Docs\\caf\xc3\xa9 \xe2\x82\xac.bmp"));
+    read_fixture("link-composite.bin", other, sizeof(other), &n);
+    assert(!wp_link_info(other, n, &info) && !strcmp(info.source, "D:\\Sheets\\budget.xls"));
+    read_fixture("link-ole1.bin", other, sizeof(other), &n);
+    assert(!wp_link_info(other, n, &info) && !strcmp(info.source, "C:\\Docs\\old.bmp") && !strcmp(info.item, "1") && !info.ole2 && info.update == WP_OLEUPDATE_ONCALL);
+    read_fixture("embedded-ole2.bin", other, sizeof(other), &n); assert(wp_link_info(other, n, &info) == -ENOENT);
+    read_fixture("link-truncated.bin", other, sizeof(other), &n); assert(wp_link_info(other, n, &info) == -EINVAL);
+    for (size_t cut = 0; cut < 64; cut++) (void)wp_link_info(link_fixture, cut, &info);   /* every short prefix is bounded */
+
+    reset(); app.object_operation = fake_link_operation; app.link_stamp = fake_link_stamp; link_calls = 0; object_failure = 0;
+    wp_refresh(&app); assert(app.edit_items[14].id == M_LINKS && (app.edit_items[14].flags & DU_ITEM_DISABLED));
+    cmd(M_LINKS); assert(!ui.dialog.kind);
+    add_file("/Documents/chart.bmp", "BM", 2);
+    cmd(M_INSERTOBJ); ui.dialog.items[4].value = 0; ui.dialog.items[6].value = 1;
+    du_set_text(&ui.dialog.items[7], "/Documents/chart.bmp"); ui.dialog.items[8].value = 1; answer(0);
+    assert(link_op == WP_OBJECT_LINK && wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_LINK);
+    type("ab"); wp_refresh(&app); assert(!(app.edit_items[14].flags & DU_ITEM_DISABLED));
+    cmd(M_LINKS); assert(dialog_is(D_LINKS) && ui.dialog.items[4].count == 1);
+    assert(strstr(ui.dialog.items[5].text, "C:\\Docs\\chart.bmp") && ui.dialog.items[7].value && !ui.dialog.items[6].value);
+    assert(!strcmp(app.link_text[0][0], "chart.bmp") && !strcmp(app.link_text[0][2], "Manual"));
+    du_invalidate(&ui, (struct du_rect){0, 0, NW, NH}); settle(); screen("links");
+    /* Automatic is an undoable change of the container's update option (\objautlink). */
+    unsigned level = app.nundo; dialog_click(6);
+    assert(wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_AUTLINK && app.nundo == level + 1 && !strcmp(app.link_text[0][2], "Automatic"));
+    assert(sel_is(5, 5));   /* the user's caret after "ab" is kept */
+    dialog_click(8); assert(link_op == WP_OBJECT_UPDATE && wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_AUTLINK);
+    answer(0); assert(!ui.dialog.kind);
+    char *rtf; size_t rn; assert(!wp_rtf_write(&app.doc, &rtf, &rn) && strstr(rtf, "\\objautlink")); free(rtf);
+    /* Automatic updates: a source newer than RemoteUpdateTime, then each change. */
+    int calls = link_calls; select_range(1, 2);
+    link_mtime = 999; assert(wp_links_poll(&app) == 0 && link_calls == calls);
+    link_mtime = 2000; assert(wp_links_poll(&app) == 1 && link_calls == calls + 1 && link_op == WP_OBJECT_UPDATE && sel_is(1, 2));
+    assert(wp_links_poll(&app) == 0 && link_calls == calls + 1);
+    link_mtime = 2001; assert(wp_links_poll(&app) == 1 && link_calls == calls + 2);
+    link_stamp_error = -ENOENT; link_mtime = 3000; assert(wp_links_poll(&app) == 0); link_stamp_error = 0;
+    object_failure = 1; assert(wp_links_poll(&app) == 0 && link_calls == calls + 3);
+    assert(wp_links_poll(&app) == 0 && link_calls == calls + 3);   /* a failed update is not retried until the source changes */
+    object_failure = 0; app.note[0] = 0;
+    cmd(M_LINKS); link_mtime = 4000; assert(wp_links_poll(&app) == 0 && link_calls == calls + 3);
+    dialog_click(7); assert(wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_LINK); answer(0);
+    assert(wp_links_poll(&app) == 0 && link_calls == calls + 3);   /* Manual links wait for Update Now */
+    /* Change Source keeps the update option; Break Link leaves a static picture (undoable). */
+    cmd(M_LINKS); dialog_click(10); assert(dialog_is(D_LINKSRC));
+    type("/Documents/chart.bmp"); ENTER; assert(dialog_is(D_LINKS) && link_op == WP_OBJECT_LINK && wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_LINK);
+    dialog_click(11); struct wp_pic *p = wp_pic_at(&app.doc, 0);
+    assert(p && !p->objlen && p->objkind == WP_OBJ_NONE && p->len && ui.dialog.items[4].count == 0 && ui.dialog.items[8].disabled);
+    answer(0); wp_refresh(&app); assert(app.edit_items[14].flags & DU_ITEM_DISABLED);
+    CTRL(0x2c); assert(wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_LINK);
+}
+
 static void load_fixture(const char *name, const char *as)
 {
     const char *folder = getenv("WORDPAD_FIXTURES"); assert(folder);
@@ -1195,7 +1409,7 @@ int main(int argc, char **argv)
     test_paragraph_formatting(); test_font_dialog(); test_clipboard(); test_find_replace(); test_files(); test_large_files();
     test_changes_prompts(); test_dialogs_insert_page_menu(); test_preview(); test_ruler_and_layout_ui();
     test_undo_levels(); test_justify_ui(); test_options_units_wrap(); test_ruler_drag(); test_pictures(); test_rich_clipboard(); test_media_embedding(); test_print();
-    test_open_word_write(); test_locale_help_tips();test_object_bridge();test_registered_objects();test_toolbar_docking();
+    test_open_word_write(); test_locale_help_tips();test_object_bridge();test_registered_objects();test_links();test_toolbar_docking();test_floating_bars();
     wp_detach(&app);
     puts("PASS wordpad");
     return 0;

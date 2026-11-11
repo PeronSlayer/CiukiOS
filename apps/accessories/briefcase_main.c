@@ -8,6 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <ciuki/media.h>
 struct bc_main { struct du_window window; struct du_ui ui; struct bc_app app; };
 static void quit(void *ctx) { du_window_close(&((struct bc_main *)ctx)->window); }
 static void pump(void *ctx)
@@ -23,6 +26,25 @@ static int reconcile(void *ctx,const char *document,const char *a,const char *b,
 {
     const char *paths[]={document,a,b,output};
     return acc_com_worker("/System/Win32/reconcile.exe",paths,4,bridge_checkpoint,ctx);
+}
+/* INotifyReplica and SingleChangeHook through the same COM worker. The mode
+ * word is not a path; "-" asks for a notification without persistence. */
+static int notify(void *ctx,const char *document,const char *replica,const char *other,const char *output)
+{
+    const char *args[]={"/notify",document,replica,other,output ? output : "-"};
+    return acc_com_run("/System/Win32/reconcile.exe",args,5,output ? 0x1eu : 0x0eu,bridge_checkpoint,ctx);
+}
+static int propagate(void *ctx,const char *document,const char *changed,const char *unchanged)
+{
+    const char *args[]={"/propagate",document,changed,unchanged};
+    return acc_com_run("/System/Win32/reconcile.exe",args,4,0x0eu,bridge_checkpoint,ctx);
+}
+/* /dev/media is readable after a drive publication or withdrawal (the
+ * WM_DEVICECHANGE broadcast); MEDIA_GET_STATE re-arms it. */
+static int dock_ack(void *ctx,int fd)
+{
+    (void)ctx; struct ciuki_media_state state={.version=CIUKI_MEDIA_VERSION,.size=sizeof(state)};
+    return ciuki_devctl(fd,MEDIA_GET_STATE,&state,sizeof(state)) ? -EIO : 0;
 }
 static int closing(struct du_window *w,void *ctx)
 {
@@ -44,6 +66,10 @@ int main(int argc,char **argv)
     e=bc_attach(&m->app,&m->ui,fm_native_backup_vfs());
     if (!e) {
         m->app.quit=quit; m->app.host=m;m->app.pump=pump;m->app.reconcile=reconcile;
+        m->app.notify=notify;m->app.propagate=propagate;m->app.dock_ack=dock_ack;
+        int media=open("/dev/media",O_RDONLY|O_CLOEXEC);
+        if (media>=0 && !dock_ack(m,media)) { m->app.dock_fd=media;m->ui.wait_fds[0]=media;m->ui.wait_count=1; }
+        else if (media>=0) close(media);
         m->window.close_request=closing;m->window.query_end_session=session;m->window.user=m; du_window_accept_files(&m->window,1);
         du_help_topic(&m->ui,"briefcase");
         if (path) {
@@ -54,5 +80,6 @@ int main(int argc,char **argv)
         if (test) du_window_move(&m->window,24,48);
         e=du_run(&m->window,poll_case,m);
     }
+    if (m->app.dock_fd>=0) close(m->app.dock_fd);
     bc_detach(&m->app); du_window_destroy(&m->window); free(m); return e<0 ? 1 : 0;
 }

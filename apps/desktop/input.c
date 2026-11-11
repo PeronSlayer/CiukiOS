@@ -383,6 +383,8 @@ void desk_geometry_end(struct desktop *d, int cancel)
         else desk_move(d,i,d->resize_start.x,d->resize_start.y);
         d->clients[i].zoomed=d->geometry_zoomed; d->clients[i].restore=d->geometry_restore;
     }
+    /* fx-bc-ax8: a moved tool window tells its program where it is now. */
+    if (i>=0 && d->clients[i].window && !d->resize_edges && d->keyboard_geometry!=2) desk_owned_moved(d,i);
     d->keyboard_geometry=0; d->drag=-1; d->resize_edges=0;
     desk_cursor_update(d);
 }
@@ -762,7 +764,11 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
                     uint64_t interval=(uint64_t)d->sh.cfg.double_click_ms*1000000ull;
                     if (d->shell && stamp && d->title_click_ns && d->title_click_window == i && stamp >= d->title_click_ns &&
                         stamp - d->title_click_ns <= interval && dx <= 4 && dx >= -4 && dy <= 4 && dy >= -4) {
-                        d->title_click_window = -1; desk_zoom(d,i); break;
+                        d->title_click_window = -1;
+                        /* fx-bc-ax8: a tool window is never maximised; its program hears the double-click. */
+                        if (c->owned_sub && (c->v3_style&3)==DESK_V3_TOOL) desk_owned_caption(d,i);
+                        else desk_zoom(d,i);
+                        break;
                     }
                     d->title_click_window = i; d->title_click_ns = stamp;
                     d->title_click_x = d->mouse_x; d->title_click_y = d->mouse_y;

@@ -386,12 +386,25 @@ enum desk_opcode {
      *   (a menu or list that opens upward or to the left, a tooltip above
      *   the pointer; TrackPopupMenuEx's exclusion rule); it is then clamped
      *   to the work area. Its CONFIGURE has 28 bytes: the v2.1 fields plus
-     *   the signed x, y the desktop chose, in the owner's client coordinates. */
-    DESK_OWNED_WINDOW = 108
+     *   the signed x, y the desktop chose, in the owner's client coordinates.
+     * fx-bc-ax8: style DESK_V3_TOOL (alone, or with DESK_V3_TOPMOST inherited
+     *   from the owner) makes a persistent tool window: the WS_EX_TOOLWINDOW
+     *   mini-frame of a floating control bar (MFC CMiniDockFrameWnd), small
+     *   caption with Close only, never maximised. With x, y it opens there
+     *   (the place where the bar was dropped, or its saved place). Its
+     *   CONFIGURE has the 28-byte form too, and the desktop sends a committed
+     *   CONFIGURE again when the user ends moving it, so that the program
+     *   knows (and saves) where it is. */
+    DESK_OWNED_WINDOW = 108,
+    /* fx-bc-ax8 OWNED_CAPTION (desktop to client, byte 3 = n, empty): the
+     * caption of owned tool window n was double-clicked (WM_NCLBUTTONDBLCLK
+     * on HTCAPTION; a floating control bar docks again, CDockContext::
+     * ToggleDocking). Tool windows are never maximised by it. */
+    DESK_OWNED_CAPTION = 109
 };
 #define DESK_OWNED_MAX 32u
 #define DESK_OWNED_NOACTIVATE 64u
-#define DESK_OWNED_STYLES (DESK_V3_POPUP|DESK_V3_MODAL|DESK_V3_CONTEXTHELP|DESK_OWNED_NOACTIVATE)
+#define DESK_OWNED_STYLES (DESK_V3_POPUP|DESK_V3_TOOL|DESK_V3_MODAL|DESK_V3_CONTEXTHELP|DESK_OWNED_NOACTIVATE)
 #define DESK_NOTIFY_HEAD 1u
 #define DESK_NOTIFY_SUMMARY 2u
 #define DESK_NOTIFY_BODY 3u

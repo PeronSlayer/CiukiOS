@@ -520,9 +520,11 @@ static void configure(struct desktop *d, int i, int committed)
         desk_put32(m.data + 12, committed ? c->applied_serial : c->resize_serial);
         desk_put32(m.data + 16, committed ? DESK_CONFIGURE_COMMITTED : 0);
     }
-    if (c->owned_sub && (c->v3_style&3)==DESK_V3_POPUP && c->minor==DESK_RESIZE_MINOR) {
+    if (c->owned_sub && ((c->v3_style&3)==DESK_V3_POPUP || (c->v3_style&3)==DESK_V3_TOOL) && c->minor==DESK_RESIZE_MINOR) {
         /* fx-owned-dialogs-2: where the pop-up went in its owner's client area
-         * (it may have been flipped or kept inside the work area). */
+         * (it may have been flipped or kept inside the work area).
+         * fx-bc-ax8: a tool window (floating control bar) too: the top left
+         * of its frame, so that the program can save its place. */
         int owner=window_by_id(d,c->owner_id);
         struct desk_box o=owner>=0 ? desk_content(&d->clients[owner]) : (struct desk_box){0,0,0,0};
         m.length=28; desk_put32(m.data+20,(uint32_t)(c->frame.x-o.x)); desk_put32(m.data+24,(uint32_t)(c->frame.y-o.y));
@@ -1936,6 +1938,24 @@ static void owned_receive(struct desktop *d, int i, const struct ciuki_message *
     c->launch_origin=a->launch_origin;
     memcpy(c->application,a->application,sizeof(c->application));
     memcpy(c->image,a->image,sizeof(c->image));
+}
+/* fx-bc-ax8: the user ended moving an owned tool window: its owner learns
+ * the new place (protocol.h DESK_OWNED_WINDOW, the 28-byte CONFIGURE). */
+void desk_owned_moved(struct desktop *d, int i)
+{
+    if (i<0 || i>=DESK_CLIENTS) return;
+    struct desk_client *c=&d->clients[i];
+    if (!c->window || !c->owned_sub || (c->v3_style&3)!=DESK_V3_TOOL || c->version==DESK_V3_VERSION) return;
+    configure(d,i,1);
+}
+/* fx-bc-ax8: the caption of an owned tool window was double-clicked. */
+void desk_owned_caption(struct desktop *d, int i)
+{
+    if (i<0 || i>=DESK_CLIENTS) return;
+    struct desk_client *c=&d->clients[i]; struct ciuki_message m;
+    if (!c->window || !c->owned_sub || (c->v3_style&3)!=DESK_V3_TOOL || c->version==DESK_V3_VERSION) return;
+    desk_message(&m,DESK_OWNED_CAPTION,4);   /* byte 3 added by desk_queue */
+    desk_queue(d,i,&m);
 }
 struct desk_box desk_owned_place(const struct desktop *d, int i)
 {

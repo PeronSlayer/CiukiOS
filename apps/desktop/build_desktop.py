@@ -44,7 +44,7 @@ ACCESSORIES = {
     # G28b adds the Word and Write importers, the picture codec (stb) and the shared printing code.
     "wordpad": ["../wordpad/main.c", "../wordpad/app.c", "../wordpad/rich.c", "../wordpad/rtf.c", "../wordpad/layout.c",
                 "../wordpad/ole.c", "../wordpad/msword.c", "../wordpad/write.c", "../wordpad/export.c", "../wordpad/image.c",
-                "../wordpad/fonts.c", "../wordpad/objects.c", "com_bridge.c", "../ciuknote/doc.c", "../ciuknote/vfs.c"],
+                "../wordpad/fonts.c", "../wordpad/objects.c", "../wordpad/links.c", "com_bridge.c", "../ciuknote/doc.c", "../ciuknote/vfs.c"],
     "paint": ["../paint/main.c", "../paint/paint.c", "../paint/io.c", "../paint/stb.c", "../paint/xform.c", "wallpaper.c", "../desktop/settings.c"],
     "viewer": ["viewer_main.c", "viewer_view.c", "viewer_model.c", "viewer_stb.c", "scan.c", "com_bridge.c", "wallpaper.c", "../desktop/settings.c"],
     # G27 games (apps/games): engine, window and main; the card drawing is shared.
@@ -224,7 +224,9 @@ def build():
     archive = [sdk["tools"]["llvm-ar"]["path"], "rcsD", str(library), *(str(p) for p in objects)]
     subprocess.run(archive, check=True, env=env)
     commands["libdeskui"] = archive
-    sources["files"] = ["autoplay_content.c", "../files/files.c", "../files/people.c", "../files/registry_transport.c", "../files/backup.c", "../files/app.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c"]
+    sources["files"] = ["autoplay_content.c", "../files/files.c", "../files/people.c", "../files/registry_transport.c", "../files/backup.c", "../files/app.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c",
+                        # fx-bc-ax8: Send To and Update Status share the Briefcase window's model for its folders
+                        "../accessories/briefcase.c", "../accessories/com_bridge.c", "../../src/kernel/lib/sha256.c"]
     sources["diskmaint"] = ["../files/maintenance_main.c", "../files/maintenance_job.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c"]
     sources["tasks"] = ["../tasks/tasks.c", "../tasks/model.c", "../tasks/view.c"]
     sources["ciuknote"] = ["../ciuknote/main.c", "../ciuknote/app.c", "../ciuknote/doc.c", "../ciuknote/vfs.c"]

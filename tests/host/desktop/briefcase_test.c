@@ -3,10 +3,12 @@
 #include <fcntl.h>
 #include "../../../apps/accessories/briefcase.h"
 #include "../../../apps/files/backup.h"
+#include "../../../apps/files/operations.h"
 #include "../../../src/kernel/include/ciuki/sha256.h"
 #include "acc_test.h"
 #include <errno.h>
 #include <sys/stat.h>
+#include <poll.h>
 
 static const struct fm_vfs *native;
 static const char *root;
@@ -234,6 +236,260 @@ static void directories_and_recovery(void)
     assert(b.entries[index].tree && b.entries[index].member_count==1);
     bc_close(&b);assert(!bc_open(&b,&fs,"/folders",0));assert(b.entries[index].tree);bc_close(&b);
 }
+
+/* Catalogue v1 (no per-replica baselines) still opens: copy = base. */
+static void rewrite_catalogue(const char *folder,unsigned version,unsigned trim)
+{
+    char path[256];snprintf(path,sizeof(path),"%s/" BC_CATALOG,folder);
+    FILE *f=fopen(mapped(path),"rb");assert(f);uint8_t raw[8192];size_t bytes=fread(raw,1,sizeof(raw),f);assert(bytes>48&&bytes<sizeof(raw));assert(!fclose(f));
+    bytes-=32+trim;raw[12]=(uint8_t)version;sha256(raw,bytes,raw+bytes);bytes+=32;
+    f=fopen(mapped(path),"wb");assert(f);assert(fwrite(raw,1,bytes,f)==bytes);assert(!fclose(f));
+}
+static void legacy_catalogue(void)
+{
+    struct briefcase b={0};assert(!mk(NULL,"/legacy"));put("/original/legacy.txt","old format");
+    assert(!bc_open(&b,&fs,"/legacy",1));assert(!bc_add(&b,"/original/legacy.txt"));bc_close(&b);
+    rewrite_catalogue("/legacy",4,0);assert(bc_open(&b,&fs,"/legacy",0)==-EINVAL);
+    rewrite_catalogue("/legacy",2,40);assert(bc_open(&b,&fs,"/legacy",0)==-EINVAL); /* truncated v2 section */
+    rewrite_catalogue("/legacy",1,0);assert(!bc_open(&b,&fs,"/legacy",0));status(&b,BC_CURRENT);
+    put("/original/legacy.txt","new format");status(&b,BC_FROM_ORIGINAL);assert(!bc_update(&b,0,BC_AUTOMATIC));
+    bc_close(&b);assert(!bc_open(&b,&fs,"/legacy",0));status(&b,BC_CURRENT);expect("/legacy/legacy.txt","new format");bc_close(&b);
+}
+
+/* An earlier Send To catalogue (CIUKBC01, FNV baselines) becomes v3 on
+ * first open; the old file is kept as a backup and Files then shares it. */
+static uint64_t fnv(const char *s)
+{
+    uint64_t h=UINT64_C(1469598103934665603),n=strlen(s);
+    for(const char *p=s;*p;p++){h^=(uint8_t)*p;h*=UINT64_C(1099511628211);}
+    for(unsigned i=0;i<8;i++){h^=(uint8_t)(n>>(8*i));h*=UINT64_C(1099511628211);}
+    return h;
+}
+static void files_record(FILE *f,const char *source,const char *member,uint64_t baseline,unsigned directory)
+{
+    static uint8_t r[2*FM_PATH+16];memset(r,0,sizeof(r));
+    strcpy((char *)r,source);strcpy((char *)r+FM_PATH,member);
+    for(unsigned i=0;i<8;i++)r[2*FM_PATH+i]=(uint8_t)(baseline>>(8*i));
+    r[2*FM_PATH+8]=(uint8_t)directory;assert(fwrite(r,1,sizeof(r),f)==sizeof(r));
+}
+static void files_catalogue_conversion(void)
+{
+    assert(!mk(NULL,"/filescase"));assert(!mk(NULL,"/filescase/tree"));assert(!mk(NULL,"/original/tree"));
+    put("/original/plain.txt","desktop new");put("/filescase/plain.txt","synced");          /* copy matches: update copy */
+    put("/original/clash.txt","desktop");put("/filescase/clash.txt","laptop");             /* unknown baseline: conflict */
+    put("/original/tree/a.txt","a");put("/filescase/tree/a.txt","a laptop");                /* original matches: update original */
+    put("/original/tree/b.txt","b");put("/filescase/tree/b.txt","b");
+    FILE *f=fopen(mapped("/filescase/" BC_CATALOG),"wb");assert(f);
+    uint8_t header[12]={'C','I','U','K','B','C','0','1',5,0,0,0};assert(fwrite(header,1,12,f)==12);
+    files_record(f,"/original/plain.txt","plain.txt",fnv("synced"),0);
+    files_record(f,"/original/clash.txt","clash.txt",UINT64_MAX,0);
+    files_record(f,"/original/tree","tree",0,1);
+    files_record(f,"/original/tree/a.txt","tree/a.txt",fnv("a"),0);
+    files_record(f,"/original/tree/b.txt","tree/b.txt",fnv("b"),0);
+    assert(!fclose(f));
+    /* The Files provider's live lock is never taken for a dead process number. */
+    f=fopen(mapped("/filescase/.ciuki-briefcase.lock"),"wb");assert(f);
+    uint32_t pid=(uint32_t)getpid();uint8_t lockrec[20]={'B','C','L','K'};memcpy(lockrec+4,&pid,4);
+    assert(fwrite(lockrec,1,20,f)==20 && !fclose(f));
+    struct briefcase b={0};assert(bc_open(&b,&fs,"/filescase",0)==-EBUSY);
+    assert(!rm(NULL,"/filescase/.ciuki-briefcase.lock"));
+    assert(!bc_open(&b,&fs,"/filescase",0) && b.converted && b.count==3);
+    struct fm_meta m;assert(!statp(NULL,"/filescase/" BC_CATALOG ".files-backup",&m));
+    assert(!bc_refresh(&b));
+    assert(!strcmp(b.entries[0].name,"plain.txt") && b.entries[0].status==BC_FROM_ORIGINAL);
+    assert(!strcmp(b.entries[1].name,"clash.txt") && b.entries[1].status==BC_CONFLICT);
+    assert(!strcmp(b.entries[2].name,"tree") && b.entries[2].tree && b.entries[2].member_count==2);
+    struct bc_member_state *states;unsigned n;
+    assert(!bc_member_states(&b,2,&states,&n) && n==2 && states[0].status==BC_TO_ORIGINAL && states[1].status==BC_CURRENT);free(states);
+    assert(!bc_update(&b,0,BC_AUTOMATIC));expect("/filescase/plain.txt","desktop new");
+    assert(!bc_update(&b,2,BC_AUTOMATIC));expect("/original/tree/a.txt","a laptop");expect("/original/tree/b.txt","b");
+    assert(bc_update(&b,1,BC_AUTOMATIC)==-EEXIST);bc_close(&b);
+    assert(!bc_open(&b,&fs,"/filescase",0) && !b.converted && b.count==3);bc_close(&b);   /* now a v3 catalogue */
+    struct fm_briefcase fb={0};assert(!fm_briefcase_open(&fs,"/filescase",0,&fb) && fb.shared && fb.count==5);fm_briefcase_free(&fb);
+}
+
+/* Explorer's Send To and Update Status on a folder made by the Briefcase
+ * window go through the same model (one catalogue, one set of baselines). */
+static void explorer_shares_model(void)
+{
+    struct briefcase b={0};assert(!mk(NULL,"/explorer"));assert(!bc_open(&b,&fs,"/explorer",1));bc_close(&b);
+    put("/original/sent.doc","sent by explorer");char *paths[]={"/original/sent.doc"};
+    assert(!fm_briefcase_add(&fs,"/explorer",paths,1,NULL));expect("/explorer/sent.doc","sent by explorer");
+    assert(!bc_open(&b,&fs,"/explorer",0) && b.count==1 && !strcmp(b.entries[0].original,"/original/sent.doc"));bc_close(&b);
+    struct fm_briefcase fb={0};enum fm_briefcase_state st;
+    assert(!fm_briefcase_open(&fs,"/explorer",0,&fb) && fb.shared && fb.count==1 && !strcmp(fb.records[0].member,"sent.doc"));
+    assert(!fm_briefcase_status(&fs,&fb,0,&st,NULL) && st==FM_BC_CURRENT);
+    put("/original/sent.doc","desktop edit");assert(!fm_briefcase_status(&fs,&fb,0,&st,NULL) && st==FM_BC_UPDATE_COPY);
+    assert(!fm_briefcase_update(&fs,"/explorer",NULL,FM_BC_UPDATE,NULL));expect("/explorer/sent.doc","desktop edit");
+    put("/original/sent.doc","desktop");put("/explorer/sent.doc","laptop");
+    assert(!fm_briefcase_status(&fs,&fb,0,&st,NULL) && st==FM_BC_CONFLICT);
+    assert(!fm_briefcase_update(&fs,"/explorer",NULL,FM_BC_UPDATE,NULL));expect("/original/sent.doc","desktop");   /* Update All skips it */
+    assert(fm_briefcase_update(&fs,"/explorer",&fb.records[0],FM_BC_UPDATE,NULL)==-EEXIST);
+    assert(!fm_briefcase_update(&fs,"/explorer",&fb.records[0],FM_BC_KEEP_COPY,NULL));expect("/original/sent.doc","laptop");
+    struct fm_briefcase_record stale=fb.records[0];strcpy(stale.source,"/original/other.doc");
+    assert(fm_briefcase_update(&fs,"/explorer",&stale,FM_BC_UPDATE,NULL)==-EBUSY);
+    assert(!fm_briefcase_update(&fs,"/explorer",&fb.records[0],FM_BC_SPLIT,NULL));
+    assert(!bc_open(&b,&fs,"/explorer",0) && !b.count);bc_close(&b);expect("/explorer/sent.doc","laptop");
+    fm_briefcase_free(&fb);
+    /* A folder shows each file with its own state in Update Status. */
+    assert(!mk(NULL,"/original/sheet"));put("/original/sheet/x.txt","x");put("/original/sheet/y.txt","y");
+    char *folder[]={"/original/sheet"};assert(!fm_briefcase_add(&fs,"/explorer",folder,1,NULL));
+    put("/original/sheet/y.txt","y desktop");
+    assert(!fm_briefcase_open(&fs,"/explorer",0,&fb) && fb.count==3 && !strcmp(fb.records[0].member,"sheet") && fb.records[0].directory);
+    assert(!strcmp(fb.records[1].member,"sheet/x.txt") && !strcmp(fb.records[1].source,"/original/sheet/x.txt") && !strcmp(fb.records[2].member,"sheet/y.txt"));
+    assert(!fm_briefcase_status(&fs,&fb,1,&st,NULL) && st==FM_BC_CURRENT);
+    assert(!fm_briefcase_status(&fs,&fb,2,&st,NULL) && st==FM_BC_UPDATE_COPY);
+    assert(!fm_briefcase_status(&fs,&fb,0,&st,NULL) && st==FM_BC_UPDATE_COPY);
+    assert(fm_briefcase_update(&fs,"/explorer",&fb.records[2],FM_BC_SPLIT,NULL)==-EINVAL);
+    assert(!fm_briefcase_update(&fs,"/explorer",&fb.records[2],FM_BC_UPDATE,NULL));expect("/explorer/sheet/y.txt","y desktop");
+    assert(!fm_briefcase_status(&fs,&fb,2,&st,NULL) && st==FM_BC_CURRENT);
+    fm_briefcase_free(&fb);
+    /* A new Briefcase made by Send To is the shared model's; a folder of the
+     * earlier Files catalogue keeps that provider, and the window says so. */
+    put("/original/new.txt","new");char *fresh[]={"/original/new.txt"};
+    assert(!fm_briefcase_add(&fs,"/sendto-new",fresh,1,NULL));
+    assert(!bc_open(&b,&fs,"/sendto-new",0) && b.count==1 && !strcmp(b.entries[0].name,"new.txt"));bc_close(&b);
+    assert(!fm_briefcase_open(&fs,"/status-new",1,&fb) && fb.shared && !fb.count);fm_briefcase_free(&fb);
+    files_catalogue_conversion();
+}
+
+/* INotifyReplica on Add and SingleChangeHook propagation (reconcil.h). */
+static int notify_mode,notify_calls,notify_saved,propagate_mode,propagate_calls;
+static char notified[16][2][FM_PATH];
+static int notifier(void *ctx,const char *document,const char *replica,const char *other,const char *output)
+{
+    (void)ctx;assert(document && replica && other);
+    if(notify_calls<16){snprintf(notified[notify_calls][0],FM_PATH,"%s",replica);snprintf(notified[notify_calls][1],FM_PATH,"%s",other);}
+    notify_calls++;
+    if(notify_mode==1)return -ENOSYS;
+    if(notify_mode==2)return -EIO;
+    if(!output)return 1;
+    assert(strstr(replica,".bc-hook-") && strstr(output,".bc-hook-"));
+    /* Jet: the original becomes the Design Master, the copy a replica. */
+    if(!strncmp(other,"/original/",10)) { put(output,"replica of design master");notify_saved++;return 0; }
+    if(notify_mode==3)return 1;
+    put(output,"design master");notify_saved++;return 0;
+}
+static int propagator(void *ctx,const char *document,const char *changed,const char *unchanged)
+{
+    (void)ctx;(void)document;propagate_calls++;
+    assert(strstr(changed,".bc-hook-") && strstr(unchanged,".bc-hook-"));
+    if(propagate_mode==1)return -ENOSYS;
+    if(propagate_mode==2)return -EIO;
+    if(propagate_mode==3)put("/original/hook.txt","racing desktop edit");
+    put(unchanged,"converted by reconciler");return 0;
+}
+static void replica_hooks(void)
+{
+    struct briefcase b={0};assert(!mk(NULL,"/hooks"));
+    put("/original/hook.txt","database");assert(!bc_open(&b,&fs,"/hooks",1));
+    b.notify=notifier;
+    assert(!bc_add(&b,"/original/hook.txt"));
+    assert(notify_calls==2 && !strcmp(notified[1][1],"/original/hook.txt") && !strcmp(notified[0][1],"/hooks/hook.txt"));
+    expect("/original/hook.txt","design master");expect("/hooks/hook.txt","replica of design master");
+    assert(!b.notify_error);
+    /* Replicas that differ by design are up to date, also after reopening. */
+    status(&b,BC_CURRENT);bc_close(&b);assert(!bc_open(&b,&fs,"/hooks",0));status(&b,BC_CURRENT);
+    /* One changed side: without SingleChangeHook the bit copy; with it, the
+     * reconciler updates a private snapshot of the unchanged replica. */
+    put("/hooks/hook.txt","portable replica edit");status(&b,BC_TO_ORIGINAL);
+    b.propagate=propagator;propagate_mode=1;
+    assert(!bc_update(&b,0,BC_AUTOMATIC));expect("/original/hook.txt","portable replica edit");assert(propagate_calls==1);
+    put("/original/hook.txt","desktop edit");status(&b,BC_FROM_ORIGINAL);
+    propagate_mode=2;assert(bc_update(&b,0,BC_AUTOMATIC)==-EIO);
+    expect("/hooks/hook.txt","portable replica edit");expect("/original/hook.txt","desktop edit");
+    propagate_mode=0;assert(!bc_update(&b,0,BC_AUTOMATIC));
+    expect("/hooks/hook.txt","converted by reconciler");expect("/original/hook.txt","desktop edit");
+    status(&b,BC_CURRENT);bc_close(&b);assert(!bc_open(&b,&fs,"/hooks",0));status(&b,BC_CURRENT);
+    b.propagate=propagator;
+    put("/hooks/hook.txt","portable again");propagate_mode=3;
+    assert(bc_update(&b,0,BC_AUTOMATIC)==-EAGAIN);expect("/original/hook.txt","racing desktop edit");
+    expect("/hooks/hook.txt","portable again");status(&b,BC_CONFLICT);
+    /* No hook file is left behind by any of these paths. */
+    struct fm_meta m;char probe[FM_PATH];
+    for(unsigned i=0;i<3;i++){snprintf(probe,sizeof(probe),"/hooks/hook.txt.bc-hook-%u",i);assert(statp(NULL,probe,&m)==-ENOENT);
+        snprintf(probe,sizeof(probe),"/original/hook.txt.bc-hook-%u",i);assert(statp(NULL,probe,&m)==-ENOENT);}
+    /* Failed or absent notifications never fail the Add. */
+    put("/original/plain.txt","plain");b.notify=notifier;notify_mode=1;assert(!bc_add(&b,"/original/plain.txt")&&!b.notify_error);
+    put("/original/broken.txt","broken");notify_mode=2;assert(!bc_add(&b,"/original/broken.txt")&&b.notify_error==-EIO);
+    expect("/hooks/broken.txt","broken");
+    /* A clean replica keeps its bytes; folder members are notified without persistence. */
+    put("/original/clean.txt","clean");notify_mode=3;notify_saved=0;assert(!bc_add(&b,"/original/clean.txt"));
+    expect("/hooks/clean.txt","replica of design master");expect("/original/clean.txt","clean");assert(notify_saved==1);
+    assert(!mk(NULL,"/original/members"));put("/original/members/a.txt","a");put("/original/members/b.txt","b");
+    notify_mode=0;notify_calls=0;notify_saved=0;assert(!bc_add(&b,"/original/members"));
+    /* Every file of a folder is its own replica pair (catalogue v3). */
+    assert(notify_calls==4 && notify_saved==4);
+    expect("/hooks/members/a.txt","replica of design master");expect("/original/members/a.txt","design master");
+    expect("/hooks/members/b.txt","replica of design master");expect("/original/members/b.txt","design master");
+    unsigned folder=b.count-1;struct bc_member_state *states;unsigned nstates;
+    assert(!bc_refresh(&b) && b.entries[folder].status==BC_CURRENT);
+    assert(!bc_member_states(&b,folder,&states,&nstates) && nstates==2 && states[0].status==BC_CURRENT && states[1].status==BC_CURRENT);free(states);
+    bc_close(&b);assert(!bc_open(&b,&fs,"/hooks",0));assert(!bc_refresh(&b) && b.entries[folder].status==BC_CURRENT);
+    /* One file changes: only it moves, through its own SingleChangeHook; the
+     * other keeps its replica-specific bytes. */
+    put("/original/members/a.txt","desktop a");
+    assert(!bc_member_states(&b,folder,&states,&nstates) && nstates==2);
+    assert(!strcmp(states[0].path,"a.txt") && states[0].status==BC_FROM_ORIGINAL && states[1].status==BC_CURRENT);free(states);
+    b.propagate=propagator;propagate_mode=0;int before=propagate_calls;
+    assert(!bc_update(&b,folder,BC_AUTOMATIC) && propagate_calls==before+1);
+    expect("/hooks/members/a.txt","converted by reconciler");expect("/original/members/a.txt","desktop a");
+    expect("/hooks/members/b.txt","replica of design master");expect("/original/members/b.txt","design master");
+    assert(!bc_member_states(&b,folder,&states,&nstates) && states[0].status==BC_CURRENT && states[1].status==BC_CURRENT);free(states);
+    bc_close(&b);assert(!bc_open(&b,&fs,"/hooks",0));assert(!bc_refresh(&b) && b.entries[folder].status==BC_CURRENT);
+    /* Without a hook the changed file is copied; a conflict in one file
+     * takes the choice for that file only. */
+    put("/hooks/members/b.txt","portable b");assert(!bc_update(&b,folder,BC_AUTOMATIC));expect("/original/members/b.txt","portable b");
+    put("/hooks/members/a.txt","laptop a");put("/original/members/a.txt","desktop a2");put("/original/members/b.txt","desktop b");
+    assert(!bc_member_states(&b,folder,&states,&nstates) && states[0].status==BC_CONFLICT && states[1].status==BC_FROM_ORIGINAL);free(states);
+    assert(bc_update(&b,folder,BC_AUTOMATIC)==-EEXIST);expect("/hooks/members/b.txt","portable b");
+    assert(!bc_update(&b,folder,BC_USE_COPY));expect("/original/members/a.txt","laptop a");expect("/hooks/members/b.txt","desktop b");
+    bc_close(&b);notify_mode=propagate_mode=0;
+}
+static int dock_ack_calls;
+static int dock_ack(void *ctx,int fd){(void)ctx;char c;dock_ack_calls++;return read(fd,&c,1)==1?0:-EIO;}
+static void dock_event(int fd){assert(write(fd,"d",1)==1);}
+static int dock_readable(int fd){struct pollfd p={fd,POLLIN,0};return poll(&p,1,0)>0;}
+/* WM_DEVICECHANGE / DBT_CONFIGCHANGED: the observer descriptor wakes the
+ * loop; undocking refreshes, docking updates arriving originals at once
+ * (the 2 s reconnect timer is parked), conflicts wait for the user. */
+static void docking_ui(void)
+{
+    assert(!mk(NULL,"/dock"));put("/original/dock.txt","v1");put("/original/clash.txt","base");
+    struct bc_app *a=calloc(1,sizeof(*a));struct du_ui *u=calloc(1,sizeof(*u));uint32_t *px=calloc(BC_W*BC_H,4);assert(a&&u&&px);
+    du_init(u,px,BC_W,BC_H);assert(!bc_attach(a,u,&fs));assert(a->dock_fd==-1);
+    assert(!bc_app_open(a,"/dock",1));
+    event(u,a,DU_EV_DIALOG,BC_D_ADD,0,"/original/dock.txt");event(u,a,DU_EV_DIALOG,BC_D_ADD,0,"/original/clash.txt");
+    assert(a->model.count==2);
+    int p[2];assert(!pipe(p));a->dock_fd=p[0];a->dock_ack=dock_ack;a->host=a;u->wait_fds[0]=p[0];u->wait_count=1;
+    a->poll_at=UINT64_MAX;
+    bc_poll(a);assert(!dock_ack_calls && !a->docked); /* no event, timer parked: nothing */
+    original_error=-ENODEV;dock_event(p[1]);bc_poll(a);
+    assert(dock_ack_calls==1 && !dock_readable(p[0]) && a->docked==1);
+    assert(a->model.entries[0].status==BC_UNAVAILABLE && a->model.entries[1].status==BC_UNAVAILABLE);
+    expect("/dock/dock.txt","v1");
+    put("/original/dock.txt","v2 desktop");put("/original/clash.txt","desktop");put("/dock/clash.txt","portable");
+    a->poll_at=UINT64_MAX;original_error=0;dock_event(p[1]);bc_poll(a);
+    assert(a->docked==2 && a->dock_updates==1);
+    expect("/dock/dock.txt","v2 desktop");assert(a->model.entries[0].status==BC_CURRENT);
+    assert(a->model.entries[1].status==BC_CONFLICT);expect("/dock/clash.txt","portable");expect("/original/clash.txt","desktop");
+    /* An event during a dialog is consumed at once and handled afterwards. */
+    du_message(u,BC_D_INFO,"t","t",DU_DLG_ICON_INFO,NULL,0,0,0);
+    a->poll_at=UINT64_MAX;original_error=-ENODEV;dock_event(p[1]);bc_poll(a);
+    assert(!dock_readable(p[0]) && a->dock_pending && a->docked==2);
+    du_dialog_close(u);bc_poll(a);assert(!a->dock_pending && a->docked==3 && a->model.entries[0].status==BC_UNAVAILABLE);
+    put("/original/dock.txt","v3");original_error=0;
+    /* Add notification: another process adds to the catalogue (Send To). */
+    struct briefcase other={0};put("/original/sent.txt","sent");
+    assert(!bc_open(&other,&fs,"/dock",0));assert(!bc_add(&other,"/original/sent.txt"));bc_close(&other);
+    a->poll_at=UINT64_MAX;dock_event(p[1]);bc_poll(a);
+    assert(a->reloaded==1 && a->model.count==3 && !strcmp(a->model.entries[2].name,"sent.txt"));
+    expect("/dock/dock.txt","v3");assert(a->dock_updates==2);
+    a->poll_at=0;bc_poll(a);assert(a->reloaded==1); /* unchanged catalogue: no reload */
+    /* A broken observer leaves the wait list instead of spinning the loop. */
+    close(p[1]);bc_poll(a);assert(a->dock_fd==-1 && u->wait_fds[0]==-1);close(p[0]);
+    bc_detach(a);free(a);free(u);free(px);
+}
 static void ui_test(const char *frames)
 {
     assert(!mk(NULL,"/ui")); put("/original/report.txt","first");
@@ -261,6 +517,6 @@ static void ui_test(const char *frames)
 int main(int argc,char **argv)
 {
     assert(argc==3); root=argv[1]; native=fm_native_backup_vfs();
-    assert(!mk(NULL,"/original")); assert(!mk(NULL,"/case")); model(); application_reconciliation(); directories_and_recovery(); ui_test(argv[2]);
-    puts("briefcase: PASS (bidirectional updates, conflicts, faults, persistence, toolkit)"); fflush(stdout); return 0;
+    assert(!mk(NULL,"/original")); assert(!mk(NULL,"/case")); model(); application_reconciliation(); directories_and_recovery(); legacy_catalogue(); explorer_shares_model(); replica_hooks(); docking_ui(); ui_test(argv[2]);
+    puts("briefcase: PASS (bidirectional updates, conflicts, faults, persistence, replica notifications, SingleChangeHook, docking events, toolkit)"); fflush(stdout); return 0;
 }

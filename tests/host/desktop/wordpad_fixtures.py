@@ -619,10 +619,59 @@ def generate_images(folder):
         pass
 
 
+
+# ---- linked objects (fx-bc-ax8): [MS-OLEDS] 2.2 OLE1 headers, 2.3.3 OLEStream, [MS-OSHARED] 2.3.7.8 FileMoniker ----
+FILE_MONIKER = bytes([3, 3, 0, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46])
+COMPOSITE_MONIKER = bytes([9, 3, 0, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46])
+def lpas(text):
+    data = text.encode("latin-1") + b"\0" if text is not None else b""
+    return u32(len(data)) + data
+def file_moniker(path, anti=0, unicode_path=None):
+    ansi = path.encode("latin-1", "replace") + b"\0"
+    out = struct.pack("<HI", anti, len(ansi)) + ansi + struct.pack("<HH", 0xFFFF, 0xDEAD) + bytes(16) + u32(0)
+    if unicode_path is None:
+        return out + u32(0)
+    wide = unicode_path.encode("utf-16-le")
+    return out + u32(len(wide) + 6) + u32(len(wide)) + u16(3) + wide
+def ole_stream(path, update=1, remote=0, composite=False, unicode_path=None, relative=None):
+    moniker = FILE_MONIKER + file_moniker(path, unicode_path=unicode_path)
+    if composite:
+        item = b"\x04\x03" + bytes(6) + b"\xc0" + bytes(6) + b"\x46" + u32(2) + b"!\0" + u32(3) + b"R1\0"
+        moniker = COMPOSITE_MONIKER + u32(2) + moniker + item
+    rel = FILE_MONIKER + file_moniker(relative, anti=1) if relative else b""
+    out = u32(0x02000001) + u32(1) + u32(update) + u32(0) + u32(0)
+    out += (u32(len(rel) + 4) + rel) if rel else u32(0)
+    out += u32(len(moniker) + 4) + moniker
+    out += u32(0xFFFFFFFF) + bytes(16) + u32(0) + u32(0) + struct.pack("<QQQ", 0, 0, remote)
+    return out
+def link_objdata(path, remote=0, **kw):
+    """An OLE2 link as Wine's OleConvertIStorageToOLESTREAM writes it: a format-2 OLE1 stream around the storage."""
+    storage = cfb([("\x01Ole", ole_stream(path, remote=remote, **kw)), ("\x03ObjInfo", bytes(6))])
+    return u32(0x0501) + u32(2) + lpas("OLE2Link") + u32(0) + u32(0) + u32(len(storage)) + storage
+def ole1_link(path, item=""):
+    return u32(0x0501) + u32(1) + lpas("PBrush") + lpas(path) + lpas(item or None) + lpas(None) + u32(0) + u32(3)
+def embedded_objdata():
+    storage = cfb([("\x01Ole", u32(0x02000001) + u32(0) + u32(0) + u32(0) + u32(0)), ("CONTENTS", b"data")])
+    return u32(0x0501) + u32(2) + lpas("Paint.Picture") + u32(0) + u32(0) + u32(len(storage)) + storage
+def unix_filetime(seconds):
+    return (seconds + 11644473600) * 10000000
+def generate_links(out):
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "link-ole2.bin").write_bytes(link_objdata("C:\\Docs\\chart.bmp", remote=unix_filetime(1000)))
+    (out / "link-noremote.bin").write_bytes(link_objdata("C:\\Docs\\chart.bmp"))
+    (out / "link-unicode.bin").write_bytes(link_objdata("C:\\Docs\\?.bmp", unicode_path="C:\\Docs\\caf\u00e9 \u20ac.bmp"))
+    (out / "link-composite.bin").write_bytes(link_objdata("D:\\Sheets\\budget.xls", composite=True, relative="Sheets\\budget.xls"))
+    (out / "link-ole1.bin").write_bytes(ole1_link("C:\\Docs\\old.bmp", "1"))
+    (out / "embedded-ole2.bin").write_bytes(embedded_objdata())
+    bad = bytearray(link_objdata("C:\\Docs\\chart.bmp"))
+    (out / "link-truncated.bin").write_bytes(bytes(bad[:len(bad) // 2]))
+
+
 def generate(folder):
     from pathlib import Path
     out = Path(folder)
     out.mkdir(parents=True, exist_ok=True)
+    generate_links(out)
     fonts = [("Times New Roman", 1), ("Arial", 2), ("Courier New", 3)]
     def w(name, data):
         (out / name).write_bytes(data)

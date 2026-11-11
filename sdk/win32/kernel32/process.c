@@ -16,6 +16,8 @@ struct process_info {
 extern BOOL k32_console_child(DWORD) __attribute__((weak));
 extern BOOL k32_console_active(void) __attribute__((weak));
 extern HANDLE W32API GetStdHandle(DWORD) __attribute__((weak));
+extern int k32_native_std(HANDLE) __attribute__((weak));
+extern int k32_native_inheritable(HANDLE) __attribute__((weak));
 extern char *W32API GetCommandLineA(void);
 extern char *W32API GetEnvironmentStringsA(void);
 extern BOOL W32API FreeEnvironmentStringsA(char *);
@@ -117,16 +119,47 @@ BOOL W32API CreateProcessA(const char *application, char *command,
                                    .error = K32_PTR(startup->error),
                                    .title = K32_PTR(startup->title)};
   BOOL console_inherit=k32_console_child && k32_console_active && k32_console_active() && !(flags&0x10u);
+  int inherit_std=0;
   if(console_inherit && inherit && !(wire.flags&0x100u) && GetStdHandle){
     wire.flags|=0x100u;
     wire.input=K32_PTR(GetStdHandle(STD_INPUT_HANDLE));
     wire.output=K32_PTR(GetStdHandle(STD_OUTPUT_HANDLE));
     wire.error=K32_PTR(GetStdHandle(STD_ERROR_HANDLE));
   }
+  /* fx-bc-ax8: standard handles on native descriptors (the Terminal's
+   * pipes, CreatePipe). A child without its own standard handles and without
+   * a new console shares them, as console children share the parent's
+   * console; explicit STARTF_USESTDHANDLES handles that are descriptors
+   * become the child's descriptors 0-2 (bInheritHandles, as on Windows). */
+  uint32_t std_map = 0;
+  if (k32_native_std && GetStdHandle && !console_inherit && !(wire.flags & 0x100u) && !(flags & 0x18u)) {
+    HANDLE std[3] = {GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE)};
+    if (k32_native_std(std[0]) >= 0 || k32_native_std(std[1]) >= 0 || k32_native_std(std[2]) >= 0) {
+      wire.flags |= 0x100u;
+      wire.input = K32_PTR(std[0]); wire.output = K32_PTR(std[1]); wire.error = K32_PTR(std[2]);
+      inherit_std = 1;
+    }
+  }
+  if (k32_native_std && (wire.flags & 0x100u) && (inherit || inherit_std)) {
+    uint32_t *slot[3] = {&wire.input, &wire.output, &wire.error};
+    uint32_t mapped = 0;
+    std_map = W32_SPAWN_STD_MAP;
+    for (unsigned target = 0; target < 3; target++) {
+      int fd = k32_native_std((HANDLE)(uintptr_t)*slot[target]);
+      uint32_t source = W32_SPAWN_STD_NONE;
+      /* Only an inheritable handle reaches the child (Windows: the child's
+       * handle is otherwise invalid); its descriptor becomes the target. */
+      if (fd >= 0 && k32_native_inheritable && k32_native_inheritable((HANDLE)(uintptr_t)*slot[target]) == 1) {
+        source = (uint32_t)fd; *slot[target] = W32_NATIVE_STD_HANDLE(target); mapped = 1;
+      } else if (fd >= 0) *slot[target] = 0;
+      std_map |= source << (8u + 8u * target);
+    }
+    if (!mapped) std_map = 0;
+  }
   struct ciuki_w32_spawn_args a = {
       .image = K32_PTR(path),
       .startup = K32_PTR(&wire),
-      .handle_flags = (ps && ps->inherit ? 1 : 0) | (ts && ts->inherit ? 2 : 0),
+      .handle_flags = (ps && ps->inherit ? 1 : 0) | (ts && ts->inherit ? 2 : 0) | std_map,
       .command = K32_PTR(command ? command : module),
       .directory = directory ? K32_PTR(cwd) : 0,
       .environment = K32_PTR(env),

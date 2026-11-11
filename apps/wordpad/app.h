@@ -9,6 +9,7 @@
 #include "rich.h"
 #include "layout.h"
 #include "objects.h"
+#include "links.h"
 #include "../ciuknote/doc.h"
 #include "../libdeskui/deskui.h"
 #include "../libprint/print.h"
@@ -36,14 +37,33 @@ enum { M_NEW = 1, M_OPEN, M_SAVE, M_SAVEAS, M_PRINT, M_PREVIEW, M_PAGESETUP, M_E
        M_FONT, M_BULLET, M_PARAGRAPH, M_TABS, M_BOLD, M_ITALIC, M_UNDERLINE, M_STRIKE, M_LEFT, M_CENTER, M_RIGHT,
        M_HELP, M_ABOUT, M_COLORMENU, M_FONTMENU, M_SIZEMENU,
        M_PV_NEXT, M_PV_PREV, M_PV_ZOOMIN, M_PV_ZOOMOUT, M_PV_CLOSE,
-       M_INSERTOBJ, M_INSERTPIC, M_OPTIONS, M_JUSTIFY, M_PV_PRINT, M_CONTEXTHELP, M_OBJECT_EDIT, M_OBJECT_UPDATE };
+       M_INSERTOBJ, M_INSERTPIC, M_OPTIONS, M_JUSTIFY, M_PV_PRINT, M_CONTEXTHELP, M_OBJECT_EDIT, M_OBJECT_UPDATE, M_LINKS };
 enum { W_DOC = 100, W_SCROLL, W_STATUS, W_TOOLBAR, W_FORMATBAR, W_FLABEL, W_FIND, W_FNEXT, W_FDIR, W_FCASE, W_FCLOSE,
        W_RLABEL, W_REPL, W_RONE, W_RALL, W_FONTBTN, W_SIZEBTN, W_COLORBTN, W_SEP1, W_SEP2, W_SEP3, W_SEP4,
        W_PVBAR, W_RULER, W_HSCROLL, W_TBGRIP, W_FBGRIP };
 enum { D_CHANGES = 200, D_REPLACE, D_INFO, D_FONT, D_PARAGRAPH, D_TABS, D_PAGESETUP, D_DATETIME, D_OPEN, D_SAVE,
-       D_TEXTWARN, D_NOTICE, D_INSERTOBJ, D_PICFILE, D_OPTIONS, D_SAVEIMPORT };
+       D_TEXTWARN, D_NOTICE, D_INSERTOBJ, D_PICFILE, D_OPTIONS, D_SAVEIMPORT, D_LINKS, D_LINKSRC };
+/* Links dialog controls (OleUIEditLinks: Update Now, Open Source, Change Source, Break Link, Automatic/Manual). */
+enum { L_LIST = 470, L_SOURCE, L_AUTO, L_MANUAL, L_UPDATE, L_OPEN, L_CHANGE, L_BREAK };
+#define WP_LINKS_MAX 32
 /* Popup commands: the font, size and colour menus. */
 enum { P_FONT = 1000, P_SIZE = 1100, P_COLOR = 1200 };
+/* fx-bc-ax8: floating control bars. W_TBFLOAT and W_FBFLOAT are the ids of a
+ * floating bar's tool window notifications (libdeskui du_tool_open);
+ * band_edge WP_BAND_FLOAT means the bar floats. */
+enum { W_TBFLOAT = 160, W_FBFLOAT };
+#define WP_BAND_FLOAT 4
+/* The host shows a floating bar's widget tree in a tool window (MFC
+ * CMiniDockFrameWnd): open (band 0 the toolbar, 1 the format bar; the
+ * window's top left at x, y of the main window's client area; 0 or
+ * -errno), close, and place (where the user moved it). NULL: the bars only
+ * dock. */
+struct wp_float_host {
+    int (*open)(void *ctx, unsigned band, struct du_ui *tool, int width, int height, int x, int y, const char *title);
+    void (*close)(void *ctx, unsigned band);
+    int (*place)(void *ctx, unsigned band, int *x, int *y);
+    void *ctx;
+};
 
 enum wp_after { WP_AFTER_NONE, WP_AFTER_NEW, WP_AFTER_OPEN, WP_AFTER_EXIT, WP_AFTER_DROP };
 /* WP_FMT_WORD and WP_FMT_WRITE: a .doc or .wri document that was imported; it is saved as Rich Text Format. */
@@ -73,6 +93,14 @@ struct wp_app {
     int (*object_from_file)(void *, const char *, struct wp_pic **);
     int (*object_operation)(void *, enum wp_object_op, const char *, const struct wp_pic *, struct wp_pic **);
     int (*object_catalog)(void *, struct wp_object_class *, unsigned);
+    /* Automatic links (OLEUPDATE_ALWAYS): the source's modification time in
+     * seconds; 0 when it cannot be read. NULL: no automatic updates. */
+    int (*link_stamp)(void *, const char *source, int64_t *mtime);
+    struct { const struct wp_pic *pic; int64_t stamp; } link_seen[WP_LINKS_MAX];
+    unsigned link_seen_count, link_count, link_active, link_updates;
+    size_t link_pos[WP_LINKS_MAX];
+    struct du_item link_items[WP_LINKS_MAX];
+    char link_text[WP_LINKS_MAX][3][96], link_source_text[160];
     struct wp_object_class object_classes[31];
     unsigned object_class_count;
     int object_busy, object_cancel;
@@ -91,8 +119,15 @@ struct wp_app {
     /* view */
     struct wp_layout lay; unsigned dirty_para; int top, left, want_x, want_valid;
     int show_toolbar, show_format, show_ruler, show_status;
-    int band_edge[2]; /* top, bottom, left, right */
+    int band_edge[2]; /* top, bottom, left, right, WP_BAND_FLOAT */
     int band_drag, band_original;
+    /* fx-bc-ax8: floating bars: the host, each bar's own widget tree and
+     * window, its floating place (main client coordinates), the edge it
+     * docks to again, the grab point and the press of a grip drag. */
+    const struct wp_float_host *floats;
+    struct du_ui *float_ui[2];
+    int float_open[2], float_x[2], float_y[2], float_set[2], dock_edge[2];
+    int band_grab_x, band_grab_y, band_down_x, band_down_y, grip_band; uint64_t grip_ns;
     int wrap[WP_FORMATS], units;                    /* word wrap per document type, measurement units */
     int caret_on, doc_w, doc_h, hs_visible;
     struct { int kind, index, pos, active; struct wp_pattr orig; } rdrag;  /* ruler drag: marker, tab index, position in twips, the paragraph at its start */
@@ -119,7 +154,7 @@ struct wp_app {
     struct du_item sheet_page;
     /* menus */
     struct du_menu menus[6];
-    struct du_menu_item file_items[9], edit_items[15], view_items[6], insert_items[3], format_items[5], help_items[4];
+    struct du_menu_item file_items[9], edit_items[16], view_items[6], insert_items[3], format_items[5], help_items[4];
     struct du_menu_item popup[8], list_popup[WP_COLORS + 1];
 };
 
@@ -139,4 +174,8 @@ int wp_print_prepare(void *app, const struct cp_page *page, unsigned driver, str
 /* Test hooks. */
 size_t wp_cursor(const struct wp_app *);
 int wp_activate_media(struct wp_app *,size_t);
+/* Automatic link updates: refreshes every automatic link whose source changed
+ * (newer than the object's RemoteUpdateTime, or than the last observation).
+ * The host calls it from its idle loop; returns the number updated. */
+int wp_links_poll(struct wp_app *);
 #endif

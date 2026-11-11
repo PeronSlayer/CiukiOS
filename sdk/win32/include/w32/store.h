@@ -12,6 +12,9 @@ struct w32_store_row {
 };
 _Static_assert(sizeof(struct w32_store_row) == 148, "store row");
 int w32_ciuki_store(struct w32_loader *, struct w32_file *);
+/* fx-bc-ax8: CIUKI_STD_HANDLES of a native launch (bit n = descriptor n), and the mask the started process uses. */
+unsigned w32_native_std_handles(const char *environment);
+extern unsigned w32_native_std_mask;
 NTSTATUS w32_ciuki_start(struct w32_loader *, struct w32_peb *, const char *, const char *,
                          const char *, const char *, struct w32_module **);
 #endif

@@ -90,6 +90,11 @@ msgid "Resolve Conflict"
 msgstr "Risolvi conflitto"
 
 #: apps/accessories/briefcase_view.c
+#, c-format
+msgid "%.*s was added, but its application could not be told that it is now a Briefcase replica (%s)."
+msgstr "%.*s è stato aggiunto, ma non è stato possibile comunicare alla sua applicazione che ora è una replica della Valigetta (%s)."
+
+#: apps/accessories/briefcase_view.c
 msgctxt "menu:briefcase-file"
 msgid "&New Briefcase..."
 msgstr "&Nuova Valigetta..."

@@ -609,7 +609,7 @@ static int owned_opcode(const struct ciuki_message *m, int client)
     case DESK_SET_CURSOR: case DESK_TEXT_CARET: case DESK_CLOSE: case DESK_PONG:
         return client;
     case DESK_CONFIGURE: case DESK_FOCUS: case DESK_KEY: case DESK_MOTION: case DESK_BUTTON:
-    case DESK_CLOSE_REQUEST: case DESK_CLOSED: case DESK_PING: case DESK_V3_HELP:
+    case DESK_CLOSE_REQUEST: case DESK_CLOSED: case DESK_PING: case DESK_V3_HELP: case DESK_OWNED_CAPTION:
         return !client;
     default: return 0;
     }
@@ -853,6 +853,10 @@ int desk_parse(const struct ciuki_message *m, int client,
          * created with DESK_V3_CONTEXTHELP (empty, server to client). */
         if (client || !m->data[3]) return 0;
         break;
+    case DESK_OWNED_CAPTION:
+        /* fx-bc-ax8: an owned tool window's caption double-click (empty, server to client). */
+        if (client || !m->data[3]) return 0;
+        break;
     case DESK_OWNED_WINDOW:
         /* fx-owned-dialogs: reserve owned window byte 3 under its owner. */
         if (!client || !m->data[3] || (m->length!=12 && m->length!=20 && m->length!=28)) return 0;
@@ -860,7 +864,9 @@ int desk_parse(const struct ciuki_message *m, int client,
         if (p->index>DESK_OWNED_MAX || p->index==m->data[3] || (p->style&~DESK_OWNED_STYLES) ||
             ((p->style&DESK_V3_POPUP) && (p->style&DESK_V3_CONTEXTHELP)) ||
             /* fx-owned-dialogs-2: a no-activate window is a pop-up (menu, list, tip) */
-            ((p->style&DESK_OWNED_NOACTIVATE) && ((p->style&3)!=DESK_V3_POPUP || (p->style&DESK_V3_MODAL)))) return 0;
+            ((p->style&DESK_OWNED_NOACTIVATE) && ((p->style&3)!=DESK_V3_POPUP || (p->style&DESK_V3_MODAL))) ||
+            /* fx-bc-ax8: a tool window (floating control bar) is neither modal nor a pop-up */
+            (p->style&3)==3 || ((p->style&3)==DESK_V3_TOOL && (p->style&(DESK_V3_MODAL|DESK_V3_CONTEXTHELP)))) return 0;
         if (m->length>=20) {
             p->x=(int32_t)desk_get32(m->data+12); p->y=(int32_t)desk_get32(m->data+16); p->flags=1;
             if (p->x<-32768 || p->x>32767 || p->y<-32768 || p->y>32767) return 0;

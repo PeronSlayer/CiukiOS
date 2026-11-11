@@ -190,6 +190,11 @@ msgid "&Update Link"
 msgstr "Agg&iorna collegamento"
 
 #: apps/wordpad/app.c
+msgctxt "menu:wordpad-edit"
+msgid "Lin&ks..."
+msgstr "Colle&gamenti..."
+
+#: apps/wordpad/app.c
 msgctxt "menu:wordpad-view"
 msgid "&Toolbar"
 msgstr "&Barra degli strumenti"
@@ -792,6 +797,62 @@ msgid "Insert Picture"
 msgstr "Inserisci immagine"
 
 #: apps/wordpad/app.c
+msgid "(unknown source)"
+msgstr "(origine sconosciuta)"
+
+#: apps/wordpad/app.c
+msgid "Manual"
+msgstr "Manuale"
+
+#: apps/wordpad/app.c
+msgid "Source:"
+msgstr "Origine:"
+
+#: apps/wordpad/app.c
+msgid "Change Source"
+msgstr "Cambia origine"
+
+#: apps/wordpad/app.c
+msgid "Close"
+msgstr "Chiudi"
+
+#: apps/wordpad/app.c
+msgid "Links"
+msgstr "Collegamenti"
+
+#: apps/wordpad/app.c
+msgid "Type"
+msgstr "Tipo"
+
+#: apps/wordpad/app.c
+msgid "Update"
+msgstr "Aggiornamento"
+
+#: apps/wordpad/app.c
+msgid "&Automatic"
+msgstr "&Automatico"
+
+#: apps/wordpad/app.c
+msgid "&Manual"
+msgstr "&Manuale"
+
+#: apps/wordpad/app.c
+msgid "&Update Now"
+msgstr "Aggiorna &ora"
+
+#: apps/wordpad/app.c
+msgid "&Open Source"
+msgstr "Apri o&rigine"
+
+#: apps/wordpad/app.c
+msgid "&Change Source..."
+msgstr "&Cambia origine..."
+
+#: apps/wordpad/app.c
+msgid "&Break Link"
+msgstr "&Interrompi collegamento"
+
+#: apps/wordpad/app.c
 msgid "About WordPad"
 msgstr "Informazioni su WordPad"
 
@@ -1088,8 +1149,18 @@ msgid "&Close"
 msgstr "&Chiudi"
 
 #: apps/wordpad/app.c
-msgid "Drag to dock the bar at a window edge"
-msgstr "Trascinare per ancorare la barra a un bordo della finestra"
+msgid "Drag to dock the bar at a window edge, or away from the edges to float it"
+msgstr "Trascinare per ancorare la barra a un bordo della finestra, o lontano dai bordi per renderla mobile"
+
+#: apps/wordpad/app.c
+msgctxt "caption:wordpad-bar"
+msgid "Toolbar"
+msgstr "Barra degli strumenti"
+
+#: apps/wordpad/app.c
+msgctxt "caption:wordpad-bar"
+msgid "Format Bar"
+msgstr "Barra del formato"
 
 #: apps/wordpad/app.c
 msgid "Type your document here. Use the Format menu or the format bar to change how it looks."

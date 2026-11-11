@@ -792,7 +792,6 @@ DECL(int, GetCurrencyFormatW, (DWORD, DWORD, const WCHAR *, const void *, WCHAR 
 DECL(DWORD, FormatMessageA, (DWORD, const void *, DWORD, DWORD, char *, DWORD, void *));
 DECL(DWORD, FormatMessageW, (DWORD, const void *, DWORD, DWORD, WCHAR *, DWORD, void *));
 DECL(BOOL, Beep, (DWORD, DWORD));
-DECL(BOOL, CreatePipe, (HANDLE *, HANDLE *, SECURITY_ATTRIBUTES *, DWORD));
 DECL(BOOL, PostQueuedCompletionStatus, (HANDLE, DWORD, uintptr_t, OVERLAPPED *));
 DECL(uint64_t, GetTickCount64, (void));
 DECL(BOOL, QueueUserWorkItem, (DWORD(W32API *)(void *), void *, ULONG));
@@ -1371,9 +1370,8 @@ static void *W32API sys_hook(const char *dll, const char *name) {
 }
 static void runtime_tests(void) {
   CHECK(Beep(440, 100) && Beep(0, 0));
-  HANDLE r = 0, wpipe = 0;
-  CHECK(!CreatePipe(&r, &wpipe, 0, 0) && last_error == 120 && !r && !wpipe);
-  CHECK(!CreatePipe(0, &wpipe, 0, 0) && last_error == 87);
+  /* CreatePipe is no longer a stub (fx-bc-ax8): files.c implements it over
+   * kernel byte pipes, covered by tests/host/win32/console_test.c. */
   CHECK(!PostQueuedCompletionStatus((HANDLE)1, 0, 0, 0) && last_error == 120);
   counter = 3723004000ull;
   CHECK(GetTickCount64() == 3723004);

@@ -33,6 +33,7 @@ PIN = "PIN-FROM-FIRST-RUN"
 # A change here is a visible change of WordPad or libdeskui; none of these is guest evidence.
 APP_SCREENS = {
     'wp-media-object.xrgb': '5d35dc63da3c5480a01e662b90716c5e6f88f35428114e30dacf680925c968ba',
+    'wp-links.xrgb': 'b5020e2dddf657b547ff1f9fb9f3205eff248b90621d0d2c94caf1ad119dffee',  # fx-bc-ax8 Edit > Links, reviewed as a screenshot 2026-11-11
     'wp-context.xrgb': '8d679355113dd1c83cb1ced49026a6f4ef54ca2fc729844717116970af359d51',
     'wp-empty.xrgb': 'fdce3bee93d4f53fbab66c84826e5b97a8ae2a7b3af5cc6e7acdd9ef90daf486',
     'wp-find.xrgb': '96fd9454d69e7ba05876145d2e8e00825fef2c8142ff2c47a51b217725113b46',
@@ -47,7 +48,8 @@ APP_SCREENS = {
     'wp-pictures-frame.xrgb': 'efa00753eaa370624faa8dc3a2de7688531cb7fd4bd011b969e502f10e48890d',
     'wp-pictures.xrgb': '0d81ec29be7abfc8eef2637076ab91f3dece54b7d7f3feaabd5920163cf4ae1d',
     'wp-registered-object.xrgb': 'e580d6e9952180f732530ac60cb8942868abcaf6d2cbf1624958e8447920a39d',
-    'wp-docked-bars.xrgb': 'd43ca1806d3b8b9eb95542ac63c133ab85347132d0a2d0bf3d53b34c9c6f74c8',
+    'wp-docked-bars.xrgb': '400004cf241f47862949c4e7954ed9eed3cb5c308bf696ef084c31e9afc16461',  # fx-bc-ax8: format bar at the bottom (it never docks at a side), reviewed 2026-11-11
+    'wp-floating-bars.xrgb': '2016feaf74bf0604e801a603d875274766b5938cf3e2d5199c2f2eee9a4bc4dc',  # fx-bc-ax8 floating Toolbar and Format Bar, reviewed as a screenshot 2026-11-11
     'wp-insert-ole-object.xrgb': '8d3b12909d9e10ea449f8bb6a95c1aec4562eac1fa05313961f7247903d78e81',
     'wp-tabs-alignment.xrgb': 'b72ae5823d1d1e7262595bc7b97e510389701f1d6384069f8ab309e8cbd783d4',
     'wp-preview-1.xrgb': '8f7b08096501d7feb445019f4357a6be24ff8dafb3579b44dbcf4000c87dc184',
@@ -66,7 +68,7 @@ TOOLKIT = ["apps/libdeskui/draw.c", "apps/libdeskui/widgets.c", "apps/libdeskui/
            "apps/libdeskui/dialog.c", "apps/libdeskui/controls.c", "apps/libdeskui/commdlg.c", "apps/libdeskui/textarea.c", "apps/libdeskui/recent.c", "apps/libdeskui/keymap.c",
            "apps/desktop/compositor.c", "apps/desktop/theme.c", "apps/libdeskui/icons.c", "apps/libdeskui/icon_map.c", "apps/libdeskui/iconx.c", "apps/libdeskui/fileicon.c"]
 CORE = ["apps/wordpad/rich.c", "apps/wordpad/rtf.c", "apps/wordpad/layout.c", "apps/wordpad/objects.c"]
-IMPORT = ["apps/wordpad/ole.c", "apps/wordpad/msword.c", "apps/wordpad/write.c", "apps/wordpad/export.c"]
+IMPORT = ["apps/wordpad/ole.c", "apps/wordpad/msword.c", "apps/wordpad/write.c", "apps/wordpad/export.c", "apps/wordpad/links.c"]
 CLIPBOARD = ["apps/libdeskui/mediaobj.c", "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "apps/desktop/protocol.c"]
 
 
@@ -150,7 +152,7 @@ class WordpadTests(unittest.TestCase):
                 actual[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
             self.assertEqual(sorted(actual), sorted(f"wp-{n}.xrgb" for n in (
                 "empty", "formatted", "paragraphs", "font-dialog", "find", "opened", "context", "preview-1", "ruler-bullet", "replace-bar",
-                "justified", "options-dialog", "ruler-units", "nowrap-hscroll", "ruler-drag", "pictures", "pictures-frame", "insert-object", "insert-ole-object", "registered-object", "docked-bars", "word-opened", "word-picture", "tabs-alignment", "media-object")))
+                "justified", "options-dialog", "ruler-units", "nowrap-hscroll", "ruler-drag", "pictures", "pictures-frame", "insert-object", "insert-ole-object", "registered-object", "docked-bars", "floating-bars", "word-opened", "word-picture", "tabs-alignment", "media-object", "links")))
             fresh = {k: v for k, v in actual.items() if APP_SCREENS[k] == PIN}
             if fresh:
                 print("APP_SCREENS", PIN, json.dumps(fresh, indent=1, sort_keys=True))

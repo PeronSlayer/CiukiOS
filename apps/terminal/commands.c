@@ -324,6 +324,24 @@ N_("DIR/ls [path]          CD/cd [path|Computer]\n"
 "Ctrl+C: copy selection or interrupt; Ctrl+V: paste.\n"
 "Disk tools: BACKUP, RESTORE, FDISK (type the command for help).\n"
 "Interactive Lua: .exit returns to the command prompt.\n");
+/* fx-bc-ax8: COMMAND.COM runs NAME, NAME.EXE or NAME.COM from the current
+ * folder (or the path typed) with the command line's own redirection; the
+ * image decides the personality (term_run_command). Other names keep the
+ * built-in error. */
+static int program(struct terminal *t,int n,char **a,int unknown)
+{
+    const char *dot=strrchr(fm_basename(a[0]),'.');
+    if(dot && !equal(dot,".EXE") && !equal(dot,".COM"))return unknown;
+    static const char *const suffix[]={"",".EXE",".COM"};
+    for(unsigned i=dot ? 0 : 1;i<3;i++) {
+        char name[FM_PATH],path[FM_PATH];struct fm_meta meta;
+        if(snprintf(name,sizeof(name),"%s%s",a[0],suffix[i])>=(int)sizeof(name))return -ENAMETOOLONG;
+        if(term_path(t,name,path) || !path[0] || t->host.fs.stat_path(t->host.fs.ctx,path,&meta) || meta.type!=FM_FILE)continue;
+        char *argv[TERM_ARGS];for(int k=0;k<n && k<TERM_ARGS;k++)argv[k]=a[k];
+        argv[0]=path;return t->host.run(t,n,argv);
+    }
+    return unknown;
+}
 int term_command(struct terminal *t,const char *line)
 {
     if(strlen(line)>=DU_TEXT_MAX) { term_write(t,_("Command too long.\n")); return -E2BIG; }
@@ -383,7 +401,7 @@ int term_command(struct terminal *t,const char *line)
         else r=term_lua(t,equal(a[0],"LUA") ? a[1] : a[0],n-(equal(a[0],"LUA") ? 2 : 1),a+(equal(a[0],"LUA") ? 2 : 1));
     }
     else if(term_extra(t,n,a,&r)) {}
-    else r=system_cmd(t,n,a);
+    else if((r=system_cmd(t,n,a))==-ENOSYS && t->host.run)r=program(t,n,a,r);
     if(r<0)term_printf(t,_("%s: %s (error %d)\n"),n>0 ? a[0] : _("Syntax"),term_strerror(-r),-r);
     if(t->ui)du_invalidate(t->ui,(struct du_rect){4,4,t->ui->canvas.width-8,t->ui->canvas.height-8}); return r;
 }

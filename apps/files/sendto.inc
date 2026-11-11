@@ -65,6 +65,159 @@ static int bc_fingerprint(const struct fm_vfs *fs,const char *path,uint64_t *has
     if(!e)*hash=op_hash(h,&total,sizeof(total));
     return e;
 }
+
+/* fx-bc-ax8: one Briefcase. A folder created by the Briefcase window carries
+ * that model's catalogue (CIUKIBC1); Send To, Update Status, Update and Split
+ * then use the same model, so the window sees Explorer's Adds (it reloads a
+ * changed catalogue) and both share baselines, reconcilers and replica
+ * notifications. Builds without the model keep refusing such a folder. */
+#include "../accessories/briefcase.h"
+extern __typeof__(bc_open) bc_open __attribute__((weak));
+extern __typeof__(bc_close) bc_close __attribute__((weak));
+extern __typeof__(bc_add) bc_add __attribute__((weak));
+extern __typeof__(bc_refresh) bc_refresh __attribute__((weak));
+extern __typeof__(bc_update) bc_update __attribute__((weak));
+extern __typeof__(bc_split) bc_split __attribute__((weak));
+extern __typeof__(bc_member_states) bc_member_states __attribute__((weak));
+static int bc_shared(const struct fm_vfs *fs,const char *root)
+{
+    char *path=malloc(FM_PATH);if(!path)return -ENOMEM;
+    int e=fm_join(path,root,BC_FILE),fd=e?e:fs->open(fs->ctx,path,0);free(path);
+    if(fd<0)return fd==-ENOENT?0:fd;
+    char magic[8];unsigned got=0;
+    while(got<sizeof(magic)) { int n=fs->read(fs->ctx,fd,magic+got,(unsigned)sizeof(magic)-got);if(n==-EINTR)continue;if(n<=0)break;got+=(unsigned)n; }
+    fs->close(fs->ctx,fd);
+    return got==sizeof(magic) && !memcmp(magic,"CIUKIBC1",8);
+}
+static int bc_shared_checkpoint(void *ctx) { return bc_cancel(ctx); }
+/* The registered reconcilers and replica notifications through the same COM
+ * worker as the Briefcase window (apps/accessories/briefcase_main.c). */
+#include "../accessories/com_bridge.h"
+extern __typeof__(acc_com_run) acc_com_run __attribute__((weak));
+#define BC_WORKER "/System/Win32/reconcile.exe"
+static int bc_shared_reconcile(void *ctx,const char *document,const char *a,const char *b,const char *output)
+{ const char *args[]={document,a,b,output};return acc_com_run(BC_WORKER,args,4,255u,bc_shared_checkpoint,ctx); }
+static int bc_shared_notify(void *ctx,const char *document,const char *replica,const char *other,const char *output)
+{ const char *args[]={"/notify",document,replica,other,output?output:"-"};return acc_com_run(BC_WORKER,args,5,output?0x1eu:0x0eu,bc_shared_checkpoint,ctx); }
+static int bc_shared_propagate(void *ctx,const char *document,const char *changed,const char *unchanged)
+{ const char *args[]={"/propagate",document,changed,unchanged};return acc_com_run(BC_WORKER,args,4,0x0eu,bc_shared_checkpoint,ctx); }
+static int bc_shared_open(const struct fm_vfs *fs,const char *root,const struct fm_send_callbacks *cb,struct briefcase **out)
+{
+    *out=NULL;if(!bc_open)return -ENOTSUP;
+    struct briefcase *b=calloc(1,sizeof(*b));if(!b)return -ENOMEM;
+    int e=bc_open(b,fs,root,0);
+    if(e){free(b);return e;}
+    b->checkpoint=bc_shared_checkpoint;b->checkpoint_ctx=(void *)cb;
+    if(acc_com_run) { b->reconcile=bc_shared_reconcile;b->notify=bc_shared_notify;b->propagate=bc_shared_propagate;b->reconcile_ctx=(void *)cb; }
+    *out=b;return 0;
+}
+static void bc_shared_close(struct briefcase *b) { if(b){bc_close(b);free(b);} }
+/* A new Briefcase is the shared model's when this build links it. */
+static int bc_shared_create(const struct fm_vfs *fs,const char *root)
+{
+    if(!bc_open)return 0;
+    char *path=malloc(FM_PATH);if(!path)return -ENOMEM;
+    struct fm_meta m;int e=fm_join(path,root,BC_FILE);
+    int r=e?e:fs->stat_path(fs->ctx,path,&m);free(path);
+    if(r!=-ENOENT)return r?r:0;
+    e=fs->stat_path(fs->ctx,root,&m);
+    if(e==-ENOENT)e=fs->mkdir(fs->ctx,root);
+    else if(!e && m.type!=FM_DIR)e=-ENOTDIR;
+    if(e)return e;
+    struct briefcase *b=calloc(1,sizeof(*b));if(!b)return -ENOMEM;
+    e=bc_open(b,fs,root,1);if(!e)bc_close(b);free(b);
+    return e?e:1;
+}
+static int bc_shared_add(const struct fm_vfs *fs,const char *root,char *const *paths,unsigned count,const struct fm_send_callbacks *cb)
+{
+    struct briefcase *b;int e=bc_shared_open(fs,root,cb,&b);
+    for(unsigned i=0;!e && i<count;i++)e=bc_add(b,paths[i]);
+    bc_shared_close(b);return e;
+}
+static enum fm_briefcase_state bc_shared_state(enum bc_status s)
+{
+    return s==BC_CURRENT?FM_BC_CURRENT:s==BC_FROM_ORIGINAL?FM_BC_UPDATE_COPY:s==BC_TO_ORIGINAL?FM_BC_UPDATE_ORIGINAL:
+           s==BC_CONFLICT?FM_BC_CONFLICT:s==BC_ORIGINAL_MISSING?FM_BC_ORPHAN:s==BC_COPY_MISSING?FM_BC_COPY_MISSING:FM_BC_UNAVAILABLE;
+}
+/* Rows: each relationship, then each file of a folder relationship with its
+ * own state (catalogue v3), as the Windows 98 Update dialog lists files. */
+static int bc_shared_records(const struct fm_vfs *fs,const char *root,struct fm_briefcase *out)
+{
+    struct briefcase *b;int e=bc_shared_open(fs,root,NULL,&b);if(e)return e;
+    unsigned rows=b->count;
+    for(unsigned i=0;i<b->count;i++)rows+=b->entries[i].member_count;
+    if(rows>FM_ENTRIES)rows=FM_ENTRIES;
+    if(rows) { out->records=calloc(rows,sizeof(*out->records));if(!out->records)e=-ENOMEM; }
+    unsigned n=0;
+    for(unsigned i=0;!e && i<b->count && n<rows;i++) {
+        const struct bc_entry *v=&b->entries[i];struct fm_briefcase_record *r=&out->records[n++];
+        snprintf(r->source,sizeof(r->source),"%s",v->original);snprintf(r->member,sizeof(r->member),"%s",v->name);
+        r->directory=(unsigned)v->tree;
+        for(unsigned k=0;!e && k<v->member_count && n<rows;k++) {
+            r=&out->records[n++];
+            if(fm_join(r->source,v->original,v->members[k].path) || fm_join(r->member,v->name,v->members[k].path))e=-ENAMETOOLONG;
+            r->directory=v->members[k].type==FM_DIR;
+        }
+    }
+    if(!e){out->count=n;out->shared=1;}
+    bc_shared_close(b);return e;
+}
+/* The relationship of a row; *member receives a folder file's relative path. */
+static int bc_shared_index(const struct briefcase *b,const struct fm_briefcase_record *r,const char **member)
+{
+    const char *slash=strchr(r->member,'/');size_t n=slash?(size_t)(slash-r->member):strlen(r->member);
+    if(member)*member=slash?slash+1:NULL;
+    for(unsigned i=0;i<b->count;i++) {
+        const struct bc_entry *v=&b->entries[i];
+        if(strlen(v->name)!=n || strncmp(v->name,r->member,n))continue;
+        if(!slash)return fm_same_path(v->original,r->source)?(int)i:-EBUSY;
+        char *source=malloc(FM_PATH);if(!source)return -ENOMEM;
+        int match=v->tree && !fm_join(source,v->original,slash+1) && fm_same_path(source,r->source);
+        free(source);return match?(int)i:-EBUSY;
+    }
+    return -EBUSY;   /* rebound or removed by another window */
+}
+static int bc_shared_update(const struct fm_vfs *fs,const char *root,const struct fm_briefcase_record *expected,enum fm_briefcase_action action,const struct fm_send_callbacks *cb)
+{
+    struct briefcase *b;int e=bc_shared_open(fs,root,cb,&b);if(e)return e;
+    const char *member=NULL;
+    int index=expected?bc_shared_index(b,expected,&member):-1;
+    if(index<-1)e=index;
+    else if(action==FM_BC_SPLIT && member)e=-EINVAL;   /* a folder is split as a whole */
+    else if(action==FM_BC_SPLIT) {
+        if(expected)e=bc_split(b,(unsigned)index);
+        else while(!e && b->count)e=bc_split(b,b->count-1);
+    } else if(expected) e=bc_update(b,(unsigned)index,action==FM_BC_KEEP_ORIGINAL?BC_USE_ORIGINAL:action==FM_BC_KEEP_COPY?BC_USE_COPY:BC_AUTOMATIC);
+    else if(action!=FM_BC_UPDATE) e=-EINVAL;
+    else {
+        /* Update All never advances a conflict or an unavailable pair. */
+        e=bc_refresh(b);
+        for(unsigned i=0;!e && i<b->count;i++) {
+            enum bc_status s=b->entries[i].status;
+            if(s==BC_CONFLICT || s==BC_ORIGINAL_MISSING || s==BC_UNAVAILABLE)continue;
+            e=bc_update(b,i,BC_AUTOMATIC);
+            if(e==-EEXIST)e=0;
+        }
+    }
+    bc_shared_close(b);return e;
+}
+static int bc_shared_status(const struct fm_vfs *fs,const struct fm_briefcase *fb,unsigned index,enum fm_briefcase_state *state,const struct fm_send_callbacks *cb)
+{
+    if(index>=fb->count)return -EINVAL;
+    struct briefcase *b;int e=bc_shared_open(fs,fb->root,cb,&b);if(e)return e;
+    const char *member=NULL;
+    int i=bc_shared_index(b,&fb->records[index],&member);
+    if(i<0)e=i;else e=bc_refresh(b);
+    if(!e)*state=bc_shared_state(b->entries[i].status);
+    if(!e && member) {
+        struct bc_member_state *states=NULL;unsigned count=0;
+        e=bc_member_states?bc_member_states(b,(unsigned)i,&states,&count):-ENOTSUP;
+        unsigned k=0;while(!e && k<count && strcmp(states[k].path,member))k++;
+        if(!e)*state=k<count?bc_shared_state(states[k].status):FM_BC_BOTH_MISSING;
+        free(states);
+    }
+    bc_shared_close(b);return e;
+}
 void fm_briefcase_free(struct fm_briefcase *b)
 { if(b) { free(b->records);memset(b,0,sizeof(*b)); } }
 static int bc_save(const struct fm_vfs *fs,const struct fm_briefcase *b)
@@ -83,7 +236,11 @@ static int bc_save(const struct fm_vfs *fs,const struct fm_briefcase *b)
 int fm_briefcase_open(const struct fm_vfs *fs,const char *root,int create,struct fm_briefcase *b)
 {
     if(!bc_absolute(root) || strlen(root)>=FM_PATH)return -EINVAL;
-    memset(b,0,sizeof(*b));strcpy(b->root,root);int e=bc_ancestor(fs,root);if(e)return e;
+    memset(b,0,sizeof(*b));strcpy(b->root,root);
+    int shared=bc_shared(fs,root);if(shared<0)return shared;
+    if(!shared && create && bc_absolute(root)) { shared=bc_shared_create(fs,root);if(shared<0)return shared; }
+    if(shared)return bc_shared_records(fs,root,b);
+    int e=bc_ancestor(fs,root);if(e)return e;
     if(create) {
         struct fm_meta directory;e=fs->stat_path(fs->ctx,root,&directory);
         if(e==-ENOENT)e=fs->mkdir(fs->ctx,root);
@@ -234,6 +391,10 @@ static int bc_import(const struct fm_vfs *fs,struct fm_briefcase *b,const char *
 int fm_briefcase_add(const struct fm_vfs *fs,const char *root,char *const *paths,unsigned count,const struct fm_send_callbacks *cb)
 {
     if(!paths || !count || count>FM_ENTRIES)return -EINVAL;
+    int shared=bc_absolute(root)?bc_shared(fs,root):-EINVAL;
+    if(!shared)shared=bc_shared_create(fs,root);
+    if(shared<0)return shared;
+    if(shared)return bc_shared_add(fs,root,paths,count,cb);
     struct fm_briefcase *b=calloc(1,sizeof(*b));char *lock=malloc(FM_PATH);if(!b || !lock) { free(b);free(lock);return -ENOMEM; }
     int e=fm_briefcase_open(fs,root,1,b);int locked=0;if(!e) { e=bc_lock(fs,root,lock);locked=!e; }
     if(!e) { fm_briefcase_free(b);e=fm_briefcase_open(fs,root,0,b); }
@@ -266,6 +427,7 @@ static int bc_inspect(const struct fm_vfs *fs,const struct fm_briefcase *b,unsig
 }
 int fm_briefcase_status(const struct fm_vfs *fs,const struct fm_briefcase *b,unsigned index,enum fm_briefcase_state *state,const struct fm_send_callbacks *cb)
 {
+    if(b->shared)return bc_shared_status(fs,b,index,state,cb);
     struct bc_snapshot snapshot;
     return bc_inspect(fs,b,index,state,&snapshot,cb);
 }
@@ -337,6 +499,9 @@ static int bc_discover(const struct fm_vfs *fs,struct fm_briefcase *b,const char
 int fm_briefcase_update(const struct fm_vfs *fs,const char *root,const struct fm_briefcase_record *expected,enum fm_briefcase_action action,const struct fm_send_callbacks *cb)
 {
     if((unsigned)action>FM_BC_SPLIT)return -EINVAL;
+    int shared=bc_absolute(root)?bc_shared(fs,root):-EINVAL;
+    if(shared<0)return shared;
+    if(shared)return bc_shared_update(fs,root,expected,action,cb);
     struct fm_briefcase *b=calloc(1,sizeof(*b));char *lock=malloc(FM_PATH),*local=malloc(FM_PATH);
     if(!b || !lock || !local) { free(b);free(lock);free(local);return -ENOMEM; }
     int e=bc_lock(fs,root,lock),locked=!e;if(!e)e=fm_briefcase_open(fs,root,0,b);

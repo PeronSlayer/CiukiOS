@@ -127,6 +127,7 @@ static int window_open(struct du_window *w, struct du_ui *u, int channel, int wi
     w->owned.surface = -1;
     for (unsigned k = 0; k < DU_DIALOG_DEPTH; k++) w->owned_levels[k].surface = -1;
     for (unsigned k = 0; k < DU_POPUPS; k++) w->owned_popups[k].surface = -1;
+    for (unsigned k = 0; k < DU_TOOLS; k++) w->owned_tools[k].surface = -1;
     w->resizable = min_width > 0 && min_height > 0;
     size_t len = strlen(title);
     if (!len || len > DESK_TITLE_MAX || width <= 0 || height <= 0 ||
@@ -439,6 +440,7 @@ static struct du_owned *owned_find(struct du_window *w, unsigned n)
     if (w->owned.state > 0 && w->owned.n == n) return &w->owned;
     for (unsigned k = 0; k < DU_DIALOG_DEPTH; k++) if (w->owned_levels[k].state > 0 && w->owned_levels[k].n == n) return &w->owned_levels[k];
     for (unsigned k = 0; k < DU_POPUPS; k++) if (w->owned_popups[k].state > 0 && w->owned_popups[k].n == n) return &w->owned_popups[k];
+    for (unsigned k = 0; k < DU_TOOLS; k++) if (w->owned_tools[k].state > 0 && w->owned_tools[k].n == n) return &w->owned_tools[k];
     return NULL;
 }
 /* A number no open window uses and none waits for its CLOSED: a late CLOSED
@@ -464,9 +466,9 @@ static void owned_close(struct du_window *w, struct du_owned *o)
     w->owned_closing |= 1ull << o->n;
     /* The current dialog's canvas goes with it (not a parent's that came back). */
     if (w->ui->dialog_canvas.pixels && w->ui->dialog_canvas.pixels == o->back) du_dialog_window(w->ui, NULL, 0, 0);
-    if (o->popup.kind) du_popup_placed(w->ui, &o->popup, INT_MIN, INT_MIN);
+    if (o->popup.kind) du_popup_placed(o->popup_ui ? o->popup_ui : w->ui, &o->popup, INT_MIN, INT_MIN);
     owned_free(o);
-    o->state = 0; o->popup = (struct du_popup_box){0};
+    o->state = 0; o->popup = (struct du_popup_box){0}; o->popup_ui = NULL;
 }
 static size_t owned_title(char *out, const char *title)
 {
@@ -611,28 +613,34 @@ static void owned_sync(struct du_window *w)
         o->state = 1; owned_fallback(w);
     }
 }
-/* fx-owned-dialogs-2: menus, lists and tips go back inside their windows. */
-static void popups_fallback(struct du_window *w)
+/* fx-owned-dialogs-2: menus, lists and tips go back inside their windows
+ * (of the main window, or of tool window `tool`'s view when not NULL). */
+static void popups_fallback(struct du_window *w, struct du_ui *view)
 {
-    for (unsigned k = 0; k < DU_POPUPS; k++) owned_close(w, &w->owned_popups[k]);
-    w->ui->popup_windows = 0;
-    memset(w->ui->popup_placed, 0, sizeof(w->ui->popup_placed));
-    w->ui->dirty = 1; if (w->ui->dialog_shown) w->ui->dialog_dirty = 1;
+    struct du_ui *u = view ? view : w->ui;
+    for (unsigned k = 0; k < DU_POPUPS; k++) {
+        struct du_owned *o = &w->owned_popups[k];
+        if ((o->popup_ui ? o->popup_ui : w->ui) == u) owned_close(w, o);
+    }
+    u->popup_windows = 0;
+    memset(u->popup_placed, 0, sizeof(u->popup_placed));
+    u->dirty = 1; if (u->dialog_shown) u->dialog_dirty = 1;
 }
 /* One pop-up window per open menu level, combo list, tooltip and What's This?
- * text, owned by the window of the view it belongs to. */
-static void popups_sync(struct du_window *w)
+ * text, owned by the window of the view it belongs to. fx-bc-ax8: the
+ * pop-ups of a tool window's view (tool != NULL) are owned by that window. */
+static void popups_sync_view(struct du_window *w, struct du_owned *tool)
 {
-    struct du_ui *u = w->ui;
-    if (!u->popup_windows) return;
+    struct du_ui *u = tool ? tool->tool : w->ui, *key = tool ? tool->tool : NULL;
+    if (!u || !u->popup_windows) return;
     struct du_popup_box want[DU_POPUPS];
     unsigned n = du_popups(u, want, DU_POPUPS), taken[DU_POPUPS] = {0};
     for (unsigned k = 0; k < DU_POPUPS; k++) {
         struct du_owned *o = &w->owned_popups[k];
-        if (o->state <= 0) continue;
+        if (o->state <= 0 || o->popup_ui != key) continue;
         unsigned owner = 0; int keep = -1;
         for (unsigned j = 0; j < n && keep < 0; j++) {
-            owner = want[j].view && w->owned.state > 0 ? w->owned.n : 0;
+            owner = tool ? tool->n : want[j].view && w->owned.state > 0 ? w->owned.n : 0;
             if (!taken[j] && want[j].key == o->popup.key && want[j].kind == o->popup.kind && want[j].level == o->popup.level &&
                 want[j].box.w == o->width && want[j].box.h == o->height && owner == o->owner) keep = (int)j;
         }
@@ -641,20 +649,26 @@ static void popups_sync(struct du_window *w)
     }
     for (unsigned j = 0; j < n; j++) {
         if (taken[j]) continue;
-        if (want[j].view && w->owned.state <= 0) continue;   /* its dialog's window comes first */
+        if (tool && tool->state != 2) return;   /* its tool window comes first */
+        if (!tool && want[j].view && w->owned.state <= 0) continue;   /* its dialog's window comes first */
         struct du_owned *o = NULL;
         for (unsigned k = 0; k < DU_POPUPS && !o; k++) if (w->owned_popups[k].state <= 0) o = &w->owned_popups[k];
-        if (!o) { popups_fallback(w); return; }
-        unsigned owner = want[j].view ? w->owned.n : 0;
+        if (!o) { popups_fallback(w, key); return; }
+        unsigned owner = tool ? tool->n : want[j].view ? w->owned.n : 0;
         if (owned_create(w, o, want[j].box.w, want[j].box.h, owner, DESK_V3_POPUP | DESK_OWNED_NOACTIVATE, 1,
                          want[j].box.x, want[j].box.y, want[j].alt_x, want[j].alt_y, " ")) {
             if (errno == EAGAIN) return;   /* the queue is full: next turn */
             fprintf(stderr, "[deskui] pop-up window failed: %s\n", strerror(errno));
-            popups_fallback(w); return;
+            popups_fallback(w, key); return;
         }
-        o->popup = want[j]; o->serial = 0;
+        o->popup = want[j]; o->serial = 0; o->popup_ui = key;
         u->popup_dirty = 1;
     }
+}
+static void popups_sync(struct du_window *w)
+{
+    popups_sync_view(w, NULL);
+    for (unsigned k = 0; k < DU_TOOLS; k++) if (w->owned_tools[k].state > 0) popups_sync_view(w, &w->owned_tools[k]);
 }
 static void owned_present(struct du_owned *o)
 {
@@ -710,19 +724,31 @@ static void owned_turn(struct du_window *w, int dirty)
         owned_damage(w, l);
         owned_cursor(w, l, DESK_CURSOR_ARROW);
     }
-    /* fx-owned-dialogs-2: the pop-ups. */
-    int popups = dirty || u->popup_dirty;
-    u->popup_dirty = 0;
+    /* fx-bc-ax8: the tool windows, each with its own widget tree. */
+    for (unsigned k = 0; k < DU_TOOLS; k++) {
+        struct du_owned *t = &w->owned_tools[k];
+        if (t->state != 2 || !t->tool) continue;
+        if (dirty || t->tool->dirty) {
+            t->tool->canvas = (struct du_canvas){t->back, t->width, t->height, {0, 0, t->width, t->height}};
+            du_render(t->tool); owned_present(t);
+        }
+        owned_damage(w, t);
+        owned_cursor(w, t, du_cursor_at(t->tool));
+    }
+    /* fx-owned-dialogs-2: the pop-ups (fx-bc-ax8: of every view). */
     for (unsigned k = 0; k < DU_POPUPS; k++) {
         struct du_owned *p = &w->owned_popups[k];
         if (p->state != 2) continue;
-        if (popups) {
+        struct du_ui *pu = p->popup_ui ? p->popup_ui : u;
+        if (dirty || pu->popup_dirty) {
             struct du_canvas c = {p->back, p->width, p->height, {0, 0, p->width, p->height}};
-            du_render_popup(u, &p->popup, &c); owned_present(p);
+            du_render_popup(pu, &p->popup, &c); owned_present(p);
         }
         owned_damage(w, p);
         owned_cursor(w, p, DESK_CURSOR_ARROW);
     }
+    u->popup_dirty = 0;
+    for (unsigned k = 0; k < DU_TOOLS; k++) if (w->owned_tools[k].tool) w->owned_tools[k].tool->popup_dirty = 0;
     if (o->state != 2) return;
     if (dirty || u->dialog_dirty) { du_render_dialog(u); owned_present(o); }
     owned_damage(w, o);
@@ -756,7 +782,8 @@ static void owned_logical(const struct du_owned *o, struct ciuki_input_event *e)
  * its coordinates): the menu loop sees the press, as with Windows' capture. */
 static void popup_message(struct du_window *w, struct du_owned *o, struct desk_packet *p)
 {
-    struct du_ui *u = w->ui; struct ciuki_message m;
+    struct du_ui *u = o->popup_ui ? o->popup_ui : w->ui, *view = o->popup_ui; struct ciuki_message m;
+    int main_view = !view;
     switch (p->opcode) {
     case DESK_CONFIGURE:
         if ((p->flags & DESK_CONFIGURE_COMMITTED) && p->width == o->info.width && p->height == o->info.height) {
@@ -773,13 +800,13 @@ static void popup_message(struct du_window *w, struct du_owned *o, struct desk_p
     case DESK_CLOSED:
         fprintf(stderr, "[deskui] pop-up window closed by the desktop (state %d)\n", o->state);
         o->state = 0; owned_free(o);   /* refused: menus, lists and tips go back inside the windows */
-        popups_fallback(w);
+        popups_fallback(w, view);
         break;
     case DESK_PING:
         desk_message(&m, DESK_PONG, 8); desk_put32(m.data + 4, p->serial); (void)owned_queue(w, o, &m);
         break;
     case DESK_CLOSE_REQUEST: {   /* a press outside it: the menu loop ends */
-        int entered = o->popup.view ? du_view_enter(u) : 0;
+        int entered = main_view && o->popup.view ? du_view_enter(u) : 0;
         du_popups_close(u);
         du_view_leave(u, entered);
         break;
@@ -788,8 +815,8 @@ static void popup_message(struct du_window *w, struct du_owned *o, struct desk_p
         if (p->event.type == CIUKI_INPUT_RESYNC) break;
         owned_logical(o, &p->event);
         if (p->event.type == CIUKI_INPUT_MOTION) { p->event.value += o->popup.at.x; p->event.value2 += o->popup.at.y; }
-        int entered = o->popup.view ? du_view_enter(u) : 0;
-        if (!o->popup.view || entered) du_input(u, &p->event);
+        int entered = main_view && o->popup.view ? du_view_enter(u) : 0;
+        if (!main_view || !o->popup.view || entered) du_input(u, &p->event);
         du_view_leave(u, entered);
         break;
     }
@@ -820,6 +847,103 @@ static void level_message(struct du_window *w, struct du_owned *o, unsigned leve
     default: break;   /* input: the dialog above it disables it */
     }
 }
+/* ---- fx-bc-ax8: persistent tool windows ---------------------------------
+ * The floating control bars of an MFC frame (CMiniDockFrameWnd, a
+ * WS_EX_TOOLWINDOW pop-up owned by the frame): their own widget tree, input
+ * and paint; the program hears Close, a lost window, a caption double-click
+ * and a move through the main ui (deskui.h du_tool_open). */
+static void tool_lost(struct du_window *w, struct du_owned *o)
+{
+    struct du_ui *tool = o->tool; int id = o->tool_id;
+    for (unsigned k = 0; k < DU_POPUPS; k++) if (w->owned_popups[k].popup_ui == tool) owned_close(w, &w->owned_popups[k]);
+    if (o->state > 0) owned_close(w, o);
+    owned_free(o);
+    o->state = 0; o->tool = NULL; o->tool_id = 0;
+    if (tool) { du_release(tool); tool->popup_windows = 0; }
+    if (id) du_post(w->ui, DU_EV_ACTIVATE, id, 1);
+}
+static void tool_message(struct du_window *w, struct du_owned *o, struct desk_packet *p)
+{
+    struct du_ui *t = o->tool; struct ciuki_message m;
+    switch (p->opcode) {
+    case DESK_CONFIGURE: {
+        if ((p->flags & DESK_CONFIGURE_COMMITTED) && p->width == o->info.width && p->height == o->info.height) {
+            o->state = 2; if (t) t->dirty = 1;
+        }
+        if (p->index && w->dpi) {   /* where its frame is in the owner's client area */
+            int x = (p->x * 96) / (int)w->dpi, y = (p->y * 96) / (int)w->dpi;
+            if (x != o->origin_x || y != o->origin_y) {
+                o->origin_x = x; o->origin_y = y;
+                if (o->tool_id) du_post(w->ui, DU_EV_CHANGE, o->tool_id, 0);
+            }
+        }
+        break;
+    }
+    case DESK_CLOSED:
+        fprintf(stderr, "[deskui] tool window closed by the desktop (state %d)\n", o->state);
+        o->state = 0;   /* already gone: no CLOSE */
+        tool_lost(w, o);
+        break;
+    case DESK_PING:
+        desk_message(&m, DESK_PONG, 8); desk_put32(m.data + 4, p->serial); (void)owned_queue(w, o, &m);
+        break;
+    case DESK_FOCUS:
+        if (!t) break;
+        if (!p->focused) { du_release(t); du_popups_close(t); }
+        du_window_focus(t, p->focused != 0);
+        break;
+    case DESK_CLOSE_REQUEST:
+        if (o->tool_id) du_post(w->ui, DU_EV_ACTIVATE, o->tool_id, 0);
+        break;
+    case DESK_OWNED_CAPTION:
+        if (o->tool_id) du_post(w->ui, DU_EV_ACTIVATE, o->tool_id, 2);
+        break;
+    case DESK_KEY: case DESK_MOTION: case DESK_BUTTON:
+        if (!t || p->event.type == CIUKI_INPUT_RESYNC) break;
+        owned_logical(o, &p->event);
+        du_input(t, &p->event);
+        break;
+    default: break;
+    }
+}
+int du_tool_open(struct du_window *w, unsigned slot, struct du_ui *tool, int width, int height, int x, int y,
+                 const char *title, int id)
+{
+    if (!w || slot >= DU_TOOLS || !tool || !id || !title || w->closed || w->closing) { errno = EINVAL; return -1; }
+    for (unsigned k = 0; k < DU_TOOLS; k++)
+        if (k != slot && w->owned_tools[k].state > 0 && w->owned_tools[k].tool == tool) { errno = EBUSY; return -1; }
+    struct du_owned *o = &w->owned_tools[slot];
+    if (o->state > 0) du_tool_close(w, slot);
+    if (owned_create(w, o, width, height, 0, DESK_V3_TOOL, 1, x, y, x, y, title)) return -1;
+    o->tool = tool; o->tool_id = id; o->origin_x = x; o->origin_y = y; o->serial = 0;
+    o->popup = (struct du_popup_box){0}; o->popup_ui = NULL;
+    /* The tool's view: its canvas is the window's back buffer; the program's
+     * sounds, Help and input settings are the main window's. */
+    struct du_ui *u = w->ui;
+    tool->canvas = (struct du_canvas){o->back, width, height, {0, 0, width, height}};
+    tool->sound = u->sound; tool->sound_ctx = u->sound_ctx;
+    tool->help_open = u->help_open; tool->help_ctx = u->help_ctx;
+    tool->input_layout = u->input_layout; tool->input_blink_ms = u->input_blink_ms;
+    tool->input_wheel_lines = u->input_wheel_lines; tool->input_double_ms = u->input_double_ms;
+    tool->popup_windows = 1; tool->focused_window = 0; tool->dirty = 1;
+    return 0;
+}
+void du_tool_close(struct du_window *w, unsigned slot)
+{
+    if (!w || slot >= DU_TOOLS) return;
+    struct du_owned *o = &w->owned_tools[slot];
+    o->tool_id = 0;   /* the program closed it: no notification */
+    tool_lost(w, o);
+}
+int du_tool_state(const struct du_window *w, unsigned slot)
+{ return w && slot < DU_TOOLS && w->owned_tools[slot].state > 0 ? w->owned_tools[slot].state : 0; }
+int du_tool_place(const struct du_window *w, unsigned slot, int *x, int *y)
+{
+    if (!w || slot >= DU_TOOLS || w->owned_tools[slot].state <= 0) { errno = ENOENT; return -1; }
+    if (x) *x = w->owned_tools[slot].origin_x;
+    if (y) *y = w->owned_tools[slot].origin_y;
+    return 0;
+}
 /* A message for an owned window (header byte 3). */
 static void owned_message(struct du_window *w, struct desk_packet *p)
 {
@@ -829,6 +953,7 @@ static void owned_message(struct du_window *w, struct desk_packet *p)
         return;
     }
     if (o >= w->owned_popups && o < w->owned_popups + DU_POPUPS) { popup_message(w, o, p); return; }
+    if (o >= w->owned_tools && o < w->owned_tools + DU_TOOLS) { tool_message(w, o, p); return; }
     if (o != &w->owned) { level_message(w, o, (unsigned)(o - w->owned_levels), p); return; }
     struct ciuki_message m;
     switch (p->opcode) {
@@ -1010,6 +1135,7 @@ int du_window_turn(struct du_window *w, uint64_t now)
         return w->closed ? 0 : 1;
     }
     du_tick(w->ui, now);
+    for (unsigned k = 0; k < DU_TOOLS; k++) if (w->owned_tools[k].state == 2 && w->owned_tools[k].tool) du_tick(w->owned_tools[k].tool, now);
     unsigned cursor=du_cursor_at(w->ui);
     if (w->configured && cursor!=w->cursor_sent && w->count < DU_TX_MAX) {
         struct ciuki_message m; desk_message(&m,DESK_SET_CURSOR,8); desk_put32(m.data+4,cursor);
@@ -1094,6 +1220,12 @@ int du_window_wait(struct du_window *w, uint64_t deadline)
     int owned_damage=w->owned.damaged, popup_open=0;
     for (unsigned k=0;k<DU_DIALOG_DEPTH;k++) owned_damage|=w->owned_levels[k].damaged;
     for (unsigned k=0;k<DU_POPUPS;k++) { owned_damage|=w->owned_popups[k].damaged; popup_open|=w->owned_popups[k].state>0; }
+    /* fx-bc-ax8: a tool window that needs painting is served at once. */
+    for (unsigned k=0;k<DU_TOOLS;k++) {
+        const struct du_owned *t=&w->owned_tools[k];
+        owned_damage|=t->damaged;
+        if (t->state==2 && t->tool && (t->tool->dirty || t->tool->popup_dirty) && !w->closing && w->count<DU_TX_MAX-2) return 0;
+    }
     /* fx-owned-dialogs: a dialog that needs its window, or whose window
      * needs painting, is served at once like the main window. */
     if (!w->closing && w->count<DU_TX_MAX-2 && ((u->dialog_owned && u->dialog.kind && !w->owned.state) ||
@@ -1145,6 +1277,7 @@ void du_window_destroy(struct du_window *w)
     owned_free(&w->owned);
     for (unsigned k = 0; k < DU_DIALOG_DEPTH; k++) owned_free(&w->owned_levels[k]);
     for (unsigned k = 0; k < DU_POPUPS; k++) owned_free(&w->owned_popups[k]);
+    for (unsigned k = 0; k < DU_TOOLS; k++) { owned_free(&w->owned_tools[k]); w->owned_tools[k].tool = NULL; w->owned_tools[k].state = 0; }
     release_old(w);
     if (w->pixels) { munmap(w->pixels, w->info.allocation_bytes); w->pixels = NULL; }
     free(w->back); w->back = NULL;
