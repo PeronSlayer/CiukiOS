@@ -247,6 +247,9 @@ static struct req *req(struct nb_client *c, unsigned command, const char *name, 
     struct req *q = calloc(1, sizeof(*q));
     q->r.command = (uint8_t)command; q->r.client = c; q->r.complete = complete_cb; q->r.context = q;
     q->r.buffer = q->data; q->r.length = sizeof(q->data); q->r.tag = (uintptr_t)q;
+    /* As netbios_user does (fx-kfix-r7): the /dev/net path marks its own
+     * private resolver and preload requests. */
+    q->r.privileged = command == NB_RESOLVE || command == NB_PRELOAD;
     if (name) { memset(q->r.name, ' ', 16); memcpy(q->r.name, name, strlen(name)); }
     if (callname) { memset(q->r.callname, ' ', 16); memcpy(q->r.callname, callname, strlen(callname)); }
     return q;
@@ -286,6 +289,10 @@ static void test_names(void)
     struct req *q = req(ca, NB_ADDNAME, "*BAD", 0); CHECK(submit(a, q) == NB_NOWILD); free(q);
     q = req(ca, NB_ADDNAME, "X", 0); q->r.lana = 1; CHECK(submit(a, q) == NB_BRIDGE); free(q);
     q = req(ca, 0x7f, 0, 0); CHECK(submit(a, q) == NB_ILLCMD); free(q);
+    /* fx-kfix-r7 (review P1-1): the private commands need the privileged
+     * request flag; a DOS NCB never carries it. */
+    q = req(ca, NB_PRELOAD, 0, 0); q->r.privileged = false; q->r.length = 0; CHECK(submit(a, q) == NB_ILLCMD); free(q);
+    q = req(ca, NB_RESOLVE, 0, "ANY"); q->r.privileged = false; CHECK(submit(a, q) == NB_ILLCMD); free(q);
     q = req(ca, NB_ENUM, 0, 0); CHECK(submit(a, q) == NB_GOODRET); CHECK(q->data[0] == 1 && q->data[1] == 0); free(q);
     q = req(ca, NB_ENUM, 0, 0); q->r.length = 10; CHECK(submit(a, q) == NB_BUFLEN); free(q);
     /* Release on client close lets another node register the name. */

@@ -70,6 +70,9 @@ void dosvm_pool_free(struct dosvm *v, struct vm_block *b)
 int dosvm_copy_region(struct dosvm *v, uint32_t src, uint32_t dst, uint32_t n, bool exchange)
 {
     if (!dosvm_range(v,src,n,exchange) || !dosvm_range(v,dst,n,true)) return -EFAULT;
+    /* fx-kfix-r7 (review P2-3): the caller's destination (and, exchanging,
+     * its source) may not be the DOS system area under Protected. */
+    if (!dosvm_user_buffer(v,dst,n) || (exchange && !dosvm_user_buffer(v,src,n))) return -EFAULT;
     uint8_t a[256], b[256];
     bool reverse=dst>src && dst-src<n;
     uint32_t done=0;
@@ -240,7 +243,7 @@ static uint8_t xms_move(struct dosvm *v, struct v86_frame *f)
     if (dosvm_set_a20(v,true)) return 0x82;
     uint8_t result=0;
     if (!dosvm_range(v,address[0],len,false)) result=0xA4;
-    else if (!dosvm_range(v,address[1],len,true)) result=0xA6;
+    else if (!dosvm_range(v,address[1],len,true) || !dosvm_user_buffer(v,address[1],len)) result=0xA6;
     else if (dosvm_copy_region(v,address[0],address[1],len,false)) result=0xA7;
     if (dosvm_set_a20(v,a20)) result=0x82;
     return result;

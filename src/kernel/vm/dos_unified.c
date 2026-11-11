@@ -218,11 +218,25 @@ static void protect_arm(struct dos_unified *d) {
     p->armed=rd(d,at(l->driver_seg,0),p->driver_header,sizeof(p->driver_header));
     for (unsigned i=0;p->armed && i<l->blocks;i++) p->armed=rd(d,l->block[i],p->sft_header[i],6);
 }
+static bool protect_overlap(const struct dfv2_protect *p,uint64_t first,uint64_t end) {
+    for (unsigned i=0;i<p->count;i++) if (first<p->range[i].end && p->range[i].first<end) return true;
+    return false;
+}
+/* fx-kfix-r7 (review P2-2): with A20 off the CPU wraps 100000h-10FFFFh onto
+ * the first 64 KiB (dosvm_set_a20 maps that alias), so FFFF:0DA0 (linear
+ * 100D90h) is D90h, kernel data: the alias part of the range is checked as
+ * the low range it reaches. 64-bit ends: a protected-mode linear near 4 GiB
+ * does not wrap the comparison. */
 bool dos_unified_user_write(struct dos_unified *d,uint32_t linear,uint32_t bytes) {
     struct dfv2_protect *p=&d->protect;
     if (!p->enabled || !p->armed || !d->bound || !bytes) return true;
-    for (unsigned i=0;i<p->count;i++)
-        if (linear<p->range[i].end && p->range[i].first<linear+bytes) { p->refused++; return false; }
+    uint64_t first=linear,end=(uint64_t)linear+bytes;
+    bool hit=protect_overlap(p,first,end);
+    if (!hit && d->a20_off && first<0x110000u && end>0x100000u) {
+        uint64_t a=first<0x100000u ? 0x100000u : first,b=end<0x110000u ? end : 0x110000u;
+        hit=protect_overlap(p,a-0x100000u,b-0x100000u);
+    }
+    if (hit) { p->refused++; return false; }
     return true;
 }
 static const char *protect_damage(struct dos_unified *d) {

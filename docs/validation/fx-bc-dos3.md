@@ -136,6 +136,8 @@ machines under the VMM), not Windows NT NTVDM.
 - A kernel return to the application that is not an IRET (a far RET or
   JMP, as the CP/M CALL 5 entry may use) is not trapped while VME is off;
   the pages close at the next exit, so a store in that window is not seen.
+  Superseded by [fx-kfix-r7](fx-kfix-r7.md) (P2-1): the return point of
+  every DOS entry is an instruction breakpoint while the pages are open.
 - Code the system spans and the kernel-stack rule do not cover (a driver
   loaded later by a program, a TSR hook that writes kernel data from its
   own stack) is application code: with Protected on, such a store stops the

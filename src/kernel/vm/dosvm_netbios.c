@@ -15,13 +15,34 @@ static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 static void wl16(uint8_t *p, unsigned v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static uint32_t linear(uint16_t seg, uint16_t off) { return ((uint32_t)seg << 4) + off; }
 static void completed(struct nb_request *r)
-{ struct dosvm_netbios_slot *s = r->context; __atomic_store_n(&s->done, 1, __ATOMIC_RELEASE); }
+{
+    struct dosvm_netbios_slot *s = r->context; struct dosvm_netbios *n = s->owner;
+    __atomic_store_n(&s->done, 1, __ATOMIC_RELEASE);
+    if (n->ops.wake) n->ops.wake(n->ops.arg);
+}
 static bool data_in(unsigned c)
 { return c == NB_SEND || c == NB_SENDNA || c == NB_CHAINSEND || c == NB_CHAINSENDNA || c == NB_DGSEND || c == NB_DGSENDBC; }
 static bool data_out(unsigned c)
 {
     return c == NB_RECV || c == NB_RECVANY || c == NB_DGRECV || c == NB_DGRECVBC || c == NB_ASTAT ||
            c == NB_SSTAT || c == NB_FINDNAME || c == NB_ENUM;
+}
+/* fx-kfix-r7 (review P1-1): the commands a DOS NCB may carry. IBM NetBIOS
+ * 3.0 (LAN Technical Reference, NetBIOS chapter) and the Windows 98 VNETBIOS
+ * set: sessions 10h-17h, datagrams 20h-23h, names/status/cancel 30h-36h,
+ * 70h-73h, FINDNAME 78h, TRACE 79h; NCBENUM 37h as nb30.h. Everything else,
+ * in particular the kernel's private 7Dh/7Eh (machine-wide #PRE preload and
+ * the resolver), is answered NB_ILLCMD here, before the engine sees it. */
+static bool dos_command(unsigned c)
+{
+    switch (c) {
+    case NB_CALL: case NB_LISTEN: case NB_HANGUP: case NB_SEND: case NB_RECV: case NB_RECVANY: case NB_CHAINSEND:
+    case NB_DGSEND: case NB_DGRECV: case NB_DGSENDBC: case NB_DGRECVBC:
+    case NB_ADDNAME: case NB_DELNAME: case NB_RESET: case NB_ASTAT: case NB_SSTAT: case NB_CANCEL: case NB_ADDGRNAME:
+    case NB_ENUM: case NB_UNLINK: case NB_SENDNA: case NB_CHAINSENDNA: case NB_LANSTALERT: case NB_FINDNAME: case NB_TRACE:
+        return true;
+    default: return false;
+    }
 }
 void dosvm_netbios_init(struct dosvm_netbios *n, const struct dosvm_netbios_ops *ops)
 { memset(n, 0, sizeof(*n)); n->ops = *ops; n->waiting = -1; }
@@ -63,6 +84,7 @@ uint8_t dosvm_netbios_call(struct dosvm_netbios *n, uint16_t es, uint16_t bx, bo
     uint8_t ncb[DOSVM_NETBIOS_NCB];
     if (!n->ops.resident(n->ops.arg, at, sizeof(ncb), true) || n->ops.read(n->ops.arg, at, ncb, sizeof(ncb))) return NB_BADDR;
     unsigned command = ncb[0] & 0x7fu; bool waits = !(ncb[0] & NB_ASYNCH);
+    if (!dos_command(command)) { immediate(n, at, NB_ILLCMD); return NB_ILLCMD; }
     if (!n->client && n->ops.open(n->ops.arg, &n->client)) { immediate(n, at, NB_SYSTEM); return NB_SYSTEM; }
     if (waits && n->waiting >= 0) { immediate(n, at, NB_TOOMANY); return NB_TOOMANY; }
     struct dosvm_netbios_slot *s = 0; unsigned index = 0;
@@ -79,7 +101,7 @@ uint8_t dosvm_netbios_call(struct dosvm_netbios *n, uint16_t es, uint16_t bx, bo
     memset(s, 0, sizeof(*s));
     s->data = n->ops.alloc(n->ops.arg, capacity ? capacity : 1);
     if (!s->data) { immediate(n, at, NB_NORES); return NB_NORES; }
-    s->used = true; s->capacity = capacity; s->ncb = at; s->buffer = buffer; s->wait = waits; s->order = ++n->order;
+    s->used = true; s->owner = n; s->capacity = capacity; s->ncb = at; s->buffer = buffer; s->wait = waits; s->order = ++n->order;
     s->ncb_seg = es; s->ncb_off = bx;
     if (!waits) { s->post_ip = le16(ncb + 0x2c); s->post_cs = le16(ncb + 0x2e); }
     if (data_in(command)) {
@@ -158,14 +180,20 @@ struct netbios_vm {
     unsigned callback_depth;
     uint16_t callback_ss, callback_sp;
 };
-static bool resident(void *arg, uint32_t at, unsigned bytes, bool write)
+static bool in_memory(struct dosvm *v, uint32_t at, unsigned bytes, bool write)
 {
-    struct netbios_vm *s = arg; struct dosvm *v = s->vm;
     if (!bytes || at > 0x10ffefu) return false;
     bool ok = false;
     if (at < 0xa0000) ok = bytes <= 0xa0000 - at;
     else { uint32_t first, end; dosvm_umb_range(v, &first, &end); ok = first && at >= first && at < end && bytes <= end - at; }
     return ok && dosvm_range(v, at, bytes, write);
+}
+/* The NCB and its data buffers are the application's: with Protected they
+ * may not name the DOS system area (fx-kfix-r7, review P2-3); NB_BADDR. */
+static bool resident(void *arg, uint32_t at, unsigned bytes, bool write)
+{
+    struct netbios_vm *s = arg; struct dosvm *v = s->vm;
+    return in_memory(v, at, bytes, write) && (!write || dosvm_user_buffer(v, at, bytes));
 }
 static int guest_read(void *arg, uint32_t at, void *out, unsigned n) { struct netbios_vm *s = arg; return dosvm_read(s->vm, at, out, n); }
 static int guest_write(void *arg, uint32_t at, const void *in, unsigned n) { struct netbios_vm *s = arg; return dosvm_write(s->vm, at, in, n); }
@@ -174,13 +202,15 @@ static void close_client(void *arg, struct nb_client *c) { (void)arg; netbios_vm
 static int submit(void *arg, struct nb_request *r) { (void)arg; return netbios_vm_submit(r); }
 static void *buffer_alloc(void *arg, size_t n) { (void)arg; return n <= KHEAP_MAX_REQUEST ? (kzalloc)(n) : fs_contig_alloc(n); }
 static void buffer_release(void *arg, void *p, size_t n) { (void)arg; if (n <= KHEAP_MAX_REQUEST) kfree(p); else fs_contig_free(p, n); }
+static void wake(void *arg) { struct netbios_vm *s = arg; dosvm_idle_wake(s->vm); }
 static struct netbios_vm *state(struct dosvm *v, bool create)
 {
     struct netbios_vm *s = v->netbios;
     if (s || !create) return s;
     s = fs_contig_alloc(sizeof(*s)); if (!s) return 0;
     s->vm = v;
-    const struct dosvm_netbios_ops ops = {s, guest_read, guest_write, resident, open_client, close_client, submit, buffer_alloc, buffer_release};
+    const struct dosvm_netbios_ops ops = {s, guest_read, guest_write, resident, open_client, close_client, submit, buffer_alloc,
+                                          buffer_release, wake};
     dosvm_netbios_init(&s->nb, &ops);
     v->netbios = s; return s;
 }
@@ -221,10 +251,15 @@ int dosvm_netbios_interrupt(struct dosvm *v, struct v86_frame *f, unsigned servi
     struct netbios_vm *s = state(v, false);
     if (!s || f->tf.cs != 0xf000) return -V86_EPERM;
     if (f->tf.eip == DOSVM_NETBIOS_POLL + 3) {
+        /* Sample before the test: a completion after it ends the wait. */
+        uint32_t events = dosvm_idle_events(v);
         uint8_t al;
         if (dosvm_netbios_poll(&s->nb, &al)) { set_al(f, al); f->tf.eflags |= V86_ZF; return 0; }
         f->tf.eflags &= ~V86_ZF;
-        if (read_eflags() & 0x200) kpreempt_point();
+        /* fx-kfix-r7 (review P2-4): the stub ran STI; block like HLT until
+         * the command completes (ops.wake) or an IRQ is due, then the loop
+         * polls again (its next STI opens the interrupt window). */
+        dosvm_idle_block(v, events);
         return 0;
     }
     if (f->tf.eip == DOSVM_NETBIOS_RETURN + 2) {
@@ -258,7 +293,9 @@ static int upcall(struct netbios_vm *s, struct v86_frame *f)
         if (f->tf.user_ss > 0xffff || (uint16_t)f->tf.user_esp < 4) return -EFAULT;
         uint16_t sp = (uint16_t)f->tf.user_esp - 4;
         uint32_t stack = (f->tf.user_ss << 4) + sp;
-        if (!resident(s, stack, 4, true)) return -EFAULT;
+        /* An interrupt-style frame push on the interrupted stack (maybe the
+         * kernel's): the VMM's own store, not an application buffer. */
+        if (!in_memory(v, stack, 4, true)) return -EFAULT;
         uint16_t ret[2] = {DOSVM_NETBIOS_RETURN, 0xf000};
         if (dosvm_write(v, stack, ret, sizeof(ret))) return -EFAULT;
         dosvm_context_save(v, &s->saved, f); s->callback_pm = false;

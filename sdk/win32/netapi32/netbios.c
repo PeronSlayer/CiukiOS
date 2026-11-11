@@ -76,7 +76,14 @@ unsigned char W32API Netbios(NCB *ncb)
 {
     if (!ncb) return NRC_INVADDRESS;
     int async = (ncb->ncb_command & ASYNCH) != 0;
-    if ((!async && ncb->ncb_event) || (async && ncb->ncb_post && ncb->ncb_event)) {
+    unsigned command = ncb->ncb_command & 0x7fu;
+    /* fx-kfix-r7 (review P1-1): 7Dh/7Eh are the kernel's private resolver
+     * and #PRE preload services (CIUKI_NETBIOS_RESOLVE/PRELOAD), reached by
+     * libciuki and wsock directly, never through nb30.h Netbios(): to a Win32
+     * program they are undefined command codes, refused at once with
+     * NRC_ILLCMD like the event/post rule below. */
+    if ((!async && ncb->ncb_event) || (async && ncb->ncb_post && ncb->ncb_event) ||
+        command == CIUKI_NETBIOS_RESOLVE || command == CIUKI_NETBIOS_PRELOAD) {
         ncb->ncb_retcode = ncb->ncb_cmd_cplt = NRC_ILLCMD; return NRC_ILLCMD;
     }
     if (!async) return run(ncb);

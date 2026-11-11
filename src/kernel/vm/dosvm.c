@@ -1306,6 +1306,7 @@ int dosvm_set_a20(struct dosvm *v, bool enabled)
         if (e) return e; /* table already exists: no allocation here */
     }
     v->a20 = enabled;
+    if (v->unified) v->unified->a20_off = !enabled; /* fx-kfix-r7: Protected sees the wrap */
     return 0;
 }
 
@@ -1341,16 +1342,19 @@ void dosvm_task_switch(const struct task *t)
     arch_vme_install(v && v->vme_live ? v->int_redirection : 0, v && v->vme_live);
     if (v && v->pvi_live) arch_pvi_install(true);
     perf_switch(v);
+    /* fx-kfix-r7: Protected's return breakpoint (v->wp.bp_dr7) also lives
+     * in a VM without a DPMI client; both sets load with the worker. */
+    uint32_t dr7 = v ? v->dpmi.dr7 | v->wp.bp_dr7 : 0;
+    uint32_t address[4] = {0};
+    if (dr7) for (unsigned i = 0; i < DPMI_WATCH; i++) address[i] = v->dpmi.watch[i].addr;
     if (v && v->dpmi.active) {
         /* Native #DB signal handling need not inspect DR6. Its sticky BS
          * must not become this VM's next breakpoint cause (SDM 18.2.3).
          * A VM trap captures its DR6 before STI/scheduling, so clearing at
          * the incoming context boundary cannot discard that trap's cause. */
         arch_debug_take();
-        uint32_t address[4] = {0};
-        for (unsigned i = 0; i < DPMI_WATCH; i++) address[i] = v->dpmi.watch[i].addr;
         arch_ldt_load(v->dpmi.ldt, DPMI_LDT_ENTRIES);
-        arch_debug_load(address, v->dpmi.dr7);
+        arch_debug_load(address, dr7);
     } else {
         /* f5-19b P1: a thread of a Win16 host gets the host LDT; everything
          * else a null LDTR (execution-abi.md, Win16 amendment). */
@@ -1358,7 +1362,8 @@ void dosvm_task_switch(const struct task *t)
         const void *ldt = w32_win16_ldt ? w32_win16_ldt(t, &entries) : 0;
         if (ldt && arch_ldt_load_plain) arch_ldt_load_plain(ldt, entries);   /* selector 40h stays null */
         else arch_ldt_load(ldt, entries);
-        arch_debug_load((const uint32_t[4]){0}, 0);
+        if (dr7) arch_debug_take();
+        arch_debug_load(address, dr7);
     }
 }
 uint32_t dosvm_task_quantum(const struct task *t, uint32_t normal)
@@ -1555,7 +1560,21 @@ static uint64_t idle_deadline(const struct dosvm *v)
     if (!v->info.dos_ready && v->boot_deadline - g_ticks < ms) until = v->boot_deadline;
     return until;
 }
-static void idle_wait(struct dosvm *v, enum dosvm_idle_reason reason)
+static void idle_wait_since(struct dosvm *v, enum dosvm_idle_reason reason, uint32_t events);
+static void idle_wait(struct dosvm *v, enum dosvm_idle_reason reason) { idle_wait_since(v, reason, v->idle.events); }
+/* fx-kfix-r7 (review P2-4): a VMM service the guest polls in a loop (the
+ * NetBIOS wait-NCB poll stub, STI / INT FEh / JNZ) blocks like HLT until its
+ * completion (dosvm_idle_wake after `events` was sampled), a virtual IRQ or
+ * the next PIT deadline, instead of spinning through INT FEh on its share
+ * of the CPU. Outside an interruptible point it only yields, as before. */
+uint32_t dosvm_idle_events(const struct dosvm *v) { return __atomic_load_n(&v->idle.events, __ATOMIC_ACQUIRE); }
+static bool idle_safe(const struct dosvm *v);
+void dosvm_idle_block(struct dosvm *v, uint32_t events)
+{
+    if (idle_safe(v) && v->info.state < DOSVM_STOPPING) idle_wait_since(v, DOSVM_IDLE_HLT, events);
+    else if (read_eflags() & 0x200) kpreempt_point();
+}
+static void idle_wait_since(struct dosvm *v, enum dosvm_idle_reason reason, uint32_t events)
 {
     if (dosvm_print_service && (read_eflags()&0x200)) dosvm_print_service(v);
     /* COMMAND now announces an empty prompt with INT 28h rather than a
@@ -1565,7 +1584,7 @@ static void idle_wait(struct dosvm *v, enum dosvm_idle_reason reason)
         v->launch_failed = true;
     dosvm_input_poll(v);
     uint32_t flags = irq_save();
-    struct idle_wait w = {v, v->idle.events, reason == DOSVM_IDLE_HLT};
+    struct idle_wait w = {v, events, reason == DOSVM_IDLE_HLT};
     uint64_t until = idle_deadline(v);
     bool block = !idle_event(&w);
     bool clock_wait = block && !v->pit.halted;
@@ -1978,6 +1997,15 @@ bool dosvm_trap(struct trap_frame *tf)
             if (!e && !v->frame_pm && (v->perf.cause == DOSVM_COST_VGA_IO ||
                 (v->perf.cause == DOSVM_COST_PIT_PIC && v->perf.io_port >= 0x40 &&
                  v->perf.io_port <= 0x43))) e = dosvm_port_bursts(v, f);
+        }
+        else if (tf->vector == 1 && dosvm_protect_debug(v, f, dr6)) {
+            /* fx-kfix-r7 (review P2-1): the application reached the return
+             * point of its DOS call; the pages closed. A single step that
+             * came with this #DB keeps its own handling. */
+            if ((dr6 & (1u << 14)) && (v->monitor.shadow || v->monitor.track_boundaries)) {
+                e = v86_debug_step(&v->monitor, f);
+                dosvm_boundary(v, f, v->monitor.shadow ? "rm_ss" : "rm_step");
+            }
         }
         else if (tf->vector == 1 && (v->monitor.shadow || v->monitor.track_boundaries)) {
             dr6 = dpmi_debug_status(v, dr6);

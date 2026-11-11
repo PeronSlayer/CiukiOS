@@ -103,7 +103,8 @@ static int guest_pin(void *arg, uint32_t linear, unsigned bytes, bool write, uin
 {
     struct dosvm_network *n = arg;
     if (!live(n) || bytes > 1500 || !resident_range(n->vm, linear, bytes) ||
-        !dosvm_range(n->vm, linear, bytes, write)) return -EFAULT;
+        !dosvm_range(n->vm, linear, bytes, write) ||
+        (write && !dosvm_user_buffer(n->vm, linear, bytes))) return -EFAULT;   /* fx-kfix-r7: ECB/fragment */
     for (unsigned i = 0; i < NETWORK_PINS; i++) if (!n->pin[i].used) {
         n->pin[i] = (struct network_pin){linear, (uint16_t)bytes, true, write}; *ticket = i + 1; return 0;
     }

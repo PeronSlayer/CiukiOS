@@ -296,6 +296,9 @@ struct dosvm_wp_map {
     const char *name[DOSVM_WP_RANGES];   /* static structure names for the record */
     unsigned systems, ranges;
 };
+/* fx-kfix-r7 (review P2-1): application return points of the DOS calls in
+ * progress (a far RET, e.g. INT 25h/26h, does not trap like IRET). */
+#define DOSVM_WP_RETURNS 8u
 struct dosvm_wp {
     bool armed;
     uint8_t state;                       /* enum dosvm_wp_state */
@@ -304,6 +307,16 @@ struct dosvm_wp {
     struct dosvm_wp_map map;
     uint32_t opens, closes, system_faults, violations;
     uint32_t last_code, last_store;      /* the latest system write fault: CS:IP and CR2, linear */
+    /* Linear CS*16+IP (unwrapped, as the CPU's breakpoint compares) the
+     * application resumes at after each DOS call it entered, oldest first.
+     * While the pages are open the newest one is an instruction breakpoint
+     * (bp_linear in debug slot bp_slot, bp_dr7 its enable bit; 0 none),
+     * loaded beside the DPMI client's watchpoints by dpmi_reload_debug. */
+    uint32_t ret[DOSVM_WP_RETURNS];
+    uint8_t returns, bp_slot;
+    uint32_t bp_linear, bp_dr7;
+    uint32_t return_hits, return_dropped, return_unarmed;
+    uint32_t refused;                    /* VMM-served writes refused (dosvm_user_buffer) */
 };
 struct desktop_description;
 struct dosvm {
@@ -1017,6 +1030,10 @@ void dosvm_putchar(struct dosvm *, uint8_t, uint8_t);
 int dosvm_wait(struct dosvm *, bool keyboard, uint64_t deadline);
 void dosvm_input_poll(struct dosvm *);
 void dosvm_idle_wake(struct dosvm *);
+/* fx-kfix-r7: sample the idle event count, then block like HLT until an
+ * event after that sample, a virtual IRQ or the PIT deadline. */
+uint32_t dosvm_idle_events(const struct dosvm *);
+void dosvm_idle_block(struct dosvm *, uint32_t events);
 void dosvm_present_notify(struct dosvm *);
 void dosvm_present_checkpoint(struct dosvm *);
 /* fx-doswin3: whether VGA stores and register writes (vga.changes) alone

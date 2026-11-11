@@ -56,7 +56,8 @@ int dosvm_clipboard_interrupt(struct dosvm *v,struct v86_frame *f)
         if (!error && op==3 && data[bytes-1]) error=-EINVAL;
     }
     if (!error) error=clipboard_upcall(v,op,format,data,&bytes);
-    if (!error && op==5 && (!bytes || !dosvm_range(v,address,bytes,true) || dosvm_write(v,address,data,bytes))) error=-EFAULT;
+    if (!error && op==5 && (!bytes || !dosvm_range(v,address,bytes,true) || !dosvm_user_buffer(v,address,bytes) ||
+                            dosvm_write(v,address,data,bytes))) error=-EFAULT;
     clipboard_free(physical);
     if (op==4 || op==9) {
         vm_low(&f->tf.eax,error ? 0 : bytes&65535);

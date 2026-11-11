@@ -1157,7 +1157,7 @@ static void to_state(struct gcpu_state *s)
     s->ldt_limit = DPMI_LDT_ENTRIES * 8 - 1;
     memcpy(s->dr, debug_addr, sizeof(s->dr)); s->dr7 = debug_dr7;
     if (gv->return_tracker_tf) for (unsigned i = 0; i < DPMI_WATCH; i++)
-        CHECK(gv->dpmi.watch[i].used || !(debug_dr7 & (3u << (i * 2))));
+        CHECK(gv->dpmi.watch[i].used || (gv->wp.bp_dr7 && i == gv->wp.bp_slot) || !(debug_dr7 & (3u << (i * 2))));
 }
 static void from_state(const struct gcpu_state *s)
 {

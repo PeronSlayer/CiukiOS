@@ -113,6 +113,11 @@ int main(void)
     CHECK(Netbios(ncb(1)) == NRC_ILLCMD);                                              /* event and post */
     int before = controls;
     CHECK(controls == before);
+    /* fx-kfix-r7 (review P1-1): 7Dh/7Eh are kernel services, not nb30.h
+     * commands: NRC_ILLCMD without reaching the kernel. */
+    prepare(1, 0x7d, 0, 0, 0); CHECK(Netbios(ncb(1)) == NRC_ILLCMD && ncb(1)->ncb_retcode == NRC_ILLCMD);
+    prepare(1, 0x7e | ASYNCH, 0, "ANY", 16); CHECK(Netbios(ncb(1)) == NRC_ILLCMD && ncb(1)->ncb_cmd_cplt == NRC_ILLCMD);
+    CHECK(controls == before);
     prepare(1, 0x32, 0, 0, 0);
     CHECK(Netbios(ncb(1)) == NRC_GOODRET);
     prepare(2, 0x30, "SERVER", 0, 0); CHECK(Netbios(ncb(2)) == NRC_GOODRET && ncb(2)->ncb_num == 2);

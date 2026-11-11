@@ -74,7 +74,12 @@ static uint32_t xl_range(struct dosvm *v, uint16_t sel, uint32_t off, uint32_t w
         if (off > s.limit) return 0;
         if (s.limit - off < n - 1) n = s.limit - off + 1;
     }
-    return dpmi_ptr(v, sel, off, n, (flags & XB_OUT) != 0, lin) ? n : 0;
+    if (!dpmi_ptr(v, sel, off, n, (flags & XB_OUT) != 0, lin)) return 0;
+    /* fx-kfix-r7 (review P2-3): DOS's output reaches the client's buffer
+     * through the VMM (TLB copy-back, the fast 3Fh read, a direct buffer
+     * below 1 MiB): with Protected it may not be the DOS system area. The
+     * caller then refuses the call with AX=5, as for a V86 INT 21h. */
+    return (flags & XB_OUT) && !dosvm_user_buffer(v, *lin, n) ? 0 : n;
 }
 /* TLB space below the current top; every record gives its space back. */
 static bool xl_take(struct xl_plan *p, uint32_t bytes, uint16_t *at)

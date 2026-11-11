@@ -65,6 +65,7 @@ static unsigned wp_run(struct dosvm *v, unsigned limit)
             .esi=cur.tf.esi, .edi=cur.tf.edi, .ebp=cur.tf.ebp, .esp=cur.tf.user_esp, .eip=cur.tf.eip,
             .eflags=cur.tf.eflags, .cs=(uint16_t)cur.tf.cs, .ss=(uint16_t)cur.tf.user_ss,
             .ds=(uint16_t)cur.ds, .es=(uint16_t)cur.es, .fs=(uint16_t)cur.fs, .gs=(uint16_t)cur.gs, .pm=false};
+        memcpy(st.dr, debug_addr, sizeof(st.dr)); st.dr7 = debug_dr7;   /* fx-kfix-r7: the return breakpoint */
         struct gcpu_event ev;
         wp_fault_present = false;
         int rc = gcpu_run(&st, 64, &ev);
@@ -80,9 +81,52 @@ static unsigned wp_run(struct dosvm *v, unsigned limit)
             ev.err |= 1u; ev.cr2 = wp_fault_cr2; fake_cr2 = ev.cr2;
         }
         traps++;
+        if (ev.vector == 1) debug_dr6 = ev.dr6;
         step(v, ev.vector, ev.err);
     }
     return traps;
+}
+/* fx-kfix-r7 (review P2-1): K2043 ends INT 25h/26h with RETF (MS-DOS leaves
+ * the flags on the stack) and INT 2Fh AH=11h with RETF 2: no trap. The
+ * application's return point, recorded at the DOS entry, is an instruction
+ * breakpoint while the pages are open, so its first instruction closes
+ * them. Before the fix the pages stayed open and the store below landed. */
+static void test_protect_cpu_retf(void)
+{
+    const struct gcpu_ops ops = {if_cpu_read, wp_cpu_write, if_cpu_descriptor, if_cpu_unexpected, 0};
+    gcpu_init(&ops);
+    bool vme = g_cpu_vme; g_cpu_vme = false;
+    struct dosvm *v = dpmi_vm(false); v86_start(); if_cpu_vm = v;
+    uint16_t ivt[2] = {0, WP_KERNEL_SEG};
+    CHECK(!dosvm_write(v, 0x25 * 4, ivt, 4));
+    const uint8_t kernel[] = {0x31, 0xDB, 0x8E, 0xDB,    /* ds = 0 */
+                              0xA2, 0x00, 0x20,          /* mov [2000h],al: data, open at the DOS entry */
+                              0xA2, 0x00, 0x40,          /* mov [4000h],al: text, a system write fault */
+                              0xCB};                     /* retf: INT 25h's return, flags left on the stack */
+    const uint8_t app[] = {0xB0, 0x5A,                   /* mov al,5Ah */
+                           0xCD, 0x25,                   /* int 25h */
+                           0x83, 0xC4, 0x02,             /* add sp,2: drop the flags (no trap) */
+                           0x31, 0xDB, 0x8E, 0xDB,       /* ds = 0 */
+                           0xA2, 0x04, 0x20,             /* mov [2004h],al: the violation */
+                           0xF4};
+    CHECK(!dosvm_write(v, WP_KERNEL_SEG << 4, kernel, sizeof(kernel)));
+    CHECK(!dosvm_write(v, cs_linear(v), app, sizeof(app)));
+    struct dosvm_wp_map m = wp_test_map();
+    CHECK(!wp_test_arm(v, &m));
+    CHECK(wp_run(v, 1) == 1 && cur.tf.cs == WP_KERNEL_SEG && cur.tf.eip == 0);    /* INT 25h reflected */
+    CHECK(v->wp.state == DOSVM_WP_DATA && v->wp.returns == 1 && v->wp.ret[0] == (CODE_SEG << 4) + 0x104);
+    CHECK(v->wp.bp_dr7 && v->wp.bp_slot < 4 && (debug_dr7 & v->wp.bp_dr7) && debug_addr[v->wp.bp_slot] == (CODE_SEG << 4) + 0x104);
+    CHECK(wp_run(v, 1) == 1 && v->wp.state == DOSVM_WP_ALL && v->wp.bp_dr7);       /* text fault: still armed */
+    CHECK(wp_run(v, 1) == 1 && cur.tf.cs == CODE_SEG && cur.tf.eip == 0x104);       /* RETF, then the #DB fault */
+    CHECK(v->wp.state == DOSVM_WP_CLOSED && v->wp.return_hits == 1 && !v->wp.returns && !v->wp.bp_dr7 && !debug_dr7);
+    CHECK(!wp_test_writable(v, 0x2000) && !wp_test_writable(v, 0x4000));
+    wp_run(v, 6);
+    uint8_t b = 0;
+    CHECK(v->info.state == DOSVM_STOPPING && v->info.reason == DOSVM_FAULT && v->wp.violations == 1);
+    CHECK(!dosvm_read(v, 0x2004, &b, 1) && b != 0x5A);
+    destroy(v, true); empty(); gcpu_done(); if_cpu_vm = 0; g_cpu_vme = vme;
+    puts("PASS fx-kfix-r7 Protected RETF return: INT 25h's far return closes the pages at the application's "
+         "first instruction (return breakpoint), the later store stops the VM");
 }
 static void test_protect_cpu(void)
 {
@@ -214,6 +258,52 @@ static void test_protect_paths(void)
     CHECK(v->wp.state == DOSVM_WP_CLOSED && !wp_test_writable(v, 0x2000) && !wp_test_writable(v, 0x4000));
     destroy(v, true); empty();
 
+    /* fx-kfix-r7 (review P2-1): while armed, every DOS vector traps under
+     * VME too, so the entry (and its return point) is always seen. */
+    v = dpmi_vm(false); v86_start();
+    v->vme_map_valid = false; vme_bitmap(v);
+    CHECK(!(v->int_redirection[0x25 >> 3] & (1u << (0x25 & 7))) && !(v->int_redirection[0x26 >> 3] & (1u << (0x26 & 7))));
+    CHECK(!wp_arm_at(v, &m) && !v->vme_map_valid);
+    vme_bitmap(v);
+    for (unsigned vector = 0x20; vector <= 0x2F; vector++) CHECK(v->int_redirection[vector >> 3] & (1u << (vector & 7)));
+    destroy(v, true); empty();
+
+    /* fx-kfix-r7 (review P2-2, P2-3): a buffer a VMM service writes for its
+     * caller. Application code may not name the DOS system area, directly
+     * or through the A20-off alias; DOS itself and code on its stack may;
+     * a firmware/VMM stub is judged by the return address it was called
+     * from. EMS/XMS moves and output structures (vm_buffer) ask the same. */
+    v = dpmi_vm(false); v86_start();
+    CHECK(!wp_arm_at(v, &m));
+    v->frame = cur; v->frame_pm = false;                                    /* application code */
+    CHECK(!dosvm_user_buffer(v, 0x2010, 16) && !dosvm_user_buffer(v, 0x5FF0, 32) && dosvm_user_buffer(v, 0x6000, 16));
+    CHECK(dosvm_user_buffer(v, 0x1F70, 16) && !dosvm_user_buffer(v, 0x1F70, 17));
+    CHECK(dosvm_set_a20(v, true) == 0 && dosvm_user_buffer(v, 0x102010, 16));             /* the HMA */
+    CHECK(dosvm_set_a20(v, false) == 0 && !dosvm_user_buffer(v, 0x102010, 16));           /* FFFF:2020 = 2010h */
+    CHECK(!dosvm_user_buffer(v, 0xFFFF8, 0x2000) && dosvm_user_buffer(v, 0xFFFF8, 8));
+    CHECK(dosvm_copy_region(v, 0x30000, 0x2100, 64, false) == -EFAULT);                   /* EMS/XMS move */
+    CHECK(dosvm_copy_region(v, 0x2100, 0x30000, 64, true) == -EFAULT);                    /* exchange: both sides */
+    CHECK(dosvm_copy_region(v, 0x2100, 0x30000, 64, false) == 0);                         /* reading it is no write */
+    CHECK(!vm_buffer(v, 0x0200, 0x0010, 16, true) && vm_buffer(v, 0x0200, 0x0010, 16, false));
+    unsigned refused = v->wp.refused;
+    CHECK(refused >= 6);
+    v->frame.tf.cs = WP_KERNEL_SEG; v->frame.tf.eip = 0x20;                 /* DOS: its own buffers */
+    CHECK(dosvm_user_buffer(v, 0x2010, 16) && dosvm_copy_region(v, 0x30000, 0x2100, 64, false) == 0);
+    v->frame = cur; v->frame.tf.user_ss = 0x0200; v->frame.tf.user_esp = 0x1F00;   /* on DOS's stack */
+    CHECK(dosvm_user_buffer(v, 0x2010, 16));
+    /* A stub at F000h: its caller's return address decides. */
+    uint16_t back[2] = {0x0104, CODE_SEG};
+    CHECK(!dosvm_write(v, (STACK_SEG << 4) + 0x100, back, 4));
+    v->frame = cur; v->frame.tf.cs = 0xF000; v->frame.tf.eip = 0x1234;
+    v->frame.tf.user_ss = STACK_SEG; v->frame.tf.user_esp = 0x100;
+    CHECK(!dosvm_user_buffer(v, 0x2010, 16));
+    back[1] = WP_KERNEL_SEG; CHECK(!dosvm_write(v, (STACK_SEG << 4) + 0x100, back, 4));
+    CHECK(dosvm_user_buffer(v, 0x2010, 16));
+    v->frame_pm = true;                                                     /* a DPMI client: application */
+    CHECK(!dosvm_user_buffer(v, 0x2010, 16) && !dosvm_client_buffer(v, 0x3000, 0x32) && dosvm_client_buffer(v, 0x6000, 0x32));
+    CHECK(v->wp.refused == refused + 3);
+    destroy(v, true); empty();
+
     /* Refused maps: no protected page, no system span. */
     v = dpmi_vm(false);
     struct dosvm_wp_map none = m; none.range[0] = (struct dosvm_wp_span){0x2010, 0x2FF0}; none.ranges = 1;
@@ -224,11 +314,41 @@ static void test_protect_paths(void)
     puts("PASS fx-bc-dos3 Protected paths: A20-off alias read-only, system write fault opens and the next "
          "application return closes, PM client store is a violation, empty maps refused");
 }
+/* fx-kfix-r7 (review P2-3): a DPMI client's 3Fh into the DOS system area
+ * (a selector over kernel data) is refused with CF and AX=5 before DOS runs;
+ * before the fix the translation sent the buffer to DOS directly. */
+static void test_protect_dpmi21(void)
+{
+    uint16_t psp;
+    struct dosvm *v = t21_start(1, &psp);
+    uint16_t data = r16(cur.tf.ds);
+    struct dosvm_wp_map m = wp_test_map();
+    CHECK(!wp_arm_at(v, &m) && v->wp.state == DOSVM_WP_CLOSED);
+    cur.tf.ecx = 1; int31(v, 0x0000); CHECK(!cf());
+    uint16_t sel = r16(cur.tf.eax);
+    cur.tf.ebx = sel; cur.tf.ecx = 0; cur.tf.edx = 0x2000; int31(v, 0x0007); CHECK(!cf());
+    cur.tf.ebx = sel; cur.tf.ecx = 0; cur.tf.edx = 0x0FFF; int31(v, 0x0008); CHECK(!cf());
+    uint8_t before[16], after[16];
+    CHECK(!dosvm_read(v, 0x2000, before, sizeof(before)));
+    unsigned calls = dos_calls;
+    dos_file_pos = 0; dos_file_size = 30000;
+    cur.tf.ds = sel; cur.tf.ebx = 5; cur.tf.ecx = 16; cur.tf.edx = 0; cur.tf.eax = 0x3F00;
+    pm_int(v, 0x21);
+    CHECK(in_pm() && cf() && r16(cur.tf.eax) == 5 && dos_calls == calls);
+    CHECK(!dosvm_read(v, 0x2000, after, sizeof(after)) && !memcmp(before, after, sizeof(before)));
+    /* The client's own memory still reads. */
+    cur.tf.ds = data; cur.tf.ebx = 5; cur.tf.ecx = 16; cur.tf.edx = 0x400; cur.tf.eax = 0x3F00;
+    CHECK(pm_dos(v) == 1 && !cf() && r16(cur.tf.eax) == 16);
+    t21_end(v);
+    puts("PASS fx-kfix-r7 Protected DPMI 3Fh: a client buffer over kernel data is refused (AX=5) before DOS runs");
+}
 static void test_protect(void)
 {
 #ifdef CIUKI_DOSVM_GUEST_CPU
     test_protect_cpu();
+    test_protect_cpu_retf();
 #endif
+    test_protect_dpmi21();
 #ifndef DOS3_BASELINE
     test_protect_paths();
 #else
