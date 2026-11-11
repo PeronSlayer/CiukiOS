@@ -1060,6 +1060,23 @@ static void test_amendment_service(struct proc_thread *logon)
     CHECK(!security_subject_acquire_endpoint(account,ar.endpoint_fd,ar.endpoint_generation,&subject));
     CHECK(!security_subject_check(subject,(1u<<16)|5,0) && security_subject_role(subject)==1);
     CHECK(!security_subject_get(subject));security_subject_put(subject);
+    { /* fx-bc-st2: ACCOUNTS 10..13 (ST-14 recovery capture) are REGISTRY-only. */
+        struct process *registry; struct proc_thread *rt=role_fixture(CIUKI_SECURITY_ROLE_REGISTRY,&registry);
+        struct ciuki_security_link cl=connect_security(logon,2),cr=accept_security(at,2);
+        struct ciuki_security_link rl=connect_security(rt,2),rr=accept_security(at,2);
+        struct security_subject *other=0,*broker=0;
+        CHECK(!security_subject_acquire_endpoint(account,cr.endpoint_fd,cr.endpoint_generation,&other));
+        CHECK(!security_subject_acquire_endpoint(account,rr.endpoint_fd,rr.endpoint_generation,&broker));
+        CHECK(!security_subject_check(other,(2u<<16)|6,0) && !security_subject_check(broker,(2u<<16)|6,0));
+        for (uint32_t op=10;op<=13;op++)
+            CHECK(security_subject_check(other,(2u<<16)|op,0)==-EPERM && !security_subject_check(broker,(2u<<16)|op,0));
+        CHECK(security_subject_check(broker,(2u<<16)|14,0)==-EOPNOTSUPP);
+        security_subject_put(other); security_subject_put(broker);
+        CHECK(!desktop_close(logon->process,cl.endpoint_fd) && !desktop_close(account,cr.endpoint_fd));
+        CHECK(!desktop_close(registry,rl.endpoint_fd) && !desktop_close(account,rr.endpoint_fd));
+        stop_collect(registry);
+        puts("fx-bc-st2: ACCOUNTS recovery operations 10..13 only for the REGISTRY role PASS");
+    }
     logon->process->fds[al.endpoint_fd].flags=0;
     struct process *child; CHECK(!proc_prepare(logon->process,&child)); CHECK(!proc_inherit(child,logon->process,0,0));
     for (unsigned i=0;i<CIUKI_OPEN_MAX;i++) CHECK(child->fds[i].object!=logon->process->fds[al.endpoint_fd].object);

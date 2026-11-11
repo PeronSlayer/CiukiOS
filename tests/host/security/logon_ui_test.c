@@ -325,6 +325,11 @@ int main(int argc, char **argv)
     set_mode(LGN_MODE_WELCOME);
     CHECK(strstr(ui.status, "ended unexpectedly") && script.message == LGN_MSG_NONE && last_command == LGN_CMD_ACKNOWLEDGE);
     frame("welcome-message");
+    /* fx-bc-st2: System Recovery still finishing the accounts. */
+    script.message = LGN_MSG_RECOVERY;
+    set_mode(LGN_MODE_WELCOME);
+    CHECK(strstr(ui.status, "System Recovery is restoring") && script.message == LGN_MSG_NONE);
+    frame("welcome-recovery");
     press(LUI_POWER_MENU, 0); press(LUI_SHUTDOWN, 0);
     CHECK(last_event_op == LGN_OP_POWER_EVENT && last_event_action == LGN_EVENT_SHUTDOWN && !event_session && event_console == 12);
     frame("power");

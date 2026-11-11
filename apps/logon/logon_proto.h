@@ -152,6 +152,7 @@ enum lgn_notice {
 #define LGN_MSG_ADMIN_ENDED 8u         /* an administrator ended the locked session */
 #define LGN_MSG_NOT_ADMIN 9u           /* the typed account is not an administrator */
 #define LGN_MSG_ENROLLED 10u           /* the converted accounts were committed */
+#define LGN_MSG_RECOVERY 11u           /* fx-bc-st2: System Recovery is still finishing */
 #define LGN_CMD_OVERRIDE 9u
 #define LGN_CMD_OVERRIDE_CANCEL 10u
 #define LGN_NOTICE_SAVER 5u

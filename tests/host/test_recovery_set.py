@@ -77,9 +77,10 @@ class RecoverySetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="recovery-i686-", dir=out) as temp:
             cc = ROOT / "build/tools/ciuki-sdk/bin/ciuki-cc"
             for unit in ("apps/sysrecovery/recovery_set.c", "apps/sysrecovery/recovery_store.c",
-                         "apps/sysrecovery/recovery_capture.c",
+                         "apps/sysrecovery/recovery_capture.c", "apps/sysrecovery/recovery_offline.c",
                          "apps/sysrecovery/regcheck.c", "apps/registry/broker.c",
-                         "apps/registry/checker.c", "apps/registry/server.c", "apps/control/display.c"):
+                         "apps/registry/checker.c", "apps/registry/server.c", "apps/registry/recovery.c",
+                         "apps/sysrecovery/recovery_files.c", "apps/control/display.c"):
                 subprocess.run([str(cc), "-O2", "-Wall", "-Wextra", "-Werror",
                                 "-I" + str(ROOT / "sdk/win32/include"),
                                 "-idirafter" + str(ROOT / "src/kernel/include"), "-c", str(ROOT / unit),
@@ -89,7 +90,11 @@ class RecoverySetTests(unittest.TestCase):
                 subprocess.run(["clang", *flags, "-I", str(ROOT / "src/kernel/include"),
                                 "-c", str(ROOT / "src/kernel/core" / unit),
                                 "-o", str(Path(temp) / (unit + ".o"))], check=True)
-        print("PASS i686: all new/changed recovery, registry, display and APM units; canonical kernel flags")
+            # fx-bc-st2: the REGISTRY-only ACCOUNTS 10..13 policy (call-101 subject check).
+            subprocess.run(["clang", *flags, "-I", str(ROOT / "src/kernel/include"),
+                            "-c", str(ROOT / "src/kernel/proc/security.c"),
+                            "-o", str(Path(temp) / "security.o")], check=True)
+        print("PASS i686: all new/changed recovery, registry, display, security and APM units; canonical kernel flags")
 
 
 if __name__ == "__main__":

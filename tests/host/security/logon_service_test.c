@@ -159,8 +159,10 @@ static void l_log(void *ctx, const char *line) { (void)ctx; logon_logs++; if (ve
 /* sec-k08 (U4-3): call-73 firmware resume/critical counts LOGON samples. */
 static uint32_t fw_resumes;
 static int l_resumes(void *ctx, uint32_t *count) { (void)ctx; *count = fw_resumes; return 0; }
+static int recovery_pending;   /* fx-bc-st2: System Recovery's lease or first-start import */
+static int l_recovery_blocked(void *ctx) { (void)ctx; return recovery_pending; }
 static const struct lgn_sys logon_sys = { &logon_bind, b_security, b_send, b_recv, b_close, l_wait, b_now,
-                                          l_boot_flags, l_power, l_pids, l_log, l_resumes, l_power_query };
+                                          l_boot_flags, l_power, l_pids, l_log, l_resumes, l_power_query, l_recovery_blocked };
 static struct lgn logon;
 static struct process *logon_p, *ui_p, *account_p;
 
@@ -864,6 +866,27 @@ static void scenario_ready_boot_safe(void)
     puts("H10 Safe Mode ready image: no autologon, unset CiukiAdministrator stays hidden and refused PASS");
 }
 
+/* fx-bc-st2: while System Recovery is pending the logon gate waits: no
+ * automatic logon this boot, a logon is refused with the recovery notice;
+ * once the account service has finished the import a logon proceeds. */
+static void scenario_recovery(void)
+{
+    recovery_pending = 1;
+    boot(1);
+    welcome();
+    for (unsigned i = 0; i < 200; i++) world();
+    CHECK(!logon.session.phase && logon.autologon_done && logon.message == LGN_MSG_RECOVERY);
+    CHECK(state().message == LGN_MSG_RECOVERY);   /* the Welcome screen shows the notice */
+    uint8_t challenge[64]; CHECK(ui_begin(2, 0, "CiukiUser", 0, 0, challenge) == -EBUSY);
+    CHECK(!logon.session.phase);
+    recovery_pending = 0;
+    struct lgn_progress p = authenticate(2, 0, "CiukiUser", "");
+    CHECK(p.disposition == LGN_AUTHENTICATED);
+    active();
+    CHECK(desktop_credential()->uid == 1000);
+    puts("H10 System Recovery pending: automatic logon withheld, logon refused with the recovery notice, logon after the import PASS");
+}
+
 static void scenario_safe_power(int ready, unsigned notice)
 {
     boot_flags_value = CIUKI_BOOT_SAFE_MODE; g_boot.flags |= CBI_F_SAFE_MODE;
@@ -974,6 +997,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "power-refused")) scenario_power_refused();
     else if (!strcmp(argv[1], "safe")) scenario_safe();
     else if (!strcmp(argv[1], "ready-safe")) scenario_ready_boot_safe();
+    else if (!strcmp(argv[1], "recovery")) scenario_recovery();   /* fx-bc-st2 */
     else if (!strcmp(argv[1], "safe-ready-restart")) scenario_safe_power(1, LGN_NOTICE_RESTART);
     else if (!strcmp(argv[1], "safe-ready-shutdown")) scenario_safe_power(1, LGN_NOTICE_SHUTDOWN);
     else if (!strcmp(argv[1], "safe-recovery-restart")) scenario_safe_power(0, LGN_NOTICE_RESTART);

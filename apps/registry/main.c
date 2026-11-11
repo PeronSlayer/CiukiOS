@@ -3,6 +3,7 @@
 #include "server.h"
 #include "restart_store.h"
 #include <string.h>
+#include <errno.h>
 #include "../accounts/kernel_sys.h"
 #include <sys/stat.h>
 /* ---- sec-sysvc2: Registry Checker (checker.c) with this start's status and
@@ -23,6 +24,18 @@ static int64_t checker_now(void *p,int *offset)
 static void checker_log(void *p,const char *line){(void)p;acct_sys_log(line);}
 static struct rb_checker checker={.root="",.started=checker_started,.now=checker_now,.log=checker_log};
 /* ---- end sec-sysvc2 ---- */
+/* ---- fx-bc-st2: System Recovery capture (recovery.c) over the kernel-routed
+ * REGISTRY link to the account service's ACCOUNTS endpoint (libciuki's
+ * bounded CSC1 exchange; the service authorizes the REGISTRY role). */
+#include "recovery.h"
+#include <unistd.h>
+int __ciuki_account_rpc(uint32_t, const void *, uint32_t, void *, uint32_t, uint32_t *);
+static int recovery_rpc(void *p,uint32_t op,const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
+{ (void)p; return __ciuki_account_rpc(op,in,n,out,cap,used); }
+static int recovery_entropy(void *p,void *out,size_t n){(void)p;return getentropy(out,n)?-errno:0;}
+static struct rb_recovery recovery={.root="",.rpc=recovery_rpc,.entropy=recovery_entropy,.log=checker_log};
+static int recovery_ready;
+/* ---- end fx-bc-st2 ---- */
 static struct rb_server server;
 static struct wr_server registry;
 /* fx-acc4: an orderly stop (SIGTERM/SIGINT) commits the lazily held hives. */
@@ -40,6 +53,8 @@ int main(void)
         wr_destroy(&registry);acct_sys_log("[registry] service unavailable; startup refused");acct_sys_wait_readable(NULL,0,30000);
     }
     server.broker.checker=&checker; /* sec-sysvc2 */
+    recovery_ready=!rb_recovery_init(&recovery);
+    server.broker.recovery=recovery_ready?&recovery:NULL; /* fx-bc-st2 */
     struct rj_posix evidence_directory;struct rj_io evidence_io;int quarantined=0;uint64_t retry=0;
     signal(SIGTERM,stop);signal(SIGINT,stop);
     struct rb_stop stop_state={0};int stop_reported=0;
@@ -85,7 +100,9 @@ int main(void)
                 wr_destroy(&registry);
             }
             server.broker.checker=&checker; /* sec-sysvc2 */
+            server.broker.recovery=recovery_ready?&recovery:NULL; /* fx-bc-st2 */
         }
     }
+    if(recovery_ready)rb_recovery_destroy(&recovery); /* fx-bc-st2: joins a running capture */
     rb_server_destroy(&server);wr_destroy(&registry);rb_account_close();return 0;
 }

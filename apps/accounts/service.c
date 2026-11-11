@@ -79,6 +79,7 @@ void acct_service_close(struct acct_service *s)
     if (s->active.occupied) { k->exchange_end(k->ctx,&s->active.subject); k->release_peer(k->ctx, &s->active.subject); }
     if (s->pending.occupied) { k->exchange_end(k->ctx,&s->pending.subject); k->release_peer(k->ctx, &s->pending.subject); }
     acct_attempts_clear(s);
+    acct_recovery_release(s,&s->recovery);   /* fx-bc-st2 */
     if(s->results) { acct_wipe(s->results,sizeof(*s->results)); k->deallocate(k->ctx,s->results,sizeof(*s->results)); }
     acct_store_close(&s->store);
     if (s->leased) k->lease_release(k->ctx);
@@ -152,7 +153,7 @@ int acct_submit(struct acct_service *s, int endpoint, struct acct_request *q, si
     if (!q || bytes != sizeof(*q)) return out->error = -EINVAL;
     int e = 0;
     if (!s->leased || s->faulted || (!s->available && !(authentication(q->operation) || q->operation==ACCT_LIST))) e = -EIO;
-    else if (q->operation < ACCT_LIST || q->operation > ACCT_ENROLL_SOURCE || /* sec-user-04 */
+    else if (q->operation < ACCT_LIST || q->operation > ACCT_RECOVERY_THAW || /* sec-user-04, fx-bc-st2 */
              !memchr(q->name, 0, 32) || !memchr(q->picture, 0, 96) ||
              !acct_password_valid(q->password, 1) || !acct_password_valid(q->confirm, 1) ||
              !acct_password_valid(q->old_password, 1)) e = -EINVAL;
@@ -453,7 +454,8 @@ static int execute(struct acct_service *s, struct acct_job *job, struct acct_res
     if(q->operation==ACCT_STATUS || q->operation==ACCT_RESERVE) return acct_results_execute(s,job,out);
     /* fx-bc-st2: an ST-14 capture holds ACCOUNT/OWNER at one generation pair
      * while REGISTRY and FILES are captured; management waits (EAGAIN). */
-    if(s->recovery_barrier) { out->retry_after_ms=1000; return -EAGAIN; }
+    if(q->operation>=ACCT_RECOVERY_FREEZE) return acct_recovery_execute(s,job,out);
+    if(s->recovery_barrier && !acct_recovery_expire(s)) { out->retry_after_ms=1000; return -EAGAIN; }
     int cached=0; int e=acct_results_admit(s,job,out,&cached); if(e || cached) return e;
     e=mutate(s,job);
     return acct_results_finish(s,q,e);

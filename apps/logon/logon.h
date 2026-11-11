@@ -55,6 +55,10 @@ struct lgn_sys {
      * suspend counts (firmware power events); NULL: none known. */
     int (*resumes)(void *, uint32_t *count);
     int (*power_query)(void *);                           /* call 73 QUERY bits, or -errno */
+    /* fx-bc-st2: 1 while System Recovery holds the system volume (its lease
+     * or the first start's pending account/profile import, sr_logon_blocked);
+     * NULL: never. A logon waits; an unlock of a running session does not. */
+    int (*recovery_blocked)(void *);
 };
 
 /* Accepted LOGON endpoint (service 5), one exchange at a time. */

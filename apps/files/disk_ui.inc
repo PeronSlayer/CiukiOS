@@ -31,7 +31,7 @@ struct files_disk {
     int (*space_call)(unsigned,struct ciuki_media_space *);
     int (*backup_call)(int,const char *,const char *,const char *,const char *,enum bk_replace,const struct bk_callbacks *,struct bk_result *);
     char archive[FM_PATH], backup_source[FM_PATH], base[FM_PATH], restore_root[FM_PATH];
-    int backup_mode, backup_page, backup_compress, backup_compare;
+    int backup_mode, backup_page, backup_compress, backup_compare, backup_system;
     unsigned backup_invalid;
     enum bk_replace replace;
     struct bk_result backup_result;
@@ -81,7 +81,8 @@ static void *disk_run(void *ctx)
         error=w->space_call ? w->space_call(w->drive,&w->space) : -ENOSYS;
     else if (w->mode==DISK_BACKUP_RUN) {
         const struct bk_callbacks cb={.ctx=w,.cancel=disk_cancelled,.progress=disk_backup_progress,
-                                      .options=(w->backup_compress ? 0 : BK_QIC_RAW)|(w->backup_compare && w->backup_mode<2 ? BK_COMPARE_AFTER : 0)};
+                                      .options=(w->backup_compress ? 0 : BK_QIC_RAW)|(w->backup_compare && w->backup_mode<2 ? BK_COMPARE_AFTER : 0)|
+                                               (w->backup_system && !w->backup_mode ? BK_SYSTEM_RECOVERY : 0)};
         struct bk_result result={0};
         error=w->backup_call ? w->backup_call(w->backup_mode,w->archive,w->backup_source,w->base,w->restore_root,w->replace,&cb,&result) : -ENOSYS;
         pthread_mutex_lock(&w->lock); w->backup_result=result; pthread_mutex_unlock(&w->lock);
@@ -221,6 +222,7 @@ static void disk_backup_capture(struct files_app *a)
         for (unsigned i=0;i<4;i++) if (d->items[4+i].value) w->backup_mode=(int)i;
         if (d->items[11].value) w->backup_mode=4;    /* fx-bc-st2: Compare */
         w->backup_compare=d->items[12].value;
+        w->backup_system=d->items[13].value;   /* fx-bc-st2 */
         inputs[0]=d->items[9].text; outputs[0]=w->archive;
         w->backup_compress=d->items[10].value;
     } else if (w->backup_page==1) {
@@ -249,6 +251,7 @@ static void disk_backup_page(struct files_app *a)
         du_property_control(a->ui,9,DU_EDIT,660,(struct du_rect){125,138,355,24},w->archive);
         du_property_control(a->ui,10,DU_CHECKBOX,664,(struct du_rect){24,174,450,24},_("Compress data in Microsoft .qic archives"))->value=w->backup_compress;
         du_property_control(a->ui,12,DU_CHECKBOX,665,(struct du_rect){24,202,460,24},_("Co&mpare original and backup files after backing up"))->value=w->backup_compare;
+        du_property_control(a->ui,13,DU_CHECKBOX,666,(struct du_rect){24,230,460,24},_("Also save a S&ystem Recovery set (administrators, Full only)"))->value=w->backup_system;
         snprintf(d->text,sizeof(d->text),_("Use .qic for Windows 95/98 interchange, .cbk for Ciuki archives.\nSelect files and restore options on the other tabs."));
     } else if (w->backup_page==1) {
         du_property_control(a->ui,4,DU_LABEL,0,(struct du_rect){20,92,112,24},_("Files / folder:"));
@@ -569,6 +572,10 @@ static void disk_service(struct files_app *a)
             if (!error && (w->backup_mode==4 || (w->backup_compare && w->backup_mode<2))) {
                 size_t used=strlen(text);
                 snprintf(text+used,sizeof(text)-used,backup.different ? _("\nCompare found %u differences.") : _("\nCompare found no differences."),backup.different);
+            }
+            if (!error && w->backup_system && !w->backup_mode) {   /* fx-bc-st2 */
+                size_t used=strlen(text);
+                snprintf(text+used,sizeof(text)-used,"%s",_("\nThe System Recovery set was saved in \\CIUKIREC on the archive's drive."));
             }
             du_message(a->ui,D_DISK_SUMMARY,_("Backup"),text,DU_DLG_ICON_INFO,NULL,0,0,0);
         }

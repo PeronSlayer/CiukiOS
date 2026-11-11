@@ -32,6 +32,14 @@ int acct_body_decode(unsigned service, unsigned op, const void *v, size_t n, uin
         t.operation=ACCT_LIST; *q=t; return 0;
     }
     if(service!=1 && service!=2) return -EOPNOTSUPP;
+    if(service==2 && op>=10 && op<=13) { /* fx-bc-st2: recovery capture, 32-byte body */
+        if(!p || n!=32 || a32(p)!=1 || a32(p+24) || a32(p+28)) return -EINVAL;
+        if(op==10 ? (a32(p+4) || a32(p+8) || a32(p+12) || a64(p+16)) :
+           op==11 ? (a32(p+4)<1 || a32(p+4)>2 || !a32(p+12) || a32(p+12)>ACCT_RECOVERY_PAGE || !a64(p+16)) :
+                    (a32(p+4) || a32(p+8) || a32(p+12) || !a64(p+16))) return -EINVAL;
+        t.operation=ACCT_RECOVERY_FREEZE+(op-10); t.flags=a32(p+4); t.uid=a32(p+8); t.groups=a32(p+12);
+        t.client_operation_id=a64(p+16); *q=t; return 0;
+    }
     if(!op || (service==1?op>8:op>9)) return -EOPNOTSUPP; /* sec-user-04: AUTH 8 */
     if(service==1 && op==8) { /* sec-user-04: ENROLL_SOURCE, empty request */
         if(n) return -EINVAL;
@@ -246,6 +254,7 @@ int acct_reply_body(unsigned service, unsigned operation, const struct acct_resp
         if(!v || r->body_bytes>sizeof(r->body) || cap<r->body_bytes) return -ENOSPC;
         memcpy(v,r->body,r->body_bytes); *n=r->body_bytes; return 0;
     }
+    if(service==2 && operation>=10 && operation<=13) return 0;   /* fx-bc-st2: HELD/THAW status only */
     if((service==1 && (operation==1 || operation==7)) || (service==2 && (operation==1 || operation==6))) return acct_public_encode(r,v,cap,n);
     if(service!=2 || operation<2 || operation>5) return -EOPNOTSUPP;
     if(!v || cap<8 || !r->generation) return -EINVAL;

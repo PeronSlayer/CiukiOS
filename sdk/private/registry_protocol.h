@@ -41,6 +41,14 @@ enum { RB_CHECKER_LIST=32, RB_CHECKER_BACKUP, RB_CHECKER_RESTORE, RB_CHECKER_FIX
  * it does not snapshot ACCOUNT credentials or kernel ownership records. */
 enum { RB_SNAPSHOT_BEGIN=40, RB_SNAPSHOT_READ, RB_SNAPSHOT_END };
 #define RB_SNAPSHOT_HEADER 64u
+/* fx-bc-st2: System Recovery capture (apps/registry/recovery.c), the
+ * administrators. CAPTURE: 32 bytes, version=1, u32 drive 2..25 (C..Z),
+ * rest zero; reply 32 bytes version=1; EBUSY while one runs. The broker
+ * writes <drive>:\CIUKIREC\SYSTEM.CRS itself (no path from the request).
+ * STATUS: 32 bytes version=1, rest zero; reply 64 bytes: version, state
+ * (0 idle, 1 running, 2 done, 3 failed), error (negative errno), drive,
+ * files archived, reserved, bytes u64 @24, set transaction u64 @32. */
+enum { RB_RECOVERY_CAPTURE=43, RB_RECOVERY_STATUS };
 /* Native bodies: 32-byte LE header (version=1, root, offset, length,
  * expected generation u64, reserved u64=0), then <=8128 bytes. Replies
  * have the same header, generation/total length and optional page bytes.

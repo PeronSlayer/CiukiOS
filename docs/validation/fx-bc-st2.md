@@ -129,7 +129,52 @@ Lane `st2` of `docs/directives/fx-bc-round7.md` (2026-11-11). It continues
    (round 3) stays the QIC interchange; the `sr_media` lease/exchange
    coordinator remains ready for a future native transport.
 
+## Round 2: runtime wiring (lead request 2026-11-11 10:31)
+
+Sources and decisions in addition to the above:
+
+- Resource Kit `wrkc27_2.htm`: Microsoft System Recovery boots the Setup
+  media, installs a minimal system and then restores from Microsoft Backup;
+  Registry Checker restores an earlier registry outside Windows, effective at
+  the next start. CiukiOS follows the same split: Setup's rescue console does
+  the offline part, the installation's own services finish at its next start.
+- `docs/design/user-security-contract.md` 3.5 allows boot SETUP to use the
+  OWNER protocol only for a confirmed repair of an identified destination;
+  the kernel OWNER manages the mounted system volume only, and in Setup mode
+  that is the Setup medium. Setup therefore never writes accounts.db or owner
+  bindings of the installation: it leaves the verified ACCOUNT, OWNER and
+  FILES streams with a sealed PENDING marker, and the installation's account
+  service imports them through the normal batch transaction at its first
+  start, before any logon (the logon gate refuses a logon meanwhile).
+- The broker-to-account link is the existing kernel-routed ACCOUNTS service
+  (call 101 SERVICE_CONNECT, service 2 is open to every process; the account
+  service authenticates the kernel-attested REGISTRY role). Operations 10..13
+  are new; `security_subject_check` now refuses them to every other role.
+- The capture runs on a broker worker thread: the registry broker keeps
+  serving registry requests while a long profile archive is written; the
+  archive engine's progress pings HELD so the ACCOUNT/OWNER barrier does not
+  expire (idle barriers expire after 120 s so a dead broker cannot block
+  account management).
+- A first-start import that fails transiently stays pending and is retried at
+  the next start; damaged streams are abandoned before anything is committed
+  (Windows 98 ScanReg drops a damaged backup rather than looping), so logon
+  can never stay closed for good.
+- The set is written by SYSTEM to `<drive>:\CIUKIREC\SYSTEM.CRS`; the
+  request carries only the drive letter.
+- Backup's option "Also save a System Recovery set (administrators, Full
+  only)" is the CiukiOS form of Microsoft Backup's Advanced option "Back up
+  Windows Registry" / Full System Backup.
+- Frames reviewed: Setup rescue console (new link), System Recovery page
+  (English, Italian), confirmation, interrupted/pending, done, damaged set;
+  LOGON Welcome with the recovery notice; Files Backup Job page with the new
+  option. Italian strings follow the Windows 98 Italian terms ("Ripristino
+  del sistema", "Il programma di installazione", "Registro di configurazione").
+- i686 builds use a worktree-local SDK built from this tree (`sdk/build_sdk.py`).
+
 ## Not covered by this lane (runtime wiring for the lead)
+
+Superseded by round 2: every item below is now implemented and host-tested;
+only QEMU/hardware evidence remains (see the lane report).
 
 - The kernel-routed link from the registry broker to the account service (an
   ACCOUNTS operation restricted to the REGISTRY role that calls

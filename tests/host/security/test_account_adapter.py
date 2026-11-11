@@ -14,7 +14,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 SERVICE = ("crypto", "codec", "owner", "bootstrap", "protocol", "store", "service", "migration",
-           "persist", "results", "auth", "enrollment", "manifest", "checkpoint", "logon")
+           "persist", "results", "auth", "enrollment", "manifest", "checkpoint", "logon", "recovery")
 SANITIZE = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
 WARN = ["-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-fdata-sections"]
 

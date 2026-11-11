@@ -128,6 +128,14 @@ static const char A_P[] = N_("Choose the password for your account. A password h
 static const char A_R[] = N_("CiukiAdministrator is the hidden recovery account. Its password lets you sign in to Safe Mode if you forget your own: write it down and keep it safe.");
 static const char A_BOX[] = N_("Setup never shows a password or writes it to the disk or the log: it stores only a salted hash. The summary says " "\001" "Password set" "\001" ".");
 static const char *const A_LABELS[ST_SECRET_FIELDS] = {N_("Your password"), N_("Confirm password"), N_("Recovery password"), N_("Confirm password")};
+/* fx-bc-st2: System Recovery (recovery.c). */
+static const char RC_RECOVERY[] = N_("Restore an installation from a System Recovery set\xe2\x80\xa6");
+static const char RV_H[] = N_("System Recovery");
+static const char RV_P[] = N_("Restore the registry, the accounts and the user profiles of an installation from the System Recovery set that Backup saved in \\CIUKIREC on a drive. Setup restores the files now; CiukiOS finishes the accounts and the profiles at its next start, before the logon screen appears.");
+static const char RV_SETS[] = N_("Recovery set");
+static const char RV_TARGETS[] = N_("Installation to restore");
+static const char RV_NO_SET[] = N_("No System Recovery set (\\CIUKIREC\\SYSTEM.CRS) was found on the drives.");
+static const char RV_NO_TARGET[] = N_("No CiukiOS installation was found on the hard disks.");
 static const char RP_H[] = N_("Reset the recovery password");
 static const char RP_P[] = N_("Use this only when nobody can sign in as an administrator. Setup sets a new password for CiukiAdministrator, the hidden recovery account, on the installation you choose. Then start CiukiOS in Safe Mode, sign in as CiukiAdministrator and reset the other passwords in User Accounts.");
 static const char RP_WARN[] = N_("\001" "Back up your data first if you can." "\001" " Setup changes only the account files of the chosen installation; no other file is touched and no account is unlocked.");
@@ -192,6 +200,7 @@ int st_page_primary(enum st_page p)
     case ST_PAGE_COPY: return ST_ID_CANCEL;
     case ST_PAGE_RESTART: case ST_PAGE_STOP: case ST_PAGE_FAILED: case ST_PAGE_STATUS: return ST_ID_RESTART;
     case ST_PAGE_RESCUE: case ST_PAGE_TEXT: return ST_ID_CLOSE;
+    case ST_PAGE_RECOVERY: return ST_ID_RECOVERY_RUN;   /* fx-bc-st2 */
     default: return ST_ID_NEXT;
     }
 }
@@ -207,6 +216,7 @@ const char *st_help(enum st_page p)
     case ST_PAGE_USER: return _("Type your user name (1 to 31 letters, digits, hyphens or underscores; it becomes the first administrator account) and a computer name for the LAN (letters, digits and hyphens, up to 15 characters). Use the arrow keys to choose the keyboard layout and the time zone. The clock is written to the RTC only while Setup copies the files.");
     case ST_PAGE_ACCOUNT: return _("Type each password twice. A password has 8 to 63 characters and capitals count. Tab moves between the fields and Backspace deletes. Back clears the passwords; nothing is written to the disk until Install.");
     case ST_PAGE_REPAIR: return _("Choose the installation with the arrow keys or the mouse, type the new recovery password twice and choose Reset password. Setup asks for confirmation before it writes anything. Afterwards start CiukiOS in Safe Mode and sign in as CiukiAdministrator.");
+    case ST_PAGE_RECOVERY: return _("Choose the recovery set and the installation with the arrow keys or the mouse, then choose Restore. Setup verifies the whole set before it writes anything and asks for confirmation. Logon stays closed until CiukiOS has finished the restore at its next start.");
     case ST_PAGE_NETWORK: return _("Choose Automatic (DHCP) when a router assigns addresses. Choose Manual for a crossover cable or a switch without a router; the gateway and the DNS server may be left empty.");
     case ST_PAGE_SUMMARY: return _("Install erases ATA disk 0 and installs CiukiOS. Back returns to the previous pages; nothing has been written yet.");
     case ST_PAGE_COPY: return _("Setup is copying the files. Cancel stops at the next safe point and leaves the disk unbootable; restart Setup from the CD to install again.");
@@ -609,6 +619,40 @@ static void build_repair(struct st_app *a)
     else du_focus(a->ui, ST_ID_CLOSE);
 }
 
+/* fx-bc-st2: System Recovery page. */
+static void build_recovery(struct st_app *a)
+{
+    const struct st_recovery *r = &a->recovery;
+    int y = CY;
+    a->r[0] = (struct du_rect){CX, y, CW, H1}; y += H1 + 8;
+    int h = para(F_UI, CW, LP, _(RV_P)); a->r[1] = (struct du_rect){CX, y, CW, h}; y += h + 8;
+    a->r[2] = (struct du_rect){CX, y, CW, LS}; y += LS + 2;
+    if (!r->set_count) { h = para(F_UI, CW, LS, _(RV_NO_SET)); a->r[3] = (struct du_rect){CX + 22, y, CW - 22, h}; y += h + 4; }
+    int busy = r->state == 1;
+    for (unsigned i = 0; i < r->set_count && i < 4; i++) {
+        a->r[10 + i] = (struct du_rect){CX + 22, y, CW - 22, LS};
+        struct du_widget *w = add(a, DU_RADIO, ST_ID_RECOVERY_SET + (int)i, (struct du_rect){CX + 4, y, 16, LS}, NULL);
+        if (w) { w->total = 1; w->value = (int)i == r->set_choice; w->disabled = (uint8_t)(busy || r->pending); }
+        y += LS + 3;
+    }
+    y += 4;
+    a->r[4] = (struct du_rect){CX, y, CW, LS}; y += LS + 2;
+    if (!r->target_count) { h = para(F_UI, CW, LS, _(RV_NO_TARGET)); a->r[5] = (struct du_rect){CX + 22, y, CW - 22, h}; y += h + 4; }
+    for (unsigned i = 0; i < r->target_count && i < 4; i++) {
+        a->r[14 + i] = (struct du_rect){CX + 22, y, CW - 22, LS};
+        struct du_widget *w = add(a, DU_RADIO, ST_ID_RECOVERY_TARGET + (int)i, (struct du_rect){CX + 4, y, 16, LS}, NULL);
+        if (w) { w->total = 2; w->value = (int)i == r->target_choice; w->disabled = (uint8_t)busy; }
+        y += LS + 3;
+    }
+    a->r[6] = (struct du_rect){CX, y + 6, CW, BTN_Y - 10 - (y + 6)};
+    a->r[7] = (struct du_rect){CX, y + 6 + LS * 3, 0, 0};
+    int x = CX + CW - BTN_W;
+    int disabled = busy || !r->target_count || (!r->set_count && !r->pending) || r->pending == 3;
+    button(a, ST_ID_RECOVERY_RUN, x - 6 - 110, 110, r->pending ? _("Continue") : _("Restore"), 1, disabled);
+    button(a, ST_ID_CLOSE, x, BTN_W, _("Close"), 0, 0);
+    du_focus(a->ui, disabled ? ST_ID_CLOSE : ST_ID_RECOVERY_RUN);
+}
+
 static void build_rescue(struct st_app *a)
 {
     int y = CY;
@@ -616,7 +660,8 @@ static void build_rescue(struct st_app *a)
     int h = para(F_UI, CW, LP, _(RC_P)); a->r[1] = (struct du_rect){CX, y, CW, h}; y += h + 8;
     a->r[3] = (struct du_rect){CX, BTN_Y - 10 - LS * 2, CW, LS * 2};
     a->r[4] = (struct du_rect){CX, a->r[3].y - 6 - LS - 2, du_label_width(_(RC_REPAIR)) + 8, LS + 2};  /* sec-user-02 */
-    a->r[2] = (struct du_rect){CX, y, CW, a->r[4].y - 6 - y};
+    a->r[5] = (struct du_rect){CX, a->r[4].y - 2 - LS - 2, du_label_width(_(RC_RECOVERY)) + 8, LS + 2};  /* fx-bc-st2 */
+    a->r[2] = (struct du_rect){CX, y, CW, a->r[5].y - 6 - y};
     st_view_reset(&a->view, ST_ID_VIEW, a->r[2]);
     char size[24], model[48];
     for (int i = 0; i < a->disk_count; i++) {
@@ -643,6 +688,7 @@ static void build_rescue(struct st_app *a)
     st_view_layout(&a->view);
     add(a, DU_CANVAS, ST_ID_VIEW, a->r[2], NULL);
     add(a, DU_CANVAS, ST_ID_REPAIR, a->r[4], NULL);
+    add(a, DU_CANVAS, ST_ID_RECOVERY, a->r[5], NULL);   /* fx-bc-st2 */
     int x = CX + CW - BTN_W;
     button(a, ST_ID_COPY_LOGS, x - 6 - 110 - 6 - 120, 120, _("Copy logs to USB"), 0, 0);
     button(a, ST_ID_REPORT, x - 6 - 110, 110, _("Hardware report"), 0, 0);
@@ -690,6 +736,7 @@ void st_page_build(struct st_app *a)
     case ST_PAGE_RESCUE: build_rescue(a); break;
     case ST_PAGE_TEXT: build_text(a); break;
     case ST_PAGE_REPAIR: build_repair(a); break;
+    case ST_PAGE_RECOVERY: build_recovery(a); break;   /* fx-bc-st2 */
     case ST_PAGES: break;
     }
     u->dirty = 1;
@@ -705,6 +752,7 @@ int st_page_height(struct st_app *a, enum st_page p)
     case ST_PAGE_USER: return a->r[7].y;
     case ST_PAGE_ACCOUNT: return a->r[8].y;
     case ST_PAGE_REPAIR: return a->r[7].y;
+    case ST_PAGE_RECOVERY: return a->r[7].y;   /* fx-bc-st2 */
     default: return 0;
     }
 }
@@ -799,6 +847,7 @@ static void frame(struct st_app *a, struct du_canvas *c)
     else if (a->page == ST_PAGE_FAILED) right = _("Setup did not complete");
     else if (a->page == ST_PAGE_STATUS) right = _("Setup stopped");
     else if (a->page == ST_PAGE_REPAIR) right = _("Account repair");
+    else if (a->page == ST_PAGE_RECOVERY) right = _("System Recovery");
     else right = _("Rescue console");
     right_text(c, F_UI, FX + FW - 8, FY + 2, TITLE_H, right, WHITE);
     /* Sidebar: the approved Ciuki portrait, the release, the tagline, the steps. */
@@ -836,7 +885,7 @@ static void frame(struct st_app *a, struct du_canvas *c)
     if (a->page == ST_PAGE_COPY) left = _(F_COPY);
     else if (a->page == ST_PAGE_RESTART) left = _(F_DONE);
     else if (a->page == ST_PAGE_STOP || a->page == ST_PAGE_FAILED || a->page == ST_PAGE_STATUS) { left = _(F_STOP); log = _(F_MEMORY); }
-    else if (a->page == ST_PAGE_RESCUE || a->page == ST_PAGE_REPAIR || (a->page == ST_PAGE_TEXT && s < 0)) { left = _(F_RESCUE); log = _(F_MEMORY); }
+    else if (a->page == ST_PAGE_RESCUE || a->page == ST_PAGE_REPAIR || a->page == ST_PAGE_RECOVERY || (a->page == ST_PAGE_TEXT && s < 0)) { left = _(F_RESCUE); log = _(F_MEMORY); }
     text_at(c, F_UI, FX, FOOT_Y, LS, left, SILVER);
     right_text(c, F_UI, FX + FW, FOOT_Y + LS, LS, log, SILVER);
 }
@@ -995,6 +1044,30 @@ static const char *repair_sentence(struct st_app *a)
     default: break;
     }
     return a->repair_status[0] ? a->repair_status : "";
+}
+
+/* fx-bc-st2 */
+static void paint_recovery(struct st_app *a, struct du_canvas *c)
+{
+    const struct st_recovery *r = &a->recovery;
+    heading(c, a->r[0], _(RV_H));
+    wrap(c, F_UI, a->r[1], LP, _(RV_P), DU_INK);
+    text_at(c, F_UI, a->r[2].x, a->r[2].y, LS, st_pool(a, ST_B "%s" ST_B, _(RV_SETS)), DU_INK);
+    if (!r->set_count) wrap(c, F_UI, a->r[3], LS, _(RV_NO_SET), GREY);
+    for (unsigned i = 0; i < r->set_count && i < 4; i++) {
+        const struct st_recovery_set *s = &r->sets[i];
+        char size[24]; st_disk_size(size, sizeof(size), s->bytes);
+        text_at(c, F_UI, a->r[10 + i].x, a->r[10 + i].y, LS,
+                st_pool(a, _("Drive %c:  SYSTEM.CRS, %s, set %08llx"), s->letter, size,
+                        (unsigned long long)(s->manifest.identity.transaction & 0xffffffffu)), r->pending ? GREY : DU_INK);
+    }
+    text_at(c, F_UI, a->r[4].x, a->r[4].y, LS, st_pool(a, ST_B "%s" ST_B, _(RV_TARGETS)), DU_INK);
+    if (!r->target_count) wrap(c, F_UI, a->r[5], LS, _(RV_NO_TARGET), GREY);
+    for (unsigned i = 0; i < r->target_count && i < 4; i++)
+        text_at(c, F_UI, a->r[14 + i].x, a->r[14 + i].y, LS,
+                st_pool(a, _("Drive %c: CiukiOS installation"), r->targets[i]), DU_INK);
+    char status[320]; st_recovery_status(a, status, sizeof(status));
+    wrap(c, F_UI, a->r[6], LS, status, r->state == 3 || r->pending == 3 ? WARN_RED : DU_INK);
 }
 
 static void paint_repair(struct st_app *a, struct du_canvas *c)
@@ -1294,6 +1367,7 @@ static void canvas_paint(struct st_app *a, struct du_canvas *c, struct du_widget
     case ST_ID_DEFAULTS: paint_link(c, w, _(C_DEFAULTS), focused); break;
     case ST_ID_KBD: case ST_ID_TZ: paint_combo(a, c, w, focused); break;
     case ST_ID_REPAIR: paint_link(c, w, _(RC_REPAIR), focused); break;
+    case ST_ID_RECOVERY: paint_link(c, w, _(RC_RECOVERY), focused); break;   /* fx-bc-st2 */
     default:
         if (w->id >= ST_ID_SECRET && w->id < ST_ID_SECRET + ST_SECRET_FIELDS) paint_secret(a, c, w, focused);
         break;
@@ -1353,6 +1427,7 @@ void st_page_paint(struct st_app *a)
     case ST_PAGE_RESCUE: paint_rescue(a, c); break;
     case ST_PAGE_TEXT: heading(c, a->r[0], a->text_title); break;
     case ST_PAGE_REPAIR: paint_repair(a, c); break;
+    case ST_PAGE_RECOVERY: paint_recovery(a, c); break;   /* fx-bc-st2 */
     case ST_PAGES: break;
     }
 }
@@ -1459,7 +1534,7 @@ static int canvas_key(struct st_app *a, int id, unsigned code)
         }
         if (st_view_key(&a->view, code)) { a->ui->dirty = 1; return 1; }
         return 0;
-    case ST_ID_LINK_SAVE: case ST_ID_DEFAULTS: case ST_ID_REPAIR:
+    case ST_ID_LINK_SAVE: case ST_ID_DEFAULTS: case ST_ID_REPAIR: case ST_ID_RECOVERY:
         if (code == DU_KEY_ENTER || code == DU_KEY_SPACE) { st_action(a, id); return 1; }
         return 0;
     case ST_ID_KBD: case ST_ID_TZ: {
@@ -1518,7 +1593,7 @@ int st_page_event(struct st_app *a, const struct du_event *e)
             if (hit >= 0 && hit == was && a->page == ST_PAGE_LICENCE) canvas_key(a, ST_ID_VIEW, DU_KEY_ENTER);
             a->ui->dirty = 1;
         } else if (e->index == DU_POINTER_UP) {
-            if (e->id == ST_ID_LINK_SAVE || e->id == ST_ID_DEFAULTS || e->id == ST_ID_REPAIR) st_action(a, e->id);
+            if (e->id == ST_ID_LINK_SAVE || e->id == ST_ID_DEFAULTS || e->id == ST_ID_REPAIR || e->id == ST_ID_RECOVERY) st_action(a, e->id);
             else if (e->id == ST_ID_KBD || e->id == ST_ID_TZ) popup_open(a, e->id);
         }
         return 1;
@@ -1554,6 +1629,13 @@ int st_page_event(struct st_app *a, const struct du_event *e)
             a->repair_choice = e->id - ST_ID_REPAIR_VOLUME; a->repair_state = 0;
             st_secret_wipe(a->acct.secret, sizeof(a->acct.secret));
             st_action(a, ST_ID_REPAIR); return 1;
+        }
+        if (e->id >= ST_ID_RECOVERY_SET && e->id < ST_ID_RECOVERY_SET + 4) {   /* fx-bc-st2 */
+            a->recovery.set_choice = e->id - ST_ID_RECOVERY_SET; a->recovery.state = 0; st_page_build(a); return 1;
+        }
+        if (e->id >= ST_ID_RECOVERY_TARGET && e->id < ST_ID_RECOVERY_TARGET + 4) {
+            a->recovery.target_choice = e->id - ST_ID_RECOVERY_TARGET; a->recovery.state = 0;
+            st_action(a, ST_ID_RECOVERY); return 1;     /* checks that installation for an interrupted run */
         }
         if (e->id == ST_ID_CLOCK) { a->clock_edited = 1; return 1; }
         if (e->id == ST_ID_UTC) { a->clock_utc = e->index; return 1; }

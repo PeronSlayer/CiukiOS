@@ -142,10 +142,66 @@ static void import_case(void)
     puts("PASS account recovery import: destination G/uid watermarks, live credentials kept, retired uid remapped with its profile root, deleted-after-backup accounts retired, restart coherent");
 }
 
+/* The kernel-routed wire (ACCOUNTS ops 10..13) as the registry broker sends it. */
+static int wire(struct acct_service *s, int endpoint, unsigned op, uint32_t part, uint32_t offset, uint32_t length,
+                uint64_t token, struct acct_response *r)
+{
+    uint8_t body[32] = {0}; w32(body, 1); w32(body + 4, part); w32(body + 8, offset); w32(body + 12, length); w64(body + 16, token);
+    int e = acct_submit_body(s, endpoint, 2, op, body, sizeof(body), s->db.generation, 0, r);
+    if (!e) { assert(acct_work(s, r) == 1); e = r->error; }
+    if (!e) { uint8_t reply[300]; size_t n = 0; assert(!acct_reply_body(2, op, r, reply, sizeof(reply), &n)); assert(n == r->body_bytes); }
+    return e;
+}
+static void wire_case(void)
+{
+    struct fake f; fake_init(&f); struct acct_service s; fake_boot(&f, &s); first_password(&s);
+    if (!f.owner_generation) f.owner_generation = 1;
+    assert(!create(&s, "Bob"));
+    f.peers[5].subject.uid = 0; f.peers[5].subject.role = ACCT_ROLE_REGISTRY;
+    f.peers[5].subject.group_count = 1; f.peers[5].subject.groups[0] = 544;
+    struct acct_response r;
+    assert(wire(&s, 1, 10, 0, 0, 0, 0, &r) == -EPERM);              /* an administrator's desktop */
+    uint8_t bad[32] = {0}; w32(bad, 1); w32(bad + 4, 1);
+    assert(acct_submit_body(&s, 5, 2, 10, bad, 32, s.db.generation, 0, &r) == -EINVAL);
+    assert(!wire(&s, 5, 10, 0, 0, 0, 0, &r) && r.body_bytes == 64);
+    uint32_t account_bytes = a32(r.body + 4), owner_bytes = a32(r.body + 8); uint64_t token = a64(r.body + 16);
+    assert(token && a64(r.body + 24) == s.db.generation && a64(r.body + 32) == f.owner_generation && a64(r.body + 40) == 1234);
+    uint8_t account[ACCT_FILE_MAX], owner[ACCT_RECOVERY_OWNER_MAX];
+    for (uint32_t at = 0; at < account_bytes;) {
+        uint32_t n = account_bytes - at < 256 ? account_bytes - at : 256;
+        assert(!wire(&s, 5, 11, 1, at, n, token, &r) && r.body_bytes == n); memcpy(account + at, r.body, n); at += n;
+    }
+    for (uint32_t at = 0; at < owner_bytes;) {
+        uint32_t n = owner_bytes - at < 256 ? owner_bytes - at : 256;
+        assert(!wire(&s, 5, 11, 2, at, n, token, &r)); memcpy(owner + at, r.body, n); at += n;
+    }
+    uint8_t expected[ACCT_FILE_MAX]; size_t en = 0; assert(!acct_encode(&s.db, 0, expected, sizeof(expected), &en));
+    assert(en == account_bytes && !memcmp(expected, account, en));
+    struct acct_recovery_owner o; assert(!acct_recovery_owner_decode(owner, owner_bytes, &o) && o.count == 4);
+    assert(wire(&s, 5, 11, 1, account_bytes - 1, 2, token, &r) == -EINVAL);   /* past the end */
+    assert(wire(&s, 5, 12, 0, 0, 0, token + 1, &r) == -EAGAIN);               /* a guessed token */
+    assert(!wire(&s, 5, 12, 0, 0, 0, token, &r));
+    assert(wire(&s, 1, 12, 0, 0, 0, token, &r) == -EPERM);
+    assert(create(&s, "Carol") == -EAGAIN);
+    assert(!wire(&s, 5, 13, 0, 0, 0, token, &r) && !s.recovery_barrier && !s.recovery.account);
+    assert(!create(&s, "Carol"));
+    /* A broker that died with the barrier held: it expires when idle. */
+    assert(!wire(&s, 5, 10, 0, 0, 0, 0, &r)); token = a64(r.body + 16);
+    assert(create(&s, "Dave") == -EAGAIN);
+    f.now += ACCT_RECOVERY_IDLE_MS;
+    assert(!create(&s, "Dave") && !s.recovery_barrier && !s.recovery.account);
+    assert(wire(&s, 5, 13, 0, 0, 0, token, &r) == -EAGAIN);
+    /* A freeze still held when the service closes is wiped by close. */
+    assert(!wire(&s, 5, 10, 0, 0, 0, 0, &r));
+    acct_service_close(&s); fake_destroy(&f);
+    puts("PASS account recovery wire: ACCOUNTS ops 10..13 REGISTRY-only, paged immutable copies equal to accounts.db, token-bound, management waits, idle barrier expires, close wipes");
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
     barrier_case();
     import_case();
+    wire_case();
     return 0;
 }

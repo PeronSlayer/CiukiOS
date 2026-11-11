@@ -282,6 +282,9 @@ static int repair_io(void *c,char letter,struct acct_io *out)
     if(n<0||(size_t)n>=sizeof(base))return -ENAMETOOLONG;
     return acct_io_posix(&repair_state,base,out);
 }
+/* fx-bc-st2: System Recovery reads the recovery set and writes the chosen
+ * installation through native paths of its drive letters. */
+static int native_path(void *c,const char *dos,char *out,size_t cap){(void)c;return path(out,cap,dos);}
 int st_native_open(struct st_host *h,int display_fd,int input_fd)
 {
     memset(&N,0,sizeof(N));N.surface=N.media=-1;N.display=display_fd;N.input=input_fd;
@@ -299,7 +302,7 @@ int st_native_open(struct st_host *h,int display_fd,int input_fd)
     *h=(struct st_host){.monotonic=monotonic,.realtime=realtime,.input=input,.present=present,.idle=idle,
         .devices=devices,.memory=memory,.display=display,.framebuffer=framebuffer,.network=network,.disks=disks,.volumes=volumes,.cd=cd,.catalogue=catalogue,.release=release,
         .read_file=read_file,.write_file=write_file,.copy_file=copy_file,.make_dir=make_dir,.list_dir=list_dir,.report_app=report_app,.record=record,.eject=eject,.media_present=media_present,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=dest_letter,.portrait=N.portrait,
-        .entropy=entropy,.repair_io=repair_io};
+        .entropy=entropy,.repair_io=repair_io,.native_path=native_path};
     return 0;
 }
 void st_native_close(void){if(N.pixels){munmap(N.pixels,N.mapped);N.pixels=NULL;}if(N.surface>=0){close(N.surface);N.surface=-1;}if(N.media>=0){close(N.media);N.media=-1;}}

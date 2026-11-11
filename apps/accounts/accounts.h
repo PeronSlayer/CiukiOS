@@ -139,7 +139,9 @@ enum acct_operation {
     ACCT_RENAME, ACCT_ENABLE, ACCT_ROLE, ACCT_PASSWORD, ACCT_PICTURE,
     ACCT_ENROLL_VERIFY, ACCT_UPDATE, ACCT_LOOKUP, ACCT_CHALLENGE,
     ACCT_AUTOLOGON, ACCT_ENROLL_PLAN, ACCT_STATUS, ACCT_RESERVE, ACCT_PROFILE,
-    ACCT_ENROLL_SOURCE /* sec-user-04: AUTH op 8, LOGON only (contract amendment) */
+    ACCT_ENROLL_SOURCE /* sec-user-04: AUTH op 8, LOGON only (contract amendment) */,
+    /* fx-bc-st2: ACCOUNTS ops 10..13, the REGISTRY-role recovery capture */
+    ACCT_RECOVERY_FREEZE, ACCT_RECOVERY_READ, ACCT_RECOVERY_HELD, ACCT_RECOVERY_THAW
 };
 struct acct_challenge {
     uint32_t action, uid, session, console, authentication_epoch;
@@ -214,6 +216,13 @@ struct acct_enrollment {
     struct acct_db draft;
     struct { uint32_t old_id, uid; char root[64]; } map[16];
 };
+/* fx-bc-st2 (recovery.c) */
+struct acct_recovery_capture {
+    uint64_t barrier, account_generation, owner_generation, volume;
+    uint32_t sid[3];
+    uint8_t *account, *owner;           /* immutable copies, kernel allocator */
+    size_t account_bytes, owner_bytes;
+};
 struct acct_service {
     struct acct_store store;
     struct acct_db db;
@@ -228,6 +237,8 @@ struct acct_service {
     int leased, completed;
     atomic_int available;
     uint64_t recovery_barrier; /* fx-bc-st2: ST-14 capture barrier token, 0 when open */
+    struct acct_recovery_capture recovery; /* the wire capture's copies (ACCOUNTS ops 10..13) */
+    uint64_t recovery_touched;             /* last recovery op (ms); idle barrier expires */
 };
 /* host_test=0 demands real kernel, owner AND protected-storage bindings.
  * Caller must not close while a worker is running. No pthread/UI dependencies.
@@ -344,12 +355,6 @@ int acct_autologon_eligible(const struct acct_db *, const struct acct_bootstrap 
  * a Files/Backup client. freeze: registry broker subject only (uid 0, role
  * REGISTRY); holds the management barrier until thaw/release. */
 #define ACCT_RECOVERY_OWNER_MAX (96u + 96u * ACCT_MAX)
-struct acct_recovery_capture {
-    uint64_t barrier, account_generation, owner_generation, volume;
-    uint32_t sid[3];
-    uint8_t *account, *owner;           /* immutable copies, kernel allocator */
-    size_t account_bytes, owner_bytes;
-};
 struct acct_recovery_owner {
     uint32_t sid[3], count;
     uint64_t volume, owner_generation, account_generation;
@@ -363,6 +368,18 @@ int acct_recovery_held(const struct acct_service *, const struct acct_recovery_c
 int acct_recovery_thaw(struct acct_service *, struct acct_recovery_capture *);
 void acct_recovery_release(struct acct_service *, struct acct_recovery_capture *);
 int acct_recovery_owner_decode(const void *, size_t, struct acct_recovery_owner *);
+/* The ACCOUNTS wire ops (protocol in recovery.c): FREEZE 10, READ 11, HELD 12,
+ * THAW 13, REGISTRY role uid 0 only, worker context. A barrier without a
+ * recovery op for ACCT_RECOVERY_IDLE_MS is released (a broker that died). */
+#define ACCT_RECOVERY_IDLE_MS 120000u
+#define ACCT_RECOVERY_PAGE 256u
+int acct_recovery_execute(struct acct_service *, struct acct_job *, struct acct_response *);
+/* recovery_boot.c (image only; host tests link it explicitly): finish a
+ * System Recovery Setup left pending, before any logon. 1 finished, 0 none
+ * pending, -errno (still pending, logon stays closed). root: "" natively. */
+struct acct_recovery_report { int pending, files, abandoned; unsigned imported, moved; uint64_t transaction, generation; };
+int acct_recovery_boot(struct acct_service *, const char *root, struct acct_recovery_report *);
+int acct_recovery_expire(struct acct_service *);
 /* Offline import into the destination store (Setup recovery, contract 3.5):
  * plan builds the next database (new G above the destination watermark,
  * destination SID/origin, destination credentials kept for live accounts,

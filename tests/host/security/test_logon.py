@@ -28,7 +28,7 @@ INCLUDE = ['-I', str(ROOT / 'apps/accounts'), '-I', str(ROOT / 'apps/logon'), '-
            '-I', str(ROOT / 'apps/desktop'), '-I', str(ROOT / 'src/kernel/include'),
            '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include')]
 ACCOUNT = ('crypto', 'codec', 'owner', 'bootstrap', 'protocol', 'store', 'service', 'migration', 'persist', 'results',
-           'auth', 'enrollment', 'manifest', 'checkpoint', 'logon', 'kernel_adapter', 'server', 'firstboot')
+           'auth', 'enrollment', 'manifest', 'checkpoint', 'logon', 'recovery', 'kernel_adapter', 'server', 'firstboot')
 USER = ('sdk/private/accounts_link.c', 'tests/host/security/fake.c', 'apps/desktop/users.c',
         'apps/logon/logon_proto.c', 'apps/logon/links.c', 'apps/logon/coordinator.c',
         'apps/logon/ui.c', 'apps/libdeskui/draw.c', 'apps/libdeskui/keymap.c', 'apps/desktop/theme.c')
@@ -130,6 +130,9 @@ class LogonServiceTests(unittest.TestCase):
 
     def test_safe_mode_ready_image(self):
         self.run_scenario('ready-safe', ('H10 Safe Mode ready image:',))
+
+    def test_system_recovery_gate(self):   # fx-bc-st2
+        self.run_scenario('recovery', ('H10 System Recovery pending:',))
 
     def test_start_failure_and_logon_restart(self):
         self.run_scenario('restart', ('H10 start failure:', 'H10 LOGON restart:'))

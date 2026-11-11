@@ -31,18 +31,47 @@ class AccountRecoveryTests(unittest.TestCase):
             print(result.stdout, end="")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_end_to_end(self):
+        """fx-bc-st2: broker capture -> Setup offline restore -> next-start import."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="recovery-e2e-", dir=parent) as temp:
+            folder = Path(temp)
+            (folder / "include").mkdir()
+            (folder / "include/ciuki").symlink_to(ROOT / "sdk/sysroot-overlay/include/ciuki", target_is_directory=True)
+            scratch = folder / "drive"
+            scratch.mkdir()
+            binary = folder / "test"
+            sources = ["tests/host/security/recovery_e2e_test.c", "tests/host/security/fake.c",
+                       *[f"apps/accounts/{name}.c" for name in (*CORE, "recovery_boot")],
+                       "apps/desktop/users.c", "src/kernel/lib/sha256.c", "apps/registry/recovery.c",
+                       *[f"apps/sysrecovery/{name}.c" for name in
+                         ("recovery_set", "recovery_store", "recovery_capture", "recovery_files", "recovery_offline", "regcheck")],
+                       *[f"sdk/libreg/{name}.c" for name in ("registry", "storage", "hardware", "transport")],
+                       "apps/files/backup.c", "apps/files/model.c"]
+            subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g",
+                            "-Wall", "-Wextra", "-Werror", "-Wno-macro-redefined", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=undefined", "-I", str(folder / "include"), "-I", str(ROOT / "apps/accounts"),
+                            "-idirafter", str(ROOT / "sdk/win32/include"),
+                            "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "src/kernel/include"),
+                            *[str(ROOT / name) for name in sources], "-pthread", "-o", str(binary)], check=True)
+            result = subprocess.run([str(binary), str(scratch)], capture_output=True, text=True, timeout=300)
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("PASS System Recovery end to end", result.stdout)
+
     def test_i686(self):
         cc = ROOT / "build/tools/ciuki-sdk/bin/ciuki-cc"
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="account-recovery-i686-", dir=parent) as temp:
-            for unit in ("recovery", "service"):
+            for unit in ("recovery", "service", "recovery_boot", "server", "protocol"):
                 subprocess.run([str(cc), "-O2", "-Wall", "-Wextra", "-Werror", "-Wframe-larger-than=4096",
-                                "-I" + str(ROOT / "apps/accounts"), "-I" + str(ROOT / "apps/desktop"),
+                                "-I" + str(ROOT / "apps/accounts"), "-I" + str(ROOT / "apps/desktop"), "-I" + str(ROOT / "sdk/private"),
                                 "-idirafter" + str(ROOT / "src/kernel/include"), "-c",
                                 str(ROOT / f"apps/accounts/{unit}.c"), "-o", str(Path(temp) / f"{unit}.o")],
                                check=True)
-        print("PASS i686: apps/accounts/recovery.c and service.c, 4 KiB frame limit")
+        print("PASS i686: apps/accounts recovery, recovery_boot, service, server and protocol, 4 KiB frame limit")
 
 
 if __name__ == "__main__":

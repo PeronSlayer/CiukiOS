@@ -23,7 +23,7 @@ class AccountTests(unittest.TestCase):
         sources = ["tests/host/security/accounts_test.c", "tests/host/security/fake.c", "tests/host/security/round2_test.c",
                    *[f"apps/accounts/{name}.c" for name in
                      ("crypto", "codec", "owner", "bootstrap", "protocol", "store", "service", "migration",
-                      "persist", "results", "auth", "enrollment", "manifest", "checkpoint", "logon")],
+                      "persist", "results", "auth", "enrollment", "manifest", "checkpoint", "logon", "recovery")],
                    "apps/desktop/users.c", "src/kernel/lib/sha256.c"]
         subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g",
                         "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",

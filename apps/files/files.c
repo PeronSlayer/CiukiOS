@@ -33,6 +33,11 @@
 #include "../desktop/tz_env.h"
 #include "../dosbox/program.h"
 #include "../desktop/profile.h" /* sec-user-05 */
+#include "../sysrecovery/recovery.h" /* fx-bc-st2: System Recovery set requests */
+/* fx-bc-st2: weak, so host builds of Files without the Registry Checker
+ * client (the desktop replay) link; the image links regcheck.c. */
+extern int rc_recovery_capture(unsigned) __attribute__((weak));
+extern int rc_recovery_status(struct rc_recovery *) __attribute__((weak));
 #include "people.h"
 #include "l10n.h"
 
@@ -301,6 +306,21 @@ static int media_format_status(int cancel,struct ciuki_media_format_status *requ
     int e=ciuki_devctl(fd,cancel ? MEDIA_CANCEL_FORMAT : MEDIA_GET_FORMAT_STATUS,request,sizeof(*request)) ? -errno : 0;
     close(fd); return e;
 }
+static int system_recovery_set(const char *archive,const struct bk_callbacks *cb)
+{
+    unsigned drive=2;   /* C: */
+    if (!strncmp(archive,"/mnt/",5) && archive[5]>='a' && archive[5]<='z' && (archive[6]=='/' || !archive[6])) drive=(unsigned)(archive[5]-'a');
+    if (!rc_recovery_capture || !rc_recovery_status) return -ENOSYS;
+    int e=rc_recovery_capture(drive);
+    struct rc_recovery s; memset(&s,0,sizeof(s)); s.state=1;
+    while (!e) {
+        e=rc_recovery_status(&s);
+        if (e || s.state!=1) break;
+        if (cb->progress) { struct bk_result r={.files=s.files,.bytes=s.bytes}; cb->progress(cb->ctx,"System Recovery",&r); } /* l10n-ignore: progress tag */
+        struct timespec pause={.tv_sec=0,.tv_nsec=250000000}; nanosleep(&pause,NULL);
+    }
+    return e ? e : s.state==2 ? 0 : s.error ? s.error : -EIO;
+}
 static int native_backup(int mode,const char *archive,const char *source,const char *base,
                           const char *root,enum bk_replace policy,const struct bk_callbacks *cb,struct bk_result *result)
 {
@@ -313,6 +333,9 @@ static int native_backup(int mode,const char *archive,const char *source,const c
     else e=bk_restore(fs,archive,*root ? root : NULL,policy,cb,result);
     /* fx-bc-st2: Microsoft Backup's history of operations (Resource Kit
      * wrkc27_2: Backup\Reports\Report.txt), one per user profile. */
+    /* fx-bc-st2: the System Recovery set of a Full backup, made by the SYSTEM
+     * registry broker on the archive's drive; this waits for its result. */
+    if (!e && !mode && cb && (cb->options & BK_SYSTEM_RECOVERY)) e=system_recovery_set(archive,cb);
     static const char *const operations[]={"Backup","Backup","Verify","Restore","Compare"}; /* l10n-ignore: Report.txt format */
     const char *job=strrchr(archive,'/'); char report[FM_PATH];
     int n=snprintf(report,sizeof(report),"%s/Backup/Reports/Report.txt",profile_home());

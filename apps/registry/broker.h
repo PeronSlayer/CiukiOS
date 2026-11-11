@@ -45,6 +45,7 @@ struct rb_link {
     struct rb_identity identity;
 };
 struct rb_checker;
+struct rb_recovery;
 struct rb_broker {
     struct rb_authority authority;
     struct rb_storage storage;
@@ -58,6 +59,8 @@ struct rb_broker {
     int maintenance; /* fx-acc4: rb_tick/rb_flush/rb_disconnect commit scope */
     /* sec-sysvc2: Registry Checker (checker.h); NULL refuses RB_CHECKER_*. */
     struct rb_checker *checker;
+    /* fx-bc-st2: System Recovery capture (recovery.h); NULL refuses it. */
+    struct rb_recovery *recovery;
 };
 void rb_storage_posix(struct rb_storage *);
 int rb_init(struct rb_broker *,const struct rb_authority *,const struct rb_storage *,struct wr_server *);

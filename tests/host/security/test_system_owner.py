@@ -19,7 +19,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/security/sec-own'
 SERVICE = ("crypto", "codec", "owner", "bootstrap", "protocol", "store", "service", "migration",
-           "persist", "results", "auth", "enrollment", "manifest", "checkpoint", "logon")
+           "persist", "results", "auth", "enrollment", "manifest", "checkpoint", "logon", "recovery")
 OWNER = [f'src/kernel/fs/{name}.c' for name in (
     'owner', 'owner_wire', 'owner_store', 'owner_checkpoint', 'owner_roots', 'security_policy',
     'owner_vfs', 'owner_service', 'owner_system')]

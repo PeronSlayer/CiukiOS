@@ -641,7 +641,9 @@ int security_subject_check(const struct security_subject *s, uint32_t action, ui
     if (!service) return action ? -EINVAL : 0;
     if (!s->origin || !channel_peer_service || channel_peer_service(&s->peer)!=service) return -EACCES;
     /* sec-own: OWNER query operations 8..14 (fs/owner_system.h). */
-    if (!op || (service==2 && op>9) || (service==3 && op>14)) return -EOPNOTSUPP;
+    if (!op || (service==2 && op>13) || (service==3 && op>14)) return -EOPNOTSUPP;
+    /* fx-bc-st2: ACCOUNTS 10..13 are the ST-14 recovery capture, REGISTRY only. */
+    if (service==2 && op>=10 && r!=CIUKI_SECURITY_ROLE_REGISTRY) return -EPERM;
     /* sec-user-04: AUTH ENROLL_SOURCE=8 (LOGON), LOGON ENROLL_SOURCE=10 (LOGON_UI). */
     if (service==1) return r==1 ? (op>=1 && op<=8 ? 0 : -EOPNOTSUPP) :
         r==2 && op==1 ? 0 : -EPERM;

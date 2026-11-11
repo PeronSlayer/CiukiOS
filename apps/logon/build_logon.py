@@ -25,7 +25,9 @@ LOGON_SOURCES = ('apps/logon/main.c', 'apps/logon/sys_ciuki.c', 'apps/logon/clie
                  'apps/logon/links.c', 'apps/logon/logon_proto.c',
                  # the frozen relay/correlation core and codecs of the account service
                  'apps/accounts/logon.c', 'apps/accounts/auth.c', 'apps/accounts/protocol.c', 'apps/accounts/codec.c',
-                 'apps/accounts/crypto.c', 'src/kernel/lib/sha256.c')
+                 'apps/accounts/crypto.c', 'src/kernel/lib/sha256.c',
+                 # fx-bc-st2: the logon gate checks System Recovery (sr_logon_blocked)
+                 'apps/sysrecovery/recovery_store.c', 'apps/sysrecovery/recovery_set.c')
 UI_SOURCES = ('apps/logon/ui_main.c', 'apps/logon/ui.c', 'apps/logon/frame.c', 'apps/logon/logon_proto.c', 'apps/logon/client_ciuki.c',
               'apps/logon/render_hooks.c', 'apps/desktop/theme.c')
 LIBDESKUI = ROOT / 'build/apps/desktop/libdeskui.a'

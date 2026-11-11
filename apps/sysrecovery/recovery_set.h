@@ -177,8 +177,41 @@ int sr_setup_init(struct sr_setup *, const char *root, uint64_t confirmed_volume
 void sr_setup_ops(struct sr_setup *, struct sr_restore_ops *);
 /* 0 none, 1 decided (finish), 2 undecided (abort); transaction and manifest. */
 int sr_setup_pending(const char *root, uint64_t *transaction, struct sr_manifest *);
-/* 1 while a recovery lease exists (the volume is closed to ordinary logon). */
+/* 1 while a recovery lease or a pending first-start import exists (the
+ * volume is closed to ordinary logon). */
 int sr_logon_blocked(const char *root);
+/* The first normal start finishes System Recovery: Setup leaves the verified
+ * ACCOUNT, OWNER and FILES streams at SR_ACCOUNT_STREAM, SR_OWNER_STREAM,
+ * SR_FILES_STREAM and the sealed marker (manifest + transaction); the
+ * account service imports them before admitting a logon, then clears it. */
+#define SR_BOOT_PENDING "/System/Recovery/PENDING"
+#define SR_ACCOUNT_STREAM "ACCOUNT.STM"
+#define SR_OWNER_STREAM "OWNER.STM"
+#define SR_FILES_STREAM "FILES.CBK"
+#define SR_UID_MAP "/System/Recovery/UIDMAP"
+int sr_boot_pending_write(const char *root, const struct sr_manifest *);
+int sr_boot_pending_read(const char *root, struct sr_manifest *);   /* 1 found, 0 none, -errno */
+int sr_boot_pending_clear(const char *root);
+int sr_install_stream(const char *root, const char *staged, const char *name, const struct sr_stream *);
+int sr_stream_check(const char *path, const struct sr_stream *);
+
+/* The offline System Recovery run (recovery_offline.c) of the Setup rescue
+ * console: start from a confirmed set, or finish/abort an interrupted run.
+ * root: the installation's native root; volume: its identity. Returns 1
+ * restored (finished at the next start), 2 interrupted run aborted, -errno. */
+struct sr_offline_job {
+    char set_path[SR_PATH], root[SR_PATH];
+    uint64_t volume, transaction;
+    uint8_t confirmed[32];
+    char crb[16];
+    int resumed;
+    void *ctx;
+    int (*fault)(void *, const char *);      /* host tests only */
+    int (*exclusive)(void *);                /* NULL: the Setup boot owns every disk */
+    struct sr_setup setup;
+    struct sr_restore restore;
+};
+int sr_offline_restore(struct sr_offline_job *);
 
 /* Capture broker binding (recovery_capture.c), hosted by the SYSTEM registry
  * broker. sr_account_copy mirrors the account service's capture record
