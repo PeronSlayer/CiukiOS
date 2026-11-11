@@ -205,9 +205,9 @@ qualification are recorded separately in the lane validation document.
 
 ## Current implementation limits
 
-Native and legacy metadata updates currently cover attributes and modification
-time. Creation/access timestamps, remote free-space and filesystem/version/
-section semantics need further work. Legacy searches reject names exceeding
+Native and legacy metadata updates cover attributes and the creation, access
+and write times (fx-bc-nw4); remote free space and volume data come from nw3,
+mapped-section coherence from nw4. Legacy searches reject names exceeding
 the bounded stored search path. The native directory adapter re-enumerates to
 advance its cursor; the wire engine itself implements paged FindFirst/FindNext.
 The MPR control and public connection/query/enumeration/restore/error APIs are
@@ -277,3 +277,21 @@ The NetBIOS NCB engine is separate from this router (`net/netbios.c`,
 `net/netbios_runtime.c`); the sharing server's port 139 retargets called names
 other than its own to the engine's port 7139. See
 `docs/validation/fx-bc-nw3.md`.
+
+## fx-bc nw4: metadata fields, handle metadata, mapped files
+
+`np_info` carries `created`, `accessed` (UTC seconds), `created_ms` and, for a
+change, `set` (NP_SET_ATTRIBUTES/CREATED/ACCESSED/MODIFIED; 0 keeps the older
+"attributes and write time"). `np_ops.metadata` is appended after `volume`
+(positional layout preserved; NULL falls back to `mutate` op 4 by path) and
+receives the provider FID of an open file or NULL for a name. The router keeps
+each file handle's provider path and whether it was opened for writing;
+`np_handle_metadata` passes the FID only for a writable handle (an NT server
+needs FILE_WRITE_ATTRIBUTES on it), by name otherwise. The SMB provider sends
+SMB_SET_FILE_BASIC_INFO by FID or name, and to a server without NT levels
+SMB_INFO_STANDARD in the server's time zone plus SMB_COM_SET_INFORMATION for
+attributes. `np_reconnect_ex(..., NP_SAVE_PASSWORD)` keeps an accepted password
+as `np_map` does. Frontends: Win32 `W32_F_TIMES`/`W32_F_ATTR`, native
+`ciuki_file_info`, `vfs_handle_set_times`/`vfs_set_times` (DOS 5701h/5705h/
+5707h, 4301h, 7143h). Win32 sections on a network file write back only changed
+pages and drop their pages after the last view (`docs/validation/fx-bc-nw4.md`).

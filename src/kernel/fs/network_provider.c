@@ -26,6 +26,8 @@ struct np_handle {
     uint32_t remote, token;
     bool dead;
     char *directory; /* captured provider-relative path, owned with the token */
+    char *path; /* fx-bc-nw4: a file's provider-relative path, for metadata */
+    bool writable; /* opened with write access: its FID may set metadata */
 };
 static bool same(struct np_identity a,struct np_identity b)
 { return a.uid==b.uid && a.session==b.session; }
@@ -44,7 +46,7 @@ void np_destroy(struct np_router *r)
     for(unsigned i=0;i<NP_HANDLES;i++) if(r->handles[i]) {
         struct np_handle *h=r->handles[i]; struct np_connection *c=h->connection;
         if(!h->dead && c->context && !h->directory) (void)c->ops->close(c->context,h->remote);
-        fs_contig_free(h->directory,NP_PATH);
+        fs_contig_free(h->directory,NP_PATH); fs_contig_free(h->path,NP_PATH);
         if(!--c->refs && c->detached) release(c);
         fs_contig_free(h,sizeof(*h));
     }
@@ -180,6 +182,15 @@ static int cache_put(struct np_router *r,struct np_identity who,const char *reso
     memcpy(c->domain,domain,strlen(domain)+1); memcpy(c->password,password,strlen(password)+1);
     if(type==NP_CACHE_NETWORK) for(char *p=c->resource;*p;p++) { if(*p=='/')*p='\\'; if(*p>='a'&&*p<='z')*p=(char)(*p-32); }
     return 0;
+}
+/* "Save this password in your password list": only after the server
+ * accepted it. A failed list update does not undo the connection. */
+static void remember_password(struct np_router *r,struct np_identity who,const struct np_connection *c)
+{
+    char root[260]; unsigned n=root_length(c->mapping.target);
+    if(!c->password[0] || !n || n>=sizeof(root)) return;
+    memcpy(root,c->mapping.target,n); root[n]=0;
+    if(!cache_put(r,who,root,NP_CACHE_NETWORK,c->mapping.user,c->mapping.domain,c->password)) (void)cache_save(r,who);
 }
 /* The password list supplies a share's password when nothing else did:
  * restored maps, implicit UNC access and maps without a password. */
@@ -352,13 +363,7 @@ int np_map(struct np_router *r,struct np_identity who,const struct np_mapping *m
     }
     if(!e && (copy->flags&NP_REMEMBER) && !(copy->flags&NP_RESTORE)) e=save(r,who,(int)slot,c);
     if(!e) { c->mapping.flags&=~NP_RESTORE; r->connections[slot]=c; }
-    if(!e && keep) {
-        /* "Save this password in your password list": only after the server
-         * accepted it. A failed list update does not undo the connection. */
-        char root[260]; unsigned n=root_length(c->mapping.target);
-        if(n && n<sizeof(root)) { memcpy(root,c->mapping.target,n); root[n]=0;
-            if(!cache_put(r,who,root,NP_CACHE_NETWORK,c->mapping.user,c->mapping.domain,c->password)) (void)cache_save(r,who); }
-    }
+    if(!e && keep) remember_password(r,who,c);
     if(!e) c=0;
     if(c) release(c);
     fs_lock_drop(&r->lock); fs_contig_free(copy,sizeof(*copy)); return e;
@@ -399,9 +404,11 @@ int np_cancel_name(struct np_router *r,struct np_identity who,const char *name,u
     fs_contig_free(normal,NP_PATH);return e;
 }
 int np_reconnect(struct np_router *r,struct np_identity who,unsigned drive,const char *password)
+{ return np_reconnect_ex(r,who,drive,password,0); }
+int np_reconnect_ex(struct np_router *r,struct np_identity who,unsigned drive,const char *password,unsigned flags)
 {
     drive=(unsigned)letter(drive);
-    if(!drive || !password || strlen(password)>=128) return -EINVAL;
+    if(!drive || !password || strlen(password)>=128 || (flags&~NP_SAVE_PASSWORD)) return -EINVAL;
     fs_lock_take(&r->lock); int e=-ENOENT;
     for(unsigned i=0;i<NP_CONNECTIONS;i++) {
         struct np_connection *c=r->connections[i];
@@ -416,6 +423,7 @@ int np_reconnect(struct np_router *r,struct np_identity who,unsigned drive,const
         if(e) break;
         memcpy(c->password,password,strlen(password)+1); c->inactive=false; e=ready(r,c);
         if(e) { wipe(c->password,sizeof(c->password)); c->inactive=true; }
+        else if(flags&NP_SAVE_PASSWORD) remember_password(r,who,c);
         break;
     }
     fs_lock_drop(&r->lock); return e;
@@ -517,6 +525,7 @@ static int open_token(struct np_router *r,struct np_identity who,const char *p,u
     if(!e) e=result(r,c,directory ? c->ops->stat(c->context,path,info) : c->ops->open(c->context,path,flags,&h->remote,info));
     if(!e && directory && !(info->attributes&16)) e=-ENOTDIR;
     if(!e && directory) { h->directory=path; path=0; }
+    else if(!e) { h->path=path; path=0; h->writable=(flags&O_ACCMODE)!=O_RDONLY; }
     if(!e) { h->connection=c; h->dead=false; h->token=(++r->serial)*NP_HANDLES+slot; c->refs++; r->handles[slot]=h; e=(int)h->token; h=0; }
     fs_contig_free(h,sizeof(*h)); fs_contig_free(path,NP_PATH); fs_lock_drop(&r->lock); return e;
 }
@@ -547,7 +556,7 @@ int np_close(struct np_router *r,struct np_identity who,int token)
     fs_lock_take(&r->lock); struct np_handle *h=handle(r,who,token); int e=-EBADF;
     if(h) {
         struct np_connection *c=h->connection; e=h->dead || h->directory ? 0 : result(r,c,c->ops->close(c->context,h->remote));
-        fs_contig_free(h->directory,NP_PATH);
+        fs_contig_free(h->directory,NP_PATH); fs_contig_free(h->path,NP_PATH);
         r->handles[(unsigned)token%NP_HANDLES]=0; fs_contig_free(h,sizeof(*h));
         if(!--c->refs && c->detached) release(c);
     }
@@ -605,8 +614,26 @@ int np_mutate(struct np_router *r,struct np_identity who,unsigned op,const char 
         if(!e && other!=c && (other->ops!=c->ops || !equal_root(other->mapping.target,c->mapping.target) ||
            strcmp(other->mapping.user,c->mapping.user) || strcmp(other->mapping.domain,c->mapping.domain)))e=-EXDEV;
     }
-    if(!e)e=result(r,c,c->ops->mutate(c->context,op,paths,b?paths+NP_PATH:0,info));
+    if(!e)e=result(r,c,op==4 && c->ops->metadata ? c->ops->metadata(c->context,0,paths,info) :
+        c->ops->mutate(c->context,op,paths,b?paths+NP_PATH:0,info));
     fs_lock_drop(&r->lock); fs_contig_free(paths,NP_PATH*2); return e;
+}
+int np_handle_metadata(struct np_router *r,struct np_identity who,int token,const struct np_info *info)
+{
+    if(!info) return -EINVAL;
+    fs_lock_take(&r->lock); struct np_handle *h=handle(r,who,token);
+    int e=!h ? -EBADF : h->dead || !h->connection->context ? -ENOTCONN : 0;
+    if(!e) {
+        struct np_connection *c=h->connection; const char *path=h->directory ? h->directory : h->path;
+        /* A directory handle has no provider file: its path names it. A
+         * read-only FID lacks FILE_WRITE_ATTRIBUTES on an NT server (Samba
+         * check_any_access_fsp): DOS still sets the date of a file it only
+         * read (5701h), so that change goes by name, as for a closed file. */
+        e=!path ? -EBADF : c->ops->metadata ? c->ops->metadata(c->context,h->directory || !h->writable ? 0 : &h->remote,path,info) :
+            c->ops->mutate(c->context,4,path,0,info);
+        e=result(r,c,e);
+    }
+    fs_lock_drop(&r->lock); return e;
 }
 
 /* DOS search records may be copied by the guest and have no close call.

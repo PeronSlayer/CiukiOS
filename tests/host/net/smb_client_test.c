@@ -126,6 +126,53 @@ int main(void)
     assert(!smb_volume(&client,&vol) && !server.fs_queries[0x103] && server.fs_queries[1]==1 && vol.cluster_bytes==2048);
     /* A refused allocation level is an error, not invented space. */
     server.fs_refuse_nt=0;memset(server.fs_queries,0,sizeof(server.fs_queries));
+    /* fx-bc-nw4: creation/access/write times and attributes (MS-CIFS
+     * 3.2.4.13). SMB_DATE/SMB_TIME are the server's local time. */
+    assert(smb_dos_datetime(946782246,0)==((10274u<<16)|6275u));
+    assert(smb_dos_datetime(946782246,-60)==((10274u<<16)|8323u)); /* UTC+1 */
+    assert(!smb_dos_datetime(315532799,0) && smb_dos_datetime(315532800,0)==(33u<<16));
+    connect_peer(3);
+    assert(!smb_open(&client,"\\file",O_RDWR,&fid,&info));
+    assert(info.created==946684800 && info.created_ms==120 && info.accessed==946771200);
+    struct smb_info when={.created=946684800,.created_ms=120,.accessed=946771200,.modified=946782246};
+    assert(!smb_set_basic(&client,"\\file",fid,&when,SMB_SET_CREATED|SMB_SET_ACCESSED|SMB_SET_MODIFIED));
+    assert(server.set_sub==8 && server.set_fid==0x789 && server.set_level==0x101 && server.set_bytes==40);
+    assert(le32(server.set_data)==0x257f8f80u && le32(server.set_data+4)==0x01bf53ebu);
+    assert(le32(server.set_data+8)==0x4fd70000u && le32(server.set_data+12)==0x01bf54b4u);
+    assert(le32(server.set_data+16)==0x07c4d700u && le32(server.set_data+20)==0x01bf54ceu);
+    assert(!le32(server.set_data+24) && !le32(server.set_data+28) && !le32(server.set_data+32));
+    /* Attributes alone, by name: no time is touched; 0 is FILE_ATTRIBUTE_NORMAL. */
+    when.attributes=0;assert(!smb_set_basic(&client,"\\file",-1,&when,SMB_SET_ATTRIBUTES));
+    assert(server.set_sub==6 && server.set_level==0x101 && !strcmp(server.set_name,"\\file"));
+    for(unsigned k=0;k<32;k++)assert(!server.set_data[k]);
+    assert(le32(server.set_data+32)==0x80);
+    /* The older wrapper keeps its meaning: attributes and the write time. */
+    when.attributes=0x21;assert(!smb_set_info(&client,"file",&when) && le32(server.set_data+32)==0x21 && le32(server.set_data+16)==0x07c4d700u && !le32(server.set_data));
+    assert(smb_set_basic(&client,"file",-1,&when,0)==-EINVAL && smb_set_basic(&client,"file",-1,&when,16)==-EINVAL);
+    struct smb_info old={.modified=0};assert(smb_set_basic(&client,"file",-1,&old,SMB_SET_MODIFIED)==-EINVAL);
+    when.created_ms=1000;assert(smb_set_basic(&client,"file",-1,&when,SMB_SET_CREATED)==-EINVAL);when.created_ms=120;
+    /* An NT server refusing the level: Windows 9x SMB_INFO_STANDARD in the
+     * server's zone (UTC+1) and SMB_COM_SET_INFORMATION for the attributes. */
+    memset(&server,0,sizeof(server));server.security=3;server.caps=4|8|16;server.zone=-60;server.set_refuse_nt=1;
+    assert(!smb_session(&client,(struct smb_io){&server,send_bytes,recv_bytes},&path,"User","Password","Domain"));
+    assert(client.time_zone==-60);
+    assert(!smb_set_basic(&client,"\\file",0x789,&when,SMB_SET_ATTRIBUTES|SMB_SET_CREATED|SMB_SET_MODIFIED));
+    assert(server.set_sub==8 && server.set_level==1 && server.set_bytes==22 && !client.dead);
+    assert(le16(server.set_data)==10273 && le16(server.set_data+2)==2048);       /* 2000-01-01 01:00:00 local */
+    assert(!le16(server.set_data+4) && !le16(server.set_data+6));                 /* access unchanged */
+    assert(le16(server.set_data+8)==10274 && le16(server.set_data+10)==8323);   /* 2000-01-02 04:04:06 local */
+    for(unsigned k=12;k<22;k++)assert(!server.set_data[k]);
+    assert(server.setattr_calls==1 && server.setattr_attributes==0x21 && !server.setattr_time && !strcmp(server.set_name,"\\file"));
+    /* No CAP_NT_SMBS (a Windows 9x server): level 1 at once; core UTIME
+     * reads are server-local and come back to UTC. */
+    memset(&server,0,sizeof(server));server.security=3;server.caps=4|8;server.zone=-60;
+    assert(!smb_session(&client,(struct smb_io){&server,send_bytes,recv_bytes},&path,"User","Password","Domain"));
+    assert(!smb_set_basic(&client,"\\file",-1,&when,SMB_SET_ACCESSED));
+    assert(server.set_sub==6 && server.set_level==1 && le16(server.set_data+4)==10274 && le16(server.set_data+6)==2048 && !server.setattr_calls);
+    assert(!smb_stat(&client,"file",&info) && info.modified==1000-3600);
+    when.modified=100;assert(smb_set_basic(&client,"file",-1,&when,SMB_SET_MODIFIED)==-EINVAL); /* before 1980 local */
+    assert(!smb_disconnect(&client));
     fflush(stdout);
+    puts("PASS SMB1 fx-bc-nw4: SET_FILE/SET_PATH_INFORMATION 0x101 by FID and name, FILE_ATTRIBUTE_NORMAL, SMB_INFO_STANDARD and SET_INFORMATION fallback in the server time zone, NT creation/access times read");
     puts("PASS SMB1: LM/NTLMv1/v2 vectors, fresh-nonce authentication, UNC confinement, handshake, file I/O/mutations/locks, fragmented transactions, paged enumeration, short transport/I/O, errors and poisoned streams");fflush(stdout);
 }

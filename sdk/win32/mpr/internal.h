@@ -9,6 +9,8 @@ void mpr_erase(void *,DWORD);
 DWORD mpr_control(struct ciuki_network_mapping *);
 DWORD mpr_cache_get(struct ciuki_network_mapping *); /* keeps the password field */
 DWORD mpr_dialog(HWND,BOOL,const NETRESOURCEA *,DWORD);
+/* fx-bc-nw4: WNetAddConnection2A plus the dialog's "Save this password". */
+DWORD mpr_add_connection(const NETRESOURCEA *,const char *,const char *,DWORD,BOOL save);
 DWORD mpr_restore_dialog(HWND,const NETRESOURCEA *,DWORD,const char *);
 int mpr_to_utf8(const char *,char *,DWORD);
 int mpr_from_utf8(const char *,void *,DWORD,BOOL);

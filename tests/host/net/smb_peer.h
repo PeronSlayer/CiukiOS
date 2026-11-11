@@ -21,6 +21,9 @@ struct peer {
     unsigned applied_writes;unsigned char written[5];
     unsigned long_names;
     unsigned fs_refuse_nt,fs_queries[0x106];
+    /* fx-bc-nw4: ServerTimeZone, set-information requests and levels. */
+    int zone;unsigned set_refuse_nt,set_sub,set_level,set_fid,set_bytes,setattr_calls,setattr_attributes,setattr_time;
+    unsigned char set_data[64];char set_name[64];
     int saw_password;
     void (*verify)(struct peer *,const unsigned char *,size_t);
     void (*seal)(struct peer *,unsigned char *,size_t);
@@ -37,6 +40,7 @@ static void reply(struct peer *s)
     if(cmd==0x72) {
         assert(q[32]==0);assert(le16(q+33)==12);assert(!memcmp(q+35,"\2NT LM 0.12",12));
         w16(p+33,0);p[35]=(unsigned char)s->security;w16(p+36,1);w32(p+40,32768);w32(p+48,0x1234);w32(p+52,s->caps);p[66]=8;
+        w16(p+64,(unsigned)(s->zone&0xffff)); /* ServerTimeZone, minutes */
         memcpy(p+at,"\x01\x23\x45\x67\x89\xab\xcd\xef",8);data=8;
     } else if(cmd==0x73) {
         assert(q[32]==13);assert(le32(q+43)==0x1234);w16(p+28,0x123);
@@ -59,11 +63,20 @@ static void reply(struct peer *s)
     } else if(cmd==0xa2) {
         assert(q[32]==24);assert(le32(q+68)==1||le32(q+68)==2);assert(le32(q+76)==2);
         w16(p+38,0x789);w32(p+76,0x20);w32(p+88,5);
+        /* CreateTime 2000-01-01 00:00:00.120 UTC, LastAccessTime 2000-01-02. */
+        w32(p+44,0x257f8f80u);w32(p+48,0x01bf53ebu);w32(p+52,0x4fd70000u);w32(p+56,0x01bf54b4u);
     } else if(cmd==0x2d) {
         assert(q[32]==15&&le16(q+39)==0x40);assert(le16(q+49)==1);
         w16(p+37,0x789);w16(p+39,0x20);w32(p+41,1000);w32(p+45,5);
     } else if(cmd==8) {
         w16(p+33,0x20);w32(p+35,1000);w32(p+39,5);
+    } else if(cmd==9) {
+        /* SMB_COM_SET_INFORMATION (MS-CIFS 2.2.4.10.1). */
+        assert(q[32]==8&&q[51]==4);s->setattr_calls++;s->setattr_attributes=le16(q+33);s->setattr_time=le32(q+35);
+        size_t n=0;
+        if(le16(q+10)&0x8000) { while(n+1<sizeof(s->set_name)&&q[52+2*n])n++;for(size_t j=0;j<n;j++)s->set_name[j]=(char)q[52+2*j]; }
+        else { while(n+1<sizeof(s->set_name)&&q[52+n])n++;memcpy(s->set_name,q+52,n); }
+        s->set_name[n]=0;
     } else if(cmd==0x2e) {
         assert(le16(q+37)==0x789);assert(le32(q+39)==9);assert(q[32]==10||q[32]==12);if(q[32]==12)assert(le32(q+53)==1);
         w16(p+43,5);w16(p+45,(unsigned)at);memcpy(p+at,"hello",5);
@@ -107,8 +120,18 @@ static void reply(struct peer *s)
             else refused=1;
         }
         else if(sub==5) { assert(le16(q+po)==0x107);bytes=100;w32(payload+48,5);w32(payload+32,s->directory?16:0x20); }
-        else if(sub==8) { assert(pn==6&&le16(q+po+2)==0x104&&dn==8);par=2; }
-        else if(sub==6) { assert(le16(q+po)==0x101&&dn==40);par=2; }
+        else if(sub==8 && le16(q+po+2)==0x104) { assert(pn==6&&dn==8);par=2; }
+        else if(sub==6||sub==8) {
+            /* fx-bc-nw4: TRANS2_SET_PATH/FILE_INFORMATION, MS-CIFS 2.2.6.7/2.2.6.9. */
+            unsigned level=sub==8?le16(q+po+2):le16(q+po);assert(level==0x101||level==1);
+            assert(dn==(level==0x101?40u:22u)&&dn<=sizeof(s->set_data));
+            s->set_sub=sub;s->set_level=level;s->set_fid=sub==8?le16(q+po):0xffffu;s->set_bytes=dn;memcpy(s->set_data,q+dof,dn);
+            if(sub==8)assert(pn==6);
+            else if(le16(q+10)&0x8000) { size_t n=0;while(n+1<sizeof(s->set_name)&&q[po+6+2*n])n++;for(size_t j=0;j<n;j++)s->set_name[j]=(char)q[po+6+2*j];s->set_name[n]=0; }
+            else { size_t n=0;while(n+1<sizeof(s->set_name)&&q[po+6+n])n++;memcpy(s->set_name,q+po+6,n);s->set_name[n]=0; }
+            if(level==0x101&&s->set_refuse_nt)refused=1;
+            par=2;
+        }
         else if(sub==1||sub==2) {
             par=sub==1?10:8;w16(payload,sub==1?0xabc:1);w16(payload+2,sub==1?1:1);if(sub==1)w16(payload+4,0);
             unsigned char *e=payload+par;bytes=par+94+10;w32(e+40,5);w32(e+56,0x20);w32(e+60,10);memcpy(e+94,"h\0e\0l\0l\0o\0",10);

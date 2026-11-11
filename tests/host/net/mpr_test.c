@@ -32,7 +32,7 @@ DWORD mpr_control(struct ciuki_network_mapping *q)
     int e;
     switch(q->operation) {
     case CIUKI_NETWORK_MAP:e=np_map(router,identity,&m,q->password);break;
-    case CIUKI_NETWORK_RECONNECT:e=np_reconnect(router,identity,q->letter,q->password);break;
+    case CIUKI_NETWORK_RECONNECT:e=np_reconnect_ex(router,identity,q->letter,q->password,q->flags&CIUKI_NETWORK_SAVE_PASSWORD);break;
     case CIUKI_NETWORK_DISCONNECT:e=q->letter?np_disconnect(router,identity,q->letter,q->flags):np_cancel_name(router,identity,q->target,q->flags);break;
     case CIUKI_NETWORK_ENUM:e=np_query_resource(router,identity,q->index,&m,&connected);break;
     case CIUKI_NETWORK_BROWSE:
@@ -61,6 +61,13 @@ DWORD mpr_cache_get(struct ciuki_network_mapping *q)
 static unsigned enumerated;
 static BOOL W32API enumerate(PASSWORD_CACHE_ENTRY *e,DWORD param)
 { assert(param==77);assert(e->cbResource==9&&!memcmp(e->abResource,"GAME:ROOM",9)&&e->cbPassword==2&&!memcmp(e->abResource+9,"pw",2)&&e->nType==2);enumerated++;return 1; }
+/* fx-bc-nw4: the redirector's own password-list entry for a share root. */
+static bool share_listed(const char *root)
+{
+    for(unsigned i=0;i<NP_CACHE;i++)
+        if(router->cache[i]&&router->cache[i]->type==NP_CACHE_NETWORK&&!strcmp(router->cache[i]->resource,root))return true;
+    return false;
+}
 static void wide(const char *s,WCHAR *out) { while(*s)*out++=(uint8_t)*s++;*out=0; }
 int main(void)
 {
@@ -92,7 +99,11 @@ int main(void)
     assert(WNetRestoreConnectionW(0,restore_drive)==1223&&dialogs==1);dialogs=0;b.require_password=0;
     assert(WNetRestoreConnectionA(0,"Q:")==2250);
     assert(WNetRestoreConnectionA(0,"Z")==1200);
-    assert(!WNetAddConnection2A(&r,"secret","WORKGROUP\\owner",1));
+    /* fx-bc-nw4: the password box's "Save this password" on the reconnect
+     * of a remembered drive keeps the accepted password in the list. */
+    assert(!share_listed("\\\\SERVER\\SHARE"));
+    assert(mpr_add_connection(&r,"secret","WORKGROUP\\owner",CONNECT_INTERACTIVE,1)==87);
+    assert(!mpr_add_connection(&r,"secret","WORKGROUP\\owner",1,1)&&share_listed("\\\\SERVER\\SHARE"));
     assert(!WNetRestoreConnectionW(0,restore_drive));
     DWORD extended=9;WCHAR error_text[1]={7},provider_text[1]={8};
     assert(!WNetGetLastErrorW(&extended,error_text,1,provider_text,1)&&!extended&&!error_text[0]&&!provider_text[0]);
@@ -138,6 +149,12 @@ int main(void)
     assert(!WNetEnumCachedPasswords("OTHER",5,2,enumerate,77)&&enumerated==1);
     assert(!WNetRemoveCachedPassword("GAME:ROOM",9,2));n=sizeof(pw);assert(WNetGetCachedPassword("GAME:ROOM",9,pw,&n,2)==1223);
     assert(WNetCachePassword("A\0B",3,"pw",2,2,0)==87);
+    /* A new map from the dialog with the box cleared keeps nothing; ticked, it does. */
+    NETRESOURCEA fresh={.dwType=1,.lpLocalName="X:",.lpRemoteName="\\\\server\\share5"};
+    assert(!mpr_add_connection(&fresh,"secret","WORKGROUP\\owner",0,0)&&!share_listed("\\\\SERVER\\SHARE5"));
+    assert(!WNetCancelConnection2A("X:",0,1));
+    assert(!mpr_add_connection(&fresh,"secret","WORKGROUP\\owner",0,1)&&share_listed("\\\\SERVER\\SHARE5"));
+    assert(!WNetCancelConnection2A("X:",0,1));
     assert(!WNetAddConnection2A(&r,"secret","WORKGROUP\\owner",CONNECT_REDIRECT));
     count=sizeof(remote);assert(!WNetGetConnectionA("D:",remote,&count));assert(!WNetCancelConnection2A("D:",1,0));
     assert(WNetGetConnectionA("C:",remote,&count)==2250);

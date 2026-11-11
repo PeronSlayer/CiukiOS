@@ -2546,8 +2546,16 @@ void vfs_version_unpin(struct vfs_version_pin *pin) {
     fs_lock_drop(&v->identity_lock); *pin=(struct vfs_version_pin){0};
 }
 int vfs_handle_times(struct vfs_table *t,int h,uint16_t date,uint16_t time) {
+    struct fat_times times={.write_date=date,.write_time=time};
+    return vfs_handle_set_times(t,h,&times,VFS_TIME_WRITE);
+}
+int vfs_handle_set_times(struct vfs_table *t,int h,const struct fat_times *set,unsigned mask) {
     uint32_t turn;
+    if (!set || !mask || (mask&~VFS_TIME_ALL) || ((mask&VFS_TIME_CREATE) && set->create_tenths>199)) return -FS_EINVAL;
     int e=table_live(t); if (e) return e; /* sec-k03 */
+    /* fx-bc-nw4: a redirected handle sets the server's times (it has no
+     * FAT entry or volume; before, 5701h failed at close). */
+    int handled=0,net=vn_handle_times(t,h,set,mask,&handled); if (handled) return net;
     e=handle_lock_writer(t,h,&turn); if (e) return e;
     struct vfs_description *d=get(t,h);
     e=!d ? -FS_EBADF : (d->node->generation!=t->vfs->generation[d->node->drive] ||
@@ -2556,11 +2564,17 @@ int vfs_handle_times(struct vfs_table *t,int h,uint16_t date,uint16_t time) {
     if (!e && d->node->ro) {
         /* fx-bc-ntfsw: DOS 5701h on a writable fs_ro volume. */
         e=ro_handle(t->vfs,d->node);
-        if (!e) e=VFS_IO(t->vfs,fs_ro_set_times(d->node->ro,d->node->ro_id,0,0,ro_filetime(date,time,0)));
+        if (!e) e=VFS_IO(t->vfs,fs_ro_set_times(d->node->ro,d->node->ro_id,
+            mask&VFS_TIME_CREATE ? ro_filetime(set->create_date,set->create_time,set->create_tenths) : 0,
+            mask&VFS_TIME_ACCESS ? ro_filetime(set->access_date,0,0) : 0,
+            mask&VFS_TIME_WRITE ? ro_filetime(set->write_date,set->write_time,0) : 0));
         if (!e) ro_node_refresh(t->vfs,d->node);
     } else if (!e) {
         struct fat_entry before=d->node->entry;
-        struct fat_times times=before.times; times.write_date=date; times.write_time=time;
+        struct fat_times times=before.times;
+        if (mask&VFS_TIME_CREATE) { times.create_date=set->create_date; times.create_time=set->create_time; times.create_tenths=set->create_tenths; }
+        if (mask&VFS_TIME_ACCESS) times.access_date=set->access_date;
+        if (mask&VFS_TIME_WRITE) { times.write_date=set->write_date; times.write_time=set->write_time; }
         e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_SET_METADATA,
             .entry=&d->node->entry,.attr=before.attr,.times=&times});
         if (!e && px_legacy_changed) px_legacy_changed(t->vfs,d->node->volume,&before,&d->node->entry,false);
@@ -3334,7 +3348,7 @@ int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *out) {
     if (!e) { struct vfs_node *n=node_find(t->vfs,t->vfs->volumes[r.drive],out); if (n) *out=n->entry; }
     vfs_unlock(t->vfs); return e;
 }
-static __attribute__((noinline)) int ro_metadata(struct vfs_table *t, const char *path, int attr, const struct fat_times *times) {
+static __attribute__((noinline)) int ro_metadata(struct vfs_table *t, const char *path, int attr, const struct fat_times *times, unsigned mask) {
     int admission=path_lock(t,path,0,0); if (admission) return admission; operation_tag(t->vfs,"attrib");
     struct vfs_policy_target grant; struct fs_ro_node n; unsigned d=26;
     int e=table_authorize(t,path,0,POLICY_META,&grant);
@@ -3346,18 +3360,19 @@ static __attribute__((noinline)) int ro_metadata(struct vfs_table *t, const char
         else e=VFS_IO(t->vfs,fs_ro_set_attr(t->vfs->ro_volumes[d],n.id,(uint8_t)(attr&0x27)));
     }
     if (!e && times) e=VFS_IO(t->vfs,fs_ro_set_times(t->vfs->ro_volumes[d],n.id,
-        ro_filetime(times->create_date,times->create_time,times->create_tenths),
-        ro_filetime(times->access_date,0,0),ro_filetime(times->write_date,times->write_time,0)));
+        mask&VFS_TIME_CREATE ? ro_filetime(times->create_date,times->create_time,times->create_tenths) : 0,
+        mask&VFS_TIME_ACCESS ? ro_filetime(times->access_date,0,0) : 0,
+        mask&VFS_TIME_WRITE ? ro_filetime(times->write_date,times->write_time,0) : 0));
     if (!e) for (unsigned i=0;i<VFS_NODES;i++) {
         struct vfs_node *o=&t->vfs->nodes[i];
         if (o->refs && o->ro==t->vfs->ro_volumes[d] && o->ro_id==n.id) { ro_node_refresh(t->vfs,o); break; }
     }
     vfs_unlock(t->vfs); return e;
 }
-static int metadata(struct vfs_table *t, const char *path, int attr, const struct fat_times *times) {
-    int handled=0,net=vn_metadata(t,path,attr,times,&handled); if(handled) return net;
+static int metadata(struct vfs_table *t, const char *path, int attr, const struct fat_times *times, unsigned mask) {
+    int handled=0,net=vn_metadata(t,path,attr,times,mask,&handled); if(handled) return net;
     int ro=ro_target(t,path); if (ro<0) return ro;
-    if (ro) return ro_metadata(t,path,attr,times);
+    if (ro) return ro_metadata(t,path,attr,times,mask);
     uint32_t turn; int admission=path_lock_writer(t,path,0,0,&turn); if (admission) return admission; operation_tag(t->vfs,"attrib"); struct resolved r; struct fat_entry ent;
     struct vfs_policy_target grant; /* sec-k03: MODIFY_METADATA, FAT RO clear included */
     int e=table_authorize(t,path,0,POLICY_META,&grant);
@@ -3368,15 +3383,24 @@ static int metadata(struct vfs_table *t, const char *path, int attr, const struc
         struct fat_volume *vol=t->vfs->volumes[r.drive]; struct vfs_node *n=node_find(t->vfs,vol,&ent);
         if (n) ent=n->entry;
         struct fat_entry before=ent;
+        /* fx-bc-nw4: fields outside mask keep the entry's values. */
+        struct fat_times merged=ent.times;
+        if (times) {
+            if (mask&VFS_TIME_CREATE) { merged.create_date=times->create_date; merged.create_time=times->create_time; merged.create_tenths=times->create_tenths; }
+            if (mask&VFS_TIME_ACCESS) merged.access_date=times->access_date;
+            if (mask&VFS_TIME_WRITE) { merged.write_date=times->write_date; merged.write_time=times->write_time; }
+        }
         e=vfs_fat_transaction_locked(t->vfs,vol,(struct fat_transaction_args){.op=FAT_TX_SET_METADATA,
-            .entry=&ent,.attr=attr<0 ? ent.attr : (uint8_t)attr,.times=times,.borrowed=true});
+            .entry=&ent,.attr=attr<0 ? ent.attr : (uint8_t)attr,.times=times ? &merged : 0,.borrowed=true});
         if (!e && px_legacy_changed) px_legacy_changed(t->vfs,vol,&before,&ent,false);
         if (!e && n) n->entry=ent;
     }
     writer_unlock(t->vfs,turn); return e;
 }
-int vfs_attrib(struct vfs_table *t, const char *p, uint8_t attr) { return metadata(t,p,attr,0); }
-int vfs_times(struct vfs_table *t, const char *p, const struct fat_times *times) { return times ? metadata(t,p,-1,times) : -FS_EINVAL; }
+int vfs_attrib(struct vfs_table *t, const char *p, uint8_t attr) { return metadata(t,p,attr,0,0); }
+int vfs_times(struct vfs_table *t, const char *p, const struct fat_times *times) { return times ? metadata(t,p,-1,times,VFS_TIME_ALL) : -FS_EINVAL; }
+int vfs_set_times(struct vfs_table *t, const char *p, const struct fat_times *times, unsigned mask)
+{ return times && mask && !(mask&~VFS_TIME_ALL) && (!(mask&VFS_TIME_CREATE) || times->create_tenths<=199) ? metadata(t,p,-1,times,mask) : -FS_EINVAL; }
 static bool dos_match(const char *pattern,const char *name) {
     uint16_t mask[11],text[11];
     for (unsigned i=0;i<11;i++) mask[i]=text[i]=' ';

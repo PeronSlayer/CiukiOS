@@ -1514,10 +1514,17 @@ static int ro_info_set(struct px_node *n, const struct ciuki_file_info *in)
 static int file_info_set_inner(struct px_node *n, const struct ciuki_file_info *in)
 {
     if(n->network) {
-        if(in->mask&(CIUKI_FILE_INFO_CREATED|CIUKI_FILE_INFO_ACCESSED)) return -EOPNOTSUPP;
-        struct np_info info=n->network->info;
-        if(in->mask&CIUKI_FILE_INFO_ATTRIBUTES) info.attributes=(info.attributes&16)|(in->attributes&CIUKI_ATTR_SETTABLE);
-        if(in->mask&CIUKI_FILE_INFO_MODIFIED) info.modified=in->modified;
+        /* fx-bc-nw4: only the named fields reach the server (creation and
+         * access times too, MS-CIFS SMB_SET_FILE_BASIC_INFO/SMB_INFO_STANDARD). */
+        struct np_info info=n->network->info; info.set=0;
+        if(in->mask&CIUKI_FILE_INFO_ATTRIBUTES) { info.attributes=(info.attributes&16)|(in->attributes&CIUKI_ATTR_SETTABLE); info.set|=NP_SET_ATTRIBUTES; }
+        if(in->mask&CIUKI_FILE_INFO_CREATED) {
+            if(in->created_ms>999) return -EINVAL;
+            info.created=in->created; info.created_ms=in->created_ms; info.set|=NP_SET_CREATED;
+        }
+        if(in->mask&CIUKI_FILE_INFO_ACCESSED) { info.accessed=in->accessed; info.set|=NP_SET_ACCESSED; }
+        if(in->mask&CIUKI_FILE_INFO_MODIFIED) { info.modified=in->modified; info.set|=NP_SET_MODIFIED; }
+        if(!info.set) return 0;
         return px_network_metadata_locked(n,&info);
     }
     if (n->ro) return ro_info_set(n, in);

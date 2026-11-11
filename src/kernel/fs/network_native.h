@@ -16,4 +16,6 @@ int px_network_close_locked(struct file_description *);
 int px_network_flush_locked(struct file_description *);
 int px_network_lock_locked(struct file_description *,uint64_t,uint64_t,bool,bool);
 int px_network_metadata_locked(struct px_node *,const struct np_info *);
+int px_network_handle_metadata_locked(struct file_description *,const struct np_info *);
+bool px_network_same_file(const struct px_node *,const struct px_node *);
 #endif

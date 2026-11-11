@@ -88,7 +88,9 @@ static BOOL equal(const char *a,const char *b)
 static DWORD query(unsigned index,struct ciuki_network_mapping *q)
 { w32_fill(q,0,sizeof(*q));q->operation=CIUKI_NETWORK_ENUM;q->index=index;return mpr_control(q); }
 static DWORD interactive(HWND,const NETRESOURCEA *,const char *,const char *,DWORD);
-static DWORD add(const NETRESOURCEA *r,const char *password,const char *user,DWORD flags)
+/* save: the MPR password box's "Save this password in your password list"
+ * (fx-bc-nw4); the kernel keeps the password only once the server accepts it. */
+static DWORD add_ex(const NETRESOURCEA *r,const char *password,const char *user,DWORD flags,BOOL save)
 {
     if(!r||!r->lpRemoteName)return 487;
     if(r->dwType!=RESOURCETYPE_ANY&&r->dwType!=RESOURCETYPE_DISK&&r->dwType!=RESOURCETYPE_PRINT)return 66;
@@ -112,12 +114,12 @@ static DWORD add(const NETRESOURCEA *r,const char *password,const char *user,DWO
         if(!drive&&(flags&CONNECT_REDIRECT)) {
             if(r->dwType==RESOURCETYPE_ANY)e=87;
             else for(unsigned d='C';d<='Z';d++) {
-                q->letter=d;q->flags=(flags&CONNECT_UPDATE_PROFILE)&&!(flags&CONNECT_TEMPORARY)?CIUKI_NETWORK_REMEMBER:0;
+                q->letter=d;q->flags=((flags&CONNECT_UPDATE_PROFILE)&&!(flags&CONNECT_TEMPORARY)?CIUKI_NETWORK_REMEMBER:0)|(save?CIUKI_NETWORK_SAVE_PASSWORD:0);
                 if(!mpr_to_utf8(password,q->password,sizeof(q->password))) { e=206;break; }
                 e=mpr_control(q);if(e!=85)break;
             }
         } else {
-            q->flags=drive&&(flags&CONNECT_UPDATE_PROFILE)&&!(flags&CONNECT_TEMPORARY)?CIUKI_NETWORK_REMEMBER:0;
+            q->flags=(drive&&(flags&CONNECT_UPDATE_PROFILE)&&!(flags&CONNECT_TEMPORARY)?CIUKI_NETWORK_REMEMBER:0)|(save?CIUKI_NETWORK_SAVE_PASSWORD:0);
             if(r->dwType==RESOURCETYPE_PRINT)q->flags=CIUKI_NETWORK_PRINT;
             e=mpr_control(q);
         }
@@ -128,7 +130,7 @@ static DWORD add(const NETRESOURCEA *r,const char *password,const char *user,DWO
                 if(old->letter==drive&&equal(old->target,q->target)&&equal(old->user,q->user)&&equal(old->domain,q->domain)) {
                     if(old->connected)e=0;
                     else if(drive) {
-                        q->operation=CIUKI_NETWORK_RECONNECT;q->connected=0;
+                        q->operation=CIUKI_NETWORK_RECONNECT;q->connected=0;q->flags=save?CIUKI_NETWORK_SAVE_PASSWORD:0;
                         e=mpr_to_utf8(password,q->password,sizeof(q->password))?mpr_control(q):206;
                     }
                     break;
@@ -138,6 +140,10 @@ static DWORD add(const NETRESOURCEA *r,const char *password,const char *user,DWO
     }
     mpr_erase(q,sizeof(*q));mpr_free(q);return e;
 }
+static DWORD add(const NETRESOURCEA *r,const char *password,const char *user,DWORD flags)
+{ return add_ex(r,password,user,flags,0); }
+DWORD mpr_add_connection(const NETRESOURCEA *r,const char *password,const char *user,DWORD flags,BOOL save)
+{ return flags&CONNECT_INTERACTIVE?87:add_ex(r,password,user,flags,save); }
 DWORD W32API WNetAddConnection2A(const NETRESOURCEA *r,const char *p,const char *u,DWORD f) { return add(r,p,u,f); }
 static int convert_resource(const NETRESOURCEW *w,NETRESOURCEA *a,char *strings)
 {

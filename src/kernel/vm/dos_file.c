@@ -451,7 +451,8 @@ bool dos_file_serves(unsigned vector,uint16_t ax) {
     if (vector==0x2f) return ax==0x1000 || ax==0x1203 || ax==0x1216 || ax==0x1220 || ax==0x1226 || ax==0x122d;
     if (vector!=0x21) return false;
     unsigned ah=ax>>8;
-    if (ah==0x43 || ah==0x57 || ah==0x5c) return (ax&255)<=1;
+    if (ah==0x57) return (ax&255)<=1 || ((ax&255)>=4 && (ax&255)<=7);   /* fx-bc-nw4: MS-DOS 7 times */
+    if (ah==0x43 || ah==0x5c) return (ax&255)<=1;
     if (ah==0x5f) return (ax&255)>=2 && (ax&255)<=4;
     if (ah==0x6c) return ax==0x6c00;
     return (ah>=0x0f && ah<=0x17) || (ah>=0x21 && ah<=0x24) || ah==0x27 || ah==0x28 || ah==0x29 || ah==0x38 || ah==0x65 || ah==0x66 || ah==0x0d || ah==0x0e || ah==0x19 || ah==0x1a || ah==0x1b || ah==0x1c || ah==0x1f || ah==0x32 || ah==0x2f || ah==0x36 ||
@@ -732,9 +733,21 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         if (ah==0x68) return dos_storage_commit(t,s->handle,&d->request);
         if (ah==0x5c) { if (al>1) return -FS_EOPNOTSUPP; return vfs_lock_range(t,s->handle,((uint32_t)f->cx<<16)|f->dx,((uint32_t)f->si<<16)|f->di,al==1); }
         if (ah==0x57) {
-            if (al>1) return -FS_EOPNOTSUPP;
+            if (al>1 && (al<4 || al>7)) return -FS_EOPNOTSUPP;
             if (al==1) { e=vfs_handle_times(t,s->handle,f->dx,f->cx); if (!e) s->written=true; return e; }
-            e=vfs_handle_stat(t,s->handle,&ent,0); if (!e) { f->cx=ent.times.write_time; f->dx=ent.times.write_date; } return e;
+            /* fx-bc-nw4: 5705h (CX, a time, unsupported: ignored) / 5707h. */
+            if (al==5 || al==7) {
+                if (d->view[s->drive].readonly) return -FS_EACCES;
+                if (al==7 && f->si>199) return -FS_EINVAL;
+                struct fat_times times={.access_date=f->dx,.create_date=f->dx,.create_time=f->cx,.create_tenths=(uint8_t)f->si};
+                e=vfs_handle_set_times(t,s->handle,&times,al==5 ? VFS_TIME_ACCESS : VFS_TIME_CREATE);
+                if (!e) s->written=true; return e;
+            }
+            e=vfs_handle_stat(t,s->handle,&ent,0);
+            if (!e && al==0) { f->cx=ent.times.write_time; f->dx=ent.times.write_date; }
+            else if (!e && al==4) { f->cx=0; f->dx=ent.times.access_date; }
+            else if (!e) { f->cx=ent.times.create_time; f->dx=ent.times.create_date; f->si=ent.times.create_tenths; }
+            return e;
         }
         uint64_t position; e=vfs_handle_stat(t,s->handle,&ent,&position); if (e) return e;
         if (ah==0x42) {
