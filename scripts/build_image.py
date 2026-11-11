@@ -1071,6 +1071,14 @@ def win32_payloads(folder=None):
         for name in ("jscript.dll", "vbscript.dll", "scrrun.dll", "wshom.ocx", "twain_32.dll"):
             sources["/WINDOWS/SYSTEM/" + name] = staged_dir / name
         sources["/system/licenses/WSH-build.json"] = wsh.CACHE / "build.json"
+        # fx-bc-oleoop: RPCSS.EXE in the Windows 98 system directory, the
+        # class table combase starts for CLSCTX_LOCAL_SERVER activation.
+        programs, _ = upper_dlls.stage_programs(staged_dir)
+        sources.update(programs)
+        if programs:   # the guest check of out-of-process OLE (docs/validation/fx-bc-oleoop.md)
+            from scripts.win32 import oleoop_fixture
+            sources["/System/Win32/oleoop.exe"] = oleoop_fixture.build(
+                ROOT / "build/host/win32/oleoop", [folder, upper_dlls.UPPER_PE])
     fixtures=json.loads((folder / "fixtures.json").read_text())
     sources["/System/Win32/Fixtures/fixtures.json"]=folder / "fixtures.json"
     for name,digest in fixtures["files"].items():

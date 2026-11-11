@@ -155,6 +155,22 @@ static int exercise(const char *name, void *m, const struct w32_upper_env *e, ui
         STEP(untouched && data.header == 0);
         return 1;
     }
+    if (same(name, "actxprxy.dll")) {
+        /* fx-bc-oleoop: the proxy/stub factory of IServiceProvider and the
+         * other ActiveX interfaces (out-of-process activation); no apartment,
+         * registry or server is involved. */
+        PROC(DllGetClassObject, HRESULT, W32API, (const UUID *, const UUID *, void **));
+        PROC(DllCanUnloadNow, HRESULT, W32API, (void));
+        STEP(DllGetClassObject && DllCanUnloadNow);
+        static const UUID ps_factory = {0xb8da6310, 0xe19b, 0x11d0, {0x93, 0x3c, 0x00, 0xa0, 0xc9, 0x0d, 0xca, 0xa9}};
+        static const UUID iid_ipsfactorybuffer = {0xd5f569d0, 0x593b, 0x101a, {0xb5, 0x69, 0x08, 0x00, 0x2b, 0x2d, 0xbf, 0x7a}};
+        static const UUID unknown_class = {0, 0, 0, {0}};
+        void *factory = (void *)fdi_arena;
+        STEP(DllGetClassObject(&unknown_class, &iid_ipsfactorybuffer, &factory) < 0 && !factory);
+        STEP(DllGetClassObject(&ps_factory, &iid_ipsfactorybuffer, &factory) == 0 && factory);
+        RELEASE(factory);
+        return 1;
+    }
     if (same(name, "msvcrt.dll")) {
         PROC(malloc, void *, CDECL, (uint32_t));
         PROC(free, void, CDECL, (void *));

@@ -36,8 +36,14 @@ MODULES = ('comctl32', 'comdlg32', 'shell32', 'shlwapi', 'ole32', 'combase',
            # are eager imports of those modules.
            'coml2', 'shcore',
            # f6-26: DirectPlay 2/3/4, legacy exports and LAN provider.
-           'dplayx', 'dplay', 'dpwsockx', 'oledlg', 'wininet')
-PATCHES = ('0001-in-process-rpc-only.patch', '0002-disable-rpcss-activation.patch',
+           'dplayx', 'dplay', 'dpwsockx', 'oledlg', 'wininet',
+           # fx-bc-oleoop: the standard proxies of IServiceProvider and the other
+           # ActiveX interfaces; a local server's class object reaches its
+           # client through IServiceProvider (combase rpc_get_local_class_object).
+           'actxprxy')
+# fx-bc-oleoop: 0001 keeps rpcrt4's local transports (ncacn_np, ncalrpc) over
+# the Win32 named pipes; 0002 starts RPCSS as the Windows 9x process.
+PATCHES = ('0001-local-rpc-transport.patch', '0002-rpcss-process-activation.patch',
            '0003-setupdi-unsupported.patch', '0004-single-msvcrt-crt.patch',
            '0005-builtin-region-base.patch',
            # f5-14B amendment 2: deterministic resource filter, not a text
@@ -54,7 +60,13 @@ PATCHES = ('0001-in-process-rpc-only.patch', '0002-disable-rpcss-activation.patc
            # fx-t31-ddraw: the Windows 3.1-style Directories list as Windows draws it.
            '0023-comdlg32-fd31-folder-tree.patch',
            # fx-bc-w32q: RichEdit20W/RichEdit50W are Unicode classes under the 9x version.
-           '0024-riched20-unicode-class.patch')
+           '0024-riched20-unicode-class.patch',
+           # fx-bc-oleoop: ACTXPRXY links the one system MSVCRT (as 0004 does).
+           '0025-actxprxy-msvcrt.patch')
+# fx-bc-oleoop: Wine programs built with the upper DLLs. RPCSS.EXE (the COM
+# class table, running object table and endpoint mapper) runs from the
+# Windows 9x system directory, C:\WINDOWS\SYSTEM, as on Windows 98.
+PROGRAMS = ('rpcss',)
 CFLAGS = '-O2 -g0 -march=pentiumpro -mno-sse -mno-sse2 -mno-mmx -fno-ident'
 LDFLAGS = '--no-default-config -Wl,-timestamp:0'
 # Fixed CiukiOS builtin-region bases, packed in MODULES order with 64 KiB
@@ -213,8 +225,11 @@ def build(output, archive=None, *, modules=MODULES, patches=PATCHES,
     work.mkdir()
     pe_dir = output / 'pe'
     pe_dir.mkdir(exist_ok=True)
+    programs = PROGRAMS if modules is MODULES else ()
     for name in modules:
         (pe_dir / (name + '.dll')).unlink(missing_ok=True)
+    for name in programs:
+        (pe_dir / (name + '.exe')).unlink(missing_ok=True)
     patch_hashes, filters = {}, {}
     with (output / 'build.log').open('w') as log:
         for name in patches:
@@ -243,6 +258,11 @@ def build(output, archive=None, *, modules=MODULES, patches=PATCHES,
             if base > limit:
                 raise ValueError('upper DLLs exceed the reserved builtin region')
             print('Built ' + name + '.dll', flush=True)
+        for name in programs:
+            target = f'programs/{name}/i386-windows/{name}.exe'
+            run(['make', '-j1', 'i386_LDFLAGS=' + LDFLAGS, target], work, log)
+            run(['llvm-objcopy', '--strip-all', work / target, pe_dir / (name + '.exe')], work, log)
+            print('Built ' + name + '.exe', flush=True)
     records = {}
     for name in modules:
         path = pe_dir / (name + '.dll')
@@ -256,9 +276,21 @@ def build(output, archive=None, *, modules=MODULES, patches=PATCHES,
               'patches': patch_hashes, 'filters': filters, 'cflags': CFLAGS, 'ldflags': LDFLAGS,
               'base_region': [region_base, limit], 'strip': 'llvm-objcopy --strip-all',
               'dlls': records, 'memory_model': upper_dlls.MEMORY_MODEL,
+              'programs': {name + '.exe': program_record(pe_dir / (name + '.exe')) for name in programs},
               'status': 'PE build evidence only; import/load gates required'}
     dump(output / 'build.json', result)
     return result
+
+
+def program_record(path):
+    pe = census.PE(Path(path).read_bytes())
+    return {'sha256': sha(path), 'file_bytes': Path(path).stat().st_size, 'base': pe.base,
+            'size_of_image': pe.size, 'wine_reused': True, 'license': 'LGPL-2.1-or-later',
+            'install': PROGRAM_INSTALL[Path(path).name]}
+
+
+# Where each built program is installed in the image (Windows 98 locations).
+PROGRAM_INSTALL = {'rpcss.exe': '/WINDOWS/SYSTEM/RPCSS.EXE'}
 
 
 RECORD = ROOT / 'config/wine-upper.json'
@@ -647,9 +679,34 @@ def audit(output, core):
     specs = wine_audit.validate(json.loads(wine_audit.AUDIT.read_text()), pin)
     decisions = decide(rows, providers, specs)
     result = {'imports': summarize(rows), 'decisions': decisions, 'core_pe_sha256': core_pe_hashes(core),
-              'w21_bound': w21_bound(rows, core_stub_status(core))}
+              'w21_bound': w21_bound(rows, core_stub_status(core)),
+              'programs': program_imports(output, providers)}
     dump(output / 'import-audit.json', rows)
     dump(output / 'decisions.json', result)
+    return result
+
+
+def program_imports(output, providers):
+    """fx-bc-oleoop: the eager and delayed imports of each built program,
+    resolved against the core and the reused DLLs. A program exports nothing
+    and gets no decision rows: every import must resolve (validate)."""
+    images = upper_dlls.read_images(providers)
+    index = {name: upper_dlls.export_index(meta) for name, (_, meta) in images.items()}
+    result = {}
+    for name in PROGRAMS:
+        path = Path(output) / 'pe' / (name + '.exe')
+        if not path.is_file():
+            continue
+        pe = census.PE(path.read_bytes())
+        imports = {}
+        for delayed in (False, True):
+            for item in pe.imports(delayed):
+                provider = item['dll'].lower()
+                required = sorted(set(item['symbols']))
+                imports[provider + (' (delayed)' if delayed else '')] = {
+                    'required': len(required),
+                    'missing': [s for s in required if upper_dlls.resolve(index, provider, s)['error']]}
+        result[name + '.exe'] = imports
     return result
 
 
@@ -904,7 +961,8 @@ def record(output, sdk, runs):
     output = Path(output)
     build_record = json.loads((output / 'build.json').read_text())
     for other in runs:
-        if json.loads(Path(other).read_text())['dlls'] != build_record['dlls']:
+        again = json.loads(Path(other).read_text())
+        if again['dlls'] != build_record['dlls'] or again.get('programs') != build_record.get('programs'):
             raise ValueError('upper builds differ between runs: ' + str(other))
     current = json.loads((output / 'decisions.json').read_text())
     rows = json.loads((output / 'import-audit.json').read_text())
@@ -919,6 +977,8 @@ def record(output, sdk, runs):
                                                  'memory', 'license', 'qualified')},
                            'resource_entries': resource_entries((output / 'pe' / n).read_bytes())}
                        for n, r in sorted(build_record['dlls'].items())},
+              'programs': {n: {**r, 'imports': current.get('programs', {}).get(n, {})}
+                           for n, r in sorted(build_record.get('programs', {}).items())},
               'not_reused': NOT_REUSED, 'rules': RULES,
               'pending_qualification': PENDING_QUALIFICATION,
               'baseline': baseline_of(old),
@@ -930,6 +990,11 @@ def record(output, sdk, runs):
               'status': 'built twice identically with the recorded patches; re-audited against the '
                         'core; unqualified until record-evidence qualifies the PEs whose H0 binding '
                         'and H1 DllMain evidence passes (T1 rejects the others)'}
+    # Sections other lanes maintain by hand (fx-bc-d3d's candidate pointer)
+    # are not build outputs and stay.
+    for key in ('direct3d_candidates',):
+        if key in old:
+            result[key] = old[key]
     # Evidence of earlier PEs is not carried over: rerun the load and
     # conformance tests, then record-evidence.
     validate(result)
@@ -1005,7 +1070,7 @@ def recipe_key():
     """SHA-256 of the patch set (names in order, file hashes) and of the
     recipe parameters that shape the PE bytes."""
     parts = {'patches': [[name, sha(ROOT / 'third_party/wine/patches' / name)] for name in PATCHES],
-             'modules': list(MODULES), 'cflags': CFLAGS, 'ldflags': LDFLAGS,
+             'modules': list(MODULES), 'programs': list(PROGRAMS), 'cflags': CFLAGS, 'ldflags': LDFLAGS,
              'base_region': [UPPER_BASE, UPPER_LIMIT], 'strip': 'llvm-objcopy --strip-all'}
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest(), parts
 
@@ -1026,7 +1091,8 @@ def pes_match(output, data=None):
     """Every PE of the cache equals the record's hash."""
     data = data or json.loads(RECORD.read_text())
     pe = Path(output) / 'pe'
-    return all((pe / n).is_file() and sha(pe / n) == r['sha256'] for n, r in data['dlls'].items())
+    return all((pe / n).is_file() and sha(pe / n) == r['sha256']
+               for n, r in [*data['dlls'].items(), *data.get('programs', {}).items()])
 
 
 def record_differences(output, data=None):
@@ -1065,6 +1131,11 @@ def record_differences(output, data=None):
             closure_text = e.get('f5_20c')
             diffs.append(f'{what}: {k[1] or k[3]} {k[2]} {k[3]}!{k[4]} ({e["rule"]}' +
                          (f', {closure_text}' if closure_text else '') + ')')
+    recorded_programs = {n: r.get('imports') for n, r in data.get('programs', {}).items()}
+    if current.get('programs', {}) != recorded_programs:
+        diffs.append('program imports changed: ' + ', '.join(sorted(
+            n for n in set(current.get('programs', {})) | set(recorded_programs)
+            if current.get('programs', {}).get(n) != recorded_programs.get(n))))
     if current['w21_bound'] != data['w21_bound']:
         now = {(e['importer'], e['linked'], e['symbol']) for e in current['w21_bound']}
         was = {(e['importer'], e['linked'], e['symbol']) for e in data['w21_bound']}
@@ -1166,7 +1237,8 @@ def cached_build(output=CACHE, core=CORE_DIR, archive=ARCHIVE, keep=False, log=p
         if not keep:
             for name in ('source', 'objects'):
                 shutil.rmtree(output / name, ignore_errors=True)
-        wrong = sorted(n for n, r in data['dlls'].items() if sha(output / 'pe' / n) != r['sha256'])
+        wrong = sorted(n for n, r in [*data['dlls'].items(), *data.get('programs', {}).items()]
+                       if not (output / 'pe' / n).is_file() or sha(output / 'pe' / n) != r['sha256'])
         if wrong:
             raise ValueError('the upper build does not reproduce config/wine-upper.json: ' + ', '.join(wrong) +
                              ' (pinned toolchain changed, or the record needs wine_upper.py record '
@@ -1277,6 +1349,15 @@ def validate(data, patches=ROOT / 'third_party/wine/patches'):
         raise ValueError('built module set differs from the recipe')
     if data.get('pending_qualification') != PENDING_QUALIFICATION:
         raise ValueError('pending qualification differs from the reviewed candidates')
+    # fx-bc-oleoop: built programs, their image location and resolved imports.
+    programs = data.get('programs', {})
+    if set(programs) != {p + '.exe' for p in PROGRAMS}:
+        raise ValueError('built program set differs from the recipe')
+    for name, entry in programs.items():
+        if entry.get('install') != PROGRAM_INSTALL[name] or entry.get('license') != 'LGPL-2.1-or-later':
+            raise ValueError('program install path or licence: ' + name)
+        if not entry.get('imports') or any(row['missing'] for row in entry['imports'].values()):
+            raise ValueError('program import unresolved or not audited: ' + name)
     low, high = data['recipe']['base_region']
     spans = sorted((r['base'], r['base'] + r['size_of_image'], n) for n, r in data['dlls'].items())
     for (start, end, name), following in zip(spans, spans[1:] + [(high, high, '')]):

@@ -133,7 +133,9 @@ def render(folder):
 # ProxyStubClsid32, the OLE automation and Text Object Model type
 # libraries. Without them CoMarshalInterface cannot marshal IDataObject, so
 # OleSetClipboard failed and rich edit Copy returned E_NOINTERFACE.
-OLE_DLLS = ('ole32.dll', 'oleaut32.dll', 'riched20.dll')
+OLE_DLLS = ('ole32.dll', 'oleaut32.dll', 'riched20.dll',
+            # fx-bc-oleoop: proxy/stub registrations (IServiceProvider for local servers)
+            'actxprxy.dll')
 
 
 def ole_rows(folder):

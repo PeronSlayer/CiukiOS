@@ -256,3 +256,39 @@ application hook reading the list strings failed on Wine's bracketed
 names). No Microsoft page giving the exact item layout was found; the
 8-pixel indent per level and the selection covering the name only are
 CiukiOS choices. Host test: `tests/host/win32/wine/test_fd31_tree.py`.
+
+## fx-bc-oleoop: local RPC and out-of-process OLE (2026-11-11)
+
+Changes made by CiukiOS on 2026-11-11, under LGPL-2.1-or-later. The first
+two patches of the F5-14B list are replaced (new names, same positions):
+
+1. `patches/0001-local-rpc-transport.patch` (was `0001-in-process-rpc-only`):
+   rpcrt4 keeps Wine's `ncacn_np` and `ncalrpc` transports; only
+   `ncacn_ip_tcp` and `ncacn_http` are not built. The NT calls of the pipe
+   code become their documented Win32 forms over the CiukiOS named pipes:
+   `NtReadFile`/`NtWriteFile` with an IO_STATUS_BLOCK are `ReadFile`/
+   `WriteFile` with an OVERLAPPED (Internal is the status, InternalHigh the
+   count; ERROR_MORE_DATA is STATUS_BUFFER_OVERFLOW), `NtFsControlFile
+   (FSCTL_PIPE_LISTEN)` is `ConnectNamedPipe` with an OVERLAPPED (its
+   errors mapped back to STATUS_PIPE_CONNECTED/STATUS_PENDING),
+   `NtCancelIoFileEx` is `CancelIoEx`. A failed listen releases its event.
+   There are no impersonation tokens in the Windows 98 model: the pipe
+   impersonation returns RPC_S_OK without changing identity (the result
+   upstream gives when ImpersonateNamedPipeClient fails), and the
+   Vista-only client-PID query returns RPC_S_INVALID_BINDING.
+2. `patches/0002-rpcss-process-activation.patch` (was
+   `0002-disable-rpcss-activation`): combase's RPCSS calls, local-server
+   activation (`LocalServer32 -Embedding`), class registration and
+   apartment remoting are upstream again. `start_rpcss` starts
+   `RPCSS.EXE` from the system directory as an ordinary detached process,
+   as Windows 9x runs it (no service control manager), awaits the
+   `irpcss` endpoint for at most 30 seconds, and does not restart a
+   listening RPCSS. `programs/rpcss` is built as a GUI-subsystem program
+   linked to the system MSVCRT; its `wWinMain` serves the endpoint mapper,
+   ROT and class table directly, one instance per session (named mutex).
+3. `patches/0025-actxprxy-msvcrt.patch`: ACTXPRXY (the standard proxies
+   of IServiceProvider and the other ActiveX interfaces) links the system
+   MSVCRT, as 0004 does for the other modules. Its WINE_REGISTRY resource
+   joins the w32srv OLE defaults.
+
+Sources and decisions: `docs/validation/fx-bc-oleoop.md`.
