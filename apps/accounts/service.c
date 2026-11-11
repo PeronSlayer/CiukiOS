@@ -451,6 +451,9 @@ static int execute(struct acct_service *s, struct acct_job *job, struct acct_res
     }
     if(q->operation==ACCT_PROFILE) return profile(s,job,out);
     if(q->operation==ACCT_STATUS || q->operation==ACCT_RESERVE) return acct_results_execute(s,job,out);
+    /* fx-bc-st2: an ST-14 capture holds ACCOUNT/OWNER at one generation pair
+     * while REGISTRY and FILES are captured; management waits (EAGAIN). */
+    if(s->recovery_barrier) { out->retry_after_ms=1000; return -EAGAIN; }
     int cached=0; int e=acct_results_admit(s,job,out,&cached); if(e || cached) return e;
     e=mutate(s,job);
     return acct_results_finish(s,q,e);

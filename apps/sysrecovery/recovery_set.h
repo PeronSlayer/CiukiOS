@@ -118,6 +118,103 @@ int sr_restore_start(struct sr_restore *, const struct sr_restore_ops *, uintptr
  * retries a failed source capture or silently upgrades online authority. */
 int sr_restore_resume(struct sr_restore *);
 
+/* Reconstruct a coordinator after a restart (recovery bootstrap): admit
+ * resumes the surviving lease of the same transaction; a durable commit
+ * intent finishes application/publication (completed parts are not
+ * repeated), its proved absence aborts every staged part. */
+int sr_restore_recover(struct sr_restore *, const struct sr_restore_ops *, uintptr_t auth,
+                       const struct sr_manifest *);
+
+/* ---- fx-bc-st2 production bindings (recovery_store.c) ------------------
+ * Persistent manifest: 288 bytes, explicit little-endian, SHA-256 sealed:
+ * magic "CIUKIRSM", u32 version 1 @8, u32 bytes 288 @12, u64 transaction @16,
+ * u64 source volume @24, u64 account G @32, u64 owner G @40, u32 SID[3] @48,
+ * u32 parts 4 @60, 4 x {u64 bytes, u64 generation, digest[32]} @64,
+ * SHA-256 of bytes 0..255 @256. */
+#define SR_MANIFEST_BYTES 288u
+#define SR_INTENT_BYTES (32u + SR_MANIFEST_BYTES + 32u)
+#define SR_PATH 512u
+int sr_manifest_encode(const struct sr_manifest *, uint8_t out[SR_MANIFEST_BYTES]);
+int sr_manifest_decode(struct sr_manifest *, const uint8_t in[SR_MANIFEST_BYTES]);
+int sr_manifest_digest(const struct sr_manifest *, uint8_t digest[32]);
+/* Recovery-set file (.crs): manifest, then REGISTRY, ACCOUNT, OWNER, FILES.
+ * write: exclusive temp beside path, fsync, rename; a stream that no longer
+ * matches its manifest digest is EILSEQ and the previous set survives. */
+int sr_set_write(const char *path, const struct sr_manifest *, const struct sr_source *);
+struct sr_set_file { int fd; uint64_t size, inode, device; struct sr_manifest manifest; };
+int sr_set_open(struct sr_set_file *, const char *path, struct sr_source *);
+void sr_set_close(struct sr_set_file *);
+/* Setup offline recovery. recovery_subject: auth is Setup's retained subject
+ * started in offline recovery mode (never an installed session). volume: the
+ * destination identity read from the disk. exclusive: no live mount, paging
+ * file, disk log or other owner. fault: host fault injection, NULL native. */
+struct sr_setup_platform {
+    void *ctx;
+    int (*recovery_subject)(void *, uintptr_t auth);
+    int (*volume)(void *, uint64_t *);
+    int (*exclusive)(void *);
+    int (*fault)(void *, const char *step);
+};
+/* Participants install one verified staged part (idempotent) and publish:
+ * REGISTRY through Registry Checker's restore at the next start, ACCOUNT/OWNER
+ * through acct_recovery_import, FILES through the archive engine. */
+struct sr_participant {
+    void *ctx;
+    int (*apply)(void *, unsigned part, const char *staged, const struct sr_manifest *);
+    int (*publish)(void *, const struct sr_manifest *);
+};
+struct sr_setup {
+    char root[256];
+    uint64_t confirmed_volume, transaction;
+    uint8_t confirmed_set[32], digest[32];
+    uint64_t staged[SR_PARTS];
+    struct sr_setup_platform platform;
+    struct sr_participant participant;
+    int leased, aborted, published;
+};
+int sr_setup_init(struct sr_setup *, const char *root, uint64_t confirmed_volume, const uint8_t set_digest[32],
+                  const struct sr_setup_platform *, const struct sr_participant *);
+void sr_setup_ops(struct sr_setup *, struct sr_restore_ops *);
+/* 0 none, 1 decided (finish), 2 undecided (abort); transaction and manifest. */
+int sr_setup_pending(const char *root, uint64_t *transaction, struct sr_manifest *);
+/* 1 while a recovery lease exists (the volume is closed to ordinary logon). */
+int sr_logon_blocked(const char *root);
+
+/* Capture broker binding (recovery_capture.c), hosted by the SYSTEM registry
+ * broker. sr_account_copy mirrors the account service's capture record
+ * (apps/accounts acct_recovery_capture); the ACCOUNT bytes carry verifiers
+ * and never leave the SYSTEM services except inside a recovery set. */
+struct sr_account_copy {
+    uint64_t barrier, account_generation, owner_generation, volume;
+    uint32_t sid[3];
+    uint8_t *account, *owner;
+    size_t account_bytes, owner_bytes;
+};
+struct sr_capture_providers {
+    void *ctx;
+    int (*authorize)(void *, uintptr_t auth);        /* retained administrator */
+    int (*entropy)(void *, void *, size_t);           /* nonreused transaction */
+    int (*account_freeze)(void *, struct sr_account_copy *);
+    int (*account_held)(void *, const struct sr_account_copy *);
+    int (*account_thaw)(void *, struct sr_account_copy *);
+    void (*account_release)(void *, struct sr_account_copy *);
+    int (*registry)(void *, uint8_t **, size_t *);    /* malloc-owned machine CRB */
+    int (*files)(void *, const char *spool);          /* archive of every profile root */
+};
+struct sr_broker {
+    struct sr_capture_providers p;
+    struct sr_account_copy account;
+    uint8_t *registry;
+    size_t registry_bytes;
+    uint64_t transaction, spool_bytes, spool_inode, spool_device;
+    int spool_fd, frozen, account_open;
+    unsigned leases;
+    char spool[SR_PATH];
+};
+int sr_broker_init(struct sr_broker *, const struct sr_capture_providers *, const char *spool);
+void sr_broker_ops(struct sr_broker *, struct sr_capture_ops *);
+void sr_broker_close(struct sr_broker *);
+
 /* Sequential media service boundary. A retained lease pins the device and
  * medium generation. record returns a complete record or a filemark/EOM;
  * these are distinct from a zero-byte successful record. exchange is a

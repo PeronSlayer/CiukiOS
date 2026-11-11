@@ -3,9 +3,13 @@
 #define CIUKI_BACKUP_H
 #include "model.h"
 #define BK_MAX_FILES 4096u
-struct bk_result { unsigned files, folders, skipped; uint64_t bytes; };
+struct bk_result { unsigned files, folders, skipped; uint64_t bytes; unsigned different; };
 enum bk_replace { BK_NEVER, BK_OLDER, BK_ALWAYS, BK_ASK };
 #define BK_QIC_RAW 1u
+/* fx-bc-st2: General tab "Compare original and backup files to verify data
+ * was successfully backed up" (Microsoft Backup 98): a create runs bk_compare
+ * on the finished archive; differences are counted, not an error. */
+#define BK_COMPARE_AFTER 2u
 struct bk_callbacks {
     void *ctx;
     int (*cancel)(void *);
@@ -23,4 +27,17 @@ int bk_verify(const struct fm_vfs *, const char *, const struct bk_callbacks *, 
  * path below root. Verify the entire archive before creating any output. */
 int bk_restore(const struct fm_vfs *, const char *, const char *root, enum bk_replace,
                const struct bk_callbacks *, struct bk_result *);
+/* fx-bc-st2: Microsoft Backup's Compare job. The whole archive is verified
+ * first; then every folder and file is compared with the disk (original
+ * location, or the complete original path below root). result->files counts
+ * compared files, result->different the missing or differing entries. */
+int bk_compare(const struct fm_vfs *, const char *archive, const char *root,
+               const struct bk_callbacks *, struct bk_result *);
+/* Append one Windows 98-format job report ("Start Job Report" .. "End Job
+ * Report", Resource Kit wrkc27_2) to `report`, creating its folders; the
+ * history keeps its newest BK_REPORT_MAX bytes. operation: "Backup",
+ * "Restore", "Verify" or "Compare". Times are seconds since 1970, local. */
+#define BK_REPORT_MAX (64u * 1024u)
+int bk_report(const struct fm_vfs *, const char *report, const char *job, const char *operation,
+              const struct bk_result *, int error, int64_t started, int64_t ended);
 #endif

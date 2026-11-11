@@ -290,10 +290,11 @@ static int backup_ui_call(int mode,const char *archive,const char *source,const 
     assert(!pthread_equal(pthread_self(),disk_test_main));
     assert(!strcmp(archive,"/Documents/Backup.cbk") && !strcmp(source,"/Documents"));
     assert(mode==backup_ui_mode && policy==BK_OLDER);
-    assert(cb->options==(mode==0 ? BK_QIC_RAW : 0));
+    assert(cb->options==((mode==0 ? BK_QIC_RAW : 0)|(mode==1 ? BK_COMPARE_AFTER : 0)));
+    if(mode==4)assert(!strcmp(root,"/Documents/Restored"));
     if(mode==1)assert(!strcmp(base,"/Documents/Full.cbk"));
     if(mode==3)assert(!strcmp(root,"/Documents/Restored"));
-    backup_ui_calls++; *result=(struct bk_result){.files=3,.folders=1,.bytes=456};
+    backup_ui_calls++; *result=(struct bk_result){.files=3,.folders=1,.bytes=456,.different=mode==4 ? 2u : 0u};
     cb->progress(cb->ctx,source,result); return backup_ui_error;
 }
 static void backup_ui_scenario(void (*present)(struct du_ui *,const char *,void *),void *ctx)
@@ -303,17 +304,22 @@ static void backup_ui_scenario(void (*present)(struct du_ui *,const char *,void 
     disk_test_app=a; disk_test_ui=u; du_init(u,pixels,560,400);
     assert(!files_setup(a,u,&fake_vfs,"/Documents")); disk_test_settle(); a->backup_call=backup_ui_call;
     assert(!files_backup_open(a,"/Documents",NULL,0)); disk_test_frame(present,"backup job selection",ctx); disk_test_press(DU_KEY_ESC); assert(!backup_ui_calls);
-    for(int mode=0;mode<4;mode++) {
+    for(int mode=0;mode<5;mode++) {
         backup_ui_mode=mode;
         assert(!files_backup_open(a,"/Documents",NULL,mode));
         assert(u->dialog.items[10].value==1);
         if(mode==0)u->dialog.items[10].value=0;
+        if(mode==1) u->dialog.items[12].value=1;   /* fx-bc-st2: compare after backing up */
+        if(mode==4) { assert(u->dialog.items[11].value && !u->dialog.items[4].value); u->dialog.items[3].active=2; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); du_set_text(&u->dialog.items[5],"/Documents/Restored"); }
         if(mode==1) { disk_test_accept(0); assert(du_dialog_id(u)==223 && backup_ui_calls==1); u->dialog.items[3].active=1; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); du_set_text(&u->dialog.items[7],"/Documents/Full.cbk"); }
         if(mode==3) { u->dialog.items[3].active=2; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); du_set_text(&u->dialog.items[5],"/Documents/Restored"); }
-        disk_test_frame(present,mode==1 ? "backup differential options" : mode==3 ? "backup restore policies" : "backup full or verify options",ctx);
+        if(mode==4) { u->dialog.items[3].active=0; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a); assert(u->dialog.items[11].value); disk_test_frame(present,"backup compare job",ctx); }
+        else disk_test_frame(present,mode==1 ? "backup differential options" : mode==3 ? "backup restore policies" : "backup full or verify options",ctx);
         disk_test_accept(0); assert(du_dialog_id(u)==224 && u->dialog.focus==1); disk_test_frame(present,"backup confirmation",ctx);
         disk_test_accept(0); disk_test_frame(present,"backup worker progress",ctx); disk_test_settle();
-        assert(backup_ui_calls==(unsigned)mode+1 && du_dialog_id(u)==219 && strstr(u->dialog.text,"completed")); disk_test_frame(present,"backup job summary",ctx); disk_test_press(DU_KEY_ESC);
+        assert(backup_ui_calls==(unsigned)mode+1 && du_dialog_id(u)==219 && strstr(u->dialog.text,"completed"));
+        assert(!!strstr(u->dialog.text,"Compare found")==(mode==1 || mode==4) && !!strstr(u->dialog.text,"2 differences")==(mode==4));
+        disk_test_frame(present,mode==4 ? "backup compare summary" : "backup job summary",ctx); disk_test_press(DU_KEY_ESC);
     }
     files_properties_path(a,"/"); disk_test_settle();
     u->dialog.items[3].active=1; u->dialog.changed(u,&(struct du_event){.type=DU_EV_SELECT},a);

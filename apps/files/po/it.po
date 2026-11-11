@@ -1861,12 +1861,21 @@ msgid "&Restore"
 msgstr "&Ripristino"
 
 #: apps/files/disk_ui.inc
+msgctxt "dialog:files-backup-job"
+msgid "C&ompare"
+msgstr "C&onfronto"
+
+#: apps/files/disk_ui.inc
 msgid "Archive:"
 msgstr "Archivio:"
 
 #: apps/files/disk_ui.inc
 msgid "Compress data in Microsoft .qic archives"
 msgstr "Comprimi i dati negli archivi Microsoft .qic"
+
+#: apps/files/disk_ui.inc
+msgid "Co&mpare original and backup files after backing up"
+msgstr "Confronta i file originali con quelli di &backup al termine"
 
 #: apps/files/disk_ui.inc
 msgid "Use .qic for Windows 95/98 interchange, .cbk for Ciuki archives.\nSelect files and restore options on the other tabs."
@@ -2051,6 +2060,10 @@ msgid "No supported drive is available."
 msgstr "Nessuna unità supportata disponibile."
 
 #: apps/files/disk_ui.inc
+msgid "Compare the backup with the files on the disk?\nA blank restore folder compares the original locations."
+msgstr "Confrontare il backup con i file sul disco?\nUna cartella di ripristino vuota indica il confronto con i percorsi originali."
+
+#: apps/files/disk_ui.inc
 msgid "Restore files using the selected overwrite policy?\nExisting files may be replaced. A blank restore folder means original locations."
 msgstr "Ripristinare i file con il criterio di sovrascrittura selezionato?\nI file esistenti potrebbero essere sostituiti. Una cartella di ripristino vuota indica i percorsi originali."
 
@@ -2165,6 +2178,15 @@ msgstr "Processo di backup annullato."
 #: apps/files/disk_ui.inc
 msgid "Backup job completed."
 msgstr "Processo di backup completato."
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "\nCompare found %u differences."
+msgstr "\nIl confronto ha trovato %u differenze."
+
+#: apps/files/disk_ui.inc
+msgid "\nCompare found no differences."
+msgstr "\nIl confronto non ha trovato differenze."
 
 #: apps/files/disk_ui.inc
 msgid "Disk copied and verified successfully."

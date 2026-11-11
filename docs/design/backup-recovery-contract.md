@@ -142,19 +142,44 @@ thaw/abort, uncertain commit, each partial application, publication retry,
 record/filemark/EOM and wrong/cancelled media exchange. Native i686
 compilation uses canonical kernel flags for changed APM units.
 
+## fx-bc-st2 production bindings (2026-11-11)
+
+Evidence and sources: [fx-bc-st2](../validation/fx-bc-st2.md). Implemented
+and host-tested:
+
+- ACCOUNT/OWNER capture in the account service (`apps/accounts/recovery.c`):
+  REGISTRY-role broker only, worker-locked copy of `accounts.db` and the
+  sealed OWNER binding map at one owner generation, management EAGAIN while
+  the barrier token is held, thaw re-reads both generations.
+- Offline ACCOUNT/OWNER import through the existing `acct_store_commit` batch:
+  destination SID/origin, G above the destination watermark, next_uid above
+  every reserved/imported uid, live credentials kept, retired uids remapped,
+  post-backup accounts retired.
+- Persistent manifest (288 bytes, SHA-256 sealed) and `.crs` recovery-set file
+  with an identity-revalidating `sr_source` (`recovery_store.c`).
+- Capture broker binding of `sr_capture_ops` (`recovery_capture.c`): machine
+  CRB and the profile FILES spool captured inside the ACCOUNT/OWNER barrier.
+- Setup offline recovery binding of `sr_restore_ops`: lease, confirmed disk and
+  set, unpublished staging, durable commit intent, per-part completion markers,
+  boot/volume marker last, `sr_setup_pending` + `sr_restore_recover` restart
+  reconstruction, `sr_logon_blocked`.
+- REGISTRY participant `rc_import`: the CRB becomes the next-start ScanReg
+  restore.
+- Backup Compare job, compare after backup and the Windows 98 Report.txt.
+- Tape: no transport on the hardware baseline; no tape device is fabricated
+  and the file-based QIC path remains the interchange.
+
 The following remain required, with no passing runtime claim:
 
-- ACCOUNT/kernel ownership snapshot and offline generation import bindings,
-  plus all-profile REGISTRY/FILES immutable capture and its persistent manifest.
-- Setup offline recovery admission/write lease, durable commit-intent store,
-  participant stage/apply/publish bindings and restart reconstruction.
-- Sequential-media kernel/driver transport and RPC, QIC continuation,
-  media prompts and integration with Backup.
-- Trusted capture/restore broker startup, request framing, UI/Setup workflow
-  and image installation. The interface coordinator is not installed as
-  a privileged service by this change.
-- LeakSanitizer evidence outside the current ptrace-restricted sandbox,
-  followed by lead integration/acceptance and physical-media checks.
+- The kernel-routed REGISTRY-role link from the registry broker to the account
+  service and the broker request that starts a capture; the broker FILES
+  provider (archive of every profile root).
+- The Setup recovery entry/wizard that drives `sr_setup_*`, the ACCOUNT/OWNER
+  participant (`acct_recovery_import`) and the FILES participant with the uid
+  map, plus the logon gate's `sr_logon_blocked` check.
+- A native sequential-media transport, if a tape device is ever added to the
+  baseline.
+- Lead integration/acceptance and physical-media checks.
 
 The lead must cross-review this private interface contract against
 user-security-contract.md and cd-setup-plan.md before freezing public
