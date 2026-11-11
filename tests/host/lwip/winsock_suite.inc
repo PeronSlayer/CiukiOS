@@ -6,7 +6,7 @@ extern int pthread_timedjoin_np(pthread_t,void **,const struct timespec *);
 extern void ws_test_enter(void),ws_test_exit(void),ws_test_step(void);
 extern unsigned ws_test_allocations(void),ws_test_blocked(void),ws_test_leases(void);
 extern int ws_test_startup(void),ws_test_async_variants(void),ws_test_catalog(void);
-extern int ws_test_teb_reuse(void);
+extern int ws_test_teb_reuse(void),ws_test_wsc(void);
 extern int ws_test_linger_receive(uintptr_t,uintptr_t);
 extern void *GetCurrentProcess(void),*GetCurrentThread(void);
 extern int DuplicateHandle(void *,void *,void *,void **,uint32_t,int,uint32_t);
@@ -292,10 +292,60 @@ static void native_linger_bound(void)
     wire_blackhole=false;
     printf("PASS native 30-second linger round trip, immediate close, control worker and unrelated socket reclaimed in %llu ms (<2000)\n",(unsigned long long)elapsed);
 }
+/* fx-bc-nw6: TCP urgent data through the facade and the pinned stack's URG
+ * flag (patch 0012), as "Protocol-Independent Out-of-Band Data" describes. */
+static void oob_settle(void) { cu_sleep(60);CHECK(tcpip_callback_wait(core_barrier,NULL)==ERR_OK); }
+static void facade_oob(void)
+{
+    uintptr_t l=ws_socket(AF_INET,SOCK_STREAM,0),a=ws_socket(AF_INET,SOCK_STREAM,0);struct ciuki_sockaddr_in t=address(34150);
+    CHECK(l!=UINTPTR_MAX && a!=UINTPTR_MAX && !ws_bind(l,&t,16) && !ws_listen(l,1) && !ws_connect(a,&t,16));
+    uintptr_t b=ws_accept(l,0,0);CHECK(b!=UINTPTR_MAX);
+    char buf[16];uint32_t mark=0,avail=0;int v=1,n=4;struct { int32_t s,us; } tv={2,0};
+    CHECK(!ws_setsockopt(a,6,1,(char *)&v,4)); /* TCP_NODELAY: no Nagle wait between the three sends */
+    CHECK(!ioctlsocket(b,(int)0x40047307U,&mark) && mark==1);
+    CHECK(ws_recv(b,buf,1,1)==-1 && WSAGetLastError()==10022);
+    CHECK(ws_send(a,"abc",3,0)==3 && ws_send(a,"!",1,1)==1 && ws_send(a,"def",3,0)==3);oob_settle();
+    struct facade_set ex={.count=1,.socket={b}};CHECK(ws_select(0,0,0,&ex,&tv)==1 && ex.count==1);
+    CHECK(!ioctlsocket(b,(int)0x40047307U,&mark) && mark==0);
+    CHECK(!ioctlsocket(b,(int)0x4004667fU,&avail) && avail==6);
+    CHECK(ws_recv(b,buf,1,1|2)==1 && buf[0]=='!');
+    CHECK(ws_recv(b,buf,sizeof(buf),0)==3 && !memcmp(buf,"abc",3));
+    CHECK(ws_recv(b,buf,1,1)==1 && buf[0]=='!');
+    CHECK(!ioctlsocket(b,(int)0x40047307U,&mark) && mark==1);
+    ex=(struct facade_set){.count=1,.socket={b}};tv.s=tv.us=0;CHECK(ws_select(0,0,0,&ex,&tv)==0);
+    CHECK(ws_recv(b,buf,sizeof(buf),0)==3 && !memcmp(buf,"def",3));
+    /* Normal reads skip the urgent byte, which stays queued for MSG_OOB. */
+    CHECK(ws_send(a,"xy",2,0)==2 && ws_send(a,"Z",1,1)==1 && ws_send(a,"w",1,0)==1);oob_settle();
+    CHECK(ws_recv(b,buf,sizeof(buf),2)==2 && !memcmp(buf,"xy",2));
+    CHECK(ws_recv(b,buf,sizeof(buf),0)==2 && !memcmp(buf,"xy",2));
+    CHECK(!ioctlsocket(b,(int)0x40047307U,&mark) && mark==0);
+    CHECK(ws_recv(b,buf,sizeof(buf),0)==1 && buf[0]=='w');
+    CHECK(!ioctlsocket(b,(int)0x40047307U,&mark) && mark==0);
+    CHECK(ws_recv(b,buf,1,1)==1 && buf[0]=='Z' && ws_recv(b,buf,1,1)==-1 && WSAGetLastError()==10022);
+    /* A newer mark replaces an unread urgent byte; neither returns in-band. */
+    CHECK(ws_send(a,"1",1,1)==1 && ws_send(a,"2",1,1)==1 && ws_send(a,"3",1,0)==1);oob_settle();
+    CHECK(ws_recv(b,buf,sizeof(buf),0)==1 && buf[0]=='3');
+    CHECK(ws_recv(b,buf,1,1)==1 && buf[0]=='2');
+    /* SO_OOBINLINE: three reads, MSG_OOB refused, SIOCATMARK always TRUE. */
+    CHECK(!ws_setsockopt(b,0xffff,0x100,(char *)&v,4));v=0;CHECK(!ws_getsockopt(b,0xffff,0x100,(char *)&v,&n) && v==1 && n==4);
+    CHECK(ws_send(a,"12",2,0)==2 && ws_send(a,"3",1,1)==1 && ws_send(a,"45",2,0)==2);oob_settle();
+    CHECK(!ioctlsocket(b,(int)0x40047307U,&mark) && mark==1);
+    ex=(struct facade_set){.count=1,.socket={b}};CHECK(ws_select(0,0,0,&ex,&tv)==0);
+    CHECK(ws_recv(b,buf,1,1)==-1 && WSAGetLastError()==10022);
+    CHECK(ws_recv(b,buf,sizeof(buf),0)==2 && !memcmp(buf,"12",2));
+    CHECK(ws_recv(b,buf,sizeof(buf),0)==1 && buf[0]=='3');
+    CHECK(ws_recv(b,buf,sizeof(buf),0)==2 && !memcmp(buf,"45",2));
+    uintptr_t u=ws_socket(AF_INET,SOCK_DGRAM,0);struct ciuki_sockaddr_in d=address(34151);v=1;
+    CHECK(u!=UINTPTR_MAX && ws_sendto(u,"x",1,1,&d,16)==-1 && WSAGetLastError()==10045);
+    CHECK(ws_setsockopt(u,0xffff,0x100,(char *)&v,4)==-1 && WSAGetLastError()==10042);
+    CHECK(ioctlsocket(u,(int)0x40047307U,&mark)==-1 && WSAGetLastError()==10022);
+    CHECK(!closesocket(u) && !closesocket(a) && !closesocket(b) && !closesocket(l));drain();
+    puts("PASS Winsock TCP urgent data: MSG_OOB send/recv/peek, mark not spanned, exceptfds, SIOCATMARK, FIONREAD, replacement, SO_OOBINLINE, datagram refusal");
+}
 static void winsock_tests(void)
 {
     ws_test_enter();CHECK(!ws_test_startup());
-    facade_options();CHECK(!ws_test_catalog());drain();facade_catalog_traffic();facade_pressure();facade_full_close();facade_abortive_idle();facade_linger_keepalive();facade_refused_receive();native_linger_bound();CHECK(!ws_test_async_variants());
+    facade_options();CHECK(!ws_test_catalog());CHECK(!ws_test_wsc());drain();facade_catalog_traffic();facade_pressure();facade_full_close();facade_abortive_idle();facade_linger_keepalive();facade_refused_receive();facade_oob();native_linger_bound();CHECK(!ws_test_async_variants());
     puts("PASS Winsock real catalogue A/W/filter/create and async lookup payload/cancel/window lifetime");
     for(unsigned i=0;i<96;i++) { pthread_t t;CHECK(!pthread_create(&t,NULL,resolver_worker,(void *)(uintptr_t)(i%250+1)));CHECK(!pthread_join(t,NULL)); }
     pthread_t isolated[2];CHECK(!pthread_barrier_init(&resolver_barrier,NULL,3));

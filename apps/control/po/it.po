@@ -25,7 +25,7 @@ msgstr "Schermo"
 msgid "Mouse"
 msgstr "Mouse"
 
-#: apps/control/access.inc apps/control/app.c apps/control/hardware.inc apps/control/internet.inc
+#: apps/control/access.inc apps/control/app.c apps/control/hardware.inc apps/control/internet.inc apps/control/network_admin.inc
 msgid "General"
 msgstr "Generale"
 
@@ -1216,7 +1216,7 @@ msgstr "Digitare un nome per il collegamento:"
 msgid "Choose a shorter name without slashes."
 msgstr "Scegliere un nome più breve e senza barre."
 
-#: apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/dialup.inc apps/control/driver_pack_ui.c apps/control/ratings_ui.inc
+#: apps/control/app.c apps/control/certificates.inc apps/control/codecs_ui.inc apps/control/dialup.inc apps/control/driver_pack_ui.c apps/control/network_admin.inc apps/control/ratings_ui.inc
 msgid "Remove"
 msgstr "Rimuovi"
 
@@ -2036,7 +2036,7 @@ msgstr "0x%llX (dimensione sconosciuta)"
 msgid "0x%llX - 0x%llX"
 msgstr "0x%llX - 0x%llX"
 
-#: apps/control/app.c
+#: apps/control/app.c apps/control/network_admin.inc
 #, c-format
 msgid "%s Properties"
 msgstr "Proprietà - %s"
@@ -2884,7 +2884,7 @@ msgstr "Mostra Avvio veloce"
 msgid "Customize the Programs menu:"
 msgstr "Personalizza il menu Programmi:"
 
-#: apps/control/app.c
+#: apps/control/app.c apps/control/network_admin.inc
 msgid "Add..."
 msgstr "Aggiungi..."
 
@@ -3332,7 +3332,7 @@ msgstr "Codec"
 msgid "Registration"
 msgstr "Registrazione"
 
-#: apps/control/codecs_ui.inc
+#: apps/control/codecs_ui.inc apps/control/network_admin.inc
 msgid "Properties"
 msgstr "Proprietà"
 
@@ -6396,7 +6396,7 @@ msgstr "Supporto: negoziazione automatica"
 msgid "Resource assignments are managed by the system."
 msgstr "Le assegnazioni delle risorse sono gestite dal sistema."
 
-#: apps/control/network.inc
+#: apps/control/network.inc apps/control/network_admin.inc
 msgid "File and Print Sharing..."
 msgstr "Condivisione file e stampanti..."
 
@@ -6526,7 +6526,7 @@ msgstr "Client e associazioni..."
 msgid "Services..."
 msgstr "Servizi..."
 
-#: apps/control/network.inc
+#: apps/control/network.inc apps/control/network_admin.inc
 msgid "File and Printer Sharing could not be opened."
 msgstr "Impossibile aprire Condivisione file e stampanti."
 
@@ -6567,8 +6567,8 @@ msgid "NetBIOS scope:"
 msgstr "Ambito NetBIOS:"
 
 #: apps/control/network_admin.inc
-msgid "Blank scope uses DHCP option 47. WINS precedes broadcast lookup."
-msgstr "Un ambito vuoto usa l'opzione DHCP 47. WINS ha la precedenza sulla ricerca broadcast."
+msgid "Blank scope uses DHCP option 47. The node type orders the lookup."
+msgstr "Un ambito vuoto usa l'opzione DHCP 47. Il tipo di nodo stabilisce l'ordine di ricerca."
 
 #: apps/control/network_admin.inc
 msgid "Disconnect mapped and open network resources before changing bindings."
@@ -6599,6 +6599,168 @@ msgid "Provider configuration is current."
 msgstr "La configurazione del provider è aggiornata."
 
 #: apps/control/network_admin.inc
+msgid "Client for Microsoft Networks"
+msgstr "Client per reti Microsoft"
+
+#: apps/control/network_admin.inc
+#, c-format
+msgid "IPX/SPX-compatible Protocol -> %s"
+msgstr "Protocollo compatibile IPX/SPX -> %s"
+
+#: apps/control/network_admin.inc
+#, c-format
+msgid "TCP/IP -> %s"
+msgstr "TCP/IP -> %s"
+
+#: apps/control/network_admin.inc
+msgid "File and printer sharing for Microsoft Networks"
+msgstr "Condivisione file e stampanti per reti Microsoft"
+
+#: apps/control/network_admin.inc
+msgid "No network components are installed."
+msgstr "Nessun componente di rete installato."
+
+#: apps/control/network_admin.inc
+msgid "Client for Microsoft Networks lets you connect to other Windows and CiukiOS computers and servers and use their files and printers."
+msgstr "Client per reti Microsoft consente di connettersi ad altri computer e server Windows e CiukiOS e di utilizzarne file e stampanti."
+
+#: apps/control/network_admin.inc
+msgid "A network adapter is a hardware device that physically connects your computer to a network."
+msgstr "Una scheda di rete è un dispositivo hardware che collega fisicamente il computer a una rete."
+
+#: apps/control/network_admin.inc
+msgid "IPX/SPX-compatible Protocol is used by NetWare networks and by many network games."
+msgstr "Il protocollo compatibile IPX/SPX è utilizzato dalle reti NetWare e da molti giochi in rete."
+
+#: apps/control/network_admin.inc
+msgid "TCP/IP is the protocol you use to connect to the Internet and wide-area networks."
+msgstr "TCP/IP è il protocollo utilizzato per connettersi a Internet e alle reti geografiche."
+
+#: apps/control/network_admin.inc
+msgid "File and printer sharing for Microsoft Networks gives you the ability to share your files or printers with other computers."
+msgstr "Condivisione file e stampanti per reti Microsoft consente di condividere file o stampanti con altri computer."
+
+#: apps/control/network_admin.inc
+msgid "The following network components are installed:"
+msgstr "Sono installati i seguenti componenti di rete:"
+
+#: apps/control/network_admin.inc
+msgid "Network components"
+msgstr "Componenti di rete"
+
+#: apps/control/network_admin.inc
+msgid "Primary Network Logon:"
+msgstr "Accesso primario alla rete:"
+
+#: apps/control/network_admin.inc
+msgid "Windows Logon"
+msgstr "Accesso a Windows"
+
+#: apps/control/network_admin.inc
+msgid "WINS Configuration..."
+msgstr "Configurazione WINS..."
+
+#: apps/control/network_admin.inc
+#, c-format
+msgid "Node type: %s"
+msgstr "Tipo di nodo: %s"
+
+#: apps/control/network_admin.inc
+msgctxt "node"
+msgid "unknown"
+msgstr "sconosciuto"
+
+#: apps/control/network_admin.inc
+msgid "Type a Windows NT domain of 1 to 15 characters without spaces."
+msgstr "Digitare un dominio Windows NT di 1-15 caratteri senza spazi."
+
+#: apps/control/network_admin.inc
+msgid "Click Apply to save the network configuration."
+msgstr "Fare clic su Applica per salvare la configurazione di rete."
+
+#: apps/control/network_admin.inc
+msgid "Client for Microsoft Networks Properties"
+msgstr "Proprietà - Client per reti Microsoft"
+
+#: apps/control/network_admin.inc
+msgid "Logon validation"
+msgstr "Convalida accesso"
+
+#: apps/control/network_admin.inc
+msgid "Log on to Windows NT domain"
+msgstr "Accedi al dominio Windows NT"
+
+#: apps/control/network_admin.inc
+msgid "Windows NT domain:"
+msgstr "Dominio Windows NT:"
+
+#: apps/control/network_admin.inc
+msgid "Network logon options"
+msgstr "Opzioni di accesso alla rete"
+
+#: apps/control/network_admin.inc
+msgid "Quick logon"
+msgstr "Accesso rapido"
+
+#: apps/control/network_admin.inc
+msgid "Logon and restore network connections"
+msgstr "Accedi e ripristina le connessioni di rete"
+
+#: apps/control/network_admin.inc
+msgid "Quick logon connects network drives when you first use them."
+msgstr "Con l'accesso rapido le unità di rete si connettono al primo utilizzo."
+
+#: apps/control/network_admin.inc
+msgid "Bindings"
+msgstr "Associazioni"
+
+#: apps/control/network_admin.inc
+#, c-format
+msgid "TCP/IP Properties (%s)"
+msgstr "Proprietà - TCP/IP (%s)"
+
+#: apps/control/network_admin.inc
+#, c-format
+msgid "IPX/SPX-compatible Protocol Properties (%s)"
+msgstr "Proprietà - Protocollo compatibile IPX/SPX (%s)"
+
+#: apps/control/network_admin.inc
+msgid "Click the protocols that this adapter will use:"
+msgstr "Selezionare i protocolli che verranno utilizzati da questa scheda:"
+
+#: apps/control/network_admin.inc
+msgid "TCP/IP"
+msgstr "TCP/IP"
+
+#: apps/control/network_admin.inc
+msgid "IPX/SPX-compatible Protocol"
+msgstr "Protocollo compatibile IPX/SPX"
+
+#: apps/control/network_admin.inc
+msgid "Every adapter carries both protocols in CiukiOS."
+msgstr "In CiukiOS ogni scheda utilizza entrambi i protocolli."
+
+#: apps/control/network_admin.inc
+msgid "Click the network components that will communicate using this protocol."
+msgstr "Selezionare i componenti di rete che comunicheranno tramite questo protocollo."
+
+#: apps/control/network_admin.inc
+msgid "NetBIOS over IPX is not available in CiukiOS."
+msgstr "NetBIOS su IPX non è disponibile in CiukiOS."
+
+#: apps/control/network_admin.inc
+msgid "All available network components are already installed."
+msgstr "Tutti i componenti di rete disponibili sono già installati."
+
+#: apps/control/network_admin.inc
+msgid "Client for Microsoft Networks added. Click Apply to save."
+msgstr "Client per reti Microsoft aggiunto. Fare clic su Applica per salvare."
+
+#: apps/control/network_admin.inc
+msgid "Client for Microsoft Networks removed. Click Apply to save."
+msgstr "Client per reti Microsoft rimosso. Fare clic su Applica per salvare."
+
+#: apps/control/network_admin.inc
 msgid "Microsoft Network password (remote account)"
 msgstr "Password di Rete Microsoft (account remoto)"
 
@@ -6621,30 +6783,6 @@ msgstr "Conferma password:"
 #: apps/control/network_admin.inc
 msgid "Use 1 to 14 ASCII characters for this network password."
 msgstr "Usare da 1 a 14 caratteri ASCII per questa password di rete."
-
-#: apps/control/network_admin.inc
-msgid "Installed Microsoft Network client components"
-msgstr "Componenti client per reti Microsoft installati"
-
-#: apps/control/network_admin.inc
-msgid "Client for Microsoft Networks"
-msgstr "Client per reti Microsoft"
-
-#: apps/control/network_admin.inc
-msgid "TCP/IP transport for this client"
-msgstr "Trasporto TCP/IP per questo client"
-
-#: apps/control/network_admin.inc
-msgid "Bind this client to network adapters:"
-msgstr "Associa il client alle schede di rete:"
-
-#: apps/control/network_admin.inc
-msgid " (not present)"
-msgstr " (non presente)"
-
-#: apps/control/network_admin.inc
-msgid "WINS configuration..."
-msgstr "Configurazione WINS..."
 
 #: apps/control/network_admin.inc
 msgid "You must be an administrator to change these settings."

@@ -15,5 +15,12 @@ int main(void)
     assert(!network_name_query(q,1,"SERVER","two..labels"));
     char long_scope[100];memset(long_scope,'x',99);long_scope[99]=0;
     assert(!network_name_query(q,1,"SERVER",long_scope));
-    puts("PASS scoped WINS wire: literal RFC name, type/class and scope labels; bounded malformed-scope refusal");
+    /* fx-bc-nw6: Resource Kit node types. */
+    uint32_t w[2]={1,2},o[13];const uint32_t B=0xffffffffu;
+    assert(network_name_order(1,w,2,B,o)==1 && o[0]==B);
+    assert(network_name_order(2,w,2,B,o)==2 && o[0]==1 && o[1]==2);
+    assert(network_name_order(4,w,2,B,o)==3 && o[0]==B && o[1]==1 && o[2]==2);
+    assert(network_name_order(8,w,2,B,o)==3 && o[0]==1 && o[1]==2 && o[2]==B);
+    assert(network_name_order(8,w,0,B,o)==1 && o[0]==B && network_name_order(4,w,0,B,o)==1 && !network_name_order(2,w,0,B,o));
+    puts("PASS scoped WINS wire: literal RFC name, type/class and scope labels; bounded malformed-scope refusal; b/p/m/h target order");
 }

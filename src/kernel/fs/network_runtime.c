@@ -203,6 +203,10 @@ int network_session_restore(struct vfs *v,const struct security_subject *subject
     fs_contig_free(f,sizeof(*f)); fs_contig_free(t,sizeof(*t));
     if(e==-ENOENT) e=0;
     if(!e) load_cache(v,id); /* fx-bc-nw3: the password list unlocks at logon */
+    /* fx-bc-nw6: Client for Microsoft Networks "Logon and restore network
+     * connections"; Quick logon (the default) connects on first use. */
+    if(!e) { fs_lock_take(&v->network->lock); bool verify=(v->network->installed&CIUKI_NETWORK_CLIENT) && (v->network->logon_flags&CIUKI_NETWORK_LOGON_RESTORE); fs_lock_drop(&v->network->lock);
+        if(verify) (void)np_verify(v->network,id); }
     if(e) { np_logoff(v->network,id); memset(&restored[slot],0,sizeof(restored[slot])); }
     fs_lock_drop(&sessions_lock); return e;
 }
@@ -309,13 +313,29 @@ static bool scope_valid(const char scope[64])
     return true;
 }
 struct network_policy_file {uint32_t magic,installed,bindings,generation,wins_mode,wins[2];char scope[64];};
-struct policy_context {struct vfs *v;const struct ciuki_network_admin *q;const struct security_subject *subject;};
+/* fx-bc-nw6: magic NPC2 appends the Configuration page's version 2 fields;
+ * an NPC1 file loads with the defaults (sharing on both adapters, Client for
+ * Microsoft Networks primary, Quick logon, no domain logon). */
+struct network_policy_file2 {struct network_policy_file v1;uint32_t sharing,primary_logon,logon_flags;char logon_domain[16];};
+struct policy_context {struct vfs *v;const struct ciuki_network_admin2 *q;const struct security_subject *subject;};
+/* Windows 98 computer/workgroup/domain naming: 1-15 characters, no blank. */
+static bool domain_valid(const char d[16],bool required)
+{
+    if(!terminated(d,16))return false;if(!d[0])return !required;
+    static const char refused[]="\\/:*?\"<>|,;=+[]";
+    for(unsigned i=0;d[i];i++) {
+        unsigned c=(uint8_t)d[i];if(c<=' ' || c>126)return false;
+        for(unsigned j=0;refused[j];j++)if(c==(uint8_t)refused[j])return false;
+    }
+    return true;
+}
 static int policy_store(void *ctx,uint32_t installed,uint32_t bindings,uint32_t generation)
 {
     struct policy_context *c=ctx;struct vfs *v=c->v;struct vfs_table *t=fs_contig_alloc(sizeof(*t));if(!t)return -ENOMEM;
     int e=security_subject_live(c->subject) ? px_error(vfs_table_init(v,t,2)) : -EACCES;bool initialized=!e;
-    struct network_policy_file f={.magic=0x4e504331,.installed=installed,.bindings=bindings,.generation=generation,.wins_mode=c->q->wins_mode};
-    memcpy(f.wins,c->q->wins,sizeof(f.wins));memcpy(f.scope,c->q->scope,sizeof(f.scope));
+    struct network_policy_file2 f={.v1={.magic=0x4e504332,.installed=installed,.bindings=bindings,.generation=generation,.wins_mode=c->q->head.wins_mode},
+        .sharing=c->q->sharing_bindings,.primary_logon=c->q->primary_logon,.logon_flags=c->q->logon_flags};
+    memcpy(f.v1.wins,c->q->head.wins,sizeof(f.v1.wins));memcpy(f.v1.scope,c->q->head.scope,sizeof(f.v1.scope));memcpy(f.logon_domain,c->q->logon_domain,16);
     int h=e ? -1 : vfs_open(t,"C:/system/settings/NETWORK.NEW",VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
     if(!e && h<0)e=px_error(h);
     if(h>=0) {size_t n=0;e=px_error(vfs_write(t,h,&f,sizeof(f),&n));if(!e && n!=sizeof(f))e=-EIO;
@@ -324,7 +344,8 @@ static int policy_store(void *ctx,uint32_t installed,uint32_t bindings,uint32_t 
     if(!e) {struct px_namespace *space=0;e=files_attach(v,&space);
         if(!e) {vfs_lock(v,0);e=security_subject_live(c->subject) ? px_rename_locked(space,space->root,"C:/system/settings/NETWORK.NEW","C:/system/settings/NETWORK.CFG") : -EACCES;vfs_unlock(v);}}
     if(initialized) {if(e)(void)vfs_delete(t,"C:/system/settings/NETWORK.NEW");vfs_table_destroy(t);}
-    if(!e) {v->network->wins_mode=f.wins_mode;memcpy(v->network->wins,f.wins,sizeof(f.wins));memcpy(v->network->scope,f.scope,sizeof(f.scope));}
+    if(!e) {v->network->wins_mode=f.v1.wins_mode;memcpy(v->network->wins,f.v1.wins,sizeof(f.v1.wins));memcpy(v->network->scope,f.v1.scope,sizeof(f.v1.scope));
+        v->network->sharing=f.sharing;v->network->primary_logon=f.primary_logon;v->network->logon_flags=f.logon_flags;memcpy(v->network->logon_domain,f.logon_domain,16);}
     fs_contig_free(t,sizeof(*t));return e;
 }
 static int policy_load(struct vfs *v)
@@ -334,30 +355,50 @@ static int policy_load(struct vfs *v)
     int h=e ? -1 : vfs_open(t,"C:/system/settings/NETWORK.CFG",VFS_READ,VFS_DENY_NONE,0);
     if(!e && h<0) {e=px_error(h);if(e==-ENOENT)e=0;}
     if(h>=0) {
-        struct network_policy_file f;size_t n=0;e=px_error(vfs_read(t,h,&f,sizeof(f),&n));
-        if(!e && (n!=sizeof(f) || f.magic!=0x4e504331 || f.installed&~3u || f.bindings&~3u || !f.generation || f.wins_mode>2 || !scope_valid(f.scope)))e=-EINVAL;
-        if(!e) {v->network->installed=f.installed;v->network->bindings=f.bindings;v->network->configuration_generation=f.generation;v->network->wins_mode=f.wins_mode;memcpy(v->network->wins,f.wins,sizeof(f.wins));memcpy(v->network->scope,f.scope,sizeof(f.scope));}
+        struct network_policy_file2 x={.sharing=3,.primary_logon=CIUKI_NETWORK_LOGON_CLIENT};struct network_policy_file *f=&x.v1;size_t n=0;
+        e=px_error(vfs_read(t,h,&x,sizeof(x),&n));
+        bool second=n==sizeof(x) && f->magic==0x4e504332;
+        if(!e && (!(second || (n==sizeof(*f) && f->magic==0x4e504331)) || f->installed&~3u || f->bindings&~3u || !f->generation || f->wins_mode>2 || !scope_valid(f->scope)))e=-EINVAL;
+        if(!e && second && (x.sharing&~3u || x.primary_logon>1 || x.logon_flags&~3u || !domain_valid(x.logon_domain,(x.logon_flags&CIUKI_NETWORK_LOGON_DOMAIN)!=0)))e=-EINVAL;
+        if(!e && !second) x.primary_logon=f->installed&CIUKI_NETWORK_CLIENT ? CIUKI_NETWORK_LOGON_CLIENT : CIUKI_NETWORK_LOGON_WINDOWS;
+        if(!e) {v->network->installed=f->installed;v->network->bindings=f->bindings;v->network->configuration_generation=f->generation;v->network->wins_mode=f->wins_mode;memcpy(v->network->wins,f->wins,sizeof(f->wins));memcpy(v->network->scope,f->scope,sizeof(f->scope));
+            v->network->sharing=x.sharing;v->network->primary_logon=x.primary_logon;v->network->logon_flags=x.logon_flags;memcpy(v->network->logon_domain,x.logon_domain,16);}
         vfs_close(t,h);
     }
     if(initialized)vfs_table_destroy(t);fs_contig_free(t,sizeof(*t));return e;
 }
+/* q->size selects the record: version 1 is ciuki_network_admin, version 2
+ * ciuki_network_admin2 (the caller's buffer holds q->size bytes). */
 int network_admin_control(struct vfs *v,const struct security_subject *s,struct ciuki_network_admin *q)
 {
     struct np_identity id={0};const struct ciuki_credential *credential=s ? security_subject_credential(s) : NULL;
     int e=!s || !credential || !security_subject_live(s) ? -EACCES : 0;
+    bool second=q->version==CIUKI_NETWORK_ADMIN_VERSION2;
+    struct ciuki_network_admin2 *x=second ? (struct ciuki_network_admin2 *)q : NULL;
     if(!e && q->operation==CIUKI_NETWORK_ADMIN_PASSWORD)e=network_identity(s,&id);
     if(!e && (!v || !v->network))e=-ENODEV;
-    if(!e && (q->version!=1 || q->size!=sizeof(*q) || q->operation>CIUKI_NETWORK_ADMIN_PASSWORD))e=-EINVAL;
+    if(!e && (!(second ? q->size==sizeof(*x) : q->version==1 && q->size==sizeof(*q)) || q->operation>CIUKI_NETWORK_ADMIN_PASSWORD))e=-EINVAL;
     if(!e && q->operation==CIUKI_NETWORK_ADMIN_SET) {
         const struct ciuki_credential *c=security_subject_credential(s);
         bool admin=false;
         if(c) {admin=c->uid==CIUKI_UID_SYSTEM;for(unsigned i=0;i<c->group_count && i<8;i++)if(c->groups[i]==CIUKI_GID_ADMINISTRATORS)admin=true;}
+        /* Version 1 keeps the current version 2 settings. */
+        struct ciuki_network_admin2 merged={.head=*q};
+        if(second)merged=*x;
+        else {fs_lock_take(&v->network->lock);merged.sharing_bindings=v->network->sharing;merged.primary_logon=v->network->primary_logon;
+            merged.logon_flags=v->network->logon_flags;memcpy(merged.logon_domain,v->network->logon_domain,16);fs_lock_drop(&v->network->lock);}
         if(!admin)e=-EPERM;
         else if(q->wins_mode>2 || !scope_valid(q->scope))e=-EINVAL;
+        /* The Primary Network Logon names an installed client (Windows 98
+         * falls back to Windows Logon when the client is removed). */
+        else if(merged.sharing_bindings&~3u || merged.primary_logon>1 || merged.logon_flags&~3u ||
+                (merged.primary_logon==CIUKI_NETWORK_LOGON_CLIENT && !(q->installed&CIUKI_NETWORK_CLIENT)) ||
+                !domain_valid(merged.logon_domain,(merged.logon_flags&CIUKI_NETWORK_LOGON_DOMAIN)!=0))e=-EINVAL;
         else {
             for(unsigned i=0;q->scope[i];i++)if(!((q->scope[i]>='A' && q->scope[i]<='Z') || (q->scope[i]>='a' && q->scope[i]<='z') || (q->scope[i]>='0' && q->scope[i]<='9') || q->scope[i]=='-' || q->scope[i]=='.'))e=-EINVAL;
-            if(!e) {struct policy_context context={v,q,s};e=np_configure(v->network,q->installed,q->bindings,q->generation,policy_store,&context);}
+            if(!e) {struct policy_context context={v,&merged,s};e=np_configure(v->network,q->installed,q->bindings,q->generation,policy_store,&context);}
         }
+        erase(&merged,sizeof(merged));
     } else if(!e && q->operation==CIUKI_NETWORK_ADMIN_PASSWORD) {
         if(!terminated(q->server,sizeof(q->server)) || !terminated(q->user,sizeof(q->user)) ||
            !terminated(q->old_password,sizeof(q->old_password)) || !terminated(q->password,sizeof(q->password)))e=-EINVAL;
@@ -365,32 +406,43 @@ int network_admin_control(struct vfs *v,const struct security_subject *s,struct 
     }
     if(!e) {
         fs_lock_take(&v->network->lock);q->installed=v->network->installed;q->bindings=v->network->bindings;q->generation=v->network->configuration_generation;
-        q->wins_mode=v->network->wins_mode;memcpy(q->wins,v->network->wins,sizeof(q->wins));memcpy(q->scope,v->network->scope,sizeof(q->scope));fs_lock_drop(&v->network->lock);
+        q->wins_mode=v->network->wins_mode;memcpy(q->wins,v->network->wins,sizeof(q->wins));memcpy(q->scope,v->network->scope,sizeof(q->scope));
+        if(x) {x->sharing_bindings=v->network->sharing;x->primary_logon=v->network->primary_logon;x->logon_flags=v->network->logon_flags;memcpy(x->logon_domain,v->network->logon_domain,16);}
+        fs_lock_drop(&v->network->lock);
+        if(x) {uint32_t wins[12]={0};char scope[64];unsigned node=1;(void)network_name_policy_node(wins,scope,&node);x->node_type=node;}
     }
     erase(q->old_password,sizeof(q->old_password));erase(q->password,sizeof(q->password));return e;
 }
 int network_admin_user(struct process *p,struct vfs *v,uint32_t address,uint32_t bytes)
 {
-    if(bytes!=sizeof(struct ciuki_network_admin))return -EINVAL;
-    struct ciuki_network_admin *q=kzalloc(sizeof(*q));if(!q)return -ENOMEM;
-    int e=copy_from_user(q,address,sizeof(*q));struct ua_pin pin;bool pinned=false;
+    if(bytes!=sizeof(struct ciuki_network_admin) && bytes!=sizeof(struct ciuki_network_admin2))return -EINVAL;
+    struct ciuki_network_admin2 *x=kzalloc(sizeof(*x));if(!x)return -ENOMEM;struct ciuki_network_admin *q=&x->head;
+    int e=copy_from_user(x,address,bytes);struct ua_pin pin;bool pinned=false;
+    if(!e && q->size!=bytes)e=-EINVAL;
     if(!e) {e=ua_pin(p->memory,&pin,address,bytes,true);pinned=!e;}
     if(!e && !security_process_live(p))e=-EACCES;
     if(!e)e=network_admin_control(v,p->subject,q);
-    if(!e)e=copy_to_user(address,q,sizeof(*q));
-    if(pinned)ua_unpin(p->memory,&pin);erase(q,sizeof(*q));kfree(q);return e;
+    if(!e)e=copy_to_user(address,x,bytes);
+    if(pinned)ua_unpin(p->memory,&pin);erase(x,sizeof(*x));kfree(x);return e;
 }
-
 uint32_t network_binding_mask(void)
 {struct vfs *v=system_vfs;return v && v->network && v->network->installed==3 ? v->network->bindings : 0;}
 
-unsigned network_name_policy(uint32_t wins[12],char scope[64])
+/* fx-bc-nw6: Windows 98 NetBIOS node type (Resource Kit, MSTCP NodeType
+ * and "Changing TCP/IP Node Types"): 1 b-node (broadcast), 2 p-node (WINS),
+ * 4 m-node (broadcast, then WINS), 8 h-node (WINS, then broadcast). WINS
+ * disabled: b-node; WINS set manually: h-node; WINS from DHCP: the DHCP
+ * node type (option 46), else m-node; DHCP without WINS: b-node. */
+unsigned network_name_policy_node(uint32_t wins[12],char scope[64],unsigned *node)
 {
-    struct vfs *v=system_vfs;if(!v || !v->network)return 0;
+    *node=1;struct vfs *v=system_vfs;if(!v || !v->network)return 0;
     struct np_router *r=v->network;memcpy(scope,r->scope,64);
     if(r->wins_mode==2)return 0;
-    if(r->wins_mode==1) {unsigned n=0;for(unsigned i=0;i<2;i++)if(r->wins[i])wins[n++]=r->wins[i];return n;}
-    extern unsigned net_stack_wins(uint32_t *,char *) __attribute__((weak));
-    char acquired[64]={0};unsigned count=net_stack_wins ? net_stack_wins(wins,acquired) : 0;
-    if(!scope[0])memcpy(scope,acquired,64);return count;
+    if(r->wins_mode==1) {unsigned n=0;for(unsigned i=0;i<2;i++)if(r->wins[i])wins[n++]=r->wins[i];*node=n ? 8 : 1;return n;}
+    extern unsigned net_stack_netbios(uint32_t *,char *,unsigned *) __attribute__((weak));
+    char acquired[64]={0};unsigned dhcp=0,count=net_stack_netbios ? net_stack_netbios(wins,acquired,&dhcp) : 0;
+    if(!scope[0])memcpy(scope,acquired,64);
+    *node=dhcp ? dhcp : count ? 4 : 1;return count;
 }
+unsigned network_name_policy(uint32_t wins[12],char scope[64])
+{unsigned node;return network_name_policy_node(wins,scope,&node);}

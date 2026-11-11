@@ -145,8 +145,11 @@ struct nb_config {
     bool up;                     /* an adapter with an IPv4 address exists */
     uint32_t address, broadcast; /* network byte order */
     uint8_t mac[6];
-    uint32_t wins[NB_WINS];      /* network byte order; H-node when nonzero */
+    uint32_t wins[NB_WINS];      /* network byte order */
     unsigned wins_count;
+    /* fx-bc-nw6: NetBIOS node type, 1 b, 2 p, 4 m, 8 h (RFC 1001, Windows 98
+     * MSTCP NodeType); 0 = h-node with WINS servers, else b-node. */
+    uint8_t node;
     char scope[64];
 };
 
@@ -186,7 +189,7 @@ struct nb_client {
 enum { NB_N_FREE, NB_N_REGISTERING, NB_N_REGISTERED, NB_N_DEREGISTERED, NB_N_CONFLICT };
 struct nb_name {
     uint8_t name[NB_NAME];
-    uint8_t state, num, phase, server, tries;
+    uint8_t state, num, phase, server, tries, step;
     bool group, network;
     struct nb_client *client;
     struct nb_request *add;
@@ -226,7 +229,7 @@ struct nb_incoming {
 struct nb_query {
     bool used, nbstat, done;
     uint8_t name[NB_NAME];
-    uint8_t phase, server, tries;
+    uint8_t phase, server, tries, step;
     uint16_t trn;
     uint32_t target;      /* NBSTAT: node address */
     uint64_t due;

@@ -130,7 +130,7 @@ static bool shared_port(void *ctx, unsigned port) { (void)ctx; (void)port; retur
 /* ---- fake WINS server (RFC 1002 5.1.3): unique names, NAM_ERR otherwise --- */
 struct wins_entry { uint8_t name[16]; uint32_t address; bool group; };
 static struct wins_entry wins_db[32];
-static unsigned wins_count, wins_requests;
+static unsigned wins_count, wins_requests, wins_last_ont;
 static void wins_input(int server, const struct packet *k)
 {
     const uint8_t *p = k->data; wins_requests++;
@@ -144,6 +144,7 @@ static void wins_input(int server, const struct packet *k)
     if (opcode == 5 || opcode == 8) {
         uint32_t address; memcpy(&address, p + 12 + n + 4 + 2 + 10 + 2, 4);
         bool group = p[12 + n + 4 + 2 + 10] & 0x80;
+        wins_last_ont = p[12 + n + 4 + 2 + 10] & 0x60;
         unsigned rcode = 0; bool found = false;
         for (unsigned i = 0; i < wins_count; i++) if (!memcmp(wins_db[i].name, name, 16)) {
             found = true; if (!group && wins_db[i].address != address) rcode = 6;
@@ -504,6 +505,65 @@ static void test_send_timeout(void)
     nb_client_close(a, ca); nb_client_close(b, cb); run(100);
 }
 
+/* fx-bc-nw6: node types (RFC 1001 10.0, Windows 98 MSTCP NodeType). */
+static void configure_node(int i, unsigned node, bool wins)
+{
+    struct nb_config c = {.up = true, .address = nodes[i].address, .broadcast = broadcast_ip, .mac = {2, 0, 0, 0, 0, (uint8_t)(i + 1)}, .node = (uint8_t)node};
+    if (wins) { c.wins[0] = ip("10.0.0.9"); c.wins_count = 1; }
+    nb_configure(&nodes[i].engine, &c);
+}
+static struct req *resolve_name(struct nb_engine *e, struct nb_client *c, const char *name, unsigned ms)
+{
+    struct req *q = req(c, NB_RESOLVE, 0, name); q->r.length = 16; submit(e, q); wait_for(q, ms); return q;
+}
+static void wins_only(const char *name, const char *address)
+{
+    memset(wins_db[wins_count].name, ' ', 15); memcpy(wins_db[wins_count].name, name, strlen(name));
+    wins_db[wins_count].name[15] = 0x20; wins_db[wins_count].address = ip(address); wins_db[wins_count++].group = false;
+}
+/* Answers stay in the name cache for ten minutes: let them expire. */
+static void expire_cache(void) { clock_ms += 601000; run(20); }
+static void test_node_types(void)
+{
+    struct nb_engine *a = &nodes[0].engine, *d = &nodes[3].engine;
+    struct nb_client *ca = nb_client_open(a), *cd = nb_client_open(d);
+    uint32_t elsewhere = ip("10.0.0.77");
+    /* DUAL answers broadcasts from node 0 and is known to WINS elsewhere. */
+    CHECK(addname(a, ca, "DUAL", false, 0) == NB_GOODRET); wins_only("DUAL", "10.0.0.77"); wins_only("FARAWAY", "10.0.0.78");
+    /* h-node: WINS first. */
+    configure_node(3, 8, true);
+    struct req *q = resolve_name(d, cd, "DUAL", 8000);
+    CHECK(q->completed && q->r.retcode == NB_GOODRET && !memcmp(q->data, &elsewhere, 4)); free(q);
+    /* m-node: broadcast first, WINS after three broadcast time-outs. */
+    configure_node(3, 4, true); expire_cache();
+    q = resolve_name(d, cd, "DUAL", 8000);
+    CHECK(q->completed && q->r.retcode == NB_GOODRET && !memcmp(q->data, &nodes[0].address, 4)); free(q);
+    unsigned requests = wins_requests, sent = nodes[3].udp_out; uint64_t start = clock_ms;
+    q = resolve_name(d, cd, "FARAWAY", 8000);
+    CHECK(q->completed && q->r.retcode == NB_GOODRET && clock_ms - start >= 2250 && wins_requests == requests + 1 && nodes[3].udp_out == sent + 4);
+    free(q);
+    /* m-node registration: broadcast (no defence), then WINS, ONT = 10. */
+    requests = wins_requests; sent = nodes[3].udp_out; start = clock_ms;
+    CHECK(addname(d, cd, "MIXED", false, 0) == NB_GOODRET);
+    CHECK(nodes[3].udp_out == sent + 4 && wins_requests == requests + 1 && wins_last_ont == 0x40 && clock_ms - start >= 750);
+    /* p-node: WINS only. A broadcast-only name stays unresolved, unasked. */
+    configure_node(3, 2, true);
+    CHECK(addname(a, ca, "BCASTONLY", false, 0) == NB_GOODRET);
+    requests = wins_requests; sent = nodes[3].udp_out;
+    q = resolve_name(d, cd, "BCASTONLY", 8000);
+    CHECK(q->completed && q->r.retcode != NB_GOODRET && wins_requests == requests + 1 && nodes[3].udp_out == sent + 1); free(q);
+    sent = nodes[3].udp_out; CHECK(addname(d, cd, "POINT", false, 0) == NB_GOODRET);
+    CHECK(nodes[3].udp_out == sent + 1 && wins_last_ont == 0x20);
+    /* p-node without WINS servers: nothing is sent, the query fails. */
+    configure_node(3, 2, false); expire_cache(); sent = nodes[3].udp_out;
+    q = resolve_name(d, cd, "DUAL", 1000); CHECK(q->completed && q->r.retcode != NB_GOODRET && nodes[3].udp_out == sent); free(q);
+    /* b-node: broadcast only even with a WINS server configured. */
+    configure_node(3, 1, true); expire_cache(); requests = wins_requests;
+    q = resolve_name(d, cd, "FARAWAY", 8000); CHECK(q->completed && q->r.retcode != NB_GOODRET && wins_requests == requests); free(q);
+    configure_node(3, 0, true);
+    nb_client_close(a, ca); nb_client_close(d, cd); run(100);
+}
+
 int main(void)
 {
     broadcast_ip = ip("10.0.0.255");
@@ -519,8 +579,9 @@ int main(void)
     test_datagrams_and_status();
     test_wins_and_retarget();
     test_send_timeout();
+    test_node_types();
     for (unsigned i = 0; i < CONNS; i++) if (conns[i].used) conn_free(&conns[i]);
     if (failures) { fprintf(stderr, "netbios_test: %d failure(s)\n", failures); return 1; }
-    puts("PASS netbios engine: names, defence, WINS H-node, sessions, retarget, datagrams, status, cancel, reset, time-outs");
+    puts("PASS netbios engine: names, defence, WINS H-node, sessions, retarget, datagrams, status, cancel, reset, time-outs, b/p/m/h node types");
     return 0;
 }

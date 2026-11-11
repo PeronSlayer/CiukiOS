@@ -138,9 +138,32 @@ static struct nb_name *local_holder(struct nb_engine *e, const uint8_t name[NB_N
     }
     return group;
 }
+/* fx-bc-nw6: node types (RFC 1001 10.0; Windows 98 Resource Kit, "Changing
+ * TCP/IP Node Types"): b-node broadcasts, p-node asks WINS only, m-node
+ * broadcasts then asks WINS, h-node asks WINS then broadcasts. */
+static unsigned node_type(const struct nb_engine *e)
+{
+    unsigned n = e->config.node;
+    return n == 1 || n == 2 || n == 4 || n == 8 ? n : e->config.wins_count ? 8 : 1;
+}
+/* RFC 1002 4.2.1.3 NB_FLAGS ONT: 00 B, 01 P, 10 M; Microsoft uses 11 for H. */
+static unsigned ont_flags(const struct nb_engine *e)
+{
+    unsigned n = node_type(e);
+    return n == 2 ? 0x2000u : n == 4 ? 0x4000u : n == 8 ? 0x6000u : 0;
+}
+/* Name service phase (0 WINS, 1 broadcast) of a step, -1 after the last. */
+static int node_phase(const struct nb_engine *e, unsigned step)
+{
+    unsigned node = node_type(e), n = 0; uint8_t order[3];
+    if (node == 1 || node == 4) order[n++] = 1;
+    if (node != 1 && e->config.wins_count) order[n++] = 0;
+    if (node == 8) order[n++] = 1;
+    return step < n ? order[step] : -1;
+}
 static unsigned name_flags(struct nb_engine *e, const struct nb_name *n)
 {
-    unsigned flags = (n->group ? 0x8000u : 0) | (e->config.wins_count ? 0x6000u : 0); /* G, ONT H/B */
+    unsigned flags = (n->group ? 0x8000u : 0) | ont_flags(e); /* G, ONT */
     if (n->state == NB_N_REGISTERED) flags |= 0x0400u; /* ACT */
     if (n->state == NB_N_DEREGISTERED) flags |= 0x1000u;
     if (n->state == NB_N_CONFLICT) flags |= 0x0800u;
@@ -169,7 +192,7 @@ static void name_request(struct nb_engine *e, struct nb_name *n, unsigned opcode
     if (!at || at + 18 > sizeof(p)) return;
     p[at] = 0xc0; p[at + 1] = 12; wb16(p + at + 2, 0x20); wb16(p + at + 4, 1);
     wb32(p + at + 6, opcode == 6 ? 0 : WINS_TTL); wb16(p + at + 10, 6);
-    wb16(p + at + 12, (n->group ? 0x8000u : 0) | (e->config.wins_count ? 0x6000u : 0));
+    wb16(p + at + 12, (n->group ? 0x8000u : 0) | ont_flags(e));
     memcpy(p + at + 14, &e->config.address, 4);
     e->ops.udp_send(e->ops.ctx, to, NB_NAME_PORT, NB_NAME_PORT, p, at + 18);
     e->xmit++;
@@ -190,7 +213,7 @@ static void name_release(struct nb_engine *e, struct nb_name *n)
     }
     n->trn = ++e->trn;
     if (n->registered_with) name_request(e, n, 6, n->registered_with);
-    name_request(e, n, 6, e->config.broadcast);
+    if (node_type(e) != 2) name_request(e, n, 6, e->config.broadcast); /* p-node never broadcasts */
 }
 static void cache_put(struct nb_engine *e, const uint8_t name[NB_NAME], bool group, const uint32_t *a, unsigned count)
 {
@@ -215,7 +238,7 @@ static void cache_drop(struct nb_engine *e, const uint8_t name[NB_NAME])
     for (unsigned i = 0; i < NB_CACHE; i++) if (same(e->cache[i].name, name)) e->cache[i].expires = 0;
 }
 
-/* ---- name queries (H-node: WINS, then broadcast) ------------------------- */
+/* ---- name queries (in the node type's order) ----------------------------- */
 static void query_send(struct nb_engine *e, struct nb_query *q)
 {
     uint8_t p[200]; uint32_t to; unsigned ms;
@@ -252,20 +275,27 @@ static struct nb_query *query_start(struct nb_engine *e, const uint8_t name[NB_N
         if (q->used) continue;
         memset(q, 0, sizeof(*q)); q->used = true; q->nbstat = nbstat; q->target = target;
         memcpy(q->name, name, NB_NAME); q->trn = ++e->trn;
-        q->phase = nbstat || e->config.wins_count ? 0 : 1;
+        q->phase = nbstat ? 0 : (uint8_t)node_phase(e, 0);
         q->tries = nbstat || q->phase == 0 ? WINS_TRIES : QUERY_BCAST_TRIES;
         query_send(e, q);
         return q;
     }
     return 0;
 }
+/* The node type's next phase; false after the last one. */
+static bool query_next(struct nb_engine *e, struct nb_query *q)
+{
+    int phase = node_phase(e, ++q->step);
+    if (phase < 0) return false;
+    q->phase = (uint8_t)phase; q->server = 0; q->tries = phase == 0 ? WINS_TRIES : QUERY_BCAST_TRIES;
+    query_send(e, q); return true;
+}
 static void query_timeout(struct nb_engine *e, struct nb_query *q)
 {
     if (--q->tries) { query_send(e, q); return; }
-    if (!q->nbstat && q->phase == 0) {
-        if (++q->server < e->config.wins_count) { q->tries = WINS_TRIES; query_send(e, q); return; }
-        q->phase = 1; q->tries = QUERY_BCAST_TRIES; query_send(e, q); return;
-    }
+    if (!q->nbstat && q->phase == 0 && ++q->server < e->config.wins_count) { q->tries = WINS_TRIES; query_send(e, q); return; }
+    /* A broadcast group query that collected answers is complete. */
+    if (!q->nbstat && !q->found && query_next(e, q)) return;
     query_finish(e, q);
 }
 /* Resolve for a parked request: local names, the cache, then a query. */
@@ -282,6 +312,11 @@ static void resolve(struct nb_engine *e, struct nb_request *r, const uint8_t nam
             else { a->group = c->group; a->count = c->count; memcpy(a->addresses, c->addresses, c->count * 4); }
             resolved(e, r, a); return;
         }
+    }
+    if (!nbstat && node_phase(e, 0) < 0) {
+        /* A p-node without WINS servers has no name service to ask. */
+        struct nb_query *a = &e->answer;
+        memset(a, 0, sizeof(*a)); memcpy(a->name, name, NB_NAME); resolved(e, r, a); return;
     }
     q = query_start(e, name, nbstat, target);
     if (!q) { finish(e, r, NB_NORES); return; }
@@ -686,7 +721,9 @@ static void add_name(struct nb_engine *e, struct nb_request *r, bool group)
     if (other && other->state == NB_N_REGISTERED) { slot->network = other->network; name_registered(e, slot, other->registered_with, 0); return; }
     if (!e->config.up) { name_registered(e, slot, 0, 0); return; }
     slot->network = true; slot->trn = ++e->trn;
-    slot->phase = e->config.wins_count ? 0 : 1; slot->server = 0;
+    int phase = node_phase(e, 0);
+    if (phase < 0) { name_registered(e, slot, 0, 0); return; } /* p-node without WINS: local only */
+    slot->phase = (uint8_t)phase; slot->server = 0; slot->step = 0;
     slot->tries = slot->phase == 0 ? WINS_TRIES : REG_BCAST_TRIES;
     register_send(e, slot);
 }
@@ -699,11 +736,15 @@ static void name_timeout(struct nb_engine *e, struct nb_name *n)
     }
     if (n->state != NB_N_REGISTERING) { n->due = 0; return; }
     if (--n->tries) { register_send(e, n); return; }
-    if (n->phase == 0) {
-        if (++n->server < e->config.wins_count) { n->tries = WINS_TRIES; register_send(e, n); return; }
-        n->phase = 1; n->tries = REG_BCAST_TRIES; register_send(e, n); return;
+    if (n->phase == 0 && ++n->server < e->config.wins_count) { n->tries = WINS_TRIES; register_send(e, n); return; }
+    /* h-node: WINS silent, broadcast; m-node: no broadcast defence, then
+     * register with WINS. After the last phase the name holds locally. */
+    int phase = node_phase(e, ++n->step);
+    if (phase >= 0) {
+        n->phase = (uint8_t)phase; n->server = 0; n->tries = phase == 0 ? WINS_TRIES : REG_BCAST_TRIES;
+        register_send(e, n); return;
     }
-    name_registered(e, n, 0, 0); /* no defence: B-node registration succeeds */
+    name_registered(e, n, 0, 0); /* no defence and no server answer */
 }
 static void name_conflict(struct nb_engine *e, struct nb_name *n)
 {
@@ -775,7 +816,7 @@ static void name_response(struct nb_engine *e, const uint8_t *p, unsigned bytes,
         for (unsigned i = 0; i < NB_QUERIES; i++) {
             struct nb_query *q = &e->queries[i];
             if (q->used && !q->done && !q->nbstat && q->trn == trn && q->phase == 0 && from == e->config.wins[q->server]) {
-                q->phase = 1; q->tries = QUERY_BCAST_TRIES; query_send(e, q);
+                if (!query_next(e, q)) query_finish(e, q);
             }
         }
         return;
@@ -823,8 +864,9 @@ static void name_response(struct nb_engine *e, const uint8_t *p, unsigned bytes,
         bool from_wins = q->phase == 0 && from == e->config.wins[q->server];
         if (q->phase == 0 && !from_wins) return;
         if (rcode) {
-            /* WINS negative answer (NAM_ERR): H-node continues with broadcast. */
-            if (from_wins) { q->phase = 1; q->tries = QUERY_BCAST_TRIES; query_send(e, q); }
+            /* WINS negative answer (NAM_ERR): an h-node continues with
+             * broadcast; for p- and m-nodes WINS was the last phase. */
+            if (from_wins && !query_next(e, q)) query_finish(e, q);
             return;
         }
         for (unsigned j = 0; j + 6 <= rd && q->count < 8; j += 6) {

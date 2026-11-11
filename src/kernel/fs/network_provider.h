@@ -8,6 +8,9 @@
 #define NP_HANDLES 128u
 #define NP_REMEMBER 1u
 #define NP_RESTORE 2u
+/* fx-bc-nw6: the values of CIUKI_NETWORK_LOGON_CLIENT and _DOMAIN (abi.h). */
+#define NP_LOGON_CLIENT 1u
+#define NP_LOGON_DOMAIN 1u
 #define NP_FORCE 4u
 /* A device-less printer connection (Windows 98 RESOURCETYPE_PRINT): its
  * tree uses the printer service and its root is one print-file object.
@@ -104,6 +107,10 @@ struct np_router {
     uint32_t epoch;
     uint32_t installed,bindings,configuration_generation,wins_mode,wins[2];
     char scope[64];
+    /* fx-bc-nw6: File and printer sharing bindings, Primary Network Logon
+     * and Client for Microsoft Networks logon options (ciuki_network_admin2). */
+    uint32_t sharing,primary_logon,logon_flags;
+    char logon_domain[16];
     int (*password_callbacks[NP_PROVIDERS])(void *,const char *,const char *,const char *,const char *);
     struct np_cached *cache[NP_CACHE];
 
@@ -127,6 +134,8 @@ int np_reconnect_ex(struct np_router *,struct np_identity,unsigned letter,const 
 int np_query(struct np_router *,struct np_identity,unsigned index,struct np_mapping *,bool *connected);
 int np_query_resource(struct np_router *,struct np_identity,unsigned index,struct np_mapping *,bool *connected);
 void np_logoff(struct np_router *,struct np_identity);
+/* fx-bc-nw6: connect this logon's remembered letters now; returns how many. */
+unsigned np_verify(struct np_router *,struct np_identity);
 /* Password list: unlock replaces this session's entries with the stored
  * list (logon); set/forget persist through save_cache; get refuses the
  * redirector's own entries (NP_CACHE_NETWORK); query never returns them. */

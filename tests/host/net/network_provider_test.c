@@ -116,6 +116,9 @@ int main(void)
     m.flags=NP_REMEMBER|NP_RESTORE; unsigned connected_before=b.connects;
     assert(!np_map(r,who,&m,"")); assert(b.connects==connected_before);
     assert(!np_query(r,who,0,&m,&connected) && !connected);
+    /* fx-bc-nw6: "Logon and restore network connections" connects it now. */
+    assert(np_verify(r,who)==1 && b.connects==connected_before+1 && !np_query(r,who,0,&m,&connected) && connected);
+    assert(!np_verify(r,who) && b.connects==connected_before+1);
     assert(!np_stat(r,who,"Z:\\file",&info) && b.connects==connected_before+1);
     assert(!strcmp(b.last_password,"secret")); /* restored letter reuses this logon's authenticated server credentials */
     unsigned count=0; assert(!np_list(r,who,"Z:\\",emitted,&count) && count==1);
@@ -157,6 +160,12 @@ int main(void)
     struct np_mapping remembered={.letter='Y',.flags=NP_REMEMBER|NP_RESTORE,.target="\\\\server\\share3",.user="owner",.domain="WORKGROUP"};
     struct np_identity third={1000,9}; assert(!np_cache_unlock(r,third,stored,stored_count));
     assert(!np_map(r,third,&remembered,"") && !np_stat(r,third,"Y:\\file",&info));   /* restored letter reconnects from the list */
+    /* fx-bc-nw6: with "Log on to Windows NT domain" an account named without
+     * a domain belongs to the logon domain. */
+    r->logon_flags=NP_LOGON_DOMAIN; strcpy(r->logon_domain,"OFFICE");
+    struct np_mapping domained={.target="\\\\server\\share3",.user="owner"};
+    assert(np_map(r,third,&domained,"")==-EACCES);   /* owner@OFFICE is not the connected owner@WORKGROUP */
+    r->logon_flags=0; r->logon_domain[0]=0;
     /* Program entries (WNetCachePassword) are readable by the same user. */
     assert(!np_cache_set(r,next,"GAME:ROOM",2,0,0,"pw") && cache_saves==2 && stored_count==2);
     assert(!np_cache_get(r,next,"game:room",2,secret) && !strcmp(secret,"pw"));

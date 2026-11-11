@@ -22,14 +22,21 @@ static int dialup(unsigned op,struct ciuki_dialup *r)
 static int dun_begin_io(void *ctx,const struct cp_dun_request *in)
 {(void)ctx;struct cp_dun_request q=*in;assert(!dp);cp_dun_run(profile,&q,&dv,dialup);assert(!q.entry.connection.password[0]);dp=1;return 0;}
 static int dun_result(void *ctx,struct cp_dun_view *v) {(void)ctx;if(!dp)return 0;*v=dv;dp=0;return 1;}
-static int np_begin_io(void *ctx,const struct ciuki_network_admin *q)
+static int np_begin_io(void *ctx,const struct ciuki_network_admin2 *x)
 {
-    (void)ctx;assert(!np);nv=(struct cp_np_result){.record=*q};nv.record.generation=2;
-    if(q->operation==CIUKI_NETWORK_ADMIN_GET) {nv.record.installed=3;nv.record.bindings=3;}
-    else if(q->operation==CIUKI_NETWORK_ADMIN_SET) {assert(q->bindings==1);if(np_sets)assert(q->wins_mode==1 && q->wins[0]==0x2c0200c0 && !strcmp(q->scope,"EXAMPLE"));np_sets++;}
+    const struct ciuki_network_admin *q=&x->head;
+    (void)ctx;assert(!np && q->version==CIUKI_NETWORK_ADMIN_VERSION2 && q->size==sizeof(*x));nv=(struct cp_np_result){.record=*x};nv.record.head.generation=2;
+    if(q->operation==CIUKI_NETWORK_ADMIN_GET) {nv.record.head.installed=3;nv.record.head.bindings=3;nv.record.sharing_bindings=3;nv.record.primary_logon=CIUKI_NETWORK_LOGON_CLIENT;nv.record.node_type=4;}
+    else if(q->operation==CIUKI_NETWORK_ADMIN_SET) {
+        /* fx-bc-nw6: the Configuration page's bindings, logon and options. */
+        assert(q->installed==3 && q->bindings==1 && x->sharing_bindings==1 && x->primary_logon==CIUKI_NETWORK_LOGON_WINDOWS);
+        assert(x->logon_flags==(CIUKI_NETWORK_LOGON_DOMAIN|CIUKI_NETWORK_LOGON_RESTORE) && !strcmp(x->logon_domain,"OFFICE"));
+        if(np_sets)assert(q->wins_mode==1 && q->wins[0]==0x2c0200c0 && !strcmp(q->scope,"EXAMPLE"));np_sets++;
+    }
     else {assert(q->operation==CIUKI_NETWORK_ADMIN_PASSWORD && !strcmp(q->server,"SERVER") && !strcmp(q->user,"User") && !strcmp(q->old_password,"old") && !strcmp(q->password,"new"));np_passwords++;}
-    memset(nv.record.old_password,0,sizeof(nv.record.old_password));memset(nv.record.password,0,sizeof(nv.record.password));np=1;return 0;
+    memset(nv.record.head.old_password,0,sizeof(nv.record.head.old_password));memset(nv.record.head.password,0,sizeof(nv.record.head.password));np=1;return 0;
 }
+static void select_item(int id,int index) {struct du_event e={.type=DU_EV_SELECT,.id=id,.index=index};ui.event(&ui,&e,ui.user);}
 static int np_result(void *ctx,struct cp_np_result *r) {(void)ctx;if(!np)return 0;*r=nv;np=0;return 1;}
 static int mm_begin_io(void *ctx,const char *path)
 {(void)ctx;assert(!mp);if(path) {assert(!strcmp(path,"/WINDOWS/SYSTEM/fixture.acm"));configured++;}mv=(struct cp_mm_view){.count=1,.codecs={{.name="fixture.acm",.path="/WINDOWS/SYSTEM/fixture.acm",.bytes=1024,.image_bytes=8192}}};mp=1;return 0;}
@@ -45,15 +52,29 @@ int main(int argc,char **argv)
     assert(argc==2);snprintf(profile,sizeof(profile),"%s",argv[1]);
     app.host=(struct cp_host){.dun_begin=dun_begin_io,.dun_poll=dun_result,.np_begin=np_begin_io,.np_poll=np_result,.mm_begin=mm_begin_io,.mm_poll=mm_result,.program_install=installer,.audio_endpoint=endpoint,.self_admin=administrator};
     du_init(&ui,pixels,CP_WIDTH,CP_HEIGHT);ui.focused_window=1;assert(!cp_attach(&app,&ui,CP_NETWORK));
-    assert(du_get(&ui,CP_NP_OPEN));at_click_widget(&ui,CP_NP_OPEN);ready();assert(app.np_active && du_get(&ui,CP_NP_CLIENT)->value);
-    frame(argv[1],"cp-client-bindings");at_click_widget(&ui,CP_NP_BIND1);at_click_widget(&ui,CP_NP_APPLY);ready();assert(np_sets==1);
+    /* fx-bc-nw6: two adapters, as the Network applet reads them. */
+    app.network.count=2;strcpy(app.network.adapters[0].driver,"Intel 8255x");strcpy(app.network.adapters[1].driver,"RTL8139");app.network_loaded=1;
+    assert(du_get(&ui,CP_NP_OPEN));at_click_widget(&ui,CP_NP_OPEN);ready();assert(app.np_active && du_get(&ui,CP_NP_LIST)->count==7);
+    assert(!strcmp(app.np_names[0],"Client for Microsoft Networks") && !strcmp(app.np_names[6],"TCP/IP -> RTL8139") && !strcmp(app.np_names[3],"IPX/SPX-compatible Protocol -> Intel 8255x"));
+    assert(du_get(&ui,CP_NP_REMOVE) && !du_get(&ui,CP_NP_REMOVE)->disabled);
+    frame(argv[1],"cp-network-configuration");
+    select_item(CP_NP_LIST,6);assert(du_get(&ui,CP_NP_REMOVE)->disabled);at_click_widget(&ui,CP_NP_PROPERTIES);assert(ui.dialog.kind && ui.dialog.items[4].value && ui.dialog.items[5].value);
+    ui.dialog.items[4].value=0;ui.dialog.items[5].value=0;frame(argv[1],"cp-network-tcpip-bindings");
+    assert(!ui.dialog.accept(&ui,0,ui.dialog.accept_ctx));du_dialog_close(&ui);assert(app.np_record.head.bindings==1 && app.np_record.sharing_bindings==1);
+    select_item(CP_NP_LIST,3);at_click_widget(&ui,CP_NP_PROPERTIES);assert(ui.dialog.kind && ui.dialog.items[4].disabled);frame(argv[1],"cp-network-ipx-bindings");du_dialog_close(&ui);
+    select_item(CP_NP_LIST,0);at_click_widget(&ui,CP_NP_PROPERTIES);assert(ui.dialog.kind && !ui.dialog.items[4].value && ui.dialog.items[8].value);
+    ui.dialog.items[4].value=1;assert(ui.dialog.accept(&ui,0,ui.dialog.accept_ctx)==1);             /* a domain logon needs a domain */
+    du_set_text(&ui.dialog.items[6],"OFFICE");ui.dialog.items[8].value=0;ui.dialog.items[9].value=1;frame(argv[1],"cp-network-client");
+    assert(!ui.dialog.accept(&ui,0,ui.dialog.accept_ctx));du_dialog_close(&ui);
+    select_item(CP_NP_PRIMARY,1);assert(app.np_record.primary_logon==CIUKI_NETWORK_LOGON_WINDOWS);
+    at_click_widget(&ui,CP_NP_APPLY);ready();assert(np_sets==1);
     at_click_widget(&ui,CP_NP_WINS);assert(ui.dialog.kind);du_set_text(&ui.dialog.items[7],"192.0.2.44");du_set_text(&ui.dialog.items[9],"EXAMPLE");ui.dialog.items[4].value=0;ui.dialog.items[5].value=1;
     frame(argv[1],"cp-client-wins");assert(!ui.dialog.accept(&ui,0,ui.dialog.accept_ctx));du_dialog_close(&ui);ready();assert(np_sets==2);
     at_click_widget(&ui,CP_NP_BACK);du_post(&ui,DU_EV_ACTIVATE,CP_NP_PASSWORDS,0);ready();
     text(CP_NP_SERVER,"SERVER");text(CP_NP_USER,"User");secret(CP_NP_OLD,"old");secret(CP_NP_NEW,"new");secret(CP_NP_CONFIRM,"new");
-    assert(!du_get(&ui,CP_NP_OLD)->text[0]);frame(argv[1],"cp-remote-password");at_click_widget(&ui,CP_NP_APPLY);ready();assert(np_passwords==1 && !app.np_record.password[0]);
-    admin=0;cp_open(&app,CP_NETWORK);at_click_widget(&ui,CP_NP_OPEN);ready();assert(du_get(&ui,CP_NP_APPLY)->disabled && du_get(&ui,CP_NP_CLIENT)->disabled && du_get(&ui,CP_NP_WINS)->disabled);
-    du_post(&ui,DU_EV_ACTIVATE,CP_NP_APPLY,0);assert(np_sets==2);frame(argv[1],"cp-client-bindings-limited");
+    assert(!du_get(&ui,CP_NP_OLD)->text[0]);frame(argv[1],"cp-remote-password");at_click_widget(&ui,CP_NP_APPLY);ready();assert(np_passwords==1 && !app.np_record.head.password[0]);
+    admin=0;cp_open(&app,CP_NETWORK);at_click_widget(&ui,CP_NP_OPEN);ready();assert(du_get(&ui,CP_NP_APPLY)->disabled && du_get(&ui,CP_NP_ADD)->disabled && du_get(&ui,CP_NP_PRIMARY)->disabled && du_get(&ui,CP_NP_WINS)->disabled);
+    du_post(&ui,DU_EV_ACTIVATE,CP_NP_APPLY,0);assert(np_sets==2);frame(argv[1],"cp-network-configuration-limited");app.network.count=0;
     cp_open(&app,CP_INTERNET);du_post(&ui,DU_EV_ACTIVATE,1723,0);assert(du_get(&ui,CP_DUN_OPEN));at_click_widget(&ui,CP_DUN_OPEN);ready();
     text(CP_DUN_NAME,"Fixture ISP");text(CP_DUN_PHONE,"9,5551234");text(CP_DUN_USER,"user");secret(CP_DUN_PASSWORD,"secret");frame(argv[1],"cp-dialup-phonebook");
     at_click_widget(&ui,CP_DUN_STORE);ready();assert(!dv.error && !app.dun_password[0] && !strcmp(dv.entries[0].name,"Fixture ISP"));

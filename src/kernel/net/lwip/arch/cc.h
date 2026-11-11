@@ -54,4 +54,7 @@ void ciuki_stack_dhcp_begin(struct netif *);
 void ciuki_stack_dhcp_commit(struct netif *);
 void ciuki_stack_dhcp_option(struct netif *,unsigned,unsigned,unsigned,const struct pbuf *,unsigned);
 void ciuki_stack_dhcp_dns(struct netif *, unsigned, uint32_t);
+/* fx-bc-nw6: a segment announced TCP urgent data (patch 0012, sockets.c). */
+struct tcp_pcb;
+void ciuki_tcp_urgent(struct tcp_pcb *) __attribute__((weak));
 #endif

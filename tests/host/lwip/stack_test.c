@@ -91,7 +91,7 @@ static unsigned get16(const unsigned char *p) { return (unsigned)p[0]*256+p[1]; 
 static void put16(unsigned char *p,unsigned n) { p[0]=(unsigned char)(n>>8); p[1]=(unsigned char)n; }
 static void put32(unsigned char *p,uint32_t n) { p[0]=(unsigned char)(n>>24);p[1]=(unsigned char)(n>>16);p[2]=(unsigned char)(n>>8);p[3]=(unsigned char)n; }
 static _Atomic unsigned dhcp_discover, dhcp_request, dns_queries, arp_requests;
-static _Atomic bool dns_drop, dhcp_drop, dhcp_nak, arp_conflict;
+static _Atomic bool dns_drop, dhcp_drop, dhcp_nak, arp_conflict, dhcp_node_requested;
 static unsigned char last_dns[1514];
 static unsigned last_dns_bytes;
 static _Atomic unsigned dhcp_declines;
@@ -231,8 +231,11 @@ int net_stack_transmit(unsigned index,const void *data,unsigned bytes)
         } else if (!lease_dns_count) {
             memmove(b+261,b+267,n-267);n-=6;
         }
-        /* RFC 2132 options 44/47, independently encoded before END. */
-        const unsigned char nb[]={44,8,192,0,2,44,192,0,2,45,47,7,'E','X','A','M','P','L','E',255};
+        /* RFC 2132 options 44/46/47, independently encoded before END
+         * (46: node type, here 4 = M-node). */
+        for(unsigned at=240;at+1<size && body[at]!=255;at+=body[at]?2u+body[at+1]:1u)
+            if(body[at]==55)for(unsigned k=0;k<body[at+1] && at+2+k<size;k++)if(body[at+2+k]==46)dhcp_node_requested=true;
+        const unsigned char nb[]={44,8,192,0,2,44,192,0,2,45,46,1,4,47,7,'E','X','A','M','P','L','E',255};
         memcpy(b+n-1,nb,sizeof(nb));n+=sizeof(nb)-1;
         /* Truncated option length: rejected without installing an offer. */
         unsigned char bad[320];memcpy(bad,b,n);bad[241]=250;udp_reply(f,67,68,bad,243,true);
@@ -584,6 +587,8 @@ static void dns_dhcp_tests(void)
     CHECK(start>=0 && discover>start && offer>discover && checking>offer && bound>checking);
     extern unsigned net_stack_wins(uint32_t *,char *);
     uint32_t wins[12]={0};char scope[64]={0};CHECK(net_stack_wins(wins,scope)==2);
+    extern unsigned net_stack_netbios(uint32_t *,char *,unsigned *);unsigned node=0;
+    CHECK(net_stack_netbios(wins,scope,&node)==2 && node==4 && dhcp_node_requested); /* fx-bc-nw6: option 46 requested and kept */
     CHECK(wins[0]==PP_HTONL(0xc000022c) && wins[1]==PP_HTONL(0xc000022d) && !strcmp(scope,"EXAMPLE"));
     unsigned bound_records=count_records(first,"[net] dhcp state=bound ");
     watch_pass();

@@ -62,13 +62,26 @@ static __attribute__((unused)) int cable_link(int connected_cable,uint32_t addre
     if (!connected_cable || !cable_address(address) || !cable_address(peer) || address==peer) return 0;
     *out=(struct link){.address=address,.mask=htonl(0xfffffffcu),.broadcast=peer};return 1;
 }
+#ifdef __CIUKIOS__
+/* fx-bc-nw6: Network > TCP/IP -> adapter > Bindings. File and printer
+ * sharing serves only adapters whose TCP/IP binding includes it (bit i);
+ * without the version 2 record (older kernel) every adapter is bound. */
+static unsigned sharing_bindings(void)
+{
+    struct ciuki_network_admin2 q={.head={.version=CIUKI_NETWORK_ADMIN_VERSION2,.size=sizeof(q),.operation=CIUKI_NETWORK_ADMIN_GET}};
+    int fd=open("/dev/net",O_RDONLY|O_CLOEXEC);if (fd<0) return 3;
+    int r=ciuki_devctl(fd,NET_PROVIDER_ADMIN,&q,sizeof(q));close(fd);
+    return r ? 3 : q.sharing_bindings;
+}
+#endif
 static unsigned local_addresses(struct link *out)
 {
 #ifdef __CIUKIOS__
     struct ciuki_net_control c={.version=1,.size=sizeof(c)};
     if (ciuki_net_info(CIUKI_NET_INFO_CONFIG,&c,sizeof(c))) return 0;
-    unsigned count=c.count,n=0;
+    unsigned count=c.count,n=0,bound=sharing_bindings();
     for (unsigned i=0;i<count && n<INTERFACES;i++) {
+        if (i<32 && !(bound&(1u<<i))) continue;
         c=(struct ciuki_net_control){.version=1,.size=sizeof(c),.index=i};
         if (!ciuki_net_info(CIUKI_NET_INFO_CONFIG,&c,sizeof(c)) && c.address && c.mask && c.config.enabled && c.link) out[n++]=(struct link){.address=c.address,.mask=c.mask,.broadcast=c.address|~c.mask};
     }

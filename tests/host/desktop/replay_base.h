@@ -30,6 +30,7 @@
 #undef SHUT_RD
 #undef SHUT_WR
 #undef SHUT_RDWR
+#undef MSG_OOB
 #undef MSG_PEEK
 #undef MSG_DONTWAIT
 #undef MSG_NOSIGNAL

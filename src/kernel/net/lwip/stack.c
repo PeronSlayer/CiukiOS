@@ -28,6 +28,7 @@ struct ethernet_port {
     struct ciuki_net_config config;
     uint32_t acquired_dns[3],acquired_wins[12];
     unsigned acquired_wins_count,pending_wins_count;
+    unsigned acquired_node,pending_node; /* fx-bc-nw6: DHCP option 46, 0 = none */
     uint32_t pending_wins[12];
     char pending_scope[64];
     char acquired_scope[64];
@@ -100,14 +101,14 @@ int net_stack_restore_dns(void)
 void ciuki_stack_dhcp_begin(struct netif *n)
 {
     if(!n || n->name[0]!='e' || n->name[1]!='n' || !n->state)return;
-    struct ethernet_port *p=n->state;p->pending_wins_count=0;memset(p->pending_wins,0,sizeof(p->pending_wins));memset(p->pending_scope,0,64);
+    struct ethernet_port *p=n->state;p->pending_wins_count=0;p->pending_node=0;memset(p->pending_wins,0,sizeof(p->pending_wins));memset(p->pending_scope,0,64);
 }
 void ciuki_stack_dhcp_commit(struct netif *n)
 {
     if(!n || n->name[0]!='e' || n->name[1]!='n' || !n->state)return;
     struct ethernet_port *p=n->state;
     sys_prot_t f=sys_arch_protect();
-    memcpy(p->acquired_wins,p->pending_wins,sizeof(p->pending_wins));p->acquired_wins_count=p->pending_wins_count;
+    memcpy(p->acquired_wins,p->pending_wins,sizeof(p->pending_wins));p->acquired_wins_count=p->pending_wins_count;p->acquired_node=p->pending_node;
     memcpy(p->acquired_scope,p->pending_scope,64);sys_arch_unprotect(f);
 }
 void ciuki_stack_dhcp_option(struct netif *n,unsigned type,unsigned option,unsigned bytes,const struct pbuf *packet,unsigned offset)
@@ -117,20 +118,28 @@ void ciuki_stack_dhcp_option(struct netif *n,unsigned type,unsigned option,unsig
     if(option==44 && bytes>=4 && bytes%4==0 && bytes<=48) {
         uint32_t wins[12]={0};if(pbuf_copy_partial(packet,wins,(u16_t)bytes,(u16_t)offset)!=bytes)return;
         sys_prot_t f=sys_arch_protect();memcpy(p->pending_wins,wins,sizeof(wins));p->pending_wins_count=bytes/4;sys_arch_unprotect(f);
+    } else if(option==46 && bytes==1) {
+        /* RFC 2132 8.7 NetBIOS over TCP/IP node type: 1 B, 2 P, 4 M, 8 H. */
+        uint8_t node=0;if(pbuf_copy_partial(packet,&node,1,(u16_t)offset)!=1 || (node!=1 && node!=2 && node!=4 && node!=8))return;
+        sys_prot_t f=sys_arch_protect();p->pending_node=node;sys_arch_unprotect(f);
     } else if(option==47 && bytes>0 && bytes<64) {
         char scope[64]={0};if(pbuf_copy_partial(packet,scope,(u16_t)bytes,(u16_t)offset)!=bytes)return;
         for(unsigned i=0;i<bytes;i++)if(!((scope[i]>='A' && scope[i]<='Z') || (scope[i]>='a' && scope[i]<='z') || (scope[i]>='0' && scope[i]<='9') || scope[i]=='-' || scope[i]=='.'))return;
         sys_prot_t f=sys_arch_protect();memcpy(p->pending_scope,scope,64);sys_arch_unprotect(f);
     }
 }
-unsigned net_stack_wins(uint32_t *wins,char *scope)
+/* fx-bc-nw6: the DHCP-supplied NetBIOS settings of the first leased port:
+ * WINS servers (option 44), node type (46, 0 when absent) and scope (47). */
+unsigned net_stack_netbios(uint32_t *wins,char *scope,unsigned *node)
 {
-    unsigned count=0;sys_prot_t f=sys_arch_protect();
+    unsigned count=0;sys_prot_t f=sys_arch_protect();*node=0;
     for(unsigned i=0;i<2;i++)if(ports[i].attached && ports[i].address && ports[i].config.dhcp && !ports[i].released) {
-        count=ports[i].acquired_wins_count;memcpy(wins,ports[i].acquired_wins,48);memcpy(scope,ports[i].acquired_scope,64);break;
+        count=ports[i].acquired_wins_count;memcpy(wins,ports[i].acquired_wins,48);memcpy(scope,ports[i].acquired_scope,64);*node=ports[i].acquired_node;break;
     }
     sys_arch_unprotect(f);return count;
 }
+unsigned net_stack_wins(uint32_t *wins,char *scope)
+{ unsigned node;return net_stack_netbios(wins,scope,&node); }
 void ciuki_stack_dhcp_dns(struct netif *n, unsigned index, uint32_t address)
 {
     struct ethernet_port *p = n->state;

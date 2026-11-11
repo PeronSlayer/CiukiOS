@@ -40,7 +40,8 @@ static void release(struct np_connection *c)
 }
 static void cache_drop(struct np_router *,unsigned);
 void np_init(struct np_router *r,struct np_host host)
-{ memset(r,0,sizeof(*r)); fs_lock_init(&r->lock); r->host=host;r->installed=3;r->bindings=3;r->configuration_generation=1; }
+{ memset(r,0,sizeof(*r)); fs_lock_init(&r->lock); r->host=host;r->installed=3;r->bindings=3;r->configuration_generation=1;
+  r->sharing=3;r->primary_logon=NP_LOGON_CLIENT; }
 void np_destroy(struct np_router *r)
 {
     for(unsigned i=0;i<NP_HANDLES;i++) if(r->handles[i]) {
@@ -319,6 +320,11 @@ int np_map(struct np_router *r,struct np_identity who,const struct np_mapping *m
        ((m->flags&NP_PRINT) && (m->letter || (m->flags&(NP_REMEMBER|NP_RESTORE))))) return -EINVAL;
     struct np_mapping *copy=fs_contig_alloc(sizeof(*copy)); if(!copy) return -ENOMEM;
     *copy=*m; copy->letter=(unsigned)letter(copy->letter); int e=canonical(m->target,copy->target);
+    /* fx-bc-nw6: with "Log on to Windows NT domain" the Client for Microsoft
+     * Networks authenticates an account named without a domain there. */
+    fs_lock_take(&r->lock);
+    if(!e && copy->user[0] && !copy->domain[0] && (r->logon_flags&NP_LOGON_DOMAIN)) memcpy(copy->domain,r->logon_domain,16);
+    fs_lock_drop(&r->lock);
     bool keep=(m->flags&NP_SAVE_PASSWORD) && password && *password && !(m->flags&(NP_RESTORE|NP_PRINT));
     copy->flags&=~NP_SAVE_PASSWORD;
     if(!copy->letter)copy->flags&=NP_PRINT; /* WNet device-less connections are temporary. */
@@ -427,6 +433,20 @@ int np_reconnect_ex(struct np_router *r,struct np_identity who,unsigned drive,co
         break;
     }
     fs_lock_drop(&r->lock); return e;
+}
+/* fx-bc-nw6: "Logon and restore network connections" (Windows 98 Client for
+ * Microsoft Networks): connect every remembered letter of this logon now,
+ * instead of on first use (Quick logon). A failure leaves the letter
+ * remembered and unconnected, as Windows 98 reports and keeps it. */
+unsigned np_verify(struct np_router *r,struct np_identity who)
+{
+    unsigned connected=0; fs_lock_take(&r->lock);
+    for(unsigned i=0;i<NP_CONNECTIONS;i++) {
+        struct np_connection *c=r->connections[i];
+        if(!c || !same(c->identity,who) || !c->mapping.letter || c->context || c->inactive || c->detached) continue;
+        if(!ready(r,c)) connected++;
+    }
+    fs_lock_drop(&r->lock); return connected;
 }
 void np_logoff(struct np_router *r,struct np_identity who)
 {

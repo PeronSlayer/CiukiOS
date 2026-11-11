@@ -207,7 +207,7 @@ struct cp_host {
     int (*network_poll)(void *, struct cp_network_result *);
     int (*mm_begin)(void *,const char *); /* NULL refresh, exact catalogued path configure */
     int (*mm_poll)(void *,struct cp_mm_view *);
-    int (*np_begin)(void *,const struct ciuki_network_admin *);
+    int (*np_begin)(void *,const struct ciuki_network_admin2 *);
     int (*np_poll)(void *,struct cp_np_result *);
     int (*dun_begin)(void *,const struct cp_dun_request *);
     int (*dun_poll)(void *,struct cp_dun_view *);
@@ -285,8 +285,12 @@ struct cp_app {
     unsigned cert_selected,cert_busy;
     unsigned web_selected, web_invalid;
     struct du_item web_items[CFG_WEB_ITEMS];
-    struct ciuki_network_admin np_record;
-    unsigned np_active,np_password,np_busy;
+    struct ciuki_network_admin2 np_record;
+    unsigned np_active,np_password,np_busy,np_selected;
+    /* fx-bc-nw6: Network > Configuration component list */
+    struct du_item np_items[12],np_logons[2];
+    char np_names[12][80];
+    unsigned np_kinds[12],np_count;
     char np_confirm[16];
     struct cp_mm_view mm;
     unsigned mm_active,mm_selected,mm_busy;

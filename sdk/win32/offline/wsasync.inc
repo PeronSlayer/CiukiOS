@@ -88,7 +88,7 @@ static void async_step(void)
             if(fd>=0)lease_add(fd,1,h);
         }
         unlock();if(fd<0)continue;
-        struct ciuki_pollfd p={fd,POLLIN|POLLOUT|POLLERR,0};
+        struct ciuki_pollfd p={fd,POLLIN|POLLPRI|POLLOUT|POLLERR,0};
         int r=native(CIUKI_SYS_POLL,(uintptr_t)&p,1,0,0);
         lock();s=&sockets[i];
         if(starts && s->handle==h && s->fd>=0 && r>0) {
@@ -102,6 +102,7 @@ static void async_step(void)
                 if(async_record(s,16,error))s->connecting=0;
             }
             if(p.revents&POLLOUT)async_record(s,2,error);
+            if(p.revents&POLLPRI)async_record(s,4,error); /* FD_OOB */
             if(p.revents&POLLIN) {
                 if(s->listening)async_record(s,8,error);
                 else {
@@ -162,7 +163,7 @@ static void async_cleanup(void)
 }
 static int async_select(uintptr_t h,HWND window,UINT message,HANDLE event,unsigned mask)
 {
-    if(!initialized())return -1;if(mask&~0x3bu)return fail(10022);
+    if(!initialized())return -1;if(mask&~0x3fu)return fail(10022);
     if(mask && ((!window && !event) || (window && !message)))return fail(10022);
     if(async_initialize())return -1;
     if(window && !async_post)return fail(10045);

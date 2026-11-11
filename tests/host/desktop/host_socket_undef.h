@@ -22,6 +22,7 @@
 #undef SHUT_WR
 #undef SHUT_RDWR
 #undef MSG_TRUNC
+#undef MSG_OOB
 #undef MSG_PEEK
 #undef MSG_DONTWAIT
 #undef MSG_NOSIGNAL

@@ -15,7 +15,7 @@ also under `docs/licenses/`; the image recipe installs them under
 `/system/licenses`. CiukiOS port code is GPL-2.0-only; SDK headers/wrappers and
 the shared native ABI remain MIT as required by F2.
 
-The ten upstream patches have narrow purposes:
+The upstream patches have narrow purposes:
 
 1. Return allocation failure when the TCP PCB pool is exhausted, preserving
    live/TIME_WAIT PCBs instead of using upstream's eviction fallback.
@@ -48,6 +48,17 @@ The ten upstream patches have narrow purposes:
 10. Seed upstream PPP's challenge pool with 32 bytes of kernel entropy for
     every dial. Entropy failure fails before acquiring a COM lease. Network
     sequence-number pseudo-randomness is not the authentication seed.
+11. (0011) An empty configured PPP server user name accepts any peer name,
+    as the Windows Direct Cable Connection host checks only its password.
+12. (0012, fx-bc-nw6) TCP urgent data, BSD interpretation (the urgent pointer
+    names the byte after the urgent byte, Winsock's default): the PCB keeps
+    the peer's initial sequence number, the highest announced receive mark
+    (reported to `sockets.c` through the weak `ciuki_tcp_urgent` hook before
+    the payload is delivered) and a send mark; every segment sent before the
+    send mark carries URG and the urgent offset. See
+    `docs/validation/fx-bc-nw6.md`.
+13. (0013, fx-bc-nw6) Request DHCP option 46 (NetBIOS node type) beside 44
+    and 47; `stack.c` keeps it with the lease.
 
 `dialup.c` owns one session's exclusive COM lease, a copied transmit ring and
 an event-driven serial worker. Upstream PPP supplies HDLC, LCP, PAP, CHAP,

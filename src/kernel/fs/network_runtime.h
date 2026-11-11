@@ -17,4 +17,6 @@ int network_admin_user(struct process *,struct vfs *,uint32_t,uint32_t);
 int network_admin_control(struct vfs *,const struct security_subject *,struct ciuki_network_admin *);
 uint32_t network_binding_mask(void);
 unsigned network_name_policy(uint32_t [12],char [64]);
+/* fx-bc-nw6: also the NetBIOS node type (1 b, 2 p, 4 m, 8 h). */
+unsigned network_name_policy_node(uint32_t [12],char [64],unsigned *);
 #endif

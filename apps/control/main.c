@@ -64,7 +64,7 @@ struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generat
     char mm_path[260];
     struct cp_mm_view mm_result;
     struct cp_job np_job;
-    struct ciuki_network_admin np_request;
+    struct ciuki_network_admin2 np_request;
     struct cp_np_result np_result;
     struct cp_job dun_job;
     struct cp_dun_request dun_request;
@@ -852,12 +852,12 @@ static void network_admin_work(void *ctx)
     int fd=open("/dev/net",O_RDONLY|O_CLOEXEC);
     int e=fd<0 ? -errno : ciuki_devctl(fd,NET_PROVIDER_ADMIN,&m->np_result.record,sizeof(m->np_result.record)) ? -errno : 0;
     if(fd>=0)close(fd);m->np_result.error=e;
-    cp_provider_wipe(m->np_request.old_password,sizeof(m->np_request.old_password));
-    cp_provider_wipe(m->np_request.password,sizeof(m->np_request.password));
-    cp_provider_wipe(m->np_result.record.old_password,sizeof(m->np_result.record.old_password));
-    cp_provider_wipe(m->np_result.record.password,sizeof(m->np_result.record.password));
+    cp_provider_wipe(m->np_request.head.old_password,sizeof(m->np_request.head.old_password));
+    cp_provider_wipe(m->np_request.head.password,sizeof(m->np_request.head.password));
+    cp_provider_wipe(m->np_result.record.head.old_password,sizeof(m->np_result.record.head.old_password));
+    cp_provider_wipe(m->np_result.record.head.password,sizeof(m->np_result.record.head.password));
 }
-static int network_admin_start(void *ctx,const struct ciuki_network_admin *q)
+static int network_admin_start(void *ctx,const struct ciuki_network_admin2 *q)
 {
     struct cp_main *m=ctx;if(m->np_job.started)return -EBUSY;m->np_request=*q;
     int e=cp_job_start(&m->np_job,network_admin_work,m,notify_completion,m);
