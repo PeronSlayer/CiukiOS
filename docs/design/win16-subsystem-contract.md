@@ -2459,3 +2459,95 @@ host; wave 2 (`int`) remains. Sources and decisions are recorded in
   the W32_WAIT site calls the hooks only when the wait may block.
 - **G08.** The global heap commits page-granular blocks and keeps a budget
   of 0 (unlimited) until the lead's measurement.
+
+## fx-bc-w16c amendments — 2026-11-11
+
+Sources and evidence: [fx-bc-w16c validation](../validation/fx-bc-w16c.md).
+These amend the text above for the production host:
+
+- **§5.1/F8, missing imports.** With the loader policy
+  `W16_LDR_UNDEFINED_DYNALINK` (set by the production host), an import of a
+  builtin entry the table lacks, or a name a loaded NE DLL does not export,
+  binds to an undefined-dynalink stub, as Windows 3.x/9x bind it to the
+  "Call to Undefined Dynalink" handler. A call is the named fault
+  `win16-undefined-dynalink`. An invalid NE DLL ordinal still refuses the
+  load; the census/parser default still refuses every missing import. No
+  dummy address is written.
+- **P1 SET rule.** The window rule is unchanged. Only the page holding the
+  first valid byte must be mapped with the requested access; the rest of the
+  extent may be unmapped (Windows DPMI never checks a limit against backing
+  memory). Faults on unmapped pages end RUN as #PF events.
+- **P3 DPMI.** 0008h clamps a page-granular limit that passes the window to
+  the window end (no wrap-around; Win386's NT/OS2 path). 0007h/0008h/0009h
+  keep parameters that form an invalid descriptor with the entry not present
+  until it becomes valid. 0001h zeroes DS/ES/FS/GS holding the freed selector.
+  Unowned INT 2Fh functions return with registers unchanged.
+- **Builtins.** SOUND and KEYBOARD join the builtin modules.
+
+## fx-bc-w16c round 2 amendments — 2026-11-11
+
+Lead decisions of 2026-11-11 (owner away); sources and evidence in the
+[fx-bc-w16c validation](../validation/fx-bc-w16c.md), section "Round 2".
+
+- **D02, where the paired 32-bit DLL loads.** The 32-bit DLL of a generic
+  or flat thunk loads into the Win16 host process (`win16host.exe`), as
+  Windows 9x loads flat-thunk 32-bit DLLs in the context its Win16 tasks
+  share, and runs there as native flat code. Guest selectors map the host
+  process's own linear addresses, so a converted 16:16 pointer is the
+  selector base plus offset. KERNEL32 `ThunkConnect32` reaches the Win16
+  runtime through a provider that the host registers
+  (`CiukiSetWin16ThunkProvider`); a process without a Win16 runtime fails
+  the connection. Universal Thunks registered by an ordinary Win32 process
+  need the Win16 runtime in that process or an RPC design and remain a lead
+  decision.
+- **§8 thunk connectors.** Generic thunks (KERNEL.513-518) and the 16->32
+  flat thunk connector (KERNEL.630/631/651, KERNEL32 `ThunkConnect32`,
+  `K32Thk1632Prolog/Epilog`) are implemented with the signatures and frames
+  of the validation record; none is a successful no-op and no flat address
+  supplied by an NE module is called except a target registered by the
+  paired DLL's own `ThunkConnect32` or a `GetProcAddress32W` result. The
+  32->16 direction (`LS01`, `QT_Thunk`, `FT_*`) is not yet provided:
+  `ThunkConnect32` refuses `LS01`.
+- **§5 DllEntryPoint.** KERNEL calls the exported `DllEntryPoint` of a 16-bit
+  DLL with expected Windows version 4.0 or later after LibMain
+  (DLL_PROCESS_ATTACH) and before WEP (DLL_PROCESS_DETACH).
+- **P1 SET rule** of the round-1 amendment is accepted (DPMI uncommitted
+  pages).
+
+## fx-bc-w16c round 3 amendments — 2026-11-11
+
+Lead decision of 2026-11-11 and implementation decisions; sources and
+evidence in the [fx-bc-w16c validation](../validation/fx-bc-w16c.md),
+section "Round 3".
+
+- **Universal Thunks.** `UTRegister`/`UTUnRegister` behave as on Windows NT
+  for every Win32 process: CiukiOS Win32 processes do not share the Win16
+  address space, so `UTRegister` returns FALSE with
+  ERROR_CALL_NOT_IMPLEMENTED and `UTUnRegister` does nothing. Inside
+  `win16host.exe` they are not provided either: a working connector needs a
+  native code stub per registration and a 16-bit callable 16->32 callback,
+  which the flat-thunk machinery does not give cheaply. Revisit only if a
+  real program needs them.
+- **§8 thunk connectors, 32->16.** KERNEL32 `ThunkConnect32` accepts `LS01`
+  (it writes Wine's QT_Thunk/FT_Prolog relay stubs into ThunkDataLS32 after
+  the host stores the flat target table); `QT_Thunk`, `FT_Prolog`,
+  `FT_Thunk`, `FT_Exit0..56`, `SMapLS`, `SUnMapLS`, their `_IP_EBP_8..40`
+  forms, `MapLS`, `UnMapLS`, `MapSL`, `MapSLFix` and `UnMapSLFixArray` are
+  KERNEL32 exports. The 16-bit target runs as a nested call of the task whose
+  thread holds the Win16 lock (`w16_host_call16`); other threads, and
+  processes without a Win16 runtime, are refused without a call. The
+  provider is the record `struct ciuki_win16_thunk_provider`
+  (`w32/win16_thunk.h`, layout pinned by the kernel32 thunk test), which
+  replaces round 2's single connect pointer.
+- **Nested-call stack balance.** A nested call may return with up to the
+  argument bytes it was given still on the 16-bit stack (a cdecl 32->16
+  target): the boundary carries that slack; every other nested call keeps
+  the exact balance check.
+- **Freed selectors in suspended frames.** At RUN entry a data segment
+  register (DS, ES, FS, GS) that names a freed LDT selector becomes null,
+  extending the DPMI 0001h rule to frames suspended across a nested call
+  (a Win386 DLL's WEP frees its flat selectors while the caller's GS still
+  names one). CS and SS keep the named fault `win16-stale-frame-selector`.
+- **Win386 DLLs.** A Watcom Win386 DLL (`w386dll.ext` supervisor) is an
+  ordinary NE DLL to the loader; its supervisor reads its own module file,
+  which therefore must be readable at the path GetModuleFileName returns.

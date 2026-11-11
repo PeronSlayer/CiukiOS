@@ -74,6 +74,25 @@ uint32_t w16_stubs_bind(struct w16_stub_table *t, uint16_t module_index, const s
     *farptr = w16_far(t->selector, (uint16_t)(i * W16_STUB_BYTES));
     return 0;
 }
+/* fx-bc-w16c: the Windows 3.x/9x loader binds an import it cannot resolve
+ * to the "Call to Undefined Dynalink" handler instead of refusing the load
+ * (Raymond Chen, The Old New Thing, 2006-07-17; KB Q96336). One stub per
+ * (importing binding, ordinal) with no export entry: calling it is a named
+ * fault, never a dummy address. `module_index` is the importer's binding
+ * value (0x8000|builtin or module slot + 1); ordinal 0 marks a name import. */
+uint32_t w16_stubs_bind_undefined(struct w16_stub_table *t, uint16_t module_index, uint16_t ordinal, uint32_t *farptr)
+{
+    if (!t || !farptr) return W16_ERROR_INVALID_PARAMETER;
+    for (uint32_t i = W16_STUB_FIRST_API; i < t->count; i++)
+        if (!t->entries[i].export_entry && t->entries[i].module_index == module_index && t->entries[i].ordinal == ordinal) {
+            *farptr = w16_far(t->selector, (uint16_t)(i * W16_STUB_BYTES)); return 0;
+        }
+    if (t->count == t->capacity) { uint32_t e = grow(t); if (e) return e; }
+    uint32_t i = t->count++;
+    t->entries[i].module_index = module_index; t->entries[i].ordinal = ordinal; t->entries[i].export_entry = 0;
+    *farptr = w16_far(t->selector, (uint16_t)(i * W16_STUB_BYTES));
+    return 0;
+}
 int32_t w16_stubs_lookup(const struct w16_stub_table *t, uint16_t cs, uint16_t ip)
 {
     if (!t || cs != t->selector || ip % W16_STUB_BYTES || ip / W16_STUB_BYTES >= t->count) return -1;

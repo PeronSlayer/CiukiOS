@@ -4869,6 +4869,17 @@
       "result": "s",
       "backend": "gdi32.dll",
       "symbol": "EndPage"
+    },
+    {
+      "module": "KERNEL",
+      "ordinal": 207,
+      "name": "IsDBCSLeadByte",
+      "arguments": "w",
+      "stack_bytes": 2,
+      "result": "b",
+      "backend": "kernel32.dll",
+      "symbol": "IsDBCSLeadByte",
+      "status": "fx-bc-w16c: Win386 supervisor/CRT demand"
     }
   ]
 }

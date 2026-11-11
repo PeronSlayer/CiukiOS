@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include "host.h"
 #include <w32/shell.h>
+#include <w32/win16_thunk.h>
 #include <w32/user_surface.h>
 #include <ciuki/w32_transport.h>
 #include <ciuki/w32_diagnostics.h>
@@ -102,6 +103,78 @@ static uintptr_t resolve(void *p,const char *module,const char *name) {
     (void)p;HANDLE library=GetModuleHandleA(module);if(!library)library=LoadLibraryA(module);
     return library?(uintptr_t)GetProcAddress(library,name):0;
 }
+/* fx-bc-w16c round 2, contract D02 amendment: generic/flat thunk 32-bit
+ * DLLs load into this host process and run as native flat code. */
+static uint32_t load32(void *p,const char *path,uint32_t file,uint32_t flags) {
+    (void)p;return (uint32_t)(uintptr_t)LoadLibraryExA(path,(HANDLE)(uintptr_t)file,flags);
+}
+static uint32_t free32(void *p,uint32_t module){(void)p;return FreeLibrary((HANDLE)(uintptr_t)module)?1:0;}
+static uint32_t proc32(void *p,uint32_t module,const char *name,uint32_t ordinal) {
+    (void)p;return (uint32_t)(uintptr_t)GetProcAddress((HANDLE)(uintptr_t)module,name?name:(const char *)(uintptr_t)ordinal);
+}
+/* Pushes the arguments right to left and calls the target; ESP comes back
+ * from a callee-saved register, so a stdcall target (callee pops) and a
+ * cdecl one (caller pops) both return to a balanced stack. */
+static uint32_t call32(void *p,uint32_t proc,const uint32_t *arguments,unsigned count,int cdecl_target) {
+    (void)p;(void)cdecl_target;uint32_t result=0;
+#if defined(__i386__)
+    __asm__ volatile(
+        "movl %%esp,%%esi\n\t"
+        "testl %%ecx,%%ecx\n\t"
+        "jz 2f\n"
+        "1:\n\t"
+        "pushl -4(%%edx,%%ecx,4)\n\t"
+        "decl %%ecx\n\t"
+        "jnz 1b\n"
+        "2:\n\t"
+        "cld\n\t"
+        "call *%%ebx\n\t"
+        "movl %%esi,%%esp"
+        : "=a"(result),"+c"(count),"+d"(arguments)
+        : "b"(proc)
+        : "esi","edi","memory","cc");
+#else
+    (void)proc;(void)arguments;(void)count; /* host-model builds of this file (tests) */
+#endif
+    return result;
+}
+/* Flat thunk 16->32 body call (Wine 10.0 winebuild relay.c,
+ * CallFrom16Thunk): EBX = flat 16-bit frame (EBX+22 = first argument),
+ * EBP = the slot of the return address on the 32-bit stack. The body
+ * returns EAX/EDX (DX:AX for the 16-bit caller) and CL = bytes to pop. */
+uint32_t w16_call_sl(uint32_t target,uint32_t frame,uint32_t *registers);
+#if defined(__i386__)
+__asm__(".text\n.globl _w16_call_sl\n_w16_call_sl:\n"
+    "pushl %ebp\npushl %ebx\npushl %esi\npushl %edi\n"
+    "movl 20(%esp),%eax\nmovl 24(%esp),%ebx\nmovl %esp,%esi\n"
+    "cld\nleal -4(%esp),%ebp\ncall *%eax\n"
+    "movl %esi,%esp\nmovl 28(%esp),%esi\nmovl %edx,(%esi)\nmovl %ecx,4(%esi)\n"
+    "popl %edi\npopl %esi\npopl %ebx\npopl %ebp\nret\n");
+#else
+uint32_t w16_call_sl(uint32_t target,uint32_t frame,uint32_t *registers){(void)target;(void)frame;registers[0]=registers[1]=0;return 0;}
+#endif
+static uint32_t call_sl(void *p,uint32_t target,uint32_t frame,uint32_t *edx,uint32_t *ecx) {
+    (void)p;uint32_t registers[2];uint32_t eax=w16_call_sl(target,frame,registers);
+    *edx=registers[0];*ecx=registers[1];return eax;
+}
+/* KERNEL32 ThunkConnect32, QT_Thunk/FT_Thunk and MapLS/UnMapLS/MapSL reach
+ * the Win16 runtime of this process through the provider table it
+ * registers (w32/win16_thunk.h); other Win32 processes have no Win16
+ * runtime in their address space and fail those calls. */
+static UINT W32API connect32(void *data,const char *name,const char *module16,const char *module32,HANDLE module,DWORD reason) {
+    return active?w16_host_thunk_connect32(&active->host,(uint32_t)(uintptr_t)data,(uint32_t)(uintptr_t)name,module16,module32,
+        (uint32_t)(uintptr_t)module,reason):0;
+}
+static uint32_t W32API call16(struct ciuki_win16_call *c) {
+    if(!active || !c)return 87;
+    struct w16_call16 call={c->target,c->args,c->bytes,c->map,c->eax,c->ebx,c->ecx,c->edx,c->esi,c->edi,0,c->copy_back};
+    uint32_t error=w16_host_call16(&active->host,&call);
+    c->eax=call.eax;c->ecx=call.ecx;c->edx=call.edx;c->popped=call.popped;return error;
+}
+static uint32_t W32API map_ls(uint32_t linear){return active?w16_host_map_ls(&active->host,linear):0;}
+static void W32API unmap_ls(uint32_t segptr){if(active)w16_host_unmap_ls(&active->host,segptr);}
+static uint32_t W32API map_sl(uint32_t segptr){return active?w16_host_map_sl(&active->host,segptr):0;}
+static const struct ciuki_win16_thunk_provider thunk_provider={sizeof(thunk_provider),connect32,call16,map_ls,unmap_ls,map_sl};
 static int same(const char *a,const char *b){while(*a && w16_upper(*a)==w16_upper(*b)){a++;b++;}return !*a && !*b;}
 DWORD W32API SearchPathA(const char *,const char *,const char *,DWORD,char *,char **);
 DWORD W32API GetSystemDirectoryA(char *,DWORD);
@@ -277,10 +350,13 @@ void W32API entry(void) {
     n->gate.gate=gate;
     struct w16_host_ops ops={.tid=tid,.wait=wait_word,.wake=wake_word,.pause=pause_cpu,.resolve=resolve,.probe=probe,
         .worker=worker,.queue_count=queue_count,.launch_pe=launch_pe,.fault=fault,.dos=dos,.trace=trace,.demand=demand,
-        .nudge=nudge,.ack_nudge=ack_nudge,.reap=reap};
+        .nudge=nudge,.ack_nudge=ack_nudge,.reap=reap,
+        .load32=load32,.free32=free32,.proc32=proc32,.call32=call32,.call_sl=call_sl};
     uint32_t error=w16_host_init(&n->host,&ops,n,&memory,n,&w16_ldt_real_ops,&n->gate,&w16_run_real_ops,&n->gate,open_image,n);
     if(error){fault(n,0,"win16-host-authority-or-initialization");ExitProcess(error);}
     active=n;
+    uintptr_t provider=resolve(n,"kernel32.dll","CiukiSetWin16ThunkProvider");
+    if(provider)((void (W32API *)(const struct ciuki_win16_thunk_provider *))provider)(&thunk_provider);
     uintptr_t hook=resolve(n,"user32.dll","CiukiUserSetWaitHooks");
     if(!hook || !w16ui_bind_controls(&n->host.ui))ExitProcess(127);
     ((void (W32API *)(const struct u32_wait_hooks *))hook)(&hooks);

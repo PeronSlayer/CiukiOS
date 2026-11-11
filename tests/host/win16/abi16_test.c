@@ -77,6 +77,13 @@ _Static_assert(offsetof(struct w16_export, ordinal) == 2 * sizeof(void *) &&
                offsetof(struct w16_export, constant) == 2 * sizeof(void *) + 8 &&
                offsetof(struct w16_export, implementation) == (sizeof(void *) == 4 ? 20 : 32), "w16_export");
 
+/* fx-bc-w16c: a stub entry with a null export_entry is an undefined dynalink
+ * (module_index = the importer's binding, ordinal 0 for a name import). */
+OFF(w16_stub_entry, module_index, 0);
+OFF(w16_stub_entry, ordinal, 2);
+_Static_assert(offsetof(struct w16_stub_entry, export_entry) == (sizeof(void *) == 4 ? 4 : 8), "w16_stub_entry.export_entry");
+_Static_assert(sizeof(struct w16_stub_entry) == (sizeof(void *) == 4 ? 8 : 16), "w16_stub_entry size");
+
 /* P1/P6 bounds. */
 _Static_assert(W16_LDT_CAPACITY == 1024 && W16_LDT_RESERVED == 16 && W16_SELECTOR_RUN_MAX == 256 &&
                W16_TASKS_MAX == 8 && W16_CALLBACK_DEPTH == 32 && W16_PROC_THUNKS_MAX == 512 &&

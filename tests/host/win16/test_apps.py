@@ -8,35 +8,47 @@ from tests.host.win32.user32.test_user32 import build_fixture
 from scripts.win16 import ui, fixtures
 ROOT=Path(__file__).resolve().parents[3]
 OUT=ROOT/'build/host/win16/app-production'
+def production_binary():
+    """The production host, USER/GDI and fixture transports, built once per run."""
+    global _BINARY
+    if _BINARY:return _BINARY
+    sources=[ROOT/'tests/host/win16/app16_host_test.c',ROOT/'tests/host/win16/x86run.c',ROOT/'tests/host/dosvm_guest_cpu.c',
+        ROOT/'tests/host/win16/app16_lz_test.c',ROOT/'tests/host/win16/app16_files.c',ROOT/'tests/host/win16/app16_gdi.c',
+        *[ROOT/'sdk/win32/lz32'/n for n in ('lz32.c','decode.c')],
+        *[ROOT/'sdk/win32/lz32/mspack'/n for n in ('kwajd.c','szddd.c','lzssd.c','mszipd.c')],
+        ROOT/'sdk/win32/gdi32/native_font.c',ROOT/'sdk/libfont/font.c',
+        ROOT/'sdk/win32/ntdll/critical.c',ROOT/'sdk/win32/advapi32/text.c',ROOT/'sdk/win32/kernel32/profile.c',ROOT/'sdk/win32/version/version.c',ROOT/'sdk/win32/version/install.c',
+        *sorted((ROOT/'sdk/win16/host').glob('*.c')),*sorted((ROOT/'sdk/win16/rt').glob('*.c')),
+        ROOT/'sdk/win16/ne/ne.c',*[ui.DIRECTORY/s for s in ui.SOURCES],
+        *[ui.DIRECTORY/(s+'.c') for s in ('runtime_binding','runtime_adapter','runtime_kernel','toolhelp','procedures')]]
+    sources=[s for s in sources if s.name!='main.c']
+    includes=OUT/'include/ciuki';includes.mkdir(parents=True,exist_ok=True)
+    font=includes/'font.h'
+    if not font.exists():font.symlink_to(ROOT/'sdk/sysroot-overlay/include/ciuki/font.h')
+    binary=build_fixture(OUT,extra_sources=sources,extra_includes=[ROOT/'sdk/win16/rt',OUT/'include','/usr/include/freetype2'],extra_libraries=['-lx86emu','-lfreetype'],extra_flags=['-DMSPACK_NO_DEFAULT_SYSTEM','-Wno-unused-parameter','-Wno-sign-compare','-I'+str(ROOT/'sdk/win32/lz32/mspack')])
+    _BINARY=binary
+    return binary
+_BINARY=None
+def setup_media():
+    """The SZDD-compressed versioned DLL every fixture run checks LZEXPAND against."""
+    OUT.mkdir(parents=True,exist_ok=True)
+    fixed=struct.pack('<13I',0xfeef04bd,0x10000,0x10002,0,0x10002,0,0x3f,0,0x40004,2,0,0,0)
+    version=bytearray(struct.pack('<HH',0,52)+b'VS_VERSION_INFO\0')
+    version+=b'\0'*(-len(version)%4);version+=fixed;struct.pack_into('<H',version,0,len(version))
+    image=fixtures.synthetic({'model':{'header':{'flags':0x8000,'heap':0,'stack':0},'segments':[],
+        'resident':[['CIUKIDLL',0]],'resources':[{'type':16,'name':1,'hex':version.hex()}]}})
+    (OUT/'CIUKIDLL.DLL').write_bytes(image)
+    compressed=b'SZDD\x88\xf0\x27\x33AL'+struct.pack('<I',len(image))
+    compressed+=b''.join(bytes([(1<<len(image[i:i+8]))-1])+image[i:i+8] for i in range(0,len(image),8))
+    (OUT/'CIUKIDLL.DL_').write_bytes(compressed)
+    return image
 class Apps(unittest.TestCase):
     def test_production_apps(self):
         tools=app_fixtures.watcom()
         self.assertIsNotNone(tools,'pinned Open Watcom installer required')
         apps=app_fixtures.build_all(tools)
-        OUT.mkdir(parents=True,exist_ok=True)
-        fixed=struct.pack('<13I',0xfeef04bd,0x10000,0x10002,0,0x10002,0,0x3f,0,0x40004,2,0,0,0)
-        version=bytearray(struct.pack('<HH',0,52)+b'VS_VERSION_INFO\0')
-        version+=b'\0'*(-len(version)%4);version+=fixed;struct.pack_into('<H',version,0,len(version))
-        image=fixtures.synthetic({'model':{'header':{'flags':0x8000,'heap':0,'stack':0},'segments':[],
-            'resident':[['CIUKIDLL',0]],'resources':[{'type':16,'name':1,'hex':version.hex()}]}})
-        (OUT/'CIUKIDLL.DLL').write_bytes(image)
-        compressed=b'SZDD\x88\xf0\x27\x33AL'+struct.pack('<I',len(image))
-        compressed+=b''.join(bytes([(1<<len(image[i:i+8]))-1])+image[i:i+8] for i in range(0,len(image),8))
-        (OUT/'CIUKIDLL.DL_').write_bytes(compressed)
-        sources=[ROOT/'tests/host/win16/app16_host_test.c',ROOT/'tests/host/win16/x86run.c',ROOT/'tests/host/dosvm_guest_cpu.c',
-            ROOT/'tests/host/win16/app16_lz_test.c',ROOT/'tests/host/win16/app16_files.c',ROOT/'tests/host/win16/app16_gdi.c',
-            *[ROOT/'sdk/win32/lz32'/n for n in ('lz32.c','decode.c')],
-            *[ROOT/'sdk/win32/lz32/mspack'/n for n in ('kwajd.c','szddd.c','lzssd.c','mszipd.c')],
-            ROOT/'sdk/win32/gdi32/native_font.c',ROOT/'sdk/libfont/font.c',
-            ROOT/'sdk/win32/ntdll/critical.c',ROOT/'sdk/win32/advapi32/text.c',ROOT/'sdk/win32/kernel32/profile.c',ROOT/'sdk/win32/version/version.c',ROOT/'sdk/win32/version/install.c',
-            *sorted((ROOT/'sdk/win16/host').glob('*.c')),*sorted((ROOT/'sdk/win16/rt').glob('*.c')),
-            ROOT/'sdk/win16/ne/ne.c',*[ui.DIRECTORY/s for s in ui.SOURCES],
-            *[ui.DIRECTORY/(s+'.c') for s in ('runtime_binding','runtime_adapter','runtime_kernel','toolhelp','procedures')]]
-        sources=[s for s in sources if s.name!='main.c']
-        includes=OUT/'include/ciuki';includes.mkdir(parents=True,exist_ok=True)
-        font=includes/'font.h'
-        if not font.exists():font.symlink_to(ROOT/'sdk/sysroot-overlay/include/ciuki/font.h')
-        binary=build_fixture(OUT,extra_sources=sources,extra_includes=[ROOT/'sdk/win16/rt',OUT/'include','/usr/include/freetype2'],extra_libraries=['-lx86emu','-lfreetype'],extra_flags=['-DMSPACK_NO_DEFAULT_SYSTEM','-Wno-unused-parameter','-Wno-sign-compare','-I'+str(ROOT/'sdk/win32/lz32/mspack')])
+        image=setup_media()
+        binary=production_binary()
         for name,app in apps.items():
             with self.subTest(fixture=name):
                 log=OUT/(name+'.log')
@@ -85,3 +97,176 @@ class Apps(unittest.TestCase):
                         self.assertTrue(list((disk/'C/WINDOWS/Start Menu/Programs/CiukiOS Apps').glob('*.lnk')))
                 finally:shutil.rmtree(disk)
                 print(f"{name}: exit={row['exit']} trace={trace} gdi={gdi} screen={screen:08x}")
+
+    def test_win386_apps(self):
+        """fx-bc-w16c: Watcom Win386 programs (a 32-bit REX image bound to the
+        win386.ext supervisor) run on the production host as Windows 98 runs
+        them: the supervisor's NE imports bind (SOUND/KEYBOARD modules,
+        undefined dynalinks), its DPMI flat selectors and alias cache are
+        accepted, the 32-bit code calls Windows through the supervisor glue
+        and is called back through its 16-bit window-procedure thunks."""
+        tools=app_fixtures.watcom386()
+        self.assertIsNotNone(tools,'pinned Open Watcom installer required')
+        apps=app_fixtures.build_win386(tools)
+        setup_media()
+        binary=production_binary()
+        cases={'w386demo':('/w386','C:\\APPS\\W386DEMO.EXE',43),'generic':('woof386','C:\\APPS\\GENERIC.EXE',0)}
+        for name,(command,guest,code) in cases.items():
+            with self.subTest(fixture=name):
+                log=OUT/(name+'.log')
+                with log.open('w') as f:
+                    r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=300,
+                        env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                            CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(apps[name]),
+                            CIUKI_APP16_GUEST=guest,CIUKI_APP16_COMMAND=command))
+                text=log.read_text()
+                self.assertEqual(r.returncode,0,text[-5000:])
+                self.assertIn(f'status=0 exit={code} faults=0',text)
+                self.assertNotIn('undefined dynalink',text)
+                calls=re.findall(r'^([A-Z0-9]+\.\d+) ',text,re.M)
+                # The supervisor's own start: its module file is read back as the bound image.
+                self.assertEqual(calls[:4],['KERNEL.91','KERNEL.30','USER.5','KERNEL.49'])
+                disk=Path(re.search(r'APP16_FILES (.+)',text)[1])
+                try:
+                    if name=='w386demo':
+                        self.assertEqual((disk/'C/W386.TXT').read_bytes(),b'/w386|10|C:\\WINDOWS')
+                    else:
+                        for call in ('USER.57','USER.41','USER.136','USER.135','USER.1','USER.6'):self.assertIn(call,calls)
+                        self.assertIn('APP16_MESSAGEBOX Program Information: Command string was "woof386"',text)
+                finally:shutil.rmtree(disk)
+
+    def test_win386_dll(self):
+        """fx-bc-w16c round 3: a Watcom Win386 DLL (Open Watcom 1.9's
+        samples/dll: DLL32.DLL bound to the w386dll.ext supervisor) loaded by
+        the sample's 16-bit GEN16.EXE on the production host. The
+        supervisor's LibMain reads its own module file and runs the 32-bit
+        WinMain (DefineDLLEntry), Win386LibEntry dispatches Lib1..Lib3 by the
+        index in the last argument (WORD/DWORD/far pointer conversions), the
+        supervisor's WEP runs the 32-bit WEP and frees its flat selectors,
+        and the caller continues past FreeLibrary although its suspended GS
+        named one of them."""
+        tools16,tools386=app_fixtures.watcom(),app_fixtures.watcom386()
+        self.assertIsNotNone(tools16,'pinned Open Watcom installer required')
+        self.assertIsNotNone(tools386,'pinned Open Watcom installer required')
+        files=app_fixtures.build_win386_dll(tools16,tools386)
+        setup_media()
+        binary=production_binary()
+        log=OUT/'gen16.log'
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=300,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(files['gen16']),CIUKI_APP16_COMMAND='',
+                    CIUKI_APP16_LIBDIR=str(files['gen16'].parent)))
+        text=log.read_text()
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('status=0 exit=0 faults=0',text)
+        self.assertNotIn('undefined dynalink',text)
+        boxes=[b for b in re.findall(r'^APP16_MESSAGEBOX (.+)$',text,re.M) if not b.startswith(('DLL16: DLL16 Started','DLL32: DLL32 Started'))]
+        self.assertEqual(boxes,['DLL16: Lib1: a=1, b=11110000, c=1100, d=10, e=22222222','Gen16: RC = 33333333',
+            'DLL16: Lib2: a=1, b=11110000, c=1100, d=10, e=22222222','Gen16: RC (cdecl) = 33333333',
+            'DLL32: Lib1: w1=666, w2=77777111, w3=6969','Gen16: RC1 = 77777777',
+            'DLL32: Lib2: w1=12345678, w2=8888','Gen16: RC2 = 12345679',
+            'DLL32: Lib3: string ==>A Test String<==','DLL32: Lib3: a=1, b=2, c=3','DLL32: Lib3: d1=abcddcba, d2=12344321',
+            'Gen16: RC3 = be021fdb',boxes[-1]])
+        self.assertRegex(boxes[-1],r'^Gen16: RC WEP = [0-9a-f]*0001$')  # WEP returns AX=1
+        self.assertIn('APP16_MESSAGEBOX DLL32: DLL32 Started, SS=',text)
+        disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)
+
+    def test_generic_thunks(self):
+        """fx-bc-w16c round 2: Windows 95 generic thunks (KERNEL.513-518). A
+        Win16 program finds them with GetProcAddress (by name and ordinal),
+        loads a 32-bit DLL into the host process, calls stdcall and cdecl
+        targets with Pascal/cdecl frames and pointer-conversion masks, and
+        frees it; the host model of THUNK32.DLL records what the 32-bit side
+        received (the production host calls the PE DLL natively)."""
+        tools=app_fixtures.watcom()
+        self.assertIsNotNone(tools,'pinned Open Watcom installer required')
+        exe=app_fixtures.build_app(tools,'thunk16')
+        setup_media()
+        binary=production_binary()
+        log=OUT/'thunk16.log'
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=120,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(exe),CIUKI_APP16_COMMAND=''))
+        text=log.read_text()
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('status=0 exit=255 faults=0',text)
+        calls=re.findall(r'^([A-Z0-9]+\.\d+) ',text,re.M)
+        for call in ('KERNEL.513','KERNEL.514','KERNEL.515','KERNEL.516','KERNEL.517','KERNEL.518'):self.assertIn(call,calls)
+        thunk=re.findall(r'^APP16_THUNK32 (.+)$',text,re.M)
+        self.assertEqual(thunk[:2],['load NOSUCH32.DLL 0 0','load THUNK32.DLL 0 0'])
+        self.assertIn('call 10001000 3 stdcall 1 2 3',thunk)
+        self.assertIn('call 10001002 3 cdecl 4 5 6',thunk)
+        upper=[t for t in thunk if t.startswith('call 10001001 2 stdcall ')]
+        self.assertEqual(len(upper),1);self.assertTrue(upper[0].endswith(' 4'))
+        self.assertIn('call 10001003 1 stdcall 0',thunk)
+        self.assertEqual(thunk[-1],'free 0')
+        disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)
+
+    def test_flat_thunks(self):
+        """fx-bc-w16c rounds 2 and 3: Windows 95 flat thunks, 16->32 and 32->16. A 16-bit DLL in
+        the thunk compiler's form (expected version 4.0, DllEntryPoint ->
+        ThunkConnect16, entries jumping to C16ThkSL01) is loaded by a Win16
+        program; the first thunk call loads the paired 32-bit DLL, whose
+        ThunkConnect32 registers the target table, and each call reaches the
+        32-bit body with EBX on the 16-bit frame and returns DX:AX, popping
+        the CL bytes the body reports."""
+        tools=app_fixtures.watcom()
+        self.assertIsNotNone(tools,'pinned Open Watcom installer required')
+        dll=app_fixtures.build_thunk_dll(tools)
+        exe=app_fixtures.build_app(tools,'thkapp16')
+        setup_media()
+        binary=production_binary()
+        log=OUT/'thkapp16.log'
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=120,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(exe),CIUKI_APP16_COMMAND='',
+                    CIUKI_APP16_LIBDIR=str(dll.parent)))
+        text=log.read_text()
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('status=0 exit=31 faults=0',text)
+        calls=re.findall(r'^([A-Z0-9]+\.\d+) ',text,re.M)
+        self.assertEqual(calls.count('KERNEL.651'),4)  # SL01 and LS01, attach and detach
+        self.assertEqual(calls.count('KERNEL.631'),4)
+        thunk=re.findall(r'^APP16_THUNK32 (.+)$',text,re.M)
+        # Round 3: ThkLs's 32-bit body connects LS01 and calls the five
+        # 16-bit targets back (QT, MapLS, FT structure, cdecl, registers).
+        self.assertEqual(thunk,['load THUNK32.DLL 0 0','connect 1 data=set','sl ThkAdd 5 10000 return=far',
+            'sl ThkNeg 7','sl ThkAdd 65535 1 return=far','ls connect 1 table=set mask=ff','free 0'])
+        disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)
+        # Without ThunkConnect32 each call returns the API database's error
+        # value and pops its argument bytes (the program continues, exit 1).
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=120,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(exe),CIUKI_APP16_COMMAND='',
+                    CIUKI_APP16_LIBDIR=str(dll.parent),CIUKI_APP16_NOCONNECT='1'))
+        text=log.read_text()
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('status=0 exit=1 faults=0',text)
+        self.assertEqual(re.findall(r'^APP16_THUNK32 (.+)$',text,re.M),['load THUNK32.DLL 0 0','free 0'])
+        disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)
+
+    def test_keyboard_driver_api(self):
+        """fx-bc-w16c round 2: the KEYBOARD.DRV API ordinals (ToAscii, the
+        ANSI/OEM conversions and their Buff forms, OemKeyScan, VkKeyScan,
+        GetKeyboardType, MapVirtualKey, GetKBCodePage, GetKeyNameText) called
+        by a Win16 program on the production host and USER."""
+        tools=app_fixtures.watcom()
+        self.assertIsNotNone(tools,'pinned Open Watcom installer required')
+        exe=app_fixtures.build_app(tools,'kbd16')
+        setup_media()
+        binary=production_binary()
+        log=OUT/'kbd16.log'
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=120,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(exe),CIUKI_APP16_COMMAND=''))
+        text=log.read_text()
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('status=0 exit=77 faults=0',text)
+        calls=re.findall(r'^([A-Z0-9]+\.\d+) ',text,re.M)
+        for ordinal in (4,5,6,128,129,130,131,132,133,134,135):self.assertIn(f'KEYBOARD.{ordinal}',calls)
+        disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)

@@ -255,6 +255,30 @@ class Kernel32Files(unittest.TestCase):
         self._host('kernel32-core-upper',['tests/host/win32/kernel32_core_upper.c',k32+'core.c',k32+'wide.c',k32+'text.c'],
             'PASS kernel32 core f5-20A named semaphore event mapping records',extra=('-pthread',))
 
+    def test_fx_bc_w16c_thunk_connect32(self):
+        """fx-bc-w16c round 2: ThunkConnect32 reaches the process's Win16
+        runtime through the registered provider (contract D02 amendment)."""
+        out=self._host('kernel32-thunk',['tests/host/win32/kernel32_thunk_test.c','sdk/win32/kernel32/thunk.c'],
+            'PASS kernel32 ThunkConnect32 provider, magic and no-runtime refusal')
+        self.assertIn('PASS kernel32 LS01 relay stubs MapLS MapSL UTRegister',out)
+
+    def test_fx_bc_w16c_i386_flat_thunk_entries(self):
+        """fx-bc-w16c round 3: the 32->16 register entry points (QT_Thunk,
+        FT_Prolog/FT_Thunk/FT_Exit, SMapLS/SUnMapLS and the _IP_EBP_n forms,
+        UnMapSLFixArray) run as i386 code (Linux -m32, Wine 10.0 semantics),
+        and the LS01 relay stubs point at them."""
+        out=ROOT/'build/host/win32/f5-20a';out.mkdir(parents=True,exist_ok=True)
+        program=out/'kernel32-thunk-i386'
+        subprocess.run(['nice','-n','19','clang','-m32','-no-pie','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+            '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+            '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+            str(ROOT/'tests/host/win32/kernel32_thunk_test.c'),str(ROOT/'sdk/win32/kernel32/thunk.c'),'-o',str(program)],check=True)
+        result=subprocess.run([program],capture_output=True,text=True,timeout=60,
+            env=dict(os.environ,ASAN_OPTIONS='detect_stack_use_after_return=0'))
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS kernel32 i386 QT_Thunk FT_Prolog FT_Thunk FT_Exit SMapLS SUnMapLS IP_EBP UnMapSLFixArray',result.stdout)
+        self.assertIn('PASS kernel32 LS01 relay stubs MapLS MapSL UTRegister',result.stdout)
+
     def test_fx_cdclose_thread_exit_outside_loader_lock(self):
         """fx-cdclose: USER/OpenGL thread state is released by ExitThread before
         DLL_THREAD_DETACH, never under the loader lock (CD Player Close deadlock)."""

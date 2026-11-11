@@ -108,7 +108,9 @@ static void test_mock_ldt(void)
     EQ(w16_ldt_mock_ops.set(&w.mock, 0x07, lo, hi), 0);
     EQ(w16_ldt_mock_ops.set(&w.mock, 0x07, lo, hi | (1u << 22)), 0); /* D/B = 1 */
     w16_desc_build(base, 0x1001, W16_DESC_DATA_RW, true, &lo, &hi);
-    EQ(w16_ldt_mock_ops.set(&w.mock, 0x07, lo, hi), 87);             /* one byte past the committed page */
+    EQ(w16_ldt_mock_ops.set(&w.mock, 0x07, lo, hi), 0);              /* fx-bc-w16c: only the base page must be mapped */
+    w16_desc_build(base + 0x1000, 0x10, W16_DESC_DATA_RW, true, &lo, &hi);
+    EQ(w16_ldt_mock_ops.set(&w.mock, 0x07, lo, hi), 87);             /* base page past the committed page */
     w16_desc_build(0x8000, 0x10, W16_DESC_DATA_RW, true, &lo, &hi);
     EQ(w16_ldt_mock_ops.set(&w.mock, 0x07, lo, hi), 87);             /* below CIUKI_W32_LOW */
     w16_desc_build(0, 1, W16_DESC_DATA_RW, false, &lo, &hi);
@@ -157,7 +159,7 @@ static void test_selectors(bool real)
     /* Window and mapping: nothing left allocated after a refusal. */
     uint32_t used = m->used, ldt_used = w.mock.allocated_count;
     EQ(w16_sel_alloc(m, 0x8000, 16, false, true, 0, &s), 87);
-    EQ(w16_sel_alloc(m, base + 0x4ff000, 0x2000, false, true, 0, &s), 87);
+    EQ(w16_sel_alloc(m, base + 0x500000, 0x2000, false, true, 0, &s), 87); /* fx-bc-w16c: base page uncommitted */
     EQ(m->used, used); EQ(w.mock.allocated_count, ldt_used);
     /* Aliases: AllocDStoCSAlias, AllocCStoDSAlias, invalidated with the block. */
     EQ(w16_sel_alloc(m, base, 0x100, false, true, 0, &s), 0);
@@ -195,8 +197,9 @@ static void test_selectors(bool real)
         uint32_t v; uint16_t r;
         EQ(w16_sel_set_limit(m, s, 0xfff), 0); EQ(w16_sel_get_limit(m, s, &v), 0); EQ(v, 0xfff);
         EQ(w16_sel_set_base(m, s, base + 0x10), 0); EQ(w16_sel_get_base(m, s, &v), 0); EQ(v, base + 0x10);
-        EQ(w16_sel_set_limit(m, s, 0x500000), 87);       /* past the committed pages */
-        EQ(w16_sel_get_limit(m, s, &v), 0); EQ(v, 0xfff); /* unchanged */
+        EQ(w16_sel_set_base(m, s, base + 0x600000), 87); /* fx-bc-w16c: base page not committed */
+        EQ(w16_sel_get_base(m, s, &v), 0); EQ(v, base + 0x10); /* unchanged */
+        EQ(w16_sel_get_limit(m, s, &v), 0); EQ(v, 0xfff);
         EQ(w16_sel_access_rights(m, s, 0, 0, &r), 0);
         EQ(r, 0x00f3);                                   /* P, DPL 3, S, type 3; G/B/L/AVL 0 */
         EQ(w16_sel_access_rights(m, s, 1, 0x40f3, 0), 0); /* D/B = 1: f5-19e */
