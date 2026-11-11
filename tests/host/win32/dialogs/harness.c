@@ -910,6 +910,10 @@ static void harness_run(void) {
     test_edit();
   else if (!strcmp(mode, "lists"))
     test_lists();
+  else if (!strcmp(mode, "edit-notify"))
+    test_programmatic_edit_notifications();
+  else if (!strcmp(mode, "combo-info"))
+    test_combo_box_info();
   else if (!strcmp(mode, "menus"))
     test_menus();
   else if (!strcmp(mode, "msgbox"))

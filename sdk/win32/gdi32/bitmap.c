@@ -142,9 +142,12 @@ extern void *W32API MapViewOfFile(void *, DWORD, DWORD, DWORD, DWORD);
 HBITMAP W32API CreateDIBSection(HDC h, const BITMAPINFO *info, unsigned usage,
                                 void **out, void *section, DWORD offset) {
   GDI_GUARD;
-  if (!out)
-    return 0;
-  *out = 0;
+  /* ppvBits may be NULL: Windows (including Win98/ME for a 40-byte header)
+   * and Wine 10.0 win32u/dib.c NtGdiCreateDIBSection ("if (bits) *bits")
+   * create the section anyway; Wine COMCTL32 ImageList_CreateImage relies
+   * on it (Wine 10.0 dlls/gdi32/tests/bitmap.c test_bitmapinfoheadersize). */
+  if (out)
+    *out = 0;
   struct w32_dib dib;
   if ((h && !gdi_dc(h)) || (offset & 3) || (!section && offset) ||
       !gdi_info(h, info, usage, 0, &dib))
@@ -177,7 +180,8 @@ HBITMAP W32API CreateDIBSection(HDC h, const BITMAPINFO *info, unsigned usage,
     DeleteObject(handle);
     return 0;
   }
-  *out = b->dib.bits;
+  if (out)
+    *out = b->dib.bits;
   return handle;
 }
 HBITMAP W32API CreateBitmap(int width, int height, unsigned planes,
@@ -350,21 +354,39 @@ int W32API GetDIBits(HDC h, HBITMAP bitmap, unsigned start, unsigned lines,
                                              4 * src->height,
                                          0,
                                          0,
-                                         src->color_count,
+                                         0,
                                          0};
     if (!bits)
       return (int)src->height;
   }
   if (info->bmiHeader.biBitCount <= 8) {
-    unsigned count = info->bmiHeader.biClrUsed
-                         ? info->bmiHeader.biClrUsed
-                         : 1u << info->bmiHeader.biBitCount;
-    if (count > 256)
-      return 0;
-    DWORD system[256];
-    gdi_system_palette(system);
+    /* Wine 10.0 win32u/dib.c NtGdiGetDIBitsInternal: a DIB section of the
+     * requested depth gives its own colour table; any other source (a DDB,
+     * or a different depth) gives the default table of the requested depth
+     * (black/white, the 16 VGA colours, the 8-bit halftone table) and
+     * biClrUsed = 1 << depth. The query above reports biClrUsed 0, as Wine's
+     * fill_query_info and Windows do. */
+    unsigned depth = info->bmiHeader.biBitCount;
+    unsigned count = 1u << depth;
+    DWORD table[256];
+    if (o->u.bitmap.dib_section && src->bpp == depth && src->color_count) {
+      count = src->color_count < count ? src->color_count : count;
+      w32_copy(table, src->colors, count * sizeof(DWORD));
+    } else if (depth == 8) {
+      gdi_halftone_colors(table);
+    } else if (depth == 4) {
+      static const DWORD vga[16] = {0x000000, 0x800000, 0x008000, 0x808000,
+                                    0x000080, 0x800080, 0x008080, 0x808080,
+                                    0xc0c0c0, 0xff0000, 0x00ff00, 0xffff00,
+                                    0x0000ff, 0xff00ff, 0x00ffff, 0xffffff};
+      w32_copy(table, vga, sizeof(vga));
+    } else {
+      table[0] = 0;
+      table[1] = 0xffffff;
+    }
+    info->bmiHeader.biClrUsed = count;
     for (unsigned i = 0; i < count; i++) {
-      DWORD c = i < src->color_count ? src->colors[i] : system[i];
+      DWORD c = table[i];
       if (usage == DIB_RGB_COLORS)
         ((RGBQUAD *)((uint8_t *)info + info->bmiHeader.biSize))[i] =
             (RGBQUAD){(uint8_t)c, (uint8_t)(c >> 8), (uint8_t)(c >> 16), 0};

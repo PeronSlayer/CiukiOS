@@ -36,12 +36,21 @@ static int installer_bytes(const char *path,uint8_t *bytes,unsigned cap,unsigned
 }
 static bool installer_text(const uint8_t *bytes,unsigned count,const char *text)
 {return strlen(text)==count && !memcmp(bytes,text,count);}
+/* A CiukiOS shortcut: CIUKLNK3, or CIUKLNK4 with the 32-byte link-tracking
+ * identity that IShellLink::Save writes since fx-bc-w32b (sdk/win32/shell
+ * link.c and link_search.h: index, size, write time, serial, kind 1-3). The
+ * identity depends on the run; the counted strings follow it. */
 static bool installer_link(const uint8_t *bytes,unsigned n)
 {
-    if(n<40 || memcmp(bytes,"CIUKLNK3",8) || bytes[8]!=1 || bytes[9] || bytes[10] || bytes[11] ||
+    bool tracked=n>=8 && !memcmp(bytes,"CIUKLNK4",8);
+    unsigned at=tracked?72:40;
+    if(n<at || (!tracked && memcmp(bytes,"CIUKLNK3",8)) || bytes[8]!=1 || bytes[9] || bytes[10] || bytes[11] ||
        bytes[12] || bytes[13] || bytes[14] || bytes[15] || bytes[36] || bytes[37] || bytes[38] || bytes[39])return false;
+    if(tracked){
+        uint32_t kind=(uint32_t)bytes[68]|(uint32_t)bytes[69]<<8|(uint32_t)bytes[70]<<16|(uint32_t)bytes[71]<<24;
+        if(kind<1 || kind>3)return false;
+    }
     const char *fields[]={"Ciuki Installer Fixture",INSTALLER_DIR "\\payload.txt","",INSTALLER_DIR,INSTALLER_DIR "\\child.exe"};
-    unsigned at=40;
     for(unsigned i=0;i<5;i++){
         unsigned p=16+i*4;uint32_t len=(uint32_t)bytes[p]|(uint32_t)bytes[p+1]<<8|(uint32_t)bytes[p+2]<<16|(uint32_t)bytes[p+3]<<24;
         if(len>n-at || !installer_text(bytes+at,len,fields[i]))return false;at+=len;

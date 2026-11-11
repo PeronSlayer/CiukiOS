@@ -120,6 +120,7 @@ int W32API SetWindowRgn(HWND h, HANDLE region, BOOL redraw) {
 }
 int W32API GetWindowRgn(HWND h, HANDLE out) {
   U32_GUARD;
+  u32_gdi_ensure(); /* fx-bc-w32q: app GDI handles before any DC */
   struct u32_window *w = u32_window(h);
   if (!w || !w->rgn || !out || !u32_gdi || !u32_gdi->region_rects ||
       !u32_gdi->region_set)

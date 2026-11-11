@@ -3,6 +3,7 @@
  * modal loop and the dialog item helpers.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "unicode.h"
+#include "../../../apps/libdeskui/dibparse.h"
 extern HANDLE W32API FindResourceA(HANDLE, const void *, const void *);
 extern HANDLE W32API LoadResource(HANDLE, HANDLE);
 extern DWORD W32API SizeofResource(HANDLE, HANDLE);
@@ -124,30 +125,24 @@ int W32API LoadStringW(HINSTANCE instance, UINT id, WCHAR *out, int cap) {
 }
 
 /* ---- bitmaps: RT_BITMAP resources and .BMP files (packed DIBs) ----------- */
+/* A packed DIB with any Windows header (BITMAPCOREHEADER, BITMAPINFOHEADER,
+ * BITMAPV2/V3INFOHEADER, BITMAPV4HEADER, BITMAPV5HEADER). The shared parser
+ * places a BI_BITFIELDS colour mask inside a V2-V5 header, not after it
+ * (Microsoft "BITMAPV4HEADER", "BITMAPV5HEADER"; Wine 10.0 COMCTL32's
+ * toolbar/image-list bitmaps are 32-bit BITMAPV4HEADER BI_BITFIELDS DIBs
+ * that LoadImage(LR_CREATEDIBSECTION) and LoadBitmap must accept). */
 static HANDLE dib_to_bitmap(const uint8_t *dib, DWORD size) {
-  if (!dib || size < 40 || w32_u32(dib) < 40 || w32_u32(dib) > size)
-    return (HANDLE)(uintptr_t)u32_fail(13);
-  DWORD header = w32_u32(dib), compression = w32_u32(dib + 16),
-        used = w32_u32(dib + 32);
-  LONG width = (LONG)w32_u32(dib + 4), height = (LONG)w32_u32(dib + 8);
-  UINT bpp = w32_u16(dib + 14);
-  if (width <= 0 || width > 4096 || !height || height > 4096 ||
-      height < -4096 || (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 16 &&
-                         bpp != 24 && bpp != 32) ||
-      (compression != 0 && compression != 3))
-    return (HANDLE)(uintptr_t)u32_fail(13);
-  DWORD colors = bpp <= 8 ? (used && used <= (1u << bpp) ? used : 1u << bpp) : 0;
-  DWORD table = compression == 3 ? 12 : colors * 4;
-  DWORD rows = (DWORD)(height < 0 ? -height : height),
-        pitch = (((DWORD)width * bpp + 31) / 32) * 4;
-  if ((uint64_t)header + table + (uint64_t)pitch * rows > size)
+  struct dib_layout d;
+  if (!dib || !dib_layout_read(dib, size, 0, &d) ||
+      (d.compression != 0 && d.compression != 3) || d.width > 4096 ||
+      d.height > 4096 || d.offset > size || d.size > size - d.offset)
     return (HANDLE)(uintptr_t)u32_fail(13);
   const struct u32_graphics *g = u32_graphics();
   if (!g || !g->dib_bitmap || !g->memory_dc)
     return (HANDLE)(uintptr_t)u32_fail(120);
   DWORD dc = g->memory_dc(0);
   /* A display-compatible bitmap, as LoadBitmap returns. */
-  DWORD bitmap = g->dib_bitmap(dc, dib, 4, dib + header + table, dib, 0);
+  DWORD bitmap = g->dib_bitmap(dc, dib, 4, dib + d.offset, dib, 0);
   g->delete_dc(dc);
   return (HANDLE)(uintptr_t)bitmap;
 }

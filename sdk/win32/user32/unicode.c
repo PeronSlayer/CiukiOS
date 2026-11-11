@@ -497,6 +497,10 @@ int W32API GetClassNameW(HWND h, WCHAR *out, int n) {
     return 0;
   return (int)u32_to_wide(out, (UINT)n, name, k);
 }
+UINT W32API RealGetWindowClassW(HWND h, WCHAR *out, UINT n) {
+  U32_GUARD;
+  return (UINT)GetClassNameW(h, out, (int)n);
+}
 uintptr_t W32API GetClassLongW(HWND h, int index) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);

@@ -20,7 +20,8 @@ SOURCE = wu.ROOT / 'tests/win32/fixtures/ui_contract.c'
 CASES = ('common-controls', 'common-dialogs', 'rich-edit-wizard')
 IMPORTS = {
     'comctl32': ('InitCommonControlsEx', 'ImageList_Create', 'ImageList_SetImageCount',
-                'ImageList_GetImageCount', 'ImageList_Destroy', 'CreatePropertySheetPageA',
+                'ImageList_GetImageCount', 'ImageList_Destroy', 'ImageList_ReplaceIcon',
+                'ImageList_GetImageInfo', 'CreatePropertySheetPageA',
                 'PropertySheetA'),
     'comdlg32': ('PrintDlgA', 'PrintDlgW', 'PageSetupDlgA', 'ChooseFontA', 'ChooseColorA',
                 'FindTextA', 'ReplaceTextA', 'CommDlgExtendedError'),
@@ -30,7 +31,8 @@ IMPORTS = {
                'GetScrollInfo', 'SetParent', 'PostMessageA', 'IsWindowEnabled',
                'RegisterWindowMessageA', 'GetParent', 'SetWindowLongA', 'GetWindowLongA',
                'IsDlgButtonChecked', 'GetDlgItem', 'SendDlgItemMessageA', 'PeekMessageA',
-               'IsDialogMessageA', 'TranslateMessage', 'DispatchMessageA'),
+               'IsDialogMessageA', 'TranslateMessage', 'DispatchMessageA', 'CreateIcon',
+               'DestroyIcon'),
     'kernel32': ('GetLastError', 'GetModuleHandleA', 'WriteFile', 'GetStdHandle',
                  'GlobalLock', 'GlobalUnlock', 'GlobalSize', 'GlobalFree',
                  'LoadLibraryA', 'FreeLibrary', 'ExitProcess'),

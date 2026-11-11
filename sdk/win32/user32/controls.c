@@ -47,6 +47,9 @@ struct control {
   int selection, anchor, caret, top, extent, horizontal;
   HWND list, edit, combo;
   BOOL dropped, extended_ui;
+  /* COMBOBOX: the combo itself is changing its edit's text (Wine combo.c
+   * CBF_NOEDITNOTIFY); CBN_EDITCHANGE/CBN_EDITUPDATE report user actions. */
+  BOOL quiet_edit;
   int drop_height, drop_width, field_height;
 };
 static struct control *control(HWND h) {
@@ -936,6 +939,12 @@ static void edit_context_menu(HWND h, LPARAM lp) {
   SendMessageA(h, messages[command - 1], 0, command == 6 ? -1 : 0);
 }
 
+/* The edit portion of a combo box: a child of a COMBOBOX control. */
+static BOOL edit_in_combo(HWND h) {
+  struct u32_window *w = u32_window(h);
+  struct control *parent = w && w->parent ? control(w->parent) : 0;
+  return parent && parent->kind == COMBOBOX;
+}
 static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
                             BOOL *handled) {
   struct u32_window *w = u32_window(h);
@@ -964,8 +973,16 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     c->first_line = c->xoffset = 0;
     c->modified = 0;
     edit_refresh(h);
-    notify(h, EN_UPDATE);
-    notify(h, EN_CHANGE);
+    /* EN_CHANGE "is not sent when the ES_MULTILINE style is used and the
+     * text is sent through WM_SETTEXT" (Microsoft EN_CHANGE remarks); Wine
+     * 10.0 edit.c EDIT_WM_SetText also omits EN_UPDATE/EN_CHANGE for the
+     * edit portion of a combo box. Otherwise a parent reacting to
+     * CBN_EDITCHANGE with CB_SETCURSEL (Wine COMDLG32 ChooseFont) recurses
+     * without bound through the combo's own text synchronisation. */
+    if (!multiline(w) && !edit_in_combo(h)) {
+      notify(h, EN_UPDATE);
+      notify(h, EN_CHANGE);
+    }
     return 1;
   }
   case WM_GETTEXT: {
@@ -1392,6 +1409,16 @@ static int list_rows(HWND h, struct control *c) {
   GetClientRect(h, &r);
   int n = c->item_height ? r.bottom / (int)c->item_height : 1;
   return n > 0 ? n : 1;
+}
+/* GetListBoxInfo (Windows 98 USER, Microsoft "GetListBoxInfo"; Wine 10.0
+ * dlls/user32/listbox.c LB_GETLISTBOXINFO): the number of items per column,
+ * i.e. the rows the list box shows. */
+DWORD W32API GetListBoxInfo(HWND h) {
+  U32_GUARD;
+  struct control *c = control(h);
+  if (!c || (c->kind != LISTBOX && c->kind != COMBOLIST))
+    return 0;
+  return (DWORD)list_rows(h, c);
 }
 static void list_scrollbar(HWND h, struct control *c) {
   struct u32_window *w = u32_window(h);
@@ -2263,6 +2290,43 @@ static RECT combo_button(HWND h) {
   r.left = r.right - GetSystemMetrics(2);
   return r;
 }
+/* GetComboBoxInfo (Windows 98 USER, WINVER 0x0500 winuser.h; Microsoft
+ * "GetComboBoxInfo", "COMBOBOXINFO"; Wine 10.0 dlls/user32/combo.c
+ * COMBO_GetComboBoxInfo): the item (selection field) and button rectangles
+ * in client coordinates, the button state (STATE_SYSTEM_INVISIBLE for
+ * CBS_SIMPLE, STATE_SYSTEM_PRESSED while dropped) and the three windows.
+ * The drop-down list window exists while the list is shown. Wine COMCTL32
+ * ComboBoxEx and accessibility clients use it to find the parts. */
+typedef struct {
+  DWORD cbSize;
+  RECT rcItem, rcButton;
+  DWORD stateButton;
+  HWND hwndCombo, hwndItem, hwndList;
+} u32_comboboxinfo;
+BOOL W32API GetComboBoxInfo(HWND h, u32_comboboxinfo *info) {
+  U32_GUARD;
+  struct u32_window *w = u32_window(h);
+  struct control *c = control(h);
+  if (!w || !c || c->kind != COMBOBOX)
+    return u32_fail(1400);
+  if (!info || info->cbSize != sizeof(*info))
+    return u32_fail(87);
+  RECT item = combo_field(h), button = {0, 0, 0, 0};
+  InflateRect(&item, -3, -3);
+  if (combo_type(w) != CBS_SIMPLE) {
+    button = combo_button(h);
+    item.right = button.left - 1;
+  }
+  info->rcItem = item;
+  info->rcButton = button;
+  info->stateButton = combo_type(w) == CBS_SIMPLE ? 0x8000u /* INVISIBLE */
+                      : c->dropped                ? 0x0008u /* PRESSED */
+                                                  : 0;
+  info->hwndCombo = h;
+  info->hwndItem = c->edit;
+  info->hwndList = c->list;
+  return 1;
+}
 static void combo_sync_edit(HWND h) {
   struct control *c = control(h);
   if (!c || !c->edit)
@@ -2271,8 +2335,12 @@ static void combo_sync_edit(HWND h) {
                              c->items[c->selection].text
                          ? c->items[c->selection].text
                          : "";
+  BOOL quiet = c->quiet_edit;
+  c->quiet_edit = 1;
   SendMessageA(c->edit, WM_SETTEXT, 0, (LPARAM)text);
-  if ((c = control(h)) && c->edit)
+  if ((c = control(h)))
+    c->quiet_edit = quiet;
+  if (c && c->edit)
     SendMessageA(c->edit, EM_SETSEL, 0, -1);
 }
 static void combo_close(HWND h, BOOL accept);
@@ -2528,8 +2596,14 @@ static LRESULT combo_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   case CB_DIR:
     return dir_fill(h, CB_ADDSTRING, (UINT)wp, (const char *)lp);
   case WM_SETTEXT:
-    if (c->edit)
-      return SendMessageA(c->edit, WM_SETTEXT, wp, lp);
+    if (c->edit) {
+      BOOL quiet = c->quiet_edit;
+      c->quiet_edit = 1;
+      LRESULT r = SendMessageA(c->edit, WM_SETTEXT, wp, lp);
+      if ((c = control(h)))
+        c->quiet_edit = quiet;
+      return r;
+    }
     {
       int i = list_find(c, -1, (const char *)lp, 1);
       if (i < 0)
@@ -2689,9 +2763,9 @@ static LRESULT combo_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   case WM_COMMAND:
     if ((HWND)lp == c->edit && c->edit) {
       UINT code = (UINT)(wp >> 16);
-      if (code == EN_CHANGE)
+      if (code == EN_CHANGE && !c->quiet_edit)
         notify(h, CBN_EDITCHANGE);
-      else if (code == EN_UPDATE)
+      else if (code == EN_UPDATE && !c->quiet_edit)
         notify(h, 6);
       else if (code == EN_SETFOCUS)
         notify(h, CBN_SETFOCUS);

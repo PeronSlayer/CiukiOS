@@ -727,6 +727,187 @@ static BOOL notified(UINT id, UINT code) {
       return 1;
   return 0;
 }
+/* fx-bc-w32q: CBN_EDITCHANGE/CBN_EDITUPDATE and EN_CHANGE report user
+ * actions. Programmatic text (WM_SETTEXT on a multiline edit or on a
+ * combo's edit, the combo's own CB_SETCURSEL synchronisation) notifies
+ * nothing: Microsoft EN_CHANGE/CBN_EDITCHANGE remarks; Wine 10.0
+ * edit.c EDIT_WM_SetText, combo.c CBUpdateEdit/CBF_NOEDITNOTIFY. The
+ * parent reacts as Wine COMDLG32's ChooseFont does (CFn_WMCommand): an
+ * exact match typed in the edit selects the list entry with CB_SETCURSEL.
+ * Before the fix this reentered CBN_EDITCHANGE without bound (an 8 MiB
+ * stack overflow in the Font dialog); the guard bounds the old failure. */
+static UINT combo_edit_changes, combo_edit_updates, combo_edit_depth,
+    combo_edit_max_depth;
+static LRESULT W32API combo_edit_parent(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_COMMAND && (wp & 0xffff) == 41 && (wp >> 16) == 6)
+    combo_edit_updates++;
+  if (m == WM_COMMAND && (wp & 0xffff) == 41 && (wp >> 16) == CBN_EDITCHANGE) {
+    combo_edit_changes++;
+    if (++combo_edit_depth > combo_edit_max_depth)
+      combo_edit_max_depth = combo_edit_depth;
+    if (combo_edit_depth < 8) {
+      char typed[64], item[64];
+      GetWindowTextA((HWND)lp, typed, sizeof(typed));
+      LRESULT at = SendMessageA((HWND)lp, CB_FINDSTRING, (WPARAM)-1, (LPARAM)typed);
+      if (at != CB_ERR) {
+        SendMessageA((HWND)lp, CB_GETLBTEXT, (WPARAM)at, (LPARAM)item);
+        if (!strcmp(item, typed)) {
+          SendMessageA((HWND)lp, CB_SETCURSEL, (WPARAM)at, 0);
+          SendMessageA((HWND)lp, CB_SETEDITSEL, 0, -1);
+        }
+      }
+    }
+    combo_edit_depth--;
+    return 0;
+  }
+  if (m == WM_COMMAND && (wp & 0xffff) == 42 && (wp >> 16) == EN_CHANGE)
+    edit_changes++;
+  return DefWindowProcA(h, m, wp, lp);
+}
+static void test_programmatic_edit_notifications(void) {
+  WNDCLASSA c = {.lpfnWndProc = combo_edit_parent,
+                 .hbrBackground = (HBRUSH)(uintptr_t)(COLOR_BTNFACE + 1),
+                 .lpszClassName = "Combo Edit Parent"};
+  CHECK(RegisterClassA(&c));
+  HWND parent = CreateWindowExA(0, "Combo Edit Parent", "Font", WS_CAPTION | WS_VISIBLE,
+                                20, 40, 400, 300, 0, 0, FIXTURE, 0);
+  CHECK(parent);
+  for (int pass = 0; pass < 2; pass++) {
+    DWORD style = pass ? CBS_SIMPLE : CBS_DROPDOWN;
+    HWND combo = CreateWindowExA(0, "COMBOBOX", "", WS_CHILD | WS_VISIBLE | style,
+                                 8, 8, 160, 120, parent, (HANDLE)41, FIXTURE, 0);
+    CHECK(combo && GetDlgItem(combo, 1001));
+    SendMessageA(combo, CB_ADDSTRING, 0, (LPARAM)"Arial");
+    SendMessageA(combo, CB_ADDSTRING, 0, (LPARAM)"Courier");
+    combo_edit_changes = combo_edit_updates = combo_edit_max_depth = 0;
+    CHECK(SendMessageA(combo, CB_SETCURSEL, 1, 0) == 1);
+    CHECK(SendMessageA(combo, CB_SELECTSTRING, (WPARAM)-1, (LPARAM)"Ari") == 0);
+    CHECK(SetWindowTextA(combo, "Courier"));
+    CHECK(SetWindowTextA(GetDlgItem(combo, 1001), "Arial"));
+    SendMessageA(combo, CB_RESETCONTENT, 0, 0);
+    CHECK(combo_edit_changes == 0 && combo_edit_updates == 0);
+    SendMessageA(combo, CB_ADDSTRING, 0, (LPARAM)"Arial");
+    SendMessageA(combo, CB_ADDSTRING, 0, (LPARAM)"Courier");
+    SetWindowTextA(combo, "");
+    /* Typing is a user action: one notification per character, including
+     * the final one whose exact match makes the parent select the item. */
+    HWND edit = GetDlgItem(combo, 1001);
+    SetFocus(edit);
+    type(edit, "Arial");
+    char text[64];
+    GetWindowTextA(combo, text, sizeof(text));
+    CHECK(combo_edit_changes == 5 && combo_edit_updates == 5);
+    CHECK(combo_edit_max_depth == 1);
+    CHECK(SendMessageA(combo, CB_GETCURSEL, 0, 0) == 0 && !strcmp(text, "Arial"));
+    DestroyWindow(combo);
+  }
+  /* WM_SETTEXT: single-line edits notify; multiline edits do not. */
+  HWND single = CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                8, 140, 160, 21, parent, (HANDLE)42, FIXTURE, 0);
+  edit_changes = 0;
+  CHECK(SetWindowTextA(single, "one line") && edit_changes == 1);
+  DestroyWindow(single);
+  HWND multi = CreateWindowExA(0, "EDIT", "", WS_CHILD | WS_VISIBLE | ES_MULTILINE,
+                               8, 170, 160, 60, parent, (HANDLE)42, FIXTURE, 0);
+  edit_changes = 0;
+  CHECK(SetWindowTextA(multi, "first\r\nsecond") && edit_changes == 0);
+  SetFocus(multi);
+  type(multi, "x");
+  CHECK(edit_changes == 1);
+  DestroyWindow(multi);
+  DestroyWindow(parent);
+}
+/* fx-bc-w32q: GetComboBoxInfo (Windows 98 USER; Wine 10.0 user32
+ * combo.c COMBO_GetComboBoxInfo), which Wine COMCTL32 ComboBoxEx uses to
+ * reach its combo box parts. */
+typedef struct {
+  DWORD cbSize;
+  RECT rcItem, rcButton;
+  DWORD stateButton;
+  HWND hwndCombo, hwndItem, hwndList;
+} test_comboboxinfo;
+BOOL W32API GetComboBoxInfo(HWND, test_comboboxinfo *);
+DWORD W32API GetListBoxInfo(HWND);
+UINT W32API RealGetWindowClassA(HWND, char *, UINT);
+HANDLE W32API SetWindowsHookA(int, HOOKPROC);
+BOOL W32API UnhookWindowsHook(int, HOOKPROC);
+int W32API DdeCmpStringHandles(uintptr_t, uintptr_t);
+/* DdeInitializeA, DdeCreateStringHandleA and DdeUninitialize are declared
+ * by the production USER replay this harness includes (user32_test.c). */
+static void *W32API cmp_dde_callback(UINT a, UINT b, void *c, uintptr_t d, uintptr_t e,
+                                     void *f, uintptr_t g, uintptr_t h) {
+  (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h;
+  return 0;
+}
+static unsigned old_hook_creates;
+static LRESULT W32API old_cbt_hook(int code, WPARAM wp, LPARAM lp) {
+  (void)wp; (void)lp;
+  if (code == 3 /* HCBT_CREATEWND */)
+    old_hook_creates++;
+  return 0;
+}
+static void test_combo_box_info(void) {
+  WNDCLASSA c = {.lpfnWndProc = DefWindowProcA,
+                 .hbrBackground = (HBRUSH)(uintptr_t)(COLOR_BTNFACE + 1),
+                 .lpszClassName = "Combo Info Parent"};
+  CHECK(RegisterClassA(&c));
+  HWND parent = CreateWindowExA(0, "Combo Info Parent", "Info", WS_CAPTION | WS_VISIBLE,
+                                20, 40, 400, 300, 0, 0, FIXTURE, 0);
+  HWND drop = CreateWindowExA(0, "COMBOBOX", "", WS_CHILD | WS_VISIBLE | CBS_DROPDOWN,
+                              8, 8, 160, 120, parent, (HANDLE)51, FIXTURE, 0);
+  HWND simple = CreateWindowExA(0, "COMBOBOX", "", WS_CHILD | WS_VISIBLE | CBS_SIMPLE,
+                                180, 8, 160, 120, parent, (HANDLE)52, FIXTURE, 0);
+  HWND list = CreateWindowExA(0, "COMBOBOX", "", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST,
+                              8, 150, 160, 120, parent, (HANDLE)53, FIXTURE, 0);
+  CHECK(parent && drop && simple && list);
+  SendMessageA(drop, CB_ADDSTRING, 0, (LPARAM)"one");
+  test_comboboxinfo info = {.cbSize = sizeof(info)};
+  CHECK(GetComboBoxInfo(drop, &info));
+  RECT client;
+  GetClientRect(drop, &client);
+  CHECK(info.hwndCombo == drop && info.hwndItem == GetDlgItem(drop, 1001));
+  CHECK(info.rcButton.right <= client.right && info.rcButton.left > info.rcItem.left &&
+        info.rcItem.right <= info.rcButton.left && info.stateButton == 0 && !info.hwndList);
+  SendMessageA(drop, CB_SHOWDROPDOWN, 1, 0);
+  CHECK(GetComboBoxInfo(drop, &info) && info.hwndList && info.stateButton == 0x0008u);
+  SendMessageA(drop, CB_SHOWDROPDOWN, 0, 0);
+  CHECK(GetComboBoxInfo(simple, &info) && info.stateButton == 0x8000u &&
+        info.hwndItem && IsRectEmpty(&info.rcButton));
+  CHECK(GetComboBoxInfo(list, &info) && !info.hwndItem && info.hwndCombo == list);
+  info.cbSize = 0;
+  SetLastError(0);
+  CHECK(!GetComboBoxInfo(list, &info) && GetLastError() == 87);
+  info.cbSize = sizeof(info);
+  CHECK(!GetComboBoxInfo(parent, &info));
+  /* The other Windows 98 USER exports the upstream conformance programs
+   * import: GetListBoxInfo, RealGetWindowClassA, the Windows 3.x hook calls
+   * and DdeCmpStringHandles. */
+  HWND box = CreateWindowExA(0, "LISTBOX", "", WS_CHILD | WS_VISIBLE, 180, 150, 120, 100,
+                             parent, (HANDLE)54, FIXTURE, 0);
+  CHECK(box);
+  int item = (int)SendMessageA(box, LB_GETITEMHEIGHT, 0, 0);
+  RECT inside;
+  GetClientRect(box, &inside);
+  CHECK(item > 0 && GetListBoxInfo(box) == (DWORD)(inside.bottom / item) && !GetListBoxInfo(parent));
+  char name[32];
+  CHECK(RealGetWindowClassA(drop, name, sizeof(name)) == 8 && !strcmp(name, "ComboBox"));
+  HANDLE hook = SetWindowsHookA(5 /* WH_CBT */, old_cbt_hook);
+  CHECK(hook != NULL);
+  HWND hooked = CreateWindowExA(0, "BUTTON", "hooked", WS_CHILD, 0, 0, 10, 10, parent, 0, FIXTURE, 0);
+  CHECK(hooked && old_hook_creates == 1);
+  CHECK(UnhookWindowsHook(5, old_cbt_hook) && !UnhookWindowsHook(5, old_cbt_hook));
+  DestroyWindow(hooked);
+  hooked = CreateWindowExA(0, "BUTTON", "unhooked", WS_CHILD, 0, 0, 10, 10, parent, 0, FIXTURE, 0);
+  CHECK(hooked && old_hook_creates == 1);
+  DWORD dde = 0;
+  CHECK(DdeInitializeA(&dde, cmp_dde_callback, 0x10 /* APPCMD_CLIENTONLY */, 0) == 0);
+  uintptr_t alpha = DdeCreateStringHandleA(dde, "Alpha", 0), beta = DdeCreateStringHandleA(dde, "beta", 0);
+  CHECK(alpha && beta && DdeCmpStringHandles(alpha, beta) == -1 &&
+        DdeCmpStringHandles(beta, alpha) == 1 && DdeCmpStringHandles(alpha, alpha) == 0 &&
+        DdeCmpStringHandles(0, alpha) == -1 && DdeCmpStringHandles(alpha, 0) == 1);
+  CHECK(DdeUninitialize(dde));
+  DestroyWindow(parent);
+}
 static void test_lists(void) {
   WNDCLASSA c = {.lpfnWndProc = list_parent,
                  .hbrBackground = (HBRUSH)(uintptr_t)(COLOR_BTNFACE + 1),

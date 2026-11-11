@@ -214,11 +214,15 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
     width = 640;
   if (height == (int)0x80000000)
     height = 480;
-  if (width < 0 || height < 0 || width > 2048 || height > 2048 || x < -8192 ||
-      x > 8192 || y < -8192 || y > 8192) {
-    u32_fail(87);
-    return 0;
-  }
+  /* Windows clamps instead of failing: a negative width or height becomes 0
+   * (Wine 10.0 win32u/window.c create_window and calc_winpos; Wine COMCTL32
+   * builds the four fields of a zero-size IP address control with negative
+   * widths). USER's bounded surfaces keep their 2048-pixel size and
+   * +-8192 position limits as clamps rather than as failures. */
+  width = width < 0 ? 0 : width > 2048 ? 2048 : width;
+  height = height < 0 ? 0 : height > 2048 ? 2048 : height;
+  x = x < -8192 ? -8192 : x > 8192 ? 8192 : x;
+  y = y < -8192 ? -8192 : y > 8192 ? 8192 : y;
   struct u32_window *w = 0;
   for (UINT i = 0; i < U32_WINDOWS; i++)
     if (!u32_windows[i].handle) {
@@ -313,7 +317,12 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
     return 0;
   }
   if (cs.x != x || cs.y != y || cs.cx != width || cs.cy != height) {
-    if (cs.cx < 0 || cs.cy < 0 || cs.cx > 2048 || cs.cy > 2048)
+    /* A hook's negative size becomes 0 as Windows does; a size above the
+     * 2048-pixel surface bound still ends the creation after the hook saw
+     * the window (WM_NCDESTROY only, the MFC case of fx-hlrun). */
+    cs.cx = cs.cx < 0 ? 0 : cs.cx;
+    cs.cy = cs.cy < 0 ? 0 : cs.cy;
+    if (cs.cx > 2048 || cs.cy > 2048)
       goto fail_hooked;
     w->rect = (RECT){cs.x, cs.y, cs.x + cs.cx, cs.y + cs.cy};
     if (!u32_sync_window(w))
@@ -1122,14 +1131,20 @@ BOOL W32API SetWindowPos(HWND h, HWND after, int x, int y, int cx, int cy,
   struct u32_window *w = u32_window(h);
   if (!w)
     return u32_fail(1400);
-  if (!(flags & SWP_NOMOVE) && (x < -8192 || x > 8192 || y < -8192 || y > 8192))
-    return u32_fail(87);
+  /* Clamped as Windows does (Wine 10.0 win32u/window.c calc_winpos):
+   * minimized Windows 98 programs park windows at -32000. */
+  if (!(flags & SWP_NOMOVE)) {
+    x = x < -8192 ? -8192 : x > 8192 ? 8192 : x;
+    y = y < -8192 ? -8192 : y > 8192 ? 8192 : y;
+  }
   struct u32_window *sibling = U32_ORDER_SENTINEL(after) ? 0 : u32_window(after);
   if (!(flags & SWP_NOZORDER) && !U32_ORDER_SENTINEL(after) &&
       (!sibling || sibling->parent != w->parent || sibling == w))
     return u32_fail(1400);
-  if (!(flags & SWP_NOSIZE) && (cx < 0 || cy < 0 || cx > 2048 || cy > 2048))
-    return u32_fail(87);
+  if (!(flags & SWP_NOSIZE)) {
+    cx = cx < 0 ? 0 : cx > 2048 ? 2048 : cx;
+    cy = cy < 0 ? 0 : cy > 2048 ? 2048 : cy;
+  }
   if (w->parent == U32_MESSAGE)   /* fx-hiddencreate: a message-only window is never shown */
     flags &= ~SWP_SHOWWINDOW;
   WINDOWPOS pos = {h, after, x, y, cx, cy, flags & ~(SWP_NOCLIENTSIZE | SWP_NOCLIENTMOVE)};
@@ -1805,6 +1820,13 @@ int W32API GetClassNameA(HWND h, char *out, int n) {
   }
   out[at] = 0;
   return at;
+}
+/* RealGetWindowClass (Windows 98 USER, Microsoft "RealGetWindowClassA";
+ * Wine 10.0 dlls/user32/class.c): the class name; USER's controls are their
+ * own base classes, so it equals GetClassName. */
+UINT W32API RealGetWindowClassA(HWND h, char *out, UINT n) {
+  U32_GUARD;
+  return (UINT)GetClassNameA(h, out, (int)n);
 }
 DWORD W32API GetWindowThreadProcessId(HWND h, DWORD *pid) {
   U32_GUARD;
