@@ -4051,7 +4051,8 @@ int main(int argc, char **argv)
     }
 #endif
     int display = 3, input = 4, test = 0, gate = 0, cycles = 1, demo_count = 0, fullscreen_test = 0;
-    int channels[DESK_CLIENTS], channel_count = 0;
+    static int channels[DESK_CLIENTS]; /* main runs once; keeps its frame under 4 KiB with 48 slots */
+    int channel_count = 0;
     const char *demos[DESK_CLIENTS], *victim = NULL, *launch = NULL;
     for (int a = 1; a < argc; a++) if (!strcmp(argv[a],"--test=crash-isolation")) test = 1;
     for (int a = 1; a < argc; a++) if (!strcmp(argv[a],"--test=vm-fullscreen")) fullscreen_test = 1;
