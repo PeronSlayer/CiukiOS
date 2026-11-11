@@ -1,547 +1,132 @@
-CiukiOS Wine 10.0: in-process-rpc-only
+CiukiOS Wine 10.0: local-rpc-transport
 Pinned base: b073859675060c9211fcbccfd90e4e87520dc2c2
-Modified by CiukiOS, 2026-10-19. LGPL-2.1-or-later.
+Modified by CiukiOS, 2026-10-19 and 2026-11-11 (fx-bc-oleoop). LGPL-2.1-or-later.
 
 --- a/dlls/rpcrt4/rpc_transport.c
 +++ b/dlls/rpcrt4/rpc_transport.c
-@@ -57,3207 +57,15 @@
- 
- static RpcConnection *rpcrt4_spawn_connection(RpcConnection *old_connection);
- 
--/**** ncacn_np support ****/
--
--typedef struct _RpcConnection_np
--{
--    RpcConnection common;
--    HANDLE pipe;
--    HANDLE listen_event;
--    char *listen_pipe;
+@@ -65,7 +65,9 @@
+     HANDLE pipe;
+     HANDLE listen_event;
+     char *listen_pipe;
 -    IO_STATUS_BLOCK io_status;
--    HANDLE event_cache;
--    BOOL read_closed;
--} RpcConnection_np;
--
--static RpcConnection *rpcrt4_conn_np_alloc(void)
--{
--  RpcConnection_np *npc = calloc(1, sizeof(RpcConnection_np));
--  return &npc->common;
--}
--
--static HANDLE get_np_event(RpcConnection_np *connection)
--{
--    HANDLE event = InterlockedExchangePointer(&connection->event_cache, NULL);
--    return event ? event : CreateEventW(NULL, TRUE, FALSE, NULL);
--}
--
--static void release_np_event(RpcConnection_np *connection, HANDLE event)
--{
--    event = InterlockedExchangePointer(&connection->event_cache, event);
--    if (event)
--        CloseHandle(event);
--}
--
--static RPC_STATUS rpcrt4_conn_create_pipe(RpcConnection *conn)
--{
--    RpcConnection_np *connection = (RpcConnection_np *) conn;
--
--    TRACE("listening on %s\n", connection->listen_pipe);
--
--    connection->pipe = CreateNamedPipeA(connection->listen_pipe, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
--                                        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE,
--                                        PIPE_UNLIMITED_INSTANCES,
--                                        RPC_MAX_PACKET_SIZE, RPC_MAX_PACKET_SIZE, 5000, NULL);
--    if (connection->pipe == INVALID_HANDLE_VALUE)
--    {
--        WARN("CreateNamedPipe failed with error %ld\n", GetLastError());
--        if (GetLastError() == ERROR_FILE_EXISTS)
--            return RPC_S_DUPLICATE_ENDPOINT;
--        else
--            return RPC_S_CANT_CREATE_ENDPOINT;
--    }
--
--    return RPC_S_OK;
--}
--
--static RPC_STATUS rpcrt4_conn_open_pipe(RpcConnection *Connection, LPCSTR pname, BOOL wait)
--{
--  RpcConnection_np *npc = (RpcConnection_np *) Connection;
--  HANDLE pipe;
--  DWORD err, dwMode;
--
--  TRACE("connecting to %s\n", pname);
--
--  while (TRUE) {
--    DWORD dwFlags = 0;
--    if (Connection->QOS)
--    {
--        dwFlags = SECURITY_SQOS_PRESENT;
--        switch (Connection->QOS->qos->ImpersonationType)
--        {
--            case RPC_C_IMP_LEVEL_DEFAULT:
--                /* FIXME: what to do here? */
--                break;
--            case RPC_C_IMP_LEVEL_ANONYMOUS:
--                dwFlags |= SECURITY_ANONYMOUS;
--                break;
--            case RPC_C_IMP_LEVEL_IDENTIFY:
--                dwFlags |= SECURITY_IDENTIFICATION;
--                break;
--            case RPC_C_IMP_LEVEL_IMPERSONATE:
--                dwFlags |= SECURITY_IMPERSONATION;
--                break;
--            case RPC_C_IMP_LEVEL_DELEGATE:
--                dwFlags |= SECURITY_DELEGATION;
--                break;
--        }
--        if (Connection->QOS->qos->IdentityTracking == RPC_C_QOS_IDENTITY_DYNAMIC)
--            dwFlags |= SECURITY_CONTEXT_TRACKING;
--    }
--    pipe = CreateFileA(pname, GENERIC_READ|GENERIC_WRITE, 0, NULL,
--                       OPEN_EXISTING, dwFlags | FILE_FLAG_OVERLAPPED, 0);
--    if (pipe != INVALID_HANDLE_VALUE) break;
--    err = GetLastError();
--    if (err == ERROR_PIPE_BUSY) {
--      if (WaitNamedPipeA(pname, NMPWAIT_USE_DEFAULT_WAIT)) {
--        TRACE("retrying busy server\n");
--        continue;
--      }
--      TRACE("connection failed, error=%lx\n", err);
--      return RPC_S_SERVER_TOO_BUSY;
--    }
--    if (!wait || !WaitNamedPipeA(pname, NMPWAIT_WAIT_FOREVER)) {
--      err = GetLastError();
--      WARN("connection failed, error=%lx\n", err);
--      return RPC_S_SERVER_UNAVAILABLE;
--    }
--  }
--
--  /* success */
--  /* pipe is connected; change to message-read mode. */
--  dwMode = PIPE_READMODE_MESSAGE;
--  SetNamedPipeHandleState(pipe, &dwMode, NULL, NULL);
--  npc->pipe = pipe;
--
--  return RPC_S_OK;
--}
--
--static char *ncalrpc_pipe_name(const char *endpoint)
--{
--  static const char prefix[] = "\\\\.\\pipe\\lrpc\\";
--  char *pipe_name;
--
--  /* protseq=ncalrpc: supposed to use NT LPC ports,
--   * but we'll implement it with named pipes for now */
--  pipe_name = I_RpcAllocate(sizeof(prefix) + strlen(endpoint));
--  strcat(strcpy(pipe_name, prefix), endpoint);
--  return pipe_name;
--}
--
--static RPC_STATUS rpcrt4_ncalrpc_open(RpcConnection* Connection)
--{
--  RpcConnection_np *npc = (RpcConnection_np *) Connection;
--  RPC_STATUS r;
--  LPSTR pname;
--
--  /* already connected? */
--  if (npc->pipe)
--    return RPC_S_OK;
--
--  pname = ncalrpc_pipe_name(Connection->Endpoint);
--  r = rpcrt4_conn_open_pipe(Connection, pname, TRUE);
--  I_RpcFree(pname);
--
--  return r;
--}
--
--static RPC_STATUS rpcrt4_protseq_ncalrpc_open_endpoint(RpcServerProtseq* protseq, const char *endpoint)
--{
--  RPC_STATUS r;
--  RpcConnection *Connection;
--  char generated_endpoint[22];
--
--  if (!endpoint)
--  {
--    static LONG lrpc_nameless_id;
--    DWORD process_id = GetCurrentProcessId();
--    ULONG id = InterlockedIncrement(&lrpc_nameless_id);
--    snprintf(generated_endpoint, sizeof(generated_endpoint),
--             "LRPC%08lx.%08lx", process_id, id);
--    endpoint = generated_endpoint;
--  }
--
--  r = RPCRT4_CreateConnection(&Connection, TRUE, protseq->Protseq, NULL,
--                              endpoint, NULL, NULL, NULL, NULL);
--  if (r != RPC_S_OK)
--      return r;
--
--  ((RpcConnection_np*)Connection)->listen_pipe = ncalrpc_pipe_name(Connection->Endpoint);
--  r = rpcrt4_conn_create_pipe(Connection);
--
--  EnterCriticalSection(&protseq->cs);
--  list_add_head(&protseq->listeners, &Connection->protseq_entry);
--  Connection->protseq = protseq;
--  LeaveCriticalSection(&protseq->cs);
--
--  return r;
--}
--
--static char *ncacn_pipe_name(const char *endpoint)
--{
--  static const char prefix[] = "\\\\.";
--  char *pipe_name;
--
--  /* protseq=ncacn_np: named pipes */
--  pipe_name = I_RpcAllocate(sizeof(prefix) + strlen(endpoint));
--  strcat(strcpy(pipe_name, prefix), endpoint);
--  return pipe_name;
--}
--
--static RPC_STATUS rpcrt4_ncacn_np_open(RpcConnection* Connection)
--{
--  RpcConnection_np *npc = (RpcConnection_np *) Connection;
--  RPC_STATUS r;
--  LPSTR pname;
--
--  /* already connected? */
--  if (npc->pipe)
--    return RPC_S_OK;
--
--  pname = ncacn_pipe_name(Connection->Endpoint);
--  r = rpcrt4_conn_open_pipe(Connection, pname, FALSE);
--  I_RpcFree(pname);
--
--  return r;
--}
--
--static RPC_STATUS rpcrt4_protseq_ncacn_np_open_endpoint(RpcServerProtseq *protseq, const char *endpoint)
--{
--  RPC_STATUS r;
--  RpcConnection *Connection;
--  char generated_endpoint[26];
--
--  if (!endpoint)
--  {
--    static LONG np_nameless_id;
--    DWORD process_id = GetCurrentProcessId();
--    ULONG id = InterlockedExchangeAdd(&np_nameless_id, 1 );
--    snprintf(generated_endpoint, sizeof(generated_endpoint),
--             "\\\\pipe\\\\%08lx.%03lx", process_id, id);
--    endpoint = generated_endpoint;
--  }
--
--  r = RPCRT4_CreateConnection(&Connection, TRUE, protseq->Protseq, NULL,
--                              endpoint, NULL, NULL, NULL, NULL);
--  if (r != RPC_S_OK)
--    return r;
--
--  ((RpcConnection_np*)Connection)->listen_pipe = ncacn_pipe_name(Connection->Endpoint);
--  r = rpcrt4_conn_create_pipe(Connection);
--
--  EnterCriticalSection(&protseq->cs);
--  list_add_head(&protseq->listeners, &Connection->protseq_entry);
--  Connection->protseq = protseq;
--  LeaveCriticalSection(&protseq->cs);
--
--  return r;
--}
--
--static void rpcrt4_conn_np_handoff(RpcConnection_np *old_npc, RpcConnection_np *new_npc)
--{    
--    /* because of the way named pipes work, we'll transfer the connected pipe
--     * to the child, then reopen the server binding to continue listening */
--
--    new_npc->pipe = old_npc->pipe;
--    old_npc->pipe = 0;
--    assert(!old_npc->listen_event);
--}
--
--static RPC_STATUS rpcrt4_ncacn_np_handoff(RpcConnection *old_conn, RpcConnection *new_conn)
--{
--  DWORD len = MAX_COMPUTERNAME_LENGTH + 1;
--  RPC_STATUS status;
--
--  rpcrt4_conn_np_handoff((RpcConnection_np *)old_conn, (RpcConnection_np *)new_conn);
--  status = rpcrt4_conn_create_pipe(old_conn);
--
--  /* Store the local computer name as the NetworkAddr for ncacn_np as long as
--   * we don't support named pipes over the network. */
--  new_conn->NetworkAddr = malloc(len);
--  if (!GetComputerNameA(new_conn->NetworkAddr, &len))
--  {
--    ERR("Failed to retrieve the computer name, error %lu\n", GetLastError());
--    return RPC_S_OUT_OF_RESOURCES;
--  }
--
--  return status;
--}
--
--static RPC_STATUS is_pipe_listening(const char *pipe_name)
--{
--  return WaitNamedPipeA(pipe_name, 1) ? RPC_S_OK : RPC_S_NOT_LISTENING;
--}
--
--static RPC_STATUS rpcrt4_ncacn_np_is_server_listening(const char *endpoint)
--{
--  char *pipe_name;
--  RPC_STATUS status;
--
--  pipe_name = ncacn_pipe_name(endpoint);
--  status = is_pipe_listening(pipe_name);
--  I_RpcFree(pipe_name);
--  return status;
--}
--
--static RPC_STATUS rpcrt4_ncalrpc_np_is_server_listening(const char *endpoint)
--{
--  char *pipe_name;
--  RPC_STATUS status;
--
--  pipe_name = ncalrpc_pipe_name(endpoint);
--  status = is_pipe_listening(pipe_name);
--  I_RpcFree(pipe_name);
--  return status;
--}
--
--static RPC_STATUS rpcrt4_ncalrpc_handoff(RpcConnection *old_conn, RpcConnection *new_conn)
--{
--  DWORD len = MAX_COMPUTERNAME_LENGTH + 1;
--  RPC_STATUS status;
--
--  TRACE("%s\n", old_conn->Endpoint);
--
--  rpcrt4_conn_np_handoff((RpcConnection_np *)old_conn, (RpcConnection_np *)new_conn);
--  status = rpcrt4_conn_create_pipe(old_conn);
--
--  /* Store the local computer name as the NetworkAddr for ncalrpc. */
--  new_conn->NetworkAddr = malloc(len);
--  if (!GetComputerNameA(new_conn->NetworkAddr, &len))
--  {
--    ERR("Failed to retrieve the computer name, error %lu\n", GetLastError());
--    return RPC_S_OUT_OF_RESOURCES;
--  }
--
--  return status;
--}
--
--static int rpcrt4_conn_np_read(RpcConnection *conn, void *buffer, unsigned int count)
--{
--    RpcConnection_np *connection = (RpcConnection_np *) conn;
--    HANDLE event;
++    /* CiukiOS: the Win32 OVERLAPPED stands for the IO_STATUS_BLOCK of the
++     * NT calls (Internal is the status, InternalHigh the byte count). */
++    OVERLAPPED io_status;
+     HANDLE event_cache;
+     BOOL read_closed;
+ } RpcConnection_np;
+@@ -376,53 +378,66 @@
+ {
+     RpcConnection_np *connection = (RpcConnection_np *) conn;
+     HANDLE event;
 -    NTSTATUS status;
--
--    event = get_np_event(connection);
--    if (!event)
--        return -1;
--
--    if (connection->read_closed)
++    DWORD bytes = 0, error = 0;
++    BOOL ok;
+ 
+     event = get_np_event(connection);
+     if (!event)
+         return -1;
+ 
++    /* CiukiOS: ReadFile with an OVERLAPPED on the overlapped pipe handle
++     * replaces NtReadFile; ERROR_MORE_DATA is STATUS_BUFFER_OVERFLOW. */
++    memset(&connection->io_status, 0, sizeof(connection->io_status));
++    connection->io_status.hEvent = event;
+     if (connection->read_closed)
 -        status = STATUS_CANCELLED;
--    else
++    {
++        ok = FALSE;
++        error = ERROR_OPERATION_ABORTED;
++    }
+     else
 -        status = NtReadFile(connection->pipe, event, NULL, NULL, &connection->io_status, buffer, count, NULL, NULL);
 -    if (status == STATUS_PENDING)
--    {
--        /* check read_closed again before waiting to avoid a race */
--        if (connection->read_closed)
++    {
++        ok = ReadFile(connection->pipe, buffer, count, NULL, &connection->io_status);
++        if (!ok) error = GetLastError();
++    }
++    if (!ok && error == ERROR_IO_PENDING)
+     {
+         /* check read_closed again before waiting to avoid a race */
+         if (connection->read_closed)
 -        {
 -            IO_STATUS_BLOCK io_status;
 -            NtCancelIoFileEx(connection->pipe, &connection->io_status, &io_status);
 -        }
 -        WaitForSingleObject(event, INFINITE);
 -        status = connection->io_status.Status;
--    }
--    release_np_event(connection, event);
++            CancelIoEx(connection->pipe, &connection->io_status);
++        ok = GetOverlappedResult(connection->pipe, &connection->io_status, &bytes, TRUE);
++        error = ok ? 0 : GetLastError();
+     }
++    else
++        bytes = connection->io_status.InternalHigh;
+     release_np_event(connection, event);
 -    return status && status != STATUS_BUFFER_OVERFLOW ? -1 : connection->io_status.Information;
--}
--
--static int rpcrt4_conn_np_write(RpcConnection *conn, const void *buffer, unsigned int count)
--{
--    RpcConnection_np *connection = (RpcConnection_np *) conn;
++    return !ok && error != ERROR_MORE_DATA ? -1 : bytes;
+ }
+ 
+ static int rpcrt4_conn_np_write(RpcConnection *conn, const void *buffer, unsigned int count)
+ {
+     RpcConnection_np *connection = (RpcConnection_np *) conn;
 -    IO_STATUS_BLOCK io_status;
--    HANDLE event;
++    OVERLAPPED io_status;
+     HANDLE event;
 -    NTSTATUS status;
--
--    event = get_np_event(connection);
--    if (!event)
--        return -1;
--
++    DWORD written = 0;
++    BOOL ok;
+ 
+     event = get_np_event(connection);
+     if (!event)
+         return -1;
+ 
 -    status = NtWriteFile(connection->pipe, event, NULL, NULL, &io_status, buffer, count, NULL, NULL);
 -    if (status == STATUS_PENDING)
 -    {
 -        WaitForSingleObject(event, INFINITE);
 -        status = io_status.Status;
 -    }
--    release_np_event(connection, event);
++    /* CiukiOS: WriteFile with an OVERLAPPED replaces NtWriteFile. */
++    memset(&io_status, 0, sizeof(io_status));
++    io_status.hEvent = event;
++    ok = WriteFile(connection->pipe, buffer, count, NULL, &io_status);
++    if (ok)
++        written = io_status.InternalHigh;
++    else if (GetLastError() == ERROR_IO_PENDING)
++        ok = GetOverlappedResult(connection->pipe, &io_status, &written, TRUE);
+     release_np_event(connection, event);
 -    if (status)
--        return -1;
--
++    if (!ok)
+         return -1;
+ 
 -    assert(io_status.Information == count);
--    return count;
--}
--
--static int rpcrt4_conn_np_close(RpcConnection *conn)
--{
--    RpcConnection_np *connection = (RpcConnection_np *) conn;
--    if (connection->pipe)
--    {
--        FlushFileBuffers(connection->pipe);
--        CloseHandle(connection->pipe);
--        connection->pipe = 0;
--    }
--    if (connection->listen_event)
--    {
--        CloseHandle(connection->listen_event);
--        connection->listen_event = 0;
--    }
--    if (connection->event_cache)
--    {
--        CloseHandle(connection->event_cache);
--        connection->event_cache = 0;
--    }
--    return 0;
--}
--
--static void rpcrt4_conn_np_close_read(RpcConnection *conn)
--{
--    RpcConnection_np *connection = (RpcConnection_np*)conn;
++    assert(written == count);
+     return count;
+ }
+ 
+@@ -451,10 +466,9 @@
+ static void rpcrt4_conn_np_close_read(RpcConnection *conn)
+ {
+     RpcConnection_np *connection = (RpcConnection_np*)conn;
 -    IO_STATUS_BLOCK io_status;
--
--    connection->read_closed = TRUE;
+ 
+     connection->read_closed = TRUE;
 -    NtCancelIoFileEx(connection->pipe, &connection->io_status, &io_status);
--}
--
--static void rpcrt4_conn_np_cancel_call(RpcConnection *conn)
--{
--    RpcConnection_np *connection = (RpcConnection_np *)conn;
--    CancelIoEx(connection->pipe, NULL);
--}
--
--static int rpcrt4_conn_np_wait_for_incoming_data(RpcConnection *conn)
--{
--    return rpcrt4_conn_np_read(conn, NULL, 0);
--}
--
--static size_t rpcrt4_ncacn_np_get_top_of_tower(unsigned char *tower_data,
--                                               const char *networkaddr,
--                                               const char *endpoint)
--{
--    twr_empty_floor_t *smb_floor;
--    twr_empty_floor_t *nb_floor;
--    size_t size;
--    size_t networkaddr_size;
--    size_t endpoint_size;
--
--    TRACE("(%p, %s, %s)\n", tower_data, networkaddr, endpoint);
--
--    networkaddr_size = networkaddr ? strlen(networkaddr) + 1 : 1;
--    endpoint_size = endpoint ? strlen(endpoint) + 1 : 1;
--    size = sizeof(*smb_floor) + endpoint_size + sizeof(*nb_floor) + networkaddr_size;
--
--    if (!tower_data)
--        return size;
--
--    smb_floor = (twr_empty_floor_t *)tower_data;
--
--    tower_data += sizeof(*smb_floor);
--
--    smb_floor->count_lhs = sizeof(smb_floor->protid);
--    smb_floor->protid = EPM_PROTOCOL_SMB;
--    smb_floor->count_rhs = endpoint_size;
--
--    if (endpoint)
--        memcpy(tower_data, endpoint, endpoint_size);
--    else
--        tower_data[0] = 0;
--    tower_data += endpoint_size;
--
--    nb_floor = (twr_empty_floor_t *)tower_data;
--
--    tower_data += sizeof(*nb_floor);
--
--    nb_floor->count_lhs = sizeof(nb_floor->protid);
--    nb_floor->protid = EPM_PROTOCOL_NETBIOS;
--    nb_floor->count_rhs = networkaddr_size;
--
--    if (networkaddr)
--        memcpy(tower_data, networkaddr, networkaddr_size);
--    else
--        tower_data[0] = 0;
--
--    return size;
--}
--
--static RPC_STATUS rpcrt4_ncacn_np_parse_top_of_tower(const unsigned char *tower_data,
--                                                     size_t tower_size,
--                                                     char **networkaddr,
--                                                     char **endpoint)
--{
--    const twr_empty_floor_t *smb_floor = (const twr_empty_floor_t *)tower_data;
--    const twr_empty_floor_t *nb_floor;
--
--    TRACE("(%p, %d, %p, %p)\n", tower_data, (int)tower_size, networkaddr, endpoint);
--
--    if (tower_size < sizeof(*smb_floor))
--        return EPT_S_NOT_REGISTERED;
--
--    tower_data += sizeof(*smb_floor);
--    tower_size -= sizeof(*smb_floor);
--
--    if ((smb_floor->count_lhs != sizeof(smb_floor->protid)) ||
--        (smb_floor->protid != EPM_PROTOCOL_SMB) ||
--        (smb_floor->count_rhs > tower_size) ||
--        (tower_data[smb_floor->count_rhs - 1] != '\0'))
--        return EPT_S_NOT_REGISTERED;
--
--    if (endpoint)
--    {
--        *endpoint = I_RpcAllocate(smb_floor->count_rhs);
--        if (!*endpoint)
--            return RPC_S_OUT_OF_RESOURCES;
--        memcpy(*endpoint, tower_data, smb_floor->count_rhs);
--    }
--    tower_data += smb_floor->count_rhs;
--    tower_size -= smb_floor->count_rhs;
--
--    if (tower_size < sizeof(*nb_floor))
--        return EPT_S_NOT_REGISTERED;
--
--    nb_floor = (const twr_empty_floor_t *)tower_data;
--
--    tower_data += sizeof(*nb_floor);
--    tower_size -= sizeof(*nb_floor);
--
--    if ((nb_floor->count_lhs != sizeof(nb_floor->protid)) ||
--        (nb_floor->protid != EPM_PROTOCOL_NETBIOS) ||
--        (nb_floor->count_rhs > tower_size) ||
--        (tower_data[nb_floor->count_rhs - 1] != '\0'))
--        return EPT_S_NOT_REGISTERED;
--
--    if (networkaddr)
--    {
--        *networkaddr = I_RpcAllocate(nb_floor->count_rhs);
--        if (!*networkaddr)
--        {
--            if (endpoint)
--            {
--                I_RpcFree(*endpoint);
--                *endpoint = NULL;
--            }
--            return RPC_S_OUT_OF_RESOURCES;
--        }
--        memcpy(*networkaddr, tower_data, nb_floor->count_rhs);
--    }
--
--    return RPC_S_OK;
--}
--
--static RPC_STATUS rpcrt4_conn_np_impersonate_client(RpcConnection *conn)
--{
++    CancelIoEx(connection->pipe, &connection->io_status);
+ }
+ 
+ static void rpcrt4_conn_np_cancel_call(RpcConnection *conn)
+@@ -583,43 +597,25 @@
+ 
+ static RPC_STATUS rpcrt4_conn_np_impersonate_client(RpcConnection *conn)
+ {
 -    RpcConnection_np *npc = (RpcConnection_np *)conn;
 -    BOOL ret;
 -
--    TRACE("(%p)\n", conn);
--
--    if (conn->AuthInfo && SecIsValidHandle(&conn->ctx))
--        return RPCRT4_default_impersonate_client(conn);
--
+     TRACE("(%p)\n", conn);
+ 
+     if (conn->AuthInfo && SecIsValidHandle(&conn->ctx))
+         return RPCRT4_default_impersonate_client(conn);
+ 
 -    ret = ImpersonateNamedPipeClient(npc->pipe);
 -    if (!ret)
 -    {
@@ -553,296 +138,83 @@ Modified by CiukiOS, 2026-10-19. LGPL-2.1-or-later.
 -            return RPC_S_NO_CONTEXT_AVAILABLE;
 -        }
 -    }
--    return RPC_S_OK;
--}
--
--static RPC_STATUS rpcrt4_conn_np_revert_to_self(RpcConnection *conn)
--{
++    /* CiukiOS: the Windows 98 model has no impersonation tokens; the server
++     * thread keeps its identity, the outcome upstream gives when
++     * ImpersonateNamedPipeClient fails with another error. */
+     return RPC_S_OK;
+ }
+ 
+ static RPC_STATUS rpcrt4_conn_np_revert_to_self(RpcConnection *conn)
+ {
 -    BOOL ret;
 -
--    TRACE("(%p)\n", conn);
--
--    if (conn->AuthInfo && SecIsValidHandle(&conn->ctx))
--        return RPCRT4_default_revert_to_self(conn);
--
+     TRACE("(%p)\n", conn);
+ 
+     if (conn->AuthInfo && SecIsValidHandle(&conn->ctx))
+         return RPCRT4_default_revert_to_self(conn);
+ 
 -    ret = RevertToSelf();
 -    if (!ret)
 -    {
 -        WARN("RevertToSelf failed with error %lu\n", GetLastError());
 -        return RPC_S_NO_CONTEXT_AVAILABLE;
 -    }
--    return RPC_S_OK;
--}
--
--typedef struct _RpcServerProtseq_np
--{
--    RpcServerProtseq common;
--    HANDLE mgr_event;
--} RpcServerProtseq_np;
--
--static RpcServerProtseq *rpcrt4_protseq_np_alloc(void)
--{
--    RpcServerProtseq_np *ps = calloc(1, sizeof(*ps));
--    if (ps)
--        ps->mgr_event = CreateEventW(NULL, FALSE, FALSE, NULL);
--    return &ps->common;
--}
--
--static void rpcrt4_protseq_np_signal_state_changed(RpcServerProtseq *protseq)
--{
--    RpcServerProtseq_np *npps = CONTAINING_RECORD(protseq, RpcServerProtseq_np, common);
--    SetEvent(npps->mgr_event);
--}
--
--static void *rpcrt4_protseq_np_get_wait_array(RpcServerProtseq *protseq, void *prev_array, unsigned int *count)
--{
--    HANDLE *objs = prev_array;
--    RpcConnection_np *conn;
--    RpcServerProtseq_np *npps = CONTAINING_RECORD(protseq, RpcServerProtseq_np, common);
--    
--    EnterCriticalSection(&protseq->cs);
--    
--    /* open and count connections */
--    *count = 1;
--    LIST_FOR_EACH_ENTRY(conn, &protseq->listeners, RpcConnection_np, common.protseq_entry)
--    {
--        if (!conn->pipe && rpcrt4_conn_create_pipe(&conn->common) != RPC_S_OK)
--            continue;
--        if (!conn->listen_event)
--        {
--            NTSTATUS status;
--            HANDLE event;
--
--            event = get_np_event(conn);
--            if (!event)
--                continue;
--
++    /* CiukiOS: nothing was impersonated (see above). */
+     return RPC_S_OK;
+ }
+ 
+@@ -666,18 +662,31 @@
+             if (!event)
+                 continue;
+ 
 -            status = NtFsControlFile(conn->pipe, event, NULL, NULL, &conn->io_status, FSCTL_PIPE_LISTEN, NULL, 0, NULL, 0);
--            switch (status)
--            {
--            case STATUS_SUCCESS:
--            case STATUS_PIPE_CONNECTED:
++            /* CiukiOS: ConnectNamedPipe with an OVERLAPPED replaces
++             * NtFsControlFile(FSCTL_PIPE_LISTEN); its errors map back to
++             * the NT statuses the code below expects. */
++            memset(&conn->io_status, 0, sizeof(conn->io_status));
++            conn->io_status.hEvent = event;
++            if (ConnectNamedPipe(conn->pipe, &conn->io_status))
++                status = STATUS_SUCCESS;
++            else switch (GetLastError())
++            {
++            case ERROR_PIPE_CONNECTED: status = STATUS_PIPE_CONNECTED; break;
++            case ERROR_IO_PENDING: status = STATUS_PENDING; break;
++            default: status = STATUS_UNSUCCESSFUL; break;
++            }
+             switch (status)
+             {
+             case STATUS_SUCCESS:
+             case STATUS_PIPE_CONNECTED:
 -                conn->io_status.Status = status;
--                SetEvent(event);
--                break;
--            case STATUS_PENDING:
--                break;
--            default:
++                conn->io_status.Internal = status;
+                 SetEvent(event);
+                 break;
+             case STATUS_PENDING:
+                 break;
+             default:
 -                ERR("pipe listen error %lx\n", status);
--                continue;
--            }
--
--            conn->listen_event = event;
--        }
--        (*count)++;
--    }
--    
--    /* make array of connections */
--    objs = realloc(objs, *count * sizeof(HANDLE));
--    if (!objs)
--    {
--        ERR("couldn't allocate objs\n");
--        LeaveCriticalSection(&protseq->cs);
--        return NULL;
--    }
--    
--    objs[0] = npps->mgr_event;
--    *count = 1;
--    LIST_FOR_EACH_ENTRY(conn, &protseq->listeners, RpcConnection_np, common.protseq_entry)
--    {
--        if (conn->listen_event)
--            objs[(*count)++] = conn->listen_event;
--    }
--    LeaveCriticalSection(&protseq->cs);
--    return objs;
--}
--
--static void rpcrt4_protseq_np_free_wait_array(RpcServerProtseq *protseq, void *array)
--{
--    free(array);
--}
--
--static int rpcrt4_protseq_np_wait_for_new_connection(RpcServerProtseq *protseq, unsigned int count, void *wait_array)
--{
--    HANDLE b_handle;
--    HANDLE *objs = wait_array;
--    DWORD res;
--    RpcConnection *cconn = NULL;
--    RpcConnection_np *conn;
--    
--    if (!objs)
--        return -1;
--
--    do
--    {
--        /* an alertable wait isn't strictly necessary, but due to our
--         * overlapped I/O implementation in Wine we need to free some memory
--         * by the file user APC being called, even if no completion routine was
--         * specified at the time of starting the async operation */
--        res = WaitForMultipleObjectsEx(count, objs, FALSE, INFINITE, TRUE);
--    } while (res == WAIT_IO_COMPLETION);
--
--    if (res == WAIT_OBJECT_0)
--        return 0;
--    else if (res == WAIT_FAILED)
--    {
--        ERR("wait failed with error %ld\n", GetLastError());
--        return -1;
--    }
--    else
--    {
--        b_handle = objs[res - WAIT_OBJECT_0];
--        /* find which connection got a RPC */
--        EnterCriticalSection(&protseq->cs);
--        LIST_FOR_EACH_ENTRY(conn, &protseq->listeners, RpcConnection_np, common.protseq_entry)
--        {
--            if (b_handle == conn->listen_event)
--            {
--                release_np_event(conn, conn->listen_event);
--                conn->listen_event = NULL;
++                ERR("pipe listen error %lu\n", GetLastError());
++                release_np_event(conn, event);
+                 continue;
+             }
+ 
+@@ -749,10 +758,10 @@
+             {
+                 release_np_event(conn, conn->listen_event);
+                 conn->listen_event = NULL;
 -                if (conn->io_status.Status == STATUS_SUCCESS || conn->io_status.Status == STATUS_PIPE_CONNECTED)
--                    cconn = rpcrt4_spawn_connection(&conn->common);
--                else
++                if (conn->io_status.Internal == STATUS_SUCCESS || conn->io_status.Internal == STATUS_PIPE_CONNECTED)
+                     cconn = rpcrt4_spawn_connection(&conn->common);
+                 else
 -                    ERR("listen failed %lx\n", conn->io_status.Status);
--                break;
--            }
--        }
--        LeaveCriticalSection(&protseq->cs);
--        if (!cconn)
--        {
--            ERR("failed to locate connection for handle %p\n", b_handle);
--            return -1;
--        }
--        RPCRT4_new_client(cconn);
--        return 1;
--    }
--}
--
--static size_t rpcrt4_ncalrpc_get_top_of_tower(unsigned char *tower_data,
--                                              const char *networkaddr,
--                                              const char *endpoint)
--{
--    twr_empty_floor_t *pipe_floor;
--    size_t size;
--    size_t endpoint_size;
--
--    TRACE("(%p, %s, %s)\n", tower_data, networkaddr, endpoint);
--
--    endpoint_size = strlen(endpoint) + 1;
--    size = sizeof(*pipe_floor) + endpoint_size;
--
--    if (!tower_data)
--        return size;
--
--    pipe_floor = (twr_empty_floor_t *)tower_data;
--
--    tower_data += sizeof(*pipe_floor);
--
--    pipe_floor->count_lhs = sizeof(pipe_floor->protid);
--    pipe_floor->protid = EPM_PROTOCOL_PIPE;
--    pipe_floor->count_rhs = endpoint_size;
--
--    memcpy(tower_data, endpoint, endpoint_size);
--
--    return size;
--}
--
--static RPC_STATUS rpcrt4_ncalrpc_parse_top_of_tower(const unsigned char *tower_data,
--                                                    size_t tower_size,
--                                                    char **networkaddr,
--                                                    char **endpoint)
--{
--    const twr_empty_floor_t *pipe_floor = (const twr_empty_floor_t *)tower_data;
--
--    TRACE("(%p, %d, %p, %p)\n", tower_data, (int)tower_size, networkaddr, endpoint);
--
--    if (tower_size < sizeof(*pipe_floor))
--        return EPT_S_NOT_REGISTERED;
--
--    tower_data += sizeof(*pipe_floor);
--    tower_size -= sizeof(*pipe_floor);
--
--    if ((pipe_floor->count_lhs != sizeof(pipe_floor->protid)) ||
--        (pipe_floor->protid != EPM_PROTOCOL_PIPE) ||
--        (pipe_floor->count_rhs > tower_size) ||
--        (tower_data[pipe_floor->count_rhs - 1] != '\0'))
--        return EPT_S_NOT_REGISTERED;
--
--    if (networkaddr)
--        *networkaddr = NULL;
--
--    if (endpoint)
--    {
--        *endpoint = I_RpcAllocate(pipe_floor->count_rhs);
--        if (!*endpoint)
--            return RPC_S_OUT_OF_RESOURCES;
--        memcpy(*endpoint, tower_data, pipe_floor->count_rhs);
--    }
--
--    return RPC_S_OK;
--}
--
--static BOOL rpcrt4_ncalrpc_is_authorized(RpcConnection *conn)
--{
--    return FALSE;
--}
--
--static RPC_STATUS rpcrt4_ncalrpc_authorize(RpcConnection *conn, BOOL first_time,
--                                           unsigned char *in_buffer,
--                                           unsigned int in_size,
--                                           unsigned char *out_buffer,
--                                           unsigned int *out_size)
--{
--    /* since this protocol is local to the machine there is no need to
--     * authenticate the caller */
--    *out_size = 0;
--    return RPC_S_OK;
--}
--
--static RPC_STATUS rpcrt4_ncalrpc_secure_packet(RpcConnection *conn,
--    enum secure_packet_direction dir,
--    RpcPktHdr *hdr, unsigned int hdr_size,
--    unsigned char *stub_data, unsigned int stub_data_size,
--    RpcAuthVerifier *auth_hdr,
--    unsigned char *auth_value, unsigned int auth_value_size)
--{
--    /* since this protocol is local to the machine there is no need to secure
--     * the packet */
--    return RPC_S_OK;
--}
--
--static RPC_STATUS rpcrt4_ncalrpc_inquire_auth_client(
--    RpcConnection *conn, RPC_AUTHZ_HANDLE *privs, RPC_WSTR *server_princ_name,
--    ULONG *authn_level, ULONG *authn_svc, ULONG *authz_svc, ULONG flags)
--{
--    TRACE("(%p, %p, %p, %p, %p, %p, 0x%lx)\n", conn, privs,
--          server_princ_name, authn_level, authn_svc, authz_svc, flags);
--
--    if (privs)
--    {
--        FIXME("privs not implemented\n");
--        *privs = NULL;
--    }
--    if (server_princ_name)
--    {
--        FIXME("server_princ_name not implemented\n");
--        *server_princ_name = NULL;
--    }
--    if (authn_level) *authn_level = RPC_C_AUTHN_LEVEL_PKT_PRIVACY;
--    if (authn_svc) *authn_svc = RPC_C_AUTHN_WINNT;
--    if (authz_svc)
--    {
--        FIXME("authorization service not implemented\n");
--        *authz_svc = RPC_C_AUTHZ_NONE;
--    }
--    if (flags)
--        FIXME("flags 0x%lx not implemented\n", flags);
--
--    return RPC_S_OK;
--}
--
--static RPC_STATUS rpcrt4_ncalrpc_inquire_client_pid(RpcConnection *conn, ULONG *pid)
--{
++                    ERR("listen failed %Ix\n", conn->io_status.Internal);
+                 break;
+             }
+         }
+@@ -892,2229 +901,14 @@
+ 
+ static RPC_STATUS rpcrt4_ncalrpc_inquire_client_pid(RpcConnection *conn, ULONG *pid)
+ {
 -    RpcConnection_np *connection = (RpcConnection_np *)conn;
 -
 -    return GetNamedPipeClientProcessId(connection->pipe, pid) ? RPC_S_OK : RPC_S_INVALID_BINDING;
@@ -1066,11 +438,7 @@ Modified by CiukiOS, 2026-10-19. LGPL-2.1-or-later.
 -  RpcConnection_tcp *tcpc;
 -  tcpc = calloc(1, sizeof(RpcConnection_tcp));
 -  if (tcpc == NULL)
-+/* CiukiOS: no inter-process or network RPC transports in the P4 subset.
-+ * Keep NDR, UUID, allocation and in-process COM code in the other units. */
-+const struct protseq_ops *rpcrt4_get_protseq_ops(const char *protseq)
-+{
-     return NULL;
+-    return NULL;
 -  tcpc->sock = -1;
 -  if (!rpcrt4_sock_wait_init(tcpc))
 -  {
@@ -3038,8 +2406,12 @@ Modified by CiukiOS, 2026-10-19. LGPL-2.1-or-later.
 -{
 -    FIXME("\n");
 -    return RPC_S_ACCESS_DENIED;
--}
--
++    /* CiukiOS: GetNamedPipeClientProcessId (Windows Vista) does not exist
++     * in the Windows 98 model; the upstream failure result is returned. */
++    TRACE("(%p, %p)\n", conn, pid);
++    return RPC_S_INVALID_BINDING;
+ }
+ 
 -static int rpcrt4_ncacn_http_wait_for_incoming_data(RpcConnection *Connection)
 -{
 -  RpcConnection_http *httpc = (RpcConnection_http *) Connection;
@@ -3070,54 +2442,15 @@ Modified by CiukiOS, 2026-10-19. LGPL-2.1-or-later.
 -                                            networkaddr, EPM_PROTOCOL_HTTP,
 -                                            endpoint);
 -}
--
--static const struct connection_ops conn_protseq_list[] = {
--  { "ncacn_np",
--    { EPM_PROTOCOL_NCACN, EPM_PROTOCOL_SMB },
--    rpcrt4_conn_np_alloc,
--    rpcrt4_ncacn_np_open,
--    rpcrt4_ncacn_np_handoff,
--    rpcrt4_conn_np_read,
--    rpcrt4_conn_np_write,
--    rpcrt4_conn_np_close,
--    rpcrt4_conn_np_close_read,
--    rpcrt4_conn_np_cancel_call,
--    rpcrt4_ncacn_np_is_server_listening,
--    rpcrt4_conn_np_wait_for_incoming_data,
--    rpcrt4_ncacn_np_get_top_of_tower,
--    rpcrt4_ncacn_np_parse_top_of_tower,
--    NULL,
--    RPCRT4_default_is_authorized,
--    RPCRT4_default_authorize,
--    RPCRT4_default_secure_packet,
--    rpcrt4_conn_np_impersonate_client,
--    rpcrt4_conn_np_revert_to_self,
--    RPCRT4_default_inquire_auth_client,
--    NULL
--  },
--  { "ncalrpc",
--    { EPM_PROTOCOL_NCALRPC, EPM_PROTOCOL_PIPE },
--    rpcrt4_conn_np_alloc,
--    rpcrt4_ncalrpc_open,
--    rpcrt4_ncalrpc_handoff,
--    rpcrt4_conn_np_read,
--    rpcrt4_conn_np_write,
--    rpcrt4_conn_np_close,
--    rpcrt4_conn_np_close_read,
--    rpcrt4_conn_np_cancel_call,
--    rpcrt4_ncalrpc_np_is_server_listening,
--    rpcrt4_conn_np_wait_for_incoming_data,
--    rpcrt4_ncalrpc_get_top_of_tower,
--    rpcrt4_ncalrpc_parse_top_of_tower,
--    NULL,
--    rpcrt4_ncalrpc_is_authorized,
--    rpcrt4_ncalrpc_authorize,
--    rpcrt4_ncalrpc_secure_packet,
--    rpcrt4_conn_np_impersonate_client,
--    rpcrt4_conn_np_revert_to_self,
--    rpcrt4_ncalrpc_inquire_auth_client,
--    rpcrt4_ncalrpc_inquire_client_pid
--  },
++/**** CiukiOS: ncacn_ip_tcp and ncacn_http are not built; the local
++ * transports (ncacn_np, ncalrpc) use the Win32 named pipes. ****/
+ 
+ static const struct connection_ops conn_protseq_list[] = {
+   { "ncacn_np",
+@@ -3163,52 +957,6 @@
+     rpcrt4_ncalrpc_inquire_auth_client,
+     rpcrt4_ncalrpc_inquire_client_pid
+   },
 -  { "ncacn_ip_tcp",
 -    { EPM_PROTOCOL_NCACN, EPM_PROTOCOL_TCP },
 -    rpcrt4_conn_tcp_alloc,
@@ -3164,29 +2497,13 @@ Modified by CiukiOS, 2026-10-19. LGPL-2.1-or-later.
 -    RPCRT4_default_inquire_auth_client,
 -    NULL
 -  },
--};
--
--
--static const struct protseq_ops protseq_list[] =
--{
--    {
--        "ncacn_np",
--        rpcrt4_protseq_np_alloc,
--        rpcrt4_protseq_np_signal_state_changed,
--        rpcrt4_protseq_np_get_wait_array,
--        rpcrt4_protseq_np_free_wait_array,
--        rpcrt4_protseq_np_wait_for_new_connection,
--        rpcrt4_protseq_ncacn_np_open_endpoint,
--    },
--    {
--        "ncalrpc",
--        rpcrt4_protseq_np_alloc,
--        rpcrt4_protseq_np_signal_state_changed,
--        rpcrt4_protseq_np_get_wait_array,
--        rpcrt4_protseq_np_free_wait_array,
--        rpcrt4_protseq_np_wait_for_new_connection,
--        rpcrt4_protseq_ncalrpc_open_endpoint,
--    },
+ };
+ 
+ 
+@@ -3232,15 +980,6 @@
+         rpcrt4_protseq_np_wait_for_new_connection,
+         rpcrt4_protseq_ncalrpc_open_endpoint,
+     },
 -    {
 -        "ncacn_ip_tcp",
 -        rpcrt4_protseq_sock_alloc,
@@ -3196,147 +2513,6 @@ Modified by CiukiOS, 2026-10-19. LGPL-2.1-or-later.
 -        rpcrt4_protseq_sock_wait_for_new_connection,
 -        rpcrt4_protseq_ncacn_ip_tcp_open_endpoint,
 -    },
--};
--
--const struct protseq_ops *rpcrt4_get_protseq_ops(const char *protseq)
--{
--  unsigned int i;
--  for(i = 0; i < ARRAY_SIZE(protseq_list); i++)
--    if (!strcmp(protseq_list[i].name, protseq))
--      return &protseq_list[i];
--  return NULL;
- }
+ };
  
- static const struct connection_ops *rpcrt4_get_conn_protseq_ops(const char *protseq)
- {
--    unsigned int i;
--    for(i = 0; i < ARRAY_SIZE(conn_protseq_list); i++)
--        if (!strcmp(conn_protseq_list[i].name, protseq))
--            return &conn_protseq_list[i];
-     return NULL;
- }
- 
-@@ -3470,49 +278,10 @@
-                                         char **networkaddr,
-                                         char **endpoint)
- {
--    const twr_empty_floor_t *protocol_floor;
--    const twr_empty_floor_t *floor4;
--    const struct connection_ops *protseq_ops = NULL;
--    RPC_STATUS status;
--    unsigned int i;
--
--    if (tower_size < sizeof(*protocol_floor))
--        return EPT_S_NOT_REGISTERED;
--
--    protocol_floor = (const twr_empty_floor_t *)tower_data;
--    tower_data += sizeof(*protocol_floor);
--    tower_size -= sizeof(*protocol_floor);
--    if ((protocol_floor->count_lhs != sizeof(protocol_floor->protid)) ||
--        (protocol_floor->count_rhs > tower_size))
--        return EPT_S_NOT_REGISTERED;
--    tower_data += protocol_floor->count_rhs;
--    tower_size -= protocol_floor->count_rhs;
--
--    floor4 = (const twr_empty_floor_t *)tower_data;
--    if ((tower_size < sizeof(*floor4)) ||
--        (floor4->count_lhs != sizeof(floor4->protid)))
--        return EPT_S_NOT_REGISTERED;
--
--    for(i = 0; i < ARRAY_SIZE(conn_protseq_list); i++)
--        if ((protocol_floor->protid == conn_protseq_list[i].epm_protocols[0]) &&
--            (floor4->protid == conn_protseq_list[i].epm_protocols[1]))
--        {
--            protseq_ops = &conn_protseq_list[i];
--            break;
--        }
--
--    if (!protseq_ops)
--        return EPT_S_NOT_REGISTERED;
--
--    status = protseq_ops->parse_top_of_tower(tower_data, tower_size, networkaddr, endpoint);
--
--    if ((status == RPC_S_OK) && protseq)
--    {
--        *protseq = I_RpcAllocate(strlen(protseq_ops->name) + 1);
--        strcpy(*protseq, protseq_ops->name);
--    }
--
--    return status;
-+    if (protseq) *protseq = NULL;
-+    if (networkaddr) *networkaddr = NULL;
-+    if (endpoint) *endpoint = NULL;
-+    return EPT_S_NOT_REGISTERED;
- }
- 
- /***********************************************************************
-@@ -3593,32 +362,9 @@
-  */
- RPC_STATUS WINAPI RpcNetworkInqProtseqsW( RPC_PROTSEQ_VECTORW** protseqs )
- {
--  RPC_PROTSEQ_VECTORW *pvector;
--  unsigned int i;
--  RPC_STATUS status = RPC_S_OUT_OF_MEMORY;
--
--  TRACE("(%p)\n", protseqs);
--
--  *protseqs = malloc(sizeof(RPC_PROTSEQ_VECTORW) + sizeof(unsigned short*) * ARRAY_SIZE(protseq_list));
--  if (!*protseqs)
--    goto end;
--  pvector = *protseqs;
--  pvector->Count = 0;
--  for (i = 0; i < ARRAY_SIZE(protseq_list); i++)
--  {
--    pvector->Protseq[i] = malloc((strlen(protseq_list[i].name) + 1) * sizeof(unsigned short));
--    if (pvector->Protseq[i] == NULL)
--      goto end;
--    MultiByteToWideChar(CP_ACP, 0, (CHAR*)protseq_list[i].name, -1,
--      (WCHAR*)pvector->Protseq[i], strlen(protseq_list[i].name) + 1);
--    pvector->Count++;
--  }
--  status = RPC_S_OK;
--
--end:
--  if (status != RPC_S_OK)
--    RpcProtseqVectorFreeW(protseqs);
--  return status;
-+    if (!protseqs) return RPC_S_INVALID_ARG;
-+    *protseqs = NULL;
-+    return RPC_S_NO_PROTSEQS;
- }
- 
- /***********************************************************************
-@@ -3626,29 +372,7 @@
-  */
- RPC_STATUS WINAPI RpcNetworkInqProtseqsA(RPC_PROTSEQ_VECTORA** protseqs)
- {
--  RPC_PROTSEQ_VECTORA *pvector;
--  unsigned int i;
--  RPC_STATUS status = RPC_S_OUT_OF_MEMORY;
--
--  TRACE("(%p)\n", protseqs);
--
--  *protseqs = malloc(sizeof(RPC_PROTSEQ_VECTORW) + sizeof(unsigned char*) * ARRAY_SIZE(protseq_list));
--  if (!*protseqs)
--    goto end;
--  pvector = *protseqs;
--  pvector->Count = 0;
--  for (i = 0; i < ARRAY_SIZE(protseq_list); i++)
--  {
--    pvector->Protseq[i] = malloc(strlen(protseq_list[i].name) + 1);
--    if (pvector->Protseq[i] == NULL)
--      goto end;
--    strcpy((char*)pvector->Protseq[i], protseq_list[i].name);
--    pvector->Count++;
--  }
--  status = RPC_S_OK;
--
--end:
--  if (status != RPC_S_OK)
--    RpcProtseqVectorFreeA(protseqs);
--  return status;
--}
-+    if (!protseqs) return RPC_S_INVALID_ARG;
-+    *protseqs = NULL;
-+    return RPC_S_NO_PROTSEQS;
-+}
+ const struct protseq_ops *rpcrt4_get_protseq_ops(const char *protseq)

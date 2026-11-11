@@ -295,7 +295,10 @@ static void ole_component(void)
         {"Interface\\{0000010E-0000-0000-C000-000000000046}\\ProxyStubClsid32","{00000320-0000-0000-C000-000000000046}"},
         {"CLSID\\{00000320-0000-0000-C000-000000000046}\\InprocServer32","C:\\WINDOWS\\SYSTEM\\ole32.dll"},
         {"Interface\\{00020400-0000-0000-C000-000000000046}\\ProxyStubClsid32","{00020420-0000-0000-C000-000000000046}"},
-        {"TypeLib\\{8CC497C9-A1DF-11CE-8098-00AA0047BE5D}\\1.0","tom"}};
+        {"TypeLib\\{8CC497C9-A1DF-11CE-8098-00AA0047BE5D}\\1.0","tom"},
+        /* fx-bc-oleoop: the local server's IServiceProvider proxy (ACTXPRXY) */
+        {"Interface\\{6D5140C1-7436-11CE-8034-00AA006009FA}\\ProxyStubClsid32","{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}"},
+        {"CLSID\\{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}\\InprocServer32","C:\\WINDOWS\\SYSTEM\\actxprxy.dll"}};
     for(unsigned i=0;i<sizeof(rows)/sizeof(*rows);i++) {
         CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,rows[i][0],"",0,NULL,0,0));
         CHECK(!get(&s,r.key,"")&&r.type==1&&r.data_bytes==2*(strlen(rows[i][1])+1));

@@ -516,6 +516,32 @@ def stage_reused(folder, store, pe_dir=None):
     return staged, out
 
 
+def stage_programs(staged_dir, pe_dir=None):
+    """fx-bc-oleoop: the Wine programs built with the reused DLLs (record
+    'programs', e.g. RPCSS.EXE) copied next to the staged builtins, verified
+    by hash; {image path: staged file}. A program is staged only when every
+    reused DLL it imports is qualified, so it never runs against an
+    unqualified PE; otherwise it is left out (and named in the result)."""
+    import shutil
+    record = json.loads(UPPER_RECORD.read_text())
+    pe_dir = Path(pe_dir or UPPER_PE)
+    staged, skipped = {}, {}
+    for name, entry in sorted(record.get('programs', {}).items()):
+        needs = sorted(dll.split(' ')[0] for dll in entry.get('imports', {}) if dll.split(' ')[0] in record['dlls'])
+        unqualified = [dll for dll in needs if record['dlls'][dll]['qualified'] is not True]
+        if unqualified:
+            skipped[name] = 'imports unqualified ' + ', '.join(unqualified)
+            continue
+        source = pe_dir / name
+        if not source.is_file() or sha(source) != entry['sha256']:
+            raise ValueError('reused Wine program missing or changed: ' + name +
+                             ' (run make upper: scripts/win32/wine_upper.py cached-build)')
+        target = Path(staged_dir) / name
+        shutil.copyfile(source, target)
+        staged[entry['install']] = target
+    return staged, skipped
+
+
 def census_stub_amendments():
     """Exports the reused Wine DLLs need from existing census W21 DLLs
     (config/wine-upper.json rule ciukios-stub-dll): DLL -> names."""

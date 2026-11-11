@@ -157,7 +157,9 @@ class CachedBuildTests(unittest.TestCase):
         # A decision row gone from the record, as after a core change that
         # needs review.
         data = json.loads(self.record.read_text())
-        removed = data['decisions'].pop()
+        # The last audit-derived row (the fx-bc application-probe rows that end
+        # the list are policy, checked by validate before any audit).
+        removed = data['decisions'].pop(max(i for i, e in enumerate(data['decisions']) if e['audit'] != 'fx-bc'))
         self.record.write_text(json.dumps(data, sort_keys=True, indent=2) + '\n')
         before = self.record.read_bytes()
         with self.assertRaisesRegex(ValueError, r'(?s)differs from config/wine-upper\.json.*decision added.*refresh-audit') as caught:
@@ -202,7 +204,7 @@ class CachedBuildTests(unittest.TestCase):
         cache = json.loads((self.out / 'cache.json').read_text())
         build_json = json.loads((self.out / 'build.json').read_text())
         cache['recipe_sha256'] = '1' * 64
-        build_json['patches'] = dict(build_json['patches'], **{'0001-in-process-rpc-only.patch': '2' * 64})
+        build_json['patches'] = dict(build_json['patches'], **{'0001-local-rpc-transport.patch': '2' * 64})
         (self.out / 'cache.json').write_text(json.dumps(cache))
         (self.out / 'build.json').write_text(json.dumps(build_json))
         with mock.patch.object(wu, 'build', side_effect=RuntimeError('recipe ran')):

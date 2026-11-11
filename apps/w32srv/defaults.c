@@ -44,29 +44,32 @@ static int component_string(struct wr_server *s,struct wr_key *key,const char *n
     for(size_t i=0;i<bytes;i++){data[2*i]=(uint8_t)text[i];data[2*i+1]=0;}
     return !wr_put(s,key,name,1,data,(uint32_t)bytes*2);
 }
-/* A component's generated HKCR table, written once under its marker. */
-#define COMPONENT_INSTALL(function, marker_path, table) \
+/* A component's generated HKCR table, written once per table version under
+ * its marker (fx-bc-oleoop: a newer table reaches an existing hive; values
+ * already present are kept, so a rerun only adds rows). */
+#define COMPONENT_INSTALL(function, marker_path, table, table_version) \
 static int function(struct wr_server *s) \
 { \
     static const char marker[]=marker_path; \
     struct wr_key *installed=wr_walk(s,0,marker); \
     if(installed)for(struct wr_value *v=installed->values;v;v=v->next) \
-        if(wr_equal(v->name,"Installed")&&v->type==4&&v->bytes==4&&v->data[0]==1&&!v->data[1]&&!v->data[2]&&!v->data[3])return 1; \
+        if(wr_equal(v->name,"Installed")&&v->type==4&&v->bytes==4&&v->data[0]==(table_version)&&!v->data[1]&&!v->data[2]&&!v->data[3])return 1; \
     for(unsigned i=0;i<sizeof(table)/sizeof(*table);i++) { \
         char path[512];int n=snprintf(path,sizeof(path),"Software\\Classes\\%s",table[i].key); \
         if(n<0||(size_t)n>=sizeof(path))return 0; \
         struct wr_key *key=component_key(s,path); \
         if(!key||(table[i].value&&!component_string(s,key,table[i].name,table[i].value)))return 0; \
     } \
-    installed=component_key(s,marker);const uint8_t version[4]={1,0,0,0}; \
+    installed=component_key(s,marker);const uint8_t version[4]={(table_version),0,0,0}; \
     return installed&&!wr_put(s,installed,"Installed",4,version,sizeof(version)); \
 }
-COMPONENT_INSTALL(wsh_install,"Software\\CiukiOS\\Components\\WSH",wsh_defaults)
+COMPONENT_INSTALL(wsh_install,"Software\\CiukiOS\\Components\\WSH",wsh_defaults,1)
 /* fx-bc-w32q round 3: the OLE system registration (ole32 proxy/stub
  * interfaces, OLE automation, the Text Object Model), generated from the
  * DLLs' own WINE_REGISTRY resources by scripts/win32/wsh_registration.py
  * render_ole; Windows 98 Setup writes the same keys. */
-COMPONENT_INSTALL(ole_install,"Software\\CiukiOS\\Components\\OLE",ole_defaults)
+/* Version 2 (fx-bc-oleoop): adds the ACTXPRXY proxy/stub rows. */
+COMPONENT_INSTALL(ole_install,"Software\\CiukiOS\\Components\\OLE",ole_defaults,2)
 static int directplay(struct wr_server *s)
 {
     static const struct {
