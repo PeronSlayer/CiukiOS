@@ -132,6 +132,10 @@ int rc_status(const char *root, struct rc_status *);
  * its name; a damaged or missing backup drops the request). */
 int rc_stage_restore(const char *root, const char *name);
 int rc_pending(const char *root, char name[16]);
+/* fx-bc-st2: System Recovery installs a recovery set's verified CRB as a
+ * ScanReg backup (an identical one is reused) and requests its restore at
+ * the next start. Local engine only (Setup offline); *name: its backup. */
+int rc_import(const char *root, const char *crb, char name[16]);
 int rc_apply_pending(const char *root, char applied[16]);
 void rc_wire_put(const struct rc_backup *, uint8_t out[RC_WIRE]);
 void rc_wire_get(struct rc_backup *, const uint8_t in[RC_WIRE]);

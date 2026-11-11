@@ -649,6 +649,57 @@ int rc_stage_restore(const char *root, const char *name)
     struct stat st;
     return stat(marker, &st) ? write_new(marker, text, (size_t)n) : replace(marker, text, (size_t)n);
 }
+/* fx-bc-st2: System Recovery's REGISTRY participant. The verified CRB from
+ * a recovery set joins the ScanReg backups and becomes the restore of the
+ * next start, so the broker installs it before anything uses the registry
+ * (ScanReg /Restore). Idempotent: an identical backup already present is
+ * reused, so a retried application never adds a second copy. */
+int rc_import(const char *root, const char *crb, char name[16])
+{
+    if (!crb || !name) return -EINVAL;
+    name[0] = 0;
+#if RC_REMOTE
+    if (!root || !*root) return -EOPNOTSUPP;
+#endif
+    struct archive incoming, other;
+    int e = archive_open(crb, &incoming, NULL);
+    if (e) return e;
+    struct rc_backup *list = calloc(100, sizeof(*list));
+    char dir[512], path[600];
+    e = !list ? -ENOMEM : mkdirs(root, RC_BACKUP_DIR);
+    if (!e) e = full(dir, sizeof(dir), root, RC_BACKUP_DIR);
+    int listed = e ? 0 : local_list(root, list, 100);
+    if (listed < 0) e = listed;
+    for (int i = 0; !e && !name[0] && i < listed; i++) {
+        snprintf(path, sizeof(path), "%s/%s", dir, list[i].name);
+        if (archive_open(path, &other, NULL)) continue;
+        if (other.size == incoming.size && !memcmp(other.data, incoming.data, other.size)) memcpy(name, list[i].name, 16);
+        free(other.data);
+    }
+    if (!e && !name[0]) {
+        for (int i = listed - 1; !e && i >= RC_MAX_BACKUPS - 1; i--) {
+            snprintf(path, sizeof(path), "%s/%s", dir, list[i].name);
+            if (unlink(path) && errno != ENOENT) e = -errno;
+            list[i].name[0] = 0;
+        }
+        unsigned number = 0;
+        for (; !e && number < 100; number++) {
+            bool used = false;
+            for (int i = 0; i < listed; i++) if (list[i].name[0] && (unsigned)atoi(list[i].name + 2) == number) used = true;
+            if (!used) break;
+        }
+        if (!e && number >= 100) e = -ENOSPC;
+        if (!e) {
+            snprintf(path, sizeof(path), "%s/RB%03u.CRB", dir, number);
+            e = write_new(path, incoming.data, incoming.size);
+            if (e) unlink(path); else snprintf(name, 16, "RB%03u.CRB", number);
+        }
+    }
+    if (!e) e = rc_stage_restore(root, name);
+    if (e) name[0] = 0;
+    free(incoming.data); free(list);
+    return e;
+}
 int rc_pending(const char *root, char name[16])
 {
     name[0] = 0;

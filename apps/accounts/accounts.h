@@ -227,6 +227,7 @@ struct acct_service {
     int autologon_used, faulted;
     int leased, completed;
     atomic_int available;
+    uint64_t recovery_barrier; /* fx-bc-st2: ST-14 capture barrier token, 0 when open */
 };
 /* host_test=0 demands real kernel, owner AND protected-storage bindings.
  * Caller must not close while a worker is running. No pthread/UI dependencies.
@@ -337,6 +338,39 @@ int acct_transport_cancel(struct acct_transport *, struct acct_service *, int en
 void acct_transport_drop(struct acct_transport *, struct acct_service *, int endpoint);
 int acct_autologon_eligible(const struct acct_db *, const struct acct_bootstrap *,
                            int safe_mode, int logged_off, int locked);
+
+/* fx-bc-st2: ST-14 ACCOUNT/OWNER recovery bindings (recovery.c). Private to
+ * the SYSTEM services; the ACCOUNT stream carries verifiers and never reaches
+ * a Files/Backup client. freeze: registry broker subject only (uid 0, role
+ * REGISTRY); holds the management barrier until thaw/release. */
+#define ACCT_RECOVERY_OWNER_MAX (96u + 96u * ACCT_MAX)
+struct acct_recovery_capture {
+    uint64_t barrier, account_generation, owner_generation, volume;
+    uint32_t sid[3];
+    uint8_t *account, *owner;           /* immutable copies, kernel allocator */
+    size_t account_bytes, owner_bytes;
+};
+struct acct_recovery_owner {
+    uint32_t sid[3], count;
+    uint64_t volume, owner_generation, account_generation;
+    uint32_t uid[ACCT_MAX];
+    uint64_t key[ACCT_MAX], generation[ACCT_MAX];
+    char root[ACCT_MAX][64];
+};
+struct acct_recovery_map { uint32_t source_uid, uid; char root[64]; };
+int acct_recovery_freeze(struct acct_service *, const struct acct_subject *broker, struct acct_recovery_capture *);
+int acct_recovery_held(const struct acct_service *, const struct acct_recovery_capture *);
+int acct_recovery_thaw(struct acct_service *, struct acct_recovery_capture *);
+void acct_recovery_release(struct acct_service *, struct acct_recovery_capture *);
+int acct_recovery_owner_decode(const void *, size_t, struct acct_recovery_owner *);
+/* Offline import into the destination store (Setup recovery, contract 3.5):
+ * plan builds the next database (new G above the destination watermark,
+ * destination SID/origin, destination credentials kept for live accounts,
+ * fresh uids for retired ones); import plans and commits the batch. */
+int acct_recovery_plan(struct acct_store *, const struct acct_db *current, const void *account, size_t,
+                       struct acct_db *next, struct acct_recovery_map *map, unsigned *count);
+int acct_recovery_import(struct acct_store *, const struct acct_db *current, const void *account, size_t,
+                         struct acct_db *next, struct acct_recovery_map *map, unsigned *count);
 
 /* Read-only G32 conversion input; enrollment/relocation and evidence moves belong
  * to sec-user-02. Never calls users_execute or changes desktop logon behavior.

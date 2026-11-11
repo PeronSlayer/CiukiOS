@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include "../desktop/profile.h"
 #define BK_HEADER 32u
 #define BK_RECORD 32u
@@ -239,7 +240,14 @@ int bk_create(const struct fm_vfs *fs,const char *archive,const char *const *sou
     if(!e)e=cancelled(&w);
     if(!e)e=fs->rename(fs->ctx,temp,archive);
     if(e && fd>=0)fs->unlink(fs->ctx,temp);
-    destroy(&w); return e;
+    destroy(&w);
+    if(!e && cb && (cb->options&BK_COMPARE_AFTER)) {
+        /* Compare the archive just written with the original files. */
+        struct bk_result made=*result,compared;
+        e=bk_compare(fs,archive,NULL,cb,&compared);
+        *result=made; result->different=compared.different;
+    }
+    return e;
 }
 int bk_restore(const struct fm_vfs *fs,const char *archive,const char *root,enum bk_replace policy,
                const struct bk_callbacks *cb,struct bk_result *result)
@@ -312,4 +320,125 @@ int bk_restore(const struct fm_vfs *fs,const char *archive,const char *root,enum
     }
     if(fd>=0) { int close=fs->close(fs->ctx,fd); if(!e)e=close; }
     destroy(&w); return e;
+}
+
+/* fx-bc-st2: Compare (Microsoft Backup 98). The catalogue and every file
+ * checksum are verified before the disk is read; a QIC set is transcoded to
+ * a staged CRC archive first, as restore does. */
+static int compare_cbk(struct bk_work *w,const char *archive,const char *root)
+{
+    const struct fm_vfs *fs=w->fs; struct bk_result *result=w->result;
+    int e=load(w,archive,&w->set);
+    int fd=e ? -1 : open_read(w,archive); if(!e && fd<0)e=fd;
+    uint8_t h[BK_HEADER]; if(!e)e=io(w,fd,h,sizeof(h),0);
+    uint8_t *disk=e ? NULL : malloc(BK_CHUNK); if(!e && !disk)e=-ENOMEM;
+    for(unsigned i=0;!e && i<w->set.count;i++) {
+        struct bk_entry *b=&w->set.entry[i]; uint8_t r[BK_RECORD]; char name[FM_PATH];
+        e=io(w,fd,r,sizeof(r),0); if(!e)e=io(w,fd,name,(unsigned)strlen(b->path),0);
+        char target[FM_PATH]; int n=snprintf(target,sizeof(target),"%s%s",root ? root : "",b->path);
+        if(!e && (n<0 || n>=FM_PATH || !safe_path(target)))e=-EINVAL;
+        struct fm_meta m; int status=e ? e : fs->stat_path(fs->ctx,target,&m), same=!status;
+        if(!e && status && status!=-ENOENT && status!=-ENOTDIR)e=status;
+        if(!e && same && (m.type!=b->type || (b->type==FM_FILE && m.size!=b->size)))same=0;
+        int in=-1;
+        if(!e && same && b->type==FM_FILE) { in=fs->open(fs->ctx,target,0); if(in<0)same=0; }
+        uint64_t left=b->size;
+        while(!e && left) {
+            unsigned bytes=left<BK_CHUNK ? (unsigned)left : BK_CHUNK;
+            e=io(w,fd,w->buffer,bytes,0);
+            if(!e && in>=0) {
+                int got=io(w,in,disk,bytes,0);
+                if(got==-ECANCELED)e=got;
+                else if(got || memcmp(disk,w->buffer,bytes)) { same=0; fs->close(fs->ctx,in); in=-1; }
+            }
+            left-=bytes;
+        }
+        if(in>=0) { uint8_t extra; int more=fs->read(fs->ctx,in,&extra,1); if(more)same=0; fs->close(fs->ctx,in); }
+        if(!e) {
+            if(b->type==FM_DIR)result->folders++; else { result->files++; result->bytes+=b->size; }
+            if(!same)result->different++;
+            progress(w,target);
+        }
+    }
+    free(disk);
+    if(fd>=0) { int close=fs->close(fs->ctx,fd); if(!e)e=close; }
+    return e;
+}
+int bk_compare(const struct fm_vfs *fs,const char *archive,const char *root,
+               const struct bk_callbacks *cb,struct bk_result *result)
+{
+    if(!archive || (root && !safe_path(root)))return -EINVAL;
+    struct bk_work w; int e=init(&w,fs,cb,result); if(e)return e;
+    int qic=qic_probe(&w,archive);
+    if(qic<0){destroy(&w);return qic;}
+    if(!qic) { e=compare_cbk(&w,archive,root); destroy(&w); return e; }
+    e=qic_scan(&w,archive,&w.set,-1);
+    char temp[FM_PATH]={0},staging[FM_PATH]; int staged=-1;
+    if(!e) {
+        int n=snprintf(staging,sizeof(staging),"%s/.qic-compare",profile_home());
+#if defined(__linux__)
+        n=snprintf(staging,sizeof(staging),"%s",archive); /* disk-backed host fixture */
+#endif
+        if(n<0 || n>=FM_PATH)e=-ENAMETOOLONG;
+        if(!e)e=parents(&w,staging,1);
+        if(!e){staged=temporary(&w,staging,temp);if(staged<0)e=staged;}
+    }
+    if(!e)e=qic_scan(&w,archive,&w.set,staged);
+    if(!e)e=fs->sync(fs->ctx,staged);
+    if(staged>=0){int r=fs->close(fs->ctx,staged);if(!e)e=r;}
+    destroy(&w);
+    if(!e) { e=init(&w,fs,cb,result); if(!e) { e=compare_cbk(&w,temp,root); destroy(&w); } }
+    if(staged>=0)fs->unlink(fs->ctx,temp);
+    return e;
+}
+static void stamp(char *out,size_t cap,int64_t t)
+{
+    time_t when=(time_t)t; struct tm tm;
+    if(!localtime_r(&when,&tm)) { snprintf(out,cap,"-"); return; }
+    int hour=tm.tm_hour%12 ? tm.tm_hour%12 : 12;
+    snprintf(out,cap,"%d/%d/%02d %d:%02d:%02d%s",tm.tm_mon+1,tm.tm_mday,tm.tm_year%100,hour,tm.tm_min,tm.tm_sec,
+             tm.tm_hour<12 ? "AM" : "PM"); /* l10n-ignore: Report.txt keeps the Windows 98 format */
+}
+int bk_report(const struct fm_vfs *fs,const char *report,const char *job,const char *operation,
+              const struct bk_result *r,int error,int64_t started,int64_t ended)
+{
+    if(!fs || !report || !safe_path(report) || !job || !operation || !r)return -EINVAL;
+    struct bk_work w; struct bk_result scratch; int e=init(&w,fs,NULL,&scratch); if(e)return e;
+    char a[40],b[40],text[768]; stamp(a,sizeof(a),started); stamp(b,sizeof(b),ended);
+    char compare[64]="";
+    if(!strcmp(operation,"Compare") || r->different) /* l10n-ignore: operation name */
+        snprintf(compare,sizeof(compare),"Files Different: %u\r\n",r->different); /* l10n-ignore: report format */
+    /* Report.txt keeps the Windows 98 Backup report format, untranslated (l10n-ignore). */
+    static const char format[]="Start Job Report\r\n Job Name: %s\r\n %s Job Started - %s\r\n Processed File Count: %u\r\n Total Bytes Before Compression: %llu\r\n %s Operation Completed - %s\r\n%s%s %s Job Ended - %s\r\nEnd Job Report\r\n\r\n"; /* l10n-ignore */
+    int n=snprintf(text,sizeof(text),format,job,operation,a,r->files,(unsigned long long)r->bytes,compare,
+                   error ? "No" : "Yes",error ? " Error: " : "",error ? strerror(-error) : "",operation,b); /* l10n-ignore */
+    if(n<0 || (size_t)n>=sizeof(text))e=-ENAMETOOLONG;
+    uint8_t *old=e ? NULL : malloc(BK_REPORT_MAX); unsigned have=0;
+    if(!e && !old)e=-ENOMEM;
+    struct fm_meta m;
+    if(!e)e=parents(&w,report,1);
+    if(!e) {
+        int status=fs->stat_path(fs->ctx,report,&m);
+        if(status && status!=-ENOENT)e=status;
+        else if(!status && m.type!=FM_FILE)e=-EINVAL;
+        else if(!status) {
+            int fd=fs->open(fs->ctx,report,0); if(fd<0)e=fd;
+            uint64_t skip=m.size+(uint64_t)n>BK_REPORT_MAX ? m.size+(uint64_t)n-BK_REPORT_MAX : 0;
+            if(skip>m.size)skip=m.size;
+            for(uint64_t left=skip;!e && left;) { unsigned k=left<BK_CHUNK ? (unsigned)left : BK_CHUNK; e=io(&w,fd,w.buffer,k,0); left-=k; }
+            have=(unsigned)(m.size-skip);
+            if(!e)e=io(&w,fd,old,have,0);
+            if(fd>=0)fs->close(fs->ctx,fd);
+        }
+    }
+    char temp[FM_PATH]; int out=-1;
+    if(!e) { out=temporary(&w,report,temp); if(out<0)e=out; }
+    if(!e && have)e=io(&w,out,old,have,1);
+    if(!e)e=io(&w,out,text,(unsigned)n,1);
+    if(!e)e=fs->sync(fs->ctx,out);
+    if(out>=0) { int c=fs->close(fs->ctx,out); if(!e)e=c; }
+    if(!e)e=fs->rename(fs->ctx,temp,report);
+    if(e && out>=0)fs->unlink(fs->ctx,temp);
+    free(old); destroy(&w);
+    return e;
 }

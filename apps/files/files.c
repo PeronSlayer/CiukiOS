@@ -29,6 +29,7 @@
 #include <locale.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <time.h>
 #include "../desktop/tz_env.h"
 #include "../dosbox/program.h"
 #include "../desktop/profile.h" /* sec-user-05 */
@@ -303,9 +304,21 @@ static int media_format_status(int cancel,struct ciuki_media_format_status *requ
 static int native_backup(int mode,const char *archive,const char *source,const char *base,
                           const char *root,enum bk_replace policy,const struct bk_callbacks *cb,struct bk_result *result)
 {
+    if (mode<0 || mode>4) return -EINVAL;
     const struct fm_vfs *fs=fm_native_backup_vfs();
-    if (mode<2) { const char *sources[]={source}; return bk_create(fs,archive,sources,1,mode ? base : NULL,cb,result); }
-    return mode==2 ? bk_verify(fs,archive,cb,result) : bk_restore(fs,archive,*root ? root : NULL,policy,cb,result);
+    int64_t started=(int64_t)time(NULL); int e;
+    if (mode<2) { const char *sources[]={source}; e=bk_create(fs,archive,sources,1,mode ? base : NULL,cb,result); }
+    else if (mode==2) e=bk_verify(fs,archive,cb,result);
+    else if (mode==4) e=bk_compare(fs,archive,*root ? root : NULL,cb,result);   /* fx-bc-st2 */
+    else e=bk_restore(fs,archive,*root ? root : NULL,policy,cb,result);
+    /* fx-bc-st2: Microsoft Backup's history of operations (Resource Kit
+     * wrkc27_2: Backup\Reports\Report.txt), one per user profile. */
+    static const char *const operations[]={"Backup","Backup","Verify","Restore","Compare"}; /* l10n-ignore: Report.txt format */
+    const char *job=strrchr(archive,'/'); char report[FM_PATH];
+    int n=snprintf(report,sizeof(report),"%s/Backup/Reports/Report.txt",profile_home());
+    if (e!=-ECANCELED && n>0 && n<(int)sizeof(report))
+        (void)bk_report(fs,report,job ? job+1 : archive,operations[mode],result,e,started,(int64_t)time(NULL));
+    return e;
 }
 static int media_image(int write,struct ciuki_floppy_image *r,void *buffer)
 {

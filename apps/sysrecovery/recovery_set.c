@@ -191,6 +191,20 @@ int sr_restore_start(struct sr_restore *r,const struct sr_restore_ops *ops,uintp
     if(e){r->error=e;return e;} /* Unknown durability: no rollback. */
     r->phase=SR_COMMITTED;return sr_restore_resume(r);
 }
+int sr_restore_recover(struct sr_restore *r,const struct sr_restore_ops *ops,uintptr_t auth,
+                       const struct sr_manifest *m)
+{
+    if(!r || r->phase!=SR_EMPTY || !auth || !ops || !ops->admit || !ops->authorize || !ops->abort ||
+       !ops->decision_status || !ops->apply || !ops->publish || !ops->release || !sr_manifest_valid(m))return -EINVAL;
+    r->ops=*ops;r->manifest=*m;r->auth=auth;
+    int e=ops->admit(ops->ctx,auth,m,&r->lease);
+    if(e)return e;
+    if(!r->lease)return -EIO;
+    /* Every part may hold staging from the interrupted run; apply skips
+     * parts whose completion is durable. */
+    r->prepared=(1u<<SR_PARTS)-1;r->applied=0;r->phase=SR_DECIDING;
+    return sr_restore_resume(r);
+}
 static int media_valid(struct sr_media *m)
 {
     if(m && m->failed)return m->failed;

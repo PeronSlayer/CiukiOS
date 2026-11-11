@@ -31,7 +31,7 @@ struct files_disk {
     int (*space_call)(unsigned,struct ciuki_media_space *);
     int (*backup_call)(int,const char *,const char *,const char *,const char *,enum bk_replace,const struct bk_callbacks *,struct bk_result *);
     char archive[FM_PATH], backup_source[FM_PATH], base[FM_PATH], restore_root[FM_PATH];
-    int backup_mode, backup_page, backup_compress;
+    int backup_mode, backup_page, backup_compress, backup_compare;
     unsigned backup_invalid;
     enum bk_replace replace;
     struct bk_result backup_result;
@@ -80,7 +80,8 @@ static void *disk_run(void *ctx)
     } else if (w->mode==DISK_SPACE_QUERY)
         error=w->space_call ? w->space_call(w->drive,&w->space) : -ENOSYS;
     else if (w->mode==DISK_BACKUP_RUN) {
-        const struct bk_callbacks cb={.ctx=w,.cancel=disk_cancelled,.progress=disk_backup_progress,.options=w->backup_compress ? 0 : BK_QIC_RAW};
+        const struct bk_callbacks cb={.ctx=w,.cancel=disk_cancelled,.progress=disk_backup_progress,
+                                      .options=(w->backup_compress ? 0 : BK_QIC_RAW)|(w->backup_compare && w->backup_mode<2 ? BK_COMPARE_AFTER : 0)};
         struct bk_result result={0};
         error=w->backup_call ? w->backup_call(w->backup_mode,w->archive,w->backup_source,w->base,w->restore_root,w->replace,&cb,&result) : -ENOSYS;
         pthread_mutex_lock(&w->lock); w->backup_result=result; pthread_mutex_unlock(&w->lock);
@@ -218,6 +219,8 @@ static void disk_backup_capture(struct files_app *a)
     const char *inputs[2]; char *outputs[2]; unsigned count=1;
     if (!w->backup_page) {
         for (unsigned i=0;i<4;i++) if (d->items[4+i].value) w->backup_mode=(int)i;
+        if (d->items[11].value) w->backup_mode=4;    /* fx-bc-st2: Compare */
+        w->backup_compare=d->items[12].value;
         inputs[0]=d->items[9].text; outputs[0]=w->archive;
         w->backup_compress=d->items[10].value;
     } else if (w->backup_page==1) {
@@ -239,11 +242,13 @@ static void disk_backup_page(struct files_app *a)
     for (unsigned i=4;i<DU_DIALOG_ITEMS;i++) memset(&d->items[i],0,sizeof(d->items[i]));
     d->count=4; w->backup_page=d->items[3].active;
     if (!w->backup_page) {
-        static const char *const modes[]={NC_("dialog:files-backup-job", "&Full"),NC_("dialog:files-backup-job", "&Differential"),NC_("dialog:files-backup-job", "&Verify"),NC_("dialog:files-backup-job", "&Restore")};
-        for (unsigned i=0;i<4;i++) du_property_control(a->ui,4+i,DU_RADIO,650+(int)i,(struct du_rect){20+(int)i*120,92,116,24},C_("dialog:files-backup-job", modes[i]))->value=(int)i==w->backup_mode;
+        static const char *const modes[]={NC_("dialog:files-backup-job", "&Full"),NC_("dialog:files-backup-job", "&Differential"),NC_("dialog:files-backup-job", "&Verify"),NC_("dialog:files-backup-job", "&Restore"),NC_("dialog:files-backup-job", "C&ompare")};
+        /* fx-bc-st2: Compare is the fifth job (Microsoft Backup 98); item 11. */
+        for (unsigned i=0;i<5;i++) du_property_control(a->ui,i<4 ? 4+i : 11,DU_RADIO,i<4 ? 650+(int)i : 654,(struct du_rect){16+(int)i*96,92,94,24},C_("dialog:files-backup-job", modes[i]))->value=(int)i==w->backup_mode;
         du_property_control(a->ui,8,DU_LABEL,0,(struct du_rect){20,140,100,24},_("Archive:"));
         du_property_control(a->ui,9,DU_EDIT,660,(struct du_rect){125,138,355,24},w->archive);
-        du_property_control(a->ui,10,DU_CHECKBOX,664,(struct du_rect){24,178,450,24},_("Compress data in Microsoft .qic archives"))->value=w->backup_compress;
+        du_property_control(a->ui,10,DU_CHECKBOX,664,(struct du_rect){24,174,450,24},_("Compress data in Microsoft .qic archives"))->value=w->backup_compress;
+        du_property_control(a->ui,12,DU_CHECKBOX,665,(struct du_rect){24,202,460,24},_("Co&mpare original and backup files after backing up"))->value=w->backup_compare;
         snprintf(d->text,sizeof(d->text),_("Use .qic for Windows 95/98 interchange, .cbk for Ciuki archives.\nSelect files and restore options on the other tabs."));
     } else if (w->backup_page==1) {
         du_property_control(a->ui,4,DU_LABEL,0,(struct du_rect){20,92,112,24},_("Files / folder:"));
@@ -287,7 +292,7 @@ static int disk_backup_accept(struct du_ui *u,int button,void *ctx)
 int files_backup_open(struct files_app *a,const char *source,const char *archive,int mode)
 {
     if (!a->backup_call) return -ENOSYS;
-    if (mode<0 || mode>3 || a->loading || a->reading || a->job_active || files_disk_busy(a) || du_dialog_id(a->ui)) return -EBUSY;
+    if (mode<0 || mode>4 || a->loading || a->reading || a->job_active || files_disk_busy(a) || du_dialog_id(a->ui)) return -EBUSY;
     disk_stop(a); struct files_disk *w=calloc(1,sizeof(*w)); if (!w) return -ENOMEM;
     int e=pthread_mutex_init(&w->lock,NULL); if (e) { free(w); return -e; }
     a->disk=w; w->app=a; w->backup_call=a->backup_call; w->backup_mode=mode; w->replace=BK_OLDER;w->backup_compress=1;
@@ -463,7 +468,7 @@ static int disk_dialog_result(struct files_app *a,const struct du_event *e)
         break;
     case D_BACKUP:
         if (!e->index) {
-            const char *text=w->backup_mode==3 ? _("Restore files using the selected overwrite policy?\nExisting files may be replaced. A blank restore folder means original locations.") : w->backup_mode==2 ? _("Verify the complete backup catalogue and every file checksum?") : _("Create this backup job?\nIf the archive already exists, it will be replaced after the new archive is complete.");
+            const char *text=w->backup_mode==4 ? _("Compare the backup with the files on the disk?\nA blank restore folder compares the original locations.") : w->backup_mode==3 ? _("Restore files using the selected overwrite policy?\nExisting files may be replaced. A blank restore folder means original locations.") : w->backup_mode==2 ? _("Verify the complete backup catalogue and every file checksum?") : _("Create this backup job?\nIf the archive already exists, it will be replaced after the new archive is complete.");
             du_message(a->ui,D_BACKUP_CONFIRM,_("Confirm Backup"),text,DU_DLG_ICON_WARNING,yes_no,2,1,1);
         }
         break;
@@ -559,7 +564,12 @@ static void disk_service(struct files_app *a)
         if (error && w->mode==DISK_SPACE_QUERY) { /* A background warning query is best effort. */ }
         else if (error && error!=-ECANCELED) error_box(a,w->mode==DISK_BACKUP_RUN ? _("Backup") : w->mode==DISK_COPY_READ || w->mode==DISK_COPY_WRITE ? _("Copy Disk") : w->mode==DISK_CLEAN_SCAN || w->mode==DISK_CLEAN_RUN ? _("Disk Cleanup") : _("Format"),_("The operation could not be completed:"),error);
         else if (w->mode==DISK_BACKUP_RUN) {
-            char text[256]; snprintf(text,sizeof(text),_("%s\nFiles: %u    Folders: %u    Skipped: %u\nProcessed: %llu bytes"),error==-ECANCELED ? _("Backup job cancelled.") : _("Backup job completed."),backup.files,backup.folders,backup.skipped,(unsigned long long)backup.bytes);
+            char text[320]; snprintf(text,sizeof(text),_("%s\nFiles: %u    Folders: %u    Skipped: %u\nProcessed: %llu bytes"),error==-ECANCELED ? _("Backup job cancelled.") : _("Backup job completed."),backup.files,backup.folders,backup.skipped,(unsigned long long)backup.bytes);
+            /* fx-bc-st2: Compare and compare-after report their differences. */
+            if (!error && (w->backup_mode==4 || (w->backup_compare && w->backup_mode<2))) {
+                size_t used=strlen(text);
+                snprintf(text+used,sizeof(text)-used,backup.different ? _("\nCompare found %u differences.") : _("\nCompare found no differences."),backup.different);
+            }
             du_message(a->ui,D_DISK_SUMMARY,_("Backup"),text,DU_DLG_ICON_INFO,NULL,0,0,0);
         }
         else if (!error && w->mode==DISK_COPY_READ) disk_copy_destination(a);

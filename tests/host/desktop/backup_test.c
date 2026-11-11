@@ -91,6 +91,50 @@ int main(int argc,char **argv)
         snprintf(name,sizeof(name),"recovered-%s/README.TXT",variants[i]);path(target,name);expect(target,"recovered from a synthetic archive\r\n");
         snprintf(name,sizeof(name),"recovered-%s/SRC/BIG.BIN",variants[i]);path(target,name);struct stat st;CHECK(!stat(target,&st) && st.st_size==96000);
     }
+    /* fx-bc-st2: Compare job, compare after backup and the job report. */
+    path(full,"compare.cbk"); put(file,"compare me");
+    CHECK(!bk_create(fs,full,sources,2,NULL,NULL,&result));
+    CHECK(!bk_compare(fs,full,NULL,NULL,&result) && !result.different && result.files==3 && result.folders==2);
+    put(file,"compare mE");                                       /* same size, one byte */
+    CHECK(!bk_compare(fs,full,NULL,NULL,&result) && result.different==1);
+    put(file,"compare me, longer");                               /* size */
+    CHECK(!bk_compare(fs,full,NULL,NULL,&result) && result.different==1);
+    CHECK(!unlink(file)); CHECK(!rmdir(empty));                   /* missing file and folder */
+    CHECK(!bk_compare(fs,full,NULL,NULL,&result) && result.different==2);
+    CHECK(!mkdir(empty,0700)); put(file,"compare me");
+    path(dest,"compare-alt"); CHECK(!mkdir(dest,0700)); CHECK(!bk_restore(fs,full,dest,BK_ALWAYS,NULL,&result));
+    put(file,"changed after the restore");
+    CHECK(!bk_compare(fs,full,dest,NULL,&result) && !result.different);    /* alternate location */
+    CHECK(!bk_compare(fs,full,NULL,NULL,&result) && result.different==1);
+    put(file,"compare me");
+    path(qic,"compare.qic"); CHECK(!bk_create(fs,qic,sources,2,NULL,NULL,&result));
+    CHECK(!bk_compare(fs,qic,NULL,NULL,&result) && !result.different && result.files==3);
+    put(file,"compare mE"); CHECK(!bk_compare(fs,qic,NULL,NULL,&result) && result.different==1);
+    put(file,"compare me");
+    struct bk_callbacks after={.options=BK_COMPARE_AFTER};
+    CHECK(!bk_create(fs,full,sources,2,NULL,&after,&result) && !result.different && result.files==3);
+    cancelled=1; cb=(struct bk_callbacks){.ctx=&cancelled,.cancel=cancel};
+    CHECK(bk_compare(fs,full,NULL,&cb,&result)==-ECANCELED);
+    FILE *g=fopen(full,"r+b"); CHECK(g); CHECK(!fseek(g,-1,SEEK_END)); c=fgetc(g); CHECK(!fseek(g,-1,SEEK_END));
+    CHECK(fputc(c^1,g)!=EOF); CHECK(!fclose(g));
+    CHECK(bk_compare(fs,full,NULL,NULL,&result)<0);             /* verified before the disk is read */
+    static char report[FM_PATH]; path(report,"Reports/Report.txt");
+    struct bk_result done={.files=1,.bytes=180736};
+    CHECK(!bk_report(fs,report,"Restore","Restore",&done,0,0,2));
+    done.different=2; CHECK(!bk_report(fs,report,"Weekly","Compare",&done,-EIO,0,2));
+    char text[2048]={0}; FILE *rf=fopen(report,"rb"); CHECK(rf); size_t got=fread(text,1,sizeof(text)-1,rf); CHECK(!fclose(rf)); CHECK(got>0);
+    static const char head[]="Start Job Report\r\n Job Name: Restore\r\n Restore Job Started - ";
+    CHECK(!strncmp(text,head,strlen(head)));
+    CHECK(strstr(text," Processed File Count: 1\r\n Total Bytes Before Compression: 180736\r\n"));
+    CHECK(strstr(text," Operation Completed - Yes\r\n Restore Job Ended - "));
+    CHECK(strstr(text,"End Job Report\r\n\r\nStart Job Report\r\n Job Name: Weekly\r\n"));
+    CHECK(strstr(text,"Files Different: 2\r\n Operation Completed - No\r\n Error: "));
+    for(unsigned i=0;i<400;i++)CHECK(!bk_report(fs,report,"Bulk","Backup",&done,0,0,2));
+    struct stat rs; CHECK(!stat(report,&rs) && rs.st_size<=(off_t)BK_REPORT_MAX && rs.st_size>(off_t)BK_REPORT_MAX-400);
+    rf=fopen(report,"rb"); CHECK(rf); CHECK(!fseek(rf,-18,SEEK_END)); char tail[19]={0}; CHECK(fread(tail,1,18,rf)==18); CHECK(!fclose(rf));
+    CHECK(!strcmp(tail,"End Job Report\r\n\r\n"));
+    CHECK(bk_report(fs,"relative/Report.txt","J","Backup",&done,0,0,0)==-EINVAL);
+    puts("PASS Backup Compare/Report: byte, size, missing file/folder differences, alternate location, QIC compare, compare after backup, cancel, damaged archive refused, Windows 98 report format and bounded history");
     puts("PASS QIC: independent Windows 95/98 raw/compressed archives, multisegment data, empty files, deep directories and native compressed roundtrip");
     printf("PASS Backup: full/differential fixed selection, catalogue/checksums, verify, original/alternate restore, overwrite policies, cancellation and corruption/path/symlink refusals (%u checks)\n",checks);
     return 0;
