@@ -168,3 +168,23 @@ Rows NW-3 (Network applet) and NW-7 (Winsock). Their remaining text:
   from Wine ws2_32 and the Winsock 2 specification.
 - **Rules:** host tests that fail on the old code, reviewed frames, i686 builds, ABI rows, and an inventory
   update. No QEMU, no image builds, no commits, no helper agents. Report in `build/codex/fx-bc-nw6.md`.
+
+## Lane `w16c` (added 2026-11-11 13:15, worktree `../CiukiOS-wt-fx-bc-w16c`)
+
+Row W32-7, the Win16 subsystem. Codex is out of quota until 2026-11-12 23:34, so a Claude agent takes the
+lane. Remaining work:
+- **Ownership and API schemas:** the Win16 API schemas and ownership records the row lists as remaining;
+  check the f5-19 contract (`docs/design/f5-19-win16-subsystem-contract.md`) and
+  `docs/validation/fx-bc-w16ui.md`.
+- **Win386, Universal and flat binary connectors:**
+  - Win386 is the Watcom Win386 extender (32-bit flat programs under Windows 3.x/9x through
+    `W386DLL.EXT`/`win386.ext`);
+  - Universal/flat binaries are the other mixed 16/32-bit forms the contract names.
+  - Implement them as Windows 98 runs them, with sources (the Open Watcom win386 sources are in the Open
+    Watcom tree).
+- **Original-installer path on the host:** run Win16 original-installer forms (Windows 3.x SETUP.EXE with
+  LZ-compressed files, `SETUPAPI`-free INF-less installers) with freely redistributable fixtures, and fix
+  what fails.
+- **Rules:** host tests that fail on the old code, leak detection on, i686 builds, ABI rows, and an
+  inventory update. No QEMU, no image builds, no commits, no helper agents. Report in
+  `build/codex/fx-bc-w16c.md`. If your context gets tight, stop at a clean boundary and write a handover.
