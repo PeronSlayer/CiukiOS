@@ -98,3 +98,18 @@ Rows NW-8 (browser) and NW-11 (Dial-Up). Their remaining text:
 - **For both rows:** host tests that fail on the old code, reviewed frames, i686 builds, ABI rows for new
   records, and an inventory update. No QEMU, no image builds, no commits, no helper agents. Report in
   `build/codex/fx-bc-nw5.md`.
+
+## Lane `ax8` (added 2026-11-11 07:27, worktree `../CiukiOS-wt-fx-bc-ax8`)
+
+The implementation items still open in the accessory rows (`docs/design/os-feature-inventory.md`):
+- **AX-17 Command prompt:** DOS and Win32 standard-handle/personality bridges (pipes and redirection
+  between native, DOS and Win32 programs in one command line, as `COMMAND.COM` under Windows 98 does
+  with Win32 console programs), and Windows binary hive interchange.
+- **AX-2 WordPad:**
+  - independent floating mini-frames (the Format bar and Ruler floating);
+  - out-of-process OLE activation;
+  - link management UI (Edit ▸ Links) with automatic updates.
+- **AX-12 Briefcase:** docking events (update on dock/undock), Add notifications and SingleChangeHook.
+- **For all rows:** host tests that fail on the old code, reviewed frames, i686 builds, ABI rows, and an
+  inventory update. No QEMU, no image builds, no commits, no helper agents. Report in
+  `build/codex/fx-bc-ax8.md`.
