@@ -128,3 +128,28 @@ Row ST-14, backup and recovery (`docs/design/os-feature-inventory.md`, `docs/des
 
 Host tests must fail on the old code. Review frames, compile for i686, add ABI rows, and update the inventory
 row. No QEMU, no image builds, no commits, no helper agents. Report in `build/codex/fx-bc-st2.md`.
+
+## Lanes `dospipe` and `oleoop` (added 2026-11-11 12:00)
+
+Both lanes take over items that ax8 designed but did not build (`build/codex/fx-bc-ax8.md` rounds 2–4,
+`docs/validation/fx-bc-ax8.md` sections 6–8). Base: `wt/beta-img34it` at `7d48c55f8` or later.
+
+- **`dospipe`** (worktree `../CiukiOS-wt-fx-bc-dospipe`): DOS programs in pipelines and redirections,
+  as COMMAND.COM does under Windows 98. The work has three layers:
+  - a desktop launch form that carries three descriptors and a command line, with a second reply that
+    carries the DOS exit status, plus a new VM status field and its ABI row;
+  - a `dosbox` mode that exits with the program;
+  - VMM file names in `dfv2_ifs` bound to the descriptors, used as COMMAND.COM's standard handles.
+  The Terminal's DOS branch (`term_run_command`) uses it.
+- **`oleoop`** (worktree `../CiukiOS-wt-fx-bc-oleoop`): out-of-process OLE (CLSCTX_LOCAL_SERVER) over the
+  round-4 named pipes:
+  - restore Wine rpcrt4's local transport, which patch 0001 removes, either over the kernel32 named-pipe
+    calls or with the needed ntdll calls;
+  - build and start `rpcss`, which patch 0002 disables;
+  - let combase launch `LocalServer32 -Embedding` and register the class object;
+  - rebuild rpcrt4, combase and ole32, and requalify their loading;
+  - write a local-server fixture with its QEMU check described for the lead.
+- **For both lanes:** host tests that fail on the old code, leak detection on, i686 builds, ABI rows, and
+  an inventory update. No QEMU, no image builds, no commits, no helper agents. Report in
+  `build/codex/fx-bc-<lane>.md`. If your context gets tight, stop at a clean boundary and write a
+  handover.
