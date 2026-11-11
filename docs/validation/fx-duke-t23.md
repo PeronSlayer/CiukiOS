@@ -108,7 +108,7 @@ The keyboard's held-break pacing (`dosvm_kbd.c`) measured guest exposure on
 so key handling is unchanged.
 
 `vm_perf_service` gains `pit=E/D` (lead integration: one compact field for the 240-byte record; E = channel 0 periods in the window) and
-D = its divisor), to compare the oscillator with wall time on the T23.
+D = its divisor as programmed, 0 meaning 65536), to compare the oscillator with wall time on the T23.
 
 ### Host evidence
 
