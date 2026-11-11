@@ -107,8 +107,8 @@ The keyboard's held-break pacing (`dosvm_kbd.c`) measured guest exposure on
 `pit.us`; it now uses `pit.exec_us`, which keeps exactly the previous clock,
 so key handling is unchanged.
 
-`vm_perf_service` gains `pit_edges=` (channel 0 periods in the window) and
-`pit_div=` (its divisor), to compare the oscillator with wall time on the T23.
+`vm_perf_service` gains `pit=E/D` (lead integration: one compact field for the 240-byte record; E = channel 0 periods in the window) and
+D = its divisor), to compare the oscillator with wall time on the T23.
 
 ### Host evidence
 
@@ -204,7 +204,7 @@ it fails 10 of 14 cases; with 2 it passes.
 
 In BOOT.LOG, Duke Nukem 3D from the Games menu, full screen, during play:
 
-- `group=vm_perf_service ... pit_edges=E pit_div=D`: `E` within 1 % of
+- `group=vm_perf_service ... pit=E/D`: `E` within 1 % of
   `5 * 1193182 / D` (wall-time oscillator). Before, it would have been
   65-80 % of that.
 - `[dosvm] perf_cost ... irq0=N` (every 2 s): `N` close to

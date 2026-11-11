@@ -388,7 +388,7 @@ class KernelLoaderTests(unittest.TestCase):
             core=json.loads((folder/'builtin-store.json').read_text())['dlls']
             replaced={d['name'] for d in core if d['name'] in staged}
             # Includes ciukishell, OpenGL, G26 Winsock 2 and G15B HTML Help.
-            self.assertEqual(len(core),54)  # fx-beta-glu GLU; then imm32, mpr (fx-bc-nw1), tapi32 (fx-tapi), winspool.drv (printing); the test skips in a worktree without the upper cache, so the count went stale
+            self.assertEqual(len(core),55)  # fx-beta-glu GLU; then imm32, mpr (fx-bc-nw1), netapi32 (fx-bc-nw3), tapi32 (fx-tapi), winspool.drv (printing); the test skips in a worktree without the upper cache, so the count went stale
             self.assertEqual(len(meta['builtins']),len(core)-len(replaced)+len(staged)+len(system))  # + the fx-bc-ax WSH/TWAIN components in C:\WINDOWS\SYSTEM
             self.assertIn('/System/Win32/ws2_32.dll',sources)
             self.assertIn('/System/Win32/hhctrl.ocx',sources)

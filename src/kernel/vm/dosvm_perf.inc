@@ -583,12 +583,14 @@ static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsign
                   id, gen, n, s->port_remaps, s->remap_us, s->batched, s->lean_exits, s->dac_batched, s->linear_direct);
     rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_exits vm=%u gen=%u n=%u gp=%u pf=%u db=%u timer=%u other=%u pm=%u",
                   id, gen, n, s->exits[0], s->exits[1], s->exits[2], s->exits[3], s->exits[4], s->exits[5]);
-    /* fx-duke-t23: pit_edges=, the window's channel 0 periods, and pit_div=,
-     * its divisor now: the oscillator follows wall time, so edges are about
-     * ms * 1193.182 / divisor (Duke3D's slow spots: 65-80 % of that). */
-    rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_service vm=%u gen=%u n=%u ticks=%u timer_us=%llu audio_us=%llu port_overflow=%u pit_edges=%llu pit_div=%u",
+    /* fx-duke-t23: pit=E/D, the window's channel 0 periods E and the divisor D
+     * now: the oscillator follows wall time, so E is about ms * 1193.182 / D
+     * (Duke3D's slow spots: 65-80 % of that). One compact field keeps the
+     * worst-case row within the 240-byte record (E per window fits 32 bits,
+     * D is the 8254's 16-bit reload, 65536 for 0). */
+    rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_service vm=%u gen=%u n=%u ticks=%u timer_us=%llu audio_us=%llu port_overflow=%u pit=%u/%u",
                   id, gen, n, s->ticks, s->timer_us, s->audio_us, s->port_overflow,
-                  (unsigned long long)s->edges, v->pit.channel[0].reload);
+                  (unsigned)s->edges, (unsigned)v->pit.channel[0].reload);
     /* Reuse the short decoder checkpoint row: another row exceeds the
      * four-VM stalled-drain record budget; remap's row is already full. */
     /* fx-doomwin: fast= counts the lean exits retired at trap entry
