@@ -123,7 +123,12 @@ WSH_FILE_ROWS = (('.wsh', 'WSHFile'), ('WSHFile', 'Windows Script Host Settings 
                  ('WSHFile\\shell', 'Open'),
                  ('WSHFile\\shell\\Open\\command', '"C:\\WINDOWS\\WSCRIPT.EXE" "%1" %*'),
                  ('WSHFile\\shell\\Open2\\command', '"C:\\WINDOWS\\COMMAND\\CSCRIPT.EXE" "%1" %*'),
-                 ('WSHFile\\shell\\Edit\\command', '"/Programs/ciuknote" "%1"'))
+                 ('WSHFile\\shell\\Edit\\command', '"/Programs/ciuknote" "%1"'),
+                 # round 4: Windows Script Files (.wsf, XML jobs; sdk/win32/wsh_wsf.inc)
+                 ('.wsf', 'WSFFile'), ('WSFFile', 'Windows Script File'), ('WSFFile\\shell', 'Open'),
+                 ('WSFFile\\shell\\Open\\command', '"C:\\WINDOWS\\WSCRIPT.EXE" "%1" %*'),
+                 ('WSFFile\\shell\\Open2\\command', '"C:\\WINDOWS\\COMMAND\\CSCRIPT.EXE" "%1" %*'),
+                 ('WSFFile\\shell\\Edit\\command', '"/Programs/ciuknote" "%1"'))
 
 
 def render(folder):

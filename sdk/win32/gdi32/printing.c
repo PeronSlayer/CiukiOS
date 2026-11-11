@@ -1018,6 +1018,165 @@ static BOOL set_printer(void *handle,DWORD level,void *data,DWORD command,int wi
 }
 BOOL W32API SetPrinterA(void *h,DWORD l,void *d,DWORD c){return set_printer(h,l,d,c,0);}
 BOOL W32API SetPrinterW(void *h,DWORD l,void *d,DWORD c){return set_printer(h,l,d,c,1);}
+/* fx-bc-net7 round 4: AddPrinter and EnumPrinterDrivers, so that Windows 98
+ * network printing works from programs (WshNetwork.AddWindowsPrinterConnection,
+ * installers): one installed driver, "CiukiOS native" (what GetPrinterDriver
+ * and PRINTER_INFO_2.pDriverName report), environment "Windows 4.0"; a new
+ * printer is a native-spooler printer (apps/libprint cp_add_printer rules:
+ * unique name below 64 characters, a valid native or \\server\share port, eight
+ * printers at most) with the native text driver and the default page, or the
+ * page of PRINTER_INFO_2.pDevMode. Microsoft Learn AddPrinter: level 2 only,
+ * pPrinterName, pPortName, pDriverName and pPrintProcessor required,
+ * ERROR_PRINTER_ALREADY_EXISTS (1802), ERROR_UNKNOWN_PRINTER_DRIVER (1797),
+ * ERROR_UNKNOWN_PRINTPROCESSOR (1798); the result is a printer handle. */
+#define NATIVE_DRIVER "CiukiOS native"
+static BOOL driver_record(DWORD level,void *out,DWORD bytes,DWORD *needed,int wide){
+  DWORD record=level==1?sizeof(DRIVER_INFO_1A):level==2?sizeof(DRIVER_INFO_2A):level==3?sizeof(DRIVER_INFO_3A):0;
+  if(!record)return fail(124);
+  const char *strings[]={NATIVE_DRIVER,"Windows 4.0","C:\\Windows\\System\\gdi32.dll","","C:\\Windows\\System\\gdi32.dll"};
+  DWORD size=record+str_bytes(strings[0],wide);
+  if(level>=2)for(unsigned j=1;j<5;j++)size+=str_bytes(strings[j],wide);
+  if(level==3)size+=str_bytes("",wide)*3+(wide?2:1)+str_bytes("RAW",wide);
+  *needed=size;if(!out || bytes<size)return fail(122);
+  w32_fill(out,0,record);uint8_t *next=(uint8_t *)out+record;
+  if(level==1){((DRIVER_INFO_1A *)out)->pName=pack_string(&next,strings[0],wide);return 1;}
+  DRIVER_INFO_2A *d=out;d->cVersion=0;d->pName=pack_string(&next,strings[0],wide);d->pEnvironment=pack_string(&next,strings[1],wide);
+  d->pDriverPath=pack_string(&next,strings[2],wide);d->pDataFile=pack_string(&next,strings[3],wide);d->pConfigFile=pack_string(&next,strings[4],wide);
+  if(level==3){DRIVER_INFO_3A *r=out;r->pHelpFile=pack_string(&next,"",wide);r->pDependentFiles=pack_string(&next,"",wide);(void)pack_string(&next,"",wide);
+    r->pMonitorName=pack_string(&next,"",wide);r->pDefaultDataType=pack_string(&next,"RAW",wide);}
+  return 1;
+}
+static BOOL enum_drivers(int remote,const char *environment,DWORD level,void *out,DWORD bytes,DWORD *needed,DWORD *returned,int wide){
+  if(!needed || !returned)return fail(87);
+  *needed=*returned=0;
+  if(remote)return fail(1801);
+  if(environment && *environment && w32_stricmp(environment,"Windows 4.0") && w32_stricmp(environment,"Windows x86") && w32_stricmp(environment,"all"))return fail(1805);
+  if(!driver_record(level,out,bytes,needed,wide))return 0;
+  *returned=1;return 1;
+}
+BOOL W32API EnumPrinterDriversA(char *n,char *e,DWORD l,void *b,DWORD s,DWORD *z,DWORD *r){GDI_GUARD;return enum_drivers(n && *n,e,l,b,s,z,r,0);}
+BOOL W32API EnumPrinterDriversW(WCHAR *n,WCHAR *e,DWORD l,void *b,DWORD s,DWORD *z,DWORD *r){
+  GDI_GUARD;char env[64];if(!narrow(env,sizeof(env),e))return 0;return enum_drivers(n && *n,e?env:0,l,b,s,z,r,1);
+}
+static void *add_printer(int remote,DWORD level,const void *data,int wide){
+  if(remote){fail(1801);return 0;}
+  if(level!=2){fail(124);return 0;}
+  const PRINTER_INFO_2A *info=data;
+  if(!info){fail(87);return 0;}
+  char name[64],port[CP_PATH],driver[64],processor[64];
+  int ok=wide?narrow(name,sizeof(name),(const WCHAR *)info->pPrinterName) && narrow(port,sizeof(port),(const WCHAR *)info->pPortName) &&
+             narrow(driver,sizeof(driver),(const WCHAR *)info->pDriverName) && narrow(processor,sizeof(processor),(const WCHAR *)info->pPrintProcessor)
+            :copy_name(name,sizeof(name),info->pPrinterName) && copy_name(port,sizeof(port),info->pPortName) &&
+             copy_name(driver,sizeof(driver),info->pDriverName) && copy_name(processor,sizeof(processor),info->pPrintProcessor);
+  if(!ok)return 0;
+  if(!name[0] || !info->pPortName || !info->pDriverName || !info->pPrintProcessor){fail(87);return 0;}
+  for(const char *q=name;*q;q++)if((unsigned char)*q<32 || *q=='\\' || *q==','){fail(1801);return 0;}   /* ERROR_INVALID_PRINTER_NAME */
+  if(w32_stricmp(driver,NATIVE_DRIVER)){fail(1797);return 0;}
+  if(w32_stricmp(processor,"WinPrint")){fail(1798);return 0;}
+  if(!cp_port_syntax(port,w32_strlen(port))){fail(87);return 0;}
+  if(info->pSecurityDescriptor || (info->Priority && info->Priority!=1) || (info->DefaultPriority && info->DefaultPriority!=1) || info->StartTime || info->UntilTime){fail(50);return 0;}
+  if(!config_lock())return 0;
+  struct cp_config *c=config_load();
+  if(!c){config_unlock();return 0;}
+  unsigned slot=CP_PRINTERS;
+  for(unsigned i=0;i<CP_PRINTERS && ok;i++){
+    if(c->printers[i].present && !w32_stricmp(c->printers[i].name,name))ok=fail(1802);
+    else if(!c->printers[i].present && slot==CP_PRINTERS)slot=i;
+  }
+  if(ok && slot==CP_PRINTERS)ok=fail(8);
+  if(ok){
+    struct cp_printer *p=&c->printers[slot];w32_fill(p,0,sizeof(*p));
+    p->present=1;p->driver=CP_TEXT;local_copy(p->name,sizeof(p->name),name);local_copy(p->port,sizeof(p->port),port);
+    p->page=(struct cp_page){612,792,0,36,36,36,36,1,0,0};   /* cp_page_default (apps/libprint/print.c) */
+    if(info->pDevMode)ok=device_mode(&p->page,info->pDevMode,wide) && printer_page_valid(p,&p->page);
+    if(ok && !c->printers[c->default_printer].present)c->default_printer=slot;   /* the first printer becomes the default */
+    if(ok)ok=save_config(c);
+  }
+  gdi_free(c,sizeof(*c));config_unlock();
+  void *handle=0;
+  if(ok && !OpenPrinterA(name,&handle,0))return 0;
+  return ok?handle:0;
+}
+void *W32API AddPrinterA(char *n,DWORD l,void *d){GDI_GUARD;return add_printer(n && *n,l,d,0);}
+void *W32API AddPrinterW(WCHAR *n,DWORD l,void *d){GDI_GUARD;return add_printer(n && *n,l,d,1);}
+
+/* fx-bc-net7 round 4: Capture Printer Port from Win32 (Windows 98:
+ * WNetAddConnection2 of a print resource with lpLocalName "LPT1", and
+ * WshNetwork.AddWindowsPrinterConnection's port): CiukiDOS-mode output to LPTn
+ * goes to the printer whose port is the network path; without such a
+ * printer one is added, named after the path, with the native driver. The
+ * record is <queue>/capture, struct cp_capture, exactly as apps/libprint
+ * cp_capture_set writes it and src/kernel/vm/dosvm_print.c reads it.
+ * remote NULL ends the capture of the port. */
+static int capture_port(const char *local){
+  if(!local || (local[0]|32)!='l' || (local[1]|32)!='p' || (local[2]|32)!='t' || local[3]<'1' || local[3]>'3' || (local[4] && (local[4]!=':' || local[5])))return -1;
+  return local[3]-'1';
+}
+static int capture_path(char out[220],const char *leaf){
+  char root[200];job_root(root);unsigned n=w32_strlen(root);
+  return n+1+w32_strlen(leaf)<220 && local_copy(out,220,root) && local_copy(out+n,220-n,"/") && local_copy(out+n+1,220-n-1,leaf);
+}
+static int capture_load(struct cp_capture *c){
+  char path[220];
+  if(!capture_path(path,"capture"))return 0;
+  if(!read_record(path,c,sizeof(*c)) || c->magic!=CP_CAPTURE_MAGIC){
+    *c=(struct cp_capture){CP_CAPTURE_MAGIC,{CP_PRINTERS,CP_PRINTERS,CP_PRINTERS}};
+  }
+  for(unsigned i=0;i<3;i++)if(c->printer[i]>CP_PRINTERS)c->printer[i]=CP_PRINTERS;
+  return 1;
+}
+static int capture_save(const struct cp_capture *c){
+  char path[220],tmp[220],backup[220];
+  if(!capture_path(path,"capture") || !capture_path(tmp,"capture.tmp") || !capture_path(backup,"capture.bak"))return fail(206);
+  char root[200];job_root(root);CreateDirectoryA(root,0);
+  void *f=CreateFileA(tmp,0x40000000u,0,0,2,0,0);
+  if(f==BAD_FILE)return 0;
+  int ok=io_write(f,c,sizeof(*c)) && FlushFileBuffers(f);
+  if(!CloseHandle(f))ok=0;
+  if(!ok){DeleteFileA(tmp);return 0;}
+  DeleteFileA(backup);
+  if(!MoveFileA(path,backup) && GetLastError()!=2){DeleteFileA(tmp);return 0;}
+  if(!MoveFileA(tmp,path)){MoveFileA(backup,path);return 0;}
+  DeleteFileA(backup);notify_worker();return 1;
+}
+BOOL W32API CiukiCapturePrinterPortA(const char *local,const char *remote){
+  GDI_GUARD;
+  int port=capture_port(local);
+  if(port<0)return fail(1200);                               /* ERROR_BAD_DEVICE */
+  struct cp_capture capture;if(!capture_load(&capture))return 0;
+  if(!remote){capture.printer[port]=CP_PRINTERS;return capture_save(&capture);}
+  if(!cp_port_is_network(remote) || !cp_port_syntax(remote,w32_strlen(remote)))return fail(67);   /* ERROR_BAD_NET_NAME */
+  struct cp_config *c=config_load();if(!c)return 0;
+  unsigned found=CP_PRINTERS;
+  for(unsigned i=0;i<CP_PRINTERS && found==CP_PRINTERS;i++)if(c->printers[i].present && !w32_stricmp(c->printers[i].port,remote))found=i;
+  gdi_free(c,sizeof(*c));
+  if(found==CP_PRINTERS){
+    char name[64];if(!local_copy(name,sizeof(name),remote)){const char *share=remote+w32_strlen(remote);while(share>remote && share[-1]!='\\' && share[-1]!='/')share--;if(!local_copy(name,sizeof(name),share))return fail(206);}
+    PRINTER_INFO_2A info={0};info.pPrinterName=name;info.pPortName=(char *)remote;info.pDriverName=NATIVE_DRIVER;info.pPrintProcessor="WinPrint";info.pDatatype="RAW";
+    for(char *q=name;*q;q++)if(*q=='\\' || *q==',')*q='/';
+    void *h=add_printer(0,2,&info,0);if(!h)return 0;
+    ClosePrinter(h);
+    if(!(c=config_load()))return 0;
+    for(unsigned i=0;i<CP_PRINTERS && found==CP_PRINTERS;i++)if(c->printers[i].present && !w32_stricmp(c->printers[i].port,remote))found=i;
+    gdi_free(c,sizeof(*c));
+    if(found==CP_PRINTERS)return fail(1801);
+  }
+  capture.printer[port]=found;
+  return capture_save(&capture);
+}
+/* The network path LPTn is captured to, for WNetGetConnection/WNetEnumResource. */
+BOOL W32API CiukiPrinterPortCaptureA(const char *local,char *remote,DWORD capacity){
+  GDI_GUARD;
+  int port=capture_port(local);
+  if(port<0 || !remote)return fail(1200);
+  struct cp_capture capture;if(!capture_load(&capture))return 0;
+  if(capture.printer[port]>=CP_PRINTERS)return fail(2250);  /* ERROR_NOT_CONNECTED */
+  struct cp_config *c=config_load();if(!c)return 0;
+  const struct cp_printer *p=&c->printers[capture.printer[port]];
+  int ok=p->present && cp_port_is_network(p->port) ? (local_copy(remote,capacity,p->port)?1:fail(234)) : fail(2250);
+  gdi_free(c,sizeof(*c));
+  return ok;
+}
 static int device_mode(struct cp_page *page, const void *input, int wide) {
   if (!input)
     return 1;

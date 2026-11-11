@@ -15,7 +15,7 @@
 #define MAIL_FOLDER_NAME 64
 enum { MAIL_INBOX, MAIL_OUTBOX, MAIL_SENT, MAIL_DELETED, MAIL_DRAFTS, MAIL_STANDARD };
 extern const char *const mail_standard_folders[MAIL_STANDARD];   /* on-disk names, English */
-enum { MAIL_FLAG_READ = 1, MAIL_FLAG_REPLIED = 2, MAIL_FLAG_FORWARDED = 4, MAIL_FLAG_UNCERTAIN = 8, MAIL_FLAG_NEWS = 16, MAIL_FLAG_PARTIAL = 32 };   /* NEWS: store_add's file names the article number; PARTIAL: headers only */
+enum { MAIL_FLAG_READ = 1, MAIL_FLAG_REPLIED = 2, MAIL_FLAG_FORWARDED = 4, MAIL_FLAG_UNCERTAIN = 8, MAIL_FLAG_NEWS = 16, MAIL_FLAG_PARTIAL = 32, MAIL_FLAG_UPLOAD = 64 };   /* round 4 UPLOAD: a sent message still to be copied to the IMAP server's Sent folder */   /* NEWS: store_add's file names the article number; PARTIAL: headers only */
 enum { MAIL_ACCOUNT_MAIL = 1, MAIL_ACCOUNT_NEWS = 2 };
 struct mail_account {
     char id[16], name[64];                                       /* id: file-safe, unique */

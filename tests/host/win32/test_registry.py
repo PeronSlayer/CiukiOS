@@ -56,7 +56,12 @@ class RegistryTests(unittest.TestCase):
         # REGISTRY_EXHAUSTIVE=1: the faults case cuts every hive byte instead of
         # sampling the body interior (about 26 minutes under ASan).
         exhaustive=mode=='faults' and self.env.get('REGISTRY_EXHAUSTIVE')=='1'
-        p=subprocess.run([str(self.program),mode,*map(str,args)],capture_output=True,text=True,env=self.env,timeout=3600 if exhaustive else 180)
+        # fx-bc-net7 round 4: every component table seeded into new hives (WSH,
+        # OLE, Shell, WAB) lengthens each sampled cut's reload; the sampled
+        # faults case measured 175-234 s under ASan here, so 180 s
+        # failed on load alone. 600 s keeps a hang visible.
+        p=subprocess.run([str(self.program),mode,*map(str,args)],capture_output=True,text=True,env=self.env,
+                         timeout=3600 if exhaustive else 600 if mode=='faults' else 180)
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
         self.assertIn('PASS',p.stdout)
         print(p.stdout,end='')

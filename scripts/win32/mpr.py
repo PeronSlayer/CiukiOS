@@ -16,7 +16,8 @@ def build(out, base, flags):
         'GetProcessHeap': 0, 'HeapAlloc': 12, 'HeapFree': 12, 'Sleep': 4,
         'WideCharToMultiByte': 32, 'MultiByteToWideChar': 24,
         'CreateThread': 24, 'WaitForSingleObject': 8, 'CloseHandle': 4,
-        'GetUserDefaultUILanguage': 0}),  # fx-l10n: w32/ui_language.h
+        'GetUserDefaultUILanguage': 0,  # fx-l10n: w32/ui_language.h
+        'LoadLibraryA': 4, 'GetProcAddress': 8, 'GetLastError': 0}),  # fx-bc-net7 round 4: Capture Printer Port through the spooler
         codecs.import_library(objects, 'user32', {
             'DialogBoxIndirectParamA': 20, 'EndDialog': 8, 'SetPropA': 12,
             'GetPropA': 8, 'RemovePropA': 8, 'SetDlgItemTextA': 12,

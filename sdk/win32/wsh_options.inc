@@ -11,6 +11,14 @@ enum { CIUKI_SET_TIMEOUT=1, CIUKI_SET_LOGO=2, CIUKI_SET_INTERACTIVE=4 };
 static unsigned ciuki_explicit;
 static int ciuki_default_host; /* 0 unchanged, 1 WScript, 2 CScript */
 static BOOL ciuki_usage,ciuki_debug;
+/* fx-bc-net7 round 4: //Job:id picks the job of a .wsf file (wsh_wsf.inc);
+ * cscript //U writes redirected output as Unicode (UTF-16LE, host.c). */
+static WCHAR ciuki_job[64];
+#ifdef CIUKI_WSH_OPTIONS_HOST
+static BOOL ciuki_unicode_output;
+#else
+BOOL ciuki_unicode_output;
+#endif
 #ifndef CIUKI_WSH_OPTIONS_HOST
 static HANDLE ciuki_watch_stop;
 static DWORD ciuki_watch_start;
@@ -67,6 +75,13 @@ static BOOL ciuki_option(const WCHAR *prop)
     else if(!wcsicmp(prop,L"d")||!wcsicmp(prop,L"x"))ciuki_debug=TRUE;
     else if(!wcsicmp(prop,L"h:wscript"))ciuki_default_host=1;
     else if(!wcsicmp(prop,L"h:cscript"))ciuki_default_host=2;
+#ifdef CSCRIPT_BUILD
+    else if(!wcsicmp(prop,L"u"))ciuki_unicode_output=TRUE;
+#endif
+    else if((prop[0]==L'j'||prop[0]==L'J')&&(prop[1]==L'o'||prop[1]==L'O')&&(prop[2]==L'b'||prop[2]==L'B')&&prop[3]==L':'&&prop[4]) {
+        size_t n=wcslen(prop+4);if(n>=ARRAY_SIZE(ciuki_job))return FALSE;
+        memcpy(ciuki_job,prop+4,(n+1)*sizeof(WCHAR));
+    }
     else if((prop[0]==L't'||prop[0]==L'T')&&prop[1]==L':') {
         LONG value;if(!ciuki_number(prop+2,&value))return FALSE;ciuki_timeout_set(value);ciuki_explicit|=CIUKI_SET_TIMEOUT;
     } else if((prop[0]==L'e'||prop[0]==L'E')&&prop[1]==L':'&&prop[2]) {

@@ -617,7 +617,7 @@ static void test_tls(void)
 
 /* ---- IMAP4rev1 (RFC 3501) ---- */
 struct imap_message { unsigned long uid; unsigned flags; const char *body; int deleted; };   /* flags: 1 \Seen, 2 \Answered */
-static struct { unsigned long validity; struct imap_message inbox[8]; unsigned count; int logindisabled, starttls; } srv;
+static struct { unsigned long validity; struct imap_message inbox[8]; unsigned count; int logindisabled, starttls, special_sent, appends; char appended[1024], append_box[64]; } srv;
 static void imap_fetch_line(struct peer *p, unsigned seq, const struct imap_message *m, int body)
 {
     char head[256]; const char *flags = m->flags == 3 ? "\\Seen \\Answered" : m->flags == 1 ? "\\Seen" : m->flags == 2 ? "\\Answered" : "";
@@ -641,7 +641,20 @@ static void imap_script(struct peer *p)
             peer_send(p, "+ \r\n"); CHECK(!peer_line(p, line, sizeof(line)));
             DONE(strcmp(line, "AG93bmVyAHNlImNyZXQ=") ? "NO bad" : "OK AUTHENTICATE completed");
         } else if (!strcmp(cmd, "LIST \"\" \"*\"")) {
-            peer_send(p, "* LIST (\\HasChildren \\Noselect) \"/\" \"Archive\"\r\n* LIST (\\HasNoChildren) \"/\" \"Archive/Arch&AOk-\"\r\n* LIST () \"/\" inbox\r\n"); DONE("OK");
+            peer_send(p, "* LIST (\\HasChildren \\Noselect) \"/\" \"Archive\"\r\n* LIST (\\HasNoChildren) \"/\" \"Archive/Arch&AOk-\"\r\n* LIST () \"/\" inbox\r\n");
+            if (srv.special_sent) peer_send(p, "* LIST (\\HasNoChildren \\Sent) \"/\" \"Posta inviata\"\r\n");   /* RFC 6154 */
+            DONE("OK");
+        } else if (!strncmp(cmd, "APPEND ", 7)) {                       /* round 4: APPEND mailbox (\Seen) {n} */
+            const char *brace = strrchr(cmd, '{'); unsigned long n = brace ? strtoul(brace + 1, NULL, 10) : 0;
+            CHECK(brace && strstr(cmd, " (\\Seen) {") && n < sizeof(srv.appended));
+            snprintf(srv.append_box, sizeof(srv.append_box), "%.*s", (int)(strstr(cmd, " (\\Seen)") - (cmd + 7)), cmd + 7);
+            peer_send(p, "+ Ready for literal data\r\n");
+            size_t got = 0;
+            while (got < n) { CHECK(!peer_line(p, line, sizeof(line))); size_t k = strlen(line); CHECK(got + k + 2 <= n); memcpy(srv.appended + got, line, k); memcpy(srv.appended + got + k, "\r\n", 2); got += k + 2; }
+            srv.appended[got] = 0; CHECK(!peer_line(p, line, sizeof(line)) && !line[0]);   /* the CRLF that ends the command */
+            srv.appends++; DONE("OK [APPENDUID 42 1] APPEND completed");
+        } else if (!strncmp(cmd, "CREATE ", 7) || !strncmp(cmd, "RENAME ", 7) || !strncmp(cmd, "DELETE ", 7)) {
+            DONE(strstr(cmd, "\"Forbidden\"") ? "NO [NOPERM] not allowed" : "OK completed");
         } else if (!strncmp(cmd, "SELECT ", 7)) {
             selected = !strcmp(cmd + 7, "\"INBOX\"") ? 1 : 2;
             unsigned live = 0; for (unsigned i = 0; i < srv.count; i++) live += !srv.inbox[i].deleted;
@@ -740,6 +753,43 @@ static void test_imap(void)
     net = start_tls_peer(&p, &ctx, "fixture.test", 993, imap_script, 0, 1, 0);
     CHECK(!imap_sync(&net, &store, &a, "se\"cret", &r)); join_peer();
     CHECK(!strncmp(p.log, "[TLS]\na1 CAPABILITY\na2 LOGIN", 28));
+    /* round 4: sent messages are copied to the server's Sent folder (RFC 6154 \Sent first, else "Sent Items" created) */
+    a.security = MAIL_SECURITY_NONE; a.port = 143; srv.starttls = 0; snprintf(a.server, sizeof(a.server), "imap.test");
+    char file[24], other[24]; static const char sent_message[] = "From: owner@test\nTo: ann@x.test\nSubject: copy\n\nkept on the server\n";
+    CHECK(!store_add(&store, "Sent Items", sent_message, sizeof(sent_message) - 1, MAIL_FLAG_READ | MAIL_FLAG_UPLOAD, file));
+    CHECK(!store_add(&store, "Sent Items", "Subject: local\n\nnot uploaded\n", 30, MAIL_FLAG_READ, other));
+    srv.special_sent = 1; srv.appends = 0; memset(&r, 0, sizeof(r)); net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    e = imap_sync(&net, &store, &a, "se\"cret", &r); join_peer();
+    if (e) { fprintf(stderr, "imap append %d %s\n%s", e, net.error, p.log); abort(); }
+    CHECK(srv.appends == 1 && !strcmp(srv.append_box, "\"Posta inviata\"") && !strstr(p.log, "CREATE"));
+    CHECK(!strcmp(srv.appended, "From: owner@test\r\nTo: ann@x.test\r\nSubject: copy\r\n\r\nkept on the server\r\n"));
+    CHECK(store_flags(&store, "Sent Items", file) == MAIL_FLAG_READ && store_flags(&store, "Sent Items", other) == MAIL_FLAG_READ);
+    CHECK(!store_set_flags(&store, "Sent Items", file, MAIL_FLAG_READ | MAIL_FLAG_UPLOAD));
+    srv.special_sent = 0; srv.appends = 0; net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(!imap_sync(&net, &store, &a, "se\"cret", &r)); join_peer();
+    CHECK(srv.appends == 1 && strstr(p.log, " CREATE \"Sent Items\"\n") && !strcmp(srv.append_box, "\"Sent Items\"") && store_flags(&store, "Sent Items", file) == MAIL_FLAG_READ);
+    /* nothing left to upload: no LIST for the Sent folder and no APPEND */
+    srv.appends = 0; net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(!imap_sync(&net, &store, &a, "se\"cret", &r) && !srv.appends); join_peer();
+    /* server folders: modified UTF-7 names, the local cache follows a rename and goes with a delete */
+    char enc[64];
+    CHECK(!imap_encode_name("Ciuki & co", enc, sizeof(enc)) && !strcmp(enc, "Ciuki &- co"));
+    CHECK(!imap_encode_name("\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e", enc, sizeof(enc)) && !strcmp(enc, "&ZeVnLIqe-"));
+    CHECK(!imap_encode_name("Arch\xc3\xa9", enc, sizeof(enc)) && !strcmp(enc, "Arch&AOk-") && imap_encode_name("bad\x01", enc, sizeof(enc)) == -EINVAL);
+    net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(!imap_folder(&net, &store, &a, "se\"cret", IMAP_CREATE, "Bozze \xc3\xa8", NULL)); join_peer();
+    CHECK(strstr(p.log, " CREATE \"Bozze &AOg-\"\n"));
+    CHECK(folder_count(arch) == 1);
+    net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(!imap_folder(&net, &store, &a, "se\"cret", IMAP_RENAME, "Archive/Arch\xc3\xa9", "Old mail")); join_peer();
+    CHECK(strstr(p.log, " RENAME \"Archive/Arch&AOk-\" \"Old mail\"\n") && folder_count("IMAP/imap1/Old mail") == 1);
+    char gone[600]; CHECK(!store_folder_dir(&store, arch, gone, sizeof(gone)) && access(gone, F_OK));
+    net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(!imap_folder(&net, &store, &a, "se\"cret", IMAP_DELETE, "Old mail", NULL)); join_peer();
+    CHECK(strstr(p.log, " DELETE \"Old mail\"\n") && !store_folder_dir(&store, "IMAP/imap1/Old mail", gone, sizeof(gone)) && access(gone, F_OK));
+    net = start_peer(&p, &ctx, "imap.test", 143, imap_script, 0);
+    CHECK(imap_folder(&net, &store, &a, "se\"cret", IMAP_DELETE, "Forbidden", NULL) == -EACCES); join_peer();
+    CHECK(imap_folder(&net, &store, &a, "se\"cret", IMAP_DELETE, "inbox", NULL) == -EPERM);
     puts("PASS imap");
 }
 

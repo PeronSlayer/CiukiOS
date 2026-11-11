@@ -327,6 +327,11 @@ BOOL W32API EnumPortsA(char *, DWORD, void *, DWORD, DWORD *, DWORD *);
 BOOL W32API EnumPortsW(WCHAR *, DWORD, void *, DWORD, DWORD *, DWORD *);
 BOOL W32API GetDefaultPrinterA(char *, DWORD *);
 BOOL W32API GetDefaultPrinterW(WCHAR *, DWORD *);
+/* fx-bc-net7 round 4: Windows 98 network printing. */
+BOOL W32API EnumPrinterDriversA(char *, char *, DWORD, void *, DWORD, DWORD *, DWORD *);
+BOOL W32API EnumPrinterDriversW(WCHAR *, WCHAR *, DWORD, void *, DWORD, DWORD *, DWORD *);
+void *W32API AddPrinterA(char *, DWORD, void *);
+void *W32API AddPrinterW(WCHAR *, DWORD, void *);
 BOOL W32API SetDefaultPrinterA(const char *);
 BOOL W32API SetDefaultPrinterW(const WCHAR *);
 BOOL W32API OpenPrinterA(char *, void **, void *);

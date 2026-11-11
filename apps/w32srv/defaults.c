@@ -68,8 +68,9 @@ static int function(struct wr_server *s) \
 }
 #define COMPONENT_INSTALL(function, marker_path, table, table_version) \
     COMPONENT_INSTALL_AT(function, marker_path, table, "Software\\Classes\\", table_version)
-/* Version 2 (fx-bc-net7): adds the .wsh/WSHFile settings-file rows. */
-COMPONENT_INSTALL(wsh_install,"Software\\CiukiOS\\Components\\WSH",wsh_defaults,2)
+/* Version 2 (fx-bc-net7): adds the .wsh/WSHFile settings-file rows.
+ * Version 3 (fx-bc-net7 round 4): adds the .wsf/WSFFile Windows Script File rows. */
+COMPONENT_INSTALL(wsh_install,"Software\\CiukiOS\\Components\\WSH",wsh_defaults,3)
 /* fx-bc-w32q round 3: the OLE system registration (ole32 proxy/stub
  * interfaces, OLE automation, the Text Object Model), generated from the
  * DLLs' own WINE_REGISTRY resources by scripts/win32/wsh_registration.py
@@ -85,6 +86,13 @@ COMPONENT_INSTALL(ole_install,"Software\\CiukiOS\\Components\\OLE",ole_defaults,
  * AutoComplete and the shell folders reported REGDB_E_CLASSNOTREG. Values a
  * hive already has are kept. Windows 98 Setup writes the same keys. */
 COMPONENT_INSTALL_AT(shell_install,"Software\\CiukiOS\\Components\\Shell",shell_defaults,"",1)
+/* fx-bc-net7 round 4: programs find wab32.dll through WAB_DLL_PATH_KEY
+ * (mingw-w64 wabapi.h) and LoadLibrary its default value; Windows 98 and
+ * Internet Explorer Setup write %CommonProgramFiles%\System\wab32.dll
+ * (Mozilla bug 464704). The loader binds the builtin by its base name. */
+static const struct { const char *key, *name, *value; } wab_defaults[] = {
+    {"Software\\Microsoft\\WAB\\DLLPath", "", "C:\\Program Files\\Common Files\\System\\wab32.dll"}};
+COMPONENT_INSTALL_AT(wab_install,"Software\\CiukiOS\\Components\\WAB",wab_defaults,"",1)
 static int directplay(struct wr_server *s)
 {
     static const struct {
@@ -194,7 +202,7 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
     for(unsigned i=0;i<sizeof(classes)/sizeof(*classes);i++){
         char path[512];snprintf(path,sizeof(path),"Software\\Classes\\%s",classes[i][0]);if(!string(s,ensure(s,0,path),"",classes[i][1],0))return 0;
     }
-    if(!wsh_install(s)||!ole_install(s)||!shell_install(s))return 0;
+    if(!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s))return 0;
     static const char *const input_classes[]={
         "Software\\Classes\\CLSID\\{25E609E0-B259-11CF-BFC7-444553540000}\\InprocServer32",
         "Software\\Classes\\CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32"};

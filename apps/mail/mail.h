@@ -23,7 +23,7 @@
 enum mail_mode { MAIL_BROWSE, MAIL_COMPOSE, MAIL_BOOK };
 enum mail_node_kind { NODE_LOCAL, NODE_FOLDER, NODE_NEWS, NODE_GROUP, NODE_IMAP };   /* NODE_IMAP: an IMAP account; its mailboxes are NODE_FOLDER */
 struct mail_node { int kind, account; char folder[200], label[160]; };
-enum mail_job { JOB_NONE, JOB_SEND_RECEIVE, JOB_GROUPS, JOB_HEADERS, JOB_ARTICLE, JOB_POST, JOB_LDAP };
+enum mail_job { JOB_NONE, JOB_SEND_RECEIVE, JOB_GROUPS, JOB_HEADERS, JOB_ARTICLE, JOB_POST, JOB_LDAP, JOB_IMAP_FOLDER };
 struct mail_app {
     struct du_ui *ui;
     struct mail_store store; int store_ready;
@@ -55,12 +55,13 @@ struct mail_app {
     struct mail_result job_result; unsigned job_done, job_total; char job_group[128]; unsigned long job_number;
     char *job_article; size_t job_article_length; char job_query[128]; unsigned job_found;
     char job_message[160];
+    int job_imap_op; char job_imap_name[128], job_imap_new[128];   /* round 4: JOB_IMAP_FOLDER (imap_folder) */
     int pending_job; char pending_group[128]; unsigned long pending_number;   /* waiting for a password */
     int password_for;
     void (*quit)(void *host); void *host;
     const char *documents;
     struct du_menu menus[6];
-    struct du_menu_item file_items[9], edit_items[5], view_items[3], tools_items[7], message_items[10], help_items[1];
+    struct du_menu_item file_items[10], edit_items[5], view_items[3], tools_items[7], message_items[10], help_items[1];
     char selected_files[4096]; struct du_file_result selection;
     unsigned serial;
 };
@@ -75,10 +76,10 @@ enum {
     MC_DELETE, MC_MARK_READ, MC_MARK_UNREAD, MC_EMPTY_DELETED, MC_SELECT_ALL,
     MC_SEND_RECEIVE, MC_ADDRESS_BOOK, MC_NEWSGROUPS, MC_ACCOUNTS, MC_FIND_PEOPLE, MC_DIRECTORIES,
     MC_REPLY, MC_REPLY_ALL, MC_FORWARD, MC_REPLY_GROUP, MC_ADD_SENDER, MC_ABOUT, MC_REFRESH, MC_CANCEL_JOB, MC_ADD_NEWS, MC_ACCOUNT_PROPERTIES,
-    MC_FORMAT_HTML, MC_FORMAT_PLAIN,
+    MC_FORMAT_HTML, MC_FORMAT_PLAIN, MC_RENAME_FOLDER,
     /* dialogs */
     MD_INFO = 200, MD_PASSWORD, MD_ACCOUNT, MD_IMPORT, MD_EXPORT, MD_ATTACH, MD_SAVE_ATTACH, MD_GROUPS, MD_FOLDER, MD_CONTACT,
-    MD_FIND, MD_DIRECTORY, MD_DELETE_FOLDER, MD_GROUP, MD_TIMER = 1 };
+    MD_FIND, MD_DIRECTORY, MD_DELETE_FOLDER, MD_GROUP, MD_IMAP_FOLDER, MD_IMAP_RENAME, MD_TIMER = 1 };
 int mail_open(struct mail_app *, const char *mail_root, const char *book_dir);   /* before mail_attach */
 void mail_attach(struct mail_app *, struct du_ui *);
 void mail_detach(struct mail_app *);

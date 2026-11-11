@@ -11,6 +11,7 @@
  * implicit TLS on port 993 (RFC 8314). */
 #include "conn.h"
 #include "mime.h"
+#include <dirent.h>   /* before ciuki/abi.h, whose DT_* macros the host header would clash with */
 #include <errno.h>
 #ifdef __CIUKIOS__
 #include <ciuki/abi.h>
@@ -28,7 +29,7 @@
 #define IMAP_MAILBOXES 64
 #define IMAP_STATE_HEADER "CiukiOS IMAP 1"   /* l10n-ignore: on-disk format */
 struct resp { char text[4096]; size_t used; char *lit[IMAP_LITERALS]; size_t lit_len[IMAP_LITERALS]; unsigned lits; };
-struct imap { struct conn c; unsigned tag; char caps[512]; unsigned long exists, uidvalidity; struct resp r; };
+struct imap { struct conn c; unsigned tag; char caps[512]; unsigned long exists, uidvalidity; struct resp r; const char *literal; size_t literal_len; };
 typedef int (*untagged_fn)(struct imap *, void *ctx);
 
 static void resp_clear(struct resp *r)
@@ -139,6 +140,10 @@ static int run(struct imap *m, untagged_fn fn, void *ctx, const char *more, cons
             resp_clear(&m->r); return e;
         }
         if (t[0] == '+') {
+            if (m->literal) {                                           /* APPEND: the message octets, then the end of the command */
+                e = mail_conn_send(&m->c, m->literal, m->literal_len); if (!e) e = mail_conn_send(&m->c, "\r\n", 2);
+                m->literal = NULL; resp_clear(&m->r); continue;
+            }
             if (!more) { e = -EPROTO; break; }
             e = mail_sendf(&m->c, "%s", more); more = NULL; continue;
         }
@@ -211,21 +216,25 @@ static void imap_close(struct imap *m)
     resp_clear(&m->r); mail_conn_close(&m->c);
 }
 /* ---- LIST ---- */
-struct list_ctx { char (*names)[128]; unsigned count; };
+struct list_ctx { char (*names)[128]; unsigned count; int sent; };
 static int on_list(struct imap *m, void *arg)
 {
     struct list_ctx *l = arg; struct cursor c = {m, m->r.text + 2, 0}; char word[160];
     if (next(&c, word, sizeof(word), NULL, NULL) != T_ATOM || strcasecmp(word, "LIST")) return 0;
     if (next(&c, NULL, 0, NULL, NULL) != T_OPEN) return -EPROTO;
     int selectable = 1; enum token t;
-    while ((t = next(&c, word, sizeof(word), NULL, NULL)) == T_ATOM) if (!strcasecmp(word, "\\Noselect") || !strcasecmp(word, "\\NonExistent")) selectable = 0;
+    int sent = 0;
+    while ((t = next(&c, word, sizeof(word), NULL, NULL)) == T_ATOM) {
+        if (!strcasecmp(word, "\\Noselect") || !strcasecmp(word, "\\NonExistent")) selectable = 0;
+        if (!strcasecmp(word, "\\Sent")) sent = 1;                    /* RFC 6154 special use */
+    }
     if (t != T_CLOSE) return -EPROTO;
     next(&c, NULL, 0, NULL, NULL);                                  /* hierarchy delimiter: quoted character or NIL */
     t = next(&c, word, sizeof(word), NULL, NULL);
     if ((t != T_ATOM && t != T_STRING && t != T_LITERAL) || !word[0] || strlen(word) >= 128 || !quotable(word)) return 0;
     if (!strcasecmp(word, "INBOX")) strcpy(word, "INBOX");          /* l10n-ignore: RFC 3501 5.1 case-insensitive INBOX */
     for (unsigned i = 0; i < l->count; i++) if (!strcmp(l->names[i], word)) return 0;
-    if (selectable && l->count < IMAP_MAILBOXES) strcpy(l->names[l->count++], word);
+    if (selectable && l->count < IMAP_MAILBOXES) { if (sent && l->sent < 0) l->sent = (int)l->count; strcpy(l->names[l->count++], word); }
     return 0;
 }
 /* ---- the per-mailbox cache state ---- */
@@ -360,12 +369,148 @@ static int sync_mailbox(struct imap *m, const struct mail_store *s, const struct
     int saved = state_save(path, &st);                              /* whatever was stored is recorded, even after an error */
     free(st.e); return e ? e : saved;
 }
+/* ---- round 4: the Sent folder on the server and folder management ---- */
+static int last_component_is(const char *name, const char *want)
+{
+    const char *leaf = name;
+    for (const char *p = name; *p; p++) if (*p == '/' || *p == '.') leaf = p + 1;
+    return !strcasecmp(leaf, want);
+}
+static int sent_mailbox(struct imap *m, char out[128])
+{
+    struct list_ctx l = {calloc(IMAP_MAILBOXES, 128), 0, -1};
+    if (!l.names) return -ENOMEM;
+    int e = run(m, on_list, &l, NULL, "LIST \"\" \"*\"");   /* l10n-ignore: protocol or interchange text */
+    static const char *const names[] = {"Sent Items", "Sent", "Sent Messages", "Sent Mail"};   /* l10n-ignore: server folder names */
+    int at = l.sent;
+    for (unsigned k = 0; !e && at < 0 && k < sizeof(names) / sizeof(names[0]); k++)
+        for (unsigned i = 0; at < 0 && i < l.count; i++) if (last_component_is(l.names[i], names[k])) at = (int)i;
+    if (!e && at >= 0) strcpy(out, l.names[at]);
+    else if (!e) {                                                   /* Outlook Express creates "Sent Items" on the server */
+        strcpy(out, "Sent Items");   /* l10n-ignore: server folder name */
+        e = run(m, NULL, NULL, NULL, "CREATE \"Sent Items\"");   /* l10n-ignore: protocol or interchange text */
+    }
+    free(l.names); return e;
+}
+/* APPEND mailbox (\Seen) {n}: the message with CRLF line ends (RFC 3501 6.3.11). */
+static int append(struct imap *m, const char *mailbox, const char *data, size_t n)
+{
+    size_t length = 0;
+    for (size_t i = 0; i < n; i++) { if (data[i] == '\r' && i + 1 < n && data[i + 1] == '\n') continue; length += data[i] == '\n' || data[i] == '\r' ? 2 : 1; if (!data[i]) return -EPROTO; }
+    char *crlf = malloc(length ? length : 1); if (!crlf) return -ENOMEM;
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (data[i] == '\r' && i + 1 < n && data[i + 1] == '\n') continue;
+        if (data[i] == '\n' || data[i] == '\r') { crlf[o++] = '\r'; crlf[o++] = '\n'; } else crlf[o++] = data[i];
+    }
+    char name[160]; quote(mailbox, name, sizeof(name));
+    m->literal = crlf; m->literal_len = length;
+    int e = run(m, NULL, NULL, NULL, "APPEND %s (\\Seen) {%zu}", name, length);   /* l10n-ignore: protocol or interchange text */
+    if (m->literal) e = e ? e : -EPROTO;                             /* the server never asked for the message */
+    m->literal = NULL; free(crlf); return e;
+}
+static int upload_sent(struct imap *m, const struct mail_store *s)
+{
+    const char *sent = mail_standard_folders[MAIL_SENT];
+    struct mail_summary *list; unsigned count; int e = store_list(s, sent, &list, &count); if (e) return e == -ENOENT ? 0 : e;
+    char mailbox[128] = "";
+    for (unsigned i = count; !e && i-- > 0;) {                       /* oldest first */
+        if (!(list[i].flags & MAIL_FLAG_UPLOAD)) continue;
+        if (!mailbox[0] && (e = sent_mailbox(m, mailbox))) break;
+        char *data; size_t n; if ((e = store_read(s, sent, list[i].file, &data, &n))) break;
+        e = append(m, mailbox, data, n); free(data);
+        if (!e) e = store_set_flags(s, sent, list[i].file, list[i].flags & ~(unsigned)MAIL_FLAG_UPLOAD);
+    }
+    free(list); return e;
+}
+/* UTF-8 to modified UTF-7 (RFC 3501 5.1.3). */
+int imap_encode_name(const char *in, char *out, size_t cap)
+{
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)in; *p;) {
+        if (*p >= 0x20 && *p < 0x7f) {
+            if (o + 3 >= cap) return -E2BIG;
+            out[o++] = (char)*p; if (*p == '&') out[o++] = '-';
+            p++; continue;
+        }
+        if (*p < 0x20 || *p == 0x7f) return -EINVAL;
+        unsigned short units[64]; unsigned n = 0;                    /* a run of non-ASCII characters as UTF-16 */
+        while (*p && (*p < 0x20 || *p >= 0x7f)) {
+            if (*p < 0x80) return -EINVAL;
+            unsigned cp, k = *p >= 0xf0 ? 3 : *p >= 0xe0 ? 2 : *p >= 0xc0 ? 1 : 0;
+            if (!k) return -EINVAL;
+            cp = *p & (0x3f >> k);
+            for (unsigned j = 1; j <= k; j++) { if ((p[j] & 0xc0) != 0x80) return -EINVAL; cp = cp << 6 | (p[j] & 0x3f); }
+            p += k + 1;
+            if (n + 2 > 64) return -E2BIG;
+            if (cp >= 0x10000) { cp -= 0x10000; units[n++] = (unsigned short)(0xd800 | cp >> 10); units[n++] = (unsigned short)(0xdc00 | (cp & 0x3ff)); }
+            else units[n++] = (unsigned short)cp;
+        }
+        if (o + 2 + (n * 16 + 5) / 6 + 1 >= cap) return -E2BIG;
+        out[o++] = '&';
+        unsigned bits = 0, value = 0;
+        for (unsigned i = 0; i < n; i++) {
+            value = value << 16 | units[i]; bits += 16;
+            while (bits >= 6) { bits -= 6; out[o++] = (char)(((value >> bits) & 63) == 63 ? ',' : B64[(value >> bits) & 63]); }
+        }
+        if (bits) out[o++] = (char)(((value << (6 - bits)) & 63) == 63 ? ',' : B64[(value << (6 - bits)) & 63]);
+        out[o++] = '-';
+    }
+    if (o >= cap) return -E2BIG;
+    out[o] = 0; return 0;
+}
+static int remove_tree(const char *dir)
+{
+    DIR *d = opendir(dir); if (!d) return errno == ENOENT ? 0 : -errno;
+    struct dirent *x; int e = 0; char path[700];
+    while (!e && (x = readdir(d))) {
+        if (!strcmp(x->d_name, ".") || !strcmp(x->d_name, "..")) continue;
+        if (snprintf(path, sizeof(path), "%s/%s", dir, x->d_name) >= (int)sizeof(path)) { e = -ENAMETOOLONG; break; }
+        struct stat st; if (stat(path, &st)) { e = -errno; break; }   /* the CiukiOS libc has no lstat; the cache holds no links */
+        e = S_ISDIR(st.st_mode) ? remove_tree(path) : unlink(path) ? -errno : 0;
+    }
+    closedir(d);
+    if (!e && rmdir(dir)) e = -errno;
+    return e;
+}
+int imap_folder(struct mail_net *net, const struct mail_store *s, const struct mail_account *a, const char *password,
+                enum imap_folder_op op, const char *name, const char *new_name)
+{
+    char mailbox[128], target[128], quoted[160], quoted_new[160];
+    if (!name || !*name || (op == IMAP_RENAME && (!new_name || !*new_name))) return -EINVAL;
+    int e = imap_encode_name(name, mailbox, sizeof(mailbox)); if (e) return e;
+    if (op == IMAP_RENAME && (e = imap_encode_name(new_name, target, sizeof(target)))) return e;
+    if (op != IMAP_CREATE && !strcasecmp(mailbox, "INBOX")) return -EPERM;   /* l10n-ignore: RFC 3501 6.3.4: INBOX cannot be deleted */
+    quote(mailbox, quoted, sizeof(quoted)); if (op == IMAP_RENAME) quote(target, quoted_new, sizeof(quoted_new));
+    struct imap *m = calloc(1, sizeof(*m)); if (!m) return -ENOMEM;
+    m->c.fd = -1;
+    e = imap_open(m, net, a, password);
+    if (!e) {
+        if (op == IMAP_CREATE) e = run(m, NULL, NULL, NULL, "CREATE %s", quoted);   /* l10n-ignore: protocol or interchange text */
+        else if (op == IMAP_RENAME) e = run(m, NULL, NULL, NULL, "RENAME %s %s", quoted, quoted_new);   /* l10n-ignore: protocol or interchange text */
+        else e = run(m, NULL, NULL, NULL, "DELETE %s", quoted);   /* l10n-ignore: protocol or interchange text */
+    }
+    imap_close(m); free(m);
+    if (e || op == IMAP_CREATE) return e;
+    /* The local cache follows the server. */
+    char encoded[128], folder[200], dir[512];
+    if (store_imap_encode(mailbox, encoded, sizeof(encoded))) return 0;
+    snprintf(folder, sizeof(folder), "IMAP/%s/%s", a->id, encoded);   /* l10n-ignore: on-disk names */
+    if (store_folder_dir(s, folder, dir, sizeof(dir))) return 0;
+    if (op == IMAP_DELETE) return remove_tree(dir) == -ENOENT ? 0 : 0;
+    char renamed[200], to[512];
+    if (store_imap_encode(target, encoded, sizeof(encoded))) return 0;
+    snprintf(renamed, sizeof(renamed), "IMAP/%s/%s", a->id, encoded);   /* l10n-ignore: on-disk names */
+    if (!store_folder_dir(s, renamed, to, sizeof(to)) && rename(dir, to) && errno != ENOENT) (void)remove_tree(dir);   /* a stale cache is fetched again */
+    return 0;
+}
 int imap_sync(struct mail_net *net, const struct mail_store *s, const struct mail_account *a, const char *password, struct mail_result *r)
 {
     struct imap *m = calloc(1, sizeof(*m)); if (!m) return -ENOMEM;
     m->c.fd = -1;
-    struct list_ctx l = {calloc(IMAP_MAILBOXES, 128), 0};
+    struct list_ctx l = {calloc(IMAP_MAILBOXES, 128), 0, -1};
     int e = l.names ? imap_open(m, net, a, password) : -ENOMEM;
+    if (!e) e = upload_sent(m, s);
     if (!e) e = run(m, on_list, &l, NULL, "LIST \"\" \"*\"");   /* l10n-ignore: protocol or interchange text */
     if (!e) { int inbox = 0; for (unsigned i = 0; i < l.count; i++) inbox |= !strcmp(l.names[i], "INBOX"); if (!inbox && l.count < IMAP_MAILBOXES) strcpy(l.names[l.count++], "INBOX"); }   /* l10n-ignore */
     for (unsigned i = 0; !e && i < l.count; i++) { mail_progress(net, i, l.count); e = sync_mailbox(m, s, a, l.names[i], r); }

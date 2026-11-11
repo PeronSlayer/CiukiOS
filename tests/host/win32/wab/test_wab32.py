@@ -1,0 +1,140 @@
+"""fx-bc-net7 round 4: wab32.dll, the Windows Address Book COM API (NW-9).
+
+Host tests: the production wab32 sources over the host Win32 model, driven
+through their vtables by the authored client fixture (WABCLIENT.EXE's
+source) and by the API scenarios; the store they read and write is checked
+against the native Address Book code of Mail and News and Find People
+(apps/files/people.c, apps/mail/wab.c, apps/mail/groups.c). The PE builds
+export mingw-w64's wab32.def set and the client binds only those exports."""
+# SPDX-License-Identifier: LGPL-2.1-or-later
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[4]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+HERE = ROOT / 'tests/host/win32/wab'
+# COM calls go through vtables with the object as void *; UBSan's function
+# check would flag every such call, so it is the one check left out.
+SANITIZE = ['nice', '-n', '19', 'clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+            '-fno-sanitize=function', '-fno-sanitize-recover=all']
+PE_FLAGS = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-ffreestanding', '-fno-builtin', '-fno-stack-protector',
+            '-fno-omit-frame-pointer', '-mno-sse', '-mno-sse2', '-mno-mmx', '-O1', '-Wall', '-Wextra', '-Werror']
+BOOK = 'c/Users/Ann/Application Data/CiukiOS/Address Book'
+
+
+def work():
+    parent = ROOT / 'build/host/win32/wab'
+    parent.mkdir(parents=True, exist_ok=True)
+    return tempfile.TemporaryDirectory(prefix='wab-', dir=parent)
+
+
+class AddressBookApiTests(unittest.TestCase):
+    def build(self, temp):
+        model = Path(temp) / 'wab32_test'
+        subprocess.run([*SANITIZE, '-DW32_HOST_MODEL', '-I' + str(ROOT / 'sdk/win32/include'), '-I' + str(ROOT / 'src/kernel/include'),
+                        *map(str, sorted((ROOT / 'sdk/win32/wab32').glob('*.c'))), str(ROOT / 'src/probes/win32_wab/client.c'),
+                        str(HERE / 'win32_fake.c'), str(HERE / 'wab32_test.c'), '-lpthread', '-o', str(model)], check=True)
+        include = Path(temp) / 'include'
+        include.mkdir()
+        (include / 'ciuki').symlink_to(ROOT / 'sdk/sysroot-overlay/include/ciuki', target_is_directory=True)
+        peer = Path(temp) / 'native_peer'
+        subprocess.run([*SANITIZE, '-D_POSIX_C_SOURCE=200809L', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                        '-include', str(ROOT / 'tests/host/desktop/replay_base.h'), '-I', str(ROOT / 'apps/libdeskui'),
+                        '-I', str(ROOT / 'apps/desktop'), '-I', str(ROOT / 'src/kernel/include'), '-I', str(include),
+                        '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), str(HERE / 'native_peer.c'),
+                        *(str(ROOT / s) for s in ('apps/files/people.c', 'apps/mail/wab.c', 'apps/mail/groups.c', 'apps/mail/mime.c')),
+                        '-o', str(peer)], check=True)
+        return model, peer
+
+    def run_tool(self, temp, *args):
+        root = Path(temp) / 'root'
+        env = dict(os.environ, WAB_TEST_DIR=str(root), WAB_TEST_PROFILE='C:\\Users\\Ann', ASAN_OPTIONS='detect_leaks=1', LC_ALL='C')
+        result = subprocess.run(['nice', '-n', '19', *map(str, args)], capture_output=True, text=True, env=env, timeout=240,
+                                errors='replace')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def test_client_api_and_native_store(self):
+        with work() as temp:
+            model, peer = self.build(temp)
+            (Path(temp) / 'root/c').mkdir(parents=True)
+            book = Path(temp) / 'root' / BOOK
+            out = self.run_tool(temp, model, 'client')
+            self.assertIn('PASS wab client', out)
+            for step in ('duplicate: MAPI_E_COLLISION', 'row: Wab Client Fixture', 'resolved: wab.fixture@example.com',
+                         'group: 1 member', 'one-off: ok', 'deleted: contact and group'):
+                self.assertIn(step, out)
+            # the client removed what it added: both files keep only their headers
+            self.assertEqual((book / 'contacts.tsv').read_bytes(), b'CiukiOS Address Book 2\n')
+            self.assertEqual((book / 'groups.tsv').read_bytes(), b'CiukiOS Address Book Groups 1\n')
+            self.assertIn('PASS native write', self.run_tool(temp, peer, 'write', book))
+            out = self.run_tool(temp, model, 'api', book)
+            for line in ('PASS native store through wab32', 'PASS duplicate checks, replace, object changed, size limit, deleted ids',
+                         'PASS contents table sort, bookmarks, FindRow, hierarchy', 'PASS MAPI buffers, caller allocators, WABCreateIProp',
+                         'PASS WAB_PARAM file name opens a separate store',
+                         'PASS profile lock shared with the native Address Book (live wait, stale reclaim)', 'PASS wab32 api'):
+                self.assertIn(line, out)
+            self.assertIn('PASS wab client', self.run_tool(temp, model, 'client', 'keep'))
+            native = self.run_tool(temp, peer, 'read', book)
+            # the edit made through IMailUser::SaveChanges is in the native record, other fields intact
+            self.assertIn('C|Anna M\u00fcller|anna@example.com|+39 02 555 0199|first=Anna|last=M\u00fcller|nick=annam|company=Ciuki Kennels|'
+                          'title=Breeder|emails=anna@work.example;a.m@example.org|bphone=+39 02 555 0199|mobile=+39 333 555 0101|'
+                          'hcity=Milano|notes=line one\nback\\slash\n', native)
+            self.assertIn('C|Wab Client Fixture|wab.fixture@example.com|+39 02 555 0100|first=Wab|company=CiukiOS|title=Tester|'
+                          'hphone=+39 02 555 0100\n', native)
+            self.assertIn('C|After Live Lock||\n', native)
+            self.assertIn('C|After Stale Lock||\n', native)
+            self.assertNotIn('Carla Write', native)
+            self.assertIn('G|Native Group|Anna M\u00fcller <anna@example.com>|outside@example.net\n', native)
+            self.assertIn('G|Wab Client Group|Wab Client Fixture <wab.fixture@example.com>\n', native)
+            self.assertFalse((book / '.profile-lock').exists())
+            self.assertEqual(sorted(p.name for p in book.iterdir()), ['contacts.tsv', 'groups.tsv'])
+            print('\n'.join(l for l in out.splitlines() if l.startswith('PASS')))
+
+    def test_pe_exports_and_client_binding(self):
+        """wab32.dll exports mingw-w64's wab32.def names (stdcall bodies),
+        imports only kernel32 and advapi32, fits the 4 KiB frame limit (the
+        build passes -Wframe-larger-than=4096), and WABCLIENT.EXE binds only
+        wab32 exports that exist."""
+        from scripts.win32 import census, wab32
+        with work() as temp:
+            record = wab32.build(temp, 0x7f000000, PE_FLAGS)
+            image = (Path(temp) / 'wab32.dll').read_bytes()
+            exports = {n for e in census.inspect(image)['exports'] for n in e['names']}
+            self.assertEqual(exports, {'WABOpen', 'WABOpenEx', 'WABCreateIProp', 'DllRegisterServer', 'DllUnregisterServer'})
+            self.assertEqual(record['version'], [0, 0, 0, 0])
+            imported = {row['dll'].lower() for row in census.inspect(image)['imports']}
+            self.assertEqual(imported, {'kernel32.dll', 'advapi32.dll'})
+            program = wab32.build_programs(temp)[0]
+            rows = census.inspect(program.read_bytes())['imports']
+            bound = [s for r in rows if r['dll'].lower() == 'wab32.dll' for s in r['symbols']]
+            self.assertEqual(bound, ['WABOpen'])
+            self.assertLessEqual({r['dll'].lower() for r in rows}, {'kernel32.dll', 'wab32.dll'})
+            # every kernel32/advapi32 import is a function the builtins define
+            for row in census.inspect(image)['imports']:
+                folder = 'kernel32' if row['dll'].lower() == 'kernel32.dll' else 'advapi32'
+                text = ''.join(p.read_text(errors='replace') for p in (ROOT / 'sdk/win32' / folder).glob('*.c'))
+                for symbol in row['symbols']:
+                    self.assertRegex(text, r'W32API\s*\*?\s*' + re.escape(symbol) + r'\(', symbol)
+
+    def test_builtin_store_and_registry_wiring(self):
+        builtins = (ROOT / 'scripts/win32/builtins.py').read_text()
+        self.assertIn("wab32.build(out,wab_base,flags)", builtins)
+        self.assertIn('wab32.build_programs(fixture_source,out)', builtins)
+        # appended after every earlier builtin, so no pinned base moves
+        order = [m.start() for m in re.finditer(r"netapi32\.build\(out|wab32\.build\(out", builtins)]
+        self.assertEqual(len(order), 2)
+        self.assertLess(order[0], order[1])
+        defaults = (ROOT / 'apps/w32srv/defaults.c').read_text()
+        self.assertIn('{"Software\\\\Microsoft\\\\WAB\\\\DLLPath", "", "C:\\\\Program Files\\\\Common Files\\\\System\\\\wab32.dll"}', defaults)
+        self.assertIn('!wab_install(s)', defaults)
+
+
+if __name__ == '__main__':
+    unittest.main()

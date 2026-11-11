@@ -21,6 +21,16 @@ void W32API Sleep(DWORD n) { (void)n; }
 void W32API SetLastError(DWORD e) { last=e; }
 DWORD W32API GetLastError(void) { return last; }
 void w32_diag(const char *a,const char *b,const char *c) { (void)a;(void)b;(void)c; }
+/* round 4: the spooler's Capture Printer Port entry points (gdi32), as MPR
+ * binds them with LoadLibraryA/GetProcAddress. */
+static char captured_to[3][1040];
+static BOOL W32API fake_capture(const char *local,const char *remote)
+{ unsigned p=(unsigned)(local[3]-'1');assert(p<3);if(remote)strcpy(captured_to[p],remote);else captured_to[p][0]=0;return 1; }
+static BOOL W32API fake_captured(const char *local,char *remote,DWORD capacity)
+{ unsigned p=(unsigned)(local[3]-'1');assert(p<3);if(!captured_to[p][0]) { last=2250;return 0; }assert(strlen(captured_to[p])<capacity);strcpy(remote,captured_to[p]);return 1; }
+HANDLE W32API LoadLibraryA(const char *name) { assert(!strcmp(name,"gdi32.dll"));return (HANDLE)(uintptr_t)9; }
+void *W32API GetProcAddress(HANDLE h,const char *name)
+{ assert(h==(HANDLE)(uintptr_t)9);return !strcmp(name,"CiukiCapturePrinterPortA")?(void *)fake_capture:!strcmp(name,"CiukiPrinterPortCaptureA")?(void *)fake_captured:0; }
 DWORD mpr_dialog(HWND h,BOOL disconnect,const NETRESOURCEA *r,DWORD flags)
 { (void)disconnect;(void)r;(void)flags;assert(h==(HWND)(uintptr_t)7||!h);dialogs++;return ~0u; }
 DWORD mpr_restore_dialog(HWND h,const NETRESOURCEA *r,DWORD flags,const char *user)
@@ -166,8 +176,26 @@ int main(void)
     bool printer_found=false;for(unsigned i=0;!printer_found;i++) { struct np_mapping m;bool live;assert(!np_query_resource(router,identity,i,&m,&live));
         printer_found=!strcmp(m.target,"\\\\server\\share-laser")&&m.flags==NP_PRINT&&!m.letter&&live; }
     assert(!WNetCancelConnection2A("\\\\server\\share-laser",0,1));
-    printer.lpLocalName="LPT1";assert(WNetAddConnection2A(&printer,"secret",0,0)==1200);
+    /* round 4: an LPT device is Capture Printer Port: the share is connected
+     * and LPT1 captured; WNetGetConnection, the connected enumeration and
+     * WNetCancelConnection2 see and end the capture; LPT4 is no device. */
+    printer.lpLocalName="LPT4";assert(WNetAddConnection2A(&printer,"secret",0,0)==1200);
+    printer.lpLocalName="LPT1";assert(!WNetAddConnection2A(&printer,"secret",0,0));
+    assert(!strcmp(captured_to[0],"\\\\server\\share-laser"));
+    count=sizeof(remote);assert(!WNetGetConnectionA("LPT1:",remote,&count)&&!strcmp(remote,"\\\\server\\share-laser"));
+    WCHAR wide_remote[64],lpt1[8];wide("LPT1",lpt1);count=2;
+    assert(WNetGetConnectionW(lpt1,wide_remote,&count)==234&&count==strlen("\\\\server\\share-laser")+1);
+    assert(!WNetGetConnectionW(lpt1,wide_remote,&count)&&wide_remote[0]=='\\'&&wide_remote[8]=='\\');
+    HANDLE enumeration;assert(!WNetOpenEnumA(RESOURCE_CONNECTED,RESOURCETYPE_PRINT,0,0,&enumeration));
+    char rows[4096];DWORD listed=16,size=sizeof(rows);bool lpt_listed=false;
+    assert(!WNetEnumResourceA(enumeration,&listed,rows,&size));
+    for(DWORD i=0;i<listed;i++) { NETRESOURCEA *row=(NETRESOURCEA *)rows+i;
+        if(row->lpLocalName&&!strcmp(row->lpLocalName,"LPT1:"))lpt_listed=!strcmp(row->lpRemoteName,"\\\\server\\share-laser")&&row->dwType==RESOURCETYPE_PRINT; }
+    assert(lpt_listed&&!WNetCloseEnum(enumeration));
+    assert(!WNetCancelConnection2A("lpt1",0,1)&&!captured_to[0][0]);
+    count=sizeof(remote);assert(WNetGetConnectionA("LPT1",remote,&count)==2250);
+    assert(!WNetCancelConnection2A("\\\\server\\share-laser",0,1));
     printer.lpLocalName=0;assert(WNetAddConnection2A(&printer,"secret",0,CONNECT_REDIRECT)==1200);
     np_destroy(router);assert(!allocations&&!heaps&&b.connects==b.disconnects);
-    puts("PASS MPR A/W: shared maps, credentials, short buffers, snapshots, stale tokens, remembered/offline, forced busy disconnect, device-less cancellation preserves mapped drives, and dialog dispatch");
+    puts("PASS MPR A/W: shared maps, credentials, short buffers, snapshots, stale tokens, remembered/offline, forced busy disconnect, device-less cancellation preserves mapped drives, LPT capture to a network printer, and dialog dispatch");
 }

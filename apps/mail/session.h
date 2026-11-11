@@ -35,6 +35,17 @@ int nntp_post(struct mail_net *, const struct mail_account *, const char *passwo
 int imap_sync(struct mail_net *, const struct mail_store *, const struct mail_account *, const char *password, struct mail_result *);
 /* A cached mailbox name (modified UTF-7) as UTF-8 for the folder list. */
 void imap_display_name(const char *mailbox, char *out, size_t capacity);
+/* Round 4. RFC 3501 6.3.3-6.3.5 and 6.3.11: Send/Receive copies the messages
+ * an IMAP account sent (MAIL_FLAG_UPLOAD in Sent Items) to the server's Sent
+ * folder with APPEND (\Seen): the mailbox the server marks \Sent (RFC 6154),
+ * else one named "Sent Items", "Sent", "Sent Messages" or "Sent Mail", else a
+ * new "Sent Items", as Outlook Express keeps its special folders on the IMAP
+ * server. imap_folder creates, renames or deletes a server folder (UTF-8
+ * names, sent in modified UTF-7) and moves or removes its local cache. */
+enum imap_folder_op { IMAP_CREATE, IMAP_RENAME, IMAP_DELETE };
+int imap_folder(struct mail_net *, const struct mail_store *, const struct mail_account *, const char *password,
+                enum imap_folder_op, const char *name, const char *new_name);
+int imap_encode_name(const char *utf8, char *out, size_t capacity);   /* modified UTF-7; -E2BIG or -EINVAL */
 /* Reads the cached group list (names matching filter, case-insensitive substring). */
 int nntp_cached_groups(const struct mail_store *, const char *account, const char *filter, char (*names)[128], unsigned capacity);
 #endif

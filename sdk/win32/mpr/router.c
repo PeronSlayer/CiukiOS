@@ -88,6 +88,32 @@ static BOOL equal(const char *a,const char *b)
 static DWORD query(unsigned index,struct ciuki_network_mapping *q)
 { w32_fill(q,0,sizeof(*q));q->operation=CIUKI_NETWORK_ENUM;q->index=index;return mpr_control(q); }
 static DWORD interactive(HWND,const NETRESOURCEA *,const char *,const char *,DWORD);
+/* fx-bc-net7 round 4: an LPT device redirected to a network printer is
+ * Windows 98's Capture Printer Port: WNetAddConnection2 with lpLocalName
+ * "LPT1".."LPT3" connects to the print share and captures the port for
+ * CiukiDOS-mode programs, WNetCancelConnection2("LPT1") ends the capture,
+ * WNetGetConnection and connected enumerations report it. The capture lives
+ * in the spooler (gdi32 CiukiCapturePrinterPortA, apps/libprint capture record). */
+extern HANDLE W32API LoadLibraryA(const char *);
+extern void *W32API GetProcAddress(HANDLE,const char *);
+extern DWORD W32API GetLastError(void);
+static int lpt(const char *s)
+{ return s&&(s[0]|32)=='l'&&(s[1]|32)=='p'&&(s[2]|32)=='t'&&s[3]>='1'&&s[3]<='3'&&(!s[4]||(s[4]==':'&&!s[5])); }
+static void *spooler(const char *name) { HANDLE g=LoadLibraryA("gdi32.dll");return g?GetProcAddress(g,name):0; }
+static DWORD capture(const char *local,const char *remote)
+{
+    BOOL (W32API *set)(const char *,const char *)=(BOOL (W32API *)(const char *,const char *))spooler("CiukiCapturePrinterPortA");
+    if(!set)return 50;
+    if(set(local,remote))return 0;
+    DWORD e=GetLastError();return e?e:31;
+}
+static DWORD captured(const char *local,char *remote,DWORD capacity)
+{
+    BOOL (W32API *get)(const char *,char *,DWORD)=(BOOL (W32API *)(const char *,char *,DWORD))spooler("CiukiPrinterPortCaptureA");
+    if(!get)return 2250;
+    if(get(local,remote,capacity))return 0;
+    DWORD e=GetLastError();return e?e:2250;
+}
 /* save: the MPR password box's "Save this password in your password list"
  * (fx-bc-nw4); the kernel keeps the password only once the server accepts it. */
 static DWORD add_ex(const NETRESOURCEA *r,const char *password,const char *user,DWORD flags,BOOL save)
@@ -95,8 +121,15 @@ static DWORD add_ex(const NETRESOURCEA *r,const char *password,const char *user,
     if(!r||!r->lpRemoteName)return 487;
     if(r->dwType!=RESOURCETYPE_ANY&&r->dwType!=RESOURCETYPE_DISK&&r->dwType!=RESOURCETYPE_PRINT)return 66;
     /* fx-netprint: a device-less printer connection (\\server\printer).
-     * Redirecting an LPT device is Capture Printer Port in Printers. */
-    if(r->dwType==RESOURCETYPE_PRINT&&((r->lpLocalName&&*r->lpLocalName)||(flags&CONNECT_REDIRECT)))return 1200;
+     * round 4: an LPT device is captured to it (Capture Printer Port). */
+    if(r->dwType==RESOURCETYPE_PRINT&&r->lpLocalName&&*r->lpLocalName) {
+        if(!lpt(r->lpLocalName))return 1200;
+        if(r->lpProvider&&*r->lpProvider&&!equal(r->lpProvider,provider))return 1204;
+        NETRESOURCEA share=*r;share.lpLocalName=0;
+        DWORD e=add_ex(&share,password,user,flags&~CONNECT_REDIRECT,save);
+        return e?e:capture(r->lpLocalName,r->lpRemoteName);
+    }
+    if(r->dwType==RESOURCETYPE_PRINT&&(flags&CONNECT_REDIRECT))return 1200;
     if(r->lpProvider&&*r->lpProvider&&!equal(r->lpProvider,provider))return 1204;
     if(flags&~(CONNECT_UPDATE_PROFILE|CONNECT_TEMPORARY|CONNECT_INTERACTIVE|CONNECT_PROMPT|CONNECT_REDIRECT|CONNECT_CURRENT_MEDIA))return 1004;
     if(flags&CONNECT_INTERACTIVE)return interactive(0,r,password,user,flags);
@@ -198,6 +231,7 @@ DWORD W32API WNetAddConnection3W(HWND h,const NETRESOURCEW *r,const WCHAR *p,con
 DWORD W32API WNetCancelConnection2A(const char *name,DWORD flags,BOOL force)
 {
     if(!name)return 487;if(flags&~CONNECT_UPDATE_PROFILE)return 1004;
+    if(lpt(name))return capture(name,0);
     struct ciuki_network_mapping *q=mpr_alloc(sizeof(*q));if(!q)return 8;
     q->operation=CIUKI_NETWORK_DISCONNECT;q->letter=letter(name);
     DWORD e=!q->letter&&!mpr_to_utf8(name,q->target,sizeof(q->target))?206:0;
@@ -210,6 +244,13 @@ DWORD W32API WNetCancelConnectionA(const char *name,BOOL force) { return WNetCan
 DWORD W32API WNetCancelConnectionW(const WCHAR *name,BOOL force) { return WNetCancelConnection2W(name,0,force); }
 static DWORD connection(const char *local,void *remote,DWORD *count,BOOL wide)
 {
+    if(lpt(local)) {
+        if(!count)return 487;
+        char path[1040];DWORD e=captured(local,path,sizeof(path));if(e)return e;
+        int n=mpr_from_utf8(path,0,0,wide);if(n<=0)return 87;
+        if(!remote||*count<(DWORD)n) { *count=(DWORD)n;return 234; }
+        mpr_from_utf8(path,remote,*count,wide);*count=(DWORD)n;return 0;
+    }
     unsigned drive=letter(local);if(!drive)return 1200;if(!count)return 487;
     struct ciuki_network_mapping *q=mpr_alloc(sizeof(*q));if(!q)return 8;DWORD e=2250;
     for(unsigned i=0;i<26;i++) {
@@ -223,8 +264,8 @@ static DWORD connection(const char *local,void *remote,DWORD *count,BOOL wide)
 }
 DWORD W32API WNetGetConnectionA(const char *local,char *remote,DWORD *n) { return connection(local,remote,n,0); }
 DWORD W32API WNetGetConnectionW(const WCHAR *local,WCHAR *remote,DWORD *n)
-{ char a[4];BOOL used=0;return local&&WideCharToMultiByte(1252,0,local,-1,a,4,0,&used)&&!used?connection(a,remote,n,1):1200; }
-struct item { char local[3],remote[1040];DWORD display,usage,type; };
+{ char a[6];BOOL used=0;return local&&WideCharToMultiByte(1252,0,local,-1,a,6,0,&used)&&!used?connection(a,remote,n,1):1200; }
+struct item { char local[6],remote[1040];DWORD display,usage,type; };
 struct enumeration { DWORD token,scope,count,cursor,capacity;struct item *items; };
 static DWORD push(struct enumeration *e,const struct item *row)
 {
@@ -286,6 +327,11 @@ DWORD W32API WNetOpenEnumA(DWORD scope,DWORD type,DWORD usage,const NETRESOURCEA
         }
         result=push(e,&row);if(result)break;
     }
+    /* round 4: captured LPT ports are connected (and remembered) print resources. */
+    if(!result&&(scope==1||scope==3)&&(!type||type==2))for(unsigned port=0;port<3&&!result;port++) {
+        struct item row={.local={'L','P','T',(char)('1'+port),':',0},.display=3,.usage=1,.type=2};
+        if(!captured(row.local,row.remote,sizeof(row.remote)))result=push(e,&row);
+    }
     mpr_free(q);
     if(result) { mpr_free(e->items);mpr_free(e);return result; }
     lock();unsigned slot=0;while(slot<32&&enums[slot])slot++;
@@ -307,7 +353,7 @@ static DWORD enumerate(HANDLE handle,DWORD *count,void *buffer,DWORD *bytes,BOOL
         struct item *row=&e->items[e->cursor+n];
         int a=mpr_from_utf8(row->remote,0,0,wide),b=mpr_from_utf8(provider,0,0,wide);
         if(a<=0||b<=0) { unlock();return 87; }
-        DWORD need=header+(DWORD)(a+b+(row->local[0]?3:0))*step;
+        DWORD need=header+(DWORD)(a+b+(row->local[0]?(int)w32_strlen(row->local)+1:0))*step;
         if(!buffer||need>*bytes-used) {
             if(!n) { *bytes=need;unlock();return 234; }break;
         }used+=need;n++;
@@ -316,7 +362,7 @@ static DWORD enumerate(HANDLE handle,DWORD *count,void *buffer,DWORD *bytes,BOOL
     for(DWORD i=0;i<n;i++) {
         struct item *row=&e->items[e->cursor+i];
         NETRESOURCEA a={.dwScope=e->scope,.dwType=row->type,.dwDisplayType=row->display,.dwUsage=row->usage};
-        if(row->local[0]) { a.lpLocalName=strings;int k=mpr_from_utf8(row->local,strings,3,wide);strings+=k*step; }
+        if(row->local[0]) { a.lpLocalName=strings;int k=mpr_from_utf8(row->local,strings,6,wide);strings+=k*step; }
         a.lpRemoteName=strings;int k=mpr_from_utf8(row->remote,strings,1040,wide);strings+=k*step;
         a.lpProvider=strings;k=mpr_from_utf8(provider,strings,1040,wide);strings+=k*step;
         /* Both records have identical pointer/field layout, including on host. */

@@ -291,7 +291,14 @@ static void component_upgrade(void)
     CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
     CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".wsh","",0,NULL,0,0));CHECK(!get(&s,r.key,"")&&result[40]=='W');
     CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,"WSHFile\\shell\\Open\\command","",0,NULL,0,0));CHECK(!get(&s,r.key,"")&&result[40]=='"');
-    wr_destroy(&s);clear(&d);puts("PASS WSH component upgrade: old hive registration, preserved override, durable deletion and version 2 .wsh rows");
+    /* fx-bc-net7 round 4: a version 2 hive gains the .wsf rows of version 3. */
+    marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\WSH");CHECK(marker);
+    static const uint8_t version2[4]={2,0,0,0};CHECK(!wr_put(&s,marker,"Installed",4,version2,4));
+    struct wr_key *wsf=wr_walk(&s,0,"Software\\Classes\\.wsf");CHECK(wsf&&!wr_remove_value(&s,wsf,""));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".wsf","",0,NULL,0,0));CHECK(!get(&s,r.key,"")&&result[40]=='W'&&result[42]=='S'&&result[44]=='F');
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,"WSFFile\\shell\\Open2\\command","",0,NULL,0,0));CHECK(!get(&s,r.key,"")&&result[40]=='"');
+    wr_destroy(&s);clear(&d);puts("PASS WSH component upgrade: old hive registration, preserved override, durable deletion, version 2 .wsh and version 3 .wsf rows");
 }
 /* fx-bc-w32q round 3: the OLE system registration is in every new hive, as
  * Windows 98 Setup writes it: IDataObject marshals through OLE32's
@@ -328,7 +335,9 @@ static void shell_component(void)
         {W32R_HKCR,"CLSID\\{00021401-0000-0000-C000-000000000046}\\InprocServer32","shell32.dll"}, /* the earlier hand-written row stays */
         {W32R_HKCR,"CLSID\\{13709620-C279-11CE-A49E-444553540000}\\ProgId","Shell.Application.1"},
         {W32R_HKCR,"TypeLib\\{50A7E9B0-70EF-11D1-B75A-00A0C90564FE}\\1.0","Shell32"},
-        {W32R_HKLM,"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MyComputer\\Namespace\\{21EC2020-3AEA-1069-A2DD-08002B30309D}","Control Panel"}};
+        {W32R_HKLM,"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MyComputer\\Namespace\\{21EC2020-3AEA-1069-A2DD-08002B30309D}","Control Panel"},
+        /* fx-bc-net7 round 4: where programs find wab32.dll (wabapi.h WAB_DLL_PATH_KEY) */
+        {W32R_HKLM,"Software\\Microsoft\\WAB\\DLLPath","C:\\Program Files\\Common Files\\System\\wab32.dll"}};
     for(unsigned i=0;i<sizeof(rows)/sizeof(*rows);i++) {
         CHECK(!rpc(&s,10,W32R_OPEN,rows[i].root,rows[i].key,"",0,NULL,0,0));
         CHECK(!get(&s,r.key,"")&&r.type==1&&r.data_bytes==2*(strlen(rows[i].value)+1));
@@ -337,6 +346,7 @@ static void shell_component(void)
     CHECK(!wr_walk(&s,0,"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\Namespace\\{9D20AAE8-0625-44B0-9CA7-71889C2254D9}"));
     CHECK(wr_walk(&s,0,"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\Namespace\\{645FF040-5081-101B-9F08-00AA002F954E}"));
     CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\Shell"));
+    CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\WAB"));
     wr_destroy(&s);clear(&d);puts("PASS Shell component: shell classes, type library and Explorer namespace");
 }
 static void default_deletions(void)

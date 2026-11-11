@@ -88,7 +88,9 @@ static HRESULT ciuki_printer(BSTR name,const char *method)
  * KB 297454: errors 0x80070705 unknown driver, 0x8007070A printer exists).
  * The printer is added with the network path as its port, as a Windows 98
  * network printer; AddPrinterConnection is the NT-only API this replaces.
- * A spooler without AddPrinterW/EnumPrinterDriversW reports ERROR_NOT_SUPPORTED. */
+ * A spooler without AddPrinterW/EnumPrinterDriversW reports ERROR_NOT_SUPPORTED.
+ * Round 4: the spooler provides both (sdk/win32/gdi32/printing.c, driver
+ * "CiukiOS native"), and a given port (LPT1..LPT3) is captured. */
 static HRESULT ciuki_windows_printer(BSTR path,BSTR driver,BSTR port)
 {
     if(!path||!*path)return E_INVALIDARG;
@@ -111,9 +113,15 @@ static HRESULT ciuki_windows_printer(BSTR path,BSTR driver,BSTR port)
     if(SUCCEEDED(hr)) {
         PRINTER_INFO_2W p={0};p.pPrinterName=driver;p.pDriverName=driver;p.pPortName=path;
         p.pPrintProcessor=(LPWSTR)L"WinPrint";p.pDatatype=(LPWSTR)L"RAW";
-        (void)port;   /* the optional port of the 9x form: the printer's own port is its network path */
         HANDLE h=add(NULL,2,(BYTE *)&p);
         if(!h)hr=HRESULT_FROM_WIN32(GetLastError());else close(h);
     }
-    free(list);if(m)FreeLibrary(m);return hr;
+    free(list);if(m)FreeLibrary(m);
+    /* round 4: the optional port of the 9x form is captured to the printer
+     * (Capture Printer Port: an LPT device redirected through MPR). */
+    if(SUCCEEDED(hr)&&port&&*port) {
+        VARIANT none;V_VT(&none)=VT_ERROR;V_ERROR(&none)=DISP_E_PARAMNOTFOUND;
+        hr=ciuki_map(RESOURCETYPE_PRINT,port,path,&none,&none,&none);
+    }
+    return hr;
 }

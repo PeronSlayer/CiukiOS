@@ -57,3 +57,12 @@ LINEADDRESSCAPS, and the Microsoft TAPI 2.1 constants Wine omits added. No Wine
 `dlls/tapi32` code is used: `tapi32/` (tapi32.dll, the Unimodem conversation,
 dialing rules and the configuration dialogs) is original CiukiOS code; Wine's
 `tapi32.spec` is used only as the export-set oracle in the host tests.
+
+The Windows Address Book header `include/w32/wab.h` and `wab32/` (fx-bc-net7
+round 4) take the method orders, structure layouts and constants of the
+mingw-w64 headers `wabapi.h`, `wabdefs.h`, `wabiab.h`, `wabcode.h`,
+`wabtags.h` and `wabutil.h`, which carry no copyright and are placed in the
+Public Domain by the mingw-w64 project, cross-checked against Wine 10.0
+`include/mapidefs.h`, `mapitags.h`, `mapicode.h` and `mapiguid.h`
+(LGPL-2.1-or-later). The declarations are rewritten for the CiukiOS w32 types;
+no implementation code is taken from either project.
