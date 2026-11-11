@@ -11,7 +11,12 @@ enum bc_choice { BC_AUTOMATIC, BC_USE_ORIGINAL, BC_USE_COPY };
 struct bc_stamp { uint64_t size; uint8_t hash[32]; };
 /* Per-member baselines distinguish independent folder edits after reopening. */
 #define BC_MEMBERS 4096u
-struct bc_member { char path[FM_PATH]; struct bc_stamp stamp; unsigned type; };
+/* Catalogue v3: each member keeps one baseline per replica (stamp for the
+ * original, copy_stamp for the Briefcase copy), so files inside a folder have
+ * their own synchronised state and may differ by design, as single files do. */
+struct bc_member { char path[FM_PATH]; struct bc_stamp stamp, copy_stamp; unsigned type; };
+/* A folder member's own status (bc_member_states). */
+struct bc_member_state { char path[FM_PATH]; enum bc_status status; unsigned type; };
 struct bc_entry {
     char name[FM_NAME], original[FM_PATH];
     /* Per-replica baselines (catalogue v2). A registered NotifyReplica or
@@ -49,6 +54,7 @@ struct briefcase {
      * holds its new content; -ENOSYS = no hook / S_FALSE / S_OK: bit copy. */
     int (*propagate)(void *, const char *, const char *, const char *);
     int notify_error; /* last failed notification on Add, 0 when none */
+    int converted;    /* bc_open turned a Send To (CIUKBC01) catalogue into v3; its backup is <catalogue>.files-backup */
 };
 /* All operations return 0/-errno. A VFS must reject links in stat_path.
  * Mutation locks the catalogue and refuses a stale in-memory view. Existing
@@ -62,6 +68,9 @@ int bc_split(struct briefcase *, unsigned index); /* retain the copy, forget its
 /* 1 when another process changed the catalogue (Send To, a second window):
  * the shell change notification of an Add. 0 unchanged, -errno unreadable. */
 int bc_catalog_changed(struct briefcase *);
+/* Per-file states of a folder entry (union of both replicas and the
+ * baseline, sorted by path). *out is malloc'd; 0 or -errno. */
+int bc_member_states(struct briefcase *, unsigned index, struct bc_member_state **out, unsigned *count);
 const char *bc_status_name(enum bc_status);
 
 #define BC_W 700

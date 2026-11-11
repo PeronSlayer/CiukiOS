@@ -23,20 +23,7 @@ BOOL W32API Beep(DWORD frequency, DWORD duration) {
   (void)duration;
   return 1;
 }
-/* No pipe object exists in the CiukiOS Win32 object space yet. */
-BOOL W32API CreatePipe(HANDLE *read, HANDLE *write, SECURITY_ATTRIBUTES *sa, DWORD size) {
-  (void)sa;
-  (void)size;
-  static volatile ULONG once;
-  if (!read || !write) {
-    SetLastError(87);
-    return 0;
-  }
-  if (!__atomic_exchange_n(&once, 1, __ATOMIC_RELAXED))
-    w32_diag("stub", "kernel32.dll", "CreatePipe");
-  SetLastError(120);
-  return 0;
-}
+/* CreatePipe lives with the native descriptor handles in files.c (fx-bc-ax8). */
 /* Windows 98 has no I/O completion ports (CreateIoCompletionPort fails),
  * so no handle can receive a completion packet. */
 BOOL W32API PostQueuedCompletionStatus(HANDLE port, DWORD bytes, uintptr_t key, OVERLAPPED *ov) {

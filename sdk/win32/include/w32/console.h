@@ -73,5 +73,8 @@ typedef struct {
  * the native calls. Personality-private values, never kernel object handles. */
 #define W32_NATIVE_STD_BASE 0x7fffefe0u
 #define W32_NATIVE_STD_HANDLE(fd) (W32_NATIVE_STD_BASE + 4u * (uint32_t)(fd))
+/* Round 2: any native descriptor below 128 (CIUKI_OPEN_MAX), so anonymous
+ * pipes (CreatePipe over the kernel byte pipes) use the same handle space. */
+#define W32_NATIVE_FD_MAX 128u
 #define W32_NATIVE_STD_ENV "CIUKI_STD_HANDLES="
 #endif

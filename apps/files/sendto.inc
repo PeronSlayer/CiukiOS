@@ -78,6 +78,7 @@ extern __typeof__(bc_add) bc_add __attribute__((weak));
 extern __typeof__(bc_refresh) bc_refresh __attribute__((weak));
 extern __typeof__(bc_update) bc_update __attribute__((weak));
 extern __typeof__(bc_split) bc_split __attribute__((weak));
+extern __typeof__(bc_member_states) bc_member_states __attribute__((weak));
 static int bc_shared(const struct fm_vfs *fs,const char *root)
 {
     char *path=malloc(FM_PATH);if(!path)return -ENOMEM;
@@ -138,28 +139,51 @@ static enum fm_briefcase_state bc_shared_state(enum bc_status s)
     return s==BC_CURRENT?FM_BC_CURRENT:s==BC_FROM_ORIGINAL?FM_BC_UPDATE_COPY:s==BC_TO_ORIGINAL?FM_BC_UPDATE_ORIGINAL:
            s==BC_CONFLICT?FM_BC_CONFLICT:s==BC_ORIGINAL_MISSING?FM_BC_ORPHAN:s==BC_COPY_MISSING?FM_BC_COPY_MISSING:FM_BC_UNAVAILABLE;
 }
+/* Rows: each relationship, then each file of a folder relationship with its
+ * own state (catalogue v3), as the Windows 98 Update dialog lists files. */
 static int bc_shared_records(const struct fm_vfs *fs,const char *root,struct fm_briefcase *out)
 {
     struct briefcase *b;int e=bc_shared_open(fs,root,NULL,&b);if(e)return e;
-    if(b->count) { out->records=calloc(b->count,sizeof(*out->records));if(!out->records)e=-ENOMEM; }
-    for(unsigned i=0;!e && i<b->count;i++) {
-        struct fm_briefcase_record *r=&out->records[i];
-        snprintf(r->source,sizeof(r->source),"%s",b->entries[i].original);snprintf(r->member,sizeof(r->member),"%s",b->entries[i].name);
-        r->directory=(unsigned)b->entries[i].tree;
+    unsigned rows=b->count;
+    for(unsigned i=0;i<b->count;i++)rows+=b->entries[i].member_count;
+    if(rows>FM_ENTRIES)rows=FM_ENTRIES;
+    if(rows) { out->records=calloc(rows,sizeof(*out->records));if(!out->records)e=-ENOMEM; }
+    unsigned n=0;
+    for(unsigned i=0;!e && i<b->count && n<rows;i++) {
+        const struct bc_entry *v=&b->entries[i];struct fm_briefcase_record *r=&out->records[n++];
+        snprintf(r->source,sizeof(r->source),"%s",v->original);snprintf(r->member,sizeof(r->member),"%s",v->name);
+        r->directory=(unsigned)v->tree;
+        for(unsigned k=0;!e && k<v->member_count && n<rows;k++) {
+            r=&out->records[n++];
+            if(fm_join(r->source,v->original,v->members[k].path) || fm_join(r->member,v->name,v->members[k].path))e=-ENAMETOOLONG;
+            r->directory=v->members[k].type==FM_DIR;
+        }
     }
-    if(!e){out->count=b->count;out->shared=1;}
+    if(!e){out->count=n;out->shared=1;}
     bc_shared_close(b);return e;
 }
-static int bc_shared_index(const struct briefcase *b,const struct fm_briefcase_record *r)
+/* The relationship of a row; *member receives a folder file's relative path. */
+static int bc_shared_index(const struct briefcase *b,const struct fm_briefcase_record *r,const char **member)
 {
-    for(unsigned i=0;i<b->count;i++)if(!strcmp(b->entries[i].name,r->member) && fm_same_path(b->entries[i].original,r->source))return (int)i;
+    const char *slash=strchr(r->member,'/');size_t n=slash?(size_t)(slash-r->member):strlen(r->member);
+    if(member)*member=slash?slash+1:NULL;
+    for(unsigned i=0;i<b->count;i++) {
+        const struct bc_entry *v=&b->entries[i];
+        if(strlen(v->name)!=n || strncmp(v->name,r->member,n))continue;
+        if(!slash)return fm_same_path(v->original,r->source)?(int)i:-EBUSY;
+        char *source=malloc(FM_PATH);if(!source)return -ENOMEM;
+        int match=v->tree && !fm_join(source,v->original,slash+1) && fm_same_path(source,r->source);
+        free(source);return match?(int)i:-EBUSY;
+    }
     return -EBUSY;   /* rebound or removed by another window */
 }
 static int bc_shared_update(const struct fm_vfs *fs,const char *root,const struct fm_briefcase_record *expected,enum fm_briefcase_action action,const struct fm_send_callbacks *cb)
 {
     struct briefcase *b;int e=bc_shared_open(fs,root,cb,&b);if(e)return e;
-    int index=expected?bc_shared_index(b,expected):-1;
-    if(index==-EBUSY)e=-EBUSY;
+    const char *member=NULL;
+    int index=expected?bc_shared_index(b,expected,&member):-1;
+    if(index<-1)e=index;
+    else if(action==FM_BC_SPLIT && member)e=-EINVAL;   /* a folder is split as a whole */
     else if(action==FM_BC_SPLIT) {
         if(expected)e=bc_split(b,(unsigned)index);
         else while(!e && b->count)e=bc_split(b,b->count-1);
@@ -181,9 +205,17 @@ static int bc_shared_status(const struct fm_vfs *fs,const struct fm_briefcase *f
 {
     if(index>=fb->count)return -EINVAL;
     struct briefcase *b;int e=bc_shared_open(fs,fb->root,cb,&b);if(e)return e;
-    int i=bc_shared_index(b,&fb->records[index]);
+    const char *member=NULL;
+    int i=bc_shared_index(b,&fb->records[index],&member);
     if(i<0)e=i;else e=bc_refresh(b);
     if(!e)*state=bc_shared_state(b->entries[i].status);
+    if(!e && member) {
+        struct bc_member_state *states=NULL;unsigned count=0;
+        e=bc_member_states?bc_member_states(b,(unsigned)i,&states,&count):-ENOTSUP;
+        unsigned k=0;while(!e && k<count && strcmp(states[k].path,member))k++;
+        if(!e)*state=k<count?bc_shared_state(states[k].status):FM_BC_BOTH_MISSING;
+        free(states);
+    }
     bc_shared_close(b);return e;
 }
 void fm_briefcase_free(struct fm_briefcase *b)

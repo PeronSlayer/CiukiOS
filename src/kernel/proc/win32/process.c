@@ -157,8 +157,18 @@ uint32_t w32_process_call(struct proc_thread *t,
     err = executable(t->process, image, env, resolved, &file);
   if (!err)
     err = proc_prepare(t->process, &child);
+  /* fx-bc-ax8: STARTF_USESTDHANDLES over native descriptors (anonymous
+   * pipes): the parent names which of its descriptors become 0-2. */
+  struct ciuki_spawn_fd std_map[3];
+  uint32_t std_count = 0;
+  if (a->handle_flags & W32_SPAWN_STD_MAP)
+    for (uint32_t target = 0; target < 3; target++) {
+      uint32_t source = W32_SPAWN_STD_SOURCE(a->handle_flags, target);
+      if (source != W32_SPAWN_STD_NONE)
+        std_map[std_count++] = (struct ciuki_spawn_fd){(int32_t)source, (int32_t)target};
+    }
   if (!err)
-    err = proc_inherit(child, t->process, 0, 0);
+    err = proc_inherit(child, t->process, std_count ? std_map : 0, std_count);
   if (!err && a->directory) {
     char *full = image;
     err = process_string(a->directory, image, FS_PATH_BYTES);

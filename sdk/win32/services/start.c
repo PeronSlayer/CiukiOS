@@ -163,18 +163,26 @@ NTSTATUS w32_ciuki_start(struct w32_loader *l, struct w32_peb *peb, const char *
     w32_fill(p, 0, sizeof(*p));
     p->MaximumLength = p->Length = sizeof(*p);
     p->Flags = 1;
+    unsigned std_inherited=0;
     const struct ciuki_w32_parameters *boot=(const void *)peb->ProcessParameters;
     if(boot&&boot->version==3&&boot->size>=sizeof(struct ciuki_w32_parameters_v3)){
         const struct ciuki_w32_startup *v=&((const struct ciuki_w32_parameters_v3 *)boot)->startup;
         p->StartingX=v->x;p->StartingY=v->y;p->CountX=v->width;p->CountY=v->height;
         p->CountCharsX=v->chars_x;p->CountCharsY=v->chars_y;p->FillAttribute=v->fill;p->WindowFlags=v->flags;p->ShowWindowFlags=v->show;
         if(v->flags&0x100){p->StandardInput=(void *)(uintptr_t)v->input;p->StandardOutput=(void *)(uintptr_t)v->output;p->StandardError=(void *)(uintptr_t)v->error;}
+        /* fx-bc-ax8: a Win32 parent on native descriptors passed them on
+         * (kernel32 CreateProcess maps them to this child's 0-2). */
+        if(v->flags&0x100){
+            const uint32_t handles[3]={v->input,v->output,v->error};
+            for(unsigned fd=0;fd<3;fd++)if(handles[fd]==W32_NATIVE_STD_HANDLE(fd))std_inherited|=1u<<fd;
+        }
         if(v->title&&!unicode(l->services,(const char *)(uintptr_t)v->title,&p->WindowTitle,0))return STATUS_NO_MEMORY;
     }
     /* Initial native-to-PE shell launch has no Win32 STARTUPINFO record.
      * Never inherit this private fallback over an explicit CreateProcess
      * startup (including an explicit startup without USESHOWWINDOW). */
     w32_native_std_mask=0;
+    if(std_inherited)w32_native_std_mask=std_inherited;
     if(!boot || boot->version!=3){
         /* fx-bc-ax8: the native parent mapped descriptors 0-2 (Terminal
          * pipes or redirections). They become the standard handles, as

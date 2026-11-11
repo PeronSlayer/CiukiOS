@@ -9,27 +9,75 @@ extern int k32_from_utf8(const char *, char *, DWORD);
  * semantics on top of the native descriptor: ReadFile at the end of a pipe
  * fails with ERROR_BROKEN_PIPE, WriteFile to a pipe without a reader fails
  * with ERROR_NO_DATA, a file at its end reads 0 bytes successfully. */
+/* ebx, ecx, edx of the native call: a descriptor or a pointer first. */
 #ifdef W32_HOST_MODEL
-extern int32_t k32_native_host_gate(uint32_t, uint32_t, uintptr_t, uint32_t) __attribute__((weak));
+extern int32_t k32_native_host_gate(uint32_t, uintptr_t, uintptr_t, uint32_t) __attribute__((weak));
 #endif
-static int32_t native_gate(uint32_t op, uint32_t fd, uintptr_t buffer, uint32_t bytes) {
+static int32_t native_gate(uint32_t op, uintptr_t ebx, uintptr_t ecx, uint32_t edx) {
 #ifdef W32_HOST_MODEL
-  return k32_native_host_gate ? k32_native_host_gate(op, fd, buffer, bytes) : -38;
+  return k32_native_host_gate ? k32_native_host_gate(op, ebx, ecx, edx) : -38;
 #else
   int32_t result;
   __asm__ volatile("pushl %%ebp; xorl %%ebp,%%ebp; int $0x80; popl %%ebp"
                    : "=a"(result)
-                   : "a"(op), "b"(fd), "c"(buffer), "d"(bytes), "S"(0), "D"(0)
+                   : "a"(op), "b"(ebx), "c"(ecx), "d"(edx), "S"(0), "D"(0)
                    : "memory", "cc");
   return result;
 #endif
 }
-int k32_native_std(HANDLE h) {
-  uint32_t v = (uint32_t)(uintptr_t)h;
-  return v >= W32_NATIVE_STD_BASE && v <= W32_NATIVE_STD_HANDLE(2) && !(v & 3) ? (int)((v - W32_NATIVE_STD_BASE) / 4) : -1;
-}
 static DWORD native_error(int32_t e) {
   return e == -32 ? 232 : e == -9 ? 6 : e == -14 ? 998 : e == -22 ? 87 : e == -28 ? 112 : e == -5 ? 1117 : 31;
+}
+int k32_native_std(HANDLE h) {
+  uint32_t v = (uint32_t)(uintptr_t)h;
+  return v >= W32_NATIVE_STD_BASE && v < W32_NATIVE_STD_HANDLE(W32_NATIVE_FD_MAX) && !(v & 3) ? (int)((v - W32_NATIVE_STD_BASE) / 4) : -1;
+}
+static HANDLE native_handle(int32_t fd) { return (HANDLE)(uintptr_t)W32_NATIVE_STD_HANDLE(fd); }
+/* HANDLE_FLAG_INHERIT is the descriptor's FD_CLOEXEC, inverted. */
+static BOOL native_inherit(int fd, BOOL inherit) {
+  int32_t r = native_gate(CIUKI_SYS_FCNTL, (uint32_t)fd, F_SETFD, inherit ? 0 : FD_CLOEXEC);
+  if (r) { SetLastError(native_error(r)); return 0; }
+  return 1;
+}
+int k32_native_inheritable(HANDLE h) {
+  int fd = k32_native_std(h);
+  int32_t r = fd < 0 ? -9 : native_gate(CIUKI_SYS_FCNTL, (uint32_t)fd, F_GETFD, 0);
+  return r < 0 ? r : !(r & FD_CLOEXEC);
+}
+BOOL k32_native_set_inherit(HANDLE h, BOOL inherit) {
+  int fd = k32_native_std(h);
+  if (fd < 0) { SetLastError(6); return 0; }
+  return native_inherit(fd, inherit);
+}
+/* DuplicateHandle within this process: a new descriptor of the same pipe or
+ * file (dup), with its own inheritance; DUPLICATE_CLOSE_SOURCE closes h. */
+BOOL k32_native_duplicate(HANDLE h, HANDLE *out, BOOL inherit, DWORD options) {
+  int fd = k32_native_std(h);
+  int32_t copy = fd < 0 ? -9 : native_gate(CIUKI_SYS_DUP, (uint32_t)fd, 0, 0);
+  if (copy < 0) { SetLastError(native_error(copy)); return 0; }
+  if ((uint32_t)copy >= W32_NATIVE_FD_MAX) { native_gate(CIUKI_SYS_CLOSE, (uint32_t)copy, 0, 0); SetLastError(4); return 0; }
+  if (!native_inherit(copy, inherit)) { native_gate(CIUKI_SYS_CLOSE, (uint32_t)copy, 0, 0); return 0; }
+  if (options & 1) native_gate(CIUKI_SYS_CLOSE, (uint32_t)fd, 0, 0);
+  if (out) *out = native_handle(copy);
+  return 1;
+}
+/* CreatePipe: an anonymous pipe over the kernel byte pipe (one direction,
+ * 4096-byte ring; the size is a hint, as Windows treats it). Handles are
+ * inheritable when the security attributes say so. */
+BOOL W32API CreatePipe(HANDLE *read, HANDLE *write, SECURITY_ATTRIBUTES *sa, DWORD size) {
+  (void)size;
+  if (!read || !write) { SetLastError(87); return 0; }
+  int32_t fds[2] = {-1, -1};
+  int32_t r = native_gate(CIUKI_SYS_CHANNEL_PAIR, (uintptr_t)fds, CIUKI_CHANNEL_PIPE, 0);
+  if (r) { SetLastError(r == -24 ? 4 : native_error(r)); return 0; }
+  BOOL inherit = sa && sa->inherit;
+  if ((uint32_t)fds[0] >= W32_NATIVE_FD_MAX || (uint32_t)fds[1] >= W32_NATIVE_FD_MAX ||
+      !native_inherit(fds[0], inherit) || !native_inherit(fds[1], inherit)) {
+    native_gate(CIUKI_SYS_CLOSE, (uint32_t)fds[0], 0, 0); native_gate(CIUKI_SYS_CLOSE, (uint32_t)fds[1], 0, 0);
+    SetLastError(4); return 0;
+  }
+  *read = native_handle(fds[0]); *write = native_handle(fds[1]);
+  return 1;
 }
 /* 0 failure, else FILE_TYPE_DISK/CHAR/PIPE from the descriptor's mode. */
 static DWORD native_type(int fd) {

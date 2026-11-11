@@ -127,6 +127,12 @@ struct ciuki_w32_spawn_args {
   uint32_t startup, handle_flags;
 };
 _Static_assert(sizeof(struct ciuki_w32_spawn_args) == 72, "spawn wire");
+/* fx-bc-ax8: handle_flags bit 4 maps the child's standard descriptors 0-2
+ * from parent descriptors (STARTF_USESTDHANDLES over native pipes): byte
+ * 1+n is the parent descriptor for target n, 0xff keeps the default. */
+#define W32_SPAWN_STD_MAP 0x10u
+#define W32_SPAWN_STD_NONE 0xffu
+#define W32_SPAWN_STD_SOURCE(flags, target) (((flags) >> (8u + 8u * (target))) & 0xffu)
 struct ciuki_w32_snapshot_args {
   struct ciuki_w32_header header;
   uint32_t action, handle, flags, pid, buffer, bytes, result, error;

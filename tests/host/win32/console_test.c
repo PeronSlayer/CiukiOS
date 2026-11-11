@@ -19,6 +19,7 @@ static uint32_t pid = 10, error, console_id, terminated, redirect_writes;
 static jmp_buf terminate_return;
 static int control_on_sleep, fail_thread;
 static unsigned fail_enroll, fail_resume, cancelled_workers;
+static DWORD spawn_handle_flags;
 static DWORD spawn_flags, spawn_pid = 11, resumed, live_threads = 2,
                           snapshot_closes;
 static DWORD(W32API *worker_entry)(void *);
@@ -217,6 +218,7 @@ int32_t w32_ciuki_call(void *args, uint32_t size) {
     struct ciuki_w32_spawn_args *a = args;
     assert(size == sizeof(*a));
     spawn_flags = a->flags;
+    spawn_handle_flags = a->handle_flags;
     a->pid = spawn_pid;
     a->tid = 100 + spawn_pid;
     a->process_handle = 0x800;
@@ -530,11 +532,53 @@ int ns_file(const char *path);
 long ns_read(int fd, void *p, unsigned n);
 long ns_write(int fd, const void *p, unsigned n);
 int ns_close(int fd);
+int ns_cloexec(int fd);
+extern BOOL W32API CreatePipe(HANDLE *, HANDLE *, SECURITY_ATTRIBUTES *, DWORD);
+extern int k32_native_inheritable(HANDLE);
+extern BOOL k32_native_set_inherit(HANDLE, BOOL);
+extern BOOL k32_native_duplicate(HANDLE, HANDLE *, BOOL, DWORD);
 int ns_rewind(int fd);
 extern int k32_native_std(HANDLE);
 extern BOOL k32_native_close(HANDLE);
 DWORD W32API GetFileType(HANDLE);
 BOOL W32API FlushFileBuffers(HANDLE);
+
+/* fx-bc-ax8 round 2: CreatePipe over the kernel byte pipe, inheritance as
+ * FD_CLOEXEC, DuplicateHandle, and CreateProcess passing pipe ends and the
+ * parent's native standard handles to the child's descriptors 0-2. */
+static void anonymous_pipes(void) {
+  HANDLE r, w, w2; DWORD done; char buffer[32];
+  SECURITY_ATTRIBUTES sa = {.length = sizeof(sa), .inherit = 1};
+  assert(CreatePipe(&r, &w, NULL, 0) && k32_native_std(r) > 2 && k32_native_std(w) > 2);
+  assert(!k32_native_inheritable(r) && ns_cloexec(k32_native_std(w)) == 1);
+  assert(k32_native_set_inherit(w, 1) && k32_native_inheritable(w) == 1 && !ns_cloexec(k32_native_std(w)));
+  assert(GetFileType(r) == 3 && WriteFile(w, "pipe data", 9, &done, NULL) && done == 9);
+  assert(ReadFile(r, buffer, sizeof(buffer), &done, NULL) && done == 9 && !memcmp(buffer, "pipe data", 9));
+  assert(k32_native_duplicate(w, &w2, 0, 0) && w2 != w && !k32_native_inheritable(w2));
+  assert(WriteFile(w2, "dup", 3, &done, NULL) && ReadFile(r, buffer, sizeof(buffer), &done, NULL) && done == 3);
+  assert(k32_native_duplicate(w2, &w2, 1, 1) && k32_native_inheritable(w2) == 1);   /* DUPLICATE_CLOSE_SOURCE */
+  assert(k32_native_close(w) && k32_native_close(w2));
+  SetLastError(0); assert(!ReadFile(r, buffer, 1, &done, NULL) && GetLastError() == 109);
+  assert(k32_native_close(r));
+  HANDLE ir, iw; assert(CreatePipe(&ir, &iw, &sa, 4096) && k32_native_inheritable(ir) == 1 && k32_native_inheritable(iw) == 1);
+  /* STARTF_USESTDHANDLES with a pipe end: the child's descriptor 1 is it. */
+  struct startup_a startup = {.size = sizeof(startup), .flags = 0x100, .input = NULL, .output = iw, .error = iw};
+  struct process_info child; char env[2] = {0};
+  assert(CreateProcessA("C:\\Tools\\child.exe", NULL, NULL, NULL, 1, 0, env, NULL, &startup, &child));
+  assert((spawn_handle_flags & 0x10) && ((spawn_handle_flags >> 8) & 0xff) == 0xff &&
+         ((spawn_handle_flags >> 16) & 0xff) == (DWORD)k32_native_std(iw) && ((spawn_handle_flags >> 24) & 0xff) == (DWORD)k32_native_std(iw));
+  assert(CreateProcessA("C:\\Tools\\child.exe", NULL, NULL, NULL, 0, 0, env, NULL, &startup, &child));
+  assert(!(spawn_handle_flags & 0x10));   /* bInheritHandles FALSE: no handles pass */
+  /* A child of a process on the native command line shares it, as a
+   * console child shares the console; a new console or a detached child does not. */
+  struct startup_a plain = {.size = sizeof(plain)};
+  assert(CreateProcessA("C:\\Tools\\child.exe", NULL, NULL, NULL, 0, 0, env, NULL, &plain, &child));
+  assert((spawn_handle_flags & 0x10) && ((spawn_handle_flags >> 8) & 0xff) == 0 && ((spawn_handle_flags >> 16) & 0xff) == 1 && ((spawn_handle_flags >> 24) & 0xff) == 2);
+  assert(CreateProcessA("C:\\Tools\\child.exe", NULL, NULL, NULL, 0, 0x10, env, NULL, &plain, &child) && !(spawn_handle_flags & 0x10));
+  assert(CreateProcessA("C:\\Tools\\child.exe", NULL, NULL, NULL, 0, 0x8, env, NULL, &plain, &child) && !(spawn_handle_flags & 0x10));
+  assert(k32_native_close(ir) && k32_native_close(iw));
+  puts("PASS anonymous pipes: CreatePipe, inheritance, DuplicateHandle, broken pipe, STARTF pipe ends and bridged children map to descriptors 0-2");
+}
 static void native_standard_streams(const char *scratch) {
   ns_ignore_sigpipe();   /* the Terminal starts a PE with SIGPIPE ignored */
   int in[2], out[2]; assert(!ns_pipe(in) && !ns_pipe(out));
@@ -547,8 +591,9 @@ static void native_standard_streams(const char *scratch) {
   parameters[0].StandardError = (HANDLE)(uintptr_t)W32_NATIVE_STD_HANDLE(2);
   HANDLE hin = GetStdHandle(STD_INPUT_HANDLE), hout = GetStdHandle(STD_OUTPUT_HANDLE), herr = GetStdHandle(STD_ERROR_HANDLE);
   assert(k32_native_std(hin) == 0 && k32_native_std(hout) == 1 && k32_native_std(herr) == 2);
-  assert(k32_native_std((HANDLE)(uintptr_t)(W32_NATIVE_STD_BASE + 2)) < 0 && k32_native_std((HANDLE)(uintptr_t)W32_NATIVE_STD_HANDLE(3)) < 0);
+  assert(k32_native_std((HANDLE)(uintptr_t)(W32_NATIVE_STD_BASE + 2)) < 0 && k32_native_std((HANDLE)(uintptr_t)W32_NATIVE_STD_HANDLE(W32_NATIVE_FD_MAX)) < 0 && k32_native_std((HANDLE)(uintptr_t)W32_NATIVE_STD_HANDLE(3)) == 3);
   assert(GetFileType(hin) == 3 && GetFileType(hout) == 3 && GetFileType(herr) == 1);
+  anonymous_pipes();
   DWORD done = 99; char buffer[64];
   ns_short_writes = 1;
   assert(WriteFile(hout, "hello pipe", 10, &done, NULL) && done == 10); ns_short_writes = 0;

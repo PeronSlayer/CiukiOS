@@ -527,6 +527,38 @@ static void test_advpack_process_flags(struct proc_thread *parent)
         CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
         proc_discard(child);
     }
+    /* fx-bc-ax8: STARTF_USESTDHANDLES over native descriptors: the parent's
+     * descriptors 5 and 6 become the child's 1 and 2; 0 keeps the default. */
+    {
+        struct proc_fd saved[7];memcpy(saved,parent->process->fds,sizeof(saved));
+        struct test_object pipe_ends[2]={{.object={obj_retain,obj_release,true},.id=0},{.object={obj_retain,obj_release,true},.id=1}};
+        unsigned refs[2]={object_refs[0],object_refs[1]};
+        parent->process->fds[5]=(struct proc_fd){&pipe_ends[0].object,0};
+        parent->process->fds[6]=(struct proc_fd){&pipe_ends[1].object,0};
+        uint32_t map=W32_SPAWN_STD_MAP|(W32_SPAWN_STD_NONE<<8)|(5u<<16)|(6u<<24);
+        struct ciuki_w32_spawn_args a={.image=scratch.address,.command=scratch.address+256,
+            .environment=scratch.address+512,.environment_bytes=sizeof(env),.handle_flags=map};
+        a.header=(struct ciuki_w32_header){1,sizeof(a),W32_PROCESS,0};
+        CHECK(!w32_record_validate(&a,sizeof(a),true));
+        CHECK(!w32_process_call(parent,&a) && !a.error && a.pid);
+        struct process *child=proc_find(a.pid);CHECK(child);
+        CHECK(child->fds[1].object==&pipe_ends[0].object && child->fds[2].object==&pipe_ends[1].object);
+        CHECK(child->fds[0].object==parent->process->fds[0].object);
+        CHECK(object_refs[0]==refs[0]+1 && object_refs[1]==refs[1]+1);
+        CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
+        proc_discard(child);
+        struct ciuki_w32_spawn_args bad=a;bad.pid=bad.tid=bad.process_handle=bad.thread_handle=bad.error=0;
+        bad.handle_flags=W32_SPAWN_STD_MAP|(200u<<8)|(W32_SPAWN_STD_NONE<<16)|(W32_SPAWN_STD_NONE<<24);
+        CHECK(w32_record_validate(&bad,sizeof(bad),true)==-EINVAL);
+        bad.handle_flags=0x20;CHECK(w32_record_validate(&bad,sizeof(bad),true)==-EINVAL);
+        bad.handle_flags=W32_SPAWN_STD_MAP|(9u<<8)|(W32_SPAWN_STD_NONE<<16)|(W32_SPAWN_STD_NONE<<24);   /* descriptor 9 is not open */
+        CHECK(w32_process_call(parent,&bad)<0 || bad.error);
+        parent->process->fds[5].flags=FD_CLOEXEC;bad.error=0;   /* a non-inheritable source never reaches a child */
+        bad.handle_flags=W32_SPAWN_STD_MAP|(5u<<8)|(W32_SPAWN_STD_NONE<<16)|(W32_SPAWN_STD_NONE<<24);
+        CHECK(w32_process_call(parent,&bad)<0 || bad.error);
+        memcpy(parent->process->fds,saved,sizeof(saved));
+        puts("PASS w32 spawn standard descriptor map: pipe ends become 0-2, default kept, invalid sources refused");
+    }
     /* fx-launchfb: real CreateProcess publication, independent pending children,
      * FORCEOFF/ON, delegated desktop query, presentation, idle, exit and timeout. */
     struct process *children[4];

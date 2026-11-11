@@ -58,10 +58,6 @@ msgid "This Briefcase is in use, or its lock owner cannot be verified. Retry aft
 msgstr "Questa Valigetta è in uso oppure non è possibile verificare chi ne detiene il blocco. Riprovare al termine dell'altro aggiornamento."
 
 #: apps/accessories/briefcase_view.c
-msgid "This Briefcase was created by Send To in Files and keeps its own list of files. Update it from Files with File > Briefcase Update Status."
-msgstr "Questa Valigetta è stata creata con Invia a in File e tiene un proprio elenco di file. Aggiornala da File con File > Stato aggiornamento Valigetta."
-
-#: apps/accessories/briefcase_view.c
 #, c-format
 msgid "%u file(s) - %.*s"
 msgstr "%u file - %.*s"

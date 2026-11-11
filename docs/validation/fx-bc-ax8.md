@@ -187,3 +187,97 @@
 - Terminal: `ECHO hello | FIND.EXE "h"`-style Win32 console program and `SORT.EXE < file > out`
   with a real CUI PE: output in the Terminal, no console window, exit code; `ProgramThatWrites |
   MORE` with an early-closing reader ends with ERROR_NO_DATA, not a crash.
+
+## 6. Round 2 (2026-11-11, lead request of 08:45)
+
+### AX-12: per-file state and the earlier Send To catalogue
+
+- **Catalogue v3.** Each folder member has one baseline per replica (`stamp`, `copy_stamp`);
+  v0-v2 load with `copy = stamp`. A folder update now plans two private trees, one per replica:
+  - files equal on both sides, or each at its own baseline, keep their own bytes (they may
+    differ by design);
+  - a one-sided change goes to the other side through that file's SingleChangeHook when
+    registered (the reconciler updates a private snapshot written into the other replica's
+    stage), otherwise by copy;
+  - a conflict takes the choice or the registered reconciler for that file only.
+
+  Both stages are published against the observed trees, as before. INotifyReplica on a folder
+  Add now persists each file's saved state.
+- **Per-file status.** `bc_member_states` gives each file of a folder its own status, and Files'
+  Update Status lists the folder's files as rows with their states (the Windows 98 Update dialog
+  lists files); updating a file row updates its folder; a file row cannot be split alone.
+- **CIUKBC01 conversion.** The first open of an earlier Send To catalogue converts it to v3
+  under the lock. The old file stays as `.ciuki-briefcase.files-backup` and is restored if the
+  save fails. Each pair's state comes from the side that still matches the Files FNV-1a 64
+  baseline (`apps/files/operations.inc` `op_hash`, then the 8-byte length):
+  - the copy matches: that copy's bytes are the baseline;
+  - only the original matches: the original's bytes are the baseline;
+  - equal contents: either side's bytes;
+  - otherwise an unknown baseline, so a conflict.
+
+  A folder gets its files from the folder's own records.
+- **Lock interop.** The model read the Files lock's tag `BCLK` as a process number and, finding
+  no such process, removed a live lock. It now reads the Files lock's owner (offset 4); the
+  regression keeps a live `BCLK` lock busy.
+
+### AX-17: anonymous pipes and inherited standard handles
+
+- **Sources:** Microsoft
+  [CreatePipe](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-createpipe)
+  (inheritable when `bInheritHandle`, size advisory),
+  [Handle inheritance](https://learn.microsoft.com/en-us/windows/win32/procthread/inheritance) and
+  [STARTUPINFO](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/ns-processthreadsapi-startupinfoa)
+  (STARTF_USESTDHANDLES needs `bInheritHandles`; a non-inheritable handle is not valid in the
+  child), [DuplicateHandle](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-duplicatehandle),
+  [SetHandleInformation](https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-sethandleinformation),
+  and [Creating a Child Process with Redirected Input and Output](https://learn.microsoft.com/en-us/windows/win32/procthread/creating-a-child-process-with-redirected-input-and-output).
+- **Handles over descriptors.** The private handle values now cover every native descriptor
+  below 128.
+  - `CreatePipe` makes a kernel byte pipe (`CHANNEL_PAIR`, `CIUKI_CHANNEL_PIPE`).
+  - Inheritance is the descriptor's FD_CLOEXEC, inverted (GetHandleInformation,
+    SetHandleInformation).
+  - DuplicateHandle within the process is `dup`, with DUPLICATE_CLOSE_SOURCE; another process is
+    refused with ERROR_NOT_SUPPORTED.
+- **Kernel spawn map (additive).** `W32_PROCESS` `handle_flags` bit 4 (`W32_SPAWN_STD_MAP`)
+  carries three source descriptors for the child's 0-2 (one byte each, 0xff keeps the default).
+  The kernel passes them to `proc_inherit`, which already refuses closed and non-inheritable
+  sources. The record size is unchanged; the validator refuses other bits and sources ≥ 128.
+- **CreateProcess.**
+  - STARTF_USESTDHANDLES handles that are inheritable descriptors become the child's 0-2, and
+    the child is told so. A non-inheritable one is passed as NULL.
+  - A child created without its own standard handles and without CREATE_NEW_CONSOLE or
+    DETACHED_PROCESS shares a native-stream parent's handles, as a console child shares its
+    console. The child's start code recognises them and opens no separate console window.
+- **ABI.** No new record; `ciuki_w32_spawn_args` keeps its 72 bytes. The new flag and its
+  encoding are in `src/kernel/include/ciuki/w32_core.h`.
+
+### Not done in round 2, with the reason
+
+- **DOS programs in pipelines (VMM bridge).** The DOS window VM belongs to the `dosbox` process
+  launched by the desktop with delegated authority (`sdk/sysroot-overlay/include/ciuki/dosvm.h`).
+  The Terminal cannot hand that process its pipes, and the VM has no stream endpoint. COMMAND.COM
+  connects stages through files, so the faithful path needs four parts:
+  - a DESK_LAUNCH form that carries descriptors and a command line to `dosbox`, with the exit
+    status reported back;
+  - redirector names on a VMM-owned drive, opened by CiukiDOS's COMMAND.COM as `PROG <IN >OUT`,
+    bound to those descriptors (`src/kernel/vm/dos_unified_ifs.c`, which already owns the SFT
+    slots of VMM drives);
+  - an exit-when-done launch mode for `dosbox`;
+  - the Terminal stage that waits for that status.
+
+  That is a desktop protocol, VMM and launcher change that needs QEMU evidence; it was not
+  started here.
+- **Floating mini-frames.** The desktop already accepts `DESK_V3_TOOL` owned windows
+  (small caption, Close only, owner required). The toolkit has owned windows only for dialogs and
+  transient pop-ups (`apps/libdeskui/client.c` `owned_*`). A persistent tool-window kind needs:
+  - its own owned slot class, with configure, input and close routing, and a second widget tree
+    for the band's controls, including the Format bar's combo pop-ups;
+  - WordPad's float/dock transitions, a saved floating position and reviewed frames.
+
+  Not started.
+- **Out-of-process OLE activation.** Wine's ole32 reaches a LocalServer32 through rpcrt4 over
+  named pipes (`\\.\pipe\...`: CreateNamedPipe, ConnectNamedPipe, overlapped transfers), with
+  rpcss class registration. Anonymous pipes (this round) do not supply named pipes or the RPC
+  endpoint mapper, so the activation path remains open.
+- **Windows binary hive interchange.** Recorded for inventory row XF-5 (CREG SYSTEM.DAT/USER.DAT
+  through RegLoadKey/RegSaveKey/RegReplaceKey, REGEDIT4 text).
