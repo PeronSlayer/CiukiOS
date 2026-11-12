@@ -34,7 +34,7 @@ class StorageTaskTests(unittest.TestCase):
 #include <setjmp.h>
 static struct storage s;
 static uint32_t last_log;
-static unsigned steps, drains, writebacks, due_checks;
+static unsigned steps, drains, writebacks, due_checks, boot_services;
 static uint32_t clock_ms;
 static bool written;
 static jmp_buf exited;
@@ -64,6 +64,7 @@ bool cache_writeback_due(const struct block_cache *c, uint32_t now) {
 void klog(const char *fmt, ...) { (void)fmt; } /* fx-23 writer_busy line */
 unsigned storage_hold_watch(struct storage *arg, uint32_t now) { (void)arg; (void)now; return 0; } /* fx-23 */
 unsigned storage_census_service(struct storage *arg, uint32_t now) { (void)arg; (void)now; return 0; } /* fx-17b */
+void storage_boot_services_service(struct storage *arg) { assert(arg==&s); boot_services++; } /* fx-diskmgmt2: its own writer turn each pass */
 /* T23 2ca3b0b6: the progress stamp cpustat reads (mount.c); each pass is
  * stamped at its start and at every stage, the task at start and exit. */
 static unsigned progress_start, progress_stop, progress_idle, progress_bootlog;
@@ -83,7 +84,7 @@ int storage_writeback(struct storage *arg, uint32_t now) {
         suffix = r'''
 int main(void) {
     if (!setjmp(exited)) storage_timer(&s);
-    assert(steps==5 && due_checks==5 && drains==3 && writebacks==4 && written);
+    assert(steps==5 && due_checks==5 && boot_services==5 && drains==3 && writebacks==4 && written);
     assert(last_log==5000);
     assert(progress_start==1 && progress_idle==5 && progress_bootlog>=drains && progress_stop==1);
     return 0;

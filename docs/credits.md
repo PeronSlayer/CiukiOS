@@ -71,12 +71,13 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | CTMouse | fork snapshot | GPL-2.0 | `third_party/ctmouse/copying` | source only |
 | DOS Navigator | 1.51 | RIT BSD-style | `third_party/DOSNavigator/README.TXT` | source only |
 | VSBHDA and DBOPL (OPL3) | 75fa4bb | GPL-2.0-or-later | `third_party/vsbhda/LICENSE` | image |
+| DOSFSCK (Startup Disk checker) | 2.11.DOS3 | GPL-2.0-or-later | `third_party/dosfsck/NOTICE.txt` | image |
 
 ## Windows compatibility
 
 | Component | Version / pin | Licence | Notice | Status |
 | --- | --- | --- | --- | --- |
-| Wine reused DLLs (21 PEs) | 10.0 | LGPL-2.1-or-later | `third_party/wine/COPYING.LIB` | image |
+| Wine reused DLLs (22 PEs) | 10.0 | LGPL-2.1-or-later | `third_party/wine/COPYING.LIB` | image |
 | musl C library parts in Wine | see notice | MIT | `third_party/wine/musl-COPYRIGHT.txt` | image |
 | NSIS installer fixture | 2.51 | zlib/libpng | `third_party/nsis/COPYING` | build only |
 
@@ -119,6 +120,9 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | doomgeneric (DOOM engine) | dcb7a8d | GPL-2.0-or-later | `third_party/doomgeneric/LICENSE` | image |
 | Wolf4SDL (Wolfenstein 3D engine) | a51c229e | GPL-2.0-or-later | `third_party/wolf4sdl/COPYING` | image |
 | DOOM, Quake, Wolf3D shareware | pinned | Shareware terms | `third_party/games/doom-shareware/UPSTREAM.json` | image |
+| FFmpeg QuickTime palettes and SMC | n7.1 | LGPL-2.1-or-later | `third_party/ffmpeg/README.ciuki.md` | image |
+| PL_MPEG (MPEG-1 decoder) | b42f53f8 | MIT | `third_party/pl_mpeg/LICENSE` | image |
+| LibTIFF CCITT tables (t4.h) | 4.7.1 | libtiff permissive | `third_party/tiff/LICENSE` | image |
 
 ## Tools
 
@@ -150,7 +154,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 - The Ciuki portrait is a separate project asset, not part of Tango's Public Domain release, and must not be redrawn or replaced. Tango authors and the source archive hash are in `assets/icons/README.md` and `assets/icons/CREDITS.TXT`.
 - The Ciuki cursor SVGs and generated rasters are original project artwork drawn by OpenAI Codex for CiukiOS (2026-10-22), GPL-2.0. No Apple artwork is included. The inactive DMZ-White (CC BY-SA 3.0, Novell) and Hackneyed (MIT, Richard Ferreira) notices remain in `assets/cursors/` with their retained material.
 - The Wine DLLs are LGPL-2.1-or-later; corresponding source and the written offer are `third_party/wine/SOURCE-OFFER.txt`. A release must carry them before publication resumes.
-- The 21 reused Wine 10.0 PEs pinned by `config/wine-upper.json` are `advpack.dll`, `cabinet.dll`, `combase.dll`, `comctl32.dll`, `comdlg32.dll`, `coml2.dll`, `dplay.dll`, `dplayx.dll`, `dpwsockx.dll`, `msvcrt.dll`, `ole32.dll`, `oleaut32.dll`, `oledlg.dll`, `riched20.dll`, `riched32.dll`, `rpcrt4.dll`, `setupapi.dll`, `shcore.dll`, `shell32.dll`, `shlwapi.dll` and `wininet.dll`. Their upstream source is the Wine 10.0 commit recorded in `config/wine-pin.json` (`https://github.com/wine-mirror/wine/blob/b073859675060c9211fcbccfd90e4e87520dc2c2/`).
+- The 22 reused Wine 10.0 PEs pinned by `config/wine-upper.json` are `actxprxy.dll` (fx-bc-oleoop), `advpack.dll`, `cabinet.dll`, `combase.dll`, `comctl32.dll`, `comdlg32.dll`, `coml2.dll`, `dplay.dll`, `dplayx.dll`, `dpwsockx.dll`, `msvcrt.dll`, `ole32.dll`, `oleaut32.dll`, `oledlg.dll`, `riched20.dll`, `riched32.dll`, `rpcrt4.dll`, `setupapi.dll`, `shcore.dll`, `shell32.dll`, `shlwapi.dll` and `wininet.dll`. Their upstream source is the Wine 10.0 commit recorded in `config/wine-pin.json` (`https://github.com/wine-mirror/wine/blob/b073859675060c9211fcbccfd90e4e87520dc2c2/`).
 - Radeon R100/R200 CP firmware files `R100_cp.bin` and `R200_cp.bin` come from linux-firmware commit `505662b1f08ba6b5ecdc46da61bf5b30c8592698` (`https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/radeon`); `third_party/firmware/radeon/WHENCE` and `LICENSE` retain the upstream MIT notice and AMD copyright. The current driver does not load or execute this firmware.
 - The DOS CP437 font is FreeDOS CPIDOS v3.0, copyright Henrique Peron, GPL-2.0-or-later, from [`dosbox-staging`'s retained EGA.CPI](https://github.com/dosbox-staging/dosbox-staging/blob/a722af9d015dd3162c4ad95e0a469b7e77040bb9/resources/freedos-cpi/EGA.CPI); its pin and licence are recorded in `assets/fonts/upstream/freedos/UPSTREAM.json` and `COPYING.TXT`.
 - Game data are not part of the engines' licences: only public shareware packages are pre-installed, with their own terms (`third_party/games/*/UPSTREAM.json`).

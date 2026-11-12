@@ -45,6 +45,9 @@ static const struct desk_catalog_entry desk_catalog[] = {
     /* fx-bc-ux1: System Tools > Welcome to CiukiOS (BT-14) and the update centre of Start > CiukiOS Update (SY-14). */
     {"welcome", "Welcome to CiukiOS", "dialog-information", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {"update", "CiukiOS Update", "system-software-update", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    /* fx-bc-net7: Mail and News (NW-9) and Telnet (NW-10); system programs like the other accessories. */
+    {"mail", "Mail and News", "internet-mail", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"telnet", "Telnet", "applications-internet", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {"dcc", "Direct Cable Connection", "network-wired", 0, ""},   /* fx-net-scope: null-modem host/guest link */ /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     /* Viewer is the default; keep Paint available in the shell's Open With. */
     {"paint", "CiukPaint", "applications-graphics", 1, "bmp|png"},

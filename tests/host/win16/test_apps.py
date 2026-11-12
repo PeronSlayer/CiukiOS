@@ -10,6 +10,10 @@ ROOT=Path(__file__).resolve().parents[3]
 OUT=ROOT/'build/host/win16/app-production'
 def production_binary():
     """The production host, USER/GDI and fixture transports, built once per run."""
+    # user32_test.c run() keeps the USER server state in build/host/win32/user32 (a relative
+    # mkdtemp); create it as test_user32.run_fixture does, so win16 (discovered before
+    # win32) does not depend on discovery order or an earlier run.
+    (ROOT/'build/host/win32/user32').mkdir(parents=True,exist_ok=True)
     global _BINARY
     if _BINARY:return _BINARY
     sources=[ROOT/'tests/host/win16/app16_host_test.c',ROOT/'tests/host/win16/x86run.c',ROOT/'tests/host/dosvm_guest_cpu.c',

@@ -136,6 +136,10 @@ void rec_emit(const char *probe, const char *event, const char *fmt, ...)
     printf("CIUKI_TEST v=1 run=12345678 seq=%06u probe=%s event=%s%s%s\n",
            ++sequence,probe,event,fmt ? " " : "",text);
 }
+/* c44737dda: storage_init settles a writable C: before the boot services; the settle is
+ * target-only code (#ifndef FS_HOST). Neither mount here asks for a writable C:. */
+static void storage_system_volume_settle(struct storage *s, struct storage_volume *v)
+{ (void)s; (void)v; CHECK(false); }
 #include "src/kernel/core/init.c"
 ''' + mount[begin:end] + r'''
 int main(int argc, char **argv)

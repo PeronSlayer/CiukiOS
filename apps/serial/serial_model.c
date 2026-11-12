@@ -142,7 +142,7 @@ int serial_phone_valid(const char *s)
     for (;*s;s++) {
         if (*s>='0' && *s<='9') digit=1;
         /* net7: TAPI canonical addresses, "+39 (02) 1234567", are formatted with spaces, parentheses and dashes. */
-        else if (!strchr("+*#,Ww ()-",*s)) return 0;
+        else if (!strchr("+*#,Ww ()-",*s)) return 0;   /* l10n-ignore: dial-string characters */
     }
     return digit;
 }

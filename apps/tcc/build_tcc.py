@@ -127,7 +127,8 @@ def build():
     inc = target / "include"
     shutil.copytree(ROOT / "apps/libdeskui", inc / "deskui", ignore=shutil.ignore_patterns("*.c"))
     (inc / "desktop").mkdir(exist_ok=True)
-    for name in ("protocol.h", "theme.h", "appearance.h", "font_codes.h"):
+    # The apps/desktop headers deskui.h includes (tests/host/test_native_development.py checks the closure).
+    for name in ("protocol.h", "theme.h", "appearance.h", "classic_schemes_data.h", "font_codes.h"):
         shutil.copy2(ROOT / "apps/desktop" / name, inc / "desktop" / name)
     (inc / "deskui.h").write_text('/* SPDX-License-Identifier: MIT */\n#include "deskui/deskui.h"\n')
     shutil.copy2(ROOT / "build/apps/desktop/libdeskui.a", target / "lib/libdeskui.a")

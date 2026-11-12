@@ -1158,6 +1158,14 @@ msgstr "Benvenuti in CiukiOS"
 msgid "CiukiOS Update"
 msgstr "Aggiornamento di CiukiOS"
 
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
+msgid "Mail and News"
+msgstr "Posta e notizie"
+
+#: apps/desktop/l10n_shared.inc
+msgid "Telnet"
+msgstr "Telnet"
+
 #: apps/desktop/l10n_shared.inc
 msgid "Active title bar"
 msgstr "Barra del titolo attiva"
@@ -1900,10 +1908,6 @@ msgstr "Mano chiusa"
 #: apps/desktop/settings.c
 msgid "Help select"
 msgstr "Selezione Guida"
-
-#: apps/desktop/shell.c
-msgid "Mail and News"
-msgstr "Posta e notizie"
 
 #: apps/desktop/shell.c
 msgid "Phone Dialer"

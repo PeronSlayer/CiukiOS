@@ -16,11 +16,13 @@ W, H = 800, 600
 # fixd: visually reviewed combined G11/G19/G23/G30 integration frames (2026-10-24).
 # Beta integration: retained Radeon and FreeDOS CP437 credits change the
 # scroll extent; all four merged frames inspected before recording these pins.
+# fx-hosttriage: DOSFSCK, FFmpeg QuickTime, PL_MPEG and LibTIFF rows and the 22-PE Wine row
+# (scroll extent and thumb); all four frames inspected before recording these pins.
 GOLDENS = {
-    "about-credits": "6561ade449837a3a9f286da791a95cc864842989a85d25d4e8805ecf3a814560",
-    "about-credits-end": "4dd838bcc354f41a6bfdaf098b533a86609b3b5d074f8b11e8b93431fce4715c",
-    "about-credits-pgdn": "99f10c07e937a5948dcf33595de06f753086e3ef038a462f50a17e9bb6d50b9b",
-    "about-credits-wheel": "18bae0f11b06ac673769c413ecd42cb86746affdd32dc49a03873d7df0a0588a"
+    "about-credits": "736e77f99a3a8d2fc27c20e111e18d8ec8cb8c39b486e70682a84c595ef4761d",
+    "about-credits-end": "1e473e272ed8f6caa05e9227c6ffc7e523a5587bd7114969ef639a86f1cea5ae",
+    "about-credits-pgdn": "dc1c35fba4c1041f5cedc6859a27f4bbb1d284cb2727c74c677b73bc4d2e1120",
+    "about-credits-wheel": "2b16558963eb2de3731c6e33948f7769167078423cd6799cf5ad3fb20856cec5"
 }
 
 

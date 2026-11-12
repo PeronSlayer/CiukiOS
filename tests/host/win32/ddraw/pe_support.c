@@ -4,6 +4,7 @@
 #include <w32/gdi32.h>
 #include <w32/ntdll.h>
 #include <w32/services.h>
+#include <w32/ui_language.h>
 static DWORD allocations,bytes;
 static void *allocate(void *context,DWORD n) {
   (void)context;
@@ -62,3 +63,6 @@ BOOL W32API RemoveDirectoryA(const char *p) { (void)p;return 0; }
 BOOL W32API MoveFileA(const char *a,const char *b) { (void)a;(void)b;return 0; }
 DWORD W32API GetFullPathNameA(const char *s,DWORD n,char *p,char **f) { (void)s;(void)n;(void)p;(void)f;return 0; }
 BOOL W32API FlushFileBuffers(void *h) { (void)h;return 0; }
+/* fx-l10n: gdi32's own texts (printer prompts) ask kernel32 for the UI
+ * language (w32/ui_language.h); the replay EXE answers English (US). */
+uint16_t W32API GetUserDefaultUILanguage(void) { return 0x0409; }

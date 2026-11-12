@@ -79,7 +79,7 @@ static int system_name(const char *location,const char *name)
 static int system_path(const char *location)
 {
     if(!strncasecmp(location,"/mnt/",5) && location[5] && location[6]=='/')location+=6;
-    static const char *const names[]={"desktop","shell-launch","demo","gfxdemo","dosbox","files","tasks","ciuknote","ciukide","control","terminal","regedit","hwreport","resmeter","schedtask","sysinfo","sysmon","logview","calc","charmap","clock","help","mixer","music","paint","viewer","wordpad","lua","quickview",
+    static const char *const names[]={"desktop","shell-launch","demo","gfxdemo","dosbox","files","tasks","ciuknote","ciukide","control","terminal","regedit","hwreport","resmeter","schedtask","sysinfo","sysmon","logview","calc","charmap","clock","help","mixer","music","paint","viewer","wordpad","lua","quickview","diskmaint",
         "printspool","sectest","tcc","hello","libc_smoke","setup","Installers"}; /* l10n-ignore: program ids and product name */
     if(cp_program_contains("/System",location) || cp_program_contains("/Windows",location))return 1;
     for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++)if(system_name(location,names[i]))return 1;

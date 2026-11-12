@@ -460,7 +460,7 @@ static char *html_of(const char *text)
         if (!n) puts_(&h, "&nbsp;");
         for (size_t i = 0; i < n; i++) {
             char c = p[i];
-            if (c == '&') puts_(&h, "&amp;"); else if (c == '<') puts_(&h, "&lt;"); else if (c == '>') puts_(&h, "&gt;"); else if (c == '"') puts_(&h, "&quot;");
+            if (c == '&') puts_(&h, "&amp;"); else if (c == '<') puts_(&h, "&lt;"); else if (c == '>') puts_(&h, "&gt;"); else if (c == '"') puts_(&h, "&quot;");   /* l10n-ignore: HTML entities */
             else if (c == ' ' && (i == 0 || p[i - 1] == ' ')) puts_(&h, "&nbsp;");   /* runs of spaces survive the HTML rendering */
             else put(&h, &c, 1);
         }

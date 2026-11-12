@@ -37,7 +37,7 @@ Set env = shell.Environment("PROCESS")
 env("CIUKI_WSH_FIXTURE") = "woof"
 Check shell.ExpandEnvironmentStrings("%CIUKI_WSH_FIXTURE%") = "woof", "environment Automation"
 Check Len(shell.ExpandEnvironmentStrings("<%CIUKI_WSH_FIXTURE%>")) = 6, "expanded string length"
-Dim variable, seen, folder, shortcut
+Dim variable, seen, folder, shortcut, url
 seen = False
 For Each variable In env
   If variable = "CIUKI_WSH_FIXTURE=woof" Then seen = True

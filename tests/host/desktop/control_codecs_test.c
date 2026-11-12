@@ -64,7 +64,7 @@ int main(int argc,char **argv)
     at_click_widget(&toolkit,CP_MM_OPEN);
     assert(panel.codec_open && panel.codec_busy && pending_request.operation==CPC_LIST);
     cp_jobs_poll(&panel);assert(panel.codec_busy);ready();
-    assert(!panel.codec_busy && panel.codec_catalog.count==9 && du_get(&toolkit,LIST)->count==9);
+    assert(!panel.codec_busy && panel.codec_catalog.count==10 && du_get(&toolkit,LIST)->count==10); /* fx-bc-ax9: five stock ACM drivers (G.711) */
     shot(argv[1],"cp-codecs-registered-list");
     emit(LIST,DU_EV_SELECT,(int)locate("msacm.peer"),NULL);
     assert(!du_get(&toolkit,CONFIGURE)->disabled && !du_get(&toolkit,REMOVE)->disabled);
@@ -78,16 +78,16 @@ int main(int argc,char **argv)
     assert(panel.codec_busy && pending_request.operation==CPC_INSTALL && pending_request.kind==CPC_AUDIO);
     ready();assert(!panel.codec_busy && !pending_result.error && ini_index("msacm.ciuki000")>=0);
     assert(pending_result.flags&CPC_RESTART);shot(argv[1],"cp-codecs-installed-restart");f->install_restart=0;refresh_after_dialog();
-    assert(panel.codec_catalog.count==10);
+    assert(panel.codec_catalog.count==11);
     emit(LIST,DU_EV_SELECT,(int)locate("msacm.ciuki000"),NULL);
     at_click_widget(&toolkit,REMOVE);assert(toolkit.dialog.kind);
     shot(argv[1],"cp-codecs-remove-confirmation");du_dialog_close(&toolkit);emit(REMOVE_CONFIRM,DU_EV_DIALOG,0,NULL);
     ready();assert(!pending_result.error && ini_index("msacm.ciuki000")<0 && !value(11,"msacm.ciuki000"));
-    refresh_after_dialog();assert(panel.codec_catalog.count==9);
+    refresh_after_dialog();assert(panel.codec_catalog.count==10);
     /* A cancelled real DriverProc removal keeps both registration and row. */
     emit(LIST,DU_EV_SELECT,(int)locate("msacm.peer"),NULL);f->cancel=1;
     at_click_widget(&toolkit,REMOVE);du_dialog_close(&toolkit);emit(REMOVE_CONFIRM,DU_EV_DIALOG,0,NULL);
-    ready();assert(pending_result.error==1223 && value(11,"msacm.peer") && panel.codec_catalog.count==9);
+    ready();assert(pending_result.error==1223 && value(11,"msacm.peer") && panel.codec_catalog.count==10);
     shot(argv[1],"cp-codecs-cancelled-remove");du_dialog_close(&toolkit);f->cancel=0;
     /* Leaving the private sheet during a read preserves asynchronous adoption. */
     at_click_widget(&toolkit,REFRESH);assert(panel.codec_busy);at_click_widget(&toolkit,BACK);

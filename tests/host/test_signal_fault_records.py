@@ -62,6 +62,8 @@ static struct sched_stats scheduler_stats;
 #define DEVICE_BUDGET 4u
 #define FOCUS_PERIOD 10u
 #define FOCUS_BUDGET 8u
+/* fx-dossched: the focus budget is a variable (full share for a foreground full-screen VM). */
+static unsigned focus_budget = FOCUS_BUDGET;
 uint32_t g_starvation_boosts;
 uint64_t g_idle_ticks;   /* f2-33: the extracted sched_tick counts idle ticks */
 volatile bool g_need_resched;

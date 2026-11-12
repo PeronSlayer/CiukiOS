@@ -275,6 +275,9 @@ class WSHTests(unittest.TestCase):
                     settings.write_bytes(('[ScriptFile]\r\nPath=Z:'+str(script).replace('/','\\')+
                                           '\r\n[Options]\r\nTimeout=0\r\nDisplayLogo=0\r\nBatchMode=1\r\n').encode())
                     (folder/('wsh-'+ext+'-output.txt')).unlink()
+                    # The fixture starts from a new .url shortcut ("new URL shortcut"); the
+                    # direct run above saved it in the same folder.
+                    (folder/('wsh-'+ext+'-site.url')).unlink()
                     result=run(['wine',cscript,'Z:'+str(settings).replace('/','\\'),'Z:'+str(folder).replace('/','\\')])
                     self.assertIn(f'CIUKI WSH {marker} PASS {answer}',result.stdout)
                     self.assertNotIn('CiukiOS Windows Script Host',result.stdout)

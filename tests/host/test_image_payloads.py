@@ -338,7 +338,8 @@ class ImagePayloadTests(unittest.TestCase):
                     ("wolf3d-shareware", "FILE_ID.DIZ"), ("wolf3d-shareware", "UPSTREAM.json"),
                     ("doom-shareware", "README.TXT"), ("doom-shareware", "DOOMS_19.DAT"), ("doom-shareware", "UPSTREAM.json"), ("quake-shareware", "SLICNSE.TXT"),
                     ("quake-shareware", "LICINFO.TXT"), ("quake-shareware", "UPSTREAM.json"),
-                    ("war2-demo", "VENDOR.TXT"), ("war2-demo", "README.TXT"), ("war2-demo", "UPSTREAM.json"))}
+                    ("war2-demo", "VENDOR.TXT"), ("war2-demo", "README.TXT"), ("war2-demo", "UPSTREAM.json"),
+                    ("duke3d-shareware", "LICENSE.TXT"), ("duke3d-shareware", "UPSTREAM.json"))}   # fx-duke-t23
         self.assertEqual(set(sources), {"/Games/CIUKIGAM.IMG"} | licences)
         # Owner request 2026-10-25: Blizzard's licence notice travels with the Warcraft II demo.
         self.assertEqual(sources["/system/licenses/war2-demo-VENDOR.TXT"].read_bytes(),

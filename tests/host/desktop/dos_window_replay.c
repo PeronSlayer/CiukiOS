@@ -174,10 +174,14 @@ static void damage_frame(struct dosbox_window *w, struct du_canvas *canvas, uint
         desk_client_damage(&d,client,(struct desk_box){content.x,content.y+(int)first,640,(int)(y-first)});
     }
 }
-static int window_client(int fd,int surface,uint32_t w,uint32_t h,uint32_t colour)
+static int window_client(int fd,int surface,uint32_t w,uint32_t h,uint32_t colour,int dosbox)
 {
     fake_channel(fd);fake_surface(surface,w,h,colour);
     int client=desk_add_client(&d,fd);assert(client>=0);
+    /* desktop.c launch_bind marks a launched "dosbox" before its window
+     * exists; since fx-bc-w32q round 4 only such a window keeps its surface
+     * descriptor (client.c adopt_surface) for direct presentation. */
+    d.clients[client].dosbox=dosbox;
     struct ciuki_message m;desk_message(&m,DESK_HELLO,4);m.sender_pid=(uint32_t)(42+fd);
     desk_receive(&d,client,&m);
     desk_message(&m,DESK_CREATE_WINDOW,20);m.sender_pid=(uint32_t)(42+fd);m.fd_count=1;m.fds[0]=surface;
@@ -208,8 +212,7 @@ static void direct_replay(void)
     d.pixels=calloc((size_t)d.width*d.height,4);
     scanout=calloc((size_t)d.width*d.height,4);assert(d.pixels && scanout);
     d.accel=engine;desk_accel_reset(&d,55);
-    int client=window_client(10,20,640,480,4);
-    d.clients[client].dosbox=1;              /* desktop.c: a launched "dosbox" */
+    int client=window_client(10,20,640,480,4,1);   /* desktop.c: a launched "dosbox" */
     desk_move(&d,client,100,100);
     client_surface=d.clients[client].pixels;
     struct dosbox_window w={0};dosbox_profile_default(&w.profile,"TEST.EXE");w.profile.zoom=0;
@@ -241,7 +244,7 @@ static void direct_replay(void)
     assert(presented_reply(client,8,&result) && result==-EAGAIN);
     desk_flush(&d,client);
     /* 3. A window over part of it: composed, the older pixels first. */
-    int other=window_client(11,21,200,150,0x00ff00u);
+    int other=window_client(11,21,200,150,0x00ff00u,0);
     desk_move(&d,other,300,250);
     assert(!desk_redraw(&d));check_frame();
     damage_frame(&w,&canvas,guest,client,6);
@@ -268,7 +271,7 @@ static void direct_replay(void)
     damage_frame(&w,&canvas,guest,client,8);
     assert(!desk_redraw(&d));check_frame();
     /* 6. A non-DOS client may not use the scene-less form. */
-    int plain=window_client(12,22,100,80,0x0000ffu);
+    int plain=window_client(12,22,100,80,0x0000ffu,0);
     desk_move(&d,plain,880,640);            /* clear of the DOS window */
     struct ciuki_message m;desk_message(&m,DESK_GFX_FRAME,64);m.sender_pid=42+12;
     desk_put32(m.data+4,9);desk_receive(&d,plain,&m);

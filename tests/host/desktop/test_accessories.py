@@ -526,6 +526,20 @@ class AccessoriesTests(unittest.TestCase):
     def test_renders_are_deterministic(self):
         self.assertEqual(self.run_native("calc"), self.run_native("calc"))
 
+    def test_image_programs_are_system_components(self):
+        """Every /Programs entry an image recipe installs is a system component in Add/Remove
+        Programs (apps/control/programs.c: its names[] list or the launcher catalogue), never a
+        removable user program. Fails before fx-hosttriage: mail and telnet (fx-bc-net7) and diskmaint."""
+        installed = set()
+        for recipe in sorted((ROOT / "scripts").rglob("*.py")):
+            installed |= set(re.findall(r'"/Programs/([A-Za-z0-9_.-]+)"', recipe.read_text(errors="replace")))
+        self.assertTrue({"mail", "telnet", "diskmaint", "calc"} <= installed)
+        programs = (ROOT / "apps/control/programs.c").read_text()
+        system = set(re.findall(r'"([^"]+)"', re.search(r'static const char \*const names\[\]=\{(.*?)\};', programs, re.S).group(1)))
+        catalog = (ROOT / "apps/desktop/catalog.h").read_text()
+        system |= set(re.findall(r'^\s*\{"([a-z0-9-]+)", "', catalog, re.M))
+        self.assertEqual(sorted(installed - system), [])
+
     def test_catalog_registration(self):
         """Every catalog entry is built, installed in /Programs and has a system icon: a Tango icon in the theme
         archive or one of the selected Haiku supplements (assets/icons/README.md) in the pinned Haiku archive."""
@@ -533,7 +547,7 @@ class AccessoriesTests(unittest.TestCase):
         entries = re.findall(r'\{"([a-z]+)", "([^"]+)", "([a-z-]+)", ([01]),', catalog)
         names = [e[0] for e in entries]
         # Catalogue order selects defaults: Viewer precedes its Paint alternative.
-        self.assertEqual(sorted(names), ["briefcase", "calc", "charmap", "clipbrd", "clock", "dcc", "diskmgmt", "freecell", "gfxdemo", "hearts", "help", "hwreport", "logview", "mines", "mixer", "mplayer", "msconfig", "music", "netshare", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "serial", "solitaire", "sysinfo", "sysmon", "update", "viewer", "welcome", "wordpad"])
+        self.assertEqual(sorted(names), ["briefcase", "calc", "charmap", "clipbrd", "clock", "dcc", "diskmgmt", "freecell", "gfxdemo", "hearts", "help", "hwreport", "logview", "mail", "mines", "mixer", "mplayer", "msconfig", "music", "netshare", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "serial", "solitaire", "sysinfo", "sysmon", "telnet", "update", "viewer", "welcome", "wordpad"])
         build = load("acc_build", ROOT / "apps/desktop/build_desktop.py")
         self.assertEqual(set(build.ACCESSORIES) | set(build.SYSTOOLS) | {"regedit", "gfxdemo", "hwreport", "printers", "netshare"}, set(names))
         self.assertIn("regedit", build.PROGRAMS)

@@ -267,6 +267,7 @@ class MusicTests(unittest.TestCase):
                 original = acc.viewer_fixture(fixture)
                 scratch = Path(temp)/'scratch'; scratch.mkdir()
                 acc.imaging_fixtures(scratch/'tiffs')   # viewer_test.c's TIFF/fax/scan cases (fx-bc-ax)
+                load('music_wang_fixtures', ROOT/'tests/host/desktop/wang_fixtures.py').write(scratch/'tiffs')   # viewer_test.c wang_tests (fx-bc-ax9)
                 env['HOME'] = str(scratch)
             subprocess.run([*flags, *icons.defines(), *(str(ROOT/s) for s in sources), '-lm', '-o', str(binary)], check=True)
             extra = ([str(scratch), str(ROOT/"misc/CiukiOS_SplashScreen.png"), *map(str,args), str(fixture)] if name == "viewer"
@@ -317,7 +318,7 @@ class MusicTests(unittest.TestCase):
     def test_viewer_renders(self):
         acc = load('music_viewer_acc', ROOT/'tests/host/desktop/test_accessories.py')
         out = ROOT/'build/f4-07'; out.mkdir(parents=True, exist_ok=True)
-        self.harness('viewer', ['apps/accessories/viewer_model.c', 'apps/accessories/viewer_view.c',
+        self.harness('viewer', ['apps/accessories/viewer_model.c', 'apps/accessories/viewer_view.c', 'apps/accessories/viewer_wang.c',
                                'apps/accessories/viewer_stb.c', 'apps/accessories/scan.c', 'tests/host/desktop/scan_fixture.c', 'apps/accessories/wallpaper.c', 'apps/desktop/settings.c', 'apps/desktop/protocol.c', 'apps/accessories/acc.c', *acc.TOOLKIT,
                                'tests/host/desktop/viewer_test.c'], out)
         from PIL import Image
