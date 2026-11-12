@@ -1711,6 +1711,34 @@ static struct game_thread *handle_thread(uint32_t h, unsigned *slot) {
     if (slot) *slot = k;
     return &threads[thread_handles[k] - 1];
 }
+/* fx-w32gate8: kernel32 registers its APC dispatcher before every alertable
+ * wait (WaitForMultipleObjectsEx(..., TRUE), SleepEx, the overlapped
+ * completion waits) and fails the wait with WAIT_FAILED when the
+ * registration fails. The production kernel records the dispatcher
+ * (src/kernel/proc/win32/apc.c W32_APC_REGISTER); this host answered ENOSYS,
+ * so every alertable wait failed here. Wine's RPCRT4_server_thread
+ * (rpc_server.c) waits alertably, died at once, and the thread that
+ * started listening (marshal_object -> rpc_start_remoting ->
+ * RpcServerRegisterIfEx -> RPCRT4_start_listen) waited for its
+ * server_ready_event for ever: every OLE marshal (RegisterDragDrop,
+ * OleSetClipboard) hung the program. Registration is accepted for a
+ * dispatcher in the builtin region, as the production kernel checks it;
+ * the host delivers no APC, so QueueUserAPC is refused
+ * (ERROR_CALL_NOT_IMPLEMENTED) instead of being accepted and never run, and
+ * an alertable wait is an ordinary wait. */
+static int apc(struct ciuki_w32_apc_args *a) {
+    a->result = 0;
+    a->error = 0;
+    if (a->action == W32_APC_REGISTER) {
+        if (a->routine < CIUKI_W32_APP_LIMIT || a->routine >= CIUKI_W32_BUILTIN_LIMIT)
+            a->error = 87;
+    } else if (a->action == W32_APC_QUEUE) {
+        a->error = 120;
+    } else {
+        a->error = 87; /* W32_APC_RETURN: no APC was delivered */
+    }
+    return 0;
+}
 static int create_thread(struct ciuki_w32_thread *a) {
     unsigned i = 1;
     while (i < THREADS && threads[i].state && (threads[i].state != 3 || __atomic_load_n(&threads[i].alive, __ATOMIC_ACQUIRE))) i++;
@@ -1915,6 +1943,10 @@ int h1_game_kernel(void *record, uint32_t size, int32_t *status) {
     }
     if (h->operation == W32_MESSAGE && size == sizeof(struct ciuki_w32_message_args)) {
         *status = message(record);
+        return 1;
+    }
+    if (h->operation == W32_APC && size == sizeof(struct ciuki_w32_apc_args)) {
+        *status = apc(record);
         return 1;
     }
     if (h->operation == W32_THREAD && size == sizeof(struct ciuki_w32_thread)) {

@@ -201,6 +201,13 @@ static int32_t h1_kernel(void *record, uint32_t size) {
         ((const ULONG *)record)[4]:0;
 #endif
     kernel_records++;
+    /* fx-w32gate8: ExitProcess (ntdll CiukiProcessExit) asks the kernel to
+     * end the other threads before DLL_PROCESS_DETACH; from here on the
+     * detach notifications carry lpReserved non-NULL (linux.c invoke), so
+     * Wine's RPCRT4 skips its server-thread handshake as on Windows. */
+    if (h->operation == W32_SYSTEM && size >= sizeof(struct ciuki_w32_system_args) &&
+        ((const struct ciuki_w32_system_args *)record)->action == W32_S_EXIT_THREADS)
+        host.process_exiting = 1;
     if (h->operation == W32_IDENTITY && size >= sizeof(struct ciuki_w32_identity)) {
         struct ciuki_w32_identity *a = record;
         w32_fill((uint8_t *)a + 16, 0, sizeof(*a) - 16);

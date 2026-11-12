@@ -828,3 +828,65 @@ and need no excuse this run (the matcher stays). Round 5: 28 of 31, 13 counted f
 
 `apps/desktop/{compositor,client,protocol,input}.c` compile with the installed SDK
 (`build/tools/ciuki-sdk/bin/ciuki-cc -O2 -Wframe-larger-than=4096`) without a frame warning.
+
+## Round 7 (2026-11-12)
+
+Directive fx-w32gate8, base 80dab5733 (`wt/beta-img34it`, rounds 5 and 6 merged). Details, sources and
+the regression: `docs/validation/fx-w32gate8.md`.
+
+**Before (measured on 80dab5733):** 28 of 31 units pass. Every unit that reached its summary had 0
+counted failures; the round-4 items the directive named (printdlg, fontdlg, propsheet, treeview,
+listview, updown, tooltips, editor, txtsrv, monthcal, datetime, tab and pager erase sequences) were all
+at 0 after rounds 5 and 6. Three units did not finish: comdlg32 `filedlg` and riched20 `editor` hung
+until the 300 s timeout, riched20 `richole` crashed (access violation after `OleSetClipboard` found the
+clipboard still held by the killed `editor`). The same hang occurs on the round-6 tree (75e1b2b42)
+rebuilt on this host.
+
+**Cause:** the H1 game-exec host answered `ENOSYS` to kernel32's APC-dispatcher registration
+(`W32_APC`), so every alertable wait failed; Wine's RPC server thread died at its first alertable wait
+and the first OLE marshal of a program (`RegisterDragDrop`, `OleSetClipboard`) waited for its ready
+event for ever. The host also passed `lpReserved = NULL` to `DLL_PROCESS_DETACH` at process exit.
+Both are H1 test-host differences from the production kernel and loader.
+
+**After:** 31 of 31 units pass, 224,887 tests, 79 failures, all recorded excuses (the same totals as the
+round-6 record).
+
+| Unit | Executed (after) | Failures (before) | Failures (after) | Excused (after) | Counted before -> after |
+| --- | --- | --- | --- | --- | --- |
+| comctl32 animate | 16 | 0 | 0 | 0 | 0 -> 0 |
+| comctl32 button | 4 | 4 | 4 | 4 | 0 -> 0 |
+| comctl32 combo | 140 | 4 | 4 | 4 | 0 -> 0 |
+| comctl32 datetime | 657 | 4 | 4 | 4 | 0 -> 0 |
+| comctl32 edit | 4 | 4 | 4 | 4 | 0 -> 0 |
+| comctl32 header | 909 | 4 | 4 | 4 | 0 -> 0 |
+| comctl32 imagelist | 4,977 | 4 | 4 | 4 | 0 -> 0 |
+| comctl32 ipaddress | 48 | 4 | 4 | 4 | 0 -> 0 |
+| comctl32 listbox | 4 | 4 | 4 | 4 | 0 -> 0 |
+| comctl32 listview | 4,718 | 4 | 4 | 4 | 0 -> 0 |
+| comctl32 misc | 476 | 4 | 4 | 4 | 0 -> 0 |
+| comctl32 monthcal | 1,916 | 4 | 4 | 4 | 0 -> 0 |
+| comctl32 pager | 2,827 | 0 | 0 | 0 | 0 -> 0 |
+| comctl32 progress | 127 | 4 | 4 | 4 | 0 -> 0 |
+| comctl32 propsheet | 754 | 5 | 5 | 5 | 0 -> 0 |
+| comctl32 rebar | 1,353 | 0 | 0 | 0 | 0 -> 0 |
+| comctl32 static | 4 | 4 | 4 | 4 | 0 -> 0 |
+| comctl32 status | 1,345 | 4 | 4 | 4 | 0 -> 0 |
+| comctl32 tab | 5,328 | 0 | 0 | 0 | 0 -> 0 |
+| comctl32 toolbar | 2,057 | 4 | 4 | 4 | 0 -> 0 |
+| comctl32 tooltips | 521 | 4 | 4 | 4 | 0 -> 0 |
+| comctl32 trackbar | 580 | 4 | 4 | 4 | 0 -> 0 |
+| comctl32 treeview | 2,815 | 4 | 4 | 4 | 0 -> 0 |
+| comctl32 updown | 587 | 0 | 0 | 0 | 0 -> 0 |
+| comdlg32 finddlg | 43 | 0 | 0 | 0 | 0 -> 0 |
+| comdlg32 fontdlg | 13 | 0 | 0 | 0 | 0 -> 0 |
+| comdlg32 printdlg | 57 | 0 | 0 | 0 | 0 -> 0 |
+| comdlg32 filedlg | 281 | hung (no summary) | 0 | 0 | unit fails -> 0 |
+| riched20 editor | 10,681 | hung (no summary) | 1 | 1 | unit fails -> 0 |
+| riched20 richole | 181,430 | crashed (no summary) | 0 | 0 | unit fails -> 0 |
+| riched20 txtsrv | 215 | 1 | 1 | 1 | 0 -> 0 |
+
+Regression: `tests/host/win32/wine/test_h1_alertable.py` (fixture
+`tests/win32/fixtures/kernel32/alertable.c`): alertable waits, an alertable worker wait,
+`QueueUserAPC` delivered or refused (never dropped), `CoMarshalInterface`/`CoReleaseMarshalData` and a
+clean exit. It fails on the old host (four cases `WAIT_FAILED`, exit hang in rpcrt4's detach) and
+passes in 8 s.
