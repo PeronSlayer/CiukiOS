@@ -172,10 +172,11 @@ int main(int argc,char **argv)
      * The old one-record-per-turn transport needed 768 (chunked) and 256. */
     assert(chunks.turns*4<=length.turns*5);
     assert(length.turns/mib<=96 && chunks.turns/mib<=96);
-    /* One recv fills the read-ahead; records are cut from it. Reading into
-     * BearSSL's record window took two recv calls per record (header, body):
-     * 1538/MiB chunked, 514/MiB with Content-Length. */
-    assert(length.recv_calls<=2*length.turns && chunks.recv_calls<=2*chunks.turns);
+    /* Records are read straight into BearSSL's record window, two recv calls
+     * per record (header, body) plus the EAGAIN probe of each turn: no
+     * ciphertext is held outside the socket, whose POLLIN must wake the UI
+     * loop (img41: a read-ahead drained it and downloads fell to ~74 KB/s). */
+    assert(length.recv_calls/mib<=2*256+length.turns/mib+8 && chunks.recv_calls/mib<=2*768+chunks.turns/mib+8);
     /* Each turn still hands at most two 16 KiB slices of body to NetSurf. */
     assert(length.max_turn_bytes<=2*CIUKI_HTTP_SLICE && chunks.max_turn_bytes<=2*CIUKI_HTTP_SLICE);
     puts("PASS fx-chunked: HTTPS turns per MiB independent of the server's TLS record pattern");

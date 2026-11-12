@@ -45,12 +45,6 @@ struct ciuki_tls {
     bool cert_overflow;
     unsigned input_header;
     size_t input_left;
-    /* fx-chunked: ciphertext read from the socket but not yet handed to
-     * BearSSL. The engine exposes only the rest of its current record
-     * (5-byte header, then the body), so reading straight into it cost two
-     * recv calls per record whatever the record size. */
-    unsigned char input[CIUKI_TLS_READ_AHEAD];
-    size_t input_at,input_bytes;
     size_t output_left;
     unsigned char output_type;
     bool handshake_done;
@@ -217,8 +211,12 @@ static void record_input(struct ciuki_tls *t,const unsigned char *p,size_t n)
     }
 }
 bool ciuki_tls_pending_input(struct ciuki_tls *t)
-{ return t->input_header!=0 || t->input_bytes!=0 || (ciuki_tls_state(t)&BR_SSL_RECVAPP)!=0; }
-bool ciuki_tls_buffered(struct ciuki_tls *t) { return t->input_bytes!=0; }
+{ return t->input_header!=0 || (ciuki_tls_state(t)&BR_SSL_RECVAPP)!=0; }
+/* No ciphertext is held outside BearSSL: unread input stays in the socket,
+ * whose POLLIN wakes the UI loop (img41: the fx-chunked read-ahead drained
+ * the socket, so buffered records waited for a timer and HTTPS downloads
+ * fell from ~400 to ~74 KB/s). */
+bool ciuki_tls_buffered(struct ciuki_tls *t) { (void)t; return false; }
 enum ciuki_tls_error ciuki_tls_pump(struct ciuki_tls *t,int fd,size_t *budget,bool *transmitted)
 {
     bool unexpected=false;
@@ -245,24 +243,11 @@ enum ciuki_tls_error ciuki_tls_pump(struct ciuki_tls *t,int fd,size_t *budget,bo
                 t->output_left-=(size_t)r;br_ssl_engine_sendrec_ack(&t->client.eng,(size_t)r);*budget-=(size_t)r;continue;
             }
         } else if(state&BR_SSL_RECVREC){
-            /* One recv fills the read-ahead (within this call's budget);
-             * records are then cut from it. Budget counts ciphertext given
-             * to the engine, so a turn still moves at most *budget bytes.
-             * Input counts as received when it reaches the engine: bytes
-             * read during the handshake and given to it after its first
-             * SENDAPP still precede this request's transmission. */
-            r=1;
-            if(!t->input_bytes){
-                size_t want=*budget<sizeof(t->input)?*budget:sizeof(t->input);
-                r=recv(fd,t->input,want,0);
-                if(r>0){t->input_at=0;t->input_bytes=(size_t)r;}
-            }
+            buffer=br_ssl_engine_recvrec_buf(&t->client.eng,&n);if(n>*budget)n=*budget;
+            r=recv(fd,buffer,n,0);
             if(r>0){
-                buffer=br_ssl_engine_recvrec_buf(&t->client.eng,&n);
-                if(n>*budget)n=*budget;if(n>t->input_bytes)n=t->input_bytes;
-                memcpy(buffer,t->input+t->input_at,n);t->input_at+=n;t->input_bytes-=n;
                 if(transmitted && !*transmitted && t->handshake_done)unexpected=true;
-                record_input(t,buffer,n);br_ssl_engine_recvrec_ack(&t->client.eng,n);*budget-=n;continue;
+                record_input(t,buffer,(size_t)r);br_ssl_engine_recvrec_ack(&t->client.eng,(size_t)r);*budget-=(size_t)r;continue;
             }
             if(!r){errno=ECONNRESET;return CIUKI_TLS_IO;}
         } else return unexpected?CIUKI_TLS_PROTOCOL:CIUKI_TLS_OK;

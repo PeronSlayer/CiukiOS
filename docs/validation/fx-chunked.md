@@ -145,3 +145,18 @@ on an image that contains this change. Look for these records:
   to `large`: at least 300 KB/s, where img33 showed ~80 KB/s.
 - `[cpu] top=netsurf#...`: user CPU per MiB for chunked close to large.
   Fewer turns per MiB should also lower large's ~650 per mille.
+
+## Correction 2026-11-12: read-ahead removed
+
+- **Symptom:** from the merge of this lane, `beta-download-large` ran at about 74 KB/s and timed out at about 6.5 MB of 32 MiB.
+- **Measurements:**
+
+  | Build | Result |
+  | --- | --- |
+  | 295eb10e2 alone | PASS: 32 MiB in 85 s |
+  | 295eb10e2 plus this lane's three `sdk/netsurf/port` files | FAIL: 6.6 MB in 90 s |
+  | the same with the `tls.c` read-ahead reverted, `net.c` loop kept | PASS, Content-Length 32 MiB in 67.6 s; `beta-download-chunked` PASS, 32 MiB in 97.3 s |
+
+- **Cause:** the read-ahead drained the socket into a user buffer, so the buffered records no longer raised `POLLIN`. The UI loop waited for its next timer before processing them.
+- **Change:** `ciuki_tls_pump` reads into BearSSL's record window again, so unread input stays in the socket. `ciuki_tls_buffered` is always false.
+- **What remains:** the multi-record loop in `transfer()`. It moves the 16 KiB per-turn bound to records of any size. `tls_record_turns_test` measures 73.5 turns/MiB for both framings, and 551 or 1575 `recv` calls/MiB.
