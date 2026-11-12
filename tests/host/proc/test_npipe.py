@@ -17,7 +17,7 @@ class NamedPipeTests(unittest.TestCase):
         result=subprocess.run([binary],capture_output=True,text=True,timeout=60,
                               env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        for name in ('registry','messages','security','waits','races'):
+        for name in ('registry','messages','security','waits','races','peek window'):
             self.assertIn('PASS npipe '+name+':',result.stdout)
         print(result.stdout,end='')
 if __name__=='__main__':unittest.main()
