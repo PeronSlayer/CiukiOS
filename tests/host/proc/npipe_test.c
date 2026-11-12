@@ -391,6 +391,53 @@ static void race_recreate(void)
     CHECK(!desktop_close(client, race_fd2)); CHECK(!desktop_close(server, race_fd));
     race_result = create(server, "STALE", CIUKI_NPIPE_INBOUND | CIUKI_NPIPE_FIRST, 2, 0, 0, &race_fd);
 }
+/* fx-kfix2 (review P2-4): PeekNamedPipe writes only the bytes it copies
+ * (Wine kernelbase PeekNamedPipe: a temporary FILE_PIPE_PEEK_BUFFER, then
+ * memcpy of the bytes read). A buffer whose declared size runs past the
+ * mapping is no fault while the data fits; the old peek pinned the whole
+ * declared window first and failed with EFAULT, even on an empty pipe. */
+static int32_t peek_fd2;
+static void peek_grow(void) { on_schedule = 0; put(client, peek_fd2, "56789"); }
+static void npipe_peek_window(void)
+{
+    const uint32_t duplex = CIUKI_NPIPE_INBOUND | CIUKI_NPIPE_OUTBOUND;
+    const uint32_t tail = BIG + 4 * PAGE_SIZE - 4;          /* the last 4 mapped bytes */
+    uint8_t probe;
+    CHECK(ua_read(server->memory, &probe, BIG + 4 * PAGE_SIZE, 1));   /* the next page is not mapped */
+    int32_t s;
+    CHECK(!create(server, "peekwin", duplex, 1, 4096, 4096, &s) && !open_pipe(client, "peekwin", duplex, &peek_fd2));
+    struct ciuki_npipe_args pk = { .action = CIUKI_NPIPE_PEEK, .fd = s, .buffer = tail, .bytes = 4096 };
+    CHECK(!npc(server, &pk) && !pk.result && !pk.available);                        /* empty pipe */
+    put(client, peek_fd2, "abcd");
+    pk = (struct ciuki_npipe_args){ .action = CIUKI_NPIPE_PEEK, .fd = s, .buffer = tail, .bytes = 4096 };
+    CHECK(!npc(server, &pk) && pk.result == 4 && pk.available == 4);
+    char got[8] = {0}; CHECK(!ua_read(server->memory, got, tail, 4) && !memcmp(got, "abcd", 4));
+    /* More data arrives while the 4-byte pin waits: the peek looks again and
+     * pins what is there now (9 bytes, past the mapping: EFAULT, as Windows'
+     * copy of 9 bytes into a 4-byte buffer faults). Into BIG it copies 9. */
+    race_arm(server, tail, 4, peek_grow);
+    pk = (struct ciuki_npipe_args){ .action = CIUKI_NPIPE_PEEK, .fd = s, .buffer = tail, .bytes = 4096 };
+    CHECK(npc(server, &pk) == -EFAULT && !on_schedule);
+    pk = (struct ciuki_npipe_args){ .action = CIUKI_NPIPE_PEEK, .fd = s, .buffer = BIG, .bytes = 4096 };
+    CHECK(!npc(server, &pk) && pk.result == 9 && pk.available == 9);
+    CHECK(!ua_read(server->memory, got, BIG, 8) && !memcmp(got, "abcd5678", 8));
+    CHECK(!server_thread->operation && !server_thread->cleanup);
+    CHECK(!desktop_close(client, peek_fd2) && !desktop_close(server, s));
+    /* Anonymous pipe: the same rule. */
+    int32_t fds[2]; CHECK(!channel_pipe_pair(server, fds));
+    pk = (struct ciuki_npipe_args){ .action = CIUKI_NPIPE_PEEK, .fd = fds[0], .buffer = tail, .bytes = 4096 };
+    CHECK(!npc(server, &pk) && !pk.result && !pk.available);
+    CHECK(!ua_write(server->memory, DATA, "anon", 4));
+    struct trap_frame f = { .eax = CIUKI_SYS_WRITE, .ebx = (uint32_t)fds[1], .ecx = DATA, .edx = 4 };
+    desktop_select(server_thread); CHECK(desktop_fd_syscall(&f) && f.eax == 4);
+    CHECK(!ua_write(server->memory, tail, "....", 4));
+    pk = (struct ciuki_npipe_args){ .action = CIUKI_NPIPE_PEEK, .fd = fds[0], .buffer = tail, .bytes = 4096 };
+    CHECK(!npc(server, &pk) && pk.result == 4 && pk.available == 4);
+    CHECK(!ua_read(server->memory, got, tail, 4) && !memcmp(got, "anon", 4));
+    CHECK(!desktop_close(server, fds[1]) && !desktop_close(server, fds[0]));
+    puts("PASS npipe peek window: PeekNamedPipe pins only the bytes it copies (empty pipe, data at the end of a "
+         "mapping, data that grows while the pin waits, anonymous pipe)");
+}
 static void npipe_races(void)
 {
     const uint32_t duplex = CIUKI_NPIPE_INBOUND | CIUKI_NPIPE_OUTBOUND;
@@ -482,7 +529,9 @@ static void npipe_races(void)
           !(info.mode & CIUKI_NPIPE_MESSAGE));
     CHECK(!desktop_close(server, race_fd));
     CHECK(!desktop_objects.channels && heap_blocks == heap && pages_used == pages);
-    puts("PASS npipe races: read/write re-checked after a blocking pin, peek and channel receive retain their pipe, "
+    npipe_peek_window();
+    CHECK(!desktop_objects.channels && heap_blocks == heap && pages_used == pages);
+    puts("PASS npipe races:read/write re-checked after a blocking pin, peek and channel receive retain their pipe, "
          "a disconnection ends pending I/O, a name kept by waiters starts afresh");
 }
 

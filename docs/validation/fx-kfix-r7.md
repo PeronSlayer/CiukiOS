@@ -234,3 +234,99 @@ On an image with Protected enabled for a program (PIF Memory, Protected):
 - NetBIOS: a DOS NetBIOS program waiting on a RECV must leave the CPU
   (`vm_perf` idle blocks rising, no 100 % worker during the wait); a DOS
   NCB 7Dh must answer 03h and `NBTSTAT -c` must still list the #PRE names.
+
+## fx-kfix2: the review P2 residuals (2026-11-12)
+
+Input: the lead's cross-review of this directive (P2-1 fixed by the lead in
+`42e34e54b`, DPMI reset/activate reload the debug registers). Protected off
+(the default) changes nothing: every new path starts with `wp.armed`, and
+the #DB change only adds the client's watchpoint delivery to the branch
+that exists while Protected's return breakpoint is armed.
+
+Sources:
+- Intel SDM Vol. 3B 18.2.3 (DR6: B0-B3 can be set together for the
+  breakpoints that matched at one instruction; BS is an independent cause)
+  and 18.3.1.1 (instruction breakpoint faults, RF).
+- FreeDOS kernel 2043 `kernel/entry.asm` `reloc_call_low_int25_handler`:
+  switches to the DGROUP `disk_api_tos` stack before its first store and
+  ends with `retf` (the original flag image stays on the stack); a TSR that
+  hooks the vector reaches it with PUSHF / CALL FAR, which does not trap.
+- Wine `dlls/kernelbase/sync.c` `PeekNamedPipe` (master, read 2026-11-12):
+  FSCTL_PIPE_PEEK into a heap `FILE_PIPE_PEEK_BUFFER` of the declared size,
+  then `memcpy( out_buffer, buffer->Data, count )` with `count` the bytes
+  the peek returned. The caller's buffer is written only for those bytes.
+
+### P2-2 A client watchpoint in the same #DB as the return breakpoint
+
+`dosvm_protect_debug` now clears only its own B-bit in the caller's DR6
+(before closing, since closing moves the slot) and the branch passes the
+rest to the client path that the ordinary V86 #DB uses
+(`v86_client_watch`: `dpmi_debug_status`, `dpmi_watch_hits`, RF for an
+execute watchpoint), then handles BS as before. Regression:
+`test_protect_paths` (dosvm_protect_test.inc), a client execute watchpoint
+in slot 0 on the return point, one #DB with both bits: the pages close and
+`watch[0].hit` is set (0B02h). The old branch left it clear.
+
+### P2-3 A TSR that hooks INT 25h/26h (or any DOS vector)
+
+The return point is noted at the trapped INT itself: `interrupt_service`
+calls `dosvm_protect_int` for vectors 20h-2Fh when the INT's return CS:IP
+is application code (the vectors trap while Protected is armed, also
+under VME). The note (`wp.int_ret`) becomes a return record when the pages
+next open for system code from closed: a DOS entry (when the entry did not
+record the same point itself) or a system write fault (`wp_open`). So
+PUSHF / CALL FAR from a TSR into DOS, DOS's RETF to the TSR and the TSR's
+RETF to the application end at the return breakpoint, whatever handler the
+IVT names. Records committed this way are marked (`ret_fault`); when the
+pages close at application code that is not the newest return point (DOS
+IRET back into a TSR that hooked INT 21h), the marked record goes back to
+`int_ret` instead of piling up, so it is reused if the hook calls DOS
+again and dropped when the application resumes at it. Regression:
+`test_protect_cpu_tsr` on the CPU model: an application TSR hooks INT 21h
+(chains, DOS IRETs into it) and INT 25h (chains, DOS and the TSR RETF);
+nothing piles up after INT 21h, and after INT 25h the breakpoint closes the
+pages at the application's first instruction, so its later store stops the
+VM. The old code left the pages open and the store landed.
+
+Not claimed (residual): an application handler that DOS calls in the
+middle of a call (INT 24h) and that itself issues a DOS vector INT served
+by a TSR without DOS leaves that INT's point noted; DOS's next store then
+arms it instead of the outer call's. The outer call still closes at its
+IRET; only an outer call that returns with RETF (INT 25h/26h, which do not
+call INT 24h in K2043) would leave the pages open until the next trap.
+
+### P2-4 PeekNamedPipe pinned its whole window
+
+`npipe_peek` and `npipe_peek_anonymous` take the operation reference first
+(as fx-kfix-r7), look at the pipe, and pin only the bytes they will copy;
+an empty pipe pins nothing. The pin can block, so the checks run again
+after it, and if more data arrived than the pin covers they pin again
+(the count only grows, bounded by the window). `npipe_read` keeps its
+full-window pin (NtReadFile's ProbeForWrite, `channel_pipe_rw`).
+Regression: `npipe_peek_window` (tests/host/proc/npipe_test.c): a 4096-byte
+declared buffer whose last 4 bytes end the mapping peeks an empty pipe and
+4 bytes of data without a fault (old code: EFAULT), re-pins when data grows
+while the pin waits, and the anonymous pipe behaves the same.
+
+Mutation checks (each fails the fixture): the #DB branch without the
+client delivery (P2-2); `interrupt_service` without `dosvm_protect_int`,
+and `wp_open` without the commit (P2-3: the application's store lands);
+the peek test against the old `channel_npipe.inc` (P2-4: EFAULT on the
+empty pipe).
+
+### P2-5 Not claimed: a stack-switching INT 13h hook (Protected on only)
+
+A SMARTDRV-style TSR that hooks INT 13h and switches to its own stack hides
+the DOS caller: `wp_caller_class` sees application code on an application
+stack, so DOS's own sector read into its buffers through that TSR is
+classified as an application request into the system area and refused
+(INT 13h error 09h). This matches the design: such a TSR already writes
+the system area from application code on its cache hits, which Protected
+refuses anyway. Programs that need such a cache run without Protected.
+
+### P2-6 Note only
+
+`xl_range` (XB_OUT, `dpmi_dos.c`) checks the declared output window (64 or
+128 bytes for 47h/60h), not the bytes DOS writes; only a client buffer that
+ends right at a system range is refused early. Left unchanged: the written
+length is known only after DOS runs, so a fix is not trivial.

@@ -128,6 +128,74 @@ static void test_protect_cpu_retf(void)
     puts("PASS fx-kfix-r7 Protected RETF return: INT 25h's far return closes the pages at the application's "
          "first instruction (return breakpoint), the later store stops the VM");
 }
+/* fx-kfix2 (review P2-3): an application TSR hooks INT 21h and INT 25h and
+ * chains into DOS with PUSHF / CALL FAR, so the DOS entry is never a trap
+ * (wp_dos_entry does not see it). The return point is recorded at the
+ * trapped INT itself and committed when DOS's first store opens the pages:
+ * INT 25h's RETF (DOS) and the TSR's RETF then reach the application, whose
+ * first instruction hits the return breakpoint. INT 21h's IRET back into
+ * the TSR traps and hands the record back, so nothing piles up. Before the
+ * fix the pages stayed open after INT 25h and the later store landed. */
+#define WP_TSR_SEG 0x3000u
+static void test_protect_cpu_tsr(void)
+{
+    const struct gcpu_ops ops = {if_cpu_read, wp_cpu_write, if_cpu_descriptor, if_cpu_unexpected, 0};
+    gcpu_init(&ops);
+    bool vme = g_cpu_vme; g_cpu_vme = false;
+    struct dosvm *v = dpmi_vm(false); v86_start(); if_cpu_vm = v;
+    uint16_t ivt25[2] = {0x00, WP_TSR_SEG}, ivt21[2] = {0x10, WP_TSR_SEG};
+    CHECK(!dosvm_write(v, 0x25 * 4, ivt25, 4) && !dosvm_write(v, 0x21 * 4, ivt21, 4));
+    const uint8_t tsr[] = {0x9C, 0x9A, 0x00, 0x00, 0x00, 0x07,   /* 00: pushf; call far 0700:0000 (DOS INT 25h) */
+                           0x83, 0xC4, 0x02, 0xCB,               /*     add sp,2; retf: DOS's flag image stays */
+                           0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+                           0x9C, 0x9A, 0x20, 0x00, 0x00, 0x07,   /* 10: pushf; call far 0700:0020 (DOS INT 21h) */
+                           0xCF};                                /*     iret */
+    const uint8_t kernel25[] = {0x31, 0xDB, 0x8E, 0xDB, 0xA2, 0x00, 0x20,   /* ds = 0; mov [2000h],al: opens */
+                                0xA2, 0x00, 0x40, 0xCB};                    /* mov [4000h],al; retf */
+    const uint8_t kernel21[] = {0x31, 0xDB, 0x8E, 0xDB, 0xA2, 0x00, 0x20, 0xCF};   /* ...; iret */
+    const uint8_t app[] = {0xB0, 0x5A,                   /* 100: mov al,5Ah */
+                           0xCD, 0x21,                   /* 102: int 21h (TSR, IRET) */
+                           0xCD, 0x25,                   /* 104: int 25h (TSR, RETF) */
+                           0x83, 0xC4, 0x02,             /* 106: add sp,2 */
+                           0x31, 0xDB, 0x8E, 0xDB,       /* ds = 0 */
+                           0xA2, 0x04, 0x20,             /* mov [2004h],al: the violation */
+                           0xF4};
+    CHECK(!dosvm_write(v, WP_TSR_SEG << 4, tsr, sizeof(tsr)));
+    CHECK(!dosvm_write(v, WP_KERNEL_SEG << 4, kernel25, sizeof(kernel25)));
+    CHECK(!dosvm_write(v, (WP_KERNEL_SEG << 4) + 0x20, kernel21, sizeof(kernel21)));
+    CHECK(!dosvm_write(v, cs_linear(v), app, sizeof(app)));
+    struct dosvm_wp_map m = wp_test_map();
+    CHECK(!wp_test_arm(v, &m));
+    const uint32_t r21 = (CODE_SEG << 4) + 0x104, r25 = (CODE_SEG << 4) + 0x106;
+    /* INT 21h: reflected into the TSR; the return point is noted at the INT. */
+    CHECK(wp_run(v, 1) == 1 && cur.tf.cs == WP_TSR_SEG && cur.tf.eip == 0x10);
+    CHECK(v->wp.int_ret == r21 && !v->wp.returns && v->wp.state == DOSVM_WP_CLOSED);
+    /* The TSR's PUSHF, then DOS's first store: the pages open, the noted
+     * return is committed and armed. */
+    while (v->wp.state == DOSVM_WP_CLOSED && v->info.state < DOSVM_STOPPING) CHECK(wp_run(v, 1) == 1);
+    CHECK(v->wp.state == DOSVM_WP_ALL && v->wp.returns == 1 && v->wp.ret[0] == r21 && (v->wp.ret_fault & 1u));
+    CHECK(v->wp.bp_dr7 && debug_addr[v->wp.bp_slot] == r21 && !v->wp.int_ret);
+    /* DOS's IRET into the TSR traps: the pages close and the record goes
+     * back to int_ret; the TSR's IRET to the application clears it. */
+    CHECK(wp_run(v, 1) == 1 && cur.tf.cs == WP_TSR_SEG && v->wp.state == DOSVM_WP_CLOSED);
+    CHECK(!v->wp.returns && !v->wp.ret_fault && v->wp.int_ret == r21 && !v->wp.bp_dr7);
+    CHECK(wp_run(v, 1) == 1 && cur.tf.cs == CODE_SEG && cur.tf.eip == 0x104 && !v->wp.int_ret && !v->wp.returns);
+    /* INT 25h: the same chain, but DOS and the TSR return with RETF. */
+    CHECK(wp_run(v, 1) == 1 && cur.tf.cs == WP_TSR_SEG && cur.tf.eip == 0 && v->wp.int_ret == r25);
+    while (v->wp.state == DOSVM_WP_CLOSED && v->info.state < DOSVM_STOPPING) CHECK(wp_run(v, 1) == 1);
+    CHECK(v->wp.state == DOSVM_WP_ALL && v->wp.returns == 1 && v->wp.ret[0] == r25 && v->wp.bp_dr7);
+    unsigned hits = v->wp.return_hits;
+    CHECK(wp_run(v, 1) == 1 && cur.tf.cs == CODE_SEG && cur.tf.eip == 0x106);       /* two RETFs, then the #DB */
+    CHECK(v->wp.state == DOSVM_WP_CLOSED && v->wp.return_hits == hits + 1 && !v->wp.returns && !v->wp.int_ret);
+    CHECK(!wp_test_writable(v, 0x2000) && !wp_test_writable(v, 0x4000) && !v->wp.return_dropped);
+    wp_run(v, 6);
+    uint8_t b = 0;
+    CHECK(v->info.state == DOSVM_STOPPING && v->info.reason == DOSVM_FAULT && v->wp.violations == 1);
+    CHECK(!dosvm_read(v, 0x2004, &b, 1) && b != 0x5A);
+    destroy(v, true); empty(); gcpu_done(); if_cpu_vm = 0; g_cpu_vme = vme;
+    puts("PASS fx-kfix2 Protected TSR hook: INT 21h/25h chained into DOS by an application TSR (PUSHF/CALL FAR) "
+         "record their return at the trapped INT; the RETF return closes the pages, the IRET hands the record back");
+}
 static void test_protect_cpu(void)
 {
     const struct gcpu_ops ops = {if_cpu_read, wp_cpu_write, if_cpu_descriptor, if_cpu_unexpected, 0};
@@ -304,6 +372,29 @@ static void test_protect_paths(void)
     CHECK(v->wp.refused == refused + 3);
     destroy(v, true); empty();
 
+    /* fx-kfix2 (review P2-2): a DPMI client's execute watchpoint (0B00h) on
+     * the same instruction as Protected's return breakpoint: one #DB with
+     * both B-bits. Protected closes the pages and the client's hit is still
+     * recorded for 0B02h (before the fix the branch consumed the #DB). */
+    v = dpmi_vm(false); v86_start();
+    CHECK(!wp_arm_at(v, &m) && v->wp.state == DOSVM_WP_CLOSED);
+    const uint32_t back_at = (CODE_SEG << 4) + 0x104;
+    v->dpmi.watch[0] = (struct dpmi_watch){.used = true, .size = 1, .type = 0, .addr = back_at};
+    dpmi_reload_debug(v);
+    wp_return_push(&v->wp, back_at, false);
+    wp_open(v, DOSVM_WP_DATA);
+    CHECK(v->wp.state == DOSVM_WP_DATA && v->wp.bp_dr7 && v->wp.bp_slot != 0 && v->wp.bp_slot < 4);
+    cur.tf.eip = 0x104;
+    debug_dr6 = (1u << v->wp.bp_slot) | 1u;
+    step(v, 1, 0);
+    CHECK(!left && v->wp.state == DOSVM_WP_CLOSED && v->wp.return_hits == 1 && !v->wp.returns);
+    CHECK(v->dpmi.watch[0].hit && (cur.tf.eflags & (1u << 16)) && cur.tf.eip == 0x104);
+    /* A hit of the client's slot alone takes the ordinary path, as before. */
+    v->dpmi.watch[0].hit = false;
+    debug_dr6 = 1u; step(v, 1, 0);
+    CHECK(!left && v->dpmi.watch[0].hit);
+    destroy(v, true); empty();
+
     /* Refused maps: no protected page, no system span. */
     v = dpmi_vm(false);
     struct dosvm_wp_map none = m; none.range[0] = (struct dosvm_wp_span){0x2010, 0x2FF0}; none.ranges = 1;
@@ -347,6 +438,7 @@ static void test_protect(void)
 #ifdef CIUKI_DOSVM_GUEST_CPU
     test_protect_cpu();
     test_protect_cpu_retf();
+    test_protect_cpu_tsr();
 #endif
     test_protect_dpmi21();
 #ifndef DOS3_BASELINE

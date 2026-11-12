@@ -1830,6 +1830,17 @@ bool dosvm_compat_rte200(struct dosvm *v, struct v86_frame *f)
 }
 
 static void dosvm_clock_inline(struct dosvm *v);
+/* A DPMI client's V86 watchpoints in a #DB (Intel SDM Vol. 3B 18.2.3: only
+ * its allocated, enabled slots count): recorded for 0B02h; an execute
+ * watchpoint sets RF so the instruction runs on the restart. */
+static void v86_client_watch(struct dosvm *v, struct v86_frame *f, uint32_t dr6)
+{
+    dr6 = dpmi_debug_status(v, dr6);
+    if (!(dr6 & 15)) return;
+    dpmi_watch_hits(v, dr6);
+    for (unsigned i = 0; i < DPMI_WATCH; i++)
+        if ((dr6 & (1u << i)) && v->dpmi.watch[i].type == 0) f->tf.eflags |= 1u << 16;
+}
 bool dosvm_trap(struct trap_frame *tf)
 {
     struct dosvm *v = owner(g_current);
@@ -1998,22 +2009,22 @@ bool dosvm_trap(struct trap_frame *tf)
                 (v->perf.cause == DOSVM_COST_PIT_PIC && v->perf.io_port >= 0x40 &&
                  v->perf.io_port <= 0x43))) e = dosvm_port_bursts(v, f);
         }
-        else if (tf->vector == 1 && dosvm_protect_debug(v, f, dr6)) {
+        else if (tf->vector == 1 && dosvm_protect_debug(v, f, &dr6)) {
             /* fx-kfix-r7 (review P2-1): the application reached the return
              * point of its DOS call; the pages closed. A single step that
-             * came with this #DB keeps its own handling. */
-            if ((dr6 & (1u << 14)) && (v->monitor.shadow || v->monitor.track_boundaries)) {
-                e = v86_debug_step(&v->monitor, f);
-                dosvm_boundary(v, f, v->monitor.shadow ? "rm_ss" : "rm_step");
+             * came with this #DB keeps its own handling. fx-kfix2 (review
+             * P2-2): so does a DPMI client's watchpoint that hit in the same
+             * #DB (its B-bit, without Protected's, is recorded for 0B02h). */
+            if (v->monitor.shadow || v->monitor.track_boundaries) {
+                v86_client_watch(v, f, dr6);
+                if (dr6 & (1u << 14)) {
+                    e = v86_debug_step(&v->monitor, f);
+                    dosvm_boundary(v, f, v->monitor.shadow ? "rm_ss" : "rm_step");
+                }
             }
         }
         else if (tf->vector == 1 && (v->monitor.shadow || v->monitor.track_boundaries)) {
-            dr6 = dpmi_debug_status(v, dr6);
-            if (dr6 & 15) {
-                dpmi_watch_hits(v, dr6);
-                for (unsigned i = 0; i < DPMI_WATCH; i++)
-                    if ((dr6 & (1u << i)) && v->dpmi.watch[i].type == 0) f->tf.eflags |= 1u << 16;
-            }
+            v86_client_watch(v, f, dr6);
             e = v86_debug_step(&v->monitor, f);
             dosvm_boundary(v, f, v->monitor.shadow ? "rm_ss" : "rm_step");
         }
@@ -2336,6 +2347,7 @@ static int interrupt_service(void *arg, struct v86_frame *f, uint8_t vector)
     uint16_t ax = f->tf.eax;
     uint16_t cs=f->tf.cs,ip=f->tf.eip,ss=f->tf.user_ss,sp=f->tf.user_esp;
     uint64_t begin = perf_monitor_stamp(v);
+    dosvm_protect_int(v, f, vector);    /* fx-kfix2 (review P2-3): only while Protected is armed */
     int e = interrupt_dispatch(arg, f, vector);
     /* fx-claude-vme: -ENOSYS reflects to the guest IVT (v86_emulate). A
      * DOS or multiplex call's return frame carries observers (EXEC/launch,

@@ -314,6 +314,15 @@ struct dosvm_wp {
      * loaded beside the DPMI client's watchpoints by dpmi_reload_debug. */
     uint32_t ret[DOSVM_WP_RETURNS];
     uint8_t returns, bp_slot;
+    /* fx-kfix2 (review P2-3): the return point of the latest DOS vector INT
+     * (20h-2Fh) trapped from application code, whatever handler the IVT
+     * names (a TSR hook chaining with PUSHF/CALL FAR is no DOS entry). The
+     * next opening of the pages for system code (a DOS entry or a system
+     * write fault) commits it to ret[] when no entry recorded it; ret_fault
+     * marks such records (bit i: ret[i]): a return to application code
+     * elsewhere while the pages are open hands the newest back here. */
+    uint32_t int_ret;
+    uint8_t ret_fault;
     uint32_t bp_linear, bp_dr7;
     uint32_t return_hits, return_dropped, return_unarmed;
     uint32_t refused;                    /* VMM-served writes refused (dosvm_user_buffer) */
