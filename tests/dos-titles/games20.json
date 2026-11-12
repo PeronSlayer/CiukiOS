@@ -3207,16 +3207,16 @@
       ],
       "lan": null,
       "calibration": {
-        "image_sha256": "14ccc19ddd74459073ac14180c6577d52f68c61fe8ecab07488100dc5b29c44a",
+        "image_sha256": "4e5fd44314f6b205663cb3d23e48569f6bb7202dc2a26ff36a4cb17a64f4b35b",
         "profile": "qemu-t23",
         "reviewer": "Lead",
-        "when": "2026-11-07T19:06:26Z",
-        "run_id": "5663a70b",
+        "when": "2026-11-12T10:59:06Z",
+        "run_id": "7e359001",
         "steps_identity": "cdfd654c587a82a96dfb5c6572e1b4f69a15befca4992f7ca33e806f7efcc583",
         "captures": {
-          "checkpoint.log": "00c46d59dc0d15a4bd5be2e3c0d10cef651078f3cf64b0085699e2b6a4b5bdb9",
-          "checkpoint.png": "8770f6471dd1cef75a20f0c0ccc8428f027109830204919a828cbc275573d105",
-          "checkpoint.ppm": "2650866429e7b68257071e59c7b42cbce88c20ca2ac234b5fd90e97f49af025b"
+          "checkpoint.log": "046567b6f2e5571267352e2e6997f4efa4c83cb74f6d3ba6541159001284c391",
+          "checkpoint.png": "94b1d4ff160559d4ce4d61b037047df38ecf4046e1db4194429e9455f9583028",
+          "checkpoint.ppm": "77f745acf82a30bd8b29e945720f64851666c28a8fd0ab34c8b07fff75bf5d2b"
         },
         "single": {
           "region": [
@@ -3225,7 +3225,7 @@
             420,
             118
           ],
-          "sha256": "1d5092e52235761613c4fcf2a985e1e1ae0ba8ab57970b2a6b7326e039dc504e"
+          "sha256": "b940492f058897c5e4db455e1717337325d96581c5b978aab01ea1902aa65a91"
         },
         "host": null,
         "join": null

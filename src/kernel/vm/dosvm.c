@@ -1560,8 +1560,11 @@ static uint64_t idle_deadline(const struct dosvm *v)
     if (!v->info.dos_ready && v->boot_deadline - g_ticks < ms) until = v->boot_deadline;
     return until;
 }
-static void idle_wait_since(struct dosvm *v, enum dosvm_idle_reason reason, uint32_t events);
-static void idle_wait(struct dosvm *v, enum dosvm_idle_reason reason) { idle_wait_since(v, reason, v->idle.events); }
+static void idle_wait_since(struct dosvm *v, enum dosvm_idle_reason reason, const uint32_t *events);
+/* img41: an ordinary idle wait samples the event count after the input poll,
+ * as before fx-kfix-r7 (sampling first let every poll-delivered event end the
+ * wait at once). */
+static void idle_wait(struct dosvm *v, enum dosvm_idle_reason reason) { idle_wait_since(v, reason, 0); }
 /* fx-kfix-r7 (review P2-4): a VMM service the guest polls in a loop (the
  * NetBIOS wait-NCB poll stub, STI / INT FEh / JNZ) blocks like HLT until its
  * completion (dosvm_idle_wake after `events` was sampled), a virtual IRQ or
@@ -1571,10 +1574,10 @@ uint32_t dosvm_idle_events(const struct dosvm *v) { return __atomic_load_n(&v->i
 static bool idle_safe(const struct dosvm *v);
 void dosvm_idle_block(struct dosvm *v, uint32_t events)
 {
-    if (idle_safe(v) && v->info.state < DOSVM_STOPPING) idle_wait_since(v, DOSVM_IDLE_HLT, events);
+    if (idle_safe(v) && v->info.state < DOSVM_STOPPING) idle_wait_since(v, DOSVM_IDLE_HLT, &events);
     else if (read_eflags() & 0x200) kpreempt_point();
 }
-static void idle_wait_since(struct dosvm *v, enum dosvm_idle_reason reason, uint32_t events)
+static void idle_wait_since(struct dosvm *v, enum dosvm_idle_reason reason, const uint32_t *events)
 {
     if (dosvm_print_service && (read_eflags()&0x200)) dosvm_print_service(v);
     /* COMMAND now announces an empty prompt with INT 28h rather than a
@@ -1584,7 +1587,7 @@ static void idle_wait_since(struct dosvm *v, enum dosvm_idle_reason reason, uint
         v->launch_failed = true;
     dosvm_input_poll(v);
     uint32_t flags = irq_save();
-    struct idle_wait w = {v, events, reason == DOSVM_IDLE_HLT};
+    struct idle_wait w = {v, events ? *events : v->idle.events, reason == DOSVM_IDLE_HLT};
     uint64_t until = idle_deadline(v);
     bool block = !idle_event(&w);
     bool clock_wait = block && !v->pit.halted;
