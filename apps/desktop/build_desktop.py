@@ -191,7 +191,7 @@ def mail_tls(folder):
     ns.bearssl(folder / "bearssl", target, SDK / "bin/ciuki-cc", env, ns.flags(folder))
     include.mkdir(exist_ok=True)
     ns.anchors(folder, host, include / "anchors.h", env)
-    return ["-I", str(include), "-I", str(ROOT / "third_party/bearssl/inc")], [str(target / "lib/libbearssl.a")]
+    return ["-DCIUKI_TLS_NO_TEST_HOOKS", "-I", str(include), "-I", str(ROOT / "third_party/bearssl/inc")], [str(target / "lib/libbearssl.a")]
 
 
 def portrait_record(c):

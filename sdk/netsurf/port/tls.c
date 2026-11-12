@@ -23,9 +23,17 @@ int getentropy(void *,size_t);
 /* Optional browser test inputs: invalidate RTC provenance, return an entropy
  * syscall failure, or change verifier time. Production checks own all verdicts.
  * Normal boots have no armed controller; standalone TLS harnesses need none. */
+#ifdef CIUKI_TLS_NO_TEST_HOOKS
+/* Programs without the browser's test controller (Mail and News) link no
+ * hook at all: the SDK checker refuses undefined weak symbols. */
+static void (*const ciuki_test_tls_clock_source)(uint32_t *)=0;
+static int (*const ciuki_test_getentropy)(void *,size_t)=0;
+static void (*const ciuki_test_tls_time)(uint32_t *,uint32_t *)=0;
+#else
 void ciuki_test_tls_clock_source(uint32_t *) __attribute__((weak));
 int ciuki_test_getentropy(void *,size_t) __attribute__((weak));
 void ciuki_test_tls_time(uint32_t *,uint32_t *) __attribute__((weak));
+#endif
 struct cert_proxy { const br_x509_class *vtable;struct ciuki_tls *owner; };
 struct ciuki_tls {
     struct ciuki_identity *identity;
