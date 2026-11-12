@@ -45,7 +45,8 @@ class WinsockBuild(unittest.TestCase):
                     'WSACancelAsyncRequest','WSASetBlockingHook','WSAUnhookBlockingHook','WSAGetLastError','WSASetLastError',
                     'WSACancelBlockingCall','WSAIsBlocking','WSAStartup','WSACleanup'),101):
                 self.assertEqual(names[name]['ordinal'],ordinal)
-        self.assertLessEqual(first['size'],65536)  # its prior store slot has this alignment
+        # wsock32 outgrew its 64 KiB census slot (0x11000 bytes after fx-bc-nw6/net7); builtins.build
+        # relocates an outgrown image after the other builtins (fx-bc-net7 round 4), so no size cap here.
         saved=[(out/name).read_bytes() for name in ('wsock32.dll','ws2_32.dll')]
         kernel32.build_offline(out,first['base'],flags);kernel32.build_winsock2(out,second['base'],flags)
         self.assertEqual(saved,[(out/name).read_bytes() for name in ('wsock32.dll','ws2_32.dll')])

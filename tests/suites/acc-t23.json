@@ -82,6 +82,21 @@
      ]
     },
     {
+     "name": "b1-welcome-close",
+     "check": "boot",
+     "since": "boot",
+     "timeout": 60,
+     "required": false,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] first-frame name=welcome pid=\\d+ ",
+     "settle": 2,
+     "actions": [
+      {
+       "keys": "alt+f4"
+      }
+     ],
+     "note": "fx-bc-ux1: Welcome to CiukiOS opens at every logon (Windows 98 Welcome, shown at startup); close it so that the AutoPlay prompt, a background notice, owns the keyboard"
+    },
+    {
      "name": "b1-win32-run",
      "check": "boot",
      "actions": [
