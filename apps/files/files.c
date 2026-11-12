@@ -308,8 +308,12 @@ static int media_format_status(int cancel,struct ciuki_media_format_status *requ
 }
 static int system_recovery_set(const char *archive,const struct bk_callbacks *cb)
 {
+    /* fx-sfix-r7 (review P1): the set holds every account's verifier and
+     * every profile, so the broker keeps it in the system volume's
+     * SYSTEM-only folder (C:\System\SysBckup) whatever the archive's drive;
+     * a removable or other volume is readable by every user. */
     unsigned drive=2;   /* C: */
-    if (!strncmp(archive,"/mnt/",5) && archive[5]>='a' && archive[5]<='z' && (archive[6]=='/' || !archive[6])) drive=(unsigned)(archive[5]-'a');
+    (void)archive;
     if (!rc_recovery_capture || !rc_recovery_status) return -ENOSYS;
     int e=rc_recovery_capture(drive);
     struct rc_recovery s; memset(&s,0,sizeof(s)); s.state=1;

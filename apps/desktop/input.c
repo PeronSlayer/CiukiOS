@@ -260,6 +260,18 @@ int desk_hit(const struct desktop *d, int32_t x, int32_t y)
 }
 unsigned desk_resize_hit(const struct desk_client *c, int32_t x, int32_t y)
 {
+    if (desk_popup_sizing(c)) {
+        /* fx-sfix-r7: only inside the 4-pixel frame; the corners run
+         * SM_CXSIZE along each edge (Wine handle_nc_hit_test). */
+        if (c->internal || c->collapsed || c->zoomed || c->minimized) return 0;
+        struct desk_box f = c->frame; int b = 4, k = DESK_POPUP_CORNER;
+        if (!desk_contains(f,x,y) || desk_contains((struct desk_box){f.x+b,f.y+b,f.w-2*b,f.h-2*b},x,y)) return 0;
+        unsigned across = x < f.x+k ? DESK_EDGE_LEFT : x >= f.x+f.w-k ? DESK_EDGE_RIGHT : 0;
+        unsigned along = y < f.y+k ? DESK_EDGE_TOP : y >= f.y+f.h-k ? DESK_EDGE_BOTTOM : 0;
+        if (y < f.y+b) return DESK_EDGE_TOP | across;
+        if (y >= f.y+f.h-b) return DESK_EDGE_BOTTOM | across;
+        return (x < f.x+b ? DESK_EDGE_LEFT : DESK_EDGE_RIGHT) | along;
+    }
     if (!c->resizable || c->internal || c->collapsed || c->zoomed) return 0;
     struct desk_box f = c->frame;
     int m = DESK_RESIZE_MARGIN;

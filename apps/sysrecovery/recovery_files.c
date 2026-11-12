@@ -57,9 +57,10 @@ static int v_mkdir(void *c, const char *p) { (void)c; return mkdir(p, 0700) ? -e
 static int v_rename(void *c, const char *a, const char *b)
 {
     (void)c;
-#if defined(__CIUKIOS__) && !defined(__linux__)
-    unlink(b);      /* CiukiOS rename refuses an existing target */
-#endif
+    /* CiukiOS rename refuses an existing target. fx-sfix-r7: on every
+     * build, so the host harness (tests/host/rename_noreplace.c) runs the
+     * code CiukiOS runs. */
+    if (unlink(b) && errno != ENOENT) return -errno;
     return rename(a, b) ? -errno : 0;
 }
 static int v_unlink(void *c, const char *p) { (void)c; return unlink(p) ? -errno : 0; }

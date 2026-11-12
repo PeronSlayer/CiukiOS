@@ -28,6 +28,7 @@
 #include <ciuki/sha256.h>
 
 int ciuki_devices(struct ciuki_devices_info *d) { (void)d; errno = ENOSYS; return -1; }
+extern unsigned rename_noreplace_refusals;   /* tests/host/rename_noreplace.c */
 static const char *base;
 static struct acct_service service;
 static struct fake f;
@@ -90,6 +91,43 @@ static void capture(struct rb_recovery *r, unsigned drive, int *result)
         struct timespec t = {0, 5000000}; nanosleep(&t, NULL);
     }
 }
+/* fx-sfix-r7 (review P0): every way the first-start import can be cut or
+ * damaged ends with logon open again; nothing stays PENDING for good. */
+static void put_bytes(const char *rel, const void *p, size_t n)
+{
+    char path[1024]; snprintf(path, sizeof(path), "%s%s", base, rel);
+    FILE *fp = fopen(path, "wb"); assert(fp); assert(fwrite(p, 1, n, fp) == n); assert(!fclose(fp));
+}
+static void first_start_cuts(const struct sr_manifest *m)
+{
+    struct acct_recovery_report report; uint64_t g = service.db.generation;
+    /* The old order wiped the streams before PENDING: a cut in between left
+     * PENDING without streams, ENOENT was never abandoned. */
+    assert(!sr_boot_pending_write(base, m) && sr_logon_blocked(base));
+    assert(acct_recovery_boot(&service, base, &report) == -ENOENT && report.abandoned && report.damaged);
+    assert(!sr_logon_blocked(base) && service.db.generation == g);
+    /* Committed before the cut (UIDMAP holds the committed G): finished, the
+     * missing profiles reported, never imported twice. */
+    uint8_t map[56] = {0}; memcpy(map, "CIUKIUMP", 8); w32(map + 8, 1); w32(map + 12, 0); w64(map + 16, g);
+    sha256(map, 24, map + 24); put_bytes("/System/Recovery/UIDMAP", map, sizeof(map));
+    assert(!sr_boot_pending_write(base, m));
+    assert(acct_recovery_boot(&service, base, &report) == 1 && report.profiles_failed && !report.abandoned);
+    assert(!sr_logon_blocked(base) && !exists("/System/Recovery/UIDMAP") && service.db.generation == g);
+    /* A damaged marker: abandoned and reported. */
+    put("/System/Recovery/PENDING", "damaged marker");
+    assert(sr_logon_blocked(base));
+    assert(acct_recovery_boot(&service, base, &report) == -EILSEQ && report.damaged && report.abandoned);
+    assert(!sr_logon_blocked(base) && service.db.generation == g);
+    /* PENDING cleared, then a cut before the sweep: the next start removes
+     * the leftovers; never while a Setup lease exists. */
+    put("/System/Recovery/ACCOUNT.STM", "verifiers"); put("/System/Recovery/RESTORED", "marker");
+    put("/System/Recovery/LEASE", "an interrupted Setup run");
+    assert(acct_recovery_boot(&service, base, &report) == 0 && exists("/System/Recovery/ACCOUNT.STM"));
+    char lease[1024]; snprintf(lease, sizeof(lease), "%s/System/Recovery/LEASE", base); assert(!unlink(lease));
+    assert(acct_recovery_boot(&service, base, &report) == 0 && !exists("/System/Recovery/ACCOUNT.STM") &&
+           !exists("/System/Recovery/RESTORED") && !sr_logon_blocked(base));
+    puts("PASS fx-sfix-r7 first start: streams lost before PENDING abandoned, committed import finished without its streams, damaged marker abandoned, leftovers swept after PENDING but never under a lease");
+}
 int main(int argc, char **argv)
 {
     assert(argc == 2); base = argv[1];
@@ -106,16 +144,30 @@ int main(int argc, char **argv)
     put("/system/settings/desktop.cfg", "wallpaper=Ciuki\n");
     put("/mnt/f/README.TXT", "removable drive");
     put("/System/Security/.placeholder", "");   /* the system volume's SYSTEM-only tree */
+    put("/System/SysBckup/.placeholder", "");   /* Registry Checker's SYSTEM-only backups */
+    /* fx-sfix-r7: the harness refuses rename onto an existing file, as CiukiOS. */
+    put("/probe.a", "a"); put("/probe.b", "b");
+    { char a[1024], b[1024]; snprintf(a, sizeof(a), "%s/probe.a", base); snprintf(b, sizeof(b), "%s/probe.b", base);
+      assert(rename(a, b) == -1 && errno == EEXIST); unlink(a); unlink(b); }
     f.peers[5].subject.uid = 0; f.peers[5].subject.role = ACCT_ROLE_REGISTRY;
     f.peers[5].subject.group_count = 1; f.peers[5].subject.groups[0] = 544;
-    /* 1. Backup asks the broker for a System Recovery set on F:. */
+    /* 1. Backup asks the broker for a System Recovery set. fx-sfix-r7 (review
+     * P1): the set holds every verifier and profile, so a removable drive
+     * (F:, shared transport that every user reads) is refused; the set goes
+     * to the system volume's SYSTEM-only Registry Checker folder. */
     struct rb_recovery r; memset(&r, 0, sizeof(r));
     r.root = base; r.rpc = rpc; r.entropy = entropy;
     assert(!rb_recovery_init(&r));
-    int result = 1; capture(&r, 5, &result);
+    {
+        struct rb_identity admin; memset(&admin, 0, sizeof(admin)); admin.uid = 1000; admin.group_count = 1; admin.groups[0] = 544;
+        uint8_t in[32] = {0}, out[64]; size_t used = 0; in[0] = 1; in[4] = 5;
+        assert(rb_recovery_exchange(&r, &admin, RB_RECOVERY_CAPTURE, in, 32, out, 64, &used) == -EACCES && !rpcs);
+        assert(!exists("/mnt/f/CIUKIREC"));
+    }
+    int result = 1; capture(&r, 2, &result);
     if (result) fprintf(stderr, "capture result %d rpcs %u barrier %llu\n", result, rpcs, (unsigned long long)service.recovery_barrier);
     assert(!result && rpcs >= 4 && !service.recovery_barrier && !service.recovery.account);
-    assert(exists("/mnt/f/CIUKIREC/SYSTEM.CRS") && !exists("/System/Recovery/capture.spl"));
+    assert(exists(SR_SET_PATH) && !exists("/CIUKIREC") && !exists("/System/Recovery/capture.spl"));
     /* 2. Damage after the backup. */
     fake_request(&q, ACCT_PASSWORD, service.db.generation, 1001, NULL, "laterpass1"); assert(!fake_run(&service, 1, &q, &rr));
     assert(!management(ACCT_DELETE, 1002, NULL, NULL) && !management(ACCT_CREATE, 0, "Dave", "password1"));
@@ -125,7 +177,7 @@ int main(int argc, char **argv)
     uint64_t before = service.db.generation;
     /* 3. Setup's System Recovery on the confirmed installation. */
     struct sr_offline_job *job = calloc(1, sizeof(*job)); assert(job);
-    snprintf(job->set_path, sizeof(job->set_path), "%s/mnt/f/CIUKIREC/SYSTEM.CRS", base);
+    snprintf(job->set_path, sizeof(job->set_path), "%s" SR_SET_PATH, base);
     snprintf(job->root, sizeof(job->root), "%s", base);
     job->volume = 1234;
     struct sr_set_file set; struct sr_source src;
@@ -133,6 +185,11 @@ int main(int argc, char **argv)
     assert(set.manifest.identity.source_volume == 1234 && set.manifest.identity.account_generation < before);
     sr_set_close(&set);
     assert(!sr_logon_blocked(base));
+    /* fx-sfix-r7 (review P1): another installation (another SID) is refused
+     * before anything is written. */
+    memcpy(job->sid, service.db.sid, sizeof(job->sid)); job->sid[2] ^= 1;
+    assert(sr_offline_restore(job) == -EXDEV && !sr_logon_blocked(base) && !exists("/System/Recovery/LEASE"));
+    memcpy(job->sid, service.db.sid, sizeof(job->sid));
     assert(sr_offline_restore(job) == 1);
     assert(sr_logon_blocked(base) && !exists("/System/Recovery/LEASE") && exists("/System/Recovery/PENDING"));
     assert(service.db.generation == before);              /* nothing imported offline */
@@ -143,6 +200,7 @@ int main(int argc, char **argv)
     struct acct_recovery_report report;
     assert(acct_recovery_boot(&service, base, &report) == 1 && report.imported == 5 && report.moved == 1 && report.files);
     assert(!sr_logon_blocked(base) && !exists("/System/Recovery/ACCOUNT.STM") && !exists("/System/Recovery/UIDMAP"));
+    assert(!exists("/System/Recovery/RESTORED") && !exists("/System/Recovery/FILES.CBK"));   /* fx-sfix-r7 */
     int bob = find("Bob"), carol = find("Carol");
     assert(bob >= 0 && carol >= 0 && find("Dave") < 0);
     assert(acct_verify(&service.db.records[bob], "laterpass1"));          /* no older password revived */
@@ -163,9 +221,15 @@ int main(int argc, char **argv)
     assert(sr_logon_blocked(base));
     assert(acct_recovery_boot(&service, base, &report) == -EILSEQ && report.abandoned);
     assert(!sr_logon_blocked(base) && service.db.generation == now_generation && !exists("/System/Recovery/ACCOUNT.STM"));
-    /* A second capture works once the first has finished (no stale barrier). */
+    first_start_cuts(&m);
+    /* A second capture works once the first has finished (no stale barrier)
+     * and replaces the first set although rename never replaces a file. */
+    char set_path[1024]; snprintf(set_path, sizeof(set_path), "%s" SR_SET_PATH, base);
+    struct stat first; assert(!stat(set_path, &first));
+    unsigned refusals = rename_noreplace_refusals;
     capture(&r, 2, &result);
-    assert(!result && exists("/CIUKIREC/SYSTEM.CRS"));
+    assert(!result && exists(SR_SET_PATH) && rename_noreplace_refusals == refusals);
+    assert(!sr_set_open(&set, set_path, &src) && set.manifest.identity.transaction != m.identity.transaction); sr_set_close(&set);
     rb_recovery_destroy(&r);
     free(job);
     acct_service_close(&service); fake_destroy(&f);

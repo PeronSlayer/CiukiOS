@@ -545,19 +545,12 @@ BOOL W32API TranslateMessage(const MSG *m) {
   }
   return 1;
 }
-LRESULT W32API DispatchMessageA(const MSG *m) {
-  U32_GUARD;
-  if (!m)
-    return 0;
-  if ((m->message == WM_TIMER || m->message == 0x118u) && m->lParam) {
-    UINT saved = u32_suspend();
-    ((TIMERPROC)m->lParam)(m->hwnd, m->message, m->wParam, u32_ticks());
-    u32_resume(saved);
-    return 0;
-  }
-  if (!m->hwnd || m->message == WM_QUIT)
-    return 0;
-  LRESULT r = u32_invoke(m->hwnd, m->message, m->wParam, m->lParam);
+/* What DispatchMessage does after the window procedure returned, for both
+ * DispatchMessageA and DispatchMessageW (fx-sfix-r7, review P2: the W path
+ * skipped it, so a Unicode window that validated only part of itself got
+ * WM_PAINT again and again, and a declined close left the desktop's
+ * "Closing..." state). */
+void u32_dispatch_after(const MSG *m) {
   /* fx-bc-w32q round 6: a WM_PAINT handler that did not call BeginPaint
    * leaves the frame and the erase pending: DispatchMessage sends
    * WM_NCPAINT and WM_ERASEBKGND now (Wine 10.0 win32u/message.c
@@ -579,6 +572,21 @@ LRESULT W32API DispatchMessageA(const MSG *m) {
     }
   }
   u32_flush();
+}
+LRESULT W32API DispatchMessageA(const MSG *m) {
+  U32_GUARD;
+  if (!m)
+    return 0;
+  if ((m->message == WM_TIMER || m->message == 0x118u) && m->lParam) {
+    UINT saved = u32_suspend();
+    ((TIMERPROC)m->lParam)(m->hwnd, m->message, m->wParam, u32_ticks());
+    u32_resume(saved);
+    return 0;
+  }
+  if (!m->hwnd || m->message == WM_QUIT)
+    return 0;
+  LRESULT r = u32_invoke(m->hwnd, m->message, m->wParam, m->lParam);
+  u32_dispatch_after(m);
   return r;
 }
 DWORD W32API MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *handles,

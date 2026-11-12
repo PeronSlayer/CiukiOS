@@ -44,7 +44,9 @@ enum { RB_SNAPSHOT_BEGIN=40, RB_SNAPSHOT_READ, RB_SNAPSHOT_END };
 /* fx-bc-st2: System Recovery capture (apps/registry/recovery.c), the
  * administrators. CAPTURE: 32 bytes, version=1, u32 drive 2..25 (C..Z),
  * rest zero; reply 32 bytes version=1; EBUSY while one runs. The broker
- * writes <drive>:\CIUKIREC\SYSTEM.CRS itself (no path from the request).
+ * writes the set itself (no path from the request). fx-sfix-r7: drive 2
+ * (C:) only, at C:\System\SysBckup\SYSTEM.CRS (SYSTEM-only); any other
+ * drive is EACCES (readable by every user; the set holds the verifiers).
  * STATUS: 32 bytes version=1, rest zero; reply 64 bytes: version, state
  * (0 idle, 1 running, 2 done, 3 failed), error (negative errno), drive,
  * files archived, reserved, bytes u64 @24, set transaction u64 @32. */

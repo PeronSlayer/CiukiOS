@@ -323,6 +323,15 @@ static LRESULT button_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   }
   case BM_GETIMAGE:
     return (LRESULT)c->image;
+  case WM_NCHITTEST:
+    /* fx-sfix-r7: a group box is transparent to the mouse, so the controls
+     * it frames (created after it, so below it) take the clicks (Wine 10.0
+     * dlls/user32/button.c ButtonWndProc_common: WM_NCHITTEST returns
+     * HTTRANSPARENT for BS_GROUPBOX). */
+    if (type == BS_GROUPBOX)
+      return HTTRANSPARENT;
+    *handled = 0;
+    return 0;
   case WM_LBUTTONDOWN:
   case WM_LBUTTONDBLCLK:
     if (type == BS_GROUPBOX)
@@ -526,6 +535,12 @@ static LRESULT static_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   switch (m) {
   case WM_GETDLGCODE:
     return DLGC_STATIC;
+  case WM_NCHITTEST:
+    /* fx-sfix-r7: a static control takes the mouse only with SS_NOTIFY
+     * (Wine 10.0 dlls/user32/static.c StaticWndProc_common: WM_NCHITTEST
+     * returns HTCLIENT with SS_NOTIFY, else HTTRANSPARENT); an etched frame
+     * or a label above other controls lets their clicks through. */
+    return (w->style & SS_NOTIFY) ? HTCLIENT : HTTRANSPARENT;
   case STM_SETICON:
   case STM_SETIMAGE: {
     HANDLE old = c->image;

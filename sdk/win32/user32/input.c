@@ -634,44 +634,82 @@ BOOL W32API GetCursorPos(POINT *p) {
  * tree: the highest visible, enabled child under the point inside its
  * parent's client area, and so on (Microsoft Learn, WindowFromPoint and
  * ChildWindowFromPoint). Overlapping children (MDI documents) follow their
- * own stacking, not the order of creation of their descendants. */
-HWND W32API WindowFromPoint(POINT p) {
-  U32_GUARD;
-  HWND best = 0;
-  UINT z = 0;
+ * own stacking, not the order of creation of their descendants.
+ * fx-sfix-r7 (review P1): the candidates are taken in Wine's order (Wine
+ * 10.0 server/window.c get_window_children_from_point: a window's children
+ * before the window itself, siblings from the top of the Z order down) and
+ * each is sent WM_NCHITTEST; one that answers HTTRANSPARENT is passed over
+ * for the next candidate (Wine 10.0 dlls/win32u/window.c window_from_point;
+ * Microsoft Learn, WM_NCHITTEST: "HTTRANSPARENT: In a window currently
+ * covered by another window in the same thread, the message will be sent to
+ * underlying windows in the same thread until one of them returns a code
+ * that is not HTTRANSPARENT"). A window of another thread is taken as
+ * HTCLIENT, unasked, as Wine does. Children are created at the bottom of the
+ * Z order, so a group box, an SS_ETCHEDFRAME static or a tab control
+ * created before the controls it frames lies above them; without this the
+ * controls under it were unclickable. Hidden and disabled windows are never
+ * candidates ("WindowFromPoint does not retrieve a handle to a hidden or
+ * disabled window"). */
+static BOOL point_candidate(struct u32_window *w, HWND parent, POINT p) {
+  RECT r;
+  return w->handle && w->parent == parent && (w->style & WS_VISIBLE) &&
+         !(w->style & WS_DISABLED) && GetWindowRect(w->handle, &r) && PtInRect(&r, p);
+}
+/* A candidate's place in the Z order (parent 0: the top-level windows,
+ * WS_EX_TOPMOST above the others), unique by its table index. */
+static uint64_t point_rank(HWND parent, UINT i) {
+  struct u32_window *w = &u32_windows[i];
+  uint64_t z = (uint64_t)w->z + (!parent && (w->exstyle & WS_EX_TOPMOST) ? 0x100000000ull : 0);
+  return z << 16 | i;
+}
+/* The next candidate below rank limit among parent's children, or -1. */
+static int point_next(HWND parent, POINT p, uint64_t limit) {
+  int best = -1;
+  uint64_t best_rank = 0;
   for (UINT i = 0; i < U32_WINDOWS; i++) {
-    struct u32_window *w = &u32_windows[i];
-    RECT r;
-    if (w->handle && !w->parent && (w->style & WS_VISIBLE) && !(w->style & WS_DISABLED) &&
-        GetWindowRect(w->handle, &r) && PtInRect(&r, p)) {
-      UINT rank = w->z + (w->exstyle & WS_EX_TOPMOST ? 0x40000000 : 0);
-      if (!best || rank >= z)
-        best = w->handle, z = rank;
-    }
-  }
-  for (UINT depth = 0; best && depth < U32_WINDOWS; depth++) {
-    struct u32_window *parent = u32_window(best);
-    RECT client;
-    GetClientRect(best, &client);
-    POINT o = u32_origin(parent);
-    OffsetRect(&client, o.x, o.y);
-    if (!PtInRect(&client, p))
-      break;
-    HWND next = 0;
-    UINT nz = 0;
-    for (UINT i = 0; i < U32_WINDOWS; i++) {
-      struct u32_window *c = &u32_windows[i];
-      RECT r;
-      if (c->handle && c->parent == best && (c->style & WS_VISIBLE) &&
-          !(c->style & WS_DISABLED) && GetWindowRect(c->handle, &r) && PtInRect(&r, p) &&
-          (!next || c->z >= nz))
-        next = c->handle, nz = c->z;
-    }
-    if (!next)
-      break;
-    best = next;
+    if (!point_candidate(&u32_windows[i], parent, p))
+      continue;
+    uint64_t rank = point_rank(parent, i);
+    if (rank < limit && (best < 0 || rank > best_rank))
+      best = (int)i, best_rank = rank;
   }
   return best;
+}
+/* 1: h answers HTTRANSPARENT to WM_NCHITTEST (or vanished while asked). */
+static BOOL point_transparent(HWND h, POINT p) {
+  struct u32_window *w = u32_window(h);
+  if (!w)
+    return 1;
+  if (w->tid != u32_tid())
+    return 0;
+  LRESULT r = SendMessageA(h, WM_NCHITTEST, 0, (LPARAM)((uint16_t)p.x | ((uint32_t)(uint16_t)p.y << 16)));
+  return (int)r == HTTRANSPARENT || !u32_window(h);
+}
+static HWND point_search(HWND parent, POINT p, UINT depth) {
+  if (depth >= U32_WINDOWS)
+    return 0;
+  uint64_t limit = ~(uint64_t)0;
+  for (int i; (i = point_next(parent, p, limit)) >= 0;) {
+    struct u32_window *w = &u32_windows[i];
+    HWND h = w->handle;
+    limit = point_rank(parent, (UINT)i);
+    RECT client;
+    GetClientRect(h, &client);
+    POINT o = u32_origin(w);
+    OffsetRect(&client, o.x, o.y);
+    if (PtInRect(&client, p)) {
+      HWND inner = point_search(h, p, depth + 1);
+      if (inner)
+        return inner;
+    }
+    if (!point_transparent(h, p))
+      return h;
+  }
+  return 0;
+}
+HWND W32API WindowFromPoint(POINT p) {
+  U32_GUARD;
+  return point_search(0, p, 0);
 }
 /* fx-mdi: a mouse button pressed over a child window sends WM_PARENTNOTIFY
  * to each ancestor in turn (point in that ancestor's client coordinates),

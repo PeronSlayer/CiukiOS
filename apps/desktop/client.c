@@ -688,7 +688,10 @@ void desk_resize(struct desktop *d, int i, struct desk_box f)
 {
     if (i < 0 || i >= DESK_CLIENTS) return;
     struct desk_client *c = &d->clients[i];
-    if (!c->window || !c->resizable || c->collapsed || c->internal) return;
+    /* fx-sfix-r7: a captionless sizing pop-up is resized by its 4-pixel frame. */
+    int popup = desk_popup_sizing(c);
+    if (!c->window || (!c->resizable && !popup) || c->collapsed || c->internal) return;
+    int side = popup ? 4 : DESK_BORDER, head = popup ? 4 : DESK_TITLE, foot = popup ? 4 : DESK_BORDER;
     int left=d->drag==i && (d->resize_edges&DESK_EDGE_LEFT);
     int top=d->drag==i && (d->resize_edges&DESK_EDGE_TOP);
     int right=c->frame.x+c->frame.w, bottom=c->frame.y+c->frame.h;
@@ -696,19 +699,19 @@ void desk_resize(struct desktop *d, int i, struct desk_box f)
     int work_bottom=work.y+work.h;
     if (f.x<0 && !left) f.x=0;
     if (f.y<DESK_BAR && !top) f.y=DESK_BAR;
-    int available_w=(left ? right-work.x : work.x+work.w-f.x)-2*DESK_BORDER;
-    int available_h=(top ? bottom-DESK_BAR : work_bottom-f.y)-DESK_TITLE-DESK_BORDER;
+    int available_w=(left ? right-work.x : work.x+work.w-f.x)-2*side;
+    int available_h=(top ? bottom-DESK_BAR : work_bottom-f.y)-head-foot;
     uint32_t max_w=c->max_width, max_h=c->max_height;
     /* A client minimum can exceed a newly selected display. Honour that
      * minimum and keep its title reachable rather than sending invalid sizes. */
     if (available_w>=(int)c->min_width && available_w<(int)max_w) max_w=(unsigned)available_w;
     if (available_h>=(int)c->min_height && available_h<(int)max_h) max_h=(unsigned)available_h;
-    int32_t w = size_limit(f.w - 2 * DESK_BORDER, c->min_width, max_w, c->step_width);
-    int32_t h = size_limit(f.h - DESK_TITLE - DESK_BORDER, c->min_height, max_h, c->step_height);
+    int32_t w = size_limit(f.w - 2 * side, c->min_width, max_w, c->step_width);
+    int32_t h = size_limit(f.h - head - foot, c->min_height, max_h, c->step_height);
     /* The opposite edge stays put when tracking a left/top edge. */
-    if (left) f.x=right-w-2*DESK_BORDER;
-    if (top) f.y=bottom-h-DESK_TITLE-DESK_BORDER;
-    f.w = w + 2 * DESK_BORDER; f.h = h + DESK_TITLE + DESK_BORDER;
+    if (left) f.x=right-w-2*side;
+    if (top) f.y=bottom-h-head-foot;
+    f.w = w + 2 * side; f.h = h + head + foot;
     if (f.x < 0) f.x = 0;
     if (f.y < DESK_BAR) f.y = DESK_BAR;
     if (!memcmp(&f, &c->frame, sizeof(f))) return;

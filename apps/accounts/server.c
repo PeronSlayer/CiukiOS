@@ -123,10 +123,11 @@ static void recovery_boot(struct acct_server *s)
     struct acct_recovery_report r;
     int e = acct_recovery_boot(&s->service, "", &r);
     if (!e) return;
-    char line[160];
-    snprintf(line, sizeof(line), "[accounts] system recovery import transaction=%016llx accounts=%u moved=%u files=%d generation=%llu result=%d%s",
+    char line[224];
+    snprintf(line, sizeof(line), "[accounts] system recovery import transaction=%016llx accounts=%u moved=%u files=%d generation=%llu result=%d%s%s%s%s",
              (unsigned long long)r.transaction, r.imported, r.moved, r.files, (unsigned long long)r.generation, e,
-             r.abandoned ? " abandoned" : "");
+             r.abandoned ? " abandoned" : "", r.damaged ? " damaged" : "", r.foreign ? " foreign" : "",
+             r.profiles_failed ? " profiles_failed" : "");
     acct_sys_log(line);
 }
 int acct_server_open(struct acct_server *s, uint64_t now)

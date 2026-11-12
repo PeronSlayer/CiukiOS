@@ -377,7 +377,11 @@ int acct_recovery_execute(struct acct_service *, struct acct_job *, struct acct_
 /* recovery_boot.c (image only; host tests link it explicitly): finish a
  * System Recovery Setup left pending, before any logon. 1 finished, 0 none
  * pending, -errno (still pending, logon stays closed). root: "" natively. */
-struct acct_recovery_report { int pending, files, abandoned; unsigned imported, moved; uint64_t transaction, generation; };
+/* fx-sfix-r7: damaged (marker, map or streams), foreign (another
+ * installation's set), profiles_failed (accounts imported, a profile archive
+ * could not be restored); each of these ends the import (abandoned or
+ * finished), never a closed logon. */
+struct acct_recovery_report { int pending, files, abandoned, damaged, foreign, profiles_failed; unsigned imported, moved; uint64_t transaction, generation; };
 int acct_recovery_boot(struct acct_service *, const char *root, struct acct_recovery_report *);
 int acct_recovery_expire(struct acct_service *);
 /* Offline import into the destination store (Setup recovery, contract 3.5):

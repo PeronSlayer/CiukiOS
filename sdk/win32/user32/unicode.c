@@ -765,7 +765,7 @@ LRESULT W32API DispatchMessageW(const MSG *m) {
     return DispatchMessageA(&copy);
   }
   LRESULT r = u32_invoke_w(m->hwnd, m->message, m->wParam, m->lParam);
-  u32_flush();
+  u32_dispatch_after(m); /* fx-sfix-r7: the same post-processing as DispatchMessageA */
   return r;
 }
 BOOL W32API CallMsgFilterW(MSG *msg, int code) {

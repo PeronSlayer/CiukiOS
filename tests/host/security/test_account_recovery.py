@@ -43,6 +43,7 @@ class AccountRecoveryTests(unittest.TestCase):
             scratch.mkdir()
             binary = folder / "test"
             sources = ["tests/host/security/recovery_e2e_test.c", "tests/host/security/fake.c",
+                       "tests/host/rename_noreplace.c",   # fx-sfix-r7: CiukiOS rename never replaces
                        *[f"apps/accounts/{name}.c" for name in (*CORE, "recovery_boot")],
                        "apps/desktop/users.c", "src/kernel/lib/sha256.c", "apps/registry/recovery.c",
                        *[f"apps/sysrecovery/{name}.c" for name in
@@ -54,7 +55,7 @@ class AccountRecoveryTests(unittest.TestCase):
                             "-fno-sanitize-recover=undefined", "-I", str(folder / "include"), "-I", str(ROOT / "apps/accounts"),
                             "-idirafter", str(ROOT / "sdk/win32/include"),
                             "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "src/kernel/include"),
-                            *[str(ROOT / name) for name in sources], "-pthread", "-o", str(binary)], check=True)
+                            *[str(ROOT / name) for name in sources], "-Wl,--wrap=rename", "-pthread", "-o", str(binary)], check=True)
             result = subprocess.run([str(binary), str(scratch)], capture_output=True, text=True, timeout=300)
             print(result.stdout, end="")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

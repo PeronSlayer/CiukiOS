@@ -109,6 +109,12 @@ static void import_case(void)
     /* A damaged ACCOUNT stream is refused before any reservation. */
     saved[100] ^= 1; assert(acct_recovery_plan(&s.store, &current, saved, saved_bytes, &next, map, &count) && !count);
     saved[100] ^= 1;
+    /* fx-sfix-r7 (review P1): uids name accounts only inside one
+     * installation; another installation's stream (another SID) is refused
+     * before any reservation, never matched uid by uid. */
+    struct acct_db foreign = current; foreign.sid[1] ^= 0x5a5au;
+    assert(acct_recovery_plan(&s.store, &foreign, saved, saved_bytes, &next, map, &count) == -EXDEV && !count);
+    assert(acct_recovery_import(&s.store, &foreign, saved, saved_bytes, &next, map, &count) == -EXDEV && !count);
     assert(!acct_recovery_import(&s.store, &current, saved, saved_bytes, &next, map, &count));
     /* G comes from the destination watermark, not from the archive. */
     assert(next.generation == high + 1 && next.next_uid > high_uid && !memcmp(next.sid, current.sid, 12));
@@ -139,7 +145,7 @@ static void import_case(void)
     free(saved);
     s.store.kernel.release_peer(s.store.kernel.ctx, &b);
     acct_service_close(&s); fake_destroy(&f);
-    puts("PASS account recovery import: destination G/uid watermarks, live credentials kept, retired uid remapped with its profile root, deleted-after-backup accounts retired, restart coherent");
+    puts("PASS account recovery import: another installation's SID refused, destination G/uid watermarks, live credentials kept, retired uid remapped with its profile root, deleted-after-backup accounts retired, restart coherent");
 }
 
 /* The kernel-routed wire (ACCOUNTS ops 10..13) as the registry broker sends it. */

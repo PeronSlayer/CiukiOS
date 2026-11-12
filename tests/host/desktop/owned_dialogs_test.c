@@ -550,6 +550,16 @@ static void test_three_levels(const char *dir)
 static struct du_menu_item menu_items[10], sub_items[6];
 static const struct du_menu_item *test_submenu(struct du_ui *u, int id, unsigned level, unsigned *count, void *ctx)
 { (void)u; (void)id; (void)level; (void)ctx; *count = 6; return sub_items; }
+/* fx-sfix-r7 (review P1): an owned no-activate pop-up has no frame. Its
+ * DESK_OWNED_NOACTIVATE bit shared bit 6 with DESK_V3_BORDER, so every menu,
+ * combo list and tooltip lost a pixel on each side to a 1-pixel outline. */
+static void assert_frameless(const struct desk_client *P)
+{
+    struct desk_box c = desk_content(P);
+    assert((P->v3_style & DESK_OWNED_NOACTIVATE) && desk_popup_border(P->v3_style) == 0);
+    assert(c.x == P->frame.x && c.y == P->frame.y && c.w == P->frame.w && c.h == P->frame.h);
+    assert(P->frame.w == (int32_t)P->info.width && P->frame.h == (int32_t)P->info.height);
+}
 static void test_menu_outside(const char *dir)
 {
     static char labels[16][24];
@@ -566,6 +576,7 @@ static void test_menu_outside(const char *dir)
     int m = popup_slot(0); assert(m >= 0 && popup_count() == 1);
     struct desk_client *M = &d->clients[m];
     assert(M->owner_id == owner->window_id && (M->v3_style & DESK_OWNED_NOACTIVATE) && !desk_task_visible(M));
+    assert_frameless(M);
     assert(d->focus == anchor && ui.focused_window);   /* the owner keeps the activation and its caption */
     assert(M->frame.x == content.x + ui.canvas.width - 40 && M->frame.y == content.y + ui.canvas.height - 30);
     assert(outside(M->frame, owner->frame) && inside_work(M->frame) && M->order > owner->order);
@@ -637,7 +648,7 @@ static void test_combo_outside(const char *dir)
     struct desk_box content = desk_content(D);
     click(content.x + cb.x + cb.w - 6, content.y + cb.y + cb.h / 2);
     assert(ui.combo_open && popup_count() == 1);
-    int l = popup_slot(0); struct desk_client *L = &d->clients[l];
+    int l = popup_slot(0); struct desk_client *L = &d->clients[l]; assert_frameless(L);
     assert(L->owner_id == D->window_id && d->focus == dlg);   /* owned by the dialog, which stays active */
     assert(L->frame.y == content.y + cb.y + cb.h - 1 && L->frame.x == content.x + cb.x);
     assert(L->frame.y + L->frame.h > D->frame.y + D->frame.h);   /* past the dialog's bottom edge */
@@ -683,7 +694,7 @@ static void test_tooltips(const char *dir)
     point(mx, my);
     now += 700000000ull; d->now_ns = now; pump();
     assert(ui.tip.visible && popup_count() == 1);
-    int t = popup_slot(0); struct desk_client *T = &d->clients[t];
+    int t = popup_slot(0); struct desk_client *T = &d->clients[t]; assert_frameless(T);
     assert(T->owner_id == D->window_id && d->focus == dlg);
     assert(T->frame.x == mx && T->frame.y == my + 21 && inside_work(T->frame));
     capture(dir, "tooltip");

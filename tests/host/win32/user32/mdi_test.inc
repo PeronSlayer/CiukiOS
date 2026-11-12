@@ -458,7 +458,7 @@ static void mdi_activation(HWND kid[3]) {
   SendMessageA(mdi_client, WM_MDIACTIVATE, (WPARAM)kid[0], 0);
   /* WindowFromPoint goes down the stacking of each level: a label created
    * before its MDI child was brought to the top is still found. */
-  HWND label = CreateWindowExA(0, "STATIC", "label", WS_CHILD | WS_VISIBLE, 0, 0, 40, 20, kid[0],
+  HWND label = CreateWindowExA(0, "STATIC", "label", WS_CHILD | WS_VISIBLE | SS_NOTIFY, 0, 0, 40, 20, kid[0],
                                (HANDLE)7, 0, 0);
   CHECK(label);
   SendMessageA(mdi_client, WM_MDIACTIVATE, (WPARAM)kid[2], 0);

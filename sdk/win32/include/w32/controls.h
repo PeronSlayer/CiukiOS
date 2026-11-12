@@ -341,6 +341,7 @@ typedef struct { UINT cbSize; int iContextType, iCtrlId; HANDLE hItemHandle; uin
 #define WM_CHARTOITEM 0x2fu
 #define WM_QUERYDRAGICON 0x37u
 #define HTERROR (-2)
+#define HTTRANSPARENT (-1)
 #define HTNOWHERE 0
 #define HTCLIENT 1
 #define HTCAPTION 2

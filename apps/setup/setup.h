@@ -119,8 +119,11 @@ struct st_recovery_set { char letter; char path[SR_PATH]; struct sr_manifest man
 struct st_recovery {
     struct st_recovery_set sets[4];
     unsigned set_count, target_count;
-    int set_choice, target_choice, state, pending;     /* state: 0 ready, 1 done, 2 aborted, 3 failed */
+    int set_choice, target_choice, state, pending;     /* state: 0 ready, 1 done, 2 aborted, 3 failed, 4 import cancelled */
+    /* pending: 0 none, 1 decided, 2 undecided, 3 damaged journal (lease);
+     * fx-sfix-r7: 4 first-start import waiting (PENDING), 5 damaged PENDING. */
     char targets[4]; uint64_t volumes[4];
+    uint32_t sids[4][3];                                /* fx-sfix-r7: each installation's machine SID */
     int error;                                          /* the last run's result */
     void *fault_ctx; int (*fault)(void *, const char *);
     struct sr_offline_job job;

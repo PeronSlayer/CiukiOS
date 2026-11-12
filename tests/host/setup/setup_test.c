@@ -650,7 +650,11 @@ static void recovery_set(const char *path){
 }
 static void recovery_scenario(void){
     char set[1024],store[1024],root[1024],probe[1100],said[320];struct stat sb;
-    snprintf(set,sizeof(set),"%s/F/CIUKIREC/SYSTEM.CRS",folder);recovery_set(set);
+    /* fx-sfix-r7 (review P1): the set lives on the installation, in its
+     * SYSTEM-only folder; a \CIUKIREC set on another drive (writable by any
+     * user of a removable medium) is never offered. */
+    snprintf(set,sizeof(set),"%s/E" SR_SET_PATH,folder);recovery_set(set);
+    snprintf(probe,sizeof(probe),"%s/F/CIUKIREC/SYSTEM.CRS",folder);tree_put(probe,"legacy",6);
     snprintf(root,sizeof(root),"%s/E",folder);snprintf(store,sizeof(store),"%s/E/System/Security",folder);
     snprintf(probe,sizeof(probe),"%s/E/system/settings/x",folder);tree_put(probe,"",0);
     snprintf(probe,sizeof(probe),"%s/x",store);tree_put(probe,"",0);remove(probe);
@@ -663,11 +667,12 @@ static void recovery_scenario(void){
     a.recovery.fault=rv_fault;
     st_action(&a,ST_ID_RESCUE);assert(a.page==ST_PAGE_RESCUE);frame("rescue-recovery-link");
     focus(ST_ID_RECOVERY);tap(DU_KEY_ENTER);
-    assert(a.page==ST_PAGE_RECOVERY&&a.recovery.set_count==1&&a.recovery.sets[0].letter=='F'&&a.recovery.target_count==1);
+    assert(a.page==ST_PAGE_RECOVERY&&a.recovery.set_count==1&&a.recovery.sets[0].letter=='E'&&a.recovery.target_count==1);
+    assert(a.recovery.sids[0][0]==11&&a.recovery.sids[0][1]==22&&a.recovery.sids[0][2]==33);
     assert(a.recovery.targets[0]=='E'&&a.recovery.volumes[0]==volume&&!a.recovery.pending&&!du_get(&ui,ST_ID_RECOVERY_RUN)->disabled);
     frame("recovery");
     /* Decline writes nothing. */
-    st_action(&a,ST_ID_RECOVERY_RUN);assert(ui.dialog.kind&&ui.dialog.id==ST_DLG_RECOVERY&&strstr(ui.dialog.text,"drive E:")&&strstr(ui.dialog.text,"drive F:"));
+    st_action(&a,ST_ID_RECOVERY_RUN);assert(ui.dialog.kind&&ui.dialog.id==ST_DLG_RECOVERY&&strstr(ui.dialog.text,"drive E:"));
     frame("recovery-confirm");tap(DU_KEY_ESC);
     snprintf(probe,sizeof(probe),"%s/System/Recovery",root);assert(stat(probe,&sb)&&!sr_logon_blocked(root));
     /* A cut after the decision: the next time the page opens it finishes. */
@@ -688,9 +693,37 @@ static void recovery_scenario(void){
     struct sr_manifest m;assert(sr_boot_pending_read(root,&m)==1&&m.identity.transaction==rv_manifest.identity.transaction);
     assert(sr_logon_blocked(root));
     snprintf(probe,sizeof(probe),"%s/System/Recovery/ACCOUNT.STM",root);assert(!sr_stream_check(probe,&rv_manifest.stream[SR_ACCOUNTS]));
+    /* fx-sfix-r7 (review P0): the rescue page sees a first-start import that
+     * never finished and can give it up; the installation keeps its accounts. */
+    st_action(&a,ST_ID_CLOSE);st_action(&a,ST_ID_RECOVERY);
+    assert(a.page==ST_PAGE_RECOVERY&&a.recovery.pending==4&&!du_get(&ui,ST_ID_RECOVERY_RUN)->disabled);frame("recovery-import-waiting");
+    st_action(&a,ST_ID_RECOVERY_RUN);assert(ui.dialog.kind&&strstr(ui.dialog.text,"Cancel the unfinished"));frame("recovery-import-cancel-confirm");
+    tap(DU_KEY_LEFT);tap(DU_KEY_ENTER);
+    assert(a.recovery.state==4&&!a.recovery.pending&&!sr_logon_blocked(root)&&strstr(f.records,"action=system_recovery_cancel_import letter=E result=0"));
+    snprintf(probe,sizeof(probe),"%s/System/Recovery/ACCOUNT.STM",root);assert(stat(probe,&sb));
+    snprintf(probe,sizeof(probe),"%s/System/Recovery/RESTORED",root);assert(stat(probe,&sb));frame("recovery-import-cancelled");
+    /* A damaged marker: seen as damaged, given up the same way. */
+    snprintf(probe,sizeof(probe),"%s/System/Recovery/PENDING",root);tree_put(probe,"damaged",7);assert(sr_logon_blocked(root));
+    st_action(&a,ST_ID_CLOSE);st_action(&a,ST_ID_RECOVERY);
+    assert(a.recovery.pending==5&&!du_get(&ui,ST_ID_RECOVERY_RUN)->disabled);frame("recovery-import-damaged");
+    st_action(&a,ST_ID_RECOVERY_RUN);tap(DU_KEY_LEFT);tap(DU_KEY_ENTER);
+    assert(a.recovery.state==4&&!sr_logon_blocked(root));
     st_free(&a);
+    /* fx-sfix-r7 (review P1): a set made on another installation (another
+     * SID) is refused at the confirmation; nothing is written. */
+    rv_manifest.identity.sid[2]=34;
+    {struct sr_source source={NULL,rv_valid,rv_read};assert(!sr_set_write(set,&rv_manifest,&source));}
+    fixture();snprintf(f.repair_root,sizeof(f.repair_root),"%s",store);f.repair_letter='E';
+    f.volumes_n=3;f.volumes[2]=(struct st_volume){.letter='E',.usb=0,.writable=1};strcpy(f.volumes[2].fs,"FAT32");init();
+    st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_RECOVERY);assert(a.recovery.set_count==1&&!a.recovery.pending);
+    st_action(&a,ST_ID_RECOVERY_RUN);assert(ui.dialog.kind&&strstr(ui.dialog.text,"another CiukiOS installation"));frame("recovery-foreign");
+    tap(DU_KEY_ENTER);
+    assert(strstr(f.records,"action=system_recovery_refused reason=foreign_installation")&&!sr_logon_blocked(root));
+    snprintf(probe,sizeof(probe),"%s/System/Recovery/LEASE",root);assert(stat(probe,&sb));
+    st_free(&a);
+    rv_manifest.identity.sid[2]=33;
+    {struct sr_source source={NULL,rv_valid,rv_read};assert(!sr_set_write(set,&rv_manifest,&source));}
     /* A damaged set is refused before anything is written. */
-    assert(!sr_boot_pending_clear(root));
     FILE *fp=fopen(set,"r+b");assert(fp);assert(!fseek(fp,SR_MANIFEST_BYTES+100,SEEK_SET));int c=fgetc(fp);assert(!fseek(fp,SR_MANIFEST_BYTES+100,SEEK_SET));fputc(c^1,fp);fclose(fp);
     fixture();snprintf(f.repair_root,sizeof(f.repair_root),"%s",store);f.repair_letter='E';
     f.volumes_n=3;f.volumes[2]=(struct st_volume){.letter='E',.usb=0,.writable=1};strcpy(f.volumes[2].fs,"FAT32");init();
@@ -703,6 +736,6 @@ static void recovery_scenario(void){
     fixture();init();st_action(&a,ST_ID_RESCUE);st_action(&a,ST_ID_RECOVERY);
     assert(a.page==ST_PAGE_RECOVERY&&du_get(&ui,ST_ID_RECOVERY_RUN)->disabled);tap(DU_KEY_ESC);assert(a.page==ST_PAGE_RESCUE);no_writes();st_free(&a);
     for(unsigned i=0;i<SR_PARTS;i++)free(rv_stream[i]);
-    puts("PASS System Recovery (Setup): set and installation found, confirmation, decline writes nothing, cut after the decision finished on reopen, ScanReg next-start restore and pending first-start import, damaged set refused, logon closed while pending");
+    puts("PASS System Recovery (Setup): fx-sfix-r7 set only from the installation's SYSTEM-only folder, another installation's set refused, unfinished or damaged first-start import cancelled; set and installation found, confirmation, decline writes nothing, cut after the decision finished on reopen, ScanReg next-start restore and pending first-start import, damaged set refused, logon closed while pending");
 }
 int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);parser();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();memory_failures();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}

@@ -78,6 +78,8 @@ int sr_manifest_digest(const struct sr_manifest *m, uint8_t digest[32])
 }
 
 /* ---- file helpers ------------------------------------------------------ */
+#define LEASE "/System/Recovery/LEASE"
+#define DONE_MARKER "/System/Recovery/RESTORED"
 static int join(char *out, size_t cap, const char *root, const char *path)
 {
     int n = snprintf(out, cap, "%s%s", root ? root : "", path);
@@ -117,16 +119,29 @@ static int sync_dir(const char *path)
     close(fd);
     return e;
 }
-/* Whole small file through temp + fsync + rename + directory fsync. */
+static int small_file(const char *path, void *p, size_t cap, size_t *n);
+/* Whole small file through temp + fsync + rename + directory fsync.
+ * fx-sfix-r7 (review P0): CiukiOS rename never replaces an existing file
+ * (FAT has no atomic replace; apps/accounts/storage_posix.c and the kernel's
+ * namespace refuse an existing target), so a second RESTORED or PENDING, or
+ * the same one again after a restart, failed with EEXIST, the lease stayed
+ * and logon was closed for good. A file that already holds these bytes is
+ * kept (a retried step); any other is removed before the rename. A cut
+ * between the two leaves no file, which every caller treats as "not yet
+ * written": the lease or PENDING that names the step is still there. */
 static int durable_file(const char *path, const void *p, size_t n)
 {
     char temp[SR_PATH];
     if (snprintf(temp, sizeof(temp), "%s.new", path) >= (int)sizeof(temp)) return -ENAMETOOLONG;
+    uint8_t found[SR_INTENT_BYTES + 1]; size_t got = 0;
+    if (n <= SR_INTENT_BYTES && !small_file(path, found, sizeof(found), &got) && got == n && same(found, p, n))
+        return sync_dir(path);
     int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0) return -errno;
     int e = write_all(fd, p, n, 0);
     if (!e && fsync(fd)) e = -errno;
     if (close(fd) && !e) e = -errno;
+    if (!e && unlink(path) && errno != ENOENT) e = -errno;
     if (!e && rename(temp, path)) e = -errno;
     if (e) unlink(temp);
     if (!e) e = sync_dir(path);
@@ -153,7 +168,13 @@ int sr_set_write(const char *path, const struct sr_manifest *m, const struct sr_
     uint8_t head[SR_MANIFEST_BYTES];
     int e = sr_manifest_encode(m, head);
     if (e) return e;
-    char temp[SR_PATH]; snprintf(temp, sizeof(temp), "%s.crs~", path);
+    char temp[SR_PATH], old[SR_PATH]; snprintf(temp, sizeof(temp), "%s.crs~", path); snprintf(old, sizeof(old), "%s.old", path);
+    /* fx-sfix-r7 (review P1): finish a switch a cut interrupted (the previous
+     * set was moved aside, the new one not yet in place), and drop the temp
+     * file a cut left behind: before, O_EXCL on it refused every later set. */
+    struct stat st;
+    if (stat(path, &st) && errno == ENOENT && !stat(old, &st) && rename(old, path)) return -errno;
+    if (unlink(temp) && errno != ENOENT) return -errno;
     int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (fd < 0) return -errno;
     uint8_t *buffer = malloc(SR_CHUNK);
@@ -175,9 +196,16 @@ int sr_set_write(const char *path, const struct sr_manifest *m, const struct sr_
     if (buffer) { memset(buffer, 0, SR_CHUNK); free(buffer); }
     if (!e && fsync(fd)) e = -errno;
     if (close(fd) && !e) e = -errno;
-    if (!e && rename(temp, path)) e = -errno;      /* a previous set survives every failure */
+    /* CiukiOS rename never replaces: the previous set moves aside, the new
+     * one takes its name, then the previous one goes. A previous set
+     * survives every failure, and a cut between the two renames leaves it
+     * at <path>.old, which sr_set_open reads and the next write puts back. */
+    if (!e && unlink(old) && errno != ENOENT) e = -errno;
+    if (!e && !stat(path, &st) && rename(path, old)) e = -errno;
+    if (!e && rename(temp, path)) { e = -errno; if (!stat(old, &st)) rename(old, path); }
     if (e) unlink(temp);
     if (!e) e = sync_dir(path);
+    if (!e) unlink(old);
     return e;
 }
 static int set_valid(void *ctx, const struct sr_identity *id)
@@ -207,6 +235,14 @@ int sr_set_open(struct sr_set_file *f, const char *path, struct sr_source *out)
     if (!f || !path || !out) return -EINVAL;
     memset(f, 0, sizeof(*f)); f->fd = -1;
     int fd = open(path, O_RDONLY);
+    if (fd < 0 && errno == ENOENT) {
+        /* A cut during sr_set_write's switch: the previous set is intact
+         * under <path>.old (fx-sfix-r7). */
+        char old[SR_PATH];
+        if (snprintf(old, sizeof(old), "%s.old", path) >= (int)sizeof(old)) return -ENAMETOOLONG;
+        fd = open(old, O_RDONLY);
+        if (fd < 0) { errno = ENOENT; }
+    }
     if (fd < 0) return -errno;
     uint8_t head[SR_MANIFEST_BYTES]; struct stat st;
     int e = fstat(fd, &st) ? -errno : 0;
@@ -228,8 +264,6 @@ void sr_set_close(struct sr_set_file *f)
 }
 
 /* ---- Setup offline recovery binding ------------------------------------ */
-#define LEASE "/System/Recovery/LEASE"
-#define DONE_MARKER "/System/Recovery/RESTORED"
 static int fault(struct sr_setup *s, const char *step)
 { return s->platform.fault ? s->platform.fault(s->platform.ctx, step) : 0; }
 static int path_of(struct sr_setup *s, char out[SR_PATH], const char *fmt, unsigned part)
@@ -297,6 +331,56 @@ int sr_boot_pending_clear(const char *root)
     int e = join(path, sizeof(path), root, SR_BOOT_PENDING);
     if (!e) e = remove_file(path);
     if (!e) e = sync_dir(path);
+    return e;
+}
+/* fx-sfix-r7 (review P0): what the first start leaves once PENDING is gone.
+ * The streams carry the account verifiers and every profile, so they are
+ * overwritten before they are unlinked; UIDMAP and the RESTORED boot marker
+ * go too. Nothing is swept while a Setup lease exists: an interrupted
+ * offline run still owns the streams it installed. */
+static void wipe_file(const char *path)
+{
+    int fd = open(path, O_WRONLY);
+    if (fd >= 0) {
+        struct stat st; uint8_t zero[512]; memset(zero, 0, sizeof(zero));
+        if (!fstat(fd, &st))
+            for (uint64_t at = 0; at < (uint64_t)st.st_size; at += sizeof(zero)) {
+                uint64_t left = (uint64_t)st.st_size - at;
+                if (write_all(fd, zero, left < sizeof(zero) ? (size_t)left : sizeof(zero), at)) break;
+            }
+        (void)fsync(fd); close(fd);
+    }
+    (void)unlink(path);
+}
+int sr_boot_sweep(const char *root)
+{
+    if (!root) return -EINVAL;
+    uint8_t record[96]; char path[SR_PATH];
+    int e = lease_read(root, record);
+    if (e != -ENOENT) return e ? e : -EBUSY;
+    if (join(path, sizeof(path), root, SR_BOOT_PENDING)) return -ENAMETOOLONG;
+    struct stat st;
+    if (!stat(path, &st)) return -EBUSY;                 /* the import has not finished */
+    static const char *const names[] = {"/System/Recovery/" SR_ACCOUNT_STREAM, "/System/Recovery/" SR_OWNER_STREAM,
+                                        "/System/Recovery/" SR_FILES_STREAM, SR_UID_MAP, DONE_MARKER};
+    unsigned found = 0;
+    for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (join(path, sizeof(path), root, names[i])) return -ENAMETOOLONG;
+        if (stat(path, &st)) continue;
+        found++;
+        if (i < 3) wipe_file(path); else (void)unlink(path);
+    }
+    if (found && !join(path, sizeof(path), root, SR_BOOT_PENDING)) (void)sync_dir(path);
+    return (int)found;
+}
+/* The unfinished first-start import is given up: PENDING goes first (logon
+ * opens again), then the streams are swept. The installation keeps the
+ * accounts it has. The account service does this for a damaged marker or
+ * set; the Setup rescue page for a marker the first start cannot finish. */
+int sr_boot_abandon(const char *root)
+{
+    int e = sr_boot_pending_clear(root);
+    if (!e) { int swept = sr_boot_sweep(root); if (swept < 0 && swept != -EBUSY) e = swept; }
     return e;
 }
 /* A verified copy of one stream at a fixed name below /System/Recovery:

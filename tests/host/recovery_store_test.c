@@ -20,6 +20,7 @@
 /* libreg's Hardware root is not used by these engines (as sysrecovery_test). */
 int ciuki_devices(struct ciuki_devices_info *s) { (void)s; errno = ENOSYS; return -1; }
 
+extern unsigned rename_noreplace_refusals;   /* tests/host/rename_noreplace.c */
 static const char *base;
 static uint8_t *stream[SR_PARTS];
 static unsigned sizes[SR_PARTS] = {70001, 864, 480, 40000};
@@ -121,7 +122,22 @@ static void set_file(void)
     fd = open(file, O_WRONLY | O_APPEND); assert(fd >= 0); assert(write(fd, "x", 1) == 1); close(fd);
     assert(sr_set_open(&f, file, &back) == -EILSEQ);     /* trailing bytes */
     assert(!sr_set_write(file, &manifest, &src));
-    puts("PASS recovery-set file: verified round trip, changed source keeps the old set, truncation/trailing/corruption refused, shrinking medium stale");
+    /* fx-sfix-r7 (review P1): the harness refuses a rename onto an existing
+     * file, as CiukiOS does; every set above replaced the previous one. */
+    char other[600]; snprintf(other, sizeof(other), "%s.probe", file); put(other, "x", 1);
+    assert(rename(other, file) == -1 && errno == EEXIST && rename_noreplace_refusals); unlink(other);
+    /* A cut while writing left the temporary file: it never blocks the drive. */
+    put(temp, "partial", 7);       /* <file>.crs~, named above */
+    assert(!sr_set_write(file, &manifest, &src) && !exists(temp));
+    /* A cut between the two renames of the switch: the previous set is read
+     * from <path>.old and the next write puts it back first. */
+    char old[600]; snprintf(old, sizeof(old), "%s.old", file);
+    assert(!rename(file, old) && !exists(file));
+    assert(!sr_set_open(&f, file, &back) && !sr_verify(&manifest, &back)); sr_set_close(&f);
+    put(temp, "partial", 7);
+    assert(!sr_set_write(file, &manifest, &src) && exists(file) && !exists(old) && !exists(temp));
+    assert(!sr_set_open(&f, file, &back) && !sr_verify(&manifest, &back)); sr_set_close(&f);
+    puts("PASS recovery-set file: verified round trip, changed source keeps the old set, truncation/trailing/corruption refused, shrinking medium stale; fx-sfix-r7: replaced without rename-over, stale temp and interrupted switch recovered");
 }
 
 /* ---- Setup platform and participants ---------------------------------- */
@@ -135,7 +151,7 @@ static int p_fault(void *c, const char *step)
     if (p->fail && !strcmp(p->fail, step) && !p->faulted && --p->fail_at <= 0) { p->faulted = 1; return -EIO; }
     return 0;
 }
-struct participants { unsigned applied[SR_PARTS], published; char root[600], crb[16]; };
+struct participants { unsigned applied[SR_PARTS], published, write_pending; char root[600], crb[16]; };
 static int a_apply(void *c, unsigned part, const char *staged, const struct sr_manifest *m)
 {
     struct participants *q = c; (void)m;
@@ -143,7 +159,11 @@ static int a_apply(void *c, unsigned part, const char *staged, const struct sr_m
     if (part == SR_REGISTRY) return rc_import(q->root, staged, q->crb);
     return 0;
 }
-static int a_publish(void *c, const struct sr_manifest *m) { (void)m; ((struct participants *)c)->published++; return 0; }
+static int a_publish(void *c, const struct sr_manifest *m)
+{
+    struct participants *q = c; q->published++;
+    return q->write_pending ? sr_boot_pending_write(q->root, m) : 0;   /* the production publisher's file */
+}
 
 static void setup_for(struct sr_setup *s, struct sr_restore_ops *ops, struct platform *p, struct participants *q, uint64_t volume,
                       const struct sr_manifest *set)
@@ -218,8 +238,35 @@ static void restart(struct platform *p, struct participants *q, int expect)
     setup(&s, &ops, p, q, 0x99);
     assert(!sr_restore_recover(&r, &ops, 77, &m));
     assert(r.phase == (expect == 1 ? SR_COMPLETE : SR_ABORTED));
-    assert(!sr_logon_blocked(root) && !staging_left());
+    assert((q->write_pending || !sr_logon_blocked(root)) && !staging_left());
     assert(sr_setup_pending(root, &txn, &m) == 0);
+}
+/* A second System Recovery of another set on the same installation. */
+static struct sr_manifest second;
+static int second_valid(void *ctx, const struct sr_identity *id)
+{ (void)ctx; return id->transaction == second.identity.transaction ? 0 : -EAGAIN; }
+static void second_recovery(const char *root)
+{
+    char file[600]; path(file, "media", "/SECOND.CRS");
+    second = manifest; second.identity.transaction ^= 0xff;
+    struct sr_source w = {NULL, second_valid, src_read}, src;
+    assert(!sr_set_write(file, &second, &w));
+    struct platform p = {1, 1, 0, 0, 0x99, NULL}; struct participants q; memset(&q, 0, sizeof(q));
+    struct sr_setup s; struct sr_restore_ops ops; struct sr_restore r; memset(&r, 0, sizeof(r));
+    struct sr_set_file f; assert(!sr_set_open(&f, file, &src));
+    setup_for(&s, &ops, &p, &q, 0x99, &second);
+    assert(!sr_restore_start(&r, &ops, 77, &second, &src) && r.phase == SR_COMPLETE);
+    sr_set_close(&f);
+    assert(!sr_logon_blocked(root) && q.published == 1);
+    uint64_t txn; struct sr_manifest m; assert(sr_setup_pending(root, &txn, &m) == 0);
+    /* The boot marker names the second transaction now. */
+    char done[600]; path(done, "dest", "/System/Recovery/RESTORED");
+    FILE *fp = fopen(done, "rb"); assert(fp); uint8_t b[96]; assert(fread(b, 1, 96, fp) == 96); fclose(fp);
+    uint64_t t = 0; for (unsigned i = 0; i < 8; i++) t |= (uint64_t)b[16 + i] << (8 * i);
+    assert(t == second.identity.transaction);
+    /* Sweep: nothing while PENDING exists; afterwards RESTORED goes. */
+    assert(!sr_boot_pending_write(root, &second) && sr_boot_sweep(root) == -EBUSY && exists(done));
+    assert(!sr_boot_abandon(root) && !exists(done) && !sr_logon_blocked(root));
 }
 static void fault_matrix(void)
 {
@@ -286,6 +333,19 @@ static void fault_matrix(void)
     assert(pwrite(fd, &x, 1, 40) == 1); close(fd);
     char root[600]; path(root, "dest", ""); uint64_t txn; struct sr_manifest m;
     assert(sr_setup_pending(root, &txn, &m) == -EILSEQ && sr_logon_blocked(root));
+    /* fx-sfix-r7 (review P0): a published PENDING is published again after
+     * a restart (same bytes), and a second recovery replaces RESTORED; with
+     * rename-over refused both used to fail, keeping the lease for good. */
+    reset_dest();
+    struct platform p3 = {1, 1, 1, 0, 0x99, "marker"}; memset(&q, 0, sizeof(q)); memset(&r, 0, sizeof(r)); q.write_pending = 1;
+    assert(!sr_set_open(&f, file, &src)); setup(&s, &ops, &p3, &q, 0x99);
+    assert(sr_restore_start(&r, &ops, 77, &manifest, &src) == -EIO);
+    sr_set_close(&f);
+    restart(&p3, &q, 1);
+    assert(q.published == 2 && sr_boot_pending_read(root, &m) == 1 && sr_logon_blocked(root));
+    assert(!sr_boot_pending_clear(root) && !sr_logon_blocked(root));
+    char done[600]; path(done, "dest", "/System/Recovery/RESTORED"); assert(exists(done));
+    second_recovery(root);
     puts("PASS Setup recovery journal: every staging fault aborts and releases; uncertain decision resolved by the durable intent after restart; interrupted application resumes without repeating parts; publication retried; damaged intent closes recovery");
 }
 static void registry_participant(void)
@@ -347,7 +407,7 @@ static void capture_case(void)
     /* Replacing the spool's name does not change the held copy; writing the
      * held file itself makes every later read stale. */
     int fd = open(spool, O_WRONLY | O_APPEND); assert(fd >= 0);
-    char other[600]; path(other, "spool", "/OTHER"); put(other, "x", 1); assert(!rename(other, spool));
+    char other[600]; path(other, "spool", "/OTHER"); put(other, "x", 1); assert(!unlink(spool) && !rename(other, spool));
     assert(!sr_verify(&c.manifest, &src));
     assert(write(fd, "y", 1) == 1); close(fd);
     assert(sr_verify(&c.manifest, &src) == -EAGAIN);

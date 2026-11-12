@@ -490,6 +490,15 @@ static LRESULT W32API tabs_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     int index = (int16_t)lp / 90;
     if (index >= 0 && (UINT)index < s->count)
       activate(s, (UINT)index, 1);
+  } else if (m == WM_NCHITTEST) {
+    /* fx-sfix-r7: only the tab items take the mouse; the rest of the
+     * strip is transparent (Wine 10.0 dlls/comctl32/tab.c TAB_NCHitTest:
+     * HTTRANSPARENT where TAB_InternalHitTest finds no item). */
+    POINT p = {(int16_t)lp, (int16_t)(lp >> 16)};
+    RECT area;
+    ScreenToClient(h, &p);
+    GetClientRect(h, &area);
+    result = p.x >= 0 && p.x < (LONG)s->count * 90 && p.y >= 2 && p.y < area.bottom ? HTCLIENT : HTTRANSPARENT;
   } else if (m == WM_GETDLGCODE)
     result = DLGC_WANTARROWS;
   else if (m == WM_KEYDOWN && s->count && !s->ended &&

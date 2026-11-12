@@ -24,6 +24,8 @@ class SysRecoveryTests(unittest.TestCase):
                             "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
                             "-I", str(work / "include"), "-I", str(ROOT / "src/kernel/include"),
                             str(ROOT / "tests/host/sysrecovery_test.c"),
+                            # fx-sfix-r7: CiukiOS rename never replaces an existing file
+                            str(ROOT / "tests/host/rename_noreplace.c"), "-Wl,--wrap=rename",
                             *map(str, sorted((ROOT / "apps/sysrecovery").glob("*.c"))),
                             str(ROOT / "apps/accessories/msconfig_model.c"), "-I", str(ROOT / "apps/desktop"),
                             # fx-bc-st2: recovery_files.c drives the archive engine

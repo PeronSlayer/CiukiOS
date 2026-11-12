@@ -180,7 +180,7 @@ and host-tested:
   role uid 0 only (account service and kernel `security_subject_check`), the
   barrier token bound to the capture, idle barriers expire after 120 s, a
   service close wipes the copies. The broker writes
-  `<drive>:\CIUKIREC\SYSTEM.CRS` itself; no path comes from the request and
+  `<drive>:\CIUKIREC\SYSTEM.CRS` (superseded by fx-sfix-r7 below) itself; no path comes from the request and
   the ACCOUNT verifiers never enter a user process.
 - **FILES provider.** The OWNER stream names every profile root; the broker
   archives each existing root with the archive engine (`recovery_files.c`,
@@ -212,3 +212,38 @@ The lead must cross-review this private interface contract against
 user-security-contract.md and cd-setup-plan.md before freezing public
 records or enabling a recovery entry. Current rescue raw-disk restrictions
 and ordinary Files permissions have not been weakened.
+
+## fx-sfix-r7: cross-review fixes (2026-11-12)
+
+Supersedes the destination and first-start rules of round 2 where they
+differ; record and sources in [fx-sfix-r7](../validation/fx-sfix-r7.md).
+
+- **Where a set lives.** The set holds every account's PBKDF2 verifier and
+  every profile. The kernel denies reads only under `POLICY_SECRET`
+  (`src/kernel/fs/security_policy.c`); removable FAT is shared transport
+  (user-security-contract.md 6.1) and every other folder or volume is readable
+  by every user. Until the ACCOUNT and FILES streams can be sealed with a key
+  that only an administrator holds, the broker writes the set only at
+  `C:\System\SysBckup\SYSTEM.CRS` (Registry Checker's SYSTEM-only folder,
+  `SR_SET_PATH`) and refuses every other drive with `EACCES`; Backup always
+  asks for C:. Setup reads a set only from that folder of an identified
+  installation (a `\CIUKIREC` set elsewhere could be written by any user).
+  Limit: a set on the same disk does not survive the loss of that disk.
+- **Same installation only.** Accounts are matched by uid, which names an
+  account only inside one installation. The set's SID must equal the
+  destination's `machine.sid`: Setup refuses another installation's set at the
+  confirmation, `sr_offline_restore` returns `EXDEV`, `acct_recovery_plan`
+  returns `EXDEV`.
+- **Rename never replaces.** Every durable write removes the old file before
+  its rename (an identical file is kept as a retried step); a set replaces
+  the previous one through `<set>.old`, which `sr_set_open` reads after a cut
+  and the next write puts back; a stale `<set>.crs~` never blocks the drive.
+- **First start.** PENDING is removed first, then the streams, UIDMAP and
+  RESTORED are wiped (`sr_boot_sweep`, never under a lease); leftovers of a
+  cut are swept at the next start. Missing or damaged streams, a damaged
+  UIDMAP or marker, another installation's set and any refusal of the plan
+  abandon the import before a commit; after the commit only the profiles can
+  fail and they are reported. Only I/O, memory and busy errors stay pending.
+- **Rescue page.** A first-start import that never finished (or a damaged
+  PENDING marker) is shown and can be given up ("Cancel import",
+  `sr_boot_abandon`); the installation keeps its accounts.
