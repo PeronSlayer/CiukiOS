@@ -185,6 +185,14 @@ int sr_logon_blocked(const char *root);
  * SR_FILES_STREAM and the sealed marker (manifest + transaction); the
  * account service imports them before admitting a logon, then clears it. */
 #define SR_BOOT_PENDING "/System/Recovery/PENDING"
+/* fx-sfix-r7 (review P1): the one place a recovery set is written, on the
+ * installation's own system volume, in the SYSTEM-only Registry Checker
+ * backup folder (kernel security_policy.c: /System/SysBckup is
+ * POLICY_SECRET; every other volume and folder is readable by every user,
+ * removable FAT is writable by Users, and the set holds the PBKDF2
+ * verifiers and every profile). */
+#define SR_SET_PATH "/System/SysBckup/SYSTEM.CRS"
+#define SR_SET_DOS "\\System\\SysBckup\\SYSTEM.CRS"
 #define SR_ACCOUNT_STREAM "ACCOUNT.STM"
 #define SR_OWNER_STREAM "OWNER.STM"
 #define SR_FILES_STREAM "FILES.CBK"
@@ -192,6 +200,13 @@ int sr_logon_blocked(const char *root);
 int sr_boot_pending_write(const char *root, const struct sr_manifest *);
 int sr_boot_pending_read(const char *root, struct sr_manifest *);   /* 1 found, 0 none, -errno */
 int sr_boot_pending_clear(const char *root);
+/* fx-sfix-r7: with no lease and no PENDING, wipe and remove what a finished
+ * (or abandoned) first-start import left: the streams, UIDMAP and the
+ * RESTORED marker. Returns the count removed, -EBUSY while a lease or
+ * PENDING exists. */
+int sr_boot_sweep(const char *root);
+/* Give the unfinished import up: PENDING removed first, then the sweep. */
+int sr_boot_abandon(const char *root);
 int sr_install_stream(const char *root, const char *staged, const char *name, const struct sr_stream *);
 int sr_stream_check(const char *path, const struct sr_stream *);
 
@@ -202,6 +217,12 @@ int sr_stream_check(const char *path, const struct sr_stream *);
 struct sr_offline_job {
     char set_path[SR_PATH], root[SR_PATH];
     uint64_t volume, transaction;
+    /* fx-sfix-r7 (review P1): the destination installation's SID (its
+     * machine.sid). A set made on another installation is refused (-EXDEV):
+     * the account import matches accounts by uid, so it would give the
+     * destination's uid-1001 account another installation's name and
+     * profile with its own password. */
+    uint32_t sid[3];
     uint8_t confirmed[32];
     char crb[16];
     int resumed;

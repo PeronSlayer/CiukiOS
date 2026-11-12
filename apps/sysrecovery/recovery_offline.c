@@ -54,6 +54,8 @@ int sr_offline_restore(struct sr_offline_job *j)
     uint8_t digest[32];
     e = sr_manifest_digest(&f.manifest, digest);
     if (!e && memcmp(digest, j->confirmed, 32)) e = -EACCES;       /* not the set the operator confirmed */
+    /* fx-sfix-r7: only the installation the set was made on (same SID). */
+    if (!e && (!(j->sid[0] | j->sid[1] | j->sid[2]) || memcmp(f.manifest.identity.sid, j->sid, sizeof(j->sid)))) e = -EXDEV;
     if (!e) e = sr_setup_init(s, j->root, j->volume, j->confirmed, &pf, &pt);
     if (!e) { sr_setup_ops(s, &ops); e = sr_restore_start(&j->restore, &ops, 1, &f.manifest, &src); }
     j->transaction = f.manifest.identity.transaction;

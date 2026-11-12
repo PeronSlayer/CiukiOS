@@ -2198,8 +2198,8 @@ msgid "\nCompare found no differences."
 msgstr "\nIl confronto non ha trovato differenze."
 
 #: apps/files/disk_ui.inc
-msgid "\nThe System Recovery set was saved in \\CIUKIREC on the archive's drive."
-msgstr "\nIl set di Ripristino del sistema è stato salvato in \\CIUKIREC nell'unità dell'archivio."
+msgid "\nThe System Recovery set was saved in the protected folder C:\\System\\SysBckup, which only the system can read."
+msgstr "\nIl set di Ripristino del sistema è stato salvato nella cartella protetta C:\\System\\SysBckup, che solo il sistema può leggere."
 
 #: apps/files/disk_ui.inc
 msgid "Disk copied and verified successfully."

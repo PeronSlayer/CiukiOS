@@ -7,6 +7,7 @@
 #include <assert.h>
 #include <ciuki/devices.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <time.h>
 #include <stdio.h>
@@ -197,8 +198,17 @@ int main(int argc,char **argv)
         assert(!reg_set_bool(root,WELCOME_KEY,WELCOME_SHOW_VALUE,0)); reg_close_root(root);
         assert(desk_welcome_wanted_at(registry)==0);
         unsigned completed=desk_startup_completed();
+        /* fx-sfix-r7 (review P2): the worker's log says what the snapshot did
+         * whatever the Welcome setting (the Welcome check took the
+         * snapshot's else over and logged a failure after a good snapshot). */
+        char log[300]; snprintf(log,sizeof(log),"%s/startup.log",argv[1]);
+        fflush(stderr); int saved=dup(2), out=open(log,O_CREAT|O_TRUNC|O_WRONLY,0600); assert(saved>=0 && out>=0);
+        assert(dup2(out,2)==2); close(out);
         assert(!desk_startup_begin_at(0,folder,registry));
         for (unsigned w=0;w<3000 && desk_startup_completed()==completed;w++) { struct timespec t={0,1000000}; nanosleep(&t,NULL); }
+        fflush(stderr); assert(dup2(saved,2)==2); close(saved);
+        char said[512]={0}; FILE *fp=fopen(log,"r"); assert(fp); size_t got=fread(said,1,sizeof(said)-1,fp); fclose(fp); said[got]=0;
+        assert(strstr(said,"startup: snapshot ready entries=") && !strstr(said,"snapshot failed"));
         assert(!desk_startup_welcome_take());
         root=reg_open_root_at("Desktop",registry); assert(root);
         assert(!reg_set_bool(root,WELCOME_KEY,WELCOME_SHOW_VALUE,1)); reg_close_root(root);

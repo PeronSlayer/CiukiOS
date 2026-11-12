@@ -8868,13 +8868,20 @@ draggable). NOTASK: WS_EX_TOOLWINDOW without a caption, never on the
 taskbar ("A tool window does not appear in the taskbar"). POPUP only, not
 with DESKTOP.
 
+fx-sfix-r7: the frame bits live above bit 8. Bit 6 (64) is
+DESK_OWNED_NOACTIVATE, which an owned pop-up stores in the same v3_style
+word, so BORDER at 64 gave every menu, combo list and tooltip a 1-pixel
+frame (review P1). Bits 6..8 stay reserved for owned-window styles.
+
 ```c
-#define DESK_V3_BORDER 64u
-#define DESK_V3_DLGFRAME 128u
-#define DESK_V3_NOTASK 256u
+#define DESK_V3_BORDER 512u
+#define DESK_V3_DLGFRAME 1024u
+#define DESK_V3_NOTASK 2048u
 #define DESK_V3_POPUP_BITS (DESK_V3_BORDER|DESK_V3_DLGFRAME|DESK_V3_NOTASK)
-#define DESK_V3_STYLES 511u
+#define DESK_V3_STYLES 3647u
 ```
+
+0..5 and 9..11
 
 The width of a POPUP's captionless frame on each side.
 
@@ -9510,6 +9517,13 @@ the DOS Box's descriptor for the requester's standard error
 #define DESK_OWNED_MAX 32u
 #define DESK_OWNED_NOACTIVATE 64u
 #define DESK_OWNED_STYLES (DESK_V3_POPUP|DESK_V3_TOOL|DESK_V3_MODAL|DESK_V3_CONTEXTHELP|DESK_OWNED_NOACTIVATE)
+```
+
+An owned window's style shares c->v3_style with the v3 bits: no owned-only
+bit may mean anything to the v3 frame code, and no v3 frame bit may be
+accepted for an owned window (fx-sfix-r7).
+
+```c
 #define DESK_NOTIFY_HEAD 1u
 #define DESK_NOTIFY_SUMMARY 2u
 #define DESK_NOTIFY_BODY 3u

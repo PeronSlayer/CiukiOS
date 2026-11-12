@@ -374,6 +374,7 @@ void u32_surface_size(struct u32_window *, UINT *, UINT *);
 void u32_paint_frame(HWND);
 void u32_caret_paint(HWND, HDC);
 UINT u32_hit_test(HWND, POINT);
+void u32_dispatch_after(const MSG *); /* fx-sfix-r7: DispatchMessageA/W after the procedure */
 void u32_invalidate_children(struct u32_window *, RECT, BOOL);
 /* fx-hlrun: background erase states and the erase-now path (paint.c). */
 #define U32_ERASE_PENDING 1u

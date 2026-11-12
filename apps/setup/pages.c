@@ -131,10 +131,10 @@ static const char *const A_LABELS[ST_SECRET_FIELDS] = {N_("Your password"), N_("
 /* fx-bc-st2: System Recovery (recovery.c). */
 static const char RC_RECOVERY[] = N_("Restore an installation from a System Recovery set\xe2\x80\xa6");
 static const char RV_H[] = N_("System Recovery");
-static const char RV_P[] = N_("Restore the registry, the accounts and the user profiles of an installation from the System Recovery set that Backup saved in \\CIUKIREC on a drive. Setup restores the files now; CiukiOS finishes the accounts and the profiles at its next start, before the logon screen appears.");
+static const char RV_P[] = N_("Restore the registry, the accounts and the user profiles of an installation from the System Recovery set that Backup saved on it, in the protected folder \\System\\SysBckup. Setup restores the files now; CiukiOS finishes the accounts and the profiles at its next start, before the logon screen appears.");
 static const char RV_SETS[] = N_("Recovery set");
 static const char RV_TARGETS[] = N_("Installation to restore");
-static const char RV_NO_SET[] = N_("No System Recovery set (\\CIUKIREC\\SYSTEM.CRS) was found on the drives.");
+static const char RV_NO_SET[] = N_("No System Recovery set (\\System\\SysBckup\\SYSTEM.CRS) was found on the installations.");
 static const char RV_NO_TARGET[] = N_("No CiukiOS installation was found on the hard disks.");
 static const char RP_H[] = N_("Reset the recovery password");
 static const char RP_P[] = N_("Use this only when nobody can sign in as an administrator. Setup sets a new password for CiukiAdministrator, the hidden recovery account, on the installation you choose. Then start CiukiOS in Safe Mode, sign in as CiukiAdministrator and reset the other passwords in User Accounts.");
@@ -648,7 +648,8 @@ static void build_recovery(struct st_app *a)
     a->r[7] = (struct du_rect){CX, y + 6 + LS * 3, 0, 0};
     int x = CX + CW - BTN_W;
     int disabled = busy || !r->target_count || (!r->set_count && !r->pending) || r->pending == 3;
-    button(a, ST_ID_RECOVERY_RUN, x - 6 - 110, 110, r->pending ? _("Continue") : _("Restore"), 1, disabled);
+    int wide = r->pending >= 4 ? 150 : 110;   /* fx-sfix-r7: Cancel import of a first-start import that cannot finish */
+    button(a, ST_ID_RECOVERY_RUN, x - 6 - wide, wide, r->pending >= 4 ? _("Cancel import") : r->pending ? _("Continue") : _("Restore"), 1, disabled);
     button(a, ST_ID_CLOSE, x, BTN_W, _("Close"), 0, 0);
     du_focus(a->ui, disabled ? ST_ID_CLOSE : ST_ID_RECOVERY_RUN);
 }
@@ -1067,7 +1068,7 @@ static void paint_recovery(struct st_app *a, struct du_canvas *c)
         text_at(c, F_UI, a->r[14 + i].x, a->r[14 + i].y, LS,
                 st_pool(a, _("Drive %c: CiukiOS installation"), r->targets[i]), DU_INK);
     char status[320]; st_recovery_status(a, status, sizeof(status));
-    wrap(c, F_UI, a->r[6], LS, status, r->state == 3 || r->pending == 3 ? WARN_RED : DU_INK);
+    wrap(c, F_UI, a->r[6], LS, status, r->state == 3 || r->pending == 3 || r->pending == 5 ? WARN_RED : DU_INK);
 }
 
 static void paint_repair(struct st_app *a, struct du_canvas *c)

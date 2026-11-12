@@ -475,6 +475,92 @@ static void winpos_enumeration(HWND parent) {
        "EnumChildWindows depth first, FALSE without children");
 }
 
+/* fx-sfix-r7 (review P2): DispatchMessageW runs DispatchMessageA's
+ * post-processing. A Unicode window whose WM_PAINT handler does not call
+ * BeginPaint still gets its pending erase from DispatchMessage (Wine 10.0
+ * win32u/message.c dispatch_message: NtUserGetUpdateRgn(hwnd, rgn, TRUE)),
+ * as an ANSI one does; before, the W path skipped it. */
+extern ATOM W32API RegisterClassW(const WNDCLASSW *);
+extern BOOL W32API UnregisterClassW(const WCHAR *, HINSTANCE);
+extern HWND W32API CreateWindowExW(DWORD, const WCHAR *, const WCHAR *, DWORD, int, int, int, int, HWND, HMENU,
+                                   HINSTANCE, void *);
+extern BOOL W32API PeekMessageW(MSG *, HWND, UINT, UINT, UINT);
+extern LRESULT W32API DispatchMessageW(const MSG *);
+extern LRESULT W32API DefWindowProcW(HWND, UINT, WPARAM, LPARAM);
+static UINT wpaint_paints, wpaint_erases;
+static LRESULT W32API wpaint_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_PAINT) {
+    wpaint_paints++;
+    return 0; /* no BeginPaint: the update stays, the erase is DispatchMessage's */
+  }
+  if (m == WM_ERASEBKGND) {
+    wpaint_erases++;
+    return 1;
+  }
+  return DefWindowProcW(h, m, wp, lp);
+}
+static void winpos_dispatch_w(HWND parent) {
+  WNDCLASSW cls = {.lpfnWndProc = wpaint_proc, .lpszClassName = (const WCHAR *)u"winpos wide paint"};
+  CHECK(RegisterClassW(&cls));
+  HWND w = CreateWindowExW(0, (const WCHAR *)u"winpos wide paint", (const WCHAR *)u"", WS_CHILD | WS_VISIBLE,
+                           5, 5, 60, 40, parent, (HMENU)30, 0, 0);
+  CHECK(w && IsWindowUnicode(w));
+  MSG m;
+  ValidateRect(w, 0); /* the creation paint: WM_PAINT is generated while an update exists */
+  wpaint_paints = wpaint_erases = 0;
+  InvalidateRect(w, 0, 1);
+  CHECK(PeekMessageW(&m, w, WM_PAINT, WM_PAINT, PM_REMOVE) && m.message == WM_PAINT && !wpaint_erases);
+  DispatchMessageW(&m);
+  CHECK(wpaint_paints == 1 && wpaint_erases == 1);
+  ValidateRect(w, 0);
+  CHECK(DestroyWindow(w) && UnregisterClassW((const WCHAR *)u"winpos wide paint", 0));
+  puts("TRACE fx-sfix-r7 DispatchMessageW: the WM_PAINT post-processing of DispatchMessageA (pending erase)");
+}
+
+/* fx-sfix-r7 (review P1): WindowFromPoint sends WM_NCHITTEST down the
+ * candidates and passes over HTTRANSPARENT ones (Wine 10.0
+ * win32u/window.c window_from_point). New children go to the bottom of the
+ * Z order, so a group box or an etched frame created before the controls
+ * it frames lies above them; the controls must still take the mouse.
+ * ChildWindowFromPoint keeps treating transparent areas as the control
+ * (Microsoft Learn, RealChildWindowFromPoint remarks). */
+HWND W32API ChildWindowFromPoint(HWND, POINT);
+static void winpos_hittest(HWND parent) {
+  HWND group = CreateWindowExA(0, "Button", "Group", WS_CHILD | WS_VISIBLE | BS_GROUPBOX, 0, 0,
+                               200, 150, parent, (HANDLE)20, 0, 0);
+  HWND frame = CreateWindowExA(0, "Static", "", WS_CHILD | WS_VISIBLE | SS_ETCHEDFRAME, 10, 60,
+                               180, 70, parent, (HANDLE)21, 0, 0);
+  HWND radio = CreateWindowExA(0, "Button", "Radio", WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON, 20,
+                               25, 100, 20, parent, (HANDLE)22, 0, 0);
+  HWND push = CreateWindowExA(0, "Button", "Push", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 30, 80,
+                              80, 24, parent, (HANDLE)23, 0, 0);
+  HWND label = CreateWindowExA(0, "Static", "Label", WS_CHILD | WS_VISIBLE | SS_NOTIFY, 120, 25,
+                               60, 20, parent, (HANDLE)24, 0, 0);
+  CHECK(group && frame && radio && push && label);
+  POINT p = {5, 5};
+  ClientToScreen(radio, &p);
+  CHECK(SendMessageA(group, WM_NCHITTEST, 0, (LPARAM)((uint16_t)p.x | ((uint32_t)(uint16_t)p.y << 16))) ==
+        (LRESULT)HTTRANSPARENT);
+  CHECK(WindowFromPoint(p) == radio);
+  p = (POINT){5, 5};
+  ClientToScreen(push, &p);
+  CHECK(SendMessageA(frame, WM_NCHITTEST, 0, (LPARAM)((uint16_t)p.x | ((uint32_t)(uint16_t)p.y << 16))) ==
+        (LRESULT)HTTRANSPARENT);
+  CHECK(WindowFromPoint(p) == push);
+  p = (POINT){5, 5};
+  ClientToScreen(label, &p);
+  CHECK(WindowFromPoint(p) == label); /* SS_NOTIFY: HTCLIENT */
+  p = (POINT){190, 5};                /* the group box alone: its parent */
+  ClientToScreen(parent, &p);
+  CHECK(WindowFromPoint(p) == parent);
+  POINT c = {25, 30};
+  CHECK(ChildWindowFromPoint(parent, c) == group); /* not RealChildWindowFromPoint */
+  CHECK(DestroyWindow(label) && DestroyWindow(push) && DestroyWindow(radio) && DestroyWindow(frame) &&
+        DestroyWindow(group));
+  puts("TRACE fx-sfix-r7 hit testing: WM_NCHITTEST HTTRANSPARENT group box and etched frame let the "
+       "controls below them take the point; SS_NOTIFY static takes it; ChildWindowFromPoint unchanged");
+}
+
 /* A top-level window: the desktop answers each placement as apps/desktop
  * v3_place does (the content origin and size, before the RESULT), and that
  * answer belongs to the same SetWindowPos/ShowWindow. */
@@ -630,6 +716,8 @@ static void test_winpos(void) {
   winpos_states(parent);
   winpos_noredraw(parent);
   winpos_enumeration(parent);
+  winpos_hittest(parent);
+  winpos_dispatch_w(parent);
   CHECK(DestroyWindow(parent));
   winpos_toplevel();
   winpos_menu_bar();

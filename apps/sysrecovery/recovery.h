@@ -137,7 +137,9 @@ int rc_pending(const char *root, char name[16]);
  * the next start. Local engine only (Setup offline); *name: its backup. */
 int rc_import(const char *root, const char *crb, char name[16]);
 /* fx-bc-st2: ask the SYSTEM registry broker for a System Recovery set on a
- * drive (2..25 = C..Z): it writes <drive>:\CIUKIREC\SYSTEM.CRS itself.
+ * drive (2..25 = C..Z): it writes the set itself. fx-sfix-r7: only C: (2),
+ * at C:\System\SysBckup\SYSTEM.CRS (SYSTEM-only); any other drive is
+ * -EACCES (a removable or other volume is readable by every user).
  * status: state 0 idle, 1 running, 2 done, 3 failed; administrators only.
  * Local engines (host, Setup) return -EOPNOTSUPP. */
 struct rc_recovery { unsigned state, drive, files; int error; uint64_t bytes, transaction; };

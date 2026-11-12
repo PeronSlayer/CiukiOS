@@ -47,6 +47,8 @@ class RecoverySetTests(unittest.TestCase):
                             "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                             "-I", str(Path(temp) / "include"), "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
                             str(ROOT / "tests/host/recovery_store_test.c"),
+                            # fx-sfix-r7: CiukiOS rename never replaces an existing file
+                            str(ROOT / "tests/host/rename_noreplace.c"), "-Wl,--wrap=rename",
                             str(ROOT / "apps/sysrecovery/recovery_set.c"),
                             str(ROOT / "apps/sysrecovery/recovery_store.c"),
                             str(ROOT / "apps/sysrecovery/recovery_capture.c"),

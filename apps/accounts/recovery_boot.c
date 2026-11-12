@@ -12,10 +12,15 @@
  *      kept, retired uids remapped); the planned G and uid map are durable in
  *      UIDMAP first, so a restart never imports twice;
  *   3. the profile files are restored with the uid map;
- *   4. the streams, UIDMAP and finally PENDING are removed.
+ *   4. PENDING is removed, then the streams, UIDMAP and RESTORED are wiped
+ *      (fx-sfix-r7: the reverse order left PENDING without its streams after
+ *      a cut, and logon closed for good; leftovers are swept at the next
+ *      start).
  * A transient failure stays pending (logon closed, retried at the next
- * start); damaged streams are abandoned before anything is committed, so the
- * installation keeps its accounts. Nothing is ever half-applied. */
+ * start); a damaged marker, map or stream and another installation's set
+ * are abandoned before anything is committed, so the installation keeps its
+ * accounts; after the commit only the profiles can still fail, and they are
+ * reported. Nothing is ever half-applied. */
 #include "accounts.h"
 #include "wire.h"
 #include "../sysrecovery/recovery_set.h"
@@ -92,16 +97,14 @@ static int map_read(const char *path, uint64_t *g, struct acct_recovery_map *map
     }
     return 0;
 }
-static void wipe_remove(const char *path)
+/* fx-sfix-r7: a failure that a later start cannot cure. Missing or
+ * mismatched streams, a damaged map, another installation's set and a set
+ * the plan refuses end the import; only I/O, memory and a busy service are
+ * retried at the next start (logon stays closed meanwhile; the Setup rescue
+ * page can still give the import up). */
+static int permanent(int e)
 {
-    int fd = open(path, O_WRONLY);
-    if (fd >= 0) {
-        struct stat st; uint8_t zero[512]; memset(zero, 0, sizeof(zero));
-        if (!fstat(fd, &st)) for (off_t at = 0; at < st.st_size; at += (off_t)sizeof(zero))
-            if (write(fd, zero, st.st_size - at < (off_t)sizeof(zero) ? (size_t)(st.st_size - at) : sizeof(zero)) < 0) break;
-        fsync(fd); close(fd);
-    }
-    unlink(path);
+    return e && e != -EIO && e != -ENOMEM && e != -EAGAIN && e != -EBUSY && e != -EINTR;
 }
 
 int acct_recovery_boot(struct acct_service *s, const char *root, struct acct_recovery_report *report)
@@ -110,7 +113,22 @@ int acct_recovery_boot(struct acct_service *s, const char *root, struct acct_rec
     memset(report, 0, sizeof(*report));
     struct sr_manifest m;
     int pending = sr_boot_pending_read(root, &m);
-    if (pending <= 0) return pending;
+    if (!pending) {
+        /* fx-sfix-r7 (review P0): PENDING is cleared before the streams are
+         * swept, so a cut in between leaves only leftovers, removed here. */
+        (void)sr_boot_sweep(root);
+        return 0;
+    }
+    if (pending < 0) {
+        report->pending = 1;
+        if (pending != -EILSEQ) return pending;            /* unreadable now: retried */
+        /* A damaged marker can never be read again: without this the logon
+         * gate stayed closed for good. Nothing can be imported from it. */
+        report->damaged = 1;
+        if (!sr_boot_abandon(root)) report->abandoned = 1;
+        report->generation = s->db.generation;
+        return -EILSEQ;
+    }
     report->pending = 1; report->transaction = m.identity.transaction;
     if (!s->available || s->faulted) return -EAGAIN;
     char account_path[SR_PATH], owner_path[SR_PATH], files_path[SR_PATH], map_path[SR_PATH];
@@ -128,52 +146,67 @@ int acct_recovery_boot(struct acct_service *s, const char *root, struct acct_rec
     size_t account_bytes = 0, owner_bytes = 0; unsigned count = 0; uint64_t g = 0;
     struct stat st;
     int files = !stat(files_path, &st);
-    e = sr_stream_check(account_path, &m.stream[SR_ACCOUNTS]);
-    if (!e) e = sr_stream_check(owner_path, &m.stream[SR_OWNERS]);
-    if (!e && files) e = sr_stream_check(files_path, &m.stream[SR_FILES]);
-    if (!e) e = read_small(account_path, f->account, sizeof(f->account), &account_bytes);
-    if (!e) e = read_small(owner_path, f->owner, sizeof(f->owner), &owner_bytes);
-    if (!e) e = acct_recovery_owner_decode(f->owner, owner_bytes, &f->source);
-    if (!e && (f->source.account_generation != m.identity.account_generation ||
-               f->source.owner_generation != m.identity.owner_generation)) e = -EILSEQ;
-    /* An import already committed before a restart is not repeated. */
-    int done = 0;
-    if (!e) {
-        int r = map_read(map_path, &g, f->map, &count);
-        if (!r && s->db.generation == g) done = 1;
-        else if (r && r != -ENOENT) e = r;
-    }
-    if (!e && !done) {
-        e = acct_recovery_plan(&s->store, &s->db, f->account, account_bytes, &f->next, f->map, &count);
+    /* An import already committed before a restart is not repeated (UIDMAP
+     * is durable before the commit, its G is the committed generation). */
+    int committed = 0;
+    e = map_read(map_path, &g, f->map, &count);
+    if (e == -ENOENT) e = 0;
+    else if (!e) committed = s->db.generation == g;
+    if (!committed) count = 0;
+    /* The owner stream names the source profile roots. */
+    int owner = e ? e : sr_stream_check(owner_path, &m.stream[SR_OWNERS]);
+    if (!owner) owner = read_small(owner_path, f->owner, sizeof(f->owner), &owner_bytes);
+    if (!owner) owner = acct_recovery_owner_decode(f->owner, owner_bytes, &f->source) ? -EILSEQ : 0;
+    if (!owner && (f->source.account_generation != m.identity.account_generation ||
+                   f->source.owner_generation != m.identity.owner_generation)) owner = -EILSEQ;
+    if (!e && !committed) {
+        e = owner;
+        if (!e) e = sr_stream_check(account_path, &m.stream[SR_ACCOUNTS]);
+        if (!e && files) e = sr_stream_check(files_path, &m.stream[SR_FILES]);
+        if (!e) e = read_small(account_path, f->account, sizeof(f->account), &account_bytes);
+        if (!e) {
+            e = acct_recovery_plan(&s->store, &s->db, f->account, account_bytes, &f->next, f->map, &count);
+            if (e == -EXDEV) report->foreign = 1;
+        }
         if (!e) e = map_write(map_path, f->next.generation, f->map, count);
         if (!e) e = acct_store_commit(&s->store, &s->db, &f->next, NULL, 0);
-        if (!e) s->db = f->next;
+        if (!e) { s->db = f->next; committed = 1; }
     }
-    /* Profile files: every source root to the root its account now has. */
-    unsigned moves = 0;
-    for (unsigned i = 0; !e && i < count; i++)
-        for (unsigned j = 0; j < f->source.count; j++)
-            if (f->source.uid[j] == f->map[i].source_uid && strcmp(f->source.root[j], f->map[i].root)) {
-                snprintf(f->moves[moves].from, 64, "%s", f->source.root[j]);
-                snprintf(f->moves[moves].to, 64, "%s", f->map[i].root);
-                moves++;
-            }
-    if (!e && files) e = sr_profiles_restore(files_path, "", root, f->moves, moves, NULL);
-    if (!e) {
-        if (files) wipe_remove(files_path);
-        wipe_remove(account_path); wipe_remove(owner_path); unlink(map_path);
-        e = sr_boot_pending_clear(root);
-    } else if (e == -EILSEQ && !done && s->db.generation != f->next.generation) {
-        /* A damaged or mismatched stream can never be imported: retrying at
-         * every start would keep logon closed for good. Nothing of the import
-         * was committed, so the installation keeps its accounts; the recovery
-         * is abandoned and reported (Windows 98 ScanReg likewise drops a
-         * damaged backup instead of looping). */
-        if (files) wipe_remove(files_path);
-        wipe_remove(account_path); wipe_remove(owner_path); unlink(map_path);
-        if (!sr_boot_pending_clear(root)) report->abandoned = 1;
+    if (!committed) {
+        /* Nothing was committed: a permanent failure abandons the import, so
+         * the installation keeps its accounts and logon opens again (Windows
+         * 98 ScanReg likewise drops a damaged backup instead of looping). */
+        if (permanent(e)) {
+            if (e != -EXDEV) report->damaged = 1;
+            if (!sr_boot_abandon(root)) report->abandoned = 1;
+        }
+        count = 0;
+    } else {
+        /* Profile files: every source root to the root its account now has.
+         * Without the owner or files stream (gone after a cut, or damaged)
+         * the accounts stand and the profiles are reported. */
+        unsigned moves = 0;
+        if (!owner)
+            for (unsigned i = 0; i < count; i++)
+                for (unsigned j = 0; j < f->source.count; j++)
+                    if (f->source.uid[j] == f->map[i].source_uid && strcmp(f->source.root[j], f->map[i].root)) {
+                        snprintf(f->moves[moves].from, 64, "%s", f->source.root[j]);
+                        snprintf(f->moves[moves].to, 64, "%s", f->map[i].root);
+                        moves++;
+                    }
+        int restore = !files ? 0 : owner ? owner : sr_stream_check(files_path, &m.stream[SR_FILES]);
+        if (files && !restore) restore = sr_profiles_restore(files_path, "", root, f->moves, moves, NULL);
+        if (restore && !permanent(restore)) e = restore;   /* retried; the commit is not repeated */
+        else {
+            if (restore || (!files && m.stream[SR_FILES].bytes)) report->profiles_failed = 1;
+            /* PENDING goes first, then the streams, UIDMAP and RESTORED. */
+            e = sr_boot_pending_clear(root);
+            if (!e) (void)sr_boot_sweep(root);
+        }
+        report->moved = moves;
     }
-    report->imported = count; report->moved = moves; report->generation = s->db.generation; report->files = files;
+    report->imported = count; report->generation = s->db.generation; report->files = files;
     acct_frame_free(k, f, sizeof(*f));
+    if (!e && report->profiles_failed) return 1;
     return e ? e : 1;
 }

@@ -155,8 +155,12 @@ static void *startup_thread(void *arg)
         fprintf(stderr,"startup: snapshot ready entries=%d\n",n);
         (void)desk_startup_execute(entries,(unsigned)n,0,ciuki_win32_startup_consume,startup_launch);
     }
-    if (desk_welcome_wanted_at(paths->registry)) __atomic_store_n(&startup_welcome,1u,__ATOMIC_RELEASE);   /* fx-bc-ux1 */
     else fprintf(stderr,"startup: snapshot failed: %d\n",-n);
+    /* fx-bc-ux1; fx-sfix-r7 (review P2): its own statement. Inserted
+     * between the snapshot's if and else, it took the else over: a hidden
+     * Welcome logged "snapshot failed" after every good snapshot and a
+     * shown one hid every real failure. */
+    if (desk_welcome_wanted_at(paths->registry)) __atomic_store_n(&startup_welcome,1u,__ATOMIC_RELEASE);
     free(entries); __atomic_add_fetch(&startup_completed,1,__ATOMIC_RELEASE); return NULL;
 }
 /* fx-desk-threads: -EAGAIN when no thread is available; the caller's gate

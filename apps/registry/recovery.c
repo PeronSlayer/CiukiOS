@@ -9,7 +9,8 @@
  *   2. the machine CRB (rc_snapshot) and an archive of every profile root
  *      named by the OWNER map, while the barrier is held (HELD pings keep
  *      the barrier from expiring during a long archive);
- *   3. THAW, then SHA-256 and the .crs set at <drive>:\CIUKIREC\SYSTEM.CRS.
+ *   3. THAW, then SHA-256 and the .crs set at C:\System\SysBckup\SYSTEM.CRS
+ *      (fx-sfix-r7: SYSTEM-only; other drives are refused, see destination).
  * RB_RECOVERY_STATUS reports progress and the result. The set is written by
  * SYSTEM: the ACCOUNT verifiers never pass through a user process.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -142,11 +143,19 @@ static int p_files(void *c, const char *spool)
     return e;
 }
 
+/* fx-sfix-r7 (review P1): the set holds the PBKDF2 verifiers of every
+ * account and every profile. Only the system volume's SYSTEM-only Registry
+ * Checker folder keeps it from other users (kernel security_policy.c:
+ * reading is denied only under POLICY_SECRET; removable FAT is shared
+ * transport that Users read and write, user-security-contract.md 6.1, and
+ * any other volume or folder is readable by every user). Until the ACCOUNT
+ * and FILES streams can be sealed with a key only an administrator holds,
+ * every other drive is refused. */
 static int destination(const struct rb_recovery *r, unsigned drive, char *dir, char *file)
 {
-    int a = drive == 2 ? snprintf(dir, SR_PATH, "%s/CIUKIREC", r->root) :
-                         snprintf(dir, SR_PATH, "%s/mnt/%c/CIUKIREC", r->root, 'a' + drive);
-    int b = snprintf(file, SR_PATH, "%s/SYSTEM.CRS", dir);
+    if (drive != 2) return -EACCES;
+    int a = snprintf(dir, SR_PATH, "%s" RC_BACKUP_DIR, r->root);
+    int b = snprintf(file, SR_PATH, "%s" SR_SET_PATH, r->root);
     return a < 0 || b < 0 || a >= (int)SR_PATH || b >= (int)SR_PATH ? -ENAMETOOLONG : 0;
 }
 static void *worker(void *arg)
@@ -220,6 +229,7 @@ int rb_recovery_exchange(struct rb_recovery *r, const struct rb_identity *c, uns
     unsigned drive = get32(in + 4);
     for (unsigned i = 8; i < 32; i++) if (in[i]) return -EINVAL;
     if (drive < 2 || drive > 25) return -EINVAL;     /* fixed or removable drive letters C..Z */
+    if (drive != 2) return -EACCES;                  /* fx-sfix-r7: only the system volume's SYSTEM-only folder */
     if (state == RB_RECOVERY_RUNNING) return -EBUSY;
     join(r);
     pthread_mutex_lock(&r->lock);

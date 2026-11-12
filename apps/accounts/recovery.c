@@ -245,6 +245,11 @@ int acct_recovery_plan(struct acct_store *s, const struct acct_db *current, cons
     if (!source) return -ENOMEM;
     memset(source, 0, sizeof(*source));
     int e = acct_decode(source, 0, account, bytes);
+    /* fx-sfix-r7 (review P1): accounts are matched by uid, which is only an
+     * identity inside one installation; a set from another installation
+     * (another SID) would give this installation's uid-1001 account the
+     * other's name and profile with this one's password. Refused. */
+    if (!e && memcmp(source->sid, current->sid, sizeof(current->sid))) e = -EXDEV;
     if (!e) e = acct_store_load_watermarks(s, current->sid);
     if (!e && s->high_generation == UINT64_MAX) e = -EOVERFLOW;
     if (!e && s->high_generation < current->generation) e = -EIO;

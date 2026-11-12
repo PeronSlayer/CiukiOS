@@ -493,7 +493,31 @@ static void captionless_popups(void)
     struct desk_box f=d.clients[idx[0]].frame;
     assert(drawn[(size_t)(f.y+f.h/2)*800+(size_t)f.x]==desk_theme->outline);
     free(drawn);
-    cleanup(); puts("PASS captionless pop-up frames (1/3/4 px) and tool pop-ups off the taskbar");
+    /* fx-sfix-r7 (review P2): the 4-pixel WS_THICKFRAME frame sizes the
+     * pop-up (Wine handle_nc_hit_test: HTLEFT..HTBOTTOMRIGHT, corners
+     * SM_CXSIZE long); the 1- and 3-pixel frames do not. */
+    struct desk_client *thick=&d.clients[idx[2]]; desk_focus(&d,idx[2]); flush();
+    f=thick->frame;
+    assert(desk_resize_hit(thick,f.x,f.y+f.h/2)==DESK_EDGE_LEFT && desk_resize_hit(thick,f.x+f.w-1,f.y+f.h/2)==DESK_EDGE_RIGHT);
+    assert(desk_resize_hit(thick,f.x+f.w/2,f.y+1)==DESK_EDGE_TOP && desk_resize_hit(thick,f.x+f.w/2,f.y+f.h-2)==DESK_EDGE_BOTTOM);
+    assert(desk_resize_hit(thick,f.x+10,f.y)==(DESK_EDGE_TOP|DESK_EDGE_LEFT));
+    assert(desk_resize_hit(thick,f.x+f.w-1,f.y+f.h-10)==(DESK_EDGE_RIGHT|DESK_EDGE_BOTTOM));
+    assert(!desk_resize_hit(thick,f.x+4,f.y+f.h/2) && !desk_resize_hit(thick,f.x-1,f.y+f.h/2));
+    struct desk_box thin=d.clients[idx[0]].frame, dlg=d.clients[idx[1]].frame;
+    assert(!desk_resize_hit(&d.clients[idx[0]],thin.x,thin.y+thin.h/2) && !desk_resize_hit(&d.clients[idx[1]],dlg.x,dlg.y+dlg.h/2));
+    struct ciuki_input_event move={.type=CIUKI_INPUT_MOTION}, down={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1}, up=down; up.value=0;
+    move.value=f.x+f.w-2-d.mouse_x; move.value2=f.y+f.h/2-d.mouse_y; desk_input(&d,&move);
+    desk_input(&d,&down); assert(d.drag==idx[2] && d.resize_edges==DESK_EDGE_RIGHT);
+    move.value=30; move.value2=7; desk_input(&d,&move); desk_input(&d,&up);
+    struct desk_box b=desk_content(thick);
+    assert(d.drag<0 && thick->frame.x==f.x && thick->frame.w==f.w+30 && thick->frame.h==f.h && b.w==230 && b.h==100);
+    /* The left edge keeps the right one where it was. */
+    f=thick->frame;
+    move.value=f.x+1-d.mouse_x; move.value2=f.y+f.h/2-d.mouse_y; desk_input(&d,&move);
+    desk_input(&d,&down); assert(d.drag==idx[2] && d.resize_edges==DESK_EDGE_LEFT);
+    move.value=20; move.value2=0; desk_input(&d,&move); desk_input(&d,&up);
+    assert(thick->frame.x==f.x+20 && thick->frame.x+thick->frame.w==f.x+f.w && desk_content(thick).w==210);
+    cleanup(); puts("PASS captionless pop-up frames (1/3/4 px), the 4-pixel sizing frame drags, tool pop-ups off the taskbar");
 }
 static void ownership(void)
 {

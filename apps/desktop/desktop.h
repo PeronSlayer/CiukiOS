@@ -1168,6 +1168,14 @@ int desk_display_frame_commit(struct desktop *, int redraw_result);
 void desk_display_relayout(struct desktop *, uint32_t width, uint32_t height);
 void desk_zoom(struct desktop *, int index);
 unsigned desk_resize_hit(const struct desk_client *, int32_t x, int32_t y);
+/* fx-sfix-r7 (review P2): a captionless WS_POPUP|WS_THICKFRAME window (its
+ * 4-pixel sizing frame drawn by the desktop, DESK_V3_BORDER|DESK_V3_DLGFRAME)
+ * is sized by dragging that frame, as DefWindowProc's WM_NCHITTEST answers
+ * HTLEFT..HTBOTTOMRIGHT there (Wine 10.0 dlls/win32u/defwnd.c
+ * handle_nc_hit_test: the sizing border, corners SM_CXSIZE long). */
+#define DESK_POPUP_CORNER 18
+static inline int desk_popup_sizing(const struct desk_client *c)
+{ return c->version==DESK_V3_VERSION && !c->owned_sub && desk_popup_border(c->v3_style)==4; }
 void desk_saver_config(struct desktop *);
 void desk_saver_tick(struct desktop *);
 int desk_saver_start(struct desktop *, unsigned kind);

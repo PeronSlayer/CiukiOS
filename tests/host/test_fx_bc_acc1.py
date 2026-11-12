@@ -43,8 +43,10 @@ class AccessToolsTests(unittest.TestCase):
 
     def test_signature_verification_and_vcm(self):
         """Catalogue trust, signed/modified/unsigned files, SIGVERIF.TXT; VCM keep, list, restore and restore back."""
+        # fx-sfix-r7: CiukiOS rename never replaces an existing file (VCM.LST, the kept backup).
         out = self.run_test(["tests/host/sigverif_vcm_test.c", "apps/sysrecovery/sigverif.c", "apps/sysrecovery/vcm.c",
-                             "src/kernel/lib/sha256.c"], ["{drive}"], ["-Wno-macro-redefined"])
+                             "src/kernel/lib/sha256.c", "tests/host/rename_noreplace.c"], ["{drive}"],
+                            ["-Wno-macro-redefined", "-Wl,--wrap=rename"])
         self.assertIn("PASS fx-bc-acc1 sigverif and vcm", out)
 
     def test_net_time(self):

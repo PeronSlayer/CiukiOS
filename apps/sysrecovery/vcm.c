@@ -44,7 +44,13 @@ int vcm_list(const char *root, struct vcm_entry **out, unsigned *count)
     char p[512], line[512];
     int e = vcm_full(p, sizeof(p), root, VCM_INDEX); if (e) return e;
     FILE *f = fopen(p, "r");
-    if (!f) return errno == ENOENT ? 0 : -errno;
+    if (!f && errno == ENOENT) {
+        /* A cut between vcm_write's unlink and rename (fx-sfix-r7). */
+        char next[520]; snprintf(next, sizeof(next), "%s.new", p);
+        f = fopen(next, "r");
+        if (!f) return errno == ENOENT ? 0 : -errno;
+    }
+    if (!f) return -errno;
     while (fgets(line, sizeof(line), f)) {
         struct vcm_entry en; memset(&en, 0, sizeof(en)); long long date;
         if (sscanf(line, "%lld\t%199[^\t]\t%63[^\t]\t%31[^\t]\t%31[^\t\n]", &date, en.target, en.backup, en.backed_version, en.current_version) != 5) continue;
@@ -71,6 +77,11 @@ static int vcm_write(const char *root, const struct vcm_entry *e, unsigned count
     if (!r && fflush(f)) r = -errno;
     if (!r && fsync(fileno(f))) r = -errno;
     if (fclose(f) && !r) r = -errno;
+    /* fx-sfix-r7: CiukiOS rename never replaces an existing file; VCM.LST
+     * exists after the first record, so the list was never updated again.
+     * The old list goes first (a cut leaves VCM.LST.new, the complete list,
+     * which vcm_list reads when VCM.LST is missing). */
+    if (!r && unlink(p) && errno != ENOENT) r = -errno;
     if (!r && rename(tmp, p)) r = -errno;
     if (r) unlink(tmp);
     return r;
@@ -135,6 +146,9 @@ int vcm_restore(const char *root, unsigned index)
     /* the installed file goes to the side first; a failure leaves both files where they were */
     if ((e = vcm_copy(installed, swap))) { free(list); return e; }
     if ((e = vcm_copy(kept, installed))) { unlink(swap); free(list); return e; }
+    /* kept's bytes are in the installed file now; CiukiOS rename never
+     * replaces, so the old backup goes before the swap takes its name. */
+    if (unlink(kept) && errno != ENOENT) { e = -errno; unlink(swap); free(list); return e; }
     if (rename(swap, kept)) { e = -errno; unlink(swap); free(list); return e; }
     char version[32];
     memcpy(version, en->backed_version, sizeof(version));

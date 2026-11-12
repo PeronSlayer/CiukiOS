@@ -11,9 +11,10 @@ enum bk_replace { BK_NEVER, BK_OLDER, BK_ALWAYS, BK_ASK };
  * on the finished archive; differences are counted, not an error. */
 #define BK_COMPARE_AFTER 2u
 /* fx-bc-st2: after a Full backup, ask the SYSTEM registry broker for a
- * System Recovery set (registry, accounts, owners, every profile) on the
- * archive's drive, \CIUKIREC\SYSTEM.CRS (Microsoft Backup's Back up Windows
- * Registry / Full System Backup, the input of Setup's System Recovery). */
+ * System Recovery set (registry, accounts, owners, every profile)
+ * (Microsoft Backup's Back up Windows Registry / Full System Backup, the
+ * input of Setup's System Recovery). fx-sfix-r7: always at
+ * C:\System\SysBckup\SYSTEM.CRS, SYSTEM-only, whatever the archive's drive. */
 #define BK_SYSTEM_RECOVERY 4u
 struct bk_callbacks {
     void *ctx;

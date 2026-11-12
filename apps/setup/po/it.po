@@ -1059,8 +1059,8 @@ msgid "System Recovery"
 msgstr "Ripristino del sistema"
 
 #: apps/setup/pages.c
-msgid "Restore the registry, the accounts and the user profiles of an installation from the System Recovery set that Backup saved in \\CIUKIREC on a drive. Setup restores the files now; CiukiOS finishes the accounts and the profiles at its next start, before the logon screen appears."
-msgstr "Ripristina il Registro di configurazione, gli account e i profili utente di un'installazione dal set di Ripristino del sistema che Backup ha salvato in \\CIUKIREC su un'unità. Il programma di installazione ripristina ora i file; CiukiOS completa gli account e i profili all'avvio successivo, prima che compaia la schermata di accesso."
+msgid "Restore the registry, the accounts and the user profiles of an installation from the System Recovery set that Backup saved on it, in the protected folder \\System\\SysBckup. Setup restores the files now; CiukiOS finishes the accounts and the profiles at its next start, before the logon screen appears."
+msgstr "Ripristina il Registro di configurazione, gli account e i profili utente di un'installazione dal set di Ripristino del sistema che Backup ha salvato su di essa, nella cartella protetta \\System\\SysBckup. Il programma di installazione ripristina ora i file; CiukiOS completa gli account e i profili all'avvio successivo, prima che compaia la schermata di accesso."
 
 #: apps/setup/pages.c
 msgid "Recovery set"
@@ -1071,16 +1071,12 @@ msgid "Installation to restore"
 msgstr "Installazione da ripristinare"
 
 #: apps/setup/pages.c
-msgid "No System Recovery set (\\CIUKIREC\\SYSTEM.CRS) was found on the drives."
-msgstr "Nessun set di Ripristino del sistema (\\CIUKIREC\\SYSTEM.CRS) trovato nelle unità."
+msgid "No System Recovery set (\\System\\SysBckup\\SYSTEM.CRS) was found on the installations."
+msgstr "Nessun set di Ripristino del sistema (\\System\\SysBckup\\SYSTEM.CRS) trovato nelle installazioni."
 
 #: apps/setup/pages.c
 msgid "No CiukiOS installation was found on the hard disks."
 msgstr "Nessuna installazione di CiukiOS trovata nei dischi rigidi."
-
-#: apps/setup/pages.c
-msgid "An interrupted System Recovery was found on this installation. Choose Continue to finish or undo it."
-msgstr "In questa installazione è stato trovato un Ripristino del sistema interrotto. Scegliere Continua per completarlo o annullarlo."
 
 #: apps/setup/pages.c
 msgid "Use this only when nobody can sign in as an administrator. Setup sets a new password for CiukiAdministrator, the hidden recovery account, on the installation you choose. Then start CiukiOS in Safe Mode, sign in as CiukiAdministrator and reset the other passwords in User Accounts."
@@ -1377,6 +1373,10 @@ msgid "Close"
 msgstr "Chiudi"
 
 #: apps/setup/pages.c apps/setup/recovery.c
+msgid "Cancel import"
+msgstr "Annulla importazione"
+
+#: apps/setup/pages.c apps/setup/recovery.c
 msgid "Restore"
 msgstr "Ripristina"
 
@@ -1489,10 +1489,6 @@ msgstr "Unità %c:  SYSTEM.CRS, %s, set %08llx"
 #, c-format
 msgid "Drive %c: CiukiOS installation"
 msgstr "Unità %c: installazione di CiukiOS"
-
-#: apps/setup/pages.c
-msgid "The recovery records on this installation are damaged. Setup does not change it."
-msgstr "I dati di ripristino di questa installazione sono danneggiati. Il programma di installazione non la modifica."
 
 #: apps/setup/pages.c
 msgid "New password"
@@ -1718,22 +1714,16 @@ msgid "Answer file"
 msgstr "File di risposte"
 
 #: apps/setup/recovery.c
-msgid "The recovery records on this installation are damaged. Setup does not change it: back up your data and reinstall CiukiOS."
-msgstr "I dati di ripristino di questa installazione sono danneggiati. Il programma di installazione non la modifica: eseguire il backup dei dati e reinstallare CiukiOS."
-
-#: apps/setup/recovery.c
-#, c-format
-msgid "An interrupted System Recovery was found on drive %c:.\n\nSetup finishes it if the restore had already been decided, otherwise it removes the partial copy and leaves the installation unchanged."
-msgstr "Nell'unità %c: è stato trovato un Ripristino del sistema interrotto.\n\nIl programma di installazione lo completa se il ripristino era già stato deciso, altrimenti rimuove la copia parziale e lascia invariata l'installazione."
-
-#: apps/setup/recovery.c
-#, c-format
-msgid "Restore the CiukiOS installation on drive %c: from the System Recovery set on drive %c:?\n\nThe registry, the accounts and the user profiles are replaced by those in the backup. Accounts created after the backup are removed; their files are kept. Passwords changed after the backup stay as they are. CiukiOS finishes the restore at its next start."
-msgstr "Ripristinare l'installazione di CiukiOS nell'unità %c: dal set di Ripristino del sistema nell'unità %c:?\n\nIl Registro di configurazione, gli account e i profili utente vengono sostituiti da quelli del backup. Gli account creati dopo il backup vengono rimossi; i loro file vengono conservati. Le password cambiate dopo il backup restano invariate. CiukiOS completa il ripristino all'avvio successivo."
-
-#: apps/setup/recovery.c
 msgid "System Recovery is complete. Restart the computer: CiukiOS finishes restoring the accounts and the profiles before the logon screen appears."
 msgstr "Ripristino del sistema completato. Riavviare il computer: CiukiOS completa il ripristino degli account e dei profili prima che compaia la schermata di accesso."
+
+#: apps/setup/recovery.c
+msgid "The unfinished System Recovery import was cancelled. The installation keeps its current accounts and the logon screen appears at the next start."
+msgstr "L'importazione incompleta del Ripristino del sistema è stata annullata. L'installazione mantiene gli account attuali e la schermata di accesso compare all'avvio successivo."
+
+#: apps/setup/recovery.c
+msgid "This System Recovery set was made on another CiukiOS installation. Setup restores a set only onto the installation it was made from. Nothing was changed."
+msgstr "Questo set di Ripristino del sistema è stato creato in un'altra installazione di CiukiOS. Il programma di installazione ripristina un set solo nell'installazione in cui è stato creato. Non è stato modificato nulla."
 
 #: apps/setup/recovery.c
 msgid "The interrupted System Recovery had not been decided: Setup removed the partial copy. The installation is unchanged; start the recovery again."
@@ -1751,6 +1741,41 @@ msgstr "Il disco dell'installazione è cambiato dopo la scelta. Chiudere questa 
 #, c-format
 msgid "System Recovery could not complete (error %d). If the restore was already decided, Setup finishes it when you open this page again."
 msgstr "Impossibile completare il Ripristino del sistema (errore %d). Se il ripristino era già stato deciso, il programma di installazione lo completa quando si riapre questa pagina."
+
+#: apps/setup/recovery.c
+msgid "The recovery records on this installation are damaged. Setup does not change it."
+msgstr "I dati di ripristino di questa installazione sono danneggiati. Il programma di installazione non la modifica."
+
+#: apps/setup/recovery.c
+msgid "System Recovery is waiting for CiukiOS to finish restoring the accounts and the profiles at its next start. If CiukiOS cannot get past that point, choose Cancel import: the installation keeps its current accounts."
+msgstr "Il Ripristino del sistema attende che CiukiOS completi il ripristino degli account e dei profili all'avvio successivo. Se CiukiOS non riesce a superare quel punto, scegliere Annulla importazione: l'installazione mantiene gli account attuali."
+
+#: apps/setup/recovery.c
+msgid "The record of an unfinished System Recovery import on this installation is damaged. Choose Cancel import to remove it: the installation keeps its current accounts."
+msgstr "Il record di un'importazione incompleta del Ripristino del sistema in questa installazione è danneggiato. Scegliere Annulla importazione per rimuoverlo: l'installazione mantiene gli account attuali."
+
+#: apps/setup/recovery.c
+msgid "An interrupted System Recovery was found on this installation. Choose Continue to finish or undo it."
+msgstr "In questa installazione è stato trovato un Ripristino del sistema interrotto. Scegliere Continua per completarlo o annullarlo."
+
+#: apps/setup/recovery.c
+msgid "The recovery records on this installation are damaged. Setup does not change it: back up your data and reinstall CiukiOS."
+msgstr "I dati di ripristino di questa installazione sono danneggiati. Il programma di installazione non la modifica: eseguire il backup dei dati e reinstallare CiukiOS."
+
+#: apps/setup/recovery.c
+#, c-format
+msgid "Cancel the unfinished System Recovery import on drive %c:?\n\nCiukiOS will not restore the accounts and the profiles from the set: the installation keeps its current accounts and the logon screen appears again. The restored registry is kept."
+msgstr "Annullare l'importazione incompleta del Ripristino del sistema nell'unità %c:?\n\nCiukiOS non ripristinerà gli account e i profili dal set: l'installazione mantiene gli account attuali e la schermata di accesso compare di nuovo. Il Registro di configurazione ripristinato viene mantenuto."
+
+#: apps/setup/recovery.c
+#, c-format
+msgid "An interrupted System Recovery was found on drive %c:.\n\nSetup finishes it if the restore had already been decided, otherwise it removes the partial copy and leaves the installation unchanged."
+msgstr "Nell'unità %c: è stato trovato un Ripristino del sistema interrotto.\n\nIl programma di installazione lo completa se il ripristino era già stato deciso, altrimenti rimuove la copia parziale e lascia invariata l'installazione."
+
+#: apps/setup/recovery.c
+#, c-format
+msgid "Restore the CiukiOS installation on drive %c: from the System Recovery set on drive %c:?\n\nThe registry, the accounts and the user profiles are replaced by those in the backup. Accounts created after the backup are removed; their files are kept. Passwords changed after the backup stay as they are. CiukiOS finishes the restore at its next start."
+msgstr "Ripristinare l'installazione di CiukiOS nell'unità %c: dal set di Ripristino del sistema nell'unità %c:?\n\nIl Registro di configurazione, gli account e i profili utente vengono sostituiti da quelli del backup. Gli account creati dopo il backup vengono rimossi; i loro file vengono conservati. Le password cambiate dopo il backup restano invariate. CiukiOS completa il ripristino all'avvio successivo."
 
 #: apps/setup/rescue.c
 msgid "Rescue stopped: not enough memory for the copy buffer."
