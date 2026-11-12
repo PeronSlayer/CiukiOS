@@ -118,6 +118,10 @@ int ciuki_net_control(unsigned operation,struct ciuki_net_control *record)
 #define open fake_open
 #define getpid fake_getpid
 #define nanosleep fake_nanosleep
+/* fx-bc-net7 round 2: NBTSTAT -R preloads LMHOSTS #PRE through libciuki
+ * (<ciuki/net.h> of the SDK overlay; this test resolves the kernel's). */
+static int fake_netbios_preload(unsigned *loaded) { if(loaded)*loaded=0; return 0; }
+#define ciuki_netbios_preload fake_netbios_preload
 #include "../../../apps/terminal/network.c"
 static ssize_t fake_recvfrom(int fd,void *data,size_t bytes,int flags,struct sockaddr *address,socklen_t *length)
 {
