@@ -176,9 +176,10 @@ static int invoke(void *opaque, void *proc, void *module, ULONG reason, int dll)
         host_print(dll ? " DLL\n" : " TLS\n");
         return !(s->fail_attach && dll && reason == 1);
     }
+    void *reserved = reason == 0 && s->process_exiting ? (void *)1 : 0;
     if (dll)
-        return ((int(W32API *)(void *, ULONG, void *))proc)(module, reason, 0);
-    ((void(W32API *)(void *, ULONG, void *))proc)(module, reason, 0);
+        return ((int(W32API *)(void *, ULONG, void *))proc)(module, reason, reserved);
+    ((void(W32API *)(void *, ULONG, void *))proc)(module, reason, reserved);
     return 1;
 }
 void host_fs(struct w32_teb *teb) {

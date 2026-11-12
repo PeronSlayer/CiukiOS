@@ -13,6 +13,12 @@ struct host_state {
     char last_event[128], last_module[1024], last_symbol[256];
     int observer, fail_attach;
     void *dispatcher; /* KiUserExceptionDispatcher of the core in use */
+    /* fx-w32gate8: set by a host that saw ExitProcess's W32_S_EXIT_THREADS;
+     * DLL_PROCESS_DETACH then gets lpReserved non-NULL, as the loader's own
+     * call (sdk/win32/ldr/loader.c call) and Windows pass it at process
+     * exit (Microsoft Learn, DllMain: "non-NULL if the process is
+     * terminating"). */
+    int process_exiting;
 };
 extern struct host_state host;
 extern ULONG host_exec_heap; /* f7: readable pages also executable (Windows 9x, no NX) */
