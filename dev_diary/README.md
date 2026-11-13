@@ -212,3 +212,4 @@ Documenti di design, validazione, fonti esterne.
 | [Duke3D: timer virtuale a tempo reale e modalità Screen Buffered; Quake III in hardware sul Savage](2026-11-10-05-duke3d-timer-quake3-savage.md) | 10 novembre 2026 | prova hardware, correzione, decisione |
 | [Integrazione del round 7 di fx-bc, revisioni incrociate e regressione dei download](2026-11-12-01-integrazione-round7-revisioni.md) | 12 novembre 2026 | integrazione, revisione, decisione |
 | [Download HTTPS, attesa idle delle VM DOS e candidato img42](2026-11-12-02-download-https-idle-wait-img42.md) | 12 novembre 2026 | correzione, integrazione, decisione |
+| [Immagine di prova img43 e chiusura di img42](2026-11-13-01-img43-consegna.md) | 13 novembre 2026 | integrazione, prova, consegna |
