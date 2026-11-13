@@ -1,0 +1,159 @@
+CiukiOS fx-nswiki: admit indexed custom-property environments by the existing byte budget.
+
+--- a/libcss/src/select/custom.c
++++ b/libcss/src/select/custom.c
+@@ -1,6 +1,7 @@
+ /* CiukiOS: per-element custom-property cascade and computed token inheritance.
+  * MIT; see the libcss licence. No public libcss ABI is changed. */
+ #include <stdlib.h>
++#include <limits.h>
+ #include <string.h>
+ #include "select/custom.h"
+ #include "parse/properties/properties.h"
+@@ -28,9 +29,10 @@
+ } custom_entry;
+ 
+ struct css_custom_env {
+-	unsigned refs, count;
++	unsigned refs, count, capacity;
+ 	struct css_custom_env *parent;
+ 	custom_entry *entries;
++	unsigned *index; /* open addressing, entry index + 1; twice capacity */
+ };
+ 
+ struct css_custom_match {
+@@ -60,6 +62,7 @@
+ 			css__custom_tokens_unref(entry->value);
+ 		}
+ 		css__custom_free(e->entries);
++		css__custom_free(e->index);
+ 		css__custom_free(e);
+ 		e = parent;
+ 	}
+@@ -96,15 +99,51 @@
+ 		lwc_string *name, custom_entry **entry)
+ {
+ 	*entry = NULL;
+-	if (e == NULL) return CSS_OK;
+-	for (unsigned i = 0; i < e->count; i++) {
++	if (e == NULL || e->count == 0) return CSS_OK;
++	unsigned mask = e->capacity * 2 - 1;
++	unsigned at = lwc_string_hash_value(name) & mask;
++	for (;;) {
+ 		bool equal;
+ 		if (work(state) != CSS_OK) return CSS_NOMEM;
+-		if (lwc_string_isequal(e->entries[i].name, name, &equal) == lwc_error_ok && equal) {
+-			*entry = &e->entries[i];
++		if (e->index[at] == 0) break;
++		custom_entry *found = &e->entries[e->index[at] - 1];
++		if (lwc_string_isequal(found->name, name, &equal) == lwc_error_ok && equal) {
++			*entry = found;
+ 			break;
+ 		}
+-	}
++		at = (at + 1) & mask;
++	}
++	return CSS_OK;
++}
++
++/* Keep entries and their lookup table in the existing shared byte ledger.
++ * Indices survive entry reallocations. Build the new index before changing
++ * the environment, so allocation/work refusal leaves it usable. */
++static css_error grow_env(css_select_state *state, struct css_custom_env *e)
++{
++	if (e->capacity > UINT_MAX / 4) return CSS_NOMEM;
++	unsigned capacity = e->capacity ? e->capacity * 2 : 16;
++	if ((size_t)capacity > SIZE_MAX / 2 / sizeof(unsigned) ||
++			(size_t)capacity > SIZE_MAX / sizeof(custom_entry)) return CSS_NOMEM;
++	unsigned *index = css__custom_realloc(NULL, (size_t)capacity * 2 * sizeof(*index));
++	if (index == NULL) return CSS_NOMEM;
++	memset(index, 0, (size_t)capacity * 2 * sizeof(*index));
++	unsigned mask = capacity * 2 - 1;
++	for (unsigned i = 0; i < e->count; i++) {
++		unsigned at = lwc_string_hash_value(e->entries[i].name) & mask;
++		for (;;) {
++			if (work(state) != CSS_OK) { css__custom_free(index); return CSS_NOMEM; }
++			if (index[at] == 0) break;
++			at = (at + 1) & mask;
++		}
++		index[at] = i + 1;
++	}
++	custom_entry *entries = css__custom_realloc(e->entries, (size_t)capacity * sizeof(*entries));
++	if (entries == NULL) { css__custom_free(index); return CSS_NOMEM; }
++	css__custom_free(e->index);
++	e->entries = entries;
++	e->index = index;
++	e->capacity = capacity;
+ 	return CSS_OK;
+ }
+ 
+@@ -166,16 +205,24 @@
+ 		css_error error = find_local(state, e, decl->name, &entry);
+ 		if (error != CSS_OK) return error;
+ 		if (entry == NULL) {
+-			if (e->count == CSS_CUSTOM_ENTRY_LIMIT) return CSS_NOMEM;
+-			custom_entry *entries = css__custom_realloc(e->entries, (e->count + 1) * sizeof(*entries));
+-			if (entries == NULL) return CSS_NOMEM;
+-			e->entries = entries;
+-			entry = &entries[e->count++];
++			if (e->count == e->capacity) {
++				error = grow_env(state, e);
++				if (error != CSS_OK) return error;
++			}
++			unsigned mask = e->capacity * 2 - 1;
++			unsigned at = lwc_string_hash_value(decl->name) & mask;
++			for (;;) {
++				if (work(state) != CSS_OK) return CSS_NOMEM;
++				if (e->index[at] == 0) break;
++				at = (at + 1) & mask;
++			}
++			entry = &e->entries[e->count++];
+ 			memset(entry, 0, sizeof(*entry));
+ 			size_t charge = lwc_string_length(decl->name) + 64;
+ 			if (!css__custom_reserve(charge)) { e->count--; return CSS_NOMEM; }
+ 			entry->name_charge = charge;
+ 			entry->name = lwc_string_ref(decl->name);
++			e->index[at] = e->count;
+ 		}
+ 		custom_candidate *candidate = &entry->candidate[state->current_origin];
+ 		if (css__outranks_state(&candidate->rank, decl->important, state, FLAG_VALUE__NONE)) {
+@@ -220,7 +267,7 @@
+  * the SCC stack. Entry, stack, recursion and token work are all bounded. */
+ struct custom_graph {
+ 	unsigned next, count;
+-	custom_entry *stack[CSS_CUSTOM_ENTRY_LIMIT];
++	custom_entry **stack;
+ };
+ static css_error graph(css_select_state *state, struct css_custom_env *e,
+ 		custom_entry *entry, struct custom_graph *g, unsigned depth)
+@@ -355,11 +402,16 @@
+ 	}
+ 	e->parent = env_ref(parent);
+ 	for (unsigned i = 0; i < e->count; i++) choose_candidate(state, &e->entries[i]);
+-	struct custom_graph g = {0};
++	struct custom_graph g = { .stack = css__custom_realloc(NULL,
++			(size_t)e->count * sizeof(*g.stack)) };
++	if (g.stack == NULL) return CSS_NOMEM;
++	css_error error = CSS_OK;
+ 	for (unsigned i = 0; i < e->count; i++) {
+-		css_error error = graph(state, e, &e->entries[i], &g, 0);
+-		if (error != CSS_OK) return error;
+-	}
++		error = graph(state, e, &e->entries[i], &g, 0);
++		if (error != CSS_OK) break;
++	}
++	css__custom_free(g.stack);
++	if (error != CSS_OK) return error;
+ 	for (unsigned i = 0; i < e->count; i++) {
+ 		css_error error = resolve_entry(state, e, &e->entries[i], 0);
+ 		if (error != CSS_OK) return error;
+--- a/libcss/src/select/custom.h
++++ b/libcss/src/select/custom.h
+@@ -3,7 +3,6 @@
+ #define css_select_custom_h_
+ #include "select/select.h"
+ #include "parse/custom.h"
+-#define CSS_CUSTOM_ENTRY_LIMIT 128
+ #define CSS_CUSTOM_MATCH_LIMIT 4096
+ #define CSS_CUSTOM_WORK_LIMIT 262144
+ struct css_custom_env;

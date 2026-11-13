@@ -265,13 +265,79 @@ static void custom_bounds(void)
 	css_select_results *result = NULL;
 	unit_ctx.root_style = NULL;
 	assert(css_select_style(select, root, &unit_ctx, &ctx.media, NULL,
-			&select_handler, &ctx, &result) == CSS_NOMEM);
-	assert(result == NULL);
+			&select_handler, &ctx, &result) == CSS_OK);
+	assert(result != NULL);
+	css_select_results_destroy(result);
 	css_select_ctx_destroy(select);
 	css_stylesheet_destroy(sheet);
 	destroy_tree(root);
-	puts("PASS custom variable-count admission and exponential substitution bound");
+	puts("PASS more than 128 custom properties and exponential substitution bound");
 	fflush(stdout);
+}
+
+/* fx-nswiki: a design-token sheet must not fail the whole page at the old
+ * 128-property limit. Exercise growth, indexed lookup, overrides, inherited
+ * computed values and an SCC larger than 128 with shallow DFS depth. */
+static void custom_large_environment(void)
+{
+	char *css = malloc(256 * 1024);
+	assert(css != NULL);
+	const unsigned counts[] = {129, 1024, 4096};
+	for (unsigned n = 0; n < sizeof(counts) / sizeof(counts[0]); n++) {
+		unsigned count = counts[n];
+		size_t used = sprintf(css, "html{");
+		for (unsigned i = 0; i < count; i++)
+			used += sprintf(css + used, "--v%u:red;", i);
+		sprintf(css + used, "--v%u:blue!important;--v%u:green}"
+				"main{--saved:var(--v%u)}p{--v%u:red;color:var(--saved);"
+				"background:var(--v0)}", count - 1, count - 1, count - 1, count - 1);
+		custom_check(css, "p{color:blue;background:red}", "", "", "");
+		printf("PASS indexed custom environment: %u properties, override and inheritance\n", count);
+	}
+	size_t used = sprintf(css, "html{--hub:");
+	for (unsigned i = 0; i < 160; i++) used += sprintf(css + used, "var(--v%u) ", i);
+	used += sprintf(css + used, ";");
+	for (unsigned i = 0; i < 160; i++) used += sprintf(css + used, "--v%u:var(--hub);", i);
+	sprintf(css + used, "}p{color:var(--v159,blue)}");
+	custom_check(css, "p{color:blue}", "", "", "");
+	/* Refuse allocations at every table-growth boundary, then retry using
+	 * the same selector context. A failed resize must preserve old indices
+	 * and release both the dependency stack and partially built maps. */
+	used = sprintf(css, "html{");
+	for (unsigned i = 0; i < 257; i++) used += sprintf(css + used, "--v%u:red;", i);
+	sprintf(css + used, "color:var(--v256)}");
+	css_stylesheet *sheet = custom_sheet(css, false, 4096);
+	css_select_ctx *select = NULL;
+	assert(css_select_ctx_create(&select) == CSS_OK);
+	assert(css_select_ctx_append_sheet(select, sheet, CSS_ORIGIN_AUTHOR, NULL) == CSS_OK);
+	node *root = custom_node("html", NULL);
+	line_ctx ctx = { .media = { .type = CSS_MEDIA_SCREEN } };
+	unit_ctx.root_style = NULL;
+	size_t before = css__custom_memory_used();
+	unsigned failures = 0;
+	for (unsigned failure = 1; failure <= 96; failure++) {
+		css_select_results *result = NULL;
+		allocation_count = 0; fail_allocation = failure;
+		css_error error = css_select_style(select, root, &unit_ctx, &ctx.media, NULL,
+				&select_handler, &ctx, &result);
+		fail_allocation = 0;
+		if (error == CSS_OK) {
+			css_color color;
+			assert(css_computed_color(result->styles[0], &color) == CSS_COLOR_COLOR && color == 0xffff0000u);
+			css_select_results_destroy(result);
+			assert(css_libcss_node_data_handler(&select_handler, CSS_NODE_MODIFIED,
+					&ctx, root, NULL, root->libcss_node_data) == CSS_OK);
+		} else { assert(error == CSS_NOMEM && result == NULL); failures++; }
+		assert(css__custom_memory_used() == before);
+	}
+	assert(failures > 10);
+	css_select_ctx_destroy(select);
+	css_stylesheet_destroy(sheet);
+	destroy_tree(root);
+	free(css);
+	assert(css__custom_memory_used() == 0);
+	puts("PASS 161-member custom-property cycle with bounded recursion");
+	printf("PASS large environment: %u allocation failures recovered across 96 injection positions\n", failures);
 }
 
 static void custom_memory(void)
@@ -502,6 +568,7 @@ int main(void)
 	custom_inline_ancestor();
 	custom_oom();
 	custom_bounds();
+	custom_large_environment();
 	custom_memory();
 	custom_feature_cache();
 	assert(css__custom_memory_used() == 0);

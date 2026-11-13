@@ -1,0 +1,143 @@
+CiukiOS fx-nswiki: fair bounded scheduler and profile-respecting JavaScript default.
+
+--- a/netsurf/frontends/framebuffer/schedule.c
++++ b/netsurf/frontends/framebuffer/schedule.c
+@@ -18,6 +18,8 @@
+ 
+ #include <time.h>
+ #include <stdlib.h>
++#include <stdint.h>
++#include <limits.h>
+ #include <time.h>
+ 
+ #include "utils/sys_time.h"
+@@ -113,16 +115,22 @@
+ 	nscb = calloc(1, sizeof(struct nscallback));
+     if (!nscb) return NSERROR_NOMEM;
+ 
+-	struct timespec now; clock_gettime(CLOCK_MONOTONIC,&now);
++	struct timespec now;
++	if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) { free(nscb); return NSERROR_UNKNOWN; }
+     nscb->tv.tv_sec=now.tv_sec;nscb->tv.tv_usec=now.tv_nsec/1000;
+ 	timeradd(&nscb->tv, &tv, &nscb->tv);
+ 
+ 	nscb->callback = callback;
+ 	nscb->p = p;
+ 
+-        /* add to list front */
+-        nscb->next = schedule_list;
+-        schedule_list = nscb;
++	/* Earliest deadline first, FIFO at equal deadlines. In CiukiOS one
++	 * callback runs per UI turn: a self-scheduled box continuation must
++	 * not overtake older timers indefinitely. */
++	struct nscallback **slot = &schedule_list;
++	while (*slot != NULL && !timercmp(&nscb->tv, &(*slot)->tv, <))
++		slot = &(*slot)->next;
++	nscb->next = *slot;
++	*slot = nscb;
+ 
+ 	return NSERROR_OK;
+ }
+@@ -130,72 +138,25 @@
+ /* exported function documented in framebuffer/schedule.h */
+ int schedule_run(void)
+ {
+-	struct timeval tv;
+-	struct timeval nexttime;
+-	struct timeval rettime;
+-        struct nscallback *cur_nscb;
+-        struct nscallback *prev_nscb;
+-        struct nscallback *unlnk_nscb;
+-
+-        if (schedule_list == NULL)
+-                return -1;
+-
+-	/* reset enumeration to the start of the list */
+-        cur_nscb = schedule_list;
+-        prev_nscb = NULL;
+-	nexttime = cur_nscb->tv;
+-
+-	struct timespec now; clock_gettime(CLOCK_MONOTONIC,&now);
+-    tv.tv_sec=now.tv_sec;tv.tv_usec=now.tv_nsec/1000;
+-
+-        while (cur_nscb != NULL) {
+-                if (timercmp(&tv, &cur_nscb->tv, >)) {
+-                        /* scheduled time */
+-
+-                        /* remove callback */
+-                        unlnk_nscb = cur_nscb;
+-
+-                        if (prev_nscb == NULL) {
+-                                schedule_list = unlnk_nscb->next;
+-                        } else {
+-                                prev_nscb->next = unlnk_nscb->next;
+-                        }
+-
+-                        unlnk_nscb->callback(unlnk_nscb->p);
+-
+-                        free(unlnk_nscb);
+-                        return 0; /* one callback, then drain desktop input */
+-
+-                        /* need to deal with callback modifying the list. */
+-			if (schedule_list == NULL)
+-				return -1; /* no more callbacks scheduled */
+-			
+-                        /* reset enumeration to the start of the list */
+-                        cur_nscb = schedule_list;
+-                        prev_nscb = NULL;
+-			nexttime = cur_nscb->tv;
+-                } else {
+-			/* if the time to the event is sooner than the
+-			 * currently recorded soonest event record it 
+-			 */
+-			if (timercmp(&nexttime, &cur_nscb->tv, >)) {
+-				nexttime = cur_nscb->tv;
+-			}
+-                        /* move to next element */
+-                        prev_nscb = cur_nscb;
+-                        cur_nscb = prev_nscb->next;
+-                }
+-        }
+-
+-	/* make rettime relative to now */
+-	timersub(&nexttime, &tv, &rettime);
+-
+-	NSLOG(schedule, DEBUG,
+-	      "returning time to next event as %ldms",
+-	      (rettime.tv_sec * 1000) + (rettime.tv_usec / 1000)); 
+-
+-	/* return next event time in milliseconds (24days max wait) */
+-        return (rettime.tv_sec * 1000) + (rettime.tv_usec / 1000);
++	if (schedule_list == NULL) return -1;
++	struct timespec now;
++	if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 1;
++	struct timeval tv = { .tv_sec = now.tv_sec, .tv_usec = now.tv_nsec / 1000 };
++	struct nscallback *next = schedule_list;
++	if (!timercmp(&tv, &next->tv, <)) {
++		/* Unlink before calling: callbacks may cancel or replace timers. */
++		schedule_list = next->next;
++		next->callback(next->p);
++		free(next);
++		return 0; /* one callback, then drain desktop input */
++	}
++	struct timeval remaining;
++	timersub(&next->tv, &tv, &remaining);
++	/* A future timer must sleep, even with less than one ms remaining.
++	 * Rounding down kept the focused UI thread runnable until the tick. */
++	uint64_t ms = (uint64_t)remaining.tv_sec * 1000 +
++			((unsigned)remaining.tv_usec + 999) / 1000;
++	return ms > INT_MAX ? INT_MAX : (int)ms;
+ }
+ 
+ void list_schedule(void)
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -586,6 +586,8 @@
+  */
+ static nserror set_defaults(struct nsoption_s *defaults)
+ {
++	/* Before Choices/command-line options: preserve the scripting preference. */
++	nsoption_set_bool(enable_javascript, true);
+ 	/* Set defaults for absent option strings */
+ 	/* Cookies are disabled for M1. */
+ 	
