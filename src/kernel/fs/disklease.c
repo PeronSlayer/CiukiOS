@@ -430,6 +430,7 @@ static int recheck_locked(struct storage *s, unsigned disk, const struct storage
      * volume stays published read-only and the caller sees its reasons. */
     bool reopen = !e && !seal && !sealed &&
         !(v->fat.ro_reasons & ~(FAT_RO_REQUEST | FAT_RO_DURABILITY | FAT_RO_DIRTY | FAT_RO_LOST | FAT_RO_IO_FLAG));
+    if (!e) v->fat.skip_recovery=s->scandisk_skip;
     if (reopen) e = VFS_IO(&s->vfs, fat_enable_write(&v->fat));
     if (!e) e = vfs_attach_locked(&s->vfs, d, &v->fat);
     if (e) {

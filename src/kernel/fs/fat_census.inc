@@ -245,7 +245,7 @@ static int background_check(struct fat_volume *v,struct fat_background *b,unsign
     if (b->scan.end<v->scan_extent) { b->scan.begin=b->scan.end;b->clear=0;b->phase=BG_RESET;return 0; }
     v->scan_complete=true;v->scan_deferred=false;
     if (v->lost_clusters) v->ro_reasons|=FAT_RO_LOST;
-    if (v->ro_reasons&~(FAT_RO_REQUEST|FAT_RO_DURABILITY|FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG)) b->phase=BG_FREE;
+    if (v->skip_recovery || v->ro_reasons&~(FAT_RO_REQUEST|FAT_RO_DURABILITY|FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG)) b->phase=BG_FREE;
     else if (v->ro_reasons&(FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG)) { b->copy=0;b->phase=BG_DIRTY; }
     else b->phase=BG_FREE;
     return 0;

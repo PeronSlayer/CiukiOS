@@ -86,6 +86,15 @@ static const char *message_text(uint32_t m)
     case LGN_MSG_ADMIN_ENDED: return _("An administrator logged off the previous user. Their unsaved work was lost.");
     case LGN_MSG_NOT_ADMIN: return _("Only an administrator can log off another user's session.");
     case LGN_MSG_ENROLLED: return _("The user accounts were converted. Log on with your new password.");
+    case LGN_MSG_RO_DISK: return _("C: is read-only because disk metadata is damaged. Restart and let ScanDisk check the disk.");
+    case LGN_MSG_RO_COPIES: return _("C: is read-only because its FAT copies disagree. Restart and let ScanDisk check the disk.");
+    case LGN_MSG_RO_DURABILITY: return _("C: is read-only because reliable disk writes are unavailable. Restart and let ScanDisk check the disk.");
+    case LGN_MSG_RO_PROTECTED: return _("C: is read-only because the disk is write-protected. Remove write protection, restart and let ScanDisk check the disk.");
+    case LGN_MSG_RO_CHECK: return _("C: is read-only because the disk check is incomplete. Restart and let ScanDisk check the disk.");
+    case LGN_MSG_RO_PENDING: return _("C: is read-only because its integrity check is still running. Wait, or restart and let ScanDisk check the disk.");
+    case LGN_MSG_RO_REQUEST: return _("C: is read-only because disk writes were not enabled. Restart and let ScanDisk check the disk.");
+    case LGN_MSG_RO_IO: return _("C: is read-only because of a disk I/O error. Restart and let ScanDisk check the disk.");
+    case LGN_MSG_RO_STATUS: return _("The disk status of C: is unavailable. Logon cannot start safely. Restart and let ScanDisk check the disk.");
     case LGN_MSG_RECOVERY: return _("System Recovery is restoring the accounts and the profiles. Wait a moment, then log on.");   /* fx-bc-st2 */
     default: return NULL;
     }
@@ -159,7 +168,11 @@ static int query(struct lui *u, uint32_t command)
     }
     if (text) {
         status(u,text);
-        (void)query(u,LGN_CMD_ACKNOWLEDGE);
+        /* Disk gates persist until the volume changes. Acknowledge only
+         * one-shot notices; recursively acknowledging a retained notice
+         * would keep receiving that same notice forever. */
+        if (command!=LGN_CMD_ACKNOWLEDGE && (st.message<LGN_MSG_RO_DISK || st.message>LGN_MSG_RO_STATUS))
+            (void)query(u,LGN_CMD_ACKNOWLEDGE);
     }
     return 0;
 }

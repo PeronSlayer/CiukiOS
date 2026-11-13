@@ -72,7 +72,8 @@ static int host_call(void *ctx, unsigned service, uint32_t op, const void *body,
     if (op == LGN_OP_UI_STATE) {
         struct lgn_ui_command c; CHECK(!lgn_ui_command_decode(&c, b, n));
         last_command = c.command; last_session = c.session; last_console = c.console;
-        if (c.command == LGN_CMD_ACKNOWLEDGE) script.message = LGN_MSG_NONE;
+        if (c.command == LGN_CMD_ACKNOWLEDGE && (script.message<LGN_MSG_RO_DISK || script.message>LGN_MSG_RO_STATUS))
+            script.message = LGN_MSG_NONE;
         if (c.command == LGN_CMD_ATTENTION && script.mode == LGN_MODE_HIDDEN) script.mode = LGN_MODE_SECURITY;
         if (c.command == LGN_CMD_LOGOFF || c.command == LGN_CMD_TASKMGR || c.command == LGN_CMD_SHUTDOWN ||
             c.command == LGN_CMD_RESTART || c.command == LGN_CMD_SET_PASSWORD) script.mode = LGN_MODE_HIDDEN;
@@ -330,6 +331,14 @@ int main(int argc, char **argv)
     set_mode(LGN_MODE_WELCOME);
     CHECK(strstr(ui.status, "System Recovery is restoring") && script.message == LGN_MSG_NONE);
     frame("welcome-recovery");
+    for (unsigned message=LGN_MSG_RO_DISK;message<=LGN_MSG_RO_IO;message++) {
+        script.message=message;
+        set_mode(LGN_MODE_WELCOME);
+        CHECK(strstr(ui.status,"C: is read-only because") && strstr(ui.status,"ScanDisk check the disk"));
+        CHECK(script.message==message);
+    }
+    script.message=LGN_MSG_NONE;
+    puts("H10 UI read-only C: all disk causes include the volume and ScanDisk restart guidance PASS");
     press(LUI_POWER_MENU, 0); press(LUI_SHUTDOWN, 0);
     CHECK(last_event_op == LGN_OP_POWER_EVENT && last_event_action == LGN_EVENT_SHUTDOWN && !event_session && event_console == 12);
     unsigned before_present=calls[LGN_OP_UI_STATE];

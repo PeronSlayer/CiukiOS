@@ -39,6 +39,11 @@ if [[ ${1:-} == --storage ]]; then
     host_summary filesystem-storage
     exit
 fi
+if [[ ${1:-} == --scandisk-skip ]]; then
+    ((missing == 0)) || exit 1
+    python3 -B tests/host/fs/test_scandisk_skip.py
+    exit 0
+fi
 if [[ ${1:-} == --owner-policy ]]; then
     ((missing == 0)) || exit 1
     python3 -B -m unittest discover -s tests/host/security -p test_owner_policy.py
@@ -776,6 +781,7 @@ done
 group_scandisk() {
 # G14 ScanDisk engine: damaged mkfs.fat volumes repaired, then fsck.fat -n.
 python3 -B tests/host/fs/test_scandisk.py
+python3 -B tests/host/fs/test_scandisk_skip.py
 
 }
 host_run_group scandisk group_scandisk

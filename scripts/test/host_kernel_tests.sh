@@ -985,6 +985,7 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 # F2 native files use the same mkfs/mtools fixtures and fake block layer as
 # the independent F1 harness. Fail-closed integration gaps are reported by name.
 python3 "$root/tests/host/fs/fixtures.py"
+python3 -B "$root/tests/host/fs/test_scandisk_skip.py"
 # F1 shutdown with F2's production bootstrap/path/fd namespace linked. Also
 # retain the weak-hook-only storage harness as a separate regression check.
 storage_sources=(

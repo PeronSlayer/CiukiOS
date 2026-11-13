@@ -137,6 +137,9 @@ class LogonServiceTests(unittest.TestCase):
     def test_start_failure_and_logon_restart(self):
         self.run_scenario('restart', ('H10 start failure:', 'H10 LOGON restart:'))
 
+    def test_readonly_system_volume(self):
+        self.run_scenario('readonly', ('H10 read-only C:',))
+
     def test_power_refused_component(self):
         self.run_scenario('power-refused', ('H10 power refusal component:',))
 

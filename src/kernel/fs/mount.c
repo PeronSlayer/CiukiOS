@@ -434,6 +434,7 @@ int storage_publish_locked(struct storage *s, unsigned disk, unsigned d,
         v->read_sequence = ++s->sequence; v->present = true;
         refresh_volume(v);
         v->write_requested=true;v->write_generation=v->io.media_generation;
+        v->fat.skip_recovery=s->scandisk_skip;
         if (!v->fat.mount_pending) e = VFS_IO(&s->vfs, fat_enable_write(&v->fat));
     }
     if (!e) {
@@ -1433,6 +1434,10 @@ int storage_scandisk(unsigned d, struct ciuki_scandisk *r, bool *schedule)
 }
 #endif
 
+void storage_scandisk_policy(struct storage *s, uint32_t flags, bool autoscan_disabled)
+{
+    s->scandisk_skip=!!(flags & CBI_F_SCANDISK_SKIP) || autoscan_disabled;
+}
 int storage_enable_write(struct storage *s, unsigned d)
 {
     struct storage_volume *v = storage_volume(s, d);
@@ -1447,6 +1452,7 @@ int storage_enable_write(struct storage *s, unsigned d)
      * worker opens the write session only after the full integrity gate. */
     vfs_lock(&s->vfs,vfs_drive_mask(d));
     refresh_volume(v);
+    if (!v->removable) v->fat.skip_recovery=s->scandisk_skip;
     v->write_requested=true;v->write_generation=v->io.media_generation;
     bool pending=v->fat.mount_pending;
     vfs_unlock(&s->vfs);
@@ -1583,7 +1589,6 @@ void storage_boot_services_start(struct storage *s,bool disk_log,bool paging)
     vfs_unlock(&s->vfs);
     storage_boot_services_service(s);
 }
-#ifndef FS_HOST
 /* img35 (owner's 1 GiB trial image, 2026-11-10): a FAT32 volume above
  * 1048576 sectors mounts read-only behind the background integrity census.
  * On the system volume C: the accounts first boot (bootstrap.sid) and sshd's
@@ -1593,12 +1598,14 @@ void storage_boot_services_start(struct storage *s,bool disk_log,bool paging)
  * census steps here, before the boot services, and gets its log directory
  * as the small-volume path in storage_enable_write does. Other volumes keep
  * the background census. */
-static void storage_system_volume_settle(struct storage *s, struct storage_volume *v)
+void storage_system_volume_settle(struct storage *s, struct storage_volume *v)
 {
     if (!s || !v || !v->fat.mount_pending || !v->write_requested) return;
     uint32_t began=fs_now_ms(), steps=0;
-    uint64_t bound=(uint64_t)v->fat.fat_sectors/16u+4096u; /* 64 sectors a step, integrity + background passes */
-    while (v->fat.mount_pending && v->fat.census && steps<bound) {
+    /* Ownership walks directories as well as FAT sectors. A FAT-size turn
+     * estimate can stop a healthy dirty volume before its proof finishes.
+     * Each resumable step already bounds its work and chain traversal. */
+    while (v->fat.mount_pending && v->fat.census) {
         v->census_next_ms=0;
         if (!storage_census_service(s,fs_now_ms()) && v->fat.mount_pending) break;
         steps++;
@@ -1613,7 +1620,6 @@ static void storage_system_volume_settle(struct storage *s, struct storage_volum
     klog("[storage] system volume settle drive=C pending=%u mode=%s steps=%u ms=%u log_dir=%d",
          v->fat.mount_pending?1u:0u,v->fat.readonly?"ro":"rw",steps,fs_now_ms()-began,e);
 }
-#endif
 uint32_t storage_writer_wait_ms(struct storage *s, uint32_t now)
 {
     uint32_t wait=250;
@@ -1652,6 +1658,7 @@ unsigned storage_census_service(struct storage *s, uint32_t now)
             struct fs_request_scope scope; fs_request_enter(&scope,&census_request);
             bool integrity=v->fat.mount_pending;
             e=VFS_IO(&s->vfs,fat_census_step(&v->fat,64));
+            if (integrity && e<0) v->error=e;
             if (integrity && !v->fat.mount_pending) {
                 v->read_gate=!(v->fat.ro_reasons&~(FAT_RO_REQUEST|FAT_RO_DURABILITY|FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG));
                 if (e>=0 && v->read_gate && v->write_requested) {
@@ -2054,10 +2061,14 @@ bool storage_readonly_info(unsigned drive, char *text, unsigned bytes)
 {
     if (!text || !bytes || drive>=26 || !system_storage.ready) return false;
     const struct storage_volume *v=&system_storage.volumes[drive];
-    if (!v->present || !v->fat.readonly) return false;
-    /* An intentional read-only probe/reopen is not a failed write gate. */
-    if (v->fat.ro_reasons==FAT_RO_REQUEST && !v->fat.readonly_reason) return false;
-    ksnprintf(text,bytes,"%s; cluster=%u; file=%s",fat_readonly_reason(&v->fat),
+    if (!v->present || (!v->error && !v->fat.readonly)) return false;
+    /* An intentional read-only probe/reopen is not a failed write gate
+     * (lead review of fx-scandiskskip: keep the exemption, or every
+     * requested read-only volume appears quarantined in the inventory). */
+    if (!v->error && v->fat.ro_reasons==FAT_RO_REQUEST && !v->fat.readonly_reason) return false;
+    ksnprintf(text,bytes,"%s; cluster=%u; file=%s",v->fat.readonly_reason ? fat_readonly_reason(&v->fat) :
+        v->error==-FS_EIO ? "metadata_unreadable" : v->error ? "mount_failed" :
+        v->fat.mount_pending ? "integrity_pending" : fat_readonly_reason(&v->fat),
         v->fat.readonly_cluster,v->fat.readonly_file[0] ? v->fat.readonly_file : "volume");
     return true;
 }
@@ -2121,6 +2132,7 @@ int storage_boot_cfg(struct storage *s, const char *request)
      * cursor. This barrier is outside the cursor ledger, even on failure. */
     if (!e && mounted && !readonly) e = VFS_IO(&s->vfs,fat_commit(&v->fat));
     if (!e) cursor_volume = v;
+    if (!e) v->fat.skip_recovery=s->scandisk_skip;
     if (!e) e = VFS_IO(&s->vfs,fat_enable_write(&v->fat));
     bool recovered = v->fat.dirty_recovered;
     if (!e) { before = file; rewritten = true; }
@@ -2149,6 +2161,7 @@ int storage_boot_cfg(struct storage *s, const char *request)
             e=VFS_IO(&s->vfs,fat_mount(&v->fat,&s->cache,&v->io,0,v->io.capacity,false));
             if (!e && generation!=v->io.media_generation) e=-FS_EIO;
             if (!e) {
+                v->fat.skip_recovery=s->scandisk_skip;
                 if (v->fat.chain_stamp<stamp) v->fat.chain_stamp=stamp;
                 v->fat.identity_mount_generation=identity_epoch;
                 v->fat.identity_changed=changed; v->fat.identity_ctx=identity_ctx;
@@ -2432,6 +2445,7 @@ void storage_init(void)
     if (e) { klog("[storage] unavailable error=%d", e); return; }
     bool probe = (g_boot.flags & CBI_F_TEST_REQUEST) && storage_probe_readonly(g_boot.test_request, g_boot.test_request_len);
     s->setup_mode = storage_setup_requested();
+    storage_scandisk_policy(s,g_boot.flags,boot_option("autoscan=0"));
     struct storage_start_policy policy = storage_start_policy(probe, s->setup_mode);
     struct task *timer = 0, *starts = 0;
     if (policy.writer) {
@@ -2619,6 +2633,7 @@ int storage_convert(struct storage *s, struct ciuki_media_convert *r, bool execu
             if (!e) {
                 v->fat.mounted=false;
                 e=VFS_IO(&s->vfs,fat_prepare(&v->fat,&s->cache,&v->io,0,v->io.capacity));
+                if (!e) v->fat.skip_recovery=s->scandisk_skip;
                 if (!e && was_writable) e=VFS_IO(&s->vfs,fat_enable_write(&v->fat));
                 v->fat.preparing=false;
                 if (!e) e=vfs_attach_locked(&s->vfs,d,&v->fat);

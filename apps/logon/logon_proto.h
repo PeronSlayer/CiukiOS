@@ -153,6 +153,15 @@ enum lgn_notice {
 #define LGN_MSG_NOT_ADMIN 9u           /* the typed account is not an administrator */
 #define LGN_MSG_ENROLLED 10u           /* the converted accounts were committed */
 #define LGN_MSG_RECOVERY 11u           /* fx-bc-st2: System Recovery is still finishing */
+#define LGN_MSG_RO_DISK 12u
+#define LGN_MSG_RO_COPIES 13u
+#define LGN_MSG_RO_DURABILITY 14u
+#define LGN_MSG_RO_PROTECTED 15u
+#define LGN_MSG_RO_CHECK 16u
+#define LGN_MSG_RO_PENDING 17u
+#define LGN_MSG_RO_REQUEST 18u
+#define LGN_MSG_RO_IO 19u
+#define LGN_MSG_RO_STATUS 20u
 #define LGN_CMD_OVERRIDE 9u
 #define LGN_CMD_OVERRIDE_CANCEL 10u
 /* fx-reboot43: LOGON_UI successfully presented the terminal power frame.

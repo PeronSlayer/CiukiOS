@@ -109,6 +109,9 @@ struct fat_volume {
      * dirty or flagged an I/O error at insertion, so a clean unmount keeps
      * that indication for a later check instead of hiding it. */
     bool free_unknown, removable_trusted, dirty_preserved;
+    /* Startup Skip/autoscan=0: prove integrity but leave repairs and the
+     * historical dirty/error indication for a completed ScanDisk. */
+    bool skip_recovery;
     /* fx-17b: background count of the active FAT while free_unknown (see
      * fat_census_step). Owned by the mounted volume; freed at removal. */
     struct fat_census *census;

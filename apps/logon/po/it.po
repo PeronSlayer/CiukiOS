@@ -42,6 +42,42 @@ msgid "The user accounts were converted. Log on with your new password."
 msgstr "Gli account utente sono stati convertiti. Accedere con la nuova password."
 
 #: apps/logon/ui.c
+msgid "C: is read-only because disk metadata is damaged. Restart and let ScanDisk check the disk."
+msgstr "C: è in sola lettura perché i metadati del disco sono danneggiati. Riavviare e lasciare che ScanDisk controlli il disco."
+
+#: apps/logon/ui.c
+msgid "C: is read-only because its FAT copies disagree. Restart and let ScanDisk check the disk."
+msgstr "C: è in sola lettura perché le copie della FAT non coincidono. Riavviare e lasciare che ScanDisk controlli il disco."
+
+#: apps/logon/ui.c
+msgid "C: is read-only because reliable disk writes are unavailable. Restart and let ScanDisk check the disk."
+msgstr "C: è in sola lettura perché non sono disponibili scritture affidabili. Riavviare e lasciare che ScanDisk controlli il disco."
+
+#: apps/logon/ui.c
+msgid "C: is read-only because the disk is write-protected. Remove write protection, restart and let ScanDisk check the disk."
+msgstr "C: è in sola lettura perché il disco è protetto da scrittura. Rimuovere la protezione, riavviare e lasciare che ScanDisk controlli il disco."
+
+#: apps/logon/ui.c
+msgid "C: is read-only because the disk check is incomplete. Restart and let ScanDisk check the disk."
+msgstr "C: è in sola lettura perché il controllo del disco è incompleto. Riavviare e lasciare che ScanDisk controlli il disco."
+
+#: apps/logon/ui.c
+msgid "C: is read-only because its integrity check is still running. Wait, or restart and let ScanDisk check the disk."
+msgstr "C: è in sola lettura perché il controllo di integrità è in corso. Attendere o riavviare e lasciare che ScanDisk controlli il disco."
+
+#: apps/logon/ui.c
+msgid "C: is read-only because disk writes were not enabled. Restart and let ScanDisk check the disk."
+msgstr "C: è in sola lettura perché le scritture sul disco non sono abilitate. Riavviare e lasciare che ScanDisk controlli il disco."
+
+#: apps/logon/ui.c
+msgid "C: is read-only because of a disk I/O error. Restart and let ScanDisk check the disk."
+msgstr "C: è in sola lettura a causa di un errore di I/O del disco. Riavviare e lasciare che ScanDisk controlli il disco."
+
+#: apps/logon/ui.c
+msgid "The disk status of C: is unavailable. Logon cannot start safely. Restart and let ScanDisk check the disk."
+msgstr "Lo stato del disco C: non è disponibile. Impossibile accedere in sicurezza. Riavviare e lasciare che ScanDisk controlli il disco."
+
+#: apps/logon/ui.c
 msgid "System Recovery is restoring the accounts and the profiles. Wait a moment, then log on."
 msgstr "Ripristino del sistema sta ripristinando gli account e i profili. Attendere qualche istante, quindi accedere."
 
