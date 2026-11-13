@@ -224,9 +224,8 @@ void display_monitor_log(void)
     if (display_monitor_query(&m)) return;
     klog("[display] monitor edid=%u panel=%ux%u source=%s port=%u blocks=%u timings=%u incomplete=%u",
         !!(m.flags&CIUKI_MONITOR_EDID_VALID),m.native_width,m.native_height,
-        m.flags&CIUKI_MONITOR_ACPI ? "acpi-ddc" : g_boot.panel_source==CBI_PANEL_SAVAGE ? "savage-registers" :
-        g_boot.panel_source==CBI_PANEL_NEOMAGIC ? "neomagic-registers" :
-        g_boot.panel_source==CBI_PANEL_VBE ? "vbe-panel" : m.flags&CIUKI_MONITOR_DDC ? "vbe-ddc" : "unknown",
+        m.flags&CIUKI_MONITOR_ACPI ? "acpi-ddc" : display_panel_source_label(g_boot.panel_source) ?
+        display_panel_source_label(g_boot.panel_source) : m.flags&CIUKI_MONITOR_DDC ? "vbe-ddc" : "unknown",
         g_boot.edid_port,m.flags&CIUKI_MONITOR_ACPI ? monitor_acpi_blocks : g_boot.edid_blocks,
         m.timing_count,!!(m.flags&CIUKI_MONITOR_INCOMPLETE));
     unsigned count=0;

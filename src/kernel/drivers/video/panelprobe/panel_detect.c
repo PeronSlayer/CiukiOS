@@ -35,3 +35,9 @@ void display_detect_panel(void)
     }
     display_monitor_log();
 }
+/* The boot-log label of g_boot.panel_source (chip names stay in the driver tree). */
+const char *display_panel_source_label(uint32_t source)
+{
+    return source==CBI_PANEL_SAVAGE ? "savage-registers" : source==CBI_PANEL_NEOMAGIC ? "neomagic-registers" :
+           source==CBI_PANEL_VBE ? "vbe-panel" : 0;
+}

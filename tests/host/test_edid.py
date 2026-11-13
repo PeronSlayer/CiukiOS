@@ -22,7 +22,7 @@ if __name__ == '__main__':
     env = {**os.environ, 'TMPDIR': str(out)}
     if args.target:
         flags=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))['CFLAGS']
-        for name in ('core/display_detect.c','core/bootinfo.c','core/display.c','core/main.c',
+        for name in ('drivers/video/panelprobe/panel_detect.c','core/bootinfo.c','core/display.c','core/main.c',
                      'core/selftest_checks.c','core/display_present.c','drivers/fbdev.c','drivers/video/swdib.c',
                      'vm/dosvm_vga_vbe.c','vm/vga_presenter.c','vm/biosvm.c',
                      'drivers/video/s3savage/supersavage_mode.c','drivers/video/s3savage/supersavage_display.c'):
