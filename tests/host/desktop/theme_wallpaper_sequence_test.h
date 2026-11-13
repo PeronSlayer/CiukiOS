@@ -71,7 +71,9 @@ static void sequence_watchdog_test(struct desktop *d)
     __atomic_store_n(&desktop_watchdog.work,1,__ATOMIC_RELEASE);
     assert(desktop_stall_record(1501,line,sizeof(line))>0 && strstr(line,"input_pending=0 work_pending=1"));
     __atomic_store_n(&desktop_watchdog.work,0,__ATOMIC_RELEASE);
-    desktop_input_pending(); desktop_stage(STALL_RENDER);
+    /* Synthetic debt since 1000 ms; first-input idle accounting is tested
+     * separately with the production callback and a controlled clock. */
+    __atomic_store_n(&desktop_watchdog.pending,1,__ATOMIC_RELEASE); desktop_stage(STALL_RENDER);
     assert(!desktop_stall_record(1500,line,sizeof(line)));
     assert(desktop_stall_record(1501,line,sizeof(line))>0);
     assert(strstr(line,"[desktop] stall stage=render worker=") && strstr(line,"input_pending=1"));
@@ -88,7 +90,7 @@ static void sequence_watchdog_test(struct desktop *d)
     __atomic_store_n(&desktop_watchdog.loop_ms,1000,__ATOMIC_RELEASE);
     __atomic_store_n(&desktop_watchdog.frame_ms,1000,__ATOMIC_RELEASE);
     assert(!desktop_stall_record(3000,line,sizeof(line))); /* stale heartbeat alone owes no frame */
-    desktop_input_pending();
+    __atomic_store_n(&desktop_watchdog.pending,1,__ATOMIC_RELEASE);
     assert(desktop_stall_record(3000,line,sizeof(line))>0); /* actual pending input */
     /* An old idle heartbeat is harmless until actual cache/frame work is
      * published. Standby remains exempt even when work was deferred. */

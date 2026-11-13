@@ -1776,6 +1776,7 @@ __attribute__((noinline)) static void test_network_service(void)
 #include "theme_wallpaper_performance_test.h"
 #include "wallpaper_boot_test.h"
 #include "event_latency_test.h"
+#include "deskstall2_test.h"
 #ifdef DESK_MAILBOX_TEST
 #include "mailbox_latency_test.h"
 #endif
@@ -2256,6 +2257,13 @@ static void test_settings_end_session(void)
         settings_writer_started=1;
         d->sh.want_power=3; shell_service(d); /* actual Log Off save submission */
         assert(d->power.state && !d->sh.want_power);
+        /* A newly started writer may hold its mailbox during this first
+         * turn. Exercise the production retry before stopping the worker;
+         * stop drains accepted writes, not an unsubmitted UI request. */
+        for (unsigned retry=0;d->sh.want_save;retry++) {
+            assert(retry<2000); shell_service(d);
+            struct timespec pause={0,1000000}; nanosleep(&pause,NULL);
+        }
         cfg_writer_stop(&settings_writer); settings_writer_started=0;
         assert(!settings_writer.error);
         static char text[CFG_TEXT_MAX]; size_t n;
@@ -2416,6 +2424,7 @@ int main(int argc,char **argv)
     if (argc==2 && !strcmp(argv[1],"--poll-handles")) { test_poll_handles(); return 0; }
 #endif
 #ifdef DESK_FOOTPRINT_TEST
+    if (argc==3 && !strcmp(argv[1],"--deskstall2")) { test_deskstall2(argv[2]); return 0; }
     if (argc==3 && !strcmp(argv[1],"--wallpaper-boot")) { test_wallpaper_boot(argv[2]); return 0; }
     if (argc==3 && !strcmp(argv[1],"--theme-wallpaper")) { test_theme_wallpaper(argv[2]); return 0; }
     if (argc==3 && !strcmp(argv[1],"--theme-wallpaper-performance")) { test_theme_wallpaper_performance(argv[2]); return 0; }
