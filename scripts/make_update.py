@@ -453,6 +453,10 @@ def kernel_reads_patches(old_files, sources: Sources) -> bool | None:
 def manifest_text(version: str, base_image: str, base_identity: str, target_identity: str, entries) -> str:
     created = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     patches = any(e[0] == "patch" for e in entries)
+    # The device agent stores the version in char[48] (include/ciuki/update.h) and refuses a longer
+    # one as a malformed manifest (img46 "-dirty" build, trial machine 2026-11-14).
+    if len(version) > 47:
+        raise SystemExit(f"package version too long for the update agent ({len(version)} > 47): {version}")
     lines = [f"cup={2 if patches else 1}", f"version={version}", f"created={created}", f"base_image_sha256={base_image}",
              f"base_identity={base_identity}", f"target_identity={target_identity}"]
     for e in entries:
