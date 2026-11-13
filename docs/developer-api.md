@@ -8933,6 +8933,17 @@ Internal CDS preflight: one carrier-to-drawable focus handoff.
 #define DESK_V3_LEASE_CARRIER 2u
 ```
 
+USER encodes a captionless WS_EX_TOOLWINDOW as POPUP|NOTASK. Both it
+and the older captioned TOOL can carry CDS preflight, only unowned.
+
+```c
+static inline int desk_v3_lease_carrier_valid(uint32_t style, uint32_t owner)
+{
+    return !owner && ((style&3u)==DESK_V3_TOOL ||
+        ((style&3u)==DESK_V3_POPUP && (style&DESK_V3_NOTASK)));
+}
+```
+
 WINDOW_ORDER flags; order targets occupy a separate namespace from ids.
 
 ```c
@@ -11833,7 +11844,11 @@ int du_label_width(const char *mnemonic);
 
 '&' not counted
 
+fx-l10nfit: grows push buttons, check boxes and radio buttons whose label is wider than
+their box into the free room beside them (du_render calls it); returns 1 when a box changed.
+
 ```c
+int du_fit_labels(struct du_ui *u);
 void du_raised(struct du_canvas *, struct du_rect, int pressed, int hot);
 ```
 
@@ -12832,6 +12847,12 @@ Full item cell clipped to the visible viewport; empty for an offscreen item.
 struct du_rect du_list_row(const struct du_widget *, unsigned index);
 void du_list_ensure(struct du_widget *, unsigned index);
 int du_list_page(const struct du_widget *);
+int du_list_text_width(const struct du_widget *, unsigned column);
+```
+
+fx-l10nfit: widest item text of a column
+
+```c
 int du_list_target(const struct du_widget *, unsigned code);
 ```
 
