@@ -673,3 +673,101 @@ Decisions (contract amendment "fx-bc-w16c round 4 amendments"):
   the lead's QEMU run.
 - 16-bit DDEML (the DDEML.DLL API) is not a builtin; programs that import it
   load DDEML.DLL from their media (the VER decision leaves it installable).
+
+## fx-w16r7
+
+Research and implementation decisions for review findings 1–26:
+
+- Findings 5–6: retain the Windows 3.1 144-byte filename buffer and the
+  Wine [GetTempFileName16 sequence](https://raw.githubusercontent.com/wine-mirror/wine/master/dlls/krnl386.exe16/file.c),
+  but check the complete name before writing its suffix or creating a file.
+  The Microsoft [WMF META_HEADER definition](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wmf/d169108a-e3fe-436a-bb44-bea61a46ce56)
+  and [WMF specification](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wmf/)
+  define sizes in WORDs. Check header and remaining record extents before
+  multiplying a record size or invoking an enumeration callback.
+- Findings 1–4: the contract's target provenance and exclusive runtime-state
+  ownership apply to both generic and flat thunks. Wine's
+  [thunk.c](https://raw.githubusercontent.com/wine-mirror/wine/master/dlls/krnl386.exe16/thunk.c)
+  (`WOW_CallProc32W16`, `ReleaseThunkLock`/`RestoreThunkLock`, `_loadthunk`)
+  releases the lock across native bodies and acquires an NE library reference.
+  Native [GetProcAddress](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-getprocaddress)
+  validates HMODULE values, including handles supplied by 32-bit code;
+  provenance tracking does not restrict modules to LoadLibraryEx32W results.
+- Findings 7–9: Microsoft [WM_DDE_DATA](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-dde-data)
+  assigns ownership per message, and [clipboard operations](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-operations)
+  transfer memory ownership to the system. Independent messages require
+  independent copies; clipboard guest storage must survive task cleanup.
+- Findings 11–13: preserve the original's ACK obligation after a receiver
+  frees its guest copy; notify the ledger only after GlobalFree succeeds.
+  [WM_DDE_ADVISE](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-dde-advise)
+  permits a receiving server to free options before acknowledging. Queue
+  rejection, packing failure and failed WM_DROPFILES posts all roll back
+  allocations; successful drops to native receivers hand ownership over.
+- Finding 10: Microsoft [Windows 3 Developer's Workshop, chapter 6](https://www.bitsavers.org/pdf/microsoft/windows_3.0/Microsoft_Windows_3_Developers_Workshop_1991.pdf)
+  specifies shared GDI handles in DDEDATA/DDEPOKE Value; the standard-format
+  reference assigns the nested metafile's deletion to the picture owner.
+  DATA/POKE now widen/narrow bitmap and palette handles through the GDI map
+  and deep-convert METAFILEPICT16, metafile bits and the picture handle.
+  New nested resources follow each message's ACK, failure and ownership
+  rules, including free-before-ACK. CF_ENHMETAFILE retains the existing
+  Win16 named-refusal policy used by the clipboard adapter. Wine 10.0
+  `user.exe16/user.c` and `gdi.exe16/metafile.c` supply the picture layouts;
+  `user32/dde_misc.c` serializes bitmap contents for its own DDEML layer,
+  which is distinct from the message-based shared-handle API here.
+- Findings 14–15: use the native host's existing
+  [clipboard sequence](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getclipboardsequencenumber)
+  to invalidate cached guest blocks across external generations, including
+  native handle reuse. This is an internal host mechanism, not an added
+  Win16 export or a claim that Windows 98 documents that Win32 API.
+  [Standard format semantics](https://learn.microsoft.com/en-us/windows/win32/dataxchg/standard-clipboard-formats)
+  select GDI mapping for CF_DSPBITMAP and global-memory copying for 0300h–03FFh.
+- Findings 16–18: preserve raw parameters for every standalone DPMI setter,
+  apply the existing no-wrap clamp whenever construction completes, clear
+  deferred state after a successful full descriptor replacement, and
+  validate the selector before consulting deferred state. Sources:
+  [DPMI 0007h](https://www.delorie.com/djgpp/doc/dpmi/api/310007.html),
+  [DPMI 000Ch](https://www.delorie.com/djgpp/doc/dpmi/api/31000c.html), and the
+  existing Win386 clamp amendment. Real-mode pointer translation uses the
+  same descriptor extent check as protected-mode translation.
+- Findings 19–22: compare type and subtype as well as version; use a
+  validated NE version resource or the native VERSION PE resource lookup,
+  never a byte-signature scan; honor the current directory and
+  VIFF_DONTDELETEOLD; preserve rename and sharing/access error flags.
+  Sources: [VerInstallFileA](https://learn.microsoft.com/en-us/windows/win32/api/winver/nf-winver-verinstallfilea)
+  and Wine 10.0 [VERSION implementation](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/version/version.c).
+- Findings 23–25: Unicode drop lists use the existing CP1252 mapping,
+  centralized with version-resource conversion (Microsoft's
+  [CP1252 table](https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/WINDOWS/CP1252.TXT));
+  DragQueryFile's capacity is unsigned (Wine 10.0
+  `dlls/shell.dll16/shell.c`, `DragQueryFile16`, UINT16 `wFileLength`);
+  [ToAscii](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-toascii)
+  writes its complete output WORD, including dead-key results.
+- Finding 26 is covered with LS retention: quote the complete partner
+  filename at the existing command-parser boundary. The acquired use is
+  assigned to the PE connection, released on detach or host teardown, and
+  unwound if validation fails. Wine `_loadthunk` uses LoadLibrary16.
+
+The changed private host/UI records do not alter the kernel ABI or public
+SDK headers. No new panic path or vendored code is added.
+
+Regression coverage is in `host_execution_test.c` (provenance, native token
+release/reentry, LS retention and rollback, full partner filenames, all six
+descriptor setter orders, replacement and BIOS bounds, ToAscii),
+`ui_services_test.c` (temporary-name boundaries), `ui_transfer_test.c`
+(independent DDE copies in both directions, same-process native receivers,
+ACK/free/rollback/drop lifetimes, nested graphics, clipboard generations and
+formats, malformed metafiles, Unicode drops and unsigned capacity),
+`ui_runtime_binding_test.c` (failed GlobalFree and system ownership of every
+huge-block selector tile), and `ui_version_install_test.c` (type/subtype,
+resource provenance, current-directory cleanup and rename flags).
+
+The two production USER32 replays and i686 host/UI compilation passed.
+Twenty-eight temporary old-behavior controls compiled and failed their
+behavioral assertions or ASan checks with leak detection enabled. The full
+Win16 run (77 tests) and related Win32 run (27 tests) were attempted: this
+sandbox blocks LeakSanitizer's ptrace operation and execution of the 32-bit
+Watcom/i386 binaries (SIGSYS). Their full sanitizer/runtime gate remains
+unqualified; no sanitizer flags were relaxed. Exact commands, results and
+all 26 dispositions are in `build/codex/fx-w16r7-report.md` (also copied to
+the directive's `build/codex/fx-w16r7.md`). The lead must rerun the blocked
+checks outside this sandbox before integration/image qualification.
