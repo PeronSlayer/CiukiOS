@@ -181,7 +181,7 @@ int main(int argc,char **argv)
         fprintf(stderr,"[win32] client identity reset-failed\n");wr_destroy(&s);return 1;
     }
 #ifdef __CIUKIOS__
-    struct ciuki_display_info display={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(display)};
+    static struct ciuki_display_info display={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(display)};   /* fx-edid: large record, off the stack */
     s.process_owner=wr_process_owner;
     s.boot_epoch=wr_boot_epoch();
     s.print_notify=print_notify;
@@ -319,7 +319,8 @@ int main(int argc,char **argv)
             for(unsigned h=0;h<2;h++)if(s.hive[h].dirty)s.hive[h].dirty_since=time;
         }
         if(busy){
-            struct ciuki_display_info active={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(active)};
+            static struct ciuki_display_info active;   /* fx-edid: large record, off the stack */
+            memset(&active,0,sizeof(active)); active.version=CIUKI_DISPLAY_VERSION; active.size=sizeof(active);
             if(!ciuki_display_query(&active)&&(active.width!=display.width||active.height!=display.height||active.bpp!=display.bpp)){
                 if(!s.session_only&&wr_defaults(&s,active.width,active.height,active.bpp))display=active;
             }
