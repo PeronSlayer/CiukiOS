@@ -316,9 +316,14 @@ class RecordTests(Workspace):
         directories = set(EXISTING_DIRS)
         metadata = {"native_elf": []}
         paths = private.install(sources, directories, metadata, self.stage, config=CONFIG, root=self.root, env={})
-        self.assertEqual(paths, frozenset({"/programs/example-app", "/programs/example-app.ico",
+        original_paths = frozenset({"/programs/example-app", "/programs/example-app.ico",
                                            "/windows/start menu/programs/example application.lnk",
-                                           "/windows/desktop/example application.lnk"}))
+                                           "/windows/desktop/example application.lnk"})
+        self.assertTrue(original_paths < paths)
+        staged = {p for p in paths if p.startswith("/system/assets/shell-links/")}
+        self.assertEqual(paths, original_paths | staged)
+        self.assertIn("/system/assets/shell-links/private.lst", staged)
+        self.assertEqual(len(staged), 2)  # identical desktop/menu bytes share one object
         self.assertEqual(metadata[private.METADATA_KEY], [{
             "name": "example-app", "files": ["/Programs/example-app", "/Programs/example-app.ico"],
             "start_menu": ["/WINDOWS/Start Menu/Programs/Example Application.lnk"],
@@ -343,7 +348,7 @@ class RecordTests(Workspace):
         listing = (self.work / "sfc/SFC.LST").read_text()
         self.assertNotIn("example-app", listing)
         self.assertEqual(count, 2)
-        self.assertEqual(image.stage_sfc(self.work / "sfc-all", dict(sources)), 4)
+        self.assertEqual(image.stage_sfc(self.work / "sfc-all", dict(sources)), 4 + len(staged))
         kernel = self.work / "kernel/VMM.ELF"
         kernel.parent.mkdir()
         kernel.write_bytes(b"kernel")
@@ -443,7 +448,11 @@ class UpdatePackageTests(Workspace):
         subprocess.run(["openssl", "ec", "-in", str(key), "-pubout", "-out", str(pub)], check=True, capture_output=True)
         sha = lambda d: hashlib.sha256(d).hexdigest()
         public = {"/System/VMM.ELF": b"K" * 400, "/Programs/desktop": b"D" * 300}
-        secret = {"/Programs/example-app": b"P" * 200}
+        secret = {"/Programs/example-app": b"P" * 200,
+                  "/System/Assets/shell-links/private.lst": b"private catalogue",
+                  "/System/Assets/shell-links/private/" + "a" * 64 + ".lnk": b"private link"}
+        public["/System/Assets/shell-links/public.lst"] = b"public catalogue"
+        public["/System/Assets/shell-links/public/" + "b" * 64 + ".lnk"] = b"public link"
         exclude = frozenset(p.casefold() for p in secret)
         records = {p: (sha(d), len(d)) for p, d in {**public, **secret}.items()}
         sfc = make.sfc_list_text(records, exclude).encode("ascii")
@@ -456,7 +465,8 @@ class UpdatePackageTests(Workspace):
         with volume.open("wb") as stream:
             stream.truncate(16 * 1024 * 1024)
         subprocess.run(["mkfs.fat", "-F", "16", "-s", "4", "-n", "CIUKITEST", str(volume)], check=True, capture_output=True)
-        for folder in ("/System", "/Programs"):
+        for folder in ("/System", "/Programs", "/System/Assets", "/System/Assets/shell-links",
+                       "/System/Assets/shell-links/private", "/System/Assets/shell-links/public"):
             subprocess.run(["mmd", "-i", str(volume), "::" + folder], check=True, capture_output=True)
         for name, data in files.items():
             source = self.work / ("payload-" + sha(data)[:12])
@@ -476,23 +486,47 @@ class UpdatePackageTests(Workspace):
         opted = self.package(make, image_dir, base, key, pub, with_private_payloads=True)
         self.assertIn(["file", "add", str(len(secret["/Programs/example-app"])), sha(secret["/Programs/example-app"]),
                        "/Programs/example-app"], opted)
-        # A base that lists the private file (an earlier opt-in state) is never
-        # asked to remove it by a default update, and an opt-in update ships it whole.
+        # A public update leaves prior private files alone. An opt-in package
+        # replaces the private catalogue and retires obsolete staged objects.
+        retired = "/System/Assets/shell-links/private/" + "c" * 64 + ".lnk"
+        old_private = {"/Programs/example-app": b"old private", retired: b"retired private link",
+                       "/System/Assets/shell-links/private.lst": b"old private catalogue"}
         base.write_text(json.dumps({"image_sha256": "ab" * 32, "payloads": [
-            {"path": p, "sha256": sha(d), "size": len(d), **({"private": True} if p in secret else {})}
-            for p, d in {**base_files, "/Programs/example-app": b"old private"}.items()]}))
+            {"path": p, "sha256": sha(d), "size": len(d), **({"private": True} if p in old_private else {})}
+            for p, d in {**base_files, **old_private}.items()]}))
         self.assertNotIn("/Programs/example-app", [f[4] for f in self.package(make, image_dir, base, key, pub)])
-        self.assertIn("add", [f[1] for f in self.package(make, image_dir, base, key, pub, with_private_payloads=True)
-                              if f[4] == "/Programs/example-app"])
+        opted = self.package(make, image_dir, base, key, pub, with_private_payloads=True)
+        self.assertIn("replace", [f[1] for f in opted if f[4] == "/Programs/example-app"])
+        self.assertIn("replace", [f[1] for f in opted if f[4].endswith("/private.lst")])
+        self.assertIn("remove", [f[1] for f in opted if f[4] == retired])
+        public_state = self.work / "public.state.json"
+        make.build_packages(volume, base, self.work / "public-state.cup", key, None, pub,
+                            allow_same=True, state_out=public_state)
+        carried = {r["path"] for r in json.loads(public_state.read_text())["payloads"] if r.get("private")}
+        self.assertEqual(carried, set(old_private))
+        later = self.package(make, image_dir, public_state, key, pub, with_private_payloads=True)
+        self.assertIn("remove", [f[1] for f in later if f[4] == retired])
+        # Retiring the last private payload must remove its whole catalogue
+        # only on opt-in, even when the new build has no private metadata.
+        manifest_path = image_dir / "build-manifest.json"
+        saved_manifest = manifest_path.read_text()
+        stripped = json.loads(saved_manifest)
+        stripped["payloads"] = [r for r in stripped["payloads"] if not r.get("private")]
+        manifest_path.write_text(json.dumps(stripped))
+        public_only = self.package(make, image_dir, base, key, pub)
+        self.assertFalse(any(f[4] in old_private for f in public_only))
+        removed = self.package(make, image_dir, base, key, pub, with_private_payloads=True)
+        self.assertTrue(set(old_private) <= {f[4] for f in removed if f[1] == "remove"})
+        manifest_path.write_text(saved_manifest)
         # The state written after an opt-in package marks the private records.
         state = self.work / "state.json"
         make.build_packages(volume, base, self.work / "state.cup", key, None, pub, allow_same=True, state_out=state,
                             with_private_payloads=True)
         marked = [r["path"] for r in json.loads(state.read_text())["payloads"] if r.get("private")]
-        self.assertEqual(marked, ["/Programs/example-app"])
+        self.assertEqual(set(marked), set(secret))
         # The default output name of an opt-in package says so.
         source = inspect.getsource(make.build_packages)
-        self.assertIn('marker = "-private" if private else ""', source)
+        self.assertIn('marker = "-private" if private or (with_private_payloads and prior_private) else ""', source)
 
 
 if __name__ == "__main__":

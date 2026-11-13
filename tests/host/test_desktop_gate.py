@@ -224,7 +224,7 @@ void klog(const char *f,...) {(void)f;}
                 dict(event='DATA',case='interaction',stage='before',**before),
                 dict(event='DATA',case='interaction',stage='after',**after)]
 
-    def test_native_desktop_gate_loop(self):
+    def native_desktop_binary(self):
         include=self.folder/'desktop-include/ciuki';include.mkdir(parents=True)
         for name in ('channel.h','surface.h','spawn.h','proc.h','audio.h','power.h','display.h','media.h','net.h','registry.h','audio_preference.h'):
             (include/name).write_bytes((ROOT/'sdk/sysroot-overlay/include/ciuki'/name).read_bytes())
@@ -241,6 +241,16 @@ void klog(const char *f,...) {(void)f;}
             *(str(ROOT/'apps/desktop'/n) for n in ('shell.c','autoplay.c','autoplay_content.c','sounds.c','settings.c','settings_io.c','wallpaper.c','wallpaper_io.c','image.c','keymap.c','folder.c','users.c','users_io.c','power_policy.c','clipboard.c','../files/model.c','../files/transfer.c','../files/vfs.c','../files/smb_client.c')),  # desktop shell
             *bridge,
             '-o',str(binary)],check=True,env=env)
+        return binary,env
+
+    def test_common_shell_links(self):
+        binary,env=self.native_desktop_binary()
+        result=subprocess.run([str(binary),'--common-links'],capture_output=True,text=True,env=env,timeout=10)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS F2-95 shortcut scan:',result.stdout)
+
+    def test_native_desktop_gate_loop(self):
+        binary,env=self.native_desktop_binary()
         spec=importlib.util.spec_from_file_location('first_frame_portrait',ROOT/'apps/desktop/convert_portrait.py')
         converter=importlib.util.module_from_spec(spec);spec.loader.exec_module(converter)
         result=subprocess.run([str(binary),'--poll-resource'],capture_output=True,text=True,env=env,timeout=10)

@@ -1317,6 +1317,12 @@ def build_with_stage(kernel, out, boot_cfg, stage):
     # fx-privpayload: owner-local private payloads (docs/design/private-payloads.md).
     # Without a manifest nothing changes; with one, every record is marked private.
     private_paths = add_private_payloads(sources, directories, metadata, stage)
+    # Only the builder map confers ownership. Keep fresh shell links in place.
+    spec = importlib.util.spec_from_file_location("image_shell_links", ROOT / "scripts/shell_links.py")
+    shell_links = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shell_links)
+    shell_links.stage(sources, directories, stage / "shell-links",
+                      selected=[p for p in sources if p.casefold() not in private_paths])
     # Any other native ELF the builder staged (the Win32 and DOS stores hold PE
     # files and data, which stay untouched); application_payloads did its own.
     metadata["native_elf"] += strip_payloads(sources, stage)

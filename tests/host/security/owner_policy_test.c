@@ -261,7 +261,7 @@ static void test_matrix(void)
         {"/Windows",31,3},{"/Windows/Profiles",31,1},{"/Windows/Profiles/Default",31,3},
         {"/Windows/Profiles/All Users",31,3},{"/System",31,3},{"/System/Security",1,1},
         {"/System/Services",31,1},{"/System/Drivers",31,1},{"/System/Registry",1,1},
-        {"/System/Settings",31,3},{"/System/Logs",1,1},{"/System/Settings/Hardware",31,1},
+        {"/System/Settings",31,3},{"/System/Logs",1,1},{"/System/Settings/Hardware",31,1},{"/System/Settings/ShellLinks",31,1},
         {"/System/Settings/users.dat",1,1},{"/System/Settings/users.new",1,1},{"/System/Settings/users.lock",1,1},
         {"/Windows/USER.CRG",1,1},{"/System/PAGEFILE.SWP",1,1},{"/System/VMM.ELF",31,1},
         {"/System/BOOT.CFG",31,1},{"/Programs",31,3},{"/Programs/setup",31,1},
