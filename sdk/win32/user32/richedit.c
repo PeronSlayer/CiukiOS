@@ -971,7 +971,9 @@ static LRESULT rich_message(HWND h, UINT msg, WPARAM wp, LPARAM lp, BOOL wide,
   if (!w)
     return 0;
   if (msg == WM_NCCREATE) {
-    w->nc_title_pending = 0; /* fx-bc-w32q round 5: as DefWindowProc, the text stays */
+    if (!(wide ? DefWindowProcW(h, msg, wp, lp) : DefWindowProcA(h, msg, wp, lp)) ||
+        !(w = u32_window(h)))
+      return 0;
     struct rich_edit *r = u32_alloc(sizeof(*r));
     if (!r)
       return 0;

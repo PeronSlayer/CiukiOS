@@ -890,3 +890,101 @@ Regression: `tests/host/win32/wine/test_h1_alertable.py` (fixture
 `QueueUserAPC` delivered or refused (never dropped), `CoMarshalInterface`/`CoReleaseMarshalData` and a
 clean exit. It fails on the old host (four cases `WAIT_FAILED`, exit hang in rpcrt4's detach) and
 passes in 8 s.
+
+## fx-userr7
+
+Primary-source check before implementation (Wine tag `wine-10.0`):
+
+- Findings 3–5, 8–9: [win32u/window.c, `create_window`](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/window.c#L5176)
+  corrects styles after CBT and clamps the requested size once against the application answer,
+  including sizable children. [win32u/defwnd.c, `handle_window_pos_changing`](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/defwnd.c)
+  skips min/max queries on move-only placements. Keep the last answer until the next sizing query.
+- Findings 6–7: [win32u/input.c, `set_active_window`](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/input.c#L1784)
+  checks active state after callbacks; activation notifications identify the opposite thread
+  ([WM_ACTIVATEAPP](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-activateapp)).
+- Findings 10, 23–24: [win32u/defwnd.c, `default_window_proc`](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/defwnd.c#L2205)
+  stores CREATESTRUCT text in default NC creation and sets visibility when redraw is enabled;
+  [win32u/window.c, `set_window_long`](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/window.c#L1216)
+  changes character mode even for a null procedure assignment.
+- Findings 11–16: [server/window.c, `find_child_to_repaint`, `get_window_update_flags`](https://github.com/wine-mirror/wine/blob/wine-10.0/server/window.c#L1007)
+  delays transparent siblings and ancestor-covered NC/erase work;
+  [win32u/dce.c, `send_ncpaint`, `NtUserBeginPaint`](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dce.c#L1401)
+  preserves region shape. [ValidateRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-validaterect)
+  validates client pixels only; [WM_NCPAINT](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-ncpaint)
+  supplies the default painter's clip. Retain callback-created client damage on DC failure.
+- Findings 17–20: [win32u/dce.c, `NtUserGetDCEx`, `delete_clip_rgn`](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/dce.c#L1140)
+  separates explicit clipping from DCX_USESTYLE, makes a null intersect clip empty and owns the
+  supplied region until release ([GetDCEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdcex)).
+  Complete top-level window DCs require addressing the desktop-owned frame surface.
+- Findings 21–22: [win32u/defwnd.c, `adjust_window_rect`, `handle_nc_hit_test`](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/defwnd.c#L230)
+  distinguish border constituents, client/static edges and a captionless sizing border.
+  USER metrics and the desktop frame/resize protocol must agree before changing these paths.
+
+Findings 1–2 were checked against the current tree and are already fixed by fx-sfix-r7.
+Implementation and test results follow below after verification.
+
+Implementation status (review numbering):
+
+| Findings | Status | Regression / implementation |
+| --- | --- | --- |
+| 1, 2, 22 | Already fixed | fx-sfix-r7; existing Unicode dispatch and desktop captionless drag regressions retained. |
+| 3 | Fixed | `userr7-3`: application min/max clamps the requested size once. |
+| 4 | Fixed | `userr7-4`: excessive application limits use teardown cleanup without `WM_DESTROY`; desktop surface and window records released. |
+| 5 | Fixed | `userr7-5`: corrective creation placement, show and subsequent moves reuse the last answer; sizing asks again. |
+| 6 | Fixed | `userr7-6`: callback activation of a third window keeps its focus. |
+| 7 | Fixed | `userr7-7` and desktop `userr7_protocol`: optional opposite-thread DWORD in Win32 activation events, populated from the registered window identity. Native events retain their 8-byte form. |
+| 8 | Fixed | `userr7-8`: CBT observes original styles; implicit corrections follow the hook. |
+| 9 | Fixed | `userr7-9`: normal sizable children receive the creation min/max query and clamp. |
+| 10 | Fixed | `userr7-10`: explicit NC-creation text survives; default creation reads the current CREATESTRUCT, ANSI and Unicode. Native controls initialize their text through the same default path. |
+| 11 | Fixed | `userr7-11`: an underlying opaque sibling of the same thread paints before the transparent sibling. |
+| 12 | Fixed | `userr7-12`: client validation preserves the pending frame and removes validated client pixels from its shaped region. |
+| 13 | Fixed within the existing 64-rectangle region capacity | `userr7-13`: opposite disjoint patches remain disjoint, including RDW_FRAME regions and partial frame validation; sentinel 1 requires the complete rectangular update. Region allocation failure retains pending damage. |
+| 14 | Fixed for USER-painted non-client areas | `userr7-14`: default border/band DCs honor the supplied screen-coordinate NC region; unrelated frame pixels survive. Desktop-owned top-level borders remain finding 20. |
+| 15 | Fixed | `userr7-15`: both update queries delay NC/erase work under an unpainted ancestor. |
+| 16 | Fixed | `userr7-16`: callback damage survives exhausted USER DC slots and is painted on retry. |
+| 17 | Fixed | `userr7-17`: a NULL intersect region produces an empty clip. |
+| 18 | Fixed for child/sibling/parent clipping and DCX_USESTYLE | `userr7-18`: explicit clipping flags, style clipping and parent clipping have independent effects, including parent clipping with an exclusion region. |
+| 19 | Fixed | `userr7-19`: successful GetDCEx owns and releases its region; failed acquisition retains caller ownership. Old regressions now use fresh transferred handles. |
+| 20 | Deferred; lead design decision needed | `userr7-20` is a runnable desired-behavior probe, excluded from the passing regression list. Full-window backing/presentation must replace or extend the current content-only surface contract. |
+| 21 | Fixed | `userr7-21` and desktop `userr7_protocol`: constituent border/edge metrics, exact popup frame widths and independent sizing capability. Legacy native frame encodings remain readable. |
+| 23 | Fixed | `userr7-23`: enabling redraw sets visibility even on an originally hidden window and publishes its placement without ShowWindow activation. |
+| 24 | Fixed | `userr7-24`: null procedure assignments keep the procedure and change character mode. |
+
+The new USER regressions were also compiled against the frozen USER sources at HEAD:
+all 20 implemented findings failed their respective assertions. Edited sources were restored
+byte for byte afterward. No public SDK or kernel ABI header changed; no code was vendored.
+
+The top-level window DC limit is real: `u32_surface_origin` starts inside the desktop frame,
+`u32_surface_size` excludes that frame, and acquisition clips against this backing.
+[GetWindowDC](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowdc)
+requires the full window. The lead must review a full-window backing/presentation contract
+(or a frame-surface protocol with equivalent shared-DC semantics) before that migration.
+A temporary copied DC would lose coherence with concurrent client DCs and is insufficient.
+
+The general USER fixture now supplies production region operations alongside its small raster
+adapter. Its idle setup validates frame damage explicitly, the queue-order check permits repaint
+from a deferred surface resize while still requiring paint before timers, and the min/max replay
+requests a size before expecting changed limits. The sizable-child creation sequence includes
+its initial query; the Unicode dispatch replay first paints its ancestor. The real-GDI dialogs
+regressions cover NC shape, clipping and ancestor delays independently of that raster fixture.
+
+Final host verification:
+
+- `nice -n 19 python3 -m unittest tests.host.win32.user32.test_user32 tests.host.win32.dialogs.test_dialogs`:
+  41 tests, 40 passed. All 36 dialogs tests passed, including the 20 review regressions;
+  USER execution, GL, PE layout and export census passed. The icon parser's functional assertions
+  passed, then LeakSanitizer failed under sandbox confinement.
+- `nice -n 19 python3 -m unittest tests.host.win32.input.test_input tests.host.desktop.test_window_model tests.host.desktop.test_owned_dialogs tests.host.desktop.test_v3`:
+  12 tests, 8 passed, 3 LSAN shutdown failures, 1 i386 sandbox skip. Owned dialogs and all four v3
+  tests passed. The joystick and both window-model tests completed their functional assertions
+  before LSAN failed; the PE input test was skipped before execution.
+- `nice -n 19 python3 -m unittest tests.host.win32.wine.test_w32a_controls`:
+  seven helper tests passed; the strict PE test was skipped because the host kills i386 adapter
+  startup/confinement with SIGSYS before PE startup. The three upstream programs were built from
+  the pinned, patched Wine archive. **The required 31/31 PE gate is not established.**
+- All 20 implemented-finding regressions also failed against the frozen USER code. The diagnostic
+  `userr7-20` still fails on the desired top-level border pixel. `git diff --check` passed.
+
+No sanitizer settings or strict-gate allowances changed. The four LSAN-blocked tests, PE input
+and strict PE gate require a permitted host. Finding 20 requires the lead's reviewed surface
+contract. No OS image or QEMU evidence is claimed.

@@ -575,10 +575,12 @@ static int v3_parse(const struct ciuki_message *m, int client,
         if ((!p->window_id && p->index!=DESK_INPUT_SETTINGS && p->index!=DESK_LAUNCH) || !p->request || p->result>0 || p->result < -4095) return 0;
         expected=8; break;
     case DESK_V3_ACTIVATE:
-        if (n!=8) return 0;
+        if (n!=8 && (!client && n!=12)) return 0;
+        if (client && n!=8) return 0;
         p->focused=desk_get32(b); p->flags=desk_get32(b+4);
+        p->index=n==12 ? desk_get32(b+8) : 0; /* opposite Win32 UI thread */
         if (p->focused>1 || p->flags>1 || (client && p->focused!=p->flags)) return 0;
-        expected=8; break;
+        expected=n; break;
     case DESK_V3_LEASE_EVENT:
         if (client || !lease_event_fields(b,n,p)) return 0;
         expected=n; break;

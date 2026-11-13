@@ -2,6 +2,7 @@
 #include "classic.h"
 static struct u32_dc dcs[64];
 static DWORD next_frame;
+static BOOL ancestor_paints_over(const struct u32_window *w);
 HWND u32_dc_window(HDC dc) {
   for (UINT i = 0; i < 64; i++) if (dcs[i].dc == dc) return dcs[i].hwnd;
   return 0;
@@ -69,8 +70,8 @@ void u32_region_add(struct u32_region *r, RECT add) {
  * erase_now, NtUserBeginPaint; win32u/message.c dispatch_message), and
  * DefWindowProc(WM_NCPAINT) draws the frame. wParam is the update region in
  * screen coordinates, or 1 when it is the whole window rectangle. USER keeps
- * the client part as before and the rest as the box NC_BOX (window
- * coordinates). */
+ * the client part as before and the NC update as disjoint rectangles in
+ * window coordinates. */
 BOOL u32_needs_paint(const struct u32_window *w) {
   return w->update.n || w->internal_paint || w->nc_pending;
 }
@@ -82,10 +83,9 @@ void u32_nc_invalidate(struct u32_window *w, const RECT *box) {
   RECT r = box ? *box : whole;
   if (!IntersectRect(&r, &r, &whole))
     return;
-  if (w->nc_pending)
-    UnionRect(&w->nc_box, &w->nc_box, &r);
-  else
-    w->nc_box = r;
+  if (!w->nc_pending)
+    w->nc_update.n = 0;
+  u32_region_add(&w->nc_update, r);
   w->nc_pending = 1;
   u32_mark();
 }
@@ -103,28 +103,35 @@ void u32_send_ncpaint(HWND h) {
    * get_window_update_flags); its show invalidates it whole. */
   if (!w || !w->nc_pending || !IsWindowVisible(h))
     return;
-  w->nc_pending = 0;
-  RECT whole, box = w->nc_box, client;
+  RECT whole;
+  struct u32_region update = w->nc_update;
   GetWindowRect(h, &whole);
-  /* The update region: the frame box and the client update, in window
-   * coordinates; 1 when it is the whole window rectangle (Wine send_ncpaint
-   * "check if update rgn contains complete nonclient area"). */
   POINT co = u32_origin(w);
   for (UINT i = 0; i < w->update.n; i++) {
-    client = w->update.r[i];
+    RECT client = w->update.r[i];
     OffsetRect(&client, co.x - whole.left, co.y - whole.top);
-    UnionRect(&box, &box, &client);
+    u32_region_add(&update, client);
   }
+  RECT local = {0, 0, whole.right - whole.left, whole.bottom - whole.top};
   WPARAM region = 1;
   HANDLE made = 0;
-  if (box.left > 0 || box.top > 0 || box.right < whole.right - whole.left ||
-      box.bottom < whole.bottom - whole.top) {
+  if (update.n != 1 || !EqualRect(&update.r[0], &local)) {
+    u32_gdi_ensure();
     HANDLE gdi = GetModuleHandleA("gdi32.dll");
-    HANDLE(W32API * create)(int, int, int, int) = gdi ? GetProcAddress(gdi, "CreateRectRgn") : 0;
-    OffsetRect(&box, whole.left, whole.top);
-    if (create && (made = create(box.left, box.top, box.right, box.bottom)))
-      region = (WPARAM)made;
+    HANDLE(W32API *create)(int, int, int, int) = gdi ? GetProcAddress(gdi, "CreateRectRgn") : 0;
+    for (UINT i = 0; i < update.n; i++)
+      OffsetRect(&update.r[i], whole.left, whole.top);
+    if (!create || !u32_gdi || !u32_gdi->region_set || !(made = create(0, 0, 0, 0)))
+      return; /* preserve damage if a shaped update cannot be represented */
+    if (!u32_gdi->region_set(made, update.r, update.n)) {
+      const struct u32_graphics *g = u32_graphics();
+      if (g && g->delete_object) g->delete_object(U32_PTR(made));
+      return;
+    }
+    region = (WPARAM)made;
   }
+  w->nc_pending = 0;
+  w->nc_update.n = 0;
   SendMessageA(h, 0x0085 /* WM_NCPAINT */, region, 0);
   if (made) {
     const struct u32_graphics *g = u32_graphics();
@@ -189,11 +196,18 @@ BOOL W32API ValidateRect(HWND h, const RECT *rect) {
     return u32_fail(1400);
   if (rect)
     u32_region_sub(&w->update, *rect);
-  else {
-    w->update.n = 0;
-    /* fx-bc-w32q round 6: the whole window is valid, its frame too, so a
-     * WM_PAINT handler that only validates gets no more WM_PAINT. */
-    w->nc_pending = 0;
+  else
+    w->update.n = 0; /* client validation never validates the frame */
+  if (w->nc_pending) {
+    RECT client, whole, valid;
+    GetClientRect(h, &client);
+    if (IntersectRect(&valid, rect ? rect : &client, &client)) {
+      GetWindowRect(h, &whole);
+      POINT origin = u32_origin(w);
+      OffsetRect(&valid, origin.x - whole.left, origin.y - whole.top);
+      u32_region_sub(&w->nc_update, valid);
+      if (!w->nc_update.n) w->nc_pending = 0;
+    }
   }
   if (!w->update.n)
     w->erase = 0;
@@ -261,7 +275,8 @@ int W32API GetUpdateRgn(HWND h, HRGN region, BOOL erase) {
     GetUpdateRect(h, 0, 1);
   return w->update.n > 1 ? 3 : w->update.n ? 2 : 1;
 }
-static HDC acquire(HWND h, BOOL frame, const struct u32_region *paint) {
+static HDC acquire(HWND h, DWORD flags, const struct u32_region *paint) {
+  BOOL frame = !!(flags & 1);
   u32_gdi_ensure();
   if (!h || h == U32_DESKTOP) {
     /* f5-20B: an application has no access to the composed screen; its
@@ -282,7 +297,7 @@ static HDC acquire(HWND h, BOOL frame, const struct u32_region *paint) {
     HDC dc = (HDC)(uintptr_t)(g->display_dc ? g->display_dc() : g->memory_dc(0));
     if (!dc)
       return 0;
-    *slot = (struct u32_dc){dc, h, 0, 0, {0}};
+    *slot = (struct u32_dc){.dc = dc, .hwnd = h};
     return dc;
   }
   struct u32_window *w = u32_window(h), *root = u32_root(w);
@@ -304,6 +319,24 @@ static HDC acquire(HWND h, BOOL frame, const struct u32_region *paint) {
     u32_fail(8);
     return 0;
   }
+  /* Wine NtUserGetDCEx: explicit clips are independent of window styles.
+   * GetDC/BeginPaint request DCX_USESTYLE; a window DC never clips children. */
+  if (flags & 0x10000 /* DCX_USESTYLE */) {
+    flags &= ~(0x8u | 0x10u | 0x20u);
+    if (w->style & WS_CLIPSIBLINGS) flags |= 0x10;
+    if (!frame && (w->style & WS_CLIPCHILDREN)) flags |= 0x8;
+    if (!frame && w->cls && (w->cls->c.style & 0x80 /* CS_PARENTDC */)) flags |= 0x20;
+  }
+  if (frame) flags &= ~0x8u;
+  struct u32_window *clip_owner = w;
+  if (!w->parent)
+    flags = (flags & ~0x20u) | 0x10;
+  if (flags & (0x8u | 0x10u)) flags &= ~0x20u;
+  struct u32_window *parent_clip = (flags & 0x20u) ? u32_window(w->parent) : 0;
+  if (parent_clip && IsWindowVisible(h) && IsWindowVisible(parent_clip->handle))
+    clip_owner = parent_clip;
+  else
+    parent_clip = 0;
   POINT ro = u32_surface_origin(root), o = u32_origin(w);
   RECT client;
   GetClientRect(h, &client);
@@ -320,10 +353,23 @@ static HDC acquire(HWND h, BOOL frame, const struct u32_region *paint) {
     o = (POINT){whole.left, whole.top};
     client = (RECT){0, 0, whole.right - whole.left, whole.bottom - whole.top};
   }
+  if (parent_clip) {
+    RECT area;
+    GetClientRect(parent_clip->handle, &area);
+    POINT po = u32_origin(parent_clip);
+    OffsetRect(&area, po.x - o.x, po.y - o.y);
+    client = area;
+  }
   o.x -= ro.x;
   o.y -= ro.y;
   struct u32_region include =
-      paint ? *paint : (struct u32_region){.r = {client}, .n = 1};
+      paint && !(flags & 0x40 /* DCX_EXCLUDERGN */)
+          ? *paint : (struct u32_region){.r = {client}, .n = 1};
+  /* Exclusion starts from the selected visible area, which may be the
+   * parent's client area rather than this window's client rectangle. */
+  if (paint && (flags & 0x40))
+    for (UINT i = 0; i < paint->n; i++)
+      u32_region_sub(&include, paint->r[i]);
   for (UINT i = 0; i < include.n; i++)
     IntersectRect(&include.r[i], &include.r[i], &client);
   /* q3exec4: a hidden child (or the child of a hidden window) has an empty
@@ -358,9 +404,11 @@ static HDC acquire(HWND h, BOOL frame, const struct u32_region *paint) {
     struct u32_window *q = &u32_windows[i];
     if (!q->handle || !IsWindowVisible(q->handle))
       continue;
-    if (((w->style & WS_CLIPCHILDREN) && !frame && q->parent == h) ||
-        ((w->style & WS_CLIPSIBLINGS) && q->parent == w->parent &&
-         q->z > w->z)) {
+    if (q->exstyle & 0x20u /* WS_EX_TRANSPARENT */)
+      continue;
+    if (((flags & 0x8) && q->parent == h) ||
+        (((flags & 0x10) || (parent_clip && (parent_clip->style & WS_CLIPSIBLINGS))) &&
+         q->parent == clip_owner->parent && q->z > clip_owner->z)) {
       RECT r;
       GetWindowRect(q->handle, &r);
       OffsetRect(&r, -ro.x, -ro.y);
@@ -376,17 +424,17 @@ static HDC acquire(HWND h, BOOL frame, const struct u32_region *paint) {
     u32_gdi->release(dc, ignored, U32_RECTS);
     return 0;
   }
-  *slot = (struct u32_dc){dc, h, root->handle, !!paint, {0}};
+  *slot = (struct u32_dc){.dc = dc, .hwnd = h, .root = root->handle, .paint = !!paint};
   root->dcs++;
   return dc;
 }
 HDC W32API GetDC(HWND h) {
   U32_GUARD;
-  return acquire(h, 0, 0);
+  return acquire(h, 0x10000 /* DCX_USESTYLE */, 0);
 }
 HDC W32API GetWindowDC(HWND h) {
   U32_GUARD;
-  return acquire(h, 1, 0);
+  return acquire(h, 0x10001 /* DCX_WINDOW | DCX_USESTYLE */, 0);
 }
 HDC W32API GetDCEx(HWND h, HRGN region, DWORD flags) {
   U32_GUARD;
@@ -399,40 +447,42 @@ HDC W32API GetDCEx(HWND h, HRGN region, DWORD flags) {
    * were swapped and the region was read in client coordinates. (HRGN)1,
    * WM_NCPAINT's "whole window", clips nothing. */
   BOOL frame = !!(flags & 1 /* DCX_WINDOW */);
-  if (!region || region == (HRGN)(uintptr_t)1 || !(flags & 0xc0))
-    return acquire(h, frame, 0);
-  if (!u32_gdi || !u32_gdi->region_rects) {
-    u32_fail(120);
-    return 0;
-  }
+  if (!(flags & 0xc0) || region == (HRGN)(uintptr_t)1)
+    return acquire(h, flags, 0);
   struct u32_window *w = u32_window(h);
   if (!w) {
     u32_fail(1400);
     return 0;
   }
   struct u32_region r = {0};
-  r.n = u32_gdi->region_rects(region, r.r, U32_RECTS);
-  if (r.n > U32_RECTS) {
-    u32_fail(8);
-    return 0;
+  if (region) {
+    if (!u32_gdi || !u32_gdi->region_rects) {
+      u32_fail(120);
+      return 0;
+    }
+    r.n = u32_gdi->region_rects(region, r.r, U32_RECTS);
+    if (r.n > U32_RECTS) {
+      u32_fail(8);
+      return 0;
+    }
   }
-  RECT area, whole;
+  RECT whole;
   POINT origin = u32_origin(w);
-  GetClientRect(h, &area);
   if (frame) {
     GetWindowRect(h, &whole);
     origin = (POINT){whole.left, whole.top};
-    area = (RECT){0, 0, whole.right - whole.left, whole.bottom - whole.top};
   }
   for (UINT i = 0; i < r.n; i++)
     OffsetRect(&r.r[i], -origin.x, -origin.y);
-  if (flags & 0x40 /* DCX_EXCLUDERGN */) {
-    struct u32_region all = {.r = {area}, .n = 1};
-    for (UINT i = 0; i < r.n; i++)
-      u32_region_sub(&all, r.r[i]);
-    r = all;
-  }
-  return acquire(h, frame, &r);
+  HDC dc = acquire(h, flags, &r);
+  /* Successful acquisition transfers the region until ReleaseDC. */
+  if (dc && region)
+    for (UINT i = 0; i < 64; i++)
+      if (dcs[i].dc == dc) {
+        dcs[i].clip_region = region;
+        break;
+      }
+  return dc;
 }
 int W32API ReleaseDC(HWND h, HDC dc) {
   U32_GUARD;
@@ -442,6 +492,10 @@ int W32API ReleaseDC(HWND h, HDC dc) {
       const struct u32_graphics *g = u32_graphics();
       if (g && g->delete_dc)
         g->delete_dc(U32_PTR(dc));
+      if (dcs[i].clip_region) {
+        const struct u32_graphics *g = u32_graphics();
+        if (g && g->delete_object) g->delete_object(U32_PTR(dcs[i].clip_region));
+      }
       w32_fill(&dcs[i], 0, sizeof(dcs[i]));
       return 1;
     }
@@ -458,6 +512,10 @@ int W32API ReleaseDC(HWND h, HDC dc) {
         u32_region_add(&root->damage, touched[j]);
       if (root && root->dcs)
         root->dcs--;
+      if (dcs[i].clip_region) {
+        const struct u32_graphics *g = u32_graphics();
+        if (g && g->delete_object) g->delete_object(U32_PTR(dcs[i].clip_region));
+      }
       w32_fill(&dcs[i], 0, sizeof(dcs[i]));
       if (root)
         u32_resize(root);
@@ -529,8 +587,11 @@ HDC W32API BeginPaint(HWND h, PAINTSTRUCT *ps) {
     later = w->update;
     w->update = snapshot;
   }
-  HDC dc = acquire(h, 0, &snapshot);
+  HDC dc = acquire(h, 0x10000, &snapshot);
   if (!dc) {
+    for (UINT i = 0; i < later.n; i++)
+      u32_region_add(&w->update, later.r[i]);
+    u32_mark();
     u32_caret_paint(h, (HDC)(uintptr_t)1);
     return 0;
   }
@@ -666,7 +727,7 @@ void u32_erase_window(HWND h) {
    * visible (GetUpdateRect/GetUpdateRgn with bErase, RDW_ERASENOW): Wine
    * 10.0 dlls/win32u/dce.c erase_now/send_ncpaint get no region from
    * server/window.c get_window_update_flags unless is_visible(). */
-  if (!w || !IsWindowVisible(h) || IsIconic(h))
+  if (!w || !IsWindowVisible(h) || IsIconic(h) || ancestor_paints_over(w))
     return;
   /* fx-bc-w32q round 6: a pending frame first (Wine erase_now: send_ncpaint,
    * then send_erase). */
@@ -679,7 +740,7 @@ void u32_erase_window(HWND h) {
     return;
   w->erase = 0;
   struct u32_region region = w->update;
-  HDC dc = acquire(h, 0, &region);
+  HDC dc = acquire(h, 0x10000, &region);
   if (!dc) {
     w->erase = U32_ERASE_PENDING;
     return;
@@ -901,28 +962,23 @@ BOOL W32API RedrawWindow(HWND h, const RECT *r, HRGN region, UINT flags) {
     /* fx-bc-w32q round 6: RDW_FRAME invalidates the frame too (client
      * coordinates, cropped to the window rectangle). */
     if ((flags & 0x400 /* RDW_FRAME */) && (w = u32_window(h))) {
-      RECT box, whole, area;
+      RECT whole;
       GetWindowRect(h, &whole);
       POINT co = u32_origin(w);
-      BOOL all = !r || region;
       if (region && u32_gdi && u32_gdi->region_rects) {
         RECT rr[U32_RECTS];
         UINT n = u32_gdi->region_rects(region, rr, U32_RECTS);
-        if (n && n <= U32_RECTS) {
-          all = 0;
-          area = rr[0];
-          for (UINT i = 1; i < n; i++)
-            UnionRect(&area, &area, &rr[i]);
-        }
-      } else if (r)
-        area = *r;
-      if (all)
-        u32_nc_invalidate(w, 0);
-      else {
-        box = area;
+        if (n <= U32_RECTS)
+          for (UINT i = 0; i < n; i++) {
+            OffsetRect(&rr[i], co.x - whole.left, co.y - whole.top);
+            u32_nc_invalidate(w, &rr[i]);
+          }
+      } else if (r) {
+        RECT box = *r;
         OffsetRect(&box, co.x - whole.left, co.y - whole.top);
         u32_nc_invalidate(w, &box);
-      }
+      } else
+        u32_nc_invalidate(w, 0);
     }
   }
   if (flags & 8) {
@@ -930,9 +986,28 @@ BOOL W32API RedrawWindow(HWND h, const RECT *r, HRGN region, UINT flags) {
       ValidateRgn(h, region);
     else
       ValidateRect(h, r);
-    /* RDW_NOFRAME validates the frame (Wine validate_non_client). */
-    if ((flags & 0x800) && (w = u32_window(h)))
-      w->nc_pending = 0;
+    /* RDW_NOFRAME validates only the requested frame patches. */
+    if ((flags & 0x800) && (w = u32_window(h))) {
+      if (!r && !region) {
+        w->nc_update.n = 0;
+        w->nc_pending = 0;
+      } else if (w->nc_pending) {
+        RECT rr[U32_RECTS], whole;
+        UINT n = 0;
+        if (region && u32_gdi && u32_gdi->region_rects)
+          n = u32_gdi->region_rects(region, rr, U32_RECTS);
+        else if (r)
+          rr[n++] = *r;
+        GetWindowRect(h, &whole);
+        POINT co = u32_origin(w);
+        if (n <= U32_RECTS)
+          for (UINT i = 0; i < n; i++) {
+            OffsetRect(&rr[i], co.x - whole.left, co.y - whole.top);
+            u32_region_sub(&w->nc_update, rr[i]);
+          }
+        w->nc_pending = w->nc_update.n != 0;
+      }
+    }
   }
   if (!(w = u32_window(h)))
     return 1;

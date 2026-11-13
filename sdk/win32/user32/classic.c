@@ -913,8 +913,18 @@ HDC u32_band_dc(struct u32_window *w, RECT band, struct u32_window **root_out) {
       exclude[n++] = r;
     }
   }
+  struct u32_region include = {0};
+  if (w->frame_clip) {
+    for (UINT i = 0; i < w->frame_clip->n; i++) {
+      RECT r = w->frame_clip->r[i], hit;
+      OffsetRect(&r, -so.x, -so.y);
+      if (IntersectRect(&hit, &r, &clip))
+        u32_region_add(&include, hit);
+    }
+  } else
+    u32_region_add(&include, clip);
   HDC dc = u32_gdi->acquire(&root->surface, (POINT){whole.left, whole.top},
-                            &clip, 1, exclude, n);
+                            include.r, include.n, exclude, n);
   if (dc)
     root->dcs++;
   return dc;
@@ -1001,6 +1011,29 @@ void u32_paint_frame(HWND h) {
     sys_rect(dc, (RECT){r.right - right, r.bottom - bottom, r.right, r.bottom},
              COLOR_BTNFACE);
   u32_band_release(root, dc);
+}
+/* Wine handle_nc_paint: every default frame/band DC observes WM_NCPAINT's
+ * screen-coordinate region. The scope includes menu painting and is saved
+ * across nested callbacks; internal full-frame redraws keep their old path. */
+void u32_paint_frame_region(HWND h, HRGN region) {
+  struct u32_window *w = u32_window(h);
+  if (!w || !region)
+    return;
+  u32_gdi_ensure();
+  struct u32_region clip = {0};
+  const struct u32_region *previous = w->frame_clip;
+  if (region != (HRGN)(uintptr_t)1) {
+    if (!u32_gdi || !u32_gdi->region_rects)
+      return;
+    clip.n = u32_gdi->region_rects(region, clip.r, U32_RECTS);
+    if (clip.n > U32_RECTS)
+      return;
+    w->frame_clip = &clip;
+  } else
+    w->frame_clip = 0;
+  u32_paint_frame(h);
+  if (u32_window(h) == w)
+    w->frame_clip = previous;
 }
 UINT u32_hit_test(HWND h, POINT screen) {
   struct u32_window *w = u32_window(h);

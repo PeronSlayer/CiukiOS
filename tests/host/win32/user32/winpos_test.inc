@@ -395,8 +395,8 @@ static void winpos_states(HWND parent) {
   c = CreateWindowExA(0, "winpos", "zoomed", WS_CHILD | WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZE, 20, 30,
                       160, 120, parent, (HANDLE)6, 0, 0);
   CHECK(c && IsZoomed(c));
-  WP_EXPECT(c, at, WM_NCCALCSIZE, WM_SIZE, WM_MOVE, WM_GETMINMAXINFO, WM_WINDOWPOSCHANGING, WM_GETMINMAXINFO,
-            WM_NCCALCSIZE, WM_WINDOWPOSCHANGED, WM_MOVE, WM_SIZE);
+  WP_EXPECT(c, at, WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_SIZE, WM_MOVE, WM_GETMINMAXINFO, WM_WINDOWPOSCHANGING,
+            WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_WINDOWPOSCHANGED, WM_MOVE, WM_SIZE);
   CHECK(wp_find(c, WM_SIZE, at, 0)->wp == SIZE_RESTORED && wp_find(c, WM_SIZE, at, 1)->wp == SIZE_MAXIMIZED);
   CHECK(DestroyWindow(c));
   puts("TRACE fx-winpos states: maximize/restore/minimize/WM_QUERYOPEN/restore to maximized of a child, "
@@ -506,7 +506,10 @@ static void winpos_dispatch_w(HWND parent) {
                            5, 5, 60, 40, parent, (HMENU)30, 0, 0);
   CHECK(w && IsWindowUnicode(w));
   MSG m;
-  ValidateRect(w, 0); /* the creation paint: WM_PAINT is generated while an update exists */
+  /* GetUpdateRgn/dispatch erase is correctly delayed under an unpainted
+   * ancestor. Finish creation painting before testing Unicode dispatch. */
+  CHECK(UpdateWindow(parent));
+  CHECK(RedrawWindow(w, 0, 0, 0x808 /* RDW_VALIDATE | RDW_NOFRAME */));
   wpaint_paints = wpaint_erases = 0;
   InvalidateRect(w, 0, 1);
   CHECK(PeekMessageW(&m, w, WM_PAINT, WM_PAINT, PM_REMOVE) && m.message == WM_PAINT && !wpaint_erases);

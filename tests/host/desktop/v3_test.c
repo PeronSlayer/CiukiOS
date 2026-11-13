@@ -972,6 +972,47 @@ static void alt_tab_leaves_lease_holder(void)
     d.clients[a].v3_lease_wanted=0; cleanup();
     puts("PASS fx-acc27 Alt+Tab deactivates a full-screen lease holder before its revoke; the only task leaves for the desktop and returns with a regrant");
 }
+/* fx-userr7 7/21: opposite UI-thread identity is carried by the desktop,
+ * and exact captionless widths do not imply sizing capability. */
+static void userr7_protocol(void)
+{
+    setup(); int ra=peer(10,42), a=create(ra,20,1,1,0,0);
+    int rb=peer(11,43), b=create(rb,21,2,1,0,0);
+    struct ciuki_message m; struct desk_packet p;
+    msg(&m,DESK_V3_WIN32_HWND,8,1,1); desk_put32(m.data+16,101); desk_put32(m.data+20,111);
+    assert(!desk_v3_receive(&d,ra,&m));
+    msg(&m,DESK_V3_WIN32_HWND,8,2,1); m.sender_pid=43;
+    desk_put32(m.data+16,202); desk_put32(m.data+20,222);
+    assert(!desk_v3_receive(&d,rb,&m));
+    desk_focus(&d,a); flush(); unsigned before=fake_sent;
+    desk_focus(&d,b); flush(); unsigned old=0,next=0;
+    for(unsigned i=before;i<fake_sent;i++) {
+        assert(desk_parse(&fake_messages[i],0,NULL,&p));
+        if(p.opcode!=DESK_V3_ACTIVATE) continue;
+        if(p.window_id==1 && !p.focused) { assert(p.index==222); old++; }
+        if(p.window_id==2 && p.focused) { assert(p.index==111); next++; }
+    }
+    assert(old==1 && next==1);
+    desk_v3_message(&m,DESK_V3_ACTIVATE,12,0,1,1); desk_put32(m.data+24,9876);
+    assert(desk_parse(&m,0,NULL,&p) && p.index==9876 && !desk_parse(&m,1,NULL,&p));
+    desk_v3_message(&m,DESK_V3_ACTIVATE,8,0,1,1);
+    assert(desk_parse(&m,0,NULL,&p) && !p.index);
+    cleanup();
+    setup(); int root=peer(10,42);
+    for(unsigned width=1;width<=6;width++) {
+        unsigned style=DESK_V3_POPUP|DESK_V3_FRAME_EXACT|(width<<DESK_V3_FRAME_SHIFT);
+        if(width==3) style|=DESK_V3_SIZING;
+        int i=create(root,20+(int)width,width,1,style,0);
+        struct desk_client *c=&d.clients[i]; struct desk_box f=c->frame, content=desk_content(c);
+        assert(content.x==f.x+(int)width && content.y==f.y+(int)width && f.w==content.w+2*(int)width);
+        assert(!!desk_resize_hit(c,f.x,f.y+f.h/2)==(width==3));
+        if(width==3) {
+            desk_resize(&d,i,(struct desk_box){f.x,f.y,f.w+30,f.h+10});
+            content=desk_content(c); assert(content.w==230 && content.h==110);
+        }
+    }
+    cleanup(); puts("PASS fx-userr7 desktop opposite UI threads, exact popup frame widths and independent sizing");
+}
 static void links(void)
 {
     static struct desk_launch_record r={.label="Game",.target="C:\\Games\\A game.exe",.arguments="-data \"A B\"",.directory="C:\\Games",.icon="C:\\Games\\icon.ico",.show=3,.icon_index=-2}, out;
@@ -1356,6 +1397,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
+    userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

@@ -148,6 +148,7 @@ struct desk_client {
     int v3_appearance; /* negotiated resident appearance snapshots */
     uint32_t gl_present_request; /* result waits for completed compositor frame */
     unsigned play_dirty,play_drawn; /* selected observer only, no per-frame output */
+    uint32_t v3_win32_tid; /* copied WIN32_HWND identity; activation counterpart */
     uint32_t v3_win32_hwnd; /* f5-07B: copied identity for session z-order */
     unsigned v3_failed, v3_last[DESK_CLIENTS], v3_pointer;
     unsigned channel_invalid;   /* poll said POLLNVAL: the number is not ours to close */
@@ -1168,14 +1169,14 @@ int desk_display_frame_commit(struct desktop *, int redraw_result);
 void desk_display_relayout(struct desktop *, uint32_t width, uint32_t height);
 void desk_zoom(struct desktop *, int index);
 unsigned desk_resize_hit(const struct desk_client *, int32_t x, int32_t y);
-/* fx-sfix-r7 (review P2): a captionless WS_POPUP|WS_THICKFRAME window (its
- * 4-pixel sizing frame drawn by the desktop, DESK_V3_BORDER|DESK_V3_DLGFRAME)
- * is sized by dragging that frame, as DefWindowProc's WM_NCHITTEST answers
+/* A captionless WS_POPUP|WS_THICKFRAME window is sized by dragging its
+ * frame, as DefWindowProc's WM_NCHITTEST answers
  * HTLEFT..HTBOTTOMRIGHT there (Wine 10.0 dlls/win32u/defwnd.c
  * handle_nc_hit_test: the sizing border, corners SM_CXSIZE long). */
 #define DESK_POPUP_CORNER 18
 static inline int desk_popup_sizing(const struct desk_client *c)
-{ return c->version==DESK_V3_VERSION && !c->owned_sub && desk_popup_border(c->v3_style)==4; }
+{ return c->version==DESK_V3_VERSION && !c->owned_sub && ((c->v3_style&DESK_V3_FRAME_EXACT) ?
+    ((c->v3_style&3u)==DESK_V3_POPUP && (c->v3_style&DESK_V3_SIZING)) : desk_popup_border(c->v3_style)==4); }
 void desk_saver_config(struct desktop *);
 void desk_saver_tick(struct desktop *);
 int desk_saver_start(struct desktop *, unsigned kind);

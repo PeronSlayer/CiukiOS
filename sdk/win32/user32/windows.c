@@ -269,6 +269,7 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
   w32_fill(w, 0, sizeof(*w));
   w->surface.fd = -1;
   w->handle = (HWND)(uintptr_t)r.key;
+  HWND hwnd = w->handle;
   w->tid = u32_tid();
   w->pid = u32_pid();
   /* fx-t31-ddraw review: a WS_VISIBLE window is created hidden and shown
@@ -283,21 +284,6 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
   w->modal_prompt = !!(ex & U32_EX_MODAL_PROMPT);   /* review 4, finding 6: per-window, before the CREATE packet */
   ex &= ~U32_EX_MODAL_PROMPT;
   w->exstyle = ex;
-  /* fx-bc-w32q round 5: the styles Windows adds to the window (not to the
-   * CREATESTRUCT): a top-level window always clips its siblings, an
-   * overlapped one always has a caption, and an overlapped window with a
-   * dialog or sizing frame has WS_EX_WINDOWEDGE (Wine 10.0
-   * win32u/window.c create_window, "Correct the window styles"; Microsoft
-   * Learn, Window Styles: WS_OVERLAPPED "has a title bar and a border").
-   * Wine's comctl32 propsheet test reads WS_CLIPSIBLINGS back from the
-   * sheet. */
-  if ((style & (WS_CHILD | WS_POPUP)) != WS_CHILD) {
-    w->style |= WS_CLIPSIBLINGS;
-    if (!(style & WS_POPUP))
-      w->style |= WS_CAPTION;
-  }
-  if ((w->style & (WS_DLGFRAME | WS_THICKFRAME)) && !(w->style & (WS_CHILD | WS_POPUP)))
-    w->exstyle |= 0x00000100u; /* WS_EX_WINDOWEDGE */
   w->proc = c->c.lpfnWndProc;
   w->unicode = c->unicode;
   w->cls = c;
@@ -339,8 +325,6 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
     struct u32_window *top = u32_window(parent) ? u32_root(u32_window(parent)) : 0;
     w->owner = top ? top->handle : parent;
   }
-  if (title)
-    w32_copy(w->title, title, w32_strlen(title) + 1);
 #ifndef W32_HOST_MODEL
   /* Creation diagnostics identify invisible COM/helper classes as well.
    * Short printable tokens cannot inject another serial record. */
@@ -361,7 +345,6 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
   }
   if (!u32_sync_window(w))
     goto fail;
-  HWND hwnd = w->handle;
   CREATESTRUCTA cs = {param, instance, menu,        parent, height, width,
                       y,     x,        (LONG)style, title,  klass,  ex};
   /* fx-hlrun: WH_CBT HCBT_CREATEWND, once the window exists and before any
@@ -391,45 +374,36 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
     if (!u32_sync_window(w))
       goto fail_hooked;
   }
-  /* fx-bc-w32q round 5: the size held to the offered tracking sizes before
-   * the desktop window exists, so its surface has the created size; the
-   * window's own WM_GETMINMAXINFO answer follows (below). */
-  BOOL tracked = !(style & WS_CHILD) && ((style & WS_THICKFRAME) || !(style & WS_POPUP));
-  if (tracked) {
-    MINMAXINFO offer;
-    minmax_offer(w, &offer);
-    LONG cx = w->rect.right - w->rect.left, cy = w->rect.bottom - w->rect.top;
-    LONG fx = cx > offer.ptMaxTrackSize.x ? offer.ptMaxTrackSize.x : cx;
-    LONG fy = cy > offer.ptMaxTrackSize.y ? offer.ptMaxTrackSize.y : cy;
-    fx = fx < offer.ptMinTrackSize.x ? offer.ptMinTrackSize.x : fx;
-    fy = fy < offer.ptMinTrackSize.y ? offer.ptMinTrackSize.y : fy;
-    if ((fx != cx || fy != cy) && fx >= 0 && fy >= 0 && fx <= 2048 && fy <= 2048) {
-      w->rect.right = w->rect.left + fx;
-      w->rect.bottom = w->rect.top + fy;
-      if (!u32_sync_window(w))
-        goto fail_hooked;
-    }
+  /* fx-bc-w32q round 5: the styles Windows adds to the window (not to the
+   * CREATESTRUCT): a top-level window always clips its siblings, an
+   * overlapped one always has a caption, and an overlapped window with a
+   * dialog or sizing frame has WS_EX_WINDOWEDGE (Wine 10.0
+   * win32u/window.c create_window, "Correct the window styles"; Microsoft
+   * Learn, Window Styles: WS_OVERLAPPED "has a title bar and a border").
+   * Wine's comctl32 propsheet test reads WS_CLIPSIBLINGS back from the
+   * sheet. */
+  if ((w->style & (WS_CHILD | WS_POPUP)) != WS_CHILD) {
+    w->style |= WS_CLIPSIBLINGS;
+    if (!(w->style & WS_POPUP))
+      w->style |= WS_CAPTION;
   }
+  if ((w->style & (WS_DLGFRAME | WS_THICKFRAME)) && !(w->style & (WS_CHILD | WS_POPUP)))
+    w->exstyle |= 0x00000100u; /* WS_EX_WINDOWEDGE */
+  /* Wine create_window: clamp the requested size only after the application's
+   * answer, including normal sizable children. CBT sees the original styles. */
+  BOOL tracked = (style & WS_THICKFRAME) || !(style & (WS_CHILD | WS_POPUP));
+  if (!u32_sync_window(w))
+    goto fail_hooked;
   w->client = u32_client_in_parent(w); /* fx-winpos: the client area as created */
   if (!w->parent && !u32_create_wire(w))
     goto fail_hooked;
-  /* fx-bc-w32q round 5: WM_GETMINMAXINFO for a sizable or overlapped
-   * top-level window comes after the WH_CBT hook and before the window has
-   * its size, and the created size is held to the tracking sizes of the
-   * answer (Wine 10.0 win32u/window.c create_window: "send the
-   * WM_GETMINMAXINFO message and fix the size if needed", cx = max(min(cx,
-   * ptMaxTrackSize.x), ptMinTrackSize.x); Windows 9x USER CreateWindow
-   * does the same). The desktop window exists first (a refused CREATE
-   * delivers no message); a held size resizes its surface at once. A 100x100 captioned window is 112 pixels wide
-   * (SM_CXMINTRACK): Wine's comctl32 tab tests size their tab controls from
-   * that parent's client area. Top-level windows only: the Windows-recorded
-   * WmCreateMaximizedChildSeq of Wine's msg.c has no WM_GETMINMAXINFO
-   * before a sizable child's WM_NCCREATE. */
+  /* The desktop must accept CREATE before messages reach the procedure.
+   * A size outside the surface limit then uses pre-construction cleanup. */
   if (tracked) {
     MINMAXINFO limits;
     u32_minmax(w, &limits, 0);
     if (u32_window(hwnd) != w)
-      goto fail_live;
+      return 0;
     LONG cx = w->rect.right - w->rect.left, cy = w->rect.bottom - w->rect.top;
     LONG fx = cx > limits.ptMaxTrackSize.x ? limits.ptMaxTrackSize.x : cx;
     LONG fy = cy > limits.ptMaxTrackSize.y ? limits.ptMaxTrackSize.y : cy;
@@ -437,7 +411,7 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
     fy = fy < limits.ptMinTrackSize.y ? limits.ptMinTrackSize.y : fy;
     if (fx != cx || fy != cy) {
       if (fx < 0 || fy < 0 || fx > 2048 || fy > 2048)
-        goto fail_live;
+        goto fail_hooked;
       w->rect.right = w->rect.left + fx;
       w->rect.bottom = w->rect.top + fy;
       w->client = u32_client_in_parent(w);
@@ -455,8 +429,10 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
       }
       if ((w = u32_window(hwnd)))
         w->creating = creating;
-      if (!ok || !w)
-        goto fail_live;
+      if (!w)
+        return 0;
+      if (!ok)
+        goto fail_hooked;
     }
   }
   /* fx-bc-w32q: the creation messages in Windows order (Wine 10.0
@@ -465,28 +441,10 @@ HWND W32API CreateWindowExA(DWORD ex, const char *klass, const char *title,
    * window, then WM_NCCREATE,
    * WM_NCCALCSIZE (wParam FALSE, the window rectangle in its parent's
    * client coordinates) and WM_CREATE. */
-  /* fx-bc-w32q round 5: the window text comes from DefWindowProc's
-   * WM_NCCREATE (Wine 10.0 win32u/defwnd.c WM_NCCREATE sets the text from
-   * CREATESTRUCT.lpszName; Microsoft Learn, WM_NCCREATE remarks); a window
-   * procedure that answers WM_NCCREATE without it keeps no text (Wine's
-   * comctl32 datetime test: "Window text is not preserved"). The desktop
-   * and the window directory got the name already; they are told the empty
-   * text then. */
-  u32_window(hwnd)->nc_title_pending = u32_window(hwnd)->title[0] != 0;
+  /* Default NC creation stores the current CREATESTRUCT text. A procedure
+   * handling it itself may explicitly set text; USER must not erase it. */
   if (!u32_invoke(hwnd, WM_NCCREATE, 0, (LPARAM)&cs) || !IsWindow(hwnd))
     goto fail_live;
-  if (u32_window(hwnd)->nc_title_pending) {
-    struct u32_window *t = u32_window(hwnd);
-    t->nc_title_pending = 0;
-    t->title[0] = 0;
-    u32_sync_window(t);
-    if (t->wire) {
-      uint8_t b[4] = {0, 0, 0, 0};
-      u32_wire(t, DESK_SET_TITLE, b, 4, -1);
-    }
-    if (!IsWindow(hwnd))
-      goto fail_live;
-  }
   {
     RECT window = u32_window(hwnd)->rect, calc = window;
     u32_invoke(hwnd, WM_NCCALCSIZE, 0, (LPARAM)&calc);
@@ -565,6 +523,8 @@ fail_live:
     DestroyWindow(hwnd);
   return 0;
 fail_hooked:
+  if (u32_window(hwnd) != w)
+    return 0;
   /* fx-hlrun: a WH_CBT hook has seen the window (MFC subclassed it and
    * attached its CWnd): a failure from here on ends it with WM_NCDESTROY,
    * as Wine 10.0 win32u/window.c create_window does (failed:
@@ -576,10 +536,11 @@ fail_hooked:
       return 0;
   }
 fail:
-  u32_directory(W32R_WINDOW_FREE, w->handle, 0, 0, 0, "", 0, 0, &r, 0, 0);
-  u32_free(w->extra);
-  c->refs--;
-  w32_fill(w, 0, sizeof(*w));
+  /* A live handle may already own properties, timers or children from CBT
+   * or WM_GETMINMAXINFO. Use the teardown path to release all of them;
+   * ordinary WM_DESTROY/WM_NCDESTROY construction callbacks do not run. */
+  if (u32_window(hwnd) == w)
+    u32_destroy(w, U32_TEARDOWN);
   return 0;
 }
 BOOL W32API IsWindow(HWND h) {
@@ -652,7 +613,6 @@ BOOL W32API EnableWindow(HWND h, BOOL enabled) {
   }
   return disabled;
 }
-extern void u32_destroy_paint(struct u32_window *);
 BOOL W32API DestroyWindow(HWND h) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
@@ -1079,7 +1039,7 @@ void u32_minmax(struct u32_window *w, MINMAXINFO *out, MINMAXINFO *defaults) {
   if (mmi.ptMaxTrackSize.y < mmi.ptMinTrackSize.y)
     mmi.ptMaxTrackSize.y = mmi.ptMinTrackSize.y;
   *out = mmi;
-  if ((w = u32_window(h)) && w->creating) {
+  if ((w = u32_window(h))) {
     w->mmi_known = 1;
     w->mmi_last = mmi;
     w->mmi_last_default = offered;
@@ -1822,8 +1782,10 @@ LONG W32API SetWindowLongA(HWND h, int index, LONG value) {
      * win->winproc = proc"; user32 win.c test_SetWindowLong on Windows).
      * comctl32's animate test clears it this way and still drives the
      * control. */
-    if (!value)
+    if (!value) {
+      w->unicode = 0;
       break;
+    }
     BOOL wide;
     w->proc = u32_proc_decode((uintptr_t)(DWORD)value, 0, &wide);
     w->unicode = wide;
@@ -2430,11 +2392,33 @@ HANDLE W32API RemovePropA(HWND h, const char *name) {
   property_release(p);
   return value;
 }
+static BOOL store_window_text(HWND h, const char *text, BOOL notify) {
+  struct u32_window *w = u32_window(h);
+  if (!w || w32_strlen(text ? text : "") > 255)
+    return u32_fail(87);
+  char old[256];
+  w32_copy(old, w->title, 256);
+  w32_copy(w->title, text ? text : "", w32_strlen(text ? text : "") + 1);
+  if (!u32_sync_window(w)) {
+    w32_copy(w->title, old, 256);
+    return 0;
+  }
+  if (notify && w->parent && (w->style & WS_CAPTION) == WS_CAPTION && IsWindowVisible(h))
+    u32_paint_frame(h); /* fx-mdi: a child's caption shows its title */
+  if (notify) u32_winevent(0x800C /* EVENT_OBJECT_NAMECHANGE */, h, 0);
+  if (!(w = u32_window(h)))
+    return 1;
+  if (w->wire) {
+    uint8_t b[68];
+    UINT n = u32_utf8((char *)b + 4, 64, w->title);
+    desk_put32(b, n);
+    return u32_wire(w, DESK_SET_TITLE, b, n + 4, -1);
+  }
+  return 1;
+}
 LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
-  if (msg == WM_NCCREATE && w)
-    w->nc_title_pending = 0; /* fx-bc-w32q round 5: the text stays (CreateWindowEx) */
   /* fx-hlrun: WH_CBT HCBT_SYSCOMMAND; a nonzero result skips the command. */
   if (msg == WM_SYSCOMMAND && u32_hooks(5, 8 /* HCBT_SYSCOMMAND */, wp, lp))
     return 0;
@@ -2453,8 +2437,11 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return 0;
   case 0x11:  /* WM_QUERYENDSESSION */
   case 0x218: /* G11 WM_POWERBROADCAST: TRUE, a query is granted */
-  case WM_NCCREATE:
   case WM_QUERYOPEN: /* fx-winpos: a minimized window may be restored */
+    return 1;
+  case WM_NCCREATE:
+    if (!lp) return 0;
+    store_window_text(h, ((CREATESTRUCTA *)lp)->lpszName, 0);
     return 1;
   /* fx-winpos (Microsoft Learn, WM_WINDOWPOSCHANGING, WM_WINDOWPOSCHANGED,
    * WM_NCCALCSIZE; Wine 10.0 win32u/defwnd.c handle_window_pos_changing,
@@ -2533,7 +2520,7 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
      * window procedure that answers it itself owns its frame, as on
      * Windows (Wine 10.0 win32u/defwnd.c WM_NCPAINT: nc_paint). */
     if (w && IsWindowVisible(h) && !IsIconic(h))
-      u32_paint_frame(h);
+      u32_paint_frame_region(h, (HRGN)wp);
     return 0;
   case 0x0088: /* WM_SYNCPAINT: erase what is pending now (Wine 10.0 defwnd.c) */
     RedrawWindow(h, 0, 0, 0x200 /* RDW_ERASENOW */ | 4 /* RDW_ERASE */ | 0x80 /* RDW_ALLCHILDREN */);
@@ -2572,8 +2559,7 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
      * win32u/defwnd.c WM_SETREDRAW: set_window_style WS_VISIBLE, and
      * RDW_ALLCHILDREN | RDW_VALIDATE first when turned off; Wine's riched20
      * editor test "redraw is disabled by making the window invisible").
-     * WS_VISIBLE comes back only on a window this message made invisible,
-     * so a hidden top-level window is not shown behind the desktop's back.
+     * Enabling redraw also sets WS_VISIBLE on an originally hidden window.
      * USER still repaints the window when redraw comes back on. */
     if (w) {
       if (!wp && (w->style & WS_VISIBLE)) {
@@ -2583,10 +2569,15 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           w->redraw_hid = 1;
           u32_sync_window(w);
         }
-      } else if (wp && w->redraw_hid) {
+      } else if (wp) {
+        BOOL show = !w->redraw_hid && !(w->style & WS_VISIBLE);
         w->style |= WS_VISIBLE;
         w->redraw_hid = 0;
         u32_sync_window(w);
+        /* A previously hidden top-level window must also become visible
+         * to the compositor, without ShowWindow's activation/messages. */
+        if (show && (w = u32_window(h)) && !w->parent)
+          u32_place(w);
       }
       if (!(w = u32_window(h)))
         return 0;
@@ -2615,29 +2606,9 @@ LRESULT W32API DefWindowProcA(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return title_copy(h, (char *)lp, (int)wp);
   case WM_GETTEXTLENGTH:
     return title_length(h);
-  case WM_SETTEXT: {
-    if (!w || !lp || w32_strlen((char *)lp) > 255)
-      return u32_fail(87);
-    char old[256];
-    w32_copy(old, w->title, 256);
-    w32_copy(w->title, (char *)lp, w32_strlen((char *)lp) + 1);
-    if (!u32_sync_window(w)) {
-      w32_copy(w->title, old, 256);
-      return 0;
-    }
-    if (w->parent && (w->style & WS_CAPTION) == WS_CAPTION && IsWindowVisible(h))
-      u32_paint_frame(h); /* fx-mdi: a child's caption shows its title */
-    u32_winevent(0x800C /* EVENT_OBJECT_NAMECHANGE */, h, 0);
-    if (!(w = u32_window(h)))
-      return 1;
-    if (w->wire) {
-      uint8_t b[68];
-      UINT n = u32_utf8((char *)b + 4, 64, w->title);
-      desk_put32(b, n);
-      return u32_wire(w, DESK_SET_TITLE, b, n + 4, -1);
-    }
-    return 1;
-  }
+  case WM_SETTEXT:
+    if (!lp) return u32_fail(87);
+    return store_window_text(h, (const char *)lp, 1);
   case 0x0055: /* WM_NOTIFYFORMAT: Windows 95/98 and Wine 10.0 win32u/defwnd.c
                 * answer NFR_UNICODE (2) for a Unicode window, NFR_ANSI (1)
                 * otherwise; common controls convert WM_NOTIFY text by it. */

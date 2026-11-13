@@ -335,6 +335,11 @@ class DialogTests(unittest.TestCase):
         # tool pop-ups, text from WM_NCCREATE, WM_SETREDRAW visibility.
         self.execute('win98-windows')
 
+    def test_userr7_review_regressions(self):
+        for finding in (*range(3, 20), 21, 23, 24):
+            with self.subTest(finding=finding):
+                self.execute(f'userr7-{finding}')
+
     def test_windows_98_paint_model_z_order_and_captionless_popups(self):
         # fx-bc-w32q round 6: child z-order at creation and tab order,
         # WM_NCPAINT and its region, erase under an unpainted parent, the
