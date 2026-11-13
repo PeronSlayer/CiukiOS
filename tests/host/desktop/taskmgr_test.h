@@ -36,6 +36,13 @@ static void test_taskmgr_utf8(void)
         }
         taskmgr_title_message(&m,DESK_SET_TITLE,titles[(t+1)%4]); desk_receive(&d,i,&m);
         assert(d.clients[i].window && !strcmp(d.clients[i].title,titles[(t+1)%4]));
+        if (t==0) strcpy(d.clients[i].application_path,"/Programs/Suite/custom");
+        if (t==1) {
+            memset(d.clients[i].application_path,'a',DESK_ARG_MAX);
+            memcpy(d.clients[i].application_path,"/Programs/",10);
+            memset(d.clients[i].title,'W',DESK_TITLE_MAX);
+            d.clients[i].title[DESK_TITLE_MAX]=0;
+        }
         /* The legacy list remains ASCII, accepted by the production parser. */
         for (int k=0;k<DESK_CLIENTS;k++) desk_flush(&d,k);
         unsigned start=fake_sent; desk_task_windows(&d,i,19); desk_flush(&d,i);
@@ -43,6 +50,16 @@ static void test_taskmgr_utf8(void)
         for (unsigned k=start;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_WINDOW_INFO) {
             assert(desk_parse(&fake_messages[k],0,NULL,&p)); listed++;
             assert(p.window_id==d.clients[i].window_id && p.pid==42);
+            assert(!strcmp(p.argument,d.clients[i].application_path));
+            if (t==1) assert(fake_messages[k].length==CIUKI_MESSAGE_PAYLOAD_MAX && strlen(p.title)==60);
+            if (t==0) {
+                struct ciuki_message bad=fake_messages[k];
+                unsigned tail=32+(unsigned)strlen(p.title);
+                bad.length--; assert(!desk_parse(&bad,0,NULL,&p));
+                bad=fake_messages[k]; desk_put32(bad.data+tail,DESK_ARG_MAX+1); assert(!desk_parse(&bad,0,NULL,&p));
+                bad=fake_messages[k]; bad.data[tail+4]='x'; assert(!desk_parse(&bad,0,NULL,&p));
+                bad=fake_messages[k]; bad.data[tail+5]=0; assert(!desk_parse(&bad,0,NULL,&p));
+            }
         }
         assert(listed==1); cleanup();
     }

@@ -162,6 +162,7 @@ static uint64_t list_hash(const struct du_widget *w)
     for (unsigned i=0;i<w->count;i++) {
         const struct du_item *it=&w->items[i];
         h=hash_bytes(h,&it->selected,sizeof(it->selected));
+        h=hash_bytes(h,&it->icon16,sizeof(it->icon16));
         for (unsigned c=0;c<w->column_count;c++) if (it->text[c]) h=hash_bytes(h,it->text[c],strlen(it->text[c])+1);
     }
     return h;
@@ -199,7 +200,10 @@ void tv_update(struct tasks_view *v, const struct tm_model *m)
         it->text[0] = w->title;
         it->text[1] = (w->flags & DESK_WINDOW_UNRESPONSIVE) ? _("Not Responding") : _("Running");
         const struct tm_process *owner = tm_find(m, w->pid);   /* the window's /Programs program icon */
-        it->icon16 = owner ? du_icon_argb(du_icon_file(owner->name, 0, 1), 16) : NULL;
+        char path[DU_FILE_ICON_PATH];
+        snprintf(path,sizeof(path),"/Programs/%s",owner ? owner->name : "");
+        it->icon16 = w->path[0] || owner ? du_file_icon(w->path[0] ? w->path : path,0,16) : NULL;
+        if (!it->icon16 && owner) it->icon16 = du_icon_argb(du_icon_file(owner->name, 0, 1), 16);
         if (!it->icon16) it->icon16 = v->app_icon;
         it->selected = i == app_selected;
     }

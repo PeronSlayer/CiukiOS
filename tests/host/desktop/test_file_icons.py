@@ -104,6 +104,47 @@ class FileIconTests(unittest.TestCase):
         result=parse(self.run_tool('resolve','/self.fm2',0,32,env=env))
         self.assertEqual(result['fnv'],self.extract(root/'icons/changed.ico',0,32)['fnv'])
 
+    def test_native_program_sidecars(self):
+        root = OUT / 'native/root'
+        env = {'FILE_ICONS_ROOT': str(root)}
+        images = [fx.Image(s, s, checker(40, 120, 230), bpp=32) for s in (16, 22, 32, 48)]
+        other = fx.ico([fx.Image(32, 32, checker(200, 40, 70), bpp=32)])
+        for name in ('custom', 'missing', 'bad', 'huge', 'calc', 'Suite/custom', 'Suite/app.elf'):
+            self.write('native/root/Programs/' + name, b'\x7fELF native fixture')
+        for name in ('custom', 'calc', 'Suite/custom', 'Suite/app.elf'):
+            self.write('native/root/Programs/' + name + '.ico', fx.ico(images))
+        self.write('native/root/Programs/bad.ico', b'not an icon')
+        with self.write('native/root/Programs/huge.ico', b'').open('wb') as f:
+            f.truncate((4 << 20) + 1)   # sparse: size refusal without reading megabytes
+        self.write('native/root/Programs/readme.txt', b'document')
+        self.write('native/root/Programs/readme.txt.ico', other)
+        self.write('native/root/override.ico', other)
+        self.write('native/root/plain.lnk', fx.ciuki_link('Custom', '/Programs/Suite/custom'))
+        self.write('native/root/explicit.lnk', fx.ciuki_link('Custom', '/Programs/custom', '/override.ico'))
+        for path in ('/Programs/custom', '/Programs/Suite/custom', '/Programs/Suite/app.elf', '/plain.lnk'):
+            for image in images:
+                r = parse(self.run_tool('resolve', path, 0, image.w, env=env))
+                self.assertEqual((r['own'], r['loaded']), ('1', '1'), path)
+                self.assertEqual(r['fnv'], f'{fx.fnv(image.expected()):08x}')
+        r = parse(self.run_tool('resolve', '/explicit.lnk', 0, 32, env=env))
+        self.assertEqual(r['fnv'], self.extract(root / 'override.ico', 0, 32)['fnv'])
+        for name in ('missing', 'bad', 'huge', 'calc', 'readme.txt'):
+            r = parse(self.run_tool('resolve', '/Programs/' + name, 0, 32, env=env))
+            self.assertEqual(r['loaded'], '0', name)
+        self.assertEqual(parse(self.run_tool('resolve', '/Programs/calc', 0, 32, env=env))['fallback'], 'program:calc')
+        keys = ['/Programs/' + name for name in ('custom', 'missing', 'bad', 'huge', 'calc', 'Suite/custom')]
+        for mode in ('sync', 'worker'):
+            lines = self.run_tool('cache', mode, *keys, env=env).splitlines()
+            results = {parse(line)['key']: parse(line) for line in lines if ' key=' in line}
+            expected = f'{fx.fnv(images[2].expected()):08x}'
+            self.assertEqual(results['/Programs/custom']['fnv32'], expected)
+            self.assertEqual(results['/Programs/Suite/custom']['fnv32'], expected)
+            generic = results['/Programs/missing']['fnv32']
+            self.assertNotEqual(generic, '00000000')
+            self.assertEqual(results['/Programs/bad']['fnv32'], generic)
+            self.assertEqual(results['/Programs/huge']['fnv32'], generic)
+            self.assertNotEqual(results['/Programs/calc']['fnv32'], expected)
+
     # ---- images and directories ------------------------------------------------
     def test_generated_oracle_battery(self):
         folder = OUT / 'oracle'

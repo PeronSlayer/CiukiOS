@@ -173,6 +173,9 @@ static int window_order(const void *a, const void *b)
 }
 int tm_window_info(struct tm_model *m, uint32_t serial, uint32_t index, uint32_t count,
                    uint32_t id, uint32_t pid, uint32_t flags, const char *title)
+{ return tm_window_info_path(m,serial,index,count,id,pid,flags,title,NULL); }
+int tm_window_info_path(struct tm_model *m, uint32_t serial, uint32_t index, uint32_t count,
+                        uint32_t id, uint32_t pid, uint32_t flags, const char *title, const char *path)
 {
     if (!serial || serial != m->window_serial || count > TM_WINDOWS || (count && index >= count)) return -1;
     if (m->pending_received && count != m->pending_count) return -1;
@@ -183,6 +186,7 @@ int tm_window_info(struct tm_model *m, uint32_t serial, uint32_t index, uint32_t
     struct tm_window *w = &m->pending[index];
     w->id = id; w->pid = pid; w->flags = flags;
     snprintf(w->title, sizeof(w->title), "%s", title ? title : "");
+    snprintf(w->path, sizeof(w->path), "%s", path ? path : "");
     if (!m->pending_seen[index]) { m->pending_seen[index]=1; m->pending_received++; }
     if (m->pending_received != count) return 0;
     memcpy(m->windows, m->pending, count * sizeof(m->windows[0]));

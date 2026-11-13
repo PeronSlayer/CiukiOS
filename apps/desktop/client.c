@@ -2048,6 +2048,7 @@ static void owned_receive(struct desktop *d, int i, const struct ciuki_message *
     c->owned_alt_x=(int32_t)p.ui_x; c->owned_alt_y=(int32_t)p.ui_y;
     c->launch_origin=a->launch_origin;
     memcpy(c->application,a->application,sizeof(c->application));
+    memcpy(c->application_path,a->application_path,sizeof(c->application_path));
     memcpy(c->image,a->image,sizeof(c->image));
 }
 /* fx-bc-ax8: the user ended moving an owned tool window: its owner learns
@@ -2666,7 +2667,7 @@ static int window_slot(const struct desktop *d, uint32_t id)
     for (int i=0; i<DESK_CLIENTS; i++) if (id && d->clients[i].window && d->clients[i].window_id==id) return i;
     return -1;
 }
-struct desk_task_row { uint32_t id,pid,flags; char title[DESK_TITLE_MAX+1]; };
+struct desk_task_row { uint32_t id,pid,flags; char title[DESK_TITLE_MAX+1], path[DESK_ARG_MAX+1]; };
 struct desk_task_snapshot {
     uint32_t serial;
     unsigned count,next;
@@ -2679,10 +2680,14 @@ static void task_windows_refill(struct desktop *d,int index)
         struct desk_task_snapshot *s=c->task_snapshot;
         const struct desk_task_row *r=&s->rows[s->next];
         unsigned n=(unsigned)strlen(r->title);
-        struct ciuki_message m; desk_message(&m,DESK_WINDOW_INFO,32+n);
+        unsigned path_n=(unsigned)strlen(r->path);
+        if (path_n && n+36+path_n>CIUKI_MESSAGE_PAYLOAD_MAX) n=CIUKI_MESSAGE_PAYLOAD_MAX-36-path_n;
+        struct ciuki_message m; desk_message(&m,DESK_WINDOW_INFO,32+n+(path_n ? 4+path_n : 0));
         desk_put32(m.data+4,s->serial); desk_put32(m.data+8,s->next); desk_put32(m.data+12,s->count);
         desk_put32(m.data+16,r->id); desk_put32(m.data+20,r->pid);
         desk_put32(m.data+24,r->flags); desk_put32(m.data+28,n); memcpy(m.data+32,r->title,n);
+        /* Optional native launch path; old WINDOW_INFO records have no tail. */
+        if (path_n) { desk_put32(m.data+32+n,path_n); memcpy(m.data+36+n,r->path,path_n); }
         desk_queue(d,index,&m);
         if (++s->next >= s->count) { free(s); c->task_snapshot=NULL; }
     }
@@ -2720,6 +2725,7 @@ void desk_task_windows(struct desktop *d, int index, uint32_t serial)
             (d->focus==i ? DESK_WINDOW_FOCUSED : 0) | (c->internal ? DESK_WINDOW_INTERNAL : 0) |
             (c->closing ? DESK_WINDOW_CLOSING : 0);
         row->id=c->window_id; row->pid=c->internal ? d->self_pid : c->pid;
+        if (!c->internal) snprintf(row->path,sizeof(row->path),"%s",c->application_path);
     }
     task_windows_refill(d,index);
 }
@@ -4525,6 +4531,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                     c->channel=anchor->channel; c->surface=adopt_surface(d,c,m->fds[0]); c->pixels=pixels; c->info=info;
                     c->hello=1; c->version=DESK_V3_VERSION; c->window=1; c->pid=anchor->pid;
                     c->launch_origin=anchor->launch_origin;
+                    memcpy(c->application_path,anchor->application_path,sizeof(c->application_path));
                     c->v3_peer=(unsigned)peer+1; c->v3_id=id; c->v3_generation=generation; c->v3_scale=p.scale;
                     c->web_slot=web_slot;
                     c->v3_style=p.style; c->next_ping_ns=d->now_ns+1000000000ull;

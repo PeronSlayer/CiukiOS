@@ -251,6 +251,18 @@ static int cache_cmd(int argc, char **argv)
             if (!p16 && du_file_icon_fallback(key, probe, sizeof(probe)) < 0) { printf("pending-after-publication key=%s\n", key); return 1; }
         }
         const uint32_t *p32 = du_file_icon_flags(key, 0, 32, flags);
+        /* Repaints retain successful and failed resolutions, including native
+         * sidecars: no new extraction/queue work for either requested size. */
+        struct du_file_icon_stats before,after;
+        du_file_icons_snapshot(&before);
+        for (unsigned repeat=0;repeat<100;repeat++) {
+            const uint32_t *again16=du_file_icon_flags(key,0,16,flags);
+            const uint32_t *again32=du_file_icon_flags(key,0,32,flags);
+            /* trylock may return NULL briefly while the worker goes idle. */
+            if (!worker) assert(again16==p16 && again32==p32);
+        }
+        du_file_icons_snapshot(&after);
+        assert(before.extracted==after.extracted && before.queued==after.queued);
         /* 48 px was not asked first: extracted in line, or queued for the worker. */
         const uint32_t *p48 = du_file_icon_flags(key, 0, 48, flags);
         char fallback[64] = "";

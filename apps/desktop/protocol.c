@@ -1041,7 +1041,7 @@ int desk_parse(const struct ciuki_message *m, int client,
         p->pid = desk_get32(m->data + 20);
         p->flags = desk_get32(m->data + 24);
         unsigned t = desk_get32(m->data + 28);
-        if (p->count > DESK_CLIENT_SLOTS || t > DESK_TITLE_MAX || m->length != 32 + t ||
+        if (p->count > DESK_CLIENT_SLOTS || t > DESK_TITLE_MAX || m->length < 32 + t ||
             (p->flags & ~DESK_WINDOW_FLAGS)) return 0;
         if (!p->count ? p->index || p->window_id || p->pid || p->flags || t :
             p->index >= p->count || !p->window_id) return 0;
@@ -1050,6 +1050,16 @@ int desk_parse(const struct ciuki_message *m, int client,
             p->title[i] = (char)m->data[32+i];
         }
         n = 32 + t;
+        /* fx-progicon: optional length-prefixed native executable path,
+         * carried in the already existing argument field. */
+        if (m->length > n) {
+            if (!p->count || m->length < n+4) return 0;
+            unsigned a=desk_get32(m->data+n);
+            if (!a || a>DESK_ARG_MAX || m->length!=n+4+a || m->data[n+4]!='/' ||
+                !desk_utf8_valid(m->data+n+4,a)) return 0;
+            memcpy(p->argument,m->data+n+4,a);
+            n+=4+a;
+        }
         break;
     }
     case DESK_END_TASK:

@@ -47,6 +47,42 @@ no second program icon catalogue is introduced.
 
 ## Decisions
 
+### Native sidecar icons (fx-progicon)
+
+Microsoft's [ExtractIconExA](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-extracticonexa)
+extracts small and large icons from executables or ICO files; index zero
+selects the first icon. [WM_GETICON](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-geticon)
+identifies the small caption icon and large Alt+Tab icon, with an explicit
+window icon taking precedence over the class default. The Windows 98
+Resource Kit, `wrkc31_3.htm` (local read-only `build/rskt`), describes
+`DefaultIcon` as the path and file containing the associated icon;
+`wrkc26_4.htm` records the shell's icon cache. These sources describe Windows
+behavior; the sidecar naming convention below is the native CiukiOS equivalent
+required by fx-progicon, not a Windows ELF convention.
+
+Decision: an ELF program under `/Programs`, including subfolders, uses
+`<full-program-path>.ico` (append `.ico`, retaining any executable suffix).
+Known built-in programs directly in `/Programs` retain their shared
+`program:<name>` Tango mapping. Unknown programs use their sidecar through
+the existing file-icon resolver, parser and asynchronous cache, with the
+generic executable icon on a missing, malformed or oversized sidecar.
+Sidecars must be regular files no larger than the parser's 4 MiB read budget.
+Nonstandard shell DPI sizes reuse the existing 1 MiB scaled-icon cache,
+keyed additionally by the file-icon generation so deferred publications and
+Refresh replace scaled pixels too.
+No new decoder, per-paint stat/read, or private application asset is needed.
+Shortcuts retain explicit IconLocation precedence and otherwise resolve the
+target through the same rule, including nested native programs.
+
+The shell retains the native executable's full launch path for window icons
+and sends it as an optional length-prefixed tail after WINDOW_INFO's title
+(the existing packet `argument` field). Old messages without a tail remain
+valid. The total message remains within 256 bytes; only a title is shortened
+when needed to fit a maximum-length path. Task Manager uses this path rather
+than the kernel's truncated basename. Its icon worker runs independently of
+the process refresh rate, including when refresh is paused. Cache invalidation
+on a shell refresh reloads sidecars; replacement is not polled on every frame.
+
 ### Shortcut gap completion (fx-lnkicons, 2026-10-29)
 
 Research: the Windows 98 Resource Kit, local read-only

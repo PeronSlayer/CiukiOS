@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "program_icon_fixture.h"
 static struct du_event events[64]; static unsigned event_count; static char dialog_text[DU_TEXT_MAX];
 static void record(struct du_ui *u, const struct du_event *e, void *arg)
 {
@@ -146,6 +147,27 @@ int main(int argc, char **argv)
     assert(du_get(&ui, A_STATUS)->box.y == 518 && du_get(&ui, A_STATUS)->box.w == 600);
     du_render(&ui); assert(large[600 * 540] == 0x5a5a5a5au);
     du_resize(&ui, pixels, TV_WIDTH, TV_HEIGHT); free(large);
+    /* Full paths survive the window-list model, independently of the
+     * kernel's short image name (including names shared by subfolders). */
+    char root[1024]; snprintf(root,sizeof(root),"%s/program-icons",getenv("TMPDIR"));
+    assert(!mkdir(root,0700)); program_icon_fixture(root);
+    du_file_icons_stop(); assert(!du_file_icons_root(root));
+    tm_init(&m); tm_windows_begin(&m,81);
+    const char *paths[]={"/Programs/custom","/Programs/missing","/Programs/bad","/Programs/huge","/Programs/Suite/custom"};
+    for (unsigned i=0;i<5;i++)
+        assert(tm_window_info_path(&m,81,i,5,i+1,100+i,0,paths[i],paths[i])==(i==4 ? 1 : 0));
+    tv_update(&v,&m);
+    for (unsigned i=0;i<5;i++) {
+        assert(!strcmp(m.windows[i].title,m.windows[i].path));
+        const uint32_t *px=v.app_items[i].icon16; assert(px);
+        if (!strcmp(m.windows[i].path,paths[0]) || !strcmp(m.windows[i].path,paths[4])) assert(px[0]==PROGRAM_ICON_COLOR);
+        else assert(px==du_icon_argb("application-x-executable",16));
+    }
+    uint64_t previous_hash=v.app_hash;
+    for (unsigned i=0;i<5;i++) if (!strcmp(m.windows[i].path,paths[0])) strcpy(m.windows[i].path,paths[1]);
+    tv_update(&v,&m); assert(v.app_hash!=previous_hash); /* unchanged titles; only the icon changed */
+    du_file_icons_stop(); assert(!du_file_icons_root(NULL));
+    puts("PASS Task Manager native icons: full-path snapshot/model, nested program, missing/malformed/oversized defaults");
     free(pixels);
     puts("PASS tasks view: tabs, Details columns/sort, selection identity, button mnemonics, menus, New Task dialog, deterministic renders");
     return 0;

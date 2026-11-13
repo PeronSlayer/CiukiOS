@@ -36,6 +36,7 @@ static int fixture_history_set(uint32_t,const char *,const char *,const char *);
 #include <time.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include "program_icon_fixture.h"
 #include "../../../apps/control/internet_storage.h"
 static const char *findnet_options_path="/nonexistent/fx-findnet-internet.cfg";
 #undef INTERNET_OPTIONS_PATH
@@ -475,6 +476,7 @@ static void spawn_hold(void)
     pthread_mutex_unlock(&spawn_hold_lock);
 }
 static int real_spawn_mode;
+static const char *icon_spawn_path;
 ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[],
                           const struct ciuki_spawn_fd *maps,uint32_t count,uint32_t flags,const char *cwd);
 ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
@@ -484,7 +486,9 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
     assert(!strcmp(env[0],"LANG=en_US") && !strcmp(env[1],"TZ=UTC0") && !strncmp(env[5],"CIUKI_DISPLAY=",14) && !strcmp(env[6],"CIUKI_KEYMAP=us") && !strcmp(env[7],"USER=") && !strcmp(env[8],"CIUKI_SETTINGS=/system/settings/desktop.cfg") && !strcmp(env[9],"CIUKI_PROFILE=") && !strcmp(env[10],"LC_MESSAGES=en_US") && !env[11]);
     assert(!strcmp(env[2],"HOME=/Documents") && !strcmp(env[3],"TMPDIR=/tmp") && !strcmp(env[4],"PATH=/Programs"));
     assert(count>=1 && mapping[0].source==last_child && mapping[0].target==3 && !flags);
-    if (!strcmp(path,"/Programs/files")) {
+    if (icon_spawn_path) {
+        assert(!strcmp(path,icon_spawn_path) && !strcmp(argv[0],strrchr(path,'/')+1) && !argv[1] && count==1);
+    } else if (!strcmp(path,"/Programs/files")) {
         assert(!strcmp(argv[0],"files") && !strcmp(argv[1],"--channel-fd=3") && count==1);
         unsigned at=2;
         if(expect_files_test) { assert(argv[at] && !strcmp(argv[at],"--test=files"));at++; }
@@ -2390,10 +2394,101 @@ static void test_metadata_interaction_identity(void)
     puts("PASS deferred metadata: menus, selections, edits and drags retain their displayed inventory");
 }
 int ciuki_intl_set_language(const char *);   /* fx-l10n: the expected LC_MESSAGES does not follow the host's locale */
+extern const uint32_t *desk_shell_window_icon(struct desktop *,int,int);
+static void test_program_sidecar_icons(void)
+{
+    char root[1024]; snprintf(root,sizeof(root),"%s/program-icons",getenv("TMPDIR"));
+    assert(!mkdir(root,0700)); program_icon_fixture(root);
+    du_file_icons_stop(); assert(!du_file_icons_root(root));
+    static struct desktop d;
+    fake_reset(); desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
+    uint8_t elf[52]={0x7f,'E','L','F',1,1,1}; elf[16]=2; elf[18]=3; elf[20]=1; elf[40]=52;
+    const char *names[]={"custom","missing","bad","huge"};
+    for (unsigned i=0;i<4;i++) desk_program_add(&d,names[i],elf,sizeof(elf));
+    desk_menu_open(&d,SH_MENU_DEVELOPER,0,0);
+    int row=item_at(&d.sh.menus[0],"custom"); assert(row>=0);
+    const char *location=d.sh.menus[0].items[row].icon;
+    assert(!strcmp(location,"/Programs/custom"));
+    const uint32_t *menu=desk_shell_icon(location,16); assert(menu && menu[0]==PROGRAM_ICON_COLOR);
+    desk_menu_close(&d);
+    for (unsigned k=0;k<4;k++) {
+        struct desk_program program; snprintf(program.name,sizeof(program.name),"%s",names[k]);
+        snprintf(program.path,sizeof(program.path),"/Programs/%s",names[k]);
+        icon_spawn_path=program.path;
+        int pid=launch_program(&d,&program); assert(pid>0);
+        icon_spawn_path=NULL;
+        int i=-1; for (int j=0;j<DESK_CLIENTS;j++) if (d.clients[j].pid==(unsigned)pid) { i=j; break; }
+        assert(i>=0 && !strcmp(d.clients[i].application_path,program.path));
+        window(&d,i,(uint32_t)pid,400,desk_games[0].title);
+        const uint32_t *small=desk_shell_window_icon(&d,i,16), *large=desk_shell_window_icon(&d,i,32);
+        assert(small && large);
+        if (!k) assert(small==menu && small[0]==PROGRAM_ICON_COLOR && large[0]==PROGRAM_ICON_COLOR);
+        else assert(small==desk_shell_icon("application-x-executable",16));
+        if (!k) {
+            assert(desk_shell_window_icon(&d,i,20)[0]==PROGRAM_ICON_COLOR);
+            assert(desk_shell_window_icon(&d,i,64)[0]==PROGRAM_ICON_COLOR);
+        }
+        d.clients[i].v3_icon_mask=3;
+        assert(desk_shell_window_icon(&d,i,16)==d.clients[i].v3_icon16);
+        assert(desk_shell_window_icon(&d,i,32)==d.clients[i].v3_icon32);
+        desk_drop_client(&d,i);
+    }
+    struct desk_program nested={.name="custom",.path="/Programs/Suite/custom"};
+    icon_spawn_path=nested.path;
+    int pid=launch_program(&d,&nested); assert(pid>0);
+    icon_spawn_path=NULL;
+    int i=-1; for (int j=0;j<DESK_CLIENTS;j++) if (d.clients[j].pid==(unsigned)pid) { i=j; break; }
+    assert(i>=0); window(&d,i,(uint32_t)pid,400,"Native nested");
+    assert(desk_shell_window_icon(&d,i,16)[0]==PROGRAM_ICON_COLOR);
+    struct du_file_icon_stats before,after; du_file_icons_snapshot(&before);
+    for (unsigned k=0;k<100;k++) assert(desk_shell_window_icon(&d,i,16)[0]==PROGRAM_ICON_COLOR);
+    du_file_icons_snapshot(&after); assert(before.extracted==after.extracted);
+    drop_all(&d); fake_reset();
+    /* V3 native peers create separate window slots, which inherit the same
+     * launch path without relying on a title or on a window-supplied icon. */
+    icon_spawn_path=nested.path; pid=launch_program(&d,&nested); icon_spawn_path=NULL; assert(pid>0);
+    int peer=-1; for (int j=0;j<DESK_CLIENTS;j++) if (d.clients[j].pid==(unsigned)pid) { peer=j; break; }
+    assert(peer>=0); d.clients[peer].hello=1; d.clients[peer].version=DESK_V3_VERSION;
+    struct ciuki_message create; desk_message(&create,DESK_CREATE_WINDOW,56); create.data[0]=DESK_V3_VERSION;
+    create.sender_pid=(uint32_t)pid;
+    desk_put32(create.data+4,1); desk_put32(create.data+8,1); desk_put32(create.data+12,1);
+    desk_put32(create.data+28,20); desk_put32(create.data+32,20);
+    desk_put32(create.data+36,120); desk_put32(create.data+40,80); desk_put32(create.data+44,1);
+    desk_put32(create.data+48,4); memcpy(create.data+52,"Test",4);
+    fake_surface(400,120,80,0); create.fd_count=1; create.fds[0]=400;
+    assert(!desk_v3_receive(&d,peer,&create));
+    int child=-1;
+    for (int j=0;j<DESK_CLIENTS;j++) if (d.clients[j].window && d.clients[j].v3_peer==(unsigned)peer+1) child=j;
+    assert(child>=0 && !strcmp(d.clients[child].application_path,nested.path));
+    assert(desk_shell_window_icon(&d,child,16)[0]==PROGRAM_ICON_COLOR);
+    drop_all(&d); fake_reset(); du_file_icons_stop();
+    assert(!du_file_icons_start(NULL,NULL));
+    for (unsigned k=0;k<4;k++) {
+        char key[96]; snprintf(key,sizeof(key),"/Programs/%s",names[k]);
+        (void)du_file_icon(key,0,16);
+        char fallback[64];
+        for (unsigned tries=0;du_file_icon_fallback(key,fallback,sizeof(fallback))<0 && tries<1000;tries++) {
+            struct timespec delay={0,1000000}; nanosleep(&delay,NULL);
+        }
+        assert(du_file_icon_fallback(key,fallback,sizeof(fallback))>=0);
+        const uint32_t *small=desk_shell_icon(key,16), *large=desk_shell_icon(key,32);
+        assert(small && large);
+        if (!k) assert(small[0]==PROGRAM_ICON_COLOR && large[0]==PROGRAM_ICON_COLOR);
+        else assert(small==desk_shell_icon("application-x-executable",16));
+        du_file_icons_snapshot(&before);
+        for (unsigned repeat=0;repeat<100;repeat++) {
+            (void)desk_shell_icon(key,16); (void)desk_shell_icon(key,32);
+        }
+        du_file_icons_snapshot(&after); assert(before.queued==after.queued && before.extracted==after.extracted);
+    }
+    du_file_icons_stop(); assert(!du_file_icons_root(NULL));
+    puts("PASS native sidecars: menu, launch path, caption/taskbar/Alt+Tab shared icons, window override, subfolder and cache");
+}
 int main(int argc,char **argv)
 {
     ciuki_intl_set_language("en");
     if (argc==2 && !strcmp(argv[1],"--power-capacity")) { test_power_capacity(); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--program-icons")) { test_program_sidecar_icons(); return 0; }
 #ifdef DESK_MAILBOX_TEST
     if (argc==3 && !strcmp(argv[1],"--mailbox-latency")) { test_mailbox_latency(argv[2]); return 0; }
 #endif

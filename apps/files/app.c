@@ -321,7 +321,7 @@ static void checkpoint(struct files_app *a, int stage)
 static const uint32_t *icon_of(struct files_app *a, const struct fm_entry *e, unsigned size)
 {
     int dir = e->meta.type == FM_DIR;
-    if (dir ? (e->meta.attributes & (CIUKI_ATTR_READONLY | CIUKI_ATTR_SYSTEM)) != 0 : du_file_icon_candidate(e->name, 0)) {
+    if (dir ? (e->meta.attributes & (CIUKI_ATTR_READONLY | CIUKI_ATTR_SYSTEM)) != 0 : e->meta.exec || du_file_icon_candidate(e->name, 0)) {
         char path[FM_PATH];
         size_t index = (size_t)(e - a->model.entries);
         if (index < a->model.count && !fm_entry_path(&a->model, (unsigned)index, path)) {

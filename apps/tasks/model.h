@@ -20,7 +20,7 @@ struct tm_process {
     char name[CIUKI_PROC_NAME_MAX];
     char cells[TM_COLUMNS][32];        /* formatted column text */
 };
-struct tm_window { uint32_t id, pid, flags; char title[64]; };
+struct tm_window { uint32_t id, pid, flags; char title[64], path[DESK_ARG_MAX+1]; };
 struct tm_baseline { uint64_t total, idle; unsigned count; struct { uint32_t pid; uint64_t start, cpu; } p[CIUKI_PROCESS_MAX]; };
 struct tm_model {
     struct ciuki_proc_system system;
@@ -47,6 +47,8 @@ void tm_windows_begin(struct tm_model *, uint32_t serial);
 /* 1 when the list for the current serial is complete, 0 pending, -1 ignored. */
 int tm_window_info(struct tm_model *, uint32_t serial, uint32_t index, uint32_t count,
                    uint32_t id, uint32_t pid, uint32_t flags, const char *title);
+int tm_window_info_path(struct tm_model *, uint32_t serial, uint32_t index, uint32_t count,
+                        uint32_t id, uint32_t pid, uint32_t flags, const char *title, const char *path);
 enum tm_route tm_route(const struct tm_model *, uint32_t pid, uint32_t desktop_pid);
 void tm_format_k(char *out, size_t size, uint64_t kib);
 void tm_format_uptime(char *out, size_t size, uint64_t ticks, uint32_t hz);
