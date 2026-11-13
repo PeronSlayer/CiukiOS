@@ -216,7 +216,6 @@ int w16ui_resource_export(struct w16ui *c,const struct w16ui_export *e,const uin
         HWND window=((function)address)((HINSTANCE)instance,(const DLGTEMPLATE *)converted,(HWND)parent,(DLGPROC)procedure,parameter);
         uint16_t guest;
         if(!w16ui_handle16(c,W16UI_WINDOW,(uintptr_t)window,&guest)){c->resource_scope=lease.previous;return 0;}
-        if(window)c->handles[guest].win16=1;
         *result=guest;
     }
     c->resource_scope=lease.previous;

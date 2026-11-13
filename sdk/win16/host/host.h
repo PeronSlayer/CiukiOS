@@ -9,8 +9,6 @@
 #define W16_FLAT_THUNKS 8u
 #define W16_MAPLS_MAX 64u
 #define W16_CALL16_BYTES 128u
-#define W16_NATIVE_LIBRARIES 64u
-#define W16_NATIVE_PROCS 256u
 struct w16_host;
 struct w16_host_ops {
     uint32_t (*tid)(void *);
@@ -58,9 +56,6 @@ struct w16_host_state {
     uint8_t ready, running, waiting, exiting;
     uint8_t escaped;
     uint16_t library_uses[W16_MODULES_MAX];
-    /* Live 16->32 calls on this task's own native thread. Provider reentry
-     * temporarily reacquires the token; unrelated workers cannot enter. */
-    uint32_t native_depth;
     /* slack: bytes below sp the nested call may leave on return (a 32->16
      * flat-thunk callee pops only the arguments it declares, Wine QT_Thunk). */
     struct {uint16_t ss, slack; uint32_t sp;} boundary[W16_CALLBACK_DEPTH];
@@ -109,9 +104,6 @@ struct w16_host {
     /* fx-bc-w16c round 2: flat-thunk connections (ThunkConnect16 SL01 data
      * of a 16-bit DLL, the paired 32-bit DLL and its target table). */
     struct {uint32_t sl16,targets,module32;char dll16[W16_MODULE_NAME],dll32[128];uint8_t used,loading;} flat[W16_FLAT_THUNKS];
-    struct {uint32_t td32,module32;uint16_t slot;uint8_t used;} ls[W16_FLAT_THUNKS];
-    struct {uint32_t module,uses,pending;} native_libraries[W16_NATIVE_LIBRARIES];
-    struct {uint32_t module,address;} native_procs[W16_NATIVE_PROCS];
     /* fx-bc-w16c round 3: MapLS aliases (Wine selector.c: one 64 KiB data
      * selector per base, reference counted, kept for reuse until the host
      * ends). */
@@ -148,8 +140,6 @@ void w16_host_yield(struct w16_host *, uint16_t);
 int w16_host_poll(struct w16_host *);
 void w16_host_before_wait(struct w16_host *, uint32_t *);
 void w16_host_after_wait(struct w16_host *, uint32_t);
-int w16_host_native_enter(struct w16_host *);
-void w16_host_native_leave(struct w16_host *,int);
 int w16_host_callback(void *, struct w16_task *, const struct w16_callback_frame *, uint32_t *);
 /* Used by USE32 extenders: full-width code/stack, independent CS.D and SS.B. */
 uint32_t w16_host_call32(struct w16_host *, unsigned, struct w16_address32,

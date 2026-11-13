@@ -1,9 +1,8 @@
 /* 16-bit clipboard, SHELL drag-drop and GDI metafile adapters.
  *
  * Clipboard: Wine 10.0 dlls/user.exe16/user.c (SetClipboardData16,
- * GetClipboardData16), with the Microsoft standard-format correction:
- * CF_BITMAP, CF_DSPBITMAP and CF_PALETTE use the GDI handle map;
- * CF_GDIOBJFIRST..LAST are global blocks, CF_PRIVATEFIRST..LAST pass the value;
+ * GetClipboardData16): CF_BITMAP, CF_PALETTE and CF_GDIOBJFIRST..LAST
+ * through the GDI handle map; CF_PRIVATEFIRST..LAST pass the handle value;
  * CF_METAFILEPICT converts METAFILEPICT16 (8 bytes) and its metafile bits;
  * every other format copies the global block. After SetClipboardData the
  * clipboard owns the block (Microsoft SetClipboardData remarks): the 16-bit
@@ -77,13 +76,6 @@ static void clip_forget(struct w16ui *c,unsigned i) {
     }
     w16ui_guest_free(c,g);
 }
-static int clip_sync(struct w16ui *c,int changed_here) {
-    uintptr_t f=native(c,"user32.dll","GetClipboardSequenceNumber");if(!f)return 0;
-    uint32_t sequence=((uint32_t(W32API *)(void))f)();
-    if(!changed_here && c->clipboard_sequence_valid && c->clipboard_sequence!=sequence)
-        for(unsigned i=0;i<sizeof(c->clipboard)/sizeof(c->clipboard[0]);i++)clip_forget(c,i);
-    c->clipboard_sequence=sequence;c->clipboard_sequence_valid=1;return 1;
-}
 static int clip_slot(struct w16ui *c,unsigned format,uint16_t guest,uintptr_t data) {
     unsigned n=sizeof(c->clipboard)/sizeof(c->clipboard[0]),free_slot=n;
     for(unsigned i=0;i<n;i++) {
@@ -95,32 +87,13 @@ static int clip_slot(struct w16ui *c,unsigned format,uint16_t guest,uintptr_t da
     c->clipboard[free_slot].live=1;c->clipboard[free_slot].format=(uint16_t)format;
     c->clipboard[free_slot].guest=guest;c->clipboard[free_slot].native=data;return 1;
 }
-static int clip_available(struct w16ui *c,unsigned format) {
-    for(unsigned i=0;i<sizeof(c->clipboard)/sizeof(c->clipboard[0]);i++)
-        if(!c->clipboard[i].live || c->clipboard[i].format==format)return 1;
-    return w16ui_fail(c,8,"win16-clipboard-ledger");
-}
-static int clip_system_owned(struct w16ui *c,unsigned format,uint16_t guest) {
-    uint32_t a[2]={guest,0},out;
-    if(!c->ops.kernel || !c->ops.kernel(c->opaque,403,a,&out) || !out)return w16ui_fail(c,6,"win16-clipboard-owner");
-    if(format==3 || format==0x83) {
-        uint32_t far,bytes;uint16_t inner=0;
-        if(!c->ops.global_lock(c->opaque,guest,&far,&bytes))return 0;
-        int ok=bytes>=8 && w16ui_read(c,far+6,&inner,2);c->ops.global_unlock(c->opaque,guest);
-        if(!ok)return 0;a[0]=inner;
-        if(!c->ops.kernel(c->opaque,403,a,&out) || !out)return w16ui_fail(c,6,"win16-clipboard-owner");
-    }
-    return 1;
-}
-static int gdi_format(unsigned f){return f==2 || f==9 || f==0x82;}
+static int gdi_format(unsigned f){return f==2 || f==9 || (f>=0x300 && f<=0x3ff);}
 static int private_format(unsigned f){return f>=0x200 && f<=0x2ff;}
 static int pict_format(unsigned f){return f==3 || f==0x83;}
 static int set_clipboard(struct w16ui *c,unsigned format,uint16_t data,uintptr_t *out) {
     CALL("user32.dll",SetClipboardData,HANDLE,(unsigned,HANDLE));
-    if(!clip_sync(c,0))return 0;
     uintptr_t value=0;int owned=0;*out=0;
     if(format==14 || format==0x8e)return w16ui_fail(c,50,"win16-clipboard-enhmetafile");
-    if(data && !private_format(format) && !gdi_format(format) && !clip_available(c,format))return 0;
     if(!data || private_format(format))value=data;
     else if(gdi_format(format)){if(!w16ui_handle32(c,W16UI_GDI,data,&value))return 0;}
     else if(pict_format(format)) {
@@ -146,13 +119,11 @@ static int set_clipboard(struct w16ui *c,unsigned format,uint16_t data,uintptr_t
         if(owned)w16ui_native_free(c,value);
         return 1;
     }
-    if(!clip_sync(c,1))return 0;
-    if(owned && (!clip_system_owned(c,format,data) || !clip_slot(c,format,data,stored)))return 0;
+    if(owned && !clip_slot(c,format,data,stored))return 0;
     *out=data;return 1;
 }
 static int get_clipboard(struct w16ui *c,unsigned format,uintptr_t *out) {
     CALL("user32.dll",GetClipboardData,HANDLE,(unsigned));
-    if(!clip_sync(c,0))return 0;
     uintptr_t value=(uintptr_t)GetClipboardData(format);*out=0;
     if(!value)return 1;
     if(format==14 || format==0x8e)return w16ui_fail(c,50,"win16-clipboard-enhmetafile");
@@ -164,7 +135,6 @@ static int get_clipboard(struct w16ui *c,unsigned format,uintptr_t *out) {
             if(c->ops.global_lock(c->opaque,c->clipboard[i].guest,&far,&bytes)){c->ops.global_unlock(c->opaque,c->clipboard[i].guest);*out=c->clipboard[i].guest;return 1;}
             c->clipboard[i].live=0;   /* freed with its task: copy again */
         }
-    if(!clip_available(c,format))return 0;
     uint16_t guest=0;
     if(pict_format(format)) {
         const uint8_t *p=((lock_fn)native(c,"kernel32.dll","GlobalLock"))((HANDLE)value);
@@ -176,7 +146,7 @@ static int get_clipboard(struct w16ui *c,unsigned format,uintptr_t *out) {
         pict[6]=(uint8_t)bits;pict[7]=(uint8_t)(bits>>8);
         if(!w16ui_guest_alloc(c,0x2002,pict,8,&guest)){w16ui_guest_free(c,bits);return 0;}
     } else if(!w16ui_block_to16(c,value,0x2002,&guest))return 0;
-    if(!clip_system_owned(c,format,guest) || !clip_slot(c,format,guest,value)){w16ui_guest_free(c,guest);return 0;}
+    if(!clip_slot(c,format,guest,value)){w16ui_guest_free(c,guest);return 0;}
     *out=guest;return 1;
 }
 static int drop_file(struct w16ui *c,const uint32_t *a,uintptr_t *out) {
@@ -195,8 +165,8 @@ static int drop_file(struct w16ui *c,const uint32_t *a,uintptr_t *out) {
     if(want==0xffff)*out=count;
     else if(want<count) {
         if(!a[2])*out=length;
-        else if((uint16_t)a[3]>0) {
-            uint32_t n=length<(uint32_t)(uint16_t)a[3]-1?length:(uint32_t)(uint16_t)a[3]-1;
+        else if((int16_t)a[3]>0) {
+            uint32_t n=length<(uint32_t)(int16_t)a[3]-1?length:(uint32_t)(int16_t)a[3]-1;
             const char zero=0;
             ok=w16ui_write(c,a[2],list+found,n) && w16ui_write(c,a[2]+n,&zero,1);*out=n;
         }
@@ -232,24 +202,21 @@ static int enum_metafile(struct w16ui *c,const uint32_t *a,uintptr_t *out) {
     int ok=bytes>=18 && w16ui_read(c,far,header,18);c->ops.global_unlock(c->opaque,(uint16_t)a[1]);
     if(!ok)return 1;
     uint32_t words=header[6]|header[7]<<8|(uint32_t)header[8]<<16|(uint32_t)header[9]<<24,objects=header[10]|header[11]<<8;
-    uint32_t header_words=header[2]|header[3]<<8;
-    if(header_words!=9 || words<header_words || words>bytes/2)return w16ui_fail(c,13,"win16-metafile-bits");
+    if(words>bytes/2)return w16ui_fail(c,13,"win16-metafile-bits");
     CALL("gdi32.dll",GetCurrentObject,uint32_t,(uint32_t,unsigned));
     CALL("gdi32.dll",SelectObject,uint32_t,(uint32_t,uint32_t));
     CALL("gdi32.dll",DeleteObject,int,(uint32_t));
     uint32_t pen=GetCurrentObject((uint32_t)dc,1),brush=GetCurrentObject((uint32_t)dc,2),font=GetCurrentObject((uint32_t)dc,6);
     uint8_t zero[512]={0};uint16_t table;
     if(objects>256 || !w16ui_guest_alloc(c,0x42,zero,objects?objects*2:2,&table))return w16ui_fail(c,8,"win16-metafile-handle-table");
-    uint32_t table_far=0,table_bytes;ok=c->ops.global_lock(c->opaque,table,&table_far,&table_bytes);
-    uint32_t offset=header_words*2u,result=1;
+    uint32_t table_far,table_bytes;ok=c->ops.global_lock(c->opaque,table,&table_far,&table_bytes);
+    uint32_t offset=(header[2]|header[3]<<8)*2u,result=1;
     while(ok && offset<words*2) {
         uint32_t record=((far>>16)+((offset>>16)<<3))<<16|(offset&65535),size=0;
         uint16_t args[8]={(uint16_t)a[0],(uint16_t)(table_far>>16),(uint16_t)table_far,(uint16_t)(record>>16),(uint16_t)record,
             (uint16_t)objects,(uint16_t)(a[3]>>16),(uint16_t)a[3]};
         uint32_t returned=0;
-        if(words*2-offset<6 || !w16ui_read(c,record,&size,4) || size<3 || size>(words*2-offset)/2) {
-            ok=w16ui_fail(c,13,"win16-metafile-record");break;
-        }
+        if(!w16ui_read(c,record,&size,4) || size<3){ok=w16ui_fail(c,13,"win16-metafile-record");break;}
         if(!c->ops.invoke_words(c->opaque,a[2],0,args,8,1,&returned)){ok=0;break;}
         if(!(uint16_t)returned){result=0;break;}
         offset+=size*2;
@@ -273,7 +240,6 @@ int w16ui_transfer_export(struct w16ui *c,const struct w16ui_export *e,const uin
             CALL("user32.dll",EmptyClipboard,int,(void));
             *out=(uint16_t)(EmptyClipboard()!=0);
             if(*out)for(unsigned i=0;i<sizeof(c->clipboard)/sizeof(c->clipboard[0]);i++)clip_forget(c,i);
-            if(*out && !clip_sync(c,1))return 0;
             return 1;
         }
         case 141:return set_clipboard(c,(uint16_t)a[0],(uint16_t)a[1],out);

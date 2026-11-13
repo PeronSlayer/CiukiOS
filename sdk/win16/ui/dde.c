@@ -23,7 +23,7 @@
  *    its own command block);
  *  - DATA without fAckReq and with fRelease: the receiver owns the copy at
  *    once, the original is freed when the message is consumed (16-bit
- *    receiver) or posted (native receiver, including this process);
+ *    receiver) or posted (native receiver in another process);
  *  - a failed post frees the copy made for it (the poster keeps its block);
  *  - a 16-bit GlobalFree of an original frees its copy; a TERMINATE
  *    consumed by a 16-bit window frees the guest copies its partner left;
@@ -87,122 +87,12 @@ int w16ui_block_to16(struct w16ui *c,uintptr_t native,unsigned flags,uint16_t *g
     const void *data=((lock_fn)l)((HANDLE)native);if(!data)return w16ui_fail(c,6,"win16-transfer-native-handle");
     int ok=w16ui_guest_alloc(c,flags,data,bytes,guest);((unlock_fn)u)((HANDLE)native);return ok;
 }
-/* Microsoft Windows 3 Developer's Workshop, ch. 6 "GDI Objects": Value
- * carries a shared GDI handle. CF_METAFILEPICT carries its picture handle
- * and the owner must also delete the nested metafile (standard formats).
- * The picture and metafile conversions match Wine gdi.exe16/metafile.c
- * and user.exe16/user.c; every new resource follows this message's ledger. */
-static uint32_t get32(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
-static void put32(uint8_t *p,uint32_t value){for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(value>>(8*i));}
-static void graphic_free(struct w16ui *c,struct w16ui_transfer *t,int native) {
-    if(native) {
-        if(t->native_mf) {
-            uintptr_t f=function(c,"gdi32.dll","DeleteMetaFile");
-            if(f)((int(W32API *)(uint32_t))f)(t->native_mf);
-        }
-        if(t->native_pict)w16ui_native_free(c,t->native_pict);
-        t->native_mf=0;t->native_pict=0;
-    } else {
-        uint16_t pict=t->guest_pict,bits=t->guest_mf;t->guest_pict=t->guest_mf=0;
-        w16ui_guest_free(c,bits);w16ui_guest_free(c,pict);
-    }
-}
-static int picture32(struct w16ui *c,uint16_t guest,struct w16ui_transfer *t) {
-    uint32_t far,bytes;uint8_t pict[8],header[18];
-    if(!c->ops.global_lock(c->opaque,guest,&far,&bytes))return w16ui_fail(c,6,"win16-dde-picture");
-    int ok=bytes>=8 && w16ui_read(c,far,pict,8);c->ops.global_unlock(c->opaque,guest);if(!ok)return 0;
-    t->guest_pict=guest;t->guest_mf=(uint16_t)(pict[6]|pict[7]<<8);
-    if(!c->ops.global_lock(c->opaque,t->guest_mf,&far,&bytes))return w16ui_fail(c,6,"win16-dde-metafile");
-    ok=bytes>=18 && w16ui_read(c,far,header,18);
-    uint32_t words=ok?get32(header+6):0;
-    uint8_t *bits=words>=9 && words<=bytes/2 && words<=W16UI_TRANSFER_LIMIT/2?c->ops.allocate(c->opaque,words*2):0;
-    ok=bits && w16ui_read_huge(c,far,bits,words*2);c->ops.global_unlock(c->opaque,t->guest_mf);
-    uintptr_t set=function(c,"gdi32.dll","SetMetaFileBitsEx");
-    if(ok && set)t->native_mf=((uint32_t(W32API *)(uint32_t,const uint8_t *))set)(words*2,bits);
-    if(bits)c->ops.release(c->opaque,bits);
-    if(!t->native_mf)return w16ui_fail(c,13,"win16-dde-metafile");
-    uintptr_t a=function(c,"kernel32.dll","GlobalAlloc"),l=function(c,"kernel32.dll","GlobalLock"),u=function(c,"kernel32.dll","GlobalUnlock");
-    if(a && l && u)t->native_pict=(uintptr_t)((alloc_fn)a)(0x2042,16);
-    uint8_t *out=t->native_pict?((lock_fn)l)((HANDLE)t->native_pict):0;
-    if(!out)return w16ui_fail(c,8,"win16-dde-picture");
-    for(unsigned i=0;i<3;i++)put32(out+i*4,(uint32_t)(int32_t)(int16_t)(pict[i*2]|pict[i*2+1]<<8));
-    put32(out+12,t->native_mf);((unlock_fn)u)((HANDLE)t->native_pict);return 1;
-}
-static int picture16(struct w16ui *c,uintptr_t native,struct w16ui_transfer *t) {
-    uintptr_t l=function(c,"kernel32.dll","GlobalLock"),u=function(c,"kernel32.dll","GlobalUnlock"),g=function(c,"gdi32.dll","GetMetaFileBitsEx");
-    if(!l || !u || !g || w16ui_native_size(c,native)<16)return w16ui_fail(c,13,"win16-dde-picture");
-    const uint8_t *in=((lock_fn)l)((HANDLE)native);if(!in)return w16ui_fail(c,6,"win16-dde-picture");
-    uint8_t pict[8];for(unsigned i=0;i<3;i++){pict[i*2]=in[i*4];pict[i*2+1]=in[i*4+1];}
-    t->native_pict=native;t->native_mf=get32(in+12);((unlock_fn)u)((HANDLE)native);
-    typedef uint32_t(W32API *bits_fn)(uint32_t,uint32_t,void *);
-    uint32_t size=((bits_fn)g)(t->native_mf,0,0);
-    uint8_t *bits=size && size<=W16UI_TRANSFER_LIMIT?c->ops.allocate(c->opaque,size):0;
-    int ok=bits && ((bits_fn)g)(t->native_mf,size,bits)==size && w16ui_guest_alloc(c,0x2002,bits,size,&t->guest_mf);
-    if(bits)c->ops.release(c->opaque,bits);if(!ok)return w16ui_fail(c,8,"win16-dde-metafile");
-    pict[6]=(uint8_t)t->guest_mf;pict[7]=(uint8_t)(t->guest_mf>>8);
-    return w16ui_guest_alloc(c,0x2002,pict,8,&t->guest_pict);
-}
-/* Rewrite only the handle in DATA/POKE Value, preserving the flags, format
- * and any trailing bytes. Native HANDLE width follows the host model. */
-static int graphics32(struct w16ui *c,unsigned message,uintptr_t *block,struct w16ui_transfer *t) {
-    if(message!=0x3e5 && message!=0x3e7)return 1;
-    uintptr_t l=function(c,"kernel32.dll","GlobalLock"),u=function(c,"kernel32.dll","GlobalUnlock"),a=function(c,"kernel32.dll","GlobalAlloc");
-    uint32_t size=w16ui_native_size(c,*block);if(!l || !u || !a || size<4)return w16ui_fail(c,13,"win16-dde-data");
-    const uint8_t *in=((lock_fn)l)((HANDLE)*block);if(!in)return w16ui_fail(c,6,"win16-dde-data");
-    unsigned format=in[2]|in[3]<<8;int pict=format==3 || format==0x83,gdi=format==2 || format==9 || format==0x82,ok=1;
-    if(format==14 || format==0x8e){((unlock_fn)u)((HANDLE)*block);return w16ui_fail(c,50,"win16-dde-enhmetafile");}
-    if(!pict && !gdi){((unlock_fn)u)((HANDLE)*block);return 1;}
-    uintptr_t handle=0;uint16_t guest=size>=6?(uint16_t)(in[4]|in[5]<<8):0;
-    if(size<6 || size>W16UI_TRANSFER_LIMIT-(sizeof(uintptr_t)-2))ok=0;
-    else if(guest) {
-        if(pict){ok=picture32(c,guest,t);handle=t->native_pict;}
-        else ok=w16ui_handle32(c,W16UI_GDI,guest,&handle);
-    }
-    HANDLE copy=ok?((alloc_fn)a)(0x2042,size-2+sizeof(handle)):0;uint8_t *out=copy?((lock_fn)l)(copy):0;
-    if(out){for(unsigned i=0;i<4;i++)out[i]=in[i];for(unsigned i=0;i<sizeof(handle);i++)out[4+i]=(uint8_t)(handle>>(8*i));
-        for(uint32_t i=6;i<size;i++)out[sizeof(handle)+i-2]=in[i];((unlock_fn)u)(copy);}
-    ((unlock_fn)u)((HANDLE)*block);
-    if(!out){if(copy)w16ui_native_free(c,(uintptr_t)copy);return w16ui_fail(c,13,"win16-dde-graphics");}
-    w16ui_native_free(c,*block);*block=(uintptr_t)copy;return 1;
-}
-static int graphics16(struct w16ui *c,unsigned message,uintptr_t native,uint16_t *guest,struct w16ui_transfer *t) {
-    if(message!=0x3e5 && message!=0x3e7)return w16ui_block_to16(c,native,0x2002,guest);
-    uintptr_t l=function(c,"kernel32.dll","GlobalLock"),u=function(c,"kernel32.dll","GlobalUnlock");
-    uint32_t size=w16ui_native_size(c,native);if(!l || !u || size<4 || size>W16UI_TRANSFER_LIMIT)return w16ui_fail(c,13,"win16-dde-data");
-    const uint8_t *in=((lock_fn)l)((HANDLE)native);if(!in)return w16ui_fail(c,6,"win16-dde-data");
-    unsigned format=in[2]|in[3]<<8;int pict=format==3 || format==0x83,gdi=format==2 || format==9 || format==0x82;
-    if(format==14 || format==0x8e){((unlock_fn)u)((HANDLE)native);return w16ui_fail(c,50,"win16-dde-enhmetafile");}
-    int ok;uint16_t handle=0;
-    if(!pict && !gdi)ok=w16ui_guest_alloc(c,0x2002,in,size,guest);
-    else {
-        uintptr_t value=0;ok=size>=4+sizeof(value);
-        if(ok)for(unsigned i=0;i<sizeof(value);i++)value|=(uintptr_t)in[4+i]<<(8*i);
-        if(ok && value) {
-            if(pict){ok=picture16(c,value,t);handle=t->guest_pict;}
-            else ok=w16ui_handle16(c,W16UI_GDI,value,&handle);
-        }
-        uint32_t bytes=ok?size-sizeof(value)+2:0;uint8_t *out=ok?c->ops.allocate(c->opaque,bytes):0;
-        if(out) {
-            for(unsigned i=0;i<4;i++)out[i]=in[i];out[4]=(uint8_t)handle;out[5]=(uint8_t)(handle>>8);
-            for(uint32_t i=4+sizeof(value);i<size;i++)out[i-sizeof(value)+2]=in[i];
-            ok=w16ui_guest_alloc(c,0x2002,out,bytes,guest);c->ops.release(c->opaque,out);
-        } else ok=0;
-    }
-    ((unlock_fn)u)((HANDLE)native);return ok || w16ui_fail(c,13,"win16-dde-graphics");
-}
-static int native_receiver(struct w16ui *c,uintptr_t hwnd) {
-    /* Win16-created windows include native predefined controls. Their
-     * messages must keep identity until the Win16 dequeue/callback. */
-    for(unsigned i=0;i<W16UI_HANDLES;i++)if(c->handles[i].used==1 && c->handles[i].win16 && c->handles[i].kind==W16UI_WINDOW && c->handles[i].native==hwnd)return 0;
+static int remote(struct w16ui *c,uintptr_t hwnd) {
     uintptr_t t=c->ops.resolve?c->ops.resolve(c->opaque,"user32.dll","GetWindowThreadProcessId"):0;
     uintptr_t p=c->ops.resolve?c->ops.resolve(c->opaque,"kernel32.dll","GetCurrentProcessId"):0;
-    if(!hwnd)return 1;
-    uint32_t pid=0;if(t)((uint32_t(W32API *)(HWND,uint32_t *))t)((HWND)hwnd,&pid);
-    if(p && pid && pid!=((uint32_t(W32API *)(void))p)())return 1;
-    uintptr_t get=c->ops.resolve?c->ops.resolve(c->opaque,"user32.dll","GetWindowLongA"):0;
-    uintptr_t proc=get?(uintptr_t)(uint32_t)((int32_t(W32API *)(HWND,int))get)((HWND)hwnd,-4):0;
-    for(unsigned i=0;proc && i<W16UI_CALLBACKS;i++)if(c->callbacks[i].used==1 && c->callbacks[i].native==proc)return 0;
-    return 1;
+    if(!t || !p || !hwnd)return 0;
+    uint32_t pid=0;((uint32_t(W32API *)(HWND,uint32_t *))t)((HWND)hwnd,&pid);
+    return pid && pid!=((uint32_t(W32API *)(void))p)();
 }
 static unsigned guest_flags(struct w16ui *c,uint16_t guest) {
     uint32_t far,bytes;uint16_t word=0;
@@ -224,58 +114,32 @@ static int slot_new(struct w16ui *c) {
 static void retire(struct w16ui *c,int i,int which) {
     struct w16ui_transfer *t=&c->transfers[i];if(!t->live)return;
     int free_native=(t->origin==ORIGIN_GUEST)==(which==FREE_COPY);
-    uintptr_t native=t->native;uint16_t guest=t->guest;t->live=0;
-    /* An original can back several independent copies. Remove all cleanup
-     * obligations for that original before freeing its recyclable handle. */
-    if(which==FREE_ORIGINAL)for(int n=0;n<W16UI_TRANSFERS;n++)if(c->transfers[n].live && c->transfers[n].origin==t->origin) {
-        if(free_native && c->transfers[n].native==native){c->transfers[n].native=0;c->transfers[n].native_pict=0;c->transfers[n].native_mf=0;}
-        if(!free_native && c->transfers[n].guest==guest){c->transfers[n].guest=0;c->transfers[n].guest_pict=c->transfers[n].guest_mf=0;}
-        if(free_native) {
-            if(t->native_pict && c->transfers[n].native_pict==t->native_pict)c->transfers[n].native_pict=0;
-            if(t->native_mf && c->transfers[n].native_mf==t->native_mf)c->transfers[n].native_mf=0;
-        } else {
-            if(t->guest_pict && c->transfers[n].guest_pict==t->guest_pict)c->transfers[n].guest_pict=0;
-            if(t->guest_mf && c->transfers[n].guest_mf==t->guest_mf)c->transfers[n].guest_mf=0;
-        }
-    }
-    graphic_free(c,t,free_native);
-    if(free_native){if(native)w16ui_native_free(c,native);}else if(guest)w16ui_guest_free(c,guest);
+    t->live=0;
+    if(free_native)w16ui_native_free(c,t->native);else w16ui_guest_free(c,t->guest);
 }
 static int by_guest(struct w16ui *c,uint16_t g){for(int i=0;i<W16UI_TRANSFERS;i++)if(c->transfers[i].live && c->transfers[i].guest==g)return i;return -1;}
 static int by_native(struct w16ui *c,uintptr_t n){for(int i=0;i<W16UI_TRANSFERS;i++)if(c->transfers[i].live && c->transfers[i].native==n)return i;return -1;}
-static int record(struct w16ui *c,unsigned origin,unsigned message,uint16_t guest,uintptr_t native,uintptr_t sender,uintptr_t receiver,uint16_t item,unsigned flags,struct w16ui_transfer *resources) {
+static int record(struct w16ui *c,unsigned origin,unsigned message,uint16_t guest,uintptr_t native,uintptr_t sender,uintptr_t receiver,uint16_t item,unsigned flags) {
     int i=slot_new(c);
-    if(i<0){graphic_free(c,resources,origin==ORIGIN_GUEST);if(origin==ORIGIN_GUEST)w16ui_native_free(c,native);else w16ui_guest_free(c,guest);return w16ui_fail(c,8,"win16-transfer-ledger");}
-    c->transfers[i]=*resources;
-    struct w16ui_transfer *t=&c->transfers[i];t->native=native;t->sender=sender;t->receiver=receiver;t->guest=guest;t->item=item;
-    t->message=(uint16_t)message;t->live=1;t->origin=(uint8_t)origin;t->flags=(uint8_t)flags;t->remote=(uint8_t)native_receiver(c,receiver);
+    if(i<0){if(origin==ORIGIN_GUEST)w16ui_native_free(c,native);else w16ui_guest_free(c,guest);return w16ui_fail(c,8,"win16-transfer-ledger");}
+    c->transfers[i]=(struct w16ui_transfer){native,sender,receiver,guest,item,(uint16_t)message,1,(uint8_t)origin,(uint8_t)flags,(uint8_t)remote(c,receiver)};
     return i+1;
 }
-/* Only a message crossing back to its original world keeps identity.
- * Independent sends of one source block require independent copies. */
+/* 16 -> native: the native block for guest, reused while its entry lives. */
 static int to32(struct w16ui *c,unsigned message,uint16_t guest,uintptr_t sender,uintptr_t receiver,uint16_t item,uintptr_t *native) {
-    for(int i=0;i<W16UI_TRANSFERS;i++) {
-        struct w16ui_transfer *t=&c->transfers[i];
-        if(t->live && t->origin==ORIGIN_NATIVE && t->guest==guest && t->native && t->message==message && t->sender==sender && t->receiver==receiver && t->item==item){*native=t->native;return 1;}
-    }
+    int i=by_guest(c,guest);if(i>=0){*native=c->transfers[i].native;return 1;}
     uintptr_t n;if(message==0x233){if(!w16ui_drop_to32(c,guest,&n))return 0;}
     else if(!w16ui_block_to32(c,guest,0x2042,&n))return 0;
-    struct w16ui_transfer resources={0};
-    if(!graphics32(c,message,&n,&resources)){graphic_free(c,&resources,1);w16ui_native_free(c,n);return 0;}
     unsigned flags=message==0x3e5 || message==0x3e7?guest_flags(c,guest):message==0x3e2?FLAG_ACKREQ:0;
-    int index=record(c,ORIGIN_GUEST,message,guest,n,sender,receiver,item,flags,&resources);if(!index)return 0;
+    int index=record(c,ORIGIN_GUEST,message,guest,n,sender,receiver,item,flags);if(!index)return 0;
     c->dde_fresh=index;*native=n;return 1;
 }
 static int to16(struct w16ui *c,unsigned message,uintptr_t native,uintptr_t sender,uintptr_t receiver,uint16_t item,uint16_t *guest) {
-    for(int i=0;i<W16UI_TRANSFERS;i++) {
-        struct w16ui_transfer *t=&c->transfers[i];
-        if(t->live && t->origin==ORIGIN_GUEST && t->native==native && t->guest && t->message==message && t->sender==sender && t->receiver==receiver && t->item==item){*guest=t->guest;return 1;}
-    }
-    struct w16ui_transfer resources={0};uint16_t g;
-    if(message==0x233){if(!w16ui_drop_to16(c,native,&g))return 0;}
-    else if(!graphics16(c,message,native,&g,&resources)){graphic_free(c,&resources,0);return 0;}
+    int i=by_native(c,native);if(i>=0){*guest=c->transfers[i].guest;return 1;}
+    uint16_t g;if(message==0x233){if(!w16ui_drop_to16(c,native,&g))return 0;}
+    else if(!w16ui_block_to16(c,native,0x2002,&g))return 0;
     unsigned flags=message==0x3e5 || message==0x3e7?native_flags(c,native):message==0x3e2?FLAG_ACKREQ:0;
-    if(!record(c,ORIGIN_NATIVE,message,g,native,sender,receiver,item,flags,&resources))return 0;
+    if(!record(c,ORIGIN_NATIVE,message,g,native,sender,receiver,item,flags))return 0;
     *guest=g;return 1;
 }
 static int atom(struct w16ui *c,uintptr_t value) {
@@ -320,7 +184,7 @@ int w16ui_dde32(struct w16ui *c,const struct w16ui_message *m,struct w16ui_call 
     }
     if(msg==0x3e2 || msg==0x3e5 || msg==0x3e7) {
         uintptr_t n=0;if(lo && !to32(c,msg,lo,sender,(uintptr_t)out->hwnd,hi,&n))return 0;
-        out->lparam=((pack_fn)pack)(msg,n,hi);if(!out->lparam){w16ui_dde_posted(c,out,0);return w16ui_fail(c,8,"win16-dde-pack");}
+        out->lparam=((pack_fn)pack)(msg,n,hi);if(!out->lparam)return w16ui_fail(c,8,"win16-dde-pack");
         return 1;
     }
     if(msg!=0x3e4)return w16ui_fail(c,50,"win16-dde-message");
@@ -338,16 +202,16 @@ int w16ui_dde32(struct w16ui *c,const struct w16ui_message *m,struct w16ui_call 
         /* Wine: a value that is a handle and not an atom is a command block. */
         if(!to32(c,0x3e8,hi,sender,(uintptr_t)out->hwnd,0,&value))return 0;
     }
-    out->lparam=((pack_fn)pack)(0x3e4,lo,value);if(!out->lparam){w16ui_dde_posted(c,out,0);return w16ui_fail(c,8,"win16-dde-pack");}
+    out->lparam=((pack_fn)pack)(0x3e4,lo,value);if(!out->lparam)return w16ui_fail(c,8,"win16-dde-pack");
     return 1;
 }
 /* After PostMessage of a converted DDE message: success applies the ACK
  * rule and the no-ACK DATA rule; failure frees what the post created. */
 void w16ui_dde_posted(struct w16ui *c,const struct w16ui_call *a,int ok) {
-    if(a->message!=0x233 && (a->message<0x3e0 || a->message>0x3e8))return;
+    if(a->message<0x3e0 || a->message>0x3e8)return;
     int fresh=c->dde_fresh,ack=c->dde_ack;c->dde_fresh=c->dde_ack=0;
     if(!ok) {
-        if(a->message!=0x233 && a->message!=0x3e8 && a->message!=0x3e0 && a->message!=0x3e1 && a->message!=0x3e3 && a->message!=0x3e6) {
+        if(a->message!=0x3e8 && a->message!=0x3e0 && a->message!=0x3e1 && a->message!=0x3e3 && a->message!=0x3e6) {
             uintptr_t f=function(c,"user32.dll","FreeDDElParam");
             if(f)((int(W32API *)(unsigned,intptr_t))f)(a->message,a->lparam);
         }
@@ -362,7 +226,6 @@ void w16ui_dde_posted(struct w16ui *c,const struct w16ui_call *a,int ok) {
         struct w16ui_transfer *t=&c->transfers[fresh-1];
         if(t->live && t->remote && !(t->flags&FLAG_ACKREQ) && (t->flags&FLAG_RELEASE))retire(c,fresh-1,FREE_ORIGINAL);
     }
-    if(fresh && a->message==0x233 && c->transfers[fresh-1].remote)retire(c,fresh-1,FREE_ORIGINAL);
 }
 int w16ui_dde16(struct w16ui *c,const struct w16ui_call *a,struct w16ui_message *m) {
     if(!w16ui_handle16(c,W16UI_WINDOW,(uintptr_t)a->hwnd,&m->hwnd))return 0;
@@ -445,22 +308,15 @@ void w16ui_dde_dequeue(struct w16ui *c,const struct w16ui_call *a) {
 }
 /* KERNEL.GlobalFree of a 16-bit original: its native copy goes with it. */
 void w16ui_dde_guest_freed(struct w16ui *c,uint16_t guest) {
-    for(int i=0;i<W16UI_TRANSFERS;i++)if(c->transfers[i].live && c->transfers[i].guest==guest) {
-        if(c->transfers[i].origin==ORIGIN_GUEST)retire(c,i,FREE_COPY);
-        else c->transfers[i].guest=0; /* keep the original's pending ACK obligation */
-    }
-    for(int i=0;i<W16UI_TRANSFERS;i++)if(c->transfers[i].live) {
-        if(c->transfers[i].guest_pict==guest)c->transfers[i].guest_pict=0;
-        if(c->transfers[i].guest_mf==guest)c->transfers[i].guest_mf=0;
-    }
-    for(unsigned i=0;i<sizeof(c->clipboard)/sizeof(c->clipboard[0]);i++)
-        if(c->clipboard[i].live && c->clipboard[i].guest==guest)c->clipboard[i].live=0;
+    int i=by_guest(c,guest);
+    if(i>=0 && c->transfers[i].origin==ORIGIN_GUEST){c->transfers[i].live=0;w16ui_native_free(c,c->transfers[i].native);}
+    else if(i>=0)c->transfers[i].live=0;   /* a guest copy freed by its receiver */
 }
 void w16ui_dde_shutdown(struct w16ui *c) {
     for(unsigned i=0;i<sizeof(c->clipboard)/sizeof(c->clipboard[0]);i++)c->clipboard[i].live=0;
     for(int i=0;i<W16UI_TRANSFERS;i++)if(c->transfers[i].live) {
         c->transfers[i].live=0;
-        if(c->transfers[i].origin==ORIGIN_GUEST){graphic_free(c,&c->transfers[i],1);w16ui_native_free(c,c->transfers[i].native);}
+        if(c->transfers[i].origin==ORIGIN_GUEST)w16ui_native_free(c,c->transfers[i].native);
     }
 }
 /* DROPFILES (Win32: DWORD pFiles, POINT pt, BOOL fNC, BOOL fWide) <->
@@ -479,10 +335,7 @@ int w16ui_drop_to16(struct w16ui *c,uintptr_t native,uint16_t *guest) {
         uint32_t at=files,step=wide?2:1,run=0;
         while(at+step<=bytes && n<bytes+7) {
             unsigned ch=wide?(unsigned)(p[at]|p[at+1]<<8):p[at];at+=step;
-            if(wide) {
-                if(ch>=0xd800 && ch<=0xdbff && at+2<=bytes && (p[at+1]&0xfc)==0xdc)at+=2;
-                ch=w16ui_ansi((uint16_t)ch);
-            }
+            if(wide && ch>255)ch='?';   /* CiukiOS ANSI is CP1252 */
             out[n++]=(uint8_t)ch;
             if(!ch){if(!run){ok=1;break;}run=0;}else run++;
         }

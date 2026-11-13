@@ -37,7 +37,6 @@ struct w16ui_handle {
     uint32_t owner;
     uint16_t kind;
     uint16_t used;
-    uint8_t win16;
 };
 struct w16ui_callback {
     uint32_t farproc;
@@ -54,10 +53,6 @@ struct w16ui_transfer {
     uintptr_t native, sender, receiver;
     uint16_t guest, item, message;
     uint8_t live, origin, flags, remote;
-    /* CF_METAFILEPICT nested ownership follows the outer DDE block. */
-    uintptr_t native_pict;
-    uint32_t native_mf;
-    uint16_t guest_pict,guest_mf;
 };
 struct w16ui;
 struct w16ui_dialog_state {
@@ -133,8 +128,6 @@ struct w16ui {
     unsigned dde_ack_status;
     /* 16-bit clipboard blocks owned by the clipboard (transfer.c). */
     struct {uintptr_t native;uint16_t format,guest;uint8_t live;} clipboard[32];
-    uint32_t clipboard_sequence;
-    uint8_t clipboard_sequence_valid;
     struct w16ui_ops ops;
     void *opaque;
     struct w16ui_handle handles[W16UI_HANDLES];
@@ -197,7 +190,6 @@ struct w16ui_scope {
 };
 void w16ui_init(struct w16ui *, const struct w16ui_ops *, void *, uint32_t);
 int w16ui_fail(struct w16ui *, uint32_t, const char *);
-uint8_t w16ui_ansi(uint16_t);
 int w16ui_handle32(struct w16ui *, unsigned, uint16_t, uintptr_t *);
 int w16ui_handle16(struct w16ui *, unsigned, uintptr_t, uint16_t *);
 int w16ui_forget(struct w16ui *, unsigned, uint16_t);

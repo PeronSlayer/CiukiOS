@@ -51,17 +51,7 @@ int w16ui_runtime_kernel(void *opaque,unsigned ordinal,const uint32_t *a,uint32_
         }return 1;
     case 15:error=w16_global_alloc(b->globals,a[0],a[1],owner,&h);*out=h;break;
     case 16:error=w16_global_realloc(b->globals,a[0],a[1],a[2],&h);*out=h;break;
-    case 17:error=w16_global_free(b->globals,a[0]);if(!error)w16ui_dde_guest_freed(c,(uint16_t)a[0]);*out=error?a[0]:0;break;
-    /* Private bridge use of KERNEL.FarSetOwner (Wine global.c): clipboard
-     * storage belongs to the system, including the root selector. */
-    case 403: {
-        struct w16_global_block *block=w16_global_block_of(b->globals,(uint16_t)a[0]);
-        if(!block){error=6;break;}
-        block->owner=(uint16_t)a[1];
-        unsigned index=block->selector>>3,run=b->selectors->entries[index].run;
-        for(unsigned n=0;n<(run?run:1);n++)b->selectors->entries[index+n].owner=(uint16_t)a[1];
-        *out=block->handle;break;
-    }
+    case 17:w16ui_dde_guest_freed(c,(uint16_t)a[0]);error=w16_global_free(b->globals,a[0]);*out=error?a[0]:0;break;
     case 18:case 111:error=w16_global_lock(b->globals,a[0],out);break;
     case 19:case 112:{bool locked=false;error=w16_global_unlock(b->globals,a[0],&locked);*out=ordinal==112?!locked:locked;break;}
     case 20:*out=w16_global_size(b->globals,a[0]);break;

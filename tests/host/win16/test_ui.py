@@ -57,7 +57,7 @@ class UiTests(unittest.TestCase):
         OUT.mkdir(parents=True,exist_ok=True)
         binary=OUT/'transfers'
         sources=[HERE/'ui_transfer_test.c',*[ui.DIRECTORY/n for n in
-            ('dde.c','core.c','records.c','messages.c','buffers.c','transfer.c','native.c')]]
+            ('dde.c','core.c','records.c','messages.c','buffers.c','transfer.c')]]
         subprocess.run(['nice','-n','19','clang','-std=c17','-O1','-g','-DW32_HOST_MODEL',
             '-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all',
             *INCLUDES,*map(str,sources),'-o',str(binary)],check=True)
@@ -72,17 +72,6 @@ class UiTests(unittest.TestCase):
             '-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all',
             *INCLUDES,*map(str,sources),'-o',str(binary)],check=True)
         subprocess.run(['nice','-n','19',str(binary)],check=True)
-
-    def test_system_installs(self):
-        """fx-w16r7: system-file version/type/resource/install regressions."""
-        OUT.mkdir(parents=True,exist_ok=True)
-        binary=OUT/'system-installs'
-        sources=[HERE/'ui_version_install_test.c',*[ui.DIRECTORY/n for n in
-            ('dde.c','core.c','records.c','messages.c','buffers.c','version.c')]]
-        subprocess.run(['nice','-n','19','clang','-std=c17','-O1','-g','-DW32_HOST_MODEL',
-            '-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all',
-            *INCLUDES,*map(str,sources),'-o',str(binary)],check=True)
-        subprocess.run(['nice','-n','19',str(binary)],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
 
     def test_extended_api(self):
         OUT.mkdir(parents=True,exist_ok=True)

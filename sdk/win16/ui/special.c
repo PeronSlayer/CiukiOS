@@ -134,9 +134,7 @@ int w16ui_special(struct w16ui *c, const struct w16ui_export *e, const uint32_t 
             uintptr_t destroy=c->ops.resolve(c->opaque,"user32.dll","DestroyMenu");
             if(destroy){typedef BOOL(W32API *fn)(HMENU);((fn)destroy)((HMENU)menu);}w16ui_forget(c,W16UI_MENU,automatic_menu);
         }
-        int ok=result_handle(c,W16UI_WINDOW,(uintptr_t)window,result);
-        if(ok && window)c->handles[(uint16_t)*result].win16=1;
-        return ok;
+        return result_handle(c,W16UI_WINDOW,(uintptr_t)window,result);
     }
     case 108: case 109: {
         int value;

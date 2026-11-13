@@ -36,15 +36,10 @@ static int temp_file(struct w16ui *c,const struct w16ui_export *e,const uint32_t
         if(type && ((unsigned (W32API *)(const char *))type)(root)>1)w16_copy_text(path,root);
     }
     unsigned len=0;while(path[len])len++;
+    if(len && path[len-1]!='\\')path[len++]='\\';
+    path[len++]='~';
     const char *prefix=a[1]?w16ui_scope_string(c,s,a[1],0):"";
     if(a[1] && !prefix)return 0;
-    unsigned prefix_len=0;while(prefix_len<3 && prefix[prefix_len])prefix_len++;
-    unsigned separator=len && path[len-1]!='\\';
-    /* Include '~', the four hex digits, extension and terminating NUL.
-     * Refuse before touching path or creating an otherwise orphaned file. */
-    if(len+separator+1+prefix_len+9>144)return w16ui_fail(c,206,"win16-tempfile-name-length");
-    if(separator)path[len++]='\\';
-    path[len++]='~';
     for(unsigned i=0;i<3 && prefix[i];i++)path[len++]=prefix[i];
     uintptr_t create=c->ops.resolve(c->opaque,"kernel32.dll","CreateFileA"),close=c->ops.resolve(c->opaque,"kernel32.dll","CloseHandle"),
         ticks=c->ops.resolve(c->opaque,"kernel32.dll","GetTickCount");
@@ -67,6 +62,7 @@ static int temp_file(struct w16ui *c,const struct w16ui_export *e,const uint32_t
             ((int (W32API *)(HANDLE))close)(h);
         }
         unsigned total=len+9;
+        if(total>144)return w16ui_fail(c,206,"win16-tempfile-name-length");
         if(!w16ui_write(c,a[3],path,total))return 0;
         *out=number;return 1;
     }

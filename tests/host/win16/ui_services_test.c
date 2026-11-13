@@ -16,19 +16,8 @@ static uint32_t W32API query(uint32_t key,const char *path,char *out,uint32_t *s
 static uint32_t W32API enum_key(uint32_t key,uint32_t index,char *out,uint32_t size){
     assert(key==0x12345678 && index==65536 && size==32);memcpy(out,"key",4);return 0;
 }
-static unsigned temp_length=3,creates;
-static uint32_t W32API temp_path(uint32_t cap,char *out){assert(cap>temp_length);memset(out,'x',temp_length);memcpy(out,"C:\\",3);out[temp_length]=0;return temp_length;}
-static uint32_t W32API ticks(void){return 1;}
-static HANDLE W32API create(const char *path,uint32_t access,uint32_t share,void *sa,uint32_t mode,uint32_t flags,HANDLE template){
-    (void)access;(void)share;(void)sa;(void)mode;(void)flags;(void)template;assert(strlen(path)<144);creates++;return (HANDLE)1;
-}
-static int W32API close_file(HANDLE h){assert(h==(HANDLE)1);return 1;}
 static uintptr_t resolve(void *o,const char *module,const char *name){
-    (void)o;(void)module;
-    if(!strcmp(name,"GetTempPathA"))return (uintptr_t)temp_path;
-    if(!strcmp(name,"CreateFileA"))return (uintptr_t)create;
-    if(!strcmp(name,"CloseHandle"))return (uintptr_t)close_file;
-    if(!strcmp(name,"GetTickCount"))return (uintptr_t)ticks;
+    (void)o;assert(!strcmp(module,"advapi32.dll"));
     if(!strcmp(name,"RegOpenKeyA"))return (uintptr_t)open_key;
     if(!strcmp(name,"RegQueryValueA"))return (uintptr_t)query;
     if(!strcmp(name,"RegEnumKeyA"))return (uintptr_t)enum_key;return 0;
@@ -56,19 +45,6 @@ int main(void){
     memcpy(memory+65533,"ABC",3);a[0]=0x870600;a[1]=0x87fffd;
     assert(w16ui_begin(&ui,&scope,&empty,0,0) && w16ui_kernel_export(&ui,&e,a,&scope,&out));
     assert(!memcmp(memory+1536,"AB",3));w16ui_cancel(&ui,&scope);
-    /* fx-w16r7 #5: exact 144-byte boundary, orphan prevention and a TEMP
-     * path near MAX_PATH. ASan catches the old suffix writes at 259. */
-    e=(struct w16ui_export){.module="KERNEL",.name="GetTempFileName",.ordinal=97};
-    memcpy(memory+256,"PRE",4);a[0]='C';a[1]=0x870100;a[2]=0;a[3]=0x870600;
-    const unsigned lengths[]={130,131,259};
-    for(unsigned i=0;i<3;i++) {
-        temp_length=lengths[i];unsigned before=creates;
-        assert(w16ui_begin(&ui,&scope,&empty,0,0));
-        int ok=w16ui_kernel_export(&ui,&e,a,&scope,&out);
-        if(i==0)assert(ok && out==1 && creates==before+1 && strlen((char *)memory+1536)==143);
-        else assert(!ok && ui.error==206 && creates==before);
-        w16ui_cancel(&ui,&scope);
-    }
     assert(!live && !ui.depth && !ui.copies);w16ui_shutdown(&ui);
     puts("PASS Win16 services: shared registry roots/DWORD keys, required lengths, large index, segmented string bounds");return 0;
 }

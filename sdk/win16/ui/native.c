@@ -57,7 +57,6 @@ int w16ui_send(struct w16ui *c, const struct w16ui_message *m, WNDPROC procedure
     intptr_t value;
     if (post) {
         if(c->ops.post_allowed && !c->ops.post_allowed(c->opaque,(uintptr_t)a->hwnd)) {
-            w16ui_dde_posted(c,a,0);
             w16ui_cancel(c,&scope);
             w16ui_fail(c,1816,"win16-task-queue-full");
             if(result)*result=0;

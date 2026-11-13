@@ -32,10 +32,6 @@ struct w16ui_binding {
     struct w16_export native_exports[W16_PROC_THUNKS_MAX];
     uintptr_t native_procedures[W16_PROC_THUNKS_MAX];
     uint32_t native_threads[W16_TASKS_MAX];
-    /* Native thunk bodies run without the Win16 token. Callback relays
-     * acquire it before touching shared UI/runtime state. */
-    int (*native_enter)(void *);
-    void (*native_leave)(void *,int);
 };
 /* Installs selector/global/local/resource/identity adapters into an existing
  * context; leaves its native resolver, thunk allocator and token hooks intact. */

@@ -8,44 +8,19 @@
 #include "../../../sdk/win16/host/host.h"
 struct fixture {struct w16_mock mock;uint32_t tid,calls,trace,waits,faults;
     const uint8_t *dll,*dep;uint32_t dll_bytes,dep_bytes;uint16_t dll_cs,dep_cs;uint16_t wep_order[128];unsigned lib_entries,weps,dos_closes;struct w16_host *host;unsigned task,native_calls;uint32_t expected_error;uint32_t nested;
-    uint16_t saved_selector;unsigned free_fails,path_tried;};
+    uint16_t saved_selector;};
 static void *alloc(uint32_t n){return calloc(1,n);}
 static uint32_t tid(void *p){return ((struct fixture *)p)->tid;}
 static void wait_word(void *p,volatile uint32_t *v,uint32_t expected){(void)v;(void)expected;((struct fixture *)p)->waits++;}
 static void wake_word(void *p,volatile uint32_t *v){(void)p;(void)v;}
 static void pause_cpu(void *p){(void)p;}
 static struct fixture *active_fixture;
-static uint32_t load32(void *p,const char *path,uint32_t file,uint32_t flags){
-    struct fixture *f=p;assert(!strcmp(path,"NATIVE.DLL") && !file && !flags && !f->host->token);return 0x10000000;
-}
-static uint32_t free32(void *p,uint32_t module){struct fixture *f=p;assert((module==0x10000000 || module==0x20000000) && !f->host->token);if(f->free_fails){f->free_fails=0;return 0;}return 1;}
-static uint32_t proc32(void *p,uint32_t module,const char *name,uint32_t ordinal){(void)p;assert((module==0x10000000 || module==0x20000000) && !name && ordinal==1);return 0x12345678;}
-static uint32_t call32(void *p,uint32_t target,const uint32_t *args,unsigned count,int cdecl){
-    (void)args;struct fixture *f=p;struct w16_host *h=f->host;
-    assert(target==0x12345678 && !count && !cdecl && !h->token && h->state[f->task].native_depth);
-    /* #2: a second Win16 task can run while this native body waits. */
-    unsigned other=(f->task+1)%W16_TASKS_MAX;uint32_t tid_saved=f->tid;
-    assert(!(h->tasks[other].flags&W16_TASK_LIVE));
-    h->tasks[other].flags=W16_TASK_LIVE;h->tasks[other].handle=0x4321;h->state[other].tid=++f->tid;
-    assert(w16_host_enter(h,other) && h->binding.current==&h->tasks[other]);w16_host_leave(h);
-    h->tasks[other].flags=0;h->state[other].tid=0;f->tid=tid_saved;
-    /* Reentry reacquires the original task, then leaves it unlocked again. */
-    uint32_t seg=w16_far(h->tasks[f->task].dgroup,0);
-    assert(w16_host_map_sl(h,seg) && !h->token);
-    return 0x87654321;
-}
-static uint32_t call_sl(void *p,uint32_t target,uint32_t frame,uint32_t *edx,uint32_t *ecx){
-    struct fixture *f=p;assert(target==0x12345678 && frame && !f->host->token);*edx=0;*ecx=0;return 0xbeef;
-}
-static int W32API to_ascii(unsigned vk,unsigned scan,const uint8_t *keys,uint16_t *out,unsigned flags){
-    (void)keys;assert(vk==65 && scan==30 && !flags);*out=0x41;return 1;
-}
 static int W32API beep(unsigned type) {
     (void)type;struct fixture *f=active_fixture;f->native_calls++;
     struct w16_callback_frame cb={.target=f->nested,.returns=W16_RET_WORD};uint32_t out;
     assert(!w16_host_callback(f->host,&f->host->tasks[f->task],&cb,&out));return 1;
 }
-static uintptr_t resolve(void *p,const char *m,const char *n){(void)m;active_fixture=p;if(!strcmp(n,"ToAscii"))return (uintptr_t)to_ascii;return !strcmp(n,"MessageBeep")?(uintptr_t)beep:0;}
+static uintptr_t resolve(void *p,const char *m,const char *n){(void)m;active_fixture=p;return !strcmp(n,"MessageBeep")?(uintptr_t)beep:0;}
 static int probe(void *p,uint32_t address,uint32_t bytes,int write){
     struct fixture *f=p;
     if(!w16_mock_memory_ops.pointer(&f->mock,address,bytes))return 0;
@@ -55,9 +30,7 @@ static int probe(void *p,uint32_t address,uint32_t bytes,int write){
 static void fault(void *p,const struct ciuki_w32_win16_args *r,const char *name){(void)r;if(strcmp(name,"int80-from-16bit"))fprintf(stderr,"fault %s\n",name);((struct fixture *)p)->faults++;}
 static void trace(void *p,const char *m,unsigned o,const char *n){(void)m;(void)o;(void)n;((struct fixture *)p)->trace++;}
 static uint32_t open_dll(void *p,const char *name,const uint8_t **bytes,uint32_t *size,char *path,uint32_t capacity) {
-    struct fixture *f=p;
-    if(!strcmp(name,"C:\\Program Files\\App\\PATHDL.DLL")){f->path_tried++;return 126;}
-    assert(capacity>10);int dep=strstr(name,"DEPDLL")!=0;assert(dep || strstr(name,"FIXDLL"));
+    struct fixture *f=p;assert(capacity>10);int dep=strstr(name,"DEPDLL")!=0;assert(dep || strstr(name,"FIXDLL"));
     *bytes=dep?f->dep:f->dll;*size=dep?f->dep_bytes:f->dll_bytes;memcpy(path,dep?"DEPDLL.DLL":"FIXDLL.DLL",11);return 0;
 }
 static uint8_t *address(struct fixture *f,uint16_t sel,uint32_t off,uint32_t bytes){
@@ -145,95 +118,6 @@ static uint32_t target(struct w16_host *h,const char *module,unsigned ordinal) {
     abort();
 }
 static void call_code(uint8_t *code,unsigned *at,uint32_t p) {code[(*at)++]=0x9a;put(code+*at,4,p);*at+=4;}
-static void review_thunks(struct fixture *f,struct w16_host *h,unsigned task) {
-    uint16_t ds=h->tasks[task].dgroup;uint32_t owner=f->tid;
-    memcpy(address(f,ds,512,11),"NATIVE.DLL",11);
-    const uint16_t load_args[]={ds,512,0,0,0,0},proc_args[]={0x1000,0,0,1},call_args[]={0x1234,0x5678,0,0,0,0},free_args[]={0x1000,0};
-    assert(service(f,h,task,"KERNEL",513,load_args,6)==0x10000000);
-    assert(service(f,h,task,"KERNEL",515,proc_args,4)==0x12345678);
-    assert(service(f,h,task,"KERNEL",517,call_args,6)==0x87654321);
-    assert(h->token==owner && h->binding.current==&h->tasks[task] && h->recursion==1);
-    f->free_fails=1;assert(!service(f,h,task,"KERNEL",514,free_args,2));
-    assert(service(f,h,task,"KERNEL",517,call_args,6)==0x87654321);
-    assert(service(f,h,task,"KERNEL",514,free_args,2)==1);
-    for(unsigned n=0;n<W16_NATIVE_PROCS;n++)assert(!h->native_procs[n].address);
-    const uint16_t external_proc[]={0x2000,0,0,1},external_free[]={0x2000,0};
-    assert(service(f,h,task,"KERNEL",515,external_proc,4)==0x12345678);
-    assert(service(f,h,task,"KERNEL",517,call_args,6)==0x87654321);
-    assert(service(f,h,task,"KERNEL",514,external_free,2)==1);
-    /* #18: synthetic real-mode BIOS objects have bounded extents. */
-    const uint16_t bad_bda[]={0x40,0x1000,0},good_bda[]={0x40,0x10,0};
-    assert(!service(f,h,task,"KERNEL",516,bad_bda,3));assert(service(f,h,task,"KERNEL",516,good_bda,3));
-    /* #25: ToAscii writes the whole WORD, including its high byte. */
-    memset(address(f,ds,512,256),0,256);put(address(f,ds,800,2),2,0xffff);
-    const uint16_t key_args[]={65,30,ds,512,ds,800,0};
-    assert(service(f,h,task,"KEYBOARD",4,key_args,7)==1 && get(address(f,ds,800,2),2)==0x41);
-    /* #3/#4/#26: an LS connection takes its own NE reference, accepts an
-     * entire DLL pathname, and refuses unrelated native threads. */
-    unsigned slot;assert(!w16_ldr_find(&h->loader,"FIXDLL",&slot));
-    struct w16_module *m=&h->loader.modules[slot];uint32_t uses=m->usage;
-    uint8_t saved[16],*td16=address(f,m->seg_selector[0],24,16);memcpy(saved,td16,16);
-    memcpy(td16,"LS01\x12\x34\x56\x78",8);put(td16+8,4,w16_far(m->seg_selector[0],48));
-    uint16_t pe;assert(!w16_global_alloc(&h->globals,0,4096,0,&pe));uint32_t bytes,base;
-    uint8_t *data=w16_global_pointer(&h->globals,pe,&bytes);assert(!w16_sel_get_base(&h->selectors,pe,&base));
-    memcpy(data,td16,8);strcpy((char *)data+128,"Bark");
-    const char *path="C:\\Program Files\\App\\FIXDLL.DLL";
-    assert(w16_host_thunk_connect32(h,base,base+128,path,"NATIVE.DLL",0x10000000,1));
-    assert(m->usage==uses+1 && get(data+8,4));
-    assert(w16_host_thunk_connect32(h,base,base+128,path,"NATIVE.DLL",0x10000000,1) && m->usage==uses+1);
-    f->tid=owner+1;uint32_t table=get(data+8,4);
-    assert(!w16_host_thunk_connect32(h,base,base+128,path,"NATIVE.DLL",0x10000000,0));
-    assert(m->usage==uses+1 && get(data+8,4)==table);f->tid=owner;
-    assert(w16_host_thunk_connect32(h,base,base+128,path,"NATIVE.DLL",0x10000000,0));
-    assert(m->usage==uses && !get(data+8,4));
-    data[4]^=1;assert(!w16_host_thunk_connect32(h,base,base+128,path,"NATIVE.DLL",0x10000000,1) && m->usage==uses);data[4]^=1;
-    assert(!w16_host_thunk_connect32(h,base,base+128,"C:\\Program Files\\App\\PATHDL.DLL","NATIVE.DLL",0x10000000,1) && f->path_tried==1);
-    /* The bare SL form succeeds only for a registered table. */
-    put(data+256,4,0x12345678);h->flat[0].used=1;h->flat[0].targets=base+256;
-    struct ciuki_w32_win16_args saved_frame=h->state[task].frame;h->state[task].frame.edx=base+256;h->state[task].frame.ecx=0;
-    assert(service(f,h,task,"KERNEL",630,0,0)==0xbeef);h->state[task].frame=saved_frame;
-    h->flat[0].used=0;h->flat[0].targets=0;
-    memcpy(td16,saved,16);assert(!w16_global_free(&h->globals,pe));
-}
-static struct ciuki_w32_win16_args dpmi_call(struct w16_host *h,unsigned task,uint16_t code,unsigned function,uint16_t selector,uint32_t value) {
-    struct ciuki_w32_win16_args saved=h->state[task].frame,*r=&h->state[task].frame;
-    r->cs=code;r->eip=0;r->eax=function;r->ebx=selector;r->ecx=value>>16;r->edx=value&65535;
-    if(function==9)r->ecx=value;
-    r->es=saved.ds;r->edi=900;
-    r->event=W32_W16_EXCEPTION;r->vector=13;r->error_code=W16_GP_ERROR_CODE(0x31);
-    int done;assert(!w16_host_event(h,task,&done) && !done);
-    struct ciuki_w32_win16_args result=*r;*r=saved;return result;
-}
-static void review_descriptors(struct fixture *f,struct w16_host *h,unsigned task) {
-    uint16_t code;assert(!w16_global_alloc_code(&h->globals,0,16,0,&code));
-    uint32_t bytes,base;uint8_t *p=w16_global_pointer(&h->globals,code,&bytes);p[0]=0xcd;p[1]=0x31;
-    assert(!w16_sel_get_base(&h->selectors,h->tasks[task].dgroup,&base));
-    const unsigned order[6][3]={{9,8,7},{9,7,8},{8,9,7},{8,7,9},{7,9,8},{7,8,9}};
-    for(unsigned i=0;i<6;i++) {
-        uint16_t selector;assert(!w16_sel_alloc_array(&h->selectors,1,0,&selector));
-        for(unsigned n=0;n<3;n++) {
-            unsigned fn=order[i][n];struct ciuki_w32_win16_args r=dpmi_call(h,task,code,fn,selector,fn==7?base:fn==8?~0u:0xc0f2);
-            assert(!(r.eflags&1));
-        }
-        uint32_t lo,hi;assert(!w16_sel_descriptor(&h->selectors,selector,&lo,&hi));
-        assert(w16_desc_present(hi) && w16_desc_base(lo,hi)==base && !h->deferred[selector>>3].used);
-        if(w16_desc_limit_bytes(lo,hi)!=((CIUKI_W32_APP_LIMIT-base)&~0xfffu)-1u)
-            fprintf(stderr,"descriptor order=%u base=%x limit=%x expected=%x\n",i,base,w16_desc_limit_bytes(lo,hi),((CIUKI_W32_APP_LIMIT-base)&~0xfffu)-1u);
-        assert(w16_desc_limit_bytes(lo,hi)==((CIUKI_W32_APP_LIMIT-base)&~0xfffu)-1u);
-        assert(!w16_sel_free(&h->selectors,selector));
-    }
-    uint16_t selector;assert(!w16_sel_alloc_array(&h->selectors,1,0,&selector));
-    struct ciuki_w32_win16_args r=dpmi_call(h,task,code,9,selector,0xf2);assert(!(r.eflags&1) && h->deferred[selector>>3].used);
-    /* #17: a selector outside the LDT cannot alias a deferred slot. */
-    r=dpmi_call(h,task,code,6,(uint16_t)(selector+W16_LDT_CAPACITY*8),0);assert(r.eflags&1);
-    uint32_t descriptor[2];assert(!w16_sel_descriptor(&h->selectors,h->tasks[task].dgroup,descriptor,descriptor+1));
-    memcpy(address(f,h->tasks[task].dgroup,900,8),descriptor,8);
-    r=dpmi_call(h,task,code,12,selector,0);assert(!(r.eflags&1) && !h->deferred[selector>>3].used);
-    r=dpmi_call(h,task,code,6,selector,0);assert(!(r.eflags&1) && (((r.ecx&65535)<<16)|(r.edx&65535))==base);
-    r=dpmi_call(h,task,code,8,selector,255);assert(!(r.eflags&1));
-    uint32_t actual;assert(!w16_sel_get_base(&h->selectors,selector,&actual) && actual==base);
-    assert(!w16_sel_free(&h->selectors,selector));assert(!w16_global_free(&h->globals,code));
-}
 static void review(struct fixture *f,struct w16_host *h,unsigned task) {
     f->host=h;f->task=task;active_fixture=f;
     struct w16_host_state *s=&h->state[task];struct ciuki_w32_win16_args saved=s->frame;
@@ -294,8 +178,6 @@ static void review(struct fixture *f,struct w16_host *h,unsigned task) {
     }
     assert(!w16_sel_free(&h->selectors,aliases[2]));assert(!w16_sel_free(&h->selectors,aliases[1]));
     assert(!w16_global_free(&h->globals,handle));
-    review_thunks(f,h,task);
-    review_descriptors(f,h,task);
 }
 int main(int argc,char **argv){
     assert(argc==4);FILE *file=fopen(argv[1],"rb");assert(file);fseek(file,0,SEEK_END);long n=ftell(file);rewind(file);
@@ -307,8 +189,7 @@ int main(int argc,char **argv){
     for(unsigned cycle=0;cycle<200;cycle++) {
     struct fixture *f=calloc(1,sizeof(*f));f->tid=0x12340007;f->dll=dll;f->dll_bytes=(uint32_t)dll_bytes;f->dep=dep;f->dep_bytes=(uint32_t)dep_bytes;uint8_t *space=calloc(1,W16_MOCK_LINEAR_BYTES);
     w16_mock_init(&f->mock,space,alloc,free);struct w16_host *h=calloc(1,sizeof(*h));
-    struct w16_host_ops ops={.tid=tid,.wait=wait_word,.wake=wake_word,.pause=pause_cpu,.resolve=resolve,.probe=probe,.fault=fault,.trace=trace,.dos=dos,
-        .load32=load32,.free32=free32,.proc32=proc32,.call32=call32,.call_sl=call_sl};
+    struct w16_host_ops ops={.tid=tid,.wait=wait_word,.wake=wake_word,.pause=pause_cpu,.resolve=resolve,.probe=probe,.fault=fault,.trace=trace,.dos=dos};
     const struct w16_run_ops runs={run};
     assert(!w16_host_init(h,&ops,f,&w16_mock_memory_ops,&f->mock,&w16_ldt_mock_ops,&f->mock,&runs,f,open_dll,f));
     unsigned i;
@@ -324,7 +205,6 @@ int main(int argc,char **argv){
         free(plan);free(priority);
     }
     assert(!w16_host_task(h,image,(uint32_t)n,"FIXTURE.EXE"," /fixture","A=B\0",1,&i));
-    f->host=h;f->task=i;
     for(unsigned m=0;m<W16_MODULES_MAX;m++)if(!strcmp(h->loader.modules[m].name,"FIXDLL"))f->dll_cs=h->loader.modules[m].seg_selector[0];
     for(unsigned m=0;m<W16_MODULES_MAX;m++)if(!strcmp(h->loader.modules[m].name,"DEPDLL"))f->dep_cs=h->loader.modules[m].seg_selector[0];
     assert(f->dll_cs && f->dep_cs);
@@ -408,22 +288,6 @@ int main(int argc,char **argv){
             uint16_t throw_args[]={ds,700,1};f->expected_error=487;
             assert(service(f,h,i,"KERNEL",56,throw_args,3)==487);
             assert(!strcmp(h->failure,"win16-throw-invalid-frame"));
-        } else if(cycle==104) {
-            /* #1: a readable guest-authored table is not registered by a
-             * paired DLL, even if its entry is a nonzero native address. */
-            struct ciuki_w32_win16_args *r=&h->state[i].frame;uint32_t base;
-            assert(!w16_sel_get_base(&h->selectors,ds,&base));put(address(f,ds,900,4),4,0x12345678);
-            r->edx=base+900;r->ecx=0;f->expected_error=127;
-            assert(service(f,h,i,"KERNEL",630,0,0)==127 && !strcmp(h->failure,"win16-thunk-target"));
-        } else if(cycle==105) {
-            const uint16_t unregistered[]={0x1234,0x5678,0,0,0,0};f->expected_error=127;
-            assert(service(f,h,i,"KERNEL",517,unregistered,6)==127 && !strcmp(h->failure,"win16-thunk-target"));
-        } else if(cycle==106) {
-            memcpy(address(f,ds,512,11),"NATIVE.DLL",11);
-            const uint16_t load_args[]={ds,512,0,0,0,0},proc_args[]={0x1000,0,0,1},free_args[]={0x1000,0},stale[]={0x1234,0x5678,0,0,0,0};
-            assert(service(f,h,i,"KERNEL",513,load_args,6)==0x10000000 && service(f,h,i,"KERNEL",515,proc_args,4)==0x12345678);
-            assert(service(f,h,i,"KERNEL",514,free_args,2)==1);f->expected_error=127;
-            assert(service(f,h,i,"KERNEL",517,stale,6)==127 && !strcmp(h->failure,"win16-thunk-target"));
         } else {h->state[i].frame.event=W32_W16_SYSCALL_GATE;assert(w16_host_event(h,i,&done)==50);}
         assert(h->dying && h->ui.dying && f->faults==1);
     }

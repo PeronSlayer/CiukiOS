@@ -68,25 +68,6 @@ int main(void) {
     assert(entry && (entry->flags&W16_SELF_CODE));
     ka[0]=alias;assert(ui.ops.kernel(&binding,176,ka,&kr) && !kr);
     ka[0]=allocation;assert(ui.ops.kernel(&binding,19,ka,&kr) && !kr);
-    /* #11: a failed GlobalFree must preserve the pending native original. */
-    ui.transfers[0]=(struct w16ui_transfer){.guest=allocation,.native=0x1234,.origin=2,.live=1};
-    uint16_t pages;assert(!w16_global_page_lock(&globals,allocation,true,&pages));
-    assert(ui.ops.kernel(&binding,17,ka,&kr) && kr==allocation && ui.transfers[0].guest==allocation);
-    assert(!w16_global_page_lock(&globals,allocation,false,&pages));
-    /* #9: system clipboard ownership survives task heap AND selector cleanup. */
-    w16_global_block_of(&globals,allocation)->owner=0x777;
-    selectors.entries[(allocation+1)>>3].owner=0x777;
-    ka[1]=0;assert(ui.ops.kernel(&binding,403,ka,&kr));
-    assert(!w16_global_block_of(&globals,allocation)->owner && !selectors.entries[(allocation+1)>>3].owner);
-    w16_global_free_owner(&globals,0x777);
-    assert(w16_global_size(&globals,allocation)>=100);
-    assert(ui.ops.kernel(&binding,17,ka,&kr) && !kr);
-    assert(ui.transfers[0].live && !ui.transfers[0].guest);ui.transfers[0].live=0;
-    ka[0]=2;ka[1]=0x20000;assert(ui.ops.kernel(&binding,15,ka,&kr));uint16_t clipboard_huge=(uint16_t)kr;
-    ka[0]=clipboard_huge;ka[1]=0;assert(ui.ops.kernel(&binding,403,ka,&kr));
-    struct w16_global_block *huge_block=w16_global_block_of(&globals,clipboard_huge);assert(huge_block);
-    unsigned huge_index=huge_block->selector>>3;assert(selectors.entries[huge_index].run>=2);
-    for(unsigned i=0;i<selectors.entries[huge_index].run;i++)assert(!selectors.entries[huge_index+i].owner);
     assert(ui.ops.kernel(&binding,17,ka,&kr) && !kr);
     ka[0]=0x87;ka[1]=temp;ka[2]=32;
     assert(ui.ops.kernel(&binding,49,ka,&kr) && kr==14);

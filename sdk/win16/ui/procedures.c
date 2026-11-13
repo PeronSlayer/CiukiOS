@@ -31,14 +31,14 @@ int w16ui_runtime_emit_abort(uint8_t *p,uint32_t binding,uint32_t procedure,uint
     put32(p+10,instance);p[14]=0x68;put32(p+15,procedure);p[19]=0x68;put32(p+20,binding);
     p[24]=0xb8;put32(p+25,relay);p[29]=0xff;p[30]=0xd0;p[31]=0xc9;p[32]=0xc2;p[33]=8;p[34]=0;return 1;
 }
-static int relay_abort_locked(struct w16ui_binding *b,uint32_t proc,uint32_t instance,uint32_t dc,int code) {
+static int W32API relay_abort(struct w16ui_binding *b,uint32_t proc,uint32_t instance,uint32_t dc,int code) {
     if(!w16ui_runtime_callback_target(b,proc,W16UI_PROC_ABORT,(uint16_t)instance,&proc))return 0;
     uint16_t guest;
     if(!w16ui_handle16(b->ui,W16UI_DC,dc,&guest))return 0;
     struct w16_callback_frame frame={.words={guest,(uint16_t)code},.count=2,.returns=W16_RET_WORD,.kind=W16_CB_CUSTOM,.target=proc};
     uint32_t result=0;return w16ui_runtime_invoke_callback(b,&frame,(uint16_t)instance,&result)?(int16_t)result:0;
 }
-static LRESULT relay_locked(struct w16ui_binding *b,uint32_t proc,uint32_t instance,unsigned kind,
+static LRESULT relay_as(struct w16ui_binding *b,uint32_t proc,uint32_t instance,unsigned kind,
                        HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     if(!w16ui_runtime_callback_target(b,proc,kind,(uint16_t)instance,&proc))return 0;
     if(kind==W16UI_PROC_WORDBREAK) {
@@ -63,17 +63,6 @@ static LRESULT relay_locked(struct w16ui_binding *b,uint32_t proc,uint32_t insta
     }
     const struct w16ui_call call={hwnd,message,wp,lp};intptr_t result=0;
     return w16ui_call16_as(b->ui,proc,(uint16_t)instance,kind,&call,&result)?result:0;
-}
-static int W32API relay_abort(struct w16ui_binding *b,uint32_t proc,uint32_t instance,uint32_t dc,int code) {
-    int acquired=b->native_enter?b->native_enter(b->invoke_cookie):0;if(acquired<0)return 0;
-    int result=relay_abort_locked(b,proc,instance,dc,code);
-    if(b->native_leave)b->native_leave(b->invoke_cookie,acquired);return result;
-}
-static LRESULT relay_as(struct w16ui_binding *b,uint32_t proc,uint32_t instance,unsigned kind,
-                       HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
-    int acquired=b->native_enter?b->native_enter(b->invoke_cookie):0;if(acquired<0)return 0;
-    LRESULT result=relay_locked(b,proc,instance,kind,hwnd,message,wp,lp);
-    if(b->native_leave)b->native_leave(b->invoke_cookie,acquired);return result;
 }
 #define RELAY(name,kind) static LRESULT W32API name(struct w16ui_binding *b,uint32_t p,uint32_t i,HWND h,UINT m,WPARAM w,LPARAM l) { \
     return relay_as(b,p,i,kind,h,m,w,l); }
