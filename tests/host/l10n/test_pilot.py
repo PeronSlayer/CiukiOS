@@ -56,7 +56,12 @@ class PilotTests(unittest.TestCase):
                 "en-no-catalog": {"LC_MESSAGES": "it_IT", "CIUKI_LOCALE_DIR": str(folder / "missing")},
                 "en-explicit": {"LC_MESSAGES": "en_US", "CIUKI_LOCALE_DIR": str(folder / "locale")},
                 "it": {"LC_MESSAGES": "it_IT.UTF-8", "CIUKI_LOCALE_DIR": str(folder / "locale")},
+                # A real session: the kernel's LC_ALL=C plus the profile's ui_language=it (owner trial
+                # 2026-11-13: LC_ALL=C used to force English over the settings).
+                "it-session": {"LC_ALL": "C", "CIUKI_PROFILE_SETTINGS": str(folder / "profile.cfg"),
+                               "CIUKI_LOCALE_DIR": str(folder / "locale")},
             }
+            (folder / "profile.cfg").write_text("ui_language=it\n")
             for mode in ("start", "settings"):
                 frames = {}
                 for language, extra in languages.items():
@@ -73,6 +78,7 @@ class PilotTests(unittest.TestCase):
                 self.assertEqual(digest["en"], digest["en-no-catalog"], mode)
                 self.assertEqual(digest["en"], digest["en-explicit"], mode)
                 self.assertNotEqual(digest["en"], digest["it"], mode)
+                self.assertEqual(digest["it"], digest["it-session"], mode)
 
 
 if __name__ == "__main__":

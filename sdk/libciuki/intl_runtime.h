@@ -84,6 +84,13 @@ static inline int ciuki_intl_resolve_(void)
     static const char *const variables[] = {"LC_ALL", "LC_MESSAGES"};
     for (unsigned i = 0; i < 2; i++) {
         const char *v = getenv(variables[i]);
+        /* The kernel gives every session LC_ALL=C, the C locale of the
+         * POSIX formatting functions (spawn.c credential_environment). It
+         * is not a UI language choice: the user's and the machine's
+         * desktop.cfg ui_language decide, as Windows' UI language is apart
+         * from the C runtime locale (owner trial 2026-11-13: an Italian
+         * image showed English everywhere). */
+        if (v && (!strcmp(v, "C") || !strncmp(v, "C.", 2) || !strcmp(v, "POSIX"))) continue;
         int id = v && *v ? cim_language(v) : -1;
         if (id >= 0) return id;
     }
