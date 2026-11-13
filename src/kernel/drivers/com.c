@@ -305,10 +305,20 @@ static int reserve_route(struct com_port *p, unsigned index)
     p->irq_claim=h; p->irq_generation=registry_get((unsigned)h)->generation;
     return 0;
 }
+static bool probe_restored(int handle, gen_t generation)
+{
+    (void)handle; (void)generation;
+    /* probe() has returned and restored its register changes; no dispatcher,
+     * queue, DMA or callback has been attached to this port. */
+    return true;
+}
 static void release_route(struct com_port *p)
 {
     if (p->irq_claim<0) return;
-    registry_release(p->irq_claim,p->irq_generation); p->irq_claim=-1;
+    if (registry_release(p->irq_claim,p->irq_generation)) {
+        registry_quarantine(p->irq_claim,p->irq_generation); return;
+    }
+    p->irq_claim=-1;
     if (p->resource.origin!=CIUKI_COM_PCI) irq_owned[p->resource.irq]=false;
 }
 static int attach_route(struct com_port *p, unsigned index)
@@ -373,17 +383,38 @@ int com_admit(const struct com_resource *r, const struct com_io *io)
     if (h<0) { p->reason="Port claim conflict; no UART probe performed."; return (int)index; }
     p->claim=h; p->claim_generation=registry_get((unsigned)h)->generation;
     if (reserve_route(p,index)) {
-        registry_release(h,p->claim_generation); p->claim=-1;
+        if (!registry_release(h,p->claim_generation)) p->claim=-1;
+        else registry_quarantine(h,p->claim_generation);
         p->reason="IRQ claim conflict; no UART probe performed."; return (int)index;
+    }
+    /* Probing performs reversible register I/O: it owns an ACTIVE lease. */
+    if (registry_activate(h,p->claim_generation)) {
+        release_route(p);
+        if (!registry_release(h,p->claim_generation)) p->claim=-1;
+        else registry_quarantine(h,p->claim_generation);
+        p->reason="Port activation failed; no UART probe performed.";
+        return (int)index;
     }
     int e=probe(p);
     if (e) {
+        if (e!=-ENODEV) {
+            /* An inherited live source or an unproved restore is not idle.
+             * Retain both exclusions; no dispatcher has been attached. */
+            if (p->irq_claim>=0) registry_quarantine(p->irq_claim,p->irq_generation);
+            registry_quarantine(h,p->claim_generation);
+            p->status.flags=CIUKI_COM_QUARANTINED;
+            p->reason="Inherited or unproved UART state; resources retained.";
+            return (int)index;
+        }
         release_route(p);
-        registry_release(h,p->claim_generation); p->claim=-1;
-        p->reason=e==-EBUSY ? "Inherited FIFO or interrupts active; configuration retained." : "UART register probe failed.";
+        int release=registry_quiesce(h,p->claim_generation,probe_restored);
+        if (!release) release=registry_release(h,p->claim_generation);
+        if (!release) p->claim=-1;
+        else registry_quarantine(h,p->claim_generation);
+        p->reason="UART register probe failed; registers restored.";
         return (int)index;
     }
-    if (attach_route(p,index) || registry_activate(h,p->claim_generation)) {
+    if (attach_route(p,index)) {
         if (p->irq_claim>=0) registry_quarantine(p->irq_claim,p->irq_generation);
         p->status.flags=CIUKI_COM_QUARANTINED;
         registry_quarantine(h,p->claim_generation);

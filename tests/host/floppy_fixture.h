@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include "../../src/kernel/drivers/floppy.h"
 static struct resource resources[64];
-static unsigned resource_count, resource_serial;
+static unsigned resource_count, resource_serial, fail_activation_at;
 int registry_claim(enum res_type t,uint32_t a,uint32_t b,const char *owner,bool share)
 {
     for(unsigned i=0;i<resource_count;i++) if(resources[i].state!=RS_RELEASED && resources[i].type==t &&
@@ -19,10 +19,10 @@ int registry_claim(enum res_type t,uint32_t a,uint32_t b,const char *owner,bool 
 const struct resource *registry_get(unsigned i) { return i<resource_count ? &resources[i] : 0; }
 bool registry_valid(int i,gen_t g)
 { return i>=0 && (unsigned)i<resource_count && resources[i].generation==g && resources[i].state==RS_ACTIVE; }
-int registry_activate(int i,gen_t g) { assert(resources[i].generation==g); resources[i].state=RS_ACTIVE; return 0; }
+int registry_activate(int i,gen_t g) { assert(resources[i].generation==g); if ((unsigned)i+1==fail_activation_at) return -22; resources[i].state=RS_ACTIVE; return 0; }
 int registry_quiesce(int i,gen_t g,registry_idle_proof_fn proof)
 { assert(registry_valid(i,g));resources[i].state=RS_QUIESCING;assert(proof(i,g));return 0; }
-int registry_release(int i,uint32_t g) { assert(resources[i].generation==g && resources[i].state==RS_QUIESCING); resources[i].state=RS_RELEASED; return 0; }
+int registry_release(int i,uint32_t g) { assert(resources[i].generation==g && (resources[i].state==RS_QUIESCING || resources[i].state==RS_CLAIMED)); resources[i].state=RS_RELEASED; return 0; }
 int registry_quarantine(int i,gen_t g) { assert(resources[i].generation==g); resources[i].state=RS_QUARANTINED; return 0; }
 struct floppy_fixture {
     struct fdc fdc;

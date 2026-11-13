@@ -30,6 +30,7 @@ static unsigned irq_depth, ports, delays, resets, drains, gos, drawing, marker_c
 static uint64_t now;
 static bool busy, dead, reset_works, frozen, ignore_hide, ignore_depth, corrupt_draw, lease_live, stall_go;
 static unsigned busy_reads, probe_calls, pause_calls;
+static int activate_fail_at;
 static int claim_fail_at, commit_error, close_error, stat_error, map_fail, pause_error;
 static unsigned claim_calls, map_calls;
 static uint32_t marker_size;
@@ -92,7 +93,7 @@ const struct resource *registry_get(unsigned i) { return i<resource_used ? &reso
 bool registry_valid(int h,gen_t gen)
 {
     const struct resource *r=h>=0 ? registry_get((unsigned)h) : 0;
-    return lease_live && r && r->generation==gen && (r->state==RS_ACTIVE || r->state==RS_CLAIMED);
+    return lease_live && r && r->generation==gen && (r->state==RS_ACTIVE || r->state==RS_CLAIMED || r->state==RS_QUIESCING);
 }
 int registry_claim(enum res_type type,uint32_t begin,uint32_t end,const char *name,bool share)
 {
@@ -104,7 +105,7 @@ int registry_claim(enum res_type type,uint32_t begin,uint32_t end,const char *na
     resources[h]=(struct resource){type,begin,end,name,(gen_t)(100+h),RS_CLAIMED,false}; return h;
 }
 int registry_activate(int h,gen_t gen)
-{ CHECK(registry_valid(h,gen)); resources[h].state=RS_ACTIVE; return 0; }
+{ CHECK(registry_valid(h,gen) && resources[h].state==RS_CLAIMED); if (h==activate_fail_at) return -EIO; resources[h].state=RS_ACTIVE; return 0; }
 int registry_release(int h,gen_t gen)
 { CHECK(registry_valid(h,gen) && resources[h].state!=RS_ACTIVE); resources[h].state=RS_RELEASED; return 0; }
 int registry_quiesce(int h,gen_t gen,registry_idle_proof_fn proof)
@@ -112,7 +113,7 @@ int registry_quiesce(int h,gen_t gen,registry_idle_proof_fn proof)
     CHECK(registry_valid(h,gen));
     resources[h].state=RS_QUIESCING;
     if (!proof(h,gen)) { resources[h].state=RS_QUARANTINED; return -EIO; }
-    resources[h].state=RS_CLAIMED; return 0;
+    return 0;
 }
 void *vmm_reserve_mmio(uint32_t bytes) { return bytes==PAGE_SIZE ? (void *)mmio : video+0x80000; }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
@@ -208,6 +209,7 @@ static void setup(unsigned bpp)
     ports=delays=resets=drains=gos=drawing=marker_calls=busy_reads=probe_calls=pause_calls=0;
     now=g_ticks=0; irq_depth=0; trace_count=0; claim_calls=map_calls=0;
     busy=dead=frozen=ignore_hide=ignore_depth=corrupt_draw=marker_short=stall_go=false; reset_works=lease_live=true;
+    activate_fail_at=-1;
     claim_fail_at=commit_error=close_error=stat_error=map_fail=pause_error=0; marker_size=0;
     attempt_owned=attempt_blocked=false; decline_reason="pending";
     registers=0; scratch=0; port_claim=reg_claim=scratch_claim=-1;
@@ -342,6 +344,11 @@ static void faults_and_markers(void)
     for (int fail=1;fail<=2;fail++) {
         setup(16); CHECK(!hiqv_attempt_begin(&vfs)); claim_fail_at=fail;
         CHECK(!hiqv_start(&fb,0) && !gos && port_claim<0 && reg_claim<0 && !registers);
+    }
+    for (int fail=1;fail<=2;fail++) {
+        setup(16); CHECK(!hiqv_attempt_begin(&vfs)); activate_fail_at=fail;
+        CHECK(!hiqv_start(&fb,0) && !gos && port_claim<0 && reg_claim<0 && !registers);
+        for (unsigned i=1;i<resource_used;i++) CHECK(resources[i].state==RS_RELEASED);
     }
     setup(16); CHECK(!hiqv_attempt_begin(&vfs)); map_fail=1;
     CHECK(!hiqv_start(&fb,0) && port_claim<0 && reg_claim<0 && !gos);

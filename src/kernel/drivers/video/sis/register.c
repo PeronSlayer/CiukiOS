@@ -160,7 +160,12 @@ static bool release_proof(int handle,gen_t gen)
 static void release_claim(int *handle,gen_t gen)
 {
     if (*handle<0) return;
-    if (!registry_quiesce(*handle,gen,release_proof) && !registry_release(*handle,gen)) *handle=-1;
+    const struct resource *r=registry_get((unsigned)*handle);
+    int e=r && r->generation==gen && r->state==RS_CLAIMED ?
+        (release_proof(*handle,gen) ? 0 : -EIO) : registry_quiesce(*handle,gen,release_proof);
+    if (!e) e=registry_release(*handle,gen);
+    if (!e) *handle=-1;
+    else registry_quarantine(*handle,gen);
 }
 static void cleanup(void)
 {

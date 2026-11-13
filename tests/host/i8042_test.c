@@ -555,7 +555,15 @@ int udelay(uint32_t us)
 static uint64_t read_tsc_serialized(void) { return ktime_cycles(); }
 #include "../../src/kernel/core/irq_budget.c"
 #include "../../src/kernel/core/registry.c"
+static unsigned release_fault;
+static int checked_registry_release(int h, gen_t g)
+{
+    if (release_fault && --release_fault==0) idle_proven[h]=false;
+    return registry_release(h,g);
+}
+#define registry_release checked_registry_release
 #include "../../src/kernel/drivers/i8042.c"
+#undef registry_release
 
 static void fake_reply_burst(struct fake_bus *b)
 {
@@ -740,6 +748,15 @@ static void test_policy_and_lifecycle(void)
         CHECK(strcmp(registry_get(i)->owner, "i8042"));
 
     reset_native();
+    while (registry_count()<63) {
+        uint32_t base=0x90000000u+registry_count()*4096u;
+        CHECK(registry_claim(RES_MMIO,base,base+4096u,"slot-filler",false)>=0);
+    }
+    reads=hw.reads; writes=hw.writes;
+    CHECK(i8042_init()==-ENOMEM); /* second unreserved IRQ claim fails */
+    CHECK(hw.reads==reads && hw.writes==writes && !registry_check_leaks("i8042"));
+
+    reset_native();
     unsigned owners = 0;
     CHECK(i8042_init() == 0);
     struct i8042_stats s;
@@ -806,6 +823,12 @@ static void test_policy_and_lifecycle(void)
     i8042_snapshot(&s);
     CHECK(s.generation && i8042_stop(s.generation) == 0);
     CHECK(pic_changes == pic_before); /* no OUT on reactivation either */
+    CHECK(i8042_init()==0);
+    i8042_snapshot(&s);
+    release_fault=2; /* one release succeeds; the next refuses its proof */
+    CHECK(i8042_stop(s.generation)==-EINVAL && native.stats.quarantined && !native.stats.active);
+    for (unsigned i=0;i<ARRAY_SIZE(native.handle);i++)
+        if (native.handle[i]>=0) CHECK(registry_get(native.handle[i])->state==RS_QUARANTINED);
     puts("i8042 PIC: IRQ/data/16 keyboard+AUX commands/clean stop+restart=0 writes after init; command byte IRQ gates verified PASS");
     printf("i8042 policy/claims/IRQ/quiescence: PASS\n");
 }

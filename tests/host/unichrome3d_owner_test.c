@@ -81,7 +81,7 @@ int registry_quiesce(int h,gen_t generation,registry_idle_proof_fn proof)
 }
 int registry_release(int h,gen_t generation)
 {
-    assert(h==5 && generation==resource.generation && resource.state==RS_QUIESCING);
+    assert(h==5 && generation==resource.generation && (resource.state==RS_QUIESCING || resource.state==RS_CLAIMED));
     resource.state=RS_RELEASED; held=false; releases++; return 0;
 }
 void *vmm_reserve_mmio(uint32_t bytes) { assert(bytes==UC3D_UMA_MAX); return uc_fake.ram; }
@@ -375,6 +375,7 @@ int main(void)
             uc_engine.cpu_safe=true; /* caller proof; real sync is in unichrome_test */
             assert(!uc3d_owner_stop(&uc_engine) && device.lost && marker_fresh && !releases && !revokes);
         }
+        if (fault==4) assert(releases==1 && !held && !quarantines && !maps);
         if (fault==8) assert(marker_fresh && !uc_engine.quarantined && releases==1);
         uc_finish();
     }

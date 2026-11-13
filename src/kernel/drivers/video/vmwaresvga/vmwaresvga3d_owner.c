@@ -80,8 +80,7 @@ static int release_claim(void)
 {
     if (claim<0) return 0;
     const struct resource *r=registry_get(claim);
-    /* The registry has no release for an unactivated claim; keep it. */
-    int e=r && r->state==RS_CLAIMED ? -EIO : registry_quiesce(claim,claim_generation,release_proof);
+    int e=r && r->state==RS_CLAIMED ? 0 : registry_quiesce(claim,claim_generation,release_proof);
     if (!e) e=registry_release(claim,claim_generation);
     if (e) registry_quarantine(claim,claim_generation);
     else claim=-1;

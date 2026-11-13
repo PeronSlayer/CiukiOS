@@ -124,6 +124,7 @@ int i8042_init(void) { return 0; }
 /* Safe boot selects the firmware input boundary; no device I/O here. */
 int biosvm_init(void) { return 0; }
 int fwinput_adapter_init(void) { return 0; }
+unsigned registry_check_leaks(const char *owner) { (void)owner; return 0; }
 unsigned registry_count(void) { CHECK(false); return 0; }
 const struct resource *registry_get(unsigned i) { (void)i; CHECK(false); return 0; }
 void file_clock_start(int64_t epoch, bool rtc) { (void)epoch; CHECK(rtc); }

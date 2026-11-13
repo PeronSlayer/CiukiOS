@@ -163,7 +163,9 @@ static bool registers_idle(int handle,gen_t gen)
 static int release_claim(int *handle,gen_t gen,registry_idle_proof_fn proof)
 {
     if (*handle<0) return 0;
-    int e=registry_quiesce(*handle,gen,proof);
+    const struct resource *r=registry_get((unsigned)*handle);
+    int e=r && r->generation==gen && r->state==RS_CLAIMED ?
+        (proof(*handle,gen) ? 0 : -EIO) : registry_quiesce(*handle,gen,proof);
     if (!e) e=registry_release(*handle,gen);
     if (!e) *handle=-1;
     return e;

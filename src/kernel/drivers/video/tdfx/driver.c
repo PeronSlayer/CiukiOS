@@ -137,13 +137,19 @@ static bool resource_idle(int handle,gen_t generation)
 static int release_access(void)
 {
     if (cursor_claim>=0) {
-        int err=registry_quiesce(cursor_claim,cursor_generation,resource_idle);
+        const struct resource *r=registry_get(cursor_claim);
+        int err=r && r->generation==cursor_generation && r->state==RS_CLAIMED ?
+            (resource_idle(cursor_claim,cursor_generation) ? 0 : -EIO) :
+            registry_quiesce(cursor_claim,cursor_generation,resource_idle);
         if (!err) err=registry_release(cursor_claim,cursor_generation);
         if (err) return err;
         cursor_claim=-1;
     }
     if (register_claim>=0) {
-        int err=registry_quiesce(register_claim,register_generation,resource_idle);
+        const struct resource *r=registry_get(register_claim);
+        int err=r && r->generation==register_generation && r->state==RS_CLAIMED ?
+            (resource_idle(register_claim,register_generation) ? 0 : -EIO) :
+            registry_quiesce(register_claim,register_generation,resource_idle);
         if (!err) err=registry_release(register_claim,register_generation);
         if (err) return err;
         register_claim=-1;

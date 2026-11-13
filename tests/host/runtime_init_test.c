@@ -135,6 +135,17 @@ struct ata_device *ata_device_get(unsigned c, unsigned u)
     static struct ata_device d;
     return disk && !c && !u ? &d : 0;
 }
+static unsigned finished_checks;
+unsigned registry_check_leaks(const char *owner) {
+    CHECK(owner != 0);
+    if (!strcmp(owner,"panel-detect")) finished_checks|=1;
+    if (!strcmp(owner,"probes")) finished_checks|=2;
+    if (!strcmp(owner,"fbdev")) finished_checks|=4;
+    if (!strcmp(owner,"i8042")) finished_checks|=8;
+    if (!strcmp(owner,"ata0")) finished_checks|=16;
+    if (!strcmp(owner,"ata1")) finished_checks|=32;
+    return 0;
+}
 unsigned registry_count(void) { return quarantined ? 1 : 0; }
 const struct resource *registry_get(unsigned i)
 {
@@ -299,6 +310,7 @@ static void reset(uint32_t flags, bool firmware, bool lfb)
     fb_result = input_result = bios_result = adapter_result = ata_result = 0;
     disk = quarantined = fail_expected = false;
     calls = optional_records = consoles = logs = 0;
+    finished_checks=0;
     files_ready = false;
     usb_blocked = false;
     order[0] = provenance[0] = 0;
@@ -498,6 +510,7 @@ int main(void)
     reset(CBI_F_TEXT_MODE, false, false); verify("FNA", 2, "ready", "ready", "absent", 0);
     reset(0, false, true); fb_result = -EINVAL; input_result = -5; ata_result = -5; verify("FNA", 2, "failed", "failed", "failed", 3);
     CHECK(state.fb_error == -EINVAL && state.input_error == -5 && state.ata_error == -5);
+    CHECK(finished_checks==63);
     reset(0, false, true); quarantined = true; verify("FNA", 2, "ready", "ready", "failed", 1);
     reset(0, false, true); disk = quarantined = true; verify("FNA", 2, "ready", "ready", "failed", 1);
     reset(0, true, true); adapter_result = -5; verify("FBWHNA", 2, "ready", "ready", "absent", 0);

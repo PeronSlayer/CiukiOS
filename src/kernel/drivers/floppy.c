@@ -114,7 +114,9 @@ static bool stopped_claim(int handle, gen_t generation)
 static int release_claims(struct fdc *c)
 {
     for (unsigned i=0;i<c->claim_count;i++) {
-        int e=registry_quiesce(c->claims[i],c->generations[i],stopped_claim);
+        const struct resource *r=registry_get(c->claims[i]);
+        int e=r && r->generation==c->generations[i] && r->state==RS_CLAIMED ? 0 :
+            registry_quiesce(c->claims[i],c->generations[i],stopped_claim);
         if (!e) e=registry_release(c->claims[i],c->generations[i]);
         if (e) { quarantine(c); return -FS_EQUARANTINED; }
     }

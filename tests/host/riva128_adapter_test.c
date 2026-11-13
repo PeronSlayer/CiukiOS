@@ -11,7 +11,7 @@ uint64_t g_tsc_per_ms;
 static struct pci_func cards[2];
 static unsigned card_count,resource_count,claim_calls,releases,maps,revokes,probe_calls;
 static int claim_fail_after,map_fail_after;
-static bool exclusive,fail_probe,fail_release;
+static bool exclusive,fail_probe,fail_release,reject_activation;
 static struct resource resources[16];
 static struct vfs fs;
 static struct fat_volume volume;
@@ -40,16 +40,16 @@ int registry_claim(enum res_type type,uint32_t start,uint32_t end,const char *ow
     return (int)h;
 }
 int registry_activate(int h,gen_t gen)
-{ assert(resources[h].generation==gen); resources[h].state=RS_ACTIVE; return 0; }
+{ assert(resources[h].generation==gen); if (reject_activation) return -EIO; resources[h].state=RS_ACTIVE; return 0; }
 int registry_quiesce(int h,gen_t gen,registry_idle_proof_fn fn)
 {
-    assert(resources[h].generation==gen);
+    assert(resources[h].generation==gen && resources[h].state==RS_ACTIVE);
     if (fail_release) return -EIO;
     resources[h].state=RS_QUIESCING;
     return fn(h,gen) ? 0 : -EIO;
 }
 int registry_release(int h,gen_t gen)
-{ assert(resources[h].generation==gen); resources[h].state=RS_RELEASED; releases++; return 0; }
+{ assert(resources[h].generation==gen && (resources[h].state==RS_CLAIMED || resources[h].state==RS_QUIESCING)); resources[h].state=RS_RELEASED; releases++; return 0; }
 void *vmm_reserve_mmio(uint32_t bytes) { return calloc(1,bytes); }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
 {
@@ -247,6 +247,9 @@ static void teardown_failure(void)
 }
 int main(void)
 {
+    reset(32); reject_activation=true;
+    assert(!activate() && !fake.writes && releases==1 && claims[0]<0);
+    reject_activation=false;
     nomination(); markers(); success(32); success(16); success(15); activation_failures(); teardown_failure();
     reset(32); for (unsigned i=0;i<ARRAY_SIZE(windows);i++) free(windows[i].reservation);
     free(fake.regs);

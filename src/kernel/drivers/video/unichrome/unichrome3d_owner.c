@@ -214,7 +214,9 @@ static bool release_proof(int handle,gen_t generation)
 static int release_heap(void)
 {
     if (heap_claim<0) return 0;
-    int err=registry_quiesce(heap_claim,claim_generation,release_proof);
+    const struct resource *r=registry_get(heap_claim);
+    int err=r && r->generation==claim_generation && r->state==RS_CLAIMED ? 0 :
+        registry_quiesce(heap_claim,claim_generation,release_proof);
     if (!err) err=registry_release(heap_claim,claim_generation);
     if (err) registry_quarantine(heap_claim,claim_generation);
     else heap_claim=-1;

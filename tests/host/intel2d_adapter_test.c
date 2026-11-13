@@ -106,8 +106,9 @@ int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char 
     resources[i]=(struct resource){type,start,end,name,100+i,RS_CLAIMED,false};
     return (int)i;
 }
+static bool reject_activation;
 int registry_activate(int i, gen_t generation)
-{ CHECK(resources[i].generation==generation); resources[i].state=RS_ACTIVE; return 0; }
+{ CHECK(resources[i].generation==generation); if (reject_activation) return -EIO; resources[i].state=RS_ACTIVE; return 0; }
 int registry_quiesce(int i, gen_t generation, registry_idle_proof_fn proof)
 {
     CHECK(registry_valid(i,generation)); CHECK(proof(i,generation));
@@ -115,7 +116,7 @@ int registry_quiesce(int i, gen_t generation, registry_idle_proof_fn proof)
 }
 int registry_release(int i, gen_t generation)
 {
-    CHECK(resources[i].generation==generation && resources[i].state==RS_QUIESCING);
+    CHECK(resources[i].generation==generation && (resources[i].state==RS_QUIESCING || resources[i].state==RS_CLAIMED));
     resources[i].state=RS_RELEASED; releases++; return 0;
 }
 void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uc)
@@ -303,6 +304,10 @@ static void unqualified_chips(void)
 }
 int main(void)
 {
+    reset(); reject_activation=true;
+    CHECK(acquire(0,0xf0000000,MMIO_BYTES)==-EIO && !maps);
+    CHECK(!release_all() && releases==1 && leases[0].handle<0);
+    reject_activation=false;
     unqualified_chips();
     reset(); CHECK(probe(&functions[1]) && eligible(&fb));
     CHECK(!claims && !files && !maps && !cfg_writes);

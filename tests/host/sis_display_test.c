@@ -26,7 +26,7 @@ static uint8_t pixels[64*64*4+64], expected[sizeof(pixels)], cursor_bytes[4096];
 static struct fb_device display;
 static struct pci_func cards[2];
 static unsigned card_count, presenter, probes, claims, maps, revokes, yields;
-static bool claim_failure, mapping_failure;
+static bool claim_failure, mapping_failure, activation_failure;
 static struct resource resources[8];
 static unsigned resource_count;
 struct write_event { unsigned reg, width; uint32_t value; };
@@ -154,11 +154,11 @@ int registry_claim(enum res_type type,uint32_t first,uint32_t end,const char *na
     return (int)n;
 }
 int registry_activate(int h,gen_t gen)
-{ CHECK(!presenter && resources[h].generation==gen); resources[h].state=RS_ACTIVE; return 0; }
+{ CHECK(!presenter && resources[h].generation==gen); if (activation_failure) return -EIO; resources[h].state=RS_ACTIVE; return 0; }
 int registry_quiesce(int h,gen_t gen,registry_idle_proof_fn proof)
-{ CHECK(!presenter || (!engine.active && engine.cpu_safe)); if (!proof(h,gen)) return -EIO; resources[h].state=RS_QUIESCING; return 0; }
+{ CHECK(resources[h].generation==gen && resources[h].state==RS_ACTIVE); CHECK(!presenter || (!engine.active && engine.cpu_safe)); if (!proof(h,gen)) return -EIO; resources[h].state=RS_QUIESCING; return 0; }
 int registry_release(int h,gen_t gen)
-{ CHECK((!presenter || (!engine.active && engine.cpu_safe)) && resources[h].generation==gen); resources[h].state=RS_RELEASED; return 0; }
+{ CHECK((!presenter || (!engine.active && engine.cpu_safe)) && resources[h].generation==gen && (resources[h].state==RS_CLAIMED || resources[h].state==RS_QUIESCING)); resources[h].state=RS_RELEASED; return 0; }
 int registry_quarantine(int h,gen_t gen)
 { CHECK(resources[h].generation==gen); resources[h].state=RS_QUARANTINED; return 0; }
 void *vmm_reserve_mmio(uint32_t size)
@@ -229,7 +229,7 @@ static void setup(enum sis_generation generation,unsigned bpp)
     authorized=marker_owned=blocked=false; charged3d=false; recoveries=0;
     reg_claim=port_claim=scratch_claim=-1;
     registers=0; reg_window=cursor_window=0; cursor_mapping=cursor_bytes;
-    presenter=probes=claims=maps=revokes=yields=0; claim_failure=mapping_failure=false;
+    presenter=probes=claims=maps=revokes=yields=0; claim_failure=mapping_failure=activation_failure=false;
     marker_size=legacy_size=commits=closes=destroys=0; fs_failure=0;
     memset(&volume,0,sizeof(volume)); memset(&volume_fs,0,sizeof(volume_fs));
     volume.mounted=true; volume_fs.volumes[2]=&volume;
@@ -383,6 +383,8 @@ static void failures_and_probe(void)
         CHECK(eligible(&display));
         claim_failure=true; CHECK(!map_resources() && !engine.touched); claim_failure=false;
         mapping_failure=true; CHECK(!map_resources() && !engine.touched && reg_claim<0 && port_claim<0 && scratch_claim<0); mapping_failure=false;
+        activation_failure=true; CHECK(!map_resources() && !engine.touched && reg_claim<0 && port_claim<0 && scratch_claim<0);
+        CHECK(resources[resource_count-1].state==RS_RELEASED); activation_failure=false;
 
         setup(gen,32); activate(); presenter=1;
         model.busy=true; model.frozen=true; reads=model.reads;

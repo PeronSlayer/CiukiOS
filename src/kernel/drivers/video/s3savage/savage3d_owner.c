@@ -439,9 +439,7 @@ static int release_claims(void)
     int error=0;
     for (int i=1;i>=0;i--) if (claims[i]>=0) {
         const struct resource *r=registry_get(claims[i]);
-        /* The registry has no release operation for an unactivated claim.
-         * An unexpected activation failure must retain that reservation. */
-        int e=r && r->state==RS_CLAIMED ? -EIO : registry_quiesce(claims[i],generations[i],release_proof);
+        int e=r && r->state==RS_CLAIMED ? 0 : registry_quiesce(claims[i],generations[i],release_proof);
         if (!e) e=registry_release(claims[i],generations[i]);
         if (e) {
             klog("[3d] release_failed index=%d error=%d handle=%d generation=%u lease_generation=%u lease_state=%d",

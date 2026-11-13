@@ -141,7 +141,9 @@ static int release(void)
     unmap();
     int error=0;
     for (unsigned i=0;i<ARRAY_SIZE(claims);i++) if (claims[i]>=0) {
-        int e=registry_quiesce(claims[i],generations[i],idle_proof);
+        const struct resource *r=registry_get(claims[i]);
+        int e=r && r->generation==generations[i] && r->state==RS_CLAIMED ? 0 :
+            registry_quiesce(claims[i],generations[i],idle_proof);
         if (!e) e=registry_release(claims[i],generations[i]);
         if (e) error=e; else claims[i]=-1;
     }
