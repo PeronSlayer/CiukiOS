@@ -771,3 +771,34 @@ unqualified; no sanitizer flags were relaxed. Exact commands, results and
 all 26 dispositions are in `build/codex/fx-w16r7-report.md` (also copied to
 the directive's `build/codex/fx-w16r7.md`). The lead must rerun the blocked
 checks outside this sandbox before integration/image qualification.
+
+### Flat-thunk follow-up
+
+Wine 10.0 `krnl386.exe16/thunk.c`, `_loadthunk` (local upstream source,
+lines 251–280), resolves the requested partner before checking its thunk
+export and checksum. The same sequence is visible in the upstream
+[thunk implementation](https://raw.githubusercontent.com/wine-mirror/wine/master/dlls/krnl386.exe16/thunk.c).
+Microsoft [Q154093](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/154/093.HTM)
+describes a flat thunk as a specific pair of cooperating DLLs.
+
+The retained LS connection added in this round skipped partner lookup on a
+duplicate attach. Consequently, the production fixture's deliberate attach
+to `NOSUCH16.DLL` incorrectly succeeded by reusing THKDLL16's slot, so its
+refusal-check bit could not be set. Decision: before reusing or detaching an
+existing connection, resolve the requested NE name and require its slot to
+match the retained partner. Keep the owned reference, duplicate-attach
+idempotence, checksum checks and native token acquisition. No QT/FT target
+provenance restriction needs relaxing. The dispatcher regression checks a
+missing partner and a different loaded partner for both attach and detach,
+then verifies that the original table/reference and legitimate detach work.
+The regression fails on `62cf75335` at the missing-partner assertion.
+
+With the fix, the dispatcher reaches LeakSanitizer shutdown without a
+behavioral assertion or sanitizer finding; the sandbox blocks LSan's
+ptrace operation. The full Win16 rerun attempts 77 tests (3 failures,
+25 errors from LSan or Watcom SIGSYS); the related Win32 rerun attempts
+27 (6 failures from LSan or i386 SIGSYS, 3 skips). Both production USER32
+replays pass in an explicit two-test run. No sanitizer settings were
+relaxed. The lead must still rerun the production flat-thunk and transfer
+applications outside the sandbox; `mask=ff` / exit 31 is not claimed from
+this host run. Exact commands and logs are in the worktree report.

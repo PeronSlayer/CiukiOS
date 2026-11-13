@@ -181,6 +181,16 @@ static void review_thunks(struct fixture *f,struct w16_host *h,unsigned task) {
     assert(w16_host_thunk_connect32(h,base,base+128,path,"NATIVE.DLL",0x10000000,1));
     assert(m->usage==uses+1 && get(data+8,4));
     assert(w16_host_thunk_connect32(h,base,base+128,path,"NATIVE.DLL",0x10000000,1) && m->usage==uses+1);
+    /* Reusing the PE record must still validate the requested NE partner.
+     * The production flat-thunk fixture probes a missing DLL before its
+     * legitimate detach; a different loaded DLL must not alias it either. */
+    uint32_t connected_table=get(data+8,4);
+    const char *wrong_partners[]={"NOSUCH16.DLL","DEPDLL.DLL"};
+    for(unsigned k=0;k<sizeof(wrong_partners)/sizeof(wrong_partners[0]);k++) {
+        assert(!w16_host_thunk_connect32(h,base,base+128,wrong_partners[k],"NATIVE.DLL",0x10000000,1));
+        assert(!w16_host_thunk_connect32(h,base,base+128,wrong_partners[k],"NATIVE.DLL",0x10000000,0));
+        assert(m->usage==uses+1 && get(data+8,4)==connected_table);
+    }
     f->tid=owner+1;uint32_t table=get(data+8,4);
     assert(!w16_host_thunk_connect32(h,base,base+128,path,"NATIVE.DLL",0x10000000,0));
     assert(m->usage==uses+1 && get(data+8,4)==table);f->tid=owner;

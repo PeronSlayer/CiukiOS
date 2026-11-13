@@ -563,6 +563,10 @@ static uint32_t connect32_locked(struct w16_host *h,uint32_t td32,uint32_t name,
     uint32_t slot,segptr;int connection=-1,retained=0;
     if(ls) {
         for(unsigned k=0;k<W16_FLAT_THUNKS;k++)if(h->ls[k].used && h->ls[k].td32==td32 && h->ls[k].module32==module){connection=(int)k;break;}
+        /* A retained record identifies one NE partner. Do not let a new
+         * module16 silently reuse it (Wine _loadthunk resolves module16
+         * before validating the thunk data on each attach). */
+        if(connection>=0 && (w16_ldr_find(&h->loader,base,&slot) || slot!=h->ls[connection].slot))return 0;
         if(reason==0) {
             if(connection<0)return 0;
             slot=h->ls[connection].slot;h->ls[connection].used=0;w16_put32(data+8,0);
