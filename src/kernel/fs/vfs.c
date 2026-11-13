@@ -252,8 +252,33 @@ struct vfs_reader {
     struct vfs_reader *next;
     const bool *busy;
     unsigned drive;
+    uintptr_t token;
+    uint32_t task_generation;
     struct vfs_hold_info owner;
 };
+int vfs_read_watch_snapshot(struct vfs *v,uint32_t now,struct vfs_read_watch out[VFS_READ_WATCH_RECORDS])
+{
+    /* Never join the wait graph we are diagnosing. This also protects the
+     * stack-owned list on the pthread host. No allocation, sink or I/O. */
+    if (!fs_lock_try_take(&v->lock)) return -FS_EBUSY;
+    unsigned n=0,scanned=0;
+    for (const struct vfs_reader *r=v->reader_owners;r && scanned<VFS_READ_WATCH_SCAN;r=r->next,scanned++) {
+        uint32_t ms=now-r->owner.started;
+        /* A reader may start after the caller sampled 'now'. Do not turn
+         * that preemption into a near-UINT32_MAX false stall. */
+        if ((int32_t)ms<(int32_t)VFS_READ_WATCH_MS) continue;
+        unsigned at=n;
+        if (n<VFS_READ_WATCH_RECORDS) n++;
+        else {
+            at=out[0].ms<out[1].ms ? 0 : 1;
+            if (ms<=out[at].ms) continue;
+        }
+        out[at]=(struct vfs_read_watch){.owner=r->owner,.token=r->token,
+            .task_generation=r->task_generation,.ms=ms,.drive=r->drive};
+    }
+    fs_lock_drop(&v->lock);
+    return (int)n;
+}
 static bool read_compatible(const char *op) {
     static const char *const immutable[]={"commit","mkdir","read","open","lookup","readdir","find","stat","chdir"};
     for (unsigned i=0;i<sizeof(immutable)/sizeof(*immutable);i++)
@@ -2360,12 +2385,15 @@ static void reader_begin(struct vfs *v,struct vfs_reader *reader,unsigned drive,
      * reader's own request only: no task, operation or site is inherited.
      * A reader without an explicit site stays fallback-attributed. */
     const struct vfs_request *r=fs_request_current();
-    *reader=(struct vfs_reader){.next=v->reader_owners,.busy=busy,.drive=drive,
+    *reader=(struct vfs_reader){.next=v->reader_owners,.busy=busy,.drive=drive,.token=fs_task_token(),
         .owner={.task=fs_request_identity(r),.started=fs_now_ms(),.attribution=VFS_ATTR_OPERATION,
             .file_read=true,.read_bytes=n>UINT32_MAX?UINT32_MAX:(uint32_t)n,
             .cache_hits=r && r->read_evidence?r->read_evidence->hits:0,
             .chain_steps=r && r->read_evidence?r->read_evidence->chain_steps:0,
             .fat_reads=r && r->read_evidence?r->read_evidence->fat_reads:0}};
+#ifndef FS_HOST
+    reader->task_generation=g_current ? g_current->generation : 0;
+#endif
     tag_copy(reader->owner.op,"read");
     tag_copy(reader->owner.site,r && r->site && *r->site ? r->site : "vfs");
     if (r && r->site && *r->site) reader->owner.attribution|=VFS_ATTR_SITE;

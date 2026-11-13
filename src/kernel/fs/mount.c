@@ -1745,14 +1745,55 @@ int storage_stall_describe(const struct storage *s, uint32_t now, const char *st
     return n > 0 && (size_t)n < size ? n : 0;
 }
 #ifndef FS_HOST
+/* fx-q1freeze: writer progress alone cannot detect a private SSH/DOS read
+ * that never returns. cpustat samples at most 128 readers, with a try-lock,
+ * and emits at most two records per 10 s outside every filesystem lock.
+ * Scheduling/wait evidence is copied under IRQ exclusion on this UP kernel;
+ * never dereference a task token after its task might have been reaped. */
+static unsigned storage_read_stall_poll(struct storage *s,uint32_t now)
+{
+    static uint32_t reported;
+    static bool valid;
+    if (valid && now-reported<STORAGE_STALL_REPEAT_MS) return 0;
+    struct vfs_read_watch rows[VFS_READ_WATCH_RECORDS];
+    int n=vfs_read_watch_snapshot(&s->vfs,now,rows);
+    if (n<=0) return 0;
+    valid=true; reported=now;
+    for (int i=0;i<n;i++) {
+        const struct vfs_read_watch *r=&rows[i];
+        char wait[48]; const char *state="gone"; uint32_t ready_ms=0;
+        uint32_t flags=irq_save();
+        const struct task *t=sched_tasks(); unsigned scanned=0;
+        for (;t && scanned<1024u;t=t->all_next,scanned++) if ((uintptr_t)t==r->token) break;
+        if (t && scanned<1024u && t->generation==r->task_generation) {
+            const struct task *peer=t->waiting_on ? t->waiting_on->owner : t->depends_on;
+            state=t->state==T_READY ? "ready" : t->state==T_RUNNING ? "running" : t->state==T_BLOCKED ? "blocked" : "other";
+            if (t->state==T_READY) ready_ms=(uint32_t)(g_ticks-t->ready_since);
+            if (peer) ksnprintf(wait,sizeof(wait),"%s:%s#%u",t->waiting_on ? "lock" :
+                t->depend_reason==FS_DEPEND_CACHE ? "cache" : t->depend_reason==FS_DEPEND_IO ? "io" : "drive",peer->name,peer->id);
+            else ksnprintf(wait,sizeof(wait),"%s",t->state==T_BLOCKED ? "event" : "none");
+        } else ksnprintf(wait,sizeof(wait),"none");
+        irq_restore(flags);
+        klog_periodic("[storage] read_stall drive=%c ms=%u task=%s#%u op=%s site=%s bytes=%u state=%s ready_ms=%u wait=%s",
+            'A'+r->drive,r->ms,r->owner.task.name,r->owner.task.id,r->owner.op,r->owner.site,
+            r->owner.read_bytes,state,ready_ms,wait);
+    }
+    if (blackbox_flush_request) blackbox_flush_request();
+    return (unsigned)n;
+}
 unsigned storage_stall_poll(uint32_t now)
 {
     static uint32_t reported;
     struct storage *s = &system_storage;
+    if (!s->ready || s->stopped) return 0;
+    unsigned reads=storage_read_stall_poll(s,now);
+    /* The try-lock's release may have scheduled writer progress/stop/reap.
+     * A fresh beat must not wrap against the caller's older time sample. */
+    now=fs_now_ms();
     struct task *w = __atomic_load_n(&writer_task, __ATOMIC_ACQUIRE);
-    if (!s->ready || s->stopped || !w) return 0;
+    if (!w) return reads;
     uint32_t beat = __atomic_load_n(&writer_beat, __ATOMIC_ACQUIRE);
-    if (!storage_stall_due(now, beat, &reported)) return 0;
+    if (!storage_stall_due(now, beat, &reported)) return reads;
     /* One consistent uniprocessor snapshot; nothing is taken or waited for. */
     char wait[48], a[240], b[240];
     uint32_t f = irq_save();
@@ -1772,7 +1813,7 @@ unsigned storage_stall_poll(uint32_t now)
     if (na) klog_periodic("%s", a);
     if (nb) klog_periodic("%s", b);
     if (blackbox_flush_request) blackbox_flush_request();
-    return 1;
+    return 1+reads;
 }
 #endif
 int storage_writeback(struct storage *s, uint32_t now)

@@ -117,6 +117,7 @@ int dosvm_joystick_port(struct dosvm *, uint16_t, unsigned, bool, uint32_t *, vo
 int dosvm_joystick_bios(struct dosvm *, struct v86_frame *) __attribute__((weak));
 void dosvm_pit_init(struct dosvm *);
 int dosvm_pit_port(struct dosvm *, uint16_t, unsigned, bool, uint32_t *, void *);
+bool dosvm_pit_read_latched(struct dosvm *, uint16_t, uint32_t *);
 void dosvm_pit_advance(struct dosvm *, uint64_t host_ticks);
 void dosvm_pit_complete(struct dosvm *);
 void dosvm_pit_sync(struct dosvm *);
