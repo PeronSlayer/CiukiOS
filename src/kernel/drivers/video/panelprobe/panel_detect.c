@@ -7,6 +7,14 @@
 #include <ciuki/panel.h>
 static uint8_t panel_in(void *ctx,uint16_t p) { (void)ctx;return inb(p); }
 static void panel_out(void *ctx,uint16_t p,uint8_t v) { (void)ctx;outb(p,v); }
+static bool panel_ports_free(void)
+{
+    for (unsigned i=0;i<registry_count();i++) {
+        const struct resource *r=registry_get(i);
+        if (r && r->type==RES_PORT && r->state!=RS_RELEASED && r->start<0x3e0 && r->end>0x3b0) return false;
+    }
+    return true;
+}
 void display_detect_panel(void)
 {
     if (g_boot.flags&CBI_F_TEXT_MODE) return;
@@ -21,12 +29,16 @@ void display_detect_panel(void)
         bool neo=p->vendor==0x10c8 && (p->device==1 || p->device==2 || p->device==3 ||
             p->device==0x83 || p->device==4 || p->device==5 || p->device==0x25 || p->device==6 || p->device==0x16);
         if (!savage && !neo) continue;
-        int claim=registry_claim(RES_PORT,0x3b0,0x3e0,"panel-detect",false);
-        if (claim<0) continue;
+        /* fx-panelports: this read runs before sti() (core/main.c), where the
+         * registry's activate/quiesce/release sequence cannot run (quiesce
+         * needs IF=1), so a claim taken here was never released: it held
+         * 3b0-3e0 for the whole session, the Savage driver's VGA claim and
+         * LPT1 (3bc-3bf) failed with an overlap and 2D/3D acceleration was
+         * off (T23 boots 9-10 of img45b, "port_claim_failed"). Single
+         * threaded early boot: read only while no owner holds the range. */
+        if (!panel_ports_free()) continue;
         uint16_t w=0,h=0;
         int found=savage ? ciuki_panel_savage(&io,&w,&h) : ciuki_panel_neomagic(&io,&w,&h);
-        const struct resource *r=registry_get(claim);
-        if (r) (void)registry_release(claim,r->generation);
         if (found) {
             g_boot.panel_width=w;g_boot.panel_height=h;
             g_boot.panel_source=savage ? CBI_PANEL_SAVAGE : CBI_PANEL_NEOMAGIC;
