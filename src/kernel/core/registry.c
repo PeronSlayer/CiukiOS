@@ -202,14 +202,25 @@ int registry_offer_takeover(int h, gen_t generation, const char *successor,
     return e;
 }
 
+static void release_failure(const struct resource *, int, gen_t, const char *, int);
+static int quiesce_failure(int h, gen_t generation, int error)
+{
+    uint32_t f = irq_save();
+    struct resource r = h >= 0 && (unsigned)h < nres ? res[h] :
+        (struct resource){ .state = RS_RELEASED };
+    irq_restore(f);
+    release_failure(&r, h, generation, "quiesce", error);
+    return error;
+}
+
 int registry_quiesce(int h, gen_t generation, registry_idle_proof_fn proof)
 {
     if (!proof || !(read_eflags() & 0x200))
-        return -EINVAL;
+        return quiesce_failure(h, generation, -EINVAL);
     uint32_t f = irq_save();
     if (!matches(h, generation) || res[h].state != RS_ACTIVE) {
         irq_restore(f);
-        return -EINVAL;
+        return quiesce_failure(h, generation, -EINVAL);
     }
     res[h].state = RS_QUIESCING;
     inventory_generation++;
@@ -218,24 +229,38 @@ int registry_quiesce(int h, gen_t generation, registry_idle_proof_fn proof)
     f = irq_save();
     if (!matches(h, generation) || res[h].state != RS_QUIESCING) {
         irq_restore(f);
-        return -EINVAL;
+        return quiesce_failure(h, generation, -EINVAL);
     }
     if (!idle) {
         registry_quarantine(h, generation);
         irq_restore(f);
-        return -EFAULT;
+        return quiesce_failure(h, generation, -EFAULT);
     }
     idle_proven[h] = true;
     irq_restore(f);
     return 0;
 }
 
+/* Snapshot under exclusion; formatting/logging must not hold the IRQ lock. */
+static void release_failure(const struct resource *r, int h, gen_t generation,
+                            const char *operation, int error)
+{
+    klog("[registry] %s-failed owner=%s range=%u:%x-%x state=%d error=%d handle=%d generation=%u current_generation=%u",
+         operation, r->owner ? r->owner : "unknown", r->type, r->start, r->end,
+         (int)r->state, error, h, generation, r->generation);
+}
+
 int registry_release(int h, uint32_t generation)
 {
     uint32_t f = irq_save();
-    if (!matches(h, generation) || res[h].state != RS_QUIESCING || !idle_proven[h] ||
+    bool slot = h >= 0 && (unsigned)h < nres;
+    if (!matches(h, generation) ||
+        (res[h].state != RS_CLAIMED &&
+         (res[h].state != RS_QUIESCING || !idle_proven[h])) ||
         irq_claim_attached(h, generation)) {
+        struct resource failed = slot ? res[h] : (struct resource){ .state = RS_RELEASED };
         irq_restore(f);
+        release_failure(&failed, h, generation, "release", -EINVAL);
         return -EINVAL;
     }
     res[h].state = RS_RELEASED;
@@ -245,6 +270,24 @@ int registry_release(int h, uint32_t generation)
     counters.live--;
     irq_restore(f);
     return 0;
+}
+
+unsigned registry_check_leaks(const char *owner)
+{
+    unsigned leaks = 0;
+    if (!owner) return 0;
+    for (unsigned i = 0; i < nres; i++) {
+        uint32_t f = irq_save();
+        struct resource r = res[i];
+        bool leaked = same_owner(r.owner, owner) &&
+            (r.state == RS_CLAIMED || r.state == RS_ACTIVE || r.state == RS_QUIESCING);
+        irq_restore(f);
+        if (!leaked) continue;
+        klog("[registry] leaked-claim owner=%s range=%u:%x-%x state=%d generation=%u",
+             r.owner, r.type, r.start, r.end, (int)r.state, r.generation);
+        leaks++;
+    }
+    return leaks;
 }
 
 void registry_snapshot(struct registry_stats *out)

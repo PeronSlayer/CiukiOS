@@ -104,6 +104,40 @@ only then free buffers/claims. Generations MUST reject stale completions.
 Unknown devices MUST receive no VMM enablement. Firmware dependencies remain
 reserved; blindly clearing every PCI bus-master bit is not safe isolation.
 
+### Unactivated rollback and leak diagnostics (fx-regrelease)
+
+Research checked 2026-11-13: the owner's Windows 98 Resource Kit,
+`wrkc28_6.htm`, describes resource arbitration before driver configuration.
+Microsoft's [Stopping a Device after a Failed Start (Windows 98/Me)](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/stopping-a-device-after-a-failed-start--windows-98-me-)
+requires stopping failed starts and releasing their hardware resources. This is
+Windows 98/Me WDM guidance, not NTVDM behavior. These sources establish the
+ownership principle; Ciuki's state transitions are its own implementation.
+
+Repository audit: `registry_release` previously accepted only a proven
+QUIESCING claim. Untouched rollback in COM, gameport, HiQV and several display
+adapters could therefore strand a CLAIMED reservation; UniChrome attempted
+release even from ACTIVE. The decision is to permit CLAIMED -> RELEASED in
+`registry_release`, with the same generation and no-attached-IRQ checks. The
+caller asserts that no hardware I/O, work submission or surviving mapping has
+occurred under that claim. Activate **before** hardware access; reversible
+probes that touch hardware must use the full idle-proof sequence. ACTIVE,
+unproven QUIESCING, firmware/discovery and quarantine remain unreleasable.
+This rollback is safe with IF=0; quiescence of active devices still needs IF=1.
+
+Failed release and quiescence attempts log owner, type/range, state and error
+centrally, outside the registry IRQ lock. Callers retain the handle or quarantine
+it on failure. `registry_check_leaks(owner)` reports outstanding CLAIMED,
+ACTIVE or QUIESCING claims for an explicitly finished owner; retained quarantine,
+firmware reservations and read-only discovery are not leaks. Boot completion
+checks the panel/probe owners and failed synchronous framebuffer/input/ATA
+owners; registry probes check their own temporary owners when they finish.
+Deferred display start checks the failed driver's resource namespace, including
+SiS/Savage aliases and retained claims on retry. It does not classify another
+task's concurrent acquisitions as leaks. These checks only diagnose, never
+reclaim uncertain hardware automatically. COM probes activate before I/O;
+inherited live or unproved UART state retains both port/IRQ exclusions in
+quarantine rather than supplying a false idle proof.
+
 **[F3, f3-43]** A stopped CPU PORT/MMIO access lease can explicitly offer
 takeover to a named successor after a separate proof revokes its aliases and
 establishes safety. Only an exact type/range claim consumes the offer, with

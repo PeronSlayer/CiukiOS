@@ -211,7 +211,11 @@ int gameport_admit(uint16_t base, const struct pci_func *pci, const struct gamep
     const struct resource *r=registry_get((unsigned)h);
     if (!r) return -EIO;
     p->claim=h; p->lease=r->generation;
-    if (registry_activate(h,p->lease)) { registry_release(h,p->lease); return -EBUSY; }
+    if (registry_activate(h,p->lease)) {
+        if (!registry_release(h,p->lease)) p->claim=-1;
+        else registry_quarantine(h,p->lease);
+        return -EBUSY;
+    }
     p->io=*io; p->base=base; p->used=true;
     if (pci) p->pci=*pci;
     p->reason="Analog port claimed; no connected axes detected.";

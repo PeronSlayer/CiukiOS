@@ -259,6 +259,7 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/kernel_sync_test.c" \
     "$root/tests/host/entropy/unavailable_stub.c" -o "$out/kernel_sync_test"
 "$out/kernel_sync_test"
+python3 -B "$root/tests/host/test_registry_rollback.py"
 # fx-5 follow-up: cross-object kmutex nestings keep their explicit levels.
 python3 -B -m unittest discover -s "$root/tests/host" -p test_lock_levels.py
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \

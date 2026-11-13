@@ -100,6 +100,9 @@ static void fixture_seed(void) { }
 #define registry_quarantine fixture_registry_quarantine
 #define registry_offer_takeover fixture_registry_offer_takeover
 #define registry_quiesce fixture_registry_quiesce
+#define release_failure fixture_release_failure
+#define quiesce_failure fixture_quiesce_failure
+#define registry_check_leaks fixture_registry_check_leaks
 #define registry_release fixture_registry_release
 #define registry_snapshot fixture_registry_snapshot
 #define registry_inventory fixture_registry_inventory
@@ -169,6 +172,9 @@ static void fixture_seed(void) { }
 #undef registry_quarantine
 #undef registry_offer_takeover
 #undef registry_quiesce
+#undef release_failure
+#undef quiesce_failure
+#undef registry_check_leaks
 #undef registry_release
 #undef registry_snapshot
 #undef registry_inventory
@@ -406,6 +412,7 @@ int probe_registry(void)
     }
     bool shared = shared_fixture();
     ok = shared && ok;
+    if (registry_check_leaks("registry-scratch") || registry_check_leaks("registry-fixture")) ok=false;
     rec_emit("registry", "DATA", "group=registry cycles=%u claim_delta=%d mapping_delta=0 buffer_delta=%d conflict_writes=%u stale_writes=%u unknown_size_writes=%u",
              cycles, (int)after.live - (int)before.live, (int)scratch_allocated - (int)scratch_freed,
              writes, writes, writes);

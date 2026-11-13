@@ -2036,8 +2036,8 @@ static int claim_channel(struct ata_channel *c, unsigned index)
         }
         int h = registry_claim(types[i], starts[i], ends[i], owners[index], i == 2 && c->native_irq);
         if (h < 0) {
-            /* Registry has no CLAIMED -> RELEASED rollback interface.
-             * Retain/quarantine partial claims; conflict causes no I/O. */
+            /* Partial claims may include retained add-in aliases. Keep
+             * this conservative quarantine policy; conflict causes no I/O. */
             for (unsigned j = 0; j < i; j++)
                 registry_quarantine(c->claims[j], c->generations[j]);
             return h;

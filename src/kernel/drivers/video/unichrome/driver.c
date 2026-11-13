@@ -193,21 +193,34 @@ static bool io_valid(void *ctx)
 }
 static const struct uc_io native_io={0,io_read,io_write,io_indexed,io_now,io_drain,io_valid,io_indexed_write};
 
-static void release_claim(int *handle, gen_t generation)
+static bool release_idle(int handle, gen_t generation)
 {
-    if (*handle>=0) (void)registry_release(*handle,generation);
-    *handle=-1;
+    (void)handle; (void)generation;
+    /* Only pre-I/O rollback or authoritative successful engine stop. */
+    return !registers && !scratch_mapping;
+}
+static int release_claim(int *handle, gen_t generation)
+{
+    if (*handle<0) return 0;
+    const struct resource *r=registry_get((unsigned)*handle);
+    int err=!r || r->generation!=generation ? -EINVAL : 0;
+    if (!err && r->state==RS_ACTIVE) err=registry_quiesce(*handle,generation,release_idle);
+    if (!err) err=registry_release(*handle,generation);
+    if (!err) *handle=-1;
+    else registry_quarantine(*handle,generation);
+    return err;
 }
 /* Called only before hardware was touched or by the authoritative successful
  * stop. An uncertain engine retains mappings, leases and its rejecting ops. */
-static void release_resources(void)
+static int release_resources(void)
 {
     if (scratch_mapping) vmm_revoke_mmio(scratch_mapping,UC_SCRATCH_BYTES);
     scratch_mapping=0;
-    release_claim(&scratch_claim,scratch_gen);
     if (registers) vmm_revoke_mmio((void *)registers,UC_MMIO_BYTES);
     registers=0;
-    release_claim(&register_claim,register_gen);
+    int a=release_claim(&scratch_claim,scratch_gen);
+    int b=release_claim(&register_claim,register_gen);
+    return a ? a : b;
 }
 static int claim(uint32_t base, uint32_t bytes, const char *name, gen_t *gen)
 {
@@ -217,7 +230,7 @@ static int claim(uint32_t base, uint32_t bytes, const char *name, gen_t *gen)
     if (!r) { *gen=0; return -EIO; }
     *gen=r->generation;
     int err=registry_activate(h,*gen);
-    if (err) { (void)registry_release(h,*gen); return err; }
+    if (err) { if (registry_release(h,*gen)) registry_quarantine(h,*gen); return err; }
     return h;
 }
 static int stop_adapter(void *ctx)
@@ -229,7 +242,7 @@ static int stop_adapter(void *ctx)
     if (render_stop) return render_stop;
     int err=engine_stop(ctx);
     if (!err) {
-        release_resources();
+        err=release_resources();
         /* A subsequent mode may activate again; same-boot quarantine stays. */
         engine.fb=0; engine.scratch=0;
     }

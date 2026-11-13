@@ -41,12 +41,12 @@ int registry_activate(int n,gen_t gen)
 { assert(resources[n].generation==gen); if (bad_activation) return -EIO; resources[n].state=RS_ACTIVE; return 0; }
 int registry_quiesce(int n,gen_t gen,registry_idle_proof_fn proof)
 {
-    assert(!probing); assert(resources[n].generation==gen);
+    assert(!probing); assert(resources[n].generation==gen && resources[n].state==RS_ACTIVE);
     resources[n].state=RS_QUIESCING;
     return proof(n,gen) ? 0 : -EIO;
 }
 int registry_release(int n,gen_t gen)
-{ assert(resources[n].generation==gen && resources[n].state==RS_QUIESCING); resources[n].state=RS_RELEASED; return 0; }
+{ assert(resources[n].generation==gen && (resources[n].state==RS_QUIESCING || resources[n].state==RS_CLAIMED)); resources[n].state=RS_RELEASED; return 0; }
 void *vmm_reserve_mmio(uint32_t bytes)
 { return bytes==MATROX_MMIO_BYTES ? (void *)fake.regs : fake.cursor+16; }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)

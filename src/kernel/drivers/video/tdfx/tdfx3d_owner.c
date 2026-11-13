@@ -132,7 +132,7 @@ static int release(void)
     int error=0;
     for (int i=1;i>=0;i--) if (claims[i]>=0) {
         const struct resource *r=registry_get(claims[i]);
-        int e=r && r->state==RS_CLAIMED ? -EIO : registry_quiesce(claims[i],generations[i],release_proof);
+        int e=r && r->state==RS_CLAIMED ? 0 : registry_quiesce(claims[i],generations[i],release_proof);
         if (!e) e=registry_release(claims[i],generations[i]);
         if (e) { registry_quarantine(claims[i],generations[i]); error=e; }
         else claims[i]=-1;

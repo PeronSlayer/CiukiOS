@@ -21,7 +21,7 @@ static unsigned assertions;
 #define CHECK(c) do { assertions++; if (!(c)) { fprintf(stderr,"FAIL %u: %s\n",__LINE__,#c); abort(); } } while (0)
 static struct resource claims[4];
 static unsigned claim_count, triggers, events, samples;
-static bool conflict, valid=true;
+static bool conflict, activate_failure, valid=true;
 int registry_claim(enum res_type t,uint32_t start,uint32_t end,const char *owner,bool share)
 {
     CHECK(t==RES_PORT && end==start+1 && !strcmp(owner,"gameport") && !share);
@@ -31,8 +31,9 @@ int registry_claim(enum res_type t,uint32_t start,uint32_t end,const char *owner
     return (int)i;
 }
 const struct resource *registry_get(unsigned i) { CHECK(i<claim_count); return &claims[i]; }
-int registry_activate(int h,gen_t g) { CHECK(g==claims[h].generation); claims[h].state=RS_ACTIVE; return 0; }
-int registry_release(int h,gen_t g) { (void)h; (void)g; return 0; }
+int registry_activate(int h,gen_t g) { CHECK(g==claims[h].generation && claims[h].state==RS_CLAIMED); if (activate_failure) return -EIO; claims[h].state=RS_ACTIVE; return 0; }
+int registry_release(int h,gen_t g) { CHECK(g==claims[h].generation && claims[h].state==RS_CLAIMED); claims[h].state=RS_RELEASED; return 0; }
+int registry_quarantine(int h,gen_t g) { CHECK(g==claims[h].generation); claims[h].state=RS_QUARANTINED; return 0; }
 bool registry_valid(int h,gen_t g) { return valid && claims[h].generation==g && claims[h].state==RS_ACTIVE; }
 void kpreempt_point(void) { CHECK(!joystick_irq_depth); }
 void input_hid_event(uint16_t type,uint16_t code,int32_t value,uint32_t device,gen_t generation,uint64_t tick)
@@ -121,6 +122,9 @@ static void analog(void)
     m.absent=true; CHECK(!gameport_measure(&io,0x201,&sample) && !sample.axes); m.absent=false;
     conflict=true; unsigned before=triggers;
     CHECK(gameport_admit(0x201,0,&io)==-EBUSY && before==triggers); conflict=false;
+    activate_failure=true;
+    CHECK(gameport_admit(0x201,0,&io)==-EBUSY && before==triggers && claims[0].state==RS_RELEASED);
+    activate_failure=false; claim_count=0;
     CHECK(!gameport_admit(0x201,0,&io)); CHECK(gameport_admit(0x201,0,&io)==-EBUSY);
     g_ticks+=1001;gameport_poll(); struct ciuki_joystick_control c=query(257);
     CHECK(c.session==joystick_session() && c.session==123456);

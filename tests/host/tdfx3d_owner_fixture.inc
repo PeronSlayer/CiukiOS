@@ -36,9 +36,9 @@ const struct resource *registry_get(unsigned i) { assert(i<claim_count); return 
 int registry_activate(int h,gen_t g)
 { assert(h>=0 && (unsigned)h<claim_count && owner_claims[h].generation==g); if (fail_activation) return -EIO; owner_claims[h].state=RS_ACTIVE; return 0; }
 int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
-{ assert(owner_claims[h].generation==g); if (!proof(h,g)) return -EIO; owner_claims[h].state=RS_QUIESCING; return 0; }
+{ assert(owner_claims[h].generation==g && owner_claims[h].state==RS_ACTIVE); if (!proof(h,g)) return -EIO; owner_claims[h].state=RS_QUIESCING; return 0; }
 int registry_release(int h,gen_t g)
-{ assert(owner_claims[h].generation==g && owner_claims[h].state==RS_QUIESCING); owner_claims[h].state=RS_RELEASED; return 0; }
+{ assert(owner_claims[h].generation==g && (owner_claims[h].state==RS_QUIESCING || owner_claims[h].state==RS_CLAIMED)); owner_claims[h].state=RS_RELEASED; return 0; }
 int registry_quarantine(int h,gen_t g)
 { assert(owner_claims[h].generation==g); owner_claims[h].state=RS_QUARANTINED; return 0; }
 void *vmm_reserve_mmio(uint32_t cap)

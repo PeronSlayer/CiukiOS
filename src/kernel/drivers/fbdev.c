@@ -289,6 +289,22 @@ static void accel_initialize(void)
          * console output remain available across reset, polls and logging. */
         const struct accel_ops *ops = adapter->start(&device, 0);
         ready = ops != 0;
+        if (!ready) {
+            /* Match this driver's resource namespace, including older aliases.
+             * start() can yield: another task's new claims are not evidence
+             * that their owner finished. Also cover retained claims on retry. */
+            const char *prefix=adapter->id;
+            if (!strncmp(prefix,"s3savage",sizeof("s3savage"))) prefix="savage";
+            if (!strncmp(prefix,"sis300",sizeof("sis300")) || !strncmp(prefix,"sis315",sizeof("sis315"))) prefix="sis";
+            unsigned n=strlen(prefix);
+            for (unsigned i=0; i<registry_count(); i++) {
+                const struct resource *r=registry_get(i);
+                if (r && r->owner && ((!strncmp(r->owner,prefix,n) &&
+                    (!r->owner[n] || r->owner[n]=='-')) ||
+                    (!strncmp(prefix,"savage",sizeof("savage")) && !strncmp(r->owner,"savage2d",sizeof("savage2d")))))
+                    registry_check_leaks(r->owner);
+            }
+        }
         if (!ready && adapter && adapter->fallback) ops = adapter->fallback();
         kmutex_lock(&presenter);
         acceleration = ops;

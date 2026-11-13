@@ -41,7 +41,11 @@ void registry_inventory(struct registry_inventory_copy *out);
 uint32_t registry_generation(void);
 void registry_init(void);
 int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char *owner, bool share);
+/* CLAIMED rollback asserts no hardware access/work and no surviving mappings.
+ * No attached IRQ is permitted. ACTIVE resources need quiesce + idle proof. */
 int registry_release(int handle, uint32_t generation);
+/* Diagnose live claims of an explicitly finished owner; does not reclaim. */
+unsigned registry_check_leaks(const char *finished_owner);
 unsigned registry_count(void);
 const struct resource *registry_get(unsigned i);
 unsigned pci_count(void);

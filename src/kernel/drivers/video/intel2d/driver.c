@@ -218,7 +218,10 @@ static int release_all(void)
     if (engine.mapped || engine.touched || !engine.cpu_safe) return -EIO;
     int error=0;
     for (unsigned i=0;i<4;i++) if (leases[i].handle>=0) {
-        int e=registry_quiesce(leases[i].handle,leases[i].generation,release_proof);
+        const struct resource *r=registry_get(leases[i].handle);
+        int e=r && r->generation==leases[i].generation && r->state==RS_CLAIMED ?
+            (release_proof(leases[i].handle,leases[i].generation) ? 0 : -EIO) :
+            registry_quiesce(leases[i].handle,leases[i].generation,release_proof);
         if (!e) e=registry_release(leases[i].handle,leases[i].generation);
         if (e) error=e;
         else leases[i].handle=-1;

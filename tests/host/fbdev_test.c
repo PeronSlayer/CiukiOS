@@ -94,6 +94,8 @@ struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg,
 }
 void task_start(struct task *t) { CHECK(t == &marker_worker && !locks); marker_worker_starts++; }
 #ifndef DISPLAY_REGISTRY_FIXTURE_REAL
+static unsigned leak_checks;
+unsigned registry_check_leaks(const char *owner) { CHECK(owner != NULL); leak_checks++; return 0; }
 unsigned registry_count(void) { return 1; }
 const struct resource *registry_get(unsigned i) { return i == 0 ? &reservation : 0; }
 int registry_claim_reserved(int h, gen_t gen, const char *owner)
@@ -708,6 +710,32 @@ static void timing_tests(void)
     free(fake_lfb);
 }
 
+#ifndef DISPLAY_REGISTRY_FIXTURE_REAL
+static const struct accel_ops *finished_start(const struct fb_device *d, struct vfs *v)
+{ (void)d; (void)v; return NULL; }
+static void finished_owner_tests(void)
+{
+    static const struct { const char *id, *owner; bool checked; } cases[] = {
+        {"s3savage","savage-vga",true}, {"s3savage","savage2d",true},
+        {"sis300","sis-registers",true}, {"unichrome","unichrome-upload",true},
+        {"nv2d","nv2d-registers",true}, {"matrox","matrox-registers",true},
+        {"s3savage","usb-1",false}, {"sis300","sis315other",false}
+    };
+    struct fb_device saved=device;
+    struct resource saved_reservation=reservation;
+    const struct display_driver *saved_adapter=adapter;
+    const struct accel_ops *saved_acceleration=acceleration;
+    device.present=true; changing=false; acceleration=NULL;
+    for (unsigned i=0;i<ARRAY_SIZE(cases);i++) {
+        struct display_driver failed={.id=cases[i].id,.start=finished_start};
+        adapter=&failed; reservation.owner=cases[i].owner; leak_checks=0;
+        accel_initialize();
+        CHECK(leak_checks==(unsigned)cases[i].checked);
+    }
+    device=saved; reservation=saved_reservation; adapter=saved_adapter; acceleration=saved_acceleration;
+}
+#endif
+
 int main(void)
 {
     for (unsigned bpp = 24; bpp <= 32; bpp += 8)
@@ -729,6 +757,9 @@ int main(void)
     power_stop_tests();
     boot_tests();
     timing_tests();
+#ifndef DISPLAY_REGISTRY_FIXTURE_REAL
+    finished_owner_tests();
+#endif
     printf("framebuffer host tests: %s (%u reference comparisons, %u failures)\n",
            failures ? "FAIL" : "PASS", cases, failures);
     return failures ? 1 : 0;

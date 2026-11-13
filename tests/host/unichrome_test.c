@@ -24,6 +24,7 @@ static struct fb_device framebuffer;
 static uint8_t cr[256], sr[256];
 static bool stalled, stall_launch, dead, dead_mode, corrupt, hide_failure, invalid_lease;
 static bool queue_empty;
+static bool activation_failure, release_failure_test;
 static bool claim_failure, map_failure, pause_cancel, expire_on_pause;
 static uint64_t test_now, time_step;
 static uint32_t nb_size;
@@ -113,9 +114,13 @@ int registry_claim(enum res_type t,uint32_t a,uint32_t b,const char *name,bool s
     return (int)h;
 }
 int registry_activate(int h,gen_t g)
-{ CHECK(registry_valid(h,g)); resources[h].state=RS_ACTIVE; return 0; }
+{ CHECK(registry_valid(h,g)); if (activation_failure) return -EIO; resources[h].state=RS_ACTIVE; return 0; }
+int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
+{ CHECK(registry_valid(h,g) && resources[h].state==RS_ACTIVE); resources[h].state=RS_QUIESCING; return proof(h,g) ? 0 : -EIO; }
 int registry_release(int h,gen_t g)
-{ CHECK(registry_valid(h,g)); releases++; resources[h].state=RS_RELEASED; return 0; }
+{ CHECK(h>=0 && resources[h].generation==g && (resources[h].state==RS_CLAIMED || resources[h].state==RS_QUIESCING)); if (release_failure_test) return -EIO; releases++; resources[h].state=RS_RELEASED; return 0; }
+int registry_quarantine(int h,gen_t g)
+{ CHECK(h>=0 && resources[h].generation==g); resources[h].state=RS_QUARANTINED; return 0; }
 void *vmm_reserve_mmio(uint32_t n) { CHECK(n==UC_MMIO_BYTES || n==UC_SCRATCH_BYTES); return n==UC_MMIO_BYTES ? mmio : scratch_bytes; }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t n)
 {
@@ -189,6 +194,7 @@ static void reset(unsigned bpp)
     releases=revokes=maps=0; pci_functions=2; resource_count=1;
     stalled=stall_launch=dead=dead_mode=corrupt=hide_failure=invalid_lease=false;
     queue_empty=true;
+    activation_failure=release_failure_test=false;
     claim_failure=map_failure=pause_cancel=expire_on_pause=false;
     test_now=0; time_step=1; g_ticks=0; g_cpu_tsc=false; g_tsc_per_ms=0;
     registers=0; register_window=scratch_window=0; scratch_mapping=0;
@@ -434,6 +440,13 @@ static void test_runtime(void)
     reset(32); CHECK(!start(&framebuffer,0) && !writes && !maps);
     reset(32); marker_persisted=true; claim_failure=true;
     CHECK(!start(&framebuffer,0) && !writes && !maps && !fallback());
+    reset(32); marker_persisted=true; activation_failure=true;
+    CHECK(!start(&framebuffer,0) && releases==1 && !writes && !maps && register_claim<0);
+    reset(32); marker_persisted=true;
+    const struct accel_ops *rollback_ops=start(&framebuffer,0); CHECK(rollback_ops);
+    release_failure_test=true;
+    CHECK(rollback_ops->stop(rollback_ops->ctx)==-EIO && register_claim>=0 && scratch_claim>=0);
+    CHECK(resources[register_claim].state==RS_QUARANTINED && resources[scratch_claim].state==RS_QUARANTINED);
     reset(32); marker_persisted=true; map_failure=true;
     CHECK(!start(&framebuffer,0) && releases==1 && !writes && !fallback());
     reset(32); marker_persisted=true; cr[0x0c]=1;

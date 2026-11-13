@@ -261,6 +261,14 @@ void drivers_init(void)
         class_end(BOOTSTAT_USB);
     }
     platform_devices_start(state.safe);
+    registry_check_leaks("panel-detect");
+    registry_check_leaks("probes");
+    if (state.fb_error) registry_check_leaks("fbdev");
+    if (state.input_error) registry_check_leaks("i8042");
+    if (state.ata_error) {
+        registry_check_leaks("ata0");
+        registry_check_leaks("ata1");
+    }
     /* f1-94: after every UHCI handoff; SMI sampling and LEGACY_USB_EN. */
     if (smi_attribution_init) smi_attribution_init();
     splash_report(SPLASH_PHASE_DEVICES);

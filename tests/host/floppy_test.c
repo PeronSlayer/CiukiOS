@@ -9,6 +9,14 @@ int main(void)
     assert(!fdc_discover(&ev,1,0x40));
     assert(fdc_pnp(&ev,"PNP0700",0x1000003f0ull,8,6,2)==-FS_EOPNOTSUPP);
     assert(!fdc_pnp(&ev,"PNP0700",0x3f0,8,6,2));
+    for (unsigned fail=1;fail<=6;fail++) {
+        struct floppy_fixture *m=calloc(1,sizeof(*m)); assert(m);
+        fail_activation_at=fail;
+        assert(fixture_open(m,4)==-22 && !m->writes && !m->reads && !m->irq_enabled && !m->fdc.claim_count);
+        for (unsigned i=0;i<resource_count;i++) assert(resources[i].state==RS_RELEASED);
+        free(m->disk); free(m->disk_b); free(m);
+    }
+    fail_activation_at=0;
     for(unsigned type=2;type<=5;type++) {
         struct floppy_fixture *m=calloc(1,sizeof(*m));assert(m);assert(!fixture_open(m,type));
         assert(m->fdc.claim_count==6 && m->irq_enabled);

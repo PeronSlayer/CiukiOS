@@ -19,7 +19,7 @@ static uint32_t flags=0x200;
 static uint32_t irq_save(void) { uint32_t old=flags; flags=0; return old; }
 static void irq_restore(uint32_t f) { flags=f; }
 struct ciuki_boot_info g_boot;
-static bool logger_present, fail_work, fail_alloc, cancel_wait;
+static bool logger_present, fail_work, fail_alloc, cancel_wait, fail_activation;
 static unsigned logger_calls, reads, writes, allocations;
 static void *ppp_wipe_object, *ppp_wipe_record;
 static unsigned ppp_wipe_bytes, ppp_wipes;
@@ -176,9 +176,12 @@ int registry_claim(enum res_type t,uint32_t s,uint32_t e,const char *owner,bool 
     assert(claim_count<64); unsigned i=claim_count++;
     claims[i]=(struct resource){t,s,e,owner,i+1,RS_CLAIMED,share}; return (int)i;
 }
-int registry_activate(int h,gen_t g) { assert(claims[h].generation==g); claims[h].state=RS_ACTIVE; return 0; }
+int registry_activate(int h,gen_t g) { assert(claims[h].generation==g && claims[h].state==RS_CLAIMED); if (fail_activation) return -EIO; claims[h].state=RS_ACTIVE; return 0; }
 bool registry_valid(int h,gen_t g) { return h>=0 && (unsigned)h<claim_count && claims[h].generation==g && claims[h].state!=RS_RELEASED && claims[h].state!=RS_QUARANTINED; }
-int registry_release(int h,gen_t g) { assert(claims[h].generation==g); claims[h].state=RS_RELEASED; return 0; }
+int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
+{ assert(registry_valid(h,g) && claims[h].state==RS_ACTIVE); claims[h].state=RS_QUIESCING; return proof(h,g) ? 0 : -EIO; }
+int registry_release(int h,gen_t g) { assert(claims[h].generation==g &&
+    (claims[h].state==RS_CLAIMED || claims[h].state==RS_QUIESCING)); claims[h].state=RS_RELEASED; return 0; }
 int registry_quarantine(int h,gen_t g) { assert(claims[h].generation==g); claims[h].state=RS_QUARANTINED; return 0; }
 void registry_snapshot(struct registry_stats *s) { memset(s,0,sizeof(*s)); }
 int irq_chain_add(unsigned irq,irq_chain_handler_t fn,const char *owner)
@@ -304,7 +307,7 @@ static void reset(void)
     memset(irq_owned,0,sizeof(irq_owned)); memset(legacy_attached,0,sizeof(legacy_attached));
     memset(log_handler,0,sizeof(log_handler)); memset(handlers,0,sizeof(handlers));
     memset(&g_boot,0,sizeof(g_boot)); claim_count=chain_count=logger_calls=reads=writes=0;
-    logger_present=fail_work=fail_alloc=cancel_wait=false;
+    logger_present=fail_work=fail_alloc=cancel_wait=fail_activation=false;
 }
 static void make_model(unsigned i,unsigned base,unsigned chip)
 {
@@ -421,18 +424,23 @@ static void faults_and_abi(void)
     assert(com_control(1,g,COM_SET_LINE,&l,sizeof(l),true)==-EBUSY); interrupt(3);
     models[0].stuck=true; com_close(1,g); assert(com_open(1,&g)==-ENODEV);
     reset(); make_model(0,0x2f8,CIUKI_COM_16550A); models[0].fcr=0xc1;
-    assert(admit(0,2,3,CIUKI_COM_BDA)==1 && !ports[1].status.flags && models[0].fcr==0xc1);
+    assert(admit(0,2,3,CIUKI_COM_BDA)==1 && (ports[1].status.flags&CIUKI_COM_QUARANTINED) && models[0].fcr==0xc1);
     reset(); make_model(0,0x2f8,CIUKI_COM_16750); models[0].clone64=true;
     assert(admit(0,2,3,CIUKI_COM_BDA)==1 && ports[1].status.chip==CIUKI_COM_16550A && ports[1].status.fifo_depth==16);
     reset(); make_model(0,0x2f8,CIUKI_COM_16650); models[0].depth_override=16;
     assert(admit(0,2,3,CIUKI_COM_BDA)==1 && ports[1].status.chip==CIUKI_COM_16550A && ports[1].status.fifo_depth==16);
     reset(); make_model(0,0x2f8,CIUKI_COM_16550A); models[0].absent=true;
     assert(admit(0,2,3,CIUKI_COM_BDA)==1 && !ports[1].status.flags);
+    assert(claim_count==2 && claims[0].state==RS_RELEASED && claims[1].state==RS_RELEASED);
+    reset(); make_model(0,0x2f8,CIUKI_COM_16550A); fail_activation=true;
+    assert(admit(0,2,3,CIUKI_COM_BDA)==1 && !ports[1].status.flags && !reads && !writes);
+    assert(claim_count==2 && claims[0].state==RS_RELEASED && claims[1].state==RS_RELEASED);
     reset(); make_model(0,0x2f8,CIUKI_COM_16550A); models[0].bad_divisor=true;
-    assert(admit(0,2,3,CIUKI_COM_BDA)==1 && !ports[1].status.flags && models[0].divisor[0]==3 && models[0].regs[3]==3);
+    assert(admit(0,2,3,CIUKI_COM_BDA)==1 && (ports[1].status.flags&CIUKI_COM_QUARANTINED) && models[0].divisor[0]==3 && models[0].regs[3]==3);
     reset(); make_model(0,0x2f8,CIUKI_COM_16550A);
     assert(registry_claim(RES_IRQ,3,4,"other-device",false)>=0);
     assert(admit(0,2,3,CIUKI_COM_BDA)==1 && !ports[1].status.flags && !reads && !writes);
+    assert(claims[1].state==RS_RELEASED && ports[1].claim<0);
     reset(); make_model(0,0x2f8,CIUKI_COM_16650); models[0].efr=0xd0;
     assert(admit(0,2,3,CIUKI_COM_BDA)==1 && models[0].efr==0xd0 && !com_open(1,&g) && !models[0].efr);
     com_close(1,g);

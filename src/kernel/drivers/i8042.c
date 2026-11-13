@@ -1288,19 +1288,17 @@ static void input_irq(struct trap_frame *tf)
     kwork_queue(input_work, 0); /* coalesced; dispatcher owns EOI */
 }
 
-static bool no_hardware(int handle, gen_t generation)
-{
-    (void)handle; (void)generation;
-    return true;                       /* only pre-I/O rollback */
-}
 static void rollback_claims(struct controller *c)
 {
     for (unsigned i = 0; i < ARRAY_SIZE(c->handle); i++) {
         if (c->handle[i] < 0) continue;
-        if (registry_activate(c->handle[i], c->claim_gen[i]) == 0 &&
-            registry_quiesce(c->handle[i], c->claim_gen[i], no_hardware) == 0)
-            registry_release(c->handle[i], c->claim_gen[i]);
-        c->handle[i] = -1;
+        /* acquire() has not performed hardware I/O or attached handlers. */
+        int err = registry_release(c->handle[i], c->claim_gen[i]);
+        if (!err) c->handle[i] = -1;
+        else {
+            registry_quarantine(c->handle[i], c->claim_gen[i]);
+            c->stats.quarantined = true;
+        }
     }
 }
 static int acquire(struct controller *c)
@@ -1570,10 +1568,12 @@ int i8042_stop(gen_t generation)
     if (!err && (read_port(&native, STATUS_PORT) & (IBF | OBF))) err = -I8042_EIO;
     for (unsigned i = 0; !err && i < ARRAY_SIZE(native.handle); i++)
         err = registry_quiesce(native.handle[i], native.claim_gen[i], idle_proof);
+    for (unsigned i = 0; !err && i < ARRAY_SIZE(native.handle); i++) {
+        err = registry_release(native.handle[i], native.claim_gen[i]);
+        if (!err) native.handle[i] = -1;
+    }
     if (err) quarantine(&native, err);
     else {
-        for (unsigned i = 0; i < ARRAY_SIZE(native.handle); i++)
-            registry_release(native.handle[i], native.claim_gen[i]);
         native.stats.active = false;
         native.initialized = false;    /* fresh generation/state on next activation */
         input_devices_changed(INPUT_NATIVE, false);

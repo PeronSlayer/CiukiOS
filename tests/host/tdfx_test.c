@@ -85,13 +85,13 @@ int registry_activate(int h,gen_t g)
 { CHECK(h>0 && h<4 && resources[h].generation==g); if (fail_activate) return -EIO; resources[h].state=RS_ACTIVE; return 0; }
 int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
 {
-    CHECK(h>0 && h<4 && resources[h].generation==g);
+    CHECK(h>0 && h<4 && resources[h].generation==g && resources[h].state==RS_ACTIVE);
     resources[h].state=RS_QUIESCING;
     if (proof(h,g)) return 0;
     resources[h].state=RS_QUARANTINED; return -EIO;
 }
 int registry_release(int h,gen_t g)
-{ CHECK(h>0 && h<4 && resources[h].generation==g && resources[h].state==RS_QUIESCING); resources[h].state=RS_RELEASED; return 0; }
+{ CHECK(h>0 && h<4 && resources[h].generation==g && (resources[h].state==RS_QUIESCING || resources[h].state==RS_CLAIMED)); resources[h].state=RS_RELEASED; return 0; }
 void *vmm_reserve_mmio(uint32_t n)
 { CHECK(n==TDFX_MMIO_BYTES || n==PAGE_SIZE); return n==PAGE_SIZE ? (void *)cursor_page : (void *)fake.regs; }
 void *vmm_replace_mmio(void *p,uint32_t cap,uint32_t phys,uint32_t bytes)

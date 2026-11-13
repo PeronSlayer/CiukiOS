@@ -188,6 +188,7 @@ void kmutex_init(struct kmutex *m) { m->owner = 0; }
 static void (*lock_observer)(struct kmutex *);
 void kmutex_lock(struct kmutex *m) { assert(!m->owner); m->owner = &timer; if (lock_observer) lock_observer(m); }
 void kmutex_unlock(struct kmutex *m) { assert(m->owner == &timer); m->owner = 0; }
+unsigned registry_check_leaks(const char *owner_name) { (void)owner_name; return 0; }
 unsigned registry_count(void) { return resource_count; }
 const struct resource *registry_get(unsigned i) { return i < resource_count ? &resources[i] : 0; }
 bool registry_valid(int h, gen_t g) { return h >= 0 && (unsigned)h < resource_count && resources[h].generation == g && resources[h].state != RS_QUARANTINED && resources[h].state != RS_RELEASED; }
@@ -333,6 +334,9 @@ int copy_to_user(uint32_t dst, const void *src, uint32_t n) { copies++; if (dst 
 #include "../../src/kernel/drivers/fbdev.c"
 #include "display_driver_software_fixture.h"
 #include "../../src/kernel/core/display.c"
+/* The base panel-port fix made monitor logging use this metadata helper.
+ * The early physical detector is never called by this host fixture. */
+#include "../../src/kernel/drivers/video/panelprobe/panel_detect.c"
 
 static int stop_accel(void *ctx)
 {
