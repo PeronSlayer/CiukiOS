@@ -1,5 +1,15 @@
 /* SPDX-License-Identifier: MIT */
 #include "internal.h"
+/* Unicode's Microsoft CP1252 mapping; undefined C1 slots preserve their
+ * code points, matching the ANSI facade's conversion table. */
+uint8_t w16ui_ansi(uint16_t c) {
+    static const uint16_t cp1252[]={0x20ac,0x81,0x201a,0x192,0x201e,0x2026,0x2020,0x2021,
+        0x2c6,0x2030,0x160,0x2039,0x152,0x8d,0x17d,0x8f,0x90,0x2018,0x2019,0x201c,
+        0x201d,0x2022,0x2013,0x2014,0x2dc,0x2122,0x161,0x203a,0x153,0x9d,0x17e,0x178};
+    if(c<128 || (c>=160 && c<256))return (uint8_t)c;
+    for(unsigned i=0;i<32;i++)if(cp1252[i]==c)return (uint8_t)(128+i);
+    return '?';
+}
 
 static void zero(void *p, uint32_t n) {
     uint8_t *b = p;
@@ -49,7 +59,7 @@ int w16ui_handle16(struct w16ui *c, unsigned kind, uintptr_t native, uint16_t *g
      * a newly created window/object after destruction. */
     /* Low brush values are COLOR_*+1 in a WNDCLASS background field. */
     for (unsigned i = kind == W16UI_GDI || kind == W16UI_WINDOW ? 32u : 1u; i < W16UI_HANDLES; i++) if (!c->handles[i].used) {
-        c->handles[i] = (struct w16ui_handle){native, c->owner, (uint16_t)kind, 1};
+        c->handles[i] = (struct w16ui_handle){native, c->owner, (uint16_t)kind, 1, 0};
         *guest = (uint16_t)i;
         return 1;
     }

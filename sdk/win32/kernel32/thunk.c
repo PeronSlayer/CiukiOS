@@ -25,9 +25,10 @@
  *
  * K32Thk1632Prolog/Epilog bracket the 32-bit body of a 16->32 thunk: on
  * Windows 95 they release and restore the Win16Mutex (Wine 10.0
- * krnl386.exe16/thunk.c). The CiukiOS host releases its task token in its
- * own wait hooks whenever the 32-bit code blocks, so both preserve every
- * register and return.
+ * krnl386.exe16/thunk.c). The CiukiOS host releases its task token before
+ * entering the entire native body, and restores it after return, including
+ * bodies that wait in KERNEL32. Both entries therefore preserve every
+ * register and return; provider reentry acquires the calling task's token.
  *
  * Sources: Microsoft KB Q154093 (flat thunk DLL pairs), M. Pietrek, DDJ 1996
  * "Thunking in Windows 95", Wine 10.0 krnl386.exe16/thunk.c and selector.c.
