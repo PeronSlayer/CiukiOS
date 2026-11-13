@@ -326,6 +326,15 @@ int main(void)
     assert(ciuki_present_choose_mode(&modes,&request)==100);
     modes.mode_count=CIUKI_DISPLAY_MAX_MODES+1;
     assert(ciuki_present_choose_mode(&modes,&request)==-ENODEV);
+    {   /* fx-ddrawfix: scaled indexed guest prefers the direct-colour mode of the same size */
+        struct ciuki_display_info m8={.mode_count=3};
+        m8.modes[0]=(struct ciuki_display_mode){.id=0x101,.width=640,.height=480,.bpp=8,.pitch=640,.linear=1};
+        m8.modes[1]=(struct ciuki_display_mode){.id=0x100,.width=640,.height=400,.bpp=8,.pitch=640,.linear=1};
+        m8.modes[2]=(struct ciuki_display_mode){.id=0x111,.width=640,.height=480,.bpp=16,.pitch=1280,.linear=1};
+        struct ciuki_present_surface q={320,200,0,0,CIUKI_PRESENT_INDEX8};
+        assert(ciuki_present_choose_mode(&m8,&q)==2);
+        m8.mode_count=2; assert(ciuki_present_choose_mode(&m8,&q)==1);
+    }
     uint32_t last=0;
     for(unsigned schedule=0;schedule<9;schedule++){
         game.state=PROC_LIVE;revoked_writes=0;

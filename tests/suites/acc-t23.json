@@ -7186,6 +7186,66 @@
       },
       {
        "sleep": 8
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "q"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "y"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "q"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "y"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
       }
      ]
     },

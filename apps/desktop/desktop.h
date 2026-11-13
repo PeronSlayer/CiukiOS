@@ -305,7 +305,7 @@ int desk_program_insert(struct desk_program *, unsigned *, const char *, const u
 /* fx-8: who asked for a launch, so that a launch completing on the launcher
  * worker reports its result the way the synchronous call did (Windows 9x
  * shell: ShellExecute returns at once, a failure is reported later). */
-enum { DESK_LAUNCH_SHELL, DESK_LAUNCH_RUN, DESK_LAUNCH_GAME, DESK_LAUNCH_AUTOPLAY, DESK_LAUNCH_CLIENT, DESK_LAUNCH_SCHEDULE };
+enum { DESK_LAUNCH_SHELL, DESK_LAUNCH_RUN, DESK_LAUNCH_GAME, DESK_LAUNCH_AUTOPLAY, DESK_LAUNCH_CLIENT, DESK_LAUNCH_SCHEDULE, DESK_LAUNCH_STARTUP };
 struct desk_launch_request {
     unsigned origin;
     char label[48];

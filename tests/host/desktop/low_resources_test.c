@@ -325,6 +325,24 @@ static void confirmation_notice(unsigned mode, int yes)
     wm_frame("queued notices retain independent action state");
     wm_end();
 }
+/* fx-welcomefocus: the logon Welcome window started after the user's program
+ * (the self-test DOS window, a Run dialog) stays behind it with a flashing
+ * button; with nothing focused it is activated as before. */
+static void startup_window(unsigned mode, int busy)
+{
+    wm_begin(mode,1);
+    int foreground=busy ? app_open("dosbox",180,100,12,54)->slot : -1;
+    if (!busy) d.focus=-1;
+    desk_launch_origin(&d,DESK_LAUNCH_STARTUP,NULL);
+    assert(!desk_task_launch(&d,"files","/mnt/d"));
+    struct fake_app *a=last_app; app_spawned(a); app_create_window(a);
+    int w=a->slot;
+    assert(w>=0 && d.clients[w].launch_origin==DESK_LAUNCH_STARTUP);
+    if (busy) assert(d.focus==foreground && d.clients[w].order<d.clients[foreground].order && d.clients[w].flash);
+    else assert(d.focus==w && !d.clients[w].flash);
+    wm_frame("logon window shown without taking the foreground");
+    wm_end();
+}
 static void late_autoplay_window(unsigned mode, int win32, int exclusive)
 {
     wm_begin(mode,1);
@@ -397,6 +415,7 @@ int main(void)
         confirmation_notice(m,0); confirmation_notice(m,1);
         for (int win32=0;win32<2;win32++) for (int exclusive=0;exclusive<2;exclusive++)
             late_autoplay_window(m,win32,exclusive);
+        startup_window(m,0); startup_window(m,1);
         for (int win32=0;win32<2;win32++) for (int kind=LR_LOW_DISK;kind<=5;kind++)
             foreground_notice(m,win32,kind);
     }

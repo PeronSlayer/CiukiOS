@@ -6663,7 +6663,9 @@ static int swallowed(struct desktop *d, int code, int release)
 }
 void desk_shell_welcome(struct desktop *d)
 {
-    if (program_index(d,"welcome")>=0) launch_named(d,"welcome",NULL);
+    if (program_index(d,"welcome")<0) return;
+    desk_launch_origin(d,DESK_LAUNCH_STARTUP,NULL);   /* fx-welcomefocus */
+    launch_named(d,"welcome",NULL);
 }
 void desk_shell_find(struct desktop *d, int computer)
 {

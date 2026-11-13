@@ -206,6 +206,13 @@ int desk_add_client_tier(struct desktop *d, int fd, int tier)
 int desk_add_client(struct desktop *d, int fd) { return desk_add_client_tier(d,fd,DESK_SLOT_PROGRAM); }
 int desk_autoplay_present_blocked(const struct desktop *d, const struct desk_client *c)
 {
+    /* fx-welcomefocus: the logon Welcome window is shown behind a program or
+     * dialog that already holds the foreground (Windows 98 foreground lock:
+     * a process started at logon does not take the activation from the
+     * window the user is working in; its taskbar button flashes instead). */
+    if (c->launch_origin==DESK_LAUNCH_STARTUP)
+        return (d->v3_lease_state && d->v3_lease_pid!=c->pid) ||
+               (d->focus>=0 && d->clients[d->focus].window && d->clients[d->focus].pid!=c->pid);
     return c->launch_origin==DESK_LAUNCH_AUTOPLAY &&
         ((d->v3_lease_state && d->v3_lease_pid!=c->pid) ||
          (d->sh.lowres.memory.fullscreen &&
@@ -4782,7 +4789,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
 int desk_v3_mode(const struct ciuki_display_info *info, unsigned w, unsigned h, unsigned bpp)
 {
     if (!info || !w || !h || w>2048 || h>2048 || (bpp!=8 && bpp!=16 && bpp!=32) || info->mode_count>CIUKI_DISPLAY_MAX_MODES) return -EINVAL;
-    int best=-1; unsigned best_integer=0, best_area=0;
+    int best=-1; unsigned best_integer=0, best_area=0, best_direct=0;
     for (unsigned k=0;k<info->mode_count;k++) {
         const struct ciuki_display_mode *m=&info->modes[k];
         if (!m->linear || m->width<w || m->height<h ||
@@ -4791,9 +4798,12 @@ int desk_v3_mode(const struct ciuki_display_info *info, unsigned w, unsigned h, 
         if (m->width==w && m->height==h && m->bpp==bpp) return m->id;
         unsigned scale=m->width/w, sy=m->height/h;
         unsigned integer=scale==sy && scale>=1 && scale<=3 && !(m->width%w) && !(m->height%h);
+        /* fx-ddrawfix: an 8-bit hardware mode is a scaling target only when
+         * no direct-colour mode fits (present_abi.h). */
+        unsigned direct=m->bpp!=8;
         unsigned area=(unsigned)m->width*m->height;
-        if (best<0 || integer>best_integer || (integer==best_integer && (area<best_area ||
-            (area==best_area && m->bpp==bpp)))) { best=(int)k; best_integer=integer; best_area=area; }
+        if (best<0 || direct>best_direct || (direct==best_direct && (integer>best_integer || (integer==best_integer && (area<best_area ||
+            (area==best_area && m->bpp==bpp)))))) { best=(int)k; best_integer=integer; best_area=area; best_direct=direct; }
     }
     return best>=0 ? info->modes[best].id : -ENODEV;
 }

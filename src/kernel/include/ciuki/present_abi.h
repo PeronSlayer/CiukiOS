@@ -34,8 +34,11 @@ struct ciuki_w32_display_args {
 };
 _Static_assert(sizeof(struct ciuki_w32_display_args)==80,"display wire");
 /* Desktop mode-selection helper: exact dimensions/depth, then exact integer
- * multiples, then the smallest enclosing 8/16/32-bit mode. Returns list index
- * or -ENODEV. It does not switch hardware or confer authority. */
+ * multiples, then the smallest enclosing 16/32-bit mode; an enclosing 8-bit
+ * mode only when no direct-colour mode fits (fx-ddrawfix: a scaled 320x200x8
+ * DirectDraw guest on 640x480x8 lost its desktop connection, while img44's
+ * 640x480x16 conversion worked). Returns list index or -ENODEV. It does not
+ * switch hardware or confer authority. */
 static inline int ciuki_present_choose_mode(const struct ciuki_display_info *info,
                                             const struct ciuki_present_surface *s)
 {
@@ -43,7 +46,7 @@ static inline int ciuki_present_choose_mode(const struct ciuki_display_info *inf
         s->format<1 || s->format>4) return -ENODEV;
     unsigned depth=s->format==CIUKI_PRESENT_INDEX8 ? 8 :
         s->format==CIUKI_PRESENT_XRGB8888 ? 32 : 16;
-    int best=-1; unsigned rank=3, area=0;
+    int best=-1; unsigned rank=4, area=0;
     for (unsigned i=0;i<info->mode_count;++i) {
         const struct ciuki_display_mode *m=&info->modes[i];
         if (!m->linear || (m->bpp!=8 && m->bpp!=16 && m->bpp!=32) || m->width<s->width ||
@@ -52,6 +55,7 @@ static inline int ciuki_present_choose_mode(const struct ciuki_display_info *inf
         if (m->width==s->width && m->height==s->height && m->bpp==depth) r=0;
         else if (m->width%s->width==0 && m->height%s->height==0 &&
             m->width/s->width==m->height/s->height && m->width/s->width<=3) r=1;
+        if (r && m->bpp==8) r=3;
         if (best<0 || r<rank || (r==rank && a<area)) {best=(int)i;rank=r;area=a;}
     }
     return best<0 ? -ENODEV : best;

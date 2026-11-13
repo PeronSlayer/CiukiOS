@@ -968,6 +968,10 @@ static void input_and_lease(void)
     info.modes[100]=(struct ciuki_display_mode){0x160,1366,768,8,1366,1,1};
     assert(desk_v3_mode(&info,1366,768,32)==0x160);
     assert(desk_v3_mode(&info,320,200,16)==0x160);
+    /* fx-ddrawfix: a scaled 320x200x8 guest takes 640x480x16, not 640x480x8 (acc-indexed-ddraw-320). */
+    info=(struct ciuki_display_info){.mode_count=3,.modes={{0x101,640,480,8,640,1,0},{0x111,640,480,16,1280,1,0},{0x100,640,400,8,640,1,0}}};
+    assert(desk_v3_mode(&info,320,200,8)==0x111);
+    info.mode_count=1; assert(desk_v3_mode(&info,320,200,8)==0x101);
     puts("PASS v3 raw deltas, scaled clipping/warp, focus release, hotkeys, lease revocation/regrant/failure rollback");
 }
 /* fx-acc27 (img26 [dd8] FAIL round=59): Alt+Tab from the only, exclusive
