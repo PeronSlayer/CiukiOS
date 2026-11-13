@@ -3090,7 +3090,8 @@ static LRESULT control_proc_for(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT kind)
     return 0;
   struct control *c = w->control;
   if (m == WM_NCCREATE) {
-    w->nc_title_pending = 0; /* fx-bc-w32q round 5: as DefWindowProc, the text stays */
+    if (!DefWindowProcA(h, m, wp, lp) || !u32_window(h))
+      return 0;
     return create(h, kind);
   }
   if (m == WM_NCDESTROY) {

@@ -210,12 +210,15 @@ void desk_focus(struct desktop *d, int i)
     release(d, &e);
     if (d->keyboard_geometry || d->geometry_outline) desk_geometry_end(d,1);
     d->drag=-1; d->resize_edges=0;
+    uint32_t old_tid=d->focus>=0 ? d->clients[d->focus].v3_win32_tid : 0;
+    uint32_t new_tid=i>=0 ? d->clients[i].v3_win32_tid : 0;
     struct ciuki_message m;
     desk_message(&m, DESK_FOCUS, 8);
     if (d->focus >= 0) {
         if (d->clients[d->focus].version==DESK_V3_VERSION) {
             struct desk_client *old=&d->clients[d->focus]; struct ciuki_message active;
-            desk_v3_message(&active,DESK_V3_ACTIVATE,8,0,old->v3_id,old->v3_generation);
+            desk_v3_message(&active,DESK_V3_ACTIVATE,old->v3_win32_tid ? 12 : 8,0,old->v3_id,old->v3_generation);
+            if (old->v3_win32_tid) desk_put32(active.data+24,new_tid);
             desk_put32(active.data+20,i>=0 && d->clients[i].pid==old->pid);
             desk_queue(d,d->focus,&active);
         } else desk_queue(d, d->focus, &m);
@@ -238,7 +241,13 @@ void desk_focus(struct desktop *d, int i)
         for (int k=0;k<DESK_CLIENTS;k++) if (k!=i && d->clients[k].window && !d->clients[k].minimized &&
             d->clients[k].order>d->clients[i].order) raised=1;
         d->clients[i].order = ++d->order;
-        desk_put32(m.data + 4, 1); desk_queue(d, i, &m);
+        if (d->clients[i].version==DESK_V3_VERSION) {
+            struct desk_client *next=&d->clients[i]; struct ciuki_message active;
+            desk_v3_message(&active,DESK_V3_ACTIVATE,next->v3_win32_tid ? 12 : 8,0,next->v3_id,next->v3_generation);
+            desk_put32(active.data+16,1); desk_put32(active.data+20,1);
+            if (next->v3_win32_tid) desk_put32(active.data+24,old_tid);
+            desk_queue(d,i,&active);
+        } else { desk_put32(m.data + 4, 1); desk_queue(d, i, &m); }
         if (raised) desk_damage_add(&d->damage,desk_outer(&d->clients[i]),d->width,d->height);
         focus_damage(d,i);
     }
@@ -261,10 +270,10 @@ int desk_hit(const struct desktop *d, int32_t x, int32_t y)
 unsigned desk_resize_hit(const struct desk_client *c, int32_t x, int32_t y)
 {
     if (desk_popup_sizing(c)) {
-        /* fx-sfix-r7: only inside the 4-pixel frame; the corners run
+        /* fx-sfix-r7/fx-userr7: only inside the sizing frame; the corners run
          * SM_CXSIZE along each edge (Wine handle_nc_hit_test). */
         if (c->internal || c->collapsed || c->zoomed || c->minimized) return 0;
-        struct desk_box f = c->frame; int b = 4, k = DESK_POPUP_CORNER;
+        struct desk_box f = c->frame; int b = desk_popup_border(c->v3_style), k = DESK_POPUP_CORNER;
         if (!desk_contains(f,x,y) || desk_contains((struct desk_box){f.x+b,f.y+b,f.w-2*b,f.h-2*b},x,y)) return 0;
         unsigned across = x < f.x+k ? DESK_EDGE_LEFT : x >= f.x+f.w-k ? DESK_EDGE_RIGHT : 0;
         unsigned along = y < f.y+k ? DESK_EDGE_TOP : y >= f.y+f.h-k ? DESK_EDGE_BOTTOM : 0;

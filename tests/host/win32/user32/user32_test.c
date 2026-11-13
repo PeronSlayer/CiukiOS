@@ -249,7 +249,7 @@ HANDLE W32API LoadLibraryA(const char *s) { return GetModuleHandleA(s); }
 #endif
 /* Until the GDI phase USER runs on the fixture adapter (test_gdi below); then
  * gdi32.dll and user32.dll resolve to the production objects linked in. */
-static BOOL host_modules, real_gdi;
+static BOOL host_modules, real_gdi, test_regions;
 #ifndef U32_TEST_EXTERNAL_MODULES
 static BOOL host_help;
 #endif
@@ -273,6 +273,7 @@ __attribute__((weak)) void *host_gdi_proc(const char *);
 #ifndef U32_TEST_EXTERNAL_MODULES
 HANDLE W32API GetModuleHandleA(const char *s) {
   if (host_help && s && !strcmp(s,"kernel32.dll")) return HOST_KERNEL;
+  if (test_regions && s && !strcmp(s, "gdi32.dll")) return HOST_GDI;
   if (!host_modules || !s)
     return 0;
   return !strcmp(s, "gdi32.dll") ? HOST_GDI
@@ -692,7 +693,7 @@ static BOOL visible(HDC h, const RECT *r, UINT n) {
     memcpy(dc->clip, r, n * sizeof(*r));
   return 1;
 }
-static const struct u32_gdi test_gdi = {
+static struct u32_gdi test_gdi = {
     .version = 3, .acquire = acquire, .release = release, .fill = fill,
     .visible = visible};
 static HWND windows[3], child;
@@ -1085,7 +1086,15 @@ static void test_queues(void) {
   CHECK(PeekMessageA(&m, 0, 0, 0, 1) && m.message == WM_PAINT);
   CHECK(PeekMessageA(&m, 0, 0, 0, 1) && m.message == WM_PAINT);
   DispatchMessageA(&m);
-  CHECK(PeekMessageA(&m, 0, 0, 0, 1) && m.message == WM_TIMER);
+  /* A deferred surface resize may invalidate parent/children again on
+   * ReleaseDC. Every such paint still precedes the due timer. */
+  for (UINT i = 0; i < 64; i++) {
+    CHECK(PeekMessageA(&m, 0, 0, 0, 1));
+    if (m.message == WM_TIMER) break;
+    CHECK(m.message == WM_PAINT);
+    DispatchMessageA(&m);
+  }
+  CHECK(m.message == WM_TIMER);
   CHECK(!PeekMessageA(&m, 0, 0, 0, 1));
   CHECK(KillTimer(windows[0], 1));
   PostQuitMessage(7);
@@ -2677,6 +2686,8 @@ static void test_zoom_limits(void) {
   CHECK(last_sent(DESK_V3_PLACE) && !sent_count(DESK_V3_LIMITS));   /* defaults are not sent */
   minmax_set = 1;
   CHECK(SetWindowPos(h, 0, 32, 41, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE));
+  CHECK(!sent_count(DESK_V3_LIMITS)); /* moving reuses the last answer */
+  CHECK(SetWindowPos(h, 0, 32, 41, 220, 160, SWP_NOZORDER | SWP_NOACTIVATE));
   const struct ciuki_message *l = last_sent(DESK_V3_LIMITS);
   CHECK(l && sent_count(DESK_V3_LIMITS) == 1 && l->length == 32 &&
         desk_get32(l->data + 16) == 194 && desk_get32(l->data + 20) == 73 &&
@@ -4745,6 +4756,20 @@ static void run(void) {
     rmdir(dir);ui_kernel_finish();puts("PASS production Win16 application fixture");return;
   }
   test_input_idle();
+  /* Keep the small raster fixture, but use the production region engine:
+   * shaped WM_NCPAINT cannot be represented by its old null region slots. */
+  if (host_gdi_proc) {
+    BOOL saved_modules = host_modules;
+    host_modules = 1;
+    u32_gdi = 0;
+    u32_gdi_ensure();
+    if (u32_gdi) {
+      test_gdi.region_rects = u32_gdi->region_rects;
+      test_gdi.region_set = u32_gdi->region_set;
+      test_regions = 1;
+    }
+    host_modules = saved_modules;
+  }
   u32_set_gdi(&test_gdi);
   WNDCLASSA cls = {.style = 8,
                    .lpfnWndProc = procedure,
@@ -4761,7 +4786,8 @@ static void run(void) {
         CreateWindowExA(0, "USER fixture", "fixture", WS_VISIBLE | WS_CAPTION,
                         10 + i * 30, 10, 80, 80, 0, 0, 0, 0);
     CHECK(windows[i]);
-    ValidateRect(windows[i], 0);
+    /* No pending frame/client paint on any UI thread before idle probes. */
+    CHECK(RedrawWindow(windows[i], 0, 0, 0x808 /* RDW_VALIDATE | RDW_NOFRAME */));
   }
   ui_kernel_switch(0);
   {
@@ -4782,7 +4808,7 @@ static void run(void) {
   child = CreateWindowExA(0, "USER fixture", "child", WS_CHILD | WS_VISIBLE, 5,
                           5, 20, 20, windows[0], (HANDLE)5, 0, 0);
   CHECK(child);
-  ValidateRect(child, 0);
+  CHECK(RedrawWindow(child, 0, 0, 0x808 /* RDW_VALIDATE | RDW_NOFRAME */));
   CHECK(SetPropA(child, "property", (HANDLE)42));
   CHECK(GetPropA(child, "property") == (HANDLE)42);
   CHECK(SetWindowLongA(child, 0, 123) == 0 && GetWindowLongA(child, 0) == 123);

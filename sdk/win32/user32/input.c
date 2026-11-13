@@ -376,7 +376,7 @@ HWND W32API SetActiveWindow(HWND h) {
      * sends no new event for it: the deferred activation happens now. */
     if (w->focus_pending && u32_window(h) == w) {
       BOOL app = w->focus_pending > 1;
-      u32_activate(w, 1, app);
+      u32_activate_thread(w, 1, app, w->focus_other_tid);
     }
   }
   return old;
@@ -392,6 +392,11 @@ BOOL W32API SetForegroundWindow(HWND h) {
   return u32_wire(w, DESK_V3_ACTIVATE, b, 8, -1);
 }
 void u32_activate(struct u32_window *w, BOOL focused, BOOL active) {
+  DWORD other = focused && u32_foreground && u32_foreground != w->handle
+                    ? GetWindowThreadProcessId(u32_foreground, 0) : 0;
+  u32_activate_thread(w, focused, active, other);
+}
+void u32_activate_thread(struct u32_window *w, BOOL focused, BOOL active, DWORD other_tid) {
   /* A deferred activation can outlive a hide; it cannot show or focus it. */
   if (focused && (!IsWindowVisible(w->handle) || w->parent)) return;
   HWND h = w->handle;
@@ -405,6 +410,7 @@ void u32_activate(struct u32_window *w, BOOL focused, BOOL active) {
    * the desktop events dispatched meanwhile must not run the dialog's
    * focus code before its WM_INITDIALOG has stored its state. */
   if (focused && !(w->style & WS_VISIBLE) && !w->focus_requested) {
+    w->focus_other_tid = other_tid;
     w->focus_pending = active ? 2 : 1;
     return;
   }
@@ -452,14 +458,13 @@ void u32_activate(struct u32_window *w, BOOL focused, BOOL active) {
     SendMessageA(h, WM_QUERYNEWPALETTE, 0, 0);
   if (was_app != active)
     for (UINT i = 0; i < U32_WINDOWS; i++)
-      if (u32_windows[i].handle && !u32_windows[i].parent)
-        SendNotifyMessageA(u32_windows[i].handle, WM_ACTIVATEAPP, active,
-                           w->tid);
+      if (u32_windows[i].handle && !u32_windows[i].parent && u32_windows[i].tid == w->tid)
+        SendNotifyMessageA(u32_windows[i].handle, WM_ACTIVATEAPP, active, other_tid);
   if (changed && focused && u32_window(h))
     SendMessageA(h, WM_NCACTIVATE, 1, (LPARAM)old),
         SendMessageA(h, WM_ACTIVATE, 1, (LPARAM)old);
   if (focused) {
-    if (!u32_window(h))
+    if (!u32_window(h) || t->active != h)
       return;
     if (!t->focus || u32_root(u32_window(t->focus)) != w)
       SetFocus(h);

@@ -2532,22 +2532,24 @@ static void test_round6_paint_rules(void) {
   CHECK(idc && GDI(int(W32API *)(HDC, RECT *), GetClipBox)(idc, &box) && box.left == 5 && box.top == 6 &&
         box.right == 25 && box.bottom == 16);
   ReleaseDC(a, idc);
+  rgn = GDI(HANDLE(W32API *)(int, int, int, int), CreateRectRgn)(co.x + 5, co.y + 6, co.x + 25, co.y + 16);
   HDC xdc = GetDCEx(a, rgn, 0x40 /* DCX_EXCLUDERGN */);
   CHECK(xdc && GDI(int(W32API *)(HDC, RECT *), GetClipBox)(xdc, &box) && box.left == 0 && box.top == 0 &&
         box.right == 58 && box.bottom == 38);
   ReleaseDC(a, xdc);
+  rgn = GDI(HANDLE(W32API *)(int, int, int, int), CreateRectRgn)(co.x + 5, co.y + 6, co.x + 25, co.y + 16);
   HDC wrdc = GetDCEx(a, rgn, 0x81 /* DCX_WINDOW | DCX_INTERSECTRGN */);
   CHECK(wrdc && GDI(int(W32API *)(HDC, RECT *), GetClipBox)(wrdc, &box) && box.left == 6 && box.top == 7 &&
         box.right == 26 && box.bottom == 17);
   ReleaseDC(a, wrdc);
-  GDI(BOOL(W32API *)(HANDLE), DeleteObject)(rgn);
   /* 6. SetWindowLong(GWL_WNDPROC, 0) keeps the procedure and returns it,
    * without an error (comctl32 animate test; user32 test_SetWindowLong). */
   SetLastError(0xdeadbeef);
   LONG proc = GetWindowLongA(b, GWL_WNDPROC);
   CHECK(SetWindowLongA(b, GWL_WNDPROC, 0) == proc && GetWindowLongA(b, GWL_WNDPROC) == proc &&
         GetLastError() == 0xdeadbeef);
-  CHECK(SetWindowLongW(b, GWL_WNDPROC, 0) && GetWindowLongA(b, GWL_WNDPROC) == proc);
+  CHECK(SetWindowLongW(b, GWL_WNDPROC, 0) && IsWindowUnicode(b));
+  CHECK(SetWindowLongA(b, GWL_WNDPROC, 0) && !IsWindowUnicode(b) && GetWindowLongA(b, GWL_WNDPROC) == proc);
   r6_count = 0;
   SendMessageA(b, WM_PAINT, 0, 0);
   CHECK(r6_find(b, WM_PAINT, 0) >= 0);
@@ -2559,14 +2561,14 @@ static void test_round6_paint_rules(void) {
   HWND tip = CreateWindowExA(WS_EX_TOOLWINDOW, "R6 Window", "", WS_POPUP | WS_BORDER, 0, 0, 50, 30, 0, 0,
                              FIXTURE, 0);
   CHECK(thin && dlg && size && tip);
-  CHECK(u32_style(u32_window(thin)) == (DESK_V3_POPUP | DESK_V3_BORDER));
-  CHECK(u32_style(u32_window(dlg)) == (DESK_V3_POPUP | DESK_V3_DLGFRAME));
-  CHECK(u32_style(u32_window(size)) == (DESK_V3_POPUP | DESK_V3_BORDER | DESK_V3_DLGFRAME));
-  CHECK(u32_style(u32_window(tip)) == (DESK_V3_POPUP | DESK_V3_BORDER | DESK_V3_NOTASK));
+  CHECK(u32_style(u32_window(thin)) == (DESK_V3_POPUP | DESK_V3_FRAME_EXACT | (1u << DESK_V3_FRAME_SHIFT)));
+  CHECK(u32_style(u32_window(dlg)) == (DESK_V3_POPUP | DESK_V3_FRAME_EXACT | (3u << DESK_V3_FRAME_SHIFT)));
+  CHECK(u32_style(u32_window(size)) == (DESK_V3_POPUP | DESK_V3_FRAME_EXACT | (3u << DESK_V3_FRAME_SHIFT) | DESK_V3_SIZING));
+  CHECK(u32_style(u32_window(tip)) == (DESK_V3_POPUP | DESK_V3_FRAME_EXACT | (1u << DESK_V3_FRAME_SHIFT) | DESK_V3_NOTASK));
   CHECK(u32_style(u32_window(top)) == DESK_V3_OVERLAPPED);
   CHECK(GetClientRect(thin, &box) && box.right == 48 && box.bottom == 28);
   CHECK(GetClientRect(dlg, &box) && box.right == 44 && box.bottom == 24);
-  CHECK(GetClientRect(size, &box) && box.right == 42 && box.bottom == 22);
+  CHECK(GetClientRect(size, &box) && box.right == 44 && box.bottom == 24);
   DestroyWindow(thin);
   DestroyWindow(dlg);
   DestroyWindow(size);

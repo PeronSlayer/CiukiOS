@@ -871,6 +871,7 @@ static HWND owner_window(const char *title, DWORD style, int w, int h) {
 static void menus_frames(HWND, const char *);
 #include "fonts.inc"
 #include "dialogs.inc"
+#include "userr7.inc"
 #include "mpr.inc"
 #include "menus.inc"
 #include "upper.inc"
@@ -915,6 +916,8 @@ static void harness_run(void) {
     test_programmatic_edit_notifications();
   else if (!strcmp(mode, "combo-info"))
     test_combo_box_info();
+  else if (!strncmp(mode, "userr7-", 7))
+    test_userr7((UINT)atoi(mode + 7));
   else if (!strcmp(mode, "win98-input"))
     test_win98_input_and_events();
   else if (!strcmp(mode, "nonclient"))

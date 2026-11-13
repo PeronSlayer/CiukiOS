@@ -118,31 +118,30 @@ struct u32_window *u32_wire_owner(struct u32_window *w) {
 BOOL u32_frameless_popup(DWORD style, DWORD ex) {
   return u32_popup_border(style, ex) >= 0;
 }
-/* fx-bc-w32q round 6 (lead decision 2026-11-11): every pop-up without a
- * caption is a desktop POPUP; its frame, if any, has no caption: WS_BORDER
- * a 1-pixel line, WS_DLGFRAME (or WS_EX_DLGMODALFRAME) the 3-pixel dialog
- * frame, WS_THICKFRAME the 4-pixel sizing frame (Windows 98 SM_CXBORDER,
- * SM_CXDLGFRAME, SM_CXFRAME; Microsoft Learn, Window Styles: a title bar
- * needs WS_CAPTION, which is WS_BORDER | WS_DLGFRAME; Wine 10.0
- * win32u/defwnd.c draw_nc_frame). The desktop draws it (DESK_V3_BORDER,
- * DESK_V3_DLGFRAME). -1: not a captionless pop-up. Before, a pop-up with
- * WS_BORDER or WS_DLGFRAME got the desktop's captioned frame. */
+/* Captionless pop-ups keep their constituent border/edge metrics (Wine
+ * 10.0 win32u/defwnd.c adjust_window_rect). USER sends the exact frame
+ * width and its sizing capability independently; old native encodings
+ * retain their 0/1/3/4-pixel frames. -1 means a captioned/non-popup frame. */
 int u32_popup_border(DWORD style, DWORD ex) {
   if (!(style & WS_POPUP) || (style & WS_CHILD) || (style & WS_CAPTION) == WS_CAPTION)
     return -1;
-  if (style & WS_THICKFRAME)
-    return 4;
-  if ((style & WS_DLGFRAME) || (ex & WS_EX_DLGMODALFRAME))
-    return 3;
-  return style & WS_BORDER ? 1 : 0;
+  /* Wine adjust_window_rect: outer edge, resize width, constituent border,
+   * then the client edge. A bare sizing popup is 3 pixels, not 4. */
+  int border = 0;
+  if ((ex & (WS_EX_STATICEDGE | WS_EX_DLGMODALFRAME)) == WS_EX_STATICEDGE)
+    border = 1;
+  else if ((ex & WS_EX_DLGMODALFRAME) || (style & (WS_THICKFRAME | WS_DLGFRAME)))
+    border = 2;
+  if (style & WS_THICKFRAME) border++;
+  if ((style & (WS_BORDER | WS_DLGFRAME)) || (ex & WS_EX_DLGMODALFRAME)) border++;
+  if (ex & WS_EX_CLIENTEDGE) border += 2;
+  return border;
 }
 UINT u32_style(struct u32_window *w) {
   int border = u32_popup_border(w->style, w->exstyle);
   return (border >= 0 ? DESK_V3_POPUP |
-                            (border == 4   ? DESK_V3_BORDER | DESK_V3_DLGFRAME
-                             : border == 3 ? DESK_V3_DLGFRAME
-                             : border == 1 ? DESK_V3_BORDER
-                                           : 0) |
+                            DESK_V3_FRAME_EXACT | ((UINT)border << DESK_V3_FRAME_SHIFT) |
+                            ((w->style & WS_THICKFRAME) && (w->style & WS_CAPTION) != WS_DLGFRAME ? DESK_V3_SIZING : 0) |
                             /* fx-bc-w32q round 6: a tool window never shows
                              * on the taskbar, owned or not (Microsoft Learn,
                              * Extended Window Styles, WS_EX_TOOLWINDOW). */
@@ -276,9 +275,8 @@ BOOL u32_resize(struct u32_window *w) {
  * create_window, handle_window_pos_changing returns at once for
  * SWP_NOSIZE; the Windows-recorded create_parent_window_seq of Wine's
  * comctl32 monthcal test has one WM_GETMINMAXINFO, before WM_NCCREATE).
- * CreateWindowEx's answer serves the first placement only; later
- * placements ask again, so changed track sizes still reach the desktop
- * (G4). */
+ * Move/show placements keep the last answer; only the next sizing request
+ * asks again, so new tracking limits still reach the desktop (G4). */
 static BOOL u32_limits(struct u32_window *w) {
   if (w->parent || !w->wire || !w->proc)
     return 1;
@@ -289,12 +287,9 @@ static BOOL u32_limits(struct u32_window *w) {
   } else if (w->mmi_known) {
     mmi = w->mmi_last;
     defaults = w->mmi_last_default;
-    w->mmi_known = 0;
   } else {
-    HWND h = w->handle;
-    u32_minmax(w, &mmi, &defaults);
-    if (u32_window(h) != w)
-      return 0;
+    /* No sizing query yet (a plain popup): move/show must not send one. */
+    return 1;
   }
   int bx, by;
   u32_frame(w->style, w->exstyle, &bx, &by);
@@ -497,7 +492,7 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
     /* Owner thread only (foreign events were queued above): a deactivation
      * clears the cached lease before any WndProc observes WM_ACTIVATEAPP. */
     u32_display_event(w, p);
-    u32_activate(w, p->focused, p->flags);
+    u32_activate_thread(w, p->focused, p->flags, p->index);
     break;
   case DESK_V3_LEASE_EVENT:
     u32_display_event(w, p);

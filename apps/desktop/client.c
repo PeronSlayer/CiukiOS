@@ -688,10 +688,11 @@ void desk_resize(struct desktop *d, int i, struct desk_box f)
 {
     if (i < 0 || i >= DESK_CLIENTS) return;
     struct desk_client *c = &d->clients[i];
-    /* fx-sfix-r7: a captionless sizing pop-up is resized by its 4-pixel frame. */
+    /* Captionless sizing pop-ups use their negotiated frame width. */
     int popup = desk_popup_sizing(c);
     if (!c->window || (!c->resizable && !popup) || c->collapsed || c->internal) return;
-    int side = popup ? 4 : DESK_BORDER, head = popup ? 4 : DESK_TITLE, foot = popup ? 4 : DESK_BORDER;
+    int pb = popup ? desk_popup_border(c->v3_style) : 0;
+    int side = popup ? pb : DESK_BORDER, head = popup ? pb : DESK_TITLE, foot = popup ? pb : DESK_BORDER;
     int left=d->drag==i && (d->resize_edges&DESK_EDGE_LEFT);
     int top=d->drag==i && (d->resize_edges&DESK_EDGE_TOP);
     int right=c->frame.x+c->frame.w, bottom=c->frame.y+c->frame.h;
@@ -4558,6 +4559,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         if(c->v3_win32_hwnd && c->v3_win32_hwnd!=p.flags)error=-EINVAL;
         else {
             c->v3_win32_hwnd=p.flags;
+            c->v3_win32_tid=p.index;
             if (p.index) {
                 char line[160];
                 int n=snprintf(line,sizeof(line),"[desktop] window-thread pid=%u window=%u tid=%u hwnd=%u",c->pid,c->window_id,p.index,p.flags);

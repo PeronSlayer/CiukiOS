@@ -104,6 +104,7 @@ struct u32_window {
    * explicit SetActiveWindow). 1 or 2 (2: the application is active) is a
    * desktop focus kept until then; focus_requested marks the explicit call. */
   BOOL focus_pending, focus_requested;
+  DWORD focus_other_tid;
   /* f5-10C classic state: control/dialog records, menus, scroll bars. */
   void *control, *dialog;
   void *rich; /* native Rich Edit state; Wine classes keep their own state */
@@ -135,22 +136,19 @@ struct u32_window {
   UINT placing, rounds;
   BOOL mmi_round;
   MINMAXINFO mmi, mmi_default;
-  /* fx-bc-w32q round 5: CreateWindowEx's WM_GETMINMAXINFO answer and its
-   * offered defaults, which the first placement's track limits reuse
-   * (u32_limits). */
+  /* Last WM_GETMINMAXINFO answer/defaults. Move-only placements reuse it
+   * until the next sizing query; a corrective creation placement cannot
+   * consume it before the first show. */
   BOOL mmi_known;
   MINMAXINFO mmi_last, mmi_last_default;
-  /* fx-bc-w32q round 5: the window text is DefWindowProc's WM_NCCREATE
-   * work; set while WM_NCCREATE runs and cleared by DefWindowProc (or a
-   * USER control's creation, which is its DefWindowProc). */
-  BOOL nc_title_pending;
   BOOL redraw_hid; /* fx-bc-w32q round 5: WM_SETREDRAW FALSE cleared WS_VISIBLE */
   /* fx-bc-w32q round 6: the non-client part of the update region (Wine 10.0
    * server/window.c PAINT_NONCLIENT): WM_NCPAINT is due from BeginPaint,
-   * the erase-now path or DispatchMessage. NC_BOX bounds what is invalid
-   * outside the client update region, in window coordinates. */
+   * the erase-now path or DispatchMessage. NC_UPDATE keeps the shape of
+   * damage outside the client update region, in window coordinates. */
   BOOL nc_pending;
-  RECT nc_box;
+  struct u32_region nc_update; /* window coordinates, preserves disjoint damage */
+  const struct u32_region *frame_clip; /* scoped default NC paint clip, screen coordinates */
   struct u32_scroll_state {
     int minimum, maximum, position, track;
     UINT page, disabled;
@@ -199,6 +197,7 @@ struct u32_dc {
   HWND hwnd, root;
   BOOL paint;
   RECT painted;
+  HRGN clip_region; /* GetDCEx ownership, released with the DC */
 };
 struct u32_backend {
   int32_t (*call)(void *, DWORD);
@@ -331,6 +330,7 @@ void u32_appearance_snapshot(const struct desk_packet *);
 BOOL u32_saver_command(UINT, int);
 extern UINT u32_pointer_changing;
 void u32_activate(struct u32_window *, BOOL, BOOL);
+void u32_activate_thread(struct u32_window *, BOOL, BOOL, DWORD);
 POINT u32_origin(struct u32_window *);
 void u32_frame(DWORD, DWORD, int *, int *);
 UINT u32_style(struct u32_window *);
@@ -371,7 +371,9 @@ void u32_client_insets(struct u32_window *, RECT *);
 void u32_nc_result(struct u32_window *, const RECT *window, const RECT *client);
 POINT u32_surface_origin(struct u32_window *);
 void u32_surface_size(struct u32_window *, UINT *, UINT *);
+void u32_destroy_paint(struct u32_window *);
 void u32_paint_frame(HWND);
+void u32_paint_frame_region(HWND, HRGN);
 void u32_caret_paint(HWND, HDC);
 UINT u32_hit_test(HWND, POINT);
 void u32_dispatch_after(const MSG *); /* fx-sfix-r7: DispatchMessageA/W after the procedure */

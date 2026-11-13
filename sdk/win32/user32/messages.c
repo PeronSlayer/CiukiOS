@@ -446,6 +446,19 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
         paint = w;
     }
   }
+  if (paint && (paint->exstyle & 0x20u /* WS_EX_TRANSPARENT */)) {
+    struct u32_window *under = 0;
+    for (UINT i = 0; i < U32_WINDOWS; i++) {
+      struct u32_window *w = &u32_windows[i];
+      if (w->handle && w->parent == paint->parent && w->tid == paint->tid &&
+          w->z < paint->z && !(w->exstyle & 0x20u /* WS_EX_TRANSPARENT */) &&
+          w->redraw && u32_needs_paint(w) && u32_paintable(w) &&
+          !IsIconic(w->handle) && filter(w->handle, WM_PAINT, h, lo, hi) &&
+          (!under || w->z > under->z))
+        under = w;
+    }
+    if (under) paint = under;
+  }
   if (paint) {
     *out = (MSG){paint->handle, WM_PAINT, 0, 0, u32_ticks(), u32_pointer};
     if (!paint->update.n && !paint->nc_pending && (flags & 1))
