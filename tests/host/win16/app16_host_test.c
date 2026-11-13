@@ -263,7 +263,8 @@ static uintptr_t resolve(void *p,const char *module,const char *name) {
         EXPORT(GetFileAttributesA),EXPORT(GetCurrentProcessId),EXPORT(GlobalGetAtomNameA),EXPORT(OpenClipboard),EXPORT(CloseClipboard),
         EXPORT(EmptyClipboard),EXPORT(SetClipboardData),EXPORT(GetClipboardData),EXPORT(CountClipboardFormats),EXPORT(EnumClipboardFormats),
         EXPORT(RegisterClipboardFormatA),EXPORT(GetClipboardFormatNameA),EXPORT(IsClipboardFormatAvailable),EXPORT(GetPriorityClipboardFormat),
-        EXPORT(GetClipboardOwner),EXPORT(GlobalFindAtomA),EXPORT(lstrcmpA)
+        EXPORT(GetClipboardOwner),EXPORT(GlobalFindAtomA),EXPORT(lstrcmpA),
+        EXPORT(GetClipboardSequenceNumber)   /* fx-w16r7: transfer.c foreign-change check */
     };
     for(unsigned i=0;i<sizeof(functions)/sizeof(functions[0]);i++)if(!strcmp(name,functions[i].name))return functions[i].address;
     fprintf(stderr,"unbound fixture native %s!%s\n",module,name);return 0;
