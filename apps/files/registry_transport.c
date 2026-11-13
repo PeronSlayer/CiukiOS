@@ -13,7 +13,7 @@
 /* The host libc's sysconf enum conflicts with the target ABI constants. */
 extern int close(int);
 #endif
-#if (defined(__CIUKIOS__) && !defined(__linux__)) || defined(FILES_REGISTRY_BROKER_TEST)
+#if ((defined(__CIUKIOS__) && !defined(__linux__)) && !defined(FILES_REGISTRY_NO_BROKER)) || defined(FILES_REGISTRY_BROKER_TEST)
 #include "../../sdk/libreg/transport.h"
 static struct reg_remote registry_broker={.fd=-1};
 #endif
@@ -67,7 +67,7 @@ uint32_t files_registry_exchange(const void *input,uint32_t n,void *output,uint3
 {
     if (!input || !output || !used || n<sizeof(struct w32r_request)+2 || n>W32R_MAX) return 87;
     *used=0; pthread_mutex_lock(&transport_lock);
-#if (defined(__CIUKIOS__) && !defined(__linux__)) || defined(FILES_REGISTRY_BROKER_TEST)
+#if ((defined(__CIUKIOS__) && !defined(__linux__)) && !defined(FILES_REGISTRY_NO_BROKER)) || defined(FILES_REGISTRY_BROKER_TEST)
     const struct w32r_request *request=input;
     if (request->op<=W32R_FLUSH || request->op==W32R_COMPAT) {
         size_t count=0;int e=reg_remote_win32(&registry_broker,input,n,output,cap,&count);

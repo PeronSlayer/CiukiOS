@@ -542,7 +542,9 @@ def build(host=False, clean=False, directory=None):
         # The folder is part of the name: libdeskui/dialog.c and libprint/dialog.c (G31)
         # must not replace each other in the archive.
         obj=folder / ("desk-" + source.parent.name + "-" + source.stem + ".o")
-        run([cc,*cflags,*host_header,"-I" + str(adapter_headers),"-I" + str(ROOT),"-c",source,"-o",obj],env=env)
+        # NetSurf links no libreg: Files' registry transport keeps the session service path there (img46).
+        broker=["-DFILES_REGISTRY_NO_BROKER"] if source.name=="registry_transport.c" else []
+        run([cc,*cflags,*broker,*host_header,"-I" + str(adapter_headers),"-I" + str(ROOT),"-c",source,"-o",obj],env=env)
         desk_objects.append(obj)
     run(["llvm-ar","rcsD",prefix / "lib/libdeskui.a",*desk_objects],env=env)
     font_flags="-lfont -lfreetype"
