@@ -16,11 +16,17 @@ struct u32_window u32_windows[U32_WINDOWS];
 BOOL u32_exiting;
 UINT u32_screen_w=1024,u32_screen_h=768;
 static unsigned locks;
+static HWND foreground;
+static DWORD last_error=31;
 void u32_lock(void) { locks++; }
 void u32_unlock(int *p) { (void)p; assert(locks); locks--; }
 DWORD u32_tid(void) { return 1; }
-struct u32_window *u32_window(HWND h) { return h && h==u32_windows[0].handle ? u32_windows : 0; }
+struct u32_window *u32_window(HWND h) {
+    for (unsigned i=0;h && i<2;i++) if (h==u32_windows[i].handle) return &u32_windows[i];
+    return 0;
+}
 struct u32_window *u32_root(struct u32_window *w) { return w; }
+BOOL u32_dialog_modal(struct u32_window *w) { return w && w->modal_prompt; }
 void u32_frame(DWORD s,DWORD e,int *x,int *y) { (void)s;(void)e;*x=*y=0; }
 POINT u32_origin(struct u32_window *w) { (void)w; return (POINT){0}; }
 BOOL W32API IsWindow(HWND h) { return u32_window(h)!=0; }
@@ -34,19 +40,23 @@ BOOL W32API IntersectRect(RECT *r,const RECT *a,const RECT *b)
         a->right<b->right ? a->right : b->right,a->bottom<b->bottom ? a->bottom : b->bottom};
     return !IsRectEmpty(r);
 }
-HWND W32API GetForegroundWindow(void) { return 0; }
-BOOL W32API SetForegroundWindow(HWND h) { return IsWindow(h); }
+HWND W32API GetForegroundWindow(void) { return foreground; }
+BOOL W32API SetForegroundWindow(HWND h) { if (!IsWindow(h)) return 0; foreground=h; return 1; }
 HWND W32API CreateWindowExA(DWORD ex,const char *cls,const char *title,DWORD style,
     int x,int y,int w,int h,HWND parent,HANDLE menu,HINSTANCE inst,void *param)
 {
-    (void)ex;(void)title;(void)x;(void)y;(void)w;(void)h;(void)menu;(void)inst;(void)param;
+    (void)title;(void)menu;(void)inst;(void)param;
     assert(!strcmp(cls,"STATIC") && (style&WS_POPUP) && !parent && !u32_windows[0].handle);
-    u32_windows[0]=(struct u32_window){.handle=(HWND)(uintptr_t)7,.tid=1,.wire=1};
+    u32_windows[0]=(struct u32_window){.handle=(HWND)(uintptr_t)7,.tid=1,.wire=1,.generation=1,
+        .style=style,.exstyle=ex,.rect={x,y,x+w,y+h}};
     return u32_windows[0].handle;
 }
-BOOL W32API DestroyWindow(HWND h) { assert(IsWindow(h) && !u32_windows[0].lease.active); memset(u32_windows,0,sizeof(u32_windows)); return 1; }
-DWORD W32API GetLastError(void) { return 31; }
-void W32API SetLastError(DWORD error) { assert(error==31); }
+BOOL W32API DestroyWindow(HWND h) {
+    struct u32_window *w=u32_window(h); assert(w && !w->lease.active);
+    memset(w,0,sizeof(*w)); if (foreground==h) foreground=0; return 1;
+}
+DWORD W32API GetLastError(void) { return last_error; }
+void W32API SetLastError(DWORD error) { last_error=error; }
 int wsprintfA(char *out,const char *format,...)
 {
     va_list ap; va_start(ap,format);
@@ -70,16 +80,30 @@ BOOL u32_wire(struct u32_window *w,UINT operation,const void *payload,UINT bytes
     unsigned acquire=desk_get32(p);
     uint32_t tuple[7]={0};
     if (acquire) assert(acquire==DESK_V3_LEASE_CARRIER && desk_get32(p+4)==640 && desk_get32(p+8)==480 && desk_get32(p+12)==16);
+    if (acquire && !desk_v3_lease_carrier_valid(u32_style(w),!!u32_wire_owner(w))) {
+        SetLastError(87); return 0;
+    }
     if (owner_mode_request(acquire,tuple)) return 0;
     memcpy(&w->lease,tuple,sizeof(w->lease));
     return 1;
 }
 void owner_mode_cds(void)
 {
+    HWND game=(HWND)(uintptr_t)9;
+    u32_windows[1]=(struct u32_window){.handle=game,.tid=1,.wire=2,.generation=1,
+        .style=WS_POPUP|WS_VISIBLE,.rect={0,0,640,480}};
+    foreground=game;
     uint8_t dm[156]={0};
     w32_put16(dm+36,sizeof(dm)); w32_put32(dm+40,0x1c0000);
     w32_put32(dm+104,16); w32_put32(dm+108,640); w32_put32(dm+112,480);
     assert(ChangeDisplaySettingsA(dm,4 /* CDS_FULLSCREEN */)==0);
     assert(u32_windows[0].lease.active && u32_windows[0].lease.width==640 && u32_windows[0].lease.height==480);
+    assert((u32_style(u32_windows)&(3u|DESK_V3_NOTASK))==(DESK_V3_POPUP|DESK_V3_NOTASK));
+    struct dd_lease lease={0};
+    assert(SetForegroundWindow(game) && !w32_user_display_lease((uintptr_t)game,640,480,16,&lease));
+    assert(lease.active && lease.token==u32_windows[0].lease.token && lease.pitch==1280);
     assert(ChangeDisplaySettingsA(0,0)==0 && !u32_windows[0].handle && !locks);
+    w32_user_display_poll((uintptr_t)game,&lease); assert(!lease.active);
+    assert(DestroyWindow(game));
+    puts("fx-q3lease render3d CDS: production captionless tool style admitted, RGB565 grant/drawable alias/restoration PASS");
 }

@@ -175,6 +175,37 @@ static void q3_suite3d(void)
     CHECK(render3d_submit(&scratch3d,7,c,q,sizeof(*q),&fence)==-EINVAL);
     q->flags=R3D_CLEAR_COLOR; q->scissor=(struct ciuki_r3d_scissor){1,0,0,0};
     CHECK(render3d_submit(&scratch3d,7,c,q,sizeof(*q),&fence)==-EINVAL);
+    /* fx-q3lease: display colour bpp never constrains the Z attachment.
+     * Exercise Q3's 640x480 RGB565 + D24S8 against the packet decoder. */
+    gpu3d.color565_qualified=true;
+    unsigned mixed,packed,mixed_depth;
+    FULL_CHECK(!render3d_create_context(&scratch3d,7,R3D_HARDWARE_REQUIRED,&mixed));
+    FULL_CHECK(!render3d_create_resource(&scratch3d,7,mixed,R3D_COLOR565,w,h,0,0,&packed));
+    FULL_CHECK(!render3d_create_resource(&scratch3d,7,mixed,R3D_D24S8,w,h,0,0,&mixed_depth));
+    memset(q,0,sizeof(*q));
+    q->target=packed; q->depth=mixed_depth;
+    q->flags=R3D_CLEAR_COLOR|R3D_CLEAR_DEPTH|R3D_CLEAR_STENCIL;
+    q->clear_color=0xff0000ff; q->clear_depth=0xffffff;
+    q->stencil.write_mask=255; q->stencil.clear=0x5a;
+    unsigned qualification_writes=writes3d;
+    gpu3d.color565_qualified=false;
+    FULL_CHECK(render3d_submit(&scratch3d,7,mixed,q,sizeof(*q),&fence)==-EOPNOTSUPP);
+    gpu3d.color565_qualified=true; gpu3d.depth24_qualified=false;
+    FULL_CHECK(render3d_submit(&scratch3d,7,mixed,q,sizeof(*q),&fence)==-EOPNOTSUPP);
+    gpu3d.depth24_qualified=true;
+    FULL_CHECK(writes3d==qualification_writes && !scratch3d.queued);
+    FULL_CHECK(!render3d_submit(&scratch3d,7,mixed,q,sizeof(*q),&fence)); q3_run3d(&slices);
+    memset(q,0,sizeof(*q)); q->target=packed; q->depth=mixed_depth;
+    q->flags=R3D_DEPTH_TEST|R3D_DEPTH_WRITE; q->state.depth_func=R3D_LESS;
+    q3_quad3d(q,0,100,100,200,200,0x800000,0xff00ff00);
+    unsigned packed_draws=draw3d;
+    FULL_CHECK(!render3d_submit(&scratch3d,7,mixed,q,sizeof(*q),&fence)); q3_run3d(&slices);
+    FULL_CHECK(draw3d==packed_draws+2);
+    /* RGB565 is packed in VRAM; the service's RAM/readback is canonical ARGB. */
+    FULL_CHECK(!q3_read3d(mixed,packed,pixels,n*4,&calls[0]) && !q3_read3d(mixed,mixed_depth,z,n*4,&calls[1]));
+    FULL_CHECK(pixels[150*w+150]==0xff00ff00 && pixels[50*w+50]==0xff0000ff && pixels[n-1]==0xff0000ff);
+    FULL_CHECK(z[150*w+150]==0x5a800000 && z[50*w+50]==0x5affffff);
+    puts("fx-q3lease Savage: hardware-required 640x480 RGB565/D24S8 clear/draw/readback, preserved stencil, independent qualification refusals PASS");
     CHECK(!ctx->failure && !scratch3d.quarantined && !gpu3d.lost);
     savage3d_precision_gate=gate;
     free(q); free(sq); free(pixels); free(z); free(reference);

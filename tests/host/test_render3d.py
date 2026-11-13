@@ -195,10 +195,12 @@ class RenderTests(unittest.TestCase):
         # the lease caller. Localize the second fixture's hardware namespace.
         bridge_objects=[]
         for i,source in enumerate(('tests/host/render3d_mode_bridge.c','tests/host/render3d_cds_bridge.c','src/kernel/core/display_present.c',
-                                  'src/kernel/vm/vga_presenter.c','src/kernel/vm/virtual_vga.c','apps/desktop/protocol.c')):
+                                  'src/kernel/vm/vga_presenter.c','src/kernel/vm/virtual_vga.c','apps/desktop/protocol.c',
+                                  'sdk/win32/user32/desktop.c')):
             obj=OUT/f'owner_mode_{i}.o'; bridge_objects.append(str(obj))
             subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
                 '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-ffunction-sections','-fdata-sections',
+                *(['-Du32_wire=owner_mode_unused_wire'] if source=='sdk/win32/user32/desktop.c' else []),
                 '-DW32_HOST_MODEL','-I',str(ROOT/'sdk/win32/include'),
                 '-I',str(ROOT/'src/kernel/include'),'-c',str(ROOT/source),'-o',str(obj)],check=True)
         bridge=OUT/'owner_mode.o'

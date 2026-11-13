@@ -540,7 +540,18 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       }
     }
     if (sent->data[1]==DESK_V3_CLIPBOARD) { fixture_clipboard(sent); return 0; }
-    if (sent->data[1] == DESK_V3_LEASE && sent->data[1] != reject_opcode && !lease_eio) {
+    BOOL carrier_invalid=0;
+    if (sent->data[1]==DESK_V3_LEASE && desk_get32(sent->data+16)==DESK_V3_LEASE_CARRIER) {
+      struct u32_window *carrier=0;
+      for (UINT i=0;i<U32_WINDOWS;i++)
+        if (u32_windows[i].wire==desk_get32(sent->data+8) &&
+            u32_windows[i].generation==desk_get32(sent->data+12)) carrier=&u32_windows[i];
+      CHECK(carrier);
+      /* Use the desktop's actual style admission, not an unconditional
+       * fake grant which concealed the captionless CDS regression. */
+      carrier_invalid=!desk_v3_lease_carrier_valid(u32_style(carrier),!!u32_wire_owner(carrier));
+    }
+    if (sent->data[1] == DESK_V3_LEASE && sent->data[1] != reject_opcode && !lease_eio && !carrier_invalid) {
       DWORD flags = desk_get32(sent->data + 16);
       lease_event(desk_get32(sent->data + 8), desk_get32(sent->data + 12),
                   flags ? 1 : 3, flags ? desk_get32(sent->data + 20) : 320,
@@ -554,6 +565,7 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
                       desk_get32(sent->data + 8), desk_get32(sent->data + 12));
       desk_put32(reply->data + 16, sent->data[1]);
       desk_put32(reply->data + 20,
+                 carrier_invalid ? (DWORD)-22 :
                  sent->data[1] == DESK_V3_LEASE && lease_eio ? (DWORD)-5 :
                  sent->data[1] == reject_opcode ? (DWORD)-12 : 0);
       if (sent->data[1] == reject_opcode)
@@ -3025,6 +3037,8 @@ static void test_quake3(void) {
     saw |= w == 640 && h == 480 && bpp == 32;
     w32_put32(dm + 40, 0x40000 | 0x80000 | 0x100000);
     CHECK(ChangeDisplaySettingsA(dm, 2) == 0);
+    CHECK(ChangeDisplaySettingsA(dm, 4) == 0);
+    CHECK(ChangeDisplaySettingsA(0, 0) == 0);
   }
   CHECK(n == 21 && saw);
   edid_display_inventory=1;
@@ -3062,17 +3076,63 @@ static void test_quake3(void) {
   CHECK(DestroyWindow(top) && !IsWindow(inner));
   SetLastError(0);
   CHECK(!CloseWindow(top) && GetLastError() == 1400);
+  /* fx-q3lease: Q3 already has windows when CDS creates its STATIC carrier.
+   * Retry after restoring, then let the main RGB565 drawable borrow it. */
+  HWND game=CreateWindowExA(0,"USER fixture","Q3 main",WS_POPUP|WS_VISIBLE,
+                           0,0,640,480,0,0,0,0);
+  CHECK(game);
+  for (UINT attempt=0;attempt<2;attempt++) {
+    CHECK(SetForegroundWindow(game));
+    q3_devmode(dm,148,0x1c0000,640,480,16);
+    UINT requests=sent_count(DESK_V3_LEASE);
+    CHECK(ChangeDisplaySettingsA(dm,2)==0 && sent_count(DESK_V3_LEASE)==requests);
+    CHECK(ChangeDisplaySettingsA(dm,4)==0 && sent_count(DESK_V3_LEASE)==requests+1);
+    HWND carrier=0;
+    for (UINT i=0;i<U32_WINDOWS;i++)
+      if (u32_windows[i].handle && u32_windows[i].lease_wanted && u32_windows[i].lease.active)
+        carrier=u32_windows[i].handle;
+    struct u32_window *cw=u32_window(carrier);
+    CHECK(cw && carrier!=game && !u32_wire_owner(cw));
+    CHECK((u32_style(cw)&(3u|DESK_V3_NOTASK))==(DESK_V3_POPUP|DESK_V3_NOTASK));
+    struct dd_lease granted=cw->lease,drawn={0};
+    CHECK(granted.active && granted.width==640 && granted.height==480 && granted.bpp==16 && granted.pitch==1280);
+    CHECK(SetForegroundWindow(game));
+    CHECK(!w32_user_display_lease((uintptr_t)game,640,480,16,&drawn));
+    CHECK(drawn.active && drawn.token==granted.token && drawn.generation==granted.generation &&
+        sent_count(DESK_V3_LEASE)==requests+1);
+    CHECK(ChangeDisplaySettingsA(0,0)==0 && !IsWindow(carrier));
+    w32_user_display_poll((uintptr_t)game,&drawn);
+    CHECK(!drawn.active && !w32_user_display_mode(0));
+  }
+  CHECK(DestroyWindow(game));
+  puts("TRACE fx-q3lease USER: existing Q3 window, STATIC popup tool carrier, 640x480x16 CDS test/retry, shared drawable token, restore");
   host_modules = saved;
   puts("TRACE quake3: ChangeDisplaySettingsA full-screen record, EnumDisplaySettingsA, CloseWindow");
 }
 #ifdef U32_TEST_GL
 extern BOOL ui_gl_frame(DWORD);
+extern void ui_gl_open_565_d24(DWORD);
 extern void ui_gl_close(void);
 static void test_gl_failure(void) {
   host_modules=real_gdi=1;
   u32_gdi=0;
   u32_gdi_ensure();
   uint8_t dm[156];
+  HWND q3=CreateWindowExA(0,"USER fixture","Q3 RGB565 D24S8",WS_POPUP|WS_VISIBLE,
+                          0,0,640,480,0,0,0,0);
+  CHECK(q3);
+  HDC q3dc=GetDC(q3);CHECK(q3dc);
+  ui_gl_open_565_d24(U32_PTR(q3dc)); /* WGL current before the observed CDS */
+  q3_devmode(dm,148,0x1c0000,640,480,16);
+  UINT q3requests=sent_count(DESK_V3_LEASE);
+  CHECK(ChangeDisplaySettingsA(dm,4)==0);
+  CHECK(SetForegroundWindow(q3) && ui_gl_frame(U32_PTR(q3dc)));
+  CHECK(sent_count(DESK_V3_LEASE)==q3requests+1);
+  struct dd_lease q3lease={0};w32_user_display_poll((uintptr_t)q3,&q3lease);
+  CHECK(q3lease.active && q3lease.bpp==16 && q3lease.pitch==1280);
+  ui_gl_close();
+  CHECK(ChangeDisplaySettingsA(0,0)==0 && ReleaseDC(q3,q3dc) && DestroyWindow(q3));
+  puts("TRACE fx-q3lease GL: current RGB565/D24S8 context, 640x480x16 CDS, borrowed lease and first swap, restore");
   q3_devmode(dm,148,0x80000|0x100000,640,480,0);
   UINT before=sent_count(DESK_V3_LEASE);
   CHECK(ChangeDisplaySettingsA(dm,4)==0);

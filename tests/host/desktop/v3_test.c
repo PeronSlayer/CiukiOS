@@ -375,6 +375,39 @@ static int ordered_present(int display,int surface,const struct ciuki_rect *r)
 {assert(!presenter_adapter_suspended());return fake_ops.present(display,surface,r);}
 static void production_lease_replay(void)
 {
+    /* fx-q3lease: USER's captionless WS_EX_TOOLWINDOW carrier is a popup
+     * with NOTASK, rather than the old captioned TOOL representation. */
+    for (unsigned path=0;path<6;path++) {
+        setup();presenter_adapter_init();int root=peer(10,42);
+        int game=create_size(root,20,1,1,DESK_V3_POPUP,0,640,480);
+        unsigned style=path==1 ? DESK_V3_TOOL : DESK_V3_POPUP|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT;
+        if (path==2) style=DESK_V3_POPUP;
+        if (path==3) style=DESK_V3_OVERLAPPED;
+        int carrier=create_size(root,21,2,1,style,path==4 ? 1 : 0,32,32);
+        desk_focus(&d,path==5 ? game : carrier);
+        d.v3_lease=real_lease;d.ops.present=ordered_present;
+        struct ciuki_message m;msg(&m,DESK_V3_LEASE,16,2,1);
+        desk_put32(m.data+16,DESK_V3_LEASE_CARRIER);desk_put32(m.data+20,640);
+        desk_put32(m.data+24,480);desk_put32(m.data+28,16);
+        int error=desk_v3_receive(&d,root,&m);
+        if (path>=2) {
+            assert(error==(path==5 ? -EBUSY : -EINVAL));
+            assert(!d.v3_lease_state && !presenter_adapter_suspended());
+        } else {
+            assert(!error && d.v3_lease_state==1 && presenter_adapter_suspended());
+            uint32_t held=d.v3_lease_tuple.token;
+            assert(held && d.v3_lease_tuple.surface.format==CIUKI_PRESENT_RGB565 &&
+                d.v3_lease_tuple.surface.pitch==1280 && d.v3_lease_bpp==16);
+            desk_focus(&d,game);
+            assert(d.v3_lease_state==1 && d.v3_lease_tuple.token==held && !d.v3_lease_carrier);
+            presenter_adapter_frame();
+            msg(&m,DESK_V3_LEASE,16,2,1); /* CDS(NULL,0) releases the carrier */
+            assert(!desk_v3_receive(&d,root,&m));
+            assert(!d.v3_lease_state && !presenter_adapter_suspended());
+        }
+        assert(!desk_redraw(&d));cleanup();
+    }
+    puts("PASS fx-q3lease: 640x480x16 CDS tool carrier, drawable handoff, first frame, restore; invalid style/owner/focus refused");
     for(unsigned path=0;path<11;path++) {
         setup();presenter_adapter_init();int root=peer(10,42),a=create(root,20,1,1,0,0);
         create(root,21,2,1,0,0);desk_focus(&d,a);flush();

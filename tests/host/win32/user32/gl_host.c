@@ -14,6 +14,19 @@ int32_t gl_host_display_frame(struct ciuki_w32_display_args *a, const void *payl
 }
 static HGLRC context;
 extern BOOL W32API w32_gl_swap(HDC);
+void ui_gl_open_565_d24(DWORD dc)
+{
+    assert(!context);
+    PIXELFORMATDESCRIPTOR p={.nSize=sizeof(p),.nVersion=1,
+        .dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,
+        .cColorBits=16,.cDepthBits=24,.cStencilBits=8};
+    int format=ChoosePixelFormat(dc,&p);
+    assert(format && SetPixelFormat(dc,format,&p));
+    assert(DescribePixelFormat(dc,format,sizeof(p),&p) &&
+        p.cColorBits==16 && p.cDepthBits==24 && p.cStencilBits==8);
+    context=wglCreateContext(dc);
+    assert(context && wglMakeCurrent(dc,context));
+}
 BOOL ui_gl_frame(DWORD dc)
 {
     if (!context) {
