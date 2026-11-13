@@ -15612,6 +15612,20 @@
      "settle": 8
     },
     {
+     "name": "bob-welcome-close",
+     "check": "logoff-logon",
+     "timeout": 45,
+     "required": false,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] first-frame name=welcome pid=\\d+ ",
+     "settle": 2,
+     "actions": [
+      {
+       "keys": "alt+f4"
+      }
+     ],
+     "note": "A new account's first logon opens Welcome to CiukiOS (fx-bc-ux1); close it before Win+R so the typed command reaches Run"
+    },
+    {
      "name": "stbob-run",
      "check": "sectest-standard",
      "actions": [
