@@ -378,6 +378,21 @@ int main(void)
     test_off_sequence();
     test_review_round_1();
     test_firmware_pm_blocks();
+    /* fx-reboot43: reset discovery uses independent boot-only firmware
+     * windows and releases every successful mapping on either outcome. */
+    tables(no_s5, sizeof(no_s5), 0, 0xB2, 0xF1); rsdp_phys=RSDP;
+    header(FADT,"FACP",129,2); put32(FADT+112,1u<<10);
+    mem[FADT+116]=1; mem[FADT+117]=8; put32(FADT+120,0xcf9); mem[FADT+128]=6; seal(FADT);
+    struct acpi_reset_register rr; const char *why;
+    unsigned m0=maps,u0=unmaps;
+    CHECK(!power_firmware_reset(&rr,&why) && rr.address==0xcf9 && rr.value==6);
+    CHECK(maps>m0 && maps-m0==unmaps-u0);
+    mem[FADT+9]++; m0=maps; u0=unmaps;
+    CHECK(power_firmware_reset(&rr,&why)==-ENOTSUP && !rr.address && !strcmp(why,"fadt"));
+    CHECK(maps-m0==unmaps-u0);
+    rsdp_phys=0; m0=maps;
+    CHECK(power_firmware_reset(&rr,&why)==-ENOTSUP && !rr.address && maps==m0);
+    puts("PASS reset firmware windows: byte description without S5, balanced maps on success/failure, no RSDP");
     printf("power s5 fallback: %u failures\n", failures);
     return failures ? 1 : 0;
 }

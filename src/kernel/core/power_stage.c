@@ -61,6 +61,15 @@ void power_previous_shutdown(const char *replay, size_t length, struct power_pre
     const char *end = replay + length;
     const char *start = find_last(replay, length, POWER_STAGE_BOOT_BANNER);
     if (!start) start = replay;
+    static const char plan_key[] = "[power] reset plan=";
+    const char *plan = find_last(start, (size_t)(end - start), plan_key);
+    if (plan) {
+        plan += sizeof(plan_key) - 1;
+        size_t n = 0;
+        while (plan < end && *plan != '\n' && *plan != '\r' && n + 1 < sizeof(out->reset_plan))
+            out->reset_plan[n++] = *plan++;
+        out->reset_plan[n] = 0;
+    }
     static const char kind_key[] = " kind=";
     const char *last = 0;
     for (const char *p = start; (p = find_first(p, end, POWER_STAGE_RECORD)); p++) {
@@ -110,8 +119,7 @@ bool power_watchdog_due(void)
 }
 #ifndef POWER_STAGE_HOST
 /* No klog here: the timer interrupt may have interrupted a record writer.
- * kernel_reboot takes no lock: the hard reset first, then the 8042 pulse
- * and the triple fault (core/reboot.c). */
+ * kernel_reboot takes no lock: the bounded reset fallback (core/reboot.c). */
 void power_watchdog_tick(void)
 {
     if (power_watchdog_due()) kernel_reboot();
@@ -122,9 +130,10 @@ void power_previous_shutdown_report(void)
     const char *replay = blackbox_replay ? blackbox_replay(&n) : 0;
     struct power_previous p;
     power_previous_shutdown(replay, n, &p);
+    if (p.reset_plan[0]) klog("[power] previous reset plan=%s actual-attempts=unknown", p.reset_plan);
     if (!p.found) { klog("[power] previous shutdown record=none replay=%u", (unsigned)n); return; }
     klog("[power] previous shutdown stopped at stage=%s kind=%s stages=%u final=%u%s", p.stage,
          p.kind[0] ? p.kind : "unknown", p.stages, p.final,
-         p.final ? " (every device stop ran; the disk fence and the reset or soft-off followed, nothing later is durable)" : "");
+         p.final ? " (disk fence entered; fence completion and reset or soft-off are not durable)" : "");
 }
 #endif

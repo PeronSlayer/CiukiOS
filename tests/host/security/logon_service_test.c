@@ -715,7 +715,7 @@ static void scenario_ready(void)
     power_result = -EPERM;
     CHECK(ui_event(LGN_OP_POWER_EVENT, LGN_EVENT_SHUTDOWN, 0, st.console + 1, &p) == -EAGAIN);
     CHECK(!ui_event(LGN_OP_POWER_EVENT, LGN_EVENT_SHUTDOWN, 0, st.console, &p) && !p.status);
-    RUN_UNTIL(power_calls == 1, 100);
+    RUN_UNTIL(power_calls == 1, 300); /* bounded wait for a missing power frame */
     CHECK(power_last == LGN_EVENT_SHUTDOWN && !power_session_last);   /* the logon screen: no session */
     RUN_UNTIL(logon.mode == LGN_MODE_WELCOME, 100);
     CHECK(state().message == LGN_MSG_POWER_FAILED && power_calls == 1);
@@ -727,7 +727,7 @@ static void scenario_ready(void)
     unsigned before = power_calls;
     st = state();                            /* busy twice, then the restart goes through */
     CHECK(!ui_event(LGN_OP_POWER_EVENT, LGN_EVENT_RESTART, 0, st.console, &p) && !p.status);
-    RUN_UNTIL(power_calls == before + 2, 200);
+    RUN_UNTIL(power_calls == before + 2, 400);
     CHECK(logon.mode == LGN_MODE_POWER);
     power_result = 0;
     RUN_UNTIL(power_calls == before + 3, 100);
@@ -743,7 +743,7 @@ static void scenario_power_terminal(int progress, unsigned action)
     struct lgn_progress p;
     power_result=-EBUSY; power_progress=progress;
     CHECK(!ui_event(LGN_OP_POWER_EVENT,action,0,st.console,&p) && !p.status);
-    RUN_UNTIL(power_calls==1,100);
+    RUN_UNTIL(power_calls==1,300);
     for (unsigned j=0;j<1300;j++) world();
     st=state();
     CHECK(power_calls==1 && st.mode==LGN_MODE_POWER && st.error==-EBUSY);
@@ -770,7 +770,7 @@ static void scenario_power_refused(void)
     struct lgn_progress p;
     power_result=-EIO; power_progress=(int)(CIUKI_POWER_COMPONENT_PROVIDER<<CIUKI_POWER_REFUSED_SHIFT);
     CHECK(!ui_event(LGN_OP_POWER_EVENT,LGN_EVENT_SHUTDOWN,0,st.console,&p) && !p.status);
-    RUN_UNTIL(power_calls==1,100);
+    RUN_UNTIL(power_calls==1,300);
     RUN_UNTIL(logon.mode==LGN_MODE_WELCOME,100);
     st=state();
     CHECK(st.message==LGN_MSG_POWER_FAILED && st.error==-EIO);
@@ -780,7 +780,7 @@ static void scenario_power_refused(void)
     /* The trial: EBUSY after the irreversible stage, ata1 refused. */
     power_result=-EBUSY; power_progress=(int)(CIUKI_POWER_UNCERTAIN|disk_ata1);
     CHECK(!ui_event(LGN_OP_POWER_EVENT,LGN_EVENT_SHUTDOWN,0,st.console,&p) && !p.status);
-    RUN_UNTIL(power_calls==2,100);
+    RUN_UNTIL(power_calls==2,300);
     for (unsigned j=0;j<200;j++) world();
     st=state();
     CHECK(power_calls==2 && st.mode==LGN_MODE_POWER && st.error==-EBUSY && (st.flags&LGN_STATE_POWER_UNCERTAIN));
@@ -937,6 +937,35 @@ static void scenario_safe_power(int ready, unsigned notice)
            ready ? 1000u : 500u, notice);
 }
 
+static void scenario_power_frame(int acknowledge)
+{
+    boot(0); welcome();
+    struct lgn_state st=state();
+    int status=0;
+    struct lgn_progress p;
+    uint64_t start=g_ticks;
+    CHECK(!ui_event(LGN_OP_POWER_EVENT,LGN_EVENT_RESTART,0,st.console,&p) && !p.status);
+    CHECK(logon.mode==LGN_MODE_POWER && !power_calls);
+    for (unsigned i=0;i<20;i++) world();
+    CHECK(!power_calls);
+    if (!acknowledge) {
+        RUN_UNTIL(power_calls==1,300);
+        CHECK(g_ticks-start>=1000 && g_ticks-start<1100);
+        puts("H10 power frame timeout: missing UI releases the power request after one second PASS");
+        return;
+    }
+    st=state(); CHECK(st.mode==LGN_MODE_POWER && (st.flags&LGN_STATE_RESTART));
+    (void)ui_state(LGN_CMD_POWER_PRESENTED,0,st.console+1,&status);
+    CHECK(status==-EAGAIN && !power_calls);
+    (void)ui_state(LGN_CMD_POWER_PRESENTED,0,st.console,NULL);
+    RUN_UNTIL(power_calls==1,20);
+    CHECK(power_last==LGN_EVENT_RESTART);
+    for (unsigned i=0;i<250;i++) world();
+    CHECK(power_calls==1);
+    (void)ui_state(LGN_CMD_POWER_PRESENTED,0,st.console,&status);
+    CHECK(status==-EBUSY && power_calls==1);
+    puts("H10 power frame: restart waits for the presented frame, wrong console rejected, one call after acknowledgement PASS");
+}
 static void scenario_restart(void)
 {
     boot(1);
@@ -1013,6 +1042,8 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "power-query-failed-off")) scenario_power_terminal(-EIO, LGN_EVENT_SHUTDOWN);
     else if (!strcmp(argv[1], "power-query-failed-restart")) scenario_power_terminal(-EIO, LGN_EVENT_RESTART);
     else if (!strcmp(argv[1], "power-refused")) scenario_power_refused();
+    else if (!strcmp(argv[1], "power-frame")) scenario_power_frame(1);
+    else if (!strcmp(argv[1], "power-frame-timeout")) scenario_power_frame(0);
     else if (!strcmp(argv[1], "safe")) scenario_safe();
     else if (!strcmp(argv[1], "ready-safe")) scenario_ready_boot_safe();
     else if (!strcmp(argv[1], "recovery")) scenario_recovery();   /* fx-bc-st2 */

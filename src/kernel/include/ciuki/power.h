@@ -34,6 +34,17 @@ struct acpi_soft_off {
  * parser never reads outside a returned extent. */
 typedef const uint8_t *(*acpi_map_fn)(void *ctx, uint32_t phys, uint32_t len);
 
+/* Kernel-private FADT RESET_REG (ACPI 4.8.3.6 / 5.2.9), independent of
+ * the optional S5 object and of runtime AML ownership. */
+struct acpi_reset_register {
+    uint64_t address;
+    uint8_t space;       /* 0: memory, 1: I/O, 2: bus-0 PCI configuration */
+    uint8_t value;
+};
+int acpi_reset_parse(acpi_map_fn map, void *ctx, uint32_t rsdp_phys,
+                     struct acpi_reset_register *out, const char **why);
+int power_firmware_reset(struct acpi_reset_register *out, const char **why);
+
 /* 0, or a negative errno with *why naming the failed step. Checks the RSDP,
  * RSDT (or XSDT), FADT and DSDT signatures, lengths and checksums; a \_S5
  * missing from the DSDT is searched in every SSDT the root table names

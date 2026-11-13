@@ -140,6 +140,12 @@ class LogonServiceTests(unittest.TestCase):
     def test_power_refused_component(self):
         self.run_scenario('power-refused', ('H10 power refusal component:',))
 
+    def test_power_frame_before_syscall(self):
+        self.run_scenario('power-frame', ('H10 power frame:',))
+
+    def test_power_frame_missing_ui_timeout(self):
+        self.run_scenario('power-frame-timeout', ('H10 power frame timeout:',))
+
     def test_safe_mode_session_power(self):
         for account in ('ready', 'recovery'):
             for action in ('restart', 'shutdown'):

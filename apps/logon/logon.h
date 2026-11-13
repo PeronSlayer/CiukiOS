@@ -128,6 +128,8 @@ struct lgn {
     /* EBUSY with QUERY confirming no shutdown progress is
      * retried every LGN_POWER_RETRY_MS until power_deadline, as the desktop. */
     uint64_t power_next, power_deadline;
+    uint64_t power_present_until;
+    int power_presented;
     uint32_t power_progress;             /* terminal LGN_STATE_POWER_* flags */
     uint32_t power_refused;              /* fx-hlautorun: QUERY's refusing component bits (LGN_STATE_REFUSED_MASK) */
     char log_line[160];

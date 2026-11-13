@@ -94,6 +94,7 @@ void klog(const char *fmt, ...)
     va_list ap; va_start(ap,fmt); vsnprintf(last,sizeof(last),fmt,ap); va_end(ap);
     size_t n=strlen(history); if (n+strlen(last)+2<sizeof(history)) { strcat(history,last); strcat(history,"\n"); }
 }
+void reboot_plan_report(void) { klog("[power] reset plan=fixture attempts=serial-only"); }
 int blackbox_checkpoint(void) { checkpoints++; strcpy(durable,last); return 0; }
 __attribute__((noreturn)) void kernel_reboot(void) { stage('R'); longjmp(reboot_return,1); }
 /* T23 c42f556e forced actions: a scripted clock and bounded flush worker. */
@@ -774,6 +775,15 @@ static void test_t34_reboot(void)
 }
 int main(void)
 {
+    /* fx-reboot43: only a restart persists its plan, before the last disk
+     * stage checkpoint; an Off never claims that resets will be attempted. */
+    reset(); power_stage_kind="reboot"; power_shutdown_stage("disk");
+    assert(checkpoints==1 && strstr(durable,"stage=disk"));
+    const char *plan=strstr(history,"reset plan=fixture");
+    const char *fence=strstr(history,"shutdown stage=disk");
+    assert(plan && fence && plan<fence);
+    reset(); power_stage_kind="off"; power_shutdown_stage("disk");
+    assert(checkpoints==1 && !strstr(history,"reset plan="));
     setvbuf(stdout,NULL,_IOLBF,0);
     reset(); maintenance_calls=0;
     assert(!power_syscall(CIUKI_POWER_END_SESSION) && maintenance_ending && maintenance_calls==1 && !stages);

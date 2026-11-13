@@ -22,6 +22,7 @@
 
 #define NO_LINK 0xffffffffu
 #define WATCH_MS 100u
+#define POWER_PRESENT_MS 1000u
 
 void lgn_note(struct lgn *g, const char *fmt, ...)
 {
@@ -56,6 +57,10 @@ static void set_screen(struct lgn *g, uint32_t mode)
     if (g->mode==mode) return;
     if (mode!=LGN_MODE_LOCKED) g->override=0;   /* sec-user-04: armed only on the locked screen */
     g->mode=mode; changed(g);
+    if (mode==LGN_MODE_POWER) {
+        g->power_presented=0;
+        g->power_present_until=now_of(g)+POWER_PRESENT_MS;
+    }
     lgn_note(g,"[logon] screen %s",mode_name(mode));   /* sec-user-06 */
     if (g->selftest && !g->selftest_returned && !g->selftest_return_at && mode==LGN_MODE_SECURITY)
         g->selftest_return_at=now_of(g)+3000;
@@ -722,6 +727,11 @@ static void ui_state(struct lgn *g, unsigned i)
         break;
     case LGN_CMD_ATTENTION: attention(g); break;
     case LGN_CMD_ACKNOWLEDGE: if (!g->power_progress) { set_message(g,LGN_MSG_NONE,0); g->power_refused=0; } break;
+    case LGN_CMD_POWER_PRESENTED:
+        if (g->mode!=LGN_MODE_POWER || !g->power_action || g->power_issued) e=-EBUSY;
+        else if (c.console!=current_console(g)) e=-EAGAIN;
+        else g->power_presented=1;
+        break;
     case LGN_CMD_OVERRIDE:   /* sec-user-04: armed on the current locked console only */
         e=security_target(g,c.session,c.console);
         if (!e && (g->mode!=LGN_MODE_LOCKED || g->enter_reason)) e=-EBUSY;
@@ -1027,6 +1037,12 @@ void lgn_pass(struct lgn *g)
     lgn_auth_poll(g);
     uint64_t now=g->sys->now_ms(g->sys->ctx);
     if (g->power_action && !g->power_issued && !g->session.phase && now>=g->power_next) {
+        /* The synchronous power syscall stops LOGON_UI with the services.
+         * Give it a chance to replace the logoff frame before entering it.
+         * A failed/missing UI never blocks shutdown indefinitely. */
+        if (!g->power_presented && now<g->power_present_until) return;
+        if (!g->power_deadline && !g->power_presented)
+            lgn_note(g,"[logon] power screen presentation timed out; continuing");
         /* Call 73 can return EBUSY after irreversible progress as well as
          * before it. QUERY, rather than errno, decides whether retry is safe. */
         unsigned action=g->power_action;

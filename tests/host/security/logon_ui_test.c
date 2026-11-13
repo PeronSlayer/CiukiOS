@@ -332,6 +332,14 @@ int main(int argc, char **argv)
     frame("welcome-recovery");
     press(LUI_POWER_MENU, 0); press(LUI_SHUTDOWN, 0);
     CHECK(last_event_op == LGN_OP_POWER_EVENT && last_event_action == LGN_EVENT_SHUTDOWN && !event_session && event_console == 12);
+    unsigned before_present=calls[LGN_OP_UI_STATE];
+    lui_presented(&ui,-EIO);
+    CHECK(calls[LGN_OP_UI_STATE]==before_present);
+    lui_presented(&ui,0);
+    CHECK(last_command==LGN_CMD_POWER_PRESENTED && !last_session && last_console==12);
+    before_present=calls[LGN_OP_UI_STATE];
+    lui_presented(&ui,0);
+    CHECK(calls[LGN_OP_UI_STATE]==before_present);
     frame("power");
     uint64_t waiting_hash=frame_hash();
     script.flags=LGN_STATE_POWER_STOPPED;script.error=-ENOTSUP;set_mode(LGN_MODE_POWER);

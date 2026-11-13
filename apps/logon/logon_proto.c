@@ -49,11 +49,13 @@ int lgn_secret_syntax(const char *s)
 
 int lgn_ui_command_encode(const struct lgn_ui_command *c, void *v, size_t n)
 {
-    if (!c || !v || n!=LGN_UI_COMMAND_BYTES || c->command>LGN_CMD_OVERRIDE_CANCEL) return -EINVAL; /* sec-user-04: 9, 10 */
+    if (!c || !v || n!=LGN_UI_COMMAND_BYTES || c->command>LGN_CMD_POWER_PRESENTED) return -EINVAL;
     int targeted=c->command==LGN_CMD_LOGOFF || c->command==LGN_CMD_TASKMGR || c->command==LGN_CMD_FORCE_LOGOFF ||
                  c->command==LGN_CMD_SET_PASSWORD || c->command==LGN_CMD_SHUTDOWN || c->command==LGN_CMD_RESTART ||
                  c->command==LGN_CMD_OVERRIDE; /* sec-user-04: bound to the locked session */
-    if (targeted ? (!c->session || !c->console) : (c->session || c->console)) return -EINVAL;
+    if (c->command==LGN_CMD_POWER_PRESENTED) {
+        if (c->session || !c->console) return -EINVAL;
+    } else if (targeted ? (!c->session || !c->console) : (c->session || c->console)) return -EINVAL;
     uint8_t *p=v; memset(p,0,n); wr32(p,1); wr32(p+4,c->command); wr32(p+8,c->session); wr32(p+12,c->console);
     return 0;
 }
