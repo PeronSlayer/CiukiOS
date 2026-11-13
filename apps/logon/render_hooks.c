@@ -32,6 +32,8 @@ void desk_access_reconcile(struct desktop *d)
 { (void)d; }
 void desk_v3_present_complete(struct desktop *d)
 { (void)d; }
+void desk_v3_restore_frame(struct desktop *d, uint64_t now_ns)   /* fx-gllost: no leases in LOGON_UI */
+{ (void)d; (void)now_ns; }
 void desk_gfx_complete(struct desktop *d, int index, int result, uint64_t completed, uint64_t next)
 { (void)d; (void)index; (void)result; (void)completed; (void)next; }
 void desk_internal_paint(struct desktop *d, int index, struct desk_box content, struct desk_box clip)
