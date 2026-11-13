@@ -319,6 +319,9 @@ def install(sources, directories, metadata, out_dir, config=None, root=ROOT, env
         raise SystemExit(str(error))
     if not extra:
         return frozenset()
+    # Private catalogue and objects carry the same provenance as their links.
+    shell_links = _module("private_shell_links", Path(__file__).resolve().parent / "shell_links.py")
+    shell_links.stage(extra, extra_dirs, Path(out_dir) / "shell-links", private=True)
     sources.update(extra)
     directories.update(extra_dirs)
     metadata.update(extra_meta)

@@ -30,7 +30,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 
 def run(*cmd, **kw):
-    return subprocess.run([str(c) for c in cmd], check=True, capture_output=True, text=kw.pop("text", True), **kw)
+    try:
+        return subprocess.run([str(c) for c in cmd], check=True, capture_output=True, text=kw.pop("text", True), **kw)
+    except subprocess.CalledProcessError as error:
+        print(error.stdout, error.stderr, file=sys.stderr)
+        raise
 
 
 def sha256(data: bytes) -> str:
@@ -226,6 +230,46 @@ class UpdatePackageTests(unittest.TestCase):
         if check and result.returncode:
             self.fail(f"make_update build failed: {result.stderr}")
         return result
+
+    def test_legacy_package_carries_staged_shell_links(self):
+        """One cup=1 package, accepted by the unchanged device parser."""
+        h = HARNESS
+        work = h.dir / "shell-links"
+        work.mkdir()
+        prefix = "/System/Assets/shell-links/"
+        old = self.system_files(b"old kernel", None, b"desktop")
+        new = self.system_files(b"new kernel", None, b"desktop")
+        old[prefix + "public.lst"] = b"old catalogue"
+        old[prefix + "public/" + "a" * 64 + ".lnk"] = b"retired object"
+        new[prefix + "public.lst"] = b"new catalogue"
+        new[prefix + "public/" + "b" * 64 + ".lnk"] = b"new object"
+        new["/WINDOWS/Desktop/User.lnk"] = b"never an update target"
+        make = runpy.run_path(str(MAKE))
+        for files in (old, new):
+            records = {p: (sha256(d), len(d)) for p, d in files.items() if p.casefold().startswith(make["INCLUDE"])}
+            files["/System/SFC.LST"] = make["sfc_list_text"](records).encode("ascii")
+        base = work / "base.json"
+        base.write_text(json.dumps(self.manifest_for(old, "ab" * 32, "old")))
+        image_dir = work / "new"
+        image_dir.mkdir()
+        image = image_dir / "ciukios.img"
+        self.fat_image(image, new)
+        (image_dir / "build-manifest.json").write_text(json.dumps(self.manifest_for(new, "cd" * 32, "new")))
+        out = work / "single.cup"
+        run(sys.executable, "-I", MAKE, "build", "--base", base, "--image", image, "--out", out,
+            "--key", h.key, "--pub", h.pub)
+        manifest, sig, _ = make["parse_package"](out.read_bytes())
+        self.assertTrue(manifest.startswith(b"cup=1\n"))
+        lines = manifest.decode("ascii").splitlines()
+        self.assertTrue(any(l.startswith("file add ") and prefix in l for l in lines))
+        self.assertTrue(any(l.startswith("file replace ") and l.endswith(prefix + "public.lst") for l in lines))
+        self.assertTrue(any(l.startswith("file remove ") and prefix in l for l in lines))
+        self.assertNotIn(b"/WINDOWS/Desktop", manifest)
+        run(sys.executable, "-I", MAKE, "inspect", out, "--pub", h.pub)
+        (work / "manifest.txt").write_bytes(manifest)
+        (work / "manifest.sig").write_bytes(sig)
+        verified = run(h.binary, work / "manifest.txt", work / "manifest.sig", h.point, out)
+        self.assertIn("update_test: 0 failures", verified.stdout)
 
     def test_delta_unified_image(self):
         h = HARNESS

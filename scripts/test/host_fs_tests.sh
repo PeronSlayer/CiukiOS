@@ -39,6 +39,34 @@ if [[ ${1:-} == --storage ]]; then
     host_summary filesystem-storage
     exit
 fi
+# Both use this runner's established ASan/UBSan and leak-detection policy.
+run_update_links_tests() {
+    local case_name=$1 test_source
+    local -a link_flags=()
+    if [[ $case_name == --shell-links ]]; then link_flags=(-Wl,--wrap=vfs_rename); fi
+    test_source=test_update_apply
+    [[ $case_name != --shell-links ]] || test_source=test_shell_links
+    python3 tests/host/fs/fixtures.py
+    clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+        -ffunction-sections -fdata-sections -Wl,--gc-sections \
+        -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread \
+        -Isrc/kernel/include -Isrc/kernel/fs \
+        src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
+        src/kernel/fs/partition.c src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c \
+        src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c src/kernel/fs/ntfs_fs.c src/kernel/fs/ntfs_ro.c \
+        src/kernel/fs/mount.c src/kernel/core/bootlog.c src/kernel/core/blackbox.c \
+        src/kernel/drivers/blkpart.c src/kernel/probes/fat_probes.c \
+        src/kernel/lib/sha256.c src/kernel/lib/fmt.c tests/host/fs/fake.c tests/host/fs/scan.c \
+        src/kernel/fs/update.c src/kernel/fs/update_manifest.c src/kernel/fs/update_delta.c src/kernel/fs/shell_links.c \
+        tests/host/fs/"$test_source.c" "${link_flags[@]}" -o build/host/fs/"$test_source"
+    build/host/fs/"$test_source" build/host/fs/fat32.img build/host/fs/fat12.img build/host/fs/fat16.img
+}
+if [[ ${1:-} == --update || ${1:-} == --shell-links ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group update-links run_update_links_tests "$1"
+    host_summary filesystem-update-links
+    exit
+fi
 if [[ ${1:-} == --owner-policy ]]; then
     ((missing == 0)) || exit 1
     python3 -B -m unittest discover -s tests/host/security -p test_owner_policy.py
@@ -851,6 +879,8 @@ python3 -B -m unittest discover -s tests/host/security -p test_runtime_protocol.
 
 }
 host_run_group runtime-protocol group_runtime_protocol
+group_shell_links() { run_update_links_tests --shell-links; }
+host_run_group shell-links group_shell_links
 group_artifacts() {
 # ---- end sec-k03 ----
 python3 - <<'PY'

@@ -67,14 +67,15 @@ static void test_manifest(void)
 }
 static void test_paths(void)
 {
-    const char *ok[] = { "/System/VMM.ELF", "/Programs/desktop", "/Windows/System/USER32.DLL", "/System/Win32/a b.dll", "/System/SFC.LST", "/System/BUILD.TXT" };
+    const char *ok[] = { "/System/VMM.ELF", "/Programs/desktop", "/Windows/System/USER32.DLL", "/System/Win32/a b.dll", "/System/SFC.LST", "/System/BUILD.TXT", "/System/Assets/shell-links/public.lst",
+                         "/System/Assets/shell-links/private/a.lnk" };
     const char *no[] = { "System/VMM.ELF", "/System/", "/System//x", "/System/./x", "/System/..", "/System\\x", "/System/Update/PENDING",
                          "/System/Rollback/System/VMM.ELF", "/System/Security/users.dat", "/System/Registry/SYSTEM.DAT", "/System/Settings/trial.cfg",
                          "/Windows/Profiles/Alberto/x", "/Documents/x", "/BOOT.CFG", "/CIUKILDR", "/System/VMM.ELF.cup", "/System/Logs/BOOT.LOG",
                          "/System/Drivers/x", "/System/DOSBOOT.CFG", "/System/a*b", "/System/a:b", "/System/update/x", "/system/rollback",
                          /* M3: the real loader configuration, FAT alias names, trailing dot/space, root-level files */
                          "/System/BOOT.CFG", "/system/boot.cfg", "/System/VMM~1.ELF", "/SYSTEM~1/Update/x", "/Programs/desktop.", "/Programs/desktop ",
-                         "/Programs/ desktop", "/Programs/x./y", "/VMM.ELF" };
+                         "/Programs/ desktop", "/Programs/x./y", "/VMM.ELF", "/System/Settings/ShellLinks/state0" };
     for (unsigned i = 0; i < sizeof(ok) / sizeof(*ok); i++) { if (!update_path_allowed(ok[i])) fprintf(stderr, "refused %s\n", ok[i]); CHECK(update_path_allowed(ok[i])); }
     for (unsigned i = 0; i < sizeof(no) / sizeof(*no); i++) { if (update_path_allowed(no[i])) fprintf(stderr, "allowed %s\n", no[i]); CHECK(!update_path_allowed(no[i])); }
     char long_path[200]; memset(long_path, 'a', sizeof(long_path)); long_path[0] = '/'; long_path[199] = 0;
@@ -312,6 +313,7 @@ static int apply_files(const char *base, const char *delta, const char *out)
 }
 int main(int argc, char **argv)
 {
+    setvbuf(stdout, NULL, _IOLBF, 0); /* retain diagnostics if LSan cannot exit in the sandbox */
     if (argc == 5 && !strcmp(argv[1], "--delta")) return apply_files(argv[2], argv[3], argv[4]);
     test_manifest(); test_paths(); test_trial(); test_hex(); test_patch_manifest(); test_delta();
     if (argc >= 4) test_signature(argv[1], argv[2], argv[3]);

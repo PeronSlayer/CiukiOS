@@ -115,6 +115,24 @@ The build also adds every ancestor folder of the files and shortcuts to the
 image directory set. `populate_payloads` creates each folder once, without
 regard to case.
 
+### Boot installation and updates (fx-commondesktop round 2)
+
+`install()` also writes a private UTF-8 link catalogue and hash-named copies
+under `/System/Assets/shell-links/`. The image builder separately writes the
+public catalogue. Fresh images keep the original shared-folder links too.
+Every private staging record is marked private, excluded from SFC/BUILD
+identity and skipped by update/CD distribution unless explicitly opted in.
+No private link name enters the public catalogue. Empty staging directories
+contain no private metadata or payload bytes.
+
+The privileged kernel boot step reconciles catalogues before logon. Its
+sealed `/System/Settings/ShellLinks` state records names and last installed
+hashes, so deleted, renamed, modified and colliding user links are preserved.
+Updated or retired links change only while still matching the installed
+hash. See `ciukios-update.md`, Shared shell links, for rollback and bounds.
+These are ordinary cup=1/2 update files under the pre-existing Assets root;
+updates never target the shared shell folders directly.
+
 ## Evidence in build-manifest.json, without host paths
 
 With at least one payload, the build marks the following records with
@@ -159,7 +177,7 @@ Private payloads are not system files:
 | Consumer | Default | Opt-in |
 | --- | --- | --- |
 | `scripts/build_cd.py` (Setup CD) | Private records, and the folders only they created, are skipped. The eligibility check never sees them. | `--with-private-payloads`: the files and shortcuts go on the medium, assigned to the `system` component in code (no catalogue row). `cd-manifest.json` then carries `private_payloads` and the boot-image records are marked `"private": true`. |
-| `scripts/make_update.py build` (update packages) | Private records are left out of the file set, both as new files and as base files. A default update never adds or removes a private file. | `--with-private-payloads`: every private file ships whole as an `add` (an image base cannot list them, because SFC.LST leaves them out). The default output name ends in `-private.cup`, and the state file marks them private. |
+| `scripts/make_update.py build` (update packages) | Private records are left out of the file set. A default update never adds or removes a private file or link; its local state retains previous private ownership evidence. | `--with-private-payloads`: files and staged shell-link catalogues/objects join the existing INCLUDE set. Previous manifest/state records support replacement and removal. Image sidecars require a matching image hash. The default output name ends in `-private.cup`, and state marks private records. |
 | `scripts/ciuki_deploy.py` | As make_update. | `--with-private-payloads`, passed through to make_update. |
 | `scripts/release_stable.py` | Refuses a disk, CD or Games manifest with private payloads. | None. |
 | `scripts/build_games_edition.py` | Refuses a base manifest with private payloads. | None. |

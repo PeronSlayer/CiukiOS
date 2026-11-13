@@ -258,6 +258,70 @@ previous-boot lines start with `[prevboot] `, SYSTEM log lines with
   interrupts on but the network worker starved delays records until the
   watchdog's restart (N5's flush) or the next boot (`prevboot`).
 
+## Shared shell links (fx-commondesktop, lead round-2 amendment)
+
+Keep the cup=1/2 container, INCLUDE set and device update agent unchanged.
+The host INCLUDE tuple selects package files. The existing device
+`update_path_allowed()` applies a deny-list and path grammar, not an INCLUDE
+allow-list; its broader signed-path acceptance remains unchanged by the
+amendment. The boot installer separately restricts destination paths to the
+listed Desktop/Programs leaves.
+The image builder stages builder-owned common Desktop/Programs links under
+`/System/Assets/shell-links/`, an existing INCLUDE and SFC root. Public and
+private manifests are separate; private staging records require the existing
+`--with-private-payloads` opt-in and are excluded from SFC/BUILD identity.
+Opt-in base manifests/states supply previous private records for replacement
+and deletion; an image sidecar is trusted only when its image hash matches.
+Public state files retain prior private ownership evidence without shipping
+those files, so a later opt-in removal remains possible. INCLUDE and SFC
+selection rules themselves do not change.
+Each manifest line is `sha256 relative-shell-path`, UTF-8, LF terminated;
+objects use their SHA-256 as an ASCII filename. This carries Unicode names
+without extending the update agent's printable-ASCII path grammar.
+
+A kernel boot step after update/rollback and before files bootstrap reconciles
+these manifests into `/Windows/Desktop` and `/Windows/Start Menu/Programs`.
+It runs with a kernel VFS table, before any user session, and never scans
+shell folders to infer ownership. State outside the update/SFC roots records
+each relative name and last installed SHA-256. An absent, unseen path is
+installed; an existing matching fresh-image link is adopted; a different
+existing link is blocked permanently. Recorded missing or changed links are
+preserved. An upgrade replaces only matching installed bytes; retirement
+removes only matching installed bytes. Retired entries distinguish system
+removal from user deletion so reverting the staged manifests restores the
+previous owned set. Unknown/modified user links survive rollback as well.
+
+State is SYSTEM-only (`POLICY_SEALED`) and retains at most 256 names over
+its lifetime; exhaustion fails with ENOSPC instead of discarding tombstones.
+State uses two checksummed generations. An operation records its intent
+before deleting/renaming a target; its verified temporary link stays outside
+update roots until publication. Resume completes only an absent target or a
+matching old/new copy and preserves any user modification. Invalid manifests
+or unrecoverable state fail closed with a boot-log error, without a panic.
+A first rollback into a kernel predating this installer restores staging
+files through cup=1/2 but cannot execute the new reconciliation hook. This
+bootstrap rollback limitation needs the lead's disposition; it does not
+require two packages for forward installation. Between installer-capable
+versions, restored catalogues reconcile the previous owned set.
+Host tests do not qualify physical power-cut durability; the round-1 FAT
+directory-growth crash regression is saved separately for the storage lane.
+
+Research: the local Microsoft Windows 98 Resource Kit
+`build/rskt/wrkc07_3.htm` (profile contents), `wrkc07_4.htm` (application
+installation note) and `wrkc08_6.htm` (custom shell folders) describe optional
+per-user Desktop and Start Menu folders. They do **not** establish automatic
+common-folder merging: the installation note says other users create their
+own shortcuts. CiukiOS retains its existing common-folder merge as explicitly
+required; Microsoft's [CSIDL common folders](https://learn.microsoft.com/en-us/windows/win32/shell/csidl)
+document the all-user behavior. `users_profile()` provides personal paths;
+`links_list()` also scans both common roots for every profile.
+[Wine wineboot](https://raw.githubusercontent.com/wine-mirror/wine/master/programs/wineboot/wineboot.c)
+distinguishes Win9x WININIT preboot operations from NT pending renames and
+from per-user logon startup. That supports boot ordering here, not using a
+user StartUp link. Microsoft's [MoveFileEx](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexa)
+likewise documents ordered reboot operations and privileged callers; this
+is a separate NT mechanism, not evidence about Win98 profiles.
+
 ## 1. Reference behaviour and sources
 
 | Model | What CiukiOS takes from it | Source |

@@ -709,6 +709,26 @@ static void links_policy_test(void)
     assert(!strcmp(w->published[1].launch.label,"Beta") && !strcmp(w->published[2].launch.label,"Gamma"));
     assert(game_queries==queries+CIUKI_DOSVM_GAME_COUNT && w->reads==3 && w->scans==1 && w->game_scans==1);
     struct desk_link_entry first[3]; memcpy(first,w->published,sizeof(first));
+    /* fx-commondesktop: switching profiles adds that user's Programs without
+     * losing either common root. Test two users and the profile-less mode. */
+    char personal[260]; snprintf(personal,sizeof(personal),"%s/personal",base); assert(!mkdir(personal,0700));
+    snprintf(path,sizeof(path),"%s/Personal.lnk",personal); link_write(path,"Personal","/Programs/personal",1700000000);
+    for (unsigned user=0;user<3;user++) {
+        struct user_profile profile;
+        users_profile(&profile,user==0 ? "" : user==1 ? "First" : "Second",user,USERS_PROFILES);
+        assert(!user || strstr(profile.programs,"/Windows/Profiles/"));
+        struct desk_link_entry entries[16]; struct link_stamp stamps[16];
+        struct links_scan scan={.out=entries,.stamps=stamps,.cap=16};
+        if (user) snprintf(scan.programs,sizeof(scan.programs),"%s",personal);
+        assert(links_list(&scan)==(user ? 4 : 3));
+        unsigned common_desktop=0,common_programs=0;
+        for (unsigned i=0;i<scan.count;i++) {
+            if (!strcmp(entries[i].launch.label,"Alpha")) { assert(entries[i].desktop); common_desktop++; }
+            if (!strcmp(entries[i].launch.label,"Beta")) { assert(!entries[i].desktop); common_programs++; }
+        }
+        assert(common_desktop==1 && common_programs==1);
+    }
+    snprintf(path,sizeof(path),"%s/Personal.lnk",personal); assert(!unlink(path)); assert(!rmdir(personal));
     /* Unchanged shortcuts keep their records: no read, no game query, same bytes. */
     links_scan_once(w,0);
     assert(w->count==3 && w->reads==3 && game_queries==queries+CIUKI_DOSVM_GAME_COUNT && !memcmp(first,w->published,sizeof(first)));
@@ -778,6 +798,7 @@ int main(int argc,char **argv)
 {
     ciuki_intl_set_language("en");
     gate_main_thread=pthread_self();
+    if (argc==2 && !strcmp(argv[1],"--common-links")) { links_policy_test(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--startup-timestamps")) {
         assert(!setenv("CIUKI_DESK_DIAG","1",1)); /* same 240-byte gate as native */
         struct desk_client c={.pid=42,.window_id=7,.launched_ns=1000000000ull,

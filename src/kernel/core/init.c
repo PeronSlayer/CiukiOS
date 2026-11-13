@@ -45,6 +45,8 @@ extern void net_settings_load(struct vfs *);
  * Automatic Skip Driver record and safe mode with disks. */
 #include <ciuki/bootstat.h>
 #include <ciuki/update.h>
+#include "../fs/shell_links.h"
+#pragma weak shell_links_boot_service
 #pragma weak bootstat_begin
 #pragma weak bootstat_end
 
@@ -232,6 +234,7 @@ void drivers_init(void)
     /* fx-ota: pending update or rollback set, before any system file opens
      * (the apply restarts the machine; the rollback continues this start). */
     if (update_boot_service) update_boot_service();
+    if (shell_links_boot_service) shell_links_boot_service();
     klog("[init] storage done; files bootstrap");
     splash_report(SPLASH_PHASE_STORAGE);
     bool ports = !state.safe && !skipped(BOOTSTAT_PORTS);

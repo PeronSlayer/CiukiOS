@@ -201,12 +201,12 @@ def mcopy_out(image: Path, path: str) -> bytes:
     return run(["mcopy", "-n", "-i", fat_volume(image), "::" + path, "-"], capture_output=True).stdout
 
 
-def base_files(base: Path) -> tuple[dict[str, tuple[str, int]], str | None]:
+def base_files(base: Path, with_private: bool = False) -> tuple[dict[str, tuple[str, int]], str | None]:
     """The base's file set and image SHA-256 (None for an SFC.LST without a manifest).
-    Neither lists a private payload (manifest_files skips them, SFC.LST leaves them out)."""
+    Private records require opt-in and builder provenance, never shell-folder discovery."""
     if base.suffix == ".json":
         manifest = json.loads(base.read_text())
-        return manifest_files(manifest), manifest.get("image_sha256")
+        return manifest_files(manifest, with_private), manifest.get("image_sha256")
     if base.suffix == ".img":
         text = mcopy_out(base, "/System/SFC.LST").decode("ascii")
         files = {}
@@ -242,8 +242,25 @@ def base_files(base: Path) -> tuple[dict[str, tuple[str, int]], str | None]:
         with base.open("rb") as stream:
             for chunk in iter(lambda: stream.read(4 << 20), b""):
                 h.update(chunk)
-        return files, h.hexdigest()
+        digest = h.hexdigest()
+        if with_private:
+            prior = base_provenance(base, digest)
+            owned = private_paths(prior)
+            files.update({p: r for p, r in manifest_files(prior, True).items() if p.casefold() in owned})
+        return files, digest
     raise SystemExit("make_update: --base is a build-manifest.json or a ciukios.img")
+
+
+def base_provenance(base: Path, digest: str | None) -> dict:
+    """Only a build/state manifest can name previous private builder files.
+    An image sidecar must describe these exact bytes, not another build."""
+    path = base if base.suffix == ".json" else base.parent / "build-manifest.json"
+    if not path.is_file():
+        return {"payloads": []}
+    manifest = json.loads(path.read_text())
+    if base.suffix != ".json" and manifest.get("image_sha256") != digest:
+        return {"payloads": []}
+    return manifest
 
 
 def partial_sfc(files, note: str, exclude=frozenset()) -> bytes:
@@ -623,16 +640,26 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
                    with_private_payloads: bool = False) -> list[tuple[Path, Path | None]]:
     manifest_path = image.parent / "build-manifest.json"
     manifest = json.loads(manifest_path.read_text())
-    # fx-privpayload: private payloads stay out of a package unless asked; even
-    # then they are not part of SFC.LST (the installed identity). The base's
-    # private records never count: by default nothing private is added or
-    # removed, and on request every private file ships whole (an image base
-    # cannot list them, and a state may predate the request).
+    # The file set and cup=1/2 path roots stay unchanged. Prior private
+    # manifests are needed to retire staged catalogues/objects on opt-in.
     every_private = private_paths(manifest)
     private = every_private if with_private_payloads else frozenset()
     new_files = manifest_files(manifest, with_private_payloads)
-    old_files, base_image = base_files(base)
-    old_files = {p: r for p, r in old_files.items() if p.casefold() not in every_private}
+    old_files, base_image = base_files(base, with_private_payloads)
+    prior = base_provenance(base, base_image)
+    prior_private = private_paths(prior)
+    if not with_private_payloads:
+        old_files = {p: r for p, r in old_files.items() if p.casefold() not in every_private}
+
+    def save_state(path, image_sha, files):
+        # A public update leaves private files in place: carry their evidence
+        # into its state so a later opt-in update can retire them correctly.
+        folded = {p.casefold() for p in files}
+        carried = {} if with_private_payloads else {
+            p: r for p, r in manifest_files(prior, True).items() if p.casefold() in prior_private
+            and p.casefold() not in folded}
+        write_state(path, image_sha, {**carried, **files}, private | {p.casefold() for p in carried})
+
     overrides: dict[str, bytes] = {}
     if defer and budget is not None:
         raise SystemExit("make_update: --defer and --budget are two ways to split; pass one")
@@ -662,7 +689,7 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
         elif not reads:
             print("make_update: the installed kernel predates `file patch` (no patch=cdl1 marker): whole files only", file=sys.stderr)
     builder = Builder(image, sources, use_deltas, delta_threshold, overrides)
-    marker = "-private" if private else ""      # a package with private payloads says so in its name
+    marker = "-private" if private or (with_private_payloads and prior_private) else ""      # a package with private payloads says so in its name
     stem = out or image.parent / "update" / f"{version.replace(' ', '_')}-{target_identity[:8]}{marker}.cup"
     if budget is None:
         entries = builder.with_patches(diff_entries(old_files, new_files), old_files)
@@ -670,7 +697,7 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
         if state_out:
             # The installed file set after this package: the --base of the next
             # package of a split update (--defer).
-            write_state(state_out, base_image, new_files, private)
+            save_state(state_out, base_image, new_files)
         return [(package, state_out)]
     parts = plan_split(image, builder, old_files, new_files, budget, rollback_bytes, cluster, private)
     results = []
@@ -684,7 +711,7 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
             label = version[:47 - len(suffix)] + suffix     # the manifest's version field holds 47 characters
         package = write_package(builder, entries, name, key, pub, label, base_image, identity, target)
         state_path = state_out if (len(parts) == 1 and state_out) else name.with_suffix(".state.json")
-        write_state(state_path, base_image, files, private)
+        save_state(state_path, base_image, files)
         results.append((package, state_path))
         state, identity = files, target
     return results
