@@ -613,10 +613,11 @@ static void test_fullscreen_vbe(void)
     CHECK(!memcmp(info,"VESA",4) && vm_u16(info+4)==0x200 && vm_u16(info+18)==16);
     const unsigned modes[]={0x101,0x103,0x111,0x114};
     const unsigned vga_modes[]={0,1,2,3,0x0D,0x0E,0x10,0x11,0x12,0x13};
-    uint8_t list[30];CHECK(!dosvm_read(v,vm_far(vm_u32(info+14)),list,sizeof(list)));
+    uint8_t list[70];CHECK(!dosvm_read(v,vm_far(vm_u32(info+14)),list,sizeof(list)));
     for (unsigned i=0;i<4;i++) CHECK(vm_u16(list+2*i)==modes[i]);
-    for (unsigned i=0;i<ARRAY_SIZE(vga_modes);i++) CHECK(vm_u16(list+8+2*i)==vga_modes[i]);
-    CHECK(vm_u16(list+28)==0xFFFF && !dosvm_range(v,0xF3880,sizeof(list),true));
+    for (unsigned i=0;i<20;i++) CHECK(vm_u16(list+8+2*i)==0x120+i);
+    for (unsigned i=0;i<ARRAY_SIZE(vga_modes);i++) CHECK(vm_u16(list+48+2*i)==vga_modes[i]);
+    CHECK(vm_u16(list+68)==0xFFFF && !dosvm_range(v,0xF3900,sizeof(list),true));
     for (unsigned i=34;i<256;i++) CHECK(!info[i]);
     CHECK(!dosvm_write(v,0x20000,"VBE2",4));f=vf(0x4F00,0,0,0);f.es=0x2000;
     CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x004F && !dosvm_read(v,0x20000,info,512));
@@ -764,7 +765,7 @@ static void test_fullscreen_vbe(void)
     f.tf.esi=17;CHECK(dosvm_vbe_map(v,&f,0x0800)==1);
     f=vf(0x0800,DOS_VBE_PHYS>>16,0,0);f.tf.esi=16;f.tf.edi=0;
     CHECK(!dosvm_vbe_map(v,&f,0x0800) && (((f.tf.ebx&65535)<<16)|(f.tf.ecx&65535))==v->vbe_buffer.base);
-    CHECK(dpmi_linear_owned(v,v->vbe_buffer.base,DOS_VBE_BYTES));
+    CHECK(dpmi_linear_owned(v,v->vbe_buffer.base,v->vbe_buffer.bytes));
     f=vf(0x0800,0xFEC0,0,0);f.tf.edi=4096;CHECK(dosvm_vbe_map(v,&f,0x0800)==1);
     f=vf(0x0801,v->vbe_buffer.base>>16,v->vbe_buffer.base&65535,0);
     CHECK(!dosvm_vbe_map(v,&f,0x0801) && dosvm_vbe_map(v,&f,0x0801)==1);v->dpmi.clients=0;

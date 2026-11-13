@@ -119,6 +119,7 @@ class DirectDrawTests(unittest.TestCase):
             for path in folder.glob('*.rgb'):path.unlink()
     def test_windowed_primary_clipping_and_gamma(self):self.execute('windowed')
     def test_modes_private_data_client_storage_and_bltfast(self):self.execute('operations')
+    def test_detected_native_modes_and_indexed_desktop(self):self.execute('edid')
     def test_reentrant_user_publication_release_and_pacing_worker_lifetime(self):self.execute('callback-lifetime')
     def test_concurrent_surface_and_interface_lifetime(self):self.execute('concurrency')
     def test_process_exit_detach_never_calls_application_iunknown(self):self.execute('exit-private')

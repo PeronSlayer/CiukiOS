@@ -4,6 +4,9 @@
 #include <ciuki/desktop.h>
 int32_t display_syscall(struct trap_frame *);
 int display_monitor_query(struct ciuki_monitor_info *);
+void display_detect_panel(void);
+void display_monitor_log(void);
+int display_monitor_acpi(const uint8_t *,unsigned,unsigned panel_flags);
 int display_refresh_query(struct ciuki_display_refresh *);
 int display_query(struct ciuki_display_info *);
 int display_power_suspend(void);

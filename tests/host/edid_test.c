@@ -1,0 +1,156 @@
+/* EDID regressions: actual production decoder, no firmware or image.
+ * SPDX-License-Identifier: MIT */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <ciuki/edid.h>
+#include <ciuki/panel.h>
+#include <ciuki/dos_video_modes.h>
+/* Public hardware capture, AUO laptop panel. Raw bytes (no donor code):
+ * https://github.com/linuxhw/EDID/blob/master/Digital/AU%20Optronics/AUO4B2D/69C8C7B0F6C7
+ * 1920x1080, 144.8 MHz, 60.053484 Hz; second DTD 40.034274 Hz. */
+static const uint8_t auo[128]={
+    0x00,0xff,0xff,0xff,0xff,0xff,0xff,0x00,0x06,0xaf,0x2d,0x4b,0,0,0,0,
+    0x04,0x1d,0x01,0x04,0x95,0x1d,0x11,0x78,0x03,0x38,0x35,0x92,0x57,0x59,0x92,0x29,
+    0x1e,0x50,0x54,0,0,0,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,0x90,0x38,0x80,0xb8,0x70,0x38,0x42,0x40,0x10,0x10,
+    0x3e,0,0x25,0xa5,0x10,0,0,0x18,0xb5,0x25,0x80,0xb8,0x70,0x38,0x42,0x40,
+    0x10,0x10,0x3e,0,0x25,0xa5,0x10,0,0,0x18,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,
+    0,0x10,0x40,0xff,0x0f,0x3c,0x7d,0x19,0x0e,0x1e,0x7d,0x20,0x20,0x20,0,0xf8
+};
+/* A second public capture, EDID 1.3, 1024x768 laptop panel:
+ * https://github.com/linuxhw/EDID/blob/master/Digital/AU%20Optronics/AUO2351/3D2741F16D24 */
+static const uint8_t auo13[128]={
+    0,255,255,255,255,255,255,0,0x06,0xaf,0x51,0x23,0,0,0,0,
+    0x01,0x0e,0x01,0x03,0x80,0x1e,0x17,0x78,0x0a,0x87,0xf5,0x94,0x57,0x4f,0x8c,0x27,
+    0x27,0x50,0x54,0,0,0,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,0x64,0x19,0,0x40,0x41,0,0x26,0x30,0x18,0x88,
+    0x36,0,0x30,0xe4,0x10,0,0,0x18,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0xfe,0,0x4a,
+    0x46,0x33,0x38,0x33,0,0x42,0x31,0x35,0x30,0x58,0x47,0x32,0,0,0,0xfe,
+    0,0xe7,0xd4,0xc4,0xbc,0x98,0x70,0x4c,0,1,1,0x0a,0x20,0x20,0,0x3b
+};
+static void checksum(uint8_t *e)
+{
+    unsigned sum=0;
+    for (unsigned i=0;i<127;i++) sum+=e[i];
+    e[127]=(uint8_t)-sum;
+}
+static void base(uint8_t *e)
+{
+    memset(e,0,128);
+    memset(e+1,255,6);
+    e[8]=0x4c;e[9]=0x2d;e[18]=1;e[19]=3;
+    memset(e+38,1,16);
+}
+static void detailed_tests(void)
+{
+    struct ciuki_monitor_info m={0};
+    assert(ciuki_edid_decode(auo13,&m) && m.timing_count==1);
+    assert(m.native_width==1024 && m.native_height==768 && m.timings[0].refresh_millihz==60004);
+    assert(ciuki_edid_decode(auo,&m));
+    assert(!strcmp(m.manufacturer,"AUO") && m.product==0x4b2d && m.timing_count==2);
+    assert(m.native_width==1920 && m.native_height==1080);
+    assert(m.timings[0].pixel_clock_khz==144800 && m.timings[0].refresh_millihz==60053);
+    assert(m.timings[1].refresh_millihz==40034);
+    uint8_t e[128];memcpy(e,auo,128);
+    e[127]^=1;assert(!ciuki_edid_decode(e,&m));
+    e[127]^=1;e[0]=1;e[127]--;assert(!ciuki_edid_decode(e,&m));
+    memcpy(e,auo,128);memcpy(e+72,e+54,18);checksum(e);
+    assert(ciuki_edid_decode(e,&m) && m.timing_count==1);
+    puts("PASS real AUO laptop EDID 1.3/1.4: preferred/second DTD, exact rates, checksum/header, deduplication");
+}
+static void extension_tests(void)
+{
+    uint8_t e[128]={2,3,8,0,0x43,0x90,4,31};checksum(e);
+    struct ciuki_monitor_info m={0};
+    assert(ciuki_edid_decode(auo,&m) && ciuki_edid_extension(e,&m));
+    unsigned before=m.timing_count;
+    assert(before==5); /* 1080p60, 720p60 and 1080p50 added. */
+    assert(m.native_width==1920 && m.native_height==1080);
+    assert(ciuki_edid_extension(e,&m) && m.timing_count==before);
+    e[4]=0x5f;checksum(e);assert(!ciuki_edid_extension(e,&m) && m.timing_count==before);
+    assert(m.flags&CIUKI_MONITOR_INCOMPLETE);
+    e[4]=0x43;checksum(e);e[127]^=1;assert(!ciuki_edid_extension(e,&m));
+    for (unsigned end=0;end<256;end++) {
+        e[2]=(uint8_t)end;checksum(e);(void)ciuki_edid_extension(e,&m);
+        assert(m.timing_count<=CIUKI_MONITOR_MAX_TIMINGS);
+    }
+    for (unsigned vic=1;vic<=127;vic++) ciuki_edid_vic(vic,0,&m);
+    assert(m.timing_count<=CIUKI_MONITOR_MAX_TIMINGS);
+    m.timing_count=CIUKI_MONITOR_MAX_TIMINGS;
+    ciuki_edid_add(&m,1111,777,61000,0,0,0,0);
+    assert(m.timing_count==CIUKI_MONITOR_MAX_TIMINGS && (m.flags&CIUKI_MONITOR_INCOMPLETE));
+    memset(e,0,sizeof(e));e[0]=2;e[1]=3;e[2]=8;e[4]=0x63;e[5]=3;e[6]=0x0c;
+    checksum(e);m=(struct ciuki_monitor_info){0};
+    assert(ciuki_edid_extension(e,&m) && !m.timing_count && (m.flags&CIUKI_MONITOR_INCOMPLETE));
+    puts("PASS CTA VIC/native data, duplicate modes, malformed lengths/checksums/offsets and bounded capacity");
+}
+struct registers { uint8_t cr[256],sr[256],gr[256],ci,si,gi;unsigned writes; };
+static uint8_t panel_in(void *arg,uint16_t port)
+{
+    struct registers *r=arg;
+    switch (port) {
+    case 0x3cc:return 1;
+    case 0x3d4:return r->ci;
+    case 0x3d5:return r->cr[r->ci];
+    case 0x3c4:return r->si;
+    case 0x3c5:return r->sr[r->si];
+    case 0x3ce:return r->gi;
+    case 0x3cf:return r->gr[r->gi];
+    default:assert(0);return 255;
+    }
+}
+static void panel_out(void *arg,uint16_t port,uint8_t value)
+{
+    struct registers *r=arg;r->writes++;
+    switch (port) {
+    case 0x3d4:r->ci=value;break;
+    case 0x3d5:assert(r->ci==0x38 || r->ci==0x39);r->cr[r->ci]=value;break;
+    case 0x3c4:r->si=value;break;
+    case 0x3c5:assert(r->si==8);r->sr[r->si]=value;break;
+    case 0x3ce:r->gi=value;break;
+    case 0x3cf:assert(r->gi==9);r->gr[r->gi]=value;break;
+    default:assert(0);
+    }
+}
+static void panel_tests(void)
+{
+    /* A laptop with no EDID EEPROM: dimensions come only from registers. */
+    struct registers r={.ci=7,.si=11,.gi=13};
+    r.cr[0x38]=0x12;r.cr[0x39]=0x34;r.sr[8]=0x56;r.cr[0x6b]=2;
+    r.sr[0x61]=127;r.sr[0x69]=255;r.sr[0x6e]=0x20;
+    struct registers saved=r;uint16_t w=0,h=0;
+    const struct ciuki_panel_io io={&r,panel_in,panel_out};
+    assert(ciuki_panel_savage(&io,&w,&h) && w==1024 && h==768);
+    r.writes=0;assert(!memcmp(&r,&saved,sizeof(r)));
+    r.sr[0x61]=31;r.sr[0x66]=2;r.sr[0x69]=175;r.sr[0x6e]=0x40;
+    assert(ciuki_panel_savage(&io,&w,&h) && w==2304 && h==1200);
+    r.cr[0x6b]=1;assert(!ciuki_panel_savage(&io,&w,&h));
+    r.cr[0x6b]=r.sr[0x61]=r.sr[0x66]=r.sr[0x69]=r.sr[0x6e]=255;
+    assert(!ciuki_panel_savage(&io,&w,&h));
+    r.gr[9]=0x77;r.gr[0x20]=0x12;
+    assert(ciuki_panel_neomagic(&io,&w,&h) && w==1024 && h==768);
+    assert(r.gr[9]==0x77 && r.gi==13);
+    r.gr[0x20]=0x11;assert(!ciuki_panel_neomagic(&io,&w,&h));
+    puts("PASS no-EDID Savage/NeoMagic panels: dimensions/overflow, inactive/floating bus, lock/index restoration, no timing writes");
+}
+int main(void)
+{
+    setvbuf(stdout,NULL,_IOLBF,0);
+    uint8_t e[512];base(e);
+    e[35]=0x21; /* 640x480@60, 800x600@60 */
+    e[38]=0x81;e[39]=0x80; /* 1280x1024@60 */
+    checksum(e);
+    struct ciuki_monitor_info m={0};
+    assert(ciuki_edid_decode(e,&m));
+    assert(m.timing_count==3);
+    unsigned found=0;
+    for (unsigned i=0;i<m.timing_count;i++)
+        found+=m.timings[i].width==1280 && m.timings[i].height==1024;
+    assert(found==1);
+    puts("PASS EDID established and standard timing enumeration");
+    detailed_tests();extension_tests();panel_tests();
+    return 0;
+}

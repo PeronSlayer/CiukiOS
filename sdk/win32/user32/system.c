@@ -186,7 +186,7 @@ int W32API GetSystemMetrics(int n) {
     case 39: return appearance_metric(AP_ICON_Y,94);
     default: break;
   }
-  struct ciuki_display_info d = {.version = 1, .size = sizeof(d)};
+  struct ciuki_display_info d = {.version = CIUKI_DISPLAY_VERSION, .size = sizeof(d)};
   if ((int32_t)u32_backend.gate(CIUKI_SYS_DISPLAY, CIUKI_DISPLAY_QUERY,
                                 U32_PTR(&d), 0) == 0 &&
       d.width && d.height) {

@@ -34,19 +34,19 @@ struct ciuki_w32_display_args {
 };
 _Static_assert(sizeof(struct ciuki_w32_display_args)==80,"display wire");
 /* Desktop mode-selection helper: exact dimensions/depth, then exact integer
- * multiples, then the smallest enclosing 16/32-bit mode. Returns list index
+ * multiples, then the smallest enclosing 8/16/32-bit mode. Returns list index
  * or -ENODEV. It does not switch hardware or confer authority. */
 static inline int ciuki_present_choose_mode(const struct ciuki_display_info *info,
                                             const struct ciuki_present_surface *s)
 {
-    if (!info || !s || !s->width || !s->height || info->mode_count>32 ||
+    if (!info || !s || !s->width || !s->height || info->mode_count>CIUKI_DISPLAY_MAX_MODES ||
         s->format<1 || s->format>4) return -ENODEV;
     unsigned depth=s->format==CIUKI_PRESENT_INDEX8 ? 8 :
         s->format==CIUKI_PRESENT_XRGB8888 ? 32 : 16;
     int best=-1; unsigned rank=3, area=0;
     for (unsigned i=0;i<info->mode_count;++i) {
         const struct ciuki_display_mode *m=&info->modes[i];
-        if (!m->linear || (m->bpp!=16 && m->bpp!=32) || m->width<s->width ||
+        if (!m->linear || (m->bpp!=8 && m->bpp!=16 && m->bpp!=32) || m->width<s->width ||
             m->height<s->height || m->pitch<(uint32_t)m->width*(m->bpp/8)) continue;
         unsigned r=2, a=(unsigned)m->width*m->height;
         if (m->width==s->width && m->height==s->height && m->bpp==depth) r=0;

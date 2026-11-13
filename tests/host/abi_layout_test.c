@@ -429,6 +429,19 @@ _Static_assert(sizeof(((struct ciuki_system_font *)0)->leaf)==128,"ciuki_system_
 #define ABI_LOCAL_HOST_MODEL
 #endif
 #include "../../sdk/win32/include/w32/gdi32.h"
+#include "../../sdk/win32/include/w32/ddraw.h"
+_Static_assert(DD_DISPLAY_MAX_MODES==128u && DD_DISPLAY_MAX_MODES==CIUKI_DISPLAY_MAX_MODES,"fx-edid DirectDraw inventory extent");
+_Static_assert(sizeof(struct dd_mode)==12,"dd_mode size");
+_Static_assert(__builtin_offsetof(struct dd_mode,width)==0,"dd_mode.width");
+_Static_assert(__builtin_offsetof(struct dd_mode,height)==4,"dd_mode.height");
+_Static_assert(__builtin_offsetof(struct dd_mode,bpp)==8,"dd_mode.bpp");
+_Static_assert(sizeof(struct dd_display)==1556,"dd_display size");
+_Static_assert(__builtin_offsetof(struct dd_display,width)==0,"dd_display.width");
+_Static_assert(__builtin_offsetof(struct dd_display,height)==4,"dd_display.height");
+_Static_assert(__builtin_offsetof(struct dd_display,bpp)==8,"dd_display.bpp");
+_Static_assert(__builtin_offsetof(struct dd_display,vram)==12,"dd_display.vram");
+_Static_assert(__builtin_offsetof(struct dd_display,count)==16,"dd_display.count");
+_Static_assert(__builtin_offsetof(struct dd_display,modes)==20,"dd_display.modes");
 /* fx-t20-w32api: existing fixed-width time records and new declarations. */
 #include "../../sdk/win32/include/w32/kernel32.h"
 /* fx-bc: private cross-DLL OPENFILENAME v4, with every field checked on
@@ -1756,7 +1769,15 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_display_capture.capacity",__builtin_offsetof(struct ciuki_display_capture,capacity),28u},
     {"offsetof.ciuki_display_capture.bytes",__builtin_offsetof(struct ciuki_display_capture,bytes),32u},
     {"offsetof.ciuki_display_capture.reserved",__builtin_offsetof(struct ciuki_display_capture,reserved),36u},
-    {"constant.CIUKI_MONITOR_VERSION",CIUKI_MONITOR_VERSION,1u},
+    {"constant.CIUKI_MONITOR_VERSION",CIUKI_MONITOR_VERSION,2u},
+    {"constant.CIUKI_DISPLAY_MAX_MODES",CIUKI_DISPLAY_MAX_MODES,128u},
+    {"constant.CIUKI_MONITOR_MAX_TIMINGS",CIUKI_MONITOR_MAX_TIMINGS,128u},
+    {"constant.CIUKI_MONITOR_PANEL",CIUKI_MONITOR_PANEL,4u},
+    {"constant.CIUKI_MONITOR_ACPI",CIUKI_MONITOR_ACPI,8u},
+    {"constant.CIUKI_MONITOR_INCOMPLETE",CIUKI_MONITOR_INCOMPLETE,16u},
+    {"constant.CIUKI_MONITOR_PANEL_ACTIVE",CIUKI_MONITOR_PANEL_ACTIVE,32u},
+    {"offsetof.ciuki_monitor_info.native_width",__builtin_offsetof(struct ciuki_monitor_info,native_width),3788u},
+    {"offsetof.ciuki_monitor_info.native_height",__builtin_offsetof(struct ciuki_monitor_info,native_height),3792u},
     {"constant.CIUKI_MONITOR_EDID_VALID",CIUKI_MONITOR_EDID_VALID,1u},
     {"constant.CIUKI_MONITOR_DDC",CIUKI_MONITOR_DDC,2u},
     {"constant.CIUKI_TIMING_PREFERRED",CIUKI_TIMING_PREFERRED,1u},
@@ -1770,7 +1791,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_monitor_timing.vertical_total",__builtin_offsetof(struct ciuki_monitor_timing,vertical_total),16u},
     {"offsetof.ciuki_monitor_timing.refresh_millihz",__builtin_offsetof(struct ciuki_monitor_timing,refresh_millihz),20u},
     {"offsetof.ciuki_monitor_timing.flags",__builtin_offsetof(struct ciuki_monitor_timing,flags),24u},
-    {"sizeof.ciuki_monitor_info",sizeof(struct ciuki_monitor_info),316u},
+    {"sizeof.ciuki_monitor_info",sizeof(struct ciuki_monitor_info),3796u},
     {"alignof.ciuki_monitor_info",_Alignof(struct ciuki_monitor_info),4u},
     {"offsetof.ciuki_monitor_info.version",__builtin_offsetof(struct ciuki_monitor_info,version),0u},
     {"offsetof.ciuki_monitor_info.size",__builtin_offsetof(struct ciuki_monitor_info,size),4u},
@@ -1785,7 +1806,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_monitor_info.maximum_hz",__builtin_offsetof(struct ciuki_monitor_info,maximum_hz),68u},
     {"offsetof.ciuki_monitor_info.timing_count",__builtin_offsetof(struct ciuki_monitor_info,timing_count),72u},
     {"offsetof.ciuki_monitor_info.timings",__builtin_offsetof(struct ciuki_monitor_info,timings),76u},
-    {"offsetof.ciuki_monitor_info.edid",__builtin_offsetof(struct ciuki_monitor_info,edid),188u},
+    {"offsetof.ciuki_monitor_info.edid",__builtin_offsetof(struct ciuki_monitor_info,edid),3660u},
     {"sizeof.ciuki_display_refresh",sizeof(struct ciuki_display_refresh),92u},
     {"constant.CIUKI_DISPLAY_REFRESH_REQUEST",CIUKI_DISPLAY_REFRESH_REQUEST,7u},
     {"alignof.ciuki_display_refresh",_Alignof(struct ciuki_display_refresh),4u},
@@ -5511,7 +5532,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_display_mode.pitch", (uint32_t)__builtin_offsetof(struct ciuki_display_mode, pitch), 8u},
     {"offsetof.ciuki_display_mode.linear", (uint32_t)__builtin_offsetof(struct ciuki_display_mode, linear), 10u},
     {"offsetof.ciuki_display_mode.current", (uint32_t)__builtin_offsetof(struct ciuki_display_mode, current), 11u},
-    {"sizeof.ciuki_display_info", (uint32_t)sizeof(struct ciuki_display_info), 612u},
+    {"sizeof.ciuki_display_info", (uint32_t)sizeof(struct ciuki_display_info), 1764u},
     {"alignof.ciuki_display_info", (uint32_t)_Alignof(struct ciuki_display_info), 4u},
     {"offsetof.ciuki_display_info.version", (uint32_t)__builtin_offsetof(struct ciuki_display_info, version), 0u},
     {"offsetof.ciuki_display_info.size", (uint32_t)__builtin_offsetof(struct ciuki_display_info, size), 4u},
@@ -5530,7 +5551,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_display_info.pci_subclass", (uint32_t)__builtin_offsetof(struct ciuki_display_info, pci_subclass), 222u},
     {"offsetof.ciuki_display_info.mode_count", (uint32_t)__builtin_offsetof(struct ciuki_display_info, mode_count), 224u},
     {"offsetof.ciuki_display_info.modes", (uint32_t)__builtin_offsetof(struct ciuki_display_info, modes), 228u},
-    {"constant.CIUKI_DISPLAY_VERSION", (uint32_t)CIUKI_DISPLAY_VERSION, 1u},
+    {"constant.CIUKI_DISPLAY_VERSION", (uint32_t)CIUKI_DISPLAY_VERSION, 2u},
     {"constant.CIUKI_DISPLAY_QUERY", (uint32_t)CIUKI_DISPLAY_QUERY, 0u},
     {"constant.CIUKI_DISPLAY_SET", (uint32_t)CIUKI_DISPLAY_SET, 1u},
     {"constant.CIUKI_SYS_DISPLAY", (uint32_t)CIUKI_SYS_DISPLAY, 74u},

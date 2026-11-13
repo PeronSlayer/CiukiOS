@@ -7,6 +7,7 @@
  * https://raw.githubusercontent.com/coreboot/seabios/rel-1.16.3/src/hw/ps2port.c
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/indexed_palette.h>
 #include <ciuki/cpu.h>
 #include <ciuki/task.h>
 #include <ciuki/registry.h>
@@ -1445,6 +1446,14 @@ int biosvm_video_switch_timing(uint16_t mode,const uint8_t crtc[59],uint8_t info
     e = submit(&r, (uint32_t)(deadline - deadline_after_ms(0)), 0);
     if (e || (uint16_t)r.eax != 0x004F) { e = -V86_EIO; goto revoke; }
     memcpy(info, P2V(BIOSVM_SCRATCH + 0x800), 256);
+    if (info[25]==8) {
+        ciuki_indexed_palette(P2V(BIOSVM_SCRATCH+0x900));
+        r=(struct biosvm_regs){.interrupt=0x10,.eax=0x4f09,.ebx=0,.ecx=256,.edx=0,
+            .es=BIOSVM_SCRATCH>>4,.edi=0x900};
+        if (deadline_passed(deadline)) { e=-V86_EIO;goto revoke; }
+        e=submit(&r,(uint32_t)(deadline-deadline_after_ms(0)),0);
+        if (e || (uint16_t)r.eax!=0x004f) { e=-V86_EIO;goto revoke; }
+    }
     r = (struct biosvm_regs){.interrupt = 0x10, .eax = 0x4F03};
     if (deadline_passed(deadline)) { e = -V86_EIO; goto revoke; }
     e = submit(&r, (uint32_t)(deadline - deadline_after_ms(0)), 0);
@@ -1577,7 +1586,9 @@ static int fullscreen_call(struct biosvm_regs *r, uint32_t *budget, bool vbe, bo
 int biosvm_video_fullscreen_begin(uint16_t mode, uint8_t info[256])
 {
     bool standard=mode<=3 || mode==0x0D || mode==0x0E || mode==0x10 || mode==0x11 || mode==0x12 || mode==0x13;
-    bool packed=dos_video_mode(mode)!=0;
+    bool packed=dos_video_native_legacy(mode);
+    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++)
+        if (g_boot.display.modes[i].id==mode) packed=true;
     if ((!standard && !packed) || (packed && !info) || !g_current || g_current==vm_thread || !(read_eflags()&V86_IF)) return -EINVAL;
     int e=biosvm_video_prepare();
     if (e) return e;

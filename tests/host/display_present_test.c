@@ -320,6 +320,12 @@ int main(void)
     assert(ciuki_present_choose_mode(&modes,&request)==1);
     request.height=200;assert(ciuki_present_choose_mode(&modes,&request)==1);
     request.width=1024;assert(ciuki_present_choose_mode(&modes,&request)==-ENODEV);
+    modes.mode_count=CIUKI_DISPLAY_MAX_MODES;
+    modes.modes[100]=(struct ciuki_display_mode){.id=0x160,.width=1024,.height=768,.bpp=8,.pitch=1024,.linear=1};
+    request=(struct ciuki_present_surface){1024,768,0,0,CIUKI_PRESENT_INDEX8};
+    assert(ciuki_present_choose_mode(&modes,&request)==100);
+    modes.mode_count=CIUKI_DISPLAY_MAX_MODES+1;
+    assert(ciuki_present_choose_mode(&modes,&request)==-ENODEV);
     uint32_t last=0;
     for(unsigned schedule=0;schedule<9;schedule++){
         game.state=PROC_LIVE;revoked_writes=0;

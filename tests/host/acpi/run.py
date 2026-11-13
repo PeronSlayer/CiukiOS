@@ -60,6 +60,7 @@ def main():
     cases += [[OUT / 'test', OUT, case] for case in ('crs-bad', 'mem64', 'large', 'module-loop', 'rsdt', 'rsdp-checksum', 'pnp-bad', 'no-acpi', 'eisa', 'ec', 'module-write', 'start-failure')]
     cases += [[OUT / 'test', OUT, case] for case in ('serial', 'serial-disabled', 'serial-cid', 'serial-level', 'serial-low', 'serial-variable')]
     cases += [[OUT / 'test', OUT, case] for case in ('preempted', 'preempted-wall', 'starved', 't23-load', 't23-load-over')]
+    cases += [[OUT / 'test', OUT, case] for case in ('ddc','ddc-extensions','ddc-short','ddc-checksum','ddc-inactive','ddc-base-only')]
     failures = blocked = 0
     fault_count = 96
     # The successful fixture measures how many allocation sites are reached;

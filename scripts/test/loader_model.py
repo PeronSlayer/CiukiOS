@@ -353,9 +353,9 @@ def mode_eligibility(controller, mode, allow_low_bpp=False):
     if attrs & 0x91 != 0x91:
         return 'attributes'
     width, height, bpp = mode['width'], mode['height'], mode['bpp']
-    if width <= 0 or height <= 0 or mode['memory_model'] != 6 or mode.get('planes', 1) != 1:
+    if width <= 0 or height <= 0 or mode['memory_model'] != (4 if bpp==8 else 6) or mode.get('planes', 1) != 1:
         return 'geometry_or_memory_model'
-    if bpp not in ((32, 24, 16) if allow_low_bpp else (32, 24)):
+    if bpp not in ((32, 24, 16, 15, 8) if allow_low_bpp else (32, 24)):
         return 'bpp'
     linear = controller['version'] >= 0x300
     pitch = mode['linear_pitch' if linear else 'banked_pitch']
@@ -371,6 +371,7 @@ def mode_eligibility(controller, mode, allow_low_bpp=False):
     base = mode['physical_base']
     if not 0 < base < 2**32 or base + size >= 2**32:
         return 'address'
+    if bpp==8: return None
     occupied = 0
     for name in ('red', 'green', 'blue', 'reserved'):
         bits, position = masks[name]
@@ -420,12 +421,12 @@ def input_policy(pci, pci_bios_ok=True, request=None, validated_fw_cfg=False):
 
 
 def display_inventory(controller, modes, current=None, firmware_memory=None):
-    """v2 DISP block: bounded copies, first 32 unique eligible ids, boot mode retained.
+    """v3 DISP block: bounded copies, first 128 eligible ids, boot mode retained.
 
     Firmware far pointers are converted in the loader, not consumed by the kernel.
     firmware_memory optionally supplies the one-MiB real-mode byte address space.
     """
-    result = dict(tag=0x50534944, size=596, vbe_version=0, vram_bytes=0,
+    result = dict(tag=0x50534944, size=1748, vbe_version=0, vram_bytes=0,
                   oem='', vendor='', product='', modes=[])
     if not controller or controller.get('signature') != 'VESA' or controller.get('version', 0) < 0x200:
         return result
@@ -441,11 +442,11 @@ def display_inventory(controller, modes, current=None, firmware_memory=None):
         result[field] = ''.join(chr(c) if 32 <= c <= 126 else '?' for c in text[:63].split(b'\0', 1)[0])
     for m in modes:
         if (mode_eligibility(controller, m, allow_low_bpp=True) or not 0x100 <= m['mode'] < 0x200 or
-                not 640 <= m['width'] <= 1600 or not 480 <= m['height'] <= 1200): continue
+                not 320 <= m['width'] <= 2048 or not 200 <= m['height'] <= 2048): continue
         item = dict(id=m['mode'], width=m['width'], height=m['height'], bpp=m['bpp'],
                     pitch=m['linear_pitch' if result['vbe_version'] >= 0x300 else 'banked_pitch'], linear=1, reserved=0)
         if any(x['id'] == item['id'] for x in result['modes']): continue
-        if len(result['modes']) < 32: result['modes'].append(item)
+        if len(result['modes']) < 128: result['modes'].append(item)
         elif item['id'] == current: result['modes'][-1] = item
     return result
 
@@ -459,7 +460,7 @@ def pack_display_inventory(inventory):
                        *strings, len(d['modes']))
     data += b''.join(struct.pack('<HHHHHBB', *(m[k] for k in
                       ('id', 'width', 'height', 'bpp', 'pitch', 'linear', 'reserved'))) for m in d['modes'])
-    return data + bytes((32 - len(d['modes'])) * 12)
+    return data + bytes((128 - len(d['modes'])) * 12)
 
 
 # G14 Startup menu (docs/design/startup-recovery.md 2.2), the model the
@@ -615,4 +616,3 @@ def bootstat_update_fallback(sector):
     """Whether this start loads SYSTEM/ROLLBACK/SYSTEM/VMM.ELF: the counted
     limit (bit 7 of the loader byte) or the kernel's own request (byte 60 = 2)."""
     return bool(bootstat_loader_state(sector) & STATE_FALLBACK) or sector[BOOTSTAT_UPDATE_STATE] == UPDATE_FALLBACK
-

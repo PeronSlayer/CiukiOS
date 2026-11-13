@@ -154,7 +154,7 @@ static void convert_row(cvp_state *s, const cvp_format *f, int blank)
     for (x = 0; x < s->width; ++x) {
         c = blank ? 0 : s->lut[s->line8[s->x_map[x]]];
         d[0] = (uint8_t)c;
-        d[1] = (uint8_t)(c >> 8);
+        if (f->bytes>=2) d[1] = (uint8_t)(c >> 8);
         if (f->bytes >= 3) d[2] = (uint8_t)(c >> 16);
         if (f->bytes == 4) d[3] = (uint8_t)(c >> 24);
         d += f->bytes;
@@ -169,7 +169,7 @@ int cvp_present(cvp_state *s, cvga_state *v, const cvp_format *f, const cvp_requ
     uint32_t written = 0;
     int geometry_changed, window_changed;
     zero(st, sizeof(*st));
-    if ((f->bytes < 2 || f->bytes > 4) || !f->width || !f->height ||
+    if ((f->bytes < 1 || f->bytes > 4) || !f->width || !f->height ||
         f->pitch < (uint32_t)f->width * f->bytes ||
         !valid_channel(f->red_size, f->red_pos, f->bytes) ||
         !valid_channel(f->green_size, f->green_pos, f->bytes) ||
@@ -325,7 +325,7 @@ static int same_pixel_format(const cvp_format *a, const cvp_format *b)
 static int valid_format(const cvp_format *f)
 {
     uint32_t red, green, blue;
-    if (f->bytes < 2 || f->bytes > 4 || !f->width || !f->height ||
+    if (f->bytes < 1 || f->bytes > 4 || !f->width || !f->height ||
         f->pitch < (uint32_t)f->width * f->bytes ||
         f->pitch > 0xffffffffUL / f->height)
         return 0;
@@ -345,7 +345,7 @@ size_t CVGA_CALL cvp_retained_bytes(const cvga_state *live, unsigned window_widt
     cvga_geometry g;
     size_t row_bytes;
     if (!live || !window_width || window_width > CVP_MAX_WIDTH ||
-        bytes < 2 || bytes > 4 || !cvga_get_geometry(live, &g) ||
+        bytes < 1 || bytes > 4 || !cvga_get_geometry(live, &g) ||
         !g.width || g.width > CVP_MAX_WIDTH || !g.height ||
         g.height > CVP_MAX_ROWS || !g.scan_repeat ||
         g.scan_repeat > CVP_MAX_HEIGHT / g.height)
@@ -495,7 +495,7 @@ static int retained_convert_row(cvp_retained_state *s, unsigned row)
         for (x = 0; x < s->window_width; ++x) {
             color = s->lut[s->line8[s->x_map[x]]];
             *d++ = (uint8_t)color;
-            *d++ = (uint8_t)(color >> 8);
+            if (s->format.bytes>=2) *d++ = (uint8_t)(color >> 8);
             if (s->format.bytes >= 3) *d++ = (uint8_t)(color >> 16);
             if (s->format.bytes == 4) *d++ = (uint8_t)(color >> 24);
         }
@@ -612,7 +612,7 @@ int cvp_surface_scale(const struct ciuki_present_surface *s, unsigned w, unsigne
 static int surface_target_valid(const cvp_format *f)
 {
     if (!f || !f->width || !f->height || f->width > CVP_MAX_WIDTH ||
-        f->height > CVP_MAX_HEIGHT || (f->bytes != 2 && f->bytes != 4) ||
+        f->height > CVP_MAX_HEIGHT || (f->bytes != 1 && f->bytes != 2 && f->bytes != 4) ||
         f->pitch < (uint32_t)f->width * f->bytes ||
         !valid_channel(f->red_size,f->red_pos,f->bytes) ||
         !valid_channel(f->green_size,f->green_pos,f->bytes) ||
@@ -756,6 +756,8 @@ int cvp_surface_convert(const struct cvp_surface_lut *l, const uint8_t *src, uns
                 for (unsigned x = 0; x < count; ++x, src += 4)
                     ((cvp_word *)dest)[x] = l->red[src[2]] | l->green[src[1]] | l->blue[src[0]];
             else for (unsigned x = 0; x < count; ++x, src += sb) ((cvp_word *)dest)[x] = lut_pixel(l, src);
+        } else if (l->bytes==1) {
+            for (unsigned x=0;x<count;x++,src+=sb) ((uint8_t *)dest)[x]=(uint8_t)lut_pixel(l,src);
         } else {
             if (l->format == CIUKI_PRESENT_XRGB8888)
                 for (unsigned x = 0; x < count; ++x, src += 4)
@@ -770,6 +772,7 @@ int cvp_surface_convert(const struct cvp_surface_lut *l, const uint8_t *src, uns
         uint32_t c = l->identity ? *(const cvp_word *)(src + (size_t)sx * 4) & 0xffffffu
                                  : lut_pixel(l, src + (size_t)sx * sb);
         if (l->bytes == 4) for (unsigned j = 0; j < n; ++j, ++x) ((cvp_word *)dest)[x] = c;
+        else if (l->bytes==1) for (unsigned j=0;j<n;j++,x++) ((uint8_t *)dest)[x]=(uint8_t)c;
         else for (unsigned j = 0; j < n; ++j, ++x) ((cvp_half *)dest)[x] = (uint16_t)c;
     }
     return CVP_OK;

@@ -640,6 +640,10 @@ static void machine(bool profile)
     g_boot.uart_state = 1; g_boot.uart_base = 0x3F8; g_boot.uart_divisor = 1;
     g_boot.flags = CBI_F_EDID_VALID | CBI_F_SELF_TEST;
     g_boot.edid[56] = 0x00; g_boot.edid[58] = 0x40; g_boot.edid[59] = 0x00; g_boot.edid[61] = 0x30; /* 1024x768 */
+    memset(g_boot.edid+1,255,6);g_boot.edid[8]=0x4c;g_boot.edid[9]=0x2d;
+    g_boot.edid[18]=1;g_boot.edid[19]=3;g_boot.edid[24]=2;
+    g_boot.edid[54]=0x64;g_boot.edid[55]=0x19;g_boot.edid[57]=0x40;g_boot.edid[58]|=1;g_boot.edid[60]=38;
+    unsigned edid_sum=0;for (unsigned i=0;i<127;i++) edid_sum+=g_boot.edid[i];g_boot.edid[127]=(uint8_t)-edid_sum;
     g_boot.acpi_rsdp_phys = 0xF6B50;
     g_boot.display.vbe_version = 0x300; g_boot.display.vram_bytes = 8u << 20;
     snprintf(g_boot.display.oem, sizeof(g_boot.display.oem), "S3 Incorporated. M7 BIOS");

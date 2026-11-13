@@ -163,7 +163,7 @@ static uint64_t present_end(const struct fb_device *d, const struct fb_rect *c, 
 static bool layout_valid(const struct fb_device *d)
 {
     if (!d->width || !d->height || d->width > INT32_MAX ||
-        d->height > INT32_MAX || (d->bpp != 16 && d->bpp != 24 && d->bpp != 32))
+        d->height > INT32_MAX || (d->bpp != 8 && d->bpp != 16 && d->bpp != 24 && d->bpp != 32))
         return false;
     if ((uint64_t)d->width * (d->bpp / 8) > d->pitch ||
         (uint64_t)d->pitch * d->height > d->size)
@@ -190,6 +190,14 @@ static bool geometry_valid(const struct fb_device *d)
     return layout_valid(d) && d->mapped && (uintptr_t)d->mapped <= UINTPTR_MAX - d->size;
 }
 
+/* The palette is installed by the loader/firmware mode transaction. These
+ * masks describe its index encoding, not direct-colour hardware fields. */
+static void indexed_layout(struct fb_device *d)
+{
+    if (d->bpp!=8) return;
+    d->red_size=3;d->red_pos=5;d->green_size=3;d->green_pos=2;
+    d->blue_size=2;d->blue_pos=0;d->rsvd_size=d->rsvd_pos=0;
+}
 int fbdev_init(void)
 {
     if (initialized)
@@ -223,13 +231,14 @@ int fbdev_init(void)
     uint32_t copied_width = m[18] | (uint32_t)m[19] << 8;
     uint32_t copied_height = m[20] | (uint32_t)m[21] << 8;
     uint32_t copied_phys = m[40] | (uint32_t)m[41] << 8 | (uint32_t)m[42] << 16 | (uint32_t)m[43] << 24;
-    if ((m[0] & 0x91) != 0x91 || m[27] != 6 || copied_pitch != d.pitch ||
+    if ((m[0] & 0x91) != 0x91 || m[27] != (d.bpp==8 ? 4 : 6) || copied_pitch != d.pitch ||
         copied_width != d.width || copied_height != d.height || m[25] != d.bpp || copied_phys != d.phys ||
-        m[fields] != d.red_size || m[fields + 1] != d.red_pos ||
+        (d.bpp!=8 && (m[fields] != d.red_size || m[fields + 1] != d.red_pos ||
         m[fields + 2] != d.green_size || m[fields + 3] != d.green_pos ||
         m[fields + 4] != d.blue_size || m[fields + 5] != d.blue_pos ||
-        m[fields + 6] != d.rsvd_size)
+        m[fields + 6] != d.rsvd_size)))
         return -EINVAL;
+    indexed_layout(&d);
     if (!layout_valid(&d))
         return -EINVAL;
     for (unsigned i = 0; i < registry_count(); i++) {
@@ -585,7 +594,7 @@ int fbdev_capture_rows(uint32_t generation, unsigned first, unsigned rows, void 
     int e=0;
     struct fb_rect r={0,(int32_t)first,(int32_t)device.width,(int32_t)rows};
     if (!live() || generation!=device.generation) e=-EIO;
-    else if (!device.mapped || (device.bpp!=16 && device.bpp!=32) ||
+    else if (!device.mapped || (device.bpp!=8 && device.bpp!=16 && device.bpp!=32) ||
              device.pitch<device.width*(device.bpp/8) ||
              (uint64_t)device.pitch*device.height>device.size ||
              !rows || first>device.height || rows>device.height-first ||
@@ -1156,8 +1165,9 @@ int fbdev_mode_decode(uint16_t id, const uint8_t m[256], struct fb_device *d)
         .red_size = m[f], .red_pos = m[f + 1], .green_size = m[f + 2], .green_pos = m[f + 3],
         .blue_size = m[f + 4], .blue_pos = m[f + 5], .rsvd_size = m[f + 6], .rsvd_pos = m[f + 7]};
     d->size = d->pitch * d->height;
-    if ((m[0] & 0x91) != 0x91 || m[24] != 1 || m[27] != 6 || !layout_valid(d) ||
-        d->width < 640 || d->width > 1600 || d->height < 480 || d->height > 1200 ||
+    indexed_layout(d);
+    if ((m[0] & 0x91) != 0x91 || m[24] != 1 || m[27] != (d->bpp==8 ? 4 : 6) || !layout_valid(d) ||
+        d->width < 640 || d->width > 2048 || d->height < 480 || d->height > 2048 ||
         d->phys < 0x100000 || d->size > UINT32_MAX - d->phys ||
         d->size > g_boot.display.vram_bytes) return -EINVAL;
     uint64_t end = (uint64_t)d->phys + d->size;

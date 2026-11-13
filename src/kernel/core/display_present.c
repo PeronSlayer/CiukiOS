@@ -271,7 +271,7 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
     if (!e) { stage="mode"; e=supervisor_interactive_test(&g_boot) ? -EIO : display_set_for_present(d,(uint16_t)a->mode,true); }
     const struct fb_device *f=fbdev_get();
     unsigned chosen=cvp_surface_scale(&a->surface,f->width,f->height,a->scale);
-    if (!e && (!chosen || (f->bpp!=16 && f->bpp!=32))) { stage="layout"; e=-EOPNOTSUPP; }
+    if (!e && (!chosen || (f->bpp!=8 && f->bpp!=16 && f->bpp!=32))) { stage="layout"; e=-EOPNOTSUPP; }
     /* Qualification belongs to its background worker. GL QUERY/OPEN can
      * wait for admission and rebind retained evidence after this lease is
      * published; the desktop must not wait for CPU probes while suspended. */
@@ -606,7 +606,7 @@ int display_capture_system(struct process *p, uint32_t record)
     if (!f.present || !f.width || !f.height || f.width>2048 || f.height>2048 ||
         !f.red_size || f.red_size>8 || !f.green_size || f.green_size>8 || !f.blue_size || f.blue_size>8 ||
         f.red_pos+f.red_size>f.bpp || f.green_pos+f.green_size>f.bpp || f.blue_pos+f.blue_size>f.bpp ||
-        (f.bpp!=16 && f.bpp!=32)) return -ENODEV;
+        (f.bpp!=8 && f.bpp!=16 && f.bpp!=32)) return -ENODEV;
     uint32_t bytes=f.width*f.height*4;
     q.width=f.width; q.height=f.height; q.pitch=f.width*4; q.format=CIUKI_DISPLAY_CAPTURE_XRGB8888; q.bytes=bytes;
     if (!q.address) return copy_to_user(record,&q,sizeof(q));
@@ -615,7 +615,7 @@ int display_capture_system(struct process *p, uint32_t record)
     if (!t || t->process!=p) return -EPERM;
     /* Bands of rows: the band buffer holds the XRGB8888 output of its rows
      * (4 bytes a pixel, at most 64 KiB; 2048 px = 8 KiB a row) and the native
-     * rows are captured into the same buffer first (16 or 32 bits a pixel:
+     * rows are captured into the same buffer first (8, 16 or 32 bits a pixel:
      * never larger than the output), then expanded in place backwards. The
      * user buffer is pinned for the whole copy. */
     unsigned bytes_per_pixel=f.bpp/8;

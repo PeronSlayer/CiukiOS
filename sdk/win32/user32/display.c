@@ -327,12 +327,12 @@ static BOOL display_query(struct ciuki_display_info *d) {
   d->version = CIUKI_DISPLAY_VERSION;
   d->size = sizeof(*d);
   return (int32_t)u32_backend.gate(CIUKI_SYS_DISPLAY, CIUKI_DISPLAY_QUERY, U32_PTR(d), 0) == 0 &&
-         d->width && d->height && d->mode_count <= 32;
+         d->width && d->height && d->mode_count <= CIUKI_DISPLAY_MAX_MODES;
 }
 static BOOL mode_valid(const struct ciuki_display_info *d, DWORD w, DWORD h, DWORD bpp) {
   if (!w || !h || (bpp != 8 && bpp != 16 && bpp != 32))
     return 0;
-  BOOL listed = 0;
+  BOOL listed = w==d->width && h==d->height;
   for (UINT i = 0; i < 8; i++)
     if (logical_sizes[i][0] == w && logical_sizes[i][1] == h)
       listed = 1;
@@ -341,9 +341,10 @@ static BOOL mode_valid(const struct ciuki_display_info *d, DWORD w, DWORD h, DWO
       listed = 1;
   if (!listed)
     return 0;
+  if (w==d->width && h==d->height && bpp==(d->bpp==8 || d->bpp==16 ? d->bpp : 32)) return 1;
   for (UINT i = 0; i < d->mode_count; i++)
     if (d->modes[i].width >= w && d->modes[i].height >= h &&
-        (d->modes[i].bpp == 16 || d->modes[i].bpp == 32))
+        (d->modes[i].bpp == 8 || d->modes[i].bpp == 16 || d->modes[i].bpp == 32))
       return 1;
   return 0;
 }
@@ -511,10 +512,10 @@ static BOOL enum_settings(const char *device, DWORD index, uint8_t *dm, const st
   } else if (index == 0xffffffffu || index == 0xfffffffeu) {
     w = d.width; h = d.height; bpp = desktop_bpp(&d);
   } else {
-    DWORD sizes[8 + 32][2], count = 0;
-    for (UINT i = 0; i < 8 + d.mode_count; i++) {
-      DWORD sw = i < 8 ? logical_sizes[i][0] : d.modes[i - 8].width;
-      DWORD sh = i < 8 ? logical_sizes[i][1] : d.modes[i - 8].height;
+    DWORD sizes[9 + CIUKI_DISPLAY_MAX_MODES][2], count = 0;
+    for (UINT i = 0; i < 9 + d.mode_count; i++) {
+      DWORD sw = i < 8 ? logical_sizes[i][0] : i==8 ? d.width : d.modes[i - 9].width;
+      DWORD sh = i < 8 ? logical_sizes[i][1] : i==8 ? d.height : d.modes[i - 9].height;
       BOOL seen = 0;
       for (DWORD k = 0; k < count; k++)
         if (sizes[k][0] == sw && sizes[k][1] == sh)

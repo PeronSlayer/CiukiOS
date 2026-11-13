@@ -82,10 +82,10 @@ static bool owner = true, busy, fail_firmware, fail_restore, bad_info, fail_wind
 static bool fail_framebuffer_claim;
 static uint8_t *aperture, *window;
 static uint8_t *firmware_window;
-static uint32_t window_size;
+static uint32_t window_size,expected_firmware_bytes;
 static uint16_t called[16];
 static unsigned sequence[64], sequence_count;
-static unsigned char user[1024];
+static unsigned char user[8192];
 static void event(unsigned n) { assert(sequence_count < 64); sequence[sequence_count++] = n; }
 bool supersavage_display_supported(const struct fb_device *f,uint16_t mode)
 { (void)f;return is_supersavage && native_supported && (mode==3 || mode==0x13 || dos_video_mode(mode)); }
@@ -128,6 +128,9 @@ static void mode_info(uint16_t id, uint8_t m[256])
     wr32(m + 40, id == 0x118 ? 0xE0000000 : 0xE1000003);
     if (m[25] == 32) { m[54] = m[56] = m[58] = m[60] = 8; m[55] = 16; m[57] = 8; m[61] = 24; }
     else { m[54] = 5; m[55] = 11; m[56] = 6; m[57] = 5; m[58] = 5; }
+    if (id==0x105) {
+        m[25]=8;m[27]=4;wr16(m+50,640);memset(m+54,0,8);
+    }
 }
 static int dpms_error;
 static int dpms_off_error;
@@ -218,11 +221,11 @@ void *vmm_reserve_mmio(uint32_t cap) {
 }
 void vmm_revoke_mmio(void *p, uint32_t bytes) { assert(p && bytes); event(3); }
 void *vmm_replace_framebuffer(void *p, uint32_t cap, uint32_t phys, uint32_t bytes) {
-    if (p==firmware_window) { assert(cap==DOS_VBE_BYTES && bytes==cap && phys==0xE0000000); event(7); return p; }
+    if (p==firmware_window) { assert(cap==DOS_VBE_BYTES && bytes==expected_firmware_bytes && phys==0xE0000000); event(7); return p; }
     assert(p == window && cap == window_size && (uint64_t)bytes + (phys & 4095) <= cap); event(7); return window + (phys & 4095);
 }
 bool vmm_cache_alias_ok(uint32_t phys,uint32_t bytes,uint32_t flags)
-{ assert(phys==0xE0000000 && bytes==DOS_VBE_BYTES); return flags==(PTE_PCD|PTE_PWT); }
+{ assert(phys==0xE0000000 && bytes==expected_firmware_bytes); return flags==(PTE_PCD|PTE_PWT); }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks + ms; }
 void kwait_init(struct kwait *q) { memset(q, 0, sizeof(*q)); }
 bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t deadline)
@@ -280,6 +283,7 @@ int biosvm_video_fullscreen_begin(uint16_t mode,uint8_t info[256]) {
     assert(suspended && !fbdev_get()->present && !accel_ports_owned && (mode==3 || mode==0x13 || dos_video_mode(mode)));
     const struct dos_video_mode *m=dos_video_mode(mode);
     if (m) {
+        expected_firmware_bytes=((uint32_t)m->pitch*m->height+4095u)&~4095u;
         memset(info,0,256); wr16(info,0x91); info[24]=1; info[25]=m->bpp; info[27]=m->bpp==8 ? 4 : 6;
         wr16(info+18,m->width); wr16(info+20,m->height); wr16(info+50,m->pitch); wr32(info+40,0xE0000000);
         if (m->bpp==16) { info[54]=5; info[55]=11; info[56]=6; info[57]=5; info[58]=5; }
@@ -350,6 +354,7 @@ void console_framebuffer_changed(const struct fb_device *f) { assert(f->mapped &
 
 static void fixture(void)
 {
+    monitor_acpi_blocks=0;dos_mode_cache_ready=false;memset(dos_mode_cache,0,sizeof(dos_mode_cache));
     free(aperture); free(window); aperture = window = 0;
     free(firmware_window); firmware_window=0; fullscreen_window=0;
     memset(&fullscreen_lfb,0,sizeof(fullscreen_lfb)); firmware_bad_layout=0;
@@ -395,12 +400,12 @@ static void query_tests(void)
 {
     fixture();
     is_supersavage=true;
-    struct ciuki_display_info q = {.version = 1, .size = sizeof(q)};
+    struct ciuki_display_info q = {.version = CIUKI_DISPLAY_VERSION, .size = sizeof(q)};
     assert(!display_query(&q) && q.mode_count == 2 && q.width == 1024 && q.bpp == 32 && q.pitch == 4112);
     assert(q.modes[0].current && !q.modes[1].current && q.pci_vendor == 0x5333 && q.pci_device == 0x8C2E);
     assert(!strcmp(q.oem, "S3 BIOS") && q.vram_bytes == 16 * 1024 * 1024 && q.vbe_version == 0x300);
-    q.version = 2; assert(display_query(&q) == -EINVAL);
-    q.version = 1; q.size--; assert(display_query(&q) == -EINVAL);
+    q.version = 99; assert(display_query(&q) == -EINVAL);
+    q.version = CIUKI_DISPLAY_VERSION; q.size--; assert(display_query(&q) == -EINVAL);
     struct trap_frame t = {.ebx = CIUKI_DISPLAY_QUERY, .ecx = 16};
     memset(user, 0xA5, sizeof(user)); q.size = sizeof(q); memcpy(user + 16, &q, 8);
     current = &other; assert(!display_syscall(&t)); memcpy(&q, user + 16, sizeof(q)); assert(q.mode_count == 2);
@@ -410,10 +415,10 @@ static void query_tests(void)
     t.ebx = CIUKI_DISPLAY_SET; t.ecx = 0x10000; assert(display_syscall(&t) == -EINVAL);
     t.ecx = 0x111; assert(display_syscall(&t) == -EPERM);
     current = &desktop; t.edx = 1; assert(display_syscall(&t) == -EINVAL);
-    g_boot.version = 1; q.version = 1; q.size = sizeof(q); assert(!display_query(&q) && !q.mode_count && !q.oem[0]);
+    g_boot.version = 1; q.version = CIUKI_DISPLAY_VERSION; q.size = sizeof(q); assert(!display_query(&q) && !q.mode_count && !q.oem[0]);
     /* G23: real copied boot EDID, independently decoded, no invented scanout rate. */
     fixture();
-    struct ciuki_monitor_info monitor={.version=1,.size=sizeof(monitor)};
+    struct ciuki_monitor_info monitor={.version=CIUKI_MONITOR_VERSION,.size=sizeof(monitor)};
     assert(!display_monitor_query(&monitor) && !monitor.flags && !monitor.timing_count);
     uint8_t *edid=g_boot.edid;
     memset(edid,0,128); edid[1]=edid[2]=edid[3]=edid[4]=edid[5]=edid[6]=255;
@@ -431,10 +436,10 @@ static void query_tests(void)
     assert(monitor.minimum_hz==50 && monitor.maximum_hz==85 && monitor.manufacture_year==2000);
     assert(monitor.timing_count==1 && monitor.timings[0].width==1024 && monitor.timings[0].height==768);
     assert(monitor.timings[0].refresh_millihz==60004 && monitor.timings[0].flags==CIUKI_TIMING_PREFERRED);
-    struct ciuki_display_refresh refresh={.version=1,.size=sizeof(refresh),.mode_id=0x118};
+    struct ciuki_display_refresh refresh={.version=CIUKI_MONITOR_VERSION,.size=sizeof(refresh),.mode_id=0x118};
     assert(!display_refresh_query(&refresh) && !refresh.current_millihz && refresh.supported_count==1 && refresh.rates_millihz[0]==60004);
     refresh.mode_id=0x777; assert(display_refresh_query(&refresh)==-EINVAL);
-    monitor.version=2; assert(display_monitor_query(&monitor)==-EINVAL); monitor.version=1;
+    monitor.version=99; assert(display_monitor_query(&monitor)==-EINVAL); monitor.version=CIUKI_MONITOR_VERSION;
     edid[127]^=1; assert(!display_monitor_query(&monitor) && !monitor.flags && !monitor.timing_count);
     edid[127]^=1;
     edid[0]=1; edid[127]--; /* Wrong header with a valid checksum. */
@@ -449,7 +454,7 @@ static void query_tests(void)
     assert(!display_refresh_query(&refresh) && refresh.supported_count==1);
     edid[71]|=128; edid[89]|=128;
     sum=0; for(unsigned i=0;i<127;i++) sum+=edid[i]; edid[127]=(uint8_t)-sum;
-    assert(!display_monitor_query(&monitor) && monitor.timing_count==2);
+    assert(!display_monitor_query(&monitor) && monitor.timing_count==1);
     assert(monitor.timings[0].height==1536 && monitor.timings[0].vertical_total==1613);
     assert(monitor.timings[0].flags==(CIUKI_TIMING_PREFERRED|CIUKI_TIMING_INTERLACED));
     t=(struct trap_frame){.ebx=CIUKI_DISPLAY_MONITOR,.ecx=16};
@@ -508,7 +513,7 @@ static void switch_tests(void)
     const unsigned expected[] = {1,2,3,4,5,6,7,8};
     assert(sequence_count == 8 && !memcmp(sequence, expected, sizeof(expected)));
     assert(fbdev_get()->mode_id == 0x111 && fbdev_get()->phys == 0xE1000003 && fbdev_get()->bpp == 16 && display_change_counter() == 1);
-    struct ciuki_display_info q = {.version = 1, .size = sizeof(q)}; assert(!display_query(&q) && q.modes[1].current);
+    struct ciuki_display_info q = {.version = CIUKI_DISPLAY_VERSION, .size = sizeof(q)}; assert(!display_query(&q) && q.modes[1].current);
     assert(display_set(&desktop, 0x118) == -EBUSY);
     display_frame_complete(fbdev_get()->generation - 1, true); assert(awaiting_frame);
     display_frame_complete(fbdev_get()->generation, false); assert(awaiting_frame);
@@ -586,8 +591,8 @@ static void panel_firmware_tests(void)
         assert(!display_fullscreen_lfb(&lfb) && lfb.mapped==firmware_window);
         assert(lfb.pitch==dos_video_mode(modes[i])->pitch && lfb.cache_flags==(PTE_PCD|PTE_PWT));
         uint8_t pixel=0xAB;
-        assert(!display_fullscreen_write(DOS_VBE_BYTES-1,&pixel,1) && firmware_window[DOS_VBE_BYTES-1]==pixel);
-        assert(display_fullscreen_write(DOS_VBE_BYTES,&pixel,1)==-EINVAL);
+        assert(!display_fullscreen_write(lfb.bytes-1,&pixel,1) && firmware_window[lfb.bytes-1]==pixel);
+        assert(display_fullscreen_write(lfb.bytes,&pixel,1)==-EINVAL);
         assert(display_fullscreen_write(UINT32_MAX,&pixel,2)==-EINVAL);
         assert(!display_fullscreen_end() && fbdev_get()->present && !suspended && !fullscreen_lfb.mapped);
         assert(!display_fullscreen_dac_bits());
@@ -1018,6 +1023,7 @@ static void refresh_fixture(void)
     uint8_t *e=g_boot.edid;
     memset(e,0,128);for(unsigned i=1;i<7;i++)e[i]=255;
     e[8]=0x4c;e[9]=0x2d;e[18]=1;e[19]=3;
+    e[35]=0x20; /* This fixture also switches to the supported 640x480@60 mode. */
     uint8_t *d=e+54;d[0]=0x64;d[1]=0x19;d[3]=0x40;d[4]=0x41;d[6]=38;d[7]=0x30;
     d[8]=24;d[9]=136;d[10]=0x36;d[17]=0x18;
     unsigned sum=0;for(unsigned i=0;i<127;i++)sum+=e[i];e[127]=(uint8_t)-sum;
@@ -1034,7 +1040,7 @@ static void refresh_programming_tests(void)
     assert(!display_set_refresh(&desktop,0x118,60004) && switches==1 && programmed_rate==60004);
     assert(programmed_timing[0]==0x40 && programmed_timing[1]==5 && programmed_timing[12]==12);
     assert(vbe_timing_u32(programmed_timing+13)==65000000);
-    struct ciuki_display_refresh q={.version=1,.size=sizeof(q),.mode_id=0x118};
+    struct ciuki_display_refresh q={.version=CIUKI_MONITOR_VERSION,.size=sizeof(q),.mode_id=0x118};
     assert(!display_refresh_query(&q) && q.current_millihz==60004);
     assert(display_set_refresh(&desktop,0x118,0)==-EBUSY);
     display_frame_complete(fbdev_get()->generation,true);
@@ -1051,7 +1057,7 @@ static void rounded_refresh_tests(void)
 {
     refresh_fixture();normalized_rate=60013;
     assert(!display_set_refresh(&desktop,0x118,60004) && current_refresh==60013);
-    struct ciuki_display_refresh query={.version=1,.size=sizeof(query),.mode_id=0x118};
+    struct ciuki_display_refresh query={.version=CIUKI_MONITOR_VERSION,.size=sizeof(query),.mode_id=0x118};
     memcpy(user+16,&query,sizeof(query));
     struct trap_frame tf={.ebx=CIUKI_DISPLAY_REFRESH_REQUEST,.ecx=16};
     assert(!display_syscall(&tf));memcpy(&query,user+16,sizeof(query));
@@ -1120,6 +1126,64 @@ static void power_display_tests(void)
     power_state_error=0;
     puts("PASS deep-sleep display: quiesced firmware save/restore, no concurrent mode change, optional-save reprogram fallback, failed-save rollback");
 }
+static void detected_inventory_tests(void)
+{
+    fixture();g_boot.version=CIUKI_BOOT_INFO_VER;
+    g_boot.panel_width=1024;g_boot.panel_height=768;g_boot.panel_source=CBI_PANEL_SAVAGE;
+    g_boot.display.mode_count=5;
+    g_boot.display.modes[2]=(struct ciuki_boot_display_mode){0x117,1024,768,16,2048,1,0};
+    g_boot.display.modes[3]=(struct ciuki_boot_display_mode){0x105,1024,768,8,1024,1,0};
+    g_boot.display.modes[4]=(struct ciuki_boot_display_mode){0x119,1280,1024,32,5120,1,0};
+    struct ciuki_display_info d={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(d)};
+    struct ciuki_monitor_info m={.version=CIUKI_MONITOR_VERSION,.size=sizeof(m)};
+    assert(!display_query(&d) && d.mode_count==4);
+    assert(!display_monitor_query(&m) && !(m.flags&CIUKI_MONITOR_EDID_VALID));
+    assert(m.native_width==1024 && m.native_height==768 && (m.flags&CIUKI_MONITOR_PANEL_ACTIVE));
+    for (unsigned i=0;i<d.mode_count;i++) {
+        const struct dos_video_mode *v=0;
+        for (unsigned number=DOS_VBE_DETECTED_FIRST;number<0x200;number++) {
+            const struct dos_video_mode *candidate=dos_video_mode(number);
+            if (candidate && candidate->width==d.modes[i].width && candidate->height==d.modes[i].height &&
+                candidate->bpp==d.modes[i].bpp && dos_video_hardware_available(number)) { v=candidate;break; }
+        }
+        assert(v);
+    }
+    for (unsigned number=DOS_VBE_DETECTED_FIRST;number<0x200;number++) {
+        const struct dos_video_mode *v=dos_video_mode(number);
+        if (v && v->width==1024 && v->bpp==15) {
+            assert(!v->firmware_mode && !display_fullscreen_supported(number));
+            assert(display_fullscreen_begin(number)==DISPLAY_FULLSCREEN_WINDOWED && !switches);
+        }
+        if (v && v->width==1280) {
+            assert(!dos_video_hardware_available(number));
+            assert(!display_fullscreen_supported(number));
+            assert(display_fullscreen_begin(number)==DISPLAY_FULLSCREEN_WINDOWED && !switches);
+        }
+    }
+    assert(display_set(&desktop,0x119)==-EINVAL && !switches);
+    /* The firmware panel-ID service describes an internal panel but does
+     * not prove active routing: do not discard external-CRT modes. */
+    g_boot.panel_source=CBI_PANEL_VBE;
+    assert(!display_query(&d) && d.mode_count==5);
+    fixture();uint8_t e[256]={0};memset(e+1,255,6);e[8]=0x4c;e[9]=0x2d;e[18]=1;e[19]=4;
+    e[126]=1;e[128]=2;e[129]=3;e[130]=6;e[132]=0x41;e[133]=16;
+    for (unsigned block=0;block<2;block++) {
+        unsigned sum=0;for (unsigned i=0;i<127;i++) sum+=e[block*128+i];e[block*128+127]=(uint8_t)-sum;
+    }
+    assert(display_monitor_acpi(e,256,0)==1);
+    assert(!display_monitor_query(&m) && (m.flags&CIUKI_MONITOR_ACPI) && !(m.flags&CIUKI_MONITOR_DDC));
+    assert(m.timing_count==1 && m.timings[0].width==1920 && m.timings[0].height==1080);
+    e[127]^=1;assert(display_monitor_acpi(e,256,0)==-EINVAL);
+    monitor_acpi_blocks=0;
+    fixture();g_boot.display.mode_count=3;
+    g_boot.display.modes[2]=(struct ciuki_boot_display_mode){0x105,640,480,8,640,1,0};
+    assert(!display_set(&desktop,0x105));
+    const struct fb_device *f=fbdev_get();
+    assert(f->present && f->bpp==8 && f->red_size==3 && f->red_pos==5 && f->green_size==3 && f->blue_size==2);
+    struct fb_rect pixel={0,0,1,1};
+    swdib_fill(f,&pixel,swdib_pack(f,0xff0000));assert(f->mapped[0]==0xe0);
+    puts("PASS fx-edid inventory: no-EDID native panel, common desktop/DOS tuples, active-panel limits, current retention, inactive VBE panel and copied ACPI/CTA data");
+}
 int main(int argc,char **argv)
 {
     if(argc==2) {
@@ -1185,6 +1249,6 @@ int main(int argc,char **argv)
     puts("PASS f1-69 display check watchdog: independent restore, late sweep refusal, lease pin, unsafe writer refusal, failed restore not retried");
     puts("PASS hardware display check: H-only access, no owner, 16bpp switch and verified original mode restore");
     worker_tests();
-    fullscreen_tests(); panel_firmware_tests(); query_tests(); switch_tests(); watchdog_tests(); free(aperture); free(window); free(firmware_window);
+    fullscreen_tests(); panel_firmware_tests(); query_tests(); detected_inventory_tests(); switch_tests(); watchdog_tests(); free(aperture); free(window); free(firmware_window);
     puts("display host tests: PASS"); return 0;
 }

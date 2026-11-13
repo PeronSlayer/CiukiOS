@@ -188,11 +188,18 @@ DDRESULT W32API DirectDrawEnumerateExW(dd_enum_exw, void *, DWORD);
  * clip returns screen-space rectangles; window publishes with USER/GDI.
  * Lifetime: install before creating objects, callbacks outlive all objects. */
 struct dd_mode {
-  DWORD width, height, bpp;
+  DWORD width;
+  DWORD height;
+  DWORD bpp;
 };
+#define DD_DISPLAY_MAX_MODES 128u
 struct dd_display {
-  DWORD width, height, bpp, vram, count;
-  struct dd_mode modes[96];
+  DWORD width;
+  DWORD height;
+  DWORD bpp;
+  DWORD vram;
+  DWORD count;
+  struct dd_mode modes[DD_DISPLAY_MAX_MODES];
 };
 struct dd_backend {
   BOOL (*display)(struct dd_display *);

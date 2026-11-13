@@ -204,6 +204,9 @@ fw_file resb 64
 alignb 8
 raw_map resb CIUKI_E820_MAX*24
 ph_table equ raw_map
+; Panel/EDID selection runs after memory_collect and before elf_load. Its
+; 1024-byte palette can reuse the dead raw E820 scratch, just as ph_table.
+mode_palette equ raw_map
 %if MAX_PH*32 > CIUKI_E820_MAX*24
 %error ELF program headers must fit the raw E820 scratch
 %endif

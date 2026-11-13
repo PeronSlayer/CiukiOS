@@ -95,6 +95,24 @@ void arch_debug_load(const uint32_t a[4], uint32_t dr7) { debug_dr7=dr7; for (un
 uint32_t arch_debug_take(void) { uint32_t d=debug_dr6; debug_dr6=0; return d; }
 uint8_t arch_cpu_family(void) { return 6; }
 #include "../../src/kernel/vm/dosvm_internal.h"
+#include <ciuki/edid.h>
+static bool edid_inventory;
+const struct dos_video_mode *dos_video_hardware_mode(uint16_t number)
+{
+    static struct dos_video_mode modes[DOS_VBE_DETECTED_COUNT];
+    if (!edid_inventory || number<DOS_VBE_DETECTED_FIRST ||
+        number>=DOS_VBE_DETECTED_FIRST+DOS_VBE_DETECTED_COUNT) return NULL;
+    unsigned i=number-DOS_VBE_DETECTED_FIRST;
+    return dos_video_detected_mode(&g_boot.display,g_boot.vbe_mode,number,&modes[i]) ? &modes[i] : NULL;
+}
+int dos_video_hardware_available(uint16_t number)
+{
+    const struct dos_video_mode *m=dos_video_hardware_mode(number);
+    if (!m) return 0;
+    struct ciuki_monitor_info monitor={.flags=CIUKI_MONITOR_PANEL|CIUKI_MONITOR_PANEL_ACTIVE,
+        .native_width=g_boot.panel_width,.native_height=g_boot.panel_height};
+    return ciuki_monitor_mode_allows(&monitor,m->width,m->height,m->firmware_mode==g_boot.vbe_mode);
+}
 static int simulated_file_cleanup,simulated_file_error;
 int dosvm_file_destroy(struct dosvm *v) { v->info.cleanup_error=simulated_file_cleanup; return simulated_file_error; }
 #include "dosvm_fullscreen_seams.inc"
@@ -1413,6 +1431,7 @@ static void test_t23dosperf(void) {}
 #endif
 #include "dosvm_101_video_test.inc"
 #include "dosvm_vbe_window_test.inc"  /* war2vbe: windowed VBE without a native provider */
+#include "dosvm_edid_test.inc"
 #include "dosvm_dosvga_test.inc"
 #include "dosvm_101_revoke_race_test.inc"
 #include "dosvm_101_native_test.inc"
@@ -1482,6 +1501,7 @@ int main(void)
         test_keycollapse_returns(); test_key_exposure();
         printf("DOS VM keyboard return checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0;
     }
+    if (getenv("CIUKI_VM_EDID")) { setvbuf(stdout,NULL,_IOLBF,0); test_edid_vbe(); test_vbe_window(); test_vbe_coverage(); test_fullscreen_vbe(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSVGA")) { test_dosvga_all(); test_acc19_vga(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_T30DOSVGA")) { test_t30dosvga(); printf("fx-t30-dosvga checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSPROOF")) { test_dosproof_output(); free(ram); fflush(stdout); return 0; }
@@ -1686,6 +1706,7 @@ int main(void)
     test_fullscreen_dpmi_refusal();
     test_fullscreen_more_modes();
     test_fullscreen_dosfull();
+    test_edid_vbe();
     test_fullscreen_vbe();
     test_vbe_window();
     test_vbe_coverage();

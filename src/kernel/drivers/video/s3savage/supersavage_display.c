@@ -85,7 +85,7 @@ bool supersavage_display_supported(const struct fb_device *f,uint16_t mode)
 {
     if (native_strikes>=NATIVE_STRIKE_LIMIT || !supersavage_mode_supported(mode)) return false;
     if (register_mapping && aperture_mapping)
-        return !dos_video_mode(mode) || framebuffer_bytes>=DOS_VBE_BYTES;
+        return !dos_video_mode(mode) || framebuffer_bytes>=DOS_VBE_LEGACY_BYTES;
     if (claims_retained() || saved_mode.saved) return false;
     const struct pci_func *candidate=0;
     unsigned displays=0;
@@ -100,7 +100,7 @@ bool supersavage_display_supported(const struct fb_device *f,uint16_t mode)
         extent(candidate->bar[0]&~15u,MODE_MMIO_BYTES) &&
         !((candidate->bar[0]&~15u)&(MODE_MMIO_BYTES-1)) &&
         (candidate->bar[1]&~15u)==f->phys && extent(f->phys,f->size) &&
-        (!packed || f->size>=DOS_VBE_BYTES) &&
+        (!packed || f->size>=DOS_VBE_LEGACY_BYTES) &&
         !((uint64_t)(candidate->bar[0]&~15u)<(uint64_t)f->phys+f->size &&
           f->phys<(uint64_t)(candidate->bar[0]&~15u)+MODE_MMIO_BYTES);
 }
@@ -115,10 +115,10 @@ int supersavage_display_prepare(const struct fb_device *f,uint16_t mode)
     }
     linear_phys=f->phys; framebuffer_bytes=f->size;
     framebuffer_handle=f->handle; framebuffer_generation=f->generation;
-    linear_bytes=dos_video_mode(mode) ? DOS_VBE_BYTES : 0;
+    linear_bytes=dos_video_mode(mode) ? DOS_VBE_LEGACY_BYTES : 0;
     if (!register_window) register_window=vmm_reserve_mmio(MODE_MMIO_BYTES);
     if (!aperture_window) aperture_window=vmm_reserve_mmio(0x20000);
-    if (linear_bytes && !linear_window) linear_window=vmm_reserve_mmio(DOS_VBE_BYTES);
+    if (linear_bytes && !linear_window) linear_window=vmm_reserve_mmio(DOS_VBE_LEGACY_BYTES);
     return register_window && aperture_window && (!linear_bytes || linear_window) ? 0 : -ENOMEM;
 }
 static bool native_idle(int h,gen_t generation)
@@ -132,7 +132,7 @@ static int release_claims(void)
 {
     if (register_mapping) vmm_revoke_mmio((void *)register_mapping,MODE_MMIO_BYTES);
     if (aperture_mapping) vmm_revoke_mmio((void *)aperture_mapping,0x20000);
-    if (linear_mapping) vmm_revoke_mmio((void *)linear_mapping,DOS_VBE_BYTES);
+    if (linear_mapping) vmm_revoke_mmio((void *)linear_mapping,DOS_VBE_LEGACY_BYTES);
     register_mapping=aperture_mapping=0;
     linear_mapping=0;
     int e=0;
@@ -228,7 +228,7 @@ int supersavage_display_begin(uint16_t mode)
             fb->type!=RES_MMIO || fb->start!=linear_phys || fb->end-linear_phys<linear_bytes) {
             e=-EIO; goto failed;
         }
-        linear_mapping=vmm_replace_framebuffer(linear_window,DOS_VBE_BYTES,linear_phys,DOS_VBE_BYTES);
+        linear_mapping=vmm_replace_framebuffer(linear_window,DOS_VBE_LEGACY_BYTES,linear_phys,DOS_VBE_LEGACY_BYTES);
         if (!linear_mapping) { e=-ENOMEM; goto failed; }
     }
     e=supersavage_mode_save(&saved_mode,&io);
@@ -273,7 +273,7 @@ int supersavage_display_end(void)
     /* A previous end revoked these aliases, even if proof failed. A failed
      * claim may also reach rollback without ever mapping the registers. */
     if (!register_mapping || !aperture_mapping) return release_claims();
-    if (linear_mapping) vmm_revoke_mmio((void *)linear_mapping,DOS_VBE_BYTES);
+    if (linear_mapping) vmm_revoke_mmio((void *)linear_mapping,DOS_VBE_LEGACY_BYTES);
     linear_mapping=0;
     int e=supersavage_mode_restore(&saved_mode,&io);
     outcome("restore",e);

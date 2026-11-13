@@ -47,6 +47,7 @@ static int mouse_error_function = -1;
 static uint16_t mouse_error_ax, mouse_error_flags;
 static unsigned mouse_calls;
 static bool video_rom;
+static bool video_indexed;
 static unsigned dpms_caps=5, dpms_set;
 static bool dpms_set_failure;
 static uint16_t video_fail_ax, video_current_mode;
@@ -373,8 +374,15 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
             CHECK(initial->tf.ecx == video_current_mode);
             uint8_t *m = vm_memory(0, (initial->es << 4) + initial->tf.edi, 256, true);
             CHECK(m != 0); memset(m, 0, 256); m[0] = 0x91; m[24] = 1; m[25] = 32; m[27] = 6;
+            if (video_indexed) { m[25]=8;m[27]=4; }
             putword(m + 18, 2, 640); putword(m + 20, 2, 480); putword(m + 50, 2, 2560);
+            if (video_indexed) putword(m+50,2,640);
             putword(m + 40, 4, 0xE0000000);
+        } else if (ax==0x4f09) {
+            CHECK(video_indexed && !initial->tf.ebx && initial->tf.ecx==256 && !initial->tf.edx);
+            CHECK(initial->es==BIOSVM_SCRATCH>>4 && initial->tf.edi==0x900);
+            const uint8_t *p=ram+BIOSVM_SCRATCH+0x900;
+            CHECK(p[3*4]==63 && p[0x1c*4+1]==63 && p[0xe0*4+2]==63 && !p[255*4+3]);
         } else if (ax == 0x4F03) live.tf.ebx = video_current_mode | 0x4000;
         else CHECK(false);
     }
@@ -1768,9 +1776,25 @@ static void test_apm_cmos(void)
 static void video_fixture(void)
 {
     boot_fixture(true);
+    video_indexed=false;
     pci[0]=(struct pci_func){.vendor=0x1234,.device=0x1111,.class_code=3}; npci=1;
     video_rom=true; ivt(0x10,0xF000,0x700); ram[0xF0700]=0xCF;
     video_current_mode=0x118;
+}
+static void test_video_indexed(void)
+{
+    for (unsigned failure=0;failure<2;failure++) {
+        video_fixture();video_indexed=true;g_boot.display.vbe_version=0x300;
+        if (failure) video_fail_ax=0x4f09;
+        uint8_t info[256];int e=biosvm_video_switch(0x105,info);
+        CHECK((e!=0)==(failure!=0));
+        CHECK(video_calls[0]==0x4f02 && video_calls[1]==0x4f01 && video_calls[2]==0x4f09);
+        CHECK(video_call_count==(failure ? 3u : 4u));
+        if (!failure) CHECK(video_calls[3]==0x4f03 && info[25]==8);
+        CHECK(!video_active && !video_claimed);
+    }
+    video_indexed=false;
+    puts("PASS fx-edid BIOS indexed mode: 4F02/01/09/03, six-bit RGB332 table, palette failure and lease cleanup");
 }
 /* Exercise the production BIOS transaction, including the 4F0B result,
  * rather than only the EDID encoder or an imitation of its range checks. */
@@ -2409,7 +2433,7 @@ int main(int argc,char **argv)
     test_port61_refresh();
     test_dpms();
     test_video_calls();
-    test_video_timing_limits();
+    test_video_timing_limits();test_video_indexed();
     test_video_power_transactions();
     test_fullscreen_calls();
     test_fullscreen_large_state();

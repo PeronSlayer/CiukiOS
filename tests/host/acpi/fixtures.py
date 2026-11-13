@@ -44,9 +44,27 @@ def generate(out):
     cases = ('inventory', 'ssdt', 'checksum', 'root64', 'dsdt64', 'length', 'aml', 'loop', 'sleep', 'write', 'region', 'osl', 'broker', 'pnp', 'page', 'allocation',
              'crs-bad', 'mem64', 'large', 'module-loop', 'rsdt', 'rsdp-checksum', 'pnp-bad', 'no-acpi', 'eisa', 'ec', 'module-write', 'start-failure',
              'serial', 'serial-disabled', 'serial-cid', 'serial-level', 'serial-low', 'serial-variable',
-             'preempted', 'preempted-wall', 'starved', 't23-load', 't23-load-over')
+             'preempted', 'preempted-wall', 'starved', 't23-load', 't23-load-over',
+             'ddc', 'ddc-extensions', 'ddc-short', 'ddc-checksum', 'ddc-inactive', 'ddc-base-only')
     for case in cases:
         aml = base
+        if case.startswith('ddc'):
+            edid=bytearray(128);edid[1:7]=b'\xff'*6
+            edid[8:10]=b'\x4c\x2d';edid[18:20]=b'\x01\x04'
+            edid[126]=int(case in ('ddc-extensions','ddc-base-only'))
+            edid[127]=(-sum(edid))&255
+            if case=='ddc-checksum': edid[127]^=1
+            data=bytes(edid[:127] if case=='ddc-short' else edid)
+            if case=='ddc-extensions':
+                ext=bytearray(128);ext[0:3]=b'\x02\x03\x00';ext[127]=(-sum(ext))&255
+                data+=ext
+            body=b'\xa4'+buffer(data)
+            if case=='ddc-base-only':
+                # If (LEqual (Arg0, 1)) Return (base); Return (0).
+                body=pkg(b'\xa0',b'\x93\x68\x01'+body)+b'\xa4\x00'
+            ddc=pkg(b'\x14',b'_DDC\x01'+body)
+            aml=scope(b'\\_SB_',device('LCD0',name('_ADR',integer(0x80000400))+
+                      name('_DCS',integer(1 if case=='ddc-inactive' else 3))+ddc))
         if case.startswith('serial'):
             resources=b'\x4b\xf8\x03\x08\x23\x10\x00' + bytes([0 if case=='serial-level' else 9 if case=='serial-low' else 1]) + b'\x79\x00'
             if case=='serial-variable': resources=b'\x47\x01\xf8\x03\xf8\x04\x08\x08\x23\x10\x00\x01\x79\x00'

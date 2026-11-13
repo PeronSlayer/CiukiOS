@@ -279,7 +279,7 @@ static int system_cmd(struct terminal *t,int n,char **a)
         if(n!=1)return -EINVAL;
         struct ciuki_display_info d={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(d)};
         r=t->host.display ? t->host.display(t->host.ctx,&d) : -ENOSYS; if(r)return r;
-        if(d.version!=CIUKI_DISPLAY_VERSION || d.size!=sizeof(d) || d.mode_count>32)return -EIO;
+        if(d.version!=CIUKI_DISPLAY_VERSION || d.size!=sizeof(d) || d.mode_count>CIUKI_DISPLAY_MAX_MODES)return -EIO;
         term_printf(t,_("Current: %ux%u %u bpp\nAvailable modes:\n"),d.width,d.height,d.bpp);
         for(unsigned i=0;i<d.mode_count;i++)term_printf(t,"%04x  %ux%u %u bpp%s\n",d.modes[i].id,d.modes[i].width,d.modes[i].height,d.modes[i].bpp,d.modes[i].current ? " *" : ""); return 0;
     }

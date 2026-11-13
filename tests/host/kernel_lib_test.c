@@ -123,9 +123,13 @@ static void test_bootinfo(void)
     uint8_t *v1 = malloc(CIUKI_BOOT_INFO_V1_SIZE);
     CHECK(v1 != 0); memcpy(v1, &bi, CIUKI_BOOT_INFO_V1_SIZE);
     CHECK(bootinfo_validate((const struct ciuki_boot_info *)v1, &why) == 0); free(v1);
+    good_info(&bi);bi.version=2;bi.size=CIUKI_BOOT_INFO_V2_SIZE;bi.display.size=596;
+    uint8_t *v2=malloc(CIUKI_BOOT_INFO_V2_SIZE);
+    CHECK(v2!=0);memcpy(v2,&bi,CIUKI_BOOT_INFO_V2_SIZE);
+    CHECK(bootinfo_validate((const struct ciuki_boot_info *)v2,&why)==0);free(v2);
     NEG(bi.display.tag = 0, "display_tag_size");
     NEG(bi.display.size--, "display_tag_size");
-    NEG(bi.display.mode_count = 33, "display_count");
+    NEG(bi.display.mode_count = CBI_DISPLAY_MAX+1, "display_count");
     NEG(memset(bi.display.oem, 'x', 64), "display_string_nul");
     NEG(bi.display.vendor[0] = 0x7f, "display_string_ascii");
     NEG(bi.display.vbe_version = 0x100, "display_controller_copy");
@@ -141,7 +145,10 @@ static void test_bootinfo(void)
     CHECK(bootinfo_validate(&bi, &why) != 0 && !strcmp(why, "display_duplicate"));
     bi.display.modes[1].id = 0x111; bi.display.modes[1].pitch = 1279;
     CHECK(bootinfo_validate(&bi, &why) != 0 && !strcmp(why, "display_mode"));
-    NEG(bi.version = 3, "version");
+    NEG(bi.version = 4, "version");
+    NEG(bi.edid_blocks=CBI_EDID_BLOCKS+1,"monitor_handoff");
+    NEG(bi.edid_port=4,"monitor_handoff");
+    NEG(bi.panel_width=1024,"monitor_handoff");
     NEG(bi.size = 0x1000, "size");
     /* fx-selftest defined bit 23 (CBI_F_SELF_TEST), the last undefined flag
      * bit: every flag bit is now defined and a self-test boot validates. */
@@ -150,10 +157,11 @@ static void test_bootinfo(void)
     NEG(bi.flags &= ~CBI_F_A20_MASK, "a20_method");
     NEG(bi.reserved1[3] = 1, "reserved_nonzero");
     NEG(bi.uart_state = CBI_UART_BUDGET + 1, "uart_state");
-    for (unsigned version = 1; version <= 2; version++)
+    for (unsigned version = 1; version <= CIUKI_BOOT_INFO_VER; version++)
         for (unsigned state = CBI_UART_UNKNOWN; state <= CBI_UART_BUDGET; state++) {
             good_info(&bi); bi.version = version;
-            bi.size = version == 1 ? CIUKI_BOOT_INFO_V1_SIZE : CIUKI_BOOT_INFO_SIZE;
+            bi.size = version == 1 ? CIUKI_BOOT_INFO_V1_SIZE : version==2 ? CIUKI_BOOT_INFO_V2_SIZE : CIUKI_BOOT_INFO_SIZE;
+            if (version==2) bi.display.size=596;
             bi.uart_state = state;
             CHECK(bootinfo_validate(&bi, &why) == 0);
         }
