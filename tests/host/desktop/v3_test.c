@@ -348,6 +348,19 @@ static void high_contrast_snapshot(void)
 }
 static unsigned leases, revokes, restart_count, terminated;
 static int lease_error;
+static uint64_t lease_clock;
+static uint64_t lease_time(void) { return lease_clock; }
+#ifdef DESKTOP_ADAPTER_FIXTURE
+static unsigned restore_callbacks;
+static void restored_first_frame(struct desktop *p,const struct desk_client *c,uint64_t now)
+{
+    (void)c; (void)now;
+    char watchdog[160];
+    assert(p==&d && !d.v3_restoring);
+    assert(!desk_v3_restore_watchdog(p,(uint32_t)(d.now_ns/1000000)+2001,watchdog,sizeof(watchdog)));
+    restore_callbacks++;
+}
+#endif
 static int lease(struct desktop *p,uint32_t pid,int acquire,uint32_t w,uint32_t h,uint32_t bpp,uint32_t gen)
 { assert(p==&d && pid==42 && w==320 && h==200 && bpp==8 && gen); if (lease_error) return lease_error; if (acquire) {leases++;p->v3_lease_tuple=(struct desk_lease_tuple){.token=leases,.generation=gen,.mode=0x112,.scale=2,
     .surface={320,200,320,64000,CIUKI_PRESENT_INDEX8},.native_width=640,.native_height=400,.native_bpp=32};} else revokes++; return 0; }
@@ -451,7 +464,21 @@ static void production_lease_replay(void)
             assert(d.v3_lease_state==1 && d.v3_lease_tuple.token>old);
             desk_v3_revoke(&d);d.clients[a].v3_lease_wanted=0;
         }
-        assert(!desk_redraw(&d));d.now_ns+=1000000;desk_heartbeat(&d,d.now_ns);
+        d.first_frame=restored_first_frame; restore_callbacks=0;
+        unsigned restore_clients=0;
+        for (unsigned i=0;i<DESK_CLIENTS;i++) if (d.clients[i].window) {
+            d.clients[i].launch_frame_pending=1;
+            restore_clients+=!d.clients[i].minimized && !d.clients[i].collapsed;
+        }
+        assert(!desk_redraw(&d));
+        assert(!restore_clients || restore_callbacks);
+        /* fx-gllost: an animated window can post its next damage before
+         * heartbeat. The completed restore frame must already disarm the
+         * independent watchdog, even if heartbeat is delayed past 2 s. */
+        desk_damage_add(&d.damage,(struct desk_box){10,10,20,20},d.width,d.height);
+        char restored[160];
+        assert(!desk_v3_restore_watchdog(&d,(uint32_t)(d.now_ns/1000000)+2001,restored,sizeof(restored)));
+        d.now_ns+=1000000;desk_heartbeat(&d,d.now_ns);
         assert(!d.v3_restoring && d.v3_restore_reported && !d.v3_lease_state);cleanup();
     }
     int root;
@@ -961,6 +988,22 @@ static void input_and_lease(void)
     setup(); root=peer(10,42); a=create(root,20,1,1,0,0); d.v3_lease=lease; request_lease(root,1);
     lease_error=-EBUSY; desk_v3_revoke(&d); assert(d.v3_lease_state==2 && !desk_redraw(&d));
     lease_error=0; desk_v3_revoke(&d); assert(!d.v3_lease_state); cleanup();
+    /* The event-loop snapshot may predate slow client work. The independent
+     * watchdog's deadline starts at the live revoke time and is never reset
+     * by a busy retry. A failed repaint must leave it armed. */
+    setup(); root=peer(10,42); create(root,20,1,1,0,0); d.v3_lease=lease;
+    d.now_ns=1000000000ull; lease_clock=5000000000ull; d.time_ns=lease_time;
+    request_lease(root,1); lease_error=-EBUSY; desk_v3_revoke(&d);
+    assert(d.v3_restore_started==lease_clock && d.v3_lease_state==2);
+    char watchdog[160];
+    assert(!desk_v3_restore_watchdog(&d,6999,watchdog,sizeof(watchdog)));
+    lease_clock+=1000000000ull; lease_error=0; desk_v3_revoke(&d);
+    assert(d.v3_restore_started==5000000000ull && !d.v3_lease_state);
+    fake_fail_present=1; assert(desk_redraw(&d)<0 && d.v3_restoring);
+    lease_clock=7000000000ull;
+    assert(desk_v3_restore_watchdog(&d,7000,watchdog,sizeof(watchdog))>0);
+    fake_fail_present=0; assert(!desk_redraw(&d) && !d.v3_restoring);
+    d.time_ns=NULL; cleanup();
     struct ciuki_display_info info={.mode_count=3,.modes={{0x111,640,480,16,1280,1,0},{0x112,640,400,32,2560,1,0},{0x113,320,200,8,320,1,0}}};
     assert(desk_v3_mode(&info,320,200,8)==0x113); info.mode_count=2; assert(desk_v3_mode(&info,320,200,8)==0x112);
     assert(desk_v3_mode(&info,4096,200,8)==-EINVAL);

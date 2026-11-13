@@ -744,6 +744,7 @@ static int tile(struct savage3d_device *d,const struct render3d_resource *r)
     d->dirty|=SAVAGE3D_DIRTY_TILE;
     return checked_mmio(d,0x48c40,(depth ? 0x80000000u : 0xc0000000u)|(tiles<<20)|(base(r)>>6));
 }
+static bool runtime_job(const struct savage3d_device *d);
 static int guards(struct savage3d_device *d,struct render3d_resource *r,bool initialize)
 {
     uint64_t start=0;
@@ -760,7 +761,12 @@ static int guards(struct savage3d_device *d,struct render3d_resource *r,bool ini
             if (value!=0xa55ac33cu) { d->expected=0xa55ac33cu; d->actual=value; d->guard_offset=off; return -EIO; }
             if (i%512==508) {
                 uint64_t now=d->engine->io.now_us(d->engine->io.ctx);
-                if (now-start>=1000 || (d->readback_until && now>=d->readback_until)) return -ETIMEDOUT;
+                /* A completed runtime read is proof of progress, even if
+                 * IRQ/SMI work interrupted it. Only qualification applies
+                 * the per-window timing gate; runtime uses its resumable
+                 * absolute transfer budget. Guard mismatches still fail. */
+                if ((!runtime_job(d) && now-start>=1000) ||
+                    (d->readback_until && now>=d->readback_until)) return -ETIMEDOUT;
             }
         }
     }
@@ -1079,10 +1085,12 @@ static int read_resource(struct savage3d_device *d,struct render3d_resource *r)
             unsigned end=first+128; if (end>r->width) end=r->width;
             for (unsigned x=first;x<end;x++) read_pixel(d,r,x,y);
             uint64_t now=d->engine->io.now_us(d->engine->io.ctx);
-            /* A 128-pixel window over 1 ms is a stalled bus (a fault of the
-             * device); reaching the transfer bound is back-pressure: keep
-             * the completed rows and resume in the next slice. */
-            if (now-start>=1000) return -ETIMEDOUT;
+            /* X.Org/DRM wait on incomplete engine status/events. These
+             * CPU reads have already completed on a proven-idle engine;
+             * elapsed wall time includes IRQ/SMI work and is not a device
+             * fault. Keep qualification's timing gate, but let runtime
+             * retain every completed window at its transfer deadline. */
+            if (!runtime_job(d) && now-start>=1000) return -ETIMEDOUT;
             if (d->readback_until && now>=d->readback_until && y*r->width+end<r->width*r->height)
                 return transfer_slice(d,r,y*r->width+end,-ETIMEDOUT);
         }
