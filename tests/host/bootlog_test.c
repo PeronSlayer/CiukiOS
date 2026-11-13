@@ -12,6 +12,16 @@ static uint32_t model_now_ms(void) { return model_now; }
 #define fs_now_ms model_now_ms
 #include "../../src/kernel/core/bootlog.c"
 
+static struct block_cache writer_cache;
+static unsigned writer_notifications,writer_served;
+void cache_writer_kick(struct block_cache *cache)
+{
+    CHECK(cache==&writer_cache);
+    /* Notifications run after releasing the logger's RAM lock. */
+    CHECK(!pthread_mutex_trylock(&ram_lock)); CHECK(!pthread_mutex_unlock(&ram_lock));
+    writer_notifications++;
+}
+
 static char old_records[65536];
 static size_t old_length;
 const char *blackbox_replay(size_t *n) { *n=old_length;return old_records; }
@@ -239,6 +249,58 @@ static void synchronous_records(void)
     puts("bootlog: USB watermark wait, storage-only drain/commit, cancellable writer/VFS contention without lock theft PASS");
 }
 static bool never_cancel(void *ctx) { (void)ctx;return false; }
+static void notified_storage(void *ctx)
+{
+    (void)ctx; model_now++;
+    /* An idle worker has no periodic turn for another 250 ms. Only an
+     * explicit notification allows this model to service it immediately. */
+    if (writer_notifications!=writer_served) {
+        writer_served=writer_notifications; storage_turn=true;
+        CHECK(!bootlog_drain()); storage_turn=false;
+    }
+}
+static void checkpoint_notifications(void)
+{
+    reset_model(); writer_notifications=writer_served=0;
+    CHECK(!bootlog_activate(&fs,true,1));
+    bootlog_capture("before bind",11);
+    CHECK(bootlog_try_sync()==-FS_EAGAIN && !writer_notifications);
+    static struct vfs unrelated;
+    bootlog_bind_writer(&unrelated,&writer_cache); CHECK(!writer_notifications);
+    bootlog_bind_writer(&fs,&writer_cache); CHECK(writer_notifications==1);
+    notified_storage(NULL); CHECK(commits==1);
+    for (unsigned step=0;step<20;step++) {
+        unsigned before=writer_notifications,io=calls;
+        bootlog_capture("fullscreen checkpoint",21);
+        CHECK(writer_notifications==before); /* ordinary capture stays batched */
+        uint32_t began=model_now; sync_waiting=true;
+        CHECK(!bootlog_sync(never_cancel,notified_storage,NULL)); sync_waiting=false;
+        CHECK(model_now-began==1 && writer_notifications==before+1 && calls>io);
+        CHECK(!bootlog_try_sync() && writer_notifications==before+1);
+    }
+    /* A watermark larger than one bounded worker turn must request its
+     * continuation rather than falling back to the 250 ms idle timer. */
+    static char large[BOOTLOG_PROTECTED+BOOTLOG_BATCH]; memset(large,'L',sizeof(large));
+    unsigned prior=writer_notifications; uint32_t began=model_now;
+    bootlog_capture(large,sizeof(large)); sync_waiting=true;
+    CHECK(!bootlog_sync(never_cancel,notified_storage,NULL)); sync_waiting=false;
+    CHECK(model_now-began==2 && writer_notifications==prior+2);
+    unsigned before=writer_notifications;
+    bootlog_capture_ring("queued",6);
+    CHECK(bootlog_try_sync()==-FS_EAGAIN && writer_notifications==before+1);
+    CHECK(bootlog_try_sync()==-FS_EAGAIN && writer_notifications==before+1);
+    notified_storage(NULL); CHECK(!bootlog_try_sync());
+    CHECK(!bootlog_shutdown());
+    CHECK(bootlog_try_sync()==-FS_EAGAIN && writer_notifications==before+1);
+    reset_model(); CHECK(!log_writer);
+    CHECK(!bootlog_activate(&fs,true,1)); bootlog_bind_writer(&fs,&writer_cache);
+    bootlog_capture("failed checkpoint",17); CHECK(bootlog_try_sync()==-FS_EAGAIN);
+    before=writer_notifications; fail_commit=1;
+    CHECK(bootlog_drain()==-FS_EIO && writer_notifications==before);
+    CHECK(bootlog_try_sync()==-FS_EIO && writer_notifications==before);
+    CHECK(bootlog_shutdown()==-FS_EIO); reset_model();
+    puts("PASS fx-war2b: 20 checkpoints wake in one tick, large watermark continues in two turns, no per-record/retry/error wakes, active-sink binding and pre-bind request preserved");
+}
 static void sync_bounds(void)
 {
     reset_model();CHECK(!bootlog_activate(&fs,true,1));
@@ -266,8 +328,10 @@ static unsigned overlap_turns;
 static void overlap_storage(void *ctx)
 {
     (void)ctx;overlap_turns++;storage_turn=true;
+    unsigned wakes=writer_notifications;
     CHECK(!bootlog_drain());storage_turn=false;
     CHECK(commits==overlap_turns);
+    CHECK(writer_notifications==wakes+(overlap_turns<3 ? 1u : 0u));
 }
 static void second_waiter(void *ctx)
 {
@@ -285,9 +349,11 @@ static void first_waiter(void *ctx)
 static void overlapping_watermarks(void)
 {
     reset_model();CHECK(!bootlog_activate(&fs,true,1));bootlog_capture("first",5);
+    writer_notifications=writer_served=0; bootlog_bind_writer(&fs,&writer_cache);
     overlap_turns=0;sync_waiting=true;
     CHECK(!bootlog_sync(never_cancel,first_waiter,NULL));sync_waiting=false;
     CHECK(commits==3 && overlap_turns==3 && !snapshot().queued);
+    CHECK(writer_notifications==6);
     for(unsigned i=0;i<SYNC_WAITERS;i++)CHECK(!sync_waiters[i]);
     CHECK(!bootlog_shutdown());
     puts("bootlog: three overlapping bind watermarks commit at each captured byte target; later binders cannot extend earlier waits PASS");
@@ -832,4 +898,4 @@ static void shutdown_drain_owner(void)
     CHECK(!bootlog_shutdown() && !shutdown_pauses && !snapshot().active && !memcmp(disk,line,sizeof(line)-1));
     puts("bootlog: shutdown waits for the storage task's drain turn (39 ms T23 case), bounded refusal changes nothing, retry seals the log PASS");
 }
-int main(void) { netlog_feed(); self_barrier_pressure();report_snapshot();statistic_budget(); stalled_metadata();bounded_pause();class_pressure();turn_budget();commit_race();pressure_watermarks();throughput(4000000);throughput(300000);recovered_prefix(); retention(); errors(); shutdown_drain_owner(); synchronous_records();sync_bounds();overlapping_watermarks();nonblocking_records();batching_and_cadence();runtime_summaries(); return 0; }
+int main(void) { checkpoint_notifications();netlog_feed(); self_barrier_pressure();report_snapshot();statistic_budget(); stalled_metadata();bounded_pause();class_pressure();turn_budget();commit_race();pressure_watermarks();throughput(4000000);throughput(300000);recovered_prefix(); retention(); errors(); shutdown_drain_owner(); synchronous_records();sync_bounds();overlapping_watermarks();nonblocking_records();batching_and_cadence();runtime_summaries(); return 0; }

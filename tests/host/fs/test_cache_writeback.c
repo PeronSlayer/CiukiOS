@@ -11,6 +11,24 @@ struct model {
     bool block,entered,release,fail_write,fail_flush;
     uint64_t first,last; unsigned calls,sectors,flushes,max_count,block_call;
 };
+/* Publish exactly between the writer's first ready check and its event
+ * ticket. A lost notification would then enter timedwait for 250 ms. */
+static struct block_cache *registration_request;
+static pthread_mutex_t *must_not_wait;
+int __real_clock_gettime(clockid_t,struct timespec *);
+int __wrap_clock_gettime(clockid_t clock,struct timespec *value) {
+    int result=__real_clock_gettime(clock,value);
+    if (clock==CLOCK_REALTIME && registration_request) {
+        struct block_cache *cache=registration_request; registration_request=0;
+        cache_writer_kick(cache);
+    }
+    return result;
+}
+int __real_pthread_cond_timedwait(pthread_cond_t *,pthread_mutex_t *,const struct timespec *);
+int __wrap_pthread_cond_timedwait(pthread_cond_t *cond,pthread_mutex_t *mutex,const struct timespec *until) {
+    CHECK(mutex!=must_not_wait);
+    return __real_pthread_cond_timedwait(cond,mutex,until);
+}
 static int read_blocks(struct blkdev *d,uint64_t l,uint32_t n,void *b) {
     fs_assert_io_unlocked(); CHECK(!blkdev_range(d,l,n)); memset(b,0x73,n*d->sector_size); return 0;
 }
@@ -41,6 +59,28 @@ static void finish(struct model *m) {
 static void dirty(struct model *m,unsigned count) {
     uint8_t b[2048]; memset(b,0x51,sizeof(b));
     for (unsigned i=count;i;i--) CHECK(!cache_write(&m->cache,&m->dev,i,b));
+}
+static void explicit_writer_request(void) {
+    struct model m; init(&m,1024*1024,512);
+    CHECK(cache_writer_wait_ms(&m.cache,fs_now_ms(),250)==250);
+    /* A log checkpoint may publish while the worker is between turns.
+     * An event without a retained condition is lost before the next wait. */
+    cache_writer_kick(&m.cache);
+    CHECK(!cache_writer_wait_ms(&m.cache,fs_now_ms(),250));
+    CHECK(!cache_writer_wait_ms(&m.cache,fs_now_ms(),250)); /* queries do not consume it */
+    cache_writer_kick(&m.cache); /* coalesce before one service turn */
+    cache_writer_wait(&m.cache,250);
+    CHECK(cache_writer_wait_ms(&m.cache,fs_now_ms(),250)==250);
+    /* The publisher does not need the cache mutex, and the registration
+     * race must return without even attempting a timed sleep. */
+    registration_request=&m.cache; must_not_wait=&m.cache.writer_kick.mutex;
+    cache_writer_wait(&m.cache,250);
+    CHECK(!registration_request);
+    must_not_wait=0;
+    CHECK(cache_writer_wait_ms(&m.cache,fs_now_ms(),250)==250);
+    CHECK(!m.calls && !m.flushes); /* waking is not writeback or a disk barrier */
+    finish(&m);
+    puts("PASS fx-war2b: explicit writer request survives before-wait publication and ticket race without sleeping, coalesces, consumes once, then restores 250ms idle wait");
 }
 static void policy(void) {
     struct model m; struct cache_stats st;
@@ -255,6 +295,7 @@ static void surprise_inflight(void) {
     puts("PASS F1-84 surprise loss during issued write: reserved bytes retained, no absent flush, no next issue, healthy device durable");
 }
 int main(void) {
+    explicit_writer_request();
     finite_frontier(); surprise_inflight();
     policy(); reservations(false,false); reservations(false,true); reservations(true,true);
     completed_group(false); completed_group(true); buffer_epoch(); throttle(false); throttle(true);

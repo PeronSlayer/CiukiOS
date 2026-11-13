@@ -127,7 +127,11 @@ static void kick_writer(struct block_cache *c) {
     __atomic_add_fetch(&c->writer_wakes,1,__ATOMIC_RELAXED);
     fs_event_wake(&c->writer_kick);
 }
-void cache_writer_kick(struct block_cache *c) { if (c) kick_writer(c); }
+void cache_writer_kick(struct block_cache *c) {
+    if (!c) return;
+    __atomic_store_n(&c->writer_requested,true,__ATOMIC_RELEASE);
+    kick_writer(c);
+}
 /* fx-23: a background (idle-class) caller's blocks keep the cold end. */
 static bool background_io(void) {
     const struct vfs_request *r=fs_request_current(); return r && r->background;
@@ -163,18 +167,25 @@ static void clean(struct block_cache *c, struct cache_block *b) {
 /* Local timed event wait: preserve the port's event sequence handshake, but
  * do not turn a missing writer into an unbounded reader allocation wait. */
 static void wait_event(struct block_cache *c, struct fs_event *ev, uint32_t ms) {
-    if (fs_request_current()) { (void)fs_event_wait_request(ev,&c->lock,VFS_WAIT_CACHE); return; }
+    bool writer=ev==&c->writer_kick;
+    /* The housekeeping worker owns its bounded deadline. Its explicit
+     * publishers do not take the cache mutex, so sample the event before
+     * rechecking their retained condition (both sides of registration). */
+    if (!writer && fs_request_current()) { (void)fs_event_wait_request(ev,&c->lock,VFS_WAIT_CACHE); return; }
 #ifdef FS_HOST
     struct timespec end; clock_gettime(CLOCK_REALTIME,&end);
     end.tv_sec+=ms/1000; end.tv_nsec+=(long)(ms%1000)*1000000;
     if (end.tv_nsec>=1000000000) { end.tv_sec++; end.tv_nsec-=1000000000; }
     uint32_t seq=__atomic_load_n(&ev->sequence,__ATOMIC_ACQUIRE);
+    if (writer && __atomic_load_n(&c->writer_requested,__ATOMIC_ACQUIRE)) return;
     fs_lock_drop(&c->lock); pthread_mutex_lock(&ev->mutex);
     while (seq==__atomic_load_n(&ev->sequence,__ATOMIC_ACQUIRE))
         if (pthread_cond_timedwait(&ev->changed,&ev->mutex,&end)) break;
     pthread_mutex_unlock(&ev->mutex); (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
 #else
-    struct fs_event_ticket t={ev,ev->sequence}; fs_lock_drop(&c->lock);
+    struct fs_event_ticket t={ev,__atomic_load_n(&ev->sequence,__ATOMIC_ACQUIRE)};
+    if (writer && __atomic_load_n(&c->writer_requested,__ATOMIC_ACQUIRE)) return;
+    fs_lock_drop(&c->lock);
     kwait_wait_until(&ev->wait,fs_event_changed,&t,deadline_after_ms(ms)); (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
 #endif
 }
@@ -1737,6 +1748,7 @@ bool cache_writeback_due(const struct block_cache *c, uint32_t now) {
         (int32_t)(now-__atomic_load_n(&c->next_writeback,__ATOMIC_ACQUIRE))>=0;
 }
 uint32_t cache_writer_wait_ms(const struct block_cache *c, uint32_t now, uint32_t max_ms) {
+    if (__atomic_load_n(&c->writer_requested,__ATOMIC_ACQUIRE)) return 0;
     if (__atomic_load_n(&c->writeback_pending,__ATOMIC_ACQUIRE)) {
         int32_t left=(int32_t)(__atomic_load_n(&c->next_writeback,__ATOMIC_ACQUIRE)-now);
         if (left<=0) return 0;
@@ -1746,12 +1758,16 @@ uint32_t cache_writer_wait_ms(const struct block_cache *c, uint32_t now, uint32_
 }
 void cache_writer_wait(struct block_cache *c, uint32_t ms) {
     (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
-    /* Kicks from here on (publishers hold the cache lock) wake this wait. */
+    /* Ordinary dirty-data publishers hold the cache lock. Explicit service
+     * requests also retain their condition across wait registration. */
     __atomic_store_n(&c->writer_kick_pending,false,__ATOMIC_RELEASE);
     /* fx-idle43: housekeeping can sleep longer than dirty-data writeback.
      * Recheck under the publisher's lock before registering the event wait. */
     ms=cache_writer_wait_ms(c,fs_now_ms(),ms);
+    /* wait_event checks an explicit request again after sampling its event
+     * ticket. Consume only on return: this turn will service the request. */
     if (ms) wait_event(c,&c->writer_kick,ms);
+    __atomic_store_n(&c->writer_requested,false,__ATOMIC_RELEASE);
     fs_lock_drop(&c->lock);
 }
 bool cache_writeback_report(struct block_cache *c, uint32_t now, struct cache_stats *out) {

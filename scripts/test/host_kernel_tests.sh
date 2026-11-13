@@ -16,6 +16,11 @@ dosvm_keyboard=0
 dosvm_adpcm=0
 dosvm_t26=0
 dosvm_war2lag=0
+dosvm_war2b=0
+if [[ ${1:-} == --dosvm-war2b ]]; then
+    dosvm_war2b=1
+    set -- --dosvm
+fi
 if [[ ${1:-} == --dosvm-war2lag ]]; then
     dosvm_war2lag=1
     set -- --dosvm
@@ -541,7 +546,9 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=
     "$root/src/kernel/vm/vga_x86.c" "$root/src/kernel/vm/vga_presenter.c" \
     "$out/dosvm_audio_vm_source.o" "$out/dosvm_audio_opl3.o" "$out/dosvm_audio_mixer.o" \
     "${guest_cpu[@]}" "$pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_test"
-if ((dosvm_war2lag)); then
+if ((dosvm_war2b)); then
+    CIUKI_VM_WAR2B=1 "$out/dosvm_test"
+elif ((dosvm_war2lag)); then
     CIUKI_VM_WAR2LAG=all "$out/dosvm_test"
 elif ((dosvm_t26)); then
     CIUKI_VM_T26=all "$out/dosvm_test"
@@ -558,6 +565,11 @@ else
 fi
 
 }
+if ((dosvm_war2b)); then
+    host_run_group dosvm-war2b group_dosvm_default
+    host_summary dosvm-war2b
+    exit
+fi
 if ((dosvm_war2lag)); then
     host_run_group dosvm-war2lag group_dosvm_default
     host_summary dosvm-war2lag
