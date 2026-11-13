@@ -1256,8 +1256,10 @@ static void info_rows(struct du_canvas *c, struct du_rect box, const char *const
     for (unsigned i = 0; i < n; i++) {
         if (!texts[i]) continue;
         text_at(c, F_BOLD, box.x + 8, y, 17, names[i], DU_INK);
-        y += wrap(c, F_UI, (struct du_rect){box.x + 8 + 100 + 6, y + 1, tw, 0x7fff}, LS, texts[i], DU_INK) + 2;
-        if (y < box.y + 6 + 17 * (int)(i + 1)) y = box.y + 6 + 17 * (int)(i + 1);
+        /* fx-l10nfit: a row is as tall as info_height() counted it; rows without a value take no
+         * room (the State row used to be drawn below the box, over the next paragraph). */
+        int used = wrap(c, F_UI, (struct du_rect){box.x + 8 + 100 + 6, y + 1, tw, 0x7fff}, LS, texts[i], DU_INK) + 2;
+        y += used < 17 ? 17 : used;
     }
 }
 
@@ -1438,6 +1440,7 @@ void st_render(struct st_app *a)
     struct du_ui *u = a->ui;
     struct du_canvas *c = &u->canvas;
     c->clip = (struct du_rect){0, 0, c->width, c->height};
+    du_fit_labels(u);       /* fx-l10nfit: Setup draws its controls itself; buttons still take the room of their labels */
     st_page_paint(a);
     for (unsigned i = 0; i < u->count; i++) {
         struct du_widget *w = &u->widgets[i];

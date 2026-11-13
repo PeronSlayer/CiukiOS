@@ -94,7 +94,7 @@ msgstr "%s non riuscito (errore %d): %s. Riprovare tra qualche istante."
 
 #: apps/setup/app.c apps/setup/pages.c
 msgid "Shut down"
-msgstr "Arresta il sistema"
+msgstr "Spegni"
 
 #: apps/setup/app.c apps/setup/pages.c
 msgid "Restart"
@@ -252,15 +252,15 @@ msgstr "Browser Web NetSurf con HTTPS"
 
 #: apps/setup/catalog.c
 msgid "Shareware games: DOOM, Quake, Wolfenstein 3D"
-msgstr "Giochi shareware: DOOM, Quake, Wolfenstein 3D"
+msgstr "Shareware: DOOM, Quake, Wolfenstein 3D"
 
 #: apps/setup/catalog.c
 msgid "Developer tools: CiukIDE, TCC, Lua, SDK samples"
-msgstr "Strumenti di sviluppo: CiukIDE, TCC, Lua, esempi dell'SDK"
+msgstr "Sviluppo: CiukIDE, TCC, Lua, esempi dell'SDK"
 
 #: apps/setup/catalog.c
 msgid "General MIDI soundfont for Windows game music"
-msgstr "Soundfont General MIDI per la musica dei giochi Windows"
+msgstr "Soundfont General MIDI per i giochi Windows"
 
 #: apps/setup/catalog.c
 msgid "Install the source archives"
@@ -1448,12 +1448,12 @@ msgstr "Tipo di installazione"
 #: apps/setup/pages.c
 #, c-format
 msgid "Space required: %s · available on disk 0: %s"
-msgstr "Spazio richiesto: %s · disponibile sul disco 0: %s"
+msgstr "Richiesti: %s · liberi sul disco 0: %s"
 
 #: apps/setup/pages.c
 #, c-format
 msgid "Space required: — · available on disk 0: %s"
-msgstr "Spazio richiesto: — · disponibile sul disco 0: %s"
+msgstr "Richiesti: — · liberi sul disco 0: %s"
 
 #: apps/setup/pages.c
 msgid "Your name"

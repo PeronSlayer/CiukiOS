@@ -438,7 +438,7 @@ msgstr "&Avanti >"
 
 #: apps/control/access.inc
 msgid "&Use shortcut (Press the Shift key five times to turn StickyKeys on or off)"
-msgstr "&Usa scelta rapida (premere MAIUSC cinque volte per attivare o disattivare Tasti permanenti)"
+msgstr "&Usa scelta rapida (premere MAIUSC cinque volte)"
 
 #: apps/control/access.inc
 msgid "Press modifier key t&wice to lock"
@@ -458,7 +458,7 @@ msgstr "Mostra lo stato di Tasti permanenti sullo sc&hermo"
 
 #: apps/control/access.inc
 msgid "&Use shortcut (Hold the right Shift key for eight seconds to turn FilterKeys on or off)"
-msgstr "&Usa scelta rapida (tenere premuto MAIUSC destro per otto secondi per attivare o disattivare Filtro tasti)"
+msgstr "&Usa scelta rapida (tenere premuto MAIUSC destro per otto secondi)"
 
 #: apps/control/access.inc
 msgid "Ignore quick keystrokes and slow down the repeat rate (SlowKeys and RepeatKeys)"
@@ -506,7 +506,7 @@ msgstr "&Emetti un suono"
 
 #: apps/control/access.inc
 msgid "&Use shortcut (Hold down Num Lock for five seconds to turn ToggleKeys on or off)"
-msgstr "&Usa scelta rapida (tenere premuto BLOC NUM per cinque secondi per attivare o disattivare Segnali acustici)"
+msgstr "&Usa scelta rapida (tenere premuto BLOC NUM per cinque secondi)"
 
 #: apps/control/access.inc
 msgid "Choose the warning for sounds from programs and windowed DOS programs:"
@@ -546,7 +546,7 @@ msgstr "Fai lampeggiare lo schermo"
 
 #: apps/control/access.inc
 msgid "&Use shortcut (Press left Alt+left Shift+Print Screen to turn High Contrast on or off)"
-msgstr "&Usa scelta rapida (premere ALT sinistro+MAIUSC sinistro+STAMP per attivare o disattivare Contrasto elevato)"
+msgstr "&Usa scelta rapida (ALT sinistro+MAIUSC sinistro+STAMP)"
 
 #: apps/control/access.inc
 msgid "Choose a high contrast scheme:"
@@ -566,7 +566,7 @@ msgstr "La combinazione si applica al desktop, al Pannello di controllo e a tutt
 
 #: apps/control/access.inc
 msgid "&Use shortcut (Press left Alt+left Shift+Num Lock to turn MouseKeys on or off)"
-msgstr "&Usa scelta rapida (premere ALT sinistro+MAIUSC sinistro+BLOC NUM per attivare o disattivare Controllo puntatore)"
+msgstr "&Usa scelta rapida (ALT sinistro+MAIUSC sinistro+BLOC NUM)"
 
 #: apps/control/access.inc
 msgid "Use MouseKeys when Num Lock is:"
@@ -3201,7 +3201,7 @@ msgstr "Dimensione su disco"
 
 #: apps/control/app.c
 msgid "Program inventory unavailable. Refresh to try again."
-msgstr "Inventario dei programmi non disponibile. Aggiornare per riprovare."
+msgstr "Inventario programmi non disponibile. Aggiornare per riprovare."
 
 #: apps/control/app.c
 msgid "No programs are registered."
@@ -3752,11 +3752,11 @@ msgstr "&Ora:"
 
 #: apps/control/datetime.inc
 msgid "The battery clock keeps local time."
-msgstr "L'orologio a batteria mantiene l'ora locale."
+msgstr "L'orologio a batteria usa l'ora locale."
 
 #: apps/control/datetime.inc
 msgid "The battery clock keeps UTC."
-msgstr "L'orologio a batteria mantiene l'ora UTC."
+msgstr "L'orologio a batteria usa l'ora UTC."
 
 #: apps/control/datetime.inc
 msgid "Choose the nearest representative location; use the list for exact zone selection."
@@ -4899,7 +4899,7 @@ msgstr "Proprietà del joystick non disponibili. Aggiornare per riprovare."
 
 #: apps/control/game_properties.inc
 msgid "Port settings could not be saved or read. Refresh or try Apply again."
-msgstr "Impossibile salvare o leggere le impostazioni delle porte. Aggiornare o scegliere di nuovo Applica."
+msgstr "Impostazioni delle porte non salvate o non lette. Aggiornare o riprovare con Applica."
 
 #: apps/control/game_properties.inc
 msgid "Corrupt port settings rejected. Using previous settings or defaults."
@@ -5786,7 +5786,7 @@ msgstr "Il percorso del foglio di stile è troppo lungo."
 
 #: apps/control/internet.inc
 msgid "Type the style sheet's full path, for example /Documents/my.css."
-msgstr "Digitare il percorso completo del foglio di stile, ad esempio /Documents/my.css."
+msgstr "Digitare il percorso completo del foglio di stile, ad es. /Documents/my.css."
 
 #: apps/control/internet.inc
 msgid "Accessibility"

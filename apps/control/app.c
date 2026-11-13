@@ -90,7 +90,7 @@ static struct du_widget *add(struct cp_app *a, enum du_kind k, int id, int x, in
 /* fx-l10n: widen a button to its translated label (layout_audit.h margin); an
  * English label that already fits keeps its box, so English frames do not move. */
 static struct du_widget *fit(struct du_widget *w)
-{ int need = du_label_width(w->text) + 8; if (w && w->box.w < need) w->box.w = need; return w; }
+{ int tw = du_label_width(w->text); if (w && w->box.w < tw + 8) w->box.w = tw + 16; return w; }   /* fx-l10nfit: a label that does not fit gets 8 px each side */
 /* Win98 trackbar for a value slider: 0..hi with a notched thumb; tick > 0 draws tick marks every tick units.
  * A scrollbar of total/page 1 covered 0..total-1, so callers pass hi = total - 1. PgUp/PgDn move big units. */
 static struct du_widget *slider(struct cp_app *a, int id, int x, int y, int w, int hi, int tick)
@@ -1012,6 +1012,8 @@ static void appearance_build(struct cp_app *a)
     }
     for(int i=0;i<AP_ITEMS;i++) a->appearance_items[i]=(struct du_item){.text={D_("desktop", ap_item_name(i))},.selected=i==a->appearance_item};
     w=add(a,DU_LISTVIEW,A_ITEMS,24,198,200,144,""); w->items=a->appearance_items; w->count=AP_ITEMS;
+    /* fx-l10nfit: the list takes the room its widest item needs, up to the column of controls at x=244. */
+    { int need=du_list_text_width(w,0)+48; if(need>w->box.w) w->box.w=need>219 ? 219 : need; }
     w->active=(unsigned)a->appearance_item; list_style(w,_("Item")); du_list_ensure(w,w->active);
     struct ap_item *v=&a->cfg.appearance.item[a->appearance_item];
     const char *const labels[]={_("Colour 1"),_("Colour 2"),_("Text colour")};
@@ -2294,6 +2296,11 @@ static void system_pages(struct cp_app *a)
             w->items=a->startup_items; w->count=a->startup_count>0 ? (unsigned)a->startup_count : 0;
             w->view=DU_DETAILS; w->inactive_selection=1; w->column_count=3;
             w->columns[0]=(struct du_column){_("Item"),210,0}; w->columns[1]=(struct du_column){_("Location"),180,0}; w->columns[2]=(struct du_column){_("State"),90,0};
+            {   /* fx-l10nfit: the Location column shows its longest source ("Cartella Esecuzione automatica"); Item gives the room. */
+                int need=du_list_text_width(w,1)+14;
+                if(need>230) need=230;
+                if(need>w->columns[1].width) { w->columns[0].width-=need-w->columns[1].width; w->columns[1].width=need; }
+            }
             w->anchors=DU_ANCHOR_GROW_X|DU_ANCHOR_GROW_Y;
             w=add(a,DU_CHECKBOX,CP_STARTUP_ENABLED,24,306,300,24,_("Enable selected startup item"));
             w->value=a->startup_count>0 ? a->startup[0].enabled : 0;
@@ -2505,6 +2512,10 @@ static void build(struct cp_app *a)
         }
         w=add(a,DU_TREE,CP_CATEGORY,8,8,182,CP_HEIGHT-36,"");
         w->items=a->category_items; w->count=CP_CATEGORIES; w->active=(unsigned)a->category;
+        /* fx-l10nfit: the category pane is as wide as its longest name (42 px of icon and margins). */
+        int pane=du_list_text_width(w,0)+42;
+        pane=pane<182 ? 182 : pane>240 ? 240 : pane;
+        w->box.w=pane;
         w->inactive_selection=1; w->anchors=DU_ANCHOR_GROW_Y;
         unsigned count=0;
         for (unsigned k=0;k<CP_APPLETS;k++) if (cp_applets[k].category==a->category) {
@@ -2514,7 +2525,7 @@ static void build(struct cp_app *a)
                 .icon32=du_icon_argb(du_icon_name(cp_applets[k].icon),32)};
         }
         /* A Win98 Control Panel is a folder window: the applets are large icons, the status bar counts them. */
-        w=add(a,DU_LISTVIEW,C_APPLETS,198,8,CP_WIDTH-206,CP_HEIGHT-36,"");
+        w=add(a,DU_LISTVIEW,C_APPLETS,pane+16,8,CP_WIDTH-pane-24,CP_HEIGHT-36,"");
         w->items=a->applet_items; w->count=count; w->view=DU_ICONS;
         w->anchors=DU_ANCHOR_GROW_X|DU_ANCHOR_GROW_Y;
         snprintf(a->status,sizeof(a->status),P_("%u object(s)","%u object(s)",count),count);
@@ -2820,6 +2831,11 @@ static void build(struct cp_app *a)
     w = add(a,DU_LISTVIEW,C_SOUND_LIST,24,180,452,94,""); w->items = a->sound_items; w->count = SOUND_EVENTS;
     list_style(w,_("Event")); w->column_count = 2;
     w->columns[0] = (struct du_column){_("Event"),170,0}; w->columns[1] = (struct du_column){_("Assigned sound"),258,0};
+    {   /* fx-l10nfit: the event names decide the first column (16 px icon, 30 px of chrome). */
+        int need=du_list_text_width(w,0)+30;
+        if(need>240) need=240;
+        if(need>w->columns[0].width) { w->columns[1].width-=need-w->columns[0].width; w->columns[0].width=need; }
+    }
     add(a,DU_BUTTON,C_SOUND_TEST,24,280,90,24,_("Preview"));
     add(a,DU_BUTTON,C_SOUND_BROWSE,124,280,90,24,_("Browse..."));
     add(a,DU_BUTTON,C_SOUND_NONE,224,280,90,24,_("None"));

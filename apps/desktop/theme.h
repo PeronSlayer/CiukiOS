@@ -25,6 +25,24 @@ enum { DESK_FONT_UI, DESK_FONT_BOLD, DESK_FONT_TITLE, DESK_FONT_MONO, DESK_FONT_
 const struct desk_font *desk_font(int id);
 int desk_font_cap(int id);                                   /* capital height in pixels */
 int desk_font_line(int id);                                  /* ascent + descent */
+/* fx-l10nfit: host review harnesses compile with -DCIUKI_TEXT_AUDIT and link
+ * tests/host/l10n/fit/text_audit.c, which records every text run, ellipsis
+ * truncation and label wider than its control. The guest has no hook. */
+#ifdef CIUKI_TEXT_AUDIT
+void ciuki_text_audit(const char *kind, const char *text, size_t chars, int x, int y, int width, int height,
+                      int cx, int cy, int cw, int ch);
+#define DESK_TEXT_AUDIT(...) ciuki_text_audit(__VA_ARGS__)
+/* Text that is shortened by design (a taskbar button shows as much of the window title as fits). */
+extern const char *ciuki_text_audit_scope;
+#define DESK_TEXT_AUDIT_SCOPE(name) (ciuki_text_audit_scope = (name))
+/* A rendered window or screen, kept as a review snapshot when the harness asks for them. */
+void ciuki_text_audit_canvas(const uint32_t *pixels, int width, int height);
+#define DESK_TEXT_AUDIT_CANVAS(pixels, width, height) ciuki_text_audit_canvas(pixels, width, height)
+#else
+#define DESK_TEXT_AUDIT(...) ((void)0)
+#define DESK_TEXT_AUDIT_SCOPE(name) ((void)0)
+#define DESK_TEXT_AUDIT_CANVAS(pixels, width, height) ((void)0)
+#endif
 int desk_text_advance(int font, unsigned codepoint);
 int desk_text_measure(int font, const char *utf8);           /* pixels; '&' is literal */
 int desk_text_measure_n(int font, const char *utf8, size_t chars);

@@ -3361,7 +3361,7 @@ msgstr "Fare clic su Avvia per controllare le firme."
 
 #: apps/accessories/msconfig_view.c
 msgid "When a program installs an older version of a file over a newer one, the newer file is kept"
-msgstr "Quando un programma installa una versione precedente di un file sopra una più recente, quella recente"
+msgstr "Se un programma installa una versione precedente di un file sopra una più recente, quella recente"
 
 #: apps/accessories/msconfig_view.c
 msgid "in C:\\WINDOWS\\VCM. Select it and click Restore Selected File to use it again."
@@ -3386,7 +3386,7 @@ msgstr "Le modifiche in Generale e Avanzate vengono applicate al prossimo avvio.
 
 #: apps/accessories/msconfig_view.c
 msgid "Selective and Diagnostic startup need the boot status record (reinstall from the Setup CD)."
-msgstr "L'avvio selettivo e diagnostico richiedono il record dello stato di avvio (reinstallare dal CD di installazione)."
+msgstr "L'avvio selettivo e diagnostico richiedono il record dello stato di avvio (reinstallare dal CD)."
 
 #: apps/accessories/msconfig_view.c
 #, c-format
@@ -4158,12 +4158,12 @@ msgstr "Correggi &automaticamente gli errori"
 #: apps/accessories/scandisk_view.c
 msgctxt "dialog:scandisk"
 msgid "Save &lost fragments as files"
-msgstr "Salva i frammenti &persi come file"
+msgstr "Salva i frammenti &persi"
 
 #: apps/accessories/scandisk_view.c
 msgctxt "dialog:scandisk"
 msgid "&Copy cross-linked files"
-msgstr "Copia i file con collegamenti &incrociati"
+msgstr "Copia i file &incrociati"
 
 #: apps/accessories/scandisk_view.c
 msgctxt "scandisk start"

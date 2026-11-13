@@ -328,6 +328,7 @@ static void text_font_rows(struct du_canvas *c, int font, int x, int y, const ch
     }
     const struct desk_font *f=desk_font(font);
     int baseline=y+desk_font_cap(font), aa=desk_theme->text_aa;
+    DESK_TEXT_AUDIT("draw", s, chars, x, baseline, desk_text_measure_n(font, s, chars), desk_font_line(font), c->clip.x, c->clip.y, c->clip.w, c->clip.h);
     /* fx-15: cull by the glyph boxes, not by the pen or the capital line.
      * Ascenders reach the font's ascent above the baseline and a negative
      * left bearing (at most 2 px in every built-in face) reaches left of
@@ -388,6 +389,7 @@ void du_text_fit(struct du_canvas *c, int x, int y, int width, const char *s, ui
 {
     int font = desk_theme->font_ui;
     if (desk_text_measure(font, s) <= width) { du_text(c, x, y, s, colour); return; }
+    DESK_TEXT_AUDIT("ellipsis", s, (size_t)-1, x, y + desk_font_cap(font), desk_text_measure(font, s), desk_font_line(font), x, c->clip.y, width, c->clip.h);
     static const char ellipsis[] = "\xe2\x80\xa6";
     int dots = desk_text_measure(font, ellipsis);
     size_t room = width > dots ? desk_text_fit_chars(font, s, width - dots) : 0;

@@ -886,7 +886,7 @@ msgstr "Opzioni per CONFIG.SYS e AUTOEXEC.BAT di questo programma:"
 #: apps/dosbox/window.h
 #, c-format
 msgid "%s (not installed on this computer)"
-msgstr "%s (non installato in questo computer)"
+msgstr "%s (non installato)"
 
 #: apps/dosbox/window.h
 msgid "The selected options add this computer's own driver lines; the program runs after them."

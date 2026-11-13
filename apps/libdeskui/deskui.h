@@ -142,6 +142,9 @@ int du_text_face(struct du_canvas *, struct ciuki_font_face *, unsigned em_size,
 int du_text_ttf(struct du_canvas *, const char *font_path, unsigned em_size,
                 int x, int y, const char *, uint32_t);
 int du_label_width(const char *mnemonic);                                               /* '&' not counted */
+/* fx-l10nfit: grows push buttons, check boxes and radio buttons whose label is wider than
+ * their box into the free room beside them (du_render calls it); returns 1 when a box changed. */
+int du_fit_labels(struct du_ui *u);
 void du_raised(struct du_canvas *, struct du_rect, int pressed, int hot);                /* theme button face */
 void du_focus_ring(struct du_canvas *, struct du_rect);                                  /* theme focus cue */
 void du_well(struct du_canvas *, struct du_rect, uint32_t fill);                         /* sunken field */
@@ -672,6 +675,7 @@ struct du_rect du_list_body(const struct du_widget *);
 struct du_rect du_list_row(const struct du_widget *, unsigned index);
 void du_list_ensure(struct du_widget *, unsigned index);
 int du_list_page(const struct du_widget *);
+int du_list_text_width(const struct du_widget *, unsigned column);   /* fx-l10nfit: widest item text of a column */
 int du_list_target(const struct du_widget *, unsigned code);
 /* fx-19: item i intersects the rubber band (icon and label bounds), and the
  * band itself in client coordinates (zero size when none). */

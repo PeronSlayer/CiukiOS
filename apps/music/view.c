@@ -84,6 +84,13 @@ void music_update(struct music_app *a, const struct music_snapshot *s)
                                        "%s   %u tracks   Space: play/pause, S: stop, PgUp/PgDn: previous/next",s->playlist.count),
                   s->buffering ? _("Buffering...") : s->state==MUSIC_PLAYING ? _("Playing") : s->state==MUSIC_PAUSED ? _("Paused") : s->state==MUSIC_LOADING ? _("Loading...") :
                   s->state==MUSIC_CLOSING ? _("Closing") : _("Stopped"),s->playlist.count);
+    if (!error && du_text_width(text)>u->canvas.width-14) {
+        /* fx-l10nfit: state and track count always show whole; the key hint (after the last
+         * three-space separator) is dropped when the window is too narrow for it. */
+        char *hint=NULL;
+        for (char *s=text;(s=strstr(s,"   "));s+=3) hint=s;
+        if (hint) *hint=0;
+    }
     text_changed(u,M_STATUS,text);
     snprintf(text,sizeof(text),a->volume_error ? _("No mixer") : _("Master: %d%%"),a->volume);
     text_changed(u,M_LEVEL,text);
