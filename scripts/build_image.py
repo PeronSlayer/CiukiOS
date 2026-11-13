@@ -891,13 +891,15 @@ def initialize_bootstat(volume):
         stream.write(bootstat_record())
 
 
-def stage_sfc(directory, sources):
+def stage_sfc(directory, sources, exclude=frozenset()):
     """/System/SFC.LST: 'sha256 size path' per system payload, the same
-    records as build-manifest.json. Before BUILD.TXT, never itself."""
+    records as build-manifest.json. Before BUILD.TXT, never itself.
+    `exclude`: case-folded paths outside the baseline (fx-privpayload: private
+    payloads are not system files; the installed identity does not depend on them)."""
     lines = []
     for name, source in sorted(sources.items(), key=lambda item: item[0].casefold()):
         folded = name.casefold()
-        if folded.startswith(SFC_INCLUDE):
+        if folded.startswith(SFC_INCLUDE) and folded not in exclude:
             lines.append(f"{sha256(source)} {source.stat().st_size} {name}\n")
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / "SFC.LST"
@@ -1249,6 +1251,23 @@ def l10n_payloads(out):
     return sources, directories, record
 
 
+def private_module():
+    spec = importlib.util.spec_from_file_location("image_private_payloads", ROOT / "scripts/private_payloads.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def add_private_payloads(sources, directories, metadata, stage):
+    """fx-privpayload: the owner-local payloads of legacy/local/payloads (or
+    $CIUKI_PRIVATE_PAYLOADS; 'none' disables), validated against this build's
+    payload map. Shortcuts are generated under the stage. Returns the
+    case-folded private image paths; empty (and nothing changed) without a
+    manifest."""
+    config = json.loads((ROOT / "config/cd-components.json").read_text())
+    return private_module().install(sources, directories, metadata, Path(stage) / "private-payloads", config=config)
+
+
 def build(kernel, out, boot_cfg):
     out.parent.mkdir(parents=True, exist_ok=True)
     # fx-12: debug-stripped copies of the native ELF payloads live here, beside
@@ -1295,9 +1314,14 @@ def build_with_stage(kernel, out, boot_cfg, stage):
     q3a_sources, q3a_directories, q3a_metadata, q3a_free = q3a.payloads(out.parent / "q3a-demo")
     sources.update(q3a_sources); directories.update(q3a_directories); metadata.update(q3a_metadata)
     free = set(free) | q3a_free
+    # fx-privpayload: owner-local private payloads (docs/design/private-payloads.md).
+    # Without a manifest nothing changes; with one, every record is marked private.
+    private_paths = add_private_payloads(sources, directories, metadata, stage)
     # Any other native ELF the builder staged (the Win32 and DOS stores hold PE
     # files and data, which stay untouched); application_payloads did its own.
     metadata["native_elf"] += strip_payloads(sources, stage)
+    if private_paths:
+        private_module().mark(metadata["native_elf"], private_paths)
     out.parent.mkdir(parents=True, exist_ok=True)
     # Large scratch files stay on disk beside the output, never in /tmp.
     with tempfile.TemporaryDirectory(prefix=".image-", dir=out.parent) as directory:
@@ -1345,7 +1369,7 @@ def build_with_stage(kernel, out, boot_cfg, stage):
         directories.update(provision_directories)
         refuse_shared_executables(sources)
         sources.update({"/system/VMM.ELF": installed_kernel, "/system/BOOT.CFG": cfg})
-        stage_sfc(scratch / "sfc", sources)
+        stage_sfc(scratch / "sfc", sources, exclude=private_paths)
         # /System/BUILD.TXT: provenance quoted by the Hardware Report. It
         # carries no image hash (an image cannot contain its own SHA-256).
         revision, source_dirty = git_identity()
@@ -1353,12 +1377,14 @@ def build_with_stage(kernel, out, boot_cfg, stage):
         identity_module = importlib.util.module_from_spec(identity_spec)
         identity_spec.loader.exec_module(identity_module)
         identity_module.stage_identity(kernel, scratch / "identity", sources, metadata,
-                       revision, source_dirty, wanted, installed_kernel=installed_kernel)
+                       revision, source_dirty, wanted, installed_kernel=installed_kernel, exclude=private_paths)
         component_spec = importlib.util.spec_from_file_location("image_setup_components", ROOT / "scripts/setup_components.py")
         optional_components = importlib.util.module_from_spec(component_spec)
         component_spec.loader.exec_module(optional_components)
         optional_components.stage(json.loads((ROOT / "config/cd-components.json").read_text()), sources, scratch / "components")
         payloads = payload_records(sources)
+        if private_paths:
+            private_module().mark(payloads, private_paths)
         # f3-06: owner-local game files never enter the canonical image; only
         # files pinned in the vendored shareware packages may equal one.
         dos_spec = importlib.util.spec_from_file_location("build_dos_image", ROOT / "scripts/build_dos_image.py")

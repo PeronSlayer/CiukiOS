@@ -33,6 +33,7 @@ import build_cd
 import build_dos_image
 import build_games_disk
 import build_games_edition
+import private_payloads
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -305,6 +306,9 @@ def inputs(root: Path, version: str, approved_sha: str, approved_games_sha: str 
     image, iso = directory / "ciukios.img", directory / "ciukios-setup.iso"
     disk_path, cd_path = directory / "build-manifest.json", directory / "cd-manifest.json"
     disk, cd = json.loads(disk_path.read_text()), json.loads(cd_path.read_text())
+    # fx-privpayload: private payloads never leave this workstation; no opt-in here.
+    require(not private_payloads.found(disk), "disk image manifest contains private payloads; a release never carries them")
+    require(not private_payloads.found(cd), "Setup CD manifest contains private payloads; a release never carries them")
     commit = disk.get("git_revision", "")
     require(isinstance(commit, str) and COMMIT.fullmatch(commit), "invalid source commit")
     require(policy.get("source_commit") == commit, "policy source commit mismatch")
@@ -328,6 +332,7 @@ def inputs(root: Path, version: str, approved_sha: str, approved_games_sha: str 
     games_image = root / "build/games-edition/ciukios.img"
     games_manifest = games_image.parent / "build-manifest.json"
     games_disk = json.loads(games_manifest.read_text())
+    require(not private_payloads.found(games_disk), "games image manifest contains private payloads; a release never carries them")
     require(games_disk.get("schema_version") == 1, "unsupported games manifest schema")
     require(games_disk.get("git_revision") == commit, "games/base source commit mismatch")
     require(clean(games_disk.get("git_dirty")), "dirty or unknown games build source")

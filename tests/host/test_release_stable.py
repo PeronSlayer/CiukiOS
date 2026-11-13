@@ -319,7 +319,11 @@ class StableReleaseTests(unittest.TestCase):
                  ("cd", ("build", "source_matches_build"), False, "source commit"),
                  ("cd", ("build", "disk_image_sha256"), "f" * 64, "approval"),
                  ("cd", ("iso", "sha256"), "f" * 64, "hash/size"),
-                 ("cd", ("iso", "bytes"), 0, "hash/size")]
+                 ("cd", ("iso", "bytes"), 0, "hash/size"),
+                 # fx-privpayload: private payloads never reach a release; no opt-in.
+                 ("disk", ("private_payloads",), [{"name": "example-app", "files": ["/Programs/example-app"]}], "private payloads"),
+                 ("cd", ("private_payloads",), [{"name": "example-app", "files": ["/Programs/example-app"]}], "private payloads"),
+                 ("games", ("private_payloads",), [{"name": "example-app", "files": ["/Programs/example-app"]}], "private payloads")]
         for which, keys, value, message in cases:
             with self.subTest(which=which, keys=keys):
                 data = deepcopy(getattr(self, which))
@@ -328,7 +332,7 @@ class StableReleaseTests(unittest.TestCase):
                     target = target[key]
                 target[keys[-1]] = value
                 path = {"policy": "config/release-policy.json", "disk": "build/f0/build-manifest.json",
-                        "cd": "build/f0/cd-manifest.json"}[which]
+                        "cd": "build/f0/cd-manifest.json", "games": "build/games-edition/build-manifest.json"}[which]
                 write_json(self.root / path, data)
                 with self.assertRaisesRegex(release.Refusal, message):
                     self.info()

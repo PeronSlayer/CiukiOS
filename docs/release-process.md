@@ -121,7 +121,9 @@ use GitHub's prerelease flag; the suspended push hook remains unchanged.
 Install Python 3, mtools, xorriso, qemu-img, Git and authenticated GitHub CLI.
 Keep the configured private roots available for the existing content audit.
 Packaging refuses absent approval, mismatched hashes/commits or dirty source,
-unlisted FAT/ISO files, private roots or bytes, commercial data, missing component
+unlisted FAT/ISO files, private roots or bytes, private payloads
+([private-payloads.md](design/private-payloads.md); build the image with
+`CIUKI_PRIVATE_PAYLOADS=none`), commercial data, missing component
 notices, missing pinned game terms, and incomplete Wine corresponding source.
 It audits both disks, nested images, the CD and source archives. It does not
 modify or scrub the approved inputs. Converted disks must compare sector-for-sector
