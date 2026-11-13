@@ -176,6 +176,7 @@ static void full_frame(struct runtime *r,uint64_t now)
     unsigned w=s->width,h=s->height;
     s->target=r->full_pixels; s->lease=&r->lease; s->width=r->lease.width; s->height=r->lease.height;
     uint64_t begin=du_now();
+    gfx_apply_backend(a);
     if (a->page==2) gfx_sprites(s,a->elapsed_ns,a->portrait);
     else gfx_cube(s,a->elapsed_ns,a->portrait,a->gouraud);
     a->render_ns=du_now()-begin;

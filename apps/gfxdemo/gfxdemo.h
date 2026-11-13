@@ -52,10 +52,12 @@ struct gfx_app {
      * engine's completion accounting after the latest frame, and the
      * full-screen state (GFX_WINDOWED...). */
     unsigned backend, full_width, full_height;
+    unsigned backend_applied; /* effective GL policy + 1; zero before selection */
     int backend_error, full_state, full_error;
     struct ciuki_gl_status gl;
 };
 void gfx_set_backend(struct gfx_app *,unsigned policy);
+void gfx_apply_backend(struct gfx_app *);
 void gfx_invalidate_status(struct gfx_app *);
 void gfx_gl_status(struct gfx_app *);
 const char *gfx_backend_name(unsigned policy);
