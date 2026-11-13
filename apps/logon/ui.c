@@ -129,6 +129,7 @@ static int query(struct lui *u, uint32_t command)
         command==LGN_CMD_OVERRIDE) {   /* sec-user-04 */
         c.session=u->state.session; c.console=u->state.console;
     }
+    if (command==LGN_CMD_POWER_PRESENTED) c.console=u->state.console;
     uint8_t body[LGN_UI_COMMAND_BYTES], reply[LGN_UI_STATE_BYTES]; size_t used=0;
     if (lgn_ui_command_encode(&c,body,sizeof(body))) return -EINVAL;
     int e=logon_call(u,LGN_OP_UI_STATE,body,sizeof(body),reply,sizeof(reply),&used);
@@ -682,6 +683,10 @@ void lui_presented(struct lui *u, int error)
     if (!u->input_ready) return;
     u->ready_mode=u->state.mode; u->ready_console=u->state.console; u->ready_view=u->view;
     view_record(u);
+    if (u->state.mode==LGN_MODE_POWER && !(u->state.flags&(LGN_STATE_POWER_STOPPED|LGN_STATE_POWER_UNCERTAIN)) &&
+        u->power_presented_generation!=u->state.generation) {
+        if (!query(u,LGN_CMD_POWER_PRESENTED)) u->power_presented_generation=u->state.generation;
+    }
 }
 /* Items whose look follows the pointer (lui_paint's "hot"): tiles, G32
  * rows and the underlined links. Buttons and fields do not change. */

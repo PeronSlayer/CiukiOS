@@ -50,6 +50,8 @@
  * weak for the harnesses without them. */
 #pragma weak power_watchdog_arm
 #pragma weak power_previous_shutdown_report
+#pragma weak reboot_discover
+#pragma weak reboot_plan_report
 extern void display_attempt_shutdown(bool) __attribute__((weak));
 extern unsigned display_attempts_open(void) __attribute__((weak));
 extern void fbdev_attempts_shutdown(bool) __attribute__((weak));
@@ -308,6 +310,38 @@ static const uint8_t *fadt_locate(acpi_map_fn map, void *ctx, uint32_t rsdp_phys
     *root = (struct acpi_root){table_root, len, width};
     return fadt;
 }
+int acpi_reset_parse(acpi_map_fn map, void *ctx, uint32_t rsdp_phys,
+                     struct acpi_reset_register *out, const char **why)
+{
+    struct acpi_root root;
+    uint32_t len = 0;
+    *out = (struct acpi_reset_register){0};
+    const uint8_t *fadt = fadt_locate(map, ctx, rsdp_phys, &root, &len, why);
+    if (!fadt) return -ENOTSUP;
+    *why = "reset-absent";
+    if (fadt[8] < 2 || len < 129 || !(rd32(fadt + 112) & (1u << 10))) return -ENOTSUP;
+    *why = "reset-gas";
+    if (fadt[117] != 8 || fadt[118] || fadt[119] > 1) return -ENOTSUP;
+    struct acpi_reset_register r = {
+        .address = rd32(fadt + 120) | (uint64_t)rd32(fadt + 124) << 32,
+        .space = fadt[116], .value = fadt[128]
+    };
+    *why = "reset-address";
+    if (r.space == 0) {
+        /* This kernel maps physical device addresses below 4 GiB. */
+        if (!r.address || r.address > UINT32_MAX) return -ENOTSUP;
+    } else if (r.space == 1) {
+        if (!r.address || r.address > 0xffffu) return -ENOTSUP;
+    } else if (r.space == 2) {
+        /* GAS PCI address: segment=0, device@32, function@16, byte@0.
+         * Only conventional bus-0 configuration is reachable via CF8/CFC. */
+        if ((r.address >> 32) > 31 || ((r.address >> 16) & 0xffffu) > 7 ||
+            (r.address & 0xffffu) > 255) return -ENOTSUP;
+    } else return -ENOTSUP;
+    *out = r;
+    *why = "ok";
+    return 0;
+}
 int acpi_soft_off_parse(acpi_map_fn map, void *ctx, uint32_t rsdp_phys,
                         struct acpi_soft_off *out, const char **why)
 {
@@ -471,6 +505,7 @@ void power_discover(void)
     klog("[power] ACPI/APM ownership and soft-off qualification belong to the power_source provider");
     /* fx-t34-reboot: where the previous boot's shutdown stopped. */
     if (power_previous_shutdown_report) power_previous_shutdown_report();
+    if (reboot_discover) reboot_discover();
 }
 /* fx-t34-reboot: past the storage stop every stage first leaves a durable
  * black-box record (the raw sectors stay writable until the ATA fence, the
@@ -479,6 +514,10 @@ void power_discover(void)
 static const char *power_stage_kind = "reboot";
 void power_shutdown_stage(const char *name)
 {
+    /* Last opportunity for a durable method plan. It is deliberately not
+     * described as an attempt: the disk fence and the reset are later. */
+    if (power_stage_kind[0] == 'r' && name[0] == 'd' && name[1] == 'i' && name[2] == 's' && name[3] == 'k' &&
+        !name[4] && reboot_plan_report) reboot_plan_report();
     klog("[power] shutdown stage=%s kind=%s", name, power_stage_kind);
     power_checkpoint();
 }
@@ -683,7 +722,7 @@ static int power_sequence(bool off, struct process *caller)
         power_source_mark_stopped();
     }
     /* The record text is anchored by the acceptance suites; kernel_reboot
-     * writes the qualified hard reset before the 8042 pulse (fx-t34-reboot). */
+     * uses the bounded ACPI/8042/CF9/triple fallback (fx-reboot43). */
     if (!off) { klog("[power] stage=reset fallback=8042-triple-fault"); power_checkpoint(); kernel_reboot(); }
     struct power_source_snapshot provider; power_source_snapshot(&provider);
     const char *name = provider.provider == POWER_SOURCE_ACPI ? "acpi" : provider.provider == POWER_SOURCE_APM ? "apm" : "none";

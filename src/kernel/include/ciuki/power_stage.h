@@ -22,7 +22,8 @@ struct power_previous {
     char kind[8];        /* reboot, off or "" */
     unsigned stages;     /* stage records of the previous boot */
     bool found;          /* the previous boot's replay holds a shutdown record */
-    bool final;          /* the last record is POWER_STAGE_FINAL: every device stop ran */
+    bool final;          /* POWER_STAGE_FINAL entered; fence/reset completion is unknown */
+    char reset_plan[128]; /* selected order before the fence; never actual attempts */
 };
 /* Pure: reads the black-box replay (the previous boot follows its last boot
  * banner; without a banner the whole replay is that boot). */
@@ -32,7 +33,7 @@ void power_previous_shutdown_report(void);
 
 /* The restart watchdog: armed by a REBOOT once storage is durable and
  * stopped (the point of no return); the timer interrupt resets the machine
- * (kernel_reboot: hard reset first) when the remaining stages have not
+ * (kernel_reboot: bounded reset fallback) when the remaining stages have not
  * reset it within the bound. Never armed for a power off. */
 #define POWER_RESTART_WATCHDOG_MS 20000u
 void power_watchdog_arm(uint32_t ms);

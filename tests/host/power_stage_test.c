@@ -66,6 +66,15 @@ static void test_previous(void)
     assert(!p.found);
     power_previous_shutdown(NULL, 10, &p);
     assert(!p.found);
+    p = parse("[power] reset plan=old\nCiuki VMM F0 build new\n"
+              "[power] reset plan=acpi,8042,acpi,8042,cf9,triple repeat=1 acpi=0 cf9=1 attempts=serial-only\n"
+              "[power] shutdown stage=disk kind=reboot\n");
+    assert(p.found && p.final && !strcmp(p.reset_plan,
+           "acpi,8042,acpi,8042,cf9,triple repeat=1 acpi=0 cf9=1 attempts=serial-only"));
+    p = parse("[power] reset plan=old\nCiuki VMM F0 build new\n");
+    assert(!p.found && !p.reset_plan[0]);
+    p = parse("[power] reset plan=first\n[power] reset plan=last");
+    assert(!strcmp(p.reset_plan,"last"));
     puts("PASS power stage: previous boot bounded by its banner, last stage and kind, final disk record, img34 storage-stopped fallback, wrapped ring, bounded tokens");
 }
 static void test_watchdog(void)

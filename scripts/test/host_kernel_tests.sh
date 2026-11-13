@@ -153,6 +153,10 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthrea
     -I "$root/src/kernel/include" "$root/tests/host/reboot_serial_test.c" \
     "$root/src/kernel/lib/fmt.c" -o "$out/reboot_serial_test"
 "$out/reboot_serial_test"
+# fx-reboot43: production reset port writes and the bounded fallback chain.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/reboot43_test.c" -o "$out/reboot43_test"
+"$out/reboot43_test"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -I "$root/src/kernel/include" "$root/tests/host/serial_record_test.c" "$root/src/kernel/lib/fmt.c" -o "$out/serial_record_test"

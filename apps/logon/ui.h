@@ -98,6 +98,7 @@ struct lui {
      * hover set of the last painted frame (a motion that keeps it repaints
      * nothing) and the measured costs. */
     uint64_t settle_until;
+    uint64_t power_presented_generation;
     uint32_t hot;
     struct lui_cost cost;
 };

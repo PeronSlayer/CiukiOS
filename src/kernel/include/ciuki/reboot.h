@@ -14,22 +14,27 @@ struct reboot_ops {
     /* Optional (T23 c42f556e, review 3 finding 3): a qualified hard PCI
      * reset (ICH/PIIX reset control register 0CF9h, SYS_RST=1 with RST_CPU
      * rising in one write, reboot_cf9_writes; PCIRST# asserted for 1 ms; not
-     * FULL_RST), on Intel ISA/LPC bridges only. fx-t34-reboot: tried FIRST,
-     * before the 8042 pulse, whose RCIN# is only an INIT# (ICH3-M 290716-001
-     * Table 2-11 RCIN#, 5.11.1.2) that leaves every PCI bus master and the display
-     * engine running into the firmware's POST. Returns whether it was written
-     * (unqualified: false, nothing written). */
+     * FULL_RST), on Intel ISA/LPC bridges only. The ordinary path tries it
+     * after the keyboard controller (fx-t34-reboot round 2). Returns whether
+     * it was written (unqualified: false, nothing written). */
     bool (*hard)(void *);
     /* Optional (fx-t34-reboot): the firmware handoff before any reset: the
      * CMOS shutdown status byte (0Fh) set to 0, "normal POST", as Linux's
      * machine_real_restart does, so the POST never resumes through a stale
      * 40:67h vector a firmware call (APM BIOS in the BIOS VM) left armed. */
     void (*firmware)(void *);
+    /* Optional: pre-discovered FADT reset byte, true when written. */
+    bool (*acpi)(void *);
+    /* Optional: lock-free attempt records; never disk I/O after the fence. */
+    void (*record)(void *, const char *method, const char *result);
 };
-/* Bounded even when the controller is missing or its input buffer is stuck:
- * disable, firmware handoff, the qualified hard reset and its settle time,
- * the 8042 pulse and its settle time, then the triple fault. */
+/* One bounded pass: firmware preparation, ACPI, keyboard, ACPI, keyboard,
+ * qualified CF9, triple fault. A returned pass must be retried by the caller.
+ * delay() stalls about one microsecond without relying on IRQs. */
 void reboot_sequence(const struct reboot_ops *, void *);
+#define REBOOT_KBD_POLLS 65536u
+#define REBOOT_KBD_PULSES 10u
+#define REBOOT_ACPI_SETTLE 15000u
 /* fx-t34-reboot: the RST_CNT (0CF9h) writes of a hard reset without power
  * cycling from the register's current value: reserved bits kept, FULL_RST
  * clear. An ICH (two_step false) gets one write of SYS_RST|RST_CPU, the
@@ -41,13 +46,15 @@ void reboot_sequence(const struct reboot_ops *, void *);
  * BOOT_CF9 order, SYS_RST then SYS_RST|RST_CPU, which PIIX requires.
  * Returns the number of writes (1 to 3) stored in out. */
 unsigned reboot_cf9_writes(uint8_t current, bool two_step, uint8_t out[3]);
-#define REBOOT_HARD_SETTLE 1000u   /* port 80h delays (about 1 us each) after 0CF9h: PCIRST# lasts 1 ms */
+#define REBOOT_HARD_SETTLE 1000u   /* 1 us stalls after 0CF9h: PCIRST# lasts 1 ms */
 /* The qualified hard PCI reset alone (review 5, finding 1): for a forced
  * restart whose device fence left DMA unresolved, PCIRST# is the only safe
  * reset; the CPU-only steps are never taken. Returns false when unqualified
  * (nothing written) and true when written but the machine is still running. */
 bool reboot_pci_reset(const struct reboot_ops *, void *);
 __attribute__((noreturn)) void kernel_reboot(void);
+void reboot_discover(void);       /* read-only boot discovery, before devices stop */
+void reboot_plan_report(void);    /* selected order, checkpointed before ATA fence */
 /* -ENOTSUP without a qualified bridge, -EIO when the written reset did not
  * take; both leave every resource as it is (the user resets the machine). */
 int kernel_reboot_pci_only(void);

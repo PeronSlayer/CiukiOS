@@ -112,20 +112,16 @@ static void order_tests(void)
     probes_dispatch(&selected,&t,&h);
     assert(calls==16 && begins==3 && ends==3); /* F4 has no F2 app framing */
 }
-static unsigned stage, delays, polls, firmwares; static bool stuck;
+static unsigned stage, delays, polls, firmwares, pulses; static bool stuck;
 static void disable(void *c) { (void)c; assert(stage==0); stage=1; }
-static uint8_t status(void *c) { (void)c; assert(stage==1); polls++; return stuck ? 2 : 0; }
-static void pulse(void *c) { (void)c; assert(stage==1); stage=2; }
+static uint8_t status(void *c) { (void)c; assert(stage==1 || stage==2); polls++; return stuck ? 2 : 0; }
+static void pulse(void *c) { (void)c; assert(stage==1 || stage==2); stage=2; pulses++; }
 static void delay(void *c) { (void)c; assert(stage==1 || stage==2); delays++; }
-static void triple(void *c) { (void)c; assert(stage==(stuck ? 1u : 2u)); assert(delays>=100); stage=3; }
-/* fx-t34-reboot round 2 (T23 80747ffe: with the hard reset first the
- * apply restart stayed on the splash): the 8042 pulse comes first, then the
- * qualified hard reset (0CF9h), then the triple fault; no CMOS handoff on a
- * restart (only the PCI-only path keeps it). */
+static void triple(void *c) { (void)c; assert(stage==(stuck ? 1u : 2u)); stage=3; }
 static unsigned hards, hard_stage, hard_delays, hard_polls; static bool hard_qualified=true;
 static bool hard(void *c)
 {
-    (void)c; assert(stage==2 || stuck || (stage==1 && firmwares==1)); hard_stage=stage; hard_delays=delays; hard_polls=polls;
+    (void)c; assert(stage==1 || stage==2); hard_stage=stage; hard_delays=delays; hard_polls=polls;
     if (hard_qualified) hards++;
     return hard_qualified;
 }
@@ -157,29 +153,25 @@ static void cf9_tests(void)
 int main(void)
 {
     selection_tests(); order_tests(); operator_tests(); cf9_tests();
-    const struct reboot_ops ops = {disable,status,pulse,delay,triple,0,0};   /* no hard reset: the former sequence */
-    reboot_sequence(&ops,0); assert(stage==3 && polls==1 && delays==100 && !firmwares);
-    stuck=true; stage=delays=polls=0; reboot_sequence(&ops,0);
-    assert(stage==3 && polls==10000 && delays==10100);
-    const struct reboot_ops with_hard = {disable,status,pulse,delay,triple,hard,firmware};
-    stuck=false; stage=delays=polls=0; reboot_sequence(&with_hard,0);
-    /* the pulse, 100 delays, then the hard reset and its 1 ms settle, then triple */
-    assert(stage==3 && hards==1 && hard_stage==2 && hard_delays==100 && hard_polls==1 && !firmwares &&
-           polls==1 && delays==REBOOT_HARD_SETTLE+100);
-    /* A hard reset that did not take still ends in the 8042 pulse and the triple fault. */
-    stuck=true; stage=delays=polls=hards=firmwares=0; reboot_sequence(&with_hard,0);
-    assert(stage==3 && hards==1 && polls==10000 && delays==REBOOT_HARD_SETTLE+10100);
-    /* Unqualified (no Intel bridge): nothing written, straight to the pulse. */
-    hard_qualified=false; stuck=false; stage=delays=polls=hards=firmwares=0; reboot_sequence(&with_hard,0);
-    assert(stage==3 && !hards && polls==1 && delays==100);
+    const struct reboot_ops ops = {disable,status,pulse,delay,triple,0,0,0,0};
+    reboot_sequence(&ops,0);
+    assert(stage==3 && polls==20 && pulses==20 && delays==2000 && !firmwares);
+    stuck=true; stage=delays=polls=pulses=0; reboot_sequence(&ops,0);
+    assert(stage==3 && polls==2*REBOOT_KBD_POLLS && !pulses && delays==2*REBOOT_KBD_POLLS);
+    const struct reboot_ops with_hard = {disable,status,pulse,delay,triple,hard,firmware,0,0};
+    stuck=false; stage=delays=polls=pulses=0; reboot_sequence(&with_hard,0);
+    assert(stage==3 && hards==1 && hard_stage==2 && hard_delays==2000 && hard_polls==20 && firmwares==1 &&
+           pulses==20 && delays==REBOOT_HARD_SETTLE+2000);
+    stuck=true; stage=delays=polls=pulses=hards=firmwares=0; reboot_sequence(&with_hard,0);
+    assert(stage==3 && hards==1 && polls==2*REBOOT_KBD_POLLS && !pulses && delays==REBOOT_HARD_SETTLE+2*REBOOT_KBD_POLLS);
+    hard_qualified=false; stuck=false; stage=delays=polls=pulses=hards=firmwares=0; reboot_sequence(&with_hard,0);
+    assert(stage==3 && !hards && polls==20 && pulses==20 && delays==2000 && firmwares==1);
     hard_qualified=true;
-    /* Review 5, finding 1: with the DMA unresolved only the hard PCI reset is
-     * written, never the CPU-only steps; unqualified, nothing at all. */
-    stuck=false; stage=1; delays=polls=hards=firmwares=0;
-    assert(reboot_pci_reset(&with_hard,0) && hards==1 && hard_stage==1 && !polls && delays==REBOOT_HARD_SETTLE && stage==1);
+    /* Unresolved DMA: hard PCI reset only, no ACPI/keyboard/triple. */
+    stuck=false; stage=1; delays=polls=pulses=hards=firmwares=0;
+    assert(reboot_pci_reset(&with_hard,0) && hards==1 && hard_stage==1 && !polls && !pulses && delays==REBOOT_HARD_SETTLE && stage==1);
     hard_qualified=false; stage=1; delays=polls=hards=firmwares=0;
     assert(!reboot_pci_reset(&with_hard,0) && !hards && !polls && !delays && stage==1);
-    assert(!reboot_pci_reset(&ops,0) && !polls && !delays);   /* no hard op: unqualified */
-    hard_qualified=true;
-    puts("PASS sweep: selectors, stable tables, continue after failure, F2 framing, 8042 pulse then hard reset then triple (T23 order), 0CF9h writes");
+    assert(!reboot_pci_reset(&ops,0) && !polls && !delays);
+    puts("PASS sweep: selectors, stable tables, continue after failure, F2 framing, bounded reset fallbacks and PCI-only restriction, 0CF9h writes");
 }

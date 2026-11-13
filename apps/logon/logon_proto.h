@@ -155,6 +155,9 @@ enum lgn_notice {
 #define LGN_MSG_RECOVERY 11u           /* fx-bc-st2: System Recovery is still finishing */
 #define LGN_CMD_OVERRIDE 9u
 #define LGN_CMD_OVERRIDE_CANCEL 10u
+/* fx-reboot43: LOGON_UI successfully presented the terminal power frame.
+ * session=0, console=current trusted console; no authority is granted. */
+#define LGN_CMD_POWER_PRESENTED 11u
 #define LGN_NOTICE_SAVER 5u
 #define LGN_NOTICE_STANDBY 6u
 #define LGN_EVENT_LOCKED 4u
