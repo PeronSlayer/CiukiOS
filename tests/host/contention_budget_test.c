@@ -85,13 +85,13 @@ int main(void) {
     CHECK(!s.storage_calls && !s.dropped_protected && !s.dropped_verbose);
     CHECK(record_count<=BOOTLOG_RECORDS && used<=BOOTLOG_RAM && !s.boot_queued);
     CHECK(serial_rows==59 && hold_rows==2 && wait_rows==16); /* prior budget minus 14 rate-limited hold rows */
-    /* 47 disk rows per VM bank: fx-claude-exitcost adds vm_perf_lean to the
-     * prior 46 (fx-dosvga's vm_perf_vga, t23-dosperf's vm_perf_presenter).
+    /* 49 disk rows per VM bank: fx-war2lag splits the IF snapshot into
+     * three bounded rows, two more than the prior 47.
      * UART volume is unchanged. */
-    CHECK(record_count==247 && record_count==serial_rows+4*47);
+    CHECK(record_count==255 && record_count==serial_rows+4*49);
     unsigned verbose=0; for (unsigned i=head;i!=NONE;i=records[i].next) verbose+=records[i].verbose;
     CHECK(verbose==16); /* waits never promote to protected disk slots */
-    printf("PASS f1-86 stalled drain 5s: four VMs, slots=%u/%u bytes=%u/%u UART=%u B protected=%u verbose=%u drops=0 disk_families=188 serial_rows=%u\n",
+    printf("PASS f1-86 stalled drain 5s: four VMs, slots=%u/%u bytes=%u/%u UART=%u B protected=%u verbose=%u drops=0 disk_families=196 serial_rows=%u\n",
            record_count,BOOTLOG_RECORDS,used,BOOTLOG_RAM,serial_bytes,record_count-verbose,verbose,serial_rows);
     /* Per-drive independence and next-boundary summary, no duplicate replay. */
     contention('D',1,175); CHECK(hold_rows==3 && wait_rows==17);

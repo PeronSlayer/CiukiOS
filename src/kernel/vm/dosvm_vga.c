@@ -1094,7 +1094,7 @@ static int dac_port(void *arg, uint16_t port, unsigned size, int write, uint32_t
  *   dec ecx; jnz loop
  * All six intervening instructions used to be decoded by the lookahead
  * for every component. Recognize live bytes, validate the next source,
- * and use the instruction decoder for INC (including its exact flags).
+ * and retire the known INC directly (including its exact flags).
  * DEC's flags are overwritten by INC; CF is preserved by both. The final
  * DEC/JNZ stays native, as when ordinary lookahead finds no further OUT.
  * This is a byte-loop optimization, independent of the guest executable. */
@@ -1102,6 +1102,7 @@ static unsigned dac_counted_run(struct dosvm *v, struct v86_frame *f, cvx_cpu *c
                                 struct dac_bus *b, const cvx_bus *bus,
                                 unsigned budget, uint64_t tick)
 {
+    (void)bus;
     if (!dosvm_vga_ports_batchable(v) || v->fullscreen_hold || !c->code32 || c->eip < 6 ||
         (c->gpr[CVX_EDX] & 0xFFFFu) != 0x3C9) return 0;
     uint8_t code[9];
@@ -1125,9 +1126,19 @@ static unsigned dac_counted_run(struct dosvm *v, struct v86_frame *f, cvx_cpu *c
         cvx_cpu next=*c;
         next.gpr[CVX_ECX]--; /* taken JNZ; JMP $+2 and MOV leave flags alone */
         next.gpr[CVX_EAX]=(next.gpr[CVX_EAX]&~0xFFu)|value;
-        next.eip=ip-2; /* the real INC instruction, flags included */
-        cvx_result result;
-        if (cvx_execute(&next,bus,1,&result)!=CVX_DONE) break;
+        /* fx-war2lag: the live-byte check above proved INC r32, with
+         * EBX/ESI/EDI as destination. Re-entering the general decoder for
+         * every component added fetch/segment/decode work to palette fades.
+         * Intel SDM Vol. 2A INC: CF is preserved; OF/SF/ZF/AF/PF change.
+         * The same flags as vga_x86.c's ADD-by-one with CF restored. */
+        uint32_t incremented=off+1u;
+        unsigned parity=incremented&255u;
+        parity^=parity>>4; parity^=parity>>2; parity^=parity>>1;
+        uint32_t fl=(incremented&0x80000000u ? 0x80u : 0) |
+            (!incremented ? 0x40u : 0) | (!(parity&1u) ? 4u : 0) |
+            ((off^incremented)&0x10u) | (incremented==0x80000000u ? 0x800u : 0);
+        next.gpr[reg]=incremented;
+        next.eflags=(next.eflags&~0x8D4u)|fl;
         uint32_t output=value;
         b->detect=false;
         uint32_t flags=irq_save();
