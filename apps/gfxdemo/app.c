@@ -29,12 +29,33 @@ void gfx_gl_status(struct gfx_app *a)
     struct ciuki_gl_status s={.size=sizeof(s)};
     if (!ciuki_gl_status(&s)) a->gl=s;
 }
+void gfx_apply_backend(struct gfx_app *a)
+{
+    /* DESK_GFX_FRAME consumes RAM pixels. Automatic must not rasterise in
+     * VRAM and download colour + depth before that RAM composition. A lease
+     * can use the resident GPU present path instead (f7-15).
+     * Explicit Hardware remains available for comparison. */
+    unsigned effective=a->backend;
+    if (effective==CIUKI_GL_BACKEND_AUTO && a->full_state!=GFX_FULL_ACTIVE)
+        effective=CIUKI_GL_BACKEND_SOFTWARE;
+    if (a->backend_applied==effective+1) return;
+    a->backend_error=ciuki_gl_set_backend(effective);
+    a->backend_applied=effective+1;
+    if (a->backend==CIUKI_GL_BACKEND_AUTO) {
+        printf("[gfxdemo] automatic=%s target=%s reason=%s\n",
+            effective==CIUKI_GL_BACKEND_SOFTWARE ? "software" : "qualified-3d",
+            a->full_state==GFX_FULL_ACTIVE ? "lease" : "window",
+            a->full_state==GFX_FULL_ACTIVE ? "gpu-present-eligible" : "ram-composition");
+        fflush(stdout);
+    }
+}
 void gfx_set_backend(struct gfx_app *a,unsigned policy)
 {
     a->backend=policy;
+    a->backend_applied=0;
     /* -ENODEV for a required but unavailable hardware path: the library
      * keeps rendering in software and the status line says so. */
-    a->backend_error=ciuki_gl_set_backend(policy);
+    gfx_apply_backend(a);
     if (a->ui && du_get(a->ui,GFX_BACKEND)) {
         char text[40];snprintf(text,sizeof(text),_("Backend: %s"),gfx_backend_name(policy));
         du_set_text(du_get(a->ui,GFX_BACKEND),text);du_invalidate_widget(a->ui,GFX_BACKEND);
@@ -122,7 +143,7 @@ void gfx_attach(struct gfx_app *a,struct du_ui *u,const uint32_t *portrait)
     du_add(u,DU_BUTTON,GFX_BACKEND,(struct du_rect){0},_("Backend: Automatic"));
     du_add(u,DU_CHECKBOX,GFX_NATIVE,(struct du_rect){0},_("Native resolution"))->value=1;
     du_add(u,DU_BUTTON,GFX_FULLSCREEN,(struct du_rect){0},_("Full screen"));
-    du_tooltip(u,GFX_BACKEND,_("Automatic uses qualified 3D hardware when available; Hardware requires it; Software always renders on the CPU."));
+    du_tooltip(u,GFX_BACKEND,_("Automatic uses software in a window and qualified 3D hardware in full screen; Hardware requires it; Software always renders on the CPU."));
     du_tooltip(u,GFX_NATIVE,_("Render at the size of the view (or of the screen in full screen) instead of 320 x 240 scaled."));
     du_tooltip(u,GFX_FULLSCREEN,_("Show the scene on the whole screen. Press Esc to return."));
     u->event=event; u->paint=gfx_paint; u->layout=layout; u->user=a;
@@ -258,6 +279,7 @@ void gfx_update_scene(struct gfx_app *a)
     uint64_t begin=a->deferred ? scene_now(a) : 0;
     if (!a->page) { a->viewport=(struct du_rect){0};a->scene_damage=(struct du_rect){0};return; }
     scene_layout(a);
+    gfx_apply_backend(a);
     if (a->page==1) gfx_cube(&a->scene,a->elapsed_ns,a->portrait,a->gouraud);
     else gfx_sprites(&a->scene,a->elapsed_ns,a->portrait);
     gfx_gl_status(a);
@@ -270,6 +292,7 @@ void gfx_prepare_scene(struct gfx_app *a,const uint32_t *front,unsigned stride)
 {
     uint64_t begin=scene_now(a);
     scene_layout(a);
+    gfx_apply_backend(a);
     if (a->page==1) gfx_cube(&a->scene,a->elapsed_ns,a->portrait,a->gouraud);
     else gfx_sprites(&a->scene,a->elapsed_ns,a->portrait);
     gfx_gl_status(a);
