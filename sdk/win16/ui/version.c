@@ -52,14 +52,6 @@ static int block(const uint8_t *b,uint32_t p,uint32_t end,struct block *out) {
 }
 static unsigned lower(unsigned c){return c>='A' && c<='Z'?c+32:c;}
 static void put16(uint8_t *p,unsigned v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
-static uint8_t ansi(uint16_t c) {
-    static const uint16_t cp1252[]={0x20ac,0x81,0x201a,0x192,0x201e,0x2026,0x2020,0x2021,
-        0x2c6,0x2030,0x160,0x2039,0x152,0x8d,0x17d,0x8f,0x90,0x2018,0x2019,0x201c,
-        0x201d,0x2022,0x2013,0x2014,0x2dc,0x2122,0x161,0x203a,0x153,0x9d,0x17e,0x178};
-    if(c<128 || (c>=160 && c<256))return (uint8_t)c;
-    for(unsigned i=0;i<32;i++)if(cp1252[i]==c)return (uint8_t)(128+i);
-    return '?';
-}
 /* A PE Unicode tree is converted as a whole, so VerQueryValue returns a
  * pointer inside the original guest block, never a native scratch pointer. */
 static int pe_block(const uint8_t *in,unsigned p,unsigned end,uint8_t *out,unsigned cap,
@@ -70,13 +62,13 @@ static int pe_block(const uint8_t *in,unsigned p,unsigned end,uint8_t *out,unsig
     end=p+bytes;p+=6;*at+=4;
     while(range(p,2,end)) {
         uint16_t c=u16(in+p);p+=2;
-        if(*at>=cap)return 0;out[(*at)++]=ansi(c);if(!c)break;
+        if(*at>=cap)return 0;out[(*at)++]=w16ui_ansi(c);if(!c)break;
     }
     if(p<2 || u16(in+p-2))return 0;
     p=(p+3)&~3u;*at=(*at+3)&~3u;
     unsigned value_bytes=type?length*2:length;
     if(!range(p,value_bytes,end) || !range(*at,length,cap))return 0;
-    if(type)for(unsigned i=0;i<length;i++)out[(*at)++]=ansi(u16(in+p+i*2));
+    if(type)for(unsigned i=0;i<length;i++)out[(*at)++]=w16ui_ansi(u16(in+p+i*2));
     else for(unsigned i=0;i<length;i++)out[(*at)++]=in[p+i];
     p=(p+value_bytes+3)&~3u;
     while(p<end) {
@@ -183,9 +175,9 @@ static void system_version(unsigned index,uint8_t out[72]) {
         W16_SYSTEM_VERSION_LS,0x3fu,0,0x00010001u,system16[index].type,system16[index].subtype,0,0};
     for(unsigned i=0;i<13;i++)for(unsigned b=0;b<4;b++)out[20+i*4+b]=(uint8_t)(fixed[i]>>(8*b));
 }
-/* The file version of a file on disk: its NE version resource, else the
- * VS_FIXEDFILEINFO signature of a PE resource. */
-static int file_version(struct w16ui *c,const char *path,uint32_t *ms,uint32_t *ls) {
+/* Read an NE version resource, or use VERSION's bounded PE resource
+ * lookup. A signature in arbitrary file contents is never metadata. */
+static int file_version(struct w16ui *c,const char *path,uint32_t *ms,uint32_t *ls,uint32_t *type,uint32_t *subtype) {
     uintptr_t create=c->ops.resolve(c->opaque,"kernel32.dll","CreateFileA"),read=c->ops.resolve(c->opaque,"kernel32.dll","ReadFile"),
         size=c->ops.resolve(c->opaque,"kernel32.dll","GetFileSize"),close=c->ops.resolve(c->opaque,"kernel32.dll","CloseHandle");
     if(!create || !read || !size || !close || !c->ops.allocate)return 0;
@@ -197,19 +189,40 @@ static int file_version(struct w16ui *c,const char *path,uint32_t *ms,uint32_t *
         const uint8_t *resource;uint32_t resource_bytes,offset;uint16_t value_bytes;
         if(w16ui_ne_resource(data,bytes,16,1,&resource,&resource_bytes) &&
            w16ui_version_query(resource,resource_bytes,"\\",&offset,&value_bytes) && value_bytes>=52 && offset<=resource_bytes-52) {
-            *ms=u32(resource+offset+8);*ls=u32(resource+offset+12);ok=u32(resource+offset)==0xfeef04bdu;
-        } else for(uint32_t i=0;i+52<=bytes && !ok;i+=4)if(u32(data+i)==0xfeef04bdu && u32(data+i+4)<=0x10000u) {
-            *ms=u32(data+i+8);*ls=u32(data+i+12);ok=1;
+            *ms=u32(resource+offset+8);*ls=u32(resource+offset+12);*type=u32(resource+offset+36);*subtype=u32(resource+offset+40);
+            ok=u32(resource+offset)==0xfeef04bdu;
         }
     }
     if(data)c->ops.release(c->opaque,data);
-    ((int (W32API *)(HANDLE))close)(h);return ok;
+    ((int (W32API *)(HANDLE))close)(h);
+    if(!ok) {
+        uintptr_t size_fn=c->ops.resolve(c->opaque,"version.dll","GetFileVersionInfoSizeA"),
+            get=c->ops.resolve(c->opaque,"version.dll","GetFileVersionInfoA"),query=c->ops.resolve(c->opaque,"version.dll","VerQueryValueA");
+        uint32_t ignored=0,capacity=size_fn?((uint32_t(W32API *)(const char *,uint32_t *))size_fn)(path,&ignored):0;
+        uint8_t *buffer=get && query && capacity && capacity<=W16UI_TRANSFER_LIMIT?c->ops.allocate(c->opaque,capacity):0;
+        if(buffer) {
+            void *fixed=0;uint32_t fixed_bytes=0;
+            if(((int(W32API *)(const char *,uint32_t,uint32_t,void *))get)(path,0,capacity,buffer) &&
+               ((int(W32API *)(const void *,const char *,void **,uint32_t *))query)(buffer,"\\",&fixed,&fixed_bytes) &&
+               fixed_bytes>=52 && (uintptr_t)fixed>=(uintptr_t)buffer && (uintptr_t)fixed-(uintptr_t)buffer<=capacity &&
+               52<=capacity-((uintptr_t)fixed-(uintptr_t)buffer) && u32(fixed)==0xfeef04bdu) {
+                const uint8_t *p=fixed;*ms=u32(p+8);*ls=u32(p+12);*type=u32(p+36);*subtype=u32(p+40);ok=1;
+            }
+            c->ops.release(c->opaque,buffer);
+        }
+    }
+    return ok;
+}
+static uint32_t install_error(struct w16ui *c) {
+    uintptr_t f=c->ops.resolve(c->opaque,"kernel32.dll","GetLastError");
+    uint32_t error=f?((uint32_t(W32API *)(void))f)():0;
+    return error==5?0x200u:error==32?0x400u:0;
 }
 /* VerInstallFile of a system module into SYSTEM while no file exists:
  * Wine 10.0 dlls/version/version.c VerInstallFileA order (temporary copy
  * expanded through LZ, versions compared, VIF_TEMPFILE or rename). */
 static int install_system(struct w16ui *c,unsigned flags,const char *src,const char *dst,const char *srcdir,const char *destdir,
-                          char *temporary,uint32_t *count,uint32_t capacity,uintptr_t *out) {
+                          const char *curdir,unsigned module,char *temporary,uint32_t *count,uint32_t capacity,uintptr_t *out) {
     uintptr_t name=c->ops.resolve(c->opaque,"kernel32.dll","GetTempFileNameA"),move=c->ops.resolve(c->opaque,"kernel32.dll","MoveFileA"),
         remove=c->ops.resolve(c->opaque,"kernel32.dll","DeleteFileA"),install=c->ops.resolve(c->opaque,"version.dll","VerInstallFileA");
     if(!name || !move || !remove || !install)return w16ui_fail(c,127,"win16-version-native-export-missing");
@@ -220,8 +233,12 @@ static int install_system(struct w16ui *c,unsigned flags,const char *src,const c
     typedef uint32_t (W32API *install_fn)(unsigned,const char *,const char *,const char *,const char *,const char *,char *,uint32_t *);
     uint32_t copied=((install_fn)install)(1,src,base,srcdir,destdir,0,ignored,&ignored_count);
     if(copied){((int (W32API *)(const char *))remove)(path);*out=copied;return 1;}
-    uint32_t ms=0,ls=0,result=0;
-    if(!file_version(c,path,&ms,&ls) || ms<W16_SYSTEM_VERSION_MS || (ms==W16_SYSTEM_VERSION_MS && ls<W16_SYSTEM_VERSION_LS))result=2|4;
+    uint32_t ms=0,ls=0,type=0,subtype=0,result=0;
+    if(!file_version(c,path,&ms,&ls,&type,&subtype))result=2|4;
+    else {
+        if(ms<W16_SYSTEM_VERSION_MS || (ms==W16_SYSTEM_VERSION_MS && ls<W16_SYSTEM_VERSION_LS))result|=2|4;
+        if(type!=system16[module-1].type || subtype!=system16[module-1].subtype)result|=2|0x20;
+    }
     if(result) {
         unsigned n=length(base);
         if(n+1>capacity){((int (W32API *)(const char *))remove)(path);result|=0x40000;*count=n+1;}
@@ -231,8 +248,20 @@ static int install_system(struct w16ui *c,unsigned flags,const char *src,const c
     unsigned at=0,d=length(destdir);for(unsigned i=0;i<d;i++)target[at++]=destdir[i];
     if(at && target[at-1]!='\\')target[at++]='\\';
     for(unsigned i=0;dst[i] && at+1<sizeof(target);i++)target[at++]=dst[i];target[at]=0;
-    if(!((int (W32API *)(const char *,const char *))move)(path,target)){((int (W32API *)(const char *))remove)(path);*out=0x4000;return 1;}
-    (void)flags;*out=0;return 1;
+    if(!(flags&2) && curdir && curdir[0]) {
+        unsigned n=length(curdir),dest=length(destdir);while(n && curdir[n-1]=='\\')n--;while(dest && destdir[dest-1]=='\\')dest--;
+        if(n!=dest || !same(curdir,destdir,n)) {
+            char current[300];unsigned file=length(dst);
+            if(n+1+file>=sizeof(current)){((int(W32API *)(const char *))remove)(path);*out=0x200;return 1;}
+            for(unsigned i=0;i<n;i++)current[i]=curdir[i];current[n++]='\\';
+            for(unsigned i=0;i<=file;i++)current[n+i]=dst[i];
+            if(exists(c,current) && !((int(W32API *)(const char *))remove)(current))result|=0x4000|install_error(c);
+        }
+    }
+    if(!((int (W32API *)(const char *,const char *))move)(path,target)) {
+        result|=0x2000|install_error(c);((int (W32API *)(const char *))remove)(path);
+    }
+    *out=result;return 1;
 }
 int w16ui_version_export(struct w16ui *c,const struct w16ui_export *e,const uint32_t *a,
                          struct w16ui_scope *s,uintptr_t *out) {
@@ -292,8 +321,9 @@ int w16ui_version_export(struct w16ui *c,const struct w16ui_export *e,const uint
         } else {
             /* text: source, destination, source dir, destination dir, current dir. */
             const char *destdir=text[3] && text[3][0]?text[3]:text[2];
-            if(!(a[0]&1) && text[0] && text[1] && destdir && system_module(c,text[1],destdir)) {
-                if(!install_system(c,a[0],text[0],text[1],text[2],destdir,first,&count,capacity,out))return 0;
+            unsigned module=!(a[0]&1) && text[1] && destdir?(unsigned)system_module(c,text[1],destdir):0;
+            if(module && text[0]) {
+                if(!install_system(c,a[0],text[0],text[1],text[2],destdir,text[4],module,first,&count,capacity,out))return 0;
             } else {
                 typedef uint32_t (W32API *fn)(unsigned,const char *,const char *,const char *,const char *,const char *,char *,uint32_t *);
                 *out=((fn)address)(a[0],text[0],text[1],text[2],text[3],text[4],first,&count);

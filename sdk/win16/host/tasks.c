@@ -46,6 +46,22 @@ void w16_host_after_wait(struct w16_host *h,uint32_t depth) {
     unsigned i=task_index(h,h->ops.tid(h->cookie));
     if (i<W16_TASKS_MAX && w16_host_enter(h,i)) {h->recursion=depth;(void)w16_host_poll(h);}
 }
+/* Only the thread currently running a native body for a live Win16 task
+ * may reacquire its context. Never inspect binding.current without token
+ * ownership: another task may have selected itself while we were native. */
+int w16_host_native_enter(struct w16_host *h) {
+    uint32_t tid=h->ops.tid(h->cookie);
+    if(!tid || h->dying)return -1;
+    if(__atomic_load_n(&h->token,__ATOMIC_ACQUIRE)==tid)return 0;
+    unsigned i=task_index(h,tid);
+    if(i==W16_TASKS_MAX || !h->state[i].native_depth)return -1;
+    return w16_host_enter(h,i)?1:-1;
+}
+void w16_host_native_leave(struct w16_host *h,int acquired) {
+    if(acquired>0)w16_host_leave(h);
+}
+static int callback_enter(void *p){return w16_host_native_enter(p);}
+static void callback_leave(void *p,int acquired){w16_host_native_leave(p,acquired);}
 int w16_host_poll(struct w16_host *h) {
     if(h->dying || h->token!=h->ops.tid(h->cookie))return 0;
     unsigned task=task_index(h,h->ops.tid(h->cookie));if(task==W16_TASKS_MAX)return 0;
@@ -166,7 +182,8 @@ uint32_t w16_host_init(struct w16_host *h,const struct w16_host_ops *ops,void *c
     h->ui.group_handles=1; /* Windows 9x USER/GDI identities span cooperative tasks. */
     h->binding=(struct w16ui_binding){.selectors=&h->selectors,.globals=&h->globals,.loader=&h->loader,
         .stubs=&h->stubs,.tasks=h->tasks,.task_count=W16_TASKS_MAX,.probe=ops->probe,.probe_cookie=cookie,
-        .invoke=w16_host_callback,.invoke_cookie=h,.queue_count=queue_count,.queue_cookie=h};
+        .invoke=w16_host_callback,.invoke_cookie=h,.queue_count=queue_count,.queue_cookie=h,
+        .native_enter=callback_enter,.native_leave=callback_leave};
     if(!w16ui_runtime_bind(&h->binding,&h->ui)){e=87;goto failed;}
     return 0;
 failed:w16_host_destroy(h,1);return e;
