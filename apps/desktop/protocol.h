@@ -85,6 +85,13 @@ static inline int desk_popup_border(uint32_t style)
 #define DESK_V3_HIDDEN 8u
 /* Internal CDS preflight: one carrier-to-drawable focus handoff. */
 #define DESK_V3_LEASE_CARRIER 2u
+/* USER encodes a captionless WS_EX_TOOLWINDOW as POPUP|NOTASK. Both it
+ * and the older captioned TOOL can carry CDS preflight, only unowned. */
+static inline int desk_v3_lease_carrier_valid(uint32_t style, uint32_t owner)
+{
+    return !owner && ((style&3u)==DESK_V3_TOOL ||
+        ((style&3u)==DESK_V3_POPUP && (style&DESK_V3_NOTASK)));
+}
 /* WINDOW_ORDER flags; order targets occupy a separate namespace from ids. */
 #define DESK_V3_ORDER_Z 1u
 #define DESK_V3_ORDER_OWNER 2u

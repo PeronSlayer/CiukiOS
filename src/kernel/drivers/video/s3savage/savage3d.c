@@ -640,8 +640,9 @@ static int validate(void *device,const struct render3d_request *q,struct render3
     if (!(q->flags&R3D_TEXTURED) && r[2]) return -EINVAL;
     if (!(q->flags&R3D_COPY) && r[3]) return -EINVAL;
     if (!(q->flags&R3D_TEXTURE1) && r[4]) return -EINVAL;
-    if (r[0]->kind==R3D_COLOR565 && ((!d->color565_testing && !d->color565_qualified) ||
-        (r[1] && r[1]->kind!=R3D_D16))) R3D_REFUSE();
+    /* RE046-B pp. 203-204: MM485DC colour and MM485D8 Z formats are
+     * independent. RGB565 can use qualified D16 or D24S8 attachments. */
+    if (r[0]->kind==R3D_COLOR565 && !d->color565_testing && !d->color565_qualified) R3D_REFUSE();
     uint32_t zmax=r[1] && r[1]->kind==R3D_D24S8 ? 16777215u : 65535u;
     if (q->clear_depth>zmax || (r[1] && r[1]->kind==R3D_D24S8 &&
         !d->depth24_testing && !d->depth24_qualified) ||
