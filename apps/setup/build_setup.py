@@ -28,6 +28,7 @@ HEADERS = ("apps/setup/setup.h", "apps/setup/setup_info.h", "apps/setup/native.h
            "sdk/libsetup/include/setup_txn.h", "sdk/libsetup/include/setup_inf.h",
            "sdk/private/provision.h", "apps/accounts/accounts.h", "apps/accounts/adapter.h", "apps/accounts/wire.h",
            "apps/accounts/production.h", "src/kernel/include/ciuki/sha256.h",
+           "src/kernel/include/ciuki/tzdefault.h", "src/kernel/include/ciuki/tzdata.h",
            "apps/sysrecovery/recovery_set.h", "apps/sysrecovery/recovery.h", "sdk/private/registry_protocol.h")  # fx-bc-st2
 LIBRARIES = (ROOT / "build/apps/desktop/libdeskui.a", SDK / "sysroot/lib/libsetup.a", SDK / "sysroot/lib/libdisk.a", SDK / "sysroot/lib/libreg.a")
 CFLAGS = ["-O2", "-Wall", "-Wextra", "-Werror"]

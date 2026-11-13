@@ -16,6 +16,7 @@
 #include "report_link.h"
 #include <ciuki/abi.h>
 #include <ciuki/tzdata.h>
+#include <ciuki/tzdefault.h>
 #include <stdint.h>
 #include "../../sdk/private/provision.h"
 #include "../sysrecovery/recovery_set.h"   /* fx-bc-st2: System Recovery */
@@ -113,6 +114,9 @@ struct st_host {
     /* fx-bc-st2: the native path of a drive path (System Recovery reads the
      * recovery set and writes the identified installation through it). */
     int (*native_path)(void *, const char *dos, char *out, size_t cap);
+    /* Current local-RTC offset in seconds; -ENOTSUP for a UTC RTC. Setup
+     * preserves this wall calendar when choosing its initial zone. */
+    int (*rtc_offset)(void *, int32_t *seconds);
 };
 /* fx-bc-st2: System Recovery (recovery.c; engine apps/sysrecovery/recovery_offline.c). */
 struct st_recovery_set { char letter; char path[SR_PATH]; struct sr_manifest manifest; uint64_t bytes; int64_t modified; };
@@ -187,7 +191,7 @@ struct st_app {
     char *link_text; size_t link_length;    /* CIUKIREP.TXT text received from the f9-07 program */
     /* pages */
     int kbd, tz, clock_utc, net_manual;
-    int tz_chosen;                      /* G1: the user picked the zone (no keyboard default) */
+    int tz_chosen;                      /* G1: the user picked the zone (no locale default) */
     char clock_text[24]; int clock_edited; int64_t clock_shown;
     char status_line[96];
     char licence_names[ST_LICENCES_MAX][64]; char licence_labels[ST_LICENCES_MAX][96]; unsigned licence_count;
@@ -283,6 +287,7 @@ const char *st_zone_label(unsigned zone);   /* fx-l10n: zone label in the UI lan
 int st_zone_find(const char *id);                       /* -1 when not bundled */
 int32_t st_zone_offset(int zone, int minutes, int64_t utc);         /* seconds east, zone<0: fixed minutes */
 int64_t st_zone_local_to_utc(int zone, int minutes, int64_t local); /* wall time to UTC */
+int64_t st_clock_basis(struct st_app *, int64_t utc);
 extern const char *const st_tips[]; extern const unsigned st_tip_count;
 int st_zone_index(int minutes);   /* first bundled zone with this standard offset */
 uint64_t st_required_estimate(const struct st_app *, uint32_t components);

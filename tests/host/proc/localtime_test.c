@@ -23,6 +23,7 @@ void klog(const char *fmt, ...)
 static char store[512];
 static size_t store_n;
 static unsigned store_writes;
+static int store_error;
 static int mem_read(char *t, size_t cap, size_t *n)
 {
     if (!store_n) return -ENOENT;
@@ -30,6 +31,7 @@ static int mem_read(char *t, size_t cap, size_t *n)
 }
 static int mem_write(const char *t, size_t n)
 {
+    if (store_error) return store_error;
     CHECK(n < sizeof(store)); memcpy(store, t, n); store_n = n; store[n] = 0; store_writes++; return 0;
 }
 static int64_t civil(int y, unsigned mo, unsigned d, unsigned h, unsigned mi, unsigned s)
@@ -46,8 +48,9 @@ static bool fake_rtc(uint16_t *date, uint16_t *time, uint8_t *tenths)
 { *date = setup_rtc_date; *time = setup_rtc_time; *tenths = 0; return true; }
 static void configure(const char *zone, const char *tz, int rtc_local, int bias)
 {
-    store_n = (size_t)snprintf(store, sizeof(store), "version=2\nrtc_local=%d\noffset_minutes=60\nzone=%s\ntz=%s\nauto_dst=1\nrtc_bias_minutes=%d\n",
-                               rtc_local, zone, tz, bias);
+    struct tzr r; CHECK(tzr_parse(tz, &r));
+    store_n = (size_t)snprintf(store, sizeof(store), "version=2\nrtc_local=%d\noffset_minutes=%d\nzone=%s\ntz=%s\nauto_dst=1\nrtc_bias_minutes=%d\n",
+                               rtc_local, r.std_offset/60, zone, tz, bias);
 }
 #define ROME "CET-1CEST,M3.5.0,M10.5.0/3"
 static void boot(int bias, int64_t rtc_local, int rtc_mode)
@@ -72,6 +75,115 @@ static void time_test_authority(bool admin)
     client->time_capability=!admin; /* stale compatibility flags are irrelevant */
 }
 static unsigned rtc_writes(void) { return setup_rtc_writes; }
+
+static void machine_settings(const char *text)
+{
+    struct vfs_table *t;
+    CHECK(!clock_table(&t));
+    int e = vfs_mkdir(t, "C:\\system", 0);
+    CHECK(!e || e == -FS_EEXIST);
+    e = vfs_mkdir(t, "C:\\system\\settings", 0);
+    CHECK(!e || e == -FS_EEXIST);
+    int fd = vfs_open(t, "C:\\system\\settings\\desktop.cfg",
+        VFS_WRITE | VFS_CREATE | VFS_TRUNCATE, VFS_DENY_NONE, 0);
+    CHECK(fd >= 0);
+    size_t n = 0;
+    CHECK(!vfs_write(t, fd, text, strlen(text), &n) && n == strlen(text));
+    CHECK(!vfs_close(t, fd));
+    vfs_table_destroy(t); desktop_buffer_free(t, sizeof(*t), MM_IO_REQUEST);
+}
+
+static void test_default_migration(void)
+{
+    struct ciuki_time_zone q = {0};
+    char env[96], id[48];
+    /* Give the real store its own mounted VFS/volume. Never attach the
+     * same mounted FAT instance to two VFS owners at once. */
+    CHECK(!vfs_detach(&vfs, 3));
+    CHECK(!fat_mount(&volumes[1], &cache, &disk[1].dev, 0, disk[1].dev.capacity, true));
+    vfs_init(&media_observation.vfs);
+    CHECK(!vfs_attach(&media_observation.vfs, 2, &volumes[1]));
+    machine_settings("keyboard=us\nregional_locale=it_IT\nui_language=en\n");
+    CHECK(!timezone_store_default(id, sizeof(id)) && !strcmp(id, "Europe/Rome"));
+    CHECK(timezone_store_default(id, 2) == -E2BIG);
+    /* The real FAT store, as used at the first package-update boot. */
+    timezone_set_store(0, 0); timezone_reset();
+    rtc_set(civil(2026, 11, 13, 21, 29, 58)); fs_set_calendar_clock(fake_rtc);
+    unsigned writes = rtc_writes(); file_clock_start(42, true);
+    CHECK(now() == civil(2026, 11, 13, 20, 29, 58) && rtc_writes() == writes);
+    char persisted[512]; size_t persisted_n;
+    CHECK(!timezone_store_read(persisted, sizeof(persisted), &persisted_n));
+    struct tzr_config persisted_config;
+    CHECK(tzr_config_parse(persisted, persisted_n, &persisted_config));
+    CHECK(!strcmp(persisted_config.zone, "Europe/Rome") && persisted_config.rtc_local && persisted_config.rtc_bias_minutes == 60);
+    timezone_reset(); file_clock_start(42, true);
+    CHECK(now() == civil(2026, 11, 13, 20, 29, 58) && rtc_writes() == writes);
+    timezone_set_store(mem_read, mem_write);
+    static const int dates[][5] = {
+        {1, 15, 12, 0, 60}, {7, 1, 12, 0, 120},
+        {3, 29, 1, 59, 60}, {3, 29, 3, 0, 120},
+        {10, 25, 2, 30, 120}, {10, 25, 3, 0, 60},
+        {11, 13, 21, 29, 60}
+    };
+    for (unsigned i = 0; i < sizeof(dates)/sizeof(dates[0]); i++) {
+        int64_t wall = civil(2026, dates[i][0], dates[i][1], dates[i][2], dates[i][3], 58);
+        store_n = 0; store_writes = 0; timezone_reset(); rtc_set(wall);
+        unsigned w = rtc_writes();
+        file_clock_start(42, true);
+        CHECK(now() == wall - dates[i][4]*60 && rtc_get() == wall);
+        CHECK(!op(CIUKI_TIME_GET, &q) && q.utc_seconds == now() && q.local_seconds == wall);
+        CHECK(!strcmp(q.zone, "Europe/Rome") && !strcmp(q.rule, ROME));
+        CHECK(q.rtc_bias_minutes == dates[i][4] && (q.flags & CIUKI_TIME_RTC_LOCAL));
+        CHECK(!(q.flags & CIUKI_TIME_ADJUSTED) && rtc_writes() == w && store_writes == 1);
+        CHECK(timezone_env(env, sizeof(env)) && !strcmp(env, "TZ=" ROME));
+        /* The saved bias is applied once, including the next boot. */
+        timezone_reset(); file_clock_start(42, true);
+        CHECK(now() == wall - dates[i][4]*60 && !op(CIUKI_TIME_GET, &q) && q.local_seconds == wall);
+        CHECK(store_writes == 1 && rtc_writes() == w);
+    }
+    /* Package update of old Setup's anonymous zero-zone configuration. */
+    configure("", "UTC0", 1, 0); store_writes = 0;
+    timezone_reset(); rtc_set(civil(2026, 11, 13, 21, 29, 58)); file_clock_start(42, true);
+    CHECK(now() == civil(2026, 11, 13, 20, 29, 58) && store_writes == 1);
+    CHECK(strstr(store, "zone=Europe/Rome\n") && strstr(store, "rtc_bias_minutes=60\n"));
+    /* An explicit zone/RTC convention must never be guessed over. */
+    static const char *const saved[] = {
+        "version=2\nrtc_local=1\nzone=Etc/UTC\ntz=UTC0\n",
+        "version=2\nrtc_local=0\nzone=\ntz=UTC0\n",
+        "version=2\nrtc_local=1\ntz=UTC0\nauto_dst=0\n",
+        "version=1\nrtc_local=1\noffset_minutes=60\n",
+        "version=2\nrtc_local=1\ntz=CET-1\n",
+        "version=3\nrtc_local=1\ntz=UTC0\n"
+    };
+    for (unsigned i = 0; i < sizeof(saved)/sizeof(saved[0]); i++) {
+        strcpy(store, saved[i]); store_n = strlen(store); store_writes = 0;
+        timezone_reset(); file_clock_start(42, true);
+        CHECK(!store_writes && !strcmp(store, saved[i]));
+    }
+    /* Failed persistence retains the old interpretation and the RTC. */
+    store_n = 0; store_writes = 0; store_error = -EIO;
+    timezone_reset(); int64_t wall = rtc_get(); unsigned w = rtc_writes(); file_clock_start(42, true);
+    CHECK(now() == wall && !store_writes && rtc_writes() == w && strstr(klog_text, "result=deferred"));
+    store_error = 0; timezone_reset(); file_clock_start(42, true);
+    CHECK(now() == wall - 3600 && store_writes == 1);
+    /* A bad RTC cannot persist a bias derived from the build epoch. */
+    store_n = 0; store_writes = 0; timezone_reset(); file_clock_start(42, false);
+    CHECK(!store_writes);
+    /* An older machine with language but no regional line also migrates. */
+    machine_settings("ui_language=it\nkeyboard=us\n");
+    timezone_reset(); file_clock_start(42, true);
+    CHECK(!op(CIUKI_TIME_GET, &q) && !strcmp(q.zone, "Europe/Rome"));
+    machine_settings("regional_locale=en_US\nui_language=it\nkeyboard=it\n");
+    CHECK(!timezone_store_default(id, sizeof(id)) && !strcmp(id, "Etc/UTC"));
+    store_n = 0; timezone_reset(); file_clock_start(42, true);
+    CHECK(now() == wall && !op(CIUKI_TIME_GET, &q) && !strcmp(q.zone, "Etc/UTC"));
+    machine_settings("");
+    CHECK(!vfs_detach(&media_observation.vfs, 2));
+    vfs_destroy(&media_observation.vfs);
+    CHECK(!fat_mount(&volumes[1], &cache, &disk[1].dev, 0, disk[1].dev.capacity, true));
+    CHECK(!vfs_attach(&vfs, 3, &volumes[1]));
+    puts("localtime defaults: Italian locale/language, package migration, CET/CEST boundaries, unchanged RTC/wall clock, reboot once, explicit choices, persistence failure and unqualified RTC PASS");
+}
 
 static void test_boot_and_dst(void)
 {
@@ -258,7 +370,7 @@ int CIUKI_LOCALTIME_HOST_MAIN(int argc, char **argv)
     client_thread = make_process(proc_supervisor(), &client); g_current = client_thread->task; g_current->state = T_RUNNING;
     client->cwd = space->root; px_retain(client->cwd); client->cwd_retain = px_retain; client->cwd_release = px_release;
     time_test_authority(false);
-    test_boot_and_dst(); test_set(); test_fat();
+    test_default_migration(); test_boot_and_dst(); test_set(); test_fat();
     all_closed(); stop_collect(client);
     for (unsigned i = 0; i < 2; i++) CHECK(!vfs_detach(&vfs, i + 2));
     vfs_destroy(&vfs); cache_destroy(&cache);

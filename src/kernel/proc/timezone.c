@@ -22,6 +22,7 @@
 #include <ciuki/process.h>
 #include <ciuki/uaddr.h>
 #include <ciuki/tzrule.h>
+#include <ciuki/tzdata.h>
 #include <ciuki/systime.h>
 
 extern bool fs_rtc_store(uint16_t, uint16_t, uint8_t) __attribute__((weak));
@@ -44,13 +45,13 @@ static int tz_write_store(const char *text, size_t n)
 
 static struct tzr_config tz_config;
 static struct tzr tz_rule;
-static bool tz_loaded, tz_adjusted, tz_busy;
+static bool tz_loaded, tz_adjusted, tz_busy, tz_unset;
 static uint32_t tz_generation;
 
 void timezone_reset(void)
 {
     uint32_t f = irq_save();
-    tz_loaded = tz_adjusted = tz_busy = false; tz_generation = 0;
+    tz_loaded = tz_adjusted = tz_busy = tz_unset = false; tz_generation = 0;
     irq_restore(f);
 }
 
@@ -62,15 +63,20 @@ static void tz_load(void)
     char text[512];
     size_t n = 0;
     tzr_config_default(&c);
-    if (!tz_read_store(text, sizeof(text), &n) &&
-        tzr_config_parse(text, n, &c) && tzr_config_rule(&c, &r)) {
-        /* parsed */
+    int error = tz_read_store(text, sizeof(text), &n);
+    bool unset = error == -ENOENT || (!error && !n);
+    if (!error && tzr_config_parse(text, n, &c) && tzr_config_rule(&c, &r)) {
+        /* Old Setup's anonymous zero zone is indistinguishable from an
+         * unset zone. Named UTC, nonzero offsets, auto-DST off and RTC UTC
+         * are explicit settings and must survive package updates. */
+        unset = c.rtc_local && c.auto_dst && !c.zone[0] && !c.offset_minutes &&
+            !c.rtc_bias_minutes && !r.std_offset && !r.has_dst;
     } else {
         tzr_config_default(&c);
         tzr_config_rule(&c, &r);
     }
     uint32_t f = irq_save();
-    if (!tz_loaded) { tz_config = c; tz_rule = r; tz_loaded = true; }
+    if (!tz_loaded) { tz_config = c; tz_rule = r; tz_unset = unset; tz_loaded = true; }
     irq_restore(f);
 }
 
@@ -131,6 +137,43 @@ static int tz_persist(const struct tzr_config *c)
     size_t n = tzr_config_format(c, text, sizeof(text));
     if (!n) return -EINVAL;
     return tz_write_store(text, n);
+}
+
+int file_clock_rtc_offset_at(int64_t wall)
+{
+    tz_load();
+    if (tz_unset) {
+        char id[TZR_ZONE];
+        int error = timezone_store_default(id, sizeof(id));
+        int zone = error ? -1 : ciuki_tz_find(id);
+        struct tzr_config c;
+        struct tzr r;
+        tzr_config_default(&c);
+        if (!error && zone < 0) error = -EINVAL;
+        if (!error) {
+            const struct ciuki_tz_zone *z = &ciuki_tz_zones[zone];
+            c.rtc_local = true; c.offset_minutes = z->minutes;
+            size_t i = 0;
+            do { c.zone[i] = z->id[i]; } while (z->id[i++]);
+            i = 0;
+            do { c.tz[i] = z->tz[i]; } while (z->tz[i++]);
+            if (!tzr_config_rule(&c, &r)) error = -EINVAL;
+            else {
+                /* Resolve the RTC's wall calendar, not its old pseudo-UTC.
+                 * At a repeated hour use the evaluator's first occurrence. */
+                int64_t utc = tzr_local_to_utc(&r, wall, -1, 0);
+                c.rtc_bias_minutes = (int32_t)((wall - utc) / 60);
+                error = tz_persist(&c);
+            }
+        }
+        if (!error) {
+            uint32_t f = irq_save();
+            tz_config = c; tz_rule = r; tz_unset = false; tz_generation++;
+            irq_restore(f);
+            klog("[time] step=default_zone zone=%s bias=%d rtc_unchanged=1", c.zone, c.rtc_bias_minutes);
+        } else klog("[time] step=default_zone result=deferred error=%d", error);
+    }
+    return file_clock_rtc_offset();
 }
 
 static bool tz_enter(void)

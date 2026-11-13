@@ -35,6 +35,7 @@ static void geometry(const char *text, int media)
     }
     assert(right == t.x + 6);
     if (!media) assert(!desk_shell_tray_icon_box(&d, SH_TRAY_MEDIA).w);
+    clock_x = clock_y = -1;
     desk_composite(&d, (struct desk_box){0, 0, d.width, d.height});
     assert(clock_x == t.x + t.w - 6 - cw + (cw-du_text_width(text))/2 && clock_y == t.y);
     /* fx-bc-w32q round 4: more tasks than fit keep a minimum button width;
@@ -235,6 +236,14 @@ int main(void)
         for (int i = 0; i < DESK_CLIENTS; i++) { d.clients[i].window = 1; d.clients[i].minimized = 1; }
         d.realtime_second = 12 * 3600; d.sh.cfg.clock_24h = 1; d.sh.cfg.clock_seconds = 0;
         geometry("12:00", 0);
+        /* fx-timezone: migration subtracts Rome's bias from realtime and
+         * publishes that bias to the desktop. The visible wall clock stays
+         * 12:00 in winter (+1) and summer (+2). Check the rendered text. */
+        d.realtime_second = 11 * 3600; d.local_offset = 3600;
+        geometry("12:00", 0);
+        d.realtime_second = 10 * 3600; d.local_offset = 7200;
+        geometry("12:00", 0);
+        d.local_offset = 0; d.realtime_second = 12 * 3600;
         language_indicator(); power_indicator();
         printf("TRAY_GEOMETRY %s %u width=%d clock=%d\n", desk_theme->name, d.width,
                desk_shell_tray_box(&d).w, du_text_width("12:00"));

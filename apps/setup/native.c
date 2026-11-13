@@ -13,6 +13,7 @@
 #include "../../sdk/sysroot-overlay/include/ciuki/power.h"
 #include "../../sdk/sysroot-overlay/include/ciuki/entropy.h"
 #include <ciuki/proc.h>
+#include <ciuki/timezone.h>
 #include <ciuki/channel.h>
 #include <ciuki/spawn.h>
 #include <poll.h>
@@ -170,6 +171,13 @@ static int report_app(void *ctx,char *buffer,size_t cap,size_t *length,char reas
 }
 static uint64_t monotonic(void *c){(void)c;struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;return (uint64_t)t.tv_sec*1000000000ull+(unsigned)t.tv_nsec;}
 static int64_t realtime(void *c){(void)c;return (int64_t)time(NULL);}
+static int rtc_offset(void *c,int32_t *seconds)
+{
+    (void)c; struct ciuki_time_zone q;
+    if (ciuki_time_zone(&q,CIUKI_TIME_GET)) return -errno;
+    if (!(q.flags&CIUKI_TIME_RTC_LOCAL)) return -ENOTSUP;
+    *seconds=(int32_t)(q.local_seconds-q.utc_seconds); return 0;
+}
 static void idle(void *c,uint64_t ns){(void)c;struct timespec t={.tv_sec=(time_t)(ns/1000000000ull),.tv_nsec=(long)(ns%1000000000ull)};nanosleep(&t,NULL);}
 static int input(void *c,struct ciuki_input_event *e,unsigned cap)
 {
@@ -302,7 +310,7 @@ int st_native_open(struct st_host *h,int display_fd,int input_fd)
     *h=(struct st_host){.monotonic=monotonic,.realtime=realtime,.input=input,.present=present,.idle=idle,
         .devices=devices,.memory=memory,.display=display,.framebuffer=framebuffer,.network=network,.disks=disks,.volumes=volumes,.cd=cd,.catalogue=catalogue,.release=release,
         .read_file=read_file,.write_file=write_file,.copy_file=copy_file,.make_dir=make_dir,.list_dir=list_dir,.report_app=report_app,.record=record,.eject=eject,.media_present=media_present,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=dest_letter,.portrait=N.portrait,
-        .entropy=entropy,.repair_io=repair_io,.native_path=native_path};
+        .entropy=entropy,.repair_io=repair_io,.native_path=native_path,.rtc_offset=rtc_offset};
     return 0;
 }
 void st_native_close(void){if(N.pixels){munmap(N.pixels,N.mapped);N.pixels=NULL;}if(N.surface>=0){close(N.surface);N.surface=-1;}if(N.media>=0){close(N.media);N.media=-1;}}

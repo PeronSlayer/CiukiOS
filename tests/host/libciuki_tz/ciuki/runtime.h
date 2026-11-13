@@ -17,7 +17,7 @@
 #define _tzname cu__tzname
 #define _timezone cu__timezone
 #define _daylight cu__daylight
-struct _reent { struct tm *_localtime_buf; };
+struct _reent { struct tm *_localtime_buf; int _errno; };
 #define _REENT_TM(r) ((r)->_localtime_buf)
 struct _reent *__getreent(void);
 void __tz_lock(void);
@@ -26,7 +26,12 @@ extern char *cu__tzname[2];
 extern long cu__timezone;
 extern int cu__daylight;
 uint32_t shim_time_call(uintptr_t record, uint32_t size);
+uint32_t shim_clock_call(uint32_t clock, uintptr_t record);
+uint32_t shim_sleep_call(uintptr_t request, uintptr_t remaining);
 #define CU_PTR(p) ((uintptr_t)(p))
-#define CU_CALL(n, b, c, d, s, i, p) shim_time_call((uintptr_t)(b), (uint32_t)(c))
+#define CU_CALL_TIME(b, c) shim_time_call((uintptr_t)(b), (uint32_t)(c))
+#define CU_CALL_CLOCK_GETTIME(b, c) shim_clock_call((uint32_t)(b), (uintptr_t)(c))
+#define CU_CALL_NANOSLEEP(b, c) shim_sleep_call((uintptr_t)(b), (uintptr_t)(c))
+#define CU_CALL(n, b, c, d, s, i, p) CU_CALL_##n(b, c)
 static inline int ciuki_error(uint32_t r) { return r >= 0xfffff001u ? (int)-(int32_t)r : 0; }
 #endif

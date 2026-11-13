@@ -199,12 +199,12 @@ int st_init(struct st_app *a, struct du_ui *u, const struct st_host *h)
      * until the language page changes it (st_language_choose). */
     ciuki_intl_set_language(!strcmp(a->answers.language, "it") ? "it" : "en");
     for (unsigned i = 0; i < st_keyboard_count; i++) if (!strcmp(st_keyboards[i].id, a->answers.keyboard)) a->kbd = (int)i;
-    /* G1: a TimeZone answer wins; otherwise an Italian keyboard selects
-     * Europe/Rome (Windows takes the default zone from the locale). */
+    /* A TimeZone answer wins; Language=it also defaults to Rome when an
+     * answer file leaves Keyboard at its default (fx-timezone). */
     int zone = st_zone_find(a->answers.tz_zone);
     if (zone < 0 && (a->answers.present & (1u << SETUP_KEY_TIME_ZONE))) zone = st_zone_index(a->answers.tz_minutes);
     if (zone >= 0) a->tz_chosen = 1;
-    else if (!strcmp(a->answers.keyboard, "it")) zone = st_zone_find(CIUKI_TZ_DEFAULT_ITALY);
+    else zone = st_zone_find(tz_default_zone(a->answers.language, a->answers.keyboard));
     if (zone >= 0) a->tz = zone;
     a->clock_utc = a->answers.clock == SETUP_CLOCK_UTC;
     a->net_manual = a->answers.network == SETUP_NET_STATIC;
@@ -263,8 +263,8 @@ int st_language_choose(struct st_app *a, const char *code)
     st_hw_evaluate(a);   /* fx-l10n (setup-ext): the hardware rows in the new language; HARDWARE.TXT stays English */
     if (!strcmp(code, "it") && !(a->answers.present & (1u << SETUP_KEY_KEYBOARD)))
         for (unsigned i = 0; i < st_keyboard_count; i++) if (!strcmp(st_keyboards[i].id, "it")) a->kbd = (int)i;
-    if (!strcmp(code, "it") && !a->tz_chosen) {
-        int zone = st_zone_find(CIUKI_TZ_DEFAULT_ITALY);
+    if (!a->tz_chosen) {
+        int zone = st_zone_find(tz_default_zone(code, st_keyboards[a->kbd].id));
         if (zone >= 0) a->tz = zone;
     }
     st_record(a, "[setup] language=%s", code);
@@ -336,7 +336,8 @@ static int validate(struct st_app *a)
         int64_t now = a->h.realtime ? a->h.realtime(a->h.ctx) : 0;
         int64_t shown = a->clock_shown - a->clock_shown % 60;   /* the minute that was shown */
         int64_t typed = st_zone_local_to_utc(st_zone_find(s->tz_zone), s->tz_minutes, local);
-        s->clock_adjust_s = a->clock_edited && typed != shown + 0 ? typed - (now - now % 60) : 0;
+        s->clock_adjust_s = st_clock_basis(a, now) - now;
+        if (a->clock_edited && typed != shown) s->clock_adjust_s = typed - (now - now % 60);
         s->present |= 1u << SETUP_KEY_USER_NAME | 1u << SETUP_KEY_COMPUTER_NAME | 1u << SETUP_KEY_KEYBOARD |
                       1u << SETUP_KEY_TIME_ZONE | 1u << SETUP_KEY_CLOCK;
     }
@@ -1064,6 +1065,8 @@ void st_key(struct st_app *a, unsigned code, int value)
 static void start_unattended(struct st_app *a)
 {
     a->answers.accept_licences = 1;
+    int64_t now = a->h.realtime ? a->h.realtime(a->h.ctx) : 0;
+    a->answers.clock_adjust_s = st_clock_basis(a, now) - now;
     st_log(a, "unattended start"); /* l10n-ignore: log */
 }
 

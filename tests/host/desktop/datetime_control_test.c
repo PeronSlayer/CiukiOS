@@ -170,6 +170,20 @@ int main(int argc, char **argv)
     at_click_widget(&ui, 1610);
     assert(!strcmp(label(C_STATUS), "You do not have permission to change the system time."));
     flags |= CIUKI_TIME_AUTHORITY;
+    /* fx-timezone: the first boot after the Italian migration publishes a
+     * UTC clock and Rome's rule. Opening or applying an untouched panel
+     * keeps the trial machine's old visible 21:29:58 calendar. */
+    utc = civil(2026,11,13,20,29,58);
+    strcpy(zone,"Europe/Rome"); strcpy(rule,"CET-1CEST,M3.5.0,M10.5.0/3");
+    flags = CIUKI_TIME_RTC_LOCAL | CIUKI_TIME_AUTO_DST | CIUKI_TIME_AUTHORITY;
+    app.dt_time_dirty=app.dt_date_dirty=app.dt_zone_dirty=app.dt_tab=0;
+    app.cfg.clock_24h=1;
+    cp_open(&app, CP_DATETIME);
+    assert(!strcmp(label(1607),"21:29:58") && strstr(app.clock_line,"21:29"));
+    assert(!strcmp(label(C_TIME_NOTE1),"Current time zone: W. Europe Standard Time"));
+    int old_local=set_local, old_zone=set_zone;
+    at_click_widget(&ui,1610);
+    assert(utc==civil(2026,11,13,20,29,58) && set_local==old_local && set_zone==old_zone);
     cp_detach(&app);
     /* No time service: the host clock, read-only, in UTC. */
     static struct cp_app plain; static struct du_ui plain_ui;

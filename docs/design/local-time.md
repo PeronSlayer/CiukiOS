@@ -88,6 +88,56 @@ POSIX footer line of the IANA tz database, release 2026e
 * The bundled list is the IANA rule in force today: historical rule changes
   (before 1996 in the EU) are not represented.
 
+## fx-timezone: locale default and boot migration
+
+The trial evidence is consistent with a missing clock.cfg or an anonymous
+zero-offset record; the disk record itself was not supplied. The kernel's
+previous fallback treated the local RTC as UTC. Setup also selected its initial
+zone from Keyboard alone, ignoring Language=it in an answer file, and switching
+keyboards could undo the Italian language default.
+
+Reference checks and implementation decisions:
+
+* Windows 98 Resource Kit ch. 2, `wrkc02_5.htm`, Step Five, includes the time-zone
+  step; ch. 3, `wrkc03_2.htm`, puts zone, keyboard and regional settings on the
+  Batch 98 Regional Settings page. Appendix D, `wrkappd_1.htm`, Time Zone,
+  specifies that an omitted unattended TimeZone preserves the current zone.
+  These local primary sources do **not** establish a fresh-install default for
+  every Windows 98 language. Microsoft's [current regional default table](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/default-time-zones)
+  maps Italy to W. Europe Standard Time; it is corroboration of that mapping,
+  not evidence of Windows 98's implementation. CiukiOS uses Rome for Italian
+  settings and retains UTC as the geographically neutral English/fallback
+  default. Explicit Setup TimeZone answers and user selections take precedence.
+  Setup also reads the source system's local calendar through the existing time
+  service: with a local RTC, choosing the initial zone reinterprets that same
+  wall time. The resulting UTC correction is included in the confirmed install
+  transaction even when the user leaves the displayed time untouched. Selecting
+  the UTC-RTC checkbox retains the UTC interpretation.
+* [TIME_ZONE_INFORMATION](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/ns-timezoneapi-time_zone_information)
+  defines UTC = local + Bias, including StandardBias/DaylightBias. CiukiOS's
+  stored offsets have the opposite sign: Rome is +60/+120 minutes, its Windows
+  Bias is -60 and DaylightBias is -60. The existing EU rule remains unchanged.
+* [SetLocalTime](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-setlocaltime)
+  documents UTC internally. [Microsoft's VHD preparation guide](https://learn.microsoft.com/en-us/azure/virtual-machines/windows/prepare-for-upload-vhd-image)
+  sets RealTimeIsUniversal=1 for UTC hardware clocks. This is a modern NT
+  setting, not a claimed Windows 98 feature. CiukiOS rtc_local=0 is the
+  equivalent convention; rtc_local=1 is the Windows local-RTC default.
+* Before seeding realtime, load the machine desktop.cfg (regional_locale,
+  otherwise ui_language, otherwise keyboard). For a missing clock.cfg or an
+  anonymous local-RTC zero-offset record, select the default, derive its bias
+  from the RTC wall calendar, persist it, then subtract that bias from realtime.
+  Do not write the RTC during migration. Preserve valid named zones, nonzero
+  fixed offsets, disabled automatic DST and explicit UTC-RTC conventions.
+  Anonymous local +00:00 legacy records cannot distinguish an intentional fixed
+  zero offset from an unset default; select Etc/UTC explicitly to retain UTC
+  with an Italian locale. A failed configuration write leaves the old
+  convention active and is logged; boot retries on the next restart.
+* No SNTP service is added in this repair. Windows 98's existing NET TIME
+  model is already implemented above. Microsoft's [Windows Time overview](https://learn.microsoft.com/en-us/troubleshoot/windows-server/networking/service-overview-and-network-port-requirements#windows-time)
+  describes the later Windows XP service (UDP 123). A new server policy,
+  boot-network lifecycle and reply-validation path need separate work; optional
+  Internet Time is a follow-up.
+
 ## fx-bc Control Panel geographic selector
 
 The Time Zone tab now has a 240 by 120 equirectangular map generated from

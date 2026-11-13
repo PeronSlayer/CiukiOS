@@ -738,4 +738,33 @@ static void recovery_scenario(void){
     for(unsigned i=0;i<SR_PARTS;i++)free(rv_stream[i]);
     puts("PASS System Recovery (Setup): fx-sfix-r7 set only from the installation's SYSTEM-only folder, another installation's set refused, unfinished or damaged first-start import cancelled; set and installation found, confirmation, decline writes nothing, cut after the decision finished on reopen, ScanReg next-start restore and pending first-start import, damaged set refused, logon closed while pending");
 }
-int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);parser();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();memory_failures();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}
+static int source_bias;
+static int source_rtc_offset(void *ctx,int32_t *seconds) { (void)ctx; *seconds=source_bias; return 0; }
+static void timezone_defaults(void)
+{
+    /* Language-only answer files used to stay in UTC until the language
+     * page was clicked; Keyboard=us must not defeat Language=it. */
+    fixture(); f.cd_inf="[Setup]\nVersion=2\nLanguage=it\nKeyboard=us\n"; init();
+    assert(a.tz==st_zone_find("Europe/Rome") && !a.tz_chosen && !a.clock_utc);
+    a.unattended=0;
+    a.h.rtc_offset=source_rtc_offset;
+    source_bias=7200; assert(st_clock_basis(&a,rtc(&f))==rtc(&f));
+    source_bias=0; a.clock_utc=1; assert(st_clock_basis(&a,rtc(&f))==rtc(&f)); a.clock_utc=0;
+    st_goto(&a, ST_PAGE_USER);
+    /* A fresh local RTC was previously read as UTC: Rome must reinterpret
+     * that calendar, not add two summer hours and write them back. */
+    assert(a.clock_shown==rtc(&f)-7200);
+    focus(ST_ID_KBD); tap(DU_KEY_UP); tap(DU_KEY_DOWN);
+    assert(a.kbd==1 && a.tz==st_zone_find("Europe/Rome"));
+    st_page_collect(&a);
+    assert(!strcmp(a.answers.tz_zone,"Europe/Rome") && a.answers.tz_minutes==60 && a.answers.clock==SETUP_CLOCK_LOCAL);
+    du_set_text(du_get(&ui,ST_ID_USER),"Ciuki");du_set_text(du_get(&ui,ST_ID_COMPUTER),"CIUKI-PC");
+    tap(DU_KEY_F10); assert(a.page==ST_PAGE_ACCOUNT && a.answers.clock_adjust_s==-7200);
+    st_free(&a);
+    fixture(); f.cd_inf="[Setup]\nVersion=2\nLanguage=it\nTimeZone=Etc/UTC\n"; init();
+    assert(a.tz==st_zone_find("Etc/UTC") && a.tz_chosen);
+    assert(!st_language_choose(&a,"it") && a.tz==st_zone_find("Etc/UTC")); st_free(&a);
+    fixture(); init(); assert(a.tz==st_zone_find("Etc/UTC") && !a.clock_utc); st_free(&a);
+    puts("PASS Setup time-zone defaults: Language=it with US keyboard, keyboard changes, collected Rome/local answers, explicit UTC preserved, English fallback");
+}
+int main(int argc,char **argv){setvbuf(stdout,NULL,_IOLBF,0);assert(argc==3);folder=argv[2];FILE *fp=fopen(argv[1],"rb");assert(fp);assert(fread(portrait,4,256*256,fp)==256*256);fclose(fp);parser();timezone_defaults();renders();renders_italian();interactive();errors();power_retries();power_button();rescue_report();memory_failures();unattended();account_page();repair();recovery_scenario();native_tests(portrait);link_tests();return 0;}

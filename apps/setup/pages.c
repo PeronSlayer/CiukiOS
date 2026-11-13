@@ -378,10 +378,19 @@ static void build_components(struct st_app *a)
     du_focus(a->ui, ST_ID_COMP + 1);
 }
 
+int64_t st_clock_basis(struct st_app *a, int64_t utc)
+{
+    int32_t offset;
+    if (!a->clock_utc && a->h.rtc_offset && !a->h.rtc_offset(a->h.ctx, &offset))
+        return st_zone_local_to_utc(a->tz, st_zones[a->tz].minutes, utc + offset);
+    return utc;
+}
+
 static void clock_refresh(struct st_app *a)
 {
     if (a->clock_edited) return;
     int64_t now = a->h.realtime ? a->h.realtime(a->h.ctx) : 0;
+    now = st_clock_basis(a, now);
     time_t local = (time_t)(now + st_zone_offset(a->tz, st_zones[a->tz].minutes, now));   /* G1: with DST */
     struct tm tm; gmtime_r(&local, &tm);
     snprintf(a->clock_text, sizeof(a->clock_text), "%04d-%02d-%02d %02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1,
@@ -1467,9 +1476,9 @@ static void combo_set(struct st_app *a, int id, int index)
     if (index >= (int)count) index = (int)count - 1;
     if (id == ST_ID_KBD) {
         a->kbd = index;
-        /* G1: until the user picks a zone, the keyboard's country decides. */
+        /* A keyboard change must not undo Language=it's Rome default. */
         if (!a->tz_chosen) {
-            int zone = st_zone_find(!strcmp(st_keyboards[index].id, "it") ? CIUKI_TZ_DEFAULT_ITALY : CIUKI_TZ_UTC);
+            int zone = st_zone_find(tz_default_zone(a->answers.language, st_keyboards[index].id));
             if (zone >= 0 && zone != a->tz) { a->tz = zone; clock_refresh(a); }
         }
     }
@@ -1642,7 +1651,7 @@ int st_page_event(struct st_app *a, const struct du_event *e)
             st_action(a, ST_ID_RECOVERY); return 1;     /* checks that installation for an interrupted run */
         }
         if (e->id == ST_ID_CLOCK) { a->clock_edited = 1; return 1; }
-        if (e->id == ST_ID_UTC) { a->clock_utc = e->index; return 1; }
+        if (e->id == ST_ID_UTC) { a->clock_utc = e->index; clock_refresh(a); return 1; }
         return 0;
     default: return 0;
     }

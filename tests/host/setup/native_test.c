@@ -48,6 +48,11 @@ int __wrap_waitpid(pid_t pid,int *status,int options){assert(pid==77&&options==W
 static uint32_t removable;
 static unsigned power_calls, presents;
 static int power_errno, power_query_result;
+int ciuki_time_zone(struct ciuki_time_zone *q,uint32_t operation)
+{
+    assert(operation==CIUKI_TIME_GET);
+    *q=(struct ciuki_time_zone){.flags=CIUKI_TIME_RTC_LOCAL,.local_seconds=1792713600,.utc_seconds=1792710000}; return 0;
+}
 int ciuki_display_info(int fd,struct ciuki_framebuffer_info *v){assert(fd==61);v->width=800;v->height=600;v->bpp=32;return 0;}
 int ciuki_surface_create(uint32_t w,uint32_t h,uint32_t fmt){assert(w==800&&h==600&&fmt==CIUKI_SURFACE_XRGB8888);return open("/dev/null",O_RDWR);}
 void *ciuki_surface_map(int fd,int prot){(void)fd;int zero=open("/dev/zero",O_RDWR);assert(zero>=0);void *p=mmap(NULL,800*600*4,prot,MAP_PRIVATE,zero,0);close(zero);return p;}
@@ -86,6 +91,7 @@ void native_tests(const uint32_t *portrait)
     const char *manifest="{\"boot_image\":{\"files\":[{\"component\":\"system\",\"path\":\"/System/VMM.ELF\",\"size\":4097},{\"component\":\"dos-unified\",\"path\":\"/DOS.IMG\",\"size\":1024}]},\"iso_tree\":[{\"path\":\"SOURCES/CIUKIOS.ZIP\",\"size\":8180}]}";
     put("mnt/d/CDMANIFE.JSN",manifest,strlen(manifest));
     struct st_host h;assert(!st_native_open(&h,61,62));removable=1u<<5;
+    int32_t offset=0;assert(h.rtc_offset && !h.rtc_offset(h.ctx,&offset) && offset==3600);
     char data[4096];size_t n=0;
     assert(h.read_file(NULL,"E:\\SYSTEM\\SETUP.STATE",data,sizeof(data),&n)==0&&n==strlen(state));
     assert(h.read_file(NULL,"E:\\SYSTEM\\SETUP.STATE",data,4,&n)==-EFBIG);

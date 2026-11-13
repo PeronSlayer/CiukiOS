@@ -7,6 +7,7 @@
 #include <ciuki/setup_mode.h>
 #include <ciuki/storage.h>
 #include <ciuki/systime.h>
+#include <ciuki/tzdefault.h>
 extern bool fs_rtc_store(uint16_t,uint16_t,uint8_t) __attribute__((weak));
 static bool leap_year(unsigned y) { return !(y%4) && (y%100 || !(y%400)); }
 int file_setup_clock(struct process *p,const struct ciuki_setup_clock *q)
@@ -32,8 +33,8 @@ int file_setup_clock(struct process *p,const struct ciuki_setup_clock *q)
 
 /* G1: system/settings/clock.cfg store of the time-zone service
  * (proc/timezone.c, codec in lib/tzrule.c). Clock start runs after
- * storage_init but before native process bootstrap; a missing or malformed
- * file keeps the historical UTC convention. */
+ * storage_init but before native process bootstrap. An unset zone is migrated
+ * from the machine locale by timezone.c before the qualified RTC is seeded. */
 #define CLOCK_CFG "C:\\system\\settings\\clock.cfg"
 static int clock_table(struct vfs_table **out)
 {
@@ -48,12 +49,39 @@ int timezone_store_read(char *text,size_t capacity,size_t *length)
 {
     struct vfs_table *t; int e=clock_table(&t); if (e) return e;
     int h=vfs_open(t,CLOCK_CFG,VFS_READ,VFS_DENY_NONE,0);
-    if (h<0) e=-ENOENT;
+    if (h<0) e=h==-FS_ENOENT ? -ENOENT : -EIO;
     else {
         size_t n=0; e=vfs_read(t,h,text,capacity,&n); vfs_close(t,h);
         if (!e && n==capacity) e=-E2BIG;
         if (!e) *length=n; else e=-EIO;
     }
+    vfs_table_destroy(t); desktop_buffer_free(t,sizeof(*t),MM_IO_REQUEST); return e;
+}
+int timezone_store_default(char *zone,size_t capacity)
+{
+    /* Same ceiling as desktop.cfg (apps/desktop/settings.h). No user profile
+     * or process language exists this early in boot: use machine settings. */
+    const size_t limit=65536;
+    struct vfs_table *t; int e=clock_table(&t); if (e) return e;
+    int h=vfs_open(t,"C:\\system\\settings\\desktop.cfg",VFS_READ,VFS_DENY_NONE,0);
+    char *text=0; const char *id=CIUKI_TZ_UTC;
+    if (h<0) e=h==-FS_ENOENT ? 0 : -EIO;
+    else {
+        text=desktop_buffer_alloc(limit+1,MM_IO_REQUEST);
+        if (!text) e=-ENOMEM;
+        else {
+            size_t n=0; e=vfs_read(t,h,text,limit+1,&n);
+            if (!e && n>limit) e=-E2BIG;
+            if (!e) id=tz_default_settings(text,n);
+        }
+        int closed=vfs_close(t,h); if (!e && closed) e=-EIO;
+    }
+    if (!e) {
+        size_t n=0; while (id[n]) n++;
+        if (n>=capacity) e=-E2BIG;
+        else for (size_t i=0;i<=n;i++) zone[i]=id[i];
+    }
+    if (text) desktop_buffer_free(text,limit+1,MM_IO_REQUEST);
     vfs_table_destroy(t); desktop_buffer_free(t,sizeof(*t),MM_IO_REQUEST); return e;
 }
 int timezone_store_write(const char *text,size_t length)
