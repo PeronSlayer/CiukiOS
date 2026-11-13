@@ -8877,11 +8877,19 @@ frame (review P1). Bits 6..8 stay reserved for owned-window styles.
 #define DESK_V3_BORDER 512u
 #define DESK_V3_DLGFRAME 1024u
 #define DESK_V3_NOTASK 2048u
-#define DESK_V3_POPUP_BITS (DESK_V3_BORDER|DESK_V3_DLGFRAME|DESK_V3_NOTASK)
-#define DESK_V3_STYLES 3647u
 ```
 
-0..5 and 9..11
+Exact captionless frame width, plus an independent sizing capability.
+Legacy flags retain their original geometry for native clients.
+
+```c
+#define DESK_V3_FRAME_EXACT 4096u
+#define DESK_V3_FRAME_SHIFT 13u
+#define DESK_V3_FRAME_MASK 57344u
+#define DESK_V3_SIZING 65536u
+#define DESK_V3_POPUP_BITS (DESK_V3_BORDER|DESK_V3_DLGFRAME|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING)
+#define DESK_V3_STYLES (3647u|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING)
+```
 
 The width of a POPUP's captionless frame on each side.
 
@@ -8889,6 +8897,7 @@ The width of a POPUP's captionless frame on each side.
 static inline int desk_popup_border(uint32_t style)
 {
     if ((style&3u)!=DESK_V3_POPUP) return 0;
+    if (style&DESK_V3_FRAME_EXACT) return (int)((style&DESK_V3_FRAME_MASK)>>DESK_V3_FRAME_SHIFT);
     unsigned f=style&(DESK_V3_BORDER|DESK_V3_DLGFRAME);
     return f==(DESK_V3_BORDER|DESK_V3_DLGFRAME) ? 4 : f==DESK_V3_DLGFRAME ? 3 : f ? 1 : 0;
 }
@@ -8898,6 +8907,9 @@ CREATE_WINDOW: legacy payload = 36 + title bytes, initially shown.
 Extended payload = legacy payload followed by u32 version, u32 state.
 State uses PLACE values: 0 shown, 1 minimized, 2 hidden, 3 maximized.
 The state is installed before CONFIGURE, records or activation.
+
+ACTIVATE requests are 8 bytes (focus, app-active). Server events accept
+an optional third DWORD: the opposite Win32 UI thread, 0 for native/shell.
 
 ```c
 #define DESK_V3_CREATE_STATE_VERSION 1u
@@ -8933,7 +8945,7 @@ CURSOR_BITMAP: id,hot-x,hot-y + one 32x32 ARGB8888 surface fd;
 POINTER: flags,clip-x,clip-y,clip-w,clip-h; WARP: logical client x,y;
 LEASE: action (0 release,1 request,2 CDS carrier request),w,h,bpp;
 RESULT: request-opcode,signed errno; CONFIGURE: w,h,scale,configure-serial,physical-client-x,physical-client-y,show,style;
-ACTIVATE: focus,active; LEASE_EVENT: state,generation,w,h,bpp;
+ACTIVATE: focus,active[,opposite-win32-tid] (server extension only); LEASE_EVENT: state,generation,w,h,bpp;
 additive 72-byte LEASE_EVENT: above + token,fb-generation,mode,scale,
 source-w,source-h,pitch,size,format,native-w,native-h,native-bpp,signed-error.
 Legacy 20-byte events remain readable; v1/v2.1 are unchanged.
