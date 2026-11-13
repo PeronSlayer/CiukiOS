@@ -289,7 +289,7 @@ void desk_drop_client(struct desktop *d, int i)
         if (d->pointer_animation==c->v3_cursor_image[k]) { d->pointer_animation=NULL; d->pointer_next=0; }
         free(c->v3_cursor_image[k]);
     }
-    free(c->v3_over); tx_release(d,c); free(c->v3_cursor_pixels); free(c->v3_icon16);
+    free(c->v3_over); free(c->task_snapshot); tx_release(d,c); free(c->v3_cursor_pixels); free(c->v3_icon16);
     if (c->channel >= 0 && !c->v3_peer && !c->channel_invalid) d->ops.close(c->channel);
     if (d->about == i) d->about = -1;
     if (c->internal) desk_internal_closed(d, i);
@@ -575,6 +575,7 @@ static void configure(struct desktop *d, int i, int committed)
     }
     desk_queue(d, i, &m);
 }
+static void task_windows_refill(struct desktop *,int);
 void desk_flush(struct desktop *d, int i)
 {
     struct desk_client *c = &d->clients[i];
@@ -582,6 +583,7 @@ void desk_flush(struct desktop *d, int i)
     if (c->v3_failed) { desk_drop_client(d,i); return; }
     unsigned budget = DESK_TX_MAX;
     v3_refill(d,i);
+    task_windows_refill(d,i);
     while (c->channel >= 0 && c->tx_count && budget--) {
         struct ciuki_message *message = &c->tx[c->tx_head];
         unsigned flags = DONTWAIT;
@@ -647,6 +649,7 @@ void desk_flush(struct desktop *d, int i)
         c->tx_head = (c->tx_head + 1) % DESK_TX_MAX; c->tx_count--;
         c->v3_progress_ns = d->now_ns;
         v3_refill(d,i);
+        task_windows_refill(d,i);
     }
     if (c->channel>=0 && c->gfx_reply_pending && c->tx_count<DESK_TX_MAX)
         desk_gfx_complete(d,i,c->gfx_result,c->gfx_completed_ns,c->gfx_next_ns);
@@ -2651,41 +2654,62 @@ static int window_slot(const struct desktop *d, uint32_t id)
     for (int i=0; i<DESK_CLIENTS; i++) if (id && d->clients[i].window && d->clients[i].window_id==id) return i;
     return -1;
 }
+struct desk_task_row { uint32_t id,pid,flags; char title[DESK_TITLE_MAX+1]; };
+struct desk_task_snapshot {
+    uint32_t serial;
+    unsigned count,next;
+    struct desk_task_row rows[];
+};
+static void task_windows_refill(struct desktop *d,int index)
+{
+    struct desk_client *c=&d->clients[index];
+    while (c->task_snapshot && c->channel>=0 && !c->v3_over_count && c->tx_count<DESK_TX_MAX && tx_ready(d,c)) {
+        struct desk_task_snapshot *s=c->task_snapshot;
+        const struct desk_task_row *r=&s->rows[s->next];
+        unsigned n=(unsigned)strlen(r->title);
+        struct ciuki_message m; desk_message(&m,DESK_WINDOW_INFO,32+n);
+        desk_put32(m.data+4,s->serial); desk_put32(m.data+8,s->next); desk_put32(m.data+12,s->count);
+        desk_put32(m.data+16,r->id); desk_put32(m.data+20,r->pid);
+        desk_put32(m.data+24,r->flags); desk_put32(m.data+28,n); memcpy(m.data+32,r->title,n);
+        desk_queue(d,index,&m);
+        if (++s->next >= s->count) { free(s); c->task_snapshot=NULL; }
+    }
+}
 void desk_task_windows(struct desktop *d, int index, uint32_t serial)
 {
     struct desk_client *requester=&d->clients[index];
     unsigned count=0;
     for (int i=0; i<DESK_CLIENTS; i++) count+=d->clients[i].window!=0;
     struct ciuki_message m;
-    if (DESK_TX_MAX-requester->tx_count < (count ? count : 1)) {
-        /* Never deliver a partial list: the client retries on its next refresh. */
+    /* One immutable snapshot per requester. A retry supersedes the unsent
+     * tail; already queued rows retain their old serial and are ignored by
+     * the client's new query. No client can make the compositor wait. */
+    free(requester->task_snapshot); requester->task_snapshot=NULL;
+    struct desk_task_snapshot *snapshot=calloc(1,sizeof(*snapshot)+(count ? count : 1)*sizeof(snapshot->rows[0]));
+    if (!snapshot) {
         desk_message(&m,DESK_TASK_RESULT,16); desk_put32(m.data+4,serial);
-        desk_put32(m.data+8,DESK_WINDOWS_QUERY); desk_put32(m.data+12,(uint32_t)-EAGAIN);
+        desk_put32(m.data+8,DESK_WINDOWS_QUERY); desk_put32(m.data+12,(uint32_t)-ENOMEM);
         desk_queue(d,index,&m); return;
     }
-    if (!count) {
-        desk_message(&m,DESK_WINDOW_INFO,32); desk_put32(m.data+4,serial); desk_queue(d,index,&m); return;
-    }
+    snapshot->serial=serial; snapshot->count=count; requester->task_snapshot=snapshot;
     unsigned at=0;
     for (int i=0; i<DESK_CLIENTS; i++) {
         const struct desk_client *c=&d->clients[i];
         if (!c->window) continue;
-        char title[DESK_TITLE_MAX+1]; unsigned n=0;
+        struct desk_task_row *row=&snapshot->rows[at++];
+        char *title=row->title; unsigned n=0;
         for (unsigned k=0;k<DESK_TITLE_MAX && c->title[k];k++) {
             unsigned char ch=(unsigned char)c->title[k];
             if (ch<128) title[n++]=(char)ch;
             else if ((ch&0xc0)!=0x80) title[n++]='?';
         }
         if (!n) { const char *w=_("Windows program"); n=strlen(w); if (n>DESK_TITLE_MAX) n=DESK_TITLE_MAX; memcpy(title,w,n); }
-        uint32_t flags=(c->unresponsive ? DESK_WINDOW_UNRESPONSIVE : 0) | (c->minimized ? DESK_WINDOW_MINIMIZED : 0) |
+        row->flags=(c->unresponsive ? DESK_WINDOW_UNRESPONSIVE : 0) | (c->minimized ? DESK_WINDOW_MINIMIZED : 0) |
             (d->focus==i ? DESK_WINDOW_FOCUSED : 0) | (c->internal ? DESK_WINDOW_INTERNAL : 0) |
             (c->closing ? DESK_WINDOW_CLOSING : 0);
-        desk_message(&m,DESK_WINDOW_INFO,32+n);
-        desk_put32(m.data+4,serial); desk_put32(m.data+8,at++); desk_put32(m.data+12,count);
-        desk_put32(m.data+16,c->window_id); desk_put32(m.data+20,c->internal ? d->self_pid : c->pid);
-        desk_put32(m.data+24,flags); desk_put32(m.data+28,n); memcpy(m.data+32,title,n);
-        desk_queue(d,index,&m);
+        row->id=c->window_id; row->pid=c->internal ? d->self_pid : c->pid;
     }
+    task_windows_refill(d,index);
 }
 int desk_task_end(struct desktop *d, uint32_t window_id, uint32_t pid)
 {
@@ -2793,6 +2817,22 @@ static int task_launch(struct desktop *d,const struct desk_program *program,
     launch_clear(d);
     d->launch_deferred=0;
     if (d->power.state) return -EBUSY;
+    if (!strcmp(program->name,"tasks")) {
+        /* All entry points (menu, Run, shortcuts and client requests) share
+         * the launch-bound role. A reserved async slot already owns this
+         * instance, even before its PID and CREATE_WINDOW arrive. */
+        for (int i=0;i<DESK_CLIENTS;i++) {
+            struct desk_client *c=&d->clients[i];
+            if (c->channel<0 || !c->taskman || c->owned_sub || c->closing) continue;
+            if (c->window) {
+                if (c->collapsed) desk_collapse(d,i);
+                (void)desk_task_switch(d,c->window_id);
+            }
+            /* PID 0 acknowledges reuse of an admitted spawn immediately;
+             * it must not defer a reply to a second, nonexistent launch. */
+            return (int)c->pid;
+        }
+    }
     if (!d->launch) return -ENOSYS;
     d->launch_arg=argument && argument[0] ? argument : NULL;
     for (unsigned a=0;a<count;a++) d->launch_argv[a]=args[a];

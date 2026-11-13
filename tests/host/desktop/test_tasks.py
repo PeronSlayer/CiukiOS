@@ -63,16 +63,44 @@ ICONS = load("tasks_icon_assets", ROOT / "tests/host/desktop/icon_assets.py")
 
 
 class TasksTests(unittest.TestCase):
-    def run_native(self, name, sources, capture=False):
+    def test_real_startup_and_task_actions(self):
+        from .test_desktop import SHELL_SOURCES
+        sources = [f"apps/desktop/{n}.c" for n in ("protocol", "client", "input", "compositor", "theme")]
+        sources += SHELL_SOURCES
+        sources += [*ICONS.SOURCES, "apps/tasks/model.c", "apps/tasks/view.c",
+                    "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c",
+                    "tests/host/desktop/resize_transport.c", "tests/host/desktop/resize_client.c",
+                    "tests/host/desktop/tasks_startup_test.c"]
+        self.run_native("tasks-startup", sources, startup=True)
+
+    def run_native(self, name, sources, capture=False, startup=False):
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=name + "-", dir=parent) as temp:
             folder = Path(temp)
             env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0")
             binary = folder / name
-            subprocess.run([*FLAGS, *INCLUDES, *ICONS.defines(), *(str(ROOT / s) for s in sources), "-o", str(binary)],
+            extra = []
+            if startup:
+                include = folder / "include"
+                include.mkdir()
+                (include / "ciuki").symlink_to(ROOT / "sdk/sysroot-overlay/include/ciuki", target_is_directory=True)
+                extra = ["-include", str(ROOT / "tests/host/desktop/replay_base.h"), "-I", str(include), "-pthread"]
+            subprocess.run([*FLAGS, *extra, *INCLUDES, *ICONS.defines(), *(str(ROOT / s) for s in sources), "-o", str(binary)],
                            check=True, env=env)
-            subprocess.run([str(binary), *([str(folder)] if capture else [])], check=True, env=env)
+            if startup:
+                load("tasks_l10n_build", ROOT / "scripts/l10n.py").compile_all(ROOT, folder / "locale")
+                for language in ("en_US", "it_IT.UTF-8"):
+                    for theme in ("Ciuki Blue", "Platinum"):
+                        with self.subTest(language=language, theme=theme):
+                            child_env = {k: v for k, v in env.items() if k not in ("LC_ALL", "LC_MESSAGES", "LANG",
+                                         "CIUKI_SETTINGS", "CIUKI_PROFILE_SETTINGS", "CIUKI_LOCALE_DIR")}
+                            child_env.update(LC_MESSAGES=language, CIUKI_LOCALE_DIR=str(folder / "locale"))
+                            result = subprocess.run([str(binary), theme], capture_output=True, text=True, env=child_env, timeout=30)
+                            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                            print(language, theme, result.stdout.strip())
+            else:
+                subprocess.run([str(binary), *([str(folder)] if capture else [])], check=True, env=env)
             for p in folder.glob("*.xrgb"):
                 capture_frame(p.stem, p.read_bytes(), 400, 420)
             return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.glob("*.xrgb"))}

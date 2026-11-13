@@ -178,6 +178,14 @@ void rt_client_tests(void)
     rt_creation_typeahead();
     rt_topmost_flags();
     static struct du_window w; static struct du_ui u;
+    rt_reset();
+    assert(du_window_open(&w,&u,3,400,300,"\xc0\xaf")==-1 && errno==EINVAL);
+    assert(!rt_surfaces() && !rt_handles() && !rt_mappings());
+    rt_epipe=1;
+    assert(du_window_open(&w,&u,3,400,300,"Task Manager")==-1 && errno==EPIPE);
+    assert(!rt_surfaces() && !rt_handles() && !rt_mappings() && !w.back && !w.completion);
+    rt_reset();
+    puts("PASS fx-taskmgr toolkit startup: malformed title refused locally, EPIPE frees buffers, completion and surface without caller cleanup");
     rt_power_tests();
     open_window(&w,&u);
     u.mouse_x=15; u.mouse_y=40;

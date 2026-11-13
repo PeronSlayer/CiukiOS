@@ -36,6 +36,7 @@ static void setup(unsigned w, unsigned h)
 { fake_reset(); assert(!desk_ignore_sigpipe()); desk_init(&d,&fake_ops,w,h); }
 static void cleanup(void)
 { for (int i=0; i<DESK_CLIENTS; i++) desk_drop_client(&d,i); desk_render_release(&d); assert(!fake_live()); }
+#include "taskmgr_test.h"
 static void test_creation_typeahead(void)
 {
     for (unsigned version=1;version<=2;version++) {
@@ -1967,6 +1968,7 @@ static void test_web_desktop_layer(void)
 
 int main(void)
 {
+    test_taskmgr_utf8(); test_taskmgr_single_instance(); test_taskmgr_large_list();
     test_web_desktop_layer();
     test_creation_typeahead();
     test_joystick_broker();

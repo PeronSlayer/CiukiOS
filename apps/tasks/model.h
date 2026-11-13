@@ -31,8 +31,9 @@ struct tm_model {
     unsigned history_count;
     int sort, descending;
     struct tm_window windows[TM_WINDOWS], pending[TM_WINDOWS];
-    unsigned window_count, pending_count;
-    uint32_t window_serial, pending_mask;
+    unsigned window_count, pending_count, pending_received;
+    uint32_t window_serial;
+    uint8_t pending_seen[TM_WINDOWS];
     uint64_t performance[9];
 };
 void tm_init(struct tm_model *);

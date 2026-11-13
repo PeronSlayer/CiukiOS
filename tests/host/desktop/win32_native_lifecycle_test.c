@@ -44,15 +44,25 @@ static unsigned native_launches,dos_launches;
 static int dos_native_root;
 static int expected_show=1;
 static unsigned expected_origin;
+static unsigned taskman_reuses;
 static _Atomic unsigned autoplay_fixture;
 static unsigned autoplay_spawned, autoplay_release;
 static int autoplay_report;
 static uint32_t autoplay_pid=701;
 static _Thread_local int autoplay_rpc;
 int desk_task_launch(struct desktop *d,const char *name,const char *arg)
-{assert(d->launch_request.origin==expected_origin);assert(pthread_equal(pthread_self(),desktop_thread));assert(d && d->launch_show==3 && !strcmp(name,"dosbox") && !strcmp(arg,dos_native_root ? "D:\\PROGRA~7\\LONGAP~9.EXE" : "E:\\INSTALL.BAT"));dos_launches++;return 152;}
+{
+    if (!strcmp(name,"tasks")) {
+        assert(!arg && !strcmp(d->launch_cwd,"/Programs")); taskman_reuses++; return 142;
+    }
+    assert(d->launch_request.origin==expected_origin);assert(pthread_equal(pthread_self(),desktop_thread));assert(d && d->launch_show==3 && !strcmp(name,"dosbox") && !strcmp(arg,dos_native_root ? "D:\\PROGRA~7\\LONGAP~9.EXE" : "E:\\INSTALL.BAT"));dos_launches++;return 152;
+}
 int desk_task_launch_args(struct desktop *d,const char *name,const char *const *args,unsigned count)
 {
+    if (!strcmp(name,"tasks")) {
+        assert(count==1 && !strcmp(args[0],"--test=tasks") && !strcmp(d->launch_cwd,"/Programs"));
+        taskman_reuses++; return 142;
+    }
     assert(count==12 && !strcmp(args[0],"--executable") && !strcmp(args[2],"--arguments") && !strcmp(args[4],"--directory"));
     assert(!strcmp(args[8],"--physical-executable") && !strcmp(args[10],"--physical-directory"));
     assert(!strcmp(args[6],"--profile-key"));
@@ -303,6 +313,14 @@ int main(void)
     strcpy(r.target,"C:\\Documents\\control");r.arguments[0]=0;
     assert(desk_w32_native_shortcut(&d,&r)==-EPERM && native_launches==3);
     puts("PASS reserved native identity cannot be forged by a similarly named user ELF");
+    strcpy(r.target,"C:\\Programs\\tasks");
+    assert(desk_w32_native_shortcut(&d,&r)==142 && taskman_reuses==1 && native_launches==3);
+    assert(!strcmp(d.launch_arg,"retained") && !strcmp(d.launch_argv[0],"sentinel"));
+    strcpy(r.arguments,"--test=tasks");
+    assert(desk_w32_native_shortcut(&d,&r)==142 && taskman_reuses==2 && native_launches==3);
+    strcpy(r.target,"C:\\Documents\\tasks");
+    assert(desk_w32_native_shortcut(&d,&r)==-EPERM && taskman_reuses==2);
+    puts("PASS fx-taskmgr native shortcut shares Task Manager admission, preserves state, refuses forged identity");
     puts("PASS native shortcut uses existing launcher identity, extended argument vector, retained launch state and child-specific cwd");
     puts("PASS native desktop wiring: exact authorized child, crash/kill restart, flush-exit barrier, no restart during power-off, Cancel resumes service, failed flush blocks power-off");
     many_arguments=0;idle_traffic(&d);

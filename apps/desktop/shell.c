@@ -6850,8 +6850,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
         for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].taskman) tasks=i;
         if (tasks>=0 && d->focus==tasks && !d->session.state) {
             if (desk_internal_open(d,DESK_INTERNAL_SHUTDOWN)>=0) { d->sh.shutdown_choice=1; d->sh.shutdown_sel=SD_RESTART; damage_all(d); }
-        } else if (tasks>=0) { if (d->clients[tasks].minimized) desk_minimize(d,tasks); else desk_focus(d,tasks); }
-        else launch_named(d,"tasks",NULL);
+        } else launch_named(d,"tasks",NULL);
         desk_v3_restack(d);
         d->sh.alt_used=1; return 1;
     }
@@ -6971,10 +6970,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
         !dos_key_passes(d,CIUKI_DOSVM_KEY_CTRL_ESC)) {
         if (value == 1) {
             if (d->sh.levels) desk_menu_close(d);
-            int tasks=-1;
-            for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window && d->clients[i].taskman) tasks=i;
-            if (tasks>=0) { if (d->clients[tasks].minimized) desk_minimize(d,tasks); else desk_focus(d,tasks); }
-            else launch_named(d,"tasks",NULL);
+            launch_named(d,"tasks",NULL);
         }
         return 1;
     }

@@ -122,6 +122,19 @@ int main(void)
     assert(m.windows[0].id == 4 && m.windows[1].id == 8 && m.windows[2].id == 9); /* title, PID, id */
     tm_windows_begin(&m, 43); assert(tm_window_info(&m, 43, 0, 0, 0, 0, 0, "") == 1 && !m.window_count);
 
+    /* The desktop admits 320 windows, beyond the original 32-bit bitmap.
+     * Out-of-order/duplicate rows must not publish an incomplete snapshot. */
+    tm_windows_begin(&m, 44);
+    for (unsigned i=TM_WINDOWS;i-- > 1;) {
+        assert(tm_window_info(&m,44,i,TM_WINDOWS,i+1,i+10,0,"Task")==0);
+        assert(tm_window_info(&m,44,i,TM_WINDOWS,i+1,i+10,0,"Task")==0);
+    }
+    assert(!m.window_count);
+    assert(tm_window_info(&m,44,0,TM_WINDOWS,1,10,0,"Task")==1 && m.window_count==TM_WINDOWS);
+    tm_windows_begin(&m,45);
+    assert(tm_window_info(&m,44,0,TM_WINDOWS,1,10,0,"late")==-1);
+    assert(tm_window_info(&m,45,0,1,1,10,0,"one")==1 && m.window_count==1);
+
     /* End Process routing: system, the desktop, its group, others, gone. */
     tm_sort(&m, TM_PID, 0);
     assert(tm_route(&m, 0, 5) == TM_REFUSE_SYSTEM && tm_route(&m, 1, 5) == TM_REFUSE_SYSTEM);

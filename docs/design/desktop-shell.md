@@ -906,6 +906,17 @@ in that legacy view, while v3 captions remain intact. Empty captions use
 precedes activation, and applying a clip immediately confines the current
 pointer without manufacturing a raw motion event.
 
+fx-taskmgr: native main and owned CREATE_WINDOW/SET_TITLE captions share the
+validated UTF-8 encoding and the 63-byte limit. Legacy window-list captions
+keep the ASCII projection above. The desktop captures an immutable list of up
+to DESK_CLIENT_SLOTS rows, streams it through its bounded transmit ring and
+discards an unsent tail on retry/disconnect. Task Manager assembles distinct
+rows for the entire advertised capacity before publishing a list. All native
+Task Manager launch routes, including resolved shortcuts, reuse its
+launch-bound connection, restore/unshade its window and focus it. Repeated
+requests during spawn admission acknowledge that existing launch without
+creating another child or deferring a second completion.
+
 Native adapter signatures (strong definitions replace the failing defaults):
 
 ```c

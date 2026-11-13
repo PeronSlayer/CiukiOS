@@ -265,6 +265,7 @@ struct desk_client {
      * of a V3 or owned window queue on their connection's ring. */
     struct ciuki_message *tx;
     unsigned tx_head, tx_count;
+    struct desk_task_snapshot *task_snapshot; /* bounded WINDOW_INFO stream, freed with the connection */
 };
 static inline int desk_web_client(const struct desk_client *c)
 { return c->version==DESK_V3_VERSION && (c->v3_style&DESK_V3_DESKTOP); }

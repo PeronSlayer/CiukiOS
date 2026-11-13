@@ -37,7 +37,7 @@ static struct surface surfaces[128];
 static struct { struct surface *s; int writable; } fds[256];
 static struct ciuki_message in[256], out[256];
 static unsigned in_head, in_count, out_head, out_count;
-int rt_block, rt_fail_create, rt_fail_map, rt_eof;
+int rt_block, rt_fail_create, rt_fail_map, rt_eof, rt_epipe;
 unsigned rt_surfaces(void) { unsigned n=0; for(unsigned i=0;i<128;i++) n+=surfaces[i].pixels!=NULL; return n; }
 unsigned rt_mappings(void) { unsigned n=0; for(unsigned i=0;i<128;i++) n+=surfaces[i].maps; return n; }
 unsigned rt_handles(void) { unsigned n=0; for(unsigned i=0;i<256;i++) n+=fds[i].s!=NULL; return n; }
@@ -48,7 +48,7 @@ void rt_reset(void)
     assert(!rt_surfaces() && !rt_handles() && !rt_mappings());
     assert(!in_count && !out_count);
     memset(fds,0,sizeof(fds)); in_head=out_head=0;
-    rt_block=rt_fail_create=rt_fail_map=rt_eof=0;
+    rt_block=rt_fail_create=rt_fail_map=rt_eof=rt_epipe=0;
 }
 static int fd_new(struct surface *s, int writable)
 {
@@ -109,6 +109,7 @@ int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {
     if (fd>=256 && fd<1024) return write(completion_out[fd],m,sizeof(*m))==(ssize_t)sizeof(*m) ? 0 : -1;
     assert(fd==3 && (flags & DONTWAIT) && !(flags & ~(DONTWAIT | CIUKI_CHANNEL_FOCUS | CIUKI_CHANNEL_UNFOCUS | CIUKI_CHANNEL_INPUT)));
+    if(rt_epipe) { errno=EPIPE; return -1; }
     if(rt_block) { errno=EAGAIN; return -1; }
     assert(out_count<256 && m->fd_count<=1);
     struct ciuki_message copy=*m; copy.sender_pid=42;

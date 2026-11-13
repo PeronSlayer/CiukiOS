@@ -3,7 +3,7 @@
 #define RESIZE_TRANSPORT_H
 #include "../../../apps/desktop/desktop.h"
 extern const struct desk_ops rt_ops;
-extern int rt_block, rt_fail_create, rt_fail_map, rt_eof;
+extern int rt_block, rt_fail_create, rt_fail_map, rt_eof, rt_epipe;
 void rt_reset(void);
 unsigned rt_surfaces(void);
 unsigned rt_mappings(void);

@@ -454,10 +454,14 @@ int desk_w32_native_shortcut(struct desktop *d,const struct desk_launch_record *
     d->launch_arg=NULL;d->launch_cwd=requested;
     for(unsigned k=0;k<CIUKI_ARGV_MAX;k++)d->launch_argv[k]=k<(unsigned)n ? words[k] : NULL;
     int saved_show=d->launch_show;d->launch_show=(int)r->show;
-    int pid=d->launch(d,&program),error=errno;
+    /* Native shortcuts normally use the resolved ELF directly. Task Manager
+     * must share menu/Run admission, including a spawn still in flight. */
+    int tasks=!strcmp(name,"tasks");
+    int pid=tasks ? (n ? desk_task_launch_args(d,name,(const char *const *)words,(unsigned)n) : desk_task_launch(d,name,NULL)) : d->launch(d,&program);
+    int error=errno;
     d->launch_show=saved_show;
     d->launch_arg=arg;d->launch_cwd=cwd;memcpy(d->launch_argv,saved,sizeof(saved));
-    if(pid>=0)return pid;
+    if(tasks || pid>=0)return pid;
     return pid==-1 ? -(error ? error : EIO) : pid;
 }
 /* SIGTERM runs the production f5-07A wr_flush exit boundary. Reap must

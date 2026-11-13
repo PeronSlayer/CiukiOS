@@ -129,10 +129,11 @@ static int window_open(struct du_window *w, struct du_ui *u, int channel, int wi
     for (unsigned k = 0; k < DU_POPUPS; k++) w->owned_popups[k].surface = -1;
     for (unsigned k = 0; k < DU_TOOLS; k++) w->owned_tools[k].surface = -1;
     w->resizable = min_width > 0 && min_height > 0;
-    size_t len = strlen(title);
+    size_t len = title ? strlen(title) : 0;
     if (!len || len > DESK_TITLE_MAX || width <= 0 || height <= 0 ||
         min_width < 0 || min_height < 0 || (min_width == 0) != (min_height == 0) ||
-        min_width > width || min_height > height) { errno = EINVAL; return -1; }
+        min_width > width || min_height > height ||
+        !desk_utf8_valid((const uint8_t *)title,(unsigned)len)) { errno = EINVAL; return -1; }
     (void)desk_theme_poll(DESK_SETTINGS_PATH,du_now());
     uint64_t themed=du_now();
     w->dpi=desk_appearance_active ? desk_appearance.dpi : 96;
@@ -183,6 +184,7 @@ static int window_open(struct du_window *w, struct du_ui *u, int channel, int wi
     clip_window=w; du_clip_bind(native_clip,w);
     desk_message(&m, DESK_POWER_REPLY, 12); desk_put32(m.data+8,1); queue(w,&m);
     int result=flush(w);
+    if (result) goto fail;
     if (!result && !startup.window) {
         startup.window=w; startup.opened=began; startup.ready=du_now();
         startup.render_begin=startup.render_end=startup.copy_end=0;
@@ -375,8 +377,7 @@ int du_window_set_title(struct du_window *w, const char *title)
 {
     size_t n = title ? strlen(title) : 0;
     if (!n || n > DESK_TITLE_MAX) { errno = EINVAL; return -1; }
-    for (size_t i = 0; i < n; i++)
-        if ((unsigned char)title[i] < 32 || (unsigned char)title[i] > 126) { errno = EINVAL; return -1; }
+    if (!desk_utf8_valid((const uint8_t *)title,(unsigned)n)) { errno = EINVAL; return -1; }
     struct ciuki_message msg;
     desk_message(&msg, DESK_SET_TITLE, 8 + (unsigned)n);
     desk_put32(msg.data + 4, (uint32_t)n); memcpy(msg.data + 8, title, n);

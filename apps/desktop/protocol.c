@@ -903,13 +903,10 @@ int desk_parse(const struct ciuki_message *m, int client,
         if (!t || t > DESK_TITLE_MAX || (m->length != 16 + t + (resize ? 28u : 0u) &&
              !(placement && m->length == 16+t+28+24)) ||
             p->width != s->width || p->height != s->height) return 0;
-        /* fx-owned-dialogs: an owned window's title is UTF-8 (dialog titles
-         * are translated); a main window's stays printable ASCII. */
-        if (m->data[3] && !desk_utf8_valid(m->data + 16, t)) return 0;
-        for (unsigned i = 0; i < t; i++) {
-            if (m->data[16+i] < 32 || (m->data[16+i] > 126 && !m->data[3])) return 0;
-            p->title[i] = (char)m->data[16+i];
-        }
+        /* Main and owned captions are translated UTF-8. Validate complete
+         * sequences before accepting either; limits still count bytes. */
+        if (!desk_utf8_valid(m->data + 16, t)) return 0;
+        memcpy(p->title,m->data+16,t);
         n = 16 + t;
         if (resize) {
             p->flags = desk_get32(m->data + n);
@@ -969,11 +966,8 @@ int desk_parse(const struct ciuki_message *m, int client,
         if (!client || m->data[0] != DESK_SHELL_VERSION || m->length < 9) return 0;
         unsigned t = desk_get32(m->data + 4);
         if (!t || t > DESK_TITLE_MAX || m->length != 8 + t) return 0;
-        if (m->data[3] && !desk_utf8_valid(m->data + 8, t)) return 0;
-        for (unsigned i = 0; i < t; i++) {
-            if (m->data[8 + i] < 32 || (m->data[8 + i] > 126 && !m->data[3])) return 0;
-            p->title[i] = (char)m->data[8 + i];
-        }
+        if (!desk_utf8_valid(m->data + 8, t)) return 0;
+        memcpy(p->title,m->data+8,t);
         n = 8 + t;
         break;
     }

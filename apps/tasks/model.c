@@ -161,7 +161,8 @@ const struct tm_process *tm_find(const struct tm_model *m, uint32_t pid)
 }
 void tm_windows_begin(struct tm_model *m, uint32_t serial)
 {
-    m->window_serial = serial; m->pending_count = 0; m->pending_mask = 0;
+    m->window_serial = serial; m->pending_count = m->pending_received = 0;
+    memset(m->pending_seen,0,sizeof(m->pending_seen));
 }
 static int window_order(const void *a, const void *b)
 {
@@ -173,8 +174,8 @@ static int window_order(const void *a, const void *b)
 int tm_window_info(struct tm_model *m, uint32_t serial, uint32_t index, uint32_t count,
                    uint32_t id, uint32_t pid, uint32_t flags, const char *title)
 {
-    if (serial != m->window_serial || count > TM_WINDOWS || (count && index >= count)) return -1;
-    if (m->pending_mask && count != m->pending_count) return -1;
+    if (!serial || serial != m->window_serial || count > TM_WINDOWS || (count && index >= count)) return -1;
+    if (m->pending_received && count != m->pending_count) return -1;
     if (!count) {
         m->window_count = 0; m->window_serial = 0; return 1;
     }
@@ -182,12 +183,12 @@ int tm_window_info(struct tm_model *m, uint32_t serial, uint32_t index, uint32_t
     struct tm_window *w = &m->pending[index];
     w->id = id; w->pid = pid; w->flags = flags;
     snprintf(w->title, sizeof(w->title), "%s", title ? title : "");
-    m->pending_mask |= 1u << index;
-    if (m->pending_mask != (count == 32 ? UINT32_MAX : (1u << count) - 1)) return 0;
+    if (!m->pending_seen[index]) { m->pending_seen[index]=1; m->pending_received++; }
+    if (m->pending_received != count) return 0;
     memcpy(m->windows, m->pending, count * sizeof(m->windows[0]));
     m->window_count = count;
     qsort(m->windows, count, sizeof(m->windows[0]), window_order);
-    m->window_serial = 0; m->pending_mask = 0;
+    m->window_serial = 0; m->pending_received = 0;
     return 1;
 }
 enum tm_route tm_route(const struct tm_model *m, uint32_t pid, uint32_t desktop_pid)
