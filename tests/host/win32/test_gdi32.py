@@ -143,6 +143,21 @@ class Gdi32Tests(unittest.TestCase):
     def test_rle_skips(self): self.execute("rle-skips")
     def test_rle_bands(self): self.execute("rle-bands")
 
+    def test_installer_clipped_damage_and_bounded_solid_fill_work(self):
+        binary = self.out/'instpaint-tests'
+        sources = [s for s in self.sources if s != HERE/'engine_test.c'] + [HERE/'instpaint_test.c']
+        subprocess.run(['clang', *self.flags, '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-Wl,--wrap=gdi_encode_color', '-Wl,--wrap=gdi_visible',
+                        *map(str, sources), str(self.fontlib), '-pthread', '-o', str(binary)],
+                       check=True, env=self.env)
+        for mode in ('damage', 'work', 'benchmark'):
+            with self.subTest(mode=mode):
+                p = subprocess.run([str(binary), mode], capture_output=True, text=True,
+                                   env=self.env, timeout=60)
+                self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+                self.assertIn('PASS instpaint', p.stdout)
+                print(p.stdout, end='')
+
     def test_legacy_dib(self): self.execute("legacy-dib")
 
     def test_sierra_utility_paths_and_metafiles(self): self.execute('utility-paths')

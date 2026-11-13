@@ -436,6 +436,16 @@ static BOOL blt_covered(struct dc *d, int x, int y, int w, int height,
     return 0;
   int dw = p[1].x - p[0].x, dh = p[1].y - p[0].y;
   unsigned r = (rop >> 16) & 255;
+  /* USER's background erases use solid PATCOPY via PatBlt. Share the
+   * clipped fill path, retaining the generic engine's extent validation,
+   * formats, reflected transfers and all other raster operations. */
+  struct object *brush = r == 0xf0 ? gdi_object(d->s.brush, GDI_BRUSH) : 0;
+  if (brush && brush->u.brush.log.lbStyle == BS_SOLID && !coverage && key < 0 &&
+      dw > 0 && dw <= GDI_LIMIT && dh > 0 && dh <= GDI_LIMIT &&
+      p[0].x >= -GDI_LIMIT && p[0].x <= GDI_LIMIT &&
+      p[0].y >= -GDI_LIMIT && p[0].y <= GDI_LIMIT &&
+      w32_dib_validate(gdi_target(d)))
+    return gdi_fill(d, (RECT){p[0].x, p[0].y, p[1].x, p[1].y}, d->s.brush, 0);
   DWORD pixels[64];
   struct w32_dib pattern;
   int uses_pattern = ((r ^ (r >> 4)) & 15) != 0;

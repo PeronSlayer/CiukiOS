@@ -443,7 +443,10 @@ static void g18_snapshot_length(int fd,DWORD length) {
   CHECK(0);
 }
 #endif
-static struct ciuki_message outgoing[2048], incoming[256];
+/* A clipped GDI update can publish several disjoint rectangles. This is a
+ * history of many test scenarios, not the channel's live queue capacity. */
+static struct ciuki_message outgoing[4096], incoming[256];
+static UINT outgoing_peak;
 static UINT outgoing_count, in_head, in_tail, reject_opcode;
 static DWORD lease_token = 0x40, lease_generation = 0x80, lease_serial;
 static BOOL lease_eio;
@@ -509,9 +512,10 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     saver_policy.flags=q->flags; *q=saver_policy; q->value=old; return 0;
   }
   if (call == CIUKI_SYS_CHANNEL_SEND) {
-    CHECK(outgoing_count < 2048);
+    CHECK(outgoing_count < sizeof(outgoing) / sizeof(outgoing[0]));
     struct ciuki_message *sent = (void *)(uintptr_t)b;
     outgoing[outgoing_count++] = *sent;
+    if (outgoing_count > outgoing_peak) outgoing_peak = outgoing_count;
     if (desk_reply_hook)
       desk_reply_hook(sent, 0);
     if(sent->data[1]==DESK_INPUT_SETTINGS) {
@@ -4928,6 +4932,7 @@ static void run(void) {
   rmdir(dir);
   CHECK(!allocations);
   ui_kernel_finish();
+  printf("TRACE USER transport history peak=%u records\n", outgoing_peak);
   puts("PASS USER windows messages input paint clipboard");
 }
 int main(void) {
