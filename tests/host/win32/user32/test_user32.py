@@ -109,6 +109,10 @@ class User32Tests(unittest.TestCase):
         code,output=run_fixture(out,build_fixture(out,gl=True))
         self.assertEqual(code,0,output)
         self.assertIn('TRACE fx-q3hang production GL',output)
+        self.assertIn('[user32] display phase=cds-ready',output)
+        self.assertIn('[user32] display phase=cds-lease',output)
+        self.assertIn('[gl] wgl phase=create reason=ready',output)
+        self.assertIn('[gl] wgl phase=make-current reason=ready',output)
         self.assertIn('TRACE fx-exitproc process detach: USER, GDI, DirectDraw and OpenGL locks of terminated threads never waited for, no state freed, no dead stack read',output)
         print(output,end='')
     def test_production_user32(self):

@@ -143,6 +143,7 @@ struct gl_context {
 };
 int gl_target(HDC, unsigned *, unsigned *, unsigned *);
 void gl_census_open(struct gl_context *);
+void gl_wgl_record(const char *, const char *, HDC, HGLRC, unsigned);
 void gl_sw_record(const struct gl_context *, int);
 void gl_hw_loss_record(const struct gl_context *, unsigned line, int code, int permanent);
 void gl_hw_refusal_record(struct gl_context *, unsigned, const struct sw_vertex *, const char *);

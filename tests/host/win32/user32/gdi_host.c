@@ -57,11 +57,17 @@ uint32_t host_exit_tid;
 static int process_exit(void *opaque) {
   return host_exit_tid && thread_id(opaque) == host_exit_tid;
 }
+static void diagnostic(void *opaque, const char *level, const char *module, const char *line) {
+  (void)opaque;
+  extern void w32_diag(const char *, const char *, const char *);
+  w32_diag(level,module,line);
+}
 static const struct w32_services services = {.alloc = allocate,
                                              .free = release,
                                              .thread_id = thread_id,
                                              .wait_word = wait_word,
                                              .wake_word = wake_word,
+                                             .diagnostic = diagnostic,
                                              .process_exit = process_exit};
 const struct w32_services *w32_get_services(void) { return &services; }
 void *W32API MapViewOfFile(void *h, DWORD access, DWORD high, DWORD offset,

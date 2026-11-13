@@ -6,10 +6,15 @@
 #include <ciuki/abi.h>
 #include "../../apps/desktop/protocol.h"
 _Static_assert(DESK_V3_DESKTOP==32u,"Web desktop style ABI");
-_Static_assert(DESK_V3_STYLES==3647u,"desktop style mask ABI (fx-bc-w32q round 6 captionless frames and NOTASK, moved above bit 8 by fx-sfix-r7)");
+_Static_assert(DESK_V3_STYLES==130623u,"desktop style mask ABI including exact frames and sizing");
 _Static_assert(DESK_V3_BORDER==512u,"fx-bc-w32q round 6 WS_BORDER captionless frame");
 _Static_assert(DESK_V3_DLGFRAME==1024u,"fx-bc-w32q round 6 WS_DLGFRAME captionless frame");
 _Static_assert(DESK_V3_NOTASK==2048u,"fx-bc-w32q round 6 tool pop-up off the taskbar");
+_Static_assert(DESK_V3_FRAME_EXACT==4096u,"exact captionless frame ABI");
+_Static_assert(DESK_V3_FRAME_SHIFT==13u,"exact frame width shift ABI");
+_Static_assert(DESK_V3_FRAME_MASK==57344u,"exact frame width mask ABI");
+_Static_assert(DESK_V3_SIZING==65536u,"independent sizing capability ABI");
+_Static_assert(DESK_V3_POPUP_BITS==130560u,"captionless popup capabilities ABI");
 _Static_assert(DESK_OWNED_NOACTIVATE==64u&&(DESK_OWNED_NOACTIVATE&DESK_V3_STYLES)==0u,"fx-sfix-r7 owned no-activate bit is not a v3 frame bit");
 _Static_assert(CIUKI_NETWORK_ENUM==5u,"WNet includes device-less resources");
 /* fx-bc-ax8 round 4: named pipe actions and states (enums are not dumped). */
@@ -935,7 +940,7 @@ _Static_assert(CTRL_BREAK_EVENT==1u,"fx-w32console CTRL_BREAK_EVENT");
 _Static_assert(CTRL_CLOSE_EVENT==2u,"fx-w32console CTRL_CLOSE_EVENT");
 #include "../../apps/desktop/protocol.h"
 _Static_assert(DESK_V3_DESKTOP==32u,"Web desktop style ABI");
-_Static_assert(DESK_V3_STYLES==3647u,"desktop style mask ABI (fx-bc-w32q round 6 captionless frames and NOTASK, moved above bit 8 by fx-sfix-r7)");
+_Static_assert(DESK_V3_STYLES==130623u,"desktop style mask ABI including exact frames and sizing");
 _Static_assert(DESK_V3_BORDER==512u,"fx-bc-w32q round 6 WS_BORDER captionless frame");
 _Static_assert(DESK_V3_DLGFRAME==1024u,"fx-bc-w32q round 6 WS_DLGFRAME captionless frame");
 _Static_assert(DESK_V3_NOTASK==2048u,"fx-bc-w32q round 6 tool pop-up off the taskbar");

@@ -1,6 +1,24 @@
 /* Owner-thread v3 lease control; workers read value-only snapshots.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include <w32/services.h>
+/* Startup/transition records only, never the per-frame cached lease path.
+ * Preserve GetLastError: formatting/debug transport is not part of CDS. */
+static void display_record(const char *phase, HWND hwnd, DWORD width, DWORD height,
+                           DWORD bpp, LONG result, DWORD error) {
+  extern int wsprintfA(char *, const char *, ...);
+  DWORD saved=GetLastError();
+  char line[240];
+  wsprintfA(line,"[user32] display phase=%s hwnd=%u size=%ux%ux%u result=%d error=%u foreground=%u",
+      phase,U32_PTR(hwnd),width,height,bpp,result,error,U32_PTR(GetForegroundWindow()));
+#ifdef W32_HOST_MODEL
+  const struct w32_services *s=w32_get_services ? w32_get_services() : 0;
+  if (s && s->diagnostic) s->diagnostic(s->opaque,"info","user32.dll",line);
+#else
+  u32_backend.gate(CIUKI_SYS_DEBUG_WRITE,U32_PTR(line),w32_strlen(line),0);
+#endif
+  SetLastError(saved);
+}
 #define DD_INVALID ((int32_t)0x80070057u)
 #define DD_NOCLIP ((int32_t)0x887602cdu)
 #define DD_MORE ((int32_t)0x887602b2u)
@@ -172,7 +190,10 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
   if (out) w32_fill(out, 0, sizeof(*out));
   struct u32_window *w = u32_window((HWND)hwnd);
   if (!w || w->parent || w->destroying || w->tid != u32_tid() || !out ||
-      !width || !height || width > 2048 || height > 2048 || (bpp != 8 && bpp != 16 && bpp != 32)) return DD_INVALID;
+      !width || !height || width > 2048 || height > 2048 || (bpp != 8 && bpp != 16 && bpp != 32)) {
+    display_record("lease-input",(HWND)hwnd,width,height,bpp,DD_INVALID,0);
+    return DD_INVALID;
+  }
   struct u32_window *carrier = u32_window(cds_mode.carrier);
   if (cds_mode.active && carrier && carrier != w && carrier->lease.active) {
     if (width == cds_mode.width && height == cds_mode.height && bpp == cds_mode.bpp) {
@@ -197,11 +218,14 @@ int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
   desk_put32(b+4, width); desk_put32(b+8, height); desk_put32(b+12, bpp);
   w->lease_w = width; w->lease_h = height; w->lease_bpp = bpp; w->lease_wanted = 1;
   if (!u32_wire(w, DESK_V3_LEASE, b, sizeof(b), -1)) {
-    w->lease_failed = GetLastError() == 31;
+    DWORD error=GetLastError();
+    w->lease_failed = error == 31;
     w->lease_wanted = 0; w32_fill(&w->lease, 0, sizeof(w->lease)); u32_display_cache();
-    return GetLastError() == 170 ? DD_EXCLUSIVE : DD_UNSUPPORTED;
+    display_record("lease",w->handle,width,height,bpp,-1,error);
+    return error == 170 ? DD_EXCLUSIVE : DD_UNSUPPORTED;
   }
   w->lease_failed = 0;
+  display_record("lease",w->handle,width,height,bpp,(LONG)w->lease.active,0);
   *out = w->lease; u32_display_cache(); return 0;
 }
 static void release_window(struct u32_window *w) {
@@ -353,29 +377,30 @@ static void cds_release(void) {
 }
 static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, DWORD flags) {
   U32_GUARD;
-  if (cds_mode.changing) return DISP_FAILED;
+  if (cds_mode.changing) { display_record("cds-changing",0,0,0,0,DISP_FAILED,0); return DISP_FAILED; }
   struct u32_window *owner = u32_window(cds_mode.carrier);
-  if (owner && owner->tid != u32_tid()) return DISP_FAILED;
+  if (owner && owner->tid != u32_tid()) { display_record("cds-thread",owner->handle,0,0,0,DISP_FAILED,0); return DISP_FAILED; }
   if (flags & ~(CDS_PERSIST_ | CDS_TEST_ | CDS_FULLSCREEN_ | CDS_RESET_))
-    return DISP_BADFLAGS;
+    { display_record("cds-flags",0,0,0,0,DISP_BADFLAGS,flags); return DISP_BADFLAGS; }
   if ((flags & CDS_FULLSCREEN_) && (flags & CDS_UPDATEREGISTRY_))
-    return DISP_BADFLAGS;
+    { display_record("cds-flags",0,0,0,0,DISP_BADFLAGS,flags); return DISP_BADFLAGS; }
   if (!dm) {
     if (!(flags & CDS_TEST_))
       cds_release();
+    display_record("cds-restore",0,0,0,0,DISP_SUCCESSFUL,0);
     return DISP_SUCCESSFUL;
   }
   DWORD size = w32_u16(dm + l->size);
   if (size < l->minimum)
-    return DISP_BADPARAM;
+    { display_record("cds-size",0,0,0,0,DISP_BADPARAM,size); return DISP_BADPARAM; }
   DWORD fields = w32_u32(dm + l->fields);
   if (l == &devmode_w &&
       (((fields & 0x20u) && (w32_u32(dm + 76) || w32_u32(dm + 80))) ||
        ((fields & 0x80u) && w32_u32(dm + 84))))
-    return DISP_BADMODE; /* one unrotated primary display */
+    { display_record("cds-orientation",0,0,0,0,DISP_BADMODE,0); return DISP_BADMODE; } /* one unrotated primary display */
   struct ciuki_display_info d;
   if (!display_query(&d))
-    return DISP_BADMODE;
+    { display_record("cds-query",0,0,0,0,DISP_BADMODE,0); return DISP_BADMODE; }
   DWORD w = fields & DM_PELSWIDTH_ ? w32_u32(dm + l->width) : d.width;
   DWORD h = fields & DM_PELSHEIGHT_ ? w32_u32(dm + l->height) : d.height;
   DWORD bpp = fields & DM_BITSPERPEL_ ? w32_u32(dm + l->bpp) : desktop_bpp(&d);
@@ -384,7 +409,7 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
   /* dmDisplayFrequency is accepted and ignored: the presenter paces at the
    * mode's own rate, as Windows 98 drivers without refresh control did. */
   if (!mode_valid(&d, w, h, bpp))
-    return DISP_BADMODE;
+    { display_record("cds-mode",0,w,h,bpp,DISP_BADMODE,0); return DISP_BADMODE; }
   if (flags & CDS_TEST_)
     return DISP_SUCCESSFUL;
   if (flags & CDS_PERSIST_)
@@ -399,8 +424,11 @@ static LONG change_settings(const uint8_t *dm, const struct devmode_layout *l, D
                                   -8192, -8192, 32, 32, 0, 0, 0, 0);
   cds_mode.carrier = carrier;
   struct dd_lease lease = {0};
-  BOOL ok = carrier && SetForegroundWindow(carrier) &&
-      !w32_user_display_lease((uintptr_t)carrier, w, h, bpp, &lease) && lease.active;
+  const char *stage="cds-create";
+  BOOL ok=carrier!=0;
+  if (ok) { stage="cds-activate"; ok=SetForegroundWindow(carrier); }
+  if (ok) { stage="cds-lease"; ok=!w32_user_display_lease((uintptr_t)carrier,w,h,bpp,&lease) && lease.active; }
+  display_record(ok ? "cds-ready" : stage,carrier,w,h,bpp,ok ? DISP_SUCCESSFUL : DISP_FAILED,ok ? 0 : GetLastError());
   if (!ok) {
     if (carrier) DestroyWindow(carrier);
     cds_mode.carrier = 0;

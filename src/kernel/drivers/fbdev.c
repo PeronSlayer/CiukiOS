@@ -1183,8 +1183,16 @@ static bool change_idle(int handle, gen_t generation)
 
 int fbdev_change_begin(void)
 {
-    if (batch_owner) { batch_owner->cancel=true; return -EBUSY; }
-    if (!initialized || changing || render3d_mode_waiting || accel_initializing || accel_inflight || !live()) return -EBUSY;
+    if (batch_owner) {
+        batch_owner->cancel=true;
+        klog("[display] mode_refused step=admission reason=batch generation=%u",device.generation);
+        return -EBUSY;
+    }
+    if (!initialized || changing || render3d_mode_waiting || accel_initializing || accel_inflight || !live()) {
+        klog("[display] mode_refused step=admission initialized=%u changing=%u mode_waiting=%u accel_init=%u accel_inflight=%u live=%u generation=%u",
+            initialized,changing,render3d_mode_waiting,accel_initializing,accel_inflight,live(),device.generation);
+        return -EBUSY;
+    }
     if (!console_framebuffer_revoke || !console_framebuffer_changed) return -ENODEV;
     /* A boot probe is temporary ownership, not a refusal of fullscreen.
      * Reserve the next mode change while leaving the current pin usable:

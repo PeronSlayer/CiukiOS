@@ -249,7 +249,12 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
     if (!cvp_surface_valid(&a->surface) || a->scale>3 || a->mode>UINT16_MAX) return -EINVAL;
     kmutex_lock(&lease_lock);
     if (active || transfer || frame_running || display_fullscreen_active()) {
-        kmutex_unlock(&lease_lock); return -EBUSY;
+        uint32_t owner=holder;
+        bool held=active, moving=transfer, frame=frame_running, fullscreen=display_fullscreen_active();
+        kmutex_unlock(&lease_lock);
+        klog("[display] present_lease=refused pid=%u holder=%u active=%u transfer=%u frame=%u fullscreen=%u",
+            a->pid,owner,held,moving,frame,fullscreen);
+        return -EBUSY;
     }
     /* Reserve a never-reused interval before entering a sleeping transaction. */
     uint32_t fresh=gen_alloc();
@@ -258,20 +263,21 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
     saved_mode=fbdev_get()->mode_id;
     uint32_t before_generation=fbdev_get()->generation;
     kmutex_unlock(&lease_lock);
+    const char *stage="worker";
     int e=display_worker_start();
     bool suspended=false;
-    if (!e) { e=grants_display_suspend(true); suspended=!e; }
+    if (!e) { stage="suspend"; e=grants_display_suspend(true); suspended=!e; }
     if (!e) fbdev_cursor_hide();
-    if (!e) e=supervisor_interactive_test(&g_boot) ? -EIO : display_set_for_present(d,(uint16_t)a->mode,true);
+    if (!e) { stage="mode"; e=supervisor_interactive_test(&g_boot) ? -EIO : display_set_for_present(d,(uint16_t)a->mode,true); }
     const struct fb_device *f=fbdev_get();
     unsigned chosen=cvp_surface_scale(&a->surface,f->width,f->height,a->scale);
-    if (!e && (!chosen || (f->bpp!=16 && f->bpp!=32))) e=-EOPNOTSUPP;
+    if (!e && (!chosen || (f->bpp!=16 && f->bpp!=32))) { stage="layout"; e=-EOPNOTSUPP; }
     /* Qualification belongs to its background worker. GL QUERY/OPEN can
      * wait for admission and rebind retained evidence after this lease is
      * published; the desktop must not wait for CPU probes while suspended. */
     /* Transactions can yield; re-prove both process identities on publication. */
-    if (!e && (!owner_live(a->pid) || !owner_live(d->pid))) e=-ESRCH;
-    if (!e && !present_client(d,a->pid)) e=-EPERM;
+    if (!e && (!owner_live(a->pid) || !owner_live(d->pid))) { stage="identity"; e=-ESRCH; }
+    if (!e && !present_client(d,a->pid)) { stage="peer"; e=-EPERM; }
     if (e) {
         if (suspended && f->mode_id!=saved_mode) {
             int rollback=display_set_for_present(d,saved_mode,true);
@@ -298,8 +304,8 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
     }
     transfer=false;
     kmutex_unlock(&lease_lock);
-    klog("[display] present_lease=grant pid=%u token=%u generation=%u scale=%u result=%d",
-        a->pid,fresh,fb_generation,chosen,e);
+    klog("[display] present_lease=grant pid=%u token=%u generation=%u scale=%u result=%d stage=%s mode=%u desktop_mode=%u",
+        a->pid,fresh,fb_generation,chosen,e,e ? stage : "published",a->mode,saved_mode);
     return e;
 }
 /* fx-selftest2: the display half of a Win32 lease without a client (the
@@ -321,12 +327,11 @@ int display_present_selftest(uint16_t mode, uint32_t hold_ms, struct display_lea
     kmutex_unlock(&lease_lock);
     int e=display_worker_start();
     bool suspended=false;
-    uint64_t t0=g_ticks;
-    /* A desktop present in flight refuses the suspend (grants.c); retry it. */
-    while (!e && (e=grants_display_suspend(true))==-EBUSY && g_ticks-t0<2000) task_sleep_ms(1);
+    /* The grant reserves admission before draining existing presenters. */
+    if (!e) e=grants_display_suspend(true);
     out->suspend=e; suspended=!e;
     if (!e) fbdev_cursor_hide();
-    t0=g_ticks;
+    uint64_t t0=g_ticks;
     if (!e) e=out->set=display_set_for_present(d,mode,true);
     out->set_ms=(uint32_t)(g_ticks-t0);
     const struct fb_device *f=fbdev_get();
@@ -342,8 +347,8 @@ int display_present_selftest(uint16_t mode, uint32_t hold_ms, struct display_lea
     kmutex_lock(&lease_lock);
     transfer=false;
     kmutex_unlock(&lease_lock);
-    klog("[display] present_selftest mode=%u set=%d prepare=%d restore=%d resume=%d set_ms=%u restore_ms=%u",
-        mode,out->set,out->prepare,out->restore,out->resume,out->set_ms,out->restore_ms);
+    klog("[display] present_selftest mode=%u suspend=%d set=%d prepare=%d restore=%d resume=%d set_ms=%u restore_ms=%u",
+        mode,out->suspend,out->set,out->prepare,out->restore,out->resume,out->set_ms,out->restore_ms);
     return e ? e : out->restore ? out->restore : out->resume;
 }
 struct frame_operation { struct uaddr *memory; struct ua_pin pin; uint32_t page; bool pinned, running; };

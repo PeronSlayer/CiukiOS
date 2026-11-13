@@ -266,7 +266,15 @@ struct task *task_create_kernel(const char *n, void (*fn)(void *), void *a, enum
 void task_start(struct task *t) { assert(t == &timer); workers_started++; }
 struct process *proc_current(void) { return current; }
 struct process *proc_find(uint32_t pid) { return pid==desktop.pid ? &desktop : pid==other.pid ? &other : 0; }
-int grants_display_suspend(bool on) { if (on && (busy || suspended)) return -EBUSY; suspended=on; return 0; }
+int grants_display_suspend(bool on) {
+    if (on && suspended) return -EBUSY;
+    suspended=on;
+    if (!on) return 0;
+    uint64_t start=g_ticks; unsigned sleeps=0;
+    while (busy && sleeps<250 && g_ticks-start<250) { task_sleep_ms(1); sleeps++; }
+    if (busy) { suspended=false; return -EBUSY; }
+    return 0;
+}
 static unsigned firmware_bad_layout;
 int biosvm_video_fullscreen_begin(uint16_t mode,uint8_t info[256]) {
     assert(suspended && !fbdev_get()->present && !accel_ports_owned && (mode==3 || mode==0x13 || dos_video_mode(mode)));

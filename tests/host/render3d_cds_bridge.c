@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "../../sdk/win32/user32/internal.h"
 #include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 static void *query_pointer;
 static DWORD query_address(void *p) { query_pointer=p; return 1; }
@@ -44,6 +46,13 @@ HWND W32API CreateWindowExA(DWORD ex,const char *cls,const char *title,DWORD sty
 }
 BOOL W32API DestroyWindow(HWND h) { assert(IsWindow(h) && !u32_windows[0].lease.active); memset(u32_windows,0,sizeof(u32_windows)); return 1; }
 DWORD W32API GetLastError(void) { return 31; }
+void W32API SetLastError(DWORD error) { assert(error==31); }
+int wsprintfA(char *out,const char *format,...)
+{
+    va_list ap; va_start(ap,format);
+    int n=vsnprintf(out,240,format,ap); va_end(ap);
+    assert(n>0 && n<240); return n;
+}
 static DWORD gate(DWORD call,DWORD op,DWORD address,DWORD unused)
 {
     assert(call==CIUKI_SYS_DISPLAY && op==CIUKI_DISPLAY_QUERY && address==1 && !unused);

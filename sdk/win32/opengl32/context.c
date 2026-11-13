@@ -123,21 +123,27 @@ HGLRC W32API wglCreateContext(HDC dc) {
   int format = GetPixelFormat(dc);
   unsigned w = 0, h = 0, window = 0;
   if (!format || !gl_target(dc, &w, &h, &window) || !w || !h || w > 2048 ||
-      h > 2048)
+      h > 2048) {
+    gl_wgl_record("create","target",dc,0,0);
     return 0;
+  }
   unsigned slot;
   for (slot = 0; slot < 16 && contexts[slot]; slot++) {
   }
-  if (slot == 16)
+  if (slot == 16) {
+    gl_wgl_record("create","slots",dc,0,0);
     return 0;
+  }
   struct gl_context *c = gl_alloc(sizeof(*c));
-  if (!c)
+  if (!c) {
+    gl_wgl_record("create","memory",dc,0,0);
     return 0;
+  }
   PIXELFORMATDESCRIPTOR pfd;
   if (!DescribePixelFormat(dc, format, sizeof(pfd), &pfd) ||
       (pfd.cDepthBits != 16 && pfd.cDepthBits != 24) ||
       (pfd.cStencilBits && pfd.cStencilBits != 8)) {
-    gl_dealloc(c); return 0;
+    gl_dealloc(c); gl_wgl_record("create","format",dc,0,0); return 0;
   }
   c->format = format;
   c->depth_bits = pfd.cDepthBits;
@@ -147,6 +153,7 @@ HGLRC W32API wglCreateContext(HDC dc) {
   c->share = gl_alloc(sizeof(*c->share));
   if (!c->share) {
     gl_dealloc(c);
+    gl_wgl_record("create","share",dc,0,0);
     return 0;
   }
   c->share->refs = 1;
@@ -159,6 +166,7 @@ HGLRC W32API wglCreateContext(HDC dc) {
     if (c->zb)
       ZB_close(c->zb);
     gl_dealloc(c);
+    gl_wgl_record("create","attachments",dc,0,0);
     return 0;
   }
   c->handle = (++serial << 4) | slot;
@@ -174,6 +182,7 @@ HGLRC W32API wglCreateContext(HDC dc) {
     free_attachments(c);
     gl_dealloc(c->share);
     gl_dealloc(c);
+    gl_wgl_record("create","tinygl",dc,0,0);
     return 0;
   }
   c->tiny.software_triangle = gl_clip_triangle;
@@ -195,6 +204,7 @@ HGLRC W32API wglCreateContext(HDC dc) {
   gl_census_open(c);
   contexts[slot] = c;
   gl_selected_context = 0;
+  gl_wgl_record("create","ready",dc,c->handle,1);
   return c->handle;
 }
 static void release_share(struct gl_share *s) {
@@ -238,12 +248,18 @@ BOOL W32API wglMakeCurrent(HDC dc, HGLRC h) {
     gl_hw_sync(old);
     old->tid = 0;
   }
-  if (!h)
+  if (!h) {
+    if (old) gl_wgl_record("unbind","released",dc,0,1);
     return 1;
-  if (!c || (c->tid && c->tid != tid()) || GetPixelFormat(dc) != (int)c->format)
+  }
+  if (!c || (c->tid && c->tid != tid()) || GetPixelFormat(dc) != (int)c->format) {
+    gl_wgl_record("make-current","context-format-thread",dc,h,0);
     return 0;
-  if (!gl_refresh_target(c, dc))
+  }
+  if (!gl_refresh_target(c, dc)) {
+    gl_wgl_record("make-current","target",dc,h,0);
     return 0;
+  }
   c->tid = tid();
   if (c->dc != dc) {
     gl_hw_close(c);
@@ -252,6 +268,7 @@ BOOL W32API wglMakeCurrent(HDC dc, HGLRC h) {
   c->dc = dc;
   /* Quake probes device gamma immediately after MakeCurrent, before swapping. */
   gl_prepare_present(c, dc);
+  if (old!=c) gl_wgl_record("make-current","ready",dc,h,1);
   return 1;
 }
 HGLRC W32API wglGetCurrentContext(void) {
