@@ -414,9 +414,19 @@ static void perf_if_live(struct dosvm *v, unsigned n)
     c7 = v->perf.isr[7].count; m7 = v->perf.isr[7].max_us;
     c5 = v->perf.isr[5].count; m5 = v->perf.isr[5].max_us;
     irq_restore(flags);
-    rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_if vm=%u gen=%u n=%u enable=%u,%u,%u,%u,%u,%u samples_ms=%llu clear_ms=%llu outside_ms=%llu isr_depth=%u isr_retired=%u isr_expired=%u isr0=%u/%u isr5=%u/%u isr7=%u/%u",
-                  v->info.key.id, v->info.key.generation, n, enable[0], enable[1], enable[2], enable[3], enable[4], enable[5],
-                  samples, clear, outside, depth, retired, expired, c0, m0, c5, m5, c7, m7);
+    /* fx-war2lag: the single row overflowed at ordinary hardware counts
+     * (260 bytes in the supplied trial), losing the virtual-IF evidence.
+     * Each part fits the 240-byte wire limit even with full-width counters;
+     * all parts describe the one coherent snapshot above. */
+    uint32_t id=v->info.key.id, gen=v->info.key.generation;
+    /* Disjoint field sets identify the three parts without extra tags;
+     * a fourth row exceeds the four-VM stalled-drain slot budget. */
+    rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_if vm=%u gen=%u n=%u samples_ms=%llu clear_ms=%llu outside_ms=%llu isr_depth=%u",
+                  id, gen, n, samples, clear, outside, depth);
+    rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_if vm=%u gen=%u n=%u enable=%u,%u,%u,%u,%u,%u isr_retired=%u",
+                  id, gen, n, enable[0], enable[1], enable[2], enable[3], enable[4], enable[5], retired);
+    rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_if vm=%u gen=%u n=%u isr_expired=%u isr0=%u/%u isr5=%u/%u isr7=%u/%u",
+                  id, gen, n, expired, c0, m0, c5, m5, c7, m7);
 }
 /* fx-rottirq: the ordinary serial profile identifies an RM INT exit but
  * not its vector. Reuse the disk window's existing ranking only while a

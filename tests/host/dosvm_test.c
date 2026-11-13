@@ -730,6 +730,8 @@ static char cpu_row[256];       /* fx-oplpoll: the last vm_perf_cpu row */
 static char share_row[256];     /* fx-wc2-pmflags: the last vm_perf_share row (oplw=) */
 static char ems_row[256];       /* fx-wc2-ems: the last vm_perf_ems row */
 static char pm_flags_row[256];  /* fx-t20-dospm: PM flags/PVI window counters */
+static char if_rows[3][256];
+static unsigned if_row_count;
 static char pvi_rows[DOSVM_PVI_REFUSALS + 1][256];
 static unsigned pvi_row_count;
 static unsigned phase_row_count;
@@ -752,6 +754,7 @@ void rec_diag_disk_bootlog(const char *probe,const char *fmt,...)
     if (strstr(extra, "group=vm_perf_share ")) strcpy(share_row, wire);
     if (strstr(extra, "group=vm_perf_ems ")) strcpy(ems_row, wire);
     if (strstr(extra, "group=vm_perf_pm_flags ")) strcpy(pm_flags_row, wire);
+    if (strstr(extra, "group=vm_perf_if ")) strcpy(if_rows[if_row_count++ % ARRAY_SIZE(if_rows)], wire);
     if (strstr(extra, "group=vm_perf_pvi ")) strcpy(pvi_rows[pvi_row_count++ % ARRAY_SIZE(pvi_rows)], wire);
     if ((unsigned)n > max_record) max_record = n;
 }
@@ -886,7 +889,14 @@ void vfs_unlock(struct vfs *v) { (void)v; CHECK(false); }
  * in dosvm_video_test.inc. The font table is generated from the asset the
  * VM ROM includes (scripts/test/host_kernel_tests.sh). */
 #include "dosvm_font.inc"
+/* Count interpreter entries from the monitor, not instructions in the
+ * reference CPU. fx-war2lag bounds work for one recognized palette loop. */
+static unsigned vga_decoder_calls;
+static int vga_count_decode(cvx_cpu *cpu, const cvx_bus *bus, uint32_t budget, cvx_result *result)
+{ vga_decoder_calls++; return cvx_execute(cpu,bus,budget,result); }
+#define cvx_execute vga_count_decode
 #include "../../src/kernel/vm/dosvm_vga.c"
+#undef cvx_execute
 #include "../../src/kernel/vm/dosvm_vga_vbe.c"
 static unsigned program_calls;
 static int program_result;
@@ -1390,6 +1400,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_properties_test.inc"
 #include "dosvm_pif_test.inc"         /* fx-pif: PIF memory limits and Windows shortcut keys */
 #include "dosvm_fx27_test.inc"     /* fx-27: windowed DOS graphics budgets */
+#include "dosvm_war2lag_test.inc"   /* fx-war2lag: palette work and bounded IF evidence */
 #include "dosvm_acc27_test.inc"    /* fx-acc27: extender CR0 reads in V86 and DPMI PM */
 #include "dosvm_opl_detection_test.inc"
 #include "dosvm_opl_wait_test.inc"
@@ -1450,6 +1461,7 @@ int main(void)
     ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
     memset(ram, 0, HOST_PAGES * PAGE_SIZE);
     init_slot_storage();
+    if (getenv("CIUKI_VM_WAR2LAG")) { test_war2lag(getenv("CIUKI_VM_WAR2LAG")); printf("fx-war2lag checks=%u PASS\n",checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_PROTECT")) { test_protect(); printf("fx-bc-dos3 checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_EMS")) { test_ems_wc2(); printf("fx-wc2-ems checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMICHAIN")) { test_dpmichain(); free(ram); fflush(stdout); return 0; }
@@ -1627,6 +1639,7 @@ int main(void)
     test_speed();
     test_cost_bursts();
     test_fx27();
+    test_war2lag("all");
     test_acc27_cr0();
     test_acc28_exec_terminate_address();
     test_dospipe_exit_status();
