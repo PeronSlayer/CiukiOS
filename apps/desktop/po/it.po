@@ -2887,6 +2887,10 @@ msgid "Not enough memory for desktop icons"
 msgstr "Memoria insufficiente per le icone del desktop"
 
 #: apps/desktop/shell.c
+msgid "No space remains for icon positions in desktop.cfg."
+msgstr "Spazio esaurito per le posizioni delle icone in desktop.cfg."
+
+#: apps/desktop/shell.c
 msgid "Not enough memory to arrange desktop icons"
 msgstr "Memoria insufficiente per disporre le icone del desktop"
 
@@ -2929,10 +2933,6 @@ msgstr "Impossibile aprire il collegamento o l'elemento"
 #: apps/desktop/shell.c
 msgid "Cannot prepare drag"
 msgstr "Impossibile preparare il trascinamento"
-
-#: apps/desktop/shell.c
-msgid "No space remains for icon positions in desktop.cfg."
-msgstr "Spazio esaurito per le posizioni delle icone in desktop.cfg."
 
 #: apps/desktop/shell.c
 msgid "Cannot complete drop"

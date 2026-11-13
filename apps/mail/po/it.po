@@ -184,6 +184,10 @@ msgid "Posting the article..."
 msgstr "Pubblicazione dell'articolo in corso..."
 
 #: apps/mail/mail_view.c
+msgid "Updating the folders on the IMAP server..."
+msgstr "Aggiornamento delle cartelle sul server IMAP..."
+
+#: apps/mail/mail_view.c
 msgid "Downloading from the news server..."
 msgstr "Download dal server delle notizie in corso..."
 
@@ -217,6 +221,10 @@ msgstr[1] "%u voci trovate."
 #: apps/mail/mail_view.c
 msgid "Article posted."
 msgstr "Articolo pubblicato."
+
+#: apps/mail/mail_view.c
+msgid "The folder was changed on the IMAP server."
+msgstr "La cartella è stata modificata sul server IMAP."
 
 #: apps/mail/mail_view.c
 #, c-format
@@ -669,6 +677,11 @@ msgstr "Nuova &cartella..."
 
 #: apps/mail/mail_view.c
 msgctxt "menu:mail-file"
+msgid "Rena&me Folder..."
+msgstr "&Rinomina cartella..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-file"
 msgid "&Delete Folder"
 msgstr "Eli&mina cartella"
 
@@ -807,8 +820,20 @@ msgid "Create Folder"
 msgstr "Crea cartella"
 
 #: apps/mail/mail_view.c
+msgid "Folder name on the IMAP server:"
+msgstr "Nome della cartella sul server IMAP:"
+
+#: apps/mail/mail_view.c
 msgid "Folder name:"
 msgstr "Nome cartella:"
+
+#: apps/mail/mail_view.c
+msgid "Rename Folder"
+msgstr "Rinomina cartella"
+
+#: apps/mail/mail_view.c
+msgid "New name:"
+msgstr "Nuovo nome:"
 
 #: apps/mail/mail_view.c
 msgid "Only an empty folder you created can be deleted."
@@ -988,22 +1013,3 @@ msgstr "Il server non supporta TLS 1.2 con una cifratura offerta da questo compu
 #: apps/mail/secure.c
 msgid "The secure connection was closed by the server."
 msgstr "La connessione protetta è stata chiusa dal server."
-
-msgctxt "menu:mail-file"
-msgid "Rena&me Folder..."
-msgstr "&Rinomina cartella..."
-
-msgid "Folder name on the IMAP server:"
-msgstr "Nome della cartella sul server IMAP:"
-
-msgid "Rename Folder"
-msgstr "Rinomina cartella"
-
-msgid "New name:"
-msgstr "Nuovo nome:"
-
-msgid "Updating the folders on the IMAP server..."
-msgstr "Aggiornamento delle cartelle sul server IMAP..."
-
-msgid "The folder was changed on the IMAP server."
-msgstr "La cartella è stata modificata sul server IMAP."

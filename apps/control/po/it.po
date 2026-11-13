@@ -4001,6 +4001,10 @@ msgid "Unknown adapter (%04x:%04x)"
 msgstr "Scheda sconosciuta (%04x:%04x)"
 
 #: apps/control/display.c
+msgid "8-bit Indexed Colour"
+msgstr "256 colori (8 bit indicizzati)"
+
+#: apps/control/display.c
 msgid "16-bit High Colour"
 msgstr "High Color (16 bit)"
 
@@ -4117,6 +4121,11 @@ msgstr "Monitor: %.24s; EDID / attiva %u.%03u Hz"
 #, c-format
 msgid "Monitor: %.31s; refresh: firmware default"
 msgstr "Monitor: %.31s; frequenza: predefinita del firmware"
+
+#: apps/control/display.c
+#, c-format
+msgid "Monitor: LCD panel %u x %u; firmware timings"
+msgstr "Monitor: pannello LCD %u x %u; temporizzazioni del firmware"
 
 #: apps/control/display.c
 msgid "Monitor: not detected; refresh: firmware default"

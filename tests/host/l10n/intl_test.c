@@ -35,8 +35,12 @@ int main(int argc, char **argv)
     EQ(_("&Open"), "&Apri");
     assert(ciuki_intl_lcid() == 0x0410u);
     EQ(ciuki_intl_language_code(), "it"); EQ(ciuki_intl_posix_name(), "it_IT");
-    setenv("LC_ALL", "C", 1); ciuki_intl_set_language(NULL);
+    /* An explicit LC_ALL language wins; the kernel's session LC_ALL=C is the
+     * POSIX formatting locale, not a UI language choice (57ed2c6df). */
+    setenv("LC_ALL", "en_US", 1); ciuki_intl_set_language(NULL);
     EQ(_("&Open"), "&Open");
+    setenv("LC_ALL", "C", 1); ciuki_intl_set_language(NULL);
+    EQ(_("&Open"), "&Apri");
     unsetenv("LC_ALL"); unsetenv("LC_MESSAGES");
     /* The session's desktop.cfg (CIUKI_SETTINGS) when no variable is set. */
     setenv("CIUKI_SETTINGS", argv[2], 1); ciuki_intl_set_language(NULL);

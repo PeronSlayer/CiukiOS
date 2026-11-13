@@ -860,6 +860,18 @@ msgid "These options do not fit CONFIG.SYS and AUTOEXEC.BAT for CiukiDOS mode."
 msgstr "Queste opzioni non rientrano in CONFIG.SYS e AUTOEXEC.BAT per la modalità CiukiDOS."
 
 #: apps/dosbox/window.h
+msgid "Set up CiukiDOS mode"
+msgstr "Imposta la modalità CiukiDOS"
+
+#: apps/dosbox/window.h
+msgid "Run in a window"
+msgstr "Esegui in una finestra"
+
+#: apps/dosbox/window.h
+msgid "Don't suggest again"
+msgstr "Non suggerire più"
+
+#: apps/dosbox/window.h
 msgid "Review the CiukiDOS mode settings, then press OK and Apply."
 msgstr "Controllare le impostazioni della modalità CiukiDOS, quindi scegliere OK e Applica."
 
@@ -943,18 +955,6 @@ msgstr "Compatibilità: disattiva gli interrupt virtuali della CPU"
 #: apps/dosbox/window.h
 msgid "This program is known to run best in CiukiDOS mode, which restarts the computer into CiukiDOS with its own CONFIG.SYS and AUTOEXEC.BAT. Set up CiukiDOS mode for it now?"
 msgstr "Questo programma funziona meglio in modalità CiukiDOS, che riavvia il computer in CiukiDOS con CONFIG.SYS e AUTOEXEC.BAT propri. Impostare ora la modalità CiukiDOS per il programma?"
-
-#: apps/dosbox/window.h
-msgid "Set up CiukiDOS mode"
-msgstr "Imposta la modalità CiukiDOS"
-
-#: apps/dosbox/window.h
-msgid "Run in a window"
-msgstr "Esegui in una finestra"
-
-#: apps/dosbox/window.h
-msgid "Don't suggest again"
-msgstr "Non suggerire più"
 
 #: apps/dosbox/window.h
 msgid "DOS Program Properties"

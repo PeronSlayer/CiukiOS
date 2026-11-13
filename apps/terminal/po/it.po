@@ -590,6 +590,7 @@ msgstr "Impossibile impostare l'orologio: %s.\n"
 msgid "The command completed successfully.\n"
 msgstr "Esecuzione comando riuscita.\n"
 
+#: apps/terminal/network.c
 msgid "Usage: NBTSTAT -R   Purges and reloads the remote cache name table (LMHOSTS #PRE entries)."
 msgstr "Uso: NBTSTAT -R   Svuota e ricarica la tabella dei nomi della cache remota (voci #PRE di LMHOSTS)."
 
