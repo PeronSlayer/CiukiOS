@@ -23,6 +23,39 @@ static const char *const pages[] = {"home", "display", "mouse", "keyboard", "sou
     "internet", "addhw", "access", "taskbar", "modems", "telephony", "notifications"};
 static uint32_t portrait[256 * 256], pixels[CP_WIDTH * CP_HEIGHT];
 static struct cp_app a; static struct du_ui u;
+static int account_read;
+static int account_capacity;
+static struct cpa_request submitted;
+static int accounts_begin(void *ctx, const struct cpa_request *q)
+{ (void)ctx; submitted=*q; account_read=1; return 0; }
+static int accounts_poll(void *ctx, struct cpa_view *v, int *error)
+{
+    (void)ctx;if(!account_read)return 0;account_read=0;*error=0;
+    *v=(struct cpa_view){.valid=1,.self_admin=1,.self_uid=1001,.count=5,.generation=1,
+        .records={{.uid=500,.flags=CPA_ADMIN|CPA_ENABLED,.name="CiukiAdministrator"},
+                  {.uid=1001,.flags=CPA_ADMIN|CPA_ENABLED,.name="CiukiUser"},
+                  {.uid=501,.groups=4,.name="Guest"},
+                  {.uid=1002,.flags=CPA_ENABLED,.name="WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"},
+                  {.uid=1003,.flags=CPA_ADMIN|CPA_ENABLED,.name="AdministratorTwo"}}};
+    if(account_capacity) {
+        v->count=CPA_MAX;
+        for(unsigned i=5;i<CPA_MAX;i++) {
+            v->records[i]=(struct cpa_record){.uid=1100+i,.flags=i&1 ? CPA_ENABLED : 0};
+            snprintf(v->records[i].name,CPA_NAME,"FixtureUser%u",i);
+        }
+    }
+    return 1;
+}
+static int network_begin(void *ctx, const struct ciuki_network_admin2 *q) { (void)ctx;(void)q;return -ENOSYS; }
+static int provider_begin(void *ctx, const struct cp_provider_request *q) { (void)ctx;(void)q;return -ENOSYS; }
+/* Exercise the production modal input route, including its secret canvas. */
+#ifndef CIUKI_LAYOUT_BASELINE
+static void key(unsigned code)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=(uint16_t)code,.value=1};du_input(&u,&e);
+    e.value=0;du_input(&u,&e);
+}
+#endif
 static const struct du_widget *tabs_widget(void)
 {
     for (unsigned i = 0; i < u.count; i++)
@@ -34,6 +67,31 @@ static unsigned frame(const char *folder, const char *name)
     u.dirty = 1; du_render(&u);
     la_save(folder, name, pixels, CP_WIDTH, CP_HEIGHT);
     return la_audit(&u, name, CP_WIDTH);
+}
+/* Probe every visible page action from a fresh copy of that page/tab. All
+ * host writes are the in-memory save() above; external services are absent.
+ * This covers owned forms and the older panels which replace the page body. */
+static void page_actions(const char *folder, int page, unsigned tab, const char *base)
+{
+    int ids[DU_WIDGETS];unsigned n=0;
+    for(unsigned i=0;i<u.count;i++) {
+        const struct du_widget *w=&u.widgets[i];
+        if(w->kind==DU_BUTTON && !w->hidden && !w->disabled && w->id!=2 && w->id!=100 &&
+           w->id!=CP_OK && w->id!=CP_CANCEL && w->id!=CP_APPLY)ids[n++]=w->id;
+    }
+    for(unsigned i=0;i<n;i++) {
+        cp_open(&a,page);
+        const struct du_widget *t=tabs_widget();
+        if(tab && t)du_post(&u,DU_EV_SELECT,t->id,(int)tab);
+        struct du_widget *w=du_get(&u,ids[i]);
+        if(!w || w->hidden || w->disabled)continue;
+        du_post(&u,DU_EV_ACTIVATE,w->id,0);
+        char name[96];snprintf(name,sizeof(name),"%s-action%d",base,ids[i]);frame(folder,name);
+        du_dialog_close_all(&u);
+    }
+    cp_open(&a,page);
+    const struct du_widget *t=tabs_widget();
+    if(tab && t)du_post(&u,DU_EV_SELECT,t->id,(int)tab);
 }
 int main(int argc, char **argv)
 {
@@ -53,6 +111,7 @@ int main(int argc, char **argv)
         issues += frame(folder, name); frames++;
         const struct du_widget *t = tabs_widget();
         unsigned count = t ? t->count : 0;
+        page_actions(folder,cp_page_index(pages[p]),0,name);
         for (unsigned k = 1; k < count && k < 12; k++) {
             t = tabs_widget();
             if (!t) break;
@@ -60,9 +119,63 @@ int main(int argc, char **argv)
             if (u.event) u.event(&u, &e, u.user);
             snprintf(name, sizeof(name), "control-%s-tab%u", pages[p], k);
             issues += frame(folder, name); frames++;
+            page_actions(folder,cp_page_index(pages[p]),k,name);
         }
         cp_detach(&a);
     }
+    memset(&a,0,sizeof(a));memset(&u,0,sizeof(u));saved_n=0;
+    a.host=(struct cp_host){.load=load,.save=save,.accounts_begin=accounts_begin,.accounts_poll=accounts_poll,
+        .provider_begin=provider_begin,.np_begin=network_begin};
+    du_init(&u,pixels,CP_WIDTH,CP_HEIGHT);u.focused_window=1;
+    assert(!cp_attach(&a,&u,CP_USERS));cp_jobs_poll(&a);
+    assert(submitted.action==CPA_READ);
+    frame(folder,"accounts");
+#ifndef CIUKI_LAYOUT_BASELINE
+    account_capacity=1;cp_open(&a,CP_USERS);cp_jobs_poll(&a);frame(folder,"accounts-capacity");
+    account_capacity=0;cp_open(&a,CP_USERS);cp_jobs_poll(&a);
+    /* Select the legal 31-character fixture before every task. */
+    static const char *const tasks[]={"create","rename","password","picture","type","disable","delete"};
+    for(unsigned k=0;k<7;k++) {
+        du_post(&u,DU_EV_SELECT,1620,3);
+        du_post(&u,DU_EV_ACTIVATE,1630+(int)k,0);
+        assert(u.dialog.kind && a.account_task==(int)k+1);
+        char name[64];snprintf(name,sizeof(name),"accounts-%s",tasks[k]);frame(folder,name);
+        key(DU_KEY_ESC);assert(!u.dialog.kind && !a.account_task);
+        assert(!a.account_request.password[0] && !a.account_request.old_password[0] && !a.account_request.confirm[0]);
+    }
+    du_post(&u,DU_EV_SELECT,1620,2);du_post(&u,DU_EV_ACTIVATE,1635,0);frame(folder,"accounts-enable");key(DU_KEY_ESC);
+    du_post(&u,DU_EV_SELECT,1620,1);du_post(&u,DU_EV_ACTIVATE,1632,0);frame(folder,"accounts-password-own");
+    /* Uppercase/lowercase and punctuation must bypass dialog mnemonics. */
+    key(0x1e);assert(!strcmp(a.account_request.old_password,"a"));
+    struct ciuki_input_event shift={.type=CIUKI_INPUT_KEY,.code=DU_KEY_LSHIFT,.value=1};
+    du_input(&u,&shift);key(0x1e);key(0x02);shift.value=0;du_input(&u,&shift);
+    assert(!strcmp(a.account_request.old_password,"aA!"));
+    key(DU_KEY_TAB);key(0x1e);assert(!strcmp(a.account_request.password,"a"));
+    key(DU_KEY_ESC);assert(!a.account_request.password[0] && !a.account_request.old_password[0]);
+    du_post(&u,DU_EV_ACTIVATE,1655,0);assert(u.dialog.kind);
+    frame(folder,"accounts-properties");key(DU_KEY_ESC);
+    du_post(&u,DU_EV_ACTIVATE,1630,0);assert(u.dialog.kind);
+    for(unsigned i=4;i<u.dialog.count;i++) {
+        if(u.dialog.items[i].id==1642)du_set_text(&u.dialog.items[i],"CreatedUser");
+        if(u.dialog.items[i].id==1647 || u.dialog.items[i].id==1649) {
+            u.dialog.focus=(int)i;
+            for(unsigned k=0;k<8;k++)key(0x1e);
+        }
+    }
+    key(DU_KEY_ENTER);
+    assert(!u.dialog.kind && !a.account_task && a.account_busy);
+    assert(submitted.action==CPA_CREATE && !strcmp(submitted.name,"CreatedUser") && !strcmp(submitted.password,"aaaaaaaa"));
+    assert(!a.account_request.password[0] && !a.account_request.confirm[0]);
+    memset(&submitted,0,sizeof(submitted));cp_jobs_poll(&a);
+    du_post(&u,DU_EV_ACTIVATE,CP_PROVIDER_OPEN,0);frame(folder,"accounts-other-passwords");
+    cp_open(&a,CP_USERS);cp_jobs_poll(&a);
+    du_post(&u,DU_EV_ACTIVATE,CP_NP_PASSWORDS,0);frame(folder,"accounts-network-password");
+#else
+    du_post(&u,DU_EV_ACTIVATE,1630,0);frame(folder,"accounts-create");
+    cp_open(&a,CP_USERS);cp_jobs_poll(&a);
+    du_post(&u,DU_EV_ACTIVATE,CP_PROVIDER_OPEN,0);frame(folder,"accounts-other-passwords");
+#endif
+    cp_detach(&a);
     printf("FRAMES %u ISSUES %u\n", frames, issues);
     return 0;
 }

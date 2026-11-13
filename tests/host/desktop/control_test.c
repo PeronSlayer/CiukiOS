@@ -9,6 +9,7 @@
 #include "control.h"
 #include "acc_test.h"
 #include "display_fixture.h"
+#include "../../../apps/libdeskui/internal.h"
 #include <errno.h>
 
 static int autoplay_count=2, autoplay_error;
@@ -600,7 +601,40 @@ static int acct_apply(void *ctx,unsigned r,int v,int m)
 { (void)ctx; (void)v; (void)m; if (r==DESK_SETTINGS_PASSWORD_SET) password_notices++; else { assert(r==DESK_SETTINGS_RELOAD); applies++; } return 0; }
 static void acct_record(unsigned i,uint32_t uid,const char *name,uint32_t flags,uint32_t groups)
 { acct_view.records[i]=(struct cpa_record){.uid=uid,.flags=flags,.groups=groups}; snprintf(acct_view.records[i].name,32,"%s",name); }
-static void acct_type(int id,const char *text) { for (const char *p=text;*p;p++) user_key(id,(unsigned char)*p); }
+static struct du_widget *acct_widget(int id)
+{
+    for(unsigned i=0;u.dialog.kind && i<u.dialog.count;i++)
+        if(u.dialog.items[i].id==id)return &u.dialog.items[i];
+    return du_get(&u,id);
+}
+static void acct_click(int id)
+{
+    if(id==1650 || id==1651) {
+        assert(u.dialog.kind);
+        struct du_rect b=du_dialog_button(&u,id==1651 ? 1 : 0);
+        at_click(&u,b.x+b.w/2,b.y+b.h/2);return;
+    }
+    if(id>=1630 && id<=1636 && !acct_widget(id))at_click_widget(&u,1655);
+    struct du_widget *w=acct_widget(id);assert(w);
+    at_click(&u,w->box.x+w->box.w/2,w->box.y+w->box.h/2);
+}
+static int acct_disabled(int id)
+{
+    int opened=!acct_widget(id);
+    if(opened)at_click_widget(&u,1655);
+    struct du_widget *w=acct_widget(id);assert(w);int disabled=w->disabled;
+    if(opened)at_tap(&u,DU_KEY_ESC);
+    return disabled;
+}
+static void acct_type(int id,const char *text)
+{
+    assert(u.dialog.kind && u.dialog.on_key);
+    for(unsigned i=4;i<u.dialog.count;i++)if(u.dialog.items[i].id==id)u.dialog.focus=(int)i;
+    for(const char *p=text;*p;p++) {
+        u.input_text_ready=1;u.input_text_count=1;u.input_text[0]=(unsigned char)*p;
+        du_dialog_key(&u,0x1e);u.input_text_ready=0;
+    }
+}
 /* CIUKI_ACCOUNTS_FRAMES=<dir> keeps the User Accounts renders for review. */
 static void accounts_frame(const char *name)
 { const char *dir=getenv("CIUKI_ACCOUNTS_FRAMES"); if (dir) { render_settled(&u); at_save(dir,name,&u); } }
@@ -615,37 +649,36 @@ static void accounts_controls(void)
     cp_open(&a,CP_USERS); assert(acct_pending.action==CPA_READ && a.account_busy);
     cp_tick(&a); assert(!a.account_busy && du_get(&u,1620)->count==3 && a.account_uid==1000);
     /* The account in use: create is offered, delete/type/turn off are not. */
-    assert(!du_get(&u,1630)->disabled && du_get(&u,1634)->disabled && du_get(&u,1635)->disabled && du_get(&u,1636)->disabled);
+    assert(!acct_disabled(1630) && acct_disabled(1634) && acct_disabled(1635) && acct_disabled(1636));
     assert(strstr(du_get(&u,1652)->text,"account you are using"));
     accounts_frame("accounts-admin");
-    at_click_widget(&u,1630); assert(a.account_task==1 && du_get(&u,1642) && du_get(&u,1647) && du_get(&u,1649));
-    du_set_text(du_get(&u,1642),"Bob"); acct_type(1647,"bobpass12"); acct_type(1649,"bobpass12"); du_render(&u);
-    assert(!strcmp(a.account_request.password,"bobpass12") && !du_get(&u,1647)->text[0]);   /* masked canvas, no widget text */
+    acct_click(1630); assert(a.account_task==1 && acct_widget(1642) && acct_widget(1647) && acct_widget(1649));
+    du_set_text(acct_widget(1642),"Bob"); acct_type(1647,"bobpass12"); acct_type(1649,"bobpass12"); du_render(&u);
+    assert(!strcmp(a.account_request.password,"bobpass12") && !acct_widget(1647)->text[0]);   /* masked canvas, no widget text */
     accounts_frame("accounts-create");
-    at_click_widget(&u,1650);
+    acct_click(1650);
     assert(acct_pending.action==CPA_CREATE && !strcmp(acct_pending.name,"Bob") && !strcmp(acct_pending.password,"bobpass12") &&
            !strcmp(acct_pending.confirm,"bobpass12") && acct_pending.enable && !acct_pending.admin);
     assert(!a.account_request.password[0] && !a.account_request.confirm[0] && a.account_busy);
     acct_record(3,1001,"Bob",CPA_ENABLED,2); acct_view.count=4;
     cp_tick(&a); assert(!a.account_task && strstr(a.account_note,"created") && du_get(&u,1620)->count==4);
     struct du_event pick={.type=DU_EV_SELECT,.id=1620,.index=3}; u.event(&u,&pick,u.user);
-    assert(a.account_uid==1001 && !du_get(&u,1636)->disabled && !du_get(&u,1634)->disabled);
-    at_click_widget(&u,1636); assert(a.account_task==7); at_click_widget(&u,1650);
+    assert(a.account_uid==1001 && !acct_disabled(1636) && !acct_disabled(1634));
+    acct_click(1636); assert(a.account_task==7); acct_click(1650);
     assert(acct_pending.action==CPA_DELETE && acct_pending.uid==1001);
-    acct_error=-EBUSY; cp_tick(&a); assert(strstr(a.account_note,"logged on") && a.account_task==7); acct_error=0;
-    at_click_widget(&u,1651); assert(!a.account_task);
+    acct_error=-EBUSY; cp_tick(&a); assert(strstr(a.account_note,"logged on") && !a.account_task && !u.dialog.kind); acct_error=0;
     /* Built-in Guest: no rename/type; password reset and turn on offered. */
     struct du_event guest={.type=DU_EV_SELECT,.id=1620,.index=1}; u.event(&u,&guest,u.user);
-    assert(du_get(&u,1631)->disabled && du_get(&u,1634)->disabled && !du_get(&u,1632)->disabled && !du_get(&u,1635)->disabled);
-    assert(!strcmp(du_get(&u,1632)->text,"Reset the &password") && !strcmp(du_get(&u,1635)->text,"Turn &on the account"));
+    assert(acct_disabled(1631) && acct_disabled(1634) && !acct_disabled(1632) && !acct_disabled(1635));
+    assert(!strcmp(acct_widget(1632)->text,"Set &Password..."));
     /* fx-accguest: Alt+letter reaches a task by its mnemonic, whatever the disabled buttons do to the Tab order. */
     { struct ciuki_input_event alt={.type=CIUKI_INPUT_KEY,.code=DU_KEY_LALT,.value=1};
       du_input(&u,&alt); at_tap(&u,0x19 /* P */); assert(a.account_task==3 && acct_pending.action!=CPA_PASSWORD);
       alt.value=0; du_input(&u,&alt);
-      at_click_widget(&u,1651); assert(!a.account_task);
-      alt.value=1; du_input(&u,&alt); at_tap(&u,0x18 /* O */); assert(a.account_task==6); alt.value=0; du_input(&u,&alt);
-      at_click_widget(&u,1651); assert(!a.account_task);
-      alt.value=1; du_input(&u,&alt); at_tap(&u,0x20 /* D: disabled for Guest */); assert(!a.account_task); alt.value=0; du_input(&u,&alt); }
+      acct_click(1651); assert(!a.account_task);
+      alt.value=1; du_input(&u,&alt); at_tap(&u,0x17 /* I: Properties */); at_tap(&u,0x18 /* O */); assert(a.account_task==6); alt.value=0; du_input(&u,&alt);
+      acct_click(1651); assert(!a.account_task);
+      alt.value=1; du_input(&u,&alt); at_tap(&u,0x17 /* I: Properties */); at_tap(&u,0x20 /* D: disabled for Guest */); assert(!a.account_task && u.dialog.kind); alt.value=0; du_input(&u,&alt); at_tap(&u,DU_KEY_ESC); }
     cp_detach(&a);
     puts("PASS sec-user-04 User Accounts (administrator): one applet, account list, task gating for the account in use and "
          "built-ins, masked create form, request then wipe, result notes");
@@ -654,21 +687,22 @@ static void accounts_controls(void)
     acct_view.self_uid=1001; acct_view.self_admin=0;
     attach(CP_HOME); a.host.accounts_begin=acct_begin; a.host.accounts_poll=acct_poll; a.host.self_admin=acct_self_admin; a.host.apply=acct_apply;
     cp_open(&a,CP_USERS); cp_tick(&a);
-    assert(du_get(&u,1620)->count==1 && a.account_uid==1001 && du_get(&u,1630)->disabled && du_get(&u,1631)->disabled &&
-           !du_get(&u,1632)->disabled && !du_get(&u,1633)->disabled && du_get(&u,1634)->disabled);
+    assert(du_get(&u,1620)->count==1 && a.account_uid==1001 && acct_disabled(1630) && acct_disabled(1631) &&
+           !acct_disabled(1632) && !acct_disabled(1633) && acct_disabled(1634));
     assert(!strcmp(a.account_note,"You must be an administrator to change this setting."));
     accounts_frame("accounts-standard");
     cp_detach(&a);
     /* --panel=passwords: the own password task; success tells the desktop. */
     attach(CP_HOME); a.host.accounts_begin=acct_begin; a.host.accounts_poll=acct_poll; a.host.self_admin=acct_self_admin; a.host.apply=acct_apply;
     cp_open(&a,CP_PASSWORDS); cp_tick(&a);
-    assert(a.account_task==3 && a.account_uid==1001 && du_get(&u,1645) && du_get(&u,1647) && du_get(&u,1649));
+    assert(a.account_task==3 && a.account_uid==1001 && acct_widget(1645) && acct_widget(1647) && acct_widget(1649));
     accounts_frame("accounts-password");
     acct_type(1645,"oldpass12"); acct_type(1647,"newpass12"); acct_type(1649,"newpass12");
-    at_click_widget(&u,1650);
+    acct_click(1650);
     assert(acct_pending.action==CPA_PASSWORD && acct_pending.uid==1001 && !strcmp(acct_pending.old_password,"oldpass12"));
     acct_error=-EACCES; cp_tick(&a); assert(strstr(a.account_note,"current password is incorrect") && !password_notices); acct_error=0;
-    acct_type(1645,"oldpass12"); acct_type(1647,"newpass12"); acct_type(1649,"newpass12"); at_click_widget(&u,1650);
+    acct_click(1632);
+    acct_type(1645,"oldpass12"); acct_type(1647,"newpass12"); acct_type(1649,"newpass12"); acct_click(1650);
     cp_tick(&a); assert(password_notices==1 && strstr(a.account_note,"password was changed") && !a.account_task);
     cp_detach(&a);
     puts("PASS sec-user-04 User Accounts (Standard user, Passwords alias): own account only with the administrator reason, "

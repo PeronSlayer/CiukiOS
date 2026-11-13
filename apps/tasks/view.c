@@ -4,7 +4,7 @@
 #include <string.h>
 #include "l10n.h"
 static const char *const tab_labels[TV_PAGES] = { N_("Applications"), N_("Processes"), N_("Performance") };
-static const struct du_column app_columns[] = { { N_("Task"), 250, 0 }, { N_("Status"), 106, 0 } };
+static const struct du_column app_columns[] = { { N_("Task"), TV_WIDTH-150, 0 }, { N_("Status"), 106, 0 } };
 static const struct du_column proc_columns[TM_COLUMNS] = {
     { N_("Image Name"), 90, 0 }, { "PID", 36, 1 }, { "PPID", 42, 1 },
     { N_("Threads"), 62, 1 }, { N_("Mem Usage"), 84, 1 }, { "CPU", 40, 1 } };
@@ -78,40 +78,40 @@ void tv_init(struct tasks_view *v, struct du_ui *u, const uint32_t *app_icon)
     for (unsigned i = 0; i < TV_PAGES; i++) v->tab_items[i].text[0] = _(tab_labels[i]);
     struct du_widget *w = add(u, DU_TABS, A_TABS, 4, 22, TV_WIDTH - 8, TV_HEIGHT - 48, "");
     w->items = v->tab_items; w->count = TV_PAGES;
-    w = add(u, DU_LISTVIEW, A_APPS, 12, 50, 376, 300, _("There are no running tasks."));
+    w = add(u, DU_LISTVIEW, A_APPS, 12, 50, TV_WIDTH-24, 300, _("There are no running tasks."));
     w->view = DU_DETAILS; w->items = v->app_items; w->column_count = 2;
     memcpy(w->columns, app_columns, sizeof(app_columns));
     fit_columns(w);
     add(u, DU_BUTTON, A_END_TASK, 148, 358, 75, 23, C_("dialog:tasks applications", "&End Task"));
     add(u, DU_BUTTON, A_SWITCH, 229, 358, 75, 23, C_("dialog:tasks applications", "&Switch To"));
     add(u, DU_BUTTON, A_NEW, 310, 358, 78, 23, C_("dialog:tasks applications", "&New Task..."));
-    w = add(u, DU_LISTVIEW, A_PROCS, 12, 50, 376, 300, "");
+    w = add(u, DU_LISTVIEW, A_PROCS, 12, 50, TV_WIDTH-24, 300, "");
     w->view = DU_DETAILS; w->items = v->proc_items; w->column_count = TM_COLUMNS;
     memcpy(w->columns, proc_columns, sizeof(proc_columns));
     fit_columns(w);
     add(u, DU_BUTTON, A_END_PROCESS, 300, 358, 88, 23, _("&End Process"));
     static const int app_row[] = {A_END_TASK, A_SWITCH, A_NEW}, proc_row[] = {A_END_PROCESS};
-    fit_row(u, app_row, 3, 388); fit_row(u, proc_row, 1, 388);
+    fit_row(u, app_row, 3, TV_WIDTH-12); fit_row(u, proc_row, 1, TV_WIDTH-12);
     add(u, DU_GROUP, A_CPU_GROUP, 12, 48, 90, 96, _("CPU Usage"));
     add(u, DU_LABEL, A_CPU_TEXT, 22, 72, 70, 12, "");
     add(u, DU_PROGRESS, A_CPU_BAR, 22, 104, 70, 14, "")->total = 100;
-    add(u, DU_GROUP, A_HISTORY_GROUP, 110, 48, 278, 96, _("CPU Usage History"));
-    add(u, DU_GRAPH, A_HISTORY, 118, 62, 262, 74, "")->total = TM_HISTORY;
-    add(u, DU_GROUP, A_MEM_GROUP, 12, 152, 184, 70, _("Physical Memory (K)"));
-    add(u, DU_LABEL, A_MEM_TOTAL, 20, 168, 168, 12, "");
-    add(u, DU_LABEL, A_MEM_FREE, 20, 184, 168, 12, "");
-    add(u, DU_LABEL, A_MEM_USED, 20, 200, 168, 12, "");
-    add(u, DU_GROUP, A_KERNEL_GROUP, 204, 152, 184, 70, _("Kernel Memory (K)"));
-    add(u, DU_LABEL, A_KERNEL_HEAP, 212, 168, 168, 12, "");
-    add(u, DU_LABEL, A_KERNEL_PEAK, 212, 184, 168, 12, "");
-    add(u, DU_LABEL, A_KERNEL_POOL, 212, 200, 168, 12, "");
-    add(u, DU_GROUP, A_TOTALS_GROUP, 12, 230, 376, 40, _("Totals"));
-    add(u, DU_LABEL, A_TOTAL_PROCESSES, 20, 248, 110, 12, "");
-    add(u, DU_LABEL, A_TOTAL_THREADS, 136, 248, 110, 12, "");
-    add(u, DU_LABEL, A_TOTAL_UPTIME, 252, 248, 130, 12, "");
-    add(u, DU_LABEL, A_SYSTEM, 20, 290, 368, 16, _("System: collecting display statistics..."));
-    add(u, DU_LABEL, A_SYSTEM_TIME, 20, 312, 368, 16, "");
-    add(u, DU_LABEL, A_SYSTEM_IO, 20, 334, 368, 16, "");
+    add(u, DU_GROUP, A_HISTORY_GROUP, 110, 48, TV_WIDTH-122, 96, _("CPU Usage History"));
+    add(u, DU_GRAPH, A_HISTORY, 118, 62, TV_WIDTH-138, 74, "")->total = TM_HISTORY;
+    add(u, DU_GROUP, A_MEM_GROUP, 12, 152, (TV_WIDTH-32)/2, 70, _("Physical Memory (K)"));
+    add(u, DU_LABEL, A_MEM_TOTAL, 20, 168, (TV_WIDTH-48)/2, 12, "");
+    add(u, DU_LABEL, A_MEM_FREE, 20, 184, (TV_WIDTH-48)/2, 12, "");
+    add(u, DU_LABEL, A_MEM_USED, 20, 200, (TV_WIDTH-48)/2, 12, "");
+    add(u, DU_GROUP, A_KERNEL_GROUP, TV_WIDTH/2+4, 152, (TV_WIDTH-32)/2, 70, _("Kernel Memory (K)"));
+    add(u, DU_LABEL, A_KERNEL_HEAP, TV_WIDTH/2+12, 168, (TV_WIDTH-48)/2, 12, "");
+    add(u, DU_LABEL, A_KERNEL_PEAK, TV_WIDTH/2+12, 184, (TV_WIDTH-48)/2, 12, "");
+    add(u, DU_LABEL, A_KERNEL_POOL, TV_WIDTH/2+12, 200, (TV_WIDTH-48)/2, 12, "");
+    add(u, DU_GROUP, A_TOTALS_GROUP, 12, 230, TV_WIDTH-24, 40, _("Totals"));
+    add(u, DU_LABEL, A_TOTAL_PROCESSES, 20, 248, (TV_WIDTH-40)/3, 12, "");
+    add(u, DU_LABEL, A_TOTAL_THREADS, 20+(TV_WIDTH-40)/3, 248, (TV_WIDTH-40)/3, 12, "");
+    add(u, DU_LABEL, A_TOTAL_UPTIME, 20+2*((TV_WIDTH-40)/3), 248, (TV_WIDTH-40)/3, 12, "");
+    add(u, DU_LABEL, A_SYSTEM, 20, 290, TV_WIDTH-32, 16, _("System: collecting display statistics..."));
+    add(u, DU_LABEL, A_SYSTEM_TIME, 20, 312, TV_WIDTH-32, 16, "");
+    add(u, DU_LABEL, A_SYSTEM_IO, 20, 334, TV_WIDTH-32, 16, "");
     w = add(u, DU_STATUS, A_STATUS, 0, TV_HEIGHT - 22, TV_WIDTH, 22, "");
     w->panels[0] = 100; w->panels[1] = 110;
     /* Lists fill the page; buttons/status keep their height and bottom gap. */
@@ -219,6 +219,11 @@ void tv_update(struct tasks_view *v, const struct tm_model *m)
         it->selected = i == proc_selected;
     }
     procs->count = m->count;
+    /* The idle process is a fixture too: size data columns, not just headers. */
+    for(unsigned col=0;col<procs->column_count;col++) {
+        int need=du_list_text_width(procs,col)+(col ? 12 : 26);
+        if(procs->columns[col].width<need)procs->columns[col].width=need;
+    }
     procs->sort = m->sort; procs->descending = m->descending;
     if (proc_selected != UINT32_MAX) { procs->active = proc_selected; du_list_ensure(procs, proc_selected); }
     else { v->selected_pid = 0; if (procs->active >= procs->count) procs->active = 0; }

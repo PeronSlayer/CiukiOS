@@ -386,7 +386,16 @@ void du_message(struct du_ui *u, int id, const char *title, const char *text, in
         else snprintf(label,sizeof(label),"%s",buttons[i]);
         item(d, i, DU_BUTTON, ID_BUTTON - (int)i, label);
     }
-    int w,h; du_message_size(d->text,icon,count,u->dialog_owned ? 480 : u->canvas.width-8,&w,&h);
+    int limit=u->dialog_owned ? 480 : u->canvas.width-8;
+    int w,h; du_message_size(d->text,icon,count,limit,&w,&h);
+    int button_width=BTN_W;
+    for(unsigned i=0;i<count;i++) {
+        int need=du_label_width(d->items[i].text)+20;
+        if(button_width<need)button_width=need;
+    }
+    int row_width=(int)count*button_width+((int)count-1)*6+32;
+    if(row_width>limit)row_width=limit;
+    if(w<row_width)w=row_width;
     place(u, w, DESK_FRAME_TITLE + h + 3);
     button_row(d, count, d->box.y + d->box.h - 3 - 10 - BTN_H);
 }
@@ -1813,6 +1822,11 @@ void du_draw_dialog(struct du_ui *u)
         desk_paint_frame(&p, b.x, b.y, b.w, b.h, &style);
     }
     int top = body_y(d);
+#ifdef CIUKI_TEXT_AUDIT
+    extern void ciuki_layout_audit(const struct du_widget *, unsigned, struct du_rect);
+    ciuki_layout_audit(d->items,d->count,(struct du_rect){b.x+DESK_FRAME_BORDER,top,
+        b.w-2*DESK_FRAME_BORDER,b.h-(top-b.y)-DESK_FRAME_BORDER});
+#endif
     if (d->kind == DU_DLG_MESSAGE) {
         int ix = b.x + 16, tx = ix + (d->icon ? 46 : 0);
         int bottom = d->items[0].box.y - 18;

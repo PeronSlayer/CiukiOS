@@ -563,6 +563,25 @@ void files_layout(struct files_app *a)
         int width=saved->widths[width_key(a,c)];
         if (width) list->columns[c].width=width;
     }
+    if(list->view==DU_DETAILS && list->items) {
+        /* Default columns fit their data as well as their translated headings.
+         * Keep explicit user widths; take spare Name space before extending
+         * the row (the first column also reserves icon and label margins). */
+        int name_min=du_list_text_width(list,0)+26;
+        if(name_min<120)name_min=120;
+        for(unsigned c=1;c<list->column_count;c++) {
+            if(saved->widths[width_key(a,c)])continue;
+            int need=du_list_text_width(list,c)+12;
+            int extra=need-list->columns[c].width;
+            if(extra<=0)continue;
+            list->columns[c].width=need;
+            if(!saved->widths[width_key(a,0)]) {
+                int spare=list->columns[0].width-name_min;
+                if(spare>extra)spare=extra;
+                if(spare>0)list->columns[0].width-=spare;
+            }
+        }
+    }
     struct du_widget *status = W(a, W_STATUS);
     status->box = (struct du_rect){0, h - STATUS_H, w, STATUS_H};
     status->panels[0] = w - 250; status->panels[1] = 100; status->panels[2] = 0;
@@ -1056,6 +1075,7 @@ void files_update(struct files_app *a)
     list->sort = bin ? bin_header_of_key[m->sort < 6 ? m->sort : 0] :
         m->sort == FM_SORT_LOCATION ? 4 + a->attribute_column :
         m->searching && !a->attribute_column && m->sort == 4 ? -1 : (int)m->sort; list->descending = m->descending;
+    files_layout(a);   /* rows are now current: measure default Details columns */
     icon_layout(a,0,0);
     thumb_rows(a);
     du_set_text(list, a->loading ? _("Loading...") : bin ? _("The Recycle Bin is empty.") : m->searching ? _("No files or folders were found.") : _("This folder is empty."));

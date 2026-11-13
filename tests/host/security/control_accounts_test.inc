@@ -74,25 +74,24 @@ static void scenario_control_panel(void)
     control_settle();
     const struct cpa_view *v = cpt_view();
     CHECK(v->valid && v->self_uid == 1000 && v->self_admin && !v->self_guest && v->count == 3);
-    CHECK(cpt_rows() == 3 && cpt_find("Alice (Admin)") >= 0 && cpt_find("CiukiAdministrator (Admin, off)") >= 0 &&
-          cpt_find("Guest (Guest, off)") >= 0);
-    CHECK(!strcmp(cpt_text(CPT_LINE0), "Alice") && !cpt_disabled(CPT_TASK0 + CPT_CREATE) &&
+    CHECK(cpt_rows() == 3 && cpt_find("Alice") >= 0 && cpt_find("CiukiAdministrator") >= 0 &&
+          cpt_find("Guest") >= 0);
+    CHECK(!strcmp(cpt_text(CPT_PASSWORD_GROUP), "Password for Alice") && !cpt_disabled(CPT_TASK0 + CPT_CREATE) &&
           cpt_disabled(CPT_TASK0 + CPT_DELETE) == 1);
     cpt_activate(CPT_TASK0 + CPT_CREATE); CHECK(cpt_task() == 1 + CPT_CREATE);
     cpt_edit(CPT_NAME, "Bob");
     control_password(NULL, "bobpass12");
-    CHECK(note_is("The account was created.") && cpt_task() == 0 && cpt_find("Bob (Standard)") >= 0);
+    CHECK(note_is("The account was created.") && cpt_task() == 0 && cpt_find("Bob") >= 0);
     CHECK(cpa_find(cpt_view(), 1001) && (cpa_find(cpt_view(), 1001)->flags & CPA_ENABLED));
-    cpt_select_row((unsigned)cpt_find("Guest (Guest, off)"));
-    CHECK(!strcmp(cpt_text(CPT_LINE0), "Guest") && !strcmp(cpt_text(CPT_TASK0 + CPT_PASSWORD), "Reset the &password"));
+    cpt_select_row((unsigned)cpt_find("Guest"));
+    CHECK(!strcmp(cpt_text(CPT_PASSWORD_GROUP), "Password for Guest") && !strcmp(cpt_text(CPT_TASK0 + CPT_PASSWORD), "Set &Password..."));
     cpt_activate(CPT_TASK0 + CPT_PASSWORD); CHECK(cpt_task() == 1 + CPT_PASSWORD && !cpt_text(CPT_OLD));
     control_password(NULL, "guestpass1");
     CHECK(note_is("The password was changed.") && cpt_task() == 0);
-    CHECK(!strcmp(cpt_text(CPT_TASK0 + CPT_ENABLE), "Turn &on the account"));
     cpt_activate(CPT_TASK0 + CPT_ENABLE); CHECK(cpt_task() == 1 + CPT_ENABLE);
     cpt_activate(CPT_GO); CHECK(cpt_busy());
     control_settle();
-    CHECK(note_is("The account was turned on or off.") && cpt_find("Guest (Guest)") >= 0 && !cpt_password_notices());
+    CHECK(note_is("The account was turned on or off.") && cpt_find("Guest") >= 0 && !cpt_password_notices());
     control_stop();
     puts("H12 Control Panel administrator: User Accounts READ adopted from the worker, Create Account, Guest password "
          "reset and turn-on through the page, each adopted on the turn after its completion PASS");
@@ -105,13 +104,14 @@ static void scenario_control_panel(void)
     control_settle();
     v = cpt_view();
     CHECK(v->valid && v->self_uid == 1001 && !v->self_admin && !v->self_guest);
-    CHECK(cpt_rows() == 1 && cpt_find("Bob (Standard)") == 0 && cpt_disabled(CPT_TASK0 + CPT_CREATE) == 1 &&
+    CHECK(cpt_rows() == 1 && cpt_find("Bob") == 0 && cpt_disabled(CPT_TASK0 + CPT_CREATE) == 1 &&
           !cpt_disabled(CPT_TASK0 + CPT_PASSWORD));
     CHECK(note_is("You must be an administrator to change this setting."));
     cpt_activate(CPT_TASK0 + CPT_PASSWORD); CHECK(cpt_task() == 1 + CPT_PASSWORD && cpt_text(CPT_OLD));
     control_password("wrongpass", "bobpass34");
-    CHECK(note_is("The current password is incorrect.") && cpt_task() == 1 + CPT_PASSWORD && !cpt_password_notices());
+    CHECK(note_is("The current password is incorrect.") && cpt_task() == 0 && !cpt_password_notices());
     g_ticks += 1000;   /* the failed-password delay */
+    cpt_activate(CPT_TASK0 + CPT_PASSWORD);
     control_password("bobpass12", "bobpass34");
     CHECK(note_is("The password was changed.") && cpt_task() == 0 && cpt_password_notices() == 1);
     control_stop();
@@ -126,7 +126,7 @@ static void scenario_control_panel(void)
     control_settle();
     v = cpt_view();
     CHECK(v->valid && v->self_uid == 501 && v->self_guest && !v->self_admin);
-    CHECK(cpt_rows() == 1 && cpt_find("Guest (Guest)") == 0 && cpt_task() == 1 + CPT_PASSWORD && cpt_text(CPT_OLD));
+    CHECK(cpt_rows() == 1 && cpt_find("Guest") == 0 && cpt_task() == 1 + CPT_PASSWORD && cpt_text(CPT_OLD));
     control_password("guestpass1", "guestpass2");
     CHECK(note_is("The password was changed.") && cpt_password_notices() == 1);
     control_stop();
@@ -141,12 +141,12 @@ static void scenario_control_completion(const char *mode)
     boot(1); active(); CHECK(logon.session.blank);
     control_start("users"); control_settle();
     int other=!strcmp(mode,"other");
-    if (other) cpt_select_row((unsigned)cpt_find("Guest (Guest, off)"));
+    if (other) cpt_select_row((unsigned)cpt_find("Guest"));
     cpt_activate(CPT_TASK0+CPT_PASSWORD);
     cpt_type(CPT_NEW,"ciukipass1"); cpt_type(CPT_CONFIRM,"ciukipass1");
     cpt_activate(CPT_GO); CHECK(cpt_busy());
-    if (!strcmp(mode,"selection")) cpt_select_row((unsigned)cpt_find("Guest (Guest, off)"));
-    if (other) cpt_select_row((unsigned)cpt_find("CiukiUser (Admin)"));
+    if (!strcmp(mode,"selection")) cpt_select_row((unsigned)cpt_find("Guest"));
+    if (other) cpt_select_row((unsigned)cpt_find("CiukiUser"));
     if (!strcmp(mode,"close")) { cpt_request_close(); CHECK(!cpt_closed()); }
     if (!strcmp(mode,"modal") || !strcmp(mode,"capture") || !strcmp(mode,"accept")) {
         int capture=!strcmp(mode,"capture");

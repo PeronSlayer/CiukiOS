@@ -1454,6 +1454,10 @@ void du_render(struct du_ui *u)
 {
     struct du_canvas *c=&u->canvas;
     if (du_fit_labels(u)) u->dirty=1;
+#ifdef CIUKI_TEXT_AUDIT
+    extern void ciuki_layout_audit(const struct du_widget *, unsigned, struct du_rect);
+    ciuki_layout_audit(u->widgets,u->count,(struct du_rect){0,0,c->width,c->height});
+#endif
     struct du_rect rects[DU_REGIONS]; unsigned count=0;
     if (u->dirty==3) {
         count=u->update_count; memcpy(rects,u->updates,count*sizeof(*rects));

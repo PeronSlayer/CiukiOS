@@ -15,7 +15,6 @@
 CIUKI_L10N_SHOTS=<dir> keeps every frame of both languages as PNG
 (build/codex/l10nfit/after). docs/validation/fx-l10nfit.md."""
 # SPDX-License-Identifier: MIT
-from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import os
 from pathlib import Path
@@ -37,7 +36,7 @@ ALLOWED = {
     ("capture history 1024x768", "history", "ellipsis"),
 }
 SIZES = {1024 * 768: (1024, 768), 800 * 600: (800, 600), 640 * 480: (640, 480), 640 * 440: (640, 440), 560 * 436: (560, 436),
-         760 * 560: (760, 560), 504 * 440: (504, 440), 400 * 420: (400, 420), 440 * 300: (440, 300)}
+         760 * 560: (760, 560), 504 * 440: (504, 440), 400 * 420: (400, 420), 560 * 420: (560, 420), 440 * 300: (440, 300)}
 
 
 def load(name, path):
@@ -59,7 +58,7 @@ class FitTests(unittest.TestCase):
             subprocess.run(["nice", "-n", "19", "clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra",
                             "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I", str(ROOT / "apps/libdeskui"),
                             "-I", str(ROOT / "src/kernel/include"), "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
-                            str(FIT / "fit_labels_test.c"), *(str(ROOT / s) for s in TOOLKIT), str(ROOT / "apps/desktop/compositor.c"),
+                            str(FIT / "fit_labels_test.c"), str(FIT / "overlap_fixture.c"), str(FIT / "overlap_test.c"), *(str(ROOT / s) for s in TOOLKIT), str(ROOT / "apps/desktop/compositor.c"),
                             str(ROOT / "apps/desktop/theme.c"), "-o", str(binary)], check=True)
             result = subprocess.run([str(binary)], capture_output=True, text=True, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -77,7 +76,9 @@ class FitTests(unittest.TestCase):
             env = {k: v for k, v in os.environ.items() if k not in ("CIUKI_L10N_SHOTS", "LC_ALL", "LC_MESSAGES", "LANG")}
             env.update(CIUKI_FIT_CLANG=clang, PATH=f"{FIT}{os.pathsep}{env.get('PATH', '')}")
             if shots:
+                Path(shots).mkdir(parents=True, exist_ok=True)
                 env["CIUKI_TEXT_AUDIT_KEEP"] = str(folder / "keep")
+                env["CIUKI_L10N_SHOTS"] = shots
 
             def lane(name):
                 log = folder / f"{name}.log"
@@ -85,16 +86,24 @@ class FitTests(unittest.TestCase):
                                         env={**env, "CIUKI_TEXT_AUDIT": str(log)}, capture_output=True, text=True)
                 return name, result, log
 
-            with ThreadPoolExecutor(max_workers=3) as pool:
-                results = list(pool.map(lane, LANES))
+            results = [lane(name) for name in LANES]
+            if shots:
+                for name, result, log in results:
+                    if log.exists(): shutil.copyfile(log, Path(shots) / f"{name}.audit.log")
+                    (Path(shots) / f"{name}.out").write_text(result.stdout+result.stderr)
             report, frames = [], 0
             for name, result, log in results:
-                self.assertEqual(result.returncode, 0, f"{name}: {result.stdout[-3000:]}{result.stderr[-3000:]}")
+                self.assertEqual(result.returncode, 0, f"{name}: {result.stdout[-3000:]}{result.stderr[:3000]}{result.stderr[-3000:]}")
                 self.assertTrue(log.exists(), f"{name}: no audit log (shim not used)")
                 data = ANALYSE.parse(log)
                 self.assertTrue(data["it"] and data["en"], name)
                 frames += len(data["it"])
                 report += [row for row in ANALYSE.compare(log) if row[:3] not in ALLOWED]
+                for language, screens in data.items():
+                    for (run, frame), events in screens.items():
+                        report += [(run, frame, f"{language}:{kind}", text, w, cw)
+                                   for kind, x, y, w, h, cx, cy, cw, ch, text in set(events)
+                                   if kind.startswith("layout:")]
             self.assertGreaterEqual(frames, 140)
             if shots:
                 from PIL import Image
