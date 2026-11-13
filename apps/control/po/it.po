@@ -693,7 +693,7 @@ msgstr "Utente standard"
 
 #: apps/control/accounts.inc
 msgid "Admin"
-msgstr "Admin"
+msgstr "Amministratore"
 
 #: apps/control/accounts.inc
 msgid "Standard"
@@ -800,7 +800,7 @@ msgstr "Attivo"
 #: apps/control/accounts.inc
 msgctxt "account status"
 msgid "Inactive"
-msgstr "Inattivo"
+msgstr "Disattivato"
 
 #: apps/control/accounts.inc
 msgid "Pick an account to change:"
