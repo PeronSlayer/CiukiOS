@@ -35,7 +35,7 @@ static int accounts_poll(void *ctx, struct cpa_view *v, int *error)
         .records={{.uid=500,.flags=CPA_ADMIN|CPA_ENABLED,.name="CiukiAdministrator"},
                   {.uid=1001,.flags=CPA_ADMIN|CPA_ENABLED,.name="CiukiUser"},
                   {.uid=501,.groups=4,.name="Guest"},
-                  {.uid=1002,.flags=CPA_ENABLED,.name="WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"},
+                  {.uid=1002,.flags=CPA_ENABLED,.name="Amministrazione_Ufficio2"},
                   {.uid=1003,.flags=CPA_ADMIN|CPA_ENABLED,.name="AdministratorTwo"}}};
     if(account_capacity) {
         v->count=CPA_MAX;

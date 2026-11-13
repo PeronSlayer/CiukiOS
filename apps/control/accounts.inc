@@ -120,14 +120,10 @@ static void accounts_build(struct cp_app *a)
     w->view=DU_DETAILS; w->items=a->account_items; w->count=a->account_count; w->column_count=3;
     w->inactive_selection=1;
     for(unsigned i=0;i<a->account_count;i++)if(a->account_items[i].selected)w->active=i;
-    /* Reserve the worst legal name, independent of current fixture contents. */
-    char widest[CPA_NAME]; int glyph=0;
-    for (unsigned c=32;c<127;c++) {
-        if (!((c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') || c=='_' || c=='-')) continue;
-        char probe[2]={(char)c,0}; if (du_text_width(probe)>glyph) {glyph=du_text_width(probe);memset(widest,(int)c,CPA_NAME-1);}
-    }
-    widest[CPA_NAME-1]=0;
-    int name=du_text_width(widest)+26, type=du_text_width(_("Standard"))+12;
+    /* lead review: Type and Status take their widest label in the UI language; Name gets the
+     * rest, as a Windows details view does (a name wider than that ends in an ellipsis). The old
+     * reservation for 31 'W' pushed Status out of the list with the Italian labels. */
+    int name=0, type=du_text_width(_("Standard"))+12;
     int status=du_text_width(C_("account status","Inactive"))+14;
     if (type<du_text_width(_("Admin"))+12) type=du_text_width(_("Admin"))+12;
     if (type<du_text_width(_("Guest"))+12) type=du_text_width(_("Guest"))+12;
@@ -135,7 +131,7 @@ static void accounts_build(struct cp_app *a)
     if (status<du_text_width(_("Status"))+14) status=du_text_width(_("Status"))+14;
     if (type<du_text_width(_("Type"))+14) type=du_text_width(_("Type"))+14;
     /* Keep the vertical scrollbar's room even when all 18 slots are used. */
-    if (name<width-type-status-20) name=width-type-status-20;
+    name=width-type-status-20;
     w->columns[0]=(struct du_column){_("Name"),name,0};
     w->columns[1]=(struct du_column){_("Type"),type,0};
     w->columns[2]=(struct du_column){_("Status"),status,0};
