@@ -150,14 +150,15 @@ int (*fm_transaction_guard_hook)(unsigned);
 static int undo_guard(unsigned acquire)
 {
     if (fm_transaction_guard_hook) return fm_transaction_guard_hook(acquire);
-#if defined(__ciuki__) || defined(__i386__)
+#if defined(__ciuki__) || defined(__i386__) || defined(FILES_REGISTRY_GUARD_TEST)
     if (!fm_registry_exchange) return -ENOSYS;
     struct { struct w32r_request h; char empty[2]; } in={
         .h={.version=W32R_VERSION,.op=acquire ? W32R_PROFILE_ACQUIRE : W32R_PROFILE_RELEASE,.path_bytes=1,.name_bytes=1}};
     struct w32r_reply out; uint32_t used=0;
     uint32_t e=fm_registry_exchange(&in,sizeof(in.h)+2,&out,sizeof(out),&used);
-    if (e || used!=sizeof(out) || out.version!=W32R_VERSION) return -EIO;
-    return out.error==170 ? -EEXIST : out.error ? -EIO : 0;
+    if (e) return op_reg_error(e);
+    if (used!=sizeof(out) || out.version!=W32R_VERSION) return -EIO;
+    return out.error==170 ? -EEXIST : op_reg_error(out.error);
 #else
     static unsigned guard;
     if (acquire) return __atomic_exchange_n(&guard,1,__ATOMIC_ACQUIRE) ? -EEXIST : 0;
@@ -503,9 +504,12 @@ static void undo_finish(struct fm_job *j)
     undo_publish(j);
     undo_unlock(j);
 }
-int fm_rename_undo(struct fm_model *m,unsigned index,const char *name)
+static int rename_undo(struct fm_model *m,unsigned index,const char *name)
 {
-    if (!fm_undo_supported(&m->fs)) return fm_rename(m,index,name);
+    if (index>=m->count) return -ENOENT;
+    int valid=fm_valid_name(name);if (valid) return valid;
+    if (!strcmp(m->entries[index].name,name)) return 0;
+    if (!fm_undo_supported(&m->fs)) return rename_item(m,index,name);
     struct fm_undo_log log={.kind=FM_MOVE,.count=1,.flags=FM_UNDO_RENAME}; log.entries=calloc(1,sizeof(*log.entries)); if (!log.entries) return -ENOMEM;
     int e=undo_lock(&m->fs);
     if (e) { fm_undo_free(&log); return e==-EEXIST ? -EBUSY : e; }
@@ -513,7 +517,7 @@ int fm_rename_undo(struct fm_model *m,unsigned index,const char *name)
     if (!e) e=fm_parent(log.entries[0].target,log.entries[0].source);
     if (!e) e=fm_join(log.entries[0].target,log.entries[0].target,name);
     int same=!e && !strcmp(log.entries[0].source,log.entries[0].target);
-    if (!e) e=fm_rename(m,index,name);
+    if (!e) e=rename_item(m,index,name);
     if (!e && !same) {
         int journal=op_stamp(&m->fs,log.entries[0].target,&log.entries[0].stamp,0);
         if (!journal) journal=undo_save(&m->fs,&log);
@@ -521,6 +525,11 @@ int fm_rename_undo(struct fm_model *m,unsigned index,const char *name)
     }
     m->fs.unlink(m->fs.ctx,FM_UNDO_LOCK_FILE);
     fm_undo_free(&log); return e;
+}
+int fm_rename_undo(struct fm_model *m,unsigned index,const char *name)
+{
+    char path[FM_PATH];if (fm_entry_path(m,index,path)) snprintf(path,sizeof(path),"%s",m->path);
+    return fm_operation_result("rename",path,rename_undo(m,index,name));
 }
 static int undo_start_locked(struct fm_job *j,const struct fm_vfs *fs)
 {
@@ -793,7 +802,11 @@ int fm_link_selection(struct fm_model *m,char *const *paths,unsigned count)
 
 /* Registry requests use the Win32 service's existing records verbatim. */
 static int op_reg_error(uint32_t e)
-{ switch(e) { case 0:return 0; case 2:case 3:case 259:return -ENOENT; case 5:return -EACCES; case 8:return -ENOMEM; case 234:return -EOVERFLOW; case 1062:return -EPIPE; default:return -EINVAL; } }
+{ switch(e) { case 0:return 0; case 2:case 3:case 259:return -ENOENT; case 4:return -EMFILE;case 5:return -EACCES;
+    case 8:case 14:return -ENOMEM;case 19:return -EROFS;case 32:case 33:case 170:return -EBUSY;
+    case 80:case 183:return -EEXIST;
+    case 39:case 112:return -ENOSPC;case 87:case 13:return -EINVAL;case 120:return -ENOSYS;
+    case 206:return -ENAMETOOLONG;case 234:return -EOVERFLOW;case 1062:return -EPIPE;default:return -EIO; } }
 static int op_reg_access(unsigned type,uint32_t access,unsigned op,uint32_t key,const char *path,const char *name,unsigned index,const uint8_t *data,unsigned bytes,struct w32r_reply **out)
 {
     if (!fm_registry_exchange) return -ENOSYS;

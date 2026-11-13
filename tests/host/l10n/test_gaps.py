@@ -125,6 +125,18 @@ class RuntimePaths(unittest.TestCase):
             self.assertRegex(text, r"UNKNOWN=.+")
             self.assertRegex(text, r"ZERO=.+")
 
+    def test_files_operation_errors(self):
+        en=self.run_mode("files-errors","C")
+        it=self.run_mode("files-errors","it_IT.UTF-8")
+        for text in ("Access is denied", "read-only", "free disk space", "already exists",
+                     "not valid", "too long", "invalid or unsupported", "service is unavailable", "Too many files", "folder=New Folder"):
+            self.assertIn(text,en)
+        for text in ("Accesso negato", "sola lettura", "Spazio libero", "Esiste già", "non valido",
+                     "troppo lungo", "non supportato", "non è disponibile", "Troppi file", "folder=Nuova cartella"):
+            self.assertIn(text,it)
+        self.assertNotIn("I/O error",en)
+        self.assertNotIn("I/O error",it)
+
     def test_scandisk_translated_for_the_user_and_english_for_the_log(self):
         out = self.run_mode("scandisk", "it_IT.UTF-8")
         user, log = out.split("---- english log\n")

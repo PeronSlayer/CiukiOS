@@ -12,12 +12,18 @@
 #define SCANDISK_TEXT_VFORMAT vsnprintf
 #include <ciuki/scandisk_text.h>
 #include "../../../apps/hwreport/report.h"
+#include "../../../apps/files/transfer_ui.h"
 
 static const char *translate(const char *english) { return ciuki_dgettext("sysrecovery", english); }
 
 int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
+    if (!strcmp(argv[1],"files-errors")) {
+        const int errors[]={EACCES,EROFS,ENOSPC,EEXIST,EINVAL,ENAMETOOLONG,EILSEQ,EPIPE,EMFILE};
+        for(unsigned i=0;i<sizeof(errors)/sizeof(*errors);i++)printf("%d=%s\n",errors[i],fm_error_reason(-errors[i]));
+        printf("folder=%s\n",ciuki_dgettext("files","New Folder"));return 0;
+    }
     if (!strcmp(argv[1], "strerror")) {
         printf("ENOENT=%s\n", ciuki_dstrerror("sysrecovery", ENOENT));
         printf("EACCES=%s\n", ciuki_dstrerror("sysrecovery", EACCES));

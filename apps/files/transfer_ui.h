@@ -53,10 +53,13 @@ static inline const char *fm_error_reason(int error)
     case ENOTEMPTY: return D_("files", N_("The folder is not empty."));
     case EBUSY: return D_("files", N_("The file or folder is in use."));
     case ENAMETOOLONG: return D_("files", N_("The name is too long."));
+    case EILSEQ: return D_("files", N_("The file name contains an invalid or unsupported character."));
+    case EPIPE: case ENOSYS: return D_("files", N_("The file operation service is unavailable. Please try again."));
     case ENOTDIR: return D_("files", N_("The path does not name a folder."));
     case EISDIR: return D_("files", N_("A folder has that name."));
     case EIO: return D_("files", N_("A disk error occurred (I/O error)."));
     case ENOMEM: return D_("files", N_("There is not enough memory."));
+    case EMFILE: case ENFILE: return D_("files", N_("Too many files are open."));
     case ENOEXEC: return D_("files", N_("The file is not a CiukiOS program."));
     case EXDEV: return D_("files", N_("The destination is on another disk."));
     default: return D_("files", N_("The operation failed."));

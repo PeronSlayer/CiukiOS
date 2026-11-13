@@ -1210,11 +1210,13 @@ static void rename_start(struct files_app *a, unsigned index, int is_new)
 static void rename_commit(struct files_app *a)
 {
     if (a->rename_index < 0) return;
-    char name[FM_NAME]; snprintf(name, sizeof(name), "%s", W(a, W_RENAME)->text);
+    const char *typed=W(a,W_RENAME)->text;
+    int validation=fm_valid_name(typed); /* validate before the bounded copy */
+    char name[FM_NAME]; snprintf(name, sizeof(name), "%s", typed);
     unsigned index = (unsigned)a->rename_index;
     char original[FM_NAME]; strcpy(original, a->rename_original);
     if (index >= a->model.count || strcmp(a->model.entries[index].name, original)) { rename_hide(a); files_update(a); return; }
-    if (!a->rename_confirmed && strcmp(name,original) && fm_extension_changes(&a->model,index,name)) {
+    if (!a->rename_confirmed && strcmp(name,original) && !validation && fm_extension_changes(&a->model,index,name)) {
         snprintf(a->rename_pending,sizeof(a->rename_pending),"%s",name);
         W(a,W_RENAME)->hidden=1;
         du_message(a->ui,D_EXTENSION,_("Rename"),
@@ -1223,8 +1225,8 @@ static void rename_commit(struct files_app *a)
         return;
     }
     a->rename_confirmed=0; rename_hide(a);
-    if (strcmp(name, original)) {
-        int r = fm_rename_undo(&a->model, index, name);
+    if (validation || strcmp(name, original)) {
+        int r = fm_rename_undo(&a->model, index, validation ? typed : name);
         if (r) {
             char what[FM_NAME + 40]; snprintf(what, sizeof(what), _("Cannot rename %s:"), original);
             error_box(a, _("Error Renaming File or Folder"), what, r);
@@ -2147,7 +2149,7 @@ static int job_begin(struct files_app *a)
 {
     if (a->job_active || a->loading || a->job.kept_pending) return -EBUSY;
     int r=transfer_start(a);
-    if (r) { error_box(a,_("Files"),_("Cannot start the file worker:"),r); return r; }
+    if (r) { fm_operation_result("start-worker",a->model.path,r); error_box(a,_("Files"),_("Cannot start the file worker:"),r); return r; }
     a->transfer->prepare=NULL; a->transfer->ctx=NULL;
     fm_job_destroy(&a->job);
     return 0;
@@ -2169,7 +2171,7 @@ static int start_job(struct files_app *a, enum fm_job_kind kind, char *const *pa
     int r=job_begin(a);
     if (r) return r;
     r=fm_job_start(&a->job,&a->model.fs,kind,paths,n,destination);
-    if (r) { error_box(a,_("Files"),_("Cannot start the selected operation:"),r); return r; }
+    if (r) { fm_operation_result(kind==FM_COPY?"copy":kind==FM_MOVE?"move":kind==FM_DELETE?"delete":"properties",n?paths[0]:destination,r); error_box(a,_("Files"),_("Cannot start the selected operation:"),r); return r; }
     job_launch(a);
     return 0;
 }
@@ -2189,7 +2191,7 @@ static int start_bin_job(struct files_app *a, int op, char *const *paths, unsign
         du_message(a->ui,D_INFO,_("Recycle Bin"),_("The Recycle Bin is already empty."),DU_DLG_ICON_INFO,NULL,0,0,0);
         return r;
     }
-    if (r) { error_box(a,_("Files"),op==BIN_RESTORE ? _("Cannot restore the selected items:") : _("Cannot start the selected operation:"),r); return r; }
+    if (r) { fm_operation_result(op==BIN_RESTORE?"restore":op==BIN_EMPTY?"empty-bin":op==BIN_PURGE?"delete":"recycle",n?paths[0]:a->model.path,r); error_box(a,_("Files"),op==BIN_RESTORE ? _("Cannot restore the selected items:") : _("Cannot start the selected operation:"),r); return r; }
     a->bin_op=op;
     job_launch(a);
     return 0;
@@ -2425,6 +2427,7 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
         a->model.hide_extensions=u->dialog.items[6].value;
         int error=fm_view_save(&a->model,a->attribute_column);
         if (error) {
+            fm_operation_result("properties",a->job.count?a->job.sources[0]:a->model.path,error);
             a->model.show_hidden=hidden; a->model.hide_system=system; a->model.hide_extensions=extensions;
             snprintf(u->dialog.text,sizeof(u->dialog.text),_("Cannot save Folder Options: %s"),ciuki_strerror(-error)); return 1;
         }
@@ -2477,6 +2480,7 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
         }
         if (error) {
             int screen=a->property_have_dos && u->dialog.items[3].active==1;
+            fm_operation_result("properties",a->job.count?a->job.sources[0]:a->model.path,error);
             snprintf(u->dialog.text,sizeof(u->dialog.text),_("%.850s\nCannot apply changes: %s"),screen ? _(property_screen_text) :
                      a->property_have_script && u->dialog.items[3].active==1 ? "" : a->property_text,ciuki_strerror(-error));
             return 1;
@@ -2729,7 +2733,7 @@ static void files_service(struct du_ui *u,void *ctx)
 static void paste(struct files_app *a, const char *destination)
 {
     int error=fm_clipboard_load(&a->model);
-    if (error) { error_box(a,_("Clipboard"),_("The file clipboard could not be read."),error); return; }
+    if (error) { fm_operation_result("paste",destination,error); error_box(a,_("Clipboard"),_("The file clipboard could not be read."),error); return; }
     if (!a->model.clipboard_count) return;
     start_job(a, a->model.cut ? FM_MOVE : FM_COPY, a->model.clipboard, a->model.clipboard_count, destination);
 }
@@ -2742,9 +2746,10 @@ static int selection_paths(struct files_app *a, char ***out, unsigned *count)
     if (!paths) return -ENOMEM;
     for (unsigned i = 0; i < a->model.count; i++) if (a->model.entries[i].selected) {
         paths[k] = malloc(FM_PATH);
-        if (!paths[k] || fm_entry_path(&a->model, i, paths[k])) {
+        int error=paths[k] ? fm_entry_path(&a->model,i,paths[k]) : -ENOMEM;
+        if (error) {
             for (unsigned x = 0; x <= k && x < n; x++) free(paths[x]);
-            free(paths); return -ENOMEM;
+            free(paths); return error;
         }
         k++;
     }
@@ -2755,7 +2760,11 @@ static int selection_paths(struct files_app *a, char ***out, unsigned *count)
 static void run_selection_job(struct files_app *a, enum fm_job_kind kind)
 {
     char **paths; unsigned n;
-    if (selection_paths(a, &paths, &n)) return;
+    int error=selection_paths(a,&paths,&n);
+    if (error) {
+        fm_operation_result(kind==FM_PROPERTIES?"properties":"selection",a->model.path,error);
+        error_box(a,_("Files"),_("Cannot start the selected operation:"),error);return;
+    }
     start_job(a, kind, paths, n, NULL);
     for (unsigned i = 0; i < n; i++) free(paths[i]);
     free(paths);
@@ -2766,7 +2775,8 @@ static void run_selection_job(struct files_app *a, enum fm_job_kind kind)
 static void run_delete(struct files_app *a)
 {
     char **paths; unsigned n;
-    if (selection_paths(a, &paths, &n)) return;
+    int error=selection_paths(a,&paths,&n);
+    if (error) { fm_operation_result("delete",a->model.path,error);error_box(a,_("Files"),_("Cannot start the selected operation:"),error);return; }
     start_bin_job(a, BIN_DELETE, paths, n, (unsigned)a->delete_flags);
     for (unsigned i = 0; i < n; i++) free(paths[i]);
     free(paths);
@@ -2789,7 +2799,8 @@ static void confirm_delete(struct files_app *a, unsigned flags)
     if (rb_policy_load(&a->model.fs, &a->policy)) rb_policy_default(&a->policy);
     a->model.fixed = files_fixed(a);
     char **paths; unsigned count;
-    if (selection_paths(a, &paths, &count)) return;
+    int error=selection_paths(a,&paths,&count);
+    if (error) { fm_operation_result("delete",a->model.path,error);error_box(a,_("Files"),_("Cannot start the selected operation:"),error);return; }
     int recycle = rb_classify(&a->policy, a->model.fixed, flags, paths, count) != 0;
     for (unsigned i = 0; i < count; i++) free(paths[i]);
     free(paths);
@@ -2803,7 +2814,8 @@ static void confirm_delete(struct files_app *a, unsigned flags)
 static void run_bin_selection(struct files_app *a, int op)
 {
     char **paths; unsigned n;
-    if (selection_paths(a, &paths, &n)) return;
+    int error=selection_paths(a,&paths,&n);
+    if (error) { fm_operation_result(op==BIN_RESTORE?"restore":"delete",a->model.path,error);error_box(a,_("Files"),_("Cannot start the selected operation:"),error);return; }
     start_bin_job(a, op, paths, n, 0);
     for (unsigned i = 0; i < n; i++) free(paths[i]);
     free(paths);
@@ -2972,6 +2984,7 @@ static void create(struct files_app *a, int folder)
 {
     char name[FM_NAME];
     int r = fm_unique(&a->model, folder ? _("New Folder") : _("New Text Document"), folder ? "" : ".txt", name);
+    if (r) fm_operation_result(folder?"new-folder":"new-file",a->model.path,r);
     if (!r) r = fm_create(&a->model, name, folder);
     if (r) { error_box(a, folder ? _("Error Creating Folder") : _("Error Creating File"), folder ? _("Cannot create the folder:") : _("Cannot create the file:"), r); return; }
     if (folder) { char path[FM_PATH]; if (!fm_join(path, a->model.path, name)) set_add(a->leaf, &a->leaf_count, path); }
@@ -3337,7 +3350,7 @@ static void command(struct files_app *a, int id)
     case C_ADDRESS: { if (a->navigation.hidden&FM_HIDE_ADDRESS) { a->navigation.hidden&=~FM_HIDE_ADDRESS; navigation_changed(a); files_layout(a); } struct du_widget *e = W(a, W_ADDRESS); du_focus(a->ui, W_ADDRESS); e->anchor = 0; e->cursor = strlen(e->text); break; }
     case C_CUT: case C_COPY: {
         int error=fm_clipboard(m,id==C_CUT); if (!error) error=fm_clipboard_save(m);
-        if (error) error_box(a,_("Clipboard"),_("The selected files could not be copied to the clipboard."),error);
+        if (error) { fm_operation_result(id==C_CUT?"cut":"copy-clipboard",m->path,error); error_box(a,_("Clipboard"),_("The selected files could not be copied to the clipboard."),error); }
         else { a->note[0]=0; files_update(a); }
         break;
     }
@@ -3618,10 +3631,14 @@ static void drag_start(struct files_app *a, const struct du_event *e)
 {
     if ((e->id != W_LIST && e->id != W_TREE) || !a->drag_begin || a->loading || a->rename_index >= 0) return;
     char **paths; char *types; unsigned count;
-    if (drag_source_paths(a, e, &paths, &types, &count)) return;
+    int error=drag_source_paths(a,e,&paths,&types,&count);
+    if (error) {
+        if (error!=-EPERM) { fm_operation_result("drag",a->model.path,error);error_box(a,_("Files"),_("Cannot start dragging the selection:"),error); }
+        return;
+    }
     int r = fm_drag_save(&a->model.fs, paths, types, count);
     fm_drag_free(paths, types, count);
-    if (r) { error_box(a, _("Files"), _("Cannot start dragging the selection:"), r); return; }
+    if (r) { fm_operation_result("drag",a->model.path,r); error_box(a, _("Files"), _("Cannot start dragging the selection:"), r); return; }
     if (!a->drag_begin(a, e->key == 2 ? 2 : 1, count)) a->note[0] = 0;
 }
 

@@ -185,7 +185,7 @@ class DeskuiTests(unittest.TestCase):
             result = subprocess.run([str(binary), *([str(output)] if frames else []), *extra],
                                     env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            stdout = result.stdout + (result.stderr if name in ("files-transfer", "native-startup") else "")
+            stdout = result.stdout + (result.stderr if name in ("files-transfer", "native-startup", "files-operations-regression") else "")
             if name == "native-startup":
                 identity = re.search(r'STARTUP identity (pid=\d+ window=0x[0-9a-f]+)', result.stdout)
                 self.assertIsNotNone(identity, stdout)
@@ -304,6 +304,41 @@ class DeskuiTests(unittest.TestCase):
         stdout, _ = self.run_harness("files-model", ["tests/host/desktop/files_model_test.c", "tests/host/desktop/fake_vfs.c",
                                                      "apps/files/model.c"])
         self.assertIn("PASS Files model", stdout)
+
+    def test_files_native_operation_guard(self):
+        stdout, _ = self.run_harness("files-operations-regression", [
+            "tests/host/desktop/files_operations_regression_test.c",
+            "tests/host/desktop/fake_vfs.c", "apps/files/model.c"],
+            cflags=("-DFILES_REGISTRY_GUARD_TEST",))
+        self.assertIn("PASS fx-filesops native undo guard", stdout)
+        self.assertEqual(stdout.count("[files] op=rename path=/work/old.txt errno=13"), 2)
+        self.assertEqual(stdout.count("[files] op=rename path=/work/old.txt errno=12"), 1)
+        self.assertEqual(stdout.count("[files] op=rename path=/work/old.txt errno=32"), 1)
+        self.assertEqual(stdout.count("[files] op=rename path=/work/old.txt errno=16"), 3)
+        self.assertEqual(stdout.count("[files] op=rename path=/work/old.txt errno="), 12)
+
+    def test_files_registry_transport(self):
+        stdout, _ = self.run_harness("files-registry-transport", [
+            "tests/host/desktop/files_registry_transport_test.c", "apps/files/registry_transport.c"],
+            cflags=("-DFILES_REGISTRY_BROKER_TEST",))
+        self.assertIn("PASS fx-filesops registry transport", stdout)
+
+    def test_files_invalid_name_before_guard(self):
+        stdout, _ = self.run_harness("files-operations-regression", [
+            "tests/host/desktop/files_operations_regression_test.c",
+            "tests/host/desktop/fake_vfs.c", "apps/files/model.c"], "--invalid",
+            cflags=("-DFILES_REGISTRY_GUARD_TEST",))
+        self.assertIn("PASS fx-filesops validation before undo guard", stdout)
+        self.assertEqual(stdout.count("[files] op=rename"), 1)
+
+    def test_files_profile_operations(self):
+        for user in ("admin", "standard"):
+            with self.subTest(user=user):
+                stdout, _ = self.run_harness("files-profile-operations", [
+                    "tests/host/desktop/files_profile_operations_test.c",
+                    "tests/host/desktop/fake_vfs.c", "apps/files/app.c", "apps/files/model.c",
+                    "apps/files/transfer.c", *TOOLKIT], user)
+                self.assertIn("PASS fx-filesops profile UI", stdout)
 
     def test_files_launch_transport(self):
         stdout, _ = self.run_harness("files-launch-transport", [

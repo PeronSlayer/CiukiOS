@@ -3805,6 +3805,18 @@ msgid "The name is too long."
 msgstr "Il nome è troppo lungo."
 
 #: apps/files/transfer_ui.h
+msgid "The file name contains an invalid or unsupported character."
+msgstr "Il nome del file contiene un carattere non valido o non supportato."
+
+#: apps/files/transfer_ui.h
+msgid "The file operation service is unavailable. Please try again."
+msgstr "Il servizio per le operazioni sui file non è disponibile. Riprovare."
+
+#: apps/files/transfer_ui.h
+msgid "Too many files are open."
+msgstr "Troppi file aperti."
+
+#: apps/files/transfer_ui.h
 msgid "The path does not name a folder."
 msgstr "Il percorso non indica una cartella."
 

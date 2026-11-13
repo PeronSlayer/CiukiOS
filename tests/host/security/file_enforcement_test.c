@@ -10,6 +10,7 @@
 #include <ciuki/w32_objects.h>
 #include "../../../src/kernel/fs/owner_internal.h"
 #include "../../../src/kernel/fs/owner_vfs.h"
+#include "../../../apps/files/model.h"
 
 /* ---- Win32 object table stub (same shape as kernel32_files.c) ---------- */
 void w32_refusal_queue(struct process *p,uint32_t why,const char *name,uint32_t error){(void)p;(void)why;(void)name;(void)error;}
@@ -164,6 +165,7 @@ static struct owner_store *owners;
 static struct policy_volume policy;
 #define ALICE_HOME "/Windows/Profiles/u00000003"
 #define BOB_HOME "/Windows/Profiles/u000003e9"
+#define ADMIN_HOME "/Windows/Profiles/u000003e8"
 static void profile_record(unsigned index,uint32_t uid,const char *path)
 {
     struct px_path r; vfs_lock(&vfs,0); CHECK(!px_resolve_locked(space,space->root,path,false,&r));
@@ -176,7 +178,8 @@ static void layout(void)
     const char *dirs[]={"/Windows","/Windows/Profiles",ALICE_HOME,BOB_HOME,"/Program Files","/Documents","/System",
         "/System/Win32","/System/Security","/OLDGAME",
         /* fx-ota ssh: the kernel-protected names of the remote-session regressions */
-        "/System/Logs","/System/Settings",ALICE_HOME "/Settings",ALICE_HOME "/Settings/Registry"};
+        "/System/Logs","/System/Settings","/System/Drivers",ALICE_HOME "/Settings",ALICE_HOME "/Settings/Registry",
+        ADMIN_HOME,ADMIN_HOME "/Documents",BOB_HOME "/Documents","/RECYCLED"};
     for(unsigned i=0;i<sizeof(dirs)/sizeof(*dirs);i++) { int e=make_dir(dirs[i]); CHECK(!e || e==-EEXIST); }
     kernel_file("C:" ALICE_HOME "/private.txt","alice private data");
     kernel_file("C:" ALICE_HOME "/a.txt","alice movable");
@@ -198,13 +201,15 @@ static void layout(void)
     kernel_file("C:" ALICE_HOME "/USER.CRG","alice hive");
     kernel_file("C:" ALICE_HOME "/Settings/Registry/hive.dat","alice registry");
 }
+#include "files_operations_test.inc"
 static void bind_policy(void)
 {
     owners=calloc(1,sizeof(*owners)); CHECK(owners);
     struct owner_backend io={0,o_read,o_write,o_flush,o_barrier,o_manifest,o_tree,o_reserve,o_publish,o_release,
         o_intent,o_current,o_marker,o_import,o_occupied,o_verify};
     CHECK(!owner_open(owners,&io,sid,31,true));
-    owners->profile_count=2; profile_record(0,1007,ALICE_HOME); profile_record(1,1001,BOB_HOME); owners->sequence++;
+    owners->profile_count=3; profile_record(0,1007,ALICE_HOME); profile_record(1,1001,BOB_HOME);
+    profile_record(2,1000,ADMIN_HOME); owners->sequence++;
     CHECK(!policy_init(&policy,31,1,true,false,false,owners));
     vfs_lock(&vfs,0); CHECK(!policy_bind_locked(&vfs,2,&policy)); vfs_unlock(&vfs);
 }
@@ -598,6 +603,7 @@ int main(int argc,char **argv)
     identity(&remote,"remote",1000,2,544,545); remote.p->subject->credential.flags=0; /* fx-ota ssh: SPAWN_REMOTE's template */
     test_unbound_win32_ban();
     bind_policy();
+    test_files_profile_operations();
     test_profiles_native(); test_descriptions(); test_creator_roots(); test_moves(); test_unmanaged_and_guest();
     test_win32(); test_legacy_tables(); test_lease(); test_missing_subject(); test_remote_administrator();
     struct actor *all[]={&alice,&bob,&admin,&guest,&systemp,&remote};

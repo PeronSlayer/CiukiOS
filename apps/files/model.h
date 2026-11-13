@@ -166,6 +166,7 @@ const char *fm_computer_program(const struct fm_model *, unsigned);
 int fm_entry_path(const struct fm_model *, unsigned, char *out);
 int fm_parent(char *out, const char *path);
 int fm_valid_name(const char *);
+int fm_operation_result(const char *operation, const char *path, int result);
 const char *fm_basename(const char *);
 const char *fm_type_name(const struct fm_entry *, char *buffer, size_t size);
 enum fm_kind fm_kind(const struct fm_entry *);

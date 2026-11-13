@@ -81,6 +81,6 @@ class W32BShellTests(unittest.TestCase):
         subprocess.run([str(ROOT/'build/tools/ciuki-sdk/bin/ciuki-cc'),'-O2',
             '-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections',
             '-I'+str(ROOT/'apps/desktop'),'-I'+str(ROOT/'sdk/win32/include'),
-            '-idirafter'+str(ROOT/'src/kernel/include'),*map(str,sources),'-o',str(binary)],check=True)
+            '-idirafter'+str(ROOT/'src/kernel/include'),*map(str,sources),'-lreg','-o',str(binary)],check=True)
         self.assertEqual(binary.read_bytes()[:7],b'\x7fELF\x01\x01\x01')
         print('PASS fx-bc native i686 Printers ELF: complete toolkit/registry/model/spool link, no image build')
