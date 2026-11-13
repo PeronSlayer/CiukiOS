@@ -66,7 +66,7 @@ BOOL W32API SetTextJustification(HDC h,int extra,int breaks) {
 BOOL W32API UpdateColors(HDC h) {
   GDI_GUARD;struct dc *d=gdi_dc(h);if(!d) return 0;
   RealizePalette(h);struct w32_dib *s=gdi_target(d);
-  if(s) gdi_damage(d,(RECT){0,0,(LONG)s->width,(LONG)s->height});return 1;
+  if(s) gdi_repaint(d,(RECT){0,0,(LONG)s->width,(LONG)s->height});return 1;
 }
 static uint32_t float_integer(int64_t n) {
   uint32_t sign=n<0 ? 0x80000000u : 0;uint64_t v=n<0 ? (uint64_t)-n : (uint64_t)n;

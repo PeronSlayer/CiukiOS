@@ -891,7 +891,10 @@ DWORD W32API GetBoundsRect(HDC h, RECT *r, DWORD flags) {
 void gdi_damage(struct dc *d, RECT r) {
   if (d && d->bounds_enabled)
     bounds_add(&d->bounds, r);
-  gdi_repaint(d, r);
+  /* Drawing cannot change pixels outside the DC clip. Palette changes
+   * still use gdi_repaint: they can change the entire backing surface. */
+  if (d && d->damage)
+    gdi_clip_rects(d, r, d->damage, d->opaque);
 }
 void gdi_repaint(struct dc *d, RECT r) {
   struct w32_dib *s = gdi_target(d);

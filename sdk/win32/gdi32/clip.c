@@ -13,6 +13,46 @@ int gdi_visible(void *opaque, int x, int y) {
          (!d->has_visible || gdi_region_point(&d->visible, x, y)) &&
          (!d->has_shape || gdi_region_point(&d->shape, x, y));
 }
+/* fx-instpaint: Wine 10.0 dibdrv/graphics.c brush_rect clips rectangles
+ * before drawing. Walk the three canonical, disjoint DC regions without
+ * allocating a temporary intersection (also used while publishing damage).
+ * Recursion is bounded by the three region kinds, not their rectangle count. */
+static void clipped_rects(const struct region *const *regions, unsigned n,
+                          RECT box, void (*visit)(void *, const RECT *), void *ctx) {
+  if (!n) {
+    visit(ctx, &box);
+    return;
+  }
+  const struct region *r = *regions;
+  if (!r) {
+    clipped_rects(regions + 1, n - 1, box, visit, ctx);
+    return;
+  }
+  for (unsigned i = 0; i < r->count; i++) {
+    RECT a = r->rects[i];
+    if (a.top >= box.bottom) break;
+    RECT hit = {a.left > box.left ? a.left : box.left,
+                a.top > box.top ? a.top : box.top,
+                a.right < box.right ? a.right : box.right,
+                a.bottom < box.bottom ? a.bottom : box.bottom};
+    if (hit.left < hit.right && hit.top < hit.bottom)
+      clipped_rects(regions + 1, n - 1, hit, visit, ctx);
+  }
+}
+void gdi_clip_rects(struct dc *d, RECT box,
+                    void (*visit)(void *, const RECT *), void *ctx) {
+  struct w32_dib *s = gdi_target(d);
+  if (!s) return;
+  if (box.left < 0) box.left = 0;
+  if (box.top < 0) box.top = 0;
+  if (box.right > (LONG)s->width) box.right = (LONG)s->width;
+  if (box.bottom > (LONG)s->height) box.bottom = (LONG)s->height;
+  if (box.left >= box.right || box.top >= box.bottom) return;
+  const struct region *regions[] = {d->s.has_clip ? &d->s.clip : 0,
+                                   d->has_visible ? &d->visible : 0,
+                                   d->has_shape ? &d->shape : 0};
+  clipped_rects(regions, 3, box, visit, ctx);
+}
 BOOL W32API w32_gdi_set_visible_region(HDC h, HRGN region) {
   GDI_GUARD;
   struct dc *d = gdi_dc(h);

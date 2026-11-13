@@ -141,6 +141,7 @@ RECT gdi_region_box(const struct region *);
 int gdi_region_type(const struct region *);
 int gdi_region_shift(struct region *, int, int);
 int gdi_visible(void *, int, int);
+void gdi_clip_rects(struct dc *, RECT, void (*)(void *, const RECT *), void *);
 int gdi_transform(struct dc *, POINT *, int, int);
 RECT gdi_rect(struct dc *, RECT);
 void gdi_damage(struct dc *, RECT);
