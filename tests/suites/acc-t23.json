@@ -15953,12 +15953,12 @@
       },
       {
        "keys": [
-        "down"
+        "up"
        ],
        "pause": 2.5
       }
      ],
-     "note": "the list cursor starts at item 0 (CiukiAdministrator); Down selects Guest"
+     "note": "fx-accountsui: the list opens on the signed-in account (CiukiUser, uid order 500, 501, 1000, 1001); Up selects Guest"
     },
     {
      "name": "guest-selected",
@@ -16019,11 +16019,15 @@
      "settle": 3,
      "actions": [
       {
+       "keys": "alt+i",
+       "pause": 1.5
+      },
+      {
        "keys": "alt+o",
        "pause": 1.0
       }
      ],
-     "note": "User Accounts: Turn on the account, by its mnemonic"
+     "note": "fx-accountsui: Properties (Alt+I) holds the account tasks; Turn on the account by its mnemonic (Alt+O)"
     },
     {
      "name": "guest-on-form",
