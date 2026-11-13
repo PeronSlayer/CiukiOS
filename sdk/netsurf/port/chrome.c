@@ -1298,12 +1298,9 @@ void ciuki_chrome_defaults(void)
         nsoption_set_int(font_default,internet->font_family?PLOT_FONT_FAMILY_SERIF:PLOT_FONT_FAMILY_SANS_SERIF);
     } else {browser_internet.policy_error=1;nsoption_set_int(memory_cache_size,2*1024*1024);}
     free(internet);
-    /* On again since 2026-10-25: the fault of the first remote page with a
-     * script (QEMU, duk_hobject_find_entry_tval_ptr_stridx at 0x200) was
-     * Duktape's packed values copied through x87 registers (patch 0014,
-     * docs/design/netsurf-port-plan.md). A profile Choices file with
-     * enable_javascript:0 turns it off. */
-    nsoption_set_bool(enable_javascript,true);
+    /* JavaScript's default is installed in gui.c set_defaults, before
+     * Choices and command-line options. Do not overwrite that preference
+     * here: this function runs after both have been read. */
     nsoption_set_bool(target_blank,true);
     nsoption_set_uint(disc_cache_size,0);
     nsoption_set_charp(disc_cache_path,NULL);nsoption_set_charp(cookie_file,NULL);nsoption_set_charp(cookie_jar,NULL);
