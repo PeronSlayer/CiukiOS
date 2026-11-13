@@ -9,7 +9,10 @@
 #include <ciuki/power.h>
 #include <ciuki/recovery.h>
 #include <ciuki/net.h>   /* fx-bc-net7: ciuki_netbios_preload_protected */
+#include <ciuki/devices.h>
 #include <errno.h>
+#include <stdio.h>
+#include <string.h>
 
 static int boot_flags(void *ctx, uint32_t *flags)
 {
@@ -61,5 +64,22 @@ static int resumes(void *ctx, uint32_t *count)
 static int recovery_blocked(void *ctx) { (void)ctx; return sr_logon_blocked(""); }
 /* fx-bc-net7 round 3: LMHOSTS #PRE at start, from the protected location only. */
 static int netbios_preload(void *ctx, unsigned *loaded) { (void)ctx; return ciuki_netbios_preload_protected(loaded) ? -errno : 0; }
+/* devices.c puts live read-only volume rows before hardware inventory rows,
+ * including retained mount failures. The copied reason names the current
+ * gate rather than an obsolete boot activation record. */
+static int volume_readonly(void *ctx, char *cause, unsigned bytes)
+{
+    (void)ctx;
+    static struct ciuki_devices_info info;
+    memset(&info,0,sizeof(info)); info.version=CIUKI_DEVICES_VERSION; info.size=sizeof(info);
+    if (ciuki_devices(&info)) return -errno;
+    for (unsigned i=0;i<info.count && i<CIUKI_DEVICES_MAX;i++) {
+        const struct ciuki_device_record *r=&info.devices[i];
+        if (r->id!=0x41002u) continue; /* existing C: read-only volume inventory id */
+        snprintf(cause,bytes,"%.*s",(int)sizeof(r->reason),r->reason);
+        return 1;
+    }
+    return 0;
+}
 const struct lgn_sys lgn_sys_ciuki={NULL,lgn_ciuki_security,lgn_ciuki_send,lgn_ciuki_recv,lgn_ciuki_close,lgn_ciuki_wait,
-                                    lgn_ciuki_now,boot_flags,power,pids,log_line,resumes,power_query,recovery_blocked,netbios_preload};
+                                    lgn_ciuki_now,boot_flags,power,pids,log_line,resumes,power_query,recovery_blocked,netbios_preload,volume_readonly};

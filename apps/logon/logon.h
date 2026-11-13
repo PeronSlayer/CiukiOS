@@ -63,6 +63,9 @@ struct lgn_sys {
      * preload, run by this SYSTEM service as Windows 98 loads #PRE entries
      * at start (NBTSTAT -R semantics); 0 and *loaded, or -errno. NULL: none. */
     int (*netbios_preload)(void *, unsigned *loaded);
+    /* Live copied inventory, no disk I/O: 1 and cause for read-only C:,
+     * 0 writable, or -errno. NULL only for host fixtures without storage. */
+    int (*volume_readonly)(void *, char *cause, unsigned bytes);
 };
 
 /* Accepted LOGON endpoint (service 5), one exchange at a time. */
@@ -133,6 +136,9 @@ struct lgn {
     uint32_t power_progress;             /* terminal LGN_STATE_POWER_* flags */
     uint32_t power_refused;              /* fx-hlautorun: QUERY's refusing component bits (LGN_STATE_REFUSED_MASK) */
     char log_line[160];
+    uint64_t volume_next;
+    uint32_t volume_message;
+    char volume_reason[80];
     /* sec-user-04: the armed administrator log-off of the locked session
      * (UI_STATE OVERRIDE), the G32 enrollment workflow (LIST ENOENT or a
      * provisional catalogue, confirmed by ENROLL_SOURCE) and its probe. */

@@ -151,6 +151,44 @@ static void begin_ending(struct lgn *g, uint32_t reason)
 }
 
 /* ---- session start ---------------------------------------------------- */
+static uint32_t volume_message(const char *cause)
+{
+    if (!strncmp(cause,"status_unavailable",18)) return LGN_MSG_RO_STATUS;
+    if (!strncmp(cause,"mount_failed",12)) return LGN_MSG_RO_CHECK;
+    if (!strncmp(cause,"fat_copies",10)) return LGN_MSG_RO_COPIES;
+    if (!strncmp(cause,"durability",10)) return LGN_MSG_RO_DURABILITY;
+    if (!strncmp(cause,"write_protected",15) || !strncmp(cause,"dmf_read_only",13)) return LGN_MSG_RO_PROTECTED;
+    if (!strncmp(cause,"dirty",5) || !strncmp(cause,"lost_clusters",13)) return LGN_MSG_RO_CHECK;
+    if (!strncmp(cause,"integrity_pending",17)) return LGN_MSG_RO_PENDING;
+    if (!strncmp(cause,"requested",9) || !strncmp(cause,"active_fat_only",15)) return LGN_MSG_RO_REQUEST;
+    if (!strncmp(cause,"io_flag",7) || !strncmp(cause,"write_error",11) ||
+        !strncmp(cause,"metadata_unreadable",19) || !strncmp(cause,"device_quarantined",18)) return LGN_MSG_RO_IO;
+    return LGN_MSG_RO_DISK;
+}
+static int volume_closed(struct lgn *g, int force)
+{
+    if (!g->sys->volume_readonly) return 0;
+    uint64_t now=now_of(g);
+    if (force || now>=g->volume_next) {
+        char cause[80]={0};
+        int e=g->sys->volume_readonly(g->sys->ctx,cause,sizeof(cause));
+        cause[sizeof(cause)-1]=0;
+        if (e<0) snprintf(cause,sizeof(cause),"status_unavailable error=%d",e); /* l10n-ignore: internal diagnostic, localized through volume_message */
+        if (e) {
+            if (!g->volume_message || strcmp(g->volume_reason,cause))
+                lgn_note(g,"[logon] session start blocked: C: read-only cause=%s error=%d",cause,-EROFS);
+            memcpy(g->volume_reason,cause,sizeof(cause));
+            g->volume_message=volume_message(cause);
+        } else {
+            if (g->message==g->volume_message && g->volume_message) set_message(g,LGN_MSG_NONE,0);
+            g->volume_message=0; g->volume_reason[0]=0;
+        }
+        g->volume_next=now+LGN_LIST_RETRY_MS;
+    }
+    if (g->volume_message && (g->message!=g->volume_message || g->error!=-EROFS))
+        set_message(g,g->volume_message,-EROFS);
+    return g->volume_message!=0;
+}
 static void session_clear(struct lgn *g)
 {
     lgn_wipe(&g->session,sizeof(g->session));
@@ -159,6 +197,7 @@ static void session_clear(struct lgn *g)
 }
 static void start_session(struct lgn *g, const struct acct_auth_outcome *o, int blank)
 {
+    if (volume_closed(g,1)) { set_screen(g,LGN_MODE_WELCOME); return; }
     struct lgn_session *s=&g->session;
     lgn_wipe(s,sizeof(*s));
     s->phase=LGN_CREATE; s->blank=blank; s->uid=o->challenge.uid;
@@ -202,7 +241,10 @@ static int launch_poll(struct lgn *g, uint32_t purpose)
 }
 static void session_failed(struct lgn *g, int error, uint32_t message)
 {
-    lgn_note(g,"[logon] session start failed: %d",error);
+    if (volume_closed(g,1)) {
+        lgn_note(g,"[logon] session start failed: %d; C: read-only cause=%s",error,g->volume_reason);
+        error=-EROFS; message=g->volume_message;
+    } else lgn_note(g,"[logon] session start failed: %d",error);
     set_message(g,message,error);
     if (g->session.id) begin_ending(g,LGN_END_FAILED);
     else { session_clear(g); set_screen(g,LGN_MODE_WELCOME); }
@@ -305,7 +347,11 @@ static void session_watch(struct lgn *g)
     uint32_t state=0, generation=0;
     int resumed=firmware_resumed(g);
     int e=session_query(g,s->id,&state,&generation);
-    if (e || state!=CIUKI_SECURITY_SESSION_ACTIVE) { begin_ending(g,LGN_END_CRASH); return; }
+    if (e || state!=CIUKI_SECURITY_SESSION_ACTIVE) {
+        if (volume_closed(g,1)) session_failed(g,e ? e : -EIO,g->volume_message);
+        else begin_ending(g,LGN_END_CRASH);
+        return;
+    }
     if (generation==s->generation || g->enter_reason) return;
     e=console_enter(g,s->id,resumed && !s->blank ? CIUKI_SECURITY_SECURE_RESUME : CIUKI_SECURITY_SECURE_ATTENTION);
     if (e && e!=-EBUSY) return;
@@ -548,6 +594,9 @@ static void begin_auth(struct lgn *g, unsigned i)
     uint8_t relay[128];
     if (l->total!=64) { (void)lgn_reply(g,i,-EINVAL,NULL,0); return; }
     uint32_t action=a32(l->body+4);
+    if (!g->session.phase && (action==2 || action==4) && volume_closed(g,1)) {
+        (void)lgn_reply(g,i,-EROFS,NULL,0); return;
+    }
     /* sec-user-04: ENROLL (4) in the enrollment workflow before any session;
      * LOGON (2) also while an administrator's log-off of the locked session
      * is armed (it authenticates, it never creates a session there). */
@@ -726,7 +775,7 @@ static void ui_state(struct lgn *g, unsigned i)
         }
         break;
     case LGN_CMD_ATTENTION: attention(g); break;
-    case LGN_CMD_ACKNOWLEDGE: if (!g->power_progress) { set_message(g,LGN_MSG_NONE,0); g->power_refused=0; } break;
+    case LGN_CMD_ACKNOWLEDGE: if (!g->power_progress && !g->volume_message) { set_message(g,LGN_MSG_NONE,0); g->power_refused=0; } break;
     case LGN_CMD_POWER_PRESENTED:
         if (g->mode!=LGN_MODE_POWER || !g->power_action || g->power_issued) e=-EBUSY;
         else if (c.console!=current_console(g)) e=-EAGAIN;
@@ -991,6 +1040,10 @@ static void advance(struct lgn *g)
     switch (s->phase) {
     case LGN_NONE:
         if (g->power_action) break;
+        if (volume_closed(g,0)) {
+            g->autologon_done=1; g->correlation.autologon_used=1;
+            set_screen(g,LGN_MODE_WELCOME); break;
+        }
         if (g->enrolling) { if (g->mode!=LGN_MODE_ENROLL && g->mode!=LGN_MODE_POWER) set_screen(g,LGN_MODE_ENROLL); break; } /* sec-user-04 */
         if (g->accounts_ready && !g->autologon_done && (g->safe || !g->autologon_candidate)) {
             g->autologon_done=1; g->correlation.autologon_used=1; /* consumed: never later in this boot */

@@ -2880,7 +2880,7 @@ static int enable_write(struct fat_volume *v) {
     if (!v->scan_complete || v->ro_reasons&~(FAT_RO_REQUEST|FAT_RO_DURABILITY|FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG)) return -FS_EROFS;
     if(v->defrag_redo_count && (e=defrag_redo_apply(v)))return e;
     bool recover=(v->ro_reasons&(FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG))!=0;
-    if (recover) {
+    if (recover && !v->skip_recovery) {
         /* Mark the session dirty before any repair. A second power cut
          * re-enters this same bounded scan; no repair requires a clean flag. */
         if ((e=set_clean(v,false))) return e;
@@ -2893,9 +2893,11 @@ static int enable_write(struct fat_volume *v) {
     /* A permitted durability/dirty upgrade starts a new writable session;
      * its later first failure must not inherit the former closed gate. */
     v->readonly_reason=0;v->readonly_file[0]=0;v->readonly_cluster=0;
+    v->dirty_preserved=v->skip_recovery && recover;
     v->ro_reasons=0; v->readonly=false; v->writable_session=true;
     if ((e=set_clean(v,false))) return e;
-    v->diagnostic=v->dirty_recovered ? "dirty_recovered" : "read gate passed; writable";
+    v->diagnostic=v->dirty_preserved ? "writable; ScanDisk skipped; dirty indication kept" :
+        v->dirty_recovered ? "dirty_recovered" : "read gate passed; writable";
     return 0;
 }
 int fat_enable_write(struct fat_volume *v) {
@@ -2904,7 +2906,7 @@ int fat_enable_write(struct fat_volume *v) {
     if (!v->readonly && v->writable_session) return 0;
     uint32_t began=fs_now_ms();struct fat_prepare_cache *p=0;
     bool recover=(v->ro_reasons&(FAT_RO_DIRTY|FAT_RO_LOST|FAT_RO_IO_FLAG))!=0;
-    bool bounded=v->scan_complete && !v->scan_deferred && !recover;
+    bool bounded=v->scan_complete && !v->scan_deferred && (!recover || v->skip_recovery);
     if (!v->prepare_cache && !bounded) {
         p=alloc_windows(v);if (!p) return -FS_ENOMEM;v->prepare_cache=p;
     }
@@ -2913,7 +2915,7 @@ int fat_enable_write(struct fat_volume *v) {
     if (p) { v->prepare_cache=0;fs_contig_free(p,sizeof(*p)); }
     v->repair_ms=fs_now_ms()-began;
     if (klog && recover) klog("[storage] repaired logs=%u lost=%u copies=%u dirty=%s elapsed_ms=%u mount_ms=%u error=%d",
-        v->repaired_logs,v->repaired_lost,v->repaired_copies,e ? "retained" : "cleared",v->repair_ms,v->mount_ms,e);
+        v->repaired_logs,v->repaired_lost,v->repaired_copies,e || v->dirty_preserved ? "retained" : "cleared",v->repair_ms,v->mount_ms,e);
     return e;
 }
 /* fx-17: active-FAT free count for a removable volume without a trusted

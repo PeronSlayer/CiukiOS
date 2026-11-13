@@ -38,14 +38,25 @@ static const struct lui_host host = {NULL, host_now, host_call, host_log, NULL};
 static uint32_t pixels[LUI_W * LUI_H];
 static struct lui ui;
 static const char *out;
+static uint32_t readonly_message;
 
 static void show(const char *name, uint32_t mode, uint32_t flags, int view)
 {
     memset(&script, 0, sizeof(script));
     script.mode = mode; script.flags = flags; script.session = mode == LGN_MODE_WELCOME ? 0 : 3; script.console = 1;
+    script.message = readonly_message;
     script.owner_uid = 1001; strcpy(script.owner_name, "Alberto");
     lui_init(&ui, &host, NULL, 0);
     now += 5000; lui_tick(&ui);
+    if (readonly_message) {
+        /* LC_MESSAGES=it with a missing catalogue intentionally falls back
+         * to English; use an established translation to detect that case. */
+        int translated=strcmp(ciuki_dgettext("logon","Safe Mode"),"Safe Mode")!=0;
+        const char *phrase=translated ? "C: è in sola lettura" : "C: is read-only";
+        if (!strstr(ui.status,phrase) || !strstr(ui.status,"ScanDisk"))
+            fprintf(stderr,"read-only message=%u language=%s status=%s\n",readonly_message,ciuki_intl_language_code(),ui.status);
+        assert(strstr(ui.status,phrase) && strstr(ui.status,"ScanDisk"));
+    }
     if (view >= 0) { ui.view = (enum lui_view)view; if (view == LUI_VIEW_PASSWORD) ui.selected = 1; }
     struct du_canvas c = {pixels, LUI_W, LUI_H, {0, 0, LUI_W, LUI_H}};
     lui_paint(&ui, &c);
@@ -72,6 +83,10 @@ int main(int argc, char **argv)
     show("power-stopped", LGN_MODE_POWER, LGN_STATE_POWER_STOPPED, -1);
     show("unavailable", LGN_MODE_UNAVAILABLE, 0, -1);
     show("safe-mode", LGN_MODE_WELCOME, LGN_STATE_SAFE, -1);
+    for (uint32_t message=LGN_MSG_RO_DISK;message<=LGN_MSG_RO_IO;message++) {
+        char name[40]; snprintf(name,sizeof(name),"welcome-readonly-%u",message);
+        readonly_message=message; show(name,LGN_MODE_WELCOME,0,-1);
+    }
     printf("PASS logon screens rendered (%s)\n", ciuki_intl_language_code());
     return 0;
 }

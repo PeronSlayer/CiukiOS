@@ -98,6 +98,7 @@ struct storage {
     bool disks[STORAGE_DISKS], ready, stopped;
     bool writer_running, writer_quiescing; /* protected by vfs namespace */
     bool bootlog_pending, pagefile_pending; /* one-time services awaiting writable C: */
+    bool scandisk_skip; /* explicit Skip/autoscan=0, not a corruption override */
     unsigned next_drive;
     uint32_t sequence, writer_ticks;
     uint32_t hold_reported[26]; /* fx-23: hold start (+1) already named by storage_hold_watch */
@@ -151,6 +152,8 @@ bool storage_setup_requested(void);
 void storage_setup_media(struct storage *, struct ata_device *devices[STORAGE_DISKS]);
 void storage_setup_records(struct ata_device *devices[STORAGE_DISKS]);
 int storage_setup(struct storage *, size_t cache_bytes);
+void storage_scandisk_policy(struct storage *, uint32_t boot_flags, bool autoscan_disabled);
+void storage_system_volume_settle(struct storage *, struct storage_volume *);
 /* disk is the IDE slot, independent of discovery order. Only MBR primary
  * entry 1 on slot 0 may become C:, all other FAT partitions start at D:. */
 int storage_add_disk(struct storage *, unsigned disk, struct blkdev *);

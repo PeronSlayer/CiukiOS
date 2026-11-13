@@ -693,6 +693,15 @@ access to a shared mounted volume is refused (`dos-dpmi-contract.md`).
   A corrupted BPB refuses mount. Recovery cuts between FAT copies MUST
   be detected as divergence on the next mount, with logged reasons.
 
+The explicit startup Skip/autoscan=0 policy is refined by
+[fx-scandiskskip](../validation/fx-scandiskskip.md): a fixed volume that passes
+the read-only integrity proof may open its normal durable write session while
+retaining its dirty/error indication through shutdown. Skip performs no orphan
+reclamation or check-related clean-flag publication. Proved corruption, unsafe
+FAT disagreement, current I/O failures, write protection and unqualified
+durability still prevent writing. This exception does not alter write ordering,
+publication barriers or the compaction redo protocol.
+
 ## F1-44: firmware-configured ATA bus-master DMA
 
 Sources checked against `drivers/ata.c` before implementation:

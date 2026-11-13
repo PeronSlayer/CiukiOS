@@ -155,7 +155,16 @@ static int l_pids(void *ctx, uint32_t *pids, unsigned capacity)
     return (int)n;
 }
 static unsigned logon_logs;
-static void l_log(void *ctx, const char *line) { (void)ctx; logon_logs++; if (verbose) printf("  %s\n", line); }
+static char volume_failure[160];
+static void l_log(void *ctx, const char *line) {
+    (void)ctx; logon_logs++;
+    if (strstr(line,"session start failed:") && strstr(line,"C: read-only"))
+        snprintf(volume_failure,sizeof(volume_failure),"%s",line);
+    if (verbose) printf("  %s\n", line);
+}
+static const char *readonly_cause;
+static int l_volume_readonly(void *ctx,char *cause,unsigned bytes)
+{ (void)ctx; if (!readonly_cause) return 0; snprintf(cause,bytes,"%s",readonly_cause); return 1; }
 /* sec-k08 (U4-3): call-73 firmware resume/critical counts LOGON samples. */
 static uint32_t fw_resumes;
 static int l_resumes(void *ctx, uint32_t *count) { (void)ctx; *count = fw_resumes; return 0; }
@@ -168,7 +177,7 @@ static int l_netbios_preload(void *ctx, unsigned *loaded)
 { (void)ctx; preload_calls++; if (preload_down) { preload_down--; return -ENETDOWN; } *loaded = 3; return 0; }
 static const struct lgn_sys logon_sys = { &logon_bind, b_security, b_send, b_recv, b_close, l_wait, b_now,
                                           l_boot_flags, l_power, l_pids, l_log, l_resumes, l_power_query, l_recovery_blocked,
-                                          l_netbios_preload };
+                                          l_netbios_preload, l_volume_readonly };
 static struct lgn logon;
 static struct process *logon_p, *ui_p, *account_p;
 
@@ -216,7 +225,7 @@ static void account_responder(void) { if (logon_bind.t) lgn_pass(&logon); }
 
 /* PID 1's pass and the session children's readiness. */
 static void pid1(void) { g_current = &controller; security_poll(); secure_console_poll(); proc_collect(); }
-static int auto_ready = 1, ready_status;
+static int auto_ready = 1, ready_status, w32_ready_status;
 static uint32_t readied[2];
 static void ready_child(const struct ciuki_security_launch *l, int status)
 {
@@ -234,7 +243,7 @@ static void children(void)
         const struct ciuki_security_launch *l = &logon.session.launch[i];
         if (!l->launch_id || readied[i] == l->launch_id || l->state != CIUKI_SECURITY_LAUNCH_PREPARING) continue;
         if (i == 0 && readied[1] != logon.session.launch[1].launch_id) continue; /* w32srv first */
-        ready_child(l, i == 0 ? ready_status : 0); readied[i] = l->launch_id;
+        ready_child(l, i == 0 ? ready_status : w32_ready_status); readied[i] = l->launch_id;
     }
 }
 static int world_depth;
@@ -966,6 +975,38 @@ static void scenario_power_frame(int acknowledge)
     CHECK(status==-EBUSY && power_calls==1);
     puts("H10 power frame: restart waits for the presented frame, wrong console rejected, one call after acknowledgement PASS");
 }
+static void scenario_readonly(void)
+{
+    readonly_cause="fat_copies; cluster=3; file=volume";
+    boot(1); welcome();
+    RUN_UNTIL(logon.accounts_ready && logon.own_generation,4000);
+    CHECK(!logon.session.id && logon.autologon_done);
+    struct lgn_state st=state();
+    CHECK(st.message==LGN_MSG_RO_COPIES && st.error==-EROFS);
+    st=ui_state(LGN_CMD_ACKNOWLEDGE,0,0,NULL);
+    CHECK(st.message==LGN_MSG_RO_COPIES); /* persistent, including acknowledgements */
+    uint8_t challenge[64];
+    for (unsigned i=0;i<3;i++) {
+        CHECK(ui_begin(2,1000,NULL,0,0,challenge)==-EROFS);
+        for (unsigned j=0;j<60;j++) world();
+        CHECK(!logon.session.phase && !logon.session.id && state().message==LGN_MSG_RO_COPIES);
+    }
+    readonly_cause=NULL;
+    for (unsigned i=0;i<60;i++) world();
+    CHECK(state().message==LGN_MSG_NONE);
+    auto_ready=0;
+    struct lgn_progress p=authenticate(2,1000,NULL,"");
+    CHECK(p.disposition==LGN_AUTHENTICATED);
+    RUN_UNTIL(logon.session.phase==LGN_POLL,4000);
+    /* Storage becomes read-only while a service starts and reports failure. */
+    readonly_cause="write_error; cluster=4; file=SERVICE.CRS"; w32_ready_status=-EROFS; auto_ready=1;
+    RUN_UNTIL(logon.session.phase==LGN_ENDING || (!logon.session.phase && logon.message),4000);
+    welcome(); CHECK(state().message==LGN_MSG_RO_IO && state().error==-EROFS);
+    CHECK(strstr(volume_failure,"C: read-only cause=write_error"));
+    for (unsigned i=0;i<200;i++) world();
+    CHECK(!logon.session.phase && state().message==LGN_MSG_RO_IO);
+    puts("H10 read-only C: persistent cause, autologon withheld, repeated logon refused before session creation, service failure collected with serial cause PASS");
+}
 static void scenario_restart(void)
 {
     boot(1);
@@ -1052,6 +1093,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "safe-recovery-restart")) scenario_safe_power(0, LGN_NOTICE_RESTART);
     else if (!strcmp(argv[1], "safe-recovery-shutdown")) scenario_safe_power(0, LGN_NOTICE_SHUTDOWN);
     else if (!strcmp(argv[1], "restart")) scenario_restart();
+    else if (!strcmp(argv[1], "readonly")) scenario_readonly();
     else if (h12_scenario(argv[1])) {}   /* sec-user-04 */
     else CHECK(false);
     /* Teardown: every session, service and link is released. */
