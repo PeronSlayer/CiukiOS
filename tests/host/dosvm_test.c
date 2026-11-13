@@ -1456,12 +1456,14 @@ static void test_t23dosperf(void) {}
 #include "dosvm_dpmichain_test.inc"
 #include "dosvm_ems_test.inc"     /* fx-wc2-ems: INT 67h in one exit, windowed remap, storm bound */
 #include "dosvm_protect_test.inc" /* fx-bc-dos3: page-level PIF Protected */
+#include "dosvm_q1freeze_test.inc"
 int main(void)
 {
     ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
     memset(ram, 0, HOST_PAGES * PAGE_SIZE);
     init_slot_storage();
     if (getenv("CIUKI_VM_WAR2LAG")) { test_war2lag(getenv("CIUKI_VM_WAR2LAG")); printf("fx-war2lag checks=%u PASS\n",checks); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_Q1FREEZE")) { test_q1freeze(); printf("fx-q1freeze checks=%u PASS\n",checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_PROTECT")) { test_protect(); printf("fx-bc-dos3 checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_EMS")) { test_ems_wc2(); printf("fx-wc2-ems checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMICHAIN")) { test_dpmichain(); free(ram); fflush(stdout); return 0; }
@@ -1662,6 +1664,7 @@ int main(void)
     test_raptorkbd();
     test_jazznp();
     test_q1track();
+    test_q1freeze();
     test_opl_waits();
     test_doomfs2();
     test_t23dosperf();
