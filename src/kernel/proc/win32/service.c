@@ -10,7 +10,7 @@
 #include <ciuki/security.h>
 #include <ciuki/signal.h>
 /* Private launch permission, not a registrable server role. Never inherited. */
-enum { NATIVE_CONTROL_REGISTRY = 3 };
+enum { NATIVE_CONTROL_REGISTRY = 3, NATIVE_FILES_REGISTRY = 4 };
 static bool registry_desktop(struct process *p)
 {
     if (!p || p->state!=PROC_LIVE || p->personality!=PROC_NATIVE ||
@@ -23,6 +23,16 @@ static bool registry_desktop(struct process *p)
             security_session_desktop(c->session_id)==p;
     }
     return p->pid==supervisor_desktop_pid() && grants_display_owner(p);
+}
+/* Files also starts from a session console. Its fixed executable receives
+ * client permission, never a server role; recheck the live session on use. */
+static bool registry_files_session(struct process *p)
+{
+    const struct ciuki_credential *c=security_credential(p);
+    if (!c || !security_process_live(p)) return false;
+    struct process *desktop=security_roles_active() ? security_session_desktop(c->session_id) :
+        proc_find(supervisor_desktop_pid());
+    return registry_desktop(desktop) && security_same(p,desktop);
 }
 struct service_link {
     struct service_link *next;
@@ -80,6 +90,8 @@ void w32_service_delegate(struct process *parent, struct process *child, const c
         role = W32_SERVICE_W32SRV;
     else if (registry_desktop(parent) && !strncmp(path, "/Programs/control", sizeof("/Programs/control")))
         role = NATIVE_CONTROL_REGISTRY;
+    else if (!strncmp(path,"/Programs/files",sizeof("/Programs/files")) && registry_files_session(parent) && security_same(parent,child))
+        role = NATIVE_FILES_REGISTRY;
     if (role && !w32_process_init(child))
         child->w32->service = role;
     /* f1-98: the Win32 window server serves the desktop's windows; it keeps
@@ -381,7 +393,9 @@ uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *
                (p->personality==PROC_NATIVE && p->state==PROC_LIVE &&
                 p->w32->service==NATIVE_CONTROL_REGISTRY &&
                 registry_desktop(proc_find(p->ppid)) &&
-                security_same(p,proc_find(p->ppid)))))) {
+                security_same(p,proc_find(p->ppid))) ||
+               (p->personality==PROC_NATIVE && p->state==PROC_LIVE &&
+                p->w32->service==NATIVE_FILES_REGISTRY && registry_files_session(p))))) {
             klog("[win32] service pid=%u action=connect service=%u error=5",p->pid,a->service);
             a->error = 5;
             return 0;

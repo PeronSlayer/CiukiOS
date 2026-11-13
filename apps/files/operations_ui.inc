@@ -68,7 +68,7 @@ static int operation_open(struct files_app *a,const char *path)
 }
 static void operations_refreshed(struct files_app *a,int e)
 {
-    if (e<0) error_box(a,_("Files"),_("Cannot complete the file operation:"),e);
+    if (e<0) { fm_operation_result("shell-operation",a->model.path,e); error_box(a,_("Files"),_("Cannot complete the file operation:"),e); }
     else { a->tree_dirty=1; scan_submit(a,SCAN_REFRESH,NULL,0); }
 }
 static int with_accept(struct du_ui *u,int button,void *ctx)
@@ -333,22 +333,27 @@ static void registered_new(struct files_app *a)
 {
     struct files_operations *o=operations(a); if (!o) return;
     o->extension_count=0; a->popup_count=0;
+    int failure=0;
     for (unsigned i=0;i<4096 && o->extension_count<32;i++) {
-        char ext[260],key[300],value[FM_PATH]; int e=fm_registry_enum("",i,ext,sizeof(ext)); if (e) break;
+        char ext[260],key[300],value[FM_PATH]; int e=fm_registry_enum("",i,ext,sizeof(ext));
+        if (e) { if(e!=-ENOENT)failure=e;break; }
         if (ext[0]!='.' || strlen(ext)>=64) continue;
         snprintf(key,sizeof(key),"%s\\ShellNew",ext);
-        if (fm_registry_get(key,"FileName",value,sizeof(value)) && fm_registry_get(key,"NullFile",value,sizeof(value))) continue;
+        e=fm_registry_get(key,"FileName",value,sizeof(value));
+        if(e==-ENOENT)e=fm_registry_get(key,"NullFile",value,sizeof(value));
+        if(e) { if(e==-ENOENT)continue;failure=e;break; }
         unsigned n=o->extension_count++; strcpy(o->extensions[n],ext);
         snprintf(o->labels[n],sizeof(o->labels[n]),_("New %s document"),ext+1);
         popup_add(a,o->labels[n],OP_NEW_BASE+(int)n,0);
     }
+    if(failure) { fm_operation_result("new-template",a->model.path,failure);error_box(a,_("New"),_("Cannot complete the file operation:"),failure);return; }
     if (a->popup_count) du_popup(a->ui,a->popup,a->popup_count,40,60,W_LIST);
     else du_message(a->ui,D_INFO,_("New"),_("No additional document templates are registered."),DU_DLG_ICON_INFO,NULL,0,0,0);
 }
 static int operations_undo_prepare(void *ctx)
 {
     struct files_app *a=ctx; fm_job_destroy(&a->job);
-    return fm_undo_start(&a->job,&a->model.fs);
+    return fm_operation_result("undo",FM_UNDO_FILE,fm_undo_start(&a->job,&a->model.fs));
 }
 static int operations_command(struct files_app *a,int id)
 {

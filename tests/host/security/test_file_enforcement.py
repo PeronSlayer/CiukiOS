@@ -29,7 +29,8 @@ class FileEnforcementTests(unittest.TestCase):
                    'src/kernel/fs/fs_port.c', 'src/kernel/fs/blkreq.c', 'src/kernel/fs/cache.c',
                    'src/kernel/fs/path.c', 'src/kernel/fs/fat.c', 'src/kernel/fs/vfs.c',
                    'src/kernel/fs/fs_ro.c', 'src/kernel/fs/iso9660.c', 'tests/host/fs/fake.c',
-                   'src/kernel/probes/f2_probes_files.c', 'src/kernel/lib/sha256.c', *OWNER]
+                   'src/kernel/probes/f2_probes_files.c', 'src/kernel/lib/sha256.c',
+                   'apps/files/model.c', *OWNER]
         program = OUT / 'file_enforcement'
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',

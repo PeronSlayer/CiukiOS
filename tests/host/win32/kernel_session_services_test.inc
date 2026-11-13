@@ -53,13 +53,14 @@ static void test_service_records(void)
     }
     puts("fx-t26 W32 service records: all ten actions admitted; unknown and output fields refused PASS");
 }
-static void test_session_services(void)
+static void session_services_case(bool administrator)
 {
-    proc_init();
+    if (administrator) proc_init();
     struct process *logon,*owner,*server;
     session_service_role(proc_supervisor(),0,CIUKI_SECURITY_ROLE_LOGON,&logon);
     struct ciuki_credential credential={.version=1,.size=64,.uid=1000,.primary_gid=545,
         .group_count=2,.groups={544,545},.flags=CIUKI_CRED_INTERACTIVE};
+    if (!administrator) { credential.group_count=1;credential.groups[0]=545;credential.groups[1]=0; }
     struct ciuki_security_profile profile={.version=1,.size=112,.uid=1000};
     uint32_t session;
     CHECK(!session_reserve(&credential,&profile,&session));
@@ -106,6 +107,22 @@ static void test_session_services(void)
     a=session_service_call(rt,W32_SVC_REGISTER,1); CHECK(a.error==5 && !a.result);
     a=session_service_call(rt,W32_SVC_LISTEN,1); CHECK(a.error==5 && !a.result);
 
+    struct process *console,*files,*impostor,*descendant;
+    make_process(owner,&console);
+    struct proc_thread *files_thread=make_process(console,&files),*impostor_thread=make_process(console,&impostor);
+    w32_service_delegate(console,files,"/Programs/files");
+    w32_service_delegate(console,impostor,"/User/files");
+    CHECK(files->w32 && !security_role(files) && !impostor->w32);
+    a=session_service_call(files_thread,W32_SVC_CONNECT,2);CHECK(!a.error && a.result);
+    uint32_t files_endpoint=a.endpoint;
+    a=session_service_call(files_thread,W32_SVC_CONNECT,2);CHECK(!a.error && a.endpoint==files_endpoint);
+    a=session_service_call(files_thread,W32_SVC_CONNECT,1);CHECK(a.error==5 && !a.result);
+    a=session_service_call(files_thread,W32_SVC_REGISTER,2);CHECK(a.error==5 && !a.result);
+    a=session_service_call(files_thread,W32_SVC_LISTEN,2);CHECK(a.error==5 && !a.result);
+    a=session_service_call(impostor_thread,W32_SVC_CONNECT,2);CHECK(a.error==5 && !a.result);
+    struct proc_thread *descendant_thread=make_process(files,&descendant);
+    a=session_service_call(descendant_thread,W32_SVC_CONNECT,2);CHECK(a.error==5 && !a.result);
+
     struct proc_thread *wt=object_process(owner,&client);
     CHECK(channel_listen_poll_events(owner,listener)==POLLIN);
     CHECK(channel_listen_poll_events(server,server_listener)==POLLIN);
@@ -145,10 +162,12 @@ static void test_session_services(void)
     owner->subject->live=false;
     a=session_service_call(dt,W32_SVC_CONNECT,2); CHECK(a.error==5 && !a.result);
     a=session_service_call(ct,W32_SVC_CONNECT,2); CHECK(a.error==5 && !a.result);
+    a=session_service_call(files_thread,W32_SVC_CONNECT,2);CHECK(a.error==5 && !a.result);
     CHECK(!w32_service_desktop_client(owner,client->pid));
     owner->subject->live=true;
     g_current=&controller;
     proc_discard(foreign); proc_discard(client); proc_discard(control); proc_discard(random);
+    proc_discard(descendant);proc_discard(files);proc_discard(impostor);proc_discard(console);
     uint32_t state;
     CHECK(!security_session_end(session,true,&state));
     proc_discard(server); proc_discard(owner);
@@ -157,4 +176,10 @@ static void test_session_services(void)
     registry_grant=true;
     CHECK(!links && !w32_accounts.endpoints);
     puts("fx-t26 W32 session services: first connect before display, LISTEN/ACCEPT readiness, immediate server WAIT, PE attach, Control Panel, call-101 attestation, focus/input, foreign/revoked denial and cleanup PASS");
+}
+static void test_session_services(void)
+{
+    session_services_case(true);
+    session_services_case(false);
+    puts("fx-filesops Files IPC: console-launched administrator and standard user, fixed image only, no server/desktop authority or inheritance PASS");
 }

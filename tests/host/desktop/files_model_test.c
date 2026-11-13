@@ -31,6 +31,47 @@ static void same(const char *a, const char *b)
 static unsigned index_of(struct fm_model *m, const char *name)
 { for (unsigned i = 0; i < m->count; i++) if (!strcmp(m->entries[i].name, name)) return i; assert(!"missing entry"); return 0; }
 
+static int relabel_rename(void *ctx,const char *a,const char *b)
+{ return !strcmp(a,"/private/a.txt") ? -EACCES : fake_vfs.rename(ctx,a,b); }
+static int distinct_case_stat(void *ctx,const char *path,struct fm_meta *meta)
+{ int r=fake_vfs.stat_path(ctx,path,meta);if(!r && !strcmp(path,"/names/ORIG.TXT"))meta->ino+=1000;return r; }
+static void ownership_move_tests(void)
+{
+    fake_reset();fake_create("/private",FM_DIR);fake_create("/shared",FM_DIR);
+    fake_file("/private/a.txt",37,5);struct fm_vfs fs=fake_vfs;fs.rename=relabel_rename;
+    struct fm_job *j=calloc(1,sizeof(*j));assert(j);char *paths[]={"/private/a.txt"};
+    assert(!fm_job_start(j,&fs,FM_MOVE,paths,1,"/shared"));finish(j);
+    assert(j->state==FM_DONE && !j->kept && fake_lookup("/private/a.txt")<0);
+    int target=fake_lookup("/shared/a.txt");assert(target>=0 && fake_nodes[target].meta.size==37 && fake_nodes[target].data[0]==5);
+    fm_job_destroy(j);free(j);fake_reset();
+    puts("PASS fx-filesops same-volume ownership move: denied relabel uses authorized copy/remove, source removed only after publication");
+}
+
+static void name_regressions(void)
+{
+    char name[FM_NAME];
+    memset(name,'a',255);name[255]=0;assert(!fm_valid_name(name));
+    name[255]='a';name[256]=0;assert(fm_valid_name(name)==-ENAMETOOLONG);
+    for(unsigned i=0;i<255;i++) { name[2*i]=(char)0xc3;name[2*i+1]=(char)0xa8; }
+    name[510]=0;assert(!fm_valid_name(name)); /* 255 accented characters, 510 UTF-8 bytes */
+    name[510]='x';name[511]=0;assert(fm_valid_name(name)==-ENAMETOOLONG);
+    assert(fm_valid_name("\xc3")==-EILSEQ && fm_valid_name("\xe0\x80\x80")==-EILSEQ);
+    assert(fm_valid_name("\xed\xa0\x80")==-EILSEQ && fm_valid_name("a\177")==-EINVAL);
+    assert(fm_valid_name("\xef\xbf\xbe")==-EILSEQ && fm_valid_name("\xef\xbf\xbf")==-EILSEQ);
+    assert(fm_valid_name("CON.txt")==-EINVAL && fm_valid_name("lpt1")==-EINVAL);
+    assert(fm_valid_name("nul .txt")==-EINVAL && !fm_valid_name("Console.txt"));
+    fake_reset();fake_create("/names",FM_DIR);
+    struct fm_model *m=calloc(1,sizeof(*m));assert(m);fm_init(m,&fake_vfs);assert(!fm_navigate(m,"/names"));
+    char base[FM_NAME+5],out[FM_NAME];memset(base,'a',sizeof(base)-1);base[sizeof(base)-1]=0;
+    assert(fm_unique(m,base,".txt",out)==-ENAMETOOLONG); /* never publish a truncated generated name */
+    fake_file("/names/orig.txt",7,3);assert(!fm_refresh(m));assert(fm_select_name(m,"orig.txt",0)>=0);
+    m->fs.stat_path=distinct_case_stat;
+    assert(fm_rename(m,m->active,"ORIG.TXT")==-EEXIST); /* case-sensitive provider: distinct object */
+    assert(fake_lookup("/names/orig.txt")>=0);
+    fm_destroy(m);free(m);fake_reset();
+    puts("PASS fx-filesops UTF-8/UCS-2 names: 255 characters, malformed encodings, control and reserved names");
+}
+
 static void computer_tests(void)
 {
     static const struct { const char *posix, *display; } paths[] = {
@@ -283,7 +324,7 @@ int main(void)
     fx17_tests();
     retained_original_tests();
     read_accounting();
-    computer_tests();
+    ownership_move_tests();name_regressions();computer_tests();
     /* Paths and names. */
     char out[FM_PATH];
     assert(!fm_join(out, "/", "Programs") && !strcmp(out, "/Programs") && !fm_join(out, "/Programs", "x") && !strcmp(out, "/Programs/x"));

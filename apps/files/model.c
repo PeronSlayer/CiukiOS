@@ -41,6 +41,7 @@ static void undo_unlock(struct fm_job *);
 static void undo_forget(struct fm_job *, const char *);
 static int undo_owner(uint32_t, uint32_t *, uint64_t *);
 static int undo_guard(unsigned);
+static int op_reg_error(uint32_t);
 static int compare(const char *a, const char *b)
 {
     while (*a && fold((unsigned char)*a) == fold((unsigned char)*b)) { a++; b++; }
@@ -269,11 +270,46 @@ int fm_entry_path(const struct fm_model *m, unsigned index, char *out)
 int fm_valid_name(const char *name)
 {
     if (!*name || !strcmp(name, ".") || !strcmp(name, "..")) return -EINVAL;
-    for (const char *p = name; *p; p++)
-        if (strchr("\\/:*?\"<>|", *p) || (unsigned char)*p < 32) return -EINVAL;
+    /* FAT names are limited in UCS-2 characters, not UTF-8 bytes. Match the
+     * native decoder: reject malformed, overlong and surrogate encodings. */
+    unsigned units=0;
+    for (const unsigned char *p=(const unsigned char *)name; *p;) {
+        unsigned c=*p++;
+        if (c>=0xc2 && c<=0xdf) {
+            if ((*p&0xc0)!=0x80) return -EILSEQ;
+            c=(c&31u)<<6; c|=*p++&63u;
+        } else if (c>=0xe0 && c<=0xef) {
+            unsigned lead=c;
+            if ((*p&0xc0)!=0x80 || (lead==0xe0 && *p<0xa0) || (lead==0xed && *p>=0xa0)) return -EILSEQ;
+            c=(c&15u)<<6; c|=*p++&63u;
+            if ((*p&0xc0)!=0x80) return -EILSEQ;
+            c=(c<<6)|(*p++&63u);
+        } else if (c>=0x80) return -EILSEQ;
+        if (c>=0xfffe) return -EILSEQ;
+        if (c<32 || c==127 || (c<128 && strchr("\\/:*?\"<>|",(int)c))) return -EINVAL;
+        if (++units>255) return -ENAMETOOLONG;
+    }
     size_t n = strlen(name);
     if (name[n - 1] == ' ' || name[n - 1] == '.') return -EINVAL;
-    return n >= 256 ? -ENAMETOOLONG : 0;
+    size_t base=strcspn(name,".");
+    while (base && name[base-1]==' ') base--;
+    if ((base==3 && (!strncasecmp(name,"CON",3) || !strncasecmp(name,"PRN",3) ||
+                    !strncasecmp(name,"AUX",3) || !strncasecmp(name,"NUL",3))) ||
+        (base==4 && (!strncasecmp(name,"COM",3) || !strncasecmp(name,"LPT",3)) && name[3]>='1' && name[3]<='9')) return -EINVAL;
+    return 0;
+}
+
+int fm_operation_result(const char *operation,const char *path,int result)
+{
+    if (result<0) {
+        char clean[FM_PATH];unsigned i=0;int saved=errno;
+        for (;path && path[i] && i+1<sizeof(clean);i++)
+            clean[i]=(unsigned char)path[i]<32 || path[i]==127 ? '?' : path[i];
+        clean[i]=0;
+        fprintf(stderr,"[files] op=%s path=%s errno=%d\n",operation,clean,-result);
+        errno=saved;
+    }
+    return result;
 }
 
 int fm_join(char *out, const char *parent, const char *name)
@@ -705,8 +741,9 @@ int fm_unique(struct fm_model *m, const char *base, const char *ext, char *out)
     if (!m->path[0] || fm_is_recycle(m->path)) return -EPERM;
     for (unsigned n = 1; n < 1000; n++) {
         char name[FM_NAME], path[FM_PATH]; struct fm_meta meta;
-        if (n == 1) snprintf(name, sizeof(name), "%s%s", base, ext);
-        else snprintf(name, sizeof(name), "%s (%u)%s", base, n, ext);
+        int length=n==1 ? snprintf(name,sizeof(name),"%s%s",base,ext) :
+            snprintf(name,sizeof(name),"%s (%u)%s",base,n,ext);
+        if (length<0 || length>=(int)sizeof(name)) return -ENAMETOOLONG;
         int r = fm_join(path, m->path, name);
         if (r) return r;
         r = m->fs.stat_path(m->fs.ctx, path, &meta);
@@ -716,7 +753,7 @@ int fm_unique(struct fm_model *m, const char *base, const char *ext, char *out)
     return -EEXIST;
 }
 
-int fm_create(struct fm_model *m, const char *name, int directory)
+static int create_item(struct fm_model *m, const char *name, int directory)
 {
     if (!m->path[0] || fm_is_recycle(m->path)) return -EPERM;
     char path[FM_PATH];
@@ -735,8 +772,13 @@ int fm_create(struct fm_model *m, const char *name, int directory)
     if (!r) { r = fm_refresh(m); if (!r) fm_select_name(m, name, 0); }
     return r;
 }
+int fm_create(struct fm_model *m,const char *name,int directory)
+{
+    char path[FM_PATH];if (fm_join(path,m->path,name)) snprintf(path,sizeof(path),"%s",m->path);
+    return fm_operation_result(directory?"new-folder":"new-file",path,create_item(m,name,directory));
+}
 
-int fm_rename(struct fm_model *m, unsigned index, const char *name)
+static int rename_item(struct fm_model *m, unsigned index, const char *name)
 {
     if (!m->path[0] || fm_is_recycle(m->path)) return -EPERM;
     if (index >= m->count) return -ENOENT;
@@ -749,11 +791,23 @@ int fm_rename(struct fm_model *m, unsigned index, const char *name)
     if (!strcmp(m->entries[index].name, name)) return 0;
     struct fm_meta meta;
     r = m->fs.stat_path(m->fs.ctx, target, &meta);
-    if (!r && compare(m->entries[index].name, name)) return -EEXIST;
+    if (!r) {
+        /* The filesystem owns case/alias equivalence (including Unicode).
+         * A different spelling is safe only when it names this same object;
+         * ASCII folding must never permit overwriting a distinct file. */
+        struct fm_meta original;int e=m->fs.stat_path(m->fs.ctx,source,&original);
+        if (e) return e;
+        if (!meta.ino || meta.ino!=original.ino || meta.dev!=original.dev) return -EEXIST;
+    }
     if (r && r != -ENOENT) return r;
     r = m->fs.rename(m->fs.ctx, source, target);
     if (!r && !m->searching) { r = fm_refresh(m); if (!r) fm_select_name(m, name, 0); }
     return r;
+}
+int fm_rename(struct fm_model *m,unsigned index,const char *name)
+{
+    char path[FM_PATH];if (fm_entry_path(m,index,path)) snprintf(path,sizeof(path),"%s",m->path);
+    return fm_operation_result("rename",path,rename_item(m,index,name));
 }
 
 /* ---- incremental jobs ---- */
@@ -807,6 +861,9 @@ static void classify(struct fm_job *j, int r)
 }
 static int fail(struct fm_job *j, int r)
 {
+    const char *path=j->depth ? j->frames[j->depth-1].source :
+        j->next && j->next<=j->count ? j->sources[j->next-1] : j->count ? j->sources[0] : j->destination;
+    fm_operation_result(j->kind==FM_COPY?"copy":j->kind==FM_MOVE?"move":j->kind==FM_DELETE?"delete":"properties",path,r);
     j->error = -r; classify(j, r);
     j->cleanup_error = -cleanup(j); j->state = FM_FAILED; return r;
 }
@@ -815,6 +872,7 @@ static int fail(struct fm_job *j, int r)
  * performs a cross-volume move as copy, then delete). */
 static void keep_source(struct fm_job *j, const char *source, int r, int folder)
 {
+    fm_operation_result("move-remove-source",source,r);
     if (folder) j->kept_folders++; else j->kept++;
     if (!j->kept_error) { j->kept_error = -r; snprintf(j->kept_source, sizeof(j->kept_source), "%s", source); }
     struct fm_kept *item = malloc(sizeof(*item) + strlen(source) + 1);
@@ -1102,10 +1160,14 @@ static int job_step(struct fm_job *j)
                     else { j->folders++; j->bytes += j->totals[j->next-1].bytes; j->items_done += j->totals[j->next-1].items-1; }
                     pop(j); return 1;
                 }
-                /* A read-only source volume may refuse the rename before
-                 * it compares volumes; another volume still copies first. */
+                /* OWNER can refuse a same-volume relabel even when reading,
+                 * creating and removing are individually authorized. Use
+                 * those ordinary operations, with the same kept-source
+                 * handling as a cross-volume move; never bypass their ACLs.
+                 * A read-only source may refuse before comparing volumes. */
                 int other = j->destination_known > 0 && f->meta.dev != j->destination_dev;
-                if (r != -EXDEV && !(other && (r == -EROFS || r == -EACCES || r == -EPERM || r == -EBUSY))) return fail(j, r);
+                if (r != -EXDEV && r != -EACCES && r != -EPERM &&
+                    !(other && (r == -EROFS || r == -EBUSY))) return fail(j, r);
             }
             if (f->meta.type == FM_FILE) { r = begin_file(j, f); if (r) return fail(j, r); return 1; }
             if (!f->exists) {

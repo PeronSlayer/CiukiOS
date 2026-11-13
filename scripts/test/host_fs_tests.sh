@@ -44,6 +44,11 @@ if [[ ${1:-} == --owner-policy ]]; then
     python3 -B -m unittest discover -s tests/host/security -p test_owner_policy.py
     exit 0
 fi
+if [[ ${1:-} == --file-enforcement ]]; then
+    ((missing == 0)) || exit 1
+    python3 -B -m unittest discover -s tests/host/security -p test_file_enforcement.py
+    exit 0
+fi
 if [[ ${1:-} == --pwst ]]; then
     ((missing == 0)) || exit 1
     python3 -B tests/host/fs/pwst.py
