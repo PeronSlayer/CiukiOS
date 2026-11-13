@@ -86,7 +86,6 @@ static unsigned recovery_sync_left;
 #define RECOVERY_SYNC_TOTAL_MS 200u
 #define STALL_REPORT_MS 1000u
 #define STALL_REPEAT_MS 5000u
-#define FULLSCREEN_PRESENT_WAIT_MS 250u /* fx-acc4: one desktop present in flight */
 static bool recovery_sync_cancel(void *arg) { return deadline_passed(*(const uint64_t *)arg); }
 int display_fullscreen_checkpoint(const char *step, int result)
 {
@@ -947,16 +946,10 @@ int display_fullscreen_begin(uint16_t mode)
         klog("[display] fullscreen_refused reason=%s owner_pid=%u mode=%u",why,grants_display_pid(),mode);
         return fullscreen_windowed(-EPERM);
     }
-    /* fx-acc4 (acc-dos-games e66ad0a4, Wolfenstein 3-D): a desktop present in
-     * flight (grants presenting) is a bounded copy, not a reason to refuse a
-     * DOS full screen: the request found presenting=1 with nothing else busy
-     * and the game stayed in its window. Wait for that copy to end, bounded
-     * as the VM park is, then apply the busy rule unchanged. Windows 98
-     * switches a DOS VM to full screen whatever the desktop is drawing. */
-    uint64_t present_deadline=deadline_after_ms(FULLSCREEN_PRESENT_WAIT_MS);
-    while (!deadline_passed(present_deadline) && grants_display_busy() && !switching &&
-           !fullscreen_display && !present_provider && !(awaiting_frame && !reclaimed)) task_sleep_ms(1);
-    if (switching || fullscreen_display || present_provider || (awaiting_frame && !reclaimed) || grants_display_busy()) {
+    /* The grant suspend reserves admission and drains the last desktop
+     * frame. An idle observation here would race the yielding preparation
+     * and durable checkpoints below (fx-q3gl43, T23 img43). */
+    if (switching || fullscreen_display || present_provider || (awaiting_frame && !reclaimed)) {
         klog("[display] fullscreen_refused reason=busy switching=%u active=%u awaiting_frame=%u presenting=%u",
             (unsigned)switching,(unsigned)fullscreen_display,(unsigned)awaiting_frame,(unsigned)grants_display_busy());
         return fullscreen_windowed(-EBUSY);

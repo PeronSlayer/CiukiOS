@@ -293,6 +293,13 @@ void gl_hw_loss_record(const struct gl_context *c, unsigned line, int code, int 
   field(&l," width=",c->sw.width); field(&l," height=",c->sw.height);
   word(&l,"\n"); gl_debug_write(l.data,l.used);
 }
+void gl_wgl_record(const char *phase, const char *reason, HDC dc, HGLRC rc, unsigned result) {
+  struct census_line l={0};
+  word(&l,"[gl] wgl phase="); word(&l,phase);
+  word(&l," reason="); word(&l,reason);
+  field(&l," dc=",dc); field(&l," c=",rc); field(&l," result=",result);
+  word(&l,"\n"); gl_debug_write(l.data,l.used);
+}
 void gl_sw_record(const struct gl_context *c, int closing) {
   struct census_line l={0};
   const char *worker=c->sw.cpu==SW_CPU_PACKED ? "mmx-sse1" : "scalar";

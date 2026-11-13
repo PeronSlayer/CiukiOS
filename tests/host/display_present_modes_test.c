@@ -133,10 +133,11 @@ int DISPLAY_MODE_TEST_MAIN(void)
     fixture(); is_supersavage=native_supported=prepare_failure=true;
     g_boot.display.modes[1].pitch=1280;
     acceleration=&test_acceleration;accel_ports_owned=true;
-    desktop.state=PROC_LIVE; present_wait=true;
+    desktop.state=PROC_LIVE; present_wait=true; busy=true; busy_sleeps=3; present_sleeps=0;
     struct display_lease_selftest l;
     uint32_t before=fbdev_get()->generation;
     assert(!display_present_selftest(0x111,1,&l));
+    assert(present_sleeps==4 && !busy); /* drain three ticks, then the hold */
     assert(!l.suspend && !l.set && !l.restore && !l.resume && l.mode==0x111 && l.desktop_mode==0x118);
     assert(l.width==640 && l.height==480 && l.bpp==16 && l.restored_mode==0x118 && l.before_generation==before);
     assert(l.lease_generation!=before && fbdev_get()->generation!=l.lease_generation);

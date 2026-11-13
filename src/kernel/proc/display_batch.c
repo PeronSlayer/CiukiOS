@@ -277,6 +277,9 @@ static int submit(struct batch_transport *t, uint32_t address)
     fences=0;
     for (struct batch_fence *p=t->grant->display_fences;p;p=p->next) fences++;
     if (!e && (fences>=64 || t->grant->display_sequence==UINT64_MAX)) e=-ENOSPC;
+    /* Preflight and target reservation can yield across a display handoff.
+     * Do not publish another presenter after the suspend drained to zero. */
+    if (!e) e=grant_batch_authorized(t->process,t->grant);
     if (e) goto refused;
     f->batch.interrupted=interrupted; f->batch.interrupted_arg=t; f->batch.authority=authority;
     t->fence=f;

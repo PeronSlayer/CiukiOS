@@ -4004,6 +4004,9 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
             d->v3_lease_carrier=p->flags==DESK_V3_LEASE_CARRIER ? c->window_id : 0;
             d->v3_lease_w=p->width; d->v3_lease_h=p->height; d->v3_lease_bpp=p->bpp; c->v3_lease_mode=d->v3_lease_tuple.mode; v3_lease_event(d,i,1); }
     }
+    if (error) fprintf(stderr,"[win32] display request=refused pid=%u window=%u flags=%u size=%ux%ux%u error=%d focus=%d requester=%d power=%d gate=%d menus=%d lease=%u holder=%u\n",
+        c->pid,c->window_id,p->flags,p->width,p->height,p->bpp,error,d->focus,i,
+        d->power.state,d->sh.user_gate,d->sh.levels,d->v3_lease_state,d->v3_lease_pid);
     return error;
 }
 void desk_v3_revoke(struct desktop *d)

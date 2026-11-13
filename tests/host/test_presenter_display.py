@@ -5,6 +5,11 @@ import subprocess
 import unittest
 ROOT=Path(__file__).resolve().parents[2]
 class PresenterTests(unittest.TestCase):
+    def test_grant_handoff(self):
+        program,env=self.build('tests/host/display_grant_handoff_test.c',['-fsanitize=address,undefined'])
+        result=subprocess.run([program],capture_output=True,text=True,env=env)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        print(result.stdout,end='')
     def build(self,source,flags=()):
         out=ROOT/'build/host/presenter';out.mkdir(parents=True,exist_ok=True)
         program=out/(Path(source).stem+('-bench' if '-O2' in flags else ''))

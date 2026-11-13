@@ -245,9 +245,41 @@ int grants_install_session(struct process *p, uint32_t session, int32_t fds[2])
 uint32_t grants_display_pid(void) { return user_active() ? grant_owner : 0; } /* sec-k07: active USER owner */
 int grants_display_suspend(bool suspended)
 {
-    if (suspended && (display_suspended || presenting || !user_active())) return -EBUSY;
+    uint32_t f=irq_save();
+    if (suspended && (display_suspended || !user_active())) {
+        uint32_t owner=grant_owner, count=presenting;
+        bool reserved=display_suspended, active=user_active();
+        irq_restore(f);
+        if (klog) klog("[display] grant_suspend result=%d reason=%s owner=%u presenting=%u",
+            -EBUSY,reserved ? "reserved" : !active ? "inactive" : "unknown",owner,count);
+        return -EBUSY;
+    }
+    /* Reserve before yielding: observing presenting==0 and suspending later
+     * races a new desktop frame. All grant transports check this gate,
+     * including batch authority between slices. Drain only existing work;
+     * neither firmware nor the framebuffer can take ownership before it. */
     display_suspended = suspended;
-    return 0;
+    irq_restore(f);
+    if (!suspended) return 0;
+    const unsigned bound_ms=250; /* existing fullscreen presenter budget */
+    uint64_t started=g_ticks;
+    unsigned sleeps=0;
+    for (;;) {
+        f=irq_save();
+        bool active=user_active();
+        uint32_t count=presenting, owner=grant_owner;
+        bool expired=sleeps>=bound_ms || g_ticks-started>=bound_ms;
+        if (!active || (count && expired)) display_suspended=false;
+        irq_restore(f);
+        if (!active || !count || expired) {
+            int e=!active || count ? -EBUSY : 0;
+            if (klog) klog("[display] grant_suspend result=%d reason=%s owner=%u presenting=%u waited_ms=%llu sleeps=%u",
+                e,!active ? "inactive" : count ? "present-timeout" : "drained",owner,count,g_ticks-started,sleeps);
+            return e;
+        }
+        task_sleep_ms(1);
+        sleeps++;
+    }
 }
 extern void display_frame_complete(uint32_t generation, bool full_frame) __attribute__((weak));
 extern void entropy_desktop_presented(void) __attribute__((weak));

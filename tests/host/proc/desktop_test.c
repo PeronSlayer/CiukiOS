@@ -746,6 +746,11 @@ static void present_mapping_change(void)
     CHECK(!presenter.owner && !g_current->preempt_holds);
     device.generation++;
 }
+static void reserve_display_during_preflight(void)
+{
+    on_preempt_point=0;
+    CHECK(!grants_display_busy() && !grants_display_suspend(true));
+}
 static void test_command_transport(struct process *p, int grant)
 {
     struct {
@@ -761,6 +766,12 @@ static void test_command_transport(struct process *p, int grant)
     struct ciuki_accel_request request={.size=308,.operation=CIUKI_ACCEL_BATCH};
     CHECK(!ua_write(p->memory,BUFFER+128,&request,sizeof(request)));
     struct trap_frame tf={.eax=CIUKI_SYS_DISPLAY_ACCEL,.ebx=(uint32_t)grant,.ecx=BUFFER+128,.edx=BUFFER};
+    uint64_t before_sequence=desktop_fd(p,grant)->display_sequence;
+    on_preempt_point=reserve_display_during_preflight;
+    CHECK(desktop_syscall(&tf)==-EBUSY && !on_preempt_point);
+    CHECK(display_suspended && !grants_display_busy() && desktop_fd(p,grant)->display_sequence==before_sequence);
+    CHECK(!desktop_fd(p,grant)->display_fences);
+    CHECK(!grants_display_suspend(false));
     CHECK(!desktop_syscall(&tf));
     struct ciuki_batch_reply reply;
     CHECK(!ua_read(p->memory,&reply,envelope.reply_address,64));
