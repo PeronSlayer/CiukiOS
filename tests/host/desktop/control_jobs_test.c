@@ -500,8 +500,8 @@ static void worker_pages(void)
     cp_open(&m.app,CP_USERS); assert(m.app.account_busy && m.accounts_job.started);
     event_mode=1; event_panel=&m; adopted=accounts_adopted; expected_timeout=-1;
     assert(!control_run(&m) && waits==2 && !event_mode);
-    struct du_widget *line=du_get(&m.ui,1622);   /* UA_LINE0: no stale "Reading the accounts..." */
-    assert(line && !line->text[0]);
+    struct du_widget *line=du_get(&m.ui,1652);   /* UA_NOTE: failed READ is adopted and reported once. */
+    assert(m.app.account_loaded && !m.app.account_busy && line && strstr(line->text,"account service is not available"));
     finish_panel(&m);
     init_panel(&m,CP_HOME);
     m.network_worker.notify=notify_completion; m.network_worker.notify_ctx=&m;

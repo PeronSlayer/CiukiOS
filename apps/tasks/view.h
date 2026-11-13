@@ -5,7 +5,7 @@
 #define CIUKI_TASKS_VIEW_H
 #include "model.h"
 #include "../libdeskui/deskui.h"
-#define TV_WIDTH 400
+#define TV_WIDTH 560
 #define TV_HEIGHT 420
 enum tv_page { TV_APPS, TV_PROCESSES, TV_PERFORMANCE, TV_PAGES };
 enum tv_speed { TV_HIGH, TV_NORMAL, TV_LOW, TV_PAUSED };

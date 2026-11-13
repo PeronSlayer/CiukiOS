@@ -33,7 +33,7 @@ INCLUDES = ["-I", str(ROOT / "apps/tasks"), "-I", str(ROOT / "apps/libdeskui"), 
 # 2026-10-15 (main after f2-63 + f2-64): pinned frames re-recorded on the combined tree (FreeType text in the f2-64 dialogs), reviewed against the 9a05ab9f renders.
 RENDERS = {
     "tasks-applications.xrgb": "PIN-FROM-FIRST-RUN",
-    "tasks-newtask.xrgb": "0783bf3ddf73be3ef236fa600bb6d220f3b6eeab1babf53d62ea7cb043c13e88",
+    "tasks-newtask.xrgb": "64a4d9e2a64f87f019333513a90b9ac9749c1fc227460e16ddc86d8fe87a5a42",
     "tasks-performance.xrgb": "PIN-FROM-FIRST-RUN",
     "tasks-processes.xrgb": "PIN-FROM-FIRST-RUN",
 }
@@ -102,7 +102,7 @@ class TasksTests(unittest.TestCase):
             else:
                 subprocess.run([str(binary), *([str(folder)] if capture else [])], check=True, env=env)
             for p in folder.glob("*.xrgb"):
-                capture_frame(p.stem, p.read_bytes(), 400, 420)
+                capture_frame(p.stem, p.read_bytes(), 560, 420)
             return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.glob("*.xrgb"))}
 
     def test_model(self):

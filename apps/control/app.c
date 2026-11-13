@@ -361,6 +361,7 @@ int cp_display_leave(struct cp_app *a)
 }
 int cp_close(struct cp_app *a)
 {
+    accounts_wipe(a);
     np_clear(a);a->np_active=0;a->mm_active=0;a->codec_open=0;
     provider_secrets_clear(a);
     memset(a->dun_password,0,sizeof(a->dun_password));
@@ -596,8 +597,8 @@ static void paint(struct du_ui *u, void *user)
     } else if (a->page == CP_DISPLAY && a->display_tab == CP_APPEARANCE) {
         const struct ap_item *v=&a->cfg.appearance.item[a->appearance_item];
         struct desk_paint target={c->pixels,c->width,c->height,c->clip.x,c->clip.y,c->clip.w,c->clip.h};
-        desk_paint_hgradient(&target,244,72,278,40,v->colour,v->gradient);
-        du_text_fit(c,252,86,260,_("Appearance sample"),v->text);
+        desk_paint_hgradient(&target,316,72,206,40,v->colour,v->gradient);
+        du_text_fit(c,324,86,190,_("Appearance sample"),v->text);
     }
     else if(a->page==CP_FONTS) cp_fonts_paint(a,c);
     else if (a->page == CP_SYSTEM && a->system_tab == 0 && a->host.portrait) {
@@ -999,11 +1000,14 @@ static void appearance_build(struct cp_app *a)
     }
     add(a,DU_LABEL,4190,24,44,190,16,_("Scheme:"));
     w=add(a,DU_LISTVIEW,A_SCHEME,24,64,200,80,"");
-    w->items=a->appearance_schemes; w->count=a->appearance_count; list_style(w,_("Scheme"));
+    w->items=a->appearance_schemes; w->count=a->appearance_count;
+    int scheme_width=du_list_text_width(w,0)+48;
+    if(scheme_width>w->box.w)w->box.w=scheme_width;
+    list_style(w,_("Scheme"));
     for(unsigned i=0;i<a->appearance_count;i++) if(a->appearance_schemes[i].selected) w->active=i;
     du_list_ensure(w,w->active);
     add(a,DU_BUTTON,A_SAVE,24,150,96,24,_("Save As..."));
-    if(a->display_tab==CP_APPEARANCE) add(a,DU_BUTTON,4132,244,114,278,20,_("Installed Fonts..."));
+    if(a->display_tab==CP_APPEARANCE) add(a,DU_BUTTON,4132,316,114,206,20,_("Installed Fonts..."));
     add(a,DU_BUTTON,A_DELETE,128,150,96,24,_("Delete"));
     if(a->display_tab==CP_THEMES) {
         add(a,DU_LABEL,4191,24,194,490,18,_("A package includes appearance, wallpaper, sounds, pointers,"));
@@ -1019,9 +1023,9 @@ static void appearance_build(struct cp_app *a)
     const char *const labels[]={_("Colour 1"),_("Colour 2"),_("Text colour")};
     const uint32_t colours[]={v->colour,v->gradient,v->text}; char value[32];
     for(int i=0;i<3;i++) {
-        add(a,DU_LABEL,4193+i,244,142+i*26,100,18,labels[i]);
+        add(a,DU_LABEL,4193+i,i ? 244 : 316,142+i*26,i ? 100 : 70,18,labels[i]);
         snprintf(value,sizeof(value),"%06x",(unsigned)colours[i]);
-        add(a,DU_EDIT,A_COLOUR+i,352,138+i*26,170,24,value);
+        add(a,DU_EDIT,A_COLOUR+i,i ? 352 : 394,138+i*26,i ? 170 : 128,24,value);
     }
     snprintf(value,sizeof(value),_("Size: %u pixels"),v->size); add(a,DU_LABEL,4196,244,222,278,18,value);
     w=slider(a,A_SIZE,244,242,278,ap_size_max(a->appearance_item)-ap_size_min(a->appearance_item),0); w->value=v->size-ap_size_min(a->appearance_item);
@@ -2451,7 +2455,7 @@ static void flatten_page(struct cp_app *a)
 {
     struct du_ui *u = a->ui;
     struct du_widget *t = du_get(u, C_TABS);
-    if (!t || t->kind != DU_TABS || t->count != 1 || t->items != a->tab_items || t->items[0].text[0] != _(page_labels[a->page])) return;
+    if (!t || t->hidden || t->kind != DU_TABS || t->count != 1 || t->items != a->tab_items || t->items[0].text[0] != _(page_labels[a->page])) return;
     int shift = DU_TAB_H - 1, top = t->box.y + shift, bottom = t->box.y + t->box.h;
     for (unsigned k = 0; k < u->count; k++) {
         struct du_widget *v = &u->widgets[k];
@@ -2531,7 +2535,8 @@ static void build(struct cp_app *a)
         snprintf(a->status,sizeof(a->status),P_("%u object(s)","%u object(s)",count),count);
     } else {
         a->tab_items[0].text[0] = _(page_labels[a->page]);
-        w = add(a, DU_TABS, C_TABS, 8, 8, CP_WIDTH - 16, CP_HEIGHT - 80, "");
+        int tab_height=CP_HEIGHT-(a->page==CP_DISPLAY || a->page==CP_UNINSTALL ? 76 : 80);
+        w = add(a, DU_TABS, C_TABS, 8, 8, CP_WIDTH - 16, tab_height, "");
         w->items = a->tab_items; w->count = 1;
         if (a->page==CP_MOUSE) {
             a->tab_items[0].text[0]=_("Buttons and Motion"); a->tab_items[1].text[0]=_("Pointers");
@@ -2690,12 +2695,12 @@ static void build(struct cp_app *a)
     } else {
     /* Mouse */
     add(a, DU_LABEL, C_SPEED_L, 24, 44, 200, 14, C_("dialog:control mouse", "Pointer &speed:"));
-    slider(a, C_SPEED, 24, 56, 300, CFG_MOUSE_MAX - CFG_MOUSE_MIN, 1);
+    slider(a, C_SPEED, 24, 62, 300, CFG_MOUSE_MAX - CFG_MOUSE_MIN, 1);
     add(a, DU_LABEL, C_SPEED_V, 336, 60, 140, 17, "");
-    add(a, DU_LABEL, C_SLOW, 24, 86, 60, 14, _("Slow"));
-    add(a, DU_LABEL, C_FAST, 294, 86, 40, 14, _("Fast"));
+    add(a, DU_LABEL, C_SLOW, 24, 94, 60, 14, _("Slow"));
+    add(a, DU_LABEL, C_FAST, 294, 94, 40, 14, _("Fast"));
     add(a, DU_LABEL, C_DBL_L, 24, 116, 200, 14, C_("dialog:control mouse", "&Double-click speed:"));
-    slider(a, C_DBL, 24, 128, 300, 7, 1);
+    slider(a, C_DBL, 24, 134, 300, 7, 1);
     add(a, DU_LABEL, C_DBL_V, 336, 132, 140, 17, "");
     add(a,DU_CHECKBOX,C_SWAP,24,168,240,22,_("Swap left and right buttons"));
     add(a,DU_BUTTON,C_DOUBLE_TEST,288,166,220,24,_("Double click here to test"));
@@ -2776,13 +2781,16 @@ static void build(struct cp_app *a)
         int cd_ok=a->host.audio_line && !a->host.audio_line(a->host.ctx,&cd,0) && cd.available;
         struct du_widget *cd_slider=slider(a,C_MM_CD,150,284,350,100,0);
         du_trackbar_set(cd_slider,0,100,0,1,10,0); cd_slider->value=(int)((cd.left+cd.right)/2); cd_slider->disabled=!cd_ok;
-        add(a,DU_BUTTON,C_MM_VOLUME,24,326,120,26,_("Volume Control"));
-        fit(add(a,DU_BUTTON,C_MM_RECORDER,152,326,120,26,_("Sound Recorder")));
-        add(a,DU_BUTTON,C_MM_MUSIC,280,326,120,26,_("Music Player"));
-        add(a,DU_BUTTON,C_MM_ADVANCED,408,326,116,26,_("Advanced..."));
-        add(a,DU_BUTTON,C_MM_HARDWARE,152,358,120,24,_("Hardware..."));
-        add(a,DU_BUTTON,CP_MM_CONTROLLERS,280,358,120,24,_("Controllers..."));
-        add(a,DU_BUTTON,CP_MM_OPEN,408,358,116,24,_("Codecs..."))->disabled=!a->host.mm_begin && !a->host.codec_begin;
+        const char *launch_labels[]={_("Volume Control"),_("Sound Recorder"),_("Music Player"),_("Advanced...")};
+        const int launch_ids[]={C_MM_VOLUME,C_MM_RECORDER,C_MM_MUSIC,C_MM_ADVANCED};
+        int launch_x=24;
+        for(unsigned i=0;i<4;i++) {
+            int bw=du_label_width(launch_labels[i])+16;
+            add(a,DU_BUTTON,launch_ids[i],launch_x,316,bw,24,launch_labels[i]);launch_x+=bw+4;
+        }
+        add(a,DU_BUTTON,C_MM_HARDWARE,152,346,120,24,_("Hardware..."));
+        add(a,DU_BUTTON,CP_MM_CONTROLLERS,280,346,120,24,_("Controllers..."));
+        add(a,DU_BUTTON,CP_MM_OPEN,408,346,116,24,_("Codecs..."))->disabled=!a->host.mm_begin && !a->host.codec_begin;
     } else if (a->page == CP_TASKBAR) {
     a->taskbar_tabs[0]=(struct du_item){.text={_("Taskbar Options")},.selected=!a->taskbar_tab};
     a->taskbar_tabs[1]=(struct du_item){.text={_("Start Menu Programs")},.selected=a->taskbar_tab==1};
@@ -2808,11 +2816,11 @@ static void build(struct cp_app *a)
     }
     } else if (a->page == CP_SOUNDS) {
     /* Sounds */
-    add(a, DU_LABEL, C_VOL_L, 24, 44, 180, 14, _("Master &volume:"));
-    slider(a, C_VOL, 24, 56, 160, 100, 10);
+    add(a, DU_LABEL, C_VOL_L, 24, 36, 180, 14, _("Master &volume:"));
+    slider(a, C_VOL, 24, 54, 160, 100, 10);
     add(a, DU_LABEL, C_VOL_V, 194, 60, 48, 17, "");
-    add(a, DU_LABEL, 898, 270, 44, 180, 14, _("UI sounds volume:"));
-    slider(a, C_UI_VOL, 270, 56, 150, 100, 10);
+    add(a, DU_LABEL, 898, 270, 36, 180, 14, _("UI sounds volume:"));
+    slider(a, C_UI_VOL, 270, 54, 150, 100, 10);
     add(a, DU_LABEL, C_UI_VOL_V, 430, 60, 46, 17, "");
     add(a, DU_BUTTON, C_MUTE, 24, 88, 140, 24, "");
     add(a, DU_CHECKBOX, C_SOUND_ENABLED, 184, 88, 290, 24, _("Play system sounds"));
@@ -2925,9 +2933,9 @@ static void build(struct cp_app *a)
         w->columns[0]=(struct du_column){_("Device"),232,0}; w->columns[1]=(struct du_column){_("Action"),252,0};
         du_set_text(w,count<0 ? _("The registry could not be read.") : _("No remembered choices. AutoPlay asks every time."));
         w->anchors=DU_ANCHOR_GROW_X|DU_ANCHOR_GROW_Y;
-        add(a,DU_BUTTON,951,24,316,180,24,_("Ask every time"))->disabled=!a->autoplay_count;
-        add(a,DU_BUTTON,952,216,316,96,24,_("Refresh"));
-        add(a,DU_LABEL,953,24,350,508,16,_("Select an action in AutoPlay to remember a new choice."));
+        w=add(a,DU_BUTTON,951,24,316,180,24,_("Ask every time"));w->disabled=!a->autoplay_count;w->anchors=DU_ANCHOR_BOTTOM;
+        add(a,DU_BUTTON,952,216,316,96,24,_("Refresh"))->anchors=DU_ANCHOR_BOTTOM;
+        add(a,DU_LABEL,953,24,350,508,16,_("Select an action in AutoPlay to remember a new choice."))->anchors=DU_ANCHOR_BOTTOM;
     } else if (a->page==CP_ADDHW) {
         aw_build(a);
     } else if (a->page==CP_MODEMS || a->page==CP_TELEPHONY) {
@@ -3071,7 +3079,7 @@ int cp_attach(struct cp_app *a, struct du_ui *u, int page)
     cp_open(a, page);
     return 0;
 }
-void cp_detach(struct cp_app *a) { certificates_secret_clear(a); ratings_close(a); cp_job_finish(&a->pointer_job); du_timer_stop(a->ui,CP_T_SAVER); free(a->startup); a->startup=NULL; cp_preview_cancel(a); free(a->pack); a->pack=NULL; du_ta_free(&a->log); cp_fonts_close(a); if (a->display_session) cp_display_leave(a); cp_display_cancel(a); du_timer_stop(a->ui, CP_MODE_TIMER); desk_image_free(&a->image); }
+void cp_detach(struct cp_app *a) { accounts_wipe(a); certificates_secret_clear(a); ratings_close(a); cp_job_finish(&a->pointer_job); du_timer_stop(a->ui,CP_T_SAVER); free(a->startup); a->startup=NULL; cp_preview_cancel(a); free(a->pack); a->pack=NULL; du_ta_free(&a->log); cp_fonts_close(a); if (a->display_session) cp_display_leave(a); cp_display_cancel(a); du_timer_stop(a->ui, CP_MODE_TIMER); desk_image_free(&a->image); }
 
 void cp_device_refresh(struct cp_app *a)
 {

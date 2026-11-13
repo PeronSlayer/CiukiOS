@@ -55,6 +55,12 @@ class ControlLaneTests(unittest.TestCase):
         cls.folder = Path(cls.temporary.name)
         l10n = load("cp_l10n_tool", ROOT / "scripts/l10n.py")
         l10n.compile_all(ROOT, cls.folder / "locale")
+        baseline = os.environ.get("CIUKI_LAYOUT_BASELINE")
+        if baseline and (Path(baseline) / "control-it.po").exists():
+            entries = [e for e in l10n.parse_po((Path(baseline) / "control-it.po").read_text()) if not e.obsolete]
+            header = next(e.strs[0] for e in entries if not e.msgid and e.context is None)
+            entries = [e for e in entries if e.msgid or e.context is not None]
+            (cls.folder / "locale/it/LC_MESSAGES/control.mo").write_bytes(l10n.mo_bytes(header,entries))
         cls.base = {k: v for k, v in os.environ.items() if k not in ("LC_ALL", "LC_MESSAGES", "LANG", "CIUKI_SETTINGS",
                                                                       "CIUKI_PROFILE_SETTINGS", "CIUKI_LOCALE_DIR")}
         cls.base.update(TMPDIR=str(cls.folder), ASAN_OPTIONS="detect_leaks=0")
@@ -75,6 +81,10 @@ class ControlLaneTests(unittest.TestCase):
 
     def build(self, name, sources, includes, extra=()):
         binary = self.folder / name
+        baseline = os.environ.get("CIUKI_LAYOUT_BASELINE")
+        if baseline:
+            sources = [str(Path(baseline) / Path(s).name) if s in ("apps/libdeskui/dialog.c", "apps/libdeskui/commdlg.c") else s for s in sources]
+            includes = [*includes,"-I",str(ROOT / "apps/libdeskui")]
         subprocess.run([*FLAGS, *self.icon_defines, *includes, "-I", str(ROOT / "src/kernel/include"),
                         *(str(ROOT / s) for s in sources), *extra, "-pthread", "-lm", "-o", str(binary)],
                        check=True, env=self.base, cwd=ROOT)
@@ -96,8 +106,7 @@ class ControlLaneTests(unittest.TestCase):
                 from PIL import Image
                 Path(shots).mkdir(parents=True, exist_ok=True)
                 for stem, data in frames[language].items():
-                    if stem in SHOTS:
-                        Image.frombytes("RGB", sizes[stem], data, "raw", "BGRX").save(Path(shots) / f"{stem}-{language}.png")
+                    Image.frombytes("RGB", sizes[stem], data, "raw", "BGRX").save(Path(shots) / f"{stem}-{language}.png")
         return frames, found
 
     def check(self, frames, found):
@@ -105,8 +114,8 @@ class ControlLaneTests(unittest.TestCase):
         self.assertTrue(digest["en"])
         # Regional Settings shows the session's display language in its combo box
         # (fx-l10n infra): with LC_MESSAGES=it_IT and no catalog it reads "Italiano".
-        self.assertEqual({k: v for k, v in digest["en"].items() if k != "control-regional"},
-                         {k: v for k, v in digest["en-no-catalog"].items() if k != "control-regional"})
+        self.assertEqual({k: v for k, v in digest["en"].items() if not k.startswith("control-regional")},
+                         {k: v for k, v in digest["en-no-catalog"].items() if not k.startswith("control-regional")})
         self.assertEqual(digest["en"], digest["en-explicit"])
         self.assertEqual(sorted(digest["en"]), sorted(digest["it"]))
         same = [k for k in digest["en"] if digest["en"][k] == digest["it"][k]]
@@ -123,6 +132,10 @@ class ControlLaneTests(unittest.TestCase):
                    *TOOLKIT]
         includes = ["-I", str(ROOT / "apps/control"), "-I", str(ROOT / "apps/libdeskui"), "-I", str(ROOT / "tests/host/desktop"),
                     "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"), *ft.includes()]
+        baseline = os.environ.get("CIUKI_LAYOUT_BASELINE")
+        if baseline:
+            sources[sources.index("apps/control/app.c")] = str(Path(baseline) / "app.c")
+            includes.append("-DCIUKI_LAYOUT_BASELINE")
         binary = self.build("control_l10n", sources, includes, [str(ft.host())])
         frames, found = self.run_languages(binary, [str(self.folder / "portrait.xrgb")])
         self.assertGreaterEqual(len(frames["it"]), 70)
@@ -132,8 +145,26 @@ class ControlLaneTests(unittest.TestCase):
         sources = ["tests/host/l10n/tasks_l10n.c", "apps/tasks/model.c", "apps/tasks/view.c", *TOOLKIT,
                    "apps/desktop/compositor.c", "apps/desktop/theme.c"]
         includes = ["-I", str(ROOT / "apps/tasks"), "-I", str(ROOT / "apps/libdeskui"), "-I", str(ROOT / "apps/desktop")]
+        baseline = os.environ.get("CIUKI_LAYOUT_BASELINE")
+        if baseline:
+            sources[sources.index("apps/tasks/view.c")] = str(Path(baseline) / "view.c")
+            includes = ["-I", baseline, *includes]
         frames, found = self.run_languages(self.build("tasks_l10n", sources, includes))
         self.assertEqual(sorted(frames["it"]), ["tasks-applications", "tasks-performance", "tasks-processes"])
+        self.check(frames, found)
+
+    def test_control_panel_dialogs(self):
+        if os.environ.get("CIUKI_LAYOUT_BASELINE"):
+            self.skipTest("baseline evidence uses the original page action routes")
+        ft = load("dialogs_l10n_freetype", ROOT / "sdk/freetype/build.py")
+        sources = ["tests/host/l10n/control_dialogs_l10n.c", "src/kernel/lib/sha256.c", "apps/desktop/power_policy.c",
+                   "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c",
+                   "apps/control/fonts.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c",
+                   *(f"apps/desktop/{n}.c" for n in ("protocol", "settings", "sounds", "wallpaper", "image", "compositor", "theme")), *TOOLKIT]
+        includes = ["-I", str(ROOT / "apps/control"), "-I", str(ROOT / "apps/libdeskui"), "-I", str(ROOT / "tests/host/desktop"),
+                    "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"), *ft.includes()]
+        frames, found = self.run_languages(self.build("control_dialogs_l10n", sources, includes, [str(ft.host())]))
+        self.assertGreaterEqual(len(frames["it"]), 17)
         self.check(frames, found)
 
     def test_disk_management(self):

@@ -305,6 +305,12 @@ static void color_set_hsl(struct du_ui *u, unsigned h, unsigned s, unsigned l, i
 /* The colour channel captions (translated at use). */
 static const char *const color_channel_names[6] = {NC_("dialog:color","Hu&e:"), NC_("dialog:color","&Sat:"), NC_("dialog:color","&Lum:"),
                                                    NC_("dialog:color","&Red:"), NC_("dialog:color","&Green:"), NC_("dialog:color","Bl&ue:")};
+static int color_channel_width(const struct du_dialog *d)
+{
+    int width=34;
+    for(int i=0;i<6;i++) {int need=du_label_width(d->items[CL_CH_L(i)].text)+2;if(width<need)width=need;}
+    return width;
+}
 static void color_layout(struct du_ui *u)
 {
     struct du_dialog *d = &u->dialog; struct color_state *c = color_of(u);
@@ -327,15 +333,11 @@ static void color_layout(struct du_ui *u)
         need = du_label_width(d->items[CL_ADD].text) + 12; room = b.x + b.w - 12 - xr;
         if (need > d->items[CL_ADD].box.w) d->items[CL_ADD].box.w = need < room ? need : room;
     }
-    /* fx-l10n: the channel captions may be a few pixels wider in another
-     * language (Rosso:, Verde:); English keeps 34. */
-    int lw = 34;
-    for (int i = 0; i < 6; i++) if (strcmp(d->items[CL_CH_L(i)].text, color_channel_names[i])) {
-        int t = du_label_width(d->items[CL_CH_L(i)].text) + 2; if (t > lw) lw = t;
-    }
-    if (lw > 40) lw = 40;
+    /* Measure every channel caption in both languages (including Green:). */
+    int lw=color_channel_width(d), step=lw+50+8;
+    if(step<100)step=100;
     for (int i = 0; i < 6; i++) {
-        int col = i / 3, row = i % 3, lx = xr + 80 + col * 100, ly = y + 132 + row * 28;
+        int col = i / 3, row = i % 3, lx = xr + 80 + col * step, ly = y + 132 + row * 28;
         d->items[CL_CH_L(i)].box = (struct du_rect){lx, ly, lw, 22};
         d->items[CL_ED(i)].box = (struct du_rect){lx + lw + 2, ly, 32, 22};
         d->items[CL_UD(i)].box = (struct du_rect){lx + lw + 34, ly, 16, 22};
@@ -347,7 +349,11 @@ static void color_layout(struct du_ui *u)
 static void color_resize(struct du_ui *u)
 {
     struct color_state *c = color_of(u);
-    du_dialog_place(u, c->expanded ? COLOR_W1 : COLOR_W0, 3 + 24 + 10 + 236 + BTN_H + 14);
+    int lw=color_channel_width(&u->dialog), step=lw+50+8;
+    if(step<100)step=100;
+    int expanded=14+CELL_W*8+22+80+step+lw+34+16+DESK_FRAME_BORDER+8;
+    if(expanded<COLOR_W1)expanded=COLOR_W1;
+    du_dialog_place(u, c->expanded ? expanded : COLOR_W0, 3 + 24 + 10 + 236 + BTN_H + 14);
     color_layout(u);
     damage(u);
 }
@@ -529,8 +535,7 @@ int du_color_dialog(struct du_ui *u, int id, uint32_t initial, uint32_t *custom,
         ud->buddy = CID_ED - i;
     }
     du_dialog_item(u, CL_ADD, DU_BUTTON, CID_ADD, C_("dialog:color","&Add to Custom Colors"));
-    du_dialog_place(u, c->expanded ? COLOR_W1 : COLOR_W0, 3 + 24 + 10 + 236 + BTN_H + 14);
-    color_layout(u);
+    color_resize(u);
     color_set_rgb(u, initial, -1);
     damage(u);
     return 0;

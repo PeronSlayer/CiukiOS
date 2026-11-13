@@ -23,6 +23,8 @@ static int fits(const struct du_widget *w)
 }
 static void start(void) { du_init(&u, pixels, 560, 436); }
 
+void overlap_fixture(void);
+
 int main(void)
 {
     /* 1. English: every label fits, nothing moves, the pass reports no change. */
@@ -106,6 +108,7 @@ int main(void)
     apply = add(DU_BUTTON, 3, 464, 402, 88, 24, "Applica le modifiche");
     u.dirty = 1; du_render(&u);
     assert(fits(apply) && right(apply) == 552);
+    overlap_fixture();
     puts("PASS fit labels");
     return 0;
 }

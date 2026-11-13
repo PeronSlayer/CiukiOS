@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -54,10 +55,27 @@ class ControlCompletionTests(unittest.TestCase):
                 # CIUKI_CP_BASELINE; an identical revision has no baseline.
                 revision = os.environ.get('CIUKI_CP_BASELINE', 'HEAD')
                 same = True
-                for source in ('app.c', 'datetime.inc', 'hardware.inc', *baseline_files):
+                pending = ['app.c', 'datetime.inc', 'hardware.inc', *baseline_files]
+                copied = set()
+                while pending:
+                    source = pending.pop(0)
+                    if source in copied:
+                        continue
+                    copied.add(source)
                     content = subprocess.check_output(['git', 'show', f'{revision}:apps/control/{source}'], cwd=ROOT)
-                    (original / source).write_bytes(content)
                     same = same and content == (ROOT / 'apps/control' / source).read_bytes()
+                    # Keep the historical implementation coherent: mixing an
+                    # old app.c with newer private .inc files adds unrelated
+                    # callbacks and private-helper dependencies to a baseline.
+                    pending += [name.decode() for name in re.findall(rb'^#include\s+"([\w-]+\.inc)"', content, re.M)]
+                    if source == 'app.c':
+                        # The copied C file loses its source-directory include
+                        # precedence. Keep its domain even when a peer's -I
+                        # directory comes first; old revisions also need the
+                        # macros used by current shared .inc files.
+                        localizer = ('#include ' + json.dumps(str(ROOT / 'apps/control/l10n.h'))).encode()
+                        content = localizer + b'\n' + content.replace(b'#include "l10n.h"', localizer)
+                    (original / source).write_bytes(content)
                 if same:
                     print(f'NOTE baseline {name}: {revision} already carries this panel; set CIUKI_CP_BASELINE to a pre-fx-bc-cp revision')
                     return

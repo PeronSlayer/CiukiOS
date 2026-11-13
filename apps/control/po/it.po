@@ -110,7 +110,7 @@ msgstr "Accesso facilitato guidato"
 msgid "%s is not an Accessibility Wizard settings file, or it is damaged."
 msgstr "%s non è un file di impostazioni dell'Accesso facilitato guidato oppure è danneggiato."
 
-#: apps/control/access.inc
+#: apps/control/access.inc apps/control/accounts.inc
 msgid "OK"
 msgstr "OK"
 
@@ -692,6 +692,14 @@ msgid "Standard user"
 msgstr "Utente standard"
 
 #: apps/control/accounts.inc
+msgid "Admin"
+msgstr "Admin"
+
+#: apps/control/accounts.inc
+msgid "Standard"
+msgstr "Standard"
+
+#: apps/control/accounts.inc
 #, c-format
 msgid "The account service is not available (%d)."
 msgstr "Il servizio account non è disponibile (%d)."
@@ -785,16 +793,14 @@ msgid "The change could not be confirmed. Review the list before trying again."
 msgstr "Impossibile confermare la modifica. Controllare l'elenco prima di riprovare."
 
 #: apps/control/accounts.inc
-msgid "Admin"
-msgstr "Amministratore"
+msgctxt "account status"
+msgid "Active"
+msgstr "Attivo"
 
 #: apps/control/accounts.inc
-msgid "Standard"
-msgstr "Standard"
-
-#: apps/control/accounts.inc
-msgid ", off"
-msgstr ", disattivato"
+msgctxt "account status"
+msgid "Inactive"
+msgstr "Inattivo"
 
 #: apps/control/accounts.inc
 msgid "Pick an account to change:"
@@ -804,66 +810,54 @@ msgstr "Scegliere l'account da modificare:"
 msgid "Your account:"
 msgstr "Account personale:"
 
-#: apps/control/accounts.inc
-msgid "Accounts"
-msgstr "Account"
+#: apps/control/accounts.inc apps/control/hardware.inc apps/control/network.inc
+msgid "Status"
+msgstr "Stato"
+
+#: apps/control/accounts.inc apps/control/app.c apps/control/codecs_ui.inc apps/control/hardware.inc
+msgid "Type"
+msgstr "Tipo"
+
+#: apps/control/accounts.inc apps/control/app.c apps/control/certificates.inc apps/control/hardware.inc
+msgid "Name"
+msgstr "Nome"
 
 #: apps/control/accounts.inc
-msgid "The account is on."
-msgstr "L'account è attivo."
+msgctxt "dialog:accounts main"
+msgid "&Add..."
+msgstr "&Aggiungi..."
 
 #: apps/control/accounts.inc
-msgid "The account is off."
-msgstr "L'account è disattivato."
+msgctxt "dialog:accounts main"
+msgid "&Remove"
+msgstr "&Rimuovi"
 
 #: apps/control/accounts.inc
-msgctxt "dialog:accounts tasks"
-msgid "C&reate a new account"
-msgstr "C&rea un nuovo account"
+msgctxt "dialog:accounts main"
+msgid "Propert&ies"
+msgstr "Propr&ietà"
 
 #: apps/control/accounts.inc
-msgctxt "dialog:accounts tasks"
-msgid "Change the &name"
-msgstr "Cambia il &nome"
+#, c-format
+msgid "Password for %s"
+msgstr "Password per %s"
 
 #: apps/control/accounts.inc
-msgctxt "dialog:accounts tasks"
-msgid "Change the &password"
-msgstr "Cambia la &password"
+msgid "Set or change the selected account's password."
+msgstr "Imposta o cambia la password dell’account selezionato."
 
 #: apps/control/accounts.inc
-msgctxt "dialog:accounts tasks"
-msgid "Change the p&icture"
-msgstr "Cambia l'&immagine"
+msgctxt "dialog:accounts main"
+msgid "Set &Password..."
+msgstr "Im&posta password..."
 
 #: apps/control/accounts.inc
-msgctxt "dialog:accounts tasks"
-msgid "Change the account &type"
-msgstr "Cambia il &tipo di account"
+msgid "Other Passwords..."
+msgstr "Altre password..."
 
 #: apps/control/accounts.inc
-msgctxt "dialog:accounts tasks"
-msgid "Turn o&ff the account"
-msgstr "Disattiva l'acc&ount"
-
-#: apps/control/accounts.inc
-msgctxt "dialog:accounts tasks"
-msgid "&Delete the account"
-msgstr "&Elimina l'account"
-
-#: apps/control/accounts.inc
-msgid "Pick a task:"
-msgstr "Scegliere un'operazione:"
-
-#: apps/control/accounts.inc
-msgctxt "accounts task alt"
-msgid "Reset the &password"
-msgstr "Reimposta la &password"
-
-#: apps/control/accounts.inc
-msgctxt "accounts task alt"
-msgid "Turn &on the account"
-msgstr "&Attiva l'account"
+msgid "Network Password..."
+msgstr "Password di rete..."
 
 #: apps/control/accounts.inc
 msgid "You cannot delete, change the type of or turn off the account you are using."
@@ -878,36 +872,28 @@ msgid "Create a new account"
 msgstr "Crea un nuovo account"
 
 #: apps/control/accounts.inc
-msgid "change the name"
-msgstr "cambia il nome"
+msgid "Change Name"
+msgstr "Cambia nome"
 
 #: apps/control/accounts.inc
-msgid "change the password"
-msgstr "cambia la password"
+msgid "Change Account Type"
+msgstr "Cambia tipo di account"
 
 #: apps/control/accounts.inc
-msgid "reset the password"
-msgstr "reimposta la password"
+msgid "Set Password..."
+msgstr "Imposta password..."
 
 #: apps/control/accounts.inc
-msgid "change the picture"
-msgstr "cambia l'immagine"
+msgid "Change Picture"
+msgstr "Cambia immagine"
 
 #: apps/control/accounts.inc
-msgid "change the account type"
-msgstr "cambia il tipo di account"
+msgid "Account Status"
+msgstr "Stato account"
 
 #: apps/control/accounts.inc
-msgid "turn off the account"
-msgstr "disattiva l'account"
-
-#: apps/control/accounts.inc
-msgid "turn on the account"
-msgstr "attiva l'account"
-
-#: apps/control/accounts.inc
-msgid "delete the account"
-msgstr "elimina l'account"
+msgid "Delete Account"
+msgstr "Elimina account"
 
 #: apps/control/accounts.inc
 msgid "Name (letters, digits, _ or -):"
@@ -918,28 +904,8 @@ msgid "New name:"
 msgstr "Nuovo nome:"
 
 #: apps/control/accounts.inc
-msgid "Create Account"
-msgstr "Crea account"
-
-#: apps/control/accounts.inc
-msgid "Change Name"
-msgstr "Cambia nome"
-
-#: apps/control/accounts.inc
-msgid "Administrators can change every setting; standard users only their own."
-msgstr "Gli amministratori possono modificare ogni impostazione; gli utenti standard solo le proprie."
-
-#: apps/control/accounts.inc
-msgid "Change Account Type"
-msgstr "Cambia tipo di account"
-
-#: apps/control/accounts.inc
 msgid "Current password (empty if you have none):"
 msgstr "Password attuale (vuota se non presente):"
-
-#: apps/control/accounts.inc
-msgid "Password (8 to 63 characters):"
-msgstr "Password (da 8 a 63 caratteri):"
 
 #: apps/control/accounts.inc
 msgid "New password (8 to 63 characters):"
@@ -949,21 +915,17 @@ msgstr "Nuova password (da 8 a 63 caratteri):"
 msgid "Type the password again to confirm:"
 msgstr "Digitare di nuovo la password per conferma:"
 
-#: apps/control/accounts.inc apps/control/network_admin.inc apps/control/provider.inc
-msgid "Change Password"
-msgstr "Cambia password"
+#: apps/control/accounts.inc
+msgid "Use 1 to 31 letters, digits, _ or -. Choose a unique name that is not reserved."
+msgstr "Usare da 1 a 31 lettere, cifre, _ o -. Scegliere un nome univoco e non riservato."
 
 #: apps/control/accounts.inc
-msgid "Reset Password"
-msgstr "Reimposta password"
+msgid "Administrators can change every setting; standard users only their own."
+msgstr "Gli amministratori possono modificare ogni impostazione; gli utenti standard solo le proprie."
 
 #: apps/control/accounts.inc
 msgid "No account pictures are installed yet. The account shows the approved Ciuki portrait."
 msgstr "Non sono ancora installate immagini per gli account. L'account mostra il ritratto ufficiale di Ciuki."
-
-#: apps/control/accounts.inc
-msgid "Use Default Picture"
-msgstr "Usa immagine predefinita"
 
 #: apps/control/accounts.inc
 msgid "The account will not appear on the Welcome screen and cannot log on."
@@ -974,28 +936,54 @@ msgid "The account will appear on the Welcome screen. It needs a password first.
 msgstr "L'account comparirà nella schermata di benvenuto. Prima occorre una password."
 
 #: apps/control/accounts.inc
-msgid "Turn Off Account"
-msgstr "Disattiva account"
-
-#: apps/control/accounts.inc
-msgid "Turn On Account"
-msgstr "Attiva account"
-
-#: apps/control/accounts.inc
 msgid "The account is removed from this computer. Its documents and settings stay on the disk."
 msgstr "L'account viene rimosso dal computer. I suoi documenti e le impostazioni restano sul disco."
 
-#: apps/control/accounts.inc
-msgid "Delete Account"
-msgstr "Elimina account"
+#: apps/control/accounts.inc apps/control/app.c
+msgid "Close"
+msgstr "Chiudi"
+
+#: apps/control/accounts.inc apps/control/codecs_ui.inc apps/control/network_admin.inc
+msgid "Properties"
+msgstr "Proprietà"
 
 #: apps/control/accounts.inc
-msgid "Network Password..."
-msgstr "Password di rete..."
+msgid "The account is on."
+msgstr "L'account è attivo."
 
 #: apps/control/accounts.inc
-msgid "Other Passwords..."
-msgstr "Altre password..."
+msgid "The account is off."
+msgstr "L'account è disattivato."
+
+#: apps/control/accounts.inc
+msgctxt "dialog:accounts properties"
+msgid "Change the &name"
+msgstr "Cambia &nome"
+
+#: apps/control/accounts.inc
+msgctxt "dialog:accounts properties"
+msgid "Change the account &type"
+msgstr "Cambia &tipo di account"
+
+#: apps/control/accounts.inc
+msgctxt "dialog:accounts properties"
+msgid "Change the p&icture"
+msgstr "Cambia &immagine"
+
+#: apps/control/accounts.inc
+msgctxt "dialog:accounts properties"
+msgid "Turn o&ff the account"
+msgstr "&Disattiva l'account"
+
+#: apps/control/accounts.inc
+msgctxt "dialog:accounts properties"
+msgid "Turn &on the account"
+msgstr "&Attiva l'account"
+
+#: apps/control/accounts.inc
+msgctxt "dialog:accounts properties"
+msgid "&Delete the account"
+msgstr "&Elimina l'account"
 
 #: apps/control/accounts.inc
 #, c-format
@@ -1967,10 +1955,6 @@ msgid "Codecs"
 msgstr "Codec"
 
 #: apps/control/app.c
-msgid "Close"
-msgstr "Chiudi"
-
-#: apps/control/app.c
 msgid "Multimedia devices"
 msgstr "Periferiche multimediali"
 
@@ -2452,10 +2436,6 @@ msgstr "Assegnazioni di risorse di loader, firmware e driver nativi"
 #: apps/control/app.c
 msgid "Owner"
 msgstr "Proprietario"
-
-#: apps/control/app.c apps/control/codecs_ui.inc apps/control/hardware.inc
-msgid "Type"
-msgstr "Tipo"
 
 #: apps/control/app.c
 msgid "Assignment"
@@ -3183,10 +3163,6 @@ msgstr " (protetto)"
 msgid "Install/Uninstall: select a program to remove."
 msgstr "Installa/Rimuovi: selezionare un programma da rimuovere."
 
-#: apps/control/app.c apps/control/certificates.inc apps/control/hardware.inc
-msgid "Name"
-msgstr "Nome"
-
 #: apps/control/app.c
 msgid "Version"
 msgstr "Versione"
@@ -3566,10 +3542,6 @@ msgstr "Codec"
 #: apps/control/codecs_ui.inc
 msgid "Registration"
 msgstr "Registrazione"
-
-#: apps/control/codecs_ui.inc apps/control/network_admin.inc
-msgid "Properties"
-msgstr "Proprietà"
 
 #: apps/control/codecs_ui.inc apps/control/multimedia.inc
 msgid "Configure..."
@@ -5529,10 +5501,6 @@ msgstr "Profili hardware disponibili:"
 msgid "Profile"
 msgstr "Profilo"
 
-#: apps/control/hardware.inc apps/control/network.inc
-msgid "Status"
-msgstr "Stato"
-
 #: apps/control/hardware.inc
 msgid "Copy..."
 msgstr "Copia..."
@@ -7015,6 +6983,10 @@ msgstr "Conferma password:"
 #: apps/control/network_admin.inc
 msgid "Use 1 to 14 ASCII characters for this network password."
 msgstr "Usare da 1 a 14 caratteri ASCII per questa password di rete."
+
+#: apps/control/network_admin.inc apps/control/provider.inc
+msgid "Change Password"
+msgstr "Cambia password"
 
 #: apps/control/network_admin.inc
 msgid "You must be an administrator to change these settings."

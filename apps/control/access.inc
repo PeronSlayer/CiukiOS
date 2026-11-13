@@ -525,14 +525,14 @@ static void ac_build_sub(struct cp_app *a)
     }
     case AC_V_CONTRAST:
         ac_hotkey_block(a, 50, s->contrast, _("&Use shortcut (Press left Alt+left Shift+Print Screen to turn High Contrast on or off)"));
-        add(a, DU_LABEL, C_AC_NOTE0, 28, 118, 300, 16, _("Choose a high contrast scheme:"));
+        add(a, DU_LABEL, C_AC_NOTE0, 28, 128, 300, 16, _("Choose a high contrast scheme:"));
         for (unsigned k = 0; acc_high_contrast_names[k]; k++)
             a->ac_items[k] = (struct du_item){.text = {acc_high_contrast_names[k], hc_palettes[k].description}, .selected = !strcmp(s->scheme, acc_high_contrast_names[k])};
-        w = add(a, DU_LISTVIEW, C_AC_SCHEMES, 28, 138, 500, 90, ""); w->items = a->ac_items; w->count = HC_COUNT; w->view = DU_DETAILS;
-        w->column_count = 2; w->columns[0] = (struct du_column){_("Scheme"), 290, 0}; w->columns[1] = (struct du_column){_("Colours"), 190, 0};
+        w = add(a, DU_LISTVIEW, C_AC_SCHEMES, 28, 148, 500, 90, ""); w->items = a->ac_items; w->count = HC_COUNT; w->view = DU_DETAILS;
+        w->column_count = 2; w->columns[0] = (struct du_column){_("Scheme"), 278, 0}; w->columns[1] = (struct du_column){_("Colours"), 202, 0};
         for (unsigned k = 0; k < HC_COUNT; k++) if (!strcmp(s->scheme, acc_high_contrast_names[k])) w->active = k;
         du_list_ensure(w,w->active);
-        ac_note(a, C_AC_NOTE1, 28, 236, 500, _("The scheme applies to the desktop, the Control Panel and every program that follows the system theme."));
+        ac_note(a, C_AC_NOTE1, 28, 246, 500, _("The scheme applies to the desktop, the Control Panel and every program that follows the system theme."));
         break;
     case AC_V_MOUSE: {
         ac_hotkey_block(a, 46, s->mouse, _("&Use shortcut (Press left Alt+left Shift+Num Lock to turn MouseKeys on or off)"));

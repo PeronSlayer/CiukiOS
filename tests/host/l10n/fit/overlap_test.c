@@ -1,0 +1,66 @@
+/* SPDX-License-Identifier: MIT
+ * Absolute layout audit shared by every instrumented host render. */
+#include "../../../../apps/libdeskui/deskui.h"
+#include <stdio.h>
+#include <string.h>
+
+void ciuki_text_audit(const char *, const char *, size_t, int, int, int, int, int, int, int, int);
+void ciuki_layout_audit(const struct du_widget *, unsigned, struct du_rect);
+
+static int contains(struct du_rect a, struct du_rect b)
+{ return b.x >= a.x && b.y >= a.y && b.x+b.w <= a.x+a.w && b.y+b.h <= a.y+a.h; }
+static int overlaps(struct du_rect a, struct du_rect b)
+{ return a.x < b.x+b.w && b.x < a.x+a.w && a.y < b.y+b.h && b.y < a.y+a.h; }
+static int container(enum du_kind k)
+{ return k == DU_GROUP || k == DU_TABS || k == DU_TOOLBAR; }
+/* Empty statics paint no pixels and have no hit target. */
+static int visible(const struct du_widget *w)
+{ return !w->hidden && w->box.w>0 && w->box.h>0 && (w->kind!=DU_LABEL || w->text[0]); }
+static void issue(const char *kind, const struct du_widget *w, int other, int need, int have)
+{
+    char text[384];
+    snprintf(text,sizeof(text),"id=%d kind=%d other=%d box=%d,%d,%d,%d %s",w->id,w->kind,other,
+             w->box.x,w->box.y,w->box.w,w->box.h,w->text);
+    ciuki_text_audit(kind,text,(size_t)-1,w->box.x,w->box.y,need,w->box.h,0,0,have,w->box.h);
+}
+void ciuki_layout_audit(const struct du_widget *widgets, unsigned count, struct du_rect bounds)
+{
+    for (unsigned i=0;i<count;i++) {
+        const struct du_widget *w=&widgets[i];
+        if (!visible(w)) continue;
+        if (!contains(bounds,w->box)) issue("layout:bounds",w,0,1,0);
+        for (unsigned j=i+1;j<count;j++) {
+            const struct du_widget *v=&widgets[j];
+            if (!visible(v) || !overlaps(w->box,v->box)) continue;
+            if ((container(w->kind) && contains(w->box,v->box)) || (container(v->kind) && contains(v->box,w->box))) continue;
+            issue("layout:overlap",w,v->id,1,0);
+        }
+        if (w->kind==DU_LABEL && w->text[0]) {
+            int line=desk_font_line(desk_theme->font_ui)+1;
+            if (w->box.h>=2*line && !strchr(w->text,'&') && !strchr(w->text,'\n') && du_text_width(w->text)>w->box.w) {
+                int lines=du_text_wrap(NULL,(struct du_rect){0,0,w->box.w,32767},w->text,0);
+                if (lines*line>w->box.h) issue("layout:lines",w,0,lines*line,w->box.h);
+            } else {
+                char copy[DU_TEXT_MAX]; snprintf(copy,sizeof(copy),"%s",w->text);
+                int lines=0, width=0; char *s=copy;
+                do { char *end=strchr(s,'\n'); if (end) *end=0;
+                    int tw=du_label_width(s); if(tw>width)width=tw; lines++;
+                    s=end ? end+1 : NULL;
+                } while(s);
+                if(width>w->box.w) issue("layout:label",w,0,width,w->box.w);
+                if(lines>1 && lines*line>w->box.h) issue("layout:lines",w,0,lines*line,w->box.h);
+            }
+        }
+        if(w->kind==DU_LISTVIEW && w->view==DU_DETAILS && w->items) {
+            int x=w->box.x+2, edge=du_list_body(w).x+du_list_body(w).w;
+            for(unsigned c=0;c<w->column_count;c++) {
+                int have=w->columns[c].width-(c ? 12 : 26);
+                int need=du_list_text_width(w,c);
+                int shown=edge-x-(c ? 10 : 26);
+                if (have>shown)have=shown;
+                if(need>have)issue("layout:column",w,(int)c,need,have);
+                x+=w->columns[c].width;
+            }
+        }
+    }
+}

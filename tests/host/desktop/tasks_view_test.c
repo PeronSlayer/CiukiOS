@@ -112,8 +112,10 @@ int main(int argc, char **argv)
     assert(!procs->hidden && apps->hidden && du_get(&ui, A_END_TASK)->hidden && !du_get(&ui, A_END_PROCESS)->hidden);
     assert(procs->count == m.count && !strcmp(procs->items[1].text[0], "supervisor"));
     /* Header clicks name the column under the pointer. */
-    event_count = 0; click(&ui, 130, 60); assert(last()->type == DU_EV_SORT && last()->index == TM_PID);
-    click(&ui, 350, 60); assert(last()->type == DU_EV_SORT && last()->index == TM_CPU);
+    int column_x=procs->box.x+procs->columns[0].width;
+    event_count = 0; click(&ui, column_x+8, 60); assert(last()->type == DU_EV_SORT && last()->index == TM_PID);
+    for(unsigned c=1;c<TM_CPU;c++)column_x+=procs->columns[c].width;
+    click(&ui, column_x+8, 60); assert(last()->type == DU_EV_SORT && last()->index == TM_CPU);
     tm_sort(&m, TM_CPU, 1); tv_select_pid(&v, &m, 9);
     assert(procs->sort == TM_CPU && procs->descending && procs->items[procs->active].selected && m.processes[procs->active].pid == 9);
     assert(!strcmp(procs->items[0].text[0], "lua") && !strcmp(procs->items[1].text[0], "System Idle Process"));

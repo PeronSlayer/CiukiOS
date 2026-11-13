@@ -82,6 +82,9 @@ class DesktopLaneTests(unittest.TestCase):
 
     def compile(self, name, sources, *flags):
         binary = self.folder / name
+        baseline = os.environ.get("CIUKI_LAYOUT_BASELINE")
+        if baseline:
+            sources = [Path(baseline) / Path(s).name if str(s).endswith(("apps/libdeskui/commdlg.c", "apps/libdeskui/dialog.c")) else s for s in sources]
         subprocess.run(["nice", "-n", "19", "clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra",
                         "-Werror", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-fsanitize=address,undefined",
                         "-fno-sanitize-recover=all", *flags, *map(str, sources), "-o", str(binary)], check=True, env=self.base)

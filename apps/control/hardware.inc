@@ -571,7 +571,7 @@ static void perf_open(struct cp_app *a, int kind)
     a->perf_dialog = kind;
     const char *title = kind == H_PF_BTN_FILE ? _("File System Properties") : kind == H_PF_GFX ? _("Graphics") : _("Virtual Memory");
     perf_pages[0].text[0] = _("Settings");
-    du_property_sheet(a->ui, kind, title, 450, kind==H_PF_BTN_FILE || kind==H_PF_GFX ? 300 : 370, perf_pages, 1);
+    du_property_sheet(a->ui, kind, title, 450, kind==H_PF_BTN_FILE || kind==H_PF_GFX ? 300 : 400, perf_pages, 1);
     struct du_dialog *d = &a->ui->dialog;
     d->accept = perf_accept; d->accept_ctx = a;
     const struct system_perf *p = &a->perf_settings;
@@ -579,7 +579,7 @@ static void perf_open(struct cp_app *a, int kind)
         snprintf(d->text, sizeof(d->text), _("Typical role of this computer; read-ahead: None, 16, 32 or 64 KiB."));
         const char *names[] = {_("Desktop computer"), _("Mobile or docking system"), _("Network server")};
         for (unsigned i = 0; i < 3; i++) {
-            struct du_widget *w = du_property_control(a->ui, 4 + i, DU_RADIO, 1780 + (int)i, (struct du_rect){24, 74 + (int)i * 28, 360, 22}, names[i]);
+            struct du_widget *w = du_property_control(a->ui, 4 + i, DU_RADIO, 1780 + (int)i, (struct du_rect){24, 84 + (int)i * 28, 360, 22}, names[i]);
             if (w) { w->total = 1780; w->value = p->role == i; }
         }
         struct du_widget *w = du_property_control(a->ui, 7, DU_TRACKBAR, 1783, (struct du_rect){24, 180, 360, 26}, _("Read-ahead"));
@@ -594,18 +594,24 @@ static void perf_open(struct cp_app *a, int kind)
         snprintf(d->text, sizeof(d->text), _("Restart required. Manual settings use the selected fixed FAT drive.\nDisabling virtual memory reduces available program memory."));
         const char *names[] = {_("Let the system manage virtual memory"), _("Let me specify my own settings"), _("Disable virtual memory")};
         for (unsigned i = 0; i < 3; i++) {
-            struct du_widget *w = du_property_control(a->ui, 4 + i, DU_RADIO, 1785 + (int)i, (struct du_rect){24, 84 + (int)i * 28, 390, 22}, names[i]);
+            struct du_widget *w = du_property_control(a->ui, 4 + i, DU_RADIO, 1785 + (int)i, (struct du_rect){24, 112 + (int)i * 28, 390, 22}, names[i]);
             if (w) { w->total = 1785; w->value = p->vm == i; }
         }
         char min[16], max[16]; snprintf(min, sizeof(min), "%u", p->min_kib); snprintf(max, sizeof(max), "%u", p->max_kib);
-        du_property_control(a->ui, 7, DU_EDIT, 1788, (struct du_rect){24, 200, 90, 23}, min);
-        du_property_control(a->ui, 8, DU_EDIT, 1789, (struct du_rect){180, 200, 90, 23}, max);
-        du_property_control(a->ui, 9, DU_LABEL, 1790, (struct du_rect){24, 176, 390, 18}, _("Minimum (KiB)          Maximum (KiB)"));
+        du_property_control(a->ui, 7, DU_EDIT, 1788, (struct du_rect){24, 232, 90, 23}, min);
+        du_property_control(a->ui, 8, DU_EDIT, 1789, (struct du_rect){180, 232, 90, 23}, max);
+        du_property_control(a->ui, 9, DU_LABEL, 1790, (struct du_rect){24, 208, 390, 18}, _("Minimum (KiB)          Maximum (KiB)"));
         char drive[2]={(char)('A'+p->swap_drive),0};
-        du_property_control(a->ui,10,DU_LABEL,1791,(struct du_rect){24,240,160,23},_("Hard disk (C..Z):"));
-        du_property_control(a->ui,11,DU_EDIT,1792,(struct du_rect){186,240,60,23},drive);
-        du_property_control(a->ui,12,DU_LABEL,1793,(struct du_rect){24,272,390,18},_("An unavailable drive leaves virtual memory disabled."));
+        du_property_control(a->ui,10,DU_LABEL,1791,(struct du_rect){24,264,160,23},_("Hard disk (C..Z):"));
+        du_property_control(a->ui,11,DU_EDIT,1792,(struct du_rect){186,264,60,23},drive);
+        du_property_control(a->ui,12,DU_LABEL,1793,(struct du_rect){24,296,390,18},_("An unavailable drive leaves virtual memory disabled."));
     }
+    char help[512];snprintf(help,sizeof(help),"%s",d->text);
+    for(char *p=help;*p;p++)if(*p=='\n')*p=' ';
+    d->text[0]=0;
+    int width=d->box.w-48, line=desk_font_line(desk_theme->font_ui)+1;
+    int lines=du_text_wrap(NULL,(struct du_rect){0,0,width,32767},help,0);
+    du_property_control(a->ui,13,DU_LABEL,1796,(struct du_rect){24,44,width,lines*line},help);
 }
 
 static void perf_build(struct cp_app *a)

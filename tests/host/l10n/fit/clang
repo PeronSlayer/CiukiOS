@@ -19,6 +19,6 @@ for a in "$@"; do
     esac
 done
 if [ "$link" = 1 ]; then
-    exec "$CIUKI_FIT_CLANG" -DCIUKI_TEXT_AUDIT "$@" "$here/text_audit.c" -Wl,--wrap=fopen
+    exec "$CIUKI_FIT_CLANG" -DCIUKI_TEXT_AUDIT "$@" -I"$here/../../../../src/kernel/include" "$here/text_audit.c" "$here/overlap_test.c" -Wl,--wrap=fopen
 fi
 exec "$CIUKI_FIT_CLANG" -DCIUKI_TEXT_AUDIT "$@"

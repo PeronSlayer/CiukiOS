@@ -48,7 +48,7 @@ static void provider_build(struct cp_app *a)
         struct du_widget *w=add(a,DU_LISTVIEW,CP_PROVIDER_LIST,24,116,508,76,"");
         w->items=a->provider_items;w->count=a->provider.count;w->active=a->provider_selected;
         list_style(w,_("Network resource"));w->disabled=a->provider_busy;
-        if(!a->provider.count)add(a,DU_LABEL,8781,36,146,480,18,_("No changeable resource passwords in your password list."));
+        if(!a->provider.count)du_set_text(w,_("No changeable resource passwords in your password list."));
         const char *const labels[]={_("Current password:"),_("New password:"),_("Confirm password:")};
         for(unsigned i=0;i<3;i++) {
             add(a,DU_LABEL,8782+(int)i,24,208+(int)i*32,170,18,labels[i]);
