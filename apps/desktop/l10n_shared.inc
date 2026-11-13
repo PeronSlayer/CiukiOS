@@ -36,6 +36,7 @@ static const char *const desk_l10n_shared[] __attribute__((unused)) = {
     N_("Marine (high color)"), N_("Plum (high color)"), N_("Pumpkin (large)"), N_("Red, White, and Blue (VGA)"),
     N_("Rose"), N_("Rose (large)"), N_("Slate"), N_("Spruce"), N_("Storm (VGA)"), N_("Teal (VGA)"), N_("Wheat"),
     N_("Windows Standard (large)"), N_("Windows Standard (extra large)"),
+    N_("Previous settings"),   /* fx-themes: the desktop theme saved before another one is chosen (settings.h CFG_PREVIOUS_THEME) */
     /* High Contrast palettes (high_contrast.h) */
     N_("High Contrast Black"), N_("White on black, purple selection"), N_("High Contrast White"),
     N_("Black on white, black selection"), N_("High Contrast #1"), N_("Yellow on black, green selection"),

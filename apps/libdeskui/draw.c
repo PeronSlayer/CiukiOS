@@ -396,7 +396,7 @@ void du_text_fit(struct du_canvas *c, int x, int y, int width, const char *s, ui
 }
 
 void du_text_disabled(struct du_canvas *c, int x, int y, const char *s)
-{ du_text(c, x + 1, y + 1, s, DU_HILITE); du_text(c, x, y, s, DU_GRAY); }
+{ if (du_emboss()) du_text(c, x + 1, y + 1, s, DU_HILITE); du_text(c, x, y, s, DU_GRAY); }
 
 static void strip_mnemonic(const char *s, char *plain, size_t size, int *mark)
 {

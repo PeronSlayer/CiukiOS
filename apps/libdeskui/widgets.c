@@ -740,7 +740,7 @@ void du_draw_button(struct du_canvas *c, const struct du_widget *w, int focused)
     if (focused && desk_theme->focus_style == DESK_FOCUS_RING)
         du_focus_ring(c, (struct du_rect){face.x + 2, face.y + 2, face.w - 4, face.h - 4});
     if (w->icon) du_icon_blit(c, x, b.y + (b.h - w->icon_size) / 2 + down, w->icon, w->icon_size, w->disabled ? DU_ICON_DISABLED : DU_ICON_NORMAL);
-    if (w->disabled) { du_label(c, x + iw + 1, y + 1, w->text, DU_HILITE, 1); du_label(c, x + iw, y, w->text, DU_GRAY, 1); }
+    if (w->disabled) { if (du_emboss()) du_label(c, x + iw + 1, y + 1, w->text, DU_HILITE, 1); du_label(c, x + iw, y, w->text, DU_GRAY, 1); }
     else du_label(c, x + iw, y, w->text, DU_INK, 1);
     if (focused && desk_theme->focus_style != DESK_FOCUS_RING) du_dotted(c, (struct du_rect){b.x + 4, b.y + 4, b.w - 8, b.h - 8});
 }
@@ -1087,7 +1087,7 @@ static void draw_check(struct du_canvas *c, struct du_widget *w, int focused)
     }
     int tx = bx + size + 6, ty = b.y + (b.h - DU_GLYPH_H) / 2;
     /* A disabled label keeps its mnemonic semantics: embossed, ampersand hidden, underline drawn. */
-    if (w->disabled) { du_label(c, tx + 1, ty + 1, w->text, DU_HILITE, 1); du_label(c, tx, ty, w->text, DU_GRAY, 1); }
+    if (w->disabled) { if (du_emboss()) du_label(c, tx + 1, ty + 1, w->text, DU_HILITE, 1); du_label(c, tx, ty, w->text, DU_GRAY, 1); }
     else du_label(c, tx, ty, w->text, DU_INK, 1);
     if (focused && desk_theme->focus_style == DESK_FOCUS_DOTTED)
         du_dotted(c, (struct du_rect){tx - 2, ty - 3, du_label_width(w->text) + 4, DU_GLYPH_H + 7});

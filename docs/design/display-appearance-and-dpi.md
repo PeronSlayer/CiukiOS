@@ -52,6 +52,19 @@ name), Delete and selection. Built-ins cannot be overwritten or deleted.
 The existing Platinum/Ciuki Blue theme key continues to select the base skin.
 Old files retain the original default look until an appearance is edited.
 
+fx-themes (2026-11-13, [validation record](../validation/fx-themes.md)): an
+appearance is the skin plus the items that differ from it. `desk_skin_appearance`
+states the skin as an appearance value; an item left at that value is drawn
+by the skin's own path (shell bar colours, gradient faces, native fonts and
+metrics), so the scheme "Ciuki Blue" is the original Ciuki Blue at any DPI
+and with any other item changed. The untouched skin is stored as "no
+appearance" (`cfg_appearance_normalise`), as on a fresh installation; the
+value written by earlier images is recognised and migrated. Selecting a
+scheme, supplied or saved, replaces colours, sizes and fonts and keeps DPI
+and Effects. A scheme font within one pixel of its atlas size is drawn at the
+atlas size; USER keeps the Windows figures (SM_CXICON 32, SM_CYMENU 18)
+where the skin's own Icon and Menu items stand.
+
 The editor previews an item and edits its colours, size, font, point size and
 styles. Desktop title gradients, frame geometry, menus, message boxes, icon
 labels/spacing, scrollbar width, selection and tooltips consume that value.
@@ -111,6 +124,15 @@ entry sound snapshot as well as display preferences. Pointers select the
 existing raster, a bounded deterministic enlargement, or inverted mask/image
 colours. Package selection and its name persist. External Microsoft `.theme`
 file import/export is not implemented or claimed by this native package format.
+
+fx-themes: a supplied theme sets scheme, wallpaper with placement and
+pattern, pointers, desktop icon pictures and icon size, each to a fixed value
+(`cfg_builtin_theme_use`); it leaves the screen saver and the DPI alone. A
+package also records its scheme name and wallpaper pattern. The first theme
+chosen in a visit of the Themes page saves the desktop as it was as the
+package "Previous settings" (Windows 98 "Current Windows settings"), unless
+the four packages are in use. Themes and schemes never write icon positions,
+taskbar settings or Start-menu customisations.
 
 ## Monitor and refresh ABI
 

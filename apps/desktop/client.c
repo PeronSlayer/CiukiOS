@@ -4233,7 +4233,23 @@ static void input_state(struct desktop *d, int i, uint32_t request)
         static uint32_t serial;
         if(!++serial) ++serial;
         char encoded[AP_HEX_BYTES+1]={0};
-        if(d->sh.cfg.appearance_set) ap_encode(&d->sh.cfg.appearance,encoded);
+        if(d->sh.cfg.appearance_set) {
+            /* fx-themes: USER reports Windows figures. Where the skin's own Icon and Menu items stand
+             * (48 px desktop icons, Inter 13 labels, 19 px menu rows) Win32 programs keep the Windows
+             * values they had: SM_CXICON 32, the 9 pt icon-title font and SM_CYMENU 18. */
+            static struct appearance win32, skin, windows;   /* the desktop is one thread; keep the frame small */
+            win32=d->sh.cfg.appearance;
+            const struct desk_theme *t=desk_theme_named(d->sh.cfg.theme);
+            if(t) {
+                desk_skin_appearance(t,&skin,win32.item[AP_DESKTOP].colour); ap_default(&windows,0);
+                struct ap_item *v=win32.item;
+                if(v[AP_ICON].size==skin.item[AP_ICON].size && v[AP_ICON].font==skin.item[AP_ICON].font && v[AP_ICON].points==skin.item[AP_ICON].points) {
+                    v[AP_ICON].size=windows.item[AP_ICON].size; v[AP_ICON].font=windows.item[AP_ICON].font; v[AP_ICON].points=windows.item[AP_ICON].points;
+                }
+                if(v[AP_MENU].size==skin.item[AP_MENU].size) v[AP_MENU].size=windows.item[AP_MENU].size;
+            }
+            ap_encode(&win32,encoded);
+        }
         unsigned at=offset+DESK_INPUT_VALUES*4+8;
         for(unsigned part=0;part<DESK_APPEARANCE_PARTS;part++) {
             desk_put32(m.data+at,serial);desk_put32(m.data+at+4,part);

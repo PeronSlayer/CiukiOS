@@ -1041,13 +1041,15 @@ static int appearance_event(struct cp_app *a,const struct du_event *e)
     } else if(e->id==A_SCHEME && e->type==DU_EV_SELECT && e->index>=0 && (unsigned)e->index<a->appearance_count) {
         const char *name=a->appearance_names[e->index];
         if(a->display_tab==CP_THEMES) {
+            /* fx-themes: Windows 98 Desktop Themes keeps "Current Windows settings" selectable; the
+             * first theme chosen in this visit saves the desktop as it was under that name. */
+            if(!a->theme_previous_saved && strcmp(name,CFG_PREVIOUS_THEME)) {
+                char current[AP_NAME_MAX]; snprintf(current,sizeof(current),"%s",a->cfg.desktop_theme_name);
+                if(!cfg_desktop_theme_save(&a->cfg,CFG_PREVIOUS_THEME,&a->sounds)) a->theme_previous_saved=1;
+                snprintf(a->cfg.desktop_theme_name,sizeof(a->cfg.desktop_theme_name),"%s",current);
+            }
             if(e->index<AP_BUILTINS) {
-                changed=!cfg_scheme_use(&a->cfg,name); sound_defaults(&a->sounds);
-                strcpy(a->cfg.wallpaper,e->index==5 ? "/system/wallpapers/Ciuk2.png" : "ciuki");
-                a->cfg.wallpaper_mode=CFG_WALL_CENTER;
-                a->cfg.saver_kind=1; a->cfg.saver_enabled=1; a->cfg.saver_seconds=600;
-                (void)cfg_pointer_select(&a->cfg,e->index==1 || e->index==2 ? 1 : 0);
-                if(a->cfg.pointer_scheme) a->cfg.appearance.effects|=AP_LARGE_ICONS;
+                changed=!cfg_builtin_theme_use(&a->cfg,(unsigned)e->index); sound_defaults(&a->sounds);
             } else changed=!cfg_desktop_theme_use(&a->cfg,name,&a->sounds);
             if(changed) { a->display_sounds_dirty=1; snprintf(a->cfg.desktop_theme_name,sizeof(a->cfg.desktop_theme_name),"%s",name); }
         } else changed=!cfg_scheme_use(&a->cfg,name);
@@ -1088,7 +1090,9 @@ static int appearance_event(struct cp_app *a,const struct du_event *e)
         snprintf(label,sizeof(label),_("Custom: %u dpi"),p->dpi); text(a,4198,label); changed=1;
     }
     if(changed) {
-        a->cfg.appearance_set=1; a->cfg.desktop_color=p->item[AP_DESKTOP].colour;
+        /* fx-themes: the untouched skin is stored as "no appearance", as on a fresh installation. */
+        cfg_appearance_normalise(&a->cfg);
+        if(a->cfg.appearance_set) a->cfg.desktop_color=p->item[AP_DESKTOP].colour;
         a->display_dirty=1; a->preview_valid=0;
     }
     if(rebuild) build(a);
@@ -1661,7 +1665,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *user)
         break;
     case C_THEME:
         if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < CFG_THEMES) {
-            snprintf(a->cfg.theme, sizeof(a->cfg.theme), "%s", cfg_theme_names[e->index]); save = 1; a->preview_valid = 0;
+            (void)cfg_skin_use(&a->cfg, cfg_theme_names[e->index]); save = 1; a->preview_valid = 0;   /* fx-themes: the skin with its own scheme */
         }
         break;
     case C_WALL:
@@ -2985,7 +2989,7 @@ void cp_open(struct cp_app *a, int page)
     aw_stop(a);
     if (page==CP_DISPLAY && !a->display_session) {
         a->web_invalid=0;
-        load(a,&a->cfg); a->display_original=a->cfg; a->display_original_sounds=a->sounds; a->display_sounds_dirty=0; a->display_session=1; a->display_original_mode=0;
+        load(a,&a->cfg); a->display_original=a->cfg; a->display_original_sounds=a->sounds; a->display_sounds_dirty=0; a->theme_previous_saved=0; a->display_session=1; a->display_original_mode=0;
         cp_display_refresh(a);
         a->display_original_refresh=a->host.active_refresh_request;
         for (unsigned i=0;i<a->display.mode_count;i++) if (a->display.modes[i].current) a->display_original_mode=a->display.modes[i].id;

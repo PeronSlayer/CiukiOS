@@ -29,6 +29,13 @@
 #define DU_SELECT     (desk_theme->select)
 #define DU_SELECT_INK (desk_theme->select_ink)
 #define DU_ACCENT     (desk_theme->accent)
+/* fx-themes: disabled text is embossed (highlight one pixel down-right) on the grey faces the effect was drawn
+ * for; on a black or white high-contrast face the second copy only doubles the glyphs, so it is left out. */
+static inline int du_emboss(void)
+{
+    uint32_t f=desk_theme->face; unsigned luma=((f>>16&255)*77+(f>>8&255)*150+(f&255)*29)>>8;
+    return luma>=80 && luma<250;
+}
 #define DU_CREAM      0xe8d7b9u
 
 /* Text: anti-aliased proportional faces (theme.h DESK_FONT_*). du_text and
@@ -36,8 +43,9 @@
  * height of the UI face, so (h - DU_GLYPH_H) / 2 centres a line in h rows.
  * DU_CHAR_W is only an average advance for rough sizing. */
 #define DU_CHAR_W  7
-#define DU_GLYPH_H (desk_appearance_active ? desk_font_cap(desk_theme->font_ui) : 9)
-#define DU_ROW     (desk_appearance_active ? desk_font_line(desk_theme->font_ui)+4 : 17)   /* list, tree and menu-bar rows */
+/* fx-themes: a skin font keeps the skin's row metrics (scaled by the DPI); a scheme font sets its own. */
+#define DU_GLYPH_H (desk_theme->font_ui>=DESK_FONTS ? desk_font_cap(desk_theme->font_ui) : desk_scale(9))
+#define DU_ROW     (desk_theme->font_ui>=DESK_FONTS ? desk_font_line(desk_theme->font_ui)+4 : desk_scale(17))   /* list, tree and menu-bar rows */
 #define DU_MENU_ITEM_H (desk_appearance_active ? desk_metric(AP_MENU,19) : 19)
 #define DU_MENU_SEP_H  9
 /* Icon slots (16 menus/lists, 22 toolbars, 32 large icons and dialogs). */

@@ -22,27 +22,29 @@ const char *const cfg_keyboard_names[CFG_KEYS_COUNT] = {CIUKI_LAYOUTS(KEY_NAME)}
 const char *const cfg_keyboard_labels[CFG_KEYS_COUNT] = {CIUKI_LAYOUTS(KEY_LABEL)};
 #undef KEY_LABEL
 
-/* Preserve the selected pre-existing skin when the first edit is an Effect
- * or DPI change. Background colour's historical sentinel follows the skin. */
-static void appearance_from_skin(struct ciuki_settings *s)
+/* The skin as the appearance value (theme.h desk_skin_appearance): what an
+ * untouched skin draws. Background colour's historical sentinel follows the skin. */
+static const struct desk_theme *settings_skin(const struct ciuki_settings *s)
 {
     const struct desk_theme *t=desk_theme_named(s->theme);
-    if(!t) t=desk_theme_named(DESK_THEME_DEFAULT);
-    ap_default(&s->appearance,0);
-    s->appearance.edge[AP_EDGE_FRAME]=t->outline;
-    s->appearance.edge[AP_EDGE_SHADOW]=t->shadow; s->appearance.edge[AP_EDGE_HILITE]=t->hilite;
-    s->appearance.edge[AP_EDGE_DARK]=t->dark; s->appearance.edge[AP_EDGE_LIGHT]=t->light;
-    struct ap_item *v=s->appearance.item;
-    v[AP_DESKTOP].colour=s->desktop_color==CFG_DESKTOP_COLOR ? t->desktop : s->desktop_color;
-    v[AP_ACTIVE_TITLE].colour=t->title[0]; v[AP_ACTIVE_TITLE].gradient=t->title[1]; v[AP_ACTIVE_TITLE].text=t->title_text;
-    v[AP_ACTIVE_TITLE].font=t->font_title;
-    v[AP_INACTIVE_TITLE].colour=t->title_inactive[0]; v[AP_INACTIVE_TITLE].gradient=t->title_inactive[1]; v[AP_INACTIVE_TITLE].text=t->title_text_inactive;
-    v[AP_3D].colour=v[AP_MENU].colour=v[AP_MESSAGE].colour=t->face;
-    v[AP_3D].text=v[AP_MENU].text=v[AP_MESSAGE].text=v[AP_WINDOW].text=t->ink;
-    v[AP_WINDOW].colour=t->window; v[AP_DISABLED].text=t->gray;
-    v[AP_ACTIVE_BORDER].colour=t->frame; v[AP_INACTIVE_BORDER].colour=t->frame_inactive;
-    v[AP_SELECTED].colour=t->select; v[AP_SELECTED].text=t->select_ink;
-    v[AP_ICON].text=0xffffff;
+    return t ? t : desk_theme_named(DESK_THEME_DEFAULT);
+}
+static void appearance_from_skin(struct ciuki_settings *s)
+{
+    const struct desk_theme *t=settings_skin(s);
+    desk_skin_appearance(t,&s->appearance,s->desktop_color==CFG_DESKTOP_COLOR ? t->desktop : s->desktop_color);
+}
+/* fx-themes: one stored form for "the skin, nothing changed": the appearance
+ * is not set, exactly as on a fresh installation, so returning to a skin
+ * restores the original state and not a look-alike. Anything else is set. */
+void cfg_appearance_normalise(struct ciuki_settings *s)
+{
+    struct appearance base; ap_default(&base,0);
+    const struct desk_theme *t=settings_skin(s);
+    int pure=s->appearance.dpi==base.dpi && s->appearance.effects==base.effects &&
+        s->appearance.item[AP_DESKTOP].colour==t->desktop && desk_skin_appearance_is(t,&s->appearance,0);
+    s->appearance_set=!pure;
+    if(pure) s->desktop_color=CFG_DESKTOP_COLOR;
 }
 void cfg_defaults(struct ciuki_settings *s)
 {
@@ -267,6 +269,11 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
             const char *name=desk_theme_preference(v); if(!name) return 0;
             strcpy(t->skin,name); return 1;
         }
+        if(!strcmp(part,"scheme")) {
+            if(strlen(v)>=sizeof(t->scheme) || !printable(v)) return 0;
+            strcpy(t->scheme,v); return 1;
+        }
+        if(!strcmp(part,"pattern")) return number(v,0,DESK_WALL_PATTERNS-1,&t->wallpaper_pattern);
         if(!strcmp(part,"mode")) return number(v,0,CFG_WALL_MODES-1,&t->wallpaper_mode);
         if(!strcmp(part,"colour")) { if(strlen(v)!=6 || !ap_unhex(v,6,&t->desktop_color)) return 0; return 1; }
         if(!strcmp(part,"saver_enabled")) return flag(v,&t->saver_enabled);
@@ -278,7 +285,10 @@ static int assign(struct ciuki_settings *s, const char *key, const char *v, int 
         if(!strcmp(part,"sound_enabled")) return flag(v,&t->sounds.enabled);
         if(!strcmp(part,"sound_volume")) return number(v,0,100,&t->sounds.volume);
         if(!strncmp(part,"sound",5) && number(part+5,0,SOUND_EVENTS-1,&n)) {
-            if(strlen(v)>=SOUND_NAME_MAX || !printable(v) || strstr(v,"..") || strchr(v,'/')) return 0;
+            /* fx-themes: the names a sound scheme holds (sounds.c name_ok): a supplied file name, or an
+             * absolute path the user browsed to. A theme saved with such a sound was rejected on reading. */
+            if(strlen(v)>=SOUND_NAME_MAX || !printable(v) || strstr(v,"..") || (v[0]!='/' && strchr(v,'/')) ||
+               strchr(v,'"') || strchr(v,'\\')) return 0;
             strcpy(t->sounds.file[n],v); return 1;
         }
         return 0;
@@ -483,6 +493,9 @@ int cfg_parse(struct ciuki_settings *s, const char *text, size_t length)
     cfg_keyboard_sanitize(s);
     reg_sanitize(&s->regional);
     if(!s->appearance_set) appearance_from_skin(s);
+    /* fx-themes: a file saved with the earlier skin value ("Ciuki Blue" chosen again on an earlier image)
+     * becomes the skin itself; with default DPI and Effects that is the fresh state, appearance not set. */
+    else if(desk_skin_appearance_migrate(settings_skin(s),&s->appearance)) cfg_appearance_normalise(s);
     return rejected;
 }
 
@@ -614,7 +627,8 @@ size_t cfg_format(const struct ciuki_settings *s, char *out, size_t size)
           i,t->saver_enabled,i,t->saver_seconds,i,t->saver_kind,i,t->pointer_scheme,i,t->sounds.enabled,i,t->sounds.volume);
         if(n<0 || (size_t)n>=size-used) return 0;
         used+=(size_t)n;
-        n=snprintf(out+used,size-used,"desktop_theme%u.document_icon=%d\ndesktop_theme%u.recycle_icon=%d\n",i,t->document_icon,i,t->recycle_icon);
+        n=snprintf(out+used,size-used,"desktop_theme%u.document_icon=%d\ndesktop_theme%u.recycle_icon=%d\ndesktop_theme%u.scheme=%s\ndesktop_theme%u.pattern=%d\n",
+                   i,t->document_icon,i,t->recycle_icon,i,t->scheme,i,t->wallpaper_pattern);
         if(n<0 || (size_t)n>=size-used) return 0;
         used+=(size_t)n;
         for(unsigned j=0;j<SOUND_EVENTS;j++) {
@@ -924,18 +938,57 @@ int cfg_scheme_delete(struct ciuki_settings *s,const char *name)
 int cfg_scheme_use(struct ciuki_settings *s,const char *name)
 {
     for(int i=0;i<AP_BUILTINS;i++) if(ap_name_equal(name,ap_builtin_name(i))) {
+        if(i==5) return cfg_skin_use(s,DESK_THEME_DEFAULT);
         uint16_t dpi=s->appearance.dpi, effects=s->appearance.effects;
-        if(i==5) { strcpy(s->theme,DESK_THEME_DEFAULT); s->desktop_color=CFG_DESKTOP_COLOR; appearance_from_skin(s); }
-        else ap_builtin(&s->appearance,(unsigned)i);
+        ap_builtin(&s->appearance,(unsigned)i);
         s->appearance.dpi=dpi; s->appearance.effects=effects;
         strcpy(s->scheme,ap_builtin_name(i)); s->appearance_set=1;
         s->desktop_color=s->appearance.item[AP_DESKTOP].colour; return 0;
     }
     for(int i=0;i<AP_SCHEMES;i++) if(*name && ap_name_equal(name,s->schemes[i].name)) {
-        s->appearance=s->schemes[i].value; strcpy(s->scheme,s->schemes[i].name); s->appearance_set=1;
-        s->desktop_color=s->appearance.item[AP_DESKTOP].colour; return 0;
+        uint16_t dpi=s->appearance.dpi, effects=s->appearance.effects;
+        s->appearance=s->schemes[i].value; strcpy(s->scheme,s->schemes[i].name);
+        /* Windows 98 schemes hold colours, sizes and fonts; font size (DPI)
+         * and the Effects page are separate settings and stay as they are. */
+        s->appearance.dpi=dpi; s->appearance.effects=effects;
+        (void)desk_skin_appearance_migrate(settings_skin(s),&s->appearance);
+        s->desktop_color=s->appearance.item[AP_DESKTOP].colour; cfg_appearance_normalise(s); return 0;
     }
     return -1;
+}
+/* fx-themes: choosing a skin (Platinum, Ciuki Blue) is choosing its scheme:
+ * colours, sizes and fonts all become the skin's, so no value of the scheme
+ * shown before stays behind. DPI and Effects are kept. */
+int cfg_skin_use(struct ciuki_settings *s,const char *name)
+{
+    const struct desk_theme *t=desk_theme_named(name);
+    if(!t || !desk_theme_preference(t->name)) return -1;
+    uint16_t dpi=s->appearance.dpi, effects=s->appearance.effects;
+    snprintf(s->theme,sizeof(s->theme),"%s",t->name); s->desktop_color=CFG_DESKTOP_COLOR;
+    appearance_from_skin(s);
+    s->appearance.dpi=dpi; s->appearance.effects=effects;
+    snprintf(s->scheme,sizeof(s->scheme),"%s",t->name);
+    cfg_appearance_normalise(s);   /* the desktop colour stays the skin's (CFG_DESKTOP_COLOR) */
+    return 0;
+}
+/* fx-themes: a supplied desktop theme sets everything it defines at once, as
+ * Windows 98 Desktop Themes does (scheme with its sizes and fonts, wallpaper
+ * and placement, pointers, icons and icon size), each to a fixed value, so
+ * choosing a theme twice or coming back to it gives the same desktop. The
+ * supplied themes define no screen saver and no font size (DPI): those stay.
+ * The caller resets the sound scheme (sound_defaults). */
+int cfg_builtin_theme_use(struct ciuki_settings *s,unsigned index)
+{
+    if(index>=AP_BUILTINS || cfg_scheme_use(s,ap_builtin_name((int)index))) return -1;
+    int large=classic_schemes[index].contrast && (index==1 || index==2);
+    snprintf(s->wallpaper,sizeof(s->wallpaper),"%s",index==5 ? "/system/wallpapers/Ciuk2.png" : "ciuki");
+    s->wallpaper_mode=index==5 ? CFG_WALL_FILL : CFG_WALL_CENTER; s->wallpaper_pattern=0;
+    (void)cfg_pointer_select(s,large ? 1 : 0);
+    s->document_icon=s->recycle_icon=0;
+    s->appearance.effects=(uint16_t)((s->appearance.effects&~AP_LARGE_ICONS)|(large ? AP_LARGE_ICONS : 0));
+    if(index==5) cfg_appearance_normalise(s); else s->appearance_set=1;
+    snprintf(s->desktop_theme_name,sizeof(s->desktop_theme_name),"%s",ap_builtin_name((int)index));
+    return 0;
 }
 
 int cfg_desktop_theme_save(struct ciuki_settings *s,const char *name,const struct sound_scheme *sounds)
@@ -951,6 +1004,7 @@ int cfg_desktop_theme_save(struct ciuki_settings *s,const char *name,const struc
     char saved_name[AP_NAME_MAX]; strcpy(saved_name,name);
     struct cfg_desktop_theme *t=&s->desktop_themes[slot];
     memset(t,0,sizeof(*t)); strcpy(t->name,saved_name); strcpy(t->wallpaper,s->wallpaper); strcpy(t->skin,s->theme);
+    strcpy(t->scheme,s->scheme); t->wallpaper_pattern=s->wallpaper_pattern;
     t->appearance=s->appearance; t->wallpaper_mode=s->wallpaper_mode; t->desktop_color=s->desktop_color;
     t->saver_enabled=s->saver_enabled; t->saver_seconds=s->saver_seconds; t->saver_kind=s->saver_kind;
     t->pointer_scheme=s->pointer_scheme; t->sounds=*sounds; t->document_icon=s->document_icon; t->recycle_icon=s->recycle_icon;
@@ -962,11 +1016,15 @@ int cfg_desktop_theme_use(struct ciuki_settings *s,const char *name,struct sound
     for(int i=0;i<CFG_DESKTOP_THEMES;i++) if(*name && ap_name_equal(s->desktop_themes[i].name,name)) {
         const struct cfg_desktop_theme *t=&s->desktop_themes[i];
         if(!ap_valid(&t->appearance) || !wallpaper_value(t->wallpaper) || !desk_theme_preference(t->skin)) return -1;
-        s->appearance=t->appearance; s->appearance_set=1; strcpy(s->theme,t->skin);
+        s->appearance=t->appearance; strcpy(s->theme,t->skin);
+        (void)desk_skin_appearance_migrate(settings_skin(s),&s->appearance);
+        if(t->scheme[0]) strcpy(s->scheme,t->scheme);
+        s->wallpaper_pattern=t->wallpaper_pattern;
         strcpy(s->wallpaper,t->wallpaper); s->wallpaper_mode=t->wallpaper_mode; s->desktop_color=t->desktop_color;
         s->saver_enabled=t->saver_enabled; s->saver_seconds=t->saver_seconds; s->saver_kind=t->saver_kind;
         (void)cfg_pointer_select(s,(unsigned)t->pointer_scheme); /* a theme replaces every pointer role */
-        s->document_icon=t->document_icon; s->recycle_icon=t->recycle_icon; *sounds=t->sounds; strcpy(s->desktop_theme_name,t->name); return 0;
+        s->document_icon=t->document_icon; s->recycle_icon=t->recycle_icon; *sounds=t->sounds; strcpy(s->desktop_theme_name,t->name);
+        cfg_appearance_normalise(s); return 0;
     }
     return -1;
 }

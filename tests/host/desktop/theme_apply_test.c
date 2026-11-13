@@ -90,6 +90,11 @@ int main(int argc,char **argv)
     CHECK(!a.display_dirty && !u.dialog.kind && strstr(status(),"Preview applied"));
     CHECK(requested(DESK_SETTINGS_SOUND_RELOAD) && requested(DESK_SETTINGS_RELOAD));
     struct ciuki_settings saved; saved_theme(&saved); CHECK(!strcmp(saved.desktop_theme_name,first));
+    /* fx-themes: the first theme chosen saved the desktop as it was, sounds included ("Previous settings"),
+     * and the supplied theme is complete: High Contrast Black brings its large icons and centred portrait. */
+    CHECK(!strcmp(saved.desktop_themes[0].name,CFG_PREVIOUS_THEME) && !strcmp(saved.desktop_themes[0].scheme,"Ciuki Blue"));
+    CHECK(saved.desktop_themes[0].sounds.volume==33 && !strcmp(saved.desktop_themes[0].sounds.file[SOUND_ERROR],"/Documents/Bark.wav"));
+    CHECK(!strcmp(first,"High Contrast Black") && (saved.appearance.effects&AP_LARGE_ICONS) && saved.wallpaper_mode==CFG_WALL_CENTER);
     struct sound_scheme stored; CHECK(!sound_load_at(&stored,scheme_cfg,NULL,machine_reg) && !memcmp(&stored,&theme_sounds,sizeof(stored)));
 
     /* 2. The sound scheme cannot be saved: the theme's other settings are,
@@ -112,13 +117,21 @@ int main(int argc,char **argv)
     CHECK(!a.display_dirty && !u.dialog.kind && strstr(status(),"Preview applied"));
     struct sound_scheme second_sounds=a.sounds;
     CHECK(!sound_load_at(&stored,scheme_cfg,NULL,machine_reg) && !memcmp(&stored,&second_sounds,sizeof(stored)));
+    /* fx-themes: back to Ciuki Blue (index 5) is the fresh desktop again: no appearance line, Fill placement,
+     * normal icons; and "Previous settings" stays selectable after it. */
+    emit(&u,DU_EV_SELECT,4100,5); emit(&u,DU_EV_ACTIVATE,CP_APPLY,0);
+    saved_theme(&saved); CHECK(!strcmp(saved.desktop_theme_name,"Ciuki Blue") && !saved.appearance_set);
+    CHECK(saved.wallpaper_mode==seed.wallpaper_mode && !strcmp(saved.wallpaper,seed.wallpaper) && saved.desktop_color==seed.desktop_color);
+    CHECK(!memcmp(&saved.appearance,&seed.appearance,sizeof(seed.appearance)) && !strcmp(saved.theme,seed.theme) && !strcmp(saved.scheme,seed.scheme));
+    CHECK(!strcmp(saved.desktop_themes[0].name,CFG_PREVIOUS_THEME));
+    struct sound_scheme last_sounds=a.sounds;
     emit(&u,DU_EV_ACTIVATE,CP_OK,0); CHECK(a.quit);
     cp_detach(&a); du_release(&u);
 
     /* 4. Logoff, logon: the session desktop reads the same theme and scheme. */
     unsetenv("CIUKI_SETTINGS"); CHECK(!setenv("CIUKI_PROFILE_SETTINGS",settings,1));
-    saved_theme(&saved); CHECK(!strcmp(saved.desktop_theme_name,second));
-    CHECK(!sound_load_at(&stored,scheme_cfg,NULL,machine_reg) && !memcmp(&stored,&second_sounds,sizeof(stored)));
+    saved_theme(&saved); CHECK(!strcmp(saved.desktop_theme_name,"Ciuki Blue"));
+    CHECK(!sound_load_at(&stored,scheme_cfg,NULL,machine_reg) && !memcmp(&stored,&last_sounds,sizeof(stored)));
     CHECK(!chmod(machine,0755) && !chmod(machine_reg,0755));
     struct stat st; char stray[700]; snprintf(stray,sizeof(stray),"%s/Desktop.reg",machine_reg); CHECK(stat(stray,&st));
     printf("fx-settings-save theme Apply: theme and sound scheme saved for a standard user; a failed scheme reported (%s) with the theme kept, retried by Apply; read back after logoff/logon PASS\n","ENOSPC");

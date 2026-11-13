@@ -1379,6 +1379,10 @@ msgid "Windows Standard (extra large)"
 msgstr "Standard di Windows (molto grande)"
 
 #: apps/desktop/l10n_shared.inc
+msgid "Previous settings"
+msgstr "Impostazioni precedenti"
+
+#: apps/desktop/l10n_shared.inc
 msgid "White on black, purple selection"
 msgstr "Bianco su nero, selezione viola"
 
