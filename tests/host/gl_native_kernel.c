@@ -9,6 +9,9 @@
 static unsigned wire_pid=7, lease_token, lease_generation, gpu_presents, cpu_presents;
 static unsigned mode_width=640, mode_height=480, transport_missing, exchanges, texture_full;
 static unsigned target_uploads, target_reads;
+static unsigned next_read_stall, next_guard_stall;
+void gl_native_read_stall(unsigned aperture_us,unsigned guard_us)
+{ next_read_stall=aperture_us; next_guard_stall=guard_us; }
 static uint32_t frame_pixels[1024*768];
 void gl_native_mode(unsigned w,unsigned h) { mode_width=w; mode_height=h; }
 void gl_native_transport(int present) { transport_missing=!present; }
@@ -82,6 +85,10 @@ int ciuki_gl_host_exchange(struct ciuki_w32_render3d_args *a,void *payload)
     struct ciuki_w32_render3d_args copied=*a;
     void *data=copied.bytes ? calloc(1,copied.bytes) : 0;
     bool output=a->action==CIUKI_R3D_QUERY || a->action==CIUKI_R3D_READ;
+    if (a->action==CIUKI_R3D_READ) {
+        read_stall_us3d=next_read_stall; guard_stall_us3d=next_guard_stall;
+        next_read_stall=next_guard_stall=0;
+    }
     if (copied.bytes && !data) return -ENOMEM;
     if (copied.bytes && !output && a->action!=CIUKI_R3D_PRESENT) {
         CHECK(payload); memcpy(data,payload,copied.bytes);

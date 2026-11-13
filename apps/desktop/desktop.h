@@ -1108,6 +1108,7 @@ void desk_taskbar_raise(struct desktop *);
 int desk_taskbar_above(const struct desktop *, int);
 void desk_v3_reactivate(struct desktop *, int);
 void desk_v3_lease_failed(struct desktop *, int error);
+void desk_v3_restore_frame(struct desktop *,uint64_t now_ns);
 int desk_v3_restore_watchdog(struct desktop *,uint32_t now_ms,char *,size_t);
 int desk_v3_mode(const struct ciuki_display_info *, unsigned w, unsigned h, unsigned bpp);
 int desk_v3_dialog_accept(struct desktop *);

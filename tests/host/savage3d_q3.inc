@@ -97,9 +97,45 @@ static void q3_suite3d(void)
     /* 2. Download over the bound: 307200 reads at 2 us per attachment. */
     read_delay3d=2;
     unsigned calls[2],downloads[2];
+    uint64_t readback_start=m.us;
+    unsigned readbacks=memory3d;
     CHECK(!q3_read3d(c,color,pixels,n*4,&downloads[0]) && !q3_read3d(c,depth,z,n*4,&downloads[1]));
     CHECK(downloads[0]>=3 && downloads[1]>=3 && !ctx->failure && !rc->stale && !rd->stale && !rc->transferred);
+    CHECK(memory3d-readbacks==2*(n+2048) && m.us-readback_start==2u*(memory3d-readbacks));
+    printf("fx-gllost readback model: 640x480 colour/depth accesses=%u cost_us=2 frame_readback_us=%llu calls=%u+%u retries=%u PASS\n",
+        memory3d-readbacks,(unsigned long long)(m.us-readback_start),downloads[0],downloads[1],downloads[0]+downloads[1]-2);
     read_delay3d=0;
+    /* fx-gllost: CPU elapsed time is not an incomplete engine event. A
+     * completed read window interrupted for 1.5 ms must not poison the
+     * context (the old code repeats that saved -110 for all 64 retries).
+     * A longer interruption crosses the transfer budget: publish no partial
+     * user output, retain progress, restore the tile register and resume. */
+    for (unsigned stall=0;stall<4;stall++) {
+        rc->stale=true;
+        memset(pixels,0x6b,n*4);
+        uint32_t tile_before=m.reg[0x48c40/4];
+        if (stall>=2) guard_stall_us3d=stall&1 ? 250000 : 1500;
+        else read_stall_us3d=stall ? 250000 : 1500;
+        unsigned before=gpu3d.transfer_slices;
+        int interrupted=render3d_readback(&scratch3d,7,c,color,pixels,n*4);
+        CHECK(!ctx->failure && !scratch3d.quarantined && !gpu3d.lost && !locks);
+        CHECK(m.reg[0x48c40/4]==tile_before);
+        if (stall&1) {
+            CHECK(interrupted==-EAGAIN && rc->transferred==(stall==1 ? 128 : n) && rc->stale);
+            CHECK(pixels[0]==0x6b6b6b6b && pixels[n-1]==0x6b6b6b6b);
+            CHECK(gpu3d.transfer_slices==before+1);
+            CHECK(!q3_read3d(c,color,pixels,n*4,&calls[0]) && calls[0]==1);
+        } else CHECK(!interrupted && gpu3d.transfer_slices==before);
+        CHECK(!rc->stale && !rc->transferred);
+        CHECK(pixels[150*w+150]==0xff00ff00 && pixels[n-1]==q3_pattern3d(w-1,h-1));
+    }
+    /* Slow but returning VRAM also exceeds 1 ms per 128 reads. Every slice
+     * must advance, and the context stays usable through all of them. */
+    rc->stale=true; read_delay3d=8;
+    CHECK(!q3_read3d(c,color,pixels,n*4,&calls[0]) && calls[0]>10 && calls[0]<64);
+    CHECK(!ctx->failure && !scratch3d.quarantined && !rc->stale && !rc->transferred);
+    read_delay3d=0;
+    puts("fx-gllost: completed read/guard interrupted 1.5 ms; 250 ms read resumes at 128 pixels, intact output/checkpoint/context/tile PASS");
     CHECK(pixels[150*w+150]==0xff00ff00 && pixels[50*w+50]==q3_pattern3d(50,50) &&
         pixels[479*w+639]==q3_pattern3d(639,479) && pixels[200*w+200]==q3_pattern3d(200,200));
     CHECK((z[150*w+150]>>24)==0x5a && (z[150*w+150]&0xffffffu)!=((150+150*w)&0xffffffu));

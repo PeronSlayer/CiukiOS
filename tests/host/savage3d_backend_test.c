@@ -76,6 +76,8 @@ static uint32_t read_t23_3d(void *ctx,uint32_t reg)
     return model_read(ctx,reg);
 }
 static unsigned read_delay3d,attachment_fault3d,scanout_copies3d,memory_writes3d;
+/* A completed aperture read interrupted by firmware/IRQ work. */
+static unsigned read_stall_us3d,guard_stall_us3d;
 /* fx-q3-savage: aperture/linear write cost in ns (the T23's estimated
  * ~0.4 us per uncached VRAM write), accumulated into the fake clock. */
 static unsigned write_delay_ns3d,write_carry_ns3d;
@@ -495,6 +497,8 @@ static uint32_t memory_read3d(void *ctx,bool alias,uint32_t offset,unsigned byte
     (void)ctx; CHECK(locks==1 || (gpu3d.probe_checkpoint && !alias)); memory3d++;
     if (alias && gpu3d.sweep_active) sweep_alias_reads3d++;
     m.us+=read_delay3d;
+    if (alias && read_stall_us3d) { m.us+=read_stall_us3d; read_stall_us3d=0; }
+    if (!alias && guard_stall_us3d) { m.us+=guard_stall_us3d; guard_stall_us3d=0; }
     if (sweep_expire3d && gpu3d.sweep_active==2) m.us+=1100;
     if (sweep_bit7_expire3d && gpu3d.sweep_active==13) m.us+=1100;
     if (probe_fault3d==17 && gpu3d.evidence.sample_count==1) m.us+=300;

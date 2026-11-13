@@ -1672,19 +1672,24 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
     default: break;
     }
 }
-static void v3_restore_poll(struct desktop *d,uint64_t now)
+static void v3_restore_poll(struct desktop *d,uint64_t now,int frame_complete)
 {
     if (d->v3_restoring) {
-        uint64_t elapsed=now-d->v3_restore_started;
-        int complete=!d->v3_lease_state && d->presents>d->v3_restore_presents && !d->damage.count && !d->present_damage.count;
+        uint64_t elapsed=now>=d->v3_restore_started ? now-d->v3_restore_started : 0;
+        int complete=!d->v3_lease_state && d->presents>d->v3_restore_presents &&
+            (frame_complete || (!d->damage.count && !d->present_damage.count));
+        /* Publish the acknowledgement before diagnostics can block. */
+        if (complete) {d->v3_restoring=0;__atomic_store_n(&d->v3_restore_watchdog_pending,0,__ATOMIC_RELEASE);}
         if (complete || (!d->v3_restore_reported && elapsed>=2000000000ull)) {
+            d->v3_restore_reported=1;
             fprintf(stderr,"[win32] display restore elapsed_ms=%llu result=%d\n",
                 (unsigned long long)(elapsed/1000000),complete && elapsed<=2000000000ull ? 0 : -ETIMEDOUT);
-            d->v3_restore_reported=1;
         }
-        if (complete) {d->v3_restoring=0;__atomic_store_n(&d->v3_restore_watchdog_pending,0,__ATOMIC_RELEASE);}
     }
 }
+/* Called only after the compositor has proved a complete desktop repaint. */
+void desk_v3_restore_frame(struct desktop *d,uint64_t now)
+{ v3_restore_poll(d,now,1); }
 /* G10: no input polling; heartbeat plus the explicit idle/frame deadline. */
 static void saver_damage(struct desktop *d)
 {
@@ -1891,7 +1896,7 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     desk_modal_alert_tick(d);   /* fx-owned-dialogs */
     if (d->v3_lease_poll) d->v3_lease_poll(d);
     if (d->v3_lease_state==2) desk_v3_revoke(d);
-    v3_restore_poll(d,now);
+    v3_restore_poll(d,now,0);
     if(d->v3_reactivate_pending && !d->v3_restoring) {
         int i=d->v3_reactivate_pending-1;
         if(d->focus==i)desk_v3_reactivate(d,i);else d->v3_reactivate_pending=0;
@@ -4056,8 +4061,9 @@ void desk_v3_revoke(struct desktop *d)
     for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].window_id==d->v3_lease_window) i=k;
     if (!d->v3_restoring) {
         d->v3_restoring=1; d->v3_restore_reported=0;
-        d->v3_restore_started=d->now_ns; d->v3_restore_presents=d->presents;
-        __atomic_store_n(&d->v3_restore_watchdog_ms,(uint32_t)(d->now_ns/1000000ull),__ATOMIC_RELEASE);
+        d->v3_restore_started=d->time_ns ? d->time_ns() : d->now_ns;
+        d->v3_restore_presents=d->presents;
+        __atomic_store_n(&d->v3_restore_watchdog_ms,(uint32_t)(d->v3_restore_started/1000000ull),__ATOMIC_RELEASE);
         __atomic_store_n(&d->v3_restore_watchdog_reported,0,__ATOMIC_RELEASE);
         __atomic_store_n(&d->v3_restore_watchdog_pending,1,__ATOMIC_RELEASE);
     }
@@ -4808,7 +4814,7 @@ void desk_v3_reactivate(struct desktop *d, int i)
     if(d->v3_restoring) {
         d->v3_reactivate_pending=i+1;
         if(desk_redraw(d))return;
-        v3_restore_poll(d,d->time_ns ? d->time_ns() : d->now_ns);
+        v3_restore_poll(d,d->time_ns ? d->time_ns() : d->now_ns,0);
         if(d->v3_restoring)return;
     }
     d->v3_reactivate_pending=0;

@@ -2871,6 +2871,8 @@ void desk_stats_sample(struct desktop *d)
     memset(d->latency_buckets,0,sizeof(d->latency_buckets));
 }
 extern void desk_v3_present_complete(struct desktop *) __attribute__((weak));
+/* Control-panel previews also link the compositor without the v3 server. */
+extern void desk_v3_restore_frame(struct desktop *,uint64_t) __attribute__((weak));
 int desk_pointer_sync(struct desktop *d)
 {
     if (d->pointer_resync && d->pointer_position) {
@@ -3183,6 +3185,11 @@ static int redraw_frame(struct desktop *d)
     uint64_t input=d->frame_input_ns;
     if (complete && d->pointer_position && d->pointer_position(d,1)) complete=0;
     if (complete) {
+        /* A complete repaint acknowledges restore before client callbacks
+         * or a later heartbeat can be delayed or add new animation damage.
+         * Failed/partial frames and live leases never reach this proof. */
+        if (d->v3_restoring && desk_v3_restore_frame)
+            desk_v3_restore_frame(d,d->time_ns ? time_now(d) : d->now_ns);
         for (int i=0;i<DESK_CLIENTS;i++) {
             struct desk_client *c=&d->clients[i];
             if (c->launch_frame_pending && c->window && !c->minimized && !c->collapsed) {
