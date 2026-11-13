@@ -74,30 +74,11 @@ void dosvm_pit_init(struct dosvm *v)
         c->gate = i != 2; c->running = i != 2; c->out = true;
     }
 }
-/* Intel 8254 OL/status latches are independent of the counting element.
- * The hot I/O caller holds IRQs off and synchronizes at its next instruction
- * boundary (lean_quiet/burst_blocked), before deciding IRQ delivery. Avoid
- * doing that whole oscillator calculation twice for each frozen byte.
- * A live count refuses without changing state; the scalar handler syncs it.
- * See docs/validation/fx-q1freeze.md. */
-bool dosvm_pit_read_latched(struct dosvm *v, uint16_t port, uint32_t *value)
-{
-    if (port == 0x43) { *value = 0xFF; return true; }
-    if (port < 0x40 || port > 0x42) return false;
-    struct dosvm_pit_channel *c = &v->pit.channel[port - 0x40];
-    if (c->status_latched) { c->status_latched = false; *value = c->status; return true; }
-    if (!c->latched) return false;
-    *value = c->access == 2 || (c->access == 3 && c->latch_phase) ? c->latch >> 8 : c->latch & 255;
-    if (c->access == 3) { c->latch_phase ^= 1; if (!c->latch_phase) c->latched = false; }
-    else c->latched = false;
-    return true;
-}
 int dosvm_pit_port(struct dosvm *v, uint16_t port, unsigned width, bool write, uint32_t *value, void *arg)
 {
     (void)arg;
     if (width != 1) return -V86_EPERM;
     dosvm_pit_sync(v);
-    if (!write && dosvm_pit_read_latched(v, port, value)) return 0;
     uint8_t b = *value;
     if (port == 0x61) {
         if (write) {
@@ -138,9 +119,12 @@ int dosvm_pit_port(struct dosvm *v, uint16_t port, unsigned width, bool write, u
     if (port < 0x40 || port > 0x42) return -ENOSYS;
     struct dosvm_pit_channel *c = &v->pit.channel[port - 0x40];
     if (!write) {
-        uint16_t n = pit_counter(c);
-        *value = c->access == 2 || (c->access == 3 && c->read_phase) ? n >> 8 : n & 255;
-        if (c->access == 3) c->read_phase ^= 1;
+        if (c->status_latched) { c->status_latched = false; *value = c->status; return 0; }
+        uint16_t n = c->latched ? c->latch : pit_counter(c);
+        uint8_t *phase = c->latched ? &c->latch_phase : &c->read_phase;
+        *value = c->access == 2 || (c->access == 3 && *phase) ? n >> 8 : n & 255;
+        if (c->access == 3) { *phase ^= 1; if (!*phase) c->latched = false; }
+        else c->latched = false;
         return 0;
     }
     if (c->access == 1) return pit_load_count(c, b);

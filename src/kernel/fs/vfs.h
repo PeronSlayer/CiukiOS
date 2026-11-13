@@ -141,20 +141,6 @@ struct vfs_hold_info {
     bool file_read; /* diagnostic covers a private file read, not a drive reservation */
     uint8_t attribution; /* explicit operation/site; fallback text is not a tag */
 };
-/* Internal live-read watchdog snapshot; no pointers into a reader's stack
- * escape the namespace lock. Unlike vfs_hold(scope=file), this names an
- * unfinished private read even while unrelated writers keep progressing. */
-#define VFS_READ_WATCH_RECORDS 2u
-#define VFS_READ_WATCH_SCAN VFS_DESCRIPTIONS
-#define VFS_READ_WATCH_MS 2000u
-struct vfs_read_watch {
-    struct vfs_hold_info owner;
-    uintptr_t token;
-    uint32_t task_generation;
-    uint32_t ms;
-    unsigned drive;
-};
-int vfs_read_watch_snapshot(struct vfs *,uint32_t,struct vfs_read_watch [VFS_READ_WATCH_RECORDS]);
 #define VFS_ATTR_OPERATION 1u
 #define VFS_ATTR_SITE 2u
 #define VFS_ATTR_COMPLETE (VFS_ATTR_OPERATION | VFS_ATTR_SITE)

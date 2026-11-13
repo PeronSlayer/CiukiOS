@@ -692,7 +692,7 @@ static int pic_io(struct dosvm *v, uint16_t port, bool write, uint32_t *value)
 bool dosvm_io_hot(struct dosvm *v,uint16_t port,unsigned width,bool write,uint32_t *value,int *error)
 {
     if (width!=1 || v->monitor.io!=dosvm_io || v->info.state>=DOSVM_STOPPING) return false;
-    bool pit=port>=0x40 && port<=0x43;
+    bool pit=port==0x40 || port==0x43;
     /* fx-exitcost: every OPL alias, reads too (the status polls of 220h,
      * 222h and 388h), through the same registered audio handler. */
     uint16_t sb=v->audio.sb.base;
@@ -701,14 +701,9 @@ bool dosvm_io_hot(struct dosvm *v,uint16_t port,unsigned width,bool write,uint32
     bool pic=port==0x20 || port==0x21 || port==0xA0 || port==0xA1;
     bool joy=port==0x201 && dosvm_joystick_port;
     if (!pit && !opl && !pic && !joy) return false;
-    /* Latch/read-back commands have no programming side effect. Counter
-     * writes and mode changes retain the ordinary trace/validation path. */
-    if (pit && write) {
-        uint8_t b=(uint8_t)*value;
-        bool latch=(b&0xC0u)!=0xC0u && !(b&0x30u);
-        bool readback=(b&0xC1u)==0xC0u;
-        if (port!=0x43 || (!latch && !readback)) return false;
-    }
+    /* Reprogramming a timer retains the trace/validation path. The polling
+     * loop's latch command has no programming or IRQ-delivery side effect. */
+    if (pit && write && !(port==0x43 && !(*value&0xf0u))) return false;
     unsigned kind=pit ? 0 : 3, hint=v->port_hint[kind];
     dosvm_port_handler handler=pit ? dosvm_pit_port : joy ? dosvm_joystick_port : dosvm_audio_port;
     /* PIC is owned by the monitor itself; registered devices retain their
@@ -729,8 +724,7 @@ bool dosvm_io_hot(struct dosvm *v,uint16_t port,unsigned width,bool write,uint32
     if (first) { v->perf.io_port=port; v->perf.io_valid=true; dosvm_perf_mark(v,DOSVM_PH_HANDLER); }
     v->perf.cause=(pit || pic) ? DOSVM_COST_PIT_PIC : DOSVM_COST_IO;
     uint32_t flags=irq_save();
-    if (pit && !write && dosvm_pit_read_latched(v,port,value)) *error=0;
-    else *error=pic ? pic_io(v,port,write,value) : handler(v,port,1,write,value,v->ports[hint].arg);
+    *error=pic ? pic_io(v,port,write,value) : handler(v,port,1,write,value,v->ports[hint].arg);
     irq_restore(flags); v->perf.io_fast_cycles++;
     if (first) dosvm_perf_mark(v,DOSVM_PH_DISPATCH);
     return true;

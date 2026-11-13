@@ -10,7 +10,6 @@ static struct fat_volume volume;
 static struct block_cache cache;
 static uint8_t *disk;
 static atomic_bool stall, in_device, release_device;
-static atomic_bool stall_read, in_read, release_read;
 static unsigned hold_records, wait_records;
 static uint32_t held_ms, waited_ms;
 static unsigned threshold_holds;
@@ -37,10 +36,6 @@ uint32_t fs_host_clock_ms(void) {
 }
 static void pause_ms(unsigned ms) { struct timespec t={ms/1000,(long)(ms%1000)*1000000}; nanosleep(&t,0); }
 static int read_disk(struct blkdev *d,uint64_t lba,uint32_t n,void *b) {
-    if (atomic_exchange(&stall_read,false)) {
-        atomic_store(&in_read,true);
-        while (!atomic_load(&release_read)) pause_ms(1);
-    }
     assert(!blkdev_range(d,lba,n)); memcpy(b,disk+lba*512,n*512); return 0;
 }
 static int write_disk(struct blkdev *d,uint64_t lba,uint32_t n,const void *b) {
@@ -62,14 +57,6 @@ static struct vfs_request waiter_request={.now=now,.pause=pause_request,
     .task={.name="files",.id=29}};
 static struct vfs_table writer, waiter, peer;
 static int handle, peer_handle;
-static void *watched_read_thread(void *arg) {
-    (void)arg; uint8_t bytes[512]; size_t done=0;
-    struct vfs_request request={.now=now,.pause=pause_request,.deadline=now(0)+10000000,
-        .task={.name="ciuki-shell",.id=136},.operation="read",.site="ssh-log"};
-    struct fs_request_scope scope; fs_request_enter(&scope,&request);
-    assert(!vfs_read(&peer,peer_handle,bytes,sizeof(bytes),&done) && done==sizeof(bytes));
-    fs_request_leave(&scope); return 0;
-}
 static void *native_read_thread(void *arg) {
     uint8_t bytes[512]; size_t done=0; uint64_t pos=0;
     struct vfs_request request={.now=now,.pause=pause_request,.deadline=now(0)+1000000,
@@ -192,30 +179,6 @@ int main(void) {
     fs_event_wake(&v.volume_changed); vfs_unlock(&v);
     assert(!pthread_join(b,0));
     puts("PASS f1-87 native identity reader completes during unrelated write; deadline reader passes queued normal metadata behind desktop reader; f1-93 stat beside the reader");
-    /* fx-q1freeze: a real private FAT read can be named BEFORE it returns,
-     * without waiting for a drive reservation or namespace. This read has
-     * no writer heartbeat to stall and no release-time record yet. */
-    assert(!fat_commit(&volume)); cache_invalidate(&cache,&dev,false);
-    assert(!vfs_seek(&peer,peer_handle,0,VFS_SEEK_SET,&at));
-    fake_clock=true; clock_ms=100000; atomic_store(&stall_read,true);
-    assert(!pthread_create(&c,0,watched_read_thread,0));
-    for (unsigned tries=0;!atomic_load(&in_read);tries++) { assert(tries<5000); pause_ms(1); }
-    struct vfs_read_watch rows[VFS_READ_WATCH_RECORDS];
-    assert(!vfs_read_watch_snapshot(&v,99999,rows)); /* caller sampled before reader began */
-    assert(!vfs_read_watch_snapshot(&v,101999,rows));
-    assert(vfs_read_watch_snapshot(&v,102000,rows)==1);
-    assert(rows[0].drive==2 && rows[0].ms==2000 && rows[0].token);
-    assert(rows[0].owner.task.id==136 && !strcmp(rows[0].owner.task.name,"ciuki-shell"));
-    assert(rows[0].owner.file_read && rows[0].owner.read_bytes==512 && !strcmp(rows[0].owner.site,"ssh-log"));
-    assert(!namespace_locks && !volume_locks && !v.reserved && !v.active);
-    fs_lock_take(&v.lock);
-    assert(vfs_read_watch_snapshot(&v,102000,rows)==-FS_EBUSY); /* same-thread namespace cannot block */
-    fs_lock_drop(&v.lock);
-    clock_ms=102000; atomic_store(&release_read,true);
-    assert(!pthread_join(c,0));
-    assert(!vfs_read_watch_snapshot(&v,102000,rows)); /* no dangling stack pointer */
-    fake_clock=false;
-    puts("PASS fx-q1freeze private FAT reader watchdog: exact 2 s threshold, task/site/bytes, no drive hold, namespace try-lock, removal on completion");
     /* Exact release threshold and bounded name copy, including a context
      * temporarily suppressed for uncancellable legacy reservation cleanup. */
     struct vfs_request diagnostic=writer_request;
