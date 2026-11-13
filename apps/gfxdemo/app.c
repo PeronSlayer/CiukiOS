@@ -73,6 +73,18 @@ int gfx_status_line(const struct gfx_app *a,char *out,size_t cap)
 }
 static uint64_t scene_now(struct gfx_app *a)
 { return a->time_ns ? a->time_ns() : 0; }
+/* fx-l10nfit: a shading label wider than its 124 px button ("Ombreggiatura Gouraud") widens the
+ * button and moves the two controls after it; a label that fits (English) changes nothing. */
+static int shade_fit(struct du_ui *u)
+{
+    struct du_widget *shade=du_get(u,GFX_SHADE),*pause=du_get(u,GFX_PAUSE),*backend=du_get(u,GFX_BACKEND);
+    int width=du_label_width(shade->text)+14;
+    if (width<124) width=124;
+    if (shade->hidden || shade->box.w==width || shade->box.w<=0) return 0;
+    int move=width-shade->box.w;
+    shade->box.w=width; pause->box.x+=move; backend->box.x+=move;
+    return 1;
+}
 static void layout(struct du_ui *u,void *ctx)
 {
     struct gfx_app *a=ctx;
@@ -82,6 +94,7 @@ static void layout(struct du_ui *u,void *ctx)
     du_get(u,GFX_SHADE)->box=(struct du_rect){16,36,124,22};
     du_get(u,GFX_PAUSE)->box=(struct du_rect){148,36,80,22};
     du_get(u,GFX_BACKEND)->box=(struct du_rect){236,36,150,22};
+    shade_fit(u);
     du_get(u,GFX_NATIVE)->box=rows ? (struct du_rect){16,64,136,18} : (struct du_rect){396,38,136,18};
     du_get(u,GFX_FULLSCREEN)->box=rows ? (struct du_rect){160,62,96,22} : (struct du_rect){540,36,96,22};
 }
@@ -119,7 +132,7 @@ static void event(struct du_ui *u,const struct du_event *e,void *ctx)
         (void)a->request(a->request_ctx,DESK_LEASE,0);
     } else if (e->type==DU_EV_ACTIVATE && e->id==GFX_SHADE) {
         a->gouraud=!a->gouraud;
-        du_set_text(du_get(u,GFX_SHADE),a->gouraud ? _("Gouraud shading") : _("Flat shading")); du_invalidate_widget(u,GFX_SHADE); du_invalidate(u,a->viewport);
+        du_set_text(du_get(u,GFX_SHADE),a->gouraud ? _("Gouraud shading") : _("Flat shading")); if (shade_fit(u)) u->dirty=1;   /* fx-l10nfit: the row follows a longer label */ du_invalidate_widget(u,GFX_SHADE); du_invalidate(u,a->viewport);
     } else if (e->type==DU_EV_ACTIVATE && e->id==GFX_PAUSE) {
         a->paused=!a->paused; du_set_text(du_get(u,GFX_PAUSE),a->paused ? _("Resume") : _("Pause")); du_invalidate_widget(u,GFX_PAUSE);
     } else if (e->type==DU_EV_ACTIVATE && e->id==GFX_RUN && !a->bench_running) {

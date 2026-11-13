@@ -498,7 +498,7 @@ void files_layout(struct files_app *a)
     for (unsigned i = 0; i < sizeof(toolbar) / sizeof(toolbar[0]); i++) {
         struct du_widget *b = W(a, toolbar[i].id);
         if (b->hidden && !(hidden&FM_HIDE_TOOLBAR)) { b->box = (struct du_rect){0, 0, 0, 0}; continue; }
-        int width = labels ? l10n_width(toolbar[i].label, toolbar[i].width, 16) : 24 + b->dropdown;
+        int width = labels ? l10n_width(toolbar[i].label, toolbar[i].width, 16 + b->dropdown) : 24 + b->dropdown;   /* fx-l10nfit: the caption clears the drop-down arrow */
         b->box = (struct du_rect){x, 23, width, button_h};
         x += width + 1;
         int sep = toolbar[i].id == C_UP ? W_TSEP1 : toolbar[i].id == C_DISCONNECT_DRIVE ? W_TSEP4 : toolbar[i].id == C_PASTE ? W_TSEP2 : toolbar[i].id == C_PROPERTIES ? W_TSEP3 : 0;

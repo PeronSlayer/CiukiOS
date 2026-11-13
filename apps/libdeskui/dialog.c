@@ -893,6 +893,8 @@ void du_form_dialog(struct du_ui *u, int id, const char *title, const char *text
     if (count < 1) count = 1;
     if (count > 3) count = 3;
     d->sheet = 2; d->buttons = count; d->cancel = cancel >= 0 && (unsigned)cancel < count ? cancel : (int)count - 1; d->focus = 0;
+    /* fx-l10nfit: a one-line instruction wider than the form widens the form (place() keeps it on the window). */
+    if (text && !strchr(text, '\n') && du_text_width(text) + 28 > width) width = du_text_width(text) + 28;
     place(u, width, height);
     for (unsigned i = 0; i < count; i++) item(d, i, DU_BUTTON, ID_BUTTON - (int)i, buttons[i]);
     button_row(d, count, d->box.y + d->box.h - BTN_H - 12);

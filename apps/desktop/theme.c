@@ -519,6 +519,7 @@ int desk_paint_text_n(struct desk_paint *p, int font, int x, int baseline, const
 int desk_paint_text_n_aa(struct desk_paint *p, int font, int x, int baseline, const char *s, size_t chars, uint32_t colour, int aa)
 {
     const struct desk_font *f = desk_font(font);
+    DESK_TEXT_AUDIT("draw", s, chars, x, baseline, desk_text_measure_n(font, s, chars), desk_font_line(font), p->cx, p->cy, p->cw, p->ch);
     int start = x;
     for (size_t n = 0; *s && n < chars; n++) {
         size_t used; unsigned c = desk_utf8_decode(s, &used);
@@ -568,6 +569,7 @@ int desk_paint_text_ellipsis(struct desk_paint *p, int font, int x, int baseline
     if (!clip(p,&vx,&vy,&vw,&vh)) return 0;
     clipped.cx=vx; clipped.cy=vy; clipped.cw=vw; clipped.ch=vh;
     if (desk_text_measure(font,s)<=width) return desk_paint_text(&clipped,font,x,baseline,s,colour);
+    DESK_TEXT_AUDIT("ellipsis", s, (size_t)-1, x, baseline, desk_text_measure(font, s), desk_font_line(font), x, p->cy, width, p->ch);
     int ellipsis=desk_text_advance(font,0x2026);
     if (ellipsis>width) return 0;
     size_t chars=desk_text_fit_chars(font,s,width-ellipsis);

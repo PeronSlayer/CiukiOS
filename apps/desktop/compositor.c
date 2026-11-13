@@ -2953,6 +2953,7 @@ int desk_redraw(struct desktop *d)
 {
     int r=redraw_frame(d);
     pointer_track_state(d);
+    DESK_TEXT_AUDIT_CANVAS(d->pixels,(int)d->width,(int)d->height);
     return r;
 }
 static int redraw_frame(struct desktop *d)

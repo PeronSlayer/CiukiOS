@@ -1219,7 +1219,7 @@ msgstr "Configura le unità &singolarmente"
 
 #: apps/files/app.c
 msgid "Do not &move files to the Recycle Bin. Remove files immediately when deleted."
-msgstr "&Non spostare i file nel Cestino. Rimuovi i file immediatamente quando vengono eliminati."
+msgstr "&Non spostare i file nel Cestino. Rimuovi i file subito dopo l'eliminazione."
 
 #: apps/files/app.c
 msgid "Display &delete confirmation dialog"

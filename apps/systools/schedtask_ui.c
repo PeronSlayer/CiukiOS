@@ -284,6 +284,16 @@ static void build_folder(struct stui *s)
     w->view = DU_DETAILS; w->items = s->rows; w->column_count = 5;
     memcpy(w->columns, folder_columns, sizeof(folder_columns));
     for (unsigned i = 0; i < 5; i++) w->columns[i].title = _(w->columns[i].title);
+    {   /* fx-l10nfit: a header wider than its column ("Prossima esecuzione") takes the difference from Status. */
+        int taken = 0, floor = du_text_width(w->columns[4].title) + 30;
+        for (unsigned i = 0; i < 4; i++) {
+            int need = du_text_width(w->columns[i].title) + 14;
+            if (need > w->columns[i].width && w->columns[4].width - taken - (need - w->columns[i].width) >= floor) {
+                taken += need - w->columns[i].width; w->columns[i].width = need;
+            }
+        }
+        w->columns[4].width -= taken;
+    }
     add(s, DU_STATUS, A_STATUS, 0, STUI_H - 22, STUI_W, 22, "");
     fill_rows(s);
     du_focus(s->ui, A_LIST);

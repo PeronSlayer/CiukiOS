@@ -494,9 +494,21 @@ enum { DB_OFFER_SET_UP, DB_OFFER_WINDOW, DB_OFFER_NEVER, DB_OFFER_FIELDS };
 #define DB_OFFER_Y (DB_SY+110)
 #define DB_OFFER_W (DB_SW-100)
 #define DB_OFFER_H 150
+static const char *const db_offer_labels[DB_OFFER_FIELDS]={N_("Set up CiukiDOS mode"),N_("Run in a window"),N_("Don't suggest again")};
 static inline struct du_rect db_offer_rect(int field)
 {
-    static const int width[DB_OFFER_FIELDS]={170,130,150};
+    /* fx-l10nfit: a button whose translated label needs more than its English width takes the
+     * difference from the buttons that have room to spare; the row keeps its 462 px. */
+    int width[DB_OFFER_FIELDS]={170,130,150}, spare[DB_OFFER_FIELDS], short_by=0, room=0;
+    for (int f=0;f<DB_OFFER_FIELDS;f++) {
+        spare[f]=width[f]-(du_text_width(D_("dosbox",db_offer_labels[f]))+14);
+        if (spare[f]<0) short_by-=spare[f]; else room+=spare[f];
+    }
+    if (short_by>room) short_by=room;
+    for (int f=0,give=short_by,take=short_by;f<DB_OFFER_FIELDS && short_by;f++) {
+        if (spare[f]<0) { int n=-spare[f]<give ? -spare[f] : give; width[f]+=n; give-=n; }
+        else { int n=spare[f]<take ? spare[f] : take; width[f]-=n; take-=n; }
+    }
     int x=DB_OFFER_X+DB_OFFER_W-10;
     for (int f=DB_OFFER_FIELDS-1;f>=field;f--) x-=width[f]+(f==DB_OFFER_FIELDS-1 ? 0 : 6);
     return (struct du_rect){x,DB_OFFER_Y+DB_OFFER_H-32,width[field],DB_BUTTON_H};
@@ -916,10 +928,9 @@ static inline void db_paint_offer(struct dosbox_window *w, struct du_canvas *c)
     du_text_fit(c,DB_OFFER_X+8,DB_OFFER_Y+8,DB_OFFER_W-20,D_("dosbox", N_("CiukiDOS mode")),DU_SELECT_INK);
     du_text_wrap(c,(struct du_rect){DB_OFFER_X+16,DB_OFFER_Y+34,DB_OFFER_W-32,70},
         D_("dosbox", N_("This program is known to run best in CiukiDOS mode, which restarts the computer into CiukiDOS with its own CONFIG.SYS and AUTOEXEC.BAT. Set up CiukiDOS mode for it now?")),DU_INK);
-    static const char *const labels[DB_OFFER_FIELDS]={N_("Set up CiukiDOS mode"),N_("Run in a window"),N_("Don't suggest again")};
     for (int f=0;f<DB_OFFER_FIELDS;f++) {
         struct du_rect b=db_offer_rect(f);
-        db_button(c,b,db_tr(labels[f]),w->offer_field==f,0);
+        db_button(c,b,db_tr(db_offer_labels[f]),w->offer_field==f,0);
         if (w->offer_field==f) db_dots(c,(struct du_rect){b.x+4,b.y+4,b.w-8,b.h-8});
     }
 }

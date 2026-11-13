@@ -735,6 +735,7 @@ void du_draw_button(struct du_canvas *c, const struct du_widget *w, int focused)
     int tw = du_label_width(w->text);
     int iw = w->icon ? w->icon_size + 4 : 0;
     int x = b.x + (b.w - tw - iw) / 2 + down, y = b.y + (b.h - DU_GLYPH_H) / 2 + down;
+    if (tw + iw + 8 > b.w) DESK_TEXT_AUDIT("box:button", w->text, (size_t)-1, x, y, tw + iw + 8, b.h, b.x, b.y, b.w, b.h);
     /* f2-64: the ring goes under the label, so a focused default button
      * (inset by its default ring) keeps its mnemonic underline visible. */
     if (focused && desk_theme->focus_style == DESK_FOCUS_RING)
@@ -785,10 +786,44 @@ static void draw_toolbutton(struct du_canvas *c, const struct du_widget *w)
     du_icon_blit(c, ix, iy, w->icon, size, w->disabled ? DU_ICON_DISABLED : DU_ICON_NORMAL);
     if (has_text) {
         int tx = main.x + (main.w - du_text_width(w->text)) / 2 + off, ty = b.y + size + 5 + off;
+        if (du_text_width(w->text) + 2 > main.w) DESK_TEXT_AUDIT("box:toolbutton", w->text, (size_t)-1, tx, ty, du_text_width(w->text) + 2, b.h, main.x, b.y, main.w, b.h);
         if (w->disabled) du_text_disabled(c, tx, ty, w->text); else du_text(c, tx, ty, w->text, DU_INK);
     }
 }
 
+/* fx-l10nfit: the widths of the status-bar panels as drawn. A panel whose text does not fit
+ * takes the room it needs from the panels that have room to spare (the flexible last panel
+ * first), so a longer translation is not cut while another panel is half empty. Text that
+ * fits leaves every panel at its designed width. */
+static unsigned status_panels(const struct du_widget *w, int *width, const char **part, size_t *len)
+{
+    struct du_rect b = w->box; int x = b.x, need[4], spare[4]; unsigned n = 0;
+    const char *s = w->text;
+    for (; n < 4; n++) {
+        width[n] = w->panels[n] > 0 ? w->panels[n] : b.x + b.w - x;
+        if (width[n] <= 0) break;
+        const char *end = strchr(s, '\t');
+        part[n] = s; len[n] = end ? (size_t)(end - s) : strlen(s);
+        x += width[n];
+        if (!end || w->panels[n] <= 0) { n++; break; }
+        s = end + 1;
+    }
+    int missing = 0, room = 0;
+    for (unsigned i = 0; i < n; i++) {
+        char text[256]; size_t k = len[i] < sizeof(text) - 1 ? len[i] : sizeof(text) - 1;
+        memcpy(text, part[i], k); text[k] = 0;
+        need[i] = k ? du_text_width(text) + 12 : 0;
+        spare[i] = width[i] - need[i];
+        if (spare[i] < 0) missing -= spare[i]; else room += spare[i];
+    }
+    if (!missing) return n;
+    if (missing > room) missing = room;
+    for (unsigned i = 0, give = (unsigned)missing; i < n && give; i++)
+        if (spare[i] < 0) { unsigned g = (unsigned)-spare[i] < give ? (unsigned)-spare[i] : give; width[i] += (int)g; give -= g; }
+    for (unsigned i = n, take = (unsigned)missing; i-- > 0 && take;)
+        if (spare[i] > 0) { unsigned g = (unsigned)spare[i] < take ? (unsigned)spare[i] : take; width[i] -= (int)g; take -= g; }
+    return n;
+}
 static void draw_status(struct du_canvas *c, const struct du_widget *w)
 {
     struct du_rect b = w->box; int x = b.x;
@@ -798,23 +833,20 @@ static void draw_status(struct du_canvas *c, const struct du_widget *w)
         desk_paint_vgradient(&p, b.x, b.y, b.w, b.h, desk_theme->face_top, desk_theme->face_bottom);
         du_hline(c, b.x, b.y, b.w, DU_SHADOW); du_hline(c, b.x, b.y + 1, b.w, DU_HILITE);
     } else du_fill(c, b, DU_FACE);
-    const char *s = w->text;
-    for (int i = 0; i < 4; i++) {
-        int width = w->panels[i] > 0 ? w->panels[i] : b.x + b.w - x;
-        if (width <= 0) break;
+    int widths[4]; const char *parts[4]; size_t lens[4];
+    unsigned count = status_panels(w, widths, parts, lens);
+    for (unsigned i = 0; i < count; i++) {
+        int width = widths[i];
         struct du_rect panel = {x, b.y + 2, width - 2, b.h - 2};
         if (platinum) { if (x > b.x) { du_vline(c, x - 1, b.y + 4, b.h - 7, DU_SHADOW); du_vline(c, x, b.y + 4, b.h - 7, DU_HILITE); } }
         else du_edge(c, panel, DU_SUNKEN_THIN);
-        const char *end = strchr(s, '\t');
-        char part[256]; size_t n = end ? (size_t)(end - s) : strlen(s);
+        char part[256]; size_t n = lens[i];
         if (n >= sizeof(part)) n = sizeof(part) - 1;
-        memcpy(part, s, n); part[n] = 0;
+        memcpy(part, parts[i], n); part[n] = 0;
         struct du_rect old = c->clip; c->clip = du_intersection(old, panel);
         du_text_fit(c, panel.x + 5, panel.y + (panel.h - DU_GLYPH_H) / 2, panel.w - 8, part, DU_INK);
         c->clip = old;
         x += width;
-        if (!end || w->panels[i] <= 0) break;
-        s = end + 1;
     }
 }
 
@@ -974,6 +1006,12 @@ static void draw_tabs(struct du_canvas *c, const struct du_widget *w, int focuse
         du_vline(c, page.x + page.w - 1, page.y, page.h, DU_DARK); du_vline(c, page.x + page.w - 2, page.y + 1, page.h - 2, DU_SHADOW);
         du_hline(c, page.x, page.y + page.h - 1, page.w, DU_DARK); du_hline(c, page.x + 1, page.y + page.h - 2, page.w - 2, DU_SHADOW);
     }
+    {
+        int strip = 0, pad = tab_padding(w);
+        for (unsigned i = 0; i < w->count; i++) strip += tab_width(w, i, pad);
+        if (w->count && strip > b.w - 4)
+            DESK_TEXT_AUDIT("box:tabs", w->items[0].text[0] ? w->items[0].text[0] : "?", (size_t)-1, b.x, b.y, strip, DU_TAB_H, b.x, b.y, b.w - 4, DU_TAB_H);
+    }
     int at = b.x + 2, padding=tab_padding(w);
     for (unsigned i = 0; i < w->count; i++) {
         int width = tab_width(w, i, padding), sel = i == w->active;
@@ -1038,6 +1076,7 @@ static void draw_group(struct du_canvas *c, const struct du_widget *w)
     if (w->text[0]) {
         int tw = du_label_width(w->text);
         du_fill(c, (struct du_rect){b.x + 6, b.y - 2, tw + 8, DU_GLYPH_H + 4}, DU_FACE);
+        if (tw + 18 > b.w) DESK_TEXT_AUDIT("box:group", w->text, (size_t)-1, b.x + 10, b.y, tw + 18, b.h, b.x, b.y, b.w, b.h);
         du_label(c, b.x + 10, b.y, w->text, w->disabled ? DU_GRAY : DU_INK, 1);
     }
 }
@@ -1086,6 +1125,7 @@ static void draw_check(struct du_canvas *c, struct du_widget *w, int focused)
         if (focused && desk_theme->focus_style == DESK_FOCUS_RING) du_focus_ring(c, (struct du_rect){bx - 2, by - 2, 16, 16});
     }
     int tx = bx + size + 6, ty = b.y + (b.h - DU_GLYPH_H) / 2;
+    if (size + 6 + du_label_width(w->text) > b.w) DESK_TEXT_AUDIT("box:check", w->text, (size_t)-1, tx, ty, size + 6 + du_label_width(w->text), b.h, b.x, b.y, b.w, b.h);
     /* A disabled label keeps its mnemonic semantics: embossed, ampersand hidden, underline drawn. */
     if (w->disabled) { if (du_emboss()) du_label(c, tx + 1, ty + 1, w->text, DU_HILITE, 1); du_label(c, tx, ty, w->text, DU_GRAY, 1); }
     else du_label(c, tx, ty, w->text, DU_INK, 1);
@@ -1125,13 +1165,17 @@ static void select_tab(struct du_ui *u, struct du_widget *w, int index)
 static struct du_sb widget_sb(const struct du_widget *w)
 { return (struct du_sb){w->box, w->vertical, w->value, w->total, w->page}; }
 
+static int du_label_wraps(const struct du_widget *w);
 void du_draw_widget(struct du_ui *u, struct du_widget *w, int focused)
 {
     struct du_canvas *c = &u->canvas;
     switch (w->kind) {
     case DU_CANVAS: break; /* the application's paint hook draws it */
     case DU_LABEL:
-        if (w->disabled) du_text_disabled(c, w->box.x, w->box.y + (w->box.h - DU_GLYPH_H) / 2, w->text);
+        /* fx-l10nfit: a static text taller than two lines wraps when one line does not hold it, as a
+         * Windows static control does (SS_LEFT); text that fits one line is drawn as before. */
+        if (du_label_wraps(w)) du_text_wrap(c, w->box, w->text, w->disabled ? DU_GRAY : DU_INK);
+        else if (w->disabled) du_text_disabled(c, w->box.x, w->box.y + (w->box.h - DU_GLYPH_H) / 2, w->text);
         else du_label(c, w->box.x, w->box.y + (w->box.h - DU_GLYPH_H) / 2, w->text, DU_INK, 1);
         break;
     case DU_HEADER: draw_header_box(c, w); break;
@@ -1250,9 +1294,166 @@ static void draw_parents(struct du_ui *u)
     u->focused_window=focused; u->canvas.clip=clip;
 }
 
+/* ---- fx-l10nfit: controls sized from their measured label ----
+ * A push button whose label is wider than its box, or a check box, radio
+ * button or static label whose text runs past its box (du_render clips every
+ * control to its box, so that text was cut), takes the room it needs, as a
+ * Windows dialog template is resized by its localiser ("Extend static text
+ * controls, check boxes, and radio buttons to the maximum width that will fit
+ * in the layout", Windows UX guide, Layout). The control grows into free
+ * space: to the right, or to the left for a button of a right-aligned row; a
+ * neighbouring push button in the way is moved along while the row still
+ * fits its group box, tab page, dialog or window. A caption stopped by its
+ * own field ("Etichetta del volume:" before an edit box) moves the left edge
+ * of that field, and of the fields aligned with it, to the right. A label
+ * that already fits (every English label of the built-in layouts) leaves the
+ * layout untouched. */
+/* A static text wraps inside its box when the box holds two lines or more, one line is not
+ * enough and the text has no mnemonic (du_text_wrap draws plain text). */
+static int du_label_wraps(const struct du_widget *w)
+{
+    return w->kind == DU_LABEL && w->box.h >= 2 * (desk_font_line(desk_theme->font_ui) + 1) && !strchr(w->text, '&') &&
+           !strchr(w->text, '\n') && du_text_width(w->text) > w->box.w;
+}
+#define FIT_EDGE 6      /* margin kept to the enclosing frame */
+#define FIT_GAP 6       /* spacing kept to a neighbour, or the designed gap when that is smaller */
+struct fit_set { struct du_widget *w; unsigned n; struct du_rect bounds; };
+static int fit_container(enum du_kind k)
+{ return k == DU_GROUP || k == DU_TABS || k == DU_TOOLBAR || k == DU_CANVAS || k == DU_SEPARATOR || k == DU_STATUS; }
+static int fit_field(enum du_kind k) { return k == DU_EDIT || k == DU_COMBO || k == DU_TRACKBAR || k == DU_PROGRESS; }
+static int fit_need(const struct du_widget *w)
+{
+    if (w->hidden || !w->text[0] || w->box.w <= 0 || strchr(w->text, '\n') || du_label_wraps(w)) return 0;
+    int tw = du_label_width(w->text);
+    /* A push button keeps at least 4 px each side of its label; one that has less takes 7. */
+    if (w->kind == DU_BUTTON) { int iw = w->icon ? w->icon_size + 4 : 0; return tw + iw + 8 > w->box.w ? tw + iw + 14 : 0; }
+    if (w->kind == DU_CHECKBOX || w->kind == DU_RADIO) return tw + 19 > w->box.w ? tw + 20 : 0;
+    if (w->kind == DU_LABEL) return tw > w->box.w ? tw : 0;      /* a control is clipped to its box */
+    return 0;
+}
+static struct du_rect fit_extent(const struct du_widget *w)
+{
+    struct du_rect r = w->box;
+    if ((w->kind == DU_LABEL || w->kind == DU_CHECKBOX || w->kind == DU_RADIO) && !strchr(w->text, '\n')) {
+        int tw = du_label_width(w->text) + (w->kind == DU_LABEL ? 0 : 19);
+        if (tw > r.w) r.w = tw;
+    }
+    return r;
+}
+static int fit_row(struct du_rect a, struct du_rect b) { return a.y < b.y + b.h && b.y < a.y + a.h; }
+/* The frame round a control: the innermost group box or tab page holding it, else the window or dialog. */
+static void fit_frame(const struct fit_set *s, unsigned i, int *left, int *right)
+{
+    struct du_rect b = s->w[i].box; int best = 0;
+    *left = s->bounds.x + FIT_EDGE; *right = s->bounds.x + s->bounds.w - FIT_EDGE;
+    for (unsigned j = 0; j < s->n; j++) {
+        const struct du_widget *v = &s->w[j];
+        if (j == i || v->hidden || (v->kind != DU_GROUP && v->kind != DU_TABS)) continue;
+        if (b.x < v->box.x || b.y < v->box.y || b.x + b.w > v->box.x + v->box.w || b.y + b.h > v->box.y + v->box.h) continue;
+        if (best && v->box.w >= best) continue;
+        best = v->box.w; *left = v->box.x + FIT_EDGE; *right = v->box.x + v->box.w - FIT_EDGE;
+    }
+}
+/* Pixels control i can extend (or be moved) towards dir (+1 right, -1 left); *stop: the control that limits it. */
+static int fit_room(const struct fit_set *s, unsigned i, int dir, unsigned depth, int *stop)
+{
+    struct du_rect b = s->w[i].box; int left, right;      /* the box that grows; others count with their text */
+    fit_frame(s, i, &left, &right);
+    int room = dir > 0 ? right - (b.x + b.w) : b.x - left;
+    if (stop) *stop = -1;
+    for (unsigned j = 0; j < s->n; j++) {
+        const struct du_widget *v = &s->w[j];
+        if (j == i || v->hidden || fit_container(v->kind)) continue;
+        struct du_rect o = fit_extent(v);
+        if (!fit_row(b, o)) continue;
+        int gap = dir > 0 ? o.x - (b.x + b.w) : b.x - (o.x + o.w);
+        if (gap < 0) continue;      /* beside or behind, not ahead */
+        int free = gap - (gap < FIT_GAP ? gap : FIT_GAP);
+        if (v->kind == DU_BUTTON && depth < 8) free += fit_room(s, j, dir, depth + 1, NULL);
+        if (free < room) { room = free; if (stop) *stop = (int)j; }
+    }
+    return room > 0 ? room : 0;
+}
+static void fit_push(const struct fit_set *s, unsigned i, int dir, int amount, unsigned depth)
+{
+    struct du_rect b = s->w[i].box;
+    for (unsigned j = 0; j < s->n; j++) {
+        struct du_widget *v = &s->w[j];
+        if (j == i || v->hidden || v->kind != DU_BUTTON || depth >= 8) continue;
+        struct du_rect o = fit_extent(v);
+        if (!fit_row(b, o)) continue;
+        int gap = dir > 0 ? o.x - (b.x + b.w) : b.x - (o.x + o.w);
+        if (gap < 0) continue;
+        int over = amount - (gap - (gap < FIT_GAP ? gap : FIT_GAP));
+        if (over > 0) { fit_push(s, j, dir, over, depth + 1); v->box.x += dir * over; }
+    }
+}
+/* Captions stopped by their own field: the column of fields starting at that x gives up its left
+ * edge, as far as every field of the column keeps half its width and 48 px. */
+static int fit_columns(const struct fit_set *s)
+{
+    int changed = 0;
+    for (unsigned i = 0; i < s->n; i++) {
+        const struct du_widget *w = &s->w[i];
+        int need = w->kind == DU_LABEL ? fit_need(w) : 0, stop = -1;
+        if (!need) continue;
+        if (need - w->box.w <= fit_room(s, i, 1, 0, &stop) || stop < 0 || !fit_field(s->w[stop].kind)) continue;
+        int x = s->w[stop].box.x, missing = w->box.x + need + FIT_GAP - x;      /* the caption, the gap, then the field */
+        for (unsigned j = 0; j < s->n; j++) {
+            const struct du_widget *v = &s->w[j];
+            if (v->hidden || !fit_field(v->kind) || v->box.x != x) continue;
+            int spare = v->box.w - (v->box.w / 2 > 48 ? v->box.w / 2 : 48);
+            if (spare < missing) missing = spare;
+        }
+        if (missing <= 0) continue;
+        for (unsigned j = 0; j < s->n; j++) {
+            struct du_widget *v = &s->w[j];
+            if (v->hidden || !fit_field(v->kind) || v->box.x != x) continue;
+            v->box.x += missing; v->box.w -= missing; changed = 1;
+        }
+    }
+    return changed;
+}
+static int fit_set_labels(const struct fit_set *s)
+{
+    int changed = fit_columns(s);
+    for (unsigned i = 0; i < s->n; i++) {
+        struct du_widget *w = &s->w[i];
+        int need = fit_need(w);
+        if (!need) continue;
+        int extra = need - w->box.w, left, right;
+        fit_frame(s, i, &left, &right);
+        /* A button nearer the right edge of its frame belongs to a right-aligned row. */
+        int first = w->kind == DU_BUTTON && (((w->anchors & DU_ANCHOR_RIGHT) && !(w->anchors & DU_ANCHOR_LEFT)) ||
+                                             right - (w->box.x + w->box.w) < w->box.x - left) ? -1 : 1;
+        for (int pass = 0; pass < 2 && extra > 0; pass++) {
+            int dir = pass ? -first : first;
+            if (dir < 0 && w->kind != DU_BUTTON) continue;     /* a check box keeps its mark where it is */
+            int take = fit_room(s, i, dir, 0, NULL);
+            if (take > extra) take = extra;
+            if (take <= 0) continue;
+            fit_push(s, i, dir, take, 0);
+            if (dir < 0) w->box.x -= take;
+            w->box.w += take; extra -= take; changed = 1;
+        }
+    }
+    return changed;
+}
+int du_fit_labels(struct du_ui *u)
+{
+    struct fit_set window = {u->widgets, u->count, {0, 0, u->canvas.width, u->canvas.height}};
+    int changed = fit_set_labels(&window);
+    if (u->dialog.kind && u->dialog.count) {      /* the open dialog or property page */
+        struct fit_set dialog = {u->dialog.items, u->dialog.count, u->dialog.box};
+        if (fit_set_labels(&dialog)) { changed = 1; u->dialog_dirty = 1; }
+    }
+    return changed;
+}
+
 void du_render(struct du_ui *u)
 {
     struct du_canvas *c=&u->canvas;
+    if (du_fit_labels(u)) u->dirty=1;
     struct du_rect rects[DU_REGIONS]; unsigned count=0;
     if (u->dirty==3) {
         count=u->update_count; memcpy(rects,u->updates,count*sizeof(*rects));
@@ -1295,6 +1496,7 @@ void du_render(struct du_ui *u)
     u->rendered=(struct du_rect){0};
     for (unsigned i=0;i<u->frame_count;i++) u->rendered=i ? covering(u->rendered,u->frames[i]) : u->frames[i];
     c->clip=(struct du_rect){0,0,c->width,c->height};
+    DESK_TEXT_AUDIT_CANVAS(c->pixels,c->width,c->height);
 }
 
 /* fx-owned-dialogs: the dialog's own window, whole (the glue presents only
@@ -1303,6 +1505,7 @@ void du_render(struct du_ui *u)
 void du_render_dialog(struct du_ui *u)
 {
     if (!u->dialog_shown) return;
+    du_fit_labels(u);       /* fx-l10nfit: before the view's coordinates are entered */
     int entered=du_view_enter(u);
     struct du_canvas *c=&u->canvas;
     struct du_rect all={0,0,c->width,c->height};

@@ -321,6 +321,12 @@ static void color_layout(struct du_ui *u)
     d->items[CL_PREVIEW].box = (struct du_rect){xr, y + 132, 72, 44};
     d->items[CL_SOLID_L].box = (struct du_rect){xr, y + 180, 72, 15};
     d->items[CL_ADD].box = (struct du_rect){xr, y + 236, 180, BTN_H};
+    {   /* fx-l10nfit: the two wide buttons take the room their labels need (English keeps 192 and 180). */
+        int need = du_label_width(d->items[CL_DEFINE].text) + 12, room = xr - 6 - x;
+        if (need > d->items[CL_DEFINE].box.w) d->items[CL_DEFINE].box.w = need < room ? need : room;
+        need = du_label_width(d->items[CL_ADD].text) + 12; room = b.x + b.w - 12 - xr;
+        if (need > d->items[CL_ADD].box.w) d->items[CL_ADD].box.w = need < room ? need : room;
+    }
     /* fx-l10n: the channel captions may be a few pixels wider in another
      * language (Rosso:, Verde:); English keeps 34. */
     int lw = 34;
@@ -735,7 +741,12 @@ int du_font_dialog(struct du_ui *u, int id, const struct du_font_choice *initial
     for (int i = 0; i < 16; i++) { snprintf(f->size_text[i], sizeof(f->size_text[i]), "%u", size_values[i]); f->size_rows[i].text[0] = f->size_text[i]; f->color_rows[i].text[0] = _(font_colors[i].name); }
     d->state = f; d->free_state = free;
     d->buttons = 2; d->cancel = 1; d->focus = FN_FACE; d->accept = font_accept; d->on_event = font_event; d->on_draw = font_draw;
-    du_dialog_place(u, 490, 3 + 24 + 10 + 156 + 84 + 40 + 8 + 20 + 12);
+    /* fx-l10nfit: the style column is as wide as its longest name ("Grassetto corsivo"); the
+     * dialog widens by the same amount. English ("Bold Italic" in 58 px) keeps 100 and 490. */
+    int sx = 0;
+    for (int i = 0; i < 4; i++) { int t = du_text_width(f->style_rows[i].text[0]) + 42 - 100; if (t > sx) sx = t; }
+    if (sx > 80) sx = 80;
+    du_dialog_place(u, 490 + sx, 3 + 24 + 10 + 156 + 84 + 40 + 8 + 20 + 12);
     struct du_rect b = d->box; int y = du_dialog_body_y(d) + 10, x = b.x + 14;
     du_dialog_item(u, FN_OK, DU_BUTTON, CD_BUTTON, _("OK"))->box = (struct du_rect){b.x + b.w - 14 - BTN_W, y + 16, BTN_W, BTN_H};
     du_dialog_item(u, FN_CANCEL, DU_BUTTON, CD_BUTTON - 1, _("Cancel"))->box = (struct du_rect){b.x + b.w - 14 - BTN_W, y + 44, BTN_W, BTN_H};
@@ -743,14 +754,14 @@ int du_font_dialog(struct du_ui *u, int id, const struct du_font_choice *initial
     du_dialog_item(u, FN_FACE, DU_EDIT, NID_FACE, f->c.family)->box = (struct du_rect){x, y + 16, 160, 22};
     struct du_widget *faces = du_dialog_item(u, FN_FACES, DU_TREE, NID_FACES, "");
     faces->box = (struct du_rect){x, y + 40, 160, 110}; faces->items = f->face_rows; faces->count = f->face_count; faces->inactive_selection = 1;
-    du_dialog_item(u, FN_STYLE_L, DU_LABEL, 0, C_("dialog:font","Font st&yle:"))->box = (struct du_rect){x + 168, y, 100, 15};
-    du_dialog_item(u, FN_STYLE, DU_EDIT, NID_STYLE, "")->box = (struct du_rect){x + 168, y + 16, 100, 22};
+    du_dialog_item(u, FN_STYLE_L, DU_LABEL, 0, C_("dialog:font","Font st&yle:"))->box = (struct du_rect){x + 168, y, 100 + sx, 15};
+    du_dialog_item(u, FN_STYLE, DU_EDIT, NID_STYLE, "")->box = (struct du_rect){x + 168, y + 16, 100 + sx, 22};
     struct du_widget *styles = du_dialog_item(u, FN_STYLES, DU_TREE, NID_STYLES, "");
-    styles->box = (struct du_rect){x + 168, y + 40, 100, 110}; styles->items = f->style_rows; styles->count = 4; styles->inactive_selection = 1;
-    du_dialog_item(u, FN_SIZE_L, DU_LABEL, 0, C_("dialog:font","&Size:"))->box = (struct du_rect){x + 276, y, 80, 15};   /* fx-l10n: "Dimensione:" */
-    du_dialog_item(u, FN_SIZE, DU_EDIT, NID_SIZE, "")->box = (struct du_rect){x + 276, y + 16, 80, 22};
+    styles->box = (struct du_rect){x + 168, y + 40, 100 + sx, 110}; styles->items = f->style_rows; styles->count = 4; styles->inactive_selection = 1;
+    du_dialog_item(u, FN_SIZE_L, DU_LABEL, 0, C_("dialog:font","&Size:"))->box = (struct du_rect){x + 276 + sx, y, 80, 15};   /* fx-l10n: "Dimensione:" */
+    du_dialog_item(u, FN_SIZE, DU_EDIT, NID_SIZE, "")->box = (struct du_rect){x + 276 + sx, y + 16, 80, 22};
     struct du_widget *sizes = du_dialog_item(u, FN_SIZES, DU_TREE, NID_SIZES, "");
-    sizes->box = (struct du_rect){x + 276, y + 40, 80, 110}; sizes->items = f->size_rows; sizes->count = 16; sizes->inactive_selection = 1;
+    sizes->box = (struct du_rect){x + 276 + sx, y + 40, 80, 110}; sizes->items = f->size_rows; sizes->count = 16; sizes->inactive_selection = 1;
     int ey = y + 160;
     du_dialog_item(u, FN_EFFECTS, DU_GROUP, 0, _("Effects"))->box = (struct du_rect){x, ey, 160, 84};
     du_dialog_item(u, FN_STRIKE, DU_CHECKBOX, NID_STRIKE, C_("dialog:font","Stri&keout"))->box = (struct du_rect){x + 10, ey + 16, 120, 18};
@@ -758,8 +769,8 @@ int du_font_dialog(struct du_ui *u, int id, const struct du_font_choice *initial
     du_dialog_item(u, FN_COLOR_L, DU_LABEL, 0, C_("dialog:font","&Color:"))->box = (struct du_rect){x + 10, ey + 58, 42, 20};
     struct du_widget *color = du_dialog_item(u, FN_COLOR, DU_COMBO, NID_COLOR, "");
     color->box = (struct du_rect){x + 54, ey + 56, 96, 22}; du_combo_set(color, f->color_rows, 16, 0);
-    du_dialog_item(u, FN_SAMPLE_G, DU_GROUP, 0, _("Sample"))->box = (struct du_rect){x + 168, ey, 188, 84};
-    du_dialog_item(u, FN_SAMPLE, DU_CANVAS, NID_SAMPLE, "")->box = (struct du_rect){x + 178, ey + 18, 168, 56};
+    du_dialog_item(u, FN_SAMPLE_G, DU_GROUP, 0, _("Sample"))->box = (struct du_rect){x + 168, ey, 188 + sx, 84};
+    du_dialog_item(u, FN_SAMPLE, DU_CANVAS, NID_SAMPLE, "")->box = (struct du_rect){x + 178, ey + 18, 168 + sx, 56};
     d->items[FN_SAMPLE].disabled = 1;
     du_dialog_item(u, FN_STATUS, DU_LABEL, 0, "")->box = (struct du_rect){x, b.y + b.h - 3 - 24, b.w - 28, 16};
     if (flags & DU_FONT_NO_EFFECTS) { d->items[FN_EFFECTS].hidden = d->items[FN_STRIKE].hidden = d->items[FN_UNDER].hidden = d->items[FN_COLOR_L].hidden = d->items[FN_COLOR].hidden = 1; }
@@ -1037,6 +1048,7 @@ int du_folder_dialog(struct du_ui *u, int id, const struct du_folder_options *o)
     tree->box = (struct du_rect){b.x + 14, y + 36, b.w - 28, row - 34 - (y + 36)}; tree->inactive_selection = 1;
     struct du_widget *mk = du_dialog_item(u, BF_NEW, DU_BUTTON, BID_NEW, C_("dialog:folder","&Make New Folder"));
     mk->box = (struct du_rect){b.x + 14, row, 120, BTN_H};
+    { int need = du_label_width(mk->text) + 16; if (need > mk->box.w) mk->box.w = need; }   /* fx-l10nfit: "Crea nuova cartella" */
     mk->hidden = (o->flags & DU_FILE_NO_NEW_FOLDER) != 0;
     du_dialog_item(u, BF_STATUS, DU_LABEL, 0, "")->box = (struct du_rect){b.x + 14, row - 26, b.w - 28, 16};
     du_dialog_item(u, BF_RENAME, DU_EDIT, BID_RENAME, "")->hidden = 1;

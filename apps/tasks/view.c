@@ -40,10 +40,18 @@ static void fit_columns(struct du_widget *w)
 }
 static void fit_row(struct du_ui *u, const int *ids, unsigned n, int right)
 {
+    /* fx-l10nfit: a button whose label does not fit (less than 4 px each side) grows to 7 px each
+     * side while the row fits the window, else to 4. Labels that fit keep their designed width. */
+    int total = 0;
+    for (unsigned i = 0; i < n; i++) {
+        struct du_widget *b = du_get(u, ids[i]); int tw = du_label_width(b->text);
+        total += (b->box.w < tw + 8 ? tw + 14 : b->box.w) + 6;
+    }
+    int pad = right - total >= 6 ? 14 : 8;
     for (unsigned i = n; i-- > 0;) {
         struct du_widget *b = du_get(u, ids[i]);
-        int need = du_label_width(b->text) + 8;
-        if (b->box.w < need) b->box.w = need;
+        int tw = du_label_width(b->text);
+        if (b->box.w < tw + 8) b->box.w = tw + pad;
         b->box.x = right - b->box.w; right = b->box.x - 6;
     }
 }

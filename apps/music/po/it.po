@@ -30,8 +30,8 @@ msgstr "Impossibile aprire %.*s%s: %s"
 #, c-format
 msgid "%s   %u track   Space: play/pause, S: stop, PgUp/PgDn: previous/next"
 msgid_plural "%s   %u tracks   Space: play/pause, S: stop, PgUp/PgDn: previous/next"
-msgstr[0] "%s   %u brano   Spazio: riproduci/pausa, S: interrompi, PgSu/PgGiù: precedente/successivo"
-msgstr[1] "%s   %u brani   Spazio: riproduci/pausa, S: interrompi, PgSu/PgGiù: precedente/successivo"
+msgstr[0] "%s   %u brano   Spazio: riproduci/pausa, S: interrompi, PgSu/PgGiù: prec./succ."
+msgstr[1] "%s   %u brani   Spazio: riproduci/pausa, S: interrompi, PgSu/PgGiù: prec./succ."
 
 #: apps/music/view.c
 msgid "Buffering..."

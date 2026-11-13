@@ -1,0 +1,24 @@
+#!/bin/sh
+# fx-l10nfit: compiler shim put first on PATH by tests/host/l10n/test_fit.py.
+# Every compile gets -DCIUKI_TEXT_AUDIT; every link also gets the recorder
+# (text_audit.c) and wraps fopen so that writing <frame>.xrgb ends a frame.
+# SPDX-License-Identifier: MIT
+here=$(dirname "$0")
+link=1
+soft=
+# Sweep builds (sweep.sh sets CIUKI_FIT_SOFT=1): assertions do not stop the harness (so
+# warnings about values only an assertion guarded are not errors)
+# and the recorder can force Italian from build/host/l10nfit-force.
+if [ "${CIUKI_FIT_SOFT:-}" = 1 ]; then
+    set -- -I"$here/soft" -DCIUKI_FIT_SOFT "-DCIUKI_FIT_FORCE_FILE=\"$(cd "$here/../../../.." && pwd)/build/host/l10nfit-force\"" "$@" -Wno-error
+fi
+for a in "$@"; do
+    case "$a" in
+    -c|-E|-S|-fsyntax-only|-M|-MM) link=0;;
+    *--wrap=fopen*) exec "$CIUKI_FIT_CLANG" "$@";;      # a harness with its own fopen wrapper is left alone
+    esac
+done
+if [ "$link" = 1 ]; then
+    exec "$CIUKI_FIT_CLANG" -DCIUKI_TEXT_AUDIT "$@" "$here/text_audit.c" -Wl,--wrap=fopen
+fi
+exec "$CIUKI_FIT_CLANG" -DCIUKI_TEXT_AUDIT "$@"

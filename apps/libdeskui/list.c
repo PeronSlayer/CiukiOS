@@ -30,6 +30,18 @@ static int name_width(const struct du_widget *w)
     return widest < 90 ? 90 : widest > 240 ? 240 : widest;
 }
 
+/* fx-l10nfit: pixels the widest text of one column needs, so that a page
+ * can size a list or a column from its (translated) items. */
+int du_list_text_width(const struct du_widget *w, unsigned column)
+{
+    int widest = 0;
+    for (unsigned i = 0; i < w->count && column < DU_COLUMNS; i++) {
+        int t = w->items[i].text[column] ? du_text_width(w->items[i].text[column]) : 0;
+        if (t > widest) widest = t;
+    }
+    return widest;
+}
+
 static struct layout compute(const struct du_widget *w)
 {
     struct layout l; memset(&l, 0, sizeof(l));

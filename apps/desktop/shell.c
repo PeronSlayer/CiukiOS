@@ -2103,8 +2103,10 @@ static void draw_taskbar(struct desktop *d, struct desk_box clip)
             tc.clip = du_intersection(bc.clip, (struct du_rect){button.x + desk_scale(24), button.y, button.w - desk_scale(28), button.h});
             int font = active ? t->font_bold : t->font_ui;
             p=painter(&tc);
+            DESK_TEXT_AUDIT_SCOPE("taskbar-button");
             desk_paint_text_ellipsis(&p,font,button.x+desk_scale(25)+dy,button.y+(button.h+desk_font_cap(font))/2+dy,title,button.w-desk_scale(30)-dy,
                                     active ? t->task_active_text : t->taskbar_text);
+            DESK_TEXT_AUDIT_SCOPE(NULL);
         }
         /* KB-13: the button in keyboard focus carries the theme's focus cue. */
         if (d->sh.taskbar_key && d->sh.task_pick == i)
@@ -5062,6 +5064,7 @@ static void push_button(struct du_canvas *c, struct desk_box b, const char *labe
         if (def) { du_outline(c, face, DU_DARK); face = (struct du_rect){b.x + 1, b.y + 1, b.w - 2, b.h - 2}; }
         du_edge(c, face, DU_BUTTON_EDGE);
     }
+    if (du_label_width(label) + 8 > b.w) DESK_TEXT_AUDIT("box:button", label, (size_t)-1, b.x, b.y, du_label_width(label) + 8, b.h, b.x, b.y, b.w, b.h);
     du_label(c, b.x + (b.w - du_label_width(label)) / 2, b.y + (b.h - DU_GLYPH_H) / 2, label, SH_INK, 1);
 }
 static void multiline(struct du_canvas *c, int32_t x, int32_t y, const char *text, uint32_t colour)
@@ -5075,8 +5078,16 @@ static void multiline(struct du_canvas *c, int32_t x, int32_t y, const char *tex
         } else line[n++] = *s;
     }
 }
+/* fx-l10nfit: a tab is 76 px (the English labels) or as wide as its label in the bold face
+ * plus the toolkit's 18 px ("Riconoscimenti"); the tabs follow one another. */
+static int about_tab_width(int k)
+{ int w = du_text_width_font(desk_theme->font_bold, _(about_tabs[k])) + 18; return w > 76 ? w : 76; }
 static struct desk_box about_tab(struct desk_box content, int k)
-{ return (struct desk_box){content.x + 10 + k * 76, content.y + 8, 76, DU_TAB_H}; }
+{
+    int x = content.x + 10;
+    for (int i = 0; i < k; i++) x += about_tab_width(i);
+    return (struct desk_box){x, content.y + 8, about_tab_width(k), DU_TAB_H};
+}
 static void tab_strip(struct du_canvas *c, struct desk_box content, int active)
 {
     /* The toolkit's tab control (widgets.c draw_tabs) on the fixed About tabs. */
@@ -5103,6 +5114,7 @@ static void tab_strip(struct du_canvas *c, struct desk_box content, int active)
             if (sel) du_hline(c, r.x + 1, base, r.w - 3, DU_FACE);
         }
         int font = sel ? t->font_bold : t->font_ui, tw = du_text_width_font(font, _(about_tabs[k]));
+        if (tw + 6 > tb.w) DESK_TEXT_AUDIT("box:tabs", _(about_tabs[k]), (size_t)-1, tb.x, tb.y, tw + 6, DU_TAB_H, tb.x, tb.y, tb.w, DU_TAB_H);
         du_text_font(c, font, r.x + (r.w - tw) / 2, r.y + (DU_TAB_H - 2 - DU_GLYPH_H) / 2 + (sel ? 1 : 0), _(about_tabs[k]), SH_INK);
     }
 }
