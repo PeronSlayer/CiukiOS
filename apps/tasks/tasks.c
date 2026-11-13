@@ -14,6 +14,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "l10n.h"
+#include "../libdeskui/mailbox.h"   /* du_file_icons_take_retry (fx-progicon) */
 enum { T_REFRESH = 1, T_SAMPLE, T_ICONS };
 #define QUERY_RETRY_NS 2000000000ull
 struct tasks_app {
