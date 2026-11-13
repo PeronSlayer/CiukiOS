@@ -46,8 +46,16 @@ static void policy(void) {
     struct model m; struct cache_stats st;
     init(&m,1024*1024,512); dirty(&m,1);
     fs_lock_take(&m.cache.lock); uint32_t due=m.cache.next_writeback; fs_lock_drop(&m.cache.lock);
+    CHECK(cache_writer_wait_ms(&m.cache,due-25,250)==25);
+    CHECK(cache_writer_wait_ms(&m.cache,due-25,10)==10);
+    CHECK(!cache_writer_wait_ms(&m.cache,due,250));
+    CHECK(!cache_writer_wait_ms(&m.cache,due+1,250));
     CHECK(!cache_writeback_tick(&m.cache,due-1) && !m.calls);
     CHECK(!cache_writeback_tick(&m.cache,due) && m.calls==1 && m.flushes==1);
+    CHECK(cache_writer_wait_ms(&m.cache,due,250)==250);
+    m.cache.writeback_pending=true; m.cache.next_writeback=12;
+    CHECK(cache_writer_wait_ms(&m.cache,UINT32_MAX-12,250)==25);
+    m.cache.writeback_pending=false;
     CHECK(!cache_writeback_report(&m.cache,fs_now_ms()+5000,&st));
     dirty(&m,300); cache_stats(&m.cache,&st);
     CHECK(st.dirty_budget==131072 && st.throttle_bytes==262144 && st.dirty_bytes==300*512);

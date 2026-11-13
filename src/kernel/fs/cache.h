@@ -258,6 +258,8 @@ bool cache_writeback_due(const struct block_cache *, uint32_t now_ms);
 /* Writer event sleep (bounded safety poll), never a volume reservation.
  * Set writer_online only with a live service; standalone caches need none. */
 void cache_writer_wait(struct block_cache *, uint32_t max_ms);
+/* Housekeeping delay capped by the dirty-data deadline; zero means due. */
+uint32_t cache_writer_wait_ms(const struct block_cache *, uint32_t now, uint32_t max_ms);
 /* fx-23: wake the writer for explicit work (shutdown, census, log). */
 void cache_writer_kick(struct block_cache *);
 bool cache_writeback_report(struct block_cache *, uint32_t now_ms, struct cache_stats *);

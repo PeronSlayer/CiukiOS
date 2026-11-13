@@ -107,6 +107,15 @@ void proc_clock_seed(int64_t seconds, uint64_t tick)
     uint32_t flags = irq_save();
     seed_seconds = seconds;
     seed_tick = tick;
+    /* fx-idle43: timed words sleep until their deadline. A wall-clock step
+     * (settings, time sync or resume) must recheck REALTIME waits now; the
+     * absolute deadline remains on the waiter's stack. Do not dequeue it:
+     * a concurrent word wake still owns the ordinary FIFO result. */
+    for (struct ww_waiter *w = head; w; w = w->next)
+        if (w->realtime && w->task && w->task->state == T_BLOCKED) {
+            task_start(w->task);
+            g_need_resched = true;
+        }
     irq_restore(flags);
 }
 
@@ -134,6 +143,26 @@ bool proc_deadline_passed(const struct ciuki_timespec *deadline, uint32_t clock)
         return false;
     return now.tv_sec > deadline->tv_sec ||
            (now.tv_sec == deadline->tv_sec && now.tv_nsec >= deadline->tv_nsec);
+}
+
+/* Called under the wait queue's IRQ lock, after the expired check. Round up
+ * to a whole PIT tick, and cap distant dates before multiplication. Unsigned
+ * subtraction also handles a negative realtime seed without signed overflow.
+ * A half-range-safe horizon is rechecked if it ever expires. */
+static uint64_t word_deadline_tick(const struct ciuki_timespec *deadline, uint32_t clock)
+{
+    struct ciuki_timespec current;
+    proc_clock_now(clock, &current);
+    uint64_t seconds = (uint64_t)deadline->tv_sec - (uint64_t)current.tv_sec;
+    int64_t ns = (int64_t)deadline->tv_nsec - current.tv_nsec;
+    if (ns < 0) { seconds--; ns += 1000000000; }
+    const uint64_t horizon = 1ull << 62;
+    uint64_t ms = horizon;
+    if (seconds <= horizon / 1000) {
+        ms = seconds * 1000 + (uint64_t)(ns + 999999) / 1000000;
+        if (ms > horizon) ms = horizon;
+    }
+    return g_ticks + ms;
 }
 
 int proc_wait_word(uint32_t word, uint32_t expected, uint32_t deadline_va, uint32_t clock)
@@ -166,6 +195,7 @@ int proc_wait_word(uint32_t word, uint32_t expected, uint32_t deadline_va, uint3
     }
     struct ww_waiter *w = &t->word_wait;
     ww_enqueue(w, &key, g_current, observed, expected);
+    w->realtime = deadline_va && clock == CLOCK_REALTIME;
     while (w->queued) {
         if (deadline_va && proc_deadline_passed(&deadline, clock)) {
             ww_interrupt(w, -ETIMEDOUT);
@@ -175,9 +205,9 @@ int proc_wait_word(uint32_t word, uint32_t expected, uint32_t deadline_va, uint3
             ww_interrupt(w, -EINTR);
             break;
         }
-        /* Poll the absolute domain each timer quantum; no conversion can
-         * overflow and no timeout can be reported before its deadline. */
-        if (deadline_va) ktimer_wait_task(g_current, g_ticks + 1);
+        /* Linux v6.1 futex_wait_queue: arm the timeout once and block on
+         * the word. Spurious wakes and realtime steps recheck the domain. */
+        if (deadline_va) ktimer_wait_task(g_current, word_deadline_tick(&deadline, clock));
         else g_current->wake_tick = 0;
         g_current->state = T_BLOCKED;
         irq_restore(flags);

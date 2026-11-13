@@ -125,9 +125,11 @@ void kmutex_unlock(struct kmutex *m)
     while (*p!=m) { CHECK(*p && (*p)->owner!=g_current); p=&(*p)->held_next; } /* unlock order */
     *p=m->held_next; m->held_next=0; m->owner=0;
 }
+static void (*audio_wait_hook)(uint64_t);
 bool kwait_wait_until(struct kwait *q, kwait_cond_fn condition, void *arg, uint64_t deadline)
 {
     (void)q;
+    if (audio_wait_hook) audio_wait_hook(deadline);
     while (!condition(arg) && !deadline_passed(deadline)) task_sleep_ms(1);
     return condition(arg);
 }

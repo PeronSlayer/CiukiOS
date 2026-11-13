@@ -725,7 +725,7 @@ static void audio_worker_wait(void)
     bool fullscreen=display_fullscreen_active && display_fullscreen_active();
     bool auxiliary_running=audio_playback_running && audio_playback_running();
     unsigned wait_ms=cursor_retry ? 1 : audio.running || auxiliary_running ? (fullscreen ? 2 : 4) :
-        b.published && b.published<audio.lead_periods ? 1 : 50;
+        b.published && b.published<audio.lead_periods ? 1 : 0;
     /* A ready condition returns without sleeping. Retain pending work and
      * force one real block between services. Aggregate device credit remains
      * scheduler-owned; annotations preserve the existing active wake bounds. */
@@ -733,7 +733,10 @@ static void audio_worker_wait(void)
         task_device_deadline(g_current, audio.running ? deadline_after_ms(1) : 0);
         task_sleep_ms(1);
     }
-    uint64_t deadline = deadline_after_ms(wait_ms);
+    /* fx-idle43: a stopped, primed/empty transport has no DMA deadline.
+     * Writers, VM source changes, playback and IRQs already signal changed.
+     * UINT64_MAX is kwait's explicit no-timer sentinel. */
+    uint64_t deadline = wait_ms ? deadline_after_ms(wait_ms) : UINT64_MAX;
     task_device_deadline(g_current, audio.running ? deadline : 0);
     kwait_wait_until(&audio.changed, refill_pending, 0, deadline);
 }
@@ -757,7 +760,7 @@ static void audio_worker(void *arg)
          * poll starved ring-3 tasks (F0 preempt, image 7ab10f64). The IRQ and
          * the stream writers wake `changed`; the deadline is only a safety net:
          * short while the first periods are published, under half a period
-         * while running, long when idle. */
+         * while running, no timer when stopped and idle. */
         audio_worker_wait();
     }
 }

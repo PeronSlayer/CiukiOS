@@ -287,6 +287,18 @@ static void native_comparison(void)
     CHECK(fbdev_accel_validate(g_ticks+100,cancel_check,NULL,&tested)==-EINTR && !submissions && !syncs);
     CHECK(!fbdev_accel_validate(g_ticks+100,NULL,NULL,&tested) && tested==15 && !memcmp(before,pixels,sizeof(pixels)));
     CHECK(!native_count[0] && !native_count[1] && submissions>=6);
+    /* fx-idle43: setup/diagnostic commands leave the engine unused. The
+     * desktop's actual FILL and COPY requests establish presenter evidence. */
+    struct ciuki_display_engine_info info;
+    CHECK(!fbdev_engine_info(42,&info) && info.ready && !info.native_used);
+    struct ciuki_accel_request q={.size=sizeof(q),.generation=42,.operation=CIUKI_ACCEL_FILL,
+        .colour=0x123456,.rect={.dst_x=0,.dst_y=0,.width=8,.height=8}};
+    CHECK(!fbdev_accel_request(&q));
+    q.operation=CIUKI_ACCEL_COPY; q.rect=(struct ciuki_rect){0,0,8,8,8,8};
+    CHECK(!fbdev_accel_request(&q));
+    CHECK(!fbdev_engine_info(42,&info) && info.native_used &&
+          info.native[CIUKI_ENGINE_FILL]==1 && info.native[CIUKI_ENGINE_COPY]==1);
+    puts("fx-idle43 2D presenter: diagnostics unused, completed desktop FILL/COPY counted native PASS");
     setup(); g_boot.flags=CBI_F_HW_CHECK; native_cursor=true;
     CHECK(!fbdev_accel_diagnostic(NULL,g_ticks+100,NULL,NULL,&tested) && tested==31 && cursor_checks==1 && stops==1 && !acceleration);
     CHECK(!native_count[0] && !native_count[1]);

@@ -213,6 +213,9 @@ int storage_activate_removable(struct storage *, struct blkdev *);
  * 128-sector step per volume per call, paced to a quarter of the device
  * time it used; returns the number of counts still running. */
 unsigned storage_census_service(struct storage *, uint32_t now_ms);
+/* Housekeeping may coalesce to 250 ms; a running census keeps its deadline.
+ * cache_writer_wait separately shortens this for writeback and publisher kicks. */
+uint32_t storage_writer_wait_ms(struct storage *, uint32_t now_ms);
 void storage_boot_services_start(struct storage *, bool disk_log, bool paging);
 void storage_boot_services_service(struct storage *); /* separate writer turn, never census I/O */
 /* fx-23: name drive reservations held for 2 s or more, once per hold. */

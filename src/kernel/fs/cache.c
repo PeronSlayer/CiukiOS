@@ -1736,11 +1736,22 @@ bool cache_writeback_due(const struct block_cache *c, uint32_t now) {
     return __atomic_load_n(&c->writeback_pending,__ATOMIC_ACQUIRE) &&
         (int32_t)(now-__atomic_load_n(&c->next_writeback,__ATOMIC_ACQUIRE))>=0;
 }
+uint32_t cache_writer_wait_ms(const struct block_cache *c, uint32_t now, uint32_t max_ms) {
+    if (__atomic_load_n(&c->writeback_pending,__ATOMIC_ACQUIRE)) {
+        int32_t left=(int32_t)(__atomic_load_n(&c->next_writeback,__ATOMIC_ACQUIRE)-now);
+        if (left<=0) return 0;
+        if ((uint32_t)left<max_ms) return (uint32_t)left;
+    }
+    return max_ms;
+}
 void cache_writer_wait(struct block_cache *c, uint32_t ms) {
     (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
     /* Kicks from here on (publishers hold the cache lock) wake this wait. */
     __atomic_store_n(&c->writer_kick_pending,false,__ATOMIC_RELEASE);
-    if (!cache_writeback_due(c,fs_now_ms())) wait_event(c,&c->writer_kick,ms);
+    /* fx-idle43: housekeeping can sleep longer than dirty-data writeback.
+     * Recheck under the publisher's lock before registering the event wait. */
+    ms=cache_writer_wait_ms(c,fs_now_ms(),ms);
+    if (ms) wait_event(c,&c->writer_kick,ms);
     fs_lock_drop(&c->lock);
 }
 bool cache_writeback_report(struct block_cache *c, uint32_t now, struct cache_stats *out) {
