@@ -63,6 +63,16 @@ class DesktopFolderTests(unittest.TestCase):
                     deferred=subprocess.run([str(binary),mode],capture_output=True,text=True,env=env,timeout=30)
                     self.assertEqual(deferred.returncode,0,deferred.stdout+'\n'+deferred.stderr)
                     print(deferred.stdout.strip())
+            # fx-deskicons: the classic icon functions through desk_input; frames for review in build/codex/deskicons.
+            icon_frames=folder / 'deskicons';icon_frames.mkdir()
+            icons=subprocess.run([str(binary),'--deskicons',str(icon_frames),str(portrait)],capture_output=True,text=True,env=env,timeout=60)
+            icon_review=ROOT / 'build/codex/deskicons' / os.environ.get('DESKICONS_LABEL','after')
+            icon_review.mkdir(parents=True,exist_ok=True)
+            for raw in icon_frames.glob('*.xrgb'):
+                (icon_review / (raw.stem+'.png')).write_bytes(png(raw.read_bytes(),1024,768))
+            self.assertEqual(icons.returncode,0,icons.stdout+'\n'+icons.stderr)
+            self.assertIn('PASS fx-deskicons:',icons.stdout)
+            print(icons.stdout.strip())
             result=subprocess.run([str(binary),str(frames),str(portrait)],capture_output=True,text=True,env=env,timeout=30)
             self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
             print(result.stdout.strip())

@@ -1113,6 +1113,7 @@ int desk_v3_dialog_accept(struct desktop *);
 struct ciuki_w32_fault;
 void desk_w32_fault_dialog(struct desktop *, const struct ciuki_w32_fault *);
 void desk_links_refresh(struct desktop *);
+void desk_shell_icon_cells(struct desktop *, int (*xy)[2], unsigned count);   /* fx-deskicons: nearest free icon cells */
 int desk_link_launch(struct desktop *, unsigned);
 void desk_dos_pointer(struct desktop *);   /* fx-pif: a DOS window's exclusive mouse */
 int desk_ignore_sigpipe(void);

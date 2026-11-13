@@ -100,6 +100,7 @@ static int internal_find(const struct desktop *d, int kind);
 static void desktop_icon_rename_begin(struct desktop *, int);
 static int icons_layout(struct desktop *);
 static void desktop_arrange(struct desktop *, int sort, int automatic);
+static void desktop_line_up(struct desktop *);
 /* fx-19 selection and drag session (defined after the icon painter). */
 static int drop_lit(const struct desktop *d, int k);
 static void dnd_commit(struct desktop *d, unsigned effect);
@@ -1506,28 +1507,7 @@ static void act(struct desktop *d, const struct sh_item *it)
         break;
     case SH_ACT_ARRANGE: {
         if (!it->arg) { if (!d->safe_mode) cfg_icons_arrange_at(&d->sh.cfg,d->width,d->height); }
-        else {
-            uint8_t occupied[512]={0};
-            int cw=d->sh.icon_count ? d->sh.icons[0].box.w : 96;
-            int ch=d->sh.icon_count ? d->sh.icons[0].box.h : 94;
-            int columns=((int)d->width-8)/cw,rows=((int)d->height-2*DESK_BAR-14)/ch;
-            if (columns<1) columns=1;
-            if (rows<1) rows=1;
-            int cells=columns*rows;
-            if (cells>4096) cells=4096;
-            for (int k=0;k<d->sh.icon_count && k<cells;k++) {
-                struct desk_box b=d->sh.icons[k].box;
-                int col=(b.x-8+cw/2)/cw,row=(b.y-DESK_BAR-10+ch/2)/ch;
-                if (col<0) col=0;
-                if (row<0) row=0;
-                if (col>=columns) col=columns-1;
-                if (row>=rows) row=rows-1;
-                int slot=(col*rows+row)%cells;
-                while (occupied[slot/8] & (1u<<(slot%8))) slot=(slot+1)%cells;
-                occupied[slot/8]|=1u<<(slot%8);
-                if (!d->safe_mode) cfg_icon_move_at(&d->sh.cfg,icon_position_name(d,k),d->width,d->height,8+(slot/rows)*cw,DESK_BAR+10+(slot%rows)*ch);
-            }
-        }
+        else desktop_line_up(d);
         d->sh.want_save=1;
         d->sh.icon_selected = -1;
         desk_shell_apply(d);
@@ -2638,8 +2618,9 @@ static void draw_tooltip(struct desktop *d, struct desk_box clip)
  * label (and theme text mode) and cached; a repaint only blends it. */
 #define SH_LABEL_FONT (desk_item_native(AP_ICON,DESK_NATIVE_FONT) ? d->sh.cfg.icon_font : desk_item_font(AP_ICON))
 /* fx-themes: the skin's label block (halo, pitch, 48 px icon) while the scheme leaves the Icon item alone at 96 DPI. */
+static int icon_px(void);
 #define SH_LABEL_NATIVE (desk_item_native(AP_ICON,DESK_NATIVE_SIZE|DESK_NATIVE_FONT|DESK_NATIVE_COLOUR) && desk_item_native(AP_ICON_X,DESK_NATIVE_SIZE) && \
-                         desk_item_native(AP_ICON_Y,DESK_NATIVE_SIZE) && desk_scale(1000)==1000)
+                         desk_item_native(AP_ICON_Y,DESK_NATIVE_SIZE) && desk_scale(1000)==1000 && icon_px()==SH_DESKTOP_ICON)
 #define ICON_CELL_W (d->sh.cfg.icon_spacing_x)
 #define ICON_CELL_H (d->sh.cfg.icon_spacing_y)
 #define SH_DESKTOP_ICON 48
@@ -2732,6 +2713,131 @@ static int icon_cell_h(const struct desktop *d)
     int room=icon_px()+desk_scale(6)+2*label_pitch(d)+desk_scale(6);
     return h<room ? room : h;
 }
+/* fx-deskicons: the desktop grid. Cell (0,0) is where the packed layout puts the first icon; rows fill the
+ * work area between the bars, columns run to the right (past the screen when there are more icons than
+ * visible cells, as the packed layout does). `used` holds one bit per cell, column-major. */
+struct icon_grid { int x0, y0, cw, ch, rows, cols; uint8_t used[512]; };
+static void grid_init(const struct desktop *d, struct icon_grid *g, int cw, int ch)
+{
+    memset(g,0,sizeof(*g));
+    g->x0=8; g->y0=DESK_BAR+10; g->cw=cw>0 ? cw : 1; g->ch=ch>0 ? ch : 1;
+    g->rows=((int)d->height-DESK_BAR-4-g->y0)/g->ch;
+    if (g->rows<1) g->rows=1;
+    if (g->rows>256) g->rows=256;
+    g->cols=((int)d->width-g->x0)/g->cw;
+    if (g->cols<1) g->cols=1;
+    while (g->cols*g->rows<d->sh.icon_count) g->cols++;
+    if (g->cols*g->rows>4096) g->cols=4096/g->rows;
+}
+static int grid_slot_used(const struct icon_grid *g, int slot) { return slot>=0 && slot<4096 && (g->used[slot/8]&(1u<<(slot%8))); }
+static void grid_slot_mark(struct icon_grid *g, int slot) { if (slot>=0 && slot<4096) g->used[slot/8]|=(uint8_t)(1u<<(slot%8)); }
+/* The free cell nearest to the point (x,y), an icon cell's top-left corner in desktop coordinates; the cell
+ * is taken. Ties go to the upper-left cell. Returns 0 when every cell is taken. */
+static int grid_take(struct icon_grid *g, int x, int y, int *out_x, int *out_y)
+{
+    int slot=-1; long long best=0;
+    for (int c=0;c<g->cols;c++) for (int r=0;r<g->rows;r++) {
+        if (grid_slot_used(g,c*g->rows+r)) continue;
+        long long dx=(long long)g->x0+(long long)c*g->cw-x, dy=(long long)g->y0+(long long)r*g->ch-y, distance=dx*dx+dy*dy;
+        if (slot<0 || distance<best) { slot=c*g->rows+r; best=distance; }
+    }
+    if (slot<0) return 0;
+    grid_slot_mark(g,slot);
+    *out_x=g->x0+(slot/g->rows)*g->cw; *out_y=g->y0+(slot%g->rows)*g->ch; return 1;
+}
+static void icon_box_clamp(const struct desktop *d, struct desk_box *b)
+{
+    if (b->x + b->w > (int)d->width) b->x = (int)d->width - b->w;
+    if (b->x < 0) b->x = 0;
+    if (b->y + b->h > (int)d->height - DESK_BAR) b->y = (int)d->height - DESK_BAR - b->h;
+    if (b->y < DESK_BAR + 10) b->y = DESK_BAR + 10;
+}
+/* A drop (marked_only: the marked icons, moved by (dx,dy)) or Line Up Icons (every icon, where it is): the
+ * icons go to the nearest free cells and every icon's position is saved, as a list view holds the position
+ * of all its items. Icons already on a free cell keep it. */
+static int icons_snap(struct desktop *d, int marked_only, int dx, int dy)
+{
+    struct icon_grid *grid=malloc(sizeof(*grid));
+    struct ciuki_settings *next=d->safe_mode ? NULL : malloc(sizeof(*next));
+    uint8_t *placed=calloc(d->sh.icon_count>0 ? (size_t)d->sh.icon_count : 1,1);
+    if (!grid || !placed || (!d->safe_mode && !next)) { free(grid); free(next); free(placed); return 0; }
+    int cw=icon_cell_w(d), ch=icon_cell_h(d), saved=1;
+    grid_init(d,grid,cw,ch);
+    if (next) *next=d->sh.cfg;
+    /* Pass 0: icons that stay and sit exactly on a free cell. Pass 1: the other icons that stay.
+     * Pass 2: the moved icons, each to the free cell nearest to where it was released. */
+    for (int pass=0;pass<3;pass++) for (int k=0;k<d->sh.icon_count;k++) {
+        struct desk_box *b=&d->sh.icons[k].box;
+        int moving=marked_only ? desk_shell_icon_marked(d,k) : 0;
+        int x=b->x+d->sh.icon_scroll, y=b->y, nx, ny;
+        if (moving) { if (pass!=2) continue; x+=dx; y+=dy; }
+        else {
+            int col=(x-grid->x0)/cw, row=(y-grid->y0)/ch;
+            int exact=x>=grid->x0 && y>=grid->y0 && (x-grid->x0)%cw==0 && (y-grid->y0)%ch==0 && col<grid->cols && row<grid->rows &&
+                      !grid_slot_used(grid,col*grid->rows+row);
+            if (pass==2 || placed[k] || (pass==0 && !exact)) continue;
+            placed[k]=1;
+            /* A drop leaves the other icons where they are; Line Up moves them to the grid. */
+            if (marked_only && !exact) { (void)grid_take(grid,x,y,&nx,&ny); if (next && !cfg_icon_move_at(next,icon_position_name(d,k),d->width,d->height,x,y)) saved=0; continue; }
+        }
+        damage(d,desk_shell_icon_extent(d,k));
+        if (grid_take(grid,x,y,&nx,&ny)) { b->x=nx-d->sh.icon_scroll; b->y=ny; }
+        else { b->x=x-d->sh.icon_scroll; b->y=y; icon_box_clamp(d,b); }
+        if (next && !cfg_icon_move_at(next,icon_position_name(d,k),d->width,d->height,b->x+d->sh.icon_scroll,b->y)) saved=0;
+        damage(d,desk_shell_icon_extent(d,k));
+    }
+    if (next && saved && !cfg_icon_grid_set_at(next,d->width,d->height,cw,ch)) saved=0;
+    if (next && saved) { d->sh.cfg=*next; d->sh.want_save=1; }
+    free(next); free(grid); free(placed);
+    d->sh.background_valid=0;
+    return saved;
+}
+/* The free grid cells nearest to `count` wanted cell corners (x,y pairs, replaced), for icons about to be
+ * created at a drop point: not under an icon on the desktop, nor under each other. */
+void desk_shell_icon_cells(struct desktop *d, int (*xy)[2], unsigned count)
+{
+    struct icon_grid *grid=malloc(sizeof(*grid));
+    if (!grid) return;
+    int cw=icon_cell_w(d), ch=icon_cell_h(d), x, y;
+    grid_init(d,grid,cw,ch);
+    for (int k=0;k<d->sh.icon_count;k++) {
+        int px=d->sh.icons[k].box.x+d->sh.icon_scroll, py=d->sh.icons[k].box.y;
+        int col=px>grid->x0 ? (px-grid->x0+cw/2)/cw : 0, row=py>grid->y0 ? (py-grid->y0+ch/2)/ch : 0;
+        if (row>=grid->rows) row=grid->rows-1;
+        grid_slot_mark(grid,col*grid->rows+row);
+    }
+    for (unsigned k=0;k<count;k++) if (grid_take(grid,xy[k][0],xy[k][1],&x,&y)) { xy[k][0]=x; xy[k][1]=y; }
+    free(grid);
+}
+/* Windows 98's Line Up Icons: every icon goes to the nearest free grid cell; nothing is sorted. */
+static void desktop_line_up(struct desktop *d)
+{
+    if (d->sh.cfg.icon_auto_arrange) return;   /* already packed on the grid */
+    if (!icons_snap(d,0,0,0)) desk_shell_message(d, _("Desktop"), _("No space remains for icon positions in desktop.cfg."), 1);
+}
+/* The saved positions of this resolution were made on a grid of ow x oh cells; the cell is now cw x ch
+ * (icon size, icon spacing, label font or scheme changed). Every saved icon keeps its column and row
+ * (docs/validation/fx-deskicons.md); icons whose cell no longer fits the work area take the nearest free one. */
+static void icons_regrid(struct desktop *d, int ow, int oh, int cw, int ch)
+{
+    struct icon_grid *grid=malloc(sizeof(*grid));
+    struct ciuki_settings *next=malloc(sizeof(*next));
+    if (!grid || !next) { free(grid); free(next); return; }
+    grid_init(d,grid,cw,ch); *next=d->sh.cfg;
+    int saved=1, moved=0;
+    /* Icons whose cell still exists keep it (pass 0) before the others look for the nearest free one. */
+    for (int pass=0;pass<2;pass++) for (int k=0;k<d->sh.icon_count;k++) {
+        const char *name=icon_position_name(d,k); int x,y,nx,ny;
+        if (!cfg_icon_position_at(&d->sh.cfg,name,d->width,d->height,&x,&y)) continue;
+        int col=x>grid->x0 ? (x-grid->x0+ow/2)/ow : 0, row=y>grid->y0 ? (y-grid->y0+oh/2)/oh : 0;
+        if ((col<grid->cols && row<grid->rows)!=(pass==0)) continue;
+        if (!grid_take(grid,grid->x0+col*cw,grid->y0+row*ch,&nx,&ny)) continue;
+        if (!cfg_icon_move_at(next,name,d->width,d->height,nx,ny)) saved=0;
+        moved=1;
+    }
+    if (saved && moved && cfg_icon_grid_set_at(next,d->width,d->height,cw,ch)) { d->sh.cfg=*next; d->sh.want_save=1; }
+    free(next); free(grid);
+}
 void desk_shell_positions_keep(struct desktop *d, const struct ciuki_settings *unsaved)
 {
     for (int k = 0; k < d->sh.icon_count; k++) {
@@ -2764,21 +2870,52 @@ static int icons_layout(struct desktop *d)
             snprintf(d->notice,sizeof(d->notice),_("Not enough memory to arrange desktop icons")); return 0;
         }
     }
+    int cw=icon_cell_w(d), ch=icon_cell_h(d);
+    /* fx-deskicons: the grid the saved positions were made on (the saved record, or the last layout of
+     * this session and resolution); a different cell now re-spaces them. */
+    {
+        int ow=0, oh=0;
+        if (!cfg_icon_grid_at(&d->sh.cfg,d->width,d->height,&ow,&oh) && d->sh.grid_w && d->sh.grid_res_w==d->width && d->sh.grid_res_h==d->height) {
+            ow=d->sh.grid_w; oh=d->sh.grid_h;
+        }
+        if (d->sh.icon_count) { d->sh.grid_w=cw; d->sh.grid_h=ch; d->sh.grid_res_w=d->width; d->sh.grid_res_h=d->height; }
+        if (ow && (ow!=cw || oh!=ch) && !d->sh.cfg.icon_auto_arrange && !d->safe_mode && d->sh.icon_count) icons_regrid(d,ow,oh,cw,ch);
+    }
+    struct icon_grid *grid=!order && d->sh.icon_count ? malloc(sizeof(*grid)) : NULL;
+    if (grid) {
+        /* The cells under icons with a saved position: an icon without one (a new file) takes its place in
+         * the column-major flow when that cell is free, otherwise the next free cell; never a taken one. */
+        grid_init(d,grid,cw,ch);
+        for (int k=0;k<d->sh.icon_count;k++) {
+            int px,py;
+            if (!cfg_icon_position_at(&d->sh.cfg,icon_position_name(d,k),d->width,d->height,&px,&py)) continue;
+            int col=px>grid->x0 ? (px-grid->x0+cw/2)/cw : 0, row=py>grid->y0 ? (py-grid->y0+ch/2)/ch : 0;
+            if (row>=grid->rows) row=grid->rows-1;
+            grid_slot_mark(grid,col*grid->rows+row);
+        }
+    }
     for (int slot = 0; slot < d->sh.icon_count; slot++) {
         int k=order ? order[slot] : slot;
-        if (y + icon_cell_h(d) > bottom && y > top) { y = top; x += icon_cell_w(d); }
+        if (y + ch > bottom && y > top) { y = top; x += cw; }
         int px=x,py=y;
         const char *name=icon_position_name(d, k);
         if (!d->sh.cfg.icon_auto_arrange && cfg_icon_position_at(&d->sh.cfg,name,d->width,d->height,&px,&py)) {
-            if (px+icon_cell_w(d)>(int)d->width) px=(int)d->width-icon_cell_w(d);
+            if (px+cw>(int)d->width) px=(int)d->width-cw;
             if (px<0) px=0;
-            if (py+icon_cell_h(d)>bottom) py=bottom-icon_cell_h(d);
+            if (py+ch>bottom) py=bottom-ch;
             if (py<top) py=top;
+        } else if (grid) {
+            int cell=slot;
+            while (grid_slot_used(grid,cell)) cell++;
+            grid_slot_mark(grid,cell);
+            px=grid->x0+(cell/grid->rows)*cw; py=grid->y0+(cell%grid->rows)*ch;
         }
-        d->sh.icons[k].box = (struct desk_box){px, py, icon_cell_w(d), icon_cell_h(d)};
+        d->sh.icons[k].box = (struct desk_box){px, py, cw, ch};
         if (positions && !cfg_icon_move_at(positions,name,d->width,d->height,px,py)) saved=0;
-        y += icon_cell_h(d);
+        y += ch;
     }
+    free(grid);
+    if (positions && saved && !cfg_icon_grid_set_at(positions,d->width,d->height,cw,ch)) saved=0;
     int right=0;
     for (int k=0;k<d->sh.icon_count;k++) {
         struct desk_box b=d->sh.icons[k].box;
@@ -3063,7 +3200,15 @@ static int label_lines(const struct desktop *d, const char *label, char lines[LA
     }
     return n ? n : 1;
 }
-static int icon_px(void) { return desk_appearance_active ? desk_scale((desk_appearance.effects&AP_LARGE_ICONS) ? 48 : desk_appearance.item[AP_ICON].size) : SH_DESKTOP_ICON; }
+/* fx-deskicons: "Use large icons" is Windows 98's 32 -> 48 px step. The skin's own icon is already 48 px,
+ * where the option did nothing; it takes the same step up from there (48 -> 64 px). */
+static int icon_px(void)
+{
+    if (!desk_appearance_active) return SH_DESKTOP_ICON;
+    int size=desk_appearance.item[AP_ICON].size;
+    if (desk_appearance.effects&AP_LARGE_ICONS) size=size<48 ? 48 : size*4/3;
+    return desk_scale(size);
+}
 static int label_pitch(const struct desktop *d) { return !SH_LABEL_NATIVE ? desk_font_line(SH_LABEL_FONT)+desk_scale(2) : LABEL_PITCH; }
 /* Lines icon k's whole label needs (at most LABEL_MAX_LINES). */
 static int icon_lines_full(const struct desktop *d, int k)
@@ -3553,7 +3698,7 @@ static void dnd_free(struct desktop *d)
     for (unsigned i = 0; g->paths && i < g->count; i++) free(g->paths[i]);
     free(g->paths); free(g->types); free(g->items); g->items=NULL;
     g->paths = NULL; g->types = NULL; g->count = 0;
-    g->loading=0;
+    g->loading=0; g->saving=0; g->released=0;
 }
 /* Which object is under the pointer and what a drop there would do. */
 static void dnd_evaluate(struct desktop *d)
@@ -3607,7 +3752,7 @@ static void dnd_evaluate(struct desktop *d)
         }
     } else if (window >= 0) {
         const struct desk_client *c = &d->clients[window];
-        if (desk_modal_target(d, window) == window && desk_contains(desk_content(c), x, y) && g->count) {
+        if (desk_modal_target(d, window) == window && desk_contains(desk_content(c), x, y) && g->count && !(g->source<0 && g->saving)) {
             if (files_target(d, window)) {
                 kind = SH_DROP_FILES; target = window;
                 if (g->status_target == window) { effect = g->effect; allowed = g->allowed; }
@@ -3766,9 +3911,15 @@ static void dnd_desktop_begin(struct desktop *d, unsigned button)
     g->start_x=d->sh.drag_start_x; g->start_y=d->sh.drag_start_y;
     d->sh.icon_drag = -1; d->sh.icon_pending = 0;
     if (d->wake && g->count) {
+        /* fx-deskicons: the drag starts at once. Only a Files or program window reads the manifest the
+         * worker writes; waiting for that write before the drag began lost every drag released before the
+         * disk answered (and all of them while another folder operation ran), with no drag image meanwhile.
+         * Until the manifest is on disk a window is not a target; the desktop, its icons, the Recycle Bin,
+         * the Start menu and the toolbars take the drop from the captured items. */
         int r=desk_folder_drag_save_async(d,button);
-        if (r) { dnd_free(d); desk_shell_notify_error(d,_("Cannot prepare drag"),r); }
-        else g->loading=1;
+        g->saving=r ? 2 : 1;
+        if (r && r!=-EBUSY) desk_shell_notify_error(d,_("Cannot prepare drag"),r);   /* busy: another folder operation holds the worker */
+        dnd_start(d,g->start_x,g->start_y);
         return;
     }
     if (g->count && desk_folder_drag_save(d, g->paths, g->types, g->count)) { dnd_free(d); g->count = 0; }
@@ -3777,8 +3928,16 @@ static void dnd_desktop_begin(struct desktop *d, unsigned button)
 void desk_shell_drag_ready(struct desktop *d,int error,char **paths,char *types,struct desk_file_item *items,unsigned count)
 {
     struct sh_dnd *g=&d->sh.dnd;
+    if (!paths && !count && !g->loading) {
+        /* The desktop's own manifest: windows become targets of the drag that asked for it. */
+        if (g->active && g->source<0 && g->saving==1) {
+            g->saving=error ? 2 : 0;
+            if (!g->menu) { dnd_evaluate(d); dnd_image_damage(d); desk_cursor_update(d); }
+        }
+        return;
+    }
     unsigned held=g->button==CIUKI_BUTTON_RIGHT ? 2u : 1u;
-    int valid=g->loading && (d->buttons&held) && !d->power.state && !g->active;
+    int valid=g->loading && ((d->buttons&held) || g->released) && !d->power.state && !g->active;
     if (g->source>=0) valid=valid && g->source<DESK_CLIENTS && d->clients[g->source].window &&
         d->clients[g->source].pid==g->source_pid && d->clients[g->source].window_id==g->source_window_id;
     if (error || !valid) {
@@ -3788,6 +3947,17 @@ void desk_shell_drag_ready(struct desktop *d,int error,char **paths,char *types,
         return;
     }
     if (g->source>=0) { g->paths=paths; g->types=types; g->items=items; g->count=count; g->icon_count=0; }
+    if (g->released) {
+        /* The drop point is where the button went up, not where the pointer is now. A Files or program
+         * window negotiates its effect over several messages and cannot take a drop already made. */
+        int32_t mx=d->mouse_x, my=d->mouse_y;
+        d->mouse_x=g->release_x; d->mouse_y=g->release_y;
+        g->loading=0; g->released=0; dnd_start(d,g->start_x,g->start_y);
+        if (g->kind==SH_DROP_FILES || g->kind==SH_DROP_APP || g->kind==SH_DROP_TASK) desk_shell_drag_cancel(d);
+        else dnd_commit(d,g->effect);
+        d->mouse_x=mx; d->mouse_y=my; desk_cursor_update(d);
+        return;
+    }
     g->loading=0; dnd_start(d,g->start_x,g->start_y);
 }
 static void dnd_finish(struct desktop *d, unsigned performed)
@@ -3825,21 +3995,9 @@ static void dnd_reposition(struct desktop *d)
         icons_layout(d); d->sh.background_valid=0; damage_all(d); return;
     }
     int dx = g->menu ? g->menu_x - g->start_x : d->mouse_x - g->start_x, dy = g->menu ? g->menu_y - g->start_y : d->mouse_y - g->start_y;
-    int saved = 1;
-    for (int k = 0; k < d->sh.icon_count; k++) if (desk_shell_icon_marked(d, k)) {
-        struct desk_box *b = &d->sh.icons[k].box; damage(d, desk_shell_icon_extent(d,k));
-        b->x += dx; b->y += dy;
-        if (b->x < 0) b->x = 0;
-        if (b->x + b->w > (int)d->width) b->x = (int)d->width - b->w;
-        if (b->y < DESK_BAR + 10) b->y = DESK_BAR + 10;
-        if (b->y + b->h > (int)d->height - DESK_BAR) b->y = (int)d->height - DESK_BAR - b->h;
-        if (!d->safe_mode) {
-            if (cfg_icon_move_at(&d->sh.cfg, icon_position_name(d, k),d->width,d->height, b->x+d->sh.icon_scroll, b->y)) d->sh.want_save = 1; else saved = 0;
-        }
-        damage(d, desk_shell_icon_extent(d,k));
-    }
-    d->sh.background_valid = 0;
-    if (!saved) desk_shell_message(d, _("Desktop"), _("No space remains for icon positions in desktop.cfg."), 1);
+    /* fx-deskicons: each dropped icon lands on the free grid cell nearest to its release point, never on
+     * another icon; every position is saved. */
+    if (!icons_snap(d,1,dx,dy)) desk_shell_message(d, _("Desktop"), _("No space remains for icon positions in desktop.cfg."), 1);
 }
 static void dnd_commit(struct desktop *d, unsigned effect)
 {
@@ -5506,7 +5664,13 @@ int desk_shell_button(struct desktop *d, int button, int down)
     /* fx-19: a drag session sees the buttons first (drop, right-drag menu);
      * a release still reaches the source window that holds the button. */
     if (d->sh.dnd.loading) {
-        if (!down && (unsigned)button==d->sh.dnd.button) desk_shell_drag_cancel(d);
+        /* fx-deskicons: a left release over the desktop before the worker has read the Files manifest is
+         * still a drop: it is made at this point when the items arrive (it used to cancel the drag). A
+         * release over a window ends the drag as before (the source's own window in most cases). */
+        if (!down && (unsigned)button==d->sh.dnd.button) {
+            if (button==CIUKI_BUTTON_LEFT && d->sh.dnd.source>=0 && desk_hit(d,d->mouse_x,d->mouse_y)<0 && !d->sh.levels) { d->sh.dnd.released=1; d->sh.dnd.release_x=d->mouse_x; d->sh.dnd.release_y=d->mouse_y; }
+            else desk_shell_drag_cancel(d);
+        }
         return down; /* retain source release routing; ignore new presses */
     }
     if (d->sh.dnd.active && !d->sh.dnd.menu) return desk_shell_drag_button(d, button, down) && down;

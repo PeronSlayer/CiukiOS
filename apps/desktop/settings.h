@@ -184,6 +184,9 @@ int cfg_builtin_theme_use(struct ciuki_settings *, unsigned index);
 int cfg_icon_position_at(const struct ciuki_settings *, const char *, unsigned width, unsigned height, int *, int *);
 int cfg_icon_move_at(struct ciuki_settings *, const char *, unsigned width, unsigned height, int, int);
 int cfg_icons_arrange_at(struct ciuki_settings *, unsigned width, unsigned height);
+/* fx-deskicons: the icon cell the positions of one resolution were saved on (the grid they are rescaled from). */
+int cfg_icon_grid_at(const struct ciuki_settings *s, unsigned w, unsigned h, int *cell_w, int *cell_h);
+int cfg_icon_grid_set_at(struct ciuki_settings *s, unsigned w, unsigned h, int cell_w, int cell_h);
 int cfg_icon_label(const struct ciuki_settings *, const char *, char *, size_t);
 int cfg_icon_label_set(struct ciuki_settings *, const char *, const char *);
 void cfg_icon_label_forget(struct ciuki_settings *, const char *);
