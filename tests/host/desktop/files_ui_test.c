@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <string.h>
 #include <pthread.h>
+#include "program_icon_fixture.h"
 
 static void raw_files_event(struct du_ui *u,const struct du_event *e,void *arg)
 { files_event(u,e,arg); }
@@ -1060,6 +1061,43 @@ static void system_name_tests(void)
 #include "files_thumbnails_test.inc"
 
 static int ui_sharing(struct files_app *a, const char *path) { (void)a; (void)path; return 0; }
+static void program_sidecar_tests(void)
+{
+    char root[1024]; snprintf(root,sizeof(root),"%s/program-icons",getenv("TMPDIR"));
+    assert(!mkdir(root,0700)); program_icon_fixture(root);
+    du_file_icons_stop(); assert(!du_file_icons_root(root));
+    fake_image_tree();
+    const char *names[]={"custom","missing","bad","huge","calc"};
+    for (unsigned i=0;i<5;i++) {
+        char path[FM_PATH]; snprintf(path,sizeof(path),"/Programs/%s",names[i]);
+        int at=fake_file(path,4,0); assert(at>=0); fake_nodes[at].meta.exec=1;
+    }
+    fake_create("/Programs/Suite",FM_DIR);
+    int at=fake_file("/Programs/Suite/custom",4,0); assert(at>=0); fake_nodes[at].meta.exec=1;
+    at=fake_file("/Programs/Suite/app.elf",4,0); assert(at>=0); fake_nodes[at].meta.exec=1;
+    du_init(&ui,pixels,WIDTH,HEIGHT); memset(&app,0,sizeof(app)); app.test=1;
+    assert(!files_setup(&app,&ui,&fake_vfs,"/Programs"));
+    for (unsigned view=0;view<2;view++) {
+        du_get(&ui,107)->view=view ? DU_DETAILS : DU_ICONS; files_update(&app);
+        for (unsigned i=0;i<5;i++) {
+            int row=list_find(names[i]); assert(row>=0);
+            const uint32_t *small=app.rows[row].icon16,*large=app.rows[row].icon32; assert(small && large);
+            if (!i) assert(small[0]==PROGRAM_ICON_COLOR && large[0]==PROGRAM_ICON_COLOR);
+            else if (i<4) assert(small==du_icon_argb("application-x-executable",16));
+            else assert(small==du_icon_argb(du_icon_name("program:calc"),16));
+        }
+    }
+    assert(!files_navigate(&app,"/Programs/Suite")); files_update(&app);
+    for (unsigned i=0;i<2;i++) {
+        int row=list_find(i ? "app.elf" : "custom"); assert(row>=0);
+        assert(app.rows[row].icon16[0]==PROGRAM_ICON_COLOR && app.rows[row].icon32[0]==PROGRAM_ICON_COLOR);
+    }
+    struct du_file_icon_stats before,after; du_file_icons_snapshot(&before);
+    files_update(&app); files_update(&app); du_file_icons_snapshot(&after);
+    assert(before.extracted==after.extracted);
+    files_destroy(&app); fake_assert_clean(); du_file_icons_stop(); assert(!du_file_icons_root(NULL));
+    puts("PASS Files native icons: icons/details, valid/missing/malformed/oversized, built-in, subfolder/suffix and cache");
+}
 int main(int argc, char **argv)
 {
     out_dir = argc > 1 ? argv[1] : NULL;
@@ -1299,6 +1337,7 @@ int main(int argc, char **argv)
     file_drag_tests();
     system_name_tests();
     thumbnail_tests(argc>3 ? argv[3] : NULL);
+    program_sidecar_tests();
     free(pixels);
     puts("PASS Files UI: script checkpoints 1-5, views, sorting, selection, context menus, properties, replace, Copy of, rename errors, tree, address, open, help/about");
     return 0;

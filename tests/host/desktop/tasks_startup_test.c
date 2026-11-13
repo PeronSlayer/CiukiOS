@@ -77,7 +77,22 @@ static int tasks_test_run(struct du_window *w,void (*idle)(void *),void *arg)
     assert(desktop.clients[0].window && desktop.focus==0 && w->configured && frames);
     assert(!strcmp(desktop.clients[0].title,_("Task Manager")));
     assert(a->model.window_count==1 && a->model.windows[0].pid==42);
+    assert(!strcmp(a->model.windows[0].path,"/Programs/tasks"));
     assert(tm_find(&a->model,90) && tm_find(&a->model,96));
+    /* Icon publications still reach the view with process refresh paused. */
+    activate(a,M_PAUSED);
+    unsigned icon_timer=0;
+    for (unsigned i=0;i<DU_TIMERS;i++) if (a->ui.timers[i].active) {
+        assert(a->ui.timers[i].id!=T_REFRESH && a->ui.timers[i].id!=T_SAMPLE);
+        icon_timer+=a->ui.timers[i].id==T_ICONS;
+    }
+    assert(icon_timer==1);
+    du_file_icons_invalidate();
+    unsigned published=du_file_icons_generation();
+    struct du_event icon_tick={.type=DU_EV_TICK,.id=T_ICONS};
+    a->ui.event(&a->ui,&icon_tick,a->ui.user);
+    assert(a->icon_generation>=published);
+    activate(a,M_NORMAL);
     /* User-facing menu/Run launch admission, including restoring a minimized window. */
     desk_minimize(&desktop,0); assert(desktop.clients[0].minimized);
     assert(desk_task_launch(&desktop,"tasks",NULL)==42 && !launches);
@@ -121,6 +136,7 @@ int main(int argc,char **argv)
     strcpy(desktop.programs[0].name,"tasks"); strcpy(desktop.programs[0].path,"/Programs/tasks");
     assert(desk_add_client(&desktop,3)==0); desktop.clients[0].taskman=1;
     strcpy(desktop.clients[0].application,"tasks"); desktop.children[0].pid=90;
+    strcpy(desktop.clients[0].application_path,"/Programs/tasks");
     char *args[]={"tasks","--channel-fd=3","--authority-fd=4",NULL};
     assert(!tasks_entry(3,args));
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&desktop,i);

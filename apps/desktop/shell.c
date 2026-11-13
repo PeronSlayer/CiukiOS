@@ -257,15 +257,19 @@ static void portrait_badge(uint32_t *dst, int size, int badge, int ox, int oy)
     }
 }
 /* Nonstandard DPI sizes are deterministic conversions of the existing
- * Tango/approved portrait sources. Bound the optional cache to one MiB. */
+ * Tango/approved portrait sources or a program's decoded sidecar.
+ * Bound the optional cache to one MiB. */
 static const uint32_t *large_icon(const char *name,int size)
 {
-    static struct { char name[96]; int size; uint32_t *pixels; } cache[16];
+    static struct { char name[DU_FILE_ICON_PATH]; int size; unsigned generation; uint32_t *pixels; } cache[16];
     static unsigned count,bytes;
-    if(!name || strlen(name)>=sizeof(cache[0].name) || size<49 || size>320) return NULL;
-    for(unsigned i=0;i<count;i++) if(cache[i].size==size && !strcmp(cache[i].name,name)) return cache[i].pixels;
+    if(!name || strlen(name)>=sizeof(cache[0].name) || size<1 || size>320 || (name[0]!='/' && size<49)) return NULL;
+    unsigned generation=name[0]=='/' ? du_file_icons_generation() : 0;
+    for(unsigned i=0;i<count;i++) if(cache[i].size==size && cache[i].generation==generation && !strcmp(cache[i].name,name)) return cache[i].pixels;
     const char *base=!strcmp(name,"ciuki-computer") ? "computer" : name;
-    const uint32_t *source=strcmp(name,"ciuki") ? desk_shell_icon(base,48) : NULL;
+    unsigned source_size=name[0]=='/' ? size<=16 ? 16 : size<=22 ? 22 : size<=32 ? 32 : 48 : 48;
+    const uint32_t *source=name[0]=='/' ? du_file_icon_flags(name,0,source_size,0) : strcmp(name,"ciuki") ? desk_shell_icon(base,48) : NULL;
+    if (name[0]=='/' && !source) return NULL; /* a pending/default icon must not hide a later publication */
     unsigned needed=(unsigned)size*(unsigned)size*4;
     if(count==16 || bytes+needed>1024*1024) {
         for(unsigned i=0;i<count;i++) free(cache[i].pixels);
@@ -273,10 +277,10 @@ static const uint32_t *large_icon(const char *name,int size)
     }
     uint32_t *pixels=calloc((size_t)size*size,4);
     if(!pixels) return NULL;
-    if(source) area_scale(source,48,pixels,size,0,0,size);
+    if(source) area_scale(source,(int)source_size,pixels,size,0,0,size);
     if(!strcmp(name,"ciuki")) portrait_badge(pixels,size,size,0,0);
     else if(!strcmp(name,"ciuki-computer")) portrait_badge(pixels,size,size*5/8,size-size*5/8,size-size*5/8);
-    strcpy(cache[count].name,name); cache[count].size=size; cache[count].pixels=pixels;
+    strcpy(cache[count].name,name); cache[count].size=size; cache[count].generation=generation; cache[count].pixels=pixels;
     count++; bytes+=needed; return pixels;
 }
 const uint32_t *desk_shell_icon(const char *name, int size)
@@ -284,10 +288,20 @@ const uint32_t *desk_shell_icon(const char *name, int size)
     /* fx-exeicons: an absolute path names a file's own icon (libdeskui
      * fileicon.c); its type's icon stands in while the worker extracts it. */
     if (name && name[0]=='/') {
+        if (size!=16 && size!=22 && size!=32 && size!=48) {
+            const uint32_t *scaled=large_icon(name,size);
+            if (scaled) return scaled;
+        }
         const uint32_t *own=size==16 || size==22 || size==32 || size==48 ? du_file_icon(name,0,(unsigned)size) : NULL;
         if (own) return own;
+        char fallback[64];
+        if (du_file_icon_fallback(name,fallback,sizeof(fallback))>=0) {
+            const char *mapped=du_icon_name(fallback);
+            if (mapped) return desk_shell_icon(mapped,size);
+        }
         const char *slash=strrchr(name,'/');
-        name=du_icon_file(slash ? slash+1 : name,0,0);
+        const char *base=slash ? slash+1 : name;
+        name=du_icon_file(base,0,!strncmp(name,"/Programs/",10) && (!strchr(base,'.') || !strcmp(strrchr(base,'.'),".elf")));
     }
     if(size>48) return large_icon(name,size);
     if (!name || size <= 0) return NULL;
@@ -413,7 +427,10 @@ static const struct program_info *program_find(const char *name)
     return NULL;
 }
 const char *desk_program_icon_name(const char *name)
-{ const struct program_info *p = program_find(name); return p ? p->icon : "application-x-executable"; }
+{
+    const struct program_info *p = program_find(name);
+    return p ? p->icon : name[0]=='/' ? name : "application-x-executable";
+}
 const char *desk_program_menu_label(const char *name)
 { const struct program_info *p=program_find(name);return p ? p->label : name; }
 const char *desk_program_category(const char *name)
@@ -433,6 +450,9 @@ static const char *client_icon(const struct desktop *d, int i)
     if (c->internal == DESK_INTERNAL_TRANSFER || c->internal==DESK_INTERNAL_PROGRAMS) return "folder";
     if (c->internal == DESK_INTERNAL_SHUTDOWN || c->internal == DESK_INTERNAL_POWER) return "system-shutdown";
     if (c->internal) return du_message_icon_name(d->sh.message_kind) ? du_message_icon_name(d->sh.message_kind) : "dialog-information";
+    if (!strncmp(c->application_path,"/Programs/",10) && strchr(c->application_path+10,'/')) return c->application_path;
+    if (c->application_path[0] && !program_find(c->application) &&
+        !desk_application_find(c->application) && !desk_catalog_find(c->application)) return c->application_path;
     if (c->program == DESK_APP_CONTROL) {
         if (!strcmp(c->title,"Display Properties") || !strcmp(c->title,D_("control","Display Properties"))) return cp_applets[0].icon;
         char shown[64];   /* fx-l10n: the applet window may be titled in either language */
@@ -451,6 +471,11 @@ static const char *client_icon(const struct desktop *d, int i)
         if (p) return p->icon;
         const struct desk_catalog_entry *e = desk_catalog_find(c->application);
         if (e) return e->tango;
+        /* A title is presentation, not identity. Keep the exact launch path
+         * so two native programs with the same basename have distinct icons. */
+        if (c->application_path[0]) return c->application_path;
+        int at = program_index(d,c->application);
+        if (at >= 0) return d->programs[at].path;
     }
     if (c->program == DESK_APP_TERMINAL) return desk_program_icon_name("terminal");
     if (c->program == DESK_APP_FILES) return desk_program_icon_name("files");
@@ -836,7 +861,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         for (unsigned k = 0; k < d->program_count && m->count < SH_ITEMS; k++) {
             const struct program_info *p = program_find(d->programs[k].name);
             if (p && strcmp(p->category, "developer")) continue;   /* Programs and Accessories list theirs */
-            item(m, p ? _(p->label) : d->programs[k].name, p ? p->icon : du_icon_file(d->programs[k].name, 0, 1), SH_ACT_LAUNCH, (int)k, 0);
+            item(m, p ? _(p->label) : d->programs[k].name, p ? p->icon : d->programs[k].path, SH_ACT_LAUNCH, (int)k, 0);
         }
         shortcut_programs_menu(d,m,kind);
         break;
@@ -1366,6 +1391,7 @@ static void game_data_action(struct desktop *d,int index,unsigned button)
 }
 static void desktop_refresh(struct desktop *d)
 {
+    du_file_icons_invalidate();
     d->v3_links_force|=DESK_LINKS_SCAN; d->v3_links_next=0; desk_links_refresh(d);
     desk_folder_command(d,DF_REFRESH,-1,0,0);
     d->sh.background_valid=0; damage_all(d);
@@ -3298,7 +3324,7 @@ static const uint32_t *entry_file_icon(struct desktop *d, int k, int size)
     if (!icon_is_entry(d, k) || (size != 16 && size != 22 && size != 32 && size != 48)) return NULL;
     const struct fm_entry *e = &d->sh.folder->model.entries[k - 3];
     int dir = e->meta.type == FM_DIR;
-    if (dir ? !(e->meta.attributes & (CIUKI_ATTR_READONLY | CIUKI_ATTR_SYSTEM)) : !du_file_icon_candidate(e->name, 0)) return NULL;
+    if (dir ? !(e->meta.attributes & (CIUKI_ATTR_READONLY | CIUKI_ATTR_SYSTEM)) : !e->meta.exec && !du_file_icon_candidate(e->name, 0)) return NULL;
     return du_file_icon_flags(d->sh.icons[k].argument, e->meta.modified, (unsigned)size, DU_FILE_ICON_DEFAULT);
 }
 static void draw_icons(struct desktop *d, struct desk_box clip)
@@ -6109,6 +6135,8 @@ void desk_shell_tick(struct desktop *d)
         for (int k=0;k<d->sh.icon_count;k++) damage(d,desk_shell_icon_extent(d,k));
         menus_damage(d);
         damage(d,desk_taskbar(d));
+        for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window) desk_caption_damage(d,i);
+        if (d->sh.switcher) damage(d,outer(switcher_box(d)));
         for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].window &&
             (d->clients[i].internal==DESK_INTERNAL_AUTOPLAY || d->clients[i].internal==DESK_INTERNAL_SHORTCUT)) damage(d,desk_outer(&d->clients[i]));
     }

@@ -14,13 +14,14 @@
 #include <string.h>
 #include <unistd.h>
 #include "l10n.h"
-enum { T_REFRESH = 1, T_SAMPLE };
+enum { T_REFRESH = 1, T_SAMPLE, T_ICONS };
 #define QUERY_RETRY_NS 2000000000ull
 struct tasks_app {
     struct du_window window; struct du_ui ui; struct tasks_view view; struct tm_model model;
     int authority, test, checkpoint_sent;
     uint32_t serial, query_serial, launch_serial, end_serial, launched_pid, ended_pid, end_target, pending_pid;
     uint64_t query_ns;
+    unsigned icon_generation;
     uint8_t buffer[TM_LIST_BYTES];
 };
 static void message_box(struct tasks_app *a, const char *title, const char *text, int icon)
@@ -162,7 +163,7 @@ static void on_message(struct du_window *w, const struct desk_packet *p, void *c
         memcpy(a->model.performance,p->performance,sizeof(p->performance)); tv_update(&a->view,&a->model); return;
     }
     if (p->opcode == DESK_WINDOW_INFO) {
-        int r = tm_window_info(&a->model, p->serial, p->index, p->count, p->window_id, p->pid, p->flags, p->title);
+        int r = tm_window_info_path(&a->model, p->serial, p->index, p->count, p->window_id, p->pid, p->flags, p->title, p->argument);
         if (r <= 0) return;
         a->query_serial = 0;
         if (a->launched_pid)
@@ -189,7 +190,16 @@ static void event(struct du_ui *u, const struct du_event *e, void *ctx)
 {
     struct tasks_app *a = ctx; struct tm_model *m = &a->model; struct tasks_view *v = &a->view;
     switch (e->type) {
-    case DU_EV_TICK: if (e->id == T_REFRESH) refresh(a); else if (e->id == T_SAMPLE) sample(a); return;
+    case DU_EV_TICK:
+        if (e->id == T_REFRESH) refresh(a);
+        else if (e->id == T_SAMPLE) sample(a);
+        else if (e->id == T_ICONS) {
+            unsigned generation=du_file_icons_generation();
+            if (generation!=a->icon_generation || du_file_icons_take_retry()) {
+                a->icon_generation=generation; tv_update(v,m);
+            }
+        }
+        return;
     case DU_EV_SELECT:
         if (e->id == A_TABS) tv_page(v, e->index);
         else if (e->id == A_APPS) v->selected_window = e->index >= 0 && (unsigned)e->index < m->window_count ? m->windows[e->index].id : 0;
@@ -253,9 +263,12 @@ int main(int argc, char **argv)
     a->window.message = on_message; a->window.user = a;
     a->ui.event = event; a->ui.user = a;
     tv_init(&a->view, &a->ui, du_icon_argb(du_icon_name("program:*"), 16));
+    if (!test && du_file_icons_start(a->ui.wake,a->ui.wake_ctx)) fprintf(stderr,"tasks: icon worker unavailable\n");
+    du_timer_start(&a->ui,T_ICONS,100000000ull,1);
     if (test) { tv_speed(&a->view, TV_HIGH); du_window_move(&a->window, 8, 40); }
     refresh(a); sample(a); timers(a);
     int r = du_run(&a->window, NULL, NULL);
+    du_file_icons_stop();
     du_window_destroy(&a->window);
     free(a);
     return r < 0 ? 1 : 0;

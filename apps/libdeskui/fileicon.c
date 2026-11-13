@@ -4,7 +4,8 @@
  *
  * Resolution (du_file_icon_resolve) maps a path to an icon location: a
  * PE/NE program or library, .ico/.cur/.ani shows its own first icon;
- * extensionless files in /Programs use the shared program:<name> Tango map; a
+ * native files in /Programs use a sibling <program>.ico, with the shared
+ * program:<name> Tango map taking precedence for built-ins; a
  * shortcut (.lnk: CiukiOS CIUKLNK3 or MS-SHLLINK) its IconLocation or else
  * its target's icon; a .pif the icon of its "WINDOWS VMM 4.0" section, else
  * the MS-DOS program icon; an Internet shortcut its IconFile; a read-only or
@@ -268,9 +269,10 @@ int du_file_icon_candidate(const char *name, int directory)
 {
     if (directory) return 1;
     const char *ext = extension(name ? name : "");
-    /* Extensionless /Programs entries are native executables. The resolver
-     * validates their location and uses the same program:<name> Tango mapping
-     * as the Start menu. Other extensionless files are harmless cache misses. */
+    /* The resolver checks extensionless native programs for sidecar icons,
+     * retaining the shared Tango map for built-ins. Other extensionless
+     * files are harmless cache misses. Callers also submit executable files
+     * with suffixes, using the listing's executable metadata. */
     return du_file_icon_registry || !*ext || ext_in(ext, own_types) || ext_in(ext, link_types) || !strcasecmp(ext, "pif") || !strcasecmp(ext, "url");
 }
 
@@ -327,11 +329,8 @@ static void target_icon(const char *target, const char *arguments, const char *l
     char native[DU_FILE_ICON_PATH];
     if (du_file_icon_native(t, link_folder, native, sizeof(native))) { set_fallback(out, "type:executable"); return; }
     const char *name = base_name(native), *dot = strrchr(name, '.');
-    if (!strncmp(native, "/Programs/", 10) && !dot) {
-        char object[48];
-        if (!strcmp(name, "dosbox") && arguments && arguments[0]) snprintf(object, sizeof(object), "menu:game");
-        else snprintf(object, sizeof(object), "program:%.30s", name);
-        set_fallback(out, object);
+    if (!strcmp(native, "/Programs/dosbox") && arguments && arguments[0]) {
+        set_fallback(out, "menu:game");
         return;
     }
     if (depth + 1 < FI_LINK_DEPTH) {
@@ -376,12 +375,31 @@ static int resolve(const char *path, int directory, struct du_icon_source *out, 
         return 0;
     }
     parent_of(path, folder, sizeof(folder));
-    if (!*ext && !strncmp(path, "/Programs/", 10) && path[10] && !strchr(path + 10, '/')) {
-        char object[48];
-        snprintf(object, sizeof(object), "program:%.30s", name);
-        set_fallback(out, object);
-        out->resolved = !host_path(path, host, sizeof(host)) && !stat(host, &st) && S_ISREG(st.st_mode);
-        return 0;
+    if (!strncmp(path, "/Programs/", 10) && path[10]) {
+        char object[64];
+        snprintf(object, sizeof(object), "program:%.55s", name);
+        int builtin = !strchr(path + 10, '/') && strcmp(du_icon_name(object), "application-x-executable");
+        /* This runs on the icon worker. Read only the ELF magic; sidecars
+         * never make a document or directory into a native program. */
+        uint8_t magic[4];
+        int regular = !host_path(path,host,sizeof(host)) && !stat(host,&st) && S_ISREG(st.st_mode);
+        int fd = regular && !builtin ? open(host,O_RDONLY | O_CLOEXEC) : -1;
+        int elf = fd >= 0 && pread(fd, magic, sizeof(magic), 0) == sizeof(magic) && !memcmp(magic, "\177ELF", 4);
+        if (fd >= 0) close(fd);
+        if (builtin || elf || (!*ext && regular)) {
+            set_fallback(out, builtin || !strcmp(du_icon_name(object), "application-x-executable") ? object : "type:executable");
+            out->resolved = regular;
+            if (builtin || !elf) return 0;
+            int n = snprintf(out->file, sizeof(out->file), "%s.ico", path);
+            if (n > 0 && (size_t)n < sizeof(out->file) &&
+                !host_path(out->file, host, sizeof(host)) && !stat(host, &st) &&
+                S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= ICONX_READ_BUDGET) {
+                out->own = 1;
+                return 1;
+            }
+            out->file[0] = 0;
+            return 0;
+        }
     }
     if (ext_in(ext, own_types)) {
         set_fallback(out, du_icon_file(name, 0, strcasecmp(ext, "ico") && strcasecmp(ext, "cur") && strcasecmp(ext, "ani")));

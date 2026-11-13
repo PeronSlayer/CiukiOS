@@ -259,6 +259,7 @@ struct desk_client {
     struct desk_gfx_stats gfx_stats;
     char title[DESK_TITLE_MAX + 1];
     char application[64];        /* launch-bound program identity, never supplied by a client */
+    char application_path[DESK_ARG_MAX + 1]; /* native launch path, including subfolders */
     char image[64];              /* fx-notify: the launched module's file name (Win32 EXE), set by the desktop */
     /* Transmit ring of a connection slot (DESK_TX_MAX messages), taken
      * from the desktop's tx_pool at its first queued message; window slots

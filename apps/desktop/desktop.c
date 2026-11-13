@@ -777,6 +777,7 @@ static void launch_bind(struct desktop *d, int index, const struct desk_program 
     struct desk_client *c=&d->clients[index];
     int kind=desk_program_kind(program->name);
     snprintf(c->application,sizeof(c->application),"%s",program->name);
+    snprintf(c->application_path,sizeof(c->application_path),"%s",program->path);
     c->program=kind;
     c->taskman=!strcmp(program->name,"tasks");
     c->sysapp=!strcmp(program->name,"sysinfo") || !strcmp(program->name,"sysmon") || !strcmp(program->name,"schedtask") || !strcmp(program->name,"resmeter");
