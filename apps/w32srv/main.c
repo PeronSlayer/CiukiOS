@@ -157,7 +157,7 @@ int main(int argc,char **argv)
      * The recipe runs a host build of this exact parser/writer, never ELF32. */
     int seed=argc==3&&!strcmp(argv[1],"--seed");
     const char *dir=seed?argv[2]:"/WINDOWS";
-    struct wr_io io;wr_posix_io(&io,dir);struct wr_server s;
+    struct wr_io io;wr_posix_io(&io,dir);static struct wr_server s;   /* fx-edid grew the mode inventory: off the 4 KiB stack frame */
 #if defined(__CIUKIOS__) && !defined(__linux__)
     char session_directory[160];
     int initialized=seed?wr_init(&s,&io,now()):wr_user_start(&s,&io,session_directory,now());
