@@ -190,6 +190,7 @@ static int wallpaper_frames(const uint32_t *portrait, const char *dir, const cha
     return 0;
 }
 
+#ifndef LOOK_CAPTURE_NO_MAIN   /* theme_frames.c reuses the reference windows above */
 int main(int argc, char **argv)
 {
     assert(argc == 3 || argc == 4);
@@ -261,3 +262,4 @@ int main(int argc, char **argv)
     free(portrait);
     return 0;
 }
+#endif

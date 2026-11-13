@@ -50,8 +50,11 @@ struct cfg_pointer_scheme {
     char file[CFG_POINTER_ROLES][CFG_PATH_MAX];
 };
 #define CFG_DESKTOP_THEMES 4
+#define CFG_PREVIOUS_THEME "Previous settings"   /* l10n-ignore: stored identity (msgid in l10n_shared.inc); Windows 98 "Current Windows settings" */
 struct cfg_desktop_theme {
     char name[AP_NAME_MAX], wallpaper[CFG_PATH_MAX], skin[32];
+    char scheme[AP_NAME_MAX];       /* fx-themes: the Appearance scheme named by the theme; empty in older files */
+    int wallpaper_pattern;
     int wallpaper_mode, saver_enabled, saver_seconds, saver_kind, pointer_scheme;
     int document_icon, recycle_icon;
     uint32_t desktop_color;
@@ -172,6 +175,10 @@ int cfg_desktop_theme_delete(struct ciuki_settings *,const char *);
 int cfg_scheme_save(struct ciuki_settings *, const char *);
 int cfg_scheme_delete(struct ciuki_settings *, const char *);
 int cfg_scheme_use(struct ciuki_settings *, const char *);
+/* fx-themes (docs/validation/fx-themes.md): the skin with its own scheme; a supplied desktop theme, complete. */
+int cfg_skin_use(struct ciuki_settings *, const char *skin);
+void cfg_appearance_normalise(struct ciuki_settings *);   /* appearance_set = the appearance differs from the untouched skin */
+int cfg_builtin_theme_use(struct ciuki_settings *, unsigned index);
 /* Resolution profiles preserve each layout independently; old unqualified
  * positions are a fallback until that resolution is explicitly arranged. */
 int cfg_icon_position_at(const struct ciuki_settings *, const char *, unsigned width, unsigned height, int *, int *);

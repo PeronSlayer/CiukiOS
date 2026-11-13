@@ -269,9 +269,9 @@ int desk_shell_clock_width_at(const struct desktop *d, uint64_t second)
 {
     if (!d->sh.cfg.taskbar_clock) return 0;
     char text[24]; desk_shell_clock_text_at(d, second, text, sizeof(text));
-    int w = desk_text_measure(desk_theme->font_ui, text);
+    int w = desk_text_measure(desk_bar_font(0), text);
     /* Reserve a stable second line for the ISO date, including rollover. */
-    int date = desk_text_measure(desk_theme->font_ui, "0000-00-00");
+    int date = desk_text_measure(desk_bar_font(0), "0000-00-00");
     return w > date ? w : date;
 }
 static int tray_width_at(const struct desktop *d, uint64_t second)

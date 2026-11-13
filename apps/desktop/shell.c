@@ -684,7 +684,8 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
 {
     memset(m, 0, sizeof(*m));
     m->kind = kind; m->hot = -1;
-    m->row_h = desk_appearance_active ? desk_metric(AP_MENU,SH_SUB_ROW)+desk_scale(10) : kind == SH_MENU_START ? desk_menu_row(d) : SH_SUB_ROW;
+    /* fx-themes: the skin's own rows unless the scheme sets a menu height. */
+    m->row_h = !desk_item_native(AP_MENU,DESK_NATIVE_SIZE) ? desk_metric(AP_MENU,SH_SUB_ROW)+desk_scale(10) : desk_scale(kind == SH_MENU_START ? desk_menu_row(d) : SH_SUB_ROW);
     m->icon = 16;   /* every menu: the Tango 16 px artwork */
     if (kind>=128) { shortcut_programs_menu(d,m,kind); return; }
     m->icon = kind==SH_MENU_START && !d->sh.cfg.start_small ? 32 : 16;   /* G20: the Start menu's large icons */
@@ -1701,6 +1702,11 @@ static void draw_banner(struct du_canvas *c, struct desk_box b)
     /* Mask column u runs up the banner from just above the portrait; mask
      * row v (glyph top first) runs left to right, centred on the banner. */
     int32_t x0 = b.x + (b.w - line) / 2 + 1, y0 = py - 6;
+    /* fx-themes: the banner is the selection colour, so its text is the selection ink; "Ciuki" keeps the
+     * desktop-label tint only where that reads on the banner (High Contrast White: black label, black banner). */
+    unsigned label_luma = ((t->desktop_label >> 16 & 255) * 77 + (t->desktop_label >> 8 & 255) * 150 + (t->desktop_label & 255) * 29) >> 8;
+    unsigned banner_luma = ((t->select >> 16 & 255) * 77 + (t->select >> 8 & 255) * 150 + (t->select & 255) * 29) >> 8;
+    uint32_t ciuki_ink = (label_luma > banner_luma ? label_luma - banner_luma : banner_luma - label_luma) >= 96 ? t->desktop_label : t->select_ink;
     struct du_rect vbox = du_intersection(c->clip, (struct du_rect){x0, y0-w+1, line, w});
     vbox = du_intersection(vbox, (struct du_rect){0, b.y, c->width, c->height-b.y});
     for (int y = vbox.y; y < vbox.y + vbox.h; y++) {
@@ -1710,8 +1716,8 @@ static void draw_banner(struct du_canvas *c, struct desk_box b)
             int v = vbox.x + x - x0;
             uint32_t k = mask[v * MW + u];
             if (!k) continue;
-            if (k & 255u) dst[x] = desk_mix(t->desktop_label, dst[x], k & 255u);
-            if ((k >> 8) & 255u) dst[x] = desk_mix(0xffffffu, dst[x], (k >> 8) & 255u);
+            if (k & 255u) dst[x] = desk_mix(ciuki_ink, dst[x], k & 255u);
+            if ((k >> 8) & 255u) dst[x] = desk_mix(t->select_ink, dst[x], (k >> 8) & 255u);
         }
     }
 }
@@ -1738,7 +1744,7 @@ static void draw_menu(struct desktop *d, const struct sh_menu *m, struct desk_bo
     struct desk_theme role; const struct desk_theme *saved=desk_theme_role(&role,AP_MENU);
     struct du_canvas c = canvas(d, b);
     popup_face(d, &c, m->box);
-    if(desk_appearance_active) du_fill(&c,(struct du_rect){m->box.x+1,m->box.y+1,m->box.w-2,m->box.h-2},desk_appearance.item[AP_MENU].colour);
+    if(!desk_surface_native(AP_MENU)) du_fill(&c,(struct du_rect){m->box.x+1,m->box.y+1,m->box.w-2,m->box.h-2},desk_appearance.item[AP_MENU].colour);
     int32_t banner = m->kind == SH_MENU_START ? SH_BANNER : 0;
     if (banner) draw_banner(&c, (struct desk_box){m->box.x + 2, m->box.y + 2, banner + 1, m->box.h - 4});
     int platinum = desk_theme->control_style == DESK_CONTROLS_PLATINUM;
@@ -2630,7 +2636,10 @@ static void draw_tooltip(struct desktop *d, struct desk_box clip)
  * filter 1 4 6 4 1 (radius 4), raised 3x, capped at HALO_PEAK and moved
  * 1 px down, blended in black under the white text. It is computed once per
  * label (and theme text mode) and cached; a repaint only blends it. */
-#define SH_LABEL_FONT (desk_appearance_active ? desk_item_font(AP_ICON) : d->sh.cfg.icon_font)
+#define SH_LABEL_FONT (desk_item_native(AP_ICON,DESK_NATIVE_FONT) ? d->sh.cfg.icon_font : desk_item_font(AP_ICON))
+/* fx-themes: the skin's label block (halo, pitch, 48 px icon) while the scheme leaves the Icon item alone at 96 DPI. */
+#define SH_LABEL_NATIVE (desk_item_native(AP_ICON,DESK_NATIVE_SIZE|DESK_NATIVE_FONT|DESK_NATIVE_COLOUR) && desk_item_native(AP_ICON_X,DESK_NATIVE_SIZE) && \
+                         desk_item_native(AP_ICON_Y,DESK_NATIVE_SIZE) && desk_scale(1000)==1000)
 #define ICON_CELL_W (d->sh.cfg.icon_spacing_x)
 #define ICON_CELL_H (d->sh.cfg.icon_spacing_y)
 #define SH_DESKTOP_ICON 48
@@ -2702,6 +2711,36 @@ static int layout_order(const void *a, const void *b, const void *context)
 {
     return layout_compare(context,*(const int *)a,*(const int *)b);
 }
+/* fx-themes: the cell of a desktop icon. The skin's own spacing is the
+ * user's (icon_spacing_x/y). A scheme's spacing was made for its 8 pt raster
+ * face; the cell is never narrower than thirteen average characters of the
+ * label font nor shorter than the icon and two label lines, so labels of any
+ * scheme font neither truncate early nor run into the next icon. */
+static int icon_px(void);
+static int label_pitch(const struct desktop *d);
+static int icon_cell_w(const struct desktop *d)
+{
+    int w=desk_metric(AP_ICON_X,ICON_CELL_W);
+    if (SH_LABEL_NATIVE) return w;
+    int room=desk_text_measure(SH_LABEL_FONT,"nnnnnnnnnnnnn")+2*desk_scale(2);
+    return w<room ? room : w;
+}
+static int icon_cell_h(const struct desktop *d)
+{
+    int h=desk_metric(AP_ICON_Y,ICON_CELL_H);
+    if (SH_LABEL_NATIVE) return h;
+    int room=icon_px()+desk_scale(6)+2*label_pitch(d)+desk_scale(6);
+    return h<room ? room : h;
+}
+void desk_shell_positions_keep(struct desktop *d, const struct ciuki_settings *unsaved)
+{
+    for (int k = 0; k < d->sh.icon_count; k++) {
+        const char *name = icon_position_name(d, k); int x, y, now_x, now_y;
+        if (!cfg_icon_position_at(unsaved, name, d->width, d->height, &x, &y)) continue;
+        if (cfg_icon_position_at(&d->sh.cfg, name, d->width, d->height, &now_x, &now_y) && now_x == x && now_y == y) continue;
+        if (cfg_icon_move_at(&d->sh.cfg, name, d->width, d->height, x, y)) d->sh.want_save = 1;
+    }
+}
 static int icons_layout(struct desktop *d)
 {
     d->sh.background_valid=0;
@@ -2727,18 +2766,18 @@ static int icons_layout(struct desktop *d)
     }
     for (int slot = 0; slot < d->sh.icon_count; slot++) {
         int k=order ? order[slot] : slot;
-        if (y + desk_metric(AP_ICON_Y,ICON_CELL_H) > bottom && y > top) { y = top; x += desk_metric(AP_ICON_X,ICON_CELL_W); }
+        if (y + icon_cell_h(d) > bottom && y > top) { y = top; x += icon_cell_w(d); }
         int px=x,py=y;
         const char *name=icon_position_name(d, k);
         if (!d->sh.cfg.icon_auto_arrange && cfg_icon_position_at(&d->sh.cfg,name,d->width,d->height,&px,&py)) {
-            if (px+desk_metric(AP_ICON_X,ICON_CELL_W)>(int)d->width) px=(int)d->width-desk_metric(AP_ICON_X,ICON_CELL_W);
+            if (px+icon_cell_w(d)>(int)d->width) px=(int)d->width-icon_cell_w(d);
             if (px<0) px=0;
-            if (py+desk_metric(AP_ICON_Y,ICON_CELL_H)>bottom) py=bottom-desk_metric(AP_ICON_Y,ICON_CELL_H);
+            if (py+icon_cell_h(d)>bottom) py=bottom-icon_cell_h(d);
             if (py<top) py=top;
         }
-        d->sh.icons[k].box = (struct desk_box){px, py, desk_metric(AP_ICON_X,ICON_CELL_W), desk_metric(AP_ICON_Y,ICON_CELL_H)};
+        d->sh.icons[k].box = (struct desk_box){px, py, icon_cell_w(d), icon_cell_h(d)};
         if (positions && !cfg_icon_move_at(positions,name,d->width,d->height,px,py)) saved=0;
-        y += desk_metric(AP_ICON_Y,ICON_CELL_H);
+        y += icon_cell_h(d);
     }
     int right=0;
     for (int k=0;k<d->sh.icon_count;k++) {
@@ -2996,6 +3035,8 @@ static void desktop_icon_rename_begin(struct desktop *d, int index)
     desk_focus(d,-1); damage(d,desk_shell_icon_extent(d,index));
 }
 #define LABEL_MAX_LINES 6   /* as DU_LABEL_LINES in libdeskui/list.c */
+/* fx-themes: a scheme's own icon spacing (75 px in the Windows 98 schemes) leaves the label the cell less a pixel each side. */
+#define LABEL_INSET (SH_LABEL_NATIVE ? desk_scale(6) : desk_scale(2))
 static int label_lines(const struct desktop *d, const char *label, char lines[LABEL_MAX_LINES][32],int room,int limit)
 {
     /* Up to limit lines (2 unselected, LABEL_MAX_LINES for a selected icon) of
@@ -3023,12 +3064,12 @@ static int label_lines(const struct desktop *d, const char *label, char lines[LA
     return n ? n : 1;
 }
 static int icon_px(void) { return desk_appearance_active ? desk_scale((desk_appearance.effects&AP_LARGE_ICONS) ? 48 : desk_appearance.item[AP_ICON].size) : SH_DESKTOP_ICON; }
-static int label_pitch(const struct desktop *d) { return desk_appearance_active ? desk_font_line(SH_LABEL_FONT)+desk_scale(2) : LABEL_PITCH; }
+static int label_pitch(const struct desktop *d) { return !SH_LABEL_NATIVE ? desk_font_line(SH_LABEL_FONT)+desk_scale(2) : LABEL_PITCH; }
 /* Lines icon k's whole label needs (at most LABEL_MAX_LINES). */
 static int icon_lines_full(const struct desktop *d, int k)
 {
     char lines[LABEL_MAX_LINES][32];
-    return label_lines(d, d->sh.icons[k].label, lines, d->sh.icons[k].box.w-desk_scale(6), LABEL_MAX_LINES);
+    return label_lines(d, d->sh.icons[k].label, lines, d->sh.icons[k].box.w-LABEL_INSET, LABEL_MAX_LINES);
 }
 /* Windows 98 large-icon rule: a marked (selected or focused) icon shows its
  * full label, the others two lines. Not while the label is being renamed. */
@@ -3149,29 +3190,40 @@ static void draw_icons(struct desktop *d, struct desk_box clip)
         if (strcmp(ic->icon,"emblem-symbolic-link") && (ic->action==SH_ACT_WIN32_LINK || (extension && !strcasecmp(extension,".lnk"))))
             du_icon_blit(&c,ix+icon_size-16,iy+icon_size-16,desk_shell_icon("emblem-symbolic-link",16),16,DU_ICON_NORMAL);   /* G19: the link arrow */
         char lines[LABEL_MAX_LINES][32];
-        int count = label_lines(d,ic->label, lines,ic->box.w-desk_scale(6),full ? LABEL_MAX_LINES : 2), widest = 0;
+        int count = label_lines(d,ic->label, lines,ic->box.w-LABEL_INSET,full ? LABEL_MAX_LINES : 2), widest = 0;
         int hh = LABEL_H + (full ? (count - 2) * LABEL_PITCH : 0);
         for (int l = 0; l < count; l++) { int w = desk_text_measure(SH_LABEL_FONT, lines[l]); if (w > widest) widest = w; }
         int cell_width=ic->box.w;
-        int pitch=desk_appearance_active ? desk_font_line(SH_LABEL_FONT)+desk_scale(2) : LABEL_PITCH;
-        int baseline=desk_appearance_active ? desk_font_cap(SH_LABEL_FONT)+desk_scale(4) : LABEL_BASE;
-        int32_t top = ic->box.y + (desk_appearance_active ? icon_size+desk_scale(6) : LABEL_TOP);
+        int native=SH_LABEL_NATIVE;
+        int pitch=!native ? desk_font_line(SH_LABEL_FONT)+desk_scale(2) : LABEL_PITCH;
+        int baseline=!native ? desk_font_cap(SH_LABEL_FONT)+desk_scale(4) : LABEL_BASE;
+        int32_t top = ic->box.y + (!native ? icon_size+desk_scale(6) : LABEL_TOP);
         struct desk_box sel = {ic->box.x + (cell_width - widest) / 2 - 5, top + 1, widest + 10, count * pitch + 4};
         if (selected)   /* rounded, translucent: a light tint of the selection colour, the wallpaper shows through */
             desk_paint_round_blend(&p, sel.x, sel.y, sel.w, sel.h, 4, desk_mix(0xffffffu, SH_HOT, 80), 130,
                                    desk_mix(0xffffffu, SH_HOT, 170), 235);
         /* The cached halo, then white text over it. */
-        const uint8_t *halo = desk_appearance_active ? empty_halo : label_halo_of(d,k, ic->label, lines, count, hh);
+        const uint8_t *halo = !native ? empty_halo : label_halo_of(d,k, ic->label, lines, count, hh);
         struct desk_box area;
-        if (!desk_appearance_active && desk_intersect((struct desk_box){ic->box.x, top, ICON_CELL_W, hh}, b, &area))
+        if (native && desk_intersect((struct desk_box){ic->box.x, top, ICON_CELL_W, hh}, b, &area))
             for (int32_t y = area.y; y < area.y + area.h; y++) {
                 const uint8_t *row = halo + (size_t)(y - top) * ICON_CELL_W + (size_t)(area.x - ic->box.x);
                 uint32_t *dst = d->pixels + (size_t)y * d->width + (size_t)area.x;
                 for (int32_t x = 0; x < area.w; x++) if (row[x]) dst[x] = desk_mix(0x000000u, dst[x], row[x]);
             }
+        uint32_t label_ink = desk_appearance_active ? selected ? desk_appearance.item[AP_SELECTED].text : desk_appearance.item[AP_ICON].text : 0xffffffu;
+        /* fx-themes: a scheme's label has no halo block. Light ink gets a one-pixel dark shadow so it reads on a
+         * photograph; dark ink (High Contrast White) gets the Windows 98 label box in the desktop colour. */
+        if (!native && !selected) {
+            unsigned luma = ((label_ink >> 16 & 255) * 77 + (label_ink >> 8 & 255) * 150 + (label_ink & 255) * 29) >> 8;
+            if (luma < 128) desk_paint_fill(&p, sel.x, sel.y, sel.w, sel.h, desk_theme->desktop);
+            else for (int l = 0; l < count; l++)
+                desk_paint_text(&p, SH_LABEL_FONT, ic->box.x + (cell_width - desk_text_measure(SH_LABEL_FONT, lines[l])) / 2 + 1,
+                                top + baseline + l * pitch + 1, lines[l], 0x000000u);
+        }
         for (int l = 0; l < count; l++)
             desk_paint_text(&p, SH_LABEL_FONT, ic->box.x + (cell_width - desk_text_measure(SH_LABEL_FONT, lines[l])) / 2,
-                            top + baseline + l * pitch, lines[l], desk_appearance_active ? selected ? desk_appearance.item[AP_SELECTED].text : desk_appearance.item[AP_ICON].text : 0xffffffu);
+                            top + baseline + l * pitch, lines[l], label_ink);
         if (d->sh.icon_editing==k) {
             struct du_rect box={ic->box.x+2,top,cell_width-4,desk_scale(24)};
             du_well(&c,box,d->sh.icon_edit_select_all ? DU_SELECT : DU_WINDOW);
@@ -3962,7 +4014,7 @@ static void draw_drag_image(struct desktop *d, struct desk_box clip)
             const struct sh_icon *ic = &d->sh.icons[g->icons[n]];
             int x = ic->box.x + dx, y = ic->box.y + dy;
             du_icon_blit(&c, x + (ICON_CELL_W - SH_DESKTOP_ICON) / 2, y + 4, desk_shell_icon(ic->icon, SH_DESKTOP_ICON), SH_DESKTOP_ICON, DU_ICON_GHOST);
-            char lines[LABEL_MAX_LINES][32]; int count = label_lines(d,ic->label, lines,ic->box.w-desk_scale(6),2), widest = 0;
+            char lines[LABEL_MAX_LINES][32]; int count = label_lines(d,ic->label, lines,ic->box.w-LABEL_INSET,2), widest = 0;
             for (int l = 0; l < count; l++) { int w = desk_text_measure(SH_LABEL_FONT, lines[l]); if (w > widest) widest = w; }
             desk_paint_round_blend(&p, x + (ICON_CELL_W - widest) / 2 - 5, y + LABEL_TOP + 1, widest + 10, count * LABEL_PITCH + 4, 4,
                                    SH_HOT, 110, SH_HOT, 140);
@@ -4278,7 +4330,9 @@ void desk_shell_bar(struct desktop *d,struct desk_box clip)
 {
     struct desk_box b=desk_taskbar(d);struct du_canvas c=canvas(d,clip);struct desk_paint p=painter(&c);
     desk_paint_bar(&p,b.x,b.y,b.w,b.h,desk_theme->taskbar,d->lfb_bytes_per_pixel==2);
+    struct desk_theme role; const struct desk_theme *saved=desk_theme_bar(&role);   /* fx-themes */
     draw_taskbar(d,clip);
+    desk_theme=saved;
 }
 void desk_shell_topbar(struct desktop *d, struct desk_box clip)
 {
@@ -4287,7 +4341,9 @@ void desk_shell_topbar(struct desktop *d, struct desk_box clip)
     if (!desk_intersect(bar,clip,&b)) return;
     bind_shell(d);
     struct du_canvas c = canvas(d,b);
+    struct desk_theme role; const struct desk_theme *saved=desk_theme_bar(&role);   /* fx-themes */
     draw_tray(d,&c);
+    desk_theme=saved;
 }
 void desk_shell_start(struct desktop *d, struct desk_box clip)
 {
@@ -4295,7 +4351,9 @@ void desk_shell_start(struct desktop *d, struct desk_box clip)
     if (!desk_intersect(desk_start_bounds(d),clip,&b)) return;
     bind_shell(d);
     struct du_canvas c=canvas(d,b);
+    struct desk_theme role; const struct desk_theme *saved=desk_theme_bar(&role);   /* fx-themes */
     draw_start(d,&c);
+    desk_theme=saved;
 }
 void desk_shell_overlay(struct desktop *d, struct desk_box clip)
 {

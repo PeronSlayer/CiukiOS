@@ -427,6 +427,7 @@ struct cp_app {
     uint32_t advanced_colour;
     struct sound_scheme display_original_sounds;
     int display_sounds_dirty;
+    int theme_previous_saved;       /* fx-themes: this visit already saved "Previous settings" */
     /* fx-settings-save: errno of the theme sound scheme when Apply saved
      * the rest of the display settings without it (0: nothing failed). */
     int display_partial;

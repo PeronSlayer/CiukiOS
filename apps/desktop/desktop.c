@@ -3056,8 +3056,13 @@ static void shell_service(struct desktop *d)
             uint32_t old_colour=sh->cfg.desktop_color;
             struct appearance old_appearance=sh->cfg.appearance; int old_appearance_set=sh->cfg.appearance_set, old_pointer=sh->cfg.pointer_scheme, old_document=sh->cfg.document_icon, old_recycle=sh->cfg.recycle_icon;
             sh->recent_serial++;
+            /* fx-themes: a save still pending (an icon moved a moment ago) must not be lost to the file
+             * Display Properties wrote from its older copy: icon positions are never lost to a theme. */
+            static struct ciuki_settings unsaved; int keep=sh->want_save;
+            if (keep) unsaved=sh->cfg;
             cfg_defaults(&sh->cfg);
             int rejected=reload_error ? 0 : cfg_parse(&sh->cfg,reload_text,reload_size);
+            if (keep) desk_shell_positions_keep(d,&unsaved);
             if (rejected) snprintf(d->notice,sizeof(d->notice),P_("desktop.cfg: %d line(s) ignored","desktop.cfg: %d line(s) ignored",rejected),rejected);
             /* Display Properties saved its confirmed mode in this snapshot.
              * Scanout/lease notifications never supply a durable preference. */

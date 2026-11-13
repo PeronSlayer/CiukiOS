@@ -95,7 +95,7 @@ static void draw_dropdown(struct du_ui *u, const struct du_menu_item *items, uns
         du_fill(c, box, desk_mix(DU_HILITE, DU_FACE, 110));
         du_outline(c, box, desk_mix(desk_theme->outline, DU_SHADOW, 120));
     } else { du_fill(c, box, DU_FACE); du_edge(c, box, DU_RAISED); }
-    if(desk_appearance_active) du_fill(c,(struct du_rect){box.x+1,box.y+1,box.w-2,box.h-2},desk_appearance.item[AP_MENU].colour);
+    if(!desk_surface_native(AP_MENU)) du_fill(c,(struct du_rect){box.x+1,box.y+1,box.w-2,box.h-2},desk_appearance.item[AP_MENU].colour);
     int y = box.y + 3;
     for (unsigned i = 0; i < n; i++) {
         const struct du_menu_item *it = &items[i];
@@ -121,7 +121,7 @@ static void draw_dropdown(struct du_ui *u, const struct du_menu_item *items, uns
         if (disabled && !sel) {
             if (!platinum) du_label(c, box.x + 24, ty + 1, it->label, DU_HILITE, 1);
             du_label(c, box.x + 23, ty, it->label, DU_GRAY, 1);
-            if (key[0]) { if (!platinum) du_text(c, ax + 1, ty + 1, key, DU_HILITE); du_text(c, ax, ty, key, DU_GRAY); }
+            if (key[0]) { if (!platinum && du_emboss()) du_text(c, ax + 1, ty + 1, key, DU_HILITE); du_text(c, ax, ty, key, DU_GRAY); }
         } else {
             du_label(c, box.x + 23, ty, it->label, ink, 1);
             if (key[0]) du_text(c, ax, ty, key, sel ? ink : desk_mix(ink, DU_FACE, 190));

@@ -466,6 +466,9 @@ const char *desk_program_category(const char *program);
 const uint32_t *desk_shell_icon(const char *tango_name, int size);
 const uint32_t *desk_shell_window_icon(struct desktop *, int index, int size);   /* title-bar icon (compositor) */
 int desk_shell_wallpaper_update(struct desktop *);
+/* fx-themes: desktop.cfg was reloaded (Display Properties applied a theme) while the desktop still held unsaved
+ * settings: carry the positions of the icons on screen from `unsaved` into the reloaded settings. */
+void desk_shell_positions_keep(struct desktop *, const struct ciuki_settings *unsaved);
 /* fx-19 drag session hooks (input.c, client.c). */
 int desk_shell_drag_begin(struct desktop *, int client, unsigned button, unsigned count);
 void desk_shell_drag_status(struct desktop *, int client, uint32_t serial, unsigned effect, unsigned allowed);

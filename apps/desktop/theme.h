@@ -126,12 +126,83 @@ extern int desk_appearance_active;
 int desk_scale(int);
 int desk_metric(int,int);
 int desk_item_font(int);
+/* fx-themes: an appearance is the skin plus the items the user (or a classic
+ * scheme) changed. An item whose size, font or colours equal the skin's own
+ * appearance (desk_skin_appearance) is drawn by the skin's native path, so
+ * "Ciuki Blue" chosen again in Display Properties is the original Ciuki Blue:
+ * dark blue top bar, tan Start button, gradient faces, native fonts and
+ * metrics. docs/validation/fx-themes.md. */
+enum { DESK_NATIVE_SIZE = 1, DESK_NATIVE_FONT = 2, DESK_NATIVE_COLOUR = 4 };
+int desk_item_native(int item, unsigned what);               /* 1 also when no appearance is active */
+int desk_surface_native(int item);                           /* menu, message box, tooltip: paper and ink are the skin's */
+/* The shell bars are 32 px in every scheme: a scheme font taller than their rows (the large and extra large
+ * schemes) is replaced there by the skin's face, so clock, date and task names stay inside the bar. */
+int desk_bar_font(int bold);
 void desk_appearance_apply(const struct appearance *);
 void desk_theme_logical(int);
 const struct desk_theme *desk_theme_role(struct desk_theme *,int);
+const struct desk_theme *desk_theme_bar(struct desk_theme *);   /* as desk_theme_role, for the shell bars */
 int desk_font_scale(int,int);
 extern const struct desk_theme *desk_theme;                  /* current, never NULL */
 #define DESK_THEME_DEFAULT "Ciuki Blue" /* l10n-ignore */
+/* The appearance value of a skin before fx-themes (kept to recognise saved
+ * files): Windows-default metrics and fonts around the skin's colours. */
+static inline void desk_skin_appearance_legacy(const struct desk_theme *t, struct appearance *a, uint32_t desktop)
+{
+    ap_default(a,0);
+    a->edge[AP_EDGE_FRAME]=t->outline;
+    a->edge[AP_EDGE_SHADOW]=t->shadow; a->edge[AP_EDGE_HILITE]=t->hilite;
+    a->edge[AP_EDGE_DARK]=t->dark; a->edge[AP_EDGE_LIGHT]=t->light;
+    struct ap_item *v=a->item;
+    v[AP_DESKTOP].colour=desktop;
+    v[AP_ACTIVE_TITLE].colour=t->title[0]; v[AP_ACTIVE_TITLE].gradient=t->title[1]; v[AP_ACTIVE_TITLE].text=t->title_text;
+    v[AP_ACTIVE_TITLE].font=t->font_title;
+    v[AP_INACTIVE_TITLE].colour=t->title_inactive[0]; v[AP_INACTIVE_TITLE].gradient=t->title_inactive[1]; v[AP_INACTIVE_TITLE].text=t->title_text_inactive;
+    v[AP_3D].colour=v[AP_MENU].colour=v[AP_MESSAGE].colour=t->face;
+    v[AP_3D].text=v[AP_MENU].text=v[AP_MESSAGE].text=v[AP_WINDOW].text=t->ink;
+    v[AP_WINDOW].colour=t->window; v[AP_DISABLED].text=t->gray;
+    v[AP_ACTIVE_BORDER].colour=t->frame; v[AP_INACTIVE_BORDER].colour=t->frame_inactive;
+    v[AP_SELECTED].colour=t->select; v[AP_SELECTED].text=t->select_ink;
+    v[AP_ICON].text=0xffffff;
+}
+/* The skin as an appearance: every value states what the skin draws (48 px
+ * desktop icons with Inter 13 labels, 19 px menu rows, its own tooltip ink
+ * and hot colour), so the Appearance page shows the truth and an unchanged
+ * item is recognised by desk_item_native. dpi and effects are ap_default's. */
+static inline void desk_skin_appearance(const struct desk_theme *t, struct appearance *a, uint32_t desktop)
+{
+    desk_skin_appearance_legacy(t,a,desktop);
+    struct ap_item *v=a->item;
+    v[AP_INACTIVE_TITLE].font=t->font_title;
+    v[AP_ICON].size=48; v[AP_ICON].font=DESK_FONT_LABEL; v[AP_ICON].points=10;
+    v[AP_MENU].size=19;
+    v[AP_TOOLTIP].text=t->ink;
+    v[AP_HOT].text=t->focus;
+}
+/* 1 when *a holds `legacy` colours, sizes and fonts of skin t (any dpi, effects and desktop colour). */
+static inline int desk_skin_appearance_is(const struct desk_theme *t, const struct appearance *a, int legacy)
+{
+    struct appearance b;
+    if(legacy) desk_skin_appearance_legacy(t,&b,a->item[AP_DESKTOP].colour);
+    else desk_skin_appearance(t,&b,a->item[AP_DESKTOP].colour);
+    for(int i=0;i<AP_ITEMS;i++) {
+        const struct ap_item *x=&a->item[i], *y=&b.item[i];
+        if(x->colour!=y->colour || x->gradient!=y->gradient || x->text!=y->text || x->size!=y->size ||
+           x->font!=y->font || x->points!=y->points || x->style!=y->style) return 0;
+    }
+    for(int i=0;i<AP_EDGES;i++) if(a->edge[i]!=b.edge[i]) return 0;
+    for(int i=0;i<AP_DIMENSIONS;i++) if(a->dimension[i]!=b.dimension[i]) return 0;
+    return 1;
+}
+/* A file saved before fx-themes holds the legacy value for "the skin, nothing
+ * changed": bring it to the current one, keeping dpi, effects and desktop. */
+static inline int desk_skin_appearance_migrate(const struct desk_theme *t, struct appearance *a)
+{
+    if(!desk_skin_appearance_is(t,a,1)) return 0;
+    uint16_t dpi=a->dpi, effects=a->effects;
+    desk_skin_appearance(t,a,a->item[AP_DESKTOP].colour);
+    a->dpi=dpi; a->effects=effects; return 1;
+}
 int desk_theme_count(void);
 const struct desk_theme *desk_theme_at(int index);
 const struct desk_theme *desk_theme_named(const char *name); /* ASCII case-insensitive */

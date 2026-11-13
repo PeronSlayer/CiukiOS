@@ -58,25 +58,43 @@ static const struct desk_theme themes[] = {
 };
 /* High Contrast selections share the exact classic COLOR_* table with USER. */
 static struct desk_theme contrast_themes[HC_COUNT];
-static void theme_colours(struct desk_theme *t,const struct appearance *a)
+/* b: the skin's own appearance, or NULL. A group the appearance leaves at
+ * the skin's value keeps the skin's richer colours (shell bars, gradient
+ * faces, hover and focus tints) instead of one flat system colour. */
+static void theme_colours(struct desk_theme *t,const struct appearance *a,const struct appearance *b)
 {
     const struct ap_item *v=a->item;
-    t->desktop=v[AP_DESKTOP].colour; t->desktop_label=v[AP_ICON].text;
+#define SKIN(i,f) (b && v[i].f==b->item[i].f)
+    t->desktop=v[AP_DESKTOP].colour;
+    if(!SKIN(AP_ICON,text)) t->desktop_label=v[AP_ICON].text;
     t->title[0]=v[AP_ACTIVE_TITLE].colour; t->title[1]=v[AP_ACTIVE_TITLE].gradient;
     t->title_inactive[0]=v[AP_INACTIVE_TITLE].colour; t->title_inactive[1]=v[AP_INACTIVE_TITLE].gradient;
     t->title_text=v[AP_ACTIVE_TITLE].text; t->title_text_inactive=v[AP_INACTIVE_TITLE].text;
-    t->face=t->face_top=t->face_bottom=v[AP_3D].colour;
-    t->taskbar=t->topbar=t->start=v[AP_3D].colour;
-    t->taskbar_text=t->topbar_text=t->start_text=v[AP_3D].text;
-    t->topbar_edge=t->outline=a->edge[AP_EDGE_FRAME];
+    if(!(SKIN(AP_3D,colour) && SKIN(AP_3D,text))) {
+        t->face=t->face_top=t->face_bottom=v[AP_3D].colour;
+        t->taskbar=t->topbar=t->start=v[AP_3D].colour;
+        t->taskbar_text=t->topbar_text=t->start_text=v[AP_3D].text;
+    }
+    if(!(b && a->edge[AP_EDGE_FRAME]==b->edge[AP_EDGE_FRAME])) t->topbar_edge=a->edge[AP_EDGE_FRAME];
+    t->outline=a->edge[AP_EDGE_FRAME];
     t->light=a->edge[AP_EDGE_LIGHT]; t->hilite=a->edge[AP_EDGE_HILITE];
     t->shadow=a->edge[AP_EDGE_SHADOW]; t->dark=a->edge[AP_EDGE_DARK];
     t->window=v[AP_WINDOW].colour; t->ink=v[AP_WINDOW].text;
     t->frame=v[AP_ACTIVE_BORDER].colour; t->frame_inactive=v[AP_INACTIVE_BORDER].colour;
     t->gray=v[AP_DISABLED].text;
-    t->hover=t->select=t->start_open=t->task_active=v[AP_SELECTED].colour;
-    t->select_ink=t->task_active_text=v[AP_SELECTED].text;
-    t->focus=t->accent=t->topbar_accent=v[AP_HOT].text;
+    if(!(SKIN(AP_SELECTED,colour) && SKIN(AP_SELECTED,text))) {
+        t->hover=t->start_open=t->task_active=v[AP_SELECTED].colour;
+        t->task_active_text=v[AP_SELECTED].text;
+        /* fx-themes: a hot button of a classic scheme lightens its face, as
+         * the Windows 98 flat toolbar raises it; the selection colour under
+         * the button's dark text was unreadable. High-contrast faces (black,
+         * white) keep the selection colour, whose ink is the scheme's. */
+        uint32_t face=v[AP_3D].colour; unsigned luma=((face>>16&255)*77+(face>>8&255)*150+(face&255)*29)>>8;
+        if(b && luma>=80 && luma<250) t->hover=desk_mix(a->edge[AP_EDGE_HILITE],face,128);
+    }
+    t->select=v[AP_SELECTED].colour; t->select_ink=v[AP_SELECTED].text;
+    if(!SKIN(AP_HOT,text)) t->focus=t->accent=t->topbar_accent=v[AP_HOT].text;
+#undef SKIN
 }
 static void contrast_init(void)
 {
@@ -86,7 +104,7 @@ static void contrast_init(void)
         struct appearance a; ap_default(&a,0); hc_appearance(&a,i);
         struct desk_theme *t=&contrast_themes[i]; *t=themes[1];
         t->name=hc_palettes[i].name; t->description=hc_palettes[i].description;
-        theme_colours(t,&a);
+        theme_colours(t,&a,NULL);
         t->title_style=DESK_TITLE_FLAT; t->title_center=t->control_style=0;
         t->radius=t->shadow_size=0; t->focus_style=DESK_FOCUS_DOTTED;
     }
@@ -99,26 +117,61 @@ struct appearance desk_appearance;
 int desk_appearance_active;
 static int logical;
 static struct desk_theme customised;
+/* The skin in force (never the customised copy) and its own appearance. */
+static const struct desk_theme *skin = &themes[1];
+static struct appearance skin_base;
+static int skin_based;
 void desk_theme_logical(int on) { logical=on; }
 int desk_scale(int x) { return desk_appearance_active && !logical ? ap_scale(&desk_appearance,x) : x; }
-int desk_metric(int item,int fallback) { return desk_scale(desk_appearance_active ? desk_appearance.item[item].size : fallback); }
-int desk_item_font(int item) { return desk_appearance_active ? DESK_FONTS+item : desk_theme->font_ui; }
+int desk_item_native(int item,unsigned what)
+{
+    if(!desk_appearance_active) return 1;
+    if(!skin_based || item<0 || item>=AP_ITEMS) return 0;
+    const struct ap_item *v=&desk_appearance.item[item], *b=&skin_base.item[item];
+    if((what&DESK_NATIVE_SIZE) && v->size!=b->size) return 0;
+    if((what&DESK_NATIVE_FONT) && (v->font!=b->font || v->points!=b->points || v->style!=b->style)) return 0;
+    if((what&DESK_NATIVE_COLOUR) && (v->colour!=b->colour || v->gradient!=b->gradient || v->text!=b->text)) return 0;
+    return 1;
+}
+int desk_surface_native(int item)
+{
+    return desk_item_native(item,DESK_NATIVE_COLOUR) && (item==AP_TOOLTIP || desk_item_native(AP_3D,DESK_NATIVE_COLOUR));
+}
+/* The item's size, or `fallback` while no appearance is active. The skin has
+ * no single menu height (19 px items, 20 px bar, 22 px shell rows) and its
+ * icon cell is the user's icon spacing: an appearance that leaves those three
+ * at the skin's value also gets the caller's own figure. */
+int desk_metric(int item,int fallback)
+{
+    int skin_figure=item==AP_MENU || item==AP_ICON_X || item==AP_ICON_Y;
+    if(!desk_appearance_active || (skin_figure && desk_item_native(item,DESK_NATIVE_SIZE))) return desk_scale(fallback);
+    return desk_scale(desk_appearance.item[item].size);
+}
+int desk_item_font(int item)
+{ return desk_item_native(item,DESK_NATIVE_FONT) ? item==AP_ICON ? DESK_FONT_LABEL : desk_theme->font_ui : DESK_FONTS+item; }
 void desk_appearance_apply(const struct appearance *a)
 {
-    if(!a || !ap_valid(a)) { desk_appearance_active=0; return; }
+    if(!a || !ap_valid(a)) { desk_appearance_active=0; desk_theme=skin; return; }
     desk_appearance=*a; desk_appearance_active=1;
-    int contrast=hc_index(desk_theme->name);
+    int contrast=hc_index(skin->name);
     if(contrast>=0) {
         contrast_init();
         hc_appearance(&desk_appearance,(unsigned)contrast);
-        customised=contrast_themes[contrast];
+        customised=contrast_themes[contrast]; skin_based=0;
+        theme_colours(&customised,&desk_appearance,NULL);
     } else {
-        customised=*desk_theme; customised.title_style=DESK_TITLE_HGRADIENT;
+        (void)desk_skin_appearance_migrate(skin,&desk_appearance);
+        desk_skin_appearance(skin,&skin_base,desk_appearance.item[AP_DESKTOP].colour); skin_based=1;
+        customised=*skin;
+        /* Changed caption colours are drawn as the two-colour gradient the
+         * Appearance page edits; the skin's own keep the skin's caption. */
+        if(!desk_item_native(AP_ACTIVE_TITLE,DESK_NATIVE_COLOUR) || !desk_item_native(AP_INACTIVE_TITLE,DESK_NATIVE_COLOUR))
+            customised.title_style=DESK_TITLE_HGRADIENT;
+        theme_colours(&customised,&desk_appearance,&skin_base);
     }
-    theme_colours(&customised,&desk_appearance);
-    customised.font_ui=(uint8_t)desk_item_font(AP_MESSAGE);
-    customised.font_title=(uint8_t)desk_item_font(AP_ACTIVE_TITLE);
-    customised.font_bold=(uint8_t)desk_item_font(AP_MENU);
+    if(!desk_item_native(AP_MESSAGE,DESK_NATIVE_FONT)) customised.font_ui=(uint8_t)(DESK_FONTS+AP_MESSAGE);
+    if(!desk_item_native(AP_ACTIVE_TITLE,DESK_NATIVE_FONT)) customised.font_title=(uint8_t)(DESK_FONTS+AP_ACTIVE_TITLE);
+    if(!desk_item_native(AP_MENU,DESK_NATIVE_FONT)) customised.font_bold=(uint8_t)(DESK_FONTS+AP_MENU);
     customised.text_aa=!!(a->effects&AP_SMOOTH);
     customised.icon_large=(a->effects&AP_LARGE_ICONS) ? 48 : 32;
     desk_theme=&customised;
@@ -128,12 +181,28 @@ const struct desk_theme *desk_theme_role(struct desk_theme *storage,int item)
 {
     const struct desk_theme *old=desk_theme;
     if(desk_appearance_active) {
-        *storage=*old; storage->font_ui=(uint8_t)desk_item_font(item); storage->font_bold=storage->font_ui;
-        if(item==AP_MESSAGE || item==AP_MENU || item==AP_TOOLTIP) {
+        *storage=*old;
+        if(!desk_item_native(item,DESK_NATIVE_FONT)) { storage->font_ui=(uint8_t)(DESK_FONTS+item); storage->font_bold=storage->font_ui; }
+        if((item==AP_MESSAGE || item==AP_MENU || item==AP_TOOLTIP) && !desk_surface_native(item)) {
             storage->ink=desk_appearance.item[item].text;
             storage->face=storage->face_top=storage->face_bottom=desk_appearance.item[item].colour;
             storage->window=storage->face;
         }
+        desk_theme=storage;
+    }
+    return old;
+}
+int desk_bar_font(int bold)
+{
+    int font=bold ? desk_theme->font_bold : desk_theme->font_ui;
+    if(!desk_appearance_active || desk_font_line(font)<=desk_scale(17)) return font;
+    return bold ? skin->font_bold : skin->font_ui;
+}
+const struct desk_theme *desk_theme_bar(struct desk_theme *storage)
+{
+    const struct desk_theme *old=desk_theme;
+    if(desk_appearance_active && (desk_bar_font(0)!=old->font_ui || desk_bar_font(1)!=old->font_bold)) {
+        *storage=*old; storage->font_ui=(uint8_t)desk_bar_font(0); storage->font_bold=(uint8_t)desk_bar_font(1);
         desk_theme=storage;
     }
     return old;
@@ -164,7 +233,7 @@ int desk_theme_use(const char *name)
 {
     const struct desk_theme *t = desk_theme_named(name);
     if (!t) return -1;
-    desk_theme = t; desk_appearance_active=0;
+    desk_theme = skin = t; desk_appearance_active=0; skin_based=0;
     int contrast=hc_index(t->name);
     if(contrast>=0) {
         struct appearance a; ap_default(&a,0);
@@ -200,6 +269,11 @@ int desk_font_scale(int id,int x) {
     if(!desk_appearance_active) return x;
     int points=id>=DESK_FONTS && id<DESK_FONTS+AP_ITEMS ? desk_appearance.item[id-DESK_FONTS].points : 0;
     int pixels=points ? (points*96+36)/72 : desk_font(id)->size;
+    /* fx-themes: the faces are fixed-size atlases. A size one pixel from the
+     * atlas (8 pt: 11 px against Inter 12) is drawn at the atlas size, as the
+     * Windows 98 font mapper picks the nearest size of a raster face, instead
+     * of resampling every glyph by 11/12 into a blur. */
+    if(points && pixels-desk_font(id)->size>=-1 && pixels-desk_font(id)->size<=1) pixels=desk_font(id)->size;
     if(!logical) pixels=desk_scale(pixels);
     int size=desk_font(id)->size;
     return x<0 ? -((-x*pixels+size/2)/size) : (x*pixels+size/2)/size;
@@ -874,7 +948,7 @@ static void paint_frame(struct desk_paint *p, int x, int y, int w, int h, const 
         ffill(&f, x + 1, y + 1, w - 2, 1, platinum ? t->hilite : desk_mix(0xffffffu, a0, 80));
     }
     int left = x + 6, has_icon = !platinum && s->icon;
-    if (has_icon) { desk_paint_icon(&f.p, x + 6, y + 4, s->icon, 16); left = x + 28; }
+    if (has_icon) { desk_paint_icon(&f.p, x + 6, y + (T - 16) / 2, s->icon, 16); left = x + 28; }   /* fx-themes: centred in any caption height */
     int tx = t->title_center ? x + (w - tw) / 2 : left + 4;
     if (tx + tw > right - 6) tx = right - 6 - tw;
     if (tx < left + 4) tx = left + 4;
@@ -891,8 +965,10 @@ static void paint_frame(struct desk_paint *p, int x, int y, int w, int h, const 
     }
     struct desk_paint tp = sub(&f.p, left, y, right - left, T);
     uint32_t emboss = platinum ? desk_mix(t->hilite, a1, 200) : desk_mix(0x000000u, a1, 120);
-    if (!horizontal) desk_paint_text(&tp, font, tx, y + 17, title, emboss);
-    desk_paint_text(&tp, font, tx, y + 16, title, ink);
+    /* fx-themes: capitals centred in the caption, y + 16 in the 24 px one. */
+    int baseline = y + (T - 1 + desk_font_cap(font)) / 2;
+    if (!horizontal) desk_paint_text(&tp, font, tx, baseline + 1, title, emboss);
+    desk_paint_text(&tp, font, tx, baseline, title, ink);
 
     for (int k = 0; k < 4; k++) {
         if (boxes[k][2] <= 0) continue;
