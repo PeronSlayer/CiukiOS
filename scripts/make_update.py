@@ -145,22 +145,32 @@ def keygen(args):
 
 
 # ---- file sets ----
-def manifest_files(manifest: dict) -> dict[str, tuple[str, int]]:
-    """path (as in the manifest) -> (sha256, size) for the update file set."""
+def manifest_files(manifest: dict, with_private: bool = False) -> dict[str, tuple[str, int]]:
+    """path (as in the manifest) -> (sha256, size) for the update file set.
+    fx-privpayload: records marked "private" (docs/design/private-payloads.md)
+    are left out unless with_private (--with-private-payloads)."""
     files = {}
     for record in manifest["payloads"]:
         path = record["path"]
+        if record.get("private") and not with_private:
+            continue
         if path.casefold().startswith(INCLUDE):
             files[path] = (record["sha256"], int(record["size"]))
     return files
 
 
-def sfc_list_text(files: dict[str, tuple[str, int]]) -> str:
-    """scripts/build_image.py stage_sfc's exact text from the payload records."""
+def private_paths(manifest: dict) -> frozenset:
+    """Case-folded image paths of the private payload records (scripts/private_payloads.py)."""
+    return frozenset(r["path"].casefold() for r in manifest.get("payloads", []) if r.get("private"))
+
+
+def sfc_list_text(files: dict[str, tuple[str, int]], exclude=frozenset()) -> str:
+    """scripts/build_image.py stage_sfc's exact text from the payload records
+    (`exclude`: the case-folded private payload paths, outside the baseline)."""
     lines = []
     for name, (digest, size) in sorted(files.items(), key=lambda item: item[0].casefold()):
         if name.casefold() != "/system/sfc.lst" and name.casefold() != "/system/build.txt" and \
-                name.casefold().startswith(INCLUDE[:-4]):
+                name.casefold().startswith(INCLUDE[:-4]) and name.casefold() not in exclude:
             lines.append(f"{digest} {size} {name}\n")
     return "; CiukiOS System File Checker baseline: sha256 size path\n" + "".join(lines)
 
@@ -192,7 +202,8 @@ def mcopy_out(image: Path, path: str) -> bytes:
 
 
 def base_files(base: Path) -> tuple[dict[str, tuple[str, int]], str | None]:
-    """The base's file set and image SHA-256 (None for an SFC.LST without a manifest)."""
+    """The base's file set and image SHA-256 (None for an SFC.LST without a manifest).
+    Neither lists a private payload (manifest_files skips them, SFC.LST leaves them out)."""
     if base.suffix == ".json":
         manifest = json.loads(base.read_text())
         return manifest_files(manifest), manifest.get("image_sha256")
@@ -235,17 +246,17 @@ def base_files(base: Path) -> tuple[dict[str, tuple[str, int]], str | None]:
     raise SystemExit("make_update: --base is a build-manifest.json or a ciukios.img")
 
 
-def partial_sfc(files, note: str) -> bytes:
+def partial_sfc(files, note: str, exclude=frozenset()) -> bytes:
     """SFC.LST of an intermediate file set. fx-delta-update: /System/DOS/ and
     /System/Web/ are outside the SFC baseline, so a part that changes only
     them would install the identity it started from (the deploy would see the
     target identity before the apply, and a failed apply as a success): a
     comment line naming the part keeps every intermediate identity distinct.
     SFC readers skip ';' lines (apps/sysrecovery/sfc.c, proc/syscalls_sysvc.c)."""
-    return (sfc_list_text(files) + f"; partial update {note}\n").encode("ascii")
+    return (sfc_list_text(files, exclude) + f"; partial update {note}\n").encode("ascii")
 
 
-def defer_files(image: Path, new_files, old_files, defer, overrides):
+def defer_files(image: Path, new_files, old_files, defer, overrides, exclude=frozenset()):
     """A split update (2026-11-10, img34 base: a 106 MB package does not fit
     the 512 MiB system volume, whose staging needs the package plus twice its
     payload free): paths under a --defer prefix keep their base record, and
@@ -253,14 +264,14 @@ def defer_files(image: Path, new_files, old_files, defer, overrides):
     prefixes = tuple(d.casefold() for d in defer)
     sfc_key = next(p for p in new_files if p.casefold() == "/system/sfc.lst")
     image_sfc = mcopy_out(image, sfc_key)
-    if sfc_list_text(new_files).encode("ascii") != image_sfc:
+    if sfc_list_text(new_files, exclude).encode("ascii") != image_sfc:
         raise SystemExit("make_update: --defer needs sfc_list_text to reproduce the image's SFC.LST")
     fold_old = {p.casefold(): p for p in old_files}
     result = {p: r for p, r in new_files.items() if not p.casefold().startswith(prefixes)}
     for folded, path in fold_old.items():
         if folded.startswith(prefixes) and folded not in IDENTITY_LAST:
             result[path] = old_files[path]
-    text = partial_sfc(result, "deferring " + " ".join(defer) + f" toward {identity_of(new_files)}")
+    text = partial_sfc(result, "deferring " + " ".join(defer) + f" toward {identity_of(new_files)}", exclude)
     result[sfc_key] = (sha256_bytes(text), len(text))
     overrides[sfc_key] = text
     return result
@@ -598,25 +609,35 @@ def write_package(builder: Builder, entries, out: Path, key: Path, pub: Path, ve
     return out
 
 
-def write_state(path: Path, base_image: str, files):
+def write_state(path: Path, base_image: str, files, private=frozenset()):
     path.write_text(json.dumps({"image_sha256": base_image, "payloads": [
-        {"path": p, "sha256": digest, "size": size} for p, (digest, size) in sorted(files.items())]}, indent=1) + "\n")
+        {"path": p, "sha256": digest, "size": size, **({"private": True} if p.casefold() in private else {})}
+        for p, (digest, size) in sorted(files.items())]}, indent=1) + "\n")
 
 
 def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_image_override: str | None,
                    pub: Path = PUBLIC_PEM, version: str | None = None, allow_same: bool = False,
                    defer: tuple[str, ...] = (), state_out: Path | None = None, base_image_file: Path | None = None,
                    delta: str = "auto", delta_threshold: float = DELTA_THRESHOLD, budget: int | None = None,
-                   rollback_bytes: int = 0, cluster: int = 4096) -> list[tuple[Path, Path | None]]:
+                   rollback_bytes: int = 0, cluster: int = 4096,
+                   with_private_payloads: bool = False) -> list[tuple[Path, Path | None]]:
     manifest_path = image.parent / "build-manifest.json"
     manifest = json.loads(manifest_path.read_text())
-    new_files = manifest_files(manifest)
+    # fx-privpayload: private payloads stay out of a package unless asked; even
+    # then they are not part of SFC.LST (the installed identity). The base's
+    # private records never count: by default nothing private is added or
+    # removed, and on request every private file ships whole (an image base
+    # cannot list them, and a state may predate the request).
+    every_private = private_paths(manifest)
+    private = every_private if with_private_payloads else frozenset()
+    new_files = manifest_files(manifest, with_private_payloads)
     old_files, base_image = base_files(base)
+    old_files = {p: r for p, r in old_files.items() if p.casefold() not in every_private}
     overrides: dict[str, bytes] = {}
     if defer and budget is not None:
         raise SystemExit("make_update: --defer and --budget are two ways to split; pass one")
     if defer:
-        new_files = defer_files(image, new_files, old_files, defer, overrides)
+        new_files = defer_files(image, new_files, old_files, defer, overrides, private)
     if base_image_override:
         base_image = base_image_override
     base_image = base_image or "unknown"
@@ -641,16 +662,17 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
         elif not reads:
             print("make_update: the installed kernel predates `file patch` (no patch=cdl1 marker): whole files only", file=sys.stderr)
     builder = Builder(image, sources, use_deltas, delta_threshold, overrides)
-    stem = out or image.parent / "update" / f"{version.replace(' ', '_')}-{target_identity[:8]}.cup"
+    marker = "-private" if private else ""      # a package with private payloads says so in its name
+    stem = out or image.parent / "update" / f"{version.replace(' ', '_')}-{target_identity[:8]}{marker}.cup"
     if budget is None:
         entries = builder.with_patches(diff_entries(old_files, new_files), old_files)
         package = write_package(builder, entries, stem, key, pub, version, base_image, base_identity, target_identity)
         if state_out:
             # The installed file set after this package: the --base of the next
             # package of a split update (--defer).
-            write_state(state_out, base_image, new_files)
+            write_state(state_out, base_image, new_files, private)
         return [(package, state_out)]
-    parts = plan_split(image, builder, old_files, new_files, budget, rollback_bytes, cluster)
+    parts = plan_split(image, builder, old_files, new_files, budget, rollback_bytes, cluster, private)
     results = []
     state, identity = old_files, base_identity
     for k, (files, entries) in enumerate(parts, 1):
@@ -662,13 +684,14 @@ def build_packages(image: Path, base: Path, out: Path | None, key: Path, base_im
             label = version[:47 - len(suffix)] + suffix     # the manifest's version field holds 47 characters
         package = write_package(builder, entries, name, key, pub, label, base_image, identity, target)
         state_path = state_out if (len(parts) == 1 and state_out) else name.with_suffix(".state.json")
-        write_state(state_path, base_image, files)
+        write_state(state_path, base_image, files, private)
         results.append((package, state_path))
         state, identity = files, target
     return results
 
 
-def plan_split(image: Path, builder: Builder, old_files, new_files, budget: int, rollback_bytes: int, cluster: int):
+def plan_split(image: Path, builder: Builder, old_files, new_files, budget: int, rollback_bytes: int, cluster: int,
+               exclude=frozenset()):
     """Budget-driven split: [(file set after the part, its entries)], each
     part passing the kernel's staging check (space_model) on the free space
     the previous parts leave. The first part holds every change outside
@@ -677,7 +700,7 @@ def plan_split(image: Path, builder: Builder, old_files, new_files, budget: int,
     Intermediate parts regenerate SFC.LST for their file set (defer_files);
     BUILD.TXT changes with the first part."""
     sfc_key = next(p for p in new_files if p.casefold() == "/system/sfc.lst")
-    if sfc_list_text(new_files).encode("ascii") != mcopy_out(image, sfc_key):
+    if sfc_list_text(new_files, exclude).encode("ascii") != mcopy_out(image, sfc_key):
         raise SystemExit("make_update: --budget needs sfc_list_text to reproduce the image's SFC.LST")
     changes = [e for e in diff_entries(old_files, new_files) if e[3].casefold() not in IDENTITY_LAST]
     core = [e for e in changes if not e[3].casefold().startswith(DEFERRABLE)]
@@ -705,7 +728,7 @@ def plan_split(image: Path, builder: Builder, old_files, new_files, budget: int,
         if last:
             files[sfc_key] = new_files[sfc_key]
         else:
-            text = partial_sfc(files, f"{len(parts) + 1} toward {identity_of(new_files)}")
+            text = partial_sfc(files, f"{len(parts) + 1} toward {identity_of(new_files)}", exclude)
             files[sfc_key] = (sha256_bytes(text), len(text))
             builder.sources.add(text)
         return files
@@ -880,6 +903,8 @@ def main(argv=None):
     b.add_argument("--budget", type=int, help="free bytes on the system volume before the upload: split automatically to fit")
     b.add_argument("--rollback-bytes", type=int, default=0, help="bytes of the rollback set already on the machine (purged by the next apply)")
     b.add_argument("--cluster-bytes", type=int, default=4096, help="the system volume's cluster size")
+    b.add_argument("--with-private-payloads", action="store_true",
+                   help="also ship the image's private payloads (owner's own machine only; docs/design/private-payloads.md)")
     i = sub.add_parser("inspect")
     i.add_argument("package")
     i.add_argument("--pub", default=str(PUBLIC_PEM))
@@ -897,7 +922,7 @@ def main(argv=None):
                        tuple(args.defer), Path(args.state_out) if args.state_out else None,
                        base_image_file=Path(args.base_image) if args.base_image else None, delta=args.delta,
                        delta_threshold=args.delta_threshold, budget=args.budget, rollback_bytes=args.rollback_bytes,
-                       cluster=args.cluster_bytes)
+                       cluster=args.cluster_bytes, with_private_payloads=args.with_private_payloads)
     elif args.command == "inspect":
         return inspect(args)
     elif args.command == "serve":

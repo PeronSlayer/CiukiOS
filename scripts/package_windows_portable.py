@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import urllib.request
 import zipfile
@@ -163,6 +164,16 @@ def qemu_files(tree: Path) -> list[Path]:
     return sorted(set(files))
 
 
+def refuse_private_payloads(image: Path) -> None:
+    """fx-privpayload: a published bundle never carries private payloads
+    (docs/design/private-payloads.md); the build manifest beside the image says."""
+    manifest = image.parent / "build-manifest.json"
+    if manifest.is_file():
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import private_payloads
+        private_payloads.refuse(json.loads(manifest.read_text()), f"[windows-portable] {image.name}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", type=Path,
@@ -171,6 +182,7 @@ def main() -> None:
     image = args.image.resolve()
     if not image.is_file() or image.stat().st_size < 1024 * 1024:
         raise SystemExit(f"[windows-portable] full image missing or too small: {image}")
+    refuse_private_payloads(image)
     qemu = qemu_tree()
     if digest(qemu / "qemu-system-i386w.exe") != QEMU_EXE_SHA256:
         raise SystemExit("[windows-portable] extracted QEMU executable SHA-256 mismatch")

@@ -167,9 +167,13 @@ def assign(path, components):
     return best
 
 
-def eligibility(config, paths, games_packages):
-    """Component rows for every CD path; fails closed (directive f9-01 item 3)."""
+def eligibility(config, paths, games_packages, private=()):
+    """Component rows for every CD path; fails closed (directive f9-01 item 3).
+    `private`: paths of private payloads included on request
+    (--with-private-payloads, docs/design/private-payloads.md); they belong to
+    the system component and never to a catalogue row."""
     components = config["components"]
+    private = {p.casefold() for p in private}
     ids = [c["id"] for c in components]
     require(len(ids) == len(set(ids)), "duplicate component id")
     for c in components:
@@ -187,12 +191,28 @@ def eligibility(config, paths, games_packages):
         require(rows[package]["class"] == "bundled-shareware", f"games package {package}: class")
     assignment = {}
     for path in sorted(paths):
+        if path.casefold() in private:
+            require("system" in ids, "no system component for the private payloads")
+            assignment[path] = "system"
+            continue
         component = assign(path, components)
         require(component is not None, f"payload path without a component: {path}")
         assignment[path] = component["id"]
     present = sorted(set(assignment.values()))
     required = sorted({a for c in components if c["id"] in present for a in c["archives"]})
     return assignment, present, required
+
+
+def private_selection(manifest, with_private_payloads=False):
+    """fx-privpayload (docs/design/private-payloads.md): (private paths, paths
+    left off the medium, directories left off the medium), all case-folded.
+    Owner-local private payloads stay off the Setup CD unless explicitly asked
+    (--with-private-payloads, the owner's own machine)."""
+    private_payloads = module("cd_private_payloads", ROOT / "scripts/private_payloads.py")
+    private = private_payloads.private_paths(manifest)
+    if with_private_payloads:
+        return private, set(), set()
+    return private, private, private_payloads.private_directories(manifest)
 
 
 # ---------------------------------------------------------------- archives
@@ -698,7 +718,7 @@ def check_setup_programs(files):
 
 
 def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LIMIT_SECTORS,
-          allow_source_mismatch=False, keep_work=False):
+          allow_source_mismatch=False, keep_work=False, with_private_payloads=False):
     for tool in TOOLS:
         require(shutil.which(tool), f"missing host tool: {tool}")
     image, out_dir = Path(image).resolve(), Path(out_dir).resolve()
@@ -718,6 +738,7 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
             f"CIUKIOS.ZIP must hold the built revision {manifest['git_revision']}; the tree is at {head}")
     payloads = manifest["payloads"]
     by_path = {p["path"]: p for p in payloads}
+    private, skipped, private_dirs = private_selection(manifest, with_private_payloads)
     require("/system/BOOT.CFG" in by_path and "/system/VMM.ELF" in by_path, "disk payload lacks BOOT.CFG/VMM.ELF")
     out_dir.mkdir(parents=True, exist_ok=True)
     work = out_dir / ".cd-work"
@@ -741,7 +762,8 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
         require(provisioning.get("kind") == "ready", "build-manifest.json lacks the ready-image provisioning record")
         ready_only = {provisioning["seed"].casefold(), provisioning["state"].casefold()}
         files = stage_payloads(image, start, [p for p in payloads if p["path"] != "/system/BOOT.CFG"
-                                              and p["path"].casefold() not in ready_only], stage, epoch)
+                                              and p["path"].casefold() not in ready_only
+                                              and p["path"].casefold() not in skipped], stage, epoch)
         # sec-k06 keeps the machine registry hives in the SYSTEM broker's tree
         # /System/Security/Registry/Machine: machine configuration that Setup
         # installs, like the default hives of a Windows Setup medium, not
@@ -773,7 +795,8 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
         check_setup_programs(files)
         cd_paths = sorted({*files, "/system/RELEASE.JSON"})
         games = [p["name"] for p in manifest.get("games", {}).get("packages", [])]
-        assignment, present, required = eligibility(config, cd_paths, games)
+        included_private = sorted(p for p in files if p.casefold() in private)
+        assignment, present, required = eligibility(config, cd_paths, games, included_private)
         require(not any("DMFAQ66" in p.upper() for p in cd_paths), "DMFAQ66 files must stay excluded")
         # ISO tree: sources, licences, answer-file sample.
         iso_tree_dir = work / "iso"
@@ -801,7 +824,8 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
         files["/system/RELEASE.JSON"] = release_path
         # mattrib prints FAT names (one case); the manifest keeps the build's.
         file_names = {p.lower(): p for p in by_path}
-        directories = sorted(name for name in tree if name != "/" and name.lower() not in file_names)
+        directories = sorted(name for name in tree if name != "/" and name.lower() not in file_names
+                             and name.casefold() not in private_dirs)
         # FAT names are case-insensitive: the manifest's /System/... and
         # /system/... share the disk image's one directory (mattrib names).
         folded = {d.lower() for d in directories}
@@ -813,6 +837,9 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
         readonly = sorted(file_names[p.lower()] for p, flags in tree.items()
                           if "R" in flags and p.lower() in file_names and file_names[p.lower()] in files)
         boot_records, directory_records = boot_manifest_records(files, directories, tree, assignment)
+        for record in boot_records:
+            if record["path"].casefold() in private:
+                record["private"] = True
         attributes = {r["path"]: r["attributes"] for r in (*boot_records, *directory_records)}
         boot_image, part_count, plan = build_boot_image(work, files, directories, readonly, mbr_code, loader, epoch,
                                                         bi.initialize_blackbox, attributes)
@@ -857,6 +884,8 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
             "content_digest": digest,
             "content_digest_lines": listed,
         }
+        if included_private:
+            cd["private_payloads"] = manifest["private_payloads"]
         (iso_tree_dir / MANIFEST_COPY).write_text(json.dumps(cd, indent=2, sort_keys=True) + "\n")
         os.utime(iso_tree_dir / MANIFEST_COPY, (epoch, epoch))
         iso = work / "setup.iso"
@@ -882,6 +911,8 @@ def build(image, out_dir, setup_elf, config_path=COMPONENTS, limit_sectors=CD_LI
         if out_dir == image.parent:
             manifest["cd"] = {"iso_sha256": cd["iso"]["sha256"], "boot_image_sha256": boot_sha, "iso_sectors": sectors,
                               "manifest": "cd-manifest.json", "content_digest": digest}
+            if private:
+                manifest["cd"]["private_payloads"] = "included" if included_private else "skipped"
             manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
         print(f"[cd] boot image {PART_LBA + part_count} sectors, {facts['clusters']} clusters, SHA256 {boot_sha}")
         print(f"[cd] ISO {sectors} sectors ({cd['iso']['bytes']} bytes, headroom {limit_sectors - sectors} sectors) SHA256 {cd['iso']['sha256']}")
@@ -901,11 +932,15 @@ def main():
     parser.add_argument("--setup-elf", type=Path, help="default: build apps/setup with the validated SDK")
     parser.add_argument("--allow-source-mismatch", action="store_true",
                         help="evidence builds from another revision's payload (recorded in cd-manifest.json)")
+    parser.add_argument("--with-private-payloads", action="store_true",
+                        help="also put the image's private payloads on the medium (owner's own machine only; "
+                             "docs/design/private-payloads.md); release assembly refuses such a CD")
     args = parser.parse_args()
     setup = args.setup_elf
     if setup is None:
         setup, _ = module("cd_setup_program", ROOT / "apps/setup/build_setup.py").build()
-    build(args.image, args.out_dir or args.image.resolve().parent, setup, allow_source_mismatch=args.allow_source_mismatch)
+    build(args.image, args.out_dir or args.image.resolve().parent, setup, allow_source_mismatch=args.allow_source_mismatch,
+          with_private_payloads=args.with_private_payloads)
 
 
 if __name__ == "__main__":

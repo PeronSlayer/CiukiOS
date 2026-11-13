@@ -25,6 +25,13 @@ The builder refuses existing output or insufficient DOS/outer-disk space and
 never silently changes geometry.
 Tests and acceptance continue to use `build/f0/ciukios.img` exclusively.
 
+The canonical build also installs owner-local private payloads, but only when
+a manifest is present under `legacy/local/payloads/*/payload.json`. Use
+`CIUKI_PRIVATE_PAYLOADS=<directory>` to read another directory, or
+`CIUKI_PRIVATE_PAYLOADS=none` to disable them. The Setup CD and update packages
+skip them unless they get `--with-private-payloads`, and release assembly
+refuses them; see [Private payloads](design/private-payloads.md).
+
 Base, Games and Base-only VM packages share one SemVer identity across three
 release tags, with three asset groups and two approved disk hashes; see
 [Release process](release-process.md).

@@ -362,7 +362,9 @@ class EligibilityTests(unittest.TestCase):
                 # bootstrap.state off the Setup medium; eligibility never sees them.
                 provisioning = manifest.get("provisioning") or {}
                 ready_only = {provisioning[k].casefold() for k in ("seed", "state") if provisioning.get(k)}
-                paths = [p["path"] for p in manifest["payloads"] if p["path"].casefold() not in ready_only]
+                # fx-privpayload: private payloads stay off the medium by default.
+                paths = [p["path"] for p in manifest["payloads"] if p["path"].casefold() not in ready_only
+                         and not p.get("private")]
                 paths += ["/Programs/setup", "/system/RELEASE.JSON"]
                 games = [p["name"] for p in manifest.get("games", {}).get("packages", [])]
                 cd.eligibility(self.config, paths, games)

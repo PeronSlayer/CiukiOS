@@ -22,6 +22,7 @@ import shutil
 import build_image
 import build_games_disk
 import build_dos_image
+import private_payloads
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = "tests/dos-titles/games20.json"
@@ -348,6 +349,8 @@ def build(root=ROOT):
     root = Path(root).resolve()
     base = root / "build/f0/ciukios.img"
     manifest = json.loads((base.parent / "build-manifest.json").read_text())
+    # fx-privpayload: a release variant never inherits private payloads.
+    private_payloads.refuse(manifest, "the canonical base image")
     revision, dirty = build_image.git_identity()
     require(dirty is False and revision == manifest["git_revision"] and manifest.get("git_dirty") is False,
             "variant and base require the same clean source commit")

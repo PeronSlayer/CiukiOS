@@ -131,7 +131,8 @@ class Deploy:
                     return self.finish(False, f"no base manifest ({base}); pass --base for the first deployment")
                 parts = make_update.build_packages(Path(a.image), base, None, Path(a.key_update), a.base_image_sha256,
                                                    base_image_file=Path(a.base_image) if a.base_image else None,
-                                                   delta=a.delta, budget=a.budget, rollback_bytes=a.rollback_bytes)
+                                                   delta=a.delta, budget=a.budget, rollback_bytes=a.rollback_bytes,
+                                                   with_private_payloads=a.with_private_payloads)
             summary = ""
             for k, (package, state) in enumerate(parts, 1):
                 ok, summary = self.deploy_one(package, f"{k}/{len(parts)}")
@@ -246,6 +247,8 @@ def main(argv=None):
     parser.add_argument("--delta", default="auto", choices=("auto", "always", "never"))
     parser.add_argument("--budget", type=int, help="free bytes on the system volume: split the update to fit")
     parser.add_argument("--rollback-bytes", type=int, default=0, help="bytes of the rollback set already on the machine")
+    parser.add_argument("--with-private-payloads", action="store_true",
+                        help="also ship the image's private payloads (owner's own machine; docs/design/private-payloads.md)")
     parser.add_argument("--remote-dir", default="/Documents/Updates")
     parser.add_argument("--reboot-command", default="ciuki-reboot")
     parser.add_argument("--logs-command", default="ciuki-logs")
