@@ -32,7 +32,9 @@ typedef uint16_t fb_half __attribute__((aligned(1), may_alias));
 
 static void pixel(uint8_t *p, unsigned bytes, uint32_t colour)
 {
-    if (bytes == 2)
+    if (bytes == 1)
+        p[0]=(uint8_t)colour;
+    else if (bytes == 2)
         *(fb_half *)p = (uint16_t)colour;
     else if (bytes == 4)
         *(fb_word *)p = colour;
@@ -242,7 +244,7 @@ int swdib_target_valid(const struct swdib_target *t)
     const struct fb_device *d=&t->device;
     if (!d->width || !d->height || d->width>CIUKI_BATCH_MAX_DIMENSION || d->height>CIUKI_BATCH_MAX_DIMENSION ||
         d->size>CIUKI_BATCH_MAX_EXTENT) return -E2BIG;
-    if (d->bpp!=16 && d->bpp!=24 && d->bpp!=32) return -EOPNOTSUPP;
+    if (d->bpp!=8 && d->bpp!=16 && d->bpp!=24 && d->bpp!=32) return -EOPNOTSUPP;
     if ((uint64_t)d->width*(d->bpp/8)>d->pitch || (uint64_t)(d->height-1)*d->pitch+(uint64_t)d->width*(d->bpp/8)>d->size) return -EINVAL;
     unsigned used=0;
     const unsigned n[]={d->red_size,d->green_size,d->blue_size}, p[]={d->red_pos,d->green_pos,d->blue_pos};

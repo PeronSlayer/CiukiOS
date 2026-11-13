@@ -170,7 +170,7 @@ void hr_native_collect(struct hr_native *n)
     if (!ciuki_devices(&n->devices)) s->devices=&n->devices;
     n->hardware=(struct ciuki_hardware_info){.version=CIUKI_HARDWARE_VERSION,.size=sizeof(n->hardware)};
     if (!ciuki_hardware_inventory(&n->hardware)) s->hardware=&n->hardware;
-    n->display=(struct ciuki_display_info){.version=1,.size=sizeof(n->display)};
+    n->display=(struct ciuki_display_info){.version=CIUKI_DISPLAY_VERSION,.size=sizeof(n->display)};
     if (!ciuki_display_query(&n->display)) s->display=&n->display;
     int fd=open("/dev/net",O_RDONLY|O_CLOEXEC);
     if (fd>=0) {

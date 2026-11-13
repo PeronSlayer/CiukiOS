@@ -880,6 +880,55 @@ never requires extension bytes. Unknown versions/tags/sizes are refused.
 OEM strings and the bounded mode inventory are copied values, never live
 firmware pointers. This amendment supersedes the earlier version-1-only check.
 
+### fx-edid amendment: bootinfo version 3 (2026-11-13)
+
+The v1 prefix remains frozen. The current loader emits version 3, size
+`0x1954`. The validator also accepts the original v1/`0x10F0` and
+v2/`0x1344` allocations without reading past their declared size. The v3 DISP
+block at `0x10F0` is 1748 bytes: the existing 212-byte controller prefix and
+128 twelve-byte mode records. It includes validated linear indexed 8-bit and
+direct-colour 15/16/24/32-bit BIOS modes, within 320x200 through 2048x2048 and
+the BIOS VRAM extent. The actual boot mode retains a slot in a full table.
+
+| Offset | Field | Meaning |
+| --- | --- | --- |
+| `0x17C4` | `edid_blocks`, u32 | 0–4 copied checksum-valid blocks |
+| `0x17C8` | `edid_port`, u32 | successful VBE/DDC controller unit, 0–3 |
+| `0x17CC` | `edid_extensions`, 3 × 128 bytes | blocks 1–3, base stays at `0x128` |
+| `0x194C` | `panel_width`, u16 | panel identification, zero if unknown |
+| `0x194E` | `panel_height`, u16 | panel identification, zero if unknown |
+| `0x1950` | `panel_source`, u32 | 0 unknown, 1 VBE/FP, 2 Savage, 3 NeoMagic |
+
+The kernel probes active panel registers after PCI discovery and before drivers
+claim VGA. It restores index latches and register locks. VBE/FP identifies an
+internal panel but does not establish active output routing; only confirmed
+active-panel state permits dimension-based scaling limits. The ACPICA worker
+can supply a copied `_DDC` buffer after EC/power service initialization. Raw
+firmware pointers never escape either source. Missing or truncated EDID is
+reported explicitly; register discovery does not set the EDID-valid flag.
+
+The module-versioned display and monitor query records are version 2 (1764 and
+3796 bytes). All native SDK clients must be rebuilt together. They expose 128
+hardware modes and 128 decoded monitor timing tuples. Boot selection remains
+direct colour first, with indexed 8-bit as a fallback; 15-bit stays a DOS format.
+The indexed desktop uses a fixed RGB332 palette installed through VBE 09h.
+The DirectDraw backend record also holds 128 modes; USER and DirectDraw
+enumerate each detected size at the composed presenter's 8/16/32-bit formats.
+
+DOS VBE reserves IDs `140h–1FFh` for 48 detected resolutions at 8/15/16/32 bpp.
+The boot desktop resolution is first, ensuring Quake can enumerate its indexed
+version even if the physical BIOS lists only direct colour. Exact hardware
+counterparts retain their BIOS ID privately; other formats use the VM buffer
+and window presenter. Native register programmers retain their existing mode
+admissions. One lazy buffer covers the largest admitted frame, rounded to
+64 KiB (at least the previous 1 MiB); the 16 MiB ceiling covers 2048x2048x32.
+The existing VM memory commitment and allocation failures govern admission.
+No global RAM limit or physical memory reservation is raised.
+
+Source decisions and host evidence are recorded in
+[`docs/validation/fx-edid.md`](../validation/fx-edid.md). This amendment is
+implemented for lead review; hardware acceptance remains the lead's work.
+
 ## f0-26: explicit hardware check selection
 
 Flag bit 13 (`CBI_F_HW_CHECK`) selects the H boot-menu diagnostic page.

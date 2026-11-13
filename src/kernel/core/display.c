@@ -167,34 +167,96 @@ void display_present_returned(void)
     frame_deadline=deadline_after_ms(10000);
 }
 
+/* ACPICA publishes a copied buffer once, through its serialized worker.
+ * Readers copy under the UP interrupt lock; parsing never calls firmware. */
+static uint8_t monitor_acpi_edid[CBI_EDID_BLOCKS*128];
+static unsigned monitor_acpi_blocks;
+static unsigned monitor_acpi_panel;
+int display_monitor_acpi(const uint8_t *e,unsigned bytes,unsigned panel_flags)
+{
+    if (!e || bytes<128 || bytes>sizeof(monitor_acpi_edid) || bytes%128 || !ciuki_edid_valid(e)) return -EINVAL;
+    if ((panel_flags&~(CIUKI_MONITOR_PANEL|CIUKI_MONITOR_PANEL_ACTIVE)) ||
+        ((panel_flags&CIUKI_MONITOR_PANEL_ACTIVE) && !(panel_flags&CIUKI_MONITOR_PANEL))) return -EINVAL;
+    if ((g_boot.flags&CBI_F_EDID_VALID) && ciuki_edid_valid(g_boot.edid)) return 0;
+    uint32_t flags=irq_save();
+    memcpy(monitor_acpi_edid,e,bytes);monitor_acpi_blocks=bytes/128;monitor_acpi_panel=panel_flags;
+    irq_restore(flags);
+    changed();display_monitor_log();return 1;
+}
 int display_monitor_query(struct ciuki_monitor_info *out)
 {
-    if(out->version!=CIUKI_MONITOR_VERSION || out->size!=sizeof(*out)) return -EINVAL;
-    memset(out,0,sizeof(*out)); out->version=CIUKI_MONITOR_VERSION; out->size=sizeof(*out);
-    if(g_boot.flags&CBI_F_EDID_VALID) {
-        struct ciuki_monitor_info valid=*out;
-        if(ciuki_edid_decode(g_boot.edid,&valid)) *out=valid;
+    if (out->version!=CIUKI_MONITOR_VERSION || out->size!=sizeof(*out)) return -EINVAL;
+    memset(out,0,sizeof(*out));out->version=CIUKI_MONITOR_VERSION;out->size=sizeof(*out);
+    unsigned copied=0;
+    if ((g_boot.flags&CBI_F_EDID_VALID) && ciuki_edid_decode(g_boot.edid,out)) {
+        copied=g_boot.version>=3 ? g_boot.edid_blocks : 1;
+        if (!copied) copied=1;
+        if (copied>CBI_EDID_BLOCKS) copied=CBI_EDID_BLOCKS;
+        for (unsigned i=1;i<copied && i<=out->edid[126];i++)
+            (void)ciuki_edid_extension(g_boot.edid_extensions[i-1],out);
+    } else {
+        uint32_t flags=irq_save();
+        if (monitor_acpi_blocks && ciuki_edid_decode(monitor_acpi_edid,out)) {
+            copied=monitor_acpi_blocks;
+            for (unsigned i=1;i<copied && i<=out->edid[126];i++)
+                (void)ciuki_edid_extension(monitor_acpi_edid+i*128,out);
+            out->flags=(out->flags&~CIUKI_MONITOR_DDC)|CIUKI_MONITOR_ACPI|monitor_acpi_panel;
+        }
+        irq_restore(flags);
+    }
+    if (copied && copied<=out->edid[126]) out->flags|=CIUKI_MONITOR_INCOMPLETE;
+    if (g_boot.panel_width && g_boot.panel_height) {
+        out->flags|=CIUKI_MONITOR_PANEL;
+        if (g_boot.panel_source==CBI_PANEL_SAVAGE || g_boot.panel_source==CBI_PANEL_NEOMAGIC)
+            out->flags|=CIUKI_MONITOR_PANEL_ACTIVE;
+        out->native_width=g_boot.panel_width;out->native_height=g_boot.panel_height;
     }
     return 0;
 }
+static bool monitor_allows(const struct ciuki_monitor_info *m,const struct ciuki_boot_display_mode *mode)
+{
+    return ciuki_monitor_mode_allows(m,mode->width,mode->height,
+                                    mode->id==fbdev_get()->mode_id || mode->id==g_boot.vbe_mode);
+}
+void display_monitor_log(void)
+{
+    struct ciuki_monitor_info m={.version=CIUKI_MONITOR_VERSION,.size=sizeof(m)};
+    if (display_monitor_query(&m)) return;
+    klog("[display] monitor edid=%u panel=%ux%u source=%s port=%u blocks=%u timings=%u incomplete=%u",
+        !!(m.flags&CIUKI_MONITOR_EDID_VALID),m.native_width,m.native_height,
+        m.flags&CIUKI_MONITOR_ACPI ? "acpi-ddc" : g_boot.panel_source==CBI_PANEL_SAVAGE ? "savage-registers" :
+        g_boot.panel_source==CBI_PANEL_NEOMAGIC ? "neomagic-registers" :
+        g_boot.panel_source==CBI_PANEL_VBE ? "vbe-panel" : m.flags&CIUKI_MONITOR_DDC ? "vbe-ddc" : "unknown",
+        g_boot.edid_port,m.flags&CIUKI_MONITOR_ACPI ? monitor_acpi_blocks : g_boot.edid_blocks,
+        m.timing_count,!!(m.flags&CIUKI_MONITOR_INCOMPLETE));
+    unsigned count=0;
+    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++) {
+        const struct ciuki_boot_display_mode *v=&g_boot.display.modes[i];
+        if (!monitor_allows(&m,v)) continue;
+        count++;
+        klog("[display] detected_mode id=0x%x width=%u height=%u bpp=%u pitch=%u native=%u",
+             v->id,v->width,v->height,v->bpp,v->pitch,v->width==m.native_width && v->height==m.native_height);
+    }
+    klog("[display] detected_modes count=%u bios_count=%u",count,g_boot.display.mode_count);
+}
+
 int display_refresh_query(struct ciuki_display_refresh *out)
 {
     if(out->version!=CIUKI_MONITOR_VERSION || out->size!=sizeof(*out) || out->mode_id>UINT16_MAX) return -EINVAL;
-    struct ciuki_display_info d={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(d)};
-    int e=display_query(&d); if(e) return e;
     uint32_t mode=out->mode_id;
-    memset(out,0,sizeof(*out)); out->version=CIUKI_MONITOR_VERSION; out->size=sizeof(*out); out->mode_id=mode;
-    for(unsigned i=0;i<d.mode_count;i++) if(d.modes[i].id==mode) {
-        out->width=d.modes[i].width; out->height=d.modes[i].height; break;
-    }
-    if(!out->width) return -EINVAL;
-    if(mode==fbdev_get()->mode_id) out->current_millihz=current_refresh;
+    memset(out,0,sizeof(*out));out->version=CIUKI_MONITOR_VERSION;out->size=sizeof(*out);out->mode_id=mode;
     struct ciuki_monitor_info m={.version=CIUKI_MONITOR_VERSION,.size=sizeof(m)};
-    e=display_monitor_query(&m); if(e) return e;
+    int e=display_monitor_query(&m);if (e) return e;
+    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++) {
+        const struct ciuki_boot_display_mode *v=&g_boot.display.modes[i];
+        if (v->id==mode && monitor_allows(&m,v)) { out->width=v->width;out->height=v->height;break; }
+    }
+    if (!out->width) return -EINVAL;
+    if (mode==fbdev_get()->mode_id) out->current_millihz=current_refresh;
     for(unsigned i=0;i<m.timing_count;i++) if(m.timings[i].width==out->width && m.timings[i].height==out->height) {
         uint32_t rate=m.timings[i].refresh_millihz; unsigned j=0;
         while(j<out->supported_count && out->rates_millihz[j]!=rate) j++;
-        if(j==out->supported_count) out->rates_millihz[out->supported_count++]=rate;
+        if(j==out->supported_count && out->supported_count<16) out->rates_millihz[out->supported_count++]=rate;
     }
     return 0;
 }
@@ -206,15 +268,17 @@ int display_query(struct ciuki_display_info *out)
     const struct fb_device *f = fbdev_get();
     out->width = f->width; out->height = f->height; out->pitch = f->pitch; out->bpp = f->bpp;
     const struct ciuki_boot_display *b = &g_boot.display;
-    if (g_boot.version >= 2 && b->tag == CBI_DISPLAY_TAG && b->size == sizeof(*b)) {
+    if (g_boot.version >= 2 && b->tag == CBI_DISPLAY_TAG &&
+        (b->size == sizeof(*b) || (g_boot.version==2 && b->size==596))) {
         out->vram_bytes = b->vram_bytes; out->vbe_version = b->vbe_version;
         memcpy(out->oem, b->oem, 64); memcpy(out->vendor, b->vendor, 64); memcpy(out->product, b->product, 64);
-        out->mode_count = b->mode_count;
-        if (out->mode_count > CBI_DISPLAY_MAX) out->mode_count = CBI_DISPLAY_MAX;
-        for (unsigned i = 0; i < out->mode_count; i++) {
-            const struct ciuki_boot_display_mode *m = &b->modes[i];
-            out->modes[i] = (struct ciuki_display_mode){m->id, m->width, m->height, m->bpp,
-                m->pitch, m->linear, f->present && m->id == f->mode_id};
+        struct ciuki_monitor_info monitor={.version=CIUKI_MONITOR_VERSION,.size=sizeof(monitor)};
+        (void)display_monitor_query(&monitor);
+        for (unsigned i=0;i<b->mode_count && i<CBI_DISPLAY_MAX;i++) {
+            const struct ciuki_boot_display_mode *m=&b->modes[i];
+            if (!monitor_allows(&monitor,m)) continue;
+            out->modes[out->mode_count++]=(struct ciuki_display_mode){m->id,m->width,m->height,m->bpp,
+                m->pitch,m->linear,f->present && m->id==f->mode_id};
         }
     } else if (g_boot.flags & CBI_F_VBE_CTRL_VALID) {
         out->vbe_version = g_boot.vbe_ctrl[4] | (uint32_t)g_boot.vbe_ctrl[5] << 8;
@@ -234,8 +298,11 @@ int display_query(struct ciuki_display_info *out)
 static const struct ciuki_boot_display_mode *listed(uint16_t id)
 {
     if (g_boot.version < 2 || g_boot.display.tag != CBI_DISPLAY_TAG) return 0;
+    struct ciuki_monitor_info monitor={.version=CIUKI_MONITOR_VERSION,.size=sizeof(monitor)};
+    if (display_monitor_query(&monitor)) return 0;
     for (unsigned i = 0; i < g_boot.display.mode_count && i < CBI_DISPLAY_MAX; i++)
-        if (g_boot.display.modes[i].id == id) return &g_boot.display.modes[i];
+        if (g_boot.display.modes[i].id == id && monitor_allows(&monitor,&g_boot.display.modes[i]))
+            return &g_boot.display.modes[i];
     return 0;
 }
 
@@ -831,12 +898,43 @@ int32_t display_syscall(struct trap_frame *tf)
     return e ? e : copy_to_user(tf->ecx, &out, sizeof(out));
 }
 
+/* Stable per-boot projection. ACPI changes capability filtering, never
+ * these tuple IDs. Cache once so guest status polling is a bounded lookup. */
+static struct dos_video_mode dos_mode_cache[DOS_VBE_DETECTED_COUNT];
+static bool dos_mode_cache_ready;
+const struct dos_video_mode *dos_video_hardware_mode(uint16_t number)
+{
+    if (number<DOS_VBE_DETECTED_FIRST || number>=DOS_VBE_DETECTED_FIRST+DOS_VBE_DETECTED_COUNT) return 0;
+    if (!dos_mode_cache_ready) {
+        for (unsigned i=0;i<DOS_VBE_DETECTED_COUNT;i++)
+            (void)dos_video_detected_mode(&g_boot.display,g_boot.vbe_mode,DOS_VBE_DETECTED_FIRST+i,&dos_mode_cache[i]);
+        dos_mode_cache_ready=true;
+    }
+    const struct dos_video_mode *m=&dos_mode_cache[number-DOS_VBE_DETECTED_FIRST];
+    return m->number==number ? m : 0;
+}
+int dos_video_hardware_available(uint16_t number)
+{
+    const struct dos_video_mode *mode=dos_video_hardware_mode(number);
+    if (!mode) return 0;
+    struct ciuki_monitor_info m={.version=CIUKI_MONITOR_VERSION,.size=sizeof(m)};
+    if (display_monitor_query(&m)) return 0;
+    return ciuki_monitor_mode_allows(&m,mode->width,mode->height,
+        mode->width==g_boot.fb_width && mode->height==g_boot.fb_height);
+}
+static unsigned fullscreen_bytes(const struct dos_video_mode *m)
+{
+    return m ? PAGE_ALIGN_UP((uint32_t)m->pitch*m->height) : 0;
+}
 bool display_fullscreen_active(void) { return fullscreen_display || present_provider; }
 bool display_fullscreen_supported(uint16_t mode)
 {
+    if (mode>=DOS_VBE_DETECTED_FIRST && mode<DOS_VBE_DETECTED_FIRST+DOS_VBE_DETECTED_COUNT &&
+        !dos_video_hardware_available(mode)) return false;
     const struct display_mode_provider *p = display_driver_modes(fbdev_get());
     return (p && p->supported(fbdev_get(),mode)) ||
-        (dos_video_mode(mode) && fbdev_get()->present && fbdev_get()->size>=DOS_VBE_BYTES);
+        (dos_video_mode(mode) && (dos_video_native_legacy(mode) || dos_video_mode(mode)->firmware_mode) &&
+         fbdev_get()->present && fbdev_get()->size>=fullscreen_bytes(dos_video_mode(mode)));
 }
 int display_fullscreen_write(uint32_t offset,const void *data,uint32_t bytes)
 {
@@ -898,26 +996,30 @@ static int fullscreen_map(uint16_t mode,const uint8_t info[256])
     const struct resource *r=registry_get(previous.handle);
     if (!m || (attributes&0x91)!=0x91 || info[24]!=1 || info[25]!=m->bpp ||
         info[27]!=(m->bpp==8 ? 4 : 6) || width!=m->width || height!=m->height || pitch!=m->pitch ||
-        physical!=previous.phys || (physical&(PAGE_SIZE-1)) || previous.size<DOS_VBE_BYTES ||
+        physical!=previous.phys || (physical&(PAGE_SIZE-1)) || previous.size<fullscreen_bytes(m) ||
         !r || r->generation!=previous.generation || r->state!=RS_QUIESCING || r->type!=RES_MMIO ||
-        r->start!=physical || r->end-r->start<DOS_VBE_BYTES) return -EOPNOTSUPP;
-    if (m->bpp==16) {
+        r->start!=physical || r->end-r->start<fullscreen_bytes(m)) return -EOPNOTSUPP;
+    if (m->bpp!=8) {
         unsigned masks=g_boot.display.vbe_version>=0x300 ? 54 : 31;
-        if (info[masks]!=5 || info[masks+1]!=11 || info[masks+2]!=6 ||
-            info[masks+3]!=5 || info[masks+4]!=5 || info[masks+5]!=0 || info[masks+6]!=0)
+        unsigned r=m->bpp==15 ? 10 : m->bpp==16 ? 11 : 16;
+        unsigned gb=m->bpp==16 ? 6 : m->bpp==15 ? 5 : 8;
+        unsigned rb=m->bpp<=16 ? 5 : 8, gp=m->bpp<=16 ? 5 : 8;
+        if (info[masks]!=rb || info[masks+1]!=r || info[masks+2]!=gb ||
+            info[masks+3]!=gp || info[masks+4]!=rb || info[masks+5]!=0 ||
+            (m->bpp==16 && info[masks+6]))
             return -EOPNOTSUPP;
     }
-    volatile uint8_t *mapped=vmm_replace_framebuffer(fullscreen_window,DOS_VBE_BYTES,physical,DOS_VBE_BYTES);
+    volatile uint8_t *mapped=vmm_replace_framebuffer(fullscreen_window,DOS_VBE_BYTES,physical,fullscreen_bytes(m));
     if (!mapped) return -ENOMEM;
     uint32_t cache=0;
-    if (!vmm_cache_alias_ok(physical,DOS_VBE_BYTES,cache)) {
+    if (!vmm_cache_alias_ok(physical,fullscreen_bytes(m),cache)) {
         cache=PTE_PCD|PTE_PWT;
-        if (!vmm_cache_alias_ok(physical,DOS_VBE_BYTES,cache)) {
+        if (!vmm_cache_alias_ok(physical,fullscreen_bytes(m),cache)) {
             vmm_revoke_mmio((void *)mapped,DOS_VBE_BYTES);
             return -EIO;
         }
     }
-    fullscreen_lfb=(struct display_lfb){physical,DOS_VBE_BYTES,pitch,m->width,m->height,m->bpp,cache,mapped};
+    fullscreen_lfb=(struct display_lfb){physical,fullscreen_bytes(m),pitch,m->width,m->height,m->bpp,cache,mapped};
     return 0;
 }
 static int fullscreen_windowed(int error)
@@ -929,6 +1031,13 @@ static int fullscreen_windowed(int error)
 }
 int display_fullscreen_begin(uint16_t mode)
 {
+    const struct dos_video_mode *tuple=dos_video_mode(mode);
+    if (tuple && !dos_video_native_legacy(mode) && !tuple->firmware_mode)
+        return fullscreen_windowed(-EOPNOTSUPP);
+    /* A VM can retain its enumeration across an ACPI _DDC update. Recheck
+     * physical admission before touching the current desktop or firmware. */
+    if (mode>=DOS_VBE_DETECTED_FIRST && mode<DOS_VBE_DETECTED_FIRST+DOS_VBE_DETECTED_COUNT &&
+        !dos_video_hardware_available(mode)) return fullscreen_windowed(-EOPNOTSUPP);
     bool reclaimed=false;
     if (display_present_revoke_kernel) {
         int e=display_present_revoke_kernel();
@@ -1016,7 +1125,9 @@ int display_fullscreen_begin(uint16_t mode)
     }
     if (!native) {
         uint8_t info[256];
-        e=biosvm_video_fullscreen_begin(mode,info);
+        const struct dos_video_mode *packed=dos_video_mode(mode);
+        uint16_t firmware=packed && packed->firmware_mode ? packed->firmware_mode : mode;
+        e=biosvm_video_fullscreen_begin(firmware,info);
         if (!e && dos_video_mode(mode)) e=fullscreen_map(mode,info);
     }
     fullscreen_display=true; /* also brackets rollback of a partially set mode */

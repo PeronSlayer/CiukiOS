@@ -939,7 +939,7 @@ static void display_start_record(const struct desktop *d)
     struct ciuki_display_info info = {.version = CIUKI_DISPLAY_VERSION, .size = sizeof(info)};
     unsigned width = d->width, height = d->height, bpp = 0;
     if (!ciuki_display_query(&info))
-        for (unsigned i = 0; i < info.mode_count && i < 32; i++)
+        for (unsigned i = 0; i < info.mode_count && i < CIUKI_DISPLAY_MAX_MODES; i++)
             if (info.modes[i].current) { width = info.modes[i].width; height = info.modes[i].height; bpp = info.modes[i].bpp; }
     char line[160];
     int n = snprintf(line, sizeof(line), "[desktop] display start mode=%u %ux%ux%u saved=%u safe=%u",
@@ -1602,9 +1602,9 @@ static void display_poll(struct desktop *d)
     struct ciuki_display_info info = {.version = CIUKI_DISPLAY_VERSION, .size = sizeof(info)};
     if (ciuki_display_query(&info)) return;
     uint16_t mode = 0;
-    for (unsigned i = 0; i < info.mode_count && i < 32; i++) if (info.modes[i].current) mode = info.modes[i].id;
+    for (unsigned i = 0; i < info.mode_count && i < CIUKI_DISPLAY_MAX_MODES; i++) if (info.modes[i].current) mode = info.modes[i].id;
     if (counter == d->display_counter && mode == d->display_mode) return;
-    if (!info.width || !info.height || info.width > 1600 || info.height > 1200) return;
+    if (!info.width || !info.height || info.width > 2048 || info.height > 2048) return;
     struct ciuki_framebuffer_info fb;
     if (ciuki_display_info(d->display,&fb) || fb.width!=info.width || fb.height!=info.height) return;
     /* Full-screen return changes the lease, usually with the same layout.
@@ -1635,12 +1635,12 @@ static void display_start(struct desktop *d)
     d->display_set = display_apply;
     struct ciuki_display_info info = {.version = CIUKI_DISPLAY_VERSION, .size = sizeof(info)};
     if (ciuki_display_query(&info)) return;
-    for (unsigned i = 0; i < info.mode_count && i < 32; i++) if (info.modes[i].current) d->display_mode = info.modes[i].id;
+    for (unsigned i = 0; i < info.mode_count && i < CIUKI_DISPLAY_MAX_MODES; i++) if (info.modes[i].current) d->display_mode = info.modes[i].id;
     uint32_t counter;
     if (read(d->display, &counter, sizeof(counter)) == sizeof(counter)) d->display_counter = counter;
     uint16_t wanted = d->sh.cfg.display_mode;
     if (d->safe_mode || d->sh.gate || !wanted || (wanted == d->display_mode && !d->sh.cfg.display_refresh)) return;
-    for (unsigned i = 0; i < info.mode_count && i < 32; i++) if (info.modes[i].id == wanted) {
+    for (unsigned i = 0; i < info.mode_count && i < CIUKI_DISPLAY_MAX_MODES; i++) if (info.modes[i].id == wanted) {
         const struct ciuki_display_mode *m=&info.modes[i];
         /* The kernel skips identical layouts even when firmware IDs alias.
          * Such a request has no change counter or pending frame to wait for. */
@@ -3188,7 +3188,7 @@ static int win32_lease(struct desktop *d, uint32_t pid, int acquire,
         int index=ciuki_present_choose_mode(&info,&source);
         if(d->v3_lease_preferred_mode) {
             index=-ENODEV;
-            for(unsigned k=0;k<info.mode_count && k<32;k++)
+            for(unsigned k=0;k<info.mode_count && k<CIUKI_DISPLAY_MAX_MODES;k++)
                 if(info.modes[k].id==d->v3_lease_preferred_mode){index=(int)k;break;}
         }
         if (index<0) {

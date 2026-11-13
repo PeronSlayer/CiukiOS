@@ -69,6 +69,7 @@ static BOOL indexed_capture;
 static DWORD indexed_palette[256];
 static uint8_t indexed_pixels[640*480*3];
 static DWORD budget = 4 * 1024 * 1024;
+static unsigned edid_inventory;
 static uint32_t digest(const void *data, DWORD bytes) {
   const uint8_t *p = data;
   uint32_t h = 2166136261u;
@@ -84,6 +85,12 @@ static BOOL display(struct dd_display *d) {
       .vram = budget,
       .count = 3,
       .modes = {{640, 480, 16}, {800, 600, 32}, {1024, 768, 32}}};
+  if (edid_inventory) {
+    d->width=1366;d->height=768;d->bpp=edid_inventory==2 ? 8 : 32;
+    d->count=edid_inventory==2 ? 1 : DD_DISPLAY_MAX_MODES;
+    for (unsigned i=0;i<d->count;i++) d->modes[i]=(struct dd_mode){1024,768,32};
+    d->modes[d->count-1]=(struct dd_mode){1366,768,d->bpp};
+  }
   return 1;
 }
 static DDRESULT lease(uintptr_t hwnd, DWORD w, DWORD h, DWORD b,
@@ -476,12 +483,17 @@ static void windowed(void) {
   puts("PASS windowed clipping gamma");
 }
 static DWORD mode_count;
+static unsigned native_count,native_depths;
 static DDRESULT mode_callback(DDDESC *desc, void *opaque) {
   (void)opaque;
   assert(desc->refresh == 60);
   assert(desc->pixel.bits == 8 || desc->pixel.bits == 16 ||
          desc->pixel.bits == 32);
   mode_count++;
+  if (desc->width==1366 && desc->height==768) {
+    native_count++;
+    native_depths|=desc->pixel.bits==8 ? 1u : desc->pixel.bits==16 ? 2u : 4u;
+  }
   return 1;
 }
 static DDRESULT surface_callback(DD *surface, DDDESC *desc, void *opaque) {
@@ -490,6 +502,21 @@ static DDRESULT surface_callback(DD *surface, DDDESC *desc, void *opaque) {
   (*count)++;
   RELEASE(surface);
   return 1;
+}
+static void edid_modes(void) {
+  for (edid_inventory=1;edid_inventory<=2;edid_inventory++) {
+    DD *d=device();native_count=native_depths=mode_count=0;
+    assert(COOP(d,1,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN)==0);
+    assert(METHOD(d,8,DDRESULT (*)(DD *,DWORD,const DDDESC *,void *,DDRESULT (*)(DDDESC *,void *)))(
+        d,0,0,0,mode_callback)==0);
+    assert(native_count==3 && native_depths==7);
+    assert(SETMODE(d,1366,768,8)==0);
+    assert(SETMODE(d,1366,768,16)==0);
+    assert(SETMODE(d,1366,768,32)==0);
+    clean(d);
+  }
+  edid_inventory=0;
+  puts("PASS fx-edid DirectDraw: 128 physical records, native size once per 8/16/32-bit format, indexed-only desktop and mode changes");
 }
 static void operations(void) {
   DD *d = device();
@@ -951,6 +978,7 @@ int main(int argc, char **argv) {
   assert(argc >= 2);
   w32_ddraw_set_backend(&backend);
   if (!strcmp(argv[1], "indexed")) { assert(argc==4); indexed(argv[2],argv[3]); }
+  else if (!strcmp(argv[1],"edid")) edid_modes();
   else if (!strcmp(argv[1], "clipboard")) clipboard_capture();
   else if (!strcmp(argv[1], "games")) {
     assert(argc == 3);

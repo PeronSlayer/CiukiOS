@@ -122,7 +122,7 @@ timeout:
     return -ETIMEDOUT;
 }
 bool supersavage_mode_supported(uint16_t mode)
-{ return dos_video_mode(mode) || (mode<0x80 && cvga_find_mode(mode)); }
+{ return dos_video_native_legacy(mode) || (mode<0x80 && cvga_find_mode(mode)); }
 
 int supersavage_mode_save(struct supersavage_mode *s, const struct supersavage_mode_io *b)
 {

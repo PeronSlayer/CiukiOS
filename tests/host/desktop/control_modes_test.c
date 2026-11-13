@@ -8,7 +8,7 @@
 #include <stddef.h>
 _Static_assert(sizeof(struct ciuki_display_mode) == 12, "f1-23 mode ABI");
 _Static_assert(offsetof(struct ciuki_display_info, modes) == 228, "f1-23 info ABI");
-_Static_assert(sizeof(struct ciuki_display_info) == 612, "f1-23 info size");
+_Static_assert(sizeof(struct ciuki_display_info) == 1764, "fx-edid info size");
 static struct cp_app a;
 static struct du_ui u;
 static struct ciuki_display_info info;
@@ -41,6 +41,12 @@ int ciuki_display_query(struct ciuki_display_info *d)
 }
 static int query(void *ctx, struct ciuki_display_info *d) {
     (void)ctx;if(query_invalidates_rates)rates_error=1;return ciuki_display_query(d);
+}
+static int native_monitor(void *ctx,struct ciuki_monitor_info *m)
+{
+    (void)ctx;assert(m->version==CIUKI_MONITOR_VERSION && m->size==sizeof(*m));
+    m->flags=CIUKI_MONITOR_PANEL|CIUKI_MONITOR_PANEL_ACTIVE;
+    m->native_width=1024;m->native_height=768;return 0;
 }
 static int load(void *ctx, char *out, size_t cap, size_t *n)
 { (void)ctx; assert(saved_n < cap); memcpy(out, saved, saved_n); *n = saved_n; return 0; }
@@ -425,16 +431,16 @@ int main(int argc, char **argv)
     init(); start(); /* changed query despite successful acknowledgement must revert */
     cp_display_result(&a, 0); assert(a.mode_state == CP_MODE_REVERT && !saves); cp_display_result(&a, 0); cp_detach(&a);
     init(); info.modes[0].current = 0; cp_display_refresh(&a); assert(du_get(&u, CP_APPLY)->disabled); cp_detach(&a);
-    init(); info.mode_count = 33; cp_display_refresh(&a); assert(!a.display_ok && !a.area_count && du_get(&u, CP_APPLY)->disabled); cp_detach(&a);
+    init(); info.mode_count = CIUKI_DISPLAY_MAX_MODES+1; cp_display_refresh(&a); assert(!a.display_ok && !a.area_count && du_get(&u, CP_APPLY)->disabled); cp_detach(&a);
     init(); info.mode_count = 0; cp_display_refresh(&a); assert(!a.area_count && du_get(&u, CP_APPLY)->disabled); cp_detach(&a);
-    init(); info.version = 2; cp_display_refresh(&a); assert(!a.display_ok); cp_detach(&a);
+    init(); info.version = 99; cp_display_refresh(&a); assert(!a.display_ok); cp_detach(&a);
     init(); info.size = 48; cp_display_refresh(&a); assert(!a.display_ok); cp_detach(&a);
     init(); query_error = 1; cp_display_refresh(&a); assert(!a.display_ok && du_get(&u, CP_APPLY)->disabled); cp_detach(&a);
-    init(); info.mode_count = 32; /* maximum table: remaining entries have zero IDs */
+    init(); info.mode_count = CIUKI_DISPLAY_MAX_MODES; /* maximum table: remaining entries have zero IDs */
     cp_display_refresh(&a); assert(a.area_count == 4); cp_detach(&a);
     init(); cp_open(&a, CP_ADAPTER); check_layout(); assert(!du_get(&u, CP_REFRESH)->hidden && du_get(&u, CP_AREA));
     assert(strstr(a.adapter_lines[0], "1024 x 768") && strstr(a.adapter_lines[1], "4096") && strstr(a.adapter_lines[2], "2.00") && strstr(a.adapter_lines[2], "16384"));
-    assert(strstr(a.adapter_lines[4], "SuperSavage") && strstr(a.adapter_lines[9], "no EDID yet"));
+    assert(strstr(a.adapter_lines[4], "SuperSavage") && strstr(a.adapter_lines[9], "not detected"));
     du_render(&u); at_save(argv[1], "control-settings-adapter", &u);
     info.pci_vendor = 0x1002; info.pci_device = 0x4c52; at_click_widget(&u, CP_REFRESH); assert(strstr(a.adapter_lines[4], "ATI Rage Mobility"));
     cp_open(&a, CP_SYSTEM); assert(strstr(du_get(&u, CP_SUMMARY)->text, "32-bit")); du_render(&u); at_save(argv[1], "control-system-display", &u);
@@ -498,6 +504,16 @@ int main(int argc, char **argv)
     at_click_widget(&u,CP_APPLY);
     assert(strstr(saved,"wallpaper=pattern:0\n") && strstr(saved,"desktop_color=125564\n"));
     cp_detach(&a);
+    init();a.host.monitor=native_monitor;
+    info.modes[info.mode_count++]=(struct ciuki_display_mode){0x105,1024,768,8,1024,1,0};
+    info.modes[info.mode_count++]=(struct ciuki_display_mode){0x11c,1024,768,24,3072,1,0};
+    assert(!cp_display_refresh(&a) && a.depth_count==4);
+    assert(strstr(a.area_labels[a.area],"(native)") && strstr(a.monitor_line,"1024 x 768"));
+    for (unsigned i=0;i<40;i++) info.modes[i]=(struct ciuki_display_mode){0x100+i,640+8*i,480,32,(640+8*i)*4,1,0};
+    info.mode_count=40;
+    assert(!cp_display_refresh(&a) && a.area_count==40);
+    cp_detach(&a);
+    puts("PASS fx-edid Control Panel: native panel label, 8/16/24/32-bit formats, more than 32 resolutions");
     puts("PASS Control Panel wire coexistence: display, sound reload/preview, hardware test, reserved fields");
     puts("PASS control display modes: ABI, synthetic mode lists, filtering, layout, Apply/ack/Keep/Revert/Esc, monotonic timeout, save/queue/query failures, close rollback, settings merge, wire validation, adapter lookup/render/refresh, System summary");
     return 0;

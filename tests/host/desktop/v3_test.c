@@ -931,6 +931,10 @@ static void input_and_lease(void)
     struct ciuki_display_info info={.mode_count=3,.modes={{0x111,640,480,16,1280,1,0},{0x112,640,400,32,2560,1,0},{0x113,320,200,8,320,1,0}}};
     assert(desk_v3_mode(&info,320,200,8)==0x113); info.mode_count=2; assert(desk_v3_mode(&info,320,200,8)==0x112);
     assert(desk_v3_mode(&info,4096,200,8)==-EINVAL);
+    info=(struct ciuki_display_info){.mode_count=CIUKI_DISPLAY_MAX_MODES};
+    info.modes[100]=(struct ciuki_display_mode){0x160,1366,768,8,1366,1,1};
+    assert(desk_v3_mode(&info,1366,768,32)==0x160);
+    assert(desk_v3_mode(&info,320,200,16)==0x160);
     puts("PASS v3 raw deltas, scaled clipping/warp, focus release, hotkeys, lease revocation/regrant/failure rollback");
 }
 /* fx-acc27 (img26 [dd8] FAIL round=59): Alt+Tab from the only, exclusive

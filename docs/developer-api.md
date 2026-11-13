@@ -5813,7 +5813,8 @@ f1-23: syscall 74. Query=0 (ECX pointer), set=1 (ECX mode id).
 Syscall 67 retains its original 48-byte framebuffer wire record below.
 
 ```c
-#define CIUKI_DISPLAY_VERSION 1
+#define CIUKI_DISPLAY_VERSION 2
+#define CIUKI_DISPLAY_MAX_MODES 128u
 #define CIUKI_DISPLAY_QUERY 0u
 #define CIUKI_DISPLAY_SET 1u
 ```
@@ -5860,9 +5861,14 @@ width*height*4 bytes of XRGB8888 rows (pitch = width*4).
 #define DISPLAY_GET_CAPTURE 0x53540007u
 #define CIUKI_DISPLAY_CAPTURE_VERSION 1u
 #define CIUKI_DISPLAY_CAPTURE_XRGB8888 1u
-#define CIUKI_MONITOR_VERSION 1u
+#define CIUKI_MONITOR_VERSION 2u
+#define CIUKI_MONITOR_MAX_TIMINGS 128u
 #define CIUKI_MONITOR_EDID_VALID 1u
 #define CIUKI_MONITOR_DDC 2u
+#define CIUKI_MONITOR_PANEL 4u
+#define CIUKI_MONITOR_ACPI 8u
+#define CIUKI_MONITOR_INCOMPLETE 16u
+#define CIUKI_MONITOR_PANEL_ACTIVE 32u
 #define CIUKI_TIMING_PREFERRED 1u
 #define CIUKI_TIMING_INTERLACED 2u
 struct ciuki_monitor_timing {
@@ -5887,8 +5893,10 @@ struct ciuki_monitor_info {
     uint32_t minimum_hz;
     uint32_t maximum_hz;
     uint32_t timing_count;
-    struct ciuki_monitor_timing timings[4];
+    struct ciuki_monitor_timing timings[CIUKI_MONITOR_MAX_TIMINGS];
     uint8_t edid[128];
+    uint32_t native_width;
+    uint32_t native_height;
 };
 struct ciuki_display_refresh {
     uint32_t version;
@@ -5993,7 +6001,7 @@ struct ciuki_display_info {
     uint16_t pci_class;
     uint16_t pci_subclass;
     uint32_t mode_count;
-    struct ciuki_display_mode modes[32];
+    struct ciuki_display_mode modes[CIUKI_DISPLAY_MAX_MODES];
 };
 
 
@@ -10774,21 +10782,21 @@ struct ciuki_w32_display_args {
 ```
 
 Desktop mode-selection helper: exact dimensions/depth, then exact integer
-multiples, then the smallest enclosing 16/32-bit mode. Returns list index
+multiples, then the smallest enclosing 8/16/32-bit mode. Returns list index
 or -ENODEV. It does not switch hardware or confer authority.
 
 ```c
 static inline int ciuki_present_choose_mode(const struct ciuki_display_info *info,
                                             const struct ciuki_present_surface *s)
 {
-    if (!info || !s || !s->width || !s->height || info->mode_count>32 ||
+    if (!info || !s || !s->width || !s->height || info->mode_count>CIUKI_DISPLAY_MAX_MODES ||
         s->format<1 || s->format>4) return -ENODEV;
     unsigned depth=s->format==CIUKI_PRESENT_INDEX8 ? 8 :
         s->format==CIUKI_PRESENT_XRGB8888 ? 32 : 16;
     int best=-1; unsigned rank=3, area=0;
     for (unsigned i=0;i<info->mode_count;++i) {
         const struct ciuki_display_mode *m=&info->modes[i];
-        if (!m->linear || (m->bpp!=16 && m->bpp!=32) || m->width<s->width ||
+        if (!m->linear || (m->bpp!=8 && m->bpp!=16 && m->bpp!=32) || m->width<s->width ||
             m->height<s->height || m->pitch<(uint32_t)m->width*(m->bpp/8)) continue;
         unsigned r=2, a=(unsigned)m->width*m->height;
         if (m->width==s->width && m->height==s->height && m->bpp==depth) r=0;

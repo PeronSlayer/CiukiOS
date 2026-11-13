@@ -250,6 +250,7 @@ HANDLE W32API LoadLibraryA(const char *s) { return GetModuleHandleA(s); }
 /* Until the GDI phase USER runs on the fixture adapter (test_gdi below); then
  * gdi32.dll and user32.dll resolve to the production objects linked in. */
 static BOOL host_modules, real_gdi, test_regions;
+static BOOL edid_display_inventory;
 #ifndef U32_TEST_EXTERNAL_MODULES
 static BOOL host_help;
 #endif
@@ -615,6 +616,7 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
   }
   if (call == CIUKI_SYS_DISPLAY && host_modules && a == CIUKI_DISPLAY_QUERY) {
     struct ciuki_display_info *info = (void *)(uintptr_t)b;
+    CHECK(info->version==CIUKI_DISPLAY_VERSION && info->size==sizeof(*info));
     *info = (struct ciuki_display_info){.version = CIUKI_DISPLAY_VERSION,
                                         .size = sizeof(*info),
                                         .width = 800,
@@ -625,6 +627,16 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
                                         .mode_count = 2};
     info->modes[0] = (struct ciuki_display_mode){1, 640, 480, 32, 2560, 1, 0};
     info->modes[1] = (struct ciuki_display_mode){2, 800, 600, 32, 3200, 1, 1};
+    if (edid_display_inventory) {
+      info->mode_count=40;info->width=1366;info->height=768;info->pitch=5464;
+      for (UINT i=2;i<40;i++)
+        info->modes[i]=(struct ciuki_display_mode){0x100+i,1024,768,32,4096,1,0};
+      info->modes[39]=(struct ciuki_display_mode){0x160,1366,768,32,5464,1,1};
+      if (edid_display_inventory==2) {
+        info->bpp=8;info->pitch=1366;info->mode_count=1;
+        info->modes[0]=(struct ciuki_display_mode){0x160,1366,768,8,1366,1,1};
+      }
+    }
     return 0;
   }
   if (call == CIUKI_SYS_CLOSE) {
@@ -3015,6 +3027,28 @@ static void test_quake3(void) {
     CHECK(ChangeDisplaySettingsA(dm, 2) == 0);
   }
   CHECK(n == 21 && saw);
+  edid_display_inventory=1;
+  unsigned current_seen=0;
+  for (unsigned i=0;i<128;i++) {
+    q3_devmode(dm,148,0,0,0,0);
+    if (!EnumDisplaySettingsA(0,i,dm)) break;
+    w32_put32(dm+40,0x40000|0x80000|0x100000);
+    CHECK(ChangeDisplaySettingsA(dm,2)==0);
+    current_seen+=w32_u32(dm+108)==1366 && w32_u32(dm+112)==768 && w32_u32(dm+104)==32;
+  }
+  CHECK(current_seen==1);
+  edid_display_inventory=2;current_seen=0;
+  for (unsigned i=0;i<128;i++) {
+    q3_devmode(dm,148,0,0,0,0);
+    if (!EnumDisplaySettingsA(0,i,dm)) break;
+    w32_put32(dm+40,0x40000|0x80000|0x100000);
+    CHECK(ChangeDisplaySettingsA(dm,2)==0);
+    if (w32_u32(dm+108)==1366 && w32_u32(dm+112)==768)
+      current_seen|=w32_u32(dm+104)==8 ? 1u : w32_u32(dm+104)==16 ? 2u : 4u;
+  }
+  CHECK(current_seen==7);
+  edid_display_inventory=0;
+  puts("TRACE fx-edid Win32: >32 physical records, arbitrary native/current size enumerated once and accepted by CDS_TEST");
   q3_devmode(dm, 120, 0, 0, 0, 0);
   CHECK(!EnumDisplaySettingsA(0, 0, dm) && GetLastError() == 87);
   q3_devmode(dm, 148, 0, 0, 0, 0);

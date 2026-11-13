@@ -488,9 +488,9 @@ struct cp_app {
     int startup_count, startup_selected;
     int quit;
     struct ciuki_display_info display;
-    struct du_item area_items[32], depth_items[3];
-    char area_labels[32][32];
-    uint16_t area_w[32], area_h[32], depths[3];
+    struct du_item area_items[CIUKI_DISPLAY_MAX_MODES], depth_items[4];
+    char area_labels[CIUKI_DISPLAY_MAX_MODES][32];
+    uint16_t area_w[CIUKI_DISPLAY_MAX_MODES], area_h[CIUKI_DISPLAY_MAX_MODES], depths[4];
     unsigned area_count, depth_count, area, depth;
     int display_ok, mode_state;
     uint16_t previous_mode, pending_mode;

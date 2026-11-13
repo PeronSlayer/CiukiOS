@@ -4781,7 +4781,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
 
 int desk_v3_mode(const struct ciuki_display_info *info, unsigned w, unsigned h, unsigned bpp)
 {
-    if (!info || !w || !h || w>2048 || h>2048 || (bpp!=8 && bpp!=16 && bpp!=32) || info->mode_count>32) return -EINVAL;
+    if (!info || !w || !h || w>2048 || h>2048 || (bpp!=8 && bpp!=16 && bpp!=32) || info->mode_count>CIUKI_DISPLAY_MAX_MODES) return -EINVAL;
     int best=-1; unsigned best_integer=0, best_area=0;
     for (unsigned k=0;k<info->mode_count;k++) {
         const struct ciuki_display_mode *m=&info->modes[k];
@@ -4789,7 +4789,6 @@ int desk_v3_mode(const struct ciuki_display_info *info, unsigned w, unsigned h, 
             (m->bpp!=8 && m->bpp!=16 && m->bpp!=32) ||
             m->pitch<(unsigned)m->width*((m->bpp+7)/8)) continue;
         if (m->width==w && m->height==h && m->bpp==bpp) return m->id;
-        if (m->bpp!=16 && m->bpp!=32) continue;
         unsigned scale=m->width/w, sy=m->height/h;
         unsigned integer=scale==sy && scale>=1 && scale<=3 && !(m->width%w) && !(m->height%h);
         unsigned area=(unsigned)m->width*m->height;

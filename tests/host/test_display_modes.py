@@ -20,16 +20,16 @@ class DisplayTests(unittest.TestCase):
 
     def test_loader_inventory(self):
         c = dict(signature='VESA', version=0x300, total_memory_64k=256)
-        modes = [self.mode(0x100+i) for i in range(40)]
-        d = model.display_inventory(c, modes, current=0x127)
-        self.assertEqual(len(d['modes']), 32)
-        self.assertEqual(d['modes'][-1]['id'], 0x127)
+        modes = [self.mode(0x100+i) for i in range(140)]
+        d = model.display_inventory(c, modes, current=0x18b)
+        self.assertEqual(len(d['modes']), 128)
+        self.assertEqual(d['modes'][-1]['id'], 0x18b)
         self.assertEqual(d['modes'][0]['pitch'], 4112)
-        self.assertEqual(len(model.pack_display_inventory(d)), 596)
+        self.assertEqual(len(model.pack_display_inventory(d)), 1748)
         c['version'] = 0x200
         self.assertEqual(model.display_inventory(c,modes)['modes'][0]['pitch'],4096)
         bad=[]
-        for key,value in [('width',639),('width',1601),('height',479),('height',1201),('bpp',8),
+        for key,value in [('width',319),('width',2049),('height',199),('height',2049),('bpp',7),
                           ('attributes',0x11),('planes',2),('physical_base',0),('banked_pitch',1),('mode',0x4118)]:
             m = self.mode(); m[key]=value; bad.append(m)
         self.assertFalse(model.display_inventory(c,bad)['modes'])
@@ -39,7 +39,7 @@ class DisplayTests(unittest.TestCase):
         m=self.mode(bpp=24); m['masks']['reserved']=[0,0]
         self.assertEqual(model.display_inventory(c,[m])['modes'][0]['bpp'],24)
         self.assertFalse(model.display_inventory(None,modes)['modes'])
-        print('PASS loader display inventory: 16/24/32 bpp, VBE2/3 pitches, range/LFB/plane/capacity validation, deduplication, 32 entries/boot-mode retention')
+        print('PASS loader display inventory: VBE2/3 pitches, range/LFB/plane/capacity validation, deduplication, 128 entries/boot-mode retention')
 
     def test_loader_strings(self):
         mem=bytearray(1024*1024)

@@ -8,8 +8,8 @@
  * band was sized with the mode's bytes per pixel while the in-place
  * conversion writes 4 bytes a pixel: at 1024x768x16 a 64 KiB band received
  * 128 KiB. Covered: 16 bpp (RGB565, pitch padding, widths that do and do
- * not divide 64 KiB, the 2048-pixel limit), 32 bpp, and 8 bpp (refused
- * before any allocation). SPDX-License-Identifier: GPL-2.0-only */
+ * not divide 64 KiB, the 2048-pixel limit), 32 bpp, and the fixed RGB332
+ * 8-bit palette. SPDX-License-Identifier: GPL-2.0-only */
 #define DISPLAY_PRESENT_MODE_TEST
 #define main display_existing_main
 #include "display_test.c"
@@ -101,6 +101,7 @@ static int snapshot(struct ciuki_display_capture *q)
 static uint32_t pattern(unsigned x, unsigned y) { return x * 2654435761u ^ y * 40503u ^ (x << 7) ^ y; }
 static unsigned widen(uint32_t v, unsigned bits)
 {
+    if (bits==2 || bits==3) return v*255u/((1u<<bits)-1);
     if (bits == 5) return (v << 3) | (v >> 2);
     if (bits == 6) return (v << 2) | (v >> 4);
     return v;
@@ -143,7 +144,8 @@ static void check_capture(unsigned width, unsigned height, unsigned bpp, unsigne
             if (bpp == 16) {
                 v &= 0xffff;
                 want = widen((v >> 11) & 31, 5) << 16 | widen((v >> 5) & 63, 6) << 8 | widen(v & 31, 5);
-            } else want = v & 0xffffff;
+            } else if (bpp==8) want=widen((v>>5)&7,3)<<16 | widen((v>>2)&7,3)<<8 | widen(v&3,2);
+            else want = v & 0xffffff;
             uint32_t got; memcpy(&got, user_pixels + ((size_t)y * width + x) * 4, 4);
             if (got != want) { printf("FAIL %ux%ux%u pixel %u,%u: %08x expected %08x\n", width, height, bpp, x, y, got, want); exit(1); }
         }
@@ -156,15 +158,8 @@ int main(void)
     check_capture(2048, 20, 16, 4096);    /* the widest panel: 8 rows a band */
     check_capture(1024, 768, 32, 4112);   /* the fixture's own 32 bpp boot mode */
     check_capture(640, 480, 32, 4112);
-    /* 8 bpp (and anything but 16/32): refused before any pin or allocation. */
-    scanout(640, 480, 8, 640);
-    user_bytes = 640 * 480 * 4; user_pixels = malloc(user_bytes); assert(user_pixels);
-    struct ciuki_display_capture q = { .version = CIUKI_DISPLAY_CAPTURE_VERSION, .size = sizeof(q) };
-    assert(snapshot(&q) == -ENODEV);
-    q.address = USER_BASE; q.capacity = user_bytes;
-    unsigned writes = user_writes;
-    assert(snapshot(&q) == -ENODEV && !contig_calls && !pins_live && user_writes == writes);
-    free(user_pixels); user_pixels = 0;
-    puts("fx-ota ssh capture: banded XRGB8888 output at 16 and 32 bpp inside exact band and user buffers, 8 bpp refused PASS");
+    check_capture(640,480,8,640);
+    check_capture(1000,37,8,1024);
+    puts("fx-ota ssh capture: banded XRGB8888 output at 8, 16 and 32 bpp inside exact band and user buffers PASS");
     return 0;
 }

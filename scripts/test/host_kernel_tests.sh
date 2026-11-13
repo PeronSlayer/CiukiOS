@@ -21,6 +21,11 @@ if [[ ${1:-} == --dosvm-war2b ]]; then
     dosvm_war2b=1
     set -- --dosvm
 fi
+dosvm_edid=0
+if [[ ${1:-} == --dosvm-edid ]]; then
+    dosvm_edid=1
+    set -- --dosvm
+fi
 if [[ ${1:-} == --dosvm-war2lag ]]; then
     dosvm_war2lag=1
     set -- --dosvm
@@ -127,6 +132,9 @@ python3 -B "$root/tests/host/test_sis3d_h1.py"
 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_package.py
 python3 -B "$root/tests/host/test_presenter_display.py"
 python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_kernel_switch
+python3 -B "$root/tests/host/test_edid.py"
+python3 -B "$root/tests/host/test_edid.py" --loader
+python3 -B "$root/tests/host/test_edid.py" --indexed
 python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_checkpoint_queue
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/supersavage_mode_test.c" \
@@ -556,6 +564,8 @@ elif ((dosvm_adpcm)); then
     CIUKI_VM_ACC18_AUDIO=1 "$out/dosvm_test"
 elif ((dosvm_keyboard)); then
     CIUKI_VM_KEYBOARD=1 "$out/dosvm_test"
+elif ((dosvm_edid)); then
+    CIUKI_VM_EDID=1 "$out/dosvm_test"
 elif ((dosvm_dosvga)); then
     CIUKI_VM_DOSVGA=1 "$out/dosvm_test"
 elif ((dosvm_exceptions)); then
@@ -588,6 +598,11 @@ fi
 if ((dosvm_keyboard)); then
     host_run_group dosvm-keyboard group_dosvm_default
     host_summary dosvm-keyboard
+    exit
+fi
+if ((dosvm_edid)); then
+    host_run_group dosvm-edid group_dosvm_default
+    host_summary dosvm-edid
     exit
 fi
 if ((dosvm_dosvga)); then

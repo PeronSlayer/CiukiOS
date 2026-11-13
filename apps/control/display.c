@@ -48,8 +48,8 @@ static void label(struct cp_app *a, int id, const char *s)
 { struct du_widget *w=du_get(a->ui,id); if (w && strcmp(w->text,s)) { du_set_text(w,s); du_invalidate(a->ui,w->box); } }
 static int eligible(const struct ciuki_display_mode *m)
 {
-    return m->id && m->linear && m->width >= 640 && m->width <= 1600 && m->height >= 480 && m->height <= 1200 &&
-           (m->bpp == 16 || m->bpp == 24 || m->bpp == 32) && m->pitch >= (uint32_t)m->width * (m->bpp / 8);
+    return m->id && m->linear && m->width >= 640 && m->width <= 2048 && m->height >= 480 && m->height <= 2048 &&
+           (m->bpp == 8 || m->bpp == 16 || m->bpp == 24 || m->bpp == 32) && m->pitch >= (uint32_t)m->width * (m->bpp / 8);
 }
 static uint16_t active_mode(const struct cp_app *a)
 {
@@ -96,11 +96,11 @@ static void selection_changed(struct cp_app *a)
 }
 static void depths_build(struct cp_app *a, unsigned preferred)
 {
-    static const char *const labels[] = {N_("16-bit High Colour"), N_("24-bit True Colour"), N_("32-bit True Colour")};
-    static const uint16_t bits[] = {16, 24, 32};
+    static const char *const labels[] = {N_("8-bit Indexed Colour"), N_("16-bit High Colour"), N_("24-bit True Colour"), N_("32-bit True Colour")};
+    static const uint16_t bits[] = {8, 16, 24, 32};
     a->depth_count = 0; a->depth = 0;
     if (a->area >= a->area_count) return;
-    for (unsigned k = 0; k < 3; k++) for (unsigned i = 0; i < a->display.mode_count; i++) {
+    for (unsigned k = 0; k < 4; k++) for (unsigned i = 0; i < a->display.mode_count; i++) {
         const struct ciuki_display_mode *m = &a->display.modes[i];
         if (!eligible(m) || m->width != a->area_w[a->area] || m->height != a->area_h[a->area] || m->bpp != bits[k]) continue;
         unsigned n = a->depth_count++;
@@ -171,7 +171,9 @@ int cp_display_refresh(struct cp_app *a)
 {
     struct ciuki_display_info d = {.version = CIUKI_DISPLAY_VERSION, .size = sizeof(d)};
     a->display_ok = a->host.display && !a->host.display(a->host.ctx, &d) &&
-        d.version == CIUKI_DISPLAY_VERSION && d.size == sizeof(d) && d.mode_count <= 32;
+        d.version == CIUKI_DISPLAY_VERSION && d.size == sizeof(d) && d.mode_count <= CIUKI_DISPLAY_MAX_MODES;
+    a->host.monitor_info=(struct ciuki_monitor_info){.version=CIUKI_MONITOR_VERSION,.size=sizeof(a->host.monitor_info)};
+    if(a->host.monitor) (void)a->host.monitor(a->host.ctx,&a->host.monitor_info);
     a->area_count = a->depth_count = a->area = a->depth = 0;
     if (a->display_ok) {
         d.oem[63] = d.vendor[63] = d.product[63] = 0;
@@ -187,16 +189,15 @@ int cp_display_refresh(struct cp_app *a)
             a->area_w[k] = m->width; a->area_h[k] = m->height; a->area_count++;
         }
         for (unsigned i = 0; i < a->area_count; i++) {
-            snprintf(a->area_labels[i], 32, "%u x %u", a->area_w[i], a->area_h[i]);
+            snprintf(a->area_labels[i],32,"%u x %u%s",a->area_w[i],a->area_h[i],
+                a->area_w[i]==a->host.monitor_info.native_width && a->area_h[i]==a->host.monitor_info.native_height ? " (native)" : "");
             a->area_items[i] = (struct du_item){0}; a->area_items[i].text[0] = a->area_labels[i];
             if (a->area_w[i] == d.width && a->area_h[i] == d.height) a->area = i;
         }
         depths_build(a, d.bpp); a->preview_valid = 0;
     } else memset(&a->display, 0, sizeof(a->display));
-    a->host.monitor_info=(struct ciuki_monitor_info){.version=CIUKI_MONITOR_VERSION,.size=sizeof(a->host.monitor_info)};
-    if(a->host.monitor) (void)a->host.monitor(a->host.ctx,&a->host.monitor_info);
     a->host.refresh_info=(struct ciuki_display_refresh){.version=CIUKI_MONITOR_VERSION,.size=sizeof(a->host.refresh_info)};
-    for(unsigned i=0;i<d.mode_count && i<32;i++) if(d.modes[i].current) a->host.refresh_info.mode_id=d.modes[i].id;
+    for(unsigned i=0;i<d.mode_count && i<CIUKI_DISPLAY_MAX_MODES;i++) if(d.modes[i].current) a->host.refresh_info.mode_id=d.modes[i].id;
     if(a->host.refresh_rates) (void)a->host.refresh_rates(a->host.ctx,&a->host.refresh_info);
     a->host.active_refresh_request=a->host.refresh_info.current_millihz;
     if(a->host.refresh_request) {
@@ -210,9 +211,12 @@ int cp_display_refresh(struct cp_app *a)
             uint32_t hz=a->host.refresh_info.current_millihz ? a->host.refresh_info.current_millihz : a->host.refresh_info.rates_millihz[0];
             snprintf(a->monitor_line,sizeof(a->monitor_line),_("Monitor: %.24s; EDID / active %u.%03u Hz"),m->name[0] ? m->name : m->manufacturer,hz/1000,hz%1000);
         } else snprintf(a->monitor_line,sizeof(a->monitor_line),_("Monitor: %.31s; refresh: firmware default"),m->name[0] ? m->name : m->manufacturer);
-    } else snprintf(a->monitor_line,sizeof(a->monitor_line),_("Monitor: not detected; refresh: firmware default"));
+    } else if(m->flags&CIUKI_MONITOR_PANEL)
+        snprintf(a->monitor_line,sizeof(a->monitor_line),_("Monitor: LCD panel %u x %u; firmware timings"),m->native_width,m->native_height);
+    else snprintf(a->monitor_line,sizeof(a->monitor_line),_("Monitor: not detected; refresh: firmware default"));
     cp_engine_refresh(a);
     info_lines(a);
+    snprintf(a->adapter_lines[9],sizeof(a->adapter_lines[9]),"%s",a->monitor_line);
     label(a,972,a->adapter_lines[4]); label(a,973,a->adapter_lines[2]);
     cp_display_sync(a);
     return a->display_ok ? 0 : -1;

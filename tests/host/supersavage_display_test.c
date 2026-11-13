@@ -57,7 +57,7 @@ void *vmm_replace_framebuffer(void *window,uint32_t cap,uint32_t phys,uint32_t b
 { return vmm_replace_mmio(window,cap,phys,bytes); }
 static uint32_t export_cache;
 bool vmm_cache_alias_ok(uint32_t phys,uint32_t bytes,uint32_t flags)
-{ assert(phys==gpu.bar[1] && bytes==DOS_VBE_BYTES);return flags==export_cache; }
+{ assert(phys==gpu.bar[1] && bytes==DOS_VBE_LEGACY_BYTES);return flags==export_cache; }
 void vmm_revoke_mmio(void *window,uint32_t bytes) { assert(window && bytes);revoked++; }
 int udelay(uint32_t us) { card.us+=us;return 0; }
 uint64_t ktime_cycles(void) { return card.us; }
@@ -222,14 +222,14 @@ static void packed_ownership(void)
             assert(!supersavage_display_lfb(&exported));
             const struct dos_video_mode *m=dos_video_mode(modes[i]);
             assert(exported.physical==desktop.phys && exported.mapped==linear_mapping &&
-                exported.bytes==DOS_VBE_BYTES && exported.pitch==m->pitch && exported.width==m->width &&
+                exported.bytes==DOS_VBE_LEGACY_BYTES && exported.pitch==m->pitch && exported.width==m->width &&
                 exported.height==m->height && exported.bpp==m->bpp && exported.cache_flags==export_cache);
         }
         export_cache=0;
         uint8_t bytes[]={1,2,3,4};
-        assert(!supersavage_display_write(DOS_VBE_BYTES-4,bytes,4));
-        assert(!memcmp((void *)(linear_mapping+DOS_VBE_BYTES-4),bytes,4));
-        assert(supersavage_display_write(DOS_VBE_BYTES-3,bytes,4)==-EIO);
+        assert(!supersavage_display_write(DOS_VBE_LEGACY_BYTES-4,bytes,4));
+        assert(!memcmp((void *)(linear_mapping+DOS_VBE_LEGACY_BYTES-4),bytes,4));
+        assert(supersavage_display_write(DOS_VBE_LEGACY_BYTES-3,bytes,4)==-EIO);
         assert(!supersavage_display_end() && !linear_mapping && revoked==3);
         assert(supersavage_display_lfb(&exported)==-EOPNOTSUPP);
         assert(supersavage_display_write(0,bytes,4)==-EIO);

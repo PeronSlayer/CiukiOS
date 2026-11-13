@@ -20,7 +20,7 @@ static void describe_mode(const struct dd_mode *m, DDDESC2 *out,
 static BOOL mode_supported(struct dd_device *d, DWORD w, DWORD h, DWORD bpp) {
   if (!w || !h || (bpp != 8 && bpp != 16 && bpp != 32))
     return 0;
-  BOOL listed = 0;
+  BOOL listed = w==d->display.width && h==d->display.height;
   const DWORD logical[][2] = {{320, 200}, {320, 240}, {400, 300}, {512, 384},
                               {640, 400}, {640, 480}, {800, 600}, {1024, 768}};
   for (unsigned i = 0; i < 8; i++)
@@ -31,9 +31,11 @@ static BOOL mode_supported(struct dd_device *d, DWORD w, DWORD h, DWORD bpp) {
       listed = 1;
   if (!listed)
     return 0;
+  if (w==d->display.width && h==d->display.height &&
+      (d->display.bpp==8 || d->display.bpp==16 || d->display.bpp==32)) return 1;
   for (DWORD i = 0; i < d->display.count; i++) {
     struct dd_mode *m = &d->display.modes[i];
-    if (m->width >= w && m->height >= h && (m->bpp == 16 || m->bpp == 32))
+    if (m->width >= w && m->height >= h && (m->bpp == 8 || m->bpp == 16 || m->bpp == 32))
       return 1;
   }
   return 0;
@@ -106,24 +108,27 @@ static DDRESULT API enum_modes(DD *c, DWORD flags, const DDDESC *filter,
   if (filter &&
       filter->size != (c->generation >= 4 ? sizeof(DDDESC2) : sizeof(DDDESC)))
     return DDERR_INVALIDPARAMS;
-  struct dd_mode modes[128];
+  /* Every detected size is also available through the composed presenter
+   * at each supported guest depth. Include the running desktop explicitly. */
+  struct dd_mode modes[3*(DD_DISPLAY_MAX_MODES+9)];
   DWORD count = 0;
-  for (DWORD i = 0; i < d->display.count && count < 128; i++)
-    modes[count++] = d->display.modes[i];
   const DWORD sizes[][2] = {{320, 200}, {320, 240}, {400, 300}, {512, 384},
                             {640, 400}, {640, 480}, {800, 600}, {1024, 768}};
-  for (unsigned i = 0; i < 8; i++)
+  for (unsigned i = 0; i < d->display.count+9; i++) {
+    DWORD width=i<8 ? sizes[i][0] : i==8 ? d->display.width : d->display.modes[i-9].width;
+    DWORD height=i<8 ? sizes[i][1] : i==8 ? d->display.height : d->display.modes[i-9].height;
     for (DWORD b = 8; b <= 32; b *= 2) {
-      if (!mode_supported(d, sizes[i][0], sizes[i][1], b))
+      if (!mode_supported(d, width, height, b))
         continue;
       BOOL found = 0;
       for (DWORD k = 0; k < count; k++)
-        if (modes[k].width == sizes[i][0] && modes[k].height == sizes[i][1] &&
+        if (modes[k].width == width && modes[k].height == height &&
             modes[k].bpp == b)
           found = 1;
-      if (!found && count < 128)
-        modes[count++] = (struct dd_mode){sizes[i][0], sizes[i][1], b};
+      if (!found)
+        modes[count++] = (struct dd_mode){width, height, b};
     }
+  }
   for (DWORD i = 0; i < count; i++) {
     struct dd_mode *m = &modes[i];
     if (filter &&
@@ -498,7 +503,7 @@ DDRESULT API DirectDrawCreate(const DDGUID *guid, DD **out, void *outer) {
   if (!d)
     return DDERR_OUTOFMEMORY;
   if (!dd_backend->display || !dd_backend->display(&d->display) ||
-      !d->display.vram || d->display.count > 96) {
+      !d->display.vram || d->display.count > DD_DISPLAY_MAX_MODES) {
     dd_free(d);
     return DDERR(563);
   }

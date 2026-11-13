@@ -45,7 +45,7 @@ static BOOL display(struct dd_display *out) {
                                     .size = sizeof(info)};
   if ((int32_t)w32r_gate(CIUKI_SYS_DISPLAY, CIUKI_DISPLAY_QUERY,
                          (DWORD)(uintptr_t)&info, 0) < 0 ||
-      info.mode_count > 32)
+      info.mode_count > DD_DISPLAY_MAX_MODES)
     return 0;
   out->width = info.width;
   out->height = info.height;

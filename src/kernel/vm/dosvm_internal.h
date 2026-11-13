@@ -586,6 +586,9 @@ struct dosvm {
     bool vbe_linear, video_bios_active;
     uint16_t vbe_bank, vbe_bank_mapped;
     struct vm_block vbe_buffer;
+    uint32_t vbe_bytes; /* admitted inventory extent, allocated lazily */
+    uint32_t vbe_modes[8]; /* snapshot of IDs 100h..1FFh in the ROM list */
+    uint8_t vbe_pixels[8192]; /* one maximum-width row, per VM across yields */
     struct {
         struct display_lfb lfb;
         uint32_t saved[DOS_VBE_BYTES/PAGE_SIZE];

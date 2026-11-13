@@ -1,4 +1,4 @@
-/* ciuki_boot_info version 2 (v1 prefix preserved): loader -> Ciuki VMM handoff.
+/* ciuki_boot_info version 3 (v1 prefix preserved): loader -> Ciuki VMM handoff.
  * Frozen layout; the authority is docs/design/boot-memory.md.
  * SPDX-License-Identifier: GPL-2.0-only
  */
@@ -9,11 +9,16 @@
 
 #define CIUKI_BOOT_MAGIC_EAX   0x4B554943u /* "CIUK" in EAX at kernel entry */
 #define CIUKI_BOOT_INFO_MAGIC  0x31494243u /* "CBI1" */
-#define CIUKI_BOOT_INFO_VER    2u
+#define CIUKI_BOOT_INFO_VER    3u
 #define CIUKI_BOOT_INFO_V1_SIZE 0x10F0u
-#define CIUKI_BOOT_INFO_SIZE   0x1344u
+#define CIUKI_BOOT_INFO_V2_SIZE 0x1344u
+#define CIUKI_BOOT_INFO_SIZE   0x1954u
 #define CBI_DISPLAY_TAG       0x50534944u /* "DISP" */
-#define CBI_DISPLAY_MAX       32u
+#define CBI_DISPLAY_MAX       128u
+#define CBI_EDID_BLOCKS       4u
+#define CBI_PANEL_VBE         1u
+#define CBI_PANEL_SAVAGE      2u
+#define CBI_PANEL_NEOMAGIC    3u
 #define CIUKI_E820_MAX         128u
 #define CIUKI_TEST_REQ_MAX     64u
 
@@ -152,6 +157,12 @@ struct ciuki_boot_info {
     uint8_t  vbe_mode_info[256];    /* 0x3F0 */
     struct ciuki_e820 e820[128];    /* 0x4F0 */
     struct ciuki_boot_display display; /* 0x10F0: version 2 tagged block */
+    uint32_t edid_blocks;           /* 0x17C4: number of copied blocks */
+    uint32_t edid_port;
+    uint8_t edid_extensions[CBI_EDID_BLOCKS-1][128];
+    uint16_t panel_width;
+    uint16_t panel_height;
+    uint32_t panel_source;
 } __attribute__((packed));
 
 #define CBI_ASSERT_OFF(f, o) \
@@ -173,7 +184,13 @@ CBI_ASSERT_OFF(vbe_ctrl, 0x1F0);
 CBI_ASSERT_OFF(vbe_mode_info, 0x3F0);
 CBI_ASSERT_OFF(e820, 0x4F0);
 CBI_ASSERT_OFF(display, CIUKI_BOOT_INFO_V1_SIZE);
-_Static_assert(sizeof(struct ciuki_boot_display) == 596, "display block");
+CBI_ASSERT_OFF(edid_blocks, 0x17C4);
+CBI_ASSERT_OFF(edid_port, 0x17C8);
+CBI_ASSERT_OFF(edid_extensions, 0x17CC);
+CBI_ASSERT_OFF(panel_width, 0x194C);
+CBI_ASSERT_OFF(panel_height, 0x194E);
+CBI_ASSERT_OFF(panel_source, 0x1950);
+_Static_assert(sizeof(struct ciuki_boot_display) == 1748, "display block");
 _Static_assert(sizeof(struct ciuki_e820) == 24, "e820 entry");
 _Static_assert(sizeof(struct ciuki_boot_info) == CIUKI_BOOT_INFO_SIZE, "size");
 

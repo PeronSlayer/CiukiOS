@@ -95,7 +95,11 @@ enumerated mode, and tries the named mode then 1024×768, 800×600,
 640×480, 32 then 24 bpp. 16/8 bpp are later fallbacks. Bad candidates
 emit L:VBE_SKIP. Mode set requires bit 14, matching 4F03 read-back
 and revalidated information; failure selects text mode 3.
-EDID is read after mode selection; invalid data is cleared.
+Before mode selection, VBE/DDC capabilities and EDID reads probe controller
+units 0–3, retrying blocks up to three times. At most four checksum-validated
+blocks cross the v3 handoff; the base retains its original offset. Optional
+VBE/FP panel identification is also copied. Invalid data is cleared. Indexed
+desktop modes install the fixed RGB332 palette with VBE function 09h.
 
 Fatal loader codes: L:A20, L:E820, L:DISK, L:FAT32, L:NO_VMM,
 L:ELF, L:ELF_WINDOW, L:ELF_RAM, L:ELF_OVERLAP, L:ELF_ENTRY.

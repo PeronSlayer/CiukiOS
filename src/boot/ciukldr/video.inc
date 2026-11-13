@@ -13,6 +13,8 @@ video_select:
     jb .text
     or dword [B(flags)], CBI_F_VBE_CTRL_VALID
     call display_controller_copy
+    call display_ddc_read
+    call display_panel_read
     mov ax, [B(vbe_ctrl)+16]
     mov fs, ax
     mov si, [B(vbe_ctrl)+14]
@@ -138,6 +140,8 @@ video_select:
     mov cx, 7
     xor al, al
     rep stosb
+    call display_palette_set
+    jc .set_reject
 .active:
     mov dx, 1 ; keep the boot mode even if the table was full
     call display_mode_copy
@@ -160,21 +164,107 @@ video_select:
     mov cx, 256
     rep stosb
 .edid:
+    ret
+
+; VBE/DDC has no controller-count field. Try primary and three secondary
+; units; three attempts per block. Bad capability replies do not hide a
+; working EDID read (firmware compatibility). Preserve our segment state.
+display_ddc_read:
+    mov word [ddc_port], 0
+.port:
     call progress_check
-    jc .bad_edid
+    jc .none
+    push ds
+    push es
+    push fs
+    push gs
+    push bp
+    xor ax, ax
+    mov es, ax
+    xor di, di
+    mov ax, 0x4f15
+    xor bx, bx
+    mov cx, [ddc_port]
+    int 0x10
+    pop bp
+    pop gs
+    pop fs
+    pop es
+    pop ds
+    mov word [ddc_block], 0
+    mov word [ddc_target], B(edid)
+    call .read
+    jc .next_port
+    cmp dword [B(edid)], 0xffffff00
+    jne .next_port
+    cmp dword [B(edid)+4], 0x00ffffff
+    jne .next_port
+    cmp byte [B(edid)+18], 1
+    jne .next_port
+    cmp byte [B(edid)+19], 4
+    ja .next_port
+    or dword [B(flags)], CBI_F_EDID_VALID
+    mov dword [B(edid_blocks)], 1
+    movzx eax, word [ddc_port]
+    mov [B(edid_port)], eax
+.extension:
+    mov ax, [ddc_block]
+    inc ax
+    movzx dx, byte [B(edid)+126]
+    cmp ax, dx
+    ja .done
+    cmp ax, CBI_EDID_BLOCKS
+    jae .done
+    mov [ddc_block], ax
+    dec ax
+    shl ax, 7
+    add ax, B(edid_extensions)
+    mov [ddc_target], ax
+    call .read
+    jc .done
+    inc dword [B(edid_blocks)]
+    jmp .extension
+.next_port:
+    inc word [ddc_port]
+    cmp word [ddc_port], 4
+    jb .port
+.none:
+    and dword [B(flags)], ~CBI_F_EDID_VALID
+    mov di, B(edid)
+    mov cx, 128
+    xor ax, ax
+    rep stosb
+.done:
+    ret
+.read:
+    mov word [ddc_attempts], 3
+.retry:
+    call progress_check
+    jc .failed
+    mov di, [ddc_target]
+    mov cx, 128
+    xor ax, ax
+    rep stosb
+    push ds
+    push es
+    push fs
+    push gs
+    push bp
     mov ax, 0x4f15
     mov bx, 1
-    xor cx, cx
-    xor dx, dx
-    mov di, B(edid)
+    mov cx, [ddc_port]
+    mov dx, [ddc_block]
+    mov di, [ddc_target]
     int 0x10
+    pop bp
+    pop gs
+    pop fs
+    pop es
+    pop ds
+    cld
     cmp ax, 0x004f
-    jne .bad_edid
-    cmp dword [B(edid)], 0xffffff00
-    jne .bad_edid
-    cmp dword [B(edid)+4], 0x00ffffff
-    jne .bad_edid
-    mov si, B(edid)
+    jne .again
+    mov si, [ddc_target]
     mov cx, 128
     xor al, al
 .checksum:
@@ -182,14 +272,79 @@ video_select:
     inc si
     loop .checksum
     test al, al
-    jnz .bad_edid
-    or dword [B(flags)], CBI_F_EDID_VALID
-    ret
-.bad_edid:
-    mov di, B(edid)
+    jnz .again
+    cmp word [ddc_block], 0
+    jne .valid
+    cmp dword [B(edid)], 0xffffff00
+    jne .again
+    cmp dword [B(edid)+4], 0x00ffffff
+    jne .again
+    cmp byte [B(edid)+18], 1
+    jne .again
+    cmp byte [B(edid)+19], 4
+    jbe .valid
+.again:
+    dec word [ddc_attempts]
+    jnz .retry
+.failed:
+    ; Clear partially returned data: an extension with a corrupt checksum
+    ; must not later be mistaken for a copied block.
+    mov di, [ddc_target]
     mov cx, 128
-    xor al, al
+    xor ax, ax
     rep stosb
+    stc
+    ret
+.valid:
+    clc
+    ret
+ddc_port dw 0
+ddc_block dw 0
+ddc_target dw 0
+ddc_attempts dw 0
+
+; X.Org VBEReadPanelID: optional VBE/FP 4F11/01, first two words are
+; panel dimensions. The kernel determines active routing from chip state.
+display_panel_read:
+    call progress_check
+    jc .done
+    mov di, mode_buffer
+    mov cx, 32
+    xor ax, ax
+    rep stosb
+    push ds
+    push es
+    push fs
+    push gs
+    push bp
+    mov ax, 0x4f11
+    mov bx, 1
+    xor cx, cx
+    xor dx, dx
+    mov di, mode_buffer
+    int 0x10
+    pop bp
+    pop gs
+    pop fs
+    pop es
+    pop ds
+    cld
+    cmp ax, 0x004f
+    jne .done
+    mov ax, [mode_buffer]
+    mov dx, [mode_buffer+2]
+    cmp ax, 320
+    jb .done
+    cmp ax, 4096
+    ja .done
+    cmp dx, 200
+    jb .done
+    cmp dx, 4096
+    ja .done
+    mov [B(panel_width)], ax
+    mov [B(panel_height)], dx
+    mov dword [B(panel_source)], 1 ; CBI_PANEL_VBE, active state unknown
+.done:
     ret
 
 mode_query:
@@ -223,6 +378,8 @@ mode_validate:
     je .direct
     cmp al, 16
     je .direct
+    cmp al, 15
+    je .direct
     cmp al, 8
     jne .bad
     cmp byte [mode_buffer+27], 4
@@ -247,6 +404,7 @@ mode_validate:
     test ecx, ecx
     jz .bad
     movzx edx, byte [mode_buffer+25]
+    add edx, 7
     shr edx, 3
     imul ecx, edx
     cmp eax, ecx
@@ -286,6 +444,10 @@ mode_validate:
     movzx edx, cl
     add edx, eax
     movzx edi, byte [mode_buffer+25]
+    cmp edi, 15
+    jne .mask_bits
+    inc edi
+.mask_bits:
     cmp edx, edi
     ja .bad
     push cx
@@ -316,6 +478,8 @@ mode_validate:
     ret
 
 mode_rank:
+    cmp byte [mode_buffer+25], 15 ; DOS-only format
+    je .none
     test dword [B(flags)], CBI_F_SAFE_MODE
     jnz .resolution
     mov ax, [candidate_mode]
@@ -378,7 +542,58 @@ mode_bytes dw 0
 valid_pitch dd 0
 mask_offset dw 0
 
-; f1-23: export only validated direct-colour LFB modes in the desktop range.
+; RGB332, matching ciuki/indexed_palette.h. Six-bit DAC B/G/R/unused.
+display_palette_set:
+    pusha
+    mov di, mode_palette
+    xor bx, bx
+.entry:
+    mov ax, bx
+    and al, 3
+    mov cl, 21
+    mul cl
+    stosb
+    mov ax, bx
+    shr ax, 2
+    and al, 7
+    mov cl, 9
+    mul cl
+    stosb
+    mov ax, bx
+    shr ax, 5
+    mul cl
+    stosb
+    xor al, al
+    stosb
+    inc bx
+    cmp bx, 256
+    jb .entry
+    push ds
+    push es
+    push fs
+    push gs
+    mov ax, 0x4f09
+    xor bx, bx
+    mov cx, 256
+    xor dx, dx
+    mov di, mode_palette
+    int 0x10
+    pop gs
+    pop fs
+    pop es
+    pop ds
+    cld
+    cmp ax, 0x004f
+    jne .bad
+    popa
+    clc
+    ret
+.bad:
+    popa
+    stc
+    ret
+
+; fx-edid: export every validated packed/indexed LFB mode in renderer bounds.
 ; DX=1 keeps the actual boot mode in a full table (last slot replacement).
 display_mode_copy:
     pusha
@@ -386,15 +601,13 @@ display_mode_copy:
     jb .done
     cmp word [candidate_mode], 0x200
     jae .done
-    cmp byte [mode_buffer+25], 16
+    cmp word [mode_buffer+18], 320
     jb .done
-    cmp word [mode_buffer+18], 640
-    jb .done
-    cmp word [mode_buffer+18], 1600
+    cmp word [mode_buffer+18], 2048
     ja .done
-    cmp word [mode_buffer+20], 480
+    cmp word [mode_buffer+20], 200
     jb .done
-    cmp word [mode_buffer+20], 1200
+    cmp word [mode_buffer+20], 2048
     ja .done
     mov bx, [B(display)+ciuki_boot_display.mode_count]
     mov di, B(display)+ciuki_boot_display.modes

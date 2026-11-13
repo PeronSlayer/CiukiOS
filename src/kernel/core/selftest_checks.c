@@ -178,6 +178,9 @@ CHECK(check_memory_end)
     else pass(r);
 }
 
+#include <ciuki/edid.h>
+#pragma weak display_monitor_query
+#pragma weak display_query
 /* ---- display --------------------------------------------------------- */
 static const char *driver_name(void)
 {
@@ -189,15 +192,28 @@ CHECK(check_display_info)
     UNUSED;
     const struct fb_device *fb = fbdev_get();
     const struct pci_func *pci = display_driver_owner();
-    unsigned panel_w = 0, panel_h = 0;
-    bool edid = (g_boot.flags & CBI_F_EDID_VALID) != 0;
-    if (edid) { /* EDID 1.3 first detailed timing descriptor (bytes 54..71) */
-        panel_w = g_boot.edid[56] | ((g_boot.edid[58] & 0xF0u) << 4);
-        panel_h = g_boot.edid[59] | ((g_boot.edid[61] & 0xF0u) << 4);
+    static struct ciuki_monitor_info monitor;
+    monitor=(struct ciuki_monitor_info){.version=CIUKI_MONITOR_VERSION,.size=sizeof(monitor)};
+    if (display_monitor_query) (void)display_monitor_query(&monitor);
+    else {
+        if (g_boot.flags&CBI_F_EDID_VALID) (void)ciuki_edid_decode(g_boot.edid,&monitor);
+        if (g_boot.panel_width && g_boot.panel_height) {
+            monitor.native_width=g_boot.panel_width;monitor.native_height=g_boot.panel_height;
+            monitor.flags|=CIUKI_MONITOR_PANEL;
+        }
+    }
+    unsigned panel_w=monitor.native_width,panel_h=monitor.native_height;
+    bool edid=!!(monitor.flags&CIUKI_MONITOR_EDID_VALID);
+    static struct ciuki_display_info inventory;
+    inventory=(struct ciuki_display_info){.version=CIUKI_DISPLAY_VERSION,.size=sizeof(inventory)};
+    if (!display_query || display_query(&inventory)) {
+        inventory.mode_count=g_boot.display.mode_count;
+        if (inventory.mode_count>CIUKI_DISPLAY_MAX_MODES) inventory.mode_count=CIUKI_DISPLAY_MAX_MODES;
+        memcpy(inventory.modes,g_boot.display.modes,inventory.mode_count*sizeof(inventory.modes[0]));
     }
     selftest_figures(r, "mode=0x%x width=%u height=%u bpp=%u pitch=%u vbe=0x%x vram_kib=%u modes=%u edid=%u panel=%ux%u",
                      fb->mode_id, fb->width, fb->height, fb->bpp, fb->pitch, g_boot.display.vbe_version,
-                     g_boot.display.vram_bytes / 1024u, g_boot.display.mode_count, edid, panel_w, panel_h);
+                     g_boot.display.vram_bytes / 1024u, inventory.mode_count, edid, panel_w, panel_h);
     selftest_token(r->figures, sizeof(r->figures), "driver", driver_name());
     if (pci) selftest_figures(r, "pci=%04x:%04x", pci->vendor, pci->device);
     char oem[3][40];
@@ -214,10 +230,10 @@ CHECK(check_display_info)
     selftest_detail(c->id, "%s", tokens);
     /* Mode lists in groups whose detail record (prefix, "line=N modes=")
      * stays one serial record: 30 + 1 + 8 + 6 + 112 < SELFTEST_RECORD_FIELDS. */
-    for (unsigned i = 0, line = 0; i < g_boot.display.mode_count && i < CBI_DISPLAY_MAX; line++) {
+    for (unsigned i = 0, line = 0; i < inventory.mode_count; line++) {
         char list[112]; size_t used = 0; list[0] = 0;
-        for (; i < g_boot.display.mode_count && i < CBI_DISPLAY_MAX && used + 24 < sizeof(list); i++) {
-            const struct ciuki_boot_display_mode *m = &g_boot.display.modes[i];
+        for (; i < inventory.mode_count && used + 24 < sizeof(list); i++) {
+            const struct ciuki_display_mode *m = &inventory.modes[i];
             int w = ksnprintf(list + used, sizeof(list) - used, "%s%x:%ux%ux%u%s", used ? "," : "",
                               m->id, m->width, m->height, m->bpp, m->linear ? "" : "b");
             if (w > 0) used += (size_t)w;

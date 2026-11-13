@@ -1,0 +1,129 @@
+/* Execute the assembled real-mode routines with only INT 10h faked.
+ * This is host instruction evidence, not a firmware boot.
+ * SPDX-License-Identifier: MIT */
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <x86emu.h>
+#include <ciuki/boot_info.h>
+#include <ciuki/indexed_palette.h>
+static unsigned char memory[0x40000];
+static unsigned attempts[4][4],caps[4],selected,scenario;
+static unsigned returned_cf;
+static uint8_t base_edid[128],extension[128];
+static unsigned memio(x86emu_t *e,u32 address,u32 *value,unsigned type)
+{
+    (void)e;
+    unsigned bytes=(type&255)==X86EMU_MEMIO_32 ? 4 : (type&255)==X86EMU_MEMIO_16 ? 2 : 1;
+    unsigned kind=type&~255u;
+    assert(kind==X86EMU_MEMIO_R || kind==X86EMU_MEMIO_W || kind==X86EMU_MEMIO_X);
+    assert(address<=sizeof(memory)-bytes);
+    if (kind==X86EMU_MEMIO_W) memcpy(memory+address,value,bytes);
+    else { *value=0;memcpy(value,memory+address,bytes); }
+    return 0;
+}
+static void checksum(uint8_t *e)
+{ unsigned sum=0;for (unsigned i=0;i<127;i++) sum+=e[i];e[127]=(uint8_t)-sum; }
+static int intr(x86emu_t *e,u8 number,unsigned type)
+{
+    (void)type;assert(number==0x10);
+    unsigned ax=e->x86.R_AX,bx=e->x86.R_BX,port=e->x86.R_CX,block=e->x86.R_DX;
+    unsigned address=e->x86.R_ES_BASE+e->x86.R_DI;
+    assert(address<sizeof(memory)-128);
+    if (ax==0x4f09) {
+        assert(!bx && port==256 && !block);
+        uint8_t expected[1024];ciuki_indexed_palette(expected);
+        assert(!memcmp(memory+address,expected,1024));
+        e->x86.R_AX=scenario==7 ? 0x014f : 0x004f;
+    } else if (ax==0x4f11) {
+        assert(bx==1 && !port && !block);
+        uint16_t w=scenario==5 ? 1600 : 65535,h=1200;
+        memcpy(memory+address,&w,2);memcpy(memory+address+2,&h,2);
+        e->x86.R_AX=0x004f;
+    } else {
+        assert(ax==0x4f15 && port<4 && block<4);
+        if (!(bx&255)) {
+            assert(!address);caps[port]++;
+            e->x86.R_AX=0x014f; /* capabilities fail, reads still work */
+        } else {
+            assert((bx&255)==1);
+            unsigned n=++attempts[port][block];
+            e->x86.R_AX=0x014f;
+            if (port==selected && scenario!=0) {
+                if (!block) {
+                    memcpy(memory+address,base_edid,128);e->x86.R_AX=0x004f;
+                    if (scenario==2 && n==1) { memory[address]=1;memory[address+127]--; }
+                    if (scenario==2 && n==2) memory[address+127]^=1;
+                } else if ((scenario==2 && block==1 && n>=2) || scenario==3) {
+                    memcpy(memory+address,extension,128);e->x86.R_AX=0x004f;
+                }
+            }
+        }
+    }
+    /* Firmware is allowed to clobber these; the loader must restore them. */
+    x86emu_set_seg_register(e,e->x86.R_DS_SEL,0xbeef);
+    x86emu_set_seg_register(e,e->x86.R_ES_SEL,0xcafe);
+    x86emu_set_seg_register(e,e->x86.R_FS_SEL,0xaaaa);
+    x86emu_set_seg_register(e,e->x86.R_GS_SEL,0xbbbb);
+    e->x86.R_BP=0xdead;
+    return 1;
+}
+static unsigned word(const uint8_t *p) { return p[0]|(unsigned)p[1]<<8; }
+static void execute(const uint8_t *loader,unsigned address)
+{
+    memcpy(memory+0x20000,loader,24576);
+    memset(attempts,0,sizeof(attempts));memset(caps,0,sizeof(caps));
+    memory[0x27000]=0xf4;memory[0x7bfe]=0;memory[0x7bff]=0x70;
+    x86emu_t *e=x86emu_new(X86EMU_PERM_RWX,X86EMU_PERM_RW);assert(e);
+    x86emu_set_memio_handler(e,memio);x86emu_set_intr_handler(e,intr);
+    x86emu_set_seg_register(e,e->x86.R_CS_SEL,0x2000);
+    x86emu_set_seg_register(e,e->x86.R_DS_SEL,0x2000);
+    x86emu_set_seg_register(e,e->x86.R_ES_SEL,0x2000);
+    e->x86.R_SP=0x7bfe;e->x86.R_IP=address;e->max_instr=100000;
+    (void)x86emu_run(e,X86EMU_RUN_MAX_INSTR);
+    assert(e->x86.R_IP==0x7001 && e->x86.R_SP==0x7c00);
+    assert(e->x86.R_DS==0x2000 && e->x86.R_ES==0x2000 && !e->x86.R_FS && !e->x86.R_GS);
+    returned_cf=e->x86.R_FLG&1;
+    x86emu_done(e);
+}
+int main(int argc,char **argv)
+{
+    setvbuf(stdout,NULL,_IOLBF,0);assert(argc==2);
+    FILE *f=fopen(argv[1],"rb");assert(f);
+    uint8_t loader[24584];assert(fread(loader,1,sizeof(loader),f)==sizeof(loader));fclose(f);
+    unsigned read=word(loader+24576),panel=word(loader+24578),info=word(loader+24580);
+    unsigned palette=word(loader+24582);
+    memset(base_edid+1,255,6);base_edid[8]=0x4c;base_edid[9]=0x2d;
+    base_edid[18]=1;base_edid[19]=4;
+    extension[0]=2;extension[1]=3;checksum(extension);
+    for (scenario=0;scenario<4;scenario++) {
+        selected=scenario==2 ? 1 : scenario==3 ? 3 : 0;
+        base_edid[126]=scenario==2 ? 2 : scenario==3 ? 255 : 0;checksum(base_edid);
+        memset(memory,0,sizeof(memory));execute(loader,read);
+        struct ciuki_boot_info *b=(void *)(memory+0x20000+info);
+        if (!scenario) {
+            assert(!(b->flags&CBI_F_EDID_VALID) && !b->edid_blocks);
+            for (unsigned p=0;p<4;p++) assert(caps[p]==1 && attempts[p][0]==3);
+            for (unsigned i=0;i<128;i++) assert(!b->edid[i]);
+        } else {
+            assert((b->flags&CBI_F_EDID_VALID) && b->edid_port==selected);
+            assert(!memcmp(b->edid,base_edid,128));
+            assert(b->edid_blocks==(scenario==2 ? 2u : scenario==3 ? 4u : 1u));
+            if (scenario==2) assert(attempts[1][0]==3 && attempts[1][1]==2 && attempts[1][2]==3);
+            if (scenario==3) assert(attempts[3][3]==1);
+        }
+    }
+    for (scenario=4;scenario<=5;scenario++) {
+        memset(memory,0,sizeof(memory));execute(loader,panel);
+        struct ciuki_boot_info *b=(void *)(memory+0x20000+info);
+        assert(b->panel_width==(scenario==5 ? 1600 : 0));
+        assert(b->panel_source==(scenario==5 ? CBI_PANEL_VBE : 0));
+    }
+    for (scenario=6;scenario<=7;scenario++) {
+        memset(memory,0,sizeof(memory));execute(loader,palette);
+        assert(returned_cf==(scenario==7));
+    }
+    puts("PASS assembled loader: capabilities/secondary ports, header/checksum retries, extensions/bounds, absent EDID, segment restoration, VBE panel reply and RGB332 palette/safe failure");
+    return 0;
+}

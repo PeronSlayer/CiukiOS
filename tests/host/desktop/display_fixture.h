@@ -14,7 +14,7 @@ static inline void display_fixture(struct ciuki_display_info *d)
                   {0x111, 640, 480, 16, 1280, 1, 0}, {0x114, 800, 600, 24, 2400, 1, 0},
                   {0x117, 1024, 768, 16, 2048, 1, 0}, {0x119, 1280, 1024, 32, 5120, 1, 0},
                   {0x120, 640, 480, 32, 2560, 0, 0}, /* banked: excluded */
-                  {0x121, 800, 600, 8, 800, 1, 0},   /* unsupported depth */
+                  {0x121, 800, 600, 7, 800, 1, 0},   /* unsupported depth */
                   {0x122, 800, 600, 32, 1, 1, 0},    /* bad pitch */
                   {0x123, 1024, 768, 32, 4096, 1, 0}}}; /* duplicate geometry/depth */
     strcpy(d->oem, "S3 Incorporated. SuperSavage BIOS");

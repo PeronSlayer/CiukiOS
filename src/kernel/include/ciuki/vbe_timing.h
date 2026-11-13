@@ -12,8 +12,7 @@ static inline void vbe_timing_put32(uint8_t *p,uint32_t n) { for(unsigned i=0;i<
  * A missing range descriptor still permits the explicit validated DTD. */
 static inline int vbe_timing_limits(const uint8_t *edid,uint32_t clock,unsigned ht,unsigned vt)
 {
-    struct ciuki_monitor_info monitor={0};
-    if(!clock || !ht || !vt || !ciuki_edid_decode(edid,&monitor))return 0;
+    if(!clock || !ht || !vt || !ciuki_edid_valid(edid))return 0;
     for(unsigned block=0;block<4;block++) {
         const uint8_t *d=edid+54+block*18;
         if(d[0] || d[1] || d[2] || d[3]!=0xfd)continue;
@@ -39,8 +38,7 @@ static inline int vbe_timing_limits(const uint8_t *edid,uint32_t clock,unsigned 
 }
 static inline int vbe_timing_edid(const uint8_t *edid,unsigned width,unsigned height,uint32_t rate,uint8_t out[59])
 {
-    struct ciuki_monitor_info m={0};
-    if(!rate || !ciuki_edid_decode(edid,&m)) return 0;
+    if(!rate || !ciuki_edid_valid(edid)) return 0;
     for(unsigned block=0;block<4;block++) {
         const uint8_t *d=edid+54+block*18;
         unsigned clock=(d[0]|(unsigned)d[1]<<8)*10000u;

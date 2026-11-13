@@ -266,7 +266,7 @@ int hr_format(const struct hr_source *s, char *out, size_t cap, size_t *length)
     }
     add(&t,"\n[Display]\n");
     const struct ciuki_display_info *v=s->display;
-    if (v && v->mode_count<=32) {
+    if (v && v->mode_count<=CIUKI_DISPLAY_MAX_MODES) {
         value(&t,_("Adapter: "),v->product,sizeof(v->product)); value(&t,_("Vendor: "),v->vendor,sizeof(v->vendor));
         add(&t,"PCI %04x:%04x VBE=%x VRAM=%u current=%ux%ux%u\n",v->pci_vendor,v->pci_device,v->vbe_version,v->vram_bytes,v->width,v->height,v->bpp); /* l10n-ignore: register-level record, keys stay English */
         for (unsigned i=0;i<v->mode_count;i++) add(&t,"Mode %04x %ux%ux%u pitch=%u linear=%u current=%u\n", /* l10n-ignore: register-level record, keys stay English */

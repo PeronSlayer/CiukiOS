@@ -21,9 +21,9 @@ int bootinfo_validate(const struct ciuki_boot_info *bi, const char **why)
         *why = "ok";
     if (bi->magic != CIUKI_BOOT_INFO_MAGIC)
         FAIL("magic");
-    if (bi->version != 1 && bi->version != CIUKI_BOOT_INFO_VER)
+    if (bi->version != 1 && bi->version != 2 && bi->version != CIUKI_BOOT_INFO_VER)
         FAIL("version");
-    if (bi->size != (bi->version == 1 ? CIUKI_BOOT_INFO_V1_SIZE : CIUKI_BOOT_INFO_SIZE))
+    if (bi->size != (bi->version == 1 ? CIUKI_BOOT_INFO_V1_SIZE : bi->version == 2 ? CIUKI_BOOT_INFO_V2_SIZE : CIUKI_BOOT_INFO_SIZE))
         FAIL("size");
     if (bi->flags & ~CBI_F_DEFINED_MASK)
         FAIL("undefined_flag_bits");
@@ -134,8 +134,8 @@ int bootinfo_validate(const struct ciuki_boot_info *bi, const char **why)
     }
     if (bi->version >= 2) {
         const struct ciuki_boot_display *d = &bi->display;
-        if (d->tag != CBI_DISPLAY_TAG || d->size != sizeof(*d)) FAIL("display_tag_size");
-        if (d->mode_count > CBI_DISPLAY_MAX) FAIL("display_count");
+        if (d->tag != CBI_DISPLAY_TAG || d->size != (bi->version==2 ? 596u : sizeof(*d))) FAIL("display_tag_size");
+        if (d->mode_count > (bi->version==2 ? 32u : CBI_DISPLAY_MAX)) FAIL("display_count");
         const char *strings[] = {d->oem, d->vendor, d->product};
         for (unsigned s = 0; s < 3; s++) {
             unsigned i = 0;
@@ -154,13 +154,16 @@ int bootinfo_validate(const struct ciuki_boot_info *bi, const char **why)
             FAIL("display_controller");
         for (unsigned i = 0; i < d->mode_count; i++) {
             const struct ciuki_boot_display_mode *m = &d->modes[i];
-            if (m->id < 0x100 || m->id >= 0x200 || m->width < 640 || m->width > 1600 ||
-                m->height < 480 || m->height > 1200 || (m->bpp != 16 && m->bpp != 24 && m->bpp != 32) ||
-                m->linear != 1 || m->reserved || m->pitch < m->width * (m->bpp / 8) ||
+            if (m->id < 0x100 || m->id >= 0x200 || m->width < 320 || m->width > 2048 ||
+                m->height < 200 || m->height > 2048 || (m->bpp != 8 && m->bpp != 15 && m->bpp != 16 && m->bpp != 24 && m->bpp != 32) ||
+                m->linear != 1 || m->reserved || m->pitch < m->width * ((m->bpp + 7) / 8) ||
                 (uint32_t)m->pitch * m->height > d->vram_bytes)
                 FAIL("display_mode");
             for (unsigned j = 0; j < i; j++) if (d->modes[j].id == m->id) FAIL("display_duplicate");
         }
     }
+    if (bi->version>=3 && (bi->edid_blocks>CBI_EDID_BLOCKS || bi->edid_port>3 ||
+        bi->panel_source>CBI_PANEL_NEOMAGIC || !!bi->panel_width!=!!bi->panel_height))
+        FAIL("monitor_handoff");
     return 0;
 }

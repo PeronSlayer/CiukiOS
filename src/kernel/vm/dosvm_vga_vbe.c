@@ -44,9 +44,27 @@ void dosvm_vbe_init(struct dosvm *v)
      * this private, guest-read-only ROM page holds VBE data and the
      * Function 0Ah table that callers copy or call in place. */
     uint8_t *rom=(uint8_t *)P2V(v->frames[0xF3])+0x800;
-    const uint16_t modes[]={0x101,0x103,0x111,0x114,
-                           0,1,2,3,0x0D,0x0E,0x10,0x11,0x12,0x13,0xFFFF};
-    for (unsigned i=0;i<ARRAY_SIZE(modes);i++) vm_w16(rom+0x80+2*i,modes[i]);
+    v->vbe_bytes=DOS_VBE_LEGACY_BYTES;
+    memset(v->vbe_modes,0,sizeof(v->vbe_modes));
+    unsigned count=0;
+    for (unsigned number=0x100;number<0x200;number++) {
+        const struct dos_video_mode *m=dos_video_mode(number);
+        if (!m || (number>=DOS_VBE_DETECTED_FIRST && dos_video_hardware_available && !dos_video_hardware_available(number))) continue;
+        bool duplicate=false;
+        for (unsigned old=0x100;old<number;old++) {
+            if (!(v->vbe_modes[(old-0x100)/32]&(1u<<(old%32)))) continue;
+            const struct dos_video_mode *before=dos_video_mode(old);
+            if (before && before->width==m->width && before->height==m->height &&
+                before->pitch==m->pitch && before->bpp==m->bpp) { duplicate=true;break; }
+        }
+        if (duplicate) continue;
+        v->vbe_modes[(number-0x100)/32]|=1u<<(number%32);
+        vm_w16(rom+0x100+2*count++,number);
+        unsigned bytes=((uint32_t)m->pitch*m->height+65535u)&~65535u;
+        if (bytes>v->vbe_bytes) v->vbe_bytes=bytes;
+    }
+    const uint16_t vga[]={0,1,2,3,0x0D,0x0E,0x10,0x11,0x12,0x13,0xFFFF};
+    for (unsigned i=0;i<ARRAY_SIZE(vga);i++) vm_w16(rom+0x100+2*count++,vga[i]);
     memcpy(rom+0x10,"CiukiOS",8);
     memcpy(rom+0x20,"CiukiOS VBE",12);
     memcpy(rom+0x40,"F3-37",6);
@@ -66,7 +84,7 @@ void dosvm_vbe_init(struct dosvm *v)
 bool dosvm_vbe_backing(struct dosvm *v)
 {
     if (v->vbe_buffer.used) return true;
-    if (!dosvm_pool_alloc(v,&v->vbe_buffer,DOS_VBE_BYTES)) return false;
+    if (!dosvm_pool_alloc(v,&v->vbe_buffer,v->vbe_bytes ? v->vbe_bytes : DOS_VBE_LEGACY_BYTES)) return false;
     if (!dosvm_pool_pin(v,v->vbe_buffer.base,v->vbe_buffer.pages)) return true;
     dosvm_pool_free(v,&v->vbe_buffer);
     return false;
@@ -75,8 +93,8 @@ bool dosvm_vbe_backing(struct dosvm *v)
  * provider (display_fullscreen_supported); the window presents them. */
 static bool vbe_available(struct dosvm *v,uint16_t mode)
 {
-    (void)v;
-    return dos_video_mode(mode)!=0;
+    if (mode<0x100 || mode>=0x200) return false;
+    return dos_video_mode(mode) && (v->vbe_modes[(mode-0x100)/32]&(1u<<(mode%32)));
 }
 bool dosvm_vbe_window(const struct dosvm *v,uint32_t linear,uint32_t *buffer)
 {
@@ -123,8 +141,8 @@ int dosvm_vbe_bios(struct dosvm *v,struct v86_frame *f)
             dosvm_read(v,vm_ptr(f->es,f->tf.edi),info,4)) return -EFAULT;
         unsigned bytes=!memcmp(info,"VBE2",4) ? 512 : 256;
         memset(info,0,sizeof(info)); memcpy(info,"VESA",4); vm_w16(info+4,0x0200);
-        vm_w32(info+6,0xF0003810);vm_w32(info+14,0xF0003880);
-        vm_w16(info+18,DOS_VBE_BYTES/65536);vm_w16(info+20,1);
+        vm_w32(info+6,0xF0003810);vm_w32(info+14,0xF0003900);
+        vm_w16(info+18,v->vbe_bytes/65536);vm_w16(info+20,1);
         vm_w32(info+22,0xF0003810);vm_w32(info+26,0xF0003820);vm_w32(info+30,0xF0003840);
         int e=vbe_output(v,f,info,bytes); if (e) return e; ok=true;
     } else if (ax==0x4F01 && !(cx&~0x41FFu) &&
@@ -137,13 +155,20 @@ int dosvm_vbe_bios(struct dosvm *v,struct v86_frame *f)
          * linear buffer (D7); 16-bpp is non-VGA-compatible (D5). Window A:
          * relocatable, readable, writable, 64 KiB at A000h in 64 KiB steps,
          * WinFuncPtr F000:0104; one bank, no extra image pages. */
-        vm_w16(info,0x009B|(m->bpp==16 ? 0x20 : 0));
+        vm_w16(info,0x009B|(m->bpp!=8 ? 0x20 : 0));
         info[2]=7; vm_w16(info+4,64); vm_w16(info+6,64); vm_w16(info+8,0xA000);
         vm_w32(info+12,0xF0000000u|DOSVM_VBE_WINDOW_FUNCTION);
         vm_w16(info+16,m->pitch); vm_w16(info+18,m->width); vm_w16(info+20,m->height);
         info[22]=8; info[23]=16; info[24]=1; info[25]=m->bpp; info[26]=1;
         info[27]=m->bpp==8 ? 4 : 6; info[30]=1;
-        if (m->bpp==16) { info[31]=5;info[32]=11;info[33]=6;info[34]=5;info[35]=5; }
+        if (m->bpp==15 || m->bpp==16) {
+            info[31]=5;info[32]=m->bpp==15 ? 10 : 11;
+            info[33]=m->bpp==15 ? 5 : 6;info[34]=5;info[35]=5;
+            if (m->bpp==15) { info[37]=1;info[38]=15; }
+        } else if (m->bpp==24 || m->bpp==32) {
+            info[31]=info[33]=info[35]=8;info[32]=16;info[34]=8;
+            if (m->bpp==32) { info[37]=8;info[38]=24; }
+        }
         vm_w32(info+40,DOS_VBE_PHYS);
         int e=vbe_output(v,f,info,256); if (e) return e; ok=true;
     } else if (ax==0x4F02 && !(bx&~0x81FFu) &&
@@ -183,7 +208,7 @@ int dosvm_vbe_bios(struct dosvm *v,struct v86_frame *f)
         if (v->vbe_mode && !bl && v->vbe_linear) { vm_low(&f->tf.eax,0x034F); return 0; }
         if (!v->vbe_mode || bl) ok=false;
         else if (bx>>8) { vm_low(&f->tf.edx,v->vbe_bank); ok=true; }
-        else if (dx<DOS_VBE_BYTES/65536u) {
+        else if (dx<v->vbe_buffer.bytes/65536u) {
             v->vbe_bank=(uint16_t)dx;
             dosvm_vga_direct(v);  /* collect the old bank's D pages, map the new one */
             ok=true;
@@ -229,7 +254,7 @@ int dosvm_vbe_map(struct dosvm *v,struct v86_frame *f,unsigned ax)
         v->vbe_mapped[client]=false; return 0;
     }
     uint32_t bytes=((uint32_t)(uint16_t)f->tf.esi<<16)|(uint16_t)f->tf.edi;
-    if (ax!=0x0800 || address!=DOS_VBE_PHYS || !bytes || bytes>DOS_VBE_BYTES ||
+    if (ax!=0x0800 || address!=DOS_VBE_PHYS || !bytes || bytes>v->vbe_bytes ||
         !vbe_available(v,0x101) || !dosvm_vbe_backing(v)) return 1;
     v->vbe_mapped[client]=true;
     vm_low(&f->tf.ebx,v->vbe_buffer.base>>16); vm_low(&f->tf.ecx,v->vbe_buffer.base);
@@ -412,8 +437,8 @@ int dosvm_vbe_flush(struct dosvm *v,bool force)
     }
     return dirty;
 }
-/* fx-27: collect and clear the D bits of the visible buffer pages (at most
- * DOS_VBE_BYTES / 4 KiB = 256), as the VDD's Get_Mod/Clear_Mod report the
+/* fx-27: collect and clear the D bits of the visible buffer pages (bounded
+ * by DOS_VBE_BYTES / 4 KiB), as the VDD's Get_Mod/Clear_Mod report the
  * video memory modified since the previous update (Windows 3.0 Virtual
  * Device Adaptation Guide 18.4.1) and QEMU vga.c redraws only lines whose
  * pages are dirty (memory_region_snapshot_get_dirty). */
@@ -482,7 +507,7 @@ static int vbe_render(struct dosvm *v,int (*row)(void *,unsigned,const void *,un
     v->present_samples++;
     v->video_due_us=dosvm_vga_next_due(v->video_due_us,period,tick);
     uint64_t begin=dosvm_perf_task_clock();
-    unsigned bpp=m->bpp/8u, row_bytes=m->width*bpp;
+    unsigned bpp=(m->bpp+7u)/8u, row_bytes=m->width*bpp;
     uint32_t pages[DOS_VBE_BYTES/PAGE_SIZE/32]={0};
     bool dirty=!capture && vbe_collect(v,m->pitch*m->height,pages);
     if (dirty) dosvm_launch_video(v);
@@ -509,9 +534,10 @@ static int vbe_render(struct dosvm *v,int (*row)(void *,unsigned,const void *,un
     }
     uint8_t mask=v->vga.dac_mask;
     /* True-colour scanout does not depend on the VGA DAC or its mask. */
-    if (m->bpp==16) palette_only=v->video_presented;
-    bool coverage=m->width==800 && m->height==600;
-    uint8_t pixels[3200];unsigned first=DOSVM_VIDEO_HEIGHT,last=0,converted=UINT32_MAX;
+    if (m->bpp!=8) palette_only=v->video_presented;
+    bool coverage=m->width==800 && m->height==600 && (m->bpp==8 || m->bpp==16);
+    uint8_t *pixels=v->vbe_pixels;
+    unsigned first=DOSVM_VIDEO_HEIGHT,last=0,converted=UINT32_MAX;
     for (unsigned y=0;y<DOSVM_VIDEO_HEIGHT;y++) {
         if (!(y&3)) kpreempt_point();
         /* A mode change may release/reallocate the linear buffer. Never
@@ -549,9 +575,14 @@ static int vbe_render(struct dosvm *v,int (*row)(void *,unsigned,const void *,un
                 for (unsigned x=0;x<DOSVM_VIDEO_WIDTH;x++) v->video_pixels[x]=v->video_lut[pixels[x]&mask];
             } else for (unsigned x=0,sx=0,acc=0;x<DOSVM_VIDEO_WIDTH;x++) {
                 uint32_t color;
-                if (m->bpp==16) {
-                    unsigned c=vm_u16(pixels+2*sx),r=c>>11,g=(c>>5)&63,b=c&31;
-                    color=(((r<<3)|(r>>2))<<16)|(((g<<2)|(g>>4))<<8)|(b<<3)|(b>>2);
+                if (m->bpp==15 || m->bpp==16) {
+                    unsigned c=vm_u16(pixels+2*sx),r=(c>>(m->bpp==15 ? 10 : 11))&31;
+                    unsigned g=(c>>5)&(m->bpp==15 ? 31 : 63),b=c&31;
+                    g=m->bpp==15 ? (g<<3)|(g>>2) : (g<<2)|(g>>4);
+                    color=(((r<<3)|(r>>2))<<16)|(g<<8)|(b<<3)|(b>>2);
+                } else if (m->bpp==24 || m->bpp==32) {
+                    const uint8_t *p=pixels+bpp*sx;
+                    color=p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16);
                 } else color=v->video_lut[pixels[sx]&mask];
                 v->video_pixels[x]=color;
                 for (acc+=m->width;acc>=DOSVM_VIDEO_WIDTH;acc-=DOSVM_VIDEO_WIDTH) sx++;
