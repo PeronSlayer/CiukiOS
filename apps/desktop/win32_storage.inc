@@ -3,6 +3,7 @@
  * One persistent worker executes ordered, owned requests. Only the desktop
  * thread applies restart state and UI notices. No RPC holds the mailbox. */
 #include "l10n.h"   /* fx-l10n: also when a test includes this file directly */
+#include "../libdeskui/mailbox.h"
 enum { BR_FREE,BR_QUEUED,BR_RUNNING,BR_DONE };
 enum { BR_SESSION=1,BR_POWER,BR_LIST,BR_REAP,BR_BEGIN,BR_TICK,BR_IDLE,BR_SPAWN };
 #define BROKER_JOBS 8u
@@ -27,6 +28,24 @@ static struct {
     uint64_t sequence;
     struct broker_job jobs[BROKER_JOBS];
 } broker={.lock=PTHREAD_MUTEX_INITIALIZER,.changed=PTHREAD_COND_INITIALIZER};
+/* UI-owned accepted control requests survive a preempted mailbox owner.
+ * The latest reset/cancel supersedes an unsent control of the same kind. */
+static unsigned broker_control[BR_POWER+1],broker_control_pending[BR_POWER+1];
+static uint64_t broker_control_order[BR_POWER+1],broker_control_serial;
+static unsigned broker_orphan_retry;
+static unsigned *broker_retry(void)
+{ return owner ? &owner->mailbox_retry : &broker_orphan_retry; }
+static void broker_invalidate(void)
+{
+    unsigned epoch=__atomic_load_n(&broker.epoch,__ATOMIC_ACQUIRE);
+    for (unsigned i=0;i<BROKER_JOBS;i++) {
+        struct broker_job *r=&broker.jobs[i];
+        if (r->epoch!=epoch && (r->state==BR_QUEUED || r->state==BR_DONE)) {
+            r->error=1062; r->restart.stage=r->restart.boot_checked=0; r->notice_count=0;
+            r->state=r->autofree || r->discard ? BR_FREE : BR_DONE;
+        }
+    }
+}
 static int broker_async(void) { return owner && owner->wake; }
 static int broker_restart_kind(unsigned kind) { return kind>=BR_BEGIN && kind<=BR_IDLE; }
 static void broker_notice(void *ctx,unsigned kind,uint32_t pid,uint32_t flags)
@@ -75,6 +94,7 @@ static void *broker_worker(void *unused)
     pthread_mutex_lock(&broker.lock);
     for (;;) {
         if (broker.stopping) break;
+        broker_invalidate();
         struct broker_job *r=NULL;
         for (unsigned i=0;i<BROKER_JOBS;i++) {
             struct broker_job *p=&broker.jobs[i];
@@ -87,7 +107,7 @@ static void *broker_worker(void *unused)
         fprintf(stderr,"[desktop] storage-result kind=win32 operation=%u action=%u ms=%llu error=%u\n",
             r->kind,r->action,(unsigned long long)((clock_ns()-begin)/1000000),r->error);
         pthread_mutex_lock(&broker.lock);
-        if (r->epoch!=broker.epoch) {
+        if (r->epoch!=__atomic_load_n(&broker.epoch,__ATOMIC_ACQUIRE)) {
             r->error=1062; r->restart.stage=r->restart.boot_checked=0; r->notice_count=0;
         }
         r->state=r->discard || r->autofree ? BR_FREE : BR_DONE;
@@ -111,12 +131,37 @@ static struct broker_job *broker_enqueue(unsigned kind,unsigned action,unsigned 
         struct broker_job *r=&broker.jobs[i]; memset(r,0,sizeof(*r));
         restart_order_capture(&r->order);
         r->kind=kind; r->action=action; r->flags=flags; r->value=value;
-        r->epoch=broker.epoch; r->sequence=++broker.sequence; r->state=BR_QUEUED;
+        r->epoch=__atomic_load_n(&broker.epoch,__ATOMIC_ACQUIRE); r->sequence=++broker.sequence; r->state=BR_QUEUED;
         r->now=clock_ns()/1000000; r->restart=restart;
         pthread_cond_signal(&broker.changed); *error=-EAGAIN; return r;
     }
     *error=-EAGAIN; return NULL;
 }
+/* All UI consumers use this acquisition; no registry RPC or worker-owned
+ * mutex can delay a service turn. Drain accepted controls before new work. */
+static int broker_ui_lock(void)
+{
+    if (du_mailbox_trylock(&broker.lock,broker_retry())) return -EAGAIN;
+    broker_invalidate();
+    for (;;) {
+        unsigned kind=0;
+        for (unsigned k=BR_SESSION;k<=BR_POWER;k++) if (broker_control_pending[k] &&
+            (!kind || broker_control_order[k]<broker_control_order[kind])) kind=k;
+        if (!kind) break;
+        for (unsigned i=0;i<BROKER_JOBS;i++) {
+            struct broker_job *r=&broker.jobs[i];
+            if (r->state!=BR_FREE && r->kind==kind) {
+                if (r->state==BR_RUNNING) r->discard=1; else r->state=BR_FREE;
+            }
+        }
+        int error=0; struct broker_job *r=broker_enqueue(kind,broker_control[kind],0,0,&error);
+        if (r) { r->autofree=1; broker_control_pending[kind]=0; }
+        else { __atomic_store_n(broker_retry(),1,__ATOMIC_RELEASE); break; }
+    }
+    return 0;
+}
+static int broker_controls_waiting(void)
+{ return broker_control_pending[BR_SESSION] || broker_control_pending[BR_POWER]; }
 static struct broker_job *broker_find(unsigned kind,unsigned action,unsigned flags,unsigned value)
 {
     for (unsigned i=0;i<BROKER_JOBS;i++) {
@@ -129,7 +174,8 @@ static struct broker_job *broker_find(unsigned kind,unsigned action,unsigned fla
  * Every reply is consumed once, matched to the complete operation tuple. */
 static int broker_query(unsigned kind,unsigned action,unsigned flags,unsigned value,struct w32r_reply *reply,void *data,size_t cap)
 {
-    pthread_mutex_lock(&broker.lock);
+    if (broker_ui_lock()) return -EAGAIN;
+    if (broker_controls_waiting()) { pthread_mutex_unlock(&broker.lock); return -EAGAIN; }
     struct broker_job *r=broker_find(kind,action,flags,value);
     int result=-EAGAIN;
     if (!r) (void)broker_enqueue(kind,action,flags,value,&result);
@@ -146,7 +192,8 @@ static int broker_query(unsigned kind,unsigned action,unsigned flags,unsigned va
 }
 static int broker_spawn_service(void)
 {
-    pthread_mutex_lock(&broker.lock);
+    if (broker_ui_lock()) return -EINPROGRESS;
+    if (broker_controls_waiting()) { pthread_mutex_unlock(&broker.lock); return -EINPROGRESS; }
     struct broker_job *r=broker_find(BR_SPAWN,0,0,0); int pid=-EINPROGRESS;
     if (!r) {
         struct broker_job *queued=broker_enqueue(BR_SPAWN,0,0,0,&pid);
@@ -164,38 +211,35 @@ static int broker_spawn_service(void)
 }
 static int broker_restart_busy(void)
 {
-    int busy=0; pthread_mutex_lock(&broker.lock);
+    if (broker_ui_lock()) return 1;
+    int busy=broker_controls_waiting();
     for (unsigned i=0;i<BROKER_JOBS;i++) if (broker.jobs[i].state!=BR_FREE && broker_restart_kind(broker.jobs[i].kind)) busy=1;
     pthread_mutex_unlock(&broker.lock); return busy;
 }
 static int broker_restart_submit(unsigned kind,uint32_t pid,uint32_t flags,const struct w32r_reply *idle_reply)
 {
-    if (broker_restart_busy()) return -EBUSY;
-    pthread_mutex_lock(&broker.lock); int e=0;
+    if (broker_ui_lock()) return -EAGAIN;
+    int busy=broker_controls_waiting();
+    for (unsigned i=0;i<BROKER_JOBS;i++) if (broker.jobs[i].state!=BR_FREE && broker_restart_kind(broker.jobs[i].kind)) busy=1;
+    if (busy) { pthread_mutex_unlock(&broker.lock); return -EBUSY; }
+    int e=0;
     struct broker_job *r=broker_enqueue(kind,0,flags,pid,&e);
     if (r && idle_reply) r->reply=*idle_reply;
     pthread_mutex_unlock(&broker.lock); return r ? 0 : e;
 }
 static int broker_fire(unsigned kind,unsigned action)
 {
-    pthread_mutex_lock(&broker.lock);
-    /* Cancel/Reset supersedes stale completions, but follows any RPC already
-     * running. Reclaim unsent requests so the control action has room. */
-    for (unsigned i=0;i<BROKER_JOBS;i++) {
-        struct broker_job *r=&broker.jobs[i];
-        if (r->state!=BR_FREE && r->kind==kind) {
-            if (r->state==BR_RUNNING) r->discard=1; else r->state=BR_FREE;
-        }
-    }
-    int e=0; struct broker_job *r=broker_enqueue(kind,action,0,0,&e);
-    if (r) r->autofree=1;
-    pthread_mutex_unlock(&broker.lock); return r ? 0 : e;
+    broker_control[kind]=action; broker_control_pending[kind]=1;
+    broker_control_order[kind]=++broker_control_serial;
+    if (!broker_ui_lock()) pthread_mutex_unlock(&broker.lock);
+    return 0;
 }
 static void broker_apply(struct desktop *d)
 {
     for (unsigned i=0;i<BROKER_JOBS;i++) {
         unsigned kinds[8],pids[8],flags[8],count=0; int failed=0,stale=0;
-        pthread_mutex_lock(&broker.lock); struct broker_job *r=&broker.jobs[i];
+        if (broker_ui_lock()) return;
+        struct broker_job *r=&broker.jobs[i];
         if (r->state==BR_DONE && broker_restart_kind(r->kind)) {
             restart=r->restart; count=r->notice_count; failed=r->kind==BR_BEGIN && r->result<0; stale=!!r->error;
             for (unsigned k=0;k<count;k++) { kinds[k]=r->notices[k].kind; pids[k]=r->notices[k].pid; flags[k]=r->notices[k].flags; }
@@ -209,10 +253,8 @@ static void broker_apply(struct desktop *d)
 }
 static void broker_reset_epoch(void)
 {
-    pthread_mutex_lock(&broker.lock); ++broker.epoch;
-    for (unsigned i=0;i<BROKER_JOBS;i++) {
-        struct broker_job *r=&broker.jobs[i];
-        if (r->state==BR_QUEUED || r->state==BR_DONE) { r->error=1062; r->restart.stage=r->restart.boot_checked=0; r->notice_count=0; r->state=r->autofree ? BR_FREE : BR_DONE; }
-    }
-    pthread_mutex_unlock(&broker.lock);
+    /* Invalidate immediately, even if a worker was preempted holding the
+     * mailbox. Queued work is checked before execution; replies before use. */
+    __atomic_add_fetch(&broker.epoch,1,__ATOMIC_ACQ_REL);
+    if (!broker_ui_lock()) pthread_mutex_unlock(&broker.lock);
 }

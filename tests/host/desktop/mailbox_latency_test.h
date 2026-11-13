@@ -97,8 +97,10 @@ static void test_mailbox_review(void)
     REVIEW_CHECK(pause>=DESK_FRAME_NS/2 && pause<=DESK_FRAME_NS && pause_reason==PAUSE_MAILBOX);
     d.mailbox_retry=0;
     puts("PASS fx-t26 review: contended mailbox retried within one frame, not every millisecond");
-    /* 5. A refused display (full-screen VM) is named in the stall record. */
+    /* 5. Ownership deferral is not visible frame debt; repeated other
+     * errors still name the refusal and remain observable. */
     d.refused_frames=DESK_REFUSED_FRAMES; d.damage.count=1;
+    errno=EBUSY;
     desktop_watchdog_frame(&d,0,-1);
     uint32_t now=(uint32_t)(monotonic()/1000000ull);
     desktop_watchdog.desktop=&d;
@@ -106,14 +108,17 @@ static void test_mailbox_review(void)
     __atomic_store_n(&desktop_watchdog.work,1,__ATOMIC_RELEASE);
     __atomic_store_n(&desktop_watchdog.stage,STALL_SHELL,__ATOMIC_RELEASE);
     desktop_wait("shell-done");
-    char line[320]; assert(desktop_stall_record(now,line,sizeof(line))>0);
+    char line[320]; REVIEW_CHECK(!desktop_stall_record(now,line,sizeof(line)));
+    errno=EIO; desktop_watchdog_frame(&d,0,-1);
+    __atomic_store_n(&desktop_watchdog.frame_ms,now-600,__ATOMIC_RELEASE);
+    assert(desktop_stall_record(now,line,sizeof(line))>0);
     REVIEW_CHECK(strstr(line," display=refused\n")!=NULL);
     d.refused_frames=0; desktop_watchdog_frame(&d,0,-1);
     __atomic_store_n(&desktop_watchdog.frame_ms,now-600,__ATOMIC_RELEASE);
     __atomic_store_n(&desktop_watchdog.work,1,__ATOMIC_RELEASE);
     assert(desktop_stall_record(now,line,sizeof(line))>0 && !strstr(line,"display="));
     d.damage.count=0; desktop_watchdog.desktop=NULL;
-    puts("PASS fx-t26 review: stall records taken behind a full-screen VM carry display=refused");
+    puts("PASS fx-t26 review: EBUSY ownership is deferred; genuine failures carry display=refused");
     /* 6. No background theme or folder poll while the display is refused. */
     memset(&settings_writer,0,sizeof(settings_writer));
     assert(!pthread_mutex_init(&settings_writer.lock,NULL)); assert(!pthread_cond_init(&settings_writer.changed,NULL));

@@ -30,4 +30,5 @@ class Win32StorageTests(unittest.TestCase):
             result = subprocess.run([str(binary)], capture_output=True, text=True, env=env, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('bound_us=20000', result.stdout)
+            self.assertIn('PASS fx-deskstall2 broker mailbox:', result.stdout)
             print(result.stdout.strip())

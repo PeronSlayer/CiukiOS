@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 static struct desktop desktop;
 static struct desktop *owner=&desktop;
 static pthread_t ui;
@@ -92,6 +93,51 @@ static void pump(void)
     }
     assert(!"restart did not complete");
 }
+/* A worker preempted inside its short publication critical section must not
+ * stop the UI. Timed release makes the old blocking implementation fail the
+ * latency assertion instead of leaving a hung host process. */
+static int mailbox_held;
+static void *preempt_mailbox(void *unused)
+{
+    (void)unused;
+    pthread_mutex_lock(&broker.lock);
+    pthread_mutex_lock(&gate); mailbox_held=1; pthread_cond_signal(&changed); pthread_mutex_unlock(&gate);
+    struct timespec delay={0,650000000}; nanosleep(&delay,NULL);
+    pthread_mutex_unlock(&broker.lock); return NULL;
+}
+static void mailbox_preemption(void)
+{
+    pthread_t holder; assert(!pthread_create(&holder,NULL,preempt_mailbox,NULL));
+    pthread_mutex_lock(&gate); while (!mailbox_held) pthread_cond_wait(&changed,&gate); pthread_mutex_unlock(&gate);
+    uint64_t begin=clock_ns(),max=0; unsigned turns=0,before_frames=frames;
+    struct w32r_reply reply;
+    assert(broker_query(BR_LIST,0,0,0,&reply,NULL,0)==-EAGAIN);
+    assert(clock_ns()-begin<20000000ull);
+    assert(broker_spawn_service()==-EINPROGRESS);
+    assert(broker_restart_busy());
+    assert(broker_restart_submit(BR_BEGIN,42,0,NULL)<0);
+    /* A fire/reset is accepted even while the mailbox is unavailable. */
+    assert(!broker_fire(BR_POWER,W32R_POWER_RESET));
+    assert(!broker_fire(BR_SESSION,W32R_SESSION_CANCEL)); broker_reset_epoch();
+    do {
+        uint64_t at=clock_ns(); owner->now_ns=at; owner->mailbox_retry=0;
+        struct ciuki_input_event ev={.type=CIUKI_INPUT_MOTION,.value=(turns&1)?1:-1,.monotonic_ns=at};
+        desk_input(owner,&ev); broker_apply(owner); assert(!desk_redraw(owner));
+        assert(owner->mailbox_retry);
+        uint64_t elapsed=clock_ns()-at; if (elapsed>max) max=elapsed;
+        assert(elapsed<20000000ull); ++turns; pause_turn();
+    } while (clock_ns()-begin<500000000ull);
+    assert(turns>100 && frames>before_frames);
+    assert(!pthread_join(holder,NULL));
+    unsigned start=calls;
+    broker_apply(owner);
+    /* Next request must follow the accepted cancellation, not bypass it. */
+    assert(!query(BR_SESSION,W32R_SESSION_BEGIN,19,&reply));
+    assert(calls==start+4 && actions[start]==W32R_POWER_RESET && actions[start+1]==W32R_SESSION_CANCEL &&
+        actions[start+2]==W32R_SESSION_RESET && actions[start+3]==W32R_SESSION_BEGIN);
+    printf("PASS fx-deskstall2 broker mailbox: held_ms=650 turns=%u presents=%u max_us=%llu bound_us=20000 retry=1 ordered_cancel=1\n",
+        turns,frames-before_frames,(unsigned long long)(max/1000));
+}
 int main(void)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
@@ -152,6 +198,7 @@ int main(void)
     assert(spawned==-EAGAIN); /* an actual resource error retains supervisor backoff semantics */
     assert(!w32_session_open);
     assert(__atomic_load_n(&wakes,__ATOMIC_ACQUIRE));
+    mailbox_preemption();
     pthread_mutex_lock(&broker.lock); broker.stopping=1; pthread_cond_signal(&broker.changed); pthread_mutex_unlock(&broker.lock);
     assert(!pthread_join(broker.thread,NULL)); /* leak checking with no live lifetime worker */
     desk_render_release(owner); free(owner->pixels);

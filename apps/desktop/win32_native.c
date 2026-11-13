@@ -1,6 +1,7 @@
 /* Native f5-04 service/channel transport. SPDX-License-Identifier: MIT */
 #include "desktop.h"
 #include "../libdeskui/deskui.h"
+#include "../libdeskui/mailbox.h"
 #include "win32_adapter.h"
 #include "win32_restart.h"
 #include "worker_role.h"
@@ -281,7 +282,8 @@ static const struct desk_w32_supervisor_ops supervision={spawn_service,record_se
 static pthread_mutex_t launch_lock=PTHREAD_MUTEX_INITIALIZER;
 static unsigned launch_inflight;
 static int launch_published;
-static struct {int ready,fd,pid,kind;uint32_t show;unsigned origin;char title[64];struct desk_launch_record record;struct desk_dos_startup dos;} pending;
+struct launch_mailbox {int ready,fd,pid,kind;uint32_t show;unsigned origin;char title[64];struct desk_launch_record record;struct desk_dos_startup dos;};
+static struct launch_mailbox pending;
 /* Published before the frame thread may admit a PE transport. No frame-thread
  * wait on the sleeping launch worker, and no origin inferred from focus. */
 static unsigned autoplay_inflight;
@@ -606,7 +608,9 @@ static void *restart_launch_worker(void *unused)
 static void restart_launch_spill(void *a){(void)restart_launch_worker(a);}
 static int restart_launch(void *ctx,const char *command)
 {
-    (void)ctx;pthread_mutex_lock(&restart_launch_lock);
+    (void)ctx;
+    /* This callback can also run in a legacy, UI-driven restart FSM. */
+    if (pthread_mutex_trylock(&restart_launch_lock)) return -EAGAIN;
     if(restart_launch_ready){int result=restart_launch_result;restart_launch_ready=restart_launch_busy=0;pthread_mutex_unlock(&restart_launch_lock);return result;}
     if(!restart_launch_busy){
         if(strlen(command)>=sizeof(restart_command)){pthread_mutex_unlock(&restart_launch_lock);return -E2BIG;}
@@ -632,6 +636,9 @@ static struct {
 static unsigned idle_epoch;
 static uint64_t idle_last;
 static int idle_polled;
+/* UI-owned reply retry: a busy broker never requires reacquiring the idle
+ * worker's mutex to put a consumed completion back. */
+static struct { int pending; unsigned epoch; struct w32r_reply reply; } idle_ui;
 static void *restart_idle_worker(void *unused)
 {
     (void)unused;
@@ -656,7 +663,13 @@ static void restart_idle_poll(struct desktop *d,uint64_t now)
     if(!pthread_mutex_trylock(&launch_lock)){
         active|=pending.ready;pthread_mutex_unlock(&launch_lock);
     }else active=1;
-    pthread_mutex_lock(&idle_lock);
+    if (idle_ui.pending && (idle_ui.epoch!=idle_epoch || restart.stage)) idle_ui.pending=0;
+    if (idle_ui.pending) {
+        if (broker_restart_submit(BR_IDLE,0,0,&idle_ui.reply)) d->mailbox_retry=1;
+        else idle_ui.pending=0;
+        return;
+    }
+    if (du_mailbox_trylock(&idle_lock,&d->mailbox_retry)) return;
     if(!idle.started){
         pthread_t thread;
         if(pthread_create(&thread,NULL,restart_idle_worker,NULL)){
@@ -674,9 +687,9 @@ static void restart_idle_poll(struct desktop *d,uint64_t now)
     pthread_mutex_unlock(&idle_lock);
     if(take) {
         if (broker_async()) {
-            if (broker_restart_submit(BR_IDLE,0,0,&reply)) {
-                pthread_mutex_lock(&idle_lock); idle.reply=reply; idle.ready=idle.busy=1; idle.error=0; idle.result_epoch=idle_epoch; pthread_mutex_unlock(&idle_lock);
-            }
+            idle_ui.reply=reply; idle_ui.epoch=idle_epoch;
+            idle_ui.pending=!!broker_restart_submit(BR_IDLE,0,0,&reply);
+            if (idle_ui.pending) d->mailbox_retry=1;
             return;
         }
         desk_restart_idle_result(&restart,&restart_ops,&reply,now);
@@ -684,7 +697,7 @@ static void restart_idle_poll(struct desktop *d,uint64_t now)
     if(restart.stage || d->v3_dialog_kind)return;
     unsigned interval=active?DESK_RESTART_IDLE_MS:DESK_RESTART_QUIET_MS;
     if(idle_polled && now-idle_last<interval)return;
-    pthread_mutex_lock(&idle_lock);
+    if (du_mailbox_trylock(&idle_lock,&d->mailbox_retry)) return;
     if(!idle.busy){
         idle.busy=idle.request=1;idle.flags=restart.boot_checked?0:1;idle.epoch=idle_epoch;
         idle_last=now;idle_polled=1;pthread_cond_signal(&idle_wake);
@@ -769,8 +782,9 @@ static void w32_session_reap(struct desktop *d,uint64_t ms)
     if(!w32_session_open || d->session.state || d->power.state || ms<next)return;
     next=ms+DESK_SESSION_POLL_NS/1000000;
     if (broker_async()) {
-        pthread_mutex_lock(&broker.lock); int e=0;
-        if (!broker_find(BR_REAP,0,0,0)) (void)broker_enqueue(BR_REAP,0,0,0,&e);
+        if (broker_ui_lock()) return;
+        int e=0;
+        if (!broker_controls_waiting() && !broker_find(BR_REAP,0,0,0)) (void)broker_enqueue(BR_REAP,0,0,0,&e);
         pthread_mutex_unlock(&broker.lock); return;
     }
     struct w32r_reply r;
@@ -903,41 +917,45 @@ void desk_w32_poll(struct desktop *d)
             c->launched_ns=now;
         }
     }
-    if(__atomic_load_n(&launch_published,__ATOMIC_ACQUIRE)){
-        pthread_mutex_lock(&launch_lock);
-        if(pending.ready && (pending.kind==DESK_W32_ELF || pending.kind==DESK_W32_DOS)){
-            desk_launch_origin(d,pending.origin,NULL);
+    if(__atomic_load_n(&launch_published,__ATOMIC_ACQUIRE) &&
+       !du_mailbox_trylock(&launch_lock,&d->mailbox_retry)){
+        /* Copy then apply on the UI: callbacks and notices never hold the
+         * worker's mailbox, and a new producer cannot overwrite this reply. */
+        static struct launch_mailbox complete;
+        complete=pending; pending.ready=0;
+        __atomic_store_n(&launch_published,0,__ATOMIC_RELEASE);
+        pthread_mutex_unlock(&launch_lock);
+        if(complete.ready && (complete.kind==DESK_W32_ELF || complete.kind==DESK_W32_DOS)){
+            desk_launch_origin(d,complete.origin,NULL);
             int result;
-            if(pending.kind==DESK_W32_DOS){
-                const struct desk_dos_startup *startup=&pending.dos;
-                int saved_show=d->launch_show;d->launch_show=(int)pending.record.show;
+            if(complete.kind==DESK_W32_DOS){
+                const struct desk_dos_startup *startup=&complete.dos;
+                int saved_show=d->launch_show;d->launch_show=(int)complete.record.show;
                 const char *args[]={"--executable",startup->executable,"--arguments",startup->arguments,"--directory",startup->directory,"--profile-key",startup->profile,
                     "--physical-executable",startup->physical_executable,"--physical-directory",startup->physical_directory};
                 result=desk_task_launch_args(d,"dosbox",args,12);
                 d->launch_show=saved_show;
-            }else result=desk_w32_native_shortcut(d,&pending.record);
+            }else result=desk_w32_native_shortcut(d,&complete.record);
             memset(&d->launch_request,0,sizeof(d->launch_request));
             if(result<0)desk_shell_notice(d,_("Programs"),result==-ENOENT ? _("The program or its working directory could not be found.") : result==-ENOTDIR ? _("Start in must name a directory.") : _("The program could not be started with its requested arguments or working directory."),1);
-            pending.ready=0;
+            complete.ready=0;
         }
-        if(pending.ready){
-            int i=desk_add_client(d,pending.fd);
-            if(i<0)close(pending.fd);
+        if(complete.ready){
+            int i=desk_add_client(d,complete.fd);
+            if(i<0)close(complete.fd);
             else{
-                d->clients[i].pid=(uint32_t)pending.pid;d->clients[i].awaiting_frame=1;
-                d->clients[i].launch_origin=pending.origin;
-                snprintf(d->clients[i].application,sizeof(d->clients[i].application),"%s",pending.title);
+                d->clients[i].pid=(uint32_t)complete.pid;d->clients[i].awaiting_frame=1;
+                d->clients[i].launch_origin=complete.origin;
+                snprintf(d->clients[i].application,sizeof(d->clients[i].application),"%s",complete.title);
                 /* fx-notify: the module the desktop launched names this sender. */
-                const char *module=pending.record.target, *slash=strrchr(module,'\\'), *fwd=strrchr(module,'/');
+                const char *module=complete.record.target, *slash=strrchr(module,'\\'), *fwd=strrchr(module,'/');
                 if (fwd && (!slash || fwd>slash)) slash=fwd;
                 snprintf(d->clients[i].image,sizeof(d->clients[i].image),"%s",slash ? slash+1 : module);
-                d->clients[i].dosbox=pending.kind==DESK_W32_DOS;
-                d->clients[i].initial_show=(int)pending.show;
+                d->clients[i].dosbox=complete.kind==DESK_W32_DOS;
+                d->clients[i].initial_show=(int)complete.show;
             }
-            pending.ready=0;
+            complete.ready=0;
         }
-        __atomic_store_n(&launch_published,0,__ATOMIC_RELEASE);
-        pthread_mutex_unlock(&launch_lock);
     }
     launch_feedback_poll(d,0);
     desk_cursor_update(d);

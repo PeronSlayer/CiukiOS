@@ -1110,6 +1110,7 @@ static struct {
     unsigned live, stop, stage, pending, work, frame_ms, loop_ms;
     unsigned standby; /* published by the desktop thread with loop_ms */
     unsigned refused; /* desktop thread: the display refuses frames (a full-screen VM owns it) */
+    unsigned deferred; /* explicit EBUSY: retained damage waits for display ownership */
     const char *wait;
 } desktop_watchdog;
 static pthread_mutex_t watchdog_lock=PTHREAD_MUTEX_INITIALIZER;
@@ -1135,8 +1136,20 @@ static void desktop_stage(unsigned stage)
         pthread_cond_signal(&watchdog_changed);
     }
 }
+static uint32_t desktop_watchdog_now(void)
+{
+    const struct desktop *d=desktop_watchdog.desktop;
+    return (uint32_t)((d && d->time_ns ? d->time_ns() : monotonic())/1000000ull);
+}
 static void desktop_input_pending(void)
-{ __atomic_store_n(&desktop_watchdog.pending,1,__ATOMIC_RELEASE); }
+{
+    /* First input after idle owes a new frame, not the entire idle period.
+     * Stamp before publishing debt; repeated input must not renew its age. */
+    if (!__atomic_load_n(&desktop_watchdog.pending,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&desktop_watchdog.work,__ATOMIC_ACQUIRE))
+        __atomic_store_n(&desktop_watchdog.frame_ms,desktop_watchdog_now(),__ATOMIC_RELEASE);
+    __atomic_store_n(&desktop_watchdog.pending,1,__ATOMIC_RELEASE);
+}
 /* The loop stamp before each sleep, with whether that sleep may be
  * unbounded (a power state); both read by the observer thread. */
 static void desktop_watchdog_loop(uint64_t now_ns,int standby)
@@ -1158,14 +1171,33 @@ static void desktop_turn_begin(uint64_t now_ns)
  * as well as after rendering so newly owed work is visible immediately. */
 static void desktop_watchdog_work(const struct desktop *d)
 {
-    unsigned work=d->sh.wallpaper_pending || settings_reload_pending ||
-        d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty;
+    /* A worker loading settings/wallpaper does not prevent the current
+     * desktop from being up to date. Its published result creates damage. */
+    unsigned work=d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty;
     for (unsigned i=0;i<DESK_CLIENTS && !work;i++) {
         const struct desk_client *c=&d->clients[i];
         work=c->channel>=0 && (c->gl_present_request || c->gfx_pending ||
             (c->awaiting_frame && !c->launch_feedback_remote) || c->launch_frame_pending);
     }
+    if (work && !__atomic_load_n(&desktop_watchdog.work,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&desktop_watchdog.pending,__ATOMIC_ACQUIRE))
+        __atomic_store_n(&desktop_watchdog.frame_ms,desktop_watchdog_now(),__ATOMIC_RELEASE);
     __atomic_store_n(&desktop_watchdog.work,work,__ATOMIC_RELEASE);
+}
+static void desktop_watchdog_resume(void)
+{
+    if (__atomic_load_n(&desktop_watchdog.deferred,__ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&desktop_watchdog.frame_ms,desktop_watchdog_now(),__ATOMIC_RELEASE);
+        __atomic_store_n(&desktop_watchdog.deferred,0,__ATOMIC_RELEASE);
+    }
+}
+static void desktop_watchdog_render(int ready)
+{
+    /* Ownership retries retain damage on the desktop's background share.
+     * Observe a resumed attempt from its start, including a blocked renderer.
+     * EIO/EAGAIN never get this exemption. */
+    if (ready) desktop_watchdog_resume();
+    desktop_stage(STALL_RENDER);
 }
 static int desktop_stall_record(uint32_t now,char *line,size_t size)
 {
@@ -1174,6 +1206,7 @@ static int desktop_stall_record(uint32_t now,char *line,size_t size)
     unsigned work=__atomic_load_n(&desktop_watchdog.work,__ATOMIC_ACQUIRE);
     uint32_t loop=__atomic_load_n(&desktop_watchdog.loop_ms,__ATOMIC_ACQUIRE);
     unsigned stage=__atomic_load_n(&desktop_watchdog.stage,__ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&desktop_watchdog.deferred,__ATOMIC_ACQUIRE)) return 0;
     /* Power states sleep until input; the flag is the desktop thread's own
      * publication (never its power structure, which that thread rewrites). */
     if (stage==STALL_IDLE && __atomic_load_n(&desktop_watchdog.standby,__ATOMIC_ACQUIRE)) return 0;
@@ -1205,7 +1238,8 @@ static int desktop_stall_record(uint32_t now,char *line,size_t size)
         work!=__atomic_load_n(&desktop_watchdog.work,__ATOMIC_ACQUIRE) ||
         frame!=__atomic_load_n(&desktop_watchdog.frame_ms,__ATOMIC_ACQUIRE) ||
         loop!=__atomic_load_n(&desktop_watchdog.loop_ms,__ATOMIC_ACQUIRE) ||
-        wait!=__atomic_load_n(&desktop_watchdog.wait,__ATOMIC_ACQUIRE)) return 0;
+        wait!=__atomic_load_n(&desktop_watchdog.wait,__ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&desktop_watchdog.deferred,__ATOMIC_ACQUIRE)) return 0;
     /* fx-t26 review: img26 recorded all its desktop stalls while a
      * full-screen DOS VM owned the adapter. The desktop was not on screen
      * and ran on its background share; the record says so explicitly. */
@@ -1281,15 +1315,20 @@ static void desktop_watchdog_start(struct desktop *d)
 static void desktop_watchdog_frame(struct desktop *d,uint64_t before,int result)
 {
     (void)before;
+    int error=errno;
     desktop_watchdog_work(d);
     __atomic_store_n(&desktop_watchdog.refused,desk_display_refused(d) ? 1u : 0u,__ATOMIC_RELEASE);
+    /* result=-1, errno=0 means the frame was not due. Preserve ownership
+     * deferral across these normal service turns. */
+    if (!result || error)
+        __atomic_store_n(&desktop_watchdog.deferred,result && error==EBUSY ? 1u : 0u,__ATOMIC_RELEASE);
     int outstanding=d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty;
-    if (!result || errno==EBUSY || (!outstanding && !settings_reload_pending)) {
-        /* The turn's input clock (no extra kernel entry on an idle turn). */
-        uint64_t now=d->now_ns ? d->now_ns : monotonic();
-        __atomic_store_n(&desktop_watchdog.frame_ms,(uint32_t)(now/1000000ull),__ATOMIC_RELEASE);
+    if (!result || error==EBUSY || !outstanding) {
+        /* Acknowledge completion, not the start of a potentially slow turn. */
+        __atomic_store_n(&desktop_watchdog.frame_ms,desktop_watchdog_now(),__ATOMIC_RELEASE);
         __atomic_store_n(&desktop_watchdog.pending,0,__ATOMIC_RELEASE);
     }
+    errno=error;
 }
 static void startup_flush(void)
 {
@@ -1607,6 +1646,7 @@ static void display_poll(struct desktop *d)
     if (!info.width || !info.height || info.width > 2048 || info.height > 2048) return;
     struct ciuki_framebuffer_info fb;
     if (ciuki_display_info(d->display,&fb) || fb.width!=info.width || fb.height!=info.height) return;
+    desktop_watchdog_resume(); /* ownership returned: observe the foreground turn */
     /* Full-screen return changes the lease, usually with the same layout.
      * Learn its generation and damage it without allocating another surface. */
     if (info.width==d->width && info.height==d->height) {
@@ -4468,7 +4508,7 @@ int main(int argc, char **argv)
         if (!gate && d->shell && d->presents) selftest_frames_turn(d);
         desk_scene_reconcile(d);
         int render_ready=gate || desk_frame_due(d,monotonic());
-        uint64_t presents_before=d->presents; desktop_watchdog_work(d); desktop_stage(STALL_RENDER);
+        uint64_t presents_before=d->presents; desktop_watchdog_work(d); desktop_watchdog_render(render_ready);
         if (!render_ready) errno=0; /* the watchdog reads errno only from a frame */
         int redraw = render_ready ? desk_redraw(d) : -1;
         if (!gate) desktop_watchdog_frame(d,presents_before,redraw);
