@@ -16,6 +16,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/bootlog.h>
 #pragma weak bootlog_activate
+#pragma weak bootlog_bind_writer
 #include <ciuki/blackbox.h>
 #pragma weak blackbox_bind
 #pragma weak blackbox_flush
@@ -1564,6 +1565,7 @@ void storage_boot_services_service(struct storage *s)
     vfs_unlock(&s->vfs);
     if (logging && bootlog_activate) {
         int e=bootlog_activate(&s->vfs,true,s->sequence);
+        if (!e && bootlog_bind_writer) bootlog_bind_writer(&s->vfs,&s->cache);
         klog("[storage] disk_log=%s error=%d",e ? "unavailable" : "available",e);
     }
     if (paging && (!perf || perf->vm!=2)) {

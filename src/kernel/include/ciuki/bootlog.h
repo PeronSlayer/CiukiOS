@@ -46,6 +46,7 @@
 /* Mount-crash's runner deadline is 300 seconds, including the cut workload. */
 #define BOOTLOG_PAUSE_MAX_MS 300000u
 struct vfs;
+struct block_cache;
 struct bootlog_stats {
     uint32_t size, queued, dropped, rotations, qualification_sequence, first_write_sequence;
     uint64_t storage_calls, writes, captured;
@@ -69,6 +70,9 @@ void bootlog_capture_ring(const char *, size_t);
 /* Droppable diagnostics never occupy the immutable boot prefix. */
 void bootlog_capture_verbose(const char *, size_t);
 int bootlog_activate(struct vfs *, bool qualified, uint32_t sequence);
+/* Bind only the active sink's writer, in task context. No I/O; requests
+ * made before binding are notified too. The cache lives until log shutdown. */
+void bootlog_bind_writer(struct vfs *, struct block_cache *);
 int bootlog_drain(void); /* storage task: bounded device-paced turn */
 bool bootlog_due(uint32_t now); /* RAM only; includes pending metadata/sync */
 /* Single-owner, non-nesting drain exclusion; capture continues unchanged.

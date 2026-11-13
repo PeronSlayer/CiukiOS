@@ -7,12 +7,14 @@
 #pragma weak blackbox_replay
 #pragma weak netlog_capture
 #include "../fs/vfs.h"
+#include "../fs/cache.h"
 #ifndef FS_HOST
 #include <ciuki/cpustat.h>
 #endif
 
 static struct bootlog_stats stats;
 static struct vfs_table table;
+static struct block_cache *log_writer;
 static char boot[BOOTLOG_PROTECTED], ram[BOOTLOG_RECORDS][BOOTLOG_RECORD_BYTES], batch[BOOTLOG_BATCH];
 #define NONE BOOTLOG_RECORDS
 struct log_record {
@@ -408,6 +410,17 @@ int bootlog_activate(struct vfs *vfs, bool qualified, uint32_t sequence)
     stats.size = 0; stats.active = true;
     return 0;
 }
+void bootlog_bind_writer(struct vfs *vfs, struct block_cache *writer)
+{
+    uint32_t f=lock_ram();
+    bool pending=false;
+    if (stats.active && table.vfs==vfs) {
+        log_writer=writer;
+        pending=sync_target>sync_done;
+    }
+    unlock_ram(f);
+    if (pending) cache_writer_kick(writer);
+}
 static int drain_owned(void)
 {
     if (stats.error) return stats.error;
@@ -580,6 +593,7 @@ int bootlog_drain(void)
         (uint32_t)(fs_now_ms()-pending_since)>=BOOTLOG_SPARSE_MS)) press_locked();
     unlock_ram(f);
     uint32_t turn_start=fs_now_ms();
+    uint64_t writes_before=stats.writes;
     int e=0;
     bool commit=false;
     uint64_t committed_target=0;
@@ -619,6 +633,14 @@ int bootlog_drain(void)
     }
     if (e) failed(e);
     drop_drain();
+    /* A bounded turn can leave another data or commit-only turn for the
+     * same explicit request. Continue after progress; ordinary log tails
+     * do not advance sync_target, and errors must not create a wake loop. */
+    f=lock_ram();
+    struct block_cache *writer=!e && stats.active && sync_target>sync_done &&
+        (commit || stats.writes!=writes_before) ? log_writer : 0;
+    unlock_ram(f);
+    if (writer) cache_writer_kick(writer);
 #ifndef FS_HOST
     if (cpu_path_add && cpu_path_clock) cpu_path_add(CPU_BOOTLOG, cpu_path_clock() - start);
     kpreempt_point();
@@ -628,16 +650,20 @@ int bootlog_drain(void)
 int bootlog_try_sync(void)
 {
     uint32_t f=lock_ram();
+    struct block_cache *writer=0;
     int result=stats.error;
     if (!result && !stats.active) result=-FS_EAGAIN;
     if (!result && sync_done<stats.captured) {
         if (stats.captured>sync_target) {
             sync_target=stats.captured;sync_boot=boot_used;sync_ring=ring_captured;
+            writer=log_writer;
         }
         sync_next_commit();
         result=-FS_EAGAIN;
     }
-    unlock_ram(f); return result;
+    unlock_ram(f);
+    if (writer) cache_writer_kick(writer);
+    return result;
 }
 int bootlog_sync(bool (*cancel)(void *), void (*pause)(void *), void *ctx)
 {
@@ -653,7 +679,11 @@ int bootlog_sync(bool (*cancel)(void *), void (*pause)(void *), void *ctx)
     sync_waiters[slot]=target;waiter_boot[slot]=boot_used;waiter_ring[slot]=ring_captured;
     if (target>sync_target) { sync_target=target;sync_boot=boot_used;sync_ring=ring_captured; }
     sync_next_commit();
+    struct block_cache *writer=log_writer;
     unlock_ram(f);
+    /* fx-war2b: coarse idle housekeeping must not delay a foreground mode
+     * switch's durability watermark. Never take the cache lock under RAM. */
+    if (writer) cache_writer_kick(writer);
     uint32_t start=fs_now_ms();
     int result=-FS_EAGAIN;
     /* No VFS calls, drain ownership or reservations on a binder's stack.
@@ -778,5 +808,6 @@ void bootlog_reset(void)
     drain_paused=false;pause_start=pause_timeout=0;
     sync_target=sync_done=sync_commit_target=sync_ring=sync_commit_ring=0;
     sync_boot=sync_commit_boot=0;
+    log_writer=0;
     memset(sync_waiters,0,sizeof(sync_waiters));
 }

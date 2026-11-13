@@ -1456,11 +1456,13 @@ static void test_t23dosperf(void) {}
 #include "dosvm_dpmichain_test.inc"
 #include "dosvm_ems_test.inc"     /* fx-wc2-ems: INT 67h in one exit, windowed remap, storm bound */
 #include "dosvm_protect_test.inc" /* fx-bc-dos3: page-level PIF Protected */
+#include "dosvm_war2b_test.inc"
 int main(void)
 {
     ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
     memset(ram, 0, HOST_PAGES * PAGE_SIZE);
     init_slot_storage();
+    if (getenv("CIUKI_VM_WAR2B")) { test_war2b(); printf("fx-war2b checks=%u PASS\n",checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_WAR2LAG")) { test_war2lag(getenv("CIUKI_VM_WAR2LAG")); printf("fx-war2lag checks=%u PASS\n",checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_PROTECT")) { test_protect(); printf("fx-bc-dos3 checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_EMS")) { test_ems_wc2(); printf("fx-wc2-ems checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
@@ -1639,6 +1641,7 @@ int main(void)
     test_speed();
     test_cost_bursts();
     test_fx27();
+    war2b_component_reference(); war2b_transport_reference();
     test_war2lag("all");
     test_acc27_cr0();
     test_acc28_exec_terminate_address();

@@ -332,6 +332,23 @@ static void reserved_log_io(void) {
     reset();
     puts("PASS reserved log: exactly 64 data sectors/drain, zero FAT/directory writes, stable chain/free space, rate limit, clean final scans");
 }
+static void log_writer_wakeup(void) {
+    struct storage *s=start(); OK(storage_enable_write(s,2));
+    storage_boot_services_start(s,true,false);
+    struct bootlog_stats before,after; bootlog_snapshot(&before); CHECK(before.active);
+    CHECK(!__atomic_load_n(&s->cache.writer_requested,__ATOMIC_ACQUIRE));
+    bootlog_capture("fullscreen checkpoint\n",22);
+    CHECK(!__atomic_load_n(&s->cache.writer_requested,__ATOMIC_ACQUIRE));
+    CHECK(bootlog_try_sync()==-FS_EAGAIN);
+    CHECK(__atomic_load_n(&s->cache.writer_requested,__ATOMIC_ACQUIRE));
+    cache_writer_wait(&s->cache,0);
+    CHECK(!__atomic_load_n(&s->cache.writer_requested,__ATOMIC_ACQUIRE));
+    OK(bootlog_drain()); bootlog_snapshot(&after);
+    CHECK(after.active && after.writes>before.writes && after.storage_calls>before.storage_calls);
+    OK(bootlog_shutdown());
+    stop(s,true); reset();
+    puts("PASS fx-war2b: production boot-services binds the active FAT logger to its cache writer; explicit watermark wakes and drains, ordinary capture stays batched");
+}
 static void log_tests(void) {
     struct storage *s=start(); struct bootlog_stats st;
     bootlog_capture("activation before mount\n",24); bootlog_snapshot(&st); CHECK(!st.writes && !st.storage_calls && st.queued==24);
@@ -872,7 +889,7 @@ static void idle_writer_deadlines(void)
 int main(int argc,char **argv) {
     CHECK(argc==4);
     for(unsigned i=0;i<3;i++) OK(fake_open(&media[i],argv[i+1]));
-    baseline(); superfloppy_tests(); mount_tests(); dirty_recovery_tests(); reserved_log_io(); log_tests(); failure_tests(); writeback_isolation(); cfg_tests(); sweep_write_tests(); unsupported_flush_views(); cache_fault_recorder(); shutdown_recorder(); shutdown_busy_tests(); shutdown_background_reader_tests(); probe_tests(); mount_probe_tests(); stall_record_tests(); idle_writer_deadlines();
+    baseline(); superfloppy_tests(); mount_tests(); dirty_recovery_tests(); reserved_log_io(); log_tests(); log_writer_wakeup(); failure_tests(); writeback_isolation(); cfg_tests(); sweep_write_tests(); unsupported_flush_views(); cache_fault_recorder(); shutdown_recorder(); shutdown_busy_tests(); shutdown_background_reader_tests(); probe_tests(); mount_probe_tests(); stall_record_tests(); idle_writer_deadlines();
     for(unsigned i=0;i<3;i++) fake_close(&media[i]);
     printf("STORAGE RESULT checks=%u records=%u max_record=%u failures=0 ASan/UBSan=enabled\n",checks,records,max_record);
     return 0;

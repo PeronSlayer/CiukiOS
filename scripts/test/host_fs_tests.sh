@@ -17,6 +17,28 @@ missing=0
 for tool in clang ar python3 mkfs.fat fsck.fat mcopy mmd mdir mtype mdel nm nasm; do
     if ! command -v "$tool" >/dev/null; then printf 'MISSING TOOL: %s\n' "$tool"; missing=1; fi
 done
+# The full and focused runs use the identical production storage group.
+group_storage() {
+clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+    -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+    -Isrc/kernel/include -Isrc/kernel/fs -Isrc/kernel/include \
+    src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
+    src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c src/kernel/fs/ntfs_fs.c src/kernel/fs/ntfs_ro.c src/kernel/fs/mount.c \
+    src/kernel/core/bootlog.c src/kernel/drivers/blkpart.c src/kernel/probes/fat_probes.c \
+    src/kernel/lib/sha256.c src/kernel/lib/fmt.c tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_storage.c \
+    -o build/host/fs/test_storage
+cp --sparse=always build/host/fs/fat32.img build/host/fs/storage-work.img
+build/host/fs/test_storage build/host/fs/storage-work.img build/host/fs/fat12.img build/host/fs/fat16.img
+fsck.fat -n build/host/fs/storage-work.img
+rm build/host/fs/storage-work.img
+}
+if [[ ${1:-} == --storage ]]; then
+    ((missing == 0)) || exit 1
+    python3 tests/host/fs/fixtures.py
+    host_run_group storage group_storage
+    host_summary filesystem-storage
+    exit
+fi
 if [[ ${1:-} == --owner-policy ]]; then
     ((missing == 0)) || exit 1
     python3 -B -m unittest discover -s tests/host/security -p test_owner_policy.py
@@ -50,8 +72,15 @@ if [[ ${1:-} == --chaincache ]]; then
 fi
 # The RAM logger's production pacing/retention model uses this runner's
 # standard filesystem sanitizer policy; no disk/image fixture is needed.
-if [[ ${1:-} == --bootlog ]]; then
+if [[ ${1:-} == --bootlog || ${1:-} == --writer-wake ]]; then
     command -v clang >/dev/null || exit 1
+    if [[ ${1:-} == --writer-wake ]]; then
+        clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+            -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+            -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
+            tests/host/fs/test_cache_writeback.c -Wl,--wrap=clock_gettime,--wrap=pthread_cond_timedwait -o build/host/fs/test_cache_writeback
+        build/host/fs/test_cache_writeback
+    fi
     clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
         -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread -Isrc/kernel/include \
         tests/host/bootlog_test.c -o build/host/fs/bootlog_test
@@ -424,7 +453,7 @@ group_cache_writeback() {
 clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
     -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
     -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
-    tests/host/fs/test_cache_writeback.c -o build/host/fs/test_cache_writeback
+    tests/host/fs/test_cache_writeback.c -Wl,--wrap=clock_gettime,--wrap=pthread_cond_timedwait -o build/host/fs/test_cache_writeback
 build/host/fs/test_cache_writeback
 
 }
@@ -723,21 +752,6 @@ build/host/fs/test_write_in_place build/host/fs/fat12.img build/host/fs/fat16.im
 
 }
 host_run_group write-in-place group_write_in_place
-group_storage() {
-clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
-    -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
-    -Isrc/kernel/include -Isrc/kernel/fs -Isrc/kernel/include \
-    src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
-    src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c src/kernel/fs/ntfs_fs.c src/kernel/fs/ntfs_ro.c src/kernel/fs/mount.c \
-    src/kernel/core/bootlog.c src/kernel/drivers/blkpart.c src/kernel/probes/fat_probes.c \
-    src/kernel/lib/sha256.c src/kernel/lib/fmt.c tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_storage.c \
-    -o build/host/fs/test_storage
-cp --sparse=always build/host/fs/fat32.img build/host/fs/storage-work.img
-build/host/fs/test_storage build/host/fs/storage-work.img build/host/fs/fat12.img build/host/fs/fat16.img
-fsck.fat -n build/host/fs/storage-work.img
-rm build/host/fs/storage-work.img
-
-}
 host_run_group storage group_storage
 # Every legacy mode and geometry is independent; write/fsck/readback remain
 # one transaction group because the latter checks depend on that write.
