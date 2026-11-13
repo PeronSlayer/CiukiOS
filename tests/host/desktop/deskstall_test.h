@@ -527,34 +527,43 @@ static void deferred_drag_cases(void)
     d.now_ns+=1000000000ull; d.mouse_x=x; d.mouse_y=y; d.buttons=1;
     desk_shell_button(&d,CIUKI_BUTTON_LEFT,1);
     stall_arm(); dnd_move(x+10,y+10); stall_wait_entered();
-    assert(d.sh.dnd.loading && !d.sh.dnd.active);
+    /* fx-deskicons: the drag is live while the manifest is still being written. */
+    assert(d.sh.dnd.active && d.sh.dnd.saving==1 && !d.sh.dnd.loading);
     int selected=dnd_count();
     d.sh.modifiers=DU_CTRL; key(0x1e); d.sh.modifiers=0;
-    assert(dnd_count()==selected); /* loading owns the same selection as a drag */
+    assert(dnd_count()==selected); /* the drag owns its selection */
     dnd_move(x+200,y+200);
     stall_release(); stall_settle();
-    assert(d.sh.dnd.active && d.sh.dnd.start_x==x && d.sh.dnd.start_y==y);
+    assert(d.sh.dnd.active && !d.sh.dnd.saving && d.sh.dnd.start_x==x && d.sh.dnd.start_y==y);
     d.buttons=0; desk_shell_button(&d,CIUKI_BUTTON_LEFT,0);
     source=named("source.txt");
-    assert(!d.sh.dnd.active && d.sh.icons[source].box.x==before.x+200 && d.sh.icons[source].box.y==before.y+200);
+    int gx,gy; dnd_cell(before.x+200,before.y+200,&gx,&gy);
+    assert(!d.sh.dnd.active && d.sh.icons[source].box.x==gx && d.sh.icons[source].box.y==gy);
     puts("PASS deferred drag origin: full press-to-release displacement survives blocked manifest I/O");
     stall_destroy();
-    /* Release/Esc while the worker is held must not resurrect the drag. */
+    /* fx-deskicons: a release while the worker is still held drops the icon (the old code discarded the
+     * drag: every drop made before the disk answered was lost); Esc cancels and the late completion is ignored. */
     for (unsigned cancel=0;cancel<2;cancel++) {
         stall_init(1024,768); source=named("source.txt"); before=d.sh.icons[source].box;
         x=before.x+48; y=before.y+30;
         d.now_ns+=1000000000ull; d.mouse_x=x; d.mouse_y=y; d.buttons=1;
         desk_shell_button(&d,CIUKI_BUTTON_LEFT,1);
         stall_arm(); dnd_move(x+10,y+10); stall_wait_entered();
+        dnd_move(x+300,y+200);
         if (cancel) key(DU_KEY_ESC);
         else { d.buttons=0; desk_shell_button(&d,CIUKI_BUTTON_LEFT,0); }
-        stall_release(); stall_settle();
         assert(!d.sh.dnd.active && !d.sh.dnd.loading);
+        source=named("source.txt"); dnd_cell(before.x+300,before.y+200,&gx,&gy);
+        if (cancel) assert(d.sh.icons[source].box.x==before.x && d.sh.icons[source].box.y==before.y);
+        else assert(d.sh.icons[source].box.x==gx && d.sh.icons[source].box.y==gy);
+        stall_release(); stall_settle();
+        assert(!d.sh.dnd.active && !d.sh.dnd.loading && !d.sh.dnd.saving);
         source=named("source.txt");
-        assert(d.sh.icons[source].box.x==before.x && d.sh.icons[source].box.y==before.y);
+        if (cancel) assert(d.sh.icons[source].box.x==before.x && d.sh.icons[source].box.y==before.y);
+        else assert(d.sh.icons[source].box.x==gx && d.sh.icons[source].box.y==gy);
         stall_destroy();
     }
-    puts("PASS deferred drag cancellation: release and Esc discard late completion");
+    puts("PASS fx-deskicons deferred drag: a release before the manifest is written drops on the grid, Esc cancels, late completion ignored");
     for (unsigned reused=0;reused<2;reused++) {
         stall_init(1024,768);
         char *paths[]={DESK_FOLDER "/source.txt"}; char types[]={'F'};
@@ -573,6 +582,31 @@ static void deferred_drag_cases(void)
         stall_destroy();
     }
     puts("PASS deferred Files drag: begin origin retained, recycled source window refused");
+    /* fx-deskicons: a Files drag released over the desktop before its manifest was read is dropped there. */
+    {
+        stall_init(1024,768);
+        stall_guard=0; fake_file("/Documents/flick.txt",4,1); stall_guard=1;
+        char *paths[]={"/Documents/flick.txt"}; char types[]={'F'};
+        assert(!fm_drag_save(&fake_vfs,paths,types,1));
+        fake_channel(56); int client=desk_add_client(&d,56); assert(client>=0);
+        d.clients[client].window=1; d.clients[client].minimized=2;
+        d.clients[client].pid=501; d.clients[client].window_id=124;
+        d.clients[client].version=DESK_SHELL_VERSION; d.clients[client].program=DESK_APP_FILES;
+        d.buttons=1; d.mouse_x=50; d.mouse_y=70;
+        stall_arm(); assert(!desk_shell_drag_begin(&d,client,1,1)); stall_wait_entered();
+        dnd_move(600,400); assert(d.sh.dnd.loading);
+        d.buttons=0; desk_shell_button(&d,CIUKI_BUTTON_LEFT,0);
+        assert(d.sh.dnd.loading && d.sh.dnd.released);
+        dnd_move(900,120);   /* the pointer moves on before the disk answers */
+        stall_release(); stall_settle();
+        for (unsigned i=0;i<200 && named("flick.txt")<0;i++) { d.now_ns+=20000000ull; desk_folder_service(&d); stall_settle(); }
+        assert(!d.sh.dnd.active && !d.sh.dnd.loading && d.mouse_x==900 && d.mouse_y==120);
+        assert(fake_lookup(DESK_FOLDER "/flick.txt")>=0 && fake_lookup("/Documents/flick.txt")<0);
+        int k=named("flick.txt"),gx,gy; assert(k>=3); dnd_cell(600-48,400-24,&gx,&gy);
+        assert(d.sh.icons[k].box.x==gx && d.sh.icons[k].box.y==gy);
+        puts("PASS fx-deskicons deferred Files drag: a release before the manifest is read drops at the release point");
+        stall_destroy();
+    }
 }
 static void deskstall_cases(void)
 {

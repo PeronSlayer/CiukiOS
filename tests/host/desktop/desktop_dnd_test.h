@@ -13,6 +13,13 @@ static void dnd_at(const char *name, int *x, int *y)
 static int dnd_marked(const char *name) { int k=named(name); assert(k>=0); return desk_shell_icon_marked(&d,k); }
 static int dnd_count(void) { int n=0; for (int k=0;k<d.sh.icon_count;k++) n+=desk_shell_icon_marked(&d,k); return n; }
 static void dnd_move(int x, int y) { d.mouse_x=x; d.mouse_y=y; desk_shell_motion(&d); }
+/* fx-deskicons: the grid cell nearest to an icon cell's corner (a tie goes to the upper-left cell). */
+static void dnd_cell(int x, int y, int *gx, int *gy)
+{
+    int cw=d.sh.icons[0].box.w,ch=d.sh.icons[0].box.h,top=DESK_BAR+10;
+    int c=x>8 ? (x-8+(cw-1)/2)/cw : 0, r=y>top ? (y-top+(ch-1)/2)/ch : 0;
+    *gx=8+c*cw; *gy=top+r*ch;
+}
 static void dnd_layout(void)
 {
     static const char *names[]={"dnd-a.txt","dnd-b.txt","dnd-c.txt","DndFolder"};
@@ -158,8 +165,11 @@ static void fx19_desktop_cases(void)
     key(DU_KEY_ESC); assert(!d.sh.dnd.active); desk_shell_button(&d,1,0);
     assert(d.sh.icons[named("dnd-a.txt")].box.x==300);
     d.now_ns+=1000000000ull; d.mouse_x=ax; d.mouse_y=ay; desk_shell_button(&d,1,1); dnd_move(ax+40,ay+260); desk_shell_button(&d,1,0);
-    int x,y; assert(cfg_icon_position_at(&d.sh.cfg,"dnd-a.txt",d.width,d.height,&x,&y) && x==340 && y==460);
-    assert(cfg_icon_position_at(&d.sh.cfg,"dnd-b.txt",d.width,d.height,&x,&y) && x==440 && y==460);
+    /* fx-deskicons: each lands on the free cell nearest to its release point (300+40,200+260 and 400+40,200+260). */
+    int x,y,gx,gy; dnd_cell(340,460,&gx,&gy);
+    assert(cfg_icon_position_at(&d.sh.cfg,"dnd-a.txt",d.width,d.height,&x,&y) && x==gx && y==gy);
+    dnd_cell(440,460,&gx,&gy); if (gx==x) gx+=d.sh.icons[0].box.w;   /* the tie cell is dnd-a's: the next nearest */
+    assert(cfg_icon_position_at(&d.sh.cfg,"dnd-b.txt",d.width,d.height,&x,&y) && x==gx && y==gy);
     /* Ctrl over free space copies beside the originals (Copy of). */
     dnd_layout(); dnd_at("dnd-a.txt",&ax,&ay); dnd_click(ax,ay,0,1);
     d.now_ns+=1000000000ull; d.mouse_x=ax; d.mouse_y=ay; desk_shell_button(&d,1,1); dnd_move(ax+300,ay+250);
@@ -267,7 +277,8 @@ static void fx19_desktop_cases(void)
     }
     assert(ended && routed && !d.sh.dnd.active); settle();
     assert(fake_lookup(DESK_FOLDER "/FromFiles.txt")>=0 && fake_lookup("/Documents/FromFiles.txt")<0);
-    assert(cfg_icon_position_at(&d.sh.cfg,"FromFiles.txt",d.width,d.height,&x,&y) && x==700-48 && y==320-24);
+    dnd_cell(700-48,320-24,&gx,&gy);   /* fx-deskicons: the free cell nearest to the drop point */
+    assert(cfg_icon_position_at(&d.sh.cfg,"FromFiles.txt",d.width,d.height,&x,&y) && x==gx && y==gy);
     puts("PASS fx-19 Files source: DRAG_BEGIN authority, shell-owned pointer (no client motion), desktop drop at the pointer, DRAG_END effect and routed release");
 
     /* WM_DROPFILES applications: ACCEPT_FILES, the copy cursor, DROP_FILES and activation. */

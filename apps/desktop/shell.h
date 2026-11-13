@@ -141,6 +141,8 @@ enum { SH_DROP_NONE, SH_DROP_DESKTOP, SH_DROP_ICON, SH_DROP_TRASH, SH_DROP_FILES
 #define SH_DRAG_IMAGE_ITEMS 8
 struct sh_dnd {
     int active, menu, loading;        /* loading: manifest worker, pointer stays with the source */
+    int saving;                       /* fx-deskicons, desktop source: 1 manifest being written, 2 not written (no window target) */
+    int released; int32_t release_x, release_y;   /* fx-deskicons, Files source: the button went up while loading; drop there when loaded */
     int source;                       /* Files client index, or -1 for desktop icons */
     uint32_t source_pid, source_window_id, serial;
     unsigned button;                  /* CIUKI_BUTTON_LEFT or CIUKI_BUTTON_RIGHT */
@@ -217,6 +219,7 @@ struct desk_shell {
     int icon_scroll; uint64_t band_scroll_ns;
     uint8_t *band_original; int band_capacity;
     struct sh_dnd dnd;
+    int grid_w, grid_h; unsigned grid_res_w, grid_res_h;   /* fx-deskicons: the icon cell and screen of the last layout */
     uint64_t click_ns; int click_icon;
     int volume_open, volume, muted, mixer_state;   /* mixer_state: 0 unknown, 1 read-only, 2 controllable, -1 absent */
     int volume_drag;

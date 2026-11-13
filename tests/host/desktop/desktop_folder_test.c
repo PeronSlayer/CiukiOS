@@ -111,6 +111,7 @@ static int in_bin(const char *original)
 #include "desktop_g19_test.h"
 #include "desktop_arrange_test.h"
 #include "deskstall_test.h"
+#include "deskicons_test.h"
 int main(int argc,char **argv)
 {
     if (argc==3 && !strcmp(argv[1],"--captured")) { captured_producer_case(argv[2]); return 0; }
@@ -118,6 +119,7 @@ int main(int argc,char **argv)
     if (argc==2 && !strcmp(argv[1],"--deferred-commands")) { deferred_command_cases(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--deferred-drag")) { deferred_drag_cases(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--storage-stall")) { deskstall_cases(); return 0; }
+    if (argc>=2 && !strcmp(argv[1],"--deskicons")) { deskicons_cases(argc>2 ? argv[2] : NULL,argc>3 ? argv[3] : NULL); return di_failed && !di_soft; }
     setvbuf(stdout,NULL,_IOLBF,0); assert(argc==3); poll_frame=pthread_self(); out=argv[1]; fake_reset(); fake_image_tree();
     fake_create(DESK_FOLDER,FM_DIR); fake_create(DESK_TRASH,FM_DIR);
     fake_create(DESK_FOLDER "/Projects",FM_DIR); fake_file(DESK_FOLDER "/readme.txt",5,20);
@@ -185,13 +187,14 @@ int main(int argc,char **argv)
     n=named("Renamed = Folder"); struct desk_box b=d.sh.icons[n].box;
     d.mouse_x=b.x+40; d.mouse_y=b.y+20; d.now_ns=2000000000ull; desk_shell_button(&d,1,1);
     d.mouse_x=400; d.mouse_y=350; desk_shell_motion(&d); desk_shell_button(&d,1,0);
-    int x,y; assert(cfg_icon_position_at(&d.sh.cfg,"Renamed = Folder",d.width,d.height,&x,&y) && x==360 && y==330);
+    int x,y,gx,gy; dnd_cell(360,330,&gx,&gy);   /* fx-deskicons: the drop snaps to the nearest free cell */
+    assert(cfg_icon_position_at(&d.sh.cfg,"Renamed = Folder",d.width,d.height,&x,&y) && x==gx && y==gy);
     static char text[CFG_TEXT_MAX]; static struct ciuki_settings parsed;
     size_t len=cfg_format(&d.sh.cfg,text,sizeof(text)); assert(len); cfg_defaults(&parsed); assert(!cfg_parse(&parsed,text,len));
-    assert(cfg_icon_position_at(&parsed,"Renamed = Folder",d.width,d.height,&x,&y) && x==360 && y==330);
-    d.sh.cfg=parsed; desk_folder_changed(&d); n=named("Renamed = Folder"); assert(d.sh.icons[n].box.x==360); capture("positions");
+    assert(cfg_icon_position_at(&parsed,"Renamed = Folder",d.width,d.height,&x,&y) && x==gx && y==gy);
+    d.sh.cfg=parsed; desk_folder_changed(&d); n=named("Renamed = Folder"); assert(d.sh.icons[n].box.x==gx); capture("positions");
     /* Rename carries the position to the new name. */
-    desk_folder_rename(&d,n); strcpy(d.sh.folder->edit,"Moved name"); key(DU_KEY_ENTER); desk_folder_service(&d); n=named("Moved name"); assert(d.sh.icons[n].box.x==360);
+    desk_folder_rename(&d,n); strcpy(d.sh.folder->edit,"Moved name"); key(DU_KEY_ENTER); desk_folder_service(&d); n=named("Moved name"); assert(d.sh.icons[n].box.x==gx);
     d.sh.icon_selected=n; key(DU_KEY_ENTER); assert(!strcmp(program,"files") && !strcmp(launched,DESK_FOLDER "/Moved name"));
     /* G6: desktop Alt+Enter and context Properties route to the same sheet. */
     d.focus=-1; desk_shell_key(&d,DU_KEY_LALT,1); key(DU_KEY_ENTER); desk_shell_key(&d,DU_KEY_LALT,0);
@@ -325,7 +328,7 @@ int main(int argc,char **argv)
     b=d.sh.icons[n].box; d.mouse_x=b.x+30; d.mouse_y=b.y+20;
     d.now_ns=10000000000ull; desk_shell_button(&d,1,1);
     d.mouse_x=650; d.mouse_y=600; desk_shell_motion(&d); desk_shell_button(&d,1,0);
-    assert(d.sh.icons[n].box.x==620); cache_equivalent();
+    dnd_cell(620,580,&gx,&gy); assert(d.sh.icons[n].box.x==gx); cache_equivalent();
     puts("PASS desktop folder wallpaper cache: live rename, cancel and icon drag match fresh render");
     /* Periodic scans preserve an unchanged model and notice external edits. */
     struct fm_entry *original=d.sh.folder->model.entries;

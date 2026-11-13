@@ -681,12 +681,18 @@ static void positions_after(struct desktop *d, struct fm_job *j)
     if (!d->safe_mode && f->place && fm_same_path(j->destination,folder_path(d))) {
         int top=DESK_BAR+10, cell_h=94, rows=((int)d->height-DESK_BAR-4-top)/cell_h;
         if (rows<1) rows=1;
-        for (unsigned k=0;k<j->created_count;k++) {
+        /* fx-deskicons: the dropped files take the free grid cells nearest to the drop point. */
+        int (*cells)[2]=j->created_count ? malloc(j->created_count*sizeof(*cells)) : NULL;
+        for (unsigned k=0;cells && k<j->created_count;k++) {
             int x=f->place_x-48+(int)(k/(unsigned)rows)*96, y=f->place_y-24+(int)(k%(unsigned)rows)*cell_h;
             if (x<0) x=0;
             if (y<top) y=top;
-            changed|=cfg_icon_move_at(&d->sh.cfg,j->created[k],d->width,d->height,x,y);
+            cells[k][0]=x; cells[k][1]=y;
         }
+        if (cells) desk_shell_icon_cells(d,cells,j->created_count);
+        for (unsigned k=0;cells && k<j->created_count;k++)
+            changed|=cfg_icon_move_at(&d->sh.cfg,j->created[k],d->width,d->height,cells[k][0],cells[k][1]);
+        free(cells);
     }
     f->place=0;
     if (changed) d->sh.want_save=1;

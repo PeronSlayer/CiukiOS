@@ -763,6 +763,21 @@ int cfg_icons_arrange_at(struct ciuki_settings *s, unsigned w, unsigned h)
     if (!key_bytes(s,marker)) { strcat(s->extra,marker); strcat(s->extra,"1\n"); }
     return 1;
 }
+int cfg_icon_grid_at(const struct ciuki_settings *s, unsigned w, unsigned h, int *cell_w, int *cell_h)
+{
+    char key[48];
+    if (!w || !h || w>65535 || h>65535) return 0;
+    snprintf(key,sizeof(key),"icongrid.%ux%u=",w,h);
+    return position_read(s,key,cell_w,cell_h) && *cell_w>0 && *cell_h>0;
+}
+int cfg_icon_grid_set_at(struct ciuki_settings *s, unsigned w, unsigned h, int cell_w, int cell_h)
+{
+    char key[48]; int x,y;
+    if (!w || !h || w>65535 || h>65535 || cell_w<=0 || cell_h<=0) return 0;
+    snprintf(key,sizeof(key),"icongrid.%ux%u=",w,h);
+    if (position_read(s,key,&x,&y) && x==cell_w && y==cell_h) return 1;
+    return position_write(s,key,cell_w,cell_h);
+}
 static int position_matches(const char *p, const char *end, const char *tail, size_t n)
 {
     const char *eq=memchr(p,'=',(size_t)(end-p));
