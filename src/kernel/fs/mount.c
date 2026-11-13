@@ -1612,6 +1612,21 @@ static void storage_system_volume_settle(struct storage *s, struct storage_volum
          v->fat.mount_pending?1u:0u,v->fat.readonly?"ro":"rw",steps,fs_now_ms()-began,e);
 }
 #endif
+uint32_t storage_writer_wait_ms(struct storage *s, uint32_t now)
+{
+    uint32_t wait=250;
+    if (!s || !s->ready || s->stopped || s->setup_mode) return wait;
+    vfs_lock(&s->vfs,0);
+    for (unsigned d=0;d<26;d++) {
+        const struct storage_volume *v=&s->volumes[d];
+        if (!v->present || !v->fat.census || !v->fat.mounted) continue;
+        int32_t left=(int32_t)(v->census_next_ms-now);
+        uint32_t delay=!v->census_next_ms || left<=0 ? 1u : (uint32_t)left;
+        if (delay<wait) wait=delay;
+    }
+    vfs_unlock(&s->vfs);
+    return wait;
+}
 unsigned storage_census_service(struct storage *s, uint32_t now)
 {
     if (!s || !s->ready || s->stopped || s->setup_mode) return 0;
@@ -2312,11 +2327,12 @@ static void storage_timer(void *arg)
     storage_writer_progress(s,"start");
     while (!s->stopped) {
         storage_writer_progress(s,"idle");
-        cache_writer_wait(&s->cache,10);
+        cache_writer_wait(&s->cache,storage_writer_wait_ms(s,(uint32_t)fs_now_ms()));
         uint64_t now=fs_now_ms();
         storage_writer_progress(s,"window");
-        /* fx-23: the writer polls every 10 ms (about 100 passes a second);
-         * a window far above that means something keeps kicking it. */
+        /* fx-idle43: idle housekeeping coalesces to 250 ms; census and dirty
+         * writeback retain earlier deadlines, and publisher kicks wake it.
+         * A window far above active census cadence means a kick loop. */
         passes++;
         if ((uint32_t)now-window>=2000) {
             uint32_t k=__atomic_load_n(&s->cache.writer_kicks,__ATOMIC_RELAXED);

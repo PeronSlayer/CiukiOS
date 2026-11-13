@@ -447,6 +447,8 @@ int fbdev_selftest(struct fbdev_selftest *out, bool read_cursor)
 void biosvm_video_state_snapshot(struct biosvm_video_state *out) { *out = vbe_state; }
 void biosvm_last_failure(struct biosvm_failure *out) { memset(out, 0, sizeof(*out)); }
 static bool engine_quarantined;            /* fx-selftest2: the driver's recorded quarantine */
+static uint64_t engine_use_at;
+static bool engine_never_used, engine_not_ready, engine_disabled, engine_software;
 void display_driver_info(struct ciuki_display_engine_info *info)
 {
     uint32_t version = info->version, size = info->size;
@@ -455,13 +457,19 @@ void display_driver_info(struct ciuki_display_engine_info *info)
     info->kind = CIUKI_ENGINE_NATIVE; info->ready = info->native_used = info->cpu_ready = 1;
     snprintf(info->driver_id, sizeof(info->driver_id), "s3savage");
     snprintf(info->reason, sizeof(info->reason), "active");
+    if (engine_never_used || g_ticks < engine_use_at) info->native_used = 0;
+    if (engine_not_ready) info->ready = 0;
+    if (engine_software) {
+        info->kind = CIUKI_ENGINE_SOFTWARE;
+        snprintf(info->reason, sizeof(info->reason), "no_driver");
+    }
     if (engine_quarantined) {
         info->kind = CIUKI_ENGINE_SOFTWARE; info->ready = 0; info->quarantined = 1;
         snprintf(info->reason, sizeof(info->reason), "render3d_fault");
     }
-    for (unsigned i = 0; i < CIUKI_ENGINE_OPERATIONS; i++) info->native[i] = 100 + i;
+    if (info->native_used) for (unsigned i = 0; i < CIUKI_ENGINE_OPERATIONS; i++) info->native[i] = 100 + i;
 }
-bool display_accel_disabled(const char **reason) { (void)reason; return false; }
+bool display_accel_disabled(const char **reason) { (void)reason; return engine_disabled; }
 static bool r3d_unreadable;
 void render3d_qualification_report(struct render3d_qualification_report *out)
 {
@@ -849,6 +857,31 @@ static void read_case(unsigned native, unsigned ms, enum selftest_status status,
 }
 static void test_basics(void)
 {
+    /* fx-idle43: img43 checked a ready engine before the session's first
+     * frame. A real desktop draw 40 ms later must pass without counting
+     * driver setup/diagnostics. A permanently unused engine still fails. */
+    desktop_machine(); engine_use_at = g_ticks + 40;
+    struct selftest_result engine_result = one("display.2d_engine");
+    expect("display.2d_engine", &engine_result, SELFTEST_PASS, 0);
+    CHECK(g_ticks == engine_use_at && strstr(engine_result.figures, "native_used=1"));
+    engine_use_at = 0; engine_never_used = true;
+    engine_result = one("display.2d_engine");
+    expect("display.2d_engine", &engine_result, SELFTEST_FAIL, "unused");
+    CHECK(engine_result.ms >= 2800 && engine_result.ms <= 3000);
+    engine_not_ready = true;
+    engine_result = one("display.2d_engine");
+    expect("display.2d_engine", &engine_result, SELFTEST_FAIL, "not_ready");
+    CHECK(!engine_result.ms); engine_not_ready = false;
+    engine_disabled = true;
+    engine_result = one("display.2d_engine");
+    expect("display.2d_engine", &engine_result, SELFTEST_SKIP, "disabled");
+    CHECK(!engine_result.ms); engine_disabled = false;
+    engine_software = true;
+    engine_result = one("display.2d_engine");
+    expect("display.2d_engine", &engine_result, SELFTEST_SKIP, "no_driver");
+    CHECK(!engine_result.ms); engine_software = engine_never_used = false;
+    puts("fx-idle43 2D: delayed presenter use passes; unused fails within 3s; failed/disabled/software engines return immediately PASS");
+
     /* Win32 lease: the desktop already at 1024x768x32 leases 640x480x32 (112h,
      * Quake III Demo's lease in the trial); the trial's framebuffer-begin EIO. */
     desktop_machine();

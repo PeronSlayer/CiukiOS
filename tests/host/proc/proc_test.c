@@ -425,6 +425,15 @@ static void test_queue(void)
     g_ticks = 120; time = (struct ciuki_timespec){ .tv_sec = 0, .tv_nsec = 120000001 };
     CHECK(!proc_deadline_passed(&time, CLOCK_MONOTONIC)); g_ticks++; CHECK(proc_deadline_passed(&time, CLOCK_MONOTONIC));
     time = (struct ciuki_timespec){ .tv_sec = INT64_MAX }; CHECK(!proc_deadline_passed(&time, CLOCK_REALTIME));
+    /* Reseeding wakes only queued REALTIME deadlines, including another
+     * thread's wait; ordinary words and MONOTONIC deadlines stay blocked. */
+    struct task clock_tasks[3] = {{.state=T_BLOCKED},{.state=T_BLOCKED},{.state=T_BLOCKED}};
+    for (unsigned i=0;i<3;i++) CHECK(!ww_enqueue(&w[i],&fresh,&clock_tasks[i],0,0));
+    w[0].realtime=true; g_need_resched=false;
+    proc_clock_seed(1700000001,g_ticks);
+    CHECK(clock_tasks[0].state==T_READY && clock_tasks[1].state==T_BLOCKED && clock_tasks[2].state==T_BLOCKED && g_need_resched);
+    CHECK(w[0].queued && ww_wake(&fresh,3)==3);
+    g_need_resched=false;
     ua_destroy(&u);
     puts("proc waits: mismatch, FIFO, no credits, unmap/reuse generation, EINTR, deadlines PASS");
 }
@@ -447,6 +456,78 @@ static void stop_collect(struct process *p) { g_current = &controller; proc_stop
 static void schedule_timeout(void) { }
 static void schedule_wake(void) { struct proc_thread *t = proc_thread_for(g_current); CHECK(ww_wake(&t->word_wait.key, 1) == 1); }
 static void schedule_cancel(void) { CHECK(ua_munmap(proc_current()->memory, CIUKI_MMAP_BASE + PAGE_SIZE, PAGE_SIZE) == 0); }
+static unsigned deadline_turns, deadline_mode;
+static uint64_t deadline_start, deadline_armed;
+static void schedule_deadline(void)
+{
+    deadline_turns++;
+    deadline_armed = g_current->wake_tick;
+    CHECK(deadline_armed);
+    if (deadline_mode && deadline_turns == 1) {
+        if (deadline_mode == 3) { schedule_wake(); return; } /* wake before a distant timeout */
+        proc_clock_seed(deadline_mode == 1 ? 1700000010 : 1699999990, g_ticks);
+        CHECK(g_current->state == T_READY); /* clock changes notify the sleeping waiter */
+        return;
+    }
+    CHECK(deadline_armed >= g_ticks);
+    g_ticks = deadline_armed;
+}
+static void test_timed_word_waits(struct process *p, uint32_t word)
+{
+    /* Same production WAIT_WORD as pthread_cond_timedwait: the watchdog's
+     * 1 s and scheduler's 60 s must each cost one turn, not 1000/60000. */
+    for (unsigned clock = CLOCK_REALTIME; clock <= CLOCK_MONOTONIC; clock++) {
+        for (unsigned seconds = 1; seconds <= 60; seconds += 59) {
+            g_ticks = 10000; proc_clock_seed(1700000000, g_ticks);
+            struct ciuki_timespec deadline;
+            CHECK(!proc_clock_now(clock, &deadline)); deadline.tv_sec += seconds;
+            CHECK(!ua_write(p->memory, word + 16, &deadline, sizeof(deadline)));
+            deadline_turns = deadline_mode = 0; deadline_start = g_ticks;
+            on_schedule = schedule_deadline;
+            CHECK(proc_wait_word(word, 0, word + 16, clock) == -ETIMEDOUT);
+            CHECK(deadline_turns == 1 && g_ticks - deadline_start == seconds * 1000u);
+            CHECK(!proc_thread_for(g_current)->word_wait.queued && !g_current->wake_tick);
+        }
+    }
+    /* Fractional deadline rounds up; never report timeout a nanosecond early. */
+    g_ticks = 10000;
+    struct ciuki_timespec deadline = { .tv_sec = 10, .tv_nsec = 1000001 };
+    CHECK(!ua_write(p->memory, word + 16, &deadline, sizeof(deadline)));
+    deadline_turns = deadline_mode = 0;
+    CHECK(proc_wait_word(word, 0, word + 16, CLOCK_MONOTONIC) == -ETIMEDOUT);
+    CHECK(deadline_turns == 1 && g_ticks == 10002);
+    g_ticks = 10999;
+    deadline = (struct ciuki_timespec){ .tv_sec = 11, .tv_nsec = 1 };
+    CHECK(!ua_write(p->memory, word + 16, &deadline, sizeof(deadline)));
+    deadline_turns = 0;
+    CHECK(proc_wait_word(word, 0, word + 16, CLOCK_MONOTONIC) == -ETIMEDOUT);
+    CHECK(deadline_turns == 1 && g_ticks == 11001); /* borrow across the second */
+    /* Realtime steps forward expire now; steps backward rearm the remaining
+     * absolute interval. A clock update never dequeues a word or loses a wake. */
+    for (deadline_mode = 1; deadline_mode <= 2; deadline_mode++) {
+        g_ticks = 10000; proc_clock_seed(1700000000, g_ticks);
+        deadline = (struct ciuki_timespec){ .tv_sec = 1700000001 };
+        CHECK(!ua_write(p->memory, word + 16, &deadline, sizeof(deadline)));
+        deadline_turns = 0;
+        CHECK(proc_wait_word(word, 0, word + 16, CLOCK_REALTIME) == -ETIMEDOUT);
+        CHECK(deadline_turns == deadline_mode);
+        CHECK(g_ticks == (deadline_mode == 1 ? 10001u : 21001u));
+    }
+    /* Saturating conversion retains very large valid deadlines. A real
+     * signal wakes promptly, with no periodic retry or overflowing product. */
+    g_ticks = 10000; deadline_start = g_ticks;
+    deadline = (struct ciuki_timespec){ .tv_sec = INT64_MAX, .tv_nsec = 999999999 };
+    CHECK(!ua_write(p->memory, word + 16, &deadline, sizeof(deadline)));
+    deadline_turns = 0; deadline_mode = 3;
+    CHECK(!proc_wait_word(word, 0, word + 16, CLOCK_MONOTONIC));
+    CHECK(deadline_turns == 1 && deadline_armed - deadline_start == (1ull << 62));
+    proc_clock_seed(INT64_MIN,g_ticks); deadline_start=g_ticks; deadline_turns=0;
+    CHECK(!proc_wait_word(word, 0, word + 16, CLOCK_REALTIME));
+    CHECK(deadline_turns == 1 && deadline_armed-deadline_start == (1ull << 62));
+    proc_clock_seed(1700000000,g_ticks);
+    on_schedule = NULL; deadline_mode = 0;
+    puts("fx-idle43 timed waits: 1s 1000->1 turns, 60s 60000->1; realtime steps, fractional ceil and distant wake PASS");
+}
 static void test_processes(void)
 {
     proc_init(); g_current = &controller;
@@ -506,6 +587,7 @@ static void test_processes(void)
     CHECK(ua_write(p->memory, word + 16, &deadline, sizeof(deadline)) == 0);
     on_schedule = schedule_timeout; CHECK(proc_wait_word(word, 0, word + 16, CLOCK_MONOTONIC) == -ETIMEDOUT);
     CHECK(proc_deadline_passed(&deadline, CLOCK_MONOTONIC));
+    test_timed_word_waits(p, word);
     on_schedule = schedule_cancel; CHECK(proc_wait_word(word, 0, 0, CLOCK_REALTIME) == -ECANCELED); on_schedule = 0;
 
     struct ciuki_thread_args args = { .size = sizeof(args), .entry = CIUKI_IMAGE_BASE,

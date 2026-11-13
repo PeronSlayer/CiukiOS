@@ -3222,7 +3222,10 @@ static int link_read(struct desktop *d, const char *path, struct desk_launch_rec
  * record; a scan runs on request (start, Programs menu, program change,
  * window close, Windows restart) or after DESK_LINKS_RESCAN_NS; the bundled
  * games are queried only at start and after a program change. */
-#define DESK_LINKS_RESCAN_NS 10000000000ull
+/* fx-idle43: explicit changes/Programs/refresh still request a scan at once.
+ * Coalesce the fallback for external changes instead of walking every icon
+ * and program tree six times a minute at an otherwise idle desktop. */
+#define DESK_LINKS_RESCAN_NS 60000000000ull
 struct link_stamp { uint64_t size; int64_t mtime; };
 static const char *links_roots[]={"/Windows/Start Menu/Programs","/Windows/Desktop","/Games","/Programs"};
 static const unsigned links_depth[]={3,1,3,3}, links_budget[]={128,128,256,256}, links_on_desktop[]={0,1,0,0};

@@ -11,6 +11,7 @@ struct ww_waiter {
     struct ww_waiter *next;
     int result;
     bool queued;
+    bool realtime; /* timed wait: clock reseeding must recheck its deadline */
 };
 int ww_bind(struct uaddr *u, uint32_t address, struct ww_key *key);
 int ww_enqueue(struct ww_waiter *w, const struct ww_key *key, struct task *task,

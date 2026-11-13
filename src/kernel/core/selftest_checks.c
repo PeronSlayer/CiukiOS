@@ -375,8 +375,20 @@ CHECK(check_gl)
 CHECK(check_2d)
 {
     UNUSED;
+    uint64_t began = now();
     struct ciuki_display_engine_info info = { .version = 1, .size = sizeof(info) };
     display_driver_info(&info);
+    const char *disabled = 0;
+    bool off = display_accel_disabled(&disabled);
+    /* fx-idle43: desktop.start may have observed the logon screen's frame;
+     * the new session owns the display before its first accelerated draw.
+     * Wait for real presenter evidence, not setup/diagnostic commands. */
+    while (!off && info.kind == CIUKI_ENGINE_NATIVE && info.ready && !info.quarantined &&
+           !info.native_used && now() + 100 < until) {
+        task_sleep_ms(10);
+        display_driver_info(&info);
+    }
+    selftest_detail(c->id, "wait_ms=%llu", (unsigned long long)(now() - began));
     uint64_t native = 0, software = 0;
     char ops[160] = "";
     for (unsigned i = 0; i < CIUKI_ENGINE_OPERATIONS; i++) {
@@ -398,8 +410,7 @@ CHECK(check_2d)
                      (unsigned long long)native, (unsigned long long)software);
     selftest_token(r->figures, sizeof(r->figures), "state", why);
     selftest_detail(c->id, "%s", ops);
-    const char *disabled = 0;
-    if (display_accel_disabled(&disabled)) skip(r, "disabled");
+    if (off) skip(r, "disabled");
     else if (info.kind == CIUKI_ENGINE_NONE || (info.kind == CIUKI_ENGINE_SOFTWARE && !memcmp(why, "no_driver", 10)))
         skip(r, "no_driver");   /* no native 2D driver for this adapter: the software DIB engine draws */
     else if (info.quarantined) fail(r, "quarantined");

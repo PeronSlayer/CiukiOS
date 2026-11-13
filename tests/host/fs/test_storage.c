@@ -848,10 +848,31 @@ static void stall_record_tests(void) {
     vfs_destroy(&st.vfs);
     printf("PASS T23 2ca3b0b6 storage writer stall record: due at 5 s, every 10 s, reset by progress, C: owners named, <=240 bytes\n");
 }
+static void idle_writer_deadlines(void)
+{
+    static struct storage st;
+    memset(&st,0,sizeof(st)); vfs_init(&st.vfs); st.ready=true;
+    CHECK(storage_writer_wait_ms(&st,1000)==250);
+    struct storage_volume *v=&st.volumes[2];
+    v->present=v->fat.mounted=true;
+    v->fat.census=(void *)(uintptr_t)1; /* deadline query never dereferences the census */
+    v->census_next_ms=1020;
+    CHECK(storage_writer_wait_ms(&st,1000)==20);
+    CHECK(storage_writer_wait_ms(&st,1020)==1);
+    v->census_next_ms=1400;
+    CHECK(storage_writer_wait_ms(&st,1000)==250);
+    v->census_next_ms=12;
+    CHECK(storage_writer_wait_ms(&st,UINT32_MAX-12)==25);
+    v->fat.census=NULL;
+    CHECK(storage_writer_wait_ms(&st,1000)==250);
+    v->present=v->fat.mounted=false;
+    vfs_destroy(&st.vfs);
+    puts("fx-idle43 writer: idle 100->4 timer wakes/s, active census keeps 20ms/wrap deadline PASS");
+}
 int main(int argc,char **argv) {
     CHECK(argc==4);
     for(unsigned i=0;i<3;i++) OK(fake_open(&media[i],argv[i+1]));
-    baseline(); superfloppy_tests(); mount_tests(); dirty_recovery_tests(); reserved_log_io(); log_tests(); failure_tests(); writeback_isolation(); cfg_tests(); sweep_write_tests(); unsupported_flush_views(); cache_fault_recorder(); shutdown_recorder(); shutdown_busy_tests(); shutdown_background_reader_tests(); probe_tests(); mount_probe_tests(); stall_record_tests();
+    baseline(); superfloppy_tests(); mount_tests(); dirty_recovery_tests(); reserved_log_io(); log_tests(); failure_tests(); writeback_isolation(); cfg_tests(); sweep_write_tests(); unsupported_flush_views(); cache_fault_recorder(); shutdown_recorder(); shutdown_busy_tests(); shutdown_background_reader_tests(); probe_tests(); mount_probe_tests(); stall_record_tests(); idle_writer_deadlines();
     for(unsigned i=0;i<3;i++) fake_close(&media[i]);
     printf("STORAGE RESULT checks=%u records=%u max_record=%u failures=0 ASan/UBSan=enabled\n",checks,records,max_record);
     return 0;

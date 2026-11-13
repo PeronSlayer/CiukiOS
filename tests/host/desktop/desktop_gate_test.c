@@ -715,7 +715,8 @@ static void links_policy_test(void)
     /* A rewritten shortcut (new time) is read again. */
     snprintf(path,sizeof(path),"%s/Alpha.lnk",roots[1]); link_write(path,"Alpha 2","C:\\ALPHA.EXE",1700000100);
     links_scan_once(w,0); assert(w->reads==4 && !strcmp(w->published[0].launch.label,"Alpha 2"));
-    /* Request policy: 2 s snapshots never rescan by themselves before 10 s. */
+    /* fx-idle43: a quiet desktop does not repeat expensive shortcut/icon
+     * scans every ten seconds. Explicit change/menu requests remain prompt. */
     w->scanned_ns=1000000000ull;
     links_request(w,d,w->scanned_ns+DESK_LINKS_RESCAN_NS-1); assert(!w->scan_requested);
     links_request(w,d,w->scanned_ns+DESK_LINKS_RESCAN_NS); assert(w->scan_requested && !w->games_requested);
@@ -723,14 +724,14 @@ static void links_policy_test(void)
     links_request(w,d,w->scanned_ns); assert(!w->scan_requested && d->v3_links_force); /* a scan in progress may predate it */
     w->scanning=0; links_request(w,d,w->scanned_ns);
     assert(w->scan_requested && w->games_requested && !d->v3_links_force);
-    /* One minute of 2 s snapshots without events: 6 scans and no game query
-     * (the a4d9454e policy: 30 scans, 90 queries and a stat per entry). */
+    /* One minute of 2 s snapshots without events: one fallback scan and no
+     * game query (img43: six scans; a4d9454e: 30 scans and 90 queries). */
     w->scan_requested=w->games_requested=0; unsigned scans=0, games=0; uint64_t t=w->scanned_ns;
     for (uint64_t now=t+2000000000ull;now<=t+60000000000ull;now+=2000000000ull) { /* 30 snapshots */
         links_request(w,d,now);
         if (w->scan_requested) { scans++; games+=w->games_requested; w->scan_requested=w->games_requested=0; w->scanned_ns=now; }
     }
-    assert(scans==6 && !games);
+    assert(scans==1 && !games);
     for (unsigned r=0;r<4;r++) links_roots[r]=saved[r];
     pthread_mutex_destroy(&w->mutex); pthread_cond_destroy(&w->changed); free(w); free(d);
     snprintf(path,sizeof(path),"%s/Tools/Beta.lnk",roots[0]); assert(!unlink(path));
@@ -741,7 +742,7 @@ static void links_policy_test(void)
     for (unsigned r=0;r<4;r++) assert(!rmdir(roots[r]));
     assert(!rmdir(base));
     printf("PASS F2-95 shortcut scan: records reused when unchanged (reads=4 over 3 scans), games queried only on request, "
-           "60 s idle: scans=%u (was 30) game_queries=%u (was 90)\n",scans,games);
+           "fx-idle43 60 s idle: scans=%u (img43: 6) game_queries=%u; explicit refresh remains immediate\n",scans,games);
 }
 
 /* fx-accellost (T23 74f361b1: 5,186 "stall stage=shell" records with no input
