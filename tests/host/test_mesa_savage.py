@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Sequential Mesa SDK/DRM host checks; ASan/UBSan with default leak checking."""
+from pathlib import Path
+import importlib.util
+import subprocess
+import sys
+import runpy
+ROOT=Path(__file__).resolve().parents[2]
+def target_compile():
+    flags=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))['CFLAGS']
+    target=ROOT/'build/host/mesa-kernel';target.mkdir(parents=True,exist_ok=True)
+    units=['core/display_present.c','core/render3d_transport.c','drivers/video/render3d.c',
+        'drivers/video/drm/drm.c','drivers/video/s3savage/mesa_drm.c','drivers/video/s3savage/savage2d.c',
+        'drivers/video/s3savage/savage3d.c','drivers/video/s3savage/savage3d_owner.c',
+        'proc/devnodes.c','proc/posixpath.c','proc/syscalls_file.c']
+    objects=[]
+    for unit in units:
+        obj=target/(unit.replace('/','_')+'.o');objects.append(obj)
+        subprocess.run(['clang',*flags,'-I',str(ROOT/'src/kernel/include'),'-I',str(ROOT/'src/kernel/fs'),
+            '-c',str(ROOT/'src/kernel'/unit),'-o',str(obj)],check=True)
+    # The verifier includes original .c files. Fail on duplicate strong
+    # external symbols across its neighbouring production objects.
+    seen={}
+    for obj in objects:
+        for line in subprocess.check_output(['nm','-g','--defined-only',str(obj)],text=True).splitlines():
+            parts=line.split()
+            if len(parts)==3 and parts[1] not in ('W','V'):
+                if parts[2] in seen:raise RuntimeError('duplicate external '+parts[2]+' in '+str(obj)+' and '+str(seen[parts[2]]))
+                seen[parts[2]]=obj
+    print('Mesa port: 11 canonical kernel objects, no duplicate external symbols PASS',flush=True)
+if '--compile-only' in sys.argv:
+    target_compile();sys.exit(0)
+spec=importlib.util.spec_from_file_location('mesa_build',ROOT/'sdk/mesa/build.py')
+mesa=importlib.util.module_from_spec(spec); spec.loader.exec_module(mesa)
+sanitizer='undefined' if '--ubsan' in sys.argv else 'address,undefined'
+out=ROOT/'build/host'/('mesa-savage-ubsan' if '--ubsan' in sys.argv else 'mesa-savage-sanitize')
+lib=mesa.build(out,sanitize=sanitizer)
+binary=out/'mesa_savage_test'
+subprocess.run(['clang','-std=c17','-D_GNU_SOURCE','-D__user=','-O1','-g','-Wall','-Wextra','-Werror',
+    '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined',
+    *[a for p in [str(ROOT),str(ROOT/'sdk/mesa'),str(ROOT/'src/kernel/include'),*mesa.includes()] for a in ('-I',p)],
+    str(ROOT/'tests/host/mesa_savage_test.c'),str(ROOT/'src/kernel/drivers/video/s3savage/mesa_drm.c'),
+    str(lib),'-lm','-pthread','-Wl,--wrap=malloc','-o',str(binary)],check=True)
+for mode,diagnostic in [('command','cmdbuf ioctl returned -13'),('allocation','Out of memory.'),
+                        ('event','emit event returned -13'),('wait','wait event returned -13')]:
+    result=subprocess.run([str(binary),mode],capture_output=True,text=True)
+    assert result.returncode==1 and diagnostic in result.stderr and 'ERROR:' not in result.stderr,(mode,result)
+    print('Mesa upstream fatal '+mode+' handling PASS',flush=True)
+subprocess.run([str(binary)],check=True)
+framework=out/'drm_framework_test'
+subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+    '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-I',str(ROOT),'-I',str(ROOT/'src/kernel/include'),
+    str(ROOT/'tests/host/drm_framework_test.c'),str(ROOT/'src/kernel/drivers/video/drm/drm.c'),'-o',str(framework)],check=True)
+subprocess.run([str(framework)],check=True)
+fixture=(ROOT/'tests/host/savage2d_test.c').read_text().replace('\nint main(void)\n','\nint frozen_2d_main(void)\n')
+(out/'savage2d_fixture.inc').write_text(fixture)
+fifo=out/'mesa_fifo_test'
+subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+    '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-I',str(ROOT/'src/kernel/include'),
+    '-I',str(ROOT/'tests/host'),'-I',str(out),str(ROOT/'tests/host/mesa_fifo_test.c'),
+    str(ROOT/'src/kernel/lib/fmt.c'),'-o',str(fifo)],check=True)
+subprocess.run([str(fifo)],check=True)
+target_compile()

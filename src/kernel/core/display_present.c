@@ -525,6 +525,39 @@ complete:;
     if (log) present_log(&snapshot,log==1 ? "first" : "periodic",log==2);
     return e;
 }
+bool display_present_drm_live(uint32_t pid,uint32_t t,uint32_t generation)
+{
+    struct ciuki_w32_display_args a={.token=t,.generation=generation};
+    kmutex_lock(&lease_lock);
+    bool live=valid(proc_find(pid),&a);
+    kmutex_unlock(&lease_lock); return live;
+}
+/* Static Mesa control shares the present lease and frame exclusion. The
+ * device callback receives only copied RAM while mode/revoke is excluded. */
+int display_present_drm_control(void *opaque,uint32_t pid,struct ciuki_w32_render3d_args *r,
+    void *data,uint32_t bytes,int (*dispatch)(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *))
+{
+    struct ciuki_w32_display_args lease={.token=r->token,.generation=r->generation};
+    kmutex_lock(&lease_lock);
+    int e=!valid(proc_find(pid),&lease) ? -EACCES : frame_running ? -EBUSY : 0;
+    struct fb_device fb=*fbdev_get();
+    if(!e && (scale!=1 || layout.width!=r->width || layout.height!=r->height)) e=-EOPNOTSUPP;
+    if(!e) frame_running=true;
+    kmutex_unlock(&lease_lock);
+    if(e) return e;
+    e=dispatch(opaque,pid,r,data,bytes,&fb);
+    kmutex_lock(&lease_lock);
+    if(!e && !valid(proc_find(pid),&lease)) e=-EACCES;
+    bool first=false;
+    if(!e && r->kind==CIUKI_DRM_PRESENT) {
+        first=awaiting_first_frame; awaiting_first_frame=false; whole_frame=false;
+        next_frame=cvp_present_deadline(g_ticks*UINT64_C(1000000));
+    }
+    frame_running=false;
+    kmutex_unlock(&lease_lock);
+    if(first) first_frame_record(pid,lease.token,"mesa");
+    return e;
+}
 struct capture_operation { struct uaddr *memory; struct ua_pin pin; uint32_t base, pages; bool pinned; };
 static void capture_cleanup(void *arg)
 {

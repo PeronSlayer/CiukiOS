@@ -15,6 +15,7 @@
 #include <ciuki/task.h>
 #include <ciuki/selftest.h>
 #include "../../src/kernel/drivers/video/s3savage/savage3d.h"
+#include "../../src/kernel/drivers/video/drm/drm.h"
 #define THREE_KEY "C:/system/settings/accel-3d-s3savage-5333-8c2e.cfg"
 struct ciuki_boot_info g_boot;
 static struct pci_func pci3={.vendor=0x5333,.device=0x8c2e,.revision=1,.command=3,
@@ -25,6 +26,8 @@ static struct savage2d engine3;
 static struct resource claims3[16];
 static unsigned variant3, claimed3, released3, quarantined3, locked3, stores3, packets3, logs3;
 static bool prepared3, return_busy3;
+static bool mesa_client3,mesa_teardown3;
+static unsigned mesa_entries3;
 static unsigned take_busy3;
 static void *allocations3[512];
 static unsigned allocations_count3, reserves3, page_live3, prepare_ok3, minimum_started3;
@@ -505,6 +508,10 @@ void fbdev_render3d_prepared(void) {
 }
 int fbdev_render3d_enter(uint32_t generation)
 {
+    if(mesa_client3) {
+        assert(!mesa_teardown3 && !locked3 && generation==fb3.generation);
+        mesa_entries3++;locked3=1;return 0;
+    }
     assert(!locked3 && prepared3 && generation==fb3.generation && size_of(THREE_KEY)==14 && !opened && !table_open);
     if (variant3==6) return -EBUSY;
     locked3=1; return 0;
@@ -517,7 +524,7 @@ void fbdev_render3d_yield(void) { assert(locked3); }
 static uint32_t power3;
 static uint32_t read_engine3(void *ctx,uint32_t reg)
 {
-    (void)ctx; assert(locked3 && size_of(THREE_KEY)==14 && !opened && !table_open);
+    (void)ctx; assert(locked3 && (mesa_client3 || size_of(THREE_KEY)==14) && !opened && !table_open);
     if (reg==SAVAGE_STATUS && variant3!=7) return 0x07e00000u; /* idle, FIFO empty (T23) */
     if (variant3>=30 && variant3<=36) return reg==SAVAGE3D_BCI_POWER ? power3 : reg<sizeof(regs30) ? regs30[reg/4] : 0;
     if (variant3!=7 && reg==0x48c40) return regs30[reg/4];
@@ -526,7 +533,7 @@ static uint32_t read_engine3(void *ctx,uint32_t reg)
 static uint16_t read16_engine3(void *ctx,uint32_t reg) { return (uint16_t)read_engine3(ctx,reg); }
 static void write_engine3(void *ctx,uint32_t reg,uint32_t value)
 {
-    (void)ctx; assert(locked3 && size_of(THREE_KEY)==14 && !opened && !table_open); stores3++;
+    (void)ctx; assert(locked3 && (mesa_client3 || size_of(THREE_KEY)==14) && !opened && !table_open); stores3++;
     assert(reg==SAVAGE3D_BCI_POWER || reg==0x48c40); /* never MM850C (fx-savage3d2) */
     if (reg==SAVAGE3D_BCI_POWER) power3=value;
     else regs30[reg/4]=value;
@@ -542,6 +549,7 @@ int savage2d_render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n
  * engine without an idle proof (wait_idle_budget: cpu_safe=false). */
 int savage2d_render3d_packet(struct savage2d *s,const uint32_t *words,unsigned n)
 {
+    if(mesa_client3) { assert(s==&engine3 && words && n && locked3);return 0; }
     assert(s==&engine3 && words && n && locked3 && size_of(THREE_KEY)==14 && !opened && !table_open); packets3++;
     if ((variant3>=30 && variant3<=36) || variant3==56) {
         if (variant3==34 && observed3 && observed3->diagnosing) {
@@ -553,6 +561,15 @@ int savage2d_render3d_packet(struct savage2d *s,const uint32_t *words,unsigned n
     }
     engine3.cpu_safe=false; return -EIO;
 }
+/* This fixture models the unchanged qualification stream only. The actual
+ * Mesa FIFO path is exercised separately by mesa_fifo_test.c. */
+int savage2d_drm_stream(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed)
+{
+    if(mesa_client3) { assert(s==&engine3 && words && n && locked3);*consumed=n;return 0; }
+    assert(0 && "qualification fixture must not enter Mesa client submission"); return -EOPNOTSUPP;
+}
+void kpreempt_point(void)
+{ assert(mesa_client3 && !mesa_teardown3); }
 /* Variants 21-23 test the owner's decisions after a restored, qualified
  * minimum (the engine model is the backend suite's); earlier variants call
  * the production gates unchanged (link-time --wrap). */
@@ -743,6 +760,32 @@ int __wrap_savage3d_depth24_probe(struct savage3d_device *d,struct render3d_serv
 { if (variant3<21) return __real_savage3d_depth24_probe(d,r); assert(r); return optional3(d,true); }
 static void *owner_alloc3(void *ctx,size_t n) { (void)ctx; return backing_alloc3(n); }
 static void owner_free3(void *ctx,void *p) { (void)ctx; kfree(p); }
+static void mesa_stop3(void)
+{
+    struct render3d_service *client=calloc(1,sizeof(*client));assert(client);
+    struct render3d_host host={.alloc=owner_alloc3,.free=owner_free3,.now_us=clock_engine3};
+    mesa_client3=true;
+    assert(!savage3d_owner_attach(client,&host,fb3.generation));
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=11,
+        .generation=fb3.generation,.width=640,.height=480,.format=32,.levels=16,.bytes=sizeof(info)};
+    int opened_drm=drm_dispatch(client,7,&a,&info,sizeof(info),&fb3,true);
+    if(opened_drm) fprintf(stderr,"Mesa open=%d qualified=%u full=%u perspective=%u color=%u depth=%u lost=%u heap=%u..%u texture=%u\n",
+        opened_drm,observed3->qualified,observed3->fullsize_qualified,observed3->perspective_qualified,
+        observed3->color565_qualified,observed3->depth24_qualified,observed3->lost,client->heap_first,client->heap_end,observed3->texture_bytes);
+    assert(!opened_drm && client->drm);
+    unsigned entered=mesa_entries3;
+    mesa_teardown3=true; /* Mode change closes normal drawing admission. */
+    client->busy=true;assert(drm_close_service(client)==-EBUSY && client->drm);client->busy=false;
+    engine3.event_pending=true;assert(drm_close_service(client)==-EIO && client->drm);engine3.event_pending=false;
+    observed3->dirty=SAVAGE3D_DIRTY_TILE;
+    assert(drm_close_service(client)==-EIO && client->drm);observed3->dirty=0;
+    assert(!savage3d_owner_stop(&engine3));
+    assert(!client->drm && !observed3->consumer && !observed3->qualified && !engine3.render3d_qualified);
+    assert(mesa_entries3==entered && claimed3==released3 && !page_live3 && !observed3->lost);
+    mesa_teardown3=mesa_client3=false;free(client);
+    puts("Mesa owner stop: open healthy DRM client, revoked qualification/admission, guards read, client/heap/claims released PASS");
+}
 int main(int argc,char **argv)
 {
     assert(argc==2 || argc==3); variant3=(unsigned)atoi(argv[1]); reset();
@@ -1137,6 +1180,8 @@ int main(int argc,char **argv)
             released3==released && quarantined3==quarantined);
         observed3->lost=false; engine3.quarantined=false; /* fresh synthetic proof; never reset production quarantine */
         assert(!savage3d_owner_stop(&engine3) && !engine3.render3d_qualified);
+        observed3->qualified=engine3.render3d_qualified=true; /* Fresh fixture admission. */
+        mesa_stop3();
         puts("Savage fullscreen shared owner: consumer busy, cached idle/event, idle quarantine/loss accepted, clean stop diagnostics PASS");
     }
     if (variant3==24 || variant3==25 || variant3==38 || variant3==61) {

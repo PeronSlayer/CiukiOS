@@ -4812,6 +4812,52 @@ _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen s
 #define CIUKI_R3D_SUBMIT 9u
 #define CIUKI_R3D_WAIT 10u
 #define CIUKI_R3D_PRESENT 11u
+/* Shared static-Mesa device control on the display worker. The token and
+ * generation authenticate the existing display lease on every operation.
+ * Info offsets are VRAM-relative bytes within the granted heap, never CPU
+ * physical addresses/MMIO. Transfers use offsets within the selected region. */
+#define CIUKI_R3D_DRM 12u
+#define CIUKI_DRM_VERSION 1u
+#define CIUKI_DRM_QUERY 1u
+#define CIUKI_DRM_OPEN 2u
+#define CIUKI_DRM_CLOSE 3u
+#define CIUKI_DRM_CONTROL 4u
+#define CIUKI_DRM_UPLOAD 5u
+#define CIUKI_DRM_READ 6u
+#define CIUKI_DRM_PRESENT 7u
+#define CIUKI_DRM_TEXTURE 1u
+#define CIUKI_DRM_FRONT 2u
+#define CIUKI_DRM_BACK 3u
+#define CIUKI_DRM_DEPTH 4u
+struct ciuki_drm_info {
+    uint32_t version;
+    uint32_t driver;
+    uint32_t chipset;
+    uint32_t generation;
+    uint32_t width;
+    uint32_t height;
+    uint32_t color_bits;
+    uint32_t depth_bits;
+    uint32_t heap_first;
+    uint32_t heap_bytes;
+    uint32_t front;
+    uint32_t back;
+    uint32_t depth;
+    uint32_t color_pitch;
+    uint32_t depth_pitch;
+    uint32_t texture;
+    uint32_t texture_bytes;
+    uint32_t aperture_pitch;
+};
+/* CONTROL command streams: header, command_bytes, vertex_bytes, box_count
+ * rectangles (8 bytes each), with no client pointers. Each length is checked
+ * before replacing the upstream driver's native pointers with kernel RAM. */
+struct ciuki_drm_cmdbuf {
+    uint32_t command_bytes;
+    uint32_t vertex_bytes;
+    uint32_t vertex_stride;
+    uint32_t box_count;
+};
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u

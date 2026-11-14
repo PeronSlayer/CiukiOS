@@ -9,6 +9,7 @@ _Static_assert(sizeof(((struct render3d_service *)0)->ring) == 262144, "ring bou
 
 unsigned render3d_refusal_line;
 static unsigned refusal_logs;
+extern int drm_close_service(struct render3d_service *) __attribute__((weak));
 /* fx-trust-hw: the AUTO refusal records (160827ccf) are the only klog use in
  * this service. A weak reference keeps the family host harnesses, which link
  * render3d.c without a log sink, building; the kernel always defines klog. */
@@ -100,7 +101,7 @@ int render3d_create_context(struct render3d_service *s, uint32_t p, enum render3
     if (!p || !out || policy>R3D_HARDWARE_REQUIRED || policy<R3D_AUTO) return -EINVAL;
     if (s->busy) return -EBUSY;
     if (!s->admission) return -ENODEV;
-    bool hw=policy!=R3D_SOFTWARE && usable(s) && s->heap_end>s->heap_first &&
+    bool hw=!s->drm && policy!=R3D_SOFTWARE && usable(s) && s->heap_end>s->heap_first &&
         (s->backend->features&R3D_FEATURES)==R3D_FEATURES;
     if (!hw && policy==R3D_HARDWARE_REQUIRED) return -EOPNOTSUPP;
     struct render3d_context *free=0; unsigned owned=0;
@@ -704,6 +705,7 @@ void render3d_process_exit(struct render3d_service *s, uint32_t p)
 }
 int render3d_close(struct render3d_service *s)
 {
+    if(s->drm && drm_close_service) { int e=drm_close_service(s); if(e) return e; }
     s->admission=false; /* synchronous close, no later enqueue */
     if (s->busy) return -EBUSY;
     /* Pending offscreen jobs are cancelled; an executing hook is synchronous

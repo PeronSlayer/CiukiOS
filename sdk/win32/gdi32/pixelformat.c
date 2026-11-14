@@ -171,13 +171,14 @@ BOOL W32API SwapBuffers(HDC h) {
  * (W32_DISPLAY_GAMMA). The composed desktop of a windowed program has no
  * device ramp. So the ramp exists while USER reports a full-screen display
  * mode for this process and a presenter (opengl32/ddraw) has registered that
- * it applies the ramp on its lease (w32_gdi_gamma_presenter); otherwise both
+ * it applies the ramp on its lease (w32_gdi_gamma_presenter), with no active
+ * GPU presenter lacking device-ramp support; otherwise both
  * calls fail with ERROR_NOT_SUPPORTED and the program uses its own software
  * gamma (Quake III: "GAMMA: software w/ 0 overbright bits"). The presenter
  * reads the ramp and its serial with w32_gdi_gamma and sends it again after
  * every grant (the kernel resets the lease ramp to identity). */
 static uint16_t gamma_ramp[3][256];
-static DWORD gamma_serial, gamma_presenters;
+static DWORD gamma_serial, gamma_presenters, gamma_blockers;
 static int gamma_ready;
 static int display_full_screen(void) {
   DWORD mode[3] = {0, 0, 0};
@@ -203,7 +204,7 @@ static int gamma_device(HDC h, const void *ramp) {
     SetLastError(87);
     return 0;
   }
-  if (!gamma_presenters || !display_full_screen()) {
+  if (!gamma_presenters || gamma_blockers || !display_full_screen()) {
     SetLastError(50); /* ERROR_NOT_SUPPORTED */
     return 0;
   }
@@ -248,6 +249,14 @@ DWORD W32API GDI_GAMMA_SEAM w32_gdi_gamma_presenter(BOOL on) {
   else if (gamma_presenters)
     gamma_presenters--;
   return gamma_presenters;
+}
+/* A direct GPU presenter without a qualified device-ramp path prevents
+ * advertising software lease gamma as hardware device gamma. */
+DWORD W32API GDI_GAMMA_SEAM w32_gdi_gamma_blocker(BOOL on) {
+  GDI_GUARD;
+  if(on) gamma_blockers++;
+  else if(gamma_blockers) gamma_blockers--;
+  return gamma_blockers;
 }
 /* Copies the current ramp (identity until SetDeviceGammaRamp) into out
  * (768 WORDs, red, green, blue) and returns its serial (0: never set). */

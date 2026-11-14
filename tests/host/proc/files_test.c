@@ -1339,12 +1339,12 @@ static void test_com_nodes(void)
     int dir=file_open(client,"/dev",O_RDONLY|O_DIRECTORY,0); CHECK(dir>=0);
     struct ciuki_dirent entry;
     const char *names[]={".","..","null","console","audio","mixer","net","media",
-                         "ata0","ata1","ata2","ata3","com1","com2"};
+                         "ata0","ata1","ata2","ata3","com1","com2","dri"};
     for (unsigned pass=0;pass<2;pass++) {
         for (unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++) {
             CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry));
             CHECK(!strcmp(entry.d_name,names[i]) && entry.d_off==(int64_t)i+1);
-            CHECK(entry.d_type==(i<2 ? DT_DIR : DT_CHR));
+            CHECK(entry.d_type==(i<2 || i==14 ? DT_DIR : DT_CHR));
         }
         uint64_t end=file_fd(client,dir)->position;
         CHECK(!locked_dents(file_fd(client,dir),&entry) && file_fd(client,dir)->position==end);
@@ -1357,16 +1357,47 @@ static void test_com_nodes(void)
     file_fd(client,dir)->position=12;
     CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry));
     CHECK(!strcmp(entry.d_name,"com2") && entry.d_off==13);
+    CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry) && !strcmp(entry.d_name,"dri"));
     CHECK(!locked_dents(file_fd(client,dir),&entry));
     space->com[0]->linked=true;
     struct px_node *first=space->com[0]; space->com[0]=0;
     file_fd(client,dir)->position=12;
     CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry));
     CHECK(!strcmp(entry.d_name,"com2") && entry.d_off==13);
+    CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry) && !strcmp(entry.d_name,"dri"));
     CHECK(!locked_dents(file_fd(client,dir),&entry));
     space->com[0]=first;
     CHECK(!file_close(client,dir));
     puts("PASS COM namespace/fd/syscall: lookup/stat/readdir, logger refusal, exclusive/dup/final-close and stream dispatch");
+}
+static unsigned drm_controls;
+int drm_devctl(struct process *p,uint32_t address,uint32_t bytes)
+{
+    CHECK(p==client && address==0x1234 && bytes==sizeof(struct ciuki_w32_render3d_args));
+    drm_controls++; return -EACCES; /* Device open supplies no display lease. */
+}
+static void test_drm_node(void)
+{
+    struct px_path path; CHECK(!resolve_path("/dev/dri/card0",&path) && path.node==space->drm);
+    struct ciuki_stat st; CHECK(!locked_stat(path.node,&st) && st.st_mode==(S_IFCHR|0666) && st.st_rdev==64);
+    CHECK(file_open(client,"/dev/dri/card0",O_RDONLY,0)==-EACCES);
+    CHECK(file_open(client,"/dev/dri/card0",O_RDWR|O_APPEND,0)==-EACCES);
+    int fd=file_open(client,"/dev/dri/card0",O_RDWR,0); CHECK(fd>=0);
+    CHECK(call(CIUKI_SYS_READ,fd,USER,4,0,0)==-EBADF);
+    CHECK(call(CIUKI_SYS_WRITE,fd,USER,4,0,0)==-EBADF);
+    CHECK(call(CIUKI_SYS_DEVCTL,fd,0,0x1234,sizeof(struct ciuki_w32_render3d_args),0)==-EINVAL && !drm_controls);
+    CHECK(call(CIUKI_SYS_DEVCTL,fd,W32_RENDER3D,0x1234,sizeof(struct ciuki_w32_render3d_args),1)==-EINVAL && !drm_controls);
+    CHECK(call(CIUKI_SYS_DEVCTL,fd,W32_RENDER3D,0x1234,sizeof(struct ciuki_w32_render3d_args),0)==-EACCES && drm_controls==1);
+    CHECK(!file_close(client,fd));
+    fd=file_open(client,"/dev/dri",O_RDONLY|O_DIRECTORY,0); CHECK(fd>=0);
+    struct ciuki_dirent ent;
+    const char *names[]={".","..","card0"};
+    for(unsigned i=0;i<3;i++) {
+        CHECK(locked_dents(file_fd(client,fd),&ent)==(int)sizeof(ent) && !strcmp(ent.d_name,names[i]));
+        CHECK(ent.d_type==(i==2?DT_CHR:DT_DIR));
+    }
+    CHECK(!locked_dents(file_fd(client,fd),&ent) && !file_close(client,fd));
+    puts("DRM native node: stat/lookup/readdir, read-write control-only fd, reserved checks and DEVCTL routing PASS");
 }
 static void test_lpt_nodes(void)
 {
@@ -1396,7 +1427,7 @@ static void test_lpt_nodes(void)
     /* Combined order: fixed nodes, ata0..3, linked COM, then linked LPT.
      * LPT slot 0 is a hole (only lpt2 is discovered); rewind reproduces it. */
     const char *names[]={".","..","null","console","audio","mixer","net","media",
-                         "ata0","ata1","ata2","ata3","com1","com2","lpt2"};
+                         "ata0","ata1","ata2","ata3","com1","com2","lpt2","dri"};
     CHECK(!space->lpt[0] && space->lpt[1]);
     for (unsigned pass=0;pass<2;pass++) {
         int64_t pos; CHECK(!locked_seek(file_fd(client,dir),0,SEEK_SET,&pos) && !pos);
@@ -1412,6 +1443,7 @@ static void test_lpt_nodes(void)
     file_fd(client,dir)->position=13;
     CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry));
     CHECK(!strcmp(entry.d_name,"lpt2") && entry.d_off==14);
+    CHECK(locked_dents(file_fd(client,dir),&entry)==(int)sizeof(entry) && !strcmp(entry.d_name,"dri"));
     CHECK(!locked_dents(file_fd(client,dir),&entry));
     space->com[1]->linked=true;
     CHECK(!file_close(client,dir));
@@ -1589,7 +1621,7 @@ static void test_setup_metadata(void)
     CHECK(!file_close(client,fd));CHECK(!remove_path_native(name,false));
     struct ciuki_setup_clock clock={.version=1,.size=sizeof(clock),.seconds=1709251200,.offset_minutes=60,.rtc_local=1};
     CHECK(!file_setup_clock(client,&clock) && setup_rtc_writes==1);
-    CHECK(setup_rtc_date==((2024-1980)*512+3*32+1) && (setup_rtc_time>>11)==1);
+    CHECK(setup_rtc_date==((2024-1980)*512+3*32+1) && (setup_rtc_time>>11)==1 && !setup_rtc_hundredths);
     clock.rtc_local=0;CHECK(!file_setup_clock(client,&clock) && (setup_rtc_time>>11)==0);
     clock.offset_minutes=841;CHECK(file_setup_clock(client,&clock)==-EINVAL && setup_rtc_writes==2);
     int netfd=file_open(client,"/dev/net",O_RDONLY,0);CHECK(netfd>=0);
@@ -1831,7 +1863,7 @@ int main(int argc, char **argv)
     client->cwd=space->root; px_retain(client->cwd); client->cwd_retain=px_retain; client->cwd_release=px_release;
     test_security_cwd();
     test_paths(); test_fds(); test_io(); test_namespace(); test_syscalls(); test_read_interruption(); test_peer_walk_copy(); test_lifetime_and_legacy(); test_overwrite_ctime(); test_concurrent_append(); test_clocks(); test_net_node(); test_media_node();
-    test_com_nodes(); test_lpt_nodes(); test_uname(); test_optical_native();
+    test_com_nodes(); test_lpt_nodes(); test_drm_node(); test_uname(); test_optical_native();
     test_launch_reads(); test_launch_throughput(); test_launch_sparse(); test_launch_pe_view();
     test_registry_commit(); test_setup_metadata(); test_file_info(); test_cleanup_remove_match();
     unsigned prior_pages = pages_used, prior_heap = heap_blocks;

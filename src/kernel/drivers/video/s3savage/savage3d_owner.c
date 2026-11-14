@@ -489,6 +489,7 @@ static void return_heap(void *ctx)
     (void)ctx;
     if (!cache_borrowed) { cache_return_pending=false; return; }
     if (stopping || probe_active || device.lost) return;
+    if (device.consumer && device.consumer->drm) return;
     if (device.consumer) for (unsigned i=0;i<R3D_CONTEXTS;i++)
         if (device.consumer->contexts[i].live && device.consumer->contexts[i].hardware) return;
     /* No live hardware context or referenced job remains. Pin the display
@@ -1477,3 +1478,104 @@ void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb
     klog("[3d] probe phase=queued elapsed_us=0 budget_us=%u after=display_active priority=idle",SAVAGE3D_PROBE_TOTAL_US);
     task_start(probe_task);
 }
+
+/* Complete Mesa driver device-control adapter. The framework supplies the
+ * existing qualified owner and authenticates a live display lease per call. */
+#include "mesa_drm.h"
+#include "../drm/drm.h"
+struct savage_mesa_client {
+    struct render3d_service *service;
+    struct savage3d_device *device;
+    struct mesa_drm_config config;
+    struct mesa_drm *drm;
+};
+static int mesa_submit(void *ctx,const uint32_t *words,unsigned count)
+{
+    struct savage_mesa_client *m=ctx;
+    return savage3d_mesa_submit(m->device,&m->config,words,count);
+}
+static void *mesa_alloc(void *ctx,size_t bytes)
+{
+    struct savage_mesa_client *m=ctx;
+    return m->service->host.alloc(m->service->host.ctx,bytes);
+}
+static void mesa_free(void *ctx,void *p)
+{
+    struct savage_mesa_client *m=ctx;
+    m->service->host.free(m->service->host.ctx,p);
+}
+static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,
+    struct ciuki_drm_info *info,void **out)
+{
+    struct savage3d_device *d=s->device;
+    if(!d || !d->qualified || !d->fullsize_qualified || !d->perspective_qualified || d->lost ||
+        a->width>d->mode_width || a->height>d->mode_height ||
+        (a->format!=16 && a->format!=32) || (a->levels!=16 && a->levels!=24) ||
+        (a->format==16 && (!d->color565_qualified || a->levels==24)) ||
+        (a->levels==24 && !d->depth24_qualified)) return -EOPNOTSUPP;
+    struct savage_mesa_client *m=s->host.alloc(s->host.ctx,sizeof(*m)); if(!m) return -ENOMEM;
+    memset(m,0,sizeof(*m)); m->service=s; m->device=d;
+    struct mesa_drm_config *c=&m->config;
+    *c=(struct mesa_drm_config){.chipset=7,.width=a->width,.height=a->height,.color_bits=a->format,
+        .depth_bits=a->levels,.heap_first=s->heap_first,.heap_bytes=s->heap_end-s->heap_first};
+    c->color_pitch=(c->width*(c->color_bits/8)+127u)&~127u;
+    c->depth_pitch=(c->width*(c->depth_bits==16?2:4)+127u)&~127u;
+    uint32_t color=(c->color_pitch*((c->height+15)&~15u)+4095u)&~4095u;
+    uint32_t depth=(c->depth_pitch*((c->height+15)&~15u)+4095u)&~4095u;
+    c->front=c->heap_first+4096; c->back=c->front+color+8192; c->depth=c->back+color+8192;
+    uint32_t pool=s->heap_end-d->texture_bytes;
+    c->texture=pool+4096; c->texture_bytes=d->texture_bytes>=8192 ? (d->texture_bytes-8192)&~4095u : 0;
+    if(!c->texture_bytes || c->depth+depth+4096>pool || c->texture_bytes<SAVAGE3D_TEXTURE_MIN) {
+        s->host.free(s->host.ctx,m); return -ENOMEM;
+    }
+    *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=1,.chipset=c->chipset,.generation=s->generation,
+        .width=c->width,.height=c->height,.color_bits=c->color_bits,.depth_bits=c->depth_bits,
+        .heap_first=c->heap_first,.heap_bytes=c->heap_bytes,.front=c->front,.back=c->back,.depth=c->depth,
+        .color_pitch=c->color_pitch,.depth_pitch=c->depth_pitch,.texture=c->texture,.texture_bytes=c->texture_bytes,
+        .aperture_pitch=8192};
+    if(a->kind==CIUKI_DRM_QUERY) { *out=0; s->host.free(s->host.ctx,m); return 0; }
+    struct mesa_drm_host host={m,mesa_alloc,mesa_free,mesa_submit};
+    m->drm=mesa_drm_create(&host,c);
+    int e=m->drm ? mesa_drm_start(m->drm) : -ENOMEM;
+    /* Zero the whole private heap with explicit offscreen linear 2D fills.
+     * No stale pixels or texture bytes from a previous process are exposed. */
+    for(uint32_t at=c->heap_first;!e && at<c->heap_first+c->heap_bytes;) {
+        unsigned rows=(c->heap_first+c->heap_bytes-at)/4096u;
+        if(rows>256) rows=256;
+        uint32_t words[]={0x4bcc8c00u,at,0x10200400u,0,0,(rows<<16)|1024u};
+        e=mesa_submit(m,words,6); at+=rows*4096u;
+        if(!e) kpreempt_point();
+    }
+    if(!e) e=savage3d_mesa_guards(d,c,true);
+    if(e) { mesa_drm_destroy(m->drm); s->host.free(s->host.ctx,m); return e; }
+    *out=m; return 0;
+}
+static int mesa_close(void *ctx)
+{
+    if(!ctx) return 0;
+    struct savage_mesa_client *m=ctx;
+    if(m->service->busy || m->service->queued) return -EBUSY;
+    int e=m->service->backend->idle(m->device);
+    if(!e) e=savage3d_mesa_retire(m->device,&m->config);
+    if(e) return e;
+    struct render3d_service *s=m->service;
+    mesa_drm_destroy(m->drm); s->host.free(s->host.ctx,m); return 0;
+}
+static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes)
+{
+    struct savage_mesa_client *m=ctx;
+    return mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
+}
+static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write)
+{
+    struct savage_mesa_client *m=ctx;
+    return savage3d_mesa_transfer(m->device,&m->config,plane,at,data,bytes,write);
+}
+static int mesa_present(void *ctx,const struct fb_device *fb)
+{
+    struct savage_mesa_client *m=ctx;
+    int e=savage3d_mesa_guards(m->device,&m->config,false);
+    return e ? e : savage3d_mesa_present(m->device,&m->config,fb);
+}
+const struct drm_driver savage_mesa_drm_driver={.id=1,.open=mesa_open,.close=mesa_close,
+    .control=mesa_control,.transfer=mesa_transfer,.present=mesa_present};

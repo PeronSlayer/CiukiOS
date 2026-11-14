@@ -1,6 +1,9 @@
 /* GL 1.1 ABI personality over TinyGL and the scalar fragment backend.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#ifndef CIUKI_GL_NATIVE
+#include "mesa.h"
+#endif
 #include "../../libgl/software/profile.h"
 static int clampi(int x, int a, int b) { return x < a ? a : x > b ? b : x; }
 static float compat_clamp(float x, float a, float b) {
@@ -836,6 +839,9 @@ union gl_arg w32_gl_dispatch(unsigned id, const union gl_arg *a) {
   struct gl_context *c = gl_current();
   if (!c)
     return result;
+#ifndef CIUKI_GL_NATIVE
+  if(gl_mesa_dispatch(c,id,a,&result)) return result;
+#endif
   if (!c->tiny.in_begin && id != ID_glGetError &&
       !gl_refresh_target(c, c->dc)) {
     gl_error(c, GL_INVALID_OPERATION);

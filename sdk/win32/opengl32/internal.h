@@ -59,6 +59,8 @@ struct gl_texgen {
 };
 struct gl_context {
   struct gl_census *census;
+  void *mesa_private;
+  unsigned mesa_selected; /* Provider selection is permanent for this HGLRC. */
   struct gl_hw_context *hardware;
   unsigned hardware_failed; /* Permanent for this HGLRC, including resize/rebind. */
   const char *path_reason;
@@ -68,7 +70,7 @@ struct gl_context {
   HGLRC handle;
   HDC dc;
   unsigned tid, format;
-  unsigned depth_bits, stencil_bits, doublebuffer, clear_stencil;
+  unsigned depth_bits, stencil_bits, alpha_bits, doublebuffer, clear_stencil;
   /* fx-t31: polygon-offset unit of the qualified device for this context's
    * 24-bit depth (gl_hw_caps.depth_unit), 1 for one step. Once a hardware
    * target was used its depth words have the device's resolution, so the
@@ -109,7 +111,7 @@ struct gl_context {
   unsigned frames, leased_window;
   unsigned logged_present_path;
   uint64_t logged_presents;
-  unsigned gamma_registered, gamma_valid, gamma_serial, gamma_token, gamma_generation;
+  unsigned gamma_registered, gamma_blocked, gamma_valid, gamma_serial, gamma_token, gamma_generation;
   HBITMAP back;
   /* f7-14 completion accounting shared by SwapBuffers and the native frame
    * boundary: draws/clears executed by the provider versus the scalar path,

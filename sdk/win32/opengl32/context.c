@@ -2,6 +2,7 @@
  * are selected only inside the common lock. SPDX-License-Identifier:
  * LGPL-2.1-or-later */
 #include "internal.h"
+#include "mesa.h"
 static struct gl_context *contexts[16];
 static unsigned serial, owner, depth;
 static volatile uint32_t mutex;
@@ -147,6 +148,7 @@ HGLRC W32API wglCreateContext(HDC dc) {
   }
   c->format = format;
   c->depth_bits = pfd.cDepthBits;
+  c->alpha_bits = pfd.cAlphaBits;
   c->stencil_bits = pfd.cStencilBits;
   c->doublebuffer = !!(pfd.dwFlags & PFD_DOUBLEBUFFER);
   c->sw.rgb565 = pfd.cColorBits <= 16;
@@ -220,6 +222,7 @@ BOOL W32API wglDeleteContext(HGLRC h) {
   struct gl_context *c = find(h);
   if (!c || (c->tid && c->tid != tid()))
     return 0;
+  gl_mesa_close(c);
   gl_hw_close(c);
   gl_census_close(c);
   for (unsigned i = 0; i < 16; i++)
@@ -245,6 +248,7 @@ BOOL W32API wglMakeCurrent(HDC dc, HGLRC h) {
   GL_GUARD;
   struct gl_context *old = gl_current(), *c = h ? find(h) : 0;
   if (old) {
+    gl_mesa_unbind(old);
     gl_hw_sync(old);
     old->tid = 0;
   }
@@ -268,8 +272,15 @@ BOOL W32API wglMakeCurrent(HDC dc, HGLRC h) {
   c->dc = dc;
   /* Quake probes device gamma immediately after MakeCurrent, before swapping. */
   gl_prepare_present(c, dc);
+  if(gl_mesa_bind(c)<0) { c->tid=0; return 0; }
   if (old!=c) gl_wgl_record("make-current","ready",dc,h,1);
   return 1;
+}
+void *gl_mesa_share_peer(struct gl_context *c) {
+  for(unsigned i=0;i<16;i++) if(contexts[i] && contexts[i]!=c && contexts[i]->share==c->share) {
+    void *p=gl_mesa_context(contexts[i]); if(p) return p;
+  }
+  return 0;
 }
 HGLRC W32API wglGetCurrentContext(void) {
   GL_GUARD;
@@ -283,7 +294,8 @@ HDC W32API wglGetCurrentDC(void) {
 }
 void *W32API wglGetProcAddress(const char *n) {
   GL_GUARD;
-  return gl_current() && n ? gl_extension(n) : 0;
+  struct gl_context *c=gl_current();
+  return c && n && (!c->mesa_private || gl_mesa_extension(n)) ? gl_extension(n) : 0;
 }
 BOOL W32API wglShareLists(HGLRC a, HGLRC b) {
   GL_GUARD;
@@ -296,6 +308,7 @@ BOOL W32API wglShareLists(HGLRC a, HGLRC b) {
   for (unsigned i = 1; i < GL_LISTS; i++)
     if (d->share->lists[i].reserved)
       return 0;
+  if(!gl_mesa_share(s,d)) return 0;
   release_share(d->share);
   d->share = s->share;
   d->share->refs++;
@@ -304,6 +317,12 @@ BOOL W32API wglShareLists(HGLRC a, HGLRC b) {
 }
 /* Font bridge GGO_BITMAP rows are DWORD-aligned, MSB first, top-down;
  * GL bitmap rows run bottom-up. Commands own a deep copy of their bitmap. */
+static const unsigned font_unpack_names[]={GL_UNPACK_ALIGNMENT,GL_UNPACK_ROW_LENGTH,
+    GL_UNPACK_SKIP_ROWS,GL_UNPACK_SKIP_PIXELS,GL_UNPACK_SWAP_BYTES,GL_UNPACK_LSB_FIRST};
+static void font_unpack_restore(struct gl_context *c,const int old[6]) {
+  if(c->mesa_private) for(unsigned i=0;i<6;i++) w32_glPixelStorei(font_unpack_names[i],old[i]);
+  else w32_copy(c->unpack,old,6*sizeof(int));
+}
 static BOOL fonts(HDC dc, DWORD first, DWORD count, DWORD base, int wide) {
   GL_GUARD;
   struct gl_context *c = gl_current();
@@ -313,20 +332,21 @@ static BOOL fonts(HDC dc, DWORD first, DWORD count, DWORD base, int wide) {
 
   int old[6];
   w32_copy(old, c->unpack, sizeof(old));
-  w32_fill(c->unpack, 0, sizeof(c->unpack));
-  c->unpack[0] = 1;
+  if(c->mesa_private) {
+    for(unsigned i=0;i<6;i++) { w32_glGetIntegerv(font_unpack_names[i],&old[i]); w32_glPixelStorei(font_unpack_names[i],i?0:1); }
+  } else { w32_fill(c->unpack,0,sizeof(c->unpack)); c->unpack[0]=1; }
   for (DWORD i = 0; i < count; i++) {
     GLYPHMETRICS m;
     DWORD n = w32_gdi_gl_glyph(dc, first + i, wide, &m, 0, 0);
     if (n == 0xffffffffu) {
-      w32_copy(c->unpack, old, sizeof(old));
+      font_unpack_restore(c,old);
       return 0;
     }
     uint8_t *bits = n ? gl_alloc(n) : 0, *flipped = n ? gl_alloc(n) : 0;
     if (n && (!bits || !flipped)) {
       gl_dealloc(bits);
       gl_dealloc(flipped);
-      w32_copy(c->unpack, old, sizeof(old));
+      font_unpack_restore(c,old);
       return 0;
     }
     if (n) {
@@ -334,7 +354,7 @@ static BOOL fonts(HDC dc, DWORD first, DWORD count, DWORD base, int wide) {
       if (r != n) {
         gl_dealloc(bits);
         gl_dealloc(flipped);
-        w32_copy(c->unpack, old, sizeof(old));
+        font_unpack_restore(c,old);
         return 0;
       }
       unsigned pitch = (m.gmBlackBoxX + 31) / 32 * 4,
@@ -351,7 +371,7 @@ static BOOL fonts(HDC dc, DWORD first, DWORD count, DWORD base, int wide) {
     gl_dealloc(bits);
     gl_dealloc(flipped);
   }
-  w32_copy(c->unpack, old, sizeof(old));
+  font_unpack_restore(c,old);
   return !c->error;
 }
 BOOL W32API wglUseFontBitmapsA(HDC d, DWORD f, DWORD n, DWORD b) {
@@ -370,6 +390,7 @@ BOOL W32API w32_gl_swap(HDC dc) {
     return 0;
   if (!gl_present(c, 0))
     return 0;
+  if(c->mesa_private) { c->frames++; return 1; }
   /* After a GPU swap the front buffer is the completed presentation copy,
    * read only when the CPU reads, draws or presents the front (f7-15). */
   if (c->doublebuffer && !gl_hw_swap_front(c)) {
@@ -390,8 +411,10 @@ BOOL W32API w32_gl_swap(HDC dc) {
 void W32API CiukiGlThreadExit(void) {
   GL_GUARD;
   struct gl_context *c = gl_current();
-  if (c)
+  if (c) {
+    gl_mesa_unbind(c);
     c->tid = 0;
+  }
 }
 /* fx-exitq3b: lpReserved non-NULL is ExitProcess. The other threads are
  * terminated, perhaps inside GL with a context half updated. Microsoft,
@@ -425,6 +448,7 @@ BOOL W32API GlDllMain(void *m, DWORD why, void *reserved) {
         contexts[i]->tid = 0;
         wglDeleteContext(contexts[i]->handle);
       }
+    gl_mesa_shutdown();
   }
   return 1;
 }

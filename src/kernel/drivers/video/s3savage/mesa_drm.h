@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: MIT
+ * Private owner interface. All offsets are inside one process's reserved
+ * heap. The outer transport authenticates the display lease for every call. */
+#ifndef CIUKI_MESA_DRM_H
+#define CIUKI_MESA_DRM_H
+#include <stdint.h>
+#include <stddef.h>
+struct mesa_drm;
+struct mesa_drm_host {
+    void *ctx;
+    void *(*alloc)(void *,size_t);
+    void (*free)(void *,void *);
+    int (*submit)(void *,const uint32_t *,unsigned);
+};
+struct mesa_drm_config {
+    uint32_t chipset,width,height,color_bits,depth_bits;
+    uint32_t heap_first,heap_bytes;
+    uint32_t front,back,depth,color_pitch,depth_pitch,texture,texture_bytes;
+};
+struct mesa_drm_stats { uint64_t submissions,words,draws,rejected; };
+struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *,const struct mesa_drm_config *);
+void mesa_drm_destroy(struct mesa_drm *);
+/* Private UAPI command argument after the outer transport has copied it and
+ * replaced all client pointers with checked kernel buffers. */
+int mesa_drm_ioctl(struct mesa_drm *,unsigned,void *,size_t);
+int mesa_drm_start(struct mesa_drm *);
+int mesa_drm_wire_control(struct mesa_drm *,unsigned,unsigned,void *,uint32_t,uint32_t *);
+void mesa_drm_get_stats(const struct mesa_drm *,struct mesa_drm_stats *);
+#endif

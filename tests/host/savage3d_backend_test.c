@@ -5,6 +5,7 @@
 #include "savage2d_fixture.inc"
 #include <math.h>
 #include "../../src/kernel/drivers/video/s3savage/savage3d.h"
+#include "../../src/kernel/drivers/video/s3savage/mesa_drm.h"
 #include "../../sdk/win32/opengl32/encode.h"
 static struct savage3d_device gpu3d;
 static struct render3d_service scratch3d;
@@ -1124,9 +1125,46 @@ static void t23_phase2_3d(void)
 }
 #include "savage3d_probe2.inc"
 #include "savage3d_q3.inc"
+static void mesa_transfers3d(void)
+{
+    prepare(32);m.exact_clock=true;
+    gpu3d=(struct savage3d_device){.engine=&test_engine,.qualified=true,.generation=42,
+        .heap={0x800000,sizeof(ram3d)},.memory={0,memory_read3d,memory_write3d,lock3d,unlock3d}};
+    test_engine.render3d_qualified=true;
+    for(unsigned color=16;color<=32;color+=16) for(unsigned depth=16;depth<=24;depth+=8) {
+        struct mesa_drm_config c={.width=64,.height=32,.color_bits=color,.depth_bits=depth,
+            .front=0x801000,.back=0x811000,.depth=0x821000,.texture=0x831000,.texture_bytes=4096};
+        c.color_pitch=64*(color/8);c.depth_pitch=64*(depth==16?2:4);
+        for(unsigned region=CIUKI_DRM_FRONT;region<=CIUKI_DRM_DEPTH;region++) {
+            unsigned bpp=region==CIUKI_DRM_DEPTH ? (depth==16?2:4) : color/8;
+            uint32_t base=region==CIUKI_DRM_FRONT ? c.front : region==CIUKI_DRM_BACK ? c.back : c.depth;
+            unsigned pitch=64*bpp,bytes=pitch*c.height;
+            unsigned char input[8192],output[8192];
+            memset(ram3d,0x7a,sizeof(ram3d));
+            for(unsigned i=0;i<bytes;i++) input[i]=(unsigned char)(i*13+i/pitch);
+            CHECK(!savage3d_mesa_transfer(&gpu3d,&c,region,0,input,bytes,true));
+            for(unsigned y=0;y<c.height;y++) for(unsigned x=0;x<c.width;x++) {
+                uint32_t value=0;memcpy(&value,input+(y*c.width+x)*bpp,bpp);
+                CHECK(load3d(destination3d(base,pitch,bpp,x,y),bpp)==value);
+            }
+            CHECK(load3d(base+bytes,4)==0x7a7a7a7au);
+            /* Seed the physical target independently of the transfer loop. */
+            for(unsigned y=0;y<c.height;y++) for(unsigned x=0;x<c.width;x++)
+                store3d(destination3d(base,pitch,bpp,x,y),0x12345678u+y,bpp);
+            CHECK(!savage3d_mesa_transfer(&gpu3d,&c,region,0,output,bytes,false));
+            for(unsigned y=0;y<c.height;y++) for(unsigned x=0;x<c.width;x++) {
+                uint32_t value=0;memcpy(&value,output+(y*c.width+x)*bpp,bpp);
+                CHECK(value==((0x12345678u+y)&(bpp==2?65535u:UINT32_MAX)));
+            }
+            CHECK(!locks && !gpu3d.dirty && !m.reg[0x48c40/4]);
+        }
+    }
+    puts("Mesa attachment transfers: full-height front/back/depth, RGB565/RGBA8888 x D16/D24, physical rows and guard sentinel PASS");
+}
 int main(int argc,char **argv)
 {
     setvbuf(stdout,0,_IONBF,0);
+    if(argc==2 && !strcmp(argv[1],"mesa-transfer")) { mesa_transfers3d();return failures?1:0; }
     /* The existing cases test the precision oracle itself; "nogate" runs the
      * owner's 2026-11-10 default (oracle off, diagnostics only). */
     savage3d_precision_gate=!(argc==2 && !strcmp(argv[1],"nogate"));

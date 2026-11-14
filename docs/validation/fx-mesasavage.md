@@ -1,0 +1,185 @@
+# Mesa Savage port validation
+
+This implements [fx-mesasavage](../directives/fx-mesasavage.md). Original sources
+are pinned by `third_party/mesa-7.11.2/UPSTREAM.json` and
+`third_party/linux-savage-drm/SHA256SUMS`. The build report
+`build/codex/fx-mesasavage-report.md` records exact commands and results.
+
+## Primary sources and resulting decisions
+
+Round 2 (`fx-mesafix`) decisions: force the new verifier's first scissor
+emission because its software cache has no hardware provenance; retain the
+original Linux clip emitter unchanged. Retirement reads the private guards only
+after idle proof on the serialized display worker, without normal drawing
+admission or raster qualification. Attachment aliases use 4096-byte rows for
+16-bit storage and 8192 for 32-bit storage, as the existing owner and original
+Mesa `savage_xmesa.c` aperture setup require. Restore the archive's fatal
+submission, allocation and event error branches verbatim: Mesa's command and
+vertex allocators assume a returning flush freed space. No kernel panic is
+involved. Provider selection is fixed at the first WGL bind so fallback objects
+and matrices cannot be discarded by a later lease. A single-buffer WGL swap
+finishes/presents the front attachment without calling the driver's back copy,
+consistent with [Microsoft SwapBuffers](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-swapbuffers).
+The Mesa archive index and Microsoft documentation were read online again;
+exact Linux kernel.org and stable-maintainer mirror fetches were unavailable
+through the browsing proxy. Pinned local originals remain the byte authority.
+DRM OPEN now uses the existing service counter's preincrement convention:
+zero denotes a fresh service, its first allocated handle is one, and exhausted
+counters are rejected. The real-owner regression exposed the previous
+zero-counter rejection, which fixtures had hidden by seeding the counter.
+
+- [Mesa 7.11.2 release](https://archive.mesa3d.org/older-versions/7.x/7.11.2/): keep the complete Savage directory and original classic/GLSL source lists, templates and builtin profiles. There are eight Savage C translation units; this release has no separate `savage_init.c`. Initialization is in `savage_xmesa.c`.
+- [Mesa 8.0 removal record](https://docs.mesa3d.org/relnotes/8.0.html): confirms that the DRI1 Savage driver disappeared in 8.0.
+- [Linux stable v6.1.100 state verifier](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/savage/savage_state.c?h=v6.1.100), [BCI engine](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/savage/savage_bci.c?h=v6.1.100), [UAPI](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/uapi/drm/savage_drm.h?h=v6.1.100): local supplied originals match every pinned hash. Internet fetches of the exact Linux files were blocked by the browsing proxy; no claim of online byte verification is made. The original register masks, texture-address checks, fake-DMA PIO allocator and event aging are retained. Linux lifecycle/AGP/DMA setup is excluded because the existing Ciuki owner remains authoritative.
+
+The original Linux DRI trust model permits device-wide framebuffer targets.
+Ciuki binds all render, depth and texture extents to an authenticated exclusive
+heap. An additional preflight checks full texture footprints, finite vertices,
+index bounds, clips and private target descriptors. Original verifier output
+is staged transactionally: an invalid tail emits no valid prefix.
+
+## Upstream Mesa modifications (every changed hunk)
+
+Original bytes are available from the pinned archive. References below identify
+every non-generated changed hunk in the vendored tree.
+
+| File and new line | Platform reason |
+| --- | --- |
+| `third_party/mesa-7.11.2/src/glsl/builtins/tools/generate_builtins.py:20`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/generate_builtins.py:56`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/generate_builtins.py:62`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/generate_builtins.py:78`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/generate_builtins.py:85`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/generate_builtins.py:95`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/generate_builtins.py:97`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/generate_builtins.py:112`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/generate_builtins.py:189`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/generate_builtins.py:196`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/generate_builtins.py:198`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/generate_builtins.py:237`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/generate_builtins.py:252`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/generate_builtins.py:260` | Mechanical Python 3 text I/O, print, dictionary and subprocess conversion; generated IR/profiles still use the original compiler. |
+| `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:4`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:58`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:63`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:65`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:68`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:72`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:74`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:76`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:80`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:82`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:85`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:87`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:92`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:94`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:98`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:100`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:102`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:106`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:108`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:110`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:119`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:123`, `third_party/mesa-7.11.2/src/glsl/builtins/tools/texture_builtins.py:549` | Mechanical Python 3 print conversion for reproducible original builtins. |
+| `third_party/mesa-7.11.2/src/mesa/drivers/common/driverfuncs.c:66`, `third_party/mesa-7.11.2/src/mesa/drivers/common/driverfuncs.c:95` | Exact GLuint callback prototype around the original mesa_format chooser (UBSan function-type check). |
+| `third_party/mesa-7.11.2/src/mesa/drivers/dri/common/dri_util.c:44` | Use unsigned int instead of a nonstandard uint typedef absent from SDK headers. |
+| `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savage_3d_reg.h:705` | Cast the alpha byte to unsigned before shifting into bit 31 (UBSan). |
+| `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savage_xmesa.c:287`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savage_xmesa.c:368`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savage_xmesa.c:404`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savage_xmesa.c:614`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savage_xmesa.c:627`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savage_xmesa.c:640`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savage_xmesa.c:651`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savage_xmesa.c:663` | Exact texture-destruction callback prototype; deterministic five-plane RAM alias spacing replaces the fixed 16 MiB MMIO-aperture spacing. Original 80 MiB layout gives the same offsets. |
+| `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagespan.c:234`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagespan.c:237`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagespan.c:245` | Synchronize copied attachment shadows only at actual swrast span start/finish; count software span entry. |
+| `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:279`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:310`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:434`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:651`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:1067`, `third_party/mesa-7.11.2/src/mesa/drivers/dri/savage/savagetex.c:1831` | Unsigned bit-31 dirty/alpha shifts, exact texture-format callback return type and a dirty-object upload notification after original texture tiling. |
+| `third_party/mesa-7.11.2/src/mesa/main/colormac.h:175`, `third_party/mesa-7.11.2/src/mesa/main/colormac.h:178` | Unsigned alpha shifts in packed colors (UBSan). |
+| `third_party/mesa-7.11.2/src/mesa/main/compiler.h:63` | Clang/MSVC target uses the CRT fixed-width typedefs rather than conflicting handwritten ones. |
+| `third_party/mesa-7.11.2/src/mesa/main/querymatrix.c:39`, `third_party/mesa-7.11.2/src/mesa/main/querymatrix.c:73` | Use Ciuki/newlib fpclassify and avoid the legacy MSVC-only classification branch under Clang. |
+| `third_party/mesa-7.11.2/src/mesa/vbo/vbo_exec_draw.c:248` | Unsigned bit-31 vertex-attribute mask (UBSan). |
+
+## Linux and declaration-header modifications
+
+| File and new line | Platform reason |
+| --- | --- |
+| `third_party/linux-savage-drm/savage_bci.c:26`, `third_party/linux-savage-drm/savage_bci.c:37`, `third_party/linux-savage-drm/savage_bci.c:47`, `third_party/linux-savage-drm/savage_bci.c:49`, `third_party/linux-savage-drm/savage_bci.c:221`, `third_party/linux-savage-drm/savage_bci.c:336`, `third_party/linux-savage-drm/savage_bci.c:437`, `third_party/linux-savage-drm/savage_bci.c:521`, `third_party/linux-savage-drm/savage_bci.c:560`, `third_party/linux-savage-drm/savage_bci.c:942`, `third_party/linux-savage-drm/savage_bci.c:994`, `third_party/linux-savage-drm/savage_bci.c:1099` | Exclude Linux lifecycle, AGP and real-DMA paths; retain original event and fake-DMA PIO algorithms. Existing qualified Ciuki owner submits the staged output. |
+| `third_party/linux-savage-drm/savage_drv.h:29`, `third_party/linux-savage-drm/savage_drv.h:31`, `third_party/linux-savage-drm/savage_drv.h:33`, `third_party/linux-savage-drm/savage_drv.h:39`, `third_party/linux-savage-drm/savage_drv.h:141`, `third_party/linux-savage-drm/savage_drv.h:501`, `third_party/linux-savage-drm/savage_drv.h:506`, `third_party/linux-savage-drm/savage_drv.h:515`, `third_party/linux-savage-drm/savage_drv.h:528` | Private compatibility types, port pointer, staged BCI output and logical completed-event read; normal Linux branch retained. |
+| `third_party/linux-savage-drm/savage_drm.h:29`, `third_party/linux-savage-drm/savage_drm.h:31` | The private kernel-port types replace drm.h; original userspace UAPI layout is unchanged. |
+| `third_party/linux-savage-drm/savage_state.c:26`, `third_party/linux-savage-drm/savage_state.c:34`, `third_party/linux-savage-drm/savage_state.c:888`, `third_party/linux-savage-drm/savage_state.c:897`, `third_party/linux-savage-drm/savage_state.c:903` | Private offscreen swap explicitly specifies both front destination and back source bitmap descriptors; no implicit global/visible destination. |
+| `third_party/libdrm-headers/drm.h:39` | Private Ciuki target fixed-width typedefs and ioctl encodings; Linux host tests use the original Linux typedefs. No libdrm runtime or Linux mmap/authentication is linked. |
+
+`src/glsl/builtin_function.cpp` is generated from the original GLSL compiler,
+builtin IR and profiles by `sdk/mesa/generate_builtins.py`; it is not a hand
+implementation or a stub. Wine headers are unmodified and hashed in their
+manifest. Per-file notices and license texts are retained and included in
+the normal image license inventory.
+
+`savageioctl.c` is restored byte-for-byte to the pinned Mesa archive, including
+all fatal submission/allocation/event branches. A fresh archive comparison
+confirms that every remaining changed Mesa file/hunk appears in the inventory
+above. No Linux vendor file changed during Round 2.
+
+## Platform boundary
+
+- `sdk/mesa/build.py` selects the original classic/GLSL lists and all eight
+  Savage C units. Native SDK, host and PE use the same static core. The PE
+  build uses the existing Wine CRT declarations, private constructor/exit
+  callbacks and C99 adapters for exports absent from msvcrt. The import list
+  is checked against pinned Wine 10.0 declarations. TinyGL CRT symbols use
+  a separate namespace, avoiding mixed-allocator frees.
+- [Intel opcode specification update, erratum 010](https://www.intel.com/content/dam/www/public/us/en/documents/specification-updates/8th-gen-core-family-spec-update.pdf) documents the BSF/TZCNT prefix alias. Clang spells some baseline i686 bit scans as `rep bsfl`. The PE
+  recipe removes only these redundant prefixes from compiler assembly. An
+  actual BMI mnemonic still fails the unchanged instruction allowlist.
+  PE jump tables are disabled so their embedded absolute-address data cannot
+  be mistaken for code by the final DLL instruction audit. Both object and
+  final DLL audits remain mandatory; SIMD remains in the existing dispatched
+  worker only.
+- The shared `dri_platform.c` owns libdrm symbols and fake-fd registration once; families supply command, mapping metadata and version callbacks.
+  The static loader substitutes RAM shadows for the five linear aperture
+  aliases. Original tiling and texture heap/LRU work stay in Savage. Only
+  dirty texture objects upload. Actual software span access performs bounded
+  attachment synchronization; normal Q3 draws and swaps do no attachment
+  readback. Driver submission/event/allocation failures terminate the client
+  as upstream requires; failed flushes never return to the buffer allocators.
+- `src/kernel/drivers/video/drm/` owns exclusive heap reservation and
+  process/lease/token/generation/handle checks. Native `/dev/dri/card0` and
+  Win32 `W32_RENDER3D` share the copied wire dispatcher on the display worker.
+  Native byte I/O is rejected. No mapping or DMA authority is exported.
+- The Savage module adds full-footprint texture checks (including upstream
+  dMax), finite/coordinate/index bounds and transactional output staging
+  around the complete original Linux verifier. Staging is charged to the
+  existing renderer memory ledger. Private targets have full-page guards.
+- The existing Savage owner handles PIO FIFO windows, idle/event fences,
+  clock/power sequencing, shared-state restoration, hang recovery and
+  quarantine. Qualification is required for the requested color/depth mode.
+  Only authenticated PRESENT reaches the visible framebuffer.
+- The WGL bridge forwards exact cdecl Mesa prototypes behind the existing
+  stdcall exports (TinyGL has a signed internal GLenum, Mesa uses unsigned).
+  It retains the old provider when Mesa cannot be admitted initially. Mesa
+  contexts share one device and the original shared GL/DRI texture state.
+  Unbinding flushes and clears the Mesa current context. Front-buffer flush
+  and single-buffer defaults follow Mesa; double-buffer swap uses its blit.
+  Provider selection is permanent after the first bind, including failure to
+  acquire a lease. Single-buffer swap never copies the unused back attachment.
+
+## Validation boundary and integration limits
+
+The host fixtures prove command/state coverage and rejection, ownership and
+accounting; their FIFO/DRM mocks do not prove raster precision or T23 timing.
+The lead must run the canonical build and hardware/acceptance evidence. No
+QEMU, image build or systemd scope is run by the implementer.
+
+A Mesa context is bound to one lease generation, geometry and color/depth
+format. A changed lease or geometry fails binding/presentation explicitly;
+it does not silently rebuild the GL context and lose application state.
+The existing provider still handles windows that have no delegated display
+lease. AGP, real vertex DMA, PCI ownership and chip nomination remain outside
+this port's admission. See [reuse boundaries](../design/mesa-drm-port.md).
+
+## Device gamma capability
+
+[Microsoft GetDeviceGammaRamp](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-getdevicegammaramp)
+defines success for drivers with downloadable hardware ramps.
+[Quake III's original gamma probe](https://github.com/id-Software/Quake-III-Arena/blob/master/code/win32/win_gamma.c)
+uses that result to select its gamma path. The existing GDI software presenter
+can apply a lease ramp during its CPU copy. The direct Mesa GPU path cannot
+apply that ramp without a new qualified DAC path or a full-frame CPU readback.
+It therefore unregisters software gamma and uses the private GDI blocker seam
+while active. Get/SetDeviceGammaRamp return FALSE for that route, including
+when another software presenter is registered. This avoids accepting a ramp
+that would be ignored and preserves normal application capability fallback.
+No DAC/scanout programming or per-frame CPU readback is introduced. The old
+provider retains its existing gamma capability after Mesa closes.
+
+The shared DRI configuration personality parses each driver's compiled XML
+option defaults, independent of chip-specific option names. Savage's adapter
+then explicitly forces PIO and the local heap. This keeps libdrm exports,
+fake-fd allocation and schema-default handling shared when another DRI family
+is added; its adapter does not duplicate those global symbols.
+
+## Final host evidence
+
+The SDK link comprises 298 translation units and has no undefined or duplicate
+strong external symbols against the installed SDK archives. The eleven kernel
+port objects also have no duplicate external definitions. Real Mesa Q3-state
+replay passes twelve hostile-request rejections and 65,540 event completions
+across the original 16-bit wrap. The production WGL fixture records ten GPU
+frames, zero software spans/fallback draws, and 1,050,624 initial texture-upload
+bytes with no upload on the following nine unchanged frames. The native device
+node fixture passes with zero remaining descriptors, pins, pages or fixture
+allocations. Eight focused render3d regressions and all existing Savage-family
+cases pass. The ABI oracle passes 4,239 layout checks; API documentation is
+regenerated.
+
+Default ASan runs reach the focused functional assertions, then fail at
+LeakSanitizer teardown because the sandbox prohibits ptrace. Leak detection
+was not disabled; completed leak checks remain necessary outside this sandbox.
+An earlier full-filesystem fixture attempt also finds an unchanged host
+alignment defect in `src/kernel/proc/clock.c:151`. The focused device-node test
+does not claim coverage of that unrelated matrix.
+
+Target stack-usage records cover 6,558 functions with no dynamic-frame records.
+The largest single frame is 327,980 bytes in `_swrast_CopyPixels`; this census
+does not establish whole-call-chain stack high-water. No memory/stack limit was
+changed. The report records exact commands, remaining broad regressions, DLL
+hashes and the lead's canonical-image/acceptance/T23 validation requirements.

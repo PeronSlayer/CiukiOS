@@ -729,16 +729,34 @@ static bool window_closed(struct savage2d *s,const struct bci_budget *window)
 {
     return s->io.now_us(s->io.ctx)-window->start>=WAIT_US || s->stream.reads>=SLICED_POLLS;
 }
-int savage2d_render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed)
+/* Lengths of the trusted, fully verified Linux DRM output. No client can
+ * call this transport or supply raw BCI packets. Keep the ordinary render3d
+ * stream's strict triangle-list contract unchanged. */
+static unsigned mesa_packet_words(uint32_t h)
+{
+    if((h&0xff000000u)==0x96000000u) return 1+((h>>16)&255u);
+    if((h&0xf8000000u)==0x80000000u) {
+        unsigned stride=10;
+        for(unsigned i=0;i<8;i++) stride-=(h>>i)&1u;
+        unsigned n=(h>>16)&255u;
+        return n ? 1+n*stride : 0;
+    }
+    if(h==0x4bcc8c00u) return 6; /* clear to explicit PBD */
+    if(h==0x4bcc0cc0u) return 8; /* swap: explicit destination and source */
+    if((h&0xffff0000u)==0x98000000u || h==0x40000000u ||
+       (h&0xfffcffffu)==0xc0000000u) return 1;
+    return 0;
+}
+static int render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *consumed,bool mesa)
 {
     if (consumed) *consumed=0;
     /* Only validated triangle-list packets may enter this stream. Validate
      * every header/length before sync or the first MMIO write. */
-    if (!s || !words || !n || n>256u*28u || !consumed) return -EINVAL;
+    if (!s || !words || !n || n>(mesa ? 131072u : 256u*28u) || !consumed) return -EINVAL;
     unsigned triangles=0;
     for (unsigned at=0;at<n;) {
-        unsigned size=words[at]==0x800300c8u ? 22 : words[at]==0x80030008u ? 28 : 0;
-        if (!size || size>n-at || ++triangles>256) return -EINVAL;
+        unsigned size=mesa ? mesa_packet_words(words[at]) : words[at]==0x800300c8u ? 22 : words[at]==0x80030008u ? 28 : 0;
+        if (!size || size>n-at || (!mesa && ++triangles>256)) return -EINVAL;
         at+=size;
     }
     if (!s->active || s->quarantined) return -EIO;
@@ -765,7 +783,7 @@ int savage2d_render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n
             /* The window is a submission limit checked between commands
              * only; the first command always goes (progress per window). */
             if (at && window_closed(s,&window)) { s->stream.closed=true; break; }
-            unsigned size=words[at]==0x800300c8u ? 22 : 28;
+            unsigned size=mesa ? mesa_packet_words(words[at]) : words[at]==0x800300c8u ? 22 : 28;
             struct bci_budget command={.start=s->io.now_us(s->io.ctx),.untimed=true,.deadline=deadline,.yield_after=yield_after};
             e=fifo_send_budget(s,words+at,size,&command);
             stream_merge(s,&command);
@@ -793,6 +811,10 @@ int savage2d_render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n
     }
     s->pause=pause; return e;
 }
+int savage2d_render3d_stream(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done)
+{ return render3d_stream(s,p,n,done,false); }
+int savage2d_drm_stream(struct savage2d *s,const uint32_t *p,unsigned n,unsigned *done)
+{ return render3d_stream(s,p,n,done,true); }
 /* One window for the whole list: a list that does not fit is refused with
  * the engine proven idle (-ETIMEDOUT, contained), never left half-written. */
 int savage2d_render3d_batch(struct savage2d *s,const uint32_t *words,unsigned n)
