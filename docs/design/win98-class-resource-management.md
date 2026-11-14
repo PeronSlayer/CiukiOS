@@ -301,7 +301,14 @@ finite batch. Memory pressure may evict DATA without a flush; it cannot
 evict dependent metadata out of order. Metadata pressure waits for the timed
 boundary or reports an allocation/admission error rather than silently
 publishing an unsafe length. The byte count is initialized sectors, including
-zeroed gaps; a transaction crossing the byte limit checkpoints on retirement.
+zeroed gaps. A transaction crossing the byte limit checkpoints on retirement
+as follows.
+fx-is5hl: with a live storage writer, crossing the byte/age boundary requests
+an immediate worker checkpoint instead of draining in the ordinary write's
+META phase. The existing C1 admission budget bounds debt until that worker
+freezes the finite batch. Standalone caches without a worker retain synchronous
+checkpointing. Explicit sync and pressure assistance remain synchronous, and
+admission still waits for a batch already frozen by C2.
 If pressure submits all DATA before the caller admits metadata, the device
 retains the ordered batch's timed flush debt even with no dirty cache sectors.
 

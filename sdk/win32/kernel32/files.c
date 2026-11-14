@@ -648,15 +648,32 @@ BOOL W32API FindNextFileA(HANDLE h, WIN32_FIND_DATAA *out) {
   return k32_file(&a) && find_data(&info, out);
 }
 BOOL W32API FindClose(HANDLE h) { return CloseHandle(h); }
-static BOOL disk_info(const char *root, struct ciuki_w32_disk_info *info) {
+static BOOL disk_query(const char *root, struct ciuki_w32_disk_info *info, DWORD flags) {
   char path[778];
   if (root && !k32_path(root, path))
     return 0;
   struct ciuki_w32_file_args a = {.action = W32_F_DISK,
+                                  .flags = flags,
                                   .path = root ? K32_PTR(path) : 0,
                                   .buffer = K32_PTR(info),
                                   .bytes = sizeof(*info)};
   return k32_file(&a);
+}
+static BOOL disk_info(const char *root, struct ciuki_w32_disk_info *info) {
+  return disk_query(root, info, 0);
+}
+static BOOL disk_root(const char *p) {
+  if (!p) return 1;
+  DWORD n=w32_strlen(p);
+  if (n && (p[n-1]=='\\' || p[n-1]=='/')) {
+    if (n==1 || (n==3 && p[1]==':')) return 1;
+    if (n>4 && (p[0]=='\\' || p[0]=='/') && (p[1]=='\\' || p[1]=='/')) {
+      unsigned parts=0;
+      for (DWORD i=2;i<n;i++) if (p[i]=='\\' || p[i]=='/') parts++;
+      if (parts==2) return 1;
+    }
+  }
+  SetLastError(3); return 0;
 }
 /* fx-emptydrive: an empty CD-ROM or floppy drive answers ERROR_NOT_READY
  * (21) with its record filled: the drive exists (GetLogicalDrives bit,
@@ -678,7 +695,7 @@ DWORD W32API GetLogicalDrives(void) {
 }
 DWORD W32API GetDriveTypeA(const char *p) {
   struct ciuki_w32_disk_info i;
-  return disk_present(p, &i) ? i.type : 1;
+  return disk_root(p) && disk_present(p, &i) ? i.type : 1;
 }
 DWORD W32API GetLogicalDriveStringsA(DWORD cap, char *out) {
   DWORD bits = GetLogicalDrives(), n = 0;
@@ -709,7 +726,7 @@ BOOL W32API GetDiskFreeSpaceA(const char *p, DWORD *spc, DWORD *bps,
     return 0;
   }
   struct ciuki_w32_disk_info i;
-  if (!disk_info(p, &i))
+  if (!disk_root(p) || !disk_info(p, &i))
     return 0;
   uint64_t f = ((uint64_t)i.free_high << 32) | i.free_low,
            t = ((uint64_t)i.total_high << 32) | i.total_low;
@@ -717,16 +734,20 @@ BOOL W32API GetDiskFreeSpaceA(const char *p, DWORD *spc, DWORD *bps,
     f = 0x7fffffff;
   if (t > 0x7fffffff)
     t = 0x7fffffff;
-  *spc = i.cluster_bytes / i.sector_bytes;
+  /* Microsoft KB 231497: every 95/98 version caps cluster counts at
+   * 65536, adjusting the reported geometry for FAT32 compatibility. */
+  uint64_t cluster=i.cluster_bytes;
+  while (t / cluster > 65536u) cluster*=2;
+  *spc = (DWORD)(cluster / i.sector_bytes);
   *bps = i.sector_bytes;
-  *free_clusters = (DWORD)(f / i.cluster_bytes);
-  *total_clusters = (DWORD)(t / i.cluster_bytes);
+  *free_clusters = (DWORD)(f / cluster);
+  *total_clusters = (DWORD)(t / cluster);
   return 1;
 }
 BOOL W32API GetDiskFreeSpaceExA(const char *p, uint64_t *available,
                                 uint64_t *total, uint64_t *free) {
   struct ciuki_w32_disk_info i;
-  if (!disk_info(p, &i))
+  if (!disk_query(p, &i, W32_DISK_DIRECTORY))
     return 0;
   uint64_t f = ((uint64_t)i.free_high << 32) | i.free_low,
            t = ((uint64_t)i.total_high << 32) | i.total_low;
@@ -742,7 +763,7 @@ BOOL W32API GetVolumeInformationA(const char *p, char *label, DWORD label_size,
                                   DWORD *serial, DWORD *component, DWORD *flags,
                                   char *fs, DWORD fs_size) {
   struct ciuki_w32_disk_info i;
-  if (!disk_info(p, &i))
+  if (!disk_root(p) || !disk_info(p, &i))
     return 0;
   if ((label && w32_strlen(i.label) >= label_size) ||
       (fs && w32_strlen(i.filesystem) >= fs_size)) {

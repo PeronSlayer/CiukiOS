@@ -247,10 +247,14 @@ struct cache_completion {
 };
 int cache_barrier_record(struct block_cache *, struct blkdev *, struct cache_completion *);
 int cache_completion(struct block_cache *, struct blkdev *, struct cache_completion *);
+/* Hint validation under namespace ownership: short FIFO metadata lock only,
+ * no request-scoped lock polling, allocation, transport or durability wait. */
+bool cache_lookup_version(struct block_cache *, struct blkdev *, uint64_t *accepted, uint32_t *epoch);
 int cache_group_begin(struct block_cache *, struct blkdev *, uint64_t *group);
 int cache_barrier(struct block_cache *, struct blkdev *);
 int cache_write_ordered(struct block_cache *, struct blkdev *, uint64_t, const void *, enum cache_ordered_stage);
-/* Check the 1 MiB/1 second lazy boundary; no completion flush. */
+/* Check the 1 MiB/1 second lazy boundary; wake the live writer, or drain
+ * synchronously if none is online. No completion flush. */
 int cache_ordered_tick(struct block_cache *, struct blkdev *);
 /* No transport, no DMA-pin retirement. Cancel queues at the physical owner. */
 void cache_media_lost(struct block_cache *, struct blkdev *);

@@ -19,6 +19,8 @@ extern int gdi_host_fonts(const char *, const char *);
 #define FIXTURE ((HINSTANCE)(uintptr_t)0x400000)
 static char fonts_dir[512], install_dir[512], drive_dir[512], out_dir[512];
 static char host_cwd[260] = "C:\\";
+static BOOL is5_drives;
+static char is5_cwd_c[260]="C:\\", is5_cwd_e[260]="E:\\";
 
 /* ---- files: C:\WINDOWS\FONTS is the union of the read-only system faces
  * and the writable install directory; other C:\ paths map under drive_c. */
@@ -34,9 +36,10 @@ static int host_path(const char *w32, char *out, size_t cap, int writing) {
   }
   int native=!strncmp(w32,CP_ROOT,sizeof(CP_ROOT)-1) &&
              (w32[sizeof(CP_ROOT)-1]=='/' || !w32[sizeof(CP_ROOT)-1]);
-  if (!native && strncasecmp(w32, "C:\\", 3))
+  BOOL drive_e=is5_drives && !strncasecmp(w32,"E:\\",3);
+  if (!native && !drive_e && strncasecmp(w32, "C:\\", 3))
     return 0;
-  snprintf(out, cap, "%s/%s", drive_dir, native ? w32+1 : w32+3);
+  snprintf(out, cap, "%s/%s%s", drive_dir, drive_e ? "E/" : "", native ? w32+1 : w32+3);
   for (char *p = out + strlen(drive_dir); *p; p++)
     if (*p == '\\')
       *p = '/';
@@ -337,7 +340,9 @@ static BOOL W32API fake_set_dir(const char *p) {
   struct stat st;
   if (!p)
     return 0;
-  if (!strncasecmp(p, "C:\\", 3))
+  if (is5_drives && p[0] && p[1]==':' && !p[2])
+    snprintf(win,sizeof(win),"%s",p[0]=='E' || p[0]=='e' ? is5_cwd_e : is5_cwd_c);
+  else if (!strncasecmp(p, "C:\\", 3) || (is5_drives && !strncasecmp(p,"E:\\",3)))
     snprintf(win, sizeof(win), "%s", p);
   else
     snprintf(win, sizeof(win), "%s%s%s", host_cwd,
@@ -351,6 +356,7 @@ static BOOL W32API fake_set_dir(const char *p) {
     return 0;
   }
   snprintf(host_cwd, sizeof(host_cwd), "%s", win);
+  if (is5_drives) snprintf(win[0]=='E' ? is5_cwd_e : is5_cwd_c,260,"%s",win);
   return 1;
 }
 static DWORD W32API fake_get_dir(DWORD n, char *out) {
@@ -433,12 +439,13 @@ static BOOL W32API fake_find_next(HANDLE h, uint8_t *data) {
 static BOOL W32API fake_find_close(HANDLE h) {
   return h == (HANDLE)(uintptr_t)0x9900;
 }
-static DWORD W32API fake_drives(void) { return 1u << 2; }
+static DWORD W32API fake_drives(void) { return (1u << 2) | (is5_drives ? 1u << 4 : 0); }
 /* fx-claude-w32ui: DlgDirList lists a drive by its type, as Wine's
  * LISTBOX_Directory does: C: is the one fixed disk, every other root has
  * no drive (DRIVE_NO_ROOT_DIR). */
 static DWORD W32API fake_drive_type(const char *root) {
-  return root && (root[0] == 'C' || root[0] == 'c') && root[1] == ':' ? 3 : 1;
+  return root && (root[0] == 'C' || root[0] == 'c' ||
+      (is5_drives && (root[0]=='E' || root[0]=='e'))) && root[1] == ':' ? 3 : 1;
 }
 #define ICON_MODULE ((HANDLE)(uintptr_t)0x6100)
 static const uint8_t *icon_module_image;

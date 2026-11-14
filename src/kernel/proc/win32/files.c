@@ -200,7 +200,10 @@ uint32_t w32_native_path(struct process *p, const char *name,
                           : p->w32         ? p->w32->drive_cwd[desired]
                                            : 0;
   memcpy(cwd, "/", 2);
-  if (saved) {
+  /* Absolute drive paths need no cwd reconstruction or volume admission.
+   * Retain UNC-root handling for a process whose current directory is remote. */
+  const char *tail=clean+(clean[0] && clean[1]==':' ? 2 : 0);
+  if (saved && (*tail!='/' || (saved->network && !(clean[0] && clean[1]==':')))) {
     vfs_lock(saved->space->vfs, 0);
     int e = px_getcwd_locked(saved, cwd);
     vfs_unlock(saved->space->vfs);
@@ -464,6 +467,17 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
     unsigned d = full[0] ? full[0] - 'A' : cwd->drive;
     struct vfs *v = s->vfs;
     vfs_lock(v, 0);
+    /* GetDiskFreeSpaceEx accepts a directory, not an arbitrary lexical
+     * prefix on an existing drive. Other disk calls query a root/type. */
+    if ((a->flags & W32_DISK_DIRECTORY) && a->path) {
+      struct px_path directory;
+      int e=px_resolve_as_locked(s,cwd,path,false,px_process_subject(p),&directory);
+      if (e || directory.node->kind!=PX_DIRECTORY) {
+        error=e ? dos_error(e) : 3;
+        if (error==2) error=3;
+        vfs_unlock(v); goto done;
+      }
+    }
     /* fx-emptydrive: GetLogicalDrives lists every drive letter, also a
      * CD-ROM or floppy drive without a medium (Windows 98 reserves one
      * letter per removable-media drive at startup). */
@@ -594,6 +608,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
     if (p->cwd_retain)
       p->cwd_retain(old);
     error = dos_error(px_chdir(p, path));
+    if (error==2) error=3;
     if (!error && p->w32 && old->drive < 26) {
       struct px_node *previous = p->w32->drive_cwd[old->drive];
       unsigned current = ((struct px_node *)p->cwd)->drive;
@@ -1027,6 +1042,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       break;
     case W32_F_MKDIR:
       e = px_mkdir_as_locked(s, cwd, path, 0777, px_process_subject(p));
+      if (e == -ENOENT) { e = 0; error = 3; }
       /* fx-acc10: CreateDirectory of an existing name fails with
        * ERROR_ALREADY_EXISTS (183), not CreateFile's CREATE_NEW
        * ERROR_FILE_EXISTS (80): Microsoft's CreateDirectory contract and

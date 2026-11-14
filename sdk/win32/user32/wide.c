@@ -437,8 +437,13 @@ static int dir_list(HWND dlg, char *spec, int list, int path, UINT type,
       (DWORD(W32API *)(DWORD, char *))u32_kernel("GetCurrentDirectoryA");
   char pattern[260] = "*.*";
   if (spec && *spec && !has_wildcard(spec) && set_dir && set_dir(spec)) {
+    /* Wine USER uses '*' for a directory, including drive-only 'E:'.
+     * '*.*' would be truncated to '*.' by that caller's three-byte buffer. */
+    pattern[1] = 0;
     u32_strcpy(spec, w32_strlen(spec) + 1, pattern);
   } else if (spec && *spec) {
+    if (!has_wildcard(spec))
+      return u32_fail(1417); /* ERROR_NO_WILDCARD_CHARACTERS */
     UINT n = w32_strlen(spec), cut = n;
     while (cut && spec[cut - 1] != '\\' && spec[cut - 1] != '/' &&
            spec[cut - 1] != ':')

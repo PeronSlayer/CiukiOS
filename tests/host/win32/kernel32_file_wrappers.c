@@ -22,6 +22,7 @@
 static DWORD last_error, calls, signals, io_flags, io_bytes, io_low, io_high;
 static DWORD injected_error, opened, closes, copied, stat_path, seek_method;
 static int mapped_drive;
+static int is5_large_volume;
 /* f5-20A: deterministic FAT-to-FILETIME stand-in (time.c is not linked). */
 BOOL W32API DosDateTimeToFileTime(uint16_t date, uint16_t time, FILETIME *out) {
   out->low = date;
@@ -201,12 +202,19 @@ int32_t w32_ciuki_call(void *record, uint32_t bytes) {
     char letter = a->path ? *(const char *)(uintptr_t)a->path : 'C';
     struct ciuki_w32_disk_info info = {.drives = 0x1du | (mapped_drive ? (1u<<25) : 0), .sector_bytes = 512};
     CHECK(a->bytes == sizeof(info));
+    if (a->flags==W32_DISK_DIRECTORY && a->path && strstr((const char *)(uintptr_t)a->path,"MISSING")) {
+      a->error=3; break;
+    }
     if (letter == 'F') { a->error = 15; break; }
     if(letter=='Z' && mapped_drive) { info.type=4;a->error=50; }
     else if (letter == 'E') { info.type = 5; a->error = 21; }
     else {
       info.type = 3; info.cluster_bytes = 4096; info.max_component = 255; info.serial = 0x1234;
       info.total_low = 4096u * 100; info.free_low = 4096u * 40;
+      if (is5_large_volume) {
+        info.total_high=2; info.total_low=0; /* 8 GiB */
+        info.free_high=1; info.free_low=0;   /* 4 GiB */
+      }
       memcpy(info.label, "CIUKIOS", 8); memcpy(info.filesystem, "FAT32", 6);
     }
     memcpy((void *)(uintptr_t)a->buffer, &info, sizeof(info));
@@ -241,6 +249,17 @@ static void empty_drive_facade(void) {
   SetLastError(0);
   CHECK(!GetDiskFreeSpaceExA("E:\\", &available, &total, &free_bytes) && GetLastError() == 21);
   CHECK(GetDiskFreeSpaceA("C:\\", &spc, &bps, &free_clusters, &total_clusters) && spc == 8 && total_clusters == 100);
+  CHECK(!GetDiskFreeSpaceA("C:",&spc,&bps,&free_clusters,&total_clusters) && GetLastError()==3);
+  CHECK(GetDriveTypeA("C:\\MISSING")==1);
+  available=total=free_bytes=0x1234;
+  CHECK(!GetDiskFreeSpaceExA("C:\\MISSING",&available,&total,&free_bytes) && GetLastError()==3);
+  CHECK(available==0x1234 && total==0x1234 && free_bytes==0x1234);
+  is5_large_volume=1;
+  CHECK(GetDiskFreeSpaceA("C:\\",&spc,&bps,&free_clusters,&total_clusters));
+  CHECK(spc==64 && bps==512 && total_clusters==65535 && free_clusters==65535);
+  CHECK(GetDiskFreeSpaceExA("C:\\",&available,&total,&free_bytes));
+  CHECK(available==0x100000000ull && total==0x200000000ull && free_bytes==available);
+  is5_large_volume=0;
   SetLastError(0);
   CHECK(!GetVolumeInformationA("F:\\", label, sizeof(label), 0, 0, 0, 0, 0) && GetLastError() == 15);
 }

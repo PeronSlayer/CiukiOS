@@ -112,6 +112,21 @@ int main(void) {
     assert(!cache_reserve(&cache,&dev,fill_set,2,&r)); r.group_hint=group;
     assert(!cache_publish(&r,chunk2,1,0) && r.group>group); cache_release(&r);
     assert(!cache_barrier(&cache,&dev) && !memcmp(disk[41],fill_image,512) && !memcmp(disk[40],fill_image,512));
+    /* fx-is5hl: resident dirty versions need zero additional credits even
+     * exactly at H. Previously this reservation drained unrelated blocks
+     * before returning; with ordered metadata that can wait for its age. */
+    for (unsigned i=0;i<4;i++) assert(!cache_write(&cache,&dev,50+i,first));
+    assert(cache.dirty_bytes==2*cache.dirty_budget);
+    struct cache_reserve_sector hot[]={{50,before,0},{51,0,0}};
+    old=commands;
+    assert(!cache_reserve(&cache,&dev,hot,2,&r));
+    assert(commands==old && !cache.reserved_bytes && cache.dirty_bytes==2048);
+    assert(!memcmp(before,first,512));
+    assert(!cache_publish(&r,images,2,0)); cache_release(&r);
+    assert(commands==old && !cache.reserved_bytes && cache.dirty_bytes==2048);
+    assert(!cache_barrier(&cache,&dev));
+    assert(!memcmp(disk[50],second,512) && !memcmp(disk[51],second,512));
+    puts("PASS IS5 hot metadata reservation at H: zero new credits, zero transport/flush, exact snapshot and publication");
     cache_destroy(&cache); assert(!blk_request_pool_host_cleanup());
     puts("PASS reserved cache: cold pins, eviction, atomic failure, FIFO metadata admission, active barrier, repeated-sector dependency, credits, abort and generation fencing, fill without read, shared group only while latest");
     return 0;

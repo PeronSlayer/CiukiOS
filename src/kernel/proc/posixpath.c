@@ -29,8 +29,36 @@ extern int32_t timezone_offset_at(int64_t) __attribute__((weak));
 #pragma weak vfs_dir_step_locked
 #pragma weak vfs_dir_walk_locked
 #pragma weak vfs_chain_clusters_locked
+#pragma weak cache_lookup_version /* legacy fake-FAT models have no block cache */
 
 static struct px_namespace *spaces;
+/* fx-is5hl: native/Win32 walks do not use vfs.c's legacy name cache.
+ * Keep only successful discoveries, with the same conservative publication
+ * fencing. No authority is cached: resolve_once checks each component again.
+ * Rows borrow pointers under the namespace lock; node_forget retires them. */
+#define PX_LOOKUP_ROWS 32u
+struct px_lookup_row {
+    struct px_node *parent, *node;
+    uint64_t sequence, epoch, accepted;
+    uint32_t media, cache_epoch;
+};
+struct px_lookup_cache { struct px_lookup_row rows[PX_LOOKUP_ROWS]; unsigned next; };
+static bool lookup_version(struct fat_volume *v, uint64_t *accepted, uint32_t *epoch)
+{
+    /* Direct cache writes (including an LFN corruption injection) need not
+     * publish a FAT transaction. Their acceptance frontier also retires a
+     * hint. This query does no transport. Logical providers keep their
+     * original resolver, without a second cache/coherency protocol. */
+    return cache_lookup_version && v->cache && v->dev && !v->dev->logical &&
+        cache_lookup_version(v->cache,v->dev,accepted,epoch);
+}
+static void lookup_forget(struct px_namespace *s, struct px_node *n)
+{
+    if (!s->lookup) return;
+    for (unsigned i=0;i<PX_LOOKUP_ROWS;i++)
+        if (s->lookup->rows[i].node==n || s->lookup->rows[i].parent==n)
+            s->lookup->rows[i]=(struct px_lookup_row){0};
+}
 /* A UNC name (network provider) starts with exactly two separators; POSIX
  * leaves exactly two leading slashes implementation-defined but requires
  * three or more to resolve as a single slash (XBD 4.13 Pathname
@@ -194,6 +222,7 @@ static void node_forget(struct px_node *n)
         while (*at && *at != n) at = &(*at)->next;
         if (*at) *at = n->next;
         struct px_node *parent = n->parent;
+        lookup_forget(s,n);
         node_runs_free(n); kfree(n); n = parent;
     }
 }
@@ -404,7 +433,7 @@ void files_detach(struct vfs *v)
         if (n->refs) panic("files: pinned namespace at detach");
         node_runs_free(n); kfree(n);
     }
-    kfree(s);
+    kfree(s->lookup); kfree(s);
 }
 void files_snapshot(struct px_namespace *s, struct file_ledger *out)
 {
@@ -556,12 +585,39 @@ static int child_lookup_namespace(struct px_node *p, const char *name, struct px
         *out=ro_node_entry(s,p,&entry); return *out ? 0 : -ENOMEM;
     }
     struct fat_entry entry;
+    uint64_t accepted=0; uint32_t cache_epoch=0;
+    bool cacheable=lookup_version(p->volume,&accepted,&cache_epoch);
+    if (cacheable && s->lookup) for (unsigned i=0;i<PX_LOOKUP_ROWS;i++) {
+        const struct px_lookup_row *r=&s->lookup->rows[i];
+        struct px_node *n=r->node;
+        if (r->parent==p && n && n->parent==p && !n->stale && !n->namespace_busy &&
+            n->volume==p->volume && node_available(n) && !p->volume->dev->quarantined &&
+            r->sequence==p->volume->mutation_sequence && r->epoch==s->vfs->lookup_epoch && r->accepted==accepted && r->cache_epoch==cache_epoch &&
+            r->media==p->volume->dev->media_generation &&
+            (path_equal(name,n->entry.name) || (n->entry.alias[0] && path_equal(name,n->entry.alias)))) {
+            *out=n; s->vfs->name_cache_hits++; return 0;
+        }
+    }
+    uint64_t sequence=p->volume->mutation_sequence, epoch=s->vfs->lookup_epoch;
+    uint32_t media=p->volume->dev ? p->volume->dev->media_generation : 0;
     int err = px_fat_transaction_locked(p,p->parent,0,(struct fat_transaction_args){.op=FAT_TX_LOOKUP,.directory=p->entry.first,.name=name,.entry=&entry,.guarded=guarded,
         .depend=!p->mountpoint,.depend_parent=p->entry.parent,.depend_index=p->entry.index});
     if (err) return px_error(err);
     *out = node_entry(s, p, &entry);
     /* The caller waits for the namespace operation, then restarts. */
     if (*out && (*out)->namespace_busy) return -EINPROGRESS;
+    uint64_t after=0; uint32_t after_epoch=0;
+    /* A direct slot edit may leave a retained node's spelling stale. Do
+     * not turn that old spelling into a new, authoritative lookup hint. */
+    if (*out && cacheable && sequence==p->volume->mutation_sequence && epoch==s->vfs->lookup_epoch &&
+        media==p->volume->dev->media_generation && lookup_version(p->volume,&after,&after_epoch) && accepted==after && cache_epoch==after_epoch &&
+        path_equal(entry.name,(*out)->entry.name) && path_equal(entry.alias,(*out)->entry.alias)) {
+        if (!s->lookup) s->lookup=kzalloc(sizeof(*s->lookup));
+        if (s->lookup) {
+            unsigned slot=s->lookup->next++%PX_LOOKUP_ROWS;
+            s->lookup->rows[slot]=(struct px_lookup_row){.parent=p,.node=*out,.sequence=sequence,.epoch=epoch,.accepted=accepted,.media=media,.cache_epoch=cache_epoch};
+        }
+    }
     return *out ? 0 : -ENOMEM;
 }
 static int child_lookup(struct px_node *p,const char *name,struct px_node **out,bool guarded)
@@ -1269,6 +1325,7 @@ int px_security_cwd(struct process *p, const char *path)
 
 void px_changed_locked(struct px_node *n)
 {
+    lookup_forget(n->space,n);
     file_clock_now(CLOCK_REALTIME, 0, &n->ctime);
     for (unsigned i = 0; i < VFS_NODES; i++) {
         struct vfs_node *old = &n->space->vfs->nodes[i];
