@@ -317,6 +317,12 @@ static void udp_tests(void)
     struct ciuki_socket_io io={.size=40,.version=1,.fd=b,.buffer=1,.bytes=2};memcpy(user+4096,&io,sizeof(io));
     CHECK(call(CIUKI_SYS_RECVFROM,4096,0,0,0)==-EFAULT);
     io.buffer=8192;memcpy(user+4096,&io,sizeof(io));CHECK(call(CIUKI_SYS_RECVFROM,4096,0,0,0)==2 && !memcmp(user+8192,"ab",2));
+    /* 2026-11-14: a recv larger than one transfer (64 KiB) returns what is there,
+     * as POSIX/Linux/Winsock do, instead of EINVAL (native Telegram client). */
+    memcpy(user+4096,&sendio,40);CHECK(call(CIUKI_SYS_SENDTO,4096,0,0,0)==5);
+    p.revents=0;CHECK(net_poll(&client,&p,1,1000,NULL)==1 && (p.revents&POLLIN));
+    io.buffer=16384;io.bytes=65536;memcpy(user+4096,&io,sizeof(io));
+    CHECK(call(CIUKI_SYS_RECVFROM,4096,0,0,0)==5 && !memcmp(user+16384,"abcde",5));
     CHECK(net_socket_io(&client,b,text,16,MSG_DONTWAIT,NULL,false,NULL)==-EAGAIN);
     CHECK(net_socket_io(&client,a,text,0,0,&target,true,NULL)==0);p.revents=0;CHECK(net_poll(&client,&p,1,1000,NULL)==1);
     CHECK(net_socket_io(&client,b,text,16,0,NULL,false,NULL)==0);

@@ -122,7 +122,10 @@ static int io_call(struct user_operation *o, const struct ciuki_socket_io *io, b
 }
 int32_t net_socket_rw(struct process *p, int fd, uint32_t buffer, uint32_t bytes, bool write)
 {
-    if (bytes > CIUKI_SOCKET_IO_MAX) return -EINVAL;
+    /* POSIX read()/write() on a socket move at most what fits: a larger request
+     * returns a short count instead of failing (Linux and Winsock behave so; the
+     * native Telegram client's 64 KiB recv got EINVAL here, 2026-11-14). */
+    if (bytes > CIUKI_SOCKET_IO_MAX) bytes = CIUKI_SOCKET_IO_MAX;
     struct user_operation *o = user_new(p); if (!o) return -ENOMEM;
     struct proc_thread *t = proc_thread_for(g_current);
     if (t) { t->cleanup = user_free; t->operation = o; }
@@ -163,6 +166,10 @@ static int dispatch(struct user_operation *o, struct trap_frame *tf)
     if (nr == CIUKI_SYS_SENDTO || nr == CIUKI_SYS_RECVFROM) {
         if (tf->ecx || tf->edx) return -EINVAL;
         struct ciuki_socket_io io; int e = copy_from_user(&io, tf->ebx, sizeof(io));
+        /* recv()/send() larger than one transfer: a short count, as POSIX allows
+         * for stream sockets (send() has no address; sendto() of a datagram larger
+         * than the maximum still fails). */
+        if (!e && io.bytes > CIUKI_SOCKET_IO_MAX && (nr == CIUKI_SYS_RECVFROM || !io.address)) io.bytes = CIUKI_SOCKET_IO_MAX;
         return e ? e : io_call(o, &io, nr == CIUKI_SYS_SENDTO);
     }
     if (nr == CIUKI_SYS_RESOLVE4) {
