@@ -35,7 +35,7 @@ void du_invalidate_widget(struct du_ui *u,int id) { (void)u; (void)id; UNEXPECTE
 void du_release(struct du_ui *u) { (void)u; UNEXPECTED("du_release"); }
 void du_list_ensure(struct du_widget *w,unsigned index) { (void)w; (void)index; UNEXPECTED("du_list_ensure"); }
 void du_dialog_close(struct du_ui *u) { (void)u; UNEXPECTED("du_dialog_close"); }
-int du_dialog_id(const struct du_ui *u) { (void)u; UNEXPECTED("du_dialog_id"); }
+int du_dialog_id(const struct du_ui *u) { assert(u==&ui); return D_PROPERTIES; }   /* fx-displaycp: refresh asks which dialog is open */
 int du_timer_start(struct du_ui *u,int id,uint64_t ns,int repeat) { (void)u; (void)id; (void)ns; (void)repeat; UNEXPECTED("du_timer_start"); }
 void du_timer_stop(struct du_ui *u,int id) { (void)u; (void)id; UNEXPECTED("du_timer_stop"); }
 int du_theme_use(struct du_ui *u,const char *name) { (void)u; (void)name; UNEXPECTED("du_theme_use"); }
@@ -55,10 +55,11 @@ int main(void)
     app.host.devices=inventory_query;
     d->accel_ready=1; strcpy(d->reason,"active");
     cp_engine_refresh(&app);
-    assert(strstr(app.engine_line,"Trident Blade / CyberBlade: active"));
+    /* fx-displaycp: the state line is plain words; the chip name is its own field. */
+    assert(strstr(app.engine_line,"2D acceleration: enabled") && strstr(app.chip_name,"Trident Blade / CyberBlade"));
     d->state=CIUKI_DEVICE_QUARANTINED; d->accel_ready=0; strcpy(d->reason,"engine_timeout");
     cp_engine_refresh(&app);
-    assert(strstr(app.engine_line,"Trident Blade / CyberBlade: quarantined (engine_timeout)"));
+    assert(strstr(app.engine_line,"2D acceleration: disabled") && strstr(app.chip_name,"Trident Blade / CyberBlade"));
     d->driver_display_name[0]=0; properties(&app,0); assert(strstr(message,"Driver: trident\n"));
     d->driver[0]=0; properties(&app,0); assert(strstr(message,"Driver: None bound\n"));
     puts("Device Manager Properties and Control Panel 2D identity: display name, active/quarantined state, short-id fallback and unbound identity PASS");
