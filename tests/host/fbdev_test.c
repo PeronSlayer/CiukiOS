@@ -715,11 +715,13 @@ static const struct accel_ops *finished_start(const struct fb_device *d, struct 
 { (void)d; (void)v; return NULL; }
 static void finished_owner_tests(void)
 {
-    static const struct { const char *id, *owner; bool checked; } cases[] = {
-        {"s3savage","savage-vga",true}, {"s3savage","savage2d",true},
-        {"sis300","sis-registers",true}, {"unichrome","unichrome-upload",true},
-        {"nv2d","nv2d-registers",true}, {"matrox","matrox-registers",true},
-        {"s3savage","usb-1",false}, {"sis300","sis315other",false}
+    /* Claim-owner prefixes/aliases come from the driver descriptor (as
+     * s3savage_register.c and sis/register.c declare them). */
+    static const struct { const char *id, *owner; bool checked; const char *prefix, *alias; } cases[] = {
+        {"s3savage","savage-vga",true,"savage","savage2d"}, {"s3savage","savage2d",true,"savage","savage2d"},
+        {"sis300","sis-registers",true,"sis",NULL}, {"unichrome","unichrome-upload",true,NULL,NULL},
+        {"nv2d","nv2d-registers",true,NULL,NULL}, {"matrox","matrox-registers",true,NULL,NULL},
+        {"s3savage","usb-1",false,"savage","savage2d"}, {"sis300","sis315other",false,"sis",NULL}
     };
     struct fb_device saved=device;
     struct resource saved_reservation=reservation;
@@ -727,7 +729,7 @@ static void finished_owner_tests(void)
     const struct accel_ops *saved_acceleration=acceleration;
     device.present=true; changing=false; acceleration=NULL;
     for (unsigned i=0;i<ARRAY_SIZE(cases);i++) {
-        struct display_driver failed={.id=cases[i].id,.start=finished_start};
+        struct display_driver failed={.id=cases[i].id,.start=finished_start,.claim_prefix=cases[i].prefix,.claim_alias=cases[i].alias};
         adapter=&failed; reservation.owner=cases[i].owner; leak_checks=0;
         accel_initialize();
         CHECK(leak_checks==(unsigned)cases[i].checked);
