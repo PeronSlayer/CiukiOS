@@ -18,6 +18,7 @@ def headers(root=ROOT):
     # f7-14: the native OpenGL binding (backend policy, accounting, lease
     # presentation); GL/gl.h itself is the generated OpenGL 1.1 declaration list.
     result["ciuki/gl.h"] = root / "sdk/libgl/include/ciuki/gl.h"
+    result["deskui/emoji.h"] = root / "apps/libdeskui/emoji.h"
     result["deskui.h"] = root / "apps/libdeskui/deskui.h"
     result["deskui/v3.h"] = root / "apps/libdeskui/v3.h"
     result["deskui/textarea.h"] = root / "apps/libdeskui/textarea.h"

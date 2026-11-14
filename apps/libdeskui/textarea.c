@@ -12,33 +12,20 @@
 /* Byte length of the character at i: a valid UTF-8 sequence or one byte. */
 static size_t ch_len(const char *s, size_t n, size_t i)
 {
-    unsigned char c = (unsigned char)s[i];
-    if (c < 0x80) return 1;
-    size_t need = c >= 0xc2 && c <= 0xdf ? 1 : c >= 0xe0 && c <= 0xef ? 2 : c >= 0xf0 && c <= 0xf4 ? 3 : 0;
-    if (!need || i + need >= n) return 1;
-    unsigned char c1 = (unsigned char)s[i + 1];
-    unsigned char lo = 0x80, hi = 0xbf;
-    if (c == 0xe0) lo = 0xa0; else if (c == 0xed) hi = 0x9f; else if (c == 0xf0) lo = 0x90; else if (c == 0xf4) hi = 0x8f;
-    if (c1 < lo || c1 > hi) return 1;
-    for (size_t k = 2; k <= need; k++) if (((unsigned char)s[i + k] & 0xc0) != 0x80) return 1;
-    return need + 1;
-}
-static size_t prev_char(const char *s, size_t n, size_t p)
-{
-    if (!p) return 0;
-    size_t q = p - 1;
-    while (q > 0 && p - q < 4 && ((unsigned char)s[q] & 0xc0) == 0x80) q--;
-    return ch_len(s, n, q) == p - q ? q : p - 1;
+    if(i>=n) return 0;
+    size_t len=du_emoji_cluster(s+i,n-i);
+    return len ? len : 1; /* counted editor buffers may contain embedded NUL */
 }
 static size_t next_of(const struct du_textarea *ta, size_t p) { return p >= ta->len ? ta->len : p + ch_len(ta->text, ta->len, p); }
-static size_t prev_of(const struct du_textarea *ta, size_t p) { return prev_char(ta->text, ta->len, p); }
-/* Move p back to the start of the character containing it. */
+static size_t prev_of(const struct du_textarea *ta, size_t p) { return du_emoji_previous(ta->text,p); }
+/* Snap even a byte offset between scalars of an emoji to its cluster start. */
 static size_t snap(const struct du_textarea *ta, size_t p)
 {
     if (p >= ta->len) return ta->len;
-    size_t q = p;
-    while (q > 0 && p - q < 3 && ((unsigned char)ta->text[q] & 0xc0) == 0x80) q--;
-    return q < p && q + ch_len(ta->text, ta->len, q) > p ? q : p;
+    size_t q=p;
+    while(q && ((unsigned char)ta->text[q]&0xc0)==0x80) q--;
+    size_t start=q ? du_emoji_previous(ta->text,q) : 0;
+    return start+ch_len(ta->text,ta->len,start)>p ? start : q;
 }
 static int cclass(unsigned char c)
 {
@@ -77,6 +64,8 @@ static unsigned tab_adv(const struct du_textarea *ta, unsigned col)
 static unsigned advance(const struct du_textarea *ta, size_t p, unsigned col)
 {
     if (ta->text[p] == '\t') return tab_adv(ta, col);
+    if (du_emoji_lookup(ta->text+p,ta->len-p,NULL)>=0)
+        return ta->font.width ? ta->font.line_height : 2;
     if (!ta->font.width) return 1;
     unsigned w = ta->font.width(ta->font.ctx, ta->text+p, ch_len(ta->text, ta->len, p));
     return w ? w : 1;
@@ -220,6 +209,10 @@ static int replace_range(struct du_textarea *ta, size_t a, size_t b, const char 
     memcpy(ta->text + a, s, n);
     ta->len = ta->len - (b - a) + n;
     ta->cursor = ta->anchor = a + n;
+    if(ta->cursor<ta->len) {
+        size_t start=snap(ta,ta->cursor);
+        if(start<ta->cursor) ta->cursor=ta->anchor=start+ch_len(ta->text,ta->len,start);
+    }
     touched(ta);
     return 0;
 }
@@ -349,6 +342,15 @@ static int match_in(const char *buf, size_t blen, size_t i, const char *needle, 
 {
     if (i + n > blen) return 0;
     if (i && ((unsigned char)buf[i] & 0xc0) == 0x80) return 0; /* inside a character */
+    if (i) {
+        size_t prev=du_emoji_previous(buf,i);
+        if(prev+du_emoji_cluster(buf+prev,blen-prev)>i) return 0;
+    }
+    if(i+n<blen) {
+        if(((unsigned char)buf[i+n]&0xc0)==0x80) return 0;
+        size_t prev=du_emoji_previous(buf,i+n);
+        if(prev+du_emoji_cluster(buf+prev,blen-prev)>i+n) return 0;
+    }
     for (size_t k = 0; k < n; k++)
         if (fold((unsigned char)buf[i + k], match_case) != fold((unsigned char)needle[k], match_case)) return 0;
     return 1;
@@ -608,7 +610,12 @@ void du_ta_draw(struct du_canvas *c, struct du_rect box, struct du_textarea *ta,
                 if (ch != '\t') {
                     size_t used; unsigned cp = len == 1 ? ch : desk_utf8_decode(ta->text + p, &used);
                     uint32_t ink = ta->colour ? ta->colour(ta->colour_ctx, p, DU_INK) : DU_INK;
-                    if (ta->font.draw) ta->font.draw(ta->font.ctx, c, x, y + (int)ta->font.ascent,
+                    int emoji=du_emoji_lookup(ta->text+p,len,NULL);
+                    if(emoji>=0) {
+                        struct desk_paint paint={c->pixels,c->width,c->height,c->clip.x,c->clip.y,c->clip.w,c->clip.h};
+                        int size=ta->font.width ? (int)ta->font.line_height : 12;
+                        desk_emoji_paint(&paint,emoji,x,y+size-2,size,sel ? DU_SELECT_INK : ink);
+                    } else if (ta->font.draw) ta->font.draw(ta->font.ctx, c, x, y + (int)ta->font.ascent,
                         ta->text+p, len, sel ? DU_SELECT_INK : ink);
                     else draw_char(c, x, y + glyph_dy, cp, sel ? DU_SELECT_INK : ink, ta->bold);
                 }

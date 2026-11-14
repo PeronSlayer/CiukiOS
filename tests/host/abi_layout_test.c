@@ -5,6 +5,15 @@
 #include <string.h>
 #include <ciuki/abi.h>
 #include "../../apps/desktop/protocol.h"
+#include "../../apps/libdeskui/emoji.h"
+/* fx-emoji: picker record has no kernel/wire pointers; both native widths. */
+_Static_assert(sizeof(struct du_emoji_entry)==8+3*sizeof(void *),"emoji entry size");
+_Static_assert(_Alignof(struct du_emoji_entry)==_Alignof(void *),"emoji entry alignment");
+_Static_assert(__builtin_offsetof(struct du_emoji_entry,cell)==0,"emoji cell offset");
+_Static_assert(__builtin_offsetof(struct du_emoji_entry,category)==4,"emoji category offset");
+_Static_assert(__builtin_offsetof(struct du_emoji_entry,sequence)==8,"emoji sequence offset");
+_Static_assert(__builtin_offsetof(struct du_emoji_entry,name)==8+sizeof(void *),"emoji name offset");
+_Static_assert(__builtin_offsetof(struct du_emoji_entry,keywords)==8+2*sizeof(void *),"emoji keywords offset");
 _Static_assert(DESK_V3_DESKTOP==32u,"Web desktop style ABI");
 _Static_assert(DESK_V3_STYLES==130623u,"desktop style mask ABI including exact frames and sizing");
 _Static_assert(DESK_V3_BORDER==512u,"fx-bc-w32q round 6 WS_BORDER captionless frame");

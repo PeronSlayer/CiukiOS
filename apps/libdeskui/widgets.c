@@ -506,6 +506,11 @@ void du_edit_insert(struct du_widget *w, const char *s)
     memmove(w->text + a + n, w->text + b, len - b + 1);
     memcpy(w->text + a, s, n);
     w->cursor = w->anchor = a + n;
+    if(w->text[w->cursor] && w->cursor) {
+        size_t start=du_utf8_prev(w->text,w->cursor);
+        size_t end=du_utf8_next(w->text,start);
+        if(end>w->cursor) w->cursor=w->anchor=end;
+    }
 }
 
 static int text_x(const struct du_widget *w) { return w->box.x + 5 + (w->icon ? 20 : 0); }
@@ -518,8 +523,7 @@ void du_edit_press(struct du_widget *w, int x, int extend)
     int font = desk_theme->font_ui, pen = text_x(w);
     size_t at = char_at(w->text, w->offset);
     while (w->text[at]) {
-        size_t used; unsigned ch = desk_utf8_decode(w->text + at, &used);
-        int adv = desk_text_advance(font, ch);
+        size_t used; int adv=desk_text_cluster_advance(font,w->text+at,&used);
         if (x < pen + adv / 2) break;
         pen += adv; at += used;
     }
@@ -591,8 +595,7 @@ int du_text_menu(struct du_ui *u, struct du_widget *w, int keyboard, int x, int 
             size_t start=char_at(w->text,w->offset),end=w->cursor;
             x=text_x(w);
             for (size_t at=start;at<end && w->text[at];) {
-                size_t used; unsigned ch=desk_utf8_decode(w->text+at,&used);
-                x+=desk_text_advance(desk_theme->font_ui,ch); at+=used;
+                size_t used; x+=desk_text_cluster_advance(desk_theme->font_ui,w->text+at,&used); at+=used;
             }
             if (x>w->box.x+w->box.w-4) x=w->box.x+w->box.w-4;
             y=w->box.y+(w->box.h+DU_GLYPH_H)/2;

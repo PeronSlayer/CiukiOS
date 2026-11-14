@@ -92,6 +92,7 @@ class CreditsTests(unittest.TestCase):
         expected = {
             "ACPICA": pin("src/kernel/acpi/manifest.json", "version"),
             "FreeType": pin("config/sdk-pins.json", "freetype", "version"),
+            "Twemoji (Twitter and contributors)": pin("assets/emoji/UPSTREAM.json", "twemoji", "version"),
             "newlib C library": re.search(r"newlib-([0-9.]+?)\.tar", pin("config/sdk-pins.json", "newlib", "archive")).group(1),
             "Lua": re.search(r"lua-([0-9.]+?)\.tar", pin("config/sdk-pins.json", "lua", "source", "archive")).group(1),
             "jitterentropy-library": pin("config/jitterentropy.json", "version"),

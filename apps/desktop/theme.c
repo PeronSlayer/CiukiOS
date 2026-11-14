@@ -289,26 +289,25 @@ int desk_font_cap(int id) { return desk_font_scale(id,-desk_font(id)->glyphs['H'
 int desk_font_line(int id) { return desk_font_scale(id,desk_font(id)->ascent + desk_font(id)->descent); }
 int desk_text_advance(int font, unsigned c) { return desk_font_scale(font,desk_font(font)->glyphs[glyph_index(c)].advance); }
 
+static unsigned emoji_decode(const char *, size_t, size_t *);
 unsigned desk_utf8_decode(const char *s, size_t *used)
+{ return emoji_decode(s,(size_t)-1,used); }
+
+#include "emoji_runtime.inc"
+
+int desk_text_cluster_advance(int font, const char *s, size_t *used)
 {
-    const unsigned char *p = (const unsigned char *)s;
-    unsigned c = p[0], n = c < 0x80 ? 0 : c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0;
-    if (c >= 0x80 && c < 0xc0) { *used = 1; return '?'; }
-    c = n == 0 ? c : n == 1 ? c & 0x1f : n == 2 ? c & 0x0f : c & 0x07;
-    for (unsigned i = 1; i <= n; i++) {
-        if ((p[i] & 0xc0) != 0x80) { *used = i; return '?'; }
-        c = (c << 6) | (p[i] & 0x3f);
-    }
-    *used = n + 1;
-    return c;
+    int cell=du_emoji_lookup(s,(size_t)-1,used);
+    size_t scalar; unsigned cp=desk_utf8_decode(s,&scalar);
+    return cell>=0 ? desk_emoji_size(font) : desk_text_advance(font,cp);
 }
 
 int desk_text_measure_n(int font, const char *s, size_t chars)
 {
     int w = 0;
     for (size_t n = 0; *s && n < chars; n++) {
-        size_t used; unsigned c = desk_utf8_decode(s, &used);
-        w += desk_text_advance(font, c); s += used;
+        size_t used;
+        w += desk_text_cluster_advance(font,s,&used); s += used;
     }
     return w;
 }
@@ -319,8 +318,8 @@ size_t desk_text_fit_chars(int font, const char *s, int width)
 {
     size_t n = 0; int w = 0;
     while (*s) {
-        size_t used; unsigned c = desk_utf8_decode(s, &used);
-        int a = desk_text_advance(font, c);
+        size_t used;
+        int a = desk_text_cluster_advance(font,s,&used);
         if (w + a > width) break;
         w += a; s += used; n++;
     }
@@ -522,8 +521,13 @@ int desk_paint_text_n_aa(struct desk_paint *p, int font, int x, int baseline, co
     DESK_TEXT_AUDIT("draw", s, chars, x, baseline, desk_text_measure_n(font, s, chars), desk_font_line(font), p->cx, p->cy, p->cw, p->ch);
     int start = x;
     for (size_t n = 0; *s && n < chars; n++) {
-        size_t used; unsigned c = desk_utf8_decode(s, &used);
-        s += used;
+        size_t used, scalar; int cell=du_emoji_lookup(s,(size_t)-1,&used);
+        unsigned c=desk_utf8_decode(s,&scalar); s+=used;
+        if(cell>=0) {
+            int size=desk_emoji_size(font); desk_emoji_paint(p,cell,x,baseline,size,colour); x+=size;
+            if(x>p->cx+p->cw+64) break;
+            continue;
+        }
         const struct desk_glyph *g = &f->glyphs[glyph_index(c)];
         int gx = x + desk_font_scale(font,g->left), gy = baseline + desk_font_scale(font,g->top), w = desk_font_scale(font,g->w), h = desk_font_scale(font,g->h);
         if(desk_appearance_active && font>=DESK_FONTS && font<DESK_FONTS+AP_ITEMS && (desk_appearance.item[font-DESK_FONTS].style&2)) {

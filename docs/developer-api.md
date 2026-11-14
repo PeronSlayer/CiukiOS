@@ -11844,6 +11844,12 @@ void du_edge(struct du_canvas *, struct du_rect, enum du_edge);
 void du_dotted(struct du_canvas *, struct du_rect);
 void du_checker(struct du_canvas *, struct du_rect, uint32_t, uint32_t);
 void du_triangle(struct du_canvas *, int cx, int cy, int dir, int size, uint32_t);
+```
+
+UI character counts are display clusters: each emoji sequence is one.
+Edit offsets remain UTF-8 bytes, always at cluster boundaries.
+
+```c
 size_t du_cells(const char *);
 int du_text_width(const char *);
 void du_text(struct du_canvas *, int x, int y, const char *, uint32_t);
@@ -13621,6 +13627,63 @@ uint64_t du_now(void);
 #endif
 ```
 
+## `deskui/emoji.h`
+
+Source: `apps/libdeskui/emoji.h`.
+
+SPDX-License-Identifier: MIT
+
+```c
+#ifndef CIUKI_DESKUI_EMOJI_H
+#define CIUKI_DESKUI_EMOJI_H
+#include <stddef.h>
+#include <stdint.h>
+```
+
+Twemoji 16.0.1 / Unicode Emoji 16.0, CLDR 46. Pointers are borrowed for
+process lifetime. Category IDs and atlas cells belong to this release;
+persist the UTF-8 sequence, never an index. language="it" selects Italian,
+everything else selects English. Enumeration contains fully qualified RGI
+sequences, including skin-tone/ZWJ variants, with CLDR names and keywords.
+Metadata and lookup never open files.
+
+```c
+struct du_emoji_entry {
+    uint32_t cell;
+    uint32_t category;
+    const char *sequence;
+    const char *name;
+    const char *keywords;
+};
+unsigned du_emoji_count(void);
+unsigned du_emoji_category_count(void);
+```
+
+Category headings are English UI labels; invalid IDs return NULL.
+
+```c
+const char *du_emoji_category_name(unsigned category);
+int du_emoji_get(unsigned index, const char *language, struct du_emoji_entry *out);
+```
+
+Inspect the first display cluster, bounded by bytes or NUL. Invalid UTF-8
+consumes one byte. used may be NULL. Return the atlas cell, or -1 for text
+presentation/unsupported base. A missing combination falls back to its base
+and still consumes the whole cluster. VS15 always selects text.
+
+```c
+int du_emoji_lookup(const char *utf8, size_t bytes, size_t *used);
+```
+
+Emoji-tailored grapheme navigation (UTS #51 / UAX #29 emoji rules).
+Non-emoji text keeps the UI's existing scalar boundaries.
+
+```c
+size_t du_emoji_cluster(const char *utf8, size_t bytes);
+size_t du_emoji_previous(const char *utf8, size_t position);
+#endif
+```
+
 ## `deskui/textarea.h`
 
 Source: `apps/libdeskui/textarea.h`.
@@ -13685,7 +13748,9 @@ enum du_ta_drag { DU_TA_DRAG_NONE, DU_TA_DRAG_SELECT, DU_TA_DRAG_VTHUMB, DU_TA_D
 ```
 
 Optional scalable text adapter. Width is the whole-pixel advance of one
-UTF-8 character; painting uses that exact same advance (no pair kerning).
+UTF-8 display cluster; painting uses that exact same advance (no pair kerning).
+Emoji bypass the adapter with one colour square of line_height pixels.
+The default fixed-cell mode uses two cells and a 12 px emoji in its 13 px row.
 With an adapter, layout columns/left are pixels; otherwise legacy cells.
 
 ```c

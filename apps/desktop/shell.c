@@ -3202,6 +3202,16 @@ static void desktop_icon_rename_begin(struct desktop *d, int index)
 #define LABEL_MAX_LINES 6   /* as DU_LABEL_LINES in libdeskui/list.c */
 /* fx-themes: a scheme's own icon spacing (75 px in the Windows 98 schemes) leaves the label the cell less a pixel each side. */
 #define LABEL_INSET (SH_LABEL_NATIVE ? desk_scale(6) : desk_scale(2))
+static size_t label_cluster_bytes(const char *s, size_t clusters, size_t limit)
+{
+    size_t at=0;
+    while(s[at] && clusters--) {
+        size_t step=du_emoji_cluster(s+at,(size_t)-1);
+        if(step>limit-at) break;
+        at+=step;
+    }
+    return at;
+}
 static int label_lines(const struct desktop *d, const char *label, char lines[LABEL_MAX_LINES][32],int room,int limit)
 {
     /* Up to limit lines (2 unselected, LABEL_MAX_LINES for a selected icon) of
@@ -3214,16 +3224,22 @@ static int label_lines(const struct desktop *d, const char *label, char lines[LA
     for (int l = 0; l < LABEL_MAX_LINES; l++) lines[l][0] = 0;
     while (n < limit) {
         if (n && !*s) break;
-        if (desk_text_measure(f, s) <= room) { snprintf(lines[n++], 32, "%.31s", s); break; }
+        if (desk_text_measure(f, s) <= room) {
+            size_t bytes=label_cluster_bytes(s,(size_t)-1,31);
+            snprintf(lines[n++],32,"%.*s",(int)bytes,s);break;
+        }
         if (n + 1 == limit) {
-            snprintf(lines[n++], 32, "%.*s\xe2\x80\xa6", (int)desk_text_fit_chars(f, s, room - desk_text_measure(f, "\xe2\x80\xa6")), s);
+            size_t bytes=label_cluster_bytes(s,desk_text_fit_chars(f,s,room-desk_text_measure(f,"\xe2\x80\xa6")),28);
+            snprintf(lines[n++], 32, "%.*s\xe2\x80\xa6", (int)bytes, s);
             break;
         }
-        size_t len = strlen(s), cut = 0, skip = 1;
-        for (size_t i = 1; i < len; i++) if (s[i] == ' ' && desk_text_measure_n(f, s, i) <= room) cut = i;
-        if (!cut) { cut = desk_text_fit_chars(f, s, room); skip = 0; }
-        if (!cut) cut = 1;
-        snprintf(lines[n++], 32, "%.*s", (int)cut, s);
+        size_t cut = 0, skip = 1, chars=0;
+        for (size_t i=0;s[i];i+=du_emoji_cluster(s+i,(size_t)-1),chars++)
+            if (i && s[i]==' ' && desk_text_measure_n(f,s,chars)<=room) cut=i;
+        if (!cut) { cut=label_cluster_bytes(s,desk_text_fit_chars(f,s,room),(size_t)-1); skip=0; }
+        if (!cut) cut=du_emoji_cluster(s,(size_t)-1);
+        size_t copy=label_cluster_bytes(s,(size_t)-1,cut<31 ? cut : 31);
+        snprintf(lines[n++], 32, "%.*s", (int)copy, s);
         s += cut + skip;
     }
     return n ? n : 1;

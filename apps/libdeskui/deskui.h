@@ -113,6 +113,8 @@ void du_edge(struct du_canvas *, struct du_rect, enum du_edge);
 void du_dotted(struct du_canvas *, struct du_rect);
 void du_checker(struct du_canvas *, struct du_rect, uint32_t, uint32_t);
 void du_triangle(struct du_canvas *, int cx, int cy, int dir, int size, uint32_t);
+/* UI character counts are display clusters: each emoji sequence is one.
+ * Edit offsets remain UTF-8 bytes, always at cluster boundaries. */
 size_t du_cells(const char *);
 int du_text_width(const char *);
 void du_text(struct du_canvas *, int x, int y, const char *, uint32_t);

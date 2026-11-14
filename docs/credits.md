@@ -15,6 +15,8 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | newlib C library | 4.5.0.20241231 | BSD-style | `sdk/newlib/recipe.json` | image |
 | FreeType | 2.13.3 | FTL | `config/sdk-pins.json` | image |
 | Liberation, Noto, Inter fonts | see fonts | SIL OFL 1.1 | `assets/fonts/LICENSES.TXT` | image |
+| Twemoji (Twitter and contributors) | 16.0.1 | CC-BY 4.0 graphics; MIT code | `assets/emoji/README.md` | image |
+| Unicode emoji and CLDR annotations | 16.0 / CLDR 46 | Unicode-3.0 | `assets/emoji/UNICODE-LICENSE` | image |
 | jitterentropy-library | 3.7.0 | BSD-3 or GPL-2.0 | `docs/licenses/jitterentropy-3.7.0-NOTICES.txt` | image |
 | ACPICA | 20260930 | GPL-2.0-only (elected) | `docs/licenses/acpica-20260930-NOTICE.txt` | image |
 | Linux Synaptics/ALPS protocols | v6.12 | GPL-2.0-only | `docs/licenses/linux-v6.12-touchpad-NOTICES.txt` | image |
