@@ -20,7 +20,9 @@ void du_message(struct du_ui *u,int id,const char *title,const char *text,int ic
 void du_dialog_icon(struct du_ui *u,const uint32_t *argb) { assert(u==&ui); (void)argb; }
 const uint32_t *du_icon_argb(const char *name,unsigned size) { (void)name; assert(size==32); return NULL; }
 const char *du_icon_name(const char *object) { return object; }
-struct du_widget *du_get(struct du_ui *u,int id) { assert(u==&ui && id==974); return NULL; }
+/* fx-displaycp: the refresh also looks up the Settings widgets it updates; none
+ * exist in this harness, and any text write would still fail below. */
+struct du_widget *du_get(struct du_ui *u,int id) { assert(u==&ui); (void)id; return NULL; }
 void du_set_text(struct du_widget *w,const char *s) { (void)w; (void)s; assert(!"unexpected widget"); }
 void du_invalidate(struct du_ui *u,struct du_rect r) { (void)u; (void)r; assert(!"unexpected invalidate"); }
 /* The rest of the Control Panel links against libdeskui; this test drives only
