@@ -131,6 +131,10 @@ struct display_driver {
      * bit its cursor_show writes and verifies); otherwise, or when it cannot
      * read now, cursor is a negative errno. No new register programming. */
     void (*evidence)(struct display_driver_evidence *, bool read_cursor);
+    /* Resource-owner names this driver's claims use when they differ from
+     * id (older aliases), for fbdev's leaked-claim report after a failed
+     * start (fx-regrelease); NULL means id. Chip names stay in the driver. */
+    const char *claim_prefix, *claim_alias;
 };
 #define DISPLAY_CHECK_CURSOR (1u << 4)
 /* Selection is read-only, before any activation. Ambiguous PCI ownership

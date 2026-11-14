@@ -53,6 +53,7 @@ extern void savage3d_desktop_presented(uint32_t) __attribute__((weak));
 const struct display_driver s3savage_driver = {
     .desktop_presented=savage3d_desktop_presented,
     .render3d=&render_family,
+    .claim_prefix="savage", .claim_alias="savage2d",   /* fx-regrelease leak report */
     .id="s3savage", .attempt_files={"C:/system/settings/accel.cfg",
         "C:/system/settings/accel-3d-s3savage-5333-%04x.cfg"}, .name="S3 Savage", .matches=matches,
     .match_count=sizeof(matches)/sizeof(matches[0]), .framebuffer_bar=1,

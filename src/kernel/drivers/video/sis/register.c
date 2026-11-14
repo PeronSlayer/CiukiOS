@@ -405,7 +405,7 @@ static int cursor_test(const struct accel_ops *a,uint64_t deadline,bool (*cancel
     return e;
 }
 #define SIS_DRIVER(id_,name_,matches_,probe_,marker_,family_,three_,mask_) { \
-    .render3d=family_,.id=id_,.attempt_files={"C:/system/settings/accel.cfg",marker_,three_},.attempt_3d_mask=mask_,.name=name_,.matches=matches_,.match_count=ARRAY_SIZE(matches_),.framebuffer_bar=0, \
+    .render3d=family_,.id=id_,.claim_prefix="sis",.attempt_files={"C:/system/settings/accel.cfg",marker_,three_},.attempt_3d_mask=mask_,.name=name_,.matches=matches_,.match_count=ARRAY_SIZE(matches_),.framebuffer_bar=0, \
     .probe=probe_,.eligible=eligible,.start=start,.fallback=fallback, \
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed, \
     .desktop_presented=sis3d_desktop_presented,.record=record,.quarantine=quarantine,.recoverable=recoverable,.recover=recover,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test }
