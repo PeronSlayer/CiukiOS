@@ -63,15 +63,41 @@ static void test_dosvga(void)
     dosvm_fullscreen_switch(v->task); dosvga_denied();
     (void)dosvm_fullscreen_input(INPUT_RESYNC,0,0);
     CHECK(!dosvm_fullscreen_leave(key,false));
-    /* Termination and mode restoration must not reacquire through a switch. */
+    /* Termination and the paired mode transaction must not reacquire
+     * through a switch before completion. A bare completion is a no-op. */
     for (unsigned stop=0;stop<2;stop++) {
         v->fullscreen_parked=true;
         CHECK(!dosvm_fullscreen_enter(key)); hardware=card_bus;
         dosvm_fullscreen_switch(v->task); CHECK(fs_ports);
         if (stop) dosvm_fullscreen_stopping(v);
-        else dosvm_fullscreen_mode_changed(v);
+        else {
+            dosvm_fullscreen_mode_changed(v);
+            CHECK(fs_ports && !fullscreen_mode_vm && !fullscreen_return);
+            CHECK(!dosvm_fullscreen_mode_begin(v));
+            CHECK(fullscreen_mode_vm==v && fullscreen_busy && v->fullscreen_hold);
+            /* A PIF shortcut assigned to the guest still reaches its
+             * keyboard during a mode transaction, without queuing return. */
+            v->guest_keys=CIUKI_DOSVM_KEY_ALT_ENTER|CIUKI_DOSVM_KEY_ALT_TAB;
+            CHECK(!dosvm_fullscreen_input(INPUT_KEY,0x38,1));
+            static const uint16_t codes[]={0x1C,0x0F};
+            for (unsigned k=0;k<ARRAY_SIZE(codes);k++) {
+                unsigned keys=v->kbd.count;
+                CHECK(dosvm_fullscreen_input(INPUT_KEY,codes[k],1));
+                CHECK(!fullscreen_return && v->kbd.count>keys);
+                CHECK(dosvm_fullscreen_input(INPUT_KEY,codes[k],0));
+            }
+            CHECK(!dosvm_fullscreen_input(INPUT_KEY,0x38,0));
+            v->guest_keys=0;
+        }
         dosvga_denied();
         dosvm_fullscreen_switch(v->task); dosvga_denied();
+        if (!stop) {
+            unsigned ends=fs_ends;
+            dosvm_fullscreen_mode_changed(v);
+            CHECK(v->fullscreen && fs_display && fs_ends==ends && !fullscreen_return);
+            CHECK(!fullscreen_busy && !fullscreen_mode_vm && !v->fullscreen_hold);
+            dosvm_fullscreen_switch(v->task); CHECK(fs_ports);
+        }
         CHECK(!dosvm_fullscreen_leave(key,false)); dosvga_denied();
     }
     w=command_for(key.id,key.generation); CHECK(!finish_test_vm(&w,sizeof(w))); empty();

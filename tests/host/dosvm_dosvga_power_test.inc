@@ -158,8 +158,10 @@ static void test_dosvga_power(void)
     for (unsigned i=0;i<ARRAY_SIZE(checkpoints);i++) {
         dosvga_power_checkpoint=checkpoints[i]; fs_checkpoint_hook=dosvga_power_during_entry;
         v->fullscreen_parked=true;
-        CHECK(dosvm_fullscreen_enter(dosvga_power_key)==DISPLAY_FULLSCREEN_WINDOWED);
-        CHECK(!fullscreen_owner && !fs_display);
+        /* fx-dosfsmode preserves a transient admission race as EBUSY,
+         * rather than classifying it as an unsupported/windowed mode. */
+        CHECK(dosvm_fullscreen_enter(dosvga_power_key)==-EBUSY);
+        CHECK(!fullscreen_owner && !fs_display && !v->fullscreen && !v->fullscreen_hold);
         fs_checkpoint_hook=0;
         display_terminal=false; dosvm_fullscreen_finish_power();
     }
