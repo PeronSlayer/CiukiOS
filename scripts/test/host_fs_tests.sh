@@ -39,6 +39,30 @@ if [[ ${1:-} == --storage ]]; then
     host_summary filesystem-storage
     exit
 fi
+if [[ ${1:-} == --is5hl ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group is5hl python3 -B tests/host/fs/is5hl.py
+    host_run_group is5hl-cost python3 -B tests/host/fs/q3kernel.py
+    host_summary filesystem-is5hl
+    exit
+fi
+build_publication_model() {
+    clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+        -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
+        src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c \
+        tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_publication.c -o build/host/fs/test_publication
+}
+if [[ ${1:-} == --publication ]]; then
+    ((missing == 0)) || exit 1
+    python3 -B tests/host/fs/fixtures.py
+    host_run_group publication-build build_publication_model
+    for bits in 12 16 32; do
+        host_run_group "publication-fat$bits" build/host/fs/test_publication "build/host/fs/fat${bits}.img"
+    done
+    host_summary filesystem-publication
+    exit
+fi
 # Both use this runner's established ASan/UBSan and leak-detection policy.
 run_update_links_tests() {
     local case_name=$1 test_source
@@ -680,6 +704,7 @@ group_q3kernel() {
 python3 -B tests/host/fs/q3kernel.py
 }
 host_run_group q3kernel group_q3kernel
+host_run_group is5hl python3 -B tests/host/fs/is5hl.py
 group_fatscan() {
 # fx-fatscan: the free-cluster search of a write on a busy 512 MiB FAT32
 # volume (100,000 used clusters, a rewritten file in a low hole, busy claims
@@ -734,11 +759,7 @@ build/host/fs/test_cache_adaptive build/host/fs/fat16.img
 host_run_group cache-adaptive group_cache_adaptive
 group_publication() {
 # F1-84: common file/page identities and all native/Win32/DOS lock pairs.
-clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
-    -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
-    -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
-    src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c src/kernel/fs/iso9660.c \
-    tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_publication.c -o build/host/fs/test_publication
+build_publication_model
 
 }
 host_run_group publication-build group_publication

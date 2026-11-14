@@ -37,6 +37,9 @@ enum w32_file_action {
    * (get/set timeouts, get/set mask, setup queues). */
   W32_F_COMM
 };
+/* W32_F_DISK: validate path as an existing authorized directory (Ex query).
+ * Zero retains the root/type query used by legacy disk API clients. */
+#define W32_DISK_DIRECTORY 1u
 struct ciuki_w32_file_args {
   struct ciuki_w32_header header;
   uint32_t action, handle, path, path2, buffer, bytes;

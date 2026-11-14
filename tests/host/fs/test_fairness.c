@@ -17,6 +17,19 @@ static bool model_active;
 static uint64_t model_ns, model_next, model_calls, model_latency, model_missed;
 static struct trial *model_trial;
 static bool model_servicing;
+/* fx-is5hl: two independent input/paint service queues, installer and
+ * desktop. Charge 1 ms CPU per dispatch at 50 Hz; require a maximum gap of
+ * 50 ms (20 fps). This is a storage/scheduling capacity model, not raster
+ * timing; production USER controls have their separate dialog fixture. */
+static struct { uint64_t next,last,frames,gap; } model_ui[2];
+static void model_ui_dispatch(void) {
+    for (unsigned i=0;i<2;i++) while (model_ui[i].next<=model_ns) {
+        uint64_t gap=model_ns-model_ui[i].last;
+        if (gap>model_ui[i].gap) model_ui[i].gap=gap;
+        model_ui[i].last=model_ns; model_ui[i].frames++;
+        model_ui[i].next+=20000000; model_ns+=1000000;
+    }
+}
 static void model_arrivals(void) {
     struct trial *t=model_trial;
     if (!t || model_servicing || model_next>model_ns ||
@@ -48,6 +61,7 @@ static void model_arrivals(void) {
         if (latency>20000000) model_missed++;
         model_calls++; model_next+=20000000;
     }
+    model_ui_dispatch();
     model_servicing=false;
 }
 /* Give the old buffered path the same bounded writer epochs as the new
@@ -222,6 +236,8 @@ static uint64_t demand_replay(bool old, bool fragmented, bool dirty, bool sync) 
     /* Fixed writer epochs remove host-dependent dirty coalescing. Inline
      * writeback uses the same production cache without a racing host worker. */
     model_ns=0; model_next=20000000; model_calls=0; model_latency=0; model_missed=0;
+    memset(model_ui,0,sizeof(model_ui));
+    model_ui[0].next=model_ui[1].next=20000000;
     model_trial=t;
     for (unsigned chunk=0;chunk<10;chunk++) {
         uint64_t arrival=(uint64_t)(chunk+1)*1000000000;
@@ -259,6 +275,12 @@ static uint64_t demand_replay(bool old, bool fragmented, bool dirty, bool sync) 
     CHECK(model_calls==elapsed/20000000);
     if (old) CHECK(model_latency>20000000 && model_missed);
     else CHECK(model_latency<=20000000 && !model_missed);
+    for (unsigned i=0;i<2;i++) {
+        printf("IS5UI model old=%u fragmented=%u dirty=%u sync=%u client=%s frames=%llu max_gap_us=%llu fps=%.2f\n",
+            old,fragmented,dirty,sync,i ? "desktop" : "installer",(unsigned long long)model_ui[i].frames,
+            (unsigned long long)(model_ui[i].gap/1000),(double)model_ui[i].frames*1000000000.0/(double)elapsed);
+        if (!old) CHECK(model_ui[i].gap<=50000000 && model_ui[i].frames*1000000000ull>=20*elapsed);
+    }
     CHECK(!vfs_close(&t->copy,t->out) && !vfs_close(&t->reader,t->in));
     vfs_table_destroy(&t->copy); vfs_table_destroy(&t->reader); vfs_destroy(&t->vfs);
     finish(&t->disk,&t->cache); free(data); free(t); model_active=false;

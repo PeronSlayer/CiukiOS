@@ -48,18 +48,24 @@ static void pressure_debt(struct fake *f, bool fail)
         "PASS interrupted pressure batch: clean dirty list retains timed DATA flush and completion debt");
 }
 
-static void byte_boundary(struct fake *f, bool direct)
+static void byte_boundary(struct fake *f, bool direct, bool online)
 {
     mounted(f,true);
     int h=create("C:/BATCH.BIN");
     struct fat_entry file; OK(vfs_stat(&table,"C:/BATCH.BIN",&file));
     unsigned before=f->flush_calls;
+    cache.writer_online=online;
     for (unsigned at=0;at<1024*1024;at+=65536) {
         size_t done=0;
         if (direct) OK(fat_write(&vol,&file,at,big+at,65536,&done));
         else OK(vfs_write(&table,h,big+at,65536,&done));
         CHECK(done==65536);
-        CHECK(f->flush_calls-before==(at+65536==1024*1024 ? 2u : 0u));
+        CHECK(f->flush_calls-before==(!online && at+65536==1024*1024 ? 2u : 0u));
+    }
+    if (online) {
+        CHECK(cache_writeback_due(&cache,clock_ms));
+        OK(cache_writeback_tick(&cache,clock_ms));
+        CHECK(f->flush_calls-before==2);
     }
     struct cache_completion state; OK(cache_completion(&cache,&f->dev,&state));
     CHECK(state.incomplete && state.accepted>state.durable);
@@ -69,21 +75,31 @@ static void byte_boundary(struct fake *f, bool direct)
     if (!direct) OK(vfs_stat(&table,"C:/BATCH.BIN",&file));
     size_t done; OK(fat_read(&vol,&file,0,readback,1024*1024,&done));
     CHECK(done==1024*1024 && !memcmp(big,readback,done));
+    cache.writer_online=false;
     OK(vfs_close(&table,h)); unmounted(); fake_reset(f);
+    if (online) puts("PASS IS5 online checkpoint: 1 MiB accepted with zero caller flushes; worker C2 pair and explicit completion preserve exact bytes");
 }
 
-static void timer_boundary(struct fake *f)
+static void timer_boundary(struct fake *f, bool online)
 {
     mounted(f,true); int a=create("C:/FIRST.BIN"),b=create("C:/SECOND.BIN");
+    cache.writer_online=online;
     unsigned before=f->flush_calls; size_t done;
     OK(vfs_write(&table,a,"first",5,&done)); OK(vfs_write(&table,b,"second",6,&done));
     CHECK(f->flush_calls==before);
     clock_ms+=999; OK(cache_writeback_tick(&cache,clock_ms)); CHECK(f->flush_calls==before);
-    clock_ms++; OK(cache_writeback_tick(&cache,clock_ms)); CHECK(f->flush_calls==before+2);
+    clock_ms++;
+    if (online) {
+        OK(vfs_write(&table,a,"third",5,&done));
+        CHECK(done==5 && f->flush_calls==before && cache_writeback_due(&cache,clock_ms));
+    }
+    OK(cache_writeback_tick(&cache,clock_ms)); CHECK(f->flush_calls==before+2);
     struct cache_completion state; OK(cache_completion(&cache,&f->dev,&state)); CHECK(state.incomplete);
     clock_ms+=1000; OK(cache_writeback_tick(&cache,clock_ms)); CHECK(f->flush_calls==before+3);
     OK(cache_completion(&cache,&f->dev,&state)); CHECK(!state.incomplete);
+    cache.writer_online=false;
     OK(vfs_close(&table,a)); OK(vfs_close(&table,b)); unmounted(); fake_reset(f);
+    if (online) puts("PASS IS5 online age boundary: next small write wakes worker without transport; ordered pair and tail flush finish");
 }
 
 static int cut_work(struct fake *f)
@@ -164,7 +180,9 @@ int main(int argc,char **argv)
     for (unsigned i=1;i<4;i++) {
         struct fake f; OK(fake_open(&f,argv[i])); f.undo_enabled=true;
         pressure_debt(&f,false); pressure_debt(&f,true);
-        byte_boundary(&f,false); byte_boundary(&f,true); timer_boundary(&f); cuts(&f,false);
+        byte_boundary(&f,false,false); byte_boundary(&f,true,false);
+        byte_boundary(&f,false,true); byte_boundary(&f,true,true);
+        timer_boundary(&f,false); timer_boundary(&f,true); cuts(&f,false);
         fake_close(&f);
     }
     CHECK(!fs_host_contig_live);

@@ -1261,6 +1261,25 @@ int cache_reserve(struct block_cache *c, struct blkdev *d,
     struct cache_device *s=device(c,d);
     if (!s) { fs_lock_drop(&c->lock); return -FS_ENOSPC; }
     *r=(struct cache_reservation){.cache=c,.dev=d,.generation=d->media_generation,.epoch=s->epoch,.count=count};
+    /* fx-is5hl: a metadata version often rewrites only resident dirty FAT,
+     * directory or FSInfo sectors. It consumes no new dirty credits. Pin
+     * the complete set atomically before any sleep; the general admission
+     * below still owns cold/clean, busy, conflicting and barrier cases.
+     * This also prevents a hot rewrite from driving unrelated writeback. */
+    bool resident=!reservation_status(r,0) && !s->barrier_active;
+    for (unsigned i=0;resident && i<count;i++) {
+        struct cache_block *b=find(c,d,set[i].lba);
+        resident=b && b->dirty && !b->busy && !b->pins && !b->invalid;
+        r->blocks[i]=b;
+    }
+    if (resident) {
+        for (unsigned i=0;i<count;i++) {
+            struct cache_block *b=r->blocks[i]; b->pins=1;
+            if (set[i].snapshot) memcpy(set[i].snapshot,b->data,d->sector_size);
+        }
+        fs_lock_drop(&c->lock); return 0;
+    }
+    memset(r->blocks,0,sizeof(r->blocks));
     /* Admission may assist a stalled writer, but never owns a VFS guard.
      * No credit-only deadlock: a competing reservation may be retried. */
     while (!(e=reservation_status(r,0)) &&
@@ -1710,8 +1729,25 @@ int cache_ordered_tick(struct block_cache *c, struct blkdev *d) {
     int e=fs_lock_take_request(&c->lock,VFS_WAIT_CACHE); if (e) return e;
     struct cache_device *s=device(c,d);
     e=!s ? -FS_ENOSPC : s->error;
-    if (!e && !s->barrier_active && ordered_due(s,fs_now_ms())) e=barrier(c,d,0,0,false);
+    if (!e && !s->barrier_active && ordered_due(s,fs_now_ms())) {
+        /* fx-is5hl: buffered WriteFile must not become the lazy writer at
+         * an age/byte boundary. Its META interval hid this synchronous
+         * drain from the explicit-barrier cost counter. A live service owns
+         * the checkpoint; admission still assists under actual pressure.
+         * Standalone caches without a service retain their finite fallback. */
+        if (c->writer_online) request_writeback(c,s);
+        else e=barrier(c,d,0,0,false);
+    }
     fs_lock_drop(&c->lock); return e;
+}
+bool cache_lookup_version(struct block_cache *c, struct blkdev *d, uint64_t *accepted, uint32_t *epoch) {
+    if (!c || !d || !accepted || !epoch || fs_request_check()) return false;
+    if (c->refresh) c->refresh(c->refresh_ctx,d); /* generation-only, before any hint hit */
+    fs_lock_take(&c->lock); /* same namespace -> cache FIFO order as cache_peek */
+    struct cache_device *s=device(c,d);
+    bool valid=s && !s->error && current(s,d,s->epoch,d->media_generation) && !fs_request_check();
+    if (valid) { *accepted=s->accepted; *epoch=s->epoch; }
+    fs_lock_drop(&c->lock); return valid;
 }
 int cache_completion(struct block_cache *c, struct blkdev *d, struct cache_completion *out) {
     if (!out || !d) return -FS_EINVAL;

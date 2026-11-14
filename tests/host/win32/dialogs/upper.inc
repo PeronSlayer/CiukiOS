@@ -137,6 +137,10 @@ UINT PrivateExtractIconsW(const WCHAR *, int, int, int, HICON *, UINT *, UINT,
 UINT PrivateExtractIconExW(const WCHAR *, int, HICON *, HICON *, UINT);
 int DlgDirListW(HWND, WCHAR *, int, int, UINT);
 int DlgDirListComboBoxW(HWND, WCHAR *, int, int, UINT);
+int DlgDirListA(HWND, char *, int, int, UINT);
+int DlgDirListComboBoxA(HWND, char *, int, int, UINT);
+BOOL DlgDirSelectExA(HWND, char *, int, int);
+BOOL DlgDirSelectComboBoxExA(HWND, char *, int, int);
 BOOL DrawStateW(HDC, HBRUSH, DRAWSTATEPROC, LPARAM, WPARAM, int, int, int, int,
                 UINT);
 LONG TabbedTextOutW(HDC, int, int, const WCHAR *, int, int, const int *, int);
@@ -1107,6 +1111,39 @@ static void upper_resources(void) {
         SendMessageW(plain, LB_GETCOUNT, 0, 0) == 2 &&
         SendMessageW(plain, LB_GETTEXT, 0, (LPARAM)item) && wide_is(item, "a.TXT") &&
         SendMessageW(plain, LB_GETTEXT, 1, (LPARAM)item) && wide_is(item, "B.TXT"));
+  /* fx-is5hl: InstallShield's Italian destination/Browse protocol, through
+   * production USER list/combo/edit controls. The kernel fixture separately
+   * exercises these paths on two independent FAT32 volumes. */
+  is5_drives=1;
+  snprintf(path,sizeof(path),"%s/E",drive_dir); CHECK(!mkdir(path,0755));
+  snprintf(path,sizeof(path),"%s/E/Giochi lunghi",drive_dir); CHECK(!mkdir(path,0755));
+  snprintf(path,sizeof(path),"%s/E/Giochi lunghi/Half-Life",drive_dir); CHECK(!mkdir(path,0755));
+  CHECK(SetWindowTextA(host,"Scegliere la cartella di destinazione"));
+  char choose[260]="E:";
+  CHECK(DlgDirListComboBoxA(host,choose,21,22,0x4000) && !strcmp(choose,"*"));
+  CHECK(SendMessageA(combo,CB_GETCOUNT,0,0)==2);
+  CHECK(SendMessageA(combo,CB_SETCURSEL,1,0)==1);
+  CHECK(DlgDirSelectComboBoxExA(host,choose,sizeof(choose),21) && !strcmp(choose,"e:"));
+  CHECK(DlgDirListA(host,choose,20,22,0x8010) && !strcmp(choose,"*"));
+  CHECK(SendMessageA(list,LB_GETCOUNT,0,0)==1);
+  SendMessageA(list,LB_SETCURSEL,0,0);
+  CHECK(DlgDirSelectExA(host,choose,sizeof(choose),20) && !strcmp(choose,"Giochi lunghi\\"));
+  CHECK(DlgDirListA(host,choose,20,22,0x8010) && !strcmp(choose,"*"));
+  CHECK(GetWindowTextA(label,name,sizeof(name)) && !strcmp(name,"E:\\Giochi lunghi"));
+  HWND destination=CreateWindowExA(0,"EDIT","",WS_CHILD,0,0,200,20,host,(HANDLE)24,FIXTURE,0);
+  CHECK(destination);
+  const char *typed="E:\\Giochi lunghi\\Half-Life";
+  for (const char *p=typed;*p;p++) SendMessageA(destination,WM_CHAR,(uint8_t)*p,1);
+  CHECK(GetWindowTextA(destination,choose,sizeof(choose)) && !strcmp(choose,typed));
+  CHECK(DlgDirListA(host,choose,20,22,0x8010));
+  CHECK(GetWindowTextA(label,name,sizeof(name)) && !strcmp(name,typed));
+  strcpy(choose,"E:\\Missing folder");
+  CHECK(!DlgDirListA(host,choose,20,22,0x8010) && GetLastError()==1417);
+  strcpy(choose,"C:\\DIRTEST"); CHECK(DlgDirListA(host,choose,20,22,0x8010));
+  strcpy(choose,"E:"); CHECK(DlgDirListA(host,choose,20,22,0x8010));
+  CHECK(GetWindowTextA(label,name,sizeof(name)) && !strcmp(name,typed));
+  is5_drives=0; strcpy(host_cwd,"C:\\");
+  puts("PASS IS5 Italian destination: C:/E: browse, drive-only mask, long folder, typed edit, refused path, remembered drive");
   DestroyWindow(host);
   puts("PASS f5-20B clipboard formats icons extraction DlgDirList");
 }

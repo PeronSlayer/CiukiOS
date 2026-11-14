@@ -9,6 +9,7 @@
 enum px_kind { PX_FILE, PX_DIRECTORY, PX_NULL, PX_CONSOLE, PX_MNT, PX_DEV, PX_AUDIO, PX_MIXER, PX_NET, PX_MEDIA, PX_COM, PX_LPT, PX_DISK, PX_DRM };
 struct px_namespace;
 struct px_network_node;
+struct px_lookup_cache;
 struct px_node {
     struct px_network_node *network;
     struct px_namespace *space;
@@ -83,6 +84,7 @@ struct px_namespace {
     struct file_description *descriptions;
     uint64_t next_ino;
     uint64_t share_clock; /* fx-chainwalk round 2: recency of shared runs */
+    struct px_lookup_cache *lookup; /* private, bounded resolved-name hints */
 };
 struct px_path {
     struct px_node *node, *parent;
