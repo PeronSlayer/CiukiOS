@@ -109,6 +109,17 @@ int main(int argc, char **argv)
     if (first) { m->show_hidden=0; m->hide_extensions=1; assert(!fm_view_save(m,0)); }
     if (again) assert(m->show_hidden==0 && m->hide_extensions==1 && attributes==0);
 
+    /* Recycle Bin Properties belong to this uid's Settings directory and
+     * survive a fresh process; another user starts from safe defaults. */
+    assert(under(RB_POLICY_FILE,own));
+    struct rb_policy recycle;assert(!rb_policy_load(&posix,&recycle));
+    if(first || other) assert(recycle.percent==10 && !recycle.independent && !recycle.nuke);
+    if(first) {
+        recycle.percent=17;recycle.independent=1;recycle.drive_percent[3]=23;
+        assert(!rb_policy_save(&posix,&recycle));
+    }
+    if(again) assert(recycle.percent==17 && recycle.independent && recycle.drive_percent[3]==23);
+
     /* Drag data object and selection hand-off: written in the profile. */
     char *items[]={"/Documents/a.txt","/Documents/b"};
     assert(!fm_drag_save(&posix,items,"FD",2));

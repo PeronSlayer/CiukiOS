@@ -11,6 +11,7 @@
 #if defined(__ciuki__) || defined(__i386__)
 #include <ciuki/media.h>
 #include <ciuki/proc.h>
+#include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
 #else
@@ -133,7 +134,7 @@ int fm_hidden(const char *parent, const char *name)
 {
     static const char *const hidden[] = {"dev", "mnt", "tmp"};
     /* G2: the Recycle Bin's folder is a system folder at every volume root. */
-    if ((!strcmp(parent, "/") || fm_drive_root(parent)) && !compare(name, RB_DIR)) return 1;
+    if ((!strcmp(parent, "/") || fm_drive_root(parent)) && (!compare(name, RB_DIR) || !compare(name,"RECYCLER"))) return 1;
     if (strcmp(parent, "/")) return 0;
     for (unsigned i = 0; i < sizeof(hidden) / sizeof(hidden[0]); i++)
         if (!compare(name, hidden[i])) return 1;
@@ -257,7 +258,7 @@ int fm_entry_path(const struct fm_model *m, unsigned index, char *out)
     if (m->entries[index].bin) {   /* G2: a Recycle Bin item is addressed by its stored path */
         const struct rb_item *item = rb_entry_item(m, &m->entries[index]);
         char dir[FM_PATH];
-        if (!item || rb_dir(item->drive, dir)) return -ENOENT;
+        if (!item || rb_item_dir(item, dir)) return -ENOENT;
         return fm_join(out, dir, item->stored);
     }
     if (m->path[0] && m->fs.physical) {   /* sec-user-05: merged view */

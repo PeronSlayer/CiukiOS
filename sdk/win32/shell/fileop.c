@@ -94,9 +94,9 @@ static DWORD tree(const char *src,const char *dst,unsigned op,unsigned flags,uns
   return result;
 }
 /* ---- Recycle Bin (G2, docs/design/recycle-bin.md) ----
- * FOF_ALLOWUNDO on FO_DELETE moves an item on a fixed drive into X:\RECYCLED as
- * D<drive><n>[.ext] and appends its Windows 9x INFO2 record (the same layout
- * apps/files/recycle.inc keeps), honouring the shared policy file. Items on other
+ * FOF_ALLOWUNDO on FO_DELETE moves an item on a managed fixed drive into
+ * RECYCLER/u<uid> (ownerless FAT uses RECYCLED), with D<drive><n>[.ext]
+ * and the native service's INFO2 format and per-user policy. Items on other
  * drives, with a relative path, inside a bin, or when "do not move files" is set
  * are deleted at once as before. An item larger than the bin's limit fails with
  * ERROR_DISK_FULL instead of being lost. Both paths trim oldest deletion time,
@@ -105,6 +105,44 @@ DWORD W32API GetDriveTypeA(const char *);
 #define RB_REC 280
 #define RB_HDR 20
 BOOL W32API GetDiskFreeSpaceExA(const char *,uint64_t *,uint64_t *,uint64_t *);
+/* Platform-owned DLL: query the existing native stat/security transports.
+ * No environment string or synthetic SID supplies the uid or volume class.
+ * Host replays replace only this syscall boundary. */
+#ifdef W32_HOST_MODEL
+extern int shell_recycle_host_context(char,uint32_t *) __attribute__((weak));
+static int rb_context(char drive,uint32_t *uid)
+{ *uid=0; return shell_recycle_host_context?shell_recycle_host_context(drive,uid):0; }
+#else
+static int32_t rb_native(uint32_t op,uintptr_t b,uintptr_t c,uint32_t d)
+{
+  int32_t result;
+  __asm__ volatile("pushl %%ebp; xorl %%ebp,%%ebp; int $0x80; popl %%ebp"
+    : "=a"(result) : "a"(op),"b"(b),"c"(c),"d"(d),"S"(0),"D"(0) : "memory","cc");
+  return result;
+}
+static int rb_context(char drive,uint32_t *uid)
+{
+  char root[8]="/";
+  if(drive!='C'){w32_copy(root,"/mnt/x",7);root[5]=(char)(drive+32);}
+  struct ciuki_stat st;
+  int32_t e=rb_native(CIUKI_SYS_STAT,(uintptr_t)root,(uintptr_t)&st,0);if(e<0)return e;
+  struct ciuki_credential c;
+  struct ciuki_security_args a={.version=CIUKI_SECURITY_VERSION,.size=sizeof(a),
+    .operation=CIUKI_SECURITY_QUERY_SELF,.output_address=(uint32_t)(uintptr_t)&c,.output_bytes=sizeof(c)};
+  e=rb_native(CIUKI_SYS_SECURITY,(uintptr_t)&a,sizeof(a),0);if(e<0)return e;
+  if(c.version!=CIUKI_SECURITY_VERSION || c.size!=sizeof(c) || c.uid==~0u)return -5;
+  *uid=c.uid;return st.st_uid!=~0u;
+}
+#endif
+static int rb_bin_directory(char drive,char dir[48])
+{
+  uint32_t uid;int managed=rb_context(drive,&uid);if(managed<0)return managed;
+  if(!managed){char old[12]={drive,':','\\','R','E','C','Y','C','L','E','D',0};w32_copy(dir,old,sizeof(old));return 0;}
+  char prefix[14]={drive,':','\\','R','E','C','Y','C','L','E','R','\\','u',0};
+  w32_copy(dir,prefix,13);static const char hex[]="0123456789abcdef";
+  for(unsigned i=0;i<8;i++)dir[13+i]=hex[(uid>>(28-i*4))&15];dir[21]=0;
+  return 1;
+}
 struct rb_policy {int independent,nuke,dnuke[26];DWORD percent,dpercent[26];};
 static int rb_key(const char *a,const char *end,const char *b){
   while(a<end && *b && *a==*b){a++;b++;}return a==end && !*b;
@@ -112,7 +150,12 @@ static int rb_key(const char *a,const char *end,const char *b){
 static DWORD rb_number(const char *v){DWORD n=0;while(*v>='0' && *v<='9' && n<1000)n=n*10+(DWORD)(*v++-'0');return n<1?1:n>100?100:n;}
 static void rb_policy_read(struct rb_policy *p){
   w32_fill(p,0,sizeof(*p));p->percent=10;for(unsigned i=0;i<26;i++)p->dpercent[i]=10;
-  HANDLE h=CreateFileA("C:\\system\\settings\\recycle.cfg",0x80000000u,1,0,3,0,0);
+  char policy[260]="C:\\system\\settings\\recycle.cfg",profile[200];
+  DWORD pn=GetEnvironmentVariableA("USERPROFILE",profile,sizeof(profile));
+  if(pn && pn<sizeof(profile)) {
+    if(!shell_join(policy,profile,"Settings\\recycle.cfg")) return;
+  }
+  HANDLE h=CreateFileA(policy,0x80000000u,1,0,3,0,0);
   if(h==K32_INVALID)return;
   char buf[2049];DWORD got=0;if(!ReadFile(h,buf,2048,&got,0))got=0;CloseHandle(h);buf[got]=0;
   for(char *line=buf;*line;){
@@ -217,7 +260,7 @@ static DWORD rb_orphans(const char *dir,char drive,const uint8_t *buf,DWORD coun
  * lock protects the short backup/publication sequence (MoveFileA cannot
  * replace). On failure restore the previous metadata, then the source. */
 static DWORD rb_publish(const char *dir,const char *info,const uint8_t *buf,DWORD total){
-  char temp[40],backup[40];shell_join(temp,dir,"INFO2.tmp");shell_join(backup,dir,"INFO2.bak");
+  char temp[80],backup[80];shell_join(temp,dir,"INFO2.tmp");shell_join(backup,dir,"INFO2.bak");
   DeleteFileA(temp);
   HANDLE h=CreateFileA(temp,0x40000000u,0,0,1,0,0);if(h==K32_INVALID)return GetLastError();
   DWORD put=0,error=0;
@@ -233,6 +276,17 @@ static DWORD rb_publish(const char *dir,const char *info,const uint8_t *buf,DWOR
   }
   if(previous)DeleteFileA(backup);
   return 0;
+}
+static DWORD rb_desktop_ini(const char *dir)
+{
+  static const char text[]="[.ShellClassInfo]\r\nCLSID={645FF040-5081-101B-9F08-00AA002F954E}\r\n";
+  char path[260];if(!shell_join(path,dir,"desktop.ini"))return 206;
+  HANDLE h=CreateFileA(path,0x40000000u,0,0,1,6,0);
+  if(h==K32_INVALID){DWORD e=GetLastError();return e==80 || e==183?0:e;}
+  DWORD n=0,e=0;if(!WriteFile(h,text,sizeof(text)-1,&n,0) || n!=sizeof(text)-1)e=29;
+  if(!e && !FlushFileBuffers(h))e=GetLastError();
+  if(!CloseHandle(h) && !e)e=GetLastError();
+  if(e)DeleteFileA(path);return e;
 }
 static DWORD rb_owner_rpc(DWORD op,DWORD pid,struct w32r_reply *out){
   struct {struct w32r_request h;char empty[2];} in={
@@ -304,10 +358,14 @@ static DWORD rb_recycle(const char *src,int *moved){
   int di=drive-'A';
   if(p.independent?p.dnuke[di]:p.nuke)return 0;
   DWORD percent=p.independent?p.dpercent[di]:p.percent;
-  char dir[16]={drive,':','\\','R','E','C','Y','C','L','E','D',0},info[40],lock[40],stored[48];
-  {const char *bin="RECYCLED";unsigned k=0;
-   while(k<8){char c=full[3+k];if(c>='a' && c<='z')c=(char)(c-32);if(c!=bin[k])break;k++;}
-   if(k==8 && (full[11]==0 || full[11]=='\\'))return 0;}        /* inside a bin: delete for good */
+  char dir[48],info[80],lock[80],stored[48];
+  int context=rb_bin_directory(drive,dir);if(context<0)return context==-13?5:1117;
+  {unsigned k=0;while(dir[k] && full[k]){char a=dir[k],b=full[k];
+    if(a>='a' && a<='z')a=(char)(a-32);if(b>='a' && b<='z')b=(char)(b-32);if(a!=b)break;k++;}
+   if(!dir[k] && (!full[k] || full[k]=='\\'))return 0;}        /* inside a bin: delete for good */
+  if(context){const char *legacy="RECYCLED";unsigned k=0;
+    while(k<8){char c=full[3+k];if(c>='a' && c<='z')c=(char)(c-32);if(c!=legacy[k])break;k++;}
+    if(k==8 && (!full[11] || full[11]=='\\'))return 0;}
   DWORD attr=GetFileAttributesA(full);if(attr==~0u)return GetLastError();
   uint64_t capacity=0,size=0;
   if(!GetDiskFreeSpaceExA(root,0,&capacity,0))return GetLastError();
@@ -317,12 +375,13 @@ static DWORD rb_recycle(const char *src,int *moved){
   else{HANDLE h=CreateFileA(full,0x80000000u,1,0,3,0,0);if(h==K32_INVALID)return GetLastError();
     DWORD high=0;DWORD low=GetFileSize(h,&high);size=((uint64_t)high<<32)|low;CloseHandle(h);}
   if(size>limit)return 112; /* oversized items remain at the original path */
-  if(!CreateDirectoryA(dir,0)){DWORD e=GetLastError();if(e!=183 && e!=80)return e;}
+  if(!shell_mkdirs(dir))return GetLastError();
   if(!shell_join(info,dir,"INFO2") || !shell_join(lock,dir,"INFO2.lck"))return 0x7c;
   DWORD locked=rb_lock(lock);if(locked)return locked;
   DWORD result=0;uint8_t *buf=0,*removed=0;uint64_t *sizes=0;DWORD have=0,norphans=0;
   struct rb_orphan *orphans=0;
-  char backup[40];shell_join(backup,dir,"INFO2.bak");
+  if(context){result=rb_desktop_ini(dir);if(result)goto done;}
+  char backup[80];shell_join(backup,dir,"INFO2.bak");
   if(GetFileAttributesA(info)==~0u && GetFileAttributesA(backup)!=~0u && !MoveFileA(backup,info)){
     result=GetLastError();goto done;
   }

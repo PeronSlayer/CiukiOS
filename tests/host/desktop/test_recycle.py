@@ -62,6 +62,9 @@ class RecycleTests(unittest.TestCase):
         self.build_and_run("recycle-capacity", ["tests/host/desktop/recycle_capacity_test.c", "tests/host/desktop/fake_vfs.c", "apps/files/model.c"],
                            extra_flags=("-D__ciuki__", "-include", "unistd.h", "-Wno-macro-redefined", "-Wl,--wrap=open", "-Wl,--wrap=close"))
 
+    def test_private_bins(self):
+        self.build_and_run("recycle-private", ["tests/host/desktop/recycle_private_test.c", "tests/host/desktop/fake_vfs.c", "apps/files/model.c"])
+
     def test_service_model(self):
         stdout, _ = self.build_and_run("recycle-model", ["tests/host/desktop/recycle_model_test.c", "tests/host/desktop/fake_vfs.c",
                                                          "apps/files/model.c"])

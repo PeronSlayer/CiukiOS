@@ -604,6 +604,7 @@ int main(int argc,char **argv)
     test_unbound_win32_ban();
     bind_policy();
     test_files_profile_operations();
+    test_private_recycle();
     test_profiles_native(); test_descriptions(); test_creator_roots(); test_moves(); test_unmanaged_and_guest();
     test_win32(); test_legacy_tables(); test_lease(); test_missing_subject(); test_remote_administrator();
     struct actor *all[]={&alice,&bob,&admin,&guest,&systemp,&remote};

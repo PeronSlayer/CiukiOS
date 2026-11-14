@@ -96,6 +96,11 @@ int policy_init(struct policy_volume *v,uint64_t id,uint64_t mount,bool system,
     memset(v,0,sizeof(*v)); v->id=id; v->mount=mount; v->epoch=1;
     v->system=system; v->removable=removable; v->readonly=readonly;
     v->owners=owners; v->count=1; v->rules[0].kind=POLICY_ROOT;
+    if (!removable && owners) {
+        int e=policy_rule_add(v,"/RECYCLER",POLICY_RECYCLERS);
+        if (!e) e=policy_rule_add(v,"/RECYCLED",POLICY_LEGACY_BIN);
+        if (e) return e;
+    }
     static const struct { const char *path; enum policy_kind kind; } defaults[]={
         {"/Windows",POLICY_PROGRAM},{"/Windows/Profiles",POLICY_PROFILES},
         {"/Windows/Profiles/Default",POLICY_PROGRAM},
@@ -172,6 +177,20 @@ int policy_child(const struct policy_volume *v,const struct policy_label *p,
     l.trie=UINT16_MAX;
     if (p->kind==POLICY_ROOT) l.kind=POLICY_PUBLIC;
     if (p->kind==POLICY_PROFILES) l.kind=POLICY_DENY;
+    if (p->kind==POLICY_RECYCLERS) {
+        /* Canonical uid spelling, never a caller-supplied owner record.
+         * Pin this root so it cannot be renamed to change its owner. */
+        uint32_t uid=0; bool valid=strlen(name)==9 && (name[0]=='u' || name[0]=='U');
+        for (unsigned i=1;valid && i<9;i++) {
+            unsigned c=(unsigned char)name[i];
+            if (c>='A' && c<='F') c+=32;
+            if (c>='0' && c<='9') uid=(uid<<4)|(c-'0');
+            else if (c>='a' && c<='f') uid=(uid<<4)|(c-'a'+10);
+            else valid=false;
+        }
+        l.kind=valid && uid!=CIUKI_UID_INVALID?POLICY_RECYCLE:POLICY_DENY;
+        l.uid=uid; l.owner_key=0; l.anchor=1;
+    }
     if (p->trie!=UINT16_MAX) for (unsigned i=1;i<v->count;i++)
         if (v->rules[i].parent==p->trie && path_equal(v->rules[i].component,name)) {
             l.trie=(uint16_t)i; l.anchor=v->rules[i].anchor;
@@ -226,7 +245,8 @@ int policy_check(const struct policy_volume *v,const struct policy_label *l,
     if (l->kind>POLICY_DENY) return -EACCES;
     const struct ciuki_credential *c=security_subject_credential(s);
     if (!c || c->group_count>8) return -EACCES;
-    if ((l->kind==POLICY_PROFILE || l->kind==POLICY_CREATOR || l->kind==POLICY_PUBLIC) &&
+    if ((l->kind==POLICY_PROFILE || l->kind==POLICY_CREATOR || l->kind==POLICY_PUBLIC ||
+         l->kind==POLICY_RECYCLERS || l->kind==POLICY_RECYCLE || l->kind==POLICY_LEGACY_BIN) &&
         (!v->owners || !v->owners->ready)) return -EIO; /* sec-own: busy is not unavailable (policy_child) */
     if ((v->readonly || l->kind==POLICY_READONLY) && (access&POLICY_MUTATE)) return -EROFS;
     if (l->kind==POLICY_DENY) return -EACCES;
@@ -234,12 +254,18 @@ int policy_check(const struct policy_volume *v,const struct policy_label *l,
     bool admin=administrator(c), guest=c->uid==CIUKI_UID_GUEST;
     for (unsigned i=0;i<c->group_count;i++) if (c->groups[i]==CIUKI_GID_GUESTS) guest=true;
     if (l->kind==POLICY_SECRET) return -EACCES;
+    if (l->kind==POLICY_LEGACY_BIN && !admin) return -EACCES;
+    if (l->kind==POLICY_RECYCLE && !admin && c->uid!=l->uid) return -EACCES;
+    /* Do not expose other users' uid names through directory enumeration.
+     * Traversal and creation use the prospective child's uid check. */
+    if (l->kind==POLICY_RECYCLERS && !admin && (access&~(POLICY_READ|POLICY_TRAVERSE|POLICY_ADD))) return -EACCES;
     if (l->kind==POLICY_SEALED && (access&POLICY_MUTATE)) return -EACCES;
     if (l->anchor && (access&(POLICY_REMOVE|POLICY_RENAME))) return -EACCES;
     if (l->kind==POLICY_PROFILE && !admin && c->uid!=l->uid) return -EACCES;
     if (!(access&POLICY_MUTATE)) return 0;
     if (l->kind==POLICY_PROFILE && (admin || c->uid==l->uid)) return 0;
     if (guest) return -EACCES;
+    if (l->kind==POLICY_RECYCLE || l->kind==POLICY_RECYCLERS) return 0;
     if (l->kind==POLICY_ROOT) {
         if (!v->owners || !v->owners->ready) return -EIO;
         /* Namespace publication also requires owner_root_reserve/finish. */

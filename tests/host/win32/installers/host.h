@@ -24,3 +24,6 @@ extern struct host_window host_windows[16];
 extern unsigned host_window_count,host_folder_launches,host_folder_refuse;
 extern char host_folder_launch[16][260];
 #endif
+
+extern int host_recycle_managed,host_recycle_error;
+extern uint32_t host_recycle_uid;

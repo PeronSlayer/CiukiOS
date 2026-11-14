@@ -856,7 +856,7 @@ static int prospective_label(struct policy_volume *p,struct px_node *parent,cons
 /* ADD on the actual parent, then the destination name's own rule: reserved,
  * sealed, hive and service-only names need the right to write that rule.
  * 0 = create directly, 1 = creator-owned root entry (reserve first). */
-static int create_authorize(struct px_node *parent,const char *name,const struct security_subject *s)
+static int create_authorize(struct px_node *parent,const char *name,const struct security_subject *s,bool is_directory)
 {
     if(s==PX_KERNEL) return 0;
     int e=px_policy_check_locked(parent,s,POLICY_ADD); if(e) return e;
@@ -864,6 +864,8 @@ static int create_authorize(struct px_node *parent,const char *name,const struct
     struct policy_volume *p=px_policy_of(parent);
     if(!p) return 0;
     struct policy_label pl,cl; e=prospective_label(p,parent,name,0,&pl,&cl); if(e) return e;
+    if ((cl.kind==POLICY_RECYCLERS || (cl.kind==POLICY_RECYCLE && cl.anchor)) && !is_directory) return -EACCES;
+    if(cl.kind==POLICY_RECYCLERS) return policy_check(p,&cl,s,POLICY_ADD);
     if(pl.kind==POLICY_ROOT) {
         if(root_name_reserved(p->owners,name)) return -EEXIST;
         if(cl.trie==UINT16_MAX && cl.kind==POLICY_PUBLIC) return subject_admin(s)?0:1;
@@ -1077,6 +1079,10 @@ int px_table_authorize_locked(struct vfs_table *t,const char *path,unsigned flag
     if(r.node) {
         if((flags&VFS_POLICY_DIRECTORY) && !directory(r.node)) return -ENOTDIR;
         unsigned want=access?access:POLICY_READ;
+        if (flags&VFS_POLICY_DIRECTORY) {
+            struct policy_label enumeration;
+            if(!px_policy_label_locked(r.node,&enumeration) && enumeration.kind==POLICY_RECYCLERS) want|=POLICY_EXEC;
+        }
         if((e=px_policy_check_locked(r.node,s,want))) return e;
         struct policy_label l;
         if((want&(POLICY_REMOVE|POLICY_RENAME)) && creator_root_entry(r.node,&l)) return -EACCES;
@@ -1088,7 +1094,7 @@ int px_table_authorize_locked(struct vfs_table *t,const char *path,unsigned flag
         if(!(out->granted&POLICY_META) && !px_policy_check_locked(r.node,s,POLICY_META)) out->granted|=POLICY_META;
         return 0;
     }
-    int c=create_authorize(r.parent,r.name,s);
+    int c=create_authorize(r.parent,r.name,s,(flags&VFS_POLICY_CREATE_DIR)!=0);
     if(c<0) return c;
     if(c) return -EACCES;
     table_target(0,r.parent,out);
@@ -1369,6 +1375,18 @@ static int px_stat_fill(struct px_node *n, struct ciuki_stat *out, uint32_t chai
         S_IFREG | (n->entry.attr & FAT_ATTR_RO ? 0444 : 0666) : S_IFCHR | ((n->kind == PX_NET || n->kind == PX_MEDIA) ? 0444 :
         n->kind == PX_DISK ? 0644 : 0666);
     out->st_blksize = 4096;
+    /* Unknown ownership must not look like SYSTEM ownership. Managed roots
+     * expose uid 0; private labels expose their authenticated OWNER uid.
+     * Shells use root st_uid to distinguish managed and ownerless volumes. */
+    out->st_uid = CIUKI_UID_INVALID;
+    struct policy_volume *policy=px_policy_of(n);
+    if (policy && !policy->removable && policy->owners) {
+        if (!policy->ready || !policy->owners->ready) return -EIO;
+        struct policy_label label; int e=px_policy_label_locked(n,&label); if(e) return e;
+        if (n->mountpoint) out->st_uid=0;
+        else if (label.kind==POLICY_PROFILE || label.kind==POLICY_CREATOR || label.kind==POLICY_RECYCLE)
+            out->st_uid=label.uid;
+    }
     if(n->network) {
         out->st_dev=0x80000000u|n->network->id.session; out->st_size=(int64_t)n->network->info.size;
         out->st_blocks=(int64_t)((n->network->info.allocated+511)/512);
@@ -1677,7 +1695,7 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
         }
         if (err) return err;
     } else if (!r.node) {
-        creating = create_authorize(r.parent, r.name, subject);
+        creating = create_authorize(r.parent, r.name, subject,false);
         if (creating < 0) return creating;
     }
     if (!r.node && r.parent->ro) {
@@ -1770,7 +1788,7 @@ static int mkdir_inner(struct px_namespace *s, struct px_node *cwd, const char *
     if (!r.node && r.parent && r.parent->ro) {
         /* fx-bc-ntfsw: a directory on a writable NTFS volume. */
         if ((err = ro_mutable(r.parent))) return err;
-        int creating = create_authorize(r.parent, r.name, subject);
+        int creating = create_authorize(r.parent, r.name, subject,true);
         if (creating < 0) return creating;
         struct px_creator creator = { 0 };
         if (creating && (err = creator_reserve(r.parent, r.name, subject, &creator))) {
@@ -1785,7 +1803,7 @@ static int mkdir_inner(struct px_namespace *s, struct px_node *cwd, const char *
     }
     if (r.node) return -EEXIST;
     if (px_write_denied(r.parent)) return -EROFS;
-    int creating = create_authorize(r.parent, r.name, subject); /* sec-k03 */
+    int creating = create_authorize(r.parent, r.name, subject,true); /* sec-k03 */
     if (creating < 0) return creating;
     struct px_node *n = node_new(s, r.parent, PX_DIRECTORY);
     if (!n) return -ENOMEM;
@@ -2044,9 +2062,19 @@ static int rename_authorize(struct px_path *a, struct px_path *b, const struct s
     bool to_root = pl.kind == POLICY_ROOT;
     bool plain_root = to_root && dl.trie == UINT16_MAX && dl.kind == POLICY_PUBLIC;
     if (to_root && root_name_reserved(p->owners, b->name)) return -EEXIST;
+    bool recycle_to = dl.kind==POLICY_RECYCLE && !dl.anchor;
+    bool recycle_from = sl.kind==POLICY_RECYCLE && !sl.anchor;
+    const struct ciuki_credential *credential=security_subject_credential(s);
+    /* The destination must already be writable and both private endpoints
+     * must belong to this user. Do not relax arbitrary profile crossings. */
+    bool recycle_move = credential &&
+        ((recycle_to && dl.uid==credential->uid &&
+          (sl.kind==POLICY_SHARED || ((sl.kind==POLICY_PROFILE || sl.kind==POLICY_CREATOR) && sl.uid==dl.uid))) ||
+         (recycle_from && sl.uid==credential->uid &&
+          (dl.kind==POLICY_SHARED || ((dl.kind==POLICY_PROFILE || dl.kind==POLICY_CREATOR) && dl.uid==sl.uid))));
     if (source_root) {
         if (plain_root) return creator_change(a->node, &root, b->name, s, c);
-        if (!subject_admin(s)) return -EACCES;
+        if (!subject_admin(s) && !recycle_move) return -EACCES;
         if (subtree_busy(a->node)) return -EBUSY;
         *retire = true;
         e = creator_change(a->node, &root, 0, s, c);
@@ -2058,6 +2086,7 @@ static int rename_authorize(struct px_path *a, struct px_path *b, const struct s
         if (e) return e == -ESRCH ? -EACCES : e;
     }
     if (sl.kind == dl.kind && sl.uid == dl.uid && sl.owner_key == dl.owner_key) return 0;
+    if (recycle_move) return subtree_busy(a->node) ? -EBUSY : 0;
     if (!subject_admin(s)) return -EACCES;
     return subtree_busy(a->node) ? -EBUSY : 0;
 }
@@ -2222,6 +2251,14 @@ static int rename_commit(struct px_namespace *s, struct px_path *pa, struct px_p
 
 int px_getdents_locked(struct file_description *d, struct ciuki_dirent *out)
 {
+    /* A RECYCLER root is traversable/stat-able so mkdir on an existing root
+     * works. Listing it requires the stronger enumeration right. */
+    struct policy_label enumeration;
+    if (!px_policy_label_locked(d->node,&enumeration) && enumeration.kind==POLICY_RECYCLERS) {
+        /* Check the current reader too: an inherited administrator-opened
+         * description must not disclose uid names to a standard user. */
+        int e=file_description_authorize_locked(d,POLICY_READ|POLICY_EXEC); if(e) return e;
+    }
     if(d->node->network) return d->node->kind==PX_DIRECTORY ? pn_getdents(d,out) : -ENOTDIR;
     struct px_node *dir = d->node, *n = 0;
     vfs_tag_locked(dir->space->vfs,"readdir"); vfs_site_locked(dir->space->vfs,"native");
