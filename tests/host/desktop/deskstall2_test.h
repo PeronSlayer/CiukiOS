@@ -53,6 +53,44 @@ static void test_deskstall2(const char *which)
         d.damage.count=1; desktop_watchdog_work(&d);
         records=stall2_record(10001); stall2_no_false(which,records);
         assert(stall2_record(10501));
+    } else if (!strcmp(which,"idle-stall")) {
+        /* fx-idlewatch: first debt starts its own budget; subsequent input,
+         * damage publication and idle-loop stamps cannot hide a frozen frame.
+         * Exercise both debt sources and the 32-bit millisecond wrap. */
+        for (unsigned source=0;source<2;source++) {
+            uint32_t base=source ? UINT32_MAX-250u : 10000u;
+            stall2_now=d.now_ns=(uint64_t)base*1000000ull;
+            memset(&desktop_watchdog,0,sizeof(desktop_watchdog));
+            desktop_watchdog.desktop=&d;
+            d.damage.count=0; d.cursor_dirty=0;
+            __atomic_store_n(&desktop_watchdog.frame_ms,base-21097u,__ATOMIC_RELEASE);
+            desktop_watchdog_loop(stall2_now,0); desktop_stage(STALL_IDLE);
+            assert(!stall2_record(base)); /* idle alone owes no frame */
+            if (source) { d.damage.count=1; desktop_watchdog_work(&d); }
+            else desktop_input_pending();
+            records+=stall2_record(base);
+            records+=stall2_record(base+500u);
+            assert(stall2_record(base+501u));
+            for (unsigned elapsed=100;elapsed<=21000;elapsed+=100) {
+                stall2_now=d.now_ns=((uint64_t)base+elapsed)*1000000ull;
+                desktop_input_pending(); d.cursor_dirty=1;
+                desktop_watchdog_work(&d); desktop_watchdog_loop(stall2_now,0);
+            }
+            assert(__atomic_load_n(&desktop_watchdog.frame_ms,__ATOMIC_ACQUIRE)==base);
+            char line[512];
+            assert(desktop_stall_record(base+21097u,line,sizeof(line))>0);
+            assert(strstr(line,"stage=idle worker=idle/idle no_frame_ms=21097 input_pending=1 work_pending=1"));
+            /* A turn before the frame is due must retain that same debt. */
+            errno=0; desktop_watchdog_frame(&d,d.presents,-1);
+            assert(stall2_record(base+21097u));
+            /* A cursor-only completion acknowledges input without a present. */
+            d.damage.count=0; d.cursor_dirty=0;
+            errno=0; desktop_watchdog_frame(&d,d.presents,0);
+            assert(!__atomic_load_n(&desktop_watchdog.pending,__ATOMIC_ACQUIRE));
+            records+=stall2_record(base+42194u);
+        }
+        stall2_no_false(which,records);
+        puts("PASS fx-idlewatch: 21097 ms idle stall retained for input/work debt, including clock wrap");
     } else {
         assert(!strcmp(which,"ownership"));
         stall2_busy=1;
