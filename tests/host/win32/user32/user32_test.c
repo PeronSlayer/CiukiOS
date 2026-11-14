@@ -480,6 +480,12 @@ static UINT saved_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,
 static struct ciuki_screen_control saver_policy={.version=1,.size=sizeof(saver_policy),.timeout=600,.saver=1};
 #include "g5_clipboard_fixture.h"
 DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
+  if (call==CIUKI_SYS_SURFACE_REOPEN) {
+    CHECK(!b && !c);
+    for (UINT i=0;i<HARNESS_SURFACES;i++)
+      if (surfaces[i].fd && U32_PTR(surfaces[i].s.pixels)==a) return (DWORD)surfaces[i].fd;
+    return (DWORD)-22;
+  }
   if(call==CIUKI_SYS_RENAME && g23_files_enabled) {
     CHECK(!strcmp((const char *)(uintptr_t)a,g23_native_temp));
     CHECK(!strcmp((const char *)(uintptr_t)b,g23_native));
@@ -516,6 +522,12 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     CHECK(outgoing_count < sizeof(outgoing) / sizeof(outgoing[0]));
     struct ciuki_message *sent = (void *)(uintptr_t)b;
     outgoing[outgoing_count++] = *sent;
+    if (sent->data[1]==DESK_HELLO) {
+      /* A new private channel has no unread packets from the old shell. */
+      in_head=in_tail=0;
+      desk_v3_message(&incoming[in_tail++],DESK_V3_SHELL_READY,0,0,0,0);
+      return 0;
+    }
     if (outgoing_count > outgoing_peak) outgoing_peak = outgoing_count;
     if (desk_reply_hook)
       desk_reply_hook(sent, 0);
@@ -942,6 +954,67 @@ static void test_modal_prompt_wire(void) {
 /* G3: the desktop's close request reaches WM_CLOSE; a window that survives
  * (the program's prompt was cancelled) declines with CLOSE_ACK 0, so the
  * desktop's "Closing..." ends; a destroyed window sends no decline. */
+static UINT shell_created_message, shell_readds;
+static UINT shell_reconnects;
+static BOOL shell_fail_connect;
+static int32_t shell_backend_call(void *record,uint32_t bytes) {
+  struct ciuki_w32_header *header=record;
+  if (header->operation==W32_SERVICE) {
+    struct ciuki_w32_service_args *a=record;
+    if (a->action==W32_SVC_RECONNECT) {
+      shell_reconnects++;
+      if (shell_fail_connect) { a->error=1062; return 0; }
+    }
+  }
+  return ui_kernel_call(record,bytes);
+}
+extern BOOL W32API CiukiShellNotify(DWORD,void *,BOOL);
+static LRESULT W32API tray_restart_proc(HWND h, UINT message, WPARAM wp, LPARAM lp) {
+  if (message==shell_created_message) {
+    uint8_t icon[88]={0};
+    w32_put32(icon,88); w32_put32(icon+4,U32_PTR(h)); w32_put32(icon+8,7);
+    w32_put32(icon+12,5); w32_put32(icon+16,WM_USER+70); memcpy(icon+24,"Tray restart",13);
+    CHECK(CiukiShellNotify(0,icon,0)); shell_readds++;
+    return 0;
+  }
+  return DefWindowProcA(h,message,wp,lp);
+}
+static void test_shell_restart(void) {
+  shell_created_message=RegisterWindowMessageA("TaskbarCreated"); CHECK(shell_created_message>=0xc000);
+  WNDCLASSEXA cls={.cbSize=sizeof(cls),.lpfnWndProc=tray_restart_proc,.lpszClassName="Tray restart fixture"};
+  CHECK(RegisterClassExA(&cls));
+  HWND hidden=CreateWindowExA(0,cls.lpszClassName,"hidden tray",WS_CAPTION,20,20,80,80,0,0,0,0);
+  HWND shown=CreateWindowExA(0,cls.lpszClassName,"shown tray",WS_VISIBLE|WS_CAPTION,30,30,80,80,0,0,0,0);
+  CHECK(hidden && shown && !IsWindowVisible(hidden));
+  struct u32_window *w=u32_window(hidden); void *pixels=w->surface.pixels;
+  HDC dc=GetDC(hidden); CHECK(dc); /* Outstanding DC keeps the same pixel pointers. */
+  DWORD old_generation=w->generation;
+  int32_t (*previous_call)(void *,uint32_t)=u32_backend.call;
+  u32_backend.call=shell_backend_call; shell_reconnects=0;
+  u32_desktop.disconnected=1;
+  u32_shell_changed(0x12345678); u32_pump();
+  CHECK(!u32_desktop.disconnected && w->wire && w->generation!=old_generation);
+  CHECK(w->surface.pixels==pixels && !IsWindowVisible(hidden) && IsWindowVisible(shown));
+  MSG message;
+  for (unsigned i=0;i<100 && PeekMessageA(&message,0,0,0,PM_REMOVE);i++) DispatchMessageA(&message);
+  CHECK(shell_readds==2 && shell_created_message==RegisterWindowMessageA("TaskbarCreated"));
+  u32_shell_changed(0x12345678); u32_pump();
+  CHECK(shell_readds==2 && shell_reconnects==1); /* Same publication on another thread. */
+  shell_fail_connect=1;
+  u32_shell_changed(0x12345679); u32_pump();
+  CHECK(shell_reconnects==2);
+  for (unsigned i=0;i<3;i++) u32_pump();
+  CHECK(shell_reconnects==2); /* Failed discovery does not start polling. */
+  shell_fail_connect=0;
+  u32_shell_changed(0x12345680); u32_pump();
+  for (unsigned i=0;i<100 && PeekMessageA(&message,0,0,0,PM_REMOVE);i++) DispatchMessageA(&message);
+  CHECK(shell_reconnects==3 && shell_readds==4 && w->surface.pixels==pixels);
+  u32_backend.call=previous_call;
+  CHECK(ReleaseDC(hidden,dc));
+  CHECK(DestroyWindow(hidden) && DestroyWindow(shown));
+  CHECK(UnregisterClassA(cls.lpszClassName,0));
+  puts("PASS tray restart: retained HDC pixels, fresh tuples, hidden and shown TaskbarCreated, application icon re-add, duplicate episode ignored");
+}
 static void test_desktop_close(void) {
   MSG msg;
   HWND h = CreateWindowExA(0, "USER fixture", "closing", WS_VISIBLE | WS_CAPTION,
@@ -5004,6 +5077,7 @@ static void run(void) {
   }
   ui_kernel_switch(0);
   test_desktop_close();
+  test_shell_restart();
   test_imm();
   test_modal_prompt_wire();
   test_lifecycle();

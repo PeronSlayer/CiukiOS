@@ -36,7 +36,7 @@ static void test_service_records(void)
      * rejects 10 even though the handler implements it and the ABI lists it. */
     const uint32_t actions[]={W32_SVC_REGISTER,W32_SVC_CONNECT,W32_SVC_ACCEPT,
         W32_SVC_PRIORITY,W32_SVC_FOCUS,W32_SVC_INPUT,W32_SVC_WAIT,
-        W32_SVC_NOTIFY,W32_SVC_SESSION,W32_SVC_LISTEN};
+        W32_SVC_NOTIFY,W32_SVC_SESSION,W32_SVC_LISTEN,W32_SVC_RECONNECT};
     for (unsigned i=0;i<ARRAY_SIZE(actions);i++) {
         struct ciuki_w32_service_args a={.header={1,sizeof(a),W32_SERVICE,0},
             .action=actions[i],.service=W32_SERVICE_DESKTOP};
@@ -45,13 +45,22 @@ static void test_service_records(void)
         a.result=1; CHECK(w32_record_validate(&a,sizeof(a),false)==-EINVAL);
         a.result=0; a.error=5; CHECK(w32_record_validate(&a,sizeof(a),false)==-EINVAL);
     }
-    const uint32_t invalid[]={0,11,UINT32_MAX};
+    const uint32_t invalid[]={0,12,UINT32_MAX};
     for (unsigned i=0;i<ARRAY_SIZE(invalid);i++) {
         struct ciuki_w32_service_args a={.header={1,sizeof(a),W32_SERVICE,0},.action=invalid[i]};
         CHECK(w32_record_validate(&a,sizeof(a),false)==-EINVAL);
         CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);
     }
-    puts("fx-t26 W32 service records: all ten actions admitted; unknown and output fields refused PASS");
+    puts("W32 service records: all eleven actions admitted; unknown and output fields refused PASS");
+}
+static struct proc_thread *reconnect_publisher;
+static unsigned reconnect_sleeps;
+static void reconnect_publication(uint64_t deadline)
+{
+    CHECK(deadline==UINT64_MAX);
+    reconnect_sleeps++; g_ticks+=1000;
+    struct ciuki_w32_service_args a=session_service_call(reconnect_publisher,W32_SVC_REGISTER,1);
+    CHECK(!a.error && a.result);
 }
 static void session_services_case(bool administrator)
 {
@@ -137,6 +146,29 @@ static void session_services_case(bool administrator)
     a=session_service_call(wt,W32_SVC_CONNECT,1); CHECK(!a.error && a.result);
     a=session_service_call(wt,W32_SVC_CONNECT,2); CHECK(!a.error && a.result);
     CHECK(!w32_service_desktop_client(random,client->pid));
+    /* Native reconnect waits on publication, then returns the authenticated
+     * session desktop. A copied role marker cannot redirect discovery. */
+    owner->w32->desktop_ready=false;
+    reconnect_publisher=dt; reconnect_sleeps=0; on_kwait=reconnect_publication;
+    a=(struct ciuki_w32_service_args){.header={1,sizeof(a),W32_SERVICE,0},
+        .action=W32_SVC_RECONNECT,.service=1,.pid=W32_INFINITE};
+    CHECK(!w32_record_validate(&a,sizeof(a),false));
+    CHECK(!w32_service_call(rt,&a) && !a.error && a.result && reconnect_sleeps==1);
+    on_kwait=0; start=g_ticks;
+    int native_fd=(int)a.endpoint;
+    CHECK(channel_listen_poll_events(owner,listener)==POLLIN);
+    a=session_service_call(dt,W32_SVC_ACCEPT,1);
+    CHECK(!a.error && a.result && a.pid==random->pid);
+    CHECK(channel_peer_pid(random,native_fd)==owner->pid);
+    CHECK(!random->fds[native_fd].object->inheritable);
+    CHECK(!impostor->w32);
+    a=session_service_call(impostor_thread,W32_SVC_RECONNECT,1);
+    CHECK(!a.error && a.result && impostor->w32 && !impostor->w32->service);
+    a=session_service_call(dt,W32_SVC_ACCEPT,1); CHECK(!a.error && a.result && a.pid==impostor->pid);
+    a=session_service_call(wt,W32_SVC_SESSION,2);
+    CHECK(!a.error && (a.result&CIUKI_SYSTEM_SHELL_PENDING) && a.pid==owner->pid);
+    a=session_service_call(wt,W32_SVC_SESSION,2); CHECK(!a.error && !a.result);
+    a=session_service_call(rt,W32_SVC_RECONNECT,2); CHECK(a.error==87 && !a.result);
 
     struct ciuki_w32_service_args focus={.action=W32_SVC_FOCUS,.service=1,.pid=client->pid,.endpoint=wt->tid};
     CHECK(!w32_service_call(dt,&focus) && !focus.error && focus.result && wt->task->focused);
@@ -147,6 +179,7 @@ static void session_services_case(bool administrator)
     struct proc_thread *ft=object_process(proc_supervisor(),&foreign);
     a=session_service_call(ft,W32_SVC_CONNECT,1); CHECK(a.error==1062 && !a.result);
     a=session_service_call(ft,W32_SVC_CONNECT,2); CHECK(a.error==1062 && !a.result);
+    a=session_service_call(ft,W32_SVC_RECONNECT,1); CHECK(a.error==1460 && !a.result);
     CHECK(!w32_service_desktop_client(owner,foreign->pid));
 
     /* Both legacy and call-101 connect namespaces resolve session roles.

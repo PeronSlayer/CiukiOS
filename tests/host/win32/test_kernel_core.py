@@ -62,6 +62,13 @@ class KernelCoreTests(unittest.TestCase):
         self.assertIn('w32 network section: dirty-only flush, reread after the last view PASS',result.stdout)
         print(result.stdout,end='')
 
+    def test_tray_session_services(self):
+        for mode in ('--service-records', '--session-services'):
+            result = subprocess.run([str(self.program), mode], capture_output=True,
+                                    text=True, env=self.env, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+            print(result.stdout, end='')
+
     def test_f5_02_structural_rules_in_production(self):
         # Import/resource/TLS walker failures belong to f5-05; the core checks
         # structural headers/sections/directories only. Use the census parser's

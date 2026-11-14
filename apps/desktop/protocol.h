@@ -33,6 +33,24 @@
  * CREATE: v2.1 payload + placement version + placement (optional).
  * No tail selects the existing cascade/Program Run defaults. */
 #define DESK_V3_VERSION 3u
+#define DESK_V3_SESSION_MINOR 1u /* HELLO byte 2; other packets retain byte 2 = 0 */
+#define DESK_CLOSE_USER 0u
+#define DESK_CLOSE_RESTART 1u
+#define DESK_CLOSE_SHUTDOWN 2u
+#define DESK_CLOSE_LOGOFF 3u
+#define DESK_CLOSE_DOSMODE 4u
+/* Minor 1: SHELL_READY is a connection event (all tuple/request fields 0),
+ * empty, sent after HELLO. Recreate windows and re-add tray icons on a new
+ * connection. Native SDK: ciuki_desktop_connect(timeout_ms), ciuki/channel.h.
+ * Its transport is W32_SVC_RECONNECT, service DESKTOP, pid =
+ * timeout ms (UINT32_MAX waits indefinitely), endpoint = 0. The kernel
+ * authenticates the current session's desktop; never discover it by PID.
+ * CLOSE_REQUEST: reason, ENDSESSION flags (8 bytes); USER close has both 0.
+ * QUERY_END_SESSION: serial, ENDSESSION flags (8 bytes), server to window.
+ * SESSION_ANSWER: serial, DESK_SESSION_* (8 bytes); serial 0 / AGREE registers
+ * a native handler. END_SESSION: serial, ending (0/1), flags (12 bytes).
+ * Keep running on ending=0; save and quit on ending=1, even when hidden.
+ * Native minor-0 clients keep the empty CLOSE_REQUEST. */
 #define DESK_V3_HEADER 16u
 #define DESK_V3_OVERLAPPED 0u
 #define DESK_V3_POPUP 1u
@@ -120,7 +138,8 @@ static inline int desk_v3_lease_carrier_valid(uint32_t style, uint32_t owner)
  * gets the desktop's "This program is not responding" dialog (G3).
  * WINDOW_ORDER: flags (Z=1,OWNER=2), insert-after id/sentinel,generation,
  * owner id,owner-generation. Unselected fields are zero; no descriptors.
- * CLOSE/CLOSE_REQUEST/CLOSED: empty; PING/PONG: UI progress token.
+ * CLOSE/CLOSED: empty; minor-0 CLOSE_REQUEST: empty (minor 1 above).
+ * PING/PONG: UI progress token.
  * HELP (server, G15): empty. The user pressed the "?" caption button of a
  * window created with DESK_V3_CONTEXTHELP; the client enters What's This?
  * (WM_SYSCOMMAND SC_CONTEXTHELP) and answers the next click itself.
@@ -176,7 +195,8 @@ enum desk_v3_opcode {
     /* v2/v3 client to desktop: x,y,w,h in backing pixels, no fds.
      * All-zero rectangle hides the logical caret. Coordinates -32768..32767,
      * dimensions 1..2048. Existing connection/window authentication applies. */
-    DESK_TEXT_CARET = 103
+    DESK_TEXT_CARET = 103,
+    DESK_V3_SHELL_READY = 112 /* 104..111 belong to the shared v2 opcode space */
 };
 /* G12: shared settings, v2/v3; no fds. Request: key (0=query), value,
  * flags (SPIF_UPDATEINIFILE=1, SENDCHANGE=2). Snapshot: 14 u32 values, changed key, flags.

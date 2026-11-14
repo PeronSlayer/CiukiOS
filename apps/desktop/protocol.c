@@ -316,7 +316,8 @@ static int notify_parse(const uint8_t *b, unsigned len, int client, struct desk_
 static int v3_parse(const struct ciuki_message *m, int client,
                     const struct ciuki_surface_info *s, struct desk_packet *p)
 {
-    if (m->length<16 || m->length>256 || m->reserved || m->data[2] || m->data[3] || m->fd_count>1) return 0;
+    if (m->length<16 || m->length>256 || m->reserved || m->data[3] || m->fd_count>1) return 0;
+    if (m->data[2] && !(client && m->data[1]==DESK_HELLO && m->data[2]==DESK_V3_SESSION_MINOR)) return 0;
     for (unsigned k=m->length;k<256;k++) if (m->data[k]) return 0;
     for (unsigned k=m->fd_count;k<4;k++) if (m->fds[k]) return 0;
     if (m->fd_count && m->fds[0]<0) return 0;
@@ -324,6 +325,8 @@ static int v3_parse(const struct ciuki_message *m, int client,
     p->request=desk_get32(m->data+4); p->window_id=desk_get32(m->data+8); p->generation=desk_get32(m->data+12);
     const uint8_t *b=m->data+16; unsigned n=m->length-16, expected=0, fd=0;
     if (p->opcode==DESK_HELLO) return client && !n && !m->fd_count && !p->window_id && !p->generation && !p->request;
+    if (p->opcode==DESK_V3_SHELL_READY)
+        return !client && !n && !m->fd_count && !p->window_id && !p->generation && !p->request;
     if (p->opcode==DESK_V3_CLIPBOARD || p->opcode==DESK_V3_CLIPBOARD_EVENT) {
         if (p->window_id || p->generation || client!=(p->opcode==DESK_V3_CLIPBOARD) ||
             !clip_parse(b,n,client,m->fd_count,&p->clip)) return 0;
@@ -556,7 +559,25 @@ static int v3_parse(const struct ciuki_message *m, int client,
         expected=4; break;
     case DESK_CLOSE: if (!client) return 0; break;
     case DESK_V3_HELP: if (client) return 0; break;   /* G15: server to client, empty */
-    case DESK_CLOSED: case DESK_CLOSE_REQUEST: if (client) return 0; break;
+    case DESK_CLOSED: if (client) return 0; break;
+    case DESK_CLOSE_REQUEST:
+        if (client || (n && n!=8)) return 0;
+        if (n) {
+            p->index=desk_get32(b); p->flags=desk_get32(b+4);
+            if (p->index>DESK_CLOSE_DOSMODE || p->flags!=(p->index==DESK_CLOSE_LOGOFF ? DESK_ENDSESSION_LOGOFF : 0)) return 0;
+        }
+        expected=n; break;
+    case DESK_QUERY_END_SESSION: case DESK_SESSION_ANSWER:
+        if (client!=(p->opcode==DESK_SESSION_ANSWER) || n!=8) return 0;
+        p->serial=desk_get32(b); p->flags=desk_get32(b+4);
+        if ((!p->serial && (p->opcode==DESK_QUERY_END_SESSION || p->flags!=DESK_SESSION_AGREE)) ||
+            (p->opcode==DESK_QUERY_END_SESSION ? (p->flags&~DESK_ENDSESSION_FLAGS)!=0 : p->flags>=DESK_SESSION_ANSWERS)) return 0;
+        expected=8; break;
+    case DESK_END_SESSION:
+        if (client || n!=12) return 0;
+        p->serial=desk_get32(b); p->focused=desk_get32(b+4); p->flags=desk_get32(b+8);
+        if (!p->serial || p->focused>1 || (p->flags&~DESK_ENDSESSION_FLAGS)) return 0;
+        expected=12; break;
     case DESK_PING: case DESK_PONG:
         if (n!=4) return 0;
         p->serial=desk_get32(b); expected=4; break;

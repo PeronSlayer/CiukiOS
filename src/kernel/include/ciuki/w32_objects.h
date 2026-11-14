@@ -27,6 +27,7 @@ struct w32_handle_entry {
     bool inherit;
 };
 struct w32_process {
+    bool desktop_ready;
     struct w32_process *next;
     struct process *owner;
     struct w32_handle_entry *chunks[64];
@@ -75,6 +76,7 @@ struct w32_thread {
     bool safe, ending, terminate_requested;
     bool session_pending;
     bool font_pending;
+    bool shell_pending;
     uint32_t terminate_code;
     int32_t relative_priority;
     /* fx-q3kernel: the file-cost-window's breakdown (w32_file_call): kernel

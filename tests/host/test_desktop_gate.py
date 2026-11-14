@@ -36,6 +36,19 @@ from evidence import EvidenceError
 
 
 class DesktopGateTests(unittest.TestCase):
+    def test_surface_reopen(self):
+        binary=self.folder/'surfaces'
+        env=dict(os.environ,TMPDIR=str(self.folder),ASAN_OPTIONS='detect_leaks=0')
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                        '-fsanitize=address,undefined','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+                        '-I',str(ROOT/'src/kernel/include'),
+                        str(ROOT/'tests/host/proc/desktop_test.c'),str(ROOT/'tests/host/proc/signal_legacy.c'),
+                        str(ROOT/'src/kernel/lib/sha256.c'),str(ROOT/'src/kernel/lib/fmt.c'),
+                        str(ROOT/'src/kernel/probes/selector.c'),'-o',str(binary)],check=True,env=env)
+        result=subprocess.run([str(binary),'--surfaces'],capture_output=True,text=True,env=env,timeout=30)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS surface reopen:',result.stdout)
+
     def setUp(self):
         scratch = ROOT/'build/host';scratch.mkdir(parents=True,exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(dir=scratch)

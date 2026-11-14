@@ -5,6 +5,7 @@
 #include <ciuki/devices.h>
 #include <ciuki/display.h>
 #include <ciuki/channel.h>
+#include <ciuki/w32_transport.h> /* private copied-record implementation; not installed in the native SDK */
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/mman.h>
@@ -169,6 +170,16 @@ int ciuki_channel_pair(int fds[2]) { return RET(CU_CALL(CHANNEL_PAIR,CU_PTR(fds)
 int pipe(int fds[2]) { return RET(CU_CALL(CHANNEL_PAIR,CU_PTR(fds),CIUKI_CHANNEL_PIPE,0,0,0,0)); }
 int ciuki_channel_send(int f,const struct ciuki_message *m,uint32_t flags) { return RET(CU_CALL(CHANNEL_SEND,f,CU_PTR(m),flags,0,0,0)); }
 int ciuki_channel_recv(int f,struct ciuki_message *m,uint32_t flags) { return RET(CU_CALL(CHANNEL_RECV,f,CU_PTR(m),flags,0,0,0)); }
+int ciuki_desktop_connect(uint32_t timeout_ms)
+{
+    struct ciuki_w32_service_args a={.header={1,sizeof(a),W32_SERVICE,0},
+        .action=W32_SVC_RECONNECT,.service=W32_SERVICE_DESKTOP,.pid=timeout_ms};
+    if (RET(CU_CALL(W32,CU_PTR(&a),sizeof(a),0,0,0,0))<0) return -1;
+    if (!a.error && a.result) return (int)a.endpoint;
+    errno=a.error==1460 ? ETIMEDOUT : a.error==5 ? EACCES :
+        a.error==995 ? EINTR : a.error==8 ? ENOMEM : a.error==4 ? EMFILE : EIO;
+    return -1;
+}
 int ciuki_wait_word(uint32_t *w,uint32_t e,const struct ciuki_timespec *d,int clock) { return RET(CU_CALL(WAIT_WORD,CU_PTR(w),e,CU_PTR(d),clock,0,0)); }
 int ciuki_wake_word(uint32_t *w,uint32_t n) { return RET(CU_CALL(WAKE_WORD,CU_PTR(w),n,0,0,0,0)); }
 

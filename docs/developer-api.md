@@ -1223,6 +1223,13 @@ fx-bc-ax8 round 4: Win32 named pipes; ebx = struct ciuki_npipe_args *.
 
 ```c
 CIUKI_SYS_NPIPE = 102,
+```
+
+Reopen the caller's complete writable surface mapping, ebx=base;
+ecx/edx=0. Returns a close-on-exec descriptor of that same backing.
+
+```c
+CIUKI_SYS_SURFACE_REOPEN = 103,
 };
 ```
 
@@ -5196,6 +5203,12 @@ NOTIFY follows a committed registry mutation. No SYSTEM fd is returned.
 #define CIUKI_SYSTEM_FONT_PATH 260u
 #define CIUKI_SYSTEM_FONT_MAX 16777216u
 #define CIUKI_SYSTEM_FONT_PENDING 2u
+#define CIUKI_SYSTEM_SHELL_PENDING 4u
+```
+
+desktop registration: USER reconnects and posts TaskbarCreated
+
+```c
 struct ciuki_system_font {
     uint32_t version;
     uint32_t size;
@@ -8873,6 +8886,15 @@ SPDX-License-Identifier: MIT
 int ciuki_channel_pair(int [2]);
 int ciuki_channel_send(int,const struct ciuki_message *,uint32_t);
 int ciuki_channel_recv(int,struct ciuki_message *,uint32_t);
+```
+
+Wait for the authenticated desktop in this session and return a private
+channel (timeout_ms=UINT32_MAX waits indefinitely). On shell EOF, close
+the old channel, call this function, then du3_connect. SHELL_READY asks
+the client to recreate windows and re-add tray icons. No PID discovery.
+
+```c
+int ciuki_desktop_connect(uint32_t timeout_ms);
 int ciuki_wait_word(uint32_t *,uint32_t,const struct ciuki_timespec *,int);
 int ciuki_wake_word(uint32_t *,uint32_t);
 #endif
@@ -8948,6 +8970,33 @@ No tail selects the existing cascade/Program Run defaults.
 
 ```c
 #define DESK_V3_VERSION 3u
+#define DESK_V3_SESSION_MINOR 1u
+```
+
+HELLO byte 2; other packets retain byte 2 = 0
+
+```c
+#define DESK_CLOSE_USER 0u
+#define DESK_CLOSE_RESTART 1u
+#define DESK_CLOSE_SHUTDOWN 2u
+#define DESK_CLOSE_LOGOFF 3u
+#define DESK_CLOSE_DOSMODE 4u
+```
+
+Minor 1: SHELL_READY is a connection event (all tuple/request fields 0),
+empty, sent after HELLO. Recreate windows and re-add tray icons on a new
+connection. Native SDK: ciuki_desktop_connect(timeout_ms), ciuki/channel.h.
+Its transport is W32_SVC_RECONNECT, service DESKTOP, pid =
+timeout ms (UINT32_MAX waits indefinitely), endpoint = 0. The kernel
+authenticates the current session's desktop; never discover it by PID.
+CLOSE_REQUEST: reason, ENDSESSION flags (8 bytes); USER close has both 0.
+QUERY_END_SESSION: serial, ENDSESSION flags (8 bytes), server to window.
+SESSION_ANSWER: serial, DESK_SESSION_* (8 bytes); serial 0 / AGREE registers
+a native handler. END_SESSION: serial, ending (0/1), flags (12 bytes).
+Keep running on ending=0; save and quit on ending=1, even when hidden.
+Native minor-0 clients keep the empty CLOSE_REQUEST.
+
+```c
 #define DESK_V3_HEADER 16u
 #define DESK_V3_OVERLAPPED 0u
 #define DESK_V3_POPUP 1u
@@ -9074,7 +9123,8 @@ close has no deadline while the window answers PINGs; an unresponsive one
 gets the desktop's "This program is not responding" dialog (G3).
 WINDOW_ORDER: flags (Z=1,OWNER=2), insert-after id/sentinel,generation,
 owner id,owner-generation. Unselected fields are zero; no descriptors.
-CLOSE/CLOSE_REQUEST/CLOSED: empty; PING/PONG: UI progress token.
+CLOSE/CLOSED: empty; minor-0 CLOSE_REQUEST: empty (minor 1 above).
+PING/PONG: UI progress token.
 HELP (server, G15): empty. The user pressed the "?" caption button of a
 window created with DESK_V3_CONTEXTHELP; the client enters What's This?
 (WM_SYSCOMMAND SC_CONTEXTHELP) and answers the next click itself.
@@ -9175,7 +9225,13 @@ All-zero rectangle hides the logical caret. Coordinates -32768..32767,
 dimensions 1..2048. Existing connection/window authentication applies.
 
 ```c
-DESK_TEXT_CARET = 103
+DESK_TEXT_CARET = 103,
+    DESK_V3_SHELL_READY = 112
+```
+
+104..111 belong to the shared v2 opcode space
+
+```c
 };
 ```
 
@@ -13999,6 +14055,17 @@ struct du3_connection {
     struct du3_transport transport;
 };
 int du3_connect(struct du3_connection *, int channel, const struct du3_transport *);
+```
+
+On EOF close the old fd and obtain a new authenticated desktop channel
+with ciuki_desktop_connect(timeout_ms) (ciuki/channel.h). Call du3_connect again;
+SHELL_READY then invalidates every old window tuple. Recreate windows,
+restore SESSION_ANSWER registration and re-add tray icons. Never reuse
+in-flight request tokens or dispatch old queued events across connections.
+
+```c
+uint32_t du3_session_answer(struct du3_connection *, uint32_t window,
+    uint32_t generation, uint32_t serial, uint32_t answer);
 ```
 
 Returns request token, or zero with errno. Caller retains its fd on send;
