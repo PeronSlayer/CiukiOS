@@ -637,9 +637,10 @@ static void caps(void *owner,struct ciuki_r3d_caps *out)
 }
 extern int uc3d_owner_attach(struct render3d_service *,const struct render3d_host *,uint32_t) __attribute__((weak));
 extern int uc3d_owner_prepare(uint32_t) __attribute__((weak));
+extern const struct drm_driver unichrome_mesa_drm_driver __attribute__((weak));
 const struct render3d_backend *uc3d_backend(void)
 {
-    static const struct render3d_backend backend={.features=UC3D_FEATURES,.qualified=qualified,
+    static const struct render3d_backend backend={.drm=&unichrome_mesa_drm_driver,.features=UC3D_FEATURES,.qualified=qualified,
         .layout=layout,.validate=validate,.enter=enter,.leave=leave,.execute=execute,
         .idle=idle,.quarantine=quarantine,.attach=uc3d_owner_attach,.max_size=1024,
         .detach=detach,.texture_pool_bytes=pool,.query_caps=caps,
@@ -647,4 +648,124 @@ const struct render3d_backend *uc3d_backend(void)
         .prepare=uc3d_owner_prepare,.reserve=reserve_context,.unreserve=unreserve_context,
         .download=download};
     return &backend;
+}
+
+/* Complete upstream DRI driver transport. The Linux verifier supplies staged
+ * register/value pairs. Admission, the drawing lock and restoration remain
+ * with this already qualified owner. */
+#include "mesa_drm.h"
+static int mesa_guards(struct uc3d_device *d,const struct uc_mesa_config *c,bool initialize,bool yield)
+{
+    uint32_t at[]={c->front-8192,c->front,c->back,c->depth,c->texture};
+    uint32_t bytes[]={256,c->color_pitch*c->height,c->color_pitch*c->height,c->depth_pitch*c->height,c->texture_bytes};
+    for(unsigned p=0;p<5;p++) for(unsigned side=0;side<2;side++) {
+        uint32_t first=side?at[p]+((bytes[p]+4095)&~4095u):at[p]-4096;
+        if(first<d->heap.first || (uint64_t)first+4096>(uint64_t)d->heap.first+d->heap.bytes) return -EINVAL;
+        for(unsigned i=0;i<4096;i+=4) {
+            if(initialize) d->memory.write(d->memory.ctx,first+i,GUARD,4);
+            else if(d->memory.read(d->memory.ctx,first+i,4)!=GUARD) {
+                d->guard_offset=first+i;quarantine(d);return -EIO;
+            }
+        }
+        if(yield && d->job_yield) d->job_yield(d->memory.ctx);
+        if(!valid(d)) return -EIO;
+    }
+    return 0;
+}
+int uc3d_mesa_retire(struct uc3d_device *d,const struct uc_mesa_config *c)
+{
+    /* Serialized display-worker retirement can run after drawing admission
+     * was revoked. No new commands, drawing-domain lock or yield here. */
+    if(!d || !c || d->locked || d->dirty || d->lost || !valid(d)) return -EIO;
+    d->execution_until=d->restore_until=0;
+    int e=drain(d);return e?e:mesa_guards(d,c,false,false);
+}
+int uc3d_mesa_initialize(struct uc3d_device *d,const struct uc_mesa_config *c)
+{
+    if(!d || !qualified(d,d->generation)) return -ENODEV;
+    int e=enter(d);if(e) return e;
+    d->execution_until=d->restore_until=0;
+    e=drain(d);unsigned count=0;
+    d->transfer_until=now(d)+transfer_budget(d,c->heap_bytes/4);
+    for(uint32_t at=c->heap_first;!e && at<c->heap_first+c->heap_bytes;at+=4) {
+        e=transfer_window(d,&count);if(!e) d->memory.write(d->memory.ctx,at,0,4);
+    }
+    if(!e) e=mesa_guards(d,c,true,true);
+    d->transfer_until=0;leave(d);return e;
+}
+int uc3d_mesa_submit(struct uc3d_device *d,const struct uc_mesa_config *c,const uint32_t *p,unsigned n)
+{
+    if(!d || !c || !p || !n || (n&1) || !qualified(d,d->generation)) return -ENODEV;
+    int e=enter(d);if(e) return e;
+    static const unsigned regs[]={UC_MODE,UC_SRC,UC_DST,UC_DIM,UC_FG,0x2c,UC_SRCBASE,UC_DSTBASE,UC_PITCH};
+    uint32_t saved[ARRAY_SIZE(regs)];struct uc_io *io=&d->engine->io;
+    d->execution_until=d->restore_until=0;
+    e=drain(d);
+    if(e) { if(!d->engine->cpu_safe) quarantine(d);leave(d);return e; }
+    for(unsigned i=0;i<ARRAY_SIZE(regs);i++) saved[i]=io->read(io->ctx,regs[i]);
+    d->execution_until=now(d)+wait_bound(d);d->dirty|=UC3D_DIRTY_STATE;
+    for(unsigned i=0;!e && i<n;i+=2) {
+        e=execution_check(d);if(e) break;
+        io->write(io->ctx,p[i],p[i+1]);d->engine->cpu_safe=false;
+        /* A transmission group and a 2D fire are independently bounded.
+         * Preserve Linux's 64-byte rotating transmission aperture. */
+        if(p[i]==UC_CMD || (p[i]>=UC_TRANSPACE && p[i]<UC_TRANSPACE+64 &&
+           (i+2==n || p[i+2]==UC_TRANSET || p[i+2]<UC_TRANSPACE || p[i+2]>=UC_TRANSPACE+64))) {
+            io->drain(io->ctx);e=drain(d);
+        }
+    }
+    if(!e) e=drain(d);
+    restoration(d);int restored=drain(d);
+    if(!restored && d->baseline_words) restored=uc3d_dispatch(d,d->baseline,d->baseline_words,&d->baseline_bindings);
+    if(!restored) {
+        for(unsigned i=0;i<ARRAY_SIZE(regs);i++) io->write(io->ctx,regs[i],saved[i]);
+        io->drain(io->ctx);
+        for(unsigned i=0;i<ARRAY_SIZE(regs);i++) if(io->read(io->ctx,regs[i])!=saved[i]) restored=-EIO;
+    }
+    if(!restored) restored=uc3d_selfcheck(d);
+    if(!restored) restored=drain(d);
+    if(!restored) restored=mesa_guards(d,c,false,true);
+    if(restored) { quarantine(d);e=restored; }
+    else d->dirty=0;
+    d->execution_until=d->restore_until=0;leave(d);return e;
+}
+int uc3d_mesa_transfer(struct uc3d_device *d,const struct uc_mesa_config *c,unsigned plane,
+    uint32_t first,void *data,uint32_t bytes,bool write)
+{
+    if(!d || !c || !data || !bytes || plane>CIUKI_DRM_DEPTH || !qualified(d,d->generation)) return -EINVAL;
+    uint32_t base=c->texture,size=c->texture_bytes,pitch=0,row=0;
+    if(plane!=CIUKI_DRM_TEXTURE) {
+        if(plane<CIUKI_DRM_FRONT) return -EINVAL;
+        unsigned z=plane==CIUKI_DRM_DEPTH;
+        base=plane==CIUKI_DRM_FRONT?c->front:plane==CIUKI_DRM_BACK?c->back:c->depth;
+        row=c->width*(z?(c->depth_bits==16?2:4):c->color_bits/8);
+        pitch=z?c->depth_pitch:c->color_pitch;size=row*c->height;
+    }
+    if(first>size || bytes>size-first) return -EINVAL;
+    int e=enter(d);if(e) return e;
+    d->execution_until=d->restore_until=0;
+    e=drain(d);unsigned count=0;unsigned char *p=data;
+    d->transfer_until=now(d)+transfer_budget(d,(uint64_t)bytes*2);
+    for(unsigned i=0;!e && i<bytes;i++) {
+        e=transfer_window(d,&count);if(e) break;
+        uint32_t at=base+(row?(first+i)/row*pitch+(first+i)%row:first+i);
+        uint32_t aligned=at&~3u,v=d->memory.read(d->memory.ctx,aligned,4),shift=(at&3)*8;
+        if(write) d->memory.write(d->memory.ctx,aligned,(v&~(255u<<shift))|((uint32_t)p[i]<<shift),4);
+        else p[i]=(unsigned char)(v>>shift);
+    }
+    d->transfer_until=0;leave(d);return e;
+}
+int uc3d_mesa_present(struct uc3d_device *d,const struct uc_mesa_config *c,const struct fb_device *fb)
+{
+    if(!d || !c || !fb || fb->bpp!=c->color_bits || fb->generation!=d->generation ||
+       c->width>fb->width || c->height>fb->height || !qualified(d,d->generation)) return -EINVAL;
+    struct uc3d_surface from={c->front,c->color_pitch*c->height,c->width,c->height,c->color_pitch};
+    struct uc3d_surface to={0,fb->size,c->width,c->height,fb->pitch};
+    int e=enter(d);if(e) return e;
+    d->execution_until=d->restore_until=0;
+    e=mesa_guards(d,c,false,true);
+    d->execution_until=now(d)+wait_bound(d);
+    if(!e) e=blit(d,&to,&from,0,c->color_bits==16);
+    if(!e) e=drain(d);
+    d->execution_until=d->restore_until=0;leave(d);return e;
 }

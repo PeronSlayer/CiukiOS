@@ -351,6 +351,7 @@ static void qualification(void)
     if (!e) { e=plan(engine,fb,pending_measured,&heap); reason="mode_heap"; }
     if (!e) {
         device=(struct uc3d_device){.engine=engine,.heap=heap,.generation=fb->generation,
+            .mesa_chipset=pci->device,
             .mode_width=fb->width,.mode_height=fb->height,.texture_bytes=UC3D_PROBE_POOL,
             .memory={0,memory_read,memory_write,enter,leave,memory_valid},.lost_notify=lost,
             .probe_record=probe_record,.job_yield=job_yield,.probe_checkpoint=probe_checkpoint,.probe_check=probe_check,

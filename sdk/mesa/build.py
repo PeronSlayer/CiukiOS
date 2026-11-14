@@ -39,12 +39,13 @@ def sources():
     result += [MESA / 'src/mesa/drivers/dri/mga' / p for p in variables(MESA / 'src/mesa/drivers/dri/mga/Makefile')('DRIVER_SOURCES')]
     result += [HERE / 'drivers/mga/mga.c', HERE / 'drivers/mga/mga_wire.c']
     result += sorted((MESA / 'src/mesa/drivers/dri/sis').glob('*.c'))
-    result += [MESA / 'src/mesa/drivers/dri/common' / p for p in ('utils.c','vblank.c','dri_util.c','texmem.c','drirenderbuffer.c')]
     result += [HERE / "drivers/sis/sis.c"]
-    return result + [HERE / "options.c", HERE / "cxx_runtime.cpp", HERE / "loader.c", HERE / "drivers/savage/savage.c", HERE / "drivers.c", HERE / "dri_platform.c", HERE / "device.c", HERE / "drivers/savage/savage_wire.c"]
     result += sorted((MESA / 'src/mesa/drivers/dri/i810').glob('*.c'))
+    result += [HERE / "drivers/i810/i810.c", HERE / "drivers/i810/i810_wire.c"]
+    result += [MESA / 'src/mesa/drivers/dri/unichrome' / p for p in variables(MESA / 'src/mesa/drivers/dri/unichrome/Makefile')('DRIVER_SOURCES')]
+    result += [HERE / 'drivers/unichrome/unichrome.c', HERE / 'drivers/unichrome/unichrome_wire.c']
     result += [MESA / 'src/mesa/drivers/dri/common' / p for p in ('utils.c','vblank.c','dri_util.c','texmem.c','drirenderbuffer.c')]
-    return result + [HERE / "options.c", HERE / "cxx_runtime.cpp", HERE / "loader.c", HERE / "drivers/savage/savage.c", HERE / "drivers.c", HERE / "dri_platform.c", HERE / "device.c", HERE / "drivers/savage/savage_wire.c", HERE / "drivers/i810/i810.c", HERE / "drivers/i810/i810_wire.c"]
+    return result + [HERE / "options.c", HERE / "cxx_runtime.cpp", HERE / "loader.c", HERE / "drivers/savage/savage.c", HERE / "drivers.c", HERE / "dri_platform.c", HERE / "device.c", HERE / "drivers/savage/savage_wire.c"]
 
 
 def includes():
@@ -54,7 +55,9 @@ def includes():
             MESA / 'src/mesa/drivers/dri/sis', MESA / 'src/mesa/drivers/dri/sis/server',
             MESA / 'src/mesa/drivers/dri/savage', MESA / 'src/mesa/drivers/dri/savage/server',
             MESA / 'src/mesa/drivers/dri/i810', MESA / 'src/mesa/drivers/dri/i810/server',
-            HERE / 'drivers/i810', MESA / 'src/gallium/include', MESA / 'src/gallium/auxiliary', ROOT / 'src/kernel/include')]
+            HERE / 'drivers/i810',
+            MESA / 'src/mesa/drivers/dri/unichrome', MESA / 'src/mesa/drivers/dri/unichrome/server', ROOT / 'third_party/linux-dri1-drm/via', HERE / 'drivers/unichrome',
+            MESA / 'src/gallium/include', MESA / 'src/gallium/auxiliary', ROOT / 'src/kernel/include')]
 
 
 def build(folder, sdk=None, sanitize=False, pe=False):

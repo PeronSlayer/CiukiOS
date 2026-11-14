@@ -1,0 +1,170 @@
+/* SPDX-License-Identifier: MIT
+ * Production WGL stdcall front end -> shared Mesa -> copied DRM -> verifier.
+ * Display lease and actual MMIO are mocked; no hardware timing is inferred. */
+#include "sdk/win32/opengl32/internal.h"
+#include "sdk/win32/opengl32/mesa.h"
+#undef NDEBUG
+#include <assert.h>
+#include <ciuki/w32_diagnostics.h>
+#include <ciuki/present_abi.h>
+#define GL_TEXTURE1_ARB (GL_TEXTURE0_ARB+1)
+#include "tests/host/win32/gdi32/support.h"
+#include "mesa_unichrome_mock.h"
+#include "src/kernel/drivers/video/drm/drm.h"
+#include "src/kernel/drivers/video/render3d.h"
+#include <ciuki/fbdev.h>
+static struct {
+    struct uc_mock gpu;
+    struct render3d_service *service;
+    unsigned uploads,uploaded,reads,presents,opens,closes;
+    unsigned token,generation;
+    int qualified,no_lease;
+    HDC dc;
+    unsigned char *texture;
+} model;
+static const struct ciuki_w32_compat empty_compat;
+const struct ciuki_w32_compat *w32_shim_current(void) { return &empty_compat; }
+int w32_strcmp(const char *a,const char *b) { return strcmp(a,b); }
+void w32_diag(const char *event,const char *module,const char *detail) { (void)event;(void)module;(void)detail; }
+BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
+    if(dc!=model.dc) return 0;
+    v[0]=640;v[1]=480;v[2]=7;v[3]=1;return 1;
+}
+BOOL w32_user_gl_damage(DWORD dc) { return dc==model.dc; }
+BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=32;return 1; }
+extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
+struct gl_lease { DWORD active,token,generation,width,height,bpp,pitch; };
+int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct gl_lease *l) {
+    assert(window==7); *l=(struct gl_lease){!model.no_lease,model.token,model.generation,w,h,bpp,w*(bpp/8)};return 0;
+}
+void w32_user_display_release(uintptr_t window) { assert(window==7); }
+int32_t gl_host_display_frame(struct ciuki_w32_display_args *a,const void *p) { (void)p;a->result=1;return 0; }
+static bool qualified(void *ctx,uint32_t generation) { (void)ctx;return model.qualified && generation==model.generation; }
+static int open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p) {
+    (void)s; assert(a->format==32 && (a->levels==16 || a->levels==24));
+    struct uc_mesa_config c=uc_layout();
+    c.depth_bits=a->levels;c.depth_pitch=a->levels==16?1280:2560;
+    struct uc_mesa_host h={&model.gpu,uc_allocate,uc_deallocate,uc_submit};
+    model.gpu.drm=uc_mesa_create(&h,&c); assert(model.gpu.drm);model.gpu.units=1;
+    *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=2,.chipset=c.chipset,.generation=model.generation,
+        .width=640,.height=480,.color_bits=32,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
+        .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
+        .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
+    model.opens++; *p=&model.gpu;return 0;
+}
+static int close_device(void *p) { struct uc_mock *m=p;uc_mesa_destroy(m->drm);m->drm=0;model.closes++;return 0; }
+static int command(void *p,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes) {
+    struct uc_mock *m=p;return uc_mesa_wire(m->drm,a->resource,data,bytes);
+}
+static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t bytes,bool write) {
+    (void)p;
+    assert(region==CIUKI_DRM_TEXTURE && write); /* Captured Q3 frames never use CPU spans. */
+    struct uc_mesa_config c=uc_layout(); assert(at<=c.texture_bytes && bytes<=c.texture_bytes-at);
+    memcpy(model.texture+at,data,bytes); model.uploads++;model.uploaded+=bytes;return 0;
+}
+static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->generation==model.generation);model.presents++;return 0; }
+int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
+    struct fb_device fb={.width=640,.height=480,.generation=model.generation};
+    int lease=a->token==model.token && a->generation==model.generation;
+    return drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
+}
+static void triangle(void) {
+    w32_glBegin(GL_TRIANGLES); w32_glColor4f(1,.5f,.25f,.5f);
+    w32_glMultiTexCoord2fARB(GL_TEXTURE0_ARB,0,0);w32_glMultiTexCoord2fARB(GL_TEXTURE1_ARB,0,0);w32_glVertex3f(-.5f,-.5f,0);
+    w32_glMultiTexCoord2fARB(GL_TEXTURE0_ARB,1,0);w32_glMultiTexCoord2fARB(GL_TEXTURE1_ARB,1,0);w32_glVertex3f(.5f,-.5f,0);
+    w32_glMultiTexCoord2fARB(GL_TEXTURE0_ARB,0,1);w32_glMultiTexCoord2fARB(GL_TEXTURE1_ARB,0,1);w32_glVertex3f(-.5f,.5f,0);
+    w32_glEnd();
+}
+int main(int argc,char **argv) {
+    (void)argv;
+    setbuf(stdout,NULL);
+    model.token=11;model.generation=12;model.qualified=1;
+    const struct drm_driver driver={2,open_device,close_device,command,transfer,present};
+    const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
+    model.service=calloc(1,sizeof(*model.service));assert(model.service);
+    model.service->backend=&backend;model.service->admission=true;model.service->generation=12;
+    model.service->host=(struct render3d_host){.alloc=uc_allocate,.free=uc_deallocate};
+    model.texture=calloc(1,uc_layout().texture_bytes);assert(model.texture);
+    static uint32_t pixels[640*480]; struct w32_dib dib=test_dib(pixels,640,480,32,0,1);
+    model.dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0);assert(model.dc);
+    PIXELFORMATDESCRIPTOR pfd={.nSize=40,.nVersion=1,.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,
+        .iPixelType=PFD_TYPE_RGBA,.cColorBits=32,.cDepthBits=24,.cStencilBits=8};
+    int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
+    HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
+    assert(gl_current()->mesa_private && model.opens==1);
+    uint16_t gamma[768];
+    w32_gdi_gamma_presenter(TRUE); /* Another software presenter cannot claim gamma for this GPU route. */
+    assert(!GetDeviceGammaRamp(model.dc,gamma));w32_gdi_gamma_presenter(FALSE);
+    GLint viewport[4]={0};w32_glGetIntegerv(GL_VIEWPORT,viewport);assert(viewport[2]==640 && viewport[3]==480);
+    GLint alpha=-1,stencil=-1;w32_glGetIntegerv(GL_ALPHA_BITS,&alpha);w32_glGetIntegerv(GL_STENCIL_BITS,&stencil);
+    assert(alpha==0 && stencil==8);
+    printf("Mesa vendor=%s renderer=%s\n",w32_glGetString(GL_VENDOR),w32_glGetString(GL_RENDERER));
+    w32_glViewport(0,0,640,480);
+    w32_glEnable(GL_DEPTH_TEST);w32_glDepthFunc(GL_LEQUAL);w32_glEnable(GL_BLEND);
+    w32_glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    GLuint textures[2];w32_glGenTextures(2,textures);
+    printf("Mesa texture ids=%u,%u\n",textures[0],textures[1]);
+    for(unsigned unit=0;unit<2;unit++) {
+        unsigned side=unit?8:512;uint32_t *data=malloc(side*side*4);assert(data);
+        for(unsigned i=0;i<side*side;i++) data[i]=0xffffffffu;
+        w32_glActiveTextureARB(GL_TEXTURE0_ARB+unit);w32_glBindTexture(GL_TEXTURE_2D,textures[unit]);
+        w32_glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        w32_glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        w32_glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);
+        w32_glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP);
+        w32_glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
+        w32_glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,side,side,0,GL_RGBA,GL_UNSIGNED_BYTE,data);
+        w32_glEnable(GL_TEXTURE_2D);free(data);
+    }
+    unsigned uploaded=0;
+    for(unsigned frame=0;frame<10;frame++) {
+        w32_glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);triangle();
+        assert(w32_glGetError()==GL_NO_ERROR && w32_gl_swap(model.dc));
+        struct cm_cost cost;cm_get_cost(gl_mesa_context(gl_current()),&cost);
+        assert(!cost.error && !cost.fallback_mask && !cost.software_spans);
+        if(!frame) uploaded=model.uploaded;
+        else assert(model.uploaded==uploaded);
+    }
+    printf("WGL costs: frames=%u triangles=%u upload=%u spans=%u\n",model.presents,model.gpu.triangles,uploaded,model.reads);
+    assert(model.presents==10 && model.gpu.triangles==10 && uploaded==512u*512u*4u+8u*8u*4u);
+    assert((model.gpu.state[3][0]&8) && model.gpu.state[0][0x15]==0x30000);
+    HGLRC peer=wglCreateContext(model.dc);assert(peer && wglShareLists(rc,peer));
+    assert(wglMakeCurrent(model.dc,peer) && w32_glIsTexture(textures[0]));
+    w32_glViewport(0,0,640,480);w32_glBindTexture(GL_TEXTURE_2D,textures[0]);w32_glEnable(GL_TEXTURE_2D);
+    triangle();assert(w32_glGetError()==GL_NO_ERROR && w32_gl_swap(model.dc));
+    assert(model.gpu.triangles==11 && model.opens==1);
+    assert(wglMakeCurrent(model.dc,rc) && wglDeleteContext(peer) && !model.closes);
+    w32_glDeleteTextures(2,textures);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));assert(model.closes==1 && !model.service->drm);
+    assert(DeleteDC(model.dc));
+    model.dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0);assert(model.dc);
+    pfd.dwFlags&=~PFD_DOUBLEBUFFER;pfd.cDepthBits=16;pfd.cStencilBits=0;format=ChoosePixelFormat(model.dc,&pfd);
+    assert(format && SetPixelFormat(model.dc,format,&pfd));
+    rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && gl_current()->mesa_private);
+    GLboolean double_buffer=1;w32_glGetBooleanv(GL_DOUBLEBUFFER,&double_buffer);assert(!double_buffer);
+    w32_glViewport(0,0,640,480);triangle();w32_glFlush();assert(w32_glGetError()==GL_NO_ERROR);
+    assert(model.presents==12 && model.gpu.triangles==12 && model.opens==2);
+    unsigned swaps=model.gpu.blits;
+    if(argc==1) assert(w32_gl_swap(model.dc) && model.gpu.blits==swaps && model.presents==13);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && model.closes==2);
+    model.qualified=0;rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
+    assert(!gl_current()->mesa_private && model.opens==2);
+    assert(GetDeviceGammaRamp(model.dc,gamma)); /* Existing software gamma remains available. */
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
+    model.qualified=1;model.no_lease=1;
+    rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && !gl_current()->mesa_private);
+    GLuint texture;w32_glGenTextures(1,&texture);w32_glBindTexture(GL_TEXTURE_2D,texture);
+    uint32_t pixel=0xff123456u;w32_glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,&pixel);
+    w32_glMatrixMode(GL_MODELVIEW);w32_glLoadIdentity();w32_glTranslatef(2,3,4);
+    GLuint list=w32_glGenLists(1);w32_glNewList(list,GL_COMPILE);w32_glColor3f(.25f,.5f,.75f);w32_glEndList();
+    model.no_lease=0;model.generation++;model.token++;
+    model.service->generation=model.generation;
+    GLfloat matrix[16]={0};w32_glGetFloatv(GL_MODELVIEW_MATRIX,matrix);
+    assert(!gl_current()->mesa_private && model.opens==2 && matrix[12]==2 && matrix[13]==3 && matrix[14]==4);
+    assert(w32_glIsTexture(texture) && w32_glIsList(list));
+    assert(wglMakeCurrent(0,0) && wglMakeCurrent(model.dc,rc) && !gl_current()->mesa_private && model.opens==2);
+    w32_glDeleteTextures(1,&texture);w32_glDeleteLists(list,1);
+    assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
+    assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
+    puts("WGL -> shared Mesa -> copied DRM verifier: Q3 states, 10 GPU frames, zero software spans, initial texture upload only, shared contexts, single/front flush with no back copy, permanent fallback provider/state across leases and rebinds PASS");
+}
