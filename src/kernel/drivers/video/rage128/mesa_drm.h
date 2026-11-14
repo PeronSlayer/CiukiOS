@@ -1,0 +1,54 @@
+/* SPDX-License-Identifier: MIT
+ * Private owner/host interface. No PCI/MMIO claim and no client mappings. */
+#ifndef CIUKI_R128_MESA_DRM_H
+#define CIUKI_R128_MESA_DRM_H
+#include <stdint.h>
+#include <stddef.h>
+/* Conservative charge for transport, verifier and client staging; no RAM ceiling changes. */
+#define R128_MESA_RESIDENT_BYTES (1024u*1024u)
+struct r128_mesa;
+struct r128_mesa_host {
+    void *ctx;
+    void *(*alloc)(void *,size_t);
+    void (*free)(void *,void *);
+    /* Synchronous completion, or retain all owner resources on failure.
+     * vertices is private staging RAM. dma_address is assigned exclusively
+     * by the kernel CCE transport; zero selects the host replay extent. */
+    int (*submit)(void *,const uint32_t *,unsigned,const void *,unsigned);
+    int (*idle)(void *);
+    uint32_t (*read)(void *,unsigned);
+    int (*write)(void *,unsigned,uint32_t);
+    uint32_t dma_address;
+    int (*memory)(void *,uint32_t,void *,uint32_t,int);
+};
+struct r128_mesa_config {
+    uint32_t chipset,width,height,color_bits,depth_bits;
+    uint32_t heap_first,heap_bytes,front,back,depth,color_pitch,depth_pitch;
+    uint32_t texture,texture_bytes,dma_first;
+};
+struct r128_mesa_stats { uint64_t submissions,words,draws,rejected; };
+/* Installed only by the existing display owner after CCE/heap qualification.
+ * initialize proves idle, clears the private heap using CPU transfers and
+ * writes full-page guards; an error leaves no submitted GPU work behind;
+ * guards verifies them after idle. No implementation here probes hardware. */
+struct fb_device;
+struct r128_mesa_owner {
+    struct r128_mesa_host transport;
+    uint32_t chipset,generation;
+    int ready;
+    int (*initialize)(void *,const struct r128_mesa_config *);
+    int (*guards)(void *,const struct r128_mesa_config *);
+    int (*transfer)(void *,const struct r128_mesa_config *,uint32_t,uint32_t,void *,uint32_t,int);
+    int (*present)(void *,const struct r128_mesa_config *,const struct fb_device *);
+};
+struct r128_mesa *r128_mesa_create(const struct r128_mesa_host *,const struct r128_mesa_config *);
+void r128_mesa_destroy(struct r128_mesa *);
+int r128_mesa_control(struct r128_mesa *,unsigned,void *,uint32_t,uint32_t *,uint32_t *);
+int r128_mesa_transfer(struct r128_mesa *,uint32_t,uint32_t,void *,uint32_t,int);
+void r128_mesa_get_stats(const struct r128_mesa *,struct r128_mesa_stats *);
+/* Runs the original firmware parser and write order using owner's bounded
+ * idle and register callbacks. Exact firmware is kept in linux-firmware/r128. */
+int r128_mesa_load_microcode(const struct r128_mesa_host *,const void *,size_t);
+struct drm_driver;
+extern const struct drm_driver r128_mesa_drm_driver;
+#endif

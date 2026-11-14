@@ -19,9 +19,8 @@
 
 #include "rage3d.h"
 static const struct render3d_family render_family = {
-    .status=R3D_NOT_IMPLEMENTED, .potential_units=2, .potential_texture_size=1024,
-    /* D-F4: named primary sources do not establish a non-DMA PIO lifecycle.
-     * Firmware delivery cannot open admission; see the family design review. */
+    .status=R3D_UNQUALIFIED, .potential_units=2, .potential_texture_size=1024,
+    /* The private Mesa owner supplies the approved PCI CCE transport. */
     .backend=r1283d_backend
 };
 
@@ -153,7 +152,9 @@ static void release_access(void)
 static int stop_driver(void *ctx)
 {
     struct r128_engine *s=ctx;
-    int e=engine_stop ? engine_stop(s) : -EIO;
+    int e=r128_mesa_owner_stop?r128_mesa_owner_stop():0;
+    if(e)return e;
+    e=engine_stop ? engine_stop(s) : -EIO;
     if (e) return e;
     release_access();
     s->touched=false; s->cursor_loaded=false;
@@ -366,3 +367,21 @@ const struct display_driver rage128_driver={
     .record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot,
     .check_begin=check_begin,.selftest=selftest,.cursor_test=cursor_test
 };
+
+/* Existing-owner attachment only: no second PCI/MMIO discovery or claim. */
+struct r128_engine *r128_mesa_display(uint32_t generation,struct vfs **vfs,uint32_t *memory)
+{
+    if(!engine.active || engine.quarantined || generation!=active_fb.generation || !access_valid(NULL))return NULL;
+    uint32_t n=read_reg(NULL,R128_CONFIG_MEMSIZE);
+    if(!n || n==UINT32_MAX || n>g_boot.display.vram_bytes)n=g_boot.display.vram_bytes;
+    if(n>32u*1024u*1024u)n=32u*1024u*1024u;
+    if(cursor_mapping && n>engine.cursor_offset)n=engine.cursor_offset;
+    if(vfs)*vfs=marker_vfs;if(memory)*memory=n;
+    return &engine;
+}
+
+int r128_mesa_display_write_byte(unsigned reg,uint8_t value)
+{
+    if(!access_valid(NULL) || reg>=R128_MMIO_BYTES)return -ENODEV;
+    ((volatile uint8_t *)registers)[reg]=value;return 0;
+}

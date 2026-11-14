@@ -271,9 +271,18 @@ static void rgb555(void)
     CHECK(!r128_invert(&rgb,&r)); equal_pixels();
     tests++;
 }
+static int dma_fence(void *ctx) { return *(int *)ctx; }
+static void cce_retention(void) {
+    fixture(32,true);int pending=-EBUSY;
+    engine.dma_idle=dma_fence;engine.dma_context=&pending;
+    CHECK(engine.ops.sync(&engine)==-EBUSY && engine.quarantined && !engine.cpu_safe);
+    CHECK(engine.ops.stop(&engine)==-EBUSY && !engine.cpu_safe);
+    pending=0;CHECK(!engine.ops.sync(&engine) && engine.cpu_safe);
+    CHECK(!engine.ops.stop(&engine));tests++;
+}
 int main(void)
 {
-    commands(16); commands(32); refusals(); cursors(16); cursors(32); timeouts(); scanout_refusal(); rgb555();
+    commands(16); commands(32); refusals(); cursors(16); cursors(32); timeouts(); scanout_refusal(); rgb555(); cce_retention();
     printf("rage128 engine: %u groups passed\n",tests);
     return 0;
 }

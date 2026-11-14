@@ -1,8 +1,10 @@
 /* Independently authored from Mesa 7.11.2 and Linux v6.1 r128 sources.
  * Register/packet provenance: docs/design/f7-family-ati-rage128.md.
- * No upstream implementation or firmware is vendored. GPL-2.0-only. */
+ * Retained host-only compiler; production Mesa uses the original DRM emitter.
+ * GPL-2.0-only. */
 #include <ciuki/kernel.h>
 #include "rage3d.h"
+#include "mesa_drm.h"
 
 static uint32_t align_page(uint32_t n) { return (n+4095u)&~4095u; }
 static unsigned log2_size(uint32_t n)
@@ -279,17 +281,25 @@ int r1283d_check_state_stream(const struct r1283d_device *d,const struct render3
     return n==count && !memcmp(words,expected,n*sizeof(*words)) ? 0 : -EINVAL;
 }
 static bool unqualified(void *owner,uint32_t generation)
-{ (void)owner; (void)generation; return false; }
+{ struct r1283d_device *d=owner;return d && d->mesa_owner && d->mesa_owner->ready && d->mesa_owner->generation==generation; }
 static int unavailable(void *owner) { (void)owner; return -EOPNOTSUPP; }
 static void leave(void *owner) { (void)owner; }
+static void quarantine_mesa(void *owner) {
+    struct r1283d_device *d=owner;
+    if(d && d->mesa_owner && r128_mesa_owner_lost)r128_mesa_owner_lost(owner);
+}
 static int execute(void *owner,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 { int e=r1283d_validate(owner,q,r); return e ? e : -EOPNOTSUPP; }
 static void caps(void *owner,struct ciuki_r3d_caps *out)
 { (void)owner; *out=(struct ciuki_r3d_caps){0}; }
 const struct render3d_backend *r1283d_backend(void)
 {
-    static const struct render3d_backend backend={.qualified=unqualified,.layout=r1283d_layout,
+    extern const struct drm_driver r128_mesa_drm_driver __attribute__((weak));
+    static const struct render3d_backend backend={.drm=&r128_mesa_drm_driver,.qualified=unqualified,.layout=r1283d_layout,
         .validate=r1283d_validate,.enter=unavailable,.leave=leave,.execute=execute,
-        .idle=unavailable,.quarantine=leave,.query_caps=caps};
+        .idle=unavailable,.quarantine=quarantine_mesa,.query_caps=caps,
+        .prepare=r128_mesa_owner_prepare,.attach=r128_mesa_owner_attach,
+        .reserve=r128_mesa_owner_reserve,.unreserve=r128_mesa_owner_unreserve,
+        .detach=r128_mesa_owner_detach,.resident_bytes=R128_MESA_RESIDENT_BYTES};
     return &backend;
 }

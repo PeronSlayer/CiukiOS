@@ -11,10 +11,12 @@ import os
 import re
 import subprocess
 import shlex
+import runpy
 
 ROOT = Path(__file__).resolve().parents[2]
 MESA = ROOT / 'third_party/mesa-7.11.2'
 HERE = Path(__file__).resolve().parent
+FAMILY = runpy.run_path(str(HERE / 'drivers/r128/recipe.py'))
 
 
 def variables(path):
@@ -37,7 +39,7 @@ def sources():
     result += [MESA / 'src/mapi/mapi' / p for p in util('MAPI_UTIL_SOURCES')]
     result += sorted((MESA / 'src/mesa/drivers/dri/savage').glob('*.c'))
     result += [MESA / 'src/mesa/drivers/dri/common' / p for p in ('utils.c','vblank.c','dri_util.c','texmem.c','drirenderbuffer.c')]
-    return result + [HERE / "options.c", HERE / "cxx_runtime.cpp", HERE / "loader.c", HERE / "drivers/savage/savage.c", HERE / "drivers.c", HERE / "dri_platform.c", HERE / "device.c", HERE / "drivers/savage/savage_wire.c"]
+    return result + FAMILY['sources'](ROOT, variables) + [HERE / "options.c", HERE / "cxx_runtime.cpp", HERE / "loader.c", HERE / "drivers/savage/savage.c", HERE / "drivers.c", HERE / "dri_platform.c", HERE / "device.c", HERE / "drivers/savage/savage_wire.c"]
 
 
 def includes():
@@ -45,7 +47,7 @@ def includes():
             ROOT / 'third_party/linux-savage-drm', MESA / 'include', MESA / 'src/mapi',
             MESA / 'src/mesa', MESA / 'src/glsl', MESA / 'src/mesa/drivers/dri/common',
             MESA / 'src/mesa/drivers/dri/savage', MESA / 'src/mesa/drivers/dri/savage/server',
-            MESA / 'src/gallium/include', MESA / 'src/gallium/auxiliary', ROOT / 'src/kernel/include')]
+            MESA / 'src/gallium/include', MESA / 'src/gallium/auxiliary', ROOT / 'src/kernel/include')] + FAMILY['includes'](ROOT)
 
 
 def build(folder, sdk=None, sanitize=False, pe=False):
@@ -88,7 +90,7 @@ def build(folder, sdk=None, sanitize=False, pe=False):
         obj = folder / ('_'.join(src.relative_to(ROOT).parts)+'.o')
         language = ['-std=gnu++98','-fno-exceptions','-fno-rtti','-fno-threadsafe-statics'] if src.suffix=='.cpp' else ['-std=gnu99']
         dep = obj.with_suffix('.d')
-        extra = []
+        extra = FAMILY['flags'](ROOT, src)
         if pe and src.name in ('program_parse.tab.c','glcpp-parse.c'): extra += ['-Dmalloc=cm_parser_malloc','-Dfree=cm_parser_free']
         if pe and src.name in ('context.c','ralloc.c'): extra += ['-Datexit=cm_atexit']
         cmd = [cc,*flags,*extra,*language,'-MMD','-MF',str(dep),'-c',str(src),'-o',str(obj)]
