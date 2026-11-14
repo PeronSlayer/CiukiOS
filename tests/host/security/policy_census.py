@@ -199,6 +199,7 @@ MAP = {
         'CIUKI_SYS_SURFACE_CREATE': (OWN, DESK + '::surface_create'),
         'CIUKI_SYS_SURFACE_MAP': (OWN, DESK + '::surface_create'),
         'CIUKI_SYS_SURFACE_INFO': (OWN, DESK),
+        'CIUKI_SYS_SURFACE_REOPEN': ('own complete writable surface mapping only; foreign/read-only/partial refused', DESK),
         'CIUKI_SYS_PRESENT': (GRANT, DESK + '::present'),
         'CIUKI_SYS_INPUT_READ': (GRANT, DESK + '::input_read'),
         'CIUKI_SYS_CHANNEL_PAIR': (OWN, DESK + '::channel_pair'),
