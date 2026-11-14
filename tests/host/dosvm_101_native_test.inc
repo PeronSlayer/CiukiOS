@@ -15,9 +15,18 @@ static void native_copy_preempt(void)
     CHECK(dosvm_fullscreen_leave(dosvm_key(native_copy_vm),false)==-EBUSY);
     native_copy_preempts++;
 }
-static void test_101_native(void)
+static void test_101_native_inventory(bool detected)
 {
-    test_101_revoke_races();
+    struct ciuki_boot_info saved_boot=g_boot;
+    CHECK(!edid_inventory);
+    if (detected) {
+        memset(&g_boot.display,0,sizeof(g_boot.display));
+        g_boot.display.tag=CBI_DISPLAY_TAG; g_boot.display.size=sizeof(g_boot.display);
+        g_boot.display.mode_count=1;
+        g_boot.display.modes[0]=(struct ciuki_boot_display_mode){0x118,1024,768,32,4096,1,0};
+        g_boot.vbe_mode=0x118; g_boot.panel_width=1024; g_boot.panel_height=768;
+        edid_inventory=true;
+    }
     window_fixtures(); fs_vbe_available=true; fs_direct_available=true;
     (void)dosvm_fullscreen_input(INPUT_RESYNC,0,0);
     fs_direct_phys=0x300000; fs_direct_cache=0;
@@ -32,9 +41,13 @@ static void test_101_native(void)
         CHECK(!dosvm_vga_bios(v,&f) && (uint16_t)f.tf.eax==0x4F);
         const struct dos_video_mode *m=dos_video_mode(modes[mode]);
         unsigned pages=(m->pitch*m->height+PAGE_SIZE-1)/PAGE_SIZE;
-        uint32_t saved[256];
+        unsigned backing_pages=v->vbe_buffer.pages;
+        CHECK(v->vbe_buffer.bytes==(detected ? 3u*1024*1024 : DOS_VBE_LEGACY_BYTES));
+        CHECK(backing_pages>pages && backing_pages<=DOS_VBE_BYTES/PAGE_SIZE);
+        uint32_t tail=v->vbe_buffer.base+v->vbe_buffer.bytes-1;
+        uint32_t saved[DOS_VBE_BYTES/PAGE_SIZE];
         uint8_t seed=0x27; CHECK(!dosvm_write(v,v->vbe_buffer.base,&seed,1));
-        for (unsigned i=0;i<256;i++) CHECK(as_lookup(&v->as,v->vbe_buffer.base+i*PAGE_SIZE,&saved[i]));
+        for (unsigned i=0;i<backing_pages;i++) CHECK(as_lookup(&v->as,v->vbe_buffer.base+i*PAGE_SIZE,&saved[i]));
         unsigned used=used_pages,mappings=g_user_mappings,resident=v->memory.pool.resident,pinned=v->memory.pool.pinned;
         uint32_t commitment=v->info.commitment;
         /* Every refusal must retain ordinary packed-copy presentation. */
@@ -75,7 +88,7 @@ static void test_101_native(void)
         CHECK(as_lookup(&v->as,v->vbe_buffer.base,0)==fs_direct_phys);
         /* Private offscreen pages are not evidence of a scanout store. */
         (void)dosvm_vbe_dirty(v,true);
-        *vbe_pte(v,255)|=PTE_D; dosvm_fullscreen_poll(); CHECK(!fullscreen_frame_seen);
+        *vbe_pte(v,backing_pages-1)|=PTE_D; dosvm_fullscreen_poll(); CHECK(!fullscreen_frame_seen);
         /* Real guest stores go through the translated PTE; monitor writes
          * must reach the same device, without a pool-frame/P2V shortcut. */
         *(uint8_t *)P2V(as_lookup(&v->as,v->vbe_buffer.base,0))=0x61;
@@ -87,7 +100,9 @@ static void test_101_native(void)
         CHECK(((uint8_t *)P2V(fs_direct_phys))[1]==0x7A);
         CHECK(!aliases(v,(v->vbe_buffer.base-VM_POOL_BASE)/PAGE_SIZE,ALIAS_SAMPLE,0) && (*vbe_pte(v,0)&PTE_D));
         value=0x97; CHECK(!dosvm_write(v,v->vbe_buffer.base+pages*PAGE_SIZE-1,&value,1));
-        value=0x9B; CHECK(!dosvm_write(v,v->vbe_buffer.base+DOS_VBE_BYTES-1,&value,1));
+        /* The supported-capacity limit is not this VM's allocation size.
+         * Touch retained offscreen VBE RAM, not a new ordinary pool page. */
+        value=0x9B; CHECK(!dosvm_write(v,tail,&value,1));
         dosvm_fullscreen_poll(); CHECK(fs_linear_writes==initial_writes && fullscreen_frame_seen);
         struct dosvm_frame shot; CHECK(!dosvm_frame_digest(v,g_ticks,&shot) && shot.mode==modes[mode]);
         CHECK(used_pages==used && g_user_mappings==mappings && v->memory.pool.resident==resident &&
@@ -100,14 +115,16 @@ static void test_101_native(void)
         CHECK(g_ticks>=fs_park_tick);
         sleep_hook=0; fs_waiting_vm=0; v->started=false; v->task->state=T_BLOCKED;
         CHECK(!v->fullscreen_hold && !fs_display);
-        for (unsigned i=0;i<256;i++) {
+        for (unsigned i=0;i<backing_pages;i++) {
             uint32_t pte; CHECK(as_lookup(&v->as,v->vbe_buffer.base+i*PAGE_SIZE,&pte));
             CHECK((pte&~(PTE_A|PTE_D))==(saved[i]&~(PTE_A|PTE_D)));
         }
         CHECK(!dosvm_read(v,v->vbe_buffer.base,&value,1) && value==0x61);
         CHECK(!dosvm_read(v,v->vbe_buffer.base+1,&value,1) && value==0x7A);
         CHECK(!dosvm_read(v,v->vbe_buffer.base+pages*PAGE_SIZE-1,&value,1) && value==0x97);
-        CHECK(!dosvm_read(v,v->vbe_buffer.base+DOS_VBE_BYTES-1,&value,1) && value==0x9B);
+        CHECK(!dosvm_read(v,tail,&value,1) && value==0x9B);
+        CHECK(used_pages==used && g_user_mappings==mappings && v->memory.pool.resident==resident &&
+              v->memory.pool.pinned==pinned && v->info.commitment==commitment);
         struct dosvm_frame returned;
         CHECK(!dosvm_frame_digest(v,g_ticks,&returned) && !memcmp(shot.digest,returned.digest,sizeof(shot.digest)));
         value=0x19; CHECK(!dosvm_write(v,v->vbe_buffer.base,&value,1));
@@ -145,7 +162,13 @@ static void test_101_native(void)
         CHECK(dosvm_fullscreen_enter(key)==DISPLAY_FULLSCREEN_WINDOWED);
         fs_fail_checkpoint=0; CHECK(!fs_display);
         CHECK(!(as_lookup(&v->as,v->vbe_buffer.base,0)>=fs_direct_phys &&
-                as_lookup(&v->as,v->vbe_buffer.base,0)<fs_direct_phys+DOS_VBE_BYTES));
+                as_lookup(&v->as,v->vbe_buffer.base,0)<fs_direct_phys+pages*PAGE_SIZE));
+        for (unsigned i=0;i<backing_pages;i++) {
+            uint32_t pte; CHECK(as_lookup(&v->as,v->vbe_buffer.base+i*PAGE_SIZE,&pte));
+            CHECK((pte&~(PTE_A|PTE_D))==(saved[i]&~(PTE_A|PTE_D)));
+        }
+        CHECK(used_pages==used && g_user_mappings==mappings && v->memory.pool.resident==resident &&
+              v->memory.pool.pinned==pinned && v->info.commitment==commitment);
         /* Fault: permissions disappear immediately, before worker recovery. */
         CHECK(!dosvm_fullscreen_enter(key));
         *(uint8_t *)P2V(fs_direct_phys)=0xC3;
@@ -154,8 +177,16 @@ static void test_101_native(void)
         dosvm_fullscreen_poll(); CHECK(!fs_display && !fullscreen_owner);
         CHECK(!dosvm_read(v,v->vbe_buffer.base,&value,1) && value==0xC3);
         CHECK(!dosvm_destroy(key,true));
-        printf("101-d direct VBE mode=%x cache=%s pages=%u steady_frame_writes=0 PASS\n",modes[mode],cache ? "UC" : "WC",pages);
+        empty();
+        printf("101-d direct VBE mode=%x cache=%s pages=%u backing_pages=%u steady_frame_writes=0 PASS\n",modes[mode],cache ? "UC" : "WC",pages,backing_pages);
     }
     fs_direct_available=false; fs_vbe_available=false; fs_expected_owner=0;
+    edid_inventory=false; g_boot=saved_boot;
+}
+static void test_101_native(void)
+{
+    test_101_revoke_races();
+    test_101_native_inventory(false);
+    test_101_native_inventory(true);
     puts("PASS 101-d direct VBE: layout/cache refusals, guest/monitor stores, screenshot, running revoke, mode clear, rollback, fault, exact PTE/ledger restoration");
 }

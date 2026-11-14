@@ -1325,15 +1325,18 @@ bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value)
         }
         if (to_guest && !fullscreen_owner) return false;   /* a window: on to the DOS Box */
         if (!to_guest && value==1 && alt && !ctrl && (code==0x1C || code==0x11C || (code==0x0F && fullscreen_owner))) {
-            if (fullscreen_busy || fullscreen_power) { swallowed=code; return true; }
             struct dosvm_key key=dosvm_focused_key();
             if (fullscreen_owner) {
+                /* A mode change owns the busy pin until its continuation
+                 * finishes. Remember the return now; the worker polls it
+                 * after that pin is released, without tearing the transfer. */
                 display_fullscreen_return_request();
                 fullscreen_return=true; fullscreen_background=code==0x0F;
                 arch_vga_io(false);
                 return_cause(code==0x0F ? DOSVM_FS_BACKGROUND : DOSVM_FS_HOTKEY);
             }
             else {
+                if (fullscreen_busy || fullscreen_power) { swallowed=code; return true; }
                 struct dosvm *v=dosvm_lookup(key);
                 if (!v || !v->owner_pid || !v->window_input) return false;
                 fullscreen_request=key;

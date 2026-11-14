@@ -41,7 +41,9 @@ static void test_pif_limits(void)
     CHECK(!dosvm_call(CIUKI_DOSVM_CREATE,&c,sizeof(c)));
     struct dosvm *boot=dosvm_lookup((struct dosvm_key){c.id,c.generation});
     CHECK(boot && boot->no_hma && boot->environment_bytes==4096 && boot->slow_video && boot->retain_video && boot->vbe_buffer.used);
-    CHECK(boot->vbe_buffer.bytes==DOS_VBE_BYTES && boot->memory.pool.pinned*PAGE_SIZE>=DOS_VBE_BYTES);
+    /* fx-edid: this fixture advertises the legacy 1 MiB inventory. Retain
+     * video pins that backing, rather than the maximum detected-mode cap. */
+    CHECK(boot->vbe_buffer.bytes==DOS_VBE_LEGACY_BYTES && boot->memory.pool.pinned*PAGE_SIZE>=boot->vbe_buffer.bytes);
     struct v86_frame fast=vf(0x0f00,0,0,0);
     fast.tf.cs=0x2000;fast.tf.eip=0x100;fast.tf.user_ss=0x4000;fast.tf.user_esp=0x100;
     fast.tf.eflags=V86_VM|V86_IF|2;

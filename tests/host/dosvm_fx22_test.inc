@@ -28,6 +28,7 @@ static unsigned fx22_preempts, fx22_preempt_at;
 static bool fx22_slow;
 static unsigned fx22_bytes;
 static int fx22_destroy_result;
+static uint16_t fx22_hotkey_alt=0x38,fx22_hotkey_code=0x1C;
 /* The production rule for the physical transport, over the cvga card. */
 static void fx22_access(void) { fx22_bytes++; if (fx22_slow && !(fx22_bytes%100)) g_ticks++; }
 static uint8_t fx22_in(void *a,uint16_t p) { return fs_access() ? card_in(a,p) : 0xFF; }
@@ -59,15 +60,25 @@ static void fx22_sleep(void)
 }
 static void fx22_hotkey(void)
 {
-    CHECK(!dosvm_fullscreen_input(INPUT_KEY,0x38,1));
-    CHECK(dosvm_fullscreen_input(INPUT_KEY,0x1C,1) && fullscreen_return);
-    (void)dosvm_fullscreen_input(INPUT_KEY,0x1C,0);
-    (void)dosvm_fullscreen_input(INPUT_KEY,0x38,0);
+    CHECK(!dosvm_fullscreen_input(INPUT_KEY,fx22_hotkey_alt,1));
+    CHECK(dosvm_fullscreen_input(INPUT_KEY,fx22_hotkey_code,1) && fullscreen_return);
+    CHECK(dosvm_fullscreen_input(INPUT_KEY,fx22_hotkey_code,2) && fullscreen_return);
+    CHECK(dosvm_fullscreen_input(INPUT_KEY,fx22_hotkey_code,0));
+    CHECK(!dosvm_fullscreen_input(INPUT_KEY,fx22_hotkey_alt,0));
 }
 static void fx22_display_main(void)
 {
     fx22_hotkey();
-    dosvm_fullscreen_poll();             /* the display worker's 10 ms poll */
+    unsigned ends=fs_ends;
+    CHECK(fullscreen_busy && fullscreen_mode_vm==fx22_vm);
+    dosvm_fullscreen_poll();             /* pinned: the request must wait */
+    CHECK(fullscreen_return && fs_display && fs_ends==ends);
+    unsigned polls=0;
+    while (fullscreen_owner==fx22_vm) {
+        CHECK(++polls<=100);
+        task_sleep_ms(10);              /* the next display worker poll */
+        dosvm_fullscreen_poll();
+    }
     fx22_display_done=true;
     g_current=fx22_vm_done ? &caller : fx22_vm->task;
     setcontext(fx22_vm_done ? &fx22_main_ctx : &fx22_vm_ctx);
@@ -123,7 +134,7 @@ static void fx22_close(struct dosvm *v)
 }
 
 /* transfer: the return must not tear the guest's own mode set. */
-static void fx22_transfer(void)
+static void fx22_transfer_one(void)
 {
     struct dosvm *v=fx22_vm=fx22_session();
     fx22_vm_done=fx22_display_started=fx22_display_done=false;
@@ -140,23 +151,43 @@ static void fx22_transfer(void)
     uint8_t mode=0; CHECK(!dosvm_read(v,0x449,&mode,1) && mode==3);
     cvga_geometry g;
     bool text=cvga_get_geometry(&v->vga,&g) && g.text;
-    bool card_text=cvga_get_geometry(&fs_card,&g) && g.text;
     bool blank=(v->vga.seq[1]&0x20)!=0;
-    printf("fx-22 transfer: guest mode=%u model_text=%u adapter_text=%u model_blank=%u gc6=%02x return_ms=%llu\n",
-           mode,(unsigned)text,(unsigned)card_text,(unsigned)blank,v->vga.gc[6],(unsigned long long)(g_ticks-began));
+    printf("fx-22 transfer: guest mode=%u model_text=%u model_blank=%u gc6=%02x return_ms=%llu\n",
+           mode,(unsigned)text,(unsigned)blank,v->vga.gc[6],(unsigned long long)(g_ticks-began));
     /* The window shows the DOS prompt's text mode the guest set, unblanked. */
-    CHECK(text && card_text && !blank);
+    CHECK(text && !blank);
     CHECK(v->vga.plane[0][0]==' ' && v->vga.plane[1][0]==0x07);
+    CHECK(!v->fullscreen_error);
+    CHECK(v->fullscreen_cause==(fx22_hotkey_code==0x0F ? DOSVM_FS_BACKGROUND : DOSVM_FS_HOTKEY));
+    CHECK(v->fullscreen_hotkey==(fx22_hotkey_code!=0x0F));
+    struct ciuki_input_event event;
+    CHECK(dosvm_fullscreen_desktop_event(&event) && event.type==CIUKI_INPUT_RESYNC);
+    if (fx22_hotkey_code==0x0F) {
+        for (unsigned n=1;n<=4;n++) {
+            CHECK(dosvm_fullscreen_desktop_event(&event) && event.type==CIUKI_INPUT_KEY);
+            CHECK(event.code==((n==1 || n==4) ? 0x38 : 0x0F) && event.value==(n<=2));
+        }
+    }
+    CHECK(!dosvm_fullscreen_desktop_event(&event));
 #ifndef FX22_HEAD_BASELINE
-    CHECK(strstr(last_return_log,"transfer=1") && strstr(last_return_log,"park=parked") &&
-          strstr(last_return_log,"capture=complete"));
-    /* fx-acc4: the record names the INT 10h in flight (AH=00h AL=03h), and
-     * the window states its layout again after the return. */
-    CHECK(strstr(last_return_log,"transfer=1 transfer_ax=0003 "));
+    /* fx-dosfsmode completes the pinned mode transaction first. Its new
+     * model is authoritative: the old physical mode must not overwrite it.
+     * The window states its layout again after the return (fx-acc4). */
+    CHECK(strstr(last_return_log,"transfer=0") && strstr(last_return_log,"park=parked") &&
+          strstr(last_return_log,"capture=skipped"));
     CHECK(!v->window_video_key);
 #endif
     fx22_close(v);
-    puts("PASS fx-22 transfer: Alt+Enter during the guest's INT 10h mode set keeps its text mode");
+}
+static void fx22_transfer(void)
+{
+    static const uint16_t codes[]={0x1C,0x11C,0x0F};
+    for (unsigned alt=0;alt<2;alt++) for (unsigned k=0;k<ARRAY_SIZE(codes);k++) {
+        fx22_hotkey_alt=alt ? 0x138 : 0x38; fx22_hotkey_code=codes[k];
+        fx22_transfer_one();
+    }
+    fx22_hotkey_alt=0x38; fx22_hotkey_code=0x1C;
+    puts("PASS fx-22 transfer: main/keypad Alt+Enter and Alt+Tab with either Alt during INT 10h queue one return, retain text and replay background switching");
 }
 
 /* deadline: a stalled aperture cannot hold the desktop. */
