@@ -136,6 +136,11 @@ static void savage_loader_destroy(struct savage_loader_context *c) {
         if (_mesa_get_current_context()==((savageContextPtr)c->context.driverPrivate)->glCtx)
             _mesa_make_current(NULL,NULL,NULL);
         if (c->drawable_live) driDriverAPI.DestroyBuffer(&c->drawable);
+        /* Mesa 7.11.2 savageCreateContext fills imesa->optionCache with
+         * driParseConfigFiles but savageDestroyContext never calls
+         * driDestroyOptionCache (40 bytes per context, upstream leak found by
+         * LeakSanitizer); release it here so the upstream file stays unchanged. */
+        driDestroyOptionCache(&((savageContextPtr)c->context.driverPrivate)->optionCache);
         driDriverAPI.DestroyContext(&c->context);
     }
     if (c->screen_live) driDriverAPI.DestroyScreen(&c->screen);

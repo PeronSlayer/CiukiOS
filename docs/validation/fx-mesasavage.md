@@ -183,3 +183,14 @@ The largest single frame is 327,980 bytes in `_swrast_CopyPixels`; this census
 does not establish whole-call-chain stack high-water. No memory/stack limit was
 changed. The report records exact commands, remaining broad regressions, DLL
 hashes and the lead's canonical-image/acceptance/T23 validation requirements.
+
+## Lead integration notes (2026-11-14)
+
+- Per-chip Mesa glue moved to `sdk/mesa/drivers/savage/` (`savage.c`, `savage_wire.c`);
+  `sdk/mesa/` stays chip-independent and is on the include path; the DM12 driver-name policy
+  lists `sdk/mesa/drivers/` as per-chip code.
+- Upstream Mesa 7.11.2 leak, fixed in the glue without changing upstream files:
+  `savageCreateContext` fills `imesa->optionCache` with `driParseConfigFiles`, but
+  `savageDestroyContext` (savage_xmesa.c) never calls `driDestroyOptionCache`; LeakSanitizer
+  reported 40 bytes per context outside the implementer's sandbox. `savage_loader_destroy`
+  now releases that cache before `DestroyContext`.

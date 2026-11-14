@@ -10,6 +10,7 @@ NAME=re.compile(r'\b'+FAMILY+r'(?:_[a-z0-9_]+)?\b',re.I)
 PRIVATE_DRIVERS=(
     'src/kernel/drivers/video/chipshiqv/',
     'src/kernel/drivers/video/panelprobe/',   # fx-edid: early chip panel probes
+    'sdk/mesa/drivers/',                      # fx-mesasavage: per-chip Mesa DRI glue (shared core stays generic)
     'src/kernel/drivers/video/cirrus/',
     'src/kernel/drivers/video/i740/',
     'src/kernel/drivers/video/i810/',
