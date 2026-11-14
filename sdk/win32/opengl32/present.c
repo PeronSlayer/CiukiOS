@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <ciuki/present_abi.h>
 #include "internal.h"
+#include "mesa.h"
 #include "../../../src/probes/win32_play/notify.h"
 #include <w32/shims.h>
 #ifndef W32_HOST_MODEL
@@ -20,6 +21,7 @@ static struct {
 } user;
 static struct {
   DWORD(W32API *presenter)(BOOL);
+  DWORD(W32API *blocker)(BOOL);
   DWORD(W32API *ramp)(uint16_t *);
 } gdi_gamma;
 static void bind_gamma(void) {
@@ -29,14 +31,17 @@ static void bind_gamma(void) {
   /* Optional until q3run's GDI seam is integrated. Never pretend a missing
    * presenter supports device gamma; production uses optional export lookup. */
   extern DWORD W32API w32_gdi_gamma_presenter(BOOL) __attribute__((weak));
+  extern DWORD W32API w32_gdi_gamma_blocker(BOOL) __attribute__((weak));
   extern DWORD W32API w32_gdi_gamma(uint16_t *) __attribute__((weak));
   gdi_gamma.presenter = w32_gdi_gamma_presenter;
+  gdi_gamma.blocker = w32_gdi_gamma_blocker;
   gdi_gamma.ramp = w32_gdi_gamma;
 #else
   void *m = GetModuleHandleA("gdi32.dll");
   if (!m)
     return;
   gdi_gamma.presenter = GetProcAddress(m, "w32_gdi_gamma_presenter");
+  gdi_gamma.blocker = GetProcAddress(m, "w32_gdi_gamma_blocker");
   gdi_gamma.ramp = GetProcAddress(m, "w32_gdi_gamma");
 #endif
 }
@@ -107,9 +112,12 @@ void gl_release_present(struct gl_context *c) {
   c->leased_window = 0;
   if (c->gamma_registered)
     gdi_gamma.presenter(FALSE);
+  if(c->gamma_blocked && gdi_gamma.blocker) gdi_gamma.blocker(FALSE);
+  c->gamma_blocked=0;
   c->gamma_registered = c->gamma_valid = 0;
 }
 void gl_prepare_present(struct gl_context *c, HDC dc) {
+  if(c->mesa_private) { gl_mesa_gamma_block(c); return; }
   bind_user();
   DWORD values[4];
   if (user.target && user.target(dc, values) > 0 && values[3] && user.lease) {
@@ -118,6 +126,25 @@ void gl_prepare_present(struct gl_context *c, HDC dc) {
       c->gamma_registered = !!gdi_gamma.presenter(TRUE);
   } else if (c->gamma_registered || c->leased_window)
     gl_release_present(c);
+}
+void gl_mesa_gamma_block(struct gl_context *c) {
+  bind_gamma();
+  if(c->gamma_registered && gdi_gamma.presenter) gdi_gamma.presenter(FALSE);
+  c->gamma_registered=c->gamma_valid=0;
+  if(!c->gamma_blocked && gdi_gamma.blocker) {
+    gdi_gamma.blocker(TRUE);c->gamma_blocked=1;
+  }
+}
+int gl_mesa_lease(struct gl_context *c,struct ciuki_w32_render3d_args *out) {
+  bind_user(); DWORD values[4];
+  if(!user.target || user.target(c->dc,values)<=0 || !values[3] || !user.lease) return 0;
+  struct gl_lease lease={0};
+  if(user.lease(values[2],c->sw.width,c->sw.height,c->sw.rgb565?16:32,&lease) || !lease.active ||
+     lease.width!=c->sw.width || lease.height!=c->sw.height) return 0;
+  c->leased_window=values[2];
+  *out=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.token=lease.token,.generation=lease.generation,
+      .width=lease.width,.height=lease.height,.format=c->sw.rgb565?16:32,.levels=c->depth_bits};
+  return 1;
 }
 static int32_t display_call(struct ciuki_w32_display_args *a, const void *payload) {
 #ifdef W32_HOST_MODEL
@@ -244,6 +271,8 @@ BOOL gl_present(struct gl_context *c, int front) {
   unsigned w, h, window;
   if (!gl_refresh_target(c, c->dc) || !gl_target(c->dc, &w, &h, &window))
     return 0;
+  int mesa=gl_mesa_present(c,front);
+  if(mesa>=0) return mesa;
   gl_hw_probe(c);
   const uint32_t *source = front ? c->front_color : c->back_color;
   bind_user();

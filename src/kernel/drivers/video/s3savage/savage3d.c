@@ -6,6 +6,8 @@
 #include <ciuki/mm.h>
 #include <ciuki/display_driver.h>
 #include "savage3d.h"
+#include "mesa_drm.h"
+#include "../drm/drm.h"
 uint32_t savage3d_fixed_ieee(uint32_t value, unsigned fractional)
 {
     if (!value || fractional>31) return 0;
@@ -1737,6 +1739,7 @@ static uint32_t texture_pool_bytes(void *owner)
     const struct savage3d_device *d=owner;
     return d && d->texture_bytes ? d->texture_bytes : SAVAGE3D_TEXTURE_MIN;
 }
+extern const struct drm_driver savage_mesa_drm_driver __attribute__((weak));
 const struct render3d_backend *savage3d_backend(void)
 {
     static const struct ciuki_r3d_caps capabilities={
@@ -1745,7 +1748,7 @@ const struct render3d_backend *savage3d_backend(void)
         .depth_formats=CIUKI_R3D_D16,.color_formats=CIUKI_R3D_ARGB8888,
         .texture_formats=63,.depth_functions=255,.alpha_functions=255,
         .blend_factors=15,.combine_modes=15,.filters=31,.max_pixel_work=4096};
-    static const struct render3d_backend backend={.features=R3D_WIRE_FEATURES,.qualified=qualified,
+    static const struct render3d_backend backend={.drm=&savage_mesa_drm_driver,.features=R3D_WIRE_FEATURES,.qualified=qualified,
         .layout=layout,.validate=validate,.enter=enter,.leave=leave,.execute=execute,
         .idle=idle,.quarantine=quarantine,.attach=savage3d_owner_attach,.max_size=64,.detach=detach,
         .texture_pool_bytes=texture_pool_bytes,.capabilities=&capabilities,.query_caps=query_caps,
@@ -2653,3 +2656,120 @@ int savage3d_depth24_probe(struct savage3d_device *d,struct render3d_service *r)
 { return attachment_probe(d,r,true); }
 int savage3d_color565_probe(struct savage3d_device *d,struct render3d_service *r)
 { return attachment_probe(d,r,false); }
+
+/* Whole Mesa streams enter the same bounded PIO owner and use its qualified
+ * power, shared-state restore, hang containment and quarantine sequences. */
+int savage3d_mesa_submit(struct savage3d_device *d,const struct mesa_drm_config *c,const uint32_t *p,unsigned n)
+{
+    if(!d || !qualified(d,d->generation) || !c || !p || !n) return -ENODEV;
+    int e=enter(d); if(e) return e;
+    struct saved_state saved;
+    d->slice_started=now_us(d);
+    e=save_state(d,&saved);
+    if(e) { leave(d); return e; }
+    hook_job(d,&saved,0);
+    d->engine->render3d_first=c->heap_first; d->engine->render3d_end=c->heap_first+c->heap_bytes;
+    e=power_on(d,&saved);
+    if(!e) e=setreg(d,0xd7,UINT32_MAX);
+    if(!e) d->dirty|=SAVAGE3D_DIRTY_BCI;
+    unsigned at=0;
+    while(!e && at<n) {
+        unsigned done=0;
+        e=savage2d_drm_stream(d->engine,p+at,n-at,&done);
+        if(!e && !done) e=-EIO;
+        at+=done;
+        if(!e && at<n && d->job_yield) d->job_yield(d->memory.ctx);
+    }
+    if(d->dirty && d->engine->cpu_safe && !d->engine->event_pending && !d->engine->quarantined) {
+        d->slice_started=now_us(d);
+        int restored=restore_state(d,&saved);
+        if(restored) { quarantine(d); e=restored; }
+    }
+    if(d->dirty && savage2d_render3d_contained(d->engine)) {
+        d->pending_tile=saved.tile; d->pending_power=saved.power; d->pending_valid=true;
+    }
+    hook_job(d,0,0);
+    if(e && (!d->engine->cpu_safe || d->dirty)) quarantine(d);
+    leave(d); return e;
+}
+int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_config *c,unsigned region,
+    uint32_t first,void *data,uint32_t bytes,bool write)
+{
+    if(!d || !qualified(d,d->generation) || !data || !bytes || bytes>262144u) return -EINVAL;
+    bool texture=region==CIUKI_DRM_TEXTURE;
+    unsigned bpp=region==CIUKI_DRM_DEPTH ? (c->depth_bits==16?2:4) : c->color_bits/8;
+    unsigned step=texture?4:bpp;
+    if((first|bytes)&(step-1u)) return -EINVAL;
+    uint32_t count=texture ? c->texture_bytes : c->width*c->height*bpp;
+    uint32_t offset=texture ? c->texture : region==CIUKI_DRM_FRONT ? c->front : region==CIUKI_DRM_BACK ? c->back : c->depth;
+    if(region<CIUKI_DRM_TEXTURE || region>CIUKI_DRM_DEPTH || first>count || bytes>count-first) return -EINVAL;
+    int e=enter(d); if(e) return e;
+    uint32_t saved=mmio_read(d,0x48c40);
+    if(saved==UINT32_MAX) { leave(d); return -EIO; }
+    if(!texture) {
+        unsigned tiles=(c->width+(bpp==2?63:31))/(bpp==2?64:32);
+        d->dirty|=SAVAGE3D_DIRTY_TILE;
+        e=checked_mmio(d,0x48c40,(bpp==2?0x80000000u:0xc0000000u)|(tiles<<20)|(offset>>6));
+    }
+    unsigned char *ram=data;
+    for(unsigned i=0;!e && i<bytes;i+=step) {
+        uint32_t pos=first+i;
+        uint32_t address=texture ? offset+pos : (pos/(c->width*bpp))*(bpp==2?4096u:8192u)+pos%(c->width*bpp);
+        uint32_t value=0;
+        if(write) { memcpy(&value,ram+i,step); memory_write(d,!texture,address,value,step); }
+        else { value=memory_read(d,!texture,address,step); memcpy(ram+i,&value,step); }
+        if(i && !(i&4095u) && d->job_yield) d->job_yield(d->memory.ctx);
+    }
+    if(!texture) { int restored=tile_restore(d,saved); if(restored) { quarantine(d); e=restored; } }
+    leave(d); return e;
+}
+int savage3d_mesa_present(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb)
+{
+    if(!d || !qualified(d,d->generation) || !fb || c->color_bits!=fb->bpp) return -EOPNOTSUPP;
+    struct render3d_resource r={.kind=c->color_bits==16?R3D_COLOR565:R3D_COLOR,.format=c->color_bits==16?R3D_RGB565:R3D_RGBA8888,
+        .width=c->width,.height=c->height,.pitch=c->width*4u,.offset=c->front-4096u,
+        .reserved=((c->color_pitch*((c->height+15)&~15u)+4095u)&~4095u)+8192u,
+        .bytes=c->width*c->height*4u,.shadow=(void *)c,.hardware=true,.resident=true};
+    int e=enter(d); if(e) return e;
+    /* Existing scanout checks the target's guards and performs a bounded,
+     * explicit GPU copy to the framebuffer selected by the valid lease. */
+    e=scanout(d,&r,fb);
+    leave(d); return e;
+}
+
+static int mesa_guards(struct savage3d_device *d,const struct mesa_drm_config *c,bool initialize,bool yield)
+{
+    uint32_t base[4]={c->front,c->back,c->depth,c->texture};
+    uint32_t count[4]={c->color_pitch*((c->height+15)&~15u),c->color_pitch*((c->height+15)&~15u),
+        c->depth_pitch*((c->height+15)&~15u),c->texture_bytes};
+    int e=0;
+    for(unsigned plane=0;plane<4 && !e;plane++) for(unsigned side=0;side<2 && !e;side++) {
+        uint32_t at=side ? base[plane]+((count[plane]+4095u)&~4095u) : base[plane]-4096u;
+        if(at<d->heap.first || (uint64_t)at+4096>(uint64_t)d->heap.first+d->heap.bytes) { e=-EINVAL; break; }
+        for(unsigned i=0;i<4096;i+=4) {
+            if(initialize) memory_write(d,false,at+i,0xa55ac33cu,4);
+            else if(memory_read(d,false,at+i,4)!=0xa55ac33cu) {
+                d->guard_offset=at+i; quarantine(d); e=-EIO; break;
+            }
+        }
+        if(yield && d->job_yield) d->job_yield(d->memory.ctx);
+    }
+    return e;
+}
+int savage3d_mesa_guards(struct savage3d_device *d,const struct mesa_drm_config *c,bool initialize)
+{
+    if(!d || !qualified(d,d->generation)) return -ENODEV;
+    int e=enter(d); if(e) return e;
+    e=mesa_guards(d,c,initialize,true);
+    leave(d);return e;
+}
+int savage3d_mesa_retire(struct savage3d_device *d,const struct mesa_drm_config *c)
+{
+    /* The display worker serializes client close and mode teardown. Its
+     * private linear mapping/heap still exist, but drawing admission and
+     * qualification may already be revoked. Read only after idle proof;
+     * never enter/yield the drawing domain or submit another command. */
+    if(!d || !c || !d->engine || d->locked || d->lost || d->dirty || !d->engine->active ||
+        !d->engine->cpu_safe || d->engine->event_pending || d->engine->quarantined) return -EIO;
+    return mesa_guards(d,c,false,false);
+}

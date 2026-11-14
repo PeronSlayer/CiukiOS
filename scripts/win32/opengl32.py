@@ -10,6 +10,9 @@ from scripts.win32 import stubs
 ROOT=Path(__file__).resolve().parents[2]
 HERE=ROOT/'sdk/win32/opengl32'
 FLAGS=['--target=i686-pc-windows-msvc','-march=pentiumpro','-O2','-ffreestanding','-fno-builtin','-fno-stack-protector','-ffp-contract=off','-fno-strict-aliasing','-mno-sse','-mno-sse2','-mno-mmx','-fno-vectorize','-fno-slp-vectorize','-Wall','-Wextra','-Werror','-Wno-unused-function']
+# Keep the retained TinyGL allocator/math boundary distinct from Mesa's
+# imported Wine CRT. Import-library thunks must never collide with it.
+FLAGS += ['-D'+n+'=gl_rt_'+n for n in 'malloc calloc free memcpy memset memmove memcmp strlen exit fabs floor sqrt sin cos exp pow'.split()]
 # Fail closed, including instructions with no vector operands (VZEROUPPER,
 # PAUSE, BMI, etc.). Operand checks also distinguish SSE1 MMX from SSE2 XMM
 # encodings of the same mnemonic. Intel SDM vol. 1 chapters 5, 9 and 10.
@@ -24,7 +27,7 @@ MMX_OPS=set('movd movq packsswb packssdw packuswb paddb paddw paddd paddsb padds
 XMM_OPS=set('xorps movaps movups movlps movhps'.split())
 SSE_CONTROL=set('emms sfence prefetchnta prefetcht0 prefetcht1 prefetcht2'.split())
 def audit_object(disassembly,packed=False,linked=False):
- function='';instructions=[];ends=0
+ function='';instructions=[];ends=0;pending_lock=False
  for line in disassembly.splitlines():
   label=re.match(r'^[0-9a-fA-F]+ <([^>]+)>:',line)
   if label:function=label[1]
@@ -32,8 +35,13 @@ def audit_object(disassembly,packed=False,linked=False):
   if not instruction:continue
   words=instruction[1].split('#',1)[0].split()
   while words and words[0] in ('rep','repe','repz','repne','repnz','lock'):words.pop(0)
-  if not words:raise ValueError('OpenGL missing opcode: '+line)
+  if not words:
+   if instruction[1].strip()=='lock':pending_lock=True;continue
+   raise ValueError('OpenGL missing opcode: '+line)
   op=words[0];operands=' '.join(words[1:])
+  if pending_lock:
+   if not re.fullmatch(r'(?:adc|add|and|btc|btr|bts|cmpxchg8b|cmpxchg|dec|inc|neg|not|or|sbb|sub|xadd|xchg|xor)[bwl]?',op):raise ValueError('OpenGL invalid LOCK prefix: '+line)
+   pending_lock=False
   mm=bool(re.search(r'%mm[0-7]\b',operands))
   xmm=bool(re.search(r'%xmm[0-7]\b',operands))
   if re.search(r'%(?:[yz]mm[0-9]+|xmm(?:[89]|[1-9][0-9]+))\b',operands):
@@ -47,6 +55,7 @@ def audit_object(disassembly,packed=False,linked=False):
    instructions.append(line.strip());ends+=op=='emms'
   elif op not in BASE_OPS and op not in X87_OPS:
    raise ValueError('OpenGL opcode outside i686 allowlist: '+line)
+ if pending_lock:raise ValueError('OpenGL dangling LOCK prefix')
  if packed and (not ends or not any(re.search(r'\b(?:pmulhuw|pshufw)\b',n) for n in instructions)):
   raise ValueError('OpenGL packed worker lacks SSE1 operation or EMMS')
  return instructions
@@ -72,9 +81,28 @@ def build(out,base=0x76000000,flags=None):
     if name=='GlDllMain':continue
     public=name[4:] if name.startswith('w32_gl') and name!='w32_gl_swap' else name
     exports[public]=f'_{name}@{arity}'
- libraries=[imports(objdir,'kernel32',['GetModuleHandleA@4','GetProcAddress@8']),imports(objdir,'ntdll',['w32_get_services','w32_strcmp','w32_shim_current','w32_diag']),imports(objdir,'gdi32',['ChoosePixelFormat@8','SetPixelFormat@12','GetPixelFormat@4','DescribePixelFormat@16','w32_gdi_gl_size@12','StretchDIBits@52','CreateDIBSection@24','DeleteObject@4','w32_gdi_gl_glyph@24'])]
+ # The complete classic core is shared with the native SDK, built here
+ # as private COFF objects using the existing Wine CRT ABI.
+ spec=importlib.util.spec_from_file_location('mesa_recipe',ROOT/'sdk/mesa/build.py');mesa=importlib.util.module_from_spec(spec);spec.loader.exec_module(mesa)
+ mesa_lib=mesa.build(objdir/'mesa',pe=True)
+ undefined=subprocess.check_output(['llvm-nm','--undefined-only',str(mesa_lib)],text=True)
+ defined=subprocess.check_output(['llvm-nm','--defined-only',str(mesa_lib)],text=True)
+ definitions=set(re.findall(r'\b[TRDB] (\S+)$',defined,re.M))
+ missing=set(re.findall(r'\bU (\S+)$',undefined,re.M))-definitions
+ crt_names=sorted(n[len('__imp__'):] for n in missing if n.startswith('__imp__') and '@' not in n)
+ if '__purecall' in missing:crt_names.append('_purecall')
+ allowed=set(json.loads((ROOT/'sdk/mesa/compat-pe/msvcrt-exports.json').read_text())['exports'])
+ unsupported=set(crt_names)-allowed
+ if unsupported:raise ValueError('Mesa imports unavailable Wine msvcrt exports: '+str(sorted(unsupported)))
+ crt=imports(objdir,'msvcrt',crt_names)
+ objects.append(str(mesa_lib))
+ for obj in sorted((objdir/'mesa').glob('*.o')):
+  try:audit_object(subprocess.check_output(['llvm-objdump','-d','--no-show-raw-insn',str(obj)],text=True))
+  except ValueError as e:raise ValueError(f'Mesa ISA {obj.name}: {e}') from e
+ libraries=[imports(objdir,'kernel32',['GetModuleHandleA@4','GetProcAddress@8','GetTickCount@0','Sleep@4']),imports(objdir,'ntdll',['w32_get_services','w32_strcmp','w32_shim_current','w32_diag']),imports(objdir,'gdi32',['ChoosePixelFormat@8','SetPixelFormat@12','GetPixelFormat@4','DescribePixelFormat@16','w32_gdi_gl_size@12','StretchDIBits@52','CreateDIBSection@24','DeleteObject@4','w32_gdi_gl_glyph@24'])]
+ libraries.append(crt)
  definition=out/'opengl32.def';definition.write_text('LIBRARY opengl32.dll\nEXPORTS\n'+''.join(f' {name}={value}\n' for name,value in sorted(exports.items())))
- rc=objdir/'version.rc';rc.write_text('1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nBEGIN\nBLOCK "StringFileInfo"\nBEGIN\nBLOCK "040904E4"\nBEGIN\nVALUE "FileDescription", "CiukiOS software OpenGL (TinyGL)\\0"\nEND\nEND\nEND\n');res=rc.with_suffix('.res');subprocess.run(['llvm-rc','/fo',str(res),str(rc)],check=True)
+ rc=objdir/'version.rc';rc.write_text('1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nBEGIN\nBLOCK "StringFileInfo"\nBEGIN\nBLOCK "040904E4"\nBEGIN\nVALUE "FileDescription", "CiukiOS OpenGL (Mesa and TinyGL)\\0"\nEND\nEND\nEND\n');res=rc.with_suffix('.res');subprocess.run(['llvm-rc','/fo',str(res),str(rc)],check=True)
  image=out/'opengl32.dll';subprocess.run(['lld-link','/machine:x86','/dll','/entry:GlDllMain@12','/nodefaultlib','/safeseh:no','/timestamp:0','/incremental:no','/base:'+hex(base),'/subsystem:windows,4.0','/osversion:4.0','/def:'+str(definition),'/out:'+str(image),*objects,str(res),*libraries],check=True)
  dis=subprocess.check_output(['llvm-objdump','-d','--no-show-raw-insn',str(image)],text=True)
  audit_object(dis,linked=True)

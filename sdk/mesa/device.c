@@ -1,0 +1,114 @@
+/* SPDX-License-Identifier: MIT
+ * No client GPU mapping: texture dirtiness uploads only the changed object;
+ * software span access synchronizes attachments only when Mesa requests it. */
+#include "device.h"
+#include "driver.h"
+#include <stdlib.h>
+#include <string.h>
+struct cm_device {
+    const struct cm_driver *driver;
+    cm_exchange exchange;
+    void *opaque;
+    struct ciuki_w32_render3d_args request;
+    struct ciuki_drm_info info;
+    struct cm_display display;
+    unsigned char *scratch;
+    int error;
+};
+static int exchange(struct cm_device *d,struct ciuki_w32_render3d_args *a,void *data) {
+    if(d->error && a->kind!=CIUKI_DRM_CLOSE) return d->error;
+    a->header=(struct ciuki_w32_header){1,sizeof(*a),W32_RENDER3D,0};
+    a->action=CIUKI_R3D_DRM; a->context=d->request.context;
+    a->token=d->request.token; a->generation=d->request.generation;
+    a->width=d->request.width; a->height=d->request.height;
+    int e=d->exchange(d->opaque,a,data);
+    return e;
+}
+static int transfer(struct cm_device *d,unsigned plane,unsigned offset,void *data,unsigned bytes,int write) {
+    unsigned char *p=data;
+    while(bytes) {
+        unsigned n=bytes>65536?65536:bytes;
+        struct ciuki_w32_render3d_args a={.kind=write?CIUKI_DRM_UPLOAD:CIUKI_DRM_READ,
+            .resource=offset,.format=plane,.bytes=n};
+        int e=exchange(d,&a,p); if(e) return e;
+        offset+=n; p+=n; bytes-=n;
+    }
+    return 0;
+}
+static int upload(void *opaque,uint32_t offset,const void *data,uint32_t bytes) {
+    struct cm_device *d=opaque;
+    if(offset<d->info.texture || bytes>d->info.texture_bytes || offset-d->info.texture>d->info.texture_bytes-bytes) return -22;
+    return transfer(d,CIUKI_DRM_TEXTURE,offset-d->info.texture,(void *)data,bytes,1);
+}
+static int spans(void *opaque,int write) {
+    struct cm_device *d=opaque;
+    unsigned width=d->info.width,height=d->info.height,pitch=d->info.aperture_pitch;
+    unsigned plane_bytes=height*pitch;
+    for(unsigned plane=0;plane<3;plane++) {
+        unsigned bpp=plane==2?(d->info.depth_bits==16?2:4):d->info.color_bits/8;
+        unsigned row=width*bpp,rows_per=65536/row;
+        for(unsigned y=0;y<height;) {
+            unsigned rows=height-y<rows_per?height-y:rows_per;
+            unsigned char *alias=d->display.aperture+plane*plane_bytes+y*pitch;
+            if(write) for(unsigned i=0;i<rows;i++) memcpy(d->scratch+i*row,alias+i*pitch,row);
+            int e=transfer(d,CIUKI_DRM_FRONT+plane,y*row,d->scratch,rows*row,write);
+            if(e) return e;
+            if(!write) for(unsigned i=0;i<rows;i++) memcpy(alias+i*pitch,d->scratch+i*row,row);
+            y+=rows;
+        }
+    }
+    return 0;
+}
+static int control_exchange(void *opaque,struct ciuki_w32_render3d_args *a,void *data)
+{ return exchange(opaque,a,data); }
+static int control(void *opaque,unsigned command,void *data,size_t bytes)
+{
+    struct cm_device *d=opaque;
+    return d->driver->wire_control(d,control_exchange,command,data,bytes);
+}
+struct cm_device *cm_device_open(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *request) {
+    if(!call || !request) return NULL;
+    struct cm_device *d=calloc(1,sizeof(*d)); if(!d) return NULL;
+    d->exchange=call; d->opaque=opaque; d->request=*request;
+    struct ciuki_w32_render3d_args a=*request;
+    a.kind=CIUKI_DRM_OPEN; a.bytes=sizeof(d->info);
+    if(exchange(d,&a,&d->info)) { free(d); return NULL; }
+    d->request.context=a.context;
+    const struct ciuki_drm_info *i=&d->info;
+    for(unsigned n=0;cm_drivers[n];n++) if(cm_drivers[n]->id==i->driver) d->driver=cm_drivers[n];
+    uint64_t end=(uint64_t)i->heap_first+i->heap_bytes;
+    uint64_t alias=(uint64_t)i->aperture_pitch*i->height*5;
+    if(i->version!=CIUKI_DRM_VERSION || !d->driver || i->generation!=request->generation ||
+        i->width!=request->width || i->height!=request->height || i->color_bits!=request->format ||
+        i->depth_bits!=request->levels || !i->width || !i->height || i->width>2048 || i->height>2048 ||
+        !i->aperture_pitch || i->aperture_pitch<i->width*4u || end>32u*1024u*1024u ||
+        alias>80u*1024u*1024u) { cm_device_close(d); return NULL; }
+    d->display=(struct cm_display){.driver=i->driver,.chipset=i->chipset,.width=i->width,.height=i->height,
+        .color_bits=i->color_bits,.depth_bits=i->depth_bits,.front=i->front,.back=i->back,.depth=i->depth,
+        .color_pitch=i->color_pitch,.depth_pitch=i->depth_pitch,.texture=i->texture,.texture_bytes=i->texture_bytes,
+        .framebuffer_bytes=(uint32_t)end,.aperture_bytes=(uint32_t)alias,.aperture_pitch=i->aperture_pitch,
+        .opaque=d,.ioctl=control,.upload=upload,.span=spans};
+    d->display.framebuffer=calloc(1,(size_t)end);
+    d->display.aperture=calloc(1,(size_t)alias); d->scratch=malloc(65536);
+    if(!d->display.framebuffer || !d->display.aperture || !d->scratch) { cm_device_close(d); return NULL; }
+    return d;
+}
+void cm_device_close(struct cm_device *d) {
+    if(!d) return;
+    struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_CLOSE};
+    (void)exchange(d,&a,NULL);
+    free(d->scratch); free(d->display.aperture); free(d->display.framebuffer); free(d);
+}
+struct cm_context *cm_device_context(struct cm_device *d,struct cm_context *share,int double_buffer,unsigned alpha,unsigned stencil) {
+    if(!d) return NULL;
+    struct cm_display display=d->display; display.double_buffer=double_buffer;
+    display.alpha_bits=alpha;display.stencil_bits=stencil;
+    return cm_create(&display,share);
+}
+int cm_device_present(struct cm_device *d) {
+    struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_PRESENT}; return exchange(d,&a,NULL);
+}
+int cm_device_matches(const struct cm_device *d,const struct ciuki_w32_render3d_args *a) {
+    return d && d->request.token==a->token && d->request.generation==a->generation &&
+        d->request.width==a->width && d->request.height==a->height && d->request.format==a->format && d->request.levels==a->levels;
+}

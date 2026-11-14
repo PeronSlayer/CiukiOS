@@ -185,7 +185,9 @@ struct render3d_host;
  * under them. qualification is read-only and generation-specific.
  * validate/layout have NO side effects. execute emits one bounded slice,
  * flush/idle prove completion, error quarantines the same 2D owner. */
+struct drm_driver;
 struct render3d_backend {
+    const struct drm_driver *drm;
     uint32_t features;
     bool (*qualified)(void *, uint32_t);
     int (*layout)(void *, struct render3d_resource *);
@@ -226,6 +228,7 @@ struct render3d_host {
  * cursor, firmware, COB and the 2D offscreen reservation. No BAR alias is
  * another heap. Unsupported AGP never receives an allocation. */
 struct render3d_service {
+    void *drm; /* Exclusive private heap client of the shared DRM framework. */
     /* Optional trusted background allocation pacing; never a wire callback. */
     int (*allocation_checkpoint)(void *);
     struct render3d_host host;

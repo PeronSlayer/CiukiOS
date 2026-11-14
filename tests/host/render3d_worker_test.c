@@ -271,6 +271,14 @@ int main(int argc,char **argv) {
     process.state=PROC_STOPPING;w32_render3d_poll();assert(!service->ram_bytes && allocations==1);
     process.state=PROC_LIVE;
 done:
+    {
+        unsigned prepared=prepares,dispatched=dispatches,allocated=allocations;
+        a=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_QUERY,
+            .generation=device.generation,.token=1234,.address=1,.bytes=sizeof(struct ciuki_drm_info),.width=8,.height=8};
+        assert(!w32_render3d_call(&thread,&a) && a.error==EACCES && !a.result);
+        assert(prepares==prepared && dispatches==dispatched && allocations==allocated);
+        puts("PASS unleased DRM query: refused before qualification, staging allocation or worker wake");
+    }
     assert(!render3d_close(service));rfree(0,service);service=0;
     assert(!allocations && !physical_bytes && !resident_bytes && !thread.cleanup && !thread.operation);
     puts("PASS production worker: copied caps/software gate, output fault, bounded stalled queue, allocation refusal, mode generation, process death, zero allocations");

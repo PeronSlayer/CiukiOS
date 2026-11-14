@@ -7,6 +7,14 @@ static inline bool render3d_wire_valid(const struct ciuki_w32_render3d_args *a)
 {
     if (a->result || a->error || a->bytes>CIUKI_R3D_WIRE_LIMIT) return false;
     switch (a->action) {
+    case CIUKI_R3D_DRM:
+        switch(a->kind) {
+        case CIUKI_DRM_QUERY: case CIUKI_DRM_OPEN: return a->bytes==sizeof(struct ciuki_drm_info);
+        case CIUKI_DRM_CLOSE: case CIUKI_DRM_PRESENT: return !a->bytes;
+        case CIUKI_DRM_CONTROL: return a->bytes<=327680u;
+        case CIUKI_DRM_UPLOAD: case CIUKI_DRM_READ: return a->bytes && a->bytes<=262144u;
+        default: return false;
+        }
     case CIUKI_R3D_QUERY: return a->bytes==sizeof(struct ciuki_r3d_caps);
     case CIUKI_R3D_SUBMIT: return a->bytes==sizeof(struct ciuki_r3d_draw);
     case CIUKI_R3D_OPEN: case CIUKI_R3D_CLOSE: case CIUKI_R3D_RESOURCE:

@@ -1,0 +1,315 @@
+/* SPDX-License-Identifier: MIT
+ * Pinned Linux Savage command verifier and PIO fake-DMA engine. Submission
+ * is transactional: all upstream output is staged before the owner's bounded
+ * PIO transport sees a word. An invalid tail can never submit a valid prefix. */
+#include <ciuki/abi.h>
+#include "mesa_drm.h"
+#define CIUKI_DRM_PORT 1
+#include "mesa_drm_port.h"
+#include "../../../../../third_party/linux-savage-drm/savage_drv.h"
+#define CM_COMMAND_BYTES 65536u
+#define CM_VERTEX_BYTES 262144u
+#define CM_BOXES 64u
+#define CM_OUTPUT_WORDS 131072u
+#define CM_TEMP_BYTES (CM_COMMAND_BYTES+CM_VERTEX_BYTES+CM_BOXES*8u+32u)
+struct mesa_drm {
+    struct mesa_drm_host host;
+    struct mesa_drm_config config;
+    struct mesa_drm_stats stats;
+    drm_savage_private_t upstream;
+    drm_savage_dma_page_t pages[4];
+    uint32_t fake[SAVAGE_FAKE_DMA_SIZE/4];
+    uint32_t *output;
+    unsigned output_count,temp_used;
+    unsigned char *temp;
+    uint32_t registers[0x40];
+    unsigned error,initialized;
+    uint32_t completed_event;
+};
+void mesa_drm_bci_write(struct mesa_drm *m,uint32_t word) {
+    if (m->output_count<CM_OUTPUT_WORDS) m->output[m->output_count++]=word;
+    else m->error=EINVAL;
+}
+void *mesa_drm_tmp_alloc(struct mesa_drm *m,size_t n,size_t size) {
+    if (size && n>(CM_TEMP_BYTES-m->temp_used)/size) return NULL;
+    size_t bytes=(n*size+7u)&~(size_t)7u;
+    if (bytes>CM_TEMP_BYTES-m->temp_used) return NULL;
+    void *p=m->temp+m->temp_used; m->temp_used+=(unsigned)bytes; return p;
+}
+void *mesa_drm_memdup(struct mesa_drm *m,const void *p,size_t bytes) {
+    void *d=mesa_drm_tmp_alloc(m,bytes,1);
+    return d ? memcpy(d,p,bytes) : (void *)(intptr_t)-ENOMEM;
+}
+uint32_t mesa_drm_read(struct mesa_drm *m,uint32_t reg) {
+    /* PIO submissions complete synchronously through the qualified owner.
+     * Linux event aging still handles the 16-bit wrap exactly. No unbounded
+     * register wait or shadow-status/AGP mapping is introduced. */
+    return reg==SAVAGE_STATUS_WORD1 ? m->completed_event&0xffffu : 0;
+}
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#pragma clang diagnostic ignored "-Wunused-variable"
+#pragma clang diagnostic ignored "-Wunused-parameter"
+#include "../../../../../third_party/linux-savage-drm/savage_bci.c"
+#include "../../../../../third_party/linux-savage-drm/savage_state.c"
+#pragma clang diagnostic pop
+
+static int in_heap(const struct mesa_drm_config *c,uint32_t at,uint64_t bytes) {
+    return bytes && at>=c->heap_first && (uint64_t)at+bytes<=(uint64_t)c->heap_first+c->heap_bytes;
+}
+static int disjoint(uint32_t a,uint64_t na,uint32_t b,uint64_t nb) {
+    return (uint64_t)a+na<=b || (uint64_t)b+nb<=a;
+}
+static int config_valid(const struct mesa_drm_config *c) {
+    if (c->chipset!=S3_SUPERSAVAGE || !c->width || !c->height || c->width>2048 || c->height>2048 ||
+        (c->color_bits!=16 && c->color_bits!=32) || (c->depth_bits!=16 && c->depth_bits!=24) ||
+        !c->heap_bytes || (c->heap_first&4095) || (c->heap_bytes&4095) ||
+        (uint64_t)c->heap_first+c->heap_bytes>32u*1024u*1024u) return 0;
+    unsigned color_pitch=(c->width*(c->color_bits/8)+127u)&~127u;
+    unsigned depth_pitch=(c->width*(c->depth_bits==16?2:4)+127u)&~127u;
+    if (c->color_pitch!=color_pitch || c->depth_pitch!=depth_pitch ||
+        ((c->front|c->back|c->depth|c->texture)&2047u)) return 0;
+    uint32_t at[4]={c->front,c->back,c->depth,c->texture};
+    uint64_t bytes[4]={(uint64_t)color_pitch*((c->height+15)&~15u),
+        (uint64_t)color_pitch*((c->height+15)&~15u),
+        (uint64_t)depth_pitch*((c->height+15)&~15u),c->texture_bytes};
+    for(unsigned i=0;i<4;i++) {
+        if (!in_heap(c,at[i],bytes[i])) return 0;
+        for(unsigned j=0;j<i;j++) if (!disjoint(at[i],bytes[i],at[j],bytes[j])) return 0;
+    }
+    return 1;
+}
+static unsigned image_size(unsigned w,unsigned h,unsigned bpp,int compressed) {
+    /* Mesa savagetex.c:savage[Compressed]TexImageSize, with the tiny tail
+     * included once. Dimensions have already been bounded to 2^11. */
+    if(compressed) { w=(w+3)/4; h=(h+3)/4; }
+    unsigned edge=compressed?2:8;
+    if (w>=edge && h>=edge) return w*h*bpp;
+    if (w<edge && h<edge) return 0;
+    if (w>=edge) return w*edge*bpp;
+    return edge*h*bpp;
+}
+static int texture_valid(struct mesa_drm *m,unsigned unit) {
+    uint32_t desc=m->registers[SAVAGE_TEXDESCR_S4];
+    if (!(desc&(1u<<(25+unit)))) return 1;
+    unsigned shift=unit?12:0;
+    unsigned wlog=(desc>>shift)&15,hlog=(desc>>(shift+4))&15,fmt=(desc>>(shift+8))&15;
+    if (wlog>11 || hlog>11) return 0;
+    unsigned bpp,compressed=0;
+    switch(fmt) {
+    case 0: bpp=8; compressed=1; break;
+    case 3: bpp=4; break;
+    case 4: case 5: case 6: bpp=2; break;
+    case 8: case 9: bpp=16; compressed=1; break;
+    case 12: case 14: case 15: bpp=1; break;
+    default: return 0; /* Mesa never chooses paletted/reserved formats. */
+    }
+    unsigned w=1u<<wlog,h=1u<<hlog,bytes=0,last=0;
+    uint32_t ctl=m->registers[SAVAGE_TEXCTRL0_S4+unit];
+    unsigned max_level=(ctl&4u)?(ctl>>12)&15u:0;
+    if(max_level>(wlog>hlog?wlog:hlog)) return 0;
+    for(unsigned level=0;;level++) {
+        last=image_size(w,h,bpp,compressed); bytes+=last;
+        if(level==max_level) break;
+        w=w>1?w/2:1; h=h>1?h/2:1;
+    }
+    if(!last) bytes+=(compressed?4:64)*bpp;
+    bytes=(bytes+2047u)&~2047u;
+    uint32_t address=m->registers[SAVAGE_TEXADDR0_S4+unit];
+    if((address&7u)!=2u) return 0;
+    address&=~7u;
+    return address>=m->config.texture && bytes<=m->config.texture_bytes &&
+        address-m->config.texture<=m->config.texture_bytes-bytes;
+}
+static int targets_valid(struct mesa_drm *m) {
+    const struct mesa_drm_config *c=&m->config;
+    uint32_t dest=m->registers[SAVAGE_DESTCTRL_S4]&~0x80u; /* Mesa sets destination bit 7. */
+    uint32_t z=m->registers[SAVAGE_ZBUFOFF_S4];
+    unsigned ctiles=(c->width+(c->color_bits==16?63:31))/(c->color_bits==16?64:32);
+    unsigned ztiles=(c->width+(c->depth_bits==16?63:31))/(c->depth_bits==16?64:32);
+    uint32_t front=((c->front>>11)<<8)|ctiles|(c->color_bits==32?0x80000000u:0);
+    uint32_t back=((c->back>>11)<<8)|ctiles|(c->color_bits==32?0x80000000u:0);
+    uint32_t depth=(c->depth>>11)|(ztiles<<25)|(c->depth_bits==24?0x80000000u:0);
+    return (dest==front || dest==back) && z==depth && texture_valid(m,0) && texture_valid(m,1);
+}
+static int vertex_valid(const uint32_t *v,unsigned skip) {
+    if((v[0]&0x7fffffffu)>0x45800000u || (v[1]&0x7fffffffu)>0x45800000u) return 0; /* 4096, including the hardware subpixel bias at the right edge. */
+    unsigned at=2;
+    for(unsigned i=0;i<8;i++) {
+        if(skip&(1u<<i)) continue;
+        if(i!=2 && i!=3 && (v[at]&0x7f800000u)==0x7f800000u) return 0;
+        at++;
+    }
+    return 1;
+}
+static int preflight(struct mesa_drm *m,const drm_savage_cmdbuf_t *b,unsigned *draws) {
+    if(b->size>CM_COMMAND_BYTES/8 || b->vb_size>CM_VERTEX_BYTES || b->nbox>CM_BOXES ||
+        (b->size && !b->cmd_addr) || (b->vb_size && !b->vb_addr) || (b->nbox && !b->box_addr) ||
+        b->vb_stride>10 || (b->vb_size&3u) || b->dma_idx || b->discard) return -EINVAL;
+    for(unsigned i=0;i<b->nbox;i++) {
+        const struct drm_clip_rect *r=b->box_addr+i;
+        if(r->x1>=r->x2 || r->y1>=r->y2 || r->x2>m->config.width || r->y2>m->config.height) return -EINVAL;
+    }
+    unsigned nv=b->vb_stride ? b->vb_size/(b->vb_stride*4) : 0;
+    for(unsigned at=0;at<b->size;) {
+        const drm_savage_cmd_header_t *h=b->cmd_addr+at++;
+        unsigned n=0;
+        switch(h->cmd.cmd) {
+        case SAVAGE_CMD_STATE: {
+            unsigned count=h->state.count,start=h->state.start;
+            n=(count+1)/2;
+            if(n>b->size-at || start<0x1e || start+count>0x3a) return -EINVAL;
+            const uint32_t *r=(const uint32_t *)(b->cmd_addr+at);
+            for(unsigned i=0;i<count;i++) m->registers[start+i]=r[i];
+            /* Palette fetches never escape the private pool, even if a
+             * malformed stream changes only the palette register. */
+            if(m->registers[SAVAGE_TEXPALADDR_S4] &&
+               (m->registers[SAVAGE_TEXPALADDR_S4]<m->config.texture ||
+                m->registers[SAVAGE_TEXPALADDR_S4]>m->config.texture+m->config.texture_bytes-1024u)) return -EINVAL;
+            break;
+        }
+        case SAVAGE_CMD_VB_PRIM:
+        case SAVAGE_CMD_VB_IDX: {
+            unsigned count=h->prim.count,skip=h->prim.skip;
+            unsigned size=10; for(unsigned i=0;i<8;i++) size-=(skip>>i)&1u;
+            if(b->vb_stride<2 || skip>255 || size>b->vb_stride || !targets_valid(m)) return -EINVAL;
+            if(h->cmd.cmd==SAVAGE_CMD_VB_PRIM) {
+                if((unsigned)h->prim.start+count>nv) return -EINVAL;
+                for(unsigned i=0;i<count;i++) if(!vertex_valid(b->vb_addr+(h->prim.start+i)*b->vb_stride,skip)) return -EINVAL;
+            } else {
+                n=(count+3)/4; if(n>b->size-at) return -EINVAL;
+                const uint16_t *indices=(const uint16_t *)(b->cmd_addr+at);
+                for(unsigned i=0;i<count;i++) if(indices[i]>=nv || !vertex_valid(b->vb_addr+indices[i]*b->vb_stride,skip)) return -EINVAL;
+            }
+            (*draws)++; break;
+        }
+        case SAVAGE_CMD_CLEAR:
+            n=1; if(h->clear0.flags&~7u) return -EINVAL; break;
+        case SAVAGE_CMD_SWAP: break;
+        default: return -EINVAL; /* Vertex DMA is intentionally unavailable. */
+        }
+        if(n>b->size-at) return -EINVAL;
+        at+=n;
+    }
+    return 0;
+}
+struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *h,const struct mesa_drm_config *c) {
+    if(!h || !h->alloc || !h->free || !h->submit || !c || !config_valid(c)) return NULL;
+    struct mesa_drm *m=h->alloc(h->ctx,sizeof(*m)); if(!m) return NULL;
+    memset(m,0,sizeof(*m)); m->host=*h; m->config=*c;
+    m->output=h->alloc(h->ctx,CM_OUTPUT_WORDS*4); m->temp=h->alloc(h->ctx,CM_TEMP_BYTES);
+    if(!m->output || !m->temp) { mesa_drm_destroy(m); return NULL; }
+    drm_savage_private_t *p=&m->upstream;
+    p->port=m; p->chipset=c->chipset; p->fb_bpp=c->color_bits; p->depth_bpp=c->depth_bits==16?16:32;
+    /* No cached scissor describes hardware owned by a previous client.
+     * A legal clip cannot have all coordinate bits set (height <= 2048),
+     * so force the unchanged upstream emitter to write both registers. */
+    p->state.s4.drawctrl0=p->state.s4.drawctrl1=UINT32_MAX;
+    p->front_offset=c->front; p->back_offset=c->back; p->depth_offset=c->depth;
+    p->front_pitch=p->back_pitch=c->color_pitch; p->depth_pitch=c->depth_pitch;
+    p->texture_offset=c->texture; p->texture_size=c->texture_bytes;
+    p->front_bd=p->back_bd=(c->color_pitch/(c->color_bits/8))|SAVAGE_BD_BW_DISABLE|(c->color_bits<<16)|(1u<<24);
+    p->depth_bd=(c->depth_pitch/(p->depth_bpp/8))|SAVAGE_BD_BW_DISABLE|(p->depth_bpp<<16)|(1u<<24);
+    p->fake_dma.handle=m->fake; p->fake_dma.size=sizeof(m->fake); p->cmd_dma=&p->fake_dma;
+    p->dma_pages=m->pages; p->nr_dma_pages=4; p->dma_flush=savage_fake_dma_flush;
+    p->emit_clip_rect=savage_emit_clip_rect_s4; p->wait_evnt=savage_bci_wait_event_reg;
+    return m;
+}
+void mesa_drm_destroy(struct mesa_drm *m) {
+    if(!m) return;
+    struct mesa_drm_host h=m->host;
+    if(m->temp) h.free(h.ctx,m->temp);
+    if(m->output) h.free(h.ctx,m->output);
+    h.free(h.ctx,m);
+}
+int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) {
+    if(!m || !data) return -EINVAL;
+    int e=0; unsigned draws=0;
+    drm_savage_private_t saved=m->upstream;
+    uint32_t registers[0x40]; memcpy(registers,m->registers,sizeof(registers));
+    m->output_count=m->temp_used=m->error=0;
+    struct drm_device device={.dev_private=&m->upstream}; struct drm_file file={0};
+    switch(command) {
+    case DRM_SAVAGE_BCI_INIT: {
+        if(bytes!=sizeof(drm_savage_init_t)) { e=-EINVAL; break; }
+        const drm_savage_init_t *i=data;
+        if(i->func==SAVAGE_CLEANUP_BCI) { m->initialized=0; break; }
+        if(i->func!=SAVAGE_INIT_BCI || i->dma_type || i->cob_size || i->cmd_dma_offset ||
+            i->buffers_offset || i->agp_textures_offset || i->status_offset ||
+            i->front_offset!=m->config.front || i->back_offset!=m->config.back ||
+            i->depth_offset!=m->config.depth || i->fb_bpp!=m->config.color_bits ||
+            i->depth_bpp!=m->upstream.depth_bpp || i->front_pitch!=m->config.color_pitch ||
+            i->back_pitch!=m->config.color_pitch || i->depth_pitch!=m->config.depth_pitch ||
+            i->texture_offset!=m->config.texture || i->texture_size!=m->config.texture_bytes) e=-EINVAL;
+        else m->initialized=1;
+        break;
+    }
+    case DRM_SAVAGE_BCI_CMDBUF: {
+        if(!m->initialized || bytes!=sizeof(drm_savage_cmdbuf_t)) { e=-EINVAL; break; }
+        drm_savage_cmdbuf_t b=*(const drm_savage_cmdbuf_t *)data;
+        e=preflight(m,&b,&draws);
+        if(!e) e=savage_bci_cmdbuf(&device,&b,&file);
+        break;
+    }
+    case DRM_SAVAGE_BCI_EVENT_EMIT:
+        if(!m->initialized || bytes!=sizeof(drm_savage_event_emit_t) || (((drm_savage_event_emit_t *)data)->flags&~3u)) e=-EINVAL;
+        else e=savage_bci_event_emit(&device,data,&file);
+        break;
+    case DRM_SAVAGE_BCI_EVENT_WAIT:
+        if(!m->initialized || bytes!=sizeof(drm_savage_event_wait_t) ||
+            (((drm_savage_event_wait_t *)data)->flags&~3u) ||
+            ((drm_savage_event_wait_t *)data)->count>m->completed_event) e=-EINVAL;
+        /* All accepted PIO submissions have already completed. */
+        break;
+    default: e=-EINVAL; break;
+    }
+    if(!e && m->error) e=-(int)m->error;
+    if(!e && m->output_count) e=m->host.submit(m->host.ctx,m->output,m->output_count);
+    if(e) {
+        m->upstream=saved; memcpy(m->registers,registers,sizeof(registers));
+        m->stats.rejected++;
+        memset(m->pages,0,sizeof(m->pages)); m->upstream.current_dma_page=m->upstream.first_dma_page=0;
+    } else {
+        m->completed_event=(m->upstream.event_wrap<<16)|m->upstream.event_counter;
+        m->stats.submissions++; m->stats.words+=m->output_count; m->stats.draws+=draws;
+    }
+    return e;
+}
+void mesa_drm_get_stats(const struct mesa_drm *m,struct mesa_drm_stats *s) { *s=m->stats; }
+
+int mesa_drm_start(struct mesa_drm *m)
+{
+    const struct mesa_drm_config *c=&m->config;
+    drm_savage_init_t i={.func=SAVAGE_INIT_BCI,.fb_bpp=c->color_bits,
+        .front_offset=c->front,.back_offset=c->back,.depth_offset=c->depth,
+        .front_pitch=c->color_pitch,.back_pitch=c->color_pitch,.depth_pitch=c->depth_pitch,
+        .depth_bpp=c->depth_bits==16?16:32,.texture_offset=c->texture,.texture_size=c->texture_bytes};
+    return mesa_drm_ioctl(m,DRM_SAVAGE_BCI_INIT,&i,sizeof(i));
+}
+
+int mesa_drm_wire_control(struct mesa_drm *m,unsigned command,unsigned flags,void *data,uint32_t bytes,uint32_t *event)
+{
+    if(command==DRM_SAVAGE_BCI_INIT) {
+        if(bytes || flags!=SAVAGE_INIT_BCI) return -EINVAL;
+        return mesa_drm_start(m);
+    }
+    if(command==DRM_SAVAGE_BCI_CMDBUF) {
+        if(bytes<sizeof(struct ciuki_drm_cmdbuf) || flags) return -EINVAL;
+        const struct ciuki_drm_cmdbuf *h=data;
+        uint64_t total=sizeof(*h)+(uint64_t)h->command_bytes+h->vertex_bytes+(uint64_t)h->box_count*8;
+        if(total!=bytes || (h->command_bytes&7u) || (h->vertex_bytes&3u) || h->box_count>CM_BOXES) return -EINVAL;
+        unsigned char *p=(unsigned char *)data+sizeof(*h);
+        drm_savage_cmdbuf_t b={.cmd_addr=(void *)p,.size=h->command_bytes/8,
+            .vb_addr=(void *)(p+h->command_bytes),.vb_size=h->vertex_bytes,.vb_stride=h->vertex_stride,
+            .box_addr=(void *)(p+h->command_bytes+h->vertex_bytes),.nbox=h->box_count};
+        return mesa_drm_ioctl(m,command,&b,sizeof(b));
+    }
+    if(command==DRM_SAVAGE_BCI_EVENT_EMIT || command==DRM_SAVAGE_BCI_EVENT_WAIT) {
+        if(bytes) return -EINVAL;
+        drm_savage_event_emit_t e={.count=*event,.flags=flags};
+        int error=mesa_drm_ioctl(m,command,&e,sizeof(e));
+        if(!error) *event=e.count;
+        return error;
+    }
+    return -EINVAL;
+}

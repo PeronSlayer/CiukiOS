@@ -352,6 +352,9 @@ int files_attach(struct vfs *v, struct px_namespace **out)
             s->mixer = node_new(s, s->dev, PX_MIXER);
             s->net = node_new(s, s->dev, PX_NET);
             s->media = node_new(s, s->dev, PX_MEDIA);
+            s->dri = node_new(s, s->dev, PX_DEV);
+            if(s->dri) s->drm = node_new(s,s->dri,PX_DRM);
+            if(!s->dri || !s->drm) err=-ENOMEM;
             if (!s->null || !s->console || !s->audio || !s->mixer || !s->net || !s->media) err = -ENOMEM;
             for (unsigned i = 0; !err && i < CIUKI_DISK_SLOTS; i++) {
                 s->disks[i] = node_new(s, s->dev, PX_DISK);
@@ -364,6 +367,7 @@ int files_attach(struct vfs *v, struct px_namespace **out)
             memcpy(s->audio->entry.name, "audio", 6); memcpy(s->mixer->entry.name, "mixer", 6);
             memcpy(s->net->entry.name, "net", 4);
             memcpy(s->media->entry.name, "media", 6);
+            memcpy(s->dri->entry.name,"dri",4); memcpy(s->drm->entry.name,"card0",6);
             if (com_snapshot) for (unsigned i=0;i<CIUKI_COM_MAX;i++) {
                 struct ciuki_com_status info;
                 if (!com_snapshot(i,&info,0)) continue;
@@ -512,6 +516,7 @@ static int child_lookup_namespace(struct px_node *p, const char *name, struct px
     vfs_tag_locked(s->vfs,"lookup"); vfs_site_locked(s->vfs,"native");
     if (native && p == s->root && path_equal(name, "mnt")) { *out = s->mnt; return 0; }
     if (native && p == s->root && path_equal(name, "dev")) { *out = s->dev; return 0; }
+    if (p==s->dri) { if(!path_equal(name,"card0")) return -ENOENT; *out=s->drm; return 0; }
     if (p == s->dev) {
         int e=px_lpt_refresh_locked(s); if (e) return e;
         if (path_equal(name, "null")) *out = s->null;
@@ -520,6 +525,7 @@ static int child_lookup_namespace(struct px_node *p, const char *name, struct px
         else if (path_equal(name, "mixer")) *out = s->mixer;
         else if (path_equal(name, "net")) *out = s->net;
         else if (path_equal(name, "media")) *out = s->media;
+        else if (path_equal(name,"dri")) *out=s->dri;
         else if (path_equal(name, "ata0") || path_equal(name, "ata1") || path_equal(name, "ata2") || path_equal(name, "ata3"))
             *out = s->disks[name[3] - '0'];
         else {
@@ -1411,7 +1417,7 @@ static int px_stat_fill(struct px_node *n, struct ciuki_stat *out, uint32_t chai
             n->kind == PX_AUDIO ? 3 : n->kind == PX_MIXER ? 4 :
             n->kind == PX_NET ? 5 : n->kind == PX_MEDIA ? 6 :
             n->kind == PX_COM ? 16 + n->drive : n->kind == PX_LPT ? 24 + n->drive :
-            n->kind == PX_DISK ? 32 + n->drive : 0;
+            n->kind == PX_DISK ? 32 + n->drive : n->kind==PX_DRM ? 64 : 0;
         return 0;
     }
     out->st_dev = n->drive + 1;
@@ -1657,7 +1663,7 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
     }
     if (r.node && r.node->delete_pending) return -EACCES;
     if (r.node && r.node->ro && (err=px_share_locked(r.node,d->win32 ? d->share_access : ro_access,d->deny))) return err;
-    if (r.node && (r.node->kind == PX_NULL || r.node->kind == PX_CONSOLE || r.node->kind == PX_AUDIO || r.node->kind == PX_MIXER || r.node->kind == PX_NET || r.node->kind == PX_MEDIA || r.node->kind == PX_COM || r.node->kind == PX_LPT || r.node->kind == PX_DISK)) {
+    if (r.node && (r.node->kind == PX_NULL || r.node->kind == PX_CONSOLE || r.node->kind == PX_AUDIO || r.node->kind == PX_MIXER || r.node->kind == PX_NET || r.node->kind == PX_MEDIA || r.node->kind == PX_COM || r.node->kind == PX_LPT || r.node->kind == PX_DISK || r.node->kind==PX_DRM)) {
         if ((err = device_open(r.node->kind, flags))) return err;
         if (r.node->kind == PX_DISK) {
             err = disk_node_open_locked ? disk_node_open_locked(r.node->drive, subject) : -ENXIO;
@@ -2289,9 +2295,13 @@ int px_getdents_locked(struct file_description *d, struct ciuki_dirent *out)
                 struct px_node *lpt=dir->space->lpt[port];
                 if (lpt && lpt->linked && index++ == d->position - first_port) { n = lpt; break; }
             }
+            if(!n && index==d->position-first_port) n=dir->space->dri;
         }
         if (!n) return 0;
         name = n->entry.name;
+    } else if (dir == dir->space->dri) {
+        if(d->position!=2) return 0;
+        n=dir->space->drm; name=n->entry.name;
     } else if (dir == dir->space->mnt) {
         /* cursor: next drive index + 1 (fx-17b: A:/B: first, never C:). */
         unsigned drive = cursor ? cursor - 1 : 0;

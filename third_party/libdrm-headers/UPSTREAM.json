@@ -1,0 +1,12 @@
+{
+  "version": "libdrm 2.4.134",
+  "source": "installed upstream development headers /usr/include/libdrm and /usr/include/xf86drm.h",
+  "url": "https://gitlab.freedesktop.org/mesa/drm/-/tree/libdrm-2.4.134",
+  "original_files": {
+    "drm.h": "f9eadbfa0f9e1aeacc27f5c931ca3bd7b46974dbad817cd02fe601ccb5cdf08d",
+    "drm_mode.h": "ee4068c026dfb6c85c668cb4e41ff9cbf30e99c10c5e7ef2ad1c7870d3f9a3bf",
+    "drm_sarea.h": "fd1a9f523738de090ab5018fc6776b83d18e43ad84f2a0825f6a72d6278c542a",
+    "xf86drm.h": "5fad86acbddcc3b6a685690da0c7de59412d354d1375644734672f5c6bdf4202"
+  },
+  "changes": "drm.h private CiukiOS fixed-width/ioctl declaration branch only"
+}

@@ -1,0 +1,185 @@
+/* SPDX-License-Identifier: MIT
+ * Actual Mesa GL -> Savage -> original Linux verifier -> bounded DRM mock.
+ * Packet assertions are independent of the GL implementation's counters. */
+#define USE_MGL_NAMESPACE 1
+#define GL_GLEXT_PROTOTYPES
+#include <GL/gl.h>
+#include <GL/glext.h>
+#include "ciuki_mesa.h"
+#include "src/kernel/drivers/video/s3savage/mesa_drm.h"
+#include "savage_drm.h"
+#include "xmlconfig.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "mesa_mock.h"
+#include "savagecontext.h"
+#include "savageioctl.h"
+#include "main/context.h"
+#undef NDEBUG
+#include <assert.h>
+static int fail_command=-1,fail_malloc;
+void *__real_malloc(size_t);
+void *__wrap_malloc(size_t bytes) {
+    if(fail_malloc) { fail_malloc=0; return NULL; }
+    return __real_malloc(bytes);
+}
+static int fault_control(void *ctx,unsigned command,void *data,size_t bytes) {
+    if(fail_command==(int)command) return -13;
+    return control(ctx,command,data,bytes);
+}
+static void initial_scissor(void) {
+    struct mock m={0}; struct mesa_drm_config c=layout();
+    struct mesa_drm_host host={&m,allocate,deallocate,submit};
+    m.drm=mesa_drm_create(&host,&c); assert(m.drm && !mesa_drm_start(m.drm));
+    /* A previous client left a large hardware clip. The new client's first
+     * control flags and inclusive 1x1 scissor are both zero. */
+    m.state[0x35]=0; m.state[0x36]=639u|(479u<<12);
+    drm_savage_cmd_header_t commands[5]={0};
+    commands[0].state.cmd=SAVAGE_CMD_STATE;commands[0].state.start=0x33;commands[0].state.count=4;
+    uint32_t *regs=(uint32_t *)(commands+1);
+    regs[0]=(c.depth>>11)|(20u<<25)|0x80000000u;
+    regs[1]=((c.front>>11)<<8)|20u|0x80000000u;
+    commands[3].prim.cmd=SAVAGE_CMD_VB_PRIM;commands[3].prim.prim=SAVAGE_PRIM_TRILIST;commands[3].prim.count=3;
+    uint32_t vertices[30]={0};
+    struct drm_clip_rect clip={0,0,1,1};
+    drm_savage_cmdbuf_t b={.cmd_addr=commands,.size=4,.vb_addr=vertices,.vb_size=sizeof(vertices),.vb_stride=10,.box_addr=&clip,.nbox=1};
+    assert(!control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b)));
+    assert(m.triangles==1 && m.state[0x35]==0 && m.state[0x36]==0);
+    mesa_drm_destroy(m.drm);
+    puts("New DRM client: first zero-control 1x1 clip replaces previous hardware scissor PASS");
+}
+extern int cm_option_set(void *,const char *,int);
+static void option_defaults(void) {
+    const char *xml="<driinfo><option name=\"other_family_bool\" type=\"bool\" default=\"true\"/>"
+        "<option name=\"other_family_float\" type=\"float\" default=\"0.5\"/>"
+        "<option name=\"other_family_enum\" type=\"enum\" default=\"3\"/></driinfo>";
+    driOptionCache info,context;
+    driParseOptionInfo(&info,xml,3);driParseConfigFiles(&context,&info,0,"other_family");
+    assert(driCheckOption(&context,"other_family_bool",DRI_BOOL) && driQueryOptionb(&context,"other_family_bool"));
+    assert(driQueryOptionf(&context,"other_family_float")==.5f && driQueryOptioni(&context,"other_family_enum")==3);
+    assert(cm_option_set(&context,"other_family_bool",0) && !driQueryOptionb(&context,"other_family_bool"));
+    assert(driQueryOptionb(&info,"other_family_bool") && !cm_option_set(&context,"missing",0));
+    driDestroyOptionCache(&context);driDestroyOptionInfo(&info);
+    puts("Shared DRI schema defaults: another-family names, bool/float/enum, independent context values PASS");
+}
+static void triangle(void) {
+    glBegin(GL_TRIANGLES);
+    glColor4f(1,.5f,.25f,.5f);
+    glMultiTexCoord2fARB(GL_TEXTURE0_ARB,0,0); glMultiTexCoord2fARB(GL_TEXTURE1_ARB,0,0); glVertex3f(-.5f,-.5f,0);
+    glMultiTexCoord2fARB(GL_TEXTURE0_ARB,1,0); glMultiTexCoord2fARB(GL_TEXTURE1_ARB,1,0); glVertex3f(.5f,-.5f,0);
+    glMultiTexCoord2fARB(GL_TEXTURE0_ARB,0,1); glMultiTexCoord2fARB(GL_TEXTURE1_ARB,0,1); glVertex3f(-.5f,.5f,0);
+    glEnd();
+}
+static void verifier_rejections(struct mock *m) {
+    drm_savage_cmd_header_t cmds[3]={0};
+    struct drm_clip_rect box={0,0,640,480};
+    drm_savage_cmdbuf_t b={.cmd_addr=cmds,.size=1,.box_addr=&box,.nbox=1};
+    unsigned submits=m->submits;
+    cmds[0].state.cmd=SAVAGE_CMD_STATE; cmds[0].state.start=0xe0; cmds[0].state.count=1;
+    assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22); /* truncated */
+    b.size=2; assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22); /* unauthorized selector */
+    cmds[0].cmd.cmd=SAVAGE_CMD_SWAP; cmds[1].cmd.cmd=255;
+    assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22); /* valid prefix + invalid tail */
+    assert(m->submits==submits);
+    b.size=1; box.x2=641; assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22);
+    box.x2=640; cmds[0].prim.cmd=SAVAGE_CMD_DMA_PRIM;
+    assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22);
+    cmds[0].state.cmd=SAVAGE_CMD_STATE; cmds[0].state.start=0x34; cmds[0].state.count=1;
+    ((uint32_t *)(cmds+1))[0]=0; /* visible-memory target */
+    cmds[2].prim.cmd=SAVAGE_CMD_VB_PRIM; cmds[2].prim.count=3; b.size=3;
+    uint32_t vertices[30]={0}; b.vb_addr=vertices; b.vb_size=sizeof(vertices); b.vb_stride=10;
+    assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22);
+    assert(m->submits==submits);
+    memset(cmds,0,sizeof(cmds));
+    cmds[0].state.cmd=SAVAGE_CMD_STATE;cmds[0].state.start=0x22;cmds[0].state.count=1;
+    ((uint32_t *)(cmds+1))[0]=layout().texture+layout().texture_bytes-2048u+2u;
+    cmds[2].prim.cmd=SAVAGE_CMD_VB_PRIM;cmds[2].prim.count=3;
+    assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22); /* Full 512-square footprint overruns pool. */
+    memset(cmds,0,sizeof(cmds));b.size=2;
+    cmds[0].idx.cmd=SAVAGE_CMD_VB_IDX;cmds[0].idx.count=3;
+    uint16_t *indices=(uint16_t *)(cmds+1);indices[0]=0;indices[1]=1;indices[2]=3;
+    assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22); /* index == vertex count */
+    b.size=1;cmds[0].prim.cmd=SAVAGE_CMD_VB_PRIM;cmds[0].prim.start=0;vertices[0]=0x7fc00000u;
+    assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22); /* NaN position */
+    vertices[0]=0;vertices[6]=0x7fc00000u;
+    assert(control(m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22); /* NaN texture coordinate */
+    assert(m->submits==submits);
+    drm_savage_event_wait_t future={.count=UINT32_MAX};
+    assert(control(m,DRM_SAVAGE_BCI_EVENT_WAIT,&future,sizeof(future))==-22);
+    drm_savage_event_emit_t invalid={.flags=4};
+    assert(control(m,DRM_SAVAGE_BCI_EVENT_EMIT,&invalid,sizeof(invalid))==-22);
+    assert(m->submits==submits);
+}
+static void event_wrap(struct mock *m) {
+    drm_savage_event_emit_t event={0};unsigned previous=0;
+    for(unsigned i=0;i<65540;i++) {
+        assert(!control(m,DRM_SAVAGE_BCI_EVENT_EMIT,&event,sizeof(event)));
+        assert(event.count>previous);previous=event.count;
+    }
+    assert(event.count>65536 && !control(m,DRM_SAVAGE_BCI_EVENT_WAIT,&event,sizeof(event)));
+    puts("DRM logical completion: 65540 events, original 16-bit wrap/aging PASS");
+}
+int main(int argc,char **argv) {
+    setbuf(stdout,NULL);
+    if(argc==2 && !strcmp(argv[1],"scissor")) { initial_scissor(); return 0; }
+    if(argc==1) initial_scissor();
+    option_defaults();
+    struct mock m={0}; struct mesa_drm_config c=layout();
+    struct mesa_drm_host host={&m,allocate,deallocate,submit};
+    m.drm=mesa_drm_create(&host,&c); assert(m.drm);
+    drm_savage_init_t i=init(&c); assert(!control(&m,DRM_SAVAGE_BCI_INIT,&i,sizeof(i)));
+    unsigned char *fb=calloc(1,0x1000000),*aperture=calloc(1,0x5000000); assert(fb && aperture);
+    struct cm_display d={.driver=1,.chipset=7,.width=640,.height=480,.color_bits=32,.depth_bits=24,
+        .double_buffer=1,.alpha_bits=8,.stencil_bits=8,
+        .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
+        .texture=c.texture,.texture_bytes=c.texture_bytes,.framebuffer=fb,.aperture=aperture,
+        .framebuffer_bytes=0x1000000,.aperture_bytes=0x5000000,.aperture_pitch=8192,.opaque=&m,.ioctl=fault_control};
+    struct cm_context *ctx=cm_create(&d,NULL); assert(ctx);
+    if(argc==2) {
+        savageContextPtr s=SAVAGE_CONTEXT(_mesa_get_current_context());
+        if(!strcmp(argv[1],"event")) {
+            fail_command=DRM_SAVAGE_BCI_EVENT_EMIT;savageEmitEvent(s,0);
+        } else if(!strcmp(argv[1],"wait")) {
+            fail_command=DRM_SAVAGE_BCI_EVENT_WAIT;savageWaitEvent(s,0);
+        } else {
+            savageAllocCmdBuf(s,0)->cmd.cmd=SAVAGE_CMD_SWAP;
+            if(!strcmp(argv[1],"allocation")) { s->scissor.enabled=1;fail_malloc=1; }
+            else fail_command=DRM_SAVAGE_BCI_CMDBUF;
+            /* A flush must never return with full command/vertex cursors
+             * after an allocation, lease or transport rejection. */
+            savageFlushCmdBuf(s,GL_FALSE);
+        }
+        fputs("ERROR: fatal driver failure returned to Mesa allocator\n",stderr);
+        abort();
+    }
+    glViewport(0,0,640,480); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);
+    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    glClearColor(0,0,0,1); glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    GLuint textures[2]; glGenTextures(2,textures);
+    for(unsigned unit=0;unit<2;unit++) {
+        unsigned side=unit?8:512; uint32_t *pixels=malloc(side*side*4); assert(pixels);
+        for(unsigned p=0;p<side*side;p++) pixels[p]=0xffffffff;
+        glActiveTextureARB(GL_TEXTURE0_ARB+unit); glBindTexture(GL_TEXTURE_2D,textures[unit]);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP);
+        glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_MODULATE);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,side,side,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+        glEnable(GL_TEXTURE_2D); free(pixels);
+    }
+    triangle(); glFinish(); assert(glGetError()==GL_NO_ERROR);
+    struct cm_cost cost; cm_get_cost(ctx,&cost);
+    assert(!cost.error && !cost.fallback_mask && !cost.software_spans && cost.draws);
+    assert(m.triangles==1 && m.states && !m.rejected);
+    assert(!cm_swap(ctx)); assert(m.swaps);
+    verifier_rejections(&m);
+    unsigned q3words=m.words;
+    event_wrap(&m);
+    glDeleteTextures(2,textures); cm_destroy(ctx);
+    mesa_drm_destroy(m.drm); free(aperture); free(fb);
+    printf("Mesa Savage: real GL Q3 states -> original DRM verifier PASS (%u triangles, %u Q3 words, %u rejected)\n",m.triangles,q3words,m.rejected);
+    return 0;
+}

@@ -92,12 +92,14 @@ class RenderTests(unittest.TestCase):
 
     def test_worker(self):
         self.build_run('worker', ['tests/host/render3d_worker_test.c',
+            'tests/host/render3d_no_drm_lease.c','src/kernel/drivers/video/drm/drm.c',
             'src/kernel/drivers/video/render3d.c','src/kernel/drivers/video/render3d_scalar.c',
             'src/kernel/drivers/video/render3d_transport.c'])
         subprocess.run([str(OUT/'worker'),'budget'],check=True)
 
     def test_worker_scheduling(self):
         self.build_run('scheduling', ['tests/host/render3d_scheduling_test.c',
+            'tests/host/render3d_no_drm_lease.c','src/kernel/drivers/video/drm/drm.c',
             'sdk/win32/gdi32/render3d.c','sdk/win32/services/bytes.c',
             'src/kernel/drivers/video/render3d.c','src/kernel/drivers/video/render3d_scalar.c',
             'src/kernel/drivers/video/render3d_transport.c'],
@@ -212,7 +214,8 @@ class RenderTests(unittest.TestCase):
             'sdk/win32/gdi32/pixelformat.c','sdk/win32/gdi32/render3d.c','sdk/win32/services/bytes.c','src/kernel/lib/fmt.c',
             'src/kernel/drivers/video/attempt.c','src/kernel/drivers/video/render3d.c',
             'src/kernel/drivers/video/render3d_scalar.c','src/kernel/drivers/video/s3savage/savage3d.c',
-            'src/kernel/drivers/video/s3savage/savage3d_owner.c',str(blkreq),str(bridge)], args=['0'],
+            'src/kernel/drivers/video/s3savage/savage3d_owner.c',
+            'src/kernel/drivers/video/drm/drm.c','src/kernel/drivers/video/s3savage/mesa_drm.c',str(blkreq),str(bridge)], args=['0'],
             flags=['-pthread','-DW32_HOST_MODEL','-I',str(ROOT/'sdk/win32/include'),*wraps])
         # perfgl expiries (31–36), slow UART (37–38,42), early qualification,
         # client waits, pacing, frozen clock and obsolete boot mode (39–44),
@@ -256,6 +259,9 @@ class RenderTests(unittest.TestCase):
 
     def test_optional_formats(self):
         self.run_shader_case("formats")
+
+    def test_mesa_transfers(self):
+        self.run_shader_case("mesa-transfer")
 
     def test_review4(self):
         self.run_shader_case("review4")

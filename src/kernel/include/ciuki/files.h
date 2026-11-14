@@ -6,7 +6,7 @@
 #include <ciuki/process.h>
 #include "../../fs/vfs.h"
 
-enum px_kind { PX_FILE, PX_DIRECTORY, PX_NULL, PX_CONSOLE, PX_MNT, PX_DEV, PX_AUDIO, PX_MIXER, PX_NET, PX_MEDIA, PX_COM, PX_LPT, PX_DISK };
+enum px_kind { PX_FILE, PX_DIRECTORY, PX_NULL, PX_CONSOLE, PX_MNT, PX_DEV, PX_AUDIO, PX_MIXER, PX_NET, PX_MEDIA, PX_COM, PX_LPT, PX_DISK, PX_DRM };
 struct px_namespace;
 struct px_network_node;
 struct px_node {
@@ -76,6 +76,7 @@ struct px_namespace {
     struct vfs *vfs;
     struct px_namespace *next;
     struct px_node *nodes, *root, *mnt, *dev, *null, *console, *audio, *mixer, *net, *media;
+    struct px_node *dri, *drm; /* shared /dev/dri/card0 control endpoint */
     struct px_node *com[CIUKI_COM_MAX];
     struct px_node *lpt[CIUKI_LPT_MAX];
     struct px_node *disks[CIUKI_DISK_SLOTS]; /* f9-02 /dev/ata0..3; node->drive is the ATA slot */

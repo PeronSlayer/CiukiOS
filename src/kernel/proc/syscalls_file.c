@@ -35,6 +35,7 @@ int display_capture_system(struct process *, uint32_t) __attribute__((weak));
 #pragma weak net_devctl
 bool net_socket_object(struct proc_object *) __attribute__((weak));
 int32_t net_socket_rw(struct process *, int, uint32_t, uint32_t, bool) __attribute__((weak));
+int drm_devctl(struct process *,uint32_t,uint32_t) __attribute__((weak));
 int media_devctl(struct process *, int32_t, uint32_t, uint32_t, uint32_t);
 #pragma weak media_devctl
 int grant_input_devctl(struct process *, int32_t, uint32_t, uint32_t, uint32_t) __attribute__((weak));
@@ -174,6 +175,7 @@ static int byte_io(struct file_operation *op, const struct trap_frame *tf)
     bool write = tf->eax == CIUKI_SYS_WRITE || tf->eax == CIUKI_SYS_PWRITE;
     bool positioned = tf->eax == CIUKI_SYS_PREAD || tf->eax == CIUKI_SYS_PWRITE;
     struct file_description *d = op->description;
+    if(d->node->kind==PX_DRM) return -EBADF;
     if (d->node->kind == PX_DISK) return disk_byte_io(op, tf, write, positioned);
     vfs_lock(d->node->space->vfs,d->node->ro ? vfs_drive_mask(d->node->drive) : 0);
     vfs_tag_locked(d->node->space->vfs,write ? "write" : "read");
@@ -438,6 +440,10 @@ static int file_dispatch(struct process *p, struct trap_frame *tf)
          * below. net_devctl checks the SYSTEM Setup role and boot mode. */
         /* end sec-k04 device dispatch */
         struct file_description *d = file_fd(p, (int32_t)tf->ebx);
+        if(d && d->node->kind==PX_DRM) {
+            if(tf->edi || tf->ebp || tf->ecx!=W32_RENDER3D) return -EINVAL;
+            return drm_devctl ? drm_devctl(p,tf->edx,tf->esi) : -ENOTTY;
+        }
         if (d && d->node->kind==PX_LPT)
             return lpt_devctl ? lpt_devctl(p,(int32_t)tf->ebx,tf->ecx,tf->edx,tf->esi) : -ENOTTY;
         if (d && d->node->kind==PX_COM)

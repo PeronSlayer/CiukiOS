@@ -1,0 +1,8 @@
+/* SPDX-License-Identifier: MIT
+ * Mesa uses only placement new, not a hosted C++ standard library. */
+#ifndef CIUKI_MESA_NEW_H
+#define CIUKI_MESA_NEW_H
+#include <stddef.h>
+inline void *operator new(size_t, void *p) throw() { return p; }
+inline void operator delete(void *, void *) throw() {}
+#endif

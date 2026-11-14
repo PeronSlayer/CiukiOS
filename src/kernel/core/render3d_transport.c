@@ -6,6 +6,7 @@
 #include <ciuki/w32_core.h>
 #include <ciuki/selftest.h>
 #include "../drivers/video/render3d_transport.h"
+#include "../drivers/video/drm/drm.h"
 struct wire_job {
     struct ciuki_w32_render3d_args args;
     uint32_t process, refs;
@@ -169,12 +170,18 @@ int w32_render3d_selftest(struct render3d_selftest *out,uint32_t timeout_ms)
     flags=irq_save(); *out=selftest_result; selftest_requested=false; irq_restore(flags);
     return out->error;
 }
+static int drm_worker_dispatch(void *s,uint32_t pid,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes,const struct fb_device *fb)
+{ return drm_dispatch(s,pid,a,data,bytes,fb,true); }
+extern bool display_present_drm_live(uint32_t,uint32_t,uint32_t);
+extern int display_present_drm_control(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,
+    int (*)(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *));
 void w32_render3d_poll(void)
 {
     if (polling) return;
     polling=true;
     if (selftest_requested && !selftest_done) selftest_draw();
     if (service) {
+        if(service->drm) drm_reap(service,display_present_drm_live);
         for (unsigned i=0;i<R3D_CONTEXTS;i++) {
             struct render3d_context *c=&service->contexts[i];
             struct process *p=c->live ? proc_find(c->process) : 0;
@@ -192,8 +199,12 @@ void w32_render3d_poll(void)
         int e=j->cancelled || !p || p->state!=PROC_LIVE ? -ECANCELED : 0;
         if (!e) e=service_open();
         if (!e) {
-            struct render3d_transport t={service,service,display_present_render3d};
-            e=render3d_transport_dispatch(&t,j->process,&j->args,j->data,j->args.bytes);
+            if(j->args.action==CIUKI_R3D_DRM)
+                e=display_present_drm_control(service,j->process,&j->args,j->data,j->args.bytes,drm_worker_dispatch);
+            else {
+                struct render3d_transport t={service,service,display_present_render3d};
+                e=render3d_transport_dispatch(&t,j->process,&j->args,j->data,j->args.bytes);
+            }
         }
         p=proc_find(j->process);
         if (service && (j->cancelled || !p || p->state!=PROC_LIVE)) render3d_process_exit(service,j->process);
@@ -209,8 +220,11 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
 {
     if (!render3d_wire_valid(a) || (a->action!=CIUKI_R3D_PRESENT && a->bytes &&
         (!a->address || (uint64_t)a->address+a->bytes>UINT32_MAX))) { a->error=EINVAL; return 0; }
+    if(a->action==CIUKI_R3D_DRM && !display_present_drm_live(t->process->pid,a->token,a->generation)) {
+        a->error=EACCES;return 0;
+    }
     bool prepared=false;
-    if ((a->action==CIUKI_R3D_QUERY || a->action==CIUKI_R3D_OPEN) && render3d_native_prepare) {
+    if ((a->action==CIUKI_R3D_QUERY || a->action==CIUKI_R3D_OPEN || (a->action==CIUKI_R3D_DRM && (a->kind==CIUKI_DRM_QUERY || a->kind==CIUKI_DRM_OPEN))) && render3d_native_prepare) {
         int e=render3d_native_prepare();
         if (e==-ETIMEDOUT || e==-EBUSY) { a->error=(uint32_t)-e; a->result=0; return 0; }
         prepared=!e;
@@ -239,7 +253,8 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
     if (!j) { a->error=ENOMEM; return 0; }
     memset(j,0,sizeof(*j)); j->args=*a; j->process=t->process->pid; j->refs=1;
     t->cleanup=cleanup; t->operation=j;
-    bool output=a->action==CIUKI_R3D_QUERY || a->action==CIUKI_R3D_READ;
+    bool output=a->action==CIUKI_R3D_QUERY || a->action==CIUKI_R3D_READ ||
+        (a->action==CIUKI_R3D_DRM && (a->kind==CIUKI_DRM_QUERY || a->kind==CIUKI_DRM_OPEN || a->kind==CIUKI_DRM_READ));
     uint32_t flags=irq_save();
     int e=staging ? -EAGAIN : 0;
     if (!e) staging=j;
@@ -267,4 +282,19 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
     a->error=e<0 ? (uint32_t)-e : 0;
     t->cleanup=0; t->operation=0; cleanup(j);
     return 0;
+}
+
+/* Native /dev/dri/card0 DEVCTL is a second binding to the exact copied
+ * record channel. It grants no authority in addition to the display lease. */
+int drm_devctl(struct process *p,uint32_t address,uint32_t bytes)
+{
+    struct proc_thread *t=proc_thread_for(g_current);
+    if(!t || t->process!=p || bytes!=sizeof(struct ciuki_w32_render3d_args)) return -EINVAL;
+    struct ciuki_w32_render3d_args a;
+    int e=ua_read(p->memory,&a,address,sizeof(a));
+    if(e) return e;
+    if(a.header.reserved || a.header.version!=1 || a.header.size!=sizeof(a) || a.header.operation!=W32_RENDER3D ||
+       a.action!=CIUKI_R3D_DRM || !render3d_wire_valid(&a)) return -EINVAL;
+    (void)w32_render3d_call(t,&a);
+    return ua_write(p->memory,address,&a,sizeof(a));
 }

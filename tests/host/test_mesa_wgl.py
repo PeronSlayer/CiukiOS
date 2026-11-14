@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Real WGL/DRM mock, sequential; ASan/UBSan or the independent UBSan tier."""
+from pathlib import Path
+import importlib.util
+import subprocess
+import sys
+ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT))
+def module(name,path):
+ spec=importlib.util.spec_from_file_location(name,ROOT/path);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
+mesa=module('mesa_build','sdk/mesa/build.py');tiny=module('tinygl_build','sdk/libgl/build.py')
+from scripts.win32 import gdi32
+san='undefined' if '--ubsan' in sys.argv else 'address,undefined'
+out=ROOT/'build/host'/('mesa-wgl-ubsan' if '--ubsan' in sys.argv else 'mesa-wgl-sanitize');out.mkdir(parents=True,exist_ok=True)
+lib=mesa.build(ROOT/'build/host'/('mesa-savage-ubsan' if '--ubsan' in sys.argv else 'mesa-savage-sanitize'),sanitize=san)
+small=tiny.host_tinygl(sanitize='--ubsan' not in sys.argv)
+flags=['-std=c17','-O1','-g','-D_GNU_SOURCE','-D__user=','-DW32_HOST_MODEL','-DCIUKI_MESA_HOST',
+ '-Wall','-Wextra','-Werror','-Wno-unused-function','-fsanitize='+san,'-fno-sanitize-recover=undefined',
+ '-I'+str(ROOT),'-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'sdk/win32/include'),
+ '-I'+str(ROOT/'sdk/libgl/vendor/include'),'-I'+str(ROOT/'sdk/mesa'),'-I'+str(ROOT/'tests/host'),
+ '-I'+str(ROOT/'third_party/linux-savage-drm'),'-I'+str(ROOT/'third_party/libdrm-headers')]
+units=[ROOT/'tests/host/mesa_wgl_test.c',ROOT/'src/kernel/drivers/video/drm/drm.c',ROOT/'src/kernel/drivers/video/s3savage/mesa_drm.c']
+units += list((ROOT/'sdk/win32/opengl32').glob('*.c'))
+units += [ROOT/'sdk/win32/gdi32'/n for n in gdi32.SOURCES if n not in ('compiler.c','compiler.S')]
+units += [ROOT/'sdk/win32/services/bytes.c',ROOT/'tests/host/win32/gdi32/support.c',ROOT/'tests/host/win32/no_environment.c',ROOT/'sdk/libgl/software/renderer.c']
+binary=out/'mesa_wgl_test'
+subprocess.run(['clang',*flags,*map(str,units),str(lib),str(small),'-lm','-pthread','-o',str(binary)],check=True)
+subprocess.run([str(binary)],check=True)

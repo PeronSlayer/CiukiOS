@@ -224,6 +224,7 @@ int savage2d_start(struct savage2d *, const struct savage_io *, const struct fb_
 /* Internal packet transport, caller holds presenter then engine ownership.
  * Uses this exact 2D owner/status/quarantine; creates no mapping or reset. */
 int savage2d_render3d_packet(struct savage2d *, const uint32_t *, unsigned);
+int savage2d_drm_stream(struct savage2d *,const uint32_t *,unsigned,unsigned *);
 int savage2d_render3d_batch(struct savage2d *, const uint32_t *, unsigned);
 /* fx-t29: one bounded window of a validated triangle stream. Whole commands
  * only: the 20 ms window is checked at command boundaries, a started command
