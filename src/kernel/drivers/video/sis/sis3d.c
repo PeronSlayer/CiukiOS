@@ -1,9 +1,12 @@
 /* Source-derived MMIO transport; see docs/design/f7-family-sis-300.md.
  * GPL-2.0-only. No AGP queue, host DMA, mode/clock or scanout writes. */
 #include <ciuki/kernel.h>
+#include <ciuki/task.h>
 #include "sis3d.h"
+#include "mesa_drm.h"
 /* fx-trust-hw: off by default (diagnostics only), as savage3d_precision_gate. */
 bool sis3d_precision_gate;
+extern void kpreempt_point(void) __attribute__((weak));
 
 uint32_t sis3d_fixed_ieee(uint32_t value,unsigned fractional)
 {
@@ -268,13 +271,20 @@ static bool state_reg(unsigned reg)
     return !(reg&3) && ((reg>=0x8a90 && reg<=0x8ab8) || (reg>=0x8ac0 && reg<=0x8ad4) ||
         (reg>=0x8af0 && reg<=0x8b18) || (reg>=0x8b20 && reg<=0x8b34));
 }
+static bool mesa_extra_reg(unsigned reg)
+{
+    static const unsigned regs[]={0x8800,0x8830,0x8860,0x8a10,0x8a24,0x8a2c,0x8a30,
+        0x8a34,0x8a38,0x8a3c,0x8a44,0x8a48,0x8a84,0x8a88,0x8a8c,0x8abc,0x8aec,0x8b1c,0x8b38};
+    for(unsigned i=0;i<ARRAY_SIZE(regs);i++) if(reg==regs[i]) return true;
+    return false;
+}
 static bool operand_reg(unsigned reg,unsigned width)
 {
     if (width==16) return reg==0x8204 || reg==0x8206;
     if (width!=32) return false;
     static const unsigned regs[]={0x8200,0x8208,0x820c,0x8210,0x8214,0x8218,0x821c,0x823c};
     for (unsigned i=0;i<ARRAY_SIZE(regs);i++) if (reg==regs[i]) return true;
-    return state_reg(reg) || vertex_reg(reg);
+    return state_reg(reg) || vertex_reg(reg) || mesa_extra_reg(reg);
 }
 static int group(struct sis3d_device *d,const struct sis3d_write *p,unsigned n)
 {
@@ -287,7 +297,7 @@ static int group(struct sis3d_device *d,const struct sis3d_write *p,unsigned n)
 }
 static int setreg(struct sis3d_device *d,unsigned reg,uint32_t value)
 { struct sis3d_write p={reg,value,32}; return group(d,&p,1); }
-struct saved_state { struct sis3d_write words[96]; unsigned count; uint8_t module; };
+struct saved_state { struct sis3d_write words[128]; unsigned count; uint8_t module; };
 static void save_state(struct sis3d_device *d,struct saved_state *s)
 {
     s->count=0;
@@ -561,6 +571,7 @@ static void query_caps(void *owner,struct ciuki_r3d_caps *out)
         out->sampling_features=CIUKI_R3D_AFFINE_EXACT|CIUKI_R3D_PROJECTIVE_BILINEAR;
     }
 }
+extern const struct drm_driver sis_mesa_drm_driver __attribute__((weak));
 extern int sis3d_owner_attach(struct render3d_service *,const struct render3d_host *,uint32_t) __attribute__((weak));
 const struct render3d_backend *sis3d_backend(void)
 {
@@ -568,7 +579,7 @@ const struct render3d_backend *sis3d_backend(void)
         .max_size=64,.max_vertices=3,.texture_units=2,.max_texture_size=64,
         .depth_formats=CIUKI_R3D_D16,.color_formats=CIUKI_R3D_ARGB8888,.texture_formats=63,
         .depth_functions=255,.alpha_functions=255,.blend_factors=15,.combine_modes=11,.filters=31,.max_pixel_work=4096};
-    static const struct render3d_backend b={.features=SIS3D_FEATURES,.qualified=qualified,.layout=layout,
+    static const struct render3d_backend b={.drm=&sis_mesa_drm_driver,.features=SIS3D_FEATURES,.qualified=qualified,.layout=layout,
         .validate=validate,.enter=enter,.leave=leave,.execute=execute,.idle=idle,.quarantine=quarantine,
         .attach=sis3d_owner_attach,.max_size=64,.detach=detach,.texture_pool_bytes=texture_pool_bytes,
         .capabilities=&caps,.query_caps=query_caps,.resident_bytes=(sizeof(struct sis3d_device)+4095)&~4095u};
@@ -928,4 +939,105 @@ int sis3d_fullsize_probe(struct sis3d_device *d,struct render3d_service *referen
     if (!e) d->failed_phase=0;
     else if (!d->precision_error) d->precision_error=e;
     return e;
+}
+
+/* Whole Mesa streams retain the same owner, queue, idle proof and restore.
+ * The private module preflights all pairs before calling this transport. */
+int sis3d_mesa_submit(struct sis3d_device *d,const struct cm_sis_pair *p,unsigned n)
+{
+    if(!d || !qualified(d,d->generation) || !p || !n || n>CM_SIS_MAX_PAIRS+256) return -ENODEV;
+    int e=enter(d);if(e) return e;d->unproved=false;
+    e=wait_queue(d,0,true);if(e) { d->unproved=true;quarantine(d);leave(d);return e; }
+    struct saved_state saved;save_state(d,&saved);
+    for(unsigned r=0x8800;r<=0x8b4c;r+=4) if(mesa_extra_reg(r))
+        saved.words[saved.count++]=(struct sis3d_write){r,rd(d,r,32),32};
+    if(saved.module==255) { d->unproved=true;leave(d);return -EIO; }
+    d->slice_started=now(d);d->dirty|=SIS3D_DIRTY_STATE;
+    d->engine->io.indexed_write(d->engine->io.ctx,false,0x1e,saved.module|0x5a);
+    if(d->engine->io.indexed_read(d->engine->io.ctx,false,0x1e)!=(saved.module|0x5a)) e=-EIO;
+    for(unsigned at=0;!e && at<n;) {
+        unsigned count=n-at;if(count>32) count=32;
+        e=wait_queue(d,count,false);
+        if(!e) for(unsigned i=0;i<count;i++) {
+            unsigned r=p[at+i].reg,width=r&CM_SIS_BYTE?8:32;
+            d->engine->cpu_safe=false;wr(d,r&~CM_SIS_BYTE,width,p[at+i].value);
+        }
+        d->engine->io.drain(d->engine->io.ctx);at+=count;
+        if(now(d)-d->slice_started>=SIS3D_WAIT_US) e=-ETIMEDOUT;
+    }
+    int idle_error=wait_queue(d,0,true);
+    if(idle_error) { quarantine(d);leave(d);return idle_error; }
+    d->slice_started=now(d);int restored=restore_state(d,&saved);
+    if(!restored) restored=wait_queue(d,0,true);
+    if(!restored) {
+        d->engine->io.indexed_write(d->engine->io.ctx,false,0x1e,saved.module);
+        if(d->engine->io.indexed_read(d->engine->io.ctx,false,0x1e)!=saved.module) restored=-EIO;
+    }
+    if(restored) { quarantine(d);e=restored; }
+    else { d->dirty=0;if(e && e!=-ETIMEDOUT) quarantine(d); }
+    leave(d);return e;
+}
+static void mesa_extents(const struct sis_mesa_config *c,uint32_t at[4],uint32_t bytes[4])
+{
+    at[0]=c->front;at[1]=c->back;at[2]=c->depth;at[3]=c->texture;
+    bytes[0]=bytes[1]=(c->color_pitch*c->height+20+4095)&~4095u;
+    bytes[2]=(c->depth_pitch*c->height+20+4095)&~4095u;bytes[3]=c->texture_bytes;
+}
+int sis3d_mesa_memory(struct sis3d_device *d,const struct sis_mesa_config *c,bool initialize,bool retire)
+{
+    if(!d || !c || (!retire && !qualified(d,d->generation))) return -ENODEV;
+    int e=enter(d);if(e) return e;
+    e=wait_queue(d,0,true);d->unproved=e!=0;
+    uint32_t at[4],bytes[4];mesa_extents(c,at,bytes);
+    if(!e && initialize) for(uint32_t a=c->heap_first;a<c->heap_first+c->heap_bytes;a+=4) {
+        d->memory.write(d->memory.ctx,a,0,4);
+        if((a&65535)==65532 && kpreempt_point) {
+            leave(d);kpreempt_point();e=enter(d);if(e) return e;
+        }
+    }
+    for(unsigned region=0;!e && region<4;region++) for(unsigned side=0;!e && side<2;side++) {
+        uint32_t first=side?at[region]+bytes[region]:at[region]-4096;
+        for(unsigned off=0;off<4096;off+=4) {
+            if(initialize) d->memory.write(d->memory.ctx,first+off,0xa55ac33cu,4);
+            else if(d->memory.read(d->memory.ctx,first+off,4)!=0xa55ac33cu) {
+                d->guard_offset=first+off;e=-EIO;break;
+            }
+        }
+    }
+    d->engine->io.drain(d->engine->io.ctx);
+    if(e) quarantine(d);leave(d);return e;
+}
+int sis3d_mesa_transfer(struct sis3d_device *d,const struct sis_mesa_config *c,unsigned region,
+    uint32_t offset,void *data,uint32_t bytes,bool write)
+{
+    if(!d || !qualified(d,d->generation) || !data || !bytes || bytes>65536) return -EINVAL;
+    uint32_t base,size;
+    switch(region) {
+    case CIUKI_DRM_TEXTURE:base=c->texture;size=c->texture_bytes;break;
+    case CIUKI_DRM_FRONT:base=c->front;size=c->color_pitch*c->height;break;
+    case CIUKI_DRM_BACK:base=c->back;size=c->color_pitch*c->height;break;
+    case CIUKI_DRM_DEPTH:base=c->depth;size=c->depth_pitch*c->height;break;
+    default:return -EINVAL;
+    }
+    if(offset>size || bytes>size-offset) return -EINVAL;
+    int e=enter(d);if(e) return e;e=wait_queue(d,0,true);d->unproved=e!=0;
+    for(unsigned i=0;!e && i<bytes;) {
+        unsigned size=((offset+i)&3) || bytes-i<4?1:4;uint32_t value=0;
+        if(write) { memcpy(&value,(uint8_t *)data+i,size);d->memory.write(d->memory.ctx,base+offset+i,value,size); }
+        else { value=d->memory.read(d->memory.ctx,base+offset+i,size);memcpy((uint8_t *)data+i,&value,size); }
+        i+=size;
+    }
+    d->engine->io.drain(d->engine->io.ctx);if(e) quarantine(d);leave(d);return e;
+}
+int sis3d_mesa_present(struct sis3d_device *d,const struct sis_mesa_config *c,const struct fb_device *fb)
+{
+    if(!d || !fb || fb->generation!=d->generation || fb->bpp!=c->color_bits ||
+        fb->width<c->width || fb->height<c->height) return -EINVAL;
+    int e=sis3d_mesa_memory(d,c,false,false);if(e) return e;
+    /* Only this authenticated present builds a visible framebuffer address. */
+    struct cm_sis_pair p[]={
+        {0x8200,c->front},{0x8204,c->color_pitch|(c->color_bits==32?0xc0000000u:0x80000000u)},
+        {0x8208,0},{0x820c,0},{0x8210,0},{0x8214,(fb->height<<16)|fb->pitch},
+        {0x8218,(c->height<<16)|c->width},{0x823c,0x3cc00},{0x8240,UINT32_MAX}};
+    return sis3d_mesa_submit(d,p,ARRAY_SIZE(p));
 }

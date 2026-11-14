@@ -1,0 +1,32 @@
+/* SPDX-License-Identifier: MIT. Existing owner only; no PCI or MMIO mapping. */
+#ifndef CIUKI_SIS_MESA_DRM_H
+#define CIUKI_SIS_MESA_DRM_H
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include "mesa_wire.h"
+struct sis_mesa;
+struct sis_mesa_config {
+    uint32_t width,height,color_bits,depth_bits;
+    uint32_t heap_first,heap_bytes,front,back,depth,color_pitch,depth_pitch,texture,texture_bytes;
+};
+struct sis_mesa_host {
+    void *ctx;
+    void *(*alloc)(void *,size_t);
+    void (*free)(void *,void *);
+    int (*submit)(void *,const struct cm_sis_pair *,unsigned);
+    int (*idle)(void *);
+};
+struct sis_mesa *sis_mesa_create(const struct sis_mesa_host *,const struct sis_mesa_config *);
+void sis_mesa_destroy(struct sis_mesa *);
+int sis_mesa_control(struct sis_mesa *,unsigned,void *,uint32_t);
+bool sis_mesa_register(unsigned);
+struct drm_driver;
+extern const struct drm_driver sis_mesa_drm_driver;
+struct sis3d_device;
+struct fb_device;
+int sis3d_mesa_submit(struct sis3d_device *,const struct cm_sis_pair *,unsigned);
+int sis3d_mesa_memory(struct sis3d_device *,const struct sis_mesa_config *,bool,bool);
+int sis3d_mesa_transfer(struct sis3d_device *,const struct sis_mesa_config *,unsigned,uint32_t,void *,uint32_t,bool);
+int sis3d_mesa_present(struct sis3d_device *,const struct sis_mesa_config *,const struct fb_device *);
+#endif
