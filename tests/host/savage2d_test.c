@@ -1681,10 +1681,21 @@ static void engine_depth_and_trace_thread(void)
         if (!blocked) changing=true;
         else CHECK(fbdev_console_begin());
         marker_thread_step();
+        if (!blocked) {
+            /* fx-accelrace (T23 86da3c02): a mode set between BEGIN and INIT
+             * defers the attempt: marker cleared, queue released, no block,
+             * no hardware touched; the transaction's end schedules again. */
+            CHECK(accel_marker_request==ACCEL_MARKER_IDLE && !acceleration && !accel_queued && !accel_blocked);
+            CHECK(!binding_claims && !m.port_reads && !m.packets);
+            CHECK(log_matches("attempt deferred stage=init reason=mode_change")==1);
+            /* Retry after the transaction: tests/host/accellost_worker_test.c. */
+            changing=false;
+            software_desktop(); finish();
+            continue;
+        }
         CHECK(accel_marker_request==ACCEL_MARKER_STATUS && !acceleration);
-        CHECK(!blocked ? (!binding_claims && !m.port_reads) : (binding_claims==2 && m.port_reads>0 && !m.packets));
-        if (!blocked) changing=false;
-        else {
+        CHECK(binding_claims==2 && m.port_reads>0 && !m.packets);
+        {
             CHECK(log_matches("quarantined reason=bci_test_busy")==1 && !log_matches("bci_test mismatch"));
             CHECK(log_matches("phase=none pixels=16")==1);
             fbdev_console_end();

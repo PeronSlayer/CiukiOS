@@ -959,6 +959,9 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(sum(p.startswith("/system/licenses/lwip-") for p in sources), 3)
             sources["/Programs/grown.bin"] = payload
             directories = {"/Programs", "/System", "/system/licenses"}
+            # Licence payloads also stage firmware (r128 CCE, Matrox WARP) under
+            # their own folders: create every parent the copier needs.
+            directories |= {str(Path(p).parent) for p in sources if str(Path(p).parent) != "/"}
             size = payload_fixture_bytes(sources, directories)
             self.assertGreater(size, sum(p.stat().st_size for p in sources.values()))
             self.assertEqual(size % (1024 * 1024), 0)
