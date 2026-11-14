@@ -144,7 +144,7 @@ static int submit(void *ctx,const uint32_t *words,size_t count)
 {
     (void)ctx;
     if (transport_error) return transport_error;
-    if (!borrowed || !count || (count&1) || count>I8103D_WORDS ||
+    if (!borrowed || !count || (count&1) || count>engine->ring_bytes/4u ||
         count*4>engine->ring_bytes-8-low_tail || wait_low() || budget()) return -EIO;
     for (unsigned i=0;i<count;i++) *(volatile uint32_t *)(aperture+4096+low_tail+i*4)=words[i];
     low_tail+=(uint32_t)count*4;
@@ -297,4 +297,117 @@ void i8103d_boot_diagnostic(struct i810_engine *e)
     if (reported || !e || !e->native.ready || !token()) return;
     pending_engine=e;
     reported=bg_queue("i810",e->native.fb.generation,qualification,0,e->native.io.now,e->native.io.ctx);
+}
+
+/* Complete static Mesa driver: reuse this exact owner's pinned BIOS heap,
+ * low ring, restoration and containment. Never acquire PCI or change GTT. */
+#include "mesa_drm.h"
+static int mesa_enter(struct i8103d_device *d,bool retirement)
+{
+    if(d!=&device || d->locked || (!retirement && (!d->qualified || d->lost || d->refused)))return -EIO;
+    int e=enter(0,d->generation);if(e)return e;
+    d->locked=true;started=engine->native.io.now(engine->native.io.ctx);observations=polls=0;transport_error=0;
+    e=low_idle(0);if(!e)e=video_sync(&engine->native);
+    if(e){d->locked=false;leave(0);}return e;
+}
+static int mesa_leave(struct i8103d_device *d,int e)
+{
+    if(e) { d->unproved=true;i8103d_fault(d,false); }
+    d->locked=false;leave(0);return e;
+}
+int i8103d_mesa_submit(struct i8103d_device *d,const uint32_t *words,unsigned count)
+{
+    int e=mesa_enter(d,false);if(e)return e;
+    /* Reuse the qualified renderer's baseline encoder, with its original
+     * guarded target. It emits state only (no clear/draw commands). */
+    struct render3d_resource color={.kind=R3D_COLOR565,.width=d->width,.height=d->height,
+        .pitch=d->width*4,.bytes=d->width*d->height*4,.offset=d->heap.range.first,.hardware=true,.shadow=(void *)aperture};
+    struct i8103d_image image={0};size_t baseline_count=0;
+    e=i8103d_image_layout(&color,&image);color.reserved=image.reserved;
+    struct render3d_resource *refs[R3D_REFS]={&color,0,0,0,0};
+    memset(&d->baseline_request,0,sizeof(d->baseline_request));d->baseline_request.flags=R3D_CLEAR_COLOR;
+    if(!e)e=i8103d_encode(&d->heap,&d->baseline_request,refs,d->baseline,I8103D_WORDS,&baseline_count);
+    if(e)return mesa_leave(d,e);
+    d->dirty|=I8103D_DIRTY_RING;d->unproved=true;
+    e=begin(0);if(!e)e=submit(0,words,count);
+    int restored=finish(0,d->baseline,baseline_count);
+    if(!restored){d->dirty=0;d->unproved=false;}
+    if(restored)e=restored;
+    if(e)i8103d_fault(d,false);
+    d->locked=false;leave(0);return e;
+}
+static int mesa_guard_words(struct i8103d_device *d,const struct i810_mesa_config *c,bool initialize)
+{
+    unsigned plane=(c->pitch*c->height+4095u)&~4095u;
+    const unsigned base[4]={c->front,c->back,c->depth,c->texture};
+    for(unsigned i=0;i<4;i++)for(unsigned n=0;n<4096;n+=4) {
+        unsigned size=i==3?c->texture_bytes:plane;
+        unsigned guard[2]={base[i]-4096+n,base[i]+size+n};
+        for(unsigned j=0;j<2;j++) {
+            if(initialize)write_memory(0,guard[j],0xa5a5a5a5u,4);
+            else if(read_memory(0,guard[j],4)!=0xa5a5a5a5u) { d->guard_overrun=true;return -EIO; }
+        }
+    }
+    return transport_error;
+}
+int i8103d_mesa_guards(struct i8103d_device *d,const struct i810_mesa_config *c,bool initialize)
+{
+    int e=mesa_enter(d,true);if(e)return e;
+    e=mesa_guard_words(d,c,initialize);return mesa_leave(d,e);
+}
+int i8103d_mesa_initialize(struct i8103d_device *d,const struct i810_mesa_config *c)
+{
+    /* The private heap can exceed a presenter deadline if zeroed by CPU
+     * MMIO stores. Use the owner's bounded 2D fill, in separate transactions. */
+    for(unsigned at=c->heap_first;at<c->heap_first+c->heap_bytes;) {
+        unsigned rows=(c->heap_first+c->heap_bytes-at)/4096u;
+        if(rows>64)rows=64;
+        uint32_t words[]={0x50000003u,0x80f01000u,(rows<<16)|4096u,at,0,0};
+        int e=i8103d_mesa_submit(d,words,6);if(e)return e;
+        at+=rows*4096u;kpreempt_point();
+    }
+    return i8103d_mesa_guards(d,c,true);
+}
+int i8103d_mesa_transfer(struct i8103d_device *d,const struct i810_mesa_config *c,
+    uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write)
+{
+    unsigned base,row,total;
+    if(plane==CIUKI_DRM_TEXTURE){base=c->texture;row=0;total=c->texture_bytes;}
+    else if(plane>=CIUKI_DRM_FRONT && plane<=CIUKI_DRM_DEPTH) {
+        unsigned bases[3]={c->front,c->back,c->depth};base=bases[plane-CIUKI_DRM_FRONT];row=c->width*2;total=row*c->height;
+    } else return -EINVAL;
+    if(!data || !bytes || (bytes|at)&1u || bytes>65536 || at>total || bytes>total-at)return -EINVAL;
+    int e=mesa_enter(d,false);if(e)return e;
+    unsigned char *p=data;
+    for(unsigned n=0;n<bytes;n+=2) {
+        unsigned off=row?((at+n)/row)*c->pitch+(at+n)%row:at+n;
+        if(write){uint16_t v;memcpy(&v,p+n,2);write_memory(0,base+off,v,2);}
+        else {uint16_t v=(uint16_t)read_memory(0,base+off,2);memcpy(p+n,&v,2);}
+    }
+    e=transport_error;if(!e)e=mesa_guard_words(d,c,false);
+    if(write)i810_dma_publish();return mesa_leave(d,e);
+}
+int i8103d_mesa_present(struct i8103d_device *d,const struct i810_mesa_config *c,const struct fb_device *fb)
+{
+    if(!fb || !fb->mapped || fb->generation!=d->generation || c->width>fb->width || c->height>fb->height ||
+       (fb->bpp!=16 && fb->bpp!=32) || fb->red_size!=(fb->bpp==16?5:8) || fb->green_size!=(fb->bpp==16?6:8) ||
+       fb->blue_size!=(fb->bpp==16?5:8) || fb->red_pos!=(fb->bpp==16?11:16) || fb->green_pos!=(fb->bpp==16?5:8) || fb->blue_pos)return -EOPNOTSUPP;
+    if(fb->bpp==16) {
+        int e=i8103d_mesa_guards(d,c,false);if(e)return e;
+        /* Original Linux swap format, with authenticated visible GTT offset
+         * zero as destination. Normal control streams have private targets. */
+        uint32_t words[]={0x50c00004u,fb->pitch|0x00cc0000u,
+            (c->height<<16)|c->width*2u,0,c->pitch,c->front};
+        return i8103d_mesa_submit(d,words,6);
+    }
+    /* The existing owner supports a 32-bit desktop. Only presentation
+     * converts RGB565; no GL state or raster operation is emulated here. */
+    int e=mesa_enter(d,false);if(e)return e;
+    e=mesa_guard_words(d,c,false);
+    if(!e)for(unsigned y=0;y<c->height;y++)for(unsigned x=0;x<c->width;x++) {
+        uint16_t pixel=(uint16_t)read_memory(0,c->front+y*c->pitch+x*2,2);
+        *(volatile uint32_t *)(fb->mapped+y*fb->pitch+x*4)=i8103d_expand565(pixel);
+    }
+    if(!e)e=transport_error;
+    engine->native.io.drain(engine->native.io.ctx);return mesa_leave(d,e);
 }

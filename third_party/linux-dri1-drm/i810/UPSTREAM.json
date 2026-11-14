@@ -1,0 +1,9 @@
+{
+  "linux": "stable v6.1.100",
+  "source": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/i810?h=v6.1.100",
+  "paths": [
+    "drivers/gpu/drm/i810",
+    "include/uapi/drm/i810_drm.h"
+  ],
+  "hashes": "SHA256SUMS pins original bytes; platform edits documented in docs/validation/fx-mesai810.md"
+}

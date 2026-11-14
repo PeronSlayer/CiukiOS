@@ -36,8 +36,9 @@ def sources():
     util = variables(MESA / 'src/mapi/mapi/sources.mak')
     result += [MESA / 'src/mapi/mapi' / p for p in util('MAPI_UTIL_SOURCES')]
     result += sorted((MESA / 'src/mesa/drivers/dri/savage').glob('*.c'))
+    result += sorted((MESA / 'src/mesa/drivers/dri/i810').glob('*.c'))
     result += [MESA / 'src/mesa/drivers/dri/common' / p for p in ('utils.c','vblank.c','dri_util.c','texmem.c','drirenderbuffer.c')]
-    return result + [HERE / "options.c", HERE / "cxx_runtime.cpp", HERE / "loader.c", HERE / "drivers/savage/savage.c", HERE / "drivers.c", HERE / "dri_platform.c", HERE / "device.c", HERE / "drivers/savage/savage_wire.c"]
+    return result + [HERE / "options.c", HERE / "cxx_runtime.cpp", HERE / "loader.c", HERE / "drivers/savage/savage.c", HERE / "drivers.c", HERE / "dri_platform.c", HERE / "device.c", HERE / "drivers/savage/savage_wire.c", HERE / "drivers/i810/i810.c", HERE / "drivers/i810/i810_wire.c"]
 
 
 def includes():
@@ -45,7 +46,8 @@ def includes():
             ROOT / 'third_party/linux-savage-drm', MESA / 'include', MESA / 'src/mapi',
             MESA / 'src/mesa', MESA / 'src/glsl', MESA / 'src/mesa/drivers/dri/common',
             MESA / 'src/mesa/drivers/dri/savage', MESA / 'src/mesa/drivers/dri/savage/server',
-            MESA / 'src/gallium/include', MESA / 'src/gallium/auxiliary', ROOT / 'src/kernel/include')]
+            MESA / 'src/mesa/drivers/dri/i810', MESA / 'src/mesa/drivers/dri/i810/server',
+            HERE / 'drivers/i810', MESA / 'src/gallium/include', MESA / 'src/gallium/auxiliary', ROOT / 'src/kernel/include')]
 
 
 def build(folder, sdk=None, sanitize=False, pe=False):
