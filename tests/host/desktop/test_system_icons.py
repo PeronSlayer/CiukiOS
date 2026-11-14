@@ -101,6 +101,7 @@ class SystemIconTests(unittest.TestCase):
         # Exercise the production image file mapping without building any image,
         # ELF or unrelated fonts/wallpaper/sound resources.
         fake = type('Desktop', (), {'ICON_FILES': build.ICON_FILES,
+                    'module': staticmethod(lambda *_: type('Emoji', (), {'payloads': staticmethod(lambda: {})})),
                     'validate_payloads': staticmethod(lambda: dict(protocol_version=1, elf={}, portrait={}, icons={}))})()
         spec = type('Spec', (), {'loader': type('Loader', (), {'exec_module': staticmethod(lambda _: None)})()})()
         with patch.object(image.importlib.util, 'spec_from_file_location', return_value=spec), \

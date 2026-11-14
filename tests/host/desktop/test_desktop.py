@@ -710,6 +710,11 @@ class DesktopTests(unittest.TestCase):
         # a refusal keeps the window once and stores nothing, mode-change re-entry, busy retry.
         self.dosbox_loading_replay(range(38), True)
 
+    def test_dosbox_shipped_fullscreen(self):
+        """The shipped FULL default enters before launch and retains ownership
+        across text-to-graphics; the user's Alt+Enter return is remembered."""
+        self.dosbox_loading_replay((58,), False)
+
     def test_dosbox_save_quota(self):
         self.dosbox_loading_replay((18, 19), False)
 
@@ -748,11 +753,11 @@ class DesktopTests(unittest.TestCase):
                 result = subprocess.run([str(binary), str(scenario)], capture_output=True, text=True,
                                         timeout=30, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
                 self.assertEqual(result.returncode, 0, f"scenario {scenario}: {result.stderr}")
-                if scenario >= 50:
+                if 50 <= scenario <= 57:
                     self.assertIn("PASS fx-bc restart scenario=%d " % scenario, result.stdout)
                     continue
                 if 33 <= scenario <= 37: self.assertIn("PASS fx-dosfull scenario=%d " % scenario, result.stdout)
-                if scenario >= 45: self.assertIn("PASS fx-fsframe scenario=%d " % scenario, result.stdout)
+                if 45 <= scenario <= 49: self.assertIn("PASS fx-fsframe scenario=%d " % scenario, result.stdout)
                 expected = ("PASS fx-dosmode scenario=%d " % scenario if 42 <= scenario <= 44 else
                             "PASS G17 DOS program lifecycle" if 23 <= scenario <= 26 else
                             "PASS fx-23 slow CREATE" if scenario == 27 else

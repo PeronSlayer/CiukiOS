@@ -18,11 +18,13 @@ W, H = 800, 600
 # scroll extent; all four merged frames inspected before recording these pins.
 # fx-hosttriage: DOSFSCK, FFmpeg QuickTime, PL_MPEG and LibTIFF rows and the 22-PE Wine row
 # (scroll extent and thumb); all four frames inspected before recording these pins.
+# fx-desk50: Twemoji/CLDR rows; before frames reproduce the old pins.
+# All four before/after PNG pairs reviewed under build/codex/fx-desk50/.
 GOLDENS = {
-    "about-credits": "736e77f99a3a8d2fc27c20e111e18d8ec8cb8c39b486e70682a84c595ef4761d",
-    "about-credits-end": "1e473e272ed8f6caa05e9227c6ffc7e523a5587bd7114969ef639a86f1cea5ae",
-    "about-credits-pgdn": "dc1c35fba4c1041f5cedc6859a27f4bbb1d284cb2727c74c677b73bc4d2e1120",
-    "about-credits-wheel": "2b16558963eb2de3731c6e33948f7769167078423cd6799cf5ad3fb20856cec5"
+    "about-credits": "bf6702d4e4ec52be153071fd6870e5c4edfb2910153977bf97990720e56c8682",
+    "about-credits-end": "8e2f68e35d7ea6f48fa492447086137d5df2c96446c340c31c3275dcbd1c39f7",
+    "about-credits-pgdn": "6d8247e3b63e9a6d39500b77e15cca9f594f8ce2eb74f5471e9baa0f3f7b3899",
+    "about-credits-wheel": "346d32b8612081547afc464505d6e98fe9b83430358eb5b6d1b868c5f960bafb"
 }
 
 

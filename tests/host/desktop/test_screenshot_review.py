@@ -44,6 +44,8 @@ class ScreenshotReviewTests(unittest.TestCase):
             # fx-l10n: the Startup Disk files are DOS text in code page 437 (Italian
             # accents as 85h/8Ah/...), written to the floppy, never drawn by the desktop.
             if path.name=='startup_disk.h': continue
+            # Generated emoji keys are rendered by the colour atlas, not this text font.
+            if path.relative_to(ROOT).as_posix()=='apps/desktop/emoji_data.inc': continue
             for match in token.finditer(path.read_text(errors='strict')):
                 raw=match.group()
                 if not raw.startswith('"'): continue

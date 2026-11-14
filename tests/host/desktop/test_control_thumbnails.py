@@ -53,6 +53,7 @@ class ControlThumbnailTests(unittest.TestCase):
             # ELF/license/font/sound validation replaced by bounded fixtures.
             class DesktopBuild:
                 ICON_FILES = ()
+                module = staticmethod(lambda *_: type("Emoji", (), {"payloads": staticmethod(lambda: {})}))
                 @staticmethod
                 def validate_payloads():
                     return dict(protocol_version=2, elf={}, portrait={}, icons={})
