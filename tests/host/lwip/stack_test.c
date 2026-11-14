@@ -705,6 +705,7 @@ static void cycles(void)
 #include "poll_concurrency.inc"
 #include "ppp.inc"
 #include "netlog.inc"
+#include "sntp.inc"
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
@@ -723,6 +724,9 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"--f6-24")){
         CHECK(!net_stack_attach(0,client_mac,true));check_address(PP_HTONL(0xc0000264));
         f624_tcp_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
+    }
+    if(argc==2 && !strcmp(argv[1],"--fx-sntp")) {
+        sntp_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
     }
     if(argc==2 && !strcmp(argv[1],"--fx-ota-netlog")) {
         netlog_tests();CHECK(!live_pins);cu_host_shutdown();return 0;

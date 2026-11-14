@@ -290,6 +290,7 @@ static void stack_line(uint64_t now)
 /* fx-ota netlog (netlog_udp.c): the collector's sender runs on this pass
  * too. Weak: the focused socket/dial-up harnesses link no netlog. */
 extern void netlog_core_pass(void) __attribute__((weak));
+extern void sntp_core_pass(void) __attribute__((weak));
 int net_stack_netif_port(const struct netif *n)
 {
     for (unsigned i = 0; i < 2; i++) if (n && n == &ports[i].interface && ports[i].attached) return (int)ports[i].index;
@@ -302,6 +303,7 @@ static void watch(void *unused)
     stack_line(now);
     ciuki_tcp_records();
     if (netlog_core_pass) netlog_core_pass();
+    if (sntp_core_pass) sntp_core_pass();
     sys_prot_t f = sys_arch_protect(); watch_pending = false; sys_arch_unprotect(f);
 }
 void net_stack_watch(void)

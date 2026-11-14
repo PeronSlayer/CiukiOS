@@ -28,6 +28,15 @@ int ciuki_time_zone(struct ciuki_time_zone *z, uint32_t operation)
     return 0;
 }
 
+int ciuki_sntp(struct ciuki_sntp *q, uint32_t operation)
+{
+    if (!q) { errno = EINVAL; return -1; }
+    q->version = CIUKI_SNTP_VERSION; q->size = sizeof(*q); q->operation = operation;
+    int e = ciuki_error(CU_CALL(TIME, CU_PTR(q), sizeof(*q), 0, 0, 0, 0));
+    if (e) { errno = e; return -1; }
+    return 0;
+}
+
 /* The system rule as TZ would carry it. */
 static int system_rule(char *out, size_t cap)
 {

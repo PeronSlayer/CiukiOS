@@ -253,6 +253,7 @@ struct cp_host {
     /* G1: the system time-zone record (syscall 97): GET, SET_LOCAL,
      * SET_ZONE; 0 or -errno. NULL: Date/Time shows the host clock read-only. */
     int (*time_zone)(void *, struct ciuki_time_zone *, uint32_t operation);
+    int (*internet_time)(void *, struct ciuki_sntp *, uint32_t operation);
     /* G30 (docs/design/system-tools.md): hardware profile settings,
      * /system/settings/hwprofiles.cfg. load returns 0 or -errno (absent -ENOENT) with a terminated text;
      * save replaces the file atomically (temp file, fsync, rename). NULL: profiles live in memory only. */
@@ -522,7 +523,11 @@ struct cp_app {
     struct ciuki_time_zone time;
     int time_ok, dt_tab, dt_zone, dt_auto, dt_zone_dirty, dt_date_dirty, dt_time_dirty;
     int dt_year, dt_month, dt_day;
-    struct du_item dt_tabs[2], dt_zone_items[CP_TZ_MAX];
+    struct du_item dt_tabs[3], dt_zone_items[CP_TZ_MAX];
+    struct ciuki_sntp internet_time;
+    int internet_ok, internet_dirty, internet_enabled;
+    struct du_item internet_servers[3];
+    char internet_server[128], internet_result[192];
     char dt_time_text[16], dt_zone_line[160], dt_dst_line[192];
     /* G30 device actions, Add New Hardware, Performance and Hardware Profiles (hardware.inc). */
     struct hp_store hp; int hp_ready;

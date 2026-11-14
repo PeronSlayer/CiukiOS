@@ -7959,3 +7959,88 @@ msgstr "Elimina utente"
 #: apps/control/users.inc
 msgid "Remove this user from the logon list?\nThe profile's files will be kept."
 msgstr "Rimuovere l'utente dall'elenco di accesso?\nI file del profilo verranno conservati."
+
+#: apps/control/datetime.inc
+msgid "Internet Time"
+msgstr "Ora Internet"
+
+#: apps/control/datetime.inc
+msgid "Internet Time is unavailable."
+msgstr "Ora Internet non è disponibile."
+
+#: apps/control/datetime.inc
+msgid "Clock correction accepted (slew)."
+msgstr "Correzione graduale dell’ora accettata."
+
+#: apps/control/datetime.inc
+msgid "The clock was synchronized."
+msgstr "L’orologio è stato sincronizzato."
+
+#: apps/control/datetime.inc
+msgid "The server refused synchronization (KoD)."
+msgstr "Il server ha rifiutato la sincronizzazione (KoD)."
+
+#: apps/control/datetime.inc
+msgid "The time server did not respond."
+msgstr "Il server di riferimento ora non ha risposto."
+
+#: apps/control/datetime.inc
+msgid "The time server sent an invalid reply."
+msgstr "Il server di riferimento ora ha inviato una risposta non valida."
+
+#: apps/control/datetime.inc
+msgid "The time server could not be resolved."
+msgstr "Impossibile risolvere il nome del server di riferimento ora."
+
+#: apps/control/datetime.inc
+msgid "The clock or settings could not be saved."
+msgstr "Impossibile salvare l’ora o le impostazioni."
+
+#: apps/control/datetime.inc
+msgid "No synchronization yet."
+msgstr "Nessuna sincronizzazione effettuata."
+
+#: apps/control/datetime.inc
+msgid "Synchronization or settings update in progress..."
+msgstr "Sincronizzazione o aggiornamento impostazioni in corso..."
+
+#: apps/control/datetime.inc
+msgid "Waiting for a network connection."
+msgstr "In attesa di una connessione di rete."
+
+#: apps/control/datetime.inc
+#, c-format
+msgid "Last synchronization (UTC): %04d-%02d-%02d %02d:%02d:%02d"
+msgstr "Ultima sincronizzazione (UTC): %04d-%02d-%02d %02d:%02d:%02d"
+
+#: apps/control/datetime.inc
+msgid "Last synchronization: never"
+msgstr "Ultima sincronizzazione: mai"
+
+#: apps/control/datetime.inc
+msgid "Internet Time settings could not be applied."
+msgstr "Impossibile applicare le impostazioni di Ora Internet."
+
+#: apps/control/datetime.inc
+msgid "Internet Time settings queued."
+msgstr "Impostazioni di Ora Internet in attesa di applicazione."
+
+#: apps/control/datetime.inc
+msgid "Automatically synchronize with an Internet time server"
+msgstr "Sincronizza automaticamente con un server ora Internet"
+
+#: apps/control/datetime.inc
+msgid "Server"
+msgstr "Server"
+
+#: apps/control/datetime.inc
+msgid "Update Now"
+msgstr "Aggiorna ora"
+
+#: apps/control/datetime.inc
+msgid "Automatic synchronization runs weekly when connected."
+msgstr "Sincronizzazione automatica settimanale quando connesso."
+
+#: apps/control/datetime.inc
+msgid "Synchronization could not start; check the network and try again later."
+msgstr "Impossibile avviare la sincronizzazione; verifica la rete e riprova più tardi."

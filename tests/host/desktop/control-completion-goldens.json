@@ -1,8 +1,9 @@
 {
-  "control-datetime-date.xrgb": "67ad051a603082608a2da793aa6e8380fed36c1e9ddf24ab6ef493cfcc50d330",
-  "control-datetime-edited.xrgb": "18b0f0bf2721acd00051e180bc4a4b0bf122f53417e54d2b6c97e76ac2e84dfc",
-  "control-datetime-map-tokyo.xrgb": "d68a1dafbdb849f0508a30ed899605c1437ac9ad8ec283f426deecc3ddae806f",
-  "control-datetime-zone.xrgb": "94c6920c8c344c64f46dfd3d4956c9811c5990c418c5f64d3fb7b9910a1a95da",
+  "control-datetime-date.xrgb": "1675e7df72053a5486d56a44d6773d5e8bf0e563e4e3bbccb5134daab524131f",
+  "control-datetime-edited.xrgb": "2b720f77841db099ae4083e404b5ab06b8f0cea713eaf50127e13a915dfb9733",
+  "control-datetime-internet.xrgb": "b8ee5e1256aa9135f39fe8a7fb734a55b094ba19e3a7076d6d759a573997d509",
+  "control-datetime-map-tokyo.xrgb": "de1cf6bee52ac856b63bd88565c15ec516c1d706c60781aab28ab0c0dd46fd7f",
+  "control-datetime-zone.xrgb": "ffd2dee1160d6becb695d19dd8ffa8e8c95eaeb7fb550ac140186d4f4f06dab4",
   "cp-certificate-import-confirm.xrgb": "c3e97eca0fd99da7347bb09fdedd5660badb2d77e8ad193f8651314ca5557818",
   "cp-certificates-empty.xrgb": "aa3e24ee6a21dd98caea8b3480f0b839db31860037c46931bac659a8b8b31bb8",
   "cp-certificates-imported.xrgb": "de3e5fad73337aa436b85d78e7de10e415f6772c04ffb3688957af1a7442f71d",

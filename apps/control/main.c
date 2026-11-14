@@ -1122,6 +1122,7 @@ static void on_message(struct du_window *w, const struct desk_packet *p, void *u
 static uint64_t monotonic(void *ctx) { (void)ctx; return du_now(); }
 static uint64_t now(void *ctx) { (void)ctx; struct timespec t; return clock_gettime(CLOCK_REALTIME, &t) || t.tv_sec < 0 ? 0 : (uint64_t)t.tv_sec; }
 /* G1: Date/Time Properties through syscall 97 (the Control Panel holds the time authority). */
+static int internet_time(void *ctx, struct ciuki_sntp *q, uint32_t op) { (void)ctx; return ciuki_sntp(q, op) ? -errno : 0; }
 static int time_zone(void *ctx, struct ciuki_time_zone *z, uint32_t op) { (void)ctx; return ciuki_time_zone(z, op) ? -errno : 0; }
 static int font_system(void *ctx,struct ciuki_system_font *r)
 {
@@ -1736,7 +1737,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->program_install=program_install;h->programs_changed=programs_changed;
     h->setup_begin=setup_begin_io; h->setup_poll=setup_poll_io;
     h->sound_validate=sound_validate; h->sound_schemes=sound_schemes; h->sound_scheme=sound_scheme;
-    h->load_sounds = load_sounds; h->save_sounds = save_sounds; h->load = load; h->save = save; h->wallpapers = wallpapers; h->decode_begin = decode_begin; h->decode_poll = decode_poll; h->decode_cancel = decode_cancel; h->mixer = mixer; h->apply = apply; h->now = now; h->time_zone = time_zone; h->ctx = m;
+    h->load_sounds = load_sounds; h->save_sounds = save_sounds; h->load = load; h->save = save; h->wallpapers = wallpapers; h->decode_begin = decode_begin; h->decode_poll = decode_poll; h->decode_cancel = decode_cancel; h->mixer = mixer; h->apply = apply; h->now = now; h->time_zone = time_zone; h->internet_time = internet_time; h->ctx = m;
     h->display = display_query;
     h->internet_clear_history=internet_clear;h->internet_load=internet_read;h->internet_save=internet_write;
     h->internet_default=internet_default;h->internet_programs=internet_programs;

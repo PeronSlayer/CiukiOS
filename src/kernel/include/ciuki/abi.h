@@ -1767,6 +1767,42 @@ struct ciuki_time_zone {
 _Static_assert(sizeof(struct ciuki_time_zone) == 208, "time zone ABI");
 
 
+/* fx-sntp: syscall 97 also accepts this size, version 1. GET is public;
+ * SET and UPDATE require an administrator. SET queues persistence; PENDING
+ * clears when it completes. next_poll_ms is a monotonic deadline. */
+#define CIUKI_SNTP_VERSION 1u
+#define CIUKI_SNTP_GET 0u
+#define CIUKI_SNTP_SET 1u
+#define CIUKI_SNTP_UPDATE 2u
+#define CIUKI_SNTP_ENABLED 1u
+#define CIUKI_SNTP_AUTHORITY 2u
+#define CIUKI_SNTP_NETWORK 4u
+#define CIUKI_SNTP_PENDING 8u
+#define CIUKI_SNTP_IDLE 0u
+#define CIUKI_SNTP_WAITING 1u
+#define CIUKI_SNTP_SLEW 2u
+#define CIUKI_SNTP_STEP 3u
+#define CIUKI_SNTP_KOD 4u
+#define CIUKI_SNTP_TIMEOUT 5u
+#define CIUKI_SNTP_INVALID 6u
+#define CIUKI_SNTP_DNS 7u
+#define CIUKI_SNTP_IO 8u
+#define CIUKI_SNTP_SERVER_MAX 128u
+struct ciuki_sntp {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t flags;
+    uint32_t result;
+    int32_t error;
+    int64_t offset_ms;
+    int64_t last_utc;
+    uint64_t next_poll_ms;
+    char server[128];
+};
+_Static_assert(sizeof(struct ciuki_sntp) == 176, "SNTP ABI");
+
+
 /* /dev/media: v2 adds per-drive types; v1 remains accepted at its old size.
  * removable_mask includes ejectable USB and optical media; type[] distinguishes them.
  * fx-emptydrive: a CD-ROM drive owns its letter from boot; type[] reports

@@ -2,13 +2,14 @@
  * Windows 98 model (Resource Kit ch. 23, Table 23.1 "Date/Time: change
  * date, time, and time zone settings"): a "Date & Time" tab with a month
  * calendar and the clock, a "Time Zone" tab with the zone list and
- * "Automatically adjust clock for daylight saving changes". Apply sets the
+ * "Automatically adjust clock for daylight saving changes". The Internet
+ * Time tab adds the XP-style SNTP service controls. Apply sets the
  * zone first, then the local date and time (SetLocalTime semantics: the
  * kernel converts with the zone's rule and writes the RTC in local time).
  * The kernel record comes from host.time_zone (syscall 97).
  * SPDX-License-Identifier: MIT */
 enum { C_DT_TABS = 1600, C_DT_DATE_GROUP, C_DT_TIME_GROUP, C_DT_PREV, C_DT_NEXT, C_DT_GRID, C_DT_TIME_L,
-       C_DT_TIME, C_DT_ZONES, C_DT_AUTO, C_DT_APPLY, C_DT_MAP };
+       C_DT_TIME, C_DT_ZONES, C_DT_AUTO, C_DT_APPLY, C_DT_MAP, C_DT_SNTP_AUTO = 1620, C_DT_SNTP_SERVERS, C_DT_SNTP_SERVER, C_DT_SNTP_UPDATE, C_DT_SNTP_RESULT };
 #include "timezone_map.h"
 #define DT_MAP_X 20
 #define DT_MAP_Y 40
@@ -131,10 +132,60 @@ static void dt_time_text(const struct cp_app *a, char *out, size_t n)
     snprintf(out, n, "%02d:%02d:%02d", (int)(s / 3600), (int)(s / 60 % 60), (int)(s % 60));
 }
 
+static const char *const internet_servers[] = {"pool.ntp.org", "time.windows.com", "time.nist.gov"};
+static void internet_refresh(struct cp_app *a)
+{
+    struct ciuki_sntp q = {0};
+    a->internet_ok = a->host.internet_time && !a->host.internet_time(a->host.ctx, &q, CIUKI_SNTP_GET);
+    if (!a->internet_ok) {
+        snprintf(a->internet_result, sizeof(a->internet_result), "%s", _("Internet Time is unavailable."));
+        return;
+    }
+    a->internet_time = q;
+    if (!a->internet_dirty) {
+        snprintf(a->internet_server, sizeof(a->internet_server), "%s", q.server);
+        a->internet_enabled = !!(q.flags & CIUKI_SNTP_ENABLED);
+    }
+    const char *result = q.result == CIUKI_SNTP_SLEW ? _("Clock correction accepted (slew).") :
+        q.result == CIUKI_SNTP_STEP ? _("The clock was synchronized.") :
+        q.result == CIUKI_SNTP_KOD ? _("The server refused synchronization (KoD).") :
+        q.result == CIUKI_SNTP_TIMEOUT ? _("The time server did not respond.") :
+        q.result == CIUKI_SNTP_INVALID ? _("The time server sent an invalid reply.") :
+        q.result == CIUKI_SNTP_DNS ? _("The time server could not be resolved.") :
+        q.result == CIUKI_SNTP_IO ? _("The clock or settings could not be saved.") : _("No synchronization yet.");
+    if (q.flags & CIUKI_SNTP_PENDING) result = _("Synchronization or settings update in progress...");
+    else if (!(q.flags & CIUKI_SNTP_NETWORK)) result = _("Waiting for a network connection.");
+    snprintf(a->internet_result, sizeof(a->internet_result), "%s", result);
+    text(a, C_DT_SNTP_RESULT, a->internet_result);
+    char last[96];
+    if (q.last_utc) {
+        int y, m, d; dt_civil(dt_floor_day(q.last_utc), &y, &m, &d);
+        int64_t sec = q.last_utc % 86400;
+        snprintf(last, sizeof(last), _("Last synchronization (UTC): %04d-%02d-%02d %02d:%02d:%02d"),
+                 y,m,d,(int)(sec/3600),(int)(sec/60%60),(int)(sec%60));
+    } else snprintf(last, sizeof(last), "%s", _("Last synchronization: never"));
+    text(a, 1626, last);
+    struct du_widget *w = du_get(a->ui, C_DT_SNTP_UPDATE);
+    if (w) w->disabled = !(q.flags & CIUKI_SNTP_AUTHORITY) || !(q.flags & CIUKI_SNTP_NETWORK) ||
+        !(q.flags & CIUKI_SNTP_ENABLED) || (q.flags & CIUKI_SNTP_PENDING) || a->internet_dirty;
+}
+static void internet_apply(struct cp_app *a)
+{
+    struct ciuki_sntp q = {0};
+    struct du_widget *w = du_get(a->ui, C_DT_SNTP_SERVER);
+    if (w) snprintf(a->internet_server,sizeof(a->internet_server),"%s",w->text);
+    snprintf(q.server,sizeof(q.server),"%s",a->internet_server);
+    q.flags = a->internet_enabled ? CIUKI_SNTP_ENABLED : 0;
+    int e = a->host.internet_time ? a->host.internet_time(a->host.ctx,&q,CIUKI_SNTP_SET) : -ENOSYS;
+    if (e) text(a,C_STATUS,_("Internet Time settings could not be applied."));
+    else { a->internet_dirty = 0; internet_refresh(a); text(a,C_STATUS,_("Internet Time settings queued.")); }
+}
+
 /* The clock and date lines; called every second by cp_tick. */
 static void dt_tick(struct cp_app *a)
 {
     dt_refresh(a);
+    if (a->dt_tab == 2) internet_refresh(a);
     dt_selection(a, 0);
     int64_t t = a->time.local_seconds, day = dt_floor_day(t), s = t - day * 86400;
     unsigned h = (unsigned)(s / 3600), m = (unsigned)(s / 60 % 60), sec = (unsigned)(s % 60);
@@ -147,7 +198,7 @@ static void dt_tick(struct cp_app *a)
     snprintf(a->date_line, sizeof(a->date_line), "%s, %d %s %d", _(dt_weekdays[w < 0 ? w + 7 : w]), d, _(dt_months[mo - 1]), y);
     text(a, C_DATE, a->date_line);
     dt_texts(a);
-    text(a, C_TIME_NOTE1, a->dt_tab ? a->dt_dst_line : a->dt_zone_line);
+    text(a, C_TIME_NOTE1, a->dt_tab == 2 ? "" : a->dt_tab ? a->dt_dst_line : a->dt_zone_line);
     struct du_widget *e = du_get(a->ui, C_DT_TIME);
     if (e && !a->dt_time_dirty && a->ui->focus != (int)(e - a->ui->widgets)) {
         dt_time_text(a, a->dt_time_text, sizeof(a->dt_time_text));
@@ -165,7 +216,8 @@ static void dt_build(struct cp_app *a)
     struct du_widget *w;
     dt_refresh(a); dt_selection(a, 0);
     a->dt_tabs[0].text[0] = _("Date & Time"); a->dt_tabs[1].text[0] = _("Time Zone");
-    w = du_get(u, C_TABS); w->id = C_DT_TABS; w->items = a->dt_tabs; w->count = 2; w->active = (unsigned)a->dt_tab;
+    a->dt_tabs[2].text[0] = _("Internet Time");
+    w = du_get(u, C_TABS); w->id = C_DT_TABS; w->items = a->dt_tabs; w->count = 3; w->active = (unsigned)a->dt_tab;
     int can = a->time_ok && (a->time.flags & CIUKI_TIME_AUTHORITY);
     if (!a->dt_tab) {
         add(a, DU_GROUP, C_DT_DATE_GROUP, 20, 40, 260, 250, _("Date"));
@@ -181,7 +233,7 @@ static void dt_build(struct cp_app *a)
         add(a, DU_BUTTON, C_H24, 300, 166, 228, 24, "");
         add(a, DU_BUTTON, C_SECONDS, 300, 196, 228, 24, "");
         add(a, DU_LABEL, C_TIME_NOTE2, 300, 230, 236, 14, (a->time.flags & CIUKI_TIME_RTC_LOCAL) ? _("The battery clock keeps local time.") : _("The battery clock keeps UTC."));
-    } else {
+    } else if (a->dt_tab == 1) {
         for (unsigned k = 0; k < CIUKI_TZ_ZONE_COUNT; k++)
             a->dt_zone_items[k] = (struct du_item){.text = {ciuki_tz_zones[k].label}, .selected = (int)k == a->dt_zone};
         w = add(a, DU_TOOLBUTTON, C_DT_MAP, DT_MAP_X, DT_MAP_Y, CP_MAP_WIDTH, CP_MAP_HEIGHT, "");
@@ -201,8 +253,25 @@ static void dt_build(struct cp_app *a)
         add(a, DU_LABEL, C_TIME_NOTE2, 20, 300, 520, 14, (a->time.flags & CIUKI_TIME_RTC_LOCAL) ?
             _("The battery clock keeps local time; CiukiOS moves it at each daylight saving change.") : _("The battery clock keeps UTC."));
     }
+    if (a->dt_tab == 2) {
+        internet_refresh(a);
+        can = a->internet_ok && (a->internet_time.flags & CIUKI_SNTP_AUTHORITY);
+        w = add(a,DU_CHECKBOX,C_DT_SNTP_AUTO,20,48,520,24,_("Automatically synchronize with an Internet time server"));
+        w->value = a->internet_enabled; w->disabled = !can;
+        for (unsigned i=0;i<3;i++) a->internet_servers[i] = (struct du_item){.text={internet_servers[i]}};
+        w = add(a,DU_LISTVIEW,C_DT_SNTP_SERVERS,20,84,310,76,"");
+        w->items=a->internet_servers; w->count=3; w->view=DU_DETAILS;
+        w->column_count=1; w->columns[0]=(struct du_column){_("Server"),286,0}; w->disabled=!can;
+        add(a,DU_LABEL,1625,20,176,72,18,_("Server:"));
+        w=add(a,DU_EDIT,C_DT_SNTP_SERVER,96,172,310,24,a->internet_server); w->disabled=!can;
+        w=add(a,DU_BUTTON,C_DT_SNTP_UPDATE,416,172,124,24,_("Update Now")); w->disabled=!can;
+        add(a,DU_LABEL,C_DT_SNTP_RESULT,20,216,520,18,a->internet_result);
+        add(a,DU_LABEL,1626,20,244,520,18,"");
+        add(a,DU_LABEL,1627,20,272,520,18,_("Automatic synchronization runs weekly when connected."));
+        internet_refresh(a);
+    }
     dt_texts(a);
-    add(a, DU_LABEL, C_TIME_NOTE1, 20, 284, 520, 14, a->dt_tab ? a->dt_dst_line : a->dt_zone_line);
+    add(a, DU_LABEL, C_TIME_NOTE1, 20, 284, 520, 14, a->dt_tab == 2 ? "" : a->dt_tab ? a->dt_dst_line : a->dt_zone_line);
     if (!a->dt_tab) du_get(u, C_TIME_NOTE1)->box = (struct du_rect){20, 298, 520, 14};
     w = add(a, DU_BUTTON, C_DT_APPLY, CP_WIDTH - 184, CP_HEIGHT - 34, 88, 24, _("Apply"));
     w->anchors = DU_ANCHOR_RIGHT | DU_ANCHOR_BOTTOM; w->disabled = !can;
@@ -212,6 +281,7 @@ static void dt_build(struct cp_app *a)
 
 static void dt_paint(struct cp_app *a, struct du_canvas *c)
 {
+    if (a->dt_tab == 2) return;
     if (a->dt_tab) {
         const uint32_t ocean = DU_SELECT, land = DU_FACE;
         du_fill(c, (struct du_rect){DT_MAP_X, DT_MAP_Y, CP_MAP_WIDTH, CP_MAP_HEIGHT}, ocean);
@@ -287,6 +357,7 @@ static const char *dt_error(int e)
 }
 static void dt_apply(struct cp_app *a)
 {
+    if (a->dt_tab == 2) { internet_apply(a); return; }
     struct ciuki_time_zone q;
     int e = 0, changed = 0;
     struct du_widget *w = du_get(a->ui, C_DT_TIME);
@@ -324,10 +395,30 @@ static int dt_event(struct cp_app *a, const struct du_event *e)
     if (a->page != CP_DATETIME) return 0;
     struct du_ui *u = a->ui;
     switch (e->id) {
+    case C_DT_SNTP_AUTO:
+        a->internet_enabled = du_get(u,C_DT_SNTP_AUTO)->value != 0; a->internet_dirty=1; internet_refresh(a); return 1;
+    case C_DT_SNTP_SERVER:
+        if (e->type == DU_EV_CHANGE) { a->internet_dirty=1; internet_refresh(a); } return 1;
+    case C_DT_SNTP_SERVERS:
+        if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < 3) {
+            snprintf(a->internet_server,sizeof(a->internet_server),"%s",internet_servers[e->index]);
+            du_set_text(du_get(u,C_DT_SNTP_SERVER),a->internet_server);
+            du_invalidate_widget(u,C_DT_SNTP_SERVER); a->internet_dirty=1; internet_refresh(a);
+        }
+        return 1;
+    case C_DT_SNTP_UPDATE:
+        if (e->type == DU_EV_ACTIVATE && a->host.internet_time) {
+            struct ciuki_sntp q={0}; int err=a->host.internet_time(a->host.ctx,&q,CIUKI_SNTP_UPDATE);
+            if (err) text(a,C_STATUS,_("Synchronization could not start; check the network and try again later."));
+            else internet_refresh(a);
+        }
+        return 1;
     case C_DT_TABS:
-        if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < 2 && e->index != a->dt_tab) {
+        if (e->type == DU_EV_SELECT && e->index >= 0 && e->index < 3 && e->index != a->dt_tab) {
             struct du_widget *w = du_get(u, C_DT_TIME);
             if (w) snprintf(a->dt_time_text, sizeof(a->dt_time_text), "%s", w->text);
+            w = du_get(u, C_DT_SNTP_SERVER);
+            if (w) snprintf(a->internet_server, sizeof(a->internet_server), "%s", w->text);
             a->dt_tab = e->index; build(a);
         }
         return 1;

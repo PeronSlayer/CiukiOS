@@ -162,3 +162,9 @@ result is independent of both machines' zones (`apps/terminal/nettime.c`, TCP 44
 `/SET /YES` sets the UTC clock with `CIUKI_TIME_SET_UTC` (administrators); the RTC keeps local time as above. The
 terminal has no confirmation prompt, so `/SET` without `/YES` asks the user to repeat the command with `/YES`.
 CiukiOS's own SMB server does not yet answer the RAP `NetRemoteTOD` call Windows 98 clients send.
+
+## fx-sntp: Internet Time
+
+The separate [Internet Time service](internet-time.md) now supplies optional
+SNTP synchronization, with UTC slew/step, the existing local-RTC transaction,
+and an administrator-controlled Internet Time tab. NET TIME remains available.

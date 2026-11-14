@@ -4,6 +4,7 @@
 #include <ciuki/security_device.h>
 #include <ciuki/desktop.h>
 #include <ciuki/clock.h>
+#include <ciuki/files.h>
 #include <ciuki/setup_mode.h>
 #include <ciuki/storage.h>
 #include <ciuki/systime.h>
@@ -45,10 +46,10 @@ static int clock_table(struct vfs_table **out)
     if (vfs_table_init(&s->vfs,t,2)) { desktop_buffer_free(t,sizeof(*t),MM_IO_REQUEST); return -EIO; }
     *out=t; return 0;
 }
-int timezone_store_read(char *text,size_t capacity,size_t *length)
+static int clock_store_read(const char *path,char *text,size_t capacity,size_t *length)
 {
     struct vfs_table *t; int e=clock_table(&t); if (e) return e;
-    int h=vfs_open(t,CLOCK_CFG,VFS_READ,VFS_DENY_NONE,0);
+    int h=vfs_open(t,path,VFS_READ,VFS_DENY_NONE,0);
     if (h<0) e=h==-FS_ENOENT ? -ENOENT : -EIO;
     else {
         size_t n=0; e=vfs_read(t,h,text,capacity,&n); vfs_close(t,h);
@@ -84,13 +85,13 @@ int timezone_store_default(char *zone,size_t capacity)
     if (text) desktop_buffer_free(text,limit+1,MM_IO_REQUEST);
     vfs_table_destroy(t); desktop_buffer_free(t,sizeof(*t),MM_IO_REQUEST); return e;
 }
-int timezone_store_write(const char *text,size_t length)
+static int clock_store_write(const char *path,const char *text,size_t length)
 {
     struct vfs_table *t; int e=clock_table(&t); if (e) return e;
     e=vfs_mkdir(t,"C:\\system\\settings",0);
     if (e && e!=-FS_EEXIST) e=-EIO;
     else {
-        int h=vfs_open(t,CLOCK_CFG,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
+        int h=vfs_open(t,path,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
         if (h<0) e=-EIO;
         else {
             size_t n=0; e=vfs_write(t,h,text,length,&n);
@@ -101,4 +102,27 @@ int timezone_store_write(const char *text,size_t length)
         }
     }
     vfs_table_destroy(t); desktop_buffer_free(t,sizeof(*t),MM_IO_REQUEST); return e;
+}
+
+int timezone_store_read(char *text,size_t cap,size_t *n)
+{ return clock_store_read(CLOCK_CFG,text,cap,n); }
+int timezone_store_write(const char *text,size_t n)
+{ return clock_store_write(CLOCK_CFG,text,n); }
+int sntp_store_read(char *text,size_t cap,size_t *n)
+{ return clock_store_read("C:\\system\\settings\\sntp.cfg",text,cap,n); }
+int sntp_store_write(const char *text,size_t n)
+{
+    int e = clock_store_write("C:\\system\\settings\\sntp.new",text,n);
+    if (e) return e;
+    struct storage *s = storage_get();
+    struct px_namespace *space;
+    e = files_attach(&s->vfs,&space);
+    if (e) return e;
+    vfs_lock(&s->vfs,0);
+    e = px_rename_locked(space,space->root,"/system/settings/sntp.new","/system/settings/sntp.cfg");
+    vfs_unlock(&s->vfs);
+    if (e) return px_error(e);
+    struct vfs_table *t; e = clock_table(&t);
+    if (!e) { e = vfs_flush_drive(t,2); vfs_table_destroy(t); desktop_buffer_free(t,sizeof(*t),MM_IO_REQUEST); }
+    return e ? -EIO : 0;
 }

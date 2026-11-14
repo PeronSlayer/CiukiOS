@@ -18,7 +18,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 parser = argparse.ArgumentParser()
 parser.add_argument('--netctl', action='store_true', help='focused syscall 90 configuration checks')
 parser.add_argument('--kernel', action='store_true')
-parser.add_argument('--case', choices=('f6-24', 'f6-25', 'fx-beta-winsock', 'q3logoff', 'fx-dialup-ppp', 'fx-ota-netlog'), help='run only the selected focused regression')
+parser.add_argument('--case', choices=('f6-24', 'f6-25', 'fx-beta-winsock', 'q3logoff', 'fx-dialup-ppp', 'fx-ota-netlog', 'fx-sntp'), help='run only the selected focused regression')
 args = parser.parse_args()
 if args.kernel and args.case: parser.error('--case is a host runtime selection')
 flags = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['CFLAGS'] if args.kernel else [
@@ -30,6 +30,8 @@ if args.kernel:
     includes += ['-I', str(PORT / 'libc')]
 files = [source / 'src' / n for n in recipe['SOURCES']] + [PORT / n for n in (
     'sys_arch.c', 'stack.c', 'sockets.c', 'syscalls.c', 'control.c', 'ppp_port.c', 'ppp_libc.c', 'netlog_udp.c')]
+if args.kernel or args.case == 'fx-sntp':
+    files += [PORT / 'sntp.c', ROOT / 'src/kernel/lib/sntp_config.c']
 # fx-ota netlog: the core queue/format (kernel BSS, not the network budget).
 files += [ROOT / 'src/kernel/core/netlog.c']
 if not args.kernel:
@@ -95,10 +97,11 @@ if args.kernel:
     size_lines = subprocess.check_output(['llvm-size', str(OUT / 'network.o')], text=True).splitlines()
     text_bytes, data_bytes, bss_bytes = map(int, size_lines[-1].split()[:3])
     measured['linked_sections'] = {'text_rodata': text_bytes, 'data': data_bytes, 'bss': bss_bytes}
-    # Eight tasks, two guarded NIC DMA regions, and the deferred bridge budget.
+    # Eight network tasks plus the Internet Time service, two guarded NIC DMA
+    # regions, and the deferred bridge budget.
     # Leave page/alignment and code rounding headroom inside the approved 4 MiB.
     upper = sum((n + 4095) // 4096 * 4096 for n in (text_bytes, data_bytes, bss_bytes))
-    upper += 288 * 1024 + 256 * 1024 + 256 * 1024
+    upper += 320 * 1024 + 256 * 1024 + 256 * 1024
     # New common fd generations add 512 bytes/process. Allow a full extra
     # allocator page for each of the 64 process slots, plus one ledger page.
     upper += 64 * 4096 + 4096
@@ -116,7 +119,7 @@ if args.kernel:
     measured['port_metadata_with_global_rounding'] = metadata
     if metadata > 256 * 1024:
         raise ValueError('sys_arch/socket metadata bucket exceeded')
-    print('CEILING static/code/rounding + eight tasks + two DMA regions + deferred bridge + common metadata =', upper, 'bytes < 4194304')
+    print('CEILING static/code/rounding + nine tasks + two DMA regions + deferred bridge + common metadata =', upper, 'bytes < 4194304')
     (OUT / 'target-sizes.json').write_text(json.dumps(measured, indent=2, sort_keys=True) + '\n')
     for name in wanted:
         if name in measured: print('SIZE', name, measured[name]['bytes'])

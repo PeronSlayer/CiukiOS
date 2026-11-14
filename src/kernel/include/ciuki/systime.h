@@ -31,6 +31,7 @@ int32_t time_syscall(struct trap_frame *);
 /* Rewrites the RTC when the local offset changed (daylight saving) and the
  * RTC holds local time. Called on every GET; returns true when it moved. */
 bool timezone_poll(void);
+int timezone_discipline(int64_t offset_ms);
 /* "TZ=<rule>" for spawned programs; the length, 0 on a short buffer. */
 size_t timezone_env(char *out, size_t capacity);
 void timezone_reset(void);                  /* host tests: forget the loaded state */

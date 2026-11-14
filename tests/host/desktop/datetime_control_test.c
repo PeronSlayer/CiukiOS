@@ -52,6 +52,16 @@ static int time_zone(void *ctx, struct ciuki_time_zone *q, uint32_t op)
     strcpy(q->zone, zone); strcpy(q->rule, rule); strcpy(q->standard_name, full.std); strcpy(q->daylight_name, full.dst);
     return 0;
 }
+static struct ciuki_sntp internet={.flags=CIUKI_SNTP_ENABLED|CIUKI_SNTP_AUTHORITY|CIUKI_SNTP_NETWORK,.server="pool.ntp.org"};
+static unsigned internet_sets,internet_updates;
+static int internet_time(void *ctx,struct ciuki_sntp *q,uint32_t op)
+{
+    (void)ctx;
+    if(op && !(internet.flags&CIUKI_SNTP_AUTHORITY))return -EPERM;
+    if(op==CIUKI_SNTP_SET){snprintf(internet.server,sizeof(internet.server),"%s",q->server);internet_sets++;}
+    if(op==CIUKI_SNTP_UPDATE){internet_updates++;internet.result=CIUKI_SNTP_STEP;internet.last_utc=1794643200;}
+    *q=internet;return 0;
+}
 static uint64_t host_now(void *ctx) { (void)ctx; return 1782900000ull; }
 
 static struct du_widget *kind(enum du_kind k)
@@ -79,12 +89,12 @@ int main(int argc, char **argv)
     assert(argc == 3);
     FILE *f = fopen(argv[1], "rb"); assert(f && fread(portrait, 4, 256 * 256, f) == 256 * 256); fclose(f);
     const char *renders = argv[2];
-    app.host = (struct cp_host){.now = host_now, .time_zone = time_zone, .portrait = portrait, .screen_w = 1024, .screen_h = 768};
+    app.host = (struct cp_host){.now = host_now, .time_zone = time_zone, .internet_time = internet_time, .portrait = portrait, .screen_w = 1024, .screen_h = 768};
     du_init(&ui, pixels, CP_WIDTH, CP_HEIGHT); ui.focused_window = 1;
     assert(!cp_attach(&app, &ui, cp_page_index("datetime")));
     assert(app.page == CP_DATETIME && gets);
     struct du_widget *tabs = kind(DU_TABS);
-    assert(tabs && tabs->count == 2 && !strcmp(tabs->items[0].text[0], "Date & Time") && !strcmp(tabs->items[1].text[0], "Time Zone"));
+    assert(tabs && tabs->count == 3 && !strcmp(tabs->items[0].text[0], "Date & Time") && !strcmp(tabs->items[1].text[0], "Time Zone"));
     /* The clock, the date and the zone show local time (12:00 CEST). */
     assert(!strcmp(label(1607), "12:00:00") && !strcmp(app.date_line, "Wednesday, 1 July 2026"));
     assert(!strcmp(label(C_TIME_NOTE1), "Current time zone: W. Europe Daylight Time"));
@@ -184,6 +194,18 @@ int main(int argc, char **argv)
     int old_local=set_local, old_zone=set_zone;
     at_click_widget(&ui,1610);
     assert(utc==civil(2026,11,13,20,29,58) && set_local==old_local && set_zone==old_zone);
+    du_post(&ui,DU_EV_SELECT,1600,2);
+    assert(app.dt_tab==2 && kind(DU_LISTVIEW)->count==3);
+    assert(!strcmp(label(1622),"pool.ntp.org") && !du_get(&ui,1623)->disabled);
+    du_post(&ui,DU_EV_SELECT,1621,1);
+    assert(!strcmp(label(1622),"time.windows.com") && app.internet_dirty && du_get(&ui,1623)->disabled);
+    at_click_widget(&ui,1610);assert(internet_sets==1 && !app.internet_dirty);
+    at_click_widget(&ui,1623);assert(internet_updates==1);cp_tick(&app);
+    assert(strstr(label(1626),"2026-11-14"));
+    render(renders,"control-datetime-internet");
+    internet.flags &= ~CIUKI_SNTP_NETWORK;cp_tick(&app);assert(du_get(&ui,1623)->disabled);
+    internet.flags &= ~CIUKI_SNTP_AUTHORITY;du_post(&ui,DU_EV_SELECT,1600,0);du_post(&ui,DU_EV_SELECT,1600,2);
+    assert(du_get(&ui,1620)->disabled && du_get(&ui,1621)->disabled && du_get(&ui,1622)->disabled && du_get(&ui,1610)->disabled);
     cp_detach(&app);
     /* No time service: the host clock, read-only, in UTC. */
     static struct cp_app plain; static struct du_ui plain_ui;

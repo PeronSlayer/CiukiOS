@@ -10,6 +10,21 @@
 #include "files_test.c"
 #include "../../../src/kernel/lib/tzrule.c"
 #include "../../../src/kernel/proc/timezone.c"
+#include "../../../src/kernel/lib/sntp_config.c"
+#include "../../../src/kernel/proc/sntp.c"
+
+static struct ciuki_sntp transport_state;
+static bool transport_has_sample;
+static int64_t transport_offset;
+static int transport_update_error;
+void sntp_transport_configure(const char *name,bool on)
+{ memcpy(transport_state.server,name,strlen(name)+1);transport_state.flags=on ? CIUKI_SNTP_ENABLED : 0; }
+void sntp_transport_snapshot(struct ciuki_sntp *q) { *q=transport_state; }
+int sntp_transport_update(void) { return transport_update_error; }
+bool sntp_transport_sample(int64_t *o)
+{ bool ready=transport_has_sample;*o=transport_offset;transport_has_sample=false;return ready; }
+void sntp_transport_complete(uint32_t result,int error,int64_t utc)
+{ transport_state.result=result;transport_state.error=error;transport_state.last_utc=utc; }
 
 static char klog_text[4096];
 void klog(const char *fmt, ...)
@@ -313,6 +328,85 @@ static void test_set(void)
     puts("localtime set: authority refusals, SET_LOCAL on both change days and into winter, SET_UTC, range, zone change moves the RTC, auto-DST off, TZ env, malformed records, syscall copy PASS");
 }
 
+static int sntp_test_call(uint32_t op,struct ciuki_sntp *q)
+{ q->version=1;q->size=sizeof(*q);q->operation=op;return sntp_call(client,q); }
+static void test_sntp_control(void)
+{
+    /* Real FAT file, service codec, authority and asynchronous syscall path. */
+    struct storage *st=storage_get();
+    CHECK(!vfs_detach(&vfs,3));
+    CHECK(!fat_mount(&volumes[1],&cache,&disk[1].dev,0,disk[1].dev.capacity,true));
+    vfs_init(&st->vfs);CHECK(!vfs_attach(&st->vfs,2,&volumes[1]));
+    machine_settings("");
+    service=(struct task *)(uintptr_t)1;
+    CHECK(!sntp_store_write("version=1\nenabled=1\nserver=pool.ntp.org\n",40));
+    service_load();CHECK(loaded && !strcmp(transport_state.server,"pool.ntp.org"));
+    time_test_authority(false);
+    struct ciuki_sntp q={0};
+    CHECK(!sntp_test_call(CIUKI_SNTP_GET,&q) && !(q.flags&CIUKI_SNTP_AUTHORITY));
+    CHECK(sntp_test_call(CIUKI_SNTP_UPDATE,&q)==-EPERM);
+    CHECK(sntp_test_call(CIUKI_SNTP_SET,&q)==-EPERM);
+    time_test_authority(true);memset(&q,0,sizeof(q));q.flags=CIUKI_SNTP_ENABLED;strcpy(q.server,"time.windows.com");
+    CHECK(!sntp_test_call(CIUKI_SNTP_SET,&q) && (q.flags&CIUKI_SNTP_PENDING));
+    CHECK(!strcmp(transport_state.server,"pool.ntp.org"));
+    CHECK(sntp_test_call(CIUKI_SNTP_UPDATE,&q)==-EBUSY);
+    service_step();CHECK(!settings_pending && !strcmp(transport_state.server,"time.windows.com"));
+    memset(transport_state.server,0,sizeof(transport_state.server));service_load();
+    CHECK(!strcmp(transport_state.server,"time.windows.com"));
+    transport_update_error=-ENETDOWN;CHECK(sntp_test_call(CIUKI_SNTP_UPDATE,&q)==-ENETDOWN);
+    memset(&q,0,sizeof(q));memset(q.server,'x',sizeof(q.server));CHECK(sntp_test_call(CIUKI_SNTP_SET,&q)==-EINVAL);
+    strcpy(q.server,"pool.ntp.org");q.flags=0x80000000;CHECK(sntp_test_call(CIUKI_SNTP_SET,&q)==-EINVAL);
+    char text[161],name[128]={0};size_t bytes=0;bool on=true;
+    CHECK(!sntp_store_read(text,sizeof(text),&bytes) && sntp_config_parse(text,bytes,name,&on) && on && !strcmp(name,"time.windows.com"));
+    CHECK(!sntp_config_parse("version=1\nenabled=1\nserver=bad\nname\n",35,name,&on));
+    memset(&q,0,sizeof(q));q.version=1;q.size=sizeof(q);q.operation=CIUKI_SNTP_GET;
+    CHECK(!ua_write(client->memory,USER,&q,sizeof(q)));
+    struct trap_frame tf={.ebx=USER,.ecx=sizeof(q)};
+    CHECK(!time_syscall(&tf) && !ua_read(client->memory,&q,USER,sizeof(q)) && (q.flags&CIUKI_SNTP_AUTHORITY));
+    tf.ebx=16;CHECK(time_syscall(&tf)==-EFAULT);
+    service=0;
+    CHECK(!vfs_detach(&st->vfs,2));vfs_destroy(&st->vfs);
+    CHECK(!fat_mount(&volumes[1],&cache,&disk[1].dev,0,disk[1].dev.capacity,true));
+    CHECK(!vfs_attach(&vfs,3,&volumes[1]));
+    puts("PASS SNTP control: admin-only, nonblocking SET, busy/offline, hostname validation, real FAT atomic store and reboot persistence");
+}
+
+static void test_sntp_discipline(void)
+{
+    int64_t start = civil(2026,11,14,10,0,0);
+    boot(60,start+3600,1);
+    struct ciuki_timespec rt, mono, waits;
+    g_ticks += 123;
+    CHECK(!file_clock_now(CLOCK_REALTIME,client,&rt));
+    CHECK(!file_clock_now(CLOCK_MONOTONIC,client,&mono));
+    unsigned writes=rtc_writes();
+    CHECK(!timezone_discipline(-250) && rtc_writes()==writes+1);
+    CHECK(file_clock_realtime_wait(10000)==10005);
+    CHECK(!file_clock_now(CLOCK_REALTIME,client,&waits) && waits.tv_sec==rt.tv_sec && waits.tv_nsec==rt.tv_nsec);
+    g_ticks += 2000;
+    CHECK(!file_clock_now(CLOCK_REALTIME,client,&rt) && rt.tv_sec==start+2 && rt.tv_nsec==122000000);
+    CHECK(!proc_clock_now(CLOCK_REALTIME,&waits) && waits.tv_sec==rt.tv_sec && waits.tv_nsec==rt.tv_nsec);
+    g_ticks += 498000;
+    CHECK(!file_clock_now(CLOCK_REALTIME,client,&rt) && rt.tv_sec==start+499 && rt.tv_nsec==873000000);
+    CHECK(!file_clock_now(CLOCK_MONOTONIC,client,&waits) && waits.tv_sec==mono.tv_sec+500 && waits.tv_nsec==mono.tv_nsec);
+    CHECK(!timezone_discipline(120123));
+    CHECK(!file_clock_now(CLOCK_REALTIME,client,&rt) && rt.tv_sec==start+619 && rt.tv_nsec==996000000);
+    CHECK(rtc_get()+setup_rtc_hundredths/100==start+619+3600);
+    CHECK(!timezone_discipline(1000));
+    g_ticks+=2000000;
+    CHECK(!file_clock_now(CLOCK_REALTIME,client,&rt) && rt.tv_sec==start+2620 && rt.tv_nsec==996000000);
+    file_clock_set_utc(start);
+    CHECK(!file_clock_now(CLOCK_REALTIME,client,&rt) && rt.tv_sec==start && !rt.tv_nsec);
+    store_error=-EIO;
+    CHECK(timezone_discipline(60000)==-EIO && now()==start);
+    store_error=0;
+    transport_has_sample=true;transport_offset=-60000;service_step();
+    CHECK(transport_state.result==CIUKI_SNTP_STEP && !transport_state.error && now()==start-60);
+    file_clock_set_utc(start);
+    CHECK(timezone_discipline(-start*1000)==-EINVAL && now()==start);
+    puts("PASS SNTP discipline: negative/positive 500ppm slew, millisecond steps, shared realtime deadlines, monotonic unchanged, local RTC and persistence failure");
+}
+
 static void test_fat(void)
 {
     struct ciuki_time_zone q = {0};
@@ -360,6 +454,7 @@ static void test_fat(void)
 #endif
 int CIUKI_LOCALTIME_HOST_MAIN(int argc, char **argv)
 {
+    setvbuf(stdout,NULL,_IOLBF,0);
     CHECK(argc == 3);
     ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
     controller.state = T_RUNNING; g_current = &controller; proc_init();
@@ -370,7 +465,7 @@ int CIUKI_LOCALTIME_HOST_MAIN(int argc, char **argv)
     client_thread = make_process(proc_supervisor(), &client); g_current = client_thread->task; g_current->state = T_RUNNING;
     client->cwd = space->root; px_retain(client->cwd); client->cwd_retain = px_retain; client->cwd_release = px_release;
     time_test_authority(false);
-    test_default_migration(); test_boot_and_dst(); test_set(); test_fat();
+    test_default_migration(); test_boot_and_dst(); test_set(); test_sntp_control(); test_sntp_discipline(); test_fat();
     all_closed(); stop_collect(client);
     for (unsigned i = 0; i < 2; i++) CHECK(!vfs_detach(&vfs, i + 2));
     vfs_destroy(&vfs); cache_destroy(&cache);

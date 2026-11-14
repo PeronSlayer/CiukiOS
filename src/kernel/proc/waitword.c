@@ -6,6 +6,10 @@
 #include <ciuki/process.h>
 #include <ciuki/signal.h>
 
+extern int file_clock_now(uint32_t, const struct process *, struct ciuki_timespec *) __attribute__((weak));
+
+extern uint64_t file_clock_realtime_wait(uint64_t) __attribute__((weak));
+
 static struct ww_waiter *head, *tail;
 static int64_t seed_seconds;
 static uint64_t seed_tick;
@@ -123,6 +127,7 @@ int proc_clock_now(uint32_t clock, struct ciuki_timespec *out)
 {
     if (clock != CLOCK_MONOTONIC && clock != CLOCK_REALTIME)
         return -EINVAL;
+    if (file_clock_now) return file_clock_now(clock, 0, out);
     uint32_t flags = irq_save();
     uint64_t ticks = g_ticks;
     int64_t seconds = 0;
@@ -162,6 +167,7 @@ static uint64_t word_deadline_tick(const struct ciuki_timespec *deadline, uint32
         ms = seconds * 1000 + (uint64_t)(ns + 999999) / 1000000;
         if (ms > horizon) ms = horizon;
     }
+    if (clock == CLOCK_REALTIME && file_clock_realtime_wait) ms = file_clock_realtime_wait(ms);
     return g_ticks + ms;
 }
 

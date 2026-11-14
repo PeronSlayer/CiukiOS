@@ -10,6 +10,8 @@
  * holds the state after the call. 0, or -1 with errno (EPERM without the
  * time authority, EINVAL for a malformed rule or time, EBUSY, EIO). */
 int ciuki_time_zone(struct ciuki_time_zone *zone, uint32_t operation);
+/* Internet Time uses the same syscall with the ciuki_sntp record size. */
+int ciuki_sntp(struct ciuki_sntp *, uint32_t operation);
 /* "TZ=<rule>" of the system zone for a program about to be spawned (the
  * standard-time part when automatic daylight saving is off); "TZ=UTC0"
  * when the service is unavailable. Returns out. */

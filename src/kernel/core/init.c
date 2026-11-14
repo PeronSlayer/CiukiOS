@@ -6,6 +6,8 @@
 #include <ciuki/kernel.h>
 #include <ciuki/files.h>
 #include <ciuki/clock.h>
+#include <ciuki/sntp.h>
+#pragma weak sntp_service_start
 #include <ciuki/init.h>
 #include <ciuki/fbdev.h>
 #include <ciuki/i8042.h>
@@ -253,6 +255,7 @@ void drivers_init(void)
     klog("[init] audio init done");
     splash_report(SPLASH_PHASE_AUDIO);
     if (net_settings_load) net_settings_load(&storage_get()->vfs);
+    if (sntp_service_start) sntp_service_start();
     if (net_init && !skipped(BOOTSTAT_NETWORK)) {
         class_begin(BOOTSTAT_NETWORK);
         net_init();

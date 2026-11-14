@@ -24,7 +24,9 @@
 #include <ciuki/tzrule.h>
 #include <ciuki/tzdata.h>
 #include <ciuki/systime.h>
+#include <ciuki/sntp.h>
 
+#pragma weak sntp_call
 extern bool fs_rtc_store(uint16_t, uint16_t, uint8_t) __attribute__((weak));
 
 /* Host tests substitute the store; NULL selects setup_clock.c's file. */
@@ -322,6 +324,23 @@ static int tz_set_utc(int64_t utc, struct tzr_config *c, const struct tzr *r)
     return 0;
 }
 
+/* Service authority: no user-controlled process or capability bypass. The
+ * same bias/RTC transaction as a manual clock set, before disciplining UTC. */
+int timezone_discipline(int64_t offset_ms)
+{
+    if (!tz_enter()) return -EBUSY;
+    struct tzr_config c = tz_config, old = tz_config;
+    struct tzr r = tz_rule;
+    uint32_t ms;
+    int64_t utc = tz_now_utc(&ms);
+    utc = (utc * 1000 + ms + offset_ms) / 1000;
+    int64_t local = utc + tzr_offset(&r, utc, 0);
+    int e = local < 315532800LL || local > 3471292799LL ? -EINVAL : tz_commit(&c, &r, utc, &old);
+    if (!e) file_clock_adjust_ms(offset_ms, offset_ms >= -1000 && offset_ms <= 1000);
+    tz_leave(!e ? &c : 0, 0, !e);
+    return e;
+}
+
 int timezone_call(struct process *p, struct ciuki_time_zone *q)
 {
     if (q->version != CIUKI_TIME_VERSION || q->size != sizeof(*q)) return -EINVAL;
@@ -349,6 +368,13 @@ int timezone_call(struct process *p, struct ciuki_time_zone *q)
 
 int32_t time_syscall(struct trap_frame *tf)
 {
+    if (tf->ecx == sizeof(struct ciuki_sntp)) {
+        struct ciuki_sntp q;
+        if (copy_from_user(&q, tf->ebx, sizeof(q))) return -EFAULT;
+        int e = sntp_call ? sntp_call(proc_current(), &q) : -ENOSYS;
+        if (e) return e;
+        return copy_to_user(tf->ebx, &q, sizeof(q)) ? -EFAULT : 0;
+    }
     struct ciuki_time_zone q;
     if (tf->ecx != sizeof(q)) return -EINVAL;
     if (copy_from_user(&q, tf->ebx, sizeof(q))) return -EFAULT;
