@@ -15,7 +15,7 @@ flags = ['clang', '-std=c17', '-D_DEFAULT_SOURCE', '-DLWIP_HOST', '-O1', '-g', '
          *r['includes'](source), '-I' + str(ROOT / 'src/kernel/include'),
          '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include')]
 port = ROOT / 'src/kernel/net/lwip'
-files = [source / 'src' / n for n in r['SOURCES']] + [port / 'sys_arch.c', port / 'dialup.c', port / 'pptp.c', port / 'ppp_libc.c']
+files = [source / 'src' / n for n in r['SOURCES']] + [port / 'sys_arch.c', port / 'workspace.c', port / 'dialup.c', port / 'pptp.c', port / 'ppp_libc.c']
 objects = []
 for i, p in enumerate(files + [ROOT / 'tests/host/lwip/dcc_cable.c', ROOT / 'tests/host/lwip/dunserver_test.c']):
     obj = out / f'{i}.o'

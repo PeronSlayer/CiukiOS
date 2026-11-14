@@ -10,6 +10,7 @@
 #include "lwip/sys.h"
 #include "poll.h"
 #include "dialup.h"
+#include "workspace.h"
 #pragma weak net_dialup_control
 #include "../../probes/play_observer.h"
 #pragma weak play_runtime_network
@@ -23,7 +24,6 @@ struct user_operation {
     void *poll;
 };
 static struct user_operation operations[8];
-static uint8_t io_buffers[8][CIUKI_SOCKET_IO_MAX];
 static void user_free(void *arg)
 {
     struct user_operation *o = arg;
@@ -34,8 +34,9 @@ static void user_free(void *arg)
 }
 static struct user_operation *user_new(struct process *p)
 {
+    if (!cu_workspace) return NULL;
     struct user_operation *o = NULL; sys_prot_t f = sys_arch_protect();
-    for (unsigned i = 0; i < 8; i++) if (!operations[i].used) { o = &operations[i]; memset(o, 0, sizeof(*o)); o->used = true; o->process = p; o->buffer = io_buffers[i]; break; }
+    for (unsigned i = 0; i < 8; i++) if (!operations[i].used) { o = &operations[i]; memset(o, 0, sizeof(*o)); o->used = true; o->process = p; o->buffer = cu_workspace->io_buffers[i]; break; }
     sys_arch_unprotect(f); return o;
 }
 static int pin(struct user_operation *o, uint32_t address, unsigned bytes)

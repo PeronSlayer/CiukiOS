@@ -18,7 +18,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 parser = argparse.ArgumentParser()
 parser.add_argument('--netctl', action='store_true', help='focused syscall 90 configuration checks')
 parser.add_argument('--kernel', action='store_true')
-parser.add_argument('--case', choices=('f6-24', 'f6-25', 'fx-beta-winsock', 'q3logoff', 'fx-dialup-ppp', 'fx-ota-netlog', 'fx-sntp'), help='run only the selected focused regression')
+parser.add_argument('--case', choices=('f6-24', 'f6-25', 'fx-beta-winsock', 'q3logoff', 'fx-dialup-ppp', 'fx-ota-netlog', 'fx-sntp', 'fx-bootmap'), help='run only the selected focused regression')
 args = parser.parse_args()
 if args.kernel and args.case: parser.error('--case is a host runtime selection')
 flags = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['CFLAGS'] if args.kernel else [
@@ -29,7 +29,7 @@ includes = recipe['includes'](source) + ['-I', str(ROOT / 'src/kernel/include')]
 if args.kernel:
     includes += ['-I', str(PORT / 'libc')]
 files = [source / 'src' / n for n in recipe['SOURCES']] + [PORT / n for n in (
-    'sys_arch.c', 'stack.c', 'sockets.c', 'syscalls.c', 'control.c', 'ppp_port.c', 'ppp_libc.c', 'netlog_udp.c')]
+    'sys_arch.c', 'workspace.c', 'stack.c', 'sockets.c', 'syscalls.c', 'control.c', 'ppp_port.c', 'ppp_libc.c', 'netlog_udp.c')]
 if args.kernel or args.case == 'fx-sntp':
     files += [PORT / 'sntp.c', ROOT / 'src/kernel/lib/sntp_config.c']
 # fx-ota netlog: the core queue/format (kernel BSS, not the network budget).
@@ -58,6 +58,7 @@ objects = []
 for index, path in enumerate(files):
     obj = OUT / (('target-' if args.kernel else 'host-') + str(index) + '.o')
     model = ['-DW32_HOST_MODEL'] if path == ROOT / 'sdk/win32/kernel32/core.c' else []
+    if path == PORT / 'workspace.c' and not args.kernel: model = ['-Dcalloc=cu_test_calloc']
     if path == ROOT / 'src/kernel/core/netlog.c' and not args.kernel: model = ['-DNETLOG_HOST']
     result = subprocess.run(['clang', *flags, *model, *includes, *(['-Xclang', '-fdump-record-layouts'] if args.kernel else []),
         '-MMD', '-MF', str(obj.with_suffix('.d')), '-c', str(path), '-o', str(obj)], capture_output=args.kernel, text=True)
@@ -81,8 +82,16 @@ if args.kernel:
             sizes[name[1]] = {'bytes': int(size[1]), 'alignment': int(size[2])}
     wanted = ('pbuf', 'tcp_pcb', 'udp_pcb', 'netconn', 'socket_object', 'cu_mbox',
               'cu_sem', 'cu_mutex', 'request', 'user_operation', 'poll_operation',
-              'dns_request', 'ethernet_port', 'task')
+              'dns_request', 'ethernet_port', 'task', 'mem', 'cu_workspace')
     measured = {n: sizes[n] for n in wanted if n in sizes}
+    workspace_layout = re.search(
+        r'0 \| struct cu_workspace\n\s*0 \|\s*unsigned char\[(\d+)\] heap\n'
+        r'\s*(\d+) \|\s*unsigned char\[(\d+)\]\[(\d+)\] io_buffers', layouts)
+    if not workspace_layout:
+        raise ValueError('missing target workspace member layout')
+    heap_bytes, io_offset, io_slots, io_max = map(int, workspace_layout.groups())
+    if io_offset != heap_bytes or io_slots != 8 or io_max != 32768:
+        raise ValueError('workspace changed copied I/O capacity or heap layout')
     network_objects = [o for p, o in zip(files, objects) if p.parent == PORT or p.is_relative_to(source) or
         p.parent == ROOT / 'src/kernel/net' or (p.name.startswith('net') and p.parent != ROOT / 'src/kernel/core')]
     subprocess.run(['ld.lld', '-r', *map(str, network_objects),
@@ -101,6 +110,10 @@ if args.kernel:
     # regions, and the deferred bridge budget.
     # Leave page/alignment and code rounding headroom inside the approved 4 MiB.
     upper = sum((n + 4095) // 4096 * 4096 for n in (text_bytes, data_bytes, bss_bytes))
+    workspace_bytes = sizes['cu_workspace']['bytes']
+    workspace_pages = (workspace_bytes + 4095) // 4096
+    measured['runtime_workspace_pages'] = workspace_pages
+    upper += workspace_pages * 4096
     upper += 320 * 1024 + 256 * 1024 + 256 * 1024
     # New common fd generations add 512 bytes/process. Allow a full extra
     # allocator page for each of the 64 process slots, plus one ledger page.
@@ -108,18 +121,24 @@ if args.kernel:
     measured['rounded_ceiling_proof_bytes'] = upper
     if upper > 4 * 1024 * 1024:
         raise ValueError('network static/task/DMA/deferred-bridge proof exceeds 4 MiB')
-    if bss['ram_heap'] > 1028 * 1024:
-        raise ValueError('network heap bucket exceeded')
+    # The removed BSS is still resident network memory after startup. Account
+    # its exact target layout and page rounding instead of dropping the bucket.
+    if 'ram_heap' in bss or 'io_buffers' in bss:
+        raise ValueError('network workspace returned to static BSS')
+    record_bytes = (sizes['mem']['bytes'] + 3) // 4 * 4
+    required_heap_bytes = 1048576 + 2 * record_bytes + 3
+    if not required_heap_bytes <= heap_bytes <= 1028 * 1024:
+        raise ValueError('network heap backing does not fit upstream geometry/bucket')
     if sum(n for name, n in bss.items() if name.startswith('memp_memory_')) > 508 * 1024:
         raise ValueError('network fixed-pool bucket exceeded')
-    if 8 * 32768 + bss['io_buffers'] != 512 * 1024:
+    if 8 * 32768 + io_slots * io_max != 512 * 1024:
         raise ValueError('copied I/O exceeds the 512 KiB bucket')
     metadata = sum(bss[name] for name in ('sems', 'mutexes', 'mboxes', 'threads',
         'sockets', 'lookups', 'operations')) + bss['requests'] - 8 * 32768 + 4096
     measured['port_metadata_with_global_rounding'] = metadata
     if metadata > 256 * 1024:
         raise ValueError('sys_arch/socket metadata bucket exceeded')
-    print('CEILING static/code/rounding + nine tasks + two DMA regions + deferred bridge + common metadata =', upper, 'bytes < 4194304')
+    print('CEILING static/code/rounding + runtime workspace + nine tasks + two DMA regions + deferred bridge + common metadata =', upper, 'bytes < 4194304')
     (OUT / 'target-sizes.json').write_text(json.dumps(measured, indent=2, sort_keys=True) + '\n')
     for name in wanted:
         if name in measured: print('SIZE', name, measured[name]['bytes'])

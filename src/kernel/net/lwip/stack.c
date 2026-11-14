@@ -14,6 +14,7 @@
 #include <ciuki/net_control.h>
 #include <ciuki/net_ppp.h>
 #include <ciuki/kernel.h>
+#include "workspace.h"
 #ifndef LWIP_HOST
 #include <ciuki/ledger.h>
 #include <ciuki/cpu.h>
@@ -614,7 +615,11 @@ int net_stack_init(void)
      * driver discovery supplies the primary MAC to the legacy boot mix. */
     extern void net_stack_driver_entropy(void) __attribute__((weak));
     if (net_stack_driver_entropy) net_stack_driver_entropy();
-    if (sys_sem_new(&initialized, 0) != ERR_OK) return -ENOMEM;
+    if (sys_sem_new(&initialized, 0) != ERR_OK) goto backing_failed;
+    if (cu_workspace_init()) {
+        sys_sem_free(&initialized);
+        goto backing_failed;
+    }
     tcpip_init(ready, NULL);
     if (sys_arch_sem_wait(&initialized, 2000) == SYS_ARCH_TIMEOUT) return -ENOMEM;
     sys_sem_free(&initialized);
@@ -626,6 +631,12 @@ int net_stack_init(void)
     /* Records only: without the message the stack runs, unobserved. */
     watch_message = tcpip_callbackmsg_new(watch, NULL); stack_started = cu_now();
     started = true; return 0;
+backing_failed:
+#ifndef LWIP_HOST
+    ledger_promise(MM_NET, 0, -1024);
+    ledger_move(V2P(__net_start), pages, MM_NET, MM_KERNEL_IMAGE);
+#endif
+    return -ENOMEM;
 }
 
 /* Snapshot only on the TCP/IP core: lwIP updates these counters there. */

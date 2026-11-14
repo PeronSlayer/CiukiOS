@@ -19,6 +19,7 @@
 #include <ciuki/com.h>
 #include <ciuki/security.h>
 #include "lwip/tcpip.h"
+#include "../../../src/kernel/net/lwip/workspace.h"
 #include "lwip/api.h"
 #include "../../../src/kernel/net/lwip/dialup.h"
 int cable_pair(int[2]);int cable_fork(void);void cable_exit(int);void cable_close(int);int cable_wait(int);int cable_pid(void);int cable_io(int,void *,unsigned,int);
@@ -58,7 +59,7 @@ int com_transfer(unsigned i,uint32_t g,void *bytes,unsigned n,bool write)
 static sys_sem_t initialized;
 static void ready(void *unused) {(void)unused;sys_sem_signal(&initialized);}
 static void start_stack(void)
-{assert(sys_sem_new(&initialized,0)==ERR_OK);tcpip_init(ready,NULL);assert(sys_arch_sem_wait(&initialized,2000)!=SYS_ARCH_TIMEOUT);sys_sem_free(&initialized);assert(!net_dialup_init());}
+{assert(sys_sem_new(&initialized,0)==ERR_OK);assert(!cu_workspace_init());tcpip_init(ready,NULL);assert(sys_arch_sem_wait(&initialized,2000)!=SYS_ARCH_TIMEOUT);sys_sem_free(&initialized);assert(!net_dialup_init());}
 static struct ciuki_dialup get(void) {struct ciuki_dialup r={.version=1,.size=sizeof(r)};assert(!net_dialup_control(CIUKI_DUN_GET,&r,&owner));assert(!r.password[0]);return r;}
 static struct ciuki_dialup wait_for(unsigned want,int connected,unsigned ms)
 {

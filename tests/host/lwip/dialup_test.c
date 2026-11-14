@@ -4,6 +4,7 @@
 #include <ciuki/com.h>
 #include <ciuki/security.h>
 #include "lwip/tcpip.h"
+#include "../../../src/kernel/net/lwip/workspace.h"
 #include "lwip/dns.h"
 #include "lwip/api.h"
 #include "lwip/udp.h"
@@ -190,7 +191,7 @@ static void connect_now(void)
 int main(void)
 {
     OSSL_PROVIDER *normal=OSSL_PROVIDER_load(NULL,"default"),*legacy=OSSL_PROVIDER_load(NULL,"legacy");assert(normal && legacy);
-    assert(sys_sem_new(&initialized,0)==ERR_OK);tcpip_init(ready,NULL);assert(sys_arch_sem_wait(&initialized,2000)!=SYS_ARCH_TIMEOUT);sys_sem_free(&initialized);
+    assert(sys_sem_new(&initialized,0)==ERR_OK);assert(!cu_workspace_init());tcpip_init(ready,NULL);assert(sys_arch_sem_wait(&initialized,2000)!=SYS_ARCH_TIMEOUT);sys_sem_free(&initialized);
     assert(tcpip_callback_wait(route_setup,NULL)==ERR_OK);assert(!net_dialup_init());struct ciuki_dialup r=get();r.port=1;r.baud=57600;strcpy(r.phone,"123\rATZ");assert(net_dialup_control(CIUKI_DUN_CONNECT,&r,&owner)==-EINVAL);
     entropy_unavailable=1;connect_now();r=wait_state(CIUKI_DUN_FAILED);assert(r.error==-EAGAIN && !lease && !owner.refs);entropy_unavailable=0;
     connect_now();r=wait_state(CIUKI_DUN_CONNECTED);assert(r.address==0x0200000a && r.dns[0]==0x3500000a && r.peer==0x0100000a);assert(r.received && r.transmitted && frames>3);

@@ -9,6 +9,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <ciuki/security.h>
 #include "lwip/tcpip.h"
+#include "../../../src/kernel/net/lwip/workspace.h"
 #include "lwip/dns.h"
 #include "lwip/api.h"
 #include "lwip/udp.h"
@@ -395,7 +396,7 @@ static void offline_checks(void)
 int main(void)
 {
     OSSL_PROVIDER *normal=OSSL_PROVIDER_load(NULL,"default"),*legacy=OSSL_PROVIDER_load(NULL,"legacy");assert(normal && legacy);
-    assert(sys_sem_new(&initialized,0)==ERR_OK);tcpip_init(ready,NULL);assert(sys_arch_sem_wait(&initialized,2000)!=SYS_ARCH_TIMEOUT);sys_sem_free(&initialized);
+    assert(sys_sem_new(&initialized,0)==ERR_OK);assert(!cu_workspace_init());tcpip_init(ready,NULL);assert(sys_arch_sem_wait(&initialized,2000)!=SYS_ARCH_TIMEOUT);sys_sem_free(&initialized);
     assert(tcpip_callback_wait(setup,NULL)==ERR_OK);assert(!net_dialup_init());
 
     /* Validation: the tunnel slot accepts a host name or address only. */

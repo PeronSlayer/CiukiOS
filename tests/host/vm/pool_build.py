@@ -18,7 +18,7 @@ flags = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-DLWIP_HOST', 
 if sanitized:
     flags += ['-fsanitize=address,undefined']
 files = [source / 'src/core' / (n + '.c') for n in ('mem', 'memp', 'pbuf', 'stats')]
-files += [root / n for n in ('src/kernel/net/lwip/sys_arch.c', 'src/kernel/net/packet_pool.c',
+files += [root / n for n in ('src/kernel/net/lwip/sys_arch.c', 'src/kernel/net/lwip/workspace.c', 'src/kernel/net/packet_pool.c',
                             'tests/host/vm/pool_fixture.c')]
 objects = []
 for i, path in enumerate(files):
