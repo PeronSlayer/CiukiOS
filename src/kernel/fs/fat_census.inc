@@ -5,7 +5,8 @@
 enum background_phase {
     BG_ALLOC, BG_RESET, BG_TREE, BG_CHAIN, BG_CHECK, BG_DIRTY,
     BG_LAST, BG_LOG, BG_LOG_LINK, BG_NORMALIZE, BG_PUBLISH, BG_DETACH,
-    BG_RECLAIM, BG_HINTS, BG_CLEAN, BG_FREE
+    BG_RECLAIM, BG_HINTS, BG_CLEAN, BG_FREE,
+    BG_GROW_HEADER, BG_GROW_FAT, BG_GROW_DATA, BG_GROW_LINK, BG_GROW_CLEAR
 };
 struct background_dir { uint32_t dir, cluster, ci, cursor; unsigned kind; };
 struct fat_background {
@@ -23,6 +24,7 @@ struct fat_background {
     uint16_t name[260];
     uint32_t published, original_last, original_a, original_b, pos;
     uint32_t reclaim_first, reclaim_count;
+    uint32_t growth_a, growth_b, growth_target, growth_sector;
     bool reclaim_loaded;
     bool repair, reclaim, root, directory, log_file, publish, turn_io;
     uint8_t directory_bytes[128u*512u];
@@ -66,10 +68,8 @@ static void background_tree(struct fat_volume *v,struct fat_background *b) {
     b->depth=1;b->stack[0]=(struct background_dir){.dir=v->root,.cluster=v->root};
     b->directory_loaded=b->loaded=UINT32_MAX;b->phase=BG_TREE;
     b->name_total=b->name_expected=0;
-    if (!b->repair) {
-        b->root=b->directory=true;b->cluster=b->anchor=v->root;
-        b->length=b->distance=b->needed=0;b->power=1;b->phase=BG_CHAIN;
-    }
+    b->root=b->directory=true;b->cluster=b->anchor=v->root;
+    b->length=b->distance=b->needed=0;b->power=1;b->phase=BG_CHAIN;
 }
 /* Read ahead only through consecutive clusters whose links are already in
  * the validated mirrored FAT window. No speculative data from another file,
@@ -176,29 +176,17 @@ static int background_next(struct fat_volume *v,struct fat_background *b) {
         const char *names[]={"BOOT.LOG","BOOT1.LOG","BOOT2.LOG"};
         for (unsigned i=0;i<3;i++) if (path_equal(b->file.alias,names[i])) { b->log=i;b->log_file=true; }
     }
-    if (!b->repair) b->phase=BG_CHAIN;
-    else if (b->directory) {
-        if (b->depth==SCAN_DEPTH) return corrupt(v,"directory_depth_limit",b->file.first);
-        unsigned kind=b->depth==1 && path_equal(b->file.alias,"SYSTEM") ? 1 :
-            d->kind==1 && path_equal(b->file.alias,"LOGS") ? 2 : 0;
-        b->stack[b->depth++]=(struct background_dir){.dir=b->file.first,.cluster=b->file.first,.kind=kind};
-    } else {
+    if (!b->repair || b->directory) b->phase=BG_CHAIN;
+    else {
         b->published=b->file.size;b->publish=false;b->phase=BG_LAST;
         b->original_last=0;b->original_a=b->original_b=0;
     }
     return 0;
 }
-static int background_chain(struct fat_volume *v,struct fat_background *b) {
-    uint32_t c=b->cluster,a,other;
-    if (!valid(v,c) || b->length>=v->clusters) return corrupt(v,"chain_owner",c);
-    /* Match scan_chain: ordinary files own only their published prefix.
-     * Empty-file reservations claim nothing; boot logs and directories still
-     * prove their complete recovery chains before any repair may write. */
-    if (!b->directory && !b->log_file && !b->needed) {
-        v->ro_reasons|=FAT_RO_DIRTY;b->phase=BG_TREE;return 0;
-    }
-    int e=background_pair(v,c,&a,&other);if (e) return e;
-    if (scan_owned(v,&b->scan,c,true)) return corrupt(v,"chain_owner",c);
+static int background_chain_advance(struct fat_volume *v,struct fat_background *b,uint32_t a,uint32_t other) {
+    uint32_t c=b->cluster;
+    b->phase=BG_CHAIN;
+    if (!b->repair && scan_owned(v,&b->scan,c,true)) return corrupt(v,"chain_owner",c);
     b->length++;
     if (c>=b->scan.begin && c<b->scan.end && a!=other) {
         if (!b->directory && b->length==b->needed && eof_detach(v,c,a,other)) v->ro_reasons|=FAT_RO_DIRTY;
@@ -226,6 +214,77 @@ static int background_chain(struct fat_volume *v,struct fat_background *b) {
     if (a==b->anchor) return corrupt(v,"chain_link",c);
     if (++b->distance==b->power) { b->anchor=a;b->distance=0;b->power*=2; }
     b->cluster=a;return 0;
+}
+static int background_chain(struct fat_volume *v,struct fat_background *b) {
+    uint32_t c=b->cluster,a,other;
+    if (!valid(v,c) || b->length>=v->clusters) return corrupt(v,"chain_owner",c);
+    /* Match scan_chain: directories and boot logs prove their full chains;
+     * ordinary files claim only their published prefix. Repair walks every
+     * directory chain too, even if a 00 slot hides its interrupted growth. */
+    if (!b->directory && !b->log_file && !b->needed) {
+        v->ro_reasons|=FAT_RO_DIRTY;b->phase=BG_TREE;return 0;
+    }
+    int e=background_pair(v,c,&a,&other);if (e) return e;
+    if (b->directory && a!=other) {
+        uint32_t dir=b->root ? v->root : b->file.first;
+        uint32_t target=dir_growth_target(v,dir,c,a,other);
+        if (target) {
+            b->growth_a=a;b->growth_b=other;b->growth_target=target;
+            b->phase=BG_GROW_HEADER;return 0;
+        }
+    }
+    return background_chain_advance(v,b,a,other);
+}
+/* Validation and repair use separate bounded turns: one header, one FAT
+ * window, then at most the usual two-window budget of zero data per turn.
+ * No intent write precedes the complete volume ownership proof. */
+static int background_growth(struct fat_volume *v,struct fat_background *b,unsigned budget) {
+    int e=0;bool valid_intent=true;
+    uint32_t target=b->growth_target;
+    switch (b->phase) {
+    case BG_GROW_HEADER: {
+        uint8_t record[512];e=census_read(v,cluster_sector(v,target),1,record);if (e) return e;
+        valid_intent=dir_growth_header(v,b->root ? v->root : b->file.first,b->cluster,
+                                      b->growth_a,b->growth_b,target,record);
+        b->phase=BG_GROW_FAT;break;
+    }
+    case BG_GROW_FAT: {
+        uint32_t a,other;e=background_pair(v,target,&a,&other);if (e) return e;
+        valid_intent=a==mask(v) && other==mask(v);
+        b->growth_sector=1;b->phase=BG_GROW_DATA;break;
+    }
+    case BG_GROW_DATA: {
+        unsigned count=v->spc-b->growth_sector;if (count>2*budget) count=2*budget;
+        if (count) {
+            e=census_read(v,cluster_sector(v,target)+b->growth_sector,count,b->directory_bytes);if (e) return e;
+            b->directory_loaded=UINT32_MAX;
+            for (unsigned i=0;i<count*512;i++) if (b->directory_bytes[i]) { valid_intent=false;break; }
+            b->growth_sector+=count;
+        }
+        if (b->growth_sector==v->spc && valid_intent) {
+            if (b->repair) b->phase=BG_GROW_LINK;
+            else { v->ro_reasons|=FAT_RO_DIRTY;return background_chain_advance(v,b,target,target); }
+        }
+        break;
+    }
+    case BG_GROW_LINK:
+        e=publication_stage(v,FAT_P_LINK);if (!e) e=set_cluster(v,b->cluster,target);if (!e) e=barrier(v);
+        if (!e) { v->repaired_copies++;b->loaded=UINT32_MAX;b->phase=BG_GROW_CLEAR; }
+        break;
+    case BG_GROW_CLEAR: {
+        uint8_t zero[512]={0};e=publication_stage(v,FAT_P_DATA);
+        if (!e) e=writesec(v,cluster_sector(v,target),zero);if (!e) e=barrier(v);
+        if (!e) { b->directory_loaded=UINT32_MAX;return background_chain_advance(v,b,target,target); }
+        break;
+    }
+    default: return -FS_EINVAL;
+    }
+    if (!valid_intent) {
+        v->ro_reasons|=FAT_RO_COPIES;
+        if (b->repair) { fat_revoke_write(v,"fat_copies",b->cluster);return -FS_EUCLEAN; }
+        return background_chain_advance(v,b,b->growth_a,b->growth_b);
+    }
+    return e;
 }
 static int background_check(struct fat_volume *v,struct fat_background *b,unsigned budget) {
     unsigned first=b->check/128,limit=(b->scan.end+127)/128,count=limit-first;
@@ -383,6 +442,11 @@ static int background_step(struct fat_volume *v,unsigned budget) {
         break;
     }
     case BG_CHECK: e=background_check(v,b,budget);break;
+    case BG_GROW_HEADER:
+    case BG_GROW_FAT:
+    case BG_GROW_DATA:
+    case BG_GROW_LINK:
+    case BG_GROW_CLEAR: e=background_growth(v,b,budget);break;
     case BG_DIRTY:
         if (!blkdev_durable(v->dev)) { b->phase=BG_FREE;break; }
         e=set_clean_copy(v,b->copy++,false);
